@@ -4643,3 +4643,31 @@ is not needed; Tolerance of A == B stays at its default). Options: (a) as built;
 with an "Equations…" entry that opens the radial; (c) the block menu on a right-click on the rim, the radial inside.
 Taken: (a), the reversible one.
 Resolved (MX.22b, 2026-12-09): (b) — the right-click opens the block menu; its "Equations…" opens the radial.
+
+## Q?-WT.2-a · Print in Phase mode: one cycle per frame cannot hold the live-band bake's pitch-dependent timbre
+Context: Phase mode bakes static fold / warp / sync with the LIVE band limit (TMM.8-fix): mip level j is the shaped read
+of the source at a level chosen for j's pitch × the shaping's spread (fold 0.6: × 11.8), so high notes shape a duller
+source — the timbre depends on the pitch, by design, so baked ↔ live switches are seamless. A printed cycle is one
+spectrum per frame (its level 0), mip-mapped by truncation, so after Print: level 0 (notes below ≈ 27 Hz, and the face's
+picture with no voice) is the same table (≤ 2e-6); a sine folded / bent stays within −80 dB up to ≈ 1.5 kHz
+fundamentals; a RICH source folded (a saw, fold 0.1) differs from level 1 up (−27 dB … −4 dB per level: after Print
+the high notes are brighter, the low-note waveform band-limited instead of the shaping of a duller source). Shape mode
+(the full-band bake) prints exactly at every level. Options: (a) as built — Print captures the waveform you see and hear
+at the bottom of the range; (b) Phase mode's static bake goes full-band (pitch-independent timbre, Print exact
+everywhere; a baked ↔ live switch then changes the high notes, and the bake is slower — 16 … 64× resolution); (c) Print
+writes the frame of the level the lowest sounding voice reads (exact around that note, duller below it). Taken: (a).
+
+## Q?-WT.3-a · which extra wave shapers
+Context: "add more wave warping knobs beyond sync, fold and warp … a few more staple important waveshapers". Warp
+already has bend, mirror and pulse width as modes. A shaper here must be baked off-thread, run per sample at audio
+rate (TX.mod-all), stay alias-sane in both, and show exactly as it sounds (TMM.16). Taken: (1) **phase distortion**
+`pd` −1 … 1 (Casio CZ's / Vital's "squeeze": a + pd·sin(2πa)/2π on each tap — smooth, periodic, no new breakpoint);
+(2) **drive** 0 … 1 (tanh saturation after the fold, gain 0 … 16: Serum's remap / every synth's distortion); (3) **bias**
+−1 … 1 (the offset into fold and drive — the Buchla folder's symmetry, even harmonics; DC-free at silence; does nothing
+while fold and drive are 0, so the TX.mod-all sweep lists it). Not taken: **quantise / bit-reduce** and **rectify /
+flip** — their steps and corners fall at phases that depend on the waveform, which neither the bake's analytic
+corrections nor the live residuals can place, so they would alias (a smooth "soft staircase" would be honest but is not
+what the names promise); **FM / AM / RM from another source** — needs a second table input (a structural change).
+Measured alias at a 2 kHz full-depth sweep (vs the 64× reference): pd −64 / −71 / −77 dBFS at ×4 / ×8 / ×16 (its auto
+×16), drive −90 / −102, bias −96 / −110 (×4 / ×8). Options: add quantise as a smooth staircase; FM later with a second
+input. Say if a different set is wanted.

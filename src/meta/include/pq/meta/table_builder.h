@@ -8,7 +8,7 @@
 // job per instance whenever that key changes (a MetaData edit, a baked knob, a setting, the sample rate) and
 // publishes each finished table into the instance's slot: never a compile.
 //
-// TableBuilder: ONE worker thread at below-normal priority.
+// TableBuilder: ONE worker thread at below-normal priority (WT.1: plus helper threads, below).
 //   - newest wins per target: a job submitted for a target replaces the one still queued for it (a knob drag builds
 //     only the latest value once the worker is free);
 //   - identical specs share one table: a cache by key holds every table still alive (weak references), so two
@@ -16,12 +16,19 @@
 //   - the dsp::FrameTableBuilder's arenas are kept between builds (sized once for the largest spec seen); each build
 //     allocates only the new table's storage (tables are immutable and shared by the slots that play them);
 //   - `done` runs on the worker thread, in submission order per target.
-//   - PREVIEW BUILDS (TMM.9, Q173 9): a job whose full build is slow (a bake, ≈ 3–5 ms per dense frame with the
-//     live-band bake, or more than kPreviewMaxFullFrames frames) is first built as a preview and delivered under the
+//   - WT.1, PARALLEL BAKES: a live-band bake (the Wavetable's Phase mode with a static fold / warp / sync: ≈ 1.1 ms
+//     per dense frame since WT.1, eight frames per transform) is split over the worker and kHelpers helper threads
+//     (FrameTableBuilder::buildFramesInto over disjoint, contiguous runs of frames of one table, each helper with its
+//     own builder and arenas), so a 64-frame table bakes in ≈ 15 ms: a drag of fold on the ticket's two-keyframe table
+//     (2026-12-09_17-16-07) rebuilds the whole table per step instead of after the drag (it took ≈ 0.1 s settle +
+//     230 ms). Helpers sleep between builds; only the live-band bake uses them (the full-band bake's arenas are tens
+//     of MB per builder).
+//   - PREVIEW BUILDS (TMM.9, Q173 9): a job whose full build is slow (kPreviewMinBakedFrames dense frames or more
+//     with a bake, or more than kPreviewMaxFullFrames frames) is first built as a preview and delivered under the
 //     job's key; the full build follows once no newer job has arrived for that target for kPreviewSettle seconds (a
 //     drag that pauses or ends). A newer job replaces the deferred full build, so a drag hears a preview per step
-//     instead of a full table every ≈ 65–300 ms. Previews are not cached (the key names the full table). waitIdle
-//     runs deferred full builds at once (offline renders).
+//     instead of a full table per step. Previews are not cached (the key names the full table). waitIdle runs
+//     deferred full builds at once (offline renders).
 //     TMM.16 — FOCUSED previews (the picture must match the sound during a drag): a preview is the table this builder
 //     last delivered for the target (FrameTable::clone) with only the frames that matter rebuilt from the new spec
 //     (FrameTableBuilder::buildFramesInto, ≤ kPreviewFocusFrames): the four dense frames around the job's `focus`
@@ -104,11 +111,15 @@ public:
   // Preview policy (TMM.9; measured in tests/meta/test_wavetable.cpp, bench/RESULTS.md).
   static constexpr uint32_t kPreviewFrames = 8;
   static constexpr uint32_t kPreviewMaxFullFrames = 128;  // unbaked: a full build of up to 128 frames is ≤ ≈ 20 ms
-  static constexpr double kPreviewSettle = 0.1;            // seconds without a newer job before the full build
+  // WT.1: baked tables of fewer dense frames build in full per step (64 frames ≈ 15 ms over the helpers).
+  static constexpr uint32_t kPreviewMinBakedFrames = 96;
+  static constexpr double kPreviewSettle = 0.05;           // seconds without a newer job before the full build
+  static constexpr uint32_t kMaxHelpers = 5;               // WT.1: helper threads at most (hardware threads / 2 − 1)
   static constexpr uint32_t kPreviewFocusFrames = 8;       // TMM.16: frames a focused preview rebuilds at most
   // Whether `spec` is first built as a preview.
   static bool wantsPreview(const dsp::FrameTableSpec& spec) noexcept {
-    return spec.denseFrames > kPreviewFrames && (spec.bake.active() || spec.denseFrames > kPreviewMaxFullFrames);
+    return spec.denseFrames > kPreviewFrames &&
+           ((spec.bake.active() && spec.denseFrames >= kPreviewMinBakedFrames) || spec.denseFrames > kPreviewMaxFullFrames);
   }
   // target: the caller's id of what the table is for (the link: its slot id); key: the job's key.
   using Done = std::function<void(uint32_t target, uint64_t key, std::shared_ptr<const dsp::FrameTable> table)>;
@@ -130,6 +141,7 @@ public:
   bool waitFor(std::span<const uint32_t> targets, double timeoutSeconds);
   bool idle() const;
   Stats stats() const;
+  uint32_t helpers() const noexcept { return static_cast<uint32_t>(helpers_.size()); }  // WT.1
   // TMM.16: the caller no longer uses `target` (its id may go to another instance): a later preview for it never
   // reuses this target's earlier table, and (TMM.13-fix1 L18) a job still queued for it is dropped. A job already
   // running is delivered (the caller's `done` drops what it no longer wants).
@@ -157,6 +169,13 @@ private:
     TableJob job;
   };
   static void copyJob(const TableJob& from, TableJob& to);
+  // WT.1: a full build, over the helpers when the spec is a live-band bake of at least 16 frames. Worker thread only.
+  Result<dsp::FrameTable> buildFull(const dsp::FrameTableSpec& spec);
+  struct Helper;
+  std::vector<std::unique_ptr<Helper>> helpers_;  // fixed after construction
+  std::mutex poolMutex_;
+  std::condition_variable poolGo_, poolDone_;
+  uint32_t poolPending_ = 0;
   Done done_;
   bool lowPriority_;
   mutable std::mutex mutex_;

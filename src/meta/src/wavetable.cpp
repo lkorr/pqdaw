@@ -5,8 +5,10 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <complex>
 #include <string_view>
 
+#include "pq/dsp/tables.h"
 #include "pq/meta/table_builder.h"
 
 namespace pq::meta {
@@ -18,7 +20,7 @@ constexpr std::array<InputSpec, 2> kInputs = {{
     {"x", "Phase in", InputDefault::Zero, graph::Kind::Real, Reads::Phase},
     {"pos", "Position in", InputDefault::Zero},
 }};
-constexpr std::array<ParamSpec, 5> kParams = {{
+constexpr std::array<ParamSpec, 8> kParams = {{
     {"phase", "Phase", 0.0, 0.0, 1.0, graph::Unit::None, dsp::CurvePreset::Linear, 0.0, true, false},
     {"position", "Position", 0.0, 0.0, 1.0, graph::Unit::None, dsp::CurvePreset::Linear, 0.0, false, false},
     // bug-wavetable: 3× the folds (wave_warp.h kFoldMaxTheta = 12π) on an exponential knob: half the travel is the old
@@ -26,6 +28,10 @@ constexpr std::array<ParamSpec, 5> kParams = {{
     {"fold", "Fold", 0.0, 0.0, 1.0, graph::Unit::None, dsp::CurvePreset::Exponential, kWtFoldCurveK, false, true},
     {"warp", "Warp", 0.0, -1.0, 1.0, graph::Unit::None, dsp::CurvePreset::Linear, 0.0, false, true},
     {"sync", "Sync", 0.0, 0.0, 1.0, graph::Unit::None, dsp::CurvePreset::Linear, 0.0, false, true},
+    // WT.3: the shaping section (wave_warp.h pdPhase / shapeValue).
+    {"pd", "Phase distortion", 0.0, -1.0, 1.0, graph::Unit::None, dsp::CurvePreset::Linear, 0.0, false, true},
+    {"drive", "Drive", 0.0, 0.0, 1.0, graph::Unit::None, dsp::CurvePreset::Linear, 0.0, false, true},
+    {"bias", "Bias", 0.0, -1.0, 1.0, graph::Unit::None, dsp::CurvePreset::Linear, 0.0, false, true},
 }};
 constexpr std::array<SettingSpec, 3> kSettings = {{
     {"mode", "Mode", 0.0, 0.0, 1.0, 2},
@@ -42,18 +48,21 @@ enum : uint32_t {
 };
 
 
-// Which controls the live path applies (wavetable.h "Live path"): sync comes before warp, so a live warp takes sync
-// along (a baked sync would be applied after the warp).
+// Which controls the live path applies (wavetable.h kWtLive*): the phase stages run sync → warp → pd, so a live stage
+// takes the ones before it along (a baked one would be applied after it); the value stage (bias, fold, drive) is one
+// composition, live or baked as a whole (WT.3).
 struct LiveSet {
-  bool warp = false, fold = false, sync = false;
-  bool any() const noexcept { return warp || fold || sync; }
+  bool warp = false, sync = false, pd = false;
+  bool value = false;  // fold, drive and bias
+  bool any() const noexcept { return warp || sync || pd || value; }
 };
 LiveSet liveSet(std::span<const uint8_t> modulated) {
   auto mod = [&](uint32_t i) { return i < modulated.size() && modulated[i] != 0; };
   LiveSet s;
-  s.warp = mod(kWtWarp);
-  s.fold = mod(kWtFold);
+  s.pd = mod(kWtPd);
+  s.warp = mod(kWtWarp) || s.pd;
   s.sync = mod(kWtSync) || s.warp;
+  s.value = mod(kWtFold) || mod(kWtDrive) || mod(kWtBias);
   return s;
 }
 
@@ -62,7 +71,8 @@ LiveSet liveSet(std::span<const uint8_t> modulated) {
 uint8_t wavetableLiveControls(std::span<const double> /*settings*/, std::span<const uint8_t> modulated) noexcept {
   // TX.mod-all: Shape mode applies them live too (its curve is read through the same live path once one is modulated).
   const LiveSet l = liveSet(modulated);
-  return static_cast<uint8_t>((l.fold ? kWtLiveFold : 0) | (l.warp ? kWtLiveWarp : 0) | (l.sync ? kWtLiveSync : 0));
+  return static_cast<uint8_t>((l.value ? kWtLiveFold | kWtLiveDrive | kWtLiveBias : 0) | (l.warp ? kWtLiveWarp : 0) |
+                              (l.sync ? kWtLiveSync : 0) | (l.pd ? kWtLivePd : 0));
 }
 
 uint32_t wavetableOversampling(std::span<const double> settings, std::span<const uint8_t> modulated) noexcept {
@@ -74,7 +84,8 @@ uint32_t wavetableOversampling(std::span<const double> settings, std::span<const
   if (shape && !live.any()) return 2;
   // TMM.8-fix (measured, QUESTIONS TMM.8): ×16 whenever the read phase moves (a live warp or sync: their kinks and
   // steps at 4.4 kHz alias −89 … −94 dBFS at ×8 with an envelope at full depth, −105 at ×16); ×8 for fold alone.
-  // TX.mod-all: Shape mode with a live control reads through the same live path, by the same rule.
+  // TX.mod-all: Shape mode with a live control reads through the same live path, by the same rule. WT.3: a live pd
+  // takes sync along (×16); the value stage alone ×8, as fold.
   return live.sync ? 16u : 8u;
 }
 
@@ -92,14 +103,15 @@ Status body(Builder& b) {
   // every modulated fold / warp / sync is applied per sample, in Phase and in Shape mode; the unmodulated ones stay
   // baked into the table.
   const LiveSet live = liveSet(modulated);
-  // The live read of phase `ph`: the modulated controls wired, 0 for the others.
+  // The live read of phase `ph`: the live controls wired, 0 for the others (baked into the table).
   auto liveRead = [&](Builder::PortRef ph) {
     const auto zero = b.konst(0.0, kZero);
     const double wm = live.warp ? b.setting(kWtWarpMode) : 0.0;
     return b.atom("wavetable_live",
-                  {ph, pos, live.warp ? b.param(kWtWarp) : zero, live.fold ? b.param(kWtFold) : zero,
-                   live.sync ? b.param(kWtSync) : zero, b.slot(0), b.konst(wm, kModeK),
-                   b.konst(live.warp || live.sync ? 1.0 : 0.0, kCorrK)},
+                  {ph, pos, live.warp ? b.param(kWtWarp) : zero, live.value ? b.param(kWtFold) : zero,
+                   live.sync ? b.param(kWtSync) : zero, live.pd ? b.param(kWtPd) : zero,
+                   live.value ? b.param(kWtDrive) : zero, live.value ? b.param(kWtBias) : zero, b.slot(0),
+                   b.konst(wm, kModeK), b.konst(live.warp || live.sync ? 1.0 : 0.0, kCorrK)},
                   kLive);
   };
   if (shape) {
@@ -144,7 +156,7 @@ Status body(Builder& b) {
 uint32_t tableVariant(std::span<const double> settings, std::span<const uint8_t> modulated) {
   const LiveSet l = liveSet(modulated);
   if (kWtMode < settings.size() && settings[kWtMode] >= 0.5 && !l.any()) return 8u;
-  return (l.warp ? 1u : 0u) | (l.fold ? 2u : 0u) | (l.sync ? 4u : 0u);
+  return (l.warp ? 1u : 0u) | (l.value ? 2u : 0u) | (l.sync ? 4u : 0u) | (l.pd ? 16u : 0u);
 }
 
 std::vector<ResourceRequest> resources(std::span<const double>) { return {ResourceRequest{ResourceKind::FrameTable, 0}}; }
@@ -260,9 +272,13 @@ Status frameTable(const TableSource& src, uint32_t index, TableJob& out) {
   const bool shape = kWtMode < src.settings.size() && src.settings[kWtMode] >= 0.5;
   const LiveSet live = liveSet(src.modulated);
   const bool adaa = shape && !live.any();
-  s.bake.fold = live.fold ? 0.0f : param(kWtFold);
+  s.bake.fold = live.value ? 0.0f : param(kWtFold);
   s.bake.warp = live.warp ? 0.0f : param(kWtWarp);
   s.bake.sync = live.sync ? 0.0f : param(kWtSync);
+  s.bake.pd = live.pd ? 0.0f : param(kWtPd);  // WT.3
+  s.bake.drive = live.value ? 0.0f : param(kWtDrive);
+  // (a bias without fold or drive changes nothing: 0, so the table is shared with the unbiased one)
+  s.bake.bias = live.value || (s.bake.fold == 0.0f && s.bake.drive == 0.0f) ? 0.0f : param(kWtBias);
   s.antiderivative = adaa;
   s.liveBand = !adaa;  // TMM.8-fix: baked with the live band limit, so baked <-> live switching is seamless
   const double wm = kWtWarpMode < src.settings.size() ? src.settings[kWtWarpMode] : kSettings[kWtWarpMode].def;
@@ -281,6 +297,9 @@ Status frameTable(const TableSource& src, uint32_t index, TableJob& out) {
   h = mix(h, std::bit_cast<uint32_t>(s.bake.fold + 0.0f));
   h = mix(h, std::bit_cast<uint32_t>(s.bake.warp + 0.0f));
   h = mix(h, std::bit_cast<uint32_t>(s.bake.sync + 0.0f));
+  h = mix(h, std::bit_cast<uint32_t>(s.bake.pd + 0.0f));
+  h = mix(h, std::bit_cast<uint32_t>(s.bake.drive + 0.0f));
+  h = mix(h, std::bit_cast<uint32_t>(s.bake.bias + 0.0f));
   h = mix(h, static_cast<uint64_t>(s.bake.warpMode));
   h = mix(h, (s.removeDc ? 1u : 0u) | (s.normalise ? 2u : 0u) | (s.antiderivative ? 4u : 0u));
   h = mix(h, std::bit_cast<uint64_t>(s.sampleRate));
@@ -407,6 +426,55 @@ std::optional<dsp::Curve> wavetableNodeCurve(std::span<const float> f) noexcept 
   }
   if (c.points[0].t != 0.0 || c.points[n].t != 1.0 || c.points[0].y != c.points[n].y || !dsp::validCurve(c)) return std::nullopt;
   return c;
+}
+
+Result<WavetableData> wavetablePrint(const DataPtr& data, std::span<const double> params,
+                                     std::span<const double> settings, double sampleRate) {
+  const DataPtr d = data ? data : wavetableDefaultData();
+  bool shaped = false;
+  for (size_t i = 0; i < kParams.size(); ++i)
+    if (kParams[i].bakeable && i < params.size() && std::isfinite(params[i]) && params[i] != kParams[i].def) shaped = true;
+  if (!shaped) return Error{ErrorCode::InvalidArgument, "nothing to print: the shaping controls are at their defaults", {}};
+  TableSource src;
+  src.data = d;
+  src.dataHash = dataHash(*d);
+  src.params = params;
+  src.settings = settings;
+  src.sampleRate = sampleRate;
+  TableJob job;
+  if (Status st = frameTable(src, 0, job); !st) return std::move(st).error();
+  dsp::FrameTableBuilder b;
+  auto table = b.build(job.spec);
+  if (!table) return std::move(table).error();
+  auto parsed = parseWavetableData(*d);
+  if (!parsed) return std::move(parsed).error();
+  WavetableData out;
+  const uint32_t frames = job.spec.denseFrames;
+  out.frames = frames == 1 ? parsed->frames : frames;  // one frame: one keyframe (any frame count builds it once)
+  out.removeDc = parsed->removeDc;
+  out.normalise = false;
+  constexpr uint32_t n = dsp::kKeyframeCycle;
+  std::vector<double> re(n), im(n);
+  for (uint32_t f = 0; f < frames; ++f) {
+    const std::span<const std::complex<double>> c = b.frameSpectrum(f);
+    std::fill(re.begin(), re.end(), 0.0);
+    std::fill(im.begin(), im.end(), 0.0);
+    re[0] = c[0].real();
+    for (uint32_t h = 1; h < c.size() && h < n / 2; ++h) {
+      re[h] = c[h].real();
+      im[h] = c[h].imag();
+      re[n - h] = c[h].real();
+      im[n - h] = -c[h].imag();
+    }
+    dsp::fftInPlace(re, im, true);  // x(i/n) = Σ_h c_h·e^(2πih·i/n) (unscaled inverse)
+    WavetableKeyframe k;
+    k.position = frames > 1 ? static_cast<float>(static_cast<double>(f) / (frames - 1)) : 0.0f;
+    k.cycle.resize(n);
+    for (uint32_t i = 0; i < n; ++i) k.cycle[i] = static_cast<float>(re[i]);
+    out.keyframes.push_back(std::move(k));
+  }
+  out.gaps.assign(out.keyframes.size() - 1, dsp::GapMode::Crossfade);
+  return out;
 }
 
 DataPtr wavetableDefaultData() {

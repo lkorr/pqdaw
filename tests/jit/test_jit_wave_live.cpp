@@ -96,7 +96,7 @@ patch W {
   out y : audio
   out z : audio
   oversample(4, phase: ph) {
-    y = wavetable_live(ph, pos, m, fold, m * 0.5 + 0.5, 1, 2, 1)
+    y = wavetable_live(ph, pos, m, fold, m * 0.5 + 0.5, 0, 0, 0, 1, 2, 1)
   }
   oversample(2) {
     z = wavetable_shape(m * 1.5, pos, 2)

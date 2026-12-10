@@ -29,6 +29,7 @@
 #include "pq/dsp/wave_live.h"
 #include "pq/dsp/wave_warp.h"
 #include "pq/meta/registry.h"
+#include "pq/meta/table_builder.h"
 #include "pq/meta/wavetable.h"
 #include "pq/ui/face_painter.h"
 #include "pq/ui/image.h"
@@ -73,18 +74,18 @@ std::vector<float> basic(dsp::BasicCycle c) {
 // Fixed state (the goldens): phase 0.3, position 0.4, warp 0.25 (bend), the demo table.
 class WtTarget final : public MetaTarget {
 public:
-  double v[5] = {0.3, 0.4, 0.0, 0.25, 0.0};
+  double v[8] = {0.3, 0.4, 0.0, 0.25, 0.0, 0.0, 0.0, 0.0};  // (WT.3: pd, drive, bias)
   double s[2] = {0.0, 0.0};
   meta::DataPtr d = project_patch::demoWavetableData();
-  double value(size_t p) const override { return p < 5 ? v[p] : 0.0; }
+  double value(size_t p) const override { return p < 8 ? v[p] : 0.0; }
   void begin(const char*) override {}
   void set(size_t p, double x) override {
-    if (p < 5) v[p] = x;
+    if (p < 8) v[p] = x;
   }
   void end() override {}
   void cancel() override {}
   void reset(size_t p) override {
-    if (p < 5) v[p] = wtType().params[p].def;
+    if (p < 8) v[p] = wtType().params[p].def;
   }
   double setting(size_t i) const override { return i < 2 ? s[i] : 0.0; }
   void setSetting(size_t i, double x) override {
@@ -358,6 +359,40 @@ TEST_CASE("wavetable face model: a data change and a baked knob step cost little
 #endif
 }
 
+TEST_CASE("wavetable face (WT.1): a new heard table (a knob step) is drawn within a frame's budget (UI thread)" *
+          doctest::test_suite("perf")) {  // wall-clock bounds: load-sensitive
+  // The ticket's table (2026-12-09_17-16-07): saw at 0, square at 0.6, 64 frames, a baked fold. Per knob step the
+  // face gets a new table: every thumbnail of the stack, the gain and the highlighted frame are read again.
+  const AlignedBuffer<float> saw = dsp::basicCycle(dsp::BasicCycle::Saw), sq = dsp::basicCycle(dsp::BasicCycle::Square);
+  const dsp::Keyframe keys[] = {{0.0f, saw.span()}, {0.6f, sq.span()}};
+  dsp::FrameTableSpec spec;
+  spec.keyframes = keys;
+  spec.denseFrames = 64;
+  spec.liveBand = true;
+  dsp::FrameTableBuilder b;
+  wt::Heard h;
+  double worst = 0.0, total = 0.0;
+  std::vector<float> sound(wt::kSoundPoints + 1);
+  for (int i = 1; i <= 8; ++i) {
+    spec.bake.fold = 0.03f * static_cast<float>(i);
+    auto t = b.build(spec);
+    REQUIRE(t.ok());
+    auto table = std::make_shared<const dsp::FrameTable>(std::move(t.value()));
+    const auto a = std::chrono::steady_clock::now();
+    REQUIRE(h.update(table, 0, {}));
+    for (uint32_t f = 0; f < 64; ++f) (void)h.frame(f);
+    (void)h.gain();
+    h.sounding(0.37f, sound);
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count();
+    worst = std::max(worst, ms);
+    total += ms;
+  }
+  MESSAGE("heard table step (64 thumbnails, gain, the sounding frame): mean " << total / 8 << " ms, worst " << worst << " ms");
+#if PQ_OPTIMIZED
+  CHECK(total / 8 < 8.0);
+#endif
+}
+
 // ---- goldens and the canvas -------------------------------------------------------------------------------------
 
 TEST_CASE("wavetable face: golden at zoom 0.1 / 0.5 / 1 / 2, 1x and 2x") {
@@ -382,6 +417,31 @@ TEST_CASE("wavetable face: golden with eight voices, each on its own frame (the 
     REQUIRE(rig.canvas->faceAt(0).sounding().size() == 8u);
     const std::string name = "meta-wavetable-poly-z2-" + zoomName(scale) + "x";
     checkImage(name, rig.draw(rig.res));
+  }
+}
+
+TEST_CASE("wavetable face (WT.3): golden meta-wavetable-shaping — the shaping panel open under the face, zoom 2") {
+  for (const float scale : {1.0f, 2.0f}) {
+    WtRig rig(rigW(2.0), rigH(2.0) + 260, scale, false);  // (centred on the face: half the extra is below it)
+    rig.centre(2.0);
+    rig.settle();
+    REQUIRE(rig.bound != nullptr);
+    rig.bound->v[meta::kWtFold] = 0.15;
+    rig.bound->v[meta::kWtPd] = 0.5;
+    rig.bound->v[meta::kWtDrive] = 0.25;
+    rig.bound->v[meta::kWtBias] = -0.3;
+    MetaFace& f = rig.canvas->faceAt(0);
+    FacePointer e;
+    e.kind = FacePointer::Kind::Down;
+    e.local = {187.0f, 209.0f};
+    REQUIRE(f.onPointer(e));
+    e.kind = FacePointer::Kind::Up;
+    (void)f.onPointer(e);
+    REQUIRE(f.popupRect().has_value());
+    rig.tree.invalidateAll();
+    rig.canvas->markDirty();
+    rig.settle();
+    checkImage("meta-wavetable-shaping-z2-" + zoomName(scale) + "x", rig.draw(rig.res));
   }
 }
 
@@ -640,6 +700,122 @@ TEST_CASE("wavetable face: position, phase and knob drags at zoom 0.1 and 1.5 �
     REQUIRE(u.ctx.undo());
     CHECK(u.value("fold") > 0.0);
   }
+}
+
+TEST_CASE("wavetable face (WT.2): Print bakes the shaping into the data and resets the knobs — one undo step, the same "
+          "table") {
+  WtUi u;
+  u.frame(1.5);
+  // Shape the demo table (three keyframes): fold up, warp down, a little sync — each a drag on its knob.
+  Vec2 a = u.at(38.0f, 212.0f);
+  u.d.drag(a, {a.x, a.y - 30.0f}, 6);
+  a = u.at(89.0f, 212.0f);
+  u.d.drag(a, {a.x, a.y + 15.0f}, 6);
+  a = u.at(140.0f, 212.0f);
+  u.d.drag(a, {a.x, a.y - 10.0f}, 6, mod::kShift);
+  const double fold = u.value("fold"), warp = u.value("warp"), sync = u.value("sync");
+  REQUIRE(fold > 0.0);
+  REQUIRE(warp != 0.0);
+  REQUIRE(sync > 0.0);
+  const meta::WavetableData before = u.data();
+  // The table as it plays before: the type's own job from the state.
+  auto tableOf = [&]() {
+    std::vector<double> params(wtType().params.size());
+    for (size_t i = 0; i < params.size(); ++i)
+      params[i] = doc::metaParamValue(u.dev(), "", wtType(), i);
+    const std::vector<double> settings = doc::metaSettings(u.dev(), "", wtType());
+    meta::TableSource src;
+    src.data = u.dev().metaAt("")->data;
+    src.dataHash = meta::dataHash(*src.data);
+    src.params = params;
+    src.settings = settings;
+    meta::TableJob j;
+    REQUIRE(wtType().frameTable(src, 0, j).ok());
+    dsp::FrameTableBuilder b;
+    auto t = b.build(j.spec);
+    REQUIRE(t.ok());
+    return std::move(t.value());
+  };
+  const dsp::FrameTable t0 = tableOf();
+  // Print: one click, one undo step.
+  const size_t h0 = u.history();
+  u.d.click(u.at(186.5f, 233.0f));
+  CHECK(u.history() == h0 + 1);
+  CHECK(u.value("fold") == 0.0);
+  CHECK(u.value("warp") == 0.0);
+  CHECK(u.value("sync") == 0.0);
+  const meta::WavetableData after = u.data();
+  CHECK(after.keyframes.size() == meta::kWtDefaultFrames);  // a keyframe per dense frame
+  // What plays at the lowest level (and what the face draws with no voice) is the same table.
+  const dsp::FrameTable t1 = tableOf();
+  REQUIRE(t1.frames() == t0.frames());
+  double worst = 0.0;
+  for (uint32_t f = 0; f < t0.frames(); ++f) {
+    const auto x = t0.row(f, 0), y = t1.row(f, 0);
+    for (size_t i = 0; i < x.size(); ++i) worst = std::max(worst, static_cast<double>(std::fabs(x[i] - y[i])));
+  }
+  MESSAGE("print: level 0 before vs after " << worst);
+  CHECK(worst <= 2e-5);
+  // Undo: the shaping and the data back as they were.
+  REQUIRE(u.ctx.undo());
+  CHECK(u.value("fold") == fold);
+  CHECK(u.value("warp") == warp);
+  CHECK(u.value("sync") == sync);
+  CHECK(u.data().keyframes.size() == before.keyframes.size());
+  // Nothing to print at the defaults: no step.
+  u.d.doubleClick(u.at(38.0f, 212.0f));
+  u.d.doubleClick(u.at(89.0f, 212.0f));
+  u.d.doubleClick(u.at(140.0f, 212.0f));
+  const size_t h1 = u.history();
+  u.d.click(u.at(186.5f, 233.0f));
+  CHECK(u.history() == h1);
+}
+
+TEST_CASE("wavetable face (WT.3): the shaping panel — opens below the face, its knobs drag / reset in one step each, Print "
+          "includes them, Esc closes it") {
+  WtUi u;
+  u.frame(1.5);
+  project_patch::ProjectCanvas& c = u.view().canvas();
+  // Closed: the panel's knobs are not there.
+  const float knobY = 248.0f + 3.0f + 22.0f;  // the panel's top + its knob row
+  u.d.move(u.at(89.0f, knobY));
+  CHECK(std::string(c.info().title) != "Drive");
+  // The toggle opens it (view state: no undo step).
+  size_t h0 = u.history();
+  u.d.click(u.at(187.0f, 209.0f));
+  CHECK(u.history() == h0);
+  for (int i = 0; i < 3; ++i) u.d.step();
+  CHECK(c.cursorAt(u.at(89.0f, knobY)) == Cursor::ResizeNS);
+  u.d.move(u.at(89.0f, knobY));
+  CHECK(std::string(c.info().title) == "Drive");
+  // Drive: up 30 px — one step; pd: down 20 px (bipolar, from 0); bias: up with Shift.
+  Vec2 a = u.at(89.0f, knobY);
+  u.d.drag(a, {a.x, a.y - 30.0f}, 6);
+  CHECK(u.history() == h0 + 1);
+  CHECK(u.value("drive") > 0.0);
+  a = u.at(38.0f, knobY);
+  u.d.drag(a, {a.x, a.y + 20.0f}, 6);
+  CHECK(u.value("pd") < 0.0);
+  a = u.at(140.0f, knobY);
+  u.d.drag(a, {a.x, a.y - 30.0f}, 6, mod::kShift);
+  CHECK(u.value("bias") > 0.0);
+  CHECK(u.history() == h0 + 3);
+  // Double-click resets one (one step).
+  u.d.doubleClick(u.at(140.0f, knobY));
+  CHECK(u.history() == h0 + 4);
+  CHECK(u.value("bias") == 0.0);
+  // Print bakes pd and drive too and resets them.
+  u.d.click(u.at(186.5f, 233.0f));
+  CHECK(u.history() == h0 + 5);
+  CHECK(u.value("pd") == 0.0);
+  CHECK(u.value("drive") == 0.0);
+  // Esc (the face has the keys after a press on the panel) closes it.
+  u.d.click(u.at(170.0f, 248.0f + 3.0f + 50.0f));  // the panel's body
+  CHECK(u.d.keyDown(key::kEscape));
+  for (int i = 0; i < 3; ++i) u.d.step();
+  u.d.move(u.at(89.0f, knobY - 1.0f));
+  u.d.move(u.at(89.0f, knobY));
+  CHECK(std::string(c.info().title) != "Drive");
 }
 
 TEST_CASE("wavetable face: warp mode, keyframe select / move / snap / add / delete, gap mode, basic shapes — one step each") {

@@ -44,6 +44,7 @@ struct Static {
   const char* name;
   WarpMode mode;
   double warp, fold, sync;
+  double pd = 0, drive = 0, bias = 0;  // WT.3
 };
 // bug-wavetable: fold's θ is 12π·fold now (3× TMM.1's): the cases TMM.8 measured keep their θ (fold / 3), and the
 // knob's top joins them.
@@ -55,7 +56,19 @@ const Static kStatics[] = {
     {"sync 0.37", WarpMode::Bend, 0, 0, 0.37},
     {"pw 0.4 + sync 0.2 + fold 1/30", WarpMode::PulseWidth, 0.4, 0.1 / 3.0, 0.2},
     {"fold 1 (theta 12 pi)", WarpMode::Bend, 0, 1.0, 0},
+    // WT.3: phase distortion, drive, bias (with fold), and all of them over a mirror warp
+    {"pd 0.7", WarpMode::Bend, 0, 0, 0, 0.7},
+    {"drive 0.3", WarpMode::Bend, 0, 0, 0, 0, 0.3},
+    {"fold 0.05 + bias 0.4", WarpMode::Bend, 0, 0.05, 0, 0, 0, 0.4},
+    {"mirror 0.5 + pd -0.5 + drive 0.15 + bias -0.3", WarpMode::Mirror, 0.5, 0, 0, -0.5, 0.15, -0.3},
 };
+LiveRegion staticRegion(const Static& c, uint32_t os, double sr, bool corr) {
+  LiveRegion r(os, sr, c.mode, corr, constant(c.warp), constant(c.fold), constant(c.sync));
+  r.pd = constant(c.pd);
+  r.drive = constant(c.drive);
+  r.bias = constant(c.bias);
+  return r;
+}
 
 double staticAgreement(const Static& c, const std::vector<ftfix::Cycle>& cycles, uint32_t os, uint32_t k0, uint32_t N,
                        bool liveBand = true) {
@@ -64,10 +77,13 @@ double staticAgreement(const Static& c, const std::vector<ftfix::Cycle>& cycles,
   bake.warp = static_cast<float>(c.warp);
   bake.fold = static_cast<float>(c.fold);
   bake.sync = static_cast<float>(c.sync);
+  bake.pd = static_cast<float>(c.pd);
+  bake.drive = static_cast<float>(c.drive);
+  bake.bias = static_cast<float>(c.bias);
   const std::vector<double> baked = bakedAmplitudes(cycles, kSr, bake, k0, N, liveBand);
   const TablePtr plain = build(cycles, kSr);
   FrameTableSlot slot(plain);
-  LiveRegion r(os, kSr, c.mode, true, constant(c.warp), constant(c.fold), constant(c.sync));
+  LiveRegion r = staticRegion(c, os, kSr, true);
   r.splControls = true;
   return compare(amplitudes(renderLive(r, slot, k0, N)), baked, kSr, N).worstDb;
 }
@@ -77,6 +93,7 @@ struct AliasCase {
   WarpMode mode;
   Ctl warp, fold, sync;
   bool corr;
+  Ctl pd = constant(0), drive = constant(0), bias = constant(0);  // WT.3
 };
 
 std::vector<AliasCase> aliasCases(double fm) {
@@ -89,6 +106,12 @@ std::vector<AliasCase> aliasCases(double fm) {
       {"sync", WarpMode::Bend, constant(0), constant(0), sine(0.5, 0.5, fm), true},
       // bug-wavetable: the whole new range (θ 0 … 12π) swept at audio rate
       {"fold 0-1", WarpMode::Bend, constant(0), sine(0.5, 0.5, fm), constant(0), false},
+      // WT.3: phase distortion swept over its whole range, the drive over 0 … 0.5 (g ≤ 8), the bias over ±1 into a
+      // fold of 1/30 (θ = 0.4π)
+      {"pd", WarpMode::Bend, constant(0), constant(0), constant(0), true, sine(1.0, 0.0, fm)},
+      {"drive", WarpMode::Bend, constant(0), constant(0), constant(0), false, constant(0), sine(0.25, 0.25, fm)},
+      {"bias", WarpMode::Bend, constant(0), constant(1.0 / 30.0), constant(0), false, constant(0), constant(0),
+       sine(1.0, 0.0, fm)},
   };
 }
 
@@ -102,10 +125,16 @@ AliasResult runAliasCase(const AliasCase& c, const std::vector<ftfix::Cycle>& cy
   const TablePtr t = build(cycles, sr);
   FrameTableSlot slot(t);
   LiveRegion r(os, sr, c.mode, c.corr, c.warp, c.fold, c.sync);
+  r.pd = c.pd;
+  r.drive = c.drive;
+  r.bias = c.bias;
   const std::vector<double> live = amplitudes(renderLive(r, slot, k0, N));
   Reference ref;
   ref.os = os;
   ref.sampleRate = sr;
+  ref.pd = c.pd;
+  ref.drive = c.drive;
+  ref.bias = c.bias;
   const std::vector<double> want = ref.amplitudes(t->view(), c.mode, c.warp, c.fold, c.sync, k0, N);
   return {compare(live, want, sr, N).worstDb, ref.inherentDb};
 }
@@ -118,11 +147,11 @@ TEST_CASE("wavetable_live: the kernel is its double evaluation (os 1, static con
   constexpr uint32_t N = 1u << 12, k0 = 151;
   for (const Static& c : kStatics) {
     CAPTURE(c.name);
-    LiveRegion r(1, kSr, c.mode, false, constant(c.warp), constant(c.fold), constant(c.sync));
+    LiveRegion r = staticRegion(c, 1, kSr, false);
     r.splControls = true;
     const std::vector<float> y = renderLive(r, slot, k0, N, 0);
     const double inc = static_cast<double>(k0) / N;
-    const LiveControls lc{c.mode, c.warp, c.fold, c.sync};
+    const LiveControls lc{c.mode, c.warp, c.fold, c.sync, c.pd, c.drive, c.bias};
     double worst = 0;
     for (uint32_t i = 2; i < N; ++i) {
       const double phi = static_cast<double>((static_cast<uint64_t>(i) * k0) % N) / N;
@@ -151,14 +180,16 @@ TEST_CASE("wavetable_live: the kernel is its double evaluation (os 1, static con
     std::fill(corrV, corrV + 8, 1.0f);
     auto run = [&](uint32_t lanes, const std::vector<float>* src, std::vector<float>& out, uint32_t chunk) {
       State st(Atom::WavetableLive, lanes, kSr);
-      const KernelFn fn = findKernel(Atom::WavetableLive, lanes, (1u << 5) | (1u << 6));
+      const uint32_t mask = (1u << 5) | (1u << 6) | (1u << 7) | (1u << 8) | (1u << 9);  // (pd, drive, bias 0; mode, corr)
+      const KernelFn fn = findKernel(Atom::WavetableLive, lanes, mask);
       REQUIRE(fn != nullptr);
+      alignas(32) static const float zero8[8] = {};
       for (uint32_t f0 = 0; f0 < F; f0 += chunk) {
         const uint32_t n = std::min(chunk, F - f0);
-        const float* ins[7] = {src[0].data() + f0 * lanes, src[1].data() + f0 * lanes, src[2].data() + f0 * lanes,
-                               src[3].data() + f0 * lanes, src[4].data() + f0 * lanes, modeV, corrV};
+        const float* ins[10] = {src[0].data() + f0 * lanes, src[1].data() + f0 * lanes, src[2].data() + f0 * lanes,
+                                src[3].data() + f0 * lanes, src[4].data() + f0 * lanes, zero8, zero8, zero8, modeV, corrV};
         float* outs[1] = {out.data() + f0 * lanes};
-        KernelArgs a{ins, outs, st.mem.data(), &slot, n, 7, 1, (1u << 5) | (1u << 6)};
+        KernelArgs a{ins, outs, st.mem.data(), &slot, n, 10, 1, mask};
         fn(a);
       }
     };
@@ -196,7 +227,9 @@ TEST_CASE("wavetable_live: static controls agree with the baked table below 20 k
       double slope = 1.0;
       if (c.mode == WarpMode::Bend) slope = std::max(bendCurve(c.warp), 1.0 / bendCurve(c.warp));
       if (c.mode == WarpMode::PulseWidth) slope = 0.5 / std::min(pulseWidth(c.warp), 1.0 - pulseWidth(c.warp));
-      const double fastest = k0 * kSr / N * s * slope * liveSpeedScale(c.fold) * 1.4;  // ≤ r × the level's top
+      slope *= 1.0 + std::fabs(c.pd);  // WT.3
+      const double fastest =
+          k0 * kSr / N * s * slope * liveSpeedScale(c.fold, c.drive, c.bias) * 1.4;  // ≤ r × the level's top
       // A level holds H_j ≥ (sr − P)/sr / (r·speed) harmonics (r = 1.4 at 48 kHz): ≈ 0.4 per unit of speed.
       const uint32_t top = std::clamp(static_cast<uint32_t>(0.38 * kSr / fastest), 1u, 64u);
       const double w = staticAgreement(c, {sawTo(top)}, 4, k0, N);
@@ -243,6 +276,9 @@ TEST_CASE("wavetable_live: the live-band bake stays alias-free (bin-exact reads,
     bake.warp = static_cast<float>(c.warp);
     bake.fold = static_cast<float>(c.fold);
     bake.sync = static_cast<float>(c.sync);
+    bake.pd = static_cast<float>(c.pd);
+    bake.drive = static_cast<float>(c.drive);
+    bake.bias = static_cast<float>(c.bias);
     const TablePtr t = build({ftfix::basic(BasicCycle::Saw)}, kSr, bake, false, 64, true);
     for (const uint32_t k0 : {27u, 111u, 443u, 1777u, 5001u}) {  // 40 Hz … 7.3 kHz
       FrameReadState st{};
@@ -306,7 +342,22 @@ TEST_CASE("wavetable_live: the alias proof against the 64x reference (48 kHz, 17
               // bug-wavetable: a full-depth 2 kHz sweep of θ over 0 … 12π spreads past 8·48 kHz: the live path equals
               // the reference sampled at ×4 / ×8 (−64 / −75 dBFS: that sampling's own folding — QUESTIONS
               // Q?-bug-wavetable-a); the bound guards the kernel against it
-              {"fold 0-1", 4, -63}, {"fold 0-1", 8, -74}});
+              {"fold 0-1", 4, -63}, {"fold 0-1", 8, -74},
+              // WT.3 (measured −63.8 / −71.2, −90.4 / −102.2, −95.7 / −110.1 dBFS): phase distortion swept over its
+              // whole range at 2 kHz is an FM of the read at full depth; its auto factor is ×16 (a live pd takes
+              // sync along), measured below
+              {"pd", 4, -62}, {"pd", 8, -70}, {"drive", 4, -89}, {"drive", 8, -100}, {"bias", 4, -94}, {"bias", 8, -108}});
+}
+
+TEST_CASE("wavetable_live (WT.3): phase distortion swept at audio rate, at its auto factor x16") {
+  constexpr uint32_t N = 1u << 14;
+  const uint32_t km = static_cast<uint32_t>(std::lround(2001.0 * N / kSr)) | 1u;
+  for (const AliasCase& c : aliasCases(static_cast<double>(km) / N)) {
+    if (c.name != "pd") continue;
+    const AliasResult r = runAliasCase(c, {ftfix::basic(BasicCycle::Saw)}, 16, 601, N, kSr);
+    MESSAGE("pd at x16: worst " << r.worst << " dBFS; sampling the reference at 16x folds " << r.inherent << " dBFS");
+    CHECK(r.worst <= -76.0);
+  }
 }
 
 TEST_CASE("wavetable_live (TMM.18): a backward phase (negative frequency) is the time-reversed output, corrections included") {
@@ -454,10 +505,12 @@ TEST_CASE("wavetable_live / wavetable_shape: swaps crossfade, taps are written, 
         const uint32_t lanes = li == 0 ? 1u : 8u;
         for (const float mode : {0.0f, 1.0f, 2.0f}) {
           alignas(32) float modeV[8] = {mode, mode, mode, mode, mode, mode, mode, mode};
-          const float* ins[7] = {ph.data(), pos.data(), w.data(), f.data(), s.data(), modeV, corr};
+          alignas(32) static const float zero8[8] = {};
+          const float* ins[10] = {ph.data(), pos.data(), w.data(), f.data(), s.data(), zero8, zero8, zero8, modeV, corr};
           float* outs[1] = {out.data()};
-          KernelArgs ka{ins, outs, lives[li].mem.data(), &slot, F, 7, 1, (1u << 5) | (1u << 6)};
-          findKernel(Atom::WavetableLive, lanes, (1u << 5) | (1u << 6))(ka);
+          constexpr uint32_t kMask = (1u << 5) | (1u << 6) | (1u << 7) | (1u << 8) | (1u << 9);
+          KernelArgs ka{ins, outs, lives[li].mem.data(), &slot, F, 10, 1, kMask};
+          findKernel(Atom::WavetableLive, lanes, kMask)(ka);
           for (uint32_t i = 0; i < F * lanes; ++i) peak = std::max(peak, std::fabs(static_cast<double>(out[i])));
         }
         const float* sins[2] = {x.data(), pos.data()};
@@ -833,13 +886,15 @@ TEST_CASE("wavetable_live: a control that turns param-rate after an audio-rate b
       std::vector<float> out(2 * F);
       for (int blk = 0; blk < 2; ++blk) {
         const bool p = blk == 1 && paramRate;
-        const uint32_t mask = (1u << 1) | (1u << 5) | (1u << 6) | (p ? (1u << 2) | (1u << 3) | (1u << 4) : 0u);
-        const float* ins[7] = {phase.data() + blk * F, pos.data(),
-                               p ? spl[0] : (blk == 0 ? ramp[0] : hold[0]).data(),
-                               p ? spl[1] : (blk == 0 ? ramp[1] : hold[1]).data(),
-                               p ? spl[2] : (blk == 0 ? ramp[2] : hold[2]).data(), modeV, corrV};
+        const uint32_t mask = (1u << 1) | (1u << 5) | (1u << 6) | (1u << 7) | (1u << 8) | (1u << 9) |  // (pd … corr)
+                              (p ? (1u << 2) | (1u << 3) | (1u << 4) : 0u);
+        alignas(32) static const float zero8[8] = {};
+        const float* ins[10] = {phase.data() + blk * F, pos.data(),
+                                p ? spl[0] : (blk == 0 ? ramp[0] : hold[0]).data(),
+                                p ? spl[1] : (blk == 0 ? ramp[1] : hold[1]).data(),
+                                p ? spl[2] : (blk == 0 ? ramp[2] : hold[2]).data(), zero8, zero8, zero8, modeV, corrV};
         float* outs[1] = {out.data() + blk * F};
-        KernelArgs a{ins, outs, st.mem.data(), &slot, F, 7, 1, mask};
+        KernelArgs a{ins, outs, st.mem.data(), &slot, F, 10, 1, mask};
         const KernelFn fn = findKernel(Atom::WavetableLive, 1, mask);
         REQUIRE(fn != nullptr);
         fn(a);

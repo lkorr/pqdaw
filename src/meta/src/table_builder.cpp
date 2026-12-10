@@ -18,7 +18,46 @@
 
 namespace pq::meta {
 
+// WT.1: a helper thread of the parallel live-band bake: builds the frames it is handed into the worker's table.
+struct TableBuilder::Helper {
+  dsp::FrameTableBuilder builder;  // its own arenas
+  std::thread thread;
+  // The task (under poolMutex_): the frames of `table` to build from `spec`.
+  const dsp::FrameTableSpec* spec = nullptr;
+  dsp::FrameTable* table = nullptr;
+  std::vector<uint32_t> frames;
+  bool has = false, ok = true, quit = false;
+};
+
+namespace {
+void lowerPriority() {
+#ifdef _WIN32
+  SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#endif
+}
+}  // namespace
+
 TableBuilder::TableBuilder(Done done, bool lowPriority) : done_(std::move(done)), lowPriority_(lowPriority) {
+  const uint32_t hw = std::max(1u, std::thread::hardware_concurrency());
+  const uint32_t n = std::min<uint32_t>(kMaxHelpers, hw / 2 > 1 ? hw / 2 - 1 : 0);
+  for (uint32_t i = 0; i < n; ++i) helpers_.push_back(std::make_unique<Helper>());
+  for (auto& hp : helpers_) {
+    Helper* h = hp.get();
+    h->thread = std::thread([this, h] {
+      if (lowPriority_) lowerPriority();
+      std::unique_lock lock(poolMutex_);
+      while (true) {
+        poolGo_.wait(lock, [h] { return h->has || h->quit; });
+        if (h->quit) return;
+        lock.unlock();
+        const bool ok = h->builder.buildFramesInto(*h->spec, *h->table, h->frames).ok();
+        lock.lock();
+        h->ok = ok;
+        h->has = false;
+        if (--poolPending_ == 0) poolDone_.notify_all();
+      }
+    });
+  }
   thread_ = std::thread([this] { run(); });
 }
 
@@ -31,6 +70,57 @@ TableBuilder::~TableBuilder() {
   }
   wake_.notify_all();
   if (thread_.joinable()) thread_.join();
+  {
+    std::lock_guard lock(poolMutex_);
+    for (auto& h : helpers_) h->quit = true;
+  }
+  poolGo_.notify_all();
+  for (auto& h : helpers_)
+    if (h->thread.joinable()) h->thread.join();
+}
+
+Result<dsp::FrameTable> TableBuilder::buildFull(const dsp::FrameTableSpec& spec) {
+  const bool parallel = !helpers_.empty() && spec.liveBand && spec.bake.active() && !spec.antiderivative &&
+                        spec.denseFrames >= 16 && spec.denseFrames <= dsp::kFrameTableMaxFrames;
+  if (!parallel) return builder_.build(spec);
+  auto layout = dsp::frameTableLayout(spec.sampleRate);
+  if (!layout) return std::move(layout).error();
+  auto table = dsp::FrameTable::allocate(layout.value(), spec.denseFrames, false);
+  if (!table) return std::move(table).error();
+  // Contiguous runs of whole groups of eight (the builder's transforms take eight frames), one per thread.
+  const uint32_t groups = (spec.denseFrames + 7) / 8;
+  const uint32_t parts = std::min<uint32_t>(static_cast<uint32_t>(helpers_.size()) + 1, groups);
+  const uint32_t per = (groups + parts - 1) / parts * 8;
+  std::vector<uint32_t> mine;
+  {
+    std::lock_guard lock(poolMutex_);
+    for (uint32_t p = 0, at = 0; p < parts && at < spec.denseFrames; ++p) {
+      const uint32_t end = std::min(spec.denseFrames, at + per);
+      std::vector<uint32_t>& to = p == 0 ? mine : helpers_[p - 1]->frames;
+      to.clear();
+      for (uint32_t d = at; d < end; ++d) to.push_back(d);
+      if (p > 0) {
+        Helper& h = *helpers_[p - 1];
+        h.spec = &spec;
+        h.table = &table.value();
+        h.has = true;
+        h.ok = true;
+        ++poolPending_;
+      }
+      at = end;
+    }
+  }
+  poolGo_.notify_all();
+  Status own = builder_.buildFramesInto(spec, table.value(), mine);
+  bool ok = static_cast<bool>(own);
+  {
+    std::unique_lock lock(poolMutex_);
+    poolDone_.wait(lock, [this] { return poolPending_ == 0; });
+    for (auto& h : helpers_) ok = ok && h->ok;
+  }
+  if (!own) return std::move(own).error();
+  if (!ok) return Error{ErrorCode::Unknown, "a parallel frame-table build failed", {}};
+  return table;
 }
 
 void TableBuilder::submit(uint32_t target, TableJob job) {
@@ -184,9 +274,7 @@ std::shared_ptr<const dsp::FrameTable> TableBuilder::cached(uint64_t key) const 
 }
 
 void TableBuilder::run() {
-#ifdef _WIN32
-  if (lowPriority_) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-#endif
+  if (lowPriority_) lowerPriority();
   std::unique_lock lock(mutex_);
   while (true) {
     // The oldest target whose job may run now; otherwise wait for a submit or the earliest deferred full build.
@@ -273,7 +361,7 @@ void TableBuilder::run() {
       lock.unlock();
       const auto t0 = Clock::now();
       job.finish();
-      Result<dsp::FrameTable> built = builder_.build(job.spec);
+      Result<dsp::FrameTable> built = buildFull(job.spec);
       const double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
       lock.lock();
       if (built.ok()) {

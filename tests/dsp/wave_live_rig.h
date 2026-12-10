@@ -75,6 +75,7 @@ struct LiveRegion {
   WarpMode mode;
   bool corr;
   Ctl warp, fold, sync;
+  Ctl pd = constant(0), drive = constant(0), bias = constant(0);  // WT.3
   bool splControls = false;  // controls as Spl patterns (one value per block, at its end)
   State up{Atom::OversamplePhase, 1, 48000.0}, down{Atom::OversampleDown, 1, 48000.0};
   State live;
@@ -90,7 +91,7 @@ struct LiveRegion {
   // `frames` base samples of phase → out.
   void block(const FrameTableSlot& slot, const float* phase, uint32_t frames, float* out) {
     const uint32_t m = frames * n;
-    std::vector<float> ph(m), w(m), f(m), s(m), y(m);
+    std::vector<float> ph(m), w(m), f(m), s(m), y(m), pdv(m), dr(m), bi(m);
     alignas(32) float factor[8];
     std::fill(factor, factor + 8, static_cast<float>(n));
     {
@@ -100,16 +101,19 @@ struct LiveRegion {
       if (n > 1) fUp(a);
       else std::copy(phase, phase + frames, ph.begin());
     }
-    alignas(32) float pos[8] = {}, wv[8], fv[8], sv[8], modeV[8], corrV[8];
+    alignas(32) float pos[8] = {}, wv[8], fv[8], sv[8], modeV[8], corrV[8], pv[8], dv[8], bv[8];
     std::fill(modeV, modeV + 8, static_cast<float>(mode));
     std::fill(corrV, corrV + 8, corr ? 1.0f : 0.0f);
-    uint32_t spl = (1u << 1) | (1u << 5) | (1u << 6);
+    uint32_t spl = (1u << 1) | (1u << 8) | (1u << 9);  // (kernel inputs: … sync, pd, drive, bias, mode, corr)
     if (splControls) {
       const double tEnd = static_cast<double>(time + frames) - 1.0;
       std::fill(wv, wv + 8, static_cast<float>(warp(tEnd)));
       std::fill(fv, fv + 8, static_cast<float>(fold(tEnd)));
       std::fill(sv, sv + 8, static_cast<float>(sync(tEnd)));
-      spl |= (1u << 2) | (1u << 3) | (1u << 4);
+      std::fill(pv, pv + 8, static_cast<float>(pd(tEnd)));
+      std::fill(dv, dv + 8, static_cast<float>(drive(tEnd)));
+      std::fill(bv, bv + 8, static_cast<float>(bias(tEnd)));
+      spl |= (1u << 2) | (1u << 3) | (1u << 4) | (1u << 5) | (1u << 6) | (1u << 7);
     } else {
       for (uint32_t k = 0; k < frames; ++k)
         for (uint32_t j = 0; j < n; ++j) {
@@ -118,13 +122,17 @@ struct LiveRegion {
           w[k * n + j] = static_cast<float>(warp(t));
           f[k * n + j] = static_cast<float>(fold(t));
           s[k * n + j] = static_cast<float>(sync(t));
+          pdv[k * n + j] = static_cast<float>(pd(t));
+          dr[k * n + j] = static_cast<float>(drive(t));
+          bi[k * n + j] = static_cast<float>(bias(t));
         }
     }
     {
-      const float* ins[7] = {ph.data(), pos, splControls ? wv : w.data(), splControls ? fv : f.data(),
-                             splControls ? sv : s.data(), modeV, corrV};
+      const float* ins[10] = {ph.data(), pos, splControls ? wv : w.data(), splControls ? fv : f.data(),
+                              splControls ? sv : s.data(), splControls ? pv : pdv.data(),
+                              splControls ? dv : dr.data(), splControls ? bv : bi.data(), modeV, corrV};
       float* outs[1] = {y.data()};
-      KernelArgs a{ins, outs, live.mem.data(), &slot, m, 7, 1, spl};
+      KernelArgs a{ins, outs, live.mem.data(), &slot, m, 10, 1, spl};
       const KernelFn fn = liveFn(spl);
       REQUIRE(fn != nullptr);
       fn(a);
@@ -243,6 +251,7 @@ struct Reference {
   uint32_t R = 64;
   uint32_t os = 4;
   bool corrections = true;
+  Ctl pd = constant(0), drive = constant(0), bias = constant(0);  // WT.3
   std::vector<double> amplitudes(const FrameTableView& t, WarpMode mode, const Ctl& warp, const Ctl& fold,
                                  const Ctl& sync, uint32_t k0, uint32_t N) const {
     const size_t M = static_cast<size_t>(N) * R;
@@ -269,13 +278,16 @@ struct Reference {
     };
     struct Sample {
       LiveControls c;
-      double phi = 0, s = 1, psi = 0, sub = 0, psiRate = 0, dwRate = 0, scale = 1;
+      double phi = 0, s = 1, psi = 0, sub = 0, psiRate = 0, dwRate = 0, dpRate = 0, scale = 1;
     };
     auto sampleAt = [&](size_t i) {
       Sample q;
       const double tb = static_cast<double>(i) / R;
       const double w = warp(tb), sy = sync(tb);
-      q.c = LiveControls{mode, std::clamp(w, -1.0, 1.0), fold(tb), std::clamp(sy, 0.0, 1.0)};
+      const double p = pd(tb);
+      q.c = LiveControls{mode, std::clamp(w, -1.0, 1.0), fold(tb), std::clamp(sy, 0.0, 1.0), std::clamp(p, -1.0, 1.0),
+                         drive(tb), bias(tb)};
+      q.dpRate = (p > -1.0 && p < 1.0) ? rateOf(pd, tb) : 0.0;
       q.phi = phiAt(i);
       q.s = 1.0 + 15.0 * q.c.sync;
       const double ds = (sy > 0.0 && sy < 1.0) ? 15.0 * rateOf(sync, tb) : 0.0;
@@ -284,16 +296,16 @@ struct Reference {
       q.sub = std::floor(prod);
       q.psi = prod - q.sub;
       q.psiRate = inc * q.s + q.phi * ds;  // ψ per reference sample
-      q.scale = liveSpeedScale(q.c.fold);
+      q.scale = liveSpeedScale(q.c);
       return q;
     };
     // The taps' level speeds at ψ (side: the branch at a breakpoint), per oversampled sample, scaled.
     auto speedAt = [&](const Sample& q, double psi, int side, double& sa, double& sb) {
-      const LiveTaps tp = liveTaps(mode, psi, q.c.warp, side);
+      const LiveTaps tp = liveTaps(mode, psi, q.c.warp, side, q.c.pd);
       // Base-rate speeds (wave_live.h "Level choice"): ψ′ = e·s + φ·Δs per base sample.
       const double rateRep = incRep * q.s + (q.psiRate - inc * q.s) * R;
-      sa = std::fabs(tp.da * rateRep + tp.dadw * q.dwRate * R) * q.scale;
-      sb = std::fabs(rateRep) * q.scale;
+      sa = std::fabs(tp.da * rateRep + (tp.dadw * q.dwRate + tp.dadp * q.dpRate) * R) * q.scale;
+      sb = std::fabs(rateRep * tp.db) * q.scale;
     };
     Sample prev = sampleAt(M - 1);
     for (size_t i = 0; i < M; ++i) {

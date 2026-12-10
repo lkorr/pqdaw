@@ -242,11 +242,14 @@ TEST_CASE("atoms: wavetable_pos and voice_tap (TMM.2) — ports, a kernel sink, 
 
 TEST_CASE("atoms: wavetable_live and wavetable_shape (TMM.8) — ports, kernels, the slot a resource") {
   const auto& wl = sig("wavetable_live");
-  REQUIRE(wl.inputs.size() == 8);
+  REQUIRE(wl.inputs.size() == 11);
   CHECK(wl.inputs[2].name == "warp");
-  CHECK(wl.inputs[5].name == "table");
-  CHECK(wl.inputs[6].name == "mode");
-  CHECK(wl.inputs[7].name == "corr");
+  CHECK(wl.inputs[5].name == "pd");  // WT.3
+  CHECK(wl.inputs[6].name == "drive");
+  CHECK(wl.inputs[7].name == "bias");
+  CHECK(wl.inputs[8].name == "table");
+  CHECK(wl.inputs[9].name == "mode");
+  CHECK(wl.inputs[10].name == "corr");
   CHECK(wl.has(pq::graph::atom_flags::kStateful));
   CHECK(pq::graph::kernelMapping(*reg().find("wavetable_live")).kernel == pq::dsp::Atom::WavetableLive);
   const auto& ws = sig("wavetable_shape");
