@@ -3751,3 +3751,7 @@ Per display (how it was drawn → what was wrong → what changed):
 - Goldens moved because their equation had to become two operations: math-face-gate-1x/2x (A == B * 2),
   math-face-reset-1x (A == B * 2), math-program-editor-1x (the box above the bubble reads "A * B + 1").
 - Not checked live in the app.
+- **MX.21** (same branch): a cabled Math input's value box (full face) now shows the cable's live value in the signal
+  colour instead of the typed value (it showed 0.00). Goldens moved by it: math-zplane-square-loop-1x/2x,
+  math-plot-square-loop-1x/2x (MX.20's A and B are on cables: their boxes read −0.01 / 0.59). The compact face inside a
+  Math module has no tap, so its boxes still show the (dimmed) typed value.
