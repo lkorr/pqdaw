@@ -1592,3 +1592,38 @@ Rows still above the bar, and what would close them:
 - **ladder_tanh (1v, 1.0 – 1.2×, noise-level)**: five exact scalar tanh calls per frame on both sides (the CRT); only an
   approximation tier (the plan's "transcendentals") would move it, and the error budget for a tanh inside a resonant
   loop has to be measured first. The voice form is 0.17×.
+
+### MO.2c: the three remaining rows (ship, median of 3 full runs + alternating A/B against the MO.2b build; the other worktree building — compiles up to 300 ms)
+
+- **Transcendental tier** (optimiser, optimise.h "Transcendental tiers"): an exact tanh / exp in a per-sample loop
+  becomes fast_tanh / fast_exp (inline; tanh 4e-7 abs, exp 2e-7 rel + the x·log2 e rounding; total). Block and Control
+  uses stay exact (vectorised SVML / once per block). ladder_tanh 1v 1.12 / 1.20 / 0.99× → 0.74 / 0.73 / 0.70×
+  (48 vs 66 ns / frame), voices 0.17 → 0.10×; its error against the double reference unchanged (1.4e-7).
+- **Inline ring ops** (JIT, codegen.h): a global delay line's write and whole-sample reads of a block-constant time are
+  vector stores / loads in the fused runs (gather / scatter only across the ring's end), the write position moved on
+  once per run. schroeder 1v 1.21 / 0.90 / 1.69× → 0.68 / 0.57 – 0.82 (A/B; the full runs 1.10) / 0.46×.
+- **Selects of loaded values stay selects** (JIT: freeze on loaded operands) and mux(gate_to_real(b), x, y) →
+  select(b, y, x) (optimiser, exact): in ramp mode LLVM had turned the envelope follower's select of its two ramp
+  buffers into a load from a selected address — compare → address → load on the loop-carried chain (15 cycles a frame
+  instead of 9). env_follower moving 1v 1.25 – 1.32× (A/B, MO.2b) → 0.81 – 1.08× (full runs 1.01×).
+
+| program | 1v const | 1v moving | 1v audio | 8v worst | 16v worst |
+|---|---|---|---|---|---|
+| passthrough | 0.76× | 0.33× | 0.64× | 0.21× | 0.19× |
+| onepole_lp | 1.25× (A/B 0.75 – 1.18×, MO.2b 0.85 – 1.18×: untouched by MO.2c) | 0.93× | 0.38× | 0.56× | 0.59× |
+| onepole_hp / dc_blocker | 0.85× / 0.88× | 0.65× / 0.57× | 0.36× / 0.69× | ≤ 0.40× | ≤ 0.42× |
+| rbj lp / hp / bp / notch | 0.62 / 0.62 / 0.56 / 0.63× | 0.58 – 0.59× | 0.33 – 0.44× | ≤ 0.40× | ≤ 0.64× |
+| rbj peak / lowshelf / highshelf | 0.93 / 0.64 / 0.60× | 0.62× | 0.17 – 0.27× | ≤ 0.67× | ≤ 0.55× |
+| svf_simper / svf_chamberlin | 0.75× / 0.52× | 0.71× / 0.71× | 0.48× / 0.39× | ≤ 0.29× | ≤ 0.27× |
+| ladder_linear / ladder_tanh | 0.47× / 0.74× | 0.57× / 0.73× | 0.38× / 0.70× | ≤ 0.15× | ≤ 0.14× |
+| butter8_lp / lr4_split / phaser6 | 0.57 / 0.59 / 0.54× | 0.70 / 0.59 / 0.53× | 0.28 / 0.33 / 0.50× | ≤ 0.57× | ≤ 0.61× |
+| schroeder | 0.68× | 1.10× (A/B 0.41 – 0.82×, MO.2b 0.89 – 1.16×) | 0.46× | 1.19× (A/B 0.47 – 0.85×, MO.2b 0.71 – 0.91×) | 0.90× |
+| env_follower | 0.86× | 1.01× (A/B 0.81 – 1.08×) | 0.35× | 0.39× | 0.36× |
+| shaper | 0.13× | 0.13× | 0.12× | 0.09× | 0.09× |
+| the four _v variants | 0.54 – 0.87× | 0.61 – 0.69× | 0.32 – 0.61× | ≤ 0.45× | ≤ 0.47× |
+
+On this machine's load every cell is within 1.1× of its twin at 1 voice and below 1.0× with voices in the alternating
+A/B runs; the full-run outliers above 1.0 (schroeder moving / 8v, env_follower moving, onepole_lp const) are cells the
+A/B shows at 0.4 – 0.9× (onepole_lp: up to 1.18× under load in both the MO.2b and the MO.2c build — its JIT and twin both
+take ≈ 2 ns / frame, and the image's ≈ 35 ns per-block cost (passthrough row) is a large share of that). No row is
+worse than MO.2b in the A/B. Re-measure on an idle machine to confirm the one-pole.

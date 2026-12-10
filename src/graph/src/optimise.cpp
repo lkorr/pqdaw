@@ -218,6 +218,7 @@ public:
       }
       refineRates();
     }
+    if (opt_.approximateLoops) approximateLoops();
     if (opt_.fuseMulAdd && fuse() > 0) eliminateDead();
     if (Status s = checkChannels(); !s) return s.error();
     TypedPatch out = emit();
@@ -1030,6 +1031,16 @@ private:
       return false;
     }
     if (at == A_.mux) {
+      // MO.2c: mux(gate_to_real(b), x, y) → select(b, y, x): the index is exactly 0 or 1, so the mux picks y where b
+      // holds and x elsewhere — one blend on the mask instead of a convert, a compare and a blend (Math's if(c, x, y)).
+      if (nodes_[n].nIn == 3 && ownerAtom(a, A_.gateToReal) && in(n, 1) != kNone && in(n, 2) != kNone) {
+        const uint32_t bb = in(owner(a), 0);
+        if (bb != kNone && outT_[bb].kind == Kind::Bool && outT_[bb].width == outT_[out(n)].width) {
+          const uint32_t x = in(n, 1), y = in(n, 2);
+          rewrite(n, A_.select, {bb, y, x});
+          return simplified(true);
+        }
+      }
       float idx;
       if (!lit(n, 0, idx)) return false;
       const uint32_t k = detail::muxPick(idx, nodes_[n].nIn - 1u);
@@ -1713,6 +1724,32 @@ private:
       ++st_.reassociated;
     }
     return rewritten;
+  }
+
+  // ---- pass 2c (MO.2c): the transcendental tier of per-sample loops ---------------------------------------------------
+  // optimise.h "Transcendental tiers". An exact tanh / exp inside a feedback SCC that holds a z1 (a loop that runs per
+  // sample) is a scalar CRT call per frame (8-wide SVML per voice group) on the loop's critical path; its fast_ form
+  // is a few inline FMAs and one division, total over the reals, within its documented error (pq/core/fast_math.h:
+  // tanh 4e-7 absolute, exp 2e-7 relative plus the rounding of x·log2 e). Everywhere else the exact form stays: a Block
+  // region computes it vectorised over time (8 frames per SVML call), a Control region once per block.
+  uint32_t approximateLoops() {
+    computeOrder();
+    loopSccs();
+    std::vector<uint8_t> perSample(rcLoop_.size(), 0);
+    for (uint32_t v = 0; v < nodes_.size(); ++v)
+      if (nodes_[v].alive && nodes_[v].kind == NodeKind::Atom && nodes_[v].atom == a_.z1 && rcScc_[v] != kNone && rcLoop_[rcScc_[v]])
+        perSample[rcScc_[v]] = 1;
+    uint32_t changed = 0;
+    for (uint32_t v = 0; v < nodes_.size(); ++v) {
+      WNode& w = nodes_[v];
+      if (!w.alive || w.replaced || w.kind != NodeKind::Atom || rcScc_[v] == kNone || !perSample[rcScc_[v]]) continue;
+      if (w.atom != a_.tanh && w.atom != a_.exp) continue;
+      if (w.nOut != 1 || outT_[out(v)].rate != Rate::Audio) continue;
+      w.atom = w.atom == a_.tanh ? a_.fastTanh : a_.fastExp;
+      ++changed;
+      ++st_.approximated;
+    }
+    return changed;
   }
 
   // ---- checks -------------------------------------------------------------------------------------------------------

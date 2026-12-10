@@ -381,7 +381,9 @@ TEST_CASE("jit: every simple stateful atom inside a per-sample loop (inline per-
     using A = pq::dsp::Atom;
     for (A a : {A::Schmitt, A::Rise, A::Fall, A::Change, A::SrFlipFlop, A::DFlipFlop, A::TFlipFlop, A::Counter,
                 A::ClockDiv, A::Pulse, A::Timer, A::SampleHold, A::Latch, A::Phasor, A::SineHz, A::Mux, A::Demux,
-                A::TanhFast, A::Tanh, A::SinFast, A::Sin, A::Exp, A::ExpFast, A::Z1Read, A::Z1Write}) {
+                A::TanhFast, A::SinFast, A::Sin, A::ExpFast, A::Z1Read, A::Z1Write}) {
+      // (MO.2c, optimise.h "Transcendental tiers": an exact tanh / exp written in a per-sample loop runs as its fast_
+      // form, so the file's tanh and exp are among the TanhFast / ExpFast here.)
       INFO(c.name << " atom " << pq::dsp::kernelInfo(a).name);
       CHECK(std::find(inLoop.begin(), inLoop.end(), a) != inLoop.end());
     }

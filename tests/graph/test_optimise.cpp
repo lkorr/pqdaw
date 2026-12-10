@@ -1059,6 +1059,7 @@ TEST_CASE("optimise: FmVoice's adsr has no audio-rate exp after optimise (select
   Run off;
   OptimiseOptions o = sr48k();
   o.sinkSelects = false;
+  o.approximateLoops = false;  // (MO.2c would make that per-sample exp a fast_exp: the baseline is the program as written)
   optimiseText(off, src, o);
   CHECK(countAt(off.after, "exp", Rate::Audio) == 1);  // the per voice-sample exp the review measured
 

@@ -393,7 +393,9 @@ private:
                       ((pf || voiceSlice) && isSimpleStateful(op.kernel)) || (r.poly == g::Poly::Global && inlineGain(i)) ||
                      // MO.2b: a global z1 in a slice is a lane shift of its input with the state carried (Atom::Z1 in
                      // emitInline), not a kernel call per block
-                     (!pf && r.poly == g::Poly::Global && op.lanes == 1 && op.kernel == Atom::Z1));
+                     (!pf && r.poly == g::Poly::Global && op.lanes == 1 && op.kernel == Atom::Z1) ||
+                     // MO.2c: a global delay line's write and whole-sample reads of a block-constant time
+                     (!pf && !bounded(r) && r.poly == g::Poly::Global && ringInline(i)));
         if (pf) {
           grp_[i] = inline_[i] && !body_[i] ? regionGroup : -1;
           continue;
@@ -483,7 +485,7 @@ private:
         if (perFrame(reg)) return true;
         if (reg.kind != g::RegionKind::Block) return false;
         for (uint32_t i = reg.firstOp; i < reg.firstOp + reg.numOps; ++i)
-          if (!inline_[i]) return false;
+          if (!inline_[i] || ringInline(i)) return false;  // (MO.2c: ring ops address frames from a fused run's start)
         return voice || runCost(reg.firstOp, reg.firstOp + reg.numOps) <= kMaxGlobalChainBlockCost;
       };
       auto isLoop = [&](uint32_t q) { return s_.regions[q].kind == g::RegionKind::Loop; };
@@ -1851,6 +1853,103 @@ private:
   }
 
   // `argsOut`: the input values (Newton's tangent rules read them).
+  // MO.2c: a global delay line's ring ops inline in fused runs (codegen.h): the split write (any interpolation: a store),
+  // and the whole-sample reads with a block-constant time (delay_whole, its split read). Exactly the kernel's arithmetic
+  // (kernels_memory.cpp Delay<Whole>: the time clamped to [1, maxDelay], the tap floor(d + 1/2) back), so the same bits.
+  bool ringKernel(Atom k) const noexcept { return k == Atom::DelayWrite || k == Atom::DelayWhole || k == Atom::DelayReadWhole; }
+  bool ringInline(uint32_t i) const noexcept {
+    const g::Op& op = s_.ops[i];
+    if (op.kind != g::OpKind::Kernel || op.lanes != 1 || !ringKernel(op.kernel) || op.state == g::kNone) return false;
+    if (op.kernel == Atom::DelayWrite) return true;
+    const uint32_t k = op.kernel == Atom::DelayWhole ? 1 : 0;  // the time
+    if (op.numIn <= k || ((op.splMask >> k) & 1u) == 0) return false;
+    return s_.rampOf.empty() || s_.rampOf[op.firstOperand + k] == g::kNone;  // (a ramped time moves within the block)
+  }
+  void emitRing(uint32_t i, const std::vector<Value*>& a, const Frame& fr) {
+    const g::Op& op = s_.ops[i];
+    llvm::Type* i8 = llvm::Type::getInt8Ty(C_);
+    Value* st = statePtr(op.state);
+    auto fieldI = [&](uint64_t off) {
+      return B_.CreateAlignedLoad(i32_, B_.CreateConstInBoundsGEP1_64(i8, st, off), llvm::Align(4));
+    };
+    Value* cap = fieldI(offsetof(dsp::DelayState, capacity));
+    Value* mask = fieldI(offsetof(dsp::DelayState, mask));
+    Value* wp = fieldI(offsetof(dsp::DelayState, writePos));
+    Value* ring = B_.CreateConstInBoundsGEP1_64(i8, st, sizeof(dsp::DelayState));
+    Value* base = B_.CreateAdd(wp, B_.CreateTrunc(B_.CreateSub(fr.t, runT0_), i32_));
+    const unsigned w = fr.w;
+    llvm::Type* vt = vecTy(w);
+    auto ptrsFrom = [&](Value* start) {  // the ring frames (start + k) & mask, k < w
+      llvm::SmallVector<llvm::Constant*, 16> ks;
+      for (unsigned k = 0; k < w; ++k) ks.push_back(llvm::ConstantInt::get(i32_, k));
+      Value* idx = B_.CreateAnd(B_.CreateAdd(B_.CreateVectorSplat(w, start), llvm::ConstantVector::get(ks)), B_.CreateVectorSplat(w, mask));
+      return B_.CreateInBoundsGEP(f32_, ring, B_.CreateZExt(idx, llvm::FixedVectorType::get(i64_, w)));
+    };
+    Value* all = w == 1 ? nullptr : llvm::ConstantVector::getSplat(llvm::ElementCount::getFixed(w), B_.getTrue());
+    Value* lanesOn = fr.mask ? fr.mask : all;
+    // Contiguous (no wrap within the chunk): one vector access; else lane by lane (scatter / gather).
+    auto access = [&](Value* start, auto&& contiguous, auto&& scattered) -> Value* {
+      Value* s0 = B_.CreateAnd(start, mask);
+      Value* p0 = B_.CreateInBoundsGEP(f32_, ring, B_.CreateZExt(s0, i64_));
+      if (w == 1) return contiguous(p0);
+      llvm::BasicBlock* one = llvm::BasicBlock::Create(C_, "ring_contig", F_);
+      llvm::BasicBlock* wrap = llvm::BasicBlock::Create(C_, "ring_wrap", F_);
+      llvm::BasicBlock* done = llvm::BasicBlock::Create(C_, "ring_done", F_);
+      llvm::MDBuilder md(C_);
+      B_.CreateCondBr(B_.CreateICmpULE(B_.CreateAdd(s0, c32(w)), cap), one, wrap, md.createBranchWeights(63, 1));
+      B_.SetInsertPoint(one);
+      Value* r1 = contiguous(p0);
+      llvm::BasicBlock* oneEnd = B_.GetInsertBlock();
+      B_.CreateBr(done);
+      B_.SetInsertPoint(wrap);
+      Value* r2 = scattered(ptrsFrom(start));
+      llvm::BasicBlock* wrapEnd = B_.GetInsertBlock();
+      B_.CreateBr(done);
+      B_.SetInsertPoint(done);
+      if (r1 == nullptr) return nullptr;
+      llvm::PHINode* phi = B_.CreatePHI(vt, 2);
+      phi->addIncoming(r1, oneEnd);
+      phi->addIncoming(r2, wrapEnd);
+      return phi;
+    };
+    if (op.kernel != Atom::DelayReadWhole) {  // the write (delay_whole writes its frames first, then reads)
+      Value* x = a[0];
+      access(
+          base,
+          [&](Value* p) -> Value* {
+            if (fr.mask) B_.CreateMaskedStore(x, p, llvm::Align(4), fr.mask);
+            else B_.CreateAlignedStore(x, p, llvm::Align(4));
+            return nullptr;
+          },
+          [&](Value* ps) -> Value* {
+            B_.CreateMaskedScatter(x, ps, llvm::Align(4), lanesOn);
+            return nullptr;
+          });
+    }
+    if (op.kernel == Atom::DelayWrite) return;
+    Value* t = a[op.kernel == Atom::DelayWhole ? 1 : 0];
+    if (w > 1) t = B_.CreateExtractElement(t, uint64_t{0});
+    Value* maxD = B_.CreateAlignedLoad(f32_, B_.CreateConstInBoundsGEP1_64(i8, st, offsetof(dsp::DelayState, maxDelay)), llvm::Align(4));
+    Value* one = llvm::ConstantFP::get(f32_, 1.0);
+    Value* d = B_.CreateSelect(B_.CreateFCmpOGT(t, one), t, one);
+    d = B_.CreateSelect(B_.CreateFCmpOLT(d, maxD), d, maxD);
+    Value* n = B_.CreateFPToSI(B_.CreateUnaryIntrinsic(llvm::Intrinsic::floor, B_.CreateFAdd(d, llvm::ConstantFP::get(f32_, 0.5))), i32_);
+    Value* y = access(
+        B_.CreateSub(base, n),
+        [&](Value* p) -> Value* { return B_.CreateAlignedLoad(vt, p, llvm::Align(4)); },
+        [&](Value* ps) -> Value* { return B_.CreateMaskedGather(vt, ps, llvm::Align(4), all, llvm::PoisonValue::get(vt)); });
+    write(i, 0, y, fr);
+  }
+  // After a fused run over n frames: each inline ring write moves its line's write position on by n.
+  void advanceRings(uint32_t a, uint32_t b, Value* n) {
+    llvm::Type* i8 = llvm::Type::getInt8Ty(C_);
+    for (uint32_t i = a; i < b; ++i) {
+      if (!ringInline(i) || s_.ops[i].kernel == Atom::DelayReadWhole) continue;
+      Value* p = B_.CreateConstInBoundsGEP1_64(i8, statePtr(s_.ops[i].state), offsetof(dsp::DelayState, writePos));
+      B_.CreateAlignedStore(B_.CreateAdd(B_.CreateAlignedLoad(i32_, p, llvm::Align(4)), B_.CreateTrunc(n, i32_)), p, llvm::Align(4));
+    }
+  }
+
   void emitInline(uint32_t i, const Frame& fr, std::vector<Value*>* argsOut = nullptr) {
     const g::Op& op = s_.ops[i];
     const auto ins = s_.inputs(op);
@@ -1919,7 +2018,15 @@ private:
         return;
       case Atom::Clip: out(v.min(v.max(a[0], a[1]), a[2])); return;
       case Atom::Lerp: out(v.fma(a[2], v.sub(a[1], a[0]), a[0])); return;
-      case Atom::Select: out(v.select(a[0], a[1], a[2])); return;
+      case Atom::Select: {
+        // MO.2c: a select of two LOADED values (ramp buffers, inputs) stays a select of values: freeze (no code) keeps
+        // instcombine from turning it into a load of a selected address, which in a per-sample loop puts compare →
+        // address → load on the loop-carried chain (the envelope follower's ga / gr while its knob moves: 15 cycles
+        // a frame instead of 9).
+        auto keep = [&](Value* x) { return llvm::isa<llvm::LoadInst>(x) ? B_.CreateFreeze(x) : x; };
+        out(v.select(a[0], keep(a[1]), keep(a[2])));
+        return;
+      }
       case Atom::MulAdd: out(v.fma(a[0], a[1], a[2])); return;
       // ---- logic ----
       case Atom::And: out(v.band(a[0], a[1])); return;
@@ -1950,6 +2057,10 @@ private:
       default: break;
     }
     // ---- stateful (one frame per evaluation) ----
+    if (ringInline(i)) {
+      emitRing(i, a, fr);
+      return;
+    }
     const uint32_t sp = op.state;
     switch (op.kernel) {
       case Atom::Gain:
@@ -2863,11 +2974,13 @@ private:
       llvm::BasicBlock* done = llvm::BasicBlock::Create(C_, "gains_after", F_);
       B_.CreateCondBr(settled, fast, slow);
       B_.SetInsertPoint(slow);
+      runT0_ = t0;
       forLoop(c64(0), n, 1, [&](Value* f) {
         Map m;
         const Frame fr{B_.CreateAdd(t0, f, "", true, true), 1, &m, true};
         for (uint32_t i = a; i < b; ++i) emitInline(i, fr);
       });
+      advanceRings(a, b, n);
       B_.CreateBr(done);
       B_.SetInsertPoint(fast);
       emitFusedRun(a, b, t0, n);
@@ -2906,6 +3019,7 @@ private:
       for (uint32_t i = a; i < b; ++i)
         for (unsigned c = 0; c < chunks; ++c) emitInline(i, frs[c]);
     };
+    runT0_ = t0;
     Value* done = c64(0);
     if (u > 1) {
       Value* nu = B_.CreateAnd(n, c64(~(u * chunk - 1)));
@@ -2922,6 +3036,7 @@ private:
       Value* mask = B_.CreateICmpSLT(lanesIdx, B_.CreateVectorSplat(8, B_.CreateTrunc(B_.CreateSub(n, k), i32_)));
       bodyAt(B_.CreateAdd(t0, k, "", true, true), 1, mask);
     });
+    advanceRings(a, b, n);
   }
 
   // A Control region (t = 0, 8 lanes) or one frame of a per-sample Loop region: ops and solve blocks in order.
@@ -3256,6 +3371,7 @@ private:
   std::unordered_map<const void*, uint32_t> partSlots_;    // its pointers → slot − partSlotBase_
   uint32_t rampZone_ = 0;  // the first ramp buffer when the ramp buffers are the last ones (else the buffer count)
   Value *group32_ = nullptr, *frames64_ = nullptr, *group64_ = nullptr, *group1_64_ = nullptr, *lane64_ = nullptr;
+  Value* runT0_ = nullptr;  // MO.2c: the first frame of the fused run being emitted (ring ops address frames from it)
   std::map<uint32_t, Value*> framesF_;  // TMM.6: regionFrames(), per oversample factor
   Value* meterOn_ = nullptr;  // i1: this block is metered (T4.5)
   llvm::AllocaInst *kargs_ = nullptr, *inArr_ = nullptr, *outArr_ = nullptr, *slot_ = nullptr;

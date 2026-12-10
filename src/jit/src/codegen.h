@@ -49,6 +49,11 @@
 //       of VOICE runs (T1b.2): one frame of voices per chunk, so they are inline like in a per-sample loop, their
 //       state carried in registers through the run's loop; and (MO.2b) a GLOBAL z1: a lane shift of its input chunk,
 //       [state, x0 … x6], the state the chunk's last existing frame (a run holding one is not interleaved).
+//       MO.2c: a global delay line's split write and its whole-sample reads (delay_whole, its split read) of a block-
+//       constant time (a pattern operand, not ramped) are inline too: one vector store / load per chunk at the frame's
+//       ring position (the run's first frame + the chunk offset; a scatter / gather where the chunk wraps), the write
+//       position moved on by the run's frames after it. Such regions join no per-frame chain and no run-time bounded
+//       loop (those address frames per frame / ask the read op's kernel). The same bits as the kernels.
 //   Run-time bounded loops (FD.1b, graph::Region::numBounds; schedule.h "Run-time bounds"): a global Loop region whose
 //   sub-block is asked of its cut delay lines while it runs (a call of dsp::findDelayAge per line with the read op's
 //   own arguments, at most 16 times a block beyond once per 64 frames). The region is generated in BOTH forms — as

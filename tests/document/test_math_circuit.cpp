@@ -242,7 +242,10 @@ Histogram program(std::string_view text) {
     // (MX.15: a delay's time n / sr is a constant the compiler folds — sr and its div schedule nothing)
     const auto isSr = [&](int32_t i) { return i >= 0 && prog.nodes[static_cast<size_t>(i)].atom == "sr"; };
     if (a.kind == MathAtom::Kind::Atom && (a.atom == "sr" || (a.atom == "div" && isSr(a.in[1])))) continue;
-    if (a.kind == MathAtom::Kind::Atom) ++h[std::string(a.atom)];
+    // (MO.2c, pq/graph/optimise.h: a mux whose index is a comparison read as a number — Math's if and its division
+    // guard — schedules as a select on the comparison, the same count)
+    const bool gateIndex = a.atom == "mux" && a.in[0] >= 0 && prog.nodes[static_cast<size_t>(a.in[0])].gate;
+    if (a.kind == MathAtom::Kind::Atom) ++h[gateIndex ? std::string("select") : std::string(a.atom)];
     if (a.kind == MathAtom::Kind::SoftClip) {
       h["clip"] += 1, h["sub"] += 1, h["abs"] += 1, h["div"] += 1, h["add"] += 2;
     }
@@ -476,7 +479,7 @@ TEST_CASE("MX.9 scheduled atoms: what the engine runs for an equation split into
            {"(A + B) * (A + B)", "add:1 mul:1"},               // the shared module is one add
            {"sin(A) * sin(A)", "mul:1 sin:1"},
            {"A ^ 3", "mul:2"},
-           {"A / B", "abs:1 div:1 lt:1 mux:1"},
+           {"A / B", "abs:1 div:1 lt:1 select:1"},
            {"A / (1 + abs(B))", "abs:1 add:1 div:1"},   // the divisor's bound is known across the modules: no guard
            {"sqrt(abs(A))", "abs:1 sqrt:1"},              // sqrt's max(0, ·) of a value never below 0 goes
            {"sqrt(A * A + B * B)", "mul:1 muladd:1 sqrt:1"},
@@ -488,9 +491,9 @@ TEST_CASE("MX.9 scheduled atoms: what the engine runs for an equation split into
            {"abs(-A)", "abs:1"},
            {"abs(abs(A))", "abs:1"},
            {"abs(A * A)", "mul:1"},
-           {"if(A > B, A, B)", "gt:1 mux:1"},             // the gate is tested once
-           {"if(A == B, 1, -1)", "abs:1 le:1 mux:1 sub:1"},
-           {"if(A and B, C, D)", "gt:1 min:1 mux:1"},
+           {"if(A > B, A, B)", "gt:1 select:1"},             // the gate is tested once
+           {"if(A == B, 1, -1)", "abs:1 le:1 select:1 sub:1"},
+           {"if(A and B, C, D)", "gt:1 min:1 select:1"},
            {"A * (B > 0.5)", "gt:1 mul:1"},
            {"(A > B) * 2 - 1", "gt:1 muladd:1"},
            {"softclip(softclip(A) + B)", "abs:2 add:5 clip:2 div:2 sub:2"},
