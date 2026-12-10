@@ -138,7 +138,8 @@ dsp::Curve vcaCurve(double min = -20000.0, double max = 20000.0, double zone = 0
 // In → the engine's chain input, its `out` → Out, with a panel that reproduces the engine's old face from elements:
 //   Wavetable    the rich elements "drawtools" (mode switch, draw tools, basic shapes), "harmonics" (the harmonic
 //                editor), "wavetable" (the table display with the position slider and its keyframe markers) and
-//                "warpmode" (the warp-mode glyphs and the oversampling cell), bound to the engine's DATA; the phase
+//                "warpmode" (the warp-mode glyphs) and WT.4 "wtbuttons" (Print, the oversampling cell, the shaping
+//                panel's toggle: the panel floats from it), bound to the engine's DATA; the phase
 //                slider and the fold / warp / sync knobs generic elements bound to its controls
 //   Envelope     "envelope" (the shape with its breakpoints and bends) bound to the engine's data; the amount slider a
 //                generic slider; TD.2: `tabs` Gate | Trigger under the shape, bound to the engine's setting Mode

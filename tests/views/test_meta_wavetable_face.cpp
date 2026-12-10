@@ -433,7 +433,7 @@ TEST_CASE("wavetable face (WT.3): golden meta-wavetable-shaping — the shaping 
     MetaFace& f = rig.canvas->faceAt(0);
     FacePointer e;
     e.kind = FacePointer::Kind::Down;
-    e.local = {187.0f, 209.0f};
+    e.local = {180.0f, 233.5f};
     REQUIRE(f.onPointer(e));
     e.kind = FacePointer::Kind::Up;
     (void)f.onPointer(e);
@@ -702,31 +702,73 @@ TEST_CASE("wavetable face: position, phase and knob drags at zoom 0.1 and 1.5 �
   }
 }
 
-TEST_CASE("wavetable face (WT.2): Print bakes the shaping into the data and resets the knobs — one undo step, the same "
-          "table") {
+TEST_CASE("wavetable face (WT.4): Print bakes only the frame the position reads — a sine at both ends, warp up, position "
+          "at the far end: the far end holds the warped sine, the near end stays a sine; one undo step — real dispatch") {
   WtUi u;
   u.frame(1.5);
-  // Shape the demo table (three keyframes): fold up, warp down, a little sync — each a drag on its knob.
-  Vec2 a = u.at(38.0f, 212.0f);
-  u.d.drag(a, {a.x, a.y - 30.0f}, 6);
-  a = u.at(89.0f, 212.0f);
-  u.d.drag(a, {a.x, a.y + 15.0f}, 6);
-  a = u.at(140.0f, 212.0f);
-  u.d.drag(a, {a.x, a.y - 10.0f}, 6, mod::kShift);
-  const double fold = u.value("fold"), warp = u.value("warp"), sync = u.value("sync");
-  REQUIRE(fold > 0.0);
-  REQUIRE(warp != 0.0);
-  REQUIRE(sync > 0.0);
-  const meta::WavetableData before = u.data();
-  // The table as it plays before: the type's own job from the state.
-  auto tableOf = [&]() {
+  // The user's table: a sine at both ends; the position at the far end (document edits), then warp up (a knob drag).
+  meta::WavetableData sines;
+  sines.keyframes.push_back({0.0f, basic(dsp::BasicCycle::Sine)});
+  sines.keyframes.push_back({1.0f, basic(dsp::BasicCycle::Sine)});
+  sines.gaps = {dsp::GapMode::Spectral};
+  const meta::DataPtr sineData = meta::wavetableData(sines);
+  auto run = [&](const doc::ops::EditResult& e) {
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+    REQUIRE(u.ctx.store().dispatch(e->command).ok());
+  };
+  run(doc::ops::setMetaData(*u.ctx.doc(), u.wave, "", "wavetable", sineData));
+  run(doc::ops::setMetaParamValue(*u.ctx.doc(), u.wave, "", "wavetable", "position", 1.0));
+  for (int i = 0; i < 3; ++i) u.d.step();
+  const Vec2 a = u.at(89.0f, 212.0f);
+  u.d.drag(a, {a.x, a.y - 25.0f}, 6);
+  const double warp = u.value("warp");
+  REQUIRE(warp > 0.2);
+  // Print: a click on the button (the top of the stack right of the knobs) — one undo step.
+  const size_t h0 = u.history();
+  u.d.click(u.at(180.0f, 202.5f));
+  CHECK(u.history() == h0 + 1);
+  CHECK(u.value("warp") == 0.0);
+  CHECK(u.value("position") == 1.0);
+  // Data: two keyframes; the near one bit for bit the sine, the far one the warped sine.
+  const meta::WavetableData after = u.data();
+  REQUIRE(after.keyframes.size() == 2u);
+  CHECK(after.keyframes[0].cycle == sines.keyframes[0].cycle);
+  CHECK(after.keyframes[1].cycle != sines.keyframes[1].cycle);
+  CHECK(after.keyframes[1].position == 1.0f);
+  // Rendered: the face's own preview (the sounding frames, what it draws with no engine) and the table the audio side
+  // builds from the state.
+  wt::Model shaped, printed, plain;
+  wt::Bake bent;
+  bent.warp = static_cast<float>(warp);
+  REQUIRE(shaped.update(sineData, bent));
+  REQUIRE(printed.update(u.dev().metaAt("")->data, {}));
+  REQUIRE(plain.update(sineData, {}));
+  const uint32_t last = printed.frames() - 1;
+  REQUIRE(last == shaped.frames() - 1);
+  auto worst = [](std::span<const float> x, std::span<const float> y) {
+    double w = 0.0;
+    for (size_t i = 0; i < x.size(); ++i) w = std::max(w, static_cast<double>(std::fabs(x[i] - y[i])));
+    return w;
+  };
+  const std::vector<float> s0(printed.soundFrame(0).begin(), printed.soundFrame(0).end());
+  const std::vector<float> sl(printed.soundFrame(last).begin(), printed.soundFrame(last).end());
+  const std::vector<float> p0(plain.soundFrame(0).begin(), plain.soundFrame(0).end());
+  const std::vector<float> pl(plain.soundFrame(last).begin(), plain.soundFrame(last).end());
+  const std::vector<float> bl(shaped.soundFrame(last).begin(), shaped.soundFrame(last).end());
+  MESSAGE("preview: near end vs sine " << worst(s0, p0) << ", far end vs warped " << worst(sl, bl) << ", far end vs sine "
+                                       << worst(sl, pl));
+  CHECK(worst(s0, p0) <= 1e-5);   // the near end: still the sine
+  CHECK(worst(sl, bl) <= 1e-3);   // the far end: the warped sine (the preview bakes the shaping at display resolution)
+  CHECK(worst(sl, pl) > 0.05);    // ... which is not a sine
+  // The engine's table from the state (the type's own job): frame 0 is the sine table's, the last the shaped one's.
+  auto tableOf = [&](const meta::DataPtr& data, double w) {
     std::vector<double> params(wtType().params.size());
-    for (size_t i = 0; i < params.size(); ++i)
-      params[i] = doc::metaParamValue(u.dev(), "", wtType(), i);
+    for (size_t i = 0; i < params.size(); ++i) params[i] = doc::metaParamValue(u.dev(), "", wtType(), i);
+    params[meta::kWtWarp] = w;
     const std::vector<double> settings = doc::metaSettings(u.dev(), "", wtType());
     meta::TableSource src;
-    src.data = u.dev().metaAt("")->data;
-    src.dataHash = meta::dataHash(*src.data);
+    src.data = data;
+    src.dataHash = meta::dataHash(*data);
     src.params = params;
     src.settings = settings;
     meta::TableJob j;
@@ -736,38 +778,19 @@ TEST_CASE("wavetable face (WT.2): Print bakes the shaping into the data and rese
     REQUIRE(t.ok());
     return std::move(t.value());
   };
-  const dsp::FrameTable t0 = tableOf();
-  // Print: one click, one undo step.
-  const size_t h0 = u.history();
-  u.d.click(u.at(186.5f, 233.0f));
-  CHECK(u.history() == h0 + 1);
-  CHECK(u.value("fold") == 0.0);
-  CHECK(u.value("warp") == 0.0);
-  CHECK(u.value("sync") == 0.0);
-  const meta::WavetableData after = u.data();
-  CHECK(after.keyframes.size() == meta::kWtDefaultFrames);  // a keyframe per dense frame
-  // What plays at the lowest level (and what the face draws with no voice) is the same table.
-  const dsp::FrameTable t1 = tableOf();
-  REQUIRE(t1.frames() == t0.frames());
-  double worst = 0.0;
-  for (uint32_t f = 0; f < t0.frames(); ++f) {
-    const auto x = t0.row(f, 0), y = t1.row(f, 0);
-    for (size_t i = 0; i < x.size(); ++i) worst = std::max(worst, static_cast<double>(std::fabs(x[i] - y[i])));
-  }
-  MESSAGE("print: level 0 before vs after " << worst);
-  CHECK(worst <= 2e-5);
-  // Undo: the shaping and the data back as they were.
+  const dsp::FrameTable tNow = tableOf(u.dev().metaAt("")->data, 0.0), tShaped = tableOf(sineData, warp),
+                        tSine = tableOf(sineData, 0.0);
+  const uint32_t tl = tNow.frames() - 1;
+  CHECK(worst(tNow.row(0, 0), tSine.row(0, 0)) <= 2e-6);
+  CHECK(worst(tNow.row(tl, 0), tShaped.row(tl, 0)) <= 2e-5);
+  // Undo: the warp and the sines back.
   REQUIRE(u.ctx.undo());
-  CHECK(u.value("fold") == fold);
   CHECK(u.value("warp") == warp);
-  CHECK(u.value("sync") == sync);
-  CHECK(u.data().keyframes.size() == before.keyframes.size());
+  CHECK(u.data().keyframes[1].cycle == sines.keyframes[1].cycle);
   // Nothing to print at the defaults: no step.
-  u.d.doubleClick(u.at(38.0f, 212.0f));
   u.d.doubleClick(u.at(89.0f, 212.0f));
-  u.d.doubleClick(u.at(140.0f, 212.0f));
   const size_t h1 = u.history();
-  u.d.click(u.at(186.5f, 233.0f));
+  u.d.click(u.at(180.0f, 202.5f));
   CHECK(u.history() == h1);
 }
 
@@ -782,7 +805,7 @@ TEST_CASE("wavetable face (WT.3): the shaping panel — opens below the face, it
   CHECK(std::string(c.info().title) != "Drive");
   // The toggle opens it (view state: no undo step).
   size_t h0 = u.history();
-  u.d.click(u.at(187.0f, 209.0f));
+  u.d.click(u.at(180.0f, 233.5f));
   CHECK(u.history() == h0);
   for (int i = 0; i < 3; ++i) u.d.step();
   CHECK(c.cursorAt(u.at(89.0f, knobY)) == Cursor::ResizeNS);
@@ -805,7 +828,7 @@ TEST_CASE("wavetable face (WT.3): the shaping panel — opens below the face, it
   CHECK(u.history() == h0 + 4);
   CHECK(u.value("bias") == 0.0);
   // Print bakes pd and drive too and resets them.
-  u.d.click(u.at(186.5f, 233.0f));
+  u.d.click(u.at(180.0f, 202.5f));
   CHECK(u.history() == h0 + 5);
   CHECK(u.value("pd") == 0.0);
   CHECK(u.value("drive") == 0.0);
@@ -893,10 +916,10 @@ TEST_CASE("wavetable face: warp mode, keyframe select / move / snap / add / dele
   CHECK(u.history() == h0 + 2);
   CHECK(u.setting("mode") == 0.0);
   // The oversampling cell cycles auto → x2 → … (one undo step per click).
-  u.d.click(u.at(164.0f, 233.0f));
+  u.d.click(u.at(180.0f, 218.0f));
   CHECK(u.history() == h0 + 3);
   CHECK(u.setting("os") == 1.0);
-  for (int i = 0; i < 4; ++i) u.d.click(u.at(164.0f, 233.0f));
+  for (int i = 0; i < 4; ++i) u.d.click(u.at(180.0f, 218.0f));
   CHECK(u.setting("os") == 0.0);
 }
 

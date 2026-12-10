@@ -36,9 +36,10 @@
 //              double-click on the track adds a keyframe from the frame there, Delete removes the selected one but
 //              never the last) and a glyph per gap toggling spectral ↔ crossfade
 //   below      the phase slider (the phase input's base value; per-voice ticks when the input is wired)
-//   bottom     fold / warp / sync knobs, the warp mode as a 3-glyph switch under the warp knob; WT.2: "print" bakes
-//              the shaping into the data (meta::wavetablePrint: a keyframe per dense frame) and resets the shaping
-//              knobs, one undo step
+//   bottom     fold / warp / sync knobs, the warp mode as a 3-glyph switch under the warp knob; WT.4: right of them a
+//              stack of outlined buttons — Print (WT.2: bakes the shaping into the frame the position reads,
+//              meta::wavetablePrint, and resets the shaping knobs, one undo step), the oversampling cell, and "Shape ▾"
+//              (WT.3: opens / closes the shaping panel; lit while it is open or one of its knobs is in use)
 //
 // The EDITED KEYFRAME (harmonics, drawing, basic shapes) is the selected one (a marker click selects). Once the
 // position slider has been dragged, it is the keyframe at the position instead — and with the position between
@@ -55,7 +56,7 @@
 // the link off the audio thread, data edits are the MetaData class. The warp mode is a setting (one compile, as every
 // setting; TMM.8's live path reads it). TMM.8-fix: the Phase / Shape switch sets the mode (a setting: one compile);
 // in Shape mode the display's x axis is the input's table position u = (x + 1)/2 and the dots sit at it (the kernel's
-// voice tap). The small cell right of the sync glyph cycles the `os` setting (auto, ×2, ×4, ×8, ×16).
+// voice tap). The stack's middle button cycles the `os` setting (auto, ×2, ×4, ×8, ×16).
 //
 // World units (204 × 248): see the layout constants below.
 
@@ -183,14 +184,16 @@ Rect warpCell(uint32_t i) noexcept {
   const float x0 = kKnobX[1] - total * 0.5f + static_cast<float>(i) * (kWarpCellW + kCellGap);
   return {x0, kWarpCellY0, x0 + kWarpCellW, kWarpCellY1};
 }
-// TMM.8-fix: the oversampling cell, right of the sync knob's glyph.
-constexpr Rect kOsCell{156.0f, 227.0f, 172.0f, 239.0f};
-// WT.2: Print, right of the oversampling cell.
-constexpr Rect kPrintCell{175.0f, 227.0f, 198.0f, 239.0f};
-// WT.3: the shaping panel's toggle (above Print) and the panel: a floating strip under the face (over the face's bottom
-// when the host has no room around it) with a knob each for phase distortion, drive and bias, in the face's knob
-// columns.
-constexpr Rect kMoreCell{178.0f, 202.0f, 196.0f, 216.0f};
+// WT.4: the BUTTON STACK right of the knob row — outlined buttons, their labels inside: Print (WT.2) on top, the
+// oversampling cell (TMM.8-fix) under it, the shaping panel's toggle (WT.3) at the bottom. Its own panel section
+// (engine_elements.cpp "wtbuttons") so the Wavetable module's panel and every embed of it show it.
+constexpr Rect kPrintCell{161.0f, 196.0f, 199.0f, 209.0f};
+constexpr Rect kOsCell{161.0f, 211.5f, 199.0f, 224.5f};
+constexpr Rect kMoreCell{161.0f, 227.0f, 199.0f, 240.0f};
+constexpr float kButtonText = 8.0f;
+constexpr uint32_t kButtonLabels = 7;  // Print, the five oversampling texts, Shape
+// WT.3: the shaping panel: a floating strip under the face (over the face's bottom when the host has no room around
+// it) with a knob each for phase distortion, drive and bias, in the face's knob columns.
 constexpr float kPanelH = 56.0f, kPanelGap = 3.0f;
 constexpr float kPanelKnobDy = 22.0f, kPanelLabelDy = 45.0f;  // from the panel's top
 constexpr bool isKnobPart(int32_t p) noexcept { return p >= kFoldPart && p <= kBiasPart; }
@@ -655,6 +658,7 @@ public:
     return Rect{0.0f, kH + kPanelGap, kW, kH + kPanelGap + kPanelH};
   }
   void setPopupOverFace(bool on) override { panelOver_ = on; }
+  std::optional<Vec2> popupOwner() const noexcept override { return centreOf(kMoreCell); }  // WT.4: the toggle
   // A panel knob's centre while the panel is open.
   std::optional<Vec2> panelKnob(int32_t part) const noexcept {
     const std::optional<Rect> r = popupRect();
@@ -1130,26 +1134,44 @@ private:
     static constexpr Glyph kTools[kToolCount] = {Glyph::Pencil, Glyph::Line, Glyph::Curve, Glyph::Nodes};
     for (uint32_t i = 0; i < kToolCount; ++i)
       cell(toolCell(i), static_cast<uint32_t>(tool_) == i + 1, kTool0 + static_cast<int32_t>(i), kTools[i], 3.6f, 3.6f);
-    {  // TMM.8-fix: the oversampling setting as text ("os" = auto, else the factor)
+    // WT.4: the button stack — an outline (brighter when hovered), the body inside, lit when on; the label's size
+    // fitted to the button (never clipped), `extra` units beside it left for a glyph. Returns the label's right end.
+    // The labels' widths are measured once per scale (a live layer: no text shaping per paint for them).
+    static constexpr std::string_view kLabels[kButtonLabels] = {"Print", "os auto", "os x2", "os x4", "os x8", "os x16", "Shape"};
+    if (labelScale_ != p.transform().scale) {
+      labelScale_ = p.transform().scale;
+      for (uint32_t i = 0; i < kButtonLabels; ++i) labelW_[i] = p.textWidth(kLabels[i], kButtonText);
+    }
+    auto button = [&](const Rect& r, int32_t part, bool on, uint32_t label, float extra) {
+      const bool hov = hovered_ == part;
+      p.roundedRect(r, 3.0f, hov ? ui::mulAlpha(th.face.handle, 0.75f) : th.face.track);
+      const Rect in{r.x0 + 1.0f, r.y0 + 1.0f, r.x1 - 1.0f, r.y1 - 1.0f};
+      p.roundedRect(in, 2.0f, th.face.body);
+      if (on || hov) p.roundedRect(in, 2.0f, on ? lit : th.face.hover);
+      const float room = (r.x1 - r.x0) - 5.0f - extra;
+      const float w = labelW_[label];
+      const float px = w > room && w > 0.0f ? kButtonText * room / w : kButtonText;
+      const float tw = w * px / kButtonText;
+      const Vec2 c = centreOf(r);
+      const float x0 = c.x - 0.5f * (tw + extra);
+      p.textAligned({x0, c.y}, kLabels[label], px, on ? th.face.value : th.face.handle, 0.0f);
+      return Vec2{x0 + tw, c.y};
+    };
+    (void)button(kPrintCell, kPrintPart, false, 0, 0.0f);
+    {  // TMM.8-fix: the oversampling setting ("os auto", else the factor)
       const auto os = static_cast<int32_t>(std::round(target().setting(meta::kWtOversampling)));
-      const bool hov = hovered_ == kOsPart;
-      p.roundedRect(kOsCell, 3.0f, hov ? th.face.hover : 0);
-      static constexpr const char* kOsText[5] = {"os", "x2", "x4", "x8", "x16"};
-      p.text(centreOf(kOsCell), kOsText[std::clamp(os, 0, 4)], 6.5f, os > 0 ? th.face.value : th.face.handle);
+      (void)button(kOsCell, kOsPart, os > 0, 1u + static_cast<uint32_t>(std::clamp(os, 0, 4)), 0.0f);
     }
-    {  // WT.2: Print
-      p.roundedRect(kPrintCell, 3.0f, hovered_ == kPrintPart ? th.face.hover : 0);
-      p.text(centreOf(kPrintCell), "print", 6.0f, th.face.handle);
-    }
-    {  // WT.3: the shaping panel's toggle: a chevron (down: opens below; up: closes), lit while a panel control is away
-       // from its default
+    {  // WT.3: the shaping panel's toggle, "Shape" and a chevron (down: opens below; up: closes), lit while the panel is
+       // open or one of its controls is away from its default
       const bool shaped = param(meta::kWtPd) != 0.0 || param(meta::kWtDrive) != 0.0 || param(meta::kWtBias) != 0.0;
-      p.roundedRect(kMoreCell, 3.0f, hovered_ == kMorePart ? th.face.hover : (panelOpen_ ? th.face.track : 0));
-      const Vec2 c = centreOf(kMoreCell);
-      const float dy = panelOpen_ ? -1.6f : 1.6f;
-      const Rgba col = shaped ? th.face.value : th.face.handle;
-      p.line({c.x - 4.0f, c.y - dy}, {c.x, c.y + dy}, 1.4f, col);
-      p.line({c.x, c.y + dy}, {c.x + 4.0f, c.y - dy}, 1.4f, col);
+      constexpr float kChevW = 6.0f, kChevGap = 3.0f;
+      const bool on = panelOpen_ || shaped;
+      const Vec2 e = button(kMoreCell, kMorePart, on, kButtonLabels - 1, kChevW + kChevGap);
+      const float cx = e.x + kChevGap + 0.5f * kChevW, dy = panelOpen_ ? -1.4f : 1.4f;
+      const Rgba col = on ? th.face.value : th.face.handle;
+      p.line({cx - 0.5f * kChevW, e.y - dy}, {cx, e.y + dy}, 1.3f, col);
+      p.line({cx, e.y + dy}, {cx + 0.5f * kChevW, e.y - dy}, 1.3f, col);
     }
     static constexpr Glyph kWarps[3] = {Glyph::Bend, Glyph::Mirror, Glyph::PulseWidth};
     const auto wm = static_cast<int32_t>(std::round(target().setting(meta::kWtWarpMode)));
@@ -1649,9 +1671,10 @@ private:
   }
   void publishEdit() { target().setData(meta::wavetableData(dragData_)); }
 
-  // WT.2: Print — the table as it plays now, its shaping baked in (meta::wavetablePrint: a keyframe per dense frame),
-  // as the data, and every bakeable control (the shaping) back at its default: one undo step. Built at the rate of the
-  // table the audio side plays (the face's own model: 48 kHz).
+  // WT.2 / WT.4: Print — the shaping baked into the frame the position reads (meta::wavetablePrint: that keyframe's
+  // cycle, or a new keyframe there; every other keyframe untouched) and every bakeable control (the shaping) back at
+  // its default: one undo step. Built at the rate of the table the audio side plays (the face's own model: 48 kHz).
+  // The printed keyframe becomes the selected one.
   void print() {
     MetaTarget& tg = target();
     if (!tg.editable()) return;
@@ -1662,16 +1685,16 @@ private:
     const double rate = heard_.active() ? heard_.table()->layout().sampleRate : 48000.0;
     auto printed = meta::wavetablePrint(tg.data(), params, settings, rate);
     if (!printed) {
-      tg.notice("Nothing to print: the shaping knobs are at their defaults");
+      tg.notice(printed.error().message.starts_with("nothing to print") ? "Nothing to print: the shaping knobs are at their defaults"
+                                                                        : std::string_view(printed.error().message));
       return;
     }
-    tg.begin("Print Wavetable");
-    tg.setData(meta::wavetableData(*printed));
+    tg.begin("Print Wavetable Frame");
+    tg.setData(meta::wavetableData(printed->data));
     for (size_t i = 0; i < t.params.size(); ++i)
       if (t.params[i].bakeable && params[i] != t.params[i].def) tg.set(i, t.params[i].def);
     tg.end();
-    selected_ = 0;
-    atPosition_ = true;  // edits follow the position (the printed table has a keyframe per frame)
+    selected_ = static_cast<int32_t>(printed->keyframe);
   }
 
   // State read from the target (mutable: refreshed from const paths such as the static layers and the tile key).
@@ -1708,6 +1731,8 @@ private:
   bool begun_ = false;
   bool panelOpen_ = false;  // WT.3: the shaping panel (view state: not undoable)
   bool panelOver_ = false;  // ... drawn over the face's bottom (the host has no room around it)
+  float labelScale_ = -1.0f;                // WT.4: the button labels' widths (world units) at this scale
+  std::array<float, kButtonLabels> labelW_{};
   bool keyFocus_ = false;     // the last press was on the face's position slider, markers or draw controls: it takes keys
   bool markerFocus_ = false;  // ... on the position slider or a marker: Delete removes the selected keyframe
   float dragT_ = 0.0f;
@@ -2394,12 +2419,13 @@ void WavetableFace::describe(int32_t part, std::string& title, std::string& body
                   value(meta::kWtBias));
   } else if (part == kMorePart) {
     title = "Shaping";
-    std::snprintf(buf, sizeof buf, "%s the panel with phase distortion, drive and bias.", panelOpen_ ? "Closes" : "Opens");
+    std::snprintf(buf, sizeof buf, "%s the panel with phase distortion, drive and bias (lit while it is open or one of "
+                                   "them is in use).", panelOpen_ ? "Closes" : "Opens");
   } else if (part == kPrintPart) {
     title = "Print";
-    std::snprintf(buf, sizeof buf, "Bakes the shaping (fold, warp, sync, phase distortion, drive, bias) into the "
-                                   "wavetable and resets those knobs, so the printed wave can be shaped again from "
-                                   "neutral. One undo step.");
+    std::snprintf(buf, sizeof buf, "Bakes the shaping (fold, warp, sync, phase distortion, drive, bias) into this frame "
+                                   "(the one the position reads: its keyframe, or a new keyframe there) and resets those "
+                                   "knobs; every other keyframe stays as it was. One undo step.");
   } else if (part == kOsPart) {
     title = "Oversampling";
     std::snprintf(buf, sizeof buf, "%s. Modulated fold / warp / sync and Shape mode run oversampled. Click to change.",

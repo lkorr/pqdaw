@@ -22,8 +22,10 @@
 #include "../ui/golden_check.h"
 #include "pq/document/devices.h"
 #include "pq/document/edit_ops.h"
+#include "pq/document/meta.h"
 #include "pq/document/modules.h"
 #include "pq/meta/envelope.h"
+#include "pq/meta/wavetable.h"
 #include "pq/meta/registry.h"
 #include "pq/ui/image.h"
 #include "pq/ui/test_driver.h"
@@ -223,7 +225,8 @@ TEST_CASE("render: panel-rich-elements — every rich element alone on a panel, 
   p->elements = {
       el(1, "harmonics", 8, 8, 184, 42, doc::dataBinding(wt)),
       el(2, "drawtools", 8, 60, 188, 21, doc::dataBinding(wt)),
-      el(3, "warpmode", 8, 90, 168, 16, doc::dataBinding(wt)),
+      el(3, "warpmode", 8, 90, 136, 16, doc::dataBinding(wt)),
+      el(10, "wtbuttons", 440, 12, 44, 48, doc::dataBinding(wt)),  // WT.4
       el(4, "wavetable", 8, 116, 192, 100, doc::dataBinding(wt)),
       el(5, "envelope", 212, 8, 178, 116, doc::dataBinding(env)),
       el(6, "meter", 400, 12, 24, 108, doc::signalBinding(wt, "out")),
@@ -656,4 +659,30 @@ TEST_CASE("engine elements: the Noise panel's Clock chip and Colour knob — rea
   REQUIRE(u.ctx.undo());
   REQUIRE(u.ctx.undo());
   CHECK(u.setting("clock") == 0.0);
+}
+
+TEST_CASE("engine elements (WT.4): the Wavetable module's button stack — Shape opens the shaping panel, its Drive knob "
+          "drags in one step, Print bakes it and resets it — real dispatch") {
+  EngineUi u(doc::ModuleKind::Wavetable);
+  const doc::EngineRoles& r = u.m.of(doc::ModuleKind::Wavetable);
+  REQUIRE(u.node(r.group).groupPanel);
+  const meta::Type& type = meta::wavetableType();
+  auto drive = [&] { return doc::metaParamValue(u.dev(r.engine), "", type, meta::kWtDrive); };
+  const size_t h0 = u.history();
+  u.d.click(u.at(r.group, {180.0f, 233.5f}));  // Shape (the bottom of the stack)
+  for (int i = 0; i < 3; ++i) u.d.step();
+  CHECK(u.history() == h0);
+  const Vec2 k = u.at(r.group, {89.0f, 248.0f + 3.0f + 22.0f});  // the panel's Drive knob, under the module
+  u.d.drag(k, {k.x, k.y - 30.0f}, 6);
+  u.d.step();
+  CHECK(u.history() == h0 + 1);
+  CHECK(drive() > 0.0);
+  CHECK(u.structural == 0);
+  const meta::DataPtr before = dataOf(u.dev(r.engine));
+  u.d.click(u.at(r.group, {180.0f, 202.5f}));  // Print (the top)
+  u.d.step();
+  CHECK(u.history() == h0 + 2);
+  CHECK(drive() == 0.0);
+  CHECK(dataOf(u.dev(r.engine)) != before);
+  CHECK(u.structural == 0);
 }

@@ -3780,3 +3780,14 @@ Per display (how it was drawn → what was wrong → what changed):
   The chevron lights while one of them is set. Goldens: meta-wavetable-shaping-z2-1x/-2x (new); 61 faces / scenes with a
   Wavetable moved by the two new cells (looked at: device-path-broken, meta-wavetable-z2-1x).
 - Not checked live in the app.
+
+## 2026-12-10 · WT.4 · Wavetable: button stack (Print / os / Shape), Print = this frame only 👁
+- Right of the fold / warp / sync knobs a stack of three outlined buttons: **Print** (top), **os auto / os xN** (middle),
+  **Shape ▾** (bottom: opens the shaping panel under the face; ▴ while open; lit while open or pd / drive / bias in use).
+  The stack is its own panel section, so it shows in the Wavetable module, the Wavetable Synth's Osc tab and the LFO
+  Shape embeds. Labels 8 units, fitted to the button (never clipped).
+- Print now bakes only the frame the position reads (that keyframe, or a new keyframe at that dense frame); other
+  keyframes keep their data; the shaping knobs reset; one undo step.
+- Goldens to look at: meta-wavetable-z1-1x / -2x, meta-wavetable-shaping-z2-1x, module-wavetable-panel,
+  wavetable-synth-osc (2x), wavetable-synth-osc-1x (new: the embed at 1x), wavetable-synth-lfo1 (the 0.62-scale embed).
+- Check live: sine at both ends, warp up, position at the far end, Print → the near end stays a sine.

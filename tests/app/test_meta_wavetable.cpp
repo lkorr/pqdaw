@@ -1689,7 +1689,7 @@ void pictureMatchesSound(bool sweep) {
   // Mode switches: settings (one compile each), then the new image's table.
   settingClick("warp mode Bend", warpModeAt(0));
   settingClick("warp mode Pulse width", warpModeAt(2));
-  settingClick("os x2", {164.0f, 233.0f});
+  settingClick("os x2", {180.0f, 218.0f});  // WT.4: the stack's middle button
   settingClick("Shape mode", modeAt(1));
   drag("fold knob (Shape mode)", {{kWtKnobX[0], 212.0f}, {kWtKnobX[0], 216.0f}, {kWtKnobX[0], 220.0f}});
   click("pencil tool (Shape mode)", toolAt(0));
