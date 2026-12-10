@@ -227,6 +227,8 @@ struct WavetableShown {
   const dsp::FrameTable* table = nullptr;  // ... of this table (the one the face holds)
   std::vector<std::vector<float>> stack;  // the stacked display's frames (σ-smoothed thumbnails, kPoints + 1 each)
   float idleAxis = 0.0f;  // BR.wt: the no-voice dot's x-axis value (Phase mode: a read phase; Shape mode: u)
+  float tilt = 0.0f;      // WT.6: the stacked display's tilt above the default view (degrees, 0 … 45)
+  bool reordering = false;  // WT.6: a marker drag past its neighbours is showing its drop line
 };
 bool wavetableShown(const MetaFace& f, WavetableShown& out);
 

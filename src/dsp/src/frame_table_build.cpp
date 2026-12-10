@@ -595,12 +595,16 @@ void FrameTableBuilder::Impl::bakeGroup(const FrameBake& b, Cd* const* fr) {
   // bakeY[b·2048 + a].
   const bool identity = vs.identity();
   const __m256d bias = _mm256_set1_pd(vs.bias), offset = _mm256_set1_pd(vs.offset);
+  const __m256d biasNorm = _mm256_set1_pd(vs.biasNorm), half = _mm256_set1_pd(0.5);
   const __m256d theta = _mm256_set1_pd(vs.fold.theta), norm = _mm256_set1_pd(vs.fold.norm);
   const __m256d gain = _mm256_set1_pd(vs.gain), gainNorm = _mm256_set1_pd(vs.gainNorm);
-  const bool foldOn = vs.fold.theta != 0.0, driveOn = vs.gain != 0.0;
-  auto shape = [&](__m256d v) {
+  const bool foldOn = vs.fold.theta != 0.0, driveOn = vs.gain != 0.0, biasOn = vs.bias != 0.0;
+  auto shape = [&](__m256d v) {  // wave_warp.h shapeValue
     if (identity) return v;
-    __m256d u = _mm256_add_pd(v, bias);
+    __m256d u = v;
+    if (biasOn) u = _mm256_mul_pd(_mm256_fmadd_pd(bias, _mm256_fmsub_pd(v, v, half), v), biasNorm);  // WT.6
+    if (!foldOn && !driveOn) return u;
+    u = _mm256_add_pd(u, bias);
     if (foldOn) u = _mm256_mul_pd(_mm256_sin_pd(_mm256_mul_pd(u, theta)), norm);
     if (driveOn) u = _mm256_mul_pd(_mm256_tanh_pd(_mm256_mul_pd(u, gain)), gainNorm);
     return _mm256_sub_pd(u, offset);
@@ -959,9 +963,11 @@ uint32_t frameBakeResolution(const FrameTableSpec& spec) noexcept {
     }
   }
   slope *= 1.0 + std::fabs(static_cast<double>(b.pd));  // WT.3: phase distortion's slope ≤ 1 + |pd|
-  // WT.3: the bias widens the folder's input range; the drive's tanh spreads about 1 + g.
-  const double spread = std::max(1.0, foldShape(b.fold).theta * (1.0 + std::fabs(static_cast<double>(b.bias)))) *
-                        (1.0 + kDriveMaxGain * static_cast<double>(b.drive));
+  // WT.3: the bias widens the folder's input range; the drive's tanh spreads about 1 + g. WT.6: the bias's own
+  // quadratic doubles the band at most (1 + |bias|).
+  const double ab = std::fabs(static_cast<double>(b.bias));
+  const double spread = std::max(1.0, foldShape(b.fold).theta * (1.0 + ab)) *
+                        (1.0 + kDriveMaxGain * static_cast<double>(b.drive)) * (1.0 + ab);
   const double need = 2.0 * kFrameTableMaxHarmonic * slope * spread / kKeyframeCycle;
   uint32_t r = spec.bakeResolution;
   while (r < kMaxAutoBakeResolution && r < need) r *= 2;

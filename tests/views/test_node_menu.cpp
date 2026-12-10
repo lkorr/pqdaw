@@ -3015,8 +3015,12 @@ TEST_CASE("node menu: deleting a cable moves no block — off the path or back o
     {
       const Edge& e = u.pp().edges[edge];
       const ui::IRect cr = u.view().canvas().rect();
+      // (not by its ends: a press near a cable's plug takes the plug to re-wire it, a click there selects nothing —
+      // WT.6's taller Wavetable panel shortened one such cable)
+      const Vec2 e0 = u.dev(e.points.front()), e1 = u.dev(e.points.back());
       auto isFree = [&](Vec2 m) {
-        return m.x > static_cast<float>(cr.x + 4) && m.y > static_cast<float>(cr.y + 4) && m.x < static_cast<float>(cr.x + cr.w - 4) &&
+        return std::hypot(m.x - e0.x, m.y - e0.y) > 30.0f && std::hypot(m.x - e1.x, m.y - e1.y) > 30.0f &&
+               m.x > static_cast<float>(cr.x + 4) && m.y > static_cast<float>(cr.y + 4) && m.x < static_cast<float>(cr.x + cr.w - 4) &&
                m.y < static_cast<float>(cr.y + cr.h - 4) && u.view().canvas().edgeAt(m) == edge && u.clear(m);
       };
       for (size_t i = 0; i + 1 < e.points.size() && !at; ++i)

@@ -3815,3 +3815,18 @@ Per display (how it was drawn → what was wrong → what changed):
 - Print with Normalise on: Normalise switches off and the keyframes keep the level they had (exact level printed).
 - Faster: a fold drag hears the whole new table ≈ 6 ms after each step (was ≈ 11–13).
 - Golden moved: audio wavetable_morph.wav (its baked warp / fold+sync segments only; the morph part is identical).
+
+## 2026-12-10 · WT.6 · Wavetable: shapers on the face, better drive, bias alone, marker reorder, tilt
+- The "Shape ▾" button and its popup are gone; pd / drive / bias are a second knob row (captions under them) on the
+  face, the module panel and every embed (Wavetable Synth Osc tab, LFO Shape). Drag a cable onto them: they take it
+  and show the ring like fold / warp / sync. Goldens: meta-wavetable-knobs2-z2-*, module-wavetable-panel,
+  wavetable-synth-*.
+- Drive: tanh with level compensation (a sine stays within 0.3 dB of its dry level; the old one got up to +2.8 dB
+  louder) and gain 0 … 10 spread over the knob — listen for colour that keeps changing over the whole travel, and a
+  top that is rich, not a square.
+- Bias alone now bends the wave (a sine gains its 2nd harmonic, −12 dB at 0.5); with fold / drive it still offsets
+  into them too, so fold + bias sounds somewhat different from before.
+- Markers: double-click a marker deletes that keyframe; drag one past a neighbour to reorder (a drop line shows where it
+  lands; the cycles change places, the positions stay). Golden meta-wavetable-reorder-z2-1x.
+- Tilt: drag down on the stacked display to raise the view (up to +45°), double-click resets. A press on the display
+  no longer moves the module in the patch canvas (Q?-WT.6-a). Golden meta-wavetable-tilt-z2-1x.

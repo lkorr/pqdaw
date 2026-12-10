@@ -177,7 +177,7 @@ struct WtRig {
     v.zoom = zoom;
     const double lw = canvas->rect().w / static_cast<double>(scale), lh = canvas->rect().h / static_cast<double>(scale);
     v.x = n.x + 102.0 - lw / zoom * 0.5;
-    v.y = n.y + 124.0 - lh / zoom * 0.5;
+    v.y = n.y + 143.0 - lh / zoom * 0.5;
     canvas->setView(v);
   }
   void settle() {
@@ -220,7 +220,7 @@ std::string zoomName(double z) {
 }
 
 uint32_t rigW(double zoom) { return static_cast<uint32_t>(std::max(96.0, std::ceil(204.0 * zoom + 48.0))); }
-uint32_t rigH(double zoom) { return static_cast<uint32_t>(std::max(96.0, std::ceil(248.0 * zoom + 48.0))); }
+uint32_t rigH(double zoom) { return static_cast<uint32_t>(std::max(96.0, std::ceil(286.0 * zoom + 48.0))); }
 
 }  // namespace
 
@@ -403,7 +403,11 @@ TEST_CASE("wavetable face: golden at zoom 0.1 / 0.5 / 1 / 2, 1x and 2x") {
       const std::string name = "meta-wavetable-z" + zoomName(zoom) + "-" + zoomName(scale) + "x";
       CAPTURE(name);
       CHECK(rig.canvas->stats().facesPainted == 1u);
-      CHECK(rig.canvas->stats().faceLayersFromTiles == 8u);  // settled: body, tracks, frame, the stacked frames, the harmonic bars (2), their slots, the glyphs (TMM.13-fix2)
+      // settled: body, tracks, frame, the stacked frames, the harmonic bars (2), their slots, the glyphs (TMM.13-fix2);
+      // WT.6: at 4 device px per unit the face (204 × 286) is taller than an atlas page: its whole-face layers draw
+      // directly
+      if (zoom * scale < 4.0) CHECK(rig.canvas->stats().faceLayersFromTiles == 8u);
+      else CHECK(rig.canvas->stats().faceLayersFromTiles + rig.canvas->stats().faceLayersDirect == 8u);
       checkImage(name, rig.draw(rig.res));
     }
 }
@@ -419,9 +423,9 @@ TEST_CASE("wavetable face: golden with eight voices, each on its own frame (the 
   }
 }
 
-TEST_CASE("wavetable face (WT.3): golden meta-wavetable-shaping — the shaping panel open under the face, zoom 2") {
+TEST_CASE("wavetable face (WT.6): goldens — the second knob row in use, the tilted stack, a reorder's drop line, zoom 2") {
   for (const float scale : {1.0f, 2.0f}) {
-    WtRig rig(rigW(2.0), rigH(2.0) + 260, scale, false);  // (centred on the face: half the extra is below it)
+    WtRig rig(rigW(2.0), rigH(2.0), scale, false);
     rig.centre(2.0);
     rig.settle();
     REQUIRE(rig.bound != nullptr);
@@ -430,17 +434,42 @@ TEST_CASE("wavetable face (WT.3): golden meta-wavetable-shaping — the shaping 
     rig.bound->v[meta::kWtDrive] = 0.25;
     rig.bound->v[meta::kWtBias] = -0.3;
     MetaFace& f = rig.canvas->faceAt(0);
-    FacePointer e;
-    e.kind = FacePointer::Kind::Down;
-    e.local = {180.0f, 233.5f};
-    REQUIRE(f.onPointer(e));
-    e.kind = FacePointer::Kind::Up;
-    (void)f.onPointer(e);
-    REQUIRE(f.popupRect().has_value());
     rig.tree.invalidateAll();
     rig.canvas->markDirty();
     rig.settle();
-    checkImage("meta-wavetable-shaping-z2-" + zoomName(scale) + "x", rig.draw(rig.res));
+    checkImage("meta-wavetable-knobs2-z2-" + zoomName(scale) + "x", rig.draw(rig.res));
+    if (scale != 1.0f) continue;
+    auto press = [&](FacePointer::Kind k, Vec2 l, Vec2 dev, uint8_t clicks = 1) {
+      FacePointer e;
+      e.kind = k;
+      e.local = l;
+      e.device = dev;
+      e.clicks = clicks;
+      e.pxPerUnit = 2.0f;
+      e.uiScale = 1.0f;
+      return f.onPointer(e);
+    };
+    // The tilt: a drag down the display's middle (all of it: the full 45 degrees).
+    REQUIRE(press(FacePointer::Kind::Down, {90.0f, 120.0f}, {0.0f, 0.0f}));
+    (void)press(FacePointer::Kind::Move, {90.0f, 160.0f}, {0.0f, 400.0f});
+    (void)press(FacePointer::Kind::Up, {90.0f, 160.0f}, {0.0f, 400.0f});
+    rig.tree.invalidateAll();
+    rig.canvas->markDirty();
+    rig.settle();
+    checkImage("meta-wavetable-tilt-z2-1x", rig.draw(rig.res));
+    REQUIRE(press(FacePointer::Kind::Down, {90.0f, 120.0f}, {0.0f, 0.0f}, 2));  // double-click: back to the default
+    (void)press(FacePointer::Kind::Up, {90.0f, 120.0f}, {0.0f, 0.0f});
+    // A reorder in progress: the middle keyframe (0.5) held above the top one — the drop line past the top marker.
+    REQUIRE(press(FacePointer::Kind::Down, {171.5f, 125.0f}, {0.0f, 0.0f}));  // (posY(0.5))
+    (void)press(FacePointer::Kind::Move, {171.5f, 72.0f}, {0.0f, -200.0f});
+    rig.tree.invalidateAll();
+    rig.canvas->markDirty();
+    rig.settle();
+    WavetableShown sh;
+    REQUIRE(wavetableShown(f, sh));
+    CHECK(sh.reordering);
+    checkImage("meta-wavetable-reorder-z2-1x", rig.draw(rig.res));
+    f.cancelDrag();
   }
 }
 
@@ -465,7 +494,7 @@ TEST_CASE("wavetable face: the same primitives at every zoom; tiles equal direct
       r.centre(zoom);
       r.settle();
       const Image tiled = r.draw(r.res);
-      CHECK(r.canvas->stats().faceLayersFromTiles == 8u);
+      if (zoom * scale < 4.0) CHECK(r.canvas->stats().faceLayersFromTiles == 8u);  // (WT.6: see the goldens above)
       const Image direct = r.draw(r.resNoTiles);
       CHECK(r.canvas->stats().faceLayersDirect == 8u);
       const std::string name = "meta-wavetable-tiles-z" + zoomName(zoom) + "-" + zoomName(scale) + "x";
@@ -596,7 +625,7 @@ struct WtUi {
     circuit::CircuitCanvas::View v;
     v.zoom = zoom;
     v.x = n.x + 102.0 - c.rect().w / (zoom * us) * 0.5;
-    v.y = n.y + 124.0 - c.rect().h / (zoom * us) * 0.5;
+    v.y = n.y + 143.0 - c.rect().h / (zoom * us) * 0.5;
     c.setView(v);
     for (int i = 0; i < 4; ++i) d.step();
   }
@@ -793,24 +822,18 @@ TEST_CASE("wavetable face (WT.4): Print bakes only the frame the position reads 
   CHECK(u.history() == h1);
 }
 
-TEST_CASE("wavetable face (WT.3): the shaping panel — opens below the face, its knobs drag / reset in one step each, Print "
-          "includes them, Esc closes it") {
+TEST_CASE("wavetable face (WT.6): pd / drive / bias are a second knob row — drag / reset in one step each, Print "
+          "includes them; no Shape button, no popup — real dispatch") {
   WtUi u;
   u.frame(1.5);
   project_patch::ProjectCanvas& c = u.view().canvas();
-  // Closed: the panel's knobs are not there.
-  const float knobY = 248.0f + 3.0f + 22.0f;  // the panel's top + its knob row
+  constexpr float knobY = 256.0f;
   u.d.move(u.at(89.0f, knobY));
-  CHECK(std::string(c.info().title) != "Drive");
-  // The toggle opens it (view state: no undo step).
-  size_t h0 = u.history();
-  u.d.click(u.at(180.0f, 233.5f));
-  CHECK(u.history() == h0);
   for (int i = 0; i < 3; ++i) u.d.step();
-  CHECK(c.cursorAt(u.at(89.0f, knobY)) == Cursor::ResizeNS);
-  u.d.move(u.at(89.0f, knobY));
   CHECK(std::string(c.info().title) == "Drive");
+  CHECK(c.cursorAt(u.at(89.0f, knobY)) == Cursor::ResizeNS);
   // Drive: up 30 px — one step; pd: down 20 px (bipolar, from 0); bias: up with Shift.
+  const size_t h0 = u.history();
   Vec2 a = u.at(89.0f, knobY);
   u.d.drag(a, {a.x, a.y - 30.0f}, 6);
   CHECK(u.history() == h0 + 1);
@@ -831,13 +854,119 @@ TEST_CASE("wavetable face (WT.3): the shaping panel — opens below the face, it
   CHECK(u.history() == h0 + 5);
   CHECK(u.value("pd") == 0.0);
   CHECK(u.value("drive") == 0.0);
-  // Esc (the face has the keys after a press on the panel) closes it.
-  u.d.click(u.at(170.0f, 248.0f + 3.0f + 50.0f));  // the panel's body
-  CHECK(u.d.keyDown(key::kEscape));
-  for (int i = 0; i < 3; ++i) u.d.step();
-  u.d.move(u.at(89.0f, knobY - 1.0f));
-  u.d.move(u.at(89.0f, knobY));
-  CHECK(std::string(c.info().title) != "Drive");
+  // Where the Shape button was (under the oversampling cell): nothing of the face's, and no popup anywhere.
+  u.d.move(u.at(180.0f, 233.5f));
+  CHECK(std::string(c.info().title) != "Shaping");
+  u.d.click(u.at(180.0f, 233.5f));
+  for (size_t i = 0; i < c.faceCount(); ++i) CHECK_FALSE(c.faceAt(i).popupRect().has_value());
+  CHECK(u.history() == h0 + 5);
+}
+
+TEST_CASE("wavetable face (WT.6): markers — double-click deletes (never the last), a drag past a neighbour reorders; one "
+          "undo step each — real dispatch") {
+  WtUi u;
+  REQUIRE(u.d.enableGpu().ok());  // (wavetableShown reads what the face last painted)
+  u.frame(1.5);
+  meta::WavetableData d0 = u.data();
+  REQUIRE(d0.keyframes.size() == 3u);
+  const std::vector<float> c0 = d0.keyframes[0].cycle, c1 = d0.keyframes[1].cycle, c2 = d0.keyframes[2].cycle;
+  REQUIRE(c1 != c2);
+  // The user's case (a – b – c: drag b past c → a – c – b): the middle marker dragged above the top one. The cycles
+  // change places, the positions stay; one undo step.
+  size_t h0 = u.history();
+  Vec2 a = u.at(171.5f, posY(d0.keyframes[1].position));
+  const Vec2 top = u.at(171.5f, posY(d0.keyframes[2].position) - 6.0f);
+  u.d.down(a);
+  for (int k = 1; k <= 8; ++k) u.d.move({a.x, a.y + (top.y - a.y) * static_cast<float>(k) / 8.0f});
+  u.d.step();
+  (void)u.d.render();
+  {
+    WavetableShown sh;
+    project_patch::ProjectCanvas& c = u.view().canvas();
+    const uint32_t sn = u.view().scene().sceneNode[u.view().patch().nodeOf(u.wave)];
+    REQUIRE(c.faceOn(sn) != nullptr);
+    REQUIRE(wavetableShown(*c.faceOn(sn), sh));
+    CHECK(sh.reordering);  // the drop line shows while it is held there
+  }
+  CHECK(u.history() == h0);  // nothing yet: the reorder lands on release
+  u.d.up(top);
+  CHECK(u.history() == h0 + 1);
+  meta::WavetableData d = u.data();
+  REQUIRE(d.keyframes.size() == 3u);
+  CHECK(d.keyframes[0].cycle == c0);
+  CHECK(d.keyframes[1].cycle == c2);
+  CHECK(d.keyframes[2].cycle == c1);
+  for (size_t k = 0; k < 3; ++k) CHECK(d.keyframes[k].position == d0.keyframes[k].position);
+  REQUIRE(u.ctx.undo());
+  CHECK(u.data().keyframes[1].cycle == c1);
+  // A drag that stays between the neighbours is a move (not a reorder), even when it was past them on the way.
+  h0 = u.history();
+  a = u.at(171.5f, posY(d0.keyframes[1].position));
+  u.d.down(a);
+  u.d.move(top);
+  u.d.move({a.x, a.y - 10.0f});
+  u.d.up({a.x, a.y - 10.0f});
+  CHECK(u.history() <= h0 + 1);
+  CHECK(u.data().keyframes[1].cycle == c1);
+  if (u.history() == h0 + 1) REQUIRE(u.ctx.undo());
+  // Double-click a marker: that keyframe goes (one step); the last one never does.
+  h0 = u.history();
+  u.d.doubleClick(u.at(171.5f, posY(d0.keyframes[1].position)));
+  CHECK(u.history() == h0 + 1);
+  d = u.data();
+  REQUIRE(d.keyframes.size() == 2u);
+  CHECK(d.keyframes[0].cycle == c0);
+  CHECK(d.keyframes[1].cycle == c2);
+  u.d.doubleClick(u.at(171.5f, posY(d.keyframes[1].position)));
+  REQUIRE(u.data().keyframes.size() == 1u);
+  h0 = u.history();
+  u.d.doubleClick(u.at(171.5f, posY(u.data().keyframes[0].position)));
+  CHECK(u.history() == h0);
+  CHECK(u.data().keyframes.size() == 1u);
+  CHECK(u.ctx.status().find("at least one keyframe") != std::string::npos);
+}
+
+TEST_CASE("wavetable face (WT.6): a vertical drag on the stacked display tilts it (view state), double-click resets; "
+          "draw mode keeps its strokes — real dispatch") {
+  WtUi u;
+  REQUIRE(u.d.enableGpu().ok());  // (wavetableShown reads what the face last painted)
+  u.frame(1.5);
+  project_patch::ProjectCanvas& c = u.view().canvas();
+  const uint32_t sn = u.view().scene().sceneNode[u.view().patch().nodeOf(u.wave)];
+  auto shown = [&] {
+    WavetableShown sh;
+    u.d.step();
+    (void)u.d.render();
+    REQUIRE(c.faceOn(sn) != nullptr);
+    REQUIRE(wavetableShown(*c.faceOn(sn), sh));
+    return sh;
+  };
+  CHECK(shown().tilt == 0.0f);
+  u.d.move(u.at(90.0f, 125.0f));
+  u.d.step();
+  CHECK(c.cursorAt(u.at(90.0f, 125.0f)) == Cursor::ResizeNS);
+  const size_t h0 = u.history();
+  Vec2 a = u.at(90.0f, 110.0f);
+  u.d.drag(a, {a.x, a.y + 60.0f}, 6);
+  const float t1 = shown().tilt;
+  CHECK(t1 > 5.0f);
+  CHECK(t1 < 45.0f);
+  u.d.drag(a, {a.x, a.y + 1000.0f}, 6);
+  CHECK(shown().tilt == 45.0f);  // at most +45 degrees
+  u.d.drag(a, {a.x, a.y - 2000.0f}, 6);
+  CHECK(shown().tilt == 0.0f);  // today's angle is the minimum
+  u.d.drag(a, {a.x, a.y + 60.0f}, 6);
+  CHECK(shown().tilt > 0.0f);
+  u.d.doubleClick(u.at(90.0f, 125.0f));
+  CHECK(shown().tilt == 0.0f);
+  CHECK(u.history() == h0);  // view state: no undo step
+  // The pencil chosen: a drag on the display draws (one step) and does not tilt.
+  u.d.click(u.at(48.0f + 6.0f, 24.0f));
+  const size_t h1 = u.history();
+  a = u.at(60.0f, 110.0f);
+  u.d.drag(a, {a.x + 40.0f, a.y + 40.0f}, 6);
+  CHECK(u.history() == h1 + 1);
+  CHECK(shown().tilt == 0.0f);
 }
 
 TEST_CASE("wavetable face: warp mode, keyframe select / move / snap / add / delete, gap mode, basic shapes — one step each") {
@@ -864,10 +993,13 @@ TEST_CASE("wavetable face: warp mode, keyframe select / move / snap / add / dele
   d = u.data();
   const double k = d.keyframes[1].position * 63.0;
   CHECK(k == doctest::Approx(std::round(k)).epsilon(1e-4));
-  // A marker never passes its neighbours.
+  // A marker's position never passes its neighbours (WT.6: dragged past one, the cycles change places instead — the
+  // positions stay).
   a = u.at(171.5f, posY(d.keyframes[1].position));
+  const float p1 = d.keyframes[1].position;
   u.d.drag(a, {a.x, a.y - 600.0f}, 8);
-  CHECK(u.data().keyframes[1].position == doctest::Approx(1.0));
+  CHECK(u.data().keyframes[1].position == doctest::Approx(p1));
+  CHECK(u.data().keyframes[2].position == doctest::Approx(1.0));
   REQUIRE(u.ctx.undo());
   // Double-click the track at 0.75: a keyframe there, from the frame played there.
   h0 = u.history();
