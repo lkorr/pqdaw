@@ -4739,6 +4739,7 @@ loop (stdlib filters written in patch text, envelopes built from atoms, user pat
 (a) on everywhere (one compiler, the same gain for every loop; outputs move by a few ulp per step); (b) only for units
 holding a Math module. Taken: (a) — the plan's "general case", bit exactness is not required (user, PX run); one switch
 (OptimiseOptions::reassociateLoops) turns it off.
+
 ## Q?-RD.1-a · What a nested module, a user group preset and a plugin reset to
 Context: RD.1 resets a module group to its definition (Device::module, stamped by the builders). Open points:
 (1) a module inside another (the Wavetable Synth's Envelope, an EQ's band) — reset to what a fresh ENCLOSING module has
