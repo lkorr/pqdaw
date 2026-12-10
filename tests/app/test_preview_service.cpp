@@ -81,6 +81,7 @@ struct Rig {
     };
     f.watchHardware = false;
     f.allowEnvDisable = false;
+    f.keepResident = false;  // PF.9b: no working-set floor on the test process (test_resident_memory.cpp tests it)
     OutputConfig oc;
     oc.bufferFrames = 128;
     oc.outputChannels = outputs;
