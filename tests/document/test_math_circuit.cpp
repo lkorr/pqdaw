@@ -420,10 +420,12 @@ TEST_CASE("MX.9 round trip: every equation of the MX.6 set is stored canonical a
       }
       CHECK(d.depthBelow(g) == 2);  // a child, its sides: whatever the equation's length
     }
-    // The module's own face: one trace tap, every binding alive (MX.18: on a track a single operation too).
-    CHECK_FALSE(mathPanelOp(*d.dev(g).panel));
-    CHECK_FALSE(mathPanelCompact(*d.dev(g).panel));
-    CHECK(panelTaps(*d.dev(g).panel).size() == 1);
+    // The module's own face, every binding alive: one operation the round face (MX.18b: on a track too, no tap), anything
+    // more the full face with its one trace tap.
+    const bool round = mathSingleOp(e).has_value() && modules.leaf();
+    CHECK(mathPanelOp(*d.dev(g).panel) == round);
+    CHECK(mathPanelCompact(*d.dev(g).panel) == round);
+    CHECK(panelTaps(*d.dev(g).panel).size() == (round ? 0u : 1u));
     CHECK(checkPanel(*d.dev(g).panel).ok());
     CHECK(bindingsProblem(findDevice(d.doc(), g).track->devices, g, *d.dev(g).panel) == "");
     for (const WireState& s : wireStates(d.doc(), library())) {
@@ -901,28 +903,37 @@ TEST_CASE("MX.10 face follows context: a Math module directly inside a Math modu
   CHECK(mathPanelCompact(*d.dev(sine).panel));
   CHECK(mathPanelOp(*d.dev(sine).panel));  // (MX.18: one operation inside a Math module — the round face)
   CHECK_FALSE(mathPanelCompact(*d.dev(g).panel));
-  // A fresh module (full face) moved in: compact — round, A * B being one operation — in the one step.
+  // A fresh module (A * B: one operation) is round on the track too (MX.18b); typed to two operations there: the full
+  // face, with its trace tap.
   const DeviceId fresh = test_blocks::addModule(d.store, d.track, "math", ops::kOffPath);
+  CHECK(mathPanelOp(*d.dev(fresh).panel));
+  CHECK(panelTaps(*d.dev(fresh).panel).empty());
+  d.step([&] { d.edit(ops::setMathEquation(d.doc(), ids, fresh, "A - B * B")); });
   CHECK_FALSE(mathPanelCompact(*d.dev(fresh).panel));
+  CHECK_FALSE(mathPanelOp(*d.dev(fresh).panel));
+  CHECK(panelTaps(*d.dev(fresh).panel).size() == 1);
+  // Moved in: compact, in the one step.
   d.step([&] { d.edit(ops::setDeviceGroup(d.doc(), ids, &library(), fresh, g)); });
   CHECK(mathPanelCompact(*d.dev(fresh).panel));
+  CHECK_FALSE(mathPanelOp(*d.dev(fresh).panel));
+  CHECK(d.text(fresh) == "A - B * B");
+  // Its equation typed there (setMathEquation applies the same rule): one operation round, two the compact face.
+  d.step([&] { d.edit(ops::setMathEquation(d.doc(), ids, fresh, "A - B")); });
   CHECK(mathPanelOp(*d.dev(fresh).panel));
-  CHECK(d.text(fresh) == "A * B");
-  // Its equation typed there: still compact (setMathEquation applies the same rule) — two operations: the row face.
   d.step([&] { d.edit(ops::setMathEquation(d.doc(), ids, fresh, "A - B * B")); });
   CHECK(mathPanelCompact(*d.dev(fresh).panel));
   CHECK_FALSE(mathPanelOp(*d.dev(fresh).panel));
-  d.step([&] { d.edit(ops::setMathEquation(d.doc(), ids, fresh, "A - B")); });
-  CHECK(mathPanelOp(*d.dev(fresh).panel));
   // Dragged out: the full face again (with its trace tap).
   d.step([&] { d.edit(ops::setDeviceGroup(d.doc(), ids, &library(), fresh, DeviceId{})); });
   CHECK_FALSE(mathPanelCompact(*d.dev(fresh).panel));
   CHECK_FALSE(mathPanelOp(*d.dev(fresh).panel));
   CHECK(panelTaps(*d.dev(fresh).panel).size() == 1);
-  CHECK(d.text(fresh) == "A - B");
-  // A child of the equation dragged out: full; back in: round. The outer text follows the circuit meanwhile.
+  CHECK(d.text(fresh) == "A - B * B");
+  // A one-operation child of the equation dragged out: round on the track as well; back in: round. The outer text
+  // follows the circuit meanwhile.
   d.step([&] { d.edit(ops::setDeviceGroup(d.doc(), ids, &library(), sine, DeviceId{})); });
-  CHECK_FALSE(mathPanelCompact(*d.dev(sine).panel));
+  CHECK(mathPanelOp(*d.dev(sine).panel));
+  CHECK(panelTaps(*d.dev(sine).panel).empty());
   CHECK(d.text(g) == "A * (1 - B) + C");  // (BR.K: a block leaving a group, its cable in → out rejoins)
   d.step([&] { d.edit(ops::setDeviceGroup(d.doc(), ids, &library(), sine, g)); });
   CHECK(mathPanelOp(*d.dev(sine).panel));
@@ -933,7 +944,7 @@ TEST_CASE("MX.10 face follows context: a Math module directly inside a Math modu
   CHECK_FALSE(mathPanelCompact(*d.dev(fresh).panel));
   // A copy of a top-level module (full face) pasted inside: compact; pasted at the top level: full.
   {
-    const DeviceId top = d.module("A + 1");
+    const DeviceId top = d.module("A * 2 + 1");  // (two operations: one would be round everywhere)
     CHECK_FALSE(mathPanelCompact(*d.dev(top).panel));
     const DeviceId copied[] = {top};
     const pq::Result<BlockSet> set = ops::copyBlocks(d.doc(), copied);
@@ -1597,8 +1608,8 @@ TEST_CASE("MX.18 mathSingleOp: one operation node whose operands are inputs or l
   CHECK_FALSE(mathSingleOp(MathExpr{}).has_value());
 }
 
-TEST_CASE("MX.18 the round face follows the equation both ways inside a Math module, in the edit's undo step; on a track a "
-          "single operation keeps the full face") {
+TEST_CASE("MX.18 the round face follows the equation both ways inside a Math module, in the edit's undo step; MX.18b: on a "
+          "track a single operation is round too") {
   Doc d;
   IdSource& ids = d.store.ids();
   auto jacks = [&](DeviceId g) {
@@ -1611,10 +1622,16 @@ TEST_CASE("MX.18 the round face follows the equation both ways inside a Math mod
       if (e.kind == kind) return true;
     return false;
   };
-  // On a track: the full face, also for one operation (Q?-MX.18-a).
+  // On a track (MX.18b, Q?-MX.18-a): one operation is the round face (no tap); typed to two, the full face; back: round.
   const DeviceId top = d.module("A * B", 0);
+  CHECK(mathPanelOp(*d.dev(top).panel));
+  CHECK(panelTaps(*d.dev(top).panel).empty());
+  d.step([&] { d.edit(ops::setMathEquation(d.doc(), ids, top, "A * B + 1")); });
   CHECK_FALSE(mathPanelOp(*d.dev(top).panel));
   CHECK(panelTaps(*d.dev(top).panel).size() == 1);
+  REQUIRE(d.store.undo());
+  CHECK(mathPanelOp(*d.dev(top).panel));
+  CHECK(d.text(top) == "A * B");
   // Inside a Math module: a single operation is the round face — the circle, the equation (with its glyph), the jacks.
   const DeviceId g = d.module("A * (1 - B)", 0);
   const DeviceId one = d.child(g, "A * B");
@@ -1667,10 +1684,11 @@ TEST_CASE("MX.18 the round face follows the equation both ways inside a Math mod
   REQUIRE(mathPanelOp(*d.dev(one).panel));
   CHECK(d.dev(one).panel->find(2)->text(kMathOpField, "") == "z");
   CHECK(d.dev(one).panel->find(2)->text(kMathOpAfterField, "") == "-7");
-  // Dragged out onto the track: the full face; back in: round — each in its one step.
+  // Dragged out onto the track: round there too (MX.18b; the same face, no tap); back in: round.
   d.step([&] { d.edit(ops::setDeviceGroup(d.doc(), ids, &library(), one, DeviceId{})); });
-  CHECK_FALSE(mathPanelOp(*d.dev(one).panel));
-  CHECK(panelTaps(*d.dev(one).panel).size() == 1);
+  CHECK(mathPanelOp(*d.dev(one).panel));
+  CHECK(panelTaps(*d.dev(one).panel).empty());
+  CHECK(d.text(one) == "A[-7]");
   d.step([&] { d.edit(ops::setDeviceGroup(d.doc(), ids, &library(), one, g)); });
   CHECK(mathPanelOp(*d.dev(one).panel));
 }

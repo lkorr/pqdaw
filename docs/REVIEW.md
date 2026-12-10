@@ -3739,3 +3739,19 @@ Per display (how it was drawn → what was wrong → what changed):
 - Goldens to look at: math-zplane-square-loop-1x/-2x, math-plot-square-loop-1x/-2x (new); math-zplane-smallsignal
   (label text), math-plot-nocurve (now a step equation; tanh's loop has a curve now).
 - Not checked live in the app.
+
+## 2026-12-09 · MX.18b · round one-operation faces on tracks too (task/MX.18b-round-on-tracks)
+- **Any Math module of ONE operation** (A * B, A + B, sin(A), A[-5] …) is now the small round face on a track (project
+  patch, group interiors) as well, not only inside a Math module. A freshly added Math module (A * B) is round.
+- On the track it keeps: its jacks on the rim (inputs left, Out right), the operation icon, hover for the typed values
+  and Bypass, **double-click** (or Enter) for the one-line bubble — type a longer equation (Shift+Enter: more lines) and
+  it becomes the full face with scopes, plot and Reset in one undo step —, **right-click** for the ready-made equations.
+- Lost on the round face (by design): scopes, plot, Oversample, Tolerance (A == B uses the default), the Reset button, and
+  the block menu (right-click is the radial; Delete / Ctrl+C work by key). See Q?-MX.18b-a.
+- Goldens moved because their equation had to become two operations: math-face-gate-1x/2x (A == B * 2),
+  math-face-reset-1x (A == B * 2), math-program-editor-1x (the box above the bubble reads "A * B + 1").
+- Not checked live in the app.
+- **MX.21** (same branch): a cabled Math input's value box (full face) now shows the cable's live value in the signal
+  colour instead of the typed value (it showed 0.00). Goldens moved by it: math-zplane-square-loop-1x/2x,
+  math-plot-square-loop-1x/2x (MX.20's A and B are on cables: their boxes read −0.01 / 0.59). The compact face inside a
+  Math module has no tap, so its boxes still show the (dimmed) typed value.

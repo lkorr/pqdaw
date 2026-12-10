@@ -90,6 +90,9 @@ public:
   virtual double position(const doc::Binding& b) const = 0;
   // The value at `position` in the binding's units as text ("1.00 kHz", "Quietest", "On").
   virtual std::string format(const doc::Binding& b, double position) const = 0;
+  // MX.21: a VALUE as the DSP has it (after the curve's output conversion; not clamped to the knob's range: a cable's
+  // live value) as the binding's text would show it. Default: two decimals.
+  virtual std::string formatValue(const doc::Binding& b, double value) const;
   // Typed text → a knob position (nearest the current one on a curve that turns back); nullopt: not a value.
   virtual std::optional<double> parse(const doc::Binding& b, std::string_view text) const = 0;
   virtual void begin(const doc::Binding& b, const char* label) = 0;
@@ -434,6 +437,9 @@ protected:
   // The text of the binding's value at `position` (cached by position and generation: a repaint that changes nothing
   // formats nothing).
   const std::string& readoutText(const PanelTarget& t, double position, size_t slot = 0) const;
+  // liveKey's hash over the Control / Setting bindings `bs` (kAnyChange at a binding of another kind): an element whose
+  // further slots are not values (MX.21: a number's trace-tap signals) keys its value slots with it.
+  uint64_t bindingsKey(const PanelTarget& t, std::span<const doc::Binding> bs) const;
   doc::PanelElement desc_;
 
 private:

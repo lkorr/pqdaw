@@ -2805,9 +2805,10 @@ Panel mathPanelOf(const MathExpr& e, const MathRoles& r, bool compact, std::stri
     if (r.toleranceIn.valid()) c.bindings.push_back(dataBinding(r.toleranceIn));
     return c;
   };
-  // MX.18: a single operation with nothing inside, directly inside a Math module (where the compact face would be), is
-  // its round face. On a track it keeps the full face (scopes, typed values, plot; Q?-MX.18-a: one `compact &&` here).
-  if (const std::optional<MathSingleOp> op = compact && !program && !circuit && e.root >= 0 ? mathSingleOp(e) : std::nullopt) {
+  // MX.18 / MX.18b: a single operation with nothing inside is its round face wherever it is — inside a Math module and
+  // on a track alike (Q?-MX.18-a: the user, round everywhere). Retyped into more than one operation it gets its full /
+  // compact face back (finishMath, the same undo step).
+  if (const std::optional<MathSingleOp> op = !program && !circuit && e.root >= 0 ? mathSingleOp(e) : std::nullopt) {
     const float n = static_cast<float>(std::max<size_t>(1, letters.size()));
     const float d = kMathOpDiameter + kMathOpPitch * std::max(0.0f, n - 2.0f), m = kMathOpMargin;  // a jack pitch past two
     const float cx = m + d * 0.5f, cy = d * 0.5f, rad = d * 0.5f - 0.6f;
@@ -2931,7 +2932,13 @@ Panel mathPanelOf(const MathExpr& e, const MathRoles& r, bool compact, std::stri
     const char name[2] = {static_cast<char>('A' + l), 0};
     p.elements.push_back(jack(id, 8, y + 6, inputBinding(l == 0 ? r.group : r.sides[l].in)));
     p.elements.push_back(caption(id + 1, 22, y + 5, 12, 12, name));
-    p.elements.push_back(control(id + 2, "number", 36, y + 2, 60, 18, Sig{r.sides[l].value, std::string(kValueOutput)}));
+    // MX.21: the value box also names the face's trace tap (bindings 2 …, slot 1 unbound) and its letter's slot in it:
+    // while a cable replaces the typed value it shows the cable's live value (elements.cpp Number), read from the
+    // window the scopes share — no tap of its own.
+    PanelElement box = control(id + 2, "number", 36, y + 2, 60, 18, Sig{r.sides[l].value, std::string(kValueOutput)});
+    box.bindings.emplace_back();
+    box.bindings.insert(box.bindings.end(), signals.begin(), signals.end());
+    p.elements.push_back(styled(std::move(box), {styleNumber("trace", static_cast<double>(i))}));
     p.elements.push_back(scope(kMathStripId + l, 100, y + 1, 50, 20, i, name, "first", false));
   }
   return p;

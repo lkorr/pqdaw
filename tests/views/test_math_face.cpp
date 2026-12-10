@@ -65,6 +65,7 @@
 #include "pq/views/panel/math_equation.h"
 #include "pq/views/panel/math_plot.h"
 #include "pq/views/panel/math_program_editor.h"
+#include "pq/views/panel/response_display.h"
 #include "pq/views/panel/trace_scope.h"
 #include "pq/views/project_patch/project_patch_view.h"
 #include "pq/views/shell/shell.h"
@@ -78,7 +79,10 @@ using namespace pq::views::project_patch;
 namespace {
 
 constexpr double kSr = 48000.0;
-// The default face (A * B; modules.cpp mathPanel): the equation box 8, 8, 284 × 26; rows from doc::kMathRowTop,
+// MX.18b: a module of ONE operation (the fresh A * B among them) has the round face on a track too; the tests of the FULL
+// face (its box, rows, scopes, plot, jacks in rows) use this equation of two operations, with the same letters A and B.
+constexpr std::string_view kTwoOps = "A * B + 1";
+// The full face (modules.cpp mathPanel): the equation box 8, 8, 284 × 26; rows from doc::kMathRowTop,
 // doc::kMathRowPitch apart — the jack's centre 13, the value box's 66, both 11 below the row's top —; Out's jack 282, 133
 // + the function plot's height and gap (MX.12).
 // TI.1: a click that opens the box puts the caret where it lands, so the tests that append click right of the text
@@ -87,7 +91,7 @@ constexpr Vec2 kEquation{270.0f, 21.0f};
 constexpr float kRowMid = 11.0f;
 constexpr Vec2 rowAt(float x, int row) { return {x, doc::kMathRowTop + doc::kMathRowPitch * static_cast<float>(row) + kRowMid}; }
 constexpr Vec2 kValueA = rowAt(66.0f, 0), kValueB = rowAt(66.0f, 1);
-constexpr Vec2 kJackA = rowAt(13.0f, 0), kJackB = rowAt(13.0f, 1), kJackC = rowAt(13.0f, 2), kJackOut{287.0f, 138.0f + doc::kMathPlotH + 8.0f};  // (MX.12: under the plot)
+constexpr Vec2 kJackA = rowAt(13.0f, 0), kJackB = rowAt(13.0f, 1), kJackC = rowAt(13.0f, 2);  // (Out's: MathUi::jackOut, under the plot and area)
 
 const doc::DeviceLibrary& devLib() {
   static std::unique_ptr<doc::DeviceLibrary> lib = [] {
@@ -143,9 +147,10 @@ struct MathUi {
 
   doc::DeviceId vca;  // MX.4: a VCA off the path (withVca); MX.5: or an Envelope Follower (withEf)
 
-  explicit MathUi(bool withVca = false, bool withEf = false) {
+  // `equation`: the module's (the fresh A * B: the round face; kTwoOps: the full one).
+  explicit MathUi(bool withVca = false, bool withEf = false, std::string_view equation = doc::kMathDefaultEquation) {
     ctx.setDeviceLibrary(&devLib());
-    g = buildMath(ctx.store(), doc::kMathDefaultEquation);
+    g = buildMath(ctx.store(), equation);
     if (withVca || withEf)
       vca = test_blocks::addModule(ctx.store(), doc::findDevice(*ctx.doc(), g).track->id, withEf ? "envelope_follower" : "vca",
                                    doc::ops::kOffPath);
@@ -190,10 +195,24 @@ struct MathUi {
   }
   size_t history() const { return ctx.store().history().cursor(); }
   std::string equation() const { return equationOf(*ctx.doc(), g); }
-  // A click on the equation box, its text deleted (the box opens on the stored text, the caret after it).
+  // MX.18b: whether the module shows its round face (one operation) — on a track too.
+  bool round() const { return node().mathOp; }
+  // The centre (panel units) of element `id` of the module's face.
+  Vec2 centre(uint32_t id) const {
+    const doc::PanelElement* e = doc::findDevice(*ctx.doc(), g).device->panel->find(id);
+    REQUIRE(e != nullptr);
+    return {e->x + e->w * 0.5f, e->y + e->h * 0.5f};
+  }
+  Vec2 jackOut() const { return centre(7); }
+  // Where the equation answers: the full face's box (right of its text), the round face's circle.
+  Vec2 equationAt() const { return round() ? centre(2) : kEquation; }
+  // The equation opened for typing, its text deleted: a click on the full face's box (it opens on the stored text, the
+  // caret after it); on the round face a double-click — the one-line bubble, on the stored text, the caret after it.
   void openBox() {
     const size_t n = equation().size();
-    d.click(at(kEquation));
+    if (round()) d.doubleClick(at(equationAt()));
+    else d.click(at(kEquation));
+    d.step();
     for (size_t i = 0; i < n; ++i) d.press("Backspace");
   }
   // MX.4: where block `d`'s main input pin is now (device px), and whether it is on the canvas.
@@ -211,7 +230,7 @@ struct MathUi {
     return o != nullptr ? dynamic_cast<RadialMenu*>(o->top()) : nullptr;
   }
   RadialMenu& open() {
-    d.click(at(kEquation), mod::kNone, PointerButton::Right);
+    d.click(at(equationAt()), mod::kNone, PointerButton::Right);
     RadialMenu* m = menu();
     REQUIRE(m != nullptr);
     d.advance(0.2);  // (past the open animation)
@@ -236,6 +255,7 @@ public:
   const panel::BoundInfo& info(const doc::Binding& b) const override { return in_->info(b); }
   double position(const doc::Binding& b) const override { return in_->position(b); }
   std::string format(const doc::Binding& b, double p) const override { return in_->format(b, p); }
+  std::string formatValue(const doc::Binding& b, double v) const override { return in_->formatValue(b, v); }
   std::optional<double> parse(const doc::Binding& b, std::string_view t) const override { return in_->parse(b, t); }
   void begin(const doc::Binding& b, const char* l) override { in_->begin(b, l); }
   void setPosition(const doc::Binding& b, double p) override { in_->setPosition(b, p); }
@@ -390,10 +410,11 @@ Image faceImage(std::string_view equation, float scale, const std::function<void
 
 TEST_CASE("math face: a click on the equation box types in it; Enter sets the equation — one undo step, the circuit "
           "changed, a row per letter, undo restores — real dispatch") {
-  MathUi u;
+  MathUi u(false, false, kTwoOps);
   CHECK_FALSE(u.view().groupOpen(u.g));
   CHECK(u.node().groupPanel);
-  REQUIRE(u.equation() == "A * B");
+  CHECK_FALSE(u.round());
+  REQUIRE(u.equation() == kTwoOps);
   const doc::MathInfo before = *doc::mathInfo(*u.ctx.doc(), u.g);
   const size_t h0 = u.history();
   // The rows of the face now: the letters whose jack, value box and strip scope the panel has.
@@ -413,7 +434,7 @@ TEST_CASE("math face: a click on the equation box types in it; Enter sets the eq
   CHECK(rows() == "AB");
   u.openBox();
   u.d.type("A*(1-B)");
-  CHECK(u.equation() == "A * B");  // nothing until Enter
+  CHECK(u.equation() == kTwoOps);  // nothing until Enter
   CHECK(u.history() == h0);
   u.d.press("Enter");
   u.d.step();
@@ -422,7 +443,7 @@ TEST_CASE("math face: a click on the equation box types in it; Enter sets the eq
   CHECK(u.structural >= 1);
   CHECK(rows() == "AB");  // two rows
   const doc::MathInfo duck = *doc::mathInfo(*u.ctx.doc(), u.g);
-  CHECK(duck.roles.op != before.roles.op);  // the circuit changed: a sub and a mul in place of the mul
+  CHECK(duck.roles.op != before.roles.op);  // the circuit changed: a sub under the mul in place of the mul under the add
   CHECK(duck.roles.sides[0].in == before.roles.sides[0].in);  // A, B and Tolerance kept
   CHECK(duck.roles.sides[1].value == before.roles.sides[1].value);
   CHECK(duck.roles.tolerance == before.roles.tolerance);
@@ -446,7 +467,7 @@ TEST_CASE("math face: a click on the equation box types in it; Enter sets the eq
   CHECK(rows() == "AB");
   REQUIRE(u.ctx.store().undo());
   u.d.step();
-  CHECK(u.equation() == "A * B");
+  CHECK(u.equation() == kTwoOps);
   CHECK(rows() == "AB");
   CHECK(doc::mathInfo(*u.ctx.doc(), u.g)->roles.op == before.roles.op);
   CHECK_FALSE(doc::mathInfo(*u.ctx.doc(), u.g)->roles.sides[2].valid());
@@ -454,8 +475,10 @@ TEST_CASE("math face: a click on the equation box types in it; Enter sets the eq
 }
 
 TEST_CASE("math face: an equation that does not parse changes nothing and the box stays open (fix it, Enter); Esc cancels; "
-          "the same equation again is no edit — real dispatch") {
+          "the same equation again is no edit — real dispatch (MX.18b: a fresh A * B on the track is round — its one-line "
+          "bubble, opened by a double-click, is the box)") {
   MathUi u;
+  REQUIRE(u.round());
   const size_t h0 = u.history();
   const doc::Snapshot was = u.ctx.doc();
   u.openBox();
@@ -464,6 +487,7 @@ TEST_CASE("math face: an equation that does not parse changes nothing and the bo
   u.d.step();
   CHECK(u.ctx.doc() == was);  // refused: nothing changed
   CHECK(u.history() == h0);
+  REQUIRE(panel::mathProgramEditorOf(u.view().canvas()) != nullptr);  // the bubble stays open
   u.d.type(")");  // the box is still open on the typed text
   u.d.press("Enter");
   u.d.step();
@@ -494,8 +518,9 @@ TEST_CASE("math face: an equation that does not parse changes nothing and the bo
 
 TEST_CASE("math face: a right-click on the equation box opens the radial menu of ready-made equations; hover a category, "
           "click one — one undo step, undo restores — real dispatch") {
-  MathUi u;
+  MathUi u;  // (MX.18b: the round face on the track; a right-click on its circle opens the same menu)
   REQUIRE(u.equation() == "A * B");
+  REQUIRE(u.round());
   const doc::MathInfo before = *doc::mathInfo(*u.ctx.doc(), u.g);
   const size_t h0 = u.history();
   RadialMenu& m = u.open();
@@ -607,7 +632,7 @@ TEST_CASE("MX.7 math face: the radial menu's Patching category — the crossfade
 }
 
 TEST_CASE("math face: a value typed into the A box is one undo step, a param write (no recompile) — real dispatch") {
-  MathUi u;
+  MathUi u(false, false, kTwoOps);
   const doc::DeviceId a = doc::mathInfo(*u.ctx.doc(), u.g)->roles.sides[0].value;
   const size_t h0 = u.history();
   u.d.click(u.at(kValueA), mod::kCtrl);  // SW.7: Ctrl+click types (a double-click resets)
@@ -639,9 +664,24 @@ TEST_CASE("math face: Tolerance only while the equation has == or !=; the Out sc
   std::vector<std::string> equations;
   for (const doc::MathTemplate& t : doc::mathTemplates()) equations.emplace_back(t.equation);
   for (const char* e : {"A * (A == B)", "if(A != B, C, D)", "x + Y + Z", "1 + 1", "A + B * C - D / F", "2e * A + phi", "B"}) equations.emplace_back(e);
+  size_t full = 0, rounds = 0;
   for (const std::string& text : equations) {
     CAPTURE(text);
     const doc::MathExpr expr = *doc::parseMathExpr(text);
+    {  // MX.18b: a template of one operation is the round face on the track too — no rows, no scopes, no tap
+      doc::DocumentStore st;
+      st.setDeviceLibrary(&devLib());
+      const doc::DeviceId g = buildMath(st, text);
+      const doc::Panel& p = *doc::findDevice(*st.current(), g).device->panel;
+      if (doc::mathPanelOp(p)) {
+        CHECK(doc::mathSingleOp(expr).has_value());
+        CHECK(doc::panelTaps(p).empty());
+        CHECK(p.find(3) == nullptr);  // (no Out scope)
+        ++rounds;
+        continue;
+      }
+    }
+    ++full;
     FaceRig r(text, 1.0f);
     (void)r.face->worldSize();
     const doc::MathInfo mi = *doc::mathInfo(*r.ctx.doc(), r.g);
@@ -700,6 +740,8 @@ TEST_CASE("math face: Tolerance only while the equation has == or !=; the Out sc
       CHECK(e.y + e.h <= p.height);
     }
   }
+  CHECK(full >= 4);  // (both kinds in the set)
+  CHECK(rounds >= 4);
 }
 
 TEST_CASE("MX.7 math face: five letters — five rows, and each row's strip follows its own letter's signal (its auto "
@@ -736,25 +778,25 @@ TEST_CASE("MX.7 math face: five letters — five rows, and each row's strip foll
 TEST_CASE("MX.7 equation box on the face: a refused equation keeps the box open with the parser's message and the "
           "offending offset, the module untouched; fixed and entered it is set; a stored equation too long for the box "
           "is drawn smaller, then cut with an ellipsis — real dispatch through the panel host") {
-  FaceRig r("A * B", 1.0f);
+  FaceRig r(kTwoOps, 1.0f);
   (void)r.render();
   CHECK_FALSE(r.box().typing);
-  CHECK(r.box().drawn == "A * B");
+  CHECK(r.box().drawn == kTwoOps);
   CHECK(r.box().drawnPx == doctest::Approx(12.0));
   const doc::Snapshot was = r.ctx.doc();
   r.d->click(r.px(kEquation));
   REQUIRE(r.box().typing);
-  CHECK(r.box().text == "A * B");  // opens on the stored text
+  CHECK(r.box().text == kTwoOps);  // opens on the stored text
   r.d->type(" + (C");
   r.d->press("Enter");
   r.d->step();
   CHECK(r.ctx.doc() == was);  // refused
   panel::test::EquationState st = r.box();
   REQUIRE(st.typing);  // still open
-  CHECK(st.text == "A * B + (C");
+  CHECK(st.text == "A * B + 1 + (C");
   CHECK_FALSE(st.error.empty());
   doc::MathExprError err;
-  REQUIRE_FALSE(doc::parseMathExpr("A * B + (C", &err).has_value());
+  REQUIRE_FALSE(doc::parseMathExpr("A * B + 1 + (C", &err).has_value());
   CHECK(st.error.find(err.message) != std::string::npos);
   CHECK(st.errorAt == err.offset);
   (void)r.render();  // (the message and the mark are painted: golden math-face-error)
@@ -763,10 +805,10 @@ TEST_CASE("MX.7 equation box on the face: a refused equation keeps the box open 
   CHECK(r.box().error.empty());
   r.d->press("Enter");
   r.d->step();
-  CHECK(equationOf(*r.ctx.doc(), r.g) == "A * B + C");
+  CHECK(equationOf(*r.ctx.doc(), r.g) == "A * B + 1 + C");
   (void)r.render();
   CHECK_FALSE(r.box().typing);  // (the rebuilt element)
-  CHECK(r.box().drawn == "A * B + C");
+  CHECK(r.box().drawn == "A * B + 1 + C");
   // A longer equation is drawn smaller …
   const std::string longer = "A * (1 - B) + C * (1 - D) + F * (1 - G) + H * (1 - I) + J";
   auto set = [&](const std::string& text) {
@@ -814,74 +856,74 @@ TEST_CASE("TI.1 equation box as a text field: the opening click puts the caret w
           "replaces; undo / redo inside the box (the project's history untouched); Ctrl+arrows (Shift: select), "
           "Shift+Home / End, Ctrl+Backspace / Delete; double-click a word, triple-click all, Shift+click extends; Esc "
           "drops the whole edit — real dispatch through the panel host") {
-  FaceRig r("A * B", 1.0f);
+  FaceRig r(kTwoOps, 1.0f);  // ("A * B + 1": the full face's box; MX.18b: A * B alone is round)
   (void)r.render();
   panel::test::EquationState st = r.box();
   REQUIRE_FALSE(st.typing);
-  REQUIRE(st.stops.size() == 6);  // the closed box's layout: the stored text, whole
+  REQUIRE(st.stops.size() == 10);  // the closed box's layout: the stored text, whole
   const std::vector<float> closed = st.stops;
   const size_t h0 = r.ctx.store().history().cursor();
   r.d->click(boxAt(r, closed[3] + 0.4f));  // between "A *" and " B"
   st = r.box();
   REQUIRE(st.typing);
-  CHECK(st.text == "A * B");
+  CHECK(st.text == kTwoOps);
   CHECK(st.caret == 3);
   CHECK(st.anchor == 3);
   CHECK(st.caretShown);
   (void)r.render();
   st = r.box();
-  REQUIRE(st.stops.size() == 6);
-  for (size_t i = 0; i < 6; ++i) CHECK(st.stops[i] == doctest::Approx(closed[i]));  // nothing moved when it opened
+  REQUIRE(st.stops.size() == 10);
+  for (size_t i = 0; i < 10; ++i) CHECK(st.stops[i] == doctest::Approx(closed[i]));  // nothing moved when it opened
   // A drag from the start to byte 3 selects "A *"; typing replaces the selection.
   r.d->drag(boxAt(r, st.stops[0]), boxAt(r, st.stops[3]), 4);
   st = r.box();
   CHECK(st.anchor == 0);
   CHECK(st.caret == 3);
   r.d->type("C");
-  CHECK(r.box().text == "C B");
+  CHECK(r.box().text == "C B + 1");
   // Undo / redo inside the box.
   r.d->press("Ctrl+Z");
   st = r.box();
-  CHECK(st.text == "A * B");
+  CHECK(st.text == kTwoOps);
   CHECK(st.anchor == 0);  // the selection as it was
   CHECK(st.caret == 3);
   r.d->press("Ctrl+Y");
-  CHECK(r.box().text == "C B");
+  CHECK(r.box().text == "C B + 1");
   r.d->press("Ctrl+Shift+Z");  // nothing more to redo
-  CHECK(r.box().text == "C B");
+  CHECK(r.box().text == "C B + 1");
   r.d->press("Ctrl+Z");
-  CHECK(r.box().text == "A * B");
+  CHECK(r.box().text == kTwoOps);
   CHECK(r.ctx.store().history().cursor() == h0);
   REQUIRE(r.box().typing);
   // Keys by word.
   r.d->press("End");
-  CHECK(r.box().caret == 5);
+  CHECK(r.box().caret == 9);
   r.d->press("Ctrl+Left");
-  CHECK(r.box().caret == 4);  // before B
+  CHECK(r.box().caret == 8);  // before 1
   r.d->press("Ctrl+Left");
-  CHECK(r.box().caret == 2);  // before *
+  CHECK(r.box().caret == 6);  // before +
   r.d->press("Ctrl+Shift+Right");
   st = r.box();
-  CHECK(st.anchor == 2);
-  CHECK(st.caret == 4);
+  CHECK(st.anchor == 6);
+  CHECK(st.caret == 8);
   r.d->press("Shift+Home");
   CHECK(r.box().caret == 0);
-  CHECK(r.box().anchor == 2);
+  CHECK(r.box().anchor == 6);
   r.d->press("Shift+End");
-  CHECK(r.box().caret == 5);
+  CHECK(r.box().caret == 9);
   r.d->press("End");
   r.d->press("Ctrl+Backspace");
-  CHECK(r.box().text == "A * ");
+  CHECK(r.box().text == "A * B + ");
   r.d->press("Home");
   r.d->press("Ctrl+Delete");
-  CHECK(r.box().text == "* ");
+  CHECK(r.box().text == "* B + ");
   r.d->press("Ctrl+Z");
-  CHECK(r.box().text == "A * ");
+  CHECK(r.box().text == "A * B + ");
   r.d->press("Ctrl+Z");
-  CHECK(r.box().text == "A * B");
+  CHECK(r.box().text == kTwoOps);
   (void)r.render();
   st = r.box();
-  REQUIRE(st.stops.size() == 6);
+  REQUIRE(st.stops.size() == 10);
   // A double-click on B selects the word; a triple-click all; Shift+click extends.
   r.d->doubleClick(boxAt(r, (st.stops[4] + st.stops[5]) * 0.5f));
   CHECK(r.box().anchor == 4);
@@ -889,7 +931,7 @@ TEST_CASE("TI.1 equation box as a text field: the opening click puts the caret w
   r.d->down(boxAt(r, st.stops[1]), PointerButton::Left, mod::kNone, 3);
   r.d->up(boxAt(r, st.stops[1]), PointerButton::Left, mod::kNone, 3);
   CHECK(r.box().anchor == 0);
-  CHECK(r.box().caret == 5);
+  CHECK(r.box().caret == 9);
   r.d->click(boxAt(r, st.stops[1]));
   CHECK(r.box().caret == 1);
   r.d->click(boxAt(r, st.stops[4]), mod::kShift);
@@ -899,13 +941,13 @@ TEST_CASE("TI.1 equation box as a text field: the opening click puts the caret w
   r.d->type("x");
   r.d->press("Escape");
   CHECK_FALSE(r.box().typing);
-  CHECK(equationOf(*r.ctx.doc(), r.g) == "A * B");
+  CHECK(equationOf(*r.ctx.doc(), r.g) == kTwoOps);
   CHECK(r.ctx.store().history().cursor() == h0);
 }
 
 TEST_CASE("TI.1 equation box: the caret blinks at ui::kCaretBlinkSeconds while typing (a repaint per blink, never per "
           "frame), a key shows it again, and nothing is pending once the box closes") {
-  FaceRig r("A * B", 1.0f);
+  FaceRig r(kTwoOps, 1.0f);
   (void)r.render();
   CHECK(r.face->nextWake() == std::numeric_limits<double>::infinity());
   r.d->click(r.px(kEquation));
@@ -978,14 +1020,14 @@ TEST_CASE("bug 2026-12-08_17-25-29: a Math face whose circuit stops being an exp
 
 TEST_CASE("math face: the scopes are ONE consumer of the trace tap — acquired at the first paint, never while unpainted, "
           "let go when painting stops") {
-  FaceRig r("A > B", 1.0f);
+  FaceRig r("A > B * 2", 1.0f);  // (MX.18b: two operations — the full face; A > B alone is round, no scopes)
   for (int k = 0; k < 3; ++k) (void)r.face->pollVoices();
   CHECK(r.feed->consumers() == 0);  // never painted: nothing read
   CHECK_FALSE(r.tap->wanted());
   (void)r.render();
   CHECK(r.feed->consumers() == 1);  // the Out scope (a gate) and the two strips: one window on the tap
   CHECK(r.tap->wanted());
-  r.stream("A > B", 0.1);
+  r.stream("A > B * 2", 0.1);
   CHECK(r.face->pollVoices());
   // Not painted any more (the host hidden): a poll after 0.5 s asks for one repaint; none comes — let go.
   Clock::now() += 1.0;
@@ -1001,7 +1043,7 @@ TEST_CASE("MX.5 math face on the canvas (bug 2026-12-06_10-03-18): while the tra
           "live face on screen") {
   for (const double zoom : {0.7856, 1.0}) {
     CAPTURE(zoom);
-    MathUi u;
+    MathUi u(false, false, kTwoOps);  // (the full face: its scopes and their tap)
     REQUIRE(u.d.enableGpu().ok());
     static TestDriver* gDriver = nullptr;
     gDriver = &u.d;
@@ -1037,7 +1079,7 @@ TEST_CASE("MX.5 math face on the canvas (bug 2026-12-06_10-03-18): while the tra
         a[j] = static_cast<float>(0.8 * std::sin(2.0 * std::numbers::pi * 110.0 * t));
         b[j] = static_cast<float>(0.4 * std::sin(2.0 * std::numbers::pi * 27.5 * t));
         beat[j] = static_cast<float>(t * 2.0);
-        out[j] = a[j] * b[j];
+        out[j] = a[j] * b[j] + 1.0f;  // (kTwoOps)
       }
       const float* ch[4] = {beat.data(), a.data(), b.data(), out.data()};
       tap->write(ch, 4, 2400);
@@ -1066,7 +1108,7 @@ TEST_CASE("render: math-face-1var / -2var / -gate / -4var / -error (MX.7 face: o
     const std::string sfx = s == 1.0f ? "-1x" : "-2x";
     checkImage("math-face-1var" + sfx, faceImage("tanh(3A)", s));
     checkImage("math-face-2var" + sfx, faceImage("A * (1 - B)", s));
-    checkImage("math-face-gate" + sfx, faceImage("A == B", s));
+    checkImage("math-face-gate" + sfx, faceImage("A == B * 2", s));  // (MX.18b: A == B alone is round)
     checkImage("math-face-4var" + sfx, faceImage("A * (1 - B) + C * D", s));
     // The error state: typed through the host, Enter refused.
     FaceRig r("A * (1 - B)", s);
@@ -1102,29 +1144,29 @@ TEST_CASE("render: math-face-typing (TI.1: the open equation box with a selectio
 
 TEST_CASE("TI.1 equation box on the canvas (the shell's window): Ctrl+Left and Ctrl+Z reach the open box — the box's "
           "typing is undone, never the project — Enter sets the text; Ctrl+Z after it undoes the project — real dispatch") {
-  MathUi u;
+  MathUi u(false, false, kTwoOps);
   const size_t h0 = u.history();
-  u.d.click(u.at(kEquation));  // the caret after "A * B"
-  u.d.press("Ctrl+Left");      // before B
+  u.d.click(u.at(kEquation));  // the caret after "A * B + 1"
+  u.d.press("Ctrl+Left");      // before 1
   u.d.type("C * ");
   u.d.press("Ctrl+Z");  // the box's typing
-  CHECK(u.equation() == "A * B");
+  CHECK(u.equation() == kTwoOps);
   CHECK(u.history() == h0);
-  u.d.type("(1 - ");
+  u.d.type("(C - ");
   u.d.press("End");
   u.d.type(")");
   u.d.press("Enter");
   u.d.step();
-  CHECK(u.equation() == "A * (1 - B)");
+  CHECK(u.equation() == "A * B + (C - 1)");
   CHECK(u.history() == h0 + 1);
   u.d.press("Ctrl+Z");  // the box closed: the project's undo
   u.d.step();
-  CHECK(u.equation() == "A * B");
+  CHECK(u.equation() == kTwoOps);
 }
 
 TEST_CASE("BR.A: a trace scope shows −1 … 1; a value beyond it widens the range slowly to what it spanned over the last "
           "~5 s, and the range relaxes back to ±1 once those extremes age out") {
-  FaceRig r("A + B", 1.0f);  // (a scope per signal: A's and B's strips, Out)
+  FaceRig r("A + 2 * B", 1.0f);  // (a scope per signal: A's and B's strips, Out; MX.18b: A + B alone is round)
   (void)r.render();  // the first paint acquires the feed
   std::vector<const panel::Element*> scopes;
   for (size_t i = 0; i < r.face->elementCount(); ++i)
@@ -1198,7 +1240,7 @@ const doc::Wire* wireFromTo(const doc::Project& p, doc::DeviceId from, doc::Devi
 
 TEST_CASE("MX.4 math face: A, B and Out are the block's pins on its jacks — present unwired, no orbit, sockets in "
           "the scene where the jacks are") {
-  MathUi u(true);
+  MathUi u(true, false, kTwoOps);
   const doc::DeviceId inB = doc::mathInfo(*u.ctx.doc(), u.g)->roles.sides[1].in;
   const Node& n = u.node();
   REQUIRE(n.groupPanel);
@@ -1216,7 +1258,7 @@ TEST_CASE("MX.4 math face: A, B and Out are the block's pins on its jacks — pr
   const graph::Point2 jb{n.x + kJackB.x * n.scale, n.y + kJackB.y * n.scale};
   CHECK(near(inPortPoint(n, static_cast<size_t>(b)), jb));
   CHECK(near(inPortPoint(n, static_cast<size_t>(n.mainIn)), {n.x + kJackA.x * n.scale, n.y + kJackA.y * n.scale}));
-  CHECK(near(outPortPoint(n, 0), {n.x + kJackOut.x * n.scale, n.y + kJackOut.y * n.scale}));
+  CHECK(near(outPortPoint(n, 0), {n.x + u.jackOut().x * n.scale, n.y + u.jackOut().y * n.scale}));
   // The scene draws them as sockets there (the canvas's port look: hover, the plugged cable's colour).
   const ProjectScene& ps = u.view().scene();
   const uint32_t sn = ps.sceneNode[u.view().patch().nodeOf(u.g)];
@@ -1236,7 +1278,7 @@ TEST_CASE("MX.4 math face: A, B and Out are the block's pins on its jacks — pr
 
 TEST_CASE("MX.4 math face: a cable dragged onto In B on the closed face is a wire into B's input (one undo step); one "
           "from Out onto another block's input — real dispatch") {
-  MathUi u(true);
+  MathUi u(true, false, kTwoOps);
   const doc::DeviceId inB = doc::mathInfo(*u.ctx.doc(), u.g)->roles.sides[1].in;
   bool docked = false;
   std::optional<Vec2> vcaOut = u.view().outputPoint(u.vca, "y", &docked);
@@ -1277,10 +1319,10 @@ TEST_CASE("MX.4 math face: a cable dragged onto In B on the closed face is a wir
   std::optional<Vec2> vcaIn = u.mainInput(u.vca, docked);
   REQUIRE(vcaIn);
   REQUIRE(docked);
-  REQUIRE(u.view().canvas().pinAt(u.at(kJackOut)).valid());
-  CHECK_FALSE(u.view().canvas().pinAt(u.at(kJackOut)).input);
+  REQUIRE(u.view().canvas().pinAt(u.at(u.jackOut())).valid());
+  CHECK_FALSE(u.view().canvas().pinAt(u.at(u.jackOut())).input);
   REQUIRE(wireFromTo(*u.ctx.doc(), u.g, u.vca) == nullptr);
-  u.d.drag(u.at(kJackOut), *vcaIn, 8);
+  u.d.drag(u.at(u.jackOut()), *vcaIn, 8);
   u.d.step();
   const doc::Wire* o = wireFromTo(*u.ctx.doc(), u.g, u.vca);
   REQUIRE(o != nullptr);
@@ -1291,7 +1333,7 @@ TEST_CASE("MX.4 math face: a cable dragged onto In B on the closed face is a wir
 
 TEST_CASE("MX.5 math face: the Envelope Follower's Out jack (its output is Env) cabled onto In B — B is the cable, the typed "
           "value replaced and dimmed; and onto the B box — a unipolar Depth cable into B (Env -> a knob) — real dispatch") {
-  MathUi u(false, true);
+  MathUi u(false, true, kTwoOps);
   const doc::MathInfo mi = *doc::mathInfo(*u.ctx.doc(), u.g);
   bool docked = false;
   std::optional<Vec2> efOut = u.view().outputPoint(u.vca, "y", &docked);
@@ -1337,15 +1379,104 @@ TEST_CASE("MX.5 math face: the Envelope Follower's Out jack (its output is Env) 
   CHECK(doc::depthInUnits(*u.ctx.doc(), *d));  // MX.5: in units on B's number curve
 }
 
+TEST_CASE("MX.21 math face on the canvas (real dispatch): a cable dragged onto In B — B's value box shows the cable's live "
+          "value (the trace tap's newest B, in the signal colour), not B's typed value; it follows the signal as the canvas "
+          "polls; the cable taken off (undo): the typed value again") {
+  MathUi u(true, false, kTwoOps);
+  REQUIRE(u.d.enableGpu().ok());
+  static TestDriver* gDriver = nullptr;
+  gDriver = &u.d;
+  MetaFace::setClock(+[]() -> double { return 100.0 + gDriver->now(); });
+  const doc::MathInfo mi = *doc::mathInfo(*u.ctx.doc(), u.g);
+  // The face's trace tap on a manual feed (as the app's hub gives it): the beat, A, B, Out.
+  auto tap = std::make_shared<TapRing>(4, 1u << 16, 4096);
+  auto feed = std::make_shared<devices::SpectrumFeed>(*tap, devices::AnalysisHub::config(kSr), devices::SpectrumFeed::Manual{});
+  const std::vector<doc::PanelTap> taps = doc::panelTaps(*doc::findDevice(*u.ctx.doc(), u.g).device->panel);
+  REQUIRE(taps.size() == 1);
+  u.ctx.setAnalysisSource([](doc::DeviceId) -> std::shared_ptr<TapRing> { return nullptr; }, kSr);
+  REQUIRE(u.ctx.analysisHub() != nullptr);
+  u.ctx.analysisHub()->setPathSource([tap](doc::DeviceId, std::string_view) { return tap; });
+  u.ctx.analysisHub()->adoptPath(taps[0].device, doc::traceTapPath(taps[0]), tap, feed);
+  // B's value box as the canvas's face draws it.
+  auto boxB = [&]() -> std::string {
+    const uint32_t v = u.view().scene().sceneNode[u.view().patch().nodeOf(u.g)];
+    auto* f = dynamic_cast<panel::GroupPanelFace*>(u.view().canvas().hostedFace(v));
+    REQUIRE(f != nullptr);
+    const int32_t i = f->indexOf(12 + 3 * 1);
+    REQUIRE(i >= 0);
+    const std::optional<std::string> s = panel::test::numberText(f->element(static_cast<size_t>(i)), f->target());
+    REQUIRE(s.has_value());
+    return *s;
+  };
+  uint64_t at = 0;
+  double clock = 1.0;
+  // `steps` × 50 ms of A = 0.5 and B = b(t), Out = A * B + 1.
+  auto stream = [&](int steps, const std::function<double(double)>& b) {
+    std::vector<float> beat(2400), xa(2400), xb(2400), out(2400);
+    for (int step = 0; step < steps; ++step) {
+      for (uint32_t j = 0; j < 2400; ++j) {
+        const double t = static_cast<double>(at + j) / kSr;
+        beat[j] = static_cast<float>(t * 2.0);
+        xa[j] = 0.5f;
+        xb[j] = static_cast<float>(b(t));
+        out[j] = xa[j] * xb[j] + 1.0f;
+      }
+      const float* ch[4] = {beat.data(), xa.data(), xb.data(), out.data()};
+      tap->write(ch, 4, 2400);
+      at += 2400;
+      (void)feed->step(clock += 0.05);
+      u.d.advance(0.05);
+    }
+  };
+  u.d.advance(0.1);
+  CHECK(boxB() == "1.00");  // B typed 1, no cable: the typed value
+  stream(4, [](double) { return 0.37; });
+  CHECK(boxB() == "1.00");  // (the tap streams, but nothing replaces B: still the typed value)
+  // A cable from the VCA's output onto In B (real dispatch).
+  bool docked = false;
+  std::optional<Vec2> vcaOut = u.view().outputPoint(u.vca, "y", &docked);
+  if (!vcaOut || !docked) {
+    u.view().fitAll(false);
+    u.d.tree().layoutNow();
+    u.d.step();
+    vcaOut = u.view().outputPoint(u.vca, "y", &docked);
+  }
+  REQUIRE(vcaOut);
+  REQUIRE(docked);
+  u.d.drag(*vcaOut, u.at(kJackB), 8);
+  u.d.step();
+  REQUIRE(wireFromTo(*u.ctx.doc(), u.vca, mi.roles.sides[1].in) != nullptr);
+  REQUIRE(doc::panelTaps(*doc::findDevice(*u.ctx.doc(), u.g).device->panel).size() == 1);
+  CHECK(doc::traceTapPath(doc::panelTaps(*doc::findDevice(*u.ctx.doc(), u.g).device->panel)[0]) == doc::traceTapPath(taps[0]));
+  stream(4, [](double) { return 0.37; });
+  CHECK(boxB() == "0.37");  // the cable's value, not B's typed 1
+  CHECK(u.view().canvas().animatingFaces());  // (polled while the tap streams)
+  // It follows the signal as the canvas polls (no poll of the test's own).
+  stream(4, [](double) { return -2.5; });
+  CHECK(boxB() == "-2.50");
+  stream(4, [](double t) { return 2.0 * t; });
+  {
+    const double want = 2.0 * static_cast<double>(at - 1) / kSr;
+    CHECK(std::stod(boxB()) == doctest::Approx(want).epsilon(0.01));
+  }
+  // Undo: no cable — the typed value again.
+  REQUIRE(u.ctx.store().undo());
+  u.d.step();
+  u.d.advance(0.1);
+  CHECK(wireFromTo(*u.ctx.doc(), u.vca, mi.roles.sides[1].in) == nullptr);
+  CHECK(boxB() == "1.00");
+  MetaFace::setClock(nullptr);
+}
+
 TEST_CASE("MX.7 math face: an equation typed with C adds a third jack on the closed face, and a cable dragged onto it is "
           "a wire into C's input (one undo step; C's typed value replaced) — real dispatch") {
-  MathUi u(true);
+  MathUi u(true, false, kTwoOps);
   const size_t h0 = u.history();
-  u.d.click(u.at(kEquation));  // (the caret after the stored A * B)
+  u.d.click(u.at(kEquation));  // (the caret after the stored A * B + 1)
   u.d.type(" + C");
   u.d.press("Enter");
   u.d.step();
-  REQUIRE(u.equation() == "A * B + C");
+  REQUIRE(u.equation() == "A * B + 1 + C");
   REQUIRE(u.history() == h0 + 1);
   const doc::MathSide c = doc::mathInfo(*u.ctx.doc(), u.g)->roles.sides[2];
   REQUIRE(c.valid());
@@ -1381,12 +1512,12 @@ TEST_CASE("MX.7 math face: an equation typed with C adds a third jack on the clo
   REQUIRE(u.ctx.store().undo());
   u.d.step();
   CHECK(wiresInto(*u.ctx.doc(), c.in, doc::kMainPort) == 0);
-  CHECK(u.equation() == "A * B + C");
+  CHECK(u.equation() == "A * B + 1 + C");
 }
 
 TEST_CASE("MX.4 math face: the scene rebuilt while a cable is drawn out of a jack (the equation set mid-drag) — no crash, "
           "the drop still wires — real dispatch") {
-  MathUi u(true);
+  MathUi u(true, false, kTwoOps);  // (the full face; the edit mid-drag turns it round)
   bool docked = false;
   std::optional<Vec2> vcaIn = u.mainInput(u.vca, docked);
   if (!vcaIn || !docked) {
@@ -1397,7 +1528,7 @@ TEST_CASE("MX.4 math face: the scene rebuilt while a cable is drawn out of a jac
   }
   REQUIRE(vcaIn);
   REQUIRE(docked);
-  const Vec2 from = u.at(kJackOut);
+  const Vec2 from = u.at(u.jackOut());
   u.d.move(from);
   u.d.down(from);
   u.d.move({from.x + 10.0f, from.y + 10.0f});
@@ -1565,7 +1696,7 @@ TEST_CASE("MX.12 math face: the plot is Out over A from −1 to 1; a value typed
 TEST_CASE("MX.12 math face: a gate's plot steps cleanly (one vertical edge at the threshold); an equation without A plots "
           "against its first letter") {
   {
-    FaceRig r("A > B", 1.0f);
+    FaceRig r("A > B * 2", 1.0f);  // (MX.18b: A > B alone is round — no plot)
     typeValue(r, 1, "0.25");
     (void)r.render();
     const panel::test::MathPlotState s = plotOf(r);
@@ -1627,15 +1758,23 @@ TEST_CASE("MX.12 math face: an equation with delays plots its magnitude response
     CHECK_FALSE(s.curve);
     CHECK(s.label == "unstable: the response does not decay");
   }
-  // The panel model: no letter, the compact face, the no-equation state — no plot.
+  // The panel model: no letter, the compact face, the round face (MX.18b: one operation, on a track too), the
+  // no-equation state — no plot.
   doc::MathRoles roles;
   doc::IdSource ids;
   (void)doc::mathBlocks(ids, {}, *doc::parseMathExpr("A * B"), &roles);
   auto plots = [](const doc::Panel& p) {
     return std::count_if(p.elements.begin(), p.elements.end(), [](const doc::PanelElement& e) { return e.kind == doc::kMathPlotKind; });
   };
-  CHECK(plots(doc::mathPanel(*doc::parseMathExpr("A * B"), roles, false)) == 1);
+  CHECK(plots(doc::mathPanel(*doc::parseMathExpr("A * B"), roles, false)) == 0);
   CHECK(plots(doc::mathPanel(*doc::parseMathExpr("A * B"), roles, true)) == 0);
+  {
+    doc::MathRoles two;
+    doc::IdSource ids3;
+    (void)doc::mathBlocks(ids3, {}, *doc::parseMathExpr("A * B + 1"), &two);
+    CHECK(plots(doc::mathPanel(*doc::parseMathExpr("A * B + 1"), two, false)) == 1);
+    CHECK(plots(doc::mathPanel(*doc::parseMathExpr("A * B + 1"), two, true)) == 0);
+  }
   CHECK(plots(doc::mathPanel(doc::MathExpr{}, roles, false, "nothing reaches Out", "A * B")) == 0);
   doc::MathRoles none;
   doc::IdSource ids2;
@@ -2068,19 +2207,19 @@ constexpr const char* kTypedProgram = "g = A * 2\ng + B[-1]";
 TEST_CASE("MX.16 program editor (real dispatch): the expand mark opens the bubble on the module's text; lines typed with "
           "Enter, Ctrl+Enter sets the program — one undo step; the box shows the last line; a click on the box opens the "
           "bubble again; a refused text keeps it open with the reason at its place; Esc cancels; a press outside commits") {
-  MathUi u;
-  REQUIRE(u.equation() == "A * B");
+  MathUi u(false, false, kTwoOps);  // (the full face's box and its expand mark)
+  REQUIRE(u.equation() == kTwoOps);
   u.d.click(u.at(kExpandMark));
   u.d.step();
   panel::MathProgramEditor* ed = panel::mathProgramEditorOf(u.view().canvas());
   REQUIRE(ed != nullptr);
-  CHECK(ed->text() == "A * B");
+  CHECK(ed->text() == kTwoOps);
   // Its own undo: typed characters are one step.
   u.d.press("Ctrl+A");
   u.d.type("g = A * 2");
   CHECK(ed->text() == "g = A * 2");
   u.d.press("Ctrl+Z");
-  CHECK(ed->text() == "A * B");  // (the typed run and the selection it replaced: one step)
+  CHECK(ed->text() == kTwoOps);  // (the typed run and the selection it replaced: one step)
   CHECK_FALSE(ed->canUndo());
   u.d.press("Ctrl+Y");
   CHECK(ed->text() == "g = A * 2");
@@ -2153,7 +2292,7 @@ TEST_CASE("MX.16 program editor (real dispatch): the expand mark opens the bubbl
   CHECK(u.equation() == "G = A * 2\nG + B[-1]");
   // Ctrl+Enter in the open one-line box goes on into the bubble with what was typed; a press outside commits.
   REQUIRE(u.ctx.store().undo());
-  REQUIRE(u.equation() == "A * B");
+  REQUIRE(u.equation() == kTwoOps);
   u.d.step();
   u.openBox();
   u.d.type("A + 1");

@@ -660,11 +660,13 @@ BlockSet multibandSplitBlocks(IdSource& ids, const StockModuleOptions& o = {});
 // letter (jack, letter, typed value) and the Out jack with the same element ids, no scope — so no trace tap. The face
 // FOLLOWS CONTEXT (MX.10): a Math module directly inside a Math module has the compact face, anywhere else the full
 // one; finishMath re-faces a module whenever a command moves it in or out (Tab-add inside, paste, drag out), in the
-// same undo step.
+// same undo step. A module of ONE operation (A * B, sin(A) …; the fresh module too) has neither: its round face
+// (mathPanelOp, MX.18 / MX.18b) in and out of Math modules alike.
 // Its face (MX.7; mathPanel rebuilds it for the equation, 300 wide, taller with more letters): the "equation" element
 // across the top (the text; click: type a new one, right-click: the radial menu of templates; the line under its box
 // shows a refused equation's message); on the left a row per letter — its jack, its letter, its typed value (a number
-// box), a strip scope of its signal —; the Out scope on the right, on a 0 / 1 scale while the equation gives a gate;
+// box; MX.21: it also names the trace tap — bindings 2 … and style `trace`, its slot — so while a cable replaces the
+// typed value it shows the cable's live value), a strip scope of its signal —; the Out scope on the right, on a 0 / 1 scale while the equation gives a gate;
 // below, Tolerance (only while the equation has == or !=), Oversample and the Out jack. ONE trace tap (panel.h "Trace
 // taps") carries every letter's side in letter order and then the group's output: each scope binds all of them and
 // draws its slot (style `slot`; the strips green, Out the accent: style `colour`), so every strip is sample-aligned with
@@ -771,7 +773,7 @@ Panel mathPanel(const MathExpr& e, const MathRoles& roles, bool compact = false,
 // Whether `panel` is a Math module's compact face (no scope on it; MX.18's round face has none either: mathPanelOp).
 bool mathPanelCompact(const Panel& panel) noexcept;
 // MX.18 (docs/plans/MX.md "MX.18"): the ROUND FACE of a single operation (math_expr.h mathSingleOp; no circuit inside)
-// directly inside a Math module, instead of the compact face (on a track such a module keeps the full face): a circle kMathOpDiameter
+// wherever it is (MX.18b: on a track too, instead of the full face; inside a Math module instead of the compact one): a circle kMathOpDiameter
 // across (larger for more than two inputs: kMathOpPitch a jack), the operation's glyph in it, the input jacks on its
 // left edge (the first letter on top), the Out jack on its right; no title, no rows, no scope, no plot. Its equation
 // element (id 2, kMathEquationKind: the stored text as on every Math face) carries the glyph in kMathOpField (non-empty:

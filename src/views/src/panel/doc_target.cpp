@@ -201,6 +201,21 @@ public:
     return 0.0;
   }
 
+  // MX.21: a value the DSP reads (a cable's live value replacing a normal), in the control's units and format.
+  std::string formatValue(const doc::Binding& b, double value) const override {
+    const Resolved& r = resolved(b);
+    if (!r.info.valid || !std::isfinite(value)) return "—";
+    if (r.how == How::Param) {
+      devices::ParamInfo pi = r.param;
+      pi.curve = r.info.curve;
+      if (pi.unit == devices::DisplayUnit::None && r.info.curve.unit != dsp::CurveUnit::None && !pi.isBool)
+        return formatUnits(r.info.curve, dsp::curveInput(r.info.curve, value));
+      return devices::formatValue(pi, value);
+    }
+    std::string s = formatUnits(r.info.curve, dsp::curveInput(r.info.curve, value));
+    if (!r.unit.empty()) s += " " + r.unit;
+    return s;
+  }
   std::string format(const doc::Binding& b, double position) const override {
     const Resolved& r = resolved(b);
     if (!r.info.valid) return "—";

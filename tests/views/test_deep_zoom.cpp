@@ -548,9 +548,45 @@ TEST_CASE("MX.18 editing at depth 8 (real dispatch): a module dragged, a cable d
 
 TEST_CASE("MX.18 round face (real dispatch): inside a Math module's area a click selects the module, a double-click opens "
           "the one-line bubble; a longer equation typed there turns it into the compact face with its own circuit (one undo "
-          "step), and that face typed back to one operation turns round; on the track the module keeps its full face") {
+          "step), and that face typed back to one operation turns round; MX.18b: on the track the module is round too, "
+          "and its bubble retypes it into the full face (scopes, trace tap) in one step") {
   DeepUi u(0, 1600, 900, 1.0f, "A * (1 - B)", {"A * B"});
-  CHECK_FALSE(u.node(u.more[0]).mathOp);  // (on the track: the full face — Q?-MX.18-a)
+  {  // MX.18b (Q?-MX.18-a): on the track — round, its pins on its rim, its bubble on a double-click
+    const doc::DeviceId top = u.more[0];
+    REQUIRE(u.node(top).mathOp);
+    CHECK(u.node(top).panelRound);
+    CHECK(u.node(top).h == doctest::Approx(doc::kMathOpDiameter * u.node(top).scale));
+    CHECK(u.node(top).inputs.size() >= 2);  // A and B
+    CHECK(doc::panelTaps(*doc::findDevice(*u.ctx.doc(), top).device->panel).empty());
+    {
+      const Node& n = u.node(top);
+      circuit::CircuitCanvas::View v;
+      v.zoom = 2.0 / n.scale;
+      v.x = n.x - 100.0 / v.zoom;
+      v.y = n.y - 100.0 / v.zoom;
+      u.canvas().setView(v);
+      u.settle();
+    }
+    const size_t h = u.history();
+    u.d.doubleClick(u.centre(u.node(top)));
+    u.settle();
+    panel::MathProgramEditor* ed = panel::mathProgramEditorOf(u.canvas());
+    REQUIRE(ed != nullptr);
+    CHECK(ed->oneLine());
+    CHECK(ed->text() == "A * B");
+    u.d.type(" + C");
+    u.d.press("Enter");
+    u.settle();
+    CHECK(panel::mathProgramEditorOf(u.canvas()) == nullptr);
+    CHECK(u.history() == h + 1);
+    CHECK(equationOf(*u.ctx.doc(), top) == "A * B + C");
+    CHECK_FALSE(u.node(top).mathOp);  // the full face, with its scopes and their tap
+    CHECK(doc::panelTaps(*doc::findDevice(*u.ctx.doc(), top).device->panel).size() == 1);
+    REQUIRE(u.ctx.undo());
+    u.settle();
+    CHECK(u.node(top).mathOp);
+    CHECK(equationOf(*u.ctx.doc(), top) == "A * B");
+  }
   REQUIRE(u.view().enterInterior(u.level[0], false));
   u.settle();
   const doc::DeviceId g = u.pp().nodes[u.kid(u.level[0], "A * B")].device;

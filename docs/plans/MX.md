@@ -496,8 +496,8 @@ valid, makes a bandpass filter, but doesn't display the equations"; "type multip
   values of uncabled inputs ("A 0.50") on their jacks' rows in place of the glyph, BP.1's Bypass button; bypassed: the
   circle veiled (no "off" plate). Double-click (or Enter): the one-line bubble
   (`MathProgramEditor` oneLine: Enter sets); right-click: the radial menu, as on the box. A press is the block's.
-  Used directly inside a Math module (where the compact face was: circuit areas, nested interiors); on a track a single
-  operation keeps the full face (scopes, plot, typed values; Q?-MX.18-a). `finishMath` keeps
+  Used directly inside a Math module (where the compact face was: circuit areas, nested interiors) and, MX.18b (user,
+  Q?-MX.18-a), on a track too (project patch, group interiors) instead of the full face. `finishMath` keeps
   "round while the text stands" and rebuilds the face with the text, both ways, in the edit's undo step. In an area it
   is its face from the sketch level on (`Node::mathOp`: boxZoom = sketchZoom). MX.15's "Delay n" row is gone (a delay
   module is z⁻ⁿ; n is typed with its equation).

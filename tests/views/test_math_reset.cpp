@@ -149,7 +149,7 @@ TEST_CASE("MX.19 math face: a click on Reset (real dispatch) sends one reset of 
 }
 
 TEST_CASE("MX.19 block menu: Reset State on a Math module (and on any block: a VCA) sends its reset — no undo step") {
-  MathUi u;
+  MathUi u("A * B + 1");  // (MX.18b: two operations — the full face, its plate beside the Reset button)
   const size_t h0 = u.history();
   const doc::PanelElement* e = elementOf(*u.ctx.doc(), u.g, doc::kMathResetId);
   REQUIRE(e != nullptr);
@@ -171,7 +171,7 @@ TEST_CASE("render: math-face-reset (MX.19: the Reset button in the full face's f
   FakeTransport port;
   ViewContext ctx{port};
   ctx.setDeviceLibrary(&devLib());
-  const doc::DeviceId g = buildMath(ctx.store(), "A == B");  // (Tolerance shown: the whole foot)
+  const doc::DeviceId g = buildMath(ctx.store(), "A == B * 2");  // (Tolerance shown: the whole foot; MX.18b: A == B alone is round)
   const doc::Panel* p = doc::findDevice(*ctx.doc(), g).device->panel.get();
   REQUIRE(p != nullptr);
   TestDriver d(static_cast<uint32_t>(p->width), static_cast<uint32_t>(p->height), 1.0f);
