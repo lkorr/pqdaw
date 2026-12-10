@@ -58,9 +58,16 @@
 //             gp<X>_<pin>, phantoms, the 8-pin limit, the TwoInstruments refusal — are gone.)
 //   group     its call is GroupNotes: In gives the note's Hz / phase by the meaning of the input it reaches, Out is
 //             per voice.
-//             Members run per note unless every input they have from inside the group is SINGLE-SIGNAL — a cable
-//             marked single (Wire::single, reduced by its reducer) or one from a member that runs once — then once
-//             (LDev::voice false, a fixpoint over the cables: Callees::perNote). A per-note member's single-signal
+//             Members run per note unless what they carry out is ONE SIGNAL — every input from inside the group that
+//             decides is SINGLE-SIGNAL (a cable marked single, Wire::single, reduced by its reducer, or one from a member
+//             that runs once; a control — a value block, arithmetic on them — decides nothing), or (SI.4) the member's
+//             callee makes one signal of whatever reaches it (an atom with a declared global output: convolve, widen,
+//             crossover, a reducer — the Stereo Imager's EQ, the Convolution Reverb's convolver) — then once (LDev::voice
+//             false, a fixpoint over the cables and the callees' declarations: lower.cpp Carry, Callees::perNote; a
+//             meta module is read from its type's default expansion). A nested group whose Out is fed one signal gives
+//             one signal at its main output while it runs per note (Callees::singleOut). A voice's signal summed into a
+//             member that runs once (or into Out through a single-signal cable) is faded by the group's release ramp
+//             first, so it ends declicked with the voice. A per-note member's single-signal
 //             inputs (and every signal from outside) are BROADCAST: the value marked shared, so a free-running source
 //             behind it keeps one instance. A cable from a per-voice source to anything not per note of the same
 //             context (outside, or single-signal) reduces by its reducer (sum, max = voice_highest, newest =
@@ -71,7 +78,8 @@
 //             an ender reaching Out the voices get the 5 ms linear release after note-off (kMetaReleaseSeconds: env =
 //             hold ? 1 : max(z1(env) − 1/(0.005·sr), 0), done = !hold && env ≤ 0) and that ends them; hold = gate,
 //             or (BR.C) with enders BEHIND Out — voiceEnd members a per-note signal reaches Out from through other
-//             blocks (an EQ, a fold after the Envelope), followed back along per-note members' signal inputs, not
+//             blocks (an EQ, a fold after the Envelope; SI.4: through members that run once too, e.g. a Stereo
+//             Imager or a chain's Utility after the instrument), followed back along the members' signal inputs, not
 //             params, not past an ender — hold = gate || !(all of them done): their release is the note's, the ramp
 //             only declicks what still sounds once they are done. The track's `done` is the AND of every context
 //             lowered in its patch.

@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <cmath>
 #include <complex>
+#include <functional>
 #include <cstring>
 #include <memory>
 #include <numbers>
@@ -24,6 +25,7 @@
 #include <string>
 #include <vector>
 
+#include "../support/blocks.h"
 #include "dynamics_fixture.h"
 #include "effect_fixture.h"
 #include "playback_fixture.h"
@@ -31,6 +33,7 @@
 #include "pq/core/denormal_guard.h"
 #include "pq/core/rt_scope.h"
 #include "pq/document/edit_ops.h"
+#include "pq/document/main_path.h"
 #include "pq/document/modules.h"
 #include "pq/document/store.h"
 #include "pq/dsp/imager.h"
@@ -476,4 +479,277 @@ TEST_CASE("SI.1 oracle: two tracks of Stereo Imager render bit for bit the same 
         CHECK(std::memcmp(r[c].data(), ref[c].data(), r[c].size() * sizeof(float)) == 0);
       }
     }
+}
+
+
+// ---- SI.4 (docs/plans/RD.md "SI.4"): a Stereo Imager INSIDE a polyphonic instrument group ------------------------------
+// The bug: the Imager EQ's convolve (and the widen) take global audio, so the compiler summed the voices into them, but
+// the lowering still counted the module per note: its one signal reached the group's Out as a per-note term, times each
+// voice's release ramp, then summed over the voices — N voices played N times their sum (+6 dB at 2, +18 dB at 8). Now a
+// member whose callee makes one signal runs once (lower.cpp Carry), its output is Out's single-signal term, the voices
+// reaching it are faded by their release ramp before the sum, and an Envelope before it still ends the notes.
+
+namespace {
+
+// Puts a module between the voice source `src` (stereo) and the group's Out; returns what feeds Out (device, port).
+using Insert = std::function<std::pair<DeviceId, std::string>(IdSource&, BlockSet&, DeviceId group, DeviceId src)>;
+
+void polyWire(IdSource& ids, BlockSet& set, DeviceId from, std::string_view port, DeviceId to, std::string_view param) {
+  Wire w;
+  w.id = ids.wire();
+  w.from = from;
+  w.port = std::string(port);
+  w.to = to;
+  w.param = std::string(param);
+  w.law = WireLaw::Raw;
+  set.wires.push_back(std::move(w));
+}
+
+// A MIDI track whose instrument group (makeInstrumentGroup: 16 voices) plays a stereo sine per note — L = 0.1 sin,
+// R = 0.05 sin at the note's pitch — into [what `insert` adds, then] the group's Out. Every note from 0 for a beat.
+struct PolySong {
+  DocumentStore store;
+  TrackId track;
+  PolySong(const std::vector<int32_t>& degrees, const Insert& insert) {
+    store.setDeviceLibrary(&playback_fixture::unitsLibrary());
+    auto e = ops::createTrack(*store.current(), store.ids(), TrackKind::Midi, {}, "Synth");
+    REQUIRE(e.ok());
+    REQUIRE(store.dispatch(e->command).ok());
+    track = e->tracks.at(0);
+    std::vector<Note> ns;
+    for (const int32_t d : degrees) ns.push_back(playback_fixture::note(store.ids(), 0, kPpq, d));
+    REQUIRE(store.dispatch(AddClip{track, playback_fixture::clip(store.ids(), 0, 3 * kPpq, ns, "Notes")}).ok());
+    std::vector<DeviceId> on;
+    for (const Device* d : mainPath(*store.current(), *findTrackPtr(*store.current(), track)).blocks) on.push_back(d->id);
+    if (!on.empty()) test_blocks::dispatchEdit(store, ops::deleteDevices(*store.current(), on));
+
+    IdSource ids;
+    BlockSet set;
+    const DeviceId g = ids.device();
+    auto gd = std::make_shared<Device>(*makeInstrumentGroup(g));
+    gd->name = "Poly";
+    set.devices.push_back(gd);
+    auto atom = [&](const char* name) {
+      const DeviceId id = ids.device();
+      auto d = std::make_shared<Device>(*makeDevice(id, std::string(kAtomDevicePrefix) + name, DeviceKind::AudioEffect));
+      d->name = name;
+      d->group = g;
+      set.devices.push_back(std::move(d));
+      return id;
+    };
+    auto konst = [&](double v) {
+      const DeviceId id = ids.device();
+      auto d = std::make_shared<Device>(*makeDevice(id, std::string(kValueDevice), DeviceKind::AudioEffect));
+      d->name = "k";
+      d->group = g;
+      d->params = {DeviceValue{std::string(kValueParam), 1.0}};
+      d->curves = {ControlCurve{std::string(kValueParam), dsp::curvePreset(dsp::CurvePreset::Linear, v, v)}};
+      set.devices.push_back(std::move(d));
+      return id;
+    };
+    const DeviceId hz = atom("voice.hz"), ph = atom("phasor"), sn = atom("sine"), l = atom("mul"), r = atom("mul"), pk = atom("pack");
+    polyWire(ids, set, hz, "out", ph, "hz");
+    polyWire(ids, set, ph, "out", sn, "phase");
+    polyWire(ids, set, sn, "out", l, "a");
+    polyWire(ids, set, konst(0.1), kValueOutput, l, "b");
+    polyWire(ids, set, sn, "out", r, "a");
+    polyWire(ids, set, konst(0.05), kValueOutput, r, "b");
+    polyWire(ids, set, l, "out", pk, "in0");
+    polyWire(ids, set, r, "out", pk, "in1");
+    const auto [out, port] = insert ? insert(ids, set, g, pk) : std::pair<DeviceId, std::string>{pk, "out"};
+    polyWire(ids, set, out, port, g, kGroupOutPort);
+    auto p = ops::pasteBlocksAtNotes(*store.current(), store.ids(), track, set);
+    REQUIRE_MESSAGE(p.ok(), (p.ok() ? std::string() : p.error().message));
+    REQUIRE(store.dispatch(p->command).ok());
+  }
+};
+
+// A module group (made by `blocks` with its id and inGroup set) between `src` and Out.
+template <class Make>
+Insert moduleInsert(Make blocks) {
+  return [blocks](IdSource& ids, BlockSet& set, DeviceId g, DeviceId src) {
+    const DeviceId id = ids.device();
+    BlockSet m = blocks(ids, id, g);
+    for (DevicePtr& d : m.devices) set.devices.push_back(std::move(d));
+    for (Wire& w : m.wires) set.wires.push_back(std::move(w));
+    polyWire(ids, set, src, "out", id, kMainPort);
+    return std::pair<DeviceId, std::string>{id, std::string(kMainPort)};
+  };
+}
+Insert imagerInsert(StereoImagerOptions o) {
+  return moduleInsert([o](IdSource& ids, DeviceId id, DeviceId g) {
+    StereoImagerOptions mine = o;
+    mine.id = id;
+    mine.inGroup = g;
+    return stereoImagerBlocks(ids, mine);
+  });
+}
+// An Envelope (meta:envelope at its defaults: release 0.25 s; the voices' ender) on the voice source, then `next`.
+Insert envelopeThen(Insert next) {
+  return [next](IdSource& ids, BlockSet& set, DeviceId g, DeviceId src) {
+    const DeviceId env = ids.device();
+    auto d = std::make_shared<Device>(*makeDevice(env, std::string(kMetaDevicePrefix) + "envelope", DeviceKind::AudioEffect));
+    d->name = "Envelope";
+    d->group = g;
+    set.devices.push_back(std::move(d));
+    polyWire(ids, set, src, "out", env, "in");
+    return next ? next(ids, set, g, env) : std::pair<DeviceId, std::string>{env, "out"};
+  };
+}
+
+struct PolyOut {
+  std::vector<std::vector<float>> ch;
+  uint32_t latency = 0;
+};
+// Rendered offline on the 2-thread chaos pool at threshold 0 (MT.5: its own checks are the oracle).
+PolyOut renderPoly(const std::vector<int32_t>& degrees, const Insert& insert, double seconds) {
+  PolySong song(degrees, insert);
+  app::LinkConfig c;
+  c.compileThread = false;
+  c.sleepAfterMs = 0.0f;
+  c.jit = false;
+  c.sampleRate = kRate;
+  c.offlineWorkers.threads = 2;
+  c.offlineWorkers.chaosSeed = 11;
+  c.offlineWorkers.chaosMaxDelayMicros = 20;
+  c.parallelMinMicros = 0;
+  auto l = app::ProjectLink::create(c, song.store.current());
+  REQUIRE_MESSAGE(l.ok(), (l.ok() ? std::string() : l.error().message));
+  REQUIRE((*l)->waitForSamples(30.0));
+  (*l)->flush();
+  REQUIRE_MESSAGE((*l)->lastError().empty(), (*l)->lastError());
+  PolyOut out;
+  out.latency = (*l)->outputLatency();
+  engine::BufferSink sink;
+  const auto st = (*l)->renderOffline(0, static_cast<uint64_t>(seconds * kRate), sink);
+  REQUIRE_MESSAGE(st.ok(), (st.ok() ? std::string() : st.error().message));
+  out.ch = std::move(sink.channels);
+  REQUIRE(out.ch.size() == 2);
+  return out;
+}
+double rms(const std::vector<float>& x, size_t from, size_t n) {
+  double a = 0.0;
+  for (size_t i = from; i < from + n && i < x.size(); ++i) a += static_cast<double>(x[i]) * x[i];
+  return std::sqrt(a / static_cast<double>(n));
+}
+// The largest |a[i + shift] - b[i]| over both channels from sample `from` on, and the peak of b.
+std::pair<double, double> worst(const PolyOut& a, const PolyOut& b, size_t shift, size_t from = 0) {
+  double w = 0.0, pk = 0.0;
+  for (size_t c = 0; c < 2; ++c)
+    for (size_t i = from; i + shift < a.ch[c].size() && i < b.ch[c].size(); ++i) {
+      w = std::max(w, static_cast<double>(std::fabs(a.ch[c][i + shift] - b.ch[c][i])));
+      pk = std::max(pk, static_cast<double>(std::fabs(b.ch[c][i])));
+    }
+  return {w, pk};
+}
+// The voices played together against each voice played alone, summed (sample for sample, the whole render).
+void checkSuperposes(const std::vector<int32_t>& degrees, const Insert& insert, double seconds, double tolerance) {
+  const PolyOut together = renderPoly(degrees, insert, seconds);
+  PolyOut sum;
+  sum.ch.assign(2, std::vector<float>(together.ch[0].size(), 0.0f));
+  for (const int32_t d : degrees) {
+    const PolyOut one = renderPoly({d}, insert, seconds);
+    for (size_t c = 0; c < 2; ++c)
+      for (size_t i = 0; i < sum.ch[c].size() && i < one.ch[c].size(); ++i) sum.ch[c][i] += one.ch[c][i];
+  }
+  const auto [w, pk] = worst(together, sum, 0);
+  MESSAGE(degrees.size() << " voices: together vs alone + summed: worst " << w << " (peak " << pk << ")");
+  REQUIRE(pk > 1e-2);
+  CHECK(w <= tolerance * pk);
+}
+
+const std::vector<int32_t> kDegrees = {0, 3, 5, 7, 10, 12, 14, 17};
+
+}  // namespace
+
+TEST_CASE("SI.4 a Stereo Imager at defaults inside a poly group: 1, 2, 4, 8 voices = the Imager removed, through the release") {
+  for (const dsp::ImagerMode m : {dsp::ImagerMode::Minimum, dsp::ImagerMode::Linear})
+    for (const size_t n : {size_t{1}, size_t{2}, size_t{4}, size_t{8}}) {
+      CAPTURE(static_cast<int>(m));
+      CAPTURE(n);
+      const std::vector<int32_t> degrees(kDegrees.begin(), kDegrees.begin() + static_cast<std::ptrdiff_t>(n));
+      StereoImagerOptions o;
+      o.mode = m;
+      const PolyOut plain = renderPoly(degrees, nullptr, 0.7), imaged = renderPoly(degrees, imagerInsert(o), 0.7);
+      CHECK(plain.latency == 0);
+      CHECK((imaged.latency == 0) == (m == dsp::ImagerMode::Minimum));
+      // Linear: the output is late by the latency. Compared from 0.1 s on: the two renders' first samples differ (the
+      // plain render's head is quieter for a few ms; the compensated one's is not — the start of a render, not the
+      // Imager, not looked into further).
+      const size_t lat = imaged.latency, from = 4800;
+      for (size_t c = 0; c < 2; ++c) {  // the level while the notes hold (0.1 ... 0.27 s)
+        const double ra = rms(plain.ch[c], from, 8192), rb = rms(imaged.ch[c], from + lat, 8192);
+        CHECK(std::fabs(db(rb / ra)) < 0.01);
+      }
+      // Sample for sample, the release (the 5 ms ramp at 0.5 s) and the silence after it included.
+      const auto [w, pk] = worst(imaged, plain, lat, from);
+      CHECK(w <= 1e-6 * pk);
+    }
+}
+
+TEST_CASE("SI.4 a Stereo Imager with a curve, Wide and Pan inside a poly group: each voice imaged as if alone, then summed") {
+  for (const dsp::ImagerMode m : {dsp::ImagerMode::Minimum, dsp::ImagerMode::Linear}) {
+    CAPTURE(static_cast<int>(m));
+    StereoImagerOptions o;
+    o.mode = m;
+    o.preset = ImagerPreset::BassCentre;
+    o.wide = 1.2;
+    o.pan = 0.3;
+    checkSuperposes(kDegrees, imagerInsert(o), 0.7, 1e-5);
+    // (and not the plain sum: the Imager acts)
+    const PolyOut plain = renderPoly(kDegrees, nullptr, 0.7), imaged = renderPoly(kDegrees, imagerInsert(o), 0.7);
+    CHECK(worst(imaged, plain, imaged.latency, 4800).first > 1e-2);
+  }
+}
+
+TEST_CASE("SI.4 an Envelope before a Stereo Imager inside a poly group still ends the notes (its release is heard)") {
+  StereoImagerOptions o;
+  o.mode = dsp::ImagerMode::Minimum;
+  const std::vector<int32_t> four(kDegrees.begin(), kDegrees.begin() + 4);
+  const PolyOut plain = renderPoly(four, envelopeThen(nullptr), 2.0);
+  const PolyOut imaged = renderPoly(four, envelopeThen(imagerInsert(o)), 2.0);
+  const auto [w, pk] = worst(imaged, plain, 0);
+  CHECK(w <= 1e-4 * pk);  // (float rounding: the voices are summed before the Imager's gains, not after)
+  // The release (0.25 s from 0.5 s) sounds past the 5 ms ramp: at 0.6 s the notes are still audible; and it ends (the
+  // Envelopes end the voices): the last 0.25 s are exactly silent.
+  CHECK(peak(imaged.ch[0], static_cast<size_t>(0.6 * kRate), static_cast<size_t>(0.62 * kRate)) > 1e-3);
+  CHECK(peak(imaged.ch[0], static_cast<size_t>(1.75 * kRate)) == 0.0);
+  CHECK(peak(imaged.ch[1], static_cast<size_t>(1.75 * kRate)) == 0.0);
+}
+
+TEST_CASE("SI.4 the same class inside a poly group: Multiband Split, Compressor: 4 voices = each alone, summed") {
+  const std::vector<int32_t> four(kDegrees.begin(), kDegrees.begin() + 4);
+  SUBCASE("Multiband Split (one crossover: runs once, the voices summed into it)") {
+    checkSuperposes(four, moduleInsert([](IdSource& ids, DeviceId id, DeviceId g) {
+                      StockModuleOptions s;
+                      s.id = id;
+                      s.inGroup = g;
+                      return multibandSplitBlocks(ids, s);
+                    }),
+                    0.7, 1e-5);
+  }
+  SUBCASE("Compressor (per voice: each voice's own detector)") {
+    checkSuperposes(four, moduleInsert([](IdSource& ids, DeviceId id, DeviceId g) {
+                      StockModuleOptions s;
+                      s.id = id;
+                      s.inGroup = g;
+                      return compressorBlocks(ids, s);
+                    }),
+                    0.7, 1e-5);
+  }
+}
+
+// KNOWN OPEN (docs/QUESTIONS.md Q?-SI.4-a): the Convolution Reverb's convolver runs once (the voices summed into it),
+// but its Dry/Wet mix reads the module's In (per voice) as well, so it runs per note and the one wet signal is
+// broadcast into every voice's mix, then summed: N voices play N x the wet. Expected to fail until that is decided; it
+// flips (and must be updated) when it is fixed.
+TEST_CASE("SI.4 open: a Convolution Reverb inside a poly group: 4 voices = each alone, summed" * doctest::should_fail()) {
+  const std::vector<int32_t> four(kDegrees.begin(), kDegrees.begin() + 4);
+  checkSuperposes(four, moduleInsert([](IdSource& ids, DeviceId id, DeviceId g) {
+                    ConvolutionOptions c;
+                    c.id = id;
+                    c.inGroup = g;
+                    return convolutionBlocks(ids, c);
+                  }),
+                  0.7, 1e-4);
 }

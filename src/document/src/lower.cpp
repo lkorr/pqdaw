@@ -320,6 +320,60 @@ void noteDeviceParams(const Project& p, std::vector<LoweredParam>& out) {
   });
 }
 
+// SI.4 (lower.h "Voice contexts"): what a member of an instrument group CARRIES out of its main output, read from its
+// callee's declarations — nothing per type. Control: the same value in every voice and no state of its own (a value
+// block, arithmetic on them): it decides nothing. Single: one signal whatever reaches it — an atom whose output is
+// declared global (convolve, widen, crossover, a voice reducer: the compiler sums the voices INTO it) or what is made
+// from such a signal: the member runs once. Voice: anything else (a voice.* source, a free-running stateful atom of
+// controls — one per voice, phase from note-on —, a call it cannot see into): per note, as before.
+enum class Carry : uint8_t { Control, Single, Voice };  // the join is the max
+Carry joinCarry(Carry a, Carry b) noexcept { return a < b ? b : a; }
+// The carry of `callee`'s first `out` when every `in` carries `in` (a conservative join of the member's inputs: the
+// result is never below what per-input carries would give).
+Carry calleeCarry(const graph::Patch& callee, Carry in) {
+  const graph::NodeIndex n = callee.nodeCount();
+  std::vector<Carry> at(n, Carry::Control);
+  std::vector<std::vector<graph::NodeIndex>> drivers(n);
+  for (const graph::Wire& w : callee.wires()) drivers[w.to.node].push_back(w.from.node);
+  auto eval = [&](graph::NodeIndex v) {
+    const graph::Node& node = callee.node(v);
+    Carry j = Carry::Control;
+    for (const graph::NodeIndex d : drivers[v]) j = joinCarry(j, at[d]);
+    switch (node.kind) {
+      case graph::NodeKind::Input: return in;
+      case graph::NodeKind::Const:
+      case graph::NodeKind::Param: return Carry::Control;
+      case graph::NodeKind::Output:
+      case graph::NodeKind::Export: return j;
+      case graph::NodeKind::Atom: {
+        const graph::AtomSignature& sig = graph::atomSignature(node.atom);
+        if (sig.category == graph::AtomCategory::Voice || sig.has(graph::atom_flags::kNeedsVoice)) return Carry::Voice;
+        // A declared global output: one signal (the voices reaching it are summed); a global source without inputs
+        // (sr, transport.*) is a control.
+        if (node.numOutputs > 0 && callee.outputType(v, 0).poly == graph::Poly::Global)
+          return !drivers[v].empty() ? Carry::Single : Carry::Control;
+        if (sig.has(graph::atom_flags::kStateful) && j == Carry::Control) return Carry::Voice;  // free-running (infer.h)
+        return j;
+      }
+      default: return Carry::Voice;  // a call, an equation: not looked into
+    }
+  };
+  // Iterated to a fixpoint (callees are small; one that does not settle counts as per voice).
+  bool changed = true;
+  for (uint32_t pass = 0; changed && pass < n + 2; ++pass) {
+    changed = false;
+    for (graph::NodeIndex v = 0; v < n; ++v)
+      if (const Carry c = eval(v); c != at[v]) {
+        at[v] = c;
+        changed = true;
+      }
+  }
+  if (changed) return Carry::Voice;
+  for (graph::NodeIndex v = 0; v < n; ++v)
+    if (callee.node(v).kind == graph::NodeKind::Output) return at[v];
+  return Carry::Control;
+}
+
 struct Callees {
   const graph::PatchLibrary* lib = nullptr;  // the library, or the combined one (LoweredProject::userLibrary)
   std::shared_ptr<const Cables> cables;      // TX.all-free: the main paths (never null once made)
@@ -337,6 +391,12 @@ struct Callees {
   // A member of an instrument group (inside it: per note or once), not the block itself.
   const VoiceContext* memberContext(DeviceId d) const noexcept { return contexts != nullptr ? contexts->memberOf(d) : nullptr; }
   bool runsPerNote(DeviceId d) const noexcept { return perNote.count(d.value) != 0; }
+  // SI.4: the nested groups of an instrument group whose main output gives ONE signal (their Out terminal is fed only
+  // by members that run once): a cable from it is single-signal while the group itself runs per note.
+  std::unordered_set<uint32_t> singleOut;
+  bool givesSingle(DeviceId d) const noexcept { return singleOut.count(d.value) != 0; }
+  // SI.4: the members that carry a control (Carry::Control: the same value in every voice; they run per note).
+  std::unordered_set<uint32_t> controls;
   std::unordered_map<uint32_t, const graph::Patch*> userRoot;  // device id → its own root (null: nothing plays)
   // TMM.10-fix1: each active chain meta device's stage (what reaches its chain input: metaStages).
   std::unordered_map<uint32_t, ChainStage> metaStage;
@@ -640,44 +700,74 @@ UserCallees makeCallees(const Project& p, std::shared_ptr<const Cables> cables, 
   for (const VoiceContext& c : u.callees.contexts->list) {
     if (!c.block->active) continue;
     u.callees.voicedTracks.insert(c.source.value);
-    // A member runs ONCE when it has an input from inside the group and every such input is single-signal: a cable
-    // marked single, or one from a member that runs once (SPEC §15 2026-11-06). Inputs from outside are broadcast and
-    // decide nothing. Every other member runs per note.
-    // GU.2: its members at any depth (a nested group is a member that runs per note because its parent does).
+    // A member runs ONCE when what it carries out (Carry: its callee's declarations and what reaches it from inside the
+    // group) is a single signal: the inputs from inside that decide are single-signal — a cable marked single, or one
+    // from a member that runs once — or its callee makes one signal of whatever reaches it (SI.4: a declared global
+    // output, as the Imager EQ's convolve). Controls (value blocks, arithmetic on them) and inputs from outside are
+    // broadcast and decide nothing. Every other member runs per note.
+    // GU.2: its members at any depth (a nested group is a member that runs per note because its parent does). SI.4: a
+    // nested group carries two signals — what its In terminal gives inside (what reaches it) and what its main output
+    // gives outside (what reaches its Out terminal from its members): a per-note group whose Out is fed one signal
+    // gives one signal (Callees::singleOut).
     const std::vector<const Device*> members = groupMembersDeep(c.home->devices, c.block->id);
-    std::unordered_set<uint32_t> once;
-    std::unordered_set<uint32_t> memberIds;
-    memberIds.reserve(members.size());
-    for (const Device* m : members) memberIds.insert(m->id.value);
+    std::unordered_map<uint32_t, Carry> carry, outCarry;
+    std::unordered_map<uint32_t, const graph::Patch*> calleeOf;
+    std::shared_ptr<const meta::Prelude> pre;
+    for (const Device* m : members) {
+      carry[m->id.value] = Carry::Control;
+      const graph::Patch* q = nullptr;
+      if (isAtomDevice(*m)) {
+        q = atomBlockPatch(atomDeviceName(*m));
+      } else if (isValueDevice(*m)) {
+        q = &valuePatch();
+      } else if (isMetaDevice(*m)) {  // (its type's default expansion: what its atoms declare)
+        if (!pre) pre = meta::prelude();
+        if (const meta::Prelude::Entry* e = pre->find(metaDeviceType(*m))) q = &e->nested;
+      }
+      calleeOf[m->id.value] = q;
+      if (isGroupDevice(*m)) outCarry[m->id.value] = Carry::Control;
+    }
     auto inside = [&](const Wire& w) {
       if (w.fromNoteSource()) return w.noteSource == c.source;
       if (w.from == c.block->id) return w.port == kGroupInPort;
-      return memberIds.count(w.from.value) != 0;
+      return carry.count(w.from.value) != 0;
     };
-    for (bool changed = true; changed;) {
+    auto carried = [&](const Wire& w) {  // what an inside wire brings
+      if (w.fromNoteSource() || w.from == c.block->id) return w.single ? Carry::Single : Carry::Voice;
+      const auto o = outCarry.find(w.from.value);
+      const Carry from = o != outCarry.end() && w.port != kGroupInPort ? o->second : carry.at(w.from.value);
+      return w.single && from == Carry::Voice ? Carry::Single : from;
+    };
+    bool changed = true;
+    for (size_t pass = 0; changed && pass < 4 * members.size() + 8; ++pass) {
       changed = false;
       for (const Device* m : members) {
-        if (once.count(m->id.value) != 0) continue;
-        bool any = false, all = true;
-        const auto in = wiresTo.find(m->id.value);
-        if (in == wiresTo.end()) continue;
-        for (const Wire* wp : in->second) {  // PF.6: its own inputs only
-          const Wire& w = *wp;
-          if (w.toMixer() || !inside(w)) continue;
-          // GU.9: a nested group's Out terminal is fed by its own members (what it gives, not what it takes).
-          if (w.param == kGroupOutPort && isGroupDevice(*m)) continue;
-          any = true;
-          const bool single = w.single || (!w.fromNoteSource() && once.count(w.from.value) != 0);
-          if (!single) all = false;
+        Carry in = Carry::Control, out = Carry::Control;
+        if (const auto wi = wiresTo.find(m->id.value); wi != wiresTo.end())
+          for (const Wire* wp : wi->second) {  // PF.6: its own inputs only
+            const Wire& w = *wp;
+            if (w.toMixer() || !inside(w)) continue;
+            // GU.9: a nested group's Out terminal is fed by its own members (what it gives, not what it takes).
+            if (w.param == kGroupOutPort && isGroupDevice(*m)) out = joinCarry(out, carried(w));
+            else in = joinCarry(in, carried(w));
+          }
+        const graph::Patch* q = calleeOf.at(m->id.value);
+        const Carry now = isGroupDevice(*m) ? in : q != nullptr ? calleeCarry(*q, in) : Carry::Voice;
+        if (now != carry[m->id.value]) {
+          carry[m->id.value] = now;
+          changed = true;
         }
-        if (any && all) {
-          once.insert(m->id.value);
+        if (isGroupDevice(*m) && out != outCarry[m->id.value]) {
+          outCarry[m->id.value] = out;
           changed = true;
         }
       }
     }
-    for (const Device* m : members)
-      if (once.count(m->id.value) == 0) u.callees.perNote.insert(m->id.value);
+    for (const Device* m : members) {  // (a fixpoint that does not settle: everything per note, as before)
+      if (changed || carry.at(m->id.value) != Carry::Single) u.callees.perNote.insert(m->id.value);
+      if (!changed && isGroupDevice(*m) && outCarry.at(m->id.value) == Carry::Single) u.callees.singleOut.insert(m->id.value);
+      if (!changed && carry.at(m->id.value) == Carry::Control) u.callees.controls.insert(m->id.value);
+    }
   }
   // Readers of the newest note outside every context: a notes cable into a meta module's input, a note output wire,
   // a meta module that heads a MIDI track's path and takes the notes.
@@ -1907,6 +1997,12 @@ WirePlan planWires(const Project& p, const Plan& pl, const std::vector<TrackDevs
   WirePlan wp;
   const WireList& wires = wiresOf(p);
   const auto nodes = static_cast<uint32_t>(pl.nodes.size());
+  // Whether `sd` gives a signal per voice at output `port` (IG.1-2: an instrument group's In / Out per voice, its `y`
+  // summed; SI.4: not the main output of a nested group whose Out is fed one signal, Callees::singleOut).
+  auto voiceAt = [lib](const LDev& sd, uint32_t port) {
+    if (isContextGroup(sd) && port != 0) return true;
+    return sd.voice && !(port == 0 && lib != nullptr && lib->givesSingle(sd.device->id));
+  };
   // Where each lowered device is (IG.1-2: its one instance; a remote placeholder is not one).
   std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>> where;
   for (uint32_t n = 0; n < nodes; ++n)
@@ -2340,7 +2436,7 @@ WirePlan planWires(const Project& p, const Plan& pl, const std::vector<TrackDevs
           continue;
         }
         lw.fromPort = static_cast<uint16_t>(sp);
-        lw.reduce = sd.voice || (isContextGroup(sd) && sp != 0);
+        lw.reduce = voiceAt(sd, sp);
       }
       lw.toNode = nodes;
       lw.toDev = graph::kNone;
@@ -2435,7 +2531,7 @@ WirePlan planWires(const Project& p, const Plan& pl, const std::vector<TrackDevs
       if (lw.notes != nullptr) return true;
       if (lw.fromTrack) return false;
       const LDev& sd = devs[lw.fromNode][lw.fromDev];
-      return sd.voice || (isContextGroup(sd) && port != 0);
+      return voiceAt(sd, port);
     };
     if (w.toMixer()) {
       // TX.all-free: into the track's mixer input (from a block of that track, or its own signal): summed after the
@@ -2681,7 +2777,7 @@ WirePlan planWires(const Project& p, const Plan& pl, const std::vector<TrackDevs
           continue;
         }
         lw.fromPort = static_cast<uint16_t>(sp);
-        lw.reduce = sd.voice || (isContextGroup(sd) && sp != 0);
+        lw.reduce = voiceAt(sd, sp);
       }
       lw.toNode = t->second;
       lw.toDev = graph::kNone;
@@ -2824,6 +2920,9 @@ struct Build {
   // single-signal terms into an instrument group's Out are added at (kPending: none).
   std::vector<PortRef> ctxOut, outGlobalPin;
   std::vector<GroupEnd> ends;
+  // SI.4: an instrument group's release ramp (its per-voice `env`, by the group's device id; none when enders end the
+  // voices): a voice's signal summed into a member that runs once is faded by it first, as its Out terms are.
+  std::unordered_map<uint32_t, PortRef> rampEnv;
   // WI.2 (lower.h "Cut wires"): where each wire and main-path link meets this patch (null: not wanted), this patch's
   // graph track index, and its track's main path (the link into each block on it).
   std::vector<WireEnd>* wireEnds = nullptr;
@@ -3204,7 +3303,8 @@ uint32_t doneOutput(const graph::Patch& callee) noexcept {
 // EQ, a fold, a Math module, a nested group), found back from Out's per-note terms along the signal inputs of per-note
 // members (not params: an Envelope modulating a cutoff does not shape the note's amplitude; not behind an ender: it
 // gates what feeds it). An Envelope is the note's amplitude wherever it sits, so these decide when the release ramp
-// starts (playGroup). Signal derived: nothing per type but Type::voiceEnd.
+// starts (playGroup). Signal derived: nothing per type but Type::voiceEnd. SI.4: through members that run once too (an
+// Envelope → Stereo Imager → Out: the Imager's single signal is Out's single-signal term).
 std::vector<std::pair<uint32_t, uint16_t>> endersBehind(const Build& b, uint32_t k) {
   std::vector<std::pair<uint32_t, uint16_t>> found;
   std::vector<uint8_t> seen(b.td.size(), 0);
@@ -3215,13 +3315,19 @@ std::vector<std::pair<uint32_t, uint16_t>> endersBehind(const Build& b, uint32_t
     todo.pop_back();
     for (const uint32_t wi : into) {
       const LWire& w = b.wp->wires[wi];
-      if (w.toDev != dev || !w.input || w.outGlobal || w.broadcast || w.toMixer || w.fromTrack || w.notes != nullptr ||
+      if (w.toDev != dev || !w.input || w.broadcast || w.toMixer || w.fromTrack || w.notes != nullptr ||
           w.fromNode != b.node || w.fromDev == k || (dev == k && w.wire->param != kGroupOutPort))
         continue;
       const uint32_t from = w.fromDev;
       const LDev& d = b.td[from];
-      if (seen[from] != 0 || !d.voice || d.callee == nullptr) continue;
+      if (seen[from] != 0 || d.callee == nullptr) continue;
       seen[from] = 1;
+      // SI.4: a member that runs once (the Stereo Imager's EQ: the voices summed into it) is followed through: an
+      // Envelope before it still shapes each note, so its release still decides when the voice ends.
+      if (!d.voice) {
+        todo.push_back(from);
+        continue;
+      }
       const meta::Type* t = isMetaDevice(*d.device) ? meta::findType(metaDeviceType(*d.device)) : nullptr;
       const uint32_t o = t != nullptr && t->voiceEnd ? doneOutput(*d.callee) : graph::kNone;
       if (o != graph::kNone) found.emplace_back(from, static_cast<uint16_t>(o));
@@ -3327,6 +3433,7 @@ PortRef playGroup(Build& b, uint32_t k, uint16_t& width) {
     const PortRef env = b.ir.atom("select", {hold, b.c1(), down}, tid(6));
     b.ir.patch().connect(env, PortRef{prev.node, 0});
     if (voiceTerms) v = b.ir.atom("mul", {y, env}, tid(7));
+    b.rampEnv[gid] = env;
     end.ramp = b.ir.atom("and", {released, b.ir.atom("le", {env, b.c0()}, tid(9))}, tid(10));
   }
   const std::span<const uint32_t> into = b.wp->wiresInto(b.node);
@@ -3377,7 +3484,7 @@ enum WireK : uint32_t {
   kWAmount, kWIn, kWExport, kWChannel, kWReduce, kWDelay, kWTerm, kWSum,
   kWNote, kWNoteReal,  // TMM.10-fix2: a note source's voice terminal, its bool → real (TX.bool-real: a bool output's)
   kWMidL, kWMidR, kWMidAdd, kWMid,  // TX.groups: a wide signal into a meta module's input: its mid
-  kWOwn14,  // (free)
+  kWOwn14,  // MX.5: an aligned cable's latency
   kWNotePhase,  // TX.all-free-fix1: a notes cable into a phase input: phasor of the note's Hz
   kWTarget = 16,
   // SM.3: a gate input's conversion (keyed by its first wire: a wire into an input has no param site, so these slots are
@@ -3499,6 +3606,16 @@ void lowerSites(Build& b, uint32_t node, uint32_t track, const WirePlan& wp, std
     if (!w.fromTrack && w.notes == nullptr && td[w.fromDev].callee != nullptr && boolOutput(*td[w.fromDev].callee, w.fromPort))
       s = ir.atom("gate_to_real", {s}, wid(w, kWNoteReal));
     if (w.reduce) {
+      // SI.4: summed into a member of its own instrument group that runs once (or that group's Out, a single-signal
+      // cable), a voice's signal fades with the group's release ramp first: what the voice gives ends with the voice,
+      // declicked, as its per-note terms at Out do (without it the sum would drop the voice in one step).
+      if (w.reducer == WireReducer::Sum && !w.fromTrack && w.notes == nullptr && w.toDev != graph::kNone &&
+          w.fromNode == w.toNode && b.lib != nullptr && td[w.fromDev].voice &&
+          b.lib->controls.count(td[w.fromDev].device->id.value) == 0)  // (a control is no voice's: never faded)
+        if (const VoiceContext* c = b.lib->memberContext(td[w.fromDev].device->id); c != nullptr)
+          if (const DeviceId to = td[w.toDev].device->id; to == c->block->id || b.lib->memberContext(to) == c)
+            if (const auto e = b.rampEnv.find(c->block->id.value); e != b.rampEnv.end())
+              s = ir.atom("mul", {s, e->second}, ir.pooledId());  // (stateless: no state key; every wire slot is taken)
       s = ir.atom(reducerAtom(w.reducer), {s}, wid(w, kWReduce));
     } else if (w.broadcast) {  // IG.1-2: one value for every voice (−0 added: exact)
       s = ir.atom("add", {s, ir.konst(-0.0, kCFreeZero)}, wid(w, kWReduce));
