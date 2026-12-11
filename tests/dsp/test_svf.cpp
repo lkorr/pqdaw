@@ -1260,3 +1260,112 @@ TEST_CASE("svf (CX.1): deep allpass cascades run in float within -110 dB of the 
       }
   MESSAGE("worst " << worst << " dB");
 }
+
+namespace {
+// CX.2: the scalar design of a uniform section as svfDesign computed it before (std:: math), the reference for the
+// vector one.
+SvfSection scalarUniform(SvfMode mode, bool matchedPrewarp, double fc, double q, double sr) {
+  fc = std::clamp(fc, 1e-3, 0.49 * sr);
+  q = std::clamp(q, 0.01, 100.0);
+  const double w0 = 2.0 * kPi * fc / sr;
+  SvfSection s{};
+  const double cBpProto = mode == SvfMode::Bandpass ? 1.0 / q : mode == SvfMode::Allpass ? -1.0 / q : 0.0;
+  if (!(matchedPrewarp && w0 >= 0.01)) {
+    s.g = std::tan(0.5 * w0);
+    s.k = 1.0 / q;
+    s.cHp = s.cLp = mode == SvfMode::Bandpass ? 0.0 : 1.0;
+    s.cBp = cBpProto;
+    return s;
+  }
+  const double z = 1.0 / (2.0 * q);
+  double P, M, a2, omA2;
+  if (z < 1.0) {
+    const double e = std::exp(-z * w0), om = -std::expm1(-z * w0);
+    const double th = w0 * std::sqrt(1.0 - z * z);
+    P = om * om + 4.0 * e * std::sin(0.5 * th) * std::sin(0.5 * th);
+    M = om * om + 4.0 * e * std::cos(0.5 * th) * std::cos(0.5 * th);
+    a2 = e * e;
+  } else {
+    const double r = std::sqrt(z * z - 1.0);
+    const double p1 = std::exp(-w0 / (z + r)), p2 = std::exp(-(z + r) * w0);
+    P = std::expm1(-w0 / (z + r)) * std::expm1(-(z + r) * w0);
+    M = (1.0 + p1) * (1.0 + p2);
+    a2 = p1 * p2;
+  }
+  omA2 = -std::expm1(-2.0 * z * w0);
+  s.g = std::sqrt(P / M);
+  s.k = 2.0 * omA2 / (s.g * M);
+  const double f1 = std::sin(0.5 * w0) * std::sin(0.5 * w0), f0 = std::cos(0.5 * w0) * std::cos(0.5 * w0);
+  if (mode == SvfMode::Allpass) {
+    s.cHp = s.cLp = 1.0;
+    s.cBp = -s.k;
+  } else if (mode == SvfMode::Notch) {
+    s.cLp = 1.0;
+    s.cHp = (P / M) * (f0 / f1);
+  } else {
+    const double f2 = 4.0 * f0 * f1, A0 = P * P, A1 = M * M, A2 = -4.0 * a2;
+    const double Aw = A0 * f0 + A1 * f1 + A2 * f2;
+    const double R2 = -A0 + A1 + 4.0 * (f0 - f1) * A2;
+    const double B2 = (Aw - R2 * f1) / (4.0 * f1 * f1);
+    const double B1 = std::max(R2 + 4.0 * (f1 - f0) * B2, 0.0);
+    s.cHp = std::sqrt(B1) / M;
+    s.cBp = 2.0 * std::sqrt(std::max(B2 + 0.25 * B1, 0.0)) / (s.g * M);
+  }
+  return s;
+}
+}  // namespace
+
+TEST_CASE("svf (CX.2): the vector uniform design is the scalar one (g, k within 1e-12; the mix within 1e-12, a bandpass's "
+          "within 1e-5 of its largest term), every lane's bits as if alone, its coefficients svfKernelCoefs' bit for bit") {
+  // A matched bandpass's cHp = √B1 / M, B1 a difference of near-equal terms at a low cutoff and a high q: both designs
+  // round it (std:: and SVML math differ in the last bits), to ~1e-6 of the mix there (the float coefficients the
+  // kernel runs then differ by about that: the high-pass part of a narrow low bandpass, −120 dB of its output).
+  std::mt19937 rng(77);
+  std::uniform_real_distribution<double> lf(std::log(1e-3), std::log(30000.0)), lq(std::log(0.005), std::log(150.0));
+  double worst = 0.0, worstBp = 0.0;
+  std::string where;
+  bool sameAlone = true;
+  for (SvfMode mode : {SvfMode::Bandpass, SvfMode::Notch, SvfMode::Allpass})
+    for (SvfPrewarp pw : {SvfPrewarp::Matched, SvfPrewarp::Bilinear})
+      for (int rep = 0; rep < 400; ++rep) {
+        double fc[8], q[8];
+        for (uint32_t l = 0; l < 8; ++l) {
+          fc[l] = std::exp(lf(rng));
+          q[l] = l == 3 ? 0.5 : std::exp(lq(rng));  // damping exactly 1 (the real-pole edge) in one lane
+        }
+        const uint32_t n = 1 + static_cast<uint32_t>(rep % 8);
+        SvfSection all[8], one[1];
+        SvfKernelCoefs coefs[8], coef1[1];
+        svfUniformSections(mode, pw, fc, q, n, kSr, all);
+        svfUniformCoefs(mode, pw, fc, q, n, kSr, coefs);
+        for (uint32_t l = 0; l < n; ++l) {
+          svfUniformSections(mode, pw, &fc[l], &q[l], 1, kSr, one);
+          svfUniformCoefs(mode, pw, &fc[l], &q[l], 1, kSr, coef1);
+          const SvfKernelCoefs wantC = svfKernelCoefs(all[l]);
+          sameAlone = sameAlone && std::memcmp(&all[l], &one[0], sizeof(SvfSection)) == 0 &&
+                      std::memcmp(&coefs[l], &wantC, sizeof wantC) == 0 && std::memcmp(&coef1[0], &wantC, sizeof wantC) == 0;
+          const SvfSection r = scalarUniform(mode, pw == SvfPrewarp::Matched, fc[l], q[l], kSr);
+          const double got[5] = {all[l].g, all[l].k, all[l].cHp, all[l].cBp, all[l].cLp};
+          const double want[5] = {r.g, r.k, r.cHp, r.cBp, r.cLp};
+          const double mixScale = std::max({std::fabs(want[2]), std::fabs(want[3]), std::fabs(want[4])});
+          for (uint32_t i = 0; i < 5; ++i) {
+            if (want[i] == 0.0) {
+              CHECK(got[i] == 0.0);
+              continue;
+            }
+            const double e = std::fabs(got[i] - want[i]) / (i < 2 ? std::fabs(want[i]) : mixScale);
+            double& w = mode == SvfMode::Bandpass && i >= 2 ? worstBp : worst;
+            if (e > w) {
+              w = e;
+              if (&w == &worst)
+                where = std::string(kModeNames[static_cast<int>(mode)]) + " fc " + std::to_string(fc[l]) + " q " +
+                        std::to_string(q[l]) + " field " + std::to_string(i);
+            }
+          }
+        }
+      }
+  MESSAGE("vector vs scalar uniform design: worst relative " << worst << " (" << where << "), bandpass mix " << worstBp);
+  CHECK(sameAlone);
+  CHECK(worst <= 1e-12);
+  CHECK(worstBp <= 1e-5);
+}
