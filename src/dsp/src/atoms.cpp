@@ -675,9 +675,6 @@ uint32_t rampableInputs(Atom a, uint32_t numIn) noexcept {  // RT-safe
     case Atom::TuningHz: return 0;
     case Atom::Const: break;                          // a fill: its input is the value
     case Atom::ParamRamp: return 0;
-    // JF.2: display sinks. A tap shows the value it is sent; smoothing it costs a ramp (and, while a knob moves, a
-    // stage in ramp mode) for nothing anyone hears.
-    case Atom::SignalTap: case Atom::TraceTap: case Atom::VoiceTap: return 0;
     default: break;
   }
   return all & ~no;

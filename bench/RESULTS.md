@@ -1721,7 +1721,8 @@ machine's load: two other builds most of the run); the A/B above is interleaved 
   value-exact for b ∈ [0, 1). lfo const 1.3 – 1.8× → 0.85 – 1.27×, moving 0.65 – 0.81×; audio 1.45 – 3.4× (the rate is
   an audio signal: frac(rate / sr) per frame beside the chain, where the stock phasor adds a 32-bit integer).
 - **Ramp mode per span** (ARCHITECTURE "Param ramps" run time): a span of units takes its ramp-mode copy only when one of
-  its own ramps moved; inline ramp reads are select(active, block, pattern) with no hold; display taps take no ramps.
+  its own ramps moved; inline ramp reads are select(active, block, pattern) with no hold. (Display taps keep their ramps: a Math
+  module's trace must show the values its equation read — tests/app/test_state_reset.cpp.)
   A sampling profile of tone / moving (pq_sample_process) had paramRampHold at ≈ 7 % of the audio thread before (every
   ramp of the instrument's chain held every block). tone moving 2.5 – 4.5× → 1.3 – 1.7×, follower 2.2 – 3.4× → 0.7 –
   2.9×, svf moving 0.56 – 0.78 → 0.41 – 0.64×. What is left: the Math side's coefficient smoothing itself (two

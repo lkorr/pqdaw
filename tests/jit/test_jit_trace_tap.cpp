@@ -153,7 +153,6 @@ TEST_CASE("trace_tap (MX.7a): n = 1, 3, 4, 8, 27 signals and a clock in one ring
 TEST_CASE("trace_tap (MX.7a): a param-rate signal is repeated; unwatched nothing is written; a narrower ring keeps its channels") {
   constexpr uint32_t kBlock = 64, kFrames = 64 * 8;
   const Compiled c = compileText(patchText(5, true));
-  CHECK(c.sched.ramps.empty());  // JF.2: a display tap's param input takes no param ramp (dsp::rampableInputs)
   for (int backend = 0; backend < 2; ++backend) {
     CAPTURE(backend);
     const Run r = render(backend, c, 5, 7, kBlock, kFrames, true);

@@ -419,8 +419,7 @@ namespace pq::graph {
   // the param_ramp regions. JF.2: a span takes its ramp-mode copy only when one of ITS ramps moved this block (the
   // ramps' `active` words, after the prologue), else its ramp-free code (a resting ramp's value is its pattern); in the
   // copy, inline code reads each ramp as select(active, its block, its pattern) — no hold — except in a pair function
-  // and for ramps that calls inside a loop read (held by the span first); a block-wise call holds for itself. Display
-  // taps take no ramps (dsp::rampableInputs). A Math module's knob moving in an instrument no longer runs the voice's
+  // and for ramps that calls inside a loop read (held by the span first); a block-wise call holds for itself. A Math module's knob moving in an instrument no longer runs the voice's
   // other spans in ramp mode nor holds their ramps. PF.3: units that read no ramp are emitted
   // once and run in both modes (codegen.cpp emitUnits; the ramp-mode copy of the whole stage was ~45 % of a unit's
   // IR); the copies stay separate functions because one function holding both took longer in machine code. A pair function stages its voice state after that branch when the regions before it
