@@ -6,6 +6,8 @@
 
 #include <doctest/doctest.h>
 
+#include <windows.h>
+
 #include <chrono>
 #include <cmath>
 #include <thread>
@@ -488,6 +490,54 @@ TEST_CASE("sample atoms: a swap never changes a sounding note; a reset takes the
   q.run(slot, 8, 1);
   CHECK(pq::dsp::maskIsTrue(q.playing[0]));
   reclaimer.unregisterReader(*reader);
+}
+
+// AU.1: a lane still sounding on an older, longer entry gathers from every group's buffer (the gathers are unmasked; the
+// other groups' results are selected away). Its taps used to be clamped to its own entry's length only, so after a swap
+// to a shorter sample they read past the new buffer. The new sample here sits just below an inaccessible page: a read
+// beyond its guards faults.
+TEST_CASE("sample atoms: lanes on a longer older entry never read past a shorter newest sample (AU.1)") {
+  constexpr int32_t kShort = 64;
+  const size_t page = 4096;
+  void* base = VirtualAlloc(nullptr, 1024 * page, MEM_RESERVE, PAGE_NOACCESS);  // 4 MB: past every index A reaches
+  REQUIRE(base != nullptr);
+  REQUIRE(VirtualAlloc(base, page, MEM_COMMIT, PAGE_READWRITE) != nullptr);
+  auto* mem = static_cast<float*>(base);
+  const size_t floats = page / sizeof(float);
+  float* b = mem + floats - static_cast<size_t>(kShort) - pq::dsp::kSampleSlotGuard;  // the guards end at the page
+  for (size_t k = 0; k < floats; ++k) mem[k] = 0.0f;
+  for (int32_t k = 0; k < kShort; ++k) b[k] = -0.25f;
+  const std::shared_ptr<const void> owner(base, [](const void* p) { VirtualFree(const_cast<void*>(p), 0, MEM_RELEASE); });
+  pq::dsp::SampleSource shortSrc;
+  shortSrc.owner = owner;
+  shortSrc.level[0] = {{b, b}, kShort};
+  for (const bool loop : {false, true}) {
+    CAPTURE(loop);
+    pq::EpochReclaimer reclaimer(1);
+    SampleSlot slot;
+    std::vector<float> a(200000, 0.5f);
+    auto da = SampleData::build(a).value();
+    REQUIRE(slot.publish(SampleData::source(da, 48000.0), 48000.0, reclaimer).ok());
+    Reader r(8);
+    r.start.assign(8, 150000.0f);
+    if (loop) {
+      r.ls.assign(8, 149000.0f);
+      r.le.assign(8, 190000.0f);
+      r.fade.assign(8, 100.0f);
+    }
+    r.run(slot, 16, 0x0F);  // lanes 0 … 3 play A from frame 150000
+    REQUIRE(slot.publish(shortSrc, 48000.0, reclaimer).ok());
+    r.start.assign(8, 0.0f);  // (the loop, if any, stays: lanes 0 … 3 keep taking the seam path)
+    r.run(slot, 32, 0x10);  // lane 4 plays the short sample: two groups, the newest first
+    for (uint32_t t = 0; t < 32; ++t) {
+      CHECK(r.at(t, 0) == 0.5f);
+      CHECK(r.at(t, 4) == -0.25f);
+    }
+    // Re-triggered lanes leave A: one group again (the plain loop), still within the short buffer.
+    r.run(slot, 80, 0xFF);
+    CHECK(r.at(0, 1) == -0.25f);
+    CHECK(r.at(79, 1) == 0.0f);  // past its end: stopped
+  }
 }
 
 TEST_CASE("sample atoms: sample_slice — slice key − 36 of the slice table; none: slice 0 is the whole sample") {
