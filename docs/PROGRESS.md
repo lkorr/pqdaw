@@ -2502,3 +2502,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: test_node_menu "node menu (BR.AB)" 4 subcases via real pointer dispatch, undo = start document; views node-menu/cable tests 151 pass; -Affected after rebase 21/21.
 - Perf / CPU-efficiency check: UI only; one hit test per pointer move during a cable drag, existing pin/block/cable tests; the VCA is the standard module.
 - Notes: Q?-BR.AB-a (× 0 VCA vs × 1 + cable); no goldens moved; not checked live.
+
+## 2026-12-10 · BR.AA · task/BR.AA-tickets-1210 (merged)
+- Did: Imager Scale an ordinary value (cables, automation, no recompile): the link designs FIR pairs over a Scale grid (¼ Linear, ⅛ Minimum), the convolver blends the two nearest per 64 frames (exact on grid; ≤ 0.013 image / 0.1 dB between). Canvas face controls take Up/Down after a click; Pitch steps 1 st, Shift one period; one undo step each. Matrix delay = p_i · Smear/53 (first N primes), stages ×2; Reverb presets' Smear rescaled to keep their mean delays (reverbMatrixSmear), Room loop 3 → 2.5 ms (16-lane ring). Math impulse: a y-only-delayed circuit plots X when it reads it (no linearisation around the live sample → no sign flip).
+- Verified: -Affected -Slow after rebase 96/98 → reverb-face test updated (views default pass), pq_tests_audio engine-asleep flake 3/3 alone; ship pq_bench_dsp links.
+- Perf: imager at a grid scale 3.2 µs / 128 frames (SI.1 3.5); between grid points 4.1–4.3 µs (FFTs shared); flat 0.12 / 0.024 µs; curve redesign 15 ms Lin / 118 ms Min off-thread.
+- Notes: golden matrix-route-n8-stages2 re-recorded; Q?-BR.AA-a; Room/Hall/Plate sound slightly different; not checked live.
