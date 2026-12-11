@@ -770,7 +770,8 @@ bool ProjectPatchView::insertOnEdge(uint32_t edge, const NodeChoice& c, std::opt
   return insertImpl(edge, c, false, at);
 }
 
-bool ProjectPatchView::insertImpl(uint32_t edge, const NodeChoice& c, bool vca, std::optional<graph::Point2> at) {
+bool ProjectPatchView::insertImpl(uint32_t edge, const NodeChoice& c, bool vca, std::optional<graph::Point2> at,
+                                  const SpawnLink* gain) {
   sync();
   if (edge >= patch_.edges.size()) return false;
   const Edge e = patch_.edges[edge];
@@ -898,6 +899,41 @@ bool ProjectPatchView::insertImpl(uint32_t edge, const NodeChoice& c, bool vca, 
       }
     }
   }
+  // BR.AB: a cable dropped on the cable drives the VCA's gain — its Value block's knob at × 0 and the cable into it at
+  // depth 1 (a VCA-curve control adds a Depth cable in its units: the gain IS the dragged signal, normalised as any
+  // Depth cable's source is). A source declared in units (a note's Hz) stays Raw, as every new cable from it.
+  if (gain != nullptr) {
+    const doc::DeviceLoc vl = doc::findDevice(k.doc(), id);
+    const doc::Device* value = nullptr;
+    if (vl.track != nullptr)
+      for (const doc::Device* d : doc::groupMembers(vl.track->devices, id))
+        if (doc::isValueDevice(*d) && d->name == doc::kVcaValueName) value = d;
+    if (value == nullptr) {
+      ctx_.setStatus(label + ": the VCA has no gain control");
+      return false;
+    }
+    const doc::DeviceId valueId = value->id;
+    double zero = 0.0;
+    for (const doc::ControlCurve& cc : value->curves)
+      if (cc.param == doc::kValueParam) zero = dsp::curvePosition(cc.curve, 0.0, 0.5);
+    doc::Wire gw;
+    gw.from = gain->notes.valid() ? doc::DeviceId{} : gain->device;
+    gw.noteSource = gain->notes;
+    if (gain->notes.valid()) gw.tap = gain->tap;
+    gw.port = gain->port;
+    gw.to = valueId;
+    gw.param = std::string(doc::kValueParam);
+    const doc::ops::EditResult gainWire = doc::ops::connect(k.doc(), k.ids(), doc::canonicalWire(k.doc(), std::move(gw), ctx_.deviceLibrary()));
+    if (!k.add(gainWire) || !k.add(doc::SetDeviceParam{valueId, std::string(doc::kValueParam), zero})) {
+      ctx_.setStatus(label + ": " + k.why);
+      return false;
+    }
+    for (const doc::WireId wid : gainWire->wires)
+      if (const doc::Wire* nw = doc::findWire(k.doc(), wid); nw != nullptr && nw->depth() && !k.add(doc::ops::setWireAmount(k.doc(), wid, 1.0))) {
+        ctx_.setStatus(label + ": " + k.why);
+        return false;
+      }
+  }
   setSpawnScale(id);  // bug-spawn-resize
   settleHeld_ = true;
   if (!dispatchSteps(label.c_str(), std::move(k.steps))) {
@@ -924,6 +960,14 @@ bool ProjectPatchView::insertVca(uint32_t edge, std::optional<graph::Point2> at)
   c.id = "vca";
   c.name = "VCA";
   return insertImpl(edge, c, true, at);
+}
+
+bool ProjectPatchView::insertVcaGained(uint32_t edge, const SpawnLink& gain, graph::Point2 at) {
+  NodeChoice c;
+  c.item = circuit::NodeItem::Module;
+  c.id = "vca";
+  c.name = "VCA";
+  return insertImpl(edge, c, true, at, &gain);
 }
 
 std::vector<doc::WireId> ProjectPatchView::cablesInto(uint32_t node, uint32_t port) const {

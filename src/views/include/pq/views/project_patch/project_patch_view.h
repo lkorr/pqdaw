@@ -77,6 +77,9 @@
 //                               a BACKWARDS cable (kBackWireKey) — dropped on an output pin it wires that output into the
 //                               param, on empty space the menu offers sources first and wires the new node's MAIN output
 //                               (its first) into the param.
+//                cable → cable  BR.AB: a cable from an output released ON a cable (along it, not on a jack or a block)
+//                               puts a VCA into that cable there, the released cable driving its gain (insertVcaGained);
+//                               the cable is shown selected while the drag is over it.
 //                over a cable   Z inserts a VCA at 1 (meta:vca, its default: x1) between the cable's ends; Tab opens the
 //                               menu and inserts the chosen node there (a chain cable: as a device of the chain at that
 //                               place; a wire: the wire becomes source → main in, main out → target; a node without an
@@ -427,6 +430,10 @@ public:
   bool cuttableEdge(uint32_t edge) const noexcept;
   // The model edge a Shift-drag would splice into now (kNone: none).
   uint32_t spliceEdge() const noexcept { return spliceEdge_; }
+  // BR.AB: the model edge a cable drawn from an output would put a VCA into if released at `pos` (on the cable, not on a
+  // jack, a block or a mixer: insertVcaGained), kNone: none; and the one it is over now (shown selected while hovered).
+  uint32_t gainEdgeAt(ui::Vec2 pos) const;
+  uint32_t gainEdge() const noexcept { return gainEdge_; }
   // TX.block-drag: a dragged block (a selection of blocks, an opened capsule with its contents, a band by its title) is
   // drawn live where the pointer has it (CircuitCanvas::setNodeDrag), its cables on its ports; the model nodes lifted now
   // (empty / false: no block drag), and the blocks a drag moves (the pressed one, or the selection it belongs to).
@@ -628,6 +635,10 @@ private:
   ui::Vec2 backStart_{0, 0};
   uint32_t spliceEdge_ = kNone;          // Splice: the cable under the dragged block
   Selection spliceKeep_;                 // the selection before the Shift-drag (the hovered cable is shown selected)
+  uint32_t gainEdge_ = kNone;            // BR.AB: Wire: the cable a release would put a VCA into (gainEdgeAt)
+  Selection gainKeep_;                   // the selection before that cable was hovered (shown selected meanwhile)
+  void updateGainEdge(ui::Vec2 pos);
+  void endGainEdge();                    // the hover ends: the selection back
   // TX.node-menu-fix1: the cable on the pointer (a Wire drag from an output, a held cable, a backwards cable) is a
   // real cable (CircuitCanvas::setLooseCable) from its port to the pointer, snapped onto the port or control a release
   // would connect (its end there, highlighted). Called on the press and every move.
@@ -1122,6 +1133,12 @@ public:
   // or Z was pressed: the pointer on the cable), else at the middle between the cable's ends.
   bool insertOnEdge(uint32_t edge, const NodeChoice& c, std::optional<graph::Point2> at = {});
   bool insertVca(uint32_t edge, std::optional<graph::Point2> at = {});
+  // BR.AB (bug 2026-12-10_17-36-32: "connect wire to wire which merges with a vca"): a cable dragged out of an output
+  // and dropped on a cable (anywhere along it but its jacks): a VCA goes into that cable as insertVca puts one there
+  // (where the cable went: its source → the VCA → its target, a path link staying a path; at world point `at`) and the
+  // dragged output (`gain`: FromOutput's fields) drives its gain — the knob at × 0, the cable into it at depth 1, so the
+  // cable's signal is multiplied by the dragged one. One undo step. False: nothing done (the status line says why).
+  bool insertVcaGained(uint32_t edge, const SpawnLink& gain, graph::Point2 at);
   // bug-wire-cut: Z over an input port (model node `node`'s input `port`: a pin, a face's / panel's control, a mixer's
   // input) with cables into it: ONE VCA module (at 1) beside the port on its input side (its output there; the overlap
   // rule makes room), every cable that went into the port now goes into the VCA's main input, the VCA's output into the
@@ -1667,7 +1684,8 @@ private:
   void finishSpawn(const std::vector<Place>& before, doc::DeviceId device, graph::Point2 at, std::string_view inPort,
                    std::string_view outPort);
   bool dispatchSteps(const char* label, std::vector<doc::Command> steps);
-  bool insertImpl(uint32_t edge, const NodeChoice& c, bool plain, std::optional<graph::Point2> at);  // plain: Z's VCA
+  // plain: Z's VCA; `gain` (BR.AB): the output that drives the VCA's gain (insertVcaGained)
+  bool insertImpl(uint32_t edge, const NodeChoice& c, bool plain, std::optional<graph::Point2> at, const SpawnLink* gain = nullptr);
 
   struct ViewAnim {
     bool active = false;

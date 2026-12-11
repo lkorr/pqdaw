@@ -22,6 +22,7 @@
 #include "all_free_helpers.h"
 #include "pq/core/alloc_trap.h"
 #include "pq/document/edit_ops.h"
+#include "pq/document/lanes.h"
 #include "pq/document/main_path.h"
 #include "pq/document/meta.h"
 #include "pq/graph/atoms.h"
@@ -1516,6 +1517,163 @@ TEST_CASE("node menu: Shift-drag a block over a cable highlights it and splices 
   for (int i = 0; i < 2; ++i) REQUIRE(u.ctx.undo());
   CHECK(u.history() == h0);
   CHECK(doc::findWire(*u.ctx.doc(), u.lfoWire) != nullptr);
+}
+
+// BR.AB (bug 2026-12-10_17-36-32: "connect wire to wire which merges with a vca"): a cable drawn out of an output and
+// released on a cable (along it, not on a jack): a VCA goes into that cable near the drop, the dropped cable its gain.
+TEST_CASE("node menu (BR.AB): a cable dropped on a cable puts a VCA into it, gained by the dropped cable — hover, one undo step, groups, lanes") {
+  Ui u;
+  doc::DocumentStore& st = u.ctx.store();
+  const doc::DeviceId lfo2 = test_blocks::addModule(st, u.keys, "lfo", doc::ops::kOffPath);  // the gain's source
+  u.view().sync();
+  u.fit();
+  auto newestVca = [&] {
+    doc::DeviceId best;
+    for (const doc::DevicePtr& d : u.track(u.keys).devices)
+      if (doc::isGroupDevice(*d) && d->name == "VCA" && d->id.value > best.value) best = d->id;
+    return best;
+  };
+  // The dropped cable is the gain: into the VCA's Value block, at depth 1, the knob at × 0 (out = in · the cable).
+  auto checkGain = [&](doc::DeviceId vca, doc::DeviceId src, std::string_view port) {
+    const doc::DeviceId value = test_blocks::member(*u.ctx.doc(), vca, doc::kVcaValueName);
+    REQUIRE(value.valid());
+    const doc::Device& vd = *u.device(value);
+    REQUIRE(vd.params.size() == 1);
+    REQUIRE(vd.curves.size() == 1);
+    CHECK(dsp::evalCurve(vd.curves[0].curve, vd.params[0].value) == doctest::Approx(0.0).epsilon(1e-9));
+    int gains = 0;
+    for (const doc::Wire& w : u.wires())
+      if (w.to == value && w.param == doc::kValueParam) {
+        ++gains;
+        CHECK(w.from == src);
+        CHECK((w.port == port || (w.port.empty() && u.view().mainPorts(src).out == port)));
+        CHECK(w.depth());
+        CHECK(w.amount == 1.0);
+      }
+    CHECK(gains == 1);
+  };
+  // Drags out of `src`.`port` onto `on` (pressed, moved in steps — real dispatch); `hover`: the cable it is over then.
+  auto dropOn = [&](doc::DeviceId src, std::string_view port, Vec2 on, uint32_t hover) {
+    const Vec2 from = u.outPin(src, port);
+    u.d.down(from);
+    for (int i = 1; i <= 6; ++i) u.d.move({from.x + (on.x - from.x) * static_cast<float>(i) / 6.0f, from.y + (on.y - from.y) * static_cast<float>(i) / 6.0f});
+    CHECK(u.view().canvas().gainEdge() == hover);
+    if (hover != kNone) CHECK(u.view().canvas().selection().wires.size() == 1);  // the cable shown selected
+    u.d.up(on);
+    u.d.step();
+    u.view().sync();
+  };
+  SUBCASE("onto the chain cable: a VCA in the path, gained by the LFO; near the drop, on no block; undo restores the cable") {
+    const doc::Snapshot start = u.ctx.doc();
+    const size_t h0 = u.history();
+    const doc::WireId chain = u.pp().edges[u.chainEdge(u.util, u.sat)].wire;
+    const Vec2 on = u.onCable(u.chainEdge(u.util, u.sat));
+    const graph::Point2 onWorld = u.view().canvas().toWorld(on);
+    dropOn(lfo2, "y", on, u.chainEdge(u.util, u.sat));
+    REQUIRE(u.history() == h0 + 1);
+    CHECK(u.view().canvas().gainEdge() == kNone);
+    CHECK(doc::findWire(*u.ctx.doc(), chain) == nullptr);
+    const std::vector<doc::DeviceId> list = u.path(u.keys);  // spliced into the main path (TX.all-free)
+    REQUIRE(list.size() == 4);
+    CHECK(list[1] == u.util);
+    const doc::DeviceId vca = list[2];
+    CHECK(vca == newestVca());
+    CHECK(list[3] == u.sat);
+    checkGain(vca, lfo2, "y");
+    // Placed at the drop (its centre near it) and on no other block.
+    const Node& vn = u.pp().nodes[u.node(vca)];
+    CHECK(std::hypot(vn.x + vn.w * 0.5f - onWorld.x, vn.y + vn.h * 0.5f - onWorld.y) < 4.0f * std::max(vn.w, vn.h));
+    for (const Node& n : u.pp().nodes)
+      if (n.kind == NodeKind::Device && n.device != vca && n.capsule == kNone && !n.groupOpen)
+        CHECK_MESSAGE((n.x + n.w <= vn.x || vn.x + vn.w <= n.x || n.y + n.h <= vn.y || vn.y + vn.h <= n.y), "overlaps device " << n.device.value);
+    CHECK(checkAgainstGraph(u.pp(), *u.ctx.doc(), *u.view().lowered()) == "");
+    REQUIRE(u.ctx.undo());
+    CHECK(u.ctx.doc() == start);
+    CHECK(doc::findWire(*u.ctx.doc(), chain) != nullptr);
+  }
+  SUBCASE("onto a modulation wire: LFO -> VCA -> the gain block's g; moving off the cable drops the highlight") {
+    const doc::Snapshot start = u.ctx.doc();
+    const size_t h0 = u.history();
+    const Vec2 on = u.onCable(u.wireEdge(u.lfoWire));
+    // Hovered, then moved away to empty canvas: no cable shown, and the drop there is the node menu as ever.
+    const Vec2 from = u.outPin(lfo2, "y");
+    u.d.down(from);
+    u.d.move({(from.x + on.x) * 0.5f, (from.y + on.y) * 0.5f});
+    u.d.move(on);
+    CHECK(u.view().canvas().gainEdge() == u.wireEdge(u.lfoWire));
+    const Vec2 empty = u.dev(u.emptyWorld());
+    u.d.move(empty);
+    CHECK(u.view().canvas().gainEdge() == kNone);
+    CHECK(u.view().canvas().selection().wires.empty());
+    u.d.up(empty);
+    u.d.step();
+    CHECK(u.menu() != nullptr);
+    CHECK(u.history() == h0);
+    REQUIRE(u.d.press("Escape") != KeyResult::Unhandled);
+    u.d.step();
+    u.view().sync();
+    // Dropped on it this time.
+    dropOn(lfo2, "y", u.onCable(u.wireEdge(u.lfoWire)), u.wireEdge(u.lfoWire));
+    REQUIRE(u.history() == h0 + 1);
+    const doc::DeviceId vca = newestVca();
+    REQUIRE(vca.valid());
+    const MainPorts mp = u.view().mainPorts(vca);
+    CHECK(doc::findWire(*u.ctx.doc(), u.lfoWire) == nullptr);
+    CHECK(u.wired(u.lfo, "y", vca, mp.in));
+    CHECK(u.wired(vca, mp.out, u.util, "g"));
+    checkGain(vca, lfo2, "y");
+    CHECK(checkAgainstGraph(u.pp(), *u.ctx.doc(), *u.view().lowered()) == "");
+    REQUIRE(u.ctx.undo());
+    CHECK(u.ctx.doc() == start);
+  }
+  SUBCASE("inside an opened group: the VCA goes into that group") {
+    const doc::DeviceId pa = test_blocks::addModule(st, u.keys, "phase_acc", doc::ops::kOffPath);
+    const doc::DeviceId phasor = test_blocks::member(*u.ctx.doc(), pa, "phasor");
+    const doc::DeviceId addPhase = test_blocks::member(*u.ctx.doc(), pa, "+ phase");
+    doc::WireId inner;
+    for (const doc::Wire& w : u.wires())
+      if (w.from == phasor && w.port == "out" && w.to == addPhase && w.param == "a") inner = w.id;
+    REQUIRE(inner.valid());
+    u.view().setGroupOpen(pa, true);
+    u.fit();
+    const doc::Snapshot start = u.ctx.doc();
+    const size_t h0 = u.history();
+    dropOn(lfo2, "y", u.onCable(u.cableOf(inner)), u.cableOf(inner));
+    REQUIRE(u.history() == h0 + 1);
+    const doc::DeviceId vca = newestVca();
+    REQUIRE(u.device(vca) != nullptr);
+    CHECK(u.device(vca)->group == pa);
+    CHECK(doc::findWire(*u.ctx.doc(), inner) == nullptr);
+    CHECK(u.wired(phasor, "out", vca, u.view().mainPorts(vca).in));
+    checkGain(vca, lfo2, "y");
+    CHECK(checkAgainstGraph(u.pp(), *u.ctx.doc(), *u.view().lowered()) == "");
+    REQUIRE(u.ctx.undo());
+    CHECK(u.ctx.doc() == start);
+  }
+  SUBCASE("onto a lane cable (the shot: Lanes -> Merge): the cables through the VCA keep its lanes") {
+    const doc::DeviceId lanes = test_blocks::addModule(st, u.keys, "lanes", doc::ops::kOffPath);
+    const doc::DeviceId merge = test_blocks::addModule(st, u.keys, "merge", doc::ops::kOffPath);
+    auto e = doc::ops::connectWire(*st.current(), st.ids(), lanes, std::string(doc::kMainPort), merge, std::string(doc::kMainPort));
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? "" : e.error().message));
+    REQUIRE(st.dispatch(e->command).ok());
+    const doc::WireId laneWire = e->wires.at(0);
+    const doc::LaneShape shape = doc::laneWidths(*u.ctx.doc()).shapeOf(laneWire);
+    REQUIRE(shape.valid());
+    u.view().sync();
+    u.fit();
+    dropOn(lfo2, "y", u.onCable(u.cableOf(laneWire)), u.cableOf(laneWire));
+    const doc::DeviceId vca = newestVca();
+    REQUIRE(vca.valid());
+    const doc::LaneWidths lw = doc::laneWidths(*u.ctx.doc());
+    int through = 0;
+    for (const doc::Wire& w : u.wires())
+      if ((w.from == lanes && w.to == vca) || (w.from == vca && w.to == merge)) {
+        ++through;
+        CHECK(lw.shapeOf(w.id) == shape);
+      }
+    CHECK(through == 2);
+    CHECK(lw.conflicts.empty());
+  }
 }
 
 // BR.M (bug 2026-11-28_18-14-29): the user's shape — the notes → an Arpeggiator → the instrument group (opened) → more
