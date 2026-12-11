@@ -1628,3 +1628,74 @@ A/B runs; the full-run outliers above 1.0 (schroeder moving / 8v, env_follower m
 A/B shows at 0.4 – 0.9× (onepole_lp: up to 1.18× under load in both the MO.2b and the MO.2c build — its JIT and twin both
 take ≈ 2 ns / frame, and the image's ≈ 35 ns per-block cost (passthrough row) is a large share of that). No row is
 worse than MO.2b in the A/B. Re-measure on an idle machine to confirm the one-pole.
+
+## JF.1: meta modules built only from Math modules vs the stock blocks they re-implement (docs/plans/NT.md "JF.1")
+
+`pq_bench_meta_math` (bench/meta_math_corpus/): through the playback path (doc ops → doc::lower → ProjectLink, JIT
+images). One MIDI track, the default instrument holding 1 / 8 / 16 notes; the block under test sits INSIDE the
+instrument group (per voice) between its Envelope and its Out. Meta = a plain group of Math modules + cables (the knobs
+cabled into their letter jacks); stock = the stock module's own atoms (svf bilinear, follow, gain / fast_tanh /
+gain_add, delay_fade, phasor / sine). Cost = rig − the instrument alone, ns per frame for all voices; three rigs timed in
+INTERLEAVED rounds (min of 9 × 150 blocks), the knob edit of the moving regime not timed. Correctness:
+tests/app/test_meta_math_corpus.cpp (default tier): every pair, every regime, 1 and 8 voices, after the JIT swap, within
+the pair's tolerance — measured: svf 2e-7 (moving 5e-5), tone / vca / saturator 0 (bit-identical), delay 2e-7,
+follower 2e-7 (moving 2e-3: the Math coefficients ramp, follow's time inputs jump), lfo 4e-3 (the Math phase is a float
+accumulator, the phasor fixed point), chain 5e-4.
+
+Pairs: svf_lp (7 Math modules: tan, a1, a2, a3, two state modules reading each other one sample late, the output), tone
+(2), vca_mix (3), saturator (4), delay_fb (1: `(A + B·y)[-2400]`), follower (4), lfo (3), chain (12: LFO → cutoff → the
+svf's 7 → tanh(drive·x) → VCA).
+
+### Before (release, the other worktree building: ±30 % per cell; ratio meta / stock)
+
+| pair | const 1v / 8v | moving 1v / 8v | audio 1v / 8v |
+|---|---|---|---|
+| svf_lp | 1.56 / 2.29 | 0.90 / 0.97 | 0.20 / 0.19 |
+| tone | 1.66 – 1.86 / 1.43 – 1.83 | 2.97 / 4.69 (see below) | 0.77 / 0.89 |
+| vca_mix | 0.91 – 1.52 / 0.78 – 1.49 (< 1 ns: noise) | 1.06 / 1.08 | 0.92 / 0.70 |
+| saturator | 2.41 – 2.50 / 2.25 – 2.92 | 1.26 / 1.22 | 2.21 / 2.60 |
+| delay_fb | 0.20 – 0.26 / 0.22 | 0.79 / 0.96 | — |
+| follower | 2.10 – 4.99 / 1.53 – 2.71 | 1.98 / 2.43 | 0.55 / 0.71 |
+| lfo | 1.91 – 2.12 / 1.98 – 2.23 | 1.00 / 1.12 | 3.23 / 8.57 |
+| chain (12 modules) | 0.68 – 0.77 / 0.59 – 0.67 | 1.41 / 1.34 | — |
+
+Diagnosis (schedules: PQ_BENCH_DUMP=1; the inner loops were already minimal — the tone's per-sample loop is one muladd,
+the svf's two cross-module states one loop of 4 muladds: cables between Math modules ARE SSA values, the coefficients
+are hoisted to the Control region, rate inference crosses module boundaries):
+1. **Every Math module's face is a trace tap** (A, B, Out) and the tap is global: inside an instrument each tapped voice
+   signal was a voice_sum per block — three reducers per module, run whether anyone looks or not (an experiment with the
+   taps removed: svf 1.56 → 0.54, tone 1.86 → 0.53, follower 2.10 → 0.65, chain 0.77 → 0.56). Fix: **watched taps**
+   (graph/schedule.h "Watched taps"): what only feeds display taps runs only while one of them is read.
+2. **Audio-rate tanh / sin were exact SVML calls** — per FRAME in a voice group (the saturator, the LFO). Fix: the
+   audio-rate tier (optimise.h "Transcendental tiers", pass 2d): tanh → fast_tanh (4e-7 abs), sin(x) → sine(x / 2π)
+   (exact phase reduction, 1.5e-7 abs; a literal factor of x divided by 2π instead of a multiply).
+
+### After (release, same load: the other worktree and this one's check build running; ratio meta / stock)
+
+| pair | const 1v / 8v / 16v | moving 1v / 8v / 16v | audio 1v / 8v / 16v |
+|---|---|---|---|
+| svf_lp | 0.55 – 0.68 / 0.31 – 0.73 / 0.83 | 0.71 / 0.78 / 0.56 | 0.18 / 0.11 / 0.09 |
+| tone | 0.44 – 0.56 / ≤ 0.68 / 0.55 | 2.86 / 2.77 / 4.32 | 0.46 / 0.67 / 0.30 |
+| vca_mix | < 2 ns both (noise) | 1.08 / 1.07 / 1.01 | 1.20 / 0.99 / 0.80 |
+| saturator | 0.60 / 0.75 / ≤ 1 | 0.99 / 0.93 / 0.95 | 0.64 / 0.67 / 0.41 |
+| delay_fb | 0.30 / 0.23 / 0.11 | 0.49 / 0.54 / 0.50 | — |
+| follower | ≤ 1 / 0.76 / 0.38 | 2.86 / 2.13 / 4.08 | 0.40 / 0.38 / 0.38 |
+| lfo | 1.45 – 2.00 / 1.01 / 1.47 | 0.88 / 0.85 / 0.39 | 1.71 / 2.25 / 0.99 |
+| chain (12 modules) | 0.10 / 0.24 / 0.37 | 0.96 / 0.71 / 0.57 | — |
+
+Rows above the bar, with the measured reason:
+- **tone / follower, moving** (2 – 4×): not the Math side's code — the stock `follow` takes its time constants without a
+  param ramp (it jumps), while the Math coefficients `1 − exp(−1 / (T·sr))` are param-rate values read at audio rate, so
+  TX.smooth ramps them and the voice stage runs its RAMP MODE while the knob moves: every ramp of the instrument (17
+  here) held into a block and the stage's ramp-mode copy (≈ 25 ns / frame for a group). Same answer either way at rest;
+  the moving difference is the smoothing the Math side has and `follow` lacks (2e-3 of the signal). What it would take:
+  cheaper ramp mode for a stage where one ramp of many moves (hold only the ramps the moving units read; keep the
+  others' patterns) — a TX.smooth change, not JF.1's.
+- **lfo, const / audio** (1.0 – 2.3×, 3 – 9 ns / frame): the Math phase accumulator `frac(y[−1] + A / sr)` is a
+  per-sample loop whose chain is add → floor → sub (≈ 16 cycles a frame), the phasor's a 32-bit integer add. What it
+  would take: a range-specialised frac (x ∈ [0, 2) from loop range facts: x − (x ≥ 1), one compare + sub + blend), which
+  needs range facts propagated around feedback loops in the optimiser.
+- **vca_mix** cells are under 2 ns / frame on both sides (the same three atoms after lowering): noise.
+Compile latency: the 12-module chain builds (interpreted image, JIT image, 300 warm blocks) in 78 – 141 ms. MO corpus:
+tests/jit/test_math_corpus.cpp passes unchanged (the shaper's / audio-rate rows now take the fast tier, within their
+tolerances).
