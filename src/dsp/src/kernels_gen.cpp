@@ -4,6 +4,8 @@
 
 #include <cstring>
 
+#include "frame_table_ops.h"
+#include "hash.h"
 #include "kernels_common.h"
 #include "pq/dsp/tables.h"
 
@@ -132,13 +134,7 @@ struct PhasorK {
 
 // ---- wavetable ------------------------------------------------------------------------------------------------
 
-// |p − prev| in cycles, wrapped to [0, 0.5]; NaN → 0 (max returns its second operand for NaN).
-template <class S>
-inline typename S::F phaseDelta(typename S::F p, typename S::F prev) noexcept {  // RT-safe
-  auto d = S::sub(p, prev);
-  d = S::abs(S::sub(d, S::round(d)));
-  return S::max(d, S::zero());
-}
+using ft::phaseDelta;  // |p − prev| in cycles, wrapped to [0, 0.5]; NaN → 0
 
 // One table read with the mip crossfade of tables.h. `inc` = increment estimate in cycles (≥ 0, not NaN).
 // kSkip: test whether any lane needs the lower level before gathering it (worth it when the lanes are consecutive
@@ -235,16 +231,6 @@ struct WavetableK {
 
 // ---- noise ------------------------------------------------------------------------------------------------------
 
-// lowbias32 (C. Wellons' hash prospector): a bijective 32-bit mixer with very low avalanche bias.
-template <class S>
-inline typename S::I lowbias32(typename S::I x) noexcept {  // RT-safe
-  x = S::xori(x, S::template srli<16>(x));
-  x = S::muli(x, S::seti(0x7feb352d));
-  x = S::xori(x, S::template srli<15>(x));
-  x = S::muli(x, S::seti(static_cast<int32_t>(0x846ca68bu)));
-  x = S::xori(x, S::template srli<16>(x));
-  return x;
-}
 template <class S>
 inline typename S::F hashToUniform(typename S::I h) noexcept {  // RT-safe: [−1, 1) in steps of 2^-23
   return S::mul(S::toFloat(S::template srai<8>(h)), S::set(k2pm23));

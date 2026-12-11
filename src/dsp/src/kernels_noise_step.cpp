@@ -23,6 +23,7 @@
 #include <cstring>
 #include <limits>
 
+#include "hash.h"
 #include "kernels_common.h"
 #include "pq/dsp/noise_step.h"
 
@@ -35,25 +36,6 @@ constexpr float k2pm23 = 1.1920928955078125e-07f;  // 2^-23
 constexpr float k2pm24 = 5.9604644775390625e-08f;  // 2^-24
 constexpr uint32_t kGaussSalt = 0x6A09E667u, kDensitySalt = 0xBB67AE85u, kSeedMul = 0x9E3779B9u;
 constexpr double k2p32 = 4294967296.0;
-
-// lowbias32 (as the noise atom's): a bijective 32-bit mixer.
-template <class S>
-inline typename S::I mix(typename S::I x) noexcept {  // RT-safe
-  x = S::xori(x, S::template srli<16>(x));
-  x = S::muli(x, S::seti(0x7feb352d));
-  x = S::xori(x, S::template srli<15>(x));
-  x = S::muli(x, S::seti(static_cast<int32_t>(0x846ca68bu)));
-  x = S::xori(x, S::template srli<16>(x));
-  return x;
-}
-inline uint32_t mix1(uint32_t x) noexcept {
-  x ^= x >> 16;
-  x *= 0x7feb352du;
-  x ^= x >> 15;
-  x *= 0x846ca68bu;
-  x ^= x >> 16;
-  return x;
-}
 
 template <class S>
 inline typename S::F uniformOf(typename S::I h) noexcept {  // [−1, 1) in steps of 2^-23
@@ -69,10 +51,10 @@ inline typename S::F gaussOf(typename S::I h0, typename S::I h1) noexcept {  // 
 // The draw at counter offset n (n = t − origin) for keys k: uniform, or Gaussian where gm (all lanes when allG).
 template <class S>
 inline typename S::F drawOf(typename S::I k, typename S::I n, bool anyG, bool allG, typename S::F gm) noexcept {
-  const auto h0 = mix<S>(S::addi(k, n));
+  const auto h0 = lowbias32<S>(S::addi(k, n));
   auto v = uniformOf<S>(h0);
   if (anyG) {
-    const auto g = gaussOf<S>(h0, mix<S>(S::addi(S::xori(k, S::seti(static_cast<int32_t>(kGaussSalt))), n)));
+    const auto g = gaussOf<S>(h0, lowbias32<S>(S::addi(S::xori(k, S::seti(static_cast<int32_t>(kGaussSalt))), n)));
     v = allG ? g : S::select(gm, g, v);
   }
   return v;
@@ -206,8 +188,8 @@ struct Kernel {
     for (uint32_t l = 0; l < W; ++l) {
       const float x = s[l] == s[l] ? std::clamp(s[l], -1e9f, 1e9f) : 0.0f;
       const auto si = static_cast<int32_t>(std::floor(x + 0.5f));
-      const uint32_t lane = std::bit_cast<uint32_t>(on[l]) != 0u ? mix1(st.seed[l] ^ st.group) : st.base;
-      st.keys[l] = mix1(lane ^ (static_cast<uint32_t>(si) * kSeedMul));
+      const uint32_t lane = std::bit_cast<uint32_t>(on[l]) != 0u ? lowbias32(st.seed[l] ^ st.group) : st.base;
+      st.keys[l] = lowbias32(lane ^ (static_cast<uint32_t>(si) * kSeedMul));
     }
     S::store(st.keyTag, tag);
     return S::loadu32(st.keys);
@@ -304,7 +286,7 @@ struct Kernel {
       if (!C.densOff) {
         const F dens = density.at(f);
         keep = S::bor(S::ge(dens, S::set(kNoiseDensityContinuous)), S::bnot(known));
-        const I hd = mix<S>(S::addi(S::xori(key, S::seti(static_cast<int32_t>(kDensitySalt))), n));
+        const I hd = lowbias32<S>(S::addi(S::xori(key, S::seti(static_cast<int32_t>(kDensitySalt))), n));
         const F u01 = S::mul(S::toFloat(S::template srli<8>(hd)), S::set(k2pm24));
         const F q = S::mul(S::mul(S::max(dens, zero), period), S::set(1.0f / srF));
         keep = S::bor(keep, S::lt(u01, q));
@@ -451,9 +433,9 @@ struct Kernel {
                    q2 = _mm_set1_ps(kNoiseColourPoles[2]), q3 = _mm_set1_ps(kNoiseColourPoles[3]);
       auto run8 = [&](uint32_t i, uint32_t count) {
         const auto lanesIdx = S8::laneIndex();
-        const auto h0 = mix<S8>(S8::addi(S8::seti(static_cast<int32_t>(base + i)), lanesIdx));
+        const auto h0 = lowbias32<S8>(S8::addi(S8::seti(static_cast<int32_t>(base + i)), lanesIdx));
         __m256 v = uniformOf<S8>(h0);
-        if (gauss) v = gaussOf<S8>(h0, mix<S8>(S8::addi(S8::seti(static_cast<int32_t>(gbase + i)), lanesIdx)));
+        if (gauss) v = gaussOf<S8>(h0, lowbias32<S8>(S8::addi(S8::seti(static_cast<int32_t>(gbase + i)), lanesIdx)));
         if (coloured) {  // the recursion frame by frame, each output folded and stored as it comes
           alignas(32) float x[8];
           S8::store(x, v);
@@ -641,14 +623,14 @@ const float srF = st.sampleRate > 0.0f ? st.sampleRate : 48000.0f;
       uint32_t i = 0;
       auto cv = S8::addi(S8::seti(static_cast<int32_t>(c0)), S8::laneIndex());
       for (; i + 8 <= n; i += 8) {
-        S8::store(out + i, uniformOf<S8>(mix<S8>(cv)));
+        S8::store(out + i, uniformOf<S8>(lowbias32<S8>(cv)));
         cv = S8::addi(cv, S8::seti(8));
       }
-      for (; i < n; ++i) S1::store(out + i, uniformOf<S1>(mix<S1>(S1::seti(static_cast<int32_t>(c0 + i)))));
+      for (; i < n; ++i) S1::store(out + i, uniformOf<S1>(lowbias32<S1>(S1::seti(static_cast<int32_t>(c0 + i)))));
     } else {
       auto cv = S::addi(S::subi(key, origin), S::seti(static_cast<int32_t>(t0)));
       for (uint32_t f = 0; f < n; ++f) {
-        S::store(out + static_cast<size_t>(f) * 8, uniformOf<S>(mix<S>(cv)));
+        S::store(out + static_cast<size_t>(f) * 8, uniformOf<S>(lowbias32<S>(cv)));
         cv = S::addi(cv, S::seti(1));
       }
     }

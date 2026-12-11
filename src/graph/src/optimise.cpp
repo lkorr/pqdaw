@@ -67,8 +67,6 @@ uint64_t hashMix(uint64_t h, uint64_t v) noexcept {
   return h;
 }
 
-Rate maxRate(Rate a, Rate b) noexcept { return a < b ? b : a; }
-
 // What is known about a real value at every sample.
 struct Facts {
   bool finite = false;     // never ±inf or NaN
@@ -177,11 +175,6 @@ const Atoms& atoms() {
 }
 
 // Index of the registry spec that input i of a node of `sig` uses (the repeated spec for variadic inputs).
-uint32_t specIndex(const AtomSignature& sig, uint32_t i) noexcept {
-  const auto n = static_cast<uint32_t>(sig.inputs.size());
-  return i < n ? i : n - 1;
-}
-
 bool isPure(const AtomSignature& sig) noexcept { return !sig.has(kStateful) && !sig.has(kSideEffect); }
 
 bool isVoiceReducer(const AtomSignature& sig) noexcept {

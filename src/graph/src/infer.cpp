@@ -59,7 +59,6 @@ uint64_t hashMix(uint64_t h, uint64_t v) noexcept {
 
 // ---- lattice helpers ----------------------------------------------------------------------------------------------
 
-Rate maxRate(Rate a, Rate b) noexcept { return a < b ? b : a; }
 Poly maxPoly(Poly a, Poly b) noexcept { return a < b ? b : a; }
 
 // Width join: 0 = unknown, 1 = mono (broadcasts), N > 1 must agree. Returns false on a conflict (a is kept).

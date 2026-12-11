@@ -9,6 +9,7 @@
 #include <cstring>
 #include <limits>
 
+#include "hash.h"
 #include "kernels_common.h"
 
 namespace pq::dsp {
@@ -195,13 +196,7 @@ uint32_t delayCapacity(uint32_t maxDelay) noexcept {
 
 // Seeds for the noise lanes: well-mixed and distinct for every (seed, lane).
 uint32_t mixSeed(uint32_t seed, uint32_t lane) noexcept {
-  uint32_t x = seed ^ (0x9E3779B9u * (lane + 1u));
-  x ^= x >> 16;
-  x *= 0x7feb352du;
-  x ^= x >> 15;
-  x *= 0x846ca68bu;
-  x ^= x >> 16;
-  return x;
+  return detail::lowbias32(seed ^ (0x9E3779B9u * (lane + 1u)));
 }
 
 }  // namespace
