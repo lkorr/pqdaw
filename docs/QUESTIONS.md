@@ -4789,6 +4789,10 @@ header and other empty face areas still do). Say if the drag direction should be
 - **Options**: (1) knob at × 0, cable at depth 1: out = in · s (an envelope / LFO / audio gates the cable); (2) knob
   × 1, cable at the default depth 0.5; (3) knob × 0, default depth 0.5 (half level).
 - **Choice until answered**: (1). Both values are ordinary and editable afterwards (the dial; the cable's depth).
+- **Answered by the user (2026-12-11, BR.AC)**: neither — "two signals going into a single vca would just act as a
+  sum". The dropped cable goes into the VCA's In beside the cable's own source (inputs sum), the VCA at its default × 1,
+  nothing on its Value block.
+
 ## Q?-BR.AA-a · Matrix prime delays: what Stages > 1 and fewer than 16 lanes do
 Context: bug 2026-12-10_17-27-49 — every Matrix delay is a prime × Smear / 53 (53 = the 16th prime). Options for
 Stages > 1: (a) every stage uses the same Smear / 53 unit; (b) keep the old per-stage doubling (stage k: × 2^(k−1));
@@ -4798,3 +4802,7 @@ Choice: (b) + (i), the most reversible: the unit is fixed (Smear / 53, the ticke
 permutation of the first N primes, × 2^(k−1) per stage as before (distinct within a stage; the cell + 1 sample term
 keeps them ≥ 1 sample and distinct at tiny Smear). Say if fewer lanes should still reach Smear, or the stages should
 not double.
+**Answered by the user (2026-12-11, BR.AC)**: neither (i) nor (ii) — the delays are prime DIVISIONS of Smear: Smear / 1,
+Smear / 2, Smear / 3, Smear / 5, Smear / 7, Smear / 11 … (1 then the primes, the first N for N lanes; Smear the only
+scale), so the longest is Smear at every N and the rest cluster short; stages > 1 keep × 2 per stage (b). Implemented in
+`matrixStageTime` (`kMatrixDivisors`, cell 0 the shortest so the (cell + 1)-sample term keeps the times distinct).
