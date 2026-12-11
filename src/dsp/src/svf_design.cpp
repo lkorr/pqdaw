@@ -305,7 +305,11 @@ uint32_t protos(const Clean& c, SvfProto* out) noexcept {
 uint32_t svfPrototype(const SvfParams& in, SvfProto* out) noexcept { return protos(sanitise(in), out); }
 
 uint32_t svfDesign(const SvfParams& in, SvfSection* out) noexcept {
-  const Clean c = sanitise(in);
+  Clean c = sanitise(in);
+  // CP.1: bandpass, notch and allpass cascades repeat one prototype (no Butterworth spread): one section is designed
+  // and copied (a deep allpass whose cutoff moves at audio rate, a phaser, is designed every frame).
+  const uint32_t total = c.n;
+  if (c.mode == SvfMode::Bandpass || c.mode == SvfMode::Notch || c.mode == SvfMode::Allpass) c.n = std::min(c.n, 1u);
   SvfProto pr[kSvfMaxStages];  // aggregates: no initialisation cost
   const uint32_t n = protos(c, pr);
   const bool gainMode = c.mode == SvfMode::Bell || c.mode == SvfMode::LowShelf || c.mode == SvfMode::HighShelf;
@@ -321,7 +325,8 @@ uint32_t svfDesign(const SvfParams& in, SvfSection* out) noexcept {
     const SvfSection s = lin ? bilinear(p, tanHalf) : matched(c.mode, p);
     out[k] = p.invert ? invert(s) : s;
   }
-  return n;
+  for (uint32_t k = n; k < total; ++k) out[k] = out[0];
+  return total;
 }
 
 SvfKernelCoefs svfKernelCoefs(const SvfSection& s) noexcept {
