@@ -906,10 +906,7 @@ void ProjectPatchView::onDocument(const doc::StoreEvent& e) {
     heldBandH_.clear();   // BR.Z
     fitted_ = false;
     stale_ = true;
-    if (shown()) sync();
-    // A loaded project's view state (its nudges, scales, folds) lands after the reset (doc::openProject): the next sync
-    // lays out with it.
-    stale_ = true;
+    if (shown()) sync();  // the loaded project's view state is already installed (doc::openProject, AU.2)
     return;
   }
   const doc::ChangeSet& c = e.changes;

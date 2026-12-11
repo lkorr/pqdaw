@@ -146,8 +146,8 @@ Status openProject(std::string_view dirUtf8, DocumentStore& store, const LoadOpt
   if (o.devices == nullptr) o.devices = store.deviceLibrary();  // GU.1: the store's library converts an older file
   Result<LoadedProject> r = loadProject(dirUtf8, o);
   if (!r) return std::move(r).error();
+  store.view() = std::move(r->view);  // AU.2: before the Reset, so its listeners see the new project's view state
   store.reset(r->project);
-  store.view() = std::move(r->view);
   return Ok{};
 }
 

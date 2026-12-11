@@ -391,6 +391,8 @@ Res apply_(const Snapshot& s, const RemoveTrack& c, ChangeSet& cs) {
   std::vector<DeviceId> devs = removed.devices;
   std::sort(devs.begin(), devs.end());
   dropWiresOf(*np, devs, cs, ids);  // T4.7: the removed devices' wires go with them (TMM.10-fix2: and their note sources')
+  // AU.2: a removed MTS-ESP source falls back to the default tuning (a dangling id would be reused by the next track)
+  if (std::binary_search(ids.begin(), ids.end(), np->mtsEspSource)) np->mtsEspSource = TrackId{};
   cs.mark(kChangeStructural);
   cs.merge(removed);
   if (const Track* parent = parentOf(*s, loc->path)) cs.tracks.push_back(parent->id);
@@ -931,6 +933,12 @@ Res apply_(const Snapshot& s, const UngroupTracks& c, ChangeSet& cs) {
   const uint32_t at = loc->path.index[loc->path.depth - 1];
   dst.insert(dst.begin() + at, group->children.begin(), group->children.end());
   cleanupAfterRemoval(*np, {c.group}, cs);
+  // AU.2: the group's own devices and its sum → mixer wire go with it, as in RemoveTrack (the loader rejects wires
+  // naming a track that no longer exists).
+  std::vector<DeviceId> devs;
+  forEachDeviceIn(group->devices, [&](const Device& d) { devs.push_back(d.id); });
+  std::sort(devs.begin(), devs.end());
+  dropWiresOf(*np, devs, cs, {c.group});
   PQ_DOC_TRY(checkRouting(*np));
   cs.mark(kChangeStructural);
   cs.tracks.push_back(c.group);

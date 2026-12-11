@@ -372,8 +372,8 @@ void ViewContext::newProject() {
   const bool wasUntitled = projectDir_.empty();
   const std::string oldUnsaved = unsavedRecordingDir_;
   pluginStateFallback_.clear();  // VP.4b
+  store_.view() = {};  // AU.2: before the Reset (its listeners read the view state)
   store_.reset(doc::makeDefaultProject(store_.ids()));
-  store_.view() = {};
   projectDir_.clear();
   afterLoad();
   setStatus("New project");
@@ -596,8 +596,8 @@ bool ViewContext::recoverAutosave(const StaleRecordings& s) {
   // the autosave's own (its plugins/ holds the states autosaved since the last save).
   projectDir_ = a.originDir;
   pluginStateFallback_ = a.dir;
+  store_.view() = std::move(loaded->view);  // AU.2: before the Reset (its listeners read the view state)
   store_.reset(loaded->project);  // D6: the history is not kept
-  store_.view() = std::move(loaded->view);
   if (wasUntitled) discardUnsaved(oldUnsaved, true);  // T6.7b: the document it replaces
   std::vector<std::string> unreferenced;
   if (projectDir_.empty()) {

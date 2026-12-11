@@ -116,6 +116,10 @@ TEST_CASE("midi import: ticks are exact (PPQ rounding, SMPTE at 120 BPM)") {
   CHECK(ops::midiPpqTicks(480, 480) == kPpq);
   CHECK(ops::midiPpqTicks(1, 7) == kPpq / 7);  // 221760 = 7 · 31680
   CHECK(ops::midiPpqTicks(1, 1000) == 222);    // 221.76 rounds up
+  // AU.2: a corrupt / very long file's ticks saturate past kMaxTicks (rejected by the range checks) instead of
+  // overflowing int64 (UB) into a small or negative position.
+  CHECK(ops::midiPpqTicks(int64_t{1} << 50, 1) > kMaxTicks);
+  CHECK(ops::midiPpqTicks(INT64_MAX, 7) > kMaxTicks);
   CHECK(ops::midiPpqTicks(int64_t{1} << 40, 960) == (int64_t{1} << 40) / 960 * kPpq +
                                                          ((int64_t{1} << 40) % 960 * kPpq * 2 + 960) / 1920);
   // SMPTE 25 fps × 40 = 1000 ticks / s; a note at 0.5 s for 0.25 s at 120 BPM = beat 1, half a beat long.

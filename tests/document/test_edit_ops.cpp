@@ -7,6 +7,7 @@
 #include <cmath>
 
 #include "edit_helpers.h"
+#include "pq/document/serialize.h"
 
 using namespace pq::doc;
 using namespace edit_test;
@@ -135,6 +136,15 @@ TEST_CASE("edit ops: Ctrl+G groups across parents (nested), ungroup restores") {
   auto u = ops::ungroupTracks(f.doc(), ug);
   commit(f.store, u);
   CHECK(topIds(f.doc()) == std::vector<TrackId>{f.lead, f.kick, f.drums, f.bass});
+  // AU.2: the groups' sum → mixer wires went with them, so the project saves and loads again.
+  if (f.doc().wires)
+    for (const Wire& w : *f.doc().wires) {
+      CHECK_FALSE((w.toMixer() && (w.mixer == gid || w.mixer == g2->tracks[0])));
+      CHECK_FALSE((w.fromNoteSource() && (w.noteSource == gid || w.noteSource == g2->tracks[0])));
+    }
+  pq::Result<std::string> text = serializeProject(f.doc(), f.store.view());
+  REQUIRE(text.ok());
+  CHECK(parseProject(*text).ok());
   const TrackId notGroup[] = {f.lead};
   CHECK_FALSE(ops::ungroupTracks(f.doc(), notGroup).ok());
 }
