@@ -210,7 +210,6 @@ TEST_CASE("lowering: a new return leaves every track patch as it was; NodeIds co
   playback_fixture::Fixture f;
   LowerOptions lo;
   lo.library = &(*lib)->library();
-  lo.externals = (*lib)->signatures();
   uint32_t nextSlot = 0;
   lo.slotOf = [&](TrackId) { return nextSlot++; };
   auto a = lower(*f.snap(), lo);

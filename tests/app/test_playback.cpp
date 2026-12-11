@@ -130,7 +130,6 @@ TEST_CASE("lowering: the fixture's tracks, routing, sends and params; unchanged 
   playback_fixture::Fixture f;
   LowerOptions lo;
   lo.library = &(*lib)->library();
-  lo.externals = (*lib)->signatures();
   uint32_t nextSlot = 0;
   lo.slotOf = [&](TrackId) { return nextSlot++; };
   auto low = lower(*f.snap(), lo);
