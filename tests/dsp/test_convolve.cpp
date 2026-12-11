@@ -32,6 +32,8 @@ using namespace pq::dsp;
 
 namespace {
 
+alignas(32) const float kPos0[8] = {};  // BR.AA: the convolve atom's pos (a Spl value: entry 0)
+
 ConvIr noiseIr(uint32_t frames, uint32_t channels, uint32_t seed, double rate = 48000.0) {
   ConvIr ir;
   ir.channels = channels;
@@ -277,15 +279,15 @@ TEST_CASE("BR.X convolve atom: a swap after the tail of silent input does not fa
   pq::EpochReclaimer reclaimer(1);
   SampleSlot slot;
   slot.setConvolver(ConvEngine::build(noiseIr(3000, 2, 6)), reclaimer);
-  const KernelFn fn = findKernel(Atom::Convolve, 1, 0);
+  const KernelFn fn = findKernel(Atom::Convolve, 1, 0b100);  // (BR.AA: pos a Spl value)
   REQUIRE(fn != nullptr);
   ConvolveState st{};
   StateInit init;
   initState(Atom::Convolve, &st, init);
   std::vector<float> xl(512, 0.0f), xr(512, 0.0f), yl(512), yr(512);
-  const float* ins[2] = {xl.data(), xr.data()};
+  const float* ins[3] = {xl.data(), xr.data(), kPos0};
   float* outs[2] = {yl.data(), yr.data()};
-  const KernelArgs args{ins, outs, &st, &slot, 512, 2, 2, 0};
+  const KernelArgs args{ins, outs, &st, &slot, 512, 3, 2, 0};
   xl[0] = 1.0f;
   fn(args);
   xl[0] = 0.0f;
@@ -315,7 +317,7 @@ TEST_CASE("CV.1 convolve atom: after the engine's tail of silent input the outpu
   const KernelInfo& info = kernelInfo(Atom::Convolve);
   CHECK(info.oneLane);
   CHECK(findKernel(Atom::Convolve, 8, 0) == nullptr);
-  const KernelFn fn = findKernel(Atom::Convolve, 1, 0);
+  const KernelFn fn = findKernel(Atom::Convolve, 1, 0b100);  // (BR.AA: pos a Spl value)
   REQUIRE(fn != nullptr);
   CHECK(hasDecayState(Atom::Convolve));
   ConvolveState st{};
@@ -323,9 +325,9 @@ TEST_CASE("CV.1 convolve atom: after the engine's tail of silent input the outpu
   initState(Atom::Convolve, &st, init);
   constexpr uint32_t kB = 256;
   std::vector<float> xl(kB, 0.0f), xr(kB, 0.0f), yl(kB), yr(kB);
-  const float* ins[2] = {xl.data(), xr.data()};
+  const float* ins[3] = {xl.data(), xr.data(), kPos0};
   float* outs[2] = {yl.data(), yr.data()};
-  const KernelArgs args{ins, outs, &st, &slot, kB, 2, 2, 0};
+  const KernelArgs args{ins, outs, &st, &slot, kB, 3, 2, 0};
   xl[3] = 1.0f;
   xr[10] = -0.5f;
   fn(args);
@@ -353,7 +355,7 @@ TEST_CASE("CV.1 convolve atom: after the engine's tail of silent input the outpu
   // No engine: silence and an immediately small state.
   SampleSlot empty;
   ConvolveState st2{};
-  const KernelArgs a2{ins, outs, &st2, &empty, kB, 2, 2, 0};
+  const KernelArgs a2{ins, outs, &st2, &empty, kB, 3, 2, 0};
   fn(a2);
   CHECK(peakOf(yl) == 0.0);
   CHECK(decayStateSmall(Atom::Convolve, &st2, 0.0f));
@@ -510,10 +512,10 @@ TEST_CASE("CV.1 convolve: process, run, a swap's fade and the kernel allocate no
   pq::EpochReclaimer reclaimer(1);
   SampleSlot slot;
   slot.setConvolver(ConvEngine::build(noiseIr(50000, 2, 1)), reclaimer);
-  const KernelFn fn = findKernel(Atom::Convolve, 1, 0);
+  const KernelFn fn = findKernel(Atom::Convolve, 1, 0b100);  // (BR.AA: pos a Spl value)
   ConvolveState st{};
   std::vector<float> xl(2048, 0.1f), xr(2048, -0.2f), yl(2048), yr(2048);
-  const float* ins[2] = {xl.data(), xr.data()};
+  const float* ins[3] = {xl.data(), xr.data(), kPos0};
   float* outs[2] = {yl.data(), yr.data()};
   KernelArgs args{ins, outs, &st, &slot, 0, 2, 2, 0};
   const uint32_t sizes[] = {1, 64, 333, 2048, 17, 2047};

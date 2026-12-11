@@ -1,10 +1,13 @@
 // SI.1: the Stereo Imager's audio-thread cost (128-frame stereo blocks at 48 kHz) and its off-thread design.
-//   imager/eq <mode> [flat]       the `convolve` atom on the designed FIR pair (pq/dsp/imager.h: 2047 taps; Minimum
-//                                 flat: the one-tap identity, a copy)
+//   imager/eq <mode> [flat]       the `convolve` atom on the designed family (pq/dsp/imager.h: 2047 taps; Minimum
+//                                 flat: the one-tap identity, a copy) at Scale 100 % (one entry)
+//   imager/eq <mode> scale 90%    BR.AA: the same between two entries (the blend: two multiply-adds per partition)
+//   imager/eq linear scale lfo    BR.AA: Scale swept 0 … 200 % and back over 2 s, a new position every block
 //   imager/widen g=<g>            the `widen` atom (g = 0: the bit-transparent copy)
 //   imager/module <mode>          the module's two heavy atoms in series, the EQ then widen at g = 1 (its Swap and Pan
 //                                 are three settled smoothed gains: a multiply per sample each)
-//   imager/design <mode>          designImager + ConvEngine::build: what one re-prep costs the link's thread
+//   imager/design <mode>          designImagerFamily + ConvEngine::build: what one re-prep costs the link's thread
+#include <algorithm>
 #include <random>
 #include <string>
 
@@ -38,27 +41,38 @@ struct Noise {
 };
 
 // eq: the convolve atom; widen ≥ 0: the widen atom after it (or alone when !eq).
-void benchChain(pq::bench::Runner& runner, std::string name, bool eq, pq::dsp::ImagerMode mode, bool flat, bool widen, float g) {
+// scale: the EQ's Scale (lfo: swept 0 … 2 and back, a triangle over 2 s at 128-frame blocks).
+void benchChain(pq::bench::Runner& runner, std::string name, bool eq, pq::dsp::ImagerMode mode, bool flat, bool widen, float g,
+                double scale = 1.0, bool lfo = false) {
   runner.add(std::move(name), [=](pq::bench::Context& ctx) {
     Noise x;
     pq::EpochReclaimer reclaimer(1);
     pq::dsp::SampleSlot slot;
-    slot.setConvolver(pq::dsp::ConvEngine::build(pq::dsp::designImager(benchCurve(flat), mode, 48000.0).ir), reclaimer);
+    slot.setConvolver(pq::dsp::ConvEngine::build(pq::dsp::designImagerFamily(benchCurve(flat), mode, 48000.0).family), reclaimer);
     pq::dsp::ConvolveState cst{};
     pq::dsp::StateInit init;
     pq::AlignedBuffer<float> wst(pq::dsp::stateBytes(pq::dsp::Atom::Widen, init) / sizeof(float));
     pq::dsp::initState(pq::dsp::Atom::Widen, wst.data(), init);
     pq::AlignedBuffer<float> el(kBlock), er(kBlock), yl(kBlock), yr(kBlock), gs(kBlock);
     for (uint32_t i = 0; i < kBlock; ++i) gs[i] = g;
-    const pq::dsp::KernelFn conv = pq::dsp::findKernel(pq::dsp::Atom::Convolve, 1, 0);
+    const pq::dsp::KernelFn conv = pq::dsp::findKernel(pq::dsp::Atom::Convolve, 1, 0b100);  // (pos a Spl value)
+    alignas(32) float posv[8];
+    std::fill(posv, posv + 8, pq::dsp::imagerFamilyPos(scale, mode));
+    uint32_t blockNo = 0;
     const pq::dsp::KernelFn wide = pq::dsp::findKernel(pq::dsp::Atom::Widen, 1, 0);
     uint32_t pos = 0;
     auto block = [&] {
       const float* in[2] = {x.l.data() + pos, x.r.data() + pos};
       pos = (pos + kBlock) % kCycle;
       if (eq) {
+        if (lfo) {
+          constexpr uint32_t kHalf = 375;  // blocks per second
+          const uint32_t t = blockNo++ % (2 * kHalf);
+          std::fill(posv, posv + 8, pq::dsp::imagerFamilyPos(2.0 * (t < kHalf ? t : 2 * kHalf - t) / kHalf, mode));
+        }
         float* out[2] = {el.data(), er.data()};
-        conv(pq::dsp::KernelArgs{in, out, &cst, &slot, kBlock, 2, 2, 0});
+        const float* cin[3] = {in[0], in[1], posv};
+        conv(pq::dsp::KernelArgs{cin, out, &cst, &slot, kBlock, 3, 2, 0});
         in[0] = el.data();
         in[1] = er.data();
       }
@@ -82,8 +96,8 @@ void benchDesign(pq::bench::Runner& runner, const char* name, pq::dsp::ImagerMod
   runner.add(name, [=](pq::bench::Context& ctx) {
     const pq::dsp::ImagerCurve c = benchCurve(false);
     ctx.measure([&] {
-      const pq::dsp::ImagerDesign d = pq::dsp::designImager(c, mode, 48000.0);
-      auto e = pq::dsp::ConvEngine::build(d.ir);
+      const pq::dsp::ImagerFamily d = pq::dsp::designImagerFamily(c, mode, 48000.0);
+      auto e = pq::dsp::ConvEngine::build(d.family);
       pq::bench::doNotOptimize(e->tailFrames());
     }, 1, "ns/design + engine build");
   });
@@ -95,6 +109,9 @@ void addImagerBenches(pq::bench::Runner& runner) {
   using pq::dsp::ImagerMode;
   benchChain(runner, "imager/eq linear", true, ImagerMode::Linear, false, false, 0.0f);
   benchChain(runner, "imager/eq minimum", true, ImagerMode::Minimum, false, false, 0.0f);
+  benchChain(runner, "imager/eq linear scale 90%", true, ImagerMode::Linear, false, false, 0.0f, 0.9);
+  benchChain(runner, "imager/eq minimum scale 90%", true, ImagerMode::Minimum, false, false, 0.0f, 0.9);
+  benchChain(runner, "imager/eq linear scale lfo", true, ImagerMode::Linear, false, false, 0.0f, 1.0, true);
   benchChain(runner, "imager/eq linear flat", true, ImagerMode::Linear, true, false, 0.0f);
   benchChain(runner, "imager/eq minimum flat", true, ImagerMode::Minimum, true, false, 0.0f);
   benchChain(runner, "imager/widen g=1", false, ImagerMode::Minimum, true, true, 1.0f);

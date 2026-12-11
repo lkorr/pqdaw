@@ -101,7 +101,7 @@ public:
     const Map m = map();
     if (m.plot.covered) return;  // (the display's settings sheet is over the plot)
     const dsp::ImagerCurve& c = curve(*env.target);
-    rebuild(m, c);
+    rebuild(m, c, scale(*env.target));
     const Rect plot = shown_.plot;
     const Vec2 a = p.transform().map({plot.x0, plot.y0}), b = p.transform().map({plot.x1, plot.y1});
     p.drawList().pushClip({a.x, a.y, b.x, b.y});
@@ -321,7 +321,7 @@ private:
 
   // The engine's curve (decoded when its data changes: the data is immutable, held so its address is not reused).
   // SL.5: on a lane page (PanelTarget::laneShown) the lane's record (doc::metaLaneData: its own record, else All's; its
-  // Scale / Boost with their lane offsets and spread), All's curve kept for the ghost behind it.
+  // Boost with its lane offset and spread), All's curve kept for the ghost behind it.
   const dsp::ImagerCurve& curve(const PanelTarget& t) const {
     Source src;
     const doc::MetaInstance* in = nullptr;
@@ -352,14 +352,22 @@ private:
   }
 
   // The polylines and handles, when the curve, the mapping or the size changed.
-  void rebuild(const Map& m, const dsp::ImagerCurve& c) {
-    if (built_ && builtRev_ == rev_ && builtMap_.same(m)) return;
+  // BR.AA: the Scale now (slot 2: the Scale value block's control; a ghost pass: where modulation has it), 1 unbound.
+  double scale(const PanelTarget& t) const {
+    const doc::Binding* b = binding(2);
+    if (b == nullptr || !b->bound()) return 1.0;
+    return dsp::evalCurve(t.info(*b).curve, t.position(*b));
+  }
+
+  void rebuild(const Map& m, const dsp::ImagerCurve& c, double scale) {
+    if (built_ && builtRev_ == rev_ && builtMap_.same(m) && builtScale_ == scale) return;
     built_ = true;
+    builtScale_ = scale;
     builtRev_ = rev_;
     builtMap_ = m;
     ++shown_.builds;
     shown_.nodes = c.nodes;
-    shown_.scale = c.scale;
+    shown_.scale = scale;
     shown_.lane = src_.lane;  // SL.5
     shown_.ownLane = src_.own != nullptr;
     shown_.plot = m.rect();
@@ -374,13 +382,13 @@ private:
     shown_.line.clear();
     shown_.eff.clear();
     shown_.ghost.clear();
-    const bool scaled = c.scale != 1.0;
+    const bool scaled = scale != 1.0;
     for (const float u : units_) {
       const double hz = m.plot.axis.hz(u);
       const float y = m.fit.y + m.plot.yOfUnit(u) * m.fit.k;
       const double pan = dsp::imagerPan(c.nodes, hz);
       shown_.line.push_back({m.xOfPan(pan), y});
-      if (scaled) shown_.eff.push_back({m.xOfPan(std::clamp(c.scale * pan, -1.0, 1.0)), y});
+      if (scaled) shown_.eff.push_back({m.xOfPan(std::clamp(scale * pan, -1.0, 1.0)), y});
       if (ghost_) shown_.ghost.push_back({m.xOfPan(dsp::imagerPan(ghost_->nodes, hz)), y});  // SL.5: All's, as drawn
     }
     shown_.handles.clear();
@@ -513,6 +521,7 @@ private:
   mutable bool decoded_ = false;
   mutable uint64_t rev_ = 0;
   bool built_ = false;
+  double builtScale_ = 1.0;
   uint64_t builtRev_ = 0;
   Map builtMap_;
   std::vector<float> units_;

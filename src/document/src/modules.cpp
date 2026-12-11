@@ -5151,7 +5151,7 @@ std::optional<ConvolutionInfo> convolutionInfo(const Project& p, DeviceId group)
 
 ImagerRole imagerRole(const Device& d) noexcept {
   const DeviceValue* v = d.setting(kImagerRoleSetting);
-  if (v == nullptr || v->value < 1.0 || v->value > 3.0 || v->value != std::floor(v->value)) return ImagerRole::None;
+  if (v == nullptr || v->value < 1.0 || v->value > 4.0 || v->value != std::floor(v->value)) return ImagerRole::None;
   return static_cast<ImagerRole>(static_cast<uint8_t>(v->value));
 }
 
@@ -5159,6 +5159,7 @@ dsp::Curve imagerCurve(ImagerRole role) {
   switch (role) {
     case ImagerRole::Wide: return detent(linear(-2.0, 2.0, dsp::CurveUnit::Percent), 0.0);
     case ImagerRole::Pan: return detent(linear(-1.0, 1.0, dsp::CurveUnit::Percent), 0.0);
+    case ImagerRole::Scale: return detent(linear(dsp::kImagerMinScale, dsp::kImagerMaxScale, dsp::CurveUnit::Percent), 1.0);
     case ImagerRole::Swap:
     case ImagerRole::None: break;
   }
@@ -5224,11 +5225,12 @@ Panel stereoImagerPanel(const StereoImagerRoles& r) {
     return e;
   };
   constexpr const char* kPercentMarks = "0.25 0.5 0.75";
-  p.elements.push_back(bipolar(element(kImagerScaleElement, "slider", 8, 28, 26, 170, settingBinding(r.eq, "scale")), kPercentMarks));
+  p.elements.push_back(bipolar(control(kImagerScaleElement, "slider", 8, 28, 26, 170, Sig{r.scale, y}), kPercentMarks));
   p.elements.push_back(element(kImagerImageElement, "stereoimage", 40, 28, 220, 170, dataBinding(r.image)));
   {  // SI.2: the pan curve, drawn and edited on the image (the views' `pancurve`: the engine's data, the display under it)
     PanelElement curve = element(kImagerCurveElement, "pancurve", 40, 28, 220, 170, dataBinding(r.eq));
     curve.bindings.push_back(dataBinding(r.image));
+    curve.bindings.push_back(controlBinding(r.scale, std::string(kValueParam)));  // BR.AA: the Scale it draws p_eff at
     p.elements.push_back(std::move(curve));
   }
   p.elements.push_back(bipolar(control(kImagerWideElement, "slider", 266, 28, 26, 170, Sig{r.wide, y}), kPercentMarks));
@@ -5257,7 +5259,8 @@ BlockSet stereoImagerBlocks(IdSource& ids, const StereoImagerOptions& o, StereoI
   const Sig swap = knob("Swap", ImagerRole::Swap, o.swap ? 1.0 : 0.0);
   const Sig wide = knob("Wide", ImagerRole::Wide, std::clamp(o.wide, -2.0, 2.0));
   const Sig pan = knob("Pan", ImagerRole::Pan, std::clamp(o.pan, -1.0, 1.0));
-  r.swap = swap.dev, r.wide = wide.dev, r.pan = pan.dev;
+  const Sig scale = knob("Scale", ImagerRole::Scale, std::clamp(o.scale, dsp::kImagerMinScale, dsp::kImagerMaxScale));
+  r.swap = swap.dev, r.wide = wide.dev, r.pan = pan.dev, r.scale = scale.dev;
   auto channels = [&](const Sig& x, const char* what) {
     const DeviceId l = k.block("channel", std::string(what) + " L", {{"x", x}});
     k.setting(l, "index", 0.0);
@@ -5287,6 +5290,7 @@ BlockSet stereoImagerBlocks(IdSource& ids, const StereoImagerOptions& o, StereoI
       k.b.set.devices.back() = std::move(e);
     }
   k.b.wire(swapped, "out", r.eq, "in");
+  k.b.wire(scale.dev, scale.port, r.eq, "scale");  // BR.AA: a runtime value (the engine's family position)
 
   // Wide: the widen atom on the EQ's channels.
   const auto [eqL, eqR] = channels(Sig{r.eq, "out"}, "eq");
@@ -5336,6 +5340,7 @@ std::optional<StereoImagerInfo> stereoImagerInfo(const Project& p, DeviceId grou
       case ImagerRole::Swap: slot = &r.swap; break;
       case ImagerRole::Wide: slot = &r.wide; break;
       case ImagerRole::Pan: slot = &r.pan; break;
+      case ImagerRole::Scale: slot = &r.scale; break;
       case ImagerRole::None: break;
     }
     if (slot != nullptr && !slot->valid()) *slot = d->id;
@@ -5346,7 +5351,7 @@ std::optional<StereoImagerInfo> stereoImagerInfo(const Project& p, DeviceId grou
     if (const DeviceValue* mode = e->setting(meta::kImagerModeSetting); mode != nullptr && mode->value >= 0.5)
       info.mode = dsp::ImagerMode::Minimum;
   }
-  info.complete = r.swap.valid() && r.wide.valid() && r.pan.valid() && r.image.valid() && r.scope.valid();
+  info.complete = r.swap.valid() && r.wide.valid() && r.pan.valid() && r.scale.valid() && r.image.valid() && r.scope.valid();
   return info;
 }
 

@@ -24,6 +24,8 @@ bool anyNonZero(const float* x, uint32_t n) noexcept {
   return any;
 }
 
+// BR.AA: input 2 the family position (pq/dsp/convolve.h "Families"): a Spl value (PosSpl) or a block, read per tick.
+template <bool PosSpl>
 void convolveKernel(const KernelArgs& a) noexcept {  // RT-safe
   auto& st = *static_cast<ConvolveState*>(a.state);
   const auto* slot = static_cast<const SampleSlot*>(a.resource);
@@ -40,13 +42,14 @@ void convolveKernel(const KernelArgs& a) noexcept {  // RT-safe
     st.tail = 0;
     return;
   }
-  st.tail = e->run(a.in[0], a.in[1], a.out[0], a.out[1], n);
+  st.tail = e->run(a.in[0], a.in[1], a.out[0], a.out[1], n, a.in[2], PosSpl ? 0u : 1u);
 }
 
 }  // namespace
 
-KernelFn findConvolveKernel(Atom a, uint32_t lanes) noexcept {
-  return a == Atom::Convolve && lanes == 1 ? &convolveKernel : nullptr;
+KernelFn findConvolveKernel(Atom a, uint32_t lanes, uint32_t specMask) noexcept {
+  if (a != Atom::Convolve || lanes != 1) return nullptr;
+  return (specMask & 4u) != 0 ? &convolveKernel<true> : &convolveKernel<false>;
 }
 
 bool convolveStateSmall(const void* state) noexcept {  // RT-safe

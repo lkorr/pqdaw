@@ -10,27 +10,32 @@ namespace pq::meta {
 
 namespace {
 
-constexpr std::array<InputSpec, 1> kInputs = {{{"in", "In", InputDefault::Zero, graph::Kind::Real, Reads::Signal}}};
+// BR.AA: scale, a runtime value (unwired: 1, the curve as drawn): the family position of the convolve atom.
+constexpr std::array<InputSpec, 2> kInputs = {{{"in", "In", InputDefault::Zero, graph::Kind::Real, Reads::Signal},
+                                               {"scale", "Scale", InputDefault::One, graph::Kind::Real, Reads::Signal}}};
 // Width INFERRED, not "stereo": a meta module with a fixed-width output is handed the MID of a wider cable (the
 // document lowering's takesMid rule) — this one must get both channels. (The body's pack is two channels either way.)
 constexpr std::array<OutputSpec, 1> kOutputs = {{{"out", graph::kWidthInfer}}};
 constexpr std::array<SettingSpec, 1> kSettings = {{{"mode", "Phase", 0.0, 0.0, 1.0, 2}}};
 
-// The face's Scale slider and Boost switch (data knobs: a change re-designs the filters once per gesture).
+// The face's Boost switch (a data knob: a change re-designs the filters once per gesture).
 constexpr DataFieldSpec kDataFields[] = {
-    {"scale", "Scale", 1.0, dsp::kImagerMinScale, dsp::kImagerMaxScale, 0, dsp::CurvePreset::Linear, 0.0, dsp::CurveUnit::Percent},
     {"boost", "Boost", 1.0, 0.0, 1.0, 2, dsp::CurvePreset::Linear, 0.0, dsp::CurveUnit::None},
 };
 
 // Body node ids (the convolve atom's fixed: its state key survives every re-expansion).
-enum : uint32_t { kConv, kLeft, kRight, kIndex0, kIndex1, kPack, kLead, kLeadFrames, kLeadTime };
+enum : uint32_t { kConv, kLeft, kRight, kIndex0, kIndex1, kPack, kLead, kLeadFrames, kLeadTime, kPosMul, kPosAdd, kPosK, kPosOff };
 
 Status body(Builder& bld) {
   using P = Builder::PortRef;
   const P in = bld.input(0);
   const P l = bld.atom("channel", {in, bld.konst(0.0, kIndex0)}, kLeft);
   const P r = bld.atom("channel", {in, bld.konst(1.0, kIndex1)}, kRight);
-  const P c = bld.atom("convolve", {bld.slot(0), l, r}, kConv);
+  // BR.AA: the family position (pq/dsp/imager.h imagerFamilyPos; the engine clamps it): (scale + 2) / step.
+  const double perStep = 1.0 / dsp::imagerFamilyStep(bld.setting(0) >= 0.5 ? dsp::ImagerMode::Minimum : dsp::ImagerMode::Linear);
+  const P scaled = bld.atom("mul", {bld.input(1), bld.konst(perStep, kPosK)}, kPosMul);
+  const P pos = bld.atom("add", {scaled, bld.konst(-dsp::kImagerMinScale * perStep, kPosOff)}, kPosAdd);
+  const P c = bld.atom("convolve", {bld.slot(0), l, r, pos}, kConv);
   bld.bind(c, "eq");
   const P out = bld.atom("pack", {c, P{c.node, 1}}, kPack, 2);
   if (bld.setting(0) >= 0.5) {  // Minimum: no latency
@@ -57,7 +62,7 @@ bool isNumber(const DataValue* v) noexcept {
 
 std::string dataProblem(const DataValue& v) {
   if (v.kind != DataValue::Kind::Record) return "imager data must be a record";
-  for (const char* f : {"scale", "boost"})
+  for (const char* f : {"boost"})
     if (const DataValue* x = v.field(f); x != nullptr && !isNumber(x)) return std::string("imager data: `") + f + "` must be a number";
   if (const DataValue* nodes = v.field("nodes"); nodes != nullptr) {
     if (nodes->kind != DataValue::Kind::List) return "imager data: `nodes` must be a list";
@@ -112,7 +117,6 @@ const Type& imagerType() noexcept {
 dsp::ImagerCurve imagerCurve(const DataValue* data) {
   dsp::ImagerCurve c;
   if (data == nullptr || data->kind != DataValue::Kind::Record) return c;
-  if (const DataValue* s = data->field("scale"); isNumber(s)) c.scale = std::clamp(s->number, dsp::kImagerMinScale, dsp::kImagerMaxScale);
   if (const DataValue* b = data->field("boost"); isNumber(b)) c.boost = b->number >= 0.5;
   if (const DataValue* nodes = data->field("nodes"); nodes != nullptr && nodes->kind == DataValue::Kind::List) {
     for (const DataValue& n : nodes->items) {
@@ -129,8 +133,7 @@ DataPtr imagerData(dsp::ImagerCurve curve) {
   dsp::sanitiseImagerNodes(curve.nodes);
   return std::make_shared<const DataValue>(
       DataValue::record({{"boost", DataValue::num(curve.boost ? 1.0 : 0.0)},
-                         {"nodes", nodesValue(curve.nodes)},
-                         {"scale", DataValue::num(std::clamp(curve.scale, dsp::kImagerMinScale, dsp::kImagerMaxScale))}}));
+                         {"nodes", nodesValue(curve.nodes)}}));
 }
 
 DataPtr imagerWithNodes(const DataValue* data, std::vector<dsp::ImagerNode> nodes) {
@@ -145,8 +148,7 @@ dsp::ImagerMode imagerMode(std::span<const double> settings) noexcept {
 
 std::vector<float> imagerPrepVector(const dsp::ImagerCurve& curve) {
   std::vector<float> v;
-  v.reserve(2 + 2 * curve.nodes.size());
-  v.push_back(static_cast<float>(curve.scale));
+  v.reserve(1 + 2 * curve.nodes.size());
   v.push_back(curve.boost ? 1.0f : 0.0f);
   for (const dsp::ImagerNode& n : curve.nodes) {
     v.push_back(static_cast<float>(n.freq));
@@ -157,10 +159,9 @@ std::vector<float> imagerPrepVector(const dsp::ImagerCurve& curve) {
 
 dsp::ImagerCurve imagerCurveOf(const std::vector<float>& prep) {
   dsp::ImagerCurve c;
-  if (prep.size() < 2) return c;
-  c.scale = std::clamp(static_cast<double>(prep[0]), dsp::kImagerMinScale, dsp::kImagerMaxScale);
-  c.boost = prep[1] >= 0.5f;
-  for (size_t i = 2; i + 1 < prep.size(); i += 2) c.nodes.push_back({prep[i], prep[i + 1]});
+  if (prep.empty()) return c;
+  c.boost = prep[0] >= 0.5f;
+  for (size_t i = 1; i + 1 < prep.size(); i += 2) c.nodes.push_back({prep[i], prep[i + 1]});
   dsp::sanitiseImagerNodes(c.nodes);
   return c;
 }

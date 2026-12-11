@@ -39,6 +39,18 @@
 // An IR that is exactly one tap of 1 at index d on every channel (a flat Stereo Imager curve) is run as a pure delay of
 // d frames (d = 0: a copy): the input's bits, at a copy's cost (bench/RESULTS.md SI.1).
 //
+// ---- Families (BR.AA) --------------------------------------------------------------------------------------------------------
+// An engine built on a ConvFamily — a row of ENTRIES, each a kernel of the family (all of one layout: same length, two
+// channels, no unit-impulse path) read straight or with its channels swapped — convolves with the filter at a
+// POSITION x ∈ [0, entries − 1], given per call (run's `pos`, read once per 64-frame tick): entry ⌊x⌋ blended
+// linearly with entry ⌊x⌋ + 1 by the fraction, h = (1 − a)·h_i + a·h_{i+1}. Convolution being linear in h, the blend
+// is exact for the filter it names, and the history (input rings, input spectra) is the engine's, shared by every
+// entry: the position may move every tick with no warm-up. At a whole position one entry runs (one kernel's cost);
+// between two the head FIR runs on blended taps (made once per change) and each partition multiply-adds twice
+// (pffft_zconvolve_scale / _accumulate with the weights): about 1.6× the multiply-adds, the FFTs unchanged. A
+// partition's product is weighted when its tick runs, so a moving position is a filter that moves tick by tick. The
+// Stereo Imager's Scale (pq/dsp/imager.h "Scale") is the one user.
+//
 // ---- Silence --------------------------------------------------------------------------------------------------------------
 // tailFrames(): once the input has been exactly ±0 for that many frames the output is exactly 0 and stays so (every FFT
 // window, delay-line spectrum and output-ring entry that saw a non-zero input has been used up): the atom's sleep rule.
@@ -119,6 +131,7 @@ public:
 
 private:
   friend class ConvEngine;
+  friend struct ConvFamily;
   ConvKernel() = default;
   struct Item {
     uint8_t kind = 0;  // 0 forward FFT, 1 multiply-add (k), 2 inverse FFT + add to the output ring
@@ -145,20 +158,41 @@ private:
   uint32_t delayMask_ = 0;
 };
 
+// BR.AA: a row of filters an engine blends between (see "Families" above). Immutable once built; shared like a kernel.
+struct ConvFamily {
+  struct Entry {
+    uint16_t kernel = 0;  // index into kernels
+    bool swap = false;    // the kernel's left response on the right channel and its right on the left
+  };
+  std::vector<std::shared_ptr<const ConvKernel>> kernels;  // ≥ 1, one layout (layoutMatches)
+  std::vector<Entry> entries;                              // ≥ 1
+  // Non-RT: whether every kernel has the first's layout, two channels and no unit-impulse path (a family of one
+  // entry may be anything).
+  bool valid() const noexcept;
+};
+
 class ConvEngine {
 public:
   // Non-RT: an engine with empty history on `kernel` (not null), or on a kernel of its own built from `ir`.
   static std::unique_ptr<ConvEngine> build(std::shared_ptr<const ConvKernel> kernel);
   static std::unique_ptr<ConvEngine> build(const ConvIr& ir, uint32_t maxPartition = kConvMaxPartition, bool spread = true);
+  // BR.AA: an engine on a family (valid(); else null), at position 0 until run says otherwise.
+  static std::unique_ptr<ConvEngine> build(std::shared_ptr<const ConvFamily> family);
   ~ConvEngine();
   ConvEngine(const ConvEngine&) = delete;
   ConvEngine& operator=(const ConvEngine&) = delete;
 
-  // RT-safe: the convolution of one call's frames (any count), this engine alone. in / out may not alias.
-  void process(const float* inL, const float* inR, float* outL, float* outR, uint32_t frames) noexcept;
+  // RT-safe: the convolution of one call's frames (any count), this engine alone. in / out may not alias. BR.AA: `pos`
+  // (null: unchanged) the family position, read at frame i·posStride for each tick starting at frame i of the call
+  // (posStride 0: one value for the call; 1: a block of `frames` values); ignored by an engine of one entry.
+  void process(const float* inL, const float* inR, float* outL, float* outR, uint32_t frames, const float* pos = nullptr,
+               uint32_t posStride = 0) noexcept;
   // RT-safe: process plus the swap crossfade from the previous engine while it lasts; returns the frames of silent
   // input after which the output is exactly 0 (this engine's tail, or the previous one's while fading).
-  uint32_t run(const float* inL, const float* inR, float* outL, float* outR, uint32_t frames) noexcept;
+  uint32_t run(const float* inL, const float* inR, float* outL, float* outR, uint32_t frames, const float* pos = nullptr,
+               uint32_t posStride = 0) noexcept;
+  // BR.AA: the family's entry count (1: a plain engine).
+  uint32_t entries() const noexcept { return nEnt_; }
   // RT-safe: empty history (as built). O(size).
   void reset() noexcept;
 
@@ -202,10 +236,20 @@ private:
     uint64_t windowEnd = 0;               // the time the current period's window ends
   };
   void tick() noexcept;
-  void runItem(const ConvKernel::Level& K, Level& L, const Item& it) noexcept;
+  void runItem(const ConvKernel::Level& K, size_t level, Level& L, const Item& it) noexcept;
   void headFir(uint32_t c, uint64_t t0, float* out, uint32_t n) noexcept;
+  void setBlend(float pos) noexcept;  // RT-safe: the entries and weight for `pos` (and the blended head taps)
 
-  std::shared_ptr<const ConvKernel> k_;  // the IR (read-only, shared)
+  std::shared_ptr<const ConvKernel> k_;  // the IR (read-only, shared); on a family its first kernel: the layout
+  // BR.AA: the family (null: k_ alone, one entry). The blend now: entry a alone (wb_ = 0), or a and b by 1 − wb_, wb_.
+  std::shared_ptr<const ConvFamily> fam_;
+  uint32_t nEnt_ = 1;
+  float posNow_ = -1.0f;                  // the position setBlend last saw
+  const ConvKernel* ka_ = nullptr;        // (k_ on a plain engine)
+  const ConvKernel* kb_ = nullptr;
+  bool swapA_ = false, swapB_ = false;
+  float wb_ = 0.0f;
+  AlignedBuffer<float> headMix_;          // [2][B] the blended head taps (wb_ > 0)
   std::vector<Level> levels_;   // per kernel level
   AlignedBuffer<float> in_;     // [2][2R] mirrored input rings
   AlignedBuffer<float> acc_;    // [2][A] output ring

@@ -3,7 +3,10 @@
 //   bypass     a new module in Minimum mode passes its input bit for bit; in Linear mode (the default) it is the input
 //              delayed by the latency the link REPORTS (measured = reported = dsp::imagerLatencyFrames)
 //   eq         an impulse through a preset curve: each channel's spectrum follows the curve's gains (≥ 200 Hz within
-//              0.5 dB), Linear and Minimum; Scale −1 mirrors L and R; Boost off never exceeds 0 dB
+//              0.5 dB), Linear and Minimum; Scale −1 mirrors L and R; BR.AA: 90 % / 130 % (between the family's grid
+//              scales) follow the law; Boost off never exceeds 0 dB
+//   scale      BR.AA: Scale is a runtime value — moved while noise plays it is no compile and no re-design, and smooth;
+//              cabled from an LFO it plays (interpreter = JIT)
 //   swap       Swap exchanges L and R exactly; clicked while noise plays it crossfades (no step beyond the signal's own)
 //   wide       the mono sum is the input's at every Wide (≤ −120 dB), a mono source decorrelates
 //   pan        the Balance law
@@ -99,10 +102,9 @@ struct Song {
     run(ops::setMetaSetting(*store.current(), roles.eq, "", meta::kImagerType, std::string(meta::kImagerModeSetting),
                             m == dsp::ImagerMode::Minimum ? 1.0 : 0.0));
   }
-  // The EQ's data with scale / boost changed (what the panel's data knobs write).
-  void data(double scale, bool boost) {
+  // The EQ's data with boost changed (what the panel's data knob writes). BR.AA: Scale is the Scale value block (set).
+  void data(bool boost) {
     dsp::ImagerCurve c = stereoImagerInfo(*store.current(), imager)->curve;
-    c.scale = scale;
     c.boost = boost;
     run(ops::setMetaData(*store.current(), roles.eq, "", meta::kImagerType, meta::imagerData(c)));
   }
@@ -118,6 +120,7 @@ StereoImagerOptions minimum(ImagerPreset preset = ImagerPreset::Init) {
 struct Rendered {
   std::vector<float> L, R;
   uint32_t latency = 0;  // what the link reported (ProjectLink::outputLatency)
+  uint64_t irPreps = 0, compiles = 0;  // BR.AA: the link's IR preps (designs) and structural compiles, at the end
 };
 // Plays the song block by block under RtScope; `edit(t)` (when given) runs between blocks with the link following the
 // store (a data edit is published at once: compileThread off).
@@ -155,6 +158,9 @@ Rendered renderWith(Song& s, double seconds, bool jit, uint32_t block, Edit&& ed
     out.R.insert(out.R.end(), rb.begin(), rb.end());
   }
   REQUIRE_MESSAGE(link->lastError().empty(), link->lastError());
+  link->flush();
+  out.irPreps = link->irPrepsRun();
+  out.compiles = link->stats().compiles;
   s.store.unsubscribe(sub);
   return out;
 }
@@ -240,11 +246,11 @@ TEST_CASE("SI.1 stereo imager: an impulse through a preset curve follows its gai
     const dsp::ImagerCurve curve = imagerPresetCurve(ImagerPreset::BassCentre);
     CHECK(stereoImagerInfo(*s.store.current(), s.imager)->curve == curve);
     CHECK(stereoImagerInfo(*s.store.current(), s.imager)->mode == mode);
-    auto check = [&](const Rendered& r, const dsp::ImagerCurve& c, const char* what) {
+    auto check = [&](const Rendered& r, const dsp::ImagerCurve& c, double scale, const char* what) {
       double worst = 0.0, top = -200.0;
       for (int k = 0; k <= 80; ++k) {
         const double hz = 200.0 * std::pow(100.0, k / 80.0);
-        const dsp::ImagerGains g = dsp::imagerGains(dsp::imagerPanEff(c, hz), c.boost);
+        const dsp::ImagerGains g = dsp::imagerGains(dsp::imagerPanEff(c, scale, hz), c.boost);
         const double l = db(magnitude(r.L, kStart, n, hz)), rr = db(magnitude(r.R, kStart, n, hz));
         worst = std::max({worst, std::fabs(l - db(g.l)), std::fabs(rr - db(g.r))});
         top = std::max({top, l, rr});
@@ -255,20 +261,68 @@ TEST_CASE("SI.1 stereo imager: an impulse through a preset curve follows its gai
     };
     const Rendered r = render(s, 0.12);
     CHECK(peak(r.L, 0, kStart) == 0.0);
-    CHECK(check(r, curve, "Bass Centre") > 1.0);  // it boosts
-    // Scale −1 (the engine's data knob): the mirror image.
-    dsp::ImagerCurve mirrored = curve;
-    mirrored.scale = -1.0;
-    s.data(-1.0, true);
+    CHECK(check(r, curve, 1.0, "Bass Centre") > 1.0);  // it boosts
+    // Scale −1 (BR.AA: the Scale value block, the engine's runtime input): the mirror image.
+    s.set(s.roles.scale, -1.0);
     const Rendered m = render(s, 0.12);
-    (void)check(m, mirrored, "Scale -100 %");
+    (void)check(m, curve, -1.0, "Scale -100 %");
     CHECK(worstDiff(Rendered{m.R, m.L}, r) < 1e-5);  // L and R exchanged
+    // BR.AA: between the family's grid scales (90 %, 130 %): the blended pair follows the law too.
+    for (const double sc : {0.9, 1.3}) {
+      s.set(s.roles.scale, sc);
+      (void)check(render(s, 0.12), curve, sc, sc < 1.0 ? "Scale 90 %" : "Scale 130 %");
+    }
+    s.set(s.roles.scale, 1.0);
     // Boost off: the same image, nothing above 0 dB.
     dsp::ImagerCurve cut = curve;
     cut.boost = false;
-    s.data(1.0, false);
-    CHECK(check(render(s, 0.12), cut, "Boost off") < 0.1);
+    s.data(false);
+    CHECK(check(render(s, 0.12), cut, 1.0, "Boost off") < 0.1);
   }
+}
+
+TEST_CASE("BR.AA stereo imager: Scale moved while noise plays is no compile and no re-design, and smooth; cabled from an LFO it plays") {
+  for (const dsp::ImagerMode mode : {dsp::ImagerMode::Linear, dsp::ImagerMode::Minimum}) {
+    CAPTURE(static_cast<int>(mode));
+    StereoImagerOptions o;
+    o.mode = mode;
+    o.preset = ImagerPreset::Alternating;
+    Song s(Source::Noise, o);
+    const Rendered still = render(s, 1.0);
+    const int64_t from = static_cast<int64_t>(kStart) + static_cast<int64_t>(0.4 * kRate) / 64 * 64;
+    const int64_t to = from + static_cast<int64_t>(0.3 * kRate) / 64 * 64;
+    // A knob drag: a new Scale every block, 100 % down to 20 % (across several grid scales) and on to −60 %.
+    const Rendered r = renderWith(s, 1.0, false, 64, [&](int64_t t) {
+      if (t >= from && t <= to) s.set(s.roles.scale, 1.0 - 1.6 * static_cast<double>(t - from) / static_cast<double>(to - from));
+    });
+    CHECK(r.irPreps == still.irPreps);    // no re-design …
+    CHECK(r.compiles == still.compiles);  // … and no compile
+    const auto f = static_cast<size_t>(from);
+    const double before = maxStep(r, f - static_cast<size_t>(0.25 * kRate), f);
+    const double across = maxStep(r, f, static_cast<size_t>(to) + 4096);
+    MESSAGE("largest step: " << before << " in the 0.25 s before, " << across << " while Scale moves");
+    CHECK(across <= 1.25 * before);
+    for (float v : r.L) REQUIRE(std::isfinite(v));
+  }
+  // Cabled: an LFO (off the signal path) drives Scale; the interpreter and the JIT play the same samples.
+  StereoImagerOptions o;
+  o.preset = ImagerPreset::Tilt;
+  Song s(Source::Noise, o);
+  auto pasted = ops::pasteBlocks(*s.store.current(), s.store.ids(), s.track, moduleBlocks(ModuleKind::Lfo));
+  REQUIRE(pasted.ok());
+  REQUIRE(s.store.dispatch(pasted->command).ok());
+  const DeviceId lfo = pasted->devices.at(0);
+  s.run(ops::connectWire(*s.store.current(), s.store.ids(), lfo, std::string(kMainPort), s.roles.scale, std::string(kValueParam)));
+  const Rendered a = render(s, 0.5), b = render(s, 0.5, true, 64), plain = [&] {
+    Song q(Source::Noise, o);
+    return render(q, 0.5);
+  }();
+  const double p = peak(a.L);
+  REQUIRE(p > 1e-2);
+  CHECK(worstDiff(a, plain, kStart) > 1e-3 * p);  // the cable is heard (Scale moves away from 100 %)
+  const double worst = worstDiff(a, b);
+  MESSAGE("cabled Scale: interpreter − JIT, worst " << worst / p << " of the peak");
+  CHECK(worst < 1e-3 * p);
 }
 
 TEST_CASE("SI.1 stereo imager: Swap exchanges L and R; clicked while noise plays it crossfades without a step") {
@@ -406,13 +460,12 @@ TEST_CASE("SI.1 stereo imager: ops — curve nodes are sanitised, presets, error
   Song s(Source::Silence);
   auto curve = [&] { return stereoImagerInfo(*s.store.current(), s.imager)->curve; };
   CHECK(curve().nodes.empty());
-  s.data(-1.5, false);
+  s.data(false);
   s.run(ops::setImagerCurve(*s.store.current(), s.imager, {{5000.0, 2.0}, {100.0, -0.5}, {30000.0, 0.0}}));
   REQUIRE(curve().nodes.size() == 3);
   CHECK(curve().nodes[0] == dsp::ImagerNode{100.0, -0.5});
   CHECK(curve().nodes[1] == dsp::ImagerNode{5000.0, 1.0});
   CHECK(curve().nodes[2] == dsp::ImagerNode{20000.0, 0.0});
-  CHECK(curve().scale == -1.5);  // (kept)
   CHECK_FALSE(curve().boost);
   s.run(ops::setImagerCurve(*s.store.current(), s.roles.eq, {}));  // (by the engine too)
   CHECK(curve().nodes.empty());

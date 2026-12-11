@@ -215,7 +215,8 @@ constexpr PortSpec pGranular[] = {{"sample", kRConst},
                                   {"harmonic", kRConst, true, 0.0f},
                                   {"sr", kRParamBound, true, 48000.0f}};
 // CV.1: convolve (pq/dsp/atoms.h "Tables"): a stereo effect, global audio only (its engine is the slot's).
-constexpr PortSpec pConvolve[] = {{"sample", kRConst}, {"x", kGlobalRA}, {"right", kGlobalRA}};
+// BR.AA: pos, the engine's family position (pq/dsp/convolve.h "Families"; unwired 0: a plain engine's only entry).
+constexpr PortSpec pConvolve[] = {{"sample", kRConst}, {"x", kGlobalRA}, {"right", kGlobalRA}, {"pos", kGlobalRA, true, 0.0f}};
 constexpr PortSpec pConvolveOut[] = {{"out", kGlobalRA}, {"right", kGlobalRA}};
 // SI.1: widen (pq/dsp/atoms.h "Stereo"): a stereo effect, global audio only.
 constexpr PortSpec pWiden[] = {{"x", kGlobalRA}, {"xr", kGlobalRA}, {"g", kGlobalRA}};

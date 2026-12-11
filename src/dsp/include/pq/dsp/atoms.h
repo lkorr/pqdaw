@@ -248,7 +248,9 @@
 //                                     first reset. The slot's GrainTap (SampleSlot::grainTap) gets the live grains.
 //   sample_scrub (pos) → (out, right)  (cubic) a read of the newest entry at pos ∈ [0, 1] of its length (outside: 0),
 //                                     both channels, at the mip level of the block's fastest |Δpos| · length per sample.
-//   convolve (xL, xR) → (outL, outR)  CV.1 (pq/dsp/convolve.h): the convolution of x with the slot's engine's IR
+//   convolve (xL, xR, pos) → (outL, outR)  CV.1 (pq/dsp/convolve.h): the convolution of x with the slot's engine's IR
+//                                     (BR.AA: pos, a block or a Spl value, the engine's family position, read once per
+//                                     64-frame tick: convolve.h "Families"; unwired 0)
 //                                     (SampleSlot::convolver: built off the audio thread from the slot's sample and
 //                                     the instance's prep params, or the built-in IR), zero latency, non-uniformly
 //                                     partitioned (a direct 64-tap head, then FFT partitions 64 … 8192 whose work is

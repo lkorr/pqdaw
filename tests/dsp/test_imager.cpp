@@ -12,6 +12,9 @@
 //   widen      mono sum = the input's (≤ −120 dB) for g ∈ {−2, −1, 0.5, 1, 2} on stereo noise; g = 0 bit-exact; −g =
 //              the L / R exchange of +g for a mono input; correlation falls monotonically with |g|; D is all-pass;
 //              silence → the state decays and flushes; RtScope
+//   family     BR.AA: Scale as a runtime position — the blended pair within 0.6 dB of the exact design between grid
+//              scales; the family engine = the plain one at a grid scale, the mirror below 0, the linear blend between,
+//              a jump with no warm-up
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -37,12 +40,15 @@ namespace {
 
 constexpr double kPi = std::numbers::pi;
 
-ImagerCurve testCurve(double scale = 1.0, bool boost = true) {
+ImagerCurve testCurve(bool boost = true) {
   ImagerCurve c;
   c.nodes = {{100.0, 0.0}, {400.0, -0.6}, {2000.0, 0.5}, {8000.0, -0.3}, {16000.0, 0.8}};
-  c.scale = scale;
   c.boost = boost;
   return c;
+}
+// The test curve's pair at `scale` (BR.AA: Scale is the design's argument, no longer the curve's).
+ImagerDesign designAt(double scale, ImagerMode mode, double rate, bool boost = true) {
+  return designImager(testCurve(boost), scale, mode, rate);
 }
 
 double db(double g) { return 20.0 * std::log10(std::max(g, 1e-12)); }
@@ -136,11 +142,9 @@ TEST_CASE("SI.1 imager curve: a monotone cubic through the nodes over log f, fla
   two.nodes = {{100.0, -1.0}, {10000.0, 1.0}};
   CHECK(imagerPan(two.nodes, 1000.0) == doctest::Approx(0.0).scale(1.0));
   // Scale: mirrors when negative, clamps at ±1.
-  two.scale = -1.0;
-  CHECK(imagerPanEff(two, 10000.0) == -1.0);
-  two.scale = 2.0;
-  CHECK(imagerPanEff(two, 3000.0) == std::clamp(2.0 * imagerPan(two.nodes, 3000.0), -1.0, 1.0));
-  CHECK(imagerPanEff(two, 10000.0) == 1.0);
+  CHECK(imagerPanEff(two, -1.0, 10000.0) == -1.0);
+  CHECK(imagerPanEff(two, 2.0, 3000.0) == std::clamp(2.0 * imagerPan(two.nodes, 3000.0), -1.0, 1.0));
+  CHECK(imagerPanEff(two, 2.0, 10000.0) == 1.0);
   // Sanitising: sorted, clamped, clusters merged, non-finite dropped, at most kImagerMaxNodes.
   std::vector<ImagerNode> raw = {{5000.0, 2.0}, {5.0, -0.5}, {1000.0, 0.1}, {1000.05, 0.3}, {std::nan(""), 0.0}};
   sanitiseImagerNodes(raw);
@@ -153,8 +157,8 @@ TEST_CASE("SI.1 imager curve: a monotone cubic through the nodes over log f, fla
   sanitiseImagerNodes(many);
   CHECK(many.size() == kImagerMaxNodes);
   CHECK(imagerFlat(ImagerCurve{}));
-  CHECK(imagerFlat(ImagerCurve{{{100.0, 0.0}, {1000.0, 0.0}}, 1.0, true}));
-  CHECK(imagerFlat(testCurve(0.0)));
+  CHECK(imagerFlat(ImagerCurve{{{100.0, 0.0}, {1000.0, 0.0}}, true}));
+  CHECK(designAt(0.0, ImagerMode::Linear, 48000.0).flat);  // (Scale 0: a flat design of any curve)
   CHECK_FALSE(imagerFlat(testCurve()));
 }
 
@@ -187,12 +191,12 @@ TEST_CASE("SI.1 imager gains: constant power with a −48 dB floor; Boost off ke
 TEST_CASE("SI.1 imager design: the FIR pair's magnitude follows the target (≥ 200 Hz within 0.5 dB), both modes") {
   for (const double rate : {44100.0, 48000.0, 96000.0}) {
     for (const bool boost : {true, false}) {
-      const ImagerCurve c = testCurve(1.0, boost);
+      const ImagerCurve c = testCurve(boost);
       for (const ImagerMode mode : {ImagerMode::Linear, ImagerMode::Minimum}) {
         CAPTURE(rate);
         CAPTURE(boost);
         CAPTURE(static_cast<int>(mode));
-        const ImagerDesign d = designImager(c, mode, rate);
+        const ImagerDesign d = designImager(c, 1.0, mode, rate);
         REQUIRE(d.ir.channels == 2);
         REQUIRE(d.ir.frames() == imagerTaps(rate));
         CHECK(d.latency == (mode == ImagerMode::Linear ? imagerLatencyFrames(rate) : 0u));
@@ -200,7 +204,7 @@ TEST_CASE("SI.1 imager design: the FIR pair's magnitude follows the target (≥ 
         double worstHigh = 0.0, worstLow = 0.0;
         for (int k = 0; k <= 240; ++k) {
           const double hz = 30.0 * std::pow(20000.0 / 30.0, k / 240.0);
-          const ImagerGains want = imagerGains(imagerPanEff(c, hz), boost);
+          const ImagerGains want = imagerGains(imagerPanEff(c, 1.0, hz), boost);
           const double eL = std::fabs(db(std::abs(dtft(d.ir.ch[0], hz, rate))) - db(want.l));
           const double eR = std::fabs(db(std::abs(dtft(d.ir.ch[1], hz, rate))) - db(want.r));
           (hz >= 200.0 ? worstHigh : worstLow) = std::max(hz >= 200.0 ? worstHigh : worstLow, std::max(eL, eR));
@@ -220,7 +224,7 @@ TEST_CASE("SI.1 imager design: the FIR pair's magnitude follows the target (≥ 
 
 TEST_CASE("SI.1 imager design, Linear: both channels are symmetric about the same tap, and the engine's delay is the latency") {
   const double rate = 48000.0;
-  const ImagerDesign d = designImager(testCurve(), ImagerMode::Linear, rate);
+  const ImagerDesign d = designAt(1.0, ImagerMode::Linear, rate);
   const uint32_t h = d.latency, N = d.ir.frames();
   REQUIRE(N == 2 * h + 1);
   for (uint32_t c = 0; c < 2; ++c)
@@ -256,7 +260,7 @@ TEST_CASE("SI.1 imager design, Linear: both channels are symmetric about the sam
 TEST_CASE("SI.1 imager design, Minimum: zero latency, the Linear design's magnitudes, minimum phase") {
   const double rate = 48000.0;
   const ImagerCurve c = testCurve();
-  const ImagerDesign lin = designImager(c, ImagerMode::Linear, rate), min = designImager(c, ImagerMode::Minimum, rate);
+  const ImagerDesign lin = designImager(c, 1.0, ImagerMode::Linear, rate), min = designImager(c, 1.0, ImagerMode::Minimum, rate);
   CHECK(min.latency == 0);
   for (uint32_t ch = 0; ch < 2; ++ch) {
     // The same magnitudes.
@@ -292,8 +296,9 @@ TEST_CASE("SI.1 imager design, Minimum: zero latency, the Linear design's magnit
 TEST_CASE("SI.1 imager design, flat curve: Minimum is the identity bit for bit, Linear a pure delay of the latency") {
   const double rate = 48000.0;
   const auto x = noise(6000, 3);
-  for (const ImagerCurve& c : {ImagerCurve{}, testCurve(0.0), ImagerCurve{{{200.0, 0.0}}, 1.5, false}}) {
-    const ImagerDesign min = designImager(c, ImagerMode::Minimum, rate);
+  const std::pair<ImagerCurve, double> flats[] = {{ImagerCurve{}, 1.0}, {testCurve(), 0.0}, {ImagerCurve{{{200.0, 0.0}}, false}, 1.5}};
+  for (const auto& [c, scale] : flats) {
+    const ImagerDesign min = designImager(c, scale, ImagerMode::Minimum, rate);
     CHECK(min.flat);
     REQUIRE(min.ir.frames() == 1);
     auto e = ConvEngine::build(min.ir);
@@ -306,7 +311,7 @@ TEST_CASE("SI.1 imager design, flat curve: Minimum is the identity bit for bit, 
     REQUIRE(pos == 6000);
     CHECK(yl == x[0]);
     CHECK(yr == x[1]);
-    const ImagerDesign lin = designImager(c, ImagerMode::Linear, rate);
+    const ImagerDesign lin = designImager(c, scale, ImagerMode::Linear, rate);
     CHECK(lin.flat);
     const uint32_t h = lin.latency;
     CHECK(h == imagerLatencyFrames(rate));
@@ -321,14 +326,143 @@ TEST_CASE("SI.1 imager design, flat curve: Minimum is the identity bit for bit, 
   }
 }
 
+// BR.AA: the Scale family (pq/dsp/imager.h "Scale", pq/dsp/convolve.h "Families").
+TEST_CASE("BR.AA imager family: between grid scales the blended pair puts each band where the exact design does") {
+  // The measure is what is heard: a band's image position (R² − L²)/(R² + L²) and its level (L² + R²), against the
+  // exact law at that scale (dB per channel near the −48 dB floor would weigh an inaudible −29 vs −24 dB side).
+  const double rate = 48000.0;
+  for (const ImagerMode mode : {ImagerMode::Linear, ImagerMode::Minimum}) {
+    const double step = imagerFamilyStep(mode);
+    for (const bool boost : {true, false}) {
+      double worstPos = 0.0, worstDb = 0.0;
+      for (const double s : {0.1, 0.4, 0.9, 1.1, 1.6, -0.35, -1.85}) {
+        const float pos = imagerFamilyPos(s, mode);
+        const auto e = static_cast<uint32_t>(pos);
+        const double a = pos - e, si = kImagerMinScale + step * e, sj = si + step;
+        const ImagerDesign di = designAt(si, mode, rate, boost), dj = designAt(sj, mode, rate, boost);
+        std::vector<float> h[2];
+        for (uint32_t c = 0; c < 2; ++c) {
+          h[c].assign(imagerTaps(rate), 0.0f);
+          for (size_t n = 0; n < h[c].size(); ++n) {
+            // (a flat design is one tap at the latency: the family pads it to N taps)
+            const float x = di.flat ? (n == di.latency ? 1.0f : 0.0f) : di.ir.ch[c][n];
+            const float y = dj.flat ? (n == dj.latency ? 1.0f : 0.0f) : dj.ir.ch[c][n];
+            h[c][n] = static_cast<float>((1.0 - a) * x + a * y);
+          }
+        }
+        for (int k = 0; k <= 120; ++k) {
+          const double hz = 200.0 * std::pow(20000.0 / 200.0, k / 120.0);
+          const ImagerGains g = imagerGains(imagerPanEff(testCurve(boost), s, hz), boost);
+          const double l = std::abs(dtft(h[0], hz, rate)), r = std::abs(dtft(h[1], hz, rate));
+          const double ePos = std::fabs((r * r - l * l) / (r * r + l * l) - (g.r * g.r - g.l * g.l) / (g.r * g.r + g.l * g.l));
+          const double eDb = std::fabs(db(std::sqrt(l * l + r * r)) - db(std::sqrt(g.l * g.l + g.r * g.r)));
+          worstPos = std::max(worstPos, ePos);
+          worstDb = std::max(worstDb, eDb);
+        }
+      }
+      MESSAGE(std::string(mode == ImagerMode::Linear ? "Linear" : "Minimum") << std::string(boost ? ", boost" : ", cut only") << ": image position within "
+              << worstPos << ", level within " << worstDb << " dB");
+      CHECK(worstPos <= 0.02);
+      CHECK(worstDb <= 0.15);
+    }
+  }
+}
+
+TEST_CASE("BR.AA imager family: an engine on the family is the plain engine at a grid scale, the linear blend between, the mirror below 0; the position moves with no warm-up") {
+  const double rate = 48000.0;
+  const ImagerFamily fam = designImagerFamily(testCurve(), ImagerMode::Linear, rate);
+  REQUIRE(fam.family != nullptr);
+  REQUIRE_FALSE(fam.flat);
+  CHECK(fam.latency == imagerLatencyFrames(rate));
+  CHECK(fam.family->entries.size() == imagerFamilyEntries(ImagerMode::Linear));
+  CHECK(imagerFamilyEntries(ImagerMode::Linear) == 17);
+  CHECK(imagerFamilyEntries(ImagerMode::Minimum) == 33);
+  CHECK(fam.family->kernels.size() == (imagerFamilyEntries(ImagerMode::Linear) + 1) / 2);
+  CHECK(fam.family->valid());
+  const size_t n = 9000;
+  const auto x = noise(n, 21);
+  auto plain = [&](const ConvIr& ir) {
+    std::vector<float> l(n), r(n);
+    ConvEngine::build(ir)->process(x[0].data(), x[1].data(), l.data(), r.data(), static_cast<uint32_t>(n));
+    return std::pair{l, r};
+  };
+  auto familyAt = [&](float pos) {
+    std::vector<float> l(n), r(n);
+    auto e = ConvEngine::build(fam.family);
+    REQUIRE(e != nullptr);
+    CHECK(e->entries() == imagerFamilyEntries(ImagerMode::Linear));
+    size_t at = 0;
+    for (const uint32_t len : {1u, 64u, 333u, 2048u, 17u, 6537u}) {
+      e->run(x[0].data() + at, x[1].data() + at, l.data() + at, r.data() + at, len, &pos, 0);
+      at += len;
+    }
+    return std::pair{l, r};
+  };
+  // At 100 %: the plain engine on the same design, bit for bit.
+  CHECK(familyAt(imagerFamilyPos(1.0, ImagerMode::Linear)) == plain(designAt(1.0, ImagerMode::Linear, rate).ir));
+  // At −100 %: the +100 % pair with L and R exchanged — the −100 % design to float rounding.
+  {
+    const auto [l, r] = familyAt(imagerFamilyPos(-1.0, ImagerMode::Linear));
+    const auto [wl, wr] = plain(designAt(-1.0, ImagerMode::Linear, rate).ir);
+    double worst = 0.0;
+    for (size_t i = 0; i < n; ++i) worst = std::max({worst, std::fabs(double(l[i]) - wl[i]), std::fabs(double(r[i]) - wr[i])});
+    CHECK(worst < 1e-5);
+  }
+  // At 0: the identity, h frames late.
+  {
+    const auto [l, r] = familyAt(imagerFamilyPos(0.0, ImagerMode::Linear));
+    double worst = 0.0;
+    for (size_t i = 0; i < n; ++i) {
+      const float wl = i >= fam.latency ? x[0][i - fam.latency] : 0.0f, wr = i >= fam.latency ? x[1][i - fam.latency] : 0.0f;
+      worst = std::max({worst, std::fabs(double(l[i]) - wl), std::fabs(double(r[i]) - wr)});
+    }
+    CHECK(worst < 1e-6);
+  }
+  // At 90 %: 0.6 · the 100 % output + 0.4 · the 75 % one (convolution is linear in the filter).
+  {
+    const auto [l, r] = familyAt(imagerFamilyPos(0.9, ImagerMode::Linear));
+    const auto [al, ar] = plain(designAt(0.75, ImagerMode::Linear, rate).ir);
+    const auto [bl, br] = plain(designAt(1.0, ImagerMode::Linear, rate).ir);
+    double worst = 0.0;
+    for (size_t i = 0; i < n; ++i)
+      worst = std::max({worst, std::fabs(l[i] - (0.4 * al[i] + 0.6 * bl[i])), std::fabs(r[i] - (0.4 * ar[i] + 0.6 * br[i]))});
+    CHECK(worst < 1e-5);
+  }
+  // A position that jumps mid-stream: from the jump's next tick on, the output is the new filter's on the WHOLE history
+  // (no warm-up: the history is shared) — up to the partitions computed before the jump (the output ring holds them).
+  {
+    auto e = ConvEngine::build(fam.family);
+    std::vector<float> l(n), r(n);
+    const float p1 = imagerFamilyPos(1.0, ImagerMode::Linear), p2 = imagerFamilyPos(-0.5, ImagerMode::Linear);
+    e->run(x[0].data(), x[1].data(), l.data(), r.data(), 4096, &p1, 0);
+    e->run(x[0].data() + 4096, x[1].data() + 4096, l.data() + 4096, r.data() + 4096, static_cast<uint32_t>(n - 4096), &p2, 0);
+    const auto [wl, wr] = plain(designAt(-0.5, ImagerMode::Linear, rate).ir);
+    double worst = 0.0;
+    for (size_t i = 4096 + 2 * imagerTaps(rate); i < n; ++i)  // (the largest partition's period has passed: 2 N is ample)
+      worst = std::max({worst, std::fabs(double(l[i]) - wl[i]), std::fabs(double(r[i]) - wr[i])});
+    CHECK(worst < 1e-5);
+  }
+  // A flat curve: one entry, the unit impulse (the copy / delay line), whatever the position.
+  const ImagerFamily flat = designImagerFamily(ImagerCurve{}, ImagerMode::Minimum, rate);
+  CHECK(flat.flat);
+  CHECK(flat.family->entries.size() == 1);
+  CHECK(flat.family->kernels[0]->irFrames() == 1);
+  // Not a family: kernels of different layouts.
+  ConvFamily bad = *fam.family;
+  bad.kernels.push_back(ConvKernel::build(designAt(1.0, ImagerMode::Linear, 44100.0).ir));
+  bad.entries.push_back({static_cast<uint16_t>(bad.kernels.size() - 1), false});
+  CHECK_FALSE(bad.valid());
+  CHECK(ConvEngine::build(std::make_shared<const ConvFamily>(bad)) == nullptr);
+}
+
 TEST_CASE("SI.1 imager swap: warm-up, then a linear fade; a swap during a fade waits and only the newest is played") {
   pq::EpochReclaimer reclaimer(1);
   const auto id = *reclaimer.registerReader();
   const double rate = 48000.0;
-  const ConvIr a = designImager(testCurve(), ImagerMode::Linear, rate).ir;
-  const ConvIr b = designImager(testCurve(-1.0), ImagerMode::Linear, rate).ir;
-  const ConvIr c = designImager(testCurve(0.5), ImagerMode::Linear, rate).ir;
-  const ConvIr d = designImager(testCurve(2.0, false), ImagerMode::Linear, rate).ir;
+  const ConvIr a = designAt(1.0, ImagerMode::Linear, rate).ir;
+  const ConvIr b = designAt(-1.0, ImagerMode::Linear, rate).ir;
+  const ConvIr c = designAt(0.5, ImagerMode::Linear, rate).ir;
+  const ConvIr d = designAt(2.0, ImagerMode::Linear, rate, false).ir;
   const uint32_t warm = imagerLatencyFrames(rate) + kImagerWarmFrames, fade = kImagerFadeFrames;
   auto make = [&](const ConvIr& ir) {
     auto e = ConvEngine::build(ir);
@@ -514,7 +648,7 @@ TEST_CASE("SI.1 widen: silent input → the lines decay, the state is small, a f
   CHECK(decayStateSmall(Atom::Widen, fresh.state.data(), 0.0f));
 }
 
-TEST_CASE("SI.1: the widen kernel, an imager engine and its warm-up / fade swap allocate nothing (RtScope)") {
+TEST_CASE("SI.1: the widen kernel, an imager engine and its warm-up / fade swap allocate nothing (RtScope); BR.AA: a family engine at a moving position") {
   REQUIRE(pq::alloc_trap::installed());
   Widen w;
   std::vector<float> xl(2048, 0.1f), xr(2048, -0.2f), g(2048, 0.7f), yl(2048), yr(2048);
@@ -532,16 +666,17 @@ TEST_CASE("SI.1: the widen kernel, an imager engine and its warm-up / fade swap 
   pq::EpochReclaimer reclaimer(1);
   SampleSlot slot;
   auto make = [&](double scale, ImagerMode mode) {
-    auto e = ConvEngine::build(designImager(testCurve(scale), mode, 48000.0).ir);
+    auto e = ConvEngine::build(designAt(scale, mode, 48000.0).ir);
     e->setSwap(kImagerWarmFrames, kImagerFadeFrames, true);
     return e;
   };
   slot.setConvolver(make(1.0, ImagerMode::Linear), reclaimer);
-  const KernelFn fn = findKernel(Atom::Convolve, 1, 0);
+  const KernelFn fn = findKernel(Atom::Convolve, 1, 0b100);  // (pos a Spl value)
   ConvolveState st{};
-  const float* ins[2] = {xl.data(), xr.data()};
+  const float pos[8] = {};
+  const float* ins[3] = {xl.data(), xr.data(), pos};
   float* outs[2] = {yl.data(), yr.data()};
-  KernelArgs args{ins, outs, &st, &slot, 0, 2, 2, 0};
+  KernelArgs args{ins, outs, &st, &slot, 0, 3, 2, 0};
   auto play = [&] {
     return pq::alloc_trap::countRtViolations([&] {
       for (uint32_t r = 0; r < 30; ++r) {
@@ -560,5 +695,20 @@ TEST_CASE("SI.1: the widen kernel, an imager engine and its warm-up / fade swap 
   CHECK(play() == 0);
   CHECK_FALSE(slot.convolver()->fading());
   CHECK(slot.convolver()->irFrames() == 1);
+  // BR.AA: a family engine with its position a block (a modulated Scale), moving every frame.
+  slot.setConvolver(ConvEngine::build(designImagerFamily(testCurve(), ImagerMode::Minimum, 48000.0).family), reclaimer);
+  slot.sweep(reclaimer);
+  const KernelFn fnBlk = findKernel(Atom::Convolve, 1, 0);
+  REQUIRE(fnBlk != nullptr);
+  std::vector<float> moving(2048);
+  for (size_t i = 0; i < moving.size(); ++i) moving[i] = static_cast<float>(16.0 * (0.5 + 0.5 * std::sin(0.01 * static_cast<double>(i))));
+  const float* insBlk[3] = {xl.data(), xr.data(), moving.data()};
+  KernelArgs blk{insBlk, outs, &st, &slot, 0, 3, 2, 0};
+  CHECK(pq::alloc_trap::countRtViolations([&] {
+          for (uint32_t r = 0; r < 30; ++r) {
+            blk.frames = sizes[r % 6];
+            fnBlk(blk);
+          }
+        }) == 0);
   reclaimer.collect();
 }

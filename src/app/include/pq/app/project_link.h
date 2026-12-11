@@ -1013,6 +1013,7 @@ private:
     std::weak_ptr<const void> owner;  // (the source is still the one `data` named)
     bool owned = false;
     std::weak_ptr<const dsp::ConvKernel> kernel;
+    std::weak_ptr<const dsp::ConvFamily> family;        // BR.AA: an imager's (its Scale family) instead of `kernel`
     std::shared_ptr<const dsp::ConvIrSummary> summary;  // an IR's (null: an imager)
     uint32_t latency = 0;                               // an imager's
   };
