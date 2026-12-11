@@ -1137,3 +1137,45 @@ TEST_CASE("svf (CP.1): occupied lanes run bit-identically to an all-lanes call; 
       CHECK(finite);
     }
 }
+
+TEST_CASE("svf (CP.1): a uniform group (section 0's coefficients only) and a mixed one (every section) agree with the "
+          "1-lane kernel bit for bit, across switches between them") {
+  pq::DenormalGuard dg;
+  std::mt19937 rng(23);
+  std::uniform_real_distribution<float> u(-1.0f, 1.0f);
+  for (uint32_t stages : {6u, 24u}) {
+    INFO("stages " << stages);
+    Filt ap;
+    ap.mode = 7;
+    ap.stages = stages;
+    ap.q = 1.5f;
+    Filt lp = ap;
+    lp.mode = 0;
+    Rig r8(8, 64);
+    std::vector<Rig> r1;
+    for (uint32_t l = 0; l < 8; ++l) r1.emplace_back(1, 64);
+    constexpr uint32_t kSpl = kAllSpl & ~(1u << 1);
+    bool same = true;
+    for (uint32_t blk = 0; blk < 60; ++blk) {
+      // Blocks 20 … 39: lane 5 a lowpass (a mixed group: every section kept), else every lane an allpass (uniform).
+      std::vector<Filt> f(8, ap);
+      if (blk >= 20 && blk < 40) f[5] = lp;
+      r8.setPatterns(f);
+      for (uint32_t l = 0; l < 8; ++l) r1[l].setPatterns({f[l]});
+      for (uint32_t t = 0; t < 64; ++t)
+        for (uint32_t l = 0; l < 8; ++l) {
+          const double n = blk * 64.0 + t;
+          const float c = static_cast<float>(80.0 * std::pow(150.0, 0.5 + 0.5 * std::sin(n * 2.0 * kPi * (40.0 + 9.0 * (l % 3)) / kSr)));
+          const float x = u(rng);
+          r8.in[0][t * 8 + l] = r1[l].in[0][t] = x;
+          r8.in[1][t * 8 + l] = r1[l].in[1][t] = c;
+        }
+      r8.call(64, kSpl);
+      for (uint32_t l = 0; l < 8; ++l) {
+        r1[l].call(64, kSpl);
+        for (uint32_t t = 0; t < 64; ++t) same = same && std::memcmp(&r8.out[t * 8 + l], &r1[l].out[t], 4) == 0;
+      }
+    }
+    CHECK(same);
+  }
+}
