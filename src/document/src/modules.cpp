@@ -4469,8 +4469,13 @@ MatrixRole matrixRole(const Device& d) noexcept {
 
 double matrixStageTime(uint32_t lanes, uint32_t stage, uint32_t lane) noexcept {
   if (!laneCountValid(lanes) || lane >= lanes) return 1.0;
-  // The stage's permutation of the cells (Fisher–Yates on the hash stream of (N, stage)), then the lane's place in its
-  // cell: (cell + 1 − u) / N with u in [0, 1), so the value is in (cell / N, (cell + 1) / N] ⊂ (0, 1].
+  // BR.AA: the lane's prime of the stage (its cell: a permutation of the first N primes per stage) over the 16th prime.
+  return static_cast<double>(kMatrixPrimes[matrixStageCell(lanes, stage, lane)]) / static_cast<double>(kMatrixPrimes[kMaxLaneCount - 1]);
+}
+
+uint32_t matrixStageCell(uint32_t lanes, uint32_t stage, uint32_t lane) noexcept {
+  if (!laneCountValid(lanes) || lane >= lanes) return 0;
+  // The stage's permutation of the cells (Fisher–Yates on the hash stream of (N, stage)): the same in every project.
   uint32_t cell[kMaxLaneCount];
   for (uint32_t i = 0; i < lanes; ++i) cell[i] = i;
   uint64_t s = matrixHash((static_cast<uint64_t>(lanes) << 32) | stage);
@@ -4478,16 +4483,7 @@ double matrixStageTime(uint32_t lanes, uint32_t stage, uint32_t lane) noexcept {
     s = matrixHash(s);
     std::swap(cell[i], cell[s % (i + 1)]);
   }
-  const uint64_t r = matrixHash(s ^ (0x9E3779B97F4A7C15ull * (lane + 1)));
-  const double u = static_cast<double>(r >> 11) / 9007199254740992.0;
-  return (static_cast<double>(cell[lane]) + 1.0 - u) / static_cast<double>(lanes);
-}
-
-uint32_t matrixStageCell(uint32_t lanes, uint32_t stage, uint32_t lane) noexcept {
-  if (!laneCountValid(lanes) || lane >= lanes) return 0;
-  // The fraction lies in (cell / N, (cell + 1) / N].
-  const double c = std::ceil(matrixStageTime(lanes, stage, lane) * static_cast<double>(lanes)) - 1.0;
-  return static_cast<uint32_t>(std::clamp(c, 0.0, static_cast<double>(lanes - 1)));
+  return cell[lane];
 }
 
 bool matrixButterflyTurnsBack(uint32_t lanes, uint32_t span, uint32_t i) noexcept {
@@ -4607,7 +4603,7 @@ BlockSet matrixDelayInside(IdSource& ids, DeviceId stageGroup, uint32_t lanes, u
   // (SL.1: a stereo lane's time and cell on both of its channels: its L and R are delayed alike.)
   for (uint32_t i = 0; i < lanes; ++i)
     for (uint32_t ch = 0; ch < shape.perLane(); ++ch) {
-      level.push_back(constant("%.4f", matrixStageTime(lanes, stage, i)));
+      level.push_back(constant("%.4f", matrixStageTime(lanes, stage, i)));  // (BR.AA: prime / 53)
       cells.push_back(constant("%.0f", static_cast<double>(matrixStageCell(lanes, stage, i) + 1)));
     }
   const double scale = static_cast<double>(1u << (stage - 1));

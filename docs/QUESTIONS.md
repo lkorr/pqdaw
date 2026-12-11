@@ -4789,3 +4789,12 @@ header and other empty face areas still do). Say if the drag direction should be
 - **Options**: (1) knob at × 0, cable at depth 1: out = in · s (an envelope / LFO / audio gates the cable); (2) knob
   × 1, cable at the default depth 0.5; (3) knob × 0, default depth 0.5 (half level).
 - **Choice until answered**: (1). Both values are ordinary and editable afterwards (the dial; the cable's depth).
+## Q?-BR.AA-a · Matrix prime delays: what Stages > 1 and fewer than 16 lanes do
+Context: bug 2026-12-10_17-27-49 — every Matrix delay is a prime × Smear / 53 (53 = the 16th prime). Options for
+Stages > 1: (a) every stage uses the same Smear / 53 unit; (b) keep the old per-stage doubling (stage k: × 2^(k−1));
+(c) give later stages the next primes (beyond 53). For N < 16: (i) the first N primes over 53 (the longest delay
+p_N / 53 of Smear); (ii) over p_N (the longest = Smear at every N).
+Choice: (b) + (i), the most reversible: the unit is fixed (Smear / 53, the ticket's example), each stage gets a hashed
+permutation of the first N primes, × 2^(k−1) per stage as before (distinct within a stage; the cell + 1 sample term
+keeps them ≥ 1 sample and distinct at tiny Smear). Say if fewer lanes should still reach Smear, or the stages should
+not double.

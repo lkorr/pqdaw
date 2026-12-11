@@ -1037,15 +1037,16 @@ std::optional<SpreadInfo> spreadInfo(const Project& p, DeviceId group);
 //           seconds · sr (QUESTIONS Q?-FD.4-b) cannot matter. The cell term makes the rounded times rise by at least
 //           one sample from cell to cell: ≥ 1 sample and DISTINCT per lane at every Smear and sample rate (Smear 0:
 //           1, 2, … N samples). While Smear moves the times step whole samples (it is not a performance control).
-//           THE TIMES (velvet rule): stage k spans Smear · 2^(k−1) (doubling per stage); the span is cut into N equal
-//           cells, each lane gets ONE cell (a permutation of the lanes, another one per stage) and sits at a
-//           pseudo-random point inside it (a fixed hash of N, stage, lane: the same times in every project) — the
-//           placement of velvet noise (one impulse per grid cell at a random position in it), so the N·N paths through
-//           two stages land on distinct, irregular times instead of a comb. Source: the delay feedback matrix of
-//           Schlecht & Habets, "Scattering in Feedback Delay Networks" (arXiv 1912.08888: orthogonal mixing matrices
-//           alternating with per-channel delays stay paraunitary — lossless — for any delays; their dense choice is an
-//           even spacing (0 … N−1)·N^(k−1), their sparse one velvet-like), with the stage span doubling as the plan
-//           asks.
+//           THE TIMES (BR.AA, bug 2026-12-10_17-27-49: prime multiples): the unit u = Smear / 53 (53 = the 16th
+//           prime, kMatrixPrimes); in stage k each lane gets ONE of the first N primes p (2, 3, 5, … — a permutation of
+//           the lanes, another one per stage: a fixed hash of N and the stage, the same times in every project) and its
+//           delay is p · u · 2^(k−1). So at 16 lanes the longest delay of stage 1 is exactly Smear and the others are
+//           Smear · p / 53 (at 50 ms: 50 / 53 ms × 2, 3, 5 …); at fewer lanes the longest is p_N / 53 of it. Prime
+//           multiples of one unit share no common factor, so the N·N paths through two stages (p_i + 2 p_j) · u land
+//           on distinct, irregular times instead of a comb; the per-stage doubling keeps the later stages longer (Q?-
+//           BR.AA-a). (It was the velvet rule: N equal cells of the span, a pseudo-random point in each; source of the
+//           structure: Schlecht & Habets, "Scattering in Feedback Delay Networks", arXiv 1912.08888 — orthogonal mixing
+//           matrices alternating with per-channel delays stay lossless for any delays.)
 //   (every stage group has a name plate as its panel, 84 × 28: opened, the Matrix shows them as closed blocks)
 //   Guard   a "Guard" group with its own stepped value block (default on): the Math module's soft clip on every lane,
 //           a `mux` on the literal switch (off: nothing is scheduled). Exactly the identity while |x| ≤ 1; beyond, bounded
@@ -1082,9 +1083,13 @@ inline constexpr uint32_t kLaneStereoElement = 11;  // SL.1: the Stereo | Mono c
 inline constexpr const char* kLaneStereoItems = "Stereo|Mono";
 inline constexpr float kMatrixFaceH = 90.0f, kMatrixRouteH = 104.0f;  // LV.2: the closed face, what the open view adds
 MatrixRole matrixRole(const Device& d) noexcept;
-// Lane `lane`'s delay in "Delays `stage`" (1 …) of an N-lane Matrix as a fraction of the stage's span, in (0, 1].
+// BR.AA: the first 16 primes — a Matrix lane's delay in units of Smear / 53.
+inline constexpr uint32_t kMatrixPrimes[16] = {2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53};
+// Lane `lane`'s delay in "Delays `stage`" (1 …) of an N-lane Matrix as a fraction of the stage's span Smear · 2^(k−1):
+// kMatrixPrimes[cell] / 53, in (0, 1].
 double matrixStageTime(uint32_t lanes, uint32_t stage, uint32_t lane) noexcept;
-// The cell of the span that fraction lies in, 0 … N − 1 (a permutation of the lanes per stage).
+// The lane's CELL: the index of its prime, 0 … N − 1 (a permutation of the lanes per stage); its (cell + 1) samples
+// keep the rounded times ≥ 1 sample and distinct (above).
 uint32_t matrixStageCell(uint32_t lanes, uint32_t stage, uint32_t lane) noexcept;
 // Room in a stage's delay line for the (cell + 1)-sample terms (16 samples down to 8 kHz).
 inline constexpr double kMatrixStageSlackSeconds = 0.002;
