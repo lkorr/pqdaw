@@ -2533,3 +2533,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Perf / CPU-efficiency check: no compiler flags / hot paths changed; /OPT:ICF already on (explicit −0.5 KB), /Gw −3.5 KB reverted (cache churn). Startup 30 interleaved pairs: release +7 ms / ship −25 ms on 300–450 ms (noise).
 - Size: release 64.64 → 63.08 MB, ship 63.82 → 62.25 MB (−2.4 %). Bigger cuts all cost speed → Q?-SZ.1-a (own X86-only LLVM −10–15 MB, /O1 for non-audio code −3–5 MB, custom pass pipeline −1–2 MB; estimates).
 - Notes: a build folder mid-reconfigure can mix patched / unpatched SDL objects (unresolved SDL_*_REAL) → delete the folder.
+
+## 2026-12-11 · CX.1 · task/CX.1-cpu-hotspots (merged b687ceb5)
+- Did: shared in-process sampler for pq_bench_scenarios / pq_bench_patch_cpu (bench/include/pq_bench_sampler.h; symbolize_samples.py --callers). svf: uniform allpass cascades stay float at any depth (≤ −123 dB vs double over 64 stages, q 0.5–10, 20 Hz–15 kHz, static + per-frame cutoff); bandpass stays double (−74 dB in float). Matched design one expm1 instead of exp + 2 expm1; allpass skips unused terms. 2 svf tests moved from bit-exact to ≤ −110 dB, one to a lowpass double case.
+- Verified: svf 23/23 incl. slow; -Affected -Slow 88/90 → pq_tests_project MT.1/PX.3 pool timing + document wavetable save timing pass alone; ship pq_bench_dsp links.
+- Perf (release interleaved, loaded): ticket 17-39 patch, 6 notes @256: 7.94 → 6.57 % core (voices −26 %); 2 notes 6.11 → 5.57 %. Dropped (no gain): 8-frame horizontal voice sum, direct single-section uniform design.
+- Notes: pre/post send gains already DCE'd (meter gain one multiply / track / block); PX.8-b not reproduced — tuning node copies unmodulated pitch rows (13 % @64, 21 % @256 of heavy/default) → Q?-CX.1-a (output aliases input, needs JIT). Left: per-voice svf designs ≈ 25 % of the ticket patch, EQ curve redraw per tick, library indexer at start.
