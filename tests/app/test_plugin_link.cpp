@@ -10,6 +10,8 @@
 // Every render runs on the test builds' 2-thread chaos pool (pq/core/parallel_test.h).
 #include <doctest/doctest.h>
 
+#include <fstream>
+
 #include <chrono>
 #include <cmath>
 #include <filesystem>
@@ -977,6 +979,71 @@ TEST_CASE("VP.13a plugins: request_process wakes an idle plugin at the next bloc
   (void)live.link->pumpPlugins();
   live.blocks(1);
   CHECK(h->idleBlocks() == idle);  // called in that block
+}
+
+// AU.2: a plugin's kStateDirty (VST3 setDirty, CLAP mark_dirty) reaches the pump's result (the link marks the project
+// dirty: ViewContext::pluginStateChanged); before, nothing read it.
+TEST_CASE("AU.2 plugins: a plugin's state-dirty request is reported by the pump") {
+  Doc d;
+  const TrackId t = d.midi("Synth");
+  const DeviceId fx = d.plugin(t, refOf(pqt::fxPath(PluginFormat::Clap)));
+  Live live(d);
+  plugins::HostedPlugin* h = live.link->pluginPool()->find(fx);
+  REQUIRE(h != nullptr);
+  REQUIRE(h->instance() != nullptr);
+  CHECK_FALSE(live.link->pluginPool()->pump().stateDirty);
+  h->instance()->requests().raise(plugins::request::kStateDirty);
+  CHECK(live.link->pluginPool()->pump().stateDirty);
+  CHECK_FALSE(live.link->pluginPool()->pump().stateDirty);  // taken
+}
+
+// AU.2: Save As takes a missing plugin's state along (the blob it was loaded with), so reopening the new folder where the
+// plugin is installed restores it; before, captureStates skipped it and the new folder had no .bin.
+TEST_CASE("AU.2 plugins: a missing plugin's saved state is captured for Save As") {
+  pqt::TempDir dir("au2_missing_state");
+  const std::vector<uint8_t> blob{1, 2, 3, 4, 5};
+  std::filesystem::create_directories(dir.path / "plugins");
+  {
+    std::ofstream f(dir.path / "plugins" / "abc.bin", std::ios::binary);
+    f.write(reinterpret_cast<const char*>(blob.data()), std::streamsize(blob.size()));
+  }
+  Doc d;
+  const TrackId t = d.midi("Gone");
+  PluginRef gone = refOf(pqt::fxPath(PluginFormat::Clap));
+  gone.path = (dir.path / "not_here.clap").string();
+  gone.uid = "dev.pqdaw.tests.not-here";
+  gone.state = "abc";
+  const DeviceId lost = d.plugin(t, gone);
+  app::PluginPool pool(app::PluginPool::Config{});
+  pool.setProjectDir(dir.str());
+  (void)pool.sync(*d.store.current());
+  REQUIRE(pool.missing() == std::vector<DeviceId>{lost});
+  const app::PluginStates states = pool.captureStates();
+  REQUIRE(states.size() == 1);
+  CHECK(states[0].first == lost);
+  CHECK(states[0].second == blob);
+}
+
+// AU.2: withPluginStates names the state of a plugin on the master (and on a return) too; before, it walked only the
+// main tree, so such a plugin reloaded at its defaults. prunePluginStates keeps exactly the saved project's states.
+TEST_CASE("AU.2 plugins: a master plugin's state is named in the saved project; a save prunes only unnamed states") {
+  pqt::TempDir dir("au2_prune");
+  Doc d;
+  const TrackId master = d.store.current()->master->id;
+  const DeviceId fx = d.plugin(master, refOf(pqt::fxPath(PluginFormat::Clap)));
+  const app::PluginStates states{{fx, std::vector<uint8_t>{7, 7, 7}}};
+  auto keys = app::writePluginStates(dir.str(), states);
+  REQUIRE(keys.ok());
+  REQUIRE(keys->size() == 1);
+  const Project saved = withPluginStates(*d.store.current(), *keys);
+  REQUIRE(findDevice(saved, fx).device->plugin->state == keys->front().second);
+  {
+    std::ofstream old(dir.path / "plugins" / "0123456789abcdef.bin", std::ios::binary);  // an earlier save's state
+    old << "old";
+  }
+  app::prunePluginStates(dir.str(), saved);
+  CHECK(std::filesystem::exists(dir.path / "plugins" / (keys->front().second + ".bin")));
+  CHECK_FALSE(std::filesystem::exists(dir.path / "plugins" / "0123456789abcdef.bin"));
 }
 
 // Review M13: an offline render's pool is pumped between chunks: the CLAP synth's request_callback (from its note-on)

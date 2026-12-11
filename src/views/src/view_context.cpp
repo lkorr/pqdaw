@@ -350,9 +350,19 @@ void ViewContext::viewStateChanged() {
   }
 }
 
+void ViewContext::pluginStateChanged() {
+  pluginStateDirty_ = true;
+  ++pluginStateRev_;
+  if (!lastDirty_) {
+    lastDirty_ = true;
+    notify(view_change::kProject);
+  }
+}
+
 void ViewContext::afterLoad() {
   saved_ = store_.current();
   viewStateDirty_ = false;
+  pluginStateDirty_ = false;
   if (detailClip_.clip.valid() || detailClip_.track.valid()) {
     detailClip_ = {};
     notify(view_change::kDetailClip);
@@ -740,13 +750,14 @@ Status ViewContext::saveProjectAs(std::string_view dirUtf8) {
     }
     pluginStates = std::move(*st);
   }
-  const Status saved = pluginStates.empty()
-                           ? doc::saveProject(dirUtf8, store_)
-                           : doc::saveProject(dirUtf8, doc::withPluginStates(*store_.current(), pluginStates), store_.view());
-  if (Status s = saved; !s) {
+  const doc::Project savedDoc =
+      pluginStates.empty() ? *store_.current() : doc::withPluginStates(*store_.current(), pluginStates);
+  if (Status s = doc::saveProject(dirUtf8, savedDoc, store_.view()); !s) {
     setStatus("Could not save " + std::string(dirUtf8) + ": " + s.error().message);
     return s;
   }
+  // AU.2: the states the saved file no longer names go, only now that it is written.
+  if (pluginStatePruner_) pluginStatePruner_(std::string(dirUtf8), savedDoc);
   if (!unsaved_.root.empty())  // C1: a saved project still pointing into an unsaved folder pins it
     for (const doc::SampleRef& r : doc::samplesOf(*store_.current()))
       if (doc::isAbsoluteSamplePath(r.path) && pathInside(r.path, unsaved_.root, false)) savedUnsavedRefs_.push_back(r.path);
@@ -756,6 +767,7 @@ Status ViewContext::saveProjectAs(std::string_view dirUtf8) {
   projectDir_ = std::string(dirUtf8);
   saved_ = store_.current();
   viewStateDirty_ = false;
+  pluginStateDirty_ = false;
   const bool wasDirty = lastDirty_;
   lastDirty_ = false;
   if (renamed || wasDirty) notify(view_change::kProject);

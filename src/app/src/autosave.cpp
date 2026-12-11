@@ -144,22 +144,28 @@ double Autosaver::tick(views::ViewContext& ctx, double now) {
   const doc::Snapshot& cur = ctx.doc();
   const doc::Snapshot& saved = ctx.savedSnapshot();
   const bool on = ctx.viewPrefs().autosave;
+  const uint64_t rev = ctx.pluginStateRev();  // AU.2: a plugin's own state changes outside the snapshot
+  const bool pluginDirty = ctx.pluginStateDirty();
   // Idle: nothing changed since the last tick and nothing is waiting.
-  if (cur == seen_ && saved == savedSeen_ && dirtySince_ < 0 && on == on_ && retryAt_ < 0)
+  if (cur == seen_ && rev == revSeen_ && saved == savedSeen_ && pluginDirty == pluginDirtySeen_ && dirtySince_ < 0 &&
+      on == on_ && retryAt_ < 0)
     return inFlight_ ? kOutcomePollSeconds : -1.0;
   on_ = on;
-  if (cur != seen_) {
+  pluginDirtySeen_ = pluginDirty;
+  if (cur != seen_ || rev != revSeen_) {
     seen_ = cur;
+    revSeen_ = rev;
     lastChange_ = now;
   }
   savedSeen_ = saved;
-  if (!on || cur == saved) {  // nothing worth keeping: the saved file holds it (or autosave is off)
+  // Nothing worth keeping: the saved file holds it (or autosave is off).
+  if (!on || (cur == saved && !pluginDirty)) {
     if (exists_) discard();
     dirtySince_ = -1.0;
     retryAt_ = -1.0;
     return -1.0;
   }
-  if (cur == written_) {
+  if (cur == written_ && rev == revWritten_) {
     dirtySince_ = -1.0;
     return inFlight_ ? kOutcomePollSeconds : -1.0;
   }
@@ -171,6 +177,7 @@ double Autosaver::tick(views::ViewContext& ctx, double now) {
   m.originDir = ctx.projectDir();
   if (m.originDir.empty()) m.recordingsDir = ctx.unsavedRecordingDir();
   m.name = ctx.projectName();
+  revWritten_ = rev;
   submit(cur, ctx.store().view(), std::move(m), ctx.capturePluginStates());  // VP.4b: the plugins' states now
   return kOutcomePollSeconds;  // L1: back for its outcome
 }
@@ -265,20 +272,22 @@ void Autosaver::run(Job& j) {
     case JobKind::Write: {
       std::error_code ec;
       fs::create_directories(dir_, ec);
-      // VP.4b: the plugins' states beside it (only this write's: older ones pruned), named by the autosaved project.
-      auto keys = writePluginStates(utf8(dir_), j.plugins, true);
+      // VP.4b: the plugins' states beside it, named by the autosaved project. AU.2: the older states are pruned only
+      // after the new project file is written (a crash in between leaves the previous file with its states).
+      auto keys = writePluginStates(utf8(dir_), j.plugins);
       if (!keys) {
         s = keys.error();
-      } else {
-        s = keys->empty() ? doc::saveProject(utf8(dir_), *j.project, j.view)
-                          : doc::saveProject(utf8(dir_), doc::withPluginStates(*j.project, *keys), j.view);
+        break;
       }
+      const doc::Project saved = keys->empty() ? *j.project : doc::withPluginStates(*j.project, *keys);
+      s = doc::saveProject(utf8(dir_), saved, j.view);
       if (s) {
         j.meta.savedAt = static_cast<int64_t>(std::time(nullptr));
         j.meta.originMtime =
             j.meta.originDir.empty() ? 0 : fileUnixTime(u8path(j.meta.originDir) / u8path(doc::kProjectFileName));
         s = writeMeta(dir_, j.meta);
       }
+      if (s) prunePluginStates(utf8(dir_), saved);
       break;
     }
     case JobKind::Discard:

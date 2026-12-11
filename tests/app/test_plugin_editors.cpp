@@ -34,6 +34,7 @@
 #include "pq/app/editor_host.h"
 #include "pq/app/gl_capture.h"
 #include "pq/app/plugin_pool.h"
+#include "pq/app/plugin_wake.h"
 #include "pq/app/plugin_watchdog.h"
 #include "pq/app/project_link.h"
 #include "pq/document/edit_ops.h"
@@ -2365,4 +2366,24 @@ TEST_CASE("BR.S editors: plugin added -> editor open -> first picture, hover cos
     std::snprintf(buf, sizeof buf, "BR.S timing: plugins::windowEditorFlag on the scan cache: %.0f ms", ms(c0, clock::now()));
     MESSAGE(buf);
   }
+}
+
+// AU.2: plugin wake-ups are coalesced (one queued pump at a time); a wake from inside the pump on the pumping thread
+// queues nothing (a CLAP request_callback from on_main_thread is served by the poll, not by an endless pump loop); a
+// wake from another thread during the pump queues the next one.
+TEST_CASE("AU.2: plugin wakes queue at most one pump; none from inside the pump on its thread") {
+  app::PluginWake w;
+  CHECK(w.request());        // the first wake queues the pump event
+  CHECK_FALSE(w.request());  // a knob drag's further edits: already queued
+  CHECK_FALSE(w.request());
+  w.beginPump();
+  CHECK_FALSE(w.request());  // from inside the pump, on the pumping thread
+  bool other = false;
+  std::thread([&] { other = w.request(); }).join();
+  CHECK(other);  // another thread during the pump: the next pump is queued
+  w.endPump();
+  CHECK_FALSE(w.request());  // (still queued)
+  w.beginPump();
+  w.endPump();
+  CHECK(w.request());
 }

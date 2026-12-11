@@ -241,7 +241,6 @@ struct LowerOptions {
   const graph::PatchLibrary* library = nullptr;
   // The block library whose library() is `library` (the native engines' descriptions); may be null.
   const DeviceLibrary* devices = nullptr;
-  std::span<const graph::SubcircuitRef> externals; // unused since T3.17-fix2 (the IR calls library patches directly)
   // The note-event slot of a MIDI track (Timeline::eventSource(k)); stable across lowerings (the app keeps the map).
   // kNone (graph::kNone): the track has no slot (more MIDI tracks than the engine has slots): it is lowered without
   // its notes.

@@ -361,6 +361,10 @@ public:
   using PluginStateSaver =
       std::function<Result<std::vector<std::pair<doc::DeviceId, std::string>>>(const std::string& dir)>;
   void setPluginStateSaver(PluginStateSaver s) { pluginStateSaver_ = std::move(s); }
+  // AU.2: after a save succeeded, the `<dir>/plugins/` files the saved project (the second argument) does not name are
+  // deleted (app::prunePluginStates). Unset: none is.
+  using PluginStatePruner = std::function<void(const std::string& dir, const doc::Project& saved)>;
+  void setPluginStatePruner(PluginStatePruner p) { pluginStatePruner_ = std::move(p); }
   // VP.4b (Q330): the plugin instances' states as they are now, by device (the autosave writes them beside its
   // project). Unset: none.
   using PluginStateCapture = std::function<std::vector<std::pair<doc::DeviceId, std::vector<uint8_t>>>()>;
@@ -439,13 +443,20 @@ public:
   const std::string& projectDir() const noexcept { return projectDir_; }
   std::string projectName() const { return projectNameOf(projectDir_); }
   // The document differs from the last saved/loaded one (pointer comparison: undoing back to it is clean again), or
-  // view state that the project file keeps (folds, track and lane heights, lane visibility) changed since.
-  bool dirty() const noexcept { return store_.current() != saved_ || viewStateDirty_; }
+  // view state that the project file keeps (folds, track and lane heights, lane visibility) changed since, or a plugin's
+  // own state did (AU.2).
+  bool dirty() const noexcept { return store_.current() != saved_ || viewStateDirty_ || pluginStateDirty_; }
   // AS.1: the snapshot last saved or loaded (the autosave compares the current one with it: equal = nothing to keep).
   const doc::Snapshot& savedSnapshot() const noexcept { return saved_; }
   // Views call this after changing the store's ViewState (it is saved with the project but not undoable, so the
   // snapshot comparison cannot see it: T3.x-fix-edit, M3 review L19).
   void viewStateChanged();
+  // AU.2: a plugin said its own state changed (VST3 setDirty, CLAP mark_dirty; ProjectLink::pumpPlugins). Its state is
+  // saved with the project but is not in the snapshot: dirty() until the next save / load, and the autosave writes
+  // again (pluginStateRev counts the changes).
+  void pluginStateChanged();
+  bool pluginStateDirty() const noexcept { return pluginStateDirty_; }
+  uint64_t pluginStateRev() const noexcept { return pluginStateRev_; }
 
   // --- dialogs (the action layer) ---
   void setFileDialogs(FileDialogs* d) noexcept { dialogs_ = d; }
@@ -1068,6 +1079,7 @@ private:
   doc::Snapshot saved_;  // the snapshot last saved or loaded (dirty() compares pointers)
   std::string projectDir_;
   PluginStateSaver pluginStateSaver_;  // VP.4
+  PluginStatePruner pluginStatePruner_;  // AU.2
   PluginStateCapture pluginStateCapture_;  // VP.4b
   PluginProblem pluginProblem_;            // VP.4b
   std::string pluginStateFallback_;        // VP.4b: recoverAutosave's folder
@@ -1083,6 +1095,8 @@ private:
   uint64_t heldSerial_ = 0;
   bool lastDirty_ = false;
   bool viewStateDirty_ = false;  // ViewState edited since the last save / load
+  bool pluginStateDirty_ = false;  // AU.2: a plugin's state changed since the last save / load
+  uint64_t pluginStateRev_ = 0;
   doc::ListenerId storeListener_ = 0;
 
   FileDialogs* dialogs_ = nullptr;

@@ -106,6 +106,31 @@ TEST_CASE("AS.1: an edit is autosaved 10 s after the last change; the files roun
   CHECK(f.ctx.dirty());  // the autosave never makes the document clean
 }
 
+TEST_CASE("AU.2: a plugin's own state change makes the project dirty and is autosaved; a save makes it clean") {
+  Fixture f;
+  const std::string song = utf8(f.projects / "Song");
+  REQUIRE(f.ctx.saveProjectAs(song).ok());
+  CHECK(f.saver.tick(f.ctx, 0.0) < 0);
+  CHECK_FALSE(f.ctx.dirty());
+  f.ctx.pluginStateChanged();  // (ProjectLink::pumpPlugins: a plugin raised kStateDirty, e.g. a preset loaded in it)
+  CHECK(f.ctx.dirty());  // the quit asks; the snapshot did not change
+  CHECK(f.saver.tick(f.ctx, 1.0) == doctest::Approx(10.0));
+  CHECK(f.saver.tick(f.ctx, 11.0) == doctest::Approx(Autosaver::kOutcomePollSeconds));
+  REQUIRE(f.saver.pump());
+  CHECK(f.written());
+  CHECK(f.saver.tick(f.ctx, 30.0) < 0);  // written: nothing more until the next change
+  f.ctx.pluginStateChanged();  // another change: written again
+  CHECK(f.saver.tick(f.ctx, 31.0) == doctest::Approx(10.0));
+  CHECK(f.saver.tick(f.ctx, 41.0) == doctest::Approx(Autosaver::kOutcomePollSeconds));
+  REQUIRE(f.saver.pump());
+  CHECK(f.saver.writes() == 2);
+  REQUIRE(f.ctx.saveProject().ok());
+  CHECK_FALSE(f.ctx.dirty());
+  CHECK(f.saver.tick(f.ctx, 42.0) < 0);
+  REQUIRE(f.saver.pump());  // the discard: the saved file holds it
+  CHECK_FALSE(fs::exists(f.dir()));
+}
+
 TEST_CASE("AS.1: a long editing run is autosaved 60 s after its first change; never inside a gesture") {
   Fixture f;
   for (int t = 0; t <= 55; t += 5) {
