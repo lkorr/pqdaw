@@ -4,7 +4,8 @@
 //   idle          no notes
 //   held N        N keys held (degrees 0, 7, 4, 5, 2, 9, 11, 12, … of equave 0)
 //   release +k s  the seconds after the keys are let go (how long the voices and tails keep running)
-// Profile it with pq_sample_process (an attached sampler) or the PQ_BENCH_SAMPLE route of pq_bench_scenarios.
+// PQ_BENCH_SAMPLE=<file> (CX.1): the held phase also runs a sampling profile of this thread (pq_bench_sampler.h; resolve
+// with build/<preset>/bench/pq_bench_patch_cpu.map: tools/bench/symbolize_samples.py), outside its timing.
 // Usage: pq_bench_patch_cpu <project dir> [--notes N] [--block FRAMES] [--hold S] [--release S] [--parallel]
 #include <algorithm>
 #include <chrono>
@@ -16,6 +17,7 @@
 #include "pq/app/project_link.h"
 #include "pq/core/denormal_guard.h"
 #include "pq/document/serialize.h"
+#include "pq_bench_sampler.h"
 
 using namespace pq;
 
@@ -84,6 +86,11 @@ int main(int argc, char** argv) {
   for (int i = 0; i < notes && i < kMaxNotes; ++i) link->liveKey(0, kSteps[i], 100.0f, true);
   (void)runFor(0.5);
   std::printf("held %d: %.2f %% of one core\n", std::min(notes, kMaxNotes), runFor(hold));
+  if (const char* out = std::getenv("PQ_BENCH_SAMPLE"); out != nullptr && *out != '\0') {
+    bench::Sampler sampler;
+    (void)runFor(hold);
+    sampler.write(out, "held " + std::to_string(std::min(notes, kMaxNotes)));
+  }
   for (int i = 0; i < notes && i < kMaxNotes; ++i) link->liveKey(0, kSteps[i], 0.0f, false);
   for (int k = 0; k < static_cast<int>(releaseS); ++k) std::printf("release +%2d s: %.2f %% of one core\n", k + 1, runFor(1.0));
   return 0;

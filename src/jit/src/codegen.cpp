@@ -759,6 +759,10 @@ private:
         }
     }
     const std::vector<uint32_t> ramps = split < end ? unitRamps(split, end - 1) : std::vector<uint32_t>{};
+    // JF.2: the ramps a span's ramp-mode copy holds before it runs: in a pair function every one its inline code or
+    // its loop calls read (both halves' blocks); otherwise only those read by calls in a loop (per frame / sub-block:
+    // no hold of their own) — inline code reads the others' patterns while they rest.
+    std::vector<uint32_t> heldRamps = vw == 16 ? ramps : loopCallRamps(split, end);
     // A pair function stages its voice state after the ramp check when the Control region touches none of it.
     bool lateStage = vw == 16 && !checked.empty();
     for (uint32_t r = st.firstRegion; r < split && lateStage; ++r) {
@@ -812,25 +816,28 @@ private:
     steady_ = false;
     if (vw == 16) stagePairState(false);
     B_.CreateRetVoid();
-    // The ramp-mode functions this one calls: the prologue (the param_ramp ops, then the holds of every ramp that
-    // inline code or a call in a loop reads), then each span of units that read ramps, in ramp mode.
+    // The ramp-mode functions this one calls: the prologue (the param_ramp ops), then each span of units that read
+    // ramps, in ramp mode — JF.2: only a span one of whose own ramps moved this block, its holds first (below).
     if (rampOn) {
       beginFunction(name + "_ramp0", llvm::Function::InternalLinkage, maxOperands);
       gainTarget_.clear();
       emitRegions(ctrlEnd, split);
-      const unsigned halves = vw == 16 ? 2u : 1u;
-      for (const uint32_t r : ramps)
-        for (unsigned h = 0; h < halves; ++h) emitRampHold(r, h);
       B_.CreateRetVoid();
     }
     unitHeld_.assign(s_.ramps.size(), 0);
-    for (const uint32_t r : ramps) unitHeld_[r] = 1;
+    for (const uint32_t r : heldRamps) unitHeld_[r] = 1;
     // The ramp-mode copies of the spans recorded since `from` (the stage function's, or one part's).
     auto rampFunctions = [&](size_t from) {
       const std::vector<std::pair<uint32_t, uint32_t>> spans = rampSpans_;
       for (size_t q = from; q < spans.size(); ++q) {
         beginFunction(name + "_ramp" + std::to_string(q + 1), llvm::Function::InternalLinkage, maxOperands);
         gainTarget_.clear();
+        // JF.2: the holds of this span's ramps that the unit holds (unitHeld_: those read by calls in a loop, and in a
+        // pair every one); the rest read their pattern while they rest (read()) or hold for themselves (a block-wise
+        // call, emitCallHalf). A moving ramp wrote its own block in the prologue.
+        for (const uint32_t r : spanRamps(spans[q].first, spans[q].second))
+          if (unitHeld_[r])
+            for (unsigned h = 0; h < (vw == 16 ? 2u : 1u); ++h) emitRampHold(r, h);
         if (vw == 16) stagePairState(true);
         rampMode_ = true;
         emitRegions(spans[q].first, spans[q].second);
@@ -856,7 +863,7 @@ private:
       emitUnits(name, parts[q].first, parts[q].second, partRampOn);
       steady_ = false;
       B_.CreateRetVoid();
-      for (const uint32_t r : ramps) unitHeld_[r] = 1;
+      for (const uint32_t r : heldRamps) unitHeld_[r] = 1;
       rampFunctions(spans0);
       rel_ = false;
       res_.partFunctions.push_back(part);
@@ -897,7 +904,18 @@ private:
         llvm::BasicBlock* steady = llvm::BasicBlock::Create(C_, "steady_units", F_);
         llvm::BasicBlock* done = llvm::BasicBlock::Create(C_, "units_done", F_);
         llvm::MDBuilder md(C_);
-        B_.CreateCondBr(rampOn, ramp, steady, md.createBranchWeights(1, 2000));
+        // JF.2: the ramp-mode copy only when one of the span's OWN ramps moves this block (ParamRampState::active,
+        // written by the prologue's param_ramp ops / the checks). A span whose ramps all rest reads exactly their
+        // values as patterns: its ramp-free code is the same output, without the holds and the block reads (a knob of
+        // one module moving no longer sends every oscillator and envelope of the voice into ramp mode).
+        Value* moving = nullptr;
+        for (const uint32_t r : spanRamps(a, b))
+          for (unsigned h = 0; h < (voice_ && vw_ == 16 ? 2u : 1u); ++h) {
+            Value* act = rampActive(r, h);
+            moving = moving ? B_.CreateOr(moving, act) : act;
+          }
+        Value* take = moving ? B_.CreateAnd(rampOn, moving) : rampOn;
+        B_.CreateCondBr(take, ramp, steady, md.createBranchWeights(1, 2000));
         B_.SetInsertPoint(ramp);
         if (voice_ && vw_ == 16) stagePairState(false);
         emitRampFnCall(name + "_ramp" + std::to_string(rampSpans_.size()));
@@ -938,6 +956,45 @@ private:
   uint32_t unitLast(uint32_t r) const noexcept {
     if (!voice_ && memo_[r]) return r;
     return chainEnd_[r] >= 0 ? static_cast<uint32_t>(chainEnd_[r]) : r;
+  }
+  // JF.2: the ramps that calls (not inline ops) of Loop regions in [a, b) read.
+  std::vector<uint32_t> loopCallRamps(uint32_t a, uint32_t b) const {
+    std::vector<uint32_t> out;
+    if (s_.rampOf.empty()) return out;
+    for (uint32_t r = a; r < b; ++r) {
+      if (s_.regions[r].kind != g::RegionKind::Loop) continue;
+      for (uint32_t i = s_.regions[r].firstOp; i < s_.regions[r].firstOp + s_.regions[r].numOps; ++i) {
+        if (inline_[i]) continue;
+        const g::Op& op = s_.ops[i];
+        for (uint32_t j = 0; j < op.numIn; ++j) {
+          const uint32_t k = s_.rampOf[op.firstOperand + j];
+          if (k != g::kNone && std::find(out.begin(), out.end(), k) == out.end()) out.push_back(k);
+        }
+      }
+    }
+    return out;
+  }
+  // JF.2: every ramp an op of the units of regions [a, b) reads (inline or called; a chain's joined edge ops
+  // included, as unitReadsRamps counts them).
+  std::vector<uint32_t> spanRamps(uint32_t a, uint32_t b) const {
+    std::vector<uint32_t> out;
+    if (s_.rampOf.empty()) return out;
+    auto take = [&](uint32_t i) {
+      const g::Op& op = s_.ops[i];
+      for (uint32_t j = 0; j < op.numIn; ++j) {
+        const uint32_t k = s_.rampOf[op.firstOperand + j];
+        if (k != g::kNone && std::find(out.begin(), out.end(), k) == out.end()) out.push_back(k);
+      }
+    };
+    for (uint32_t r = a; r < b; r = unitLast(r) + 1) {
+      if ((voice_ || !memo_[r]) && chainEnd_[r] >= 0) {
+        forChainOps(r, static_cast<uint32_t>(chainEnd_[r]), take);
+        continue;
+      }
+      const auto [x, y] = ownOps(r);
+      for (uint32_t i = x; i < y; ++i) take(i);
+    }
+    return out;
   }
   bool unitReadsRamps(uint32_t r) const noexcept {
     bool reads = false;
@@ -1144,6 +1201,7 @@ private:
     tabLoad_.clear();
     statePtr_.clear();
     sideBase_[0] = sideBase_[1] = sideBase_[2] = nullptr;
+    rampAct_.clear();
     stageSlot_.clear();
     inv_.clear();
     hoistIP_ = nullptr;
@@ -1559,8 +1617,31 @@ private:
     return B_.CreateAlignedLoad(vecTy(w), basePtr(o), alignOf(o, w));
   }
 
+  // JF.2: ramp r moved this block (its `active`, i1), loaded once at the entry of a ramp-mode function (the prologue's
+  // param_ramp ops have run by then).
+  Value* rampActiveHere(uint32_t r) {
+    if (auto it = rampAct_.find(r); it != rampAct_.end()) return it->second;
+    const llvm::IRBuilderBase::InsertPoint ip = B_.saveIP();
+    B_.SetInsertPoint(entryTerm_);
+    Value* a = rampActive(r, 0);
+    B_.restoreIP(ip);
+    rampAct_.emplace(r, a);
+    return a;
+  }
   Value* read(const g::Operand& o, const Frame& fr) {
-    if (const g::Operand* ro = rampedOperand(o)) return read(*ro, fr);  // TX.smooth: the ramp's block
+    if (const g::Operand* ro = rampedOperand(o)) {  // TX.smooth: the ramp's block
+      // JF.2: inline code reads a ramp that nobody held as its block while it moves and as its pattern while it
+      // rests (no hold: a held block only repeated the pattern). One select per read, `active` invariant over the
+      // function; a pair's (two halves) and a held ramp's reads stay the block.
+      const uint32_t r = rampIndexOf(o);
+      if (vw_ == 16 || unitHeld_[r]) return read(*ro, fr);
+      Value* moving = read(*ro, fr);
+      Value* rest = readPlain(o, fr);
+      return B_.CreateSelect(rampActiveHere(r), moving, rest);
+    }
+    return readPlain(o, fr);
+  }
+  Value* readPlain(const g::Operand& o, const Frame& fr) {
     Vx v(B_, fr.w);
     switch (o.kind) {
       case g::Operand::Kind::Const: return v.cbits(std::bit_cast<uint32_t>(s_.constants[o.index].value));
@@ -3372,6 +3453,7 @@ private:
   bool steady_ = false;            // TX.smooth: emitting a stage's code for a block in which every ramp rests
   std::vector<std::pair<uint32_t, uint32_t>> rampSpans_;  // PF.3: the stage function's ramp-mode spans
   std::vector<uint8_t> unitHeld_;  // TX.smooth: per ramp, filled by the ramp-mode prologue (stageFunction)
+  std::unordered_map<uint32_t, Value*> rampAct_;  // JF.2: per ramp, its `active` (i1), loaded at the function's entry
   bool voice_ = false;             // a voice stage's function
   unsigned vw_ = 8;                // its voice width: 1 (scalar lanes), 8 (a group), 16 (a pair)
   std::vector<uint8_t> local_;     // pair functions: per buffer, a value of this stage kept per group (altOff)

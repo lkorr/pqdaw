@@ -338,7 +338,7 @@ stage 0 global
     #0 z1/1 (e0) -> b0 [s0]  z1#8
     #1 mul/1 (e0, ~p0) -> b1  mul#6
     #2 mul/1 (b1, ~2) -> b1  mul#5
-    #3 tanh/1 (b1) -> b1  tanh#4
+    #3 fast_tanh/1 (b1) -> b1  fast_tanh#4
     #4 add/1 (b1, b0) -> b1  add#3
 outputs:
   out 'y' ch0 <- b1 (global)
@@ -438,12 +438,13 @@ TEST_CASE("schedule: a stage's inline items stay together: kernel calls between 
   a = z1(a * 0.5 + x)
   b = z1(b * 0.25 + x)
   c = z1(c * 0.125 + x)
-  y = tanh(a) + tanh(b) * 2 + tanh(c) * 3
+  y = exp(a) + exp(b) * 2 + exp(c) * 3
 }
 )");
   const Schedule& s = ok(c);
   checkStructure(s, c.typed);
-  // tanh is exact (a block-wise call in a slice); the three recursions are one Loop region, before every call.
+  // exp is exact here (a block-wise call in a slice); the three recursions are one Loop region, before every call.
+  // (JF.2: this was tanh, which the optimiser's audio-rate tier now makes the inline fast_tanh — no call left to order.)
   uint32_t loops = 0, lastLoopOp = 0, firstCall = kNone, flips = 0;
   int prev = -1;
   for (const Region& r : s.regions) {
@@ -462,7 +463,7 @@ TEST_CASE("schedule: a stage's inline items stay together: kernel calls between 
   CHECK(loops == 1);
   REQUIRE(firstCall != kNone);
   CHECK(lastLoopOp < firstCall);
-  CHECK(flips == 2);  // loops | tanh, tanh, tanh | the products and sums
+  CHECK(flips == 2);  // loops | exp, exp, exp | the products and sums
   // A voice stage's simple stateful atoms are inline there (a phasor), calls in a global stage.
   CHECK(dsp::inlineForm(dsp::Atom::Phasor) == dsp::InlineForm::Stateful);
   CHECK(dsp::inlineForm(dsp::Atom::Tanh) == dsp::InlineForm::Exact);
@@ -480,7 +481,7 @@ buffers: b0=blk1 b1=blk1
 stage 0 global
   region 0 loop, sub-block 1
     solve #0 (8 iterations): ops #0..#2; unknowns 'v'=b0 (init e0); equations b0 == b1
-    #0 tanh/1 (b0) -> b1  tanh#6
+    #0 fast_tanh/1 (b0) -> b1  fast_tanh#6
     #1 mul/1 (~p0, b1) -> b1  mul#5
     #2 muladd/1 (b1, ~-0.1, e0) -> b1  muladd#8
 outputs:
@@ -504,7 +505,7 @@ stage 1 voice
   region 2 loop, sub-block 1
     solve #1 (2 iterations): ops #4..#5; unknowns 'v'=b3 (prev s2); equations b3 == b4
     #4 sub/8 (b2, b3) -> b4  sub#7
-    #5 tanh/8 (b4) -> b4  tanh#6
+    #5 fast_tanh/8 (b4) -> b4  fast_tanh#6
 outputs:
   out 'o' ch0 <- b3 (voice, end of stage 1)
 state global (64 B):
@@ -2097,7 +2098,8 @@ TEST_CASE("schedule: uniform branches: a select of a param condition guards what
   CHECK(b.parent == kNone);
   CHECK(s.guardOf.size() == s.ops.size());
   CHECK(s.guardOf[b.op] == kNone);  // the select itself runs
-  CHECK(guardedBy(s, 0) == std::vector<std::string>{"mul", "tanh", "mul"});
+  // (JF.2: the audio-rate tanh is fast_tanh: optimise.h "Transcendental tiers")
+  CHECK(guardedBy(s, 0) == std::vector<std::string>{"mul", "fast_tanh", "mul"});
   CHECK(guardedBy(s, 1) == std::vector<std::string>{"mul", "sub"});
   const std::string d = dump(s, c.typed);
   CHECK(d.find("branch 0") != std::string::npos);
@@ -2114,7 +2116,7 @@ TEST_CASE("schedule: uniform branches: shared values and values read elsewhere s
   CHECK(guardedBy(s, 0) == std::vector<std::string>{"mul"});
   CHECK(guardedBy(s, 1) == std::vector<std::string>{"mul"});
   for (uint32_t i = 0; i < s.ops.size(); ++i)
-    if (s.ops[i].kernel == dsp::Atom::Tanh || s.ops[i].kernel == dsp::Atom::MulAdd) CHECK(s.guardOf[i] == kNone);
+    if (s.ops[i].kernel == dsp::Atom::Tanh || s.ops[i].kernel == dsp::Atom::TanhFast || s.ops[i].kernel == dsp::Atom::MulAdd) CHECK(s.guardOf[i] == kNone);
 }
 
 TEST_CASE("schedule: uniform branches: nested selects nest their guards (a value shared by the inner sides is under the outer)") {
@@ -2131,9 +2133,10 @@ TEST_CASE("schedule: uniform branches: nested selects nest their guards (a value
   // t = x · 2 − 0.3 (both inner sides read it) and inner + 0.5: on the outer's true side; tanh(t) · 0.25 and t · t
   // on the inner's sides; sin(x · 3) · 0.3 on the outer's false side.
   CHECK(guardedBy(s, 2 * outer) == std::vector<std::string>{"mul", "sub", "select", "add"});
-  CHECK(guardedBy(s, 2 * inner) == std::vector<std::string>{"tanh", "mul"});
+  // (JF.2: audio-rate tanh / sin take the tier's forms — fast_tanh, and sine of x · 3 / 2π: the literal folded)
+  CHECK(guardedBy(s, 2 * inner) == std::vector<std::string>{"fast_tanh", "mul"});
   CHECK(guardedBy(s, 2 * inner + 1) == std::vector<std::string>{"mul"});
-  CHECK(guardedBy(s, 2 * outer + 1) == std::vector<std::string>{"mul", "sin", "mul"});
+  CHECK(guardedBy(s, 2 * outer + 1) == std::vector<std::string>{"mul", "sine", "mul"});
 }
 
 TEST_CASE("schedule: uniform branches: ops with state and what they read are never guarded") {
@@ -2153,7 +2156,7 @@ TEST_CASE("schedule: uniform branches: ops with state and what they read are nev
   }
   // tanh(lp · 3) · 0.5 + e on the true side, osc · 0.2 − 0.1 on the false side; the one-pole, delay, phasor and sine
   // and the ops feeding them run every block.
-  CHECK(guardedBy(s, 0) == std::vector<std::string>{"mul", "tanh", "muladd"});
+  CHECK(guardedBy(s, 0) == std::vector<std::string>{"mul", "fast_tanh", "muladd"});  // (JF.2: audio-rate tanh: the tier)
   CHECK(guardedBy(s, 1) == std::vector<std::string>{"sine", "mul", "sub"});
 }
 

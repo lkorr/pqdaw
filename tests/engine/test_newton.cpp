@@ -139,7 +139,8 @@ TEST_CASE("newton: the tangent plan follows each direction through the body; tab
   uint32_t tanhOps = 0;
   for (size_t k = 0; k < p.firstIn.size(); ++k) {
     const pq::graph::Op& op = zdf.sched.ops[zdf.sched.solves[0].firstOp + k];
-    if (static_cast<Atom>(op.kernel) != Atom::Tanh) continue;
+    // (JF.2: the body's audio-rate tanh is fast_tanh — optimise.h "Transcendental tiers"; its tangent rule is tanh's)
+    if (static_cast<Atom>(op.kernel) != Atom::Tanh && static_cast<Atom>(op.kernel) != Atom::TanhFast) continue;
     ++tanhOps;
     const uint32_t bits = p.outNz[p.firstOut[k]];
     CHECK(std::popcount(bits) == 1);
