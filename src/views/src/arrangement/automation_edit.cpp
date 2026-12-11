@@ -1147,6 +1147,10 @@ void ArrangementAutomation::afterDocumentChange(const doc::StoreEvent& e) {
   if (drag_.kind == DragKind::Points || drag_.kind == DragKind::Curve) {  // the lane changed under the drag
     drag_ = {};
     readoutText_.clear();
+  } else if (drag_.kind == DragKind::Range) {  // AU.2: it selects the points of the lane as it is now
+    const LaneLookup l = view_.model().lane(drag_.band.param);
+    drag_.band.lane = l.lane;
+    drag_.band.owner = l.owner;
   }
   // Drop selected points that are gone (undo, delete).
   if (!selPoints_.empty()) {

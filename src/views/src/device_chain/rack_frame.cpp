@@ -191,8 +191,6 @@ private:
 
 class RackFrame;
 
-// One chain rowclass RackFrame;
-
 // One chain row: activator, name, solo, volume, pan (the chain mixer).
 class ChainRow final : public ui::Widget {
 public:
@@ -1503,11 +1501,14 @@ bool RackStrip::onPointer(const ui::PointerEvent& e) {
         items.push_back(ui::MenuItem::sub("Exclude from Rand", std::move(excl)));
         std::vector<ui::MenuItem> count;
         for (uint32_t n : {1u, 2u, 4u, 8u, 12u, 16u}) {
-          RackFrame* rf = &rack_;
-          ui::MenuItem it = ui::MenuItem::item(std::to_string(n), [im, id, n, rf] {
+          // AU.2: the frame by id when clicked (a sync while the menu is open may have retired this one)
+          ui::MenuItem it = ui::MenuItem::item(std::to_string(n), [im, id, n] {
             im->rackVisibleMacros[id.value] = n;
-            rf->refreshDerived();
-            rf->relayout();
+            if (FrameBase* f = im->frameOf(id); f != nullptr && f->isRack()) {
+              auto* rf = static_cast<RackFrame*>(f);
+              rf->refreshDerived();
+              rf->relayout();
+            }
           });
           it.checked = rack_.visibleMacros() == n;
           count.push_back(std::move(it));
