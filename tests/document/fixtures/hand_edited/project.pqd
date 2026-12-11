@@ -7,8 +7,12 @@
   "tunings": [
     {"def": {"referenceHz": 440, "equaveCents": 1200.5, "n": 31, "kind": "edo"}, "colour": "#5e9bd6", "name": "31", "id": 1}
   ],
-  "schemaVersion": 3,
+  "schemaVersion": 23,
   "view": {"lanes": [], "tracks": [{"height": 0, "folded": true, "id": 10}]},
+  "wires": [
+    {"to": 40, "notes": 10, "id": 42}, {"mixer": 10, "from": 40, "id": 43},
+    {"id": 44, "notes": 2, "to": 41}, {"id": 45, "from": 41, "mixer": 2}
+  ],
   "returns": [],
   "tracks": [
     {
