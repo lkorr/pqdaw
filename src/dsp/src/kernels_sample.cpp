@@ -322,20 +322,23 @@ struct SampleReadK {
     return sampleInterp<S, kCubic>(data, i, fr);
   }
 
-  // The read at the playhead from one entry at one level.
+  // The read at the playhead from one entry at one level. The gathers are unmasked: a lane on another entry (a longer
+  // one, before a swap) gathers here too and is selected away by readGroup's caller, so its taps are clamped to this
+  // entry's frames as well as its own (AU.1: they read past a shorter newest sample's buffer).
   template <class S, int kTap>
   static typename S::F read(const float* data, const SampleLevelView* lv, uint32_t level, typename S::I index,
                             typename S::I frac, const LaneConsts<S>& c, typename S::I loopOnNow) noexcept {
     using I = typename S::I;
     if (level == 0) {
-      const I i = S::mini(S::maxi(index, S::seti(0)), c.lastIndex);
+      const I length = S::mini(c.length, S::seti(lv->length));
+      const I i = S::mini(S::maxi(index, S::seti(0)), S::subi(length, S::seti(1)));
       const auto fr = S::mul(S::toFloat(S::template srli<8>(frac)), S::set(k2pm24));
       if constexpr (kTap == Taps::None) {
         (void)loopOnNow;
         return sampleInterp<S, kCubic>(data, i, fr);
       } else {
         const I inLoop = S::andi(loopOnNow, S::andi(S::gti(i, S::subi(c.loopStart, S::seti(1))), S::gti(c.loopEnd, i)));
-        const LoopTaps<S> lt{inLoop, kTap == Taps::PingPong ? c.pp : S::seti(0), c.loopStart, c.lastIn, c.loopLen, c.length};
+        const LoopTaps<S> lt{inLoop, kTap == Taps::PingPong ? c.pp : S::seti(0), c.loopStart, c.lastIn, c.loopLen, length};
         return sampleInterpLoop<S, kCubic, kTap>(data, i, fr, lt);
       }
     }

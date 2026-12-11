@@ -160,3 +160,18 @@ TEST_CASE("edo: a cents equave is kept exactly, so makeCents(n, e.equaveCents())
     CHECK(e.log2Equave() == c / 1200.0);
   }
 }
+
+TEST_CASE("edo: patent vals saturate at int32; a val · monzo sum that overflows int64 is nullopt (AU.1)") {
+  // 4e9 steps of 2/1: prime 31 maps to ≈ 2e10 steps, no int32 holds it (the unchecked cast was UB).
+  const Val big = pq::tuning::patentVal(edoOf(4000000000u));
+  CHECK(big.steps[0] == 2147483647);  // (4e9 itself is past int32 too)
+  CHECK(big.steps[10] == 2147483647);
+  // Every term ≈ 2^61, eleven of them: past int64.
+  Val v;
+  v.steps.fill(2147483647);
+  pq::tuning::Monzo m;
+  for (int i = 0; i < pq::tuning::kValPrimeCount; ++i) m.exps[i] = 1 << 30;
+  CHECK_FALSE(pq::tuning::mapToSteps(v, m).has_value());
+  for (int i = 0; i < pq::tuning::kValPrimeCount; ++i) m.exps[i] = i == 0 ? 1 << 30 : 0;
+  CHECK(*pq::tuning::mapToSteps(v, m) == int64_t{2147483647} << 30);
+}

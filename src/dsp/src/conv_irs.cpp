@@ -6,23 +6,18 @@
 #include <cmath>
 #include <numbers>
 
+#include "hash.h"
+
 namespace pq::dsp {
 
 namespace {
 
 constexpr double kLn1000 = 6.907755278982137;  // ln(10^3): −60 dB in amplitude
 
-uint32_t hash32(uint32_t x) noexcept {  // lowbias32
-  x ^= x >> 16;
-  x *= 0x7feb352du;
-  x ^= x >> 15;
-  x *= 0x846ca68bu;
-  x ^= x >> 16;
-  return x;
-}
+using detail::lowbias32;
 // A deterministic uniform in [−1, 1) for (seed, i).
 double uniform(uint32_t seed, uint32_t i) noexcept {
-  return static_cast<double>(hash32(i * 2654435761u ^ hash32(seed))) / 2147483648.0 - 1.0;
+  return static_cast<double>(lowbias32(i * 2654435761u ^ lowbias32(seed))) / 2147483648.0 - 1.0;
 }
 
 // A second-order Butterworth section (RBJ), run in double; two in series are a Linkwitz–Riley 24 dB / octave filter.

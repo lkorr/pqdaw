@@ -61,10 +61,11 @@ struct Val {
 };
 
 // Patent val: each prime p maps to round(n · log2(p) / log2(equave)), i.e. its nearest step counted in this EDO's
-// own equave (so 13-ED3 gives ⟨8 13 19 23 …]). RT-safe.
+// own equave (so 13-ED3 gives ⟨8 13 19 23 …]); saturated at the int32 range. RT-safe.
 Val patentVal(const Edo& edo) noexcept;
 
-// Steps a ratio maps to under a val (val · monzo). nullopt if the monzo uses a prime above 31. RT-safe.
+// Steps a ratio maps to under a val (val · monzo). nullopt if the monzo uses a prime above 31 or the sum overflows
+// int64. RT-safe.
 std::optional<int64_t> mapToSteps(const Val& val, const Monzo& m) noexcept;
 
 // An absolute step split into equave index and degree within the equave (floor division: step −1 of 12-EDO is

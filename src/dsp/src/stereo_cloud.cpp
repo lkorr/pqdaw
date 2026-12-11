@@ -7,6 +7,7 @@
 #include <cstring>
 
 #include "pq/dsp/fft.h"
+#include "kaiser.h"
 
 namespace pq::dsp {
 
@@ -15,32 +16,8 @@ namespace {
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kBeta = 6.2;
 
-double besselI0(double x) noexcept {
-  double sum = 1.0, term = 1.0;
-  const double x2 = x * x * 0.25;
-  for (int k = 1; term > sum * 1e-16; ++k) {
-    term *= x2 / (static_cast<double>(k) * k);
-    sum += term;
-  }
-  return sum;
-}
-double besselI1(double x) noexcept {
-  if (std::abs(x) < 1e-30) return 0.0;
-  double sum = 1.0, term = 1.0;
-  const double x2 = x * x * 0.25;
-  for (int k = 1; term > sum * 1e-16; ++k) {
-    term *= x2 / (static_cast<double>(k) * (k + 1));
-    sum += term;
-  }
-  return sum * x * 0.5;
-}
 // PQ dsp/fft_windows.h windowAt(kWinKaiser): h and dh/dn.
-void kaiser(uint32_t i, uint32_t n, double& h, double& dh) noexcept {
-  const double den = besselI0(kBeta);
-  const double x = 2.0 * i / n - 1.0, r2 = 1.0 - x * x, sq = std::sqrt(std::max(0.0, r2));
-  h = besselI0(kBeta * sq) / den;
-  dh = r2 > 1e-14 ? besselI1(kBeta * sq) * (-kBeta * x / sq) * (2.0 / n) / den : 0.0;
-}
+void kaiser(uint32_t i, uint32_t n, double& h, double& dh) noexcept { detail::kaiserWindow(i, n, kBeta, h, dh); }
 
 }  // namespace
 
@@ -183,27 +160,7 @@ void StereoCloud::analyzeChannel(int ch) noexcept {
       binDw_[k] = p > 0.0f ? (dIm_[ch][k] * re[k] - dRe_[ch][k] * im[k]) / p : 0.0f;
       binDt_[k] = p > 0.0f ? (tRe_[ch][k] * re[k] + tIm_[ch][k] * im[k]) / p : 0.0f;
     }
-  {  // the sidelobe leakage envelope of the frame's own strong bins (a max pyramid, octave by octave)
-    constexpr float kNearDb = 58.0f, kBaseDb = 36.0f;
-    std::fill(maskP_.begin(), maskP_.end(), 0.0f);
-    std::copy(binP_.begin(), binP_.end(), maskLvl_.begin());
-    uint32_t n = nb;
-    for (int l = 0;; ++l) {
-      const float dist = static_cast<float>(1 << l);
-      const float attn = std::pow(10.0f, -std::max(kNearDb, kBaseDb + 20.0f * std::log10(dist)) / 10.0f);
-      for (uint32_t k = 0; k < nb; ++k) {
-        const uint32_t j = k >> l;
-        float m = maskLvl_[j];
-        if (j > 0) m = std::max(m, maskLvl_[j - 1]);
-        if (j + 1 < n) m = std::max(m, maskLvl_[j + 1]);
-        maskP_[k] = std::max(maskP_[k], m * attn);
-      }
-      if (n == 1) break;
-      const uint32_t n2 = (n + 1) / 2;
-      for (uint32_t j = 0; j < n2; ++j) maskLvl_[j] = std::max(maskLvl_[2 * j], 2 * j + 1 < n ? maskLvl_[2 * j + 1] : 0.0f);
-      n = n2;
-    }
-  }
+  detail::leakageMask(binP_.data(), nb, maskP_.data(), maskLvl_.data());  // the frame's own sidelobe envelope
   const double center = head_;
   const float consensus = cfg_.consensus;
   for (uint32_t k = 1; k + 1 < nb; ++k) {

@@ -31,18 +31,12 @@ namespace {
 // Below this distance from the target (absolute: ≈ −150 dB) a moving gain snaps onto it and is settled.
 constexpr float kSettled = kGainSettled;
 
-// r = e^(−1/τ) for τ samples (0: no smoothing), and its powers for the 1-lane closed form, cached per τ.
-// oneLane: also lane 0's powers (the 1-lane path's; an 8-lane call leaves them to the 1-lane kernels' state).
-inline void prepare(GainState& st, uint32_t lane, float tau, bool oneLane = true) noexcept {
+// r = e^(−1/τ) for τ samples (0: no smoothing), cached per τ.
+inline void prepare(GainState& st, uint32_t lane, float tau) noexcept {
   if (st.tau[lane] == tau) return;
   st.tau[lane] = tau;
   const double r = tau > 0.0f && std::isfinite(tau) ? std::exp(-1.0 / static_cast<double>(tau)) : 0.0;
   st.r[lane] = static_cast<float>(r);
-  if (oneLane && lane == 0) {
-    double p = 1.0;
-    for (uint32_t k = 0; k < 8; ++k, p *= r) st.rpow[k] = static_cast<float>(p);
-    st.r8 = static_cast<float>(p);
-  }
 }
 
 inline float finiteOr0(float v) noexcept { return std::isfinite(v) ? v : 0.0f; }
@@ -119,7 +113,7 @@ struct Gain {
     const float* x = a.in[kA];
     const float* g = a.in[kA + 1];
     float* out = a.out[0];
-    float d = audioPrologue(st, 0, finiteOr0(g[0]), a.in[kA + 2][0], startAt(a, 0), true);
+    float d = audioPrologue(st, 0, finiteOr0(g[0]), a.in[kA + 2][0], startAt(a, 0));
     if (d == 0.0f) {  // settled: (g == 0) ? acc : fma(x, g, acc), vectorised
       const __m256 zero = _mm256_setzero_ps(), inf = _mm256_set1_ps(std::numeric_limits<float>::infinity());
       for (uint32_t i = 0; i < vecEnd; i += 8) {
@@ -152,8 +146,8 @@ struct Gain {
   // The start of an audio-rate call for lane l (TX.smooth): prepare the coefficient; a lane's first call honours
   // `start` towards its first g (as retarget does); a started lane keeps its residual (no retarget: the target moves
   // with g). Returns the residual.
-  static float audioPrologue(GainState& st, uint32_t lane, float g0, float tau, bool startAtTarget, bool oneLane) noexcept {  // RT-safe
-    prepare(st, lane, tau, oneLane);
+  static float audioPrologue(GainState& st, uint32_t lane, float g0, float tau, bool startAtTarget) noexcept {  // RT-safe
+    prepare(st, lane, tau);
     if (st.started[lane] == 0.0f) return retarget(st, lane, g0, startAtTarget);
     return st.d[lane];
   }
@@ -223,6 +217,14 @@ struct Gain {
     else return _mm256_loadu_ps(x + 8 * f);
   }
 
+  // AU.1: where a lane's settled param gain is exactly 0 its x is read as 0, so the output is the accumulator (or 0), as
+  // on the 1-lane path: fma(x, 0, acc) would let an inf in x through as NaN (a muted send passing on a bad voice). Only
+  // there (a block test, free): per frame on the audio-rate / moving paths it cost +30 % of the 8-lane kernel
+  // (bench atom/gain L8), and a gain at exactly 0 there is a moment of a ramp or a modulation, not a mute.
+  static __m256 xIfGain(__m256 x, __m256 g) noexcept {
+    return _mm256_and_ps(x, _mm256_cmp_ps(g, _mm256_setzero_ps(), _CMP_NEQ_OQ));
+  }
+
   // Audio-rate g, 8 lanes (TX.smooth: as audio1): per lane gain = g + d with the param path's residual, snapped at the
   // call's end as param8 does; a ramp holding a constant g gives param8's bits.
   template <bool accSpl, bool xSpl>
@@ -236,7 +238,7 @@ struct Gain {
     float* out = a.out[0];
     if (n == 0) return;
     bool moving = false;
-    for (uint32_t l = 0; l < 8; ++l) moving = audioPrologue(st, l, finiteOr0(g[l]), t[l], startAt(a, l), false) != 0.0f || moving;
+    for (uint32_t l = 0; l < 8; ++l) moving = audioPrologue(st, l, finiteOr0(g[l]), t[l], startAt(a, l)) != 0.0f || moving;
     const __m256 inf = _mm256_set1_ps(std::numeric_limits<float>::infinity());
     auto gAt = [&](uint32_t f) noexcept {
       const __m256 gv = _mm256_loadu_ps(g + 8 * f);
@@ -269,13 +271,20 @@ struct Gain {
     float* out = a.out[0];
     bool moving = false;
     for (uint32_t l = 0; l < 8; ++l) {
-      prepare(st, l, t[l], false);
+      prepare(st, l, t[l]);
       moving = retarget(st, l, finiteOr0(g[l]), startAt(a, l)) != 0.0f || moving;
     }
     const __m256 gv = _mm256_load_ps(st.target);
     if (!moving) {
-      for (uint32_t f = 0; f < n; ++f)
-        _mm256_storeu_ps(out + 8 * f, _mm256_fmadd_ps(xAt<xSpl>(x, f), gv, accAt<accSpl, xSpl>(acc, f)));
+      if (_mm256_movemask_ps(_mm256_cmp_ps(gv, _mm256_setzero_ps(), _CMP_EQ_OQ)) == 0) {  // no lane at 0 (the usual)
+        for (uint32_t f = 0; f < n; ++f)
+          _mm256_storeu_ps(out + 8 * f, _mm256_fmadd_ps(xAt<xSpl>(x, f), gv, accAt<accSpl, xSpl>(acc, f)));
+      } else {
+        for (uint32_t f = 0; f < n; ++f) {
+          const __m256 s = accAt<accSpl, xSpl>(acc, f);
+          _mm256_storeu_ps(out + 8 * f, _mm256_fmadd_ps(xIfGain(xAt<xSpl>(x, f), gv), gv, s));
+        }
+      }
       return;
     }
     __m256 d = _mm256_load_ps(st.d);
@@ -309,7 +318,7 @@ void gainPrologue(void* state, float g, float tau, float start) noexcept {  // R
 
 void gainAudioPrologue(void* state, float g0, float tau, float start) noexcept {  // RT-safe
   (void)detail::Gain<false>::audioPrologue(*static_cast<GainState*>(state), 0, std::isfinite(g0) ? g0 : 0.0f, tau,
-                                           start >= 0.5f, true);
+                                           start >= 0.5f);
 }
 
 }  // namespace pq::dsp

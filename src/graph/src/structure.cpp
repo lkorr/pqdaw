@@ -14,11 +14,6 @@ namespace {
 
 using namespace atom_flags;
 
-uint32_t specIndex(const AtomSignature& sig, uint32_t i) noexcept {
-  const auto n = static_cast<uint32_t>(sig.inputs.size());
-  return i < n ? i : n - 1;
-}
-
 struct Evaluator {
   const Patch& p;
   std::span<const ConstArg> args;

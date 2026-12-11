@@ -1,5 +1,6 @@
 #include "pq/tuning/edo.h"
 
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 
@@ -33,16 +34,20 @@ Edo Edo::standard12() noexcept { return Edo(12, 1.0, Rational{2}, 1200.0); }
 Val patentVal(const Edo& edo) noexcept {  // RT-safe
   Val v;
   const double stepsPerLog2 = static_cast<double>(edo.n()) / edo.log2Equave();
+  // AU.1: saturated at the int32 range (a huge n, or a tiny equave, has steps no int32 holds; the cast was UB).
+  constexpr double kLo = -2147483648.0, kHi = 2147483647.0;
   for (int i = 0; i < kValPrimeCount; ++i)
-    v.steps[i] = static_cast<int32_t>(std::llround(stepsPerLog2 * std::log2(static_cast<double>(kMonzoPrimes[i]))));
+    v.steps[i] = static_cast<int32_t>(
+        std::clamp(std::round(stepsPerLog2 * std::log2(static_cast<double>(kMonzoPrimes[i]))), kLo, kHi));
   return v;
 }
 
 std::optional<int64_t> mapToSteps(const Val& val, const Monzo& m) noexcept {  // RT-safe
   for (int i = kValPrimeCount; i < kMonzoPrimeCount; ++i)
     if (m.exps[i] != 0) return std::nullopt;
-  int64_t steps = 0;  // each term < 2^62 in magnitude and there are 11: fits in int64
-  for (int i = 0; i < kValPrimeCount; ++i) steps += static_cast<int64_t>(val.steps[i]) * m.exps[i];
+  int64_t steps = 0;  // each term fits (< 2^62 in magnitude); their sum of 11 may not (AU.1): checked
+  for (int i = 0; i < kValPrimeCount; ++i)
+    if (detail::addOverflows(steps, static_cast<int64_t>(val.steps[i]) * m.exps[i], steps)) return std::nullopt;
   return steps;
 }
 

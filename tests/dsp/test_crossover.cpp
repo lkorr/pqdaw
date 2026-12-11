@@ -274,3 +274,21 @@ TEST_CASE("MB.1 crossover: the kernel allocates nothing (RtScope)") {
           (void)decayStateFlush(Atom::Crossover, s.state.data());
         }) == 0);
 }
+
+// AU.1: one NaN / inf input sample used to latch the sections' states for good (every band NaN until a reset); now
+// the states go back to 0 at the end of the call, as the SVF's do.
+TEST_CASE("MB.1 crossover: a NaN or inf input does not latch the tree (AU.1)") {
+  constexpr size_t n = 4096;
+  for (const float bad : {std::nanf(""), INFINITY})
+    for (const float slope : {6.0f, 12.0f, 24.0f}) {
+      Split s(3, slope);
+      std::vector<float> l(n), r(n);
+      for (size_t i = 0; i < n; ++i) l[i] = r[i] = 0.5f * std::sin(0.05f * static_cast<float>(i));
+      l[100] = bad;
+      const auto o = s.run(l, r, constFreqs(n, 3), {256});
+      bool finite = true;
+      for (uint32_t b = 0; b < 6; ++b)
+        for (size_t i = 512; i < n; ++i) finite = finite && std::isfinite(o[b][i]);
+      CHECK_MESSAGE(finite, slope);
+    }
+}

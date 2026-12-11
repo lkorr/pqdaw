@@ -757,3 +757,41 @@ TEST_CASE("tuning signal: shapes are shared and their size is ~0.3·n² interval
   for (int32_t d = 0; d < 7; ++d)
     CHECK(dsp::tuningCents(tb.value().view(), d, 690.0, 1200.0, 2.0) == doctest::Approx(tuning_ref::mosCents(b, 690.0, d, 0).value()));
 }
+
+TEST_CASE("tuning signal: a node input that changes inside a block re-derives the lanes' roles, 8 lanes as 1 (AU.1)") {
+  // The 8-lane per-sample path re-derived a lane's role when its degree / equave / select changed, not its node: a
+  // lane that stopped being this node's (node 2 → 1, select 2) kept the node's pitch for the rest of the block.
+  const tun::MosParams mp = mos(7, 1200.0, 1, 0, 0.0, 700.0);
+  const tun::Tuning mt = mosTuning(mp);
+  const dsp::TuningTable tab = table(mt);
+  const dsp::TuningTableView& v = tab.view();
+  constexpr uint32_t kF = 64;
+  const tun::Mos m = tun::Mos::make(mp).value();
+  const float h0 = static_cast<float>(kRef * std::exp2(m.centsOf(1, 0) / 1200.0));
+  const Pattern pd(1.0f), pe(0.0f), pp(1200.0f), pst(0.0f), pr(static_cast<float>(kRef)), ps(2.0f);
+  std::vector<float> fh(kF * 8, h0), fc(kF * 8, static_cast<float>(1200.0 * std::log2(h0 / kRef))), gb(kF * 8, 710.0f);
+  std::vector<float> nb(kF * 8), hz(kF * 8), cents(kF * 8);
+  for (uint32_t f = 0; f < kF; ++f)
+    for (uint32_t l = 0; l < 8; ++l) nb[f * 8 + l] = f < kF / 2 ? 2.0f : 1.0f;
+  const float* ptr[10] = {pd.v, pe.v, fh.data(), fc.data(), gb.data(), pp.v, pst.v, pr.v, ps.v, nb.data()};
+  float* out[2] = {hz.data(), cents.data()};
+  dsp::KernelArgs a;
+  a.in = ptr;
+  a.out = out;
+  a.resource = &v;
+  a.frames = kF;
+  a.numIn = 10;
+  a.numOut = 2;
+  a.splMask = 0b0111100011u;  // degree, equave, period, stretch, reference, select Spl; hz, cents, generator, node blocks
+  const dsp::KernelFn fn = dsp::findKernel(dsp::Atom::TuningHz, 8, a.splMask);
+  REQUIRE(fn != nullptr);
+  {
+    pq::DenormalGuard dg;
+    fn(a);
+  }
+  CHECK(hz[0] != h0);  // node 2, select 2: this node's lane (moved by the generator)
+  uint32_t bad = 0;
+  for (uint32_t f = kF / 2; f < kF; ++f)
+    for (uint32_t l = 0; l < 8; ++l) bad += hz[f * 8 + l] != h0;  // node 1: another node's voice, unchanged
+  CHECK(bad == 0);
+}

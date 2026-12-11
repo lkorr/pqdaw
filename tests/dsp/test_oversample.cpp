@@ -274,3 +274,24 @@ TEST_CASE("oversample: bool hold repeats, any keeps every pulse") {
   REQUIRE(any.size() == 6);
   for (uint32_t k = 0; k < 6; ++k) CHECK(std::memcmp(&any[k], (k == 1 || k == 5) ? &T : &F, 4) == 0);
 }
+
+// AU.1: one NaN / inf input sample used to latch the half-band allpass memories (everything after the region NaN).
+TEST_CASE("oversample: a NaN or inf input does not latch the half-band filters (AU.1)") {
+  for (const Atom a : {Atom::OversampleUp, Atom::OversampleDown})
+    for (const uint32_t lanes : {1u, 8u})
+      for (const float bad : {std::nanf(""), INFINITY}) {
+        CAPTURE(static_cast<int>(a));
+        CAPTURE(lanes);
+        const uint32_t n = 4;
+        const bool up = a == Atom::OversampleUp;
+        const size_t frames = 2048;
+        std::vector<float> in(frames * (up ? 1 : n) * lanes);
+        for (size_t i = 0; i < in.size(); ++i) in[i] = 0.5f * std::sin(0.01f * static_cast<float>(i));
+        in[100 * lanes] = bad;
+        const auto out = runKernel(a, lanes, n, in, 64);
+        const size_t perFrame = (up ? n : 1) * lanes;
+        bool finite = true;
+        for (size_t i = 256 * perFrame; i < out.size(); ++i) finite = finite && std::isfinite(out[i]);
+        CHECK(finite);
+      }
+}

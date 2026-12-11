@@ -1,6 +1,7 @@
 #include "pq/engine/timeline.h"
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cmath>
 #include <cstring>
@@ -23,6 +24,11 @@ constexpr float kCurveEmpty[4] = {0.0f, 1.0f, 0.0f, kDefaultTimbre};
 // ---- TempoImage -----------------------------------------------------------------------------------------------
 
 TempoImage::TempoImage() : pointTick_{0}, ramps_{0} {}
+
+uint64_t TempoImage::nextSerial() noexcept {
+  static std::atomic<uint64_t> next{0};  // lint-static-ok: images are made off the audio thread
+  return next.fetch_add(1, std::memory_order_relaxed) + 1;
+}
 
 Result<std::unique_ptr<TempoImage>> TempoImage::create(std::span<const TempoPoint> tempo,
                                                        std::span<const TimeSigChange> signatures) {

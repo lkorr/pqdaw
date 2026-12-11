@@ -28,6 +28,7 @@ inline constexpr uint32_t kNone = 0xFFFFFFFFu;
 // inference may lower rate and poly); Infer means "no constraint, decided by inference (T1.3)".
 enum class Kind : uint8_t { Infer, Real, Bool };
 enum class Rate : uint8_t { Infer, Const, Param, Audio, Event };  // ordered: Const < Param < Audio
+inline constexpr Rate maxRate(Rate a, Rate b) noexcept { return a < b ? b : a; }
 enum class Poly : uint8_t { Infer, Global, Voice };
 
 inline constexpr uint16_t kWidthInfer = 0;

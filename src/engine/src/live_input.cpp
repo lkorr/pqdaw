@@ -835,8 +835,9 @@ bool LiveInput::process(const Block& b) noexcept {  // RT-safe
   // the definition); a note whose key kept its Hz is left alone. M6 review L3: held Hz-input notes are never moved
   // (raw pitches, like drawn Hz notes and their recorded identity).
   bool retuned = false;
-  if (img != seenRoute_) {
+  if (img != seenRoute_ || epoch != seenRouteEpoch_) {
     seenRoute_ = img;
+    seenRouteEpoch_ = epoch;
     if (img != nullptr)
       for (uint32_t s = 0; s < kLiveSources; ++s) {
         portCents_[s] = img->bendCents(s);

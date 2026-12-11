@@ -20,6 +20,7 @@
 
 #include "frame_table_ops.h"
 #include "frame_table_simd.h"
+#include "kaiser.h"
 #include "kernels_common.h"
 #include "pq/core/voice_tap.h"
 #include "pq/dsp/frame_table.h"
@@ -29,6 +30,8 @@
 namespace pq::dsp {
 
 namespace {
+
+using detail::besselI0;
 
 constexpr uint32_t kD = kLiveCorrHalf;
 constexpr uint32_t kRing = 2 * kD;
@@ -41,16 +44,6 @@ struct Residuals {
   float r1[kRing][kP + 1];  // [k + kD][m]: offset k + m/kP
   float r2[kRing][kP + 1];
 };
-
-double besselI0(double x) noexcept {
-  double sum = 1.0, term = 1.0;
-  for (int k = 1; k < 64; ++k) {
-    term *= (x / (2.0 * k)) * (x / (2.0 * k));
-    sum += term;
-    if (term < 1e-18 * sum) break;
-  }
-  return sum;
-}
 
 Residuals makeResiduals() noexcept {
   Residuals r{};

@@ -9,10 +9,13 @@
 #include <cstring>
 
 #include "pq/dsp/fft.h"
+#include "kaiser.h"
 
 namespace pq::dsp {
 
 namespace {
+
+using detail::besselI0;
 
 constexpr double kPi = 3.14159265358979323846;
 constexpr float kSilent = 1e-7f;
@@ -22,16 +25,6 @@ uint32_t pow2Floor(uint32_t n, uint32_t lo, uint32_t hi) noexcept {
   uint32_t p = lo;
   while (p * 2 <= n) p *= 2;
   return p;
-}
-
-double besselI0(double x) noexcept {
-  double sum = 1.0, term = 1.0;
-  const double x2 = x * x * 0.25;
-  for (int k = 1; term > sum * 1e-16; ++k) {
-    term *= x2 / (static_cast<double>(k) * k);
-    sum += term;
-  }
-  return sum;
 }
 
 float dbOf(double power, float enbw, float norm) noexcept {

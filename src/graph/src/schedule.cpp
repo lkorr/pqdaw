@@ -131,11 +131,6 @@ dsp::Atom readKernel(dsp::Atom k) noexcept {
 
 dsp::Atom writeKernel(dsp::Atom k) noexcept { return k == dsp::Atom::Z1 ? dsp::Atom::Z1Write : dsp::Atom::DelayWrite; }
 
-uint32_t specIndex(const AtomSignature& sig, uint32_t i) noexcept {
-  const auto n = static_cast<uint32_t>(sig.inputs.size());
-  return i < n ? i : n - 1;
-}
-
 uint32_t roundUpStage(int64_t s, Poly p) noexcept {
   if (s < 0) s = 0;
   const int64_t parity = p == Poly::Voice ? 1 : 0;
@@ -264,16 +259,19 @@ private:
     static const AtomId selectId = atomId("select"), muxId = atomId("mux");
     const Patch& p = P();
     std::vector<NodeIndex> stack;
-    std::vector<uint8_t> seen;
+    // A node is seen in this walk when its stamp is the walk's (AU.1: not a whole-patch clear per walk, which made the
+    // lint quadratic in patches with many oscillators).
+    std::vector<uint32_t> seen(p.nodeCount(), 0);
+    uint32_t walk = 0;
     // Whether `from` carries voice.gate as a level (iterative: any expression depth).
     auto followsGate = [&](NodeIndex from) {
       stack.assign(1, from);
-      seen.assign(p.nodeCount(), 0);
+      ++walk;
       while (!stack.empty()) {
         const NodeIndex n = stack.back();
         stack.pop_back();
-        if (n == kNone || seen[n]) continue;
-        seen[n] = 1;
+        if (n == kNone || seen[n] == walk) continue;
+        seen[n] = walk;
         const Node& nd = p.node(n);
         uint32_t first = 0;
         if (nd.kind == NodeKind::Atom) {
@@ -1452,24 +1450,10 @@ private:
 
   // A constant-valued input (state init, resources): a literal, a default, or `sr`; else an error.
   bool constInput(NodeIndex n, uint32_t i, double& v, Unit* unit = nullptr) {
-    const WireIndex w = adj_.driver[P().flatInput(n, i)];
-    if (unit) *unit = Unit::None;
-    if (w == kNone) {
-      const AtomSignature& sig = atomSignature(P().node(n).atom);
-      v = sig.inputs[specIndex(sig, i)].defaultValue;
-      return true;
-    }
-    const NodeIndex d = P().wire(w).from.node;
-    const Node& dn = P().node(d);
-    if (dn.kind == NodeKind::Const) {
-      v = P().constant(d).value();
-      if (unit) *unit = P().constant(d).unit;
-      return true;
-    }
-    if (dn.kind == NodeKind::Atom && kernelMapping(dn.atom).lowering == Lowering::Constant) {
-      v = opt_.sampleRate * factor_[d];
-      return true;
-    }
+    Unit u = Unit::None;
+    const bool known = constInputQuiet(n, i, v, u);  // (AU.1: one lookup, constInputQuiet's)
+    if (unit) *unit = u;
+    if (known) return true;
     report(n, ErrorCode::Type,
            "input '" + std::string(P().inputName(n, i)) + "' of " + label(n) +
                " must be a constant after optimisation (it sizes or selects state/tables)");

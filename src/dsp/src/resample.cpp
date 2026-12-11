@@ -13,10 +13,13 @@
 #include <vector>
 
 #include "pq/core/aligned_buffer.h"
+#include "kaiser.h"
 
 namespace pq::dsp {
 
 namespace {
+
+using detail::besselI0;
 
 constexpr uint32_t kQualities = 2;
 
@@ -33,17 +36,6 @@ std::array<std::atomic<const SincTable*>, 257> gTables[kQualities]{};
 std::vector<std::unique_ptr<Built>>& owners() {
   static std::vector<std::unique_ptr<Built>> v;  // lint-static-ok: under gMutex, off the audio thread
   return v;
-}
-
-double besselI0(double x) {
-  double sum = 1.0, term = 1.0;
-  const double q = x * x / 4.0;
-  for (int k = 1; k < 200; ++k) {
-    term *= q / (static_cast<double>(k) * k);
-    sum += term;
-    if (term < sum * 1e-17) break;
-  }
-  return sum;
 }
 
 std::vector<float> buildPrototype(const SincPrototype& pr) {

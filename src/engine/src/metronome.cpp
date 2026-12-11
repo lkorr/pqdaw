@@ -38,7 +38,7 @@ void Metronome::setLevelDb(float db) noexcept {
 
 void Metronome::clear() noexcept {  // RT-safe
   head_ = tail_ = 0;
-  tempo_ = nullptr;
+  tempoSerial_ = 0;
   expect_ = INT64_MIN;
 }
 
@@ -121,8 +121,8 @@ void Metronome::schedule(int64_t blockTime, std::span<const TransportRun> runs, 
       expect_ = INT64_MIN;
       continue;
     }
-    if (&tempo != tempo_ || r.pos != expect_) {  // a locate, a loop wrap, a new tempo map: find the beat again
-      tempo_ = &tempo;
+    if (tempo.serial() != tempoSerial_ || r.pos != expect_) {  // a locate, a loop wrap, a new tempo map: seek again
+      tempoSerial_ = tempo.serial();
       seek(tempo.tempo().firstTickAtOrAfterSample(r.pos, sampleRate), tempo, sampleRate);
     }
     // Bounded: a run of len frames holds at most len beats (each beat is at least one sample after the last).

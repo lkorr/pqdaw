@@ -67,16 +67,8 @@ inline typename S::I ringIndex(typename S::I pos, typename S::I mask, typename S
   else return S::andi(pos, mask);
 }
 
-// 4-point, 3rd-order Hermite (Catmull-Rom): interpolates between x0 (t = 0) and x1 (t = 1).
-template <class S>
-inline typename S::F hermite(typename S::F xm1, typename S::F x0, typename S::F x1, typename S::F x2,
-                             typename S::F t) noexcept {  // RT-safe
-  const auto half = S::set(0.5f);
-  const auto c1 = S::mul(half, S::sub(x1, xm1));
-  const auto c2 = S::add(S::fnma(S::set(2.5f), x0, xm1), S::fnma(half, x2, S::add(x1, x1)));
-  const auto c3 = S::fma(half, S::sub(x2, xm1), S::mul(S::set(1.5f), S::sub(x0, x1)));
-  return S::fma(S::fma(S::fma(c3, t, c2), t, c1), t, x0);
-}
+// 4-point, 3rd-order Hermite (Catmull-Rom) between x0 (t = 0) and x1 (t = 1): simd.h's.
+using simd::cubic4;
 
 // One delayed read. `pos` = ring frame of the sample being produced (its own input is never read); `rix`
 // maps a frame position to a ring float index (lane-interleaved for voice groups, plain for mono).
@@ -112,7 +104,7 @@ inline typename S::F delayTap(const float* ring, typename S::I pos, typename S::
     const auto x0 = tap(n);
     const auto x1 = tap(S::addi(n, one));
     const auto x2 = tap(S::addi(n, S::seti(2)));
-    return S::select(S::lt(d, S::set(2.0f)), S::fma(fr, S::sub(x1, x0), x0), hermite<S>(xm1, x0, x1, x2, fr));
+    return S::select(S::lt(d, S::set(2.0f)), S::fma(fr, S::sub(x1, x0), x0), cubic4<S>(xm1, x0, x1, x2, fr));
   } else {
     // First-order allpass y = c·(x0 − y1) + x1, c = (1 − Δ)/(1 + Δ), with Δ kept in [0.5, 1.5): if fr < 0.5,
     // borrow one sample from the integer part.
@@ -222,7 +214,7 @@ struct Delay {
               } else {
                 const auto x2 = S8::load(r), x1 = S8::load(r + 1), x0 = S8::load(r + 2);
                 S8::store(out + f, linearOnly ? S8::fma(frV, S8::sub(x1, x0), x0)
-                                              : hermite<S8>(S8::load(r + 3), x0, x1, x2, frV));
+                                              : cubic4<S8>(S8::load(r + 3), x0, x1, x2, frV));
               }
               continue;
             }

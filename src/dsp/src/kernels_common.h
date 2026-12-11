@@ -5,6 +5,7 @@
 
 #include <array>
 #include <bit>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <utility>
@@ -30,6 +31,26 @@ inline bool blockAny(const float* p, uint32_t count) noexcept {
   bool any = _mm256_movemask_ps(acc) != 0;
   for (uint32_t i = vecEnd; i < count; ++i) any |= std::bit_cast<uint32_t>(p[i]) != 0;
   return any;
+}
+
+// AU.1: the recursions' rule for a bad input (the SVF's, kernels_svf.cpp): a state word that is NaN, ±inf or runaway
+// (|v| > 1e30) goes back to 0 at the end of the call, so one non-finite sample does not latch a filter for good. RT-safe.
+inline void keepSane(double* w, size_t n) noexcept {
+  for (size_t i = 0; i < n; ++i) w[i] = std::fabs(w[i]) <= 1e30 ? w[i] : 0.0;
+}
+
+// True if every x[0 .. n) is finite (x·0 is NaN exactly where x is NaN or ±inf; 8 floats per step). RT-safe.
+inline bool allFinite(const float* x, uint32_t n) noexcept {
+  const __m256 zero = _mm256_setzero_ps();
+  __m256 bad = zero;
+  uint32_t i = 0;
+  for (; i + 8 <= n; i += 8) {
+    const __m256 z = _mm256_mul_ps(_mm256_loadu_ps(x + i), zero);
+    bad = _mm256_or_ps(bad, _mm256_cmp_ps(z, z, _CMP_UNORD_Q));
+  }
+  bool ok = _mm256_movemask_ps(bad) == 0;
+  for (; i < n; ++i) ok = ok && std::isfinite(x[i]);
+  return ok;
 }
 
 // ---- Element-wise driver ----------------------------------------------------------------------------------

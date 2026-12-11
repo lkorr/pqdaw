@@ -9,6 +9,8 @@
 #include <cmath>
 #include <cstring>
 
+#include "kaiser.h"
+
 namespace pq::dsp {
 
 namespace {
@@ -24,34 +26,10 @@ constexpr uint32_t kFifo = 1u << 16;     // ≥ 2 · kMaxFft + a chunk
 struct WindowSample {
   double h, dh;
 };
-double besselI0(double x) {
-  double sum = 1.0, term = 1.0;
-  const double x2 = x * x * 0.25;
-  for (int k = 1; term > sum * 1e-16; ++k) {
-    term *= x2 / (static_cast<double>(k) * static_cast<double>(k));
-    sum += term;
-  }
-  return sum;
-}
-double besselI1(double x) {
-  if (std::fabs(x) < 1e-30) return 0.0;
-  double sum = 1.0, term = 1.0;
-  const double x2 = x * x * 0.25;
-  for (int k = 1; term > sum * 1e-16; ++k) {
-    term *= x2 / (static_cast<double>(k) * static_cast<double>(k + 1));
-    sum += term;
-  }
-  return sum * x * 0.5;
-}
 WindowSample kaiser(uint32_t i, uint32_t n) {
-  constexpr double kBeta = 6.2;
-  const double denom = besselI0(kBeta);
-  const double x = 2.0 * static_cast<double>(i) / static_cast<double>(n) - 1.0;
-  const double r2 = 1.0 - x * x;
-  const double sq = std::sqrt(std::max(0.0, r2));
-  const double h = besselI0(kBeta * sq) / denom;
-  const double dh = r2 > 1e-14 ? besselI1(kBeta * sq) * (-kBeta * x / sq) * (2.0 / static_cast<double>(n)) / denom : 0.0;
-  return {h, dh};
+  WindowSample w;
+  detail::kaiserWindow(i, n, 6.2, w.h, w.dh);
+  return w;
 }
 
 }  // namespace
@@ -244,37 +222,7 @@ void Spectrogram::analyseChain(Chain& c, const float* x, double centre, float fL
   // below the leakage envelope of the frame's own strong bins describes the window, not the signal). Level l attributes
   // the block maxima up to ~2^l bins away with the deduction max(58, 36 + 20·log10 2^l) dB (power).
   {
-    static const float* const kAttn = [] {
-      static float a[24];  // lint-static-ok: filled once by kAttn's thread-safe initialiser (the analysis thread)
-      for (int l = 0; l < 24; ++l) {
-        const float ded = std::max(58.0f, 36.0f + 20.0f * std::log10(static_cast<float>(1u << l)));
-        a[l] = std::pow(10.0f, -ded / 10.0f);
-      }
-      return a;
-    }();
-    float* mp = maskP_.data();
-    float* ml = maskLvl_.data();
-    std::fill_n(mp, bins, 0.0f);
-    std::copy_n(bp, bins, ml);
-    uint32_t nb = bins;
-    for (int l = 0;; ++l) {
-      const float attn = kAttn[l];
-      for (uint32_t k = 0; k < bins; ++k) {
-        const uint32_t j = k >> l;
-        float m = ml[j];
-        if (j > 0) m = std::max(m, ml[j - 1]);
-        if (j + 1 < nb) m = std::max(m, ml[j + 1]);
-        mp[k] = std::max(mp[k], m * attn);
-      }
-      if (nb == 1) break;
-      const uint32_t nb2 = (nb + 1) / 2;
-      for (uint32_t j = 0; j < nb2; ++j) {
-        const float a = ml[2 * j];
-        const float b = 2 * j + 1 < nb ? ml[2 * j + 1] : 0.0f;
-        ml[j] = a > b ? a : b;
-      }
-      nb = nb2;
-    }
+    detail::leakageMask(bp, bins, maskP_.data(), maskLvl_.data());
   }
   const float tTol = cfg_.consensus * static_cast<float>(hop_);
   const float* mp = maskP_.data();

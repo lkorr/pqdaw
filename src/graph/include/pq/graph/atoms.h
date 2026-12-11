@@ -100,6 +100,12 @@ struct AtomSignature {
   uint32_t fixedOutputs() const noexcept;
 };
 
+// The PortSpec index of input i (a variadic atom's last spec repeats).
+inline uint32_t specIndex(const AtomSignature& sig, uint32_t i) noexcept {
+  const auto n = static_cast<uint32_t>(sig.inputs.size());
+  return i < n ? i : n - 1;
+}
+
 class AtomRegistry {
 public:
   // The built-in table. Constructed once (thread-safe static), immutable afterwards.

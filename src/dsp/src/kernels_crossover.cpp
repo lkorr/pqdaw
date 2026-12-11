@@ -293,6 +293,7 @@ void crossoverKernel(const KernelArgs& a) noexcept {  // RT-safe
     case CrossoverSlope::Db12: runSlope<CrossoverSlope::Db12>(st, bands, a); break;
     case CrossoverSlope::Db24: runSlope<CrossoverSlope::Db24>(st, bands, a); break;
   }
+  keepSane(&st.ic[0][0], sizeof(st.ic) / sizeof(double));  // AU.1: a NaN / inf input does not latch the tree
 }
 
 constexpr size_t kIcWords = sizeof(CrossoverState::ic) / sizeof(double);

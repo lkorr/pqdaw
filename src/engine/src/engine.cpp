@@ -146,7 +146,7 @@ void Engine::onClipThreads(void* self, uint32_t threads) {  // non-RT, the audio
 
 void Engine::setWorkers(AudioWorkers* workers) {  // MT.1, non-RT (the audio thread not running)
   workers_ = workers != nullptr ? workers : testWorkers_.get();
-  if (program_) program_->setWorkers(workers, true);  // PX.3: the device's pool (a deadline)
+  if (program_) program_->setWorkers(workers_, true);  // PX.3: the device's pool (a deadline); AU.1: or the fallback
 }
 
 bool Engine::post(const TransportCommand& c) noexcept {  // UI thread (wait-free push + wake hook)

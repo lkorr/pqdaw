@@ -179,8 +179,13 @@ public:
   // The tempo segment containing t: [*from, *to) (to = INT64_MAX for the last one); true when its BPM is constant.
   // RT-safe.
   bool segmentAt(Ticks t, Ticks* from, Ticks* to) const noexcept;
+  // AU.1: a number unique to each image made (a copy keeps it: the same maps). Caches key on it, not on the address:
+  // a freed image's address can come back for the next one. RT-safe.
+  uint64_t serial() const noexcept { return serial_; }
 
 private:
+  static uint64_t nextSerial() noexcept;  // off the audio thread (where images are made)
+  uint64_t serial_ = nextSerial();
   TempoMap tempo_;
   TimeSigMap sig_;
   std::vector<Ticks> pointTick_;   // segment starts

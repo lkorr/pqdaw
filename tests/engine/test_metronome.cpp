@@ -430,3 +430,46 @@ TEST_CASE("metronome (M6 review L9): after the latency drops, every beat still c
   for (size_t k = 0; k < c.size(); ++k) CHECK(c[k].frame == want[k]);
   CHECK(m.stats().dropped == 0);
 }
+
+// AU.1: the beat cache was kept while the TempoImage had the same address and the run continued where the last ended.
+// Images swapped while the transport is stopped are freed under it, and the next one can be allocated at the old
+// address (here: placed there): Continue then kept the old meter. The cache now keys on the image's serial.
+TEST_CASE("metronome: a new tempo image at the old one's address re-seeks the beats (AU.1)") {
+  e::Metronome m(kSr);
+  m.setEnabled(true);
+  m.setLevelDb(0.0f);  // (clicks() tells an accent by its level)
+  const e::CountInState none;
+  alignas(e::TempoImage) unsigned char at[sizeof(e::TempoImage)];
+  auto a = tempo({{0, 120.0, pq::TempoCurve::Step}});  // 4/4: a bar is 96000 samples
+  auto* img = new (at) e::TempoImage(*a);
+  std::vector<float> out(192000, 0.0f);
+  float* ch0[1] = {out.data()};
+  const e::TransportRun r0{0, 96000, 0, e::TransportRun::Song};
+  m.schedule(0, std::span<const e::TransportRun>(&r0, 1), *img, none, kSr, 0, true);
+  m.render(0, 96000, ch0, 1);
+  img->~TempoImage();
+  auto b = tempo({{0, 120.0, pq::TempoCurve::Step}}, {{0, {3, 4}}});  // 3/4: bars at 0, 72000, 144000
+  img = new (at) e::TempoImage(*b);
+  float* ch1[1] = {out.data() + 96000};
+  const e::TransportRun r1{0, 96000, 96000, e::TransportRun::Song};  // Continue from where the last run ended
+  m.schedule(96000, std::span<const e::TransportRun>(&r1, 1), *img, none, kSr, 0, true);
+  m.render(96000, 96000, ch1, 1);
+  img->~TempoImage();
+  const auto c = clicks(out);
+  REQUIRE(c.size() == 8);
+  for (size_t k = 0; k < c.size(); ++k) {
+    CAPTURE(c[k].frame);
+    CHECK(c[k].frame == static_cast<int64_t>(k) * 24000);
+    CHECK(c[k].accent == (c[k].frame == 0 || c[k].frame == 144000));
+  }
+}
+
+// AU.1 (engine audit L1): the device's pool going away (setWorkers(nullptr) on a stream stop) hands the program the
+// engine's fallback pool (the test builds' chaos pool), as setProgram and endOffline do, not nullptr.
+TEST_CASE("engine: setWorkers(nullptr) gives the program the engine's fallback pool (AU.1)") {
+  auto r = makeRig(silentProject());
+  r->en->setWorkers(nullptr);
+  REQUIRE(r->en->program() != nullptr);
+  CHECK(r->en->workers() != nullptr);  // (test builds: the chaos pool)
+  CHECK(r->en->program()->workers() == r->en->workers());
+}

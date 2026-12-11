@@ -9,6 +9,7 @@
 #include <cstring>
 #include <limits>
 
+#include "hash.h"
 #include "kernels_common.h"
 
 namespace pq::dsp {
@@ -195,13 +196,7 @@ uint32_t delayCapacity(uint32_t maxDelay) noexcept {
 
 // Seeds for the noise lanes: well-mixed and distinct for every (seed, lane).
 uint32_t mixSeed(uint32_t seed, uint32_t lane) noexcept {
-  uint32_t x = seed ^ (0x9E3779B9u * (lane + 1u));
-  x ^= x >> 16;
-  x *= 0x7feb352du;
-  x ^= x >> 15;
-  x *= 0x846ca68bu;
-  x ^= x >> 16;
-  return x;
+  return detail::lowbias32(seed ^ (0x9E3779B9u * (lane + 1u)));
 }
 
 }  // namespace
@@ -299,10 +294,9 @@ LaneStateInfo laneStateInfo(Atom a) noexcept {  // RT-safe
     case Atom::WavetableLive: return {LaneState::PerLane, static_cast<uint32_t>(offsetof(WavetableLiveState, generation))};
     case Atom::WavetableShape:
       return {LaneState::PerLane, static_cast<uint32_t>(offsetof(WavetableShapeState, generation))};
-    // gain / gain_add: target, d, tau, r, started are [8] arrays; rpow / r8 cache lane 0's powers for the 1-lane path
-    // only.
+    // gain / gain_add: target, d, tau, r, started: [8] arrays only.
     case Atom::Gain:
-    case Atom::GainAdd: return {LaneState::PerLane, static_cast<uint32_t>(offsetof(GainState, rpow))};
+    case Atom::GainAdd: return {LaneState::PerLane, static_cast<uint32_t>(sizeof(GainState))};
     // TX.smooth: target, inc, rem, started per lane; `active` is the group's (this block's call wrote the output).
     case Atom::ParamRamp: return {LaneState::PerLane, static_cast<uint32_t>(offsetof(ParamRampState, active))};
     // EQ.1 / EQ.1b: [8] arrays only, its size set by its sections (shared values replicated per lane).
@@ -609,6 +603,11 @@ bool rangeOf(Atom a, const ValueRange* in, uint32_t numIn, ValueRange& out) noex
   return true;
 }
 
+float delayMaxFloat(uint32_t maxDelay) noexcept {  // (the oldest taps past the headroom wrap onto frames just written)
+  const float f = static_cast<float>(maxDelay);
+  return static_cast<uint64_t>(f) > maxDelay ? std::nextafter(f, 0.0f) : f;
+}
+
 uint32_t maxDelayFramesLimit(uint32_t lanes) noexcept {
   const size_t l = lanes == kGroupLanes ? kGroupLanes : 1u;
   return static_cast<uint32_t>(kMaxDelayRingBytes / sizeof(float) / l) - kRingHeadroom;
@@ -727,7 +726,7 @@ void initState(Atom a, void* state, const StateInit& init) noexcept {  // RT-saf
       s.capacity = delayCapacity(maxDelay);
       s.mask = s.capacity - 1;
       s.writePos = 0;
-      s.maxDelay = static_cast<float>(maxDelay);
+      s.maxDelay = delayMaxFloat(maxDelay);
       break;
     }
     case Atom::SampleReadLinear:

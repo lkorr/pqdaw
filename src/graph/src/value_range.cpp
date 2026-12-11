@@ -106,11 +106,6 @@ const Ids& ids() {
   return k;
 }
 
-uint32_t specIndex(const AtomSignature& sig, uint32_t i) noexcept {
-  const auto n = static_cast<uint32_t>(sig.inputs.size());
-  return i < n ? i : n - 1;
-}
-
 }  // namespace
 
 // An operand of a sum: its range and, when it is a product the JIT may contract into the sum's fma, the factors.

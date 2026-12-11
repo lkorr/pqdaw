@@ -205,3 +205,51 @@ TEST_CASE("VP.11 MtsOutput: the reader never sees a half-written table") {
   CHECK(seen > 0);
   CHECK(torn == 0);
 }
+
+// AU.1: the audio thread knew a new image by its address. While the device is stopped collect(true) frees every retired
+// image, the last one it saw included, and the next image can be allocated at that address: it was taken for the old
+// one and its tables never written. The allocator decides the address, so the test makes images until one lands on the
+// old address (holding each miss, so the freed block is eventually the one left).
+TEST_CASE("VP.11 MtsTables: a new image at a freed image's address is still a new image (AU.1)") {
+  auto out = std::make_shared<eng::MtsOutput>();
+  eng::MtsTables m(out);
+  auto staticTable = [](double a4) {
+    eng::MtsTableDesc s;
+    s.table = 2;
+    for (int k = 0; k < 128; ++k) s.keys[k].hz = a4 * std::exp2((k - 69) / 12.0);
+    return s;
+  };
+  auto x = std::make_unique<eng::MtsTableImage>();
+  x->tables = {staticTable(440.0)};
+  const void* xAt = x.get();
+  m.publish(std::move(x));
+  const std::vector<float> params;
+  process(m, params);
+  eng::MtsOutput::Table got;
+  out->read(2, got);
+  REQUIRE(got.hz[69] == 440.0);
+  m.publish(std::make_unique<eng::MtsTableImage>());  // never processed (the device is stopped)
+  m.collect(true);                                     // frees x
+  // Images held (each takes another free block of the size class) until one is at x's old address.
+  std::vector<std::unique_ptr<eng::MtsTableImage>> held;
+  bool hit = false;
+  for (int k = 0; k < 100000 && !hit; ++k) {
+    auto z = std::make_unique<eng::MtsTableImage>();
+    if (z.get() != xAt) {
+      held.push_back(std::move(z));
+      continue;
+    }
+    hit = true;
+    z->tables = {staticTable(430.0)};
+    m.publish(std::move(z));
+  }
+  held.clear();
+  if (!hit) {
+    MESSAGE("no image landed on the freed address: nothing to check on this heap");
+    return;
+  }
+  process(m, params);
+  out->read(2, got);
+  CHECK(got.hz[69] == 430.0);
+  m.collect(true);
+}

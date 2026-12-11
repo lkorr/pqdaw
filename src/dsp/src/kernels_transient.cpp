@@ -122,6 +122,7 @@ void transientKernel(const KernelArgs& a) noexcept {  // RT-safe
   }
   _mm_store_pd(st.s1, s1), _mm_store_pd(st.s2, s2), _mm_store_pd(st.env1, env1), _mm_store_pd(st.pk, pk);
   _mm_store_pd(st.x, X), _mm_store_pd(st.env2, env2), _mm_store_pd(st.y, Y), _mm_store_pd(st.cnt, cnt);
+  keepSane(st.s1, kDecayWords);  // AU.1: a NaN / inf input does not latch the detector (it would never bang again)
   st.armed = armed, st.since = since;
 }
 
