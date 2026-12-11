@@ -196,7 +196,9 @@ TEST_CASE("matrix loop: every N and stage count with the cable at one N — repe
         Circuit c(ids);
         build(c, n, n, Times::Pack, stages);
         s.place(c.set);
-        const Out o = play(s);
+        // BR.AC: the Matrix's longest delay is Smear at every N (default 8 ms; × 2 per stage), so at 3 or 4 stages a round
+        // trip is up to 17.5 + 56 ms: twice the render for the tail to fall below the check's 0.2 %.
+        const Out o = play(s, false, false, stages > 2 ? 2 * kFrames : kFrames);
         CHECK(o.cut.empty());
         CHECK(loopRatio(o, true) == doctest::Approx(kExact).epsilon(0.002));
       }
@@ -206,7 +208,7 @@ TEST_CASE("matrix loop: every N and stage count with the cable at one N — repe
         Circuit c(ids);
         build(c, n, n, Times::Spread, stages);
         s.place(c.set);
-        const Out o = play(s);
+        const Out o = play(s, false, false, stages > 2 ? 2 * kFrames : kFrames);
         CHECK(o.cut.empty());
         const double r = loopRatio(o, true);
         CHECK(r > 1.3);
