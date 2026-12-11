@@ -3851,3 +3851,9 @@ Per display (how it was drawn → what was wrong → what changed):
 - The VCA's knob is set to × 0 and your cable is at depth 1, so the result is cable × your signal (a real VCA). Before,
   a VCA from Z sits at × 1; check whether you'd rather have × 1 + your signal (Q?-BR.AB-a).
 - Only cables started from an output drop on cables; a backwards cable (W from an input) does not.
+## BR.AA · 2026-12-10 tickets (Imager Scale, pitch arrows, Matrix primes, Math impulse)
+- Stereo Imager: drag a cable from an LFO onto the Scale slider — it should get a ring and the image should sweep with
+  no clicks or "recompile" (Scale is a value block now; between the 25 % grid scales the filters are blended).
+- Phase Accumulator on the canvas: click the Pitch arc, then Down / Up (a semitone) and Shift+Down / Up (an octave).
+- Matrix / Reverb: delays are now prime multiples of Smear / 53 — listen to a Room / Hall / Plate tail for colour.
+- Math `X + y[-1] * B`: the Impulse view now shows X → Out (B^n) and stays still while audio plays.
