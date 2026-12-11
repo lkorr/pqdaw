@@ -1674,18 +1674,19 @@ are hoisted to the Control region, rate inference crosses module boundaries):
    render checks in playback / timeline that would need re-checking): a task of its own (each check opted out or
    re-based), left for a follow-up.
 
-### After (release, same load: the other worktree and this one's check build running; ratio meta / stock)
+### After: watched taps (release; svf / tone / vca / delay / follower rows under the same load as "before" plus this
+worktree's check build, saturator / lfo / chain re-measured on a quieter machine; ratio meta / stock)
 
 | pair | const 1v / 8v / 16v | moving 1v / 8v / 16v | audio 1v / 8v / 16v |
 |---|---|---|---|
 | svf_lp | 0.55 – 0.68 / 0.31 – 0.73 / 0.83 | 0.71 / 0.78 / 0.56 | 0.18 / 0.11 / 0.09 |
 | tone | 0.44 – 0.56 / ≤ 0.68 / 0.55 | 2.86 / 2.77 / 4.32 | 0.46 / 0.67 / 0.30 |
 | vca_mix | < 2 ns both (noise) | 1.08 / 1.07 / 1.01 | 1.20 / 0.99 / 0.80 |
-| saturator | 0.60 / 0.75 / ≤ 1 | 0.99 / 0.93 / 0.95 | 0.64 / 0.67 / 0.41 |
+| saturator | 2.06 / 1.74 / 2.41 | 1.45 / 1.33 / 1.34 | 1.42 / 1.73 / 1.68 |
 | delay_fb | 0.30 / 0.23 / 0.11 | 0.49 / 0.54 / 0.50 | — |
 | follower | ≤ 1 / 0.76 / 0.38 | 2.86 / 2.13 / 4.08 | 0.40 / 0.38 / 0.38 |
-| lfo | 1.45 – 2.00 / 1.01 / 1.47 | 0.88 / 0.85 / 0.39 | 1.71 / 2.25 / 0.99 |
-| chain (12 modules) | 0.10 / 0.24 / 0.37 | 0.96 / 0.71 / 0.57 | — |
+| lfo | 1.64 / 1.80 / 1.34 | 0.75 / 0.80 / 0.40 | 2.21 / 2.80 / 2.82 |
+| chain (12 modules) | 0.65 / 0.57 / 0.53 | 1.02 / 0.94 / 0.66 | — |
 
 Rows above the bar, with the measured reason:
 - **tone / follower, moving** (2 – 4×): not the Math side's code — the stock `follow` takes its time constants without a
@@ -1695,11 +1696,15 @@ Rows above the bar, with the measured reason:
   the moving difference is the smoothing the Math side has and `follow` lacks (2e-3 of the signal). What it would take:
   cheaper ramp mode for a stage where one ramp of many moves (hold only the ramps the moving units read; keep the
   others' patterns) — a TX.smooth change, not JF.1's.
-- **lfo, const / audio** (1.0 – 2.3×, 3 – 9 ns / frame): the Math phase accumulator `frac(y[−1] + A / sr)` is a
-  per-sample loop whose chain is add → floor → sub (≈ 16 cycles a frame), the phasor's a 32-bit integer add. What it
-  would take: a range-specialised frac (x ∈ [0, 2) from loop range facts: x − (x ≥ 1), one compare + sub + blend), which
-  needs range facts propagated around feedback loops in the optimiser.
+- **saturator** (1.3 – 2.4×, ≈ 5 – 17 ns / frame more): its `tanh` is exact — an SVML call per frame per voice group —
+  where the Saturator uses `fast_tanh`. What it would take: the audio-rate tier above (measured 0.60 – 0.75× with it),
+  landed with the exact-form checks of other tasks re-based.
+- **lfo, const / audio** (1.3 – 2.8×, 3 – 6 ns / frame): `sin(2π·phase)` exact (SVML per frame; the stock `sine` is an
+  inline polynomial — the tier above) and the Math phase accumulator `frac(y[−1] + A / sr)`, a per-sample loop whose
+  chain is add → floor → sub (≈ 16 cycles a frame) where the phasor adds a 32-bit integer. What it would take: the tier,
+  and a range-specialised frac (x ∈ [0, 2) from loop range facts: x − (x ≥ 1)), which needs range facts propagated
+  around feedback loops in the optimiser.
 - **vca_mix** cells are under 2 ns / frame on both sides (the same three atoms after lowering): noise.
-Compile latency: the 12-module chain builds (interpreted image, JIT image, 300 warm blocks) in 78 – 141 ms. MO corpus:
-tests/jit/test_math_corpus.cpp passes unchanged (the shaper's / audio-rate rows now take the fast tier, within their
-tolerances).
+Compile latency: the 12-module chain builds (interpreted image, JIT image, 300 warm blocks) in 53 – 141 ms. MO corpus:
+untouched (no optimiser change landed; tests/jit/test_math_corpus.cpp passes). Ship numbers not recorded (the shared
+machine's load: two other builds most of the run); the A/B above is interleaved per cell.
