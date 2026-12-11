@@ -37,10 +37,7 @@ int main(int argc, char** argv) {
     else if (a == "--release" && i + 1 < argc) releaseS = std::atof(argv[++i]);
     else if (a == "--parallel") parallel = true;
   }
-  auto lib = app::loadDeviceLibrary();
-  doc::LoadOptions lo;
-  if (lib.ok()) lo.devices = lib->get();
-  auto loaded = doc::loadProject(dir, lo);
+  auto loaded = doc::loadProject(dir);
   if (!loaded) {
     std::fprintf(stderr, "%s\n", loaded.error().message.c_str());
     return 3;
