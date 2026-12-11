@@ -117,7 +117,15 @@ set(ZSTD_BUILD_TESTS OFF)
 set(ZSTD_BUILD_SHARED OFF)
 set(ZSTD_BUILD_STATIC ON)
 set(ZSTD_LEGACY_SUPPORT OFF)
+set(ZSTD_MULTITHREAD_SUPPORT OFF)
 FetchContent_MakeAvailable(zstd)
+# SZ.1: nothing in pqdaw compresses with zstd; only LLVM's Support library links it (llvm::compression, which the JIT
+# never calls). Keep the fast strategy and drop the other block compressors (zstd maps a level to the nearest
+# compiled-in strategy), ~250 KB of code.
+target_compile_definitions(libzstd_static PRIVATE
+  ZSTD_EXCLUDE_DFAST_BLOCK_COMPRESSOR ZSTD_EXCLUDE_GREEDY_BLOCK_COMPRESSOR ZSTD_EXCLUDE_LAZY_BLOCK_COMPRESSOR
+  ZSTD_EXCLUDE_LAZY2_BLOCK_COMPRESSOR ZSTD_EXCLUDE_BTLAZY2_BLOCK_COMPRESSOR ZSTD_EXCLUDE_BTOPT_BLOCK_COMPRESSOR
+  ZSTD_EXCLUDE_BTULTRA_BLOCK_COMPRESSOR)
 if(NOT TARGET zstd::libzstd_static)
   add_library(zstd::libzstd_static ALIAS libzstd_static)
 endif()
@@ -144,6 +152,7 @@ pq_fetch_declare(SDL3
   URL      https://github.com/libsdl-org/SDL/releases/download/release-3.4.18/SDL3-3.4.18.tar.gz
   URL_HASH SHA256=9c75cf16330322c217dedd2e0609f1124f1b54b8633e763467b4684d0f4334a3
   DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+  PATCH_COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_LIST_DIR}/patches/sdl3_no_dynapi.cmake  # SZ.1: no dynamic API
   EXCLUDE_FROM_ALL)
 set(SDL_SHARED OFF)
 set(SDL_STATIC ON)
@@ -160,6 +169,9 @@ set(SDL_JOYSTICK OFF)
 set(SDL_HAPTIC OFF)
 set(SDL_HIDAPI OFF)
 set(SDL_SENSOR OFF)
+# SZ.1: windows only ever get a Vulkan surface (plugin editors' OpenGL is the plugin's own, not SDL's).
+set(SDL_OPENGL OFF)
+set(SDL_OPENGLES OFF)
 FetchContent_MakeAvailable(SDL3)
 
 # --- VulkanMemoryAllocator (MIT): GPU memory for the ui renderer ------------------------------
@@ -242,6 +254,9 @@ set(FT_ENABLE_ERROR_STRINGS OFF)
 set(SKIP_INSTALL_ALL ON)
 FetchContent_MakeAvailable(freetype)
 set_target_properties(freetype PROPERTIES SYSTEM ON)  # its headers are consumed as external (no /W4 /WX)
+# SZ.1: register only the modules pqdaw's TrueType fonts need (cmake/freetype/pq_ftmodule.h); the linker drops the rest.
+target_include_directories(freetype PRIVATE ${CMAKE_CURRENT_LIST_DIR}/freetype)
+target_compile_definitions(freetype PRIVATE "FT_CONFIG_MODULES_H=\"pq_ftmodule.h\"")
 # FreeType adds a Windows version resource (ftver.rc) even to the static library, where it is useless, and
 # rc.exe rejects the command line Ninja generates for it here (RC1107). Drop it.
 get_target_property(_pq_ft_srcs freetype SOURCES)
@@ -261,7 +276,11 @@ pq_fetch_declare(harfbuzz
 FetchContent_MakeAvailable(harfbuzz)
 add_library(pq_harfbuzz STATIC ${harfbuzz_SOURCE_DIR}/src/harfbuzz.cc)
 target_include_directories(pq_harfbuzz SYSTEM PUBLIC ${harfbuzz_SOURCE_DIR}/src)
-target_compile_definitions(pq_harfbuzz PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+# SZ.1: HB_LEAN drops the APIs pqdaw never calls (serialisation, glyph names, metrics, math, colour, drawing,
+# variations: Inter is a static font); HB_NO_AAT the Apple shaping tables (Inter has no morx/kerx). OpenType GSUB /
+# GPOS shaping, which is all text.cpp uses, is unchanged. Not HB_MINI / HB_OPTIMIZE_SIZE: those also drop fallback
+# shaping or trade shaping speed for size.
+target_compile_definitions(pq_harfbuzz PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN HB_LEAN HB_NO_AAT)
 target_compile_options(pq_harfbuzz PRIVATE /bigobj /W0 /utf-8)
 
 # --- dr_libs (public domain or MIT-0): dr_wav, dr_flac, dr_mp3 for pq_media (T5.1) ----------------------------
