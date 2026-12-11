@@ -1,6 +1,8 @@
 // MX.7a: the `trace_tap` atom through whole images — n signals (n = 1, 3, 4, 8, 27, plus a clock in channel 0) written
 // into ONE ring and read back sample-aligned, on the interpreter and on the JIT (the same frames, bit for bit); a
-// param-rate signal repeated; unwatched nothing is written; RtScope on every process().
+// param-rate signal repeated; unwatched nothing is written; RtScope on every process(). JF.1 (graph/schedule.h "Watched
+// taps"): what only feeds a tap is watched — it runs only while the tap is read — and a tap read from a block on gets
+// exactly that block's frames (no block its feeders skipped).
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -72,12 +74,15 @@ struct Run {
 };
 
 // Renders kN frames in blocks of `block` into a ring of `ringCh` channels and reads every channel back.
-Run render(int backend, const Compiled& c, uint32_t n, uint32_t ringCh, uint32_t block, uint32_t frames, bool watched) {
+// JF.1: watchFrom: the reader registers before the first block at or after that frame.
+Run render(int backend, const Compiled& c, uint32_t n, uint32_t ringCh, uint32_t block, uint32_t frames, bool watched,
+           uint32_t watchFrom = 0) {
   pq::TapRing ring(ringCh, 8192, 64);
   std::vector<pq::TapRing*> taps = {nullptr, &ring};
   eng::Resources res;
   res.signalTaps = taps;
-  if (watched) ring.addReader();
+  bool reading = watched && watchFrom == 0;
+  if (reading) ring.addReader();
   auto img = buildImage(backend, c.sched, res);
   REQUIRE_MESSAGE(img.ok(), (img.ok() ? "" : img.error().message));
   const eng::ImageInterface& face = (*img)->io();
@@ -89,6 +94,10 @@ Run render(int backend, const Compiled& c, uint32_t n, uint32_t ringCh, uint32_t
   for (auto& v : out) outP.push_back(v.data());
   Run r;
   for (uint32_t t0 = 0; t0 < frames; t0 += block) {
+    if (watched && !reading && t0 >= watchFrom) {
+      ring.addReader();
+      reading = true;
+    }
     for (size_t s = 0; s < in.size(); ++s) {
       const uint32_t ord = face.globalIn[s].ordinal;  // 0: the clock, 1 + i: signal i
       for (uint32_t f = 0; f < block; ++f) in[s][f] = ord == 0 ? clockAt(t0 + f) : signalAt(ord - 1, t0 + f);
@@ -110,7 +119,7 @@ Run render(int backend, const Compiled& c, uint32_t n, uint32_t ringCh, uint32_t
   r.ch.assign(ringCh, std::vector<float>(static_cast<size_t>(r.written)));
   for (uint32_t k = 0; k < ringCh && r.written > 0; ++k)
     REQUIRE(ring.read(k, 0, static_cast<uint32_t>(r.written), r.ch[k].data()) == r.written);
-  if (watched) ring.removeReader();
+  if (reading) ring.removeReader();
   return r;
 }
 
@@ -186,4 +195,59 @@ TEST_CASE("trace_tap (MX.7a): more signals than dsp::kTraceTapMaxChannels do not
   so.sampleRate = 48000.0;
   auto s = schedule(opt.value(), so);
   CHECK_FALSE(s.ok());
+}
+
+TEST_CASE("JF.1 watched taps: the ops that only feed a tap are watched; a tap read from a block on gets that block's frames") {
+  // The schedule: s_i * k + c feed only the tap (watched, bit 0); y = c does not.
+  const Compiled c = compileText(patchText(3, false));
+  REQUIRE(c.sched.watches.size() == 1);
+  REQUIRE(c.sched.watchOf.size() == c.sched.ops.size());
+  uint32_t watched = 0;
+  for (uint32_t i = 0; i < c.sched.ops.size(); ++i) {
+    const auto& op = c.sched.ops[i];
+    if (c.sched.watchOf[i] == 0) continue;
+    CHECK(c.sched.watchOf[i] == 1u);
+    CHECK(op.state == pq::graph::kNone);
+    ++watched;
+  }
+  CHECK(watched >= 4);  // the tap and its three feeders at least
+  // Both backends: unwatched for 5 blocks (the feeders skipped), then read: every frame from there is right.
+  constexpr uint32_t kBlock = 64, kFrames = 64 * 12, kFrom = 64 * 5;
+  Run runs[2];
+  for (int backend = 0; backend < 2; ++backend) {
+    CAPTURE(backend);
+    runs[backend] = render(backend, c, 3, 4, kBlock, kFrames, true, kFrom);
+    const Run& r = runs[backend];
+    CHECK(r.violations == 0);
+    REQUIRE(r.written == kFrames - kFrom);
+    uint32_t wrong = 0;
+    for (uint32_t k = 0; k < kFrames - kFrom; ++k) {
+      const uint32_t f = kFrom + k;
+      wrong += r.ch[0][k] != clockAt(f);
+      for (uint32_t i = 0; i < 3; ++i) wrong += r.ch[i + 1][k] != signalAt(i, f) * static_cast<float>(i + 1) + clockAt(f);
+    }
+    CHECK(wrong == 0);
+  }
+}
+
+TEST_CASE("JF.1 watched taps: a voice signal's reducer into a tap is watched; one that is also heard is not") {
+  const Compiled c = compileText(
+      R"(patch T {
+  in x : audio voice
+  out y : audio
+  out z : audio voice
+  z = x
+  y = voice_sum(x * 3)
+  t = trace_tap(1, x * 2, x * 3)
+}
+)");
+  REQUIRE(c.sched.watches.size() == 1);
+  REQUIRE(c.sched.watchOf.size() == c.sched.ops.size());
+  uint32_t watchedReducers = 0, heardReducers = 0;
+  for (uint32_t i = 0; i < c.sched.ops.size(); ++i) {
+    if (c.sched.ops[i].kind != pq::graph::OpKind::Reduce) continue;
+    (c.sched.watchOf[i] != 0 ? watchedReducers : heardReducers) += 1;
+  }
+  CHECK(watchedReducers >= 1);  // x * 2's sum feeds only the tap
+  CHECK(heardReducers >= 1);    // x * 3's sum is y too (shared: CSE) — it always runs
 }

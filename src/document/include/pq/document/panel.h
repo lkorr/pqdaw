@@ -262,7 +262,8 @@ bool panelBinds(const Panel& p, DeviceId d) noexcept;
 // single tap may take (the first two of their blocks). One trace tap per first signal: a second element starting at the
 // same output with other traces gets none — elements that show different slots of one tap bind the SAME signals in the
 // same order and choose their slot by style (the trace scope's `trace` / `slot`). Unwatched it costs what one
-// Oscilloscope's tap does (one relaxed load per block), whatever n.
+// Oscilloscope's tap does (one relaxed load per block), whatever n — JF.1: and so does what only feeds it (the voice
+// sums that bring a per-voice signal to the tap run only while it is read: graph/schedule.h "Watched taps").
 inline constexpr size_t kMaxTraceSignals = 27;  // 26 variables + Out (beat + 27 ≤ dsp::kTraceTapMaxChannels)
 enum class ElementTap : uint8_t { None, Voice, Signal };
 ElementTap elementTap(std::string_view kind) noexcept;

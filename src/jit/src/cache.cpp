@@ -142,7 +142,7 @@ static_assert(sizeof(g::StateTag) == 8, "graph::StateTag changed: update codegen
 static_assert(sizeof(dsp::StateInit) == 40, "dsp::StateInit changed: update codegenDigest");
 static_assert(sizeof(g::StateEntry) == 80, "graph::StateEntry changed: update codegenDigest");
 static_assert(sizeof(g::StateLayout) == 48, "graph::StateLayout changed: update codegenDigest");
-static_assert(sizeof(g::Schedule) == 648 + sizeof(g::SleepPlan), "graph::Schedule changed: update codegenDigest");
+static_assert(sizeof(g::Schedule) == 696 + sizeof(g::SleepPlan), "graph::Schedule changed: update codegenDigest");
 static_assert(sizeof(g::LoopBound) == 8, "graph::LoopBound changed: update codegenDigest");  // FD.1b
 static_assert(sizeof(g::Branch) == 12, "graph::Branch changed: update codegenDigest");  // TX.uniform-branch
 static_assert(sizeof(g::Ramp) == 24, "graph::Ramp changed: update codegenDigest");
@@ -273,6 +273,10 @@ Key codegenDigest(const g::Schedule& s, const HostLayout& L, uint32_t hostSlots)
   h.put(s.branches.size());
   for (const g::Branch& x : s.branches) h.put(x.op), h.put(x.region), h.put(x.parent);
   h.putU32s(s.guardOf);
+  // JF.1: the watched taps (codegen branches around the calls that feed them).
+  h.putU32s(s.watches);
+  h.put(s.watchOf.size());
+  for (const uint64_t m : s.watchOf) h.put(m);
   h.put(L.sideSlotGlobal), h.put(L.sideSlotVoice), h.put(L.sideVoiceStride);
   h.put(L.sleepOff);
   h.put(L.meterOff), h.put(L.meterFlagOff);  // T4.5

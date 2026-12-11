@@ -982,6 +982,10 @@ bool ImageHost::outCopy(const g::Schedule& s, const g::OutputRef& o, uint32_t sl
 }
 
 bool ImageHost::stages(const g::Schedule& s) {
+  // JF.1: the watched taps' rings (graph/schedule.h "Watched taps").
+  watchTaps_.clear();
+  for (const uint32_t i : s.watches)
+    watchTaps_.push_back(i < s.ops.size() ? static_cast<const TapRing*>(resource(dsp::Resource::SignalTap, s.ops[i].resource)) : nullptr);
   for (const g::Stage& st : s.stages) {
     StageRun sr;
     sr.voice = st.poly == g::Poly::Voice;
@@ -1755,6 +1759,12 @@ bool ImageHost::begin(const ProcessContext& ctx) noexcept {  // RT-safe
     std::memset(regionCycles(), 0, static_cast<size_t>(numRegions_) * 2 * sizeof(uint64_t));
   }
   *meterFlag_ = metering_ ? 1u : 0u;
+  if (!watchTaps_.empty()) {  // JF.1: which watched taps are read this block (one relaxed load each)
+    uint64_t m = 0;
+    for (size_t w = 0; w < watchTaps_.size(); ++w)
+      if (watchTaps_[w] != nullptr && watchTaps_[w]->wanted()) m |= uint64_t{1} << w;
+    watchMask_ = m;
+  }
   run_.sends = ctx.sends;
   run_.numSends = ctx.sends ? ctx.numSends : 0;
   run_.ctx = &ctx;  // VP.4

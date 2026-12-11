@@ -81,6 +81,8 @@ pq_add_bench(pq_bench_jit SOURCES jit/bench_jit.cpp DEPS pq_jit)
 pq_add_bench(pq_bench_math_corpus SOURCES math_corpus/bench_math_corpus.cpp math_corpus/math_corpus.cpp DEPS pq_jit pq_doc)
 # The twins are the bar: compiled as a DSP engineer would let the compiler (a·b + c contracted to FMA).
 set_source_files_properties(math_corpus/math_corpus.cpp TARGET_DIRECTORY pq_bench_math_corpus PROPERTIES COMPILE_OPTIONS /fp:contract)
+# JF.1: meta modules built only from Math modules vs the stock blocks they re-implement, through the playback path.
+pq_add_bench(pq_bench_meta_math SOURCES meta_math_corpus/bench_meta_math.cpp meta_math_corpus/meta_math_corpus.cpp DEPS pq_app)
 # T1b.3: the stdlib subcircuits (JIT, interpreter) vs their hand-written C++ references (tests/stdlib/).
 pq_add_bench(pq_bench_stdlib SOURCES jit/bench_stdlib.cpp DEPS pq_jit)
 pq_use_build_paths(pq_bench_stdlib)
