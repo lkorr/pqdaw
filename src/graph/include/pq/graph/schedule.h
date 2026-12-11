@@ -259,6 +259,16 @@
 namespace pq::graph {
 
 inline constexpr uint32_t kMaxWatches = 64;  // JF.1: "Watched taps" above
+// ---- Pass-through outputs (CX.3) -------------------------------------------------------------------------------------
+// A kernel with a pass-through predicate (dsp::findPassThrough: tuning_hz while its tuning is unmodulated) copies some
+// inputs to its outputs in such a call — for a voice group, frames × 8 floats per output, rows that are cold by then
+// (CX.1: 13 – 21 % of 64 default instruments × 16 voices). An op is a PASS OP (Schedule::passOps) when it is such a
+// kernel of a voice stage's Block region, every input an output copies (dsp::passThroughInput) is an engine block
+// (an External, not a pattern: read-only and valid for the whole block), and each output value is read only by ops
+// of the same stage after it — not by an output, probe, ramp, solve, a later frame or a reducer's accumulator. Its
+// outputs get buffers of their own, never shared nor taken in place (live to the end). A backend may then, per call,
+// ask the predicate and, when it holds, skip the kernel and have the outputs' readers read the inputs instead (the
+// JIT: the outputs' addresses through a pointer slot, codegen.h); running the kernel as before is the same output.
 
 struct Operand {
   enum class Kind : uint8_t { None, Buffer, Param, Const, External };
@@ -601,6 +611,8 @@ struct Schedule {
   // (always runs), or bit w for each watch w what it computes ends in. At most kMaxWatches.
   std::vector<uint32_t> watches;
   std::vector<uint64_t> watchOf;
+  // CX.3 (see "Pass-through outputs" above): the ops whose outputs a backend may hand on as the inputs they copy.
+  std::vector<uint32_t> passOps;
   std::vector<LoopBound> loopBounds;         // FD.1b (see "Run-time bounds" above): per region, Region::firstBound
 
   std::span<const Operand> inputs(const Op& op) const noexcept { return {operands.data() + op.firstOperand, op.numIn}; }

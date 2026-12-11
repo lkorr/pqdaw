@@ -75,6 +75,10 @@ struct HostLayout {
   // SM.14: pointer-table slots of the host's run records (ImageHost::runCtx / runCtxB: the group's occupied lanes,
   // KernelArgs::laneMask of the readsLanes kernels); kNone when no voice op reads them.
   uint32_t runSlot = 0xFFFFFFFFu, runSlotB = 0xFFFFFFFFu;
+  // CX.3 (graph/schedule.h "Pass-through outputs"): per buffer, the index of its pointer slot pair (kNone: an ordinary
+  // buffer); the slots (two 8-byte pointers per buffer: halves 0 and 1) start at float offset aliasOff of buf.
+  std::vector<uint32_t> aliasSlot;
+  uint32_t aliasOff = 0;
 };
 
 // Whether buffer b is written in stage k by a voice-lane op (not a reducer's global accumulator) or as a solve

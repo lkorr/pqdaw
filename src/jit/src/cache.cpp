@@ -142,14 +142,14 @@ static_assert(sizeof(g::StateTag) == 8, "graph::StateTag changed: update codegen
 static_assert(sizeof(dsp::StateInit) == 40, "dsp::StateInit changed: update codegenDigest");
 static_assert(sizeof(g::StateEntry) == 80, "graph::StateEntry changed: update codegenDigest");
 static_assert(sizeof(g::StateLayout) == 48, "graph::StateLayout changed: update codegenDigest");
-static_assert(sizeof(g::Schedule) == 696 + sizeof(g::SleepPlan), "graph::Schedule changed: update codegenDigest");
+static_assert(sizeof(g::Schedule) == 720 + sizeof(g::SleepPlan), "graph::Schedule changed: update codegenDigest");
 static_assert(sizeof(g::LoopBound) == 8, "graph::LoopBound changed: update codegenDigest");  // FD.1b
 static_assert(sizeof(g::Branch) == 12, "graph::Branch changed: update codegenDigest");  // TX.uniform-branch
 static_assert(sizeof(g::Ramp) == 24, "graph::Ramp changed: update codegenDigest");
 static_assert(sizeof(g::ProbeRef) == 28, "graph::ProbeRef changed: update codegenDigest");
 static_assert(sizeof(g::SleepPlan) == 152, "graph::SleepPlan changed: update codegenDigest");
 static_assert(sizeof(g::RegionSleep) == 12, "graph::RegionSleep changed: update codegenDigest");
-static_assert(sizeof(HostLayout) == 216, "HostLayout changed: update codegenDigest");  // (memoOff fills padding; SM.14 runSlot)
+static_assert(sizeof(HostLayout) == 248, "HostLayout changed: update codegenDigest");  // (memoOff fills padding; SM.14 runSlot)
 static_assert(sizeof(g::RampStage) == 24, "graph::RampStage changed: update codegenDigest");
 
 Key codegenDigest(const g::Schedule& s, const HostLayout& L, uint32_t hostSlots) {
@@ -275,6 +275,9 @@ Key codegenDigest(const g::Schedule& s, const HostLayout& L, uint32_t hostSlots)
   h.putU32s(s.guardOf);
   // JF.1: the watched taps (codegen branches around the calls that feed them).
   h.putU32s(s.watches);
+  h.putU32s(s.passOps);  // CX.3
+  h.putU32s(L.aliasSlot);
+  h.put(L.aliasOff);
   h.put(s.watchOf.size());
   for (const uint64_t m : s.watchOf) h.put(m);
   h.put(L.sideSlotGlobal), h.put(L.sideSlotVoice), h.put(L.sideVoiceStride);

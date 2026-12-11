@@ -147,7 +147,14 @@ Result<std::unique_ptr<JitImage>> buildHost(const g::Schedule& s, uint32_t maxBl
   bo.maxVoiceGroups = maxVoiceGroups;
   bo.resources = resources;
   bo.sleep = sleep;
-  bo.extraBufFloats = solveFloats + callFloats + memoFloats + altFloats;
+  // CX.3: the pass ops' outputs read through pointer slots (two per buffer: a pair's halves).
+  std::vector<uint32_t> aliasSlot(s.buffers.size(), g::kNone);
+  uint32_t aliasCount = 0;
+  for (const uint32_t i : s.passOps)
+    for (const g::Operand& o : s.outputsOf(s.ops[i]))
+      if (o.kind == g::Operand::Kind::Buffer && o.index < aliasSlot.size() && aliasSlot[o.index] == g::kNone) aliasSlot[o.index] = aliasCount++;
+  const uint32_t aliasFloats = roundUp(aliasCount * 4, kFloatAlign);
+  bo.extraBufFloats = solveFloats + callFloats + memoFloats + altFloats + aliasFloats;
   if (Status st = host.build(s, bo); !st.ok()) return st.error();
 
   // Every kernel the generated code calls must exist for the lanes it uses (Control regions: 8-float patterns).
@@ -188,6 +195,8 @@ Result<std::unique_ptr<JitImage>> buildHost(const g::Schedule& s, uint32_t maxBl
   L.sideSlotVoice = tab.slot(host.sideGlobalState() + HL.sideGlobalBytes);
   L.pairable = pairable;
   L.altOff = altOff;
+  L.aliasSlot = std::move(aliasSlot);
+  L.aliasOff = HL.extraOff + solveFloats + callFloats + memoFloats + altFloats;
   for (uint32_t& a : L.altOff)
     if (a != g::kNone) a += HL.extraOff + solveFloats + callFloats + memoFloats;
   // Resources and special-op records: one table slot per op that needs one.
