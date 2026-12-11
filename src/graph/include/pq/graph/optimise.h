@@ -73,7 +73,12 @@
 //      `fast_exp` (pq/core/fast_math.h: tanh 4e-7 absolute / 5.5e-7 relative over all reals; exp 2e-7 relative plus the
 //      rounding of x·log2 e, total: flushes below e^-88, saturates above). In a Block region the exact form is a
 //      vectorised SVML call per 8 frames, in a Control region once per block: there it stays exact. sin / tan / log stay
-//      exact everywhere (their fast forms are not total: fast_sin is unspecified past |x| = 65536). Budget measured in
+//      exact everywhere (their fast forms are not total: fast_sin is unspecified past |x| = 65536). JF.1, pass 2d
+//      (OptimiseOptions::approximateAudio): every AUDIO-rate tanh is fast_tanh too (a voice group's Block region called
+//      SVML per frame: a Math-module saturator inside an instrument ran 1.6× the stock one), and an audio-rate sin(x) is
+//      the oscillators' sine(x / 2π) — total (its phase reduction is exact for any x), 1.5e-7 absolute against
+//      sin(2π·phase) — with a literal factor of x divided by 2π instead of a multiply inserted (sin(2π·A) is sine(A·1)).
+//      Param- and const-rate values stay exact (Control regions: once per block). Budget measured in
 //      tests/jit/test_math_corpus.cpp against the double reference (the tanh ladder: within the corpus tolerance).
 //   3. Fusion (contract): add(mul(a, b), c) → muladd(a, b, c) when the mul has no other consumer and the same rate,
 //      poly and width as the add (a param-rate mul feeding an audio add stays hoisted); MX.10: sub(c, mul(x, K)) →
@@ -109,6 +114,7 @@ struct OptimiseOptions {
   bool mergeDelays = true;      // MO.2a: z1 nodes of the same input and init merged (exact)
   bool reassociateLoops = true; // MO.2a: pass 2b, recurrences (NOT value-exact: "Recurrences" above)
   bool approximateLoops = true; // MO.2c: pass 2c, tanh / exp of per-sample loops as fast_ (NOT value-exact: "Transcendental tiers")
+  bool approximateAudio = true; // JF.1: pass 2d, audio-rate tanh → fast_tanh, sin → sine (NOT value-exact: "Transcendental tiers")
   uint32_t maxPasses = 16;      // cap of the sweep fixpoint
   // T4.5 (out, optional; pq/graph/inspect.h): per flat port of the INPUT patch, the flat output port of the result that
   // carries the same value (kNone: an input port, or the value has no node any more: dead, or fused into another op).
@@ -127,7 +133,7 @@ struct OptimiseStats {
   uint32_t ratesLowered = 0;    // outputs whose rate dropped in rate refinement
   uint32_t fused = 0;           // muladd fusions
   uint32_t reassociated = 0;    // MO.2a: linear trees of feedback loops rewritten (pass 2b)
-  uint32_t approximated = 0;    // MO.2c: exact transcendentals of per-sample loops made fast_ (pass 2c)
+  uint32_t approximated = 0;    // MO.2c / JF.1: exact transcendentals made fast_ / sine (passes 2c, 2d)
   uint32_t sunk = 0;            // ops sunk below a select/mux (select sinking)
   uint32_t durations = 0;       // `· sr` conversions inserted (or smp literals wired through)
 };

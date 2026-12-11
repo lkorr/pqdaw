@@ -17,7 +17,8 @@
 // Knobs are value blocks on the track (global, param rate). Regimes (the pair's MOVING knob):
 //   Const   at rest
 //   Moving  written every block (the engine's 20 ms param ramps run)
-//   Audio   replaced by `base + depth · sin(2π · 3 Hz · t)` (a sine_hz atom → muladd: the same on both sides)
+//   Audio   replaced by `v + d · sin(2π · 3 Hz · t)`, d = half the distance from v to the nearer end of [lo, hi] (a
+//           sine_hz atom → muladd: the same on both sides)
 
 #include <cstdint>
 #include <memory>
@@ -51,7 +52,7 @@ class Build {
 public:
   explicit Build(Rig& r) : rig_(r) {}
   Sig x;  // the signal into the block (the voice)
-  // The pair's moving knob (Const / Moving: a value block over [lo, hi] at v; Audio: v + (hi − lo) / 4 · sine).
+  // The pair's moving knob (Const / Moving: a value block over [lo, hi] at v; Audio: v + d · sine, inside [lo, hi]).
   Sig moving(double lo, double hi, double v);
   Sig knob(double lo, double hi, double v);  // a knob at rest
   // Meta: a Math module in the meta group; its letter jacks (A: its main input).

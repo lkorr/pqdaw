@@ -1,6 +1,7 @@
 // JF.1: the meta-of-Math corpus (meta_math_corpus.h).
 #include "meta_math_corpus.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -333,7 +334,9 @@ const std::vector<Pair>& corpus() {
     add("saturator", "Saturator blocks (gain, fast_tanh, gain, gain_add)", 1e-3, 5e-2, {R::Const, R::Moving, R::Audio}, metaOf<saturatorPair>, stockOf<saturatorPair>);
     add("delay_fb", "delay_fade + mul feedback", 1e-4, 2e-2, {R::Const, R::Moving}, metaOf<delayPair>, stockOf<delayPair>);
     add("follower", "abs, follow", 1e-4, 2e-2, {R::Const, R::Moving, R::Audio}, metaOf<followerPair>, stockOf<followerPair>);
-    add("lfo", "LFO atoms (phasor, sine, muladd) + mul", 1e-3, 2e-2, {R::Const, R::Moving, R::Audio}, metaOf<lfoPair>, stockOf<lfoPair>);
+    // (lfo: the Math phase is a float accumulator, the phasor a 32-bit fixed-point one: the float sum drifts by up to
+    // ~1e-3 cycles over the test's ~30000 frames, measured 4.3e-3 relative)
+    add("lfo", "LFO atoms (phasor, sine, muladd) + mul", 1e-2, 2e-2, {R::Const, R::Moving, R::Audio}, metaOf<lfoPair>, stockOf<lfoPair>);
     add("chain", "phasor, sine, muladd, svf, mul, fast_tanh, mul", 2e-3, 5e-2, {R::Const, R::Moving}, metaOf<chainPair>, stockOf<chainPair>);
     return v;
   }();
@@ -363,7 +366,7 @@ Sig Build::moving(double lo, double hi, double v) {
   rig_.connect(knob(0.0, 10.0, 3.0), sine, "hz");
   const DeviceId m = rig_.add(std::string(kAtomDevicePrefix) + "muladd");
   rig_.connect(Sig{sine, kOut}, m, "a");
-  rig_.connect(knob(-1e6, 1e6, (hi - lo) / 4.0), m, "b");
+  rig_.connect(knob(-1e6, 1e6, 0.5 * std::min(v - lo, hi - v)), m, "b");  // inside [lo, hi]
   rig_.connect(knob(-1e6, 1e6, v), m, "c");
   return Sig{m, kOut};
 }

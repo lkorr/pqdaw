@@ -20,6 +20,7 @@ namespace {
 
 struct Diff {
   double err = 0.0, peak = 0.0, metaPeak = 0.0;
+  bool finite = true;  // every sample of both sides
   uint32_t jitErrors = 0;
   bool ready = false;
 };
@@ -47,6 +48,7 @@ Diff compare(const Pair& p, Regime r, uint32_t voices) {
       maxDiff = std::max(maxDiff, std::fabs(m - s));
       d.peak = std::max(d.peak, std::fabs(s));
       d.metaPeak = std::max(d.metaPeak, std::fabs(m));
+      if (!std::isfinite(m) || !std::isfinite(s)) d.finite = false;
     }
   }
   d.err = maxDiff / std::max(1e-3, d.peak);
@@ -60,15 +62,15 @@ TEST_CASE("JF.1 meta-of-Math corpus: each meta module renders as the stock block
   for (const Pair& p : corpus())
     for (const Regime r : p.regimes)
       for (const uint32_t voices : {1u, 8u}) {
-        CAPTURE(p.name);
-        CAPTURE(regimeName(r));
-        CAPTURE(voices);
+        const std::string what = p.name + " " + regimeName(r) + " v" + std::to_string(voices);
+        CAPTURE(what);
         const Diff d = compare(p, r, voices);
         CHECK(d.ready);
         CHECK(d.jitErrors == 0);
+        CHECK(d.finite);
         CHECK(d.metaPeak > 1e-3);
         const double tol = r == Regime::Moving ? p.moveTolerance : p.tolerance;
-        CHECK_MESSAGE(d.err <= tol, p.name, " ", regimeName(r), " v", voices, ": error ", d.err, " (peak ", d.peak, ")");
-        MESSAGE(p.name, " ", regimeName(r), " v", voices, ": error ", d.err, " (peak ", d.peak, ")");
+        CHECK_MESSAGE(d.err <= tol, what, ": error ", d.err, " (peak ", d.peak, ")");
+        MESSAGE(what, ": error ", d.err, " (peak ", d.peak, ", meta peak ", d.metaPeak, ")");
       }
 }

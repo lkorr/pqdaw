@@ -812,7 +812,7 @@ TEST_CASE("optimise: CSE merges pure duplicates, never stateful ones (MO.2a: but
   o3 = voice.hz + voice.hz + 2 + 2
 })");
   checkInvariants(r.before, r.after);
-  CHECK(countAtom(r.after, "tanh") == 1);   // commutative inputs canonicalised
+  CHECK(countAtom(r.after, "fast_tanh") == 1);  // commutative inputs canonicalised (JF.1: audio rate, the fast tier)
   CHECK(countAtom(r.after, "z1") == 1);     // MO.2a: two z1 of x hold the same sample at every frame: one register
   CHECK(countAtom(r.after, "noise") == 2);  // different seeds (state keys)
   CHECK(countAtom(r.after, "voice.hz") == 1);
@@ -1100,7 +1100,7 @@ TEST_CASE("optimise: select sinking preserves values, NaN and infinities include
   CHECK(r.stats.sunk >= 8);
   CHECK(countAt(r.after, "exp", Rate::Audio) == 0);
   CHECK(countAt(r.after, "log", Rate::Audio) == 0);
-  CHECK(countAt(r.after, "tanh", Rate::Audio) == 1);  // its other input (x) is audio: nothing to gain
+  CHECK(countAt(r.after, "fast_tanh", Rate::Audio) == 1);  // its other input (x) is audio: nothing to gain (JF.1: fast)
   checkEquivalent(r, 512);
 }
 
@@ -1378,4 +1378,40 @@ TEST_CASE("optimise: random patches evaluate the same before and after" * doctes
     changed += r.stats.nodesAfter < r.stats.nodesBefore;
   }
   CHECK(changed > 100);
+}
+
+// JF.1 (optimise.h "Transcendental tiers", pass 2d): an audio-rate tanh is fast_tanh and an audio-rate sin is the
+// oscillators' sine of the phase in turns (sin(2π·x): its literal factor divided by 2π; sin(x): x · 1/2π); param-rate
+// ones stay exact; approximateAudio = false keeps every one.
+TEST_CASE("JF.1 optimise: audio-rate tanh / sin take the fast tier, param-rate ones stay exact") {
+  const char* src = R"(patch T {
+  in x : audio
+  param p = 0.3 [0..1]
+  out a : audio
+  out b : audio
+  out c : audio
+  out d : audio
+  a = tanh(x * 3)
+  b = sin(x * 6.283185307179586)
+  c = sin(x) + sin(p) + tanh(p)
+  d = x
+}
+)";
+  Run r;
+  optimiseText(r, src);
+  checkInvariants(r.before, r.after);
+  CHECK(countAt(r.after, "tanh", Rate::Audio) == 0);
+  CHECK(countAt(r.after, "fast_tanh", Rate::Audio) == 1);
+  CHECK(countAt(r.after, "tanh", Rate::Param) == 1);
+  CHECK(countAt(r.after, "sin", Rate::Audio) == 0);
+  CHECK(countAt(r.after, "sine", Rate::Audio) == 2);
+  CHECK(countAt(r.after, "sin", Rate::Param) == 1);
+  CHECK(r.stats.approximated == 3);
+  Run off;
+  OptimiseOptions o = sr48k();
+  o.approximateAudio = false;
+  optimiseText(off, src, o);
+  CHECK(countAt(off.after, "tanh", Rate::Audio) == 1);
+  CHECK(countAt(off.after, "sin", Rate::Audio) == 2);
+  CHECK(countAt(off.after, "sine", Rate::Audio) == 0);
 }
