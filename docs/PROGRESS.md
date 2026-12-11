@@ -2484,3 +2484,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_meta pass; pq_tests_document WT.7 9/9; views WT.7 real dispatch standalone + Synth embed; -Affected 48/51 → goldens re-recorded + SI.4 tolerance flake, 3/3 rerun.
 - Perf / CPU-efficiency check: table generated on load only (≤ 0.64 ms); bar text measured once per name / scale; user list = directory listing; paint A/B unchanged.
 - Notes: ~50 goldens moved by the top bar, 5 by the menu width; "edited" mark after drawing on a loaded table not shown (REVIEW); not checked live.
+
+## 2026-12-10 · PX.8 · task/PX.8-block-256 (merged 412afc8e)
+- Did: revived the shelved PX.8 onto 49cf8121: engine block 256 when the device buffer is ≥ 256 (largest multiple-of-16 divisor in [64, 256] otherwise, Q?-PX.8-a), 64 below; blocks with moving automation, a loop wrap or a count-in end run as 64-frame sub-blocks. X3 inventory re-run over the newer modules: a cable into a note device's param → that program runs 64-frame sub-blocks; a cable into a plugin param → a point every 64 frames (both backends). Feedback loops are per sample; PB.8 adds no latency.
+- Verified: -Affected -Slow 96/98 → 2 load-timing checks (PB.6 editor hang detection, stereo heat-map worker budget 205.7/200 ms) pass rerun alone; PX.8 + note-device playback 16/16, plugin ops 13/13; ship pq_bench_dsp links. No goldens moved.
+- Perf / CPU-efficiency check: release pq_bench_scenarios ns/frame 64 → 256: session −19…−24 % (@128 −15 %), default 16×4 −24 %, heavy 64×16 −17 %, fx/eq −35 %, compressor −39 %, reverb Hall −40 %, audio 8 clips −54 %, stereo imager −41 %; worse: heavy/operator 64 tracks × 64 voices +~25 % median (likely L2 spill, not profiled) → Q?-PX.8-b. PQ_ENGINE_BLOCK=64/128 caps it for measurement.
+- Notes: blocks containing a transport command (Play/Locate) are not sub-blocked; not checked live.
