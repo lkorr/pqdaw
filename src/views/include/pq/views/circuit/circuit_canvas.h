@@ -160,7 +160,6 @@ public:
   // T5.x-circuit-chain (M4 review L13): pin stubs drawn only from the Near level (the overviews built on the canvas: the
   // project patch view and the track chain circuit read as boxes and wires when zoomed out). Off by default.
   void setPinStubsNearOnly(bool on);
-  bool pinStubsNearOnly() const noexcept;
   // ... and the terminal name pills (M15: below Near, inputs / params / outputs / exports keep their names) only from
   // this zoom (0, the default: at every level). The overviews set kFarZoom: zoomed far out, a whole device's
   // terminals would bury its boundary's title.
@@ -244,7 +243,6 @@ public:
   void clearNodeDrag();
   std::span<const uint32_t> draggedNodes() const noexcept;
   graph::Point2 nodeDragOffset() const noexcept;
-  bool nodeLifted(uint32_t node) const noexcept;
   // The lifted pass is being painted (paintUnderlay / paintNodeOverlay and what they call draw only the lifted parts).
   bool lifting() const noexcept;
   // TX.drag-grow: while blocks are lifted, nodes a drag moves without dragging them (what makes room for the dragged
@@ -426,7 +424,7 @@ protected:
   // Drawn over the scene, inside the canvas (editing previews, probes): last, once.
   virtual void paintOverlay(ui::PaintContext& /*ctx*/) {}
   // TX.block-drag: what the host draws over its nodes (after the scene's cables): once per pass — lifting() false for
-  // the scene (leave lifted nodes' parts out: nodeLifted), true for the lifted nodes only (the view is shifted by their
+  // the scene (leave lifted nodes' parts out), true for the lifted nodes only (the view is shifted by their
   // offset then, so toDevice places them where they are drawn). TX.drag-grow: with shifted nodes, once per layer too
   // (paintLayer(): draw the parts of the nodes whose nodeLayer is it).
   virtual void paintNodeOverlay(ui::PaintContext& /*ctx*/) {}

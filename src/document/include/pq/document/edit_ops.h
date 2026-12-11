@@ -1103,7 +1103,6 @@ EditResult mapMacro(const Project& p, IdSource& ids, DeviceId rack, uint32_t mac
                     std::optional<double> macroValue = std::nullopt);
 // The control keeps where the macro put it; a macro block nothing else reads goes.
 EditResult unmapMacro(const Project& p, WireId mapping);
-EditResult unmapParam(const Project& p, DeviceId device, std::string_view param);  // whatever macro maps it
 EditResult setMacroMapping(const Project& p, WireId mapping, double min, double max);  // knob positions in [0, 1]
 EditResult setMacroValue(const Project& p, DeviceId rack, uint32_t macro, double value);  // 0 … 127 (unmapped: nothing)
 EditResult setSelectorValue(const Project& p, DeviceId rack, double value);  // 0 … 127, whole steps (none yet: nothing)

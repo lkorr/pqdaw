@@ -1819,9 +1819,6 @@ void DeviceChainView::setFreeRackOpen(bool open) {
   if (impl_->freeRack != nullptr) impl_->freeRack->setOpen(open);
 }
 float DeviceChainView::freeRackHeight() const noexcept { return impl_->freeRack != nullptr ? impl_->freeRack->bodyHeight() : 0.0f; }
-void DeviceChainView::setFreeRackHeight(float logicalPx) {
-  if (impl_->freeRack != nullptr) impl_->freeRack->setBodyHeight(logicalPx);
-}
 project_patch::ProjectPatchView* DeviceChainView::freeRackView() const noexcept {
   return impl_->freeRack != nullptr && impl_->freeRack->visible() ? &impl_->freeRack->view() : nullptr;
 }

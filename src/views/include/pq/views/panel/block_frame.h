@@ -48,7 +48,6 @@ public:
   std::function<void(bool on)> onActivate;  // the title bar's activator was clicked
   bool folded() const noexcept { return folded_; }
   void setFolded(bool f);
-  void setFoldable(bool f);
   bool foldable() const noexcept { return foldable_; }
   std::function<void()> onSizeChanged;  // folded / unfolded (the host re-lays out its chain)
   // Logical size with the panel at 1:1 (folded: the title bar only).

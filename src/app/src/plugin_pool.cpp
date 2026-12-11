@@ -33,15 +33,11 @@ double nowSeconds() {
   return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
-fs::path u8Path(const std::string& s) {
-  return fs::path(std::u8string(reinterpret_cast<const char8_t*>(s.data()), s.size()));
-}
-
 std::string identity(const doc::PluginRef& r) { return r.format + ":" + r.uid; }
 
 // The file a plugin path loads: a .vst3 bundle's Contents/x86_64-win/<name>.vst3, else the file itself.
 fs::path binaryOf(const std::string& path) {
-  const fs::path p = u8Path(path);
+  const fs::path p = pathFromUtf8(path);
   std::error_code ec;
   return fs::is_directory(p, ec) ? p / L"Contents" / L"x86_64-win" / p.filename() : p;
 }
@@ -353,7 +349,7 @@ std::vector<uint8_t> PluginPool::stateFor(uint32_t device, const std::string& wh
   } else {
     for (const std::string* dir : {&projectDir_, &fallbackDir_}) {
       if (dir->empty()) continue;
-      if (auto read = readFile(u8Path(*dir) / "plugins" / (state + ".bin"))) {
+      if (auto read = readFile(pathFromUtf8(*dir) / "plugins" / (state + ".bin"))) {
         blob = std::move(*read);
         found = true;
         break;
@@ -373,7 +369,7 @@ void PluginPool::prefetch(uint32_t id, const doc::Device& d) {
   j.binary = binaryOf(d.plugin->path);
   if (!j.state.empty() && stateCache_.count({id, j.who}) == 0)
     for (const std::string* dir : {&projectDir_, &fallbackDir_})
-      if (!dir->empty()) j.stateFiles.push_back(u8Path(*dir) / "plugins" / (j.state + ".bin"));
+      if (!dir->empty()) j.stateFiles.push_back(pathFromUtf8(*dir) / "plugins" / (j.state + ".bin"));
   if (!prefetch_) {
     prefetch_ = std::make_unique<Prefetch>();
     prefetch_->setWaker(waker_, wakerUser_);
@@ -701,7 +697,7 @@ PluginStates PluginPool::captureStates() {
 Result<std::vector<std::pair<doc::DeviceId, std::string>>> writePluginStates(const std::string& dir,
                                                                              const PluginStates& states) {
   std::vector<std::pair<doc::DeviceId, std::string>> out;
-  const fs::path folder = u8Path(dir) / "plugins";
+  const fs::path folder = pathFromUtf8(dir) / "plugins";
   for (const auto& [id, blob] : states) {
     if (blob.empty()) continue;
     const std::string key = stateKey(blob);
@@ -724,7 +720,7 @@ void prunePluginStates(const std::string& dir, const doc::Project& saved) {
   });
   std::sort(keep.begin(), keep.end());
   std::error_code ec;
-  for (fs::directory_iterator it(u8Path(dir) / "plugins", ec), end; !ec && it != end; it.increment(ec)) {
+  for (fs::directory_iterator it(pathFromUtf8(dir) / "plugins", ec), end; !ec && it != end; it.increment(ec)) {
     const fs::path& f = it->path();
     if (f.extension() != ".bin") continue;
     if (!std::binary_search(keep.begin(), keep.end(), f.stem().string())) {

@@ -2253,11 +2253,6 @@ uint32_t ProjectLink::curveSlot(doc::DeviceId device, std::string_view param) co
   return it != curveIds_.end() && curveSlots_[it->second].live ? it->second : 0;
 }
 
-std::shared_ptr<const dsp::CurveSlot> ProjectLink::curveSlotObject(uint32_t id) const {
-  std::lock_guard lock(mutex_);
-  return id < kCurveSlots ? curveSlots_[id].slot : nullptr;
-}
-
 uint32_t ProjectLink::metaSlot(doc::DeviceId device, std::string_view path, uint32_t index) const {
   std::lock_guard lock(mutex_);
   return metaIdLocked(device, path, index);

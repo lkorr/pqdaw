@@ -208,12 +208,6 @@ const dsp::Curve& storedCurve(const ParamInfo& p, const doc::Device& d) noexcept
   return c != nullptr ? *c : p.declared;
 }
 
-double storedValue(const ParamInfo& p, const doc::Device& d) noexcept {
-  const double t = storedPosition(p, d);
-  if (p.isBool) return t >= 0.5 ? 1.0 : 0.0;
-  return dsp::evalCurve(storedCurve(p, d), t);
-}
-
 double toPosition(const ParamInfo& p, double v, double hint) noexcept {
   if (p.isBool) return v >= 0.5 ? 1.0 : 0.0;
   return dsp::curvePosition(p.curve, v, hint);

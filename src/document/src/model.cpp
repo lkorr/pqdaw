@@ -500,22 +500,6 @@ bool normalOverridden(const Project& p, const Wire& w) {
   return false;
 }
 
-bool normaliseMetaKinds(std::vector<DevicePtr>& list, bool instrumentsGo, std::vector<DeviceId>* changed) {
-  bool any = false;
-  const size_t first = 0;  // (a rack chain: TX.all-free leaves a track's blocks' kinds alone)
-  for (size_t i = 0; i < list.size(); ++i) {
-    if (!list[i] || !isMetaDevice(*list[i])) continue;
-    const DeviceKind want = i == first && instrumentsGo ? DeviceKind::Instrument : DeviceKind::AudioEffect;
-    if (list[i]->kind == want) continue;
-    auto c = std::make_shared<Device>(*list[i]);
-    c->kind = want;
-    if (changed != nullptr) changed->push_back(c->id);
-    list[i] = std::move(c);
-    any = true;
-  }
-  return any;
-}
-
 ParamRef ParamRef::metaParam(DeviceId d, std::string_view path, std::string_view param) {
   std::string key(path);
   key += '.';

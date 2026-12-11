@@ -87,7 +87,6 @@ void curveGlyphPoints(const dsp::Curve& c, ui::Rect box, std::array<ui::Vec2, kC
 // stores none), the curve it plays it on (doc::Device::curves, else the declared one) and the value in units.
 double storedPosition(const ParamInfo& p, const doc::Device& d) noexcept;
 const dsp::Curve& storedCurve(const ParamInfo& p, const doc::Device& d) noexcept;
-double storedValue(const ParamInfo& p, const doc::Device& d) noexcept;
 // The value shown (dB for a gain, % for a fraction, Hz).
 double toDisplay(const ParamInfo& p, double value) noexcept;
 double fromDisplay(const ParamInfo& p, double display) noexcept;

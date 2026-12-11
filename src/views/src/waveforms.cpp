@@ -1,5 +1,6 @@
 // The views' waveform overviews (T5.5): see pq/views/waveforms.h.
 
+#include "pq/core/file_io.h"
 #include "pq/views/waveforms.h"
 
 #include <algorithm>
@@ -13,7 +14,6 @@ namespace pq::views {
 namespace fs = std::filesystem;
 
 namespace {
-fs::path utf8Path(std::string_view s) { return fs::path(std::u8string(reinterpret_cast<const char8_t*>(s.data()), s.size())); }
 // Deep zoom reads: the wanted range plus this many times its length on each side (scrolling stays inside the
 // window), at most kMaxWindowFrames in all.
 constexpr int64_t kWindowMarginFactor = 1;
@@ -96,10 +96,10 @@ void Waveforms::request(doc::SampleId id, Entry& e) {
   e.requested = true;
   ++requests_;
   media::OverviewRequest r;
-  r.path = utf8Path(e.path);
+  r.path = pathFromUtf8(e.path);
   if (const doc::SampleRef* s = doc::findSample(*ctx_.doc(), id)) r.contentHash = s->contentHash;
   if (projectCache_ && !ctx_.projectDir().empty()) {
-    r.cacheDir = utf8Path(ctx_.projectDir()) / "cache" / "waveforms";
+    r.cacheDir = pathFromUtf8(ctx_.projectDir()) / "cache" / "waveforms";
   } else if (!sharedDir_.empty()) {
     r.cacheDir = sharedDir_;
     r.cacheLimitBytes = sharedLimit_;
@@ -184,7 +184,7 @@ const media::SampleWindow* Waveforms::window(doc::SampleId id, int64_t frame0, i
   ++windowReads_;
   const ViewContext::UiPoster& post = ctx_.uiPoster();
   if (!post) {
-    Result<media::SampleWindowPtr> w = media::readSampleWindow(utf8Path(e.path), a, b - a);
+    Result<media::SampleWindowPtr> w = media::readSampleWindow(pathFromUtf8(e.path), a, b - a);
     if (!w) {
       e.windowFailed = true;
       return nullptr;
@@ -203,7 +203,7 @@ const media::SampleWindow* Waveforms::window(doc::SampleId id, int64_t frame0, i
   e.pending.emplace_back(a, b);
   std::weak_ptr<Inbox> weak = inbox_;
   reads_->post([weak, path = e.path, id = id.value, gen = generation_, a, b] {
-    Result<media::SampleWindowPtr> w = media::readSampleWindow(utf8Path(path), a, b - a);
+    Result<media::SampleWindowPtr> w = media::readSampleWindow(pathFromUtf8(path), a, b - a);
     Arrival arr;
     arr.id = id;
     arr.generation = gen;
@@ -221,22 +221,19 @@ const media::SampleWindow* Waveforms::window(doc::SampleId id, int64_t frame0, i
 const media::SampleWindow* Waveforms::storeWindow(Entry& e, media::SampleWindowPtr w) {
   // A read window the new one covers is of no more use.
   std::erase_if(e.windows, [&](const Entry::Win& x) {
-    const bool inside = !x.injected && x.w->frame0 >= w->frame0 && x.w->frame0 + x.w->frames <= w->frame0 + w->frames;
+    const bool inside = x.w->frame0 >= w->frame0 && x.w->frame0 + x.w->frames <= w->frame0 + w->frames;
     if (inside) windowBytes_ -= x.w->data.size() * sizeof(float);
     return inside;
   });
   windowBytes_ += w->data.size() * sizeof(float);
   const media::SampleWindow* got = w.get();
-  e.windows.push_back({std::move(w), ++windowClock_, false});
+  e.windows.push_back({std::move(w), ++windowClock_});
   // This sample's least recently used read windows past kWindowsPerSample (never the new one).
   for (;;) {
-    size_t read = 0, oldest = SIZE_MAX;
-    for (size_t i = 0; i < e.windows.size(); ++i) {
-      if (e.windows[i].injected) continue;
-      ++read;
+    size_t oldest = SIZE_MAX;
+    for (size_t i = 0; i < e.windows.size(); ++i)
       if (e.windows[i].w.get() != got && (oldest == SIZE_MAX || e.windows[i].use < e.windows[oldest].use)) oldest = i;
-    }
-    if (read <= kWindowsPerSample || oldest == SIZE_MAX) break;
+    if (e.windows.size() <= kWindowsPerSample || oldest == SIZE_MAX) break;
     windowBytes_ -= e.windows[oldest].w->data.size() * sizeof(float);
     e.windows.erase(e.windows.begin() + static_cast<std::ptrdiff_t>(oldest));
   }
@@ -248,7 +245,7 @@ const media::SampleWindow* Waveforms::storeWindow(Entry& e, media::SampleWindowP
     for (auto& [k, o] : entries_)
       for (size_t i = 0; i < o.windows.size(); ++i) {
         const Entry::Win& x = o.windows[i];
-        if (x.injected || x.w.get() == got) continue;
+        if (x.w.get() == got) continue;
         if (in == nullptr || x.use < in->windows[at].use) {
           in = &o;
           at = i;
@@ -262,8 +259,7 @@ const media::SampleWindow* Waveforms::storeWindow(Entry& e, media::SampleWindowP
 }
 
 void Waveforms::dropWindows(Entry& e) {
-  for (const Entry::Win& x : e.windows)
-    if (!x.injected) windowBytes_ -= x.w->data.size() * sizeof(float);
+  for (const Entry::Win& x : e.windows) windowBytes_ -= x.w->data.size() * sizeof(float);
   e.windows.clear();
 }
 
@@ -306,14 +302,6 @@ void Waveforms::put(doc::SampleId id, media::OverviewPtr o) {
   Entry& e = entries_[id.value];
   e.injected = true;
   e.overview = std::move(o);
-  ++revision_;
-}
-
-void Waveforms::putWindow(doc::SampleId id, media::SampleWindowPtr w) {
-  Entry& e = entries_[id.value];
-  dropWindows(e);
-  e.windows.clear();
-  e.windows.push_back({std::move(w), ++windowClock_, true});  // supplied: neither counted nor evicted
   ++revision_;
 }
 

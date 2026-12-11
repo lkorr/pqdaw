@@ -77,7 +77,6 @@ Result<DeviceInfo> describeDevice(const graph::Patch& patch, std::string display
 double deviceParamValue(const Device& d, const DeviceParamInfo& p) noexcept;
 double deviceParamPosition(const Device& d, const DeviceParamInfo& p) noexcept;
 const dsp::Curve& deviceParamCurve(const Device& d, const DeviceParamInfo& p) noexcept;
-double deviceSettingValue(const Device& d, const DeviceSettingInfo& s) noexcept;
 
 class DeviceLibrary;
 // T4.18: the name of the device param `r` names (r.kind DeviceParam: owner = a device of `p`, target = the hash of the
@@ -155,10 +154,6 @@ public:
   // type.
   const graph::Patch* patchOf(const Device& d) const;
   const DeviceInfo* infoOf(const Device& d) const;
-
-  // TMM.3: the meta-module prelude the library was loaded with: its `meta_<type>` patches are in library(), their
-  // signatures in signatures().
-  const std::shared_ptr<const meta::Prelude>& metaPrelude() const noexcept { return prelude_; }
 
 private:
   struct PluginEntry {  // VP.4: a plugin device's patch (every param) and description

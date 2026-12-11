@@ -1,4 +1,5 @@
 // FZ.4: the edits that render first (pq/app/render_edits.h).
+#include "pq/core/file_io.h"
 #include "pq/app/render_edits.h"
 
 #ifdef _WIN32
@@ -35,12 +36,6 @@ using views::RenderEditJob;
 
 namespace {
 
-fs::path u8path(std::string_view s) { return fs::path(std::u8string(s.begin(), s.end())); }
-std::string u8str(const fs::path& p) {
-  const std::u8string s = p.u8string();
-  return std::string(s.begin(), s.end());
-}
-
 // A file-name-safe version of a track name.
 std::string safeName(std::string_view s) {
   std::string out;
@@ -52,8 +47,8 @@ std::string safeName(std::string_view s) {
 // `<dir>/<stem>.wav`, else `<dir>/<stem> 2.wav`, … (never an existing file).
 fs::path freshFile(const fs::path& dir, const std::string& stem) {
   std::error_code ec;
-  fs::path p = dir / u8path(stem + ".wav");
-  for (int n = 2; fs::exists(p, ec) || fs::exists(fs::path(p) += ".part", ec); ++n) p = dir / u8path(stem + " " + std::to_string(n) + ".wav");
+  fs::path p = dir / pathFromUtf8(stem + ".wav");
+  for (int n = 2; fs::exists(p, ec) || fs::exists(fs::path(p) += ".part", ec); ++n) p = dir / pathFromUtf8(stem + " " + std::to_string(n) + ".wav");
   return p;
 }
 
@@ -216,7 +211,7 @@ void runJob(RenderEditService::Job& j, ProjectLink& link) {
     bool regions = false;
     switch (j.req.kind) {
       case RenderEditJob::Kind::Flatten: {
-        fs::copy_file(u8path(it.source), part, ec);
+        fs::copy_file(pathFromUtf8(it.source), part, ec);
         if (ec) {
           removeQuietly(part);
           fail("cannot copy the render: " + ec.message());
@@ -273,7 +268,7 @@ void runJob(RenderEditService::Job& j, ProjectLink& link) {
     fs::rename(part, it.file, ec);
     if (ec) {
       removeQuietly(part);
-      fail("cannot write " + u8str(it.file) + ": " + ec.message());
+      fail("cannot write " + utf8Of(it.file) + ": " + ec.message());
       continue;
     }
     written.push_back(it.file);
@@ -339,7 +334,7 @@ bool RenderEditService::start(const RenderEditJob& req) {
   j->rate = link_.sampleRate();
   j->projectDir = ctx_.projectDir();
   j->titled = !j->projectDir.empty();
-  j->dir = u8path(j->titled ? j->projectDir : ctx_.unsavedRecordingDir());
+  j->dir = pathFromUtf8(j->titled ? j->projectDir : ctx_.unsavedRecordingDir());
   j->chanceSeed = link_.config().chanceSeed;
   j->jit = jit_;
   if (j->dir.empty()) {
@@ -511,12 +506,12 @@ bool RenderEditService::poll() {
     const char* sub = j->req.kind == RenderEditJob::Kind::Flatten  ? "frozen"
                       : j->req.kind == RenderEditJob::Kind::Bounce ? "bounced"
                                                                    : "consolidated";
-    const fs::path dir = now.empty() ? u8path(ctx_.unsavedRecordingDir()) : u8path(now) / "samples" / sub;
+    const fs::path dir = now.empty() ? pathFromUtf8(ctx_.unsavedRecordingDir()) : pathFromUtf8(now) / "samples" / sub;
     std::error_code ec;
     if (!dir.empty()) fs::create_directories(dir, ec);
     for (Job::Item& it : j->items) {
       if (dir.empty()) break;
-      const fs::path to = freshFile(dir, u8str(it.file.stem()));
+      const fs::path to = freshFile(dir, utf8Of(it.file.stem()));
       ec.clear();
       fs::rename(it.file, to, ec);
       if (ec) {  // another volume
@@ -533,7 +528,7 @@ bool RenderEditService::poll() {
     const doc::SampleProbeFn probe = [&](std::string_view) -> Result<doc::SampleProbe> {
       return doc::SampleProbe{it.frames, j->rate, std::max<uint32_t>(1, it.channels)};
     };
-    return doc::makeSampleRef(ids, u8str(it.file), ctx_.projectDir(), probe);
+    return doc::makeSampleRef(ids, utf8Of(it.file), ctx_.projectDir(), probe);
   };
   doc::Batch all{label, {}};
   doc::Snapshot scratch = cur;

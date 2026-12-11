@@ -295,13 +295,6 @@ void BlockFrame::setFolded(bool f) {
   if (onSizeChanged) onSizeChanged();
 }
 
-void BlockFrame::setFoldable(bool f) {
-  if (foldable_ == f) return;
-  foldable_ = f;
-  if (!f) setFolded(false);
-  title_->markDirty();
-}
-
 float BlockFrame::panelHeight() const noexcept {
   (void)host_->panelFace()->sync();
   return host_->face().worldSize().y;

@@ -257,7 +257,6 @@ private:
   void placeHost(Entry& e, bool followCursor, bool wheel = false);
   void endPress(Entry& e);
   void saveWindowPlace(uint32_t device, Entry& e);
-  bool ensureDevice();
   void startCapture(Entry& e);
   void startTap(Entry& e);
   void stopCapture(Entry& e);

@@ -195,7 +195,6 @@ public:
   bool freeRackOpen() const noexcept;
   void setFreeRackOpen(bool open);
   float freeRackHeight() const noexcept;  // the canvas's height (logical px) while open
-  void setFreeRackHeight(float logicalPx);
   // The rack's canvas (null: no track shown) and its whole rect (tab included; device px).
   project_patch::ProjectPatchView* freeRackView() const noexcept;
   ui::IRect freeRackRect() const noexcept;

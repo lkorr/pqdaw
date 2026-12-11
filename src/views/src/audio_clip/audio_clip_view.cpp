@@ -1,5 +1,6 @@
 // The audio Clip View (T5.6; T6.8 warping): see pq/views/audio_clip/audio_clip_view.h.
 
+#include "pq/core/file_io.h"
 #include "pq/views/audio_clip/audio_clip_view.h"
 
 #include <algorithm>
@@ -52,10 +53,6 @@ bool parseNumber(std::string_view s, double& out) {
   if (!s.empty() && s.front() == '+') s.remove_prefix(1);
   const auto [p, ec] = std::from_chars(s.data(), s.data() + s.size(), out);
   return ec == std::errc{} && p == s.data() + s.size();
-}
-
-std::filesystem::path utf8Path(std::string_view s) {
-  return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(s.data()), s.size()));
 }
 
 }  // namespace
@@ -1801,13 +1798,13 @@ void AudioClipView::refresh() {
     bits_ = 0;
     container_.clear();
     if (!path.empty())
-      if (Result<media::SampleInfo> info = media::probe(utf8Path(path))) {
+      if (Result<media::SampleInfo> info = media::probe(pathFromUtf8(path))) {
         bits_ = info->bitsPerSample;
         container_ = std::string(media::containerName(info->container));
       }
   }
   if (s) {
-    const std::u8string f = utf8Path(s->path).filename().u8string();
+    const std::u8string f = pathFromUtf8(s->path).filename().u8string();
     const std::string fileName(reinterpret_cast<const char*>(f.data()), f.size());
     file_->setText(path.empty() ? fileName + " (missing)" : fileName);
     char fmt[128];

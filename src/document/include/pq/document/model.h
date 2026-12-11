@@ -793,7 +793,7 @@ struct ControlCurve {
 // does not fork the device (only its patch text does).
 // TMM.10-fix1: a chain meta device's KIND says where it sits in a RACK CHAIN, not what it is: Instrument exactly when it
 // is the first device of an Instrument Rack chain (its chain input takes the note source), else AudioEffect; every
-// command that changes a rack chain keeps this (normaliseMetaKinds). TX.all-free: in a track's own blocks the kind of a
+// command that changes a rack chain keeps this. TX.all-free: in a track's own blocks the kind of a
 // meta device means nothing (what reaches its main input decides: the cables); what the device plays always follows
 // from the signal reaching it (pq/document/meta.h chainStages), never from the kind.
 inline constexpr std::string_view kMetaDevicePrefix = "meta:";
@@ -933,10 +933,6 @@ using DevicePtr = std::shared_ptr<const Device>;
 // TMM.3: a chain-level meta device (patch "meta:<type>") and its type id ("" for any other device).
 bool isMetaDevice(const Device& d) noexcept;
 std::string_view metaDeviceType(const Device& d) noexcept;
-// TMM.10-fix1: gives the chain meta devices of `list` (this level only) the kind their position says ("Meta modules"
-// above; `instrumentsGo`: a MIDI track's own list, an Instrument Rack chain), copying the ones that change; their ids
-// are appended to `changed` when given. False: nothing changed.
-bool normaliseMetaKinds(std::vector<DevicePtr>& list, bool instrumentsGo, std::vector<DeviceId>* changed = nullptr);
 
 // ---- Groups (TX.groups; SPEC §15 2026-11-01 "resize, groups, and the free-device rack"; QUESTIONS Q?-TX.groups-a) ----
 // A GROUP is a capsule of blocks in a track's circuit (the first nested layer: a track's own blocks, never inside a

@@ -936,8 +936,6 @@ public:
   // an untitled project (Save As first) and while a collect runs.
   Status collectAllAndSave(const doc::CollectOptions& options = {});
   bool collecting() const noexcept { return collectWorker_ != nullptr; }
-  // Waits for a running collect's copy to finish and runs its completion (tests, quitting).
-  void waitForCollect();
   // Posts a function to the UI thread (the app: an SDL user event); null: background work runs synchronously.
   using UiPoster = std::function<void(std::function<void()>)>;
   void setUiPoster(UiPoster post) { post_ = std::move(post); }

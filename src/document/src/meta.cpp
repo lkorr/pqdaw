@@ -184,17 +184,6 @@ std::vector<ChainStage> trackStages(const Project& p, const Track& t, const Main
   return out;
 }
 
-meta::Form chainForm(const ChainStage& s) {
-  if (s.device == nullptr || !isMetaDevice(*s.device)) return meta::Form::Nested;
-  switch (s.in) {
-    case ChainSignal::Notes: return meta::Form::ChainNotes;
-    case ChainSignal::Voices: return meta::Form::ChainVoice;
-    case ChainSignal::None:
-    case ChainSignal::Audio: break;
-  }
-  return meta::Form::ChainAudio;
-}
-
 ChainSignal chainSignalAt(const std::vector<DevicePtr>& list, bool notes, uint32_t index) {
   const size_t at = std::min<size_t>(index, list.size());
   const std::vector<DevicePtr> before(list.begin(), list.begin() + static_cast<std::ptrdiff_t>(at));

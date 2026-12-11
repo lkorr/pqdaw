@@ -153,9 +153,8 @@ public:
 
   const media::WaveformOverview* overview(doc::SampleId id);
   const media::SampleWindow* window(doc::SampleId id, int64_t frame0, int64_t frame1);
-  // Overviews and windows supplied directly (tests, benchmarks): no request is made for these ids.
+  // Overviews supplied directly (tests, benchmarks): no request is made for these ids.
   void put(doc::SampleId id, media::OverviewPtr o);
-  void putWindow(doc::SampleId id, media::SampleWindowPtr w);
 
   // Bumps whenever an overview or window arrived or grew (views key their caches by it).
   uint64_t revision() const noexcept { return revision_; }
@@ -214,8 +213,7 @@ private:
     bool injected = false;
     struct Win {
       media::SampleWindowPtr w;
-      uint64_t use = 0;       // windowClock_ at the last use (LRU of the window cache)
-      bool injected = false;  // putWindow: not counted, never evicted
+      uint64_t use = 0;  // windowClock_ at the last use (LRU of the window cache)
     };
     std::vector<Win> windows;                // WF.1: the windows held (≤ kWindowsPerSample read ones)
     std::vector<std::pair<int64_t, int64_t>> pending;  // window reads in flight

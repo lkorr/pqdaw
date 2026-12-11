@@ -790,14 +790,6 @@ EditResult unmapMacro(const Project& p, WireId mapping) {
   return e;
 }
 
-EditResult unmapParam(const Project& p, DeviceId device, std::string_view param) {
-  for (const Wire& w : wiresOf(p))
-    if (w.to == device && w.param == param && w.depth() && !w.fromNoteSource())
-      if (const Device* m = findDevice(p, w.from).device; m != nullptr && isValueDevice(*m) && m->setting(kMacroSetting))
-        return unmapMacro(p, w.id);
-  return makeEdit("Unmap Macro");
-}
-
 EditResult setMacroMapping(const Project& p, WireId mapping, double min, double max) {
   const Wire* w = findWire(p, mapping);
   if (w == nullptr || !w->depth()) return notFound("mapping not found");

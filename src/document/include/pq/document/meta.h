@@ -78,8 +78,6 @@ std::vector<ChainStage> chainStages(const std::vector<DevicePtr>& list, bool not
 // instrument group's first member takes the notes), its other members off it.
 std::vector<ChainStage> trackStages(const Project& p, const Track& t);
 std::vector<ChainStage> trackStages(const Project& p, const Track& t, const MainPath& path);  // its path known
-// The meta form of a stage (Nested for a device that is not a chain meta device or has no known type).
-meta::Form chainForm(const ChainStage& s);
 // The input `d`'s chain feeds: its type's meta::Type::chainInput (GU.11: a native engine's main input is always its
 // type's); −1: none.
 int32_t metaChainInput(const Device& d, const meta::Type& t);

@@ -1221,8 +1221,7 @@ std::optional<ui::Vec2> EditorHost::nodeSize(doc::DeviceId d) {
 }
 
 // BR.S: the capture device is made on a thread of its own (CaptureDevice::createAsync) as soon as a plugin exists; the
-// UI thread never waits for it. deviceReady: it exists now. ensureDevice (the old, waiting way): tests and the
-// adapter move.
+// UI thread never waits for it. deviceReady: it exists now.
 void EditorHost::warmDevice() {
   if (device_ || deviceFailed_ || warm_.valid()) return;
   // (first on that thread: the OpenGL hooks' module loads, so the UI thread's install never waits for the loader's
@@ -1259,14 +1258,6 @@ bool EditorHost::deviceReady() {
   }
   if (warm_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return false;
   takeWarm();
-  return device_ != nullptr;
-}
-
-bool EditorHost::ensureDevice() {
-  if (device_) return true;
-  if (deviceFailed_) return false;
-  warmDevice();
-  takeWarm();  // (waits)
   return device_ != nullptr;
 }
 

@@ -1,4 +1,5 @@
 // FZ.2: frozen-track renders (pq/app/freeze_service.h).
+#include "pq/core/file_io.h"
 #include "pq/app/freeze_service.h"
 
 #ifdef _WIN32
@@ -39,12 +40,6 @@ using json = nlohmann::json;
 namespace {
 
 Error freezeError(const std::string& m) { return Error{ErrorCode::InvalidArgument, "freeze: " + m, {}}; }
-
-fs::path u8path(std::string_view s) { return fs::path(std::u8string(s.begin(), s.end())); }
-std::string u8str(const fs::path& p) {
-  const std::u8string s = p.u8string();
-  return std::string(s.begin(), s.end());
-}
 
 double nowSeconds() {
   return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -127,7 +122,7 @@ std::shared_ptr<doc::Track> normalTrack(const doc::Track& t, bool content, bool 
 std::string keyField(uint64_t v) { return hex64(v); }
 
 fs::path metaPath(const fs::path& dir, doc::TrackId track) {
-  return dir / u8path(std::to_string(track.value) + ".json");
+  return dir / pathFromUtf8(std::to_string(track.value) + ".json");
 }
 
 // The render a cache `.json` describes, if it matches `key` and its WAV exists.
@@ -148,11 +143,11 @@ std::optional<FreezeService::Render> lookupCache(const fs::path& dir, doc::Track
     return std::nullopt;
   const std::string file = str("file");
   if (file.empty() || file.find_first_of("/\\") != std::string::npos) return std::nullopt;
-  const fs::path wav = dir / u8path(file);
+  const fs::path wav = dir / pathFromUtf8(file);
   if (!fs::is_regular_file(wav, ec) || fs::file_size(wav, ec) == 0) return std::nullopt;
   FreezeService::Render r;
   r.track = track;
-  r.path = u8str(wav);
+  r.path = utf8Of(wav);
   r.frames = num("frames");
   r.channels = static_cast<uint32_t>(num("channels"));
   r.rate = static_cast<uint32_t>(num("rate"));
@@ -182,21 +177,21 @@ Status writeCacheMeta(const fs::path& dir, doc::TrackId track, const FreezeKey& 
   j["tunings"] = keyField(key.tunings);
   j["content"] = keyField(key.content);
   j["samples"] = keyField(key.samples);
-  j["file"] = u8str(wav.filename());
+  j["file"] = utf8Of(wav.filename());
   j["frames"] = frames;
   j["channels"] = channels;
   const fs::path meta = metaPath(dir, track);
-  const fs::path tmp = dir / u8path(std::to_string(track.value) + ".json.part");
+  const fs::path tmp = dir / pathFromUtf8(std::to_string(track.value) + ".json.part");
   {
     std::ofstream o(tmp, std::ios::binary | std::ios::trunc);
     o << j.dump(2);
-    if (!o) return freezeError("cannot write " + u8str(tmp));
+    if (!o) return freezeError("cannot write " + utf8Of(tmp));
   }
   std::error_code ec;
   fs::rename(tmp, meta, ec);
   if (ec) {
     removeQuietly(tmp);
-    return freezeError("cannot write " + u8str(meta) + ": " + ec.message());
+    return freezeError("cannot write " + utf8Of(meta) + ": " + ec.message());
   }
   return Ok{};
 }
@@ -413,8 +408,8 @@ Result<FreezePlan> planDocument(doc::Snapshot q, double rate, const std::string&
   for (const doc::SampleRef& r : doc::samplesOf(*q)) {
     const std::string at = doc::isAbsoluteSamplePath(r.path) ? r.path : doc::absoluteSamplePath(r.path, projectDir);
     std::error_code sec, tec;
-    const uint64_t size = fs::file_size(u8path(at), sec);
-    const auto stamp = fs::last_write_time(u8path(at), tec);
+    const uint64_t size = fs::file_size(pathFromUtf8(at), sec);
+    const auto stamp = fs::last_write_time(pathFromUtf8(at), tec);
     const uint64_t t = tec ? 0 : static_cast<uint64_t>(stamp.time_since_epoch().count());
     for (const uint64_t v : {static_cast<uint64_t>(r.id.value), sec ? uint64_t{0} : size, t})
       for (int b = 0; b < 8; ++b) {
@@ -487,7 +482,7 @@ Result<OwnRender> renderTrackOwn(const OwnRenderRequest& rq) {
   fs::rename(part, rq.file, ec);
   if (ec) {
     removeQuietly(part);
-    return freezeError("cannot write " + u8str(rq.file) + ": " + ec.message());
+    return freezeError("cannot write " + utf8Of(rq.file) + ": " + ec.message());
   }
   OwnRender out;
   out.frames = r->targets.at(0).frames;
@@ -550,7 +545,7 @@ void FreezeService::queue(Entry& e, doc::TrackId id, const std::string& projectD
 
 void FreezeService::plan(Entry& e, const doc::Project& p, const doc::Track& t, const std::string& cacheDir,
                          const std::string& projectDir, bool fresh) {  // mutex_ held
-  const fs::path dir = u8path(cacheDir) / "cache" / "freeze";
+  const fs::path dir = pathFromUtf8(cacheDir) / "cache" / "freeze";
   const uint32_t rate = static_cast<uint32_t>(std::lround(opt_.rate));
   std::optional<doc::Project> d = freezeDocument(p, t.id);
   if (!d) return;
@@ -568,7 +563,7 @@ void FreezeService::plan(Entry& e, const doc::Project& p, const doc::Track& t, c
     // An undo back to what the render was made from plays it again; any other change makes it stale (live).
     const bool rendered = e.fileDoc && e.fileKey.rate == rate && (e.fileDoc == e.doc || *e.fileDoc == *e.doc);
     e.file->current = rendered;
-    if (rendered && u8path(e.file->path).parent_path() == dir) {
+    if (rendered && pathFromUtf8(e.file->path).parent_path() == dir) {
       dropJob(e);
       return;
     }
@@ -627,8 +622,8 @@ bool FreezeService::takeResults() {
     for (const std::shared_ptr<Job>& job : done) {
       const auto it = entries_.find(job->track.value);
       if (it == entries_.end() || it->second.job != job) {  // superseded meanwhile: a file it rendered is litter
-        if (job->ok && u8path(job->path).parent_path() == job->dir && !fileInUse(job->path))
-          removeQuietly(u8path(job->path));
+        if (job->ok && pathFromUtf8(job->path).parent_path() == job->dir && !fileInUse(job->path))
+          removeQuietly(pathFromUtf8(job->path));
         continue;
       }
       Entry& e = it->second;
@@ -656,7 +651,7 @@ bool FreezeService::takeResults() {
         superseded_.push_back(old->path);
         // Best effort (a stream the pool still holds keeps it; the next sweep takes it). A file in another folder (the
         // project before a Save As) belongs to that folder's cache.
-        if (u8path(old->path).parent_path() == e.dir) removeQuietly(u8path(old->path));
+        if (pathFromUtf8(old->path).parent_path() == e.dir) removeQuietly(pathFromUtf8(old->path));
       }
       changed = true;
     }
@@ -749,7 +744,7 @@ void FreezeService::sweep(const fs::path& dir) {
     std::error_code fec;
     if (!it->is_regular_file(fec)) continue;
     const fs::path& f = it->path();
-    const std::string ext = u8str(f.extension());
+    const std::string ext = utf8Of(f.extension());
     if (ext == ".json") {
       if (std::string n = cacheFileOf(f); !n.empty()) named.insert(std::move(n));
     } else if (ext == ".wav" || ext == ".part") {  // (`<file>.wav.part`, `<id>.json.part`: an interrupted write)
@@ -759,10 +754,10 @@ void FreezeService::sweep(const fs::path& dir) {
   if (ec) return;  // an unreadable folder: delete nothing
   uint64_t n = 0;
   for (const fs::path& f : candidates) {
-    if (u8str(f.extension()) == ".wav" && named.count(u8str(f.filename())) != 0) continue;
+    if (utf8Of(f.extension()) == ".wav" && named.count(utf8Of(f.filename())) != 0) continue;
     {
       std::lock_guard lock(mutex_);
-      if (fileInUse(u8str(f))) continue;
+      if (fileInUse(utf8Of(f))) continue;
     }
     std::error_code rec;
     if (fs::remove(f, rec)) ++n;
@@ -804,13 +799,13 @@ void FreezeService::planJob(const std::shared_ptr<Job>& job) {
   std::optional<Render> found;
   std::string error;
   if (have && haveKey == job->plan.key) {
-    const fs::path from = u8path(have->path);
+    const fs::path from = pathFromUtf8(have->path);
     if (from.parent_path() == job->dir) {
       found = have;
     } else {
       std::error_code ec;
       fs::create_directories(job->dir, ec);
-      const fs::path to = job->dir / u8path(freezeFileName(job->track, job->plan.key));
+      const fs::path to = job->dir / pathFromUtf8(freezeFileName(job->track, job->plan.key));
       fs::path part = to;
       part += ".part";
       fs::copy_file(from, part, fs::copy_options::overwrite_existing, ec);
@@ -818,7 +813,7 @@ void FreezeService::planJob(const std::shared_ptr<Job>& job) {
       if (!ec) {
         if (Status st = writeCacheMeta(job->dir, job->track, job->plan.key, to, have->frames, have->channels); st) {
           found = have;
-          found->path = u8str(to);
+          found->path = utf8Of(to);
         }
       } else {
         removeQuietly(part);  // (the copy failed: it renders instead)
@@ -852,7 +847,7 @@ void FreezeService::planJob(const std::shared_ptr<Job>& job) {
 void FreezeService::renderJob(const std::shared_ptr<Job>& job) {
   std::error_code ec;
   fs::create_directories(job->dir, ec);
-  const fs::path wav = job->dir / u8path(freezeFileName(job->track, job->plan.key));
+  const fs::path wav = job->dir / pathFromUtf8(freezeFileName(job->track, job->plan.key));
   OwnRenderRequest rq;
   rq.project = job->plan.project;
   rq.track = job->track;
@@ -872,19 +867,19 @@ void FreezeService::renderJob(const std::shared_ptr<Job>& job) {
     rq.pluginStates = std::make_shared<const PluginStates>(std::move(states));
     rq.pluginMainThread = opt_.pluginMainThread;
   }
-  Result<OwnRender> r = ec ? Result<OwnRender>(freezeError("cannot create " + u8str(job->dir) + ": " + ec.message()))
+  Result<OwnRender> r = ec ? Result<OwnRender>(freezeError("cannot create " + utf8Of(job->dir) + ": " + ec.message()))
                            : renderTrackOwn(rq);
   bool deliver = false;
   {
     std::lock_guard lock(mutex_);  // (the .json is written under it: a sync's cache lookup sees both files or neither)
     running_.reset();
     if (r && !r->cancelled && job->cancel.load(std::memory_order_relaxed)) {  // finished after its cancel: superseded
-      if (!fileInUse(u8str(wav))) removeQuietly(wav);
+      if (!fileInUse(utf8Of(wav))) removeQuietly(wav);
       r->cancelled = true;
     }
     if (r && !r->cancelled)
       if (Status st = writeCacheMeta(job->dir, job->track, job->plan.key, wav, r->frames, r->channels); !st) {
-        if (!fileInUse(u8str(wav))) removeQuietly(wav);
+        if (!fileInUse(utf8Of(wav))) removeQuietly(wav);
         r = st.error();
       }
     if (!r) {
@@ -895,7 +890,7 @@ void FreezeService::renderJob(const std::shared_ptr<Job>& job) {
       ++stats_.cancelled;
     } else {
       job->ok = true;
-      job->path = u8str(wav);
+      job->path = utf8Of(wav);
       job->out = *r;
       ++stats_.finished;
       deliver = true;

@@ -218,8 +218,7 @@ public:
 // VP.13a (review H1): the "<format>:<uid>" a state blob of PluginInstance::saveState names ("" when it is not one).
 std::string stateIdentity(std::span<const uint8_t> blob);
 
-// The VST3 class id of a descriptor's uid (32 hex digits) and back. Exposed for tests and the scanner.
-bool parseVst3Uid(const std::string& hex, uint8_t out[16]) noexcept;
+// The VST3 class id of a descriptor's uid as 32 hex digits.
 std::string vst3UidHex(const uint8_t tuid[16]);
 
 }  // namespace pq::plugins

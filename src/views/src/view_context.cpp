@@ -1,3 +1,4 @@
+#include "pq/core/file_io.h"
 #include "pq/views/view_context.h"
 
 #include "pq/views/depth_arcs.h"
@@ -420,19 +421,10 @@ Status ViewContext::saveProject() {
 
 namespace {
 
-std::filesystem::path u8Path(std::string_view s) {
-  return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(s.data()), s.size()));
-}
-
-std::string u8Str(const std::filesystem::path& p) {
-  const std::u8string u = p.generic_u8string();
-  return std::string(reinterpret_cast<const char*>(u.data()), u.size());
-}
-
 // A comparable form of a path: absolute, normal, backslashes, lower case (Windows paths ignore case), no trailing slash.
 std::wstring pathKey(std::string_view p) {
   std::error_code ec;
-  std::wstring w = std::filesystem::absolute(u8Path(p), ec).lexically_normal().wstring();
+  std::wstring w = std::filesystem::absolute(pathFromUtf8(p), ec).lexically_normal().wstring();
   std::replace(w.begin(), w.end(), L'/', L'\\');
   for (wchar_t& c : w) c = static_cast<wchar_t>(std::towlower(c));
   while (w.size() > 3 && w.back() == L'\\') w.pop_back();
@@ -499,18 +491,18 @@ std::vector<std::pair<std::string, std::string>> ViewContext::moveStaleTakes(con
   namespace fs = std::filesystem;
   std::vector<std::pair<std::string, std::string>> moved;
   std::error_code ec;
-  const fs::path to = u8Path(toDir);
+  const fs::path to = pathFromUtf8(toDir);
   fs::create_directories(to, ec);
   if (ec) return moved;
   // Moved (a rename on the same volume), never copied and deleted: the files are the user's only copy.
   for (const std::string& f : files) {
-    const fs::path from = u8Path(f);
+    const fs::path from = pathFromUtf8(f);
     fs::path dest = to / from.filename();
     for (int k = 2; fs::exists(dest, ec) && k < 1000; ++k)
       dest = to / fs::path(from.stem().u8string() + u8" " + fs::path(std::to_string(k)).u8string() + from.extension().u8string());
     std::error_code mec;
     fs::rename(from, dest, mec);
-    if (!mec) moved.emplace_back(f, u8Str(dest));
+    if (!mec) moved.emplace_back(f, genericUtf8Of(dest));
   }
   return moved;
 }
@@ -546,7 +538,7 @@ void ViewContext::dropStaleSession(const StaleRecordings& s) {
   const std::wstring autosaveKey = s.autosave ? pathKey(s.autosave->dir) : std::wstring();
   bool left = false;
   std::error_code ec;
-  fs::recursive_directory_iterator it(u8Path(s.dir), ec);
+  fs::recursive_directory_iterator it(pathFromUtf8(s.dir), ec);
   if (ec) left = true;
   const fs::recursive_directory_iterator end{};
   for (; !left && !ec && it != end; it.increment(ec)) {
@@ -556,7 +548,7 @@ void ViewContext::dropStaleSession(const StaleRecordings& s) {
       left = true;
       break;
     }
-    if (dir && ((!autosaveKey.empty() && pathKey(u8Str(it->path())) == autosaveKey) || it->path().filename() == "cache")) {
+    if (dir && ((!autosaveKey.empty() && pathKey(genericUtf8Of(it->path())) == autosaveKey) || it->path().filename() == "cache")) {
       it.disable_recursion_pending();
       continue;
     }
@@ -662,7 +654,7 @@ bool ViewContext::discardStaleRecordings(const StaleRecordings& s) {
 void ViewContext::moveUnsavedRecordings(std::string_view dirUtf8) {
   namespace fs = std::filesystem;
   std::error_code ec;
-  const fs::path from = u8Path(unsavedRecordingDir_);
+  const fs::path from = pathFromUtf8(unsavedRecordingDir_);
   if (!fs::is_directory(from, ec)) return;
   // The samples any snapshot references inside the folder (one entry per id).
   std::vector<doc::SampleRef> refs;
@@ -678,18 +670,18 @@ void ViewContext::moveUnsavedRecordings(std::string_view dirUtf8) {
     collect(e.before);
     collect(e.after);
   }
-  const fs::path toDir = u8Path(dirUtf8) / "samples" / "recorded";
+  const fs::path toDir = pathFromUtf8(dirUtf8) / "samples" / "recorded";
   fs::create_directories(toDir, ec);
   std::vector<std::pair<std::wstring, std::string>> moved;  // old path's key → the stored path in the project
   std::vector<fs::path> files;
   for (const fs::directory_entry& e : fs::directory_iterator(from, ec))
     if (e.is_regular_file(ec)) files.push_back(e.path());
   for (const fs::path& src : files) {
-    const std::wstring key = pathKey(u8Str(src));
+    const std::wstring key = pathKey(genericUtf8Of(src));
     const bool referenced = std::any_of(refs.begin(), refs.end(), [&](const doc::SampleRef& r) { return pathKey(r.path) == key; });
     fs::path to = toDir / src.filename();
     for (int n = 2; fs::exists(to, ec); ++n)
-      to = toDir / u8Path(u8Str(src.stem()) + " (" + std::to_string(n) + ")" + u8Str(src.extension()));
+      to = toDir / pathFromUtf8(genericUtf8Of(src.stem()) + " (" + std::to_string(n) + ")" + genericUtf8Of(src.extension()));
     ec.clear();
     fs::rename(src, to, ec);
     if (ec) {
@@ -701,7 +693,7 @@ void ViewContext::moveUnsavedRecordings(std::string_view dirUtf8) {
       fs::copy_file(from / src.filename(), to, ec);
       if (ec) continue;
     }
-    moved.emplace_back(key, doc::storedSamplePath(u8Str(to), dirUtf8));
+    moved.emplace_back(key, doc::storedSamplePath(genericUtf8Of(to), dirUtf8));
   }
   std::vector<doc::SampleRef> updated;
   for (const doc::SampleRef& r : refs) {
@@ -881,12 +873,6 @@ Status ViewContext::collectAllAndSave(const doc::CollectOptions& options) {
   });
   setStatus("Collecting samples\xE2\x80\xA6");
   return Ok{};
-}
-
-void ViewContext::waitForCollect() {
-  if (!collectWorker_) return;
-  if (collectWorker_->thread.joinable()) collectWorker_->thread.join();
-  finishCollect();
 }
 
 void ViewContext::finishCollect() {

@@ -147,11 +147,6 @@ double deviceParamValue(const Device& d, const DeviceParamInfo& p) noexcept {
   return dsp::evalCurve(deviceParamCurve(d, p), deviceParamPosition(d, p));
 }
 
-double deviceSettingValue(const Device& d, const DeviceSettingInfo& s) noexcept {
-  const DeviceValue* v = d.setting(s.name);
-  return v != nullptr ? v->value : s.defaultValue;
-}
-
 std::string deviceParamNameOf(const Project& p, const DeviceLibrary* lib, const ParamRef& r) {
   if (r.kind != ParamKind::DeviceParam) return {};
   const Device* d = findDevice(p, DeviceId{r.owner}).device;

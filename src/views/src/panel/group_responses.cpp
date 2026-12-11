@@ -300,12 +300,6 @@ doc::GroupTransfer* GroupResponses::transfer(doc::DeviceId group) {
   return e->transfer.get();
 }
 
-std::string GroupResponses::whyTransfer(doc::DeviceId group) const {
-  for (const TransferEntry& e : transfers_)
-    if (e.group == group) return e.error;
-  return waiting_ ? "waiting for the compile" : "not asked for";
-}
-
 const GroupResponses::TransferCurve* GroupResponses::transferCurve(doc::DeviceId group, std::span<const float> xs, uint64_t key) {
   doc::GroupTransfer* t = transfer(group);
   if (t == nullptr) return nullptr;

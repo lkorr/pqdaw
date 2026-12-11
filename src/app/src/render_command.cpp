@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <filesystem>
 
+#include "pq/core/file_io.h"
 #include "pq/app/commands.h"
 #include "pq/app/export_render.h"
 #include "pq/app/project_link.h"
@@ -27,10 +28,6 @@ private:
   std::filesystem::path path_;
   engine::WavWriter w_;
 };
-
-std::filesystem::path pathFromUtf8(const std::string& s) {
-  return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(s.data()), s.size()));
-}
 
 // M3 review L5: a project's default length is refused above this (a clip near the end of the tick range made
 // --render write ~10^10 s); --seconds renders any length up to its own 24 h limit.

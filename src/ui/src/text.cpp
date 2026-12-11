@@ -1,3 +1,4 @@
+#include "pq/core/file_io.h"
 #include "pq/ui/text.h"
 
 #include <ft2build.h>
@@ -107,7 +108,6 @@ constexpr std::string_view kEllipsis = "\xE2\x80\xA6";  // U+2026
 
 const FontMetrics kNoMetrics{};
 
-std::filesystem::path pathFromUtf8(std::string_view s) { return std::filesystem::path(std::u8string(s.begin(), s.end())); }
 std::string utf8FromPath(const std::filesystem::path& p) {
   const std::u8string u = p.u8string();
   return std::string(u.begin(), u.end());

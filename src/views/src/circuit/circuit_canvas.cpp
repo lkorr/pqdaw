@@ -2236,7 +2236,6 @@ void CircuitCanvas::setPinStubsNearOnly(bool on) {
   impl_->stubsNearOnly = on;
   markDirty();
 }
-bool CircuitCanvas::pinStubsNearOnly() const noexcept { return impl_->stubsNearOnly; }
 void CircuitCanvas::setFitAlignLeft(bool on) noexcept { impl_->fitLeft = on; }
 
 void CircuitCanvas::setTerminalPillMinZoom(double zoom) {
@@ -4426,7 +4425,6 @@ void CircuitCanvas::clearNodeDrag() {
 
 std::span<const uint32_t> CircuitCanvas::draggedNodes() const noexcept { return impl_->dragNodes; }
 graph::Point2 CircuitCanvas::nodeDragOffset() const noexcept { return impl_->dragOffset; }
-bool CircuitCanvas::nodeLifted(uint32_t node) const noexcept { return impl_->layerOf(node) == 1; }
 bool CircuitCanvas::lifting() const noexcept { return impl_->paintPass >= 1; }
 std::span<const uint32_t> CircuitCanvas::shiftedNodes() const noexcept { return impl_->shiftNodes; }
 graph::Point2 CircuitCanvas::nodeOffset(uint32_t node) const noexcept { return impl_->shiftOf(node); }

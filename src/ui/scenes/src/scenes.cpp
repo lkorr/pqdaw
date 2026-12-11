@@ -137,8 +137,6 @@ void buildWidgetScene(std::string_view scene, UiTree& tree) {
   else if (scene == "widgets-core") tree.setRoot(makeWidgetsCoreDemo());
 }
 
-std::span<const std::string_view> sceneNames() noexcept { return kNames; }
-
 bool hasScene(std::string_view name) noexcept { return std::find(std::begin(kNames), std::end(kNames), name) != std::end(kNames); }
 
 bool buildScene(std::string_view name, DrawList& dl, const SceneTextures& textures, double timeSeconds) {

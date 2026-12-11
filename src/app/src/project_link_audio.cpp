@@ -13,6 +13,7 @@
 #include <thread>
 #include <unordered_map>
 
+#include "pq/core/file_io.h"
 #include "pq/app/project_link.h"
 #include "pq/document/lanes.h"
 #include "pq/dsp/conv_irs.h"
@@ -50,10 +51,6 @@ void forEachAudio(const doc::Project& p, F&& f) {
     }
   } walk{f};
   walk(p.tracks, doc::TrackPath{});
-}
-
-std::filesystem::path pathFromUtf8(const std::string& s) {
-  return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(s.data()), s.size()));
 }
 
 double nowSeconds() {

@@ -88,7 +88,7 @@
 //         the "arrangement" key scope and ActionRegistry::set for its actions.
 //   T3.10 (headers, mixer): TrackHeader::mixerSection() (a Row host over the header; RT.4: the title stops at the
 //         side column, setHeaderSideWidth), setHeaderDecorator() (called whenever a header is bound to a track: add or update
-//         controls), setHeaderWidth(), heights from the store's ViewState (TrackView::height, logical px).
+//         controls), heights from the store's ViewState (TrackView::height, logical px).
 //   T3.15 (automation lanes): automation() (pq/views/arrangement/automation.h), laneRows() / laneRect() (lanes under
 //         their track: ArrangementRow::lanesH), the header's paramChooser() / lanesToggle(), A = automation mode.
 //
@@ -423,7 +423,6 @@ public:
   // T3.10: header width and the width of each header's mixer side column (logical px; RT.4: the title bar ends
   // there, 0 = no mixer section), and a hook run whenever a header is bound to a track (create or update its
   // controls there).
-  void setHeaderWidth(float logicalPx);
   float headerWidth() const noexcept { return headerWidth_; }
   void setHeaderSideWidth(float logicalPx);
   float headerSideWidth() const noexcept { return sideWidth_; }

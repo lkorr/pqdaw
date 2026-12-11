@@ -143,7 +143,6 @@ public:
 // meta::travelToValue / valueToTravel exactly), and whether the curve is switched off the declared one.
 double faceTravelToValue(const MetaTarget& target, const meta::Type& type, size_t param, double t) noexcept;
 double faceValueToTravel(const MetaTarget& target, const meta::Type& type, size_t param, double v) noexcept;
-bool faceCurveSwitched(const MetaTarget& target, const meta::Type& type, size_t param) noexcept;
 
 // The type's defaults, read-only (a standalone file in the viewer, an instance the host cannot address).
 class DefaultTarget final : public MetaTarget {
@@ -595,6 +594,5 @@ ui::Vec2 faceCaptionAt(const meta::Type& t) noexcept;
 FaceShape faceShape(const meta::Type& t) noexcept;
 // Registers a face factory for a type id (built-in faces register themselves; tests may add one).
 using FaceFactory = std::unique_ptr<MetaFace> (*)(const meta::Type& t);
-bool registerFace(std::string_view typeId, FaceFactory factory);
 
 }  // namespace pq::views

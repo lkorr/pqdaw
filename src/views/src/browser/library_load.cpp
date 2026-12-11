@@ -1,5 +1,6 @@
 // T5.11: library items into the project and back (pq/views/browser/library_load.h).
 
+#include "pq/core/file_io.h"
 #include "pq/views/browser/library_load.h"
 
 #include <algorithm>
@@ -28,12 +29,7 @@ namespace fs = std::filesystem;
 
 namespace {
 
-fs::path pathOf(std::string_view utf8) { return fs::path(std::u8string(utf8.begin(), utf8.end())); }
-std::string utf8Of(const fs::path& p) {
-  const std::u8string s = p.u8string();
-  return std::string(s.begin(), s.end());
-}
-std::string stemOf(std::string_view path) { return utf8Of(pathOf(path).stem()); }
+std::string stemOf(std::string_view path) { return utf8Of(pathFromUtf8(path).stem()); }
 
 bool endsWithFolded(std::string_view s, std::string_view ext) {
   if (s.size() < ext.size()) return false;
@@ -179,7 +175,7 @@ Result<doc::DeviceId> addCatalogDevice(ViewContext& ctx, std::string_view patch,
     if (inst)
       if (const doc::Track* t = doc::findTrackPtr(p, at.track); t == nullptr || t->kind != doc::TrackKind::Midi)
         return Error{ErrorCode::InvalidArgument, "instrument plugins go on MIDI tracks", {}};
-    if (const std::string def = ctx.library().defaultPresetPath(ref->name); !def.empty() && fs::exists(pathOf(def)))
+    if (const std::string def = ctx.library().defaultPresetPath(ref->name); !def.empty() && fs::exists(pathFromUtf8(def)))
       if (auto f = presetOfFile(def); f && f->device && f->device->patch == patch && f->blocks.devices.size() <= 1) {
         if (!inst) return pastePluginPreset(ctx, f->device, std::move(f->pluginState), at);
         // An instrument takes the instrument's place (addPluginDevice), then the default's values (one undo step).
@@ -277,7 +273,7 @@ Status hotSwapDevice(ViewContext& ctx, doc::DeviceId target, std::string_view pa
     if (doc::isPluginDevicePatch(patch)) {  // VP.13a (review L9): a scanned plugin — its description, its default preset
       std::optional<doc::PluginRef> ref = catalogPlugin(ctx, patch);
       if (!ref) return Error{ErrorCode::NotFound, "the plugin '" + std::string(patch) + "' is not in the plugin scan", {}};
-      if (const std::string def = ctx.library().defaultPresetPath(ref->name); !def.empty() && fs::exists(pathOf(def)))
+      if (const std::string def = ctx.library().defaultPresetPath(ref->name); !def.empty() && fs::exists(pathFromUtf8(def)))
         if (auto f = presetOfFile(def); f && f->device && f->device->patch == patch && f->blocks.devices.size() <= 1) {
           with = std::move(f->device);
           pluginState = std::move(f->pluginState);
@@ -378,7 +374,7 @@ Result<doc::ClipRef> loadClipItem(ViewContext& ctx, std::string_view path, doc::
       a.sample = reuse;
     } else {
       std::error_code ec;
-      if (!fs::exists(pathOf(s.path), ec)) return Error{ErrorCode::NotFound, "the clip's sample is missing: " + s.path, {}};
+      if (!fs::exists(pathFromUtf8(s.path), ec)) return Error{ErrorCode::NotFound, "the clip's sample is missing: " + s.path, {}};
       s.id = ids.sample();
       newSample = s;
     }

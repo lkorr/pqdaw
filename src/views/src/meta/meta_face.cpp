@@ -156,11 +156,6 @@ double faceValueToTravel(const MetaTarget& target, const meta::Type& type, size_
   return meta::valueToTravel(type.params[param], v);
 }
 
-bool faceCurveSwitched(const MetaTarget& target, const meta::Type& type, size_t param) noexcept {
-  dsp::Curve c;
-  return switchedCurve(target, type, param, c);
-}
-
 void MetaFace::paintJacks(ui::FacePainter& p, const FaceEnv& env) const {
   Face::paintJacks(p, env);
   if (target_ == nullptr || env.theme == nullptr) return;
@@ -410,16 +405,6 @@ FaceShape faceShape(const meta::Type& t) noexcept {
   std::lock_guard<std::mutex> lock(r.m);
   r.shapes.emplace_back(std::string(t.id), c);
   return c;
-}
-
-bool registerFace(std::string_view typeId, FaceFactory factory) {
-  if (factory == nullptr || typeId.empty()) return false;
-  Registry& r = registry();
-  std::lock_guard<std::mutex> lock(r.m);
-  for (const auto& [name, f] : r.factories)
-    if (name == typeId) return false;
-  r.factories.emplace_back(std::string(typeId), factory);
-  return true;
 }
 
 }  // namespace pq::views

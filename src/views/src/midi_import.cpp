@@ -1,5 +1,6 @@
 // MF.2: MIDI files into the project (pq/views/midi_import.h).
 
+#include "pq/core/file_io.h"
 #include "pq/views/midi_import.h"
 
 #include <filesystem>
@@ -16,13 +17,6 @@ namespace pq::views {
 namespace fs = std::filesystem;
 
 namespace {
-
-fs::path pathOf(std::string_view utf8) { return fs::path(std::u8string(utf8.begin(), utf8.end())); }
-
-std::string utf8Of(const fs::path& p) {
-  const std::u8string s = p.u8string();
-  return std::string(reinterpret_cast<const char*>(s.data()), s.size());
-}
 
 // AU.dsp (RB-DY M7): the import runs on the UI thread, so its work is bounded: parsing and resolving are linear in the
 // file (a 10 MB file ≈ 20 ms + its notes), and a file over this is refused rather than read (no real SMF comes close).
@@ -57,7 +51,7 @@ Result<MidiFilesImported> importMidiFiles(ViewContext& ctx, std::span<const std:
   uint32_t nFailed = 0, nFiles = 0;
   doc::TrackId after;  // the last track placed
   for (const std::string& path : paths) {
-    const fs::path fp = pathOf(path);
+    const fs::path fp = pathFromUtf8(path);
     const std::string name = utf8Of(fp.stem());
     auto fail = [&](const std::string& why) {
       if (nFailed++ == 0) failed = utf8Of(fp.filename()) + " (" + why + ")";

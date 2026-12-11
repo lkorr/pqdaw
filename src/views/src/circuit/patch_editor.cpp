@@ -1,6 +1,7 @@
 // The circuit editor's document (T4.4): text as the one source of truth, re-parsed with the previous parse after every
 // edit from either pane; one undo history; check + hot swap. See pq/views/circuit/patch_editor.h.
 
+#include "pq/core/file_io.h"
 #include "pq/views/circuit/patch_editor.h"
 #include "pq/views/circuit/node_catalog.h"
 
@@ -29,14 +30,8 @@ using graph::PatchFile;
 
 namespace {
 
-fs::path pathOf(std::string_view utf8) { return fs::path(std::u8string(utf8.begin(), utf8.end())); }
-std::string utf8Of(const fs::path& p) {
-  const std::u8string s = p.u8string();
-  return std::string(s.begin(), s.end());
-}
-
 Result<std::string> readFile(const std::string& path) {
-  std::ifstream in(pathOf(path), std::ios::binary);
+  std::ifstream in(pathFromUtf8(path), std::ios::binary);
   if (!in) return Error{ErrorCode::NotFound, "cannot open " + path, {}};
   std::ostringstream ss;
   ss << in.rdbuf();
@@ -55,7 +50,7 @@ class ImportCache final : public graph::ImportLoader {
 public:
   Result<std::vector<graph::SubcircuitRef>> load(std::string_view path, std::string_view importer) override {
     std::error_code ec;
-    const fs::path full = fs::weakly_canonical(pathOf(importer).parent_path() / pathOf(path), ec);
+    const fs::path full = fs::weakly_canonical(pathFromUtf8(importer).parent_path() / pathFromUtf8(path), ec);
     const std::string key = utf8Of(full);
     auto it = cache_.find(key);
     if (it == cache_.end()) {
@@ -522,7 +517,7 @@ Result<std::unique_ptr<PatchEditor>> PatchEditor::fromText(std::string path, std
                                                            const graph::PatchFile* idsFrom) {
   auto impl = std::make_unique<Impl>();
   std::error_code ec;
-  const fs::path full = fs::weakly_canonical(pathOf(path), ec);
+  const fs::path full = fs::weakly_canonical(pathFromUtf8(path), ec);
   impl->path = ec ? path : utf8Of(full);
   impl->text = std::move(text);
   impl->fileText = impl->text;
@@ -825,7 +820,7 @@ Status PatchEditor::save() {
     PatchFile laid = m.drawnFile();
     if (Status s = m.commitLayout(laid); !s) return s;
   }
-  const fs::path target = pathOf(m.path);
+  const fs::path target = pathFromUtf8(m.path);
   fs::path tmp = target;
   tmp += ".tmp";
   {
