@@ -1,5 +1,6 @@
 // CV.1: the `convolve` atom (pq/dsp/atoms.h "Tables"): a call of the slot's convolution engine (pq/dsp/convolve.h).
 
+#include <algorithm>
 #include <bit>
 #include <cstring>
 
@@ -24,17 +25,22 @@ bool anyNonZero(const float* x, uint32_t n) noexcept {
   return any;
 }
 
-// BR.AA: input 2 the family position (pq/dsp/convolve.h "Families"): a Spl value (PosSpl) or a block, read per tick.
-template <bool PosSpl>
+// BR.AA: input 2 the family position (pq/dsp/convolve.h "Families"): a Spl value or a block, read per tick. SM: the
+// Spl inputs (bit i: input i a pattern, the table's prefix kB0 | kB1 | kB2) — x and right are blocks in every patch
+// the lowering makes (global audio); a pattern there is expanded chunk by chunk on the stack.
+template <uint32_t SM>
 void convolveKernel(const KernelArgs& a) noexcept {  // RT-safe
   auto& st = *static_cast<ConvolveState*>(a.state);
   const auto* slot = static_cast<const SampleSlot*>(a.resource);
   ConvEngine* e = slot != nullptr ? slot->convolver() : nullptr;
   const uint32_t n = a.frames;
+  constexpr bool kSplL = (SM & 1u) != 0, kSplR = (SM & 2u) != 0;
+  constexpr uint32_t kPosStride = (SM & 4u) != 0 ? 0u : 1u;
   // BR.X: after the tail of silent input every history is empty (the old engine's output would stay 0): a fade has
   // nothing to cross, so it ends now (and a swap waiting for it — a unit that slept through it — goes in next sweep).
   if (e != nullptr && st.tail != 0 && st.silent >= st.tail && e->fading()) e->skipFade();  // (tail 0: unknown, a reset)
-  if (anyNonZero(a.in[0], n) || anyNonZero(a.in[1], n)) st.silent = 0;
+  const bool sound = (kSplL ? a.in[0][0] != 0.0f : anyNonZero(a.in[0], n)) || (kSplR ? a.in[1][0] != 0.0f : anyNonZero(a.in[1], n));
+  if (sound) st.silent = 0;
   else st.silent += n;
   if (e == nullptr) {
     std::memset(a.out[0], 0, n * sizeof(float));
@@ -42,14 +48,29 @@ void convolveKernel(const KernelArgs& a) noexcept {  // RT-safe
     st.tail = 0;
     return;
   }
-  st.tail = e->run(a.in[0], a.in[1], a.out[0], a.out[1], n, a.in[2], PosSpl ? 0u : 1u);
+  if constexpr (!kSplL && !kSplR) {
+    st.tail = e->run(a.in[0], a.in[1], a.out[0], a.out[1], n, a.in[2], kPosStride);
+  } else {
+    constexpr uint32_t kChunk = 256;
+    float l[kChunk], r[kChunk];
+    if constexpr (kSplL) std::fill(l, l + kChunk, a.in[0][0]);
+    if constexpr (kSplR) std::fill(r, r + kChunk, a.in[1][0]);
+    for (uint32_t done = 0; done < n;) {
+      const uint32_t m = std::min(kChunk, n - done);
+      const float* xl = kSplL ? l : a.in[0] + done;
+      const float* xr = kSplR ? r : a.in[1] + done;
+      st.tail = e->run(xl, xr, a.out[0] + done, a.out[1] + done, m, a.in[2] + static_cast<size_t>(done) * kPosStride, kPosStride);
+      done += m;
+    }
+  }
 }
 
 }  // namespace
 
 KernelFn findConvolveKernel(Atom a, uint32_t lanes, uint32_t specMask) noexcept {
-  if (a != Atom::Convolve || lanes != 1) return nullptr;
-  return (specMask & 4u) != 0 ? &convolveKernel<true> : &convolveKernel<false>;
+  static constexpr KernelFn kTable[8] = {&convolveKernel<0>, &convolveKernel<1>, &convolveKernel<2>, &convolveKernel<3>,
+                                         &convolveKernel<4>, &convolveKernel<5>, &convolveKernel<6>, &convolveKernel<7>};
+  return a == Atom::Convolve && lanes == 1 ? kTable[specMask & 7u] : nullptr;
 }
 
 bool convolveStateSmall(const void* state) noexcept {  // RT-safe

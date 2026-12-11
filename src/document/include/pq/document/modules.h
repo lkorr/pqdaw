@@ -1148,7 +1148,8 @@ BlockSet matrixBlocks(IdSource& ids, const MatrixOptions& o = {}, MatrixRoles* r
 // this one passes both at −6 dB. Several hundred of the 65536 parity patterns do the same for a stereo pair; among 27
 // of them tried in the stock 16-lane Reverb this one rings least (tests/app/test_reverb.cpp "no ringing mode": the
 // strongest bin of the late tail 4.1 / 4.2 / 3.3 dB above its neighbourhood for Room / Hall / Plate; the candidates
-// ran from 4.2 to 6.7 dB at their worst preset, the bound is 6, BR.N's had 4.1).
+// ran from 4.2 to 6.7 dB at their worst preset, the bound is 6, BR.N's had 4.1; BR.AA's prime delays: 4.8 / 5.6 / 2.9 dB at 16
+// lanes, 4.6 / 5.3 / 3.6 at 8, with the Room's loop Smear 3 → 2.5 ms — at 3 ms its 16 lanes rang 6.9 dB).
 bool matrixButterflyTurnsBack(uint32_t lanes, uint32_t span, uint32_t i) noexcept;
 uint32_t matrixButterflyPartner(uint32_t lanes, uint32_t span, uint32_t i) noexcept;
 // The pieces matrixBlocks and the ops place. A stage group's device (in `matrix`, its role and number set) …
@@ -1220,6 +1221,10 @@ struct ReverbPresetValues {
   double mix;                                                      // the dry / wet a fresh Reverb starts with
 };
 const ReverbPresetValues& reverbPreset(ReverbPreset p) noexcept;
+// BR.AA: a preset's Diffusion / loop Matrix Smear on N lanes. The presets were tuned with the velvet rule's mean stage
+// fraction 1/2; the prime rule's mean is Σ p / (N · 53) (0.18 at 8 lanes, 0.45 at 16), so the Smear is scaled by
+// 0.5 / that mean: each Matrix's AVERAGE delay is the one the preset was set by ear for, its ratios the primes'.
+double reverbMatrixSmear(double presetSeconds, uint32_t lanes) noexcept;
 ReverbRole reverbRole(const Device& d) noexcept;
 struct ReverbRoles {
   DeviceId group;

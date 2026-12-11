@@ -4766,7 +4766,7 @@ namespace {
 // 1 Hz; Mod 25 % is ± 0.5 ms), a plate bright, dense and without predelay, a hall with 20 … 30 ms of it.
 constexpr ReverbPresetValues kReverbPresets[] = {
     //        size   ratio decay damp  dampHz  mod     modHz predelay stages diffSmear loopSmear seed mix
-    {"Room",  0.014, 3.0,  0.6,  0.25, 5000.0, 0.10,   0.7,  0.005,   2,     0.004,    0.003,    11,  0.3},
+    {"Room",  0.014, 3.0,  0.6,  0.25, 5000.0, 0.10,   0.7,  0.005,   2,     0.004,    0.0025,   11,  0.3},  // BR.AA: loop 3 → 2.5 ms
     {"Hall",  0.034, 3.2,  2.4,  0.30, 4000.0, 0.25,   0.4,  0.025,   4,     0.004,    0.006,    23,  0.3},
     {"Plate", 0.020, 2.4,  1.6,  0.10, 8000.0, 0.15,   1.0,  0.0,     3,     0.005,    0.004,    37,  0.3},
 };
@@ -4776,6 +4776,13 @@ constexpr ReverbPresetValues kReverbPresets[] = {
 const ReverbPresetValues& reverbPreset(ReverbPreset p) noexcept {
   const auto i = static_cast<uint32_t>(p);
   return kReverbPresets[i >= 1 && i <= std::size(kReverbPresets) ? i - 1 : 1];
+}
+
+double reverbMatrixSmear(double presetSeconds, uint32_t lanes) noexcept {
+  if (!laneCountValid(lanes)) return presetSeconds;
+  double mean = 0.0;
+  for (uint32_t i = 0; i < lanes; ++i) mean += matrixStageTime(lanes, 1, i) / static_cast<double>(lanes);
+  return std::min(presetSeconds * 0.5 / mean, kMatrixSmearMaxSeconds);
 }
 
 ReverbRole reverbRole(const Device& d) noexcept {
@@ -4854,7 +4861,9 @@ BlockSet reverbBlocks(IdSource& ids, const ReverbOptions& o, ReverbRoles* roles)
   dm.name = "Diffusion";
   dm.lanes = lanes;
   dm.stages = pv.diffusionStages;
-  dm.smearSeconds = pv.diffusionSmear;
+  double meanFraction = 0.0;
+  for (uint32_t i = 0; i < lanes; ++i) meanFraction += matrixStageTime(lanes, 1, i) / static_cast<double>(lanes);
+  dm.smearSeconds = reverbMatrixSmear(pv.diffusionSmear, lanes);
   dm.guard = false;
   MatrixRoles diffusion;
   take(matrixBlocks(ids, dm, &diffusion));
@@ -4898,9 +4907,8 @@ BlockSet reverbBlocks(IdSource& ids, const ReverbOptions& o, ReverbRoles* roles)
   const Sig time = k.op("max", ">= 8 ms", {{"a", k.op("muladd", "+ depth · lfo", {{"a", depth}, {"b", lfo}, {"c", whole}})}, {"b", k.k(kReverbTimeFloor)}});
 
   // Decay and Damp per lane, from the lane's round trip (its time + the loop Matrix's stage delay, on average).
-  double meanFraction = 0.0;
-  for (uint32_t i = 0; i < lanes; ++i) meanFraction += matrixStageTime(lanes, 1, i) / static_cast<double>(lanes);
-  const double stage = pv.loopSmear * meanFraction + (static_cast<double>(lanes) + 1.0) * 0.5 / 48000.0;
+  const double loopSmear = reverbMatrixSmear(pv.loopSmear, lanes);
+  const double stage = loopSmear * meanFraction + (static_cast<double>(lanes) + 1.0) * 0.5 / 48000.0;
   const Sig trip = k.op("add", "+ the Mix stage", {{"a", whole}, {"b", k.k(stage)}});
   const Sig a = k.op("div", "/ Decay", {{"a", k.op("mul", "· -3 ln 10", {{"a", trip}, {"b", k.k(-3.0 * std::numbers::ln10)}})}, {"b", decay}});
   const Sig gain = k.op("exp", "decay gain", {{"x", a}});
@@ -4918,7 +4926,7 @@ BlockSet reverbBlocks(IdSource& ids, const ReverbOptions& o, ReverbRoles* roles)
   lm.name = "Matrix";
   lm.lanes = lanes;
   lm.stages = 2;
-  lm.smearSeconds = pv.loopSmear;
+  lm.smearSeconds = loopSmear;
   MatrixRoles loop;
   take(matrixBlocks(ids, lm, &loop));
   r.matrix = loop.group;
