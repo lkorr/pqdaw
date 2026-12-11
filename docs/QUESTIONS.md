@@ -4781,3 +4781,11 @@ header and other empty face areas still do). Say if the drag direction should be
   (3) pick the block from the measured load / voice count (a rebuild of the engine when it switches).
 - **Choice until answered**: (1): the common case gains, the regression needs thousands of voices; `PQ_ENGINE_BLOCK=64`
   (or 128) caps it for a measurement.
+
+## Q?-BR.AB-a · Cable dropped on a cable: the VCA's gain is the cable alone, or × 1 plus it?
+- **Context**: BR.AB (bug 2026-12-10_17-36-32) puts a VCA into a cable when another cable is dropped on it, the dropped
+  cable into the VCA's gain (its Value block). A Depth cable adds to the knob: at the Z default (× 1) the result would
+  be in · (1 + depth · s) — the dry signal plus a ring-mod, not what "VCA" means.
+- **Options**: (1) knob at × 0, cable at depth 1: out = in · s (an envelope / LFO / audio gates the cable); (2) knob
+  × 1, cable at the default depth 0.5; (3) knob × 0, default depth 0.5 (half level).
+- **Choice until answered**: (1). Both values are ordinary and editable afterwards (the dial; the cable's depth).

@@ -3841,3 +3841,13 @@ Per display (how it was drawn → what was wrong → what changed):
   exists asks "Replace It / Cancel". Right-click a User table in the menu to delete it.
 - Loading keeps every knob (fold, warp, pd, position …) and is one undo step. Worth a listen: whether the factory set
   is the right mix, and whether a table name should show an "edited" mark after you draw on it (it does not).
+
+## 2026-12-10 · BR.AB · Cable onto a cable = VCA (task/BR.AB-wire-vca)
+- Drag a cable out of an output and let go on another cable (anywhere along it, not on a jack or a block): a VCA goes
+  into that cable where you dropped it, and your cable drives its gain. One undo step. Works on the project patch and
+  inside opened groups; a lane cable keeps its lanes through the VCA.
+- While you drag over a cable it is shown selected and the status line says "Drop on the cable: a VCA there, this
+  cable its gain". Moving off restores the selection.
+- The VCA's knob is set to × 0 and your cable is at depth 1, so the result is cable × your signal (a real VCA). Before,
+  a VCA from Z sits at × 1; check whether you'd rather have × 1 + your signal (Q?-BR.AB-a).
+- Only cables started from an output drop on cables; a backwards cable (W from an input) does not.
