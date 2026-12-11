@@ -313,3 +313,23 @@ TEST_CASE("TD.1 transient: the kernel allocates nothing (RtScope)") {
           (void)decayStateFlush(Atom::Transient, d.state.data());
         }) == 0);
 }
+
+// AU.1: one NaN / inf input sample used to latch the detector's state (its amount NaN and no bang ever again).
+TEST_CASE("TD.1 transient: a NaN or inf input does not latch the detector; it bangs again (AU.1)") {
+  constexpr size_t n = 48000;
+  for (const float bad : {std::nanf(""), INFINITY}) {
+    Detector d;
+    std::vector<float> l(n, 0.0f);
+    for (const size_t hit : {size_t{2000}, size_t{30000}})
+      for (size_t i = 0; i < 2000; ++i)
+        l[hit + i] = 0.8f * std::exp(-static_cast<float>(i) / 300.0f) * std::sin(0.3f * static_cast<float>(i));
+    l[10000] = bad;
+    const auto o = d.run(l, l, {256});
+    bool finite = true;
+    for (size_t i = 10240; i < n; ++i) finite = finite && std::isfinite(o.amount[i]);
+    CHECK(finite);
+    size_t late = 0;
+    for (size_t i = 30000; i < 31000; ++i) late += o.bang[i];
+    CHECK(late >= 1);
+  }
+}

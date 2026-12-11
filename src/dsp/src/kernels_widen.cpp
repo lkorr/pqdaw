@@ -82,6 +82,9 @@ void widenKernel(const KernelArgs& a) noexcept {  // RT-safe
     oR[i] = r - t;
   }
   st.pos = pos;
+  // AU.1: a NaN / inf that reached the all-pass rings recirculates for good; empty them once it shows at the outputs
+  // (a ring's bad value reaches t within its delay, so a later call clears it).
+  if (!allFinite(oL, n) || !allFinite(oR, n)) std::memset(ring(st), 0, static_cast<size_t>(st.floats) * sizeof(float));
 }
 
 }  // namespace

@@ -37,6 +37,10 @@ struct Lane8 {
   static V floor(V a) noexcept { return _mm256_floor_ps(a); }
   static V min(V a, V b) noexcept { return _mm256_min_ps(a, b); }
   static V blend(V a, V b, V mask) noexcept { return _mm256_blendv_ps(a, b, mask); }  // mask ? b : a
+  static V sane(V a) noexcept {  // NaN, ±inf, |a| > 1e30 → 0
+    const V mag = _mm256_andnot_ps(_mm256_set1_ps(-0.0f), a);
+    return _mm256_and_ps(a, _mm256_cmp_ps(mag, _mm256_set1_ps(1e30f), _CMP_LE_OQ));
+  }
 };
 
 struct Lane1 {
@@ -55,6 +59,10 @@ struct Lane1 {
   static V floor(V a) noexcept { return _mm_floor_ss(a, a); }
   static V min(V a, V b) noexcept { return _mm_min_ss(a, b); }
   static V blend(V a, V b, V mask) noexcept { return _mm_blendv_ps(a, b, mask); }
+  static V sane(V a) noexcept {
+    const V mag = _mm_andnot_ps(_mm_set1_ps(-0.0f), a);
+    return _mm_and_ps(a, _mm_cmp_ps(mag, _mm_set1_ps(1e30f), _CMP_LE_OQ));
+  }
 };
 
 // Everything per sample is unrolled at compile time through __forceinline templates over integer sequences (a lambda
@@ -83,8 +91,9 @@ PQ_OS_INLINE void loadChains(Chains<L, S>& c, const OversampleState& st) noexcep
 }
 template <class L, uint32_t S>
 PQ_OS_INLINE void storeChains(const Chains<L, S>& c, OversampleState& st) noexcept {
-  for (uint32_t k = 0; k < Chains<L, S>::kSlots; ++k) L::store(st.y1[k], c.y1[k]);
-  for (uint32_t k = 0; k < 2 * S; ++k) L::store(st.xin[k], c.xin[k]);
+  // AU.1: a NaN / inf input does not latch the allpass recursions (the SVF's rule: back to 0 at the end of the call).
+  for (uint32_t k = 0; k < Chains<L, S>::kSlots; ++k) L::store(st.y1[k], L::sane(c.y1[k]));
+  for (uint32_t k = 0; k < 2 * S; ++k) L::store(st.xin[k], L::sane(c.xin[k]));
 }
 
 // One allpass (c + z⁻¹)/(1 + c·z⁻¹): c·x + x[n−1] − c·y[n−1]; prevIn carries x[n−1] down the chain (an allpass's

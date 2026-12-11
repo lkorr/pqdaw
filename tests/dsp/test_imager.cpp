@@ -712,3 +712,18 @@ TEST_CASE("SI.1: the widen kernel, an imager engine and its warm-up / fade swap 
         }) == 0);
   reclaimer.collect();
 }
+
+// AU.1: one NaN / inf input sample reached the all-pass rings and recirculated for good; the rings are emptied once
+// it shows at the outputs.
+TEST_CASE("SI.1 widen: a NaN or inf input does not latch the all-pass rings (AU.1)") {
+  constexpr size_t n = 48000;
+  for (const float bad : {std::nanf(""), INFINITY}) {
+    Widen w;
+    auto x = noise(n, 3);
+    x[0][1000] = bad;
+    const auto y = w.run(x, 0.7f, nullptr, {256});
+    bool finite = true;
+    for (size_t i = 24000; i < n; ++i) finite = finite && std::isfinite(y[0][i]) && std::isfinite(y[1][i]);
+    CHECK(finite);
+  }
+}
