@@ -4469,8 +4469,9 @@ MatrixRole matrixRole(const Device& d) noexcept {
 
 double matrixStageTime(uint32_t lanes, uint32_t stage, uint32_t lane) noexcept {
   if (!laneCountValid(lanes) || lane >= lanes) return 1.0;
-  // BR.AA: the lane's prime of the stage (its cell: a permutation of the first N primes per stage) over the 16th prime.
-  return static_cast<double>(kMatrixPrimes[matrixStageCell(lanes, stage, lane)]) / static_cast<double>(kMatrixPrimes[kMaxLaneCount - 1]);
+  // BR.AC: the span over one of the first N divisors (1, 2, 3, 5, 7 …): cell N − 1 → / 1 (the span itself), cell 0 →
+  // / the N-th (the shortest), so the times rise with the cell as the (cell + 1)-sample term does.
+  return 1.0 / static_cast<double>(kMatrixDivisors[lanes - 1 - matrixStageCell(lanes, stage, lane)]);
 }
 
 uint32_t matrixStageCell(uint32_t lanes, uint32_t stage, uint32_t lane) noexcept {
@@ -4603,7 +4604,7 @@ BlockSet matrixDelayInside(IdSource& ids, DeviceId stageGroup, uint32_t lanes, u
   // (SL.1: a stereo lane's time and cell on both of its channels: its L and R are delayed alike.)
   for (uint32_t i = 0; i < lanes; ++i)
     for (uint32_t ch = 0; ch < shape.perLane(); ++ch) {
-      level.push_back(constant("%.4f", matrixStageTime(lanes, stage, i)));  // (BR.AA: prime / 53)
+      level.push_back(constant("%.4f", matrixStageTime(lanes, stage, i)));  // (BR.AC: 1 / a divisor)
       cells.push_back(constant("%.0f", static_cast<double>(matrixStageCell(lanes, stage, i) + 1)));
     }
   const double scale = static_cast<double>(1u << (stage - 1));

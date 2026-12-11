@@ -1656,7 +1656,7 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
   // or a click on nothing drops it.
   if (sticky_ && e.type == ui::PointerType::Down) {
     if (e.button != ui::PointerButton::Left) {
-      endGainEdge();  // BR.AB
+      endMergeEdge();  // BR.AB
       sticky_ = false;
       drag_ = Drag::None;
       from_ = {};
@@ -1665,7 +1665,7 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
       return true;
     }
     swallowUp_ = true;
-    endGainEdge();  // BR.AB
+    endMergeEdge();  // BR.AB
     const bool keep = (e.mods & ui::mod::kCtrl) != 0;
     const doc::Snapshot before = v.context().doc();
     menuFromDrop_ = false;
@@ -2019,7 +2019,7 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
               from = doc::DeviceId{static_cast<uint32_t>(std::stoul(port.substr(at + 1)))};
               port.resize(at);
             }
-            endGainEdge();
+            endMergeEdge();
             drag_ = Drag::None;
             from_ = {};
             clearLooseCable();  // the host's cable layer draws it from here
@@ -2038,7 +2038,7 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
             wireCursor_ = ui::Cursor::Crosshair;
             hoverClash_ = doc::WireClash::None;
           }
-          updateGainEdge(e.pos);  // BR.AB: over a cable, that cable shows it would take a VCA
+          updateMergeEdge(e.pos);  // BR.AB: over a cable, that cable shows it would take a VCA
           updateLoose(e.pos);
           markDirty();
           break;
@@ -2131,7 +2131,7 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
     case ui::PointerType::Up: {
       const Drag d = drag_;
       drag_ = Drag::None;
-      endGainEdge();  // BR.AB: the hovered cable's highlight ends (finishWire finds the cable again)
+      endMergeEdge();  // BR.AB: the hovered cable's highlight ends (finishWire finds the cable again)
       v.setPanelDropHover(e.pos, false);  // GU.5
       if (d == Drag::None) return CircuitCanvas::onPointer(e);
       last_ = e.pos;
@@ -2615,10 +2615,11 @@ void ProjectCanvas::finishWire(Vec2 pos) {
     }
     return link;
   };
-  // BR.AB (bug 2026-12-10_17-36-32): an output's cable dropped on a cable (not on a jack or a block): a VCA goes into
-  // that cable near the drop and the dropped cable drives its gain (ProjectPatchView::insertVcaGained; one undo step).
-  if (const uint32_t ge = gainEdgeAt(pos); ge != kNone) {
-    (void)v.insertVcaGained(ge, outputLink(), toWorld(pos));
+  // BR.AB / BR.AC (bug 2026-12-10_17-36-32): an output's cable dropped on a cable (not on a jack or a block): a VCA
+  // goes into that cable near the drop and the dropped cable into its In too — the two sum (ProjectPatchView::
+  // insertVcaMerge; one undo step).
+  if (const uint32_t ge = mergeEdgeAt(pos); ge != kNone) {
+    (void)v.insertVcaMerge(ge, outputLink(), toWorld(pos));
     return;
   }
   // RT.3: onto an Audio In: that track's Audio From (one source: a cable there before is replaced, one undo step).
@@ -2979,7 +2980,7 @@ bool ProjectCanvas::onKey(const ui::KeyEvent& e) {
   // TX.node-menu: Esc drops a held cable; Tab opens the node menu at the pointer (over a cable: insert there); Z over a
   // cable inserts a VCA at 1; Ctrl+Delete dissolves the selected block.
   if (e.key == ui::key::kEscape && sticky_) {
-    endGainEdge();  // BR.AB
+    endMergeEdge();  // BR.AB
     sticky_ = false;
     drag_ = Drag::None;
     from_ = {};
@@ -3444,7 +3445,7 @@ void ProjectCanvas::onCaptureLost() {
   portMaybe_ = portMoved_ = portWire_ = false;
   if (drag_ == Drag::Splice) endSplice(false, last_);  // TX.node-menu
   if (sticky_) return;  // TX.node-menu: a held cable has no capture (no button is down)
-  endGainEdge();        // BR.AB
+  endMergeEdge();        // BR.AB
   if (drag_ == Drag::Wire || drag_ == Drag::BackWire) clearLooseCable();  // TX.node-menu-fix1
   if (drag_ == Drag::Lane) view_.laneAbort();  // TX.lane-edit (as the arrangement's lanes: no partial edit)
   if (drag_ == Drag::Stretch) endStretch(false);  // DT.3: back to the width at the press
@@ -3468,7 +3469,7 @@ void ProjectCanvas::onInteractionCancelled() {
   portMaybe_ = portMoved_ = portWire_ = false;
   if (drag_ == Drag::Wire || drag_ == Drag::BackWire || sticky_) clearLooseCable();  // TX.node-menu-fix1
   if (drag_ == Drag::Splice) endSplice(false, last_);  // TX.node-menu
-  endGainEdge();                                       // BR.AB
+  endMergeEdge();                                       // BR.AB
   sticky_ = false;
   if (drag_ == Drag::Lane) view_.laneAbort();  // TX.lane-edit
   if (drag_ == Drag::Stretch) endStretch(false);  // DT.3: Esc: back to the width at the press
@@ -3574,8 +3575,8 @@ void ProjectCanvas::afterRebuild() {
     spliceKeep_ = selection();
   }
   // BR.AB: likewise the cable a VCA drop is over (its kept selection's scene indices went with the old scene).
-  gainEdge_ = kNone;
-  gainKeep_ = {};
+  mergeEdge_ = kNone;
+  mergeKeep_ = {};
   keepNode_ = keepFrom_ = {};
   keepBand_ = {};
   const bool indexed = drag_ == Drag::Wire || drag_ == Drag::MaybeMoveDevice || drag_ == Drag::MoveDevice || drag_ == Drag::Nudge ||
@@ -3831,9 +3832,9 @@ void ProjectCanvas::finishBackWire(Vec2 pos) {
   menuFromDrop_ = v.openSpawnMenu(pos, link) != nullptr;
 }
 
-// ---- BR.AB: a cable dropped on a cable — a VCA there, the dropped cable its gain -------------------------------------
+// ---- BR.AB / BR.AC: a cable dropped on a cable — a VCA there, the two cables summed into its In ----------------------
 
-uint32_t ProjectCanvas::gainEdgeAt(Vec2 pos) const {
+uint32_t ProjectCanvas::mergeEdgeAt(Vec2 pos) const {
   const ProjectPatch& pp = view_.patch();
   if (!from_.valid() || from_.input || from_.node >= pp.nodes.size() || !rect().contains(pos)) return kNone;
   const Node& a = pp.nodes[from_.node];
@@ -3843,19 +3844,19 @@ uint32_t ProjectCanvas::gainEdgeAt(Vec2 pos) const {
   if (const uint32_t n = nodeAt(pos); n != kNone && !(pp.nodes[n].group && pp.nodes[n].groupOpen)) return kNone;
   const uint32_t edge = edgeAt(pos);
   if (!cuttableEdge(edge) || !pp.edges[edge].wire.valid()) return kNone;
-  // Not a cable of the output it is drawn from (its signal times itself: a slip off the port, not a VCA).
+  // Not a cable of the output it is drawn from (its signal added to itself: a slip off the port, not a merge).
   if (pp.edges[edge].from == from_.node && pp.edges[edge].fromPort == from_.port) return kNone;
   return edge;
 }
 
-void ProjectCanvas::updateGainEdge(Vec2 pos) {
-  const uint32_t edge = gainEdgeAt(pos);
-  if (edge == gainEdge_) return;
-  if (gainEdge_ == kNone) gainKeep_ = selection();
-  gainEdge_ = edge;
+void ProjectCanvas::updateMergeEdge(Vec2 pos) {
+  const uint32_t edge = mergeEdgeAt(pos);
+  if (edge == mergeEdge_) return;
+  if (mergeEdge_ == kNone) mergeKeep_ = selection();
+  mergeEdge_ = edge;
   if (edge == kNone) {
-    select(gainKeep_.nodes, gainKeep_.wires);
-    gainKeep_ = {};
+    select(mergeKeep_.nodes, mergeKeep_.wires);
+    mergeKeep_ = {};
   } else {
     // The cable the VCA would go into is shown selected (as a Shift-splice shows its cable); the status line says so.
     const ProjectScene& ps = view_.scene();
@@ -3865,16 +3866,16 @@ void ProjectCanvas::updateGainEdge(Vec2 pos) {
         select({}, one);
         break;
       }
-    view_.context().setStatus("Drop on the cable: a VCA there, this cable its gain");
+    view_.context().setStatus("Drop on the cable: merge into it (a VCA there, both cables into its In: they sum)");
   }
   markDirty();
 }
 
-void ProjectCanvas::endGainEdge() {
-  if (gainEdge_ == kNone) return;
-  gainEdge_ = kNone;
-  select(gainKeep_.nodes, gainKeep_.wires);
-  gainKeep_ = {};
+void ProjectCanvas::endMergeEdge() {
+  if (mergeEdge_ == kNone) return;
+  mergeEdge_ = kNone;
+  select(mergeKeep_.nodes, mergeKeep_.wires);
+  mergeKeep_ = {};
   markDirty();
 }
 

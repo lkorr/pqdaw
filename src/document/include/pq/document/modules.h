@@ -1037,16 +1037,16 @@ std::optional<SpreadInfo> spreadInfo(const Project& p, DeviceId group);
 //           seconds · sr (QUESTIONS Q?-FD.4-b) cannot matter. The cell term makes the rounded times rise by at least
 //           one sample from cell to cell: ≥ 1 sample and DISTINCT per lane at every Smear and sample rate (Smear 0:
 //           1, 2, … N samples). While Smear moves the times step whole samples (it is not a performance control).
-//           THE TIMES (BR.AA, bug 2026-12-10_17-27-49: prime multiples): the unit u = Smear / 53 (53 = the 16th
-//           prime, kMatrixPrimes); in stage k each lane gets ONE of the first N primes p (2, 3, 5, … — a permutation of
-//           the lanes, another one per stage: a fixed hash of N and the stage, the same times in every project) and its
-//           delay is p · u · 2^(k−1). So at 16 lanes the longest delay of stage 1 is exactly Smear and the others are
-//           Smear · p / 53 (at 50 ms: 50 / 53 ms × 2, 3, 5 …); at fewer lanes the longest is p_N / 53 of it. Prime
-//           multiples of one unit share no common factor, so the N·N paths through two stages (p_i + 2 p_j) · u land
-//           on distinct, irregular times instead of a comb; the per-stage doubling keeps the later stages longer (Q?-
-//           BR.AA-a). (It was the velvet rule: N equal cells of the span, a pseudo-random point in each; source of the
-//           structure: Schlecht & Habets, "Scattering in Feedback Delay Networks", arXiv 1912.08888 — orthogonal mixing
-//           matrices alternating with per-channel delays stay lossless for any delays.)
+//           THE TIMES (BR.AC, bug 2026-12-10_17-27-49 and the user's answer to Q?-BR.AA-a: PRIME DIVISIONS of
+//           Smear): the divisors are 1 and then the primes (kMatrixDivisors: 1, 2, 3, 5, 7, 11, 13 …); an N-lane stage
+//           uses the first N of them, so its delays are Smear / 1, Smear / 2, Smear / 3, Smear / 5 … (at 50 ms: 50,
+//           25, 16.7, 10, 7.14, 4.55 … ms): the longest is Smear at every lane count and the rest cluster short. Smear is
+//           the only scale. In stage k each lane gets ONE of them (a permutation of the lanes, another one per stage: a
+//           fixed hash of N and the stage, the same times in every project — the cell order: cell 0 the shortest, cell
+//           N − 1 Smear itself, so the times rise with the (cell + 1)-sample term) times 2^(k−1): later stages are
+//           longer. (BR.AA had p · Smear / 53; FD.4 the velvet rule: N equal cells of the span, a pseudo-random point
+//           in each. Source of the structure: Schlecht & Habets, "Scattering in Feedback Delay Networks", arXiv
+//           1912.08888 — orthogonal mixing matrices alternating with per-channel delays stay lossless for any delays.)
 //   (every stage group has a name plate as its panel, 84 × 28: opened, the Matrix shows them as closed blocks)
 //   Guard   a "Guard" group with its own stepped value block (default on): the Math module's soft clip on every lane,
 //           a `mux` on the literal switch (off: nothing is scheduled). Exactly the identity while |x| ≤ 1; beyond, bounded
@@ -1083,10 +1083,10 @@ inline constexpr uint32_t kLaneStereoElement = 11;  // SL.1: the Stereo | Mono c
 inline constexpr const char* kLaneStereoItems = "Stereo|Mono";
 inline constexpr float kMatrixFaceH = 90.0f, kMatrixRouteH = 104.0f;  // LV.2: the closed face, what the open view adds
 MatrixRole matrixRole(const Device& d) noexcept;
-// BR.AA: the first 16 primes — a Matrix lane's delay in units of Smear / 53.
-inline constexpr uint32_t kMatrixPrimes[16] = {2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53};
+// BR.AC: a Matrix lane's delay is Smear over one of these: 1, then the first 15 primes (an N-lane stage: the first N).
+inline constexpr uint32_t kMatrixDivisors[16] = {1, 2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47};
 // Lane `lane`'s delay in "Delays `stage`" (1 …) of an N-lane Matrix as a fraction of the stage's span Smear · 2^(k−1):
-// kMatrixPrimes[cell] / 53, in (0, 1].
+// 1 / kMatrixDivisors[N − 1 − cell], in (0, 1] (cell N − 1 at 1: the longest is the span; it rises with the cell).
 double matrixStageTime(uint32_t lanes, uint32_t stage, uint32_t lane) noexcept;
 // The lane's CELL: the index of its prime, 0 … N − 1 (a permutation of the lanes per stage); its (cell + 1) samples
 // keep the rounded times ≥ 1 sample and distinct (above).
@@ -1149,7 +1149,8 @@ BlockSet matrixBlocks(IdSource& ids, const MatrixOptions& o = {}, MatrixRoles* r
 // of them tried in the stock 16-lane Reverb this one rings least (tests/app/test_reverb.cpp "no ringing mode": the
 // strongest bin of the late tail 4.1 / 4.2 / 3.3 dB above its neighbourhood for Room / Hall / Plate; the candidates
 // ran from 4.2 to 6.7 dB at their worst preset, the bound is 6, BR.N's had 4.1; BR.AA's prime delays: 4.8 / 5.6 / 2.9 dB at 16
-// lanes, 4.6 / 5.3 / 3.6 at 8, with the Room's loop Smear 3 → 2.5 ms — at 3 ms its 16 lanes rang 6.9 dB).
+// lanes, 4.6 / 5.3 / 3.6 at 8, with the Room's loop Smear 3 → 2.5 ms — at 3 ms its 16 lanes rang 6.9 dB; BR.AC's prime
+// divisions, same presets: 3.9 / 5.4 / 3.5 dB at 16 lanes, 4.9 / 5.1 / 3.2 at 8).
 bool matrixButterflyTurnsBack(uint32_t lanes, uint32_t span, uint32_t i) noexcept;
 uint32_t matrixButterflyPartner(uint32_t lanes, uint32_t span, uint32_t i) noexcept;
 // The pieces matrixBlocks and the ops place. A stage group's device (in `matrix`, its role and number set) …
@@ -1221,9 +1222,9 @@ struct ReverbPresetValues {
   double mix;                                                      // the dry / wet a fresh Reverb starts with
 };
 const ReverbPresetValues& reverbPreset(ReverbPreset p) noexcept;
-// BR.AA: a preset's Diffusion / loop Matrix Smear on N lanes. The presets were tuned with the velvet rule's mean stage
-// fraction 1/2; the prime rule's mean is Σ p / (N · 53) (0.18 at 8 lanes, 0.45 at 16), so the Smear is scaled by
-// 0.5 / that mean: each Matrix's AVERAGE delay is the one the preset was set by ear for, its ratios the primes'.
+// BR.AA / BR.AC: a preset's Diffusion / loop Matrix Smear on N lanes. The presets were tuned with the velvet rule's
+// mean stage fraction 1/2; the prime-division rule's mean is Σ 1 / d / N (0.30 at 8 lanes, 0.18 at 16), so the Smear is
+// scaled by 0.5 / that mean: each Matrix's AVERAGE delay is the one the preset was set by ear for, its ratios 1 / d.
 double reverbMatrixSmear(double presetSeconds, uint32_t lanes) noexcept;
 ReverbRole reverbRole(const Device& d) noexcept;
 struct ReverbRoles {
