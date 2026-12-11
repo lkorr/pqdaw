@@ -451,6 +451,38 @@ TEST_CASE("module faces: the Phase Accumulator's frequency arc dragged up — on
   CHECK(dsp::curveIsLinear(pitch));
 }
 
+TEST_CASE("BR.AA module faces: after a click on the Phase Accumulator's Pitch arc, Down / Up step it a semitone and "
+          "Shift+Down / Up an octave (the tuning's period), one undo step each — real dispatch on the canvas") {
+  ModuleUi u(false);
+  const doc::DeviceId g = u.m.pa.group, pitch = u.m.pa.pitch;
+  auto cents = [&] { return dsp::evalCurve(u.curve(pitch), u.position(pitch)); };
+  REQUIRE(cents() == doctest::Approx(0.0).epsilon(1e-9));
+  // The arc's handle at 0 cents (36° − 72° · 0.5 = 0°: 3 o'clock round (60, 64) at radius 39).
+  const Vec2 h = u.at(g, {60.0f + 39.0f, 64.0f});
+  u.d.click(h);
+  u.d.step();
+  size_t h0 = u.history();
+  REQUIRE(cents() == doctest::Approx(0.0).epsilon(1e-9));  // (a click moves nothing)
+  (void)u.d.keyDown(key::kDown);
+  u.d.keyUp(key::kDown);
+  u.d.step();
+  CHECK(cents() == doctest::Approx(-100.0));
+  CHECK(u.history() == ++h0);
+  (void)u.d.keyDown(key::kDown, mod::kShift);
+  u.d.keyUp(key::kDown, mod::kShift);
+  u.d.step();
+  CHECK(cents() == doctest::Approx(-1300.0));
+  CHECK(u.history() == ++h0);
+  (void)u.d.keyDown(key::kUp);
+  u.d.keyUp(key::kUp);
+  (void)u.d.keyDown(key::kUp, mod::kShift);
+  u.d.keyUp(key::kUp, mod::kShift);
+  u.d.step();
+  CHECK(cents() == doctest::Approx(0.0).epsilon(1e-6));
+  CHECK(u.history() == h0 + 2);
+  CHECK(u.structural == 0);
+}
+
 TEST_CASE("module faces: the Phase Accumulator's Amplitude arc (TX.detent) — x1 at the centre of its travel, the knob "
           "latches there, leaves it without a jump, Shift ignores it — real dispatch") {
   ModuleUi u(false);

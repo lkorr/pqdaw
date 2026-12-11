@@ -43,6 +43,7 @@
 #include "pq/views/devices/device_model.h"
 #include "pq/views/live_modulation.h"
 #include "pq/document/panel.h"
+#include "pq/document/pitch_resolve.h"
 #include "pq/document/plugin_devices.h"
 #include "pq/document/racks.h"
 #include "pq/views/meta/face_targets.h"
@@ -453,6 +454,19 @@ public:
   }
   bool transportPlaying() const override { return ctx_.playing(); }
   double sampleRate() const override { return ctx_.sampleRate(); }
+  double equaveCents() const override {  // BR.AA: the panel's track's effective tuning
+    const doc::Snapshot& d = ctx_.doc();
+    if (!d) return 1200.0;
+    const doc::DeviceLoc l = doc::findDevice(*d, group_);
+    const std::optional<doc::TrackPath> path = l.track != nullptr ? doc::findTrack(*d, l.track->id) : std::nullopt;
+    const doc::TuningDef* def = path ? doc::effectiveTuningRef(*d, *path).def : nullptr;
+    if (def == nullptr) return 1200.0;
+    if (const tuning::Edo* e = def->edo()) return e->equaveCents();
+    if (const tuning::MosParams* m = def->mos()) return m->period;
+    if (const Result<tuning::Tuning> t = doc::buildTuning(*def); t.ok())
+      if (const tuning::Scale* sc = t->scale()) return sc->equaveCents();
+    return 1200.0;
+  }
   double tempoBpm() const override {
     const doc::Snapshot& d = ctx_.doc();
     return d && d->timeline ? d->timeline->tempoMap.bpmAt(ctx_.liveClipAt()) : 120.0;

@@ -89,7 +89,9 @@ protected:
   virtual std::string hint() const { return {}; }
   // GU.13: the DEVICE-PANEL GESTURES (FacePointer::valueGestures; the old device panel's knobs): a wheel notch steps the
   // binding by stepOf (a run of notches is one gesture: endWheel ends it), and after a press the keys — Delete /
-  // Backspace: the default, Up / Down: a step (Shift: fine). true: used.
+  // Backspace: the default, Up / Down: a step (Shift: fine). true: used. BR.AA: Up / Down on any host (the canvas's
+  // faces too, after a press on the control); a pitch control (curve unit Cents) steps a semitone, Shift its tuning's
+  // period (PanelTarget::equaveCents).
   bool wheelStep(const FacePointer& e, PanelTarget& t);
   bool valueKey(const ui::KeyEvent& e, PanelTarget& t);
   double stepOf(const PanelTarget& t, bool fine) const;
