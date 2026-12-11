@@ -1004,7 +1004,7 @@ TEST_CASE("AU.2 plugins: a missing plugin's saved state is captured for Save As"
   const std::vector<uint8_t> blob{1, 2, 3, 4, 5};
   std::filesystem::create_directories(dir.path / "plugins");
   {
-    std::ofstream f(dir.path / "plugins" / "abc.bin", std::ios::binary);
+    std::ofstream f(dir.path / "plugins" / "00000000000000ab.bin", std::ios::binary);
     f.write(reinterpret_cast<const char*>(blob.data()), std::streamsize(blob.size()));
   }
   Doc d;
@@ -1012,7 +1012,7 @@ TEST_CASE("AU.2 plugins: a missing plugin's saved state is captured for Save As"
   PluginRef gone = refOf(pqt::fxPath(PluginFormat::Clap));
   gone.path = (dir.path / "not_here.clap").string();
   gone.uid = "dev.pqdaw.tests.not-here";
-  gone.state = "abc";
+  gone.state = "00000000000000ab";
   const DeviceId lost = d.plugin(t, gone);
   app::PluginPool pool(app::PluginPool::Config{});
   pool.setProjectDir(dir.str());
