@@ -16,8 +16,9 @@
 //   session/…   a mixed project: 12 MIDI tracks (3 instruments × 4, 4 voices each, EQ + Compressor), 4 Beats-warped
 //               audio tracks with an EQ, a Limiter on the master
 // Block size: the engine block the rows run ("@256": 256 frames; none: 64), in images of that block (LinkConfig::
-// blockFrames). PX.8: the app's images are 256 frames and the engine runs 256 (or a divisor ≥ 64 of the buffer) / 64 by the device buffer
-// (engine::engineBlockFor): "@64 in 256" rows run 64-frame blocks in 256-frame images (a device buffer < 256).
+// blockFrames). PX.8: the app runs 64 in 64-frame images below a 256-frame device buffer and 256 (or a divisor >= 64
+// of the buffer) in 256-frame images from 256 on (engine::engineBlockFor / engineImageBlockFor); "@64 in 256" rows
+// run 64-frame blocks in 256-frame images (what the geometry alone costs).
 // Every row prints "% of a core" = ns per block / the block's period at 48 kHz.
 // Sampling profile (no admin rights, no external profiler): with PQ_BENCH_SAMPLE=<file> every scenario then runs 4 s
 // more while a second thread suspends the audio thread ~4000 times a second and records its instruction pointer; the
@@ -450,7 +451,8 @@ int main(int argc, char** argv) {
       }
   for (const char* inst : {"", "module:operator"}) {
     const std::string iname = inst[0] == '\0' ? "default" : std::string(inst).substr(7);
-    scenario(runner, "arp/" + iname + " 4-note 16ths", [=](Proj& p) { (void)p.midi(inst, 4, true); });
+    for (const uint32_t bf : {64u, 256u})
+      scenario(runner, "arp/" + iname + " 4-note 16ths", [=](Proj& p) { (void)p.midi(inst, 4, true); }, bf);
   }
   // The AOT seed's code (x86-64-v3: voice pairs on two 256-bit halves) against the host's (AVX-512 here: zmm pairs).
   for (const uint32_t v : {8u, 16u, 64u})
@@ -532,9 +534,12 @@ int main(int argc, char** argv) {
                        Warp{"complex pro", AudioWarp::ComplexPro}})
     for (const double cents : {0.0, 300.0}) {
       if (w.warp == AudioWarp::RePitch && cents != 0.0) continue;
-      scenario(runner, std::string("audio/8 clips ") + w.name + (cents != 0.0 ? " +300c" : ""), [=](Proj& p) {
-        for (int t = 0; t < 8; ++t) (void)p.audio(w.warp, cents);
-      });
+      for (const uint32_t bf : {64u, 256u}) {
+        if (bf == 256 && (cents != 0.0 || (w.warp != AudioWarp::Beats && w.warp != AudioWarp::Complex))) continue;
+        scenario(runner, std::string("audio/8 clips ") + w.name + (cents != 0.0 ? " +300c" : ""), [=](Proj& p) {
+          for (int t = 0; t < 8; ++t) (void)p.audio(w.warp, cents);
+        }, bf);
+      }
     }
   // ---- SL.3: a module bound to a left / right pair on 8 stereo lanes ----
   // "<module> on 8 stereo lanes": Lanes (stereo, 8) → the module ON the lane cable (the lowering plays it once per lane)
@@ -616,7 +621,8 @@ int main(int argc, char** argv) {
   scenario(runner, "lanes/8 stereo lanes only", [=](Proj& p) { laneCase(p, LaneFx::None, false); });
   scenario(runner, "lanes/compressor on 8 stereo lanes", [=](Proj& p) { laneCase(p, LaneFx::Compressor, false); });
   scenario(runner, "lanes/8 compressors apart", [=](Proj& p) { laneCase(p, LaneFx::Compressor, true); });
-  scenario(runner, "lanes/stereo imager on 8 stereo lanes", [=](Proj& p) { laneCase(p, LaneFx::Imager, false); });
+  for (const uint32_t bf : {64u, 256u})
+    scenario(runner, "lanes/stereo imager on 8 stereo lanes", [=](Proj& p) { laneCase(p, LaneFx::Imager, false); }, bf);
   scenario(runner, "lanes/8 stereo imagers apart", [=](Proj& p) { laneCase(p, LaneFx::Imager, true); });
   // ---- many tracks, few sounding ----
   for (const uint32_t bf : {64u, 256u})
@@ -630,9 +636,14 @@ int main(int argc, char** argv) {
   for (const uint32_t bf : {64u, 32u, 128u, 256u}) scenario(runner, "session/12 midi + 4 audio + master limiter", session, bf);
   // PX.8: a device buffer < 256 (64-frame blocks in the app's 256-frame images) against 64 in 64.
   scenario(runner, "session/12 midi + 4 audio + master limiter", session, 64, true, 0.0f, false, 256);
-  scenario(runner, "heavy/operator 64 tracks x 64 voices", [](Proj& p) {
-    for (uint32_t t = 0; t < 64; ++t) (void)p.midi("module:operator", 64);
-  }, 256);
+  for (const uint32_t bf : {128u, 256u})
+    scenario(runner, "heavy/operator 64 tracks x 64 voices", [](Proj& p) {
+      for (uint32_t t = 0; t < 64; ++t) (void)p.midi("module:operator", 64);
+    }, bf);
+  for (const uint32_t bf : {64u, 128u, 256u})
+    scenario(runner, "heavy/default 64 tracks x 16 voices", [](Proj& p) {
+      for (uint32_t t = 0; t < 64; ++t) (void)p.midi("", 16);
+    }, bf);
   scenario(runner, "session/12 midi + 4 audio + master limiter", session, 64, true, 0.0f, true);
   return runner.main(argc, argv);
 }

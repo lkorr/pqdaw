@@ -2401,6 +2401,10 @@ void ProjectProgram::runTask(uint32_t task, uint32_t w) noexcept {  // RT-safe
   if (measure_) ewma(U.cost);
 }
 
+bool ProjectProgram::publishesBusValues() const noexcept {  // RT-safe
+  return topo_ != nullptr && !topo_->values.empty();
+}
+
 void ProjectProgram::process(const AudioBlock& block) noexcept {  // RT-safe
   if (pendingParams_.load(std::memory_order_relaxed) != nullptr) adoptProjectParams();  // M4: a grown param block
   const uint32_t maxBlock = cfg_.maxBlockFrames;

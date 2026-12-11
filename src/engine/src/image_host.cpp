@@ -229,7 +229,8 @@ void sendKernel(const dsp::KernelArgs& a) noexcept {  // RT-safe
 }
 
 // VP.4: one plugin call. The audio inputs are passed as they are (a constant one as a block: zeros, or the splat of
-// its value), the params that changed since this image's previous block as points at offset 0.
+// its value), the params that changed since this image's previous block as points at offset 0 (PX.8: a cable-driven
+// one also every kPluginParamStride frames).
 void pluginKernel(const dsp::KernelArgs& a) noexcept {  // RT-safe
   PluginInfo& pi = *static_cast<PluginInfo*>(a.state);
   PluginCall c;
@@ -265,12 +266,18 @@ void pluginKernel(const dsp::KernelArgs& a) noexcept {  // RT-safe
   c.inSilent = silent;
   c.numOut = pi.numOut;
   for (uint32_t ch = 0; ch < pi.numOut && ch < kPluginChannels; ++ch) c.out[ch] = a.out[ch];
+  // PX.8: a per-frame param (a cable) is sampled every kPluginParamStride frames, as calls of that block would see it
+  // (a 256-frame engine block would otherwise hold it for 5.3 ms); a block-constant one at frame 0. Points ascend by
+  // offset.
   uint32_t n = 0;
-  for (uint32_t k = 0; k < pi.numParams; ++k) {
-    const float v = a.in[4 + 3 * k + 2][0];
-    if (v == pi.last[k] || v != v) continue;  // unchanged (or NaN: nothing to send)
-    pi.last[k] = v;
-    pi.points[n++] = PluginParamPoint{pi.paramIds[k], v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v};
+  for (uint32_t f0 = 0; f0 < a.frames || f0 == 0; f0 += kPluginParamStride) {
+    for (uint32_t k = 0; k < pi.numParams; ++k) {
+      if (f0 != 0 && pi.perFrame[k] == 0) continue;
+      const float v = a.in[4 + 3 * k + 2][f0];
+      if (v == pi.last[k] || v != v) continue;  // unchanged (or NaN: nothing to send)
+      pi.last[k] = v;
+      pi.points[n++] = PluginParamPoint{pi.paramIds[k], v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v, f0};
+    }
   }
   c.params = pi.points;
   c.numParams = n;
@@ -834,7 +841,10 @@ void ImageHost::specialOps(const g::Schedule& s) {
   pluginInfos_.reserve(numPlugin);
   pluginIds_.assign(numPluginParams, 0);
   pluginLast_.assign(numPluginParams, std::numeric_limits<float>::quiet_NaN());
-  pluginPoints_.assign(numPluginParams, PluginParamPoint{});
+  // PX.8: room for a point per param every kPluginParamStride frames of the largest block.
+  pluginPoints_.assign(static_cast<size_t>(numPluginParams) * ((maxFrames_ + kPluginParamStride - 1) / kPluginParamStride),
+                       PluginParamPoint{});
+  pluginPerFrame_.assign(numPluginParams, 0);
   pluginSplat_.assign(static_cast<size_t>(numPlugin) * 4 * maxFrames_, 0.0f);
   uint32_t pluginParam = 0;
   opInfo_.assign(s.ops.size(), g::kNone);
@@ -882,7 +892,8 @@ void ImageHost::specialOps(const g::Schedule& s) {
       pi.numParams = op.numIn > 4 ? (op.numIn - 4u) / 3u : 0u;
       pi.paramIds = pluginIds_.data() + pluginParam;
       pi.last = pluginLast_.data() + pluginParam;
-      pi.points = pluginPoints_.data() + pluginParam;
+      pi.points = pluginPoints_.data() + static_cast<size_t>(pluginParam) * ((maxFrames_ + kPluginParamStride - 1) / kPluginParamStride);
+      pi.perFrame = pluginPerFrame_.data() + pluginParam;
       for (uint32_t k = 0; k < pi.numParams; ++k) {
         auto constOf = [&](const g::Operand& o) -> uint32_t {
           if (o.kind != g::Operand::Kind::Const || o.index >= s.constants.size()) return 0;
@@ -890,6 +901,8 @@ void ImageHost::specialOps(const g::Schedule& s) {
           return v >= 0.0f && v < 65536.0f ? static_cast<uint32_t>(v) : 0u;
         };
         pluginIds_[pluginParam + k] = (constOf(ins[4 + 3 * k]) << 16) | constOf(ins[4 + 3 * k + 1]);
+        const g::Operand& val = ins[4 + 3 * k + 2];  // PX.8: a per-frame value (a cable), not a block constant
+        pluginPerFrame_[pluginParam + k] = !isPatternOperand(s, val) && lanesOfOperand(s, val) == 1 ? 1 : 0;
       }
       pluginParam += pi.numParams;
       pi.splat = pluginSplat_.data() + static_cast<size_t>(pluginInfos_.size()) * 4 * maxFrames_;

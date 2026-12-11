@@ -387,7 +387,8 @@ struct Engine::CaptureRun {
 
 void Engine::process(const AudioBlock& device) noexcept {  // RT-safe
   ++stats_.blocks;
-  if (device.frames <= kEngineSubBlockFrames || program_ == nullptr || !timeline_->subBlocksAhead(device.frames)) {
+  if (device.frames <= kEngineSubBlockFrames || program_ == nullptr ||
+      !(timeline_->subBlocksAhead(device.frames) || program_->publishesBusValues())) {
     processBlock(device);
     return;
   }

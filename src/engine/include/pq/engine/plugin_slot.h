@@ -32,10 +32,14 @@ struct ProcessContext;
 // Channels the graph passes per bus (main in, sidechain, main out): stereo (graph InferOptions::ioChannels). The
 // hosted plugin pads / drops to its own bus widths.
 inline constexpr uint32_t kPluginChannels = 2;
+// PX.8: a param driven per frame (a cable into a plugin knob) is sampled every this many frames of a call (the block
+// below 256-frame device buffers), so a 256-frame engine block does not make that modulation coarser.
+inline constexpr uint32_t kPluginParamStride = 64;
 
 struct PluginParamPoint {
-  uint32_t id = 0;     // VST3 ParamID / clap_id
-  float value = 0.0f;  // normalised 0 … 1
+  uint32_t id = 0;      // VST3 ParamID / clap_id
+  float value = 0.0f;   // normalised 0 … 1
+  uint32_t offset = 0;  // the frame in the call (PX.8: a cable-driven param gets a point every 64 frames)
 };
 
 struct PluginCall {
@@ -44,7 +48,9 @@ struct PluginCall {
   const float* sc[kPluginChannels]{};
   float* out[kPluginChannels]{};
   uint32_t numOut = 0;
-  const PluginParamPoint* params = nullptr;  // changed since the image's previous block, at offset 0
+  // Changed since the previous point, ascending by offset: at offset 0, and (PX.8) for a param driven per frame (a
+  // cable) at every kPluginParamStride-th frame where it changed, as 64-frame calls would get them.
+  const PluginParamPoint* params = nullptr;
   uint32_t numParams = 0;
   const ProcessContext* ctx = nullptr;  // transport, sampleTime, events (null in a bare harness)
   bool inSilent = false;                // main in and sidechain are exactly 0 this block (unconnected or silent)

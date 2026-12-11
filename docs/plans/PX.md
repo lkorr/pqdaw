@@ -175,7 +175,8 @@ block becomes audibly coarser. Every per-block decision found in the engine, the
 (tests/app/test_block_size.cpp, renders at blocks 16 (reference) / 64 / 256 in 256-frame images), else argued.
 **Sub-blocks** (`Timeline::subBlocksAhead` → `Engine::process`): a block in which an automation lane moves (a segment
 between different values or a jump, from `AutomationImage::movesIn`'s merged intervals; PDC-shifted lanes included),
-the arrangement loop wraps, or a count-in ends runs as 64-frame sub-blocks, each exactly as a 64-frame device block.
+the arrangement loop wraps, or a count-in ends — and every block of a program that feeds a note device's param from a
+cable — runs as 64-frame sub-blocks, each exactly as a 64-frame device block.
 A block that applies a transport command (Play, Locate) is not foreseen (the command is taken inside the block).
 
 | Item | Rate today (64) | At 256 | Audible? | Action |
@@ -192,13 +193,20 @@ A block that applies a transport command (Play, Locate) is not foreseen (the com
 | Voice reducers voice_highest / lowest / loudest, bool any / all | block lane mask: a lane starting at frame k counts its reset values from frame 0 (Q61's open gap) | from 255 frames before the onset (e.g. voice_lowest of an envelope drops 5.3 ms early) | yes in principle (a modulation edge early by up to a block) | **made per frame**: the lanes with gain ≠ 0, the block mask in a frame without one |
 | Voice end, compaction, steal "Quietest" | at the block end (end: CPU only; compaction bit-exact; quietest from the last block's peak) | same, coarser by a block | no (nothing audible depends on when a free lane is reclaimed) | none |
 | Deferred note start (headroom lanes exhausted: > polyphony + 8 voices at once) | at the first block after the victim's 3 ms fade: 144 – 207 frames late | 144 – 399 frames | overload path only (counted: VoiceStats::deferredStarts) | none (noted) |
-| Note-stage (arp) params modulated by a cable | the bus's last value per block | value up to a block old at a step | no: discrete steps take a value ≤ 5.3 ms old; step times themselves are frame-exact (song runs) | none |
+| Note-stage (arp) params modulated by a cable (AP.2b: the bus's last sample, read at the next block) | value one block old at a step (≤ 2.7 ms) | ≤ 10.7 ms old | small, but a block-rate read: kept at 64 | **sub-blocks**: a program that publishes bus values (`ProjectProgram::publishesBusValues`) runs every large block as 64-frame sub-blocks (test_note_device_playback "PX.8": 256 = 64) |
 | Clip player | RePitch on a fixed song-time grid (kRePitchGrid), stretch schedules in song time: block-independent | same | — | none |
+| Modules added since (re-checked on main 49cf8121): Math (z^-1, X[-n], long delays, MO.2 inline rings), loops between tracks | per sample (z1 / delay lines; loops in sub-blocks ≤ their shortest tap) | same | — | none |
+| Wavetable (WT.*) live controls, frame position | per sample; a param-rate control ramps across the block; a moving position gets the 20 ms ramp | smoother, not coarser | no | none |
+| Convolution Reverb (CV) | internal 64-frame partition clock, independent of the call | 4 ticks per call | — | none |
+| Multiband Split (MB.1) crossovers, Stereo Imager / Widen (SI.*), stereo lanes (SL.*), lane values (LV) | per sample / internal 64-frame chunks / param-rate ramped | same | — | none |
+| Unramped knob reads (Transient Detector threshold / retrigger / focus, follower times, Sampler / granular start, loop, grain, delay_fade fade) | the knob's value per block | a knob move lands ≤ 5.3 ms later (automation of them: sub-blocks) | no (UI rate; detector / control side) | none |
+| Tuning under a per-sample reference: voice.cents | per block (voice.hz per sample) | per 5.3 ms | no (a readout-rate signal) | none |
 | Image swap / crossfade, transport commands (Play, Stop, Locate) | at the next block's frame 0 | ≤ 5.3 ms later after the UI event | no (UI latency; the positions themselves are exact) | none |
 | Swap glide of an edited sounding note (bug-live-shape) | min(5 ms, rest of block) = ≤ 1.3 ms | up to the intended 5 ms | better | none |
 | Meters, analysis taps, voice taps, playhead reports | per block (meters peak / ms; taps written per block; voice-tap stride block / 8; reports every block) | per 5.3 ms; read at ≤ 100 Hz | no (visual) | voice-tap stride fixed at 8 frames (the faces' glow density unchanged) |
 | Sleep / idle-unit decisions, MT gate | per block, from the whole block's inputs (a waking source runs its whole block) | same | no (exact) | none |
 | Plugins (VST3 / CLAP) | process per engine block; changed params as one point at offset 0 | block = 256 (setupProcessing max 64 → 256); automated params as at 64 (a moving lane's block runs as 64-frame sub-blocks, the plugin gets 64-frame calls there); knob / CC points every 5.3 ms | as every host at a 256 buffer; plugins smooth their own params | none |
+| Plugin params driven by a cable (an LFO into a plugin knob: `pluginKernel`, no ramp; found re-checking main 2026-12-10) | one point per block at frame 0: sample-and-hold at 750 Hz | would be 188 Hz | yes for a plugin that does not smooth | **points every 64 frames** (`kPluginParamStride`, PluginParamPoint::offset; HostedPlugin merges them with the notes in time order): what 64-frame calls get; knobs (block constants) only at 0 |
 | MT worker dispatch (MT.1) | one task-graph dispatch per block (≤ 2 wakes) | one per 256 block (four per split block); units still touch only their own memory | no (scheduling, not signal) | none |
 | MTS-ESP tables (master) | per block | per 5.3 ms | no (clients read per their own block) | none |
 | Block adapter / latency / PDC | 64 direct when it divides the buffer, else FIFO +64 | buffer < 256: 64 as before; ≥ 256: the largest divisor in [64, 256] (multiple of 16: 256, 240 for 480, 192 for 384) direct, else 64 as before: no added latency (Q?-PX.8-a); PDC is per unit, independent of the block | — | `engine::engineBlockFor`, chosen at every device (re)open; images 64 / 256 (`engineImageBlockFor`; a change of geometry rebuilds the engine as a rate change does) |
@@ -209,11 +217,18 @@ Measured (PX.8, tests/app/test_block_size.cpp, check build, against 16-frame blo
 Low Pass 200 Hz ↔ 10 kHz every 0.25 s: −51.42 / −51.42 dB; a gain jump off the block grid: 256 = 64 bit for bit, one
 split block in 2 s; a synced LFO across a wrap at frame 128 of a 256 block: max |256 − 16| = 0; one note at four
 off-grid starts: same onset sample at 16 / 64 / 256, max |256 − 64| 3.1e-5.
-Gain (release, pq_bench_scenarios, ns per frame at 64 → 256, three runs on a shared machine): session (12 MIDI + 4 audio
-+ limiter) 1151 → 864, 1023 → 788, 966 → 807 (**−16 … −25 %, ≈ −23 %**); default 16 × 4 voices 435 → 345, 440 → 336
-(−21 … −24 %); Operator 16 × 4 voices 1185 → 1136, 1223 → 1098, 1147 → 1058 (−4 … −10 %). In direct mode a 256 / 512
-device buffer's callback runs 1 / 2 blocks of 256 instead of 4 / 8 of 64, so its load moves by the same ratio. Blocks
-in which automation moves run as 64-frame sub-blocks and cost what 64 costs (the check itself: one binary search).
+Gain (PX.8 re-measured 2026-12-10 on main 49cf8121 + PX.8, release, pq_bench_scenarios, ns per frame at 64 → 256,
+2 – 3 runs on a shared machine): session (12 MIDI + 4 audio + limiter) 911 → 733, 888 → 721, 926 → 703, 904 → 693,
+897 → 684 (**−19 … −24 %**; @128: −15 %); default 16 tracks × 4 v 378 → 288 (−24 %); heavy/default 64 tracks × 16 v
+2234 → 1865, 2258 → 1865 (−17 %); default 16 v 36 → 28; Wavetable 16 v 66 → 57; fx/eq 57 → 37, compressor 46 → 28,
+reverb Hall 16 lanes 179 → 108; audio 8 clips Beats 87 → 40; stereo imager on 8 stereo lanes 445 → 264. No gain where
+per-voice work dominates: Operator 16 v 96 → 99, 104 → 100, 94 → 105 (±5 %, noise); Operator 16 tracks × 4 v 1040 → 930
+(−11 %); audio 8 clips Complex 3013 → 3298, 2080 → 2034, 2432 → 3546 (noise: ±40 % between runs). **Worse** in the
+extreme heavy/operator 64 tracks × 64 voices (4096 voices, ≈ 45 % of a core): 9729 → 12589, 9018 → 11866, 9716 → 10740,
+10715 → 10842, 9041 → 12343 (+1 … +37 %, median ≈ +25 %; @128 ≈ +5 %): its voice-group buffers at 256 frames leave
+the L2 (the per-block saving is small next to its per-sample work). In direct mode a 256 / 512 device buffer's callback
+runs 1 / 2 blocks of 256 instead of 4 / 8 of 64, so its load moves by the same ratio. Blocks in which automation moves
+(or every block of a program with a cable into a note device) run as 64-frame sub-blocks and cost what 64 costs.
 
 ## Results
 

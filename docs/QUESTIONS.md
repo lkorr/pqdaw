@@ -4772,3 +4772,12 @@ header and other empty face areas still do). Say if the drag direction should be
 - **Choice until answered**: (1) (`engine::engineBlockFor`). Below 256 the block is 64 as decided.
   The one coarser item the inventory found — automation, discrete inputs
   included — runs as 64-frame sub-blocks in the blocks where it moves, so nothing is left open there.
+
+## Q?-PX.8-b · Engine block 256 is slower for extreme voice counts
+- **Context**: PX.8 A/B (docs/plans/PX.md "X3 inventory", Gain): 256 saves 17 – 24 % on sessions, default synths, effects
+  and audio, ±5 % on Operator-voice-bound projects, but heavy/operator 64 tracks × 64 voices (4096 voices, ≈ 45 % of a
+  core) is +1 … +37 % (median ≈ +25 %, noisy machine): its 256-frame voice buffers leave the L2. 128 there is ≈ +5 %.
+- **Options**: (1) 256 for every ≥ 256 buffer (as implemented); (2) 128 instead (session −15 % instead of −22 %);
+  (3) pick the block from the measured load / voice count (a rebuild of the engine when it switches).
+- **Choice until answered**: (1): the common case gains, the regression needs thousands of voices; `PQ_ENGINE_BLOCK=64`
+  (or 128) caps it for a measurement.

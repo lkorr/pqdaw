@@ -240,8 +240,9 @@ public:
   // ---- Audio thread ----
   // One engine block (any frame count up to the config's blockFrames). PX.8: a block larger than
   // kEngineSubBlockFrames in which the timeline foresees a change that one value per block would make coarser
-  // (Timeline::subBlocksAhead) runs as consecutive sub-blocks of kEngineSubBlockFrames (the last one shorter), each
-  // exactly as a device calling with that block would run it. RT-safe.
+  // (Timeline::subBlocksAhead), or whose program feeds a note device's param from a cable (ProjectProgram::
+  // publishesBusValues: read once per block, one block late), runs as consecutive sub-blocks of kEngineSubBlockFrames
+  // (the last one shorter), each exactly as a device calling with that block would run it. RT-safe.
   void process(const AudioBlock& block) noexcept;  // RT-safe
   AudioCallback callback() noexcept { return {&Engine::onBlock, this}; }
   const EngineStats& stats() const noexcept { return stats_; }

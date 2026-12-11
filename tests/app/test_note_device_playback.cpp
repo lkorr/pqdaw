@@ -33,8 +33,9 @@ constexpr double kRate = 48000.0;
 constexpr Ticks kQ = kPpq;
 constexpr size_t kStep = 12000;  // an eighth at 120 BPM
 
-std::unique_ptr<ProjectLink> makeLink(const Snapshot& s) {
+std::unique_ptr<ProjectLink> makeLink(const Snapshot& s, uint32_t blockFrames = 64) {
   LinkConfig c;
+  c.blockFrames = blockFrames;
   c.compileThread = false;
   c.sleepAfterMs = 0.0f;
   c.jit = false;
@@ -262,6 +263,30 @@ TEST_CASE("note device playback (AP.2b): a value block cabled into the arp's Rat
   const double hz2 = hz0 * std::exp2(7.0 / 12.0);
   CHECK(std::fabs(mean(out, 21333 + 400, 32000 - 200) - K * hz2) / (K * hz2) < 1e-3);
   CHECK(std::fabs(mean(out, 32000 + 400, 42667 - 200) - K * hz0) / (K * hz0) < 1e-3);
+}
+
+// PX.8: the note stages read a cable's value once per block, one block late; at a 256-frame engine block such a program
+// runs as 64-frame sub-blocks (Engine::process, ProjectProgram::publishesBusValues), so it plays what 64 plays.
+TEST_CASE("note device playback (PX.8): a cable into the arp at 256-frame blocks plays as at 64 (sub-blocks)") {
+  Rig r;
+  const DeviceId v = r.edit(ops::addDevice(r.doc(), r.store.ids(), r.track, std::string(kValueDevice),
+                                           DeviceKind::AudioEffect, ops::kOffPath))
+                         .devices.at(0);
+  r.edit(ops::setDeviceParamValue(r.doc(), playback_fixture::unitsLibrary(), v, std::string(kValueParam), 1.0));
+  Wire w;
+  w.from = v;
+  w.port = std::string(kValueOutput);
+  w.to = r.arp;
+  w.param = "rateDen";
+  (void)r.edit(ops::connect(r.doc(), r.store.ids(), w));
+  auto l64 = makeLink(r.store.current(), 64), l256 = makeLink(r.store.current(), 256);
+  const std::vector<float> a = render(*l64, 4.0 * kStep / kRate), b = render(*l256, 4.0 * kStep / kRate);
+  REQUIRE(a.size() == b.size());
+  CHECK(l64->engine().stats().subBlockSplits == 0);
+  CHECK(l256->engine().stats().subBlockSplits > 0);
+  double worst = 0.0;
+  for (size_t i = 0; i < a.size(); ++i) worst = std::max(worst, std::fabs(static_cast<double>(a[i]) - b[i]));
+  CHECK(worst <= 1e-3);  // voice.hz (hundreds of Hz): the same steps at the same samples
 }
 
 TEST_CASE("note device playback (AP.8b, review M8): a value block cabled into a lane step plays when the step does") {
