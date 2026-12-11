@@ -2526,3 +2526,10 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: -Affected -Slow after rebase 91/100 → failures were the (dropped) audio-rate tier + load; those 11 exes 11/11; ship pq_bench_dsp links. Meta vs stock error 0–2e-7 (svf moving 5e-5, LFO 4e-3).
 - Perf (release, interleaved, loaded ±30 %), meta ÷ stock const 1v/8v: svf 1.56/2.29 → 0.55–0.68/≤0.73; tone 1.7–1.9 → 0.44–0.68; follower 2.1–5.0 → ≤1/0.76; chain 0.6–0.77 → 0.53–0.65; delay 0.11–0.3. 12-module compile 53–141 ms.
 - Notes: over the bar (bench/RESULTS.md JF.1): tone/follower with a moving knob 2–4× (20 ms coefficient smoothing puts the voice stage in knob-smoothing mode), saturator 1.3–2.4× (exact tanh call), LFO 1.3–2.8× (exact sin + float frac chain) → JF.2. No goldens moved.
+
+## 2026-12-11 · SZ.1 · task/SZ.1-exe-size (merged 30c2aa61)
+- Did: /MAP + dumpbin breakdown: .text 52.9 of 64.6 MB; LLVM ≈ 38 MB (X86 codegen, SelectionDAG, O2/O3 passes), own code ≈ 21 MB (views 6.5, document 3.4), SDL 1.34, HarfBuzz 0.89, FreeType 0.58, zstd 0.39; fonts are files. Cuts: SDL3 dynamic API off (cmake/patches/sdl3_no_dynapi.cmake) + SDL GL/GLES off; FreeType only TrueType/SFNT/psnames/autofit/smooth; HarfBuzz HB_LEAN + HB_NO_AAT; zstd fast strategy only, no MT. DEPENDENCIES.md.
+- Verified: -Affected -Slow after rebase 94/98 → 4 failed during the out-of-memory/disk window, pass rerun; UI text goldens unchanged; ship pq_bench_dsp links.
+- Perf / CPU-efficiency check: no compiler flags / hot paths changed; /OPT:ICF already on (explicit −0.5 KB), /Gw −3.5 KB reverted (cache churn). Startup 30 interleaved pairs: release +7 ms / ship −25 ms on 300–450 ms (noise).
+- Size: release 64.64 → 63.08 MB, ship 63.82 → 62.25 MB (−2.4 %). Bigger cuts all cost speed → Q?-SZ.1-a (own X86-only LLVM −10–15 MB, /O1 for non-audio code −3–5 MB, custom pass pipeline −1–2 MB; estimates).
+- Notes: a build folder mid-reconfigure can mix patched / unpatched SDL objects (unresolved SDL_*_REAL) → delete the folder.
