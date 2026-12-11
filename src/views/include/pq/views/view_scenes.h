@@ -22,7 +22,6 @@
 
 namespace pq::views {
 
-std::span<const std::string_view> viewSceneNames() noexcept;
 bool isViewScene(std::string_view scene) noexcept;
 // Logical size used when --size is not given (and by the goldens).
 void viewSceneDefaultSize(std::string_view scene, uint32_t& width, uint32_t& height) noexcept;

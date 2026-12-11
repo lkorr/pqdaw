@@ -13,6 +13,7 @@
 #include <optional>
 #include <thread>
 
+#include "pq/core/file_io.h"
 #include "pq/document/plugin_devices.h"
 #include "pq/plugins/hosted_plugin.h"
 
@@ -32,15 +33,11 @@ double nowSeconds() {
   return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
-fs::path u8Path(const std::string& s) {
-  return fs::path(std::u8string(reinterpret_cast<const char8_t*>(s.data()), s.size()));
-}
-
 std::string identity(const doc::PluginRef& r) { return r.format + ":" + r.uid; }
 
 // The file a plugin path loads: a .vst3 bundle's Contents/x86_64-win/<name>.vst3, else the file itself.
 fs::path binaryOf(const std::string& path) {
-  const fs::path p = u8Path(path);
+  const fs::path p = pathFromUtf8(path);
   std::error_code ec;
   return fs::is_directory(p, ec) ? p / L"Contents" / L"x86_64-win" / p.filename() : p;
 }
@@ -352,7 +349,7 @@ std::vector<uint8_t> PluginPool::stateFor(uint32_t device, const std::string& wh
   } else {
     for (const std::string* dir : {&projectDir_, &fallbackDir_}) {
       if (dir->empty()) continue;
-      if (auto read = readFile(u8Path(*dir) / "plugins" / (state + ".bin"))) {
+      if (auto read = readFile(pathFromUtf8(*dir) / "plugins" / (state + ".bin"))) {
         blob = std::move(*read);
         found = true;
         break;
@@ -372,7 +369,7 @@ void PluginPool::prefetch(uint32_t id, const doc::Device& d) {
   j.binary = binaryOf(d.plugin->path);
   if (!j.state.empty() && stateCache_.count({id, j.who}) == 0)
     for (const std::string* dir : {&projectDir_, &fallbackDir_})
-      if (!dir->empty()) j.stateFiles.push_back(u8Path(*dir) / "plugins" / (j.state + ".bin"));
+      if (!dir->empty()) j.stateFiles.push_back(pathFromUtf8(*dir) / "plugins" / (j.state + ".bin"));
   if (!prefetch_) {
     prefetch_ = std::make_unique<Prefetch>();
     prefetch_->setWaker(waker_, wakerUser_);
@@ -650,6 +647,7 @@ PluginPool::PumpResult PluginPool::pump(const doc::Project* current) {
     // Review M4: a param list that changed is read again (CLAP rescan INFO); values that changed in the plugin (its own
     // preset browser, a state load) are re-read by the link into the document.
     if ((flags & rq::kParamInfoChanged) != 0) e.plugin->rebuildParams();
+    r.stateDirty = r.stateDirty || (flags & rq::kStateDirty) != 0;  // AU.2
     if ((flags & rq::kParamsChanged) != 0) {
       r.paramsChanged.push_back(doc::DeviceId{id});
       e.plugin->controllerHeard();  // its own values win over what the host sent before
@@ -684,49 +682,52 @@ PluginStates PluginPool::captureStates() {
       continue;
     }
     plugins::PluginInstance* inst = e.plugin ? e.plugin->instance() : nullptr;
-    if (inst == nullptr) continue;
-    auto st = inst->saveState();
-    if (!st.ok() || st->empty()) continue;
-    out.emplace_back(doc::DeviceId{id}, std::move(*st));
+    if (inst != nullptr)
+      if (auto st = inst->saveState(); st.ok() && !st->empty()) {
+        out.emplace_back(doc::DeviceId{id}, std::move(*st));
+        continue;
+      }
+    // AU.2: a missing plugin, or one whose saveState failed: the state it was loaded with goes on (Save As to another
+    // folder would otherwise drop it).
+    if (auto blob = stateFor(id, e.key, e.state, false, {}); !blob.empty()) out.emplace_back(doc::DeviceId{id}, std::move(blob));
   }
   return out;
 }
 
 Result<std::vector<std::pair<doc::DeviceId, std::string>>> writePluginStates(const std::string& dir,
-                                                                             const PluginStates& states, bool prune) {
+                                                                             const PluginStates& states) {
   std::vector<std::pair<doc::DeviceId, std::string>> out;
-  const fs::path folder = u8Path(dir) / "plugins";
+  const fs::path folder = pathFromUtf8(dir) / "plugins";
   for (const auto& [id, blob] : states) {
     if (blob.empty()) continue;
     const std::string key = stateKey(blob);
     std::error_code ec;
     fs::create_directories(folder, ec);
     const fs::path file = folder / (key + ".bin");
-    if (!fs::exists(file, ec)) {
-      const fs::path tmp = folder / (key + ".bin.tmp");
-      {
-        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-        f.write(reinterpret_cast<const char*>(blob.data()), static_cast<std::streamsize>(blob.size()));
-        if (!f) return Error{ErrorCode::Io, "could not write the plugin state " + key + ".bin", {}};
-      }
-      fs::rename(tmp, file, ec);
-      if (ec) return Error{ErrorCode::Io, "could not write the plugin state " + key + ".bin: " + ec.message(), {}};
-    }
+    // Content-addressed: a file of the right size holds it (AU.2: a short one, from an interrupted write, is rewritten).
+    if (const auto size = fs::file_size(file, ec); ec || size != blob.size())
+      if (Status w = writeFileAtomic(file, blob.data(), blob.size()); !w)
+        return Error{ErrorCode::Io, "could not write the plugin state " + key + ".bin: " + w.error().message, {}};
     out.emplace_back(id, key);
   }
-  if (prune) {
-    std::error_code ec;
-    for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
-      const fs::path& f = it->path();
-      if (f.extension() != ".bin") continue;
-      const std::string stem = f.stem().string();
-      if (std::none_of(out.begin(), out.end(), [&](const auto& k) { return k.second == stem; })) {
-        std::error_code rm;
-        fs::remove(f, rm);
-      }
+  return out;
+}
+
+void prunePluginStates(const std::string& dir, const doc::Project& saved) {
+  std::vector<std::string> keep;
+  doc::forEachDevice(saved, [&](const doc::Device& d, const doc::Track&) {
+    if (d.plugin && !d.plugin->state.empty()) keep.push_back(d.plugin->state);
+  });
+  std::sort(keep.begin(), keep.end());
+  std::error_code ec;
+  for (fs::directory_iterator it(pathFromUtf8(dir) / "plugins", ec), end; !ec && it != end; it.increment(ec)) {
+    const fs::path& f = it->path();
+    if (f.extension() != ".bin") continue;
+    if (!std::binary_search(keep.begin(), keep.end(), f.stem().string())) {
+      std::error_code rm;
+      fs::remove(f, rm);
     }
   }
-  return out;
 }
 
 plugins::HostedPlugin* PluginPool::find(doc::DeviceId d) {

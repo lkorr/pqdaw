@@ -29,7 +29,6 @@ namespace pq::ui {
 inline constexpr uint32_t kDefaultSceneWidth = 800;
 inline constexpr uint32_t kDefaultSceneHeight = 480;
 
-std::span<const std::string_view> sceneNames() noexcept;
 bool hasScene(std::string_view name) noexcept;
 // The scene's logical size for --screenshot without --size and for its goldens: 800×480, except `widgets`
 // (the T3.2 control gallery), which needs more room.

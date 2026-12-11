@@ -466,11 +466,6 @@ float ArrangementAutomation::yOfValue(const AutomationBand& b, double v) const {
   return static_cast<float>(static_cast<double>(b.bottom) - n * static_cast<double>(b.bottom - b.top));
 }
 
-double ArrangementAutomation::valueAtY(const AutomationBand& b, float y) const {
-  const double span = std::max(1.0, static_cast<double>(b.bottom - b.top));
-  return displayValue(paramDisplay(*view_.shown(), b.param, ctx_.deviceLibrary()), (static_cast<double>(b.bottom) - static_cast<double>(y)) / span);
-}
-
 std::span<const doc::Breakpoint> ArrangementAutomation::pointsOf(const AutomationBand& b) const noexcept {
   if (drag_.kind != DragKind::None && drag_.previewValid && drag_.band.param == b.param) return drag_.preview;
   return b.lane ? std::span<const doc::Breakpoint>(b.lane->points) : std::span<const doc::Breakpoint>{};
@@ -1147,6 +1142,10 @@ void ArrangementAutomation::afterDocumentChange(const doc::StoreEvent& e) {
   if (drag_.kind == DragKind::Points || drag_.kind == DragKind::Curve) {  // the lane changed under the drag
     drag_ = {};
     readoutText_.clear();
+  } else if (drag_.kind == DragKind::Range) {  // AU.2: it selects the points of the lane as it is now
+    const LaneLookup l = view_.model().lane(drag_.band.param);
+    drag_.band.lane = l.lane;
+    drag_.band.owner = l.owner;
   }
   // Drop selected points that are gone (undo, delete).
   if (!selPoints_.empty()) {

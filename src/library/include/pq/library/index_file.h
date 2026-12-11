@@ -1,7 +1,7 @@
 #pragma once
 
 // The index on disk (T5.9): `index.pqi` (a snapshot) + `index.pqj` (a journal), by default in
-// %LOCALAPPDATA%\pqdaw\library (defaultLibraryDataDir; every caller can pass another directory, and tests always do).
+// %LOCALAPPDATA%\pqdaw\library (every caller can pass another directory, and tests always do).
 //
 // index.pqi: a 64-byte header (magic "PQLIBIDX", format version, snapshot sequence number, counts, payload size, a
 // 64-bit hash of the payload), then the places, then every column of Index::Dirs and Index::Entries as raw
@@ -31,11 +31,6 @@ namespace pq::library {
 
 // 2 (M5 review H8): the checksum covers the header's counts (bytes 8–55) too.
 inline constexpr uint32_t kIndexFormatVersion = 4;  // TMM.10: 3 (Category::MetaModules); GU.11: 4 (no ItemKind::Device)
-
-// %LOCALAPPDATA%\pqdaw\library (not created here); empty when LOCALAPPDATA is not set.
-std::filesystem::path defaultLibraryDataDir();
-// Documents\pqdaw\User Library (Q4; not created here); empty when the Documents folder is unknown.
-std::filesystem::path defaultUserLibraryDir();
 
 struct LoadedIndex {
   std::shared_ptr<Index> index;

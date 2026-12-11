@@ -14,6 +14,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "pq/core/file_io.h"
 #include "pq/core/result.h"
 #include "pq/library/tags.h"
 #include "win_util.h"
@@ -117,7 +118,7 @@ inline Result<std::optional<nlohmann::json>> loadJsonFile(const std::filesystem:
 inline bool saveJsonText(const std::filesystem::path& file, const std::string& text) {
   std::error_code ec;
   if (file.has_parent_path()) std::filesystem::create_directories(file.parent_path(), ec);
-  return writeFileAtomic(file.native(), text.data(), text.size());
+  return pq::writeFileAtomic(file, text.data(), text.size()).ok();
 }
 
 }  // namespace pq::library::detail

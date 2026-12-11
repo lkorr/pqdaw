@@ -1,6 +1,6 @@
 // Project serialization (T3.5): load(save(p)) == p for generated projects with every entity kind and every PitchId
 // kind; committed fixture projects load (and the writer reproduces the golden byte for byte); number edge cases;
-// view state; the migration hook table.
+// view state; only the current schema loads (AU.2: no migrations).
 
 #include <doctest/doctest.h>
 
@@ -112,7 +112,6 @@ TEST_CASE("serialize: load(save(p)) == p for the rich project, ids preserved, vi
   checkNotesBitwise(*back.project, f.doc());
   CHECK(maxEntityId(*back.project) == maxEntityId(f.doc()));
   CHECK(viewEq(back.view, f.store.view()));
-  CHECK(back.fileSchemaVersion == kSchemaVersion);
   // Stable: writing the loaded project gives the same bytes.
   Result<std::string> again = serializeProject(*back.project, back.view);
   REQUIRE(again.ok());
@@ -235,7 +234,7 @@ TEST_CASE("serialize: fixtures/full matches the rich project and the writer repr
   }
   const std::string golden = readFile(path);
   REQUIRE_FALSE(golden.empty());
-  CHECK(golden == *text);  // format stability: a schema change must bump schemaVersion and add a migration
+  CHECK(golden == *text);  // format stability: a schema change must bump schemaVersion (and re-save the fixtures)
   Result<LoadedProject> loaded = loadProject(fixturePath("full"));
   REQUIRE_MESSAGE(loaded.ok(), (loaded.ok() ? std::string() : loaded.error().message));
   CHECK(*loaded->project == f.doc());
@@ -279,94 +278,25 @@ TEST_CASE("serialize: hand-written fixtures load") {
   }
 }
 
-// ---- Migrations ----------------------------------------------------------------------------------------------------
+// ---- Schema version ------------------------------------------------------------------------------------------------
 
-namespace {
-
-// A pretend schema 0 that stored the tempo as a top-level "bpm" and had no "locators": 0 → 1 moves it.
-pq::Status migrate0to1(nlohmann::json& doc) {
-  if (!doc.contains("bpm")) return pq::Error{pq::ErrorCode::InvalidArgument, "no bpm", {}};
-  doc["timeline"]["tempo"] = nlohmann::json::array({{{"tick", 0}, {"bpm", doc["bpm"]}, {"curve", "step"}}});
-  doc.erase("bpm");
-  doc["locators"] = nlohmann::json::array();
-  return pq::Ok{};
-}
-
-std::string schema0Text() {
-  // The minimal fixture rewritten in the pretend schema 0.
-  nlohmann::json doc = nlohmann::json::parse(readFile(fixturePath("minimal/project.pqd")));
-  doc["schemaVersion"] = 0;
-  doc["bpm"] = 98.5;
-  doc["timeline"].erase("tempo");
-  doc.erase("locators");
-  return doc.dump();
-}
-
-}  // namespace
-
-TEST_CASE("serialize: migration hook table (n -> n+1)") {
-  const Migration table[] = {{0, migrate0to1}, builtinMigrations()[0], builtinMigrations()[1], builtinMigrations()[2],
-                             builtinMigrations()[3], builtinMigrations()[4], builtinMigrations()[5],
-                             builtinMigrations()[6], builtinMigrations()[7], builtinMigrations()[8],
-                             builtinMigrations()[9], builtinMigrations()[10], builtinMigrations()[11],
-                             builtinMigrations()[12], builtinMigrations()[13], builtinMigrations()[14],
-                             builtinMigrations()[15], builtinMigrations()[16], builtinMigrations()[17],
-                             builtinMigrations()[18], builtinMigrations()[19], builtinMigrations()[20],
-                             builtinMigrations()[21]};
-  const std::string old = schema0Text();
-  SUBCASE("an old file is migrated, then decoded") {
-    Result<LoadedProject> r = parseProject(old, LoadOptions{table, "old.pqd"});
-    REQUIRE_MESSAGE(r.ok(), (r.ok() ? std::string() : r.error().message));
-    CHECK(r->fileSchemaVersion == 0);
-    CHECK(r->project->timeline->tempo.front().bpm == 98.5);
-    // Saving writes the current schema.
-    Result<std::string> again = serializeProject(*r->project, r->view);
-    REQUIRE(again.ok());
-    CHECK(again->rfind("{\n  \"schemaVersion\": " + std::to_string(kSchemaVersion) + ",", 0) == 0);
-  }
-  SUBCASE("no migration for the file's version") {
-    Result<LoadedProject> r = parseProject(old);  // built-in table: empty
-    REQUIRE_FALSE(r.ok());
-    CHECK(r.error().code == pq::ErrorCode::Unsupported);
-    CHECK(r.error().message == "$.schemaVersion: no migration from schema version 0");
-  }
-  SUBCASE("a failing migration aborts the load") {
-    nlohmann::json doc = nlohmann::json::parse(old);
-    doc.erase("bpm");
-    Result<LoadedProject> r = parseProject(doc.dump(), LoadOptions{table, {}});
-    REQUIRE_FALSE(r.ok());
-    CHECK(r.error().message == "$: migrating schema 0 to 1 failed: no bpm");
-  }
-  SUBCASE("a newer file is refused") {
-    std::string newer = readFile(fixturePath("minimal/project.pqd"));
-    const size_t at = newer.find("\"schemaVersion\": 23");
-    REQUIRE(at != std::string::npos);
-    newer.replace(at, 19, "\"schemaVersion\": 24");
-    Result<LoadedProject> r = parseProject(newer);
-    REQUIRE_FALSE(r.ok());
-    CHECK(r.error().code == pq::ErrorCode::Unsupported);
-    CHECK(r.error().message ==
-          "$.schemaVersion: the project was saved by a newer pqdaw (schema 24; this build reads up to 23)");
-  }
-  SUBCASE("a migration's output is validated like any file") {
-    const Migration broken[] = {{0, [](nlohmann::json& d) -> pq::Status {
-                                   d["timeline"]["tempo"] = nlohmann::json::array();
-                                   d["locators"] = nlohmann::json::array();
-                                   d.erase("bpm");
-                                   return pq::Ok{};
-                                 }},
-                                builtinMigrations()[0], builtinMigrations()[1], builtinMigrations()[2],
-                                builtinMigrations()[3], builtinMigrations()[4], builtinMigrations()[5],
-                             builtinMigrations()[6], builtinMigrations()[7], builtinMigrations()[8],
-                             builtinMigrations()[9], builtinMigrations()[10], builtinMigrations()[11],
-                             builtinMigrations()[12], builtinMigrations()[13], builtinMigrations()[14],
-                             builtinMigrations()[15], builtinMigrations()[16], builtinMigrations()[17],
-                             builtinMigrations()[18], builtinMigrations()[19], builtinMigrations()[20],
-                             builtinMigrations()[21]};
-    Result<LoadedProject> r = parseProject(old, LoadOptions{broken, {}});
-    REQUIRE_FALSE(r.ok());
-    CHECK(r.error().message.rfind("$.timeline.tempo: ", 0) == 0);
-  }
+// AU.2: no migrations (CLAUDE.md rule 6): a file of another schema is refused, older or newer.
+TEST_CASE("serialize: only the current schema loads; an older or a newer file is refused") {
+  const std::string current = readFile(fixturePath("minimal/project.pqd"));
+  const size_t at = current.find("\"schemaVersion\": 23");
+  REQUIRE(at != std::string::npos);
+  REQUIRE(parseProject(current).ok());
+  std::string older = current, newer = current;
+  older.replace(at, 19, "\"schemaVersion\": 22");
+  newer.replace(at, 19, "\"schemaVersion\": 24");
+  Result<LoadedProject> o = parseProject(older);
+  REQUIRE_FALSE(o.ok());
+  CHECK(o.error().code == pq::ErrorCode::Unsupported);
+  CHECK(o.error().message == "$.schemaVersion: the project is too old (schema 22; this build reads 23)");
+  Result<LoadedProject> n = parseProject(newer);
+  REQUIRE_FALSE(n.ok());
+  CHECK(n.error().code == pq::ErrorCode::Unsupported);
+  CHECK(n.error().message == "$.schemaVersion: the project was saved by a newer pqdaw (schema 24; this build reads 23)");
 }
 
 // T4.7: wires round-trip (ids, ends, ports, amounts to the bit, reducers), sorted by id; a broken file is refused.
@@ -414,9 +344,8 @@ TEST_CASE("serialize: modulation wires round-trip and are validated") {
 }
 
 // TMM.10-fix2 (schema 12): a wire from a MIDI track's note source is written with "notes" instead of "from", round-trips,
-// and is validated (a MIDI track, a note output, not both ends kinds at once). A schema-11 file (every wire has "from")
-// loads unchanged.
-TEST_CASE("serialize: wires from a note source (schema 12) round-trip and are validated; schema 11 loads unchanged") {
+// and is validated (a MIDI track, a note output, not both ends kinds at once).
+TEST_CASE("serialize: wires from a note source (schema 12) round-trip and are validated") {
   RichProject f;
   IdSource& ids = f.store.ids();
   std::vector<DeviceId> devs;
@@ -429,20 +358,6 @@ TEST_CASE("serialize: wires from a note source (schema 12) round-trip and are va
   REQUIRE(midi.valid());
   REQUIRE(other.valid());
   REQUIRE(devs.size() >= 2);
-  // Schema 11: the project as it is (device wires only) — the same text with the old version loads to the same project.
-  {
-    Batch b{"wire", {}};
-    b.commands.push_back(AddWire{Wire{ids.wire(), devs[0], "lfo", devs[1], "cutoff", 0.25, WireReducer::Sum, {}, WireLaw::Depth, true}});
-    REQUIRE(f.store.dispatch(b).ok());
-    Result<std::string> text = serializeProject(f.doc(), f.store.view());
-    REQUIRE(text.ok());
-    std::string old = *text;
-    old.replace(old.find("\"schemaVersion\": 23"), 19, "\"schemaVersion\": 11");
-    Result<LoadedProject> r = parseProject(old);
-    REQUIRE_MESSAGE(r.ok(), (r.ok() ? std::string() : r.error().message));
-    CHECK(r->fileSchemaVersion == 11);
-    CHECK(*r->project == f.doc());
-  }
   Wire n;
   n.id = ids.wire();
   n.noteSource = midi;
@@ -565,20 +480,9 @@ TEST_CASE("serialize: device chains round-trip; the reader checks the chain rule
         "main input is its type's");
 }
 
-// ---- Schema 17 -> 18 (TX.pan-laws: a track's pan law) -------------------------------------------------------------
+// ---- TX.pan-laws: a track's pan law ----------------------------------------------------------------------------
 
-namespace {
-void stripPanModes(nlohmann::json& node) {
-  if (node.is_object()) {
-    if (auto m = node.find("mixer"); m != node.end() && m->is_object()) m->erase("panMode");
-    for (auto it = node.begin(); it != node.end(); ++it) stripPanModes(*it);
-  } else if (node.is_array()) {
-    for (nlohmann::json& e : node) stripPanModes(e);
-  }
-}
-}  // namespace
-
-TEST_CASE("serialize: pan laws (schema 18) round-trip on every kind of track; schema 17 keeps constant power on MIDI tracks") {
+TEST_CASE("serialize: pan laws (schema 18) round-trip on every kind of track") {
   RichProject f;
   Batch b{"laws", {}};
   b.commands.push_back(SetTrackPanMode{f.drums, PanMode::Stereo});       // a group
@@ -603,22 +507,4 @@ TEST_CASE("serialize: pan laws (schema 18) round-trip on every kind of track; sc
   Result<LoadedProject> refused = parseProject(bad);
   REQUIRE_FALSE(refused.ok());
   CHECK(refused.error().message.find("unknown pan law \"wide\"") != std::string::npos);
-
-  // The same project as schema 17 wrote it (no "panMode" anywhere): every MIDI track gets constant power (its law then),
-  // everything else Balance — the project sounds as it did.
-  nlohmann::json old = nlohmann::json::parse(text);
-  stripPanModes(old);
-  old["schemaVersion"] = 17;
-  Result<LoadedProject> r = parseProject(old.dump(2));
-  REQUIRE_MESSAGE(r.ok(), (r.ok() ? std::string() : r.error().message));
-  CHECK(r->fileSchemaVersion == 17);
-  size_t midi = 0;
-  forEachTrack(*r->project, [&](const Track& t, const Track*) {
-    CAPTURE(t.name);
-    CHECK(t.mixer.panMode == (t.kind == TrackKind::Midi ? PanMode::ConstantPower : PanMode::Balance));
-    midi += t.kind == TrackKind::Midi ? 1u : 0u;
-  });
-  CHECK(midi >= 3);
-  CHECK(r->project->master->mixer.panMode == PanMode::Balance);
-  for (const TrackPtr& t : r->project->returns) CHECK(t->mixer.panMode == PanMode::Balance);
 }

@@ -1,3 +1,4 @@
+#include "pq/core/file_io.h"
 #include "pq/app/pipeline_cache.h"
 
 #ifdef _WIN32
@@ -34,15 +35,6 @@ uint64_t fnv1a64(std::span<const uint8_t> b) noexcept {
   return h;
 }
 
-std::filesystem::path pathOf(const std::string& utf8) {
-  return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(utf8.data()), utf8.size()));
-}
-
-std::string utf8Of(const std::filesystem::path& p) {
-  const std::u8string s = p.u8string();
-  return std::string(reinterpret_cast<const char*>(s.data()), s.size());
-}
-
 }  // namespace
 
 std::string localCacheDir() {
@@ -64,12 +56,12 @@ std::string localCacheDir() {
 
 std::string pipelineCachePath() {
   const std::string dir = localCacheDir();
-  return dir.empty() ? std::string() : utf8Of(pathOf(dir) / "vk_pipeline_cache.bin");
+  return dir.empty() ? std::string() : utf8Of(pathFromUtf8(dir) / "vk_pipeline_cache.bin");
 }
 
 std::vector<uint8_t> loadPipelineCache(const std::string& path) {
   if (path.empty()) return {};
-  std::ifstream f(pathOf(path), std::ios::binary);
+  std::ifstream f(pathFromUtf8(path), std::ios::binary);
   if (!f) return {};
   char head[kHeaderBytes];
   if (!f.read(head, kHeaderBytes)) return {};
@@ -86,7 +78,7 @@ std::vector<uint8_t> loadPipelineCache(const std::string& path) {
 
 bool savePipelineCache(const std::string& path, std::span<const uint8_t> blob) {
   if (path.empty() || blob.empty() || blob.size() > kMaxPayload) return false;
-  const std::filesystem::path target = pathOf(path);
+  const std::filesystem::path target = pathFromUtf8(path);
   std::filesystem::path tmp = target;
   tmp += ".tmp";
   {

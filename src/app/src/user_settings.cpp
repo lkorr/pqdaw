@@ -1,4 +1,5 @@
 // User settings (T3.18): pq/app/user_settings.h describes the file.
+#include "pq/core/file_io.h"
 #include "pq/app/user_settings.h"
 
 #ifndef NOMINMAX
@@ -30,13 +31,6 @@ using nlohmann::json;
 
 namespace {
 
-fs::path utf8Path(const std::string& s) { return fs::path(std::u8string(s.begin(), s.end())); }
-
-std::string pathUtf8(const fs::path& p) {
-  const std::u8string u = p.u8string();
-  return std::string(u.begin(), u.end());
-}
-
 Error settingsError(ErrorCode c, const std::string& m) { return Error{c, "settings: " + m, {}}; }
 
 }  // namespace
@@ -45,11 +39,11 @@ std::string userSettingsDir() {
   if (const char* env = std::getenv("PQ_SETTINGS_DIR"); env && *env) return env;
   wchar_t buf[32768];
   const DWORD n = GetEnvironmentVariableW(L"APPDATA", buf, static_cast<DWORD>(std::size(buf)));
-  if (n > 0 && n < std::size(buf)) return pathUtf8(fs::path(buf) / "pqdaw");
+  if (n > 0 && n < std::size(buf)) return utf8Of(fs::path(buf) / "pqdaw");
   return "pqdaw-settings";
 }
 
-std::string userSettingsPath() { return pathUtf8(utf8Path(userSettingsDir()) / "settings.json"); }
+std::string userSettingsPath() { return utf8Of(pathFromUtf8(userSettingsDir()) / "settings.json"); }
 
 std::string audioSettingsJson(const views::AudioSettings& s) {
   json a;
@@ -67,7 +61,7 @@ std::string audioSettingsJson(const views::AudioSettings& s) {
 }
 
 Result<LoadedAudioSettings> loadAudioSettings(const std::string& path) {
-  std::ifstream in(utf8Path(path), std::ios::binary);
+  std::ifstream in(pathFromUtf8(path), std::ios::binary);
   if (!in) return settingsError(ErrorCode::NotFound, "no settings file at " + path);
   std::ostringstream ss;
   ss << in.rdbuf();
@@ -110,7 +104,7 @@ namespace {
 // Replaces one top-level section of the settings file (the others are kept), atomically. With `field`, replaces only
 // that field of the section (its other fields are kept).
 Status saveSection(const std::string& path, const char* key, json section, const char* field = nullptr) {
-  const fs::path p = utf8Path(path);
+  const fs::path p = pathFromUtf8(path);
   json root = json::object();
   {
     std::ifstream in(p, std::ios::binary);
@@ -133,10 +127,10 @@ Status saveSection(const std::string& path, const char* key, json section, const
   const fs::path tmp = fs::path(p).concat(L".tmp");
   {
     std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-    if (!out) return settingsError(ErrorCode::Io, "cannot write " + pathUtf8(tmp));
+    if (!out) return settingsError(ErrorCode::Io, "cannot write " + utf8Of(tmp));
     out << root.dump(2, ' ', false, json::error_handler_t::replace) << "\n";
     out.flush();
-    if (!out) return settingsError(ErrorCode::Io, "cannot write " + pathUtf8(tmp));
+    if (!out) return settingsError(ErrorCode::Io, "cannot write " + utf8Of(tmp));
   }
   {  // flush to disk before the rename, so the replacement is never an empty file after a power loss
     HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -217,7 +211,7 @@ json exportPrefsJson(const views::ExportPrefs& p) {
 
 views::ViewPrefs loadViewPrefs(const std::string& path) {
   views::ViewPrefs prefs;
-  std::ifstream in(utf8Path(path), std::ios::binary);
+  std::ifstream in(pathFromUtf8(path), std::ios::binary);
   if (!in) return prefs;
   std::ostringstream ss;
   ss << in.rdbuf();
@@ -286,7 +280,7 @@ Status saveViewPrefs(const std::string& path, const views::ViewPrefs& prefs) {
 namespace {
 // The "library" section's `field` (null when the file, the section or the field is missing).
 json sectionField(const std::string& path, const char* section, const char* field) {
-  std::ifstream in(utf8Path(path), std::ios::binary);
+  std::ifstream in(pathFromUtf8(path), std::ios::binary);
   if (!in) return nullptr;
   std::ostringstream ss;
   ss << in.rdbuf();
@@ -344,7 +338,7 @@ Status saveUserLibrarySetting(const std::string& path, const std::string& rootUt
 
 std::vector<MidiPortSetting> loadMidiSettings(const std::string& path) {  // T6.4
   std::vector<MidiPortSetting> out;
-  std::ifstream in(utf8Path(path), std::ios::binary);
+  std::ifstream in(pathFromUtf8(path), std::ios::binary);
   if (!in) return out;
   std::ostringstream ss;
   ss << in.rdbuf();
@@ -396,27 +390,27 @@ std::string envUtf8(const wchar_t* name) {
   wchar_t buf[MAX_PATH];
   const DWORD n = GetEnvironmentVariableW(name, buf, MAX_PATH);
   if (n == 0 || n >= MAX_PATH) return {};
-  return pathUtf8(fs::path(buf));
+  return utf8Of(fs::path(buf));
 }
 std::string ensureDir(const fs::path& p) {
   std::error_code ec;
   fs::create_directories(p, ec);
-  return fs::is_directory(p, ec) ? pathUtf8(p) : std::string();
+  return fs::is_directory(p, ec) ? utf8Of(p) : std::string();
 }
 }  // namespace
 
 std::string libraryDataDir() {
-  if (std::string d = envUtf8(L"PQ_LIBRARY_DIR"); !d.empty()) return ensureDir(utf8Path(d));
-  if (std::string s = envUtf8(L"PQ_SETTINGS_DIR"); !s.empty()) return ensureDir(utf8Path(s) / "library");
+  if (std::string d = envUtf8(L"PQ_LIBRARY_DIR"); !d.empty()) return ensureDir(pathFromUtf8(d));
+  if (std::string s = envUtf8(L"PQ_SETTINGS_DIR"); !s.empty()) return ensureDir(pathFromUtf8(s) / "library");
   const std::string local = envUtf8(L"LOCALAPPDATA");
   if (local.empty()) return {};
-  return ensureDir(utf8Path(local) / "pqdaw" / "library");
+  return ensureDir(pathFromUtf8(local) / "pqdaw" / "library");
 }
 
 std::string userLibraryDir() {
-  if (std::string d = envUtf8(L"PQ_USER_LIBRARY"); !d.empty()) return ensureDir(utf8Path(d));
+  if (std::string d = envUtf8(L"PQ_USER_LIBRARY"); !d.empty()) return ensureDir(pathFromUtf8(d));
   if (const std::string set = loadUserLibrarySetting(userSettingsPath()); !set.empty())
-    if (std::string d = ensureDir(utf8Path(set)); !d.empty()) return d;  // unreachable (a drive gone): the default
+    if (std::string d = ensureDir(pathFromUtf8(set)); !d.empty()) return d;  // unreachable (a drive gone): the default
   if (!envUtf8(L"PQ_SETTINGS_DIR").empty()) return {};
   PWSTR docs = nullptr;
   if (FAILED(SHGetKnownFolderPath(FOLDERID_Documents, 0, nullptr, &docs)) || !docs) return {};
@@ -426,13 +420,13 @@ std::string userLibraryDir() {
 }
 
 std::string samplesFolderDir() {
-  if (std::string d = envUtf8(L"PQ_SAMPLES_DIR"); !d.empty()) return ensureDir(utf8Path(d));
-  if (const std::string set = loadSamplesFolderSetting(userSettingsPath()); !set.empty()) return ensureDir(utf8Path(set));
+  if (std::string d = envUtf8(L"PQ_SAMPLES_DIR"); !d.empty()) return ensureDir(pathFromUtf8(d));
+  if (const std::string set = loadSamplesFolderSetting(userSettingsPath()); !set.empty()) return ensureDir(pathFromUtf8(set));
   return {};
 }
 
 void loadMetaDefaults(const std::string& path) {
-  std::ifstream in(utf8Path(path), std::ios::binary);
+  std::ifstream in(pathFromUtf8(path), std::ios::binary);
   if (!in) return;
   std::ostringstream ss;
   ss << in.rdbuf();

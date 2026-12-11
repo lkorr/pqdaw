@@ -67,7 +67,14 @@ TEST_CASE("project io: save and load a project in a non-ASCII directory (created
 
   // Open into a store: same document, history cleared, ids continue after the loaded maximum, view installed.
   DocumentStore store;
+  bool foldedAtReset = false;  // AU.2: Reset listeners already see the loaded project's view state
+  store.subscribe([&](const StoreEvent& e) {
+    if (e.kind != StoreEventKind::Reset) return;
+    const auto it = store.view().tracks.find(f.drums);
+    foldedAtReset = it != store.view().tracks.end() && it->second.folded;
+  });
   REQUIRE(openProject(dir.utf8, store).ok());
+  CHECK(foldedAtReset);
   CHECK(*store.current() == f.doc());
   CHECK(store.history().entries().empty());
   CHECK(store.ids().peek() > maxEntityId(f.doc()));
@@ -110,7 +117,7 @@ TEST_CASE("project io: errors name the file") {
   CHECK(missing.error().code == pq::ErrorCode::NotFound);
 
   fs::create_directories(fromUtf8(dir.utf8));
-  std::ofstream(dir.file("project.pqd"), std::ios::binary) << "{\n  \"schemaVersion\": 2,\n  \"tracks\": x\n}";
+  std::ofstream(dir.file("project.pqd"), std::ios::binary) << "{\n  \"schemaVersion\": 23,\n  \"tracks\": x\n}";
   Result<LoadedProject> bad = loadProject(dir.utf8);
   REQUIRE_FALSE(bad.ok());
   CHECK(bad.error().location.file == dir.utf8 + "\\project.pqd");

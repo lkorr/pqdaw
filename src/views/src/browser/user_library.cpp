@@ -7,6 +7,7 @@
 #include <fstream>
 #include <system_error>
 
+#include "pq/core/file_io.h"
 #include "pq/document/devices.h"
 #include "pq/document/library_files.h"
 #include "pq/library/index.h"
@@ -38,12 +39,6 @@ bool sameFileBytes(const fs::path& a, const fs::path& b) {
   }
 }
 
-fs::path pathOf(std::string_view utf8) { return fs::path(std::u8string(utf8.begin(), utf8.end())); }
-std::string utf8Of(const fs::path& p) {
-  const std::u8string s = p.u8string();
-  return std::string(s.begin(), s.end());
-}
-
 std::string join(std::string_view dir, std::string_view name) {
   std::string s(dir);
   if (!s.empty() && s.back() != '\\' && s.back() != '/') s += '\\';
@@ -53,7 +48,7 @@ std::string join(std::string_view dir, std::string_view name) {
 
 int64_t writeTime(std::string_view path) {
   std::error_code ec;
-  const auto t = fs::last_write_time(pathOf(path), ec);
+  const auto t = fs::last_write_time(pathFromUtf8(path), ec);
   return ec ? -1 : static_cast<int64_t>(t.time_since_epoch().count());
 }
 
@@ -126,7 +121,7 @@ std::string Library::uniqueFile(std::string_view dir, std::string_view stem, std
   for (int n = 1;; ++n) {
     const std::string name = n == 1 ? base + std::string(ext) : base + " " + std::to_string(n) + std::string(ext);
     const std::string p = join(dir, name);
-    if (!fs::exists(pathOf(p), ec)) return p;
+    if (!fs::exists(pathFromUtf8(p), ec)) return p;
   }
 }
 
@@ -136,7 +131,7 @@ Result<std::string> Library::savePreset(const doc::Device& d, std::string_view d
   const std::string dir = userPath("Presets\\" + safeStem(deviceName));
   const std::string stem(name.empty() ? deviceName : name);
   const std::string path = uniqueFile(dir, stem, doc::kPresetExtension);
-  const std::string shown = utf8Of(pathOf(path).stem());
+  const std::string shown = utf8Of(pathFromUtf8(path).stem());
   auto text = doc::serializePreset(d, shown, pluginState);
   if (!text) return std::move(text).error();
   if (Status s = doc::writeTextFileAtomic(path, *text); !s) return std::move(s).error();
@@ -146,7 +141,7 @@ Result<std::string> Library::savePreset(const doc::Device& d, std::string_view d
 Result<std::string> Library::saveGroupPreset(const doc::BlockSet& blocks, std::string_view name) {
   if (userLibrary_.empty()) return noLibrary();
   const std::string path = uniqueFile(userPath("Groups"), name.empty() ? std::string_view("Group") : name, doc::kPresetExtension);
-  auto text = doc::serializeGroupPreset(blocks, utf8Of(pathOf(path).stem()));
+  auto text = doc::serializeGroupPreset(blocks, utf8Of(pathFromUtf8(path).stem()));
   if (!text) return std::move(text).error();
   if (Status s = doc::writeTextFileAtomic(path, *text); !s) return std::move(s).error();
   return path;
@@ -205,7 +200,7 @@ std::vector<Library::UserWavetable> Library::userWavetables() const {
   std::vector<UserWavetable> out;
   if (userLibrary_.empty()) return out;
   std::error_code ec;
-  fs::directory_iterator it(pathOf(userPath("Wavetables")), ec), end;
+  fs::directory_iterator it(pathFromUtf8(userPath("Wavetables")), ec), end;
   for (; !ec && it != end; it.increment(ec)) {
     const fs::path& p = it->path();
     if (utf8Of(p.extension()) != doc::kWavetableExtension || !it->is_regular_file(ec)) continue;
@@ -231,7 +226,7 @@ std::string Library::wavetablePath(std::string_view name) const {
 Result<std::string> Library::saveWavetable(std::string_view name, const meta::DataPtr& table) {
   if (userLibrary_.empty()) return noLibrary();
   const std::string path = wavetablePath(name);
-  auto text = doc::serializeWavetable({utf8Of(pathOf(path).stem()), table});
+  auto text = doc::serializeWavetable({utf8Of(pathFromUtf8(path).stem()), table});
   if (!text) return std::move(text).error();
   if (Status s = doc::writeTextFileAtomic(path, *text); !s) return std::move(s).error();
   return path;
@@ -245,7 +240,7 @@ Result<doc::WavetableFile> Library::readWavetable(std::string_view pathUtf8) con
 
 Status Library::deleteWavetable(std::string_view pathUtf8) {
   std::error_code ec;
-  if (!fs::remove(pathOf(pathUtf8), ec))
+  if (!fs::remove(pathFromUtf8(pathUtf8), ec))
     return Error{ec ? ErrorCode::Io : ErrorCode::NotFound, ec ? ec.message() : "the wavetable file is gone", {std::string(pathUtf8), 0, 0}};
   return Ok{};
 }
@@ -265,7 +260,7 @@ Result<std::string> Library::saveClip(const doc::Project& p, const doc::ClipSlot
     const doc::SampleRef* s = doc::findSample(p, c.audio->sample);
     if (!s) return Error{ErrorCode::NotFound, "the clip's sample is not in the project", {}};
     doc::SampleRef copy = *s;
-    const fs::path src = pathOf(sampleFile.empty() ? std::string_view(s->path) : sampleFile);
+    const fs::path src = pathFromUtf8(sampleFile.empty() ? std::string_view(s->path) : sampleFile);
     if (!fs::exists(src, ec)) return Error{ErrorCode::NotFound, "the clip's sample is missing: " + s->path, {}};
     const std::string srcUtf8 = utf8Of(src);
     std::string target = srcUtf8;
@@ -278,15 +273,15 @@ Result<std::string> Library::saveClip(const doc::Project& p, const doc::ClipSlot
     const bool toSamplesFolder = !samplesFolder_.empty() && placeKey(dir) == placeKey(userPath("Clips"));
     const std::string samples = toSamplesFolder ? samplesFolder_ : join(dir, "Samples");
     if (!below(dir) && !(toSamplesFolder && below(samples))) {
-      fs::create_directories(pathOf(samples), ec);
+      fs::create_directories(pathFromUtf8(samples), ec);
       // Reuse a copy with the same name and the same bytes (M5 review M18: name and size alone let two one-shots of
       // one name and length from different packs share a file); else a free name.
       const std::string same = join(samples, utf8Of(src.filename()));
-      if (sameFileBytes(pathOf(same), src)) {
+      if (sameFileBytes(pathFromUtf8(same), src)) {
         target = same;
       } else {
         target = uniqueFile(samples, utf8Of(src.stem()), utf8Of(src.extension()));
-        fs::copy_file(src, pathOf(target), fs::copy_options::none, ec);
+        fs::copy_file(src, pathFromUtf8(target), fs::copy_options::none, ec);
         if (ec) return Error{ErrorCode::Io, "cannot copy " + srcUtf8 + ": " + ec.message(), {}};
       }
     }
@@ -294,7 +289,7 @@ Result<std::string> Library::saveClip(const doc::Project& p, const doc::ClipSlot
     f.sample = copy;
   }
   const std::string path = uniqueFile(dir, name, doc::kClipExtension);
-  f.name = utf8Of(pathOf(path).stem());
+  f.name = utf8Of(pathFromUtf8(path).stem());
   auto text = doc::serializeClip(f, &p);
   if (!text) return std::move(text).error();
   if (Status s = doc::writeTextFileAtomic(path, *text); !s) return std::move(s).error();
@@ -306,7 +301,7 @@ Result<doc::ClipFile> Library::readClip(std::string_view path) const {
   if (!text) return std::move(text).error();
   auto f = doc::parseClip(*text, path);
   if (!f) return std::move(f).error();
-  if (f->sample) f->sample->path = doc::resolveLibraryPath(utf8Of(pathOf(path).parent_path()), f->sample->path);
+  if (f->sample) f->sample->path = doc::resolveLibraryPath(utf8Of(pathFromUtf8(path).parent_path()), f->sample->path);
   return f;
 }
 
@@ -317,7 +312,7 @@ std::string Library::presetPatch(std::string_view path) {
   CachedPreset& c = presetCache_[library::foldedPathKey(path)];
   if (c.mtime == t && !c.patch.empty()) return c.patch == "?" ? std::string() : c.patch;
   c = CachedPreset{t, nullptr, {}};
-  std::ifstream in(pathOf(path), std::ios::binary);
+  std::ifstream in(pathFromUtf8(path), std::ios::binary);
   char head[4096];
   in.read(head, sizeof head);
   c.patch = sniffPatch(std::string_view(head, static_cast<size_t>(in.gcount())));

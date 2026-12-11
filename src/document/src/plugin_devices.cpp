@@ -137,6 +137,8 @@ Project withPluginStates(const Project& p, std::span<const std::pair<DeviceId, s
   } walk{stateOf};
   Project q = p;
   for (TrackPtr& t : q.tracks) t = walk(t);
+  for (TrackPtr& t : q.returns) t = walk(t);  // AU.2: a plugin on a return or the master keeps its state too
+  if (q.master) q.master = walk(q.master);
   return q;
 }
 

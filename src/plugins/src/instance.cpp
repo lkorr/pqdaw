@@ -57,22 +57,6 @@ void HostRequests::wake() noexcept {
   if (const Wake* w = wake_.load(std::memory_order_acquire); w != nullptr && w->fn != nullptr) w->fn(w->user);
 }
 
-bool parseVst3Uid(const std::string& hex, uint8_t out[16]) noexcept {
-  if (hex.size() != 32) return false;
-  const auto nib = [](char c) -> int {
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-    return -1;
-  };
-  for (int i = 0; i < 16; ++i) {
-    const int hi = nib(hex[size_t(2 * i)]), lo = nib(hex[size_t(2 * i + 1)]);
-    if (hi < 0 || lo < 0) return false;
-    out[i] = uint8_t(hi << 4 | lo);
-  }
-  return true;
-}
-
 std::string vst3UidHex(const uint8_t tuid[16]) {
   char buf[33];
   for (int i = 0; i < 16; ++i) std::snprintf(buf + 2 * i, 3, "%02X", tuid[i]);

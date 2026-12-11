@@ -140,6 +140,8 @@ private:
   doc::Snapshot seen_;      // the snapshot the last tick saw
   doc::Snapshot savedSeen_;  // the saved snapshot the last tick saw
   doc::Snapshot written_;   // the snapshot last submitted (null: none since the last discard)
+  uint64_t revSeen_ = 0, revWritten_ = 0;  // AU.2: ViewContext::pluginStateRev at the last tick / the last submit
+  bool pluginDirtySeen_ = false;            // AU.2: ViewContext::pluginStateDirty at the last tick (a save clears it)
   bool exists_ = false;     // a write was submitted since the last discard
   bool on_ = true;          // ViewPrefs::autosave at the last tick
   double lastChange_ = 0;   // when the last tick saw `seen_` change

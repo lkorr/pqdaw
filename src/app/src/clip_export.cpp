@@ -1,5 +1,6 @@
 // T5.12: audio clips as WAV files (pq/app/clip_export.h).
 
+#include "pq/core/file_io.h"
 #include "pq/app/clip_export.h"
 
 #include <system_error>
@@ -50,10 +51,6 @@ fs::path freeClipPath(const doc::Project& p, doc::ClipRef clip, const fs::path& 
   }
 }
 
-std::string utf8Of(const fs::path& f) {
-  const std::u8string u = f.u8string();
-  return std::string(u.begin(), u.end());
-}
 }  // namespace
 
 fs::path clipWavPath(const doc::Project& p, doc::ClipRef clip, const fs::path& folder) {

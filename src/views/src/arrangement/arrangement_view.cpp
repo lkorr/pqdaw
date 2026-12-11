@@ -864,15 +864,6 @@ void ArrangementView::toggleFold(doc::TrackId id) {
   rebuildRows();
 }
 
-void ArrangementView::setHeaderWidth(float logicalPx) {
-  logicalPx = std::max(60.0f, logicalPx);
-  if (logicalPx == headerWidth_) return;
-  headerWidth_ = logicalPx;
-  invalidateArrange();
-  stack_->invalidateArrange();
-  markDirty();
-}
-
 void ArrangementView::setHeaderSideWidth(float logicalPx) {
   logicalPx = std::max(0.0f, logicalPx);
   if (logicalPx == sideWidth_) return;

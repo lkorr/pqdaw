@@ -1169,6 +1169,15 @@ TEST_CASE("commands: routing cycles are rejected") {
   CHECK_FALSE(f.store.dispatch(MoveTrack{side, f.drums, 0}).ok());
 }
 
+TEST_CASE("commands: removing the MTS-ESP source track falls back to the default tuning (AU.2)") {
+  Fixture f;
+  REQUIRE(f.store.dispatch(SetMtsEspSource{f.bass}).ok());
+  REQUIRE(f.store.dispatch(RemoveTrack{f.bass}).ok());
+  CHECK_FALSE(f.doc().mtsEspSource.valid());  // else the next track created with that id would silently become it
+  f.store.undo();
+  CHECK(f.doc().mtsEspSource == f.bass);
+}
+
 TEST_CASE("commands: grouping nests, ungrouping restores order, depth is bounded") {
   Fixture f;
   IdSource& ids = f.store.ids();

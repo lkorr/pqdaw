@@ -2286,7 +2286,6 @@ TEST_CASE("lanes (TL.1): a lane's bottom edge resizes it; the fold triangle coll
     const auto json = doc::serializeProject(*u.ctx.doc(), u.ctx.store().view());
     REQUIRE(json.ok());
     doc::LoadOptions lo;
-    lo.devices = &library();
     auto back = doc::parseProject(*json, lo);
     REQUIRE_MESSAGE(back.ok(), (back.ok() ? "" : back.error().message));
     CHECK(back->view.patchNudges.at(keysId.value).laneH == v.patch().bands[keys].laneH);
@@ -2398,7 +2397,6 @@ TEST_CASE("lanes (TL.1): cables leave the lane's top edge at their own spots —
     const auto json = doc::serializeProject(*u.ctx.doc(), u.ctx.store().view());
     REQUIRE(json.ok());
     doc::LoadOptions lo;
-    lo.devices = &library();
     auto back = doc::parseProject(*json, lo);
     REQUIRE_MESSAGE(back.ok(), (back.ok() ? "" : back.error().message));
     const doc::Wire* bw = doc::findWire(*back->project, e0.wire);

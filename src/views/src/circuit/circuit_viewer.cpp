@@ -1,5 +1,6 @@
 // The read-only circuit viewer (T4.2/T4.3): .pqp loading with imports, the full-window viewer, View > Open Patch.
 
+#include "pq/core/file_io.h"
 #include "pq/views/circuit/circuit_viewer.h"
 
 #include <filesystem>
@@ -19,13 +20,6 @@ namespace pq::views::circuit {
 namespace fs = std::filesystem;
 
 namespace {
-
-// UTF-8 strings ↔ paths (std::filesystem's narrow strings are the ANSI code page on Windows).
-fs::path pathOf(std::string_view utf8) { return fs::path(std::u8string(utf8.begin(), utf8.end())); }
-std::string utf8Of(const fs::path& p) {
-  const std::u8string s = p.u8string();
-  return std::string(s.begin(), s.end());
-}
 
 Result<std::string> readText(const fs::path& path) {
   std::ifstream in(path, std::ios::binary);
@@ -67,7 +61,7 @@ public:
 
   Result<std::vector<graph::SubcircuitRef>> load(std::string_view path, std::string_view importer) override {
     std::error_code ec;
-    const fs::path full = fs::weakly_canonical(pathOf(importer).parent_path() / pathOf(path), ec);
+    const fs::path full = fs::weakly_canonical(pathFromUtf8(importer).parent_path() / pathFromUtf8(path), ec);
     const std::string key = utf8Of(full);
     std::shared_ptr<const PatchDocument> doc;
     if (auto it = done_.find(key); it != done_.end()) {
@@ -91,7 +85,7 @@ private:
   std::vector<std::shared_ptr<const PatchDocument>>* imports_ = nullptr;
 };
 
-std::string fileName(const std::string& path) { return utf8Of(pathOf(path).filename()); }
+std::string fileName(const std::string& path) { return utf8Of(pathFromUtf8(path).filename()); }
 
 }  // namespace
 
@@ -113,14 +107,14 @@ const PatchDocument* PatchDocument::owner(const graph::Patch& patch) const noexc
 Result<std::shared_ptr<const PatchDocument>> loadPatchDocument(std::string path, std::string source) {
   DocLoader loader;
   std::error_code ec;
-  const fs::path full = fs::weakly_canonical(pathOf(path), ec);
+  const fs::path full = fs::weakly_canonical(pathFromUtf8(path), ec);
   auto doc = loader.parseDoc(ec ? path : utf8Of(full), std::move(source));
   if (!doc) return std::move(doc).error();
   return std::shared_ptr<const PatchDocument>(*doc);
 }
 
 Result<std::shared_ptr<const PatchDocument>> loadPatchDocument(const std::string& path) {
-  auto text = readText(pathOf(path));
+  auto text = readText(pathFromUtf8(path));
   if (!text) return std::move(text).error();
   return loadPatchDocument(path, std::move(*text));
 }
@@ -172,18 +166,6 @@ bool CircuitViewer::show(std::string_view patchName) {
   if (!p) return false;
   backStack_.clear();
   present(*p, true);
-  return true;
-}
-
-bool CircuitViewer::replaceDocument(std::shared_ptr<const PatchDocument> doc) {
-  if (!doc || doc->parsed.file.patches.empty()) return false;
-  const std::string name = shown_ ? shown_->name() : std::string();
-  doc_ = std::move(doc);
-  backStack_.clear();
-  const graph::Patch* p = name.empty() ? nullptr : doc_->find(name);
-  const bool same = p != nullptr;
-  if (!p) p = &doc_->parsed.file.patches.front();
-  present(*p, !same);
   return true;
 }
 

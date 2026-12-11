@@ -17,6 +17,7 @@
 
 #include "clap_instance.h"
 #include "descriptor_json.h"
+#include "pq/core/file_io.h"
 #include "pq/plugins/instance.h"
 #include "vst3_instance.h"
 #include "win_util.h"
@@ -363,7 +364,7 @@ int scanChildMain(const std::string& path, const std::string& outFile) {
     result = {{"ok", false}, {"error", r.error().message}};
   }
   std::ofstream out(fs::path(widen(outFile)), std::ios::binary | std::ios::trunc);
-  out << result.dump();
+  out << result.dump(-1, ' ', false, json::error_handler_t::replace);  // AU.2: a non-UTF-8 name must not throw
   out.close();
   // Plugins unload with the process (no orderly unload: a bad deinit must not turn a good scan into a failure).
   std::fflush(nullptr);
@@ -414,7 +415,8 @@ std::vector<std::string> findPluginFiles(const std::vector<std::string>& folders
   return out;
 }
 
-ScanEntry scanFileInChild(const std::string& childExe, const std::string& path, uint32_t timeoutMs) {
+ScanEntry scanFileInChild(const std::string& childExe, const std::string& path, uint32_t timeoutMs,
+                          const std::atomic<bool>* cancel) {
   ScanEntry e;
   e.path = path;
   statFile(fs::path(widen(path)), e.size, e.mtime);
@@ -465,21 +467,38 @@ ScanEntry scanFileInChild(const std::string& childExe, const std::string& path, 
   }
   ResumeThread(pi.hThread);
   CloseHandle(pi.hThread);
-  const DWORD w = WaitForSingleObject(pi.hProcess, timeoutMs);
+  // AU.2: waited in slices so a cancel (the app quitting) ends it within ~50 ms instead of at the timeout.
+  constexpr DWORD kSliceMs = 50;
+  DWORD w = WAIT_TIMEOUT;
+  bool cancelled = false;
+  for (DWORD waited = 0; waited < timeoutMs;) {
+    const DWORD slice = cancel != nullptr ? std::min(kSliceMs, timeoutMs - waited) : timeoutMs;
+    w = WaitForSingleObject(pi.hProcess, slice);
+    if (w != WAIT_TIMEOUT) break;
+    waited += slice;
+    if (cancel != nullptr && cancel->load(std::memory_order_acquire)) {
+      cancelled = true;
+      break;
+    }
+  }
   DWORD code = 0;
   if (w != WAIT_OBJECT_0) {
     TerminateProcess(pi.hProcess, 0xDEAD);
     WaitForSingleObject(pi.hProcess, 5000);
-    e.status = ScanStatus::TimedOut;
-    char buf[64];
-    std::snprintf(buf, sizeof buf, "timed out while scanning (no answer in %.1f s)", timeoutMs / 1000.0);
-    e.reason = buf;
+    if (cancelled) {
+      e.reason = "scan cancelled";
+    } else {
+      e.status = ScanStatus::TimedOut;
+      char buf[64];
+      std::snprintf(buf, sizeof buf, "timed out while scanning (no answer in %.1f s)", timeoutMs / 1000.0);
+      e.reason = buf;
+    }
   } else {
     GetExitCodeProcess(pi.hProcess, &code);
   }
   CloseHandle(pi.hProcess);
   if (job) CloseHandle(job);
-  if (e.status == ScanStatus::TimedOut) {
+  if (e.status == ScanStatus::TimedOut || cancelled) {
     fs::remove(outFile, ec);
     return e;
   }
@@ -537,7 +556,16 @@ std::vector<ScanEntry> loadCache(const std::string& file) {
   return out;
 }
 
-Status saveCache(const std::string& file, const std::vector<ScanEntry>& entries) {
+namespace {
+
+// B7 (AU.2): the scan's write and setWindowEditor's read-modify-write of the cache (the app's flag writer thread and the
+// scan thread can both reach them) one at a time.
+std::mutex& cacheWriteMutex() {
+  static std::mutex m;  // lint-static-ok: the cache file's writers (off the audio thread)
+  return m;
+}
+
+Status saveCacheLocked(const std::string& file, const std::vector<ScanEntry>& entries) {
   json a = json::array();
   for (const ScanEntry& e : entries) {
     json plugins = json::array();
@@ -549,16 +577,16 @@ Status saveCache(const std::string& file, const std::vector<ScanEntry>& entries)
   const fs::path p(widen(file));
   std::error_code ec;
   fs::create_directories(p.parent_path(), ec);
-  const fs::path tmp = p.wstring() + L".tmp";
-  {
-    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-    if (!out) return Error{ErrorCode::Io, "cannot write " + file};
-    out << root.dump();
-    if (!out) return Error{ErrorCode::Io, "cannot write " + file};
-  }
-  if (!MoveFileExW(tmp.c_str(), p.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-    return Error{ErrorCode::Io, "cannot replace " + file};
+  const std::string text = root.dump(-1, ' ', false, json::error_handler_t::replace);  // AU.2: never throws on a name
+  if (Status w = writeFileAtomic(p, text.data(), text.size()); !w) return Error{ErrorCode::Io, w.error().message};
   return Ok{};
+}
+
+}  // namespace
+
+Status saveCache(const std::string& file, const std::vector<ScanEntry>& entries) {
+  std::lock_guard lock(cacheWriteMutex());
+  return saveCacheLocked(file, entries);
 }
 
 ScanResult scan(const ScanConfig& cfg, const std::function<void(uint32_t, uint32_t)>& progress) {
@@ -601,10 +629,14 @@ ScanResult scan(const ScanConfig& cfg, const std::function<void(uint32_t, uint32
 
   std::atomic<size_t> next{0};
   std::mutex progressMutex;
+  auto cancelled = [&] { return cfg.cancel != nullptr && cfg.cancel->load(std::memory_order_acquire); };
+  std::vector<uint8_t> finished(todo.size(), 0);  // AU.2: per todo file, scanned to its end (not cancelled)
   const auto worker = [&] {
-    for (size_t k; (k = next.fetch_add(1)) < todo.size();) {
+    for (size_t k; !cancelled() && (k = next.fetch_add(1)) < todo.size();) {
       const size_t i = todo[k];
-      res.entries[i] = scanFileInChild(cfg.childExe, files[i], cfg.timeoutMs);
+      res.entries[i] = scanFileInChild(cfg.childExe, files[i], cfg.timeoutMs, cfg.cancel);
+      if (cancelled()) break;  // (its child may have been terminated: scanned again at the next start)
+      finished[k] = 1;
       const uint32_t d = done.fetch_add(1) + 1;
       if (progress) {
         std::lock_guard lock(progressMutex);
@@ -617,13 +649,26 @@ ScanResult scan(const ScanConfig& cfg, const std::function<void(uint32_t, uint32
   for (uint32_t t = 1; t < nThreads; ++t) threads.emplace_back(worker);
   if (nThreads > 0) worker();
   for (auto& t : threads) t.join();
-
   // VP.6: the user's window-editor flags survive a file's rescan.
-  for (const size_t i : todo)
-    if (auto it = cached.find(files[i]); it != cached.end())
-      for (PluginDescriptor& d : res.entries[i].plugins)
+  for (size_t k = 0; k < todo.size(); ++k)
+    if (auto it = cached.find(files[todo[k]]); finished[k] != 0 && it != cached.end())
+      for (PluginDescriptor& d : res.entries[todo[k]].plugins)
         for (const PluginDescriptor& old : it->second.plugins)
           if (old.windowEditor && old.key() == d.key()) d.windowEditor = true;
+  // AU.2: a cancelled scan's unfinished files keep their cached entry (none: they are left out), so the cache never
+  // records a file as failed because the app quit while it was scanned.
+  if (cancelled()) {
+    std::vector<uint8_t> drop(res.entries.size(), 0);
+    for (size_t k = 0; k < todo.size(); ++k)
+      if (finished[k] == 0) {
+        if (auto it = cached.find(files[todo[k]]); it != cached.end()) res.entries[todo[k]] = std::move(it->second);
+        else drop[todo[k]] = 1;
+      }
+    size_t n = 0;
+    for (size_t i = 0; i < res.entries.size(); ++i)
+      if (drop[i] == 0) res.entries[n++] = std::move(res.entries[i]);
+    res.entries.resize(n);
+  }
   for (const auto& e : res.entries) {
     if (e.status == ScanStatus::Skipped) ++res.stats.skipped;
     else if (e.status != ScanStatus::Ok) ++res.stats.failed;
@@ -635,6 +680,7 @@ ScanResult scan(const ScanConfig& cfg, const std::function<void(uint32_t, uint32
 
 Status setWindowEditor(const std::string& cacheFile, const std::string& key, bool on) {
   const std::string file = cacheFile.empty() ? defaultCacheFile() : cacheFile;
+  std::lock_guard lock(cacheWriteMutex());
   std::vector<ScanEntry> entries = loadCache(file);
   bool found = false;
   for (ScanEntry& e : entries)
@@ -644,7 +690,7 @@ Status setWindowEditor(const std::string& cacheFile, const std::string& key, boo
         found = true;
       }
   if (!found) return Error{ErrorCode::NotFound, "plugin " + key + " is not in the scan cache"};
-  return saveCache(file, entries);
+  return saveCacheLocked(file, entries);
 }
 
 bool windowEditorFlag(const std::string& cacheFile, const std::string& key) {
@@ -655,12 +701,15 @@ bool windowEditorFlag(const std::string& cacheFile, const std::string& key) {
 }
 
 ScanService::~ScanService() {
+  cancel();
   if (thread_.joinable()) thread_.join();
 }
 
 bool ScanService::start(ScanConfig cfg, std::function<void()> finished) {
   if (running()) return false;
   if (thread_.joinable()) thread_.join();
+  cancel_.store(false, std::memory_order_release);
+  cfg.cancel = &cancel_;
   running_.store(true, std::memory_order_release);
   done_.store(0);
   total_.store(0);

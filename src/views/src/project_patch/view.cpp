@@ -25,7 +25,6 @@
 #include "pq/ui/overlay.h"
 #include "pq/ui/theme.h"
 #include "pq/views/arrangement/arrangement.h"
-#include "pq/views/circuit/device_scene.h"
 #include "pq/views/devices/knob_curve_menu.h"
 #include "pq/views/device_chain/wiring.h"
 #include "pq/views/mixer/mixer.h"
@@ -906,10 +905,7 @@ void ProjectPatchView::onDocument(const doc::StoreEvent& e) {
     heldBandH_.clear();   // BR.Z
     fitted_ = false;
     stale_ = true;
-    if (shown()) sync();
-    // A loaded project's view state (its nudges, scales, folds) lands after the reset (doc::openProject): the next sync
-    // lays out with it.
-    stale_ = true;
+    if (shown()) sync();  // the loaded project's view state is already installed (doc::openProject, AU.2)
     return;
   }
   const doc::ChangeSet& c = e.changes;

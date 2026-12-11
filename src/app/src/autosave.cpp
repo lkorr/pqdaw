@@ -1,4 +1,5 @@
 // Autosave (AS.1): see pq/app/autosave.h.
+#include "pq/core/file_io.h"
 #include "pq/app/autosave.h"
 
 #include <windows.h>
@@ -25,12 +26,6 @@ using json = nlohmann::json;
 
 namespace {
 
-std::string utf8(const fs::path& p) {
-  const std::u8string u = p.generic_u8string();
-  return std::string(reinterpret_cast<const char*>(u.data()), u.size());
-}
-fs::path u8path(std::string_view s) { return fs::path(std::u8string(s.begin(), s.end())); }
-
 Status ioError(std::string msg) { return Error{ErrorCode::Io, std::move(msg), {}}; }
 
 // autosave.json, atomically: written to a temporary file, flushed, renamed over the old one.
@@ -41,14 +36,14 @@ Status writeMeta(const fs::path& dir, const AutosaveMeta& m) {
   j["name"] = m.name;
   j["savedAt"] = m.savedAt;
   j["originMtime"] = m.originMtime;
-  const fs::path file = dir / u8path(kAutosaveMetaFileName);
+  const fs::path file = dir / pathFromUtf8(kAutosaveMetaFileName);
   const fs::path tmp = fs::path(file).concat(L".tmp");
   {
     std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-    if (!out) return ioError("cannot write " + utf8(tmp));
+    if (!out) return ioError("cannot write " + genericUtf8Of(tmp));
     out << j.dump(2, ' ', false, json::error_handler_t::replace) << "\n";
     out.flush();
-    if (!out) return ioError("cannot write " + utf8(tmp));
+    if (!out) return ioError("cannot write " + genericUtf8Of(tmp));
   }
   if (HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
       h != INVALID_HANDLE_VALUE) {
@@ -59,7 +54,7 @@ Status writeMeta(const fs::path& dir, const AutosaveMeta& m) {
     const DWORD err = GetLastError();
     std::error_code ec;
     fs::remove(tmp, ec);
-    return ioError("cannot replace " + utf8(file) + " (error " + std::to_string(err) + ")");
+    return ioError("cannot replace " + genericUtf8Of(file) + " (error " + std::to_string(err) + ")");
   }
   return Ok{};
 }
@@ -76,18 +71,18 @@ int64_t fileUnixTime(const fs::path& file) {
 
 bool autosaveSupersedesOrigin(const AutosaveMeta& m) {
   if (m.originDir.empty()) return true;
-  const int64_t t = fileUnixTime(u8path(m.originDir) / "project.pqd");
+  const int64_t t = fileUnixTime(pathFromUtf8(m.originDir) / "project.pqd");
   return t == 0 || t <= m.originMtime;  // M10: the origin's clock against itself
 }
 
 Result<AutosaveMeta> readAutosaveMeta(const fs::path& autosaveDir) {
-  const fs::path file = autosaveDir / u8path(kAutosaveMetaFileName);
+  const fs::path file = autosaveDir / pathFromUtf8(kAutosaveMetaFileName);
   std::ifstream in(file, std::ios::binary);
-  if (!in) return Error{ErrorCode::NotFound, "no " + utf8(file), {}};
+  if (!in) return Error{ErrorCode::NotFound, "no " + genericUtf8Of(file), {}};
   std::ostringstream ss;
   ss << in.rdbuf();
   const json j = json::parse(ss.str(), nullptr, false);
-  if (j.is_discarded() || !j.is_object()) return Error{ErrorCode::Parse, utf8(file) + ": not a JSON object", {}};
+  if (j.is_discarded() || !j.is_object()) return Error{ErrorCode::Parse, genericUtf8Of(file) + ": not a JSON object", {}};
   AutosaveMeta m;
   auto str = [&](const char* k, std::string& out) {
     const auto f = j.find(k);
@@ -103,7 +98,7 @@ Result<AutosaveMeta> readAutosaveMeta(const fs::path& autosaveDir) {
   };
   if (!str("originDir", m.originDir) || !str("recordingsDir", m.recordingsDir) || !str("name", m.name) ||
       !num("savedAt", m.savedAt) || !num("originMtime", m.originMtime))
-    return Error{ErrorCode::Parse, utf8(file) + ": a field is missing or has the wrong type", {}};
+    return Error{ErrorCode::Parse, genericUtf8Of(file) + ": a field is missing or has the wrong type", {}};
   return m;
 }
 
@@ -144,22 +139,28 @@ double Autosaver::tick(views::ViewContext& ctx, double now) {
   const doc::Snapshot& cur = ctx.doc();
   const doc::Snapshot& saved = ctx.savedSnapshot();
   const bool on = ctx.viewPrefs().autosave;
+  const uint64_t rev = ctx.pluginStateRev();  // AU.2: a plugin's own state changes outside the snapshot
+  const bool pluginDirty = ctx.pluginStateDirty();
   // Idle: nothing changed since the last tick and nothing is waiting.
-  if (cur == seen_ && saved == savedSeen_ && dirtySince_ < 0 && on == on_ && retryAt_ < 0)
+  if (cur == seen_ && rev == revSeen_ && saved == savedSeen_ && pluginDirty == pluginDirtySeen_ && dirtySince_ < 0 &&
+      on == on_ && retryAt_ < 0)
     return inFlight_ ? kOutcomePollSeconds : -1.0;
   on_ = on;
-  if (cur != seen_) {
+  pluginDirtySeen_ = pluginDirty;
+  if (cur != seen_ || rev != revSeen_) {
     seen_ = cur;
+    revSeen_ = rev;
     lastChange_ = now;
   }
   savedSeen_ = saved;
-  if (!on || cur == saved) {  // nothing worth keeping: the saved file holds it (or autosave is off)
+  // Nothing worth keeping: the saved file holds it (or autosave is off).
+  if (!on || (cur == saved && !pluginDirty)) {
     if (exists_) discard();
     dirtySince_ = -1.0;
     retryAt_ = -1.0;
     return -1.0;
   }
-  if (cur == written_) {
+  if (cur == written_ && rev == revWritten_) {
     dirtySince_ = -1.0;
     return inFlight_ ? kOutcomePollSeconds : -1.0;
   }
@@ -171,6 +172,7 @@ double Autosaver::tick(views::ViewContext& ctx, double now) {
   m.originDir = ctx.projectDir();
   if (m.originDir.empty()) m.recordingsDir = ctx.unsavedRecordingDir();
   m.name = ctx.projectName();
+  revWritten_ = rev;
   submit(cur, ctx.store().view(), std::move(m), ctx.capturePluginStates());  // VP.4b: the plugins' states now
   return kOutcomePollSeconds;  // L1: back for its outcome
 }
@@ -265,20 +267,22 @@ void Autosaver::run(Job& j) {
     case JobKind::Write: {
       std::error_code ec;
       fs::create_directories(dir_, ec);
-      // VP.4b: the plugins' states beside it (only this write's: older ones pruned), named by the autosaved project.
-      auto keys = writePluginStates(utf8(dir_), j.plugins, true);
+      // VP.4b: the plugins' states beside it, named by the autosaved project. AU.2: the older states are pruned only
+      // after the new project file is written (a crash in between leaves the previous file with its states).
+      auto keys = writePluginStates(genericUtf8Of(dir_), j.plugins);
       if (!keys) {
         s = keys.error();
-      } else {
-        s = keys->empty() ? doc::saveProject(utf8(dir_), *j.project, j.view)
-                          : doc::saveProject(utf8(dir_), doc::withPluginStates(*j.project, *keys), j.view);
+        break;
       }
+      const doc::Project saved = keys->empty() ? *j.project : doc::withPluginStates(*j.project, *keys);
+      s = doc::saveProject(genericUtf8Of(dir_), saved, j.view);
       if (s) {
         j.meta.savedAt = static_cast<int64_t>(std::time(nullptr));
         j.meta.originMtime =
-            j.meta.originDir.empty() ? 0 : fileUnixTime(u8path(j.meta.originDir) / u8path(doc::kProjectFileName));
+            j.meta.originDir.empty() ? 0 : fileUnixTime(pathFromUtf8(j.meta.originDir) / pathFromUtf8(doc::kProjectFileName));
         s = writeMeta(dir_, j.meta);
       }
+      if (s) prunePluginStates(genericUtf8Of(dir_), saved);
       break;
     }
     case JobKind::Discard:

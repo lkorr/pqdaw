@@ -601,7 +601,6 @@ double energyOf(const TicketOut& o, size_t from = 0) {
 TEST_CASE("BR.Z2: the ticket's project — the Merge → VCA → Matrix cable is valid, fanned to the Matrix's 8 lanes and audible; "
           "interpreter == JIT; the Merge taken out and put back (undo)") {
   LoadOptions lo;
-  lo.devices = &playback_fixture::unitsLibrary();
   auto r = loadProject((std::filesystem::path(PQ_TEST_DATA_DIR) / "app" / "fixtures" / "brz2_merge_loop").string(), lo);
   REQUIRE_MESSAGE(r.ok(), (r.ok() ? std::string() : r.error().message));
   DocumentStore store(r->project);

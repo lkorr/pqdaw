@@ -137,12 +137,8 @@ TEST_CASE("EX.1: a master export (32f) equals pqdaw --render of the same range b
   o.seconds = 2.0;  // one bar
   o.secondsGiven = true;
   REQUIRE(app::runRender(o) == 0);
-  // The export of the document --render loads (the same load: knob positions through the device library).
-  auto lib = app::loadDeviceLibrary();
-  REQUIRE(lib.ok());
-  LoadOptions lo;
-  lo.devices = lib->get();
-  auto loaded = loadProject(proj.string(), lo);
+  // The export of the document --render loads.
+  auto loaded = loadProject(proj.string());
   REQUIRE(loaded.ok());
   app::ExportRequest r = request(loaded->project, kTicksPerWhole, dir);
   r.projectDir = proj.string();

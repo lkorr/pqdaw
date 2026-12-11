@@ -735,6 +735,7 @@ void ProjectLink::attach(views::ViewContext& ctx) {
   ctx_ = &ctx;
   // VP.4: a save writes the plugins' states first (pq/app/plugin_pool.h).
   ctx.setPluginStateSaver([this](const std::string& dir) { return savePluginStates(dir); });
+  ctx.setPluginStatePruner([](const std::string& dir, const doc::Project& saved) { prunePluginStates(dir, saved); });
   ctx.setPluginStateCapture([this] { return capturePluginStates(); });  // VP.4b: autosave (Q330)
   // VP.7: device presets — one instance's state now, and a preset's state handed to a (new or hot-swapped) device's
   // instance: the live one when the edit already made it (onDocumentChange syncs the pool), else the pool's cache.
@@ -829,6 +830,7 @@ void ProjectLink::detach() {
   if (ctx_ != nullptr) ctx_->setFreezeSource({});  // FZ.3
   if (ctx_ != nullptr) ctx_->setUnsavedRecordings({});  // T6.7b
   if (ctx_ != nullptr) ctx_->setPluginStateSaver({});    // VP.4
+  if (ctx_ != nullptr) ctx_->setPluginStatePruner({});   // AU.2
   if (ctx_ != nullptr) ctx_->setPluginStateCapture({});  // VP.4b
   if (ctx_ != nullptr) ctx_->setPluginStateHooks({}, {});  // VP.7
   if (ctx_ != nullptr) ctx_->setPluginProblem({});       // VP.4b
@@ -846,6 +848,7 @@ bool ProjectLink::pumpPlugins() {  // UI thread
     requestCompile();
     changed = true;
   }
+  if (r.stateDirty && ctx_ != nullptr) ctx_->pluginStateChanged();  // AU.2: a save / autosave has something to keep
   doc::DocumentStore* store = ctx_ != nullptr ? &ctx_->store() : recordStore_;
   if (store == nullptr) return changed;
   // VP.13a (review M4): values that changed inside the plugin (its own preset browser, a state it loaded) are read
@@ -2250,11 +2253,6 @@ uint32_t ProjectLink::curveSlot(doc::DeviceId device, std::string_view param) co
   return it != curveIds_.end() && curveSlots_[it->second].live ? it->second : 0;
 }
 
-std::shared_ptr<const dsp::CurveSlot> ProjectLink::curveSlotObject(uint32_t id) const {
-  std::lock_guard lock(mutex_);
-  return id < kCurveSlots ? curveSlots_[id].slot : nullptr;
-}
-
 uint32_t ProjectLink::metaSlot(doc::DeviceId device, std::string_view path, uint32_t index) const {
   std::lock_guard lock(mutex_);
   return metaIdLocked(device, path, index);
@@ -2588,7 +2586,6 @@ Status ProjectLink::compileNow(const doc::Snapshot& s, uint64_t serial) {
   } endJob{*this};
   doc::LowerOptions lo;
   lo.library = &devices_->library();
-  lo.externals = devices_->signatures();
   lo.devices = devices_.get();  // T4.4-fix1: user devices
   lo.slotOf = [this](doc::TrackId id) { return slotForTrack(id); };
   // T5.3: an audio track's clip-player slot shares the event-slot allocator (stable per track, freed with it); T5.4:

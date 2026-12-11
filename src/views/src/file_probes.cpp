@@ -1,5 +1,6 @@
 // T5.7: file probes for drops (pq/views/file_probes.h).
 
+#include "pq/core/file_io.h"
 #include "pq/views/file_probes.h"
 
 #include <algorithm>
@@ -16,15 +17,6 @@ namespace pq::views {
 namespace fs = std::filesystem;
 
 namespace {
-
-fs::path pathOf(std::string_view utf8) {
-  return fs::path(std::u8string(reinterpret_cast<const char8_t*>(utf8.data()), utf8.size()));
-}
-
-std::string utf8Of(const fs::path& p) {
-  const std::u8string s = p.u8string();
-  return std::string(reinterpret_cast<const char*>(s.data()), s.size());
-}
 
 }  // namespace
 
@@ -82,7 +74,7 @@ std::vector<ProbedFile> FileProbes::request(std::span<const std::string> paths) 
         ProbedFile f;
         f.path = p;
         std::error_code ec;
-        const fs::path fp = pathOf(p);
+        const fs::path fp = pathFromUtf8(p);
         const fs::file_status st = fs::status(fp, ec);
         f.absPath = doc::absoluteSamplePath(doc::storedSamplePath(p, ctx_.projectDir()), ctx_.projectDir());
         f.displayName = utf8Of(fp.stem());
@@ -174,7 +166,7 @@ void FileProbes::worker() {
       queue_.pop_front();
     }
     ProbedFile r;
-    const fs::path fp = pathOf(path);
+    const fs::path fp = pathFromUtf8(path);
     auto info = media::probe(fp);
     Result<uint64_t> hash = info ? media::contentHash(fp) : Result<uint64_t>(Error{ErrorCode::Io, "", {}});
     bool post = false;

@@ -16,6 +16,7 @@
 
 #include <windows.h>
 
+#include "pq/core/file_io.h"
 #include "pq/app/project_link.h"
 #include "pq/document/audio_in.h"
 #include "pq/document/edit_ops.h"
@@ -27,16 +28,11 @@ namespace pq::app {
 
 namespace {
 
-std::string pathUtf8(const std::filesystem::path& p) {
-  const std::u8string u = p.generic_u8string();
-  return std::string(reinterpret_cast<const char*>(u.data()), u.size());
-}
-
 std::string envUtf8(const wchar_t* name) {
   wchar_t buf[MAX_PATH];
   const DWORD n = GetEnvironmentVariableW(name, buf, MAX_PATH);
   if (n == 0 || n >= MAX_PATH) return {};
-  return pathUtf8(std::filesystem::path(std::wstring(buf, n)));
+  return genericUtf8Of(std::filesystem::path(std::wstring(buf, n)));
 }
 
 // This process's unsaved-recordings folder (one per run).
@@ -72,10 +68,6 @@ std::string stamp() {
   return b;
 }
 
-std::filesystem::path u8path(const std::string& s) {
-  return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(s.data()), s.size()));
-}
-
 // The song sample a note heard at engine time `e` sat on, through the session's passes (the pass containing it; before
 // the first, the first's law extrapolated; between passes, the earlier one's), and the index of that pass.
 std::pair<int64_t, size_t> songAt(const std::vector<RecordingPass>& passes, int64_t e) {
@@ -90,24 +82,24 @@ std::pair<int64_t, size_t> songAt(const std::vector<RecordingPass>& passes, int6
 
 std::string ProjectLink::recordDir() const {
   const std::string pdir = ctx_ != nullptr ? ctx_->projectDir() : cfg_.projectDir;
-  if (!pdir.empty()) return pathUtf8(u8path(pdir) / "samples" / "recorded");
+  if (!pdir.empty()) return genericUtf8Of(pathFromUtf8(pdir) / "samples" / "recorded");
   return unsavedDir_;
 }
 
 std::string ProjectLink::unsavedRoot() const {
-  if (!cfg_.unsavedDir.empty()) return pathUtf8(u8path(cfg_.unsavedDir).lexically_normal());
+  if (!cfg_.unsavedDir.empty()) return genericUtf8Of(pathFromUtf8(cfg_.unsavedDir).lexically_normal());
   std::string base = envUtf8(L"LOCALAPPDATA");
-  if (base.empty()) base = pathUtf8(std::filesystem::temp_directory_path());
-  return pathUtf8(u8path(base) / "pqdaw" / "Unsaved");
+  if (base.empty()) base = genericUtf8Of(std::filesystem::temp_directory_path());
+  return genericUtf8Of(pathFromUtf8(base) / "pqdaw" / "Unsaved");
 }
 
 std::string ProjectLink::unsavedBase() const {
   if (!cfg_.unsavedDir.empty()) return unsavedRoot();
-  return pathUtf8(u8path(unsavedRoot()) / sessionName());
+  return genericUtf8Of(pathFromUtf8(unsavedRoot()) / sessionName());
 }
 
 std::string ProjectLink::freshUnsavedDir() {  // UI thread
-  unsavedDir_ = pathUtf8(u8path(unsavedBase()) / std::to_string(++unsavedSerial_));
+  unsavedDir_ = genericUtf8Of(pathFromUtf8(unsavedBase()) / std::to_string(++unsavedSerial_));
   return unsavedDir_;
 }
 
@@ -125,23 +117,23 @@ uint64_t ProjectLink::discardUnsavedRecordings(const std::string& dir) {  // UI 
     if (inputUseFn_) inputUseFn_();
   }
   std::string why;
-  const uint64_t n = removeUnsavedFolder(u8path(dir), u8path(unsavedBase()), &why);
+  const uint64_t n = removeUnsavedFolder(pathFromUtf8(dir), pathFromUtf8(unsavedBase()), &why);
   if (!why.empty()) setError("unsaved recordings: " + why);
   return n;
 }
 
 std::vector<views::ViewContext::StaleRecordings> ProjectLink::staleRecordings() const {  // UI thread
   std::vector<views::ViewContext::StaleRecordings> out;
-  (void)sweepStaleUnsaved(u8path(unsavedRoot()), sessionName());  // AU.app M5: dead sessions holding only caches
-  for (const StaleUnsavedSession& s : findStaleUnsaved(u8path(unsavedRoot()), sessionName())) {
+  (void)sweepStaleUnsaved(pathFromUtf8(unsavedRoot()), sessionName());  // AU.app M5: dead sessions holding only caches
+  for (const StaleUnsavedSession& s : findStaleUnsaved(pathFromUtf8(unsavedRoot()), sessionName())) {
     views::ViewContext::StaleRecordings r;
-    r.dir = pathUtf8(s.dir);
-    for (const std::filesystem::path& w : s.wavs) r.files.push_back(pathUtf8(w));
+    r.dir = genericUtf8Of(s.dir);
+    for (const std::filesystem::path& w : s.wavs) r.files.push_back(genericUtf8Of(w));
     r.bytes = s.bytes;
     r.started = s.started;
     if (s.autosave) {  // AS.2
       views::ViewContext::StaleAutosave a;
-      a.dir = pathUtf8(s.dir / u8path(std::string(kAutosaveFolderName)));
+      a.dir = genericUtf8Of(s.dir / pathFromUtf8(std::string(kAutosaveFolderName)));
       a.originDir = s.autosave->originDir;
       a.recordingsDir = s.autosave->recordingsDir;
       a.name = s.autosave->name;
@@ -154,14 +146,14 @@ std::vector<views::ViewContext::StaleRecordings> ProjectLink::staleRecordings() 
 }
 
 bool ProjectLink::discardStaleRecordings(const std::string& dir) {  // UI thread
-  const std::filesystem::path root = u8path(unsavedRoot()).lexically_normal();
-  std::filesystem::path d = u8path(dir).lexically_normal();
+  const std::filesystem::path root = pathFromUtf8(unsavedRoot()).lexically_normal();
+  std::filesystem::path d = pathFromUtf8(dir).lexically_normal();
   if (!d.has_filename()) d = d.parent_path();  // a trailing separator
   // A session folder itself, or (AS.2: its document was recovered) only its autosave folder.
-  const bool autosaveOnly = d.filename() == u8path(std::string(kAutosaveFolderName)) && d.parent_path().parent_path() == root;
+  const bool autosaveOnly = d.filename() == pathFromUtf8(std::string(kAutosaveFolderName)) && d.parent_path().parent_path() == root;
   const std::filesystem::path session = autosaveOnly ? d.parent_path() : d;
   if (session.parent_path() != root) return false;
-  const std::string name = pathUtf8(session.filename());
+  const std::string name = genericUtf8Of(session.filename());
   unsigned long pid = 0;
   long long started = 0;
   char tail = 0;
@@ -175,7 +167,7 @@ bool ProjectLink::discardStaleRecordings(const std::string& dir) {  // UI thread
 }
 
 bool ProjectLink::insideUnsaved(const std::filesystem::path& p) const {
-  const std::filesystem::path rel = p.lexically_normal().lexically_relative(u8path(unsavedRoot()).lexically_normal());
+  const std::filesystem::path rel = p.lexically_normal().lexically_relative(pathFromUtf8(unsavedRoot()).lexically_normal());
   return !rel.empty() && *rel.begin() != "..";
 }
 
@@ -276,7 +268,7 @@ void ProjectLink::record(Ticks from) {  // UI thread
   }
   // The session: every armed track — an audio track with an input records a file, a MIDI track its live notes.
   std::vector<RecordingTrack> tracks;
-  const std::filesystem::path dir = u8path(recordDir());
+  const std::filesystem::path dir = pathFromUtf8(recordDir());
   const std::string when = stamp();
   std::vector<std::filesystem::path> taken;  // M6 review L11: two tracks of one session never share a file
   doc::forEachTrack(*current_, [&](const doc::Track& t, const doc::Track*) {
@@ -298,10 +290,10 @@ void ProjectLink::record(Ticks from) {  // UI thread
         label = "From " + (ft != nullptr ? ft->name : std::string("a track"));
       }
       const std::string base = safeName(t.name) + " " + when + " " + label;
-      std::filesystem::path path = dir / u8path(base + ".wav");
+      std::filesystem::path path = dir / pathFromUtf8(base + ".wav");
       std::error_code ec;
       for (int n = 2; std::filesystem::exists(path, ec) || std::find(taken.begin(), taken.end(), path) != taken.end(); ++n)
-        path = dir / u8path(base + " (" + std::to_string(n) + ").wav");
+        path = dir / pathFromUtf8(base + " (" + std::to_string(n) + ").wav");
       taken.push_back(path);
       rt.path = path;
       tracks.push_back(std::move(rt));
@@ -402,11 +394,11 @@ void ProjectLink::finishRecording() {  // UI thread
       // goes into that project like the first save's move (a copy when a move is refused).
       std::filesystem::path path = rt.path;
       if (!pdir.empty() && insideUnsaved(path)) {
-        const std::filesystem::path dir = u8path(pdir) / "samples" / "recorded";
+        const std::filesystem::path dir = pathFromUtf8(pdir) / "samples" / "recorded";
         std::filesystem::create_directories(dir, ec);
         std::filesystem::path to = dir / path.filename();
         for (int n = 2; std::filesystem::exists(to, ec); ++n)
-          to = dir / u8path(pathUtf8(path.stem()) + " (" + std::to_string(n) + ")" + pathUtf8(path.extension()));
+          to = dir / pathFromUtf8(genericUtf8Of(path.stem()) + " (" + std::to_string(n) + ")" + genericUtf8Of(path.extension()));
         ec.clear();
         std::filesystem::rename(path, to, ec);
         if (ec) {
@@ -415,7 +407,7 @@ void ProjectLink::finishRecording() {  // UI thread
           if (!ec) std::filesystem::remove(path, ec);
         }
         if (!ec || std::filesystem::exists(to)) path = to;
-        else setError("recording: could not move " + pathUtf8(rt.path) + " into the project: " + ec.message());
+        else setError("recording: could not move " + genericUtf8Of(rt.path) + " into the project: " + ec.message());
       }
       // M6 review M8: the frames the file holds, as read back from it (a write error or RF64 included).
       const Result<media::SampleInfo> info = media::probe(path);
@@ -428,7 +420,7 @@ void ProjectLink::finishRecording() {  // UI thread
       doc::SampleProbeFn probe = [&](std::string_view) -> Result<doc::SampleProbe> {
         return doc::SampleProbe{frames, sr, ch};
       };
-      auto ref = doc::makeSampleRef(store->ids(), pathUtf8(path), pdir, probe);
+      auto ref = doc::makeSampleRef(store->ids(), genericUtf8Of(path), pdir, probe);
       if (!ref.ok()) {
         setError("recording: " + ref.error().message);
         continue;

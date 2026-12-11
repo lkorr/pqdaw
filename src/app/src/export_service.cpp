@@ -1,4 +1,5 @@
 // The app's Export Audio job (EX.2): pq/app/export_service.h describes it.
+#include "pq/core/file_io.h"
 #include "pq/app/export_service.h"
 
 #include <string>
@@ -9,11 +10,6 @@ namespace pq::app {
 namespace {
 
 std::filesystem::path pathOfUtf8(const std::string& s) { return std::filesystem::path(std::u8string(s.begin(), s.end())); }
-
-std::string utf8Of(const std::filesystem::path& p) {
-  const std::u8string u = p.u8string();
-  return std::string(u.begin(), u.end());
-}
 
 }  // namespace
 

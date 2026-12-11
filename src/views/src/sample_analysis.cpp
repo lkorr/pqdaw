@@ -1,5 +1,6 @@
 // The views' sample analysis (T6.8): see pq/views/sample_analysis.h.
 
+#include "pq/core/file_io.h"
 #include "pq/views/sample_analysis.h"
 
 #include <filesystem>
@@ -13,7 +14,6 @@ namespace pq::views {
 namespace fs = std::filesystem;
 
 namespace {
-fs::path utf8Path(std::string_view s) { return fs::path(std::u8string(reinterpret_cast<const char8_t*>(s.data()), s.size())); }
 
 // The job: tempo (and on the way the transients) and the root pitch of one file, through the media caches.
 bool analyse(const media::TransientRequest& r, const std::atomic<bool>* stop, SampleAnalysisResult& out) {
@@ -65,12 +65,12 @@ void SampleAnalysis::request(doc::SampleId id, Entry& e) {
   e.requested = true;
   ++requests_;
   media::TransientRequest r;
-  r.path = utf8Path(e.path);
+  r.path = pathFromUtf8(e.path);
   if (const doc::SampleRef* s = doc::findSample(*ctx_.doc(), id)) {
     r.contentHash = s->contentHash;
     r.frames = s->frames;
   }
-  if (projectCache_ && !ctx_.projectDir().empty()) r.cacheDir = utf8Path(ctx_.projectDir()) / "cache" / "analysis";
+  if (projectCache_ && !ctx_.projectDir().empty()) r.cacheDir = pathFromUtf8(ctx_.projectDir()) / "cache" / "analysis";
   const ViewContext::UiPoster& post = ctx_.uiPoster();
   if (!post) {  // tests, scenes: synchronously
     e.failed = !analyse(r, nullptr, e.result);

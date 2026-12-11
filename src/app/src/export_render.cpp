@@ -1,4 +1,5 @@
 // EX.1: the export render core (pq/app/export_render.h).
+#include "pq/core/file_io.h"
 #include "pq/app/export_render.h"
 
 #include <algorithm>
@@ -159,16 +160,6 @@ private:
   media::WavWriter wavW_;
   media::FlacWriter flacW_;
 };
-
-fs::path pathFromUtf8(const std::string& s) {
-  return fs::path(std::u8string(reinterpret_cast<const char8_t*>(s.data()), s.size()));
-}
-// L3: a path for a message (path::string() throws on MSVC for characters outside the ANSI code page: stems are named
-// after tracks, and a throw on the export worker is std::terminate).
-std::string u8str(const fs::path& p) {
-  const std::u8string s = p.u8string();
-  return std::string(s.begin(), s.end());
-}
 
 // A file name part: no characters Windows refuses, no trailing dots or spaces, never empty.
 std::string safeName(std::string s) {
@@ -413,7 +404,7 @@ Result<ExportReport> runExport(const ExportRequest& rq, std::atomic<float>* prog
   };
   std::error_code ec;
   fs::create_directories(folder, ec);
-  if (!fs::is_directory(folder, ec)) return Error{ErrorCode::Io, "export: cannot create " + u8str(folder), {}};
+  if (!fs::is_directory(folder, ec)) return Error{ErrorCode::Io, "export: cannot create " + utf8Of(folder), {}};
 
   // Passes: one with every target, or (stems through the returns and the master) one solo pass per track — all on ONE
   // link: a solo pass is the track's solo written into the export's document (a param write on the link: the gates,
@@ -544,7 +535,7 @@ Result<ExportReport> runExport(const ExportRequest& rq, std::atomic<float>* prog
     if (!j.silent && isFloat && gain == 1.0f && j.stats.frames == length) {
       if (fs::rename(j.temp, j.part, ec); ec) {
         cleanup();
-        return Error{ErrorCode::Io, "export: cannot write " + u8str(j.part) + ": " + ec.message(), {}};
+        return Error{ErrorCode::Io, "export: cannot write " + utf8Of(j.part) + ": " + ec.message(), {}};
       }
       continue;
     }
@@ -625,14 +616,14 @@ Result<ExportReport> runExport(const ExportRequest& rq, std::atomic<float>* prog
     removeQuietly(old);
     if (fs::rename(j.final, old, ec); ec) {
       undo();
-      return Error{ErrorCode::Io, "export: cannot replace " + u8str(j.final) + ": " + ec.message(), {}};
+      return Error{ErrorCode::Io, "export: cannot replace " + utf8Of(j.final) + ": " + ec.message(), {}};
     }
     aside.emplace_back(j.final, old);
   }
   for (const Job& j : jobs) {
     if (fs::rename(j.part, j.final, ec); ec) {
       undo();
-      return Error{ErrorCode::Io, "export: cannot write " + u8str(j.final) + ": " + ec.message(), {}};
+      return Error{ErrorCode::Io, "export: cannot write " + utf8Of(j.final) + ": " + ec.message(), {}};
     }
     placed.push_back(j.final);
   }

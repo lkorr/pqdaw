@@ -7,6 +7,7 @@
 #include <new>
 #include <type_traits>
 
+#include "pq/core/file_io.h"
 #include "win_util.h"
 
 namespace pq::library {
@@ -171,22 +172,6 @@ bool readWholeFile(const std::filesystem::path& file, std::vector<uint8_t>& out,
 
 // ---- Default locations ------------------------------------------------------------------------------------------
 
-std::filesystem::path defaultLibraryDataDir() {
-  wchar_t buf[MAX_PATH];
-  const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", buf, MAX_PATH);
-  if (n == 0 || n >= MAX_PATH) return {};
-  return std::filesystem::path(std::wstring(buf, n)) / L"pqdaw" / L"library";
-}
-
-std::filesystem::path defaultUserLibraryDir() {
-  PWSTR docs = nullptr;
-  std::filesystem::path out;
-  if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Documents, 0, nullptr, &docs)) && docs)
-    out = std::filesystem::path(docs) / L"pqdaw" / L"User Library";
-  CoTaskMemFree(docs);
-  return out;
-}
-
 // ---- Snapshot -----------------------------------------------------------------------------------------------------
 
 Status saveIndex(const Index& index, uint64_t sequence, const std::filesystem::path& file) {
@@ -231,8 +216,8 @@ Status saveIndex(const Index& index, uint64_t sequence, const std::filesystem::p
 
   std::error_code ec;
   if (file.has_parent_path()) std::filesystem::create_directories(file.parent_path(), ec);
-  if (!detail::writeFileAtomic(file.native(), w.bytes.data(), w.bytes.size()))
-    return Error{ErrorCode::Io, "cannot write library index " + toUtf8(file.native()), {}};
+  if (Status s = pq::writeFileAtomic(file, w.bytes.data(), w.bytes.size()); !s)
+    return Error{ErrorCode::Io, "cannot write library index: " + s.error().message, {}};
   return Ok{};
 }
 

@@ -23,6 +23,7 @@ PluginScanner::PluginScanner(Config c) : cfg_(std::move(c)) {
 }
 
 PluginScanner::~PluginScanner() {
+  scan_.cancel();  // AU.2: a quit during a (first, long) scan does not wait for it
   scan_.wait();
   if (writer_.joinable()) writer_.join();
 }

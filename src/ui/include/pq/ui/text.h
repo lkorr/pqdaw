@@ -134,9 +134,11 @@ public:
     uint64_t cacheFlushes = 0;
     uint32_t cachedRuns = 0;
   };
-  // beginFrame() flushes the run cache when it holds more than this (wholesale: a UI's working set of labels
-  // is far below it, so it only triggers under churn, e.g. a readout printing a new number every frame).
+  // beginFrame() trims the run cache when it holds more than this: the runs not served in the last kKeepFrames
+  // frames go (AU.2; churn, e.g. a readout printing a new number every frame), and only when that is not enough is
+  // it flushed wholesale (a UI's working set of labels is far below it).
   static constexpr uint32_t kMaxCachedRuns = 16384;
+  static constexpr uint64_t kKeepFrames = 120;
 
   // `atlas` is normally Renderer::atlas(); glyphs packed into it reach the GPU with the renderer's next frame.
   static Result<std::unique_ptr<TextSystem>> create(std::shared_ptr<Atlas> atlas);
@@ -156,7 +158,7 @@ public:
   }
   const FontMetrics& metrics(FontId font) const noexcept;
 
-  // Frame boundary: flushes the run cache if it is over kMaxCachedRuns and lets the atlas evict pages that
+  // Frame boundary: trims the run cache if it is over kMaxCachedRuns and lets the atlas evict pages that
   // earlier frames used. Runs returned before this call are invalid after it.
   void beginFrame();
 

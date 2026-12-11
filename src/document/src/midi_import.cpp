@@ -17,10 +17,20 @@ using namespace detail;
 
 namespace {
 
-// round(t · num / den) for t ≥ 0, exact in int64 (r · num < den · num stays far below 2^63 for MIDI divisions).
+// AU.2: results saturate here, far past kMaxTicks (so the import's range checks reject them) and far below 2^63 (so the
+// sums after it cannot overflow). A corrupt or very long file reaches it: deltas up to 2^28 add up.
+constexpr int64_t kSaturatedTicks = int64_t{1} << 60;
+
+// round(t · num / den) for t ≥ 0, exact in int64 (r · num < den · num stays far below 2^63 for MIDI divisions),
+// saturating at kSaturatedTicks.
 int64_t mulDivRound(int64_t t, int64_t num, int64_t den) noexcept {
   const int64_t q = t / den, r = t % den;
-  return q * num + (2 * r * num + den) / (2 * den);
+  if (q >= kSaturatedTicks / num) return kSaturatedTicks;
+  return std::min(kSaturatedTicks, q * num + (2 * r * num + den) / (2 * den));
+}
+
+Ticks roundSaturated(double ticks) noexcept {
+  return ticks < static_cast<double>(kSaturatedTicks) ? std::llround(ticks) : kSaturatedTicks;
 }
 
 // File ticks → ticks relative to the file's start.
@@ -32,7 +42,7 @@ public:
   Ticks operator()(int64_t t) const noexcept {
     t = std::max<int64_t>(0, t);
     if (!d_.isSmpte()) return mulDivRound(t, kPpq, d_.ppq);
-    if (tempo_) return std::llround(tempo_->secondsToTicks(static_cast<double>(t) / d_.ticksPerSecond()));
+    if (tempo_) return roundSaturated(tempo_->secondsToTicks(static_cast<double>(t) / d_.ticksPerSecond()));
     // 120 BPM: 2 quarters per second; 29 = 29.97 drop-frame (30000 / 1001 fps).
     const int64_t fpsNum = d_.smpteFps == 29 ? 30000 : d_.smpteFps;
     const int64_t fpsDen = d_.smpteFps == 29 ? 1001 : 1;
@@ -56,7 +66,8 @@ std::vector<TempoPoint> relativeTempo(const MidiNotes& n, const MidiDivision& d)
       at = mulDivRound(std::max<int64_t>(0, t.tick), kPpq, d.ppq);
     } else {
       const double sec = static_cast<double>(std::max<int64_t>(0, t.tick)) / d.ticksPerSecond();
-      at = pts.back().tick + std::llround((sec - prevSec) * pts.back().bpm / 60.0 * static_cast<double>(kPpq));
+      const double step = (sec - prevSec) * pts.back().bpm / 60.0 * static_cast<double>(kPpq);
+      at = std::min(kSaturatedTicks, pts.back().tick + roundSaturated(step));
       prevSec = sec;
     }
     if (at <= pts.back().tick)

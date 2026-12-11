@@ -357,13 +357,9 @@ struct LoopRig {
   }
 };
 
-// GU.4: a gu4_modules fixture project (loaded once; the load converts what it must).
+// GU.4: a gu4_modules fixture project.
 Snapshot moduleProject(const std::string& name) {
-  static const auto lib = app::loadDeviceLibrary();
-  if (!lib.ok()) std::exit(7);
-  LoadOptions lo;
-  lo.devices = lib->get();
-  auto r = loadProject((std::filesystem::path(PQ_TEST_DATA_DIR) / "app" / "fixtures" / "gu4_modules" / name).string(), lo);
+  auto r = loadProject((std::filesystem::path(PQ_TEST_DATA_DIR) / "app" / "fixtures" / "gu4_modules" / name).string());
   if (!r.ok()) {
     std::fprintf(stderr, "%s\n", r.error().message.c_str());
     std::exit(8);

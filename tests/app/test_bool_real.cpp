@@ -54,7 +54,6 @@ const DeviceLibrary& library() {
 
 Snapshot userProject() {
   LoadOptions lo;
-  lo.devices = &library();
   auto r = loadProject((fs::path(PQ_TEST_DATA_DIR) / "app" / "fixtures" / "bool_real").string(), lo);
   REQUIRE_MESSAGE(r.ok(), (r.ok() ? std::string() : r.error().message));
   return r->project;

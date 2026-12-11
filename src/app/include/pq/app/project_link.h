@@ -612,7 +612,6 @@ public:
   // (keepAlive). An undriven control has none: its value is written as its param (the curve evaluated here).
   static constexpr uint32_t kCurveSlots = 4096;
   uint32_t curveSlot(doc::DeviceId device, std::string_view param) const;  // 0: none (tests)
-  std::shared_ptr<const dsp::CurveSlot> curveSlotObject(uint32_t id) const;  // null: none (tests)
   // TMM.13-fix1 M12: bumps whenever the meta slots change (a compile's syncMetaSlots, a Reset): what metaSlot /
   // metaVoiceTap / metaFrameTable return can only differ after it moved. Any thread.
   uint64_t metaGeneration() const noexcept { return metaGen_.load(std::memory_order_acquire); }

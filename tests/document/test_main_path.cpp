@@ -1,6 +1,6 @@
 // TX.all-free (SPEC §15 2026-11-03 "everything is free; the chain is just cables"): a track's main path
-// (pq/document/main_path.h), the edit builders that rewire it (insert, move, dissolve, splice, take off), the schema
-// 16 -> 17 migration (a chain becomes main links), and what the lowering makes of the wiring (one rule: a broken path is
+// (pq/document/main_path.h), the edit builders that rewire it (insert, move, dissolve, splice, take off), and what the
+// lowering makes of the wiring (one rule: a broken path is
 // silent, the mixer sums the other wires into it, a track's own signal feeds a block off the path).
 #include <doctest/doctest.h>
 
@@ -252,56 +252,6 @@ TEST_CASE("main path: canonicalWire writes two main ports as kMainPort, so a han
   CHECK(canonicalWire(d.doc(), p, &library()).param == "gain");
   CHECK(canonicalWire(d.doc(), p, &library()).port.empty());
   CHECK(canonicalWire(d.doc(), w, nullptr).port == "out");  // without the library: as it is
-}
-
-TEST_CASE("main path: the 16 -> 17 migration wires every chain in series, strips free, keeps a wired track") {
-  nlohmann::json j = nlohmann::json::parse(R"({
-    "schemaVersion": 16,
-    "timeline": {"tempo": [{"tick": 0, "bpm": 120.0, "curve": "step"}], "signatures": [{"bar": 0, "numerator": 4, "denominator": 4}]},
-    "loop": {"start": 0, "end": 3548160, "enabled": false},
-    "locators": [],
-    "tunings": [{"id": 1, "name": "12-EDO", "colour": "#5E9BD6", "def": {"kind": "edo", "n": 12, "equave": "2/1", "referenceHz": 261.626}}],
-    "tracks": [
-      {"id": 3, "kind": "midi", "name": "Keys", "colour": "#808080", "active": true, "tuning": "inherit",
-       "mixer": {"volumeDb": 0.0, "pan": 0.0, "mute": false, "solo": false, "arm": false, "sends": [], "output": "default"},
-       "lanes": [], "clips": [],
-       "devices": [{"id": 4, "patch": "meta:wavetable", "kind": "instrument"}, {"id": 5, "patch": "Value", "kind": "audioEffect", "free": true},
-                   {"id": 6, "patch": "Value", "kind": "audioEffect"}]},
-      {"id": 7, "kind": "group", "name": "G", "colour": "#808080", "active": true, "tuning": "inherit",
-       "mixer": {"volumeDb": 0.0, "pan": 0.0, "mute": false, "solo": false, "arm": false, "sends": [], "output": "default"},
-       "lanes": [], "children": [], "devices": []}
-    ],
-    "returns": [],
-    "master": {"id": 2, "kind": "master", "name": "Master", "colour": "#808080", "active": true, "tuning": "inherit",
-      "mixer": {"volumeDb": 0.0, "pan": 0.0, "mute": false, "solo": false, "arm": false, "sends": [], "output": "default"},
-      "devices": []},
-    "wires": [{"id": 8, "from": 5, "port": "y", "to": 6, "param": "value"}]
-  })");
-  Result<LoadedProject> r = parseProject(j.dump(2));
-  REQUIRE_MESSAGE(r.ok(), (r.ok() ? std::string() : r.error().message));
-  CHECK(r->fileSchemaVersion == 16);
-  const Project& p = *r->project;
-  const Track& keys = *findTrackPtr(p, TrackId{3});
-  const MainPath path = mainPath(p, keys);
-  REQUIRE(path.blocks.size() == 2);  // the engine → block 6 (block 5 was free: off the path)
-  // (IG.1-2: the 18 -> 19 step then wraps the engine into an instrument group, id 14, its chain links 15 and 16.)
-  CHECK(isGroupDevice(*path.blocks[0]));
-  CHECK(findDevice(p, DeviceId{4}).device->group == path.blocks[0]->id);
-  CHECK(path.blocks[1]->id == DeviceId{6});
-  CHECK(path.complete);
-  CHECK(mainPath(p, *findTrackPtr(p, TrackId{7})).complete);  // an empty chain: source → mixer
-  CHECK(mainPath(p, *p.master).complete);
-  // New ids above the file's largest, in track order (Keys, G, master); the old wire is kept.
-  std::vector<uint32_t> ids;
-  for (const Wire& w : wiresOf(p)) ids.push_back(w.id.value);
-  CHECK(ids == std::vector<uint32_t>{8, 9, 10, 11, 12, 13, 15, 16});
-  // It re-saves (without "free") and reads back the same.
-  Result<std::string> again = serializeProject(p);
-  REQUIRE(again.ok());
-  CHECK(again->find("\"free\"") == std::string::npos);
-  Result<LoadedProject> back = parseProject(*again);
-  REQUIRE(back.ok());
-  CHECK(*back->project == p);
 }
 
 TEST_CASE("main path: the lowering — a broken path is silent, the mixer sums the wires into it, a track's own signal "

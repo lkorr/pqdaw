@@ -1,4 +1,5 @@
 // F12 bug reports in the window (T5.x-bugreport): pq/app/bug_reporter.h.
+#include "pq/core/file_io.h"
 #include "pq/app/bug_reporter.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -36,11 +37,6 @@ namespace br = views::bugreport;
 namespace {
 
 fs::path pathOfUtf8(std::string_view s) { return fs::path(std::u8string(s.begin(), s.end())); }
-
-std::string utf8Of(const fs::path& p) {
-  const std::u8string u = p.u8string();
-  return std::string(u.begin(), u.end());
-}
 
 bool isCheckout(const fs::path& p) {
   std::error_code ec;

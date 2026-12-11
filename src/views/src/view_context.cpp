@@ -1,3 +1,4 @@
+#include "pq/core/file_io.h"
 #include "pq/views/view_context.h"
 
 #include "pq/views/depth_arcs.h"
@@ -350,9 +351,19 @@ void ViewContext::viewStateChanged() {
   }
 }
 
+void ViewContext::pluginStateChanged() {
+  pluginStateDirty_ = true;
+  ++pluginStateRev_;
+  if (!lastDirty_) {
+    lastDirty_ = true;
+    notify(view_change::kProject);
+  }
+}
+
 void ViewContext::afterLoad() {
   saved_ = store_.current();
   viewStateDirty_ = false;
+  pluginStateDirty_ = false;
   if (detailClip_.clip.valid() || detailClip_.track.valid()) {
     detailClip_ = {};
     notify(view_change::kDetailClip);
@@ -372,8 +383,8 @@ void ViewContext::newProject() {
   const bool wasUntitled = projectDir_.empty();
   const std::string oldUnsaved = unsavedRecordingDir_;
   pluginStateFallback_.clear();  // VP.4b
+  store_.view() = {};  // AU.2: before the Reset (its listeners read the view state)
   store_.reset(doc::makeDefaultProject(store_.ids()));
-  store_.view() = {};
   projectDir_.clear();
   afterLoad();
   setStatus("New project");
@@ -383,13 +394,11 @@ void ViewContext::newProject() {
 }
 
 Status ViewContext::openProject(std::string_view dirUtf8) {
-  doc::LoadOptions lo;
-  lo.devices = devices_;  // GU.1: an older file's values become knob positions through the library's curves
   const bool wasUntitled = projectDir_.empty();
   // VP.4: the new folder while the store's Reset is announced (the playback link loads plugin states from it).
   std::string before = std::exchange(projectDir_, std::string(dirUtf8));
   std::string beforeFallback = std::exchange(pluginStateFallback_, std::string());  // VP.4b
-  if (Status s = doc::openProject(dirUtf8, store_, lo); !s) {
+  if (Status s = doc::openProject(dirUtf8, store_); !s) {
     projectDir_ = std::move(before);
     pluginStateFallback_ = std::move(beforeFallback);
     setStatus("Could not open " + std::string(dirUtf8) + ": " + s.error().message);
@@ -412,19 +421,10 @@ Status ViewContext::saveProject() {
 
 namespace {
 
-std::filesystem::path u8Path(std::string_view s) {
-  return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(s.data()), s.size()));
-}
-
-std::string u8Str(const std::filesystem::path& p) {
-  const std::u8string u = p.generic_u8string();
-  return std::string(reinterpret_cast<const char*>(u.data()), u.size());
-}
-
 // A comparable form of a path: absolute, normal, backslashes, lower case (Windows paths ignore case), no trailing slash.
 std::wstring pathKey(std::string_view p) {
   std::error_code ec;
-  std::wstring w = std::filesystem::absolute(u8Path(p), ec).lexically_normal().wstring();
+  std::wstring w = std::filesystem::absolute(pathFromUtf8(p), ec).lexically_normal().wstring();
   std::replace(w.begin(), w.end(), L'/', L'\\');
   for (wchar_t& c : w) c = static_cast<wchar_t>(std::towlower(c));
   while (w.size() > 3 && w.back() == L'\\') w.pop_back();
@@ -491,18 +491,18 @@ std::vector<std::pair<std::string, std::string>> ViewContext::moveStaleTakes(con
   namespace fs = std::filesystem;
   std::vector<std::pair<std::string, std::string>> moved;
   std::error_code ec;
-  const fs::path to = u8Path(toDir);
+  const fs::path to = pathFromUtf8(toDir);
   fs::create_directories(to, ec);
   if (ec) return moved;
   // Moved (a rename on the same volume), never copied and deleted: the files are the user's only copy.
   for (const std::string& f : files) {
-    const fs::path from = u8Path(f);
+    const fs::path from = pathFromUtf8(f);
     fs::path dest = to / from.filename();
     for (int k = 2; fs::exists(dest, ec) && k < 1000; ++k)
       dest = to / fs::path(from.stem().u8string() + u8" " + fs::path(std::to_string(k)).u8string() + from.extension().u8string());
     std::error_code mec;
     fs::rename(from, dest, mec);
-    if (!mec) moved.emplace_back(f, u8Str(dest));
+    if (!mec) moved.emplace_back(f, genericUtf8Of(dest));
   }
   return moved;
 }
@@ -538,7 +538,7 @@ void ViewContext::dropStaleSession(const StaleRecordings& s) {
   const std::wstring autosaveKey = s.autosave ? pathKey(s.autosave->dir) : std::wstring();
   bool left = false;
   std::error_code ec;
-  fs::recursive_directory_iterator it(u8Path(s.dir), ec);
+  fs::recursive_directory_iterator it(pathFromUtf8(s.dir), ec);
   if (ec) left = true;
   const fs::recursive_directory_iterator end{};
   for (; !left && !ec && it != end; it.increment(ec)) {
@@ -548,7 +548,7 @@ void ViewContext::dropStaleSession(const StaleRecordings& s) {
       left = true;
       break;
     }
-    if (dir && ((!autosaveKey.empty() && pathKey(u8Str(it->path())) == autosaveKey) || it->path().filename() == "cache")) {
+    if (dir && ((!autosaveKey.empty() && pathKey(genericUtf8Of(it->path())) == autosaveKey) || it->path().filename() == "cache")) {
       it.disable_recursion_pending();
       continue;
     }
@@ -583,9 +583,7 @@ bool ViewContext::recoverStaleRecordings(const StaleRecordings& s) {
 bool ViewContext::recoverAutosave(const StaleRecordings& s) {
   if (!s.autosave) return false;
   const StaleAutosave& a = *s.autosave;
-  doc::LoadOptions lo;
-  lo.devices = devices_ != nullptr ? devices_ : store_.deviceLibrary();
-  Result<doc::LoadedProject> loaded = doc::loadProject(a.dir, lo);
+  Result<doc::LoadedProject> loaded = doc::loadProject(a.dir);
   if (!loaded) {
     setStatus("Recover: could not read the autosave of " + a.name + ": " + loaded.error().message);
     return false;
@@ -596,8 +594,8 @@ bool ViewContext::recoverAutosave(const StaleRecordings& s) {
   // the autosave's own (its plugins/ holds the states autosaved since the last save).
   projectDir_ = a.originDir;
   pluginStateFallback_ = a.dir;
+  store_.view() = std::move(loaded->view);  // AU.2: before the Reset (its listeners read the view state)
   store_.reset(loaded->project);  // D6: the history is not kept
-  store_.view() = std::move(loaded->view);
   if (wasUntitled) discardUnsaved(oldUnsaved, true);  // T6.7b: the document it replaces
   std::vector<std::string> unreferenced;
   if (projectDir_.empty()) {
@@ -656,7 +654,7 @@ bool ViewContext::discardStaleRecordings(const StaleRecordings& s) {
 void ViewContext::moveUnsavedRecordings(std::string_view dirUtf8) {
   namespace fs = std::filesystem;
   std::error_code ec;
-  const fs::path from = u8Path(unsavedRecordingDir_);
+  const fs::path from = pathFromUtf8(unsavedRecordingDir_);
   if (!fs::is_directory(from, ec)) return;
   // The samples any snapshot references inside the folder (one entry per id).
   std::vector<doc::SampleRef> refs;
@@ -672,18 +670,18 @@ void ViewContext::moveUnsavedRecordings(std::string_view dirUtf8) {
     collect(e.before);
     collect(e.after);
   }
-  const fs::path toDir = u8Path(dirUtf8) / "samples" / "recorded";
+  const fs::path toDir = pathFromUtf8(dirUtf8) / "samples" / "recorded";
   fs::create_directories(toDir, ec);
   std::vector<std::pair<std::wstring, std::string>> moved;  // old path's key → the stored path in the project
   std::vector<fs::path> files;
   for (const fs::directory_entry& e : fs::directory_iterator(from, ec))
     if (e.is_regular_file(ec)) files.push_back(e.path());
   for (const fs::path& src : files) {
-    const std::wstring key = pathKey(u8Str(src));
+    const std::wstring key = pathKey(genericUtf8Of(src));
     const bool referenced = std::any_of(refs.begin(), refs.end(), [&](const doc::SampleRef& r) { return pathKey(r.path) == key; });
     fs::path to = toDir / src.filename();
     for (int n = 2; fs::exists(to, ec); ++n)
-      to = toDir / u8Path(u8Str(src.stem()) + " (" + std::to_string(n) + ")" + u8Str(src.extension()));
+      to = toDir / pathFromUtf8(genericUtf8Of(src.stem()) + " (" + std::to_string(n) + ")" + genericUtf8Of(src.extension()));
     ec.clear();
     fs::rename(src, to, ec);
     if (ec) {
@@ -695,7 +693,7 @@ void ViewContext::moveUnsavedRecordings(std::string_view dirUtf8) {
       fs::copy_file(from / src.filename(), to, ec);
       if (ec) continue;
     }
-    moved.emplace_back(key, doc::storedSamplePath(u8Str(to), dirUtf8));
+    moved.emplace_back(key, doc::storedSamplePath(genericUtf8Of(to), dirUtf8));
   }
   std::vector<doc::SampleRef> updated;
   for (const doc::SampleRef& r : refs) {
@@ -740,13 +738,14 @@ Status ViewContext::saveProjectAs(std::string_view dirUtf8) {
     }
     pluginStates = std::move(*st);
   }
-  const Status saved = pluginStates.empty()
-                           ? doc::saveProject(dirUtf8, store_)
-                           : doc::saveProject(dirUtf8, doc::withPluginStates(*store_.current(), pluginStates), store_.view());
-  if (Status s = saved; !s) {
+  const doc::Project savedDoc =
+      pluginStates.empty() ? *store_.current() : doc::withPluginStates(*store_.current(), pluginStates);
+  if (Status s = doc::saveProject(dirUtf8, savedDoc, store_.view()); !s) {
     setStatus("Could not save " + std::string(dirUtf8) + ": " + s.error().message);
     return s;
   }
+  // AU.2: the states the saved file no longer names go, only now that it is written.
+  if (pluginStatePruner_) pluginStatePruner_(std::string(dirUtf8), savedDoc);
   if (!unsaved_.root.empty())  // C1: a saved project still pointing into an unsaved folder pins it
     for (const doc::SampleRef& r : doc::samplesOf(*store_.current()))
       if (doc::isAbsoluteSamplePath(r.path) && pathInside(r.path, unsaved_.root, false)) savedUnsavedRefs_.push_back(r.path);
@@ -756,6 +755,7 @@ Status ViewContext::saveProjectAs(std::string_view dirUtf8) {
   projectDir_ = std::string(dirUtf8);
   saved_ = store_.current();
   viewStateDirty_ = false;
+  pluginStateDirty_ = false;
   const bool wasDirty = lastDirty_;
   lastDirty_ = false;
   if (renamed || wasDirty) notify(view_change::kProject);
@@ -873,12 +873,6 @@ Status ViewContext::collectAllAndSave(const doc::CollectOptions& options) {
   });
   setStatus("Collecting samples\xE2\x80\xA6");
   return Ok{};
-}
-
-void ViewContext::waitForCollect() {
-  if (!collectWorker_) return;
-  if (collectWorker_->thread.joinable()) collectWorker_->thread.join();
-  finishCollect();
 }
 
 void ViewContext::finishCollect() {

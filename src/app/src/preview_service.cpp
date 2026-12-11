@@ -1,5 +1,6 @@
 // T5.10: the browser's preview in the app (pq/app/preview_service.h).
 
+#include "pq/core/file_io.h"
 #include "pq/app/preview_service.h"
 
 #include <algorithm>
@@ -11,10 +12,6 @@
 namespace pq::app {
 
 namespace {
-
-std::filesystem::path pathOf(const std::string& s) {
-  return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(s.data()), s.size()));
-}
 
 }  // namespace
 
@@ -96,7 +93,7 @@ void PreviewService::loaderMain() {
       path = std::move(queue_.back());  // the newest request first (the browser moved on)
       queue_.pop_back();
     }
-    auto r = pool_.load(pathOf(path));
+    auto r = pool_.load(pathFromUtf8(path));
     Poster post;
     {
       std::lock_guard lock(mutex_);

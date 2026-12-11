@@ -248,7 +248,6 @@ TEST_CASE("tuning lowering: tracks following a main tuning signal get a tuning n
   playback_fixture::Fixture f;
   LowerOptions lo;
   lo.library = &(*lib)->library();
-  lo.externals = (*lib)->signatures();
   uint32_t nextSlot = 0;
   lo.slotOf = [&](TrackId) { return nextSlot++; };
   std::vector<std::pair<TuningId, TuningDef>> asked;

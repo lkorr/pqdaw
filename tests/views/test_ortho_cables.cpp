@@ -638,7 +638,6 @@ TEST_CASE("ortho cables: offsets are saved with the project and read back; a re-
   REQUIRE(text.ok());
   CHECK(text->find("\"route\"") != std::string::npos);
   doc::LoadOptions lo;
-  lo.devices = &devLib();
   auto back = doc::parseProject(*text, lo);
   REQUIRE_MESSAGE(back.ok(), (back.ok() ? "" : back.error().message));
   const doc::Wire* w = doc::findWire(*back->project, ab);

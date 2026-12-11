@@ -50,7 +50,6 @@ const DeviceLibrary& library() {
 
 Snapshot loadFixture(const std::string& rel) {
   LoadOptions lo;
-  lo.devices = &library();
   auto r = loadProject((fs::path(PQ_TEST_DATA_DIR) / "app" / "fixtures" / rel).string(), lo);
   REQUIRE_MESSAGE(r.ok(), (r.ok() ? std::string() : r.error().message));
   return r->project;
@@ -249,7 +248,6 @@ TEST_CASE("GU.7 modules: engineModuleBlocks is a group around one engine — In 
 TEST_CASE("GU.7 taps: the Phase Accumulator's orbit is tapped by the lowering; a playing note's voice reaches the panel") {
   // pa_voice: notes → an instrument group (Phase Accumulator module → Envelope → Out); the module's orbit binds frac's out.
   LoadOptions lo;
-  lo.devices = &library();
   auto loaded = loadProject((fs::path(PQ_TEST_DATA_DIR) / "app" / "fixtures" / "gu4_modules" / "pa_voice").string(), lo);
   REQUIRE(loaded.ok());
   const Snapshot s = loaded->project;

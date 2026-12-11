@@ -109,10 +109,6 @@ std::string_view AudioInSources::refusal(const AudioFrom& from) const {
   return std::binary_search(fed_.begin(), fed_.end(), src) ? kAudioInLoop : std::string_view{};
 }
 
-std::string audioFromRefusal(const Project& p, TrackId track, const AudioFrom& from, const DeviceLibrary* lib) {
-  return std::string(AudioInSources(p, track, lib).refusal(from));
-}
-
 // ---- The edit ------------------------------------------------------------------------------------------------------
 
 namespace ops {

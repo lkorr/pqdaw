@@ -5020,11 +5020,6 @@ const SceneEntry* findScene(std::string_view name) noexcept {
 
 }  // namespace
 
-std::span<const std::string_view> viewSceneNames() noexcept {
-  for (size_t i = 0; i < std::size(kScenes); ++i) kNames[i] = kScenes[i].name;
-  return kNames;
-}
-
 bool isViewScene(std::string_view scene) noexcept { return findScene(scene) != nullptr; }
 
 void viewSceneDefaultSize(std::string_view scene, uint32_t& width, uint32_t& height) noexcept {

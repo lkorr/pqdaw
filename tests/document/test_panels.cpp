@@ -1,6 +1,6 @@
 // GU.3 (docs/plans/GU.md "Phases" 3, "Decided"): group panels in the document — the model's rules, SetGroupPanel and
 // its builders (one Meta step each), the final pass that takes elements off with their blocks (deleted, moved out,
-// moved away: one undo step restores both), save / load (schema 21) and the 20 → 21 migration, a panel carried by
+// moved away: one undo step restores both), save / load (schema 21), a panel carried by
 // copy / paste (bindings remapped) and by group preset files, and the instrument group's polyphony as settings.
 #include <doctest/doctest.h>
 
@@ -249,7 +249,7 @@ TEST_CASE("panels: deleting a bound block takes its elements off in the same com
   }
 }
 
-TEST_CASE("panels: save / load round trip (schema 21); a schema-20 file migrates; the reader refuses a panel on a "
+TEST_CASE("panels: save / load round trip (schema 21); the reader refuses a panel on a "
           "block that is not a group and a binding outside the group") {
   PanelDoc d;
   PanelElement styled = *d.panel(d.g)->find(1);
@@ -270,19 +270,6 @@ TEST_CASE("panels: save / load round trip (schema 21); a schema-20 file migrates
   REQUIRE(g2->panel != nullptr);
   CHECK(*g2->panel == *d.panel(d.g));
   CHECK(*back->project == d.doc());
-  // The same file as schema 20 (no panel key existed then): migrates (20 → 21 changes nothing).
-  {
-    auto plain = serializeProject(*[&] {
-      Doc e;
-      return e.store.current();
-    }());
-    REQUIRE(plain.ok());
-    std::string old = *plain;
-    old.replace(old.find("\"schemaVersion\": " + std::to_string(kSchemaVersion)), 19, "\"schemaVersion\": 20");
-    auto m = parseProject(old);
-    REQUIRE_MESSAGE(m.ok(), (m.ok() ? std::string() : m.error().message));
-    CHECK(m->fileSchemaVersion == 20);
-  }
   // Refused: a binding to a block outside the group.
   {
     const DeviceId out = d.block("atom:tanh");

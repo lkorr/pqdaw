@@ -100,11 +100,14 @@ std::string stateKey(std::span<const uint8_t> blob);
 
 // VP.4b: plugin states in memory, by device (PluginPool::captureStates).
 using PluginStates = std::vector<std::pair<doc::DeviceId, std::vector<uint8_t>>>;
-// Any thread (file I/O): each state written to `<dir>/plugins/<key>.bin` (an existing file is kept: content-addressed);
-// the keys by device. `prune`: every other .bin in that folder is deleted (an autosave folder holds only its states).
+// Any thread (file I/O): each state written to `<dir>/plugins/<key>.bin` (durably, pq/core/file_io.h; an existing file
+// of its size is kept: content-addressed); the keys by device.
 Result<std::vector<std::pair<doc::DeviceId, std::string>>> writePluginStates(const std::string& dir,
-                                                                             const PluginStates& states,
-                                                                             bool prune = false);
+                                                                             const PluginStates& states);
+// Any thread (file I/O), AU.2: after `saved` was written to `dir`, every `<dir>/plugins/*.bin` it does not name is
+// deleted (a project folder would otherwise grow by a blob per changed state per save). Never before the project file:
+// a crash in between would leave the previous file naming deleted states.
+void prunePluginStates(const std::string& dir, const doc::Project& saved);
 
 class PluginPool {
 public:
@@ -172,6 +175,7 @@ public:
     bool relower = false;      // a latency changed: the link compiles again (a new PDC plan)
     std::vector<Edit> edits;   // editor edits in order (Begin … Value … End per gesture; Output values)
     std::vector<doc::DeviceId> paramsChanged;  // VP.13a (review M4): their values changed in the plugin
+    bool stateDirty = false;  // AU.2: a plugin's own state changed (VST3 setDirty, CLAP mark_dirty): the project is dirty
   };
   // Main thread (the header comment). `current` (BR.S): the current document, for the pending devices' creation (null:
   // none is created by this pump).

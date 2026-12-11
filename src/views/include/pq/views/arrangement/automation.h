@@ -302,7 +302,6 @@ public:
   // The band under a device point (lanes, then automation-mode rows).
   std::optional<AutomationBand> bandAt(ui::Vec2 p) const;
   float yOfValue(const AutomationBand& b, double value) const;
-  double valueAtY(const AutomationBand& b, float y) const;
   // Device position of a breakpoint in a band (as drawn now: a drag's preview included).
   std::optional<ui::Vec2> pointPos(const AutomationBand& b, doc::BreakpointId id) const;
 

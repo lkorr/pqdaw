@@ -3,7 +3,6 @@ pq_add_module(pq_doc
     src/note_seq.cpp
     src/model.cpp
     src/scala_export.cpp  # VP.8: any tuning as .scl + .kbm
-    src/knob_positions.cpp
     src/audio_clip.cpp
     src/audio_sequence.cpp
     src/change_set.cpp

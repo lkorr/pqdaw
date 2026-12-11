@@ -2,8 +2,7 @@
 // declaration gives (graph::declaredCurve; the knob curve menus' presets over it), a device's own curves (model.h
 // ControlCurve: SetParamCurve keeps the knob position — the sound follows —, one undo step, Structural only when the
 // class changes, the file, the checks), the wire laws a curve decides (an Add wire adds in position on a curved control,
-// in units on a linear one: dB on a dB gain), the 15 → 16 migration (TX.patching's added wires keep their law as Units)
-// and 19 → 20 (values and TX.knob-curves' named curves become knob positions and curve objects, with the library).
+// in units on a linear one: dB on a dB gain).
 // GU.11: the controls are a native engine's (the Envelope: attack / decay curved, Exp0 in seconds; sustain / amount
 // linear); the declared-curve cases read declarations of a small patch of their own (the retired EQ Eight's and
 // Utility's params).
@@ -375,61 +374,6 @@ TEST_CASE("control curves: an Add wire adds in position on a curved control, in 
   }
 }
 
-TEST_CASE("control curves: 19 -> 20 turns values and named curves into knob positions and curve objects (library)") {
-  Doc d;
-  d.run(ops::setDeviceParamValue(d.doc(), library(), d.env, "attack", 0.1));
-  d.run(ops::setDeviceParamValue(d.doc(), library(), d.env, "sustain", 0.3));
-  Result<std::string> text = serializeProject(d.doc());
-  REQUIRE(text.ok());
-  // The same project as schema 19 wrote it: values in units, a knob on a named curve, a lane in units.
-  nlohmann::json j = nlohmann::json::parse(*text);
-  j["schemaVersion"] = 19;
-  nlohmann::json* env = nullptr;
-  for (nlohmann::json& x : j["tracks"][0]["devices"])
-    if (x["id"] == d.env.value) env = &x;
-  REQUIRE(env != nullptr);
-  (*env)["params"]["attack"] = 0.1;
-  (*env)["params"]["sustain"] = 0.3;
-  (*env)["params"]["decay"] = 2.0;
-  (*env)["curves"] = nlohmann::json::object({{"decay", "linear"}});
-  j["tracks"][0]["lanes"] = nlohmann::json::array({nlohmann::json{
-      {"id", 9000},
-      {"param", {{"kind", "deviceParam"}, {"owner", d.env.value}, {"name", "attack"}}},
-      {"points", nlohmann::json::array({nlohmann::json{{"id", 9001}, {"tick", 0}, {"value", 0.01}, {"curve", 0.0}},
-                                        nlohmann::json{{"id", 9002}, {"tick", 1000}, {"value", 1.0}, {"curve", 0.0}}})}}});
-  const std::string old = j.dump(2);
-  LoadOptions lo;
-  lo.devices = &library();
-  Result<LoadedProject> r = parseProject(old, lo);
-  REQUIRE_MESSAGE(r.ok(), (r.ok() ? std::string() : r.error().message));
-  const Device* e = findDevice(*r->project, d.env).device;
-  REQUIRE(e != nullptr);
-  const dsp::Curve att = declaredCurve(envDecl("attack"));
-  CHECK(e->param("attack")->value == doctest::Approx(dsp::curvePosition(att, 0.1, 0.0)).epsilon(1e-12));
-  CHECK(paramValue(*e, "attack", envDecl("attack")) == doctest::Approx(0.1).epsilon(1e-12));
-  CHECK(paramValue(*e, "sustain", envDecl("sustain")) == doctest::Approx(0.3).epsilon(1e-12));
-  REQUIRE(e->curve("decay") != nullptr);  // the named curve became a curve object; its knob kept the value
-  CHECK(e->curve("decay")->preset == dsp::CurvePreset::Linear);
-  CHECK(paramValue(*e, "decay", envDecl("decay")) == doctest::Approx(2.0).epsilon(1e-12));
-  const Track* t = findTrackPtr(*r->project, d.keys);
-  REQUIRE(t != nullptr);
-  REQUIRE(t->lanes.size() == 1);
-  CHECK(t->lanes[0]->points[0].value == doctest::Approx(static_cast<float>(dsp::curvePosition(att, 0.01, 0.0))));
-  CHECK(t->lanes[0]->points[1].value == doctest::Approx(static_cast<float>(dsp::curvePosition(att, 1.0, 0.0))));
-  // Without the library such a file is refused, saying why; one with nothing to convert loads.
-  Result<LoadedProject> none = parseProject(old);
-  REQUIRE_FALSE(none.ok());
-  CHECK(none.error().message.find("device library") != std::string::npos);
-  DocumentStore fresh;
-  Result<std::string> plain = serializeProject(*fresh.current());
-  REQUIRE(plain.ok());
-  nlohmann::json k = nlohmann::json::parse(*plain);
-  k["schemaVersion"] = 19;
-  CHECK(parseProject(k.dump(2)).ok());
-}
-
-// TMM.13-fix1 L7: group invariants the reader and the store did not enforce (the review's fuzz cases 328, 357, 366,
-// 385, 442 – 444): knob curves on a group, chain links between devices of no one group or across tracks.
 TEST_CASE("groups: a group has no knob curves; chain links join one in-series group's terminals and members") {
   Doc d;
   const DeviceId util = test_blocks::appendAfter(d.store, d.keys, std::string(kValueDevice));

@@ -76,7 +76,6 @@ TEST_CASE("one hierarchy: every project fixture under tests/ loads and holds onl
     if (std::find(kDeliberatelyInvalid.begin(), kDeliberatelyInvalid.end(), rel) != kDeliberatelyInvalid.end()) continue;
     ++projects;
     LoadOptions lo;
-    lo.devices = &library();
     const pq::Result<LoadedProject> r = loadProject(u8(dir), lo);
     if (!r.ok()) {
       problems.push_back(rel + ": does not load: " + r.error().message);

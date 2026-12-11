@@ -83,9 +83,8 @@ public:
   const Curve* series(doc::DeviceId name, std::span<const doc::DeviceId> members, std::span<const uint8_t> passes,
                       std::span<const double> hz, uint64_t key);
   // DY.3: `group`'s static transfer at the current document's control values (prepared on first use at this structural
-  // revision); null: none (whyTransfer() says).
+  // revision); null: none.
   doc::GroupTransfer* transfer(doc::DeviceId group);
-  std::string whyTransfer(doc::DeviceId group) const;
   // Its curve at In values `xs` (graph::StaticTransfer::evaluate's layout), cached per group until its transfer changes
   // (a structural revision, a control it reads) or `key` (the caller's name for xs), the point count or the rate do.
   // `version` is unique per evaluation. Null: no transfer.

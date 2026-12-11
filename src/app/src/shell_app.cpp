@@ -308,8 +308,12 @@ Result<std::unique_ptr<ShellApp>> ShellApp::create(ui::UiTree& tree, SDL_Window*
                                   app.get());
     // VP.4: plugins ask for the main thread (restart, latency, editor edits); a poll while any exist sees what an
     // audio-thread request raised (that one cannot wake the loop).
-    app->link_->setPluginWaker([](void* self) noexcept { pushUser(static_cast<ShellApp*>(self)->userEvent_, kPluginPump); },
-                               app.get());
+    app->link_->setPluginWaker(
+        [](void* self) noexcept {
+          auto* s = static_cast<ShellApp*>(self);
+          if (s->pluginWake_.request()) pushUser(s->userEvent_, kPluginPump);  // AU.2: coalesced
+        },
+        app.get());
     // (the poll is armed by the first kPluginPump: the link wakes it when its first plugin instance exists, so an app
     // without plugins never wakes for it)
     app->ctx_->setDeviceLibrary(&app->link_->devices());  // T4.1: the device view's catalog (one load per process)
@@ -555,7 +559,8 @@ ShellApp::~ShellApp() {
   if (watchdog_) watchdog_->setQuitting(true);  // PB.6: a plugin hanging the shutdown ends the process (no question)
   // AS.1: a clean quit (confirmQuit let it go ahead, or nothing differs from the saved file) deletes the autosave; any
   // other exit keeps what was written (the pending write still runs) for the recovery at the next start.
-  if (autosave_ && ctx_ && (quitConfirmed_ || ctx_->doc() == ctx_->savedSnapshot())) autosave_->close();
+  if (autosave_ && ctx_ && (quitConfirmed_ || (ctx_->doc() == ctx_->savedSnapshot() && !ctx_->pluginStateDirty())))
+    autosave_->close();
   autosave_.reset();
   drop_.reset();  // T5.7: no OLE callback reaches a half-destroyed shell
   tree_.setDragOutHandler(nullptr);  // T5.12
@@ -705,7 +710,9 @@ bool ShellApp::handleEvent(const SDL_Event& e, bool /*consumedByTree*/) {
         break;
       case kPluginPump:  // VP.4
         if (link_) {
+          pluginWake_.beginPump();
           (void)link_->pumpPlugins();
+          pluginWake_.endPump();
           if (editors_) {
             editors_->pump();  // VP.6: the editors' resize requests (BR.S: a plugin just created: its editor's entry)
             if (editors_->wantsTick() && !editorTickArmed_) {
@@ -722,7 +729,9 @@ bool ShellApp::handleEvent(const SDL_Event& e, bool /*consumedByTree*/) {
       case kPluginPoll:  // VP.4: one timer, re-armed while plugins exist
         pluginPollArmed_ = false;
         if (link_ && link_->pluginPollSeconds() > 0.0) {
+          pluginWake_.beginPump();
           (void)link_->pumpPlugins();
+          pluginWake_.endPump();
           if (editors_) {  // PB.8: a pending plugin created by the poll's pump: its editor's entry, as kPluginPump
             editors_->pump();
             if (editors_->wantsTick() && !editorTickArmed_) {

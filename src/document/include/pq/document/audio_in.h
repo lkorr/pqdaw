@@ -90,7 +90,6 @@ private:
   std::vector<uint32_t> fed_;  // fedBy(track, true), sorted
   bool resamplingLoops_ = false;
 };
-std::string audioFromRefusal(const Project& p, TrackId track, const AudioFrom& from, const DeviceLibrary* lib = nullptr);
 
 namespace ops {
 // ONE undo step ("Audio From"): `track`'s Audio In source becomes `from`, replacing the old one — its cable removed,

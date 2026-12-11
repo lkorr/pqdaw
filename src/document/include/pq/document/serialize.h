@@ -23,8 +23,10 @@
 // Performance: the writer streams straight into one string and the reader is a specialised pull parser that
 // decodes into the model without an intermediate DOM: 100k notes save in ~42–50 ms and load in ~54–65 ms, where
 // nlohmann/json alone needs ~114 ms (SAX, no-op handler) or 239–373 ms (DOM) to parse the same 14 MB file
-// (bench/RESULTS.md). nlohmann/json is used for schema migrations,
-// which are generic DOM transforms of old files (rare, never on the current-version path).
+// (bench/RESULTS.md).
+//
+// Only kSchemaVersion loads (AU.2: the migration chain is gone — no compatibility until there are user projects,
+// CLAUDE.md rule 6); an older or newer file is refused (Unsupported). The history below says what each version added.
 //
 // Not RT code.
 
@@ -33,7 +35,6 @@
 #include <string>
 #include <string_view>
 
-#include <nlohmann/json_fwd.hpp>
 
 #include "pq/core/result.h"
 #include "pq/document/model.h"
@@ -41,7 +42,7 @@
 
 namespace pq::doc {
 
-// Schema history: 1 = ticks at PPQ 27,720; 2 = ticks at PPQ 221,760 (T0.5-fix1: migration 1 → 2 multiplies every
+// Schema history (the "migration n → n+1" notes say what the deleted conversions did): 1 = ticks at PPQ 27,720; 2 = ticks at PPQ 221,760 (T0.5-fix1: migration 1 → 2 multiplies every
 // stored tick by 8); 3 = device chains (T4.1: every track has "devices"; migration 2 → 3 gives every MIDI track the
 // default instrument it played implicitly, with a new id above the file's largest, in track order); 4 = modulation
 // wires (T4.7: an optional top-level "wires" list [{"id", "from", "port", "to", "param", "amount", "reducer"?}];
@@ -118,33 +119,13 @@ namespace pq::doc {
 inline constexpr int32_t kSchemaVersion = 23;
 inline constexpr std::string_view kProjectFileName = "project.pqd";
 
-// One migration step: rewrites a document of schema version `from` into version `from + 1` in place. The loader
-// sets "schemaVersion" itself afterwards. An error aborts the load.
-using MigrationFn = Status (*)(nlohmann::json& doc);
-struct Migration {
-  int32_t from = 0;
-  MigrationFn fn = nullptr;
-};
-// The built-in table: one step per schema version (1 → 2: ticks × 8; 2 → 3: the default instrument as a device;
-// 3 → 4: none, wires are new; 4 → 5: none, user device texts are new; 5 → 6: none, racks are new; 6 → 7: none, audio
-// tracks, audio clips and the sample table are new; 7 → 8: none, device names are new; 8 → 9: none, device lanes are
-// new; 9 → 10: none, meta modules are new).
-std::span<const Migration> builtinMigrations() noexcept;
-
-class DeviceLibrary;
 struct LoadOptions {
-  // Steps applied to files older than kSchemaVersion, in order from the file's version (tests inject their own).
-  std::span<const Migration> migrations = builtinMigrations();
   std::string_view fileName;  // labels errors (Error::location.file)
-  // GU.1: the device library a file older than schema 20 needs (its values become knob positions through each param's
-  // curve). Null: such a file loads only when it holds nothing to convert.
-  const DeviceLibrary* devices = nullptr;
 };
 
 struct LoadedProject {
   Snapshot project;
   ViewState view;
-  int32_t fileSchemaVersion = kSchemaVersion;  // before migration
 };
 
 // Text level. serializeProject fails only for values JSON cannot hold (non-finite numbers, invalid UTF-8 in a
