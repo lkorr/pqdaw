@@ -223,7 +223,9 @@ Histogram cost(std::string_view text, int* conversions = nullptr) {
   for (const auto& [k, n] : base) with[k] -= n;
   for (const auto& [k, n] : with) {
     // (The sources and the params' ramps; the reader: a constant result folds it, a mux of constants takes it in.)
-    if (k == "sine_hz" || k == "(kernel)" || k == "fast_tanh" || n == 0) continue;
+    // (JF.2: fast_tanh is the reader's in the base — subtracted above; a constant result folds the reader away: −1 —
+    // and the audio-rate tier's form of tanh here.)
+    if (k == "sine_hz" || k == "(kernel)" || n == 0 || (k == "fast_tanh" && n < 0)) continue;
     if (k == "gate_to_real") {
       if (conversions != nullptr) *conversions = n;
       continue;
@@ -245,6 +247,21 @@ Histogram program(std::string_view text) {
     // (MO.2c, pq/graph/optimise.h: a mux whose index is a comparison read as a number — Math's if and its division
     // guard — schedules as a select on the comparison, the same count)
     const bool gateIndex = a.atom == "mux" && a.in[0] >= 0 && prog.nodes[static_cast<size_t>(a.in[0])].gate;
+    // (JF.2, pq/graph/optimise.h "Transcendental tiers": the inputs here are audio rate, so tanh schedules as
+    // fast_tanh and sin(x) as sine(x / 2π) — a multiply by 1 / 2π, or none where x is a product with a literal factor,
+    // which is divided by 2π instead)
+    if (a.kind == MathAtom::Kind::Atom && a.atom == "tanh") {
+      ++h["fast_tanh"];
+      continue;
+    }
+    if (a.kind == MathAtom::Kind::Atom && a.atom == "sin") {
+      ++h["sine"];
+      const MathAtom* x = a.in[0] >= 0 ? &prog.nodes[static_cast<size_t>(a.in[0])] : nullptr;
+      const auto literal = [&](int32_t i) { return i >= 0 && prog.nodes[static_cast<size_t>(i)].kind == MathAtom::Kind::Constant; };
+      if (!(x != nullptr && x->kind == MathAtom::Kind::Atom && x->atom == "mul" && (literal(x->in[0]) || literal(x->in[1]))))
+        ++h["mul"];
+      continue;
+    }
     if (a.kind == MathAtom::Kind::Atom) ++h[gateIndex ? std::string("select") : std::string(a.atom)];
     if (a.kind == MathAtom::Kind::SoftClip) {
       h["clip"] += 1, h["sub"] += 1, h["abs"] += 1, h["div"] += 1, h["add"] += 2;
@@ -475,9 +492,10 @@ TEST_CASE("MX.9 scheduled atoms: what the engine runs for an equation split into
            {"C + A * B", "muladd:1"},
            {"2A + 1", "muladd:1"},
            {"A * (1 - B) + B * C", "mul:1 muladd:1 sub:1"},
-           {"A * (1 - B) + sin(C)", "muladd:1 sin:1 sub:1"},  // four modules (the plan's example): three atoms
+           // (JF.2: an audio-rate sin is sine(x · 1/2π): one more multiply, the tier's — optimise.h)
+           {"A * (1 - B) + sin(C)", "mul:1 muladd:1 sine:1 sub:1"},  // four modules (the plan's example): three atoms + the tier's
            {"(A + B) * (A + B)", "add:1 mul:1"},               // the shared module is one add
-           {"sin(A) * sin(A)", "mul:1 sin:1"},
+           {"sin(A) * sin(A)", "mul:2 sine:1"},
            {"A ^ 3", "mul:2"},
            {"A / B", "abs:1 div:1 lt:1 select:1"},
            {"A / (1 + abs(B))", "abs:1 add:1 div:1"},   // the divisor's bound is known across the modules: no guard

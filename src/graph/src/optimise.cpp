@@ -211,7 +211,9 @@ public:
       }
       refineRates();
     }
-    if (opt_.approximateLoops) approximateLoops();
+    // (a literal factor divided by 2π leaves the old literal dead)
+    if (opt_.approximateTranscendentals && approximateTranscendentals() > 0) eliminateDead();
+    if (opt_.wrapPhases && wrapPhases() > 0) eliminateDead();
     if (opt_.fuseMulAdd && fuse() > 0) eliminateDead();
     if (Status s = checkChannels(); !s) return s.error();
     TypedPatch out = emit();
@@ -1719,26 +1721,154 @@ private:
     return rewritten;
   }
 
-  // ---- pass 2c (MO.2c): the transcendental tier of per-sample loops ---------------------------------------------------
-  // optimise.h "Transcendental tiers". An exact tanh / exp inside a feedback SCC that holds a z1 (a loop that runs per
-  // sample) is a scalar CRT call per frame (8-wide SVML per voice group) on the loop's critical path; its fast_ form
-  // is a few inline FMAs and one division, total over the reals, within its documented error (pq/core/fast_math.h:
-  // tanh 4e-7 absolute, exp 2e-7 relative plus the rounding of x·log2 e). Everywhere else the exact form stays: a Block
-  // region computes it vectorised over time (8 frames per SVML call), a Control region once per block.
-  uint32_t approximateLoops() {
+  // ---- pass 2d (JF.2): phase wraps of bounded sums ----------------------------------------------------------------------
+  // optimise.h "Phase wraps". frac(x) is min(x − floor(x), 0.99999994): every frac is in [0, 1) and finite. A value is
+  // UNIT when it provably is in [0, 1) at every frame: a frac, a literal in [0, 1), a select of two unit values, a z1
+  // of a unit value whose init is in [0, 1) — the greatest fixpoint, so a loop through z1s and fracs qualifies (by
+  // induction over the frames). frac(a + b) with `a` unit and `b` anything becomes, with b' = frac(b) (unit; off the
+  // chain: param rate is hoisted, audio rate computed beside it),
+  //     x = a + b'  ∈ [0, 1.99999988]  (both < 1, the sum exactly representable below 2)
+  //     select(x ≥ 1, x − 1, x)         (x − 1 is exact there; bit for bit frac(x))
+  // A phase accumulator frac(y[−1] + inc) then has compare / subtract / blend on its loop-carried chain instead of
+  // floor → subtract → min. Value-exact whenever b ∈ [0, 1) (frac(b) = b); otherwise frac(a + frac(b)) = frac(a + b) up
+  // to the rounding of the sum, which the wrapped form makes smaller (b's integer part never enters it). b' is finite
+  // whatever b is (frac of NaN / ±inf is finite), so no NaN can enter a loop that frac kept finite.
+  uint32_t wrapPhases() {
+    const auto n0 = static_cast<uint32_t>(nodes_.size());
+    std::vector<uint8_t> unit(outT_.size(), 1);  // greatest fixpoint: start true, remove what fails
+    auto unitIn = [&](uint32_t n, uint32_t i) {
+      const uint32_t d = in(n, i);
+      if (d != kNone) return unit[d] != 0;
+      float v;
+      return lit(n, i, v) && v >= 0.0f && v < 1.0f;
+    };
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (uint32_t v = 0; v < n0; ++v) {
+        const WNode& w = nodes_[v];
+        if (w.nOut == 0) continue;
+        bool u = false;
+        if (w.alive && !w.replaced) {
+          if (w.kind == NodeKind::Const) {
+            const Constant& c = consts_[w.payload];
+            u = c.kind == Kind::Real && c.value() >= 0.0 && c.value() < 1.0;
+          } else if (w.kind == NodeKind::Atom && w.nOut == 1 && outT_[out(v)].kind == Kind::Real) {
+            if (w.atom == a_.frac) u = true;
+            else if (w.atom == a_.z1) u = unitIn(v, 0) && unitIn(v, 1);
+            else if (w.atom == a_.select && w.nIn == 3) u = unitIn(v, 1) && unitIn(v, 2);
+          }
+        }
+        for (uint32_t j = 0; j < w.nOut; ++j)
+          if (!u && unit[out(v, j)] != 0) {
+            unit[out(v, j)] = 0;
+            changed = true;
+          }
+      }
+    }
+    std::vector<uint32_t> uses(outT_.size(), 0);
+    for (uint32_t v = 0; v < n0; ++v)
+      if (nodes_[v].alive)
+        for (uint32_t i = 0; i < nodes_[v].nIn; ++i)
+          if (const uint32_t d = in(v, i); d != kNone) ++uses[d];
+    uint32_t rewritten = 0;
+    for (uint32_t v = 0; v < n0; ++v) {
+      if (!nodes_[v].alive || nodes_[v].replaced || nodes_[v].kind != NodeKind::Atom || nodes_[v].atom != a_.frac) continue;
+      const uint32_t x = in(v, 0);
+      if (x == kNone || uses[x] != 1) continue;
+      const uint32_t an = owner(x);
+      if (!nodes_[an].alive || nodes_[an].replaced || nodes_[an].kind != NodeKind::Atom || nodes_[an].atom != a_.add) continue;
+      const PortType t = outT_[out(v)];
+      if (!(outT_[x] == t) || t.kind != Kind::Real) continue;
+      for (uint32_t k = 0; k < 2; ++k) {
+        const uint32_t a = in(an, k), b = in(an, 1 - k);
+        if (a == kNone || b == kNone || !unit[a]) continue;
+        const uint64_t key = nodes_[v].key;
+        const NodeOrigin& org = nodes_[v].origin;
+        uint32_t bw = b;
+        if (!unit[b]) {  // b' = frac(b): unit
+          const uint32_t ins[1] = {b};
+          bw = out(addNode(NodeKind::Atom, a_.frac, ins, 1, outT_[b], hashMix(key, 0xF4A1), org));
+        }
+        const uint32_t sumIns[2] = {a, bw};
+        const uint32_t sum = out(addNode(NodeKind::Atom, a_.add, sumIns, 1, t, hashMix(key, 0xF4A2), org));
+        const uint32_t one = literal(Constant::real(1.0), hashMix(key, 0xF4A3), org);
+        const uint32_t geIns[2] = {sum, one};
+        const uint32_t ge = out(addNode(NodeKind::Atom, a_.ge, geIns, 1, portType(Kind::Bool, t.rate, t.poly, t.width),
+                                        hashMix(key, 0xF4A4), org));
+        const uint32_t subIns[2] = {sum, one};
+        const uint32_t dec = out(addNode(NodeKind::Atom, a_.sub, subIns, 1, t, hashMix(key, 0xF4A5), org));
+        const uint32_t selIns[3] = {ge, dec, sum};
+        const uint32_t sel = addNode(NodeKind::Atom, a_.select, selIns, 1, t, key, org);
+        uses.resize(outT_.size(), 0);
+        if (!replaceNode(v, out(sel))) {
+          nodes_[sel].alive = false;
+          break;
+        }
+        ++rewritten;
+        ++st_.simplified;
+        break;
+      }
+    }
+    return rewritten;
+  }
+
+  // ---- pass 2c (MO.2c, JF.2): the transcendental tier ------------------------------------------------------------------
+  // optimise.h "Transcendental tiers": where a value goes decides its form. An exact tanh or sin of an AUDIO-rate value
+  // runs every frame — an SVML call per 8 frames (global) or per frame (a voice group: the call clobbers every vector
+  // register of a fused voice loop) —: tanh → fast_tanh (4e-7 absolute, total), sin(x) → sine(x / 2π) (the
+  // oscillators' sine: exact phase reduction whatever the range, 1.5e-7 absolute; where x is a product with a literal
+  // factor read only here the factor is divided by 2π instead, one rounding in double, else a multiply by 1 / 2π). An
+  // exact exp only inside a feedback SCC that holds a z1 (a per-sample loop: on its chain) → fast_exp (2e-7 relative
+  // plus the rounding of x·log2 e); a Block region's exp stays exact (vectorised over time). Param / const values stay
+  // exact (Control regions: once per block).
+  uint32_t approximateTranscendentals() {
     computeOrder();
     loopSccs();
     std::vector<uint8_t> perSample(rcLoop_.size(), 0);
     for (uint32_t v = 0; v < nodes_.size(); ++v)
       if (nodes_[v].alive && nodes_[v].kind == NodeKind::Atom && nodes_[v].atom == a_.z1 && rcScc_[v] != kNone && rcLoop_[rcScc_[v]])
         perSample[rcScc_[v]] = 1;
+    const auto n0 = static_cast<uint32_t>(nodes_.size());
+    std::vector<uint32_t> uses(outT_.size(), 0);
+    for (uint32_t v = 0; v < n0; ++v)
+      if (nodes_[v].alive)
+        for (uint32_t i = 0; i < nodes_[v].nIn; ++i)
+          if (const uint32_t d = in(v, i); d != kNone) ++uses[d];
+    constexpr double kTurnsPerRadian = 0.15915494309189533577;  // 1 / 2π
     uint32_t changed = 0;
-    for (uint32_t v = 0; v < nodes_.size(); ++v) {
-      WNode& w = nodes_[v];
-      if (!w.alive || w.replaced || w.kind != NodeKind::Atom || rcScc_[v] == kNone || !perSample[rcScc_[v]]) continue;
-      if (w.atom != a_.tanh && w.atom != a_.exp) continue;
-      if (w.nOut != 1 || outT_[out(v)].rate != Rate::Audio) continue;
-      w.atom = w.atom == a_.tanh ? a_.fastTanh : a_.fastExp;
+    for (uint32_t v = 0; v < n0; ++v) {
+      if (!nodes_[v].alive || nodes_[v].replaced || nodes_[v].kind != NodeKind::Atom || nodes_[v].nOut != 1) continue;
+      if (outT_[out(v)].rate != Rate::Audio) continue;
+      if (nodes_[v].atom == a_.tanh || (nodes_[v].atom == a_.exp && rcScc_[v] != kNone && perSample[rcScc_[v]])) {
+        nodes_[v].atom = nodes_[v].atom == a_.tanh ? a_.fastTanh : a_.fastExp;
+        ++changed;
+        ++st_.approximated;
+        continue;
+      }
+      if (nodes_[v].atom != a_.sin || nodes_[v].nIn != 1) continue;
+      const uint32_t x = in(v, 0);
+      if (x == kNone || outT_[x].kind != Kind::Real) continue;
+      uint32_t turns = kNone;
+      const uint32_t mn = owner(x);
+      if (uses[x] == 1 && nodes_[mn].alive && !nodes_[mn].replaced && nodes_[mn].kind == NodeKind::Atom &&
+          nodes_[mn].atom == a_.mul && nodes_[mn].nIn == 2)
+        for (uint32_t k = 0; k < 2 && turns == kNone; ++k) {
+          const uint32_t kk = in(mn, k);
+          if (kk == kNone || in(mn, 1 - k) == kNone || nodes_[owner(kk)].kind != NodeKind::Const) continue;
+          const Constant& lit = consts_[nodes_[owner(kk)].payload];
+          if (lit.kind != Kind::Real) continue;
+          drv_[nodes_[mn].firstIn + k] =
+              literal(Constant::real(lit.value() * kTurnsPerRadian), hashMix(nodes_[v].key, 0x51E1), nodes_[v].origin);
+          turns = x;  // the product now is the phase in turns
+        }
+      if (turns == kNone) {
+        const uint32_t ins[2] = {x, literal(Constant::real(kTurnsPerRadian), hashMix(nodes_[v].key, 0x51E2), nodes_[v].origin)};
+        const uint32_t m = addNode(NodeKind::Atom, a_.mul, ins, 1, outT_[x], hashMix(nodes_[v].key, 0x51E3), nodes_[v].origin);
+        uses.resize(outT_.size(), 0);
+        turns = out(m);
+      }
+      drv_[nodes_[v].firstIn] = turns;
+      nodes_[v].atom = a_.sine;
       ++changed;
       ++st_.approximated;
     }

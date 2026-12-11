@@ -1708,3 +1708,23 @@ Rows above the bar, with the measured reason:
 Compile latency: the 12-module chain builds (interpreted image, JIT image, 300 warm blocks) in 53 – 141 ms. MO corpus:
 untouched (no optimiser change landed; tests/jit/test_math_corpus.cpp passes). Ship numbers not recorded (the shared
 machine's load: two other builds most of the run); the A/B above is interleaved per cell.
+
+### JF.2: the three rows over the bar (release, interleaved per cell; the machine loaded by two other builds: `none` swung 25 – 57 ns / frame between cells, so single cells are ±40 %)
+
+- **Transcendental tier** (optimise.h "Transcendental tiers", one pass with MO.2c's): audio-rate tanh → fast_tanh, sin →
+  sine of the phase in turns, per-sample-loop exp → fast_exp. Budget (tests/core/test_fast_math.cpp): a full-scale
+  1 kHz sine through tanh(4x) −133.6 dBFS peak error, −139.6 dB error energy; a sine oscillator −137.6 dBFS / −147.2 dB
+  (the exact float form's own error there −127.7 dBFS: the phase's float rounding). Saturator 1.3 – 2.4× → 0.45 – 0.91×
+  (one moving 16-voice cell 2.4×, its stock neighbour reading 25 against 40 in the cells beside it: noise); chain const
+  0.53 – 0.65 → 0.20 – 0.32×.
+- **Phase wraps** (optimise.h "Phase wraps"): frac(a + b) of a provably [0, 1) `a` → compare / subtract / select;
+  value-exact for b ∈ [0, 1). lfo const 1.3 – 1.8× → 0.85 – 1.27×, moving 0.65 – 0.81×; audio 1.45 – 3.4× (the rate is
+  an audio signal: frac(rate / sr) per frame beside the chain, where the stock phasor adds a 32-bit integer).
+- **Ramp mode per span** (ARCHITECTURE "Param ramps" run time): a span of units takes its ramp-mode copy only when one of
+  its own ramps moved; inline ramp reads are select(active, block, pattern) with no hold; display taps take no ramps.
+  A sampling profile of tone / moving (pq_sample_process) had paramRampHold at ≈ 7 % of the audio thread before (every
+  ramp of the instrument's chain held every block). tone moving 2.5 – 4.5× → 1.3 – 1.7×, follower 2.2 – 3.4× → 0.7 –
+  2.9×, svf moving 0.56 – 0.78 → 0.41 – 0.64×. What is left: the Math side's coefficient smoothing itself (two
+  per-voice param_ramp kernels a block, the select per read) where `follow` takes its time inputs unsmoothed, and with
+  16 voices a group in ramp mode never pairs (the two groups run one by one) — not removed: the smoothing is what keeps
+  a moving coefficient free of zipper noise.

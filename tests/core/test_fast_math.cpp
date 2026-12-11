@@ -6,6 +6,7 @@
 
 #include <immintrin.h>
 
+#include <algorithm>
 #include <bit>
 #include <cmath>
 #include <cstdint>
@@ -424,4 +425,50 @@ TEST_CASE("units: fastDbToGain and fastGainToDb" * doctest::test_suite("slow")) 
   CHECK(pq::fastGainToDb(1.0f) == 0.0f);
   CHECK(pq::fastGainToDb(0.0f) == -kInf);
   CHECK(std::isnan(pq::fastGainToDb(-1.0f)));
+}
+
+// JF.2 (graph/optimise.h "Transcendental tiers"): what the optimiser's audio-rate tier costs in sound, measured as a
+// render — a full-scale 1 kHz sine at 48 kHz (1 s) through tanh(4·x), and a 1 kHz sine oscillator written sin(2π·phase)
+// — each in the tier's form (fastTanh; the sine atom's fastSinPi(2·(p − round p))) and in the exact float form, both
+// against the double reference. The tier's error stays below −125 dBFS peak and −135 dB in energy relative to the
+// signal (inaudible: far below 24-bit dither, −144 dBFS being float32's own resolution at full scale), and within 4× of
+// the exact float form's own error.
+TEST_CASE("fast_math: transcendental tier budget (JF.2): tanh drive and sine oscillator renders against double") {
+  constexpr int kN = 48000;
+  constexpr double kTwoPi = 6.283185307179586476925;
+  auto db = [](double r) { return 20.0 * std::log10(std::max(r, 1e-30)); };
+  double tPeak = 0, tExactPeak = 0, tErr2 = 0, tSig2 = 0;
+  double sPeak = 0, sExactPeak = 0, sErr2 = 0, sSig2 = 0;
+  float phase = 0.0f;
+  const float inc = 1000.0f / 48000.0f;
+  for (int n = 0; n < kN; ++n) {
+    const float x = 4.0f * static_cast<float>(std::sin(kTwoPi * 1000.0 * n / 48000.0));
+    const double ref = std::tanh(static_cast<double>(x));
+    const double fast = pq::fastTanh(x), exact = std::tanh(x);
+    tPeak = std::max(tPeak, std::fabs(fast - ref));
+    tExactPeak = std::max(tExactPeak, std::fabs(exact - ref));
+    tErr2 += (fast - ref) * (fast - ref);
+    tSig2 += ref * ref;
+    // An oscillator's phase as the Math language accumulates it (float), the same phase for both forms.
+    const double sref = std::sin(kTwoPi * static_cast<double>(phase));
+    const float r = phase - std::nearbyint(phase);
+    const double sfast = pq::fastSinPi(r + r);
+    const double sexact = std::sin(6.2831853f * phase);
+    sPeak = std::max(sPeak, std::fabs(sfast - sref));
+    sExactPeak = std::max(sExactPeak, std::fabs(sexact - sref));
+    sErr2 += (sfast - sref) * (sfast - sref);
+    sSig2 += sref * sref;
+    phase = phase + inc;
+    phase -= std::floor(phase);
+  }
+  MESSAGE("tanh(4x): fast peak " << db(tPeak) << " dBFS (exact float " << db(tExactPeak) << "), error energy "
+                                 << db(std::sqrt(tErr2 / tSig2)) << " dB");
+  MESSAGE("sine: fast peak " << db(sPeak) << " dBFS (exact float " << db(sExactPeak) << "), error energy "
+                             << db(std::sqrt(sErr2 / sSig2)) << " dB");
+  CHECK(db(tPeak) < -125.0);
+  CHECK(db(std::sqrt(tErr2 / tSig2)) < -135.0);
+  CHECK(tPeak <= 4.0 * std::max(tExactPeak, 6e-8));
+  CHECK(db(sPeak) < -125.0);
+  CHECK(db(std::sqrt(sErr2 / sSig2)) < -135.0);
+  CHECK(sPeak <= 4.0 * std::max(sExactPeak, 6e-8));
 }
