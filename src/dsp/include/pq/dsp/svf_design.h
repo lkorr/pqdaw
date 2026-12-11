@@ -124,6 +124,15 @@ uint32_t svfPrototype(const SvfParams& p, SvfProto* out) noexcept;
 // The design: writes svfSectionCount() sections to `out` (room for kSvfMaxStages), returns the count. RT-safe.
 uint32_t svfDesign(const SvfParams& p, SvfSection* out) noexcept;
 
+// CX.2: the one section of a bandpass / notch / allpass cascade (`mode` one of them) for n lanes at once (cutoff and q
+// per lane, as SvfParams takes them), in AVX2 doubles: what svfDesign gives for those params (it calls this), each
+// lane's bits independent of the others'. The svf kernel designs a phaser's section every frame per voice. RT-safe.
+void svfUniformSections(SvfMode mode, SvfPrewarp prewarp, const double* cutoffHz, const double* q, uint32_t n,
+                        double sampleRate, SvfSection* out) noexcept;
+// The same sections' kernel coefficients (svfKernelCoefs of them, bit for bit, computed in the same vectors). RT-safe.
+void svfUniformCoefs(SvfMode mode, SvfPrewarp prewarp, const double* cutoffHz, const double* q, uint32_t n,
+                     double sampleRate, SvfKernelCoefs* out) noexcept;
+
 // The float coefficients the kernel runs for a section (rounded once from double). RT-safe.
 SvfKernelCoefs svfKernelCoefs(const SvfSection& s) noexcept;
 

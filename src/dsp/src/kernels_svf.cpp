@@ -135,12 +135,15 @@ inline const SvfSection& sectionAt(const SvfSection* secs, const LaneKey& k, uin
 }
 
 uint32_t designSections(const SvfState& st, const LaneKey& k, const Inputs& v, SvfSection* out) noexcept {
-  const bool uniform = uniformMode(k.mode);
-  const SvfParams p = svfParamsFromInputs(v.v[0], v.v[1], v.v[2], static_cast<float>(k.mode),
-                                          uniform ? 1.0f : static_cast<float>(k.stages),
+  if (uniformMode(k.mode)) {  // CX.2: the one section (svfDesign's, the vector design frameCoefs batches)
+    const double fc = v.v[0], q = v.v[1];
+    svfUniformSections(k.mode, k.prewarp, &fc, &q, 1, st.sampleRate[0], out);
+    const uint32_t n = svfSectionCount(k.mode, k.stages);
+    return n < k.count ? n : k.count;
+  }
+  const SvfParams p = svfParamsFromInputs(v.v[0], v.v[1], v.v[2], static_cast<float>(k.mode), static_cast<float>(k.stages),
                                           k.prewarp == SvfPrewarp::Bilinear ? 1.0f : 0.0f, st.sampleRate[0]);
-  const uint32_t n = uniform ? svfSectionCount(k.mode, k.stages) : svfDesign(p, out);
-  if (uniform) (void)svfDesign(p, out);
+  const uint32_t n = svfDesign(p, out);
   return n < k.count ? n : k.count;
 }
 
@@ -150,7 +153,9 @@ uint32_t designSections(const SvfState& st, const LaneKey& k, const Inputs& v, S
 // CP.1: `nc` the coefficient sections the call keeps current: 1 in a call whose lanes all run uniform cascades (every
 // section is section 0: the cascade reads section 0's coefficients for all of them), else all. A new key writes all.
 template <uint32_t L>
-__declspec(noinline) void designExact(SvfState& st, uint32_t l, const LaneKey& k, const Inputs& v, uint32_t nc) noexcept {
+// CX.2: `pre` (a uniform key): its section's coefficients, designed already (frameCoefs designs a frame's lanes at once).
+__declspec(noinline) void designExact(SvfState& st, uint32_t l, const LaneKey& k, const Inputs& v, uint32_t nc,
+                                     const SvfKernelCoefs* pre = nullptr) noexcept {
   using Ly = Layout<L>;
   const bool newKey = st.key[l] != k.key;
   const uint32_t upto = newKey ? st.sections[0] : std::min(k.count, nc);
@@ -164,14 +169,23 @@ __declspec(noinline) void designExact(SvfState& st, uint32_t l, const LaneKey& k
   }
   if (!copied) {
     SvfSection secs[kSvfMaxStages];
-    const uint32_t n = designSections(st, k, v, secs);
     if (uniformMode(k.mode)) {  // CP.1: one section, converted once
-      const SvfKernelCoefs c = svfKernelCoefs(secs[0]);
+      uint32_t n = svfSectionCount(k.mode, k.stages);
+      n = n < k.count ? n : k.count;
+      SvfKernelCoefs c;
+      if (pre != nullptr) {
+        c = *pre;
+      } else {
+        const double fc = v.v[0], q = v.v[1];
+        svfUniformCoefs(k.mode, k.prewarp, &fc, &q, 1, st.sampleRate[0], &c);
+      }
       for (uint32_t s = 0, m = newKey ? n : std::min(n, nc); s < m; ++s) writeCoefs<L>(st, s, l, c);
+      for (uint32_t s = n; s < upto; ++s) writeCoefs<L>(st, s, l, SvfKernelCoefs{});
     } else {
+      const uint32_t n = designSections(st, k, v, secs);
       for (uint32_t s = 0; s < n; ++s) writeCoefs<L>(st, s, l, svfKernelCoefs(secs[s]));
+      for (uint32_t s = n; s < upto; ++s) writeCoefs<L>(st, s, l, SvfKernelCoefs{});
     }
-    for (uint32_t s = n; s < upto; ++s) writeCoefs<L>(st, s, l, SvfKernelCoefs{});
   }
   if (newKey) {
     for (uint32_t s = 0; s < upto; ++s)
@@ -674,6 +688,32 @@ struct Svf {
       for (uint32_t i = 0; i < 3; ++i) S::store(const_cast<float*>(designed[i]), S::select(advM, v[i], S::load(designed[i])));
       S::storeu32(st.exact, S::andi(S::loadu32(st.exact), S::asI(S::bnot(advM))));
     }
+    // CX.2: a uniform call (nc = 1) designs the section of every lane about to design exactly at once (AVX2 doubles,
+    // four lanes a vector, those with the first one's mode and prewarp; each lane's bits as if alone): a phaser whose
+    // voices each move their own cutoff designs every voice every frame.
+    alignas(32) SvfKernelCoefs pre[L];
+    uint32_t preMask = 0;
+    if constexpr (L > 1) {
+      const uint32_t need = evt & ~done & ~follow;
+      if (nc == 1 && (need & (need - 1)) != 0) {
+        const uint32_t l0 = static_cast<uint32_t>(std::countr_zero(need));
+        alignas(32) double fc[8], q[8];
+        uint32_t idx[8], n = 0;
+        for (uint32_t m = need; m != 0; m &= m - 1) {
+          const uint32_t l = static_cast<uint32_t>(std::countr_zero(m));
+          if (keys[l].mode != keys[l0].mode || keys[l].prewarp != keys[l0].prewarp) continue;
+          fc[n] = vv[0][l];
+          q[n] = vv[1][l];
+          idx[n++] = l;
+        }
+        SvfKernelCoefs c[8];
+        svfUniformCoefs(keys[l0].mode, keys[l0].prewarp, fc, q, n, st.sampleRate[0], c);
+        for (uint32_t i = 0; i < n; ++i) {
+          pre[idx[i]] = c[i];
+          preMask |= 1u << idx[i];
+        }
+      }
+    }
     // The lanes that do not follow first (in lane order, as before: a design may copy lane l − 1's exact design, which
     // a lane about to follow still holds consistently with its recorded inputs), then every follow at once.
     for (uint32_t m = (evt | done) & ~follow; m != 0; m &= m - 1) {
@@ -681,7 +721,7 @@ struct Svf {
       if ((done & (1u << l)) != 0) {
         openSegment<L>(st, l, keys[l], inputs(l), true, nc);
       } else {
-        designExact<L>(st, l, keys[l], inputs(l), nc);
+        designExact<L>(st, l, keys[l], inputs(l), nc, (preMask >> l) & 1u ? &pre[l] : nullptr);
         openSegment<L>(st, l, keys[l], inputs(l), false, nc);
       }
     }

@@ -6,6 +6,7 @@
 //   svf/lowpass s1 bilinear      the same with the bilinear prewarp (identical per-sample cost: only designs differ)
 //   svf/<mode> s<N> audio cutoff the cutoff at audio rate, a curved sweep (an exponential per call: no two frames on a
 //                                line, so every frame designs): matched / bilinear, 1 and 8 stages: a modulated filter
+//                                (CX.2: allpass s32 — a phaser — and bandpass s4: a uniform cascade, one section a design)
 //   svf/<mode> s<N> ramp         EQ.1b: a knob drag's param ramp (the cutoff a triangle 1 → 2 kHz → 1 kHz, linear,
 //                                960 frames = 20 ms each way, continuing across calls; 8 lanes: the same ramp in every
 //                                lane, as a poly synth's filter knob): matched, 1 and 8 stages
@@ -153,6 +154,8 @@ void addSvfBenches(pq::bench::Runner& runner) {
     benchSvf(runner, 0, 8, prewarp, Drive::Audio);
     benchSvf(runner, 4, 1, prewarp, Drive::Audio);
     benchSvf(runner, 5, 1, prewarp, Drive::Audio);
+    benchSvf(runner, 7, 32, prewarp, Drive::Audio);  // CX.2: a phaser (uniform cascade: one section designed per frame)
+    benchSvf(runner, 2, 4, prewarp, Drive::Audio);
   }
   for (uint32_t mode : {0u, 4u, 5u}) benchSvf(runner, mode, 1, 0, Drive::Ramp);
   benchSvf(runner, 0, 8, 0, Drive::Ramp);

@@ -2,6 +2,8 @@
 
 #include "pq/dsp/svf_design.h"
 
+#include <immintrin.h>
+
 #include <algorithm>
 #include <cmath>
 #include <numbers>
@@ -313,12 +315,164 @@ uint32_t protos(const Clean& c, SvfProto* out) noexcept {
 
 uint32_t svfPrototype(const SvfParams& in, SvfProto* out) noexcept { return protos(sanitise(in), out); }
 
+// ---- CX.2: the uniform section, four lanes per AVX2 double vector ---------------------------------------------------
+// The section of a bandpass / notch / allpass cascade (protos' one prototype, then matched or bilinear) in the formulas
+// of sanitise, matchedPoles, matched and bilinear, with SVML's expm1 / sincos / tan: each lane's result depends on that
+// lane's inputs only, so a call of 1 lane or 8 — and svfDesign, which calls it too — give the same bits. The three
+// cases (matched with complex poles, matched with real ones, bilinear) are computed for the lanes that need them and
+// blended.
+namespace {
+using V = __m256d;
+inline V set1(double v) noexcept { return _mm256_set1_pd(v); }
+inline V add(V a, V b) noexcept { return _mm256_add_pd(a, b); }
+inline V sub(V a, V b) noexcept { return _mm256_sub_pd(a, b); }
+inline V mul(V a, V b) noexcept { return _mm256_mul_pd(a, b); }
+inline V dvd(V a, V b) noexcept { return _mm256_div_pd(a, b); }
+inline V neg(V a) noexcept { return _mm256_xor_pd(a, set1(-0.0)); }
+inline V pick(V m, V a, V b) noexcept { return _mm256_blendv_pd(b, a, m); }  // m ? a : b
+inline int bitsOf(V m) noexcept { return _mm256_movemask_pd(m); }
+inline V allOnes() noexcept { return _mm256_castsi256_pd(_mm256_set1_epi64x(-1)); }
+
+struct Uni4 {
+  V g, k, cHp, cBp, cLp;
+};
+
+Uni4 uniform4(SvfMode mode, bool matchedPrewarp, V fc, V q, double sr) noexcept {
+  const V one = set1(1.0), zero = _mm256_setzero_pd(), four = set1(4.0);
+  // sanitise: NaN → 1000 Hz / √½, else the clamps
+  fc = pick(_mm256_cmp_pd(fc, fc, _CMP_UNORD_Q), set1(1000.0), _mm256_min_pd(_mm256_max_pd(fc, set1(1e-3)), set1(0.49 * sr)));
+  q = pick(_mm256_cmp_pd(q, q, _CMP_UNORD_Q), set1(kSqrtHalf), _mm256_min_pd(_mm256_max_pd(q, set1(0.01)), set1(100.0)));
+  const V w0 = dvd(mul(set1(2.0 * kPi), fc), set1(sr));
+  const V lin = matchedPrewarp ? _mm256_cmp_pd(w0, set1(kMatchedMin), _CMP_LT_OQ) : allOnes();
+  const V invQ = dvd(one, q);
+  Uni4 r{zero, zero, zero, zero, zero};
+  if (bitsOf(lin) != 0) {  // bilinear: g = tan(ω0 / 2), the prototype's mix
+    r.g = _mm256_tan_pd(mul(set1(0.5), w0));
+    r.k = invQ;
+    r.cHp = mode == SvfMode::Bandpass ? zero : one;
+    r.cLp = mode == SvfMode::Bandpass ? zero : one;
+    r.cBp = mode == SvfMode::Bandpass ? invQ : mode == SvfMode::Allpass ? neg(invQ) : zero;
+    if (bitsOf(lin) == 0xF) return r;
+  }
+  // matched: the impulse-invariant poles, complex (damping z < 1) or real
+  const V wp = w0;
+  const V z = dvd(one, mul(set1(2.0), q));
+  const V cplx = _mm256_cmp_pd(z, one, _CMP_LT_OQ);
+  V P = one, M = one, a2 = zero, omA2 = zero;
+  if (bitsOf(_mm256_andnot_pd(lin, cplx)) != 0) {
+    const V om = neg(_mm256_expm1_pd(neg(mul(z, wp))));
+    const V e = sub(one, om);
+    const V th = mul(wp, _mm256_sqrt_pd(sub(one, mul(z, z))));
+    V ch;
+    const V sh = _mm256_sincos_pd(&ch, mul(set1(0.5), th));
+    const V om2 = mul(om, om), e4 = mul(four, e);
+    P = add(om2, mul(mul(e4, sh), sh));
+    M = add(om2, mul(mul(e4, ch), ch));
+    a2 = mul(e, e);
+    omA2 = mul(om, add(one, e));
+  }
+  if (bitsOf(_mm256_andnot_pd(lin, _mm256_andnot_pd(cplx, allOnes()))) != 0) {
+    const V s = _mm256_sqrt_pd(_mm256_max_pd(sub(mul(z, z), one), zero));
+    const V zs = add(z, s);
+    const V m1 = _mm256_expm1_pd(neg(dvd(wp, zs))), m2 = _mm256_expm1_pd(neg(mul(zs, wp)));
+    const V p1 = add(one, m1), p2 = add(one, m2);
+    P = pick(cplx, P, mul(m1, m2));
+    M = pick(cplx, M, mul(add(one, p1), add(one, p2)));
+    a2 = pick(cplx, a2, mul(p1, p2));
+    omA2 = pick(cplx, omA2, neg(add(add(m1, m2), mul(m1, m2))));
+  }
+  const V g = _mm256_sqrt_pd(dvd(P, M));
+  const V gM = mul(g, M);
+  const V k = dvd(mul(set1(2.0), omA2), gM);
+  V cHp = one, cBp = neg(k), cLp = one;  // allpass: the mirrored poles, |H| = 1
+  if (mode != SvfMode::Allpass) {
+    V ch;
+    const V sh = _mm256_sincos_pd(&ch, mul(set1(0.5), wp));
+    const V f1 = mul(sh, sh), f0 = mul(ch, ch);
+    if (mode == SvfMode::Notch) {  // zeros on the unit circle at ωp, unity at DC
+      cBp = zero;
+      cHp = mul(dvd(P, M), dvd(f0, f1));
+    } else {  // bandpass: zero at DC, unity maximum at ωp
+      const V f2 = mul(mul(four, f0), f1);
+      const V A0 = mul(P, P), A1 = mul(M, M), A2 = mul(set1(-4.0), a2);
+      const V Aw = add(add(mul(A0, f0), mul(A1, f1)), mul(A2, f2));
+      const V R2 = add(add(neg(A0), A1), mul(mul(four, sub(f0, f1)), A2));
+      const V B2 = dvd(sub(Aw, mul(R2, f1)), mul(mul(four, f1), f1));
+      const V B1 = _mm256_max_pd(add(R2, mul(mul(four, sub(f1, f0)), B2)), zero);
+      cLp = zero;
+      cHp = dvd(_mm256_sqrt_pd(B1), M);
+      cBp = dvd(mul(set1(2.0), _mm256_sqrt_pd(_mm256_max_pd(add(B2, mul(set1(0.25), B1)), zero))), gM);
+    }
+  }
+  r.g = pick(lin, r.g, g);
+  r.k = pick(lin, r.k, k);
+  r.cHp = pick(lin, r.cHp, cHp);
+  r.cBp = pick(lin, r.cBp, cBp);
+  r.cLp = pick(lin, r.cLp, cLp);
+  return r;
+}
+}  // namespace
+
+void svfUniformSections(SvfMode mode, SvfPrewarp prewarp, const double* cutoffHz, const double* q, uint32_t n,
+                        double sampleRate, SvfSection* out) noexcept {
+  const double sr = std::isfinite(sampleRate) && sampleRate > 0.0 ? sampleRate : 48000.0;
+  const bool matchedPrewarp = prewarp != SvfPrewarp::Bilinear;
+  for (uint32_t b = 0; b < n; b += 4) {
+    alignas(32) double f[4], qq[4];
+    for (uint32_t i = 0; i < 4; ++i) {
+      const uint32_t l = b + i < n ? b + i : b;  // past the end: a copy of the block's first lane
+      f[i] = cutoffHz[l];
+      qq[i] = q[l];
+    }
+    const Uni4 r = uniform4(mode, matchedPrewarp, _mm256_load_pd(f), _mm256_load_pd(qq), sr);
+    alignas(32) double g[4], k[4], hp[4], bp[4], lp[4];
+    _mm256_store_pd(g, r.g);
+    _mm256_store_pd(k, r.k);
+    _mm256_store_pd(hp, r.cHp);
+    _mm256_store_pd(bp, r.cBp);
+    _mm256_store_pd(lp, r.cLp);
+    for (uint32_t i = 0; i < 4 && b + i < n; ++i) out[b + i] = SvfSection{g[i], k[i], hp[i], bp[i], lp[i], 0.0};
+  }
+}
+
+void svfUniformCoefs(SvfMode mode, SvfPrewarp prewarp, const double* cutoffHz, const double* q, uint32_t n,
+                     double sampleRate, SvfKernelCoefs* out) noexcept {
+  const double sr = std::isfinite(sampleRate) && sampleRate > 0.0 ? sampleRate : 48000.0;
+  const bool matchedPrewarp = prewarp != SvfPrewarp::Bilinear;
+  for (uint32_t b = 0; b < n; b += 4) {
+    alignas(32) double f[4], qq[4];
+    for (uint32_t i = 0; i < 4; ++i) {
+      const uint32_t l = b + i < n ? b + i : b;
+      f[i] = cutoffHz[l];
+      qq[i] = q[l];
+    }
+    const Uni4 r = uniform4(mode, matchedPrewarp, _mm256_load_pd(f), _mm256_load_pd(qq), sr);
+    // svfKernelCoefs' arithmetic, operation for operation (a uniform section is never the identity)
+    const V gk = mul(r.g, add(r.g, r.k));
+    const V a1 = dvd(set1(1.0), add(set1(1.0), gk));
+    const V b1 = mul(mul(set1(2.0), r.g), a1);
+    alignas(16) float c[6][4];
+    _mm_store_ps(c[0], _mm256_cvtpd_ps(mul(mul(set1(-2.0), gk), a1)));
+    _mm_store_ps(c[1], _mm256_cvtpd_ps(b1));
+    _mm_store_ps(c[2], _mm256_cvtpd_ps(mul(b1, r.g)));
+    _mm_store_ps(c[3], _mm256_cvtpd_ps(add(r.cHp, _mm256_setzero_pd())));
+    _mm_store_ps(c[4], _mm256_cvtpd_ps(mul(set1(0.5), sub(r.cBp, mul(r.k, r.cHp)))));
+    _mm_store_ps(c[5], _mm256_cvtpd_ps(mul(set1(0.5), sub(r.cLp, r.cHp))));
+    for (uint32_t i = 0; i < 4 && b + i < n; ++i) out[b + i] = SvfKernelCoefs{c[0][i], c[1][i], c[2][i], c[3][i], c[4][i], c[5][i]};
+  }
+}
+
 uint32_t svfDesign(const SvfParams& in, SvfSection* out) noexcept {
   Clean c = sanitise(in);
   // CP.1: bandpass, notch and allpass cascades repeat one prototype (no Butterworth spread): one section is designed
-  // and copied (a deep allpass whose cutoff moves at audio rate, a phaser, is designed every frame).
+  // and copied (a deep allpass whose cutoff moves at audio rate, a phaser, is designed every frame). CX.2: by the
+  // vector design the svf kernel runs (svfUniformSections), so that both give the same bits.
   const uint32_t total = c.n;
-  if (c.mode == SvfMode::Bandpass || c.mode == SvfMode::Notch || c.mode == SvfMode::Allpass) c.n = std::min(c.n, 1u);
+  if (c.mode == SvfMode::Bandpass || c.mode == SvfMode::Notch || c.mode == SvfMode::Allpass) {
+    svfUniformSections(c.mode, in.prewarp, &in.cutoffHz, &in.q, 1, in.sampleRate, out);
+    for (uint32_t k = 1; k < total; ++k) out[k] = out[0];
+    return total;
+  }
   SvfProto pr[kSvfMaxStages];  // aggregates: no initialisation cost
   const uint32_t n = protos(c, pr);
   const bool gainMode = c.mode == SvfMode::Bell || c.mode == SvfMode::LowShelf || c.mode == SvfMode::HighShelf;
