@@ -125,7 +125,6 @@ TEST_CASE("MO.2a Math corpus: every program at its knobs' edges is as stable opt
   off.reassociateLoops = false;
   off.mergeDelays = false;
   off.approximateLoops = false;
-  off.approximateAudio = false;  // JF.1
   auto run = [&](const mo::Program& p, const graph::OptimiseOptions& oo) {
     const graph::Schedule s = mo::scheduleOf(mo::patchText(p, mo::Regime::Const, false), oo);
     jit::CompileOptions jo;

@@ -219,7 +219,6 @@ public:
       refineRates();
     }
     if (opt_.approximateLoops) approximateLoops();
-    if (opt_.approximateAudio && approximateAudio() > 0) eliminateDead();  // (a literal factor divided by 2π: the old one)
     if (opt_.fuseMulAdd && fuse() > 0) eliminateDead();
     if (Status s = checkChannels(); !s) return s.error();
     TypedPatch out = emit();
@@ -1747,61 +1746,6 @@ private:
       if (w.atom != a_.tanh && w.atom != a_.exp) continue;
       if (w.nOut != 1 || outT_[out(v)].rate != Rate::Audio) continue;
       w.atom = w.atom == a_.tanh ? a_.fastTanh : a_.fastExp;
-      ++changed;
-      ++st_.approximated;
-    }
-    return changed;
-  }
-
-  // ---- pass 2d (JF.1): the transcendental tier of audio-rate values -------------------------------------------------
-  // optimise.h "Transcendental tiers". An exact tanh or sin whose value is audio rate runs every frame: an SVML call
-  // per 8 frames (global) or per frame (a voice group: the call clobbers every vector register of a fused voice loop).
-  // tanh → fast_tanh (4e-7 absolute, total); sin(x) → sine(x / 2π): the oscillators' sine, which reduces its phase
-  // exactly whatever its range and is within 1.5e-7 of sin(2π·phase) — where x is a product with a literal factor
-  // read only here (sin(2π·A), sin(k·A)), the factor is divided by 2π instead (one rounding of k / 2π, in double), else
-  // one multiply by 1 / 2π is inserted. Param / const values stay exact (once per block; Control regions).
-  uint32_t approximateAudio() {
-    const auto n0 = static_cast<uint32_t>(nodes_.size());
-    std::vector<uint32_t> uses(outT_.size(), 0);
-    for (uint32_t v = 0; v < n0; ++v)
-      if (nodes_[v].alive)
-        for (uint32_t i = 0; i < nodes_[v].nIn; ++i)
-          if (const uint32_t d = in(v, i); d != kNone) ++uses[d];
-    constexpr double kTurnsPerRadian = 0.15915494309189533577;  // 1 / 2π
-    uint32_t changed = 0;
-    for (uint32_t v = 0; v < n0; ++v) {
-      if (!nodes_[v].alive || nodes_[v].replaced || nodes_[v].kind != NodeKind::Atom || nodes_[v].nOut != 1) continue;
-      if (outT_[out(v)].rate != Rate::Audio) continue;
-      if (nodes_[v].atom == a_.tanh) {
-        nodes_[v].atom = a_.fastTanh;
-        ++changed;
-        ++st_.approximated;
-        continue;
-      }
-      if (nodes_[v].atom != a_.sin || nodes_[v].nIn != 1) continue;
-      const uint32_t x = in(v, 0);
-      if (x == kNone || outT_[x].kind != Kind::Real) continue;
-      uint32_t turns = kNone;
-      const uint32_t mn = owner(x);
-      if (uses[x] == 1 && nodes_[mn].alive && !nodes_[mn].replaced && nodes_[mn].kind == NodeKind::Atom &&
-          nodes_[mn].atom == a_.mul && nodes_[mn].nIn == 2)
-        for (uint32_t k = 0; k < 2 && turns == kNone; ++k) {
-          const uint32_t kk = in(mn, k);
-          if (kk == kNone || in(mn, 1 - k) == kNone || nodes_[owner(kk)].kind != NodeKind::Const) continue;
-          const Constant& lit = consts_[nodes_[owner(kk)].payload];
-          if (lit.kind != Kind::Real) continue;
-          drv_[nodes_[mn].firstIn + k] =
-              literal(Constant::real(lit.value() * kTurnsPerRadian), hashMix(nodes_[v].key, 0x51E1), nodes_[v].origin);
-          turns = x;  // the product now is the phase in turns
-        }
-      if (turns == kNone) {
-        const uint32_t ins[2] = {x, literal(Constant::real(kTurnsPerRadian), hashMix(nodes_[v].key, 0x51E2), nodes_[v].origin)};
-        const uint32_t m = addNode(NodeKind::Atom, a_.mul, ins, 1, outT_[x], hashMix(nodes_[v].key, 0x51E3), nodes_[v].origin);
-        uses.resize(outT_.size(), 0);
-        turns = out(m);
-      }
-      drv_[nodes_[v].firstIn] = turns;
-      nodes_[v].atom = a_.sine;
       ++changed;
       ++st_.approximated;
     }

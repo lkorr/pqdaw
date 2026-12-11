@@ -7,8 +7,10 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <string>
+#include <thread>
 
 #include "../../bench/meta_math_corpus/meta_math_corpus.h"
 #include "pq/core/denormal_guard.h"
@@ -29,7 +31,10 @@ Diff compare(const Pair& p, Regime r, uint32_t voices) {
   DenormalGuard dg;
   Rig stock(p, Side::Stock, r, voices), meta(p, Side::Meta, r, voices);
   Diff d;
-  for (int i = 0; i < 20000; ++i) {
+  // Until both swapped to their JIT images (the compiles run on the background compiler: wall clock, up to 60 s on a
+  // loaded machine), a block every 2 ms meanwhile — few blocks, so the LFO's float phase drifts no further than needed.
+  const auto t0 = std::chrono::steady_clock::now();
+  while (std::chrono::steady_clock::now() - t0 < std::chrono::seconds(60)) {
     const bool a = stock.jitReady(), b = meta.jitReady();
     if (a && b) {
       d.ready = true;
@@ -37,6 +42,7 @@ Diff compare(const Pair& p, Regime r, uint32_t voices) {
     }
     stock.run();
     meta.run();
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
   }
   for (int i = 0; i < 100; ++i) stock.run(), meta.run();  // past the swap's crossfade
   double maxDiff = 0.0;

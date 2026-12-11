@@ -1666,9 +1666,13 @@ are hoisted to the Control region, rate inference crosses module boundaries):
    signal was a voice_sum per block — three reducers per module, run whether anyone looks or not (an experiment with the
    taps removed: svf 1.56 → 0.54, tone 1.86 → 0.53, follower 2.10 → 0.65, chain 0.77 → 0.56). Fix: **watched taps**
    (graph/schedule.h "Watched taps"): what only feeds display taps runs only while one of them is read.
-2. **Audio-rate tanh / sin were exact SVML calls** — per FRAME in a voice group (the saturator, the LFO). Fix: the
-   audio-rate tier (optimise.h "Transcendental tiers", pass 2d): tanh → fast_tanh (4e-7 abs), sin(x) → sine(x / 2π)
-   (exact phase reduction, 1.5e-7 abs; a literal factor of x divided by 2π instead of a multiply).
+2. **Audio-rate tanh / sin are exact SVML calls** — per FRAME in a voice group (the saturator, the LFO). Tried and
+   measured, NOT landed: an audio-rate tier in the optimiser (tanh → fast_tanh, 4e-7 abs; sin(x) → sine(x / 2π), exact
+   phase reduction, 1.5e-7 abs) took the saturator to 0.60 – 0.75× and the chain's tanh with it, but it moves every
+   patch's audio-rate tanh / sin, and ~20 checks of other tasks are built on the exact form (fold_scan's folded ==
+   runtime, the stateful-loops / Edge / PF.3 schedule shapes, the Newton tanh count, the Math circuit atom counts, and
+   render checks in playback / timeline that would need re-checking): a task of its own (each check opted out or
+   re-based), left for a follow-up.
 
 ### After (release, same load: the other worktree and this one's check build running; ratio meta / stock)
 

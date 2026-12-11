@@ -61,7 +61,6 @@ void compileWith(Compiled& c, std::string_view src, ScheduleOptions so, Edit&& e
   REQUIRE_MESSAGE(inf.ok(), diagText(inf.diagnostics, c.text));
   OptimiseOptions oo;
   oo.sampleRate = 48000.0;
-  oo.approximateAudio = false;  // JF.1: these schedules are of the ops as written (an exact tanh is a call)
   auto opt = optimise(std::move(inf.typed), oo);
   REQUIRE_MESSAGE(opt.ok(), (opt.ok() ? std::string() : opt.error().message));
   c.typed = std::move(opt.value());
