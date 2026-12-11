@@ -63,6 +63,7 @@ struct RunEntry {
   uint64_t builtFrame = 0;  // atlas frame of the build (an incomplete run is rebuilt on a later frame)
   uint32_t pageMask = 0;    // atlas pages the glyphs sit on
   uint32_t visibleBytes = 0;
+  uint64_t usedFrame = 0;   // AU.2: the atlas frame it was last served in (beginFrame evicts the old ones)
   bool incomplete = false;  // a glyph was dropped (every atlas page in use this frame)
   bool truncated = false;
 };
@@ -93,10 +94,15 @@ struct RunEq {
   }
 };
 
-// Truncated runs live in the same cache under (font | kTruncatedKey, utf8 + 4 bytes of maxWidth). Font ids are
-// small indices, so the two key spaces never meet; within truncated keys equal length implies the width bytes
-// sit at the same position, so equal keys mean equal (string, width).
-constexpr FontId kTruncatedKey = 0x80000000u;
+// AU.2: a truncation is the plain run of prefix + "…" (in the run cache like any text); per (font, text) the cut
+// remembers which prefix and the range of widths it answers, so a label whose width changes every frame (a zoom)
+// reshapes only when its cut moves.
+struct Cut {
+  int32_t lo = 0, hi = -1;    // the widths this cut answers (lo: its own advance; hi: the next longer one's - 1)
+  uint32_t bytes = 0;         // the prefix shown (kNoCut: not even "…" fits)
+  uint64_t usedFrame = 0;
+};
+constexpr uint32_t kNoCut = UINT32_MAX;
 constexpr std::string_view kEllipsis = "\xE2\x80\xA6";  // U+2026
 
 const FontMetrics kNoMetrics{};
@@ -188,8 +194,10 @@ struct TextSystem::Impl {
   std::vector<Font> fonts;
   std::unordered_map<uint64_t, GlyphSlot> glyphs;  // (font << 32) | glyph id
   std::unordered_map<RunKey, RunEntry, RunHash, RunEq> runs;
-  std::string keyScratch;  // truncated-run lookup key (reused: no allocation once grown)
-  std::string textScratch;  // prefix + "…" while truncating
+  std::unordered_map<RunKey, Cut, RunHash, RunEq> cuts;  // AU.2: shapeTruncated's cut per (font, text)
+  RunEntry noneFits;        // the truncation when not even "…" fits (no glyphs, one stop)
+  std::string keyScratch;   // prefix + "…" of the cut served (reused: no allocation once grown)
+  std::string textScratch;  // prefix + "…" while finding the cut
   Stats stats;
   bool reportedFull = false;
 
@@ -311,6 +319,7 @@ struct TextSystem::Impl {
   // glyph to a full atlas in an earlier frame. Otherwise its pages are touched for this frame.
   bool stale(RunEntry& e) {
     Atlas& a = *atlas;
+    e.usedFrame = a.frame();
     if (e.incomplete | (e.epoch != a.evictions())) [[unlikely]]
       return staleSlow(e);
     a.touchMask(e.pageMask);
@@ -335,9 +344,9 @@ struct TextSystem::Impl {
     return round26(pen);
   }
 
-  // Builds the truncated form of `utf8` (whose run `full` is wider than maxWidth) into `out`: the longest
-  // cluster prefix (trailing spaces dropped) whose prefix + "…" fits.
-  void buildTruncated(RunEntry& out, FontId fid, std::string_view utf8, int32_t maxWidth, const RunEntry& full) {
+  // The cut of `utf8` (whose run `full` is wider than maxWidth): the longest cluster prefix (trailing spaces dropped)
+  // whose prefix + "…" fits, and the widths that keep that answer.
+  Cut findCut(FontId fid, std::string_view utf8, int32_t maxWidth, const RunEntry& full) {
     const int32_t ellipsis = shapeEntry(fid, kEllipsis).advance;
     const ptrdiff_t clusters = static_cast<ptrdiff_t>(full.carets.size()) - 1;  // the stops before the end stop
     auto cutAt = [&](ptrdiff_t c) {
@@ -345,53 +354,55 @@ struct TextSystem::Impl {
       while (cut > 0 && utf8[cut - 1] == ' ') --cut;  // "Hello …" → "Hello…"
       return cut;
     };
-    auto fits = [&](uint32_t cut) {
+    auto width = [&](uint32_t cut) {
       textScratch.assign(utf8.substr(0, cut));
       textScratch.append(kEllipsis);
-      return widthOf(fid, textScratch) <= maxWidth;
+      return widthOf(fid, textScratch);
     };
+    Cut out;
+    out.bytes = kNoCut;
+    out.lo = INT32_MIN;
+    int32_t failW = ellipsis;  // the width of the next longer candidate (it does not fit)
     // Estimate from the full run (stop c's x is the width of the prefix before it), then correct by shaping
     // the candidates: kerning against the ellipsis can move the answer by a cluster either way.
     ptrdiff_t c = clusters - 1;
     while (c >= 0 && full.carets[static_cast<size_t>(c)].x + ellipsis > maxWidth) --c;
-    uint32_t best = UINT32_MAX;
-    if (c >= 0 && fits(cutAt(c))) {
-      best = cutAt(c);
-      for (; c + 1 < clusters; ++c) {
-        const uint32_t next = cutAt(c + 1);
-        if (next != best && !fits(next)) break;
-        best = next;
-      }
-    } else {
-      while (--c >= 0)
-        if (fits(cutAt(c))) {
-          best = cutAt(c);
-          break;
+    if (c >= 0) {
+      const uint32_t first = cutAt(c);
+      const int32_t w = width(first);
+      if (w <= maxWidth) {
+        out.bytes = first;
+        out.lo = w;
+        failW = full.advance;  // every longer candidate fits: the next answer is the whole text
+        for (; c + 1 < clusters; ++c) {
+          const uint32_t next = cutAt(c + 1);
+          if (next == out.bytes) continue;
+          const int32_t nw = width(next);
+          if (nw > maxWidth) {
+            failW = nw;
+            break;
+          }
+          out.bytes = next;
+          out.lo = nw;
         }
+      } else {
+        failW = w;
+        while (--c >= 0) {
+          const uint32_t cut = cutAt(c);
+          const int32_t cw = width(cut);
+          if (cw <= maxWidth) {
+            out.bytes = cut;
+            out.lo = cw;
+            break;
+          }
+          failW = cw;
+        }
+      }
     }
-    if (best != UINT32_MAX) {
-      textScratch.assign(utf8.substr(0, best));
-      textScratch.append(kEllipsis);
-      buildRun(out, fid, textScratch);
-      out.truncated = true;
-      out.visibleBytes = best;
-      return;
-    }
-    // Not even "…" fits.
-    out.glyphs.clear();
-    out.carets.clear();
-    out.carets.push_back({0, 0});
-    out.advance = 0;
-    out.pageMask = 0;
-    out.incomplete = false;
-    out.truncated = true;
-    out.visibleBytes = 0;
-    out.epoch = atlas->evictions();
-    out.builtFrame = atlas->frame();
+    out.hi = failW - 1;
+    return out;
   }
 
-  // The hit path stays small (lookup, two compares, one store); rebuilds and misses are out of line so
-  // their stack frames and inlined shaping code do not tax every cached draw (measured: +12 ns/label).
   RunEntry& shapeEntry(FontId fid, std::string_view utf8) {
     ++stats.shapeCalls;
     auto it = runs.find(RunView{fid, utf8});
@@ -415,6 +426,7 @@ struct TextSystem::Impl {
     auto [pos, inserted] = runs.emplace(RunKey{fid, std::string(utf8)}, RunEntry{});
     (void)inserted;
     buildRun(pos->second, fid, utf8);
+    pos->second.usedFrame = atlas->frame();
     return pos->second;
   }
 };
@@ -429,6 +441,8 @@ Result<std::unique_ptr<TextSystem>> TextSystem::create(std::shared_ptr<Atlas> at
   t->impl_->buf = hb_buffer_create();
   if (!hb_buffer_allocation_successful(t->impl_->buf)) return Error{ErrorCode::Device, "hb_buffer_create failed", {}};
   t->impl_->atlas = std::move(atlas);
+  t->impl_->noneFits.carets.push_back({0, 0});
+  t->impl_->noneFits.truncated = true;
   return t;
 }
 
@@ -503,11 +517,20 @@ const FontMetrics& TextSystem::metrics(FontId font) const noexcept {
 }
 
 void TextSystem::beginFrame() {
-  if (impl_->runs.size() > kMaxCachedRuns) {
-    impl_->runs.clear();
-    ++impl_->stats.cacheFlushes;
+  Impl& im = *impl_;
+  if (im.runs.size() > kMaxCachedRuns) {
+    // AU.2: the runs not served in the last kKeepFrames frames go first (a readout's churn), so the labels on screen
+    // are not all reshaped in one frame; only when that is not enough is the cache flushed wholesale.
+    const uint64_t now = im.atlas->frame();
+    std::erase_if(im.runs, [&](const auto& kv) { return kv.second.usedFrame + kKeepFrames < now; });
+    std::erase_if(im.cuts, [&](const auto& kv) { return kv.second.usedFrame + kKeepFrames < now; });
+    if (im.runs.size() > kMaxCachedRuns) {
+      im.runs.clear();
+      im.cuts.clear();
+      ++im.stats.cacheFlushes;
+    }
   }
-  impl_->atlas->beginFrame();
+  im.atlas->beginFrame();
 }
 
 TextRun TextSystem::shape(FontId font, std::string_view utf8) {
@@ -525,26 +548,18 @@ TextRun TextSystem::shapeTruncated(FontId font, std::string_view utf8, int32_t m
   Impl& im = *impl_;
   RunEntry& full = im.shapeEntry(font, utf8);
   if (full.advance <= maxWidth) return viewOf(full);
-  // Key: utf8 + the width's 4 bytes, under the truncated-key font id.
-  std::string& key = im.keyScratch;
-  key.assign(utf8);
-  char wb[4];
-  std::memcpy(wb, &maxWidth, 4);
-  key.append(wb, 4);
-  ++im.stats.shapeCalls;
-  auto it = im.runs.find(RunView{font | kTruncatedKey, key});
-  if (it != im.runs.end()) {
-    ++im.stats.cacheHits;
-    if (im.stale(it->second)) {
-      ++im.stats.runsRebuilt;
-      im.buildTruncated(it->second, font, utf8, maxWidth, full);
-    }
-    return viewOf(it->second);
-  }
-  auto [pos, inserted] = im.runs.emplace(RunKey{font | kTruncatedKey, key}, RunEntry{});
-  (void)inserted;
-  im.buildTruncated(pos->second, font, utf8, maxWidth, full);
-  return viewOf(pos->second);
+  auto it = im.cuts.find(RunView{font, utf8});
+  if (it == im.cuts.end()) it = im.cuts.emplace(RunKey{font, std::string(utf8)}, Cut{}).first;
+  Cut& cut = it->second;
+  if (maxWidth < cut.lo || maxWidth > cut.hi) cut = im.findCut(font, utf8, maxWidth, full);
+  cut.usedFrame = im.atlas->frame();
+  if (cut.bytes == kNoCut) return viewOf(im.noneFits);
+  im.keyScratch.assign(utf8.substr(0, cut.bytes));
+  im.keyScratch.append(kEllipsis);
+  TextRun r = viewOf(im.shapeEntry(font, im.keyScratch));
+  r.truncated = true;
+  r.visibleBytes = cut.bytes;
+  return r;
 }
 
 int32_t TextSystem::measure(FontId font, std::string_view utf8) {
@@ -631,7 +646,10 @@ const TextSystem::Stats& TextSystem::stats() const noexcept {
   return impl_->stats;
 }
 
-void TextSystem::clearRunCache() noexcept { impl_->runs.clear(); }
+void TextSystem::clearRunCache() noexcept {
+  impl_->runs.clear();
+  impl_->cuts.clear();
+}
 
 const std::shared_ptr<Atlas>& TextSystem::atlas() const noexcept { return impl_->atlas; }
 

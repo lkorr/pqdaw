@@ -301,7 +301,7 @@ TEST_CASE("text: 20k distinct strings shaped in one frame keep every earlier run
     bad += same ? 0u : 1u;
   }
   CHECK(bad == 0);
-  // The frame boundary trims the cache (wholesale), and shaping keeps working afterwards.
+  // The frame boundary trims the cache (wholesale: every run was served this frame), and shaping keeps working.
   fx.ts->beginFrame();
   CHECK(fx.ts->stats().cacheFlushes == 1);
   CHECK(fx.ts->stats().cachedRuns == 0);
@@ -310,6 +310,44 @@ TEST_CASE("text: 20k distinct strings shaped in one frame keep every earlier run
   CHECK(fx.ts->stats().cacheFlushes == 1);  // under the cap: kept
   fx.ts->clearRunCache();
   CHECK(fx.ts->stats().cachedRuns == 0);
+}
+
+// AU.2: past the cap, the runs not served for kKeepFrames frames are evicted (a readout's churn) and the labels in
+// use stay cached; before, the whole cache was flushed and every label on screen reshaped in one frame.
+TEST_CASE("text: a full run cache evicts the runs not served lately, not the ones in use" * doctest::test_suite("slow")) {
+  Fixture fx;
+  fx.ts->beginFrame();
+  constexpr uint32_t kChurn = TextSystem::kMaxCachedRuns - 400;
+  for (uint32_t i = 0; i < kChurn; ++i) (void)fx.ts->measure(fx.body, "v" + std::to_string(i * 7919u));
+  for (uint64_t f = 0; f <= TextSystem::kKeepFrames; ++f) {
+    fx.ts->beginFrame();
+    (void)fx.ts->measure(fx.body, "Keep me");  // a label drawn every frame
+  }
+  for (uint32_t i = 0; i < 800; ++i) (void)fx.ts->measure(fx.body, "n" + std::to_string(i));
+  REQUIRE(fx.ts->stats().cachedRuns > TextSystem::kMaxCachedRuns);
+  fx.ts->beginFrame();
+  CHECK(fx.ts->stats().cacheFlushes == 0);
+  CHECK(fx.ts->stats().cachedRuns < 1000);  // the churn went; the label and this frame's runs stayed
+  const uint64_t hits = fx.ts->stats().cacheHits;
+  (void)fx.ts->measure(fx.body, "Keep me");
+  CHECK(fx.ts->stats().cacheHits == hits + 1);
+}
+
+// AU.2: a truncated label whose width changes every frame (a zoom) adds no cache entry while its cut stays the same;
+// before, each width was its own entry (shaped two or three times on a miss).
+TEST_CASE("text: truncation at nearby widths with the same cut adds no cached run") {
+  Fixture fx;
+  const std::string s = "Master bus compressor";
+  const TextRun at60 = fx.ts->shapeTruncated(fx.body, s, 60);
+  REQUIRE(at60.truncated);
+  REQUIRE(at60.advance < 60);
+  const uint32_t runs = fx.ts->stats().cachedRuns;
+  for (int32_t w = 60; w >= at60.advance; --w) {
+    const TextRun r = fx.ts->shapeTruncated(fx.body, s, w);
+    CHECK(r.visibleBytes == at60.visibleBytes);
+    CHECK(r.glyphs.data() == at60.glyphs.data());
+  }
+  CHECK(fx.ts->stats().cachedRuns == runs);
 }
 
 TEST_CASE("text: caret stops per cluster, caretX and hitTest") {
@@ -383,7 +421,7 @@ TEST_CASE("text: ellipsis truncation fits the width at a cluster boundary") {
     while (next < s.size() && s[next] == ' ') ++next;
     if (next < s.size()) CHECK(fx.ts->measure(fx.body, s.substr(0, next + 1) + "\xE2\x80\xA6") > w);
   }
-  // Cached per (string, width): a repeat is a hit and returns the same storage.
+  // Cached (the cut per string, the run per prefix): a repeat is a hit and returns the same storage.
   const TextRun a = fx.ts->shapeTruncated(fx.body, s, 60);
   const uint64_t hits = fx.ts->stats().cacheHits;
   const TextRun b = fx.ts->shapeTruncated(fx.body, s, 60);
