@@ -2,7 +2,8 @@
 //   blocks      the Matrix of every N and stage count: the chain In → Mix 1 [→ Delays k → Mix k + 1] → Guard → Out of
 //               child groups, the atoms of a Mix stage (2·N·log2 N for the butterflies) and of a Delays stage (one
 //               whole-sample delay line, 2 N constants), its settings and face; pasted, everything lowers
-//   times       matrixStageTime (BR.AA): a prime × Smear / 53 per lane, a permutation of the first N primes per stage
+//   times       matrixStageTime (BR.AC): Smear / d per lane, d the first N of 1, 2, 3, 5, 7 … (a permutation per stage);
+//               the longest = Smear at every N
 //   reference   matrixMixReference: the identity at Mix 0, a Hadamard matrix (± 1 / √N, orthogonal) at Mix 1, orthogonal
 //               in between
 //   shape       setLaneCount / setMatrixStages: one undo step each (save / load round trip), the stage groups, the
@@ -213,7 +214,7 @@ TEST_CASE("matrix: the catalogue entry; the chain, the atoms, the settings and t
           want.insert(matrixStageTime(n, s + 1, i));
           // FD.6: the lane's cell + 1, in samples (a permutation: the rounded times are distinct at every Smear).
           const uint32_t cell = matrixStageCell(n, s + 1, i);
-          CHECK(matrixStageTime(n, s + 1, i) == static_cast<double>(kMatrixPrimes[cell]) / 53.0);  // BR.AA: a prime × Smear / 53
+          CHECK(matrixStageTime(n, s + 1, i) == 1.0 / kMatrixDivisors[n - 1 - cell]);  // BR.AC: Smear / d
           cells.insert(cell);
           want.insert(static_cast<double>(cell + 1));
         }
@@ -258,8 +259,8 @@ TEST_CASE("matrix: the catalogue entry; the chain, the atoms, the settings and t
   CHECK_FALSE(laneModuleInfo(d.doc(), g).has_value());
 }
 
-TEST_CASE("matrix: the stage times (BR.AA) — prime multiples of Smear / 53: each lane one of the first N primes, a "
-          "different permutation per stage; at 16 lanes the longest is Smear") {
+TEST_CASE("matrix: the stage times (BR.AC) — prime divisions of Smear: each lane Smear / one of the first N of 1, 2, 3, "
+          "5 …, a different permutation per stage, rising with the cell; at every N the longest is Smear") {
   for (const uint32_t n : kLaneCounts) {
     std::vector<std::vector<uint32_t>> perms;
     for (uint32_t stage = 1; stage < kMaxMatrixStages; ++stage) {
@@ -271,17 +272,17 @@ TEST_CASE("matrix: the stage times (BR.AA) — prime multiples of Smear / 53: ea
         const double t = matrixStageTime(n, stage, i);
         CHECK(t > 0.0);
         CHECK(t <= 1.0);
-        const double p = t * 53.0;  // a prime, exactly (to rounding)
+        const double p = 1.0 / t;  // a divisor, exactly (to rounding)
         CHECK(std::fabs(p - std::round(p)) < 1e-12);
         const uint32_t cell = matrixStageCell(n, stage, i);
-        CHECK(static_cast<uint32_t>(std::lround(p)) == kMatrixPrimes[cell]);
+        CHECK(static_cast<uint32_t>(std::lround(p)) == kMatrixDivisors[n - 1 - cell]);
         cellOf.push_back(cell);
         values.insert(t);
         CHECK(matrixStageTime(n, stage, i) == t);  // a fixed hash: the same in every project
       }
-      CHECK(values.size() == n);  // the first N primes, each once
-      CHECK(*values.begin() == doctest::Approx(2.0 / 53.0));
-      CHECK(*values.rbegin() == doctest::Approx(kMatrixPrimes[n - 1] / 53.0));
+      CHECK(values.size() == n);  // the first N divisors, each once
+      CHECK(*values.begin() == doctest::Approx(1.0 / kMatrixDivisors[n - 1]));
+      CHECK(*values.rbegin() == 1.0);  // the longest delay is Smear itself
       perms.push_back(cellOf);
     }
     if (n >= 4) {
@@ -290,11 +291,22 @@ TEST_CASE("matrix: the stage times (BR.AA) — prime multiples of Smear / 53: ea
       CHECK(perms[0] != perms[2]);
     }
   }
-  // 16 lanes at Smear 50 ms: the delays are 50 / 53 ms × 2, 3, 5 … 53 — the longest exactly 50 ms.
-  std::set<double> ms;
-  for (uint32_t i = 0; i < 16; ++i) ms.insert(50.0 * matrixStageTime(16, 1, i));
-  CHECK(*ms.rbegin() == doctest::Approx(50.0));
-  CHECK(*ms.begin() == doctest::Approx(100.0 / 53.0));
+  // Smear 50 ms: the delays are 50, 25, 16.67, 10, 7.14 … ms — the first N of them for N lanes, the longest 50 ms.
+  for (const uint32_t n : kLaneCounts) {
+    CAPTURE(n);
+    std::set<double> ms;
+    for (uint32_t i = 0; i < n; ++i) ms.insert(50.0 * matrixStageTime(n, 1, i));
+    std::set<double> want;
+    for (uint32_t i = 0; i < n; ++i) want.insert(50.0 / kMatrixDivisors[i]);
+    REQUIRE(ms.size() == n);
+    auto a = ms.begin();
+    for (auto b = want.begin(); b != want.end(); ++a, ++b) CHECK(*a == doctest::Approx(*b));
+    CHECK(*ms.rbegin() == doctest::Approx(50.0));
+    // Cell order: the times rise with the cell (as its (cell + 1)-sample term does: distinct whole-sample times).
+    for (uint32_t i = 0; i < n; ++i)
+      for (uint32_t j = 0; j < n; ++j)
+        if (matrixStageCell(n, 1, i) < matrixStageCell(n, 1, j)) CHECK(matrixStageTime(n, 1, i) < matrixStageTime(n, 1, j));
+  }
   CHECK(matrixStageTime(3, 1, 0) == 1.0);   // not a lane count
   CHECK(matrixStageTime(8, 1, 8) == 1.0);   // not a lane
 }
