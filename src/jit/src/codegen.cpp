@@ -1626,8 +1626,26 @@ private:
 
   // Op i as a kernel/helper call on frames [t0, t0 + n): once, or in a pair function once per half (each group
   // with its own buffers, state and reducer record).
+  // JF.1 (graph/schedule.h "Watched taps"): a call of a watched op runs only while its Schedule::watchOf mask shares a
+  // bit with the block's watch mask (HostLayout::memoOff + 4, a u64: JitImage::process from ImageHost::watchMask).
   void emitCall(uint32_t i, Value* t0, Value* n32) {
+    const uint64_t w = s_.watchOf.empty() ? 0 : s_.watchOf[i];
+    llvm::BasicBlock* after = nullptr;
+    if (w != 0) {
+      llvm::Type* i64 = llvm::Type::getInt64Ty(C_);
+      Value* mask = B_.CreateAlignedLoad(i64, relPtr(buf_, kRelMemo, 4, B_), llvm::Align(8));
+      Value* on = B_.CreateICmpNE(B_.CreateAnd(mask, llvm::ConstantInt::get(i64, w)), llvm::ConstantInt::get(i64, 0));
+      llvm::BasicBlock* body = llvm::BasicBlock::Create(C_, "watched_call", F_);
+      after = llvm::BasicBlock::Create(C_, "watched_after", F_);
+      llvm::MDBuilder md(C_);
+      B_.CreateCondBr(on, body, after, md.createBranchWeights(1, 63));
+      B_.SetInsertPoint(body);
+    }
     for (unsigned h = 0; h < (vw_ == 16 ? 2u : 1u); ++h) emitCallHalf(i, t0, n32, h);
+    if (after != nullptr) {
+      B_.CreateBr(after);
+      B_.SetInsertPoint(after);
+    }
   }
   void emitCallHalf(uint32_t i, Value* t0, Value* n32, unsigned h) {
     const g::Op& op = s_.ops[i];

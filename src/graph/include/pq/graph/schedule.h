@@ -228,6 +228,22 @@
 // stale value of an earlier block can leak, whichever side the next block takes. Buffers are allocated as without
 // branches (identical schedules with ScheduleOptions::uniformBranches = false, except for these two tables).
 
+// ---- Watched taps (JF.1: a display costs nothing while nobody looks at it) ------------------------------------------
+// A display tap (signal_tap / trace_tap: a module's scope, a Math module's trace) is a sink that writes its ring only
+// while a reader is registered (TapRing::wanted). What FEEDS it still ran every block: above all the voice reducers
+// that bring a per-voice signal to the tap's global stage (a Math module inside an instrument: three voice_sums per
+// module, each a pass over the block per voice group), which made an unwatched module's face cost more than its DSP.
+// So such ops are WATCHED (Schedule::watches, watchOf): a tap op with a resource is watch w (mask bit w); an op of a
+// Block region that is a voice reducer or a stateless kernel without a resource or side effect is watched by the
+// union of its readers' masks when every value it writes is read only by watched ops — not by an output, probe, ramp,
+// solve, a later frame (after-use) or an op of a Loop / Control region (a value shown by several faces runs while
+// any of them is watched). Ops with state always run (their state advances as before), and so
+// does everything shared with what is heard. How a backend runs it (optional: running every op is the same output):
+// once per block the host takes each watch's TapRing::wanted() into a mask (ImageHost::watchMask); a watched op runs
+// only when it shares a bit with that mask — the tap op too, so the tap never writes a block its feeders skipped. A skipped op
+// writes nothing, and nothing but skipped ops reads what it would have written. At most kMaxWatches watches (64:
+// one u64); taps past that are not watched (their feeders run as before).
+
 #include <cstdint>
 #include <memory>
 #include <span>
@@ -240,6 +256,8 @@
 #include "pq/graph/inspect.h"
 
 namespace pq::graph {
+
+inline constexpr uint32_t kMaxWatches = 64;  // JF.1: "Watched taps" above
 
 struct Operand {
   enum class Kind : uint8_t { None, Buffer, Param, Const, External };
@@ -577,6 +595,11 @@ struct Schedule {
   // none), its guard: kNone (unconditional) or 2·b + side of branch b.
   std::vector<Branch> branches;
   std::vector<uint32_t> guardOf;
+  // JF.1 (see "Watched taps" above): the display taps whose feeding ops run only while the tap is watched — per watch
+  // the tap op (a signal_tap / trace_tap with a resource) — and per op (empty when there are none) its watch mask: 0
+  // (always runs), or bit w for each watch w what it computes ends in. At most kMaxWatches.
+  std::vector<uint32_t> watches;
+  std::vector<uint64_t> watchOf;
   std::vector<LoopBound> loopBounds;         // FD.1b (see "Run-time bounds" above): per region, Region::firstBound
 
   std::span<const Operand> inputs(const Op& op) const noexcept { return {operands.data() + op.firstOperand, op.numIn}; }

@@ -469,6 +469,15 @@ namespace pq::graph {
   // behind one branch, the select in a three-way branch (emitBranchSelect); chained regions (emitChain) ignore guards.
   // tests/graph sched_replay.h replays every branch state (a skipped value read would fail "before anything wrote it in
   // this block"); sched_exec.h's executor poisons skipped buffers with NaN.
+  // JF.1 watched taps (schedule.h "Watched taps"): watchTaps() (after uniformBranches, values still virtual) makes each
+  // signal_tap / trace_tap with a resource in a Block region a watch (Schedule::watches: its op; ≤ kMaxWatches = 64)
+  // and gives each Block-region voice reducer or stateless resource-free kernel whose every reader is watched the union
+  // of their masks (Schedule::watchOf, u64 per op; outputs, probes, ramp sources, solves and after-uses pin a value, so
+  // what is heard always runs). Run time: ImageHost::begin takes each watch's TapRing::wanted() into watchMask() once
+  // per block; the interpreter skips a Block record whose mask shares no bit with it, the JIT branches around such a
+  // CALL (HostLayout::memoOff + 4; inline ops run as before) — the tap itself included, so it never writes a block its
+  // feeders skipped. A Math module's face (its trace tap of A, B, Out) inside an instrument cost three voice_sums per
+  // module per block before; unwatched it now costs one load per watch.
   ScheduleResult scheduleDetailed(const TypedPatch&, const ScheduleOptions& = {});  // + warnings in the Schedule
   Result<Schedule> schedule(const TypedPatch&, const ScheduleOptions& = {});
 }

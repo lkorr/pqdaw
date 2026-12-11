@@ -198,6 +198,7 @@ public:
     insertRamps();
     if (!res_.ok()) return std::move(res_);
     uniformBranches();
+    watchTaps();
     allocateBuffers();
     loopBounds();
     layoutState();
@@ -2598,6 +2599,88 @@ private:
     s.guardOf.assign(numOps, kNone);
     for (uint32_t i = 0; i < numOps; ++i)
       if (guard[i] != kNone) s.guardOf[i] = 2 * newIndex[guard[i] >> 1] + (guard[i] & 1u);
+  }
+
+  // JF.1 (schedule.h "Watched taps"): the ops that only feed one display tap run only while it is watched.
+  void watchTaps() {
+    Schedule& s = S();
+    s.watches.clear();
+    s.watchOf.clear();
+    const auto numOps = static_cast<uint32_t>(s.ops.size());
+    std::vector<uint32_t> regionOfOp(numOps, kNone);
+    for (uint32_t r = 0; r < s.regions.size(); ++r)
+      for (uint32_t i = s.regions[r].firstOp; i < s.regions[r].firstOp + s.regions[r].numOps && i < numOps; ++i)
+        regionOfOp[i] = r;
+    auto inBlock = [&](uint32_t i) {
+      const uint32_t r = regionOfOp[i];
+      return r != kNone && s.regions[r].kind == RegionKind::Block && s.regions[r].numSolves == 0;
+    };
+    std::vector<uint64_t> watch(numOps, 0);
+    for (uint32_t i = 0; i < numOps && s.watches.size() < kMaxWatches; ++i) {
+      const Op& op = s.ops[i];
+      if (op.kind == OpKind::Kernel && (op.kernel == dsp::Atom::SignalTap || op.kernel == dsp::Atom::TraceTap) &&
+          op.resource != kNone && inBlock(i)) {
+        watch[i] = uint64_t{1} << s.watches.size();
+        s.watches.push_back(i);
+      }
+    }
+    if (s.watches.empty()) return;
+    // Readers of each value (ops) and the values something other than an op of a Block region reads.
+    std::vector<uint32_t> firstReader(vals_.size() + 1, 0);
+    for (uint32_t i = 0; i < numOps; ++i)
+      for (const Operand& o : s.inputs(s.ops[i]))
+        if (o.kind == Operand::Kind::Buffer && o.index < vals_.size()) ++firstReader[o.index + 1];
+    for (size_t v = 0; v < vals_.size(); ++v) firstReader[v + 1] += firstReader[v];
+    std::vector<uint32_t> readers(firstReader.back());
+    {
+      std::vector<uint32_t> fill(firstReader.begin(), firstReader.end() - 1);
+      for (uint32_t i = 0; i < numOps; ++i)
+        for (const Operand& o : s.inputs(s.ops[i]))
+          if (o.kind == Operand::Kind::Buffer && o.index < vals_.size()) readers[fill[o.index]++] = i;
+    }
+    std::vector<uint8_t> pinned(vals_.size(), 0);
+    auto pin = [&](const Operand& o) {
+      if (o.kind == Operand::Kind::Buffer && o.index < pinned.size()) pinned[o.index] = 1;
+    };
+    for (const OutputRef& o : s.outputs) pin(o.value);
+    for (const ProbeRef& p : s.probes) pin(p.value);
+    for (const Ramp& r : s.ramps) pin(r.source);
+    for (const SolveUnknown& u : s.unknowns) pin(u.value), pin(u.init);
+    for (const SolveEquation& e : s.equations) pin(e.lhs), pin(e.rhs);
+    for (const Use& u : uses_)
+      if (u.after || u.solve != kNone) pinned[u.val] = 1;
+    bool any = false;
+    for (uint32_t i = numOps; i-- > 0;) {
+      const Op& op = s.ops[i];
+      if (watch[i] != 0 || !inBlock(i) || op.numOut == 0) continue;
+      const bool pure = op.kind == OpKind::Reduce ||
+                        (op.kind == OpKind::Kernel && op.state == kNone && op.resource == kNone &&
+                         (op.atom == 0xFFFF || (atomSignature(op.atom).flags & atom_flags::kSideEffect) == 0));
+      if (!pure) continue;
+      uint64_t w = 0;
+      bool ok = true;
+      for (const Operand& o : s.outputsOf(op)) {
+        if (o.kind != Operand::Kind::Buffer || o.index >= vals_.size() || pinned[o.index]) {
+          ok = false;
+          break;
+        }
+        for (uint32_t k = firstReader[o.index]; k < firstReader[o.index + 1] && ok; ++k) {
+          const uint32_t r = readers[k];
+          ok = r > i && watch[r] != 0;
+          w |= watch[r];
+        }
+        if (!ok) break;
+      }
+      if (ok && w != 0) {
+        watch[i] = w;
+        any = true;
+      }
+    }
+    if (!any) {  // nothing feeds a tap alone: the taps check their rings themselves, as before
+      s.watches.clear();
+      return;
+    }
+    s.watchOf = std::move(watch);
   }
 
   // ---- buffers ------------------------------------------------------------------------------------------------

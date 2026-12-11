@@ -82,6 +82,10 @@
 #include "pq/engine/program_image.h"
 #include "pq/graph/schedule.h"
 
+namespace pq {
+class TapRing;  // pq/core/tap_ring.h
+}
+
 namespace pq::engine::host {
 
 // ---- Special ops ------------------------------------------------------------------------------------------------
@@ -296,6 +300,9 @@ public:
   // TX.vca-knob2 (graph::Schedule::memoMask): bit p mod 64 set for each param p that changed this block; all bits in
   // the first block; 0 while paramsChanged() is false.
   uint64_t paramsChangedMask() const noexcept { return paramsChangedMask_; }
+  // JF.1 (graph/schedule.h "Watched taps"): bit w set when watch w's tap is read this block (TapRing::wanted, taken
+  // once in begin()); an op of Schedule::watchOf w runs only while it is set.
+  uint64_t watchMask() const noexcept { return watchMask_; }
   // Voice groups of this block's voice table that the image has records for (after begin()).
   uint32_t groups() const noexcept { return groups_; }
   float* extPtr(uint32_t ext, uint32_t group) const noexcept {  // RT-safe
@@ -462,6 +469,8 @@ private:
   CostMeter* meter_ = nullptr;
   uint32_t* meterFlag_ = nullptr;          // in aux
   uint64_t paramsChangedMask_ = ~uint64_t{0};
+  uint64_t watchMask_ = 0;
+  std::vector<const TapRing*> watchTaps_;  // JF.1: per watch, its tap's ring (null: never watched)
   uint32_t maxFrames_ = 0;                 // io_.maxBlockFrames
   uint32_t extGroups_ = 1;                 // L_.groups (extPtr_ rows)
   uint32_t groups_ = 0;

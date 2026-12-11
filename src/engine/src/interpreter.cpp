@@ -57,6 +57,8 @@ struct Rec {
   // TX.uniform-branch: the guard this record runs under (guardOn_ index) and, for a branch's select, its branch.
   uint32_t guard = g::kNone;
   uint32_t branch = g::kNone;
+  // JF.1 (graph/schedule.h "Watched taps"): the watches it runs for (ImageHost::watchMask bits), 0: always.
+  uint64_t watch = 0;
 };
 
 // TX.uniform-branch: one branch of one region (and voice group).
@@ -308,17 +310,20 @@ void InterpretedImage::runRegion(const RegionRun& r, uint32_t frames) noexcept {
         }
       }
       return;
-    case g::RegionKind::Block:
+    case g::RegionKind::Block: {
       if (r.numBranches != 0) {
         runBranched(r, frames);
         return;
       }
+      const uint64_t watched = host_.watchMask();
       for (uint32_t i = r.firstRec; i < r.firstRec + r.numRec; ++i) {
         Rec& rec = recs_[i];
+        if (rec.watch != 0 && (watched & rec.watch) == 0) continue;  // JF.1: feeds unwatched taps only
         rec.args.frames = frames;
         rec.fn(rec.args);
       }
       return;
+    }
     case g::RegionKind::Loop: {
       if (r.numBounds != 0) {
         runBoundedLoop(r, frames);
@@ -406,9 +411,11 @@ void InterpretedImage::runBranched(const RegionRun& r, uint32_t frames) noexcept
     guardOn_[2 * k] = on && mask != 0 ? 1 : 0;
     guardOn_[2 * k + 1] = on && mask != 0xFF ? 1 : 0;
   }
+  const uint64_t watched = host_.watchMask();
   for (uint32_t i = r.firstRec; i < r.firstRec + r.numRec; ++i) {
     Rec& rec = recs_[i];
     if (rec.guard != g::kNone && guardOn_[rec.guard] == 0) continue;
+    if (rec.watch != 0 && (watched & rec.watch) == 0) continue;  // JF.1
     rec.args.frames = frames;
     if (rec.branch != g::kNone && branches_[rec.branch].state != 0) runBranchSelect(rec, branches_[rec.branch]);
     else rec.fn(rec.args);
@@ -710,6 +717,7 @@ private:
     const g::Op& op = s_.ops[i];
     InterpretedImage& im = *img_;
     Rec rec;
+    if (!s_.watchOf.empty() && !loop && !control) rec.watch = s_.watchOf[i];  // JF.1 (Block regions only)
     rec.args.numIn = op.numIn;
     rec.args.numOut = op.numOut;
     rec.args.splMask = op.splMask;
