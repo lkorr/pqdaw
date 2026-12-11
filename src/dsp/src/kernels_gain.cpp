@@ -217,10 +217,12 @@ struct Gain {
     else return _mm256_loadu_ps(x + 8 * f);
   }
 
-  // AU.1: where a lane's gain is exactly 0 the output is the accumulator (or 0), as on the 1-lane path: fma(x, 0, acc)
-  // would let an inf in x through as NaN (a muted send passing on a bad voice).
-  static __m256 zeroGain(__m256 y, __m256 s, __m256 g) noexcept {
-    return _mm256_blendv_ps(y, s, _mm256_cmp_ps(g, _mm256_setzero_ps(), _CMP_EQ_OQ));
+  // AU.1: where a lane's settled param gain is exactly 0 its x is read as 0, so the output is the accumulator (or 0), as
+  // on the 1-lane path: fma(x, 0, acc) would let an inf in x through as NaN (a muted send passing on a bad voice). Only
+  // there (a block test, free): per frame on the audio-rate / moving paths it cost +30 % of the 8-lane kernel
+  // (bench atom/gain L8), and a gain at exactly 0 there is a moment of a ramp or a modulation, not a mute.
+  static __m256 xIfGain(__m256 x, __m256 g) noexcept {
+    return _mm256_and_ps(x, _mm256_cmp_ps(g, _mm256_setzero_ps(), _CMP_NEQ_OQ));
   }
 
   // Audio-rate g, 8 lanes (TX.smooth: as audio1): per lane gain = g + d with the param path's residual, snapped at the
@@ -243,16 +245,13 @@ struct Gain {
       return _mm256_and_ps(gv, _mm256_cmp_ps(_mm256_andnot_ps(_mm256_set1_ps(-0.0f), gv), inf, _CMP_LT_OQ));
     };
     if (!moving) {
-      for (uint32_t f = 0; f < n; ++f) {
-        const __m256 gv = gAt(f), s = accAt<accSpl, xSpl>(acc, f);
-        _mm256_storeu_ps(out + 8 * f, zeroGain(_mm256_fmadd_ps(xAt<xSpl>(x, f), gv, s), s, gv));
-      }
+      for (uint32_t f = 0; f < n; ++f)
+        _mm256_storeu_ps(out + 8 * f, _mm256_fmadd_ps(xAt<xSpl>(x, f), gAt(f), accAt<accSpl, xSpl>(acc, f)));
     } else {
       __m256 d = _mm256_load_ps(st.d);
       const __m256 r = _mm256_load_ps(st.r);
       for (uint32_t f = 0; f < n; ++f) {
-        const __m256 gv = _mm256_add_ps(gAt(f), d), s = accAt<accSpl, xSpl>(acc, f);
-        _mm256_storeu_ps(out + 8 * f, zeroGain(_mm256_fmadd_ps(xAt<xSpl>(x, f), gv, s), s, gv));
+        _mm256_storeu_ps(out + 8 * f, _mm256_fmadd_ps(xAt<xSpl>(x, f), _mm256_add_ps(gAt(f), d), accAt<accSpl, xSpl>(acc, f)));
         d = _mm256_mul_ps(d, r);
       }
       const __m256 far = _mm256_cmp_ps(_mm256_andnot_ps(_mm256_set1_ps(-0.0f), d), _mm256_set1_ps(kSettled), _CMP_GE_OQ);
@@ -283,7 +282,7 @@ struct Gain {
       } else {
         for (uint32_t f = 0; f < n; ++f) {
           const __m256 s = accAt<accSpl, xSpl>(acc, f);
-          _mm256_storeu_ps(out + 8 * f, zeroGain(_mm256_fmadd_ps(xAt<xSpl>(x, f), gv, s), s, gv));
+          _mm256_storeu_ps(out + 8 * f, _mm256_fmadd_ps(xIfGain(xAt<xSpl>(x, f), gv), gv, s));
         }
       }
       return;
@@ -291,8 +290,7 @@ struct Gain {
     __m256 d = _mm256_load_ps(st.d);
     const __m256 r = _mm256_load_ps(st.r);
     for (uint32_t f = 0; f < n; ++f) {
-      const __m256 g8 = _mm256_add_ps(gv, d), s = accAt<accSpl, xSpl>(acc, f);
-      _mm256_storeu_ps(out + 8 * f, zeroGain(_mm256_fmadd_ps(xAt<xSpl>(x, f), g8, s), s, g8));
+      _mm256_storeu_ps(out + 8 * f, _mm256_fmadd_ps(xAt<xSpl>(x, f), _mm256_add_ps(gv, d), accAt<accSpl, xSpl>(acc, f)));
       d = _mm256_mul_ps(d, r);
     }
     const __m256 far = _mm256_cmp_ps(_mm256_andnot_ps(_mm256_set1_ps(-0.0f), d), _mm256_set1_ps(kSettled), _CMP_GE_OQ);

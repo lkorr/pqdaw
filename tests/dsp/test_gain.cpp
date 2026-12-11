@@ -212,13 +212,15 @@ TEST_CASE("gain / gain_add with start 1: the first block is at the target (no fa
   }
 }
 
-// AU.1: at a gain of exactly 0 every path returns the accumulator (or 0), so a muted gain never passes on a bad
-// input: the 8-lane paths used to compute fma(inf, 0, acc) = NaN (the 1-lane path already selected acc).
-TEST_CASE("gain / gain_add at 0: an inf or NaN in x never reaches the output, on every lane count and g rate") {
+// AU.1: a muted gain (a settled param at exactly 0) returns the accumulator (or 0), so it never passes on a bad input:
+// the 8-lane param path used to compute fma(inf, 0, acc) = NaN (the 1-lane paths already selected acc, at audio rate
+// too; the 8-lane audio-rate path keeps the plain fma: kernels_gain.cpp "xIfGain").
+TEST_CASE("gain / gain_add muted: an inf or NaN in x never reaches the output (1 lane: any g rate; 8: a param g)") {
   const float inf = std::numeric_limits<float>::infinity(), nan = std::numeric_limits<float>::quiet_NaN();
   for (const Atom atom : {Atom::Gain, Atom::GainAdd})
     for (const uint32_t lanes : {1u, 8u})
       for (const bool gSpl : {true, false}) {
+        if (lanes == 8 && !gSpl) continue;
         CAPTURE(static_cast<int>(atom));
         CAPTURE(lanes);
         CAPTURE(gSpl);
