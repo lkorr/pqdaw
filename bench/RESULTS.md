@@ -1729,3 +1729,19 @@ machine's load: two other builds most of the run); the A/B above is interleaved 
   per-voice param_ramp kernels a block, the select per read) where `follow` takes its time inputs unsmoothed, and with
   16 voices a group in ramp mode never pairs (the two groups run one by one) — not removed: the smoothing is what keeps
   a moving coefficient free of zipper noise.
+
+## CX.3: pass-through outputs (the tuning node's copy elided) — Q?-CX.1-a
+
+pq_bench_scenarios heavy/default 64 tracks × 16 voices, release, in-process sampling (PQ_BENCH_SAMPLE) of the same build
+before (git stash) and after. The machine was shared by two other builds: the A/B timings swung 2165 – 8832 ns / frame
+for the same build, so the shares below are the measurement.
+
+| | memmove (YmmLoop) | tuningHz8 | tuningPass8 (the predicate) |
+|---|---|---|---|
+| before, 64-frame blocks | 12.4 % | 1.8 % | — |
+| after, 64 | < 0.1 % (not in the top 40) | 0.7 % (the sweeping / modulated calls) | 1.1 % |
+| before, 256 | 25.9 % | 0.9 % | — |
+| after, 256 | < 0.1 % | 0.2 % | ≈ 1 % |
+
+Not done: ImageHost::copyOut (voice outputs into the engine's VoiceGroupIO::out, 3 – 6.5 % in CX.1) — the engine owns
+those buffers; writing in place needs an ownership change there.

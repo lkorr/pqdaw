@@ -199,6 +199,23 @@ TEST_CASE("tuning voices: notes without a Degree identity keep their static voic
   r.run(eng::noteOn(0, 1, 333.0f, 0.8f), kFrames, f, c);  // degree / equave NaN (the default)
   CHECK(r.rtViolations == 0);
   for (float x : f) CHECK(x == 333.0f);
+  // (Here the node's hz / cents are the patch's outputs f / c too: the engine reads them, so it is no pass op.)
+  CHECK(r.c.sched.passOps.empty());
+}
+
+// CX.3 (graph/schedule.h "Pass-through outputs"): where only the voice's ops read the tuned pitch (an instrument's
+// oscillator), the tuning node is a pass op: while the tuning is unmodulated the JIT hands voice.hz / voice.cents on to
+// its readers instead of copying them; the voice sounds the same on both backends (this file runs on each).
+TEST_CASE("tuning voices (CX.3): an unmodulated tuning node read only by the voice is a pass op; the voice is the same") {
+  std::string text = kTrack;
+  const auto cut = [&](const std::string& from, const std::string& to) {
+    const size_t at = text.find(from);
+    REQUIRE(at != std::string::npos);
+    text.replace(at, from.size(), to);
+  };
+  cut("  f = s.f\n  c = s.c\n", "  f = s.y * 0\n  c = s.y * 0\n");
+  const Compiled c = compileText(text, kSr);
+  CHECK(c.sched.passOps.size() == 1);
 }
 
 TEST_CASE("tuning voices: the timeline's PitchSource reaches the note-on as degree / equave") {

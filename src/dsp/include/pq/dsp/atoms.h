@@ -559,6 +559,14 @@ inline constexpr uint32_t kSvfChainMax = 32;  // calls per svfChain call (codege
 // pass over the frames for a block. Reads only: the state is not changed. RT-safe.
 using DelayAgeFn = uint32_t (*)(const KernelArgs&) noexcept;
 DelayAgeFn findDelayAge(Atom readKernel) noexcept;
+// CX.3 (pq/graph/schedule.h "Pass-through outputs"): a kernel that, for some calls, only copies inputs to its outputs.
+// findPassThrough(a, lanes): the predicate (null: never) — true when THIS call (these arguments, this block) would
+// write output k as an exact copy of input passThroughInput(a, k) (a block, not a pattern), so the caller may skip
+// the call and let the readers of output k read that input instead. passThroughInput: the input output k copies, or
+// −1. tuning_hz (8 lanes): hz ← hz input, cents ← cents input while the tuning is unmodulated. RT-safe.
+using PassThroughFn = bool (*)(const KernelArgs&) noexcept;
+PassThroughFn findPassThrough(Atom a, uint32_t lanes) noexcept;
+int32_t passThroughInput(Atom a, uint32_t out) noexcept;
 
 // gain / gain_add, 1 lane, param g (T4.x-fix-dsp): what a call does before its frames (prepare the coefficient for
 // `tau` samples, retarget to g, honour `start`), so that generated code can run the frames inline (the per-frame

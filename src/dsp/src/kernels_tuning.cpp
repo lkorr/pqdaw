@@ -558,7 +558,17 @@ void tuningHz8(const KernelArgs& a) noexcept {  // RT-safe
   }
 }
 
+// CX.3 (atoms.h findPassThrough): this call would only copy its hz / cents inputs to its outputs — no table, or the
+// table exactly at its definition (the unmodulated path above) — and both are blocks (not patterns).
+bool tuningPass8(const KernelArgs& a) noexcept {  // RT-safe
+  const auto* v = static_cast<const TuningTableView*>(a.resource);
+  if (((a.splMask >> 2) & 3u) != 0) return false;
+  return v == nullptr || unmodulated(*v, inputs(a, v, 8), 8);
+}
+
 }  // namespace
+
+PassThroughFn findTuningPassThrough(uint32_t lanes) noexcept { return lanes == kGroupLanes ? &tuningPass8 : nullptr; }
 
 KernelFn findTuningKernel(uint32_t lanes) noexcept {
   if (lanes == 1) return &tuningHz1;

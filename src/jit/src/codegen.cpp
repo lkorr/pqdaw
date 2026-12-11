@@ -777,6 +777,12 @@ private:
     const bool bail = vw == 16 && !checked.empty() && pairCanBail(st);
     const bool dispatch = !bail && !checked.empty();
     beginFunction(name, llvm::Function::ExternalLinkage, maxOperands);
+    // CX.3: every pass output's slot points at its own buffer until its op hands on its input (emitCallHalfBody).
+    if (voice_)
+      for (uint32_t b = 0; b < L_.aliasSlot.size(); ++b)
+        if (L_.aliasSlot[b] != g::kNone)
+          for (unsigned h = 0; h < (vw == 16 ? 2u : 1u); ++h)
+            B_.CreateAlignedStore(B_.CreateConstInBoundsGEP1_64(f32_, buf_, bufOffset(b, h)), aliasSlotPtr(b, h), llvm::Align(8));
     if (vw == 16 && !lateStage) stagePairState(true);
     emitRegions(st.firstRegion, ctrlEnd);
     Value* rampOn = nullptr;  // i1: this block runs in ramp mode (null: never)
@@ -1267,6 +1273,7 @@ private:
   Value* bufBase(uint32_t b, llvm::IRBuilderBase* at = nullptr, unsigned h = 0) {
     if (!s_.buffers[b].perGroup) {
       llvm::IRBuilderBase& bld = at ? *at : B_;
+      if (aliased(b)) return aliasBase(b, h, bld);
       const auto [root, off] = bufRoot(b, bufOffset(b, h), bld);
       return bld.CreateConstInBoundsGEP1_64(f32_, root, off);
     }
@@ -1281,6 +1288,16 @@ private:
   // Float offset of a buffer that is not per-group, for half h.
   uint64_t bufOffset(uint32_t b, unsigned h) const noexcept {
     return h == 1 && local_[b] && L_.altOff[b] != g::kNone ? L_.altOff[b] : L_.bufOff[b];
+  }
+  // CX.3 (graph/schedule.h "Pass-through outputs"): a pass op's output is read through a pointer slot (half h): its
+  // own buffer, or in a block in which the op only copied an input, that input's block.
+  bool aliased(uint32_t b) const noexcept { return b < L_.aliasSlot.size() && L_.aliasSlot[b] != g::kNone; }
+  Value* aliasSlotPtr(uint32_t b, unsigned h) {
+    return B_.CreateConstInBoundsGEP1_64(f32_, buf_, L_.aliasOff + 4ull * L_.aliasSlot[b] + 2ull * h);
+  }
+  Value* aliasBase(uint32_t b, unsigned h, llvm::IRBuilderBase& bld) {
+    Value* slot = bld.CreateConstInBoundsGEP1_64(f32_, buf_, L_.aliasOff + 4ull * L_.aliasSlot[b] + 2ull * h);
+    return bld.CreateAlignedLoad(ptr_, slot, llvm::Align(8));
   }
   Value* extBase(uint32_t e, unsigned h = 0) {
     const bool perGroup = s_.externals[e].poly == g::Poly::Voice;
@@ -1357,6 +1374,10 @@ private:
     auto* ct = llvm::dyn_cast<llvm::ConstantInt>(t);
     if (!isPattern(o) && !(ct && ct->isZero())) idx = b.CreateMul(t, c64(lanesOf(o)), "", true, true);
     if (vw_ == 1) idx = idx ? b.CreateAdd(idx, lane64_, "", true, true) : lane64_;
+    if (o.kind == g::Operand::Kind::Buffer && !s_.buffers[o.index].perGroup && aliased(o.index)) {
+      Value* base = aliasBase(o.index, h, b);
+      return idx ? b.CreateInBoundsGEP(f32_, base, idx) : base;
+    }
     if (o.kind == g::Operand::Kind::Buffer && !s_.buffers[o.index].perGroup) {
       const uint64_t off = bufOffset(o.index, h);
       if (!idx) return b.CreateConstInBoundsGEP1_64(f32_, buf_, off);
@@ -1509,7 +1530,7 @@ private:
     Value* idx = B_.CreateMul(t, c64(lanesOf(o)), "", true, true);
     // A buffer's frame t as buf + (t·lanes + offset): one loop-variant address, so LICM cannot hoist a base pointer
     // per buffer out of the loop (hundreds of them live across a long fused run spill; codegen.h).
-    if (o.kind == g::Operand::Kind::Buffer && !s_.buffers[o.index].perGroup) {
+    if (o.kind == g::Operand::Kind::Buffer && !s_.buffers[o.index].perGroup && !aliased(o.index)) {
       const auto [root, off] = bufRoot(o.index, L_.bufOff[o.index], B_);
       return B_.CreateInBoundsGEP(f32_, root, B_.CreateAdd(idx, c64(off), "", true, true));
     }
@@ -1905,7 +1926,36 @@ private:
       B_.CreateStore(lanes, B_.CreateStructGEP(kargsTy_, kargs_, 8));
     }
     llvm::FunctionType* ty = llvm::FunctionType::get(void_, {ptr_}, false);
+    // CX.3: a pass op asks its predicate first; when the call would only copy, its outputs' slots take the inputs'
+    // blocks and the kernel is skipped (a whole-block call only: t0 = 0).
+    auto* t0c = llvm::dyn_cast<llvm::ConstantInt>(t0);
+    if (op.kind == g::OpKind::Kernel && ramped == 0 && t0c != nullptr && t0c->isZero() && isPassOp(i)) {
+      const void* pred = reinterpret_cast<const void*>(dsp::findPassThrough(op.kernel, 8));
+      llvm::FunctionType* pty = llvm::FunctionType::get(llvm::Type::getInt8Ty(C_), {ptr_}, false);
+      Value* pass = B_.CreateICmpNE(callPtr(pty, tabLoad(pred), {kargs_}), llvm::ConstantInt::get(llvm::Type::getInt8Ty(C_), 0));
+      llvm::BasicBlock* copyBB = llvm::BasicBlock::Create(C_, "pass_through", F_);
+      llvm::BasicBlock* callBB = llvm::BasicBlock::Create(C_, "pass_call", F_);
+      llvm::BasicBlock* after = llvm::BasicBlock::Create(C_, "pass_after", F_);
+      B_.CreateCondBr(pass, copyBB, callBB);
+      B_.SetInsertPoint(copyBB);
+      for (uint32_t k = 0; k < outs.size(); ++k) {
+        const int32_t j = dsp::passThroughInput(op.kernel, k);
+        B_.CreateAlignedStore(ptrOf(ins[static_cast<uint32_t>(j)]), aliasSlotPtr(outs[k].index, h), llvm::Align(8));
+      }
+      B_.CreateBr(after);
+      B_.SetInsertPoint(callBB);
+      callPtr(ty, fnV, {kargs_});
+      B_.CreateBr(after);
+      B_.SetInsertPoint(after);
+      return;
+    }
     callPtr(ty, fnV, {kargs_});
+  }
+  bool isPassOp(uint32_t i) const noexcept {
+    if (!voice_ || std::find(s_.passOps.begin(), s_.passOps.end(), i) == s_.passOps.end()) return false;
+    for (const g::Operand& o : s_.outputsOf(s_.ops[i]))
+      if (o.kind != g::Operand::Kind::Buffer || !aliased(o.index)) return false;
+    return true;
   }
 
   uint32_t regionOf(uint32_t op) const { return opRegion_[op]; }

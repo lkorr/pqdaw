@@ -4848,3 +4848,11 @@ definition and lower no node until then (a compile on the first knob move of a t
 (d) skip only the cents copy when nothing reads voice.cents (a "discard" output operand: also a schedule + codegen
 change, about half the cost).
 Choice: (a) for now; (b) is the general fix and would also cover any other identity-at-rest kernel — worth a JIT task.
+Answer (CX.3): (b), done generally: a kernel may have a pass-through predicate (dsp::findPassThrough; tuning_hz's is its
+unmodulated test) and the scheduler makes such an op a pass op when the inputs it would copy are voice engine blocks
+and only its own stage reads its outputs (graph/schedule.h "Pass-through outputs"); the JIT reads those outputs
+through a pointer slot that the op points at the input when the predicate holds, skipping the call. Measured by
+sampling heavy/default (release; timings unusable under the shared load): the copy (memmove) 12.4 % → absent at 64,
+25.9 % → absent at 256, the predicate 0.2 – 1.1 %. The voice-output copy (ImageHost::copyOut) stays: the engine owns
+those buffers (VoiceGroupIO::out) and reads them during crossfades / parallel tasks — writing in place needs an
+engine-side ownership change (not done).

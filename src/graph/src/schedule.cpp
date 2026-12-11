@@ -2667,6 +2667,71 @@ private:
     s.watchOf = std::move(watch);
   }
 
+  // CX.3 (schedule.h "Pass-through outputs"): the pass ops; their outputs get buffers of their own, live to the end.
+  void passThroughs(uint32_t kForever) {
+    Schedule& s = S();
+    s.passOps.clear();
+    const auto numOps = static_cast<uint32_t>(s.ops.size());
+    std::vector<uint32_t> regionOfOp(numOps, kNone);
+    for (uint32_t r = 0; r < s.regions.size(); ++r)
+      for (uint32_t i = s.regions[r].firstOp; i < s.regions[r].firstOp + s.regions[r].numOps && i < numOps; ++i)
+        regionOfOp[i] = r;
+    std::vector<uint8_t> candidate(vals_.size(), 0);
+    std::vector<uint32_t> cands;
+    for (uint32_t i = 0; i < numOps; ++i) {
+      const Op& op = s.ops[i];
+      if (op.kind != OpKind::Kernel || op.lanes != 8 || dsp::findPassThrough(op.kernel, 8) == nullptr) continue;
+      const uint32_t r = regionOfOp[i];
+      if (r == kNone || s.regions[r].kind != RegionKind::Block || s.regions[r].poly != Poly::Voice || s.regions[r].numSolves)
+        continue;
+      bool ok = op.numOut > 0;
+      for (uint32_t k = 0; k < op.numOut && ok; ++k) {
+        const int32_t j = dsp::passThroughInput(op.kernel, k);
+        const Operand out = s.operands[op.firstOperand + op.numIn + k];
+        ok = j >= 0 && static_cast<uint32_t>(j) < op.numIn && out.kind == Operand::Kind::Buffer && out.index < vals_.size();
+        if (!ok) break;
+        const Operand in = s.operands[op.firstOperand + static_cast<uint32_t>(j)];
+        ok = in.kind == Operand::Kind::External && ((op.splMask >> j) & 1u) == 0 &&
+             s.externals[in.index].poly == Poly::Voice && !vals_[out.index].perGroup && !vals_[out.index].pattern;
+      }
+      if (!ok) continue;
+      cands.push_back(i);
+      for (uint32_t k = 0; k < op.numOut; ++k) candidate[s.operands[op.firstOperand + op.numIn + k].index] = 1;
+    }
+    if (cands.empty()) return;
+    // Readers: ops of the same stage after the op only; nothing else reads the value.
+    std::vector<uint8_t> bad(vals_.size(), 0);
+    auto pin = [&](const Operand& o) {
+      if (o.kind == Operand::Kind::Buffer && o.index < bad.size()) bad[o.index] = 1;
+    };
+    for (const OutputRef& o : s.outputs) pin(o.value);
+    for (const ProbeRef& p : s.probes) pin(p.value);
+    for (const Ramp& r : s.ramps) pin(r.source);
+    for (const SolveUnknown& u : s.unknowns) pin(u.value), pin(u.init);
+    for (const SolveEquation& e : s.equations) pin(e.lhs), pin(e.rhs);
+    for (const Use& u : uses_)
+      if (u.after || u.solve != kNone || u.region >= s.regions.size() || s.regions[u.region].kind == RegionKind::Control)
+        bad[u.val] = 1;
+    for (uint32_t v : reduceVals_) bad[v] = 1;
+    for (const Use& u : uses_) {
+      if (!candidate[u.val]) continue;
+      const Val& v = vals_[u.val];
+      if (u.pos <= v.def || s.regions[u.region].stage != v.defStage) bad[u.val] = 1;
+    }
+    for (const uint32_t i : cands) {
+      const Op& op = s.ops[i];
+      bool ok = true;
+      for (uint32_t k = 0; k < op.numOut; ++k) ok = ok && !bad[s.operands[op.firstOperand + op.numIn + k].index];
+      if (!ok) continue;
+      s.passOps.push_back(i);
+      for (uint32_t k = 0; k < op.numOut; ++k) {
+        Val& v = vals_[s.operands[op.firstOperand + op.numIn + k].index];
+        v.own = true;
+        v.live = kForever;
+      }
+    }
+  }
+
   // ---- buffers ------------------------------------------------------------------------------------------------
   // TX.vca-knob2 (schedule.h "5. Buffers", Schedule::memoMask): the memo candidates' op masks, and the values read
   // across a mask boundary (by an op of another mask, outside the region, as an output or a probe), which get buffers
@@ -2800,6 +2865,7 @@ private:
       }
     }
     memoMasks(kForever);
+    passThroughs(kForever);
     // Linear scan over op positions 0 … numOps (values may be defined at numOps: an empty solve body at the end).
     // A value whose live end is 2·p or 2·p + 1 dies at p: its buffer is free for values defined at p + 1 and later.
     const auto numVals = static_cast<uint32_t>(vals_.size());

@@ -652,6 +652,14 @@ size_t stateBytes(Atom a, const StateInit& init) noexcept {
 
 DelayAgeFn findDelayAge(Atom readKernel) noexcept { return detail::findMemoryDelayAge(readKernel); }  // RT-safe
 
+PassThroughFn findPassThrough(Atom a, uint32_t lanes) noexcept {  // RT-safe
+  return a == Atom::TuningHz ? detail::findTuningPassThrough(lanes) : nullptr;
+}
+int32_t passThroughInput(Atom a, uint32_t out) noexcept {  // RT-safe
+  if (a == Atom::TuningHz) return out == 0 ? 2 : out == 1 ? 3 : -1;  // hz ← hz, cents ← cents
+  return -1;
+}
+
 uint32_t rampableInputs(Atom a, uint32_t numIn) noexcept {  // RT-safe
   const KernelInfo& ki = kernelInfo(a);
   const uint32_t all = numIn >= 32 ? 0xFFFFFFFFu : (1u << numIn) - 1u;

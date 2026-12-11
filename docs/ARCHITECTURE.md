@@ -482,6 +482,14 @@ namespace pq::graph {
   // CALL (HostLayout::memoOff + 4; inline ops run as before) — the tap itself included, so it never writes a block its
   // feeders skipped. A Math module's face (its trace tap of A, B, Out) inside an instrument cost three voice_sums per
   // module per block before; unwatched it now costs one load per watch.
+  // CX.3 pass-through outputs (schedule.h "Pass-through outputs"): passThroughs() (in allocateBuffers, before the scan)
+  // makes a voice-stage Block op whose kernel has a pass-through predicate (dsp::findPassThrough: tuning_hz) a pass op
+  // (Schedule::passOps) when every input its outputs copy (dsp::passThroughInput) is a voice External block and its
+  // outputs are read only by later ops of its stage (no output, probe, ramp, solve, after-use, reducer); the outputs
+  // get buffers of their own, live to the end. JIT: such a buffer's address is a pointer slot per half
+  // (HostLayout::aliasSlot / aliasOff), reset to the buffer at the stage function's entry; at the op (a whole-block
+  // call) the predicate runs first and, when it holds, the slots take the inputs' blocks and the kernel is skipped. The
+  // interpreter runs the kernel (the same values). An unmodulated tuning node no longer copies each group's pitch rows.
   ScheduleResult scheduleDetailed(const TypedPatch&, const ScheduleOptions& = {});  // + warnings in the Schedule
   Result<Schedule> schedule(const TypedPatch&, const ScheduleOptions& = {});
 }
