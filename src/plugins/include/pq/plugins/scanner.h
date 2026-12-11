@@ -55,6 +55,9 @@ struct ScanConfig {
   uint32_t maxParallel = 4;      // children at once
   bool rescanFailed = false;     // Rescan: retry files cached as failed / timed out
   std::vector<std::string> retry;  // VP.7: files scanned again even when cached (Preferences → Plugins "Retry")
+  // AU.2: set (any thread) to end the scan early: no further file is started, running children are terminated, and the
+  // files not finished are neither in the result nor in the cache (they are scanned at the next start). Null: none.
+  const std::atomic<bool>* cancel = nullptr;
 };
 
 struct ScanStats {
@@ -83,8 +86,10 @@ std::vector<std::string> findPluginFiles(const std::vector<std::string>& folders
 // `progress` (optional) is called after each file with (done, total), from the calling thread.
 ScanResult scan(const ScanConfig& cfg, const std::function<void(uint32_t, uint32_t)>& progress = {});
 
-// Scans one file in a child process now (no cache, no header check: scan() does that first). For tests.
-ScanEntry scanFileInChild(const std::string& childExe, const std::string& path, uint32_t timeoutMs);
+// Scans one file in a child process now (no cache, no header check: scan() does that first). `cancel` (AU.2, optional):
+// when it is set the child is terminated and the entry comes back Failed ("scan cancelled").
+ScanEntry scanFileInChild(const std::string& childExe, const std::string& path, uint32_t timeoutMs,
+                          const std::atomic<bool>* cancel = nullptr);
 
 // Cache file I/O (the parent; also for tests).
 std::vector<ScanEntry> loadCache(const std::string& file);
@@ -98,7 +103,7 @@ bool windowEditorFlag(const std::string& cacheFile, const std::string& key);
 class ScanService {
 public:
   ScanService() = default;
-  ~ScanService();  // joins
+  ~ScanService();  // cancels the running scan (AU.2: a quit does not wait for it) and joins
   ScanService(const ScanService&) = delete;
   ScanService& operator=(const ScanService&) = delete;
 
@@ -106,6 +111,8 @@ public:
   bool start(ScanConfig cfg, std::function<void()> finished = {});
   bool running() const noexcept { return running_.load(std::memory_order_acquire); }
   void wait();
+  // AU.2: ends the running scan early (ScanConfig::cancel); `finished` is still called. Any thread.
+  void cancel() noexcept { cancel_.store(true, std::memory_order_release); }
   // The last finished result (empty before the first).
   ScanResult result() const;
   uint32_t done() const noexcept { return done_.load(std::memory_order_relaxed); }
@@ -114,6 +121,7 @@ public:
 private:
   std::thread thread_;
   std::atomic<bool> running_{false};
+  std::atomic<bool> cancel_{false};
   std::atomic<uint32_t> done_{0}, total_{0};
   mutable std::mutex mutex_;
   ScanResult result_;

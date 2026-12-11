@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <chrono>
 #include <fstream>
+#include <thread>
 #include <vector>
 
 #include "plugin_test_util.h"
@@ -122,6 +123,48 @@ TEST_CASE("scanner: a plugin that hangs is killed at the timeout") {
   CHECK(e.status == ScanStatus::TimedOut);
   CHECK(e.plugins.empty());
   CHECK(ms < 10000);
+}
+
+// AU.2: a quit during a scan cancels it: the hanging child is terminated at once (not at its 20 s timeout), and the
+// cache does not record the file as failed or timed out.
+TEST_CASE("scanner: a cancelled scan ends at once and leaves its unfinished files out of the cache") {
+  pqt::TempDir dir("cancel");
+  ScanConfig cfg;
+  cfg.childExe = pqt::scanExe();
+  cfg.cacheFile = (dir.path / "cache.json").string();
+  cfg.folders = {pqt::pluginsDir() + "/hang"};
+  cfg.timeoutMs = 20000;
+  const auto t0 = std::chrono::steady_clock::now();
+  {
+    ScanService service;
+    REQUIRE(service.start(cfg));
+    while (service.running() && service.total() == 0) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));  // the child is running (hanging) now
+    CHECK(service.running());
+  }  // ~ScanService: cancel + join
+  const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+  CHECK(ms < 5000);
+  CHECK(loadCache(cfg.cacheFile).empty());
+}
+
+// AU.2: a plugin name that is not UTF-8 (a CP1252 vendor, a char[256] name cut inside a character) is written with
+// U+FFFD instead of throwing (in the child that turned a good plugin into "crashed while scanning").
+TEST_CASE("scanner: a non-UTF-8 plugin name is written with a replacement character") {
+  pqt::TempDir dir("badutf8");
+  ScanEntry e;
+  e.path = (dir.path / "x.clap").string();
+  PluginDescriptor d;
+  d.format = PluginFormat::Clap;
+  d.uid = "dev.pqdaw.tests.bad";
+  d.name = "Caf\xE9";  // CP1252 e-acute
+  d.vendor = "\xE2\x82";  // a cut 3-byte sequence
+  e.plugins.push_back(d);
+  const std::string file = (dir.path / "cache.json").string();
+  REQUIRE(saveCache(file, {e}).ok());
+  const std::vector<ScanEntry> back = loadCache(file);
+  REQUIRE(back.size() == 1);
+  REQUIRE(back[0].plugins.size() == 1);
+  CHECK(back[0].plugins[0].name == "Caf\xEF\xBF\xBD");
 }
 
 TEST_CASE("scanner: a missing scanner executable or a non-plugin file fails cleanly") {
