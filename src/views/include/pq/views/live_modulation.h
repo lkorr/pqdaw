@@ -83,6 +83,8 @@ private:
   mutable doc::Snapshot held_;  // (holds the wire list)
   mutable std::vector<Target> targets_;
   mutable std::vector<ModTarget> query_;
+  // CP.1: (device, target index) sorted by device: find() is asked for every shown control of every face each repaint.
+  mutable std::vector<std::pair<doc::DeviceId, uint32_t>> byDevice_;
   std::vector<ModSweep> values_;  // per target of valuesFor_ (the last read)
   const doc::WireList* valuesFor_ = nullptr;
   double lastRead_ = -1.0;

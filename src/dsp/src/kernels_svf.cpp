@@ -121,22 +121,32 @@ void writeCoefs(SvfState& st, uint32_t s, uint32_t lane, const SvfKernelCoefs& c
   *Ly::at(st, s, kH2, lane) = c.h2;
 }
 
+// CP.1: a bandpass / allpass cascade repeats one section (svfDesign): only out[0] is designed, every section is it.
+inline bool uniformMode(SvfMode m) noexcept { return m == SvfMode::Bandpass || m == SvfMode::Notch || m == SvfMode::Allpass; }
+inline const SvfSection& sectionAt(const SvfSection* secs, const LaneKey& k, uint32_t s) noexcept {
+  return secs[uniformMode(k.mode) ? 0 : s];
+}
+
 uint32_t designSections(const SvfState& st, const LaneKey& k, const Inputs& v, SvfSection* out) noexcept {
+  const bool uniform = uniformMode(k.mode);
   const SvfParams p = svfParamsFromInputs(v.v[0], v.v[1], v.v[2], static_cast<float>(k.mode),
-                                          static_cast<float>(k.stages),
+                                          uniform ? 1.0f : static_cast<float>(k.stages),
                                           k.prewarp == SvfPrewarp::Bilinear ? 1.0f : 0.0f, st.sampleRate[0]);
-  const uint32_t n = svfDesign(p, out);
+  const uint32_t n = uniform ? svfSectionCount(k.mode, k.stages) : svfDesign(p, out);
+  if (uniform) (void)svfDesign(p, out);
   return n < k.count ? n : k.count;
 }
 
 // Makes lane l's coefficients the exact design of (k, v): a copy of lane l − 1's when that lane holds the exact design
 // of the same key and inputs, else a design. A new key also writes the identity (and no ramp) into the sections past
 // its count, up to the state's capacity. Ends any ramp segment.
+// CP.1: `nc` the coefficient sections the call keeps current: 1 in a call whose lanes all run uniform cascades (every
+// section is section 0: the cascade reads section 0's coefficients for all of them), else all. A new key writes all.
 template <uint32_t L>
-__declspec(noinline) void designExact(SvfState& st, uint32_t l, const LaneKey& k, const Inputs& v) noexcept {
+__declspec(noinline) void designExact(SvfState& st, uint32_t l, const LaneKey& k, const Inputs& v, uint32_t nc) noexcept {
   using Ly = Layout<L>;
   const bool newKey = st.key[l] != k.key;
-  const uint32_t upto = newKey ? st.sections[0] : k.count;
+  const uint32_t upto = newKey ? st.sections[0] : std::min(k.count, nc);
   bool copied = false;
   if constexpr (L > 1) {
     if (l > 0 && st.key[l - 1] == k.key && st.exact[l - 1] != 0 && sameInputs(st, l - 1, v)) {
@@ -148,7 +158,12 @@ __declspec(noinline) void designExact(SvfState& st, uint32_t l, const LaneKey& k
   if (!copied) {
     SvfSection secs[kSvfMaxStages];
     const uint32_t n = designSections(st, k, v, secs);
-    for (uint32_t s = 0; s < n; ++s) writeCoefs<L>(st, s, l, svfKernelCoefs(secs[s]));
+    if (uniformMode(k.mode)) {  // CP.1: one section, converted once
+      const SvfKernelCoefs c = svfKernelCoefs(secs[0]);
+      for (uint32_t s = 0, m = newKey ? n : std::min(n, nc); s < m; ++s) writeCoefs<L>(st, s, l, c);
+    } else {
+      for (uint32_t s = 0; s < n; ++s) writeCoefs<L>(st, s, l, svfKernelCoefs(secs[s]));
+    }
     for (uint32_t s = n; s < upto; ++s) writeCoefs<L>(st, s, l, SvfKernelCoefs{});
   }
   if (newKey) {
@@ -169,13 +184,13 @@ __declspec(noinline) void designExact(SvfState& st, uint32_t l, const LaneKey& k
 }
 
 template <uint32_t L>
-void startSegment(SvfState& st, uint32_t l, const LaneKey& k, const Inputs& v, const float* sl, uint32_t n) noexcept;
+void startSegment(SvfState& st, uint32_t l, const LaneKey& k, const Inputs& v, const float* sl, uint32_t n, uint32_t nc) noexcept;
 
 // Tries to start a ramp segment for lane l at inputs v (its coefficients are those of v now): `chained` continues a
 // segment that just completed on its line (the step from its whole length), else the line is the last three frames'.
 // Sets the forward differences of every section and the segment, or leaves the lane without one.
 template <uint32_t L>
-void openSegment(SvfState& st, uint32_t l, const LaneKey& k, const Inputs& v, bool chained) noexcept {
+void openSegment(SvfState& st, uint32_t l, const LaneKey& k, const Inputs& v, bool chained, uint32_t nc) noexcept {
   st.rem[l] = 0;
   if (!chained && st.primed[l] == 0) return;
   float sl[3];
@@ -222,14 +237,14 @@ void openSegment(SvfState& st, uint32_t l, const LaneKey& k, const Inputs& v, bo
   }
   const uint32_t n = !(len >= 2.0f) ? 0u : static_cast<uint32_t>(len) & ~1u;
   if (n < 2) return;
-  startSegment<L>(st, l, k, v, sl, n);
+  startSegment<L>(st, l, k, v, sl, n, nc);
 }
 
 // The segment's designs and forward differences (out of line: its 6 KiB of designs are not on the stack of the cheap
 // checks above, which a curved input runs every frame).
 template <uint32_t L>
 __declspec(noinline) void startSegment(SvfState& st, uint32_t l, const LaneKey& k, const Inputs& v, const float* sl,
-                                       uint32_t n) noexcept {
+                                       uint32_t n, uint32_t nc) noexcept {
   using Ly = Layout<L>;
   Inputs mid, end;
   for (uint32_t i = 0; i < 3; ++i) {
@@ -242,8 +257,8 @@ __declspec(noinline) void startSegment(SvfState& st, uint32_t l, const LaneKey& 
   if (cm != k.count || ce != k.count) return;
   // c(j) = a + B·j + C·j² through (0, a), (n/2, m), (n, b): first difference B + C, second 2·C.
   const double inv = 1.0 / n, inv2 = inv * inv;
-  for (uint32_t s = 0; s < k.count; ++s) {
-    const SvfKernelCoefs m = svfKernelCoefs(sm[s]), b = svfKernelCoefs(se[s]);
+  for (uint32_t s = 0, sn = std::min(k.count, nc); s < sn; ++s) {  // (CP.1: section 0 only in a uniform call)
+    const SvfKernelCoefs m = svfKernelCoefs(sectionAt(sm, k, s)), b = svfKernelCoefs(sectionAt(se, k, s));
     const float mv[6] = {m.d1, m.b1, m.b2, m.m0, m.h1, m.h2};
     const float bv[6] = {b.d1, b.b1, b.b2, b.m0, b.h1, b.h2};
     for (uint32_t f = 0; f < 6; ++f) {
@@ -262,15 +277,22 @@ __declspec(noinline) void startSegment(SvfState& st, uint32_t l, const LaneKey& 
   st.rem[l] = n;
 }
 
-// Lane l − 1 → l: everything but the signal states (lane l's logic state and inputs equalled l − 1's: it would have
-// done the same).
-template <uint32_t L>
-void followLane(SvfState& st, uint32_t l, uint32_t sections) noexcept {
-  using Ly = Layout<L>;
+// Following: lane l takes lane l − 1's everything but the signal states (lane l's logic state and inputs equalled
+// l − 1's: it would have done the same). CP.1: every lane of `follow` (8 lanes) at once, each from the nearest lane
+// below it that does not follow (the lanes in between copied it too), one permute per vector of the coefficients, their
+// differences and the header, instead of a strided scalar copy per lane (a voice group whose lanes share a modulated
+// cutoff runs this every frame).
+inline void followLanes(SvfState& st, uint32_t follow, uint32_t sections) noexcept {
+  alignas(32) int32_t idx[8];
+  idx[0] = 0;
+  for (uint32_t l = 1; l < 8; ++l) idx[l] = (follow & (1u << l)) != 0 ? idx[l - 1] : static_cast<int32_t>(l);
+  const __m256i p = _mm256_load_si256(reinterpret_cast<const __m256i*>(idx));
+  auto copy = [&](float* v) { _mm256_storeu_ps(v, _mm256_permutevar8x32_ps(_mm256_loadu_ps(v), p)); };
+  using Ly = Layout<8>;
   for (uint32_t s = 0; s < sections; ++s)
-    for (uint32_t f = kD1; f < kFieldEnd; ++f) *Ly::at(st, s, f, l) = *Ly::at(st, s, f, l - 1);
-  auto* w = reinterpret_cast<uint32_t*>(&st);
-  for (uint32_t a = 0; a < kSvfHeaderBytes / 32; ++a) w[a * 8 + l] = w[a * 8 + l - 1];
+    for (uint32_t f = kD1; f < kFieldEnd; ++f) copy(Ly::at(st, s, f, 0));
+  auto* w = reinterpret_cast<float*>(&st);
+  for (uint32_t a = 0; a < kSvfHeaderBytes / 32; ++a) copy(w + a * 8);
 }
 
 // Whether lanes l − 1 and l are in the same logic state (everything a frame's decisions read) with the same inputs.
@@ -369,8 +391,9 @@ struct Svf {
 
   // ---- float ------------------------------------------------------------------------------------------------------
   // Sections [s0, s0 + P) over the whole call, states in registers; the first pass reads x, later ones `out` in place.
+  // CP.1: `cs` the coefficient section stride: 0 in a uniform call (every section runs section 0's coefficients), else 1.
   template <class S, uint32_t P, bool kFirst, bool kXSpl>
-  static void pass(SvfState& st, uint32_t s0, const float* x, float* out, uint32_t frames) noexcept {
+  static void pass(SvfState& st, uint32_t s0, const float* x, float* out, uint32_t frames, uint32_t cs) noexcept {
     constexpr uint32_t L = S::kW;
     using Ly = Layout<L>;
     using F = typename S::F;
@@ -379,7 +402,7 @@ struct Svf {
     for (uint32_t p = 0; p < P; ++p) {
       ic1[p] = S::load(Ly::at(st, s0 + p, kIc1, 0));
       ic2[p] = S::load(Ly::at(st, s0 + p, kIc2, 0));
-      c[p] = loadCoefs<S, L>(st, s0 + p);
+      c[p] = loadCoefs<S, L>(st, (s0 + p) * cs);
     }
     const F xs = kFirst && kXSpl ? S::load(x) : S::zero();
     for (uint32_t t = 0; t < frames; ++t) {
@@ -394,22 +417,22 @@ struct Svf {
   }
 
   template <class S, bool kXSpl>
-  static void cascade(SvfState& st, uint32_t n, const float* x, float* out, uint32_t frames) noexcept {
+  static void cascade(SvfState& st, uint32_t n, const float* x, float* out, uint32_t frames, uint32_t cs) noexcept {
     uint32_t s = 0;
     if (n >= 2) {
-      pass<S, 2, true, kXSpl>(st, 0, x, out, frames);
+      pass<S, 2, true, kXSpl>(st, 0, x, out, frames, cs);
       s = 2;
     } else {
-      pass<S, 1, true, kXSpl>(st, 0, x, out, frames);
+      pass<S, 1, true, kXSpl>(st, 0, x, out, frames, cs);
       s = 1;
     }
-    for (; s + 2 <= n; s += 2) pass<S, 2, false, kXSpl>(st, s, x, out, frames);
-    if (s < n) pass<S, 1, false, kXSpl>(st, s, x, out, frames);
+    for (; s + 2 <= n; s += 2) pass<S, 2, false, kXSpl>(st, s, x, out, frames, cs);
+    if (s < n) pass<S, 1, false, kXSpl>(st, s, x, out, frames, cs);
   }
 
   // ---- double (lanes [lane0, lane0 + D::kW)) ------------------------------------------------------------------------
   template <class D, uint32_t L, uint32_t P>
-  static void passD(SvfState& st, uint32_t s0, uint32_t lane0, double* buf, uint32_t frames) noexcept {
+  static void passD(SvfState& st, uint32_t s0, uint32_t lane0, double* buf, uint32_t frames, uint32_t cs) noexcept {
     using Ly = Layout<L>;
     using F = typename D::F;
     F ic1[P], ic2[P];
@@ -417,7 +440,7 @@ struct Svf {
     for (uint32_t p = 0; p < P; ++p) {
       ic1[p] = D::state(Ly::at(st, s0 + p, kIc1, lane0), Ly::at(st, s0 + p, kIc1Hi, lane0));
       ic2[p] = D::state(Ly::at(st, s0 + p, kIc2, lane0), Ly::at(st, s0 + p, kIc2Hi, lane0));
-      c[p] = loadCoefsD<D, L>(st, s0 + p, lane0);
+      c[p] = loadCoefsD<D, L>(st, (s0 + p) * cs, lane0);
     }
     for (uint32_t t = 0; t < frames; ++t) {
       F v = D::ld(buf + t * D::kW);
@@ -432,7 +455,8 @@ struct Svf {
 
   // The whole call in chunks of 64 frames through a double buffer (x in, out at the end).
   template <class D, uint32_t L, bool kXSpl>
-  static void cascadeD(SvfState& st, uint32_t n, uint32_t lane0, const float* x, float* out, uint32_t frames) noexcept {
+  static void cascadeD(SvfState& st, uint32_t n, uint32_t lane0, const float* x, float* out, uint32_t frames,
+                       uint32_t cs) noexcept {
     constexpr uint32_t kChunk = 64;
     alignas(32) double buf[kChunk * D::kW];
     for (uint32_t c0 = 0; c0 < frames; c0 += kChunk) {
@@ -440,23 +464,31 @@ struct Svf {
       for (uint32_t t = 0; t < m; ++t)
         D::st(buf + t * D::kW, D::cvt(x + (kXSpl ? 0 : static_cast<size_t>(c0 + t) * L) + lane0));
       uint32_t s = 0;
-      for (; s + 2 <= n; s += 2) passD<D, L, 2>(st, s, lane0, buf, m);
-      if (s < n) passD<D, L, 1>(st, s, lane0, buf, m);
+      for (; s + 2 <= n; s += 2) passD<D, L, 2>(st, s, lane0, buf, m, cs);
+      if (s < n) passD<D, L, 1>(st, s, lane0, buf, m, cs);
       for (uint32_t t = 0; t < m; ++t) D::put(out + static_cast<size_t>(c0 + t) * L + lane0, D::ld(buf + t * D::kW));
     }
   }
 
   // One frame through every section, states in memory (the audio-rate path).
   template <class D, uint32_t L>
-  static void frameD(SvfState& st, uint32_t n, uint32_t lane0, const float* x, float* out) noexcept {
+  static void frameD(SvfState& st, uint32_t n, uint32_t lane0, const float* x, float* out, uint32_t cs) noexcept {
     using Ly = Layout<L>;
     typename D::F v = D::cvt(x + lane0);
-    for (uint32_t s = 0; s < n; ++s) {
-      auto ic1 = D::state(Ly::at(st, s, kIc1, lane0), Ly::at(st, s, kIc1Hi, lane0));
-      auto ic2 = D::state(Ly::at(st, s, kIc2, lane0), Ly::at(st, s, kIc2Hi, lane0));
-      v = step<D>(v, ic1, ic2, loadCoefsD<D, L>(st, s, lane0));
-      D::setState(Ly::at(st, s, kIc1, lane0), Ly::at(st, s, kIc1Hi, lane0), ic1);
-      D::setState(Ly::at(st, s, kIc2, lane0), Ly::at(st, s, kIc2Hi, lane0), ic2);
+    auto run = [&](auto coefsOf) {
+      for (uint32_t s = 0; s < n; ++s) {
+        auto ic1 = D::state(Ly::at(st, s, kIc1, lane0), Ly::at(st, s, kIc1Hi, lane0));
+        auto ic2 = D::state(Ly::at(st, s, kIc2, lane0), Ly::at(st, s, kIc2Hi, lane0));
+        v = step<D>(v, ic1, ic2, coefsOf(s));
+        D::setState(Ly::at(st, s, kIc1, lane0), Ly::at(st, s, kIc1Hi, lane0), ic1);
+        D::setState(Ly::at(st, s, kIc2, lane0), Ly::at(st, s, kIc2Hi, lane0), ic2);
+      }
+    };
+    if (cs == 0) {  // CP.1: a uniform call: section 0's coefficients, converted once
+      const Coefs<D> c0 = loadCoefsD<D, L>(st, 0, lane0);
+      run([&](uint32_t) { return c0; });
+    } else {
+      run([&](uint32_t s) { return loadCoefsD<D, L>(st, s, lane0); });
     }
     D::put(out + lane0, v);
   }
@@ -529,8 +561,8 @@ struct Svf {
 
   // Param rate: lane l at inputs v for the whole call (`frames` frames): its exact design, no segment.
   template <uint32_t L>
-  static void settle(SvfState& st, uint32_t l, const LaneKey& k, const Inputs& v, uint32_t frames) noexcept {
-    if (st.key[l] != k.key || st.exact[l] == 0 || st.rem[l] != 0 || !sameInputs(st, l, v)) designExact<L>(st, l, k, v);
+  static void settle(SvfState& st, uint32_t l, const LaneKey& k, const Inputs& v, uint32_t frames, uint32_t nc) noexcept {
+    if (st.key[l] != k.key || st.exact[l] == 0 || st.rem[l] != 0 || !sameInputs(st, l, v)) designExact<L>(st, l, k, v, nc);
     pushHistory(st, l, v);
     if (frames >= 2) pushHistory(st, l, v);
   }
@@ -550,8 +582,8 @@ struct Svf {
   // Audio rate, one frame: each lane's coefficients for the frame at offset o (see the header). The per-lane decisions
   // are made for all lanes at once (one vector each); designs, segment starts and follows are per lane.
   template <class S, bool kCSpl, bool kQSpl, bool kGSpl>
-  static void frameCoefs(SvfState& st, const KernelArgs& a, const LaneKey* keys, const CallKeys& ck, uint32_t n,
-                         size_t o) noexcept {
+  static void frameCoefs(SvfState& st, const KernelArgs& a, const LaneKey* keys, const CallKeys& ck,
+                         size_t o, uint32_t active, uint32_t nc) noexcept {
     constexpr uint32_t L = S::kW;
     using Ly = Layout<L>;
     using F = typename S::F;
@@ -604,20 +636,25 @@ struct Svf {
     alignas(32) float vv[3][8];
     for (uint32_t i = 0; i < 3; ++i) S::store(vv[i], v[i]);
     auto inputs = [&](uint32_t l) { return Inputs{{vv[0][l], vv[1][l], vv[2][l]}}; };
+    // CP.1: the per-lane work (designs, segment starts, follows) only for the occupied lanes (KernelArgs::laneMask): a
+    // free lane keeps its coefficients with the inputs they are the design of, or an unfinished segment, so the
+    // decisions above redesign it when a voice that was not reset takes it (a reset one starts from key 0).
+    evt &= active;
+    done &= active;
     uint32_t follow = 0;
     if constexpr (L > 1) {  // a lane in lane l − 1's state with its inputs follows it (one design for a voice group)
       // OP.3: only while its key stands and is lane l − 1's this call. A lane whose key changed designs (designExact:
       // the identity and zeroed states past its count, which a follow, copying the sections the group runs, leaves
       // stale: a later call that ran more sections read them, NaN after a double cascade), and two lanes that were alike
-      // but get different keys now do not copy each other.
-      for (uint32_t m = (evt | done) & ~1u; m != 0; m &= m - 1) {
+      // but get different keys now do not copy each other. Lane l − 1 must be occupied (a free one skipped its work).
+      for (uint32_t m = (evt | done) & ~1u & (active << 1); m != 0; m &= m - 1) {
         const uint32_t l = static_cast<uint32_t>(std::countr_zero(m));
         if (st.key[l] == ck.key[l] && ck.key[l - 1] == ck.key[l] && sameLogic(st, l, inputs(l), inputs(l - 1))) follow |= 1u << l;
       }
     }
     if (adv != 0) {
       // c += Δ1, Δ1 += Δ2 for the lanes on their line.
-      for (uint32_t s = 0; s < n; ++s)
+      for (uint32_t s = 0; s < nc; ++s)
         for (uint32_t f = 0; f < 6; ++f) {
           float* c = Ly::at(st, s, kD1 + f, 0);
           float* d1 = Ly::at(st, s, kF1 + f, 0);
@@ -630,17 +667,19 @@ struct Svf {
       for (uint32_t i = 0; i < 3; ++i) S::store(const_cast<float*>(designed[i]), S::select(advM, v[i], S::load(designed[i])));
       S::storeu32(st.exact, S::andi(S::loadu32(st.exact), S::asI(S::bnot(advM))));
     }
-    for (uint32_t m = evt | done | follow; m != 0; m &= m - 1) {
+    // The lanes that do not follow first (in lane order, as before: a design may copy lane l − 1's exact design, which
+    // a lane about to follow still holds consistently with its recorded inputs), then every follow at once.
+    for (uint32_t m = (evt | done) & ~follow; m != 0; m &= m - 1) {
       const uint32_t l = static_cast<uint32_t>(std::countr_zero(m));
-      const uint32_t bit = 1u << l;
-      if ((follow & bit) != 0) {
-        followLane<L>(st, l, n);
-      } else if ((done & bit) != 0) {
-        openSegment<L>(st, l, keys[l], inputs(l), true);
+      if ((done & (1u << l)) != 0) {
+        openSegment<L>(st, l, keys[l], inputs(l), true, nc);
       } else {
-        designExact<L>(st, l, keys[l], inputs(l));
-        openSegment<L>(st, l, keys[l], inputs(l), false);
+        designExact<L>(st, l, keys[l], inputs(l), nc);
+        openSegment<L>(st, l, keys[l], inputs(l), false, nc);
       }
+    }
+    if constexpr (L > 1) {
+      if (follow != 0) followLanes(st, follow, nc);
     }
     // The history, after the follows (they copy lane l − 1's from before it).
     for (uint32_t i = 0; i < 3; ++i) {
@@ -675,6 +714,30 @@ struct Svf {
     // them written by its design below, before any section runs.
     const float* x = a.in[0];
     float* out = a.out[0];
+    // CP.1 (KernelInfo::readsLanes): the occupied lanes. A double cascade skips a half (4 lanes) without a voice: its
+    // states hold (a lane is reset when a voice takes it), its output is 0.
+    const uint32_t active = L == 1 ? 1u : a.laneMask & 0xFFu;
+    auto halfOn = [&](uint32_t h) { return L == 1 || ((active >> (h * 4)) & 0xFu) != 0; };
+    auto zeroHalf = [&](uint32_t h, uint32_t t0, uint32_t t1) {
+      for (uint32_t t = t0; t < t1; ++t) _mm_storeu_ps(out + static_cast<size_t>(t) * L + h * 4, _mm_setzero_ps());
+    };
+    // CP.1: a call whose lanes all run uniform cascades (bandpass, notch, allpass: every section is section 0) keeps
+    // and reads only section 0's coefficients and ramp differences (nc = 1, cs = 0): a deep allpass whose cutoff moves at
+    // audio rate writes 6 coefficients a design instead of 6 per section, and converts them once per frame. A call with
+    // any other lane keeps every section (nc = n), so a uniform lane designed in a uniform call first gets its section 0
+    // copied into its other sections (the same values: idempotent; only a group whose lanes differ in mode does it).
+    bool uniform = true;
+    for (uint32_t l = 0; l < L; ++l) uniform = uniform && uniformMode(keys[l].mode);
+    const uint32_t nc = uniform ? 1u : n, cs = uniform ? 0u : 1u;
+    if (!uniform) {
+      using Ly = Layout<L>;
+      for (uint32_t l = 0; l < L; ++l) {
+        const uint32_t k = st.key[l];
+        if (k == 0 || !uniformMode(static_cast<SvfMode>((k >> 1) & 7u))) continue;
+        for (uint32_t s = 1; s < st.count[l] && s < cap; ++s)
+          for (uint32_t f = kD1; f < kFieldEnd; ++f) *Ly::at(st, s, f, l) = *Ly::at(st, 0, f, l);
+      }
+    }
     // A Blk call whose inputs are constant over it and equal to the frame before, no lane in a segment: param rate
     // (exactly what the frame loop would do, without it).
     bool param = kAllSpl;
@@ -701,11 +764,14 @@ struct Svf {
     }
     if (param) {
       for (uint32_t l = 0; l < L; ++l)
-        settle<L>(st, l, keys[l], inputsAt<kCSpl, kQSpl, kGSpl>(a, keys[l], 0, l), a.frames);
+        settle<L>(st, l, keys[l], inputsAt<kCSpl, kQSpl, kGSpl>(a, keys[l], 0, l), a.frames, nc);
       if (!dbl) {
-        cascade<S, kXSpl>(st, n, x, out, a.frames);
+        cascade<S, kXSpl>(st, n, x, out, a.frames, cs);
       } else {
-        for (uint32_t h = 0; h < kHalves; ++h) cascadeD<D, L, kXSpl>(st, n, h * D::kW, x, out, a.frames);
+        for (uint32_t h = 0; h < kHalves; ++h) {
+          if (halfOn(h)) cascadeD<D, L, kXSpl>(st, n, h * D::kW, x, out, a.frames, cs);
+          else zeroHalf(h, 0, a.frames);
+        }
       }
     } else if constexpr (!kAllSpl) {
       using Ly = Layout<L>;
@@ -717,18 +783,29 @@ struct Svf {
       }
       for (uint32_t t = 0; t < a.frames; ++t) {
         const size_t o = static_cast<size_t>(t) * L;
-        frameCoefs<S, kCSpl, kQSpl, kGSpl>(st, a, keys, ck, n, o);
+        frameCoefs<S, kCSpl, kQSpl, kGSpl>(st, a, keys, ck, o, active, nc);
         const float* xt = x + (kXSpl ? 0 : o);
         if (dbl) {
-          for (uint32_t h = 0; h < kHalves; ++h) frameD<D, L>(st, n, h * D::kW, xt, out + o);
+          for (uint32_t h = 0; h < kHalves; ++h) {
+            if (halfOn(h)) frameD<D, L>(st, n, h * D::kW, xt, out + o, cs);
+            else zeroHalf(h, t, t + 1);
+          }
           continue;
         }
         F v = S::load(xt);
-        for (uint32_t s = 0; s < n; ++s) {
-          F ic1 = S::load(Ly::at(st, s, kIc1, 0)), ic2 = S::load(Ly::at(st, s, kIc2, 0));
-          v = step<S>(v, ic1, ic2, loadCoefs<S, L>(st, s));
-          S::store(Ly::at(st, s, kIc1, 0), ic1);
-          S::store(Ly::at(st, s, kIc2, 0), ic2);
+        auto sections = [&](auto coefsOf) {
+          for (uint32_t s = 0; s < n; ++s) {
+            F ic1 = S::load(Ly::at(st, s, kIc1, 0)), ic2 = S::load(Ly::at(st, s, kIc2, 0));
+            v = step<S>(v, ic1, ic2, coefsOf(s));
+            S::store(Ly::at(st, s, kIc1, 0), ic1);
+            S::store(Ly::at(st, s, kIc2, 0), ic2);
+          }
+        };
+        if (uniform) {
+          const Coefs<S> c0 = loadCoefs<S, L>(st, 0);
+          sections([&](uint32_t) { return c0; });
+        } else {
+          sections([&](uint32_t s) { return loadCoefs<S, L>(st, s); });
         }
         S::store(out + o, v);
       }
@@ -736,7 +813,8 @@ struct Svf {
     if (!dbl) {
       guard<S>(st, n);
     } else {
-      for (uint32_t h = 0; h < kHalves; ++h) guardD<D, L>(st, n, h * D::kW);
+      for (uint32_t h = 0; h < kHalves; ++h)
+        if (halfOn(h)) guardD<D, L>(st, n, h * D::kW);
     }
   }
 };
@@ -996,7 +1074,7 @@ void chainPrologue(const KernelArgs& a) noexcept {
   const LaneKey k = laneKey(a.in[4][0], a.in[5][0], a.in[6][0], cap);
   if (st.precision[0] != 0) Svf::switchPrecision<1>(st, 1, false);
   st.precision[0] = 0;
-  Svf::settle<1>(st, 0, k, Svf::inputsAt<true, true, true>(a, k, 0, 0), a.frames);
+  Svf::settle<1>(st, 0, k, Svf::inputsAt<true, true, true>(a, k, 0, 0), a.frames, kSvfStateSections);  // (one section)
 }
 
 }  // namespace

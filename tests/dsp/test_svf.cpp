@@ -1064,3 +1064,118 @@ TEST_CASE("svf (OP.3): after a state reset (the whole state, or one lane of a gr
         CHECK(others);  // the other lanes of the group: as if nothing happened
       }
 }
+
+// ---- CP.1: uniform cascades design one section; free lanes (KernelArgs::laneMask) design nothing ------------------
+TEST_CASE("svf (CP.1): a bandpass / notch / allpass cascade is its 1-stage design repeated, bit for bit") {
+  for (uint32_t mode : {2u, 3u, 7u})
+    for (uint32_t prewarp : {0u, 1u})
+      for (float fc : {5.0f, 61.0f, 440.0f, 9000.0f, 23000.0f})
+        for (uint32_t stages : {2u, 17u, 32u, 64u}) {
+          Filt f;
+          f.mode = mode;
+          f.prewarp = prewarp;
+          f.cutoff = fc;
+          f.q = 3.5f;
+          f.stages = stages;
+          SvfSection many[kSvfMaxStages], one[kSvfMaxStages];
+          const uint32_t n = svfDesign(f.params(), many);
+          f.stages = 1;
+          REQUIRE(svfDesign(f.params(), one) == 1u);
+          INFO(f.name() << " stages " << stages);
+          CHECK(n == svfSectionCount(static_cast<SvfMode>(mode), stages));
+          bool same = true;
+          for (uint32_t k = 0; k < n; ++k) same = same && std::memcmp(&many[k], &one[0], sizeof(SvfSection)) == 0;
+          CHECK(same);
+        }
+}
+
+TEST_CASE("svf (CP.1): occupied lanes run bit-identically to an all-lanes call; a free half of a double cascade is 0") {
+  pq::DenormalGuard dg;
+  std::mt19937 rng(17);
+  std::uniform_real_distribution<float> u(-1.0f, 1.0f);
+  // Lanes 0 … 3 share one audio-rate cutoff (they follow each other's designs), 4 … 7 another; float (8 stages) and
+  // double (32) cascades; masks with a free lane between occupied ones (no follow across it) and with a free half.
+  for (uint32_t stages : {8u, 32u})
+    for (uint32_t mask : {0x0Du, 0x30u, 0x81u}) {
+      INFO("stages " << stages << " mask " << mask);
+      Filt f;
+      f.mode = 7;
+      f.stages = stages;
+      f.q = 2.0f;
+      Rig all(8, 64), some(8, 64);
+      all.setPatterns({f});
+      some.setPatterns({f});
+      constexpr uint32_t kSpl = kAllSpl & ~(1u << 1);  // the cutoff a block
+      bool same = true, zero = true, finite = true;
+      for (uint32_t blk = 0; blk < 40; ++blk) {
+        for (uint32_t t = 0; t < 64; ++t)
+          for (uint32_t l = 0; l < 8; ++l) {
+            const double n = blk * 64.0 + t;
+            const double hz = l < 4 ? 31.0 : 113.0;
+            const float c = static_cast<float>(60.0 * std::pow(250.0, 0.5 + 0.5 * std::sin(n * 2.0 * kPi * hz / kSr)));
+            const float x = u(rng);
+            all.in[0][t * 8 + l] = some.in[0][t * 8 + l] = x;
+            all.in[1][t * 8 + l] = some.in[1][t * 8 + l] = c;
+          }
+        all.call(64, kSpl);
+        const float* ins[7];
+        for (uint32_t i = 0; i < 7; ++i) ins[i] = some.in[i].data();
+        float* outs[1] = {some.out.data()};
+        const KernelFn fn = findKernel(Atom::Svf, 8, kSpl);
+        REQUIRE(fn != nullptr);
+        fn(KernelArgs{ins, outs, some.state.data(), nullptr, 64, 7, 1, kSpl, mask});
+        for (uint32_t t = 0; t < 64; ++t)
+          for (uint32_t l = 0; l < 8; ++l) {
+            const float a = all.out[t * 8 + l], b = some.out[t * 8 + l];
+            finite = finite && std::isfinite(b);
+            if ((mask >> l) & 1u) same = same && std::memcmp(&a, &b, 4) == 0;
+            else if (stages >= 17 && ((mask >> (l & 4u)) & 0xFu) == 0) zero = zero && b == 0.0f;
+          }
+      }
+      CHECK(same);
+      CHECK(zero);
+      CHECK(finite);
+    }
+}
+
+TEST_CASE("svf (CP.1): a uniform group (section 0's coefficients only) and a mixed one (every section) agree with the "
+          "1-lane kernel bit for bit, across switches between them") {
+  pq::DenormalGuard dg;
+  std::mt19937 rng(23);
+  std::uniform_real_distribution<float> u(-1.0f, 1.0f);
+  for (uint32_t stages : {6u, 24u}) {
+    INFO("stages " << stages);
+    Filt ap;
+    ap.mode = 7;
+    ap.stages = stages;
+    ap.q = 1.5f;
+    Filt lp = ap;
+    lp.mode = 0;
+    Rig r8(8, 64);
+    std::vector<Rig> r1;
+    for (uint32_t l = 0; l < 8; ++l) r1.emplace_back(1, 64);
+    constexpr uint32_t kSpl = kAllSpl & ~(1u << 1);
+    bool same = true;
+    for (uint32_t blk = 0; blk < 60; ++blk) {
+      // Blocks 20 … 39: lane 5 a lowpass (a mixed group: every section kept), else every lane an allpass (uniform).
+      std::vector<Filt> f(8, ap);
+      if (blk >= 20 && blk < 40) f[5] = lp;
+      r8.setPatterns(f);
+      for (uint32_t l = 0; l < 8; ++l) r1[l].setPatterns({f[l]});
+      for (uint32_t t = 0; t < 64; ++t)
+        for (uint32_t l = 0; l < 8; ++l) {
+          const double n = blk * 64.0 + t;
+          const float c = static_cast<float>(80.0 * std::pow(150.0, 0.5 + 0.5 * std::sin(n * 2.0 * kPi * (40.0 + 9.0 * (l % 3)) / kSr)));
+          const float x = u(rng);
+          r8.in[0][t * 8 + l] = r1[l].in[0][t] = x;
+          r8.in[1][t * 8 + l] = r1[l].in[1][t] = c;
+        }
+      r8.call(64, kSpl);
+      for (uint32_t l = 0; l < 8; ++l) {
+        r1[l].call(64, kSpl);
+        for (uint32_t t = 0; t < 64; ++t) same = same && std::memcmp(&r8.out[t * 8 + l], &r1[l].out[t], 4) == 0;
+      }
+    }
+    CHECK(same);
+  }
+}

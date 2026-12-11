@@ -115,7 +115,8 @@ constexpr KernelInfo kInfo[kAtomCount] = {
     {"curve", 2, 1, false, false, 0, 0, kB0 | kB1, 0, 0, Resource::Curve, true},
     // EQ.1 (kernels_svf.cpp): x, cutoff, q, gain Blk or Spl (a template specialisation each); mode, stages, prewarp
     // consts. EQ.1b: the state's size is the header; stateBytes() adds the sections (StateInit::svfSections).
-    {"svf", 7, 1, false, false, 0, 0, kB0 | kB1 | kB2 | kB3, kB4 | kB5 | kB6, kSvfHeaderBytes, Resource::None, false},
+    {"svf", 7, 1, false, false, 0, 0, kB0 | kB1 | kB2 | kB3, kB4 | kB5 | kB6, kSvfHeaderBytes, Resource::None, false,
+     true},  // CP.1: readsLanes (a free lane designs nothing)
     // DT.2 (kernels_memory.cpp DelayFade): x, delay Blk or Spl; fade a Spl (frames); DT.4 crossfade a Spl (< 0.5:
     // Repitch). Its split read: delay, fade, crossfade.
     {"delay_fade", 4, 1, false, false, 0, 0, kB0 | kB1, kB2 | kB3, sizeof(DelayState), Resource::None, false},

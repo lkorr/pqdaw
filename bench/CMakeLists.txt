@@ -121,6 +121,7 @@ target_compile_definitions(pq_bench_mt PRIVATE PQ_TEST_DATA_DIR=pq_build_test_da
 target_link_libraries(pq_bench_mt PRIVATE avrt)  # --mmcss
 # T3.17-fix2: the lowered mixer through the whole playback path (64 tracks x R returns, silent / notes, interp / JIT).
 pq_add_bench(pq_bench_playback SOURCES app/bench_playback.cpp DEPS pq_app)
+pq_add_bench(pq_bench_patch_cpu SOURCES app/bench_patch_cpu.cpp DEPS pq_app)  # CP.1: a saved project's CPU, notes held
 pq_use_build_paths(pq_bench_playback)  # GU.4: the gu4_modules fixture projects
 target_compile_definitions(pq_bench_playback PRIVATE PQ_TEST_DATA_DIR=pq_build_test_data_dir)
 # OP.0 (docs/plans/OP.md): whole-engine scenarios (idle, silent tracks, the stock synths, effects, analysers, warp
