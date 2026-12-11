@@ -85,7 +85,7 @@ private:
   Click queue_[kMaxClicks];
   uint32_t head_ = 0, tail_ = 0;  // [head, tail) mod kMaxClicks: chronological
   // Song beat cache: the next beat at or after the expected run position.
-  const TempoImage* tempo_ = nullptr;
+  uint64_t tempoSerial_ = 0;       // the TempoImage the cache was built on (its serial: never its address, AU.1)
   SampleTime expect_ = INT64_MIN;  // the song sample the next run should start at for the cache to hold
   Ticks nextTick_ = 0;
   SampleTime nextSample_ = 0;

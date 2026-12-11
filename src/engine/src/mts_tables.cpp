@@ -103,7 +103,7 @@ void MtsTables::process(std::span<const float> params) noexcept {  // RT-safe
     done_.store(epoch, std::memory_order_release);
     return;
   }
-  const bool fresh = img != seen_;
+  const bool fresh = img != seen_ || epoch != seenEpoch_;
   bool listed[kMtsTables] = {};
   if (img != nullptr) {
     for (const MtsTableDesc& d : img->tables) {
@@ -138,6 +138,7 @@ void MtsTables::process(std::span<const float> params) noexcept {  // RT-safe
     written_.fetch_add(1, std::memory_order_relaxed);
   }
   seen_ = img;
+  seenEpoch_ = epoch;
   idle_ = img == nullptr;  // (every table unlisted: all cleared above)
   done_.store(epoch, std::memory_order_release);
 }

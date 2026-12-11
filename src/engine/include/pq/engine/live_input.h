@@ -596,6 +596,7 @@ private:
   std::array<uint64_t, kLiveSources> seenOverflow_{};
   uint64_t seenActivity_ = 0;
   const LiveRouteImage* seenRoute_ = nullptr;  // TU.1: the image of the last block (a new one retunes held notes)
+  uint64_t seenRouteEpoch_ = 0;  // AU.1: with seenRoute_ (a freed image's address can come back for the next one)
   uint32_t nextNote_ = 0;
   // Clock filter: engine time anchorTime_ ↔ host time anchorHost_ (double: sub-tick).
   bool anchored_ = false;
