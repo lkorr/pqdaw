@@ -1519,12 +1519,13 @@ TEST_CASE("node menu: Shift-drag a block over a cable highlights it and splices 
   CHECK(doc::findWire(*u.ctx.doc(), u.lfoWire) != nullptr);
 }
 
-// BR.AB (bug 2026-12-10_17-36-32: "connect wire to wire which merges with a vca"): a cable drawn out of an output and
-// released on a cable (along it, not on a jack): a VCA goes into that cable near the drop, the dropped cable its gain.
-TEST_CASE("node menu (BR.AB): a cable dropped on a cable puts a VCA into it, gained by the dropped cable — hover, one undo step, groups, lanes") {
+// BR.AB / BR.AC (bug 2026-12-10_17-36-32: "connect wire to wire which merges with a vca"; the user: "two signals going
+// into a single vca would just act as a sum"): a cable drawn out of an output and released on a cable (along it, not on
+// a jack): a VCA goes into that cable near the drop and the dropped cable goes into its In too — the two sum.
+TEST_CASE("node menu (BR.AB / BR.AC): a cable dropped on a cable merges into it through a VCA (both into its In, × 1) — hover, one undo step, groups, lanes") {
   Ui u;
   doc::DocumentStore& st = u.ctx.store();
-  const doc::DeviceId lfo2 = test_blocks::addModule(st, u.keys, "lfo", doc::ops::kOffPath);  // the gain's source
+  const doc::DeviceId lfo2 = test_blocks::addModule(st, u.keys, "lfo", doc::ops::kOffPath);  // the merged source
   u.view().sync();
   u.fit();
   auto newestVca = [&] {
@@ -1533,37 +1534,50 @@ TEST_CASE("node menu (BR.AB): a cable dropped on a cable puts a VCA into it, gai
       if (doc::isGroupDevice(*d) && d->name == "VCA" && d->id.value > best.value) best = d->id;
     return best;
   };
-  // The dropped cable is the gain: into the VCA's Value block, at depth 1, the knob at × 0 (out = in · the cable).
-  auto checkGain = [&](doc::DeviceId vca, doc::DeviceId src, std::string_view port) {
+  // The dropped cable sums with the cable's own source into the VCA's In: two cables there (the lowering adds them, both
+  // lowered), nothing into its Value block, the knob at its default × 1 (out = cable + dropped).
+  auto checkMerge = [&](doc::DeviceId vca, doc::DeviceId src, std::string_view port, doc::DeviceId cableSrc) {
     const doc::DeviceId value = test_blocks::member(*u.ctx.doc(), vca, doc::kVcaValueName);
     REQUIRE(value.valid());
     const doc::Device& vd = *u.device(value);
     REQUIRE(vd.params.size() == 1);
     REQUIRE(vd.curves.size() == 1);
-    CHECK(dsp::evalCurve(vd.curves[0].curve, vd.params[0].value) == doctest::Approx(0.0).epsilon(1e-9));
-    int gains = 0;
-    for (const doc::Wire& w : u.wires())
-      if (w.to == value && w.param == doc::kValueParam) {
-        ++gains;
-        CHECK(w.from == src);
-        CHECK((w.port == port || (w.port.empty() && u.view().mainPorts(src).out == port)));
-        CHECK(w.depth());
-        CHECK(w.amount == 1.0);
+    CHECK(dsp::evalCurve(vd.curves[0].curve, vd.params[0].value) == doctest::Approx(1.0).epsilon(1e-9));
+    const std::string in = u.view().mainPorts(vca).in;
+    int merged = 0, fromCable = 0, into = 0;
+    std::vector<doc::WireId> ins;
+    for (const doc::Wire& w : u.wires()) {
+      CHECK_FALSE((w.to == value && w.param == doc::kValueParam));
+      if (w.to != vca || !(w.param == in || w.param == doc::kMainPort || w.param.empty())) continue;
+      ++into;
+      ins.push_back(w.id);
+      if (w.from == src && (w.port == port || (w.port.empty() && u.view().mainPorts(src).out == port))) {
+        ++merged;
+        CHECK_FALSE(w.depth());
       }
-    CHECK(gains == 1);
+      if (w.from == cableSrc) ++fromCable;
+    }
+    CHECK(merged == 1);
+    CHECK(fromCable == 1);
+    CHECK(into == 2);
+    for (const doc::WireId id : ins) {
+      bool lowered = false;
+      for (const doc::WireState& ws : u.view().lowered()->wires) lowered = lowered || (ws.id == id && ws.status == doc::WireStatus::Lowered);
+      CHECK_MESSAGE(lowered, "wire " << id.value << " into the VCA's In is not lowered");
+    }
   };
   // Drags out of `src`.`port` onto `on` (pressed, moved in steps — real dispatch); `hover`: the cable it is over then.
   auto dropOn = [&](doc::DeviceId src, std::string_view port, Vec2 on, uint32_t hover) {
     const Vec2 from = u.outPin(src, port);
     u.d.down(from);
     for (int i = 1; i <= 6; ++i) u.d.move({from.x + (on.x - from.x) * static_cast<float>(i) / 6.0f, from.y + (on.y - from.y) * static_cast<float>(i) / 6.0f});
-    CHECK(u.view().canvas().gainEdge() == hover);
+    CHECK(u.view().canvas().mergeEdge() == hover);
     if (hover != kNone) CHECK(u.view().canvas().selection().wires.size() == 1);  // the cable shown selected
     u.d.up(on);
     u.d.step();
     u.view().sync();
   };
-  SUBCASE("onto the chain cable: a VCA in the path, gained by the LFO; near the drop, on no block; undo restores the cable") {
+  SUBCASE("onto the chain cable: a VCA in the path, the LFO summed into its In; near the drop, on no block; undo restores the cable") {
     const doc::Snapshot start = u.ctx.doc();
     const size_t h0 = u.history();
     const doc::WireId chain = u.pp().edges[u.chainEdge(u.util, u.sat)].wire;
@@ -1571,7 +1585,7 @@ TEST_CASE("node menu (BR.AB): a cable dropped on a cable puts a VCA into it, gai
     const graph::Point2 onWorld = u.view().canvas().toWorld(on);
     dropOn(lfo2, "y", on, u.chainEdge(u.util, u.sat));
     REQUIRE(u.history() == h0 + 1);
-    CHECK(u.view().canvas().gainEdge() == kNone);
+    CHECK(u.view().canvas().mergeEdge() == kNone);
     CHECK(doc::findWire(*u.ctx.doc(), chain) == nullptr);
     const std::vector<doc::DeviceId> list = u.path(u.keys);  // spliced into the main path (TX.all-free)
     REQUIRE(list.size() == 4);
@@ -1579,7 +1593,7 @@ TEST_CASE("node menu (BR.AB): a cable dropped on a cable puts a VCA into it, gai
     const doc::DeviceId vca = list[2];
     CHECK(vca == newestVca());
     CHECK(list[3] == u.sat);
-    checkGain(vca, lfo2, "y");
+    checkMerge(vca, lfo2, "y", u.util);
     // Placed at the drop (its centre near it) and on no other block.
     const Node& vn = u.pp().nodes[u.node(vca)];
     CHECK(std::hypot(vn.x + vn.w * 0.5f - onWorld.x, vn.y + vn.h * 0.5f - onWorld.y) < 4.0f * std::max(vn.w, vn.h));
@@ -1600,10 +1614,10 @@ TEST_CASE("node menu (BR.AB): a cable dropped on a cable puts a VCA into it, gai
     u.d.down(from);
     u.d.move({(from.x + on.x) * 0.5f, (from.y + on.y) * 0.5f});
     u.d.move(on);
-    CHECK(u.view().canvas().gainEdge() == u.wireEdge(u.lfoWire));
+    CHECK(u.view().canvas().mergeEdge() == u.wireEdge(u.lfoWire));
     const Vec2 empty = u.dev(u.emptyWorld());
     u.d.move(empty);
-    CHECK(u.view().canvas().gainEdge() == kNone);
+    CHECK(u.view().canvas().mergeEdge() == kNone);
     CHECK(u.view().canvas().selection().wires.empty());
     u.d.up(empty);
     u.d.step();
@@ -1621,7 +1635,7 @@ TEST_CASE("node menu (BR.AB): a cable dropped on a cable puts a VCA into it, gai
     CHECK(doc::findWire(*u.ctx.doc(), u.lfoWire) == nullptr);
     CHECK(u.wired(u.lfo, "y", vca, mp.in));
     CHECK(u.wired(vca, mp.out, u.util, "g"));
-    checkGain(vca, lfo2, "y");
+    checkMerge(vca, lfo2, "y", u.lfo);
     CHECK(checkAgainstGraph(u.pp(), *u.ctx.doc(), *u.view().lowered()) == "");
     REQUIRE(u.ctx.undo());
     CHECK(u.ctx.doc() == start);
@@ -1645,7 +1659,7 @@ TEST_CASE("node menu (BR.AB): a cable dropped on a cable puts a VCA into it, gai
     CHECK(u.device(vca)->group == pa);
     CHECK(doc::findWire(*u.ctx.doc(), inner) == nullptr);
     CHECK(u.wired(phasor, "out", vca, u.view().mainPorts(vca).in));
-    checkGain(vca, lfo2, "y");
+    checkMerge(vca, lfo2, "y", phasor);
     CHECK(checkAgainstGraph(u.pp(), *u.ctx.doc(), *u.view().lowered()) == "");
     REQUIRE(u.ctx.undo());
     CHECK(u.ctx.doc() == start);
