@@ -32,6 +32,13 @@
 // sections on the whole cascade runs in double (states kept as exact doubles, each split into its 32-bit halves: the
 // float state's field holds lo, the next field hi, so that every state word stays per lane): 8 lanes as two __m256d
 // halves, so about twice the float cost.
+// CX.1: except a call whose lanes are all allpasses, which runs in float at any depth: every section has |H| = 1, so
+// none amplifies what the ones before it rounded (64 stages, q 0.5 … 10, 20 Hz … 15 kHz, cutoff held or new every frame:
+// ≤ −123 dB from the same coefficients in double; tests/dsp/test_svf.cpp "CX.1"). A deep audio-rate allpass is a
+// phaser, designed every frame per voice: the double cascade was the largest cost of a patch with six of them. (Not
+// bandpass: 64 bandpasses at 20 Hz, q 2, are −74 dB from double in float, relative to their small output.) An allpass
+// lane in a double group (a ≥ kDoubleFrom-section other mode in another lane) runs in double there, so it is not
+// bit-identical to its 1-lane run (within that bound of it).
 //
 // State: sized by the sections its consts give (StateInit::svfSections; atom_state.h SvfState), every word per lane.
 //
@@ -707,7 +714,13 @@ struct Svf {
       n = keys[l].count > n ? keys[l].count : n;
       precision |= st.precision[l];  // a lane reset to the initial state holds zeros: valid in either precision
     }
-    const bool dbl = n >= kDoubleFrom;
+    // CX.1: a call whose lanes are all allpasses stays in float at any depth (header "Precision").
+    bool uniform = true, allpass = true;
+    for (uint32_t l = 0; l < L; ++l) {
+      uniform = uniform && uniformMode(keys[l].mode);
+      allpass = allpass && keys[l].mode == SvfMode::Allpass;
+    }
+    const bool dbl = n >= kDoubleFrom && !allpass;
     if ((dbl ? 1u : 0u) != precision) switchPrecision<L>(st, n, dbl);
     for (uint32_t l = 0; l < L; ++l) st.precision[l] = dbl ? 1u : 0u;
     // Sections past a lane's count are the identity once that lane's key is designed; a lane whose key is new gets
@@ -726,8 +739,6 @@ struct Svf {
     // audio rate writes 6 coefficients a design instead of 6 per section, and converts them once per frame. A call with
     // any other lane keeps every section (nc = n), so a uniform lane designed in a uniform call first gets its section 0
     // copied into its other sections (the same values: idempotent; only a group whose lanes differ in mode does it).
-    bool uniform = true;
-    for (uint32_t l = 0; l < L; ++l) uniform = uniform && uniformMode(keys[l].mode);
     const uint32_t nc = uniform ? 1u : n, cs = uniform ? 0u : 1u;
     if (!uniform) {
       using Ly = Layout<L>;
