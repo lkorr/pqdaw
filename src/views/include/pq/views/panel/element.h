@@ -320,6 +320,11 @@ public:
   virtual void paintStatic(ui::FacePainter& /*p*/, uint32_t /*layer*/) const {}
   // Kind + style + size: the static layers' shared tile key (computed once).
   uint64_t staticKey() const noexcept { return staticKey_; }
+  // CP.1: the tile key of static layer `layer`: staticKey() unless the layer shows instance data (an engine's face:
+  // its type and its own per-layer key mixed in). A volatile layer (that face mid-drag, re-baking every step) is drawn
+  // directly, no tile built per step.
+  virtual uint64_t staticLayerKey(uint32_t /*layer*/) const { return staticKey_; }
+  virtual bool staticLayerVolatile(uint32_t /*layer*/) const noexcept { return false; }
   virtual void paintLive(ui::FacePainter& p, const ElementEnv& env) = 0;
   // ---- bug-mod-ghost: the MODULATION GHOST ----
   // Whether the element has a ghost now: a control it shows (visitControls) has a ghost position, or (the face checks

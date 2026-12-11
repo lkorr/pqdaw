@@ -27,25 +27,33 @@ void LiveModulation::syncTargets() const {
   held_ = s;
   targets_.clear();
   query_.clear();
+  byDevice_.clear();
   if (wl == nullptr) return;
   for (const doc::Wire& w : *wl) {
     if (w.param.empty() || w.toMixer() || macroMapping(*s, w)) continue;
     const uint8_t law = !w.depth() ? 1 : doc::depthInUnits(*s, w) ? 2 : 0;  // MX.5: 2 = Depth in a number curve's units
     size_t i = 0;
-    if (const Target* t = find(w.to, w.param, &i); t != nullptr) {
+    for (; i < targets_.size(); ++i)
+      if (targets_[i].device == w.to && targets_[i].param == w.param) break;
+    if (i < targets_.size()) {
       targets_[i].law = std::max(targets_[i].law, law);
       continue;
     }
     targets_.push_back({w.to, w.param, law});
     query_.push_back({w.to, w.param});
   }
+  byDevice_.reserve(targets_.size());
+  for (size_t i = 0; i < targets_.size(); ++i) byDevice_.push_back({targets_[i].device, static_cast<uint32_t>(i)});
+  std::sort(byDevice_.begin(), byDevice_.end(), [](const auto& a, const auto& b) { return a.first.value < b.first.value; });
 }
 
 const LiveModulation::Target* LiveModulation::find(doc::DeviceId device, std::string_view param, size_t* index) const {
-  for (size_t i = 0; i < targets_.size(); ++i)
-    if (targets_[i].device == device && targets_[i].param == param) {
-      if (index != nullptr) *index = i;
-      return &targets_[i];
+  auto it = std::lower_bound(byDevice_.begin(), byDevice_.end(), device,
+                             [](const auto& e, doc::DeviceId d) { return e.first.value < d.value; });
+  for (; it != byDevice_.end() && it->first == device; ++it)
+    if (targets_[it->second].param == param) {
+      if (index != nullptr) *index = it->second;
+      return &targets_[it->second];
     }
   return nullptr;
 }

@@ -1,5 +1,6 @@
 // Meta-module expansion (TMM.3): pq/meta/type.h.
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <numbers>
@@ -55,7 +56,28 @@ graph::ParamDecl paramDecl(const ParamSpec& s) {
 
 }  // namespace
 
-dsp::Curve paramCurve(const ParamSpec& p) noexcept { return graph::declaredCurve(paramDecl(p)); }
+// CP.1: memoised per thread (faces read every shown param's value through it in every live repaint; the declaration
+// round trip allocates its attributes): a direct-mapped cache keyed by the spec's address, checked against the fields
+// the curve is made of (a spec at a reused address is recomputed).
+dsp::Curve paramCurve(const ParamSpec& p) noexcept {
+  struct Entry {
+    const ParamSpec* spec = nullptr;
+    double def = 0.0, min = 0.0, max = 0.0, curveK = 0.0;
+    graph::Unit unit = graph::Unit::None;
+    dsp::CurvePreset curve = dsp::CurvePreset::Linear;
+    uint32_t steps = 0;
+    bool wraps = false, signedValue = false;
+    dsp::Curve value;
+  };
+  thread_local std::array<Entry, 64> cache;  // lint-static-ok: per-thread memo of a pure function (UI / compile threads)
+  Entry& e = cache[(reinterpret_cast<uintptr_t>(&p) / alignof(ParamSpec)) % cache.size()];
+  if (e.spec == &p && e.def == p.def && e.min == p.min && e.max == p.max && e.curveK == p.curveK && e.unit == p.unit &&
+      e.curve == p.curve && e.steps == p.steps && e.wraps == p.wraps && e.signedValue == p.signedValue)
+    return e.value;
+  e = Entry{&p, p.def, p.min, p.max, p.curveK, p.unit, p.curve, p.steps, p.wraps, p.signedValue,
+            graph::declaredCurve(paramDecl(p))};
+  return e.value;
+}
 
 double travelToValue(const ParamSpec& p, double t) noexcept { return dsp::evalCurve(paramCurve(p), std::clamp(t, 0.0, 1.0)); }
 

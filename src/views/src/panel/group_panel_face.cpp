@@ -697,8 +697,8 @@ void GroupPanelFace::paintLive(ui::FacePainter& p, const FaceEnv& env) {
       const Rgba col = e.staticLayerColour(th, layer);
       if (ui::alphaOf(col) == 0) continue;
       bool drawn = false;
-      if (at != nullptr) {
-        const auto it = cache.map.find(ElementTiles::key(e.staticKey(), layer, sc, at));
+      if (at != nullptr && !e.staticLayerVolatile(layer)) {
+        const auto it = cache.map.find(ElementTiles::key(e.staticLayerKey(layer), layer, sc, at));
         if (it != cache.map.end() && it->second.tile.scale == sc && ui::layerReady(*at, it->second.tile)) {
           ui::drawLayer(p.drawList(), *at, it->second.tile, o, sc, col);
           it->second.used = cache.epoch;
@@ -935,7 +935,8 @@ bool GroupPanelFace::prepare(float pxPerUnit) {
     if (!shownNow(i, memo)) continue;
     const Element& e = *elements_[i];
     for (uint32_t layer = 0; layer < e.staticLayerCount(); ++layer) {
-      TileEntry& t = cache.map[ElementTiles::key(e.staticKey(), layer, pxPerUnit, at)];
+      if (e.staticLayerVolatile(layer)) continue;  // CP.1: drawn directly while it changes
+      TileEntry& t = cache.map[ElementTiles::key(e.staticLayerKey(layer), layer, pxPerUnit, at)];
       t.used = cache.epoch;
       if (t.tile.scale == pxPerUnit && (ui::layerReady(*at, t.tile) || t.tile.failed)) continue;
       ui::LayerTile fresh;

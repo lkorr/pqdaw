@@ -201,6 +201,32 @@ public:
   // its live layer, in this section's window — so the section has no ghost pass of its own.
   void paintLive(ui::FacePainter& p, const ElementEnv& env) override { paintSection(p, env); }
   bool ghosted(const PanelTarget& /*t*/) const override { return false; }
+  // CP.1: the section hands its face's static layers (its region of them, clipped) to the panel, which draws them from
+  // tiles keyed by the face's type and its per-layer key, instead of every section re-tessellating the whole face's
+  // static layers in every live repaint (a Wavetable shown as five sections drew its stacked frames five times a frame).
+  uint32_t staticLayerCount() const noexcept override { return face_ ? face_->staticLayerCount() : 0; }
+  ui::Rgba staticLayerColour(const ui::Theme& th, uint32_t layer) const noexcept override {
+    return face_ ? face_->staticLayerColour(th, layer) : 0;
+  }
+  uint64_t staticLayerKey(uint32_t layer) const override {
+    uint64_t h = staticKey() ^ (reinterpret_cast<uintptr_t>(&face_->type()) * 0x9E3779B97F4A7C15ull);
+    return h ^ ((face_->staticKey(layer) + 0x632BE59BD9B4E019ull) * 0xC2B2AE3D27D4EB4Full);
+  }
+  bool staticLayerVolatile(uint32_t layer) const noexcept override {
+    return face_ && face_->dragging() && face_->staticKey(layer) != 0;  // (as the canvas: TMM.7)
+  }
+  void paintStatic(ui::FacePainter& p, uint32_t layer) const override {
+    if (!face_) return;
+    const Fit f = fit();
+    const ui::FaceTransform& t = p.transform();
+    ui::DrawList& dl = p.drawList();
+    dl.pushClip({t.origin.x + f.ox * t.scale, t.origin.y + f.oy * t.scale, t.origin.x + (f.ox + r_.width() * f.k) * t.scale,
+                 t.origin.y + (f.oy + r_.height() * f.k) * t.scale});
+    ui::FacePainter q = p.at({{t.origin.x + (f.ox - r_.x0 * f.k) * t.scale, t.origin.y + (f.oy - r_.y0 * f.k) * t.scale},
+                              t.scale * f.k});
+    face_->paintStatic(q, layer);
+    dl.popClip();
+  }
   void paintSection(ui::FacePainter& p, const ElementEnv& env) {
     if (!face_) {
       paintMissing(p, env);
@@ -217,13 +243,6 @@ public:
                  t.origin.y + (f.oy + r_.height() * f.k) * t.scale});
     ui::FacePainter q = p.at({{t.origin.x + (f.ox - r_.x0 * f.k) * t.scale, t.origin.y + (f.oy - r_.y0 * f.k) * t.scale},
                               t.scale * f.k});
-    for (uint32_t layer = 0; layer < face_->staticLayerCount(); ++layer) {
-      const Rgba col = face_->staticLayerColour(*env.theme, layer);
-      if (ui::alphaOf(col) == 0) continue;
-      ui::FacePainter s = q.at(q.transform());
-      s.setTint(col);
-      face_->paintStatic(s, layer);
-    }
     FaceEnv fe;
     fe.theme = env.theme;
     fe.hovered = env.hovered;
