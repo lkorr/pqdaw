@@ -7,6 +7,7 @@
 #include <new>
 #include <type_traits>
 
+#include "pq/core/file_io.h"
 #include "win_util.h"
 
 namespace pq::library {
@@ -231,8 +232,8 @@ Status saveIndex(const Index& index, uint64_t sequence, const std::filesystem::p
 
   std::error_code ec;
   if (file.has_parent_path()) std::filesystem::create_directories(file.parent_path(), ec);
-  if (!detail::writeFileAtomic(file.native(), w.bytes.data(), w.bytes.size()))
-    return Error{ErrorCode::Io, "cannot write library index " + toUtf8(file.native()), {}};
+  if (Status s = pq::writeFileAtomic(file, w.bytes.data(), w.bytes.size()); !s)
+    return Error{ErrorCode::Io, "cannot write library index: " + s.error().message, {}};
   return Ok{};
 }
 

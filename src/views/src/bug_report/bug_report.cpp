@@ -12,6 +12,8 @@
 #include <system_error>
 #include <utility>
 
+#include "pq/core/file_io.h"
+
 namespace pq::views::bugreport {
 
 namespace fs = std::filesystem;
@@ -67,30 +69,6 @@ Result<std::string> readFile(const fs::path& p) {
   std::ifstream f(p, std::ios::binary);
   if (!f) return Error{ErrorCode::NotFound, "cannot open " + p.string(), {}};
   return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-}
-
-// Written through `<name>.tmp` + rename, so a reader never sees half a file.
-Status writeFileAtomic(const fs::path& p, const void* data, size_t size) {
-  fs::path tmp = p;
-  tmp += ".tmp";
-  {
-    std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-    if (!f) return Error{ErrorCode::Io, "cannot write " + tmp.string(), {}};
-    f.write(static_cast<const char*>(data), static_cast<std::streamsize>(size));
-    if (!f.good()) {
-      f.close();
-      std::error_code ec;
-      fs::remove(tmp, ec);
-      return Error{ErrorCode::Io, "write failed: " + tmp.string(), {}};
-    }
-  }
-  std::error_code ec;
-  fs::rename(tmp, p, ec);
-  if (ec) {
-    fs::remove(tmp, ec);
-    return Error{ErrorCode::Io, "cannot replace " + p.string() + ": " + ec.message(), {}};
-  }
-  return Ok{};
 }
 
 Status writePngFile(const fs::path& p, const ui::Image& img, uint64_t& bytes) {

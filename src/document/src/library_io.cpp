@@ -7,6 +7,7 @@
 #include <string>
 #include <system_error>
 
+#include "pq/core/file_io.h"
 #include "pq/document/library_files.h"
 
 namespace pq::doc {
@@ -63,25 +64,7 @@ Status writeTextFileAtomic(std::string_view pathUtf8, std::string_view text) {
   const fs::path target = pathOf(pathUtf8);
   std::error_code ec;
   if (target.has_parent_path()) fs::create_directories(target.parent_path(), ec);
-  fs::path tmp = target;
-  tmp += u8".part";
-  {
-    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-    if (!out) return Error{ErrorCode::Io, "cannot create " + utf8Of(tmp), {std::string(pathUtf8), 0, 0}};
-    out.write(text.data(), static_cast<std::streamsize>(text.size()));
-    out.flush();
-    if (!out) {
-      out.close();
-      fs::remove(tmp, ec);
-      return Error{ErrorCode::Io, "cannot write " + utf8Of(tmp), {std::string(pathUtf8), 0, 0}};
-    }
-  }
-  fs::rename(tmp, target, ec);
-  if (ec) {
-    fs::remove(tmp, ec);
-    return Error{ErrorCode::Io, "cannot replace " + std::string(pathUtf8), {std::string(pathUtf8), 0, 0}};
-  }
-  return Ok{};
+  return pq::writeFileAtomic(target, text.data(), text.size());  // AU.2: flushed and written through (durable)
 }
 
 }  // namespace pq::doc

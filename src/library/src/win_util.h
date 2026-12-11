@@ -15,8 +15,6 @@ std::string toUtf8(std::wstring_view wide);
 std::wstring winPath(std::string_view utf8);
 // place root + '\\' + rel (rel may be empty), UTF-8.
 std::string joinPath(std::string_view root, std::string_view rel);
-// Writes `bytes` to `file` atomically: file.tmp, flushed, renamed over `file`. False on any failure.
-bool writeFileAtomic(const std::wstring& file, const void* bytes, std::size_t size);
 // Monotonic milliseconds.
 double nowMs() noexcept;
 
