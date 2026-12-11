@@ -4806,3 +4806,17 @@ not double.
 Smear / 2, Smear / 3, Smear / 5, Smear / 7, Smear / 11 … (1 then the primes, the first N for N lanes; Smear the only
 scale), so the longest is Smear at every N and the rest cluster short; stages > 1 keep × 2 per stage (b). Implemented in
 `matrixStageTime` (`kMatrixDivisors`, cell 0 the shortest so the (cell + 1)-sample term keeps the times distinct).
+
+## Q?-SZ.1-a · pqdaw.exe size: the remaining big levers cost JIT or UI speed
+Context: SZ.1 took release 64.6 → 63.1 MB and ship 63.8 → 62.3 MB by trimming third-party code (SDL3's dynamic API,
+FreeType drivers, HarfBuzz APIs, zstd strategies). What is left: the prebuilt LLVM ≈ 38 MB (59 %: X86 codegen,
+SelectionDAG, the O2/O3 pass pipeline; sanitizer / PGO / OpenMP passes stay alive through their static `cl::opt`
+initialisers, not through calls), pqdaw's own code ≈ 21 MB (no dominant template family; views 6.5 MB, doc 3.4 MB),
+unwind tables ≈ 2.5 MB. `/OPT:ICF` is already the linker default with `/OPT:REF`; `/Gw` was measured at −3.5 KB and
+dropped (not worth invalidating every build cache).
+Options: (a) stop here; (b) build our own LLVM (X86 only, MinSizeRel or /O1 for passes that run off the audio thread,
+static options compiled out): an estimated −10…15 MB, but slower JIT compiles and an LLVM build to maintain;
+(c) `/O1` for code that never runs on the audio thread (views, document, app): an estimated −3…5 MB, at some UI /
+edit-path CPU cost; (d) a custom pass pipeline instead of `buildPerModuleDefaultPipeline` (drops ~1–2 MB of unused
+passes) — changes JIT output, needs the MO corpus re-measured.
+Choice: (a), the most reversible; say if size matters enough for (b)–(d).
