@@ -240,6 +240,7 @@ TEST_CASE("svf: 8 lanes, eight filters: each lane its own response, bit-identica
     std::mt19937 rng(5);
     std::uniform_real_distribution<float> u(-1.0f, 1.0f);
     bool same = true;
+    double apErr = 0.0;  // CX.1: an allpass lane runs in float alone, in double in this double group: close, not equal
     for (int blk = 0; blk < 40; ++blk) {
       for (uint32_t t = 0; t < 64; ++t)
         for (uint32_t l = 0; l < 8; ++l) {
@@ -250,10 +251,15 @@ TEST_CASE("svf: 8 lanes, eight filters: each lane its own response, bit-identica
       r8.call(64, kAllSpl);
       for (uint32_t l = 0; l < 8; ++l) {
         r1[l].call(64, kAllSpl);
-        for (uint32_t t = 0; t < 64; ++t) same &= std::memcmp(&r8.out[t * 8 + l], &r1[l].out[t], 4) == 0;
+        const bool ap = group == 1 && f[l].mode == 7;
+        for (uint32_t t = 0; t < 64; ++t) {
+          if (ap) apErr = std::max(apErr, static_cast<double>(std::fabs(r8.out[t * 8 + l] - r1[l].out[t])));
+          else same &= std::memcmp(&r8.out[t * 8 + l], &r1[l].out[t], 4) == 0;
+        }
       }
     }
     CHECK(same);
+    CHECK(apErr <= 3e-6);  // −110 dB of the ±1 input
     for (uint32_t l = 0; l < 8; ++l) {  // and each 1-lane run is its design (the response check above, per filter)
       INFO(f[l].name());
       const Err e = measure(f[l]);
@@ -1095,11 +1101,12 @@ TEST_CASE("svf (CP.1): occupied lanes run bit-identically to an all-lanes call; 
   std::uniform_real_distribution<float> u(-1.0f, 1.0f);
   // Lanes 0 … 3 share one audio-rate cutoff (they follow each other's designs), 4 … 7 another; float (8 stages) and
   // double (32) cascades; masks with a free lane between occupied ones (no follow across it) and with a free half.
+  // CX.1: an allpass runs in float at any depth, so the double cascade is a lowpass.
   for (uint32_t stages : {8u, 32u})
     for (uint32_t mask : {0x0Du, 0x30u, 0x81u}) {
       INFO("stages " << stages << " mask " << mask);
       Filt f;
-      f.mode = 7;
+      f.mode = stages >= 17 ? 0 : 7;
       f.stages = stages;
       f.q = 2.0f;
       Rig all(8, 64), some(8, 64);
@@ -1155,7 +1162,8 @@ TEST_CASE("svf (CP.1): a uniform group (section 0's coefficients only) and a mix
     std::vector<Rig> r1;
     for (uint32_t l = 0; l < 8; ++l) r1.emplace_back(1, 64);
     constexpr uint32_t kSpl = kAllSpl & ~(1u << 1);
-    bool same = true;
+    bool same = true, drifted = false;
+    double apErr = 0.0;
     for (uint32_t blk = 0; blk < 60; ++blk) {
       // Blocks 20 … 39: lane 5 a lowpass (a mixed group: every section kept), else every lane an allpass (uniform).
       std::vector<Filt> f(8, ap);
@@ -1171,11 +1179,84 @@ TEST_CASE("svf (CP.1): a uniform group (section 0's coefficients only) and a mix
           r8.in[1][t * 8 + l] = r1[l].in[1][t] = c;
         }
       r8.call(64, kSpl);
+      // CX.1: from the first mixed block on, a deep (≥ 17) group runs its allpass lanes in double while their 1-lane runs
+      // stay in float: those lanes are close, not equal (the mixed lane itself is in double in both).
+      if (stages >= 17 && blk >= 20) drifted = true;
       for (uint32_t l = 0; l < 8; ++l) {
         r1[l].call(64, kSpl);
-        for (uint32_t t = 0; t < 64; ++t) same = same && std::memcmp(&r8.out[t * 8 + l], &r1[l].out[t], 4) == 0;
+        const bool close = drifted && f[l].mode == 7 && l != 5;
+        for (uint32_t t = 0; t < 64; ++t) {
+          if (close) apErr = std::max(apErr, static_cast<double>(std::fabs(r8.out[t * 8 + l] - r1[l].out[t])));
+          else same = same && std::memcmp(&r8.out[t * 8 + l], &r1[l].out[t], 4) == 0;
+        }
       }
     }
     CHECK(same);
+    CHECK(apErr <= 3e-6);  // −110 dB of the ±1 input
   }
+}
+
+TEST_CASE("svf (CX.1): deep allpass cascades run in float within -110 dB of the same coefficients in double (64 stages, "
+          "q 0.5 / 2 / 10, cutoff per frame or held at 20 Hz / 15 kHz)") {
+  // The reference: the kernel's own float coefficients of the exact design at each frame's inputs, run through every
+  // section in double (what the double cascade computed). A cutoff that jumps every frame is never on a ramp line: every
+  // frame runs an exact design, no segment.
+  pq::DenormalGuard dg;
+  std::mt19937 rng(41);
+  std::uniform_real_distribution<float> u(-1.0f, 1.0f), lc(std::log(20.0f), std::log(20000.0f));
+  constexpr uint32_t kStages = 64, kBlocks = 150;
+  double worst = -400.0;
+  for (uint32_t mode : {7u})  // (not bandpass: 64 at 20 Hz, q 2, are −74 dB from double in float: it stays in double)
+    for (float q : {0.5f, 2.0f, 10.0f})
+      for (int held : {0, 1, 2}) {  // 0: a new cutoff every frame; 1: 20 Hz; 2: 15 kHz
+        Filt f;
+        f.mode = mode;
+        f.stages = kStages;
+        f.q = q;
+        f.cutoff = held == 1 ? 20.0f : 15000.0f;
+        const std::string what = held == 0 ? "allpass q " + std::to_string(q) + " cutoff per frame" : f.name() + " held";
+        INFO(what);
+        Rig r(1, 64);
+        r.setPatterns({f});
+        const uint32_t spl = held == 0 ? (kAllSpl & ~(1u << 1)) : kAllSpl;
+        std::vector<double> ic1(kStages, 0.0), ic2(kStages, 0.0);
+        SvfKernelCoefs c{};
+        float designedAt = -1.0f;
+        double err2 = 0.0, ref2 = 0.0;
+        for (uint32_t blk = 0; blk < kBlocks; ++blk) {
+          for (uint32_t t = 0; t < 64; ++t) {
+            r.in[0][t] = u(rng);
+            if (held == 0) r.in[1][t] = std::exp(lc(rng));
+          }
+          r.call(64, spl);
+          for (uint32_t t = 0; t < 64; ++t) {
+            const float fc = held == 0 ? r.in[1][t] : f.cutoff;
+            if (fc != designedAt) {
+              Filt g = f;
+              g.cutoff = fc;
+              SvfSection secs[kSvfMaxStages];
+              (void)svfDesign(g.params(), secs);
+              c = svfKernelCoefs(secs[0]);
+              designedAt = fc;
+            }
+            double v = r.in[0][t];
+            for (uint32_t s = 0; s < kStages; ++s) {
+              const double x = v, w = x - ic2[s];
+              const double n1 = c.b1 * w + (c.d1 * ic1[s] + ic1[s]);
+              const double n2 = c.b2 * w + (c.b1 * ic1[s] + ic2[s]);
+              v = c.h1 * (ic1[s] + n1) + (c.h2 * (ic2[s] + n2) + c.m0 * x);
+              ic1[s] = n1;
+              ic2[s] = n2;
+            }
+            const double e = r.out[t] - v;
+            err2 += e * e;
+            ref2 += v * v;
+          }
+        }
+        const double db = 10.0 * std::log10(std::max(err2, 1e-300) / std::max(ref2, 1e-300));
+        MESSAGE(what << ": float vs double " << db << " dB");
+        worst = std::max(worst, db);
+        CHECK(db <= -110.0);
+      }
+  MESSAGE("worst " << worst << " dB");
 }

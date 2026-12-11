@@ -57,21 +57,27 @@ Poles matchedPoles(double wp, double qp) noexcept {
   const double z = 1.0 / (2.0 * qp);  // damping
   Poles r{};
   if (z < 1.0) {
-    const double e = std::exp(-z * wp), om = -std::expm1(-z * wp);
+    // CX.1: e from om (1 − om: e is near 1 where om is small, so it loses nothing), and 1 − e² = om·(1 + e) below:
+    // one expm1 instead of an exp and two expm1 (a phaser designs every frame).
+    const double om = -std::expm1(-z * wp), e = 1.0 - om;
     const double th = wp * std::sqrt(1.0 - z * z);
     const double sh = std::sin(0.5 * th), ch = std::cos(0.5 * th);
     r.P = om * om + 4.0 * e * sh * sh;
     r.M = om * om + 4.0 * e * ch * ch;
     r.a2 = e * e;
+    r.omA2 = om * (1.0 + e);
   } else {  // real poles e^(−α1), e^(−α2), α1 = (z − √(z²−1))·wp written as wp / (z + √(z²−1))
     const double s = std::sqrt(z * z - 1.0);
     const double al1 = wp / (z + s), al2 = (z + s) * wp;
-    const double p1 = std::exp(-al1), p2 = std::exp(-al2);
-    r.P = std::expm1(-al1) * std::expm1(-al2);
+    // CX.1: p = 1 + (p − 1) from the expm1 the sums need, and 1 − p1·p2 = −(m1 + m2 + m1·m2) (same signs: no
+    // cancellation): two expm1 instead of two exp and three expm1.
+    const double m1 = std::expm1(-al1), m2 = std::expm1(-al2);
+    const double p1 = 1.0 + m1, p2 = 1.0 + m2;
+    r.P = m1 * m2;
     r.M = (1.0 + p1) * (1.0 + p2);
     r.a2 = p1 * p2;
+    r.omA2 = -(m1 + m2 + m1 * m2);
   }
-  r.omA2 = -std::expm1(-2.0 * z * wp);
   return r;
 }
 
@@ -153,6 +159,12 @@ SvfSection matched(SvfMode mode, const SvfProto& p) noexcept {
   s.g = std::sqrt(pl.P / pl.M);
   s.k = 2.0 * pl.omA2 / (s.g * pl.M);
   s.cX = 0.0;
+  if (mode == SvfMode::Allpass) {  // the mirrored poles: |H| = 1 exactly (CX.1: before the terms it does not need)
+    s.cLp = 1.0;
+    s.cHp = 1.0;
+    s.cBp = -s.k;
+    return s;
+  }
   const double sh = std::sin(0.5 * p.wp), ch = std::cos(0.5 * p.wp);
   const double f1 = sh * sh, f0 = ch * ch, f2 = 4.0 * f0 * f1;  // φ1, φ0, φ2 at the pole frequency
   const double A0 = pl.P * pl.P, A1 = pl.M * pl.M, A2 = -4.0 * pl.a2;
@@ -192,10 +204,7 @@ SvfSection matched(SvfMode mode, const SvfProto& p) noexcept {
       s.cBp = 0.0;
       s.cHp = (pl.P / pl.M) * (f0 / f1);
       break;
-    case SvfMode::Allpass:  // the mirrored poles: |H| = 1 exactly
-      s.cLp = 1.0;
-      s.cHp = 1.0;
-      s.cBp = -s.k;
+    case SvfMode::Allpass:  // returned above
       break;
     case SvfMode::Bell: {  // §4.4 (boost): unity at DC, |H(ωp)| = G, a maximum at ωp
       const double G = p.cBp * p.qp;  // = A², the prototype's peak
