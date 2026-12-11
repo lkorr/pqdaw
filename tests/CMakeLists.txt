@@ -580,6 +580,14 @@ pq_add_test(pq_tests_math_corpus
     ../bench/math_corpus/math_corpus.cpp
   DEPS pq_jit pq_doc)
 
+# JF.1: the meta-of-Math corpus (bench/meta_math_corpus/: meta modules of Math modules re-implementing stock blocks)
+# through the playback path, each pair's two outputs within the pair's tolerance.
+pq_add_test(pq_tests_meta_math
+  SOURCES
+    app/test_meta_math_corpus.cpp
+    ../bench/meta_math_corpus/meta_math_corpus.cpp
+  DEPS pq_app)
+
 # T1b.3: the stock subcircuits of stdlib/ (filters, envelopes, LFO, followers) against their hand-written C++
 # references (tests/stdlib/stdlib_reference.h, also the baseline of bench/jit/bench_stdlib.cpp), interpreter + JIT.
 pq_add_test(pq_tests_stdlib SHARDS 4 SLOW_SHARDS 4
