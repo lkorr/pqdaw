@@ -209,7 +209,7 @@ TEST_CASE("VP.11 MtsOutput: the reader never sees a half-written table") {
 // AU.1: the audio thread knew a new image by its address. While the device is stopped collect(true) frees every retired
 // image, the last one it saw included, and the next image can be allocated at that address: it was taken for the old
 // one and its tables never written. The allocator decides the address, so the test makes images until one lands on the
-// old address (Windows' low-fragmentation heap reuses a freed block of the size class soon).
+// old address (holding each miss, so the freed block is eventually the one left).
 TEST_CASE("VP.11 MtsTables: a new image at a freed image's address is still a new image (AU.1)") {
   auto out = std::make_shared<eng::MtsOutput>();
   eng::MtsTables m(out);
@@ -228,16 +228,22 @@ TEST_CASE("VP.11 MtsTables: a new image at a freed image's address is still a ne
   eng::MtsOutput::Table got;
   out->read(2, got);
   REQUIRE(got.hz[69] == 440.0);
+  m.publish(std::make_unique<eng::MtsTableImage>());  // never processed (the device is stopped)
+  m.collect(true);                                     // frees x
+  // Images held (each takes another free block of the size class) until one is at x's old address.
+  std::vector<std::unique_ptr<eng::MtsTableImage>> held;
   bool hit = false;
-  for (int k = 0; k < 4000 && !hit; ++k) {
-    m.publish(std::make_unique<eng::MtsTableImage>());  // never processed (the device is stopped)
-    m.collect(true);
+  for (int k = 0; k < 100000 && !hit; ++k) {
     auto z = std::make_unique<eng::MtsTableImage>();
-    if (z.get() != xAt) continue;
+    if (z.get() != xAt) {
+      held.push_back(std::move(z));
+      continue;
+    }
     hit = true;
     z->tables = {staticTable(430.0)};
     m.publish(std::move(z));
   }
+  held.clear();
   if (!hit) {
     MESSAGE("no image landed on the freed address: nothing to check on this heap");
     return;

@@ -594,6 +594,9 @@ inline constexpr size_t kMaxDelayRingBytes = size_t{1} << 30;
 // error naming the node; stateBytes()/initState() clamp to it as a last line of defence, so the ring a state
 // block is sized for is always the ring its kernels address.
 uint32_t maxDelayFramesLimit(uint32_t lanes) noexcept;  // RT-safe
+// The delay header's float copy of an integer maximum: rounded toward 0 (AU.1: to nearest, above 2^24 it could land
+// past the ring's headroom). RT-safe.
+float delayMaxFloat(uint32_t maxDelay) noexcept;
 // DY.1: the largest StateInit::windowFrames (the values and, for 8 lanes, the scratch within kMaxDelayRingBytes).
 uint32_t windowFramesLimit(uint32_t lanes) noexcept;  // RT-safe
 

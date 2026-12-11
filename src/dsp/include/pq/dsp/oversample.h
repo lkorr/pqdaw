@@ -31,9 +31,11 @@
 // left (the phase away from DC) is part of the sound. Saturator HQ's internal half-bands report nothing.
 //
 // ---- Phase, bool -----------------------------------------------------------------------------------------------
-//   phase  a phase (any real, normally 0..1 with wraps) by unwrapped linear interpolation: d = x[k] − x[k−1] taken
+//   phase  a phase (normally 0..1 with wraps) by unwrapped linear interpolation: d = x[k] − x[k−1] taken
 //          to [−½, ½) (the shortest way round), sub-sample j of frame k = floor(x[k]) + frac(x[k] − d·(n−1−j)/n), so
 //          the last sub-sample is x[k] exactly and a ramp stays a ramp through its wraps (exact for phasors). The
+//          sub-samples stay in x[k]'s integer cell [floor(x[k]), floor(x[k]) + 1): a phase that runs past 1 without
+//          wrapping (unwrapped, or bipolar) is off by ±1 in the frame it crosses an integer (AU.1: wrap it first). The
 //          first frame after a reset holds x. Latency: (n − 1)/n base samples.
 //   hold   bool up: each frame's mask repeated n times (a gate stays a level; a one-sample trigger becomes one frame
 //          of n high sub-samples, which rise() inside the region turns back into one pulse).

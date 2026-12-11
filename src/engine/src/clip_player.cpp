@@ -411,6 +411,9 @@ void ClipPlayer::renderRest(const uint8_t* hasTask, uint32_t n) noexcept {  // R
   // an image of the block (the one it began with, the one it ends with: masks cached per image pair). Any other slot
   // is left as it is: nothing in the script changes it (a later image with clips on it replays its block from the
   // start, and its swap step resets the cursor). Three bytes per slot, no slot state touched.
+  // (AU.1: a cache keyed on image addresses is sound here only because both cached images are this block's current /
+  // previous one, which the timeline's hazard slots 3 / 4 keep alive, and every swap recomputes it. An address of a
+  // freed image can come back for a new one: keys that can outlive their image take an epoch or a serial instead.)
   const AudioSequenceImage* first = numOps_ != 0 && opsFlushed_ == 0 ? ops_[0].img : img_;
   if (first != maskImg_[0] || img_ != maskImg_[1]) {
     maskImg_[0] = first;

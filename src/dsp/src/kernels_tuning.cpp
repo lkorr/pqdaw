@@ -416,7 +416,7 @@ void tuningHz8(const KernelArgs& a) noexcept {  // RT-safe
   // Per-sample path. Lane caches: role, absolute degree, the definition pitch, coefficients and their range.
   alignas(32) double K[8], M[8], lo[8], hi[8], loM[8], hiM[8], nudge[8], tc0[8], invHz0[8];
   alignas(32) float degF[8], refF[8];  // masks: a Degree lane, a Reference lane
-  alignas(32) uint32_t degBits[8], eqBits[8], selBits[8];
+  alignas(32) uint32_t degBits[8], eqBits[8], selBits[8], nodeBits[8];
   int64_t D[8];
   const bool edo = v->kind == TuningTableKind::Edo;
   const double invN = 1.0 / static_cast<double>(v->n);
@@ -449,11 +449,12 @@ void tuningHz8(const KernelArgs& a) noexcept {  // RT-safe
   // (Re-)derives lane l's role and coefficients at sample t from its current degree / select and generator.
   auto setupLane = [&](uint32_t l, uint32_t t, bool roleChanged) {
     if (roleChanged) {
-      const float df = deg.at(t, l), ef = eq.at(t, l), sf = sel.at(t, l);
+      const float df = deg.at(t, l), ef = eq.at(t, l), sf = sel.at(t, l), nf = node.at(t, l);
       degBits[l] = std::bit_cast<uint32_t>(df);
       eqBits[l] = std::bit_cast<uint32_t>(ef);
       selBits[l] = std::bit_cast<uint32_t>(sf);
-      const Mode mode = laneMode(*v, df, ef, sf, node.at(t, l), D[l]);
+      nodeBits[l] = std::bit_cast<uint32_t>(nf);
+      const Mode mode = laneMode(*v, df, ef, sf, nf, D[l]);
       degF[l] = boolMask(mode == Mode::Degree);
       refF[l] = boolMask(mode == Mode::Reference);
       if (mode == Mode::Degree) definitionPitch(*v, D[l], tc0[l], invHz0[l]);
@@ -473,7 +474,7 @@ void tuningHz8(const KernelArgs& a) noexcept {  // RT-safe
     hiM[l] = c.hiMargin;
     nudge[l] = c.nudge;
   };
-  const bool roleSpl = deg.constant() && eq.constant() && sel.constant();
+  const bool roleSpl = deg.constant() && eq.constant() && sel.constant() && node.constant();
   const __m256d k1200 = _mm256_set1_pd(1200.0), inv = _mm256_set1_pd(kInv1200), oneD = _mm256_set1_pd(1.0),
                 snapD = _mm256_set1_pd(kSnap), invRef0 = _mm256_set1_pd(1.0 / v->referenceHz);
   const __m256d absD = _mm256_castsi256_pd(_mm256_set1_epi64x(0x7FFFFFFFFFFFFFFFll));
@@ -497,7 +498,7 @@ void tuningHz8(const KernelArgs& a) noexcept {  // RT-safe
           return _mm256_cmpeq_epi32(b, _mm256_load_si256(reinterpret_cast<const __m256i*>(prev)));
         };
         const __m256i same = _mm256_and_si256(_mm256_and_si256(sameBits(deg, degBits), sameBits(eq, eqBits)),
-                                              sameBits(sel, selBits));
+                                              _mm256_and_si256(sameBits(sel, selBits), sameBits(node, nodeBits)));  // AU.1: node too
         roles = ~static_cast<uint32_t>(_mm256_movemask_ps(_mm256_castsi256_ps(same))) & 0xFFu;
         redo |= roles;
       }

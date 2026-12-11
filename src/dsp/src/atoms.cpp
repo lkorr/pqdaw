@@ -608,6 +608,11 @@ bool rangeOf(Atom a, const ValueRange* in, uint32_t numIn, ValueRange& out) noex
   return true;
 }
 
+float delayMaxFloat(uint32_t maxDelay) noexcept {  // (the oldest taps past the headroom wrap onto frames just written)
+  const float f = static_cast<float>(maxDelay);
+  return static_cast<uint64_t>(f) > maxDelay ? std::nextafter(f, 0.0f) : f;
+}
+
 uint32_t maxDelayFramesLimit(uint32_t lanes) noexcept {
   const size_t l = lanes == kGroupLanes ? kGroupLanes : 1u;
   return static_cast<uint32_t>(kMaxDelayRingBytes / sizeof(float) / l) - kRingHeadroom;
@@ -726,7 +731,7 @@ void initState(Atom a, void* state, const StateInit& init) noexcept {  // RT-saf
       s.capacity = delayCapacity(maxDelay);
       s.mask = s.capacity - 1;
       s.writePos = 0;
-      s.maxDelay = static_cast<float>(maxDelay);
+      s.maxDelay = delayMaxFloat(maxDelay);
       break;
     }
     case Atom::SampleReadLinear:

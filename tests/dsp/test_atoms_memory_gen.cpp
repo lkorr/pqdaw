@@ -160,6 +160,20 @@ TEST_CASE("dsp atoms: a delay ring with no slack (max = 2^k - 10) stays inside i
   }
 }
 
+// AU.1: the header keeps the maximum as a float; above 2^24 it rounded to nearest, at 2^26 − 10 and 2^27 − 10 up by 2,
+// at 2^28 − 10 (the limit) up by 10, past the ring's headroom (the oldest cubic taps then wrapped onto frames just
+// written). Rounded toward 0 now (initState stores delayMaxFloat; its rings are too large to build here).
+TEST_CASE("dsp atoms: the delay header's float maximum never exceeds the integer one (AU.1)") {
+  for (uint32_t m = (1u << 24) - 16u; m < (1u << 24) + 64u; ++m) CHECK(static_cast<uint64_t>(pq::dsp::delayMaxFloat(m)) <= m);
+  for (const uint32_t m : {(1u << 25) - 10u, (1u << 26) - 10u, (1u << 27) - 10u, (1u << 28) - 10u, (1u << 26) - 9u}) {
+    CAPTURE(m);
+    const float f = pq::dsp::delayMaxFloat(m);
+    CHECK(static_cast<uint64_t>(f) <= m);
+    CHECK(static_cast<uint64_t>(f) + 32u > m);  // (within one float step)
+  }
+  CHECK(pq::dsp::delayMaxFloat(118) == 118.0f);
+}
+
 TEST_CASE("dsp atoms: delay line with the wrong lane layout outputs silence instead of touching memory") {
   pq::dsp::StateInit init;
   init.lanes = 1;
