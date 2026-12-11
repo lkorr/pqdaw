@@ -812,7 +812,7 @@ TEST_CASE("optimise: CSE merges pure duplicates, never stateful ones (MO.2a: but
   o3 = voice.hz + voice.hz + 2 + 2
 })");
   checkInvariants(r.before, r.after);
-  CHECK(countAtom(r.after, "tanh") == 1);   // commutative inputs canonicalised
+  CHECK(countAtom(r.after, "fast_tanh") == 1);  // commutative inputs canonicalised (JF.1: audio rate, the fast tier)
   CHECK(countAtom(r.after, "z1") == 1);     // MO.2a: two z1 of x hold the same sample at every frame: one register
   CHECK(countAtom(r.after, "noise") == 2);  // different seeds (state keys)
   CHECK(countAtom(r.after, "voice.hz") == 1);
@@ -1059,7 +1059,7 @@ TEST_CASE("optimise: FmVoice's adsr has no audio-rate exp after optimise (select
   Run off;
   OptimiseOptions o = sr48k();
   o.sinkSelects = false;
-  o.approximateLoops = false;  // (MO.2c would make that per-sample exp a fast_exp: the baseline is the program as written)
+  o.approximateTranscendentals = false;  // (MO.2c would make that per-sample exp a fast_exp: the baseline is the program as written)
   optimiseText(off, src, o);
   CHECK(countAt(off.after, "exp", Rate::Audio) == 1);  // the per voice-sample exp the review measured
 
@@ -1100,7 +1100,7 @@ TEST_CASE("optimise: select sinking preserves values, NaN and infinities include
   CHECK(r.stats.sunk >= 8);
   CHECK(countAt(r.after, "exp", Rate::Audio) == 0);
   CHECK(countAt(r.after, "log", Rate::Audio) == 0);
-  CHECK(countAt(r.after, "tanh", Rate::Audio) == 1);  // its other input (x) is audio: nothing to gain
+  CHECK(countAt(r.after, "fast_tanh", Rate::Audio) == 1);  // its other input (x) is audio: nothing to gain (JF.1: fast)
   checkEquivalent(r, 512);
 }
 
@@ -1378,4 +1378,70 @@ TEST_CASE("optimise: random patches evaluate the same before and after" * doctes
     changed += r.stats.nodesAfter < r.stats.nodesBefore;
   }
   CHECK(changed > 100);
+}
+
+// JF.1 (optimise.h "Transcendental tiers", pass 2d): an audio-rate tanh is fast_tanh and an audio-rate sin is the
+// oscillators' sine of the phase in turns (sin(2π·x): its literal factor divided by 2π; sin(x): x · 1/2π); param-rate
+// ones stay exact; approximateTranscendentals = false keeps every one.
+TEST_CASE("JF.1 optimise: audio-rate tanh / sin take the fast tier, param-rate ones stay exact") {
+  const char* src = R"(patch T {
+  in x : audio
+  param p = 0.3 [0..1]
+  out a : audio
+  out b : audio
+  out c : audio
+  out d : audio
+  a = tanh(x * 3)
+  b = sin(x * 6.283185307179586)
+  c = sin(x) + sin(p) + tanh(p)
+  d = x
+}
+)";
+  Run r;
+  optimiseText(r, src);
+  checkInvariants(r.before, r.after);
+  CHECK(countAt(r.after, "tanh", Rate::Audio) == 0);
+  CHECK(countAt(r.after, "fast_tanh", Rate::Audio) == 1);
+  CHECK(countAt(r.after, "tanh", Rate::Param) == 1);
+  CHECK(countAt(r.after, "sin", Rate::Audio) == 0);
+  CHECK(countAt(r.after, "sine", Rate::Audio) == 2);
+  CHECK(countAt(r.after, "sin", Rate::Param) == 1);
+  CHECK(r.stats.approximated == 3);
+  Run off;
+  OptimiseOptions o = sr48k();
+  o.approximateTranscendentals = false;
+  optimiseText(off, src, o);
+  CHECK(countAt(off.after, "tanh", Rate::Audio) == 1);
+  CHECK(countAt(off.after, "sin", Rate::Audio) == 2);
+  CHECK(countAt(off.after, "sine", Rate::Audio) == 0);
+}
+
+// JF.2 (optimise.h "Phase wraps"): a phase accumulator frac(y[-1] + inc) — y fed back through a z1, inc a param —
+// loses the frac on its loop: compare / subtract / select around a sum of two [0, 1) values; the increment's own frac
+// runs at param rate. Same values (the increment is in [0, 1)). A frac whose operands are not bounded stays.
+TEST_CASE("JF.2 optimise: a phase accumulator's frac of a bounded sum becomes a wrap, value for value") {
+  const char* src = R"(patch P {
+  in x : audio
+  param inc = 0.013 [0..0.5]
+  out o : audio
+  out q : audio
+  ph = frac(z1(ph) + inc)
+  o = sin(ph * 6.283185307179586)
+  q = frac(x + inc)
+}
+)";
+  Run r;
+  OptimiseOptions o = sr48k();
+  o.approximateTranscendentals = false;  // (only the wrap here)
+  optimiseText(r, src, o);
+  checkInvariants(r.before, r.after);
+  CHECK(countAt(r.after, "frac", Rate::Audio) == 1);  // q's: x is not bounded
+  CHECK(countAt(r.after, "frac", Rate::Param) == 1);  // the increment's, once per block
+  CHECK(countAt(r.after, "select", Rate::Audio) == 1);
+  CHECK(countAt(r.after, "ge", Rate::Audio) == 1);
+  checkEquivalent(r, 4096, 1e-12);
+  Run off;
+  o.wrapPhases = false;
+  optimiseText(off, src, o);
+  CHECK(countAt(off.after, "frac", Rate::Audio) == 2);
 }

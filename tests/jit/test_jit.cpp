@@ -278,7 +278,12 @@ TEST_CASE("jit: opt-in contraction stays within 1e-6 of the interpreter except i
 TEST_CASE("jit: fold_scan: folded literals equal the runtime value at param rate (8 lanes) and global audio rate (1 lane), both backends") {
   // M1 review M4 + QUESTIONS Q94: constant folding runs the 8-lane kernel; Control regions run it too; a global
   // audio-rate op runs the 1-lane kernel, which calls the same SVML functions (dsp simd.h S1). Every channel of the
-  // probe is (folded − runtime) · 1e9 with the default params, so it is exactly 0 at every sample.
+  // probe is (folded − runtime) · 1e9 with the default params, so it is exactly 0 at every sample — except, JF.2
+  // (graph/optimise.h "Transcendental tiers"), z's audio-rate tanh and sin (channels 6k + 1, 6k + 2 below 30): the
+  // optimiser makes them fast_tanh / sine by contract, so their runtime value is within that budget of the folded
+  // exact one: fast_tanh 4e-7 absolute; sine of x / 2π 1.5e-7 plus the argument's rounding, |x| · 2^-24 · 2π ≤ 1.2e-6 ·
+  // |x| / 3 for these |x| < 3 — within 4e-7 · 1e9 = 400 on the probe's scale (measured ≤ 179). Every other channel, and
+  // all of y (param rate: exact), stays exactly 0.
   std::vector<std::string> skipped;
   const std::vector<Compiled> compiled = compileFile(jitPatchesDir() / "fold_scan.pqp", 48000.0, skipped);
   REQUIRE(compiled.size() == 1);
@@ -293,7 +298,9 @@ TEST_CASE("jit: fold_scan: folded literals equal the runtime value at param rate
       REQUIRE(run.streams.size() == 2 * 38);
       std::string nonzero;
       for (const auto& [key, x] : run.streams) {
-        const bool zero = std::all_of(x.begin(), x.end(), [](double v) { return v == 0.0; });
+        const uint32_t k = key.a % 38;
+        const bool tier = key.a >= 38 && k < 30 && (k % 6 == 1 || k % 6 == 2);
+        const bool zero = std::all_of(x.begin(), x.end(), [&](double v) { return tier ? std::fabs(v) <= 400.0 : v == 0.0; });
         if (!zero)  // global out slots: y's 38 channels, then z's
           nonzero += " " + std::string(key.a < 38 ? "y" : "z") + "[" + std::to_string(key.a % 38) + "]=" + std::to_string(x.front());
       }
@@ -381,7 +388,8 @@ TEST_CASE("jit: every simple stateful atom inside a per-sample loop (inline per-
     using A = pq::dsp::Atom;
     for (A a : {A::Schmitt, A::Rise, A::Fall, A::Change, A::SrFlipFlop, A::DFlipFlop, A::TFlipFlop, A::Counter,
                 A::ClockDiv, A::Pulse, A::Timer, A::SampleHold, A::Latch, A::Phasor, A::SineHz, A::Mux, A::Demux,
-                A::TanhFast, A::SinFast, A::Sin, A::ExpFast, A::Z1Read, A::Z1Write}) {
+                A::TanhFast, A::SinFast, A::SinePhase, A::ExpFast, A::Z1Read, A::Z1Write}) {
+      // (JF.2: the file's audio-rate sin(fb) runs as the oscillators' sine of fb / 2π — SinePhase — by the same tier.)
       // (MO.2c, optimise.h "Transcendental tiers": an exact tanh / exp written in a per-sample loop runs as its fast_
       // form, so the file's tanh and exp are among the TanhFast / ExpFast here.)
       INFO(c.name << " atom " << pq::dsp::kernelInfo(a).name);
@@ -577,14 +585,16 @@ TEST_CASE("jit: a per-sample loop takes the inline ops before and after it out o
   ph = phasor(voice.hz + d * 0.001)
   e  = z1(e + (g - e) * rate)
   a  = e * (ph * 2 - 1)
-  y  = tanh(a * 3) * 0.3
+  y  = exp(a * 3) * 0.3
 })");
+  // (JF.2: the call after the loop was tanh, which the audio-rate tier now makes the inline fast_tanh; exp outside a
+  // loop stays an exact call, so the regions keep their shape.)
   uint32_t loopOps = 0, loops = 0;
   for (const pq::graph::Region& reg : c.sched.regions)
     if (reg.kind == pq::graph::RegionKind::Loop) {
       ++loops;
       loopOps += reg.numOps;
-      // The regions around the loop are not all inline: the delay line before it, tanh after it.
+      // The regions around the loop are not all inline: the delay line before it, exp after it.
       const pq::graph::Region& before = *(&reg - 1);
       const pq::graph::Region& after = *(&reg + 1);
       CHECK(before.kind == pq::graph::RegionKind::Block);
@@ -595,7 +605,7 @@ TEST_CASE("jit: a per-sample loop takes the inline ops before and after it out o
   REQUIRE(compiler().compile(c.sched, {}, &st).ok());
   MESSAGE("Edge: " << st.inlinedOps << " inline ops, " << st.chainedOps << " in the chain, " << loopOps << " in the loop, "
                    << st.calledOps << " calls");
-  // Everything inline but the product after tanh and (MO.2a) the Control region's 1 − rate: the reassociation of
+  // Everything inline but the product after exp and (MO.2a) the Control region's 1 − rate: the reassociation of
   // e + (g − e)·rate into (1 − rate)·e + rate·g (one muladd on the loop-carried chain) computes it once per block.
   CHECK(st.chainedOps == st.inlinedOps - 2);
   CHECK(st.chainedOps >= loopOps + 6);
@@ -1202,7 +1212,10 @@ TEST_CASE("jit: a stage's ramp-mode code covers only the units that read a ramp 
   // not be generated twice (before PF.3 the whole stage was: about +100 %).
   std::string t = mixedChain(100);
   for (size_t at = t.find(" * p)"); at != std::string::npos; at = t.find(" * p)")) t.replace(at, 5, " * 0.5)");
-  t.replace(t.rfind("  y = "), std::string::npos, "  y = sin(a100) * p + x * p\n}\n");
+  // (JF.2: the tail starts with a call, exp, so none of it joins the chain at its edge: an audio-rate sin is now the
+  // tier's inline sine, and an independent x · p would be scheduled first — OP.5 — and joined, making the chain itself a
+  // unit that reads the ramp.)
+  t.replace(t.rfind("  y = "), std::string::npos, "  y = exp(a100) * p\n}\n");
   const Compiled c = compileText(t);
   REQUIRE(c.sched.ramps.size() == 1);
   const Compiled plain = withoutRamps(c);
