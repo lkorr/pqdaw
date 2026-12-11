@@ -67,11 +67,14 @@ MathPlotSetup mathPlotSetup(const MathExpr& e) {
   s.settle = depth[n - 1];
   // MX.14 (bug 2026-12-08_17-25-29): a RESPONSE setup plots against the first letter read through a delay — the signal
   // the filter filters (`X - (A * X + X[-1] - A * y[-1])` is a filter of X with coefficient A, linear in X, not in A);
-  // none (only y is delayed): the first letter as before.
+  // none (only y is delayed): BR.AA (bug 2026-12-10_16-44-20) X when the equation reads it — the signal by convention,
+  // as a program's setup has it — else the first letter as before: `X + y[-1] * B` is a one-pole of X with coefficient
+  // B (linear in X: an exact H), not a response to B linearised round X's live sample, whose sign flipped with it.
   const uint32_t mem = delayed[n - 1] & ~kY;
   const bool response = (mem >> first & 1u) != 0 || e.feedback;
+  constexpr uint32_t kX = 'X' - 'A';
   s.mode = response ? MathPlotMode::Response : MathPlotMode::Static;
-  s.letter = response && mem != 0 ? static_cast<uint32_t>(std::countr_zero(mem)) : first;
+  s.letter = response && mem != 0 ? static_cast<uint32_t>(std::countr_zero(mem)) : response && e.uses(kX) ? kX : first;
   return s;
 }
 

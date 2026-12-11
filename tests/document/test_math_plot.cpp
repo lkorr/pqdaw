@@ -995,6 +995,26 @@ TEST_CASE("MX.22 impulse: exact from H — a one-pole A + y[-1] * B is B^n, a bi
   }
 }
 
+TEST_CASE("BR.AA impulse (ticket 2026-12-10_16-44-20): X + y[-1] * B plots X (the signal, as a program's setup) — an exact "
+          "one-pole B^n whatever X's live value; with no X the first letter as before") {
+  const MathExpr e = parse("X + y[-1] * B");
+  const MathPlotSetup s = mathPlotSetup(e);
+  CHECK(s.mode == MathPlotMode::Response);
+  CHECK(s.letter == static_cast<uint32_t>('X' - 'A'));
+  std::vector<double> first;
+  for (const double x : {0.3, -0.3, 0.0, -0.06}) {  // X's value (a live sample's sign) does not reach h
+    CAPTURE(x);
+    const MathImpulse m = impulseOf(e, letters({{'B', 0.47}, {'X', x}}));
+    REQUIRE(m.kind == MathImpulseKind::Exact);
+    for (size_t n = 0; n < m.h.size(); ++n) CHECK(m.h[n] == doctest::Approx(std::pow(0.47, static_cast<double>(n))).epsilon(1e-12));
+    if (first.empty()) first = m.h;
+    CHECK(m.h == first);
+  }
+  CHECK(mathPlotSetup(parse("B + y[-1] * C")).letter == 1u);  // (no X, no A: the first letter, B)
+  CHECK(mathPlotSetup(parse("A + y[-1] * B")).letter == 0u);  // (no X: A)
+  CHECK(mathPlotSetup(parse("A + y[-1] * X")).letter == static_cast<uint32_t>('X' - 'A'));  // (X by convention, as a program)
+}
+
 TEST_CASE("MX.22 impulse (ticket 2026-12-09_17-18-09): tanh(A) + y[-1] * B — current main linearises it at the operating "
           "point (MX.20: small-signal, not \"no single curve\"); its impulse response RUN on the circuit at A's level is "
           "tanh'(level) · B^n, labelled with the point") {

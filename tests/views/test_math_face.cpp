@@ -2806,6 +2806,35 @@ TEST_CASE("MX.22 math face (ticket 2026-12-09_17-18-09): tanh(A) + y[-1] * B wit
   CHECK(s.h.front() == doctest::Approx(1.0 - std::tanh(s.level) * std::tanh(s.level)).epsilon(1e-6));
 }
 
+TEST_CASE("BR.AA math face (ticket 2026-12-10_16-44-20): X + y[-1] * B with X live audio and B on a cable — the Impulse view "
+          "plots X (the signal): the exact one-pole B^n, the same at every poll (it flipped sign with X's sample)") {
+  constexpr const char* kEq = "X + y[-1] * B";
+  FaceRig r(kEq, 1.0f);
+  r.cabled = true;
+  r.signal = [](uint32_t l, double t) { return l == 1 ? 0.47 : 0.3 * std::sin(2.0 * std::numbers::pi * 220.0 * t); };
+  (void)r.render();
+  showView(r, kChipImpulse);
+  r.stream(kEq, 0.2, 800, [&] {
+    (void)r.face->pollVoices();
+    (void)r.render();
+  });
+  const panel::test::MathPlotState s0 = plotOf(r);
+  REQUIRE(s0.impulse);
+  REQUIRE(s0.ikind == static_cast<uint8_t>(doc::MathImpulseKind::Exact));
+  REQUIRE(s0.h.size() >= 16);
+  for (size_t n = 0; n < s0.h.size(); ++n) CHECK(s0.h[n] == doctest::Approx(std::pow(0.47, static_cast<double>(n))).epsilon(1e-6));
+  // 30 more polls, X swinging through both signs: the same h every time.
+  int polls = 0;
+  r.stream(kEq, 0.5, 800, [&] {
+    (void)r.face->pollVoices();
+    (void)r.render();
+    const panel::test::MathPlotState s = plotOf(r);
+    CHECK(s.h == s0.h);
+    ++polls;
+  });
+  CHECK(polls >= 25);
+}
+
 TEST_CASE("render: math-plot-impulse / -impulse-long / -impulse-local (MX.22: the biquad's ringing as stems' curve, a "
           "comb's 100-sample echoes, the ticket's tanh(A) + y[-1] * B run at A's live level, labelled), 1x and 2x") {
   for (const float sc : {1.0f, 2.0f}) {
