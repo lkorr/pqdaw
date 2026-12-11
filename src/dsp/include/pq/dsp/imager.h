@@ -29,9 +29,25 @@
 // A FLAT curve (p_eff = 0 everywhere: no nodes, scale 0, every pan 0) is exact: Minimum the one-tap identity (the
 // engine passes its input through bit for bit), Linear a pure delay of h.
 //
+// ---- Scale (BR.AA) --------------------------------------------------------------------------------------------------------
+// Scale is a RUNTIME value (the Imager EQ engine's `scale` input: modulated, automated, no re-design when it moves). The
+// link designs a FAMILY once per curve (designImagerFamily): the pair at every scale of a grid s_j = −2 + j·step
+// (imagerFamilyStep: 1/4 Linear, 1/8 Minimum), as a pq/dsp/convolve.h ConvFamily the engine blends between: the
+// scale's grid position x = (s + 2) / step (imagerFamilyPos) picks entry ⌊x⌋ and the next, weighted by the fraction.
+// Exact at the grid scales (100 % among them: one filter runs). Between two, Linear's zero-phase pairs blend their
+// gains linearly in s: a band's image position (R² − L²)/(R² + L²) within 0.01 of the exact law's and its level within
+// 0.08 dB (tests/dsp/test_imager.cpp). Minimum-phase pairs of different magnitudes differ in PHASE, so a blend of two
+// partly cancels: at a 1/4 grid a band could land 0.4 off; at 1/8 the phases are close enough (within 0.013, 0.1 dB) —
+// hence the finer grid. Only the scales 0 … 2 are designed: the law is mirror-symmetric (gains(−p) = gains(p) with L
+// and R exchanged: boost on and off, the floor too), so −s is the +s pair with its channels swapped (an entry flag, no
+// kernel). Scale 0 is the identity (Linear: a unit impulse at h; Minimum: at 0), padded to N taps like every member
+// (one layout: a family's kernels must match). A flat curve (every pan 0) is no family: one unit-impulse kernel, the
+// pure delay / copy of before, whatever the scale. Design: 8 pairs Linear, 16 Minimum (bench/RESULTS.md BR.AA).
+//
 // Not RT code (designImager allocates; ≈ a few FFTs of M doubles): the playback link runs it off the audio threads.
 
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <vector>
 
@@ -60,7 +76,6 @@ struct ImagerNode {
 
 struct ImagerCurve {
   std::vector<ImagerNode> nodes;  // sanitised (sanitiseImagerNodes)
-  double scale = 1.0;
   bool boost = true;
   friend bool operator==(const ImagerCurve&, const ImagerCurve&) = default;
 };
@@ -71,8 +86,8 @@ void sanitiseImagerNodes(std::vector<ImagerNode>& nodes);
 
 // p(f) of sanitised nodes. RT-safe (no allocation), O(nodes).
 double imagerPan(std::span<const ImagerNode> nodes, double hz) noexcept;
-// p_eff(f).
-double imagerPanEff(const ImagerCurve& c, double hz) noexcept;
+// p_eff(f) at `scale`.
+double imagerPanEff(const ImagerCurve& c, double scale, double hz) noexcept;
 
 struct ImagerGains {
   double l = 1.0, r = 1.0;
@@ -80,7 +95,7 @@ struct ImagerGains {
 // The channel gains at pan position pEff ∈ [−1, 1] (see "The curve"). RT-safe.
 ImagerGains imagerGains(double pEff, bool boost) noexcept;
 
-// True when p_eff is 0 at every frequency.
+// True when p is 0 at every frequency (every node's pan 0, or none): flat at any scale.
 bool imagerFlat(const ImagerCurve& c) noexcept;
 
 uint32_t imagerLatencyFrames(double rate) noexcept;  // h
@@ -91,7 +106,24 @@ struct ImagerDesign {
   uint32_t latency = 0;  // frames: h (Linear), 0 (Minimum)
   bool flat = false;
 };
-// Not RT-safe. `rate` > 0.
-ImagerDesign designImager(const ImagerCurve& curve, ImagerMode mode, double rate);
+// The pair at one scale (flat when the curve or the scale is). Not RT-safe. `rate` > 0.
+ImagerDesign designImager(const ImagerCurve& curve, double scale, ImagerMode mode, double rate);
+
+// BR.AA: the family over Scale (see "Scale"). Not RT-safe.
+inline constexpr double imagerFamilyStep(ImagerMode mode) noexcept { return mode == ImagerMode::Minimum ? 0.125 : 0.25; }
+inline constexpr uint32_t imagerFamilyEntries(ImagerMode mode) noexcept {
+  return static_cast<uint32_t>((kImagerMaxScale - kImagerMinScale) / imagerFamilyStep(mode)) + 1u;  // 17, 33
+}
+// The family position of scale `s` (clamped to −2 … 2). RT-safe.
+inline float imagerFamilyPos(double s, ImagerMode mode) noexcept {
+  const double c = s < kImagerMinScale ? kImagerMinScale : s > kImagerMaxScale ? kImagerMaxScale : s;
+  return static_cast<float>((c - kImagerMinScale) / imagerFamilyStep(mode));
+}
+struct ImagerFamily {
+  std::shared_ptr<const ConvFamily> family;  // flat: one entry (the unit impulse); else imagerFamilyEntries(mode)
+  uint32_t latency = 0;
+  bool flat = false;
+};
+ImagerFamily designImagerFamily(const ImagerCurve& curve, ImagerMode mode, double rate);
 
 }  // namespace pq::dsp

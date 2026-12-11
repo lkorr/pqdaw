@@ -4469,8 +4469,13 @@ MatrixRole matrixRole(const Device& d) noexcept {
 
 double matrixStageTime(uint32_t lanes, uint32_t stage, uint32_t lane) noexcept {
   if (!laneCountValid(lanes) || lane >= lanes) return 1.0;
-  // The stage's permutation of the cells (Fisher–Yates on the hash stream of (N, stage)), then the lane's place in its
-  // cell: (cell + 1 − u) / N with u in [0, 1), so the value is in (cell / N, (cell + 1) / N] ⊂ (0, 1].
+  // BR.AA: the lane's prime of the stage (its cell: a permutation of the first N primes per stage) over the 16th prime.
+  return static_cast<double>(kMatrixPrimes[matrixStageCell(lanes, stage, lane)]) / static_cast<double>(kMatrixPrimes[kMaxLaneCount - 1]);
+}
+
+uint32_t matrixStageCell(uint32_t lanes, uint32_t stage, uint32_t lane) noexcept {
+  if (!laneCountValid(lanes) || lane >= lanes) return 0;
+  // The stage's permutation of the cells (Fisher–Yates on the hash stream of (N, stage)): the same in every project.
   uint32_t cell[kMaxLaneCount];
   for (uint32_t i = 0; i < lanes; ++i) cell[i] = i;
   uint64_t s = matrixHash((static_cast<uint64_t>(lanes) << 32) | stage);
@@ -4478,16 +4483,7 @@ double matrixStageTime(uint32_t lanes, uint32_t stage, uint32_t lane) noexcept {
     s = matrixHash(s);
     std::swap(cell[i], cell[s % (i + 1)]);
   }
-  const uint64_t r = matrixHash(s ^ (0x9E3779B97F4A7C15ull * (lane + 1)));
-  const double u = static_cast<double>(r >> 11) / 9007199254740992.0;
-  return (static_cast<double>(cell[lane]) + 1.0 - u) / static_cast<double>(lanes);
-}
-
-uint32_t matrixStageCell(uint32_t lanes, uint32_t stage, uint32_t lane) noexcept {
-  if (!laneCountValid(lanes) || lane >= lanes) return 0;
-  // The fraction lies in (cell / N, (cell + 1) / N].
-  const double c = std::ceil(matrixStageTime(lanes, stage, lane) * static_cast<double>(lanes)) - 1.0;
-  return static_cast<uint32_t>(std::clamp(c, 0.0, static_cast<double>(lanes - 1)));
+  return cell[lane];
 }
 
 bool matrixButterflyTurnsBack(uint32_t lanes, uint32_t span, uint32_t i) noexcept {
@@ -4607,7 +4603,7 @@ BlockSet matrixDelayInside(IdSource& ids, DeviceId stageGroup, uint32_t lanes, u
   // (SL.1: a stereo lane's time and cell on both of its channels: its L and R are delayed alike.)
   for (uint32_t i = 0; i < lanes; ++i)
     for (uint32_t ch = 0; ch < shape.perLane(); ++ch) {
-      level.push_back(constant("%.4f", matrixStageTime(lanes, stage, i)));
+      level.push_back(constant("%.4f", matrixStageTime(lanes, stage, i)));  // (BR.AA: prime / 53)
       cells.push_back(constant("%.0f", static_cast<double>(matrixStageCell(lanes, stage, i) + 1)));
     }
   const double scale = static_cast<double>(1u << (stage - 1));
@@ -4770,7 +4766,7 @@ namespace {
 // 1 Hz; Mod 25 % is ± 0.5 ms), a plate bright, dense and without predelay, a hall with 20 … 30 ms of it.
 constexpr ReverbPresetValues kReverbPresets[] = {
     //        size   ratio decay damp  dampHz  mod     modHz predelay stages diffSmear loopSmear seed mix
-    {"Room",  0.014, 3.0,  0.6,  0.25, 5000.0, 0.10,   0.7,  0.005,   2,     0.004,    0.003,    11,  0.3},
+    {"Room",  0.014, 3.0,  0.6,  0.25, 5000.0, 0.10,   0.7,  0.005,   2,     0.004,    0.0025,   11,  0.3},  // BR.AA: loop 3 → 2.5 ms
     {"Hall",  0.034, 3.2,  2.4,  0.30, 4000.0, 0.25,   0.4,  0.025,   4,     0.004,    0.006,    23,  0.3},
     {"Plate", 0.020, 2.4,  1.6,  0.10, 8000.0, 0.15,   1.0,  0.0,     3,     0.005,    0.004,    37,  0.3},
 };
@@ -4780,6 +4776,13 @@ constexpr ReverbPresetValues kReverbPresets[] = {
 const ReverbPresetValues& reverbPreset(ReverbPreset p) noexcept {
   const auto i = static_cast<uint32_t>(p);
   return kReverbPresets[i >= 1 && i <= std::size(kReverbPresets) ? i - 1 : 1];
+}
+
+double reverbMatrixSmear(double presetSeconds, uint32_t lanes) noexcept {
+  if (!laneCountValid(lanes)) return presetSeconds;
+  double mean = 0.0;
+  for (uint32_t i = 0; i < lanes; ++i) mean += matrixStageTime(lanes, 1, i) / static_cast<double>(lanes);
+  return std::min(presetSeconds * 0.5 / mean, kMatrixSmearMaxSeconds);
 }
 
 ReverbRole reverbRole(const Device& d) noexcept {
@@ -4858,7 +4861,9 @@ BlockSet reverbBlocks(IdSource& ids, const ReverbOptions& o, ReverbRoles* roles)
   dm.name = "Diffusion";
   dm.lanes = lanes;
   dm.stages = pv.diffusionStages;
-  dm.smearSeconds = pv.diffusionSmear;
+  double meanFraction = 0.0;
+  for (uint32_t i = 0; i < lanes; ++i) meanFraction += matrixStageTime(lanes, 1, i) / static_cast<double>(lanes);
+  dm.smearSeconds = reverbMatrixSmear(pv.diffusionSmear, lanes);
   dm.guard = false;
   MatrixRoles diffusion;
   take(matrixBlocks(ids, dm, &diffusion));
@@ -4902,9 +4907,8 @@ BlockSet reverbBlocks(IdSource& ids, const ReverbOptions& o, ReverbRoles* roles)
   const Sig time = k.op("max", ">= 8 ms", {{"a", k.op("muladd", "+ depth · lfo", {{"a", depth}, {"b", lfo}, {"c", whole}})}, {"b", k.k(kReverbTimeFloor)}});
 
   // Decay and Damp per lane, from the lane's round trip (its time + the loop Matrix's stage delay, on average).
-  double meanFraction = 0.0;
-  for (uint32_t i = 0; i < lanes; ++i) meanFraction += matrixStageTime(lanes, 1, i) / static_cast<double>(lanes);
-  const double stage = pv.loopSmear * meanFraction + (static_cast<double>(lanes) + 1.0) * 0.5 / 48000.0;
+  const double loopSmear = reverbMatrixSmear(pv.loopSmear, lanes);
+  const double stage = loopSmear * meanFraction + (static_cast<double>(lanes) + 1.0) * 0.5 / 48000.0;
   const Sig trip = k.op("add", "+ the Mix stage", {{"a", whole}, {"b", k.k(stage)}});
   const Sig a = k.op("div", "/ Decay", {{"a", k.op("mul", "· -3 ln 10", {{"a", trip}, {"b", k.k(-3.0 * std::numbers::ln10)}})}, {"b", decay}});
   const Sig gain = k.op("exp", "decay gain", {{"x", a}});
@@ -4922,7 +4926,7 @@ BlockSet reverbBlocks(IdSource& ids, const ReverbOptions& o, ReverbRoles* roles)
   lm.name = "Matrix";
   lm.lanes = lanes;
   lm.stages = 2;
-  lm.smearSeconds = pv.loopSmear;
+  lm.smearSeconds = loopSmear;
   MatrixRoles loop;
   take(matrixBlocks(ids, lm, &loop));
   r.matrix = loop.group;
@@ -5151,7 +5155,7 @@ std::optional<ConvolutionInfo> convolutionInfo(const Project& p, DeviceId group)
 
 ImagerRole imagerRole(const Device& d) noexcept {
   const DeviceValue* v = d.setting(kImagerRoleSetting);
-  if (v == nullptr || v->value < 1.0 || v->value > 3.0 || v->value != std::floor(v->value)) return ImagerRole::None;
+  if (v == nullptr || v->value < 1.0 || v->value > 4.0 || v->value != std::floor(v->value)) return ImagerRole::None;
   return static_cast<ImagerRole>(static_cast<uint8_t>(v->value));
 }
 
@@ -5159,6 +5163,7 @@ dsp::Curve imagerCurve(ImagerRole role) {
   switch (role) {
     case ImagerRole::Wide: return detent(linear(-2.0, 2.0, dsp::CurveUnit::Percent), 0.0);
     case ImagerRole::Pan: return detent(linear(-1.0, 1.0, dsp::CurveUnit::Percent), 0.0);
+    case ImagerRole::Scale: return detent(linear(dsp::kImagerMinScale, dsp::kImagerMaxScale, dsp::CurveUnit::Percent), 1.0);
     case ImagerRole::Swap:
     case ImagerRole::None: break;
   }
@@ -5224,11 +5229,12 @@ Panel stereoImagerPanel(const StereoImagerRoles& r) {
     return e;
   };
   constexpr const char* kPercentMarks = "0.25 0.5 0.75";
-  p.elements.push_back(bipolar(element(kImagerScaleElement, "slider", 8, 28, 26, 170, settingBinding(r.eq, "scale")), kPercentMarks));
+  p.elements.push_back(bipolar(control(kImagerScaleElement, "slider", 8, 28, 26, 170, Sig{r.scale, y}), kPercentMarks));
   p.elements.push_back(element(kImagerImageElement, "stereoimage", 40, 28, 220, 170, dataBinding(r.image)));
   {  // SI.2: the pan curve, drawn and edited on the image (the views' `pancurve`: the engine's data, the display under it)
     PanelElement curve = element(kImagerCurveElement, "pancurve", 40, 28, 220, 170, dataBinding(r.eq));
     curve.bindings.push_back(dataBinding(r.image));
+    curve.bindings.push_back(controlBinding(r.scale, std::string(kValueParam)));  // BR.AA: the Scale it draws p_eff at
     p.elements.push_back(std::move(curve));
   }
   p.elements.push_back(bipolar(control(kImagerWideElement, "slider", 266, 28, 26, 170, Sig{r.wide, y}), kPercentMarks));
@@ -5257,7 +5263,8 @@ BlockSet stereoImagerBlocks(IdSource& ids, const StereoImagerOptions& o, StereoI
   const Sig swap = knob("Swap", ImagerRole::Swap, o.swap ? 1.0 : 0.0);
   const Sig wide = knob("Wide", ImagerRole::Wide, std::clamp(o.wide, -2.0, 2.0));
   const Sig pan = knob("Pan", ImagerRole::Pan, std::clamp(o.pan, -1.0, 1.0));
-  r.swap = swap.dev, r.wide = wide.dev, r.pan = pan.dev;
+  const Sig scale = knob("Scale", ImagerRole::Scale, std::clamp(o.scale, dsp::kImagerMinScale, dsp::kImagerMaxScale));
+  r.swap = swap.dev, r.wide = wide.dev, r.pan = pan.dev, r.scale = scale.dev;
   auto channels = [&](const Sig& x, const char* what) {
     const DeviceId l = k.block("channel", std::string(what) + " L", {{"x", x}});
     k.setting(l, "index", 0.0);
@@ -5287,6 +5294,7 @@ BlockSet stereoImagerBlocks(IdSource& ids, const StereoImagerOptions& o, StereoI
       k.b.set.devices.back() = std::move(e);
     }
   k.b.wire(swapped, "out", r.eq, "in");
+  k.b.wire(scale.dev, scale.port, r.eq, "scale");  // BR.AA: a runtime value (the engine's family position)
 
   // Wide: the widen atom on the EQ's channels.
   const auto [eqL, eqR] = channels(Sig{r.eq, "out"}, "eq");
@@ -5336,6 +5344,7 @@ std::optional<StereoImagerInfo> stereoImagerInfo(const Project& p, DeviceId grou
       case ImagerRole::Swap: slot = &r.swap; break;
       case ImagerRole::Wide: slot = &r.wide; break;
       case ImagerRole::Pan: slot = &r.pan; break;
+      case ImagerRole::Scale: slot = &r.scale; break;
       case ImagerRole::None: break;
     }
     if (slot != nullptr && !slot->valid()) *slot = d->id;
@@ -5346,7 +5355,7 @@ std::optional<StereoImagerInfo> stereoImagerInfo(const Project& p, DeviceId grou
     if (const DeviceValue* mode = e->setting(meta::kImagerModeSetting); mode != nullptr && mode->value >= 0.5)
       info.mode = dsp::ImagerMode::Minimum;
   }
-  info.complete = r.swap.valid() && r.wide.valid() && r.pan.valid() && r.image.valid() && r.scope.valid();
+  info.complete = r.swap.valid() && r.wide.valid() && r.pan.valid() && r.scale.valid() && r.image.valid() && r.scope.valid();
   return info;
 }
 

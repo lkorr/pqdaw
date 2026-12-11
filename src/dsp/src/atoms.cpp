@@ -148,8 +148,9 @@ constexpr KernelInfo kInfo[kAtomCount] = {
     // FD.6 (kernels_memory.cpp): delay's line read at the nearest whole sample; its split read (with delay:write).
     st("delay_whole", 2, 0, 0, sizeof(DelayState), kB0 | kB1),
     {"delay_whole:read", 1, 1, false, false, 0, 0, kB0, 0, sizeof(DelayState), Resource::None, false},
-    // CV.1 (kernels_convolve.cpp): xL, xR blocks → outL, outR; the engine is the slot's (1 lane only).
-    {"convolve", 2, 2, false, false, 0, 0, 0, 0, sizeof(ConvolveState), Resource::Sample, false, false, true},
+    // CV.1 (kernels_convolve.cpp): xL, xR, BR.AA pos (the family position), each a block or a Spl value → outL, outR;
+    // the engine is the slot's (1 lane only).
+    {"convolve", 3, 2, false, false, 0, 0, kB0 | kB1 | kB2, 0, sizeof(ConvolveState), Resource::Sample, false, false, true},
     // SI.1 (kernels_widen.cpp): xL, xR, g (each a block or a Spl value) → outL, outR (1 lane only).
     {"widen", 3, 2, false, false, 0, 0, kB0 | kB1 | kB2, 0, sizeof(WidenState), Resource::None, false, false, true},
     // MX.7a (kernels_signal_tap.cpp): the n-input analysis-tap sink (n = the op's input count ≥ 1; any input Spl or
@@ -253,7 +254,7 @@ KernelFn findKernel(Atom a, uint32_t lanes, uint32_t splMask) noexcept {
   if (KernelFn f = findNoiseStepKernel(a, lanes, spec)) return f;
   if (KernelFn f = findDynamicsKernel(a, lanes, spec)) return f;
   if (KernelFn f = findSampleKernel(a, lanes, spec)) return f;
-  if (KernelFn f = findConvolveKernel(a, lanes)) return f;  // CV.1
+  if (KernelFn f = findConvolveKernel(a, lanes, spec)) return f;  // CV.1
   if (KernelFn f = findWidenKernel(a, lanes, spec)) return f;  // SI.1
   if (KernelFn f = findTransientKernel(a, lanes)) return f;  // TD.1
   if (KernelFn f = findCrossoverKernel(a, lanes)) return f;  // MB.1

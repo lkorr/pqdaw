@@ -1037,15 +1037,16 @@ std::optional<SpreadInfo> spreadInfo(const Project& p, DeviceId group);
 //           seconds · sr (QUESTIONS Q?-FD.4-b) cannot matter. The cell term makes the rounded times rise by at least
 //           one sample from cell to cell: ≥ 1 sample and DISTINCT per lane at every Smear and sample rate (Smear 0:
 //           1, 2, … N samples). While Smear moves the times step whole samples (it is not a performance control).
-//           THE TIMES (velvet rule): stage k spans Smear · 2^(k−1) (doubling per stage); the span is cut into N equal
-//           cells, each lane gets ONE cell (a permutation of the lanes, another one per stage) and sits at a
-//           pseudo-random point inside it (a fixed hash of N, stage, lane: the same times in every project) — the
-//           placement of velvet noise (one impulse per grid cell at a random position in it), so the N·N paths through
-//           two stages land on distinct, irregular times instead of a comb. Source: the delay feedback matrix of
-//           Schlecht & Habets, "Scattering in Feedback Delay Networks" (arXiv 1912.08888: orthogonal mixing matrices
-//           alternating with per-channel delays stay paraunitary — lossless — for any delays; their dense choice is an
-//           even spacing (0 … N−1)·N^(k−1), their sparse one velvet-like), with the stage span doubling as the plan
-//           asks.
+//           THE TIMES (BR.AA, bug 2026-12-10_17-27-49: prime multiples): the unit u = Smear / 53 (53 = the 16th
+//           prime, kMatrixPrimes); in stage k each lane gets ONE of the first N primes p (2, 3, 5, … — a permutation of
+//           the lanes, another one per stage: a fixed hash of N and the stage, the same times in every project) and its
+//           delay is p · u · 2^(k−1). So at 16 lanes the longest delay of stage 1 is exactly Smear and the others are
+//           Smear · p / 53 (at 50 ms: 50 / 53 ms × 2, 3, 5 …); at fewer lanes the longest is p_N / 53 of it. Prime
+//           multiples of one unit share no common factor, so the N·N paths through two stages (p_i + 2 p_j) · u land
+//           on distinct, irregular times instead of a comb; the per-stage doubling keeps the later stages longer (Q?-
+//           BR.AA-a). (It was the velvet rule: N equal cells of the span, a pseudo-random point in each; source of the
+//           structure: Schlecht & Habets, "Scattering in Feedback Delay Networks", arXiv 1912.08888 — orthogonal mixing
+//           matrices alternating with per-channel delays stay lossless for any delays.)
 //   (every stage group has a name plate as its panel, 84 × 28: opened, the Matrix shows them as closed blocks)
 //   Guard   a "Guard" group with its own stepped value block (default on): the Math module's soft clip on every lane,
 //           a `mux` on the literal switch (off: nothing is scheduled). Exactly the identity while |x| ≤ 1; beyond, bounded
@@ -1082,9 +1083,13 @@ inline constexpr uint32_t kLaneStereoElement = 11;  // SL.1: the Stereo | Mono c
 inline constexpr const char* kLaneStereoItems = "Stereo|Mono";
 inline constexpr float kMatrixFaceH = 90.0f, kMatrixRouteH = 104.0f;  // LV.2: the closed face, what the open view adds
 MatrixRole matrixRole(const Device& d) noexcept;
-// Lane `lane`'s delay in "Delays `stage`" (1 …) of an N-lane Matrix as a fraction of the stage's span, in (0, 1].
+// BR.AA: the first 16 primes — a Matrix lane's delay in units of Smear / 53.
+inline constexpr uint32_t kMatrixPrimes[16] = {2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53};
+// Lane `lane`'s delay in "Delays `stage`" (1 …) of an N-lane Matrix as a fraction of the stage's span Smear · 2^(k−1):
+// kMatrixPrimes[cell] / 53, in (0, 1].
 double matrixStageTime(uint32_t lanes, uint32_t stage, uint32_t lane) noexcept;
-// The cell of the span that fraction lies in, 0 … N − 1 (a permutation of the lanes per stage).
+// The lane's CELL: the index of its prime, 0 … N − 1 (a permutation of the lanes per stage); its (cell + 1) samples
+// keep the rounded times ≥ 1 sample and distinct (above).
 uint32_t matrixStageCell(uint32_t lanes, uint32_t stage, uint32_t lane) noexcept;
 // Room in a stage's delay line for the (cell + 1)-sample terms (16 samples down to 8 kHz).
 inline constexpr double kMatrixStageSlackSeconds = 0.002;
@@ -1143,7 +1148,8 @@ BlockSet matrixBlocks(IdSource& ids, const MatrixOptions& o = {}, MatrixRoles* r
 // this one passes both at −6 dB. Several hundred of the 65536 parity patterns do the same for a stereo pair; among 27
 // of them tried in the stock 16-lane Reverb this one rings least (tests/app/test_reverb.cpp "no ringing mode": the
 // strongest bin of the late tail 4.1 / 4.2 / 3.3 dB above its neighbourhood for Room / Hall / Plate; the candidates
-// ran from 4.2 to 6.7 dB at their worst preset, the bound is 6, BR.N's had 4.1).
+// ran from 4.2 to 6.7 dB at their worst preset, the bound is 6, BR.N's had 4.1; BR.AA's prime delays: 4.8 / 5.6 / 2.9 dB at 16
+// lanes, 4.6 / 5.3 / 3.6 at 8, with the Room's loop Smear 3 → 2.5 ms — at 3 ms its 16 lanes rang 6.9 dB).
 bool matrixButterflyTurnsBack(uint32_t lanes, uint32_t span, uint32_t i) noexcept;
 uint32_t matrixButterflyPartner(uint32_t lanes, uint32_t span, uint32_t i) noexcept;
 // The pieces matrixBlocks and the ops place. A stage group's device (in `matrix`, its role and number set) …
@@ -1215,6 +1221,10 @@ struct ReverbPresetValues {
   double mix;                                                      // the dry / wet a fresh Reverb starts with
 };
 const ReverbPresetValues& reverbPreset(ReverbPreset p) noexcept;
+// BR.AA: a preset's Diffusion / loop Matrix Smear on N lanes. The presets were tuned with the velvet rule's mean stage
+// fraction 1/2; the prime rule's mean is Σ p / (N · 53) (0.18 at 8 lanes, 0.45 at 16), so the Smear is scaled by
+// 0.5 / that mean: each Matrix's AVERAGE delay is the one the preset was set by ear for, its ratios the primes'.
+double reverbMatrixSmear(double presetSeconds, uint32_t lanes) noexcept;
 ReverbRole reverbRole(const Device& d) noexcept;
 struct ReverbRoles {
   DeviceId group;
@@ -1312,18 +1322,20 @@ std::optional<ConvolutionInfo> convolutionInfo(const Project& p, DeviceId group)
 //                  through the smoothed gains (2 ms), so a click on it crossfades L and R; at rest one multiply by 1 and a
 //                  pass-through
 //      ─► L/R EQ   the Imager EQ engine: a drawn pan curve p(f) as an FIR pair on the `convolve` atom (pq/meta/imager.h:
-//                  its DATA record {nodes: [{freq, pan}], scale, boost} and its `mode` setting 0 Linear / 1 Minimum; the
-//                  Linear mode's latency is reported: PDC follows, a mode change recompiles like the Limiter's Lookahead)
+//                  its DATA record {nodes: [{freq, pan}], boost} and its `mode` setting 0 Linear / 1 Minimum; the
+//                  Linear mode's latency is reported: PDC follows, a mode change recompiles like the Limiter's Lookahead);
+//                  BR.AA: its `scale` input wired from the Scale value block (a runtime value: modulated, automated, no
+//                  re-design — the engine blends a family of designs: pq/dsp/imager.h "Scale")
 //      ─► Wide     the `widen` atom: L + g·D(M), R − g·D(M), M the mid, D a decorrelator, g = Wide (−2 … +2: the knob's
 //                  −200 … +200 %, default 0 = bit-transparent and free; the mono sum is the input's at every g)
 //      ─► Pan      the mixer's Balance law (lower.h PanMode::Balance: 0 dB at the centre, never above it): a smoothed
 //                  `gain` per channel, L by min(1, 1 − p), R by min(1, 1 + p)
 //      ─► Stereo Image ─► Phase Scope (the analysers' pass-through engines `meta:stereo_image`, `meta:phase_scope`: the
 //                  face's two displays tap the module's OUTPUT) ─► Out
-// The value blocks carry kImagerRoleSetting (Swap, Wide, Pan). Sleep: a silent input lets the gains settle, the
+// The value blocks carry kImagerRoleSetting (Swap, Wide, Pan, Scale). Sleep: a silent input lets the gains settle, the
 // convolve atom's tail run out and the widen lines decay — the unit sleeps like the Convolution Reverb's.
 // PANEL (SI.2; docs/plans/SI_sketch.png): Swap, the Lin | Min chips (the engine's `mode` setting) and Boost (the
-// engine's `boost` data knob) on top; the Scale slider (the engine's `scale` data knob) left of the Stereo Image
+// engine's `boost` data knob) on top; the Scale slider (BR.AA: the Scale value block) left of the Stereo Image
 // display, the Wide slider right of it, the Pan slider under it (L … R), the Phase Scope display at the bottom. The PAN
 // CURVE is drawn and edited ON the Stereo Image: a `pancurve` element (kImagerCurveElement; the views'
 // pq/views/panel/pan_curve.h) over the display, bound to the engine's data and to the display it lies on. Element ids:
@@ -1332,7 +1344,7 @@ std::optional<ConvolutionInfo> convolutionInfo(const Project& p, DeviceId group)
 // Centre (lows held in the middle, highs spread left / right by band), Alternating (bands alternate sides), Tilt (lows
 // left, highs right), Pseudo Stereo (SI.2: third-octave bands from 250 Hz up alternately half left / half right, the
 // lows centred: a mono source spread across the image).
-enum class ImagerRole : uint8_t { None = 0, Swap, Wide, Pan };
+enum class ImagerRole : uint8_t { None = 0, Swap, Wide, Pan, Scale };
 inline constexpr std::string_view kImagerRoleSetting = "imagerRole";
 inline constexpr float kImagerPanelW = 300.0f, kImagerPanelH = 292.0f;
 inline constexpr uint32_t kImagerSwapElement = 3, kImagerModeElement = 4, kImagerBoostElement = 5, kImagerScaleElement = 6,
@@ -1346,7 +1358,7 @@ ImagerRole imagerRole(const Device& d) noexcept;
 dsp::Curve imagerCurve(ImagerRole role);
 struct StereoImagerRoles {
   DeviceId group, eq;         // the group, the Imager EQ engine (its data: the curve; its setting `mode`)
-  DeviceId swap, wide, pan;   // the panel's value blocks
+  DeviceId swap, wide, pan, scale;  // the panel's value blocks (BR.AA: scale)
   DeviceId image, scope;      // the Stereo Image and Phase Scope engines (on the module's output)
 };
 struct StereoImagerOptions {
@@ -1356,6 +1368,7 @@ struct StereoImagerOptions {
   ImagerPreset preset = ImagerPreset::Init;
   dsp::ImagerMode mode = dsp::ImagerMode::Linear;
   double wide = 0.0, pan = 0.0;  // −2 … 2, −1 … 1
+  double scale = 1.0;            // BR.AA: −2 … 2
   bool swap = false;
   bool active = true;
 };

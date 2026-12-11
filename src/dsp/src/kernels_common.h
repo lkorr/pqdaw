@@ -226,7 +226,7 @@ bool truePeakStateSmall(const void* state, float eps) noexcept;  // DY.5
 bool truePeakStateFlush(void* state) noexcept;
 // CV.1 (kernels_convolve.cpp): convolve (1 lane); its state is "small" once the input has been silent for the engine's
 // tail (the output is then exactly 0: nothing to flush).
-KernelFn findConvolveKernel(Atom a, uint32_t lanes) noexcept;
+KernelFn findConvolveKernel(Atom a, uint32_t lanes, uint32_t specMask) noexcept;
 bool convolveStateSmall(const void* state) noexcept;
 // SI.1 (kernels_widen.cpp): widen (1 lane); its state is its header + the lines (sized by the rate), small once
 // every line word is ≤ eps (or the lines are empty: `cold`).

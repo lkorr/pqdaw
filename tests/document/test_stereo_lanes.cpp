@@ -37,6 +37,7 @@
 #include "pq/document/serialize.h"
 #include "pq/document/store.h"
 #include "pq/graph/atoms.h"
+#include "pq/meta/convolver.h"
 #include "pq/meta/imager.h"
 
 using namespace pq::doc;
@@ -693,9 +694,12 @@ namespace {
 
 std::vector<pq::dsp::ImagerNode> nodesA() { return {{120.0, -0.8}, {900.0, 0.0}, {6000.0, 0.7}}; }
 std::vector<pq::dsp::ImagerNode> nodesB() { return {{200.0, 0.6}, {4000.0, -0.5}}; }
-double scaleOf(const pq::meta::DataPtr& d) { return pq::meta::imagerCurve(d.get()).scale; }
-// The Scale knob's value at knob position `pos` (its declared curve: −2 … +2, linear).
-double scaleAt(double pos) { return -2.0 + 4.0 * std::clamp(pos, 0.0, 1.0); }
+// BR.AA: the Imager's Scale is a value block now (a runtime value): its only data knob is Boost (a switch). A continuous
+// data knob's spread is the Convolver's Stretch here: its curve Octave over 0.5 … 2 (knob position 0.5 = 1.0).
+double stretchOf(const pq::meta::DataPtr& d) { return pq::meta::convolverPrep(d.get()).stretch; }
+double stretchAt(double pos) { return 0.5 * std::pow(4.0, std::clamp(pos, 0.0, 1.0)); }
+// Boost at knob position `pos` (a switch: its nearest step).
+bool boostAt(double pos) { return std::clamp(pos, 0.0, 1.0) >= 0.5; }
 
 struct ImagerOnLanes {
   Doc d;
@@ -726,8 +730,8 @@ TEST_CASE("SL.5 metaLaneData: a lane's own record, the data knobs' offsets and s
   // Nothing per lane: every lane plays All's record — the same pointer (the link prepares it once).
   for (uint32_t k = 0; k < 4; ++k) CHECK(metaLaneData(t, &in, k, 4) == in.data);
   CHECK(metaLaneData(t, nullptr, 0, 4) != nullptr);  // (no state: the type's default)
-  // Scale spread −0.2 … +0.2 (Even) around All's 100 % (knob 0.75); lane 2 has Boost off; lane 1 its own curve.
-  in.laneValues = {{laneSpreadParamName("scale", LaneSpreadPart::Hi), 0.2}, {laneSpreadParamName("scale", LaneSpreadPart::Lo), -0.2},
+  // Boost spread −0.6 … −0.1 (Even) below All's On (knob 1); lane 2 has Boost off; lane 1 its own curve.
+  in.laneValues = {{laneSpreadParamName("boost", LaneSpreadPart::Hi), -0.1}, {laneSpreadParamName("boost", LaneSpreadPart::Lo), -0.6},
                    {laneParamName("boost", 2), -1.0}};
   std::sort(in.laneValues.begin(), in.laneValues.end(), [](const DeviceValue& a, const DeviceValue& b) { return a.name < b.name; });
   in.laneData = {MetaLaneData{1, pq::meta::imagerWithNodes(nullptr, nodesB())}};
@@ -736,18 +740,26 @@ TEST_CASE("SL.5 metaLaneData: a lane's own record, the data knobs' offsets and s
     const pq::meta::DataPtr x = metaLaneData(t, &in, k, 4);
     const pq::dsp::ImagerCurve c = pq::meta::imagerCurve(x.get());
     const double t01 = spreadFraction(SpreadShape::Even, 4, kLaneSpreadSeed, k);
-    CHECK(c.scale == doctest::Approx(scaleAt(0.75 - 0.2 + 0.4 * t01)));
-    CHECK(c.boost == (k != 2));
+    CHECK(c.boost == (k != 2 && boostAt(1.0 - 0.6 + 0.5 * t01)));
     CHECK(c.nodes.size() == (k == 1 ? nodesB().size() : nodesA().size()));
   }
-  CHECK(scaleOf(metaLaneData(t, &in, 0, 4)) == doctest::Approx(0.2));  // (−0.2 of the knob's 4 units: −80 % from 100 %)
-  CHECK(scaleOf(metaLaneData(t, &in, 3, 4)) == doctest::Approx(1.8));
-  // Reversed (lo > hi, SL.4): the lanes the other way round.
-  for (DeviceValue& v : in.laneValues) {
-    if (v.name == laneSpreadParamName("scale", LaneSpreadPart::Lo)) v.value = 0.2;
-    if (v.name == laneSpreadParamName("scale", LaneSpreadPart::Hi)) v.value = -0.2;
+  CHECK_FALSE(pq::meta::imagerCurve(metaLaneData(t, &in, 0, 4).get()).boost);  // (knob 0.4: Off)
+  CHECK(pq::meta::imagerCurve(metaLaneData(t, &in, 3, 4).get()).boost);         // (knob 0.9: On)
+  {  // A continuous knob (the Convolver's Stretch): spread −0.2 … +0.2 around 1.0 (knob 0.5), in knob space.
+    const pq::meta::Type& ct = pq::meta::convolverType();
+    MetaInstance cv = defaultMetaInstance(ct);
+    cv.laneValues = {{laneSpreadParamName("stretch", LaneSpreadPart::Hi), 0.2}, {laneSpreadParamName("stretch", LaneSpreadPart::Lo), -0.2}};
+    std::sort(cv.laneValues.begin(), cv.laneValues.end(), [](const DeviceValue& a, const DeviceValue& b) { return a.name < b.name; });
+    for (uint32_t k = 0; k < 4; ++k)
+      CHECK(stretchOf(metaLaneData(ct, &cv, k, 4)) == doctest::Approx(stretchAt(0.3 + 0.4 * spreadFraction(SpreadShape::Even, 4, kLaneSpreadSeed, k))));
+    // Reversed (lo > hi, SL.4): the lanes the other way round.
+    const double first = stretchOf(metaLaneData(ct, &cv, 0, 4));
+    for (DeviceValue& v : cv.laneValues) {
+      if (v.name == laneSpreadParamName("stretch", LaneSpreadPart::Lo)) v.value = 0.2;
+      if (v.name == laneSpreadParamName("stretch", LaneSpreadPart::Hi)) v.value = -0.2;
+    }
+    CHECK(stretchOf(metaLaneData(ct, &cv, 3, 4)) == doctest::Approx(first));
   }
-  CHECK(scaleOf(metaLaneData(t, &in, 0, 4)) == doctest::Approx(1.8));
   // Not replicated (N 0), or a lane past N: All's.
   CHECK(metaLaneData(t, &in, 1, 0) == in.data);
   CHECK(metaLaneData(t, &in, 5, 4) == in.data);
@@ -764,27 +776,29 @@ TEST_CASE("SL.5 ops: a Stereo Imager on 4 stereo lanes — a lane's curve, a dat
   d.step(ops::setImagerCurve(d.doc(), x.m, nodesA(), 1u));
   REQUIRE(x.inst().laneRecord(1) != nullptr);
   CHECK(pq::meta::imagerCurve(x.inst().laneRecord(1)).nodes.size() == nodesA().size());
-  CHECK(x.inst().laneRecord(1)->field("scale") == nullptr);
   CHECK(x.inst().laneRecord(1)->field("boost") == nullptr);
   CHECK(pq::meta::dataEqual(x.inst().data, all));  // All untouched
   d.step(ops::setImagerPreset(d.doc(), x.m, ImagerPreset::Tilt, 3u));
   CHECK(x.inst().laneRecord(3) != nullptr);
-  // Scale's spread and Boost's lane value: the instance's lane values, named as a value block's.
+  // Boost's spread and lane value: the instance's lane values, named as a value block's.
   ops::LaneSpreadChange c;
-  c.lo = 0.1, c.hi = -0.1;  // (reversed: kept as it is)
-  d.step(ops::setMetaFieldSpread(d.doc(), x.engine, "scale", c));
-  CHECK(laneSpread(x.inst().laneValues, "scale").lo == 0.1);
-  CHECK(laneSpread(x.inst().laneValues, "scale").hi == -0.1);
+  c.lo = -0.1, c.hi = -0.6;  // (reversed: kept as it is)
+  d.step(ops::setMetaFieldSpread(d.doc(), x.engine, "boost", c));
+  CHECK(laneSpread(x.inst().laneValues, "boost").lo == -0.1);
+  CHECK(laneSpread(x.inst().laneValues, "boost").hi == -0.6);
   d.step(ops::setMetaLaneField(d.doc(), x.engine, "boost", 2, 0.0));
-  CHECK(laneOffset(x.inst().laneValues, "boost", 2) == -1.0);
+  // (lane 2's offset brings its knob to 0 from where All plus its spread share put it)
+  CHECK(laneOffset(x.inst().laneValues, "boost", 2) ==
+        doctest::Approx(-(1.0 - 0.1 - 0.5 * spreadFraction(SpreadShape::Even, 4, kLaneSpreadSeed, 2))));
   CHECK(moduleLaneOffsets(d.doc(), x.m) == 0b1110u);  // the tabs' "own values" marks
   CHECK(moduleHasSpread(d.doc(), x.m));
   // Refused: a lane past the cable's N, a field that is no data knob, a block that is no engine; a bad lane value.
   CHECK_FALSE(ops::setMetaLaneData(d.doc(), x.engine, 4, all).ok());
   CHECK_FALSE(ops::setMetaLaneField(d.doc(), x.engine, "nodes", 0, 0.5).ok());
-  CHECK_FALSE(ops::setMetaLaneField(d.doc(), x.m, "scale", 0, 0.5).ok());
+  CHECK_FALSE(ops::setMetaLaneField(d.doc(), x.m, "boost", 0, 0.5).ok());
+  CHECK_FALSE(ops::setMetaLaneField(d.doc(), x.engine, "scale", 0, 0.5).ok());  // (BR.AA: no data knob — a value block)
   CHECK_FALSE(d.store.dispatch(SetMetaLanes{x.engine, "", {{"wide__l1", 0.5}}, {}}).ok());
-  CHECK_FALSE(d.store.dispatch(SetMetaLanes{x.engine, "", {{"scale__l1", 1.5}}, {}}).ok());
+  CHECK_FALSE(d.store.dispatch(SetMetaLanes{x.engine, "", {{"boost__l1", 1.5}}, {}}).ok());
   CHECK_FALSE(d.store.dispatch(SetMetaLanes{x.engine, "", {}, {MetaLaneData{2, std::make_shared<const pq::meta::DataValue>(pq::meta::DataValue::num(1.0))}}}).ok());
   // The lowering: instance k plays lane k's record, over N = 4; instance 0 (nothing of its own but the spread) its own.
   {
@@ -797,9 +811,8 @@ TEST_CASE("SL.5 ops: a Stereo Imager on 4 stereo lanes — a lane's curve, a dat
       CHECK(r.lanes == 4);
       CHECK(pq::meta::dataEqual(r.data, metaLaneData(pq::meta::imagerType(), &x.inst(), r.instance, 4)));
       const pq::dsp::ImagerCurve cv = pq::meta::imagerCurve(r.data.get());
-      CHECK(cv.boost == (r.instance != 2));
+      CHECK(cv.boost == (r.instance != 2 && boostAt(1.0 - 0.1 - 0.5 * spreadFraction(SpreadShape::Even, 4, kLaneSpreadSeed, r.instance))));
       if (r.instance == 1) CHECK(cv.nodes.size() == nodesA().size());
-      CHECK(cv.scale == doctest::Approx(scaleAt(0.75 + 0.1 - 0.2 * spreadFraction(SpreadShape::Even, 4, kLaneSpreadSeed, r.instance))));
     }
     CHECK(seen == std::set<uint32_t>{0, 1, 2, 3});
   }
@@ -810,7 +823,7 @@ TEST_CASE("SL.5 ops: a Stereo Imager on 4 stereo lanes — a lane's curve, a dat
   // Reset lane curve (setMetaLaneData null): lane 3 follows All again.
   d.step(ops::setMetaLaneData(d.doc(), x.engine, 3, nullptr));
   CHECK(x.inst().laneRecord(3) == nullptr);
-  // Copy Lane 1 to All: All := lane 1's record (its curve, its Scale through the spread); no lane data, no spread left.
+  // Copy Lane 1 to All: All := lane 1's record (its curve, its Boost through the spread); no lane data, no spread left.
   const pq::meta::DataPtr lane1 = metaLaneData(pq::meta::imagerType(), &x.inst(), 1, 4);
   d.step(ops::copyLaneToAll(d.doc(), x.m, 1));
   CHECK(pq::meta::dataEqual(x.inst().data, lane1));
@@ -825,10 +838,10 @@ TEST_CASE("SL.5 lane count: N 4 → 2 drops the lanes that are gone (own records
   Doc& d = x.d;
   d.edit(ops::setImagerCurve(d.doc(), x.m, nodesA(), 1u));
   d.edit(ops::setImagerCurve(d.doc(), x.m, nodesB(), 3u));
-  d.edit(ops::setMetaLaneField(d.doc(), x.engine, "scale", 2, 0.3));
+  d.edit(ops::setMetaLaneField(d.doc(), x.engine, "boost", 2, 0.0));
   ops::LaneSpreadChange c;
   c.lo = -0.1, c.hi = 0.1;
-  d.edit(ops::setMetaFieldSpread(d.doc(), x.engine, "scale", c));
+  d.edit(ops::setMetaFieldSpread(d.doc(), x.engine, "boost", c));
   d.step(ops::clearLaneSpread(d.doc(), x.m));
   CHECK_FALSE(metaHasSpread(x.inst()));
   CHECK(laneOffsetMask(x.inst().laneValues) == 0b0100u);

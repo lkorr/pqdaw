@@ -56,7 +56,7 @@ constexpr ArgMap kGranular[] = {{U::Resource, 0}, {U::Input, 0},  {U::Input, 1},
                                 {U::Input, 4},    {U::Input, 5},  {U::Input, 6},  {U::Input, 7},  {U::Input, 8},
                                 {U::Input, 9},    {U::Input, 10}, {U::Input, 11}, {U::Input, 12}, {U::Input, 13},
                                 {U::Input, 14},   {U::Input, 15}, {U::Input, 16}, {U::Input, 17}, {U::Input, 18}};  // SM.6
-constexpr ArgMap kConvolve[] = {{U::Resource, 0}, {U::Input, 0}, {U::Input, 1}};  // sample, x, right (CV.1)
+constexpr ArgMap kConvolve[] = {{U::Resource, 0}, {U::Input, 0}, {U::Input, 1}, {U::Input, 2}};  // sample, x, right (CV.1), pos (BR.AA)
 constexpr ArgMap kWiden[] = {{U::Input, 0}, {U::Input, 1}, {U::Input, 2}};         // x, xr, g (SI.1)
 constexpr ArgMap kTransient[] = {{U::Input, 0}, {U::Input, 1}, {U::Input, 2}, {U::InputSeconds, 3}, {U::Input, 4}};  // TD.1
 constexpr ArgMap kCrossover[] = {{U::Input, 0}, {U::Input, 1}, {U::Input, 2}, {U::Input, 3},  // x, xr, bands, slope,

@@ -11,7 +11,8 @@
 //   - mono lanes are still refused, with the words that say what to do
 // SL.5 (docs/plans/SL.md "SL.5"; lanes.h "Lane data"): the Stereo Imager's DATA per lane —
 //   - own curves on lanes 1 and 3: lane k IS the plain Imager with lane k's curve (Linear and Minimum); the others All's
-//   - a Scale spread (Even) over 4 lanes: lane k is the plain Imager at the scale the spread gives it; a Boost lane value
+//   - a Scale spread (Even; BR.AA: the Scale value block's) over 4 lanes: lane k is the plain Imager at the scale the
+//     spread gives it (between the family's grid scales: the blend); a Boost lane value
 //     moves that lane only
 //   - the JIT renders lane data to the interpreter's bits
 //   - 8 engines: lanes with equal records share ONE prepared kernel; a lane's data edit (no compile) re-prepares it
@@ -477,7 +478,14 @@ void setKnob(Song& s, DeviceId module, const char* field, double v) {
     if (k == field) f = meta::DataValue::num(v);
   run(s, ops::setMetaData(*s.store.current(), eq, "", std::string(meta::kImagerType), std::make_shared<const meta::DataValue>(std::move(rec))));
 }
-double allScale(const Song& s, DeviceId module) { return stereoImagerInfo(*s.store.current(), module)->curve.scale; }
+// BR.AA: the Imager's Scale value block (a runtime value: its spread is a value block's, lanes.h "Lane tabs").
+DeviceId scaleOf(const Song& s, DeviceId module) { return stereoImagerInfo(*s.store.current(), module)->roles.scale; }
+// The Scale value block at `units` (its curve: linear −2 … +2).
+void setScale(Song& s, DeviceId module, double units) {
+  const DeviceId b = scaleOf(s, module);
+  const dsp::Curve& c = *findDevice(*s.store.current(), b).device->curve(kValueParam);
+  REQUIRE(s.store.dispatch(SetDeviceParam{b, std::string(kValueParam), dsp::curvePosition(c, dsp::curveOutput(c, units), 0.0)}).ok());
+}
 // Lane `lane` of the Imager on 4 lanes with `onLanes` edits against the plain Imager with `plain` edits.
 void sameAsPlain(const Case& k, uint32_t lane, const std::function<void(Song&, const Circuit&, DeviceId)>& onLaneEdits,
                  const std::function<void(Song&, const Circuit&, DeviceId)>& plain, double* moved = nullptr) {
@@ -518,21 +526,20 @@ TEST_CASE("SL.5 per-lane curves: a Stereo Imager on 4 stereo lanes with its own 
   }
 }
 
-TEST_CASE("SL.5 Scale spread Even over 4 stereo lanes: lane k is the plain Imager at the scale its spread gives; a Boost lane value "
-          "is that lane's only") {
+TEST_CASE("SL.5 Scale spread Even over 4 stereo lanes (BR.AA: the Scale value block's): lane k is the plain Imager at the scale "
+          "its spread gives; a Boost lane value is that lane's only") {
   const Case k = imagerCase(dsp::ImagerMode::Minimum);
   constexpr double kLo = -0.2, kHi = 0.2;
   auto spread = [](Song& s, const Circuit&, DeviceId m) {
     ops::LaneSpreadChange c;
     c.lo = kLo, c.hi = kHi;
-    run(s, ops::setMetaFieldSpread(*s.store.current(), engineOf(s, m), "scale", c));
+    run(s, ops::setLaneSpread(*s.store.current(), scaleOf(s, m), c));
   };
   for (uint32_t lane = 0; lane < kN; ++lane) {
-    // Scale's knob: linear over −2 … +2; lane k at All's position + lo + (hi − lo) · t_k.
+    // Scale's knob: linear over −2 … +2 (All at 100 %: position 0.75); lane k at All's position + lo + (hi − lo) · t_k.
     auto plain = [lane](Song& s, const Circuit&, DeviceId m) {
-      const double all = (allScale(s, m) + 2.0) / 4.0;
-      const double pos = std::clamp(all + kLo + (kHi - kLo) * spreadFraction(SpreadShape::Even, kN, kLaneSpreadSeed, lane), 0.0, 1.0);
-      setKnob(s, m, "scale", -2.0 + 4.0 * pos);
+      const double pos = std::clamp(0.75 + kLo + (kHi - kLo) * spreadFraction(SpreadShape::Even, kN, kLaneSpreadSeed, lane), 0.0, 1.0);
+      setScale(s, m, -2.0 + 4.0 * pos);
     };
     double moved = 0.0;
     sameAsPlain(k, lane, spread, plain, &moved);
@@ -555,7 +562,7 @@ TEST_CASE("SL.5 JIT: a Stereo Imager with per-lane curves and a Scale spread ren
     run(s, ops::setImagerCurve(*s.store.current(), m, curveA(), 2u));
     ops::LaneSpreadChange c;
     c.lo = 0.1, c.hi = -0.15;
-    run(s, ops::setMetaFieldSpread(*s.store.current(), engineOf(s, m), "scale", c));
+    run(s, ops::setLaneSpread(*s.store.current(), scaleOf(s, m), c));
   };
   for (const uint32_t lane : {0u, 2u}) {
     CAPTURE(lane);

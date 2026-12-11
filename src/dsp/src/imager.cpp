@@ -143,8 +143,8 @@ double imagerPan(std::span<const ImagerNode> nodes, double hz) noexcept {  // RT
   return std::clamp(y, std::min(y0, y1), std::max(y0, y1));
 }
 
-double imagerPanEff(const ImagerCurve& c, double hz) noexcept {  // RT-safe
-  return std::clamp(c.scale * imagerPan(c.nodes, hz), -1.0, 1.0);
+double imagerPanEff(const ImagerCurve& c, double scale, double hz) noexcept {  // RT-safe
+  return std::clamp(scale * imagerPan(c.nodes, hz), -1.0, 1.0);
 }
 
 ImagerGains imagerGains(double pEff, bool boost) noexcept {  // RT-safe
@@ -164,7 +164,6 @@ ImagerGains imagerGains(double pEff, bool boost) noexcept {  // RT-safe
 }
 
 bool imagerFlat(const ImagerCurve& c) noexcept {
-  if (c.scale == 0.0 || !std::isfinite(c.scale)) return true;
   return std::all_of(c.nodes.begin(), c.nodes.end(), [](const ImagerNode& n) { return n.pan == 0.0; });
 }
 
@@ -174,11 +173,11 @@ uint32_t imagerLatencyFrames(double rate) noexcept {
 
 uint32_t imagerTaps(double rate) noexcept { return 2 * imagerLatencyFrames(rate) + 1; }
 
-ImagerDesign designImager(const ImagerCurve& curve, ImagerMode mode, double rate) {
+ImagerDesign designImager(const ImagerCurve& curve, double scale, ImagerMode mode, double rate) {
   ImagerDesign d;
   const uint32_t h = imagerLatencyFrames(rate);
   d.latency = mode == ImagerMode::Linear ? h : 0u;
-  d.flat = imagerFlat(curve);
+  d.flat = imagerFlat(curve) || scale == 0.0 || !std::isfinite(scale);
   d.ir.channels = 2;
   d.ir.rate = rate;
   if (d.flat) {  // exact: the identity, or a pure delay
@@ -193,7 +192,7 @@ ImagerDesign designImager(const ImagerCurve& curve, ImagerMode mode, double rate
   gain[0].resize(M / 2 + 1);
   gain[1].resize(M / 2 + 1);
   for (size_t k = 0; k <= M / 2; ++k) {
-    const ImagerGains g = imagerGains(imagerPanEff(curve, static_cast<double>(k) * rate / static_cast<double>(M)), curve.boost);
+    const ImagerGains g = imagerGains(imagerPanEff(curve, scale, static_cast<double>(k) * rate / static_cast<double>(M)), curve.boost);
     gain[0][k] = g.l;
     gain[1][k] = g.r;
   }
@@ -204,6 +203,34 @@ ImagerDesign designImager(const ImagerCurve& curve, ImagerMode mode, double rate
     for (size_t i = 0; i < N; ++i) d.ir.ch[c][i] = static_cast<float>(taps[i]);
   }
   return d;
+}
+
+ImagerFamily designImagerFamily(const ImagerCurve& curve, ImagerMode mode, double rate) {
+  ImagerFamily f;
+  f.latency = mode == ImagerMode::Linear ? imagerLatencyFrames(rate) : 0u;
+  auto fam = std::make_shared<ConvFamily>();
+  if (imagerFlat(curve)) {  // one unit impulse: the copy / pure delay, whatever the scale
+    f.flat = true;
+    fam->kernels.push_back(ConvKernel::build(designImager(curve, 0.0, mode, rate).ir));
+    fam->entries.push_back({0, false});
+    f.family = std::move(fam);
+    return f;
+  }
+  // Kernel j: scale j · step (j = 0 … half); kernel 0 the identity, padded to N taps (no unit-impulse path: one layout).
+  const double step = imagerFamilyStep(mode);
+  const uint32_t entries = imagerFamilyEntries(mode), half = (entries - 1) / 2;
+  const size_t N = imagerTaps(rate);
+  for (uint32_t j = 0; j <= half; ++j) {
+    ImagerDesign d = designImager(curve, step * j, mode, rate);
+    for (auto& ch : d.ir.ch) ch.resize(N, 0.0f);
+    fam->kernels.push_back(ConvKernel::build(d.ir));
+  }
+  // Entry e: scale −2 + e · step: from the middle up kernel e − half as designed, below it kernel half − e mirrored.
+  for (uint32_t e = 0; e < entries; ++e)
+    fam->entries.push_back(e >= half ? ConvFamily::Entry{static_cast<uint16_t>(e - half), false}
+                                     : ConvFamily::Entry{static_cast<uint16_t>(half - e), true});
+  f.family = std::move(fam);
+  return f;
 }
 
 }  // namespace pq::dsp

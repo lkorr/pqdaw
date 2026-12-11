@@ -2,7 +2,7 @@
 //   blocks      the Matrix of every N and stage count: the chain In → Mix 1 [→ Delays k → Mix k + 1] → Guard → Out of
 //               child groups, the atoms of a Mix stage (2·N·log2 N for the butterflies) and of a Delays stage (one
 //               whole-sample delay line, 2 N constants), its settings and face; pasted, everything lowers
-//   times       matrixStageTime: one lane per cell of the span, at a point inside it, another permutation per stage
+//   times       matrixStageTime (BR.AA): a prime × Smear / 53 per lane, a permutation of the first N primes per stage
 //   reference   matrixMixReference: the identity at Mix 0, a Hadamard matrix (± 1 / √N, orthogonal) at Mix 1, orthogonal
 //               in between
 //   shape       setLaneCount / setMatrixStages: one undo step each (save / load round trip), the stage groups, the
@@ -213,8 +213,7 @@ TEST_CASE("matrix: the catalogue entry; the chain, the atoms, the settings and t
           want.insert(matrixStageTime(n, s + 1, i));
           // FD.6: the lane's cell + 1, in samples (a permutation: the rounded times are distinct at every Smear).
           const uint32_t cell = matrixStageCell(n, s + 1, i);
-          CHECK(matrixStageTime(n, s + 1, i) * n > cell);
-          CHECK(matrixStageTime(n, s + 1, i) * n <= cell + 1);
+          CHECK(matrixStageTime(n, s + 1, i) == static_cast<double>(kMatrixPrimes[cell]) / 53.0);  // BR.AA: a prime × Smear / 53
           cells.insert(cell);
           want.insert(static_cast<double>(cell + 1));
         }
@@ -259,27 +258,30 @@ TEST_CASE("matrix: the catalogue entry; the chain, the atoms, the settings and t
   CHECK_FALSE(laneModuleInfo(d.doc(), g).has_value());
 }
 
-TEST_CASE("matrix: the stage times — one lane per cell of the span, inside it, a different permutation per stage") {
+TEST_CASE("matrix: the stage times (BR.AA) — prime multiples of Smear / 53: each lane one of the first N primes, a "
+          "different permutation per stage; at 16 lanes the longest is Smear") {
   for (const uint32_t n : kLaneCounts) {
     std::vector<std::vector<uint32_t>> perms;
     for (uint32_t stage = 1; stage < kMaxMatrixStages; ++stage) {
       CAPTURE(n);
       CAPTURE(stage);
       std::vector<uint32_t> cellOf;
-      std::set<uint32_t> cells;
       std::set<double> values;
       for (uint32_t i = 0; i < n; ++i) {
         const double t = matrixStageTime(n, stage, i);
         CHECK(t > 0.0);
         CHECK(t <= 1.0);
-        const auto cell = static_cast<uint32_t>(std::ceil(t * n) - 1.0);  // (cell / N, (cell + 1) / N]
+        const double p = t * 53.0;  // a prime, exactly (to rounding)
+        CHECK(std::fabs(p - std::round(p)) < 1e-12);
+        const uint32_t cell = matrixStageCell(n, stage, i);
+        CHECK(static_cast<uint32_t>(std::lround(p)) == kMatrixPrimes[cell]);
         cellOf.push_back(cell);
-        cells.insert(cell);
         values.insert(t);
         CHECK(matrixStageTime(n, stage, i) == t);  // a fixed hash: the same in every project
       }
-      CHECK(cells.size() == n);
-      CHECK(values.size() == n);
+      CHECK(values.size() == n);  // the first N primes, each once
+      CHECK(*values.begin() == doctest::Approx(2.0 / 53.0));
+      CHECK(*values.rbegin() == doctest::Approx(kMatrixPrimes[n - 1] / 53.0));
       perms.push_back(cellOf);
     }
     if (n >= 4) {
@@ -287,14 +289,12 @@ TEST_CASE("matrix: the stage times — one lane per cell of the span, inside it,
       CHECK(perms[1] != perms[2]);
       CHECK(perms[0] != perms[2]);
     }
-    // Not the even grid: the points are spread inside their cells.
-    double spread = 0.0;
-    for (uint32_t i = 0; i < n; ++i) {
-      const double t = matrixStageTime(n, 1, i) * n;
-      spread = std::max(spread, std::ceil(t) - t);
-    }
-    CHECK(spread > 0.25);
   }
+  // 16 lanes at Smear 50 ms: the delays are 50 / 53 ms × 2, 3, 5 … 53 — the longest exactly 50 ms.
+  std::set<double> ms;
+  for (uint32_t i = 0; i < 16; ++i) ms.insert(50.0 * matrixStageTime(16, 1, i));
+  CHECK(*ms.rbegin() == doctest::Approx(50.0));
+  CHECK(*ms.begin() == doctest::Approx(100.0 / 53.0));
   CHECK(matrixStageTime(3, 1, 0) == 1.0);   // not a lane count
   CHECK(matrixStageTime(8, 1, 8) == 1.0);   // not a lane
 }

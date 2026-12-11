@@ -562,7 +562,7 @@ dsp::ConvIrEnvelope ProjectLink::convEnvelope(const float* const* ch, uint32_t c
 
 void ProjectLink::runConvJob(const ConvJob& job) {
   // SL.3: the kernel some engine already reads for the same source and prep (ConvKernelCache), or null.
-  std::erase_if(convKernels_, [](const ConvKernelCache& c) { return c.kernel.expired(); });
+  std::erase_if(convKernels_, [](const ConvKernelCache& c) { return c.kernel.expired() && c.family.expired(); });
   auto cached = [&](const ConvKernelCache& want, const std::shared_ptr<const void>& owner) -> const ConvKernelCache* {
     for (const ConvKernelCache& c : convKernels_)
       if (c.key == want.key && c.imager == want.imager && c.engineRate == want.engineRate && c.data == want.data &&
@@ -579,22 +579,23 @@ void ProjectLink::runConvJob(const ConvJob& job) {
     want.engineRate = job.engineRate;
     want.key = 0xcbf29ce484222325ull;  // FNV-1a over the curve vector's bits
     for (const float v : job.curve) want.key = (want.key ^ std::bit_cast<uint32_t>(v)) * 0x100000001b3ull;
-    std::shared_ptr<const dsp::ConvKernel> kernel;
+    // BR.AA: the family over Scale (the engine's runtime `scale` picks its position; no re-design when it moves).
+    std::shared_ptr<const dsp::ConvFamily> family;
     uint32_t latency = 0;
     if (const ConvKernelCache* hit = cached(want, nullptr)) {
-      kernel = hit->kernel.lock();
+      family = hit->family.lock();
       latency = hit->latency;
     }
-    if (!kernel) {
+    if (!family) {
       const dsp::ImagerMode mode = job.imager == 2 ? dsp::ImagerMode::Minimum : dsp::ImagerMode::Linear;
-      const dsp::ImagerDesign design = dsp::designImager(meta::imagerCurveOf(job.curve), mode, job.engineRate);
-      kernel = dsp::ConvKernel::build(design.ir);
+      dsp::ImagerFamily design = dsp::designImagerFamily(meta::imagerCurveOf(job.curve), mode, job.engineRate);
+      family = std::move(design.family);
       latency = design.latency;
-      want.kernel = kernel;
+      want.family = family;
       want.latency = latency;
       convKernels_.push_back(std::move(want));
     }
-    auto engine = dsp::ConvEngine::build(std::move(kernel));
+    auto engine = dsp::ConvEngine::build(std::move(family));
     engine->setSwap(latency + dsp::kImagerWarmFrames, dsp::kImagerFadeFrames, true);
     job.slot->setConvolver(std::move(engine), sampleReclaimer_);
     if (cfg_.compileThread && job.slot->convolverPending() &&

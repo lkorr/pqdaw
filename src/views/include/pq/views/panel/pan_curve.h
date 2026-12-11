@@ -4,11 +4,13 @@
 // Image display (the Stereo Imager's face; any panel may place one). Registered by elements.cpp.
 //
 //   bindings  slot 0 "engine": a Data binding on an engine whose data is the pan curve record of pq/meta/imager.h
-//             ({nodes: [{freq, pan}], scale, boost}: `meta:imager_eq`).
+//             ({nodes: [{freq, pan}], boost}: `meta:imager_eq`).
 //             slot 1 "image": the binding of the `stereoimage` element it lies over (the same rect). The element takes its
 //             mapping — frequency ↔ y, position ↔ x, the X zoom, the plot's rect — from that element's face
 //             (views::StereoImagePlot: the face's own paint uses the same object), so the curve sits on the picture's
 //             axes whatever the display's options are. Unbound: the Stereo Image's default mapping.
+//             slot 2 "scale" (BR.AA): a Control binding on the Scale (the imager's value block: its curve's value at the
+//             position shown — in a ghost pass where modulation has it). Unbound: 100 %.
 //   x         where a mono source LANDS on the image at pan p: the display shows (R² − L²) / (R² + L²) of the channel
 //             powers, so with the imager's gains (dsp::imagerGains) a pan p is drawn at sin(p·π/2), and a point drawn at
 //             image position x is the pan (2/π)·asin(x). (QUESTIONS Q?-SI.2-a.)

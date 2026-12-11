@@ -9,7 +9,8 @@
 //             reads it, or y anywhere): Out = f(x); a delay over held letters only reads their held value (the settled
 //             state). Otherwise RESPONSE: the static curve does not exist — and the plotted letter is the first letter
 //             read through a delay (MX.14: the signal a filter filters — `X - (A * X + X[-1] - A * y[-1])` is a filter
-//             of X with coefficient A, linear in X, not in A); with none (only y delayed) the first letter as above.
+//             of X with coefficient A, linear in X, not in A); with none (only y delayed) BR.AA: X when the equation
+//             reads it (the signal by convention, as a program's setup), else the first letter as above.
 //   static    Out over x = −1 … 1, `points` uniform; a step (a comparison, a gate, floor, an if) is found by bisection and
 //             drawn as two points at one x (a vertical edge, no slanted segment across a grid cell).
 //   response  the magnitude response |H(e^jw)| from x to Out, from the TRANSFER FUNCTION built from the expression (below,

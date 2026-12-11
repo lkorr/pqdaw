@@ -210,11 +210,11 @@ TEST_CASE("FD.6 Reverb: the catalogue entry, the modules of every preset and N, 
       REQUIRE(loop.has_value());
       CHECK(diffusion->complete);
       CHECK(diffusion->stages == pv.diffusionStages);
-      CHECK(d.units(diffusion->roles.smear) == doctest::Approx(pv.diffusionSmear));
+      CHECK(d.units(diffusion->roles.smear) == doctest::Approx(reverbMatrixSmear(pv.diffusionSmear, lanes)));
       CHECK(d.units(diffusion->roles.guard) == 0.0);  // not in the loop: no guard
       CHECK(loop->complete);
       CHECK(loop->stages == 2);
-      CHECK(d.units(loop->roles.smear) == doctest::Approx(pv.loopSmear));
+      CHECK(d.units(loop->roles.smear) == doctest::Approx(reverbMatrixSmear(pv.loopSmear, lanes)));
       CHECK(d.units(loop->roles.guard) == 1.0);
       const std::optional<SpreadInfo> scatter = spreadInfo(d.doc(), d.named(g, "Scatter")[0]->id);
       REQUIRE(scatter.has_value());
@@ -378,7 +378,7 @@ TEST_CASE("FD.6 Reverb: setReverb — a preset or N is one undo step; the knobs 
     CHECK_FALSE(d.has(extra));  // the inside is the preset
     const std::optional<MatrixInfo> diffusion = matrixInfo(d.doc(), d.named(g, "Diffusion").at(0)->id);
     REQUIRE(diffusion.has_value());
-    CHECK(d.units(diffusion->roles.smear) == doctest::Approx(pv.diffusionSmear));
+    CHECK(d.units(diffusion->roles.smear) == doctest::Approx(reverbMatrixSmear(pv.diffusionSmear, info.lanes)));
     CHECK(bindingsProblem(findTrackPtr(d.doc(), d.track)->devices, g, *d.dev(g).panel) == "");
     d.checkWiresLive();
     CHECK(d.loopSubs() == std::vector<uint32_t>{kSub});

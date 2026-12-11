@@ -95,10 +95,11 @@ void benchConvolve(pq::bench::Runner& runner, double seconds, uint32_t maxPartit
     constexpr uint32_t kCycle = 1 << 16;  // a noise loop the blocks walk through
     pq::AlignedBuffer<float> xl(kCycle + kBlock), xr(kCycle + kBlock), yl(kBlock), yr(kBlock);
     for (uint32_t i = 0; i < kCycle + kBlock; ++i) xl[i] = u(rng), xr[i] = u(rng);
-    const pq::dsp::KernelFn fn = pq::dsp::findKernel(pq::dsp::Atom::Convolve, 1, 0);
-    const float* ins[2] = {xl.data(), xr.data()};
+    const pq::dsp::KernelFn fn = pq::dsp::findKernel(pq::dsp::Atom::Convolve, 1, 0b100);  // (BR.AA: pos a Spl value)
+    alignas(32) const float pos0[8] = {};
+    const float* ins[3] = {xl.data(), xr.data(), pos0};
     float* outs[2] = {yl.data(), yr.data()};
-    pq::dsp::KernelArgs args{ins, outs, &st, &slot, kBlock, 2, 2, 0};
+    pq::dsp::KernelArgs args{ins, outs, &st, &slot, kBlock, 3, 2, 0};
     uint32_t pos = 0;
     // Prime past the IR's length, so every partition works on real data.
     for (uint32_t i = 0; i < frames / kBlock + 64; ++i) fn(args);

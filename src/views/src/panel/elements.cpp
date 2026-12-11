@@ -642,18 +642,34 @@ void ValueElement::endWheel(PanelTarget& t) {
 }
 
 bool ValueElement::valueKey(const ui::KeyEvent& e, PanelTarget& t) {
-  if (!keys_ || !e.down || drag_ || !editable(t)) return false;
+  if (!e.down || drag_ || !editable(t)) return false;
   const ui::Mods chord = e.mods & ui::mod::kChordMask;
   const doc::Binding& b = *binding();
+  // BR.AA: Up / Down step the control after a press on it wherever it is (a module's face on the canvas too: the face's
+  // focus is the control last pressed); Delete / Backspace only with the device-panel gestures (on the canvas Delete
+  // removes the selected block).
+  const bool arrow = (e.key == ui::key::kUp || e.key == ui::key::kDown) && (chord & ~ui::mod::kShift) == 0;
+  if (!keys_ && !arrow) return false;
   if ((e.key == ui::key::kDelete || e.key == ui::key::kBackspace) && chord == ui::mod::kNone) {
     endWheel(t);
     t.reset(b);
     return true;
   }
-  if ((e.key == ui::key::kUp || e.key == ui::key::kDown) && (chord & ~ui::mod::kShift) == 0) {
+  if (arrow) {
     endWheel(t);
-    const double d = stepOf(t, (chord & ui::mod::kShift) != 0);
-    const double from = pos(t), to = std::clamp(from + (e.key == ui::key::kUp ? d : -d), 0.0, 1.0);
+    const bool shift = (chord & ui::mod::kShift) != 0;
+    const double from = pos(t);
+    const BoundInfo& i = bound(t);
+    if (i.valid && i.curve.unit == dsp::CurveUnit::Cents) {
+      // BR.AA: a PITCH control steps by the unit it shows — a semitone (100 cents, its readout's "st") —, Shift by the
+      // tuning's period (an octave in 12-EDO: PanelTarget::equaveCents). One undo step per press.
+      const double cents = (shift ? t.equaveCents() : 100.0) * (e.key == ui::key::kUp ? 1.0 : -1.0);
+      const double v = std::clamp(dsp::evalCurve(i.curve, from) + cents, std::min(i.curve.min, i.curve.max), std::max(i.curve.min, i.curve.max));
+      t.setOnce(b, std::clamp(dsp::curvePosition(i.curve, v, from), 0.0, 1.0), "Panel Key");
+      return true;
+    }
+    const double d = stepOf(t, shift);
+    const double to = std::clamp(from + (e.key == ui::key::kUp ? d : -d), 0.0, 1.0);
     t.setOnce(b, quantise(t, stepped(t, from, to)), "Panel Key");
     return true;
   }

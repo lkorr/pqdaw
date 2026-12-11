@@ -267,7 +267,7 @@ TEST_CASE("reverb: Tab, the name, Enter places it; the preset chip, the N chip a
     REQUIRE(diffusion.valid());
     const std::optional<doc::MatrixInfo> dm = doc::matrixInfo(*u.ctx.doc(), diffusion);
     REQUIRE(dm.has_value());
-    CHECK(u.units(dm->roles.smear) == doctest::Approx(pv.diffusionSmear));
+    CHECK(u.units(dm->roles.smear) == doctest::Approx(doc::reverbMatrixSmear(pv.diffusionSmear, m.lanes)));
   }
   u.d.click(u.at(g, presetCell(doc::ReverbPreset::Plate)));
   u.settle();

@@ -6,8 +6,8 @@
 //   - a stroke that turns back in frequency stays a function of frequency (the latest x per frequency)
 //   - nodes: the right-click menu's presets and Reset curve; a node dragged (one step; Ctrl keeps its frequency; Shift a
 //     tenth of the travel), double-click a node = delete, double-click the empty plot = a node on the curve
-//   - Scale: dragged, it is written while held (a data knob follows the drag; one step on release); negative, the
-//     brighter p_eff line is the drawn curve mirrored about the centre line; double-click = 100 %
+//   - Scale (BR.AA: the Scale value block, a runtime value): dragged, it is written while held (one step on release);
+//     negative, the brighter p_eff line is the drawn curve mirrored about the centre line; double-click = 100 %
 //   - the display's own chips still take their presses; the polylines are built only when something changed
 //   - GOLDEN: stereo-imager-face (Bass Centre at Scale 150 %), 2×.
 // No playback: the filters are the link's (tests/app/test_stereo_imager.cpp).
@@ -153,6 +153,12 @@ struct Ui {
     return *m;
   }
   std::vector<dsp::ImagerNode> nodes(doc::DeviceId g) const { return info(g).curve.nodes; }
+  // BR.AA: the Scale value block's value (its curve at its stored knob position).
+  double scaleOf(doc::DeviceId g) const {
+    const doc::Device* b = doc::findDevice(*ctx.doc(), info(g).roles.scale).device;
+    REQUIRE(b != nullptr);
+    return dsp::evalCurve(*b->curve(doc::kValueParam), b->param(doc::kValueParam)->value);
+  }
   double pan(doc::DeviceId g, double hz) const {
     const std::vector<dsp::ImagerNode> n = nodes(g);
     return dsp::imagerPan(n, hz);
@@ -254,15 +260,11 @@ Image faceImage() {
   REQUIRE(e.ok());
   REQUIRE(st.dispatch(e->command).ok());
   const doc::DeviceId g = e->devices.at(0);
-  {  // Scale 150 %: the drawn curve dimmed, the heard one bright
+  {  // Scale 150 % (BR.AA: the Scale value block at knob 0.875 of −2 … +2): the drawn curve dimmed, the heard one bright
     const std::optional<doc::StereoImagerInfo> info = doc::stereoImagerInfo(*ctx.doc(), g);
     REQUIRE(info.has_value());
-    dsp::ImagerCurve c = info->curve;
-    REQUIRE(c.nodes.size() == 6);
-    c.scale = 1.5;
-    auto r = doc::ops::setMetaData(*ctx.doc(), info->roles.eq, "", std::string(meta::kImagerType), meta::imagerData(c));
-    REQUIRE(r.ok());
-    REQUIRE(st.dispatch(r->command).ok());
+    REQUIRE(info->curve.nodes.size() == 6);
+    REQUIRE(st.dispatch(doc::SetDeviceParam{info->roles.scale, std::string(doc::kValueParam), 0.875}).ok());
   }
   const doc::Panel* p = doc::findDevice(*ctx.doc(), g).device->panel.get();
   REQUIRE(p != nullptr);
@@ -504,7 +506,7 @@ TEST_CASE("SI.2 stereo imager face: the right-click menu (presets, Reset curve),
   u.menuAt(g, 300.0, -0.5, "Reset curve");
   CHECK(u.history() == ++h);
   CHECK(u.nodes(g).empty());
-  CHECK(u.info(g).curve.scale == 1.0);
+  CHECK(u.scaleOf(g) == 1.0);
   CHECK(u.info(g).curve.boost);
   REQUIRE(u.ctx.undo());
   u.settle();
@@ -542,7 +544,7 @@ TEST_CASE("SI.2 stereo imager face: Scale is written while dragged (one step on 
   const doc::DeviceId g = u.place();
   u.menuAt(g, 1000.0, 0.0, "Bass Centre");
   u.settle();
-  const doc::DeviceId eq = u.info(g).roles.eq;
+  const doc::DeviceId scaleBlock = u.info(g).roles.scale;
   {
     const panel::PanCurveShown s = u.shown(g);
     CHECK(s.scale == 1.0);
@@ -556,14 +558,14 @@ TEST_CASE("SI.2 stereo imager face: Scale is written while dragged (one step on 
   u.d.down(k);
   for (int i = 1; i <= 10; ++i) u.d.move({k.x, k.y + 6.0f * static_cast<float>(i)});
   u.settle();
-  const double held = u.info(g).curve.scale;
-  CHECK(held < 0.0);          // written while held (SI.2: a data knob is heard while it is dragged)
+  const double held = u.scaleOf(g);
+  CHECK(held < 0.0);          // written while held (heard while it is dragged)
   CHECK(u.history() == h0);   // ... inside the gesture
   CHECK(u.shown(g).scale == held);
   u.d.up({k.x, k.y + 60.0f});
   u.settle();
   CHECK(u.history() == h0 + 1);
-  CHECK(u.info(g).curve.scale == held);
+  CHECK(u.scaleOf(g) == held);
   {
     const panel::PanCurveShown s = u.shown(g);
     REQUIRE(s.eff.size() == s.line.size());
@@ -575,15 +577,15 @@ TEST_CASE("SI.2 stereo imager face: Scale is written while dragged (one step on 
   }
   REQUIRE(u.ctx.undo());
   u.settle();
-  CHECK(u.info(g).curve.scale == 1.0);
+  CHECK(u.scaleOf(g) == 1.0);
   CHECK(u.history() == h0);
 
   // Exactly −100 % (set through the panel's target, as a typed value is): the mirror image, point for point.
   panel::PanelTarget& t = u.face(g).target();
-  const doc::Binding scale = doc::settingBinding(eq, "scale");
+  const doc::Binding scale = doc::controlBinding(scaleBlock, std::string(doc::kValueParam));
   t.setOnce(scale, 0.25, "Scale");  // (−2 … +2: a quarter of the travel is −1)
   u.settle();
-  CHECK(u.info(g).curve.scale == doctest::Approx(-1.0));
+  CHECK(u.scaleOf(g) == doctest::Approx(-1.0));
   {
     const panel::PanCurveShown s = u.shown(g);
     REQUIRE(s.eff.size() == s.line.size());
@@ -597,7 +599,7 @@ TEST_CASE("SI.2 stereo imager face: Scale is written while dragged (one step on 
     const dsp::ImagerCurve c = u.info(g).curve;
     const panel::Element& e = u.curveElement(g);
     for (const double hz : {150.0, 900.0, 2400.0, 6000.0}) {
-      const Vec2 want = panel::panCurvePoint(e, hz, dsp::imagerPanEff(c, hz));
+      const Vec2 want = panel::panCurvePoint(e, hz, dsp::imagerPanEff(c, u.scaleOf(g), hz));
       float best = 1e9f;
       for (const Vec2& q : s.eff) best = std::min(best, std::fabs(q.y - want.y) + std::fabs(q.x - want.x));
       CHECK(best < 0.01f);  // (every node's own frequency is a sample point)
@@ -606,7 +608,7 @@ TEST_CASE("SI.2 stereo imager face: Scale is written while dragged (one step on 
   // Double-click the slider: back to 100 % (the general reset), the second line gone.
   const size_t h1 = u.history();
   u.doubleClick(k);
-  CHECK(u.info(g).curve.scale == 1.0);
+  CHECK(u.scaleOf(g) == 1.0);
   CHECK(u.history() == h1 + 1);
   CHECK(u.shown(g).eff.empty());
 }
