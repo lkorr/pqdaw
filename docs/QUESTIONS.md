@@ -4820,3 +4820,20 @@ static options compiled out): an estimated −10…15 MB, but slower JIT compile
 edit-path CPU cost; (d) a custom pass pipeline instead of `buildPerModuleDefaultPipeline` (drops ~1–2 MB of unused
 passes) — changes JIT output, needs the MO corpus re-measured.
 Choice: (a), the most reversible; say if size matters enough for (b)–(d).
+
+## Q?-CX.1-a · The tuning node copies every voice group's pitch rows when the tuning is not modulated (PX.8-b's cost)
+Context: CX.1's profile (pq_bench_scenarios, release, `symbolize_samples.py --callers`): `tuning_hz`'s unmodulated path
+(kernels_tuning.cpp tuningHz8: `out = in`, two `memmove`s of frames × 8 floats per voice group: hz and cents) is
+13 % of heavy/default 64 × 16 voices at 64-frame blocks and 21 % at 256 (16 % at 128), 7 → 9 % of heavy/operator
+64 × 64 (64 → 256), 2.7 % of session/12 midi + 4 audio; plus ImageHost::copyOut (voice outputs to the voice engine)
+3 → 6.5 %. Both grow with the block: the rows are cold (L3) by the time they are copied, which is what makes 256-frame
+blocks cost more per frame for thousands of voices (Q?-PX.8-b). Every MIDI track that follows a tuning signal has the
+node, and the default project's tracks do. The node cannot be left out at lowering time: its params (reference,
+period, generator, stretch) change live (knobs, automation) without a recompile, and only then does it compute.
+Options: (a) leave it (a copy per group); (b) a JIT / schedule change: a kernel may answer "my outputs are my inputs
+this block" and the consumers then read the input buffer (a pointer select per block, no copy; needs codegen —
+outside CX.1, which may not touch src/jit); (c) recompile the track when a tuning param first moves away from its
+definition and lower no node until then (a compile on the first knob move of a tuning: audible delay of that move);
+(d) skip only the cents copy when nothing reads voice.cents (a "discard" output operand: also a schedule + codegen
+change, about half the cost).
+Choice: (a) for now; (b) is the general fix and would also cover any other identity-at-rest kernel — worth a JIT task.
