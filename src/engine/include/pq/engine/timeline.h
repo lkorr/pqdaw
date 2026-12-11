@@ -35,8 +35,9 @@
 // A new tempo map keeps the musical position (the next tick to play) and recomputes the sample position from it.
 // The ProcessContext snapshot (TransportSnapshot) describes frame 0 of the block: beat = fractional ticks / PPQ
 // (quarter notes), bpm at that tick, beatsPerFrame = bpm / 60 / sr while playing, beatsPerBar and barStartBeat from
-// the time-signature map. A loop wrap inside the block is not visible to transport.beat's linear ramp (it is from the
-// next block on).
+// the time-signature map. PX.8: the block's first jump of the song position — a loop wrap, or the start where a count-in
+// ends — is in jumpFrame / jumpBeat / jumpBeatsPerFrame, so transport.beat's ramp (and barPhase, playing) jumps at that
+// frame; a second wrap in one block (a loop shorter than the block) shows from the next block on.
 //
 // ---- Note events -------------------------------------------------------------------------------------------------
 // Per track (the image's track index = the event slot; T3.17 wires slot k to instrument k): note-ons from the
@@ -371,6 +372,14 @@ public:
   const AutomationRenderer& automation() const noexcept { return automation_; }
   // params[target] = frame-0 value, for every lane whose target < params.size(). RT-safe.
   void writeAutomatedParams(std::span<float> params) noexcept;
+  // PX.8: whether the next block of `frames` frames (from the current song position, before process() takes the
+  // commands posted since) should run as engine::kEngineSubBlockFrames sub-blocks (Engine::process), because
+  // something the engine evaluates once per block changes in it and would be coarser at a large block: an automation
+  // lane moves in it (AutomationImage::movesIn, shifted lanes included; any lane: its param-rate consumers read one
+  // value per block), the arrangement loop wraps in it (or a shifted lane reads back across the loop start), or a
+  // count-in ends in it. False while stopped. Conservative: a split only costs the per-block work three more times.
+  // RT-safe.
+  bool subBlocksAhead(uint32_t frames) const noexcept;
 
   // Audio-thread state (tests, inspection). RT-safe.
   bool playing() const noexcept { return playing_; }

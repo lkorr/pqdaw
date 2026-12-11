@@ -435,22 +435,30 @@ TEST_CASE("manager: switching driver type, device, rate and buffer while playing
     CHECK(link->playhead().tick >= before);  // the transport carried on (it may have moved on while reopening)
     s = next;
   };
+  CHECK(link->config().blockFrames == 256);  // PX.8: a 256-frame buffer: 256-frame images (the link was made at 64)
+  const uint64_t rebuilds0 = m.engineRebuilds();
   {
     AudioSettings n = s;
     n.bufferFrames = 128;
     step(n, "buffer 256 -> 128");
     CHECK(hw.lastConfig().bufferFrames == 128);
+    // PX.8: below 256 the engine block is 64, in 64-frame images: one rebuild, like a rate change.
+    CHECK(link->config().blockFrames == 64);
+    CHECK(link->engine().config().blockFrames == 64);
+    CHECK(m.engineRebuilds() == rebuilds0 + 1);
   }
+  const uint64_t compiles1 = link->stats().compiles;
   {
     AudioSettings n = s;
     n.driver = AudioDriverType::WasapiExclusive;
     n.outputDevice = "{b}";
-    n.bufferFrames = 192;
     step(n, "WASAPI exclusive on the second device");
     CHECK(hw.lastConfig().outputEndpointId == "{b}");
     CHECK(hw.lastConfig().shareMode == engine::ShareMode::Exclusive);
     CHECK(m.status().deviceName == "Headphones (Fake HDA)");
   }
+  CHECK(link->stats().compiles == compiles1);  // a device change at the same engine block compiles nothing
+  CHECK(compiles1 > compiles0);
   {
     AudioSettings n = s;
     n.driver = AudioDriverType::Asio;
@@ -459,8 +467,10 @@ TEST_CASE("manager: switching driver type, device, rate and buffer while playing
     step(n, "ASIO");
     CHECK(hw.lastConfig().inputChannels == 0);  // T6.7b: no track uses an input
     CHECK(m.status().inputChannels == 0);
+    CHECK(link->config().blockFrames == 64);
+    CHECK(m.engineRebuilds() == rebuilds0 + 1);  // 128 -> 64: the same 64-frame block, nothing rebuilt
   }
-  CHECK(link->stats().compiles == compiles0);  // a device change compiles nothing
+  CHECK(link->stats().compiles == compiles1);
   CHECK(link->engine().config().sampleRate == 48000.0);
   {
     AudioSettings n = s;
@@ -479,6 +489,7 @@ TEST_CASE("manager: switching driver type, device, rate and buffer while playing
     n.bufferFrames = 512;
     step(n, "everything at once, back to WASAPI shared at 44.1 kHz");
     CHECK(link->engine().config().sampleRate == 44100.0);
+    CHECK(link->config().blockFrames == 256);  // PX.8: a 512-frame buffer: 256-frame blocks and images
   }
   CHECK(alloc_trap::violationCount() == violations0);
   // Every apply was saved; the file holds the last.
@@ -1028,7 +1039,7 @@ TEST_CASE("asio: a driver reset with a new buffer size re-prepares the block ada
   CHECK(throughPreroll(m.output(), [&] { drv.tick(half++ & 1); }) > 0);
   CHECK(link->engine().stats().blocks == blocks0);  // AU.stream: the pre-roll does not run the engine
   ticks(8);
-  CHECK(link->engine().stats().blocks == blocks0 + 8 * 256 / 64);
+  CHECK(link->engine().stats().blocks == blocks0 + 8 * 256 / 256);  // PX.8: a 256-frame engine block
   // Capabilities come from the open driver.
   const auto caps = m.capabilities(s);
   CHECK(caps.hasControlPanel);
@@ -1036,20 +1047,21 @@ TEST_CASE("asio: a driver reset with a new buffer size re-prepares the block ada
   CHECK(caps.bufferSizes.back() == 1024);
   CHECK(caps.sampleRates == std::vector<uint32_t>{44100, 48000, 96000});
 
-  // 1. The control panel changed the buffer size: the driver asks for a reset; AsioDevice reloads it with 128 frames
-  //    (the only size it now allows) and calls the output's stream-changed callback.
-  drv.minSize = drv.maxSize = drv.prefSize = 128;
+  // 1. The control panel changed the buffer size: the driver asks for a reset; AsioDevice reloads it with 512 frames
+  //    (the only size it now allows) and calls the output's stream-changed callback. (PX.8: 512 keeps the 256-frame
+  //    images; a buffer that wants other images rebuilds the engine: the switching case above.)
+  drv.minSize = drv.maxSize = drv.prefSize = 512;
   REQUIRE(drv.cb != nullptr);
   drv.cb->message(test::a::kMsgResetRequest, 0, nullptr, nullptr);
   REQUIRE(waitUntil(m, [&] { return m.output().status().streamChanges == 1; }));
-  CHECK(m.status().bufferFrames == 128);
-  CHECK(m.output().config().bufferFrames == 128);
+  CHECK(m.status().bufferFrames == 512);
+  CHECK(m.output().config().bufferFrames == 512);
   CHECK_FALSE(m.output().status().rateMismatch);
   CHECK(m.output().prerolls() == 2);  // the driver's reset is a cold start
   (void)throughPreroll(m.output(), [&] { drv.tick(half++ & 1); });
   const uint64_t blocks1 = link->engine().stats().blocks;
   ticks(8);
-  CHECK(link->engine().stats().blocks == blocks1 + 8 * 128 / 64);  // direct mode at the new size
+  CHECK(link->engine().stats().blocks == blocks1 + 8 * 512 / 256);  // direct mode at the new size
 
   // 2. The driver switched itself to 96 kHz (sampleRateDidChange): the stream is recreated at 96 kHz; until the
   //    engine runs at 96 kHz the output is silence and the engine is not run.
@@ -1114,7 +1126,7 @@ TEST_CASE("output: a cold start pre-rolls silence until the driver has settled; 
   CHECK_FALSE(link->engine().audioStopped());           // online from the pre-roll's end
   // The next callback runs the engine: the transport starts at 0 now, and the tone sounds.
   dev->null().processBlock();
-  CHECK(link->engine().stats().blocks == blocks0 + 256 / 64);
+  CHECK(link->engine().stats().blocks == blocks0 + 256 / 64);  // the link's 64-frame images: 64-frame engine blocks
   float after = 0;
   for (uint32_t i = 0; i < 256; ++i) after = std::max(after, std::fabs(dev->null().output(0)[i]));
   CHECK(after > 0.01f);

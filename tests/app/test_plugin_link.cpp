@@ -21,6 +21,7 @@
 #include "../plugins/plugin_test_util.h"
 #include "../support/blocks.h"
 #include "playback_fixture.h"
+#include "pq/engine/block_adapter.h"
 #include "pq/app/autosave.h"
 #include "pq/app/export_render.h"
 #include "pq/app/export_service.h"
@@ -1211,8 +1212,9 @@ TEST_CASE("SW.1 plugins: VST3 and CLAP get the song position: 0 at the start, re
       CHECK(c[i].samplePos < beat6);
       if (c[i].samplePos < c[i - 1].samplePos) {
         wrapped = true;
-        // frame 0 of the block after the wrap: the loop start plus what the previous block played past the end
-        CHECK(c[i].samplePos == beat4 + (c[i - 1].samplePos + kBlock - beat6));
+        // frame 0 of the block after the wrap: the loop start plus what the previous block played past the end (PX.8:
+        // the wrap's block runs as 64-frame sub-blocks, so the call before is one of those)
+        CHECK(c[i].samplePos == beat4 + (c[i - 1].samplePos + engine::kEngineSubBlockFrames - beat6));
       }
     }
     CHECK(wrapped);

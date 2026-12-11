@@ -474,6 +474,9 @@ public:
   std::span<const float> projectParamsView() const noexcept { return {params_, numParams_}; }
   // AP.2b: the bus values (ProjectLayout::busValue) as of the end of the previous block. RT-safe.
   std::span<const float> busValuesView() const noexcept { return {busValues_.data(), busValues_.size()}; }
+  // PX.8: whether the running topology publishes bus values (a cable into a note device's param): the note stages read
+  // them once per block, one block late, so a large engine block runs as 64-frame sub-blocks (Engine::process). RT-safe.
+  bool publishesBusValues() const noexcept;
   // The unit's current image's param block (a write through it is seen at the next block: the call marks the block
   // as changed).
   std::span<float> params(uint32_t unit) noexcept;

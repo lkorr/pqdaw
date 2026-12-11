@@ -26,6 +26,7 @@ void configureJitCache();            // compile::setJitCache(appJitCache()); pqd
 
 struct AotSeedOptions {
   std::vector<double> sampleRates{44100.0, 48000.0, 88200.0, 96000.0};
+  std::vector<uint32_t> blockFrames{64, 256};  // PX.8: every images' block a device can ask for (engineImageBlockFor)
   std::string stdlib;                 // empty: stdlibDir()
   jit::Target target = jit::Target::Baseline;
   double timeoutSeconds = 600.0;

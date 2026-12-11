@@ -1436,6 +1436,19 @@ void Timeline::process(int64_t sampleTime, uint32_t frames) noexcept {  // RT-sa
       }
     }
   }
+  // PX.8: the first jump of the song position inside this block (a loop wrap; the start where a count-in ends), so the
+  // per-frame transport ramps (transport.beat / barPhase / playing) jump at its frame, not at the next block.
+  snapshot_.jumpFrame = TransportSnapshot::kNoJump;
+  for (uint32_t i = 0; i < numRuns_; ++i) {
+    const TransportRun& r = runs_[i];
+    if (r.kind != TransportRun::Song || r.frame == 0) continue;
+    const TempoMap& tm = tempo_->tempo();
+    const double tick = tm.samplesToTicks(r.pos, cfg_.sampleRate);
+    snapshot_.jumpFrame = r.frame;
+    snapshot_.jumpBeat = tick / static_cast<double>(kPpq);
+    snapshot_.jumpBeatsPerFrame = tm.bpmAt(static_cast<Ticks>(std::floor(tick))) / (60.0 * cfg_.sampleRate);
+    break;
+  }
   if (deferredCount_ != 0) insertDeferred();  // bug-live-shape: a swap's glides hand over to their curves
   clips_->endBlock();
   framesSinceReport_ += frames;
@@ -1446,6 +1459,20 @@ void Timeline::process(int64_t sampleTime, uint32_t frames) noexcept {  // RT-sa
 void Timeline::quiescent() noexcept {  // RT-safe
   reclaimer_.quiescent(reader_);
   if (sampleReclaimer_ != nullptr) sampleReclaimer_->quiescent(sampleReader_);
+}
+
+bool Timeline::subBlocksAhead(uint32_t frames) const noexcept {  // RT-safe
+  if (countIn_.active) return countIn_.frames - countIn_.pos <= static_cast<SampleTime>(frames);
+  if (!playing_) return false;
+  const SampleTime end = pos_ + static_cast<SampleTime>(frames);
+  if (loopOn_ && pos_ < loopEndSample_ && end >= loopEndSample_) return true;  // a wrap (playBlock's condition)
+  const AutomationImage* img = automation_.image();
+  if (img == nullptr || !img->anyMotion()) return false;
+  const SampleTime from = pos_ - static_cast<SampleTime>(img->maxShift());
+  if (loopOn_ && loopWrapsInRun_ != 0 && from < loopStartSample_ && pos_ >= loopStartSample_) return true;
+  const TempoMap& tm = tempo_->tempo();
+  const double sr = cfg_.sampleRate;
+  return img->movesIn(tm.samplesToTicks(from, sr), tm.samplesToTicks(end, sr));
 }
 
 void Timeline::writeAutomatedParams(std::span<float> params) noexcept {  // RT-safe

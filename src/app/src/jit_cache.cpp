@@ -108,9 +108,11 @@ Result<AotSeedStats> seedJitAot(const fs::path& dir, const AotSeedOptions& optio
   if (!projects) return projects.error();
   AotSeedStats st;
   for (double rate : options.sampleRates) {
+    for (const uint32_t block : options.blockFrames)
     for (const Snapshot& s : *projects) {
       LinkConfig lc;
       lc.sampleRate = rate;
+      lc.blockFrames = block;
       lc.compileThread = false;
       lc.sleepAfterMs = 0.0f;
       lc.stdlib = options.stdlib;
@@ -135,7 +137,7 @@ Result<AotSeedStats> seedJitAot(const fs::path& dir, const AotSeedOptions& optio
       ++st.entries;
       st.bytes += fs::file_size(e.path(), ec);
     }
-  st.projects /= static_cast<uint32_t>(std::max<size_t>(1, options.sampleRates.size()));
+  st.projects /= static_cast<uint32_t>(std::max<size_t>(1, options.sampleRates.size() * options.blockFrames.size()));
   st.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
   return st;
 }

@@ -220,6 +220,7 @@
 #include "pq/dsp/tuning_table.h"
 #include "pq/engine/arp.h"
 #include "pq/engine/background_compile.h"
+#include "pq/engine/block_adapter.h"
 #include "pq/engine/engine.h"
 #include "pq/engine/project_compile.h"
 #include "pq/engine/sequence.h"
@@ -299,7 +300,10 @@ Result<std::vector<std::vector<float>>> renderClipAlone(const doc::Project& p, d
 
 struct LinkConfig {
   double sampleRate = 48000.0;
-  uint32_t blockFrames = 64;      // the engine's image block
+  // The images' block (their maxBlockFrames: 64 or 256) and the block of this link's offline renders (clip waves,
+  // note previews, exports). PX.8: the app sets it from the device buffer (pq/app/audio_output.h deviceImageBlock;
+  // ProjectLink::setBlockFrames when it changes) and the engine runs engine::engineBlockFor's block (≤ this) in it.
+  uint32_t blockFrames = 64;
   uint32_t maxVoices = 24;        // polyphony per MIDI track (one more voice group of steal headroom)
   bool compileThread = true;      // false: structural compiles run in flush() on the caller's thread (tests)
   double debounceMs = 50.0;       // structural changes: compile this long after the last one
@@ -464,6 +468,11 @@ public:
   // engine is destroyed here. Afterwards engine() is the new engine (the audio output must be rebound to it).
   // Errors: a rate outside [8 kHz, 768 kHz], a compile error (the engine then plays silence until the next compile).
   Status setSampleRate(double rate);
+  // PX.8: another engine block (the images' maxBlockFrames: the device's block, pq/app/audio_output.h
+  // deviceImageBlock): the same rebuild as setSampleRate (the images' buffers are sized by the block), same contract.
+  // Errors: a block outside [1, 4096], a compile error.
+  Status setBlockFrames(uint32_t blockFrames);
+  Status setEngine(double rate, uint32_t blockFrames);  // both at once (one rebuild)
 
   engine::AudioCallback callback() noexcept { return engine_->callback(); }
   engine::Engine& engine() noexcept { return *engine_; }

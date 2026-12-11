@@ -122,7 +122,8 @@ struct PluginInfo {
   uint32_t numParams = 0;
   const uint32_t* paramIds = nullptr;  // [numParams]
   float* last = nullptr;               // [numParams] the value last sent (NaN: never)
-  PluginParamPoint* points = nullptr;  // [numParams] scratch
+  PluginParamPoint* points = nullptr;  // [numParams · ceil(maxBlock / kPluginParamStride)] scratch
+  const uint8_t* perFrame = nullptr;   // [numParams] 1: the param's value operand is a per-frame block (PX.8)
   float* splat = nullptr;              // [4 · maxBlock] a constant audio input written out as a block
   const float* zeros = nullptr;        // a block of zeros (maxBlock)
   uint32_t audioPattern = 0;           // bit k: audio input k is an 8-float pattern (a constant)
@@ -515,6 +516,7 @@ private:
   std::vector<uint32_t> pluginIds_;          // VP.4: the records' param ids, last values, points and splat blocks
   std::vector<float> pluginLast_, pluginSplat_;
   std::vector<PluginParamPoint> pluginPoints_;
+  std::vector<uint8_t> pluginPerFrame_;  // PX.8: PluginInfo::perFrame
   Table<uint32_t> opInfo_{rtHeap()};         // per op: index into reduceInfos_ / sendInfos_, or kNone
   Table<graph::OpKind> opKind_{rtHeap()};
   Table<uint8_t> bufPerGroup_{rtHeap()};     // per buffer: Buffer::perGroup

@@ -212,6 +212,7 @@ pq_add_test(pq_tests_playback PERF SHARDS 4  # T5.12: the 60-s clip render (perf
     app/test_clip_waves.cpp  # SX.4: rendered waveforms (no envelope == the clip player's, cached wave, golden, perf 4-min Beats / Pro)
     app/test_warp_link.cpp  # T6.3: warp modes through the link (Tones in 31-EDO steps, Complex as Tones, Beats transients analysed and cached)
     app/test_device_automation.cpp  # T4.18: device / macro / chain / wire lanes reach the DSP, click-free, idle when stopped
+    app/test_block_size.cpp  # PX.8: engine blocks 16 / 64 / 256 in 256-frame images (automation, a synced LFO across a wrap, note onsets)
     app/test_sampler_link.cpp  # SM.2: the Sampler's sample through the link (pin, publish, data edits, missing files); SM.5 its stretchers; SM.6 its grain tap
     app/test_sampler_group.cpp  # SM.3: the Sampler group through the Engine (= 0.5 x the bare engine, One-Shot, Slice by key, rewiring)
     app/test_meta_link.cpp  # TMM.3: meta modules through the link (a nested freq drag compiles nothing; chain instrument)

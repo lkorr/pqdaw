@@ -602,13 +602,20 @@ Status ProjectLink::makeEngine() {
   return Ok{};
 }
 
-Status ProjectLink::setSampleRate(double rate) {
+Status ProjectLink::setSampleRate(double rate) { return setEngine(rate, cfg_.blockFrames); }
+
+Status ProjectLink::setBlockFrames(uint32_t blockFrames) { return setEngine(cfg_.sampleRate, blockFrames); }
+
+Status ProjectLink::setEngine(double rate, uint32_t blockFrames) {
   if (!(rate >= 8000.0 && rate <= 768000.0)) return linkError(ErrorCode::InvalidArgument, "sample rate out of range");
-  if (rate == cfg_.sampleRate) return Ok{};
+  if (blockFrames == 0 || blockFrames > engine::BlockAdapter::kMaxBlockFrames)
+    return linkError(ErrorCode::InvalidArgument, "engine block out of range");
+  if (rate == cfg_.sampleRate && blockFrames == cfg_.blockFrames) return Ok{};
   flush();  // no structural compile pending or running (and none can start: only this thread queues them)
   const views::PlayheadSnapshot ph = playhead();
   if (recording_ && recording_->active()) finishRecording();  // T6.7: the session ends with the old engine
   const double oldRate = cfg_.sampleRate;
+  const uint32_t oldBlock = cfg_.blockFrames;
   std::unique_ptr<engine::Engine> oldEngine;
   std::unique_ptr<engine::ProjectCompiler> oldCompiler;
   {
@@ -618,13 +625,15 @@ Status ProjectLink::setSampleRate(double rate) {
     oldEngine = std::move(engine_);
     oldCompiler = std::move(compiler_);
     cfg_.sampleRate = rate;
+    cfg_.blockFrames = blockFrames;
     if (Status s = makeEngine(); !s.ok()) {  // keep the old engine (still valid at its rate)
       cfg_.sampleRate = oldRate;
+      cfg_.blockFrames = oldBlock;
       engine_ = std::move(oldEngine);
       compiler_ = std::move(oldCompiler);
       return s;
     }
-    if (plugins_) (void)plugins_->restart(rate, cfg_.blockFrames);  // VP.4: deactivate → activate at the new rate
+    if (plugins_) (void)plugins_->restart(rate, cfg_.blockFrames);  // VP.4: deactivate → activate at the new rate / block
     jitDone_.clear();
     jitFirst_.clear();
     jitLive_.clear();
@@ -2005,7 +2014,7 @@ VoiceTapConfig ProjectLink::metaTapConfig() const {
   VoiceTapConfig c;
   c.groups = engine::voiceGroupsFor(std::max(cfg_.maxVoices, 1u));
   c.depth = 64;
-  c.stride = std::max(cfg_.blockFrames / kVoiceTapSamples, 1u);  // one record per engine block
+  c.stride = 64 / kVoiceTapSamples;  // a record per 64 frames (PX.8: whatever the engine block; the faces' glow density)
   return c;
 }
 
@@ -2119,7 +2128,8 @@ void ProjectLink::syncMetaSlots(const std::vector<doc::LoweredProject::MetaResou
         m.grainTap = std::make_shared<GrainTap>(GrainTapConfig{engine::voiceGroupsFor(std::max(cfg_.maxVoices, 1u)), 8});
       } else if (m.kind == meta::ResourceKind::SignalTap) {  // TX.spectrum: written per engine block
         m.ring = std::make_shared<TapRing>(tapChannels, kAnalysisTapFrames,
-                                           std::clamp<uint32_t>(cfg_.blockFrames, 1u, kAnalysisTapFrames / 4));
+                                           // PX.8: the largest engine block (setBlockFrames keeps the slots)
+                                           std::max<uint32_t>(cfg_.blockFrames, engine::kEngineMaxBlockFrames));
         tapsFresh_ = true;
       } else {
         m.tap = std::make_shared<VoiceTap>(metaTapConfig());

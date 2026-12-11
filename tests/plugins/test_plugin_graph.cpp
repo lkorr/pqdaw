@@ -186,6 +186,57 @@ TEST_CASE("plugin op: one call per block, params as points at offset 0, in place
   }
 }
 
+// PX.8: a cable-driven param (a per-frame signal) is sampled every kPluginParamStride frames of a 256-frame call, as
+// 64-frame calls would see it; a knob (block constant) only at offset 0.
+TEST_CASE("plugin op: a per-frame param gets a point every 64 frames of a block, ascending; a knob one at offset 0") {
+  const auto compiled = compileText(R"(
+patch P {
+  in x : audio stereo
+  param g = 0.25 [0..1]
+  out y : audio stereo
+  ph = phasor(40)
+  y = plugin(0, 0, x, 0, 0, 7, ph, 0, 9, g)
+}
+)");
+  for (Backend b : {Backend::Interp, Backend::Jit}) {
+    CAPTURE(int(b));
+    Fake fake;
+    fake.points.resize(64);
+    eng::PluginSlot slot(kBlock, &Fake::fn, &fake, true);
+    std::atomic<eng::PluginSlot*> slots[] = {&slot};
+    eng::Resources res;
+    res.plugins = slots;
+    auto img = build(compiled.sched, res, b);
+    Io io;
+    pq::alloc_trap::ExpectViolations expect;
+    {
+      pq::RtScope rt;
+      eng::ProcessContext c = io.ctx(0);
+      img->process(c);
+    }
+    CHECK(expect.count() == 0);
+    REQUIRE(fake.numPoints == 5);  // param 7 at 0 / 64 / 128 / 192, param 9 at 0
+    uint32_t prev = 0, at7 = 0;
+    float last = -1.0f;
+    for (uint32_t i = 0; i < fake.numPoints; ++i) {
+      const eng::PluginParamPoint& p = fake.points[i];
+      CHECK(p.offset >= prev);
+      prev = p.offset;
+      if (p.id == 9) {
+        CHECK(p.offset == 0);
+        CHECK(p.value == doctest::Approx(0.25));
+        continue;
+      }
+      CHECK(p.id == 7);
+      CHECK(p.offset == at7 * eng::kPluginParamStride);
+      CHECK(p.value > last);  // the phasor rises (40 Hz: 0.053 per 64 frames)
+      last = p.value;
+      ++at7;
+    }
+    CHECK(at7 == kBlock / eng::kPluginParamStride);
+  }
+}
+
 TEST_CASE("plugin op: a crossfade's second image reuses the first call's output; a missing slot passes through") {
   const auto compiled = compileText(kPatch);
   for (Backend b : {Backend::Interp, Backend::Jit}) {

@@ -4,6 +4,8 @@
 #include <cmath>
 #include <limits>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace pq::engine {
 
@@ -69,7 +71,33 @@ Result<std::unique_ptr<AutomationImage>> AutomationImage::build(std::span<const 
     if (lane.shift != 0) img->shifted_.push_back(static_cast<uint32_t>(img->lanes_.size()));  // T6.2b
     img->lanes_.push_back(lane);
   }
+  // PX.8: where some lane's value moves — a segment between points of different values, or a jump (points of different
+  // values on one tick) — as sorted, merged tick intervals (Timeline::subBlocksAhead). Before the first and after the
+  // last point a lane holds.
+  std::vector<std::pair<Ticks, Ticks>> moving;
+  for (const Lane& lane : img->lanes_) {
+    img->maxShift_ = std::max(img->maxShift_, lane.shift);
+    for (uint32_t i = lane.begin; i + 1 < lane.end; ++i)
+      if (img->points_[i].value != img->points_[i + 1].value) moving.emplace_back(img->points_[i].tick, img->points_[i + 1].tick);
+  }
+  std::sort(moving.begin(), moving.end());
+  for (const auto& [a, b] : moving) {
+    if (!img->moveEnd_.empty() && a <= img->moveEnd_.back()) {
+      img->moveEnd_.back() = std::max(img->moveEnd_.back(), b);
+      continue;
+    }
+    img->moveBegin_.push_back(a);
+    img->moveEnd_.push_back(b);
+  }
   return img;
+}
+
+bool AutomationImage::movesIn(double t0, double t1) const noexcept {  // RT-safe
+  // The last interval starting before t1 (the intervals are disjoint and sorted, so their ends are sorted too).
+  const auto it = std::lower_bound(moveBegin_.begin(), moveBegin_.end(), t1,
+                                   [](Ticks a, double t) noexcept { return static_cast<double>(a) < t; });
+  if (it == moveBegin_.begin()) return false;
+  return static_cast<double>(moveEnd_[static_cast<size_t>(it - moveBegin_.begin()) - 1]) >= t0;
 }
 
 void AutomationRenderer::prepare(uint32_t maxLanes, uint32_t maxBlockFrames) {

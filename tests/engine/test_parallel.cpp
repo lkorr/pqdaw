@@ -26,6 +26,7 @@
 #include "pq/dsp/convolve.h"
 #include "pq/dsp/sample_slot.h"
 #include "pq/engine/audio_workers.h"
+#include "pq/engine/block_adapter.h"
 #include "pq/engine/latency_plan.h"
 #include "pq/engine/note_list.h"
 #include "pq/engine/parallel_gate.h"
@@ -463,6 +464,7 @@ struct Rig {
   std::unique_ptr<eng::ProjectCompiler> compiler;
   std::unique_ptr<eng::ProjectProgram> program;
   int64_t time = 0;
+  uint32_t block = kBlock;  // PX.8: the program's (and render's) block
   Result res;
   std::vector<float> in;  // a device input (track inputs)
 };
@@ -476,9 +478,12 @@ void afterUnits(void* user, int64_t, uint32_t frames) noexcept {  // RT-safe: th
 // `idleTracks` > 0: the stdlib reverb/delay project (idle_project_fixture.h) instead, compiled to sleep.
 std::unique_ptr<Rig> makeRig(const Options& o, eng::AudioWorkers* workers, bool shortNotes = false,
                              float silenceDb = -300.0f, uint32_t idleTracks = 0, uint32_t parallelMinMicros = 0,
-                             uint32_t loadPercent = eng::ProjectConfig::kDefaultParallelLoadPercent, bool deadline = false) {
+                             uint32_t loadPercent = eng::ProjectConfig::kDefaultParallelLoadPercent, bool deadline = false,
+                             uint32_t block = kBlock) {
   auto r = std::make_unique<Rig>();
+  r->block = block;
   eng::ProjectCompileOptions co = compileOptions(silenceDb);
+  co.maxBlockFrames = block;
   const graph::ProjectGraph* pg = nullptr;
   if (idleTracks > 0) {
     r->idleProj = idle_fixture::makeProject(idleTracks);
@@ -500,7 +505,7 @@ std::unique_ptr<Rig> makeRig(const Options& o, eng::AudioWorkers* workers, bool 
   build.layout.busRecord[build.layout.outputBus] = 0;
   eng::ProjectConfig pc;
   pc.sampleRate = kSr;
-  pc.maxBlockFrames = kBlock;
+  pc.maxBlockFrames = block;
   pc.numOut = 2;
   pc.parallelMinMicros = parallelMinMicros;  // 0: every block on the pool
   pc.parallelLoadPercent = loadPercent;        // PX.3: with `deadline` (a device's pool)
@@ -524,12 +529,12 @@ std::unique_ptr<Rig> makeRig(const Options& o, eng::AudioWorkers* workers, bool 
     REQUIRE_MESSAGE(pub.ok(), (pub.ok() ? "" : pub.error().message));
   }
   r->res.after.reserve(1 << 21);
-  r->in.resize(kBlock);
+  r->in.resize(block);
   return r;
 }
 
 void render(Rig& r, uint32_t frames, bool capture = false) {
-  std::vector<float> l(kBlock), rr(kBlock), cap(frames + kBlock);
+  std::vector<float> l(r.block), rr(r.block), cap(frames + r.block);
   float* outs[2] = {l.data(), rr.data()};
   float* capCh[1] = {cap.data()};
   const eng::ProjectProgram::CaptureTap tap{r.program->layout().outputBus, 1, capCh};
@@ -537,7 +542,7 @@ void render(Rig& r, uint32_t frames, bool capture = false) {
   const float* ins[1] = {r.in.data()};
   uint32_t done = 0;
   while (done < frames) {
-    const uint32_t n = std::min(kBlock, frames - done);
+    const uint32_t n = std::min(r.block, frames - done);
     for (uint32_t f = 0; f < n; ++f) r.in[f] = 0.25f * static_cast<float>(((r.time + f) % 97) - 48) / 48.0f;
     eng::AudioBlock ab;
     ab.out = outs;
@@ -1886,6 +1891,19 @@ TEST_CASE("MX.19 oracle: a Math-style feedback loop blows up, its state is reset
 TEST_CASE("MT.1 oracle: the engine fixture (8 tracks, groups, a return, the master; bus capture, afterUnits)") {
   const Result ref = oracle([](eng::AudioWorkers* w) {
     auto r = makeRig(Options{8, 3, -1, -1}, w);
+    render(*r, 4000);
+    render(*r, 6000, true);
+    finish(*r);
+    return r->res;
+  });
+  CHECK(ref.captured.size() == 6000);
+}
+
+// PX.8: the same at the app's large engine block (256-frame blocks in 256-frame images).
+TEST_CASE("PX.8 oracle: the engine fixture at 256-frame blocks (bus capture, afterUnits)") {
+  const Result ref = oracle([](eng::AudioWorkers* w) {
+    auto r = makeRig(Options{8, 3, -1, -1}, w, false, -300.0f, 0, 0, eng::ProjectConfig::kDefaultParallelLoadPercent, false,
+                     eng::kEngineMaxBlockFrames);
     render(*r, 4000);
     render(*r, 6000, true);
     finish(*r);

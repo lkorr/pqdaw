@@ -195,10 +195,11 @@ bool HostedPlugin::run(const engine::PluginCall& c) noexcept {  // RT-safe
     return false;
   }
   uint32_t n = 0;
+  const bool laterParams = c.numParams != 0 && c.params[c.numParams - 1].offset != 0;  // PX.8
   for (uint32_t k = 0; k < c.numParams && n < kMaxEventsPerBlock; ++k) {
     PluginEvent& e = events_[n++];
     e = PluginEvent{};
-    e.offset = 0;
+    e.offset = c.params[k].offset;  // PX.8: ascending (a cable-driven param every 64 frames)
     e.kind = PluginEvent::Kind::Param;
     e.paramId = c.params[k].id;
     e.value = c.params[k].value;
@@ -210,6 +211,15 @@ bool HostedPlugin::run(const engine::PluginCall& c) noexcept {  // RT-safe
     pitch_.setMts(mtsOut_.load(std::memory_order_relaxed), mtsChannel_.load(std::memory_order_relaxed));  // VP.11
     n = pitch_.run(mode, c.ctx != nullptr ? c.ctx->events : nullptr, c.frames, events_, n, kMaxEventsPerBlock);
     if (mode == PitchOutMode::MtsEsp) offTable_.store(pitch_.offTable(), std::memory_order_relaxed);
+    // PX.8: params past offset 0 and the notes are each ascending: merge them in place (a stable insertion sort; the
+    // CLAP event list must be in time order). Only in a call with such params and notes.
+    if (laterParams && n > c.numParams)
+      for (uint32_t i = 1; i < n; ++i) {
+        const PluginEvent e = events_[i];
+        uint32_t j = i;
+        for (; j > 0 && events_[j - 1].offset > e.offset; --j) events_[j] = events_[j - 1];
+        events_[j] = e;
+      }
   }
   // Idle by tail (header comment). VP.13a (review M5): a wake request calls it this block.
   const uint32_t tail = tail_.load(std::memory_order_relaxed);
