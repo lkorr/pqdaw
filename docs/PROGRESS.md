@@ -2496,3 +2496,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: test_svf 22/22 (3 new); pq_tests_views default pass; -Affected -Slow after rebase 89/91 → pq_tests_app GL frame count + pq_tests_project MT.1/PX.3 timing pass on rerun; ship pq_bench_dsp links.
 - Perf (process, % of one core, main → branch): 2 notes 67 → 36 (audio 36 → 13, UI 24–32 → 16); 6 notes 111 → 41 (audio 75 → 16, UI 32 → 18) = 7.0 → 2.6 % of the machine; idle 1–2 %.
 - Notes: left: exact per-voice designs of an audio-rate phaser (~1 % core/voice), imager EQ convolution (~1 %), modulated EQ curves redrawn per 30 Hz tick (~30 % of UI frame); library indexer ~20 % for ~10 s after start; not checked live.
+
+## 2026-12-10 · BR.AB · task/BR.AB-wire-vca (merged)
+- Did: a cable dragged from an output and released on another cable's body inserts a VCA there in one undo step (ProjectCanvas::gainEdgeAt, ProjectPatchView::insertVcaGained over the Z insert): dragged output → the VCA's Value block at depth 1, knob × 0, so out = in × signal; placed at the drop, nudged off blocks; hover selects the target + status text; lanes / Stereo|Mono kept; every canvas level, group panels, free rack (not the patch-text editor). Input-started drags don't drop on cables.
+- Verified: test_node_menu "node menu (BR.AB)" 4 subcases via real pointer dispatch, undo = start document; views node-menu/cable tests 151 pass; -Affected after rebase 21/21.
+- Perf / CPU-efficiency check: UI only; one hit test per pointer move during a cable drag, existing pin/block/cable tests; the VCA is the standard module.
+- Notes: Q?-BR.AB-a (× 0 VCA vs × 1 + cable); no goldens moved; not checked live.

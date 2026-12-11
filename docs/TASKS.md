@@ -1201,4 +1201,4 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 ## BR 12-10 evening · user tickets 2026-12-10_16-44 … 17-39 ("look at the newest bug reports and fix them / optimize")
 - [x] **CP.1 Ticket 17-39-33: whole patch < 3 % of the machine (was ~40 %)** (w2) *(merged; 6 notes held 7.0 → 2.6 % machine, 2 notes 4.2 → 2.3 %; svf free lanes design nothing + uniform cascades designed once; panel static layers tiled; pq_bench_patch_cpu; the user's 40 % not reproduced (likely many voices at 1024-frame ASIO); not checked live)*
 - [ ] **BR.AA Imager Scale modulatable (17-15-22), transpose arrows / Shift octave (17-33-27), Matrix delays = prime · Smear/53 (17-27-49), Math impulse view stable + full decay (16-44-20)** (w3)
-- [ ] **BR.AB Ticket 17-36-32: drop a cable onto a wire → a VCA inserted on that wire (wire = in, dropped signal = gain)** (w2, after CP.1)
+- [x] **BR.AB Ticket 17-36-32: drop a cable onto a wire → a VCA inserted on that wire (wire = in, dropped signal = gain)** 👁 (w2, after CP.1) *(merged; every project-patch level, group panels, free rack; output-started drags only; knob × 0 + cable depth 1; Q?-BR.AB-a; not checked live)*
