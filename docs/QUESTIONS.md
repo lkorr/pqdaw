@@ -4820,3 +4820,15 @@ static options compiled out): an estimated −10…15 MB, but slower JIT compile
 edit-path CPU cost; (d) a custom pass pipeline instead of `buildPerModuleDefaultPipeline` (drops ~1–2 MB of unused
 passes) — changes JIT output, needs the MO corpus re-measured.
 Choice: (a), the most reversible; say if size matters enough for (b)–(d).
+
+## Q?-AU.2-a · AU.2: the compatibility paths left after the migration chain
+Context: AU.2 deleted the project migration chain (only schema 23 loads; the test fixtures were re-saved with the
+current code first). Still there: (1) user-library files (presets, tunings, clips, wavetables) load from schema 20 on
+(before: 7; a pre-20 preset is refused outright instead of only when it held params — nothing to convert without the
+deleted knob-position pass); (2) meta modules' per-type state-version upgrades ("an older state version is upgraded by
+its type on load"); (3) `readSeriesBack` (edit_groups.cpp), a legacy read-back still covered by test_groups.cpp;
+(4) `migrateToInstrumentGroups` / `ops::wrapInstrumentGroups`, no longer called by the loader but used by ~10 app tests
+to build their scenes.
+Options: (a) leave (2)–(4) and library files at ≥ 20; (b) also require library files at exactly the current schema and
+delete (2) and (3); (c) rewrite the tests that build through (4) and delete it.
+Choice: (a), the most reversible; (b)/(c) are deletions any later task can make.
