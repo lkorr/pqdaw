@@ -1205,6 +1205,7 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [x] **BR.AC User corrections: cable onto cable = sum into the VCA's In at × 1 (not gain); Matrix lane delays = Smear / 1, 2, 3, 5, 7, 11 … (longest = Smear)** (w2) *(merged; Reverb presets keep their tuned mean delays; Q?-BR.AB-a, Q?-BR.AA-a answered; not checked live)*
 
 ## NT · Overnight optimisation / audit run (user 2026-12-11; plan docs/plans/NT.md)
-- [ ] **JF.1 Meta module made only of Math modules runs as fast as the stock module it reimplements: corpus + measure + general cross-module JIT passes (whole-meta fusion, rate inference / state promotion across modules); JIT bug audit** (plan NT §JF.1; w1)
+- [x] **JF.1 Meta module made only of Math modules runs as fast as the stock module it reimplements: corpus + measure + general cross-module JIT passes (whole-meta fusion, rate inference / state promotion across modules); JIT bug audit** (plan NT §JF.1; w1) *(merged 40ed725c; svf/tone/follower/chain ≤ 1; saturator, LFO, moving-knob tone/follower over → JF.2)*
+- [ ] **JF.2 Remaining meta-of-Math rows: audio-rate transcendental tier (tanh / sin approximations with a measured error budget, other tasks' exact-form checks updated to the documented tolerance), range-aware frac for phase accumulators, knob-smoothing mode not triggered by smoothed Math coefficients** (plan NT §JF.1; w1)
 - [ ] **SZ.1 Smaller pqdaw.exe: size breakdown, then /Gy /Gw /OPT:REF,ICF, trimmed LLVM components, dead deps, compressed load-once assets; no packers** (plan NT §SZ.1; w3)
 - [ ] **AU.1 done (engine + DSP findings, merged 71300bc0); AU.n Audit findings (vetted) fixed with a test each; dead code / simplification** (plan NT §AU.n)
