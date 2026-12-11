@@ -1207,4 +1207,4 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 ## NT · Overnight optimisation / audit run (user 2026-12-11; plan docs/plans/NT.md)
 - [ ] **JF.1 Meta module made only of Math modules runs as fast as the stock module it reimplements: corpus + measure + general cross-module JIT passes (whole-meta fusion, rate inference / state promotion across modules); JIT bug audit** (plan NT §JF.1; w1)
 - [ ] **SZ.1 Smaller pqdaw.exe: size breakdown, then /Gy /Gw /OPT:REF,ICF, trimmed LLVM components, dead deps, compressed load-once assets; no packers** (plan NT §SZ.1; w3)
-- [ ] **AU.n Audit findings (vetted) fixed with a test each; dead code / simplification** (plan NT §AU.n)
+- [ ] **AU.1 done (engine + DSP findings, merged 71300bc0); AU.n Audit findings (vetted) fixed with a test each; dead code / simplification** (plan NT §AU.n)
