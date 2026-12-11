@@ -56,7 +56,6 @@ const DeviceLibrary& library() {
 
 Snapshot loadCase(const std::string& name) {
   LoadOptions lo;
-  lo.devices = &library();
   auto r = loadProject(caseDir(name).string(), lo);
   REQUIRE_MESSAGE(r.ok(), (r.ok() ? std::string() : r.error().message));
   return r->project;

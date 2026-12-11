@@ -393,13 +393,11 @@ void ViewContext::newProject() {
 }
 
 Status ViewContext::openProject(std::string_view dirUtf8) {
-  doc::LoadOptions lo;
-  lo.devices = devices_;  // GU.1: an older file's values become knob positions through the library's curves
   const bool wasUntitled = projectDir_.empty();
   // VP.4: the new folder while the store's Reset is announced (the playback link loads plugin states from it).
   std::string before = std::exchange(projectDir_, std::string(dirUtf8));
   std::string beforeFallback = std::exchange(pluginStateFallback_, std::string());  // VP.4b
-  if (Status s = doc::openProject(dirUtf8, store_, lo); !s) {
+  if (Status s = doc::openProject(dirUtf8, store_); !s) {
     projectDir_ = std::move(before);
     pluginStateFallback_ = std::move(beforeFallback);
     setStatus("Could not open " + std::string(dirUtf8) + ": " + s.error().message);
@@ -593,9 +591,7 @@ bool ViewContext::recoverStaleRecordings(const StaleRecordings& s) {
 bool ViewContext::recoverAutosave(const StaleRecordings& s) {
   if (!s.autosave) return false;
   const StaleAutosave& a = *s.autosave;
-  doc::LoadOptions lo;
-  lo.devices = devices_ != nullptr ? devices_ : store_.deviceLibrary();
-  Result<doc::LoadedProject> loaded = doc::loadProject(a.dir, lo);
+  Result<doc::LoadedProject> loaded = doc::loadProject(a.dir);
   if (!loaded) {
     setStatus("Recover: could not read the autosave of " + a.name + ": " + loaded.error().message);
     return false;

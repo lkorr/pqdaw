@@ -26,7 +26,6 @@
 #include "pq/document/lanes.h"
 #include "pq/document/library_files.h"
 #include "pq/document/meta.h"
-#include "knob_positions.h"
 #include "json_io.h"
 #include "pq/meta/data.h"
 #include "pq/meta/registry.h"
@@ -56,10 +55,8 @@ constexpr std::array<std::string_view, 6> kCurveUnitNames = {"none", "hz", "db",
 constexpr std::array<std::string_view, 3> kCurveModeNames = {"clip", "wrap", "signed"};
 constexpr std::array<std::string_view, 2> kCurveOutputNames = {"none", "dbToGain"};
 constexpr std::array<std::string_view, 7> kCurvePresetNames = {"custom", "linear", "octave", "exponential", "logarithmic", "exp0", "vca"};
-// Schema 16 … 19's knob curve names (TX.knob-curves; migration 19 → 20 resolves them against the library).
 constexpr std::array<std::string_view, 4> kControlSourceNames = {"cc", "pitchBend", "pressure", "note"};  // VP.9
 constexpr std::array<std::string_view, 3> kTakeoverNames = {"pickup", "scale", "none"};
-constexpr std::array<std::string_view, 5> kKnobCurveNames = {"default", "linear", "octave", "exponential", "logarithmic"};
 constexpr std::array<std::string_view, 2> kDeviceKindNames = {"instrument", "audioEffect"};
 constexpr std::array<std::string_view, 2> kTempoCurveNames = {"step", "linear"};
 constexpr std::array<std::string_view, 2> kAnchorNames = {"reference", "note"};
@@ -1866,20 +1863,15 @@ constexpr uint32_t kMaxId = 0xFFFFFFFEu;  // so IdSource::reserveThrough(maxEnti
 class Decoder {
 public:
   explicit Decoder(std::string_view text) : r_(text) {}
-  // GU.1: what migration 19 → 20 left for the library pass (parseProject: migrateToKnobPositions).
-  bool valuesInUnits() const noexcept { return valuesInUnits_; }
-  const std::vector<LegacyCurve>& legacyCurves() const noexcept { return legacy_; }
-  int64_t libraryVersion() const noexcept { return libVersion_; }
 
   LoadedProject project() {
     const PathSeg root;
-    // GU.1: "valuesInUnits" and "legacyCurves" exist only in what migration 19 → 20 hands the decoder (never written).
-    static constexpr std::string_view K[] = {"schemaVersion", "timeline", "loop",    "locators", "tunings",
-                                             "tracks",        "returns",  "master",  "view",     "wires", "samples",
-                                             "valuesInUnits", "legacyCurves", "punch", "record", "defaultTuning",
+    static constexpr std::string_view K[] = {"schemaVersion", "timeline", "loop",   "locators", "tunings",
+                                             "tracks",        "returns",  "master", "view",     "wires",
+                                             "samples",       "punch",    "record", "defaultTuning",
                                              "controlMappings", "mtsEspSource"};
-    enum { kVer, kTimeline, kLoop, kLocators, kTunings, kTracks, kReturns, kMaster, kView, kWires, kSamples, kUnits, kLegacy,
-           kPunch, kRecord, kDefaultTuning, kControlMappings, kMtsEspSource };
+    enum { kVer, kTimeline, kLoop, kLocators, kTunings, kTracks, kReturns, kMaster, kView, kWires, kSamples, kPunch,
+           kRecord, kDefaultTuning, kControlMappings, kMtsEspSource };
     auto np = std::make_shared<Project>();
     LoadedProject out;
     Members m(r_, root, K);
@@ -1903,30 +1895,11 @@ public:
         case kView: rawView = view(at); break;
         case kWires: np->wires = wireList(at); break;
         case kSamples: np->samples = sampleList(at); break;
-        case kUnits: valuesInUnits_ = r_.readBool(at); break;
         case kPunch: np->punch = punch(at); break;      // T6.1
         case kRecord: np->record = record(at); break;  // T6.1
         case kDefaultTuning: np->defaultTuning = TuningId{ref(at)}; break;  // TU.3
         case kControlMappings: mappings = controlMappingList(at); break;  // VP.9
         case kMtsEspSource: np->mtsEspSource = TrackId{ref(at)}; break;   // VP.11
-        case kLegacy: {
-          r_.beginArray(at);
-          for (size_t i = 0; r_.nextElement(at); ++i) {
-            const PathSeg el(&at, i);
-            static constexpr std::string_view LK[] = {"device", "param", "curve"};
-            LegacyCurve lc;
-            Members lm(r_, el, LK);
-            for (int lk; (lk = lm.next()) >= 0;) {
-              const PathSeg lf(&el, LK[static_cast<size_t>(lk)]);
-              if (lk == 0) lc.device = DeviceId{static_cast<uint32_t>(r_.readInt(lf))};
-              else if (lk == 1) lc.param = str(lf);
-              else lc.curve = static_cast<uint8_t>(name(lf, kKnobCurveNames, "a knob curve"));
-            }
-            lm.require({0, 1, 2});
-            legacy_.push_back(std::move(lc));
-          }
-          break;
-        }
       }
     }
     m.require({kVer, kTimeline, kLoop, kLocators, kTunings, kTracks, kReturns, kMaster});
@@ -1957,11 +1930,11 @@ public:
       if (str(f) != format) r_.failValue(f, "format must be \"" + std::string(format) + "\"");
     } else if (k == 1) {
       const int64_t v = r_.readInt(f);
-      libVersion_ = v;
       if (v > kSchemaVersion)
         r_.failValue(f, "the file was saved by a newer pqdaw (schema " + std::to_string(v) + "; this build reads up to " +
                             std::to_string(kSchemaVersion) + ")", ErrorCode::Unsupported);
-      if (v < 7) r_.failValue(f, "library files start at schema 7");
+      // GU.1 / AU.2: before 20 a preset stored values, not knob positions (no conversion: no compatibility).
+      if (v < 20) r_.failValue(f, "library files start at schema 20", ErrorCode::Unsupported);
     } else {
       name = str(f);
     }
@@ -2020,12 +1993,6 @@ public:
       }
       out.device = list.front();
     }
-    // GU.1: a preset saved before schema 20 stores values, not knob positions (and no library converts it here).
-    if (libVersion_ < 20 && out.device && !knobPositionsToConvert(*out.device).empty())
-      json::fail(PathSeg(&root, "schemaVersion"),
-                 "the preset was saved before knob positions (schema " + std::to_string(libVersion_) +
-                     "); this version cannot convert it without the device library: make it again",
-                 ErrorCode::Unsupported);
     return out;
   }
   TuningFile tuningFile() {
@@ -4484,9 +4451,6 @@ private:
     return v;
   }
 
-  bool valuesInUnits_ = false;  // GU.1
-  std::vector<LegacyCurve> legacy_;
-  int64_t libVersion_ = kSchemaVersion;
   Reader r_;
   std::vector<uint32_t> ids_;
 };
@@ -4530,530 +4494,8 @@ int64_t readSchemaVersion(std::string_view text) {
 
 }  // namespace
 
-// ==== Migrations ==================================================================================================
-
-namespace {
-
-// The tick resolution is part of the file format.
-static_assert(kPpq == 221760, "changing PPQ needs a schema bump and a migration that rescales every stored tick");
-
-// Schema 1 → 2 (T0.5-fix1): PPQ went from 27,720 to 221,760, so every stored tick is multiplied by 8. The tick
-// fields are: loop.start/end, locators[].tick, timeline.tempo[].tick, lanes[].points[].tick (on every track,
-// return, nested child and the master), clips[].start/length/contentStart, clips[].loop.start/end and
-// clips[].notes[].start/length. Bars (time signatures), ids, BPM, view state and every other number are unchanged.
-// Members of the wrong shape or type are left as they are for the decoder to report with their path; a tick that
-// would overflow int64 when scaled is an error here (and anything beyond kMaxTicks is rejected by the decoder).
-class TickScaler {
-public:
-  static constexpr int64_t kScale = 8;  // 221760 / 27720; fixed by history, independent of the current kPpq
-
-  Status run(nlohmann::json& doc) {
-    if (!doc.is_object()) return Ok{};
-    if (auto* loop = member(doc, "loop")) {
-      tick(*loop, "start", "$.loop");
-      tick(*loop, "end", "$.loop");
-    }
-    each(doc, "locators", "$.locators", [&](nlohmann::json& l, const std::string& at) { tick(l, "tick", at); });
-    if (auto* tl = member(doc, "timeline"))
-      each(*tl, "tempo", "$.timeline.tempo", [&](nlohmann::json& p, const std::string& at) { tick(p, "tick", at); });
-    each(doc, "tracks", "$.tracks", [&](nlohmann::json& t, const std::string& at) { track(t, at); });
-    each(doc, "returns", "$.returns", [&](nlohmann::json& t, const std::string& at) { track(t, at); });
-    if (auto* m = member(doc, "master")) track(*m, "$.master");
-    if (!error_.empty()) return Error{ErrorCode::InvalidArgument, error_, {}};
-    return Ok{};
-  }
-
-private:
-  static nlohmann::json* member(nlohmann::json& obj, const char* key) {
-    if (!obj.is_object()) return nullptr;
-    const auto it = obj.find(key);
-    return it == obj.end() ? nullptr : &*it;
-  }
-
-  template <class F>
-  void each(nlohmann::json& obj, const char* key, const std::string& path, F&& f) {
-    nlohmann::json* arr = member(obj, key);
-    if (!arr || !arr->is_array()) return;
-    for (size_t i = 0; i < arr->size(); ++i) f((*arr)[i], path + "[" + std::to_string(i) + "]");
-  }
-
-  void tick(nlohmann::json& obj, const char* key, const std::string& path) {
-    nlohmann::json* v = member(obj, key);
-    if (!v || !v->is_number_integer()) return;
-    constexpr int64_t kLimit = std::numeric_limits<int64_t>::max() / kScale;
-    if (v->is_number_unsigned()) {
-      const uint64_t u = v->get<uint64_t>();
-      if (u <= static_cast<uint64_t>(kLimit)) {
-        *v = static_cast<int64_t>(u) * kScale;
-        return;
-      }
-    } else {
-      const int64_t t = v->get<int64_t>();
-      if (t <= kLimit && t >= -kLimit) {
-        *v = t * kScale;
-        return;
-      }
-    }
-    if (error_.empty()) error_ = path + "." + key + ": tick out of range";
-  }
-
-  void track(nlohmann::json& t, const std::string& at) {
-    each(t, "lanes", at + ".lanes", [&](nlohmann::json& lane, const std::string& la) {
-      each(lane, "points", la + ".points", [&](nlohmann::json& p, const std::string& pa) { tick(p, "tick", pa); });
-    });
-    each(t, "clips", at + ".clips", [&](nlohmann::json& c, const std::string& ca) {
-      tick(c, "start", ca);
-      tick(c, "length", ca);
-      tick(c, "contentStart", ca);
-      if (auto* loop = member(c, "loop")) {
-        tick(*loop, "start", ca + ".loop");
-        tick(*loop, "end", ca + ".loop");
-      }
-      each(c, "notes", ca + ".notes", [&](nlohmann::json& n, const std::string& na) {
-        tick(n, "start", na);
-        tick(n, "length", na);
-      });
-    });
-    each(t, "children", at + ".children", [&](nlohmann::json& c, const std::string& ca) { track(c, ca); });
-  }
-
-  std::string error_;
-};
-
-Status migrateTicksPpq27720To221760(nlohmann::json& doc) { return TickScaler().run(doc); }
-
-// Schema 2 → 3 (T4.1, QUESTIONS Q129): device chains. Every track gets "devices": [] (GU.11: the stock default
-// instrument this step gave a MIDI track is not a block any more: such a track loads with no instrument). Members of the
-// wrong shape are left for the decoder to report.
-class ChainAdder {
-public:
-  Status run(nlohmann::json& doc) {
-    if (!doc.is_object()) return Ok{};
-    maxId(doc);
-    for (const char* list : {"tracks", "returns"})
-      if (auto it = doc.find(list); it != doc.end() && it->is_array())
-        for (nlohmann::json& t : *it) track(t);
-    if (auto it = doc.find("master"); it != doc.end()) track(*it);
-    if (next_ > 0xFFFFFFFEull) return Error{ErrorCode::InvalidArgument, "no id left for the default instruments", {}};
-    return Ok{};
-  }
-
-private:
-  void maxId(const nlohmann::json& node) {
-    if (node.is_object()) {
-      for (auto it = node.begin(); it != node.end(); ++it) {
-        if (it.key() == "id" && it->is_number_unsigned()) {
-          next_ = std::max<uint64_t>(next_, it->get<uint64_t>() + 1);
-        } else if (it.key() == "id" && it->is_number_integer()) {
-          const int64_t v = it->get<int64_t>();
-          if (v >= 0) next_ = std::max<uint64_t>(next_, static_cast<uint64_t>(v) + 1);
-        }
-        maxId(*it);
-      }
-    } else if (node.is_array()) {
-      for (const nlohmann::json& e : node) maxId(e);
-    }
-  }
-  void track(nlohmann::json& t) {
-    if (!t.is_object() || t.contains("devices")) return;
-    nlohmann::json chain = nlohmann::json::array();
-    // (GU.11: the M3 default instrument it inserted, "BasicSynth", is not a block: a MIDI track of such a file loads
-    // with no instrument — silent — and the id counter is not advanced.)
-    if (auto c = t.find("children"); c != t.end() && c->is_array())
-      for (nlohmann::json& child : *c) track(child);
-    t["devices"] = std::move(chain);
-  }
-  uint64_t next_ = 1;
-};
-
-Status migrateDefaultInstrumentToChain(nlohmann::json& doc) { return ChainAdder().run(doc); }
-
-// 3 → 4 (T4.7): schema 4 adds the optional top-level "wires" list; a schema-3 file has none, so nothing changes.
-Status migrateAddWires(nlohmann::json& doc) {
-  if (!doc.is_object()) return Error{ErrorCode::InvalidArgument, "not an object", {}};
-  return Ok{};
-}
-
-// 4 → 5 (T4.4-fix1): schema 5 adds the optional per-device "source" (a user device's own patch text); every device of
-// a schema-4 file plays its stock patch, so nothing changes. Self-contained (renumber, do not merge, if another schema
-// step lands first).
-Status migrateAddUserDeviceSource(nlohmann::json& doc) {
-  if (!doc.is_object()) return Error{ErrorCode::InvalidArgument, "not an object", {}};
-  return Ok{};
-}
-
-// 5 → 6 (T4.8): schema 6 lets a device hold a "rack" (chains, macro mappings, options); a schema-5 file has no rack, so
-// nothing changes. Self-contained: it reads nothing the other steps write.
-Status migrateAddRacks(nlohmann::json& doc) {
-  if (!doc.is_object()) return Error{ErrorCode::InvalidArgument, "not an object", {}};
-  return Ok{};
-}
-
-// 6 → 7 (T5.3): schema 7 adds audio tracks ("kind": "audio"), audio clips (tagged "kind": "audio" in a track's
-// "clips") and the optional top-level "samples" table; a schema-6 file has none of them, so nothing changes.
-// Self-contained (renumber, do not merge, if another schema step lands first).
-Status migrateAddAudio(nlohmann::json& doc) {
-  if (!doc.is_object()) return Error{ErrorCode::InvalidArgument, "not an object", {}};
-  return Ok{};
-}
-
-// 7 → 8 (T4.17): schema 8 lets a device carry its own "name"; a schema-7 file has none (every device shows its patch's
-// default name), so nothing changes. Self-contained (renumber, do not merge, if another schema step lands first).
-Status migrateAddDeviceNames(nlohmann::json& doc) {
-  if (!doc.is_object()) return Error{ErrorCode::InvalidArgument, "not an object", {}};
-  return Ok{};
-}
-
-// 8 → 9 (T4.18): schema 9 lets an automation lane's "param" be a device parameter ({"kind": "deviceParam", "owner",
-// "name"}), a chain's volume / pan ({"kind": "chainMixer", "owner", "name": "volume" | "pan"}) or a wire amount
-// ({"kind": "wireAmount", "owner"}); a schema-8 file has none, so nothing changes. Self-contained (renumber, do not
-// merge, if another schema step lands first).
-Status migrateAddDeviceAutomation(nlohmann::json& doc) {
-  if (!doc.is_object()) return Error{ErrorCode::InvalidArgument, "not an object", {}};
-  return Ok{};
-}
-
-// 9 → 10 (TMM.3): schema 10 lets a device carry "meta" (meta-module state by name path) and a device's patch be
-// "meta:<type>"; a schema-9 file has neither, so nothing changes. Self-contained (renumber, do not merge, if another
-// schema step lands first).
-Status migrateAddMetaModules(nlohmann::json& doc) {
-  if (!doc.is_object()) return Error{ErrorCode::InvalidArgument, "not an object", {}};
-  return Ok{};
-}
-
-// 10 → 11 (TMM.10-fix1, SPEC §15 2026-11-01 "notes are a signal"): schema 11 lets a chain meta device carry
-// "chainInput", and what a meta device plays follows from the signal reaching it (pq/document/meta.h chainStages),
-// never from its kind. Two rewrites keep a schema-10 file's meaning:
-//   1. a list the note source reaches (a MIDI track's own list, an Instrument Rack's chains) whose first ACTIVE device
-//      is a meta device of kind "audioEffect" played nothing there (no voice run started: it heard silence, or its
-//      rack chain did not play); it gets "chainInput": "-" (unplugged), so it still hears no note;
-//   2. every meta device takes its position's kind ("instrument" first where instruments go, else "audioEffect").
-// Not kept: a Phase accumulator continuing a voice run read the run's signal as phase modulation and the note's
-// frequency implicitly; that implicit note is gone (its chain input is its frequency: QUESTIONS Q?-TMM.10-fix1-a).
-// Self-contained (renumber, do not merge, if another schema step lands first).
-class MetaChainMigrator {
-public:
-  Status run(nlohmann::json& doc) {
-    if (!doc.is_object()) return Error{ErrorCode::InvalidArgument, "not an object", {}};
-    for (const char* list : {"tracks", "returns"})
-      if (auto it = doc.find(list); it != doc.end() && it->is_array())
-        for (nlohmann::json& t : *it) track(t);
-    if (auto it = doc.find("master"); it != doc.end()) track(*it);
-    return Ok{};
-  }
-
-private:
-  static bool isMeta(const nlohmann::json& d) {
-    if (!d.is_object() || d.contains("rack")) return false;
-    const auto p = d.find("patch");
-    return p != d.end() && p->is_string() && p->get<std::string>().starts_with(kMetaDevicePrefix);
-  }
-  static bool kindIs(const nlohmann::json& d, std::string_view k) {
-    const auto it = d.find("kind");
-    return it != d.end() && it->is_string() && it->get<std::string>() == k;
-  }
-  void list(nlohmann::json& l, bool notes) {
-    if (!l.is_array()) return;
-    // (GU.11: the chain input "-" this step gave a meta device not at the notes is gone with Device::chainInput.)
-    for (size_t i = 0; i < l.size(); ++i) {
-      nlohmann::json& d = l[i];
-      if (isMeta(d)) d["kind"] = i == 0 && notes ? "instrument" : "audioEffect";
-      if (!d.is_object()) continue;
-      const auto r = d.find("rack");
-      if (r == d.end() || !r->is_object()) continue;
-      const bool instrumentRack = kindIs(d, "instrument");
-      if (auto c = r->find("chains"); c != r->end() && c->is_array())
-        for (nlohmann::json& ch : *c)
-          if (ch.is_object())
-            if (auto dl = ch.find("devices"); dl != ch.end()) list(*dl, instrumentRack);
-    }
-  }
-  void track(nlohmann::json& t) {
-    if (!t.is_object()) return;
-    if (auto d = t.find("devices"); d != t.end()) list(*d, kindIs(t, "midi"));
-    if (auto c = t.find("children"); c != t.end() && c->is_array())
-      for (nlohmann::json& child : *c) track(child);
-  }
-};
-
-Status migrateMetaChainSignals(nlohmann::json& doc) { return MetaChainMigrator().run(doc); }
-
-// 11 → 12 (TMM.10-fix2): a wire may carry "notes" (a MIDI track's note source) instead of "from". Every schema-11 wire
-// has "from": nothing to rewrite. Self-contained (renumber, do not merge, if another schema step lands first).
-Status migrateAddNoteWires(nlohmann::json& doc) {
-  if (!doc.is_object()) return Error{ErrorCode::InvalidArgument, "not an object", {}};
-  return Ok{};
-}
-
-// 12 → 13 (TX.patching, SPEC §15 2026-11-01 "a wire adds its value in the target param's own units"): a schema-13
-// wire without "law" ADDS its signal in its target's units and has no amount; every schema-12 wire is the knob-travel
-// law (Q135), so each gets "law": "travel" and keeps its "amount" — an old project sounds exactly as it did. Devices may
-// carry "free" (out of the series; none in schema 12). Self-contained (renumber, do not merge, if another schema step
-// lands first).
-// (TX.all-free: a main-port wire — "mixer", or "port" / "param" "" — exists only from schema 17 on; one in a relabelled
-// file is left as it is.)
-bool mainPortWire(const nlohmann::json& w) {
-  const auto empty = [&](const char* k) {
-    const auto it = w.find(k);
-    return it != w.end() && it->is_string() && it->get<std::string>().empty();
-  };
-  return w.contains("mixer") || empty("port") || empty("param");
-}
-
-Status migrateWireLaws(nlohmann::json& doc) {
-  if (!doc.is_object()) return Error{ErrorCode::InvalidArgument, "not an object", {}};
-  if (auto it = doc.find("wires"); it != doc.end() && it->is_array())
-    for (nlohmann::json& w : *it)
-      if (w.is_object() && !mainPortWire(w)) w["law"] = "depth", w["bipolar"] = true;  // (MD.1: Travel's successor)
-  return Ok{};
-}
-
-// 13 → 14 (TX.groups, model.h "Groups"): a device may carry "group" (a member of that group device; a group device's
-// "patch" is "Group"). Schema 13 has neither: nothing to rewrite. Self-contained (renumber, do not merge, if another
-// schema step lands first).
-Status migrateAddGroups(nlohmann::json& doc) {
-  if (!doc.is_object()) return Error{ErrorCode::InvalidArgument, "not an object", {}};
-  return Ok{};
-}
-
-// 14 → 15 (TX.groups-fix1, model.h "Modulation wires"): a wire may carry "chain": true (a grouped series' chain link,
-// planned and summed first). A schema-14 group's series wires are plain wires and keep lowering exactly as they did
-// (Ctrl+Shift+G reads such a group's series back from its wires): nothing to rewrite. Self-contained (renumber, do not
-// merge, if another schema step lands first).
-Status migrateAddChainLinks(nlohmann::json& doc) {
-  if (!doc.is_object()) return Error{ErrorCode::InvalidArgument, "not an object", {}};
-  return Ok{};
-}
-
-// 15 → 16 (TX.knob-curves): devices may carry "curves" (none in schema 15). Wires: nothing (MD.1 deleted the "units"
-// law this step gave TX.patching's added wires; such a wire loads Raw — no user projects, CLAUDE.md rule 6).
-Status migrateUnitsWires(nlohmann::json& doc) {
-  if (!doc.is_object()) return Error{ErrorCode::InvalidArgument, "not an object", {}};
-  return Ok{};
-}
-
-// 16 → 17 (TX.all-free, SPEC §15 2026-11-03 "everything is free; the chain is just cables"; main_path.h): a track's
-// devices are blocks and its series is wires. Each track's chain — its own devices without "free", in list order — becomes
-// main links: the track's source → the first ("notes": <track>, "port": ""), each → the next, the last → the track's
-// mixer ("mixer": <track>; an empty chain: the source straight into the mixer), "port" / "param" "" (the main ports).
-// "free" goes (a free device is simply off the path; group members were free). Rack chains stay lists. The lowering
-// compiles the path as the chain was compiled (the same IR: every project renders bit for bit as before,
-// tests/app/test_all_free.cpp). New wire ids continue above the largest "id" in the file, in track order (tracks
-// depth-first, returns, master), appended to "wires" (sorted by id). Self-contained (renumber, do not merge, if another
-// schema step lands first).
-class ChainWirer {
-public:
-  Status run(nlohmann::json& doc) {
-    if (!doc.is_object()) return Error{ErrorCode::InvalidArgument, "not an object", {}};
-    maxId(doc);
-    // A track that has a main link already (a file relabelled by hand: schema 16 had none) keeps its wiring.
-    if (auto w = doc.find("wires"); w != doc.end() && w->is_array())
-      for (const nlohmann::json& x : *w) {
-        if (!x.is_object()) continue;
-        const auto port = x.find("port");
-        if (const auto n = x.find("notes"); n != x.end() && port != x.end() && port->is_string() && port->get<std::string>().empty())
-          wired_.push_back(*n);
-        if (const auto m = x.find("mixer"); m != x.end()) wired_.push_back(*m);
-      }
-    for (const char* list : {"tracks", "returns"})
-      if (auto it = doc.find(list); it != doc.end() && it->is_array())
-        for (nlohmann::json& t : *it) track(t);
-    if (auto it = doc.find("master"); it != doc.end()) track(*it);
-    if (next_ > 0xFFFFFFFEull) return Error{ErrorCode::InvalidArgument, "no id left for the chain's wires", {}};
-    stripFree(doc);  // any device left (a rack chain's, a library file's: presets, user devices)
-    if (!links_.empty()) {
-      nlohmann::json& wires = doc["wires"];
-      if (!wires.is_array()) wires = nlohmann::json::array();
-      for (nlohmann::json& l : links_) wires.push_back(std::move(l));
-    }
-    return Ok{};
-  }
-
-private:
-  void maxId(const nlohmann::json& node) {
-    if (node.is_object()) {
-      for (auto it = node.begin(); it != node.end(); ++it) {
-        if (it.key() == "id" && it->is_number_unsigned()) {
-          next_ = std::max<uint64_t>(next_, it->get<uint64_t>() + 1);
-        } else if (it.key() == "id" && it->is_number_integer()) {
-          const int64_t v = it->get<int64_t>();
-          if (v >= 0) next_ = std::max<uint64_t>(next_, static_cast<uint64_t>(v) + 1);
-        }
-        maxId(*it);
-      }
-    } else if (node.is_array()) {
-      for (const nlohmann::json& e : node) maxId(e);
-    }
-  }
-  static void stripFree(nlohmann::json& node) {
-    if (node.is_object()) {
-      if (node.contains("patch")) node.erase("free");
-      for (auto it = node.begin(); it != node.end(); ++it) stripFree(*it);
-    } else if (node.is_array()) {
-      for (nlohmann::json& e : node) stripFree(e);
-    }
-  }
-  void link(const nlohmann::json& from, bool source, const nlohmann::json& to, bool mixer) {
-    nlohmann::json w = nlohmann::json::object();
-    w["id"] = next_++;
-    w[source ? "notes" : "from"] = from;
-    w["port"] = "";
-    w[mixer ? "mixer" : "to"] = to;
-    w["param"] = "";
-    links_.push_back(std::move(w));
-  }
-  void track(nlohmann::json& t) {
-    if (!t.is_object()) return;
-    const auto id = t.find("id");
-    if (id != t.end() && id->is_number_integer() && std::find(wired_.begin(), wired_.end(), *id) == wired_.end()) {
-      std::vector<nlohmann::json> chain;
-      if (auto d = t.find("devices"); d != t.end() && d->is_array())
-        for (nlohmann::json& dev : *d) {
-          if (!dev.is_object()) continue;
-          bool isFree = false;
-          if (auto f = dev.find("free"); f != dev.end()) {
-            isFree = f->is_boolean() && f->get<bool>();
-            dev.erase(f);
-          }
-          if (!isFree)
-            if (auto di = dev.find("id"); di != dev.end()) chain.push_back(*di);
-        }
-      if (chain.empty()) {
-        link(*id, true, *id, true);
-      } else {
-        link(*id, true, chain.front(), false);
-        for (size_t i = 0; i + 1 < chain.size(); ++i) link(chain[i], false, chain[i + 1], false);
-        link(chain.back(), false, *id, true);
-      }
-    }
-    if (auto c = t.find("children"); c != t.end() && c->is_array())
-      for (nlohmann::json& child : *c) track(child);
-  }
-  uint64_t next_ = 1;
-  std::vector<nlohmann::json> links_;
-  std::vector<nlohmann::json> wired_;  // ids of tracks with a main link already
-};
-
-Status migrateChainToCables(nlohmann::json& doc) { return ChainWirer().run(doc); }
-
-// 17 → 18 (TX.pan-laws, model.h PanMode): a track's mixer may carry "panMode" (absent: Balance, the default of every
-// track since schema 18). A schema-17 MIDI track panned with constant power (the only law that differed): each gets
-// "panMode": "constantPower", so an old project sounds exactly as it did. Self-contained (renumber, do not merge, if
-// another schema step lands first).
-void constantPowerMidi(nlohmann::json& t) {
-  if (!t.is_object()) return;
-  if (const auto k = t.find("kind"); k != t.end() && k->is_string() && k->get<std::string>() == "midi")
-    if (auto m = t.find("mixer"); m != t.end() && m->is_object()) (*m)["panMode"] = "constantPower";
-  if (auto c = t.find("children"); c != t.end() && c->is_array())
-    for (nlohmann::json& child : *c) constantPowerMidi(child);
-}
-
-Status migratePanLaws(nlohmann::json& doc) {
-  if (!doc.is_object()) return Error{ErrorCode::InvalidArgument, "not an object", {}};
-  if (auto it = doc.find("tracks"); it != doc.end() && it->is_array())
-    for (nlohmann::json& t : *it) constantPowerMidi(t);
-  return Ok{};
-}
-
-// 18 → 19 (IG.1-2): nothing in the JSON ("single" wires and group polyphony settings are new). The structural part —
-// each MIDI track's instrument wrapped into an instrument group — runs on the decoded model (parseProject:
-// migrateToInstrumentGroups), where the main paths and the meta types are known.
-Status migrateAddInstrumentGroups(nlohmann::json& doc) {
-  if (!doc.is_object()) return Error{ErrorCode::InvalidArgument, "not an object", {}};
-  return Ok{};
-}
-
-// 19 → 20 (GU.1, docs/plans/GU.md "Curves"): params store KNOB POSITIONS (0 … 1) instead of values, and a device's
-// "curves" are curve objects instead of TX.knob-curves' names. The positions need each param's curve, which only the
-// device library knows, so the JSON step only marks the file — "valuesInUnits": true at the top, every device's
-// "curves" moved to a top-level "legacyCurves": [{"device", "param", "curve": name}] — and parseProject converts the
-// decoded model with LoadOptions::devices (migrateToKnobPositions: positions through the nearest-position rule, the
-// named curves as curve objects, device automation lanes' points too); without the library such a file is refused
-// unless it holds nothing to convert. Self-contained (renumber, do not merge, if another schema step lands first).
-void moveLegacyCurves(nlohmann::json& devices, nlohmann::json& out) {
-  if (!devices.is_array()) return;
-  for (nlohmann::json& d : devices) {
-    if (!d.is_object()) continue;
-    if (auto c = d.find("curves"); c != d.end()) {
-      if (c->is_object() && d.contains("id"))
-        for (auto it = c->begin(); it != c->end(); ++it)
-          out.push_back(nlohmann::json{{"device", d["id"]}, {"param", it.key()}, {"curve", it.value()}});
-      d.erase(c);
-    }
-    if (auto r = d.find("rack"); r != d.end() && r->is_object())
-      if (auto ch = r->find("chains"); ch != r->end() && ch->is_array())
-        for (nlohmann::json& chain : *ch)
-          if (chain.is_object())
-            if (auto ds = chain.find("devices"); ds != chain.end()) moveLegacyCurves(*ds, out);
-  }
-}
-void moveTrackCurves(nlohmann::json& t, nlohmann::json& out) {
-  if (!t.is_object()) return;
-  if (auto d = t.find("devices"); d != t.end()) moveLegacyCurves(*d, out);
-  if (auto c = t.find("children"); c != t.end() && c->is_array())
-    for (nlohmann::json& child : *c) moveTrackCurves(child, out);
-}
-Status migrateKnobPositions(nlohmann::json& doc) {
-  if (!doc.is_object()) return Error{ErrorCode::InvalidArgument, "not an object", {}};
-  nlohmann::json legacy = nlohmann::json::array();
-  for (const char* list : {"tracks", "returns"})
-    if (auto it = doc.find(list); it != doc.end() && it->is_array())
-      for (nlohmann::json& t : *it) moveTrackCurves(t, legacy);
-  if (auto m = doc.find("master"); m != doc.end()) moveTrackCurves(*m, legacy);
-  doc["valuesInUnits"] = true;
-  if (!legacy.empty()) doc["legacyCurves"] = std::move(legacy);
-  return Ok{};
-}
-
-// 20 → 21 (GU.3, pq/document/panel.h): a group device may carry "panel"; nothing to convert.
-Status migrateAddPanels(nlohmann::json& doc) {
-  if (!doc.is_object()) return Error{ErrorCode::InvalidArgument, "not an object", {}};
-  return Ok{};
-}
-
-// 21 → 22 (T6.1, docs/plans/M6.md): recording inputs, note input, take lanes, punch, record settings, warp markers and
-// the time-stretch modes are new keys whose absence is their default; nothing to convert.
-Status migrateAddRecording(nlohmann::json& doc) {
-  if (!doc.is_object()) return Error{ErrorCode::InvalidArgument, "not an object", {}};
-  return Ok{};
-}
-
-// 22 → 23 (RT.1): nothing to change (Audio In cables are new).
-Status migrateAddAudioIn(nlohmann::json& doc) {
-  if (!doc.is_object()) return Error{ErrorCode::InvalidArgument, "not an object", {}};
-  return Ok{};
-}
-
-constexpr Migration kBuiltinMigrations[] = {
-    {1, migrateTicksPpq27720To221760},
-    {2, migrateDefaultInstrumentToChain},
-    {3, migrateAddWires},
-    {4, migrateAddUserDeviceSource},
-    {5, migrateAddRacks},
-    {6, migrateAddAudio},
-    {7, migrateAddDeviceNames},
-    {8, migrateAddDeviceAutomation},
-    {9, migrateAddMetaModules},
-    {10, migrateMetaChainSignals},
-    {11, migrateAddNoteWires},
-    {12, migrateWireLaws},
-    {13, migrateAddGroups},
-    {14, migrateAddChainLinks},
-    {15, migrateUnitsWires},
-    {16, migrateChainToCables},
-    {17, migratePanLaws},
-    {18, migrateAddInstrumentGroups},
-    {19, migrateKnobPositions},
-    {20, migrateAddPanels},
-    {21, migrateAddRecording},
-    {22, migrateAddAudioIn},
-};
-static_assert(std::size(kBuiltinMigrations) == static_cast<size_t>(kSchemaVersion - 1),
-              "one built-in migration per schema step");
-
-}  // namespace
-
-std::span<const Migration> builtinMigrations() noexcept { return kBuiltinMigrations; }
+// The tick resolution is part of the file format (no migrations: CLAUDE.md rule 6, AU.2).
+static_assert(kPpq == 221760, "changing PPQ changes every stored tick");
 
 Result<std::string> serializeProject(const Project& p, const ViewState& view) {
   std::string out;
@@ -5078,66 +4520,22 @@ Result<std::string> serializeProject(const Project& p, const ViewState& view) {
 
 Result<LoadedProject> parseProject(std::string_view text, const LoadOptions& options) {
   if (text.size() >= 3 && text.substr(0, 3) == "\xEF\xBB\xBF") text.remove_prefix(3);
-  std::string migrated;
-  int64_t version = 0;
   try {
-    version = readSchemaVersion(text);
-    if (version > kSchemaVersion) {
+    // AU.2: only the current schema loads (no migrations: there are no user projects, CLAUDE.md rule 6).
+    const int64_t version = readSchemaVersion(text);
+    if (version != kSchemaVersion) {
+      const std::string why = version > kSchemaVersion ? "the project was saved by a newer pqdaw" : "the project is too old";
       return Error{ErrorCode::Unsupported,
-                   "$.schemaVersion: the project was saved by a newer pqdaw (schema " + std::to_string(version) +
-                       "; this build reads up to " + std::to_string(kSchemaVersion) + ")",
+                   "$.schemaVersion: " + why + " (schema " + std::to_string(version) + "; this build reads " +
+                       std::to_string(kSchemaVersion) + ")",
                    {std::string(options.fileName), 0, 0}};
     }
-    if (version < kSchemaVersion) {
-      // Precise syntax errors first (positions in the original text), then the generic DOM migration.
-      Reader syntax(text);
-      const PathSeg root;
-      syntax.skipValue(root);
-      syntax.expectEnd(root);
-      nlohmann::json doc = nlohmann::json::parse(text.begin(), text.end());
-      for (int64_t v = version; v < kSchemaVersion; ++v) {
-        const Migration* step = nullptr;
-        for (const Migration& m : options.migrations)
-          if (m.from == v && m.fn) step = &m;
-        if (!step)
-          return Error{ErrorCode::Unsupported, "$.schemaVersion: no migration from schema version " + std::to_string(v),
-                       {std::string(options.fileName), 0, 0}};
-        if (Status s = step->fn(doc); !s)
-          return Error{s.error().code,
-                       "$: migrating schema " + std::to_string(v) + " to " + std::to_string(v + 1) + " failed: " +
-                           s.error().message,
-                       {std::string(options.fileName), 0, 0}};
-        doc["schemaVersion"] = v + 1;
-      }
-      migrated = doc.dump(2);
-    }
-  } catch (const json::JsonFail& f) {
-    return toError(f, text, options.fileName, true);
-  } catch (const std::exception& e) {
-    return Error{ErrorCode::Parse, std::string("$: ") + e.what(), {std::string(options.fileName), 0, 0}};
-  }
-
-  const bool wasMigrated = version < kSchemaVersion;
-  const std::string_view body = wasMigrated ? std::string_view(migrated) : text;
-  try {
-    Decoder d(body);
+    Decoder d(text);
     LoadedProject out = d.project();
-    out.fileSchemaVersion = static_cast<int32_t>(version);
-    if (version < 19 && out.project) {  // IG.1-2: the model part of 18 → 19 (instrument_groups.h)
-      Project p = *out.project;
-      if (migrateToInstrumentGroups(p)) out.project = std::make_shared<const Project>(std::move(p));
-    }
-    if (d.valuesInUnits() && out.project) {  // GU.1: the model part of 19 → 20
-      Project p = *out.project;
-      if (Status st = migrateToKnobPositions(p, options.devices, d.legacyCurves()); !st)
-        return Error{st.error().code, "$: migrating schema 19 to 20 failed: " + st.error().message,
-                     {std::string(options.fileName), 0, 0}};
-      out.project = std::make_shared<const Project>(std::move(p));
-    }
     if (out.project) out.project = mathTextsRefreshed(out.project);  // MX.16: circuits that print as programs now
     return out;
   } catch (const json::JsonFail& f) {
-    return toError(f, body, options.fileName, !wasMigrated);
+    return toError(f, text, options.fileName, true);
   } catch (const std::bad_alloc&) {
     return Error{ErrorCode::Unknown, "out of memory while loading the project", {std::string(options.fileName), 0, 0}};
   }

@@ -1,6 +1,5 @@
 // TX.patching / MD.1 (docs/plans/MD.md, model.h "Modulation wires"): the document side — wire laws (a user's cable into
-// a knob Depth, Raw elsewhere; Raw for the programmatic builder), the file and the 12 → 13 migration (an old project
-// lowers to the same graph), the declared ranges and the normalisation, wires from any output into params and inputs,
+// a knob Depth, Raw elsewhere; Raw for the programmatic builder), the file, the declared ranges and the normalisation, wires from any output into params and inputs,
 // TX.all-free: blocks off the main path (takeOffPath, the file, trackStages). GU.11: blocks only — the LFO module's
 // main output is the source; the targets are native engines (an Envelope "env" on the path: attack curved, sustain
 // linear; a Wavetable "wt"), atom blocks and modules.
@@ -224,48 +223,18 @@ TEST_CASE("wire laws: any output into any param or input; a Depth wire into an i
   CHECK(statusOf(lowerDoc(d.doc()), back) == WireStatus::Delayed);
 }
 
-TEST_CASE("wire laws: the file writes a Depth wire's law, depth and polarity; 12 -> 13 makes every wire Depth (bipolar)") {
+TEST_CASE("wire laws: the file writes a Depth wire's law, depth and polarity") {
   Doc d;
   d.run(ops::connectDepthWire(d.doc(), d.store.ids(), d.lfo, "out", d.env, "attack", 0.4, true));
   d.run(ops::connectDepthNoteWire(d.doc(), d.store.ids(), d.keys, "velocity", d.env, "sustain", -0.25, true));
   const DeviceId util = d.engine("wavetable");
-  // TX.pan-laws: a MIDI track of schema 12 panned with constant power (the 17 -> 18 step gives it that law back).
-  Batch laws{"laws", {}};
-  forEachTrack(d.doc(), [&](const Track& t, const Track*) {
-    if (t.kind == TrackKind::Midi) laws.commands.push_back(SetTrackPanMode{t.id, PanMode::ConstantPower});
-  });
-  REQUIRE(d.store.dispatch(laws).ok());
   Result<std::string> text = serializeProject(d.doc());
   REQUIRE(text.ok());
   CHECK(text->find("\"law\": \"depth\"") != std::string::npos);
   CHECK(text->find("\"bipolar\": true") != std::string::npos);
-  // The same project as schema 12 wrote it: no "law" (every wire was the knob-travel law), version 12.
-  nlohmann::json j = nlohmann::json::parse(*text);
-  for (nlohmann::json& w : j["wires"]) {
-    // A wire on a main port (a main link, an instrument group's In → engine → Out: one end "") adds, as it did then.
-    if (w.value("port", std::string("?")).empty() || w.value("param", std::string("?")).empty()) continue;
-    if (w.value("chain", false)) continue;  // (IG.1-2: an instrument group's chain links: added, no "law")
-    REQUIRE(w.contains("law"));
-    w.erase("law");
-    w.erase("bipolar");
-  }
-  j["schemaVersion"] = 12;
-  Result<LoadedProject> old = parseProject(j.dump(2));
-  REQUIRE_MESSAGE(old.ok(), (old.ok() ? std::string() : old.error().message));
-  CHECK(old->fileSchemaVersion == 12);
-  // (IG.1-2: the 18 -> 19 step wraps an instrument into an instrument group, as for every older file; this one's is one
-  // already.)
-  Project want = *d.store.current();
-  (void)migrateToInstrumentGroups(want);
-  CHECK(*old->project == want);
-  for (const Wire& w : wiresOf(*old->project))
-    if (!w.port.empty() && !w.param.empty() && !w.chain) {  // (the main links of this relabelled text add)
-      CHECK(w.law == WireLaw::Depth);
-      CHECK(w.bipolar);
-    }
-  const LoweredProject a = lowerDoc(want), b = lowerDoc(*old->project);
-  REQUIRE(a.patches.size() == b.patches.size());
-  for (size_t i = 0; i < a.patches.size(); ++i) CHECK(a.patches[i]->hash == b.patches[i]->hash);
+  Result<LoadedProject> depthBack = parseProject(*text);
+  REQUIRE(depthBack.ok());
+  CHECK(*depthBack->project == d.doc());
   // A Raw wire is written without "law", "amount" and "bipolar"; reading one with an amount or a polarity is refused,
   // as is a Depth wire without an amount, and the laws MD.1 deleted ("travel", "units").
   const WireId w = d.run(ops::connectWire(d.doc(), d.store.ids(), d.lfo, "out", util, "position"));
@@ -402,7 +371,6 @@ TEST_CASE("TL.1: a source wire's tap is a Meta edit, saved with the wire; a devi
   REQUIRE(text.ok());
   CHECK(text->find("\"tap\"") != std::string::npos);
   LoadOptions lo;
-  lo.devices = &library();
   auto back = parseProject(*text, lo);
   REQUIRE_MESSAGE(back.ok(), (back.ok() ? "" : back.error().message));
   REQUIRE(findWire(*back->project, id) != nullptr);
@@ -446,7 +414,6 @@ TEST_CASE("CB.1: a cable's route is a Meta edit of several wires at once, saved 
   REQUIRE(text.ok());
   CHECK(text->find("\"route\"") != std::string::npos);
   LoadOptions lo;
-  lo.devices = &library();
   auto back = parseProject(*text, lo);
   REQUIRE_MESSAGE(back.ok(), (back.ok() ? "" : back.error().message));
   CHECK(findWire(*back->project, a)->route == findWire(*d.store.current(), a)->route);

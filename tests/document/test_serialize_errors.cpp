@@ -53,7 +53,7 @@ std::string replaced(std::string text, const std::string& from, const std::strin
 }
 
 pq::Error expectFail(const std::string& text) {
-  Result<LoadedProject> r = parseProject(text, LoadOptions{builtinMigrations(), "test.pqd"});
+  Result<LoadedProject> r = parseProject(text, LoadOptions{"test.pqd"});
   if (r.ok()) {
     FAIL_CHECK("the file loaded but should not have");
     return {};

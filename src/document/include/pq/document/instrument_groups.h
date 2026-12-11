@@ -2,7 +2,8 @@
 
 // Instrument groups (IG.1-2; SPEC §15 2026-11-04 "instrument groups", 2026-11-06 "single-signal cables"; docs/plans/IG.md;
 // model.h "Instrument groups"): which blocks are VOICE CONTEXTS — where a MIDI track's notes are played per note — and
-// the schema 17 → 18 migration that wraps an existing track's instrument into one.
+// the transform that wraps an existing track's instrument into one (once a load migration; AU.2: the loader no longer
+// calls it, the tests build their instrument groups with it: ops::wrapInstrumentGroups).
 //
 // THE RULE. A voice context is an INSTRUMENT GROUP: a group device (model.h "Groups") heading a MIDI track's main path,
 // or one a notes cable (a wire from a MIDI track's source, port "", into its main input "" / `x`) enters (AP.2: through
