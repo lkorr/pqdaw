@@ -60,6 +60,7 @@
 #include "pq/document/store.h"
 #include "pq/engine/wav_file.h"
 #include "pq_bench.h"
+#include "pq_bench_sampler.h"
 
 // The stage / unit split (docs/plans/OP.md "Method"): only with the audit's instrumentation header in the tree (rdtsc
 // scopes in Engine, Timeline and ProjectProgram; not on main), and PQ_BENCH_STAGES=1.
@@ -243,79 +244,6 @@ struct Rig {
   }
 };
 
-// The sampling profiler (see the file comment).
-class Sampler {
-public:
-  explicit Sampler(size_t capacity = 1u << 16) {
-    ips_.reserve(capacity);
-    DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &target_, 0, FALSE, DUPLICATE_SAME_ACCESS);
-    thread_ = std::thread([this] { loop(); });
-  }
-  ~Sampler() { stop(); }
-  void stop() {
-    if (!thread_.joinable()) return;
-    stop_.store(true);
-    thread_.join();
-    CloseHandle(target_);
-  }
-  // Appends "# name" and the counts per address to `path`.
-  void write(const char* path, const std::string& name) {
-    stop();
-    std::map<std::string, uint64_t> counts;
-    HMODULE exe = GetModuleHandleW(nullptr);
-    for (const uint64_t ip : ips_) {
-      MEMORY_BASIC_INFORMATION mbi{};
-      char buf[600];
-      char mod[MAX_PATH] = {};
-      if (VirtualQuery(reinterpret_cast<void*>(ip), &mbi, sizeof mbi) != 0 && mbi.Type == MEM_IMAGE &&
-          GetModuleFileNameA(static_cast<HMODULE>(mbi.AllocationBase), mod, MAX_PATH) != 0) {
-        const uint64_t rva = ip - reinterpret_cast<uint64_t>(mbi.AllocationBase);
-        if (mbi.AllocationBase == static_cast<void*>(exe)) {
-          std::snprintf(buf, sizeof buf, "E %llx", static_cast<unsigned long long>(rva));
-        } else {
-          const char* base = std::strrchr(mod, '\\');
-          std::snprintf(buf, sizeof buf, "M %s %llx", base != nullptr ? base + 1 : mod, static_cast<unsigned long long>(rva));
-        }
-      } else {
-        std::snprintf(buf, sizeof buf, "J %llx", static_cast<unsigned long long>(ip));
-      }
-      ++counts[buf];
-    }
-    if (FILE* f = std::fopen(path, "a")) {
-      std::fprintf(f, "# %s\t%zu\n", name.c_str(), ips_.size());
-      for (const auto& [k, n] : counts) std::fprintf(f, "%s\t%llu\n", k.c_str(), static_cast<unsigned long long>(n));
-      std::fclose(f);
-    }
-  }
-
-private:
-  void loop() {
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
-    LARGE_INTEGER f, t;
-    QueryPerformanceFrequency(&f);
-    const int64_t step = f.QuadPart / 4000;
-    QueryPerformanceCounter(&t);
-    int64_t next = t.QuadPart + step;
-    uint32_t rng = 1;
-    CONTEXT ctx;
-    while (!stop_.load(std::memory_order_relaxed) && ips_.size() < ips_.capacity()) {
-      do {
-        YieldProcessor();
-        QueryPerformanceCounter(&t);
-      } while (t.QuadPart < next);
-      rng = rng * 1664525u + 1013904223u;  // a jittered period: no beating with the block rate
-      next = t.QuadPart + step / 2 + static_cast<int64_t>((rng >> 8) % static_cast<uint32_t>(step));
-      if (SuspendThread(target_) == static_cast<DWORD>(-1)) continue;
-      ctx.ContextFlags = CONTEXT_CONTROL;
-      if (GetThreadContext(target_, &ctx) != 0) ips_.push_back(ctx.Rip);
-      ResumeThread(target_);
-    }
-  }
-  HANDLE target_ = nullptr;
-  std::thread thread_;
-  std::atomic<bool> stop_{false};
-  std::vector<uint64_t> ips_;  // reserved: the sampler never allocates while the target is suspended
-};
 
 template <class Build>
 void scenario(bench::Runner& runner, std::string name, Build build, uint32_t blockFrames = 64, bool play = true, float sleepMs = 0.0f,
@@ -347,7 +275,7 @@ void scenario(bench::Runner& runner, std::string name, Build build, uint32_t blo
       peak = std::max(peak, rig.peak());
     }, 1, "ns/block");
     if (const char* out = std::getenv("PQ_BENCH_SAMPLE"); out != nullptr && *out != '\0') {
-      Sampler sampler;
+      bench::Sampler sampler;
       const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(4);
       while (std::chrono::steady_clock::now() < until)
         for (int i = 0; i < 64; ++i) rig.run();

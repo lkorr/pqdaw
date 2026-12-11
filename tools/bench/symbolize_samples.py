@@ -83,6 +83,8 @@ def main():
     ap.add_argument("--jit-map")
     ap.add_argument("--undname", default=r"C:\dev\llvm-23.1.3\bin\llvm-undname.exe")
     ap.add_argument("--scenario", default="")
+    ap.add_argument("--callers", default="", help="CX.1: for samples in functions matching REGEX (frameless leaves such "
+                    "as memcpy / memset), the functions their stack-top return address lies in ('K' lines)")
     a = ap.parse_args()
     syms = load_map(a.map)
     rvas = [s[0] for s in syms]
@@ -96,22 +98,37 @@ def main():
         jit.sort()
     jit_addrs = [j[0] for j in jit]
     scenarios = collections.OrderedDict()
+    callers = collections.OrderedDict()
     cur = None
     with open(a.samples) as f:
         for line in f:
             line = line.rstrip("\n")
             if line.startswith("# "):
-                cur = scenarios.setdefault(line[2:].split("\t")[0], collections.Counter())
+                name = line[2:].split("\t")[0]
+                cur = scenarios.setdefault(name, collections.Counter())
+                curk = callers.setdefault(name, collections.Counter())
                 continue
             key, n = line.rsplit("\t", 1)
+            if key.startswith("K "):
+                curk[key] += int(n)
+                continue
             cur[key] += int(n)
     wanted = set()
+    def sym_at(rva):
+        i = bisect.bisect_right(rvas, rva) - 1
+        return syms[i][1] if i >= 0 else None
     for c in scenarios.values():
         for key in c:
             if key.startswith("E "):
-                i = bisect.bisect_right(rvas, int(key[2:], 16)) - 1
-                if i >= 0:
-                    wanted.add(syms[i][1])
+                s = sym_at(int(key[2:], 16))
+                if s:
+                    wanted.add(s)
+    for c in callers.values():
+        for key in c:
+            for part in key.split()[1:]:
+                s = sym_at(int(part, 16)) if part != "-" else None
+                if s:
+                    wanted.add(s)
     names = undecorate(wanted, a.undname)
     for sc, c in scenarios.items():
         if a.scenario and not re.search(a.scenario, sc):
@@ -135,6 +152,18 @@ def main():
         print("  " + "  ".join(f"{g} {100.0 * n / total:.1f}%" for g, n in groups.most_common()))
         for name, n in per.most_common(a.top):
             print(f"  {100.0 * n / total:6.2f}%  {name}")
+        if a.callers:
+            who = collections.Counter()
+            for key, n in callers.get(sc, {}).items():
+                _, ip, ret = key.split()
+                s_ip = sym_at(int(ip, 16))
+                s_ret = sym_at(int(ret, 16)) if ret != "-" else None
+                if s_ip and re.search(a.callers, names.get(s_ip, s_ip)):
+                    who[shorten(names.get(s_ret, s_ret)) if s_ret else "(JIT code / outside the exe)"] += n
+            if who:
+                print(f"  callers of /{a.callers}/:")
+                for name, n in who.most_common(a.top):
+                    print(f"    {100.0 * n / total:6.2f}%  {name}")
         print()
 
 
