@@ -2508,3 +2508,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: -Affected -Slow after rebase 96/98 → reverb-face test updated (views default pass), pq_tests_audio engine-asleep flake 3/3 alone; ship pq_bench_dsp links.
 - Perf: imager at a grid scale 3.2 µs / 128 frames (SI.1 3.5); between grid points 4.1–4.3 µs (FFTs shared); flat 0.12 / 0.024 µs; curve redesign 15 ms Lin / 118 ms Min off-thread.
 - Notes: golden matrix-route-n8-stages2 re-recorded; Q?-BR.AA-a; Room/Hall/Plate sound slightly different; not checked live.
+
+## 2026-12-11 · BR.AC · task/BR.AC-vca-sum-smear (merged)
+- Did: cable dropped on a cable merges: VCA at × 1, dropped output joins the cable's source on its In (insertVcaMerge / mergeEdgeAt). Matrix lane delays = Smear / d, d = 1, 2, 3, 5, 7, 11 … (kMatrixDivisors, first N), stages ×2, cell 0 shortest so +1-sample term keeps ≥ 1 sample / distinct; Reverb smears rescaled to keep tuned mean delays.
+- Verified: node menu BR.AB/BR.AC real dispatch + undo; test_matrix delays = Smear/d, longest = Smear; Reverb ring Room/Hall/Plate 3.9/5.4/3.5 dB (16 lanes), 4.9/5.1/3.2 (8) < 6; -Affected after rebase → matrix loop test renders 1 s at 3–4 stages (73.5 ms loop), load flakes pass on rerun; document 499/499.
+- Perf / CPU-efficiency check: delay = one literal per lane folded at lowering; merge = input sum, no extra blocks.
+- Notes: golden matrix-route-n8-stages2 re-recorded; foreign wavetable-default edits found in pqdaw-w2 stashed (stash "FOREIGN: wavetable default…"); not checked live.
