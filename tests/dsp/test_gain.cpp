@@ -4,6 +4,7 @@
 #include <doctest/doctest.h>
 
 #include <cmath>
+#include <limits>
 #include <vector>
 
 #include "pq/core/aligned_buffer.h"
@@ -209,4 +210,25 @@ TEST_CASE("gain / gain_add with start 1: the first block is at the target (no fa
     CHECK(out[8 * 15 + 2] > 0.5f);
     CHECK(out[8 * 15 + 2] < 0.9f);
   }
+}
+
+// AU.1: at a gain of exactly 0 every path returns the accumulator (or 0), so a muted gain never passes on a bad
+// input: the 8-lane paths used to compute fma(inf, 0, acc) = NaN (the 1-lane path already selected acc).
+TEST_CASE("gain / gain_add at 0: an inf or NaN in x never reaches the output, on every lane count and g rate") {
+  const float inf = std::numeric_limits<float>::infinity(), nan = std::numeric_limits<float>::quiet_NaN();
+  for (const Atom atom : {Atom::Gain, Atom::GainAdd})
+    for (const uint32_t lanes : {1u, 8u})
+      for (const bool gSpl : {true, false}) {
+        CAPTURE(static_cast<int>(atom));
+        CAPTURE(lanes);
+        CAPTURE(gSpl);
+        Rig r(atom, lanes, 1.0f);  // start 1: settled at its target from the first block
+        const uint32_t frames = 16, n = frames * lanes;
+        std::vector<float> acc(n, 0.25f), x(n), g(gSpl ? 8 : n, 0.0f), out(n, -7.0f);
+        for (uint32_t i = 0; i < n; ++i) x[i] = i % 3 == 0 ? inf : i % 3 == 1 ? -inf : nan;
+        for (int b = 0; b < 2; ++b) {
+          r.run(acc.data(), false, x.data(), false, g.data(), gSpl, out.data(), frames);
+          for (uint32_t i = 0; i < n; ++i) CHECK(out[i] == (atom == Atom::GainAdd ? 0.25f : 0.0f));
+        }
+      }
 }

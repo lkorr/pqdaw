@@ -299,10 +299,9 @@ LaneStateInfo laneStateInfo(Atom a) noexcept {  // RT-safe
     case Atom::WavetableLive: return {LaneState::PerLane, static_cast<uint32_t>(offsetof(WavetableLiveState, generation))};
     case Atom::WavetableShape:
       return {LaneState::PerLane, static_cast<uint32_t>(offsetof(WavetableShapeState, generation))};
-    // gain / gain_add: target, d, tau, r, started are [8] arrays; rpow / r8 cache lane 0's powers for the 1-lane path
-    // only.
+    // gain / gain_add: target, d, tau, r, started: [8] arrays only.
     case Atom::Gain:
-    case Atom::GainAdd: return {LaneState::PerLane, static_cast<uint32_t>(offsetof(GainState, rpow))};
+    case Atom::GainAdd: return {LaneState::PerLane, static_cast<uint32_t>(sizeof(GainState))};
     // TX.smooth: target, inc, rem, started per lane; `active` is the group's (this block's call wrote the output).
     case Atom::ParamRamp: return {LaneState::PerLane, static_cast<uint32_t>(offsetof(ParamRampState, active))};
     // EQ.1 / EQ.1b: [8] arrays only, its size set by its sections (shared values replicated per lane).
