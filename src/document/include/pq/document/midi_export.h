@@ -6,8 +6,8 @@
 //   Tracks  track 0: the tempo map and time signatures from the earliest clip's start (file tick 0) to the last clip's
 //           end; then one MTrk per clip (in the order given), named after the clip.
 //   Notes   each clip as it plays over its arrangement length (pq/document/clip_time.h: the loop unrolled, notes cut at
-//           the pass end; GR.3: at the ticks their clip groove plays them, unless ExportMidiOptions::clipGrooves is
-//           off); disabled notes skipped; the stored velocity / release velocity; pitch = the note's static Hz
+//           the pass end; GR.3 / GR.6: at the ticks their clip groove and then their track's groove regions play them
+//           (clip_groove.h, region_groove.h), unless ExportMidiOptions::grooves is off); disabled notes skipped; the stored velocity / release velocity; pitch = the note's static Hz
 //           in its clip's effective tuning (resolveClipPitches: what resolveTrackPitches gives). Ticks: round(t · division
 //           / kPpq) from the origin (exact for kPpq's divisors; 960: every multiple of 231 ticks); a note keeps ≥ 1 tick.
 //   Tempo   a Step point is one Set Tempo; a Linear ramp is stepped every sixteenth note at each step's mean tempo (the
@@ -52,7 +52,7 @@ inline constexpr std::array<std::string_view, 3> kMidiExportModeNames = {"MPE", 
 struct ExportMidiOptions {
   MidiExportMode mode = MidiExportMode::Mpe;
   uint16_t division = 960;  // ticks per quarter note (1 … 32767)
-  bool clipGrooves = true;  // GR.3: notes where their clip groove plays them (clip_groove.h); off: as written
+  bool grooves = true;  // GR.3 / GR.6: notes where their clip groove and region warps play them; off: as written
 };
 
 // VP.5: the zone, the bend math and the member allocation are pq/tuning/mpe.h's (shared with a plugin's pitch out).

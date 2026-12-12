@@ -504,9 +504,8 @@ void ProjectLink::finishRecording() {  // UI thread
             start = passStart[k];
           }
           if (start >= passEnd[k]) continue;
-          // GR.2: an overdub is snapped by the document after the host clip groove's inverse (RecordedTrack::quantize).
-          if (q > 0 && !p.record.overdub) start = std::clamp<Ticks>(static_cast<Ticks>(std::llround(static_cast<double>(start) / q)) * q,
-                                              passStart[k], passEnd[k] - 1);
+          // GR.2 / GR.6: starts are snapped by the document after the inverses of the groove regions and (overdub) the
+          // host clip groove (RecordedTrack::quantize), so a swung played note lands on the written grid.
           const tuning::PitchId pitch = doc::playedIdentity(n.pitch.id, n.bendCents);  // M6 review M4 / M5
           doc::Note note;
           note.start = start - passStart[k];
@@ -578,7 +577,7 @@ void ProjectLink::finishRecording() {  // UI thread
         out.passes.push_back(doc::ClipSlot{doc::ClipId{}, std::make_shared<const doc::NoteClip>(std::move(c)), nullptr});
       }
       out.overdub = p.record.overdub;
-      out.quantize = p.record.overdub ? q : 0;  // GR.2
+      out.quantize = q;  // GR.2 / GR.6
       if (out.passes.empty()) continue;
     }
     commit.tracks.push_back(std::move(out));

@@ -460,6 +460,37 @@ TEST_CASE("GR.4 SequenceImage: warp ranges outside the pool are refused; trackIn
   CHECK_FALSE(image({track(1, {})})->hasNoteWarps());
 }
 
+TEST_CASE("GR.6 SequenceImage: lane owners that are not tracks (laneWarps); automationWarpOf") {
+  Warps w;
+  const pq::WarpRange sw = w.swing(0, kBar);
+  e::SequenceBuildOptions o;
+  o.warps = w.pool;
+  pq::WarpRange bad = sw;
+  bad.count = 5;
+  o.laneWarps = {{40, bad}};
+  CHECK_FALSE(e::SequenceImage::build(std::vector<e::TrackSequenceDesc>{track(1, {})}, o).ok());
+  // Owner 40 (a group: not a track of the image) warped; owner 1 is a track, its own (identity) range wins; owner 9
+  // has an empty entry.
+  o.laneWarps = {{40, sw}, {1, sw}, {9, {}}};
+  auto img = e::SequenceImage::build(std::vector<e::TrackSequenceDesc>{track(1, {}), track(2, {}, {}, sw)}, o);
+  REQUIRE(img.ok());
+  const e::SequenceImage& im = **img;
+  CHECK(im.hasAutomationWarps());
+  CHECK_FALSE(im.hasNoteWarps());
+  CHECK(im.automationWarpOf(40).fwd(P / 2) == im.automationWarp(1).fwd(P / 2));
+  CHECK(!im.automationWarpOf(40).identity());
+  CHECK(im.automationWarpOf(1).identity());
+  CHECK(!im.automationWarpOf(2).identity());
+  CHECK(im.automationWarpOf(9).identity());
+  CHECK(im.automationWarpOf(1234).identity());
+  CHECK(im.automationWarpOf(e::kSongWarpTrack).identity());
+  // Only a lane owner's entry: the image warps automation.
+  o.laneWarps = {{40, sw}};
+  auto only = e::SequenceImage::build(std::vector<e::TrackSequenceDesc>{track(1, {})}, o);
+  REQUIRE(only.ok());
+  CHECK((*only)->hasAutomationWarps());
+}
+
 // ---- GR.5: automation ---------------------------------------------------------------------------------------------
 
 namespace {

@@ -16,6 +16,9 @@
 //                param block at every block start); a CABLE into one is named (TrackNoteRender::cable) and left out —
 //                its value comes from the audio graph while it plays (a free LFO's phase, an envelope, a signal), which
 //                no offline render reproduces, so Flatten refuses while one exists.
+//   GR.6        the groove regions play as in playback (doc::RegionWarps: the track's note warp, its lanes' automation
+//                warps), and a generated note is stored at its WRITTEN ticks — G⁻¹(R⁻¹(played) − shift), the region warp's
+//                inverse then its clip groove's — so the flattened clip, played through both, sounds as the preview.
 // Not modelled: live input, an arrangement loop. A generated note belongs to the clip of the note that generated it,
 // starting in that clip's first pass (a clip loop's later passes are not listed) and cut at the clip's end.
 // Non-RT; any thread (the views' preview worker runs it on a document snapshot).

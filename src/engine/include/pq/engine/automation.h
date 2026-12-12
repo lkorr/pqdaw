@@ -55,7 +55,8 @@ struct AutomationLaneDesc {
   // GR.5 (groove regions): whose automation warp the lane follows — the id of its owning track (the published
   // SequenceImage's automationWarp of that track), or kSongWarpTrack (its songAutomationWarp). The timeline plays the
   // lane's points (unwarped song ticks u) at R(u): it reads the lane at R⁻¹ of the playhead (timeline.h "Automation").
-  // A track id the sequence image does not have: unwarped.
+  // GR.6: an owner that is not a track of the image follows its SequenceBuildOptions::laneWarps entry (none: unwarped;
+  // SequenceImage::automationWarpOf).
   uint32_t warpTrack = kSongWarpTrack;
 };
 

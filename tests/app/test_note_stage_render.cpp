@@ -57,14 +57,14 @@ struct Rig {
   TrackId track;
   ClipId clip;
   DeviceId probe, arp;
-  explicit Rig(std::vector<int32_t> degrees = {7, 0, 4}, Ticks len = 8 * kQ) {
+  explicit Rig(std::vector<int32_t> degrees = {7, 0, 4}, Ticks len = 8 * kQ, Ticks start = 0) {
     IdSource& ids = store.ids();
     track = ids.track();
     Batch b{"arp fixture", {}};
     b.commands.push_back(AddTrack{playback_fixture::track(track, TrackKind::Midi, "Arp"), {}, kAppend});
     std::vector<Note> chord;
     float vel = 90.0f;
-    for (const int32_t d : degrees) chord.push_back(playback_fixture::note(ids, 0, len, d, 0, vel += 7.0f));
+    for (const int32_t d : degrees) chord.push_back(playback_fixture::note(ids, start, len - start, d, 0, vel += 7.0f));
     ClipPtr c = playback_fixture::clip(ids, 0, len, std::move(chord), "Chord");
     clip = c->id;
     b.commands.push_back(AddClip{track, c});
@@ -503,4 +503,20 @@ TEST_CASE("note stage render (AP.8b, review L14): golden pianoroll-arp-preview �
   ui::ImageDiff diff;
   CHECK(pq::ui::test::matchesGolden(scene, *img, *ref, true, &diff));
   MESSAGE(std::string(scene) << ": " << pq::ui::test::describe(diff));
+}
+
+// GR.6: the groove regions play in the offline render as in playback (the track's note warp in its private Timeline),
+// and Flatten stores what played at its written ticks (R⁻¹), so the flattened clip — played through the same region —
+// sounds as the devices did.
+TEST_CASE("GR.6 note stage render: a song groove region plays offline as in playback; Flatten round-trips through R⁻¹") {
+  Rig r({7, 0, 4}, 8 * kQ, kQ / 2);  // the chord on the off-beat: swung to 2/3 of the beat
+  REQUIRE(r.store.dispatch(SetGrooveRegions{{GrooveRegion{{0, 8 * kQ}, grooveSwing(grooveDivide(kQ, 2), 1.0 / 3.0), {}}}}).ok());
+  checkConfig(r);  // the engine's events == the offline render's
+  const app::TrackNoteRender off = offline(r);
+  SampleTime first = -1;
+  for (const engine::TimedNoteEvent& e : off.events.output)
+    if (e.e.kind == engine::NoteEventKind::NoteOn && (first < 0 || e.song < first)) first = e.song;
+  CHECK(first >= 16000);  // 120 BPM: a beat is 24000 samples; the written off-beat (12000) plays at 16000
+  CHECK(first < 16100);
+  flattenRoundTrip(r, true);
 }
