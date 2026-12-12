@@ -193,6 +193,9 @@ struct SetNoteProperty { ClipRef clip; std::vector<NoteKey> notes; NoteProperty 
 // invariant holds before and after. What ops::convertClipMode emits. Errors: a note that breaks the mode invariant
 // afterwards, a converted record in an Hz clip, of a note not in the clip, or invalid (checks.h checkNotesConverted).
 struct SetClipMode { ClipRef clip; NoteClipMode mode = NoteClipMode::Hz; std::vector<NoteUpdate> updates; std::vector<NoteConverted> converted; };
+// GR.2 (model.h NoteClip::groove; Sequence): the clip's groove, stored normalised (normalizeGroove; period 0 = none).
+// Errors: a note clip that does not exist (audio clips have no groove).
+struct SetClipGroove { ClipRef clip; Groove groove; };
 
 // ---- Automation ------------------------------------------------------------------------------------------------
 // Structural (the parameter becomes an audio-rate automation signal, T3.16). At most one lane per ParamRef in the
@@ -212,6 +215,11 @@ struct SetLoop { LoopRegion loop; };                               // Timeline (
 struct AddLocator { Locator locator; };                            // Meta
 struct RemoveLocator { LocatorId locator; };                       // Meta
 struct UpdateLocator { Locator locator; };                         // Meta (move / rename, matched by id)
+// GR.2 (model.h GrooveRegion): replaces the WHOLE region list (any order; stored sorted by (target, range.start)).
+// Sequence + Automation (what the regions warp); the targets (old and new; none for Song) in `tracks`. Errors: a
+// region breaking GrooveRegion's invariants (groove not normalised or period < 2, a range that is not whole periods
+// from its start, an unknown target, two regions of one target overlapping). ops::setGrooveRegion trims and snaps.
+struct SetGrooveRegions { std::vector<GrooveRegion> regions; };
 
 // ---- Main tunings ----------------------------------------------------------------------------------------------
 struct AddTuning { TuningSlot slot; };                             // Structural (a new tuning signal node)
@@ -353,9 +361,9 @@ using CommandVariant = std::variant<
     AddClip, RemoveClip, MoveClip, SetClipBounds, SetClipLoop, SetClipTuning, RenameClip, SetClipColour,
     SetClipSignature, SetClipActive, SetClipFundamental, SetAudioClip, AddSample, RemoveSample, SetSample,
     AddNotes, RemoveNotes, UpdateNotes, MoveNote, ResizeNote, SetNoteProperty,
-    SetJiGroups, SetNotesWritten, SetNoteCurve, SetNoteCurves, SetClipMode,
+    SetJiGroups, SetNotesWritten, SetNoteCurve, SetNoteCurves, SetClipMode, SetClipGroove,
     AddAutomationLane, RemoveAutomationLane, AddBreakpoints, RemoveBreakpoints, UpdateBreakpoints,
-    SetTempoMap, SetTimeSignatures, SetLoop, AddLocator, RemoveLocator, UpdateLocator,
+    SetTempoMap, SetTimeSignatures, SetLoop, AddLocator, RemoveLocator, UpdateLocator, SetGrooveRegions,
     AddTuning, RemoveTuning, RenameTuning, SetTuningColour, SetTuningDef, SetTuningParam, SetDefaultTuning,
     SetMtsEspSource,
     AddDevice, RemoveDevice, MoveDevice, SetDeviceActive, SetDeviceParam, SetDeviceSetting, RenameDevice, SetEditorSize,

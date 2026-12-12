@@ -668,6 +668,7 @@ pq_add_test(pq_tests_document PERF  # FD.8: a chip's op + dispatch at 16 lanes (
   SOURCES
     document/test_note_seq.cpp
     document/test_groove.cpp  # GR.1: groove generators (divide, swing, resample, reset), validation, compile
+    document/test_groove_edit.cpp  # GR.2: clip groove / regions: commands, ops, bake, files, recording, MIDI export
     document/test_reset_module.cpp  # RD.1
     document/test_commands.cpp
     document/test_store.cpp

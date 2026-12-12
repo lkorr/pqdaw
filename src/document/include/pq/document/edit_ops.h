@@ -628,6 +628,23 @@ EditResult clearNoteBends(const Project& p, ClipRef clip, std::span<const NoteKe
 // duplicate uses.
 NoteClip cloneNoteClip(const NoteClip& c, IdSource& ids);
 
+// ---- Grooves (GR.2; model.h NoteClip::groove and GrooveRegion, pq/document/clip_groove.h, docs/plans/GR.md) ----------
+// The clip's groove (normalised; period 0 or no nodes after normalising: none). One SetClipGroove.
+EditResult setClipGroove(const Project& p, ClipRef clip, const Groove& groove);
+// Adds `region` (groove normalised) to its target's regions: the range is snapped to whole periods from range.start
+// (the end to the nearest whole period, at least one) and replaces what it covers — a region of the same target that
+// it partly covers keeps its WHOLE cycles outside the new range, in their phase (a cycle the new range cuts is dropped:
+// identity there), one it covers entirely goes. Other targets' regions are untouched. One SetGrooveRegions. Errors: a
+// groove with period < 2 or no nodes, start < 0, an unknown target.
+EditResult addGrooveRegion(const Project& p, GrooveRegion region);
+// Removes `target`'s region starting at `start` (target invalid: the song's). NotFound when there is none.
+EditResult deleteGrooveRegion(const Project& p, TrackId target, Ticks start);
+// Commit (bake) the clip's groove: every note's start and length (warpNoteSpan) and its curve record — pitch, pressure
+// and timbre points, bend lengths, the vibrato's onset / end / fades — written where they play; the groove cleared.
+// Both clip modes; identities (keys too) untouched. Edit::notes = every note's new key. A clip without a groove: an
+// empty edit.
+EditResult commitClipGroove(const Project& p, ClipRef clip);
+
 // ---- Main tunings (T3.19, SPEC §3.2) ---------------------------------------------------------------------------
 
 // A new main tuning at the end of the list (one AddTuning; Structural: a new tuning signal). Edit::tunings = its id.

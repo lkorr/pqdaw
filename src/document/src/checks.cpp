@@ -83,7 +83,34 @@ Status checkClip(const Project& p, const NoteClip& c) {
   PQ_DOC_TRY(checkLoop(c.loop));
   PQ_DOC_TRY(checkSignature(c.signature));
   PQ_DOC_TRY(checkFundamental(c.fundamental));
+  if (!grooveIsNormal(c.groove)) return invalid("clip groove is not normalised");  // GR.2
   return checkAssignment(p, c.tuning);
+}
+
+// GR.2 (model.h GrooveRegion).
+Status checkGrooveRegion(const GrooveRegion& r) {
+  if (r.groove.period < 2 || !grooveIsNormal(r.groove)) return invalid("a groove region needs a normalised groove");
+  PQ_DOC_TRY(checkTick(r.range.start, "groove region start"));
+  PQ_DOC_TRY(checkTick(r.range.end, "groove region end"));
+  if (r.range.start < 0) return invalid("a groove region starts at or after 0");
+  const Ticks len = r.range.end - r.range.start;
+  if (len <= 0 || len % r.groove.period != 0) return invalid("a groove region is a whole number of periods");
+  return ok();
+}
+
+bool grooveRegionLess(const GrooveRegion& a, const GrooveRegion& b) noexcept {
+  return a.target != b.target ? a.target < b.target : a.range.start < b.range.start;
+}
+
+Status checkGrooveRegions(const Project& p, const std::vector<GrooveRegion>& l) {
+  for (size_t i = 0; i < l.size(); ++i) {
+    PQ_DOC_TRY(checkGrooveRegion(l[i]));
+    if (l[i].target.valid() && !findTrack(p, l[i].target)) return notFound("a groove region's target track is missing");
+    if (i > 0 && !grooveRegionLess(l[i - 1], l[i])) return invalid("groove regions must be sorted by (target, start)");
+    if (i > 0 && l[i - 1].target == l[i].target && l[i - 1].range.end > l[i].range.start)
+      return invalid("groove regions of one target overlap");
+  }
+  return ok();
 }
 
 Status checkAudioClip(const Project& p, const AudioClip& c) {

@@ -460,6 +460,18 @@ std::vector<Case> cases() {
                  REQUIRE(c.converted);
                  CHECK(c.converted->size() == 3);
                }});
+  c.push_back({"SetClipGroove (Sequence; stored normalised)", [](Fixture& f) -> Command {  // GR.2
+                 Groove g = grooveDivide(pq::kPpq, 2);
+                 g.nodes[0].dst = pq::kPpq * 2;  // past the end: clamped by normalizeGroove
+                 return SetClipGroove{{f.lead, f.clipB}, g};
+               }, Q, [](Fixture& f, const ChangeSet& cs) {
+                 CHECK(contains(cs.clips, f.clipB));
+                 CHECK(cs.tracks == std::vector<TrackId>{f.lead});
+                 const Groove& g = f.clip(f.lead, f.clipB).groove;
+                 CHECK(g.period == pq::kPpq);
+                 CHECK(grooveIsNormal(g));
+                 CHECK(g.nodes[0].dst == pq::kPpq - 1);
+               }});
   // ---- automation
   c.push_back({"AddAutomationLane", [](Fixture& f) -> Command {
                  AutomationLane l;
@@ -509,6 +521,17 @@ std::vector<Case> cases() {
   c.push_back({"UpdateLocator", [](Fixture& f) -> Command {
                  return UpdateLocator{Locator{f.loc1, 2 * pq::kTicksPerWhole, "Chorus"}};
                }, M, noCheck});
+  c.push_back({"SetGrooveRegions (Sequence + Automation; targets touched)", [](Fixture& f) -> Command {  // GR.2
+                 const Groove g = grooveSwing(grooveDivide(pq::kPpq, 2), 1.0 / 3.0);
+                 return SetGrooveRegions{{GrooveRegion{{0, 4 * pq::kPpq}, g, f.kick, true},
+                                          GrooveRegion{{pq::kPpq, 3 * pq::kPpq}, g, {}, false}}};
+               }, Q | A, [](Fixture& f, const ChangeSet& cs) {
+                 CHECK(cs.tracks == std::vector<TrackId>{f.kick});
+                 const std::vector<GrooveRegion>& r = f.doc().timeline->grooveRegions;
+                 REQUIRE(r.size() == 2);
+                 CHECK(r[0].song());  // sorted by (target, start): Song (invalid id) first
+                 CHECK(r[1].target == f.kick);
+               }});
   // ---- tunings
   c.push_back({"AddTuning", [](Fixture& f) -> Command {
                  TuningSlot s{f.store.ids().tuning(), "22-EDO", {}, {}};

@@ -5,6 +5,7 @@
 #include <limits>
 
 #include "edit_common.h"
+#include "pq/document/clip_groove.h"
 #include "pq/document/clip_mode.h"
 
 namespace pq::doc::ops {
@@ -275,12 +276,29 @@ Status overdubNotes(ClipEditor& ed, IdSource& ids, std::vector<OverdubNote> note
     const NoteClip& c = *v[i].clip;
     std::vector<Note> all(c.notes.begin(), c.notes.end());
     std::vector<std::pair<NoteId, const NoteCurves*>> added;
+    // GR.2: a grooved host stores what was played at content tick y as written tick G⁻¹(y) (docs/plans/GR.md "Edit
+    // rule"): a note played on a warped grid line lands on the written one; its curve points likewise.
+    const ClipGrooveWarp warp(c);
+    const TimeWarp& g = warp.warp();
+    WarpCursor gc, pc;
+    std::vector<NoteCurves> unwarped;
+    unwarped.reserve(into[i].size());  // stable addresses for `added`
     for (const OverdubNote& o : into[i]) {
       Note n = o.note;
-      n.start = n.start - c.start + c.contentStart;
+      const Ticks played = n.start - c.start + c.contentStart;
+      n.start = g.inv(played, gc);
+      n.length = std::max<Ticks>(1, g.inv(played + std::max<Ticks>(n.length, 1), gc) - n.start);
       n.length = std::max<Ticks>(1, std::min(n.length, c.start + c.length - (n.start - c.contentStart + c.start)));
       n.id = ids.note();
-      added.emplace_back(n.id, o.curves);
+      const NoteCurves* curves = o.curves;
+      if (curves != nullptr && !g.identity()) {
+        NoteCurves u = *curves;
+        for (auto* pts : {&u.pitch, &u.pressure, &u.timbre})
+          for (Breakpoint& b : *pts) b.tick = std::max<Ticks>(0, g.inv(played + b.tick, pc) - n.start);
+        unwarped.push_back(std::move(u));
+        curves = &unwarped.back();
+      }
+      added.emplace_back(n.id, curves);
       all.push_back(n);
     }
     if (c.mode == NoteClipMode::Midi) {

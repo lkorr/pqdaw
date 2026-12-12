@@ -1167,6 +1167,11 @@ Res apply_(const Snapshot& s, const SetClipFundamental& c, ChangeSet& cs) {
   return editClipHeader(s, c.clip, cs, kChangeMeta, [&](NoteClip& n) { n.fundamental = c.fundamental; });
 }
 
+Res apply_(const Snapshot& s, const SetClipGroove& c, ChangeSet& cs) {  // GR.2
+  Groove g = normalizeGroove(c.groove);
+  return editClipHeader(s, c.clip, cs, kChangeSequence, [&](NoteClip& n) { n.groove = std::move(g); });
+}
+
 Res apply_(const Snapshot& s, const SetClipActive& c, ChangeSet& cs) {
   return editEither(s, c.clip, cs, kChangeSequence, [&](auto& n) { n.active = c.active; });
 }
@@ -1741,6 +1746,28 @@ Res apply_(const Snapshot& s, const SetTempoMap& c, ChangeSet& cs) {
   np->timeline = std::make_shared<const Timeline>(std::move(tl));
   cs.mark(kChangeTimeline);
   if (resyncAudioClips(*np, cs)) cs.mark(kChangeSequence);  // T5.3: warp-Off clips keep their seconds
+  return Snapshot(std::move(np));
+}
+
+// GR.2: the whole region list. Its targets (old and new) are the touched tracks; a Song region touches none by id.
+void markGrooveRegions(const std::vector<GrooveRegion>& a, const std::vector<GrooveRegion>& b, ChangeSet& cs) {
+  cs.mark(kChangeSequence);
+  cs.mark(kChangeAutomation);
+  for (const auto* l : {&a, &b})
+    for (const GrooveRegion& r : *l)
+      if (r.target.valid()) cs.tracks.push_back(r.target);
+}
+
+Res apply_(const Snapshot& s, const SetGrooveRegions& c, ChangeSet& cs) {
+  std::vector<GrooveRegion> list = c.regions;
+  std::sort(list.begin(), list.end(), grooveRegionLess);
+  PQ_DOC_TRY(checkGrooveRegions(*s, list));
+  if (list == s->timeline->grooveRegions) return s;
+  Timeline tl = *s->timeline;
+  markGrooveRegions(tl.grooveRegions, list, cs);
+  tl.grooveRegions = std::move(list);
+  auto np = copyOf(s);
+  np->timeline = std::make_shared<const Timeline>(std::move(tl));
   return Snapshot(std::move(np));
 }
 
@@ -3005,9 +3032,9 @@ constexpr std::array<std::string_view, std::variant_size_v<CommandVariant>> kLab
     "Clip Colour", "Clip Signature", "Activate Clip", "Clip Fundamental", "Edit Audio Clip", "Add Sample",
     "Delete Sample", "Edit Sample",
     "Add Notes", "Delete Notes", "Edit Notes", "Move Note", "Resize Note", "Note Property",
-    "JI Groups", "Written Pitches", "Note Curve", "Note Curves", "Clip Mode",
+    "JI Groups", "Written Pitches", "Note Curve", "Note Curves", "Clip Mode", "Clip Groove",
     "Add Automation Lane", "Delete Automation Lane", "Add Breakpoints", "Delete Breakpoints", "Edit Breakpoints",
-    "Tempo", "Time Signature", "Loop", "Add Locator", "Delete Locator", "Edit Locator",
+    "Tempo", "Time Signature", "Loop", "Add Locator", "Delete Locator", "Edit Locator", "Groove Regions",
     "Add Tuning", "Delete Tuning", "Rename Tuning", "Tuning Colour", "Edit Tuning", "Tuning Parameter",
     "Default Tuning", "MTS-ESP Source",
     "Add Device", "Delete Device", "Move Device", "Activate Device", "Device Parameter", "Device Setting",
@@ -3326,6 +3353,19 @@ Snapshot finishCrossfades(const Snapshot& s, ChangeSet& cs) {
   }
   return np ? Snapshot(std::move(np)) : s;
 }
+// GR.2 (model.h GrooveRegion): after a structural command, the regions whose target track is gone are dropped (a
+// removed track or group, an ungrouped group). Free while the project has no track region.
+Snapshot finishGrooveRegions(const Snapshot& s, ChangeSet& cs) {
+  const std::vector<GrooveRegion>& regions = s->timeline->grooveRegions;
+  const auto gone = [&](const GrooveRegion& r) { return r.target.valid() && !findTrack(*s, r.target); };
+  if (std::none_of(regions.begin(), regions.end(), gone)) return s;
+  Timeline tl = *s->timeline;
+  std::erase_if(tl.grooveRegions, gone);
+  markGrooveRegions(regions, tl.grooveRegions, cs);
+  auto np = copyOf(s);
+  np->timeline = std::make_shared<const Timeline>(std::move(tl));
+  return Snapshot(std::move(np));
+}
 // FZ.1: a frozen track's own wires (ownedByFrozen), in id order, without their view-only tap.
 WireList ownWires(const Project& p, const Track& t) {
   WireList out;
@@ -3393,6 +3433,7 @@ Result<Snapshot> finishCommand(const Snapshot& s, Snapshot cur, ChangeSet& chang
     cur = finishDeviceLanes(cur, changes);
     cur = finishPanels(cur, changes);  // GU.3
     cur = finishControlMappings(cur, changes);  // VP.9
+    cur = finishGrooveRegions(cur, changes);  // GR.2
     changes.normalize();
   }
   if (cur != s && (changes.structural() || !changes.params.empty() || !changes.devices.empty())) {  // MX.9: a Math group's text follows its circuit

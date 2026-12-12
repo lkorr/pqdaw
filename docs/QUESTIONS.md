@@ -4868,3 +4868,13 @@ in general).
 Choice: (b). Reversible: adding a field later changes only the compile and the seek's cycle computation.
 Also: `dsp::warpPieceOf` was not moved into core — its key is double and the warp's search is over int64 nodes plus
 spans; sharing it would only move a 7-line loop across modules.
+
+## Q?-GR.2-a · Record quantize vs a grooved host clip
+Context: the plan's edit rule is pointer → inv → unwarped grid → stored. Recording quantize (`RecordSettings::recordQuantize`)
+snaps the played SONG tick in the app (project_link_record.cpp) before the document's overdub applies the host clip's
+inverse G⁻¹, so with quantize on a swung note snaps to the straight grid first and then lands off the written grid.
+Options: (a) leave it (quantize = straight song grid; documented); (b) hand `recordQuantize` to `commitRecording` and
+snap after the inverse (in content ticks) for overdubbed notes, keeping the app's snap for takes; (c) the app computes
+the host and its warp itself.
+Choice: (a) for GR.2 (unquantised overdubs land exactly on the written grid, tested); (b) is a small follow-up once
+GR.6's region inverse (R⁻¹) joins the same path, so both are fixed together.

@@ -629,7 +629,7 @@ bool operator==(const NoteClip& a, const NoteClip& b) noexcept {
   return a.id == b.id && a.name == b.name && a.colour == b.colour && a.start == b.start && a.length == b.length &&
          a.contentStart == b.contentStart && a.loop == b.loop && a.signature == b.signature &&
          a.tuning == b.tuning && a.active == b.active && a.mode == b.mode && a.fundamental == b.fundamental &&
-         a.notes == b.notes &&
+         a.groove == b.groove && a.notes == b.notes &&
          (a.groups == b.groups || std::ranges::equal(jiGroupsOf(a), jiGroupsOf(b))) &&
          (a.written == b.written || std::ranges::equal(notesWrittenOf(a), notesWrittenOf(b))) &&
          (a.curves == b.curves || std::ranges::equal(noteCurvesOf(a), noteCurvesOf(b))) &&
@@ -706,6 +706,7 @@ NoteClip withNotes(const NoteClip& c, NoteSeq notes) {
   n.written = c.written;
   n.curves = c.curves;
   n.converted = c.converted;
+  n.groove = c.groove;
   return n;
 }
 
@@ -974,7 +975,7 @@ bool operator==(const Timeline& a, const Timeline& b) noexcept {
       return false;
   for (size_t i = 0; i < a.signatures.size(); ++i)
     if (a.signatures[i].bar != b.signatures[i].bar || !(a.signatures[i].sig == b.signatures[i].sig)) return false;
-  return true;  // the maps are functions of the points
+  return a.grooveRegions == b.grooveRegions;  // the maps are functions of the points
 }
 
 bool operator==(const Project& a, const Project& b) noexcept {
