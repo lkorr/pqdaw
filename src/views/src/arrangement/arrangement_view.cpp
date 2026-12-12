@@ -878,6 +878,9 @@ void ArrangementView::setTrackHeight(doc::TrackId id, float logicalPx) {
 void ArrangementView::syncHeaderSelection() {
   for (TrackHeader* h : headers_) h->syncSelected();
   for (TrackHeader* h : bottomHeaders_) h->syncSelected();
+  // GR.8: the ruler's brackets include the selected tracks' regions; the strip's target choices follow them.
+  ruler_->markDirty();
+  if (groove_->open()) groove_->refresh();
 }
 
 float ArrangementView::trackHeight(doc::TrackId id) const noexcept {

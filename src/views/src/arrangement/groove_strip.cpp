@@ -55,7 +55,7 @@ bool GrooveStrip::openOn(doc::TrackId target, Ticks start) {
   target_ = target;
   start_ = start;
   setOpen(true);
-  refreshWidgets();
+  refresh();
   return true;
 }
 
@@ -207,7 +207,7 @@ bool GrooveStrip::commit(const doc::GrooveRegion& r, std::string_view what) {
     ctx.setStatus(std::string(what) + ": " + s.error().message);
     return false;
   }
-  refreshWidgets();
+  refresh();
   return true;
 }
 
@@ -339,7 +339,7 @@ void GrooveStrip::endGesture(bool commitIt) {
       (void)commit(r, g.label);  // the store was busy during the gesture: one plain step now
     }
   }
-  refreshWidgets();
+  refresh();
 }
 
 // --- sync --------------------------------------------------------------------------------------------------------
@@ -358,7 +358,7 @@ void GrooveStrip::syncEditor(float uiScale) {
   editor.setRanges(std::span<const groove::CycleRange>(&r, n));
 }
 
-void GrooveStrip::refreshWidgets() {
+void GrooveStrip::refresh() {
   if (header_) header_->refresh();
   if (lane_) lane_->markDirty();
 }
@@ -369,7 +369,7 @@ void GrooveStrip::afterDocumentChange() {
     close();
     return;
   }
-  refreshWidgets();
+  refresh();
 }
 
 // --- the lane ----------------------------------------------------------------------------------------------------

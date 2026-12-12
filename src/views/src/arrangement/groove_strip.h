@@ -105,6 +105,8 @@ public:
   bool inRuler(const doc::GrooveRegion& r) const;
   // A document change: the strip closes when its region is gone; the header and lane repaint.
   void afterDocumentChange();
+  // The header's chips and the lane again (the selected tracks changed: the target choices).
+  void refresh();
 
 private:
   const doc::GrooveRegion* find(doc::TrackId target, Ticks start) const noexcept;
@@ -113,7 +115,6 @@ private:
   // Dispatches `e` as one undo step, the key moved to r's (restored on failure).
   bool commit(const doc::GrooveRegion& r, std::string_view what);
   void setOpen(bool on);
-  void refreshWidgets();
   int64_t gridDivisions(Ticks period, Ticks at) const noexcept;
 
   ArrangementView& view_;
