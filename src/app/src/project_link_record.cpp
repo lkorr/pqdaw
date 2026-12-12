@@ -504,8 +504,8 @@ void ProjectLink::finishRecording() {  // UI thread
             start = passStart[k];
           }
           if (start >= passEnd[k]) continue;
-          // GR.2 / GR.6: starts are snapped by the document after the inverses of the groove regions and (overdub) the
-          // host clip groove (RecordedTrack::quantize), so a swung played note lands on the written grid.
+          // GR.6: starts are snapped by the document after the inverse of the track's groove
+          // (RecordedTrack::quantize), so a swung played note lands on the written grid.
           const tuning::PitchId pitch = doc::playedIdentity(n.pitch.id, n.bendCents);  // M6 review M4 / M5
           doc::Note note;
           note.start = start - passStart[k];

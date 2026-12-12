@@ -1,14 +1,17 @@
-// GR.8 / GR.11: the arrangement's groove strip (docs/plans/GR.md "GR.8", "GR.11"), driven through the real window
-// dispatch: a time selection's Groove chip adds one region per selected track (none: the song; one undo step) and opens
-// the strip on them — inline above the track's row for one track, under the ruler for several (the other rows dimmed);
-// a node drag (snap, one undo step, Esc) and the header values edit every region of the set alike; Ctrl-clicked headers
-// keep the time selection; Esc closes; a bracket in the ruler opens its one region above its track; Delete removes the
-// set; undo closes a strip whose regions went; the `arrangement-groove` / `arrangement-groove-track` goldens.
+// GR.8 / GR.11 / GR.12: the arrangement's groove strip (docs/plans/GR.md "GR.8", "GR.11", "Round 3"), driven through
+// the real window dispatch: a time selection's Groove chip adds one section per selected track (a selected group = it
+// and every track inside it; no track selected: refused with a reason; one undo step) and opens the strip on them —
+// inline above the track's row for one track, under the ruler for several (the other rows dimmed); a node drag (snap,
+// one undo step, Esc) and the header values edit every section of the set alike; Ctrl-clicked headers keep the time
+// selection; Esc closes; a bracket in the ruler opens its one section above its track; Delete removes the set; undo
+// closes a strip whose sections went; the `arrangement-groove` / `arrangement-groove-track` goldens.
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <string>
+#include <vector>
 
 #include "pq/document/commands.h"
 #include "pq/document/edit_ops.h"
@@ -439,26 +442,66 @@ TEST_CASE("groove strip: a bracket opens its one region above its track; opening
   CHECK(f.regions().front().target == f.trackId("Drums"));
 }
 
-TEST_CASE("groove strip: no track selected: one song region, the strip under the ruler, nothing dimmed") {
+TEST_CASE("groove strip: no track selected: the chip refuses with a reason (a groove belongs to a track)") {
   Fixture f;
   f.selectRange();
   ArrangementView::Selection s = f.arr->selection();
   s.tracks.clear();
   f.arr->setSelection(s);
   f.d.step();
+  const size_t h0 = f.history();
   f.clickChip();
-  REQUIRE(f.arr->grooveStripOpen());
-  REQUIRE(f.regions().size() == 1);
-  CHECK(f.regions().front().song());
-  CHECK_FALSE(f.arr->grooveStrip().inlined());
-  CHECK_FALSE(f.arr->grooveStrip().dimming());
-  CHECK(dynamic_cast<Label*>(f.d.find(f.chip("target")))->text() == "Song");
+  CHECK_FALSE(f.arr->grooveStripOpen());
+  CHECK(f.regions().empty());
+  CHECK(f.history() == h0);
+  CHECK(f.ctx.status().find("Groove: select the tracks") != std::string::npos);
 }
 
-TEST_CASE("groove regions: a track's display warp is the nearest target's per time range (track > groups > song)") {
+TEST_CASE("groove strip: a selected group stands for itself and every track inside it (one section each, one undo step)") {
   Fixture f;
-  // Strings sits in Pads in Keys; Piano in Keys. Song: off-beats at 2/3 over bars 1–8; Keys: at 1/4 over bars 3–4;
-  // Strings: at 3/4 over bar 4.
+  // Keys holds Piano and Pads; Pads holds Strings.
+  const doc::TrackId keys = f.trackId("Keys");
+  std::vector<doc::TrackId> want{keys};
+  struct Inside {
+    std::vector<doc::TrackId>& out;
+    void operator()(const doc::Track& t) {
+      for (const doc::TrackPtr& c : t.children) {
+        out.push_back(c->id);
+        (*this)(*c);
+      }
+    }
+  } inside{want};
+  inside(*doc::findTrackPtr(*f.ctx.doc(), keys));
+  REQUIRE(want.size() >= 3);
+  REQUIRE(std::find(want.begin(), want.end(), f.trackId("Strings")) != want.end());
+  f.selectRange();
+  ArrangementView::Selection s = f.arr->selection();
+  s.tracks = {keys};
+  f.arr->setSelection(s);
+  f.d.step();
+  const size_t h0 = f.history();
+  f.clickChip();
+  REQUIRE(f.arr->grooveStripOpen());
+  CHECK(f.history() == h0 + 1);
+  REQUIRE(f.regions().size() == want.size());
+  for (const doc::TrackId t : want) {
+    CAPTURE(t.value);
+    CHECK(f.regionOf(t).range.end == 5 * kBar);
+  }
+  const GrooveStrip& gs = f.arr->grooveStrip();
+  CHECK_FALSE(gs.inlined());
+  CHECK(dynamic_cast<Label*>(f.d.find(f.chip("target")))->text() == std::to_string(want.size()) + " tracks");
+  CHECK_FALSE(gs.dimsRow(f.arr->rows(), f.row("Keys")));
+  CHECK_FALSE(gs.dimsRow(f.arr->rows(), f.row("Piano")));
+  CHECK_FALSE(gs.dimsRow(f.arr->rows(), f.row("Strings")));
+  CHECK(gs.dimsRow(f.arr->rows(), f.row("Drums")));
+  CHECK(gs.dimsRow(f.arr->rows(), f.row("Bass")));
+}
+
+TEST_CASE("groove sections: a track's display warp is its own sections only (nothing inherited from its groups)") {
+  Fixture f;
+  // Strings sits in Pads in Keys; Piano in Keys. Keys: off-beats at 1/4 over bars 3–4; Strings: at 3/4 over bar 4;
+  // Bass: at 2/3 over bars 1–8.
   const doc::TrackId keys = f.trackId("Keys"), strings = f.trackId("Strings"), piano = f.trackId("Piano"), bass = f.trackId("Bass");
   auto add = [&](doc::TrackId target, Ticks a, Ticks b, double swing) {
     doc::GrooveRegion r;
@@ -469,7 +512,7 @@ TEST_CASE("groove regions: a track's display warp is the nearest target's per ti
     REQUIRE(e.ok());
     REQUIRE(f.ctx.store().dispatch(e->command).ok());
   };
-  add({}, 0, 8 * kBar, 1.0 / 3.0);
+  add(bass, 0, 8 * kBar, 1.0 / 3.0);
   add(keys, 2 * kBar, 4 * kBar, -0.5);
   add(strings, 3 * kBar, 4 * kBar, 0.5);
   auto offBeat = [&](doc::TrackId t, Ticks bar) {
@@ -477,22 +520,22 @@ TEST_CASE("groove regions: a track's display warp is the nearest target's per ti
     (void)w.update(*f.ctx.doc(), t);
     return w.warp().fwd(bar * kBar + kQ / 2) - bar * kBar;
   };
-  CHECK(offBeat(strings, 0) == 2 * kQ / 3);  // the song's
-  CHECK(offBeat(strings, 2) == kQ / 4);      // Keys' (two levels up)
   CHECK(offBeat(strings, 3) == 3 * kQ / 4);  // its own
-  CHECK(offBeat(strings, 5) == 2 * kQ / 3);  // the song's again, in its phase
-  CHECK(offBeat(piano, 3) == kQ / 4);        // Keys' (Strings' is not Piano's)
-  CHECK(offBeat(bass, 3) == 2 * kQ / 3);     // outside Keys: the song's
-  CHECK(offBeat(bass, 9) == kQ / 2);         // past every region: straight
-  // update() recompiles only when the regions or the track's groups changed (not on any other document change).
+  CHECK(offBeat(strings, 2) == kQ / 2);      // Keys' section does not reach it
+  CHECK(offBeat(strings, 0) == kQ / 2);
+  CHECK(offBeat(piano, 3) == kQ / 2);        // nor Piano
+  CHECK(offBeat(keys, 2) == kQ / 4);         // the group's own lane
+  CHECK(offBeat(bass, 3) == 2 * kQ / 3);
+  CHECK(offBeat(bass, 9) == kQ / 2);         // past its section: straight
+  // update() recompiles only when the sections changed (not on any other document change).
   TrackRegionWarp w;
-  CHECK(w.update(*f.ctx.doc(), piano));
-  CHECK_FALSE(w.update(*f.ctx.doc(), piano));
+  CHECK(w.update(*f.ctx.doc(), bass));
+  CHECK_FALSE(w.update(*f.ctx.doc(), bass));
   REQUIRE(f.ctx.store().dispatch(doc::AddLocator{{f.ctx.store().ids().locator(), 2 * kBar, "Here"}}).ok());
-  CHECK_FALSE(w.update(*f.ctx.doc(), piano));
-  add(keys, 5 * kBar, 6 * kBar, 0.5);
-  CHECK(w.update(*f.ctx.doc(), piano));
-  CHECK(w.warp().fwd(5 * kBar + kQ / 2) - 5 * kBar == 3 * kQ / 4);
+  CHECK_FALSE(w.update(*f.ctx.doc(), bass));
+  add(bass, 9 * kBar, 10 * kBar, 0.5);
+  CHECK(w.update(*f.ctx.doc(), bass));
+  CHECK(w.warp().fwd(9 * kBar + kQ / 2) - 9 * kBar == 3 * kQ / 4);
 }
 
 namespace {

@@ -508,9 +508,9 @@ TEST_CASE("note stage render (AP.8b, review L14): golden pianoroll-arp-preview �
 // GR.6: the groove regions play in the offline render as in playback (the track's note warp in its private Timeline),
 // and Flatten stores what played at its written ticks (R⁻¹), so the flattened clip — played through the same region —
 // sounds as the devices did.
-TEST_CASE("GR.6 note stage render: a song groove region plays offline as in playback; Flatten round-trips through R⁻¹") {
+TEST_CASE("GR.6 note stage render: the track's groove plays offline as in playback; Flatten round-trips through R⁻¹") {
   Rig r({7, 0, 4}, 8 * kQ, kQ / 2);  // the chord on the off-beat: swung to 2/3 of the beat
-  REQUIRE(r.store.dispatch(SetGrooveRegions{{GrooveRegion{{0, 8 * kQ}, grooveSwing(grooveDivide(kQ, 2), 1.0 / 3.0), {}}}}).ok());
+  REQUIRE(r.store.dispatch(SetGrooveRegions{{GrooveRegion{{0, 8 * kQ}, grooveSwing(grooveDivide(kQ, 2), 1.0 / 3.0), r.track}}}).ok());
   checkConfig(r);  // the engine's events == the offline render's
   const app::TrackNoteRender off = offline(r);
   SampleTime first = -1;
@@ -523,8 +523,7 @@ TEST_CASE("GR.6 note stage render: a song groove region plays offline as in play
 
 // GR.10: the arpeggiator makes its grid on written ticks and plays them through the track's region warp R (note_stage.h
 // "Clock"): a 1/16 arp under a 16th-swing region plays swung sixteenths, in playback and in the offline render alike,
-// and Flatten (which stores R⁻¹) round-trips. The clip groove G of the playing clip is not applied to the arp's grid
-// (QUESTIONS Q?-GR.10-a): an arp from a grooved clip follows R only.
+// and Flatten (which stores R⁻¹) round-trips.
 namespace {
 
 std::vector<SampleTime> stageOnsets(const app::TrackNoteRender& off, SampleTime until) {
@@ -546,7 +545,7 @@ SampleTime sixteenth(int64_t k, bool swung) { return swung && (k & 1) != 0 ? (k 
 
 TEST_CASE("GR.10 note stage render: a 1/16 arp under a 16th-swing region plays swung 16ths (engine == offline); Flatten round-trips") {
   Rig r;
-  REQUIRE(r.store.dispatch(SetGrooveRegions{{GrooveRegion{{0, 8 * kQ}, sixteenthSwing(), {}}}}).ok());
+  REQUIRE(r.store.dispatch(SetGrooveRegions{{GrooveRegion{{0, 8 * kQ}, sixteenthSwing(), r.track}}}).ok());
   checkConfig(r);  // the engine's events == the offline render's
   const std::vector<SampleTime> on = stageOnsets(offline(r), barsSamples(2));
   REQUIRE(on.size() == 32);
@@ -557,17 +556,3 @@ TEST_CASE("GR.10 note stage render: a 1/16 arp under a 16th-swing region plays s
   flattenRoundTrip(r, true);
 }
 
-TEST_CASE("GR.10 note stage render: an arp from a grooved clip follows the region warp only (the clip groove moves its source notes)") {
-  Rig r({7, 0, 4}, 8 * kQ, 0);
-  r.edit(ops::setClipGroove(r.doc(), ClipRef{r.track, r.clip}, grooveSwing(grooveDivide(kQ, 2), 1.0 / 3.0)));
-  {
-    const std::vector<SampleTime> on = stageOnsets(offline(r), barsSamples(2));
-    REQUIRE(on.size() == 32);
-    for (size_t k = 0; k < on.size(); ++k) CHECK(on[k] == sixteenth(static_cast<int64_t>(k), false));
-  }
-  REQUIRE(r.store.dispatch(SetGrooveRegions{{GrooveRegion{{0, 8 * kQ}, sixteenthSwing(), {}}}}).ok());
-  checkConfig(r);
-  const std::vector<SampleTime> on = stageOnsets(offline(r), barsSamples(2));
-  REQUIRE(on.size() == 32);
-  for (size_t k = 0; k < on.size(); ++k) CHECK(on[k] == sixteenth(static_cast<int64_t>(k), true));
-}

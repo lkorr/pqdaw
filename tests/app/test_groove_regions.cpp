@@ -1,8 +1,9 @@
-// GR.6 (docs/plans/GR.md "GR.6"; pq/document/region_groove.h): groove regions through ProjectLink. The link compiles
-// Timeline::grooveRegions into per-track warps (nearest target per time range) and publishes them in the SequenceImage:
-// the events a track's slot hands its voices (Engine::setEventProbe) move to R(written tick). A region edit re-lowers
-// nothing (no clip lowering, no graph compile): only the warps and the image. Automation warps per lane owner (a track
-// of the image, a group through SequenceBuildOptions::laneWarps, the song).
+// GR.6 / GR.12 (docs/plans/GR.md "GR.6", "Round 3"; pq/document/region_groove.h): the tracks' grooves through
+// ProjectLink. The link compiles Timeline::grooveRegions (each a section of ONE track's groove lane) into per-track
+// warps and publishes them in the SequenceImage: the events a track's slot hands its voices (Engine::setEventProbe)
+// move to R(written tick). A section edit re-lowers nothing (no clip lowering, no graph compile): only the warps and
+// the image. Automation warps per lane owner (a track of the image, a group through SequenceBuildOptions::laneWarps);
+// nothing is inherited and there is no song-wide groove.
 #include <doctest/doctest.h>
 
 #include <memory>
@@ -89,15 +90,15 @@ using Onsets = std::vector<SampleTime>;
 
 }  // namespace
 
-TEST_CASE("GR.6 link: a song region swings every track; a track region overrides it there; a group's reaches its children") {
+TEST_CASE("GR.12 link: a track's sections swing that track alone; a group's warp only the group's own lanes") {
   Song s;
   CHECK(s.onsets({s.a, s.b}) == std::vector<Onsets>{{0, 12000}, {0, 12000}});
   const app::LinkStats st = s.link->stats();
 
-  // The song's swing, notes only: both tracks; the automation warps stay straight.
-  s.regions({GrooveRegion{{0, 4 * P}, swing8(), {}, false}});
-  CHECK(s.onsets({s.a, s.b}) == std::vector<Onsets>{{0, 16000}, {0, 16000}});
-  // A region edit: no clip or track lowered again, no graph compile; one region compile, the image republished.
+  // A's swing, notes only: A alone; the automation warps stay straight.
+  s.regions({GrooveRegion{{0, 4 * P}, swing8(), s.a, false}});
+  CHECK(s.onsets({s.a, s.b}) == std::vector<Onsets>{{0, 16000}, {0, 12000}});
+  // A section edit: no clip or track lowered again, no graph compile; one warp compile, the image republished.
   CHECK(s.link->stats().trackLowerings == st.trackLowerings);
   CHECK(s.link->stats().clipLowerings == st.clipLowerings);
   CHECK(s.link->stats().compiles == st.compiles);
@@ -105,18 +106,18 @@ TEST_CASE("GR.6 link: a song region swings every track; a track region overrides
   CHECK(s.link->stats().sequencePublishes > st.sequencePublishes);
   CHECK(s.image().hasNoteWarps());
   CHECK(s.image().automationWarpOf(s.a.value).identity());
-  CHECK(s.image().automationWarpOf(engine::kSongWarpTrack).identity());
+  CHECK(s.image().automationWarpOf(engine::kNoWarpTrack).identity());
 
-  // B's own region (later) wins on B over the song's; A keeps the song's. Automation now follows the song's.
-  s.regions({GrooveRegion{{0, 4 * P}, swing8(), {}}, GrooveRegion{{0, 2 * P}, late8(), s.b}});
+  // Each track its own groove; automation follows A's now. A lane without a home track stays straight.
+  s.regions({GrooveRegion{{0, 4 * P}, swing8(), s.a}, GrooveRegion{{0, 2 * P}, late8(), s.b}});
   CHECK(s.onsets({s.a, s.b}) == std::vector<Onsets>{{0, 16000}, {0, 18000}});
   CHECK(s.image().automationWarpOf(s.a.value).fwd(P / 2) == 2 * P / 3);
   CHECK(s.image().automationWarpOf(s.b.value).fwd(P / 2) == 3 * P / 4);
-  CHECK(s.image().automationWarpOf(engine::kSongWarpTrack).fwd(P / 2) == 2 * P / 3);
+  CHECK(s.image().automationWarpOf(engine::kNoWarpTrack).identity());
   CHECK(s.link->stats().compiles == st.compiles);
 
-  // A into a group G; only G has a region: A follows it, B plays straight. G's own lanes follow its warp (G is not a
-  // track of the sequence image: SequenceBuildOptions::laneWarps).
+  // A into a group G; only G has a section: neither track moves (nothing is inherited). G's own lanes follow its
+  // warp (G is not a track of the sequence image: SequenceBuildOptions::laneWarps).
   auto g = ops::groupTracks(s.doc(), s.store.ids(), std::vector<TrackId>{s.a}, "G");
   REQUIRE(g.ok());
   REQUIRE(s.store.dispatch(g->command).ok());
@@ -127,10 +128,11 @@ TEST_CASE("GR.6 link: a song region swings every track; a track region overrides
   });
   REQUIRE(group.valid());
   s.regions({GrooveRegion{{0, 4 * P}, late8(), group}});
-  CHECK(s.onsets({s.a, s.b}) == std::vector<Onsets>{{0, 18000}, {0, 12000}});
+  CHECK(s.onsets({s.a, s.b}) == std::vector<Onsets>{{0, 12000}, {0, 12000}});
   CHECK(s.image().automationWarpOf(group.value).fwd(P / 2) == 3 * P / 4);
+  CHECK(s.image().automationWarpOf(s.a.value).identity());
   CHECK(s.image().automationWarpOf(s.b.value).identity());
-  // No regions: straight again.
+  // No sections: straight again.
   s.regions({});
   CHECK(s.onsets({s.a, s.b}) == std::vector<Onsets>{{0, 12000}, {0, 12000}});
   CHECK_FALSE(s.image().hasNoteWarps());

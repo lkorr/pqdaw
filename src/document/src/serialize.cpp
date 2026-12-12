@@ -401,10 +401,8 @@ private:
         w_.integer(r.range.start);
         w_.key("end");
         w_.integer(r.range.end);
-        if (r.target.valid()) {
-          w_.key("target");
-          w_.integer(r.target.value);
-        }
+        w_.key("target");
+        w_.integer(r.target.value);
         if (!r.warpsAutomation) {
           w_.key("warpsAutomation");
           w_.boolean(false);
@@ -1322,10 +1320,6 @@ private:
     if (c.written && !c.written->empty()) notesWritten(PathSeg(&at, "written"), *c.written);
     if (c.curves && !c.curves->empty()) noteCurves(PathSeg(&at, "curves"), *c.curves);
     if (c.converted && !c.converted->empty()) notesConverted(PathSeg(&at, "converted"), *c.converted);  // VP.1
-    if (c.groove.period != 0) {  // GR.2: written only when set
-      w_.key("groove");
-      groove(PathSeg(&at, "groove"), c.groove);
-    }
     w_.endObject();
   }
 
@@ -2206,7 +2200,7 @@ private:
             if (q == 3) g.warpsAutomation = r_.readBool(f);
             if (q == 4) g.groove = groove(f);
           }
-          pm.require({0, 1, 4});
+          pm.require({0, 1, 2, 4});  // GR.12: a section always names its track
           checkAt(el, pm.start(), detail::checkGrooveRegion(g));
           t->grooveRegions.push_back(std::move(g));
         }
@@ -3647,9 +3641,9 @@ private:
         "active", "notes",   "fundamental",
         "kind",   "sample",  "warp",   "contentStartFrame", "seconds", "sourceBpm", "gainDb", "transpose",
         "detuneCents", "reverse", "fadeIn", "fadeOut", "crossfadeIn", "markers", "warpParams", "take", "noEdgeFade",
-        "groups", "written", "curves", "mode", "converted", "groove"};
+        "groups", "written", "curves", "mode", "converted"};
     enum { kKind = 12, kSample, kWarp, kFrame, kSeconds, kBpm, kGain, kTranspose, kDetune, kReverse, kFadeIn, kFadeOut, kXfade,
-           kMarkers, kWarpParams, kTake, kNoEdgeFade, kGroups, kWritten, kCurves, kMode, kConverted, kGroove };
+           kMarkers, kWarpParams, kTake, kNoEdgeFade, kGroups, kWritten, kCurves, kMode, kConverted };
     size_t jiStart = 0;
     LaneId take;  // T6.1: the slot's provenance (either kind)
     NoteClip note;  // the fields both kinds have are read into it (T5.x-perf-audio: on the stack, not the heap)
@@ -3697,7 +3691,6 @@ private:
           break;
         }
         case kMode: c->mode = static_cast<NoteClipMode>(name(f, kClipModeNames, "clip mode")); break;  // VP.1
-        case kGroove: c->groove = groove(f); break;  // GR.2
         case kConverted: {  // VP.1
           const size_t start = r_.pos();
           NoteConvertedList list = notesConverted(f);
@@ -3765,7 +3758,7 @@ private:
       return ClipSlot{id, std::make_shared<const NoteClip>(std::move(note)), nullptr, take};
     }
     for (int k : {7, 10, 11, static_cast<int>(kGroups), static_cast<int>(kWritten), static_cast<int>(kCurves),
-                  static_cast<int>(kMode), static_cast<int>(kConverted), static_cast<int>(kGroove)})
+                  static_cast<int>(kMode), static_cast<int>(kConverted)})
       if (m.has(k)) json::fail(PathSeg(&at, K[static_cast<size_t>(k)]), "only note clips have this key");
     m.require({0, 1, 2, 3, 4, 5, 6, 8, 9, kKind, kSample, kWarp, kFrame, kSeconds, kBpm, kGain, kTranspose, kDetune,
                kReverse, kFadeIn, kFadeOut, kXfade});

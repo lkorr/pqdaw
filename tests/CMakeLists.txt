@@ -136,8 +136,7 @@ pq_add_test(pq_tests_playback PERF SHARDS 4  # T5.12: the 60-s clip render (perf
     app/test_playback_semantics.cpp
     app/test_tuning_playback.cpp
     app/test_ji_playback.cpp  # T7.3 / T7.13: note curves, bends and JI groups (warps) play (lowering), chase
-    app/test_groove_lowering.cpp  # GR.3: clip grooves lowered (notes, curve points, loop rule), re-lowered on edit
-    app/test_groove_regions.cpp  # GR.6: groove regions through the link (nearest target, re-lowers nothing, automation owners)
+    app/test_groove_regions.cpp  # GR.6 / GR.12: track grooves through the link (own sections only, re-lowers nothing, automation owners)
     app/test_live_jit.cpp
     app/test_tuning_coverage.cpp
     app/test_jit_aot.cpp
@@ -273,7 +272,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_shell_affordances.cpp  # T4.16a: cursors of the shell, headers, mixer, tunings, prefs, MOS wheel; wheel; typed tempo
     views/test_arrangement.cpp
     views/test_arrangement_editing.cpp
-    views/test_arrangement_groove.cpp  # GR.8 / GR.11: the groove strip (chip, region per track, inline / top, dimming, node drag, swing, automation, bracket, delete; real dispatch), goldens
+    views/test_arrangement_groove.cpp  # GR.8 / GR.11: the groove strip (chip, section per track, no track = refused, inline / top, dimming, node drag, swing, automation, bracket, delete; real dispatch), goldens
     views/test_arrangement_tiles.cpp
     views/test_arrangement_audio.cpp  # T5.6: audio clips in the arrangement, the audio clip view, goldens, perf
     views/test_takes.cpp  # T6.10: take lanes and comping (real dispatch: swipe, click, Up / Down, audition, delete, fold; notes), goldens, perf
@@ -287,7 +286,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_curve_render.cpp  # bug-curve-render: moving notes drawn cleanly at every zoom (roll paths in device px, vibrato bands, AA clip previews), goldens
     views/test_piano_roll_keyed.cpp  # VP.2: the keyed 128-key roll of a MIDI clip (Hz | MIDI switch, draw / move / detune by keys, undo; real dispatch), golden
     views/test_piano_roll_vibrato.cpp  # T7.14: vibrato by dragging (the ~ grip, the envelope's corners; real dispatch), the path cache, golden
-    views/test_piano_roll_groove.cpp  # GR.7: the Groove lane (V / C / G selector, node drag, swing, Commit, note drag on a grooved clip; real dispatch), golden
+    views/test_piano_roll_groove.cpp  # GR.7: the Groove lane (V / C / G selector, the track's section under the clip: draft, node drag, swing, Reset, note drag; real dispatch), golden
     views/test_piano_roll_playhead.cpp  # bug-roll-playhead: the transport's playhead in clip time, the ruler's scrub area, Follow (real dispatch), golden
     views/test_piano_roll_help.cpp  # KB.help: the ? button and the help panel (real dispatch: open / close, keys, scroll, keys from the loaded keymap), goldens
     views/test_macro_mode.cpp  # T8.1: macro mode (real dispatch: toggle chord, layers, the just-from-a-JI-note rule, pointer anchor, lock, undo ring, presets, the trainer's BFS fixture), goldens
@@ -673,8 +672,8 @@ pq_add_test(pq_tests_document PERF  # FD.8: a chip's op + dispatch at 16 lanes (
   SOURCES
     document/test_note_seq.cpp
     document/test_groove.cpp  # GR.1: groove generators (divide, swing, resample, reset), validation, compile
-    document/test_groove_edit.cpp  # GR.2: clip groove / regions: commands, ops, bake, files, recording, MIDI export
-    document/test_region_groove.cpp  # GR.6: regions → per-track warps (nearest target per range), recording inverse, MIDI export
+    document/test_groove_edit.cpp  # GR.2 / GR.12: groove sections: command, ops (add / trim / delete / several tracks), files
+    document/test_region_groove.cpp  # GR.6 / GR.12: sections → per-track warps (own sections only), recording inverse, MIDI export
     document/test_reset_module.cpp  # RD.1
     document/test_commands.cpp
     document/test_store.cpp

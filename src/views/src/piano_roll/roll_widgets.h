@@ -30,8 +30,6 @@ inline constexpr float kBraceHeight = 13.0f;  // top strip of the ruler: loop br
 // bug-paused-playhead (user 2026-11-15, Live's scrub area): the strip under the brace, above the bar numbers: a press
 // plays from there (playing: jumps), a drag scrubs. The numbers row under it zooms (↕) and scrolls (↔).
 inline constexpr float kScrubHeight = 7.0f;
-inline constexpr float kRegionBadgeWidth = 84.0f;  // GR.8: the ruler's "Region groove" badge (logical px)
-inline constexpr const char* kRegionBadgeText = "Region groove";
 inline constexpr float kLaneHeight = 72.0f;
 inline constexpr float kGrooveLaneHeight = 130.0f;  // GR.7: the Groove lane (its header holds the groove's controls)
 inline constexpr float kEdgeGrab = 4.0f;      // note edge resize zone
@@ -85,9 +83,6 @@ private:
 
 class RulerWidget : public ui::Control {
 public:
-  // GR.8: the "Region groove" badge (device px; empty when the ruler is too narrow), shown while a groove region applies
-  // to the clip's track (RollState::regionWarped).
-  ui::IRect regionBadgeRect() const;
   explicit RulerWidget(RollState& s);
   void paint(ui::PaintContext& ctx) override;
   bool onPointer(const ui::PointerEvent& e) override;
@@ -173,7 +168,7 @@ private:
 ui::MenuItem rowLabelsMenu(RollState& s);
 
 // The lane's header: its title, the Velocity / Chance / Groove selector (GR.7: three latching toggles, one lit), and
-// in Groove mode the groove's controls — period (Beat / Bar / 2 Bars), divisions, amount, swing, Reset, Commit
+// in Groove mode the groove's controls — period (Beat / Bar / 2 Bars), divisions, amount, swing, Reset
 // (RollState "GR.7"; each a groove gesture or one undo step).
 class LaneHeaderWidget : public ui::Widget {
 public:
@@ -192,7 +187,6 @@ private:
   ui::DragBox* amount_ = nullptr;
   ui::Fader* swing_ = nullptr;
   ui::Button* reset_ = nullptr;
-  ui::Button* commit_ = nullptr;
 };
 
 // GR.7: the Groove lane (groove_editor.h's look over the clip's played region): drag a node sideways to move where its

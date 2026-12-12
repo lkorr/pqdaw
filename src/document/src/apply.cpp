@@ -1167,10 +1167,6 @@ Res apply_(const Snapshot& s, const SetClipFundamental& c, ChangeSet& cs) {
   return editClipHeader(s, c.clip, cs, kChangeMeta, [&](NoteClip& n) { n.fundamental = c.fundamental; });
 }
 
-Res apply_(const Snapshot& s, const SetClipGroove& c, ChangeSet& cs) {  // GR.2
-  Groove g = normalizeGroove(c.groove);
-  return editClipHeader(s, c.clip, cs, kChangeSequence, [&](NoteClip& n) { n.groove = std::move(g); });
-}
 
 Res apply_(const Snapshot& s, const SetClipActive& c, ChangeSet& cs) {
   return editEither(s, c.clip, cs, kChangeSequence, [&](auto& n) { n.active = c.active; });
@@ -1749,13 +1745,13 @@ Res apply_(const Snapshot& s, const SetTempoMap& c, ChangeSet& cs) {
   return Snapshot(std::move(np));
 }
 
-// GR.2: the whole region list. Its targets (old and new) are the touched tracks; a Song region touches none by id.
+// GR.2: the whole section list. Its tracks (old and new) are the touched tracks.
 void markGrooveRegions(const std::vector<GrooveRegion>& a, const std::vector<GrooveRegion>& b, ChangeSet& cs) {
   cs.mark(kChangeSequence);
   cs.mark(kChangeAutomation);
   for (const auto* l : {&a, &b})
     for (const GrooveRegion& r : *l)
-      if (r.target.valid()) cs.tracks.push_back(r.target);
+      cs.tracks.push_back(r.target);
 }
 
 Res apply_(const Snapshot& s, const SetGrooveRegions& c, ChangeSet& cs) {
@@ -3032,7 +3028,7 @@ constexpr std::array<std::string_view, std::variant_size_v<CommandVariant>> kLab
     "Clip Colour", "Clip Signature", "Activate Clip", "Clip Fundamental", "Edit Audio Clip", "Add Sample",
     "Delete Sample", "Edit Sample",
     "Add Notes", "Delete Notes", "Edit Notes", "Move Note", "Resize Note", "Note Property",
-    "JI Groups", "Written Pitches", "Note Curve", "Note Curves", "Clip Mode", "Clip Groove",
+    "JI Groups", "Written Pitches", "Note Curve", "Note Curves", "Clip Mode",
     "Add Automation Lane", "Delete Automation Lane", "Add Breakpoints", "Delete Breakpoints", "Edit Breakpoints",
     "Tempo", "Time Signature", "Loop", "Add Locator", "Delete Locator", "Edit Locator", "Groove Regions",
     "Add Tuning", "Delete Tuning", "Rename Tuning", "Tuning Colour", "Edit Tuning", "Tuning Parameter",
@@ -3357,7 +3353,7 @@ Snapshot finishCrossfades(const Snapshot& s, ChangeSet& cs) {
 // removed track or group, an ungrouped group). Free while the project has no track region.
 Snapshot finishGrooveRegions(const Snapshot& s, ChangeSet& cs) {
   const std::vector<GrooveRegion>& regions = s->timeline->grooveRegions;
-  const auto gone = [&](const GrooveRegion& r) { return r.target.valid() && !findTrack(*s, r.target); };
+  const auto gone = [&](const GrooveRegion& r) { return !findTrack(*s, r.target); };
   if (std::none_of(regions.begin(), regions.end(), gone)) return s;
   Timeline tl = *s->timeline;
   std::erase_if(tl.grooveRegions, gone);

@@ -9,7 +9,6 @@
 #include <utility>
 
 #include "edit_common.h"
-#include "pq/document/clip_groove.h"
 #include "pq/document/clip_time.h"
 #include "pq/document/input_map.h"
 #include "pq/document/midi_file.h"
@@ -117,7 +116,7 @@ Result<std::vector<uint8_t>> exportMidi(const Project& p, std::span<const ClipRe
 
   // 1. The notes as they play, keyed by mode.
   std::vector<OutNote> notes;
-  const RegionWarps regions = opt.grooves ? RegionWarps(p) : RegionWarps();  // GR.6
+  const RegionWarps regions = opt.grooves ? RegionWarps(p) : RegionWarps();  // GR.6 / GR.12: the track grooves
   for (uint32_t ci = 0; ci < found.size(); ++ci) {
     const NoteClip& c = *found[ci].f.clip;
     const TimeWarp region = regions.noteWarp(clips[ci].track);
@@ -139,19 +138,11 @@ Result<std::vector<uint8_t>> exportMidi(const Project& p, std::span<const ClipRe
     std::vector<const Note*> order;  // the clip's note order (start, id) = cp.notes' order
     order.reserve(c.notes.size());
     for (const Note& n : c.notes) order.push_back(&n);
-    // GR.3: where each note plays (its clip groove applied: clip_groove.h; monotone, so the order holds).
-    std::vector<WarpedSpan> at(order.size());
-    {
-      const ClipGrooveWarp warp = opt.grooves ? ClipGrooveWarp(c) : ClipGrooveWarp();
-      WarpCursor wc;
-      for (size_t i = 0; i < order.size(); ++i) at[i] = warpNoteSpan(warp.warp(), order[i]->start, order[i]->length, wc);
-    }
     forEachClipSegment(c, c.start, clipEnd(c), [&](const ClipSegment& seg) {
-      const auto first = std::lower_bound(at.begin(), at.end(), seg.contentFrom,
-                                          [](const WarpedSpan& w, Ticks t) { return w.start < t; });
-      for (auto it = order.begin() + (first - at.begin()); it != order.end() && at[static_cast<size_t>(it - order.begin())].start < seg.contentTo; ++it) {
+      const auto first = std::lower_bound(order.begin(), order.end(), seg.contentFrom,
+                                          [](const Note* n, Ticks t) { return n->start < t; });
+      for (auto it = first; it != order.end() && (*it)->start < seg.contentTo; ++it) {
         const Note& n = **it;
-        const WarpedSpan& w = at[static_cast<size_t>(it - order.begin())];
         if (!n.enabled()) continue;
         const NotePitch& np = cp.notes[static_cast<size_t>(it - order.begin())];
         if (!np.hz || !(*np.hz > 0.0)) {
@@ -193,9 +184,9 @@ Result<std::vector<uint8_t>> exportMidi(const Project& p, std::span<const ClipRe
           ++rep.outOfRange;
           continue;
         }
-        const Ticks on = seg.at + (w.start - seg.contentFrom);
-        const Ticks off = on + std::min(w.length, seg.contentTo - w.start);
-        // GR.6: and its track's groove regions (song ticks; a note warped before the file's origin starts there).
+        const Ticks on = seg.at + (n.start - seg.contentFrom);
+        const Ticks off = on + std::min(std::max<Ticks>(n.length, 1), seg.contentTo - n.start);
+        // GR.6: where its track's groove plays it (song ticks; a note warped before the file's origin starts there).
         const Ticks rOn = std::max(origin, region.fwd(on, rc));
         o.on = fileTick(rOn);
         o.off = std::max(o.on + 1, fileTick(std::max(rOn, region.fwd(off))));

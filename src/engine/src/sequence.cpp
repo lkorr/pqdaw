@@ -7,7 +7,7 @@
 #include <string>
 
 #include "pq/core/clip_time.h"
-#include "pq/engine/automation.h"  // GR.6: kSongWarpTrack
+#include "pq/engine/automation.h"  // GR.6: kNoWarpTrack
 
 namespace pq::engine {
 
@@ -137,10 +137,7 @@ Result<std::unique_ptr<SequenceImage>> SequenceImage::build(std::span<const Trac
   // GR.4 / GR.5: the region warps (views are made from the image's own copy of the pool when asked for).
   const uint32_t warpSpans = options.warps.spanCount();
   auto validRange = [&](WarpRange r) { return r.off <= warpSpans && r.count <= warpSpans - r.off; };
-  if (!validRange(options.songAutomationWarp)) return invalid("song automation warp outside the warp pool");
   img->warps_ = options.warps;
-  img->songAutoWarp_ = options.songAutomationWarp;
-  img->anyAutoWarp_ = options.songAutomationWarp.count != 0;
   img->noteWarps_.reserve(tracks.size());
   img->autoWarps_.reserve(tracks.size());
   img->byId_.reserve(tracks.size());
@@ -323,7 +320,7 @@ uint32_t SequenceImage::trackIndexOf(uint32_t id) const noexcept {  // RT-safe
 }
 
 TimeWarp SequenceImage::automationWarpOf(uint32_t owner) const noexcept {  // RT-safe
-  if (owner == kSongWarpTrack) return songAutomationWarp();
+  if (owner == kNoWarpTrack) return {};
   if (const uint32_t k = trackIndexOf(owner); k < numTracks()) return automationWarp(k);
   const auto it = std::lower_bound(laneWarps_.begin(), laneWarps_.end(), owner,
                                    [](const LaneOwnerWarp& w, uint32_t v) noexcept { return w.owner < v; });

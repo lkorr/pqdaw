@@ -335,26 +335,6 @@ TEST_CASE("time warp: large ticks and the largest period stay exact") {
   CHECK(wm.fwd(wm.inv(M - 1)) >= M - 1);
 }
 
-TEST_CASE("time warp: composition (clip groove then region) and its inverse") {
-  WarpPool pool;
-  const WarpCycleId g = pool.addCycle(12, std::vector<WarpNode>{{6, 9}});
-  const WarpCycleId r = pool.addCycle(10, std::vector<WarpNode>{{3, 1}, {7, 8}});
-  const TimeWarp G = pool.view(pool.addWarp(std::vector<WarpPiece>{{g, 0, 48, 0}}));
-  const TimeWarp R = pool.view(pool.addWarp(std::vector<WarpPiece>{{r, 20, 120, 20}}));
-  const Ticks shift = 37;  // clip placed at song tick 37, pass content 0
-  std::vector<Ticks> f;
-  for (Ticks x = -20; x < 90; ++x) {
-    f.push_back(composeFwd(G, shift, R, x));
-    CHECK(f.back() == R.fwd(G.fwd(x) + shift));
-    if (f.size() > 1) CHECK(f.back() >= f[f.size() - 2]);
-  }
-  for (Ticks y = 30; y < 110; ++y) {
-    Ticks bx = -20;
-    while (f[std::size_t(bx + 20)] < y) ++bx;
-    CHECK(composeInv(G, shift, R, y) == bx);
-  }
-}
-
 TEST_CASE("time warp: segmentAtY is the linear piece through exact knots (GR.5), spanCount") {
   WarpPool pool;
   const Ticks P = kPpq;

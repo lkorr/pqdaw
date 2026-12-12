@@ -143,7 +143,7 @@
 // passes go back that far: M6 review M1) — what the unit's delay lines replay then; before the first wrap since the
 // playback started, at pos − shift as everywhere.
 // GR.5 (groove regions that warp automation): a lane follows the automation warp R of its owner
-// (AutomationLaneDesc::warpTrack: SequenceImage::automationWarp of that track id, or songAutomationWarp), resolved on
+// (AutomationLaneDesc::warpTrack: SequenceImage::automationWarpOf that track id; kNoWarpTrack: straight), resolved on
 // every sequence / automation swap. A warped lane reads its points (unwarped ticks) at R⁻¹ of each sample's song tick
 // — the real-valued inverse on R's linear pieces — so a point at u is reached at R(u). Such a lane is rendered on its
 // own (AutomationRenderer::setSeparate, renderSeparateLane): its run splits at the samples of R's knots and each part

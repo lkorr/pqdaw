@@ -930,7 +930,8 @@ TEST_CASE("arrangement audio (GR.9): a clip under a groove region is drawn as pl
     REQUIRE(f.ctx.store().dispatch(e->command).ok());
   };
   run(doc::ops::setAudioClipWarp(*f.ctx.doc(), std::span<const doc::ClipRef>(&beat, 1), doc::AudioWarp::RePitch, 120.0));
-  doc::GrooveRegion r;  // the song's: 8th swing (the written eighth plays at 2/3 of the beat)
+  doc::GrooveRegion r;  // the track's: 8th swing (the written eighth plays at 2/3 of the beat)
+  r.target = beat.track;
   r.range = {0, 64 * kPpq};
   r.groove.period = kPpq;
   r.groove.nodes = {{kPpq / 2, kPpq * 2 / 3}};
