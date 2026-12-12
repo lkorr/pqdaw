@@ -991,12 +991,20 @@ public:
   bool editing() const noexcept { return pressed_ && dragging_ && grab_.grab != Grab::Zoom; }
   // What a press at `p` grabs.
   // LoopNew (T4.17): a drag in the loop row off the brace draws a new loop (both ends on the grid; the loop switches on).
-  enum class Grab : uint8_t { Zoom, LoopStart, LoopEnd, Loop, Locator, LoopNew };
+  // GR.8 (the arrangement's own ruler): GrooveChip, the time selection's "Groove" chip (a press adds a region and opens
+  // the groove strip); GrooveBracket, a region's bracket in the marker row (a press opens the strip on it).
+  enum class Grab : uint8_t { Zoom, LoopStart, LoopEnd, Loop, Locator, LoopNew, GrooveChip, GrooveBracket };
   struct Hit {
     Grab grab = Grab::Zoom;
     uint32_t locator = 0;  // index into the project's locators (Grab::Locator) when hit
     doc::LocatorId locatorId{};  // SW-A-09: the grabbed locator; its index is re-found at each use (an undo moves it)
+    doc::TrackId grooveTarget{};  // Grab::GrooveBracket: the region's key
+    Ticks grooveStart = 0;
   };
+  // GR.8: device rects of the Groove chip (empty: no non-empty time selection, or not the arrangement's ruler) and of a
+  // region's bracket (its x span over the marker row, clipped to the ruler; empty when not drawn there).
+  ui::Rect grooveChipRect() const;
+  ui::Rect grooveBracketRect(const doc::GrooveRegion& r) const;
   Hit hitAt(ui::Vec2 p) const;
   // The loop and a locator's tick as drawn now (a drag's preview applied).
   doc::LoopRegion shownLoop() const noexcept;
@@ -1053,6 +1061,7 @@ private:
   Ticks scrubTick_ = -1;
   ui::Mods pressMods_ = 0;
   void scrubAt(double tick, ui::Mods mods);
+  void paintGroove(ui::PaintContext& ctx, float markY, float bottom, float rx0, float rx1);  // GR.8: brackets, chip
 };
 
 // Minutes:seconds under the tracks (Live's time ruler), from the tempo map.

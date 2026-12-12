@@ -5,6 +5,7 @@
 #include <cmath>
 
 #include "../common/drag.h"
+#include "groove_strip.h"
 #include "internal.h"
 #include "lane_paint.h"
 #include "pq/document/edit_ops.h"
@@ -82,6 +83,10 @@ ArrangementView::ArrangementView(ViewContext& ctx)
   overviewCorner_ = &add<arrangement::Corner>();
   ruler_ = &add<arrangement::Ruler>(*this);
   rulerCorner_ = &add<arrangement::Corner>();
+  groove_ = std::make_unique<arrangement::GrooveStrip>(*this);  // GR.8: under the ruler while open
+  grooveLane_ = &add<arrangement::GrooveLane>(*this, *groove_);
+  grooveHeader_ = &add<arrangement::GrooveHeader>(*groove_);
+  groove_->attach(*grooveLane_, *grooveHeader_);
   scroll_ = &add<ScrollView>("tracks", false, true);
   stack_ = &scroll_->add<arrangement::TrackStack>(*this);
   lanes_ = &stack_->add<arrangement::LaneCanvas>(*this);
@@ -366,6 +371,24 @@ ui::RadialMenu* ArrangementView::clipMenu() const noexcept { return editor_->cli
 bool ArrangementView::clipPopupShown() const noexcept { return editor_->clipPopupShown(); }
 bool ArrangementView::dismissClipPopup() { return editor_->dismissClipPopup(); }
 void ArrangementView::syncClipPopup() { editor_->syncClipPopup(); }
+// GR.8: the groove strip (src/arrangement/groove_strip.h).
+bool ArrangementView::grooveStripOpen() const noexcept { return groove_->open(); }
+Rect ArrangementView::grooveChipRect() const { return ruler_->grooveChipRect(); }
+Rect ArrangementView::grooveBracketRect(doc::TrackId target, Ticks start) const {
+  for (const doc::GrooveRegion& r : shown()->timeline->grooveRegions)
+    if (r.target == target && r.range.start == start) return groove_->inRuler(r) ? ruler_->grooveBracketRect(r) : Rect{};
+  return {};
+}
+Vec2 ArrangementView::grooveNodePos(Ticks cycleStart, int node) const {
+  if (!groove_->region()) return {};
+  groove_->syncEditor(tree() ? tree()->scale() : 1.0f);
+  const groove::GrooveEditor& ed = groove_->editor;
+  const doc::Groove& g = ed.groove();
+  if (node < 0 || static_cast<size_t>(node) >= g.nodes.size() || g.period <= 0) return {};
+  const double phase = static_cast<double>(g.nodes[static_cast<size_t>(node)].src) / static_cast<double>(g.period);
+  return {ed.nodeX(cycleStart, node), ed.phaseY(phase, grooveLane_->rect())};
+}
+
 bool ArrangementView::rulerEditing() const noexcept { return ruler_ != nullptr && ruler_->editing(); }
 
 ArrangementView::ClipHover ArrangementView::clipHover() const noexcept {
@@ -405,6 +428,10 @@ bool ArrangementView::onKey(const KeyEvent& e) {
       return openSamplePicker(at, inside) != nullptr;
     }
   }
+  if (e.down && e.key == key::kEscape && groove_->editor.dragging() && groove_->escape()) {  // GR.8: a node drag
+    if (tree() && tree()->captured()) tree()->releaseCapture();
+    return true;
+  }
   if (e.down && e.key == key::kEscape && ruler_->cancelDrag()) {
     if (tree() && tree()->captured()) tree()->releaseCapture();
     editor_->dragStateChanged();  // SX.6: the clip popup comes back
@@ -428,6 +455,7 @@ bool ArrangementView::onKey(const KeyEvent& e) {
     editor_->dragStateChanged();  // SX.6: the clip popup comes back
     return true;
   }
+  if (e.down && e.key == key::kEscape && groove_->escape()) return true;  // GR.8: no drag: the strip closes (then Esc deselects)
   return false;
 }
 
@@ -450,6 +478,7 @@ void ArrangementView::onDocument(const doc::StoreEvent& e) {
     zoomStack_.clear();
     timeSelection_.reset();
   }
+  groove_->afterDocumentChange();  // GR.8: closes when its region is gone
   // T3.x-fix-paint (M3 review M12a): a mixer value change (volume, pan, sends, solo: a Param event per frame of a drag)
   // changes no row, lane or tuning: only the edited tracks' nodes (and their groups') are new. Repoint the rows and
   // rebind just those headers, instead of rebuilding every row and rebinding every header and strip (O(tracks) per
@@ -919,9 +948,16 @@ void ArrangementView::arrange(LayoutPass& pass) {
     pass.place(*reenable_, {r.x + lanesW + div + m, r.y + ovH + m, std::min(s.px(150.0f), std::max(0, r.w - lanesW - div - 2 * m)),
                             std::min(s.px(16.0f), std::max(0, ruH - 2 * m))});
   }
-  const int32_t bodyY = r.y + ovH + ruH;
-  const int32_t trH = std::min(std::max(0, r.h - ovH - ruH), s.px(am::kTimeRulerHeight));
-  const int32_t bodyH = std::max(0, r.h - ovH - ruH - trH);
+  // GR.8: the groove strip under the ruler while open (its editor over the lanes' columns, its chips in the corner).
+  const int32_t grH = groove_->open() ? std::min(std::max(0, r.h - ovH - ruH), s.px(arrangement::kGrooveStripHeight)) : 0;
+  if (grH > 0) {
+    pass.place(*grooveLane_, {r.x, r.y + ovH + ruH, lanesW, grH});
+    pass.place(*grooveHeader_, {r.x + lanesW, r.y + ovH + ruH, r.w - lanesW, grH});
+  }
+  const int32_t topH = ruH + grH;
+  const int32_t bodyY = r.y + ovH + topH;
+  const int32_t trH = std::min(std::max(0, r.h - ovH - topH), s.px(am::kTimeRulerHeight));
+  const int32_t bodyH = std::max(0, r.h - ovH - topH - trH);
   // T3.10: returns + master pinned under the scrolling rows (at most kBottomMaxFraction of the body).
   const int32_t pinnedRows = model_->bottomHeight;
   const int32_t pinH = pinnedRows > 0
@@ -1187,6 +1223,7 @@ IRect ArrangementView::rowLaneRect(int32_t row) const noexcept {
 
 void ArrangementView::setTimeSelection(std::optional<TickRange> r) {
   if (r && r->end <= r->start) r.reset();
+  if (r != timeSelection_) ruler_->markDirty();  // GR.8: the Groove chip follows the time selection
   timeSelection_ = r;
 }
 

@@ -3864,3 +3864,12 @@ Per display (how it was drawn → what was wrong → what changed):
 - Drag a node sideways: notes, grid lines and ruler ticks above move to where they play (once per frame); snaps to simple fractions within 4 px, Shift free. One undo step per drag.
 - Header: period (Beat / Bar / 2 Bars), ÷ divisions, amount %, Swing fader, Reset, Commit (bakes the notes, groove cleared). Check the header is legible at 76 px wide.
 - Every other roll golden moved only in the lane header (the V/C/G row replaced the Chance toggle).
+
+## 2026-12-12 · GR.8 · arrangement groove strip 👁
+- Select a time range in the arrangement: a small orange **Groove** chip appears in the ruler's bottom row at the
+  selection's right end. Click it: a groove region is added over the range (whole beats, straight, so nothing changes
+  yet) and a strip opens under the ruler with the pattern per beat; its controls sit above the track headers.
+- Drag a node sideways (snaps to simple fractions, Shift free), or the Swing fader: one undo step each. Target chip
+  (selected track / its groups / Song), Auto (warp automation too), period, divisions, amount, Delete, Close; Esc closes.
+- Existing regions: a bracket low in the ruler (song regions, and those of selected tracks), click it to reopen; a track's
+  region tints its row with a thin orange line. Golden: `tests/views/golden/arrangement-groove.png`.

@@ -56,6 +56,17 @@ std::span<const double> simpleFractions() noexcept {
   return fr;
 }
 
+double swingOf(const doc::Groove& g) noexcept {
+  if (g.nodes.empty()) return 0.0;
+  const doc::GrooveNode prev{0, 0};
+  const doc::GrooveNode next = g.nodes.size() > 1 ? g.nodes[1] : doc::GrooveNode{g.period, g.period};
+  const doc::GrooveNode& n = g.nodes[0];
+  const double f = static_cast<double>(n.src - prev.src) / static_cast<double>(next.src - prev.src);
+  const double f2 = static_cast<double>(n.dst - prev.dst) / static_cast<double>(next.dst - prev.dst);
+  const double s = f2 >= f ? (f < 1.0 ? (f2 - f) / (1.0 - f) : 0.0) : (f > 0.0 ? (f2 - f) / f : 0.0);
+  return std::clamp(s, -1.0, 1.0);
+}
+
 // ---- the editor ---------------------------------------------------------------------------------------------------
 
 void GrooveEditor::setGroove(const doc::Groove& g) {
