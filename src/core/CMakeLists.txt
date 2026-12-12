@@ -5,6 +5,7 @@ pq_add_module(pq_core
     src/epoch_reclaimer.cpp
     src/time.cpp
     src/grid.cpp
+    src/time_warp.cpp  # GR.1: the time warp (RT pool, fwd / inv, cursor, compile)
     src/rt_log.cpp
     src/voice_tap.cpp
     src/grain_tap.cpp  # SM.6: the granulator's grain dots (lossy seqlock records per voice group)

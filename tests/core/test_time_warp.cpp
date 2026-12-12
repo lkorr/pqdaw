@@ -1,0 +1,376 @@
+// GR.1: the time warp — exact integer fwd / inv against a brute-force reference, cursor = seek, compile (amount,
+// monotone fix, pinned ends, collinear drop), clipping to whole cycles, composition, large ticks, RtScope.
+
+#include <doctest/doctest.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <random>
+#include <vector>
+
+#include "pq/core/alloc_trap.h"
+#include "pq/core/time.h"
+#include "pq/core/time_warp.h"
+
+using namespace pq;
+
+namespace {
+
+Ticks floorDivT(Ticks a, Ticks b) {
+  const Ticks q = a / b;
+  return (a % b != 0 && a < 0) ? q - 1 : q;
+}
+
+// Reference: the map from a table (ends included) over [begin, end), written directly from the definition.
+struct RefSpan {
+  Ticks begin, end, period;
+  std::vector<WarpNode> table;  // (0,0) … (period, period)
+};
+Ticks refFwd(const std::vector<RefSpan>& spans, Ticks x) {
+  for (const RefSpan& s : spans) {
+    if (x < s.begin || x >= s.end) continue;
+    const Ticks c = floorDivT(x - s.begin, s.period);
+    const Ticks base = s.begin + c * s.period, u = x - base;
+    for (std::size_t k = 0; k + 1 < s.table.size(); ++k) {
+      const WarpNode a = s.table[k], b = s.table[k + 1];
+      if (u >= a.src && u < b.src) return base + a.dst + floorDivT((u - a.src) * (b.dst - a.dst), b.src - a.src);
+    }
+  }
+  return x;
+}
+
+// The table addCycle should build: amount, rounding, monotone fix (collinear nodes do not change values).
+std::vector<WarpNode> refTable(Ticks period, std::vector<WarpNode> nodes, double amount) {
+  normalizeWarpNodes(period, nodes);
+  for (WarpNode& n : nodes) n.dst = std::llround(double(n.src) + amount * double(n.dst - n.src));
+  Ticks prev = 0;
+  for (WarpNode& n : nodes) prev = n.dst = std::max(n.dst, prev + 1);
+  Ticks next = period;
+  for (auto it = nodes.rbegin(); it != nodes.rend(); ++it) next = it->dst = std::min(it->dst, next - 1);
+  std::vector<WarpNode> t{{0, 0}};
+  t.insert(t.end(), nodes.begin(), nodes.end());
+  t.push_back({period, period});
+  return t;
+}
+
+struct Built {
+  WarpPool pool;
+  WarpRange range;
+  std::vector<RefSpan> ref;
+  TimeWarp warp() const { return pool.view(range); }
+};
+
+}  // namespace
+
+TEST_CASE("time warp: identity cases") {
+  WarpPool pool;
+  const std::vector<WarpNode> swing{{kPpq / 2, kPpq * 2 / 3}};
+  CHECK(pool.addCycle(kPpq, swing, 0.0) == kIdentityCycle);          // amount 0
+  CHECK(pool.addCycle(kPpq, swing, -1.0) == kIdentityCycle);
+  CHECK(pool.addCycle(kPpq, swing, std::nan("")) == kIdentityCycle);
+  CHECK(pool.addCycle(kPpq, {}, 1.0) == kIdentityCycle);             // no nodes
+  CHECK(pool.addCycle(1, swing, 1.0) == kIdentityCycle);             // period < 2
+  CHECK(pool.addCycle(kMaxWarpPeriod + 1, swing, 1.0) == kIdentityCycle);
+  const std::vector<WarpNode> straight{{100, 100}, {300, 300}, {700, 700}};
+  CHECK(pool.addCycle(1000, straight, 1.0) == kIdentityCycle);       // all collinear
+  const TimeWarp none;
+  WarpCursor c;
+  for (Ticks t : {Ticks{-5}, Ticks{0}, Ticks{12345}}) {
+    CHECK(none.fwd(t) == t);
+    CHECK(none.inv(t, c) == t);
+    CHECK(none.nextKnot(t, c) == kNoWarpKnot);
+  }
+  // A whole range with an identity piece adds nothing.
+  const WarpRange r = pool.addWarp(std::vector<WarpPiece>{{kIdentityCycle, 0, 10 * kPpq, 0}});
+  CHECK(r.count == 0);
+  CHECK(pool.view(r).identity());
+}
+
+TEST_CASE("time warp: swing grid ticks round-trip and amount rounding") {
+  WarpPool pool;
+  const Ticks P = kPpq;  // one beat, 8th swing to the triplet
+  const std::vector<WarpNode> nodes{{P / 2, 2 * P / 3}};
+  const WarpCycleId full = pool.addCycle(P, nodes, 1.0);
+  const WarpCycleId half = pool.addCycle(P, nodes, 0.5);
+  REQUIRE(full != kIdentityCycle);
+  CHECK(pool.cyclePeriod(full) == P);
+  const TimeWarp wf = pool.view(pool.addWarp(std::vector<WarpPiece>{{full, 0, 8 * P, 0}}));
+  const TimeWarp wh = pool.view(pool.addWarp(std::vector<WarpPiece>{{half, 0, 8 * P, 0}}));
+  for (Ticks k = 0; k < 8; ++k) {
+    const Ticks b = k * P;
+    CHECK(wf.fwd(b) == b);
+    CHECK(wf.fwd(b + P / 2) == b + 2 * P / 3);
+    CHECK(wf.inv(b + 2 * P / 3) == b + P / 2);
+    CHECK(wh.fwd(b + P / 2) == b + std::llround(P / 2 + 0.5 * (2 * P / 3 - P / 2)));
+  }
+  // 16 divisions with every odd one swung: each grid tick k·P/16 lands where its node says and inverts exactly.
+  const Ticks Q = 4 * kPpq;
+  std::vector<WarpNode> grid;
+  for (Ticks k = 1; k < 16; ++k) grid.push_back({k * Q / 16, k * Q / 16 + ((k & 1) ? Q / 48 : 0)});
+  const TimeWarp wg = pool.view(pool.addWarp(std::vector<WarpPiece>{{pool.addCycle(Q, grid), -2 * Q, 3 * Q, -2 * Q}}));
+  for (Ticks c = -2; c < 3; ++c)
+    for (const WarpNode& n : grid) {
+      CHECK(wg.fwd(c * Q + n.src) == c * Q + n.dst);
+      CHECK(wg.inv(c * Q + n.dst) == c * Q + n.src);
+    }
+}
+
+TEST_CASE("time warp: randomised properties against the reference") {
+  std::mt19937_64 rng(0x6a0f1);
+  for (int trial = 0; trial < 400; ++trial) {
+    Built b;
+    const int cycles = 1 + int(rng() % 3);
+    std::vector<WarpCycleId> ids;
+    std::vector<std::vector<WarpNode>> tables;
+    std::vector<Ticks> periods;
+    for (int i = 0; i < cycles; ++i) {
+      const Ticks P = 2 + Ticks(rng() % 60);
+      std::vector<WarpNode> nodes;
+      const int nn = int(rng() % 8);
+      for (int j = 0; j < nn; ++j)  // unsorted, out of range, duplicate src: the compile normalises
+        nodes.push_back({Ticks(rng() % (P + 4)) - 2, Ticks(rng() % (P + 4)) - 2});
+      const double amount = (rng() % 4 == 0) ? 1.0 : double(rng() % 1001) / 1000.0;
+      const WarpCycleId id = b.pool.addCycle(P, nodes, amount);
+      ids.push_back(id);
+      periods.push_back(P);
+      tables.push_back(id == kIdentityCycle ? std::vector<WarpNode>{} : refTable(P, nodes, amount));
+    }
+    // Pieces in random order, disjoint ranges with random origins (clipped to whole cycles).
+    std::vector<WarpPiece> pieces;
+    Ticks at = -40 + Ticks(rng() % 20);
+    for (int p = 0; p < 3; ++p) {
+      const int ci = int(rng() % cycles);
+      const Ticks len = Ticks(rng() % 200);
+      const Ticks origin = at - 50 + Ticks(rng() % 100);
+      pieces.push_back({ids[ci], at, at + len, origin});
+      if (ids[ci] != kIdentityCycle) {
+        const Ticks P = periods[ci];
+        const Ticks s = origin + -floorDivT(-(at - origin), P) * P, e = origin + floorDivT(at + len - origin, P) * P;
+        if (s < e) b.ref.push_back({s, e, P, tables[ci]});
+      }
+      at += len + Ticks(rng() % 30);
+    }
+    std::shuffle(pieces.begin(), pieces.end(), rng);
+    b.range = b.pool.addWarp(pieces);
+    CHECK(b.range.count == b.ref.size());
+    const TimeWarp w = b.warp();
+
+    const Ticks lo = -120, hi = at + 60;
+    std::vector<Ticks> f;
+    WarpCursor seq;
+    for (Ticks x = lo; x <= hi; ++x) {
+      const Ticks y = w.fwd(x);
+      REQUIRE(y == refFwd(b.ref, x));
+      REQUIRE(w.fwd(x, seq) == y);  // forward playback with one cursor
+      f.push_back(y);
+    }
+    for (std::size_t i = 1; i < f.size(); ++i) REQUIRE(f[i] >= f[i - 1]);  // monotone
+    // Span edges: identity there, so the map is continuous with the identity outside.
+    for (const RefSpan& s : b.ref) {
+      CHECK(w.fwd(s.begin) == s.begin);
+      CHECK(w.fwd(s.end) == s.end);
+      for (Ticks c = s.begin; c < s.end; c += s.period) CHECK(w.fwd(c) == c);
+    }
+    // inv against brute force (smallest x with fwd(x) ≥ y), and the round trips.
+    WarpCursor ic;
+    for (Ticks y = lo + 10; y <= hi - 10; ++y) {
+      Ticks bx = lo;
+      while (f[std::size_t(bx - lo)] < y) ++bx;
+      const Ticks x = w.inv(y);
+      REQUIRE(x == bx);
+      REQUIRE(w.inv(y, ic) == x);
+      REQUIRE(w.fwd(x) >= y);
+    }
+    for (Ticks x = lo + 1; x <= hi; ++x) {
+      const Ticks y = f[std::size_t(x - lo)];
+      const Ticks back = w.inv(y);
+      REQUIRE(back <= x);
+      // Equality exactly where x is not merged with x − 1 (in particular on every expanding segment).
+      REQUIRE((back == x) == (f[std::size_t(x - 1 - lo)] < y));
+    }
+    // Random access with one shared cursor (seeks backwards, jumps, fwd / inv interleaved).
+    WarpCursor rc;
+    for (int q = 0; q < 300; ++q) {
+      const Ticks x = lo + Ticks(rng() % uint64_t(hi - lo + 1));
+      if (rng() & 1) REQUIRE(w.fwd(x, rc) == f[std::size_t(x - lo)]);
+      else if (x > lo + 10 && x < hi - 10) REQUIRE(w.inv(x, rc) == w.inv(x));
+    }
+    // Knots: every slope change is a knot, walked in order from before the first span.
+    WarpCursor kc;
+    Ticks k = lo, prevKnot = lo;
+    int knots = 0;
+    while ((k = w.nextKnot(k, kc)) != kNoWarpKnot) {
+      REQUIRE(k > prevKnot);
+      for (Ticks x = prevKnot + 1; x + 1 < k && x + 1 <= hi; ++x) {
+        // Inside one knot interval the map is one line: second differences of floor values stay within 1.
+        const Ticks d0 = f[std::size_t(x - lo)] - f[std::size_t(x - 1 - lo)];
+        const Ticks d1 = f[std::size_t(x + 1 - lo)] - f[std::size_t(x - lo)];
+        REQUIRE(std::abs(d1 - d0) <= 1);
+      }
+      prevKnot = k;
+      ++knots;
+      REQUIRE(knots < 100000);
+    }
+    if (!b.ref.empty()) CHECK(prevKnot == b.ref.back().end);
+  }
+}
+
+TEST_CASE("time warp: compile — monotone fix, pinned ends, clamping") {
+  std::vector<WarpNode> n{{50, 10}, {10, 90}, {30, 0}, {30, 5}, {0, 7}, {100, 4}, {70, 200}};
+  normalizeWarpNodes(100, n);
+  // Sorted by src (stable: the first of the two at 30 kept), 0 and 100 dropped, dst clamped and strictly increasing
+  // with room to the pinned end.
+  REQUIRE(n.size() == 4);
+  CHECK(n[0] == WarpNode{10, 90});
+  CHECK(n[1] == WarpNode{30, 91});
+  CHECK(n[2] == WarpNode{50, 92});
+  CHECK(n[3] == WarpNode{70, 99});
+  // Crowded at the end: the backward pass makes room (dst ≤ period − remaining).
+  std::vector<WarpNode> m{{1, 99}, {2, 99}, {3, 99}};
+  normalizeWarpNodes(4, m);
+  CHECK(m == std::vector<WarpNode>{{1, 1}, {2, 2}, {3, 3}});
+  std::vector<WarpNode> e{{5, 5}};
+  normalizeWarpNodes(1, e);
+  CHECK(e.empty());
+}
+
+TEST_CASE("time warp: extreme compression and expansion") {
+  WarpPool pool;
+  const Ticks P = 1000;
+  // [0, 999) → [0, 1): a slope of 1/999, then [999, 1000) → [1, 1000).
+  const WarpCycleId c = pool.addCycle(P, std::vector<WarpNode>{{999, 0}});  // dst 0 → clamped to 1
+  const TimeWarp w = pool.view(pool.addWarp(std::vector<WarpPiece>{{c, 0, 3 * P, 0}}));
+  CHECK(w.fwd(0) == 0);
+  CHECK(w.fwd(1) == 0);  // a 1-tick note maps to length 0
+  CHECK(w.fwd(998) == 0);
+  CHECK(w.fwd(999) == 1);
+  CHECK(w.fwd(1000) == 1000);
+  CHECK(w.inv(0) == 0);
+  CHECK(w.inv(1) == 999);
+  for (Ticks y = 2; y <= 1000; ++y) CHECK(w.inv(y) == 1000);  // fwd(999) = 1, fwd(1000) = 1000: nothing between
+  for (Ticks x = 0; x < 3 * P; ++x) CHECK(w.inv(w.fwd(x)) <= x);
+  // A node at src 1 jumping to 999.
+  const WarpCycleId d = pool.addCycle(P, std::vector<WarpNode>{{1, 999}});
+  const TimeWarp v = pool.view(pool.addWarp(std::vector<WarpPiece>{{d, 0, P, 0}}));
+  CHECK(v.fwd(1) == 999);
+  CHECK(v.fwd(500) == 999);
+  CHECK(v.inv(500) == 1);
+  CHECK(v.inv(999) == 1);
+  CHECK(v.inv(1000) == 1000);
+}
+
+TEST_CASE("time warp: clipping to whole cycles (loop 3.5 periods, offset origins, overlaps)") {
+  WarpPool pool;
+  const Ticks P = kPpq;
+  const WarpCycleId c = pool.addCycle(P, std::vector<WarpNode>{{P / 2, 2 * P / 3}});
+  // Loop 3.5 periods from content 0: the cut 4th cycle is identity.
+  const TimeWarp w = pool.view(pool.addWarp(std::vector<WarpPiece>{{c, 0, 7 * P / 2, 0}}));
+  REQUIRE(w.spans().size() == 1);
+  CHECK(w.spans()[0].begin == 0);
+  CHECK(w.spans()[0].end == 3 * P);
+  CHECK(w.fwd(2 * P + P / 2) == 2 * P + 2 * P / 3);
+  CHECK(w.fwd(3 * P + P / 4) == 3 * P + P / 4);
+  // Loop start 0.5 periods: the first, cut cycle is identity too.
+  const TimeWarp ls = pool.view(pool.addWarp(std::vector<WarpPiece>{{c, P / 2, 7 * P / 2, 0}}));
+  CHECK(ls.spans()[0].begin == P);
+  CHECK(ls.fwd(P / 2 + 10) == P / 2 + 10);
+  // A range shorter than a cycle: nothing.
+  CHECK(pool.addWarp(std::vector<WarpPiece>{{c, 10, P + 5, 0}}).count == 0);
+  // Origin anchored before the range: cycles at origin + k·P.
+  const TimeWarp o = pool.view(pool.addWarp(std::vector<WarpPiece>{{c, 0, 5 * P, -P / 4}}));
+  CHECK(o.spans()[0].begin == 3 * P / 4);
+  CHECK(o.spans()[0].end == 4 * P + 3 * P / 4);
+  // Overlapping pieces: the later-starting one is dropped; two warps share the cycle table.
+  const WarpRange r = pool.addWarp(std::vector<WarpPiece>{{c, 2 * P, 4 * P, 0}, {c, 0, 3 * P, 0}, {c, 5 * P, 6 * P, 0}});
+  CHECK(r.count == 2);
+  const TimeWarp ov = pool.view(r);
+  CHECK(ov.spans()[0].begin == 0);
+  CHECK(ov.spans()[1].begin == 5 * P);
+  CHECK(ov.spans()[0].poolOff == ov.spans()[1].poolOff);
+}
+
+TEST_CASE("time warp: large ticks and the largest period stay exact") {
+  WarpPool pool;
+  const Ticks bar = 4 * kPpq;
+  const Ticks P = 16 * bar;  // a 16-bar cycle
+  const std::vector<WarpNode> nodes{{P / 3, P / 5}, {P / 2, 7 * P / 8}, {P - 1, P - 2}};
+  const WarpCycleId c = pool.addCycle(P, nodes);
+  const Ticks start = (Ticks{1} << 52) - 2000 * bar;  // near the document limit, hundreds of bars of warp
+  const TimeWarp w = pool.view(pool.addWarp(std::vector<WarpPiece>{{c, start, start + 1600 * bar, start}}));
+  REQUIRE(w.spans().size() == 1);
+  std::mt19937_64 rng(7);
+  WarpCursor cur;
+  Ticks prevX = start - 10, prevY = w.fwd(prevX);
+  for (int i = 0; i < 20000; ++i) {
+    const Ticks x = prevX + Ticks(rng() % (bar / 2));
+    const Ticks y = w.fwd(x, cur);
+    REQUIRE(y == w.fwd(x));
+    REQUIRE(y >= prevY);
+    REQUIRE(w.inv(y) <= x);
+    REQUIRE(w.fwd(w.inv(y)) >= y);
+    // Against long double, relative to the cycle start (exact enough there).
+    if (x >= start && x < start + 1600 * bar) {
+      const Ticks base = start + (x - start) / P * P, u = x - base;
+      const WarpNode tab[] = {{0, 0}, nodes[0], nodes[1], nodes[2], {P, P}};
+      for (int k = 0; k < 4; ++k)
+        if (u >= tab[k].src && u < tab[k + 1].src) {
+          const long double e = (long double)tab[k].dst + (long double)(u - tab[k].src) * (tab[k + 1].dst - tab[k].dst) /
+                                                          (long double)(tab[k + 1].src - tab[k].src);
+          REQUIRE(std::fabs((long double)(y - base) - e) < 1.0L);
+        }
+    }
+    prevX = x;
+    prevY = y;
+  }
+  // The largest period: products near 2^62 do not overflow.
+  const Ticks M = kMaxWarpPeriod;
+  const WarpCycleId m = pool.addCycle(M, std::vector<WarpNode>{{M / 2, 3 * M / 4}});
+  const TimeWarp wm = pool.view(pool.addWarp(std::vector<WarpPiece>{{m, 0, 3 * M, 0}}));
+  CHECK(wm.fwd(M / 2 - 1) == 3 * M / 4 - 2);  // (M/2 − 1) · (3M/4) / (M/2): a product of 3·2^59
+  CHECK(wm.fwd(M - 1) == M - 1);
+  CHECK(wm.fwd(2 * M + M / 2 - 1) == 2 * M + 3 * M / 4 - 2);
+  CHECK(wm.inv(3 * M / 4 - 1) == M / 2);      // ceil((3M/4 − 1) · (M/2) / (3M/4))
+  CHECK(wm.inv(2 * M + 3 * M / 4 - 2) == 2 * M + M / 2 - 1);
+  CHECK(wm.fwd(wm.inv(M - 1)) >= M - 1);
+}
+
+TEST_CASE("time warp: composition (clip groove then region) and its inverse") {
+  WarpPool pool;
+  const WarpCycleId g = pool.addCycle(12, std::vector<WarpNode>{{6, 9}});
+  const WarpCycleId r = pool.addCycle(10, std::vector<WarpNode>{{3, 1}, {7, 8}});
+  const TimeWarp G = pool.view(pool.addWarp(std::vector<WarpPiece>{{g, 0, 48, 0}}));
+  const TimeWarp R = pool.view(pool.addWarp(std::vector<WarpPiece>{{r, 20, 120, 20}}));
+  const Ticks shift = 37;  // clip placed at song tick 37, pass content 0
+  std::vector<Ticks> f;
+  for (Ticks x = -20; x < 90; ++x) {
+    f.push_back(composeFwd(G, shift, R, x));
+    CHECK(f.back() == R.fwd(G.fwd(x) + shift));
+    if (f.size() > 1) CHECK(f.back() >= f[f.size() - 2]);
+  }
+  for (Ticks y = 30; y < 110; ++y) {
+    Ticks bx = -20;
+    while (f[std::size_t(bx + 20)] < y) ++bx;
+    CHECK(composeInv(G, shift, R, y) == bx);
+  }
+}
+
+TEST_CASE("rt: fwd, inv, cursor and knots allocate nothing") {
+  REQUIRE(alloc_trap::installed());
+  WarpPool pool;
+  std::vector<WarpNode> nodes;
+  for (Ticks k = 1; k < 16; ++k) nodes.push_back({k * kPpq / 4, k * kPpq / 4 + ((k & 1) ? kPpq / 24 : -kPpq / 48)});
+  const WarpCycleId c = pool.addCycle(4 * kPpq, nodes);
+  const TimeWarp w = pool.view(pool.addWarp(std::vector<WarpPiece>{{c, 0, 64 * kPpq, 0}, {c, 80 * kPpq, 96 * kPpq, 0}}));
+  Ticks acc = 0;
+  CHECK(alloc_trap::countRtViolations([&] {
+          WarpCursor a, b, k;
+          for (Ticks t = -kPpq; t < 100 * kPpq; t += 997) {
+            acc += w.fwd(t, a) + w.inv(t, b) + w.fwd(t) + w.inv(t);
+            acc += w.nextKnot(t, k) == kNoWarpKnot ? 0 : 1;
+          }
+          a.reset();
+          acc += w.fwd(50 * kPpq, a);
+        }) == 0);
+  CHECK(acc != 0);
+}

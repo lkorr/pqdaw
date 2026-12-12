@@ -4856,3 +4856,15 @@ sampling heavy/default (release; timings unusable under the shared load): the co
 25.9 % → absent at 256, the predicate 0.2 – 1.1 %. The voice-output copy (ImageHost::copyOut) stays: the engine owns
 those buffers (VoiceGroupIO::out) and reads them during crossfades / parallel tasks — writing in place needs an
 engine-side ownership change (not done).
+
+## Q?-GR.1-a · WarpSpan has no `phase` field (plan GR "Model" lists one)
+Context: the plan sketches spans `{begin, end, phase, period; poolOff, n}`. A span that starts mid-cycle is not
+identity at its start unless that point is a node on the diagonal, so it would break continuity with the identity
+before it (and monotonicity when the table dips below the diagonal there); the loop / content-end / region-edge rule
+already makes a cut cycle identity.
+Options: (a) keep `phase` and require it to be 0 (dead field); (b) drop it: spans always start on a cycle boundary,
+the anchor is `WarpPiece::origin` at compile time; (c) allow mid-cycle spans with an offset correction (not monotone
+in general).
+Choice: (b). Reversible: adding a field later changes only the compile and the seek's cycle computation.
+Also: `dsp::warpPieceOf` was not moved into core — its key is double and the warp's search is over int64 nodes plus
+spans; sharing it would only move a 7-line loop across modules.

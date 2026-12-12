@@ -65,6 +65,7 @@ pq_add_module(pq_doc
     src/edit_ji.cpp    # T7.13: JI group, warp and note-curve edit operations
     src/input_map.cpp
     src/clip_mode.cpp  # VP.1: a note clip in the other mode (Hz / MIDI)
+    src/groove.cpp  # GR.1: the document groove (generators, validation, compile entry)
     src/midi_file.cpp  # MF.1: Standard MIDI File reader / writer, note resolution
     src/midi_import.cpp  # MF.2: MIDI file import (resolved notes → clips, tempo, signatures)
     src/midi_export.cpp  # MF.3: MIDI file export (clips → SMF: 12edo, MPE, Degrees)
