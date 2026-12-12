@@ -142,6 +142,14 @@
 // lies before the loop start are rendered at the end of the previous pass (pos − shift + loop length, again while the
 // passes go back that far: M6 review M1) — what the unit's delay lines replay then; before the first wrap since the
 // playback started, at pos − shift as everywhere.
+// GR.5 (groove regions that warp automation): a lane follows the automation warp R of its owner
+// (AutomationLaneDesc::warpTrack: SequenceImage::automationWarp of that track id, or songAutomationWarp), resolved on
+// every sequence / automation swap. A warped lane reads its points (unwarped ticks) at R⁻¹ of each sample's song tick
+// — the real-valued inverse on R's linear pieces — so a point at u is reached at R(u). Such a lane is rendered on its
+// own (AutomationRenderer::setSeparate, renderSeparateLane): its run splits at the samples of R's knots and each part
+// is the lane's ordinary run at affinely mapped ticks (the renderer's fast paths stay; a ramping tempo maps its
+// per-sample ticks). A shifted lane takes its shift in samples first, then R. While stopped it holds its value at
+// R⁻¹(playhead). subBlocksAhead widens its motion test by the longest warp period. Unwarped lanes cost nothing more.
 //
 // ---- Audio clips (T5.4) -------------------------------------------------------------------------------------------
 // The timeline owns the clip player (pq/engine/clip_player.h) and plays it on the same runs as the notes: every run of
@@ -534,6 +542,12 @@ private:
   template <bool Curves, bool Warped>
   void playTrackImpl(uint32_t track, uint32_t frame, SampleTime s0, uint32_t len, Ticks t0, Ticks t1) noexcept;
   void renderAutomation(uint32_t frame, SampleTime s0, uint32_t len, bool wholeBlock) noexcept;
+  // GR.5: lane `l` (shifted and / or warped) over song samples [s, s + n) into frames [frame, frame + n).
+  void renderSeparateLane(uint32_t l, SampleTime s, uint32_t n, uint32_t frame, bool wholeBlock) noexcept;
+  // Every lane held at the playhead's value (stopped; GR.5: warped lanes at their own tick).
+  void holdAutomation(uint32_t frame, uint32_t len, bool wholeBlock) noexcept;
+  // GR.5: each lane's warp from the current sequence image (on a sequence or automation swap).
+  void resolveLaneWarps() noexcept;
   // The ticks of song samples [s0, s0 + len) (tA, tB: those of s0 and s0 + len) for the automation renderer.
   TickSpan tickSpan(SampleTime s0, uint32_t len, double tA, double tB) noexcept;
   void computeSnapshot() noexcept;
@@ -715,6 +729,18 @@ private:
   // Automation.
   AutomationRenderer automation_;
   AlignedBuffer<double> tickBuf_;  // per-sample ticks while the tempo ramps
+  // GR.5: per lane its warp (from seq_) and lookup hint; the lanes render() leaves to renderSeparateLane (shifted or
+  // warped), ascending; how far a warp moves a tick at most (its longest period: subBlocksAhead widens by it).
+  std::vector<TimeWarp> laneWarp_;
+  std::vector<WarpCursor> laneCursor_;
+  std::vector<uint32_t> separate_;
+  uint32_t numSeparate_ = 0;
+  bool anyLaneWarp_ = false;
+  Ticks laneWarpReach_ = 0;
+  AlignedBuffer<double> warpTickBuf_;  // a warped lane's per-sample ticks while the tempo ramps
+  struct WarpMap {                     // x = x0 + (tick − y0) · k on the current piece (TickSpan::exact of a warped run)
+    double x0 = 0.0, y0 = 0.0, k = 1.0;
+  } warpMap_;
   SampleTime exactFrom_ = 0;               // the run TickSpan::exact describes
   SampleTime lastTickSample_ = INT64_MIN;  // samplesToTicks cache: the last segment's end
   double lastTickValue_ = 0.0;

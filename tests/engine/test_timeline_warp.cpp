@@ -1,6 +1,6 @@
-// GR.4: groove region warps in the engine timeline — note-ons / offs at R of their unwarped ticks (swing, loops, a
-// segment compressed to 0 ticks), seek and chase in the warped frame, curves through the warp, an image swap, identity
-// warps bit-identical, RtScope.
+// GR.4 / GR.5: groove region warps in the engine timeline — note-ons / offs at R of their unwarped ticks (swing,
+// loops, a segment compressed to 0 ticks), seek and chase in the warped frame, curves through the warp, an image swap,
+// identity warps bit-identical, automation lanes read at R⁻¹ (track, song and shifted lanes; stopped), RtScope.
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -32,6 +32,13 @@ Ticks swingRef(Ticks u, Ticks begin, Ticks end) {
   if (u < begin || u >= end) return u;
   const Ticks c = begin + (u - begin) / P * P, v = u - c;
   return c + (v < P / 2 ? 4 * v / 3 : 2 * P / 3 + 2 * (v - P / 2) / 3);
+}
+// Its real-valued inverse (automation reads at R⁻¹ of fractional ticks).
+double swingInvRef(double y, Ticks begin, Ticks end) {
+  if (y < static_cast<double>(begin) || y >= static_cast<double>(end)) return y;
+  const double c = static_cast<double>(begin + static_cast<Ticks>(std::floor(y - static_cast<double>(begin))) / P * P);
+  const double w = y - c;
+  return c + (w < 2.0 * P / 3 ? 0.75 * w : P / 2.0 + 1.5 * (w - 2.0 * P / 3));
 }
 int64_t samplesOf(Ticks t) { return t * kBeat / P; }  // 120 BPM; exact for multiples of P / 24
 
@@ -453,7 +460,146 @@ TEST_CASE("GR.4 SequenceImage: warp ranges outside the pool are refused; trackIn
   CHECK_FALSE(image({track(1, {})})->hasNoteWarps());
 }
 
-TEST_CASE("rt: warped tracks (curves, loops, swaps, locates, tempo) allocate nothing (GR.4)") {
+// ---- GR.5: automation ---------------------------------------------------------------------------------------------
+
+namespace {
+
+// Lane 0 on track 1 (warped), lane 1 on track 2 (no warp), lane 2 a song lane, lane 3 on a track the image lacks,
+// lane 4 on track 1 with a shift of 300 frames.
+std::vector<e::AutomationLaneDesc> warpLanes() {
+  std::vector<e::AutomationLaneDesc> lanes(5);
+  for (uint32_t l = 0; l < 5; ++l) {
+    lanes[l].target = l;
+    lanes[l].points = {{0, 0.0f, 0.0f}, {kBar, 1.0f, 0.4f}, {kBar + P / 3, 0.25f, 0.0f}, {kBar + P / 3, 0.75f, 0.0f},
+                       {2 * kBar, -1.0f, -0.6f}, {3 * kBar, 0.5f, 0.0f}};
+  }
+  lanes[0].warpTrack = 1;
+  lanes[1].warpTrack = 2;
+  lanes[2].warpTrack = e::kSongWarpTrack;
+  lanes[3].warpTrack = 77;
+  lanes[4].warpTrack = 1;
+  lanes[4].shiftFrames = 300;
+  return lanes;
+}
+
+}  // namespace
+
+TEST_CASE("GR.5 automation warp: lanes read at R⁻¹ of the playhead (track, song, shifted), every block size, ramps") {
+  const auto lanes = warpLanes();
+  for (const bool ramps : {false, true}) {
+    for (const uint32_t block : {1u, 37u, 480u}) {
+      CAPTURE(ramps);
+      CAPTURE(block);
+      Warps w;
+      const pq::WarpRange sw = w.swing(0, 4 * kBar);
+      e::Timeline tl(config());
+      std::vector<pq::TempoPoint> tp{{0, 120.0, pq::TempoCurve::Step}};
+      if (ramps) tp = {{0, 100.0, pq::TempoCurve::Linear}, {2 * kBar, 170.0, pq::TempoCurve::Step}};
+      auto ti = e::TempoImage::create(tp, {});
+      REQUIRE(ti);
+      const pq::TempoMap tm = ti.value()->tempo();
+      REQUIRE(tl.publishTempo(std::move(ti.value())));
+      REQUIRE(tl.publishSequence(image({track(1, {}, {}, sw), track(2, {})}, w.pool, sw)));
+      auto ai = e::AutomationImage::build(lanes);
+      REQUIRE(ai);
+      REQUIRE(tl.publishAutomation(std::move(ai.value())));
+      tl.apply(cmd(e::TransportCommandKind::Play, 0));
+      int64_t clock = 0;
+      double worst = 0.0;
+      const int64_t frames = tm.ticksToSamples(4 * kBar, kSr);
+      bool ok = true;
+      while (clock < frames && ok) {
+        const auto n = static_cast<uint32_t>(std::min<int64_t>(block, frames - clock));
+        const int64_t song = tl.songSample();
+        tl.process(clock, n);
+        for (uint32_t l = 0; l < 5 && ok; ++l) {
+          const bool warped = l == 0 || l == 2 || l == 4;
+          const int64_t shift = l == 4 ? 300 : 0;
+          for (uint32_t i = 0; i < n; ++i) {
+            const double y = tm.samplesToTicks(song + i - shift, kSr);
+            const double x = warped ? swingInvRef(y, 0, 4 * kBar) : y;
+            const double want = e::evalAutomation(std::span<const e::AutomationPoint>(lanes[l].points), x);
+            const double err = std::abs(tl.automation().buffer(l)[i] - want);
+            worst = std::max(worst, err);
+            if (err > 2e-6) {
+              CAPTURE(l);
+              CAPTURE(song + i);
+              CHECK(tl.automation().buffer(l)[i] == doctest::Approx(want));
+              ok = false;
+              break;
+            }
+          }
+        }
+        clock += n;
+      }
+      CHECK(ok);
+      MESSAGE("worst ", worst);
+    }
+  }
+}
+
+TEST_CASE("GR.5 automation warp: stopped lanes hold R⁻¹ of the playhead; a sequence swap re-resolves the warps") {
+  const auto lanes = warpLanes();
+  Warps w;
+  const pq::WarpRange sw = w.swing(0, 4 * kBar);
+  e::Timeline tl(config());
+  REQUIRE(tl.publishSequence(image({track(1, {}, {}, sw), track(2, {})}, w.pool, sw)));
+  auto ai = e::AutomationImage::build(lanes);
+  REQUIRE(ai);
+  REQUIRE(tl.publishAutomation(std::move(ai.value())));
+  const Ticks at = kBar + P / 2;  // written kBar + 3P/8 reads there
+  tl.apply(cmd(e::TransportCommandKind::Locate, at));
+  int64_t clock = 0;
+  (void)run(tl, clock, 64, 64);
+  const auto pts = std::span<const e::AutomationPoint>(lanes[0].points);
+  const float warpedV = static_cast<float>(e::evalAutomation(pts, swingInvRef(static_cast<double>(at), 0, 4 * kBar)));
+  const float plainV = static_cast<float>(e::evalAutomation(pts, static_cast<double>(at)));
+  REQUIRE(warpedV != plainV);
+  CHECK(tl.automation().buffer(0)[0] == doctest::Approx(warpedV).epsilon(1e-6));
+  CHECK(tl.automation().buffer(1)[0] == doctest::Approx(plainV).epsilon(1e-6));
+  CHECK(tl.automation().buffer(2)[63] == doctest::Approx(warpedV).epsilon(1e-6));
+  CHECK(tl.automation().buffer(3)[0] == doctest::Approx(plainV).epsilon(1e-6));
+  // The warp goes away with a new sequence image: the held values follow.
+  REQUIRE(tl.publishSequence(image({track(1, {}), track(2, {})})));
+  (void)run(tl, clock, 64, 64);
+  CHECK(tl.automation().buffer(0)[0] == doctest::Approx(plainV).epsilon(1e-6));
+  CHECK(tl.automation().buffer(2)[0] == doctest::Approx(plainV).epsilon(1e-6));
+  CHECK_FALSE(tl.automation().separate(0));
+  CHECK(tl.automation().separate(4));  // still shifted
+}
+
+TEST_CASE("GR.5 automation warp: subBlocksAhead sees motion the warp moves into the block") {
+  // One song lane with a jump written at kBar + P/4: swung, it plays at kBar + P/3 (8000 samples into the bar), where
+  // the unwarped motion test alone would see nothing.
+  std::vector<e::AutomationLaneDesc> lanes(1);
+  lanes[0].warpTrack = e::kSongWarpTrack;
+  lanes[0].points = {{kBar + P / 4, 0.0f, 0.0f}, {kBar + P / 4, 1.0f, 0.0f}};  // a jump written at P/4: plays at P/3
+  Warps w;
+  const pq::WarpRange sw = w.swing(0, 4 * kBar);
+  e::Timeline tl(config());
+  REQUIRE(tl.publishSequence(image({track(1, {})}, w.pool, sw)));
+  auto ai = e::AutomationImage::build(lanes);
+  REQUIRE(ai);
+  REQUIRE(tl.publishAutomation(std::move(ai.value())));
+  tl.apply(cmd(e::TransportCommandKind::Play, kBar));
+  int64_t clock = 0;
+  (void)run(tl, clock, 64, 64);
+  // The jump plays at kBar + P/3 = 8000 samples after kBar; blocks covering it must split.
+  bool sawSplit = false;
+  while (clock < samplesOf(kBar / 2)) {
+    const int64_t song = tl.songSample();
+    const bool ahead = tl.subBlocksAhead(64);
+    if (song <= samplesOf(kBar + P / 3) && song + 64 > samplesOf(kBar + P / 3)) {
+      CHECK(ahead);
+      sawSplit = true;
+    }
+    (void)run(tl, clock, 64, 64);
+  }
+  CHECK(sawSplit);
+  CHECK(tl.automation().buffer(0)[0] == 1.0f);
+}
+
+TEST_CASE("rt: warped tracks and automation (curves, loops, swaps, locates, tempo) allocate nothing (GR.4 / GR.5)") {
   REQUIRE(pq::alloc_trap::installed());
   Warps w;
   const pq::WarpRange sw = w.swing(0, 6 * kBar);
@@ -480,6 +626,9 @@ TEST_CASE("rt: warped tracks (curves, loops, swaps, locates, tempo) allocate not
   };
   e::Timeline tl(config());
   REQUIRE(tl.publishSequence(image(tracksOf(0.0f), w.pool, tri)));
+  auto ai = e::AutomationImage::build(warpLanes());
+  REQUIRE(ai);
+  REQUIRE(tl.publishAutomation(std::move(ai.value())));
   e::TransportCommand loop;
   loop.kind = e::TransportCommandKind::SetLoop;
   loop.loopEnabled = true;

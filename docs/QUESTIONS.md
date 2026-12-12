@@ -4890,3 +4890,12 @@ per curved note). Swap: (i) a kept note whose new warped start lies at / after t
 its new place (as a moved note); (ii) keep it sounding and skip the cursor's replay.
 Choice: (a) and (i). (a) keeps the per-breakpoint cost and is exact inside a warp piece; (b) only changes nextCurveTick
 / curveRamp. (i) needs no extra state; (ii) would need a per-note "already started" mark checked by the cursor.
+
+## Q?-GR.5-a · Automation warp: how a lane names its warp, and the default
+Context: GR.5 puts the automation warps in the SequenceImage (per track + one song slot, as the plan says) while lanes
+live in the separately published AutomationImage, so a lane needs a reference that survives either image changing.
+Options: (a) the owning track's id (`AutomationLaneDesc::warpTrack`), resolved to the sequence image's index on every
+swap; (b) a track index (breaks when the two images disagree on track order); (c) the AutomationImage owns its own warp
+pool (GR.6 would rebuild it on every region edit too).
+Choice: (a), default `kSongWarpTrack` (a lane GR.6 does not assign follows the song's regions, the nearest target for a
+track without its own). Reversible: only the resolve step and the desc field change.

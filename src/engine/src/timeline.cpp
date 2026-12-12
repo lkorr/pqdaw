@@ -118,6 +118,10 @@ Timeline::Timeline(const TimelineConfig& config)
   for (uint32_t k = 0; k < cfg_.maxTracks; ++k) sources_[k] = {this, k};
   automation_.prepare(cfg_.maxAutomationLanes, cfg_.maxBlockFrames);
   tickBuf_ = AlignedBuffer<double>(cfg_.maxBlockFrames);
+  laneWarp_.resize(cfg_.maxAutomationLanes);  // GR.5
+  laneCursor_.resize(cfg_.maxAutomationLanes);
+  separate_.assign(cfg_.maxAutomationLanes, 0);
+  warpTickBuf_ = AlignedBuffer<double>(cfg_.maxBlockFrames);
   updateLoopSamples();
   ClipPlayerConfig cp;  // T5.4
   cp.slots = cfg_.clipSlots != 0 ? cfg_.clipSlots : cfg_.maxTracks;
@@ -389,7 +393,8 @@ void Timeline::pickUpImages() noexcept {  // RT-safe
   hazard_[2].cur.store(tempo_, std::memory_order_seq_cst);
   hazard_[2].cand.store(nullptr, std::memory_order_release);
   const SequenceImage* s = acquireImage(pubSeq_, hazard_[0], seq_, static_cast<const SequenceImage*>(nullptr));
-  if (s != seq_) swapSequence(s);
+  const bool seqSwapped = s != seq_;
+  if (seqSwapped) swapSequence(s);
   hazard_[0].cur.store(seq_, std::memory_order_seq_cst);
   hazard_[0].cand.store(nullptr, std::memory_order_release);
   const AutomationImage* a = acquireImage(pubAuto_, hazard_[1], auto_, static_cast<const AutomationImage*>(nullptr));
@@ -401,6 +406,9 @@ void Timeline::pickUpImages() noexcept {  // RT-safe
     automation_.attach(a);
     holdValid_ = false;
     ++stats_.automationSwaps;
+    resolveLaneWarps();
+  } else if (seqSwapped && (anyLaneWarp_ || (seq_ != nullptr && seq_->hasAutomationWarps()))) {
+    resolveLaneWarps();  // GR.5: the lanes' warps live in the sequence image
   }
   hazard_[1].cur.store(auto_, std::memory_order_seq_cst);
   hazard_[1].cand.store(nullptr, std::memory_order_release);
@@ -1339,15 +1347,14 @@ void Timeline::renderAutomation(uint32_t frame, SampleTime s0, uint32_t len, boo
   // too). Two tick conversions per shifted lane per run.
   // M6 review M1: after a loop wrap, the frames whose shifted sample lies before the loop start take it from the end
   // of the pass the delay lines replay then (a run splits at most once per pass it reaches back).
+  // GR.5: warped lanes (their own ticks) render here too, shift first (in samples), then the warp (renderSeparateLane).
   const AutomationImage& img = *automation_.image();
   const SampleTime loopLen = loopEndSample_ - loopStartSample_;
-  for (const uint32_t l : img.shiftedLanes()) {
-    if (l >= automation_.numLanes()) break;
+  for (uint32_t j = 0; j < numSeparate_; ++j) {
+    const uint32_t l = separate_[j];
     const auto shift = static_cast<SampleTime>(img.lanes()[l].shift);
-    if (loopWrapsInRun_ == 0 || !loopOn_ || s0 - shift >= loopStartSample_) {
-      const SampleTime s = s0 - shift;
-      automation_.renderLane(l, tickSpan(s, len, tm.samplesToTicks(s, sr), tm.samplesToTicks(s + len, sr)), frame, len,
-                             wholeBlock);
+    if (shift == 0 || loopWrapsInRun_ == 0 || !loopOn_ || s0 - shift >= loopStartSample_) {
+      renderSeparateLane(l, s0 - shift, len, frame, wholeBlock);
       continue;
     }
     for (uint32_t i = 0; i < len;) {
@@ -1357,11 +1364,107 @@ void Timeline::renderAutomation(uint32_t frame, SampleTime s0, uint32_t len, boo
       const SampleTime room = s0 + i - shift < loopStartSample_ ? std::min(loopEndSample_ - s, loopStartSample_ - (s0 + i - shift))
                                                                : static_cast<SampleTime>(len - i);
       const auto n = static_cast<uint32_t>(std::min<SampleTime>(room, len - i));
-      automation_.renderLane(l, tickSpan(s, n, tm.samplesToTicks(s, sr), tm.samplesToTicks(s + n, sr)), frame + i, n,
-                             wholeBlock && n == len);
+      renderSeparateLane(l, s, n, frame + i, wholeBlock && n == len);
       i += n;
     }
   }
+}
+
+void Timeline::renderSeparateLane(uint32_t l, SampleTime s, uint32_t n, uint32_t frame,
+                                  bool wholeBlock) noexcept {  // RT-safe
+  const TempoMap& tm = tempo_->tempo();
+  const double sr = cfg_.sampleRate;
+  const TimeWarp& w = laneWarp_[l];
+  if (w.identity()) {  // a shifted lane: two tick conversions per run (T6.2b)
+    automation_.renderLane(l, tickSpan(s, n, tm.samplesToTicks(s, sr), tm.samplesToTicks(s + n, sr)), frame, n,
+                           wholeBlock);
+    return;
+  }
+  // GR.5: the lane's points are in unwarped ticks: a sample at song tick y reads the lane at R⁻¹(y), linear on each
+  // piece of the warp. The run splits where the piece changes (the sample of its end knot, fwd of a knot being exact)
+  // and each part is the lane's ordinary run at affinely mapped ticks: per part one piece lookup (cursor: O(1)
+  // forward) and two tick conversions; no per-sample work beyond what the lane's own render does.
+  WarpCursor& cur = laneCursor_[l];
+  double y = tm.samplesToTicks(s, sr);
+  for (uint32_t i = 0; i < n;) {
+    const pq::WarpSegment g = w.segmentAtY(static_cast<Ticks>(std::floor(y)), cur);
+    uint32_t m = n - i;
+    if (g.yEnd != kNoWarpKnot) {
+      SampleTime e = tm.ticksToSamples(g.yEnd, sr);  // the first sample at or after the piece's end: e or e + 1
+      if (tm.samplesToTicks(e, sr) < static_cast<double>(g.yEnd)) ++e;
+      if (e < s + i + m) m = e > s + i ? static_cast<uint32_t>(e - (s + i)) : 1u;
+    }
+    const double yB = tm.samplesToTicks(s + i + m, sr);
+    TickSpan ts = tickSpan(s + i, m, y, yB);
+    if (!g.identity()) {
+      const double k = static_cast<double>(g.dx) / static_cast<double>(g.dy);
+      warpMap_ = {static_cast<double>(g.x0), static_cast<double>(g.y0), k};
+      if (ts.perSample != nullptr) {  // a ramping tempo: the per-sample ticks, mapped
+        for (uint32_t f = 0; f < m; ++f) warpTickBuf_[f] = warpMap_.x0 + (ts.perSample[f] - warpMap_.y0) * k;
+        ts.perSample = warpTickBuf_.data();
+      } else {
+        ts.first = warpMap_.x0 + (ts.first - warpMap_.y0) * k;
+        ts.step *= k;
+        ts.exact = [](const void* user, double* out, uint32_t cnt) noexcept {  // RT-safe
+          const Timeline& tl = *static_cast<const Timeline*>(user);
+          const WarpMap& wm = tl.warpMap_;
+          for (uint32_t f = 0; f < cnt; ++f)
+            out[f] = wm.x0 + (tl.tempo_->tempo().samplesToTicks(tl.exactFrom_ + f, tl.cfg_.sampleRate) - wm.y0) * wm.k;
+        };
+      }
+    }
+    automation_.renderLane(l, ts, frame + i, m, wholeBlock && m == n);
+    i += m;
+    y = yB;
+  }
+}
+
+void Timeline::holdAutomation(uint32_t frame, uint32_t len, bool wholeBlock) noexcept {  // RT-safe
+  if (automation_.numLanes() == 0) return;
+  const Ticks t = resolveTick();
+  automation_.renderHold(static_cast<double>(t), frame, len, wholeBlock);
+  if (!anyLaneWarp_) return;
+  for (uint32_t j = 0; j < numSeparate_; ++j) {  // GR.5: warped lanes hold their value at R⁻¹ of the playhead
+    const uint32_t l = separate_[j];
+    const TimeWarp& w = laneWarp_[l];
+    if (w.identity()) continue;
+    const pq::WarpSegment g = w.segmentAtY(t, laneCursor_[l]);
+    const double x = g.identity() ? static_cast<double>(t)
+                                  : static_cast<double>(g.x0) + static_cast<double>(t - g.y0) * static_cast<double>(g.dx) /
+                                                                     static_cast<double>(g.dy);
+    automation_.renderHoldLane(l, x, frame, len, wholeBlock);
+  }
+}
+
+void Timeline::resolveLaneWarps() noexcept {  // RT-safe; O(lanes · log tracks), on an image swap
+  const bool had = anyLaneWarp_;
+  anyLaneWarp_ = false;
+  laneWarpReach_ = 0;
+  numSeparate_ = 0;
+  const uint32_t n = automation_.numLanes();
+  if (n == 0) return;
+  const auto lanes = auto_->lanes();
+  const bool warps = seq_ != nullptr && seq_->hasAutomationWarps();
+  for (uint32_t l = 0; l < n; ++l) {
+    TimeWarp w;
+    if (warps) {
+      const uint32_t owner = lanes[l].warpTrack;
+      if (owner == kSongWarpTrack) {
+        w = seq_->songAutomationWarp();
+      } else if (const uint32_t k = seq_->trackIndexOf(owner); k < seq_->numTracks()) {
+        w = seq_->automationWarp(k);
+      }
+    }
+    laneWarp_[l] = w;
+    laneCursor_[l].reset();
+    const bool warped = !w.identity();
+    anyLaneWarp_ |= warped;
+    for (const WarpSpan& sp : w.spans()) laneWarpReach_ = std::max(laneWarpReach_, sp.period);
+    const bool sep = warped || lanes[l].shift != 0;
+    automation_.setSeparate(l, sep);
+    if (sep) separate_[numSeparate_++] = l;
+  }
+  if (had || anyLaneWarp_) holdValid_ = false;  // the held values moved with the warps
 }
 
 TickSpan Timeline::tickSpan(SampleTime s0, uint32_t len, double tA, double tB) noexcept {  // RT-safe
@@ -1496,8 +1599,7 @@ void Timeline::process(int64_t sampleTime, uint32_t frames) noexcept {  // RT-sa
         else seekPending_ = true;                          // the start is the next block's frame 0
         if (from > 0) {  // the frames before the start hold, as while stopped
           if (clips_->liveVoices() != 0) clips_->idle(from);
-          if (!holdValid_ && automation_.numLanes() != 0)
-            automation_.renderHold(static_cast<double>(resolveTick()), 0, from, false);
+          if (!holdValid_) holdAutomation(0, from, false);
         }
       }
     }
@@ -1508,7 +1610,7 @@ void Timeline::process(int64_t sampleTime, uint32_t frames) noexcept {  // RT-sa
       if (clips_->liveVoices() != 0) clips_->idle(frames);  // T5.4: fades after a stop
       clips_->cue(pos_, frames);  // T6.5b: Play from here starts the Complex voices primed (ClipPlayer::cue)
       if (!holdValid_) {
-        if (automation_.numLanes() != 0) automation_.renderHold(static_cast<double>(resolveTick()), 0, frames, true);
+        holdAutomation(0, frames, true);
         holdValid_ = true;  // renderHold(wholeBlock) filled whole buffers: nothing to do until something changes
       }
     }
@@ -1549,7 +1651,9 @@ bool Timeline::subBlocksAhead(uint32_t frames) const noexcept {  // RT-safe
   if (loopOn_ && loopWrapsInRun_ != 0 && from < loopStartSample_ && pos_ >= loopStartSample_) return true;
   const TempoMap& tm = tempo_->tempo();
   const double sr = cfg_.sampleRate;
-  return img->movesIn(tm.samplesToTicks(from, sr), tm.samplesToTicks(end, sr));
+  // GR.5: a warp moves a tick by less than its period (identity at every cycle edge): widen by the longest one.
+  const auto reach = static_cast<double>(laneWarpReach_);
+  return img->movesIn(tm.samplesToTicks(from, sr) - reach, tm.samplesToTicks(end, sr) + reach);
 }
 
 void Timeline::writeAutomatedParams(std::span<float> params) noexcept {  // RT-safe
