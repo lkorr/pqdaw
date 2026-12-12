@@ -29,6 +29,7 @@
 
 #include "pq/core/clip_time.h"
 #include "pq/core/time.h"
+#include "pq/core/time_warp.h"
 #include "pq/document/model.h"
 
 namespace pq::doc {
@@ -81,6 +82,13 @@ struct AudioLowerOptions {
 // The audio sequence of the audio track at `path` (an empty one for any other track): T6.1: its played clips (its
 // audition take's, else its main lane: model.h playedClips).
 AudioTrackDesc lowerAudioTrack(const Project& p, const TrackPath& path, const AudioLowerOptions& options = {});
+
+// GR.13 (pq/core/time_warp.h addClipWarps; pq/engine/audio_sequence.h "Clip warp"): the warps of a lowered track's
+// clips under the track's groove warp `r` (RegionWarps::noteWarp), appended to `pool`; out[i] = desc.clips[i]'s range
+// (empty: unwarped). A groove moves only what the audio has: each clip's warp is r interpolated through its start, its
+// end, its warp markers (each loop pass; none for Warp Off) and its crossfade edges. THE one builder: the app's audio
+// image and the arrangement's drawing both call it. `r` must not be a view of `pool`.
+void audioClipWarps(const AudioTrackDesc& desc, const TimeWarp& r, WarpPool& pool, std::vector<WarpRange>& out);
 
 // The source position (fractional frames) clip `c` plays at song time `tau` seconds, by the laws above; nullopt
 // outside the clip (tau before its start or at / after its end). For tests and the T5.4 player's reference.

@@ -18,8 +18,9 @@ using dsp::toFixed;
 
 Error audioError(std::string m) { return Error{ErrorCode::InvalidArgument, "audio sequence: " + std::move(m), {}}; }
 
-// GR.9: R over a clip's song ticks [y0, y1): whether any piece moves it, the slopes dx/dy of R⁻¹ there (the rate
-// factors the resampler tables must cover) and a key of the moving pieces (a swap keeps a voice on an equal key).
+// GR.13: a clip's warp Rc over the song ticks [y0, y1) it plays: whether any piece moves it, the slopes dx/dy of Rc⁻¹
+// there (the rate factors the resampler tables must cover) and a key of the moving pieces (a swap keeps a voice on an
+// equal key).
 struct WarpScan {
   bool warped = false;
   uint64_t key = 0;
@@ -174,15 +175,12 @@ Result<std::unique_ptr<AudioSequenceImage>> AudioSequenceImage::build(std::span<
   img->declick_ = options.edgeDeclick ? static_cast<uint32_t>(std::lround(std::max(options.declickSeconds, 0.0) * sr)) : 0u;
   const SampleTime declick = img->declick_;
   img->samples_ = std::move(samples);
-  img->warps_ = options.warps;  // GR.9 (not changed after this: the clips' views point into it)
+  img->warps_ = options.warps;  // GR.13 (not changed after this: the clips' views point into it)
   img->slotFirst_.reserve(slots.size() + 1);
   std::set<uint32_t> qs;  // resampler stretches the clips can need
   for (const AudioTrackDesc& tr : slots) {
     img->slotFirst_.push_back(static_cast<uint32_t>(img->clips_.size()));
     const size_t first = img->clips_.size();
-    if (tr.warp.count != 0 && tr.warp.off + tr.warp.count > img->warps_.spanCount())
-      return audioError("slot " + std::to_string(tr.id) + ": warp range outside the warps");
-    const TimeWarp slotWarp = img->warps_.view(tr.warp);
     for (size_t i = 0; i < tr.clips.size(); ++i) {
       const AudioClipDesc& d = tr.clips[i];
       const SampleTime D = d.declick ? declick : 0;  // FZ.2: a clip without edge declicks
@@ -205,30 +203,54 @@ Result<std::unique_ptr<AudioSequenceImage>> AudioSequenceImage::build(std::span<
       c.reverse = d.reverse;
       if (d.cutEnd != 0 && (d.cutEnd <= d.start || d.cutEnd > d.start + d.length))
         return audioError("clip " + std::to_string(d.id) + ": cut end outside the clip");
-      c.bodyStart = tempo.ticksToSamples(d.start, sr);
-      // The whole clip's end: the content laws (anchors, the reverse mapping) use it, so a cut keeps every instant.
-      const SampleTime fullEnd = std::max(tempo.ticksToSamples(d.start + d.length, sr), c.bodyStart + 1);
+      // GR.13 ("Clip warp"): the clip's warp Rc; every placement below is P(t) = the sample of Rc(t). A Warp Off clip
+      // keeps its seconds: Q(t) = its unwarped sample moved by the shift of its start.
+      if (d.region.count != 0 && d.region.off + d.region.count > img->warps_.spanCount())
+        return audioError("clip " + std::to_string(d.id) + ": warp range outside the warps");
+      const TimeWarp rc = img->warps_.view(d.region);
+      const bool off = d.warp == dsp::AudioWarp::Off;
+      auto P = [&](Ticks t) { return tempo.ticksToSamples(rc.fwd(t), sr); };
+      const SampleTime shift = off ? P(d.start) - tempo.ticksToSamples(d.start, sr) : 0;
+      auto Q = [&](Ticks t) { return off ? tempo.ticksToSamples(t, sr) + shift : P(t); };
       const bool cut = d.cutEnd != 0 && d.cutEnd < d.start + d.length;
-      c.bodyEnd = cut ? std::min(std::max(tempo.ticksToSamples(d.cutEnd, sr), c.bodyStart + 1), fullEnd) : fullEnd;
+      const Ticks soundEnd = cut ? d.cutEnd : d.start + d.length;
+      const bool xout = i + 1 < tr.clips.size() && tr.clips[i + 1].crossfadeIn > 0 && tr.clips[i + 1].start == soundEnd;
+      c.bodyStart = P(d.start);
+      // The whole clip's end: the content laws (anchors, the reverse mapping) use it, so a cut keeps every instant.
+      const SampleTime fullEnd = std::max(Q(d.start + d.length), c.bodyStart + 1);
+      if (off && !rc.identity()) {
+        // Moved, not stretched: it ends where the groove puts its end (the next clip's start) when that comes first,
+        // else after its own seconds; into a crossfade it plays on to the window.
+        const SampleTime cap = std::max(P(soundEnd), c.bodyStart + 1);
+        c.bodyEnd = xout ? cap : std::min(cap, fullEnd);
+      } else {
+        c.bodyEnd = cut ? std::min(std::max(P(d.cutEnd), c.bodyStart + 1), fullEnd) : fullEnd;
+      }
+      const bool cutShort = cut || c.bodyEnd < fullEnd;
       c.playStart = c.bodyStart;
       c.playEnd = c.bodyEnd;
       c.gain = d.gain;
-      // GR.9: R over every song tick the clip can play (its crossfades with both neighbours included).
-      const Ticks xNext = i + 1 < tr.clips.size() ? tr.clips[i + 1].crossfadeIn : 0;
-      const WarpScan ws = scanWarp(slotWarp, d.start - d.crossfadeIn - 1, d.start + d.length + xNext + 2);
-      if (ws.warped) {
-        c.region = slotWarp;
-        c.warped = true;
-        c.warpKey = ws.key;
-      }
       // Crossfade with the previous clip (the document keeps one only while the two are adjacent).
       const AudioClipDesc& pd = tr.clips[i > 0 ? i - 1 : 0];
       const Ticks prevEnd = pd.cutEnd != 0 ? pd.cutEnd : pd.start + pd.length;
       const bool xin = d.crossfadeIn > 0 && i > 0 && prevEnd == d.start && img->clips_.size() > first;
+      // Rc over every song tick the clip can play (its crossfade windows with both neighbours: anchors, so the scan
+      // stays on the clip's own pieces). Off reads no warp.
+      const Ticks xNext = xout ? tr.clips[i + 1].crossfadeIn : 0;
+      const WarpScan ws =
+          off ? WarpScan{}
+              : scanWarp(rc, rc.fwd(d.start - (xin ? d.crossfadeIn / 2 : 0)) - 1,
+                         rc.fwd(std::max(d.start + d.length, soundEnd + xNext - xNext / 2)) + 2);
+      if (ws.warped) {
+        c.region = rc;
+        c.warped = true;
+        c.warpKey = ws.key;
+      }
       if (xin) {
+        // (Both window ticks are anchors of both clips' warps: the two clips compute the same samples.)
         const Ticks half = d.crossfadeIn / 2;
-        c.xinStart = tempo.ticksToSamples(d.start - half, sr);
-        c.xinEnd = std::max(tempo.ticksToSamples(d.start + d.crossfadeIn - half, sr), c.xinStart + 1);
+        c.xinStart = P(d.start - half);
+        c.xinEnd = std::max(P(d.start + d.crossfadeIn - half), c.xinStart + 1);
         c.playStart = std::min(c.playStart, c.xinStart);
         Clip& prev = img->clips_.back();
         prev.xoutStart = c.xinStart;
@@ -241,7 +263,7 @@ Result<std::unique_ptr<AudioSequenceImage>> AudioSequenceImage::build(std::span<
       if (xin) {
         c.inEnd = c.bodyStart;
       } else {
-        SampleTime f = tempo.ticksToSamples(d.start + d.fadeIn, sr) - c.bodyStart;
+        SampleTime f = Q(d.start + d.fadeIn) - c.bodyStart;
         c.inCurve = d.fadeInCurve;
         if (f < D) {
           f = D;
@@ -251,7 +273,7 @@ Result<std::unique_ptr<AudioSequenceImage>> AudioSequenceImage::build(std::span<
       }
       {
         // A cut clip ends with the edge declick (its fade-out belongs to the end it no longer reaches).
-        SampleTime f = cut ? 0 : c.bodyEnd - tempo.ticksToSamples(d.start + d.length - d.fadeOut, sr);
+        SampleTime f = cutShort ? 0 : fullEnd - Q(d.start + d.length - d.fadeOut);
         c.outCurve = d.fadeOutCurve;
         if (f < D) {
           f = D;
@@ -270,14 +292,8 @@ Result<std::unique_ptr<AudioSequenceImage>> AudioSequenceImage::build(std::span<
           c.anchor = a;
         }
         c.maxRate = c.peakRate = k;
-        if (ws.warped) {  // GR.9: the rate scales by R⁻¹'s slopes over the clip
-          c.peakRate = k * ws.slopeHi;
-          c.maxRate = c.peakRate * 1.02;
-          insertRateRange(qs, k * ws.slopeLo, k * ws.slopeHi);
-        } else {
-          qs.insert(dsp::sincStretchQ(k));
-          for (uint32_t L = 1; L <= dsp::mipLevelFor(k, dsp::kMaxMipLevels); ++L) qs.insert(dsp::sincStretchQ(std::ldexp(k, -static_cast<int>(L))));
-        }
+        qs.insert(dsp::sincStretchQ(k));
+        for (uint32_t L = 1; L <= dsp::mipLevelFor(k, dsp::kMaxMipLevels); ++L) qs.insert(dsp::sincStretchQ(std::ldexp(k, -static_cast<int>(L))));
       } else {
         c.start = d.start;
         c.length = d.length;
@@ -303,12 +319,12 @@ Result<std::unique_ptr<AudioSequenceImage>> AudioSequenceImage::build(std::span<
           // The rate range over the clip (tempo ramps, the segments' slopes): sampled, plus the ends, with a margin.
           double lo = 1e300, hi = 0.0;
           for (int k = 0; k <= 64; ++k) {
-            const double bpm = tempo.bpmAt(d.start + d.length * k / 64);
+            const double bpm = tempo.bpmAt(rc.fwd(d.start + d.length * k / 64));
             const double tps = bpm * static_cast<double>(kPpq) / (60.0 * sr);
             lo = std::min(lo, fptLo * tps);
             hi = std::max(hi, fptHi * tps);
           }
-          lo *= ws.slopeLo;  // GR.9: R⁻¹'s slopes over the clip (1 unwarped)
+          lo *= ws.slopeLo;  // GR.13: Rc⁻¹'s slopes over the clip (1 unwarped)
           hi *= ws.slopeHi;
           c.maxRate = hi * 1.02;
           c.peakRate = hi;
@@ -347,6 +363,20 @@ Result<std::unique_ptr<AudioSequenceImage>> AudioSequenceImage::build(std::span<
   (void)dsp::prepareSincTable(dsp::ResampleQuality::High, 256);
   for (uint32_t q : qs) (void)dsp::prepareSincTable(dsp::ResampleQuality::High, q);
   return img;
+}
+
+void setClipWarps(AudioTrackDesc& slot, const TimeWarp& r, WarpPool& pool) {
+  std::vector<std::vector<Ticks>> markers(slot.clips.size());
+  std::vector<ClipWarpClip> in(slot.clips.size());
+  for (size_t i = 0; i < slot.clips.size(); ++i) {
+    const AudioClipDesc& d = slot.clips[i];
+    if (d.warp != dsp::AudioWarp::Off)
+      for (const WarpSegment& g : d.segments) markers[i].push_back(g.content0);
+    in[i] = {d.start, d.length, d.contentStart, d.loop, d.reverse, markers[i], d.crossfadeIn, d.cutEnd};
+  }
+  std::vector<WarpRange> out;
+  addClipWarps(pool, r, in, out);
+  for (size_t i = 0; i < slot.clips.size(); ++i) slot.clips[i].region = out[i];
 }
 
 double AudioSequenceImage::repitchOffset(const Clip& c, SampleTime s) const noexcept {  // RT-safe
@@ -389,15 +419,6 @@ void AudioSequenceImage::warpPieceSamples(const Clip& c, SampleTime t, SampleTim
   if (g.yEnd != kNoWarpKnot) *hi = std::max(firstSample(g.yEnd), t + 1);
 }
 
-double AudioSequenceImage::offWrittenSample(const Clip& c, SampleTime s) const noexcept {  // RT-safe
-  if (!c.warped) return static_cast<double>(s);
-  const double x = writtenTick(c, tempo_.samplesToTicks(s, sr_));
-  const double t0 = std::floor(x);
-  const auto ti = static_cast<Ticks>(t0);
-  const double f0 = tempo_.ticksToSamplesF(ti, sr_), f1 = tempo_.ticksToSamplesF(ti + 1, sr_);
-  return f0 + (x - t0) * (f1 - f0);
-}
-
 double AudioSequenceImage::contentAt(const Clip& c, SampleTime s) const noexcept {  // RT-safe
   const double o = repitchOffset(c, s);
   return static_cast<double>(c.contentStart) + (c.reverse ? static_cast<double>(c.length) - o : o);
@@ -418,9 +439,6 @@ SampleTime AudioSequenceImage::sampleAtOffset(const Clip& c, double o) const noe
 std::optional<double> AudioSequenceImage::sourceFrame(const Clip& c, SampleTime s) const {
   if (s < c.playStart || s >= c.playEnd) return std::nullopt;
   if (c.warp == dsp::AudioWarp::Off) {
-    if (c.warped)  // GR.9: the written sample (see offWrittenSample)
-      return (static_cast<double>(c.anchor) + (offWrittenSample(c, s) - static_cast<double>(c.bodyStart)) * static_cast<double>(c.step)) *
-             dsp::k2m32;
     const auto p = static_cast<int64_t>(static_cast<uint64_t>(c.anchor) +
                                         static_cast<uint64_t>(s - c.bodyStart) * static_cast<uint64_t>(c.step));
     return static_cast<double>(p) * dsp::k2m32;

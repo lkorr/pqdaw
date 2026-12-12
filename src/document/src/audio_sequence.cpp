@@ -8,6 +8,20 @@
 
 namespace pq::doc {
 
+void audioClipWarps(const AudioTrackDesc& desc, const TimeWarp& r, WarpPool& pool, std::vector<WarpRange>& out) {
+  out.assign(desc.clips.size(), WarpRange{});
+  if (r.identity()) return;
+  std::vector<std::vector<Ticks>> markers(desc.clips.size());
+  std::vector<ClipWarpClip> in(desc.clips.size());
+  for (size_t i = 0; i < desc.clips.size(); ++i) {
+    const AudioClipDesc& d = desc.clips[i];
+    if (d.warp != AudioWarp::Off)
+      for (const WarpMarker& m : d.markers) markers[i].push_back(m.content);
+    in[i] = {d.start, d.length, d.contentStart, d.loop, d.reverse, markers[i], d.crossfadeIn, d.cutEnd};
+  }
+  addClipWarps(pool, r, in, out);
+}
+
 AudioTrackDesc lowerAudioTrack(const Project& p, const TrackPath& path, const AudioLowerOptions& options) {
   const Track& track = trackAt(p, path);
   AudioTrackDesc out;

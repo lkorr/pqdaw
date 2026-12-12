@@ -202,6 +202,126 @@ WarpRange WarpPool::addWarp(std::span<const WarpPiece> pieces) {
   return r;
 }
 
+WarpRange WarpPool::addOneShot(std::span<const WarpNode> pts) {
+  if (pts.size() < 2 || pts.front().src != pts.front().dst || pts.back().src != pts.back().dst) return {};
+  for (std::size_t i = 1; i < pts.size(); ++i)
+    if (pts[i].src <= pts[i - 1].src || pts[i].dst <= pts[i - 1].dst) return {};
+  const Ticks origin = pts.front().src;
+  std::vector<WarpNode> t;  // relative to the origin, collinear points dropped, long segments split
+  t.reserve(pts.size());
+  auto push = [&](WarpNode cur) {
+    if (t.size() >= 2) {
+      const WarpNode& a = t[t.size() - 2];
+      const WarpNode& b = t.back();
+      // Collinear (exact: both products fit while the joined segment stays below 2^31 ticks; a longer one is kept).
+      if (cur.src - a.src <= kMaxWarpPeriod && cur.dst - a.dst <= kMaxWarpPeriod &&
+          (b.dst - a.dst) * (cur.src - a.src) == (cur.dst - a.dst) * (b.src - a.src))
+        t.pop_back();
+    }
+    t.push_back(cur);
+  };
+  push({0, 0});
+  for (std::size_t i = 1; i < pts.size(); ++i) {
+    const WarpNode a{pts[i - 1].src - origin, pts[i - 1].dst - origin}, b{pts[i].src - origin, pts[i].dst - origin};
+    const Ticks dx = b.src - a.src, dy = b.dst - a.dst;
+    Ticks parts = 1;
+    if (dx != dy)  // (slope 1 divides nothing)
+      while (parts < std::min(dx, dy) && static_cast<double>(dx / parts + 1) * static_cast<double>(dy / parts + 1) > 0x1p62)
+        parts *= 2;
+    parts = std::min(parts, std::min(dx, dy));
+    for (Ticks j = 1; j < parts; ++j) {
+      const WarpNode m{a.src + dx / parts * j, a.dst + dy / parts * j};
+      if (m.src > t.back().src && m.dst > t.back().dst && m.src < b.src && m.dst < b.dst) push(m);
+    }
+    push(b);
+  }
+  if (t.size() < 3) return {};
+  WarpSpan s;
+  s.begin = origin;
+  s.end = pts.back().src;
+  s.period = s.end - s.begin;
+  s.poolOff = static_cast<uint32_t>(x_.size());
+  s.n = static_cast<uint32_t>(t.size());
+  for (const WarpNode& n : t) {
+    x_.push_back(n.src);
+    y_.push_back(n.dst);
+  }
+  const WarpRange r{static_cast<uint32_t>(spans_.size()), 1};
+  spans_.push_back(s);
+  return r;
+}
+
+void addClipWarps(WarpPool& pool, const TimeWarp& r, std::span<const ClipWarpClip> clips, std::vector<WarpRange>& out) {
+  out.assign(clips.size(), WarpRange{});
+  if (r.identity()) return;
+  auto soundEnd = [](const ClipWarpClip& c) {
+    return c.cutEnd > c.start && c.cutEnd < c.start + c.length ? c.cutEnd : c.start + c.length;
+  };
+  // Clip i's crossfade with the clip before it (0: none), as the engine's image decides it.
+  auto xfade = [&](std::size_t i) -> Ticks {
+    if (i == 0 || i >= clips.size() || clips[i].crossfadeIn <= 0) return 0;
+    return soundEnd(clips[i - 1]) == clips[i].start ? clips[i].crossfadeIn : 0;
+  };
+  std::vector<Ticks> a;
+  std::vector<WarpNode> pts;
+  for (std::size_t i = 0; i < clips.size(); ++i) {
+    const ClipWarpClip& c = clips[i];
+    if (c.length <= 0) continue;
+    const Ticks end = c.start + c.length, snd = soundEnd(c);
+    a.clear();
+    a.push_back(c.start);
+    a.push_back(end);
+    a.push_back(snd);
+    if (const Ticks x = xfade(i); x > 0) {
+      a.push_back(c.start - x / 2);
+      a.push_back(c.start + x - x / 2);
+    }
+    if (const Ticks x = xfade(i + 1); x > 0) {
+      a.push_back(snd - x / 2);
+      a.push_back(snd + x - x / 2);
+    }
+    // Marker occurrences: unfolded content u (clipContentAt's fold) in (contentStart, contentStart + length) plays at
+    // offset u − contentStart (reverse: contentStart + length − u).
+    const bool looped = contentLooped(c.loop);
+    const Ticks span = looped ? c.loop.end - c.loop.start : 0;
+    const Ticks u0 = c.contentStart, u1 = c.contentStart + c.length;
+    std::size_t room = kMaxClipWarpAnchors;
+    auto occurrence = [&](Ticks u) {
+      if (u <= u0 || u >= u1 || room == 0) return;
+      --room;
+      a.push_back(c.start + (c.reverse ? u1 - u : u - u0));
+    };
+    for (const Ticks m : c.markers) {
+      if (!looped || m < c.loop.start) {
+        occurrence(m);
+      } else if (m < c.loop.end) {
+        Ticks u = m;
+        if (u <= u0) u += (u0 - u) / span * span;
+        for (; u < u1 && room != 0; u += span) occurrence(u);
+      }
+    }
+    std::sort(a.begin(), a.end());
+    a.erase(std::unique(a.begin(), a.end()), a.end());
+    WarpCursor cur;
+    pts.clear();
+    bool moved = false;
+    for (const Ticks x : a) {
+      Ticks y = r.fwd(x, cur);
+      moved = moved || y != x;
+      if (!pts.empty()) y = std::max(y, pts.back().dst + 1);
+      pts.push_back({x, y});
+    }
+    if (!moved) continue;
+    // Slope 1 for a quarter on both sides, then the joins with the identity.
+    const WarpNode f = pts.front(), l = pts.back();
+    const Ticks lo = std::min(f.src, f.dst) - kPpq - 1, hi = std::max(l.src, l.dst) + kPpq + 1;
+    pts.insert(pts.begin(), {WarpNode{lo, lo}, WarpNode{f.src - kPpq, f.dst - kPpq}});
+    pts.push_back({l.src + kPpq, l.dst + kPpq});
+    pts.push_back({hi, hi});
+    out[i] = pool.addOneShot(pts);
+  }
+}
+
 Ticks WarpPool::cyclePeriod(WarpCycleId id) const noexcept {
   return id < cycles_.size() ? cycles_[id].period : 0;
 }

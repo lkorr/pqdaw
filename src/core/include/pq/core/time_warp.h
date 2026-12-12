@@ -33,6 +33,7 @@
 #include <span>
 #include <vector>
 
+#include "pq/core/clip_time.h"
 #include "pq/core/time.h"
 
 namespace pq {
@@ -52,6 +53,7 @@ struct WarpNode {
 struct WarpSpan {
   Ticks begin = 0, end = 0, period = 0;
   uint32_t poolOff = 0, n = 0;
+  friend bool operator==(const WarpSpan&, const WarpSpan&) = default;
 };
 
 // A lookup hint. Never makes a result wrong for the warp it was last used with, only faster; reset() it (or use a
@@ -132,6 +134,12 @@ public:
   // its whole cycles; identity pieces and empty clips add nothing. Pieces must not overlap once clipped (one that
   // does is dropped); any order.
   WarpRange addWarp(std::span<const WarpPiece> pieces);
+  // GR.13: one warp that is a single piecewise-linear map through `pts` (≥ 2, strictly increasing in src and dst, the
+  // first and the last with src == dst: the map joins the identity there), not repeated: one span [pts.front().src,
+  // pts.back().src) whose one "cycle" is the whole table (collinear points dropped; all collinear: the empty range =
+  // identity). The period may exceed kMaxWarpPeriod; a segment whose dx · dy would pass 2^62 is split (points on its
+  // line, rounded), so the lookups stay exact integer maps. Invalid input: the empty range.
+  WarpRange addOneShot(std::span<const WarpNode> pts);
   // The warp of a range; valid until the pool is changed or destroyed. RT-safe.
   TimeWarp view(WarpRange r) const noexcept {
     return r.count == 0 ? TimeWarp{} : TimeWarp{x_.data(), y_.data(), spans_.data() + r.off, r.count};
@@ -140,12 +148,40 @@ public:
   // GR.4: spans added so far (a WarpRange is valid iff off + count ≤ spanCount()).
   uint32_t spanCount() const noexcept { return static_cast<uint32_t>(spans_.size()); }
   void clear() noexcept;
+  // GR.13: the same nodes, spans and cycles (ranges of one mean the same in the other).
+  friend bool operator==(const WarpPool& a, const WarpPool& b) noexcept {
+    return a.x_ == b.x_ && a.y_ == b.y_ && a.spans_ == b.spans_ && a.cycles_ == b.cycles_;
+  }
 
 private:
   std::vector<Ticks> x_, y_;
   std::vector<WarpSpan> spans_;
   std::vector<WarpSpan> cycles_;  // per cycle id: period, poolOff, n (begin / end unused)
 };
+
+// GR.13 (docs/plans/GR.md "GR.13"; pq/engine/audio_sequence.h "Clip warp"): what an audio clip's warp is made from.
+// One per clip of a track, in the track's order (the lowered clips: doc::AudioClipDesc / engine::AudioClipDesc).
+struct ClipWarpClip {
+  Ticks start = 0, length = 1;
+  Ticks contentStart = 0;          // warped modes (with `loop`, `reverse`: where a marker's content tick plays)
+  ContentLoop loop;
+  bool reverse = false;
+  std::span<const Ticks> markers;  // the warp markers' content ticks (any order; none for Warp Off)
+  Ticks crossfadeIn = 0;           // with the previous clip (counts only when that clip ends at `start`)
+  Ticks cutEnd = 0;                // > 0: the clip stops sounding here
+};
+// The clips' warps under their track's groove warp `r`, appended to `pool`, one range per clip in `out` (resized).
+// A groove moves only points the audio already has: clip i's warp Rc is the straight-line interpolation of r through
+// the clip's ANCHORS (arrangement ticks) — its start, its end (and its cut end), every occurrence of a warp marker
+// inside it (each loop pass), and the edges of its crossfade windows with both neighbours (the ends of what it
+// sounds; both clips of a crossfade get all three ticks of it, so they agree over the window). An anchor a plays at
+// r(a) (forced ≥ 1 tick after the anchor before it); between two anchors the rate is constant; nothing at r's own
+// nodes. Outside its first / last anchor Rc continues at slope 1 for a quarter note (what a clip reads just outside
+// its range), then joins the identity. A clip whose anchors all sit where r(a) = a gets the empty range (unwarped).
+// Marker occurrences per clip are capped (kMaxClipWarpAnchors; the ends always stay). `r` must not be a view of
+// `pool` (the pool grows). Off-thread.
+inline constexpr size_t kMaxClipWarpAnchors = size_t{1} << 16;
+void addClipWarps(WarpPool& pool, const TimeWarp& r, std::span<const ClipWarpClip> clips, std::vector<WarpRange>& out);
 
 // Normalises interior nodes in place for a period (shared by the compile and doc::normalizeGroove): drops nodes with
 // src outside (0, period) and repeated src (first kept, after a stable sort by src), clamps dst to [1, period − 1],
