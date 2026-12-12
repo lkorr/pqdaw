@@ -5,10 +5,12 @@
 #include <algorithm>
 #include <cmath>
 #include <complex>
+#include <initializer_list>
 #include <memory>
 #include <numbers>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -166,10 +168,11 @@ Status setupArrangementSelection(Shell& shell) {
   return Ok{};
 }
 
-// GR.8: the groove strip — a time selection over Drums and Bass (bars 2–5) on an eighth grid, its Groove chip
-// clicked (a song region, the strip open on it), the region swung to a triplet feel; a second region on Piano (bars
-// 9–12, a bar-long groove) shows its row tint. The ruler's brackets, the chip and the strip in one picture.
-Status setupArrangementGroove(Shell& shell) {
+// GR.8 / GR.11: the groove strip. A time selection (bars 2–5) on an eighth grid over the named tracks, its Groove chip
+// clicked (one region per selected track, the strip open on them), the regions swung to a triplet feel; a second region
+// on Piano (bars 9–12, a bar-long groove) shows its row tint. `arrangement-groove`: Drums + Bass (the strip under the
+// ruler, the other rows dimmed); `arrangement-groove-track`: Bass alone (the strip inline above Bass's row).
+Status setupGrooveScene(Shell& shell, std::initializer_list<std::string_view> names) {
   ArrangementView* a = arrangementOf(shell);
   if (!a) return Error{ErrorCode::NotFound, "arrangement view not installed", {}};
   ViewContext& ctx = shell.context();
@@ -179,13 +182,14 @@ Status setupArrangementGroove(Shell& shell) {
   g.fixedExp = 3;  // 1/8
   ctx.setGrid(g);
   const Ticks bar = kTicksPerWhole;
-  doc::TrackId drums, bass, piano;
-  for (const ArrangementRow& r : a->rows()) {
-    if (r.track->name == "Drums") drums = r.id;
-    if (r.track->name == "Bass") bass = r.id;
+  doc::TrackId piano;
+  std::vector<doc::TrackId> sel;
+  for (const std::string_view n : names)
+    for (const ArrangementRow& r : a->rows())
+      if (r.track->name == n) sel.push_back(r.id);
+  for (const ArrangementRow& r : a->rows())
     if (r.track->name == "Piano") piano = r.id;
-  }
-  if (!drums.valid() || !bass.valid() || !piano.valid())
+  if (sel.size() != names.size() || !piano.valid())
     return Error{ErrorCode::NotFound, "arrangement-groove: needs the arrangement fixture", {}};
   doc::GrooveRegion pr;
   pr.range = {8 * bar, 12 * bar};
@@ -193,11 +197,11 @@ Status setupArrangementGroove(Shell& shell) {
   pr.target = piano;
   auto e = doc::ops::addGrooveRegion(*ctx.doc(), pr);
   if (!e || !ctx.store().dispatch(e->command)) return Error{ErrorCode::Unknown, "arrangement-groove: piano region", {}};
-  ArrangementView::Selection sel;
-  sel.tracks = {drums, bass};
-  sel.time = TickRange{bar, 5 * bar};
-  sel.range = true;
-  a->setSelection(sel);
+  ArrangementView::Selection s;
+  s.tracks = sel;
+  s.time = TickRange{bar, 5 * bar};
+  s.range = true;
+  a->setSelection(s);
   tree.layoutNow();
   const ui::Rect chip = a->grooveChipRect();
   if (!(chip.x1 > chip.x0)) return Error{ErrorCode::Unknown, "arrangement-groove: no Groove chip", {}};
@@ -211,15 +215,21 @@ Status setupArrangementGroove(Shell& shell) {
     tree.dispatchPointer(pe);
   }
   if (!a->grooveStripOpen()) return Error{ErrorCode::Unknown, "arrangement-groove: the chip opened no strip", {}};
-  doc::GrooveRegion sr;
-  for (const doc::GrooveRegion& r : ctx.doc()->timeline->grooveRegions)
-    if (r.song()) sr = r;
-  sr.groove = doc::grooveSwing(sr.groove, 1.0 / 3.0);
-  e = doc::ops::addGrooveRegion(*ctx.doc(), sr);
-  if (!e || !ctx.store().dispatch(e->command)) return Error{ErrorCode::Unknown, "arrangement-groove: swing", {}};
+  for (const doc::TrackId t : sel) {
+    doc::GrooveRegion sr;
+    for (const doc::GrooveRegion& r : ctx.doc()->timeline->grooveRegions)
+      if (r.target == t && r.range.start == bar) sr = r;
+    if (sr.groove.period == 0) return Error{ErrorCode::Unknown, "arrangement-groove: a region is missing", {}};
+    sr.groove = doc::grooveSwing(sr.groove, 1.0 / 3.0);
+    e = doc::ops::addGrooveRegion(*ctx.doc(), sr);
+    if (!e || !ctx.store().dispatch(e->command)) return Error{ErrorCode::Unknown, "arrangement-groove: swing", {}};
+  }
   tree.layoutNow();
   return Ok{};
 }
+
+Status setupArrangementGroove(Shell& shell) { return setupGrooveScene(shell, {"Drums", "Bass"}); }
+Status setupArrangementGrooveTrack(Shell& shell) { return setupGrooveScene(shell, {"Bass"}); }
 
 // T3.15 helpers: a track of the automation fixture by name, and its lane / row geometry.
 const doc::Track* namedTrack(const doc::Project& p, std::string_view name) {
@@ -4940,7 +4950,8 @@ constexpr SceneEntry kScenes[] = {
     {"arrangement-basic", 1280, 800, setupArrangementBasic},
     {"arrangement-zoomed-out", 1280, 800, setupArrangementZoomedOut},
     {"arrangement-selection", 1280, 800, setupArrangementSelection},
-    {"arrangement-groove", 1280, 800, setupArrangementGroove},  // GR.8: the groove strip, chip, brackets, row tint
+    {"arrangement-groove", 1280, 800, setupArrangementGroove},  // GR.8 / GR.11: the strip for two tracks (top, rows dimmed)
+    {"arrangement-groove-track", 1280, 800, setupArrangementGrooveTrack},  // GR.11: the strip inline above one track
     {"pianoroll-12edo", 1280, 800, openFirstClip},
     {"pianoroll-31edo", 1280, 800, openFirstClip},
     {"pianoroll-velocity", 1280, 800, pianoRollVelocity},

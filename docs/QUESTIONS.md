@@ -4919,3 +4919,14 @@ Options: (a) the first selected track; (b) the song unless exactly one track is 
 every selected track.
 Choice: (b): a multi-row range reads as "this stretch of the song"; the target chip moves it to a track or group in one
 step. (c) is a cheap later refinement.
+**Answered by the user (2026-12-12, GR.11):** several selected tracks = one region PER TRACK (target = that track,
+identical grooves, edited together while the strip is open); none selected = the song. The target chip is gone: the
+selection decides. Done in GR.11.
+
+## Q?-GR.11-a · Shift / Ctrl header clicks keep the time selection
+Context: GR.11 wants several tracks chosen by Ctrl / Shift header clicks to get the Groove chip's regions, but a header
+click dropped the time selection (no chip). Options: (a) modifier clicks keep the time selection (it then spans the
+chosen tracks, also for range edits like Delete Time); (b) a separate "add tracks to the groove" gesture.
+Choice: (a), as Live does (a Ctrl-click on a header extends the time selection to that track). Plain clicks still clear it.
+Also: changing the selection while the strip is open does not move its regions (they were made for the selection at
+the chip click; Delete and redo from a new selection to move them).

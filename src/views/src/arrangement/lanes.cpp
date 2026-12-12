@@ -10,6 +10,7 @@
 #include <span>
 
 #include "../common/pitch_path.h"
+#include "groove_strip.h"
 #include "internal.h"
 #include "lane_paint.h"
 #include "pq/ui/lines.h"
@@ -342,6 +343,13 @@ void TrackStack::arrange(LayoutPass& pass) {
   const auto& takeHeaders = view_.takeHeaderWidgets();
   for (size_t i = 0; i < takeHeaders.size() && i < takes.size(); ++i)
     pass.place(*takeHeaders[i], {hx, r.y + takes[i].y, hdr, takes[i].h});
+  // GR.11: the groove strip inline, in the gap rebuildRows left above its track's row (the editor over the lanes'
+  // column, the chips in the header column).
+  const Model& m = view_.model();
+  if (view_.grooveStrip().inlined() && m.grooveGapY >= 0 && view_.grooveLaneWidget().parent() == this) {
+    pass.place(view_.grooveLaneWidget(), {r.x, r.y + m.grooveGapY, lw, m.grooveGapH});
+    pass.place(view_.grooveHeaderWidget(), {hx, r.y + m.grooveGapY, hdr, m.grooveGapH});
+  }
 }
 
 void TrackStack::paint(PaintContext& ctx) {
@@ -362,6 +370,34 @@ void TrackStack::paint(PaintContext& ctx) {
     ctx.dl.addRectFilled({static_cast<float>(r.right() - hdr), static_cast<float>(std::max(rowsBottom, c.y)),
                           static_cast<float>(r.right()), static_cast<float>(c.bottom())},
                          th->arrangement.background);
+}
+
+namespace {
+
+// GR.11: the wash over a row a multi-track groove strip does not reach (the surface colour, translucent: greyed out).
+inline Rgba grooveDimWash(const Theme& th) noexcept { return withAlpha(th.surface.background, 120); }
+
+}  // namespace
+
+void TrackStack::paintOver(PaintContext& ctx) {
+  const GrooveStrip& gs = view_.grooveStrip();
+  if (!gs.dimming()) return;
+  const Theme* th = ctx.res.theme;
+  if (!th) return;
+  const IRect r = rect();
+  const IRect c = intersect(r, ctx.clip);
+  if (c.empty()) return;
+  const Rgba wash = grooveDimWash(*th);
+  const auto rows = view_.rows();
+  const int32_t localTop = c.y - r.y, localBottom = c.bottom() - r.y;
+  // Rows are sorted by y: from the first reaching the clip (its own lane and the lanes under it).
+  auto it = std::upper_bound(rows.begin(), rows.end(), localTop,
+                             [](int32_t y, const ArrangementRow& row) { return y < row.y + row.h + row.lanesH; });
+  for (; it != rows.end() && it->y < localBottom; ++it) {
+    if (!gs.dimsRow(rows, static_cast<size_t>(it - rows.begin()))) continue;
+    const int32_t y0 = std::max(c.y, r.y + it->y), y1 = std::min(c.bottom(), r.y + it->y + it->h + it->lanesH);
+    if (y1 > y0) ctx.dl.addRectFilled({static_cast<float>(c.x), static_cast<float>(y0), static_cast<float>(c.right()), static_cast<float>(y1)}, wash);
+  }
 }
 
 // --- LaneCanvas -----------------------------------------------------------------------------------------
@@ -1280,6 +1316,23 @@ void BottomTracks::arrange(LayoutPass& pass) {
     if (!c.visible() || i - 1 >= rows.size()) continue;
     const ArrangementRow& row = rows[i - 1];
     pass.place(c, {body.right() - hdr, body.y + row.y, hdr, row.h});
+  }
+}
+
+void BottomTracks::paintOver(PaintContext& ctx) {
+  const GrooveStrip& gs = view_.grooveStrip();
+  if (!gs.dimming()) return;
+  const Theme* th = ctx.res.theme;
+  if (!th) return;
+  const IRect r = rect();
+  const IRect c = intersect(r, ctx.clip);
+  if (c.empty()) return;
+  const int32_t body = r.y + std::min(r.h, ctx.scale.px(am::kBottomGap));  // as arrange()
+  const Rgba wash = grooveDimWash(*th);
+  for (const ArrangementRow& row : view_.bottomRows()) {
+    if (!gs.dimsTrack(row.id)) continue;
+    const int32_t y0 = std::max(c.y, body + row.y), y1 = std::min(c.bottom(), body + row.y + row.h);
+    if (y1 > y0) ctx.dl.addRectFilled({static_cast<float>(c.x), static_cast<float>(y0), static_cast<float>(c.right()), static_cast<float>(y1)}, wash);
   }
 }
 

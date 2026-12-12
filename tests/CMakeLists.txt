@@ -273,7 +273,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_shell_affordances.cpp  # T4.16a: cursors of the shell, headers, mixer, tunings, prefs, MOS wheel; wheel; typed tempo
     views/test_arrangement.cpp
     views/test_arrangement_editing.cpp
-    views/test_arrangement_groove.cpp  # GR.8: the groove strip (chip, node drag, swing, target, automation, bracket, delete; real dispatch), golden
+    views/test_arrangement_groove.cpp  # GR.8 / GR.11: the groove strip (chip, region per track, inline / top, dimming, node drag, swing, automation, bracket, delete; real dispatch), goldens
     views/test_arrangement_tiles.cpp
     views/test_arrangement_audio.cpp  # T5.6: audio clips in the arrangement, the audio clip view, goldens, perf
     views/test_takes.cpp  # T6.10: take lanes and comping (real dispatch: swipe, click, Up / Down, audition, delete, fold; notes), goldens, perf

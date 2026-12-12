@@ -8,7 +8,8 @@
 // What it draws, per CYCLE (one period of the groove, cycles anchored at `CycleRange::origin`, only whole cycles inside
 // each range — the warp is identity in a cycle a range cuts, pq/core/time_warp.h):
 //   x = played time (the axis), y = phase in the cycle, 0 at the bottom … 1 at the top;
-//   a faint identity diagonal (straight time), the warped polyline through the nodes (node k at x = cycle + dst_k,
+//   faint horizontal division lines at each node's phase src_k / period (GR.11: where each division is written), a
+//   faint identity diagonal (straight time), the warped polyline through the nodes (node k at x = cycle + dst_k,
 //   y = src_k / period: the written position src_k plays at dst_k), the node dots, a drop line from each node up to
 //   the rect's top (towards the note area), the cycle edges. With amount < 1 the line the clip really plays (nodes
 //   blended toward straight, as pq::WarpPool::addCycle compiles them) is drawn too, fainter.

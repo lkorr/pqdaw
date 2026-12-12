@@ -529,6 +529,10 @@ void Editor::selectTrack(doc::TrackId id, Mods mods) {
     std::stable_sort(s.tracks.begin(), s.tracks.end(), [&](doc::TrackId a, doc::TrackId b) {
       return static_cast<uint32_t>(rowOf(a)) < static_cast<uint32_t>(rowOf(b));
     });
+    // GR.11: Shift / Ctrl keep the time selection (it now spans the tracks chosen), so a range can be put on several
+    // tracks that are not neighbours (the Groove chip then makes one region per track).
+    s.time = sel_.time;
+    s.range = sel_.range && !s.tracks.empty();
   } else {
     s.tracks = {id};
   }
