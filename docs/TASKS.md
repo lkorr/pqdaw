@@ -1215,8 +1215,8 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 
 ## GR · Groove grid: rhythm warp for clips, tracks and the song (user 2026-12-11; plan docs/plans/GR.md; design restated, audited and accepted)
 - [x] **GR.1 core time warp (RT pool, integer fwd / inv, cursor, compile) + document Groove with divide / swing / resample generators; property tests; interface frozen** (plan GR §GR.1) *(merged f21ac592; span phase replaced by piece origin, Q?-GR.1-a)*
-- [ ] **GR.2 Document: NoteClip::groove, Timeline::grooveRegions (target Song | track/group, warpsAutomation), commands, serialize, ops incl. overlap replace and commit (bake, curves too)** (plan GR §GR.2; after GR.1)
-- [ ] **GR.3 Lowering of clip grooves: notes + curve breakpoints, loop/end identity rule, SeqClipKey hash, recording inverse, MIDI export** (plan GR §GR.3; after GR.2)
+- [x] **GR.2 Document: NoteClip::groove, Timeline::grooveRegions (target Song | track/group, warpsAutomation), commands, serialize, ops incl. overlap replace and commit (bake, curves too)** (plan GR §GR.2; after GR.1) *(merged a1f4456c; Q?-GR.2-a fixed: inverse then record-quantize on the written grid; insert/delete time does not move regions yet)*
+- [x] **GR.3 Lowering of clip grooves: notes + curve breakpoints, loop/end identity rule, SeqClipKey hash, recording inverse, MIDI export** (plan GR §GR.3; after GR.2) *(merged a1f4456c; SeqClipKey keyed on clip node, no change needed)*
 - [ ] **GR.4 Engine: region warp at the playback cursor (TrackClock, `<Warped>` path), seek/chase/curves through inv; RtScope, parallel scenario, bench** (plan GR §GR.4; after GR.1; riskiest)
 - [ ] **GR.5 Automation warp per lane, toggle per region** (plan GR §GR.5; after GR.4)
 - [ ] **GR.6 ProjectLink: regions → per-track warps (nearest target), live + offline timelines** (plan GR §GR.6; after GR.2, GR.5)

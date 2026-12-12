@@ -2569,3 +2569,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_core time-warp 9/9 (1.9 M assertions, brute-force reference, cursor = seek, RtScope 0); groove 5/5; -Affected -Slow 100/100 (re-run by the orchestrator after the worker's run was killed for low memory).
 - Perf / CPU-efficiency check: integer-only RT path; inline cursor hit (2 compares), 1 division per lookup (none on slope-1), forward walk ≤ 4 segments else binary search; per-event, not per-sample.
 - Notes: span phase dropped for WarpPiece::origin (Q?-GR.1-a); dsp::warpPieceOf not moved.
+
+## 2026-12-11 · GR.2 + GR.3 · task/GR.2-groove-document
+- Did: NoteClip::groove, Timeline::grooveRegions (GrooveRegion{range, groove, target (invalid = Song), warpsAutomation}), SetClipGroove / SetGrooveRegions, serialize, ops set / add-replace / delete / commit (bake incl. curves); regions of a removed track/group dropped in the same undo step; doc::ClipGrooveWarp (cut cycles straight); recording stores G⁻¹ then quantizes on the written grid. GR.3: lowerClipDesc maps note starts / lengths and every curve point through G; MIDI export option clipGrooves.
+- Verified: pq_tests_document 507/507 + GR 9/9; pq_tests_playback GR.3* 2/2; -Affected (whole suite, default) 52/52.
+- Perf / CPU-efficiency check: one compile per clip per op / lowering, one cursor per sorted walk; no groove = no extra work.
+- Notes: insert/delete time does not move regions yet.
