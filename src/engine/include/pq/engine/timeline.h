@@ -110,7 +110,24 @@
 // the right value again. More than 4 · maxEventsPerTrack breakpoints and note-ons on one track in one block: the
 // rest of the block's breakpoints collapse into one step per note at the block's last frame (bounded audio-thread
 // time; TimelineStats::curveCollapses).
-// Cost: an image without any curve runs the sequencer loop it ran before curves existed (playTrackImpl<false>).
+// Cost: an image without any curve runs the sequencer loop it ran before curves existed (playTrackImpl<false, …>).
+//
+// ---- Region warp (GR.4; sequence.h "Region warps", pq/core/time_warp.h) ------------------------------------------
+// A track with a note warp R (SequenceImage::noteWarp) plays each note occurrence, whose clip semantics give it the
+// unwarped song ticks u_on … u_off (u_off = min(u_on + length, pass end)), at song ticks R(u_on) … R(u_off) — the
+// cursor turns content ticks into song ticks through R, and everything after it (frameOf, offTick: still at least one
+// sample after the on, so a segment compressed to 0 ticks plays a one-sample note; the per-track next_ compare, the
+// block's tick range, the idle compare) is unchanged. The cursor (passes, clips, notes), Sounding::on / shift and
+// findOccurrence stay unwarped; nextOn and every heap off are song ticks. Seek: the first note with R(u) ≥ t is the
+// first with u ≥ R⁻¹(t). Chase at song tick t: the notes with R(u_on) < t (⟺ u_on < R⁻¹(t)) whose warped end lies past
+// t. Curves: a point at content tick p plays at R(p + shift) (nextCurveTick, ramp lengths, glides); a curve is read at
+// the playhead through lastAt(t) (the last unwarped tick playing at or before t) and, at a sample, through the real
+// inverse on the warp's piece. A ramp between two points is linear in samples, so inside a warp piece it follows the
+// warped curve exactly and across a warp knot it bends (as across a tempo ramp). A swap gives every track its new
+// warp before its sounding notes are carried (their offs and curves recompute through it) and resets the hints.
+// Cost: one TrackClock per track (the warp and three WarpCursors); playTrackImpl<…, Warped> is compiled for warped
+// tracks only — an image without any note warp runs the loops above unchanged; a warped track pays two cursor lookups
+// per note-on (its on and its off: two compares and a division each, none on a slope-1 piece), one per curve point.
 //
 // ---- Automation ----------------------------------------------------------------------------------------------
 // AutomationRenderer (automation.h) renders every lane per sample for the block's samples (same segments as the
@@ -155,6 +172,7 @@
 #include "pq/core/result.h"
 #include "pq/core/spsc_ring.h"
 #include "pq/core/time.h"
+#include "pq/core/time_warp.h"
 #include "pq/engine/audio_sequence.h"
 #include "pq/engine/automation.h"
 #include "pq/engine/clip_player.h"
@@ -458,12 +476,27 @@ private:
   struct Cursor {
     uint32_t clip = 0, clipEnd = 0;  // into the image's clips
     int64_t pass = 0;
-    Ticks passStart = 0, passContent = 0, passEnd = 0;
+    Ticks passStart = 0, passContent = 0, passEnd = 0;  // unwarped song ticks (GR.4: the clip's own frame)
     uint32_t note = 0, noteEnd = 0;
-    Ticks nextOn = kNever;
+    Ticks nextOn = kNever;   // song tick of the next note-on (GR.4: R(nextOnU))
+    Ticks nextOnU = kNever;  // GR.4: its unwarped tick (= nextOn on an unwarped track; only warped tracks read it)
+  };
+  // GR.4 (see "Region warp"): the track's note warp R (identity: unwarped) and its lookup hints — the cursor's
+  // note-ons, the note-offs computed at note-ons, and everything else (curve points, seeks, chases). Reset when the
+  // image is replaced.
+  struct TrackClock {
+    TimeWarp warp;
+    WarpCursor on, off;
+    mutable WarpCursor curve;
+    Ticks song(Ticks u) const noexcept { return warp.fwd(u, curve); }  // RT-safe
+    // The last unwarped tick that plays at or before song tick `at` (R(x) ≤ at ⟺ x ≤ lastAt(at)). RT-safe.
+    Ticks lastAt(Ticks at) const noexcept { return warp.identity() ? at : warp.inv(at + 1, curve) - 1; }
+    // The real-valued inverse at a fractional song tick (linear on the warp's piece). RT-safe.
+    double unwarp(double y) const noexcept;
   };
   struct TrackState {
     Cursor cur;
+    TrackClock clock;  // GR.4
     Sounding* heap = nullptr;  // min-heap by (off, order), capacity maxSoundingPerTrack
     uint32_t heapSize = 0;
     uint32_t id = 0;
@@ -486,9 +519,10 @@ private:
   void updateLoopSamples() noexcept;
   void releaseAll(uint32_t frame) noexcept;           // note-offs for every sounding note at `frame`
   void seekAll(Ticks t) noexcept;
-  void seek(uint32_t track, Ticks t) noexcept;
+  void seek(uint32_t track, Ticks t) noexcept;  // t: song ticks (GR.4: the cursor seeks to R⁻¹(t))
   void setupPass0(Cursor& c) noexcept;
-  void computeNextOn(Cursor& c) noexcept;
+  template <bool Warped>
+  void computeNextOn(Cursor& c, TrackClock& k) noexcept;
   void playBlock(uint32_t from, uint32_t frames) noexcept;  // plays block frames [from, frames)
   void startCountIn(Ticks tick, uint32_t bars) noexcept;    // T6.6
   void pushRun(uint32_t frame, uint32_t len, SampleTime pos, TransportRun::Kind kind) noexcept;
@@ -496,7 +530,8 @@ private:
   void refreshMinNext() noexcept;
   // T7.1: the sequencer's loop, compiled twice: Curves = false for an image without any note curve (the loop as it
   // was before curves: no breakpoint compare, no curve lookup at a note-on), true otherwise.
-  template <bool Curves>
+  // GR.4: and twice more, Warped = true for a track with a region warp (the note-on / note-off ticks through R).
+  template <bool Curves, bool Warped>
   void playTrackImpl(uint32_t track, uint32_t frame, SampleTime s0, uint32_t len, Ticks t0, Ticks t1) noexcept;
   void renderAutomation(uint32_t frame, SampleTime s0, uint32_t len, bool wholeBlock) noexcept;
   // The ticks of song samples [s0, s0 + len) (tA, tB: those of s0 and s0 + len) for the automation renderer.
@@ -518,16 +553,17 @@ private:
   // sample, and how many note-offs are still to come on the track (room is kept for them).
   struct CurveOut {
     const SequenceImage* image;
+    const TrackClock* clock;  // GR.4: the track's warp (the image's)
     uint32_t track, frame, pendingOffs;
     SampleTime sample;
     // T7.7: the sounding notes a `sync` note id is looked up in (null: the track's heap; a swap passes the old one).
     const Sounding* heap = nullptr;
     uint32_t heapSize = 0;
   };
-  Ticks nextCurveTick(const SequenceImage& image, const Sounding& s) const noexcept;
+  Ticks nextCurveTick(const SequenceImage& image, const TrackClock& k, const Sounding& s) const noexcept;
   // Moves the cursor of `kind` past tick `at` and returns the curve's value there, or (given a sample) at the tick of
   // song sample `sample`: where a re-synchronised voice really is (the tick `at` rounds onto that sample).
-  float curveLocate(const SequenceImage& image, Sounding& s, CurveKind kind, Ticks at,
+  float curveLocate(const SequenceImage& image, const TrackClock& k, Sounding& s, CurveKind kind, Ticks at,
                     SampleTime sample = INT64_MIN) const noexcept;
   // The ramp from `value` (the curve at the playhead) to the cursor's breakpoint, if there is one and it differs.
   void curveRamp(const CurveOut& o, const Sounding& s, CurveKind kind, float value) noexcept;
@@ -609,6 +645,7 @@ private:
   // Audio thread: current images.
   const SequenceImage* seq_ = nullptr;
   bool seqCurves_ = false;  // T7.1: seq_ has note curves (SequenceImage::hasCurves)
+  bool seqWarped_ = false;  // GR.4: seq_ has a note warp (SequenceImage::hasNoteWarps)
   const AutomationImage* auto_ = nullptr;
   const TempoImage* tempo_ = nullptr;
   const AudioSequenceImage* audio_ = nullptr;  // T5.4

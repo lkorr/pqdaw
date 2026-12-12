@@ -530,6 +530,7 @@ target_compile_definitions(pq_tests_project PRIVATE PQ_TEST_PLUGINS_DIR=pq_build
 pq_add_test(pq_tests_timeline
   SOURCES
     engine/test_timeline.cpp
+    engine/test_timeline_warp.cpp  # GR.4 / GR.5: groove region warps (notes, chase, curves, automation lanes, RtScope)
     engine/test_clip_player.cpp  # T5.4: the clip player, the audio sequence image, streamed reads
     engine/test_preview_player.cpp  # T5.10: the browser preview player (cue bus)
     engine/test_warp.cpp  # T6.3: warp markers, Beats, Tones, Texture (tempo / pitch accuracy, block / streaming identity, RtScope)

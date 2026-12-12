@@ -133,6 +133,27 @@ Result<std::unique_ptr<SequenceImage>> SequenceImage::build(std::span<const Trac
     for (const ClipDesc& c : t.clips) totalNotes += c.notes.size();
   }
   if (totalNotes >= 0xFFFFFFFFull || totalClips >= 0xFFFFFFFFull) return invalid("too many notes or clips");
+  // GR.4 / GR.5: the region warps (views are made from the image's own copy of the pool when asked for).
+  const uint32_t warpSpans = options.warps.spanCount();
+  auto validRange = [&](WarpRange r) { return r.off <= warpSpans && r.count <= warpSpans - r.off; };
+  if (!validRange(options.songAutomationWarp)) return invalid("song automation warp outside the warp pool");
+  img->warps_ = options.warps;
+  img->songAutoWarp_ = options.songAutomationWarp;
+  img->anyAutoWarp_ = options.songAutomationWarp.count != 0;
+  img->noteWarps_.reserve(tracks.size());
+  img->autoWarps_.reserve(tracks.size());
+  img->byId_.reserve(tracks.size());
+  for (const TrackSequenceDesc& t : tracks) {
+    if (!validRange(t.noteWarp) || !validRange(t.automationWarp))
+      return invalid("track " + std::to_string(t.id) + ": warp outside the warp pool");
+    img->noteWarps_.push_back(t.noteWarp);
+    img->autoWarps_.push_back(t.automationWarp);
+    img->anyNoteWarp_ |= t.noteWarp.count != 0;
+    img->anyAutoWarp_ |= t.automationWarp.count != 0;
+    img->byId_.emplace_back(t.id, static_cast<uint32_t>(img->byId_.size()));
+  }
+  std::stable_sort(img->byId_.begin(), img->byId_.end(),
+                   [](const auto& a, const auto& b) { return a.first < b.first; });
   img->tracks_.reserve(tracks.size());
   img->clips_.reserve(totalClips);
   img->notes_.reserve(totalNotes);
@@ -281,6 +302,12 @@ Result<std::unique_ptr<SequenceImage>> SequenceImage::build(std::span<const Trac
     }
   }
   return img;
+}
+
+uint32_t SequenceImage::trackIndexOf(uint32_t id) const noexcept {  // RT-safe
+  const auto it = std::lower_bound(byId_.begin(), byId_.end(), id,
+                                   [](const std::pair<uint32_t, uint32_t>& p, uint32_t v) noexcept { return p.first < v; });
+  return it != byId_.end() && it->first == id ? it->second : numTracks();
 }
 
 const SequenceImage::Note* SequenceImage::findOccurrence(uint32_t track, uint32_t noteId, Ticks on,

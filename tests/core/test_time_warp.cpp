@@ -355,6 +355,38 @@ TEST_CASE("time warp: composition (clip groove then region) and its inverse") {
   }
 }
 
+TEST_CASE("time warp: segmentAtY is the linear piece through exact knots (GR.5), spanCount") {
+  WarpPool pool;
+  const Ticks P = kPpq;
+  const std::vector<WarpNode> nodes{{P / 4, P / 3}, {P / 2, 2 * P / 3}};
+  const WarpCycleId cy = pool.addCycle(P, nodes);
+  const WarpRange r = pool.addWarp(std::vector<WarpPiece>{{cy, 2 * P, 6 * P, 0}, {cy, 10 * P, 12 * P, 0}});
+  CHECK(pool.spanCount() == 2);
+  CHECK(r.off + r.count == pool.spanCount());
+  const TimeWarp w = pool.view(r);
+  WarpCursor c, k;
+  for (Ticks y = 0; y < 14 * P; y += 1009) {
+    const WarpSegment g = w.segmentAtY(y, c);
+    if (g.identity()) {  // a gap: the identity, up to the next span
+      CHECK(w.fwd(y) == y);
+      CHECK(g.yEnd > y);
+      CHECK((g.yEnd == kNoWarpKnot || g.yEnd == 2 * P || g.yEnd == 10 * P));
+      continue;
+    }
+    CHECK(g.y0 <= y);
+    CHECK(y < g.yEnd);
+    CHECK(g.yEnd == g.y0 + g.dy);
+    CHECK(w.fwd(g.x0) == g.y0);                    // exact knots
+    CHECK(w.fwd(g.x0 + g.dx) == g.yEnd);
+    CHECK(w.nextKnot(g.x0, k) == g.x0 + g.dx);     // no knot inside
+    // The real map through the knots brackets the integer inverse.
+    const double x = static_cast<double>(g.x0) + static_cast<double>(y - g.y0) * g.dx / static_cast<double>(g.dy);
+    CHECK(static_cast<double>(w.inv(y)) >= x - 1e-9);
+    CHECK(static_cast<double>(w.inv(y)) < x + 1.0);
+  }
+  CHECK(TimeWarp{}.segmentAtY(5, c).identity());
+}
+
 TEST_CASE("rt: fwd, inv, cursor and knots allocate nothing") {
   REQUIRE(alloc_trap::installed());
   WarpPool pool;
@@ -368,6 +400,7 @@ TEST_CASE("rt: fwd, inv, cursor and knots allocate nothing") {
           for (Ticks t = -kPpq; t < 100 * kPpq; t += 997) {
             acc += w.fwd(t, a) + w.inv(t, b) + w.fwd(t) + w.inv(t);
             acc += w.nextKnot(t, k) == kNoWarpKnot ? 0 : 1;
+            acc += w.segmentAtY(t, k).dx;
           }
           a.reset();
           acc += w.fwd(50 * kPpq, a);

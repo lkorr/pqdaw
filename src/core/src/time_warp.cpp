@@ -111,6 +111,23 @@ Ticks TimeWarp::nextKnot(Ticks x, WarpCursor& c) const noexcept {  // RT-safe
   return c.span < count_ ? spans_[c.span].begin : kNoWarpKnot;
 }
 
+WarpSegment TimeWarp::segmentAtY(Ticks y, WarpCursor& c) const noexcept {  // RT-safe
+  WarpSegment g;
+  if (count_ == 0) return g;
+  if (!hit<true>(y, c)) locate<true>(y, c);
+  if (!c.in) {
+    g.yEnd = c.span < count_ ? spans_[c.span].begin : kNoWarpKnot;
+    return g;
+  }
+  const uint32_t i = spans_[c.span].poolOff + c.seg;
+  g.x0 = c.base + x_[i];
+  g.y0 = c.base + y_[i];
+  g.dx = x_[i + 1] - x_[i];
+  g.dy = y_[i + 1] - y_[i];
+  g.yEnd = c.base + y_[i + 1];
+  return g;
+}
+
 // ---- Compile (off-thread) -----------------------------------------------------------------------------------------
 
 void normalizeWarpNodes(Ticks period, std::vector<WarpNode>& nodes) {

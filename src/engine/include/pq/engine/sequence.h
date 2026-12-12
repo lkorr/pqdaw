@@ -60,16 +60,28 @@
 // Limits: at most kMaxCurvePoints points per curve after build-time clean-up (points sorted by tick, stably; of
 // several points at one tick the first and the last are kept); values finite, |cents| ≤ kMaxCurveCents, gain ≥ 0,
 // pressure / timbre in [0, 1].
+//
+// ---- Region warps (GR.4 / GR.5; docs/plans/GR.md, pq/core/time_warp.h) ------------------------------------------
+// A track may carry a groove region warp R (song ticks → song ticks, monotone, identity outside its spans): the clip
+// semantics above give each note occurrence its UNWARPED song ticks u (on = passStart + start − passContent, off =
+// min(on + length, pass end)); the timeline plays it at R(u_on) … R(u_off) (timeline.h "Region warp"). Clip placement,
+// passes, loops, findOccurrence and covering stay in unwarped ticks. The image owns one WarpPool
+// (SequenceBuildOptions::warps, copied in) and per track two ranges into it: `noteWarp` (the notes and their curves)
+// and `automationWarp` (the track's automation lanes, GR.5: only regions that warp automation); `songAutomationWarp`
+// serves lanes without an owning track (tuning, master: AutomationLaneDesc::warpTrack). Empty ranges: identity, and
+// an image without any note warp plays exactly as before warps existed (hasNoteWarps()).
 
 #include <bit>
 #include <cstdint>
 #include <limits>
 #include <memory>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include "pq/core/result.h"
 #include "pq/core/time.h"
+#include "pq/core/time_warp.h"
 
 namespace pq::engine {
 
@@ -137,10 +149,15 @@ struct ClipDesc {
 struct TrackSequenceDesc {
   uint32_t id = 0;                // stable track id: sounding notes follow it across image swaps
   std::vector<ClipDesc> clips;    // any order
+  // GR.4 / GR.5 (see "Region warps"): ranges in SequenceBuildOptions::warps; empty = identity.
+  WarpRange noteWarp;             // the notes (and their curves)
+  WarpRange automationWarp;       // the automation lanes whose AutomationLaneDesc::warpTrack is this track's id
 };
 
 struct SequenceBuildOptions {
   uint64_t seed = 0;              // chance / velocity-range seed (noteRandom)
+  WarpPool warps;                 // GR.4: every warp the tracks' ranges name (copied into the image)
+  WarpRange songAutomationWarp;   // GR.5: lanes without an owning track (AutomationLaneDesc::warpTrack = kSongWarpTrack)
 };
 
 // Two independent uniforms in [0, 1) for (seed, note id, pass). RT-safe.
@@ -198,7 +215,8 @@ public:
 
   // Off the audio thread (allocates). Errors: a clip with length < 1, a note with length < 1 or a non-finite /
   // non-positive Hz, a non-finite velocity / chance, more than 2^32 − 1 notes; a curve with a non-finite value, a
-  // pitch beyond ±kMaxCurveCents, a negative gain or more than kMaxCurvePoints points (T7.1).
+  // pitch beyond ±kMaxCurveCents, a negative gain or more than kMaxCurvePoints points (T7.1); a warp range outside
+  // options.warps (GR.4).
   static Result<std::unique_ptr<SequenceImage>> build(std::span<const TrackSequenceDesc> tracks,
                                                       const SequenceBuildOptions& options = {});
 
@@ -249,6 +267,15 @@ public:
   static float curveValueAt(std::span<const CurvePoint> curve, double tick, float empty) noexcept;
   uint64_t seed() const noexcept { return seed_; }
 
+  // GR.4 / GR.5 (see "Region warps"). Views into the image's pool (valid while the image lives). RT-safe.
+  TimeWarp noteWarp(uint32_t track) const noexcept { return warps_.view(noteWarps_[track]); }
+  TimeWarp automationWarp(uint32_t track) const noexcept { return warps_.view(autoWarps_[track]); }
+  TimeWarp songAutomationWarp() const noexcept { return warps_.view(songAutoWarp_); }
+  bool hasNoteWarps() const noexcept { return anyNoteWarp_; }
+  bool hasAutomationWarps() const noexcept { return anyAutoWarp_; }
+  // The index of the track with id `id`, or numTracks() when there is none. O(log tracks). RT-safe.
+  uint32_t trackIndexOf(uint32_t id) const noexcept;
+
   // T7.3 (chase): the notes of clip `c` with index in [lo, hi) (one of the clip's pass ranges) that started before
   // content tick `content` and still last beyond it (start < content < start + length), in (start, id) order: at
   // most `max` indices into notes() written to `out`; returns how many. A max-end tree over each clip's notes
@@ -271,6 +298,11 @@ private:
   std::vector<uint64_t> curveBits_;     // bit i: note i has curves (empty when no note has)
   std::vector<uint32_t> curveRank_;     // per 64 notes: curved notes before them
   uint64_t seed_ = 0;
+  WarpPool warps_;                      // GR.4 / GR.5
+  std::vector<WarpRange> noteWarps_, autoWarps_;  // per track
+  WarpRange songAutoWarp_;
+  bool anyNoteWarp_ = false, anyAutoWarp_ = false;
+  std::vector<std::pair<uint32_t, uint32_t>> byId_;  // (track id, index), sorted: trackIndexOf
 };
 
 }  // namespace pq::engine

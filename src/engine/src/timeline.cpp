@@ -466,8 +466,12 @@ void Timeline::swapSequence(const SequenceImage* next) noexcept {  // RT-safe
       Ticks passEnd = 0;
       const SequenceImage::Note* n = next->findOccurrence(j, s.noteId, s.on, &passEnd);
       if (n != nullptr) {
-        s.off = offTick(s.on, std::min(s.on + n->length, passEnd));
-        if (s.off > now || !playing_) {
+        // GR.4: s.on is the unwarped tick (findOccurrence's key); the off goes through the new image's warp.
+        const TrackClock& k = dst.clock;
+        s.off = offTick(k.song(s.on), k.song(std::min(s.on + n->length, passEnd)));
+        // A new warp that moves the note's start to the playhead or later: the cursor plays it there again, so this
+        // one ends (as a moved note; on an unwarped track a sounding note's start is always before the playhead).
+        if ((s.off > now && k.song(s.on) < now) || !playing_) {
           const SequenceImage::Note* o = seq_->findOccurrence(oldTrack, s.noteId, s.on, nullptr);
           const bool retune =
               o == nullptr || std::bit_cast<uint32_t>(n->hz) != std::bit_cast<uint32_t>(s.hz) || !(n->pitch == o->pitch) ||
@@ -487,7 +491,7 @@ void Timeline::swapSequence(const SequenceImage* next) noexcept {  // RT-safe
           s.cnt[1] = nc.gainCount;
           s.cnt[2] = nc.pressureCount;
           s.cnt[3] = nc.timbreCount;
-          const CurveOut out{next, j, 0, src.heapSize, pos_, src.heap, src.heapSize};
+          const CurveOut out{next, &k, j, 0, src.heapSize, pos_, src.heap, src.heapSize};
           const bool syncPitch = retune ? hasPitch : curvesChanged && (hadPitch || hasPitch);
           const bool syncGain = curvesChanged && (hadGain || hasGain);
           const bool syncExpr = curvesChanged && (hadExpr || hasExpr);
@@ -500,7 +504,7 @@ void Timeline::swapSequence(const SequenceImage* next) noexcept {  // RT-safe
             curveSync(out, s, CurveKind::Timbre, CurveSync::Step, now);
           }
           if (syncPitch || syncGain || syncExpr) ++stats_.curveResyncs;
-          if (s.anyCurve()) nextCurve = std::min(nextCurve, nextCurveTick(*next, s));
+          if (s.anyCurve()) nextCurve = std::min(nextCurve, nextCurveTick(*next, k, s));
           dst.heap[kept++] = s;
           ++stats_.keptOnSwap;
           continue;
@@ -516,8 +520,17 @@ void Timeline::swapSequence(const SequenceImage* next) noexcept {  // RT-safe
     });
   };
 
+  // GR.4: a track's clock takes the new image's warp before its sounding notes are carried (their offs and curve
+  // ticks are recomputed through it).
+  auto setClock = [&](TrackClock& c, uint32_t j) noexcept {
+    c = TrackClock{};
+    if (next != nullptr && next->hasNoteWarps()) c.warp = next->noteWarp(j);
+  };
   if (identity) {
-    for (uint32_t k = 0; k < newN; ++k) carry(tracks_[k], k, tracks_[k], k);
+    for (uint32_t k = 0; k < newN; ++k) {
+      setClock(tracks_[k].clock, k);
+      carry(tracks_[k], k, tracks_[k], k);
+    }
   } else {
     // Sounding notes follow their track id into the other heap pool.
     const uint32_t side = heapPoolSide_ ^ 1u;
@@ -532,6 +545,7 @@ void Timeline::swapSequence(const SequenceImage* next) noexcept {  // RT-safe
     for (uint32_t j = 0; j < newN; ++j) {
       const uint32_t id = next->tracks()[j].id;
       scratchTracks_[j].id = id;
+      setClock(scratchTracks_[j].clock, j);
       for (uint32_t i = 0; i < oldN; ++i) {
         if (matched[i] || tracks_[i].id != id) continue;
         matched[i] = 1;
@@ -552,9 +566,11 @@ void Timeline::swapSequence(const SequenceImage* next) noexcept {  // RT-safe
   }
   seq_ = next;
   seqCurves_ = next != nullptr && next->hasCurves();
+  seqWarped_ = next != nullptr && next->hasNoteWarps();
   numTracks_ = newN;
   for (uint32_t k = newN; k < cfg_.maxTracks; ++k) {
     tracks_[k].heapSize = 0;
+    tracks_[k].clock = TrackClock{};
     tracks_[k].cur = Cursor{};
     tracks_[k].cur.nextOn = kNever;
     tracks_[k].nextCurve = kNever;
@@ -577,7 +593,8 @@ void Timeline::setupPass0(Cursor& c) noexcept {  // RT-safe
   c.noteEnd = cl.pass0End;
 }
 
-void Timeline::computeNextOn(Cursor& c) noexcept {  // RT-safe; O(clips skipped), each pass at most once
+template <bool Warped>
+void Timeline::computeNextOn(Cursor& c, TrackClock& k) noexcept {  // RT-safe; O(clips skipped), each pass at most once
   const auto clips = seq_->clips();
   const auto notes = seq_->notes();
   while (c.clip < c.clipEnd) {
@@ -585,7 +602,13 @@ void Timeline::computeNextOn(Cursor& c) noexcept {  // RT-safe; O(clips skipped)
     if (c.note < c.noteEnd) {
       const Ticks t = c.passStart + (notes[c.note].start - c.passContent);
       if (t < c.passEnd) {
-        c.nextOn = t;
+        if constexpr (Warped) {
+          c.nextOnU = t;
+          c.nextOn = k.warp.fwd(t, k.on);  // GR.4: the song tick it plays at
+        } else {
+          (void)k;
+          c.nextOn = t;
+        }
         return;
       }
     }
@@ -602,13 +625,18 @@ void Timeline::computeNextOn(Cursor& c) noexcept {  // RT-safe; O(clips skipped)
     if (++c.clip < c.clipEnd) setupPass0(c);
   }
   c.nextOn = kNever;
+  c.nextOnU = kNever;
 }
 
-void Timeline::seek(uint32_t track, Ticks t) noexcept {  // RT-safe; O(log clips + log notes)
-  Cursor& c = tracks_[track].cur;
+void Timeline::seek(uint32_t track, Ticks songTick) noexcept {  // RT-safe; O(log clips + log notes)
+  TrackState& ts = tracks_[track];
+  Cursor& c = ts.cur;
   c = Cursor{};
   c.nextOn = kNever;
   if (seq_ == nullptr || track >= seq_->numTracks()) return;
+  // GR.4: the first note with R(u) >= songTick is the first with u >= inv(songTick) (R monotone).
+  const bool warped = !ts.clock.warp.identity();
+  const Ticks t = warped ? ts.clock.warp.inv(songTick, ts.clock.on) : songTick;
   const SequenceImage::Track& tr = seq_->tracks()[track];
   const auto clips = seq_->clips();
   const auto notes = seq_->notes();
@@ -642,7 +670,8 @@ void Timeline::seek(uint32_t track, Ticks t) noexcept {  // RT-safe; O(log clips
       c.noteEnd = cl.loopEnd;
     }
   }
-  computeNextOn(c);
+  if (warped) computeNextOn<true>(c, ts.clock);
+  else computeNextOn<false>(c, ts.clock);
 }
 
 void Timeline::seekAll(Ticks t) noexcept {  // RT-safe
@@ -657,6 +686,13 @@ void Timeline::seekAll(Ticks t) noexcept {  // RT-safe
 // Out of line and only called where the playhead jumped. O(log clips + (found + 1) · log notes) per track.
 __declspec(noinline) void Timeline::chase(uint32_t track, Ticks t, uint32_t frame, SampleTime sample) noexcept {  // RT-safe
   const SequenceImage::Track& tr = seq_->tracks()[track];
+  TrackState& ts = tracks_[track];
+  const TrackClock& clock = ts.clock;
+  // GR.4: the notes that began before song tick t and end after it, found in the unwarped frame: u_on < inv(t) iff
+  // R(u_on) < t. (A note whose unwarped end is inv(t) itself while its warped end lies past t (t inside an expanded
+  // tick) is not chased: it would sound for less than one unwarped tick.)
+  const Ticks songT = t;
+  if (!clock.warp.identity()) t = clock.warp.inv(t, clock.curve);
   const auto clips = seq_->clips();
   const auto* cb = clips.data() + tr.clipBegin;
   const auto* ce = clips.data() + tr.clipEnd;
@@ -675,7 +711,6 @@ __declspec(noinline) void Timeline::chase(uint32_t track, Ticks t, uint32_t fram
     lo = cl.loopBegin;
     hi = cl.loopEnd;
   }
-  TrackState& ts = tracks_[track];
   const uint32_t firstInstance = nextInstance_;
   uint32_t curved = 0;
   const uint32_t found = seq_->covering(cl, lo, hi, passContent + (t - passStart), chaseScratch_.data(),
@@ -684,9 +719,9 @@ __declspec(noinline) void Timeline::chase(uint32_t track, Ticks t, uint32_t fram
   const TempoMap& tm = tempo_->tempo();
   for (uint32_t i = 0; i < found; ++i) {
     const SequenceImage::Note& n = notes[chaseScratch_[i]];
-    const Ticks on = passStart + (n.start - passContent);
-    const Ticks off = std::min(on + n.length, passEnd);
-    if (off <= t || tm.ticksToSamples(off, cfg_.sampleRate) <= sample) continue;  // over within this sample
+    const Ticks on = passStart + (n.start - passContent);  // unwarped (Sounding::on)
+    const Ticks off = clock.song(std::min(on + n.length, passEnd));
+    if (off <= songT || tm.ticksToSamples(off, cfg_.sampleRate) <= sample) continue;  // over within this sample
     const NoteRandom r = noteRandom(seq_->seed() ^ (playbackPass_ * 0x9E3779B97F4A7C15ull), n.id, pass);
     if (!(r.chance < n.chance)) {
       ++stats_.chanceSkips;
@@ -708,7 +743,7 @@ __declspec(noinline) void Timeline::chase(uint32_t track, Ticks t, uint32_t fram
       pushEvent(track, e);
       heapPush(ts, s);
     } else {
-      startCurvedNote(track, e, s, frame, sample, t);
+      startCurvedNote(track, e, s, frame, sample, songT);
       ++curved;
     }
     ++stats_.noteOns;
@@ -719,7 +754,7 @@ __declspec(noinline) void Timeline::chase(uint32_t track, Ticks t, uint32_t fram
   // T7.7: a chased voice that landed in a synced unison becomes a clone of its keeper (both started at this frame
   // from reset state, at the unison's gains: the copy removes what their pitch paths' rounding left).
   if (curved != 0) {
-    const CurveOut o{seq_, track, frame, ts.heapSize, sample};
+    const CurveOut o{seq_, &clock, track, frame, ts.heapSize, sample};
     for (uint32_t i = 0; i < ts.heapSize; ++i) {
       const Sounding& s = ts.heap[i];
       if (s.cnt[1] == 0 || s.instance - firstInstance >= nextInstance_ - firstInstance) continue;
@@ -766,29 +801,47 @@ void Timeline::refreshNext(uint32_t track) noexcept {  // RT-safe
 
 // ---- Audio thread: note curves (T7.1) ----------------------------------------------------------------------------
 
-Ticks Timeline::nextCurveTick(const SequenceImage& image, const Sounding& s) const noexcept {  // RT-safe
+Ticks Timeline::nextCurveTick(const SequenceImage& image, const TrackClock& k, const Sounding& s) const noexcept {  // RT-safe
   const CurvePoint* p = image.curves().data() + s.curve;
   Ticks t = kNever;
   uint32_t o = 1;
-  for (uint32_t k = 0; k < kCurveKinds; ++k) {
-    const auto kind = static_cast<CurveKind>(k);
+  for (uint32_t i = 0; i < kCurveKinds; ++i) {
+    const auto kind = static_cast<CurveKind>(i);
     const uint16_t c = s.count(kind), nx = s.next(kind);
     if (nx < c) t = std::min(t, p[o + nx].tick + s.shift);
     o += c;
   }
-  return t;
+  return t == kNever ? kNever : k.song(t);  // GR.4: R is monotone, so R(min) = min(R)
 }
 
-float Timeline::curveLocate(const SequenceImage& image, Sounding& s, CurveKind kind, Ticks at,
+double Timeline::TrackClock::unwarp(double y) const noexcept {  // RT-safe
+  if (warp.identity()) return y;
+  const pq::WarpSegment g = warp.segmentAtY(static_cast<Ticks>(std::floor(y)), curve);
+  if (g.identity()) return y;
+  return static_cast<double>(g.x0) + (y - static_cast<double>(g.y0)) * static_cast<double>(g.dx) / static_cast<double>(g.dy);
+}
+
+float Timeline::curveLocate(const SequenceImage& image, const TrackClock& k, Sounding& s, CurveKind kind, Ticks at,
                             SampleTime sample) const noexcept {  // RT-safe
   const std::span<const CurvePoint> curve{image.curves().data() + s.curve + s.offset(kind), s.count(kind)};
   const float empty = kCurveEmpty[static_cast<uint32_t>(kind)];
   uint32_t after = 0;
-  float v = SequenceImage::curveValue(curve, at - s.shift, empty, &after);  // O(log points)
+  // GR.4: the points that play at or before song tick `at` are those whose unwarped tick is <= lastAt(at).
+  const Ticks cut = k.lastAt(at) - s.shift;
+  float v = SequenceImage::curveValue(curve, cut, empty, &after);  // O(log points)
   s.next(kind) = static_cast<uint16_t>(after);
+  if (!k.warp.identity()) {
+    // Several unwarped ticks may play at `at` (a compressed piece): the value is the last point among them (the one
+    // the playhead is on), else the curve where the first of them is (the playhead's own position).
+    const Ticks first = k.warp.inv(at, k.curve) - s.shift;
+    if (first < cut) {
+      if (after > 0 && curve[after - 1].tick >= first) v = curve[after - 1].value;
+      else v = SequenceImage::curveValue(curve, first, empty);
+    }
+  }
   if (sample != INT64_MIN && !curve.empty())
     v = SequenceImage::curveValueAt(
-        curve, tempo_->tempo().samplesToTicks(sample, cfg_.sampleRate) - static_cast<double>(s.shift), empty);
+        curve, k.unwarp(tempo_->tempo().samplesToTicks(sample, cfg_.sampleRate)) - static_cast<double>(s.shift), empty);
   return v;
 }
 
@@ -807,7 +860,7 @@ void Timeline::curveRamp(const CurveOut& o, const Sounding& s, CurveKind kind, f
   if (next >= s.count(kind)) return;
   const CurvePoint& p = o.image->curves()[s.curve + s.offset(kind) + next];
   if (std::bit_cast<uint32_t>(p.value) == std::bit_cast<uint32_t>(value)) return;  // flat: nothing moves
-  const SampleTime d = tempo_->tempo().ticksToSamples(p.tick + s.shift, cfg_.sampleRate) - o.sample;
+  const SampleTime d = tempo_->tempo().ticksToSamples(o.clock->song(p.tick + s.shift), cfg_.sampleRate) - o.sample;
   const auto ramp = static_cast<uint32_t>(std::clamp<SampleTime>(d, 0, 0xFFFFFFFFll));
   pushCurveEvent(o, curveEvent(kind, o.frame, s, p.value, ramp));
 }
@@ -850,7 +903,7 @@ void Timeline::curveSync(const CurveOut& o, Sounding& s, CurveKind kind, CurveSy
   uint32_t arriving = 0;
   if (mode == CurveSync::Breakpoint)  // the value the running ramp ends on
     arriving = std::bit_cast<uint32_t>(o.image->curves()[s.curve + s.offset(kind) + s.next(kind)].value);
-  const float value = curveLocate(*o.image, s, kind, at, mode == CurveSync::Breakpoint ? INT64_MIN : o.sample);
+  const float value = curveLocate(*o.image, *o.clock, s, kind, at, mode == CurveSync::Breakpoint ? INT64_MIN : o.sample);
   if (mode == CurveSync::Breakpoint) step = std::bit_cast<uint32_t>(value) != arriving;  // a jump
   if (kind == CurveKind::Gain && mode != CurveSync::Resume) {
     // T7.7 (timeline.h "Synced unisons"): the step onto this point happens with the Syncs of its key, or not at all.
@@ -874,12 +927,12 @@ __declspec(noinline) void Timeline::swapGlide(const CurveOut& o, Sounding& s, co
   // so no note needs state for it), and no further than the curve's next point (the playback takes over there).
   const uint32_t room = blockFrames_ > 1 ? blockFrames_ - 1 : 0;
   SampleTime g = std::min<SampleTime>(static_cast<SampleTime>(cfg_.sampleRate * kSwapGlideSeconds), room);
-  (void)curveLocate(*o.image, s, CurveKind::Pitch, at, INT64_MIN);  // the cursor: pitchNext = the first point after `at`
+  (void)curveLocate(*o.image, *o.clock, s, CurveKind::Pitch, at, INT64_MIN);  // the cursor: pitchNext = the first point after `at`
   const bool point = s.nxt[0] < s.cnt[0];
   SampleTime toNext = INT64_MAX;
   if (point) {
     const CurvePoint& p = o.image->curves()[s.curve + 1 + s.nxt[0]];
-    toNext = tempo_->tempo().ticksToSamples(p.tick + s.shift, cfg_.sampleRate) - o.sample;
+    toNext = tempo_->tempo().ticksToSamples(o.clock->song(p.tick + s.shift), cfg_.sampleRate) - o.sample;
   }
   g = std::clamp<SampleTime>(std::min(g, toNext), 0, g);
   // The follow-up waits for the block's end (deferred_: the track's events must stay in frame order); none left: the
@@ -889,7 +942,7 @@ __declspec(noinline) void Timeline::swapGlide(const CurveOut& o, Sounding& s, co
   const float cents =
       s.cnt[0] != 0
           ? SequenceImage::curveValueAt(o.image->pitchCurve(n),
-                                        tempo_->tempo().samplesToTicks(o.sample + g, cfg_.sampleRate) - static_cast<double>(s.shift), 0.0f)
+                                        o.clock->unwarp(tempo_->tempo().samplesToTicks(o.sample + g, cfg_.sampleRate)) - static_cast<double>(s.shift), 0.0f)
           : 0.0f;
   const float hz = cents != 0.0f ? curveHz(n.hz, cents) : n.hz;
   NoteEvent e = notePitch(o.frame, s.instance, hz, static_cast<uint32_t>(g));
@@ -910,7 +963,7 @@ __declspec(noinline) void Timeline::swapGlide(const CurveOut& o, Sounding& s, co
   }
   const CurvePoint& p = o.image->curves()[s.curve + 1 + s.nxt[0]];
   if (std::bit_cast<uint32_t>(p.value) == std::bit_cast<uint32_t>(cents)) return;  // flat from there: the glide holds it
-  const SampleTime d = tempo_->tempo().ticksToSamples(p.tick + s.shift, cfg_.sampleRate) - (o.sample + g);
+  const SampleTime d = tempo_->tempo().ticksToSamples(o.clock->song(p.tick + s.shift), cfg_.sampleRate) - (o.sample + g);
   deferred_[deferredCount_++] = {o.track, notePitch(o.frame + static_cast<uint32_t>(g), s.instance, curveHz(s.hz, p.value),
                                                     static_cast<uint32_t>(std::clamp<SampleTime>(d, 0, 0xFFFFFFFFll)))};
 }
@@ -941,23 +994,24 @@ void Timeline::insertDeferred() noexcept {  // RT-safe
 __declspec(noinline) void Timeline::startCurvedNote(uint32_t track, NoteEvent e, Sounding s, uint32_t frame,
                                                     SampleTime sample, Ticks at) noexcept {  // RT-safe
   TrackState& tr = tracks_[track];
-  const float cents = curveLocate(*seq_, s, CurveKind::Pitch, at), gain = curveLocate(*seq_, s, CurveKind::Gain, at);
+  const TrackClock& k = tr.clock;
+  const float cents = curveLocate(*seq_, k, s, CurveKind::Pitch, at), gain = curveLocate(*seq_, k, s, CurveKind::Gain, at);
   if (cents != 0.0f) e.hz = curveHz(s.hz, cents);
   e.gain = gain;
   pushEvent(track, e);
-  const CurveOut o{seq_, track, frame, tr.heapSize + 1, sample};  // + 1: this note's own off
+  const CurveOut o{seq_, &k, track, frame, tr.heapSize + 1, sample};  // + 1: this note's own off
   curveRamp(o, s, CurveKind::Pitch, cents);
   curveRamp(o, s, CurveKind::Gain, gain);
   if (s.anyExpression()) {  // VP.10b: the note-on carries no expression: a step to the curve's value right after it
-    for (const CurveKind k : {CurveKind::Pressure, CurveKind::Timbre}) {
-      if (s.count(k) == 0) continue;
-      const float v = curveLocate(*seq_, s, k, at);
-      if (std::bit_cast<uint32_t>(v) != std::bit_cast<uint32_t>(kCurveEmpty[static_cast<uint32_t>(k)]))
-        pushCurveEvent(o, curveEvent(k, frame, s, v, 0));
-      curveRamp(o, s, k, v);
+    for (const CurveKind ck : {CurveKind::Pressure, CurveKind::Timbre}) {
+      if (s.count(ck) == 0) continue;
+      const float v = curveLocate(*seq_, k, s, ck, at);
+      if (std::bit_cast<uint32_t>(v) != std::bit_cast<uint32_t>(kCurveEmpty[static_cast<uint32_t>(ck)]))
+        pushCurveEvent(o, curveEvent(ck, frame, s, v, 0));
+      curveRamp(o, s, ck, v);
     }
   }
-  tr.nextCurve = std::min(tr.nextCurve, nextCurveTick(*seq_, s));
+  tr.nextCurve = std::min(tr.nextCurve, nextCurveTick(*seq_, k, s));
   heapPush(tr, s);
 }
 
@@ -965,22 +1019,23 @@ __declspec(noinline) void Timeline::playCurves(uint32_t track, Ticks at, uint32_
                                                CurveSync mode) noexcept {  // RT-safe
   TrackState& tr = tracks_[track];
   const CurvePoint* curves = seq_->curves().data();
-  const CurveOut o{seq_, track, frame, tr.heapSize, sample};
+  const CurveOut o{seq_, &tr.clock, track, frame, tr.heapSize, sample};
+  const Ticks cut = tr.clock.lastAt(at);  // GR.4: a point plays at or before `at` iff its unwarped tick <= cut
   Ticks mn = kNever;
   for (uint32_t i = 0; i < tr.heapSize; ++i) {
     Sounding& s = tr.heap[i];  // the cursor is not part of the heap order
     if (!s.anyCurve()) continue;
     const CurvePoint* p = curves + s.curve + 1;
-    if (s.nxt[0] < s.cnt[0] && p[s.nxt[0]].tick + s.shift <= at) curveSync(o, s, CurveKind::Pitch, mode, at);
-    if (s.nxt[1] < s.cnt[1] && p[s.cnt[0] + s.nxt[1]].tick + s.shift <= at) curveSync(o, s, CurveKind::Gain, mode, at);
+    if (s.nxt[0] < s.cnt[0] && p[s.nxt[0]].tick + s.shift <= cut) curveSync(o, s, CurveKind::Pitch, mode, at);
+    if (s.nxt[1] < s.cnt[1] && p[s.cnt[0] + s.nxt[1]].tick + s.shift <= cut) curveSync(o, s, CurveKind::Gain, mode, at);
     if (s.anyExpression()) {  // VP.10b
       const CurvePoint* q = p + s.cnt[0] + s.cnt[1];
-      if (s.nxt[2] < s.cnt[2] && q[s.nxt[2]].tick + s.shift <= at)
+      if (s.nxt[2] < s.cnt[2] && q[s.nxt[2]].tick + s.shift <= cut)
         curveSync(o, s, CurveKind::Pressure, mode, at);
-      if (s.nxt[3] < s.cnt[3] && q[s.cnt[2] + s.nxt[3]].tick + s.shift <= at)
+      if (s.nxt[3] < s.cnt[3] && q[s.cnt[2] + s.nxt[3]].tick + s.shift <= cut)
         curveSync(o, s, CurveKind::Timbre, mode, at);
     }
-    mn = std::min(mn, nextCurveTick(*seq_, s));
+    mn = std::min(mn, nextCurveTick(*seq_, tr.clock, s));
   }
   tr.nextCurve = mn;
 }
@@ -993,7 +1048,7 @@ void Timeline::resyncCurvesToTempo() noexcept {  // RT-safe
     for (uint32_t i = 0; i < tr.heapSize; ++i) {
       Sounding& s = tr.heap[i];
       if (!s.anyCurve()) continue;
-      const CurveOut o{seq_, k, 0, tr.heapSize, pos_};
+      const CurveOut o{seq_, &tr.clock, k, 0, tr.heapSize, pos_};
       for (uint32_t c = 0; c < kCurveKinds; ++c) curveSync(o, s, static_cast<CurveKind>(c), CurveSync::Resume, now);
       ++stats_.curveResyncs;
     }
@@ -1074,7 +1129,7 @@ void Timeline::releaseAll(uint32_t frame) noexcept {  // RT-safe
   }
 }
 
-template <bool Curves>
+template <bool Curves, bool Warped>
 void Timeline::playTrackImpl(uint32_t track, uint32_t frame, SampleTime s0, uint32_t len, Ticks t0,
                              Ticks t1) noexcept {  // RT-safe
   TrackState& tr = tracks_[track];
@@ -1131,6 +1186,10 @@ void Timeline::playTrackImpl(uint32_t track, uint32_t frame, SampleTime s0, uint
       ++stats_.droppedNoteOns;
     } else {
       const uint32_t f = frameOf(on);
+      // GR.4: the occurrence's unwarped ticks (Sounding::on, shift; its pass end) and its song-tick note-off.
+      const Ticks onU = Warped ? c.nextOnU : on;
+      const Ticks offU = std::min(onU + n.length, c.passEnd);
+      const Ticks offSong = Warped ? tr.clock.warp.fwd(offU, tr.clock.off) : offU;
       if (tr.heapSize >= maxSounding) {  // cut the earliest-ending note to make room
         emitOff(track, heapPop(tr), f);
         ++stats_.earlyOffs;
@@ -1147,23 +1206,23 @@ void Timeline::playTrackImpl(uint32_t track, uint32_t frame, SampleTime s0, uint
         if (nc.any()) [[unlikely]] {
           curved = true;
           startCurvedNote(track, e,
-                          Sounding{offTick(on, std::min(on + n.length, c.passEnd)), static_cast<uint32_t>(tr.order++),
-                                   nextInstance_, on, on - n.start, n.id, n.hz, std::clamp(n.releaseVelocity, 0.0f, 127.0f) * (1.0f / 127.0f),
+                          Sounding{offTick(on, offSong), static_cast<uint32_t>(tr.order++),
+                                   nextInstance_, onU, onU - n.start, n.id, n.hz, std::clamp(n.releaseVelocity, 0.0f, 127.0f) * (1.0f / 127.0f),
                                    nc.begin, {nc.pitchCount, nc.gainCount, nc.pressureCount, nc.timbreCount}, {}},
                           f, s0 + (f - frame), on);
         }
       }
       if (!curved) {
         pushEvent(track, e);
-        heapPush(tr, Sounding{offTick(on, std::min(on + n.length, c.passEnd)), static_cast<uint32_t>(tr.order++),
-                              nextInstance_, on, on - n.start, n.id, n.hz, std::clamp(n.releaseVelocity, 0.0f, 127.0f) * (1.0f / 127.0f), 0, {}, {}});
+        heapPush(tr, Sounding{offTick(on, offSong), static_cast<uint32_t>(tr.order++),
+                              nextInstance_, onU, onU - n.start, n.id, n.hz, std::clamp(n.releaseVelocity, 0.0f, 127.0f) * (1.0f / 127.0f), 0, {}, {}});
       }
       ++stats_.noteOns;
       if (noteLog_ != nullptr) [[unlikely]] noteLog_->push_back({nextInstance_, n.id});  // AP.7: offline only
       if (++nextInstance_ >= 0x80000000u) nextInstance_ = 1;  // T6.4 + AP.1: stage notes (0x80…0xDF), live (0xE…), auditions (0xF…) above
     }
     ++c.note;
-    computeNextOn(c);
+    computeNextOn<Warped>(c, tr.clock);
   }
   if (collapsed) {  // after every other event of the range: this is its last frame
     const uint32_t f = frameOf(t1 - 1);
@@ -1215,12 +1274,24 @@ void Timeline::playBlock(uint32_t from, uint32_t frames) noexcept {  // RT-safe
         ticked = true;
         if (t1 > t0) {
           const Ticks* nx = next_.data();
-          if (seqCurves_) {
+          if (seqWarped_) {  // GR.4: per track, its warp decides (an image without warps runs the loops below)
+            for (uint32_t k = 0; k < numTracks_; ++k) {
+              if (nx[k] >= t1) continue;
+              const bool w = !tracks_[k].clock.warp.identity();
+              if (seqCurves_) {
+                if (w) playTrackImpl<true, true>(k, f, pos_, len, t0, t1);
+                else playTrackImpl<true, false>(k, f, pos_, len, t0, t1);
+              } else {
+                if (w) playTrackImpl<false, true>(k, f, pos_, len, t0, t1);
+                else playTrackImpl<false, false>(k, f, pos_, len, t0, t1);
+              }
+            }
+          } else if (seqCurves_) {
             for (uint32_t k = 0; k < numTracks_; ++k)
-              if (nx[k] < t1) playTrackImpl<true>(k, f, pos_, len, t0, t1);
+              if (nx[k] < t1) playTrackImpl<true, false>(k, f, pos_, len, t0, t1);
           } else {  // an image without curves: the loop as it was before them (no dispatch per track)
             for (uint32_t k = 0; k < numTracks_; ++k)
-              if (nx[k] < t1) playTrackImpl<false>(k, f, pos_, len, t0, t1);  // idle tracks: one compare each
+              if (nx[k] < t1) playTrackImpl<false, false>(k, f, pos_, len, t0, t1);  // idle tracks: one compare each
           }
         }
       }

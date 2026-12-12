@@ -3,7 +3,8 @@
 //                                per-track fast path (one compare) plus the per-block transport work, reported per
 //                                track (criterion: < 50 ns per track) and per block
 //   busy/16ths x64               64 tracks of 1/16 notes (one note-on + one note-off every 1/16 per track), an 8-bar
-//                                loop: per block and per event (block cost / events per block)
+//                                loop: per block and per event (block cost / events per block); GR.4 "…, warped": the
+//                                same with a 16th-swing region warp (one-beat cycle) on every track
 //   build/100k notes             SequenceImage::build from plain descriptions (criterion: < 20 ms); T7.1: "+ curves":
 //                                the same notes with a 4-point pitch curve and a 2-point gain curve each
 //   curves/64 notes, 32nds       T7.1: one track, 64 long notes sounding, each with a pitch and a gain breakpoint every
@@ -86,8 +87,9 @@ std::vector<e::TrackSequenceDesc> arrangement(uint32_t tracks, uint32_t notesPer
   return out;
 }
 
-std::unique_ptr<e::SequenceImage> build(const std::vector<e::TrackSequenceDesc>& d) {
-  auto r = e::SequenceImage::build(d);
+std::unique_ptr<e::SequenceImage> build(const std::vector<e::TrackSequenceDesc>& d,
+                                        const e::SequenceBuildOptions& o = {}) {
+  auto r = e::SequenceImage::build(d, o);
   if (!r) die(r.error().message);
   return std::move(r.value());
 }
@@ -236,10 +238,20 @@ int main(int argc, char** argv) {
     });
   }
 
-  // Events: 64 tracks of 16ths (64 notes per bar per track, 2 events each).
-  r.add("busy/16ths x64", [](pq::bench::Context& c) {
+  // Events: 64 tracks of 16ths (64 notes per bar per track, 2 events each). GR.4: and with every track region-warped
+  // (16th swing, a one-beat cycle with nodes at every 16th, over the whole loop).
+  for (const bool warped : {false, true})
+  r.add(warped ? "busy/16ths x64, warped" : "busy/16ths x64", [warped](pq::bench::Context& c) {
     e::Timeline tl(config(64));
-    if (!tl.publishSequence(build(arrangement(64, 16, 0)))) die("publish");
+    std::vector<e::TrackSequenceDesc> d = arrangement(64, 16, 0);
+    e::SequenceBuildOptions o;
+    if (warped) {
+      const Ticks q = kPpq / 4;
+      const pq::WarpCycleId cy = o.warps.addCycle(kPpq, std::vector<pq::WarpNode>{{q, q + q / 3}, {2 * q, 2 * q}, {3 * q, 3 * q + q / 3}});
+      const pq::WarpRange wr = o.warps.addWarp(std::vector<pq::WarpPiece>{{cy, 0, 8 * kBar, 0}});
+      for (e::TrackSequenceDesc& t : d) t.noteWarp = wr;
+    }
+    if (!tl.publishSequence(build(d, o))) die("publish");
     // An 8-bar loop keeps the playhead among the notes however many blocks the runner calls (a wrap every 12000
     // blocks: its release + re-seek is amortised away).
     e::TransportCommand loop;
