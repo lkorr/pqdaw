@@ -78,6 +78,12 @@ bool RollState::refresh() {
       liveLast_ = {};
       if (ctx.store().inGesture()) (void)ctx.store().cancelGesture();
     }
+    if (grooveGesture_) {  // GR.7: likewise a groove gesture (a node or header drag) of the clip that went
+      const bool open = grooveGesture_->open;
+      grooveGesture_.reset();
+      grooveEditor.cancelDrag();
+      if (open && ctx.store().inGesture()) (void)ctx.store().cancelGesture();
+    }
     ref_ = want;
     clip_.reset();
     sel_.clear();
@@ -157,6 +163,7 @@ bool RollState::refresh() {
   if (c != clip_ || clipCaches) {
     clip_ = std::move(c);
     changed = true;
+    rebuildDisplayWarp();  // GR.7
     anchorIndexValid_ = false;
     anchorIndex_.clear();
     rebuildChunks();
@@ -947,12 +954,31 @@ Ticks RollState::regionEnd() const noexcept {
 
 ui::IRect RollState::area() const noexcept { return noteArea ? noteArea->rect() : ui::IRect{}; }
 
-float RollState::xOfTick(double t) const noexcept {
+float RollState::xOfPlayed(double t) const noexcept {
   return static_cast<float>(area().x + (t - scrollTick_) * pxPerTick_);
 }
 
-double RollState::tickAtX(float x) const noexcept {
+double RollState::playedAtX(float x) const noexcept {
   return pxPerTick_ > 0.0 ? scrollTick_ + (static_cast<double>(x) - area().x) / pxPerTick_ : scrollTick_;
+}
+
+double RollState::displayFwd(double t) const noexcept {
+  const TimeWarp& w = displayWarp_.warp();
+  return w.identity() ? t : groove::warpFwdReal(w, t, displayCursor_);
+}
+
+double RollState::displayInv(double t) const noexcept {
+  const TimeWarp& w = displayWarp_.warp();
+  return w.identity() ? t : groove::warpInvReal(w, t, displayCursor_);
+}
+
+float RollState::xOfTick(double t) const noexcept { return xOfPlayed(displayFwd(t)); }
+
+double RollState::tickAtX(float x) const noexcept { return displayInv(playedAtX(x)); }
+
+void RollState::rebuildDisplayWarp() {
+  displayCursor_.reset();
+  displayWarp_ = clip_ && clip_->groove.period >= 2 && !clip_->groove.nodes.empty() ? doc::ClipGrooveWarp(*clip_) : doc::ClipGrooveWarp{};
 }
 
 int32_t RollState::screenY(int32_t cy) const noexcept { return area().y + cy - scrollY_; }
@@ -1079,7 +1105,7 @@ void RollState::fitToClip() {
   const Ticks start = regionStart();
   const Ticks span = std::max<Ticks>(regionEnd() - start, kPpq);
   pxPerTick_ = std::clamp(static_cast<double>(a.w) / static_cast<double>(span), kMinPxPerTick, kMaxPxPerTick);
-  scrollTick_ = static_cast<double>(start);
+  scrollTick_ = displayFwd(static_cast<double>(start));
   centreOnDegree(densestDegree(a.h));
   reportResolvedGrid();
 }
@@ -1166,11 +1192,15 @@ void RollState::setShowHarmonics(bool on) {
   markAllDirty();
 }
 
-void RollState::setShowChance(bool on) {
-  if (on == chance_) return;
-  chance_ = on;
+void RollState::setLaneMode(LaneMode m) {
+  if (m == laneMode_) return;
+  const bool relayout = (m == LaneMode::Groove) != (laneMode_ == LaneMode::Groove);
+  if (grooveGesture_) endGrooveGesture(false);
+  laneMode_ = m;
   if (laneView) laneView->markDirty();
   if (laneHeaderView) laneHeaderView->refresh();
+  if (relayout && noteArea) noteArea->invalidateLayout();  // the clip view re-arranges: the Groove lane is taller
+  markNotesDirty();  // (the note area's groove drop lines)
 }
 
 // --- AP.7: the roll preview ------------------------------------------------------------------------------
@@ -2025,9 +2055,10 @@ std::optional<RollState::Preview> RollState::previewOf(const DragState& d, const
 }
 
 float RollState::previewValue(const doc::Note& n) const noexcept {
-  const float v = chance_ ? n.chance : n.velocity;
+  const bool chance = showChance();
+  const float v = chance ? n.chance : n.velocity;
   if (drag.kind != DragKind::Velocity || !selected(n.id)) return v;
-  return chance_ ? std::clamp(v + drag.dValue, 0.0f, 1.0f) : std::clamp(v + drag.dValue, 1.0f, 127.0f);
+  return chance ? std::clamp(v + drag.dValue, 0.0f, 1.0f) : std::clamp(v + drag.dValue, 1.0f, 127.0f);
 }
 
 void RollState::beginDragTracking() {
@@ -2163,8 +2194,8 @@ void RollState::commitDrag() {
       if (d.dValue != 0.0f) {
         const std::vector<uint32_t> keep = sel_;
         (void)apply(doc::ops::offsetNotesProperty(p, ref_, selectionKeys(),
-                                                  chance_ ? doc::NoteProperty::Chance : doc::NoteProperty::Velocity, d.dValue),
-                    chance_ ? "Change Chance" : "Change Velocity");
+                                                  showChance() ? doc::NoteProperty::Chance : doc::NoteProperty::Velocity, d.dValue),
+                    showChance() ? "Change Chance" : "Change Velocity");
         if (sel_.empty()) select(keep);
       }
       break;
@@ -2265,6 +2296,7 @@ void RollState::releaseAudition() {
 void RollState::markNotesDirty() {
   if (noteArea) noteArea->markDirty();
   if (laneView) laneView->markDirty();
+  if (grooveView) grooveView->markDirty();
 }
 
 void RollState::markAllDirty() {

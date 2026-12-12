@@ -43,7 +43,7 @@ Ticks songAtContent(const doc::NoteClip& c, Ticks content, std::optional<Ticks> 
 
 void paintPlayhead(PaintContext& ctx, const RollState& s, const IRect& r) {
   if (!s.playhead || !ctx.res.theme) return;
-  const float x = std::floor(s.xOfTick(static_cast<double>(*s.playhead)));
+  const float x = std::floor(s.xOfPlayed(static_cast<double>(*s.playhead)));  // GR.7: a played tick
   const float w = static_cast<float>(std::max(1, ctx.scale.px(1.0f)));
   if (x + w <= static_cast<float>(r.x) || x >= static_cast<float>(r.right())) return;
   ctx.dl.addRectFilled({x, static_cast<float>(r.y), x + w, static_cast<float>(r.bottom())}, ctx.res.theme->arrangement.playhead);
@@ -55,6 +55,7 @@ Ticks scrubAt(RollState& s, double contentTick, Mods mods, Ticks last) {
   Ticks t = static_cast<Ticks>(std::floor(contentTick));
   const Grid g = s.grid();
   if (!mod::snapFree(mods) && g.snapping()) t = g.snap(t);  // SW.7: Shift exactly where clicked
+  t = static_cast<Ticks>(std::llround(s.displayFwd(static_cast<double>(t))));  // GR.7: from where that written tick plays
   const PlayheadSnapshot ph = s.ctx.transport().playhead();
   const Ticks song = std::max<Ticks>(0, songAtContent(*c, t, ph.playing ? std::optional<Ticks>(ph.tick) : std::nullopt));
   if (song == last) return last;
@@ -123,7 +124,7 @@ void ClipView::readPlayhead() {
   const std::optional<Ticks> c = roll::contentAtSong(*s.clip(), ph.tick);
   const IRect a = s.area();
   auto inView = [&](Ticks t) {
-    const float x = s.xOfTick(static_cast<double>(t));
+    const float x = s.xOfPlayed(static_cast<double>(t));
     return x >= static_cast<float>(a.x) && x < static_cast<float>(a.right() - 1);
   };
   // Follow (the arrangement's switch): the roll pages, the playhead to its left edge, when the playhead leaves the
@@ -156,7 +157,7 @@ void ClipView::showPlayhead(std::optional<Ticks> content) {
   if (content == s.playhead) return;
   const std::optional<Ticks> old = s.playhead;
   s.playhead = content;
-  if (old && content && std::floor(s.xOfTick(static_cast<double>(*old))) == std::floor(s.xOfTick(static_cast<double>(*content)))) return;
+  if (old && content && std::floor(s.xOfPlayed(static_cast<double>(*old))) == std::floor(s.xOfPlayed(static_cast<double>(*content)))) return;
   if (old) damagePlayhead(*old);
   if (content) damagePlayhead(*content);
 }
@@ -168,11 +169,13 @@ void ClipView::damagePlayhead(Ticks content) {
   const RollState& s = *state_;
   if (!tr || !s.rulerView) return;
   const IRect a = s.area();
-  const float x = std::floor(s.xOfTick(static_cast<double>(content)));
+  const float x = std::floor(s.xOfPlayed(static_cast<double>(content)));
   const int32_t w = std::max(1, tr->uiScale().px(1.0f));
   if (a.w <= 0 || x + static_cast<float>(w) < static_cast<float>(a.x) || x >= static_cast<float>(a.right())) return;
   const int32_t top = s.rulerView->rect().y;
-  const int32_t bottom = s.laneView && s.laneView->visible() ? s.laneView->rect().bottom() : a.bottom();
+  const int32_t bottom = s.laneView && s.laneView->visible()       ? s.laneView->rect().bottom()
+                         : s.grooveView && s.grooveView->visible() ? s.grooveView->rect().bottom()
+                                                                   : a.bottom();
   const IRect col = intersect({static_cast<int32_t>(x) - 1, top, w + 2, bottom - top}, {a.x, top, a.w, bottom - top});
   if (!col.empty()) tr->damage().add(col.toRect());
 }

@@ -12,5 +12,6 @@ set(PQ_VIEWS_PIANO_ROLL_SOURCES
   src/piano_roll/roll_live.cpp          # bug-live-shape: shape drags edit the document while they run
   src/piano_roll/roll_help.cpp          # KB.help: the ? panel (layout, painting)
   src/piano_roll/roll_help_content.cpp  # KB.help: its text (the table of sections and entries)
+  src/piano_roll/roll_groove.cpp        # GR.7: the Groove lane, its header, the clip's groove edits
   src/piano_roll/roll_playhead.cpp      # bug-roll-playhead: the transport's playhead in clip time, the scrub area
   src/piano_roll/clip_view.cpp)

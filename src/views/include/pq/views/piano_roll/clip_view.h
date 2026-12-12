@@ -4,7 +4,7 @@
 //
 //   clip-box | corner (Fold, Scale) | ruler (loop brace, start / end markers, bar numbers)
 //            | keys (piano gutter)  | notes (rows, grid, notes)
-//            | lane-header (Chance) | velocity (stems, or chance)
+//            | lane-header (V/C/G)  | velocity (stems, or chance); GR.7: or the Groove lane
 //
 // It edits the clip ViewContext::detailClip() names (hidden while there is none: the slot shows "No clip
 // selected"). EDO mode: one row per step of the clip's tuning; MOS / Scala: one row per degree, Proportional or
@@ -21,6 +21,7 @@
 // Painting is virtualised by the visible time range (note chunks outside it are skipped) and by the visible rows.
 // UI thread only.
 
+#include <cstdint>
 #include <optional>
 #include <span>
 #include <string>
@@ -39,6 +40,9 @@ namespace pq::views {
 
 namespace roll {
 class RollState;
+// GR.7: what the lane under the notes shows and edits: each note's velocity, its chance, or the clip's groove (the
+// Groove lane: a separate widget in the same slot, taller).
+enum class LaneMode : uint8_t { Velocity, Chance, Groove };
 }
 class MacroOverlay;    // T8.1 (src/macro/macro_overlay.h)
 class MacroKeyLabels;
@@ -69,8 +73,9 @@ public:
   double pxPerTick() const noexcept;  // device px
   double scrollTick() const noexcept;
   // Horizontal zoom keeping `anchorTick` where it is on screen.
+  // GR.7: scroll and zoom are on the played axis (a played tick; the same as content without a groove).
   void setZoom(double devicePxPerTick, double anchorTick);
-  void scrollToTick(double contentTick);
+  void scrollToTick(double playedTick);
   int32_t rowHeight() const noexcept;  // logical px
   void setRowHeight(int32_t logicalPx);
   void centreOnDegree(int64_t absoluteDegree);
@@ -86,8 +91,11 @@ public:
   // last had it), or closes it; returns whether it is open now.
   bool toggleHelp();
   bool helpOpen() const;
-  bool showChance() const noexcept;
-  void setShowChance(bool on);
+  // GR.7: the lane under the notes (the lane header's V / C / G selector): velocity, chance, or the clip's groove.
+  roll::LaneMode laneMode() const noexcept;
+  void setLaneMode(roll::LaneMode m);
+  // GR.7: where a content tick plays (the roll draws content as played through the clip's groove).
+  double playedOf(double contentTick) const noexcept;
   // Scale / MOS layouts (T3.12): Proportional (default) or Equidistant rows for MOS and Scala tunings (EDOs are
   // always Uniform); switching keeps the centred row. View state, not in the document.
   roll::RowLayout scaleLayout() const noexcept;
@@ -121,6 +129,9 @@ public:
   ui::IRect noteRect(doc::NoteId id) const;
   // The head of the note's velocity (or chance) stem.
   ui::Vec2 stemHead(doc::NoteId id) const;
+  // GR.7: the Groove lane's node `node` (an index into the shown groove's nodes) in the cycle starting at content tick
+  // `cycleStart` ({−1, −1} while the lane is not shown).
+  ui::Vec2 grooveNodePos(Ticks cycleStart, int node) const;
   // T4.16b: the note part highlighted under the pointer (the one a press would grab): note id 0 = none; zone −1 the
   // start, +1 the end, 0 the body.
   struct NoteHover {

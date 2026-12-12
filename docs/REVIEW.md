@@ -3857,3 +3857,10 @@ Per display (how it was drawn → what was wrong → what changed):
 - Phase Accumulator on the canvas: click the Pitch arc, then Down / Up (a semitone) and Shift+Down / Up (an octave).
 - Matrix / Reverb: delays are now prime multiples of Smear / 53 — listen to a Room / Hall / Plate tail for colour.
 - Math `X + y[-1] * B`: the Impulse view now shows X → Out (B^n) and stays still while audio plays.
+
+## GR.7 · piano roll Groove lane (2026-12-12)
+- Open a note clip; the lane header (under the keys) now has **V / C / G** toggles instead of the Chance switch. **G** shows the Groove lane (taller) — golden `pianoroll-groove`.
+- Per cycle: faint identity diagonal, the warped line through the nodes, node dots, drop lines up into the notes; with amount < 100 % a fainter line shows what actually plays.
+- Drag a node sideways: notes, grid lines and ruler ticks above move to where they play (once per frame); snaps to simple fractions within 4 px, Shift free. One undo step per drag.
+- Header: period (Beat / Bar / 2 Bars), ÷ divisions, amount %, Swing fader, Reset, Commit (bakes the notes, groove cleared). Check the header is legible at 76 px wide.
+- Every other roll golden moved only in the lane header (the V/C/G row replaced the Chance toggle).

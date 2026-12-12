@@ -30,6 +30,7 @@ ClipView::ClipView(ViewContext& ctx) : Widget("clip-view"), ctx_(ctx), state_(st
   s.noteArea = &add<roll::NoteAreaWidget>(s);
   s.laneHeaderView = &add<roll::LaneHeaderWidget>(s);
   s.laneView = &add<roll::VelocityLaneWidget>(s);
+  s.grooveView = &add<roll::GrooveLaneWidget>(s);  // GR.7: the lane slot in Groove mode
   // T8.1: macro mode's overlays (over the note area and the keys; hidden while the mode is off).
   macroOverlay_ = &add<MacroOverlay>(s);
   macroKeys_ = &add<MacroKeyLabels>(s);
@@ -195,7 +196,8 @@ void ClipView::arrange(LayoutPass& pass) {
   const int32_t keysW = pass.px(roll::kKeysWidth);
   const int32_t rulerH = pass.px(roll::kRulerHeight);
   // The velocity lane gives way first when the detail view is short.
-  int32_t laneH = pass.px(roll::kLaneHeight);
+  const bool grooveLane = state_->laneMode() == roll::LaneMode::Groove;
+  int32_t laneH = pass.px(grooveLane ? roll::kGrooveLaneHeight : roll::kLaneHeight);
   if (r.h - rulerH - laneH - 2 * gap < pass.px(60)) laneH = std::max(0, r.h - rulerH - 2 * gap - pass.px(60));
   const int32_t ex = r.x + boxW + gap;
   const int32_t ew = std::max(0, r.right() - ex);
@@ -219,10 +221,11 @@ void ClipView::arrange(LayoutPass& pass) {
   pass.place(*macroKeys_, {kx, notesY, kw, notesH});  // T8.1
   pass.place(*macroOverlay_, {gx, notesY, gw, notesH});
   s.laneHeaderView->setVisible(laneH > 0);
-  s.laneView->setVisible(laneH > 0);
+  s.laneView->setVisible(laneH > 0 && !grooveLane);
+  s.grooveView->setVisible(laneH > 0 && grooveLane);
   if (laneH > 0) {
     pass.place(*s.laneHeaderView, {ex, laneY, std::min(keysW, ew), laneH});
-    pass.place(*s.laneView, {gx, laneY, gw, laneH});
+    pass.place(grooveLane ? static_cast<Widget&>(*s.grooveView) : static_cast<Widget&>(*s.laneView), {gx, laneY, gw, laneH});
   }
   s.afterLayout();
 }
@@ -247,7 +250,7 @@ double ClipView::pxPerTick() const noexcept { return state_->pxPerTick(); }
 double ClipView::scrollTick() const noexcept { return state_->scrollTick(); }
 
 void ClipView::setZoom(double devicePxPerTick, double anchorTick) {
-  state_->setZoom(devicePxPerTick, anchorTick, state_->xOfTick(anchorTick));
+  state_->setZoom(devicePxPerTick, anchorTick, state_->xOfPlayed(anchorTick));
 }
 
 void ClipView::scrollToTick(double t) { state_->scrollToTick(t); }
@@ -271,8 +274,19 @@ bool ClipView::toggleHelp() {
   return open != nullptr;
 }
 bool ClipView::helpOpen() const { return roll::openRollHelpWindow(*this) != nullptr; }
-bool ClipView::showChance() const noexcept { return state_->showChance(); }
-void ClipView::setShowChance(bool on) { state_->setShowChance(on); }
+roll::LaneMode ClipView::laneMode() const noexcept { return state_->laneMode(); }
+void ClipView::setLaneMode(roll::LaneMode m) { state_->setLaneMode(m); }
+double ClipView::playedOf(double contentTick) const noexcept { return state_->displayFwd(contentTick); }
+
+Vec2 ClipView::grooveNodePos(Ticks cycleStart, int node) const {
+  RollState& s = *state_;
+  if (!s.grooveView || !s.grooveView->visible()) return {-1.0f, -1.0f};
+  s.syncGrooveEditor(tree() ? tree()->scale() : 1.0f);
+  const doc::Groove& g = s.grooveEditor.groove();
+  if (g.period < 2 || node < 0 || static_cast<size_t>(node) >= g.nodes.size()) return {-1.0f, -1.0f};
+  const double phase = static_cast<double>(g.nodes[static_cast<size_t>(node)].src) / static_cast<double>(g.period);
+  return {s.grooveEditor.nodeX(cycleStart, node), s.grooveEditor.phaseY(phase, s.grooveView->rect())};
+}
 roll::RowLayout ClipView::scaleLayout() const noexcept { return state_->scaleLayout(); }
 void ClipView::setScaleLayout(roll::RowLayout layout) { state_->setScaleLayout(layout); }
 uint32_t ClipView::overlayEdo() const noexcept { return state_->overlayEdo(); }

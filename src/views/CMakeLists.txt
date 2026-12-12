@@ -27,6 +27,7 @@
 # which is included below once it exists.
 set(PQ_VIEWS_SOURCES
   src/view_context.cpp
+  src/common/groove_editor.cpp  # GR.7: the groove editor (the roll's Groove lane, GR.8's arrangement strip)
   src/face_type_in.cpp  # TI.1: the faces' type-ins as text fields (caret, selection, pointer, blink)
   src/plugin_editors.cpp  # VP.6: the plugin editors' Editor menu (Off / Window / Node)
   src/live_modulation.cpp  # bug-mod-ghost: where live modulation has each param now (every host's ghosts)
