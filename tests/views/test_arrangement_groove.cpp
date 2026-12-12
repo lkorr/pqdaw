@@ -8,6 +8,7 @@
 #include <cmath>
 #include <string>
 
+#include "pq/document/commands.h"
 #include "pq/document/edit_ops.h"
 #include "pq/ui/controls.h"
 #include "pq/ui/image.h"
@@ -309,14 +310,15 @@ TEST_CASE("groove regions: a track's display warp is the nearest target's per ti
   CHECK(offBeat(piano, 3) == kQ / 4);        // Keys' (Strings' is not Piano's)
   CHECK(offBeat(bass, 3) == 2 * kQ / 3);     // outside Keys: the song's
   CHECK(offBeat(bass, 9) == kQ / 2);         // past every region: straight
-  // update() reports a change only when the governing pieces change.
+  // update() recompiles only when the regions or the track's groups changed (not on any other document change).
   TrackRegionWarp w;
   CHECK(w.update(*f.ctx.doc(), piano));
   CHECK_FALSE(w.update(*f.ctx.doc(), piano));
-  add(strings, 5 * kBar, 6 * kBar, 0.5);  // not Piano's
+  REQUIRE(f.ctx.store().dispatch(doc::AddLocator{{f.ctx.store().ids().locator(), 2 * kBar, "Here"}}).ok());
   CHECK_FALSE(w.update(*f.ctx.doc(), piano));
   add(keys, 5 * kBar, 6 * kBar, 0.5);
   CHECK(w.update(*f.ctx.doc(), piano));
+  CHECK(w.warp().fwd(5 * kBar + kQ / 2) - 5 * kBar == 3 * kQ / 4);
 }
 
 TEST_CASE("render: arrangement-groove over tests/views/fixtures/arrangement matches the golden image") {

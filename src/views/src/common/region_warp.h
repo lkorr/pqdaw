@@ -1,21 +1,17 @@
 #pragma once
 
 // GR.8: the region warp R of ONE track (song ticks → song ticks) for the editors' display — the piano roll composes it
-// after the clip's groove for the clip's first pass (RollState::displayFwd). Rule (docs/plans/GR.md "Two homes", GR.6's
-// "nearest target, per time range"): the levels of a track are its own regions, then those of each enclosing group from
-// the nearest out, then the song's; at a song tick the NEAREST level with a region covering it governs (layers are never
-// composed; a nearer region with amount 0 still governs). A farther region cut by a nearer one keeps its own cycle phase
-// (anchored at its range.start); WarpPool::addWarp makes a cycle the cut splits identity.
-//
-// Q?-GR.8-a: this duplicates the rule GR.6 compiles for playback (doc::RegionWarps) for one track; fold it into that
-// once it is on main. Private to pq_views; UI thread only. Cost: a scan of the project's regions per update (a handful),
-// the pool rebuilt only when the governing pieces changed.
+// after the clip's groove for the clip's first pass (RollState::displayFwd). The warp itself is GR.6's compile
+// (doc::RegionWarps: nearest target per time range — the track, its enclosing groups, the song); this is only a cache
+// that recompiles when an input can have changed: the project's region list or the track's chain of enclosing groups.
+// A document change elsewhere (a note drag frame) costs one comparison of the region list (a handful) and of the chain.
+// Private to pq_views; UI thread only.
 
 #include <vector>
 
 #include "pq/core/time_warp.h"
-#include "pq/document/groove.h"
 #include "pq/document/model.h"
+#include "pq/document/region_groove.h"
 
 namespace pq::views {
 
@@ -25,20 +21,16 @@ public:
   TrackRegionWarp(const TrackRegionWarp&) = delete;
   TrackRegionWarp& operator=(const TrackRegionWarp&) = delete;
 
-  // The warp of `track` in `p` (an invalid track: identity). True when it changed.
+  // The warp of `track` in `p` (an invalid track: identity). True when it may have changed (recompiled).
   bool update(const doc::Project& p, doc::TrackId track);
   void clear();
   const TimeWarp& warp() const noexcept { return warp_; }
   bool identity() const noexcept { return warp_.identity(); }
 
 private:
-  struct Part {
-    Ticks begin = 0, end = 0, origin = 0;
-    doc::Groove groove;
-    friend bool operator==(const Part&, const Part&) = default;
-  };
-  std::vector<Part> parts_;
-  WarpPool pool_;
+  std::vector<doc::GrooveRegion> regions_;
+  std::vector<doc::TrackId> chain_;  // the track, then its enclosing groups outward
+  doc::RegionWarps compiled_;
   TimeWarp warp_;
 };
 
