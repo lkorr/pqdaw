@@ -1745,3 +1745,19 @@ for the same build, so the shares below are the measurement.
 
 Not done: ImageHost::copyOut (voice outputs into the engine's VoiceGroupIO::out, 3 – 6.5 % in CX.1) — the engine owns
 those buffers; writing in place needs an ownership change there.
+
+## GR.13: audio clips under a groove (docs/plans/GR.md "GR.13"; bench/dsp/bench_warp.cpp `warp/* region`)
+
+One stereo clip voice, 64-frame blocks, 48 kHz, 97 BPM, with and without a track groove (16th swing). The "region" clips
+carry a warp marker on the second 16th of every beat, so the clip warp has a knot per beat (the groove moves only the
+clip's own points). Warp Off under a groove is moved, not resampled: the same code path as without one (GR.9 resampled
+it per cell; that path is deleted). ship (LTCG), `pq_bench_dsp --filter "^warp/(off|repitch|beats|tones|complex)( region)?$"`,
+medians of 2 runs, ns per stereo frame; another worker building (indicative).
+
+| Date | Commit | Mode | No groove | Under a groove | Notes |
+|---|---|---|---|---|---|
+| 2026-12-12 | GR.13 (on 31e1983c) | Off | 0.53 – 0.53 | 0.52 – 0.53 | no warp read at RT |
+| 2026-12-12 | GR.13 (on 31e1983c) | Re-Pitch | 10.8 – 10.9 | 12.3 – 13.2 | a warp lookup per 64-sample cell (+ the cut at a knot) |
+| 2026-12-12 | GR.13 (on 31e1983c) | Beats | 1.27 – 1.70 | 1.49 – 1.56 | a lookup per slice entry |
+| 2026-12-12 | GR.13 (on 31e1983c) | Tones | 24.3 – 31.1 | 24.5 – 24.8 | a lookup per grain |
+| 2026-12-12 | GR.13 (on 31e1983c) | Complex | 292 – 301 | 311 – 314 | a lookup per vocoder chunk; within the runs' spread (min 270 – 291) |
