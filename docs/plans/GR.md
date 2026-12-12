@@ -141,11 +141,38 @@ Apply R where the cursor turns content ticks into song ticks, so `frameOf` (time
 - Existing regions: tinted brackets in the ruler; click to edit.
 - Tests through real dispatch; goldens.
 
+### GR.9 · audio clips under regions (user 2026-12-12)
+A region's warp R moves audio as it moves notes: the clip's content position at song tick t is `R⁻¹(t) − clip.start`
+(+ contentStart), the local playback rate scales by the slope of R⁻¹. RePitch / Off: position and rate through R⁻¹
+(pitch follows the rate, as RePitch does for tempo). Beats / Tones / Texture / Complex / Complex Pro: compose R into the
+clip's warp law (content → source) so the stretch engines keep pitch and only timing moves — one law per clip pass, built
+off-thread where the clip's WarpLaw is built today, not per sample. Waveform display in the arrangement and clip view
+drawn as played (same seam as notes). Tests: transient of a beat-sliced clip lands at R(written), RePitch rate on a
+stretched segment, no-region clips bit-identical, RtScope, parallel scenario; bench audio playback with vs. without.
+
+### GR.10 · arpeggiator on warped time (user 2026-12-12)
+The arp (and every note stage that grids on `StageClock`) generates steps on the written grid, then their times go
+through the track's effective warp — the region warp R, composed after the clip groove G of the clip pass that is
+playing when that is cheap to get (else R only, with a Q). `StageClock` carries the warp view + its cursor; no warp =
+today's code path. Offline note-stage render (roll ghosts, Flatten) uses the same. Tests: a 16th arp under a swing region
+lands on swung 16ths; Flatten of an arp under a region round-trips (GR.6 rule); RtScope.
+
+### GR.11 · groove UI round 2 (user 2026-12-12)
+- **Division lines**: the groove editor (piano roll lane and arrangement strip) draws faint horizontal lines at every
+  division's phase k/n across the cycle, so each node sits on the crossing of its horizontal line and the diagonal.
+- **One track → strip above that track**: when the target is a single track, the groove strip opens inline directly
+  above that track's row in the arrangement (rows below shift down while it is open), not under the ruler.
+- **Several tracks (Ctrl / Shift header selection) or the whole song → strip at the top** under the ruler, and every
+  track that is not a target is dimmed (a translucent wash over its row and header) while the strip is open.
+- **Several tracks = one region per track** (target = that TrackId), identical groove; the strip edits them together
+  (one SetGrooveRegions per frame, one undo step). Closed, each is an ordinary per-track region (its bracket opens it
+  alone, above its track). No track selected = a Song region as today. No "track set" in the model.
+- The strip's target chip goes away in favour of the selection (the selection decides); a group header selected
+  targets the group (strip above the group's row).
+
 ### Later
-- **GR.9** audio clips under regions: RePitch first (`o = inv(samplesToTicks(s)) − start`, audio_sequence.h ~19), then
-  stretch modes (compose into the clip's WarpLaw).
-- **GR.10** optional `TrackClock*` in `StageClock` so the arpeggiator grids on warped time.
-- Arrangement clip previews drawn as played.
+- Arrangement clip previews drawn as played (notes; audio comes with GR.9).
+- Insert / delete time moves groove regions.
 
 ## Lanes
 Lane A (doc/UI): GR.1 → GR.2 → GR.3 → GR.7 → GR.8. Lane B (engine): GR.4 once GR.1 is merged, then GR.5 → GR.6.
