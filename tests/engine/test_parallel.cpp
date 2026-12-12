@@ -32,6 +32,8 @@
 #include "pq/engine/parallel_gate.h"
 #include "pq/engine/project_compile.h"
 #include "pq/engine/project_program.h"
+#include "pq/engine/sequence.h"
+#include "pq/engine/timeline.h"
 #include "pq/graph/project.h"
 #include "pq/graph/parse.h"
 #include "pq/plugins/hosted_plugin.h"
@@ -462,6 +464,7 @@ struct Rig {
   std::vector<std::unique_ptr<eng::NoteListSource>> notes;
   std::vector<std::unique_ptr<ExprSource>> expr;  // VP.10b (Options::expression)
   std::unique_ptr<eng::ProjectCompiler> compiler;
+  std::unique_ptr<eng::Timeline> timeline;  // GR.4: the event source / hook of a timeline scenario (outlives program)
   std::unique_ptr<eng::ProjectProgram> program;
   int64_t time = 0;
   uint32_t block = kBlock;  // PX.8: the program's (and render's) block
@@ -1919,6 +1922,101 @@ TEST_CASE("MT.1 oracle: sidechain and modulation merges") {
     finish(*r);
     return r->res;
   });
+}
+
+// GR.4: the timeline as every track's event source and the block hook, its sequence warped per track (8th swing, a
+// 3-beat cycle, one track unwarped), with curved notes, a clip loop, an arrangement loop and a locate: the events the
+// preamble produces are the same at every thread count, so is everything rendered from them.
+Result warpedTimelineScenario(eng::AudioWorkers* w) {
+  const pq::Ticks P = pq::kPpq;
+  auto r = std::make_unique<Rig>();
+  r->proj = project_fixture::makeProject(Options{6, 2, -1, -1});
+  REQUIRE(r->proj != nullptr);
+  r->compiler = std::make_unique<eng::ProjectCompiler>(compileOptions());
+  auto b = r->compiler->build(r->proj->graph);
+  REQUIRE_MESSAGE(b.ok(), (b.ok() ? "" : b.error().message));
+  eng::ProjectBuild build = std::move(b.value());
+  eng::TimelineConfig tc;
+  tc.sampleRate = kSr;
+  tc.maxBlockFrames = kBlock;
+  tc.maxTracks = 6;
+  r->timeline = std::make_unique<eng::Timeline>(tc);
+  eng::SequenceBuildOptions so;
+  const pq::WarpCycleId swing = so.warps.addCycle(P, std::vector<pq::WarpNode>{{P / 2, 2 * P / 3}});
+  const pq::WarpCycleId three = so.warps.addCycle(3 * P, std::vector<pq::WarpNode>{{P, P / 2}, {2 * P, 5 * P / 2}});
+  const pq::WarpRange sw = so.warps.addWarp(std::vector<pq::WarpPiece>{{swing, 0, 64 * P, 0}});
+  const pq::WarpRange tri = so.warps.addWarp(std::vector<pq::WarpPiece>{{three, 3 * P, 60 * P, 0}});
+  std::vector<eng::TrackSequenceDesc> tracks(6);
+  uint32_t id = 1;
+  for (uint32_t k = 0; k < 6; ++k) {
+    tracks[k].id = k + 1;
+    tracks[k].noteWarp = k == 3 ? pq::WarpRange{} : (k % 2 == 0 ? sw : tri);
+    eng::ClipDesc c;
+    c.id = k + 1;
+    c.start = 0;
+    c.length = 16 * P;
+    if (k == 4) {
+      c.loopEnabled = true;
+      c.loopStart = 0;
+      c.loopEnd = 3 * P;
+    }
+    for (pq::Ticks t = 0; t < 16 * P; t += P / 2) {
+      eng::NoteDesc n;
+      n.id = id++;
+      n.start = t + static_cast<pq::Ticks>(k) * P / 16;
+      n.length = (k % 3 == 0) ? P / 3 : 3 * P / 4;
+      n.hz = 110.0f * (1.0f + 0.125f * static_cast<float>(k)) * ((n.id % 3 == 0) ? 1.5f : 1.0f);
+      if (n.id % 4 == 0) n.pitchCurve = {{n.start, 0.0f}, {n.start + P / 4, 80.0f}, {n.start + P / 2, -30.0f}};
+      c.notes.push_back(n);
+    }
+    tracks[k].clips.push_back(std::move(c));
+  }
+  auto img = eng::SequenceImage::build(tracks, so);
+  REQUIRE(img.ok());
+  REQUIRE(r->timeline->publishSequence(std::move(img.value())));
+  eng::TransportCommand loop;
+  loop.kind = eng::TransportCommandKind::SetLoop;
+  loop.loopEnabled = true;
+  loop.loopStart = P / 3;
+  loop.loopEnd = 6 * P + P / 5;
+  r->timeline->apply(loop);
+  eng::TransportCommand play;
+  play.kind = eng::TransportCommandKind::Play;
+  play.tick = P / 4;
+  r->timeline->apply(play);
+  build.layout.busRecord.assign(build.layout.busWidth.size(), eng::kNoBusValue);
+  build.layout.busRecord[build.layout.outputBus] = 0;
+  eng::ProjectConfig pc;
+  pc.sampleRate = kSr;
+  pc.maxBlockFrames = kBlock;
+  pc.numOut = 2;
+  pc.parallelMinMicros = 0;
+  pc.afterUnits = {&afterUnits, r.get()};
+  pc.hook = r->timeline->blockHook();
+  for (uint32_t k = 0; k < 6; ++k) pc.eventSources.push_back(r->timeline->eventSource(k));
+  auto prog = eng::ProjectProgram::create(pc, build.layout);
+  REQUIRE_MESSAGE(prog.ok(), (prog.ok() ? "" : prog.error().message));
+  r->program = std::move(prog.value());
+  r->program->setWorkers(w, false);
+  for (uint32_t u = 0; u < build.images.size(); ++u) REQUIRE(r->program->publish(u, std::move(build.images[u])).ok());
+  r->res.after.reserve(1 << 20);
+  r->in.resize(kBlock);
+  render(*r, 60000);
+  eng::TransportCommand locate;
+  locate.kind = eng::TransportCommandKind::Locate;
+  locate.tick = 2 * P + P / 3;  // into swung / stretched notes: a chase
+  REQUIRE(r->timeline->post(locate));
+  render(*r, 40000);
+  CHECK(r->timeline->stats().noteOns > 50);
+  CHECK(r->timeline->stats().chasedNotes > 0);
+  CHECK(r->timeline->stats().curveEvents > 0);
+  finish(*r);
+  return r->res;
+}
+
+TEST_CASE("GR.4 oracle: a timeline with region-warped tracks (swing, a 3-beat warp, curves, loops, a locate) on the pool") {
+  const Result ref = oracle(warpedTimelineScenario);
+  CHECK(ref.violations == 0);
 }
 
 TEST_CASE("MT.1 oracle: a hot swap while notes sound crossfades the same way at every thread count") {

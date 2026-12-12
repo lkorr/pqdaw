@@ -67,6 +67,16 @@ struct WarpCursor {
   void reset() noexcept { *this = {}; }  // RT-safe
 };
 
+// GR.4 / GR.5: the linear piece of the map at a y (see TimeWarp::segmentAtY), for callers that evaluate the map at
+// fractional ticks (automation): for y' in [y0, yEnd) the real-valued map is x(y') = x0 + (y' − y0) · dx / dy, through
+// exact points (fwd(x0) = y0, fwd(x0 + dx) = y0 + dy = yEnd). Outside every span: x0 = y0 = 0, dx = dy = 1 (identity)
+// and yEnd = the next span's begin (kNoWarpKnot: none).
+struct WarpSegment {
+  Ticks x0 = 0, y0 = 0, dx = 1, dy = 1;
+  Ticks yEnd = kNoWarpKnot;
+  bool identity() const noexcept { return dx == dy && x0 == y0; }  // RT-safe
+};
+
 class TimeWarp {
 public:
   TimeWarp() noexcept = default;  // identity
@@ -81,6 +91,8 @@ public:
   // The smallest x' > x where the map's slope may change (a cycle node or a span edge), kNoWarpKnot if none.
   // fwd(knot) is exact, so a caller splitting runs in the warped space uses fwd(nextKnot(x)).
   Ticks nextKnot(Ticks x, WarpCursor& c) const noexcept;  // RT-safe
+  // GR.4 / GR.5: the linear piece holding y (y ≥ its y0, y < its yEnd; see WarpSegment). Shares the cursor with fwd / inv.
+  WarpSegment segmentAtY(Ticks y, WarpCursor& c) const noexcept;  // RT-safe
 
 private:
   friend class WarpPool;
@@ -128,6 +140,8 @@ public:
     return r.count == 0 ? TimeWarp{} : TimeWarp{x_.data(), y_.data(), spans_.data() + r.off, r.count};
   }
   Ticks cyclePeriod(WarpCycleId id) const noexcept;  // 0 for kIdentityCycle
+  // GR.4: spans added so far (a WarpRange is valid iff off + count ≤ spanCount()).
+  uint32_t spanCount() const noexcept { return static_cast<uint32_t>(spans_.size()); }
   void clear() noexcept;
 
 private:

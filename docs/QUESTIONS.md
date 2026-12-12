@@ -4880,3 +4880,22 @@ Choice: (b). **Answered (orchestrator, 2026-12-11): inverse first, then quantize
 an overdubbed pass's starts unsnapped and hands `recordQuantize` to `RecordedTrack::quantize`; `commitRecording`
 snaps after G⁻¹ (ends kept); takes (new clips, no groove) are still snapped by the app. GR.6's R⁻¹ joins the same
 place (before G⁻¹).
+
+## Q?-GR.4-a · Region warp: curve ramps across warp knots, and a warp edit under a sounding note
+Context: GR.4 maps every note curve point through the track's warp R (exact at the points) and keeps the voice's ramp
+between two points linear in samples; a sequence swap recomputes a sounding note's off through the new R.
+Options: (a) ramps linear in samples between warped points (one event per point; a ramp spanning a warp knot bends,
+as across a tempo ramp); (b) split every ramp at the warp knots it spans (exact warped curve, one more event per knot
+per curved note). Swap: (i) a kept note whose new warped start lies at / after the playhead ends and plays again at
+its new place (as a moved note); (ii) keep it sounding and skip the cursor's replay.
+Choice: (a) and (i). (a) keeps the per-breakpoint cost and is exact inside a warp piece; (b) only changes nextCurveTick
+/ curveRamp. (i) needs no extra state; (ii) would need a per-note "already started" mark checked by the cursor.
+
+## Q?-GR.5-a · Automation warp: how a lane names its warp, and the default
+Context: GR.5 puts the automation warps in the SequenceImage (per track + one song slot, as the plan says) while lanes
+live in the separately published AutomationImage, so a lane needs a reference that survives either image changing.
+Options: (a) the owning track's id (`AutomationLaneDesc::warpTrack`), resolved to the sequence image's index on every
+swap; (b) a track index (breaks when the two images disagree on track order); (c) the AutomationImage owns its own warp
+pool (GR.6 would rebuild it on every region edit too).
+Choice: (a), default `kSongWarpTrack` (a lane GR.6 does not assign follows the song's regions, the nearest target for a
+track without its own). Reversible: only the resolve step and the desc field change.

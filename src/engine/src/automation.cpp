@@ -57,7 +57,7 @@ Result<std::unique_ptr<AutomationImage>> AutomationImage::build(std::span<const 
     if (!std::isfinite(l.emptyValue))
       return Error{ErrorCode::InvalidArgument, "AutomationImage: lane " + std::to_string(l.target) + ": bad value", {}};
     Lane lane{l.target, l.emptyValue, static_cast<uint32_t>(img->points_.size()), 0, l.tap,
-              l.perSample || l.tap != nullptr, l.shiftFrames};
+              l.perSample || l.tap != nullptr, l.shiftFrames, l.warpTrack};
     for (const AutomationPoint& p : l.points) {
       if (!std::isfinite(p.value) || !std::isfinite(p.curve))
         return Error{ErrorCode::InvalidArgument,
@@ -106,17 +106,27 @@ void AutomationRenderer::prepare(uint32_t maxLanes, uint32_t maxBlockFrames) {
   stride_ = (static_cast<size_t>(maxBlock_) + 15u) & ~size_t{15};
   buf_ = AlignedBuffer<float>(std::max<size_t>(stride_ * maxLanes, 1));
   exact_ = AlignedBuffer<double>(maxBlock_);
-  lanes_.assign(std::max(maxLanes, 1u), LaneState{-2, 0.0f, 0, {}});
+  lanes_.assign(std::max(maxLanes, 1u), LaneState{-2, 0.0f, 0, 0, {}});
   image_ = nullptr;
 }
 
 void AutomationRenderer::attach(const AutomationImage* image) noexcept {  // RT-safe
   image_ = image;
   allConst_ = false;
-  for (LaneState& l : lanes_) {
+  const uint32_t n = numLanes();
+  for (uint32_t i = 0; i < lanes_.size(); ++i) {
+    LaneState& l = lanes_[i];
     l.cursor = -2;  // re-seek
     l.constValid = 0;
+    l.separate = i < n && image->lanes()[i].shift != 0 ? 1 : 0;  // T6.2b: shifted lanes render at their own samples
   }
+}
+
+void AutomationRenderer::setSeparate(uint32_t lane, bool separate) noexcept {  // RT-safe
+  LaneState& l = lanes_[lane];
+  if ((l.separate != 0) == separate) return;
+  l.separate = separate ? 1 : 0;
+  allConst_ = false;  // render()'s all-constant shortcut covered (or skipped) this lane: re-check every lane
 }
 
 void AutomationRenderer::fillConst(uint32_t lane, float v, uint32_t frame, uint32_t len,
@@ -137,15 +147,24 @@ void AutomationRenderer::fillConst(uint32_t lane, float v, uint32_t frame, uint3
 void AutomationRenderer::renderHold(double tick, uint32_t frame, uint32_t len, bool wholeBlock) noexcept {  // RT-safe
   allConst_ = false;  // the next render() re-checks every lane
   const uint32_t n = numLanes();
-  for (uint32_t l = 0; l < n; ++l) {
-    const auto pts = image_->points(l);
-    float v = image_->lanes()[l].emptyValue;
-    if (!pts.empty()) {
-      lanes_[l].cursor = seekCursor(pts, lanes_[l].cursor, tick);
-      v = static_cast<float>(valueWithCursor(pts, lanes_[l].cursor, tick));
-    }
-    fillConst(l, v, frame, len, wholeBlock);
+  for (uint32_t l = 0; l < n; ++l) holdOne(l, tick, frame, len, wholeBlock);
+}
+
+void AutomationRenderer::renderHoldLane(uint32_t lane, double tick, uint32_t frame, uint32_t len,
+                                        bool wholeBlock) noexcept {  // RT-safe
+  if (lane >= numLanes()) return;
+  allConst_ = false;
+  holdOne(lane, tick, frame, len, wholeBlock);
+}
+
+void AutomationRenderer::holdOne(uint32_t l, double tick, uint32_t frame, uint32_t len, bool wholeBlock) noexcept {  // RT-safe
+  const auto pts = image_->points(l);
+  float v = image_->lanes()[l].emptyValue;
+  if (!pts.empty()) {
+    lanes_[l].cursor = seekCursor(pts, lanes_[l].cursor, tick);
+    v = static_cast<float>(valueWithCursor(pts, lanes_[l].cursor, tick));
   }
+  fillConst(l, v, frame, len, wholeBlock);
 }
 
 void AutomationRenderer::render(const TickSpan& ticks, uint32_t frame, uint32_t len, bool wholeBlock) noexcept {  // RT-safe
@@ -165,9 +184,8 @@ void AutomationRenderer::render(const TickSpan& ticks, uint32_t frame, uint32_t 
   bool allConst = wholeBlock;
   double holdUntil = std::numeric_limits<double>::infinity();
   const double* exact = ticks.perSample;  // fetched on first need
-  const auto lanes = n != 0 ? image_->lanes() : std::span<const AutomationImage::Lane>{};
   for (uint32_t l = 0; l < n; ++l) {
-    if (lanes[l].shift != 0) continue;  // T6.2b: renderLane, at its own samples
+    if (lanes_[l].separate) continue;  // T6.2b / GR.5: renderLane, at its own samples / ticks
     if (!renderOne(l, ticks, frame, len, wholeBlock, margin, exact, holdUntil)) allConst = false;
   }
   allConst_ = allConst;

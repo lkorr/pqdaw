@@ -25,6 +25,9 @@ namespace pq::engine {
 
 using pq::evalAutomation;
 
+// GR.5: AutomationLaneDesc::warpTrack of a lane without an owning track (tuning, master): the song's region warp.
+inline constexpr uint32_t kSongWarpTrack = 0xFFFFFFFFu;
+
 struct AutomationPoint {
   Ticks tick = 0;       // arrangement ticks
   float value = 0.0f;   // in the target's own unit
@@ -49,6 +52,11 @@ struct AutomationLaneDesc {
   // the transport plays, the timeline renders the lane at the song samples this many frames earlier
   // (AutomationRenderer::renderLane), so its param and (T6.2b) its tap's buffer are shifted alike, per sample.
   uint32_t shiftFrames = 0;
+  // GR.5 (groove regions): whose automation warp the lane follows — the id of its owning track (the published
+  // SequenceImage's automationWarp of that track), or kSongWarpTrack (its songAutomationWarp). The timeline plays the
+  // lane's points (unwarped song ticks u) at R(u): it reads the lane at R⁻¹ of the playhead (timeline.h "Automation").
+  // A track id the sequence image does not have: unwarped.
+  uint32_t warpTrack = kSongWarpTrack;
 };
 
 class AutomationImage {
@@ -60,6 +68,7 @@ public:
     const float** tap;    // AutomationLaneDesc::tap
     bool perSample;       // AutomationLaneDesc::perSample || tap
     uint32_t shift;       // T6.2: AutomationLaneDesc::shiftFrames
+    uint32_t warpTrack;   // GR.5: AutomationLaneDesc::warpTrack
   };
 
   // Off the audio thread (allocates). Points are stably sorted by tick. Errors: a non-finite value or curve.
@@ -122,6 +131,12 @@ public:
   void renderLane(uint32_t lane, const TickSpan& ticks, uint32_t frame, uint32_t len, bool wholeBlock) noexcept;
   // Every lane constant at its value at `tick` for frames [frame, frame + len) (transport stopped). RT-safe.
   void renderHold(double tick, uint32_t frame, uint32_t len, bool wholeBlock) noexcept;
+  // GR.5: one lane constant at its value at `tick` (a warped lane's own tick). RT-safe.
+  void renderHoldLane(uint32_t lane, double tick, uint32_t frame, uint32_t len, bool wholeBlock) noexcept;
+  // GR.5: whether render() leaves `lane` to renderLane (attach sets it for lanes with a shift; the timeline also for
+  // warped lanes, which read their own ticks). RT-safe.
+  void setSeparate(uint32_t lane, bool separate) noexcept;
+  bool separate(uint32_t lane) const noexcept { return lanes_[lane].separate != 0; }
 
   // RT-safe inspection. numLanes() is the attached image's lane count (capped at maxLanes()).
   uint32_t numLanes() const noexcept { return image_ != nullptr ? std::min(image_->numLanes(), maxLanes_) : 0u; }
@@ -137,9 +152,11 @@ private:
     int64_t cursor;       // index (into the lane's points) of the last point with tick ≤ the last rendered tick; −1
     float constValue;
     uint8_t constValid;   // the whole buffer holds constValue
-    uint8_t pad_[3];
+    uint8_t separate;     // GR.5: rendered by renderLane, not render() (setSeparate)
+    uint8_t pad_[2];
   };
   void fillConst(uint32_t lane, float v, uint32_t frame, uint32_t len, bool wholeBlock) noexcept;
+  void holdOne(uint32_t lane, double tick, uint32_t frame, uint32_t len, bool wholeBlock) noexcept;
   // One lane of a run: true when its values are one constant through it (holdUntil: its next point, if any).
   bool renderOne(uint32_t l, const TickSpan& ticks, uint32_t frame, uint32_t len, bool wholeBlock, double margin,
                  const double*& exact, double& holdUntil) noexcept;
