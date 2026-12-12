@@ -2587,3 +2587,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_views default tier 1418 cases (test_piano_roll_groove 6/6 real dispatch); pqdaw compiles. Goldens: new pianoroll-groove; 33 re-recorded, diff confined to the lane-header box.
 - Perf / CPU-efficiency check: no groove = one branch per xOfTick; groove = 2 cursor lookups per call; warp rebuilt once per clip snapshot; lane paints visible cycles only.
 - Notes: not checked live; swing fader ≈ 25 px in a 76 px header.
+
+## 2026-12-12 · GR.6 · task/GR.6-region-link
+- Did: doc::RegionWarps (one compile of grooveRegions; nearest target per time range: track > groups > song; notes + automation ranges, shared); ProjectLink refreshRegionWarps on region-list / tree change; SequenceBuildOptions::laneWarps + automationWarpOf(owner); offline note-stage render + Flatten use the warps (store G⁻¹(R⁻¹(played) − shift)); recording R⁻¹ first, quantize in document on written ticks; MIDI export option `grooves` covers regions.
+- Verified: pq_tests_document GR/record/MIDI 92/92; pq_tests_playback GR* 19/19; -Affected -Slow 112/113 (pianoroll-arp-preview golden left stale by GR.7, lane-tab box only — re-recorded by the orchestrator).
+- Perf / CPU-efficiency check: one compile per region-list / tree change, cycle tables shared, ranges deduplicated; no regions = nothing extra.
+- Notes: Q?-GR.6-a; a region edit makes a new Timeline object, so tempo-reading curve lowering re-runs.
