@@ -35,7 +35,6 @@
 #include "../common/region_warp.h"
 #include "pq/core/grid.h"
 #include "pq/core/time_warp.h"
-#include "pq/document/clip_groove.h"
 #include "pq/document/edit_ops.h"
 #include "pq/document/input_map.h"
 #include "pq/document/model.h"
@@ -406,21 +405,17 @@ public:
   // GR.7: the roll draws content AS PLAYED. xOfTick maps a content tick (what notes, the grid and the markers store)
   // through the display warp to the played axis; tickAtX inverts it (a pointer → the content tick there, so snapping
   // happens on the written grid: pointer → inv → grid → stored). The scroll, zoom and playhead live on the played
-  // axis (xOfPlayed / playedAtX; scrollTick() is a played tick). Without a groove both pairs are the same line.
+  // axis (xOfPlayed / playedAtX; scrollTick() is a played tick). Where the track is straight both pairs are the same line.
   float xOfTick(double t) const noexcept;
   double tickAtX(float x) const noexcept;
   float xOfPlayed(double t) const noexcept;
   double playedAtX(float x) const noexcept;
-  // THE display-warp seam (GR.7, GR.8): content tick → played content tick and back, at fractional ticks: the clip's
-  // groove G (doc::ClipGrooveWarp, rebuilt per clip snapshot), then the clip track's region warp R for the clip's FIRST
-  // pass (song = content + regionShift(): R(G(c) + shift) − shift; pq::composeFwd / composeInv's order). R is the
-  // nearest target's regions (views/common/region_warp.h), rebuilt when its governing pieces change.
+  // THE display-warp seam (GR.7, GR.8, GR.12): content tick → played content tick and back, at fractional ticks: the
+  // clip track's groove warp R (its own sections: views/common/region_warp.h, rebuilt when the section list changes)
+  // for the clip's FIRST pass (song = content + regionShift(): R(c + shift) − shift).
   double displayFwd(double contentTick) const noexcept;
   double displayInv(double playedTick) const noexcept;
-  bool displayWarped() const noexcept { return !displayWarp_.identity() || !regionWarp_.identity(); }
-  const TimeWarp& displayWarp() const noexcept { return displayWarp_.warp(); }
-  // GR.8: a groove region applies to the clip's track (the roll's ruler shows a badge).
-  bool regionWarped() const noexcept { return !regionWarp_.identity(); }
+  bool displayWarped() const noexcept { return !regionWarp_.identity(); }
   Ticks regionShift() const noexcept { return regionShift_; }
   int32_t screenY(int32_t contentY) const noexcept;  // content → device y
   int32_t contentY(float screenY) const noexcept;
@@ -462,11 +457,16 @@ public:
   void setLaneMode(LaneMode m);
   bool showChance() const noexcept { return laneMode_ == LaneMode::Chance; }
 
-  // --- GR.7: the clip's groove (the Groove lane and its header) ---
-  // The groove the lane shows: the clip's, else a draft (period and divisions from the header, straight) that is
-  // stored once something warps it. While a groove gesture runs, its latest proposal.
+  // --- GR.7 / GR.12: the track's groove under the clip (the Groove lane and its header) ---
+  // The lane edits ONE section of the clip track's groove lane (doc::GrooveRegion): the track's first section that
+  // overlaps the clip's arrangement extent [start, start + length), edited in place (its range kept, in whole periods
+  // from its start). While there is none the lane shows a straight draft (period and divisions from the header) over
+  // the clip's extent; the first warp stores it as a section from the clip's start, snapped to whole periods
+  // (ops::addGrooveRegion's rules: what it covers of the track's other sections goes).
+  const doc::GrooveRegion* grooveSection() const noexcept;
+  bool grooveStored() const noexcept { return grooveSection() != nullptr; }
+  // The groove the lane shows: the section's, else the draft. While a groove gesture runs, its latest proposal.
   doc::Groove grooveShown() const;
-  bool clipHasGroove() const noexcept { return clip_ && clip_->groove.period >= 2 && !clip_->groove.nodes.empty(); }
   // Period choices: a beat, a bar (both from the clip's signature: the signature at the clip start), two bars.
   enum class GroovePeriod : uint8_t { Beat, Bar, TwoBars };
   Ticks groovePeriodTicks(GroovePeriod p) const noexcept;
@@ -476,13 +476,14 @@ public:
   int64_t grooveDivisions() const noexcept;
   // The swing the shown groove's first off-beat has (grooveSwing's s; 0 when it has none).
   double grooveSwingShown() const noexcept;
-  // Header edits. Without a stored groove, period and divisions change the draft only (nothing to undo); with one
-  // they rescale / resample it (one undo step each). Swing (from straight: grooveSwing(grooveReset(g), s)) and amount
+  // Header edits. Without a stored section, period and divisions change the draft only (nothing to undo); with one
+  // they rescale / resample it (one undo step each; a new period keeps the section's start and its length in whole
+  // periods). Swing (from straight: grooveSwing(grooveReset(g), s)) and amount
   // store the groove.
   void setGroovePeriod(GroovePeriod p);
   void setGrooveDivisions(int64_t n);
   // A groove gesture (a node drag, a header value drag): begin, any number of previews (the document follows,
-  // once per frame at most: one SetClipGroove dispatchReplacing'd inside one store gesture), end(true) commits ONE
+  // once per frame at most: one SetGrooveRegions dispatchReplacing'd inside one store gesture), end(true) commits ONE
   // undo step, end(false) restores the document as at the begin. The gesture's base is grooveShown() at the begin.
   void beginGrooveGesture(std::string label);
   void previewGroove(const doc::Groove& g);
@@ -490,11 +491,11 @@ public:
   void endGrooveGesture(bool commit);
   bool grooveGestureOpen() const noexcept { return grooveGesture_.has_value(); }
   const doc::Groove& grooveGestureBase() const noexcept;
-  // One undo step each: the groove stored (normalised; ops::setClipGroove), every node back to straight
-  // (grooveReset), the groove baked into the notes (ops::commitClipGroove: notes written where they play).
+  // One undo step each: the groove stored in the section (normalised; ops::setGrooveSections — a groove without
+  // nodes deletes the section), and Reset: the section deleted (the track plays straight there again; the lane goes
+  // back to a draft with the section's period and divisions).
   bool setGroove(const doc::Groove& g, std::string_view what);
   bool resetGroove();
-  bool commitGroove();
   // The editor the Groove lane drives (and the note area's drop lines read): groove, axis and cycles kept in step by
   // syncGrooveEditor() (the lane calls it before painting or hit-testing).
   groove::GrooveEditor grooveEditor;
@@ -1228,11 +1229,9 @@ private:
   bool scale_ = false;
   bool harmonics_ = true;
   LaneMode laneMode_ = LaneMode::Velocity;
-  // GR.7: the display warp (the clip's groove, compiled once per clip snapshot), its lookup hint, the draft groove's
-  // header choices, and the open groove gesture.
-  doc::ClipGrooveWarp displayWarp_;
-  mutable WarpCursor displayCursor_;
-  TrackRegionWarp regionWarp_;  // GR.8
+  // GR.7 / GR.12: the display warp (the clip track's groove warp), the first-pass shift, its lookup hint, the draft
+  // groove's header choices, and the open groove gesture.
+  TrackRegionWarp regionWarp_;
   Ticks regionShift_ = 0;
   mutable WarpCursor regionCursor_;
   GroovePeriod grooveDraftPeriod_ = GroovePeriod::Beat;
@@ -1245,7 +1244,8 @@ private:
     bool open = false;                   // the store gesture is open
   };
   std::optional<GrooveGesture> grooveGesture_;
-  void rebuildDisplayWarp();
+  // The edit storing `g` in the lane's section (grooveSection(), else a new one over the clip's extent).
+  doc::ops::EditResult grooveEdit(const doc::Groove& g, std::string label) const;
   bool rebuildRegionWarp(const doc::Project& p);  // GR.8: true when the region warp or the shift changed
   // AP.7: what the last preview request was made for — AP.8b (review L10): the track and every group above it (an
   // inherited tuning), the timeline, the tunings, the project's wires (cables into the devices), the render config.

@@ -40,7 +40,7 @@ namespace pq::views {
 
 namespace roll {
 class RollState;
-// GR.7: what the lane under the notes shows and edits: each note's velocity, its chance, or the clip's groove (the
+// GR.7: what the lane under the notes shows and edits: each note's velocity, its chance, or its track's groove (the
 // Groove lane: a separate widget in the same slot, taller).
 enum class LaneMode : uint8_t { Velocity, Chance, Groove };
 }
@@ -91,15 +91,13 @@ public:
   // last had it), or closes it; returns whether it is open now.
   bool toggleHelp();
   bool helpOpen() const;
-  // GR.7: the lane under the notes (the lane header's V / C / G selector): velocity, chance, or the clip's groove.
+  // GR.7: the lane under the notes (the lane header's V / C / G selector): velocity, chance, or the track's groove under the clip.
   roll::LaneMode laneMode() const noexcept;
   void setLaneMode(roll::LaneMode m);
-  // GR.7: where a content tick plays (the roll draws content as played through the clip's groove).
+  // GR.7 / GR.12: where a content tick plays (the roll draws the clip's first pass as played through its track's
+  // groove), and whether that groove is not straight.
   double playedOf(double contentTick) const noexcept;
-  // GR.8: a groove region applies to the clip's track (playedOf composes it for the clip's first pass), and the ruler's
-  // "Region groove" badge (device px; empty when not shown).
-  bool regionGrooved() const noexcept;
-  ui::IRect regionBadgeRect() const;
+  bool grooved() const noexcept;
   // Scale / MOS layouts (T3.12): Proportional (default) or Equidistant rows for MOS and Scala tunings (EDOs are
   // always Uniform); switching keeps the centred row. View state, not in the document.
   roll::RowLayout scaleLayout() const noexcept;

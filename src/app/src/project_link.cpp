@@ -1215,7 +1215,7 @@ void ProjectLink::publishSequences(const doc::Project& p, bool onlyIfChanged) {
       if (ctx_ != nullptr) ctx_->setStatus(m);
     }
   }
-  // GR.6: the groove regions' per-track warps (compiled once per region / tree change; every slot's ranges set again,
+  // GR.6: the track grooves' warps (compiled once per section-list change; every slot's ranges set again,
   // cached descriptions included: the ranges name the current pool).
   (void)refreshRegionWarps(p);
   const bool warpsChanged = regionGen_ != seqRegionGen_;  // GR.9: publishAudio may have refreshed them first
@@ -1232,7 +1232,6 @@ void ProjectLink::publishSequences(const doc::Project& p, bool onlyIfChanged) {
   }
   if (!regionWarps_.empty()) {
     so.warps = regionWarps_.pool();
-    so.songAutomationWarp = regionWarps_.songAutomation();
     so.laneWarps.reserve(regionWarps_.tracks().size());
     for (const doc::RegionWarps::TrackWarps& w : regionWarps_.tracks())  // lanes of tracks the image does not play
       if (w.automation.count != 0) so.laneWarps.push_back({w.track, w.automation});
@@ -1253,31 +1252,13 @@ bool ProjectLink::refreshRegionWarps(const doc::Project& p) {
     if (had) {
       regionWarps_ = {};
       regionList_.clear();
-      regionTree_.clear();
       ++regionGen_;
     }
     return had;
   }
-  std::vector<uint32_t> tree;  // the group structure the nearest-target rule reads (ids; 0 closes a group)
-  struct Walk {
-    std::vector<uint32_t>& out;
-    void operator()(const std::vector<doc::TrackPtr>& list) {
-      for (const doc::TrackPtr& t : list) {
-        out.push_back(t->id.value);
-        if (t->children.empty()) continue;
-        (*this)(t->children);
-        out.push_back(0);
-      }
-    }
-  } walk{tree};
-  tree.reserve(regionTree_.size());
-  walk(p.tracks);
-  walk(p.returns);
-  if (p.master) tree.push_back(p.master->id.value);
-  if (regions == regionList_ && tree == regionTree_) return false;
+  if (regions == regionList_) return false;  // GR.12: a track's warp is its own sections; the tree does not matter
   regionWarps_ = doc::RegionWarps(p);
   regionList_ = regions;
-  regionTree_ = std::move(tree);
   ++stats_.regionCompiles;
   ++regionGen_;
   return true;

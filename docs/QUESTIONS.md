@@ -4955,3 +4955,21 @@ composition at every step.
 Choice: (a). An arp fed by a grooved clip swings its source notes' onsets but grids its own steps straight (tests pin
 it: test_note_stage_render.cpp "GR.10 … grooved clip"); a region over it swings the steps. (b) is additive later (a
 groove range per ClipDesc in the same pool, the pass in StageClock) if the user wants clip grooves to drive arps.
+
+## Q?-GR.12-a · One groove per track: which section the roll's lane edits, groups in the strip, Reset
+Context: GR.12 (plan GR "Round 3") leaves three small choices open. (Q?-GR.10-a is moot now: no clip groove exists, an
+arp follows its track's groove and nothing else. Q?-GR.6-a's nearest-target rule and Q?-GR.8-a's Song default are gone
+with the Song / group targets.)
+1. The roll's Groove lane "edits the track's section over the clip's extent". Options: (a) always write a section
+   [clip.start, clip.start + whole periods) (re-anchoring and cutting whatever the track already has there); (b) edit
+   the track's first section that overlaps the clip's extent IN PLACE (its own start and length), and only create
+   (a)'s section when there is none. Choice: (b) — the lane then shows exactly the cycles that play, and a section made
+   in the strip is not silently cut by opening a clip under it. A clip under two sections edits the first; the rest
+   is the strip's (GR.14's row overlay will reach every section).
+2. Strip, a selected GROUP: a group's own section warps only the group's automation lanes (no inheritance), which is
+   never what a header click on a group means. Choice: a selected group stands for itself and every track inside it
+   (user decision 3: "a group header selected = all of its tracks"); one section each, one undo step.
+3. Roll Reset. Options: every node back to straight (a stored straight section) or delete the section. Choice: delete —
+   a straight section plays nothing but still tints the row, shows a bracket and cuts neighbours; the lane keeps the
+   period and divisions as its draft.
+Reversible: all three are view rules over the same `ops::setGrooveSections`.

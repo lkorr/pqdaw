@@ -1,10 +1,9 @@
 #pragma once
 
-// GR.8: the region warp R of ONE track (song ticks → song ticks) for the editors' display — the piano roll composes it
-// after the clip's groove for the clip's first pass (RollState::displayFwd). The warp itself is GR.6's compile
-// (doc::RegionWarps: nearest target per time range — the track, its enclosing groups, the song); this is only a cache
-// that recompiles when an input can have changed: the project's region list or the track's chain of enclosing groups.
-// A document change elsewhere (a note drag frame) costs one comparison of the region list (a handful) and of the chain.
+// GR.8 / GR.12: the groove warp R of ONE track (song ticks → song ticks) for the editors' display — the piano roll
+// draws the clip's first pass through it (RollState::displayFwd). The warp itself is GR.6's compile (doc::RegionWarps:
+// the track's own sections); this is only a cache that recompiles when the project's section list or the track changes.
+// A document change elsewhere (a note drag frame) costs one comparison of the section list (a handful).
 // Private to pq_views; UI thread only.
 
 #include <vector>
@@ -29,7 +28,7 @@ public:
 
 private:
   std::vector<doc::GrooveRegion> regions_;
-  std::vector<doc::TrackId> chain_;  // the track, then its enclosing groups outward
+  doc::TrackId track_;
   doc::RegionWarps compiled_;
   TimeWarp warp_;
 };

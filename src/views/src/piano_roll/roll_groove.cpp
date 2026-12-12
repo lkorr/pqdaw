@@ -1,11 +1,13 @@
-// GR.7 (docs/plans/GR.md "GR.7"): the piano roll's Groove lane — the clip's groove in RollState (the shown groove, the
-// draft, the header's edits, the groove gesture), the lane header (Velocity / Chance / Groove selector and the groove's
-// controls) and the Groove lane widget over the shared editor (views/common/groove_editor.h).
+// GR.7 / GR.12 (docs/plans/GR.md "GR.7", "Round 3"): the piano roll's Groove lane — the clip TRACK's groove under the
+// clip in RollState (the section edited, the shown groove, the draft, the header's edits, the groove gesture), the lane
+// header (Velocity / Chance / Groove selector and the groove's controls) and the Groove lane widget over the shared
+// editor (views/common/groove_editor.h).
 //
-// The roll draws its content as played through the clip's groove (RollState::displayFwd, roll_state.cpp); this file is
-// only what edits the groove. Cost: a groove gesture dispatches at most once per frame (one SetClipGroove replacing the
-// gesture's previous step: the ProjectLink re-lowers the one clip, and the roll rebuilds its display warp — one cycle
-// table); painting the lane walks the visible whole cycles only (forCycles), a few nodes each.
+// The roll draws its content as played through the track's groove (RollState::displayFwd, roll_state.cpp); this file
+// is only what edits it: one section of the track's groove lane (doc::GrooveRegion), through the ops the arrangement's
+// strip uses. Cost: a groove gesture dispatches at most once per frame (one SetGrooveRegions replacing the gesture's
+// previous step: the ProjectLink recompiles the track warps, and the roll its display warp); painting the lane walks
+// the visible whole cycles only (forCycles), a few nodes each; finding the section is a scan of the section list.
 
 #include <algorithm>
 #include <cmath>
@@ -26,7 +28,47 @@ namespace {
 constexpr int64_t kMaxGrooveDivisions = 64;
 }  // namespace
 
-// --- the clip's groove -------------------------------------------------------------------------------------------
+// --- the track's groove under the clip ---------------------------------------------------------------------------
+
+const doc::GrooveRegion* RollState::grooveSection() const noexcept {
+  if (!clip_) return nullptr;
+  const doc::Snapshot& p = ctx.doc();
+  if (!p) return nullptr;
+  const Ticks a = clip_->start, b = clip_->start + std::max<Ticks>(clip_->length, 1);
+  for (const doc::GrooveRegion& r : p->timeline->grooveRegions)  // sorted by (target, start): the first one in reach
+    if (r.target == ref_.track && r.range.start < b && r.range.end > a) return &r;
+  return nullptr;
+}
+
+doc::ops::EditResult RollState::grooveEdit(const doc::Groove& groove, std::string label) const {
+  const doc::Project& p = *ctx.doc();
+  doc::Groove g = doc::normalizeGroove(groove);
+  const doc::GrooveRegion* cur = grooveSection();
+  const doc::TrackId track = ref_.track;
+  const std::span<const doc::TrackId> self(&track, 1);
+  if (g.period < 2 || g.nodes.empty()) {  // one division: nothing to warp — the section goes
+    doc::ops::Edit e;
+    e.command = doc::Batch{std::move(label), {}};
+    if (cur) {
+      std::vector<doc::GrooveRegion> out = p.timeline->grooveRegions;
+      std::erase_if(out, [&](const doc::GrooveRegion& r) { return r.target == track && r.range.start == cur->range.start; });
+      std::get<doc::Batch>(e.command.v).commands.push_back(doc::SetGrooveRegions{std::move(out)});
+    }
+    return e;
+  }
+  doc::GrooveRegion r;
+  if (cur) {  // in place: its start, its length in whole periods (of a new period: the nearest count, at least one)
+    r = *cur;
+    const Ticks len = cur->range.end - cur->range.start;
+    r.range.end = r.range.start + std::max<Ticks>(1, (len + g.period / 2) / g.period) * g.period;
+  } else {  // the draft: over the clip's extent (addGrooveRegion snaps the end to whole periods)
+    r.range = {clip_->start, clip_->start + std::max<Ticks>(clip_->length, 1)};
+    r.warpsAutomation = true;
+  }
+  r.groove = std::move(g);
+  return doc::ops::setGrooveSections(p, cur ? self : std::span<const doc::TrackId>{}, cur ? cur->range.start : 0, r, self,
+                                     std::move(label));
+}
 
 Ticks RollState::groovePeriodTicks(GroovePeriod p) const noexcept {
   const TimeSignature sig = clip_ ? clip_->signature : TimeSignature{};
@@ -42,7 +84,7 @@ Ticks RollState::groovePeriodTicks(GroovePeriod p) const noexcept {
 
 int64_t RollState::grooveDivisions() const noexcept {
   if (grooveGesture_ && grooveGesture_->shown) return static_cast<int64_t>(grooveGesture_->shown->nodes.size()) + 1;
-  if (clipHasGroove()) return static_cast<int64_t>(clip_->groove.nodes.size()) + 1;
+  if (const doc::GrooveRegion* s = grooveSection()) return static_cast<int64_t>(s->groove.nodes.size()) + 1;
   if (grooveDraftDivisions_ > 0) return grooveDraftDivisions_;
   // The draft follows the roll's grid: as many cells as the period holds (at least two: one node to drag).
   const Ticks period = groovePeriodTicks(grooveDraftPeriod_);
@@ -54,7 +96,7 @@ int64_t RollState::grooveDivisions() const noexcept {
 
 doc::Groove RollState::grooveShown() const {
   if (grooveGesture_ && grooveGesture_->shown) return *grooveGesture_->shown;
-  if (clipHasGroove()) return clip_->groove;
+  if (const doc::GrooveRegion* s = grooveSection()) return s->groove;
   return doc::grooveDivide(groovePeriodTicks(grooveDraftPeriod_), grooveDivisions());
 }
 
@@ -69,13 +111,14 @@ double RollState::grooveSwingShown() const noexcept { return groove::swingOf(gro
 
 void RollState::setGroovePeriod(GroovePeriod p) {
   grooveDraftPeriod_ = p;
-  if (!clipHasGroove()) {
+  const doc::GrooveRegion* cur = grooveSection();
+  if (!cur) {
     markNotesDirty();
     if (laneHeaderView) laneHeaderView->refresh();
     return;
   }
   // The same shape over the new period: every node scaled (rounded; normalised).
-  const doc::Groove& old = clip_->groove;
+  const doc::Groove old = cur->groove;
   const Ticks np = groovePeriodTicks(p);
   if (np == old.period) return;
   doc::Groove g;
@@ -90,12 +133,14 @@ void RollState::setGroovePeriod(GroovePeriod p) {
 void RollState::setGrooveDivisions(int64_t n) {
   n = std::clamp<int64_t>(n, 1, kMaxGrooveDivisions);
   grooveDraftDivisions_ = n;
-  if (!clipHasGroove()) {
+  const doc::GrooveRegion* cur = grooveSection();
+  if (!cur) {
     markNotesDirty();
     if (laneHeaderView) laneHeaderView->refresh();
     return;
   }
-  (void)setGroove(doc::grooveResample(clip_->groove, n), "Groove Divisions");
+  const doc::Groove old = cur->groove;
+  (void)setGroove(doc::grooveResample(old, n), "Groove Divisions");
 }
 
 const doc::Groove& RollState::grooveGestureBase() const noexcept {
@@ -127,7 +172,7 @@ void RollState::flushGroove() {
   if (!grooveGesture_ || !grooveGesture_->pending || !clip_) return;
   const doc::Groove g = std::move(*grooveGesture_->pending);
   grooveGesture_->pending.reset();
-  const doc::ops::EditResult e = doc::ops::setClipGroove(*ctx.doc(), ref_, g);
+  const doc::ops::EditResult e = grooveEdit(g, grooveGesture_->label);
   if (!e) {
     ctx.setStatus("Groove: " + e.error().message);
     return;
@@ -149,8 +194,9 @@ void RollState::endGrooveGesture(bool commit) {
   doc::DocumentStore& st = ctx.store();
   if (g.open) {
     if (st.inGesture()) (void)(commit ? st.commitGesture() : st.cancelGesture());  // ONE undo step (or none)
-  } else if (commit && g.shown && clip_ && !(clip_->groove == *g.shown)) {
-    (void)setGroove(*g.shown, g.label);  // the store was busy during the gesture: one plain step now
+  } else if (commit && g.shown && clip_) {
+    const doc::GrooveRegion* cur = grooveSection();
+    if (!cur || !(cur->groove == *g.shown)) (void)setGroove(*g.shown, g.label);  // the store was busy: one plain step now
   }
   (void)refresh();
   markNotesDirty();
@@ -159,7 +205,7 @@ void RollState::endGrooveGesture(bool commit) {
 
 bool RollState::setGroove(const doc::Groove& g, std::string_view what) {
   if (!clip_) return false;
-  const doc::ops::EditResult e = doc::ops::setClipGroove(*ctx.doc(), ref_, g);
+  const doc::ops::EditResult e = grooveEdit(g, std::string(what));
   if (!e) {
     ctx.setStatus(std::string(what) + ": " + e.error().message);
     return false;
@@ -176,15 +222,18 @@ bool RollState::setGroove(const doc::Groove& g, std::string_view what) {
 }
 
 bool RollState::resetGroove() {
-  if (!clipHasGroove()) return false;
-  return setGroove(doc::grooveReset(clip_->groove), "Reset Groove");
-}
-
-bool RollState::commitGroove() {
-  if (!clipHasGroove()) return false;
-  const std::vector<uint32_t> keep = sel_;  // (identities are untouched: the same notes stay selected)
-  if (!apply(doc::ops::commitClipGroove(*ctx.doc(), ref_), "Commit Groove")) return false;
-  select(keep);
+  const doc::GrooveRegion* cur = grooveSection();
+  if (!cur) return false;
+  if (grooveGesture_) endGrooveGesture(false);
+  // The section goes (the track is straight there again); the draft keeps its period and divisions.
+  const int64_t divisions = static_cast<int64_t>(cur->groove.nodes.size()) + 1;
+  const std::optional<GroovePeriod> period = groovePeriodChoice();
+  doc::Groove none;
+  none.period = cur->groove.period;
+  if (!setGroove(none, "Reset Groove")) return false;
+  grooveDraftDivisions_ = divisions;
+  if (period) grooveDraftPeriod_ = *period;
+  markNotesDirty();
   if (laneHeaderView) laneHeaderView->refresh();
   return true;
 }
@@ -194,19 +243,21 @@ void RollState::syncGrooveEditor(float uiScale) {
   ed.setScale(uiScale);
   if (!ed.dragging()) ed.setGroove(grooveShown());
   ed.setAxis({static_cast<double>(area().x), scrollTick_, pxPerTick_});
-  // The cycles the clip's groove applies to (doc::ClipGrooveWarp's rule: anchored at content 0; loop on: before the
-  // loop and the loop; off: up to the content end; only whole cycles warp).
-  groove::CycleRange r[2];
+  // The section's cycles on the roll's axis (the clip's first pass: content = song − regionShift()); the draft's: whole
+  // periods from the clip's start, as ops::addGrooveRegion will snap them.
+  groove::CycleRange r{};
   size_t n = 0;
   if (clip_) {
-    if (clip_->loop.enabled) {
-      r[n++] = {0, clip_->loop.start, 0};
-      r[n++] = {clip_->loop.start, clip_->loop.end, 0};
+    if (const doc::GrooveRegion* s = grooveSection()) {
+      r = {s->range.start - regionShift_, s->range.end - regionShift_, s->range.start - regionShift_};
     } else {
-      r[n++] = {0, clip_->contentStart + clip_->length, 0};
+      const Ticks period = std::max<Ticks>(ed.groove().period, 1);
+      const Ticks a = clip_->start - regionShift_;
+      r = {a, a + std::max<Ticks>(1, (std::max<Ticks>(clip_->length, 1) + period / 2) / period) * period, a};
     }
+    n = 1;
   }
-  ed.setRanges(std::span<const groove::CycleRange>(r, n));
+  ed.setRanges(std::span<const groove::CycleRange>(&r, n));
 }
 
 // --- the lane header ---------------------------------------------------------------------------------------------
@@ -243,9 +294,9 @@ LaneHeaderWidget::LaneHeaderWidget(RollState& s) : Widget("lane-header"), s_(s) 
       {"mode-velocity", "V", "Velocity", "Shows and edits each note's velocity."},
       {"mode-chance", "C", "Chance", "Shows and edits each note's probability of playing instead of its velocity."},
       {"mode-groove", "G", "Groove",
-       "Shows and edits the clip's groove: a repeating time warp that moves where its notes play without moving what "
-       "is written. Drag a node sideways (snaps to simple fractions of the period, Shift: free); the notes above follow "
-       "as they will play. Commit writes them where they play."},
+       "Shows and edits the track's groove under this clip: a repeating time warp that moves where the track's notes "
+       "play without moving what is written. Drag a node sideways (snaps to simple fractions of the period, Shift: "
+       "free); the notes above follow as they will play. The groove belongs to the track, not the clip."},
   };
   for (int i = 0; i < 3; ++i) {
     Toggle& t = sel.add<Toggle>(kModes[i].name, kModes[i].text, ToggleStyle::Accent);
@@ -294,9 +345,9 @@ LaneHeaderWidget::LaneHeaderWidget(RollState& s) : Widget("lane-header"), s_(s) 
   divisions_->formatter = [](double v) { return "\xC3\xB7" + std::to_string(std::lround(v)); };
   divisions_->setSpec(ds);
   divisions_->setInfo("Groove Divisions", "How many equal steps the period has: one node between each two (follows the "
-                                          "roll's grid until the clip has a groove). Changing it keeps the shape.");
+                                          "roll's grid until a groove is stored). Changing it keeps the shape.");
   divisions_->onGestureBegin = [this] {
-    if (s_.clipHasGroove()) s_.beginGrooveGesture("Groove Divisions");
+    if (s_.grooveStored()) s_.beginGrooveGesture("Groove Divisions");
   };
   divisions_->onChange = [this](double v) {
     const int64_t n = std::clamp<int64_t>(std::lround(v), 1, kMaxGrooveDivisions);
@@ -357,18 +408,10 @@ LaneHeaderWidget::LaneHeaderWidget(RollState& s) : Widget("lane-header"), s_(s) 
   reset_ = &row().add<Button>("reset", "Reset");
   reset_->setWidth(Length::flex(1));
   reset_->setFocusable(false);
-  reset_->setInfo("Reset Groove", "Every node back to straight time (the divisions stay). One undo step.");
+  reset_->setInfo("Reset Groove", "Removes this section of the track's groove: it plays straight again (the period and "
+                                  "divisions stay in the lane). One undo step.");
   reset_->onClick = [this] {
     (void)s_.resetGroove();
-    s_.focusNotes();
-  };
-  commit_ = &row().add<Button>("commit", "Commit");
-  commit_->setWidth(Length::flex(1));
-  commit_->setFocusable(false);
-  commit_->setInfo("Commit Groove", "Writes every note (and its bends, curves and vibrato) where the groove plays it, "
-                                    "and removes the groove: it sounds the same. One undo step.");
-  commit_->onClick = [this] {
-    (void)s_.commitGroove();
     s_.focusNotes();
   };
 }
@@ -390,9 +433,7 @@ void LaneHeaderWidget::refresh() {
     const doc::Groove g = s_.grooveShown();
     if (!amount_->inGesture()) amount_->setValue(static_cast<double>(g.amount) * 100.0);
     if (!swing_->inGesture()) swing_->setValue(std::round(s_.grooveSwingShown() * 100.0));
-    const bool has = s_.clipHasGroove();
-    reset_->setEnabled(has);
-    commit_->setEnabled(has);
+    reset_->setEnabled(s_.grooveStored());
   }
   markDirty();
 }
@@ -404,7 +445,7 @@ void LaneHeaderWidget::paint(PaintContext& ctx) {
 // --- the Groove lane ---------------------------------------------------------------------------------------------
 
 GrooveLaneWidget::GrooveLaneWidget(RollState& s) : Control("groove"), s_(s) {
-  setInfo("Groove Editor", "The clip's groove, one cycle per period: x is when it plays, y how far through the cycle "
+  setInfo("Groove Editor", "The track's groove under this clip, one cycle per period: x is when it plays, y how far through the cycle "
                            "it is written; the faint diagonal is straight time. Drag a node sideways to move where that "
                            "written position plays (snaps to simple fractions of the period, Shift: free). Any cycle "
                            "edits the pattern. One undo step per drag.");

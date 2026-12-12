@@ -167,7 +167,7 @@ TEST_CASE("MT.6 oracle: Complex clips on 8 tracks render bit-identically with th
   fs::remove_all(dir, ec);
 }
 
-// GR.9: audio clips under a song groove region (8th swing over the first 4 bars) through the link: ProjectLink publishes
+// GR.9: audio clips under their tracks' grooves (8th swing over the first 4 bars) through the link: ProjectLink publishes
 // the region warp with the audio image (the render differs from the same project without the region), and the warped
 // clips render bit for bit the same at 1 thread and on 2-thread chaos pools (Re-Pitch: rate per warp piece; Beats:
 // slices at R of their written times; Complex: the vocoder's law through R⁻¹).
@@ -185,7 +185,7 @@ TEST_CASE("GR.9 oracle: audio clips under a groove region render bit-identically
     r.range = {0, 16 * kPpq};
     r.groove.period = kPpq;
     r.groove.nodes = {{kPpq / 2, kPpq * 2 / 3}};
-    auto e = doc::ops::addGrooveRegion(*proj->store.current(), r);
+    auto e = doc::ops::setGrooveSections(*proj->store.current(), {}, 0, r, proj->tracks, "Groove");  // GR.12: per track
     REQUIRE(e.ok());
     REQUIRE(proj->store.dispatch(e->command).ok());
     const doc::Snapshot swung = proj->store.current();

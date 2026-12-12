@@ -280,13 +280,11 @@ EditResult compRegion(const Project& p, IdSource& ids, TrackId track, LaneId lan
 // into the main-lane clip under its start (content ticks), and notes under no clip into a new clip per gap between the
 // main lane's clips (spanning the recorded passes' range within the gap, and those notes). VP.10: a pass's note curves
 // (NoteClip::curves: the recorded pitch bends) go with their notes either way. AR.1: `automation` (below) is written in
-// the same step. GR.2: an overdub into a grooved clip stores the inverse of what was played (starts, ends, curve
-// points: G⁻¹ of the content tick, clip_groove.h), and `quantize` (> 0: RecordSettings::recordQuantize; the caller
-// leaves an overdubbed pass's starts unsnapped) then snaps each start to the song grid of that many ticks, ON THE
-// WRITTEN TICKS (a swung played note lands on the written grid and plays swung; ends kept). GR.6: before that, every
-// recorded MIDI note (overdub or take: start, end, curve points) goes through the inverse of its track's groove-region
-// warp (region_groove.h: R⁻¹ of the played song tick, then G⁻¹ of the content tick for an overdub), and a take's starts
-// are snapped by `quantize` too, on the written ticks inside its pass (the caller leaves every start unsnapped);
+// the same step. GR.6 / GR.12: every recorded MIDI note (overdub or take: start, end, curve points) goes through the
+// inverse of its track's groove (region_groove.h: R⁻¹ of the played song tick), and `quantize` (> 0:
+// RecordSettings::recordQuantize; the caller leaves an overdubbed pass's starts unsnapped) then snaps each start to
+// the song grid of that many ticks, ON THE WRITTEN TICKS (a swung played note lands on the written grid and plays
+// swung; ends kept); a take's starts are snapped by `quantize` too, on the written ticks inside its pass (the caller leaves every start unsnapped);
 // recorded automation goes through the inverse of the automation warp its lane follows. Errors: unknown tracks,
 // clips of the wrong kind, invalid note curves, a parameter that cannot have a lane.
 struct RecordedTrack {
@@ -636,22 +634,22 @@ EditResult clearNoteBends(const Project& p, ClipRef clip, std::span<const NoteKe
 // duplicate uses.
 NoteClip cloneNoteClip(const NoteClip& c, IdSource& ids);
 
-// ---- Grooves (GR.2; model.h NoteClip::groove and GrooveRegion, pq/document/clip_groove.h, docs/plans/GR.md) ----------
-// The clip's groove (normalised; period 0 or no nodes after normalising: none). One SetClipGroove.
-EditResult setClipGroove(const Project& p, ClipRef clip, const Groove& groove);
+// ---- Grooves (GR.2 / GR.12; model.h GrooveRegion, docs/plans/GR.md "Round 3") --------------------------------------
+// A track has one groove lane; a GrooveRegion is a section of it (straight outside every section).
 // Adds `region` (groove normalised) to its target's regions: the range is snapped to whole periods from range.start
 // (the end to the nearest whole period, at least one) and replaces what it covers — a region of the same target that
 // it partly covers keeps its WHOLE cycles outside the new range, in their phase (a cycle the new range cuts is dropped:
 // identity there), one it covers entirely goes. Other targets' regions are untouched. One SetGrooveRegions. Errors: a
-// groove with period < 2 or no nodes, start < 0, an unknown target.
+// groove with period < 2 or no nodes, start < 0, a target that is not a track of the project.
 EditResult addGrooveRegion(const Project& p, GrooveRegion region);
 // Removes `target`'s region starting at `start` (target invalid: the song's). NotFound when there is none.
 EditResult deleteGrooveRegion(const Project& p, TrackId target, Ticks start);
-// Commit (bake) the clip's groove: every note's start and length (warpNoteSpan) and its curve record — pitch, pressure
-// and timbre points, bend lengths, the vibrato's onset / end / fades — written where they play; the groove cleared.
-// Both clip modes; identities (keys too) untouched. Edit::notes = every note's new key. A clip without a groove: an
-// empty edit.
-EditResult commitClipGroove(const Project& p, ClipRef clip);
+// GR.12: the same section written to several tracks in ONE step (the editors: the strip's track set, the piano roll's
+// Groove lane): the sections of `remove` starting at `removeStart` go (the ones being replaced; none: an empty span),
+// then `tmpl` is added on each track of `targets` in order (addGrooveRegion's rules each; tmpl.target is ignored). One
+// SetGrooveRegions labelled `label`, or an empty edit when the list is unchanged. The first refusal is returned as is.
+EditResult setGrooveSections(const Project& p, std::span<const TrackId> remove, Ticks removeStart, const GrooveRegion& tmpl,
+                             std::span<const TrackId> targets, std::string label);
 
 // ---- Main tunings (T3.19, SPEC §3.2) ---------------------------------------------------------------------------
 

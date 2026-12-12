@@ -163,7 +163,6 @@ bool RollState::refresh() {
   if (c != clip_ || clipCaches) {
     clip_ = std::move(c);
     changed = true;
-    rebuildDisplayWarp();  // GR.7
     anchorIndexValid_ = false;
     anchorIndex_.clear();
     rebuildChunks();
@@ -195,8 +194,8 @@ bool RollState::refresh() {
   } else {
     keyMap_.reset();
   }
-  // GR.8: the track's region warp (regions, the clip's place, its groups): only a change of its governing pieces or the
-  // first-pass shift redraws (a scan of the regions per document change; nothing without regions).
+  // GR.8 / GR.12: the track's groove warp (its sections, the clip's place): only a change of the section list or the
+  // first-pass shift redraws (a comparison of the sections per document change; nothing without any).
   if ((snapChanged || changed) && rebuildRegionWarp(*cur)) changed = true;
   if (rowsDirty || rows_.empty()) rebuildRows();
   if (modeFlipped && sameClip && fitted_) centreOnDegree(densestDegree(area().h));  // VP.2: the other rows: back on the notes
@@ -966,8 +965,6 @@ double RollState::playedAtX(float x) const noexcept {
 }
 
 double RollState::displayFwd(double t) const noexcept {
-  const TimeWarp& w = displayWarp_.warp();
-  if (!w.identity()) t = groove::warpFwdReal(w, t, displayCursor_);
   const TimeWarp& r = regionWarp_.warp();
   if (r.identity()) return t;
   const double shift = static_cast<double>(regionShift_);
@@ -976,22 +973,14 @@ double RollState::displayFwd(double t) const noexcept {
 
 double RollState::displayInv(double t) const noexcept {
   const TimeWarp& r = regionWarp_.warp();
-  if (!r.identity()) {
-    const double shift = static_cast<double>(regionShift_);
-    t = groove::warpInvReal(r, t + shift, regionCursor_) - shift;
-  }
-  const TimeWarp& w = displayWarp_.warp();
-  return w.identity() ? t : groove::warpInvReal(w, t, displayCursor_);
+  if (r.identity()) return t;
+  const double shift = static_cast<double>(regionShift_);
+  return groove::warpInvReal(r, t + shift, regionCursor_) - shift;
 }
 
 float RollState::xOfTick(double t) const noexcept { return xOfPlayed(displayFwd(t)); }
 
 double RollState::tickAtX(float x) const noexcept { return displayInv(playedAtX(x)); }
-
-void RollState::rebuildDisplayWarp() {
-  displayCursor_.reset();
-  displayWarp_ = clip_ && clip_->groove.period >= 2 && !clip_->groove.nodes.empty() ? doc::ClipGrooveWarp(*clip_) : doc::ClipGrooveWarp{};
-}
 
 bool RollState::rebuildRegionWarp(const doc::Project& p) {
   bool changed = false;

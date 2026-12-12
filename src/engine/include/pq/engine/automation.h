@@ -25,8 +25,8 @@ namespace pq::engine {
 
 using pq::evalAutomation;
 
-// GR.5: AutomationLaneDesc::warpTrack of a lane without an owning track (tuning, master): the song's region warp.
-inline constexpr uint32_t kSongWarpTrack = 0xFFFFFFFFu;
+// GR.5 / GR.12: AutomationLaneDesc::warpTrack of a lane without a home track (tuning params): never warped.
+inline constexpr uint32_t kNoWarpTrack = 0xFFFFFFFFu;
 
 struct AutomationPoint {
   Ticks tick = 0;       // arrangement ticks
@@ -53,11 +53,11 @@ struct AutomationLaneDesc {
   // (AutomationRenderer::renderLane), so its param and (T6.2b) its tap's buffer are shifted alike, per sample.
   uint32_t shiftFrames = 0;
   // GR.5 (groove regions): whose automation warp the lane follows — the id of its owning track (the published
-  // SequenceImage's automationWarp of that track), or kSongWarpTrack (its songAutomationWarp). The timeline plays the
+  // SequenceImage's automationWarp of that track), or kNoWarpTrack (straight). The timeline plays the
   // lane's points (unwarped song ticks u) at R(u): it reads the lane at R⁻¹ of the playhead (timeline.h "Automation").
   // GR.6: an owner that is not a track of the image follows its SequenceBuildOptions::laneWarps entry (none: unwarped;
   // SequenceImage::automationWarpOf).
-  uint32_t warpTrack = kSongWarpTrack;
+  uint32_t warpTrack = kNoWarpTrack;
 };
 
 class AutomationImage {

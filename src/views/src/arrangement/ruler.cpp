@@ -163,8 +163,8 @@ ui::Rect Ruler::grooveBracketRect(const doc::GrooveRegion& g) const {
   return {x0, markY, x1, static_cast<float>(r.bottom() - 1)};
 }
 
-// GR.8: the regions the strip shows in the ruler, as brackets in the marker row (the song's in the accent colour, a
-// track's in its colour; the open one stronger), then the time selection's Groove chip over them.
+// GR.8: the regions the strip shows in the ruler, as brackets in the marker row (each in its
+// track's colour; the open one stronger), then the time selection's Groove chip over them.
 void Ruler::paintGroove(PaintContext& ctx, float markY, float bottom, float rx0, float rx1) {
   if (!view_ || compact_) return;
   const Theme& th = *ctx.res.theme;
@@ -178,8 +178,7 @@ void Ruler::paintGroove(PaintContext& ctx, float markY, float bottom, float rx0,
     const float x0 = std::round(xOf(static_cast<double>(r.range.start))), x1 = std::round(xOf(static_cast<double>(r.range.end)));
     if (x1 <= rx0 || x0 >= rx1) continue;
     Rgba col = th.accent.primary;
-    if (!r.song())
-      if (const doc::Track* t = doc::findTrackPtr(p, r.target)) col = hex(t->colour.rgb);
+    if (const doc::Track* t = doc::findTrackPtr(p, r.target)) col = hex(t->colour.rgb);
     const bool open = gs.isOpen(r);
     const float a = std::max(x0, rx0 - 2.0f), b = std::min(x1, rx1 + 2.0f);
     const float top = bottom - std::max(3.0f * px, std::round(h * 0.3f));  // low in the row: the marker labels stay legible

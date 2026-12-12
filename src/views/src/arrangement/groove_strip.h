@@ -1,28 +1,29 @@
 #pragma once
 
-// GR.8 (docs/plans/GR.md "GR.8", "GR.11"): the arrangement's groove strip, the editor of groove regions
-// (doc::GrooveRegion: a groove warping song ticks over a range, on one track / group or the whole song). A time
-// selection shows a "Groove" chip in the ruler's marker row; clicking it adds regions over the selection (snapped to
-// whole periods from its start; period a beat, divisions from the arrangement grid, nodes straight so nothing changes
-// until the user warps it) and opens the strip on them. The SELECTION decides the targets (GR.11): no selected track =
-// one Song region; one track (or group) = a region on it; several tracks (Ctrl / Shift in the headers, or a range drag
-// over several rows) = one region PER TRACK, identical grooves, all added in one undo step (ops::addGrooveRegion's rules
-// each). Where the strip opens:
-//   - one track / group target: inline, directly ABOVE that track's row inside the scrolling track list (the rows
-//     below move down by its height while it is open; a target hidden in a folded group: above the folded group's row);
-//   - several tracks or the song: under the ruler across the view; while several tracks are edited every row and header
-//     that is not a target (nor inside a target group) is dimmed (a translucent wash, TrackStack / BottomTracks paintOver).
+// GR.8 / GR.12 (docs/plans/GR.md "GR.8", "GR.11", "Round 3"): the arrangement's groove strip, the editor of the
+// tracks' groove lanes. Every track has ONE groove lane, straight by default; a doc::GrooveRegion is a SECTION of one
+// track's lane (a groove warping song ticks over a range). A time selection shows a "Groove" chip in the ruler's
+// marker row; clicking it adds sections over the selection (snapped to whole periods from its start; period a beat,
+// divisions from the arrangement grid, nodes straight so nothing changes until the user warps it) and opens the strip
+// on them. The SELECTION decides the tracks: the selected tracks (the header selection, or the rows a range drag
+// covers); a selected group stands for itself and every track inside it. One section PER TRACK, identical grooves,
+// all added in one undo step (ops::setGrooveSections). Without a track in the selection the chip refuses (the reason
+// in the status line): there is no song-wide groove. Where the strip opens:
+//   - one track: inline, directly ABOVE that track's row inside the scrolling track list (the rows below move down by
+//     its height while it is open; a target hidden in a folded group: above the folded group's row);
+//   - several tracks: under the ruler across the view; every row and header that is not a target is dimmed (a
+//     translucent wash, TrackStack / BottomTracks paintOver).
 // The strip: the shared editor (views/common/groove_editor.h) over the lanes' columns, the header chips (automation,
-// period, divisions, amount, swing, delete, close; what it edits as a label) in the header column. Existing regions are
-// brackets in the ruler (the song's, and those of the selected tracks; a click opens the strip on that ONE region,
-// inline above its track) and a thin tint over their target's lane row. A node drag or a header value drag is one undo
-// step (a store gesture: one SetGrooveRegions per frame at most, writing every region of the set, dispatchReplacing'd);
-// Esc cancels a drag, then closes the strip.
+// period, divisions, amount, swing, delete, close; what it edits as a label) in the header column. Existing sections
+// are brackets in the ruler (those of the selected tracks; a click opens the strip on that ONE section, inline above
+// its track) and a thin tint over their track's lane row. A node drag or a header value drag is one undo step (a store
+// gesture: one SetGrooveRegions per frame at most, writing every section of the set, dispatchReplacing'd); Esc cancels
+// a drag, then closes the strip.
 //
-// The strip edits a SET of regions sharing one start, keyed by (target, range.start) for each of its targets: every edit
-// writes the same groove / range / automation to all of them (one SetGrooveRegions), so they stay identical while open.
-// There is no "track set" in the model: closed, they are ordinary independent per-track regions. A region of the set that
-// leaves the document (undo) leaves the set; the strip closes with the last one. UI thread only.
+// The strip edits a SET of sections sharing one start, keyed by (track, range.start) for each of its targets: every
+// edit writes the same groove / range / automation to all of them (one SetGrooveRegions), so they stay identical while
+// open. There is no "track set" in the model: closed, they are ordinary independent per-track sections. A section of
+// the set that leaves the document (undo) leaves the set; the strip closes with the last one. UI thread only.
 
 #include <cstdint>
 #include <optional>
@@ -60,11 +61,11 @@ public:
 
   // ---- the regions edited ----
   bool open() const noexcept { return open_; }
-  // The set's targets (an invalid id: the song) and their shared start; target() is the first (the set's template).
+  // The set's target tracks and their shared start; target() is the first (the set's template).
   std::span<const doc::TrackId> targets() const noexcept { return targets_; }
   doc::TrackId target() const noexcept { return targets_.empty() ? doc::TrackId{} : targets_.front(); }
   Ticks start() const noexcept { return start_; }
-  // Open inline above a track's row (one track / group target), not under the ruler. Fixed while open.
+  // Open inline above a track's row (one target), not under the ruler. Fixed while open.
   bool inlined() const noexcept { return open_ && inline_; }
   // The first region of the set in the current document (null: closed, or gone): the one shown.
   const doc::GrooveRegion* region() const noexcept;
@@ -73,16 +74,16 @@ public:
   bool openOn(doc::TrackId target, Ticks start);
   // Opens it on the regions of `targets` starting at `start` (those that exist; false: none does).
   bool openOnSet(std::vector<doc::TrackId> targets, Ticks start);
-  // The chip: new regions over the time selection for selectionTargets() (see the top), opened. False (the reason in
-  // the status line) without a non-empty time selection or when the op refuses.
+  // The chip: new sections over the time selection for selectionTargets() (see the top), opened. False (the reason in
+  // the status line) without a non-empty time selection, without a track in the selection, or when the op refuses.
   bool createFromSelection();
   void close();
-  // New regions' targets: the selected tracks (in selection order), none selected: the song alone.
+  // New sections' targets: the selected tracks (in selection order), a group followed by every track inside it.
+  // Empty: no track is selected.
   std::vector<doc::TrackId> selectionTargets() const;
-  // What the strip edits, for its title: the track's name, "N tracks" or "Song".
+  // What the strip edits, for its title: the track's name or "N tracks".
   std::string targetLabel() const;
-  // GR.11: the rows are dimmed (open under the ruler on tracks, not the song), and whether row `i` of `rows` is one the
-  // set does not reach (neither a target nor inside a target group).
+  // GR.11: the rows are dimmed (open under the ruler), and whether row `i` of `rows` is not one of the targets.
   bool dimming() const noexcept;
   bool dimsRow(std::span<const ArrangementRow> rows, size_t i) const noexcept;
   bool dimsTrack(doc::TrackId id) const noexcept;  // a bottom row (return / master): not a target
@@ -116,7 +117,7 @@ public:
   groove::GrooveEditor editor;
   void syncEditor(float uiScale);
 
-  // Whether the ruler draws region `r` as a bracket: the song's, the selected tracks', the open one.
+  // Whether the ruler draws section `r` as a bracket: the selected tracks', the open one.
   bool inRuler(const doc::GrooveRegion& r) const;
   // A document change: the strip closes when its region is gone; the header and lane repaint.
   void afterDocumentChange();

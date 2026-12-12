@@ -8,7 +8,6 @@
 #include <optional>
 #include <unordered_map>
 
-#include "pq/document/clip_groove.h"
 #include "pq/document/pitch_resolve.h"
 #include "pq/document/region_groove.h"
 #include "pq/engine/project_program.h"
@@ -251,7 +250,7 @@ Result<TrackNoteRender> renderTrackNoteStages(const doc::Project& p, doc::TrackI
     if (!off.empty()) passes.push_back(std::move(off));
   }
   const std::vector<doc::TuningId> signals = doc::trackTuningSignals(p, *path);
-  // GR.6: the groove regions as playback plays them (the track's note warp; its lanes' automation warps).
+  // GR.6: the track grooves as playback plays them (the track's note warp; its lanes' automation warps).
   const doc::RegionWarps regions(p);
   const TimeWarp noteWarp = regions.noteWarp(trackId);
   const bool tempoMoves = p.timeline->tempo.size() > 1;
@@ -308,7 +307,6 @@ Result<TrackNoteRender> renderTrackNoteStages(const doc::Project& p, doc::TrackI
     so.seed = o.chanceSeed;
     if (!regions.empty()) {  // GR.6
       so.warps = regions.pool();
-      so.songAutomationWarp = regions.songAutomation();
       desc.noteWarp = regions.notes(trackId);
       desc.automationWarp = regions.automation(trackId);
       for (const doc::RegionWarps::TrackWarps& w : regions.tracks())
@@ -419,15 +417,12 @@ Result<TrackNoteRender> renderTrackNoteStages(const doc::Project& p, doc::TrackI
     }
     std::sort(done.begin(), done.end(), [](const Done& a, const Done& b) { return a.g.on < b.g.on; });
     // ---- to document notes ----
-    // GR.6: what played at song tick y is stored at the WRITTEN tick G⁻¹(R⁻¹(y) − shift) (docs/plans/GR.md "Edit rule":
-    // the region warp's inverse, then the clip groove's), so the flattened clip plays back what the devices played.
-    std::vector<std::optional<doc::ClipGrooveWarp>> grooveOf(clipOf.size());
+    // GR.6 / GR.12: what played at song tick y is stored at the WRITTEN tick R⁻¹(y) − shift (docs/plans/GR.md "Edit
+    // rule": the track groove's inverse), so the flattened clip plays back what the devices played.
     WarpCursor rcur;
     for (Done& d : done) {
       const SourceNote& src = sources.at(d.doc);
       const doc::NoteClip& c = *clipOf[src.clip];
-      if (!grooveOf[src.clip]) grooveOf[src.clip].emplace(c);
-      const TimeWarp& gw = grooveOf[src.clip]->warp();
       const Ticks shift = c.start - c.contentStart;
       const Ticks clipEnd = c.start + std::max<Ticks>(c.length, 1);
       const Ticks t0 = tickOfSample(tm, d.g.on, o.sampleRate);
@@ -438,8 +433,8 @@ Result<TrackNoteRender> renderTrackNoteStages(const doc::Project& p, doc::TrackI
       const Ticks t1 = std::max(tickOfSample(tm, d.g.off, o.sampleRate), t0 + 1);
       const Ticks u1 = std::min(std::max(noteWarp.inv(t1), u0 + 1), clipEnd);
       doc::GeneratedNote gn;
-      gn.start = gw.inv(content0);
-      gn.length = std::max<Ticks>(gw.inv(u1 - shift) - gn.start, 1);
+      gn.start = content0;
+      gn.length = std::max<Ticks>(u1 - shift - gn.start, 1);
       gn.source = src.note->id;
       gn.velocity = std::clamp(d.g.velocity * d.g.gain * 127.0f, 1.0f, 127.0f);
       const tuning::PitchId& sp = src.note->pitch;
@@ -508,7 +503,7 @@ Result<TrackNoteRender> renderTrackNoteStages(const doc::Project& p, doc::TrackI
       for (const auto& [at, cents] : g.pts) bends = bends || std::fabs(cents) > 1e-6;
       if (bends) {
         for (const auto& [at, cents] : g.pts) {
-          const Ticks nt = std::clamp<Ticks>(composeInv(gw, shift, noteWarp, tickOfSample(tm, at, o.sampleRate)) - gn.start,
+          const Ticks nt = std::clamp<Ticks>(noteWarp.inv(tickOfSample(tm, at, o.sampleRate)) - shift - gn.start,
                                              0, gn.length);
           doc::Breakpoint b;
           b.tick = nt;

@@ -20,39 +20,6 @@ using namespace pq::ui;
 
 // --- the region --------------------------------------------------------------------------------------------------
 
-namespace {
-
-// The region list after removing the regions of `removeTargets` starting at `removeStart`, then adding `tmpl` once per
-// target of `targets` (ops::addGrooveRegion's rules each, in order), as ONE edit (one SetGrooveRegions, or none when
-// the list is unchanged) labelled `label`. The first refusal is returned as is.
-doc::ops::EditResult regionsEdit(const doc::Project& p, std::span<const doc::TrackId> removeTargets, Ticks removeStart,
-                                 const doc::GrooveRegion& tmpl, std::span<const doc::TrackId> targets, std::string label) {
-  doc::Project q = p;
-  auto tl = std::make_shared<doc::Timeline>(*p.timeline);
-  std::erase_if(tl->grooveRegions, [&](const doc::GrooveRegion& x) {
-    return x.range.start == removeStart && std::find(removeTargets.begin(), removeTargets.end(), x.target) != removeTargets.end();
-  });
-  q.timeline = tl;
-  for (const doc::TrackId t : targets) {
-    doc::GrooveRegion r = tmpl;
-    r.target = t;
-    doc::ops::EditResult e = doc::ops::addGrooveRegion(q, std::move(r));
-    if (!e) return e;
-    if (e->empty()) continue;
-    // addGrooveRegion's one command: a Batch holding one SetGrooveRegions (the whole list).
-    const auto& b = std::get<doc::Batch>(e->command.v);
-    for (const doc::Command& c : b.commands)
-      if (const auto* sg = std::get_if<doc::SetGrooveRegions>(&c.v)) tl->grooveRegions = sg->regions;
-  }
-  doc::ops::Edit out;
-  out.command = doc::Batch{std::move(label), {}};
-  if (tl->grooveRegions != p.timeline->grooveRegions)
-    std::get<doc::Batch>(out.command.v).commands.push_back(doc::SetGrooveRegions{tl->grooveRegions});
-  return out;
-}
-
-}  // namespace
-
 GrooveStrip::GrooveStrip(ArrangementView& view) : view_(view) {}
 
 void GrooveStrip::attach(GrooveLane& lane, GrooveHeader& header) {
@@ -94,7 +61,7 @@ bool GrooveStrip::openOnSet(std::vector<doc::TrackId> targets, Ticks start) {
   close();
   targets_ = std::move(targets);
   start_ = start;
-  inline_ = targets_.size() == 1 && targets_.front().valid();
+  inline_ = targets_.size() == 1;
   setOpen(true);
   refresh();
   return true;
@@ -130,9 +97,26 @@ int64_t GrooveStrip::gridDivisions(Ticks period, Ticks at) const noexcept {
 
 std::vector<doc::TrackId> GrooveStrip::selectionTargets() const {
   std::vector<doc::TrackId> out;
-  for (const doc::TrackId t : view_.selection().tracks)
+  const doc::Snapshot& p = view_.context().doc();
+  if (!p) return out;
+  auto add = [&](doc::TrackId t) {
     if (t.valid() && std::find(out.begin(), out.end(), t) == out.end()) out.push_back(t);
-  if (out.empty()) out.push_back(doc::TrackId{});
+  };
+  struct Inside {  // a selected group stands for every track inside it (a group's own section warps only its lanes)
+    decltype(add)& add;
+    void operator()(const doc::Track& t) {
+      for (const doc::TrackPtr& c : t.children) {
+        add(c->id);
+        (*this)(*c);
+      }
+    }
+  } inside{add};
+  for (const doc::TrackId t : view_.selection().tracks) {
+    const doc::Track* track = doc::findTrackPtr(*p, t);
+    if (track == nullptr) continue;
+    add(t);
+    inside(*track);
+  }
   return out;
 }
 
@@ -147,8 +131,12 @@ bool GrooveStrip::createFromSelection() {
   r.groove = doc::grooveDivide(period, gridDivisions(period, start));
   r.warpsAutomation = true;
   const std::vector<doc::TrackId> targets = selectionTargets();
-  close();  // (closed while the dispatch notifies: nothing looks for the new regions before they exist)
-  const doc::ops::EditResult e = regionsEdit(*ctx.doc(), {}, 0, r, targets, "Groove Region");
+  if (targets.empty()) {  // GR.12: a groove belongs to a track
+    ctx.setStatus("Groove: select the tracks to groove (drag the range over their rows, or click their headers)");
+    return false;
+  }
+  close();  // (closed while the dispatch notifies: nothing looks for the new sections before they exist)
+  const doc::ops::EditResult e = doc::ops::setGrooveSections(*ctx.doc(), {}, 0, r, targets, "Groove Region");
   if (!e) {
     ctx.setStatus("Groove: " + e.error().message);
     return false;
@@ -166,13 +154,13 @@ bool GrooveStrip::createFromSelection() {
 std::string GrooveStrip::targetLabel() const {
   if (targets_.size() > 1) return std::to_string(targets_.size()) + " tracks";
   const doc::Snapshot& p = view_.context().doc();
-  if (!targets_.empty() && targets_.front().valid() && p)
+  if (!targets_.empty() && p)
     if (const doc::Track* t = doc::findTrackPtr(*p, targets_.front())) return t->name;
-  return "Song";
+  return {};
 }
 
 bool GrooveStrip::dimming() const noexcept {
-  return open_ && !inline_ && std::any_of(targets_.begin(), targets_.end(), [](doc::TrackId t) { return t.valid(); });
+  return open_ && !inline_;
 }
 
 bool GrooveStrip::dimsTrack(doc::TrackId id) const noexcept {
@@ -180,13 +168,7 @@ bool GrooveStrip::dimsTrack(doc::TrackId id) const noexcept {
 }
 
 bool GrooveStrip::dimsRow(std::span<const ArrangementRow> rows, size_t i) const noexcept {
-  if (!dimming()) return false;
-  // A target, or inside a target group (the group's region reaches its tracks): not dimmed.
-  for (int32_t k = static_cast<int32_t>(i), guard = 0; k >= 0 && static_cast<size_t>(k) < rows.size() && guard < 256; ++guard) {
-    if (std::find(targets_.begin(), targets_.end(), rows[static_cast<size_t>(k)].id) != targets_.end()) return false;
-    k = rows[static_cast<size_t>(k)].parent;
-  }
-  return true;
+  return dimming() && i < rows.size() && std::find(targets_.begin(), targets_.end(), rows[i].id) == targets_.end();
 }
 
 Ticks GrooveStrip::periodTicks(Period p, Ticks at) const noexcept {
@@ -221,13 +203,13 @@ int64_t GrooveStrip::divisions() const noexcept {
 }
 
 bool GrooveStrip::inRuler(const doc::GrooveRegion& r) const {
-  return r.song() || isOpen(r) || view_.editor().trackSelected(r.target);
+  return isOpen(r) || view_.editor().trackSelected(r.target);
 }
 
 // --- edits -------------------------------------------------------------------------------------------------------
 
 doc::ops::EditResult GrooveStrip::replaceWith(const doc::GrooveRegion& tmpl, std::string label) const {
-  return regionsEdit(*view_.context().doc(), targets_, start_, tmpl, targets_, std::move(label));
+  return doc::ops::setGrooveSections(*view_.context().doc(), targets_, start_, tmpl, targets_, std::move(label));
 }
 
 bool GrooveStrip::commit(const doc::GrooveRegion& tmpl, std::string_view what) {
@@ -412,7 +394,7 @@ void GrooveStrip::afterDocumentChange() {
 // --- the lane ----------------------------------------------------------------------------------------------------
 
 GrooveLane::GrooveLane(ArrangementView& view, GrooveStrip& strip) : Control("groove-strip"), view_(view), s_(strip) {
-  setInfo("Groove Region", "The groove region's pattern, one cycle per period over its range: x is when it plays, y how "
+  setInfo("Groove Section", "The track groove's pattern here, one cycle per period over the section's range: x is when it plays, y how "
                            "far through the cycle it is written; the faint diagonal is straight time. Drag a node "
                            "sideways to move where that written position plays (snaps to simple fractions of the "
                            "period, Shift: free). Any cycle edits the pattern. One undo step per drag; Esc closes.");
@@ -553,18 +535,18 @@ GrooveHeader::GrooveHeader(GrooveStrip& strip) : Widget("groove-header"), s_(str
   Widget& r0 = row();
   r0.add<Label>("title", "Groove", FontRoleId::Small, TextTone::Secondary).setWidth(Length::fixed(40));
   // GR.11: what the strip edits (the selection decided it when the regions were made).
-  target_ = &r0.add<Label>("target", "Song", FontRoleId::Small, TextTone::Primary);
+  target_ = &r0.add<Label>("target", "", FontRoleId::Small, TextTone::Primary);
   target_->setWidth(Length::flex(1));
-  target_->setInfo("Groove Target", "What these regions warp, chosen by the track selection when they were made: no "
-                                    "track selected = the whole song; one track or group = it alone (the strip opens "
-                                    "above it); several = one region per track, edited together while open. A track's "
-                                    "nearest region wins: its own, then its groups', then the song's.");
+  target_->setInfo("Groove Target", "The tracks whose groove this edits, chosen by the track selection when the "
+                                    "sections were made: one track (the strip opens above it) or several, edited "
+                                    "together while open (a selected group = every track inside it). Every track has "
+                                    "one groove of its own, straight where it has no section.");
   Widget& r1 = row();
   automation_ = &r1.add<Toggle>("automation", "Auto", ToggleStyle::Accent, true);
   automation_->setWidth(Length::fixed(36));
   automation_->setFocusable(false);
   automation_->setTooltip("Warp automation");
-  automation_->setInfo("Groove Warps Automation", "On: the target's automation plays warped like its notes. Off: only "
+  automation_->setInfo("Groove Warps Automation", "On: the track's automation plays warped like its notes. Off: only "
                                                   "the notes move. One undo step.");
   automation_->onToggle = [this](bool on) {
     (void)s_.setAutomation(on);

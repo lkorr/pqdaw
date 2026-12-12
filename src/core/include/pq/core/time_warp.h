@@ -1,8 +1,8 @@
 #pragma once
 
 // Time warp (GR.1, docs/plans/GR.md "Model"): a monotone, piecewise-linear map of ticks onto ticks, repeating per
-// cycle, identity outside its spans. The RT form of a groove (pq/document/groove.h): clip grooves are applied to
-// content ticks by the lowering, groove regions to song ticks by the engine's cursor.
+// cycle, identity outside its spans. The RT form of a groove (pq/document/groove.h): a track's groove sections
+// (GR.12) are applied to song ticks by the engine's cursor.
 //
 // Layout. A `WarpPool` (built off the audio thread) owns one flat struct-of-arrays node pool `x[]`, `y[]` and a span
 // array. A CYCLE is one table of n ≥ 3 nodes in the pool, (0, 0) … (period, period), strictly increasing in both
@@ -27,9 +27,6 @@
 // then forces strictly increasing ticks (≥ 1 tick per segment) with both ends pinned, and drops collinear nodes
 // (exact: dropping them changes no value). `addWarp` clips every piece to the whole cycles inside its range, so a
 // cycle cut by the range (a loop start / end, a clip's content end, a range that is not whole periods) is identity.
-//
-// Composition for display: a clip groove G (content ticks) then a region warp R (song ticks) is
-// R(G(x) + shift), shift = song tick − content tick of the pass; inverse G.inv(R.inv(y) − shift).
 
 #include <cstdint>
 #include <limits>
@@ -131,7 +128,7 @@ public:
   // One cycle table from a period and its interior nodes (normalised as normalizeWarpNodes does; amount applied,
   // rounded, monotone, ends pinned). kIdentityCycle when it is the identity (period < 2, no nodes, amount 0, …).
   WarpCycleId addCycle(Ticks period, std::span<const WarpNode> nodes, double amount = 1.0);
-  // One warp from pieces of any cycles (a track's song region parts plus its own region, …): each piece clipped to
+  // One warp from pieces of any cycles (a track's groove sections, …): each piece clipped to
   // its whole cycles; identity pieces and empty clips add nothing. Pieces must not overlap once clipped (one that
   // does is dropped); any order.
   WarpRange addWarp(std::span<const WarpPiece> pieces);
@@ -154,14 +151,6 @@ private:
 // src outside (0, period) and repeated src (first kept, after a stable sort by src), clamps dst to [1, period − 1],
 // then forces dst strictly increasing with room to both pinned ends. period < 2: clears.
 void normalizeWarpNodes(Ticks period, std::vector<WarpNode>& nodes);
-
-// Composition for display (see the top). RT-safe.
-inline Ticks composeFwd(const TimeWarp& g, Ticks shift, const TimeWarp& r, Ticks x) noexcept {
-  return r.fwd(g.fwd(x) + shift);
-}
-inline Ticks composeInv(const TimeWarp& g, Ticks shift, const TimeWarp& r, Ticks y) noexcept {
-  return g.inv(r.inv(y) - shift);
-}
 
 // ---- inline hot path ----------------------------------------------------------------------------------------------
 

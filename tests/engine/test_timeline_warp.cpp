@@ -68,11 +68,9 @@ e::ClipDesc clip(uint32_t id, Ticks start, Ticks length, std::vector<e::NoteDesc
   return c;
 }
 
-std::unique_ptr<e::SequenceImage> image(std::vector<e::TrackSequenceDesc> tracks, const pq::WarpPool& pool = {},
-                                        pq::WarpRange songAuto = {}) {
+std::unique_ptr<e::SequenceImage> image(std::vector<e::TrackSequenceDesc> tracks, const pq::WarpPool& pool = {}) {
   e::SequenceBuildOptions o;
   o.warps = pool;
-  o.songAutomationWarp = songAuto;
   auto r = e::SequenceImage::build(tracks, o);
   REQUIRE_MESSAGE(r.ok(), (r.ok() ? "" : r.error().message));
   return std::move(r.value());
@@ -444,8 +442,6 @@ TEST_CASE("GR.4 SequenceImage: warp ranges outside the pool are refused; trackIn
   o.warps = w.pool;
   CHECK_FALSE(e::SequenceImage::build(std::vector<e::TrackSequenceDesc>{track(1, {}, bad)}, o).ok());
   CHECK_FALSE(e::SequenceImage::build(std::vector<e::TrackSequenceDesc>{track(1, {}, {}, bad)}, o).ok());
-  o.songAutomationWarp = bad;
-  CHECK_FALSE(e::SequenceImage::build(std::vector<e::TrackSequenceDesc>{track(1, {})}, o).ok());
   auto img = image({track(7, {}), track(3, {}, sw), track(5, {}, {}, sw)}, w.pool);
   CHECK(img->trackIndexOf(7) == 0);
   CHECK(img->trackIndexOf(3) == 1);
@@ -456,7 +452,6 @@ TEST_CASE("GR.4 SequenceImage: warp ranges outside the pool are refused; trackIn
   CHECK(img->noteWarp(0).identity());
   CHECK(!img->noteWarp(1).identity());
   CHECK(!img->automationWarp(2).identity());
-  CHECK(img->songAutomationWarp().identity());
   CHECK_FALSE(image({track(1, {})})->hasNoteWarps());
 }
 
@@ -483,7 +478,7 @@ TEST_CASE("GR.6 SequenceImage: lane owners that are not tracks (laneWarps); auto
   CHECK(!im.automationWarpOf(2).identity());
   CHECK(im.automationWarpOf(9).identity());
   CHECK(im.automationWarpOf(1234).identity());
-  CHECK(im.automationWarpOf(e::kSongWarpTrack).identity());
+  CHECK(im.automationWarpOf(e::kNoWarpTrack).identity());  // GR.12: a lane without a home track is never warped
   // Only a lane owner's entry: the image warps automation.
   o.laneWarps = {{40, sw}};
   auto only = e::SequenceImage::build(std::vector<e::TrackSequenceDesc>{track(1, {})}, o);
@@ -495,7 +490,8 @@ TEST_CASE("GR.6 SequenceImage: lane owners that are not tracks (laneWarps); auto
 
 namespace {
 
-// Lane 0 on track 1 (warped), lane 1 on track 2 (no warp), lane 2 a song lane, lane 3 on a track the image lacks,
+// Lane 0 on track 1 (warped), lane 1 on track 2 (no warp), lane 2 without a home track (GR.12: never warped), lane 3
+// on a track the image lacks,
 // lane 4 on track 1 with a shift of 300 frames.
 std::vector<e::AutomationLaneDesc> warpLanes() {
   std::vector<e::AutomationLaneDesc> lanes(5);
@@ -506,7 +502,7 @@ std::vector<e::AutomationLaneDesc> warpLanes() {
   }
   lanes[0].warpTrack = 1;
   lanes[1].warpTrack = 2;
-  lanes[2].warpTrack = e::kSongWarpTrack;
+  lanes[2].warpTrack = e::kNoWarpTrack;
   lanes[3].warpTrack = 77;
   lanes[4].warpTrack = 1;
   lanes[4].shiftFrames = 300;
@@ -515,7 +511,7 @@ std::vector<e::AutomationLaneDesc> warpLanes() {
 
 }  // namespace
 
-TEST_CASE("GR.5 automation warp: lanes read at R⁻¹ of the playhead (track, song, shifted), every block size, ramps") {
+TEST_CASE("GR.5 automation warp: lanes read at R⁻¹ of the playhead (track, no home track, shifted), every block size, ramps") {
   const auto lanes = warpLanes();
   for (const bool ramps : {false, true}) {
     for (const uint32_t block : {1u, 37u, 480u}) {
@@ -530,7 +526,7 @@ TEST_CASE("GR.5 automation warp: lanes read at R⁻¹ of the playhead (track, so
       REQUIRE(ti);
       const pq::TempoMap tm = ti.value()->tempo();
       REQUIRE(tl.publishTempo(std::move(ti.value())));
-      REQUIRE(tl.publishSequence(image({track(1, {}, {}, sw), track(2, {})}, w.pool, sw)));
+      REQUIRE(tl.publishSequence(image({track(1, {}, {}, sw), track(2, {})}, w.pool)));
       auto ai = e::AutomationImage::build(lanes);
       REQUIRE(ai);
       REQUIRE(tl.publishAutomation(std::move(ai.value())));
@@ -544,7 +540,7 @@ TEST_CASE("GR.5 automation warp: lanes read at R⁻¹ of the playhead (track, so
         const int64_t song = tl.songSample();
         tl.process(clock, n);
         for (uint32_t l = 0; l < 5 && ok; ++l) {
-          const bool warped = l == 0 || l == 2 || l == 4;
+          const bool warped = l == 0 || l == 4;
           const int64_t shift = l == 4 ? 300 : 0;
           for (uint32_t i = 0; i < n; ++i) {
             const double y = tm.samplesToTicks(song + i - shift, kSr);
@@ -574,7 +570,7 @@ TEST_CASE("GR.5 automation warp: stopped lanes hold R⁻¹ of the playhead; a se
   Warps w;
   const pq::WarpRange sw = w.swing(0, 4 * kBar);
   e::Timeline tl(config());
-  REQUIRE(tl.publishSequence(image({track(1, {}, {}, sw), track(2, {})}, w.pool, sw)));
+  REQUIRE(tl.publishSequence(image({track(1, {}, {}, sw), track(2, {})}, w.pool)));
   auto ai = e::AutomationImage::build(lanes);
   REQUIRE(ai);
   REQUIRE(tl.publishAutomation(std::move(ai.value())));
@@ -588,7 +584,7 @@ TEST_CASE("GR.5 automation warp: stopped lanes hold R⁻¹ of the playhead; a se
   REQUIRE(warpedV != plainV);
   CHECK(tl.automation().buffer(0)[0] == doctest::Approx(warpedV).epsilon(1e-6));
   CHECK(tl.automation().buffer(1)[0] == doctest::Approx(plainV).epsilon(1e-6));
-  CHECK(tl.automation().buffer(2)[63] == doctest::Approx(warpedV).epsilon(1e-6));
+  CHECK(tl.automation().buffer(2)[63] == doctest::Approx(plainV).epsilon(1e-6));  // no home track: straight
   CHECK(tl.automation().buffer(3)[0] == doctest::Approx(plainV).epsilon(1e-6));
   // The warp goes away with a new sequence image: the held values follow.
   REQUIRE(tl.publishSequence(image({track(1, {}), track(2, {})})));
@@ -600,15 +596,15 @@ TEST_CASE("GR.5 automation warp: stopped lanes hold R⁻¹ of the playhead; a se
 }
 
 TEST_CASE("GR.5 automation warp: subBlocksAhead sees motion the warp moves into the block") {
-  // One song lane with a jump written at kBar + P/4: swung, it plays at kBar + P/3 (8000 samples into the bar), where
-  // the unwarped motion test alone would see nothing.
+  // One lane of track 1 with a jump written at kBar + P/4: swung, it plays at kBar + P/3 (8000 samples into the bar),
+  // where the unwarped motion test alone would see nothing.
   std::vector<e::AutomationLaneDesc> lanes(1);
-  lanes[0].warpTrack = e::kSongWarpTrack;
+  lanes[0].warpTrack = 1;
   lanes[0].points = {{kBar + P / 4, 0.0f, 0.0f}, {kBar + P / 4, 1.0f, 0.0f}};  // a jump written at P/4: plays at P/3
   Warps w;
   const pq::WarpRange sw = w.swing(0, 4 * kBar);
   e::Timeline tl(config());
-  REQUIRE(tl.publishSequence(image({track(1, {})}, w.pool, sw)));
+  REQUIRE(tl.publishSequence(image({track(1, {}, {}, sw)}, w.pool)));
   auto ai = e::AutomationImage::build(lanes);
   REQUIRE(ai);
   REQUIRE(tl.publishAutomation(std::move(ai.value())));
@@ -656,7 +652,7 @@ TEST_CASE("rt: warped tracks and automation (curves, loops, swaps, locates, temp
     return t;
   };
   e::Timeline tl(config());
-  REQUIRE(tl.publishSequence(image(tracksOf(0.0f), w.pool, tri)));
+  REQUIRE(tl.publishSequence(image(tracksOf(0.0f), w.pool)));
   auto ai = e::AutomationImage::build(warpLanes());
   REQUIRE(ai);
   REQUIRE(tl.publishAutomation(std::move(ai.value())));
@@ -670,7 +666,7 @@ TEST_CASE("rt: warped tracks and automation (curves, loops, swaps, locates, temp
   int64_t clock = 0;
   uint64_t violations = 0;
   (void)run(tl, clock, samplesOf(4 * kBar), 64, &violations);
-  REQUIRE(tl.publishSequence(image(tracksOf(1.0f), w.pool, tri)));  // a swap while notes sound (retunes)
+  REQUIRE(tl.publishSequence(image(tracksOf(1.0f), w.pool)));  // a swap while notes sound (retunes)
   (void)run(tl, clock, samplesOf(kBar), 128, &violations);
   REQUIRE(tl.post(cmd(e::TransportCommandKind::Locate, 2 * kBar + P / 3)));
   (void)run(tl, clock, samplesOf(kBar), 37, &violations);

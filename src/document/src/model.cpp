@@ -629,7 +629,7 @@ bool operator==(const NoteClip& a, const NoteClip& b) noexcept {
   return a.id == b.id && a.name == b.name && a.colour == b.colour && a.start == b.start && a.length == b.length &&
          a.contentStart == b.contentStart && a.loop == b.loop && a.signature == b.signature &&
          a.tuning == b.tuning && a.active == b.active && a.mode == b.mode && a.fundamental == b.fundamental &&
-         a.groove == b.groove && a.notes == b.notes &&
+         a.notes == b.notes &&
          (a.groups == b.groups || std::ranges::equal(jiGroupsOf(a), jiGroupsOf(b))) &&
          (a.written == b.written || std::ranges::equal(notesWrittenOf(a), notesWrittenOf(b))) &&
          (a.curves == b.curves || std::ranges::equal(noteCurvesOf(a), noteCurvesOf(b))) &&
@@ -706,7 +706,6 @@ NoteClip withNotes(const NoteClip& c, NoteSeq notes) {
   n.written = c.written;
   n.curves = c.curves;
   n.converted = c.converted;
-  n.groove = c.groove;
   return n;
 }
 

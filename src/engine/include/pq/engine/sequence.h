@@ -67,8 +67,8 @@
 // min(on + length, pass end)); the timeline plays it at R(u_on) … R(u_off) (timeline.h "Region warp"). Clip placement,
 // passes, loops, findOccurrence and covering stay in unwarped ticks. The image owns one WarpPool
 // (SequenceBuildOptions::warps, copied in) and per track two ranges into it: `noteWarp` (the notes and their curves)
-// and `automationWarp` (the track's automation lanes, GR.5: only regions that warp automation); `songAutomationWarp`
-// serves lanes without an owning track (tuning params: AutomationLaneDesc::warpTrack); GR.6: `laneWarps` carries the
+// and `automationWarp` (the track's automation lanes, GR.5: only sections that warp automation); lanes without a home
+// track (tuning params: AutomationLaneDesc::warpTrack = kNoWarpTrack) are never warped; GR.6: `laneWarps` carries the
 // automation warps of lane owners that are not tracks of the image (audio tracks, groups, returns, the master,
 // inactive MIDI tracks: automationWarpOf). Empty ranges: identity, and an image without any note warp plays exactly
 // as before warps existed (hasNoteWarps()).
@@ -165,7 +165,6 @@ struct LaneOwnerWarp {
 struct SequenceBuildOptions {
   uint64_t seed = 0;              // chance / velocity-range seed (noteRandom)
   WarpPool warps;                 // GR.4: every warp the tracks' ranges name (copied into the image)
-  WarpRange songAutomationWarp;   // GR.5: lanes without an owning track (AutomationLaneDesc::warpTrack = kSongWarpTrack)
   std::vector<LaneOwnerWarp> laneWarps;  // GR.6: any order; an owner that is also a track of the image is ignored
 };
 
@@ -279,8 +278,7 @@ public:
   // GR.4 / GR.5 (see "Region warps"). Views into the image's pool (valid while the image lives). RT-safe.
   TimeWarp noteWarp(uint32_t track) const noexcept { return warps_.view(noteWarps_[track]); }
   TimeWarp automationWarp(uint32_t track) const noexcept { return warps_.view(autoWarps_[track]); }
-  TimeWarp songAutomationWarp() const noexcept { return warps_.view(songAutoWarp_); }
-  // GR.6: the automation warp a lane with AutomationLaneDesc::warpTrack `owner` follows: kSongWarpTrack → the song's,
+  // GR.6: the automation warp a lane with AutomationLaneDesc::warpTrack `owner` follows: kNoWarpTrack → identity,
   // a track of the image → its automationWarp, else its SequenceBuildOptions::laneWarps entry (none: identity).
   // O(log tracks + log owners). RT-safe.
   TimeWarp automationWarpOf(uint32_t owner) const noexcept;
@@ -313,7 +311,6 @@ private:
   uint64_t seed_ = 0;
   WarpPool warps_;                      // GR.4 / GR.5
   std::vector<WarpRange> noteWarps_, autoWarps_;  // per track
-  WarpRange songAutoWarp_;
   std::vector<LaneOwnerWarp> laneWarps_;  // GR.6: sorted by owner
   bool anyNoteWarp_ = false, anyAutoWarp_ = false;
   std::vector<std::pair<uint32_t, uint32_t>> byId_;  // (track id, index), sorted: trackIndexOf

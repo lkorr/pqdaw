@@ -25,8 +25,7 @@
 // GR.10: StageClock::warp is the slot's groove region warp R (the timeline track's note warp, timeline.h "Region
 // warp"): a stage that grids on song ticks makes its grid on WRITTEN ticks and plays a written tick u at song tick R(u)
 // (real-valued on R's linear piece), reading the playhead's written tick as R⁻¹, so its steps move as the track's notes
-// do. Identity (no region): exactly the unwarped code (one test per step position). The clip groove G of the playing
-// clip is not part of it (QUESTIONS Q?-GR.10-a: G is lowered into the notes and not in the engine).
+// do. Identity (no region): exactly the unwarped code (one test per step position).
 //
 // ---- Handover (Engine::setNoteStages) ------------------------------------------------------------------------------
 // A chain is built off the audio thread (stages added, buffers sized) and published per slot; the audio thread takes

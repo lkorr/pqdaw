@@ -521,11 +521,12 @@ public:
   std::function<void()> onOpenClip;
 
   // ---- groove regions (GR.8 / GR.11, src/arrangement/groove_strip.h) -----------------------------------------
-  // A non-empty time selection shows a "Groove" chip in the ruler; a click adds groove regions over it (whole periods
-  // from its start, straight nodes; one undo step) for the selected tracks (one region per track; none selected: the
-  // song) and opens the groove strip on them: inline directly above the track's row for one track / group (the rows
-  // below move down), else under the ruler (several tracks: the other rows dimmed). Regions are brackets in the ruler
-  // (the song's and the selected tracks'; a click opens one) and a tint on their target's row.
+  // GR.12: every track has one groove lane; a groove region is a section of one track's lane. A non-empty time
+  // selection shows a "Groove" chip in the ruler; a click adds sections over it (whole periods from its start, straight
+  // nodes; one undo step) for the selected tracks (one section per track, a selected group = it and every track inside
+  // it; no track selected: refused, the reason in the status line) and opens the groove strip on them: inline directly
+  // above the track's row for one track (the rows below move down), else under the ruler (the other rows dimmed).
+  // Sections are brackets in the ruler (the selected tracks'; a click opens one) and a tint on their track's row.
   arrangement::GrooveStrip& grooveStrip() const noexcept { return *groove_; }
   bool grooveStripOpen() const noexcept;
   // The strip's editor lane and its chips (children of this view under the ruler, or of the track list inline).
@@ -534,7 +535,7 @@ public:
   // GR.11: the strip opened, closed or moved: the rows (the inline gap) are laid out again and the strip's widgets go
   // where it is shown (under the ruler, or into the track list above its track's row).
   void grooveStripPlaced();
-  // Device rects (empty: not shown): the chip, a region's bracket (by target, invalid = the song, and start).
+  // Device rects (empty: not shown): the chip, a section's bracket (by track and start).
   ui::Rect grooveChipRect() const;
   ui::Rect grooveBracketRect(doc::TrackId target, Ticks start) const;
   // Device position of the open region's node (index into its groove's nodes) in the cycle starting at cycleStart.

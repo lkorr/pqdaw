@@ -1,7 +1,9 @@
-// GR.7: the piano roll's Groove lane (docs/plans/GR.md "GR.7"), driven through the real window dispatch: the lane
-// header's V / C / G selector, a node drag (the pattern, one undo step, snapping, Shift, clamping, Esc, any cycle), the
-// swing fader, Commit (the notes written where they play), a note drag on a grooved clip (lands on the written grid;
-// untouched notes keep their stored ticks), the grid drawn as played; the golden.
+// GR.7 / GR.12: the piano roll's Groove lane (docs/plans/GR.md "GR.7", "Round 3"), driven through the real window
+// dispatch. The lane edits the clip TRACK's groove under the clip (one section of the track's groove lane): the lane
+// header's V / C / G selector, the straight draft stored by the first warp (a section over the clip's extent), a node
+// drag (the pattern, one undo step, snapping, Shift, clamping, Esc, any cycle), the swing fader, Reset (the section
+// deleted), a note drag under a groove (lands on the written grid; untouched notes keep their stored ticks), a section
+// that starts elsewhere edited in place, the grid drawn as played; the golden.
 
 #include <doctest/doctest.h>
 
@@ -30,14 +32,27 @@ struct GrooveRoll : Roll {
     d.tree().layoutNow();
     REQUIRE(view->laneMode() == roll::LaneMode::Groove);
   }
-  const doc::Groove& groove() const { return clip().groove; }
-  void setGroove(const doc::Groove& g) {
-    auto e = doc::ops::setClipGroove(*ctx.doc(), ref, g);
+  const std::vector<doc::GrooveRegion>& sections() const { return ctx.doc()->timeline->grooveRegions; }
+  // The clip track's section under the clip (the fixture's clip: [0, 4 bars)); null: the track is straight there.
+  const doc::GrooveRegion* section() const {
+    for (const doc::GrooveRegion& s : sections())
+      if (s.target == ref.track && s.range.start < 4 * kTicksPerWhole) return &s;
+    return nullptr;
+  }
+  // Its groove (period 0: none stored).
+  doc::Groove groove() const { return section() ? section()->groove : doc::Groove{}; }
+  void addSection(doc::TrackId target, Ticks a, Ticks b, const doc::Groove& g) {
+    doc::GrooveRegion reg;
+    reg.range = {a, b};
+    reg.groove = g;
+    reg.target = target;
+    auto e = doc::ops::addGrooveRegion(*ctx.doc(), reg);
     REQUIRE(e.ok());
     REQUIRE(ctx.store().dispatch(e->command).ok());
     d.step();
     d.tree().layoutNow();
   }
+  void setGroove(const doc::Groove& g) { addSection(ref.track, 0, 4 * kTicksPerWhole, g); }
   // Swung eighths: the off-beat on the triplet (2/3 of the beat).
   void swungEighths() {
     setGroove(doc::grooveSwing(doc::grooveDivide(kQ, 2), 1.0 / 3.0));
@@ -75,21 +90,38 @@ TEST_CASE("groove lane: the header's V / C / G selector switches the lane; Groov
   r.d.step();
   CHECK(r.view->laneMode() == roll::LaneMode::Velocity);
   CHECK(dynamic_cast<Toggle*>(r.d.find(path("lane-header/modes/mode-velocity")))->on());
-  CHECK(r.clip().groove.period == 0);  // switching edits nothing
+  CHECK(r.sections().empty());  // switching edits nothing
 }
 
 TEST_CASE("groove lane: a node drag edits the pattern in one undo step (snap, Shift, clamp, any cycle, Esc)") {
   GrooveRoll r;
   r.showGroove();
-  REQUIRE(r.groove().period == 0);  // a draft until something warps it
+  REQUIRE(r.section() == nullptr);  // a draft until something warps it
   const size_t h0 = r.history();
-  // The draft's node (beat, two divisions: src = dst = half a beat) in the first cycle, dragged near 2/3 of the beat:
-  // it snaps there.
+  // The draft's node (beat, two divisions: src = dst = half a beat) in the first cycle.
   const Vec2 n0 = r.view->grooveNodePos(0, 0);
   REQUIRE(n0.x > 0.0f);
   CHECK(n0.x == doctest::Approx(r.view->xOfTick(0.5 * kQ)).epsilon(1e-4));
+  // Esc during the draft's first drag: the section the preview stored goes again (no history).
+  REQUIRE(r.d.down(n0));
+  REQUIRE(r.d.move({n0.x + 6.0f, n0.y}));
+  REQUIRE(r.d.move({n0.x + 9.0f, n0.y}));
+  r.d.step();  // a frame: the live preview reaches the document
+  CHECK(r.section() != nullptr);
+  (void)r.d.press("Escape");
+  (void)r.d.up({n0.x + 9.0f, n0.y});
+  r.d.step();
+  CHECK(r.section() == nullptr);
+  CHECK(r.history() == h0);
+  // Dragged near 2/3 of the beat: it snaps there, and the draft is stored as ONE section of the clip's track over the
+  // clip's extent (whole periods from the clip's start).
   r.d.drag(n0, {r.view->xOfTick(2.0 * kQ / 3.0) + 2.0f, n0.y + 3.0f}, 6);
   r.d.step();
+  REQUIRE(r.sections().size() == 1);
+  REQUIRE(r.section() != nullptr);
+  CHECK(r.section()->target == r.ref.track);
+  CHECK(r.section()->range == TickRange{0, 4 * kTicksPerWhole});
+  CHECK(r.section()->warpsAutomation);
   REQUIRE(r.groove().period == kQ);
   REQUIRE(r.groove().nodes.size() == 1);
   CHECK(r.groove().nodes[0].src == kQ / 2);
@@ -131,12 +163,15 @@ TEST_CASE("groove lane: a node drag edits the pattern in one undo step (snap, Sh
   CHECK(r.groove() == before);
   CHECK(r.history() == h0 + 3);
 
-  // Undo takes the drags back one at a time; the first undo of the three restores the draft (no groove).
+  CHECK(r.sections().size() == 1);  // every drag edited the one section in place
+
+  // Undo takes the drags back one at a time; the last of the three restores the draft (no section).
   REQUIRE(r.ctx.store().undo());
   REQUIRE(r.ctx.store().undo());
+  CHECK(r.section() != nullptr);
   REQUIRE(r.ctx.store().undo());
   r.d.step();
-  CHECK(r.groove().period == 0);
+  CHECK(r.sections().empty());
 }
 
 TEST_CASE("groove lane: the swing fader swings the off-beats (one undo step)") {
@@ -162,30 +197,44 @@ TEST_CASE("groove lane: the swing fader swings the off-beats (one undo step)") {
   CHECK(r.view->xOfTick(0.5 * kQ) > r.view->xOfTick(0.0) + 0.5f * kBeat + 1.0f);
 }
 
-TEST_CASE("groove lane: Commit writes the notes where they play and removes the groove") {
+TEST_CASE("groove lane: Reset deletes the track's section (straight again, the notes untouched); there is no Commit") {
   GrooveRoll r;
   const std::vector<doc::NoteId> ids = r.addNotes({Roll::plain(0, kQ / 2, 0), Roll::plain(kQ / 2, kQ / 2, 4), Roll::plain(kQ, kQ / 2, 7)});
-  r.swungEighths();
   r.showGroove();
-  auto* commit = dynamic_cast<Button*>(r.d.find(path("lane-header/groove/commit")));
-  REQUIRE(commit != nullptr);
-  REQUIRE(commit->enabled());
-  const size_t h0 = r.history();
-  r.d.click(mid(r.d.rect(path("lane-header/groove/commit"))));
-  r.d.step();
-  CHECK(r.groove().period == 0);
-  CHECK(r.history() == h0 + 1);
-  CHECK(r.note(ids[0]).start == 0);
-  CHECK(r.note(ids[0]).length == 2 * kQ / 3);
-  CHECK(r.note(ids[1]).start == 2 * kQ / 3);
-  CHECK(r.note(ids[1]).length == kQ / 3);
-  CHECK(r.note(ids[2]).start == kQ);
-  CHECK(r.note(ids[2]).length == 2 * kQ / 3);
+  CHECK(r.d.find(path("lane-header/groove/commit")) == nullptr);  // GR.12: no clip groove to bake
+  auto* reset = dynamic_cast<Button*>(r.d.find(path("lane-header/groove/reset")));
+  REQUIRE(reset != nullptr);
+  CHECK_FALSE(reset->enabled());  // a draft: nothing stored
+  r.swungEighths();
   r.d.tree().layoutNow();
-  CHECK_FALSE(commit->enabled());  // nothing left to commit
+  REQUIRE(reset->enabled());
+  CHECK(r.view->grooved());
+  CHECK(r.view->playedOf(0.5 * kQ) == doctest::Approx(2.0 * kQ / 3.0));
+  const size_t h0 = r.history();
+  r.d.click(mid(r.d.rect(path("lane-header/groove/reset"))));
+  r.d.step();
+  r.d.tree().layoutNow();
+  CHECK(r.sections().empty());
+  CHECK(r.history() == h0 + 1);
+  CHECK_FALSE(r.view->grooved());
+  CHECK(r.view->playedOf(0.5 * kQ) == doctest::Approx(0.5 * kQ));
+  CHECK_FALSE(reset->enabled());
+  // The notes were never touched (the groove moved where they play, not what is written).
+  CHECK(r.note(ids[0]).start == 0);
+  CHECK(r.note(ids[1]).start == kQ / 2);
+  CHECK(r.note(ids[1]).length == kQ / 2);
+  CHECK(r.note(ids[2]).start == kQ);
+  // The lane is a draft again with the section's period and divisions: its node on the straight off-beat.
+  const Vec2 n0 = r.view->grooveNodePos(0, 0);
+  CHECK(n0.x == doctest::Approx(r.view->xOfTick(0.5 * kQ)).epsilon(1e-4));
+  // One undo brings the section back.
+  REQUIRE(r.ctx.store().undo());
+  r.d.step();
+  REQUIRE(r.section() != nullptr);
+  CHECK(r.groove().nodes[0].dst == 2 * kQ / 3);
 }
 
-TEST_CASE("groove lane: a note dragged on a grooved clip lands on the written grid; untouched notes keep their ticks") {
+TEST_CASE("groove lane: a note dragged under the track's groove lands on the written grid; untouched notes keep their ticks") {
   GrooveRoll r;
   const std::vector<doc::NoteId> ids = r.addNotes({Roll::plain(0, kQ / 2, 0), Roll::plain(3 * kQ / 2, kQ / 2, 4)});
   r.swungEighths();
@@ -213,33 +262,19 @@ TEST_CASE("groove lane: a note dragged on a grooved clip lands on the written gr
   CHECK(r.groove().nodes.size() == 1);  // the groove untouched
 }
 
-TEST_CASE("groove lane: a groove region on the clip's track draws the clip as played through it (badge; nearest target)") {
+TEST_CASE("groove lane: a section that starts elsewhere on the clip's track is drawn as played and edited in place") {
   GrooveRoll r;
-  CHECK_FALSE(r.view->regionGrooved());
-  CHECK(r.view->regionBadgeRect().empty());
+  CHECK_FALSE(r.view->grooved());
   const doc::TrackId track = r.ref.track;
-  auto add = [&](doc::TrackId target, Ticks a, Ticks b, const doc::Groove& g) {
-    doc::GrooveRegion reg;
-    reg.range = {a, b};
-    reg.groove = g;
-    reg.target = target;
-    auto e = doc::ops::addGrooveRegion(*r.ctx.doc(), reg);
-    REQUIRE(e.ok());
-    REQUIRE(r.ctx.store().dispatch(e->command).ok());
-    r.d.step();
-    r.d.tree().layoutNow();
-  };
-  const doc::Groove swung = doc::grooveSwing(doc::grooveDivide(kQ, 2), 1.0 / 3.0);   // off-beat at 2/3
-  const doc::Groove dragged = doc::grooveSwing(doc::grooveDivide(kQ, 2), -0.5);      // off-beat at 1/4
-  // A song region over the clip's second bar: the off-beats there play at 2/3 of their beats; the first bar is straight.
-  add({}, kTicksPerWhole, 2 * kTicksPerWhole, swung);
-  CHECK(r.view->regionGrooved());
-  CHECK_FALSE(r.view->regionBadgeRect().empty());
+  const double W = static_cast<double>(kTicksPerWhole);
+  const doc::Groove swung = doc::grooveSwing(doc::grooveDivide(kQ, 2), 1.0 / 3.0);  // off-beat at 2/3
+  // A section over the clip's second bar: the off-beats there play at 2/3 of their beats; the first bar is straight.
+  r.addSection(track, kTicksPerWhole, 2 * kTicksPerWhole, swung);
+  CHECK(r.view->grooved());
   CHECK(r.view->playedOf(0.5 * kQ) == doctest::Approx(0.5 * kQ));
-  CHECK(r.view->playedOf(static_cast<double>(kTicksPerWhole) + 0.5 * kQ) == doctest::Approx(static_cast<double>(kTicksPerWhole) + 2.0 * kQ / 3.0));
-  CHECK(r.view->xOfTick(static_cast<double>(kTicksPerWhole) + 0.5 * kQ) ==
-        doctest::Approx(r.view->xOfTick(static_cast<double>(kTicksPerWhole)) + 2.0f / 3.0f * kBeat).epsilon(1e-3));
-  // The clip moved a beat later: its content meets the region a beat earlier (the first pass's shift).
+  CHECK(r.view->playedOf(W + 0.5 * kQ) == doctest::Approx(W + 2.0 * kQ / 3.0));
+  CHECK(r.view->xOfTick(W + 0.5 * kQ) == doctest::Approx(r.view->xOfTick(W) + 2.0f / 3.0f * kBeat).epsilon(1e-3));
+  // The clip moved a beat later: its content meets the section a beat earlier (the first pass's shift).
   {
     const std::vector<doc::ClipRef> clips{r.ref};
     auto e = doc::ops::moveClipsBy(*r.ctx.doc(), r.ctx.store().ids(), clips, kQ);
@@ -253,27 +288,43 @@ TEST_CASE("groove lane: a groove region on the clip's track draws the clip as pl
     REQUIRE(r.ctx.store().undo());
     r.d.step();
   }
-  // A region on the track itself over the same bar wins over the song's (nearest target).
-  add(track, kTicksPerWhole, 2 * kTicksPerWhole, dragged);
-  CHECK(r.view->playedOf(static_cast<double>(kTicksPerWhole) + 0.5 * kQ) == doctest::Approx(static_cast<double>(kTicksPerWhole) + 0.25 * kQ));
-  // Composed after the clip's own groove: the clip swings its off-beats to 2/3, the track region maps 2/3 of a beat on.
-  r.swungEighths();
-  const double inBar2 = static_cast<double>(kTicksPerWhole) + 0.5 * kQ;
-  const double viaClip = static_cast<double>(kTicksPerWhole) + 2.0 * kQ / 3.0;  // G
-  // R on (1/2 → 1/4): 2/3 of a beat lies on the piece from (1/2, 1/4) to (1, 1): 1/4 + (2/3 − 1/2) · (3/4) / (1/2).
-  const double want = static_cast<double>(kTicksPerWhole) + (0.25 + (2.0 / 3.0 - 0.5) * 1.5) * kQ;
-  CHECK(r.view->playedOf(inBar2) == doctest::Approx(want).epsilon(1e-6));
-  (void)viaClip;
-  // Deleting the regions: straight again (the clip's groove only), no badge.
-  for (doc::TrackId t : {track, doc::TrackId{}}) {
-    auto e = doc::ops::deleteGrooveRegion(*r.ctx.doc(), t, kTicksPerWhole);
-    REQUIRE(e.ok());
-    REQUIRE(r.ctx.store().dispatch(e->command).ok());
-  }
+  // The Groove lane shows THAT section (its cycles over the second bar only) and edits it in place: a node dragged in
+  // its first cycle (Shift: free) to a quarter of the beat; the section keeps its range, no second one appears.
+  r.showGroove();
+  const Vec2 n = r.view->grooveNodePos(kTicksPerWhole, 0);
+  REQUIRE(n.x > 0.0f);
+  CHECK(n.x == doctest::Approx(r.view->xOfTick(W + 0.5 * kQ)).epsilon(1e-4));
+  const size_t h0 = r.history();
+  r.d.drag(n, {r.view->xOfTick(W) + 0.25f * kBeat, n.y}, 6, mod::kShift);
+  r.d.step();
+  REQUIRE(r.sections().size() == 1);
+  CHECK(r.section()->range == TickRange{kTicksPerWhole, 2 * kTicksPerWhole});
+  CHECK(std::abs(static_cast<double>(r.groove().nodes.at(0).dst) - 0.25 * static_cast<double>(kQ)) < 0.02 * static_cast<double>(kQ));
+  CHECK(r.history() == h0 + 1);
+  CHECK(r.view->playedOf(0.5 * kQ) == doctest::Approx(0.5 * kQ));  // the first bar still straight
+  // A bar-long period: the same start, one whole bar (the same length in whole periods).
+  auto* period = dynamic_cast<Dropdown*>(r.d.find(path("lane-header/groove/period")));
+  REQUIRE(period != nullptr);
+  REQUIRE(period->onChange);
+  period->onChange(1);  // Bar
+  r.d.step();
+  REQUIRE(r.sections().size() == 1);
+  CHECK(r.section()->range == TickRange{kTicksPerWhole, 2 * kTicksPerWhole});
+  CHECK(r.groove().period == 4 * kQ);
+  // A section on ANOTHER track does not reach this clip (every track has its own groove).
+  auto other = doc::ops::createTrack(*r.ctx.doc(), r.ctx.store().ids(), doc::TrackKind::Midi, {}, "Other", doc::Colour{0x5FA8D8});
+  REQUIRE(other.ok());
+  REQUIRE(r.ctx.store().dispatch(other->command).ok());
+  r.addSection(other->tracks.at(0), 0, kTicksPerWhole, swung);
+  CHECK(r.view->playedOf(0.5 * kQ) == doctest::Approx(0.5 * kQ));
+  // Deleting the track's section: straight again.
+  auto e = doc::ops::deleteGrooveRegion(*r.ctx.doc(), track, kTicksPerWhole);
+  REQUIRE(e.ok());
+  REQUIRE(r.ctx.store().dispatch(e->command).ok());
   r.d.step();
   r.d.tree().layoutNow();
-  CHECK_FALSE(r.view->regionGrooved());
-  CHECK(r.view->playedOf(inBar2) == doctest::Approx(viaClip));
+  CHECK_FALSE(r.view->grooved());
+  CHECK(r.view->playedOf(W + 0.5 * kQ) == doctest::Approx(W + 0.5 * kQ));
 }
 
 TEST_CASE("render: piano roll Groove lane (pianoroll-groove) matches the golden image") { checkGolden("pianoroll-groove"); }

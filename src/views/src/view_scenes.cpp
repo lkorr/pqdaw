@@ -1437,8 +1437,12 @@ Status setupPianoRollGroove(Shell& shell) {
   doc::Groove g = doc::grooveSwing(doc::grooveDivide(kTicksPerWhole, 8), 1.0 / 3.0);
   g.nodes[3].dst += kPpq / 8;  // beat 3, a 32nd late
   g.amount = 0.8f;
-  if (!runEdit(store, doc::ops::setClipGroove(*store.current(), sc->clip, g)))
-    return Error{ErrorCode::Unknown, "pianoroll-groove: setClipGroove", {}};
+  doc::GrooveRegion section;  // GR.12: the clip track's groove over the clip's two bars
+  section.range = {0, 2 * kTicksPerWhole};
+  section.groove = g;
+  section.target = sc->clip.track;
+  if (!runEdit(store, doc::ops::addGrooveRegion(*store.current(), section)))
+    return Error{ErrorCode::Unknown, "pianoroll-groove: addGrooveRegion", {}};
   sc->view->setLaneMode(roll::LaneMode::Groove);
   shell.tree().layoutNow();
   return Ok{};
