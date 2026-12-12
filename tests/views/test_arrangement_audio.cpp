@@ -922,6 +922,40 @@ TEST_CASE("arrangement audio (SX.3): a warped clip's waveform follows its warp m
   CHECK(bent > 1000.0);  // the markers moved the audio (the one-slope mapping was off by this much)
 }
 
+TEST_CASE("arrangement audio (GR.9): a clip under a groove region is drawn as played (the source at R^-1 of each song tick)") {
+  Fixture f;
+  const doc::ClipRef beat = f.clip("Drums", 0);
+  auto run = [&](const doc::ops::EditResult& e) {
+    REQUIRE(e.ok());
+    REQUIRE(f.ctx.store().dispatch(e->command).ok());
+  };
+  run(doc::ops::setAudioClipWarp(*f.ctx.doc(), std::span<const doc::ClipRef>(&beat, 1), doc::AudioWarp::RePitch, 120.0));
+  doc::GrooveRegion r;  // the song's: 8th swing (the written eighth plays at 2/3 of the beat)
+  r.range = {0, 64 * kPpq};
+  r.groove.period = kPpq;
+  r.groove.nodes = {{kPpq / 2, kPpq * 2 / 3}};
+  run(doc::ops::addGrooveRegion(*f.ctx.doc(), r));
+  f.d.step();
+  const doc::AudioClip& c = f.get(beat);
+  const doc::SampleRef* s = doc::findSample(*f.ctx.doc(), c.sample);
+  REQUIRE(s != nullptr);
+  double moved = 0.0;
+  int checked = 0;
+  for (int k = 0; k < 200; ++k) {
+    const double t = static_cast<double>(c.start) + static_cast<double>(c.length) * (k + 0.5) / 200.0;
+    const double P = static_cast<double>(kPpq), c0 = std::floor(t / P) * P, u = t - c0;
+    const double x = u < 2.0 * P / 3.0 ? c0 + u * 0.75 : c0 + P / 2.0 + (u - 2.0 * P / 3.0) * 1.5;  // R^-1(t)
+    if (x < static_cast<double>(c.start) || x >= static_cast<double>(c.start + c.length)) continue;
+    const double want = doc::warpFrameAt(c, s->rate, static_cast<double>(c.contentStart) + (x - static_cast<double>(c.start)));
+    CAPTURE(t);
+    CHECK(f.arr->audioDrawnFrameAt(beat, t) == doctest::Approx(want).epsilon(1e-9));
+    moved = std::max(moved, std::abs(want - doc::warpFrameAt(c, s->rate, static_cast<double>(c.contentStart) + (t - static_cast<double>(c.start)))));
+    ++checked;
+  }
+  CHECK(checked > 150);
+  CHECK(moved > 1000.0);  // the region moved the drawn audio
+}
+
 // ---- WF.1: zoom to the samples ---------------------------------------------------------------------------------------
 
 TEST_CASE("audio clip view (WF.1, real dispatch): the wheel zooms about the pointer down to single samples (the body gives "

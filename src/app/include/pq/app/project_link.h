@@ -1465,6 +1465,10 @@ private:
   doc::RegionWarps regionWarps_;
   std::vector<doc::GrooveRegion> regionList_;
   std::vector<uint32_t> regionTree_;
+  // GR.9: bumped whenever refreshRegionWarps changes regionWarps_ (publishSequences and publishAudio each compare it
+  // with the generation they last published, so either may refresh first).
+  uint64_t regionGen_ = 0, seqRegionGen_ = 0, audioRegionGen_ = 0;
+  std::vector<uint64_t> audioWarpKey_;  // GR.9: (slot, range) of the audio slots published with a region warp
   const void* tempoTimeline_ = nullptr;
   views::ViewContext* ctx_ = nullptr;
   views::ViewContext::Subscription sub_;

@@ -6,6 +6,11 @@
 //   warp/tones          Tones, 30 ms grains (aligned: the WSOLA search per grain plus two sinc reads per frame)
 //   warp/texture        Texture, 30 ms grains, Flux 40 (two straight copies per frame)
 //   warp/repitch markers  Re-Pitch through 16 warp markers (reference: the M5 path, segment splits)
+// GR.9 (audio_sequence.h "Region warp"): the same clip with and without a groove region (16th swing, the second 16th
+// at 2/3 of the eighth, over the whole clip: a warp knot every 3000 song samples on average):
+//   warp/off | warp/off region            Off at the file's speed (rate 1: straight copies; region: per-cell pieces)
+//   warp/repitch | warp/repitch region    Re-Pitch, no markers (region: cells cut at the knots, rates 0.75 / 1.5)
+//   warp/beats region, warp/tones region, warp/complex region   (compare warp/beats, warp/tones, warp/complex)
 // T6.5 (docs/plans/M6.md T6.5: Complex ≤ 3 %, Complex Pro ≤ 5 % per stereo voice):
 //   warp/complex        Complex, no transpose (the vocoder, its output copied)
 //   warp/complex +3 st  the same transposed (the vocoder runs 1.19× as many frames, then the sinc resampler)
@@ -86,7 +91,7 @@ struct Source {
 };
 
 std::unique_ptr<e::AudioSequenceImage> image(pq::dsp::AudioWarp warp, double ratio, bool markers, const Source& src,
-                                            uint32_t clips) {
+                                            uint32_t clips, bool region = false) {
   auto tempo = pq::TempoMap::create(std::vector<pq::TempoPoint>{{0, 97.0, pq::TempoCurve::Step}});
   std::vector<e::AudioTrackDesc> tracks(clips);
   for (uint32_t k = 0; k < clips; ++k) {
@@ -99,6 +104,7 @@ std::unique_ptr<e::AudioSequenceImage> image(pq::dsp::AudioWarp warp, double rat
     d.stretch.pitchRatio = ratio;
     d.stretch.flux = warp == pq::dsp::AudioWarp::Texture ? 40.0f : 0.0f;
     d.stretch.seed = 1 + k;
+    d.speed = kSr;  // (Off)
     if (markers)
       for (int q = 0; q < 16; ++q)
         d.segments.push_back({pq::kPpq * 5 * q, d.framesPerTick * pq::kPpq * 5 * q * (1.0 + 0.002 * q), d.framesPerTick * (0.9 + 0.02 * (q % 7))});
@@ -106,6 +112,11 @@ std::unique_ptr<e::AudioSequenceImage> image(pq::dsp::AudioWarp warp, double rat
   }
   e::AudioBuildOptions o;
   o.sampleRate = kSr;
+  if (region) {  // GR.9: 16th swing over the clip
+    const pq::WarpCycleId cy = o.warps.addCycle(pq::kPpq / 2, std::vector<pq::WarpNode>{{pq::kPpq / 4, pq::kPpq / 3}});
+    const pq::WarpRange r = o.warps.addWarp(std::vector<pq::WarpPiece>{{cy, 0, pq::kPpq * 90, 0}});
+    for (e::AudioTrackDesc& t : tracks) t.warp = r;
+  }
   auto img = e::AudioSequenceImage::build(tracks, std::vector<e::ClipSample>{src.sample}, tempo.value(), o);
   return std::move(img.value());
 }
@@ -152,10 +163,11 @@ void startBench(pq::bench::Context& c, uint32_t clips) {
   c.record(pq::bench::summarize(std::move(worst)), "us/block", clips == 1 ? "1 voice" : "4 voices");
 }
 
-void voiceBench(pq::bench::Context& c, pq::dsp::AudioWarp warp, double ratio, bool markers, uint32_t channels = 2) {
+void voiceBench(pq::bench::Context& c, pq::dsp::AudioWarp warp, double ratio, bool markers, uint32_t channels = 2,
+                bool region = false) {
   static Source stereo(2), mono(1);
   const Source& src = channels == 1 ? mono : stereo;
-  const auto img = image(warp, ratio, markers, src, 1);
+  const auto img = image(warp, ratio, markers, src, 1, region);
   e::ClipPlayerConfig pc;
   pc.slots = 1;
   pc.maxBlockFrames = kBlock;
@@ -349,6 +361,13 @@ void addWarpBenches(pq::bench::Runner& runner) {
   runner.add("warp/complex +3 st", [](pq::bench::Context& c) { voiceBench(c, pq::dsp::AudioWarp::Complex, std::exp2(3.0 / 12.0), false); });
   runner.add("warp/complexPro", [](pq::bench::Context& c) { voiceBench(c, pq::dsp::AudioWarp::ComplexPro, std::exp2(3.0 / 12.0), false); });
   runner.add("warp/complex mono", [](pq::bench::Context& c) { voiceBench(c, pq::dsp::AudioWarp::Complex, 1.0, false, 1); });
+  runner.add("warp/off", [](pq::bench::Context& c) { voiceBench(c, pq::dsp::AudioWarp::Off, 1.0, false); });
+  runner.add("warp/off region", [](pq::bench::Context& c) { voiceBench(c, pq::dsp::AudioWarp::Off, 1.0, false, 2, true); });
+  runner.add("warp/repitch", [](pq::bench::Context& c) { voiceBench(c, pq::dsp::AudioWarp::RePitch, 1.0, false); });
+  runner.add("warp/repitch region", [](pq::bench::Context& c) { voiceBench(c, pq::dsp::AudioWarp::RePitch, 1.0, false, 2, true); });
+  runner.add("warp/beats region", [](pq::bench::Context& c) { voiceBench(c, pq::dsp::AudioWarp::Beats, 1.0, false, 2, true); });
+  runner.add("warp/tones region", [](pq::bench::Context& c) { voiceBench(c, pq::dsp::AudioWarp::Tones, 1.0, false, 2, true); });
+  runner.add("warp/complex region", [](pq::bench::Context& c) { voiceBench(c, pq::dsp::AudioWarp::Complex, 1.0, false, 2, true); });
   runner.add("warp/complex start", [](pq::bench::Context& c) {
     startBench(c, 1);
     startBench(c, 4);

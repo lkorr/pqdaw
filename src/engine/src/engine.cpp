@@ -305,7 +305,7 @@ void Engine::onSlot(void* slot, int64_t sampleTime, uint32_t frames, EventBuffer
     }
   }
   e.live_->emit(s.slot, sampleTime, frames, merge);  // T6.4: live notes routed to this slot
-  if (cur != nullptr) e.runStages(*cur, sampleTime, frames, out);
+  if (cur != nullptr) e.runStages(*cur, s.slot, sampleTime, frames, out);
   if (EventProbe* pr = e.probes_[s.slot].load(std::memory_order_relaxed)) e.probe(*pr, out.list(), sampleTime);  // AP.7
 }
 
@@ -327,10 +327,10 @@ void Engine::setEventProbe(uint32_t slot, EventProbe* probe) {  // AP.7: non-RT
   if (slot < cfg_.maxSlots) probes_[slot].store(probe, std::memory_order_relaxed);
 }
 
-void Engine::runStages(NoteStageChain& chain, int64_t sampleTime, uint32_t frames, EventBuffer& out) noexcept {  // RT-safe
+void Engine::runStages(NoteStageChain& chain, uint32_t slot, int64_t sampleTime, uint32_t frames, EventBuffer& out) noexcept {  // RT-safe
   // AP.1: the block's clock as segments: the timeline's song runs, Free between them (stopped, counting in).
   ClockSegment segs[2 * Timeline::kMaxRuns + 1];
-  NoteStageBlock b = timelineStageBlock(*timeline_, sampleTime, frames, cfg_.sampleRate, segs);  // AP.8a L9: shared
+  NoteStageBlock b = timelineStageBlock(*timeline_, slot, sampleTime, frames, cfg_.sampleRate, segs);  // AP.8a L9: shared
   if (program_ != nullptr) {
     b.params = program_->projectParamsView();
     b.mods = program_->busValuesView();  // AP.2b: cables into note-device params, one block late

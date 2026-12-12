@@ -57,6 +57,7 @@ struct Harness {
   e::EventBuffer out{4096};
   std::vector<e::ClockSegment> segs;
   uint64_t rtViolations = 0;  // inside ArpCore::process (AP.3)
+  pq::TimeWarp warp;          // GR.10: the slot's region warp (identity: none)
 
   std::vector<Ev> run(e::ArpCore& arp, const e::ArpParams& p, std::vector<Ev> in, const Transport& tr, int64_t total,
                       uint32_t block) {
@@ -96,6 +97,7 @@ struct Harness {
       b.clock.bpm = 120.0;
       b.clock.segments = segs.data();
       b.clock.numSegments = static_cast<uint32_t>(segs.size());
+      b.clock.warp = warp;
       out.clear();
       rtViolations += pq::alloc_trap::countRtViolations([&] { arp.process(p, b, inBuf.list(), out); });
       for (uint32_t i = 0; i < out.size(); ++i) res.push_back({T + out.list().events[i].frame, out.list().events[i]});
@@ -1997,4 +1999,95 @@ TEST_CASE("arp (AP.4, AR.3): Pulse and the Cycle as runtime params (ArpStage::ma
   for (int64_t k = 0; k < 12; ++k) b12.push_back(96000 + 8000 * k);
   CHECK(by.at(800.0f) == a);
   CHECK(by.at(1200.0f) == b12);
+}
+
+// ---- GR.10: the arpeggiator on warped time (note_stage.h "Clock") ----------------------------------------------------
+
+namespace {
+
+// 16th swing over [0, 16 beats): in every eighth the second sixteenth plays at 2/3 of the eighth.
+struct Swing16 {
+  pq::WarpPool pool;
+  pq::WarpRange range;
+  Swing16() {
+    const pq::WarpCycleId cy = pool.addCycle(pq::kPpq / 2, std::vector<pq::WarpNode>{{pq::kPpq / 4, pq::kPpq / 3}});
+    range = pool.addWarp(std::vector<pq::WarpPiece>{{cy, 0, 16 * pq::kPpq, 0}});
+  }
+  pq::TimeWarp view() const { return pool.view(range); }
+};
+
+// Step k of a 1/16 arp at 120 BPM under Swing16: even steps on the grid, odd ones 2000 samples late (8000 after the
+// eighth instead of 6000).
+int64_t swungSixteenth(int64_t k) { return (k & 1) == 0 ? k * kSixteenth : (k - 1) * kSixteenth + 8000; }
+
+}  // namespace
+
+TEST_CASE("arp (GR.10): a 1/16 arp under a 16th-swing region lands on swung 16ths, at any block size; RtScope") {
+  const Swing16 sw;
+  std::vector<std::vector<Ev>> runs;
+  for (const uint32_t block : {32u, 64u, 512u, 37u}) {
+    CAPTURE(block);
+    e::ArpCore arp;
+    Harness h;
+    h.warp = sw.view();
+    e::ArpParams p;
+    p.rate = {true, 1, 16, 1, 1, 50.0f};
+    Transport tr;
+    tr.playing = true;
+    const auto out = ons(h.run(arp, p, {{0, on(1, 440.0f)}}, tr, 48000 * 4, block));
+    REQUIRE(out.size() >= 30);
+    for (size_t k = 0; k < out.size(); ++k) {
+      CAPTURE(k);
+      CHECK(out[k].t == swungSixteenth(static_cast<int64_t>(k)));
+    }
+    CHECK(h.rtViolations == 0);
+    runs.push_back(out);
+  }
+  for (size_t i = 1; i < runs.size(); ++i) {
+    REQUIRE(runs[i].size() == runs[0].size());
+    for (size_t k = 0; k < runs[0].size(); ++k) CHECK(runs[i][k].t == runs[0][k].t);
+  }
+  // Past the region's end the grid is straight again (beat 16 = 192000 samples on).
+  e::ArpCore arp;
+  Harness h;
+  h.warp = sw.view();
+  e::ArpParams p;
+  p.rate = {true, 1, 16, 1, 1, 50.0f};
+  Transport tr;
+  tr.playing = true;
+  tr.startPos = 16 * 24000 - 3 * kSixteenth;  // three sixteenths before the end (a locate into the region: R⁻¹ seeks)
+  const auto out = ons(h.run(arp, p, {{0, on(1, 440.0f)}}, tr, 48000, 64));
+  REQUIRE(out.size() >= 8);
+  // The note-on sounds at once (between steps 60 and 61: as step 60), then written steps 61, 62, 63, 64, ...
+  CHECK(out[0].t == 0);
+  for (size_t k = 1; k < out.size(); ++k) {
+    CAPTURE(k);
+    const int64_t step = 60 + static_cast<int64_t>(k);
+    const int64_t song = step < 64 ? swungSixteenth(step) : step * kSixteenth;
+    CHECK(out[k].t == song - tr.startPos);
+  }
+}
+
+TEST_CASE("arp (GR.10): an identity warp (and a region that does not reach the steps) changes no event") {
+  pq::WarpPool pool;
+  const pq::WarpCycleId cy = pool.addCycle(pq::kPpq / 2, std::vector<pq::WarpNode>{{pq::kPpq / 4, pq::kPpq / 3}});
+  const pq::WarpRange later = pool.addWarp(std::vector<pq::WarpPiece>{{cy, 64 * pq::kPpq, 72 * pq::kPpq, 0}});
+  auto runWith = [&](pq::TimeWarp w) {
+    e::ArpCore arp;
+    Harness h;
+    h.warp = w;
+    e::ArpParams p;
+    p.rate = {true, 1, 8, 3, 2, 70.0f};
+    p.style = e::ArpStyle::UpDown;
+    Transport tr;
+    tr.playing = true;
+    return h.run(arp, p, {{0, on(1, 440.0f)}, {0, on(2, 550.0f)}, {100, on(3, 660.0f)}}, tr, 48000 * 3, 64);
+  };
+  const auto a = runWith({}), b = runWith(pool.view(later));
+  REQUIRE(a.size() == b.size());
+  for (size_t i = 0; i < a.size(); ++i) {
+    CHECK(a[i].t == b[i].t);
+    CHECK(a[i].ev.noteId == b[i].ev.noteId);
+    CHECK(a[i].ev.hz == b[i].ev.hz);
+  }
 }

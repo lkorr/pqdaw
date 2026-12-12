@@ -520,3 +520,54 @@ TEST_CASE("GR.6 note stage render: a song groove region plays offline as in play
   CHECK(first < 16100);
   flattenRoundTrip(r, true);
 }
+
+// GR.10: the arpeggiator makes its grid on written ticks and plays them through the track's region warp R (note_stage.h
+// "Clock"): a 1/16 arp under a 16th-swing region plays swung sixteenths, in playback and in the offline render alike,
+// and Flatten (which stores R⁻¹) round-trips. The clip groove G of the playing clip is not applied to the arp's grid
+// (QUESTIONS Q?-GR.10-a): an arp from a grooved clip follows R only.
+namespace {
+
+std::vector<SampleTime> stageOnsets(const app::TrackNoteRender& off, SampleTime until) {
+  std::vector<SampleTime> v;
+  for (const engine::TimedNoteEvent& e : off.events.output)
+    if (e.e.kind == engine::NoteEventKind::NoteOn && engine::isStageNoteId(e.e.noteId) && e.song >= 0 && e.song < until)
+      v.push_back(e.song);
+  std::sort(v.begin(), v.end());
+  v.erase(std::unique(v.begin(), v.end()), v.end());
+  return v;
+}
+
+Groove sixteenthSwing() { return grooveSwing(grooveDivide(kQ / 2, 2), 1.0 / 3.0); }  // the 2nd 16th at 2/3 of the 8th
+
+// Step k of a 1/16 arp at 120 BPM: straight k · 6000; swung, odd steps at 8000 after their eighth.
+SampleTime sixteenth(int64_t k, bool swung) { return swung && (k & 1) != 0 ? (k - 1) * 6000 + 8000 : k * 6000; }
+
+}  // namespace
+
+TEST_CASE("GR.10 note stage render: a 1/16 arp under a 16th-swing region plays swung 16ths (engine == offline); Flatten round-trips") {
+  Rig r;
+  REQUIRE(r.store.dispatch(SetGrooveRegions{{GrooveRegion{{0, 8 * kQ}, sixteenthSwing(), {}}}}).ok());
+  checkConfig(r);  // the engine's events == the offline render's
+  const std::vector<SampleTime> on = stageOnsets(offline(r), barsSamples(2));
+  REQUIRE(on.size() == 32);
+  for (size_t k = 0; k < on.size(); ++k) {
+    CAPTURE(k);
+    CHECK(on[k] == sixteenth(static_cast<int64_t>(k), true));
+  }
+  flattenRoundTrip(r, true);
+}
+
+TEST_CASE("GR.10 note stage render: an arp from a grooved clip follows the region warp only (the clip groove moves its source notes)") {
+  Rig r({7, 0, 4}, 8 * kQ, 0);
+  r.edit(ops::setClipGroove(r.doc(), ClipRef{r.track, r.clip}, grooveSwing(grooveDivide(kQ, 2), 1.0 / 3.0)));
+  {
+    const std::vector<SampleTime> on = stageOnsets(offline(r), barsSamples(2));
+    REQUIRE(on.size() == 32);
+    for (size_t k = 0; k < on.size(); ++k) CHECK(on[k] == sixteenth(static_cast<int64_t>(k), false));
+  }
+  REQUIRE(r.store.dispatch(SetGrooveRegions{{GrooveRegion{{0, 8 * kQ}, sixteenthSwing(), {}}}}).ok());
+  checkConfig(r);
+  const std::vector<SampleTime> on = stageOnsets(offline(r), barsSamples(2));
+  REQUIRE(on.size() == 32);
+  for (size_t k = 0; k < on.size(); ++k) CHECK(on[k] == sixteenth(static_cast<int64_t>(k), true));
+}

@@ -4930,3 +4930,28 @@ chosen tracks, also for range edits like Delete Time); (b) a separate "add track
 Choice: (a), as Live does (a Ctrl-click on a header extends the time selection to that track). Plain clicks still clear it.
 Also: changing the selection while the strip is open does not move its regions (they were made for the selection at
 the chip click; Delete and redo from a new selection to move them).
+
+## Q?-GR.9-a · Audio under a region: one mechanism, and what is drawn / rendered as written
+Context: GR.9 asks that a region warp R move audio clips like notes, the stretch modes by composing R into the clip's
+warp law per clip pass.
+Options: (a) compose R into each pass's WarpLaw at build (one law per pass: looped clips unrolled, RePitch / Off still
+need their own path); (b) substitute R⁻¹ where every mode turns a song sample into a clip offset (repitchOffset,
+sampleAtOffset): RePitch rate, Off position, Beats slice entries, grain centres and Complex's φ(s) all follow from it,
+loops fold after R⁻¹ (each pass reads its own part of R), the source law stays content → source.
+Choice: (b) — one substitution for every mode, nothing unrolled, the stretch engines keep pitch because they read the
+source at the clip's pitch rate whatever the law. Reversible: only audio_sequence.cpp's offset functions.
+Also: clip WAV export and the FZ.4 render edits render the written clip (rendering them warped would warp twice when
+the result plays under the same region); the audio clip view shows the written clip (the arrangement draws as played);
+a clip whose content R reads from before its start or after its end (a region cycle across the clip edge) plays that
+content but the arrangement draws it empty there.
+
+## Q?-GR.10-a · The arp on warped time: region warp only, not the playing clip's groove
+Context: GR.10 asks that note-stage step times go through R composed after the clip groove G of the playing clip pass
+"when that is cheap to get (else R only, with a Q)".
+Options: (a) R only: StageClock carries the slot's region warp (already in the timeline's TrackClock); (b) R ∘ G: G is
+lowered into the notes (GR.3, zero RT cost) and exists nowhere in the engine — the SequenceImage would have to carry
+every clip's groove table and the timeline hand the stages the playing pass (shift, bounds) per block, plus the
+composition at every step.
+Choice: (a). An arp fed by a grooved clip swings its source notes' onsets but grids its own steps straight (tests pin
+it: test_note_stage_render.cpp "GR.10 … grooved clip"); a region over it swings the steps. (b) is additive later (a
+groove range per ClipDesc in the same pool, the pass in StageClock) if the user wants clip grooves to drive arps.

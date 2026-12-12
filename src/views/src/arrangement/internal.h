@@ -15,11 +15,13 @@
 
 #include "pq/core/clip_envelope.h"
 #include "pq/core/clip_time.h"
+#include "pq/core/time_warp.h"
 #include "pq/document/audio_clip.h"
 #include "pq/document/clip_time.h"
 #include "pq/document/edit_ops.h"
 #include "pq/document/model.h"
 #include "pq/document/note_bend.h"
+#include "pq/document/region_groove.h"
 #include "pq/tuning/tuning.h"
 #include "pq/ui/text.h"
 #include "pq/ui/theme.h"
@@ -181,6 +183,10 @@ struct AudioLayout {
   double startSec = 0.0;            // Off: tau(start)
   bool constantTempo = true;        // one tempo over the whole song (an Off or rendered clip is one linear piece)
   uint64_t renderKey = 0;           // SX.4: views::clipRenderKey (0: drawn from the source: Off, Re-Pitch)
+  // GR.9: the track's groove region warp R (identity: none; Model::audioLayout sets it): the clip is drawn as played
+  // (forEachPlayedPiece). warpGen: the Model's region compile it came from (a recompile rebuilds the layout and tile).
+  TimeWarp warp;
+  uint64_t warpGen = 0;
   uint64_t lastUsed = 0;
   AudioTile tile;
 };
@@ -307,6 +313,42 @@ void forEachRenderedPiece(const doc::AudioClip& c, const AudioLayout& L, const T
   for (double xa = std::floor(xFrom / kStep) * kStep; xa < xTo; xa += kStep) {
     const double a = std::max(xa, xFrom), b = std::min(xa + kStep, xTo);
     f(AudioPiece{a, b, at(a), at(b), false});
+  }
+}
+
+// GR.9: the clip-local PLAYED window [xFrom, xTo) through the layout's region warp R (audio_sequence.h "Region warp":
+// the clip offset at song tick y is R⁻¹(y) − start): inner(wa, wb, g) is called once per linear piece of R over the
+// window with that piece's clip-local WRITTEN window, and g maps each AudioPiece the inner walk emits back to played px
+// before calling f (linear on the piece, so pieces stay linear). Identity: inner(xFrom, xTo, f) alone. A written window
+// that leaves the clip's own span (R reads before its start) is clamped by the inner walk (drawn empty there).
+template <class Inner, class F>
+void forEachPlayedPiece(const doc::AudioClip& c, const AudioLayout& L, double k, double xFrom, double xTo, Inner&& inner, F&& f) {
+  if (L.warp.identity()) {
+    inner(xFrom, xTo, f);
+    return;
+  }
+  xFrom = std::max(0.0, xFrom);
+  xTo = std::min(static_cast<double>(c.length) * k, xTo);
+  if (!(xTo > xFrom) || !(k > 0.0)) return;
+  const auto start = static_cast<double>(c.start);
+  WarpCursor cur;
+  double ya = start + xFrom / k;
+  const double yb = start + xTo / k;
+  while (ya < yb) {
+    const WarpSegment g = L.warp.segmentAtY(static_cast<Ticks>(std::floor(ya)), cur);
+    const double ye = g.yEnd == kNoWarpKnot ? yb : std::min(yb, static_cast<double>(g.yEnd));
+    if (!(ye > ya)) break;
+    const double s = static_cast<double>(g.dx) / static_cast<double>(g.dy);
+    auto written = [&](double y) { return (static_cast<double>(g.x0) + (y - static_cast<double>(g.y0)) * s - start) * k; };
+    const double wa = written(ya), wb = written(ye), pa = (ya - start) * k, pb = (ye - start) * k;
+    const double m = (pb - pa) / (wb - wa);
+    inner(wa, wb, [&](const AudioPiece& p) {
+      AudioPiece q = p;
+      q.xa = pa + (p.xa - wa) * m;
+      q.xb = pa + (p.xb - wa) * m;
+      f(q);
+    });
+    ya = ye;
   }
 }
 
@@ -484,6 +526,14 @@ private:
   std::unordered_map<uint32_t, ClipIndex> takeIndex_;            // T6.10: by raw take lane id
   std::unordered_map<const doc::NoteClip*, Preview> previews_;
   std::unordered_map<const doc::AudioClip*, AudioLayout> audio_;  // T5.6
+  // GR.9: the project's region warps for the layouts (AudioLayout::warp), recompiled when the region list or the track
+  // tree changes (as ProjectLink's); regionGen_ counts the compiles.
+  void refreshRegionWarps();
+  doc::RegionWarps regionWarps_;
+  const doc::Project* regionProject_ = nullptr;
+  std::vector<doc::GrooveRegion> regionList_;
+  std::vector<uint32_t> regionTree_;
+  uint64_t regionGen_ = 0;
   uint64_t paintSerial_ = 0;
   uint32_t budgetLeft_ = 0;
   bool unlimited_ = true;

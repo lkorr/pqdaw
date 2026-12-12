@@ -17,7 +17,7 @@ uint32_t timelineSegments(std::span<const TransportRun> runs, uint32_t frames, C
   return n;
 }
 
-NoteStageBlock timelineStageBlock(const Timeline& tl, int64_t time, uint32_t frames, double sampleRate,
+NoteStageBlock timelineStageBlock(const Timeline& tl, uint32_t track, int64_t time, uint32_t frames, double sampleRate,
                                   ClockSegment* segs) noexcept {  // RT-safe
   NoteStageBlock b;
   b.time = time;
@@ -30,6 +30,7 @@ NoteStageBlock timelineStageBlock(const Timeline& tl, int64_t time, uint32_t fra
   b.clock.segments = segs;
   b.clock.numSegments = timelineSegments(tl.runs(), frames, segs);
   b.clock.remapped = tl.tempoRemapped();  // AP.8a (M3)
+  b.clock.warp = tl.noteWarp(track);       // GR.10
   return b;
 }
 
@@ -90,7 +91,7 @@ Result<NoteStageRender> renderNoteStages(std::unique_ptr<SequenceImage> sequence
     const std::span<const TransportRun> runs = tl.runs();
     append(r.input, chain.input().list(), runs);
     // As Engine::runStages (the same setup).
-    NoteStageBlock b = timelineStageBlock(tl, time, n, config.sampleRate, segs);
+    NoteStageBlock b = timelineStageBlock(tl, 0, time, n, config.sampleRate, segs);
     b.params = params;
     out.clear();
     (void)chain.run(b, out);

@@ -1790,3 +1790,288 @@ TEST_CASE("BL: a looped Beats clip plays every loop pass like the first (level, 
     }
   }
 }
+
+// ---- GR.9: audio clips under groove regions (audio_sequence.h "Region warp") -----------------------------------------
+
+namespace {
+
+// A region warp over [begin, end) repeating one cycle of `period` with one node written `src` → played `dst`.
+struct Region {
+  pq::WarpPool pool;
+  pq::WarpRange range;
+};
+Region region(Ticks begin, Ticks end, Ticks period, Ticks src, Ticks dst, double amount = 1.0) {
+  Region r;
+  const pq::WarpCycleId cy = r.pool.addCycle(period, std::vector<pq::WarpNode>{{src, dst}}, amount);
+  r.range = r.pool.addWarp(std::vector<pq::WarpPiece>{{cy, begin, end, begin}});
+  return r;
+}
+// The same map computed directly (cycles from 0): the written tick played at song tick y, and back.
+double regionInv(double y, Ticks period, Ticks src, Ticks dst) {
+  const double P = static_cast<double>(period), c0 = std::floor(y / P) * P, u = y - c0;
+  const double s = static_cast<double>(src), d = static_cast<double>(dst);
+  return u < d ? c0 + u * s / d : c0 + s + (u - d) * (P - s) / (P - d);
+}
+double regionFwd(double x, Ticks period, Ticks src, Ticks dst) {
+  const double P = static_cast<double>(period), c0 = std::floor(x / P) * P, u = x - c0;
+  const double s = static_cast<double>(src), d = static_cast<double>(dst);
+  return u < s ? c0 + u * d / s : c0 + d + (u - s) * (P - d) / (P - s);
+}
+
+std::unique_ptr<e::AudioSequenceImage> buildWarped(const Rig& rig, std::vector<e::AudioTrackDesc> slots, std::vector<e::ClipSample> samples,
+                                                   const pq::WarpPool& warps) {
+  e::AudioBuildOptions o;
+  o.sampleRate = rig.cfg.sampleRate;
+  o.warps = warps;
+  auto r = e::AudioSequenceImage::build(slots, std::move(samples), rig.map, o);
+  REQUIRE_MESSAGE(r.ok(), (r.ok() ? "" : r.error().message));
+  return std::move(r.value());
+}
+
+e::ClipSample sine64(int64_t frames) {
+  return makeSample(frames, 1, [](uint32_t, int64_t i) { return static_cast<float>(std::sin(2.0 * std::numbers::pi * static_cast<double>(i) / 64.0)); });
+}
+
+// The worst phase error (source frames) of a render of a period-64 sine against the law (source frames from s0),
+// over 256-sample windows on one linear piece of the law. *windows: how many were fitted.
+double worstPhase(const std::vector<float>& out, const std::vector<double>& law, SampleTime s0, SampleTime from, SampleTime to, int* windows) {
+  constexpr double P = 64.0;
+  double worst = 0.0;
+  *windows = 0;
+  for (SampleTime w = from; w + 256 < to; w += 1000) {
+    const double fA = law[static_cast<size_t>(w - s0)], fB = law[static_cast<size_t>(w - s0 + 255)];
+    const double rate = (fB - fA) / 255.0;
+    if (std::abs(rate - (law[static_cast<size_t>(w - s0 + 1)] - fA)) > 1e-6) continue;  // a kink inside
+    const double omega = 2.0 * std::numbers::pi * rate / P;
+    double sc = 0, ss = 0, cc = 0, cs = 0, s2 = 0;
+    for (int i = 0; i < 256; ++i) {
+      const double y = out[static_cast<size_t>(w + i)], co = std::cos(omega * i), si = std::sin(omega * i);
+      sc += y * co, ss += y * si, cc += co * co, s2 += si * si, cs += co * si;
+    }
+    const double det = cc * s2 - cs * cs;
+    const double a = (sc * s2 - ss * cs) / det, b = (ss * cc - sc * cs) / det;
+    double err = std::fmod(std::atan2(a, b) / (2.0 * std::numbers::pi) * P - std::fmod(fA, P) + 10.0 * P, P);
+    if (err > P / 2) err -= P;
+    worst = std::max(worst, std::abs(err));
+    ++*windows;
+  }
+  return worst;
+}
+
+size_t diffCount(const std::vector<float>& a, const std::vector<float>& b) {
+  if (a.size() != b.size()) return std::max(a.size(), b.size());
+  size_t d = 0;
+  for (size_t k = 0; k < a.size(); ++k) d += a[k] != b[k] ? 1u : 0u;
+  return d;
+}
+
+// Slots 0 and 1 (left channel each) over `frames`, block by block.
+std::vector<float> renderTwo(Rig& rig, SampleTime frames, std::vector<float>* second) {
+  std::vector<float> l;
+  for (SampleTime done = 0; done < frames;) {
+    const auto n = static_cast<uint32_t>(std::min<SampleTime>(rig.cfg.maxBlockFrames, frames - done));
+    rig.tl->process(rig.time, n);
+    rig.time += n;
+    const float* const* chans = rig.tl->clipPlayer().channels();
+    l.insert(l.end(), chans[0], chans[0] + n);
+    second->insert(second->end(), chans[e::kClipChannels], chans[e::kClipChannels] + n);
+    done += n;
+  }
+  return l;
+}
+
+}  // namespace
+
+TEST_CASE("GR.9: Re-Pitch under a swing region reads R^-1 (rate 0.75 / 1.5 on the stretched / compressed parts), sample-exact") {
+  Rig rig(64);
+  rig.tempo({{0, 120.0, pq::TempoCurve::Step}});
+  const e::AudioClipDesc c = warped(pq::dsp::AudioWarp::RePitch, 1, 0, kPpq * 8, 120.0);  // rate 1 unwarped
+  const Region sw = region(0, kPpq * 8, kPpq, kPpq / 2, kPpq * 2 / 3);  // 8th swing: the eighth at 2/3 of the beat
+  auto img = buildWarped(rig, {{1, {c}, sw.range}}, {sine64(300000)}, sw.pool);
+  const e::AudioSequenceImage::Clip& ic = img->clips(0)[0];
+  REQUIRE(ic.warped);
+  // The law: W(R^-1(y(s))) with R^-1 computed independently.
+  std::vector<double> law;
+  double lawErr = 0.0;
+  for (SampleTime s = ic.bodyStart; s < ic.bodyEnd; ++s) {
+    law.push_back(*img->sourceFrame(ic, s));
+    const double want = regionInv(rig.map.samplesToTicks(s, kSr), kPpq, kPpq / 2, kPpq * 2 / 3) * c.framesPerTick;
+    lawErr = std::max(lawErr, std::abs(law.back() - want));
+  }
+  CHECK(lawErr < 1e-6);
+  // The rate on each part of beat 3 (pitch follows it, as Re-Pitch does for tempo).
+  const SampleTime b3 = rig.map.ticksToSamples(kPpq * 3 + kPpq / 12, kSr);
+  CHECK((law[static_cast<size_t>(b3 + 1000)] - law[static_cast<size_t>(b3)]) / 1000.0 == doctest::Approx(0.75).epsilon(1e-9));
+  const SampleTime b3b = rig.map.ticksToSamples(kPpq * 3 + kPpq * 3 / 4, kSr);
+  CHECK((law[static_cast<size_t>(b3b + 1000)] - law[static_cast<size_t>(b3b)]) / 1000.0 == doctest::Approx(1.5).epsilon(1e-9));
+  // R maps the written eighths: the frame at the played offbeat is the written offbeat's.
+  CHECK(law[static_cast<size_t>(rig.map.ticksToSamples(kPpq * 3 + kPpq * 2 / 3, kSr))] ==
+        doctest::Approx(static_cast<double>(kPpq * 3 + kPpq / 2) * c.framesPerTick).epsilon(1e-12));
+  const SampleTime s0 = ic.bodyStart, s1 = ic.bodyEnd;
+  REQUIRE(rig.tl->publishAudio(std::move(img)).ok());
+  rig.play(0);
+  const std::vector<float> out = rig.render(static_cast<uint64_t>(s1));
+  int windows = 0;
+  const double worst = worstPhase(out, law, s0, s0 + 512, s1 - 512, &windows);
+  MESSAGE("Re-Pitch under swing: worst source position error ", worst, " frames over ", windows, " windows");
+  CHECK(windows > 100);
+  CHECK(worst < 0.01);
+}
+
+TEST_CASE("GR.9: Beats under a swing region puts each written hit at R(written) within 1 ms (grid and transient slices)") {
+  const e::ClipSample loop = makeSample(kHitFrames * kHits, 1, [](uint32_t, int64_t i) { return drum(i); });
+  std::vector<float> src(static_cast<size_t>(kHitFrames * kHits));
+  for (size_t i = 0; i < src.size(); ++i) src[i] = drum(static_cast<int64_t>(i));
+  const float* ch = src.data();
+  const std::vector<double> onsets = pq::media::detectTransients(&ch, 1, static_cast<int64_t>(src.size()), 48000);
+  REQUIRE(onsets.size() == static_cast<size_t>(kHits));
+  const Region sw = region(0, kPpq * 8, kPpq, kPpq / 2, kPpq * 2 / 3);
+  for (const Ticks gran : {kPpq / 4, Ticks{0}}) {
+    CAPTURE(gran);
+    Rig rig(256);
+    rig.tempo({{0, 120.0, pq::TempoCurve::Step}});  // the source's tempo: only the region moves the hits
+    e::AudioClipDesc c = warped(pq::dsp::AudioWarp::Beats, 1, 0, kPpq * 8, 120.0);
+    c.stretch.granulation = gran;
+    c.transients = onsets;
+    REQUIRE(rig.tl->publishAudio(buildWarped(rig, {{1, {c}, sw.range}}, {loop}, sw.pool)).ok());
+    rig.play(0);
+    const std::vector<float> out = rig.render(static_cast<uint64_t>(rig.map.ticksToSamples(kPpq * 8, kSr)));
+    double worst = 0.0;
+    for (int h = 0; h < kHits; ++h) {
+      const Ticks written = static_cast<Ticks>(h) * kPpq / 2;
+      const auto played = static_cast<Ticks>(std::llround(regionFwd(static_cast<double>(written), kPpq, kPpq / 2, kPpq * 2 / 3)));
+      const SampleTime expected = rig.map.ticksToSamples(played, kSr);
+      const double off = std::abs(static_cast<double>(hitNear(out, expected, src, static_cast<int64_t>(h) * kHitFrames)));
+      if (off > 48.0) MESSAGE("hit ", h, ": ", off, " samples from ", expected);
+      worst = std::max(worst, off);
+    }
+    MESSAGE("Beats under swing: worst hit offset ", worst / 48.0, " ms");
+    CHECK(worst <= 48.0);
+  }
+}
+
+TEST_CASE("GR.9: a looped Re-Pitch clip and an Off clip under a region: each pass reads its own part of R, every block size") {
+  // A 2-beat cycle: the first beat stretched to 1.5 beats, the second squeezed into 0.5; the clip starts half a beat in
+  // and loops one beat of content, so consecutive passes sit under different parts of R.
+  constexpr Ticks P = kPpq * 2, S = kPpq, D = kPpq * 3 / 2;
+  const Region rg = region(0, kPpq * 8, P, S, D);
+  e::AudioClipDesc rp = warped(pq::dsp::AudioWarp::RePitch, 1, kPpq / 2, kPpq * 6, 120.0);
+  rp.contentStart = kPpq / 4;
+  rp.loop = {true, 0, kPpq};
+  e::AudioClipDesc off;
+  off.id = 2;
+  off.warp = pq::dsp::AudioWarp::Off;
+  off.start = kPpq / 2;
+  off.length = kPpq * 6;
+  off.speed = 48000.0;
+  off.contentStartFrame = 20000.0;  // (R^-1 reads before the clip start at first: frames stay positive)
+  std::vector<std::vector<float>> renders;
+  for (const uint32_t block : {64u, 1000u}) {
+    CAPTURE(block);
+    Rig rig(block);
+    rig.tempo({{0, 120.0, pq::TempoCurve::Step}});
+    auto img = buildWarped(rig, {{1, {rp}, rg.range}, {2, {off}, rg.range}}, {sine64(400000)}, rg.pool);
+    const e::AudioSequenceImage::Clip& a = img->clips(0)[0];
+    const e::AudioSequenceImage::Clip& b = img->clips(1)[0];
+    REQUIRE(a.warped);
+    REQUIRE(b.warped);
+    std::vector<double> offLaw;
+    double errA = 0.0, errB = 0.0;
+    const double spt = rig.map.ticksToSamplesF(kPpq, kSr) / static_cast<double>(kPpq);
+    for (SampleTime s = a.bodyStart; s < a.bodyEnd; ++s) {
+      const double x = regionInv(rig.map.samplesToTicks(s, kSr), P, S, D);
+      double p = static_cast<double>(rp.contentStart) + x - static_cast<double>(rp.start);
+      if (p >= static_cast<double>(kPpq)) p = std::fmod(p - static_cast<double>(kPpq), static_cast<double>(kPpq));
+      if (std::abs(p) > 1e-6 && std::abs(p - static_cast<double>(kPpq)) > 1e-6)  // (not on a wrap)
+        errA = std::max(errA, std::abs(*img->sourceFrame(a, s) - p * rp.framesPerTick));
+      const double fOff = *img->sourceFrame(b, s);
+      offLaw.push_back(fOff);
+      errB = std::max(errB, std::abs(fOff - (20000.0 + x * spt - static_cast<double>(b.bodyStart))));
+    }
+    CHECK(errA < 1e-6);
+    CHECK(errB < 1e-6);
+    const SampleTime s0 = b.bodyStart;
+    REQUIRE(rig.tl->publishAudio(std::move(img)).ok());
+    rig.play(0);
+    std::vector<float> second;
+    std::vector<float> first = renderTwo(rig, rig.map.ticksToSamples(kPpq * 7, kSr), &second);
+    // The Off clip sounds its law (the sine's phase) on every piece of R.
+    int windows = 0;
+    const double worst = worstPhase(second, offLaw, s0, s0 + 512, s0 + static_cast<SampleTime>(offLaw.size()) - 512, &windows);
+    MESSAGE("Off under a region: worst source position error ", worst, " frames over ", windows, " windows");
+    CHECK(windows > 50);
+    CHECK(worst < 0.01);
+    double peak = 0.0;
+    for (float v : first) peak = std::max(peak, static_cast<double>(std::abs(v)));
+    CHECK(peak > 0.5);
+    first.insert(first.end(), second.begin(), second.end());
+    renders.push_back(std::move(first));
+  }
+  CHECK(diffCount(renders[0], renders[1]) == 0);
+}
+
+TEST_CASE("GR.9: every mode under a region renders bit-identically across blocks; a region away from the clips changes no bit") {
+  const e::ClipSample s = makeSample(400000, 2, busy);
+  const std::vector<e::AudioClipDesc> all = everyMode();
+  const Region sw = region(0, kEveryModeEnd + kPpq, kPpq, kPpq / 2, kPpq * 2 / 3);
+  const Region far = region(kEveryModeEnd + 4 * kPpq, kEveryModeEnd + 8 * kPpq, kPpq, kPpq / 2, kPpq * 2 / 3);
+  auto renderWith = [&](uint32_t block, const Region* r) {
+    Rig rig(block);
+    rig.tempo({{0, 100.0, pq::TempoCurve::Linear}, {kEveryModeEnd, 150.0, pq::TempoCurve::Step}});
+    auto img = r != nullptr ? buildWarped(rig, {{1, all, r->range}}, {s}, r->pool) : rig.build({{1, all}}, {s});
+    for (const e::AudioSequenceImage::Clip& c : img->clips(0)) CHECK(c.warped == (r == &sw));
+    REQUIRE(rig.tl->publishAudio(std::move(img)).ok());
+    rig.play(0);
+    std::vector<float> r2;
+    std::vector<float> l = rig.render(static_cast<uint64_t>(rig.map.ticksToSamples(kEveryModeEnd, kSr)), 0, 0, &r2);
+    l.insert(l.end(), r2.begin(), r2.end());
+    return l;
+  };
+  const std::vector<float> plain = renderWith(64, nullptr);
+  CHECK(diffCount(plain, renderWith(64, &far)) == 0);
+  const std::vector<float> w64 = renderWith(64, &sw), w1000 = renderWith(1000, &sw);
+  CHECK(diffCount(w64, w1000) == 0);
+  CHECK(diffCount(w64, plain) > 0);
+  double peak = 0.0;
+  for (float v : w64) peak = std::max(peak, static_cast<double>(std::abs(v)));
+  CHECK(peak > 0.2);
+}
+
+TEST_CASE("rt: every warp mode under a region (and swaps between regions) allocates nothing") {
+  REQUIRE(pq::alloc_trap::installed());
+  Rig rig(64);
+  rig.tempo({{0, 120.0, pq::TempoCurve::Linear}, {kPpq * 10, 90.0, pq::TempoCurve::Step}});
+  const e::ClipSample res = makeSample(400000, 2, busy);
+  std::vector<e::AudioClipDesc> a = everyMode();
+  e::AudioClipDesc off;
+  off.id = 50;
+  off.warp = pq::dsp::AudioWarp::Off;
+  off.start = kPpq * 23;
+  off.length = kPpq * 4;
+  off.speed = 52000.0;
+  a.push_back(off);
+  const Region r1 = region(0, kPpq * 30, kPpq, kPpq / 2, kPpq * 2 / 3);
+  const Region r2 = region(0, kPpq * 30, kPpq, kPpq / 2, kPpq * 2 / 3, 0.5);
+  auto img1 = buildWarped(rig, {{1, a, r1.range}}, {res}, r1.pool);
+  auto img2 = buildWarped(rig, {{1, a, r2.range}}, {res}, r2.pool);  // another region: the voices are handed over
+  for (auto& c : a) c.gain = 0.7f;
+  auto img3 = buildWarped(rig, {{1, a, r2.range}}, {res}, r2.pool);  // the same region: kept
+  rig.play(0);
+  REQUIRE(rig.tl->publishAudio(std::move(img1)).ok());
+  (void)rig.render(64);
+  uint64_t violations = 0;
+  for (int round = 0; round < 3; ++round) {
+    violations += pq::alloc_trap::countRtViolations([&] {
+      for (int k = 0; k < 3000; ++k) {
+        rig.tl->process(rig.time, 64);
+        rig.time += 64;
+      }
+    });
+    if (round == 0) REQUIRE(rig.tl->publishAudio(std::move(img2)).ok());
+    if (round == 1) REQUIRE(rig.tl->publishAudio(std::move(img3)).ok());
+  }
+  CHECK(violations == 0);
+  const e::ClipPlayerStats& st = rig.tl->clipPlayer().stats();
+  CHECK(st.grains > 0);
+  CHECK(st.slicePasses > 0);
+}

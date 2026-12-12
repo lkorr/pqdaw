@@ -167,6 +167,47 @@ TEST_CASE("MT.6 oracle: Complex clips on 8 tracks render bit-identically with th
   fs::remove_all(dir, ec);
 }
 
+// GR.9: audio clips under a song groove region (8th swing over the first 4 bars) through the link: ProjectLink publishes
+// the region warp with the audio image (the render differs from the same project without the region), and the warped
+// clips render bit for bit the same at 1 thread and on 2-thread chaos pools (Re-Pitch: rate per warp piece; Beats:
+// slices at R of their written times; Complex: the vocoder's law through R⁻¹).
+TEST_CASE("GR.9 oracle: audio clips under a groove region render bit-identically on the pool (Re-Pitch, Beats, Complex)") {
+  for (const doc::AudioWarp warp : {doc::AudioWarp::RePitch, doc::AudioWarp::Beats, doc::AudioWarp::Complex}) {
+    CAPTURE(static_cast<int>(warp));
+    const fs::path dir = fs::temp_directory_path() / "pq_gr9_clips";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    std::string err;
+    auto proj = clip_fixture::make(dir, 3, warp, 3.0, &err);
+    REQUIRE_MESSAGE(proj != nullptr, err);
+    const doc::Snapshot plain = proj->store.current();
+    doc::GrooveRegion r;
+    r.range = {0, 16 * kPpq};
+    r.groove.period = kPpq;
+    r.groove.nodes = {{kPpq / 2, kPpq * 2 / 3}};
+    auto e = doc::ops::addGrooveRegion(*proj->store.current(), r);
+    REQUIRE(e.ok());
+    REQUIRE(proj->store.dispatch(e->command).ok());
+    const doc::Snapshot swung = proj->store.current();
+    const Render ref = render(dir, swung, 1, 0, 2.0);
+    REQUIRE(ref.ok);
+    CHECK(ref.parallelBlocks == 0);
+    const Render straight = render(dir, plain, 1, 0, 2.0);
+    CHECK(!same(straight, ref));  // the region moved the audio
+    double rms = 0.0;
+    for (const float x : ref.channels.at(0)) rms += static_cast<double>(x) * x;
+    CHECK(rms > 0.0);
+    for (const uint64_t seed : {uint64_t{7}, uint64_t{3131}}) {
+      CAPTURE(seed);
+      const Render rr = render(dir, swung, 2, seed, 2.0);
+      CHECK(rr.parallelBlocks > 0);
+      CHECK(same(rr, ref));
+    }
+    proj.reset();
+    fs::remove_all(dir, ec);
+  }
+}
+
 // MT.5 (review H2): the JIT images and their runtime helpers on the pool. One chaos seed at 2 threads per fixture.
 TEST_CASE("MT.5 oracle: every project fixture's JIT images render bit-identically on a chaos pool" * doctest::test_suite("slow")) {
   std::vector<fs::path> dirs;

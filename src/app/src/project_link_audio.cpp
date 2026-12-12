@@ -755,6 +755,7 @@ bool ProjectLink::waitForSamples(double timeoutSeconds) {
 }
 
 void ProjectLink::publishAudio(const doc::Project& p, bool force) {
+  (void)refreshRegionWarps(p);  // GR.9: the tracks' region warps (regionGen_ tells whether they changed)
   std::vector<engine::AudioTrackDesc> slots;
   std::vector<engine::ClipSample> samples;
   std::vector<const void*> samplesKey;
@@ -808,6 +809,7 @@ void ProjectLink::publishAudio(const doc::Project& p, bool force) {
     }
     engine::AudioTrackDesc et;
     et.id = t.id.value;
+    et.warp = regionWarps_.notes(t.id);  // GR.9: the track's region warp (audio moves as its notes would)
     et.clips.reserve(e.desc.clips.size());
     for (const doc::AudioClipDesc& d : e.desc.clips) {
       uint32_t si = kNone;
@@ -846,6 +848,12 @@ void ProjectLink::publishAudio(const doc::Project& p, bool force) {
     next.emplace(t.id.value, std::move(e));
   });
   audioCache_ = std::move(next);
+  // GR.9: the slots with a region warp (ranges into regionWarps_'s pool: a recompile republishes them; a region edit
+  // that leaves every audio track straight before and after republishes nothing).
+  std::vector<uint64_t> wkey;
+  for (size_t s = 0; s < slots.size(); ++s)
+    if (slots[s].warp.count != 0) wkey.insert(wkey.end(), {s, slots[s].warp.off, slots[s].warp.count});
+  const bool warpsSame = wkey == audioWarpKey_ && (wkey.empty() || regionGen_ == audioRegionGen_);
   // FZ.2 ("Frozen tracks" in project_link.h): each frozen track's newest render, one clip in a slot of its own; and the
   // renders of tracks unfrozen since, until a compile begun after that has published.
   std::unordered_map<uint32_t, uint32_t> ready;  // track id → slot: the current render is in this image
@@ -940,7 +948,7 @@ void ProjectLink::publishAudio(const doc::Project& p, bool force) {
     if (ctx_ != nullptr) (void)ctx_->pollFreeze();
   };
   std::sort(key.begin(), key.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-  if (!force && sameKey(key, audioKey_) && samplesKey == audioSamplesKey_ && fkey == frozenKey_) {
+  if (!force && warpsSame && sameKey(key, audioKey_) && samplesKey == audioSamplesKey_ && fkey == frozenKey_) {
     frozenReady();
     return;  // nothing an audio track plays changed
   }
@@ -950,6 +958,9 @@ void ProjectLink::publishAudio(const doc::Project& p, bool force) {
   engine::AudioBuildOptions bo;
   bo.sampleRate = cfg_.sampleRate;
   bo.edgeDeclick = cfg_.edgeDeclick;
+  if (!wkey.empty()) bo.warps = regionWarps_.pool();
+  audioWarpKey_ = std::move(wkey);
+  audioRegionGen_ = regionGen_;
   auto img = engine::AudioSequenceImage::build(slots, std::move(samples), p.timeline->tempoMap, bo);
   if (!img.ok()) {
     setError(img.error().message);

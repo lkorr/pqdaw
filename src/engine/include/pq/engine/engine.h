@@ -316,7 +316,7 @@ private:
   static void onClipFinish(void* self) noexcept;
   static void onClipThreads(void* self, uint32_t threads);
   void probe(EventProbe& p, const EventList& l, int64_t sampleTime) noexcept;  // AP.7
-  void runStages(NoteStageChain& chain, int64_t sampleTime, uint32_t frames, EventBuffer& out) noexcept;  // AP.1
+  void runStages(NoteStageChain& chain, uint32_t slot, int64_t sampleTime, uint32_t frames, EventBuffer& out) noexcept;  // AP.1
   static void onAfterUnits(void* self, int64_t sampleTime, uint32_t frames) noexcept;            // RT.2
   static const float* readSource(void* self, uint32_t source, uint16_t channel) noexcept;        // RT.2
   static void onHook(void* self, int64_t sampleTime, uint32_t frames, TransportSnapshot& transport,

@@ -22,6 +22,11 @@
 // stopped or counting in. A loop wrap or a locate shows as a Song segment whose pos does not continue the previous
 // one (unless StageClock::remapped: a tempo edit, AP.8a); a stop as Song → Free. Stages see positions only through this struct (and the tempo map it names), so the
 // same stage runs offline over a clip's notes with segments the caller makes up (AP.7: preview == playback).
+// GR.10: StageClock::warp is the slot's groove region warp R (the timeline track's note warp, timeline.h "Region
+// warp"): a stage that grids on song ticks makes its grid on WRITTEN ticks and plays a written tick u at song tick R(u)
+// (real-valued on R's linear piece), reading the playhead's written tick as R⁻¹, so its steps move as the track's notes
+// do. Identity (no region): exactly the unwarped code (one test per step position). The clip groove G of the playing
+// clip is not part of it (QUESTIONS Q?-GR.10-a: G is lowered into the notes and not in the engine).
 //
 // ---- Handover (Engine::setNoteStages) ------------------------------------------------------------------------------
 // A chain is built off the audio thread (stages added, buffers sized) and published per slot; the audio thread takes
@@ -43,6 +48,7 @@
 #include <vector>
 
 #include "pq/core/time.h"
+#include "pq/core/time_warp.h"
 #include "pq/engine/note_events.h"
 
 namespace pq::engine {
@@ -71,6 +77,9 @@ struct StageClock {
   // AP.8a (review M3): the first segment (a Song one at frame 0) continues the last block's playhead under a new tempo
   // map (Timeline::tempoRemapped): its pos differs from where the last block ended, but it is not a locate.
   bool remapped = false;
+  // GR.10 (see "Clock"): the slot's region warp R, written song ticks → played song ticks (identity: none). A view of
+  // the sequence image's pool, valid for the block.
+  TimeWarp warp;
 };
 
 struct NoteStageBlock {

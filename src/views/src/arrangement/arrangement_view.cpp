@@ -359,7 +359,10 @@ double ArrangementView::audioDrawnFrameAt(const doc::ClipRef& ref, double t) con
   // The piece over a narrow window around t at a fine scale (1 px per tick), interpolated as drawWaveform reads it.
   const double k = 1.0, x = (t - static_cast<double>(c->start)) * k;
   double out = std::nan("");
-  arrangement::forEachAudioPiece(*c, L, *L.tempo, k, x - 0.5, x + 0.5, [&](const arrangement::AudioPiece& p) {
+  // GR.9: as played (through the track's region warp).
+  arrangement::forEachPlayedPiece(*c, L, k, x - 0.5, x + 0.5, [&](double a, double b, auto&& g) {
+    arrangement::forEachAudioPiece(*c, L, *L.tempo, k, a, b, g);
+  }, [&](const arrangement::AudioPiece& p) {
     if (x < p.xa || x >= p.xb || !(p.xb > p.xa)) return;
     const double u = (x - p.xa) / (p.xb - p.xa);
     out = !p.reverse ? p.fa + (p.fb - p.fa) * u : p.fb - (p.fb - p.fa) * u;

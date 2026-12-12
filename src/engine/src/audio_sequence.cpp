@@ -18,6 +18,57 @@ using dsp::toFixed;
 
 Error audioError(std::string m) { return Error{ErrorCode::InvalidArgument, "audio sequence: " + std::move(m), {}}; }
 
+// GR.9: R over a clip's song ticks [y0, y1): whether any piece moves it, the slopes dx/dy of R⁻¹ there (the rate
+// factors the resampler tables must cover) and a key of the moving pieces (a swap keeps a voice on an equal key).
+struct WarpScan {
+  bool warped = false;
+  uint64_t key = 0;
+  double slopeLo = 1.0, slopeHi = 1.0;
+};
+WarpScan scanWarp(const TimeWarp& w, Ticks y0, Ticks y1) {
+  WarpScan r;
+  if (w.identity()) return r;
+  WarpCursor cur;
+  uint64_t h = 1469598103934665603ull;
+  auto mix = [&](Ticks v) {
+    h ^= static_cast<uint64_t>(v);
+    h *= 1099511628211ull;
+  };
+  double lo = 1e300, hi = 0.0;
+  for (Ticks y = y0; y < y1;) {
+    const pq::WarpSegment g = w.segmentAtY(y, cur);
+    const double sl = static_cast<double>(g.dx) / static_cast<double>(g.dy);
+    lo = std::min(lo, sl);
+    hi = std::max(hi, sl);
+    if (!g.identity()) {
+      r.warped = true;
+      mix(g.x0);
+      mix(g.y0);
+      mix(g.dx);
+      mix(g.dy);
+    }
+    if (g.yEnd == kNoWarpKnot || g.yEnd <= y) break;
+    y = g.yEnd;
+  }
+  if (!r.warped) return r;
+  r.key = h | 1u;
+  r.slopeLo = lo;
+  r.slopeHi = hi;
+  return r;
+}
+
+// The resampler stretches a read at rates [lo, hi] can need (with margins), mip levels included (as RePitch's).
+void insertRateRange(std::set<uint32_t>& qs, double lo, double hi) {
+  for (uint32_t q = dsp::sincStretchQ(hi * 1.02); q <= dsp::sincStretchQ(lo * 0.98); ++q) qs.insert(q);
+  // A read at rate r > 2^L may use level L (at r / 2^L in (1, 2] when the sample has the level it wants, above when
+  // it has fewer levels).
+  for (uint32_t L = 1; L <= dsp::mipLevelFor(hi * 1.02, dsp::kMaxMipLevels); ++L) {
+    const double sc = std::ldexp(1.0, -static_cast<int>(L));
+    for (uint32_t q = dsp::sincStretchQ(hi * 1.02 * sc); q <= dsp::sincStretchQ(std::max(lo * 0.98 * sc, 1.0 + 1e-9)); ++q)
+      qs.insert(q);
+  }
+}
+
 }  // namespace
 
 // T6.3: a time-stretch clip's read rate, grains / slices (audio_sequence.h "Beats, Tones, Texture").
@@ -123,11 +174,15 @@ Result<std::unique_ptr<AudioSequenceImage>> AudioSequenceImage::build(std::span<
   img->declick_ = options.edgeDeclick ? static_cast<uint32_t>(std::lround(std::max(options.declickSeconds, 0.0) * sr)) : 0u;
   const SampleTime declick = img->declick_;
   img->samples_ = std::move(samples);
+  img->warps_ = options.warps;  // GR.9 (not changed after this: the clips' views point into it)
   img->slotFirst_.reserve(slots.size() + 1);
   std::set<uint32_t> qs;  // resampler stretches the clips can need
   for (const AudioTrackDesc& tr : slots) {
     img->slotFirst_.push_back(static_cast<uint32_t>(img->clips_.size()));
     const size_t first = img->clips_.size();
+    if (tr.warp.count != 0 && tr.warp.off + tr.warp.count > img->warps_.spanCount())
+      return audioError("slot " + std::to_string(tr.id) + ": warp range outside the warps");
+    const TimeWarp slotWarp = img->warps_.view(tr.warp);
     for (size_t i = 0; i < tr.clips.size(); ++i) {
       const AudioClipDesc& d = tr.clips[i];
       const SampleTime D = d.declick ? declick : 0;  // FZ.2: a clip without edge declicks
@@ -158,6 +213,14 @@ Result<std::unique_ptr<AudioSequenceImage>> AudioSequenceImage::build(std::span<
       c.playStart = c.bodyStart;
       c.playEnd = c.bodyEnd;
       c.gain = d.gain;
+      // GR.9: R over every song tick the clip can play (its crossfades with both neighbours included).
+      const Ticks xNext = i + 1 < tr.clips.size() ? tr.clips[i + 1].crossfadeIn : 0;
+      const WarpScan ws = scanWarp(slotWarp, d.start - d.crossfadeIn - 1, d.start + d.length + xNext + 2);
+      if (ws.warped) {
+        c.region = slotWarp;
+        c.warped = true;
+        c.warpKey = ws.key;
+      }
       // Crossfade with the previous clip (the document keeps one only while the two are adjacent).
       const AudioClipDesc& pd = tr.clips[i > 0 ? i - 1 : 0];
       const Ticks prevEnd = pd.cutEnd != 0 ? pd.cutEnd : pd.start + pd.length;
@@ -207,8 +270,14 @@ Result<std::unique_ptr<AudioSequenceImage>> AudioSequenceImage::build(std::span<
           c.anchor = a;
         }
         c.maxRate = c.peakRate = k;
-        qs.insert(dsp::sincStretchQ(k));
-        for (uint32_t L = 1; L <= dsp::mipLevelFor(k, dsp::kMaxMipLevels); ++L) qs.insert(dsp::sincStretchQ(std::ldexp(k, -static_cast<int>(L))));
+        if (ws.warped) {  // GR.9: the rate scales by R⁻¹'s slopes over the clip
+          c.peakRate = k * ws.slopeHi;
+          c.maxRate = c.peakRate * 1.02;
+          insertRateRange(qs, k * ws.slopeLo, k * ws.slopeHi);
+        } else {
+          qs.insert(dsp::sincStretchQ(k));
+          for (uint32_t L = 1; L <= dsp::mipLevelFor(k, dsp::kMaxMipLevels); ++L) qs.insert(dsp::sincStretchQ(std::ldexp(k, -static_cast<int>(L))));
+        }
       } else {
         c.start = d.start;
         c.length = d.length;
@@ -239,16 +308,11 @@ Result<std::unique_ptr<AudioSequenceImage>> AudioSequenceImage::build(std::span<
             lo = std::min(lo, fptLo * tps);
             hi = std::max(hi, fptHi * tps);
           }
+          lo *= ws.slopeLo;  // GR.9: R⁻¹'s slopes over the clip (1 unwarped)
+          hi *= ws.slopeHi;
           c.maxRate = hi * 1.02;
           c.peakRate = hi;
-          for (uint32_t q = dsp::sincStretchQ(hi * 1.02); q <= dsp::sincStretchQ(lo * 0.98); ++q) qs.insert(q);
-          // A read at rate r > 2^L may use level L (at r / 2^L ∈ (1, 2] when the sample has the level it wants, above
-          // when it has fewer levels).
-          for (uint32_t L = 1; L <= dsp::mipLevelFor(hi * 1.02, dsp::kMaxMipLevels); ++L) {
-            const double sc = std::ldexp(1.0, -static_cast<int>(L));
-            for (uint32_t q = dsp::sincStretchQ(hi * 1.02 * sc); q <= dsp::sincStretchQ(std::max(lo * 0.98 * sc, 1.0 + 1e-9)); ++q)
-              qs.insert(q);
-          }
+          insertRateRange(qs, lo, hi);
         } else {
           stretchClip(*img, c, d, sr, qs);
         }
@@ -286,7 +350,52 @@ Result<std::unique_ptr<AudioSequenceImage>> AudioSequenceImage::build(std::span<
 }
 
 double AudioSequenceImage::repitchOffset(const Clip& c, SampleTime s) const noexcept {  // RT-safe
-  return tempo_.samplesToTicks(s, sr_) - static_cast<double>(c.start);
+  const double y = tempo_.samplesToTicks(s, sr_);
+  return (c.warped ? writtenTick(c, y) : y) - static_cast<double>(c.start);
+}
+
+double AudioSequenceImage::writtenTick(const Clip& c, double y) const noexcept {  // RT-safe
+  if (!c.warped) return y;
+  WarpCursor cur;
+  const pq::WarpSegment g = c.region.segmentAtY(static_cast<Ticks>(std::floor(y)), cur);
+  return static_cast<double>(g.x0) + (y - static_cast<double>(g.y0)) * (static_cast<double>(g.dx) / static_cast<double>(g.dy));
+}
+
+double AudioSequenceImage::playedTick(const Clip& c, double x) const noexcept {  // RT-safe
+  if (!c.warped) return x;
+  WarpCursor cur;
+  // The piece holding floor(x) is the one holding fwd(floor(x)) (fwd is strictly increasing across pieces).
+  const pq::WarpSegment g = c.region.segmentAtY(c.region.fwd(static_cast<Ticks>(std::floor(x)), cur), cur);
+  return static_cast<double>(g.y0) + (x - static_cast<double>(g.x0)) * (static_cast<double>(g.dy) / static_cast<double>(g.dx));
+}
+
+void AudioSequenceImage::warpPieceSamples(const Clip& c, SampleTime t, SampleTime* lo, SampleTime* hi) const noexcept {  // RT-safe
+  constexpr SampleTime kFar = INT64_MAX / 4;
+  *lo = -kFar;
+  *hi = kFar;
+  if (!c.warped) return;
+  const auto yi = static_cast<Ticks>(std::floor(tempo_.samplesToTicks(t, sr_)));
+  WarpCursor cur;
+  const pq::WarpSegment g = c.region.segmentAtY(yi, cur);
+  // The piece's lower end: its y0 inside a span; in a gap between spans, the end of the span before (none: open).
+  const std::span<const WarpSpan> sp = c.region.spans();
+  const auto after = std::upper_bound(sp.begin(), sp.end(), yi, [](Ticks v, const WarpSpan& w) noexcept { return v < w.begin; });
+  bool hasLo = true;
+  Ticks yLo = g.y0;
+  if (after == sp.begin()) hasLo = false;
+  else if (std::prev(after)->end <= yi) yLo = std::prev(after)->end;
+  auto firstSample = [&](Ticks y) { return static_cast<SampleTime>(std::ceil(tempo_.ticksToSamplesF(y, sr_) - 1e-7)); };
+  if (hasLo) *lo = std::min(firstSample(yLo), t);
+  if (g.yEnd != kNoWarpKnot) *hi = std::max(firstSample(g.yEnd), t + 1);
+}
+
+double AudioSequenceImage::offWrittenSample(const Clip& c, SampleTime s) const noexcept {  // RT-safe
+  if (!c.warped) return static_cast<double>(s);
+  const double x = writtenTick(c, tempo_.samplesToTicks(s, sr_));
+  const double t0 = std::floor(x);
+  const auto ti = static_cast<Ticks>(t0);
+  const double f0 = tempo_.ticksToSamplesF(ti, sr_), f1 = tempo_.ticksToSamplesF(ti + 1, sr_);
+  return f0 + (x - t0) * (f1 - f0);
 }
 
 double AudioSequenceImage::contentAt(const Clip& c, SampleTime s) const noexcept {  // RT-safe
@@ -299,7 +408,7 @@ double AudioSequenceImage::warpFrame(const Clip& c, SampleTime s) const noexcept
 }
 
 SampleTime AudioSequenceImage::sampleAtOffset(const Clip& c, double o) const noexcept {  // RT-safe
-  const double x = static_cast<double>(c.start) + o;
+  const double x = playedTick(c, static_cast<double>(c.start) + o);
   const double t0 = std::floor(x);
   const auto ti = static_cast<Ticks>(t0);
   const double f0 = tempo_.ticksToSamplesF(ti, sr_), f1 = tempo_.ticksToSamplesF(ti + 1, sr_);
@@ -309,6 +418,9 @@ SampleTime AudioSequenceImage::sampleAtOffset(const Clip& c, double o) const noe
 std::optional<double> AudioSequenceImage::sourceFrame(const Clip& c, SampleTime s) const {
   if (s < c.playStart || s >= c.playEnd) return std::nullopt;
   if (c.warp == dsp::AudioWarp::Off) {
+    if (c.warped)  // GR.9: the written sample (see offWrittenSample)
+      return (static_cast<double>(c.anchor) + (offWrittenSample(c, s) - static_cast<double>(c.bodyStart)) * static_cast<double>(c.step)) *
+             dsp::k2m32;
     const auto p = static_cast<int64_t>(static_cast<uint64_t>(c.anchor) +
                                         static_cast<uint64_t>(s - c.bodyStart) * static_cast<uint64_t>(c.step));
     return static_cast<double>(p) * dsp::k2m32;

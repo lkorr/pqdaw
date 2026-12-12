@@ -275,17 +275,49 @@ AudioLayout makeAudioLayout(const doc::Project& p, doc::TrackId track, const doc
   return L;
 }
 
+void Model::refreshRegionWarps() {
+  const doc::Project& p = *shown;
+  if (&p == regionProject_) return;
+  regionProject_ = &p;
+  const std::vector<doc::GrooveRegion>& regions = p.timeline->grooveRegions;
+  std::vector<uint32_t> tree;  // the group structure the nearest-target rule reads (ids; 0 closes a group)
+  if (!regions.empty()) {
+    struct Walk {
+      std::vector<uint32_t>& out;
+      void operator()(const std::vector<doc::TrackPtr>& list) {
+        for (const doc::TrackPtr& t : list) {
+          out.push_back(t->id.value);
+          if (t->children.empty()) continue;
+          (*this)(t->children);
+          out.push_back(0);
+        }
+      }
+    } walk{tree};
+    tree.reserve(regionTree_.size());
+    walk(p.tracks);
+    walk(p.returns);
+  }
+  if (regions == regionList_ && tree == regionTree_) return;
+  regionWarps_ = regions.empty() ? doc::RegionWarps{} : doc::RegionWarps(p);
+  regionList_ = regions;
+  regionTree_ = std::move(tree);
+  ++regionGen_;
+}
+
 AudioLayout* Model::cachedAudioLayout(const doc::AudioClip* clip) noexcept {
   const auto it = audio_.find(clip);
-  if (it == audio_.end() || it->second.tempo != &shown->timeline->tempoMap) return nullptr;
+  if (it == audio_.end() || it->second.tempo != &shown->timeline->tempoMap || it->second.warpGen != regionGen_) return nullptr;
   it->second.lastUsed = paintSerial_;
   return &it->second;
 }
 
 AudioLayout& Model::audioLayout(const ArrangementRow& row, const doc::AudioClipPtr& clip) {
+  refreshRegionWarps();
   AudioLayout& L = audio_[clip.get()];
-  if (L.clip != clip || L.tempo != &shown->timeline->tempoMap) {
+  if (L.clip != clip || L.tempo != &shown->timeline->tempoMap || L.warpGen != regionGen_) {
     L = makeAudioLayout(*shown, row.id, clip);  // a reused entry's tile showed another clip: reset with it
+    L.warp = regionWarps_.noteWarp(row.id);  // GR.9 (a take lane's row: no track, identity)
+    L.warpGen = regionGen_;
   }
   L.lastUsed = paintSerial_;
   return L;
@@ -367,6 +399,7 @@ void Model::clear() {
   takeIndex_.clear();
   previews_.clear();
   audio_.clear();
+  regionProject_ = nullptr;  // GR.9 (the warps stay: the next refresh compares the regions)
   cachedNotes_ = 0;
   tunings_.clear();
 }
