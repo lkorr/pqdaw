@@ -208,6 +208,7 @@
 #include "pq/document/devices.h"
 #include "pq/document/lower.h"
 #include "pq/document/model.h"
+#include "pq/document/region_groove.h"
 #include "pq/document/samples.h"
 #include "pq/document/store.h"
 #include "pq/core/tap_ring.h"
@@ -397,6 +398,7 @@ struct LinkStats {
   uint64_t noteTablePosts = 0;      // AP.2b: tuning edits handed to running note chains (no republish)
   uint64_t trackLowerings = 0;     // tracks whose note sequence was lowered again (the per-track cache missed)
   uint64_t clipLowerings = 0;      // T7.16b: clips of those tracks lowered again (the per-clip cache missed)
+  uint64_t regionCompiles = 0;     // GR.6: groove regions compiled into per-track warps (once per region / tree change)
   double sequenceMs = 0.0;         // T7.16b: time in publishSequences (keys, lowering, the image build and publish)
   double lowerMs = 0.0;            // T7.3: time spent in them (notes, curves, JI groups → engine descriptions)
   uint64_t tablesExhausted = 0;    // tunings left without a node table (every Resources::tunings slot in use)
@@ -924,6 +926,8 @@ private:
   void writeLinked(const std::string& key, float value);
   // onlyIfChanged: publish only when a track's description changed (after a tuning param change).
   void publishSequences(const doc::Project& p, bool onlyIfChanged = false);
+  // GR.6: regionWarps_ for `p`, compiled again only when the region list or the track tree changed. True: recompiled.
+  bool refreshRegionWarps(const doc::Project& p);
   void publishLiveRoutes(const doc::Project& p, bool force = false);  // T6.4 (project_link_input.cpp)
   void publishMtsTables(const doc::Project& p, bool force = false);   // VP.11 (project_link_mts.cpp)
   bool armed(const doc::Track& t) const noexcept;  // KB.1: armed by hand, or the auto-armed MIDI track
@@ -1456,6 +1460,11 @@ private:
   std::unordered_map<uint32_t, SeqCacheEntry> seqCache_;  // track id
   std::vector<engine::TrackSequenceDesc> seqDescs_;        // by event slot (T7.16b: published without a copy)
   const doc::Timeline* seqTimeline_ = nullptr;             // the timeline node the sequences were last published with
+  // GR.6: the groove regions compiled (doc::RegionWarps), kept while the region list and the track tree are the same
+  // (regionKey_: the regions, then the tree's ids with a marker per group end).
+  doc::RegionWarps regionWarps_;
+  std::vector<doc::GrooveRegion> regionList_;
+  std::vector<uint32_t> regionTree_;
   const void* tempoTimeline_ = nullptr;
   views::ViewContext* ctx_ = nullptr;
   views::ViewContext::Subscription sub_;

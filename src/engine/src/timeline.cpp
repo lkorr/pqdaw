@@ -1447,14 +1447,7 @@ void Timeline::resolveLaneWarps() noexcept {  // RT-safe; O(lanes · log tracks)
   const bool warps = seq_ != nullptr && seq_->hasAutomationWarps();
   for (uint32_t l = 0; l < n; ++l) {
     TimeWarp w;
-    if (warps) {
-      const uint32_t owner = lanes[l].warpTrack;
-      if (owner == kSongWarpTrack) {
-        w = seq_->songAutomationWarp();
-      } else if (const uint32_t k = seq_->trackIndexOf(owner); k < seq_->numTracks()) {
-        w = seq_->automationWarp(k);
-      }
-    }
+    if (warps) w = seq_->automationWarpOf(lanes[l].warpTrack);  // GR.6: tracks, other lane owners, the song
     laneWarp_[l] = w;
     laneCursor_[l].reset();
     const bool warped = !w.identity();

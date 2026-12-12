@@ -283,13 +283,17 @@ EditResult compRegion(const Project& p, IdSource& ids, TrackId track, LaneId lan
 // the same step. GR.2: an overdub into a grooved clip stores the inverse of what was played (starts, ends, curve
 // points: G⁻¹ of the content tick, clip_groove.h), and `quantize` (> 0: RecordSettings::recordQuantize; the caller
 // leaves an overdubbed pass's starts unsnapped) then snaps each start to the song grid of that many ticks, ON THE
-// WRITTEN TICKS (a swung played note lands on the written grid and plays swung; ends kept). Errors: unknown tracks,
+// WRITTEN TICKS (a swung played note lands on the written grid and plays swung; ends kept). GR.6: before that, every
+// recorded MIDI note (overdub or take: start, end, curve points) goes through the inverse of its track's groove-region
+// warp (region_groove.h: R⁻¹ of the played song tick, then G⁻¹ of the content tick for an overdub), and a take's starts
+// are snapped by `quantize` too, on the written ticks inside its pass (the caller leaves every start unsnapped);
+// recorded automation goes through the inverse of the automation warp its lane follows. Errors: unknown tracks,
 // clips of the wrong kind, invalid note curves, a parameter that cannot have a lane.
 struct RecordedTrack {
   TrackId track;
   std::vector<ClipSlot> passes;
   bool overdub = false;
-  Ticks quantize = 0;  // GR.2: overdub only (see above)
+  Ticks quantize = 0;  // GR.2 / GR.6: record quantize on the written ticks (see above)
 };
 // AR.1 (docs/plans/TU.md "AR.1"): automation written while recording (Automation Arm on), committed in the same "Record"
 // step. One touch of a parameter: its values at song ticks in the order they were set (`samples`: tick, value; ids

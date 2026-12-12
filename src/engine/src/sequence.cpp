@@ -7,6 +7,7 @@
 #include <string>
 
 #include "pq/core/clip_time.h"
+#include "pq/engine/automation.h"  // GR.6: kSongWarpTrack
 
 namespace pq::engine {
 
@@ -154,6 +155,17 @@ Result<std::unique_ptr<SequenceImage>> SequenceImage::build(std::span<const Trac
   }
   std::stable_sort(img->byId_.begin(), img->byId_.end(),
                    [](const auto& a, const auto& b) { return a.first < b.first; });
+  img->laneWarps_.reserve(options.laneWarps.size());
+  for (const LaneOwnerWarp& w : options.laneWarps) {  // GR.6
+    if (!validRange(w.range)) return invalid("lane owner " + std::to_string(w.owner) + ": warp outside the warp pool");
+    const auto t = std::lower_bound(img->byId_.begin(), img->byId_.end(), w.owner,
+                                    [](const auto& x, uint32_t v) { return x.first < v; });
+    if (w.range.count == 0 || (t != img->byId_.end() && t->first == w.owner)) continue;  // a track's own warp wins
+    img->laneWarps_.push_back(w);
+    img->anyAutoWarp_ = true;
+  }
+  std::sort(img->laneWarps_.begin(), img->laneWarps_.end(),
+            [](const LaneOwnerWarp& a, const LaneOwnerWarp& b) { return a.owner < b.owner; });
   img->tracks_.reserve(tracks.size());
   img->clips_.reserve(totalClips);
   img->notes_.reserve(totalNotes);
@@ -308,6 +320,14 @@ uint32_t SequenceImage::trackIndexOf(uint32_t id) const noexcept {  // RT-safe
   const auto it = std::lower_bound(byId_.begin(), byId_.end(), id,
                                    [](const std::pair<uint32_t, uint32_t>& p, uint32_t v) noexcept { return p.first < v; });
   return it != byId_.end() && it->first == id ? it->second : numTracks();
+}
+
+TimeWarp SequenceImage::automationWarpOf(uint32_t owner) const noexcept {  // RT-safe
+  if (owner == kSongWarpTrack) return songAutomationWarp();
+  if (const uint32_t k = trackIndexOf(owner); k < numTracks()) return automationWarp(k);
+  const auto it = std::lower_bound(laneWarps_.begin(), laneWarps_.end(), owner,
+                                   [](const LaneOwnerWarp& w, uint32_t v) noexcept { return w.owner < v; });
+  return it != laneWarps_.end() && it->owner == owner ? warps_.view(it->range) : TimeWarp{};
 }
 
 const SequenceImage::Note* SequenceImage::findOccurrence(uint32_t track, uint32_t noteId, Ticks on,

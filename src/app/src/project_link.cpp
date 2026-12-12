@@ -1215,9 +1215,26 @@ void ProjectLink::publishSequences(const doc::Project& p, bool onlyIfChanged) {
       if (ctx_ != nullptr) ctx_->setStatus(m);
     }
   }
+  // GR.6: the groove regions' per-track warps (compiled once per region / tree change; every slot's ranges set again,
+  // cached descriptions included: the ranges name the current pool).
+  const bool warpsChanged = refreshRegionWarps(p);
+  changed |= warpsChanged;
   if (onlyIfChanged && !changed) return;  // e.g. a tuning param that only the tuning nodes follow
   engine::SequenceBuildOptions so;
   so.seed = cfg_.chanceSeed;
+  for (size_t s = 0; s < slots; ++s) {
+    engine::TrackSequenceDesc& d = seqDescs_[s];
+    const bool live = s < used.size() && used[s] != 0;
+    d.noteWarp = live ? regionWarps_.notes(doc::TrackId{d.id}) : WarpRange{};
+    d.automationWarp = live ? regionWarps_.automation(doc::TrackId{d.id}) : WarpRange{};
+  }
+  if (!regionWarps_.empty()) {
+    so.warps = regionWarps_.pool();
+    so.songAutomationWarp = regionWarps_.songAutomation();
+    so.laneWarps.reserve(regionWarps_.tracks().size());
+    for (const doc::RegionWarps::TrackWarps& w : regionWarps_.tracks())  // lanes of tracks the image does not play
+      if (w.automation.count != 0) so.laneWarps.push_back({w.track, w.automation});
+  }
   auto img = engine::SequenceImage::build(std::span<const engine::TrackSequenceDesc>(seqDescs_.data(), slots), so);
   if (!img.ok()) {
     setError(img.error().message);
@@ -1225,6 +1242,41 @@ void ProjectLink::publishSequences(const doc::Project& p, bool onlyIfChanged) {
   }
   if (engine_->timeline().publishSequence(std::move(img.value())).ok()) ++stats_.sequencePublishes;
   engine_->wake();
+}
+
+bool ProjectLink::refreshRegionWarps(const doc::Project& p) {
+  const std::vector<doc::GrooveRegion>& regions = p.timeline->grooveRegions;
+  if (regions.empty()) {
+    const bool had = !regionList_.empty();
+    if (had) {
+      regionWarps_ = {};
+      regionList_.clear();
+      regionTree_.clear();
+    }
+    return had;
+  }
+  std::vector<uint32_t> tree;  // the group structure the nearest-target rule reads (ids; 0 closes a group)
+  struct Walk {
+    std::vector<uint32_t>& out;
+    void operator()(const std::vector<doc::TrackPtr>& list) {
+      for (const doc::TrackPtr& t : list) {
+        out.push_back(t->id.value);
+        if (t->children.empty()) continue;
+        (*this)(t->children);
+        out.push_back(0);
+      }
+    }
+  } walk{tree};
+  tree.reserve(regionTree_.size());
+  walk(p.tracks);
+  walk(p.returns);
+  if (p.master) tree.push_back(p.master->id.value);
+  if (regions == regionList_ && tree == regionTree_) return false;
+  regionWarps_ = doc::RegionWarps(p);
+  regionList_ = regions;
+  regionTree_ = std::move(tree);
+  ++stats_.regionCompiles;
+  return true;
 }
 
 // T4.18: the range of a device-kind lane's param: a device param's from the patch the device plays, else the
@@ -1272,6 +1324,8 @@ void ProjectLink::publishAutomation(const doc::Project& p) {
       if (d.tap != nullptr && table < kTuningTables) tapped[table] = 1;
       d.perSample = false;              // every other consumer reads the param (one value per block)
       d.shiftFrames = s < shift.size() ? shift[s] : 0u;  // T6.2
+      // GR.6: the owner whose groove-region automation warp the lane follows (resolved by the sequence image).
+      if (const doc::TrackId owner = doc::laneWarpOwner(t, *lane); owner.valid()) d.warpTrack = owner.value;
       // T4.18: device params, macros, chain volumes / pans and wire amounts are read at block rate like the mixer's
       // (their consumers smooth what moves: `gain` stages, the patches' own smoothing). Values are clamped to the
       // param's range (a device's from its patch: the document does not know it).

@@ -4899,3 +4899,16 @@ swap; (b) a track index (breaks when the two images disagree on track order); (c
 pool (GR.6 would rebuild it on every region edit too).
 Choice: (a), default `kSongWarpTrack` (a lane GR.6 does not assign follows the song's regions, the nearest target for a
 track without its own). Reversible: only the resolve step and the desc field change.
+
+## Q?-GR.6-a · Nearest target: per time range or per track; what a flatten / take stores under a region
+Context: the plan says "effective region warp per leaf track = nearest target (track > enclosing groups > song)".
+Options: (a) per track: a track with any region of its own ignores the song's / group's regions everywhere; (b) per
+time range: at each tick the nearest level with a region covering it governs (a track region over bars 5–8 under a
+song region plays its groove there and the song's elsewhere); an amount-0 region still governs ("straight here").
+Choice: (b) (doc::RegionWarps, ARCHITECTURE "Groove regions → warps"). The automation warp takes the same governing
+regions and keeps those with warpsAutomation (a nearer non-automation region leaves its range straight). Reversible:
+only RegionWarps' resolve step.
+Also: Flatten (note_stage_render) and recorded takes now store R⁻¹ (and Flatten G⁻¹ of the clip groove, which GR.3 had
+missed) so they replay what was heard; recorded curve points stay relative to the unsnapped written onset when record
+quantize moves a note (as a take without a region always did; GR.2's overdub-into-a-grooved-clip path moved them with
+the absolute tick before).

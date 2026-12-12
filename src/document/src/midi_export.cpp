@@ -16,6 +16,7 @@
 #include "pq/document/midi_key.h"
 #include "pq/document/note_bend.h"
 #include "pq/document/pitch_resolve.h"
+#include "pq/document/region_groove.h"
 #include "pq/tuning/scala.h"
 
 namespace pq::doc {
@@ -116,8 +117,11 @@ Result<std::vector<uint8_t>> exportMidi(const Project& p, std::span<const ClipRe
 
   // 1. The notes as they play, keyed by mode.
   std::vector<OutNote> notes;
+  const RegionWarps regions = opt.grooves ? RegionWarps(p) : RegionWarps();  // GR.6
   for (uint32_t ci = 0; ci < found.size(); ++ci) {
     const NoteClip& c = *found[ci].f.clip;
+    const TimeWarp region = regions.noteWarp(clips[ci].track);
+    WarpCursor rc;
     const ClipPitches& cp = found[ci].pitches;
     const DegreeKeyMap degreeKeys(opt.mode == MidiExportMode::Degrees ? cp.tuning.def : nullptr);
     // T7.16b (review M21): which notes move while they sound (only notes with a curve record or a warp are looked at).
@@ -138,7 +142,7 @@ Result<std::vector<uint8_t>> exportMidi(const Project& p, std::span<const ClipRe
     // GR.3: where each note plays (its clip groove applied: clip_groove.h; monotone, so the order holds).
     std::vector<WarpedSpan> at(order.size());
     {
-      const ClipGrooveWarp warp = opt.clipGrooves ? ClipGrooveWarp(c) : ClipGrooveWarp();
+      const ClipGrooveWarp warp = opt.grooves ? ClipGrooveWarp(c) : ClipGrooveWarp();
       WarpCursor wc;
       for (size_t i = 0; i < order.size(); ++i) at[i] = warpNoteSpan(warp.warp(), order[i]->start, order[i]->length, wc);
     }
@@ -190,8 +194,11 @@ Result<std::vector<uint8_t>> exportMidi(const Project& p, std::span<const ClipRe
           continue;
         }
         const Ticks on = seg.at + (w.start - seg.contentFrom);
-        o.on = fileTick(on);
-        o.off = std::max(o.on + 1, fileTick(on + std::min(w.length, seg.contentTo - w.start)));
+        const Ticks off = on + std::min(w.length, seg.contentTo - w.start);
+        // GR.6: and its track's groove regions (song ticks; a note warped before the file's origin starts there).
+        const Ticks rOn = std::max(origin, region.fwd(on, rc));
+        o.on = fileTick(rOn);
+        o.off = std::max(o.on + 1, fileTick(std::max(rOn, region.fwd(off))));
         o.track = ci + 1;
         o.key = static_cast<uint8_t>(key);
         o.velocity = clamp7(n.velocity, 1);

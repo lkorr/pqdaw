@@ -2,11 +2,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <deque>
 #include <limits>
 
 #include "edit_common.h"
 #include "pq/document/clip_groove.h"
 #include "pq/document/clip_mode.h"
+#include "pq/document/region_groove.h"
 
 namespace pq::doc::ops {
 
@@ -311,7 +313,7 @@ Status overdubNotes(ClipEditor& ed, IdSource& ids, std::vector<OverdubNote> note
       if (curves != nullptr && !g.identity()) {
         NoteCurves u = *curves;
         for (auto* pts : {&u.pitch, &u.pressure, &u.timbre})
-          for (Breakpoint& b : *pts) b.tick = std::max<Ticks>(0, g.inv(played + b.tick, pc) - n.start);
+          for (Breakpoint& b : *pts) b.tick = std::max<Ticks>(0, g.inv(played + b.tick, pc) - written);  // from the onset
         unwarped.push_back(std::move(u));
         curves = &unwarped.back();
       }
@@ -363,6 +365,67 @@ Status overdubNotes(ClipEditor& ed, IdSource& ids, std::vector<OverdubNote> note
   return ok();
 }
 
+// GR.6: a recorded note's curve points (ticks from its played song tick `played`) as ticks from its written start
+// `written` (song ticks), through the region warp's inverse.
+NoteCurves unwarpCurves(const NoteCurves& c, Ticks played, Ticks written, const TimeWarp& r) {
+  NoteCurves u = c;
+  WarpCursor rc;
+  for (auto* pts : {&u.pitch, &u.pressure, &u.timbre})
+    for (Breakpoint& b : *pts) b.tick = std::max<Ticks>(0, r.inv(played + b.tick, rc) - written);
+  return u;
+}
+
+// GR.6: a take pass (its notes at song ticks c.start − c.contentStart + start) at its written ticks: the region warp's
+// inverse of the played start and end, then the start snapped to the song grid of `quantize` (> 0) inside the pass
+// (ends kept); curve points through R⁻¹, relative to the unsnapped written start (a quantized note keeps its curve's
+// timing from its onset, as without a region; untouched when R is the identity). Null: nothing to change.
+std::shared_ptr<const NoteClip> writtenTake(const NoteClip& c, const TimeWarp& r, Ticks quantize) {
+  if (r.identity() && quantize <= 0) return nullptr;
+  const Ticks shift = c.start - c.contentStart;
+  const Ticks lo = c.start, hi = c.start + std::max<Ticks>(c.length, 1);
+  std::vector<Note> ns;
+  ns.reserve(c.notes.size());
+  NoteCurveList curves;
+  WarpCursor rc;
+  for (const Note& n : c.notes) {
+    const Ticks played = n.start + shift;
+    const Ticks u = r.inv(played, rc);
+    const Ticks uEnd = r.inv(played + std::max<Ticks>(n.length, 1));
+    const Ticks st = std::clamp<Ticks>(snapToGrid(u, quantize), lo, hi - 1);
+    Note m = n;
+    m.start = st - shift;
+    m.length = std::max<Ticks>(1, std::min(uEnd, hi) - st);
+    if (!r.identity())
+      if (const NoteCurves* nc = findNoteCurves(c, n.id)) curves.push_back(unwarpCurves(*nc, played, u, r));
+    ns.push_back(m);
+  }
+  NoteClip next = withNotes(c, seqOf(std::move(ns)));
+  if (!r.identity() && c.curves) {
+    std::sort(curves.begin(), curves.end(), [](const NoteCurves& a, const NoteCurves& b) { return a.note < b.note; });
+    next.curves = curves.empty() ? nullptr : std::make_shared<const NoteCurveList>(std::move(curves));
+  }
+  return std::make_shared<const NoteClip>(std::move(next));
+}
+
+// GR.6: a recorded parameter's touches at their written ticks: the inverse of the automation warp its lane follows
+// (regions that warp automation; the lane's owner as laneWarpOwner says). `a` unchanged when that warp is the identity.
+RecordedAutomation writtenTouches(const Project& p, const RegionWarps& regions, const RecordedAutomation& a,
+                                  const Track* home, const AutomationLane* lane) {
+  TrackId owner;
+  if (home != nullptr && lane != nullptr) owner = laneWarpOwner(*home, *lane);
+  else if (isTrackParam(a.param.kind)) owner = TrackId{a.param.owner};
+  else if (isDeviceParamKind(a.param.kind)) owner = laneHome(p, a.param) ? laneHome(p, a.param)->id : TrackId{};
+  const TimeWarp r = regions.automationWarp(owner);
+  if (r.identity()) return a;
+  RecordedAutomation out = a;
+  WarpCursor rc;
+  for (RecordedTouch& t : out.touches) {
+    for (Breakpoint& b : t.samples) b.tick = r.inv(b.tick, rc);
+    t.end = r.inv(t.end);
+  }
+  return out;
+}
+
 }  // namespace
 
 EditResult commitRecording(const Project& p, IdSource& ids, const RecordingCommit& commit) {
@@ -379,6 +442,7 @@ EditResult commitRecording(const Project& p, IdSource& ids, const RecordingCommi
     return findSample(p, id) != nullptr;
   };
   ClipEdits main(p);
+  const RegionWarps regions(p);  // GR.6: recorded song ticks are stored through the region warps' inverse
   for (const RecordedTrack& rt : commit.tracks) {
     Result<const Track*> tr = takeTrack(p, rt.track);
     if (!tr) return std::move(tr).error();
@@ -405,22 +469,34 @@ EditResult commitRecording(const Project& p, IdSource& ids, const RecordingCommi
       }
       passes.push_back(std::move(s));
     }
+    const TimeWarp region = t.kind == TrackKind::Midi ? regions.noteWarp(rt.track) : TimeWarp{};
     ClipEditor& ed = *main.editor(rt.track).value();
     if (rt.overdub && t.kind == TrackKind::Midi) {
       std::vector<OverdubNote> notes;
+      std::deque<NoteCurves> unwarped;  // GR.6: stable addresses
       Ticks recStart = std::numeric_limits<Ticks>::max(), recEnd = std::numeric_limits<Ticks>::min();
+      WarpCursor rc;
       for (const ClipSlot& c : passes) {
         recStart = std::min(recStart, c.start());
         recEnd = std::max(recEnd, c.end());
         for (Note n : c.clip->notes) {
           const NoteCurves* nc = findNoteCurves(*c.clip, n.id);
           n.start += c.clip->start - c.clip->contentStart;
+          if (!region.identity()) {  // GR.6: R⁻¹ of the played song ticks first (the clip groove's inverse follows)
+            const Ticks played = n.start;
+            n.start = region.inv(played, rc);
+            n.length = std::max<Ticks>(1, region.inv(played + std::max<Ticks>(n.length, 1)) - n.start);
+            if (nc != nullptr) nc = &unwarped.emplace_back(unwarpCurves(*nc, played, n.start, region));
+          }
           notes.push_back({n, nc});
         }
       }
       PQ_DOC_TRY(overdubNotes(ed, ids, std::move(notes), t, recStart, recEnd, rt.quantize));
       continue;
     }
+    if (t.kind == TrackKind::Midi)  // GR.6: R⁻¹, then record quantize on the written ticks
+      for (ClipSlot& c : passes)
+        if (auto w = writtenTake(*c.clip, region, rt.quantize)) c.clip = std::move(w);
     LaneId last;
     for (size_t i = 0; i < passes.size(); ++i) {
       auto lane = std::make_shared<TakeLane>();
@@ -454,8 +530,9 @@ EditResult commitRecording(const Project& p, IdSource& ids, const RecordingCommi
         }
     });
     Batch mine;
+    const RecordedAutomation wa = writtenTouches(*scratch, regions, a, home, lane);  // GR.6
     if (lane != nullptr) {
-      emitLaneDiff(mine, home->id, *lane, writeTouches(lane->points, a, ids));
+      emitLaneDiff(mine, home->id, *lane, writeTouches(lane->points, wa, ids));
     } else {
       TrackId at = a.home;
       if (isTrackParam(a.param.kind)) at = TrackId{a.param.owner};
@@ -465,7 +542,7 @@ EditResult commitRecording(const Project& p, IdSource& ids, const RecordingCommi
       l->id = ids.lane();
       l->param = a.param;
       l->paramName = a.paramName;
-      l->points = writeTouches({}, a, ids);
+      l->points = writeTouches({}, wa, ids);
       mine.commands.push_back(AddAutomationLane{at, std::move(l)});
     }
     if (mine.commands.empty()) continue;

@@ -345,7 +345,7 @@ TEST_CASE("GR.3 MIDI export: clip grooves applied (option, default on)") {
   for (const bool on : {true, false}) {
     CAPTURE(on);
     ExportMidiOptions o{MidiExportMode::TwelveEdo, 960};  // a file tick = 231 ticks (kPpq / 960)
-    o.clipGrooves = on;
+    o.grooves = on;
     auto bytes = exportMidi(f.doc(), std::vector<ClipRef>{c}, o);
     REQUIRE(bytes.ok());
     auto file = parseMidiFile(*bytes);
