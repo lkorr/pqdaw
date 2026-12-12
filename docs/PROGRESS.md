@@ -2581,3 +2581,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_timeline 142/142; -Affected -Slow 100/100 (orchestrator re-run at -j3 after two memory reaps).
 - Perf / CPU-efficiency check: ship pq_bench_timeline busy/16ths x64: 297.8 ns/event unwarped, 306.8 warped (+3 %); unwarped images take the old loops.
 - Notes: Q?-GR.4-a (ramps linear in samples across knots; swap past playhead retriggers), Q?-GR.5-a; sub-tick chase gap documented in timeline.h.
+
+## 2026-12-12 · GR.7 · task/GR.7-groove-lane
+- Did: views/common/groove_editor (shared, not a widget) + piano roll Groove lane; roll::LaneMode {Velocity, Chance, Groove} (V/C/G in the lane header); GrooveLaneWidget (period Beat/Bar/2 Bars, ÷divisions, amount, swing, Reset, Commit); roll drawn as played via RollState::displayFwd/displayInv (clip groove only today); pointer edits through inv, snap on the written grid; one undo step per gesture.
+- Verified: pq_tests_views default tier 1418 cases (test_piano_roll_groove 6/6 real dispatch); pqdaw compiles. Goldens: new pianoroll-groove; 33 re-recorded, diff confined to the lane-header box.
+- Perf / CPU-efficiency check: no groove = one branch per xOfTick; groove = 2 cursor lookups per call; warp rebuilt once per clip snapshot; lane paints visible cycles only.
+- Notes: not checked live; swing fader ≈ 25 px in a 76 px header.

@@ -1220,6 +1220,6 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [x] **GR.4 Engine: region warp at the playback cursor (TrackClock, `<Warped>` path), seek/chase/curves through inv; RtScope, parallel scenario, bench** (plan GR §GR.4; after GR.1; riskiest) *(merged b50df3be; warped busy/16ths 307 vs 298 ns/event ship; Q?-GR.4-a)*
 - [x] **GR.5 Automation warp per lane, toggle per region** (plan GR §GR.5; after GR.4) *(merged b50df3be; Q?-GR.5-a lanes pick warp by track id)*
 - [ ] **GR.6 ProjectLink: regions → per-track warps (nearest target), live + offline timelines** (plan GR §GR.6; after GR.2, GR.5)
-- [ ] **GR.7 👁 Shared groove editor + piano roll Groove lane (LaneMode, GrooveLaneWidget), roll drawn as played, source-space snap** (plan GR §GR.7; after GR.2)
+- [x] **GR.7 👁 Shared groove editor + piano roll Groove lane (LaneMode, GrooveLaneWidget), roll drawn as played, source-space snap** (plan GR §GR.7; after GR.2) *(merged 48593766; 33 goldens moved in the lane-header box only; swing fader ~25 px — check live; no region badge yet)*
 - [ ] **GR.8 👁 Arrangement groove strip on a time selection, target / automation chips, region brackets** (plan GR §GR.8; after GR.6, GR.7)
 - [ ] GR.9 (later) audio clips under regions; GR.10 (later) arpeggiator on warped time
