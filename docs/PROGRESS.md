@@ -2563,3 +2563,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: -Affected -Slow 87/88 before rebase (pq_tests_app plugin-editor GL check, untouched); after rebase onto fc84f176 app, graph, engine, jit s1–s3, playback s1–s3 9/9; interp-vs-JIT corpus bit-identical; new pass-op test; ship pq_bench_dsp links.
 - Perf: wall-clock unusable (loaded, 2165–8832 ns/frame swings); sampling profile heavy/default 64 × 16: pitch-row memmove 12.4 % @64 / 25.9 % @256 → out of the top 40; the test ≈ 1 %.
 - Notes: not done: voice-output copy (ImageHost::copyOut 3–6.5 %, engine owns VoiceGroupIO::out), audio-rate LFO rate (needs range upper bounds). No goldens moved.
+
+## 2026-12-11 · GR.1 · task/GR.1-time-warp
+- Did: pq/core/time_warp.h/.cpp (WarpPool SoA pool + spans, exact int64 fwd / inv / nextKnot, WarpCursor, addCycle compile, addWarp clips to whole cycles, composeFwd / composeInv); pq/document/groove.h/.cpp (Groove, divide / swing / resample / reset, normalizeGroove, addGrooveCycle); ARCHITECTURE Timeline "Time warp".
+- Verified: pq_tests_core time-warp 9/9 (1.9 M assertions, brute-force reference, cursor = seek, RtScope 0); groove 5/5; -Affected -Slow 100/100 (re-run by the orchestrator after the worker's run was killed for low memory).
+- Perf / CPU-efficiency check: integer-only RT path; inline cursor hit (2 compares), 1 division per lookup (none on slope-1), forward walk ≤ 4 segments else binary search; per-event, not per-sample.
+- Notes: span phase dropped for WarpPiece::origin (Q?-GR.1-a); dsp::warpPieceOf not moved.
