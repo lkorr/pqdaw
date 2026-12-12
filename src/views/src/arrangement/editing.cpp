@@ -867,28 +867,48 @@ void Editor::press(const PointerEvent& e) {
     return;
   }
 
-  // Empty lane space (or a group lane).
-  if (h.row < 0) {
+  pressLane(e, h.row);
+}
+
+// GR.14 (groove mode): a press on a row's body that ignores the clip under it — the time-selection press of empty lane
+// space (the clips' title strips keep their own gestures; the groove overlay decides which presses come here).
+void Editor::pressTime(const PointerEvent& e) {
+  if (drag_.kind != DragKind::None) cancelDrag();
+  if (UiTree* t = view_.tree()) t->setFocus(&geo().widget());
+  clearHover();
+  pressSel_ = sel_;
+  pressStart_ = ctx_.startMarker();
+  drag_ = {};
+  drag_.surface = &view_.surfaces().current();
+  drag_.press = e.pos;
+  drag_.pressRow = geo().rowAt(e.pos.y);
+  pressLane(e, drag_.pressRow);
+}
+
+// Empty lane space (or a group lane): the insert marker / the start of a time selection.
+void Editor::pressLane(const PointerEvent& e, int32_t row) {
+  const bool toggle = (e.mods & mod::kCtrl) != 0, add = (e.mods & mod::kShift) != 0;
+  if (row < 0) {
     setSelection({}, false);
     return;
   }
-  const Ticks t = std::max<Ticks>(0, snapTick(tickAt(h.row, e.pos.x)));
+  const Ticks t = std::max<Ticks>(0, snapTick(tickAt(row, e.pos.x)));
   drag_.kind = DragKind::Range;
   if (add && sel_.time) {
     // Shift+click extends the time selection to the click (and over the rows between).
     drag_.origin = t < sel_.time->start ? sel_.time->end : sel_.time->start;
     const int32_t first = sel_.tracks.empty() ? -1 : rowOf(sel_.tracks.front());
-    drag_.anchorRow = first >= 0 ? first : h.row;
+    drag_.anchorRow = first >= 0 ? first : row;
     drag_.moved = true;
     updateRange(e.pos);
     return;
   }
   drag_.origin = t;
-  drag_.anchorRow = h.row;
+  drag_.anchorRow = row;
   drag_.additive = toggle;
   if (toggle) drag_.base = sel_.clips;
   Selection s;
-  s.tracks = {geo().rows()[static_cast<size_t>(h.row)].id};
+  s.tracks = {geo().rows()[static_cast<size_t>(row)].id};
   s.time = TickRange{t, t};
   setSelection(std::move(s), false);
   // TL.1 / TL.4 (SPEC §15 2026-11-08: "clicking the lane moves where play starts"): every surface (the arrangement's

@@ -449,10 +449,6 @@ public:
     return (it != laneIndex.end() && it->param == r) ? LaneLookup{it->owner, it->lane} : LaneLookup{};
   }
   int32_t contentHeight = 0;  // device px of all rows
-  // GR.11: the groove strip open inline above a track: its gap in the rows (device px from the top of the track
-  // content; −1: none) and height. The rows from the target's on are laid out below it.
-  int32_t grooveGapY = -1;
-  int32_t grooveGapH = 0;
   std::vector<ArrangementRow> bottomRows;  // returns + master (T3.10), y from the top of the pinned area
   int32_t bottomHeight = 0;                // device px of the bottom rows
   Ticks songEnd = 0;          // last clip end / loop end / last locator, at least 8 bars (rebuilt with the rows)
@@ -541,6 +537,12 @@ public:
     int32_t h;
   };
   std::vector<AudioStrip> audioStrips;
+
+  // GR.14: a track's groove warp (identity: no section), for the note previews drawn as played.
+  TimeWarp noteWarp(doc::TrackId t) {
+    refreshRegionWarps();
+    return regionWarps_.noteWarp(t);
+  }
 
 private:
   const tuning::Tuning* tuningFor(const doc::TuningDef* def);
@@ -651,6 +653,9 @@ public:
   // TX.lane-edit: on the surface bound now (Surfaces::Bind; the arrangement's when none); a gesture keeps the surface it
   // began on until it ends.
   bool pointer(const ui::PointerEvent& e);
+  // GR.14: a time-selection press on a row whatever clip is under it (groove mode's row bodies); the moves and the
+  // release go through pointer().
+  void pressTime(const ui::PointerEvent& e);
   // The surface a drag runs on (null: no drag): its previews are drawn there only.
   const EditSurface* dragSurface() const noexcept { return drag_.kind != DragKind::None ? drag_.surface : nullptr; }
   void cancelDrag();
@@ -834,6 +839,7 @@ private:
   int32_t clampRow(float y) const noexcept;
   int32_t rowOf(doc::TrackId id) const noexcept;
   void press(const ui::PointerEvent& e);
+  void pressLane(const ui::PointerEvent& e, int32_t row);  // empty lane space: marker / time selection
   void dragTo(const ui::PointerEvent& e);
   void release(const ui::PointerEvent& e);
   void beginClipDrag(DragKind kind, const Hit& h);
@@ -902,7 +908,7 @@ public:
   explicit BottomTracks(ArrangementView& view);
   void arrange(ui::LayoutPass& pass) override;
   void paint(ui::PaintContext& ctx) override;
-  void paintOver(ui::PaintContext& ctx) override;  // GR.11: dimmed under a multi-track groove strip
+  void paintOver(ui::PaintContext& ctx) override;  // GR.14: the open groove strip's targets highlighted, the rest dimmed
 
 private:
   ArrangementView& view_;
@@ -931,7 +937,7 @@ public:
   ui::ISize contentExtent(ui::ISize viewport) const override;
   void arrange(ui::LayoutPass& pass) override;
   void paint(ui::PaintContext& ctx) override;
-  void paintOver(ui::PaintContext& ctx) override;  // GR.11: the rows a multi-track groove strip does not reach, dimmed
+  void paintOver(ui::PaintContext& ctx) override;  // GR.14: the open groove strip's targets highlighted, the rest dimmed
 
 private:
   ArrangementView& view_;
@@ -1089,8 +1095,8 @@ public:
   bool editing() const noexcept { return pressed_ && dragging_ && grab_.grab != Grab::Zoom; }
   // What a press at `p` grabs.
   // LoopNew (T4.17): a drag in the loop row off the brace draws a new loop (both ends on the grid; the loop switches on).
-  // GR.8 (the arrangement's own ruler): GrooveChip, the time selection's "Groove" chip (a press adds a region and opens
-  // the groove strip); GrooveBracket, a region's bracket in the marker row (a press opens the strip on it).
+  // GR.8 / GR.14 (the arrangement's own ruler): GrooveChip, the time selection's "Groove" chip (a press opens the
+  // groove strip on it with a draft, groove mode on); GrooveBracket, a region's bracket in the marker row (a press opens the strip on it).
   enum class Grab : uint8_t { Zoom, LoopStart, LoopEnd, Loop, Locator, LoopNew, GrooveChip, GrooveBracket };
   struct Hit {
     Grab grab = Grab::Zoom;

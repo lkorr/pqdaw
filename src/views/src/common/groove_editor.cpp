@@ -85,7 +85,7 @@ float GrooveEditor::nodeX(Ticks cycleStart, int node) const noexcept {
 }
 
 float GrooveEditor::phaseY(double phase, const IRect& rect) const noexcept {
-  const float pad = std::round(6.0f * scale_);
+  const float pad = std::round(pad_ * scale_);
   const float h = std::max(1.0f, static_cast<float>(rect.h) - 2.0f * pad);
   return static_cast<float>(rect.bottom()) - pad - h * static_cast<float>(std::clamp(phase, 0.0, 1.0));
 }
@@ -113,7 +113,7 @@ void GrooveEditor::forCycles(float xa, float xb, F&& f) const {
   }
 }
 
-void GrooveEditor::paint(ui::DrawList& dl, const ui::Theme& th, Rgba accent, const IRect& rect, const IRect& vis) const {
+void GrooveEditor::paint(ui::DrawList& dl, const ui::Theme& th, Rgba accent, const IRect& rect, const IRect& vis, Look look) const {
   const doc::Groove& g = groove();
   if (g.period < 2 || vis.empty()) return;
   const float sc = scale_;
@@ -127,7 +127,8 @@ void GrooveEditor::paint(ui::DrawList& dl, const ui::Theme& th, Rgba accent, con
   const double P = static_cast<double>(g.period);
   const bool blended = g.amount < 1.0f;
   // The nodes the clip plays at with amount < 1 (as WarpPool::addCycle: rounded, then forced monotone).
-  std::vector<Ticks> eff;
+  const bool lane = look == Look::Lane;
+  std::vector<Ticks>& eff = eff_;
   if (blended) {
     eff.resize(n);
     for (size_t i = 0; i < n; ++i) {
@@ -136,10 +137,11 @@ void GrooveEditor::paint(ui::DrawList& dl, const ui::Theme& th, Rgba accent, con
     }
     for (size_t i = 0; i < n; ++i) eff[i] = std::clamp<Ticks>(eff[i], (i ? eff[i - 1] : 0) + 1, g.period - static_cast<Ticks>(n - i));
   }
-  std::vector<Vec2> pts;
+  std::vector<Vec2>& pts = pts_;
+  pts.clear();
   pts.reserve(n + 2);
   const Rgba edgeCol = th.grid.bar;
-  const Rgba diagCol = ui::mulAlpha(th.text.disabled, 0.55f);
+  const Rgba diagCol = lane ? ui::mulAlpha(th.text.disabled, 0.55f) : ui::mulAlpha(th.text.primary, 0.45f);
   const Rgba dropCol = ui::mulAlpha(accent, 0.35f);
   const Rgba effCol = ui::mulAlpha(accent, 0.45f);
   const Rgba divCol = th.grid.beat;  // GR.11: the division lines (the grid's beat lines: faint), under everything else
@@ -147,18 +149,19 @@ void GrooveEditor::paint(ui::DrawList& dl, const ui::Theme& th, Rgba accent, con
     const float cx0 = axis_.xOf(static_cast<double>(cs)), cx1 = axis_.xOf(static_cast<double>(cs) + P);
     // GR.11: a faint horizontal line at each division's phase (every node's src / period) across the cycle, so a node
     // sits on its line's crossing with the diagonal while straight.
-    for (size_t i = 0; i < n; ++i) {
+    for (size_t i = 0; lane && i < n; ++i) {
       const float y = std::round(phaseY(static_cast<double>(g.nodes[i].src) / P, rect));
       dl.addRectFilled(ui::Rect{std::round(cx0), y, std::round(cx1), y + thin}, divCol);
     }
-    // Cycle edges.
-    dl.addRectFilled(ui::Rect{std::round(cx0), top, std::round(cx0) + thin, bottom}, edgeCol);
-    dl.addRectFilled(ui::Rect{std::round(cx1), top, std::round(cx1) + thin, bottom}, edgeCol);
+    // Cycle edges (the overlay: the accent, faint, so they read over any clip colour).
+    const Rgba ec = lane ? edgeCol : ui::mulAlpha(accent, 0.3f);
+    dl.addRectFilled(ui::Rect{std::round(cx0), top, std::round(cx0) + thin, bottom}, ec);
+    dl.addRectFilled(ui::Rect{std::round(cx1), top, std::round(cx1) + thin, bottom}, ec);
     // Identity diagonal.
     const Vec2 diag[2] = {{cx0, y0}, {cx1, y1}};
     ui::smoothPolyline(dl, diag, 2, diagCol, thin);
     // Drop lines: each node up to the rect's top (towards the notes).
-    for (size_t i = 0; i < n; ++i) {
+    for (size_t i = 0; lane && i < n; ++i) {
       const float x = std::round(axis_.xOf(static_cast<double>(cs + g.nodes[i].dst)));
       const float y = phaseY(static_cast<double>(g.nodes[i].src) / P, rect);
       dl.addRectFilled(ui::Rect{x, top, x + thin, y}, dropCol);

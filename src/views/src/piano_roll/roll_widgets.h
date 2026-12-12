@@ -186,6 +186,8 @@ private:
   ui::DragBox* divisions_ = nullptr;
   ui::DragBox* amount_ = nullptr;
   ui::Fader* swing_ = nullptr;
+  ui::Label* swingValue_ = nullptr;  // GR.14: the "Swing" label, reading the number while there is swing
+  void showSwing(double percent);
   ui::Button* reset_ = nullptr;
 };
 

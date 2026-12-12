@@ -1,6 +1,7 @@
-// GR.8 (docs/plans/GR.md "GR.8"): the arrangement's groove strip — see groove_strip.h. Cost: nothing while closed but
-// one branch per ruler / lanes paint per region (a handful); a gesture dispatches at most once per frame (one
-// SetGrooveRegions replacing the gesture's previous step); painting the lane walks the visible whole cycles only.
+// GR.8 / GR.14 (docs/plans/GR.md "GR.8", "GR.14"): the arrangement's groove strip — see groove_strip.h. Cost: nothing
+// while closed but one branch per ruler / lanes paint per region (a handful); a gesture dispatches at most once per
+// frame (one SetGrooveRegions replacing the gesture's previous step); painting the lane walks the visible whole cycles
+// only. The rows' overlay (groove mode) is groove_overlay.cpp.
 
 #include "groove_strip.h"
 
@@ -37,18 +38,46 @@ const doc::GrooveRegion* GrooveStrip::find(doc::TrackId target, Ticks start) con
   return nullptr;
 }
 
-const doc::GrooveRegion* GrooveStrip::region() const noexcept { return open_ && !targets_.empty() ? find(targets_.front(), start_) : nullptr; }
+namespace {
 
-bool GrooveStrip::isOpen(const doc::GrooveRegion& r) const noexcept {
-  return open_ && r.range.start == start_ && std::find(targets_.begin(), targets_.end(), r.target) != targets_.end();
+// Every node where it is written: the groove warps nothing (a draft stays a draft).
+bool straight(const doc::Groove& g) noexcept {
+  for (const doc::GrooveNode& n : g.nodes)
+    if (n.dst != n.src) return false;
+  return true;
+}
+
+}  // namespace
+
+const doc::GrooveRegion* GrooveStrip::region() const noexcept {
+  if (draft_) return &*draft_;
+  return targets_.empty() ? nullptr : find(targets_.front(), start_);
+}
+
+bool GrooveStrip::isTarget(doc::TrackId t) const noexcept { return std::find(targets_.begin(), targets_.end(), t) != targets_.end(); }
+
+bool GrooveStrip::isOpen(const doc::GrooveRegion& r) const noexcept { return !draft_ && r.range.start == start_ && isTarget(r.target); }
+
+void GrooveStrip::setMode(bool on) {
+  if (mode_ == on) return;
+  mode_ = on;
+  if (on) view_.automation().setMode(false);  // one overlay on the rows at a time
+  else close();
+  view_.context().setStatus(on ? "Groove Mode on: every row shows its track's groove. Drag a range over rows to edit their groove "
+                                 "there, drag a node to warp, click a section to open it (G: off)"
+                               : "Groove Mode off");
+  view_.grooveOverlay().clearHover();
+  view_.lanes().markDirty();
+  view_.markAxisDirty();
 }
 
 void GrooveStrip::setOpen(bool on) {
   if (open_ == on) return;
   open_ = on;
+  if (on) setMode(true);  // the strip is groove mode's editor
   if (lane_) lane_->setVisible(on);
   if (header_) header_->setVisible(on);
-  view_.grooveStripPlaced();  // GR.11: the strip under the ruler, or inline above its track (the rows re-laid out)
+  view_.rowsChanged();  // the strip takes / frees its height under the ruler: the view is laid out and painted again
   view_.markAxisDirty();
 }
 
@@ -57,27 +86,59 @@ bool GrooveStrip::openOn(doc::TrackId target, Ticks start) { return openOnSet({t
 bool GrooveStrip::openOnSet(std::vector<doc::TrackId> targets, Ticks start) {
   std::erase_if(targets, [&](doc::TrackId t) { return !find(t, start); });
   if (targets.empty()) return false;
-  if (open_ && targets == targets_ && start == start_) return true;
+  if (open_ && !draft_ && targets == targets_ && start == start_) return true;
   close();
   targets_ = std::move(targets);
   start_ = start;
-  inline_ = targets_.size() == 1;
   setOpen(true);
   refresh();
+  view_.lanes().markDirty();
   return true;
+}
+
+bool GrooveStrip::adopt(std::vector<doc::TrackId> targets, Ticks start) {
+  if (open_) return openOnSet(std::move(targets), start);
+  std::erase_if(targets, [&](doc::TrackId t) { return !find(t, start); });
+  if (targets.empty()) return false;
+  close();
+  targets_ = std::move(targets);
+  start_ = start;
+  return true;
+}
+
+void GrooveStrip::show() {
+  if (targets_.empty() || !region()) return;
+  setOpen(true);
+  refresh();
+}
+
+std::vector<doc::TrackId> GrooveStrip::setFor(doc::TrackId track, Ticks start, std::span<const doc::TrackId> selected) const {
+  std::vector<doc::TrackId> out{track};
+  const doc::GrooveRegion* base = find(track, start);
+  if (!base || std::find(selected.begin(), selected.end(), track) == selected.end()) return out;
+  for (const doc::TrackId t : selected) {
+    if (t == track) continue;
+    if (const doc::GrooveRegion* r = find(t, start); r && r->range == base->range && r->groove == base->groove) out.push_back(t);
+  }
+  return out;
 }
 
 void GrooveStrip::close() {
   if (editor.dragging()) editor.cancelDrag();
   if (gesture_) endGesture(false);
+  draft_.reset();
+  targets_.clear();
   setOpen(false);
+  view_.lanes().markDirty();
 }
 
 bool GrooveStrip::escape() {
   if (editor.dragging()) {
     editor.cancelDrag();
     endGesture(false);
+    if (!open_) close();  // a row drag's set that was never shown
     if (lane_) lane_->markDirty();
+    view_.lanes().markDirty();
     return true;
   }
   if (!open_) return false;
@@ -120,33 +181,55 @@ std::vector<doc::TrackId> GrooveStrip::selectionTargets() const {
   return out;
 }
 
-bool GrooveStrip::createFromSelection() {
+bool GrooveStrip::openFromSelection() {
   ViewContext& ctx = view_.context();
+  const doc::Snapshot& p = ctx.doc();
   const auto& t = view_.selection().time;
-  if (!t || t->end <= t->start) return false;
-  const Ticks start = std::max<Ticks>(0, t->start);
-  const Ticks period = periodTicks(Period::Beat, start);
-  doc::GrooveRegion r;
-  r.range = {start, std::max(start + 1, t->end)};
-  r.groove = doc::grooveDivide(period, gridDivisions(period, start));
-  r.warpsAutomation = true;
-  const std::vector<doc::TrackId> targets = selectionTargets();
+  if (!p || !t || t->end <= t->start) return false;
+  std::vector<doc::TrackId> targets = selectionTargets();
   if (targets.empty()) {  // GR.12: a groove belongs to a track
     ctx.setStatus("Groove: select the tracks to groove (drag the range over their rows, or click their headers)");
     return false;
   }
-  close();  // (closed while the dispatch notifies: nothing looks for the new sections before they exist)
-  const doc::ops::EditResult e = doc::ops::setGrooveSections(*ctx.doc(), {}, 0, r, targets, "Groove Region");
-  if (!e) {
-    ctx.setStatus("Groove: " + e.error().message);
-    return false;
-  }
-  if (!e->empty())
-    if (Status st = ctx.store().dispatch(e->command); !st) {
-      ctx.setStatus("Groove: " + st.error().message);
-      return false;
+  const Ticks start = std::max<Ticks>(0, t->start);
+  // The first existing section there (the earliest; ties: the first target's): its groove is the draft's.
+  const doc::GrooveRegion* first = nullptr;
+  size_t firstAt = targets.size();
+  for (const doc::GrooveRegion& r : p->timeline->grooveRegions) {
+    if (r.range.end <= start || r.range.start >= t->end) continue;
+    const size_t at = static_cast<size_t>(std::find(targets.begin(), targets.end(), r.target) - targets.begin());
+    if (at == targets.size()) continue;
+    if (!first || r.range.start < first->range.start || (r.range.start == first->range.start && at < firstAt)) {
+      first = &r;
+      firstAt = at;
     }
-  return openOnSet(targets, start);
+  }
+  doc::GrooveRegion d;
+  d.warpsAutomation = first ? first->warpsAutomation : true;
+  if (first) {
+    d.groove = first->groove;
+  } else {
+    const Ticks period = periodTicks(Period::Beat, start);
+    d.groove = doc::grooveDivide(period, gridDivisions(period, start));
+  }
+  // Whole periods from the start (ops::addGrooveRegion's snap: the end to the nearest, at least one).
+  const Ticks per = std::max<Ticks>(1, d.groove.period);
+  const Ticks cycles = std::max<Ticks>(1, static_cast<Ticks>(std::llround(static_cast<double>(t->end - start) / static_cast<double>(per))));
+  d.range = {start, start + cycles * per};
+  // Every target already has exactly this section: the strip on them (nothing to draft).
+  const bool stored = first != nullptr && std::all_of(targets.begin(), targets.end(), [&](doc::TrackId tr) {
+    const doc::GrooveRegion* r = find(tr, start);
+    return r && r->range == d.range && r->groove == d.groove && r->warpsAutomation == d.warpsAutomation;
+  });
+  if (stored) return openOnSet(std::move(targets), start);
+  close();
+  targets_ = std::move(targets);
+  start_ = start;
+  draft_ = std::move(d);
+  setOpen(true);
+  refresh();
+  view_.lanes().markDirty();
+  return true;
 }
 
 // --- what it shows -----------------------------------------------------------------------------------------------
@@ -159,9 +242,7 @@ std::string GrooveStrip::targetLabel() const {
   return {};
 }
 
-bool GrooveStrip::dimming() const noexcept {
-  return open_ && !inline_;
-}
+bool GrooveStrip::dimming() const noexcept { return open_; }
 
 bool GrooveStrip::dimsTrack(doc::TrackId id) const noexcept {
   return dimming() && std::find(targets_.begin(), targets_.end(), id) == targets_.end();
@@ -191,14 +272,15 @@ std::optional<GrooveStrip::Period> GrooveStrip::periodChoice() const noexcept {
   return std::nullopt;
 }
 
-doc::Groove GrooveStrip::shown() const {
+const doc::Groove& GrooveStrip::shown() const noexcept {
+  static const doc::Groove none{};  // lint-static-ok: immutable (UI thread)
   if (gesture_ && gesture_->shown) return *gesture_->shown;
   if (const doc::GrooveRegion* r = region()) return r->groove;
-  return {};
+  return none;
 }
 
 int64_t GrooveStrip::divisions() const noexcept {
-  const doc::Groove g = shown();
+  const doc::Groove& g = shown();
   return g.period > 0 ? static_cast<int64_t>(g.nodes.size()) + 1 : 0;
 }
 
@@ -216,6 +298,13 @@ bool GrooveStrip::commit(const doc::GrooveRegion& tmpl, std::string_view what) {
   ViewContext& ctx = view_.context();
   if (!region()) return false;
   if (gesture_) endGesture(true);
+  if (draft_ && straight(tmpl.groove)) {  // GR.14: still straight: the draft changes, nothing is stored
+    draft_ = tmpl;
+    start_ = tmpl.range.start;
+    refresh();
+    view_.lanes().markDirty();
+    return true;
+  }
   const doc::ops::EditResult e = replaceWith(tmpl, std::string(what));
   if (!e) {
     ctx.setStatus(std::string(what) + ": " + e.error().message);
@@ -229,6 +318,7 @@ bool GrooveStrip::commit(const doc::GrooveRegion& tmpl, std::string_view what) {
     ctx.setStatus(std::string(what) + ": " + s.error().message);
     return false;
   }
+  draft_.reset();  // stored
   refresh();
   return true;
 }
@@ -276,6 +366,10 @@ bool GrooveStrip::deleteRegion() {
   ViewContext& ctx = view_.context();
   if (!region()) return false;
   if (gesture_) endGesture(false);
+  if (draft_) {  // nothing stored: the draft just goes
+    close();
+    return true;
+  }
   // Every region of the set, one SetGrooveRegions.
   std::vector<doc::GrooveRegion> out = ctx.doc()->timeline->grooveRegions;
   std::erase_if(out, [&](const doc::GrooveRegion& r) { return isOpen(r); });
@@ -302,6 +396,7 @@ void GrooveStrip::beginGesture(std::string label) {
   Gesture g;
   g.base = doc::normalizeGroove(shown());
   g.label = std::move(label);
+  g.draft = draft_;
   gesture_ = std::move(g);
 }
 
@@ -311,10 +406,13 @@ void GrooveStrip::preview(const doc::Groove& g) {
   if (gesture_->shown && *gesture_->shown == n) return;
   gesture_->shown = n;
   gesture_->pending = n;
-  if (lane_ && lane_->tree()) lane_->requestFrame();
+  if (view_.lanes().tree()) requestFlush();
   else flush();
   if (lane_) lane_->markDirty();
+  if (mode_) view_.lanes().markDirty();  // the rows' overlays follow the proposal
 }
+
+void GrooveStrip::requestFlush() { view_.lanes().requestFrame(); }
 
 void GrooveStrip::flush() {
   if (!gesture_ || !gesture_->pending) return;
@@ -323,6 +421,10 @@ void GrooveStrip::flush() {
   doc::GrooveRegion r = *cur;
   r.groove = std::move(*gesture_->pending);
   gesture_->pending.reset();
+  if (draft_ && !gesture_->open && straight(r.groove)) {  // GR.14: no warp yet: the draft follows, nothing is stored
+    draft_->groove = std::move(r.groove);
+    return;
+  }
   ViewContext& ctx = view_.context();
   // Every region of the set in one SetGrooveRegions (GR.11).
   const doc::ops::EditResult e = replaceWith(r, gesture_->label);
@@ -342,11 +444,13 @@ void GrooveStrip::flush() {
 void GrooveStrip::endGesture(bool commitIt) {
   if (!gesture_) return;
   if (commitIt) flush();
-  const Gesture g = std::move(*gesture_);
+  Gesture g = std::move(*gesture_);
   gesture_.reset();
   doc::DocumentStore& st = view_.context().store();
+  if (!commitIt) draft_ = std::move(g.draft);  // (a draft again: the cancel takes what the gesture stored back)
   if (g.open) {
     if (st.inGesture()) (void)(commitIt ? st.commitGesture() : st.cancelGesture());  // ONE undo step (or none)
+    if (commitIt && !targets_.empty() && find(targets_.front(), start_)) draft_.reset();  // GR.14: the draft is stored
   } else if (commitIt && g.shown) {
     if (const doc::GrooveRegion* cur = region(); cur && !(cur->groove == *g.shown)) {
       doc::GrooveRegion r = *cur;
@@ -379,10 +483,12 @@ void GrooveStrip::refresh() {
 }
 
 void GrooveStrip::afterDocumentChange() {
-  if (!open_) return;
+  if (targets_.empty()) return;
   if (!gesture_) {
-    // A region of the set gone (undo, its track deleted) leaves the set; the strip closes with the last one.
-    std::erase_if(targets_, [&](doc::TrackId t) { return !find(t, start_); });
+    // A region of the set gone (undo, its track deleted) leaves the set; the strip closes with the last one. A
+    // draft's targets are tracks only.
+    const doc::Snapshot& p = view_.context().doc();
+    std::erase_if(targets_, [&](doc::TrackId t) { return draft_ ? !(p && doc::findTrackPtr(*p, t)) : !find(t, start_); });
     if (targets_.empty()) {
       close();
       return;
@@ -480,8 +586,6 @@ bool GrooveLane::onPointer(const PointerEvent& e) {
       }
       return true;
     case PointerType::Wheel: {
-      // GR.11: inline among the tracks, a plain vertical wheel scrolls the track list (left to the scroll view).
-      if (s_.inlined() && !(e.mods & (mod::kShift | mod::kCtrl)) && e.wheel.x == 0.0f) return false;
       // The ruler's rule: the wheel zooms about the pointer, Shift or a sideways wheel scrolls.
       const float scale = tree() ? tree()->scale() : 1.0f;
       if ((e.mods & mod::kShift) || e.wheel.x != 0.0f) {
@@ -537,13 +641,13 @@ GrooveHeader::GrooveHeader(GrooveStrip& strip) : Widget("groove-header"), s_(str
   // GR.11: what the strip edits (the selection decided it when the regions were made).
   target_ = &r0.add<Label>("target", "", FontRoleId::Small, TextTone::Primary);
   target_->setWidth(Length::flex(1));
-  target_->setInfo("Groove Target", "The tracks whose groove this edits, chosen by the track selection when the "
-                                    "sections were made: one track (the strip opens above it) or several, edited "
-                                    "together while open (a selected group = every track inside it). Every track has "
-                                    "one groove of its own, straight where it has no section.");
+  target_->setInfo("Groove Target", "The tracks whose groove this edits (their rows are highlighted, the others "
+                                    "dimmed), chosen by the track selection: one track or several, edited together "
+                                    "while open (a selected group = every track inside it). Every track has one "
+                                    "groove of its own, straight where it has no section.");
   Widget& r1 = row();
-  automation_ = &r1.add<Toggle>("automation", "Auto", ToggleStyle::Accent, true);
-  automation_->setWidth(Length::fixed(36));
+  automation_ = &r1.add<Toggle>("automation", "Automation", ToggleStyle::Accent, true);
+  automation_->setWidth(Length::fixed(68));
   automation_->setFocusable(false);
   automation_->setTooltip("Warp automation");
   automation_->setInfo("Groove Warps Automation", "On: the track's automation plays warped like its notes. Off: only "
@@ -624,10 +728,13 @@ GrooveHeader::GrooveHeader(GrooveStrip& strip) : Widget("groove-header"), s_(str
   swing_->setWidth(Length::flex(1));
   swing_->setInfo("Swing", "Moves every off-beat node toward the next step (left: toward the previous one), from "
                            "straight. 33 % on eighths is a triplet feel. It replaces the nodes' positions.");
+  swingValue_ = &r3.add<Label>("swing-value", "0%", FontRoleId::Small, TextTone::Primary);  // GR.14
+  swingValue_->setWidth(Length::fixed(34));
   swing_->onGestureBegin = [this] { s_.beginGesture("Swing"); };
   swing_->onChange = [this](double v) {
     if (!s_.gestureOpen()) s_.beginGesture("Swing");
     s_.preview(doc::grooveSwing(doc::grooveReset(s_.gestureBase()), std::clamp(v, -100.0, 100.0) / 100.0));
+    if (std::string t = std::to_string(std::lround(v)) + "%"; t != swingValue_->text()) swingValue_->setText(std::move(t));
   };
   swing_->onGestureEnd = [this] { s_.endGesture(true); };
   swing_->onGestureCancel = [this] { s_.endGesture(false); };
@@ -635,12 +742,14 @@ GrooveHeader::GrooveHeader(GrooveStrip& strip) : Widget("groove-header"), s_(str
   delete_ = &r4.add<Button>("delete", "Delete");
   delete_->setWidth(Length::flex(1));
   delete_->setFocusable(false);
-  delete_->setInfo("Delete Groove Region", "Removes the region: its range plays straight again. One undo step.");
+  delete_->setInfo("Delete Groove Section", "Removes the section from every highlighted track: the range plays "
+                                            "straight again. One undo step.");
   delete_->onClick = [this] { (void)s_.deleteRegion(); };
   close_ = &r4.add<Button>("close", "Close");
   close_->setWidth(Length::flex(1));
   close_->setFocusable(false);
-  close_->setInfo("Close", "Closes the groove strip (Esc); the region stays. Its bracket in the ruler opens it again.");
+  close_->setInfo("Close", "Closes the groove strip (Esc); the sections stay, and Groove Mode stays on. A click on a "
+                           "section on a row opens it again.");
   close_->onClick = [this] { s_.close(); };
 }
 
@@ -654,9 +763,10 @@ void GrooveHeader::refresh() {
   automation_->setOn(r->warpsAutomation);
   if (const std::optional<GrooveStrip::Period> p = s_.periodChoice()) period_->setIndex(static_cast<int32_t>(*p));
   if (!divisions_->inGesture()) divisions_->setValue(static_cast<double>(s_.divisions()));
-  const doc::Groove g = s_.shown();
+  const doc::Groove& g = s_.shown();
   if (!amount_->inGesture()) amount_->setValue(static_cast<double>(g.amount) * 100.0);
   if (!swing_->inGesture()) swing_->setValue(std::round(groove::swingOf(g) * 100.0));
+  if (std::string t = std::to_string(std::lround(swing_->value())) + "%"; t != swingValue_->text()) swingValue_->setText(std::move(t));
   markDirty();
 }
 

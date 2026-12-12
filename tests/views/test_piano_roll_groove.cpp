@@ -190,6 +190,10 @@ TEST_CASE("groove lane: the swing fader swings the off-beats (one undo step)") {
   CHECK(r.groove().nodes[0].src == kQ / 2);
   CHECK(r.groove().nodes[0].dst > kQ / 2);  // later: swung
   CHECK(swing->value() > 0.0);
+  // GR.14: the label beside the fader reads the swing as a number.
+  auto* number = dynamic_cast<Label*>(r.d.find(path("lane-header/groove/swing-label")));
+  REQUIRE(number != nullptr);
+  CHECK(number->text() == std::to_string(std::lround(swing->value())) + "%");
   // The node sits where grooveSwing puts it from straight.
   const doc::Groove want = doc::grooveSwing(doc::grooveDivide(kQ, 2), swing->value() / 100.0);
   CHECK(r.groove().nodes[0].dst == want.nodes[0].dst);

@@ -77,6 +77,9 @@ class GrooveEditor {
 public:
   // The pattern shown (normalised here). While a drag runs the drag's proposal is shown instead.
   void setGroove(const doc::Groove& g);
+  // GR.14: the same for a groove that is already normalised (a stored section's): no normalise, no allocation once the
+  // editor has held a groove of that size (the arrangement's row overlay paints many sections with one editor).
+  void setNormalized(const doc::Groove& g) { groove_ = g; }
   const doc::Groove& groove() const noexcept { return drag_ ? proposal_ : groove_; }
   void setAxis(const Axis& a) noexcept { axis_ = a; }
   const Axis& axis() const noexcept { return axis_; }
@@ -90,7 +93,13 @@ public:
   float phaseY(double phase, const ui::IRect& rect) const noexcept;  // phase 0 … 1 → y (bottom → top)
 
   // The lane look (see the top) inside `rect`, culled to `vis`. `accent`: the line, nodes and drops.
-  void paint(ui::DrawList& dl, const ui::Theme& th, ui::Rgba accent, const ui::IRect& rect, const ui::IRect& vis) const;
+  // GR.14: Look::Overlay is the arrangement's row overlay (over clips, like an automation envelope): per cycle only the
+  // faint identity diagonal, short cycle ticks, the warped polyline and the node dots — no division lines, no drops.
+  enum class Look : uint8_t { Lane, Overlay };
+  void paint(ui::DrawList& dl, const ui::Theme& th, ui::Rgba accent, const ui::IRect& rect, const ui::IRect& vis,
+             Look look = Look::Lane) const;
+  // Vertical inset of phase 0 / 1 from the rect's edges (logical px; the lane's 6, the row overlay's 3).
+  void setPad(float logicalPx) noexcept { pad_ = logicalPx; }
   // The nodes' drop lines continued over another area (the note area above the lane), faint.
   void paintDropLines(ui::DrawList& dl, ui::Rgba accent, const ui::IRect& rect, const ui::IRect& vis) const;
 
@@ -131,6 +140,9 @@ private:
   Axis axis_;
   std::vector<CycleRange> ranges_;
   float scale_ = 1.0f;
+  float pad_ = 6.0f;
+  mutable std::vector<Ticks> eff_;      // paint scratch (kept: no allocation per paint)
+  mutable std::vector<ui::Vec2> pts_;
   drag::Tracker tracker_;
   bool drag_ = false;
   bool snapped_ = false;

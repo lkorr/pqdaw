@@ -156,6 +156,7 @@ class EditSurface;
 class ArrangementSurface;
 class Surfaces;
 class GrooveStrip;  // GR.8
+class GrooveOverlay;  // GR.14
 class GrooveLane;
 class GrooveHeader;
 }  // namespace arrangement
@@ -520,21 +521,24 @@ public:
   // Double-click on a clip: installArrangement sets this to show the detail view and focus the clip view.
   std::function<void()> onOpenClip;
 
-  // ---- groove regions (GR.8 / GR.11, src/arrangement/groove_strip.h) -----------------------------------------
-  // GR.12: every track has one groove lane; a groove region is a section of one track's lane. A non-empty time
-  // selection shows a "Groove" chip in the ruler; a click adds sections over it (whole periods from its start, straight
-  // nodes; one undo step) for the selected tracks (one section per track, a selected group = it and every track inside
-  // it; no track selected: refused, the reason in the status line) and opens the groove strip on them: inline directly
-  // above the track's row for one track (the rows below move down), else under the ruler (the other rows dimmed).
-  // Sections are brackets in the ruler (the selected tracks'; a click opens one) and a tint on their track's row.
+  // ---- grooves (GR.8 / GR.12 / GR.14, src/arrangement/groove_strip.h) ------------------------------------------
+  // Every track has one groove lane; a groove region is a section of one track's lane. GROOVE MODE (G) overlays each
+  // row's groove on its clips like an automation envelope (nodes drag there; a range drag opens the strip on the rows
+  // x range it covers with a draft, stored on the first warp; a click on a section opens the strip on it). The groove
+  // STRIP, the detailed editor, is always under the ruler; while it is open its target rows are highlighted and the
+  // others dimmed. Out of groove mode a time selection's "Groove" chip in the ruler does the range drag's job (and
+  // turns the mode on); no track selected: refused, the reason in the status line. Sections are also brackets in the
+  // ruler (the selected tracks'; a click opens one) and a tint on their track's row.
   arrangement::GrooveStrip& grooveStrip() const noexcept { return *groove_; }
+  arrangement::GrooveOverlay& grooveOverlay() const noexcept { return *grooveOverlay_; }
   bool grooveStripOpen() const noexcept;
-  // The strip's editor lane and its chips (children of this view under the ruler, or of the track list inline).
+  bool grooveMode() const noexcept;
+  void setGrooveMode(bool on);  // off closes the strip; on turns automation mode off
+  // The strip's editor lane and its chips (children of this view, under the ruler).
   ui::Widget& grooveLaneWidget() const noexcept;
   ui::Widget& grooveHeaderWidget() const noexcept;
-  // GR.11: the strip opened, closed or moved: the rows (the inline gap) are laid out again and the strip's widgets go
-  // where it is shown (under the ruler, or into the track list above its track's row).
-  void grooveStripPlaced();
+  // Groove mode: device position of a node of `track`'s section on its ROW, in the cycle starting at cycleStart.
+  ui::Vec2 grooveRowNodePos(doc::TrackId track, Ticks cycleStart, int node) const;
   // Device rects (empty: not shown): the chip, a section's bracket (by track and start).
   ui::Rect grooveChipRect() const;
   ui::Rect grooveBracketRect(doc::TrackId target, Ticks start) const;
@@ -712,6 +716,7 @@ private:
   std::vector<arrangement::TakeHeader*> takeHeaders_;  // T6.10: one per takeRows() entry
   std::unique_ptr<arrangement::Comper> comper_;        // T6.10
   std::unique_ptr<arrangement::GrooveStrip> groove_;   // GR.8
+  std::unique_ptr<arrangement::GrooveOverlay> grooveOverlay_;  // GR.14
   arrangement::GrooveLane* grooveLane_ = nullptr;
   arrangement::GrooveHeader* grooveHeader_ = nullptr;
   ui::Widget* vscroll_ = nullptr;

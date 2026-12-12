@@ -4990,3 +4990,19 @@ Choices made (all in `pq::addClipWarps` / the image build, reversible there):
   does not swing). That follows from the decision; to swing such audio the user adds warp markers (or slices).
 Also (views, left for GR.14): drag previews are drawn unwarped at the pointer and jump to the grooved place on
 release; the time selection, frozen / auditioned veils and fade-handle lengths stay on written ticks.
+
+## Q?-GR.14-a · Groove mode: key, the strip after a row drag, straight rows, the roll's swing number
+Context: GR.14 (plan GR "GR.14") leaves small view choices open; all are view rules, reversible.
+1. Key: G (free in the arrangement scope; Ctrl+G stays Group). The "toggle beside automation mode" is where automation
+   mode's is: View > Groove Mode, the lanes' context menu, the key — automation mode has no on-screen button either.
+   Groove mode and automation mode exclude each other (one overlay on a row).
+2. A node drag on a row whose section is not in the open strip: options (a) edit it silently, the strip stays on its
+   set; (b) the strip follows — it opens on what was dragged when the drag ends. Choice: (b): the highlight then always
+   shows what the last edit touched. The strip is shown at the release, not the press, so rows do not jump mid-drag.
+3. Where a track has no section the overlay is a flat line at mid-height (a straight groove has no period to draw
+   cycles of). A section whose cycles are under 14 px wide is a thick band (nodes unreadable there; zoom in to edit).
+4. A draft becomes stored by its first WARP only: toggling Automation or changing period / divisions on a straight
+   draft stores nothing (as the roll's draft).
+5. The roll's Groove lane header is 70 px wide: no room for a third item beside the fader, so its "Swing" label itself
+   reads the number while there is swing ("Swing" at 0). The strip shows label, fader and number.
+6. Note previews as played: moving-pitch notes (bends / curves) are still drawn at written positions.

@@ -3885,3 +3885,21 @@ Per display (how it was drawn → what was wrong → what changed):
   title says what it edits ("Bass", "2 tracks", "Song").
 - Goldens: `arrangement-groove.png` (two tracks, top, dimmed), `arrangement-groove-track.png` (new: inline above Bass),
   `pianoroll-groove.png` (division lines). Not checked live.
+
+## GR.14 · groove UI round 3 (2026-12-12) 👁
+- **Groove mode** (`G`, View > Groove Mode, also in the lanes' context menu; excludes automation mode): every track row
+  shows its groove over its clips — per cycle a faint diagonal (straight time), the warped line and node dots; a flat
+  line where the track is straight. Drag a node on the row to warp; drag a range over rows and the editor opens on those
+  tracks × that range (a draft: nothing is stored until the first warp); click a section to open it (with its equal
+  sections on the other selected tracks). Clip title strips still move clips; clip bodies select time in this mode.
+  Golden: `tests/views/golden/arrangement-groove-mode.png`.
+- **The editor box is always under the ruler** (never between rows). The tracks it edits get an orange edge bar + light
+  wash (lanes and header), all others are dimmed. Golden: `tests/views/golden/arrangement-groove.png`.
+- Out of groove mode the ruler's Groove chip does the same as the range drag and turns the mode on. Esc: drag, then the
+  box; closing the box keeps groove mode; leaving groove mode closes the box.
+- Small: "Automation" toggle label; swing as a number beside the fader (the roll's narrow header shows it in place of
+  the word "Swing" while there is swing: `pianoroll-groove.png`); note clips in the arrangement are drawn as played.
+- To look at: is the overlay strong enough over bright clips; the flat line for "straight"; the strip following a row
+  drag (it opens on what you dragged when you release). Choices are in `Q?-GR.14-a`.
+- **Not checked live**: the release build for the live check was stopped by the machine's low-memory guard, so there are
+  no live screenshots; the two goldens above are renders of the real view driven by real pointer events.
