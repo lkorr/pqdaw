@@ -1212,3 +1212,14 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [x] **CX.2 Per-voice svf designs vectorised across voices (≈ 25 % of the ticket patch); modulated EQ curve redraw only on change; library indexer start cost** (plan NT; w3) *(merged 46b85f27; svf designs 4 voices/vector −49…−65 %, ticket patch 6.55 → 5.37 %; EQ redraw ≈ 0.7 % core not worth it; indexer unmeasured; preview-player timeline test flakes 1/5)*
 - [x] **CX.3 Kernel output aliasing its input (tuning node's unmodulated pitch rows: 13–21 % of heavy/default) — general copy elision in lowering/JIT; after JF.2** (plan NT) *(merged bdf89d4c; pitch-row copy 12–26 % → gone; open: voice-output copy 3–6.5 %, audio-rate LFO rate)*
 - [x] **AU.1 (engine + DSP, merged 71300bc0), AU.2 (document / plugins / views, merged b420bd7f: data-loss fixes, migration chain + dead code deleted, −1,680 lines): audit findings (vetted) fixed with a test each; dead code / simplification** (plan NT §AU.n)
+
+## GR · Groove grid: rhythm warp for clips, tracks and the song (user 2026-12-11; plan docs/plans/GR.md; design restated, audited and accepted)
+- [ ] **GR.1 core time warp (RT pool, integer fwd / inv, cursor, compile) + document Groove with divide / swing / resample generators; property tests; interface frozen** (plan GR §GR.1)
+- [ ] **GR.2 Document: NoteClip::groove, Timeline::grooveRegions (target Song | track/group, warpsAutomation), commands, serialize, ops incl. overlap replace and commit (bake, curves too)** (plan GR §GR.2; after GR.1)
+- [ ] **GR.3 Lowering of clip grooves: notes + curve breakpoints, loop/end identity rule, SeqClipKey hash, recording inverse, MIDI export** (plan GR §GR.3; after GR.2)
+- [ ] **GR.4 Engine: region warp at the playback cursor (TrackClock, `<Warped>` path), seek/chase/curves through inv; RtScope, parallel scenario, bench** (plan GR §GR.4; after GR.1; riskiest)
+- [ ] **GR.5 Automation warp per lane, toggle per region** (plan GR §GR.5; after GR.4)
+- [ ] **GR.6 ProjectLink: regions → per-track warps (nearest target), live + offline timelines** (plan GR §GR.6; after GR.2, GR.5)
+- [ ] **GR.7 👁 Shared groove editor + piano roll Groove lane (LaneMode, GrooveLaneWidget), roll drawn as played, source-space snap** (plan GR §GR.7; after GR.2)
+- [ ] **GR.8 👁 Arrangement groove strip on a time selection, target / automation chips, region brackets** (plan GR §GR.8; after GR.6, GR.7)
+- [ ] GR.9 (later) audio clips under regions; GR.10 (later) arpeggiator on warped time

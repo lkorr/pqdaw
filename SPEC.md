@@ -38,7 +38,7 @@ pqdaw must be a **fully functional DAW**, not a tech demo. §9 lists every funda
 - **Racks** (§8.2): Audio Effect Rack, Instrument Rack, Drum Rack, with chains, zones and macros.
 - Instruments, all built from atoms: **Operator, Simpler**, plus Instrument Rack and Drum Rack.
 - Audio effects, all built from atoms: **Utility, EQ Eight, EQ Three, Auto Filter, Saturator, Compressor, Glue Compressor, Limiter, Gate, Delay, Auto Pan, Chorus-Ensemble, Phaser-Flanger, Reverb, Resonator, Spectrum, Tuner.**
-- Groove pool / swing; MIDI and key mapping; freeze/flatten; resample/bounce; mixdown + stem export; collect-and-save.
+- Groove grid (rhythm warp per clip, track or song range); MIDI and key mapping; freeze/flatten; resample/bounce; mixdown + stem export; collect-and-save.
 - **Patch editor drawn as a circuit diagram** (§7.3), plus a text form of the same patch language. Both are equal views of one graph.
 - Cross-device wiring: drag from an output port on top of a device to any parameter anywhere in the project.
 - Ableton hotkeys throughout, plus a toggleable macro mode.
@@ -435,8 +435,8 @@ Ableton's layout: control bar (top), browser (left), track area (centre), detail
   - **Right-click grid menu**: Adaptive (Narrowest…Widest) / Fixed (values) / **Straight, Triplet (3), 5-tuplet, 7-tuplet, 11-tuplet** / Snap / Off.
   - Tuplet *n* divides each straight grid cell's parent span into *n* (e.g. 7-tuplet at 1/16 = 7 notes per quarter).
   - All of 3, 5, 7, 11 and their products land exactly on integer ticks, as do straight notes down to 1/256 (PPQ 221,760 = 2⁶·3²·5·7·11). Unsupported primes (13+) still work, with sub-tick rounding.
-- **Quantize** (Ctrl+U) to the current grid, including tuplet grids, with amount %, start/end, and quantize to groove.
-- **Groove pool**: extract grooves from audio/MIDI clips, a stock groove library, per-clip groove with base/quantize/timing/random/velocity amounts, a global groove amount, and "commit groove".
+- **Quantize** (Ctrl+U) to the current grid, including tuplet grids, with amount %, start/end. Quantized notes land on the written grid, so a groove still applies.
+- **Groove grid** (user 2026-12-11, replaces Live's groove pool; plan docs/plans/GR.md): a repeating, monotone, piecewise-linear time map whose nodes are subdivisions; notes between nodes warp proportionally. Edited in the piano roll's Groove lane (diagonal per cycle, drag nodes to compress/expand, swing) and in an arrangement strip over a selected range targeting a track, group or the whole song (optionally warping automation). Non-destructive, with "commit groove" to bake.
 
 ### 9.3 Tracks, groups & mixer
 - **Track types**: Instrument/MIDI, Audio, Group, Return, Master (plus a hidden Cue/Preview bus).
@@ -575,7 +575,7 @@ All signal displays reuse PQ Meter's DSP, ballistics and look, which the owner h
 | M7 | JI objects (definition, inner roll, morph, voice add/remove, walk, ride curve, pulse arp, chord sets, pen modes) |
 | M8 | Macro mode (layers, virtual-fundamental lock, keymap presets); MIDI/key mapping |
 | M9 | Compressor, Glue, Limiter, Gate, EQ Three, Delay, Auto Pan, Chorus-Ensemble, Phaser-Flanger, Reverb, Resonator, Spectrum, Tuner; parity measurement suite against Live 12 renders |
-| M10 | Groove pool, note transformations/generators, export/stems, freeze/flatten, resample/bounce, collect & save |
+| M10 | Note transformations/generators, export/stems, freeze/flatten, resample/bounce, collect & save |
 | M11 | Interop: MIDI files, controller input/MPE, MTS-ESP, MPE out, Scala export |
 | M12 | Background re-optimisation passes; multithreaded SCC scheduling |
 
@@ -595,7 +595,7 @@ All signal displays reuse PQ Meter's DSP, ballistics and look, which the owner h
 - Poly→global modulation default = sum (per-wire override).
 - Undertone JI objects = flag on the same object type.
 - v1 instruments: Operator, Simpler, Instrument Rack, Drum Rack (Sampler later). v1 effects: the original 10 + EQ Three, Glue, Limiter, Gate, Chorus-Ensemble, Phaser-Flanger, Spectrum, Tuner, all built in the circuit language.
-- Take lanes/comping, Capture MIDI, groove pool, MIDI/key mapping, full export/freeze/bounce/collect are v1.
+- Take lanes/comping, Capture MIDI, MIDI/key mapping, full export/freeze/bounce/collect are v1.
 - RMSC: full port of Borrasca Sidechainer 3 (1-band), rectified RM only, multiband later. Compressor has sidechain (any source, tap point, EQ) and lookahead 0/1/10 ms.
 - The low-level language is a circuit diagram (schematic symbols, orthogonal wires, boolean logic atoms).
 
