@@ -4876,5 +4876,7 @@ inverse G⁻¹, so with quantize on a swung note snaps to the straight grid firs
 Options: (a) leave it (quantize = straight song grid; documented); (b) hand `recordQuantize` to `commitRecording` and
 snap after the inverse (in content ticks) for overdubbed notes, keeping the app's snap for takes; (c) the app computes
 the host and its warp itself.
-Choice: (a) for GR.2 (unquantised overdubs land exactly on the written grid, tested); (b) is a small follow-up once
-GR.6's region inverse (R⁻¹) joins the same path, so both are fixed together.
+Choice: (b). **Answered (orchestrator, 2026-12-11): inverse first, then quantize on the written grid.** The app leaves
+an overdubbed pass's starts unsnapped and hands `recordQuantize` to `RecordedTrack::quantize`; `commitRecording`
+snaps after G⁻¹ (ends kept); takes (new clips, no groove) are still snapped by the app. GR.6's R⁻¹ joins the same
+place (before G⁻¹).
