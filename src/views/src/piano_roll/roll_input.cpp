@@ -198,7 +198,13 @@ void NoteAreaWidget::dragTo(Vec2 p, Mods mods) {
   d.last = p;
   d.travel = std::max(d.travel, std::max(std::fabs(p.x - d.press.x), std::fabs(p.y - d.press.y)));
   const Grid g = s_.grid();
-  const Ticks raw = roundTicks(s_.tickAtX(p.x) - s_.tickAtX(d.press.x));
+  Ticks raw = roundTicks(s_.tickAtX(p.x) - s_.tickAtX(d.press.x));
+  // GR.7: on a grooved clip a moved note follows the pointer as played: its snapping origin goes where the pointer
+  // moved it on the played axis and back to content (then snaps on the written grid, below).
+  if (s_.displayWarped() && (d.kind == DragKind::Move || d.kind == DragKind::Copy)) {
+    const double o = static_cast<double>(d.originTick);
+    raw = roundTicks(s_.displayInv(s_.displayFwd(o) + s_.playedAtX(p.x) - s_.playedAtX(d.press.x)) - o);
+  }
   switch (d.kind) {
     case DragKind::Move:
     case DragKind::Copy: {
@@ -533,7 +539,7 @@ bool NoteAreaWidget::onPointer(const PointerEvent& e) {
       if ((e.mods & mod::kCtrl) && (e.mods & mod::kAlt)) {
         s_.zoomRows(static_cast<double>(dy), e.pos.y);  // SW.7 (SW-A-13): proportional, anchored, touchpad-smooth
       } else if (e.mods & mod::kCtrl) {
-        s_.setZoom(s_.pxPerTick() * std::pow(1.25, static_cast<double>(dy)), s_.tickAtX(e.pos.x), e.pos.x);
+        s_.setZoom(s_.pxPerTick() * std::pow(1.25, static_cast<double>(dy)), s_.playedAtX(e.pos.x), e.pos.x);
       } else if (e.mods & mod::kShift) {
         s_.scrollByPx(-dy * 60.0f * scale, 0.0f);
       } else {
@@ -1028,7 +1034,7 @@ bool RulerWidget::onPointer(const PointerEvent& e) {
       d.pressMods = e.mods;
       if (d.kind == DragKind::RulerZoom) {
         d.zoomPxPerTick = s_.pxPerTick();
-        d.zoomTick = s_.tickAtX(e.pos.x);
+        d.zoomTick = s_.playedAtX(e.pos.x);  // GR.7: zoom and scroll live on the played axis
         d.pressScrollTick = s_.scrollTick();
       }
       // bug-paused-playhead: the scrub strip plays from the press (Live), then follows the drag.
@@ -1075,7 +1081,7 @@ bool RulerWidget::onPointer(const PointerEvent& e) {
         const float notches = e.wheel.x != 0.0f ? e.wheel.x : -e.wheel.y;  // Shift + wheel up = left (ScrollView's rule)
         s_.scrollByPx(notches * 48.0f * (tree() ? tree()->scale() : 1.0f), 0.0f);
       } else {
-        s_.setZoom(s_.pxPerTick() * std::pow(1.25, static_cast<double>(e.wheel.y)), s_.tickAtX(e.pos.x), e.pos.x);
+        s_.setZoom(s_.pxPerTick() * std::pow(1.25, static_cast<double>(e.wheel.y)), s_.playedAtX(e.pos.x), e.pos.x);
       }
       return true;
     default: return false;
@@ -1417,28 +1423,6 @@ CornerPanel::CornerPanel(RollState& s) : Widget("corner"), s_(s) {
 void CornerPanel::refresh() {
   fold_->setOn(s_.fold());
   scale_->setOn(s_.scaleHighlight());
-  markDirty();
-}
-
-LaneHeaderWidget::LaneHeaderWidget(RollState& s) : Widget("lane-header"), s_(s) {
-  setLayout(LayoutKind::Column);
-  setPadding({4, 4, 4, 4});
-  setGap(3);
-  title_ = &add<Label>("title", "Velocity", FontRoleId::Small, TextTone::Secondary);
-  title_->setHeight(Length::fixed(14));
-  chance_ = &add<Toggle>("chance", "Chance", ToggleStyle::Accent);
-  chance_->setSize(Length::fixed(48), Length::fixed(16));
-  chance_->setFocusable(false);
-  chance_->setInfo("Chance", "Shows and edits each note's probability of playing instead of its velocity.");
-  chance_->onToggle = [this](bool on) {
-    s_.setShowChance(on);
-    s_.focusNotes();
-  };
-}
-
-void LaneHeaderWidget::refresh() {
-  title_->setText(s_.showChance() ? "Chance" : "Velocity");
-  chance_->setOn(s_.showChance());
   markDirty();
 }
 

@@ -31,7 +31,10 @@
 #include <unordered_map>
 #include <vector>
 
+#include "../common/groove_editor.h"
 #include "pq/core/grid.h"
+#include "pq/core/time_warp.h"
+#include "pq/document/clip_groove.h"
 #include "pq/document/edit_ops.h"
 #include "pq/document/input_map.h"
 #include "pq/document/model.h"
@@ -44,6 +47,7 @@
 #include "pq/ui/widget.h"
 #include "pq/views/mos_wheel/mos_wheel.h"
 #include "pq/views/note_preview.h"
+#include "pq/views/piano_roll/clip_view.h"  // roll::LaneMode
 #include "pq/views/piano_roll/row_model.h"
 #include "pq/views/view_context.h"
 
@@ -57,6 +61,7 @@ class RowZoomStrip;
 class NoteAreaWidget;
 class LaneHeaderWidget;
 class VelocityLaneWidget;
+class GrooveLaneWidget;
 
 // What the pointer is doing in the editor.
 enum class DragKind : uint8_t {
@@ -352,6 +357,7 @@ public:
   NoteAreaWidget* noteArea = nullptr;
   LaneHeaderWidget* laneHeaderView = nullptr;
   VelocityLaneWidget* laneView = nullptr;
+  GrooveLaneWidget* grooveView = nullptr;  // GR.7: in the lane slot while laneMode() is Groove
 
   // --- the clip ---
   // Re-resolves the detail clip in the current snapshot and refreshes every cache whose input changed. Returns
@@ -396,8 +402,20 @@ public:
   double scrollTick() const noexcept { return scrollTick_; }
   int32_t scrollY() const noexcept { return scrollY_; }
   int32_t rowPx() const noexcept { return rowPxLogical_; }  // logical px
+  // GR.7: the roll draws content AS PLAYED. xOfTick maps a content tick (what notes, the grid and the markers store)
+  // through the display warp to the played axis; tickAtX inverts it (a pointer → the content tick there, so snapping
+  // happens on the written grid: pointer → inv → grid → stored). The scroll, zoom and playhead live on the played
+  // axis (xOfPlayed / playedAtX; scrollTick() is a played tick). Without a groove both pairs are the same line.
   float xOfTick(double t) const noexcept;
   double tickAtX(float x) const noexcept;
+  float xOfPlayed(double t) const noexcept;
+  double playedAtX(float x) const noexcept;
+  // THE display-warp seam (GR.7; GR.6 / GR.8 compose the clip's region warp here): content tick → played content
+  // tick and back, at fractional ticks. Today: the clip's groove (doc::ClipGrooveWarp, rebuilt per clip snapshot).
+  double displayFwd(double contentTick) const noexcept;
+  double displayInv(double playedTick) const noexcept;
+  bool displayWarped() const noexcept { return !displayWarp_.identity(); }
+  const TimeWarp& displayWarp() const noexcept { return displayWarp_.warp(); }
   int32_t screenY(int32_t contentY) const noexcept;  // content → device y
   int32_t contentY(float screenY) const noexcept;
   void setZoom(double pxPerTick, double anchorTick, float anchorX);  // keeps anchorTick under anchorX
@@ -433,8 +451,48 @@ public:
   // The virtual fundamental's guide (its line, the harmonics and their labels; the clip box's JI switch; view state).
   bool showHarmonics() const noexcept { return harmonics_; }
   void setShowHarmonics(bool on);
-  bool showChance() const noexcept { return chance_; }
-  void setShowChance(bool on);
+  // GR.7: the lane's mode (the lane header's Velocity / Chance / Groove selector; view state).
+  LaneMode laneMode() const noexcept { return laneMode_; }
+  void setLaneMode(LaneMode m);
+  bool showChance() const noexcept { return laneMode_ == LaneMode::Chance; }
+
+  // --- GR.7: the clip's groove (the Groove lane and its header) ---
+  // The groove the lane shows: the clip's, else a draft (period and divisions from the header, straight) that is
+  // stored once something warps it. While a groove gesture runs, its latest proposal.
+  doc::Groove grooveShown() const;
+  bool clipHasGroove() const noexcept { return clip_ && clip_->groove.period >= 2 && !clip_->groove.nodes.empty(); }
+  // Period choices: a beat, a bar (both from the clip's signature: the signature at the clip start), two bars.
+  enum class GroovePeriod : uint8_t { Beat, Bar, TwoBars };
+  Ticks groovePeriodTicks(GroovePeriod p) const noexcept;
+  // The choice the shown groove's period is (nullopt: another period).
+  std::optional<GroovePeriod> groovePeriodChoice() const noexcept;
+  // Divisions of the shown groove (nodes + 1); the draft's follow the roll's grid until set.
+  int64_t grooveDivisions() const noexcept;
+  // The swing the shown groove's first off-beat has (grooveSwing's s; 0 when it has none).
+  double grooveSwingShown() const noexcept;
+  // Header edits. Without a stored groove, period and divisions change the draft only (nothing to undo); with one
+  // they rescale / resample it (one undo step each). Swing (from straight: grooveSwing(grooveReset(g), s)) and amount
+  // store the groove.
+  void setGroovePeriod(GroovePeriod p);
+  void setGrooveDivisions(int64_t n);
+  // A groove gesture (a node drag, a header value drag): begin, any number of previews (the document follows,
+  // once per frame at most: one SetClipGroove dispatchReplacing'd inside one store gesture), end(true) commits ONE
+  // undo step, end(false) restores the document as at the begin. The gesture's base is grooveShown() at the begin.
+  void beginGrooveGesture(std::string label);
+  void previewGroove(const doc::Groove& g);
+  void flushGroove();  // the lane's onFrame: dispatches the pending preview
+  void endGrooveGesture(bool commit);
+  bool grooveGestureOpen() const noexcept { return grooveGesture_.has_value(); }
+  const doc::Groove& grooveGestureBase() const noexcept;
+  // One undo step each: the groove stored (normalised; ops::setClipGroove), every node back to straight
+  // (grooveReset), the groove baked into the notes (ops::commitClipGroove: notes written where they play).
+  bool setGroove(const doc::Groove& g, std::string_view what);
+  bool resetGroove();
+  bool commitGroove();
+  // The editor the Groove lane drives (and the note area's drop lines read): groove, axis and cycles kept in step by
+  // syncGrooveEditor() (the lane calls it before painting or hit-testing).
+  groove::GrooveEditor grooveEditor;
+  void syncGrooveEditor(float uiScale);
   // AP.7 (pq/views/note_preview.h): the ROLL PREVIEW — what the clip's track's note devices (the Arpeggiator)
   // generate from its notes, drawn as ghost notes. hasNoteDevices: the track has an active one (the clip box's Arp row
   // shows); previewShown: that and the context's switch is on. requestPreview asks the worker (off the UI thread,
@@ -1163,7 +1221,22 @@ private:
   bool fold_ = false;
   bool scale_ = false;
   bool harmonics_ = true;
-  bool chance_ = false;
+  LaneMode laneMode_ = LaneMode::Velocity;
+  // GR.7: the display warp (the clip's groove, compiled once per clip snapshot), its lookup hint, the draft groove's
+  // header choices, and the open groove gesture.
+  doc::ClipGrooveWarp displayWarp_;
+  mutable WarpCursor displayCursor_;
+  GroovePeriod grooveDraftPeriod_ = GroovePeriod::Beat;
+  int64_t grooveDraftDivisions_ = 0;  // 0: follow the roll's grid
+  struct GrooveGesture {
+    doc::Groove base;
+    std::optional<doc::Groove> pending;  // a preview not dispatched yet
+    std::optional<doc::Groove> shown;    // the latest preview
+    std::string label;
+    bool open = false;                   // the store gesture is open
+  };
+  std::optional<GrooveGesture> grooveGesture_;
+  void rebuildDisplayWarp();
   // AP.7: what the last preview request was made for — AP.8b (review L10): the track and every group above it (an
   // inherited tuning), the timeline, the tunings, the project's wires (cables into the devices), the render config.
   std::vector<const void*> pvKey_;

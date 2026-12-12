@@ -599,7 +599,7 @@ TEST_CASE("clip view: velocity drag over a selection is one undo step; chance la
   CHECK(r.view->selection().size() == 2);
 
   // Chance lane: the same gesture edits chance.
-  r.view->setShowChance(true);
+  r.view->setLaneMode(roll::LaneMode::Chance);
   r.d.tree().layoutNow();
   h = r.history();
   const Vec2 ch = r.view->stemHead(doc::NoteId{301});

@@ -1349,6 +1349,36 @@ Status setupPianoRollPlayhead(Shell& shell) {
   return Ok{};
 }
 
+// GR.7: the Groove lane. A two-bar clip of eighth notes (an eighth grid) under a bar-long groove of 8 divisions: swung
+// 33 % (the off-beats on the triplet), the node of beat 3 dragged late by a 32nd, amount 80 % — the lane shows the
+// identity diagonals, the warped line through the nodes, the fainter line that plays at 80 %, the drop lines; the notes,
+// stems' absence (Groove mode), grid lines and ruler ticks are drawn where they play.
+Status setupPianoRollGroove(Shell& shell) {
+  const std::optional<JiScene> sc = buildJiScene(shell, "Groove", 14, 6);
+  if (!sc) return Error{ErrorCode::Unknown, "pianoroll-groove: building the clip failed", {}};
+  ViewContext& ctx = shell.context();
+  GridSpec gs;
+  gs.mode = GridMode::Fixed;
+  gs.fixedExp = 3;  // 1/8
+  ctx.setGrid(gs);
+  doc::DocumentStore& store = ctx.store();
+  using tuning::PitchId;
+  const Ticks e = kPpq / 2;
+  static constexpr int32_t kLine[16] = {0, 4, 7, 4, 9, 7, 4, 2, 0, 4, 7, 11, 12, 11, 7, 4};  // lint-static-ok: constant
+  std::vector<doc::Note> notes;
+  for (int32_t i = 0; i < 16; ++i) notes.push_back(scnNote(i * e, e, PitchId::fromDegree(kLine[i], 0), i % 2 ? 72.0f : 104.0f));
+  if (!runEdit(store, doc::ops::addNotes(*store.current(), store.ids(), sc->clip, notes)))
+    return Error{ErrorCode::Unknown, "pianoroll-groove: addNotes", {}};
+  doc::Groove g = doc::grooveSwing(doc::grooveDivide(kTicksPerWhole, 8), 1.0 / 3.0);
+  g.nodes[3].dst += kPpq / 8;  // beat 3, a 32nd late
+  g.amount = 0.8f;
+  if (!runEdit(store, doc::ops::setClipGroove(*store.current(), sc->clip, g)))
+    return Error{ErrorCode::Unknown, "pianoroll-groove: setClipGroove", {}};
+  sc->view->setLaneMode(roll::LaneMode::Groove);
+  shell.tree().layoutNow();
+  return Ok{};
+}
+
 // ---- T7.14: JI groups as frames --------------------------------------------------------------------------------------
 
 namespace {
@@ -4897,6 +4927,7 @@ constexpr SceneEntry kScenes[] = {
     {"pianoroll-curves-mid", 1280, 800, [](Shell& s) { return setupPianoRollCurves(s, 8.0); }},
     {"arrangement-curve-preview", 1280, 800, setupArrangementCurvePreview},
     {"pianoroll-playhead", 1280, 800, setupPianoRollPlayhead},  // bug-roll-playhead
+    {"pianoroll-groove", 1280, 800, setupPianoRollGroove},      // GR.7: the Groove lane
     // T7.14: JI groups as frames
     {"pianoroll-group-triad", 1280, 800, setupPianoRollGroupTriad},
     {"pianoroll-group-chooser", 1280, 800, setupPianoRollGroupChooser},

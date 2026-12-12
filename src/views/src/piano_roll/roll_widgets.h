@@ -8,7 +8,7 @@
 //   │ name   ? ││ Fold   │                                                                      │
 //   │ tuning   │├ keys ──┼ notes: rows, grid, notes, rubber band, draw preview ─────────────────┤
 //   │ loop …   ││ C3     │                                                                      │
-//   │          │├ lane-  ┼ velocity: stems (or chance) ──────────────────────────────────────────┤
+//   │          │├ lane-  ┼ velocity: stems (or chance); GR.7: or the groove lane (taller) ────────┤
 //   │          ││ header │                                                                      │
 //   └──────────┘└────────┴──────────────────────────────────────────────────────────────────────┘
 
@@ -31,6 +31,7 @@ inline constexpr float kBraceHeight = 13.0f;  // top strip of the ruler: loop br
 // plays from there (playing: jumps), a drag scrubs. The numbers row under it zooms (↕) and scrolls (↔).
 inline constexpr float kScrubHeight = 7.0f;
 inline constexpr float kLaneHeight = 72.0f;
+inline constexpr float kGrooveLaneHeight = 130.0f;  // GR.7: the Groove lane (its header holds the groove's controls)
 inline constexpr float kEdgeGrab = 4.0f;      // note edge resize zone
 inline constexpr float kStemGrab = 5.0f;      // velocity stem hit width (each side)
 inline constexpr float kHelpButton = 16.0f;   // KB.help: the ? button at the right end of the clip box's title bar
@@ -166,6 +167,9 @@ private:
 // The "Row Labels ▸" submenu (keys and note area menus).
 ui::MenuItem rowLabelsMenu(RollState& s);
 
+// The lane's header: its title, the Velocity / Chance / Groove selector (GR.7: three latching toggles, one lit), and
+// in Groove mode the groove's controls — period (Beat / Bar / 2 Bars), divisions, amount, swing, Reset, Commit
+// (RollState "GR.7"; each a groove gesture or one undo step).
 class LaneHeaderWidget : public ui::Widget {
 public:
   explicit LaneHeaderWidget(RollState& s);
@@ -173,9 +177,36 @@ public:
   void paint(ui::PaintContext& ctx) override;
 
 private:
+  void setMode(LaneMode m);
   RollState& s_;
   ui::Label* title_ = nullptr;
-  ui::Toggle* chance_ = nullptr;
+  ui::Toggle* modes_[3] = {};  // Velocity, Chance, Groove
+  ui::Widget* grooveRows_ = nullptr;
+  ui::Dropdown* period_ = nullptr;
+  ui::DragBox* divisions_ = nullptr;
+  ui::DragBox* amount_ = nullptr;
+  ui::Fader* swing_ = nullptr;
+  ui::Button* reset_ = nullptr;
+  ui::Button* commit_ = nullptr;
+};
+
+// GR.7: the Groove lane (groove_editor.h's look over the clip's played region): drag a node sideways to move where its
+// written position plays (snaps to simple fractions of the period, Shift: free); in any cycle it edits the pattern.
+// The drag is ONE undo step; the document (and so playback and the notes above) follows it once per frame.
+class GrooveLaneWidget : public ui::Control {
+public:
+  explicit GrooveLaneWidget(RollState& s);
+  void paint(ui::PaintContext& ctx) override;
+  bool onPointer(const ui::PointerEvent& e) override;
+  bool onKey(const ui::KeyEvent& e) override;
+  void onCaptureLost() override;
+  void onHoverChanged(bool hovered) override;
+  void onFrame(double now) override;  // flushes the groove gesture's pending preview (RollState::flushGroove)
+  ui::Cursor cursorAt(ui::Vec2 p) const override;  // ↔ over a node a press would grab
+
+private:
+  void sync() const;
+  RollState& s_;
 };
 
 class VelocityLaneWidget : public ui::Control {

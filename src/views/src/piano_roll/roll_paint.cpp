@@ -410,6 +410,11 @@ void NoteAreaWidget::paint(PaintContext& ctx) {
       dl.addRectFilled(frect(x, vy0, x + 1.0f, vy1), c);
     }
   }
+  // GR.7: with the Groove lane shown, its nodes' drop lines continue up through the notes.
+  if (s_.laneMode() == LaneMode::Groove) {
+    s_.syncGrooveEditor(ctx.scale.factor);
+    s_.grooveEditor.paintDropLines(dl, th->accent.primary, r, vis);
+  }
 
   paintOverlay(ctx, s_, vis, static_cast<float>(vis.x), static_cast<float>(vis.right()));
   paintFundamental(ctx, s_, r, vis);
@@ -1182,10 +1187,6 @@ void CornerPanel::paint(PaintContext& ctx) {
                            th->accent.primary);
     }
   }
-}
-
-void LaneHeaderWidget::paint(PaintContext& ctx) {
-  if (const Theme* th = ctx.res.theme) ctx.dl.addRectFilled(rect().toRect(), th->surface.panel);
 }
 
 }  // namespace pq::views::roll
