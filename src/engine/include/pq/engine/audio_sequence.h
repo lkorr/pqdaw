@@ -56,21 +56,29 @@
 //            shifts the formants by pitchRatio^(−formants %), which the resampling brings back, over a spectral
 //            envelope of order `formantEnvelope`. No free stretcher: the voice plays as Tones (its grain fields are
 //            prepared).
-// ---- Region warp (GR.9; docs/plans/GR.md "GR.9", pq/core/time_warp.h) ---------------------------------------------
-// A slot may carry its track's groove region warp R (song ticks → song ticks; AudioTrackDesc::warp, a range into
-// AudioBuildOptions::warps, copied into the image). Clips do not move; their content does, as notes do: every law
-// above reads the clip offset o through R⁻¹ — o(s) = R⁻¹(samplesToTicks(s)) − start, R⁻¹ real-valued on the warp's
-// linear piece (WarpSegment), and the song sample of an offset through R (sampleAtOffset). That one substitution is
-// the whole mechanism for every mode:
-//   RePitch  position and rate follow R⁻¹ (the rate scales by the piece's slope dx/dy; pitch follows the rate, as for
-//            tempo). The 64-sample cells are also split at R's knots (in samples), so a cell is linear and exact.
-//   Off      the written song sample T(R⁻¹(y(s))) replaces s in f(s) (pieces per cell, split at the knots likewise).
-//   Beats / Tones / Texture / Complex / Complex Pro  slice entries, grain centres and the vocoder's φ(s) come from the
-//            warped law while the source is still read at the clip's pitch rate r, so pitch stays and only timing
-//            moves (a stretched slice plays on / loops / fades as at a slower tempo, a compressed one is cut sooner).
-// A looped clip needs nothing more: each pass reads R⁻¹ of its own song ticks before the loop fold. A clip whose play
-// range meets only identity pieces of R is unwarped (Clip::warped false: the code paths above, bit-identical); a warped
-// clip pays one warp seek per RePitch cell / Off cell / slice / grain / vocoder chunk (integer, no per-sample work).
+// ---- Clip warp (GR.13; docs/plans/GR.md "GR.13", pq/core/time_warp.h addClipWarps) --------------------------------
+// A groove moves only points the audio already has. Under its track's groove warp R a clip carries its own warp Rc
+// (written song ticks → played song ticks; AudioClipDesc::warp, a range into AudioBuildOptions::warps, copied into the
+// image): the straight-line interpolation of R through the clip's ANCHORS — its start, its end, every warp marker
+// occurrence inside it (each loop pass) and the edges of its crossfade windows. An anchor a plays at R(a); between two
+// anchors the rate is constant; nothing happens at R's own nodes. The app builds it (pq::addClipWarps; setClipWarps
+// below does it from a slot's descriptions).
+//   The clip MOVES: every placement above (S0, S1, a cut end, fades, crossfade windows) is the sample of Rc(tick), so
+//   its body is [Rc(start), Rc(end)) and adjacent clips stay adjacent (both use R at the shared edge; both clips of a
+//   crossfade have the window's ticks as anchors, so the window is the same samples and the laws agree over it).
+//   RePitch  the clip offset at song sample s is o(s) = Rc⁻¹(samplesToTicks(s)) − start (real-valued on Rc's linear
+//            piece), so position and rate follow Rc⁻¹: the rate (and pitch) changes only at an anchor. The 64-sample
+//            cells are also cut at Rc's knots (in samples), so a cell is linear and exact.
+//   Beats / Tones / Texture / Complex / Complex Pro  slice entries (sampleAtOffset: through Rc), grain centres and the
+//            vocoder's φ(s) come from the same o(s) while the source is still read at the clip's pitch rate r: pitch
+//            stays, the stretch amount changes only at an anchor.
+//   Off      content untouched: the natural rate, the plain law f(s) from the moved S0 = sample of R(start) (bit-equal
+//            samples to the unwarped clip, shifted). Its fades keep their seconds. It ends where the groove puts its
+//            end (R(end): the next clip's start) if that comes first, else after its own seconds (a gap, never content
+//            past its end); into a crossfade it plays on to the window. Rc is not read at RT (Clip::warped false).
+// A looped clip needs nothing more: each pass's markers are anchors. A clip whose anchors all sit where R(a) = a has
+// the empty range: unwarped (Clip::warped false: the code paths above, bit-identical). A warped clip pays one warp
+// seek per RePitch cell / slice / grain / vocoder chunk (integer, no per-sample work); Off pays nothing.
 // The clip PLAYS over [P0, P1) ⊇ body: a crossfade with the previous clip (crossfadeIn, centred on the boundary)
 // starts it early, one with the next clip lets it play on (the source laws simply continue).
 //
@@ -169,20 +177,27 @@ struct AudioClipDesc {
   // FZ.2: false: no edge declick at either end (AudioBuildOptions::edgeDeclick), only the clip's own fades. A frozen
   // track's render starts at song sample 0 with whatever sounded there, and must play exactly as rendered.
   bool declick = true;
+  // GR.13 ("Clip warp"): the clip's warp Rc in AudioBuildOptions::warps (empty: unwarped).
+  WarpRange region;
 };
 
 struct AudioTrackDesc {
   uint32_t id = 0;                    // the track (informational)
   std::vector<AudioClipDesc> clips;   // by start
-  WarpRange warp;                     // GR.9: the track's region warp in AudioBuildOptions::warps (empty: identity)
 };
 
 struct AudioBuildOptions {
   double sampleRate = 48000.0;  // the engine rate (the timeline's)
   bool edgeDeclick = true;      // linear fades of declickSeconds at clip edges without a longer fade or a crossfade
   double declickSeconds = kClipEdgeDeclickSeconds;  // pq/core/clip_envelope.h (the views draw the same)
-  WarpPool warps;               // GR.9: every warp the slots' ranges name (copied into the image)
+  WarpPool warps;               // GR.13: every warp the clips' ranges name (copied into the image)
 };
+
+// GR.13: sets every clip's warp of a slot under its track's groove warp `r` (pq::addClipWarps into `pool`, which
+// becomes AudioBuildOptions::warps), the markers being the content ticks its `segments` start at. Tests, benches and
+// callers without the document's markers (the app passes doc::audioClipWarps' ranges: every marker). `r` must not
+// be a view of `pool`. Off-thread.
+void setClipWarps(AudioTrackDesc& slot, const TimeWarp& r, WarpPool& pool);
 
 class AudioSequenceImage {
 public:
@@ -235,9 +250,9 @@ public:
     // above are Tones', the fallback when no stretcher is free).
     double formantFactor = 1.0;    // the vocoder's formant shift: pitchRatio^(−formants) (the resampling adds pitchRatio)
     double formantBase = 0.0;      // cycles per sample (1 / formantEnvelope); 0 without formant processing
-    // GR.9 (see "Region warp"): the slot's warp R where it moves this clip; warped false: identity over the clip's play
-    // range (R not read at all). warpKey: a hash of R's pieces over that range (0 unwarped; a swap keeps a voice only
-    // on the same key).
+    // GR.13 (see "Clip warp"): the clip's warp Rc (warped modes); warped false: unwarped, or Warp Off (Rc placed the
+    // clip at build and is not read again). warpKey: a hash of Rc's pieces over the clip's play range (0 unwarped; a
+    // swap keeps a voice only on the same key).
     TimeWarp region;
     bool warped = false;
     uint64_t warpKey = 0;
@@ -282,17 +297,16 @@ public:
   // linearisation of RePitch; for the time-stretch modes the law f(s), not the slice / grain read positions);
   // nullopt outside [playStart, playEnd). Not RT-safe (tests, prefetch).
   std::optional<double> sourceFrame(const Clip& c, SampleTime s) const;
-  // Warped: the clip offset o (fractional ticks from its start) at song sample s, on this image's tempo map (GR.9:
-  // through R⁻¹). RT-safe.
+  // Warped: the clip offset o (fractional ticks from its start) at song sample s, on this image's tempo map (GR.13:
+  // through Rc⁻¹). RT-safe.
   double repitchOffset(const Clip& c, SampleTime s) const noexcept;
-  // GR.9 (warped clips; identity otherwise): R⁻¹ / R real-valued at a fractional song tick (exact on R's linear piece).
+  // GR.13 (warped clips; identity otherwise): Rc⁻¹ / Rc real-valued at a fractional song tick (exact on Rc's linear
+  // piece).
   double writtenTick(const Clip& c, double y) const noexcept;  // RT-safe
   double playedTick(const Clip& c, double x) const noexcept;   // RT-safe
-  // GR.9: the song samples [*lo, *hi) whose ticks lie on the same linear piece of R as sample t's (lo ≤ t < hi; a
+  // GR.13: the song samples [*lo, *hi) whose ticks lie on the same linear piece of Rc as sample t's (lo ≤ t < hi; a
   // piece's ends rounded up to samples: sample s is on the piece holding floor(samplesToTicks(s))). RT-safe.
   void warpPieceSamples(const Clip& c, SampleTime t, SampleTime* lo, SampleTime* hi) const noexcept;
-  // GR.9: an Off clip's written song sample at s (fractional: T(R⁻¹(y(s)))); s itself when unwarped. RT-safe.
-  double offWrittenSample(const Clip& c, SampleTime s) const noexcept;
 
   static constexpr size_t kMaxSlices = size_t{1} << 20;  // Beats: slice boundaries per clip at most
 
@@ -306,7 +320,7 @@ private:
   std::vector<float> windows_;
   std::vector<double> sliceContent_, sliceFrame_;
   std::vector<std::pair<uint32_t, uint32_t>> windowAt_;  // grain size → windows_ offset (build only)
-  WarpPool warps_;                                       // GR.9
+  WarpPool warps_;                                       // GR.13
   uint32_t sliceFade_ = 96;
   TempoMap tempo_;
   double sr_ = 48000.0;

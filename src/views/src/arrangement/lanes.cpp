@@ -1154,7 +1154,8 @@ void LaneCanvas::paint(PaintContext& ctx) {
     }
     if (t.clips.empty()) continue;
     const ClipIndex& ix = m.clips(t);
-    const auto [a, b] = ix.visible(lp.from, lp.to);
+    const auto [wFrom, wTo] = m.writtenWindow(t, lp.from, lp.to);  // GR.13: audio clips are drawn where the groove plays them
+    const auto [a, b] = ix.visible(wFrom, wTo);
     // T6.10: while a take is auditioned it plays instead of the main lane; M6 review L20: the main lane keeps its
     // colours, dimmed after the tiles below (grey read as a missing or deactivated clip).
     const bool active = rowActive(rows, *it);
@@ -1179,7 +1180,7 @@ void LaneCanvas::paint(PaintContext& ctx) {
     // T5.6: a crossfade X reaches into the clip before it: the next clip's X when only that one is in the painted part.
     for (size_t j = b; j < t.clips.size() && j < b + 2; ++j)
       if (const doc::AudioClipPtr& next = t.clips[j].audio; next && !ed.hiddenWhileDragging(t.clips[j].id))
-        paintAudioCrossfade(lp, *next, y0 + 1.0f, y1 - 1.0f,
+        paintAudioCrossfade(lp, *it, next, y0 + 1.0f, y1 - 1.0f,
                             ed.selected(t.clips[j].id) || (hoverRow && t.clips[j].id == hp.ref.clip));
   }
   flushTiles(lp);

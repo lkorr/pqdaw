@@ -167,11 +167,12 @@ TEST_CASE("MT.6 oracle: Complex clips on 8 tracks render bit-identically with th
   fs::remove_all(dir, ec);
 }
 
-// GR.9: audio clips under their tracks' grooves (8th swing over the first 4 bars) through the link: ProjectLink publishes
-// the region warp with the audio image (the render differs from the same project without the region), and the warped
-// clips render bit for bit the same at 1 thread and on 2-thread chaos pools (Re-Pitch: rate per warp piece; Beats:
-// slices at R of their written times; Complex: the vocoder's law through R⁻¹).
-TEST_CASE("GR.9 oracle: audio clips under a groove region render bit-identically on the pool (Re-Pitch, Beats, Complex)") {
+// GR.13: audio clips under their tracks' grooves (8th swing over the first 4 bars) through the link: ProjectLink publishes every
+// clip's warp (the groove through the clip's own points: here warp markers on written offbeats, which the swing
+// moves) with the audio image (the render differs from the same project without the groove), and the warped clips
+// render bit for bit the same at 1 thread and on 2-thread chaos pools (Re-Pitch: rate per piece of the clip warp;
+// Beats: slices at Rc of their written times; Complex: the vocoder's law through Rc⁻¹).
+TEST_CASE("GR.13 oracle: audio clips under a groove render bit-identically on the pool (Re-Pitch, Beats, Complex)") {
   for (const doc::AudioWarp warp : {doc::AudioWarp::RePitch, doc::AudioWarp::Beats, doc::AudioWarp::Complex}) {
     CAPTURE(static_cast<int>(warp));
     const fs::path dir = fs::temp_directory_path() / "pq_gr9_clips";
@@ -180,20 +181,33 @@ TEST_CASE("GR.9 oracle: audio clips under a groove region render bit-identically
     std::string err;
     auto proj = clip_fixture::make(dir, 3, warp, 3.0, &err);
     REQUIRE_MESSAGE(proj != nullptr, err);
+    for (const doc::TrackId t : proj->tracks) {  // markers on the offbeats of beats 0, 2 and 3 (and a beat: unmoved)
+      const doc::Track* tr = doc::findTrackPtr(*proj->store.current(), t);
+      REQUIRE(tr != nullptr);
+      const doc::ClipRef clip{t, tr->clips.at(0).id};
+      for (const Ticks at : {kPpq / 2, 2 * kPpq, 2 * kPpq + kPpq / 2, 3 * kPpq + kPpq / 2}) {
+        auto m = doc::ops::addWarpMarker(*proj->store.current(), clip, at);
+        REQUIRE(m.ok());
+        REQUIRE(proj->store.dispatch(m->command).ok());
+      }
+    }
     const doc::Snapshot plain = proj->store.current();
-    doc::GrooveRegion r;
-    r.range = {0, 16 * kPpq};
-    r.groove.period = kPpq;
-    r.groove.nodes = {{kPpq / 2, kPpq * 2 / 3}};
-    auto e = doc::ops::setGrooveSections(*proj->store.current(), {}, 0, r, proj->tracks, "Groove");  // GR.12: per track
-    REQUIRE(e.ok());
-    REQUIRE(proj->store.dispatch(e->command).ok());
+    for (const doc::TrackId t : proj->tracks) {  // every track's own groove
+      doc::GrooveRegion r;
+      r.range = {0, 16 * kPpq};
+      r.groove.period = kPpq;
+      r.groove.nodes = {{kPpq / 2, kPpq * 2 / 3}};
+      r.target = t;
+      auto e = doc::ops::addGrooveRegion(*proj->store.current(), r);
+      REQUIRE(e.ok());
+      REQUIRE(proj->store.dispatch(e->command).ok());
+    }
     const doc::Snapshot swung = proj->store.current();
     const Render ref = render(dir, swung, 1, 0, 2.0);
     REQUIRE(ref.ok);
     CHECK(ref.parallelBlocks == 0);
     const Render straight = render(dir, plain, 1, 0, 2.0);
-    CHECK(!same(straight, ref));  // the region moved the audio
+    CHECK(!same(straight, ref));  // the groove moved the audio
     double rms = 0.0;
     for (const float x : ref.channels.at(0)) rms += static_cast<double>(x) * x;
     CHECK(rms > 0.0);

@@ -387,3 +387,184 @@ TEST_CASE("rt: fwd, inv, cursor and knots allocate nothing") {
         }) == 0);
   CHECK(acc != 0);
 }
+
+// ---- GR.13: one-shot warps and the audio clip warps --------------------------------------------------------------
+
+TEST_CASE("time warp (GR.13): addOneShot is the straight lines through its points, exact at them, identity outside") {
+  WarpPool pool;
+  const std::vector<WarpNode> pts{{100, 100}, {200, 150}, {300, 350}, {400, 380}, {500, 500}};
+  const WarpRange r = pool.addOneShot(pts);
+  REQUIRE(r.count == 1);
+  const TimeWarp w = pool.view(r);
+  WarpCursor c, k;
+  for (const WarpNode& n : pts) {
+    CHECK(w.fwd(n.src) == n.dst);
+    CHECK(w.fwd(n.src, c) == n.dst);
+    CHECK(w.inv(n.dst) == n.src);
+  }
+  CHECK(w.fwd(50) == 50);
+  CHECK(w.fwd(700) == 700);
+  CHECK(w.fwd(250) == 250);  // halfway from (200, 150) to (300, 350)
+  Ticks prev = w.fwd(0);
+  for (Ticks x = 1; x < 600; ++x) {
+    const Ticks y = w.fwd(x, c);
+    CHECK(y >= prev);
+    CHECK(w.fwd(w.inv(y)) >= y);
+    CHECK(w.inv(y) <= x);
+    prev = y;
+  }
+  CHECK(w.nextKnot(100, k) == 200);
+  CHECK(w.nextKnot(250, k) == 300);
+  CHECK(w.nextKnot(450, k) == 500);
+  // Collinear points are dropped; a straight line is the identity; bad input is the identity.
+  CHECK(pool.addOneShot(std::vector<WarpNode>{{0, 0}, {10, 10}, {20, 20}}).count == 0);
+  CHECK(pool.addOneShot(std::vector<WarpNode>{{0, 0}, {10, 5}, {20, 20}, {5, 30}}).count == 0);
+  CHECK(pool.addOneShot(std::vector<WarpNode>{{0, 1}, {10, 5}, {20, 20}}).count == 0);
+  const TimeWarp w2 = pool.view(pool.addOneShot(std::vector<WarpNode>{{0, 0}, {10, 4}, {20, 8}, {30, 30}}));
+  CHECK(w2.nextKnot(0, k) == 20);  // (10, 4) lies on the line to (20, 8)
+  // Segments longer than 2^31 ticks (an hour-long clip stretched between its ends): exact at the points, monotone.
+  const Ticks big = kMaxWarpPeriod * 5;
+  const TimeWarp w3 = pool.view(pool.addOneShot(std::vector<WarpNode>{{0, 0}, {big, big + kPpq}, {big * 2 + kPpq * 2, big * 2 + kPpq * 2}}));
+  REQUIRE(!w3.identity());
+  CHECK(w3.fwd(big) == big + kPpq);
+  CHECK(w3.inv(big + kPpq) == big);
+  Ticks last = -1;
+  for (Ticks x = 0; x <= big * 2 + kPpq * 2; x += big / 997) {
+    const Ticks y = w3.fwd(x);
+    CHECK(y > last);
+    CHECK(std::abs(static_cast<double>(y) - static_cast<double>(x)) <= static_cast<double>(kPpq) + 2.0);
+    CHECK(w3.inv(y) <= x);
+    CHECK(w3.fwd(w3.inv(y)) >= y);
+    last = y;
+  }
+}
+
+namespace {
+// Rc's knots inside (from, to), walked with nextKnot.
+std::vector<Ticks> knotsIn(const TimeWarp& w, Ticks from, Ticks to) {
+  std::vector<Ticks> out;
+  WarpCursor c;
+  for (Ticks x = w.nextKnot(from, c); x != kNoWarpKnot && x < to; x = w.nextKnot(x, c)) out.push_back(x);
+  return out;
+}
+}  // namespace
+
+TEST_CASE("time warp (GR.13): a clip's warp goes through its anchors only (start, end, markers per loop pass, crossfade "
+          "edges): each plays at R(anchor), no knot at a groove node") {
+  WarpPool groove;
+  const Ticks P = kPpq;
+  const WarpCycleId cy = groove.addCycle(P, std::vector<WarpNode>{{P / 2, P * 2 / 3}});  // 8th swing
+  const TimeWarp R = groove.view(groove.addWarp(std::vector<WarpPiece>{{cy, 0, 64 * P, 0}}));
+  WarpPool pool;
+  std::vector<WarpRange> out;
+
+  // No markers, both ends on beats: unwarped. Ends off the beat: one straight line between R(start) and R(end).
+  const std::vector<Ticks> none;
+  std::vector<ClipWarpClip> clips{{4 * P, 4 * P, 0, {}, false, none, 0, 0}, {8 * P + P / 2, 2 * P + P / 4, 0, {}, false, none, 0, 0}};
+  addClipWarps(pool, R, clips, out);
+  REQUIRE(out.size() == 2);
+  CHECK(out[0].count == 0);
+  REQUIRE(out[1].count == 1);
+  {
+    const TimeWarp w = pool.view(out[1]);
+    const Ticks a = 8 * P + P / 2, b = 10 * P + P * 3 / 4;
+    CHECK(w.fwd(a) == R.fwd(a));
+    CHECK(w.fwd(b) == R.fwd(b));
+    CHECK(knotsIn(w, a, b).empty());  // nothing at the beats and swung eighths between
+    const Ticks mid = (a + b) / 2;
+    CHECK(std::abs(w.fwd(mid) - (R.fwd(a) + R.fwd(b)) / 2) <= 1);
+    CHECK(w.fwd(9 * P) != R.fwd(9 * P));  // (R(9 P) = 9 P: the beat is not an anchor, the line passes it by)
+    // Slope 1 just outside the clip (what it reads there), the identity far away.
+    CHECK(w.fwd(a - 1000) == R.fwd(a) - 1000);
+    CHECK(w.fwd(b + 1000) == R.fwd(b) + 1000);
+    CHECK(w.fwd(a - 3 * P) == a - 3 * P);
+    CHECK(w.fwd(b + 3 * P) == b + 3 * P);
+  }
+
+  // Markers: content ticks → arrangement ticks through contentStart; outside the clip: none. Forward and reversed.
+  const std::vector<Ticks> marks{P / 2, P * 5 / 4, 3 * P + P / 2, 9 * P};
+  for (const bool reverse : {false, true}) {
+    CAPTURE(reverse);
+    clips = {{2 * P, 4 * P, P / 4, {}, reverse, marks, 0, 0}};  // plays content [P/4, 4.25 P)
+    addClipWarps(pool, R, clips, out);
+    REQUIRE(out[0].count == 1);
+    const TimeWarp w = pool.view(out[0]);
+    std::vector<Ticks> want;
+    for (const Ticks m : {P / 2, P * 5 / 4, 3 * P + P / 2}) want.push_back(2 * P + (reverse ? 4 * P - (m - P / 4) : m - P / 4));
+    std::sort(want.begin(), want.end());
+    CHECK(knotsIn(w, 2 * P, 6 * P) == want);
+    for (const Ticks a : want) CHECK(w.fwd(a) == R.fwd(a));
+    CHECK(w.fwd(2 * P) == 2 * P);
+    CHECK(w.fwd(6 * P) == 6 * P);
+  }
+
+  // A looped clip: the marker in the loop is an anchor in every pass; one before the loop only in the first.
+  const std::vector<Ticks> loopMarks{P / 4, P + P / 2};
+  clips = {{0, 8 * P, 0, {true, P, 3 * P}, false, loopMarks, 0, 0}};  // content 0 … 3 P, then [P, 3 P) again and again
+  addClipWarps(pool, R, clips, out);
+  REQUIRE(out[0].count == 1);
+  {
+    // (The swing moves every pass's marker by the same amount: the anchors between the first and the last pass lie on
+    // one line and leave no knot; each still plays at R of its tick.)
+    const TimeWarp w = pool.view(out[0]);
+    CHECK(knotsIn(w, 0, 8 * P) == std::vector<Ticks>{P / 4, P + P / 2, 7 * P + P / 2});
+    for (const Ticks a : {P / 4, P + P / 2, 3 * P + P / 2, 5 * P + P / 2, 7 * P + P / 2}) CHECK(w.fwd(a) == R.fwd(a));
+    CHECK(w.fwd(2 * P) != R.fwd(2 * P));  // (a beat between two anchors: not one)
+  }
+
+  // A crossfade: both clips get the window's three ticks, so they agree over it; a cut end is an anchor.
+  const Ticks b = 4 * P + P / 2, X = P / 4;
+  clips = {{0, b, 0, {}, false, none, 0, 0}, {b, 4 * P, 0, {}, false, none, X, 0}};
+  addClipWarps(pool, R, clips, out);
+  REQUIRE(out[0].count == 1);
+  REQUIRE(out[1].count == 1);
+  const TimeWarp l = pool.view(out[0]), r = pool.view(out[1]);
+  for (Ticks t = b - X / 2; t <= b + X - X / 2; t += 97) CHECK(l.fwd(t) == r.fwd(t));
+  for (const Ticks t : {b - X / 2, b, b + X - X / 2}) CHECK(l.fwd(t) == R.fwd(t));
+  CHECK(knotsIn(l, 1, b) == std::vector<Ticks>{b - X / 2});
+  clips = {{0, 6 * P, 0, {}, false, none, 0, 2 * P + P / 2}};
+  addClipWarps(pool, R, clips, out);
+  REQUIRE(out[0].count == 1);
+  CHECK(pool.view(out[0]).fwd(2 * P + P / 2) == R.fwd(2 * P + P / 2));
+
+  // No groove: nothing is added.
+  const uint32_t spans = pool.spanCount();
+  addClipWarps(pool, TimeWarp{}, clips, out);
+  CHECK(out[0].count == 0);
+  CHECK(pool.spanCount() == spans);
+}
+
+TEST_CASE("time warp (GR.13): a clip warp stays strictly increasing where the groove squeezes anchors onto one tick; rt") {
+  REQUIRE(alloc_trap::installed());
+  WarpPool groove;
+  // The first half of each cycle squeezed into 3 ticks.
+  const WarpCycleId cy = groove.addCycle(1000, std::vector<WarpNode>{{500, 3}});
+  const TimeWarp R = groove.view(groove.addWarp(std::vector<WarpPiece>{{cy, 0, 10000, 0}}));
+  std::vector<Ticks> marks;
+  for (Ticks m = 1; m < 2000; m += 7) marks.push_back(m);
+  WarpPool pool;
+  std::vector<WarpRange> out;
+  const std::vector<ClipWarpClip> clips{{10, 1500, 10, {}, false, marks, 0, 0}};
+  addClipWarps(pool, R, clips, out);
+  REQUIRE(out[0].count == 1);
+  const TimeWarp w = pool.view(out[0]);
+  Ticks acc = 0;
+  bool monotone = true;
+  CHECK(alloc_trap::countRtViolations([&] {
+          WarpCursor a, b, k;
+          Ticks prev = w.fwd(-500000, a);
+          for (Ticks x = -3000; x < 6000; ++x) {
+            const Ticks y = w.fwd(x, a);
+            monotone = monotone && y >= prev && w.inv(y, b) <= x;
+            prev = y;
+            acc += w.segmentAtY(y, k).dx + (w.nextKnot(x, k) == kNoWarpKnot ? 0 : 1);
+          }
+        }) == 0);
+  CHECK(monotone);
+  CHECK(acc != 0);
+  Ticks prevKnotY = w.fwd(10);
+  for (const Ticks x : knotsIn(w, 10, 1510)) {  // every anchor a tick or more after the one before
+    CHECK(w.fwd(x) > prevKnotY);
+    prevKnotY = w.fwd(x);
+  }
+}

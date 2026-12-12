@@ -287,7 +287,7 @@ void Comper::paint(LanePaint& lp, int32_t localTop, int32_t localBottom) {
       paintClip(lp, row, slot.clip, y0 + 1.0f, y1 - 1.0f, active, {slot.clip->start, slot.clip->length, slot.clip->contentStart}, false);
     }
     for (size_t j = b; j < lane.clips.size() && j < b + 2; ++j)
-      if (const doc::AudioClipPtr& next = lane.clips[j].audio) paintAudioCrossfade(lp, *next, y0 + 1.0f, y1 - 1.0f, false);
+      if (const doc::AudioClipPtr& next = lane.clips[j].audio) paintAudioCrossfade(lp, row, next, y0 + 1.0f, y1 - 1.0f, false);
   }
   flushTiles(lp);
   // The veil: every part of a take clip the main lane does not take from this lane (the bright parts are the comp; an

@@ -6,10 +6,13 @@
 //   warp/tones          Tones, 30 ms grains (aligned: the WSOLA search per grain plus two sinc reads per frame)
 //   warp/texture        Texture, 30 ms grains, Flux 40 (two straight copies per frame)
 //   warp/repitch markers  Re-Pitch through 16 warp markers (reference: the M5 path, segment splits)
-// GR.9 (audio_sequence.h "Region warp"): the same clip with and without a groove region (16th swing, the second 16th
-// at 2/3 of the eighth, over the whole clip: a warp knot every 3000 song samples on average):
-//   warp/off | warp/off region            Off at the file's speed (rate 1: straight copies; region: per-cell pieces)
-//   warp/repitch | warp/repitch region    Re-Pitch, no markers (region: cells cut at the knots, rates 0.75 / 1.5)
+// GR.13 (audio_sequence.h "Clip warp"): the same clip with and without a track groove (16th swing, the second 16th at
+// 2/3 of the eighth, over the whole clip). The groove moves only the clip's own points: the "region" clips have a warp
+// marker on the second 16th of every beat (one straight law: the markers change no rate themselves), so the clip warp
+// has a knot per beat (every ≈ 30000 song samples) and the rate alternates between 13/12 and 35/36:
+//   warp/off | warp/off region            Off at the file's speed (rate 1: straight copies; under a groove an Off clip
+//                                         is only moved: the same code path, no warp read)
+//   warp/repitch | warp/repitch region    Re-Pitch (region: cells cut at the clip warp's knots)
 //   warp/beats region, warp/tones region, warp/complex region   (compare warp/beats, warp/tones, warp/complex)
 // T6.5 (docs/plans/M6.md T6.5: Complex ≤ 3 %, Complex Pro ≤ 5 % per stereo voice):
 //   warp/complex        Complex, no transpose (the vocoder, its output copied)
@@ -108,14 +111,20 @@ std::unique_ptr<e::AudioSequenceImage> image(pq::dsp::AudioWarp warp, double rat
     if (markers)
       for (int q = 0; q < 16; ++q)
         d.segments.push_back({pq::kPpq * 5 * q, d.framesPerTick * pq::kPpq * 5 * q * (1.0 + 0.002 * q), d.framesPerTick * (0.9 + 0.02 * (q % 7))});
+    if (region && !markers)  // GR.13: a marker on the second 16th of every beat (the groove moves it by 1/12 beat)
+      for (int q = 0; q < 90; ++q) {
+        const pq::Ticks at = pq::kPpq * q + pq::kPpq / 4;
+        d.segments.push_back({at, d.framesPerTick * static_cast<double>(at), d.framesPerTick});
+      }
     tracks[k].clips = {d};
   }
   e::AudioBuildOptions o;
   o.sampleRate = kSr;
-  if (region) {  // GR.9: 16th swing over the clip
-    const pq::WarpCycleId cy = o.warps.addCycle(pq::kPpq / 2, std::vector<pq::WarpNode>{{pq::kPpq / 4, pq::kPpq / 3}});
-    const pq::WarpRange r = o.warps.addWarp(std::vector<pq::WarpPiece>{{cy, 0, pq::kPpq * 90, 0}});
-    for (e::AudioTrackDesc& t : tracks) t.warp = r;
+  if (region) {  // GR.13: 16th swing over the clip; every clip's warp through its own anchors
+    pq::WarpPool groove;
+    const pq::WarpCycleId cy = groove.addCycle(pq::kPpq / 2, std::vector<pq::WarpNode>{{pq::kPpq / 4, pq::kPpq / 3}});
+    const pq::WarpRange r = groove.addWarp(std::vector<pq::WarpPiece>{{cy, 0, pq::kPpq * 90, 0}});
+    for (e::AudioTrackDesc& t : tracks) e::setClipWarps(t, groove.view(r), o.warps);
   }
   auto img = e::AudioSequenceImage::build(tracks, std::vector<e::ClipSample>{src.sample}, tempo.value(), o);
   return std::move(img.value());

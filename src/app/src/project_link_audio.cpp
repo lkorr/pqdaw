@@ -755,7 +755,12 @@ bool ProjectLink::waitForSamples(double timeoutSeconds) {
 }
 
 void ProjectLink::publishAudio(const doc::Project& p, bool force) {
-  (void)refreshRegionWarps(p);  // GR.9: the tracks' region warps (regionGen_ tells whether they changed)
+  (void)refreshRegionWarps(p);  // GR.9: the tracks' groove warps
+  // GR.13: the clips' warps under them (doc::audioClipWarps: a groove moves only a clip's own points), in a pool of
+  // their own that the image copies.
+  WarpPool clipWarps;
+  std::vector<WarpRange> clipRanges;
+  std::vector<uint64_t> wkey;  // (slot, clip, range) of every warped clip
   std::vector<engine::AudioTrackDesc> slots;
   std::vector<engine::ClipSample> samples;
   std::vector<const void*> samplesKey;
@@ -809,7 +814,7 @@ void ProjectLink::publishAudio(const doc::Project& p, bool force) {
     }
     engine::AudioTrackDesc et;
     et.id = t.id.value;
-    et.warp = regionWarps_.notes(t.id);  // GR.9: the track's region warp (audio moves as its notes would)
+    doc::audioClipWarps(e.desc, regionWarps_.noteWarp(t.id), clipWarps, clipRanges);
     et.clips.reserve(e.desc.clips.size());
     for (const doc::AudioClipDesc& d : e.desc.clips) {
       uint32_t si = kNone;
@@ -841,6 +846,9 @@ void ProjectLink::publishAudio(const doc::Project& p, bool force) {
       }
       const std::span<const double> tr = si != kNone && wantsTransients(d) ? transientsOf(si) : std::span<const double>();
       et.clips.push_back(toEngine(d, si == kNone ? 0u : si, d.playable && si != kNone, tr));
+      const size_t ci = et.clips.size() - 1;
+      et.clips.back().region = clipRanges[ci];
+      if (clipRanges[ci].count != 0) wkey.insert(wkey.end(), {slot, ci, clipRanges[ci].off, clipRanges[ci].count});
     }
     if (slots.size() <= slot) slots.resize(slot + 1);
     key.emplace_back(slot, e.desc);
@@ -848,12 +856,9 @@ void ProjectLink::publishAudio(const doc::Project& p, bool force) {
     next.emplace(t.id.value, std::move(e));
   });
   audioCache_ = std::move(next);
-  // GR.9: the slots with a region warp (ranges into regionWarps_'s pool: a recompile republishes them; a region edit
-  // that leaves every audio track straight before and after republishes nothing).
-  std::vector<uint64_t> wkey;
-  for (size_t s = 0; s < slots.size(); ++s)
-    if (slots[s].warp.count != 0) wkey.insert(wkey.end(), {s, slots[s].warp.off, slots[s].warp.count});
-  const bool warpsSame = wkey == audioWarpKey_ && (wkey.empty() || regionGen_ == audioRegionGen_);
+  // GR.13: a groove edit that leaves every clip's warp as it was (another track's, a node between two anchors that
+  // moves neither) republishes nothing.
+  const bool warpsSame = wkey == audioWarpKey_ && clipWarps == audioWarps_;
   // FZ.2 ("Frozen tracks" in project_link.h): each frozen track's newest render, one clip in a slot of its own; and the
   // renders of tracks unfrozen since, until a compile begun after that has published.
   std::unordered_map<uint32_t, uint32_t> ready;  // track id → slot: the current render is in this image
@@ -958,9 +963,9 @@ void ProjectLink::publishAudio(const doc::Project& p, bool force) {
   engine::AudioBuildOptions bo;
   bo.sampleRate = cfg_.sampleRate;
   bo.edgeDeclick = cfg_.edgeDeclick;
-  if (!wkey.empty()) bo.warps = regionWarps_.pool();
+  bo.warps = clipWarps;
   audioWarpKey_ = std::move(wkey);
-  audioRegionGen_ = regionGen_;
+  audioWarps_ = std::move(clipWarps);
   auto img = engine::AudioSequenceImage::build(slots, std::move(samples), p.timeline->tempoMap, bo);
   if (!img.ok()) {
     setError(img.error().message);

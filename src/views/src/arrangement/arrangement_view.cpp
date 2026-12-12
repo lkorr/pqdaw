@@ -303,7 +303,7 @@ IRect ArrangementView::clipRect(const doc::ClipRef& ref) const noexcept {
   const int32_t i = doc::findClipIndex(t, ref.clip);
   if (i < 0) return {};
   const doc::ClipSlot& c = t.clips[static_cast<size_t>(i)];
-  return editor_->clipBox(row, c.start(), c.end());
+  return editor_->playedClipBox(row, c);
 }
 
 Rect ArrangementView::audioHandleRect(const doc::ClipRef& ref, AudioHandle which) const noexcept {
@@ -317,8 +317,9 @@ Rect ArrangementView::audioHandleRect(const doc::ClipRef& ref, AudioHandle which
   const doc::AudioClip& a = *t.clips[static_cast<size_t>(i)].audio;
   const UiScale s = tree() ? tree()->uiScale() : UiScale{};
   const IRect lane = rowLaneRect(row);
-  const float x0 = std::round(xOfTick(static_cast<double>(a.start)));
-  const float x1 = std::max(x0 + 1.0f, std::round(xOfTick(static_cast<double>(a.start + a.length))));
+  const TimeWarp groove = model_->trackWarp(ref.track);  // GR.13: the clip where its track's groove draws it
+  const float x0 = std::round(xOfTick(static_cast<double>(groove.fwd(a.start))));
+  const float x1 = std::max(x0 + 1.0f, std::round(xOfTick(static_cast<double>(groove.fwd(a.start + a.length)))));
   const float top = static_cast<float>(lane.y + 1), bottom = static_cast<float>(lane.bottom() - 1);
   const float titleB = std::min(bottom, top + static_cast<float>(s.px(arrangement_metrics::kClipTitleHeight)));
   const arrangement::AudioHandleRects h = arrangement::audioHandles(a, x0, x1, titleB, bottom - 1.0f, devicePxPerTick(), s.factor);
@@ -357,11 +358,12 @@ double ArrangementView::audioDrawnFrameAt(const doc::ClipRef& ref, double t) con
   const doc::AudioClipPtr& c = r.track->clips[slot].audio;
   const arrangement::AudioLayout& L = model_->audioLayout(r, c);
   // The piece over a narrow window around t at a fine scale (1 px per tick), interpolated as drawWaveform reads it.
-  const double k = 1.0, x = (t - static_cast<double>(c->start)) * k;
+  // GR.13: as played (the clip's drawn span, its content through the clip's warp).
+  const doc::AudioClip& dc = L.shown();
+  const double k = 1.0, x = (t - static_cast<double>(L.playStart)) * k;
   double out = std::nan("");
-  // GR.9: as played (through the track's region warp).
-  arrangement::forEachPlayedPiece(*c, L, k, x - 0.5, x + 0.5, [&](double a, double b, auto&& g) {
-    arrangement::forEachAudioPiece(*c, L, *L.tempo, k, a, b, g);
+  arrangement::forEachPlayedPiece(dc, L, k, x - 0.5, x + 0.5, [&](double a, double b, auto&& g) {
+    arrangement::forEachAudioPiece(dc, L, *L.tempo, k, a, b, g);
   }, [&](const arrangement::AudioPiece& p) {
     if (x < p.xa || x >= p.xb || !(p.xb > p.xa)) return;
     const double u = (x - p.xa) / (p.xb - p.xa);

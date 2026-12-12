@@ -922,39 +922,132 @@ TEST_CASE("arrangement audio (SX.3): a warped clip's waveform follows its warp m
   CHECK(bent > 1000.0);  // the markers moved the audio (the one-slope mapping was off by this much)
 }
 
-TEST_CASE("arrangement audio (GR.9): a clip under a groove region is drawn as played (the source at R^-1 of each song tick)") {
+// GR.13: a groove moves only what the audio has. The Drums track's groove: a 1.5-beat cycle whose middle plays late, so
+// the boundary between its first two clips (beat 4) plays 1/6 beat later.
+namespace {
+struct Gr13 {
+  pq::WarpPool pool;
+  pq::TimeWarp R;
+  doc::GrooveRegion region;
+  explicit Gr13(doc::TrackId track) {
+    constexpr Ticks P = kPpq * 3 / 2;
+    region.range = {0, 64 * P};
+    region.groove.period = P;
+    region.groove.nodes = {{P / 2, P * 2 / 3}};
+    region.target = track;
+    const pq::WarpCycleId cy = pool.addCycle(P, std::vector<pq::WarpNode>{{P / 2, P * 2 / 3}});
+    R = pool.view(pool.addWarp(std::vector<pq::WarpPiece>{{cy, 0, 64 * P, 0}}));
+  }
+};
+}  // namespace
+
+TEST_CASE("arrangement audio (GR.13): a clip under a groove is drawn where the groove plays it — its box at [R(start), "
+          "R(end)), its markers at R(marker), the audio between two of its points on one straight line") {
   Fixture f;
-  const doc::ClipRef beat = f.clip("Drums", 0);
+  const doc::ClipRef beat = f.clip("Drums", 0), second = f.clip("Drums", 1);
   auto run = [&](const doc::ops::EditResult& e) {
     REQUIRE(e.ok());
     REQUIRE(f.ctx.store().dispatch(e->command).ok());
   };
   run(doc::ops::setAudioClipWarp(*f.ctx.doc(), std::span<const doc::ClipRef>(&beat, 1), doc::AudioWarp::RePitch, 120.0));
-  doc::GrooveRegion r;  // the track's: 8th swing (the written eighth plays at 2/3 of the beat)
-  r.target = beat.track;
-  r.range = {0, 64 * kPpq};
-  r.groove.period = kPpq;
-  r.groove.nodes = {{kPpq / 2, kPpq * 2 / 3}};
-  run(doc::ops::addGrooveRegion(*f.ctx.doc(), r));
+  const Ticks c0 = f.get(beat).contentStart;
+  const Ticks m1 = kPpq * 3 / 4, m2 = 2 * kPpq + kPpq / 4;  // (offsets into the clip)
+  for (const Ticks m : {m1, m2}) run(doc::ops::addWarpMarker(*f.ctx.doc(), beat, c0 + m));
+  f.d.step();
+  const IRect plainFirst = f.arr->clipRect(beat), plainSecond = f.arr->clipRect(second);
+  const Gr13 g(beat.track);
+  run(doc::ops::addGrooveRegion(*f.ctx.doc(), g.region));
   f.d.step();
   const doc::AudioClip& c = f.get(beat);
   const doc::SampleRef* s = doc::findSample(*f.ctx.doc(), c.sample);
   REQUIRE(s != nullptr);
-  double moved = 0.0;
+  const Ticks start = c.start, end = c.start + c.length;
+  REQUIRE(f.get(second).start == end);
+  REQUIRE(g.R.fwd(end) - end > kPpq / 8);  // the boundary is moved
+
+  // The boxes: the first clip ends, and the second starts, where the groove plays the boundary; they stay adjacent.
+  const IRect first = f.arr->clipRect(beat), next = f.arr->clipRect(second);
+  const auto px = [&](Ticks t) { return static_cast<int32_t>(std::round(f.arr->xOfTick(static_cast<double>(t)))); };
+  CHECK(first.x == px(g.R.fwd(start)));
+  CHECK(std::abs(first.right() - px(g.R.fwd(end))) <= 1);
+  CHECK(next.x == first.right());
+  CHECK(first.right() > plainFirst.right() + 3);
+  CHECK(next.x > plainSecond.x + 3);
+  CHECK(first.y == plainFirst.y);
+
+  // The waveform: straight lines through (R(anchor), anchor) for the clip's anchors, nothing at the groove's nodes.
+  // (The fixture crossfades the two clips: the window's left edge is an anchor of the first clip too.)
+  const Ticks xf = f.get(second).crossfadeIn;
+  std::vector<Ticks> anchors{start, start + m1, start + m2};
+  if (xf > 0) anchors.push_back(end - xf / 2);
+  anchors.push_back(end);
+  REQUIRE(std::is_sorted(anchors.begin(), anchors.end()));
+  auto written = [&](double t) {
+    size_t k = 1;
+    while (k + 1 < anchors.size() && t >= static_cast<double>(g.R.fwd(anchors[k]))) ++k;
+    const double y0 = static_cast<double>(g.R.fwd(anchors[k - 1])), y1 = static_cast<double>(g.R.fwd(anchors[k]));
+    return static_cast<double>(anchors[k - 1]) + (t - y0) * static_cast<double>(anchors[k] - anchors[k - 1]) / (y1 - y0);
+  };
+  double moved = 0.0, offGroove = 0.0;
   int checked = 0;
+  const double p0 = static_cast<double>(g.R.fwd(start)), p1 = static_cast<double>(g.R.fwd(end));
   for (int k = 0; k < 200; ++k) {
-    const double t = static_cast<double>(c.start) + static_cast<double>(c.length) * (k + 0.5) / 200.0;
-    const double P = static_cast<double>(kPpq), c0 = std::floor(t / P) * P, u = t - c0;
-    const double x = u < 2.0 * P / 3.0 ? c0 + u * 0.75 : c0 + P / 2.0 + (u - 2.0 * P / 3.0) * 1.5;  // R^-1(t)
-    if (x < static_cast<double>(c.start) || x >= static_cast<double>(c.start + c.length)) continue;
-    const double want = doc::warpFrameAt(c, s->rate, static_cast<double>(c.contentStart) + (x - static_cast<double>(c.start)));
+    const double t = p0 + (p1 - p0) * (k + 0.5) / 200.0;
+    const double x = written(t);
+    const double want = doc::warpFrameAt(c, s->rate, static_cast<double>(c.contentStart) + (x - static_cast<double>(start)));
     CAPTURE(t);
     CHECK(f.arr->audioDrawnFrameAt(beat, t) == doctest::Approx(want).epsilon(1e-9));
-    moved = std::max(moved, std::abs(want - doc::warpFrameAt(c, s->rate, static_cast<double>(c.contentStart) + (t - static_cast<double>(c.start)))));
+    moved = std::max(moved, std::abs(want - doc::warpFrameAt(c, s->rate, static_cast<double>(c.contentStart) + (t - static_cast<double>(start)))));
+    // What reading every tick through the groove itself (GR.9's rule) would have drawn here.
+    const double viaGroove = static_cast<double>(g.R.inv(static_cast<Ticks>(t)));
+    offGroove = std::max(offGroove, std::abs(x - viaGroove));
     ++checked;
   }
-  CHECK(checked > 150);
-  CHECK(moved > 1000.0);  // the region moved the drawn audio
+  CHECK(checked == 200);
+  CHECK(moved > 1000.0);                                  // the groove moved the drawn audio
+  CHECK(offGroove > static_cast<double>(kPpq) / 16.0);    // ... but not node by node: only the clip's own points
+  // Each marker is drawn at R(marker).
+  for (const Ticks m : {m1, m2})
+    CHECK(f.arr->audioDrawnFrameAt(beat, static_cast<double>(g.R.fwd(start + m))) ==
+          doctest::Approx(doc::warpFrameAt(c, s->rate, static_cast<double>(c.contentStart + m))).epsilon(1e-9));
+}
+
+TEST_CASE("arrangement audio (GR.13, real dispatch): a press where the groove draws a clip takes that clip; a Warp Off clip "
+          "is moved whole (its audio at its own rate from R(start))") {
+  Fixture f;
+  const doc::ClipRef beat = f.clip("Drums", 0), second = f.clip("Drums", 1);
+  auto run = [&](const doc::ops::EditResult& e) {
+    REQUIRE(e.ok());
+    REQUIRE(f.ctx.store().dispatch(e->command).ok());
+  };
+  const Gr13 g(beat.track);
+  run(doc::ops::addGrooveRegion(*f.ctx.doc(), g.region));
+  f.d.step();
+  const doc::AudioClip& a = f.get(beat);
+  const doc::AudioClip& b = f.get(second);
+  const Ticks boundary = b.start, played = g.R.fwd(boundary);
+  REQUIRE(played - boundary > kPpq / 8);
+  const IRect first = f.arr->clipRect(beat), next = f.arr->clipRect(second);
+  CHECK(next.x == static_cast<int32_t>(std::round(f.arr->xOfTick(static_cast<double>(played)))));
+  // Between the written boundary and where it plays, the first clip is drawn: a press there selects it.
+  const float y = static_cast<float>(first.y + 7);
+  f.d.click({f.arr->xOfTick(static_cast<double>(boundary + (played - boundary) / 2)), y});
+  CHECK(f.arr->clipSelected(beat.clip));
+  CHECK_FALSE(f.arr->clipSelected(second.clip));
+  f.d.click({f.arr->xOfTick(static_cast<double>(played + kPpq / 8)), y});
+  CHECK(f.arr->clipSelected(second.clip));
+  CHECK_FALSE(f.arr->clipSelected(beat.clip));
+  // Warp Off (the fixture's clips): the second clip's audio starts at R(start) and runs at its own rate.
+  REQUIRE(b.warp == doc::AudioWarp::Off);
+  const doc::SampleRef* s = doc::findSample(*f.ctx.doc(), b.sample);
+  REQUIRE(s != nullptr);
+  const TempoMap& tm = f.ctx.doc()->timeline->tempoMap;
+  for (const Ticks dt : {kPpq / 16, kPpq / 2, kPpq}) {
+    const double sec = tm.ticksToSeconds(played + dt) - tm.ticksToSeconds(played);
+    CHECK(f.arr->audioDrawnFrameAt(second, static_cast<double>(played + dt)) ==
+          doctest::Approx(b.contentStartFrame + sec * s->rate).epsilon(1e-9));
+  }
+  (void)a;
 }
 
 // ---- WF.1: zoom to the samples ---------------------------------------------------------------------------------------

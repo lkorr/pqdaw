@@ -57,8 +57,7 @@ bool sameLaw(const AudioSequenceImage& ia, const AudioSequenceImage::Clip& a, co
       b.sample == AudioSequenceImage::kNoSample || !ia.sample(a.sample).sameAs(ib.sample(b.sample)))
     return false;
   if (a.warp == dsp::AudioWarp::Off)
-    return a.step == b.step && lawAt(a.anchor, s - a.bodyStart, a.step) == lawAt(b.anchor, s - b.bodyStart, b.step) &&
-           (!a.warped || a.bodyStart == b.bodyStart);  // GR.9: a warped law also reads its body start
+    return a.step == b.step && lawAt(a.anchor, s - a.bodyStart, a.step) == lawAt(b.anchor, s - b.bodyStart, b.step);
   if (!sameSegments(ia, a, ib, b)) return false;
   if (dsp::warpStretches(a.warp))  // T6.3: grains and slices are anchored on the clip's own samples
     return a.bodyStart == b.bodyStart && a.start == b.start && a.length == b.length &&
@@ -80,8 +79,9 @@ float staticShape(const AudioSequenceImage::Clip& c, SampleTime t) noexcept {
 
 // RePitch content positions are linear on a fixed grid of kRePitchGrid song samples (M5 review M3): each cell
 // [g, g + G) of the song gets the law through its two ends, whatever the engine block or run boundaries are, so a
-// render is bit-identical across block sizes. GR.9: a warped clip's cells are also cut at its region warp's knots
-// (AudioSequenceImage::warpPieceSamples), so R⁻¹ is linear inside each cell (positions on the song alone, as before). Inside a cell the position is base + j · step − m · span (32.32,
+// render is bit-identical across block sizes. GR.13: a warped clip's cells are also cut at its clip warp's knots (its
+// anchors; AudioSequenceImage::warpPieceSamples), so Rc⁻¹ is linear inside each cell (positions on the song alone, as
+// before). Inside a cell the position is base + j · step − m · span (32.32,
 // wrapping), with m the loop folds since the cell start; pieces split where m changes (a wrap) and at cell edges.
 constexpr SampleTime kRePitchGrid = 64;  // 1.3 ms: a ramp's chord error stays ~1e-3 frames (256 gave ~0.02)
 
@@ -94,7 +94,7 @@ struct RePitchCell {
   int64_t m0 = 0;     // folds of pA
 };
 
-// The cell holding t: [*g, *e), the grid cell cut at the clip's warp knots (GR.9). RT-safe.
+// The cell holding t: [*g, *e), the grid cell cut at the clip's warp knots (GR.13). RT-safe.
 void cellBounds(const AudioSequenceImage& img, const AudioSequenceImage::Clip& c, SampleTime t, SampleTime* g,
                 SampleTime* e) noexcept {
   const SampleTime g0 = (t >= 0 ? t : t - (kRePitchGrid - 1)) / kRePitchGrid * kRePitchGrid;
@@ -241,31 +241,6 @@ uint32_t repitchPieces(const AudioSequenceImage& img, const AudioSequenceImage::
   // Beyond the horizon: the last cell's law extended (an estimate, kept past the horizon).
   const SampleTime far = nextFoldChange(k, c, limit, cellFolds(k, c, limit), INT64_MAX / 4);
   if (far < INT64_MAX / 4) *wrapAfter = std::max(far, limit + 1);
-  return count;
-}
-
-// GR.9: a warped Off clip's source pieces over a run of n output frames from s: f = anchor + (written sample − body
-// start) · step (AudioSequenceImage::offWrittenSample), exact at the ends of every cell (cellBounds: the grid cut at
-// the warp's knots) and linear inside. Returns the count. RT-safe.
-uint32_t offWarpPieces(const AudioSequenceImage& img, const AudioSequenceImage::Clip& c, SampleTime s, uint32_t n,
-                       int64_t* pos, int64_t* step, uint32_t* at) noexcept {
-  auto law = [&](SampleTime t) {  // 32.32 as a double (|f| < 2^31 frames: ~2^-21 of a frame)
-    return static_cast<double>(c.anchor) +
-           (img.offWrittenSample(c, t) - static_cast<double>(c.bodyStart)) * static_cast<double>(c.step);
-  };
-  const SampleTime end = s + n;
-  uint32_t count = 0;
-  for (SampleTime t = s; t < end && count < kMaxPieces;) {
-    SampleTime g = 0, e = 0;
-    cellBounds(img, c, t, &g, &e);
-    const double fA = law(g), fB = law(e);
-    const auto st = static_cast<int64_t>(std::llround((fB - fA) / static_cast<double>(e - g)));
-    at[count] = static_cast<uint32_t>(t - s);
-    pos[count] = static_cast<int64_t>(static_cast<uint64_t>(std::llround(fA)) + static_cast<uint64_t>(t - g) * static_cast<uint64_t>(st));
-    step[count] = st;
-    ++count;
-    t = count == kMaxPieces ? end : std::min(e, end);
-  }
   return count;
 }
 
@@ -1146,18 +1121,15 @@ bool ClipPlayer::renderVoice(Voice& v, uint32_t frame, uint32_t len) noexcept { 
 uint32_t ClipPlayer::pieces(Voice& v, SampleTime s, uint32_t n, Piece* out, SampleTime* nextWrap) noexcept {  // RT-safe
   const AudioSequenceImage::Clip& c = *v.clip;
   *nextWrap = INT64_MAX;
-  if (c.warp == dsp::AudioWarp::Off && !c.warped) {
+  if (c.warp == dsp::AudioWarp::Off) {
     out[0] = {0, n, lawAt(c.anchor, s - c.bodyStart, c.step), c.step};
     return 1;
   }
   int64_t pos[kMaxPieces], step[kMaxPieces];
   uint32_t at[kMaxPieces];
   bool wrap[kMaxPieces];
-  const uint32_t k = c.warp == dsp::AudioWarp::Off
-                         ? offWarpPieces(*v.img, c, s, n, pos, step, at)  // GR.9
-                         : repitchPieces(*v.img, c, s, n, static_cast<SampleTime>(declick_) + 1, pos, step, at, wrap, nextWrap);
-  const bool off = c.warp == dsp::AudioWarp::Off;  // (offWarpPieces leaves wrap unset: never a wrap)
-  for (uint32_t i = 0; i < k; ++i) out[i] = {at[i], (i + 1 < k ? at[i + 1] : n) - at[i], pos[i], step[i], !off && wrap[i]};
+  const uint32_t k = repitchPieces(*v.img, c, s, n, static_cast<SampleTime>(declick_) + 1, pos, step, at, wrap, nextWrap);
+  for (uint32_t i = 0; i < k; ++i) out[i] = {at[i], (i + 1 < k ? at[i + 1] : n) - at[i], pos[i], step[i], wrap[i]};
   return k;
 }
 
@@ -1480,15 +1452,9 @@ std::optional<ClipPlayer::StreamStart> ClipPlayer::streamStart(const AudioSequen
     return out;
   }
   int64_t pos = 0, step = 0;
-  if (c.warp == dsp::AudioWarp::Off && !c.warped) {
+  if (c.warp == dsp::AudioWarp::Off) {
     pos = lawAt(c.anchor, vs - c.bodyStart, c.step);
     step = c.step;
-  } else if (c.warp == dsp::AudioWarp::Off) {  // GR.9
-    int64_t ps[kMaxPieces], st[kMaxPieces];
-    uint32_t at[kMaxPieces];
-    (void)offWarpPieces(img, c, vs, 1, ps, st, at);
-    pos = ps[0];
-    step = st[0];
   } else {
     int64_t ps[kMaxPieces], st[kMaxPieces];
     uint32_t at[kMaxPieces];

@@ -4973,3 +4973,20 @@ with the Song / group targets.)
    a straight section plays nothing but still tints the row, shows a bracket and cuts neighbours; the lane keeps the
    period and divisions as its draft.
 Reversible: all three are view rules over the same `ops::setGrooveSections`.
+
+## Q?-GR.13-a · Audio under a groove: which points are anchors, and how a Warp Off clip ends
+Context: GR.13 — a groove moves only points the audio already has (clip edges, warp markers); Off keeps its content.
+Choices made (all in `pq::addClipWarps` / the image build, reversible there):
+- Crossfade window edges are anchors too, in both clips (the ends of what each clip sounds). Otherwise the two clips
+  of a split-and-crossfaded recording would read different laws inside the window (comb filtering) and the window
+  would not be the same samples in both. Cost: a rate change at the far edge of a crossfade.
+- Warp Off: the clip starts at R(start) and plays its own seconds; it is cut at R(end) when the groove shortens it
+  (the next clip starts there) and leaves a gap when the groove lengthens it — it never plays source past its written
+  end (the alternative, playing on to R(end), flams when the clips are slices of one loop). Into a crossfade it plays
+  on to the window's end, as before. The arrangement draws the box to R(end) with the waveform ending where the sound
+  does.
+- Loop wraps are not anchors (only markers, per pass). Marker occurrences per clip are capped at 65536.
+- A clip without markers whose ends sit on the groove's identity points is unwarped (a 4-bar loop under a 1-beat swing
+  does not swing). That follows from the decision; to swing such audio the user adds warp markers (or slices).
+Also (views, left for GR.14): drag previews are drawn unwarped at the pointer and jump to the grooved place on
+release; the time selection, frozen / auditioned veils and fade-handle lengths stay on written ticks.
