@@ -381,7 +381,10 @@ LaneHeaderWidget::LaneHeaderWidget(RollState& s) : Widget("lane-header"), s_(s) 
   amount_->onGestureEnd = [this] { s_.endGrooveGesture(true); };
   amount_->onGestureCancel = [this] { s_.endGrooveGesture(false); };
   Widget& r2 = row();
-  r2.add<Label>("swing-label", "Swing", FontRoleId::Small, TextTone::Secondary).setWidth(Length::fixed(35));
+  // GR.14: the swing as a number beside the fader. The lane's header is too narrow for a third item in the row, so
+  // the label itself reads the number whenever there is swing ("Swing" at 0).
+  swingValue_ = &r2.add<Label>("swing-label", "Swing", FontRoleId::Small, TextTone::Secondary);
+  swingValue_->setWidth(Length::fixed(35));
   ValueSpec ss;
   ss.min = -100.0;
   ss.max = 100.0;
@@ -402,6 +405,7 @@ LaneHeaderWidget::LaneHeaderWidget(RollState& s) : Widget("lane-header"), s_(s) 
     char buf[32];
     std::snprintf(buf, sizeof buf, "Swing %+.0f %%", v);
     s_.ctx.setStatus(buf);
+    showSwing(v);
   };
   swing_->onGestureEnd = [this] { s_.endGrooveGesture(true); };
   swing_->onGestureCancel = [this] { s_.endGrooveGesture(false); };
@@ -414,6 +418,12 @@ LaneHeaderWidget::LaneHeaderWidget(RollState& s) : Widget("lane-header"), s_(s) 
     (void)s_.resetGroove();
     s_.focusNotes();
   };
+}
+
+void LaneHeaderWidget::showSwing(double percent) {
+  const long v = std::lround(percent);
+  std::string t = v == 0 ? std::string("Swing") : std::to_string(v) + "%";
+  if (t != swingValue_->text()) swingValue_->setText(std::move(t));
 }
 
 void LaneHeaderWidget::setMode(LaneMode m) {
@@ -433,6 +443,7 @@ void LaneHeaderWidget::refresh() {
     const doc::Groove g = s_.grooveShown();
     if (!amount_->inGesture()) amount_->setValue(static_cast<double>(g.amount) * 100.0);
     if (!swing_->inGesture()) swing_->setValue(std::round(s_.grooveSwingShown() * 100.0));
+    showSwing(swing_->value());
     reset_->setEnabled(s_.grooveStored());
   }
   markDirty();

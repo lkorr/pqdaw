@@ -1,10 +1,14 @@
-// GR.8 / GR.11 / GR.12: the arrangement's groove strip (docs/plans/GR.md "GR.8", "GR.11", "Round 3"), driven through
-// the real window dispatch: a time selection's Groove chip adds one section per selected track (a selected group = it
-// and every track inside it; no track selected: refused with a reason; one undo step) and opens the strip on them —
-// inline above the track's row for one track, under the ruler for several (the other rows dimmed); a node drag (snap,
-// one undo step, Esc) and the header values edit every section of the set alike; Ctrl-clicked headers keep the time
-// selection; Esc closes; a bracket in the ruler opens its one section above its track; Delete removes the set; undo
-// closes a strip whose sections went; the `arrangement-groove` / `arrangement-groove-track` goldens.
+// GR.8 / GR.12 / GR.14: the arrangement's grooves (docs/plans/GR.md "Round 3", "GR.14"), driven through the real
+// window dispatch. The strip (always under the ruler): a time selection's Groove chip opens it on the selected tracks
+// with a DRAFT (nothing stored, groove mode on; a selected group = it and every track inside it; no track selected:
+// refused with a reason); the first warp stores one section per track in one undo step; a node drag (snap, one undo
+// step, Esc) and the header values edit every section of the set alike; its targets are highlighted and the other
+// rows dimmed (pixel probes); Ctrl-clicked headers keep the time selection; Esc closes; a bracket in the ruler opens
+// its one section; Delete removes the set; undo closes a strip whose sections went. Groove mode (G): the rows'
+// overlays: a node drag on a row (one track; a multi-track set: all move, one undo step; Esc), a range drag over rows
+// opens the draft and the first warp on a row stores it on every selected track, a click on a section opens its set,
+// the clips' body gestures are replaced, leaving the mode closes the strip; note previews drawn as played; the
+// `arrangement-groove` / `arrangement-groove-mode` goldens.
 
 #include <doctest/doctest.h>
 
@@ -19,6 +23,7 @@
 #include "pq/ui/image.h"
 #include "pq/ui/overlay.h"
 #include "pq/ui/test_driver.h"
+#include "pq/ui/theme.h"
 #include "pq/views/arrangement/arrangement.h"
 #include "pq/views/fake_transport.h"
 #include "pq/views/shell/shell.h"
@@ -86,10 +91,32 @@ struct Fixture {
     FAIL("no region");
     return regions().front();
   }
-  // The strip's lane and its chips: under the ruler (the view's children) or inline (the track list's).
-  std::string strip() const { return arr->grooveStrip().inlined() ? path("tracks/groove-strip") : path("groove-strip"); }
-  std::string chip(std::string_view control) const {
-    return (arr->grooveStrip().inlined() ? path("tracks/groove-header/") : path("groove-header/")) + std::string(control);
+  // The strip's lane and its chips: always under the ruler (the view's children).
+  std::string strip() const { return path("groove-strip"); }
+  std::string chip(std::string_view control) const { return path("groove-header/") + std::string(control); }
+  // A stored section (the model's op, one undo step).
+  void add(doc::TrackId target, Ticks a, Ticks b, const doc::Groove& g) {
+    doc::GrooveRegion r;
+    r.range = {a, b};
+    r.groove = g;
+    r.target = target;
+    auto e = doc::ops::addGrooveRegion(*ctx.doc(), r);
+    REQUIRE(e.ok());
+    REQUIRE(ctx.store().dispatch(e->command).ok());
+    d.step();
+  }
+  // The first node of the cycle at `cycle`, on `name`'s ROW (groove mode).
+  Vec2 rowNode(std::string_view name, Ticks cycle) const {
+    const Vec2 n = arr->grooveRowNodePos(trackId(name), cycle, 0);
+    REQUIRE((n.x != 0.0f || n.y != 0.0f));
+    return n;
+  }
+  // The open set's first warp, in the strip: the off-beat node of the cycle at bar 2 to 2/3 of the beat.
+  void warpInStrip() {
+    const Vec2 n0 = arr->grooveNodePos(kBar, 0);
+    d.drag(n0, {arr->xOfTick(static_cast<double>(kBar) + 2.0 * kQ / 3.0) + 2.0f, n0.y}, 6);
+    d.step();
+    d.tree().layoutNow();
   }
   // A click on a track header's name area (Shift adds, Ctrl toggles).
   void headerClick(std::string_view name, Mods m) {
@@ -129,12 +156,25 @@ struct Fixture {
     d.step();
     d.tree().layoutNow();
   }
-  // Selects the range over Drums and Bass and adds their regions through the chip.
+  // Selects the range over Drums and Bass and opens the strip on them through the chip: a draft, nothing stored.
   void create() {
     selectRange();
     clickChip();
     REQUIRE(arr->grooveStripOpen());
+    REQUIRE(arr->grooveStrip().draft());
+    REQUIRE(arr->grooveStrip().targets().size() == 2);
+    REQUIRE(regions().empty());
+  }
+  // The same, stored: a triplet swing on both (the first warp), one undo step.
+  void createStored() {
+    create();
+    warpInStrip();
     REQUIRE(regions().size() == 2);
+    REQUIRE_FALSE(arr->grooveStrip().draft());
+  }
+  static double luma(const Image& im, Vec2 p) {
+    const uint8_t* px = im.pixel(static_cast<uint32_t>(p.x), static_cast<uint32_t>(p.y));
+    return 0.299 * px[0] + 0.587 * px[1] + 0.114 * px[2];
   }
   void pick(std::string_view control, std::string_view item) {
     auto* dd = dynamic_cast<Dropdown*>(d.find(chip(control)));
@@ -155,50 +195,81 @@ struct Fixture {
 
 }  // namespace
 
-TEST_CASE("groove strip: two tracks selected: one region per track (one undo step), the strip under the ruler, the rest dimmed") {
+TEST_CASE("groove strip: the chip opens a draft on the selected tracks under the ruler (groove mode on, nothing stored); the first warp stores it in one undo step") {
   Fixture f;
   CHECK(f.arr->grooveChipRect().x1 <= f.arr->grooveChipRect().x0);  // no time selection: no chip
   CHECK_FALSE(f.arr->grooveStripOpen());
+  CHECK_FALSE(f.arr->grooveMode());
   CHECK(f.arr->grooveLaneWidget().visible() == false);
   const IRect lanesBefore = f.arr->lanesViewport();
   f.selectRange();
   const size_t h0 = f.history();
   f.clickChip();
   REQUIRE(f.arr->grooveStripOpen());
+  CHECK(f.arr->grooveMode());  // the chip turns groove mode on
+  const GrooveStrip& gs = f.arr->grooveStrip();
   const doc::TrackId drums = f.trackId("Drums"), bass = f.trackId("Bass");
-  REQUIRE(f.regions().size() == 2);  // Drums and Bass, one each
-  for (const doc::TrackId t : {drums, bass}) {
-    const doc::GrooveRegion& r = f.regionOf(t);
-    CHECK(r.range.start == kBar);
-    CHECK(r.range.end == 5 * kBar);
-    CHECK(r.groove == doc::grooveDivide(kQ, 2));  // a beat, the grid's eighths, straight
-    CHECK(r.warpsAutomation);
-  }
-  CHECK(f.history() == h0 + 1);
+  // A draft: Drums and Bass over bars 2-5, a beat of straight eighths; the document is untouched.
+  REQUIRE(gs.draft());
+  CHECK(f.regions().empty());
+  CHECK(f.history() == h0);
+  REQUIRE(gs.targets().size() == 2);
+  CHECK(gs.targets()[0] == drums);
+  CHECK(gs.targets()[1] == bass);
+  REQUIRE(gs.region() != nullptr);
+  CHECK(gs.region()->range.start == kBar);
+  CHECK(gs.region()->range.end == 5 * kBar);
+  CHECK(gs.region()->groove == doc::grooveDivide(kQ, 2));
+  CHECK(gs.region()->warpsAutomation);
   // The strip sits under the ruler (the lanes moved down by its height), its chips beside it; it says what it edits.
-  CHECK_FALSE(f.arr->grooveStrip().inlined());
   CHECK(f.arr->grooveLaneWidget().parent() == f.arr);
   const IRect strip = f.d.rect(f.strip());
   CHECK(strip.h > 100);
   CHECK(f.arr->lanesViewport().y >= lanesBefore.y + strip.h);
   CHECK(f.d.find(f.chip("swing"))->visible());
   auto* label = dynamic_cast<Label*>(f.d.find(f.chip("target")));
-  REQUIRE(label != nullptr);  // GR.11: no target chip; the selection decided
+  REQUIRE(label != nullptr);
   CHECK(label->text() == "2 tracks");
   // Every other row is dimmed while it is open; the targets are not.
-  const GrooveStrip& gs = f.arr->grooveStrip();
   CHECK(gs.dimming());
   CHECK_FALSE(gs.dimsRow(f.arr->rows(), f.row("Drums")));
   CHECK_FALSE(gs.dimsRow(f.arr->rows(), f.row("Bass")));
   CHECK(gs.dimsRow(f.arr->rows(), f.row("Keys")));
   CHECK(gs.dimsRow(f.arr->rows(), f.row("Piano")));
-  // One undo takes both regions back, and the strip closes with them.
+  // Header edits that keep it straight change the draft only: the automation toggle, a bar period.
+  auto* autom = dynamic_cast<Toggle*>(f.d.find(f.chip("automation")));
+  REQUIRE(autom != nullptr);
+  f.d.click(mid(f.d.rect(f.chip("automation"))));
+  f.d.step();
+  CHECK_FALSE(gs.region()->warpsAutomation);
+  f.pick("period", "Bar");
+  CHECK(gs.region()->groove.period == kBar);
+  f.pick("period", "Beat");
+  CHECK(gs.draft());
+  CHECK(f.regions().empty());
+  CHECK(f.history() == h0);
+  // The first warp stores the section on both tracks: one undo step.
+  f.warpInStrip();
+  CHECK_FALSE(gs.draft());
+  REQUIRE(f.regions().size() == 2);
+  for (const doc::TrackId t : {drums, bass}) {
+    const doc::GrooveRegion& r = f.regionOf(t);
+    CHECK(r.range.start == kBar);
+    CHECK(r.range.end == 5 * kBar);
+    REQUIRE(r.groove.nodes.size() == 1);
+    CHECK(r.groove.nodes[0].dst == 2 * kQ / 3);
+    CHECK_FALSE(r.warpsAutomation);
+  }
+  CHECK(f.history() == h0 + 1);
+  CHECK(f.arr->grooveStripOpen());
+  // One undo takes both sections back, and the strip closes with them; groove mode stays on.
   REQUIRE(f.ctx.store().undo());
   f.d.step();
   f.d.tree().layoutNow();
   CHECK(f.regions().empty());
   CHECK_FALSE(f.arr->grooveStripOpen());
   CHECK_FALSE(gs.dimming());
+  CHECK(f.arr->grooveMode());
   CHECK(f.arr->lanesViewport().y == lanesBefore.y);
 }
 
@@ -257,18 +328,43 @@ TEST_CASE("groove strip: a node drag edits every region of the set identically i
   CHECK(f.arr->grooveStripOpen());
 }
 
-TEST_CASE("groove strip: the swing fader swings every region of the set (one undo step)") {
+TEST_CASE("groove strip: Esc during a draft's first warp puts the draft back (nothing stored, no history)") {
+  Fixture f;
+  f.create();
+  const size_t h0 = f.history();
+  const Vec2 p = f.arr->grooveNodePos(kBar, 0);
+  REQUIRE(f.d.down(p));
+  REQUIRE(f.d.move({p.x + 8.0f, p.y}));
+  REQUIRE(f.d.move({p.x + 12.0f, p.y}));
+  f.d.step();  // the preview stored both sections inside the gesture
+  CHECK(f.regions().size() == 2);
+  (void)f.d.press("Escape");
+  (void)f.d.up({p.x + 12.0f, p.y});
+  f.d.step();
+  CHECK(f.regions().empty());
+  CHECK(f.history() == h0);
+  REQUIRE(f.arr->grooveStripOpen());
+  CHECK(f.arr->grooveStrip().draft());
+  CHECK(f.arr->grooveStrip().region()->groove == doc::grooveDivide(kQ, 2));
+}
+
+TEST_CASE("groove strip: the swing fader swings every region of the set (one undo step), its value shown as a number") {
   Fixture f;
   f.create();
   auto* swing = dynamic_cast<Fader*>(f.d.find(f.chip("swing")));
   REQUIRE(swing != nullptr);
+  auto* number = dynamic_cast<Label*>(f.d.find(f.chip("swing-value")));
+  REQUIRE(number != nullptr);
+  CHECK(number->text() == "0%");
   const size_t h0 = f.history();
   const Vec2 from = mid(swing->thumbRect());
   const IRect track = f.d.rect(f.chip("swing"));
   f.d.drag(from, {from.x + 0.3f * static_cast<float>(track.w), from.y}, 6);
   f.d.step();
   CHECK(swing->value() > 0.0);
+  CHECK(number->text() == std::to_string(std::lround(swing->value())) + "%");
   const doc::Groove want = doc::grooveSwing(doc::grooveDivide(kQ, 2), swing->value() / 100.0);
+  REQUIRE(f.regions().size() == 2);  // the draft's first warp
   for (const doc::TrackId t : {f.trackId("Drums"), f.trackId("Bass")}) {
     REQUIRE(f.regionOf(t).groove.nodes.size() == 1);
     CHECK(f.regionOf(t).groove.nodes[0].dst == want.nodes[0].dst);
@@ -279,7 +375,7 @@ TEST_CASE("groove strip: the swing fader swings every region of the set (one und
 
 TEST_CASE("groove strip: the automation toggle and the period edit every region of the set") {
   Fixture f;
-  f.create();
+  f.createStored();
   const doc::TrackId drums = f.trackId("Drums"), bass = f.trackId("Bass");
   size_t h = f.history();
   auto* autom = dynamic_cast<Toggle*>(f.d.find(f.chip("automation")));
@@ -307,7 +403,7 @@ TEST_CASE("groove strip: the automation toggle and the period edit every region 
   CHECK(f.arr->grooveStripOpen());
 }
 
-TEST_CASE("groove strip: one track selected: the strip opens inline above its row; a drag edits that track alone") {
+TEST_CASE("groove strip: one track selected: the strip is under the ruler too; a drag edits that track alone") {
   Fixture f;
   const int32_t bassRow = static_cast<int32_t>(f.row("Bass")), drumsRow = static_cast<int32_t>(f.row("Drums"));
   const IRect lanesBefore = f.arr->lanesViewport();
@@ -317,28 +413,30 @@ TEST_CASE("groove strip: one track selected: the strip opens inline above its ro
   f.clickChip();
   REQUIRE(f.arr->grooveStripOpen());
   const doc::TrackId bass = f.trackId("Bass");
-  REQUIRE(f.regions().size() == 1);
-  CHECK(f.regions().front().target == bass);
-  CHECK(f.history() == h0 + 1);
-  // Inline, inside the track list: directly above Bass's row; the rows above stay, Bass and below move down by its
-  // height; nothing under the ruler, nothing dimmed.
-  REQUIRE(f.arr->grooveStrip().inlined());
-  CHECK(f.arr->grooveLaneWidget().parent() != f.arr);
-  CHECK(f.strip() == path("tracks/groove-strip"));
+  const GrooveStrip& gs = f.arr->grooveStrip();
+  REQUIRE(gs.targets().size() == 1);
+  CHECK(gs.targets()[0] == bass);
+  // Under the ruler, never among the rows (GR.14: the inline placement is gone): the strip is the view's child at the
+  // top of the lanes' columns, the track list starts below it and every row moved down by its height alike.
+  CHECK(f.arr->grooveLaneWidget().parent() == f.arr);
+  CHECK(f.arr->grooveHeaderWidget().parent() == f.arr);
   const IRect strip = f.d.rect(f.strip());
   CHECK(strip.h > 100);
-  CHECK(f.arr->lanesViewport().y == lanesBefore.y);
-  CHECK(f.arr->rowLaneRect(drumsRow).y == drumsBefore.y);
-  CHECK(strip.y == f.arr->rowLaneRect(drumsRow).bottom());
-  CHECK(strip.bottom() == f.arr->rowLaneRect(bassRow).y);
+  CHECK(strip.y == lanesBefore.y);
+  CHECK(f.arr->lanesViewport().y == strip.bottom());
+  CHECK(f.arr->rowLaneRect(drumsRow).y == drumsBefore.y + strip.h);
   CHECK(f.arr->rowLaneRect(bassRow).y == bassBefore.y + strip.h);
+  CHECK(f.arr->rowLaneRect(bassRow).y == f.arr->rowLaneRect(drumsRow).bottom());  // no gap between the rows
   CHECK(strip.x == f.arr->lanesViewport().x);
-  const IRect chips = f.d.rect(path("tracks/groove-header"));
+  const IRect chips = f.d.rect(path("groove-header"));
   CHECK(chips.y == strip.y);
   CHECK(chips.x >= strip.right());
   CHECK(dynamic_cast<Label*>(f.d.find(f.chip("target")))->text() == "Bass");
-  CHECK_FALSE(f.arr->grooveStrip().dimming());
-  // A node drag: Bass's region only.
+  // One track dims the others too.
+  CHECK(gs.dimming());
+  CHECK_FALSE(gs.dimsRow(f.arr->rows(), f.row("Bass")));
+  CHECK(gs.dimsRow(f.arr->rows(), f.row("Drums")));
+  // A node drag: Bass's section only.
   const Vec2 n0 = f.arr->grooveNodePos(kBar, 0);
   CHECK(n0.y > static_cast<float>(strip.y));
   CHECK(n0.y < static_cast<float>(strip.bottom()));
@@ -347,16 +445,17 @@ TEST_CASE("groove strip: one track selected: the strip opens inline above its ro
   REQUIRE(f.regions().size() == 1);
   CHECK(f.regions().front().target == bass);
   CHECK(f.regions().front().groove.nodes[0].dst == 2 * kQ / 3);
-  CHECK(f.history() == h0 + 2);
-  // Esc closes it: the rows go back.
+  CHECK(f.history() == h0 + 1);
+  // Esc closes it: the rows go back; groove mode stays on.
   (void)f.d.press("Escape");
   f.d.step();
   f.d.tree().layoutNow();
   CHECK_FALSE(f.arr->grooveStripOpen());
+  CHECK(f.arr->grooveMode());
   CHECK(f.arr->rowLaneRect(bassRow).y == bassBefore.y);
 }
 
-TEST_CASE("groove strip: Ctrl-clicked headers: tracks that are not neighbours get a region each; Delete removes them all") {
+TEST_CASE("groove strip: Ctrl-clicked headers: tracks that are not neighbours; targets highlighted, the rest dimmed (pixels); Delete removes them all") {
   Fixture f;
   f.selectRow("Drums");
   f.headerClick("Piano", mod::kCtrl);  // adds Piano (in Keys); the time selection stays
@@ -367,10 +466,10 @@ TEST_CASE("groove strip: Ctrl-clicked headers: tracks that are not neighbours ge
   const size_t h0 = f.history();
   f.clickChip();
   REQUIRE(f.arr->grooveStripOpen());
+  f.warpInStrip();
   REQUIRE(f.regions().size() == 2);
   CHECK(f.regionOf(drums).groove == f.regionOf(piano).groove);
   CHECK(f.history() == h0 + 1);
-  CHECK_FALSE(f.arr->grooveStrip().inlined());
   // Dimmed: Bass, the group Keys (not a target itself) and Pads / Strings; not Drums or Piano.
   const GrooveStrip& gs = f.arr->grooveStrip();
   CHECK_FALSE(gs.dimsRow(f.arr->rows(), f.row("Drums")));
@@ -378,12 +477,27 @@ TEST_CASE("groove strip: Ctrl-clicked headers: tracks that are not neighbours ge
   CHECK(gs.dimsRow(f.arr->rows(), f.row("Bass")));
   CHECK(gs.dimsRow(f.arr->rows(), f.row("Keys")));
   CHECK(gs.dimsRow(f.arr->rows(), f.row("Strings")));
-  // The wash is painted: a pixel of Bass's header is darker than the same pixel with the strip closed.
+  // Painted: a pixel of Bass's header is darker than the same spot with the strip closed (the dim); the left edge of
+  // Drums's row and of its header is the accent colour (the targets' edge bar), and Bass's is not.
   REQUIRE(f.d.enableGpu().ok());
   const IRect bh = f.d.rect(path("tracks/track[" + std::to_string(f.row("Bass")) + "]"));
   const Vec2 probe{static_cast<float>(bh.right() - 6), static_cast<float>(bh.bottom() - 6)};
-  auto dimmed = f.d.render();
-  REQUIRE(dimmed.ok());
+  const IRect dl = f.arr->rowLaneRect(static_cast<int32_t>(f.row("Drums")));
+  const IRect dh = f.d.rect(path("tracks/track[" + std::to_string(f.row("Drums")) + "]"));
+  const IRect bl = f.arr->rowLaneRect(static_cast<int32_t>(f.row("Bass")));
+  auto open = f.d.render();
+  REQUIRE(open.ok());
+  const PaintResources* res = f.d.tree().resources();
+  REQUIRE((res != nullptr && res->theme != nullptr));
+  const Rgba accent = res->theme->accent.primary;
+  auto isAccent = [&](Vec2 at) {
+    const uint8_t* px = open->pixel(static_cast<uint32_t>(at.x), static_cast<uint32_t>(at.y));
+    return std::abs(px[0] - static_cast<int>(redOf(accent))) <= 3 && std::abs(px[1] - static_cast<int>(greenOf(accent))) <= 3 &&
+           std::abs(px[2] - static_cast<int>(blueOf(accent))) <= 3;
+  };
+  CHECK(isAccent({static_cast<float>(dl.x + 1), static_cast<float>(dl.y + dl.h / 2)}));
+  CHECK(isAccent({static_cast<float>(dh.x + 1), static_cast<float>(dh.y + dh.h / 2)}));
+  CHECK_FALSE(isAccent({static_cast<float>(bl.x + 1), static_cast<float>(bl.y + bl.h / 2)}));
   // Delete: both regions go in one undo step, and the strip closes.
   f.d.click(mid(f.d.rect(f.chip("delete"))));
   f.d.step();
@@ -396,26 +510,22 @@ TEST_CASE("groove strip: Ctrl-clicked headers: tracks that are not neighbours ge
   const Vec2 probe2{static_cast<float>(bh2.right() - 6), static_cast<float>(bh2.bottom() - 6)};
   auto plain = f.d.render();
   REQUIRE(plain.ok());
-  auto luma = [](const Image& im, Vec2 p) {
-    const uint8_t* px = im.pixel(static_cast<uint32_t>(p.x), static_cast<uint32_t>(p.y));
-    return 0.299 * px[0] + 0.587 * px[1] + 0.114 * px[2];
-  };
-  CHECK(luma(*dimmed, probe) < luma(*plain, probe2) - 4.0);
+  CHECK(Fixture::luma(*open, probe) < Fixture::luma(*plain, probe2) - 4.0);
   REQUIRE(f.ctx.store().undo());
   f.d.step();
   CHECK(f.regions().size() == 2);
 }
 
-TEST_CASE("groove strip: a bracket opens its one region above its track; opening edits nothing") {
+TEST_CASE("groove strip: a bracket opens its one region; opening edits nothing") {
   Fixture f;
-  f.create();  // Drums + Bass
+  f.createStored();  // Drums + Bass
   (void)f.d.press("Escape");
   f.d.step();
   f.d.tree().layoutNow();
   CHECK_FALSE(f.arr->grooveStripOpen());
   CHECK(f.regions().size() == 2);
   CHECK(f.arr->selection().time.has_value());  // Esc closed the strip only
-  // Bass alone selected: its bracket shows; a click opens Bass's region alone, inline above Bass.
+  // Bass alone selected: its bracket shows; a click opens Bass's region alone.
   f.headerClick("Bass", mod::kNone);
   const doc::TrackId bass = f.trackId("Bass");
   const Rect b = f.arr->grooveBracketRect(bass, kBar);
@@ -427,10 +537,9 @@ TEST_CASE("groove strip: a bracket opens its one region above its track; opening
   f.d.tree().layoutNow();
   REQUIRE(f.arr->grooveStripOpen());
   CHECK(f.history() == h0);
-  CHECK(f.arr->grooveStrip().inlined());
   REQUIRE(f.arr->grooveStrip().targets().size() == 1);
   CHECK(f.arr->grooveStrip().targets()[0] == bass);
-  CHECK(f.d.rect(f.strip()).bottom() == f.arr->rowLaneRect(static_cast<int32_t>(f.row("Bass"))).y);
+  CHECK(f.arr->grooveLaneWidget().parent() == f.arr);
   // Its edits reach Bass only (the regions are independent once the set closed).
   f.pick("period", "Bar");
   CHECK(f.regionOf(bass).groove.period == kBar);
@@ -482,20 +591,316 @@ TEST_CASE("groove strip: a selected group stands for itself and every track insi
   const size_t h0 = f.history();
   f.clickChip();
   REQUIRE(f.arr->grooveStripOpen());
+  const GrooveStrip& gs = f.arr->grooveStrip();
+  CHECK(gs.targets().size() == want.size());
+  CHECK(dynamic_cast<Label*>(f.d.find(f.chip("target")))->text() == std::to_string(want.size()) + " tracks");
+  f.warpInStrip();
   CHECK(f.history() == h0 + 1);
   REQUIRE(f.regions().size() == want.size());
   for (const doc::TrackId t : want) {
     CAPTURE(t.value);
     CHECK(f.regionOf(t).range.end == 5 * kBar);
   }
-  const GrooveStrip& gs = f.arr->grooveStrip();
-  CHECK_FALSE(gs.inlined());
-  CHECK(dynamic_cast<Label*>(f.d.find(f.chip("target")))->text() == std::to_string(want.size()) + " tracks");
   CHECK_FALSE(gs.dimsRow(f.arr->rows(), f.row("Keys")));
   CHECK_FALSE(gs.dimsRow(f.arr->rows(), f.row("Piano")));
   CHECK_FALSE(gs.dimsRow(f.arr->rows(), f.row("Strings")));
   CHECK(gs.dimsRow(f.arr->rows(), f.row("Drums")));
   CHECK(gs.dimsRow(f.arr->rows(), f.row("Bass")));
+}
+
+// ---- GR.14: groove mode (the rows' overlays) ------------------------------------------------------------------------
+
+TEST_CASE("groove mode: G toggles it (status line); it and automation mode exclude each other; leaving it closes the strip") {
+  Fixture f;
+  f.headerClick("Bass", mod::kNone);  // the arrangement has the keyboard
+  CHECK_FALSE(f.arr->grooveMode());
+  (void)f.d.press("G");
+  f.d.step();
+  CHECK(f.arr->grooveMode());
+  CHECK(f.ctx.status().find("Groove Mode on") != std::string::npos);
+  (void)f.d.press("A");  // automation mode takes the rows
+  CHECK(f.arr->automation().mode());
+  CHECK_FALSE(f.arr->grooveMode());
+  (void)f.d.press("G");
+  CHECK(f.arr->grooveMode());
+  CHECK_FALSE(f.arr->automation().mode());
+  // A strip opened in the mode goes with the mode.
+  f.selectRange();  // (in groove mode: the release opens the draft)
+  f.d.tree().layoutNow();
+  REQUIRE(f.arr->grooveStripOpen());
+  (void)f.d.press("G");
+  f.d.step();
+  f.d.tree().layoutNow();
+  CHECK_FALSE(f.arr->grooveMode());
+  CHECK_FALSE(f.arr->grooveStripOpen());
+  CHECK(f.ctx.status().find("Groove Mode off") != std::string::npos);
+}
+
+TEST_CASE("groove mode: a node dragged on a row edits that track's section alone (one undo step); the strip opens on it when the drag ends") {
+  Fixture f;
+  const doc::TrackId drums = f.trackId("Drums"), bass = f.trackId("Bass");
+  const doc::Groove straight = doc::grooveDivide(kQ, 2);
+  f.add(drums, kBar, 5 * kBar, straight);
+  f.add(bass, kBar, 5 * kBar, straight);  // an equal section, but Bass is not selected
+  f.arr->setSelection({});
+  f.arr->setGrooveMode(true);
+  f.d.step();
+  const IRect lanesBefore = f.arr->lanesViewport();
+  const size_t h0 = f.history();
+  // The node sits on Drums's row, under the clips' title strip, at the off-beat of the cycle at bar 2.
+  const Vec2 n = f.rowNode("Drums", kBar);
+  const IRect row = f.arr->rowLaneRect(static_cast<int32_t>(f.row("Drums")));
+  CHECK(n.x == doctest::Approx(f.arr->xOfTick(static_cast<double>(kBar) + 0.5 * kQ)).epsilon(1e-4));
+  CHECK(n.y > static_cast<float>(row.y));
+  CHECK(n.y < static_cast<float>(row.bottom()));
+  const Vec2 to{f.arr->xOfTick(static_cast<double>(kBar) + 2.0 * kQ / 3.0) + 2.0f, n.y};
+  REQUIRE(f.d.down(n));
+  REQUIRE(f.d.move({0.5f * (n.x + to.x), n.y}));
+  REQUIRE(f.d.move(to));
+  f.d.step();  // a frame: the preview reaches the document
+  CHECK(f.regionOf(drums).groove.nodes[0].dst == 2 * kQ / 3);
+  CHECK(f.regionOf(bass).groove == straight);
+  // (the strip is not shown while the pointer is down: the rows stay where they are)
+  f.d.tree().layoutNow();
+  CHECK_FALSE(f.arr->grooveStripOpen());
+  CHECK(f.arr->lanesViewport().y == lanesBefore.y);
+  (void)f.d.up(to);
+  f.d.step();
+  f.d.tree().layoutNow();
+  CHECK(f.regionOf(drums).groove.nodes[0].dst == 2 * kQ / 3);
+  CHECK(f.regionOf(bass).groove == straight);
+  CHECK(f.history() == h0 + 1);
+  REQUIRE(f.arr->grooveStripOpen());
+  REQUIRE(f.arr->grooveStrip().targets().size() == 1);
+  CHECK(f.arr->grooveStrip().targets()[0] == drums);
+  REQUIRE(f.ctx.store().undo());
+  f.d.step();
+  CHECK(f.regionOf(drums).groove == straight);
+}
+
+TEST_CASE("groove mode: a node dragged on a row of several selected tracks with equal sections moves all of them (one undo step); Esc: the drag, then the strip") {
+  Fixture f;
+  const doc::TrackId drums = f.trackId("Drums"), bass = f.trackId("Bass"), piano = f.trackId("Piano");
+  const doc::Groove straight = doc::grooveDivide(kQ, 2);
+  f.add(drums, kBar, 5 * kBar, straight);
+  f.add(bass, kBar, 5 * kBar, straight);
+  f.add(piano, kBar, 5 * kBar, doc::grooveDivide(kQ, 4));  // selected too, but not an equal section
+  f.headerClick("Drums", mod::kNone);
+  f.headerClick("Bass", mod::kCtrl);
+  f.headerClick("Piano", mod::kCtrl);
+  f.arr->setGrooveMode(true);
+  f.d.step();
+  const size_t h0 = f.history();
+  const Vec2 n = f.rowNode("Bass", kBar + 2 * kQ);  // any cycle
+  f.d.drag(n, {f.arr->xOfTick(static_cast<double>(kBar + 2 * kQ) + 2.0 * kQ / 3.0) + 2.0f, n.y}, 6);
+  f.d.step();
+  f.d.tree().layoutNow();
+  CHECK(f.regionOf(drums).groove.nodes[0].dst == 2 * kQ / 3);
+  CHECK(f.regionOf(bass).groove.nodes[0].dst == 2 * kQ / 3);
+  CHECK(f.regionOf(piano).groove == doc::grooveDivide(kQ, 4));
+  CHECK(f.history() == h0 + 1);
+  // The strip is open on the set the drag moved (the pressed track first).
+  REQUIRE(f.arr->grooveStripOpen());
+  REQUIRE(f.arr->grooveStrip().targets().size() == 2);
+  CHECK(f.arr->grooveStrip().targets()[0] == bass);
+  CHECK(f.arr->grooveStrip().targets()[1] == drums);
+  // Now a drag on a row of the strip's set moves the set whatever is selected.
+  f.headerClick("Piano", mod::kNone);
+  const Vec2 m = f.rowNode("Drums", kBar);
+  f.d.drag(m, {f.arr->xOfTick(static_cast<double>(kBar) + 0.75 * kQ) + 1.0f, m.y}, 6);
+  f.d.step();
+  CHECK(f.regionOf(drums).groove.nodes[0].dst == 3 * kQ / 4);
+  CHECK(f.regionOf(bass).groove.nodes[0].dst == 3 * kQ / 4);
+  CHECK(f.history() == h0 + 2);
+  // Esc during a row drag: both back, no history, the strip still open; a second Esc closes the strip; groove mode
+  // stays on.
+  const doc::Groove before = f.regionOf(drums).groove;
+  const Vec2 p = f.rowNode("Drums", kBar);
+  REQUIRE(f.d.down(p));
+  REQUIRE(f.d.move({p.x - 8.0f, p.y}));
+  REQUIRE(f.d.move({p.x - 12.0f, p.y}));
+  f.d.step();
+  CHECK_FALSE(f.regionOf(drums).groove == before);
+  CHECK(f.regionOf(bass).groove == f.regionOf(drums).groove);
+  (void)f.d.press("Escape");
+  (void)f.d.up({p.x - 12.0f, p.y});
+  f.d.step();
+  CHECK(f.regionOf(drums).groove == before);
+  CHECK(f.regionOf(bass).groove == before);
+  CHECK(f.history() == h0 + 2);
+  CHECK(f.arr->grooveStripOpen());
+  (void)f.d.press("Escape");
+  f.d.step();
+  CHECK_FALSE(f.arr->grooveStripOpen());
+  CHECK(f.arr->grooveMode());
+}
+
+TEST_CASE("groove mode: Esc during a row drag that began with the strip closed leaves it closed") {
+  Fixture f;
+  const doc::TrackId drums = f.trackId("Drums");
+  const doc::Groove straight = doc::grooveDivide(kQ, 2);
+  f.add(drums, kBar, 5 * kBar, straight);
+  f.arr->setSelection({});
+  f.arr->setGrooveMode(true);
+  f.d.step();
+  const size_t h0 = f.history();
+  const Vec2 p = f.rowNode("Drums", kBar);
+  REQUIRE(f.d.down(p));
+  REQUIRE(f.d.move({p.x + 8.0f, p.y}));
+  REQUIRE(f.d.move({p.x + 12.0f, p.y}));
+  f.d.step();
+  CHECK_FALSE(f.regionOf(drums).groove == straight);
+  (void)f.d.press("Escape");
+  (void)f.d.up({p.x + 12.0f, p.y});
+  f.d.step();
+  f.d.tree().layoutNow();
+  CHECK(f.regionOf(drums).groove == straight);
+  CHECK(f.history() == h0);
+  CHECK_FALSE(f.arr->grooveStripOpen());
+  CHECK(f.arr->grooveStrip().targets().empty());
+  CHECK(f.arr->grooveMode());
+}
+
+TEST_CASE("groove mode: a range dragged over rows opens the strip on them with a draft; the first warp on a row stores it on every selected track") {
+  Fixture f;
+  const doc::TrackId drums = f.trackId("Drums"), bass = f.trackId("Bass");
+  f.arr->setGrooveMode(true);
+  f.d.step();
+  const size_t h0 = f.history();
+  f.selectRange();  // Drums ... Bass, bars 2-5, pressed inside clips: no chip click
+  f.d.tree().layoutNow();
+  REQUIRE(f.arr->grooveStripOpen());
+  const GrooveStrip& gs = f.arr->grooveStrip();
+  REQUIRE(gs.draft());
+  REQUIRE(gs.targets().size() == 2);
+  CHECK(gs.targets()[0] == drums);
+  CHECK(gs.targets()[1] == bass);
+  CHECK(gs.region()->range.start == kBar);
+  CHECK(gs.region()->range.end == 5 * kBar);
+  CHECK(gs.region()->groove == doc::grooveDivide(kQ, 2));
+  CHECK(f.regions().empty());
+  CHECK(f.history() == h0);
+  // The draft shows on its rows: Bass's node is there to drag; the first warp stores both sections, one undo step.
+  const Vec2 n = f.rowNode("Bass", kBar + kQ);
+  f.d.drag(n, {f.arr->xOfTick(static_cast<double>(kBar + kQ) + 2.0 * kQ / 3.0) + 2.0f, n.y}, 6);
+  f.d.step();
+  REQUIRE(f.regions().size() == 2);
+  for (const doc::TrackId t : {drums, bass}) {
+    const doc::GrooveRegion& r = f.regionOf(t);
+    CHECK(r.range.end == 5 * kBar);
+    REQUIRE(r.groove.nodes.size() == 1);
+    CHECK(r.groove.nodes[0].dst == 2 * kQ / 3);
+  }
+  CHECK(f.history() == h0 + 1);
+  CHECK_FALSE(gs.draft());
+  CHECK(f.arr->grooveStripOpen());
+  // A new range where sections exist drafts the first existing section's groove (here: over Bass alone, bars 3-4).
+  f.d.drag({f.arr->xOfTick(2.0 * kBar) + 0.5f, f.bodyY("Bass")}, {f.arr->xOfTick(4.0 * kBar) + 0.5f, f.bodyY("Bass")}, 8);
+  f.d.step();
+  REQUIRE(gs.draft());
+  REQUIRE(gs.targets().size() == 1);
+  CHECK(gs.targets()[0] == bass);
+  CHECK(gs.region()->range.start == 2 * kBar);
+  CHECK(gs.region()->range.end == 4 * kBar);
+  CHECK(gs.region()->groove == f.regionOf(bass).groove);
+  CHECK(f.history() == h0 + 1);
+}
+
+TEST_CASE("groove mode: a click on a section on a row opens the strip on it and on the equal sections of the other selected tracks") {
+  Fixture f;
+  const doc::TrackId drums = f.trackId("Drums"), bass = f.trackId("Bass"), piano = f.trackId("Piano");
+  const doc::Groove swung = doc::grooveSwing(doc::grooveDivide(kQ, 2), 1.0 / 3.0);
+  f.add(drums, kBar, 5 * kBar, swung);
+  f.add(bass, kBar, 5 * kBar, swung);
+  f.add(piano, kBar, 5 * kBar, doc::grooveDivide(kQ, 4));
+  f.headerClick("Drums", mod::kNone);
+  f.headerClick("Bass", mod::kCtrl);
+  f.headerClick("Piano", mod::kCtrl);
+  f.arr->setGrooveMode(true);
+  f.d.step();
+  const size_t h0 = f.history();
+  // On Drums's body, inside the section, away from its nodes.
+  f.d.click({f.arr->xOfTick(static_cast<double>(kBar) + 1.2 * kQ), f.bodyY("Drums")});
+  f.d.step();
+  f.d.tree().layoutNow();
+  REQUIRE(f.arr->grooveStripOpen());
+  const GrooveStrip& gs = f.arr->grooveStrip();
+  CHECK_FALSE(gs.draft());
+  REQUIRE(gs.targets().size() == 2);  // Drums and its equal on Bass; Piano's differs
+  CHECK(gs.targets()[0] == drums);
+  CHECK(gs.targets()[1] == bass);
+  CHECK(gs.start() == kBar);
+  CHECK(f.history() == h0);
+  CHECK(f.arr->selection().tracks.size() == 3);  // the track selection the set came from stays
+  // Piano's own section: alone.
+  f.d.click({f.arr->xOfTick(static_cast<double>(kBar) + 1.1 * kQ), f.bodyY("Piano")});
+  f.d.step();
+  REQUIRE(gs.targets().size() == 1);
+  CHECK(gs.targets()[0] == piano);
+  // A click where the track is straight opens nothing new.
+  f.d.click({f.arr->xOfTick(7.0 * kBar), f.bodyY("Drums")});
+  f.d.step();
+  REQUIRE(gs.targets().size() == 1);
+  CHECK(gs.targets()[0] == piano);
+  CHECK(f.history() == h0);
+}
+
+TEST_CASE("groove mode: a drag from a clip's edge in the row body selects time instead of trimming the clip; out of the mode it trims") {
+  Fixture f;
+  const doc::TrackId bass = f.trackId("Bass");
+  const doc::Track* t = doc::findTrackPtr(*f.ctx.doc(), bass);
+  REQUIRE(t != nullptr);
+  REQUIRE_FALSE(t->clips.empty());
+  const Ticks end = t->clips.front().end();
+  const Vec2 edge{f.arr->xOfTick(static_cast<double>(end)) - 2.0f, f.bodyY("Bass")};
+  f.arr->setGrooveMode(true);
+  f.d.step();
+  const size_t h0 = f.history();
+  f.d.drag(edge, {edge.x - 60.0f, edge.y}, 6);
+  f.d.step();
+  CHECK(f.history() == h0);  // nothing trimmed
+  CHECK(doc::findTrackPtr(*f.ctx.doc(), bass)->clips.front().end() == end);
+  REQUIRE(f.arr->selection().time.has_value());
+  CHECK(f.arr->selection().time->end > f.arr->selection().time->start);
+  CHECK(f.arr->grooveStripOpen());  // the range opened the draft
+  f.arr->setGrooveMode(false);
+  f.d.step();
+  f.d.tree().layoutNow();
+  const Vec2 edge2{f.arr->xOfTick(static_cast<double>(end)) - 2.0f, f.bodyY("Bass")};
+  f.d.drag(edge2, {edge2.x - 60.0f, edge2.y}, 6);
+  f.d.step();
+  CHECK(f.history() == h0 + 1);
+  CHECK(doc::findTrackPtr(*f.ctx.doc(), bass)->clips.front().end() < end);
+}
+
+TEST_CASE("groove sections: note-clip previews are drawn as played (a swung section moves the notes' pixels inside it only)") {
+  Fixture f;
+  REQUIRE(f.d.enableGpu().ok());
+  const doc::TrackId bass = f.trackId("Bass");
+  // The same section straight, then swung hard: the row's tint is the same in both, so what differs is the notes.
+  f.add(bass, kBar, 5 * kBar, doc::grooveDivide(kQ, 2));
+  f.d.step();
+  f.d.step();
+  auto a = f.d.render();
+  REQUIRE(a.ok());
+  f.add(bass, kBar, 5 * kBar, doc::grooveSwing(doc::grooveDivide(kQ, 2), 0.8));
+  f.d.step();
+  f.d.step();
+  auto b = f.d.render();
+  REQUIRE(b.ok());
+  const IRect row = f.arr->rowLaneRect(static_cast<int32_t>(f.row("Bass")));
+  const IRect view = f.arr->lanesViewport();
+  const int32_t x0 = static_cast<int32_t>(f.arr->xOfTick(static_cast<double>(kBar))), x1 = static_cast<int32_t>(f.arr->xOfTick(5.0 * kBar));
+  size_t inside = 0, outside = 0;
+  for (int32_t y = row.y + 1; y < row.bottom() - 1; ++y)
+    for (int32_t x = view.x; x < view.right(); ++x) {
+      const uint8_t* pa = a->pixel(static_cast<uint32_t>(x), static_cast<uint32_t>(y));
+      const uint8_t* pb = b->pixel(static_cast<uint32_t>(x), static_cast<uint32_t>(y));
+      if (pa[0] == pb[0] && pa[1] == pb[1] && pa[2] == pb[2]) continue;
+      ++(x >= x0 - 1 && x <= x1 + 1 ? inside : outside);
+    }
+  CHECK(inside > 0);
+  CHECK(outside == 0);
 }
 
 TEST_CASE("groove sections: a track's display warp is its own sections only (nothing inherited from its groups)") {
@@ -556,9 +961,9 @@ void checkGrooveGolden(const char* name) {
 }
 }  // namespace
 
-// Two tracks: the strip under the ruler (division lines), the other rows dimmed.
+// The strip under the ruler on Drums + Bass (highlighted; the other rows dimmed), groove mode's overlays on the rows.
 TEST_CASE("render: arrangement-groove over tests/views/fixtures/arrangement matches the golden image") { checkGrooveGolden("arrangement-groove"); }
-// One track: the strip inline above Bass's row (GR.11).
-TEST_CASE("render: arrangement-groove-track over tests/views/fixtures/arrangement matches the golden image") {
-  checkGrooveGolden("arrangement-groove-track");
+// Groove mode alone: every row's groove over its clips (sections on Drums, Bass and Piano; flat lines elsewhere).
+TEST_CASE("render: arrangement-groove-mode over tests/views/fixtures/arrangement matches the golden image") {
+  checkGrooveGolden("arrangement-groove-mode");
 }

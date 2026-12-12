@@ -343,13 +343,6 @@ void TrackStack::arrange(LayoutPass& pass) {
   const auto& takeHeaders = view_.takeHeaderWidgets();
   for (size_t i = 0; i < takeHeaders.size() && i < takes.size(); ++i)
     pass.place(*takeHeaders[i], {hx, r.y + takes[i].y, hdr, takes[i].h});
-  // GR.11: the groove strip inline, in the gap rebuildRows left above its track's row (the editor over the lanes'
-  // column, the chips in the header column).
-  const Model& m = view_.model();
-  if (view_.grooveStrip().inlined() && m.grooveGapY >= 0 && view_.grooveLaneWidget().parent() == this) {
-    pass.place(view_.grooveLaneWidget(), {r.x, r.y + m.grooveGapY, lw, m.grooveGapH});
-    pass.place(view_.grooveHeaderWidget(), {hx, r.y + m.grooveGapY, hdr, m.grooveGapH});
-  }
 }
 
 void TrackStack::paint(PaintContext& ctx) {
@@ -374,8 +367,29 @@ void TrackStack::paint(PaintContext& ctx) {
 
 namespace {
 
-// GR.11: the wash over a row a multi-track groove strip does not reach (the surface colour, translucent: greyed out).
+// GR.11: the wash over a row the open groove strip does not edit (the surface colour, translucent: greyed out).
 inline Rgba grooveDimWash(const Theme& th) noexcept { return withAlpha(th.surface.background, 120); }
+
+// GR.14: a row the open groove strip edits, lanes and header: a light accent wash and an accent bar along the left
+// edge of the lanes and of the header (solid: it reads on every track colour). [x0, x1) the row's full width, hx the
+// header column's left edge.
+void paintGrooveTarget(PaintContext& ctx, const Theme& th, const IRect& c, float x0, float x1, float hx, float y0, float y1) {
+  if (y1 <= y0) return;
+  const Rgba col = th.accent.primary;
+  const float bar = static_cast<float>(std::max(2, ctx.scale.px(3.0f)));
+  const float cx0 = static_cast<float>(c.x), cx1 = static_cast<float>(c.right());
+  const auto fill = [&](float a, float b, Rgba k) {  // (within the painted columns)
+    a = std::max(a, cx0);
+    b = std::min(b, cx1);
+    if (b > a) ctx.dl.addRectFilled({a, y0, b, y1}, k);
+  };
+  const float px = static_cast<float>(std::max(1, ctx.scale.px(1.0f)));
+  fill(x0, x1, withAlpha(col, 26));
+  for (const float bx : {x0, hx}) {  // (a dark line beside the bar: it reads on a track of the accent's own colour)
+    fill(bx, bx + bar, col);
+    fill(bx + bar, bx + bar + px, th.surface.background);
+  }
+}
 
 }  // namespace
 
@@ -394,8 +408,12 @@ void TrackStack::paintOver(PaintContext& ctx) {
   auto it = std::upper_bound(rows.begin(), rows.end(), localTop,
                              [](int32_t y, const ArrangementRow& row) { return y < row.y + row.h + row.lanesH; });
   for (; it != rows.end() && it->y < localBottom; ++it) {
-    if (!gs.dimsRow(rows, static_cast<size_t>(it - rows.begin()))) continue;
     const int32_t y0 = std::max(c.y, r.y + it->y), y1 = std::min(c.bottom(), r.y + it->y + it->h + it->lanesH);
+    if (!gs.dimsRow(rows, static_cast<size_t>(it - rows.begin()))) {  // GR.14: a target
+      paintGrooveTarget(ctx, *th, c, static_cast<float>(r.x), static_cast<float>(r.right()),
+                        static_cast<float>(r.right() - ctx.scale.px(view_.headerWidth())), static_cast<float>(y0), static_cast<float>(y1));
+      continue;
+    }
     if (y1 > y0) ctx.dl.addRectFilled({static_cast<float>(c.x), static_cast<float>(y0), static_cast<float>(c.right()), static_cast<float>(y1)}, wash);
   }
 }
@@ -407,6 +425,7 @@ LaneCanvas::LaneCanvas(ArrangementView& view) : Widget("lanes"), view_(view) {}
 // Previews still missing (over a paint's build budget, or skipped while zooming): build them for the visible clips,
 // a budget per frame, without painting; repaint once they are all there (one repaint instead of one per frame).
 void LaneCanvas::onFrame(double /*now*/) {
+  view_.grooveStrip().flush();  // GR.14: a row's node drag: its preview reaches the document once per frame
   // T3.x-fix-paint: the automation envelopes' missing tiles too (they damage the chunks they build).
   const PaintResources* res = tree() ? tree()->resources() : nullptr;
   const bool envDone = view_.automation().buildEnvelopeTiles(res ? res->tiles : nullptr, rect(), view_.lanesViewport());
@@ -521,6 +540,8 @@ bool LaneCanvas::onPointer(const PointerEvent& e) {
     // T6.10: a take lane's press (and its swipe) first; any other press drops the comp selection.
     bool handled = view_.comper().pointer(e);
     if (!handled && e.type == PointerType::Down) view_.comper().clearSelection();
+    // GR.14: groove mode: the rows' bodies are the groove overlay's (nodes, sections, the range that opens the strip).
+    if (!handled) handled = view_.grooveOverlay().pointer(e);
     // T3.15: automation lanes and, in automation mode, the envelopes over the rows take their presses first.
     if (!handled) handled = view_.automation().pointer(e);
     if (!handled) {
@@ -551,6 +572,7 @@ bool LaneCanvas::onPointer(const PointerEvent& e) {
 void LaneCanvas::onCaptureLost() {
   view_.endPan();
   view_.comper().abortDrag();
+  view_.grooveOverlay().abortDrag();  // GR.14
   view_.editor().abortDrag();
   view_.automation().abortDrag();
   view_.editor().dragStateChanged();
@@ -561,12 +583,20 @@ void LaneCanvas::onHoverChanged(bool hovered) {
   pointer_.reset();
   view_.editor().clearHover();
   view_.automation().clearHover();
+  view_.grooveOverlay().clearHover();
 }
 
 void LaneCanvas::updateHover() {
   ArrangementAutomation& au = view_.automation();
   Editor& ed = view_.editor();
-  if (!pointer_ || au.dragging() || ed.dragging() || view_.comper().dragging()) return;
+  GrooveOverlay& go = view_.grooveOverlay();
+  if (!pointer_ || au.dragging() || ed.dragging() || view_.comper().dragging() || go.dragging()) return;
+  // GR.14: groove mode: a row's body shows the node a press would grab, no clip part.
+  if (view_.grooveMode() && go.hoverAt(*pointer_)) {
+    ed.clearHover();
+    au.clearHover();
+    return;
+  }
   // The automation takes the press first where it would (onPointer's order): then no clip part is highlighted.
   if (au.hoverAt(*pointer_, mods_)) ed.clearHover();
   else ed.hoverAt(*pointer_);
@@ -586,6 +616,8 @@ Cursor LaneCanvas::cursorAt(Vec2 p) const {
   const Editor& ed = view_.editor();
   if (const Cursor c = view_.comper().cursorAt(p); c != Cursor::Inherit && !ed.dragging() && !au.dragging()) return c;  // T6.10
   if (ed.dragging() && !au.dragging()) return ed.cursorAt(p);
+  if (view_.grooveMode())  // GR.14
+    if (const std::optional<Cursor> c = view_.grooveOverlay().cursorAt(p)) return *c;
   if (const std::optional<Cursor> c = au.cursorAt(p, mods_)) return *c;
   return ed.cursorAt(p);
 }
@@ -671,18 +703,32 @@ namespace {
 
 // The preview drawn directly: one rect per note run, clipped to the clip's visible part [vx0, vx1] (the painted
 // region plus a pixel) and the canvas. Returns the note rects emitted.
+// GR.14: `warp` (the track's groove warp, when it moves this clip's notes by a pixel or more): every run is drawn where
+// it PLAYS — its written edges (clip-local px back to ticks) through the warp; the runs are looked up over the written
+// ticks that play in the painted columns.
 uint32_t paintDirect(LanePaint& lp, const Preview& pv, const doc::NoteClip& timing, const ClipGeom& g, float cx0, float cx1,
-                     float vx0, float vx1, float by0, int32_t bodyH, Rgba noteCol) {
+                     float vx0, float vx1, float by0, int32_t bodyH, Rgba noteCol, const TimeWarp* warp = nullptr) {
   const RunGeom geo = runGeom(pv, g.length, lp.k, bodyH);
+  WarpCursor wc;
+  const Ticks from = warp ? warp->inv(lp.from) - 1 : lp.from, to = warp ? warp->inv(lp.to) + 1 : lp.to;
+  const auto played = [&](int32_t lx) {  // a clip-local written px → the device x it plays at
+    const double t = static_cast<double>(g.start) + static_cast<double>(lx) / lp.k;
+    return std::round(lp.X(groove::warpFwdReal(*warp, t, wc)));
+  };
   const Rgba offCol = withAlpha(noteCol, kDisabledAlpha);
   const Rgba seamCol = withAlpha(noteCol, kSeamAlpha);
   const float lo = std::max(cx0, static_cast<float>(lp.r.x)), hi = std::min(cx1, static_cast<float>(lp.r.right()));
   auto& out = lp.m.rects;  // written to the draw list in one reservation at the end (same order as generated)
   out.clear();
   uint32_t emitted = 0;
-  forEachNoteRun(pv, timing, g.start, g.length, geo, lp.from, lp.to, lp.m, [&](int32_t x0, int32_t x1, uint16_t row, int32_t h, RunKind kind) {
-    const float ax0 = std::max(cx0 + static_cast<float>(x0), lo);
-    const float ax1 = std::min(cx0 + static_cast<float>(x1), hi);
+  forEachNoteRun(pv, timing, g.start, g.length, geo, from, to, lp.m, [&](int32_t x0, int32_t x1, uint16_t row, int32_t h, RunKind kind) {
+    float ax0 = cx0 + static_cast<float>(x0), ax1 = cx0 + static_cast<float>(x1);
+    if (warp) {
+      ax0 = played(x0);
+      ax1 = std::max(ax0 + 1.0f, played(x1));
+    }
+    ax0 = std::max(ax0, lo);
+    ax1 = std::min(ax1, hi);
     if (ax1 < vx0 || ax0 > vx1 || ax1 <= ax0) return;
     if (kind == RunKind::Seam) {
       out.push_back({ax0, by0, ax1, by0 + static_cast<float>(bodyH), seamCol});
@@ -853,7 +899,15 @@ bool paintNotes(LanePaint& lp, const ArrangementRow& row, const doc::ClipPtr& cl
   TileAtlas* tiles = lp.tiles();
   // A tile is the clip's own content at its own length; a moved clip (drag preview) draws the same tile.
   const bool ownContent = g.length == clip.length && g.contentStart == clip.contentStart;
-  if (tiles && ownContent && wantsTile(*tiles, clip.notes.size(), localWidth(g.length, lp.k), bodyH)) {
+  // GR.14: under a groove section the notes are drawn as played: directly through the track's warp (a tile holds the
+  // written positions). Only where the warp can move a note by a pixel (a cycle at least a device px wide); a track
+  // without sections costs this lookup's branch.
+  const TimeWarp trackWarp = m.noteWarp(row.id);
+  bool warped = false;
+  for (const WarpSpan& sp : trackWarp.spans())
+    warped = warped || (sp.begin < g.start + g.length && sp.end > g.start && static_cast<double>(sp.period) * lp.k >= 1.0);
+  const TimeWarp* warp = warped ? &trackWarp : nullptr;
+  if (tiles && ownContent && !warped && wantsTile(*tiles, clip.notes.size(), localWidth(g.length, lp.k), bodyH)) {
     Preview* pv = m.cachedPreview(clipPtr, tdef, &lp.p);
     const PreviewTile* t = pv ? &pv->tile : nullptr;
     const bool ready = t && t->state == PreviewTile::State::Ready && tiles->valid(t->tile);
@@ -906,7 +960,7 @@ bool paintNotes(LanePaint& lp, const ArrangementRow& row, const doc::ClipPtr& cl
     m.approxDrawn = true;
     return false;
   }
-  (void)paintDirect(lp, *pv, timing, g, cx0, cx1, vx0, vx1, by0, bodyH, noteCol);
+  (void)paintDirect(lp, *pv, timing, g, cx0, cx1, vx0, vx1, by0, bodyH, noteCol, warp);
   return false;
 }
 
@@ -1238,6 +1292,8 @@ void LaneCanvas::paint(PaintContext& ctx) {
       dl.addRectFilled({x0, y0, x1, y0 + static_cast<float>(std::max(1, ctx.scale.px(2.0f)))}, withAlpha(col, 200));
     }
   }
+  // GR.14: groove mode: every row's groove over its clips (nothing but this branch while it is off).
+  if (view_.grooveMode()) view_.grooveOverlay().paint(ctx, r);
   // 3b. Editing (T3.9): the time selection (lighter over the selected rows; the insert marker a line), then the
   // clips being dragged, drawn at their target.
   if (const auto& ts = ed.selection().time; ts && ed.showTimeSelection()) {
@@ -1329,8 +1385,13 @@ void BottomTracks::paintOver(PaintContext& ctx) {
   const int32_t body = r.y + std::min(r.h, ctx.scale.px(am::kBottomGap));  // as arrange()
   const Rgba wash = grooveDimWash(*th);
   for (const ArrangementRow& row : view_.bottomRows()) {
-    if (!gs.dimsTrack(row.id)) continue;
     const int32_t y0 = std::max(c.y, body + row.y), y1 = std::min(c.bottom(), body + row.y + row.h);
+    if (!gs.dimsTrack(row.id)) {  // GR.14: a target
+      const int32_t right = r.right() - ctx.scale.px(th->size.scrollbar);  // as arrange(): the scroll view's columns
+      paintGrooveTarget(ctx, *th, c, static_cast<float>(r.x), static_cast<float>(right),
+                        static_cast<float>(right - ctx.scale.px(view_.headerWidth())), static_cast<float>(y0), static_cast<float>(y1));
+      continue;
+    }
     if (y1 > y0) ctx.dl.addRectFilled({static_cast<float>(c.x), static_cast<float>(y0), static_cast<float>(c.right()), static_cast<float>(y1)}, wash);
   }
 }

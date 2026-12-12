@@ -506,12 +506,12 @@ bool Ruler::pointerImpl(const PointerEvent& e) {
   switch (e.type) {
     case PointerType::Down: {
       if (e.button != PointerButton::Left) return false;
-      // GR.8: the Groove chip adds a region over the time selection; a bracket opens its region (the press acts; the
+      // GR.8 / GR.14: the Groove chip opens the strip on the time selection (a draft; groove mode on); a bracket opens its region (the press acts; the
       // rest of its gesture does nothing).
       if (const Hit h = hitAt(e.pos); view_ && (h.grab == Grab::GrooveChip || h.grab == Grab::GrooveBracket)) {
         if (UiTree* t = tree()) t->setFocus(ax_->focusTarget());
         GrooveStrip& gs = view_->grooveStrip();
-        (void)(h.grab == Grab::GrooveChip ? gs.createFromSelection() : gs.openOn(h.grooveTarget, h.grooveStart));
+        (void)(h.grab == Grab::GrooveChip ? gs.openFromSelection() : gs.openOn(h.grooveTarget, h.grooveStart));
         markDirty();
         return true;
       }

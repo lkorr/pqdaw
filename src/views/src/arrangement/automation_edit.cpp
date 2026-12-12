@@ -57,6 +57,7 @@ arrangement::EditSurface& ArrangementAutomation::geo() const noexcept {
 void ArrangementAutomation::setMode(bool on) {
   if (on == mode_) return;
   mode_ = on;
+  if (on) view_.setGrooveMode(false);  // GR.14: one overlay on the rows at a time
   if (drag_.kind != DragKind::None && drag_.band.overClips) cancelDrag();
   if (!on && selOverClips_) clearSelection();
   ctx_.setStatus(on ? "Automation Mode on" : "Automation Mode off");
@@ -1274,6 +1275,10 @@ Menu* ArrangementAutomation::openMenu(Vec2 at, const AutomationBand& b) {
   mode.action = "arrangement.toggleAutomationMode";
   mode.checked = mode_;
   items.push_back(std::move(mode));
+  MenuItem gm = MenuItem::item("Groove Mode", {}, "G");  // GR.14
+  gm.action = "arrangement.toggleGrooveMode";
+  gm.checked = view_.grooveMode();
+  items.push_back(std::move(gm));
   return ui::openContextMenu(geo().widget(), at, std::move(items));
 }
 

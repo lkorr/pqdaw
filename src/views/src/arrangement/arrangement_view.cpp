@@ -41,7 +41,9 @@ constexpr std::string_view kActionIds[] = {
     // T5.3
     "track.newAudio",
     // T3.15
-    "arrangement.toggleAutomationMode"};
+    "arrangement.toggleAutomationMode",
+    // GR.14
+    "arrangement.toggleGrooveMode"};
 
 float scrollbarWidth(const UiTree* tree) {
   const PaintResources* res = tree ? tree->resources() : nullptr;
@@ -83,7 +85,8 @@ ArrangementView::ArrangementView(ViewContext& ctx)
   overviewCorner_ = &add<arrangement::Corner>();
   ruler_ = &add<arrangement::Ruler>(*this);
   rulerCorner_ = &add<arrangement::Corner>();
-  groove_ = std::make_unique<arrangement::GrooveStrip>(*this);  // GR.8: under the ruler / GR.11: above its track
+  groove_ = std::make_unique<arrangement::GrooveStrip>(*this);  // GR.8 / GR.14: under the ruler
+  grooveOverlay_ = std::make_unique<arrangement::GrooveOverlay>(*this, *groove_);  // GR.14: groove mode on the rows
   grooveLane_ = &add<arrangement::GrooveLane>(*this, *groove_);
   grooveHeader_ = &add<arrangement::GrooveHeader>(*groove_);
   groove_->attach(*grooveLane_, *grooveHeader_);
@@ -251,6 +254,8 @@ void ArrangementView::registerActions() {
   edit("arrangement.markerEnd", [ed] { ed->markerTo(true); }, {});
   // T3.15: A toggles automation mode (Live).
   edit("arrangement.toggleAutomationMode", [au] { au->setMode(!au->mode()); }, {});
+  // GR.14: G toggles groove mode (each row's groove over its clips; off closes the groove strip).
+  edit("arrangement.toggleGrooveMode", [this] { setGrooveMode(!grooveMode()); }, {});
 }
 
 // --- editing (T3.9: arrangement::Editor, editing.cpp) ----------------------------------------------------
@@ -381,15 +386,10 @@ bool ArrangementView::grooveStripOpen() const noexcept { return groove_->open();
 Widget& ArrangementView::grooveLaneWidget() const noexcept { return *grooveLane_; }
 Widget& ArrangementView::grooveHeaderWidget() const noexcept { return *grooveHeader_; }
 
-void ArrangementView::grooveStripPlaced() {
-  // GR.11: the widgets move to where the strip shows (moved, never destroyed: their state and the strip's pointers
-  // stay). Only an open strip moves them, and it opens from the ruler (never from inside the strip's own widgets).
-  if (groove_->open()) {
-    Widget& host = groove_->inlined() ? static_cast<Widget&>(*stack_) : static_cast<Widget&>(*this);
-    for (Widget* w : {static_cast<Widget*>(grooveLane_), static_cast<Widget*>(grooveHeader_)})
-      if (w->parent() != &host) host.addChild(w->parent()->removeChild(*w));
-  }
-  rowsChanged();  // the inline gap (or none) in the rows; the view re-arranges and repaints
+bool ArrangementView::grooveMode() const noexcept { return groove_->mode(); }
+void ArrangementView::setGrooveMode(bool on) { groove_->setMode(on); }
+Vec2 ArrangementView::grooveRowNodePos(doc::TrackId track, Ticks cycleStart, int node) const {
+  return grooveOverlay_->nodePos(track, cycleStart, node);
 }
 Rect ArrangementView::grooveChipRect() const { return ruler_->grooveChipRect(); }
 Rect ArrangementView::grooveBracketRect(doc::TrackId target, Ticks start) const {
@@ -447,6 +447,7 @@ bool ArrangementView::onKey(const KeyEvent& e) {
     }
   }
   if (e.down && e.key == key::kEscape && groove_->editor.dragging() && groove_->escape()) {  // GR.8: a node drag
+    grooveOverlay_->dragEnded();  // GR.14: (on a row)
     if (tree() && tree()->captured()) tree()->releaseCapture();
     return true;
   }
@@ -601,21 +602,6 @@ void ArrangementView::rebuildRows(bool lanesUnchanged) {
   std::vector<doc::ParamRef> laneParams;
   double cum = 0.0;  // logical px
   size_t clipCount = 0;
-  // GR.11: the groove strip open inline: its gap goes above its target's row, or above the folded group hiding it
-  // (`gapAt`: the target, then its enclosing groups).
-  std::vector<doc::TrackId> gapAt;
-  m.grooveGapY = -1;
-  m.grooveGapH = 0;
-  if (groove_ && groove_->inlined()) {
-    doc::TrackId id = groove_->target();
-    for (int guard = 0; id.valid() && guard < static_cast<int>(doc::kMaxTrackDepth) + 1; ++guard) {
-      const std::optional<doc::TrackPath> path = doc::findTrack(p, id);
-      if (!path) break;
-      gapAt.push_back(id);
-      const doc::Track* parent = doc::parentOf(p, *path);
-      id = parent ? parent->id : doc::TrackId{};
-    }
-  }
   struct Walk {
     ArrangementView& v;
     const doc::Project& p;
@@ -626,7 +612,6 @@ void ArrangementView::rebuildRows(bool lanesUnchanged) {
     size_t& clipCount;
     Model& m;
     std::vector<doc::ParamRef>& laneParams;
-    const std::vector<doc::TrackId>& gapAt;
     void operator()(const std::vector<doc::TrackPtr>& list, int32_t parent, uint16_t depth, const doc::TuningDef* inherited) {
       for (const doc::TrackPtr& t : list) {
         clipCount += t->clips.size();
@@ -641,14 +626,6 @@ void ArrangementView::rebuildRows(bool lanesUnchanged) {
         r.group = t->kind == doc::TrackKind::Group;
         r.tuning = assignmentDef(p, t->tuning, inherited);
         const double h = tv.height > 0 ? std::max<double>(tv.height, am::kMinTrackHeight) : am::kTrackHeight;
-        // (the target itself, or a FOLDED group holding it: the walk does not descend there)
-        const bool gapHere = !gapAt.empty() && (t->id == gapAt.front() || (t->kind == doc::TrackKind::Group && tv.folded &&
-                                                                            std::find(gapAt.begin(), gapAt.end(), t->id) != gapAt.end()));
-        if (m.grooveGapY < 0 && gapHere) {
-          m.grooveGapY = s.px(static_cast<float>(cum));  // GR.11: the inline groove strip, above this row
-          cum += arrangement::kGrooveStripHeight;
-          m.grooveGapH = s.px(static_cast<float>(cum)) - m.grooveGapY;
-        }
         r.y = s.px(static_cast<float>(cum));
         cum += h;
         r.h = s.px(static_cast<float>(cum)) - r.y;
@@ -702,7 +679,7 @@ void ArrangementView::rebuildRows(bool lanesUnchanged) {
         countHidden(t->children);
       }
     }
-  } walk{*this, p, vs, s, m.rows, cum, clipCount, m, laneParams, gapAt};
+  } walk{*this, p, vs, s, m.rows, cum, clipCount, m, laneParams};
   walk(p.tracks, -1, 0, projectDef);
   m.contentHeight = s.px(static_cast<float>(cum));
 
@@ -993,9 +970,9 @@ void ArrangementView::arrange(LayoutPass& pass) {
     pass.place(*reenable_, {r.x + lanesW + div + m, r.y + ovH + m, std::min(s.px(150.0f), std::max(0, r.w - lanesW - div - 2 * m)),
                             std::min(s.px(16.0f), std::max(0, ruH - 2 * m))});
   }
-  // GR.8: the groove strip under the ruler while open (its editor over the lanes' columns, its chips in the corner);
-  // GR.11: inline, the track list places it (TrackStack::arrange).
-  const int32_t grH = groove_->open() && !groove_->inlined() ? std::min(std::max(0, r.h - ovH - ruH), s.px(arrangement::kGrooveStripHeight)) : 0;
+  // GR.8 / GR.14: the groove strip under the ruler while open (its editor over the lanes' columns, its chips in the
+  // header column).
+  const int32_t grH = groove_->open() ? std::min(std::max(0, r.h - ovH - ruH), s.px(arrangement::kGrooveStripHeight)) : 0;
   if (grH > 0) {
     pass.place(*grooveLane_, {r.x, r.y + ovH + ruH, lanesW, grH});
     pass.place(*grooveHeader_, {r.x + lanesW, r.y + ovH + ruH, r.w - lanesW, grH});

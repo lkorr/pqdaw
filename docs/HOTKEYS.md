@@ -71,6 +71,7 @@ The "Live 12 manual section" column names the subsection of the Live Reference M
 | `arrangement.reverse` | `R` | arrangement | Arrangement View Commands (Reverse) | implemented (BR.E: each selected audio clip plays backwards, a reversed one forwards again; with a time range only the part inside it, split at its edges first; MIDI clips untouched; one undo step. Also in the clip menu and the audio clip view's Reverse button) |
 | `arrangement.clipMenu` | `Ctrl+Space` | arrangement | (pqdaw) | implemented (SX.6: hides / shows the clip popup — every control of the clip panel around the clip — which opens by itself whenever the selection is exactly one audio clip; Esc also hides it until the selection changes, a second Esc then deselects) |
 | `arrangement.toggleAutomationMode` | `A` | arrangement | Commands for Breakpoint Envelopes | implemented (T3.15; the chosen parameter's envelope over every track's clips, Live's Automation Mode) |
+| `arrangement.toggleGrooveMode` | `G` | arrangement | (pqdaw) | implemented (GR.14: every track row shows its groove over its clips, nodes drag there; a range drag over rows opens the groove strip on them; off closes the strip) |
 | `arrangement.selectAll` | `Ctrl+A` | arrangement | Editing | implemented (T3.9) |
 | `arrangement.copy` | `Ctrl+C` | arrangement | Editing | implemented (T3.9) |
 | `arrangement.cut` | `Ctrl+X` | arrangement | Editing | implemented (T3.9) |
