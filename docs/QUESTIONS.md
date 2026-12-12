@@ -5044,3 +5044,17 @@ Context: GM.2 (docs/plans/DR.md "GM.2"): the shared groove header and "a section
    targets 3:1 and 4:1 are 2.4 px apart); Shift, the wheel and Up / Down (0.05) give the values between. The strip's
    slider is wide enough for the full 4 px.
 8. Divisions are at least 2 in both headers (the roll allowed 1 = "delete the section"; Remove does that now).
+## Q?-DR.2-a · Drum kernel: the choices "deterministic" needed that lattice does not make
+Context: DR.2 ports GrooveMapper with no dice per bar (plan "Deterministic …"). The mapping is lattice's draw for draw;
+in the phrase layer these needed a decision (each is one constant or one line in drum_pattern.cpp):
+1. Subdivide = the share of long keeper steps that split, chosen per step from the Seed. Lattice: subAmt × (0.5 … 1 by
+   the bar's place in the phrase), so its default 0.25 splits 12.5 – 25 %; here 25 % in every bar. Option: × 0.75.
+2. Ride keeper: bell amount = 0.35 × Open (lattice's `bell` default at Open 1): off-beat ride notes become bells with
+   that probability (seeded per Seed), and open hats become bells only above Open ≈ 1.43 (lattice: bell > 0.5).
+3. Humanise, flam variation and fill shape are seeded by (Seed, bar in the phrase), as lattice's loop: a phrase repeats
+   exactly, its bars differ from each other. Option: Seed only (every bar the same jitter).
+4. The phrase's first bar: the crash goes on the landing step at once (lattice: on the 1, moved after humanising), and
+   a bar tied from an anticipated crash never draws for one. Only that bar's humanise draws differ from lattice.
+5. The kernel emits events for roles the kit lacks, as lattice does (the kit shape decides only: Ride keeper, foot hat,
+   crash / anticipation, tom count); DR.3 drops events without a pad.
+Choice: as described (the plan's wording where it has one, lattice's defaults elsewhere). All reversible.

@@ -13,6 +13,7 @@ pq_add_module(pq_engine
     src/block_adapter.cpp
     src/engine.cpp
     src/callback_stats.cpp
+    src/drum_pattern.cpp  # DR.2: the Drum Sequencer's pattern kernel (the GrooveMapper port)
     src/capture_fifo.cpp
     src/image_host.cpp
     src/image_runner.cpp
