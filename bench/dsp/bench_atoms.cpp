@@ -34,6 +34,7 @@ void addCurveBenches(pq::bench::Runner& runner);       // bench_curve.cpp (GU.1)
 void addSvfBenches(pq::bench::Runner& runner);         // bench_svf.cpp (EQ.1)
 void addNoiseBenches(pq::bench::Runner& runner);       // bench_noise.cpp (NZ.1)
 void addArpBenches(pq::bench::Runner& runner);         // bench_arp.cpp (AP.1)
+void addDrumBenches(pq::bench::Runner& runner);        // bench_drum.cpp (DR.2)
 void addScopeBenches(pq::bench::Runner& runner);       // bench_scope.cpp (OP.6)
 void addPluginBenches(pq::bench::Runner& runner);      // bench_plugin.cpp (VP.4)
 void addConvolveBenches(pq::bench::Runner& runner);    // bench_convolve.cpp (CV.1)
@@ -365,6 +366,7 @@ int main(int argc, char** argv) {
   addSvfBenches(runner);
   addNoiseBenches(runner);
   addArpBenches(runner);
+  addDrumBenches(runner);
   addScopeBenches(runner);
   addPluginBenches(runner);
   addConvolveBenches(runner);
