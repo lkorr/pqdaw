@@ -1,6 +1,6 @@
 // GR.2: grooves in the document — NoteClip::groove, Timeline::grooveRegions, their commands, ops (set, add / replace
 // with trimming, delete, commit = bake), the clip groove's loop / end rule (clip_groove.h), track removal, files, the
-// recording's inverse.
+// recording's inverse and the MIDI export (GR.3).
 
 #include <doctest/doctest.h>
 
@@ -10,6 +10,8 @@
 #include "edit_helpers.h"
 #include "pq/document/clip_groove.h"
 #include "pq/document/edit_ops.h"
+#include "pq/document/midi_export.h"
+#include "pq/document/midi_file.h"
 #include "pq/document/serialize.h"
 
 using namespace pq;
@@ -288,5 +290,73 @@ TEST_CASE("GR.2 recording: notes overdubbed into a grooved clip store the invers
       CHECK(got->pitch.at(1).tick == P / 4);  // played P/6 after the off-beat = written P/4
     }
     ++i;
+  }
+}
+
+TEST_CASE("GR.2 recording: record quantize snaps on the written grid, after the groove's inverse (Q?-GR.2-a)") {
+  Fixture f;
+  NoteClip host = *doctest_fixture::makeClip(f.store.ids(), 0, kTicksPerWhole, {});
+  host.groove = swing8();
+  const ClipId hostId = host.id;
+  REQUIRE(f.store.dispatch(AddClip{f.bass, std::make_shared<const NoteClip>(host)}).ok());
+  // Played a little late / early around the warped 8ths (k·P, k·P + 2P/3), unsnapped (the app leaves overdubs so).
+  const Ticks late = P / 24;
+  NoteClip pass = *doctest_fixture::makeClip(f.store.ids(), 0, kTicksPerWhole, {});
+  std::vector<Note> ns;
+  for (int i = 0; i < 4; ++i) {
+    ns.push_back(doctest_fixture::makeNote(f.store.ids(), i * P + late, 1, P / 3));
+    ns.push_back(doctest_fixture::makeNote(f.store.ids(), i * P + 2 * P / 3 - late, 2, P / 3));
+  }
+  pass.notes = NoteSeq::fromNotes(ns).value();
+  ops::RecordingCommit rc;
+  ops::RecordedTrack rt;
+  rt.track = f.bass;
+  rt.overdub = true;
+  rt.quantize = P / 2;  // straight 8ths: snapping the PLAYED tick would put the swung off-beat (2P/3) on P/2's
+                        // played position and invert it to 3P/8; on the written tick it lands on P/2 and plays swung
+  rt.passes.push_back(ClipSlot{pass.id, std::make_shared<const NoteClip>(pass), nullptr});
+  rc.tracks.push_back(rt);
+  must(f.store, ops::commitRecording(f.doc(), f.store.ids(), rc));
+  const NoteClip& out = f.clip(f.bass, hostId);
+  REQUIRE(out.notes.size() == 8);
+  int i = 0;
+  for (const Note& n : out.notes) CHECK(n.start == (i++) * P / 2);
+  // A note under no clip (a new one, no groove) is snapped as played.
+  NoteClip loose = *doctest_fixture::makeClip(f.store.ids(), 4 * kTicksPerWhole, kTicksPerWhole, {});
+  loose.notes = NoteSeq::fromNotes({doctest_fixture::makeNote(f.store.ids(), P / 2 - late, 1, P)}).value();
+  ops::RecordingCommit rc2;
+  rt.passes = {ClipSlot{loose.id, std::make_shared<const NoteClip>(loose), nullptr}};
+  rc2.tracks.push_back(rt);
+  must(f.store, ops::commitRecording(f.doc(), f.store.ids(), rc2));
+  bool found = false;
+  for (const ClipSlot& c : f.track(f.bass).clips)
+    if (c.clip && c.id != hostId)
+      for (const Note& n : c.clip->notes) {
+        CHECK(n.start + c.clip->start - c.clip->contentStart == 4 * kTicksPerWhole + P / 2);
+        found = true;
+      }
+  CHECK(found);
+}
+
+TEST_CASE("GR.3 MIDI export: clip grooves applied (option, default on)") {
+  Fixture f;
+  const ClipRef c = eighthsClip(f);
+  must(f.store, ops::setClipGroove(f.doc(), c, swing8()));
+  for (const bool on : {true, false}) {
+    CAPTURE(on);
+    ExportMidiOptions o{MidiExportMode::TwelveEdo, 960};  // a file tick = 231 ticks (kPpq / 960)
+    o.clipGrooves = on;
+    auto bytes = exportMidi(f.doc(), std::vector<ClipRef>{c}, o);
+    REQUIRE(bytes.ok());
+    auto file = parseMidiFile(*bytes);
+    REQUIRE(file.ok());
+    const MidiNotes mn = resolveNotes(*file);
+    REQUIRE(mn.notes.size() == 8);
+    for (size_t i = 0; i < 8; ++i) {
+      const Ticks beat = static_cast<Ticks>(i / 2) * P;
+      const Ticks want = i % 2 == 0 ? beat : beat + (on ? 2 * P / 3 : P / 2);
+      CHECK(mn.notes[i].tick == want / 231);
+      CHECK(mn.notes[i].length == (i % 2 == 0 ? (on ? 2 * P / 3 : P / 2) : (on ? P / 3 : P / 2)) / 231);
+    }
   }
 }

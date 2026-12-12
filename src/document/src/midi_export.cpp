@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "edit_common.h"
+#include "pq/document/clip_groove.h"
 #include "pq/document/clip_time.h"
 #include "pq/document/input_map.h"
 #include "pq/document/midi_file.h"
@@ -134,11 +135,19 @@ Result<std::vector<uint8_t>> exportMidi(const Project& p, std::span<const ClipRe
     std::vector<const Note*> order;  // the clip's note order (start, id) = cp.notes' order
     order.reserve(c.notes.size());
     for (const Note& n : c.notes) order.push_back(&n);
+    // GR.3: where each note plays (its clip groove applied: clip_groove.h; monotone, so the order holds).
+    std::vector<WarpedSpan> at(order.size());
+    {
+      const ClipGrooveWarp warp = opt.clipGrooves ? ClipGrooveWarp(c) : ClipGrooveWarp();
+      WarpCursor wc;
+      for (size_t i = 0; i < order.size(); ++i) at[i] = warpNoteSpan(warp.warp(), order[i]->start, order[i]->length, wc);
+    }
     forEachClipSegment(c, c.start, clipEnd(c), [&](const ClipSegment& seg) {
-      auto it = std::lower_bound(order.begin(), order.end(), seg.contentFrom,
-                                 [](const Note* n, Ticks t) { return n->start < t; });
-      for (; it != order.end() && (*it)->start < seg.contentTo; ++it) {
+      const auto first = std::lower_bound(at.begin(), at.end(), seg.contentFrom,
+                                          [](const WarpedSpan& w, Ticks t) { return w.start < t; });
+      for (auto it = order.begin() + (first - at.begin()); it != order.end() && at[static_cast<size_t>(it - order.begin())].start < seg.contentTo; ++it) {
         const Note& n = **it;
+        const WarpedSpan& w = at[static_cast<size_t>(it - order.begin())];
         if (!n.enabled()) continue;
         const NotePitch& np = cp.notes[static_cast<size_t>(it - order.begin())];
         if (!np.hz || !(*np.hz > 0.0)) {
@@ -180,9 +189,9 @@ Result<std::vector<uint8_t>> exportMidi(const Project& p, std::span<const ClipRe
           ++rep.outOfRange;
           continue;
         }
-        const Ticks at = seg.at + (n.start - seg.contentFrom);
-        o.on = fileTick(at);
-        o.off = std::max(o.on + 1, fileTick(at + std::min(n.length, seg.contentTo - n.start)));
+        const Ticks on = seg.at + (w.start - seg.contentFrom);
+        o.on = fileTick(on);
+        o.off = std::max(o.on + 1, fileTick(on + std::min(w.length, seg.contentTo - w.start)));
         o.track = ci + 1;
         o.key = static_cast<uint8_t>(key);
         o.velocity = clamp7(n.velocity, 1);

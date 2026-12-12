@@ -136,6 +136,7 @@ pq_add_test(pq_tests_playback PERF SHARDS 4  # T5.12: the 60-s clip render (perf
     app/test_playback_semantics.cpp
     app/test_tuning_playback.cpp
     app/test_ji_playback.cpp  # T7.3 / T7.13: note curves, bends and JI groups (warps) play (lowering), chase
+    app/test_groove_lowering.cpp  # GR.3: clip grooves lowered (notes, curve points, loop rule), re-lowered on edit
     app/test_live_jit.cpp
     app/test_tuning_coverage.cpp
     app/test_jit_aot.cpp
