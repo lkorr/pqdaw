@@ -112,7 +112,7 @@ bool pieceDraw(const AudioPiece& p, double x0, float by0, float by1, float gain,
 template <class F>
 void forEachWavePiece(const doc::AudioClip& c, const AudioLayout& L, const TempoMap& tm, double k, const WaveSource& src, double xFrom,
                       double xTo, F&& f) {
-  // GR.9: through the track's region warp (drawn as played; the render is of the written clip).
+  // GR.13: through the clip's warp (drawn as played; the render is of the written clip).
   forEachPlayedPiece(c, L, k, xFrom, xTo, [&](double a, double b, auto&& g) {
     if (src.rendered) forEachRenderedPiece(c, L, tm, src.rendered->rate, k, a, b, g);
     else forEachAudioPiece(c, L, tm, k, a, b, g);
@@ -126,7 +126,7 @@ template <class F>
 void forEachSourcePiece(const doc::AudioClip& c, const AudioLayout& L, const TempoMap& tm, double k, const WaveSource& src, double xFrom,
                         double xTo, F&& f) {
   auto before = [&](const AudioPiece& p) { f(p, false); };
-  if (src.partial == nullptr || !L.warp.identity()) {  // GR.9: under a region, the older render until the new one is in
+  if (src.partial == nullptr || L.followsWarp()) {  // GR.13: under a groove, the older render until the new one is in
     forEachWavePiece(c, L, tm, k, src, xFrom, xTo, before);
     return;
   }
@@ -262,6 +262,37 @@ AudioEnvelope audioEnvelope(const doc::AudioClip& c, const AudioLayout& L, const
   return e;
 }
 
+// GR.13: the envelope of a clip (in its written ticks) where the clip is drawn: every tick through its warp Rc (as the
+// engine places its fades and crossfade windows); a Warp Off clip's body and fades moved with it (cut where the groove
+// ends it), its crossfade windows through Rc.
+AudioEnvelope playedEnvelope(AudioEnvelope e, const doc::AudioClip& c, const AudioLayout& L) {
+  if (L.warpKey == 0) return e;
+  const bool xin = e.xinEnd > e.xinStart, xout = e.xoutEnd > e.xoutStart;
+  if (xin) {
+    e.xinStart = warpFwd(L.warp, e.xinStart);
+    e.xinEnd = warpFwd(L.warp, e.xinEnd);
+  }
+  if (xout) {
+    e.xoutStart = warpFwd(L.warp, e.xoutStart);
+    e.xoutEnd = warpFwd(L.warp, e.xoutEnd);
+  }
+  if (L.drawn) {
+    const double d = static_cast<double>(L.playStart - c.start);
+    const double end = static_cast<double>(L.playStart + L.playLength);
+    e.bodyStart += d;
+    e.inEnd += d;
+    e.bodyEnd = xout ? end : std::min(e.bodyEnd + d, end);
+    e.outStart = std::min(e.outStart + d, e.bodyEnd);
+    e.inEnd = std::min(e.inEnd, e.bodyEnd);
+    return e;
+  }
+  e.bodyStart = warpFwd(L.warp, e.bodyStart);
+  e.bodyEnd = warpFwd(L.warp, e.bodyEnd);
+  e.inEnd = warpFwd(L.warp, e.inEnd);
+  e.outStart = warpFwd(L.warp, e.outStart);
+  return e;
+}
+
 AudioEnvelope laneAudioEnvelope(Model& m, const ArrangementRow& row, std::span<const doc::ClipSlot> lane, size_t index,
                                 const TempoMap& tm) {
   if (index >= lane.size() || !lane[index].audio) return {};
@@ -275,7 +306,8 @@ AudioEnvelope laneAudioEnvelope(Model& m, const ArrangementRow& row, std::span<c
     n.next = lane[index + 1].audio.get();
     n.nextL = &m.audioLayout(row, lane[index + 1].audio);
   }
-  return audioEnvelope(*c, m.audioLayout(row, c), tm, n);
+  const AudioLayout& L = m.audioLayout(row, c);
+  return playedEnvelope(audioEnvelope(*c, L, tm, n), *c, L);
 }
 
 // WF.1: one direct draw of a clip's waveform for every view that shows one (the arrangement's lanes, the project patch
@@ -306,7 +338,7 @@ ClipWaveStats paintClipWaveform(ui::DrawList& dl, Waveforms& waveforms, const me
   }
   // SX.3: the envelope over the visible columns (one neighbour either side), applied by drawWaveform per column.
   const double ca = std::floor(std::max(static_cast<double>(vx0), cx0)) - 1.0;
-  const double cb = std::ceil(std::min(static_cast<double>(vx1), cx0 + static_cast<double>(c.length) * k)) + 1.0;
+  const double cb = std::ceil(std::min(static_cast<double>(vx1), cx0 + static_cast<double>(L.playLength) * k)) + 1.0;
   const ColumnEnvelope ce = columnEnvelope(env, cx0, k, ca, cb);
   // BR.V: the ranges of its running render that arrived, from that render's overview (no frames yet: its finest level).
   WaveformLevel plv[kMaxOverviewLevels];
@@ -343,9 +375,9 @@ void queueAudioTile(LanePaint& lp, const TileAtlas& tiles, const AudioTile& t, f
 // Rasterises the clip's waveform at (k, bodyH) into a new tile. False when the atlas has no room this frame.
 bool buildAudioTile(TileAtlas& tiles, AudioLayout& L, const AudioEnvelope& env, const media::WaveformOverview& ov, double k,
                     int32_t bodyH, Model& m, float lineWidth, const WaveSource& src) {
-  const doc::AudioClip& c = *L.clip;
+  const doc::AudioClip& c = L.shown();  // GR.13: as drawn (its played span)
   AudioTile& t = L.tile;
-  const int32_t width = localWidth(c.length, k);
+  const int32_t width = localWidth(L.playLength, k);
   t = AudioTile{};
   t.k = k;
   t.width = width;
@@ -582,8 +614,13 @@ void paintOverlays(DrawList& o, LanePaint& lp, const doc::AudioClip& c, const Au
 void paintAudioClip(LanePaint& lp, const ArrangementRow& row, const doc::AudioClipPtr& clipPtr, const ClipGeom& g, float top,
                     float bottom, bool trackActive, bool selected, int hover, std::span<const doc::ClipSlot> lane, size_t index) {
   const doc::AudioClip& own = *clipPtr;
+  // GR.13: the clip is drawn where its track's groove plays it ([Rc(start), Rc(end)): its layout's played span); a drag
+  // preview at its own geometry, unwarped.
+  AudioLayout& base = lp.m.audioLayout(row, clipPtr);
+  const bool ownContent = g.start == own.start && g.length == own.length;
+  const Ticks gStart = ownContent ? base.playStart : g.start, gLength = ownContent ? base.playLength : g.length;
   ClipCols cc;
-  if (!clipColumns(lp, g.start, g.length, cc)) return;
+  if (!clipColumns(lp, gStart, gLength, cc)) return;
   ++lp.m.stats.clipsPainted;
   ViewContext& ctx = lp.view.context();
   DrawList& dl = lp.ctx.dl;
@@ -603,8 +640,6 @@ void paintAudioClip(LanePaint& lp, const ArrangementRow& row, const doc::AudioCl
   }
 
   // The clip as drawn: its own geometry, or a drag preview's (moved / trimmed: a temporary copy, drawn directly).
-  AudioLayout& base = lp.m.audioLayout(row, clipPtr);
-  const bool ownContent = g.start == own.start && g.length == own.length;
   AudioLayout tmp;
   const AudioLayout* L = &base;
   if (!ownContent) {
@@ -615,14 +650,21 @@ void paintAudioClip(LanePaint& lp, const ArrangementRow& row, const doc::AudioCl
     tmp.tile = {};
     tmp.clip = std::make_shared<const doc::AudioClip>(std::move(moved));
     tmp.startSec = tl.tempoMap.ticksToSeconds(g.start);
+    tmp.warp = {};
+    tmp.warpPool.reset();
+    tmp.warpKey = 0;
+    tmp.drawn.reset();
+    tmp.playStart = g.start;
+    tmp.playLength = std::max<Ticks>(g.length, 1);
     L = &tmp;
   }
-  const doc::AudioClip& c = *L->clip;
+  const doc::AudioClip& c = L->shown();
   // SX.3: its envelope (a drag preview: its own fades, no crossfade); while a fade or gain handle is dragged no tile is
   // built (the dragged clip and its crossfade partner draw directly, the envelope applied per column; one tile on
   // release).
   const bool inLane = ownContent && index < lane.size() && lane[index].audio == clipPtr;
-  const AudioEnvelope env = inLane ? laneAudioEnvelope(lp.m, row, lane, index, *L->tempo) : audioEnvelope(c, *L, *L->tempo, {});
+  const AudioEnvelope env = inLane ? laneAudioEnvelope(lp.m, row, lane, index, *L->tempo)
+                                   : playedEnvelope(audioEnvelope(*L->clip, *L, *L->tempo, {}), *L->clip, *L);
   const DragKind dk = lp.arrangementLanes ? lp.view.editor().dragKind() : DragKind::None;
   const bool envelopeDrag = dk == DragKind::Fade || dk == DragKind::Gain;
   const Rgba waveCol = clipNoteColour(colour);
@@ -641,7 +683,7 @@ void paintAudioClip(LanePaint& lp, const ArrangementRow& row, const doc::AudioCl
     WaveformLevel lv[kMaxOverviewLevels];
     WaveformData data = waveformData(*ov, nullptr, lv);
     const bool sampleLevel = waveformLevelFor(data, fpp) < 0;
-    const int32_t width = localWidth(c.length, lp.k);
+    const int32_t width = localWidth(L->playLength, lp.k);
     bool direct = true;
     if (tiles && ownContent && !sampleLevel && src.partial == nullptr && wantsAudioTile(*tiles, width, bodyH)) {
       AudioTile& t = base.tile;
@@ -671,7 +713,7 @@ void paintAudioClip(LanePaint& lp, const ArrangementRow& row, const doc::AudioCl
     if (direct) {
       // Only the visible columns; at deep zoom the samples themselves (a window read in the background meanwhile).
       // WF.1: the clip's left edge in double (cc.cx0 is a float: whole pixels only up to 2^24).
-      const double cx0 = std::round(static_cast<double>(lp.r.x) + (static_cast<double>(g.start) - lp.origin) * lp.k);
+      const double cx0 = std::round(static_cast<double>(lp.r.x) + (static_cast<double>(gStart) - lp.origin) * lp.k);
       const ClipWaveStats st = paintClipWaveform(dl, ctx.waveforms(), *ov, c, *L, env, *L->tempo, lp.k, cx0, cc.vx0, cc.vx1, by0, by1,
                                                  waveCol, std::max(1.0f, lp.ctx.scale.factor), src);
       lp.m.stats.waveColumns += st.columns;
@@ -688,11 +730,14 @@ void paintAudioClip(LanePaint& lp, const ArrangementRow& row, const doc::AudioCl
   if (rendering && detailed) paintRenderingMark(lp.m.overlay, lp, cc, by1);
 }
 
-void paintAudioCrossfade(LanePaint& lp, const doc::AudioClip& c, float top, float bottom, bool marked) {
+void paintAudioCrossfade(LanePaint& lp, const ArrangementRow& row, const doc::AudioClipPtr& clip, float top, float bottom,
+                         bool marked) {
+  const doc::AudioClip& c = *clip;
   if (c.crossfadeIn <= 0 || !lp.view.context().sampleAvailable(c.sample)) return;
+  const AudioLayout& L = lp.m.audioLayout(row, clip);  // GR.13: where the clip is drawn
   ClipCols cc;
-  cc.cx0 = std::round(lp.X(static_cast<double>(c.start)));
-  cc.cx1 = std::max(cc.cx0 + 1.0f, std::round(lp.X(static_cast<double>(c.start + c.length))));
+  cc.cx0 = std::round(lp.X(static_cast<double>(L.playStart)));
+  cc.cx1 = std::max(cc.cx0 + 1.0f, std::round(lp.X(static_cast<double>(L.playStart + L.playLength))));
   const float by0 = std::min(bottom, top + static_cast<float>(lp.titleH)), by1 = bottom - 1.0f;
   const float xa = cc.cx0 - static_cast<float>(static_cast<double>(c.crossfadeIn / 2) * lp.k);
   const float xb = cc.cx0 + static_cast<float>(static_cast<double>(c.crossfadeIn - c.crossfadeIn / 2) * lp.k);
@@ -737,21 +782,22 @@ bool buildAudioTiles(LaneCanvas& canvas, ArrangementView& view, TileAtlas& tiles
     const int32_t bodyH = st.h - 3 - titleH;
     if (bodyH < 3) continue;
     const ClipIndex& ix = *st.ix;
-    const auto [a, b] = ix.visible(from, to);
+    const auto [wFrom, wTo] = m.writtenWindow(*it->track, from, to);  // GR.13: clips the groove moves into view
+    const auto [a, b] = ix.visible(wFrom, wTo);
     for (size_t j = a; j < b; ++j) {
       const doc::AudioClipPtr& clip = (*st.clips)[j].audio;
       if (!clip || !ctx.sampleAvailable(clip->sample)) continue;
       const media::WaveformOverview* srcOv = ctx.waveforms().overview(clip->sample);
       if (!srcOv) continue;
       AudioLayout& L = m.audioLayout(*it, clip);
-      const int32_t width = localWidth(clip->length, k);
+      const int32_t width = localWidth(L.playLength, k);
       if (!wantsAudioTile(tiles, width, bodyH)) continue;
       const RenderFocus focus = renderFocus(view, origin, k, r.w);
       const WaveSource src = clipWaveSource(ctx.waveforms(), m.shown, it->id, L, nullptr, &focus);  // SX.4
       if (src.partial != nullptr) continue;  // BR.V: drawn directly while its render arrives; one tile once it is whole
       const media::WaveformOverview* ov = src.rendered ? src.rendered->overview.get() : srcOv;
       WaveformLevel lv[kMaxOverviewLevels];
-      if (waveformLevelFor(waveformData(*ov, nullptr, lv), framesPerPx(L, *clip, *L.tempo, k, src)) < 0) continue;
+      if (waveformLevelFor(waveformData(*ov, nullptr, lv), framesPerPx(L, L.shown(), *L.tempo, k, src)) < 0) continue;
       const AudioEnvelope env = laneAudioEnvelope(m, *it, *st.clips, j, *L.tempo);
       const AudioTile& at = L.tile;
       if (at.matches(k, bodyH, ov->builtFrames(), env, ov) &&

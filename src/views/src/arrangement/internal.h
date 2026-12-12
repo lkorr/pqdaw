@@ -183,13 +183,30 @@ struct AudioLayout {
   double startSec = 0.0;            // Off: tau(start)
   bool constantTempo = true;        // one tempo over the whole song (an Off or rendered clip is one linear piece)
   uint64_t renderKey = 0;           // SX.4: views::clipRenderKey (0: drawn from the source: Off, Re-Pitch)
-  // GR.9: the track's groove region warp R (identity: none; Model::audioLayout sets it): the clip is drawn as played
-  // (forEachPlayedPiece). warpGen: the Model's region compile it came from (a recompile rebuilds the layout and tile).
+  // GR.13: the clip as played under its track's groove (Model::audioLayout sets these from doc::audioClipWarps, the
+  // builder the engine's image uses): `warp` = the clip's warp Rc (identity: unwarped), kept alive by `warpPool`;
+  // `warpKey` its pieces' hash (0: unwarped; a change rebuilds the layout and its tile). The clip is DRAWN over
+  // [playStart, playStart + playLength) = [Rc(start), Rc(end)) (the written clip's own span when unwarped), its
+  // waveform through Rc (forEachPlayedPiece). A Warp Off clip is moved, not stretched: `drawn` is the clip moved to
+  // playStart (doc::audioMovedTo: its own seconds), and what is drawn is `shown()`.
   TimeWarp warp;
-  uint64_t warpGen = 0;
+  std::shared_ptr<const WarpPool> warpPool;
+  uint64_t warpKey = 0;
+  Ticks playStart = 0, playLength = 1;
+  std::shared_ptr<const doc::AudioClip> drawn;
+  const doc::AudioClip& shown() const noexcept { return drawn ? *drawn : *clip; }
+  bool followsWarp() const noexcept { return !drawn && !warp.identity(); }  // (its content is read through Rc)
   uint64_t lastUsed = 0;
   AudioTile tile;
 };
+// GR.13: a warp at a fractional tick (linear between the whole ticks).
+inline double warpFwd(const TimeWarp& w, double x) noexcept {
+  if (w.identity()) return x;
+  const double f = std::floor(x);
+  const auto xi = static_cast<Ticks>(f);
+  const double a = static_cast<double>(w.fwd(xi)), b = static_cast<double>(w.fwd(xi + 1));
+  return a + (b - a) * (x - f);
+}
 // The layout of `clip` on `track` (no cache: drag previews, the clip view).
 AudioLayout makeAudioLayout(const doc::Project& p, doc::TrackId track, const doc::AudioClipPtr& clip);
 
@@ -316,31 +333,33 @@ void forEachRenderedPiece(const doc::AudioClip& c, const AudioLayout& L, const T
   }
 }
 
-// GR.9: the clip-local PLAYED window [xFrom, xTo) through the layout's region warp R (audio_sequence.h "Region warp":
-// the clip offset at song tick y is R⁻¹(y) − start): inner(wa, wb, g) is called once per linear piece of R over the
-// window with that piece's clip-local WRITTEN window, and g maps each AudioPiece the inner walk emits back to played px
-// before calling f (linear on the piece, so pieces stay linear). Identity: inner(xFrom, xTo, f) alone. A written window
-// that leaves the clip's own span (R reads before its start) is clamped by the inner walk (drawn empty there).
+// GR.13: the PLAYED window [xFrom, xTo) (device px from the drawn clip's left edge, L.playStart) through the clip's
+// warp Rc (audio_sequence.h "Clip warp": the clip offset at song tick y is Rc⁻¹(y) − start): inner(wa, wb, g) is called
+// once per linear piece of Rc over the window (between two of the clip's anchors) with that piece's clip-local WRITTEN
+// window, and g maps each AudioPiece the inner walk emits back to played px before calling f (linear on the piece, so
+// pieces stay linear). `c` is L.shown(). Unwarped, or a Warp Off clip (moved whole: `c` is the moved clip):
+// inner(xFrom, xTo, f) alone, cut at the drawn length (an Off clip the groove ends early).
 template <class Inner, class F>
 void forEachPlayedPiece(const doc::AudioClip& c, const AudioLayout& L, double k, double xFrom, double xTo, Inner&& inner, F&& f) {
-  if (L.warp.identity()) {
+  if (!L.followsWarp()) {
+    if (L.drawn) xTo = std::min(static_cast<double>(L.playLength) * k, xTo);
     inner(xFrom, xTo, f);
     return;
   }
   xFrom = std::max(0.0, xFrom);
-  xTo = std::min(static_cast<double>(c.length) * k, xTo);
+  xTo = std::min(static_cast<double>(L.playLength) * k, xTo);
   if (!(xTo > xFrom) || !(k > 0.0)) return;
-  const auto start = static_cast<double>(c.start);
+  const auto start = static_cast<double>(c.start), played = static_cast<double>(L.playStart);
   WarpCursor cur;
-  double ya = start + xFrom / k;
-  const double yb = start + xTo / k;
+  double ya = played + xFrom / k;
+  const double yb = played + xTo / k;
   while (ya < yb) {
     const WarpSegment g = L.warp.segmentAtY(static_cast<Ticks>(std::floor(ya)), cur);
     const double ye = g.yEnd == kNoWarpKnot ? yb : std::min(yb, static_cast<double>(g.yEnd));
     if (!(ye > ya)) break;
     const double s = static_cast<double>(g.dx) / static_cast<double>(g.dy);
     auto written = [&](double y) { return (static_cast<double>(g.x0) + (y - static_cast<double>(g.y0)) * s - start) * k; };
-    const double wa = written(ya), wb = written(ye), pa = (ya - start) * k, pb = (ye - start) * k;
+    const double wa = written(ya), wb = written(ye), pa = (ya - played) * k, pb = (ye - played) * k;
     const double m = (pb - pa) / (wb - wa);
     inner(wa, wb, [&](const AudioPiece& p) {
       AudioPiece q = p;
@@ -477,6 +496,10 @@ public:
 
   // T5.6: the audio layout of a clip on a row (cached by clip snapshot and tempo map).
   AudioLayout& audioLayout(const ArrangementRow& row, const doc::AudioClipPtr& clip);
+  // GR.13: the track's groove warp R (identity: none). Audio clips are drawn where it puts them: clip edges at R(edge).
+  TimeWarp trackWarp(doc::TrackId track);
+  // GR.13: the written ticks whose audio clips may be drawn in the played window [from, to) of `track`'s lane.
+  std::pair<Ticks, Ticks> writtenWindow(const doc::Track& track, Ticks from, Ticks to);
   AudioLayout* cachedAudioLayout(const doc::AudioClip* clip) noexcept;
   size_t audioLayoutCount() const noexcept { return audio_.size(); }
   // Overlay geometry (fade curves, crossfades, handles) of clips whose waveform is a queued tile: appended to the
@@ -526,9 +549,25 @@ private:
   std::unordered_map<uint32_t, ClipIndex> takeIndex_;            // T6.10: by raw take lane id
   std::unordered_map<const doc::NoteClip*, Preview> previews_;
   std::unordered_map<const doc::AudioClip*, AudioLayout> audio_;  // T5.6
-  // GR.9: the project's region warps for the layouts (AudioLayout::warp), recompiled when the region list or the track
-  // tree changes (as ProjectLink's); regionGen_ counts the compiles.
+  // GR.9: the project's groove warps, recompiled when the region list or the track tree changes (as ProjectLink's);
+  // regionGen_ counts the compiles.
   void refreshRegionWarps();
+  // GR.13: per audio track under a groove, its clips' warps (doc::lowerAudioTrack + doc::audioClipWarps: what the
+  // engine's image is built from), rebuilt when the track, the timeline or the grooves change.
+  struct ClipWarpInfo {
+    WarpRange range;
+    uint64_t key = 0;
+    Ticks playStart = 0, playLength = 1;
+  };
+  struct TrackClipWarps {
+    const doc::Track* track = nullptr;
+    const doc::Timeline* timeline = nullptr;
+    uint64_t gen = 0;
+    std::shared_ptr<WarpPool> pool;
+    std::unordered_map<uint32_t, ClipWarpInfo> clips;  // by raw clip id (warped clips only)
+  };
+  std::unordered_map<uint32_t, TrackClipWarps> clipWarps_;  // by raw track id
+  const TrackClipWarps* trackClipWarps(const ArrangementRow& row);
   doc::RegionWarps regionWarps_;
   const doc::Project* regionProject_ = nullptr;
   std::vector<doc::GrooveRegion> regionList_;
@@ -737,6 +776,9 @@ public:
   // Device rect of a clip on a row (window coordinates) of the current surface, and of a surface.
   ui::IRect clipBox(int32_t row, Ticks start, Ticks end) const noexcept { return clipBox(geo(), row, start, end); }
   static ui::IRect clipBox(const EditSurface& s, int32_t row, Ticks start, Ticks end) noexcept;
+  // GR.13: the box of a clip as drawn (an audio clip under a groove: where the groove plays it).
+  ui::IRect playedClipBox(const EditSurface& s, int32_t row, const doc::ClipSlot& c) const;
+  ui::IRect playedClipBox(int32_t row, const doc::ClipSlot& c) const { return playedClipBox(geo(), row, c); }
 
 private:
   struct Drag {

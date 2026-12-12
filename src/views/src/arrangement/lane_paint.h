@@ -92,7 +92,10 @@ AudioEnvelope laneAudioEnvelope(Model& m, const ArrangementRow& row, std::span<c
 // The crossfade X of an audio clip whose own columns are outside the painted part (the X reaches half its length into
 // the previous clip: a partial repaint of that clip must draw it again).
 // `marked`: the clip is selected or hovered (the X shows; otherwise only the window's light shading).
-void paintAudioCrossfade(LanePaint& lp, const doc::AudioClip& clip, float top, float bottom, bool marked);
+void paintAudioCrossfade(LanePaint& lp, const ArrangementRow& row, const doc::AudioClipPtr& clip, float top, float bottom,
+                         bool marked);
+// GR.13: an envelope in the clip's written ticks where the clip is drawn (through its layout's warp).
+AudioEnvelope playedEnvelope(AudioEnvelope e, const doc::AudioClip& c, const AudioLayout& L);
 // Builds the missing waveform tiles of the visible audio clips within `texelBudget` (onFrame); false: more to build.
 bool buildAudioTiles(LaneCanvas& canvas, ArrangementView& view, ui::TileAtlas& tiles, const ui::IRect& visible, size_t& texels,
                      bool& builtOne);

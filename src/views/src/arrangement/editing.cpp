@@ -266,7 +266,7 @@ void Editor::syncClipPopup() {
   const int32_t row = s.rowOf(ref.track);
   const doc::ClipSlot* c = findClip(*ctx_.doc(), ref);
   IRect anchor{};
-  if (row >= 0 && c) anchor = intersect(clipBox(s, row, c->start(), c->end()), s.viewport());
+  if (row >= 0 && c) anchor = intersect(playedClipBox(s, row, *c), s.viewport());
   if (anchor.empty() || popupDragHidden_) {  // out of view (scrolled away, a folded group) or a drag runs: hidden
     if (m && m->visible()) m->setVisible(false);
     return;
@@ -306,6 +306,16 @@ EditSurface& Editor::geo() const noexcept {
   return view_.surfaces().current();
 }
 
+IRect Editor::playedClipBox(const EditSurface& s, int32_t row, const doc::ClipSlot& c) const {
+  Ticks a = c.start(), b = c.end();
+  if (c.audio && row >= 0 && static_cast<size_t>(row) < s.rows().size()) {  // GR.13: where its track's groove plays it
+    const TimeWarp groove = view_.model().trackWarp(s.rows()[static_cast<size_t>(row)].id);
+    a = groove.fwd(a);
+    b = std::max(groove.fwd(b), a + 1);
+  }
+  return clipBox(s, row, a, b);
+}
+
 IRect Editor::clipBox(const EditSurface& s, int32_t row, Ticks start, Ticks end) noexcept {
   const IRect lane = s.rowLaneRect(row);
   const IRect lv = s.viewport();
@@ -332,10 +342,13 @@ Editor::Hit Editor::hitTest(Vec2 p) const {
   const ClipIndex& ix = view_.model().clips(t);
   const auto from = static_cast<Ticks>(std::floor(ax.tick(p.x - 1.0f)));
   const auto to = static_cast<Ticks>(std::ceil(ax.tick(p.x + 1.0f))) + 1;
-  const auto [a, b] = ix.visible(from, to);
+  // GR.13: an audio clip is drawn (and pressed) where its track's groove plays it: its edges at R(edge).
+  const TimeWarp groove = t.kind == doc::TrackKind::Audio ? view_.model().trackWarp(t.id) : TimeWarp{};
+  const auto [wFrom, wTo] = view_.model().writtenWindow(t, from, to);
+  const auto [a, b] = ix.visible(wFrom, wTo);
   for (size_t j = b; j-- > a;) {  // the last drawn is on top
-    const float x0 = std::round(ax.x(static_cast<double>(ix.start[j])));
-    const float x1 = std::max(x0 + 1.0f, std::round(ax.x(static_cast<double>(ix.end[j]))));
+    const float x0 = std::round(ax.x(static_cast<double>(groove.fwd(ix.start[j]))));
+    const float x1 = std::max(x0 + 1.0f, std::round(ax.x(static_cast<double>(groove.fwd(ix.end[j])))));
     if (p.x < x0 || p.x >= x1) continue;
     h.clip = &t.clips[j];
     h.ref = {t.id, t.clips[j].id};
@@ -712,7 +725,7 @@ void Editor::damageClip(const doc::ClipRef& ref) {
     if (!s->active()) continue;
     const int32_t row = s->rowOf(ref.track);
     if (row < 0) continue;
-    IRect b = clipBox(*s, row, c->start(), c->end());
+    IRect b = playedClipBox(*s, row, *c);
     if (c->audio && c->audio->crossfadeIn > 0) {  // the X reaches into the previous clip
       const auto xf = static_cast<int32_t>(std::ceil(static_cast<double>(c->audio->crossfadeIn) * s->axis(row).k));
       b = {b.x - xf, b.y, b.w + xf, b.h};

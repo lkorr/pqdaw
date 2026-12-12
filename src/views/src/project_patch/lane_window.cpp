@@ -230,7 +230,10 @@ void paintLanes(ui::PaintContext& ctx, const ProjectCanvas& canvas, ProjectPatch
       begun = true;
     }
     size_t i0 = 0, i1 = t->clips.size();
-    if (model != nullptr) std::tie(i0, i1) = model->clips(*t).visible(start, end);
+    if (model != nullptr) {
+      const auto [wFrom, wTo] = model->writtenWindow(*t, start, end);  // GR.13: audio clips where the groove plays them
+      std::tie(i0, i1) = model->clips(*t).visible(wFrom, wTo);
+    }
     const float titleH = laneClipTitleH(body.y1 - body.y0, us);
 
     if (editing) {
@@ -252,7 +255,8 @@ void paintLanes(ui::PaintContext& ctx, const ProjectCanvas& canvas, ProjectPatch
       }
       const float top = body.y0, bottom = body.y1;
       const arrangement::ClipIndex& ix = model->clips(*t);
-      const auto [a, b] = ix.visible(lp.from, lp.to);
+      const auto [wFrom, wTo] = model->writtenWindow(*t, lp.from, lp.to);  // GR.13
+      const auto [a, b] = ix.visible(wFrom, wTo);
       const arrangement::Editor::HoverPart& hp = ed->hoverPart();
       const bool hoverRow = !ed->dragging() && hp.ref.clip.valid() && hp.ref.track == t->id;
       for (size_t j = a; j < b; ++j) {
@@ -267,7 +271,7 @@ void paintLanes(ui::PaintContext& ctx, const ProjectCanvas& canvas, ProjectPatch
       }
       for (size_t j = b; j < t->clips.size() && j < b + 2; ++j)  // a crossfade X reaching back into the painted part
         if (const doc::AudioClipPtr& next = t->clips[j].audio; next && !ed->hiddenWhileDragging(t->clips[j].id))
-          arrangement::paintAudioCrossfade(lp, *next, top, bottom, ed->selected(t->clips[j].id) || (hoverRow && t->clips[j].id == hp.ref.clip));
+          arrangement::paintAudioCrossfade(lp, arow, next, top, bottom, ed->selected(t->clips[j].id) || (hoverRow && t->clips[j].id == hp.ref.clip));
       arrangement::flushTiles(lp);
       // The time selection (the insert marker a line) over the selected tracks' windows, as in the arrangement.
       if (const auto& ts = ed->selection().time; ts && ed->showTimeSelection() && ed->trackSelected(t->id)) {
@@ -295,8 +299,18 @@ void paintLanes(ui::PaintContext& ctx, const ProjectCanvas& canvas, ProjectPatch
 
     for (size_t ci = i0; ci < i1; ++ci) {
       const doc::ClipSlot& c = t->clips[ci];
-      if (c.end() <= start || c.start() >= end) continue;
-      const float cx0 = std::round(X(c.start())), cx1 = std::max(cx0 + 1.0f, std::round(X(c.end())));
+      // GR.13: an audio clip where its track's groove plays it (its layout's played span).
+      Ticks cs = c.start(), ce = c.end();
+      if (c.audio && model != nullptr) {
+        ArrangementRow prow;
+        prow.id = t->id;
+        prow.track = t;
+        const arrangement::AudioLayout& PL = model->audioLayout(prow, c.audio);
+        cs = PL.playStart;
+        ce = PL.playStart + PL.playLength;
+      }
+      if (ce <= start || cs >= end) continue;
+      const float cx0 = std::round(X(cs)), cx1 = std::max(cx0 + 1.0f, std::round(X(ce)));
       const float vx0 = std::max({cx0, body.x0, static_cast<float>(clip.x) - 1.0f});
       const float vx1 = std::min({cx1, body.x1, static_cast<float>(clip.right()) + 1.0f});
       if (vx1 <= vx0) continue;
@@ -329,11 +343,11 @@ void paintLanes(ui::PaintContext& ctx, const ProjectCanvas& canvas, ProjectPatch
         const arrangement::AudioLayout& L = model->audioLayout(arow, c.audio);
         // WF.1: the arrangement's own direct draw (the samples below the overview's resolution; was a copy of it that
         // only ever drew the overview).
-        const double cx0d = std::round(static_cast<double>(body.x0) + (static_cast<double>(c.start()) - origin) * k);
+        const double cx0d = std::round(static_cast<double>(body.x0) + (static_cast<double>(cs) - origin) * k);
         const arrangement::AudioEnvelope env = arrangement::laneAudioEnvelope(*model, arow, t->clips, ci, p.timeline->tempoMap);
         // SX.4: a time-stretch clip from its rendered audio (the arrangement's cache).
         const arrangement::WaveSource src = arrangement::clipWaveSource(view.context().waveforms(), model->shown, t->id, L, nullptr);
-        (void)arrangement::paintClipWaveform(dl, view.context().waveforms(), *ov, ac, L, env, p.timeline->tempoMap, k, cx0d, vx0, vx1, by0,
+        (void)arrangement::paintClipWaveform(dl, view.context().waveforms(), *ov, L.shown(), L, env, p.timeline->tempoMap, k, cx0d, vx0, vx1, by0,
                                              by1, noteCol, std::max(1.0f, us), src);
       }
     }

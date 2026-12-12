@@ -6,6 +6,7 @@
 
 #include "internal.h"
 #include "pq/document/audio_clip.h"
+#include "pq/document/audio_sequence.h"
 #include "pq/document/automation_curve.h"
 #include "pq/document/note_bend.h"
 #include "pq/document/pitch_resolve.h"
@@ -272,7 +273,73 @@ AudioLayout makeAudioLayout(const doc::Project& p, doc::TrackId track, const doc
   }
   L.constantTempo = p.timeline->tempo.size() == 1;
   L.renderKey = clipRenderKey(p, track, *clip);  // SX.4 (0 for Off and Re-Pitch)
+  L.playStart = clip->start;
+  L.playLength = std::max<Ticks>(clip->length, 1);
   return L;
+}
+
+TimeWarp Model::trackWarp(doc::TrackId track) {
+  if (!shown) return {};
+  refreshRegionWarps();
+  return regionWarps_.noteWarp(track);
+}
+
+std::pair<Ticks, Ticks> Model::writtenWindow(const doc::Track& track, Ticks from, Ticks to) {
+  if (track.kind != doc::TrackKind::Audio) return {from, to};
+  const TimeWarp r = trackWarp(track.id);
+  if (r.identity()) return {from, to};
+  return {std::min(from, r.inv(from)) - 1, std::max(to, r.inv(to)) + 1};
+}
+
+const Model::TrackClipWarps* Model::trackClipWarps(const ArrangementRow& row) {
+  refreshRegionWarps();
+  if (row.track == nullptr || row.track->kind != doc::TrackKind::Audio) return nullptr;
+  const TimeWarp r = regionWarps_.noteWarp(row.id);
+  if (r.identity()) {
+    clipWarps_.erase(row.id.value);
+    return nullptr;
+  }
+  TrackClipWarps& e = clipWarps_[row.id.value];
+  if (e.track == row.track && e.timeline == shown->timeline.get() && e.gen == regionGen_) return &e;
+  e = {};
+  e.track = row.track;
+  e.timeline = shown->timeline.get();
+  e.gen = regionGen_;
+  const std::optional<doc::TrackPath> path = doc::findTrack(*shown, row.id);
+  if (!path) return &e;
+  const doc::AudioTrackDesc desc = doc::lowerAudioTrack(*shown, *path);
+  auto pool = std::make_shared<WarpPool>();
+  std::vector<WarpRange> ranges;
+  doc::audioClipWarps(desc, r, *pool, ranges);
+  for (size_t i = 0; i < desc.clips.size(); ++i) {
+    if (ranges[i].count == 0) continue;
+    const doc::AudioClipDesc& d = desc.clips[i];
+    const TimeWarp w = pool->view(ranges[i]);
+    ClipWarpInfo info;
+    info.range = ranges[i];
+    info.playStart = w.fwd(d.start);
+    info.playLength = std::max<Ticks>(w.fwd(d.start + d.length) - info.playStart, 1);
+    // The pieces the clip is drawn through (FNV-1a over their ends).
+    uint64_t h = 1469598103934665603ull;
+    auto mix = [&](Ticks v) {
+      h ^= static_cast<uint64_t>(v);
+      h *= 1099511628211ull;
+    };
+    WarpCursor cur;
+    for (Ticks y = info.playStart; y < info.playStart + info.playLength;) {
+      const WarpSegment g = w.segmentAtY(y, cur);
+      mix(g.x0);
+      mix(g.y0);
+      mix(g.dx);
+      mix(g.dy);
+      if (g.yEnd == kNoWarpKnot || g.yEnd <= y) break;
+      y = g.yEnd;
+    }
+    info.key = h | 1u;
+    e.clips.emplace(d.id.value, info);
+  }
+  e.pool = std::move(pool);
+  return &e;
 }
 
 void Model::refreshRegionWarps() {
@@ -306,18 +373,37 @@ void Model::refreshRegionWarps() {
 
 AudioLayout* Model::cachedAudioLayout(const doc::AudioClip* clip) noexcept {
   const auto it = audio_.find(clip);
-  if (it == audio_.end() || it->second.tempo != &shown->timeline->tempoMap || it->second.warpGen != regionGen_) return nullptr;
+  if (it == audio_.end() || it->second.tempo != &shown->timeline->tempoMap) return nullptr;
   it->second.lastUsed = paintSerial_;
   return &it->second;
 }
 
 AudioLayout& Model::audioLayout(const ArrangementRow& row, const doc::AudioClipPtr& clip) {
-  refreshRegionWarps();
+  // GR.13: the clip's warp under its track's groove (none: a straight track, a take lane's clip, an unmoved clip).
+  const ClipWarpInfo* wi = nullptr;
+  const TrackClipWarps* tw = trackClipWarps(row);
+  if (tw != nullptr)
+    if (const auto it = tw->clips.find(clip->id.value); it != tw->clips.end()) wi = &it->second;
+  const uint64_t key = wi != nullptr ? wi->key : 0;
+  const Ticks ps = wi != nullptr ? wi->playStart : clip->start;
+  const Ticks pl = wi != nullptr ? wi->playLength : std::max<Ticks>(clip->length, 1);
   AudioLayout& L = audio_[clip.get()];
-  if (L.clip != clip || L.tempo != &shown->timeline->tempoMap || L.warpGen != regionGen_) {
+  if (L.clip != clip || L.tempo != &shown->timeline->tempoMap || L.warpKey != key || L.playStart != ps || L.playLength != pl) {
     L = makeAudioLayout(*shown, row.id, clip);  // a reused entry's tile showed another clip: reset with it
-    L.warp = regionWarps_.noteWarp(row.id);  // GR.9 (a take lane's row: no track, identity)
-    L.warpGen = regionGen_;
+    L.warpKey = key;
+    L.playStart = ps;
+    L.playLength = pl;
+    if (wi != nullptr && clip->warp == doc::AudioWarp::Off) {  // moved, not stretched
+      L.drawn = std::make_shared<const doc::AudioClip>(doc::audioMovedTo(*shown->timeline, *clip, ps));
+      L.startSec = shown->timeline->tempoMap.ticksToSeconds(ps);
+    }
+  }
+  if (wi != nullptr) {  // (the pool of this build of the track's warps: the same pieces, by the key)
+    L.warpPool = tw->pool;
+    L.warp = tw->pool->view(wi->range);
+  } else {
+    L.warpPool.reset();
+    L.warp = {};
   }
   L.lastUsed = paintSerial_;
   return L;
@@ -399,6 +485,7 @@ void Model::clear() {
   takeIndex_.clear();
   previews_.clear();
   audio_.clear();
+  clipWarps_.clear();
   regionProject_ = nullptr;  // GR.9 (the warps stay: the next refresh compares the regions)
   cachedNotes_ = 0;
   tunings_.clear();
