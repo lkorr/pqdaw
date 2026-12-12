@@ -112,8 +112,11 @@ bool pieceDraw(const AudioPiece& p, double x0, float by0, float by1, float gain,
 template <class F>
 void forEachWavePiece(const doc::AudioClip& c, const AudioLayout& L, const TempoMap& tm, double k, const WaveSource& src, double xFrom,
                       double xTo, F&& f) {
-  if (src.rendered) forEachRenderedPiece(c, L, tm, src.rendered->rate, k, xFrom, xTo, f);
-  else forEachAudioPiece(c, L, tm, k, xFrom, xTo, f);
+  // GR.9: through the track's region warp (drawn as played; the render is of the written clip).
+  forEachPlayedPiece(c, L, k, xFrom, xTo, [&](double a, double b, auto&& g) {
+    if (src.rendered) forEachRenderedPiece(c, L, tm, src.rendered->rate, k, a, b, g);
+    else forEachAudioPiece(c, L, tm, k, a, b, g);
+  }, f);
 }
 
 // BR.V: the same while the clip's render arrives: f(piece, true) over the columns of the frame ranges that came (from
@@ -123,7 +126,7 @@ template <class F>
 void forEachSourcePiece(const doc::AudioClip& c, const AudioLayout& L, const TempoMap& tm, double k, const WaveSource& src, double xFrom,
                         double xTo, F&& f) {
   auto before = [&](const AudioPiece& p) { f(p, false); };
-  if (src.partial == nullptr) {
+  if (src.partial == nullptr || !L.warp.identity()) {  // GR.9: under a region, the older render until the new one is in
     forEachWavePiece(c, L, tm, k, src, xFrom, xTo, before);
     return;
   }
@@ -291,7 +294,7 @@ ClipWaveStats paintClipWaveform(ui::DrawList& dl, Waveforms& waveforms, const me
         if (const media::SampleWindow* w = waveforms.renderedFrames(*src.doc, src.ref, c, *src.rendered)) data = waveformData(o, w, lv);
     } else {
       double f0 = 1e300, f1 = -1e300;
-      forEachAudioPiece(c, L, tm, k, lo, hi, [&](const AudioPiece& p) {
+      forEachWavePiece(c, L, tm, k, src, lo, hi, [&](const AudioPiece& p) {  // (src.rendered null: the mapped source)
         f0 = std::min(f0, p.fa);
         f1 = std::max(f1, p.fb);
       });

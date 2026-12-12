@@ -1217,7 +1217,9 @@ void ProjectLink::publishSequences(const doc::Project& p, bool onlyIfChanged) {
   }
   // GR.6: the groove regions' per-track warps (compiled once per region / tree change; every slot's ranges set again,
   // cached descriptions included: the ranges name the current pool).
-  const bool warpsChanged = refreshRegionWarps(p);
+  (void)refreshRegionWarps(p);
+  const bool warpsChanged = regionGen_ != seqRegionGen_;  // GR.9: publishAudio may have refreshed them first
+  seqRegionGen_ = regionGen_;
   changed |= warpsChanged;
   if (onlyIfChanged && !changed) return;  // e.g. a tuning param that only the tuning nodes follow
   engine::SequenceBuildOptions so;
@@ -1252,6 +1254,7 @@ bool ProjectLink::refreshRegionWarps(const doc::Project& p) {
       regionWarps_ = {};
       regionList_.clear();
       regionTree_.clear();
+      ++regionGen_;
     }
     return had;
   }
@@ -1276,6 +1279,7 @@ bool ProjectLink::refreshRegionWarps(const doc::Project& p) {
   regionList_ = regions;
   regionTree_ = std::move(tree);
   ++stats_.regionCompiles;
+  ++regionGen_;
   return true;
 }
 
