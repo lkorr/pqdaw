@@ -167,7 +167,7 @@ TEST_CASE("MT.6 oracle: Complex clips on 8 tracks render bit-identically with th
   fs::remove_all(dir, ec);
 }
 
-// GR.13: audio clips under a groove (8th swing over the first 4 bars) through the link: ProjectLink publishes every
+// GR.13: audio clips under their tracks' grooves (8th swing over the first 4 bars) through the link: ProjectLink publishes every
 // clip's warp (the groove through the clip's own points: here warp markers on written offbeats, which the swing
 // moves) with the audio image (the render differs from the same project without the groove), and the warped clips
 // render bit for bit the same at 1 thread and on 2-thread chaos pools (Re-Pitch: rate per piece of the clip warp;
@@ -192,13 +192,16 @@ TEST_CASE("GR.13 oracle: audio clips under a groove render bit-identically on th
       }
     }
     const doc::Snapshot plain = proj->store.current();
-    doc::GrooveRegion r;
-    r.range = {0, 16 * kPpq};
-    r.groove.period = kPpq;
-    r.groove.nodes = {{kPpq / 2, kPpq * 2 / 3}};
-    auto e = doc::ops::addGrooveRegion(*proj->store.current(), r);
-    REQUIRE(e.ok());
-    REQUIRE(proj->store.dispatch(e->command).ok());
+    for (const doc::TrackId t : proj->tracks) {  // every track's own groove
+      doc::GrooveRegion r;
+      r.range = {0, 16 * kPpq};
+      r.groove.period = kPpq;
+      r.groove.nodes = {{kPpq / 2, kPpq * 2 / 3}};
+      r.target = t;
+      auto e = doc::ops::addGrooveRegion(*proj->store.current(), r);
+      REQUIRE(e.ok());
+      REQUIRE(proj->store.dispatch(e->command).ok());
+    }
     const doc::Snapshot swung = proj->store.current();
     const Render ref = render(dir, swung, 1, 0, 2.0);
     REQUIRE(ref.ok);
