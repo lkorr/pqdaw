@@ -2575,3 +2575,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_document 507/507 + GR 9/9; pq_tests_playback GR.3* 2/2; -Affected (whole suite, default) 52/52.
 - Perf / CPU-efficiency check: one compile per clip per op / lowering, one cursor per sorted walk; no groove = no extra work.
 - Notes: insert/delete time does not move regions yet.
+
+## 2026-12-12 · GR.4 + GR.5 · task/GR.4-engine-warp
+- Did: TrackClock per track, playTrackImpl<Curves, Warped>; note-ons / offs through R, seek / chase / curves / swap through R / R⁻¹; SequenceImage warp pool + TrackSequenceDesc::noteWarp / automationWarp, SequenceBuildOptions::warps / songAutomationWarp; GR.5 AutomationLaneDesc::warpTrack (default kSongWarpTrack), warped lanes rendered at R⁻¹ split at knots, stopped hold, shifted lanes, subBlocksAhead reach.
+- Verified: pq_tests_timeline 142/142; -Affected -Slow 100/100 (orchestrator re-run at -j3 after two memory reaps).
+- Perf / CPU-efficiency check: ship pq_bench_timeline busy/16ths x64: 297.8 ns/event unwarped, 306.8 warped (+3 %); unwarped images take the old loops.
+- Notes: Q?-GR.4-a (ramps linear in samples across knots; swap past playhead retriggers), Q?-GR.5-a; sub-tick chase gap documented in timeline.h.
