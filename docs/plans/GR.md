@@ -170,6 +170,66 @@ lands on swung 16ths; Flatten of an arp under a region round-trips (GR.6 rule); 
 - The strip's target chip goes away in favour of the selection (the selection decides); a group header selected
   targets the group (strip above the group's row).
 
+## Round 3 (user 2026-12-12): one groove per track, like automation
+
+User decisions (final; they replace "Two homes", the Song / group targets and nearest-wins above):
+1. **Every track has ONE groove lane**, straight by default, that may change along the timeline in sections (like an
+   automation lane). There are no independent regions, no Song / group targets, no nearest-wins and no stacking.
+2. **Clip grooves are removed.** The piano roll's Groove lane edits the clip's TRACK groove over the clip's extent.
+3. **Editing is by selection**: highlight tracks (+ a time range) and the editor writes the same groove to every
+   highlighted track there. A group header selected = all of its tracks.
+4. **Look like automation**: a groove mode overlays each track's groove on its row, nodes draggable there; the detailed
+   strip is always at the top under the ruler, and the rows it edits stay highlighted.
+5. **Audio**: a groove moves only points the material already has — warp markers and clip edges. No knots at groove
+   nodes. Warp Off clips keep their content untouched but START where the groove puts them.
+
+### GR.12 · model: track groove sections; clip grooves and target resolution deleted
+- Storage stays `Timeline::grooveRegions` (least churn; a "section" of a track's groove lane): `target` is always a real
+  track (any kind: a group / return / master's sections warp only its own automation lanes). Validation refuses an
+  invalid target. Delete the Song target, group inheritance and the nearest-per-range resolve in `doc::RegionWarps`:
+  `noteWarp(track)` / `automationWarp(track)` = that track's own sections; lanes without a home track (tuning params)
+  are straight; `songAutomationWarp` and its plumbing go.
+- Delete `NoteClip::groove`, `SetClipGroove`, `ops::setClipGroove / commitClipGroove`, `doc::ClipGrooveWarp`, G in
+  `lowerClipDesc`, G⁻¹ in recording / Flatten, the MIDI export `clipGrooves` option, serialization, tests of those.
+  No migration (rule 6).
+- Piano roll (minimum to keep it working, look unchanged): display warp = the track warp alone (R with the first-pass
+  shift); the Groove lane edits the track's section(s) over the clip's arrangement extent through the same ops the
+  strip uses (a straight draft stored on the first warp; range snapped to whole periods from the clip start); the
+  "Region groove" badge and Commit go.
+- ARCHITECTURE sections updated in the same commit; Q?-GR.10-a is moot (say so in QUESTIONS).
+
+### GR.13 · audio: grooves move existing points only
+- Per clip, built off-thread (ProjectLink, where the clip desc is built): the clip warp `Rc` = the straight-line
+  interpolation of the track warp R through the clip's ANCHORS = its start, its end and every warp marker occurrence
+  (each loop pass) in arrangement ticks; anchor a plays at R(a), one constant rate between anchors, nothing at groove
+  nodes. `AudioClipDesc` carries the clip's `WarpRange` (replaces `AudioTrackDesc::warp`); RT code keeps reading
+  `Clip::region`. Beats keeps its slices as they are (entries through Rc).
+- Clips move: play window = [Rc(start), Rc(end)) (adjacent clips stay adjacent; crossfades follow).
+- **Warp Off**: content untouched, natural rate; the clip starts at R(start). Delete the Off resampling path
+  (`offWarpPieces`, `offWrittenSample`).
+- A clip with no marker inside a section is only shifted / stretched between its ends; R identity at every anchor =
+  unwarped (bit-identical, old paths).
+- Arrangement draws clips and waveforms as played from the SAME function that builds Rc (one implementation).
+- Tests: rate changes only at marker samples (none at groove knots); 16 one-shot Off clips on 16ths under swing start
+  at R(16ths), content bit-equal to the unwarped clip; adjacent clips stay gapless; loop passes; RtScope; parallel
+  scenario; bench rows re-recorded.
+
+### GR.14 · 👁 groove UI round 3 (after GR.12)
+- **Strip always under the ruler** (delete the inline placement: row gap, widget reparenting). Target rows + headers
+  get an accent highlight (edge bar + light wash), every other row keeps the dim.
+- **Groove mode** (toggle beside automation mode; a key): every track row overlays its groove sections like an
+  automation overlay — per cycle the identity diagonal, the warped polyline and node dots scaled to the row
+  (`GrooveEditor::paint` on the row rect), straight where no section. Nodes are draggable on the row (same
+  `GrooveEditor` drag); a drag on a row that is among the strip's targets / the selected tracks moves all of them (one
+  SetGrooveRegions per frame, one undo step); otherwise only that track.
+- **Selection opens the editor**: in groove mode a time selection over rows opens the strip on those tracks × that
+  range with a draft (the first existing section's groove there, else straight), stored on the first warp; out of
+  groove mode the ruler chip does the same and turns groove mode on. Clicking a section on a row opens the strip on
+  it (and on the equal sections of the other selected tracks).
+- Arrangement note-clip previews drawn as played; "Auto" → "Automation"; swing shown as a number beside the fader.
+- Tests through real window dispatch (overlay node drag single + multi, selection → draft → first warp, highlight
+  pixel probe); goldens; a live check in a worker-launched pqdaw with screenshots in docs/REVIEW.md.
+
 ### Later
 - Arrangement clip previews drawn as played (notes; audio comes with GR.9).
 - Insert / delete time moves groove regions.
