@@ -142,8 +142,15 @@ void GrooveEditor::paint(ui::DrawList& dl, const ui::Theme& th, Rgba accent, con
   const Rgba diagCol = ui::mulAlpha(th.text.disabled, 0.55f);
   const Rgba dropCol = ui::mulAlpha(accent, 0.35f);
   const Rgba effCol = ui::mulAlpha(accent, 0.45f);
+  const Rgba divCol = th.grid.beat;  // GR.11: the division lines (the grid's beat lines: faint), under everything else
   forCycles(xa, xb, [&](Ticks cs) {
     const float cx0 = axis_.xOf(static_cast<double>(cs)), cx1 = axis_.xOf(static_cast<double>(cs) + P);
+    // GR.11: a faint horizontal line at each division's phase (every node's src / period) across the cycle, so a node
+    // sits on its line's crossing with the diagonal while straight.
+    for (size_t i = 0; i < n; ++i) {
+      const float y = std::round(phaseY(static_cast<double>(g.nodes[i].src) / P, rect));
+      dl.addRectFilled(ui::Rect{std::round(cx0), y, std::round(cx1), y + thin}, divCol);
+    }
     // Cycle edges.
     dl.addRectFilled(ui::Rect{std::round(cx0), top, std::round(cx0) + thin, bottom}, edgeCol);
     dl.addRectFilled(ui::Rect{std::round(cx1), top, std::round(cx1) + thin, bottom}, edgeCol);

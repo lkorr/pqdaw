@@ -388,6 +388,10 @@ public:
     return (it != laneIndex.end() && it->param == r) ? LaneLookup{it->owner, it->lane} : LaneLookup{};
   }
   int32_t contentHeight = 0;  // device px of all rows
+  // GR.11: the groove strip open inline above a track: its gap in the rows (device px from the top of the track
+  // content; −1: none) and height. The rows from the target's on are laid out below it.
+  int32_t grooveGapY = -1;
+  int32_t grooveGapH = 0;
   std::vector<ArrangementRow> bottomRows;  // returns + master (T3.10), y from the top of the pinned area
   int32_t bottomHeight = 0;                // device px of the bottom rows
   Ticks songEnd = 0;          // last clip end / loop end / last locator, at least 8 bars (rebuilt with the rows)
@@ -806,6 +810,7 @@ public:
   explicit BottomTracks(ArrangementView& view);
   void arrange(ui::LayoutPass& pass) override;
   void paint(ui::PaintContext& ctx) override;
+  void paintOver(ui::PaintContext& ctx) override;  // GR.11: dimmed under a multi-track groove strip
 
 private:
   ArrangementView& view_;
@@ -834,6 +839,7 @@ public:
   ui::ISize contentExtent(ui::ISize viewport) const override;
   void arrange(ui::LayoutPass& pass) override;
   void paint(ui::PaintContext& ctx) override;
+  void paintOver(ui::PaintContext& ctx) override;  // GR.11: the rows a multi-track groove strip does not reach, dimmed
 
 private:
   ArrangementView& view_;

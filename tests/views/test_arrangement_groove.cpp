@@ -1,7 +1,9 @@
-// GR.8: the arrangement's groove strip (docs/plans/GR.md "GR.8"), driven through the real window dispatch: a time
-// selection's Groove chip adds a region (one undo step) and opens the strip; a node drag (snap, one undo step, Esc);
-// the swing fader; the target chip; the automation toggle; Esc closes; a bracket in the ruler opens its region again;
-// Delete; undo closes a strip whose region went; the `arrangement-groove` golden.
+// GR.8 / GR.11: the arrangement's groove strip (docs/plans/GR.md "GR.8", "GR.11"), driven through the real window
+// dispatch: a time selection's Groove chip adds one region per selected track (none: the song; one undo step) and opens
+// the strip on them — inline above the track's row for one track, under the ruler for several (the other rows dimmed);
+// a node drag (snap, one undo step, Esc) and the header values edit every region of the set alike; Ctrl-clicked headers
+// keep the time selection; Esc closes; a bracket in the ruler opens its one region above its track; Delete removes the
+// set; undo closes a strip whose regions went; the `arrangement-groove` / `arrangement-groove-track` goldens.
 
 #include <doctest/doctest.h>
 
@@ -18,6 +20,7 @@
 #include "pq/views/fake_transport.h"
 #include "pq/views/shell/shell.h"
 #include "pq/views/view_scenes.h"
+#include "../../src/views/src/arrangement/groove_strip.h"
 #include "../../src/views/src/common/region_warp.h"
 #include "../ui/golden_check.h"
 #include "views_test_util.h"
@@ -25,6 +28,7 @@
 using namespace pq;
 using namespace pq::ui;
 using namespace pq::views;
+using pq::views::arrangement::GrooveStrip;
 
 namespace {
 
@@ -67,6 +71,30 @@ struct Fixture {
     FAIL("no row " << name);
     return {};
   }
+  size_t row(std::string_view name) const {
+    for (size_t i = 0; i < arr->rows().size(); ++i)
+      if (arr->rows()[i].track->name == name) return i;
+    FAIL("no row " << name);
+    return 0;
+  }
+  const doc::GrooveRegion& regionOf(doc::TrackId t) const {
+    for (const doc::GrooveRegion& r : regions())
+      if (r.target == t && r.range.start == kBar) return r;
+    FAIL("no region");
+    return regions().front();
+  }
+  // The strip's lane and its chips: under the ruler (the view's children) or inline (the track list's).
+  std::string strip() const { return arr->grooveStrip().inlined() ? path("tracks/groove-strip") : path("groove-strip"); }
+  std::string chip(std::string_view control) const {
+    return (arr->grooveStrip().inlined() ? path("tracks/groove-header/") : path("groove-header/")) + std::string(control);
+  }
+  // A click on a track header's name area (Shift adds, Ctrl toggles).
+  void headerClick(std::string_view name, Mods m) {
+    const IRect hdr = d.rect(path("tracks/track[" + std::to_string(row(name)) + "]"));
+    REQUIRE(hdr.w > 0);
+    d.click({static_cast<float>(hdr.x + 40), static_cast<float>(hdr.y + 5)}, m);
+    d.step();
+  }
   float bodyY(std::string_view name) const {
     for (size_t i = 0; i < arr->rows().size(); ++i)
       if (arr->rows()[i].track->name == name) return static_cast<float>(arr->rowLaneRect(static_cast<int32_t>(i)).bottom() - 8);
@@ -82,6 +110,15 @@ struct Fixture {
     REQUIRE(arr->selection().time->end == 5 * kBar);
     REQUIRE(arr->selection().tracks.size() == 2);
   }
+  // A range drag inside one row, bars 2–5: that track and the time selection [1, 5) bars.
+  void selectRow(std::string_view name) {
+    d.drag({arr->xOfTick(static_cast<double>(kBar)) + 0.5f, bodyY(name)}, {arr->xOfTick(5.0 * kBar) + 0.5f, bodyY(name)}, 8);
+    d.step();
+    REQUIRE(arr->selection().time.has_value());
+    REQUIRE(arr->selection().time->start == kBar);
+    REQUIRE(arr->selection().time->end == 5 * kBar);
+    REQUIRE(arr->selection().tracks.size() == 1);
+  }
   void clickChip() {
     const Rect chip = arr->grooveChipRect();
     REQUIRE(chip.x1 > chip.x0);
@@ -89,19 +126,15 @@ struct Fixture {
     d.step();
     d.tree().layoutNow();
   }
-  // Selects the range and adds the song region through the chip.
+  // Selects the range over Drums and Bass and adds their regions through the chip.
   void create() {
     selectRange();
     clickChip();
     REQUIRE(arr->grooveStripOpen());
-    REQUIRE(regions().size() == 1);
-  }
-  const doc::GrooveRegion& region() const {
-    REQUIRE(regions().size() == 1);
-    return regions().front();
+    REQUIRE(regions().size() == 2);
   }
   void pick(std::string_view control, std::string_view item) {
-    auto* dd = dynamic_cast<Dropdown*>(d.find(path("groove-header/" + std::string(control))));
+    auto* dd = dynamic_cast<Dropdown*>(d.find(chip(control)));
     REQUIRE(dd != nullptr);
     int32_t at = -1;
     for (size_t i = 0; i < dd->items().size(); ++i)
@@ -119,166 +152,307 @@ struct Fixture {
 
 }  // namespace
 
-TEST_CASE("groove strip: a time selection's Groove chip adds a straight song region (one undo step) and opens the strip") {
+TEST_CASE("groove strip: two tracks selected: one region per track (one undo step), the strip under the ruler, the rest dimmed") {
   Fixture f;
   CHECK(f.arr->grooveChipRect().x1 <= f.arr->grooveChipRect().x0);  // no time selection: no chip
   CHECK_FALSE(f.arr->grooveStripOpen());
-  CHECK(f.d.find(path("groove-strip"))->visible() == false);
+  CHECK(f.arr->grooveLaneWidget().visible() == false);
   const IRect lanesBefore = f.arr->lanesViewport();
   f.selectRange();
   const size_t h0 = f.history();
   f.clickChip();
   REQUIRE(f.arr->grooveStripOpen());
-  const doc::GrooveRegion& r = f.region();
-  CHECK(r.song());  // two tracks selected: the song
-  CHECK(r.range.start == kBar);
-  CHECK(r.range.end == 5 * kBar);
-  CHECK(r.groove == doc::grooveDivide(kQ, 2));  // a beat, the grid's eighths, straight
-  CHECK(r.warpsAutomation);
+  const doc::TrackId drums = f.trackId("Drums"), bass = f.trackId("Bass");
+  REQUIRE(f.regions().size() == 2);  // Drums and Bass, one each
+  for (const doc::TrackId t : {drums, bass}) {
+    const doc::GrooveRegion& r = f.regionOf(t);
+    CHECK(r.range.start == kBar);
+    CHECK(r.range.end == 5 * kBar);
+    CHECK(r.groove == doc::grooveDivide(kQ, 2));  // a beat, the grid's eighths, straight
+    CHECK(r.warpsAutomation);
+  }
   CHECK(f.history() == h0 + 1);
-  // The strip sits under the ruler (the lanes moved down by its height), its chips beside it.
-  const IRect strip = f.d.rect(path("groove-strip"));
+  // The strip sits under the ruler (the lanes moved down by its height), its chips beside it; it says what it edits.
+  CHECK_FALSE(f.arr->grooveStrip().inlined());
+  CHECK(f.arr->grooveLaneWidget().parent() == f.arr);
+  const IRect strip = f.d.rect(f.strip());
   CHECK(strip.h > 100);
   CHECK(f.arr->lanesViewport().y >= lanesBefore.y + strip.h);
-  CHECK(f.d.find(path("groove-header/swing"))->visible());
-  // One undo takes the region back, and the strip closes with it.
+  CHECK(f.d.find(f.chip("swing"))->visible());
+  auto* label = dynamic_cast<Label*>(f.d.find(f.chip("target")));
+  REQUIRE(label != nullptr);  // GR.11: no target chip; the selection decided
+  CHECK(label->text() == "2 tracks");
+  // Every other row is dimmed while it is open; the targets are not.
+  const GrooveStrip& gs = f.arr->grooveStrip();
+  CHECK(gs.dimming());
+  CHECK_FALSE(gs.dimsRow(f.arr->rows(), f.row("Drums")));
+  CHECK_FALSE(gs.dimsRow(f.arr->rows(), f.row("Bass")));
+  CHECK(gs.dimsRow(f.arr->rows(), f.row("Keys")));
+  CHECK(gs.dimsRow(f.arr->rows(), f.row("Piano")));
+  // One undo takes both regions back, and the strip closes with them.
   REQUIRE(f.ctx.store().undo());
   f.d.step();
   f.d.tree().layoutNow();
   CHECK(f.regions().empty());
   CHECK_FALSE(f.arr->grooveStripOpen());
+  CHECK_FALSE(gs.dimming());
   CHECK(f.arr->lanesViewport().y == lanesBefore.y);
 }
 
-TEST_CASE("groove strip: a node drag edits the region in one undo step (snap, any cycle, Esc)") {
+TEST_CASE("groove strip: a node drag edits every region of the set identically in one undo step (snap, any cycle, Esc)") {
   Fixture f;
   f.create();
+  const doc::TrackId drums = f.trackId("Drums"), bass = f.trackId("Bass");
   const size_t h0 = f.history();
-  // The node of the cycle at bar 2 (the region's first beat), dragged near 2/3 of the beat: it snaps there.
+  // The node of the cycle at bar 2 (the regions' first beat), dragged near 2/3 of the beat: it snaps there.
   const Vec2 n0 = f.arr->grooveNodePos(kBar, 0);
   CHECK(n0.x == doctest::Approx(f.arr->xOfTick(static_cast<double>(kBar) + 0.5 * kQ)).epsilon(1e-4));
   f.d.drag(n0, {f.arr->xOfTick(static_cast<double>(kBar) + 2.0 * kQ / 3.0) + 2.0f, n0.y + 3.0f}, 6);
   f.d.step();
-  REQUIRE(f.region().groove.nodes.size() == 1);
-  CHECK(f.region().groove.nodes[0].src == kQ / 2);
-  CHECK(f.region().groove.nodes[0].dst == 2 * kQ / 3);
-  CHECK(f.region().range.start == kBar);
-  CHECK(f.region().range.end == 5 * kBar);
+  REQUIRE(f.regions().size() == 2);
+  for (const doc::TrackId t : {drums, bass}) {
+    const doc::GrooveRegion& r = f.regionOf(t);
+    REQUIRE(r.groove.nodes.size() == 1);
+    CHECK(r.groove.nodes[0].src == kQ / 2);
+    CHECK(r.groove.nodes[0].dst == 2 * kQ / 3);
+    CHECK(r.range.start == kBar);
+    CHECK(r.range.end == 5 * kBar);
+  }
   CHECK(f.history() == h0 + 1);
-  // Another cycle (the region's 6th beat) edits the same pattern, Shift: free.
+  // Another cycle (the 6th beat) edits the same pattern, Shift: free.
   const Ticks c5 = kBar + 5 * kQ;
   const Vec2 n5 = f.arr->grooveNodePos(c5, 0);
   CHECK(n5.x == doctest::Approx(f.arr->xOfTick(static_cast<double>(c5) + 2.0 * kQ / 3.0)).epsilon(1e-4));
   f.d.drag(n5, {f.arr->xOfTick(static_cast<double>(c5) + 0.58 * kQ), n5.y}, 6, mod::kShift);
   f.d.step();
-  const Ticks free = f.region().groove.nodes[0].dst;
+  const Ticks free = f.regionOf(drums).groove.nodes[0].dst;
   CHECK(std::abs(static_cast<double>(free) - 0.58 * static_cast<double>(kQ)) < 0.02 * static_cast<double>(kQ));
+  CHECK(f.regionOf(bass).groove == f.regionOf(drums).groove);
   CHECK(f.history() == h0 + 2);
+  // One undo puts both back as they were after the first drag.
+  REQUIRE(f.ctx.store().undo());
+  f.d.step();
+  CHECK(f.regionOf(drums).groove.nodes[0].dst == 2 * kQ / 3);
+  CHECK(f.regionOf(bass).groove.nodes[0].dst == 2 * kQ / 3);
+  REQUIRE(f.ctx.store().redo());
+  f.d.step();
   // Esc during a drag: the document as at the press, no history; the strip stays open.
-  const doc::Groove before = f.region().groove;
+  const doc::Groove before = f.regionOf(drums).groove;
   const Vec2 p = f.arr->grooveNodePos(kBar, 0);
   REQUIRE(f.d.down(p));
   REQUIRE(f.d.move({p.x - 8.0f, p.y}));
   REQUIRE(f.d.move({p.x - 12.0f, p.y}));
-  f.d.step();  // a frame: the live preview reaches the document
-  CHECK_FALSE(f.region().groove == before);
+  f.d.step();  // a frame: the live preview reaches the document (both regions)
+  CHECK_FALSE(f.regionOf(drums).groove == before);
+  CHECK(f.regionOf(bass).groove == f.regionOf(drums).groove);
   (void)f.d.press("Escape");
   (void)f.d.up({p.x - 12.0f, p.y});
   f.d.step();
-  CHECK(f.region().groove == before);
+  CHECK(f.regionOf(drums).groove == before);
+  CHECK(f.regionOf(bass).groove == before);
   CHECK(f.history() == h0 + 2);
   CHECK(f.arr->grooveStripOpen());
 }
 
-TEST_CASE("groove strip: the swing fader swings the region's off-beats (one undo step)") {
+TEST_CASE("groove strip: the swing fader swings every region of the set (one undo step)") {
   Fixture f;
   f.create();
-  auto* swing = dynamic_cast<Fader*>(f.d.find(path("groove-header/swing")));
+  auto* swing = dynamic_cast<Fader*>(f.d.find(f.chip("swing")));
   REQUIRE(swing != nullptr);
   const size_t h0 = f.history();
   const Vec2 from = mid(swing->thumbRect());
-  const IRect track = f.d.rect(path("groove-header/swing"));
+  const IRect track = f.d.rect(f.chip("swing"));
   f.d.drag(from, {from.x + 0.3f * static_cast<float>(track.w), from.y}, 6);
   f.d.step();
-  REQUIRE(f.region().groove.nodes.size() == 1);
   CHECK(swing->value() > 0.0);
   const doc::Groove want = doc::grooveSwing(doc::grooveDivide(kQ, 2), swing->value() / 100.0);
-  CHECK(f.region().groove.nodes[0].dst == want.nodes[0].dst);
-  CHECK(f.region().groove.nodes[0].dst > kQ / 2);
+  for (const doc::TrackId t : {f.trackId("Drums"), f.trackId("Bass")}) {
+    REQUIRE(f.regionOf(t).groove.nodes.size() == 1);
+    CHECK(f.regionOf(t).groove.nodes[0].dst == want.nodes[0].dst);
+    CHECK(f.regionOf(t).groove.nodes[0].dst > kQ / 2);
+  }
   CHECK(f.history() == h0 + 1);
 }
 
-TEST_CASE("groove strip: the target chip moves the region to a track, the automation toggle, period and divisions") {
+TEST_CASE("groove strip: the automation toggle and the period edit every region of the set") {
   Fixture f;
   f.create();
-  auto* target = dynamic_cast<Dropdown*>(f.d.find(path("groove-header/target")));
-  REQUIRE(target != nullptr);
-  // The choices: the first selected track (Drums), then the song (Drums is at the top level).
-  REQUIRE(target->items().size() == 2);
-  CHECK(target->items()[0] == "Drums");
-  CHECK(target->items()[1] == "Song");
-  CHECK(target->index() == 1);
+  const doc::TrackId drums = f.trackId("Drums"), bass = f.trackId("Bass");
   size_t h = f.history();
-  f.pick("target", "Drums");
-  CHECK(f.region().target == f.trackId("Drums"));
-  CHECK(f.history() == ++h);
-  CHECK(f.arr->grooveStripOpen());  // the strip follows its region to the new target
-  CHECK(target->index() == 0);
-  // Its bracket: Drums is selected, so the ruler shows it.
-  CHECK(f.arr->grooveBracketRect(f.trackId("Drums"), kBar).x1 > f.arr->grooveBracketRect(f.trackId("Drums"), kBar).x0);
-  // Automation off.
-  auto* autom = dynamic_cast<Toggle*>(f.d.find(path("groove-header/automation")));
+  auto* autom = dynamic_cast<Toggle*>(f.d.find(f.chip("automation")));
   REQUIRE(autom != nullptr);
   CHECK(autom->on());
-  f.d.click(mid(f.d.rect(path("groove-header/automation"))));
+  f.d.click(mid(f.d.rect(f.chip("automation"))));
   f.d.step();
-  CHECK_FALSE(f.region().warpsAutomation);
+  CHECK_FALSE(f.regionOf(drums).warpsAutomation);
+  CHECK_FALSE(f.regionOf(bass).warpsAutomation);
   CHECK_FALSE(autom->on());
   CHECK(f.history() == ++h);
-  // Period: a bar (the shape scaled, the range still 4 bars from its start).
+  // Period: a bar (the shape scaled, the range still 4 bars from its start), both.
   f.pick("period", "Bar");
-  CHECK(f.region().groove.period == kBar);
-  CHECK(f.region().groove.nodes.size() == 1);
-  CHECK(f.region().groove.nodes[0].src == kBar / 2);
-  CHECK(f.region().range.start == kBar);
-  CHECK(f.region().range.end == 5 * kBar);
+  for (const doc::TrackId t : {drums, bass}) {
+    const doc::GrooveRegion& r = f.regionOf(t);
+    CHECK(r.groove.period == kBar);
+    REQUIRE(r.groove.nodes.size() == 1);
+    CHECK(r.groove.nodes[0].src == kBar / 2);
+    CHECK(r.range.start == kBar);
+    CHECK(r.range.end == 5 * kBar);
+    CHECK_FALSE(r.warpsAutomation);
+  }
+  CHECK(f.regions().size() == 2);
   CHECK(f.history() == ++h);
-  // Back to the song: the region keeps everything else.
-  f.pick("target", "Song");
-  CHECK(f.region().song());
-  CHECK_FALSE(f.region().warpsAutomation);
-  CHECK(f.history() == ++h);
+  CHECK(f.arr->grooveStripOpen());
 }
 
-TEST_CASE("groove strip: Esc closes it; a bracket in the ruler opens its region again; Delete removes it") {
+TEST_CASE("groove strip: one track selected: the strip opens inline above its row; a drag edits that track alone") {
   Fixture f;
-  f.create();
-  // Esc (no drag) closes the strip; the region stays (and the time selection too).
+  const int32_t bassRow = static_cast<int32_t>(f.row("Bass")), drumsRow = static_cast<int32_t>(f.row("Drums"));
+  const IRect lanesBefore = f.arr->lanesViewport();
+  const IRect bassBefore = f.arr->rowLaneRect(bassRow), drumsBefore = f.arr->rowLaneRect(drumsRow);
+  f.selectRow("Bass");
+  const size_t h0 = f.history();
+  f.clickChip();
+  REQUIRE(f.arr->grooveStripOpen());
+  const doc::TrackId bass = f.trackId("Bass");
+  REQUIRE(f.regions().size() == 1);
+  CHECK(f.regions().front().target == bass);
+  CHECK(f.history() == h0 + 1);
+  // Inline, inside the track list: directly above Bass's row; the rows above stay, Bass and below move down by its
+  // height; nothing under the ruler, nothing dimmed.
+  REQUIRE(f.arr->grooveStrip().inlined());
+  CHECK(f.arr->grooveLaneWidget().parent() != f.arr);
+  CHECK(f.strip() == path("tracks/groove-strip"));
+  const IRect strip = f.d.rect(f.strip());
+  CHECK(strip.h > 100);
+  CHECK(f.arr->lanesViewport().y == lanesBefore.y);
+  CHECK(f.arr->rowLaneRect(drumsRow).y == drumsBefore.y);
+  CHECK(strip.y == f.arr->rowLaneRect(drumsRow).bottom());
+  CHECK(strip.bottom() == f.arr->rowLaneRect(bassRow).y);
+  CHECK(f.arr->rowLaneRect(bassRow).y == bassBefore.y + strip.h);
+  CHECK(strip.x == f.arr->lanesViewport().x);
+  const IRect chips = f.d.rect(path("tracks/groove-header"));
+  CHECK(chips.y == strip.y);
+  CHECK(chips.x >= strip.right());
+  CHECK(dynamic_cast<Label*>(f.d.find(f.chip("target")))->text() == "Bass");
+  CHECK_FALSE(f.arr->grooveStrip().dimming());
+  // A node drag: Bass's region only.
+  const Vec2 n0 = f.arr->grooveNodePos(kBar, 0);
+  CHECK(n0.y > static_cast<float>(strip.y));
+  CHECK(n0.y < static_cast<float>(strip.bottom()));
+  f.d.drag(n0, {f.arr->xOfTick(static_cast<double>(kBar) + 2.0 * kQ / 3.0) + 2.0f, n0.y}, 6);
+  f.d.step();
+  REQUIRE(f.regions().size() == 1);
+  CHECK(f.regions().front().target == bass);
+  CHECK(f.regions().front().groove.nodes[0].dst == 2 * kQ / 3);
+  CHECK(f.history() == h0 + 2);
+  // Esc closes it: the rows go back.
   (void)f.d.press("Escape");
   f.d.step();
   f.d.tree().layoutNow();
   CHECK_FALSE(f.arr->grooveStripOpen());
-  CHECK(f.regions().size() == 1);
-  CHECK(f.arr->selection().time.has_value());
-  // Its bracket opens it (clicked off the chip, which sits at the selection's end).
-  const Rect b = f.arr->grooveBracketRect({}, kBar);
-  REQUIRE(b.x1 > b.x0);
+  CHECK(f.arr->rowLaneRect(bassRow).y == bassBefore.y);
+}
+
+TEST_CASE("groove strip: Ctrl-clicked headers: tracks that are not neighbours get a region each; Delete removes them all") {
+  Fixture f;
+  f.selectRow("Drums");
+  f.headerClick("Piano", mod::kCtrl);  // adds Piano (in Keys); the time selection stays
+  const doc::TrackId drums = f.trackId("Drums"), piano = f.trackId("Piano");
+  REQUIRE(f.arr->selection().tracks == std::vector<doc::TrackId>{drums, piano});
+  REQUIRE(f.arr->selection().time.has_value());
+  CHECK(f.arr->selection().time->start == kBar);
   const size_t h0 = f.history();
-  f.d.click({b.x0 + 12.0f, 0.5f * (b.y0 + b.y1)});
-  f.d.step();
-  f.d.tree().layoutNow();
-  CHECK(f.arr->grooveStripOpen());
-  CHECK(f.history() == h0);  // opening edits nothing
-  // Delete: the region goes (one undo step) and the strip closes.
-  f.d.click(mid(f.d.rect(path("groove-header/delete"))));
+  f.clickChip();
+  REQUIRE(f.arr->grooveStripOpen());
+  REQUIRE(f.regions().size() == 2);
+  CHECK(f.regionOf(drums).groove == f.regionOf(piano).groove);
+  CHECK(f.history() == h0 + 1);
+  CHECK_FALSE(f.arr->grooveStrip().inlined());
+  // Dimmed: Bass, the group Keys (not a target itself) and Pads / Strings; not Drums or Piano.
+  const GrooveStrip& gs = f.arr->grooveStrip();
+  CHECK_FALSE(gs.dimsRow(f.arr->rows(), f.row("Drums")));
+  CHECK_FALSE(gs.dimsRow(f.arr->rows(), f.row("Piano")));
+  CHECK(gs.dimsRow(f.arr->rows(), f.row("Bass")));
+  CHECK(gs.dimsRow(f.arr->rows(), f.row("Keys")));
+  CHECK(gs.dimsRow(f.arr->rows(), f.row("Strings")));
+  // The wash is painted: a pixel of Bass's header is darker than the same pixel with the strip closed.
+  REQUIRE(f.d.enableGpu().ok());
+  const IRect bh = f.d.rect(path("tracks/track[" + std::to_string(f.row("Bass")) + "]"));
+  const Vec2 probe{static_cast<float>(bh.right() - 6), static_cast<float>(bh.bottom() - 6)};
+  auto dimmed = f.d.render();
+  REQUIRE(dimmed.ok());
+  // Delete: both regions go in one undo step, and the strip closes.
+  f.d.click(mid(f.d.rect(f.chip("delete"))));
   f.d.step();
   f.d.tree().layoutNow();
   CHECK(f.regions().empty());
   CHECK_FALSE(f.arr->grooveStripOpen());
-  CHECK(f.history() == h0 + 1);
+  CHECK(f.history() == h0 + 2);
+  // (Bass's header moved up by the strip's height once it closed: the same spot of the header, not the same pixel.)
+  const IRect bh2 = f.d.rect(path("tracks/track[" + std::to_string(f.row("Bass")) + "]"));
+  const Vec2 probe2{static_cast<float>(bh2.right() - 6), static_cast<float>(bh2.bottom() - 6)};
+  auto plain = f.d.render();
+  REQUIRE(plain.ok());
+  auto luma = [](const Image& im, Vec2 p) {
+    const uint8_t* px = im.pixel(static_cast<uint32_t>(p.x), static_cast<uint32_t>(p.y));
+    return 0.299 * px[0] + 0.587 * px[1] + 0.114 * px[2];
+  };
+  CHECK(luma(*dimmed, probe) < luma(*plain, probe2) - 4.0);
   REQUIRE(f.ctx.store().undo());
   f.d.step();
-  CHECK(f.regions().size() == 1);
+  CHECK(f.regions().size() == 2);
+}
+
+TEST_CASE("groove strip: a bracket opens its one region above its track; opening edits nothing") {
+  Fixture f;
+  f.create();  // Drums + Bass
+  (void)f.d.press("Escape");
+  f.d.step();
+  f.d.tree().layoutNow();
+  CHECK_FALSE(f.arr->grooveStripOpen());
+  CHECK(f.regions().size() == 2);
+  CHECK(f.arr->selection().time.has_value());  // Esc closed the strip only
+  // Bass alone selected: its bracket shows; a click opens Bass's region alone, inline above Bass.
+  f.headerClick("Bass", mod::kNone);
+  const doc::TrackId bass = f.trackId("Bass");
+  const Rect b = f.arr->grooveBracketRect(bass, kBar);
+  REQUIRE(b.x1 > b.x0);
+  CHECK_FALSE(f.arr->grooveBracketRect(f.trackId("Drums"), kBar).x1 > f.arr->grooveBracketRect(f.trackId("Drums"), kBar).x0);
+  const size_t h0 = f.history();
+  f.d.click({b.x0 + 12.0f, 0.5f * (b.y0 + b.y1)});
+  f.d.step();
+  f.d.tree().layoutNow();
+  REQUIRE(f.arr->grooveStripOpen());
+  CHECK(f.history() == h0);
+  CHECK(f.arr->grooveStrip().inlined());
+  REQUIRE(f.arr->grooveStrip().targets().size() == 1);
+  CHECK(f.arr->grooveStrip().targets()[0] == bass);
+  CHECK(f.d.rect(f.strip()).bottom() == f.arr->rowLaneRect(static_cast<int32_t>(f.row("Bass"))).y);
+  // Its edits reach Bass only (the regions are independent once the set closed).
+  f.pick("period", "Bar");
+  CHECK(f.regionOf(bass).groove.period == kBar);
+  CHECK(f.regionOf(f.trackId("Drums")).groove.period == kQ);
+  // Delete: Bass's region only.
+  f.d.click(mid(f.d.rect(f.chip("delete"))));
+  f.d.step();
+  REQUIRE(f.regions().size() == 1);
+  CHECK(f.regions().front().target == f.trackId("Drums"));
+}
+
+TEST_CASE("groove strip: no track selected: one song region, the strip under the ruler, nothing dimmed") {
+  Fixture f;
+  f.selectRange();
+  ArrangementView::Selection s = f.arr->selection();
+  s.tracks.clear();
+  f.arr->setSelection(s);
+  f.d.step();
+  f.clickChip();
+  REQUIRE(f.arr->grooveStripOpen());
+  REQUIRE(f.regions().size() == 1);
+  CHECK(f.regions().front().song());
+  CHECK_FALSE(f.arr->grooveStrip().inlined());
+  CHECK_FALSE(f.arr->grooveStrip().dimming());
+  CHECK(dynamic_cast<Label*>(f.d.find(f.chip("target")))->text() == "Song");
 }
 
 TEST_CASE("groove regions: a track's display warp is the nearest target's per time range (track > groups > song)") {
@@ -321,18 +495,27 @@ TEST_CASE("groove regions: a track's display warp is the nearest target's per ti
   CHECK(w.warp().fwd(5 * kBar + kQ / 2) - 5 * kBar == 3 * kQ / 4);
 }
 
-TEST_CASE("render: arrangement-groove over tests/views/fixtures/arrangement matches the golden image") {
+namespace {
+void checkGrooveGolden(const char* name) {
   uint32_t w = 0, h = 0;
-  viewSceneDefaultSize("arrangement-groove", w, h);
+  viewSceneDefaultSize(name, w, h);
   GpuOptions o;
   o.validation = true;
-  auto img = renderViewScene("arrangement-groove", views::test::fixtureDir("arrangement"), w, h, {}, o);
+  auto img = renderViewScene(name, views::test::fixtureDir("arrangement"), w, h, {}, o);
   REQUIRE_MESSAGE(img.ok(), (img.ok() ? "" : img.error().message));
-  const std::string file = std::string(PQ_TEST_DATA_DIR) + "/views/golden/arrangement-groove.png";
+  const std::string file = std::string(PQ_TEST_DATA_DIR) + "/views/golden/" + name + ".png";
   auto ref = readPng(file);
-  if (!ref) (void)writePng("arrangement-groove.actual.png", *img);
+  if (!ref) (void)writePng(std::string(name) + ".actual.png", *img);
   REQUIRE_MESSAGE(ref.ok(), (ref.ok() ? "" : ref.error().message));
   ImageDiff d;
-  CHECK(pq::ui::test::matchesGolden("arrangement-groove", *img, *ref, true, &d));
-  MESSAGE("arrangement-groove: " << pq::ui::test::describe(d));
+  CHECK(pq::ui::test::matchesGolden(name, *img, *ref, true, &d));
+  MESSAGE(std::string(name) << ": " << pq::ui::test::describe(d));
+}
+}  // namespace
+
+// Two tracks: the strip under the ruler (division lines), the other rows dimmed.
+TEST_CASE("render: arrangement-groove over tests/views/fixtures/arrangement matches the golden image") { checkGrooveGolden("arrangement-groove"); }
+// One track: the strip inline above Bass's row (GR.11).
+TEST_CASE("render: arrangement-groove-track over tests/views/fixtures/arrangement matches the golden image") {
+  checkGrooveGolden("arrangement-groove-track");
 }

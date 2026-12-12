@@ -3873,3 +3873,15 @@ Per display (how it was drawn → what was wrong → what changed):
   (selected track / its groups / Song), Auto (warp automation too), period, divisions, amount, Delete, Close; Esc closes.
 - Existing regions: a bracket low in the ruler (song regions, and those of selected tracks), click it to reopen; a track's
   region tints its row with a thin orange line. Golden: `tests/views/golden/arrangement-groove.png`.
+
+## 2026-12-12 · GR.11 · groove UI round 2 (task/GR.11-groove-ui2)
+- Groove editor (arrangement strip and the piano roll's Groove lane): faint horizontal lines at each division, so a
+  straight node sits where its line crosses the diagonal.
+- One track selected (or a group) + time range → Groove chip: the strip opens directly above that track's row (rows
+  below move down, it scrolls with them). A track's bracket in the ruler reopens its region there too.
+- Several tracks (range over rows, or Shift / Ctrl header clicks, which now keep the time selection) → one region per
+  track, strip at the top, every other row and header greyed out; all edits hit every region at once (one undo step);
+  Delete removes them all. No track selected → a Song region, nothing greyed. The target dropdown is gone; the strip's
+  title says what it edits ("Bass", "2 tracks", "Song").
+- Goldens: `arrangement-groove.png` (two tracks, top, dimmed), `arrangement-groove-track.png` (new: inline above Bass),
+  `pianoroll-groove.png` (division lines). Not checked live.
