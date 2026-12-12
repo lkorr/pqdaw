@@ -5,6 +5,7 @@
 #include <limits>
 
 #include "edit_common.h"
+#include "pq/document/clip_groove.h"
 #include "pq/document/clip_mode.h"
 
 namespace pq::doc::ops {
@@ -252,7 +253,14 @@ std::shared_ptr<const NoteCurveList> withCurves(const std::shared_ptr<const Note
 
 // Overdub (MIDI): the notes (absolute ticks) into the main lane (see commitRecording).
 // VP.13b (H2): a MIDI host clip gets the played notes as keys (clip_mode.h notesForClip; their ids, so their curves, kept).
-Status overdubNotes(ClipEditor& ed, IdSource& ids, std::vector<OverdubNote> notes, const Track& t, Ticks recStart, Ticks recEnd) {
+// GR.2: `t` (song ticks) on the record-quantize grid q (0: off).
+Ticks snapToGrid(Ticks t, Ticks q) {
+  if (q <= 0) return t;
+  return static_cast<Ticks>(std::llround(static_cast<double>(t) / static_cast<double>(q))) * q;
+}
+
+Status overdubNotes(ClipEditor& ed, IdSource& ids, std::vector<OverdubNote> notes, const Track& t, Ticks recStart, Ticks recEnd,
+                    Ticks quantize) {
   std::vector<ClipSlot>& v = ed.clips();
   std::sort(v.begin(), v.end(), [](const ClipSlot& a, const ClipSlot& b) {
     return a.start() != b.start() ? a.start() < b.start() : a.id < b.id;
@@ -267,20 +275,47 @@ Status overdubNotes(ClipEditor& ed, IdSource& ids, std::vector<OverdubNote> note
       if (v[i].start() <= n.start) gap = i + 1;
       if (v[i].clip && v[i].start() <= n.start && n.start < v[i].end()) host = i;
     }
-    if (host < v.size()) into[host].push_back(o);
-    else orphans.emplace_back(gap, o);
+    if (host < v.size()) {
+      into[host].push_back(o);
+    } else {  // a new clip has no groove: the played tick is the written one
+      OverdubNote q = o;
+      const Ticks end = q.note.start + std::max<Ticks>(q.note.length, 1);
+      q.note.start = snapToGrid(q.note.start, quantize);
+      q.note.length = std::max<Ticks>(1, end - q.note.start);
+      orphans.emplace_back(gap, q);
+    }
   }
   for (size_t i = 0; i < v.size(); ++i) {
     if (into[i].empty()) continue;
     const NoteClip& c = *v[i].clip;
     std::vector<Note> all(c.notes.begin(), c.notes.end());
     std::vector<std::pair<NoteId, const NoteCurves*>> added;
+    // GR.2: a grooved host stores what was played at content tick y as written tick G⁻¹(y) (docs/plans/GR.md "Edit
+    // rule"): a note played on a warped grid line lands on the written one; its curve points likewise.
+    const ClipGrooveWarp warp(c);
+    const TimeWarp& g = warp.warp();
+    WarpCursor gc, pc;
+    std::vector<NoteCurves> unwarped;
+    unwarped.reserve(into[i].size());  // stable addresses for `added`
     for (const OverdubNote& o : into[i]) {
       Note n = o.note;
-      n.start = n.start - c.start + c.contentStart;
+      const Ticks played = n.start - c.start + c.contentStart;
+      const Ticks written = g.inv(played, gc);
+      const Ticks writtenEnd = g.inv(played + std::max<Ticks>(n.length, 1), gc);
+      // Record quantize on the written ticks (song grid: the content tick's song position snapped).
+      n.start = std::max<Ticks>(0, snapToGrid(written - c.contentStart + c.start, quantize) - c.start + c.contentStart);
+      n.length = std::max<Ticks>(1, writtenEnd - n.start);
       n.length = std::max<Ticks>(1, std::min(n.length, c.start + c.length - (n.start - c.contentStart + c.start)));
       n.id = ids.note();
-      added.emplace_back(n.id, o.curves);
+      const NoteCurves* curves = o.curves;
+      if (curves != nullptr && !g.identity()) {
+        NoteCurves u = *curves;
+        for (auto* pts : {&u.pitch, &u.pressure, &u.timbre})
+          for (Breakpoint& b : *pts) b.tick = std::max<Ticks>(0, g.inv(played + b.tick, pc) - n.start);
+        unwarped.push_back(std::move(u));
+        curves = &unwarped.back();
+      }
+      added.emplace_back(n.id, curves);
       all.push_back(n);
     }
     if (c.mode == NoteClipMode::Midi) {
@@ -383,7 +418,7 @@ EditResult commitRecording(const Project& p, IdSource& ids, const RecordingCommi
           notes.push_back({n, nc});
         }
       }
-      PQ_DOC_TRY(overdubNotes(ed, ids, std::move(notes), t, recStart, recEnd));
+      PQ_DOC_TRY(overdubNotes(ed, ids, std::move(notes), t, recStart, recEnd, rt.quantize));
       continue;
     }
     LaneId last;

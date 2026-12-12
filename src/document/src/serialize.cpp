@@ -389,6 +389,55 @@ private:
       w_.endObject();
     }
     w_.endArray();
+    if (!t.grooveRegions.empty()) {  // GR.2: written only when there are any
+      const PathSeg regions(&at, "grooveRegions");
+      w_.key("grooveRegions");
+      w_.beginArray(true);
+      for (size_t i = 0; i < t.grooveRegions.size(); ++i) {
+        const GrooveRegion& r = t.grooveRegions[i];
+        const PathSeg el(&regions, i);
+        w_.beginObject(false);
+        w_.key("start");
+        w_.integer(r.range.start);
+        w_.key("end");
+        w_.integer(r.range.end);
+        if (r.target.valid()) {
+          w_.key("target");
+          w_.integer(r.target.value);
+        }
+        if (!r.warpsAutomation) {
+          w_.key("warpsAutomation");
+          w_.boolean(false);
+        }
+        w_.key("groove");
+        groove(PathSeg(&el, "groove"), r.groove);
+        w_.endObject();
+      }
+      w_.endArray();
+    }
+    w_.endObject();
+  }
+
+  // GR.2: {"period", "nodes": [{"src", "dst"}, …], "amount"? (written when not 1)}.
+  void groove(const PathSeg& at, const Groove& g) {
+    w_.beginObject(false);
+    w_.key("period");
+    w_.integer(g.period);
+    w_.key("nodes");
+    w_.beginArray(false);
+    for (const GrooveNode& n : g.nodes) {
+      w_.beginObject(false);
+      w_.key("src");
+      w_.integer(n.src);
+      w_.key("dst");
+      w_.integer(n.dst);
+      w_.endObject();
+    }
+    w_.endArray();
+    if (g.amount != 1.0f) {
+      w_.key("amount");
+      w_.number(PathSeg(&at, "amount"), g.amount);
+    }
     w_.endObject();
   }
 
@@ -1273,6 +1322,10 @@ private:
     if (c.written && !c.written->empty()) notesWritten(PathSeg(&at, "written"), *c.written);
     if (c.curves && !c.curves->empty()) noteCurves(PathSeg(&at, "curves"), *c.curves);
     if (c.converted && !c.converted->empty()) notesConverted(PathSeg(&at, "converted"), *c.converted);  // VP.1
+    if (c.groove.period != 0) {  // GR.2: written only when set
+      w_.key("groove");
+      groove(PathSeg(&at, "groove"), c.groove);
+    }
     w_.endObject();
   }
 
@@ -1912,6 +1965,10 @@ public:
       for (TrackPtr& t : *list) t = syncedTrack(*np->timeline, t);
 
     validate(root, *np);
+    if (const Status g = detail::checkGrooveRegions(*np, np->timeline->grooveRegions); !g) {  // GR.2: targets, overlaps
+      const PathSeg tl(&root, "timeline");
+      json::fail(PathSeg(&tl, "grooveRegions"), g.error().message);
+    }
     const PathSeg cmAt(&root, "controlMappings");
     for (size_t i = 0; i < mappings.size(); ++i)  // VP.9: against the whole project (the target's device)
       check(PathSeg(&cmAt, i), detail::checkControlMapping(*np, mappings[i]));
@@ -2127,13 +2184,35 @@ private:
 
   // ---- Timeline ----
   std::shared_ptr<const Timeline> timeline(const PathSeg& at) {
-    static constexpr std::string_view K[] = {"tempo", "signatures"};
+    static constexpr std::string_view K[] = {"tempo", "signatures", "grooveRegions"};
     auto t = std::make_shared<Timeline>();
     t->tempo.clear();
     t->signatures.clear();
     Members m(r_, at, K);
     for (int k; (k = m.next()) >= 0;) {
       const PathSeg list(&at, K[static_cast<size_t>(k)]);
+      if (k == 2) {  // GR.2: the targets are checked against the tracks after the whole project (readProject)
+        r_.beginArray(list);
+        for (size_t i = 0; r_.nextElement(list); ++i) {
+          const PathSeg el(&list, i);
+          static constexpr std::string_view P[] = {"start", "end", "target", "warpsAutomation", "groove"};
+          GrooveRegion g;
+          Members pm(r_, el, P);
+          for (int q; (q = pm.next()) >= 0;) {
+            const PathSeg f(&el, P[static_cast<size_t>(q)]);
+            if (q == 0) g.range.start = tick(f);
+            if (q == 1) g.range.end = tick(f);
+            if (q == 2) g.target = TrackId{ref(f)};
+            if (q == 3) g.warpsAutomation = r_.readBool(f);
+            if (q == 4) g.groove = groove(f);
+          }
+          pm.require({0, 1, 4});
+          checkAt(el, pm.start(), detail::checkGrooveRegion(g));
+          t->grooveRegions.push_back(std::move(g));
+        }
+        std::sort(t->grooveRegions.begin(), t->grooveRegions.end(), detail::grooveRegionLess);
+        continue;
+      }
       r_.beginArray(list);
       const size_t listStart = r_.valueStart();
       for (size_t i = 0; r_.nextElement(list); ++i) {
@@ -2176,6 +2255,37 @@ private:
     }
     m.require({0, 1});
     return t;
+  }
+
+  // GR.2: a groove (writer's groove()); refused unless normalised (what the commands store).
+  Groove groove(const PathSeg& at) {
+    static constexpr std::string_view K[] = {"period", "nodes", "amount"};
+    Groove g;
+    Members m(r_, at, K);
+    for (int k; (k = m.next()) >= 0;) {
+      const PathSeg f(&at, K[static_cast<size_t>(k)]);
+      if (k == 0) g.period = r_.readInt(f);
+      if (k == 2) g.amount = r_.readFloat(f);
+      if (k == 1) {
+        r_.beginArray(f);
+        for (size_t i = 0; r_.nextElement(f); ++i) {
+          const PathSeg el(&f, i);
+          static constexpr std::string_view N[] = {"src", "dst"};
+          GrooveNode n;
+          Members nm(r_, el, N);
+          for (int q; (q = nm.next()) >= 0;) {
+            const PathSeg h(&el, N[static_cast<size_t>(q)]);
+            if (q == 0) n.src = r_.readInt(h);
+            if (q == 1) n.dst = r_.readInt(h);
+          }
+          nm.require({0, 1});
+          g.nodes.push_back(n);
+        }
+      }
+    }
+    m.require({0, 1});
+    checkAt(at, m.start(), grooveIsNormal(g) ? Status(Ok{}) : Status(detail::invalid("groove is not normalised")));
+    return g;
   }
 
   LoopRegion loop(const PathSeg& at) {
@@ -3537,9 +3647,9 @@ private:
         "active", "notes",   "fundamental",
         "kind",   "sample",  "warp",   "contentStartFrame", "seconds", "sourceBpm", "gainDb", "transpose",
         "detuneCents", "reverse", "fadeIn", "fadeOut", "crossfadeIn", "markers", "warpParams", "take", "noEdgeFade",
-        "groups", "written", "curves", "mode", "converted"};
+        "groups", "written", "curves", "mode", "converted", "groove"};
     enum { kKind = 12, kSample, kWarp, kFrame, kSeconds, kBpm, kGain, kTranspose, kDetune, kReverse, kFadeIn, kFadeOut, kXfade,
-           kMarkers, kWarpParams, kTake, kNoEdgeFade, kGroups, kWritten, kCurves, kMode, kConverted };
+           kMarkers, kWarpParams, kTake, kNoEdgeFade, kGroups, kWritten, kCurves, kMode, kConverted, kGroove };
     size_t jiStart = 0;
     LaneId take;  // T6.1: the slot's provenance (either kind)
     NoteClip note;  // the fields both kinds have are read into it (T5.x-perf-audio: on the stack, not the heap)
@@ -3587,6 +3697,7 @@ private:
           break;
         }
         case kMode: c->mode = static_cast<NoteClipMode>(name(f, kClipModeNames, "clip mode")); break;  // VP.1
+        case kGroove: c->groove = groove(f); break;  // GR.2
         case kConverted: {  // VP.1
           const size_t start = r_.pos();
           NoteConvertedList list = notesConverted(f);
@@ -3654,7 +3765,7 @@ private:
       return ClipSlot{id, std::make_shared<const NoteClip>(std::move(note)), nullptr, take};
     }
     for (int k : {7, 10, 11, static_cast<int>(kGroups), static_cast<int>(kWritten), static_cast<int>(kCurves),
-                  static_cast<int>(kMode), static_cast<int>(kConverted)})
+                  static_cast<int>(kMode), static_cast<int>(kConverted), static_cast<int>(kGroove)})
       if (m.has(k)) json::fail(PathSeg(&at, K[static_cast<size_t>(k)]), "only note clips have this key");
     m.require({0, 1, 2, 3, 4, 5, 6, 8, 9, kKind, kSample, kWarp, kFrame, kSeconds, kBpm, kGain, kTranspose, kDetune,
                kReverse, kFadeIn, kFadeOut, kXfade});

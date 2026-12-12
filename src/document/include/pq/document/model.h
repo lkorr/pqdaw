@@ -24,8 +24,10 @@
 #include <vector>
 
 #include "pq/dsp/warp.h"
+#include "pq/core/grid.h"
 #include "pq/core/result.h"
 #include "pq/core/time.h"
+#include "pq/document/groove.h"
 #include "pq/document/ids.h"
 #include "pq/dsp/curve.h"
 #include "pq/document/note_seq.h"
@@ -415,6 +417,11 @@ struct NoteClip {
   // VP.1: a Midi clip's record of what its notes were before Hz → Midi (null: none; an Hz clip has none). A record
   // whose note is gone (RemoveNotes drops it) or whose pitch is no longer `asKey` is ignored.
   std::shared_ptr<const NoteConvertedList> converted;
+  // GR.2 (docs/plans/GR.md "Two homes"): the clip groove, a rhythm warp of the content ticks (period 0: none; always
+  // normalised: grooveIsNormal). Notes and their curve points are stored written; the lowering plays them at G(tick)
+  // (pq/document/clip_groove.h: cycles anchored at content 0, a cycle cut by the loop start / end or the content end
+  // is identity). ops::commitClipGroove bakes it into the notes. Sequence (SetClipGroove).
+  Groove groove;
 };
 bool operator==(const NoteClip& a, const NoteClip& b) noexcept;
 using ClipPtr = std::shared_ptr<const NoteClip>;
@@ -1393,11 +1400,28 @@ Track makeTrack(TrackId id, TrackKind kind, std::string name);
 
 // ---- Timeline (SPEC §9.2) --------------------------------------------------------------------------------------
 
+// GR.2 (docs/plans/GR.md "Two homes"): a groove region — `groove` warps song ticks over `range` on `target`'s notes
+// (and its automation while `warpsAutomation`). `target`: a track or a group (its leaf tracks; group is the only
+// container), invalid = the whole song. The effective region of a leaf track at a tick is the nearest target's (the
+// track, then its enclosing groups, then the song); layers are not composed (GR.6). Invariants (SetGrooveRegions, the
+// loader): the groove normalised with period ≥ 2, range.start ≥ 0, range.end − range.start a positive multiple of the
+// period (cycles anchored at range.start), the target an existing track, no two regions of one target overlapping;
+// stored sorted by (target, range.start). A region whose target is removed is dropped (apply's final pass).
+struct GrooveRegion {
+  TickRange range;
+  Groove groove;
+  TrackId target;  // invalid: Song
+  bool warpsAutomation = true;
+  bool song() const noexcept { return !target.valid(); }
+  friend bool operator==(const GrooveRegion&, const GrooveRegion&) = default;
+};
+
 struct Timeline {
   std::vector<TempoPoint> tempo{TempoPoint{}};
   std::vector<TimeSigChange> signatures{TimeSigChange{}};
   TempoMap tempoMap;   // built from `tempo`
   TimeSigMap sigMap;   // built from `signatures`
+  std::vector<GrooveRegion> grooveRegions;  // GR.2 (SetGrooveRegions)
 };
 bool operator==(const Timeline& a, const Timeline& b) noexcept;
 

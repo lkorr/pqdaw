@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "pq/core/time.h"
+#include "pq/core/time_warp.h"
 #include "pq/document/model.h"
 #include "pq/document/note_bend.h"
 #include "pq/document/pitch_resolve.h"
@@ -59,9 +60,12 @@ public:
   // bends aim at and its members' warps move between); it must outlive this object.
   // The harmonic numbers of every group come from one pass over the clip's notes (T7.16b, review M17: the members
   // bucketed by their anchor; the numbers are doc::groupHarmonics', group by group).
-  ClipCurveLowering(const doc::NoteClip& clip, const TempoMap& tempo, bool tempoMoves, const doc::ClipPitches& pitches);
+  // GR.3: `groove`, the clip's compiled groove (doc::ClipGrooveWarp; it must outlive this object): every flattened
+  // point is placed at G(its content tick) before the thinning (which then reads the tempo at the warped tick).
+  ClipCurveLowering(const doc::NoteClip& clip, const TempoMap& tempo, bool tempoMoves, const doc::ClipPitches& pitches,
+                    const TimeWarp& groove = kIdentityWarp);
 
-  // The effective pitch curve of clip note `n` into nd.pitchCurve (nd.start must be set), VP.10b its pressure / timbre
+  // The effective pitch curve of clip note `n` into nd.pitchCurve (nd.start must be set: the note's played start), VP.10b its pressure / timbre
   // curves into nd.pressureCurve / nd.timbreCurve, and for a note of a JI group nd.harmonic (and nd.ratio for a member).
   void note(const doc::Note& n, engine::NoteDesc& nd);
 
@@ -71,6 +75,8 @@ public:
   };
 
 private:
+  static inline const TimeWarp kIdentityWarp{};
+  void warp(std::vector<Point>& pts);  // GR.3: ticks through groove_
   double bpmAt(Ticks contentTick) const noexcept;
   Ticks ticksOf(double seconds, Ticks contentTick) const noexcept;
   // Points (content ticks, cents relative to the note's Hz; VP.10b: pressure / timbre) → the note's curve, values
@@ -81,11 +87,15 @@ private:
   const TempoMap& tempo_;
   bool tempoMoves_;
   const doc::ClipPitches& pitches_;
+  const TimeWarp& groove_;
+  WarpCursor grooveCursor_;  // GR.3: walks each note's points forward
   std::optional<doc::NotePitchIndex> pitchIndex_;  // built for the first note with a bend or a warp
   std::vector<std::pair<doc::NoteId, int64_t>> harmonics_;  // (note, its number in its group; > 0), sorted by note
   std::vector<Point> a_;                                     // scratch
 };
 
+// GR.3: notes and every flattened curve point at the ticks the clip's groove plays them (doc::ClipGrooveWarp, compiled
+// once per call; lengths max(1, G(end) − G(start))); an identity groove changes nothing.
 // AP.7: one note clip's engine description — its notes' resolved Hz, identity signals (PitchSource from `signals`, the
 // track's tuning signals: doc::trackTuningSignals), velocities, chance, curves (ClipCurveLowering) — from its resolved
 // pitches. The ONE lowering of a clip: ProjectLink::lowerTrack (playback) and the offline note-stage renders

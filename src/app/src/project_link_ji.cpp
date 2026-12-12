@@ -6,6 +6,7 @@
 #include <span>
 
 #include "pq/core/automation_curve.h"
+#include "pq/document/clip_groove.h"
 #include "pq/document/lower.h"
 #include "pq/document/midi_key.h"
 #include "pq/document/pitch_resolve.h"
@@ -58,8 +59,8 @@ void flatten(const std::vector<doc::Breakpoint>& pts, Ticks origin, std::vector<
 }  // namespace
 
 ClipCurveLowering::ClipCurveLowering(const doc::NoteClip& clip, const TempoMap& tempo, bool tempoMoves,
-                                     const doc::ClipPitches& pitches)
-    : clip_(clip), tempo_(tempo), tempoMoves_(tempoMoves), pitches_(pitches) {
+                                     const doc::ClipPitches& pitches, const TimeWarp& groove)
+    : clip_(clip), tempo_(tempo), tempoMoves_(tempoMoves), pitches_(pitches), groove_(groove) {
   // voice.harmonic: every numbered note of every group, once per clip. One pass over the notes for all groups
   // (T7.16b, review M17; was doc::groupHarmonics per group: a pass over the clip each). The same arithmetic as
   // model.cpp's deriveGroup, in the same note order per group: the group's m is the lcm of its members' reduced
@@ -105,6 +106,11 @@ ClipCurveLowering::ClipCurveLowering(const doc::NoteClip& clip, const TempoMap& 
   std::sort(harmonics_.begin(), harmonics_.end());
 }
 
+void ClipCurveLowering::warp(std::vector<Point>& pts) {
+  if (groove_.identity()) return;
+  for (Point& p : pts) p.tick = groove_.fwd(p.tick, grooveCursor_);
+}
+
 double ClipCurveLowering::bpmAt(Ticks contentTick) const noexcept {
   return tempo_.bpmAt(std::max<Ticks>(clip_.start + (contentTick - clip_.contentStart), 0));
 }
@@ -148,7 +154,8 @@ void ClipCurveLowering::note(const doc::Note& n, engine::NoteDesc& nd) {
     for (const auto& [src, dst] : expr) {
       if (src->empty()) continue;
       flatten(*src, n.start, a_, kExpressionTolerance);
-      thin(a_, ticksOf(kJiMinSpacingSeconds, n.start));
+      warp(a_);
+      thin(a_, ticksOf(kJiMinSpacingSeconds, nd.start));
       emit(a_, *dst, 0.0, 1.0, src == &own->timbre ? engine::kDefaultTimbre : 0.0);
     }
   }
@@ -169,7 +176,8 @@ void ClipCurveLowering::note(const doc::Note& n, engine::NoteDesc& nd) {
   }
   if (points == nullptr || points->empty()) return;
   flatten(*points, n.start, a_);
-  thin(a_, ticksOf(kJiMinSpacingSeconds, n.start));
+  warp(a_);
+  thin(a_, ticksOf(kJiMinSpacingSeconds, nd.start));
   const double lim = static_cast<double>(engine::kMaxCurveCents);
   emit(a_, nd.pitchCurve, -lim, lim, 0.0);
 }
@@ -199,9 +207,12 @@ engine::ClipDesc lowerClipDesc(const doc::Project& p, const doc::NoteClip& c, co
   cd.loopStart = c.loop.start;
   cd.loopEnd = c.loop.end;
   cd.active = c.active;
+  // GR.3: the clip groove, compiled once; one cursor walks the notes (sorted by start).
+  const doc::ClipGrooveWarp groove(c);
+  WarpCursor gc;
   // T7.13: the clip's note curves, bends, warps and harmonic numbers (above).
   std::optional<ClipCurveLowering> curves;
-  if (ClipCurveLowering::needed(c)) curves.emplace(c, p.timeline->tempoMap, tempoMoves, cp);
+  if (ClipCurveLowering::needed(c)) curves.emplace(c, p.timeline->tempoMap, tempoMoves, cp, groove.warp());
   cd.notes.reserve(c.notes.size());
   const doc::DegreeKeyMap degreeKeys(cp.tuning.def);  // SM.1: voice.key
   size_t ni = 0;
@@ -212,8 +223,9 @@ engine::ClipDesc lowerClipDesc(const doc::Project& p, const doc::NoteClip& c, co
     if (!(hz > 0.0) || !std::isfinite(static_cast<float>(hz))) continue;
     engine::NoteDesc nd;
     setFollow(nd, np);
-    nd.start = n.start;
-    nd.length = std::max<Ticks>(n.length, 1);
+    const doc::WarpedSpan w = doc::warpNoteSpan(groove.warp(), n.start, n.length, gc);
+    nd.start = w.start;
+    nd.length = w.length;
     nd.id = n.id.value;
     nd.hz = static_cast<float>(hz);
     if (np.keyDegree) nd.keyDegree = static_cast<float>(*np.keyDegree);
