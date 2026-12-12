@@ -4912,3 +4912,10 @@ Also: Flatten (note_stage_render) and recorded takes now store R⁻¹ (and Flatt
 missed) so they replay what was heard; recorded curve points stay relative to the unsnapped written onset when record
 quantize moves a note (as a take without a region always did; GR.2's overdub-into-a-grooved-clip path moved them with
 the absolute tick before).
+
+## Q?-GR.8-a · A new region's default target with several tracks selected
+Context: the chip adds a region over the time selection; a range drag selects every row it crosses.
+Options: (a) the first selected track; (b) the song unless exactly one track is selected; (c) the lowest group holding
+every selected track.
+Choice: (b): a multi-row range reads as "this stretch of the song"; the target chip moves it to a track or group in one
+step. (c) is a cheap later refinement.

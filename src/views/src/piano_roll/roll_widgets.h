@@ -30,6 +30,8 @@ inline constexpr float kBraceHeight = 13.0f;  // top strip of the ruler: loop br
 // bug-paused-playhead (user 2026-11-15, Live's scrub area): the strip under the brace, above the bar numbers: a press
 // plays from there (playing: jumps), a drag scrubs. The numbers row under it zooms (↕) and scrolls (↔).
 inline constexpr float kScrubHeight = 7.0f;
+inline constexpr float kRegionBadgeWidth = 84.0f;  // GR.8: the ruler's "Region groove" badge (logical px)
+inline constexpr const char* kRegionBadgeText = "Region groove";
 inline constexpr float kLaneHeight = 72.0f;
 inline constexpr float kGrooveLaneHeight = 130.0f;  // GR.7: the Groove lane (its header holds the groove's controls)
 inline constexpr float kEdgeGrab = 4.0f;      // note edge resize zone
@@ -83,6 +85,9 @@ private:
 
 class RulerWidget : public ui::Control {
 public:
+  // GR.8: the "Region groove" badge (device px; empty when the ruler is too narrow), shown while a groove region applies
+  // to the clip's track (RollState::regionWarped).
+  ui::IRect regionBadgeRect() const;
   explicit RulerWidget(RollState& s);
   void paint(ui::PaintContext& ctx) override;
   bool onPointer(const ui::PointerEvent& e) override;

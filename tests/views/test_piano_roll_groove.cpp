@@ -213,4 +213,67 @@ TEST_CASE("groove lane: a note dragged on a grooved clip lands on the written gr
   CHECK(r.groove().nodes.size() == 1);  // the groove untouched
 }
 
+TEST_CASE("groove lane: a groove region on the clip's track draws the clip as played through it (badge; nearest target)") {
+  GrooveRoll r;
+  CHECK_FALSE(r.view->regionGrooved());
+  CHECK(r.view->regionBadgeRect().empty());
+  const doc::TrackId track = r.ref.track;
+  auto add = [&](doc::TrackId target, Ticks a, Ticks b, const doc::Groove& g) {
+    doc::GrooveRegion reg;
+    reg.range = {a, b};
+    reg.groove = g;
+    reg.target = target;
+    auto e = doc::ops::addGrooveRegion(*r.ctx.doc(), reg);
+    REQUIRE(e.ok());
+    REQUIRE(r.ctx.store().dispatch(e->command).ok());
+    r.d.step();
+    r.d.tree().layoutNow();
+  };
+  const doc::Groove swung = doc::grooveSwing(doc::grooveDivide(kQ, 2), 1.0 / 3.0);   // off-beat at 2/3
+  const doc::Groove dragged = doc::grooveSwing(doc::grooveDivide(kQ, 2), -0.5);      // off-beat at 1/4
+  // A song region over the clip's second bar: the off-beats there play at 2/3 of their beats; the first bar is straight.
+  add({}, kTicksPerWhole, 2 * kTicksPerWhole, swung);
+  CHECK(r.view->regionGrooved());
+  CHECK_FALSE(r.view->regionBadgeRect().empty());
+  CHECK(r.view->playedOf(0.5 * kQ) == doctest::Approx(0.5 * kQ));
+  CHECK(r.view->playedOf(static_cast<double>(kTicksPerWhole) + 0.5 * kQ) == doctest::Approx(static_cast<double>(kTicksPerWhole) + 2.0 * kQ / 3.0));
+  CHECK(r.view->xOfTick(static_cast<double>(kTicksPerWhole) + 0.5 * kQ) ==
+        doctest::Approx(r.view->xOfTick(static_cast<double>(kTicksPerWhole)) + 2.0f / 3.0f * kBeat).epsilon(1e-3));
+  // The clip moved a beat later: its content meets the region a beat earlier (the first pass's shift).
+  {
+    const std::vector<doc::ClipRef> clips{r.ref};
+    auto e = doc::ops::moveClipsBy(*r.ctx.doc(), r.ctx.store().ids(), clips, kQ);
+    REQUIRE(e.ok());
+    REQUIRE(r.ctx.store().dispatch(e->command).ok());
+    r.d.step();
+    REQUIRE(r.view->hasClip());
+    const double c = static_cast<double>(kTicksPerWhole - kQ) + 0.5 * kQ;  // plays at song bar 2 + half a beat
+    CHECK(r.view->playedOf(c) == doctest::Approx(static_cast<double>(kTicksPerWhole - kQ) + 2.0 * kQ / 3.0));
+    CHECK(r.view->playedOf(0.5 * kQ) == doctest::Approx(0.5 * kQ));
+    REQUIRE(r.ctx.store().undo());
+    r.d.step();
+  }
+  // A region on the track itself over the same bar wins over the song's (nearest target).
+  add(track, kTicksPerWhole, 2 * kTicksPerWhole, dragged);
+  CHECK(r.view->playedOf(static_cast<double>(kTicksPerWhole) + 0.5 * kQ) == doctest::Approx(static_cast<double>(kTicksPerWhole) + 0.25 * kQ));
+  // Composed after the clip's own groove: the clip swings its off-beats to 2/3, the track region maps 2/3 of a beat on.
+  r.swungEighths();
+  const double inBar2 = static_cast<double>(kTicksPerWhole) + 0.5 * kQ;
+  const double viaClip = static_cast<double>(kTicksPerWhole) + 2.0 * kQ / 3.0;  // G
+  // R on (1/2 → 1/4): 2/3 of a beat lies on the piece from (1/2, 1/4) to (1, 1): 1/4 + (2/3 − 1/2) · (3/4) / (1/2).
+  const double want = static_cast<double>(kTicksPerWhole) + (0.25 + (2.0 / 3.0 - 0.5) * 1.5) * kQ;
+  CHECK(r.view->playedOf(inBar2) == doctest::Approx(want).epsilon(1e-6));
+  (void)viaClip;
+  // Deleting the regions: straight again (the clip's groove only), no badge.
+  for (doc::TrackId t : {track, doc::TrackId{}}) {
+    auto e = doc::ops::deleteGrooveRegion(*r.ctx.doc(), t, kTicksPerWhole);
+    REQUIRE(e.ok());
+    REQUIRE(r.ctx.store().dispatch(e->command).ok());
+  }
+  r.d.step();
+  r.d.tree().layoutNow();
+  CHECK_FALSE(r.view->regionGrooved());
+  CHECK(r.view->playedOf(inBar2) == doctest::Approx(viaClip));
+}
+
 TEST_CASE("render: piano roll Groove lane (pianoroll-groove) matches the golden image") { checkGolden("pianoroll-groove"); }

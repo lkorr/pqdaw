@@ -195,6 +195,9 @@ bool RollState::refresh() {
   } else {
     keyMap_.reset();
   }
+  // GR.8: the track's region warp (regions, the clip's place, its groups): only a change of its governing pieces or the
+  // first-pass shift redraws (a scan of the regions per document change; nothing without regions).
+  if ((snapChanged || changed) && rebuildRegionWarp(*cur)) changed = true;
   if (rowsDirty || rows_.empty()) rebuildRows();
   if (modeFlipped && sameClip && fitted_) centreOnDegree(densestDegree(area().h));  // VP.2: the other rows: back on the notes
   pitchOnlyChange_ = morphed && !changed;
@@ -964,10 +967,19 @@ double RollState::playedAtX(float x) const noexcept {
 
 double RollState::displayFwd(double t) const noexcept {
   const TimeWarp& w = displayWarp_.warp();
-  return w.identity() ? t : groove::warpFwdReal(w, t, displayCursor_);
+  if (!w.identity()) t = groove::warpFwdReal(w, t, displayCursor_);
+  const TimeWarp& r = regionWarp_.warp();
+  if (r.identity()) return t;
+  const double shift = static_cast<double>(regionShift_);
+  return groove::warpFwdReal(r, t + shift, regionCursor_) - shift;
 }
 
 double RollState::displayInv(double t) const noexcept {
+  const TimeWarp& r = regionWarp_.warp();
+  if (!r.identity()) {
+    const double shift = static_cast<double>(regionShift_);
+    t = groove::warpInvReal(r, t + shift, regionCursor_) - shift;
+  }
   const TimeWarp& w = displayWarp_.warp();
   return w.identity() ? t : groove::warpInvReal(w, t, displayCursor_);
 }
@@ -979,6 +991,23 @@ double RollState::tickAtX(float x) const noexcept { return displayInv(playedAtX(
 void RollState::rebuildDisplayWarp() {
   displayCursor_.reset();
   displayWarp_ = clip_ && clip_->groove.period >= 2 && !clip_->groove.nodes.empty() ? doc::ClipGrooveWarp(*clip_) : doc::ClipGrooveWarp{};
+}
+
+bool RollState::rebuildRegionWarp(const doc::Project& p) {
+  bool changed = false;
+  if (!clip_) {
+    changed = !regionWarp_.identity();
+    regionWarp_.clear();
+  } else {
+    changed = regionWarp_.update(p, ref_.track);
+    const Ticks shift = clip_->start - doc::clipContentAt(*clip_, 0);  // the first pass: song = content + shift
+    if (shift != regionShift_) {
+      regionShift_ = shift;
+      changed = changed || !regionWarp_.identity();
+    }
+  }
+  if (changed) regionCursor_.reset();
+  return changed;
 }
 
 int32_t RollState::screenY(int32_t cy) const noexcept { return area().y + cy - scrollY_; }

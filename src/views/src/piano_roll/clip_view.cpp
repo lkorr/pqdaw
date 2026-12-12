@@ -277,6 +277,10 @@ bool ClipView::helpOpen() const { return roll::openRollHelpWindow(*this) != null
 roll::LaneMode ClipView::laneMode() const noexcept { return state_->laneMode(); }
 void ClipView::setLaneMode(roll::LaneMode m) { state_->setLaneMode(m); }
 double ClipView::playedOf(double contentTick) const noexcept { return state_->displayFwd(contentTick); }
+bool ClipView::regionGrooved() const noexcept { return state_->regionWarped(); }
+IRect ClipView::regionBadgeRect() const {
+  return state_->regionWarped() && state_->rulerView && state_->rulerView->visible() ? state_->rulerView->regionBadgeRect() : IRect{};
+}
 
 Vec2 ClipView::grooveNodePos(Ticks cycleStart, int node) const {
   RollState& s = *state_;

@@ -17,6 +17,7 @@
 #include "pq/views/fake_transport.h"
 #include "pq/views/shell/shell.h"
 #include "pq/views/view_scenes.h"
+#include "../../src/views/src/common/region_warp.h"
 #include "../ui/golden_check.h"
 #include "views_test_util.h"
 
@@ -277,6 +278,45 @@ TEST_CASE("groove strip: Esc closes it; a bracket in the ruler opens its region 
   REQUIRE(f.ctx.store().undo());
   f.d.step();
   CHECK(f.regions().size() == 1);
+}
+
+TEST_CASE("groove regions: a track's display warp is the nearest target's per time range (track > groups > song)") {
+  Fixture f;
+  // Strings sits in Pads in Keys; Piano in Keys. Song: off-beats at 2/3 over bars 1–8; Keys: at 1/4 over bars 3–4;
+  // Strings: at 3/4 over bar 4.
+  const doc::TrackId keys = f.trackId("Keys"), strings = f.trackId("Strings"), piano = f.trackId("Piano"), bass = f.trackId("Bass");
+  auto add = [&](doc::TrackId target, Ticks a, Ticks b, double swing) {
+    doc::GrooveRegion r;
+    r.range = {a, b};
+    r.groove = doc::grooveSwing(doc::grooveDivide(kQ, 2), swing);
+    r.target = target;
+    auto e = doc::ops::addGrooveRegion(*f.ctx.doc(), r);
+    REQUIRE(e.ok());
+    REQUIRE(f.ctx.store().dispatch(e->command).ok());
+  };
+  add({}, 0, 8 * kBar, 1.0 / 3.0);
+  add(keys, 2 * kBar, 4 * kBar, -0.5);
+  add(strings, 3 * kBar, 4 * kBar, 0.5);
+  auto offBeat = [&](doc::TrackId t, Ticks bar) {
+    TrackRegionWarp w;
+    (void)w.update(*f.ctx.doc(), t);
+    return w.warp().fwd(bar * kBar + kQ / 2) - bar * kBar;
+  };
+  CHECK(offBeat(strings, 0) == 2 * kQ / 3);  // the song's
+  CHECK(offBeat(strings, 2) == kQ / 4);      // Keys' (two levels up)
+  CHECK(offBeat(strings, 3) == 3 * kQ / 4);  // its own
+  CHECK(offBeat(strings, 5) == 2 * kQ / 3);  // the song's again, in its phase
+  CHECK(offBeat(piano, 3) == kQ / 4);        // Keys' (Strings' is not Piano's)
+  CHECK(offBeat(bass, 3) == 2 * kQ / 3);     // outside Keys: the song's
+  CHECK(offBeat(bass, 9) == kQ / 2);         // past every region: straight
+  // update() reports a change only when the governing pieces change.
+  TrackRegionWarp w;
+  CHECK(w.update(*f.ctx.doc(), piano));
+  CHECK_FALSE(w.update(*f.ctx.doc(), piano));
+  add(strings, 5 * kBar, 6 * kBar, 0.5);  // not Piano's
+  CHECK_FALSE(w.update(*f.ctx.doc(), piano));
+  add(keys, 5 * kBar, 6 * kBar, 0.5);
+  CHECK(w.update(*f.ctx.doc(), piano));
 }
 
 TEST_CASE("render: arrangement-groove over tests/views/fixtures/arrangement matches the golden image") {
