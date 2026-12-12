@@ -3901,5 +3901,11 @@ Per display (how it was drawn → what was wrong → what changed):
   the word "Swing" while there is swing: `pianoroll-groove.png`); note clips in the arrangement are drawn as played.
 - To look at: is the overlay strong enough over bright clips; the flat line for "straight"; the strip following a row
   drag (it opens on what you dragged when you release). Choices are in `Q?-GR.14-a`.
-- **Not checked live**: the release build for the live check was stopped by the machine's low-memory guard, so there are
-  no live screenshots; the two goldens above are renders of the real view driven by real pointer events.
+- **Live check (GR.14b, 2026-12-12)**: the release exe from main cd01a800, my own process on a copy of the arrangement
+  fixture, real SDL key / pointer events through the window loop (the app's PQ_BUGREPORT_SCRIPT), screenshots by F12.
+  - `docs/review/gr14-live-1-groove-mode.png`: G pressed: status line "Groove Mode on …", a flat line on every row.
+  - `docs/review/gr14-live-2-range-draft.png`: a range dragged over Drums + Bass, bars 2–5: the box opens under the
+    ruler ("2 tracks", ÷2, swing 0%), both rows show the draft's cycles and get the edge bar, the other rows are dimmed.
+  - `docs/review/gr14-live-3-node-and-swing.png`: a node dragged on Drums's ROW snapped to 0.667 (both tracks moved, the
+    fader read 33%), then the swing fader dragged in the box to 15%: both rows follow.
+  - Not checked: an audio clip under a groove (the fixture has none); the roll's swing label; Esc / section click (tests only).
