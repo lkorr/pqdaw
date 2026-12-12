@@ -9,6 +9,7 @@ set(PQ_VIEWS_ARRANGEMENT_SOURCES
   src/arrangement/automation_tiles.cpp
   src/arrangement/editing.cpp
   src/arrangement/file_drop.cpp
+  src/arrangement/groove_strip.cpp  # GR.8: the groove strip under the ruler
   src/arrangement/lanes.cpp
   src/arrangement/model.cpp
   src/arrangement/overview.cpp

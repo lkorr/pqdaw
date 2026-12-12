@@ -950,6 +950,15 @@ void KeysWidget::paintScaleKeys(PaintContext& ctx, const IRect& r, const IRect& 
 
 // --- ruler ----------------------------------------------------------------------------------------------
 
+IRect RulerWidget::regionBadgeRect() const {
+  const IRect r = rect();
+  const UiScale sc = tree() ? tree()->uiScale() : UiScale{};
+  const int32_t top = r.y + sc.px(kBraceHeight) + sc.px(kScrubHeight) + sc.px(1.0f);
+  const int32_t w = sc.px(kRegionBadgeWidth), h = r.bottom() - 1 - sc.px(1.0f) - top;
+  if (h <= 0 || r.w < w + sc.px(8.0f)) return {};
+  return {r.right() - w - sc.px(4.0f), top, w, h};
+}
+
 void RulerWidget::paint(PaintContext& ctx) {
   const Theme* th = ctx.res.theme;
   if (!th) return;
@@ -1019,6 +1028,12 @@ void RulerWidget::paint(PaintContext& ctx) {
       paint::text(ctx, fonts->small, {static_cast<int32_t>(x) + ctx.scale.px(3), labelY, ctx.scale.px(60), labelH},
                   std::string_view(buf, n), th->text.secondary, TextAlign::Left);
     }
+  }
+  // GR.8: a groove region applies to the clip's track (its first pass is drawn as played through it): a badge at the
+  // right end of the numbers row.
+  if (const IRect b = regionBadgeRect(); s_.regionWarped() && fonts && ctx.res.text && !b.empty()) {
+    dl.addRoundedRectFilled(b.toRect(), static_cast<float>(ctx.scale.px(2.0f)), th->accent.primary);
+    paint::text(ctx, fonts->small, b, kRegionBadgeText, th->text.onAccent, TextAlign::Center);
   }
   dl.addRectFilled(frect(static_cast<float>(vis.x), bottom - 1.0f, static_cast<float>(vis.right()), bottom), th->surface.divider);
   paintPlayhead(ctx, s_, r);  // bug-roll-playhead

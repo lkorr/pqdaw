@@ -68,6 +68,10 @@ struct CycleRange {
 inline constexpr float kSnapPx = 4.0f;
 std::span<const double> simpleFractions() noexcept;
 
+// The swing s the groove's first off-beat node has (doc::grooveSwing's s read back, in [−1, 1]; 0 without nodes): what
+// the groove headers' swing faders show (the roll's Groove lane, the arrangement's groove strip).
+double swingOf(const doc::Groove& g) noexcept;
+
 class GrooveEditor {
 public:
   // The pattern shown (normalised here). While a drag runs the drag's proposal is shown instead.

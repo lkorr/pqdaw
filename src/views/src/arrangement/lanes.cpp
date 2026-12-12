@@ -1187,6 +1187,22 @@ void LaneCanvas::paint(PaintContext& ctx) {
       if (!it->group)
         paintRecording(lp, *it, static_cast<float>(r.y + it->y) + 1.0f, static_cast<float>(r.y + it->y + it->h) - 2.0f);
 
+  // GR.8: a groove region on a track (or group) tints its row over the region's range: a faint wash and a thin line
+  // along the top in the accent colour (the track's own would vanish on its clips; the song's regions are the ruler's
+  // brackets). A handful of regions: a scan.
+  for (const doc::GrooveRegion& g : view_.shown()->timeline->grooveRegions) {
+    if (g.song()) continue;
+    const float x0 = std::max(cx0, std::floor(lp.X(static_cast<double>(g.range.start))));
+    const float x1 = std::min(cx1, std::floor(lp.X(static_cast<double>(g.range.end))));
+    if (x1 <= x0) continue;
+    for (auto it = first; it != last; ++it) {
+      if (it->id != g.target) continue;
+      const Rgba col = th.accent.primary;
+      const float y0 = static_cast<float>(r.y + it->y), y1 = static_cast<float>(r.y + it->y + it->h - 1);
+      dl.addRectFilled({x0, y0, x1, y1}, withAlpha(col, 22));
+      dl.addRectFilled({x0, y0, x1, y0 + static_cast<float>(std::max(1, ctx.scale.px(2.0f)))}, withAlpha(col, 200));
+    }
+  }
   // 3b. Editing (T3.9): the time selection (lighter over the selected rows; the insert marker a line), then the
   // clips being dragged, drawn at their target.
   if (const auto& ts = ed.selection().time; ts && ed.showTimeSelection()) {

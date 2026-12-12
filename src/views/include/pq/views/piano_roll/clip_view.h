@@ -96,6 +96,10 @@ public:
   void setLaneMode(roll::LaneMode m);
   // GR.7: where a content tick plays (the roll draws content as played through the clip's groove).
   double playedOf(double contentTick) const noexcept;
+  // GR.8: a groove region applies to the clip's track (playedOf composes it for the clip's first pass), and the ruler's
+  // "Region groove" badge (device px; empty when not shown).
+  bool regionGrooved() const noexcept;
+  ui::IRect regionBadgeRect() const;
   // Scale / MOS layouts (T3.12): Proportional (default) or Equidistant rows for MOS and Scala tunings (EDOs are
   // always Uniform); switching keeps the centred row. View state, not in the document.
   roll::RowLayout scaleLayout() const noexcept;

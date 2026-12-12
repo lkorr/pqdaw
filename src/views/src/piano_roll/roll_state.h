@@ -32,6 +32,7 @@
 #include <vector>
 
 #include "../common/groove_editor.h"
+#include "../common/region_warp.h"
 #include "pq/core/grid.h"
 #include "pq/core/time_warp.h"
 #include "pq/document/clip_groove.h"
@@ -410,12 +411,17 @@ public:
   double tickAtX(float x) const noexcept;
   float xOfPlayed(double t) const noexcept;
   double playedAtX(float x) const noexcept;
-  // THE display-warp seam (GR.7; GR.6 / GR.8 compose the clip's region warp here): content tick → played content
-  // tick and back, at fractional ticks. Today: the clip's groove (doc::ClipGrooveWarp, rebuilt per clip snapshot).
+  // THE display-warp seam (GR.7, GR.8): content tick → played content tick and back, at fractional ticks: the clip's
+  // groove G (doc::ClipGrooveWarp, rebuilt per clip snapshot), then the clip track's region warp R for the clip's FIRST
+  // pass (song = content + regionShift(): R(G(c) + shift) − shift; pq::composeFwd / composeInv's order). R is the
+  // nearest target's regions (views/common/region_warp.h), rebuilt when its governing pieces change.
   double displayFwd(double contentTick) const noexcept;
   double displayInv(double playedTick) const noexcept;
-  bool displayWarped() const noexcept { return !displayWarp_.identity(); }
+  bool displayWarped() const noexcept { return !displayWarp_.identity() || !regionWarp_.identity(); }
   const TimeWarp& displayWarp() const noexcept { return displayWarp_.warp(); }
+  // GR.8: a groove region applies to the clip's track (the roll's ruler shows a badge).
+  bool regionWarped() const noexcept { return !regionWarp_.identity(); }
+  Ticks regionShift() const noexcept { return regionShift_; }
   int32_t screenY(int32_t contentY) const noexcept;  // content → device y
   int32_t contentY(float screenY) const noexcept;
   void setZoom(double pxPerTick, double anchorTick, float anchorX);  // keeps anchorTick under anchorX
@@ -1226,6 +1232,9 @@ private:
   // header choices, and the open groove gesture.
   doc::ClipGrooveWarp displayWarp_;
   mutable WarpCursor displayCursor_;
+  TrackRegionWarp regionWarp_;  // GR.8
+  Ticks regionShift_ = 0;
+  mutable WarpCursor regionCursor_;
   GroovePeriod grooveDraftPeriod_ = GroovePeriod::Beat;
   int64_t grooveDraftDivisions_ = 0;  // 0: follow the roll's grid
   struct GrooveGesture {
@@ -1237,6 +1246,7 @@ private:
   };
   std::optional<GrooveGesture> grooveGesture_;
   void rebuildDisplayWarp();
+  bool rebuildRegionWarp(const doc::Project& p);  // GR.8: true when the region warp or the shift changed
   // AP.7: what the last preview request was made for — AP.8b (review L10): the track and every group above it (an
   // inherited tuning), the timeline, the tunings, the project's wires (cables into the devices), the render config.
   std::vector<const void*> pvKey_;

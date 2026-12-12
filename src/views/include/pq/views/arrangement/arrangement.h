@@ -155,6 +155,9 @@ class ReenableButton;
 class EditSurface;
 class ArrangementSurface;
 class Surfaces;
+class GrooveStrip;  // GR.8
+class GrooveLane;
+class GrooveHeader;
 }  // namespace arrangement
 
 // Layout metrics in logical px.
@@ -517,6 +520,18 @@ public:
   // Double-click on a clip: installArrangement sets this to show the detail view and focus the clip view.
   std::function<void()> onOpenClip;
 
+  // ---- groove regions (GR.8, src/arrangement/groove_strip.h) -------------------------------------------------
+  // A non-empty time selection shows a "Groove" chip in the ruler; a click adds a groove region over it (whole periods
+  // from its start, straight nodes; one undo step) and opens the groove strip under the ruler on it. Regions are
+  // brackets in the ruler (the song's and the selected tracks'; a click opens one) and a tint on their target's row.
+  arrangement::GrooveStrip& grooveStrip() const noexcept { return *groove_; }
+  bool grooveStripOpen() const noexcept;
+  // Device rects (empty: not shown): the chip, a region's bracket (by target, invalid = the song, and start).
+  ui::Rect grooveChipRect() const;
+  ui::Rect grooveBracketRect(doc::TrackId target, Ticks start) const;
+  // Device position of the open region's node (index into its groove's nodes) in the cycle starting at cycleStart.
+  ui::Vec2 grooveNodePos(Ticks cycleStart, int node) const;
+
   // ---- automation (T3.15, pq/views/arrangement/automation.h) ---------------------------------------------------
   ArrangementAutomation& automation() const noexcept { return *automation_; }
   // The automation lanes shown under the rows (y from the top of the track content, as rows()).
@@ -687,6 +702,9 @@ private:
   std::vector<arrangement::LaneHeader*> laneHeaders_;  // T3.15: one per laneRows() entry
   std::vector<arrangement::TakeHeader*> takeHeaders_;  // T6.10: one per takeRows() entry
   std::unique_ptr<arrangement::Comper> comper_;        // T6.10
+  std::unique_ptr<arrangement::GrooveStrip> groove_;   // GR.8
+  arrangement::GrooveLane* grooveLane_ = nullptr;
+  arrangement::GrooveHeader* grooveHeader_ = nullptr;
   arrangement::ReenableButton* reenable_ = nullptr;     // T3.15: above the headers, shown while automation is overridden
   arrangement::BottomTracks* bottom_ = nullptr;
   HeaderDecorator decorator_;
