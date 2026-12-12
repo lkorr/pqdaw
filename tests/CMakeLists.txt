@@ -22,6 +22,7 @@ pq_add_test(pq_tests_core
     core/test_time.cpp
     core/test_clip_time.cpp
     core/test_grid.cpp
+    core/test_time_warp.cpp  # GR.1: time warp properties (fwd / inv, cursor, compile, clipping, RtScope)
     core/test_math_time_rt.cpp
     core/test_stable_id.cpp
     core/test_rt_log.cpp
@@ -666,6 +667,7 @@ pq_add_test(pq_tests_meta PERF  # TMM.13-fix1 M2: the preview rate of a drag (wa
 pq_add_test(pq_tests_document PERF  # FD.8: a chip's op + dispatch at 16 lanes (wall-clock)
   SOURCES
     document/test_note_seq.cpp
+    document/test_groove.cpp  # GR.1: groove generators (divide, swing, resample, reset), validation, compile
     document/test_reset_module.cpp  # RD.1
     document/test_commands.cpp
     document/test_store.cpp
