@@ -2593,3 +2593,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_document GR/record/MIDI 92/92; pq_tests_playback GR* 19/19; -Affected -Slow 112/113 (pianoroll-arp-preview golden left stale by GR.7, lane-tab box only — re-recorded by the orchestrator).
 - Perf / CPU-efficiency check: one compile per region-list / tree change, cycle tables shared, ranges deduplicated; no regions = nothing extra.
 - Notes: Q?-GR.6-a; a region edit makes a new Timeline object, so tempo-reading curve lowering re-runs.
+
+## 2026-12-12 · GR.8 · task/GR.8-groove-strip
+- Did: ruler "Groove" chip on a time selection → region (one undo step) + 130 px strip under the ruler (shared GrooveEditor): target track / groups / Song, Auto (warps automation), period, divisions, amount, swing, Delete, Close; ruler brackets + target-row tint; piano roll shows the track's region warp after the clip groove (first pass) with a "Region groove" badge; groove::swingOf shared.
+- Verified: pq_tests_views default tier (groove tests 14/14, real dispatch); pqdaw compiles. Goldens: new arrangement-groove; 8 re-recorded (chip only).
+- Perf / CPU-efficiency check: closed strip = region scan per ruler paint; ≤ 1 SetGrooveRegions per frame while dragging; roll recompiles RegionWarps only on region / group change.
+- Notes: not checked live; Q?-GR.8-a (several tracks selected → Song target).
