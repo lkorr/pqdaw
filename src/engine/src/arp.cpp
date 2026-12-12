@@ -1092,9 +1092,32 @@ struct ArpCore::State {
     }
     const TempoMap& tm = *b->clock.tempo;
     const double sr = b->clock.sampleRate;
+    if (!b->clock.warp.identity()) warpTick(q, frac);  // GR.10: the written tick q + frac plays at R of it
     const double s0 = tm.ticksToSamplesF(q, sr);
     if (frac == 0.0) return s0;
     return s0 + frac * (tm.ticksToSamplesF(q + 1, sr) - s0);
+  }
+  // GR.10 (note_stage.h "Clock"): written tick q + frac (frac in [0, 1)) → the played tick through the region warp R,
+  // real-valued on R's linear piece (exact at its knots), split again into q + frac. RT-safe.
+  void warpTick(int64_t& q, double& frac) const noexcept {
+    const TimeWarp& w = b->clock.warp;
+    WarpCursor cur;
+    // The piece holding q is the one holding fwd(q) (fwd is strictly increasing across pieces).
+    const pq::WarpSegment g = w.segmentAtY(w.fwd(q, cur), cur);
+    const double off = static_cast<double>(q - g.x0) + frac;
+    const auto num = static_cast<double>(g.dy), den = static_cast<double>(g.dx);
+    const double y = off * num / den;  // played ticks after g.y0
+    const double wy = std::floor(y);
+    q = g.y0 + static_cast<int64_t>(wy);
+    frac = y - wy;
+  }
+  // GR.10: the written tick played at song tick `ticks` (fractional): R⁻¹ on its piece; `ticks` itself without a warp.
+  double writtenTicks(double ticks) const noexcept {
+    const TimeWarp& w = b->clock.warp;
+    if (w.identity()) return ticks;
+    WarpCursor cur;
+    const pq::WarpSegment g = w.segmentAtY(static_cast<Ticks>(std::floor(ticks)), cur);
+    return static_cast<double>(g.x0) + (ticks - static_cast<double>(g.y0)) * (static_cast<double>(g.dx) / static_cast<double>(g.dy));
   }
   static SampleTime roundSample(double s) noexcept { return static_cast<SampleTime>(std::floor(s + 0.5)); }
   double grooveSub(int64_t step) const noexcept {
@@ -1153,7 +1176,7 @@ struct ArpCore::State {
     if (p.rate.synced && seg.song && b->clock.tempo != nullptr) {
       clock = Clock::Song;
       const SampleTime at = seg.pos + (frame - seg.frame);
-      const double ticks = b->clock.tempo->samplesToTicks(at, b->clock.sampleRate);
+      const double ticks = writtenTicks(b->clock.tempo->samplesToTicks(at, b->clock.sampleRate));  // GR.10: written
       int64_t step = static_cast<int64_t>(std::floor(ticks * static_cast<double>(D) / static_cast<double>(Lsub))) - 1;
       while (songOnset(step) < at) ++step;
       while (songOnset(step - 1) >= at) --step;
@@ -1898,7 +1921,7 @@ struct ArpCore::State {
     const int64_t n = H.ph;
     int64_t c, j;
     if (clock == Clock::Song) {
-      const double ticks = b->clock.tempo->samplesToTicks(at, b->clock.sampleRate);
+      const double ticks = writtenTicks(b->clock.tempo->samplesToTicks(at, b->clock.sampleRate));  // GR.10: written
       const double sub = ticks * static_cast<double>(pD);
       if (pVar) {  // the cycle of the bar at `at`, then on to the one holding it (≤ den cycles start inside a bar)
         c = floorDiv(b->clock.signatures->ticksToBarBeat(static_cast<Ticks>(std::floor(ticks))).bar * pD, p.pulseCycleNum);

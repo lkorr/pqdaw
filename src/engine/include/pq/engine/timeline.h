@@ -433,6 +433,9 @@ public:
   uint32_t soundingNotes(uint32_t track) const noexcept { return tracks_[track].heapSize; }
   const TimelineStats& stats() const noexcept { return stats_; }
   const SequenceImage* sequence() const noexcept { return seq_; }
+  // GR.10: track `track`'s region warp as the cursor plays it (identity: none; an index past the tracks: identity).
+  // Set on a sequence swap inside process(), read-only during the block. RT-safe.
+  TimeWarp noteWarp(uint32_t track) const noexcept { return track < tracks_.size() ? tracks_[track].clock.warp : TimeWarp{}; }
   const AudioSequenceImage* audio() const noexcept { return audio_; }
   // T5.4: the clip player (its outputs: channels() / active(); stats). The accessors are RT-safe; setStreamFill is not.
   ClipPlayer& clipPlayer() noexcept { return *clips_; }

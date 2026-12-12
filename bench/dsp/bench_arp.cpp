@@ -13,6 +13,8 @@
 //   arp/8 notes 1/32 lanes   AP.5: as "8 notes 1/32" with all six lanes on (lengths 3 … 16), every lane step read
 //                            from a param slot (192 mapped slots: read only when its step plays), Chance 0.7, ties
 //   arp/pulse 128 notes      AP.4: 128 JI notes (harmonics 8 … 135), Base 1/4, h_ref 8: ≈ 1144 onsets per beat
+//   arp/8 notes 1/32 region  GR.10: "8 notes 1/32" under a 16th-swing region warp (StageClock::warp): a warp lookup
+//                            per step onset
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -29,8 +31,8 @@ constexpr uint32_t kFrames = 64;
 
 void benchArp(pq::bench::Runner& runner, const std::string& name, e::ArpStyle style, uint32_t notes,
               bool glides = false, int32_t pulseDen = 0, int32_t layers = 0, const int32_t* harmonics = nullptr,
-              bool lanes = false) {
-  runner.add("arp/" + name, [style, notes, glides, pulseDen, layers, harmonics, lanes](pq::bench::Context& ctx) {
+              bool lanes = false, bool region = false) {
+  runner.add("arp/" + name, [style, notes, glides, pulseDen, layers, harmonics, lanes, region](pq::bench::Context& ctx) {
     e::ArpParams p;
     p.style = style;
     p.rate = {true, 1, 32, 1, 1, 100.0f};
@@ -76,6 +78,12 @@ void benchArp(pq::bench::Runner& runner, const std::string& name, e::ArpStyle st
       n.harmonic = static_cast<float>(hh);  // a JI group over 25 Hz
       in.push(n);
     }
+    pq::WarpPool warps;  // GR.10: 16th swing over 10 minutes
+    if (region) {
+      const pq::WarpCycleId cy = warps.addCycle(pq::kPpq / 2, std::vector<pq::WarpNode>{{pq::kPpq / 4, pq::kPpq / 3}});
+      (void)warps.addWarp(std::vector<pq::WarpPiece>{{cy, 0, pq::kPpq * 1200, 0}});
+    }
+    const pq::TimeWarp warp = region ? warps.view(pq::WarpRange{0, 1}) : pq::TimeWarp{};
     e::ClockSegment seg{0, kFrames, true, 0};
     int64_t t = 0;
     bool first = true;
@@ -88,6 +96,7 @@ void benchArp(pq::bench::Runner& runner, const std::string& name, e::ArpStyle st
       b.clock.sampleRate = 48000.0;
       b.clock.segments = &seg;
       b.clock.numSegments = 1;
+      b.clock.warp = warp;
       b.params = slots;
       out.clear();
       const e::EventList none{};
@@ -109,6 +118,7 @@ void addArpBenches(pq::bench::Runner& runner) {
   benchArp(runner, "8 notes 1/32 glides", e::ArpStyle::Up, 8, true);
   benchArp(runner, "walk 4 notes 1/32", e::ArpStyle::HarmonicWalk, 4);
   benchArp(runner, "8 notes 1/32 lanes", e::ArpStyle::Up, 8, false, 0, 0, nullptr, true);
+  benchArp(runner, "8 notes 1/32 region", e::ArpStyle::Up, 8, false, 0, 0, nullptr, false, true);
   static constexpr int32_t kPulse[4] = {8, 9, 10, 12};
   benchArp(runner, "pulse 8:9:10:12", e::ArpStyle::Up, 4, false, 16, 0, kPulse);
   benchArp(runner, "pulse 8:9:10:12 layers", e::ArpStyle::Up, 4, false, 16, 3, kPulse);

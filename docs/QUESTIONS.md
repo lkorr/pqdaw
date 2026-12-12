@@ -4944,3 +4944,14 @@ Also: clip WAV export and the FZ.4 render edits render the written clip (renderi
 the result plays under the same region); the audio clip view shows the written clip (the arrangement draws as played);
 a clip whose content R reads from before its start or after its end (a region cycle across the clip edge) plays that
 content but the arrangement draws it empty there.
+
+## Q?-GR.10-a · The arp on warped time: region warp only, not the playing clip's groove
+Context: GR.10 asks that note-stage step times go through R composed after the clip groove G of the playing clip pass
+"when that is cheap to get (else R only, with a Q)".
+Options: (a) R only: StageClock carries the slot's region warp (already in the timeline's TrackClock); (b) R ∘ G: G is
+lowered into the notes (GR.3, zero RT cost) and exists nowhere in the engine — the SequenceImage would have to carry
+every clip's groove table and the timeline hand the stages the playing pass (shift, bounds) per block, plus the
+composition at every step.
+Choice: (a). An arp fed by a grooved clip swings its source notes' onsets but grids its own steps straight (tests pin
+it: test_note_stage_render.cpp "GR.10 … grooved clip"); a region over it swings the steps. (b) is additive later (a
+groove range per ClipDesc in the same pool, the pass in StageClock) if the user wants clip grooves to drive arps.
