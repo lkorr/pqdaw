@@ -2611,3 +2611,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_timeline 143/143 + GR.9 5/5; GR.9 oracle (1 vs 2-thread chaos); arrangement audio 13/13; pq_tests_note_stage 63/63; note-stage render 11/11; -Affected -Slow 76/76.
 - Perf / CPU-efficiency check (ship, ns/frame/voice without → with region): RePitch 10.6 → 12.7, Beats 1.25 → 1.55, Tones 23.7 → 23.8, Complex 297 → 305, Off 0.51 → 11.6 (resampling needed for the rate change); arp 33.4 → 34.4 ns/block; zero cost without regions.
 - Notes: Q?-GR.9-a, Q?-GR.10-a (arp ignores the clip groove; region only).
+
+## 2026-12-12 · GR.12 · task/GR.12-track-groove
+- Did: one groove lane per track — `Timeline::grooveRegions` = a track's sections (target must be a real track); Song target, group inheritance, nearest-target resolve, `songAutomationWarp`, clip grooves (`NoteClip::groove`, SetClipGroove, ClipGrooveWarp, G in lowering / recording / Flatten / MIDI export) and core composeFwd / composeInv deleted; `ops::setGrooveSections` (strip + roll); strip refuses without a track (a group = itself + its tracks); roll Groove lane edits the track's section under the clip (draft stored on first warp, Reset deletes; Commit and badge gone).
+- Verified: `./scripts/build.ps1 -Affected -Slow` 100/100 after the rebase. Golden: pianoroll-groove re-recorded (Commit gone, section tint). Tests of deleted behaviour removed (test_groove_lowering.cpp, clip-groove cases); the rest rewritten for track sections.
+- Perf / CPU-efficiency check: RT code only lost work; RegionWarps is one pass over the sorted sections; ProjectLink recompiles on a section-list change only.
+- Notes: Q?-GR.12-a; views model.cpp still keys its warp refresh on the track tree (harmless, left for GR.13's merge); not checked live.
