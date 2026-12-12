@@ -2605,3 +2605,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_views default tier 100 % (new real-dispatch tests incl. pixel probe for dimming, strip rect between rows); pqdaw compiles. Goldens: arrangement-groove, pianoroll-groove re-recorded; arrangement-groove-track new.
 - Perf / CPU-efficiency check: closed strip = one branch per paint; dim = binary search + one rect per visible row; lines = one rect per node per visible cycle.
 - Notes: Q?-GR.11-a (selection keeps time range; retarget = delete + re-chip); not checked live.
+
+## 2026-12-12 · GR.9 + GR.10 · task/GR.9-audio-groove
+- Did: audio clips under regions — every sample→clip-offset site goes through R⁻¹ (and back through R), all warp modes: RePitch/Off rate follows R⁻¹ (cells cut at knots), stretch modes move slices/grains/positions keeping pitch; loops free; untouched clips bit-identical; arrangement waveform drawn as played. GR.10: StageClock carries the slot's region warp (Timeline::noteWarp); arp grids on written ticks, plays at R(step); offline render + Flatten round-trip.
+- Verified: pq_tests_timeline 143/143 + GR.9 5/5; GR.9 oracle (1 vs 2-thread chaos); arrangement audio 13/13; pq_tests_note_stage 63/63; note-stage render 11/11; -Affected -Slow 76/76.
+- Perf / CPU-efficiency check (ship, ns/frame/voice without → with region): RePitch 10.6 → 12.7, Beats 1.25 → 1.55, Tones 23.7 → 23.8, Complex 297 → 305, Off 0.51 → 11.6 (resampling needed for the rate change); arp 33.4 → 34.4 ns/block; zero cost without regions.
+- Notes: Q?-GR.9-a, Q?-GR.10-a (arp ignores the clip groove; region only).
