@@ -2599,3 +2599,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_views default tier (groove tests 14/14, real dispatch); pqdaw compiles. Goldens: new arrangement-groove; 8 re-recorded (chip only).
 - Perf / CPU-efficiency check: closed strip = region scan per ruler paint; ≤ 1 SetGrooveRegions per frame while dragging; roll recompiles RegionWarps only on region / group change.
 - Notes: not checked live; Q?-GR.8-a (several tracks selected → Song target).
+
+## 2026-12-12 · GR.11 · task/GR.11-groove-ui2
+- Did: division lines in GrooveEditor (roll lane + strip); one track / group → strip inline above its row (scrolls with rows); several tracks / song → strip under the ruler with non-targets dimmed; several tracks = one region per track edited together (one SetGrooveRegions per frame, one undo step); target chip removed (selection decides); Shift/Ctrl header clicks keep the time selection.
+- Verified: pq_tests_views default tier 100 % (new real-dispatch tests incl. pixel probe for dimming, strip rect between rows); pqdaw compiles. Goldens: arrangement-groove, pianoroll-groove re-recorded; arrangement-groove-track new.
+- Perf / CPU-efficiency check: closed strip = one branch per paint; dim = binary search + one rect per visible row; lines = one rect per node per visible cycle.
+- Notes: Q?-GR.11-a (selection keeps time range; retarget = delete + re-chip); not checked live.
