@@ -1234,6 +1234,6 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [x] **GM.2 👁 Groove header: Divisions, MOS list, Hardness (∞:1 … 1:1 … 1:∞), Rotation, Swing ± %; the section's divisions are the track's piano-roll grid** (plan DR §GM.2; after GM.1, GR.14) *(merged 9cbecabb; chip label left of centre open; Q?-GM.2-a)*
 - [x] **DR.1 👁 Drum Sampler: stock Instrument Rack preset of 16 one-shot sampler pads, role tag + choke per pad, pad-grid face, `drumRoleKeys`** (plan DR §DR.1) *(merged; playing kit 2 % of a core → DR.5; not checked live; Q?-DR.1-a)*
 - [x] **DR.2 Drum pattern kernel `drumBar` (GrooveMapper port, condensed, deterministic, RT-safe) + lattice fixtures** (plan DR §DR.2; first) *(merged with DR.1; Q?-DR.2-a)*
-- [ ] **DR.3 Drum Sequencer note device: stage, NoteStageKind, lowering, ProjectLink figure + kit, offline render / Flatten** (plan DR §DR.3; after DR.1, DR.2)
-- [ ] **DR.4 👁 Drum Sequencer panel: Feel + 8 knobs, setup row, pattern view; "Drum Machine" preset; live check** (plan DR §DR.4; after DR.3)
+- [x] **DR.3 Drum Sequencer note device: stage, NoteStageKind, lowering, ProjectLink figure + kit, offline render / Flatten** (plan DR §DR.3; after DR.1, DR.2) *(merged; all-max bar 135 µs on the audio thread, Q?-DR.3-d)*
+- [x] **DR.4 👁 Drum Sequencer panel: Feel + 8 knobs, setup row, pattern view; "Drum Machine" preset; live check** (plan DR §DR.4; after DR.3) *(merged; panel taller than the default Device view; pre-tagged pad re-guesses its role; not heard)*
 - [ ] **DR.5 Drum Sampler CPU: a voice runs only the pads it sounds (general skip of gated-off, finished voice members), busy 16-pad kit toward the one-Sampler cost** (Q?-DR.1-a option b; after DR.1)
