@@ -2196,3 +2196,56 @@ TEST_CASE("timeline: a gain point with `sync` sends a Sync and conditional steps
     CHECK(x->curveHash(x->notes()[0]) != y->curveHash(y->notes()[0]));
   }
 }
+
+TEST_CASE("timeline (DR.6): the Song run after a loop wrap says so (TransportRun::wrap); a locate to the same place does not") {
+  const Ticks L0 = 2 * kBar, L1 = 3 * kBar;
+  const pq::TempoMap tm;
+  const int64_t S1 = tm.ticksToSamples(kBar, kSr), LS = tm.ticksToSamples(L0, kSr), LE = tm.ticksToSamples(L1, kSr);
+  REQUIRE((LE - S1) % 480 == 0);  // block 480: the first wrap falls exactly on a block boundary (its run opens the next block)
+  for (uint32_t block : {37u, 480u, 512u}) {
+    CAPTURE(block);
+    e::Timeline tl(config());
+    tl.apply(loopCmd(L0, L1));
+    tl.apply(cmd(e::TransportCommandKind::Play, kBar));
+    int64_t clock = 0;
+    int32_t wraps = 0, runsAtStart = 0;
+    int64_t expect = S1;  // the song sample the next run continues at
+    auto step = [&](uint32_t n) {
+      tl.process(clock, n);
+      for (const e::TransportRun& r : tl.runs()) {
+        if (r.kind != e::TransportRun::Song) continue;
+        const bool jumped = r.pos != expect;
+        CHECK(r.wrap == jumped);  // here every jump is a wrap
+        if (r.wrap) {
+          CHECK(r.pos == LS);
+          CHECK(expect == LE);
+          ++wraps;
+        }
+        runsAtStart += r.pos == LS ? 1 : 0;
+        expect = r.pos + r.len;
+      }
+      clock += n;
+    };
+    const int64_t total = (LE - S1) + 2 * (LE - LS) + 100;
+    while (clock < total) step(static_cast<uint32_t>(std::min<int64_t>(block, total - clock)));
+    CHECK(wraps == 3);
+    CHECK(runsAtStart == 3);
+    // a locate to the loop start (Play there): a jump, not a wrap — and the wrap after it is flagged again
+    tl.apply(cmd(e::TransportCommandKind::Play, L0));
+    tl.process(clock, block);
+    bool sawLocate = false;
+    for (const e::TransportRun& r : tl.runs())
+      if (r.kind == e::TransportRun::Song && r.pos == LS) {
+        CHECK_FALSE(r.wrap);
+        sawLocate = true;
+      }
+    CHECK(sawLocate);
+    clock += block;
+    int32_t again = 0;
+    for (int64_t until = clock + (LE - LS) + 100; clock < until; clock += block) {
+      tl.process(clock, block);
+      for (const e::TransportRun& r : tl.runs()) again += r.kind == e::TransportRun::Song && r.wrap ? 1 : 0;
+    }
+    CHECK(again == 1);
+  }
+}

@@ -26,6 +26,7 @@
 #include "pq/document/racks.h"
 #include "pq/document/serialize.h"
 #include "pq/document/store.h"
+#include "pq/engine/drum_seq.h"
 #include "pq/graph/infer.h"
 #include "pq/meta/sampler.h"
 
@@ -296,6 +297,17 @@ TEST_CASE("DR.1 pad roles, choke groups, keys: one undo step each; Hat / OpenHat
     d.edit(ops::namePadFromFile(d.doc(), kit0.pads[6].chain, "OH_long.wav"));
     CHECK(pad(kit0.pads[6].chain).role == DrumRole::OpenHat);
     CHECK(pad(kit0.pads[6].chain).choke == kHatChokeGroup);
+    // DR.6: the guess fills an EMPTY tag only. A pad that has a role keeps it whatever the file is called (a preset's
+    // Snare pad given "Kick 01.wav" used to become a Kick); the name still follows the file.
+    d.edit(ops::namePadFromFile(d.doc(), kit0.pads[5].chain, "C:/kits/909/Kick 01.wav"));
+    CHECK(pad(kit0.pads[5].chain).name == "Kick 01");
+    CHECK(pad(kit0.pads[5].chain).role == DrumRole::Snare);
+    d.edit(ops::namePadFromFile(d.doc(), kit0.pads[6].chain, "closed hat.wav"));
+    CHECK(pad(kit0.pads[6].chain).role == DrumRole::OpenHat);
+    // … and a pad the user set back to None is guessed again
+    d.edit(ops::setDrumRole(d.doc(), kit0.pads[5].chain, DrumRole::None));
+    d.edit(ops::namePadFromFile(d.doc(), kit0.pads[5].chain, "C:/kits/909/Kick 02.wav"));
+    CHECK(pad(kit0.pads[5].chain).role == DrumRole::Kick);
   }
   // Refusals.
   CHECK_FALSE(ops::setDrumRole(d.doc(), d.drums, DrumRole::Kick).ok());           // the kit is no pad
@@ -362,6 +374,12 @@ TEST_CASE("DR.1 drumRoleKeys: tagged, loaded, playing pads by role in pad order;
     CHECK(k.rack == d.kit().rack);
     CHECK(k.of(DrumRole::Kick) == std::vector<int32_t>{36});
     CHECK(k.of(DrumRole::Tom) == std::vector<int32_t>{40, 42});
+    // DR.6: the sequencer's Toms are in PAD ORDER — the first Tom pad is the highest tom (tomIndex 0), whatever the
+    // keys are (it was: the highest key first, so this kit ran 42 → 40)
+    const auto im = drumSeqImage(d.doc(), d.track, {});
+    REQUIRE(im->kit.toms == 2);
+    CHECK(im->kit.tomKey[0] == 40);
+    CHECK(im->kit.tomKey[1] == 42);
     CHECK(k.of(DrumRole::Ride).empty());  // tagged, empty
     CHECK(k.of(DrumRole::None).empty());
     CHECK(k.of(DrumRole::Snare).empty());

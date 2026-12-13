@@ -10,7 +10,7 @@ uint32_t timelineSegments(std::span<const TransportRun> runs, uint32_t frames, C
   for (const TransportRun& r : runs) {
     if (r.kind != TransportRun::Song || r.len == 0 || r.frame < at || r.frame + r.len > frames) continue;
     if (r.frame > at) segs[n++] = {at, r.frame - at, false, 0};
-    segs[n++] = {r.frame, r.len, true, r.pos};
+    segs[n++] = {r.frame, r.len, true, r.pos, r.wrap};
     at = r.frame + r.len;
   }
   if (at < frames) segs[n++] = {at, frames - at, false, 0};

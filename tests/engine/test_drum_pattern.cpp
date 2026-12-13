@@ -127,6 +127,32 @@ TEST_CASE("drum pattern (DR.2): the seeded generator and the beat groups are lat
   CHECK(groups("auto", 1) == std::vector<int>{1});
   CHECK(groups("2.5+1.5", 4) == std::vector<int>{2, 2});  // not whole numbers: Auto
   CHECK(groups("4+4+4+4+4", 20) == std::vector<int>{2, 2, 2, 2, 2, 2, 2, 2});  // beats are capped at 16
+  // DR.6: compound metres (6/8, 9/8, 12/8: the caller says so) — Auto is threes; lattice's rule stays the default
+  auto compound = [](std::string_view text, int32_t beats) {
+    const e::DrumGroups g = e::parseDrumGroups(text, beats, true);
+    std::vector<int> v;
+    for (int32_t k = 0; k < g.count; ++k) v.push_back(g.size[static_cast<size_t>(k)]);
+    return v;
+  };
+  CHECK(compound("Auto", 6) == std::vector<int>{3, 3});
+  CHECK(compound("Auto", 9) == std::vector<int>{3, 3, 3});
+  CHECK(compound("Auto", 12) == std::vector<int>{3, 3, 3, 3});
+  CHECK(compound("Auto", 3) == std::vector<int>{3});
+  CHECK(compound("2+2+2", 6) == std::vector<int>{2, 2, 2});  // a choice that adds up wins
+  CHECK(compound("2+2", 6) == std::vector<int>{3, 3});       // one that does not: Auto, in threes
+  CHECK(compound("Auto", 8) == std::vector<int>{2, 2, 2, 2});  // (not a multiple of 3: twos)
+  CHECK(e::autoDrumGroups(6).count == 3);
+  CHECK(e::autoDrumGroups(6, true).count == 2);
+  // the two presets a compound bar may want by hand
+  bool nine = false, twelve = false;
+  for (const std::string_view preset : e::kDrumGroupPresets) {
+    nine = nine || preset == "3+3+3";
+    twelve = twelve || preset == "3+3+3+3";
+  }
+  CHECK(nine);
+  CHECK(twelve);
+  CHECK(groups("3+3+3", 9) == std::vector<int>{3, 3, 3});
+  CHECK(groups("3+3+3+3", 12) == std::vector<int>{3, 3, 3, 3});
 }
 
 TEST_CASE("drum pattern (DR.2): step features and the nine role rows equal lattice's gridAt / mapBase on every fixture") {
@@ -256,6 +282,13 @@ TEST_CASE("drum pattern (DR.2): whole bars equal lattice's realise where the por
     kit.toms = run["kit"]["toms"].get<uint8_t>();
     if (kit.toms > 0) kit.set(e::DrumRole::Tom);
     const bool subdivided = p.subdivide > 0.0f;  // subdivision velocities are seeded per step here, per bar in lattice
+    // A figure with a step longer than 1.3 mean steps has subdivisions; an even one only slow keeper notes (whose
+    // velocities are lattice's draw for draw).
+    bool longSteps = false;
+    for (int32_t i = 0; i < fig.n; ++i) {
+      const double gap = (i + 1 < fig.n ? fig.phase[static_cast<size_t>(i) + 1] : 1.0) - fig.phase[static_cast<size_t>(i)];
+      longSteps = longSteps || gap > 1.3 / fig.n;
+    }
 
     const std::vector<e::DrumBar> bars = runPhrase(fig, fr, p, kit);
     REQUIRE(bars.size() == run["bars"].size());
@@ -282,6 +315,33 @@ TEST_CASE("drum pattern (DR.2): whole bars equal lattice's realise where the por
         continue;
       }
       if (bar.crashStep != crashAt) fail(where + ": crash step " + std::to_string(bar.crashStep) + " want " + std::to_string(crashAt));
+      if (subdivided && longSteps && e::drumPhraseVariation(p, static_cast<int32_t>(b)) < 1.0) {
+        // By design (DR.6): here Subdivide × (0.5 + 0.5 vf) of the long steps split, chosen per step from the Seed;
+        // the fixture's lattice run splits every one (its dice forced to "always"). Fewer subdivisions shift the
+        // humanise draws of what is made after them and may let a ghost snare through the thinning. What must
+        // hold: the step events that are not ghosts (kicks, snares, keeper, perc, toms, crash) are lattice's, on the
+        // same steps; every subdivision here is one lattice has too (same step) unless thinning took lattice's.
+        ++barsByDesign;
+        auto key = [](int role, int step) { return role * 1000 + step; };
+        std::vector<int> mine, theirs, mySubs, theirSubs;
+        for (int32_t q = 0; q < bar.count; ++q) {
+          const e::DrumEvent& ev = bar.events[static_cast<size_t>(q)];
+          const bool sub = (ev.flags & e::kDrumEventOrnament) != 0 && (ev.flags & e::kDrumEventKeeperGhost) == 0;
+          if (sub) mySubs.push_back(ev.parentStep);
+          if (ev.step >= 0 && (ev.flags & (e::kDrumEventGhost | e::kDrumEventFill | e::kDrumEventOrnament)) == 0)
+            mine.push_back(key(static_cast<int>(ev.role), ev.step));
+        }
+        for (const json& w : want["events"]) {
+          const int kind = w[4].get<int>(), flags = w[5].get<int>();
+          if (kind == 0 && (flags & 1) == 0 && w[3].get<int>() >= 0) theirs.push_back(key(w[1].get<int>(), w[3].get<int>()));
+          if (kind == 2 && (flags & 4) == 0) theirSubs.push_back(1);
+        }
+        std::sort(mine.begin(), mine.end());
+        std::sort(theirs.begin(), theirs.end());
+        if (mine != theirs) fail(where + ": the step events differ from lattice's (subdivided bar, by rule)");
+        if (mySubs.size() > theirSubs.size()) fail(where + ": more subdivisions than lattice's \"always\"");
+        continue;
+      }
       if (b == 0 && crashAt > 0 && !bar.anticipated) {
         // By design: lattice crashes on the 1 first and moves the crash to the landing step after humanising; here
         // the crash is placed on the landing step at once. The landing step itself is checked above.
@@ -309,7 +369,7 @@ TEST_CASE("drum pattern (DR.2): whole bars equal lattice's realise where the por
         if (ev.step != w[3].get<int>()) fail(at + ": step");
         if (ev.flags != wantFlags) fail(at + ": flags");
         if (ev.role == e::DrumRole::Tom && ev.tomIndex != std::min(w[6].get<int32_t>(), lowestTom)) fail(at + ": tom index");
-        const bool ornamentVelocity = subdivided && kind == 2;
+        const bool ornamentVelocity = subdivided && kind == 2 && longSteps;
         if (!ornamentVelocity && std::abs(ev.velocity - w[2].get<double>()) > 1e-4)
           fail(at + ": velocity " + std::to_string(ev.velocity) + " want " + std::to_string(w[2].get<double>()));
         if (std::abs(ev.offsetMs - (w[7].get<double>() + w[8].get<double>())) > 2e-3)
@@ -329,28 +389,46 @@ TEST_CASE("drum pattern (DR.2): the deterministic phrase layer") {
   const std::vector<e::DrumFigure> figures = {e::drumStraightFigure(16), e::drumStraightFigure(8), figureFromGaps(mosGaps(3, 5, 2, 1)),
                                               figureFromGaps({2, 1, 2, 1, 2, 1, 2, 1}), e::drumStraightFigure(12)};
 
-  SUBCASE("a fill at every phrase end, inner fills only in long phrases with Fill ≥ 1, none at Fill 0") {
+  SUBCASE("a fill at every phrase end; inner fills in long phrases grow from nothing above Fill 1 (no cliff); none at Fill 0") {
     e::DrumParams p;
     for (const int32_t phrase : {1, 2, 4, 8, 16}) {
       p.phrase = phrase;
-      p.fill = 1.0f;
-      for (int32_t b = 0; b < phrase; ++b) {
-        const double beats = e::drumFillBeats(p, b);
-        const bool half = phrase >= 4 && b == phrase / 2 - 1;
-        const bool quarter = phrase >= 8 && (b == phrase / 4 - 1 || b == 3 * phrase / 4 - 1);
-        if (b == phrase - 1) {
-          CHECK(beats == 1.0);
-        } else if (half || quarter) {
-          CHECK(beats == doctest::Approx(0.6));
-        } else {
-          CHECK(beats == 0.0);
+      // DR.6: the inner fill's length is 1.2 × (Fill − 1): 0 up to Fill 1 (the default: ONE fill per phrase), lattice's
+      // 0.6 × Fill at 2, continuous between (it was 0.6 × Fill from Fill 1 on: a jump from none to 0.6 beats at 1)
+      for (const float fill : {1.0f, 1.01f, 1.25f, 1.5f, 2.0f}) {
+        p.fill = fill;
+        const double f = std::round(static_cast<double>(fill) * 1e6) / 1e6;
+        for (int32_t b = 0; b < phrase; ++b) {
+          const double beats = e::drumFillBeats(p, b);
+          const bool half = phrase >= 4 && b == phrase / 2 - 1;
+          const bool quarter = phrase >= 8 && (b == phrase / 4 - 1 || b == 3 * phrase / 4 - 1);
+          if (b == phrase - 1) {
+            CHECK(beats == f);
+          } else if (half || quarter) {
+            CHECK(beats == doctest::Approx(1.2 * (f - 1.0)).epsilon(1e-9));
+            CHECK((beats > 0.0) == (fill > 1.0f));
+          } else {
+            CHECK(beats == 0.0);
+          }
+          CHECK(e::drumFillBeats(p, b + 3 * phrase) == beats);  // bars count modulo the phrase
         }
-        CHECK(e::drumFillBeats(p, b + 3 * phrase) == beats);  // bars count modulo the phrase
       }
+      p.fill = 2.0f;
+      if (phrase >= 4) CHECK(e::drumFillBeats(p, phrase / 2 - 1) == 1.2);  // lattice's 0.6 × 2, to the bit
       p.fill = 0.5f;  // short fills: only the phrase end
       for (int32_t b = 0; b < phrase; ++b) CHECK(e::drumFillBeats(p, b) == (b == phrase - 1 ? 0.5 : 0.0));
       p.fill = 0.0f;
       for (int32_t b = 0; b < phrase; ++b) CHECK(e::drumFillBeats(p, b) == 0.0);
+    }
+    // the default (Fill 1, Phrase 4): one fill and one crash per phrase
+    {
+      int32_t fills = 0, crashes = 0;
+      for (const e::DrumBar& bar : runPhrase(figures[0], fr, e::DrumParams{}, full)) {
+        fills += bar.fill ? 1 : 0;
+        crashes += bar.crashStep >= 0 ? 1 : 0;
+      }
+      CHECK(fills == 1);
+      CHECK(crashes == 1);
     }
     p = e::DrumParams{};
     p.fill = 0.0f;
@@ -417,13 +495,14 @@ TEST_CASE("drum pattern (DR.2): the deterministic phrase layer") {
       e::DrumParams p;
       p.feel = static_cast<e::DrumFeel>(feel);
       p.phrase = 4;
+      p.fill = 2.0f;  // (DR.6: an inner fill — and its crash — needs Fill above 1)
       const bool anticipates = e::drumFeel(p.feel).land == e::DrumLanding::Anticipate;
       const std::vector<e::DrumBar> bars = runPhrase(figures[0], fr, p, full);
       for (size_t b = 0; b < bars.size(); ++b) {
         const e::DrumBar& bar = bars[b];
         int32_t crashes = 0;
         for (int32_t q = 0; q < bar.count; ++q) crashes += bar.events[static_cast<size_t>(q)].role == e::DrumRole::Crash ? 1 : 0;
-        const bool endsInFill = b == 1 || b == 3;  // Fill 1 in a 4-bar phrase: its half and its end
+        const bool endsInFill = b == 1 || b == 3;  // Fill 2 in a 4-bar phrase: its half and its end
         const bool afterFill = b == 0 || b == 2;
         CHECK(bar.fill == endsInFill);
         CHECK(bar.anticipated == (endsInFill && anticipates));
@@ -598,6 +677,110 @@ TEST_CASE("drum pattern (DR.2): the deterministic phrase layer") {
     e::drumBar(figures[0], fr, p, noRide, 1, carry, bar);
     CHECK(count(bar, e::DrumRole::Hat, false) > 4);
     CHECK(count(bar, e::DrumRole::Ride, false) == 0);
+    // DR.6: the switch reads the KNOB. A hard gate (× 1.27, a full-velocity note) at Density 1 plays more kicks and
+    // snares but the Hat keeps time; a soft gate at Density 1.2 plays fewer but stays on the Ride.
+    auto structural = [&](const e::DrumBar& x) { return count(x, e::DrumRole::Kick, false) + count(x, e::DrumRole::Snare, false); };
+    p.density = 1.0f;
+    p.gate = 1.0f;
+    e::drumBar(figures[0], fr, p, full, 1, carry, bar);
+    const int32_t plain = structural(bar);
+    p.gate = 1.5f;
+    e::drumBar(figures[0], fr, p, full, 1, carry, bar);
+    CHECK(count(bar, e::DrumRole::Hat, false) > 4);
+    CHECK(count(bar, e::DrumRole::Ride, false) + count(bar, e::DrumRole::Bell, false) == 0);
+    CHECK(structural(bar) > plain);  // (the counts do follow the gate: as Density 1.5)
+    e::DrumParams busy = p;
+    busy.density = 1.5f;
+    busy.gate = 1.0f;
+    e::DrumBar asKnob;
+    e::drumBar(figures[0], fr, busy, noRide, 1, carry, asKnob);
+    CHECK(structural(bar) == structural(asKnob));
+    p.density = 1.2f;
+    p.gate = 0.5f;
+    e::drumBar(figures[0], fr, p, full, 1, carry, bar);
+    CHECK(count(bar, e::DrumRole::Ride, false) + count(bar, e::DrumRole::Bell, false) > 4);
+    CHECK(count(bar, e::DrumRole::Hat, false) == 0);
+    CHECK(structural(bar) < plain);
+    // out of range: clamped (the counts stay within Density 0 … 2), a NaN gate is 1
+    p.density = 2.0f;
+    p.gate = 99.0f;
+    e::DrumBar a, c;
+    e::drumBar(figures[0], fr, p, full, 1, carry, a);
+    p.gate = 1.0f;
+    e::drumBar(figures[0], fr, p, full, 1, carry, c);
+    CHECK(a.count == c.count);
+    p.gate = std::nanf("");
+    e::drumBar(figures[0], fr, p, full, 1, carry, a);
+    CHECK(a.count == c.count);
+  }
+
+  SUBCASE("DR.6: a fill needs a drum to play it — no Snare: the Toms; neither: no fill, and nothing is cleared") {
+    auto kitOf = [](std::initializer_list<e::DrumRole> roles, uint8_t toms) {
+      e::DrumKitShape k;
+      for (const e::DrumRole r : roles) k.set(r);
+      k.toms = toms;
+      if (toms > 0) k.set(e::DrumRole::Tom);
+      return k;
+    };
+    int32_t tomFills = 0;
+    for (int32_t feel = 0; feel < e::kDrumFeelCount; ++feel)
+      for (const int32_t seed : {1, 2, 3}) {
+        e::DrumParams p;
+        p.feel = static_cast<e::DrumFeel>(feel);
+        p.seed = seed;
+        p.fill = 2.0f;
+        p.phrase = 1;
+        e::DrumParams noFill = p;
+        noFill.fill = 0.0f;
+        auto run = [&](const e::DrumParams& q, e::DrumKitShape kit) {
+          auto bar = std::make_unique<e::DrumBar>();
+          e::DrumCarry carry;
+          e::drumBar(figures[0], fr, q, kit, 0, carry, *bar);
+          return bar;
+        };
+        // kick + hat: no fill voice. The bar is the bar without a fill, note for note (it was: the fill's stretch
+        // emptied of kicks and hats for snare notes no pad plays).
+        const e::DrumKitShape bare = kitOf({e::DrumRole::Kick, e::DrumRole::Hat}, 0);
+        const auto a = run(p, bare), b = run(noFill, bare);
+        CHECK_FALSE(a->fill);
+        REQUIRE(a->count == b->count);
+        bool same = true;
+        for (int32_t q = 0; q < a->count; ++q) {
+          const e::DrumEvent& x = a->events[static_cast<size_t>(q)];
+          const e::DrumEvent& y = b->events[static_cast<size_t>(q)];
+          same = same && x.phase == y.phase && x.role == y.role && x.velocity == y.velocity && x.flags == y.flags;
+        }
+        CHECK(same);
+        e::DrumCarry carry;
+        e::DrumBar probe;
+        e::drumBar(figures[0], fr, p, bare, 0, carry, probe);
+        CHECK_FALSE(carry.fill);  // (and the next bar gets no landing crash)
+        // kick + hat + two toms: the fill plays on the toms alone, high → low
+        const e::DrumKitShape tomsOnly = kitOf({e::DrumRole::Kick, e::DrumRole::Hat}, 2);
+        const auto t = run(p, tomsOnly);
+        CHECK(t->fill);
+        int32_t toms = 0, last = -1;
+        for (int32_t q = 0; q < t->count; ++q) {
+          const e::DrumEvent& ev = t->events[static_cast<size_t>(q)];
+          if ((ev.flags & e::kDrumEventFill) == 0) continue;
+          CHECK((ev.role == e::DrumRole::Tom || ev.role == e::DrumRole::Kick));  // never a Snare: no pad plays one
+          if (ev.role != e::DrumRole::Tom) continue;
+          ++toms;
+          CHECK(ev.tomIndex >= last);
+          CHECK(ev.tomIndex < 2);
+          last = ev.tomIndex;
+        }
+        CHECK(toms >= 2);
+        tomFills += toms;
+        // kick + hat + snare (no toms): snare fills, as before; with a Snare and Toms the fill is lattice's
+        // (the fixture test), the fallback changes no draw
+        const auto s = run(p, kitOf({e::DrumRole::Kick, e::DrumRole::Hat, e::DrumRole::Snare}, 0));
+        CHECK(s->fill);
+        for (int32_t q = 0; q < s->count; ++q)
+          if ((s->events[static_cast<size_t>(q)].flags & e::kDrumEventFill) != 0)
+            CHECK(s->events[static_cast<size_t>(q)].role != e::DrumRole::Tom);
+      }
+    CHECK(tomFills > 0);
   }
 
   SUBCASE("L steps / s steps: a class plays one role alone, or nothing") {
@@ -657,39 +840,84 @@ TEST_CASE("drum pattern (DR.2): the deterministic phrase layer") {
     };
     // six long steps of 1.5 mean steps (L:s = 3:1, so the growth clamps to 2 and the split is the middle)
     const e::DrumFigure fig = figureFromGaps({3, 1, 3, 1, 3, 1, 3, 1, 3, 1, 3, 1});
+    // DR.6: the share that splits is Subdivide × (0.5 + 0.5 vf), vf lattice's place-in-the-phrase factor. A phrase
+    // of 8 has parts of 2 bars: vf 0 on bar 0, 0.35 on bars 2 / 4 / 6 (a part's first bar), 1 on the odd bars (its
+    // last). (Before: Subdivide alone, the same in every bar — this test said so and is rewritten for the rule.)
+    {
+      e::DrumParams p8;
+      p8.phrase = 8;
+      const double want8[8] = {0.0, 1.0, 0.35, 1.0, 0.35, 1.0, 0.35, 1.0};
+      for (int32_t b = 0; b < 8; ++b) CHECK(e::drumPhraseVariation(p8, b) == want8[b]);
+      CHECK(e::drumPhraseVariation(p8, 8 + 3) == 1.0);  // modulo the phrase
+      e::DrumParams p16;
+      p16.phrase = 16;  // parts of 2 bars again (16 → 8 → 4 → 2; the eighths are the last cut)
+      CHECK(e::drumPhraseVariation(p16, 0) == 0.0);
+      CHECK(e::drumPhraseVariation(p16, 1) == 1.0);
+      CHECK(e::drumPhraseVariation(p16, 2) == 0.35);
+      e::DrumParams p3;
+      p3.phrase = 3;  // not divided: one part of 3 bars
+      CHECK(e::drumPhraseVariation(p3, 0) == 0.0);
+      CHECK(e::drumPhraseVariation(p3, 1) == 0.65);
+      CHECK(e::drumPhraseVariation(p3, 2) == 1.0);
+      e::DrumParams p1;
+      p1.phrase = 1;
+      CHECK(e::drumPhraseVariation(p1, 0) == 0.0);
+      e::DrumParams p6;
+      p6.phrase = 6;  // 3 + 3
+      const double want6[6] = {0.0, 0.65, 1.0, 0.35, 0.65, 1.0};
+      for (int32_t b = 0; b < 6; ++b) CHECK(e::drumPhraseVariation(p6, b) == want6[b]);
+    }
     CHECK(split(fig, 0.0f, 1, 3).steps.empty());
-    const Split all = split(fig, 1.0f, 1, 3);
+    const Split all = split(fig, 1.0f, 1, 3);  // bar 1: vf 1
     CHECK(all.keeperLong >= 4);
-    CHECK(static_cast<int32_t>(all.steps.size()) == all.keeperLong);  // Subdivide 1: every long keeper step
+    CHECK(static_cast<int32_t>(all.steps.size()) == all.keeperLong);  // Subdivide 1 at vf 1: every long keeper step
     CHECK(all.frac == doctest::Approx(0.5));
-    int32_t total = 0, possible = 0;
+    int32_t total = 0, possible = 0, firstBar = 0;
     bool seedsDiffer = false;
+    auto within = [](const Split& small, const Split& big) {
+      return std::includes(big.steps.begin(), big.steps.end(), small.steps.begin(), small.steps.end());
+    };
     for (int32_t seed = 0; seed < 40; ++seed) {
-      const Split half = split(fig, 0.5f, 1, seed);
+      const Split half = split(fig, 0.5f, 1, seed);  // share 0.5
       total += static_cast<int32_t>(half.steps.size());
       possible += half.keeperLong;
-      for (int32_t b = 2; b < 8; ++b) CHECK(split(fig, 0.5f, b, seed).steps == half.steps);  // every bar the same
+      // the same place in the phrase: the same steps, every time
+      for (const int32_t b : {3, 5, 7, 9}) CHECK(split(fig, 0.5f, b, seed).steps == half.steps);
+      CHECK(split(fig, 0.5f, 4, seed).steps == split(fig, 0.5f, 2, seed).steps);
+      // each step has ONE seeded number: what splits on the phrase's first bar (share 0.25) splits on a part's first
+      // bar (0.3375), and that on a part's last bar (0.5) — the subdivisions grow toward the end, none comes and goes
+      const Split first = split(fig, 0.5f, 0, seed), partStart = split(fig, 0.5f, 2, seed);
+      CHECK(within(first, partStart));
+      CHECK(within(partStart, half));
+      firstBar += static_cast<int32_t>(first.steps.size());
+      CHECK(split(fig, 1.0f, 0, seed).steps == half.steps);  // Subdivide 1 at vf 0 = Subdivide 0.5 at vf 1
       const Split more = split(fig, 0.8f, 1, seed);  // a higher knob keeps what was split and adds
-      CHECK(std::includes(more.steps.begin(), more.steps.end(), half.steps.begin(), half.steps.end()));
+      CHECK(within(half, more));
       seedsDiffer = seedsDiffer || half.steps != split(fig, 0.5f, 1, 0).steps;
     }
     CHECK(seedsDiffer);
     CHECK(total > possible * 0.35);
     CHECK(total < possible * 0.65);
+    CHECK(firstBar > possible * 0.12);  // about a quarter on the phrase's first bar
+    CHECK(firstBar < possible * 0.38);
     // 2L5s at 3:2: the long steps (1.31 mean steps) split at the golden point of the figure's own ratio, 1 / 1.5
     const Split golden = split(figureFromGaps(mosGaps(2, 5, 3, 2)), 1.0f, 1, 3);
     REQUIRE_FALSE(golden.steps.empty());
     CHECK(golden.frac == doctest::Approx(2.0 / 3.0));
   }
 
-  SUBCASE("slow bars: soft keeper notes fill steps longer than the slow target") {
+  SUBCASE("slow bars: with Subdivide on, soft keeper notes fill steps longer than the slow target") {
     e::DrumParams p;
     p.fill = 0.0f;
-    p.subdivide = 0.0f;
     e::DrumFrame slow = fr;
     slow.barMs = 8000.0;  // 8 steps of 1 s: halves, then quarters (250 ms)
     e::DrumCarry carry;
     e::DrumBar bar;
+    // DR.6: they are subdivisions — Subdivide 0 means none of them either (they used to come at any Subdivide)
+    p.subdivide = 0.0f;
+    e::drumBar(e::drumStraightFigure(8), slow, p, full, 1, carry, bar);
+    for (int32_t q = 0; q < bar.count; ++q) CHECK((bar.events[static_cast<size_t>(q)].flags & e::kDrumEventOrnament) == 0);
+    p.subdivide = 0.05f;  // any amount turns them on (an even grid has no step to split: only the slow notes)
     e::drumBar(e::drumStraightFigure(8), slow, p, full, 1, carry, bar);
     int32_t soft = 0;
     for (int32_t q = 0; q < bar.count; ++q) {

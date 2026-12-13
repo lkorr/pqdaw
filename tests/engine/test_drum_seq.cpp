@@ -7,7 +7,10 @@
 //     the figure's steps; the cycle rule (tiled periods, a period of k bars, straight 16ths);
 //   - no kit: silence; a role without a pad is dropped; Toms high → low;
 //   - the free clock; a locate restarts the phrase; the same events at any block size; no allocation (RtScope);
-//   - the handover: flush ends the notes and hands the gate on, adopt continues.
+//   - the handover: flush ends the notes and hands the gate on, adopt continues;
+//   - DR.6: a loop wrap keeps the phrase and the carry (a locate does not); a tempo edit re-times what is queued (no
+//     note twice, none lost); a bar a section starts in the middle of plays straight, unwarped 16ths; the Ride switch
+//     reads the Density knob, not the gate; compound bars group in threes; a bar of more than 16 beats says so.
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -15,6 +18,7 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <tuple>
 #include <vector>
 
 #include "pq/core/alloc_trap.h"
@@ -67,6 +71,7 @@ struct Transport {
   int64_t stop = INT64_MAX;
   SampleTime startPos = 0;
   std::vector<std::pair<int64_t, SampleTime>> locates;  // engine time → song sample
+  std::vector<std::pair<int64_t, SampleTime>> wraps;    // the same, as a LOOP WRAP (ClockSegment::wrap)
 };
 
 struct Harness {
@@ -75,7 +80,14 @@ struct Harness {
   pq::TimeWarp warp;
   std::vector<float> params;
   std::map<int64_t, std::vector<float>> paramsAt;  // from that engine time on (block starts)
+  // A tempo edit while playing, at that engine time (a block start): the playhead keeps its tick, its song sample
+  // moves with the map and the block says StageClock::remapped (as Timeline::swapTempo).
+  std::map<int64_t, pq::TempoMap> tempoAt;
   uint64_t rtViolations = 0;
+
+  static SampleTime remap(const pq::TempoMap& from, const pq::TempoMap& to, SampleTime pos) {
+    return to.ticksToSamples(static_cast<Ticks>(std::llround(from.samplesToTicks(pos, kSr))), kSr);
+  }
 
   std::vector<Ev> run(e::DrumSeqStage& st, std::vector<Ev> in, const Transport& tr, int64_t total, uint32_t block,
                       int64_t from = 0, SampleTime* posInOut = nullptr) {
@@ -89,13 +101,25 @@ struct Harness {
     for (int64_t T = from; T < total; T += block) {
       const auto frames = static_cast<uint32_t>(std::min<int64_t>(block, total - T));
       segs.clear();
+      bool remapped = false;
+      if (const auto it = tempoAt.find(T); it != tempoAt.end()) {
+        pos = remap(tempo, it->second, pos);
+        tempo = it->second;
+        remapped = true;
+      }
       for (uint32_t f = 0; f < frames; ++f) {
         const int64_t t = T + f;
         const bool play = tr.playing && t < tr.stop;
+        bool wrapped = false;
         for (const auto& l : tr.locates)
           if (l.first == t) pos = l.second;
-        if (!segs.empty() && segs.back().song == play && (!play || segs.back().pos + segs.back().len == pos)) ++segs.back().len;
-        else segs.push_back({f, 1, play, play ? pos : 0});
+        for (const auto& l : tr.wraps)
+          if (l.first == t) {
+            pos = l.second;
+            wrapped = true;
+          }
+        if (!wrapped && !segs.empty() && segs.back().song == play && (!play || segs.back().pos + segs.back().len == pos)) ++segs.back().len;
+        else segs.push_back({f, 1, play, play ? pos : 0, play && wrapped});
         if (play) ++pos;
       }
       inBuf.clear();
@@ -116,6 +140,7 @@ struct Harness {
       b.clock.bpm = 120.0;
       b.clock.segments = segs.data();
       b.clock.numSegments = static_cast<uint32_t>(segs.size());
+      b.clock.remapped = remapped;
       b.clock.warp = warp;
       b.params = params;
       out.clear();
@@ -195,7 +220,7 @@ std::vector<Hit> kernelBar(const std::vector<double>& stepAt, const std::vector<
   frame.groups = e::drumGroupsOf(p.groups, beats);
   frame.barMs = (t1 - t0) / kSr * 1000.0;
   e::DrumParams dp = p.pattern;
-  dp.density = std::clamp(dp.density * (gateVel / e::kDrumGateFullVelocity), 0.0f, 2.0f);
+  dp.gate = gateVel / e::kDrumGateFullVelocity;  // (the counts' scale; the Ride switch is the knob's: DR.6)
   auto bar = std::make_unique<e::DrumBar>();
   e::drumBar(*fig, frame, dp, kit.shape(), barInPhrase, carry, *bar);
   std::vector<Hit> out;
@@ -212,6 +237,46 @@ std::vector<Hit> kernelBar(const std::vector<double>& stepAt, const std::vector<
                    std::clamp(ev.velocity, 0.0f, 1.0f)});
   }
   std::sort(out.begin(), out.end());
+  return out;
+}
+
+// The same bar as the events the stage queues: where each takes its time from (so it can be timed on other steps).
+struct Queued {
+  size_t step;      // the step its time is counted from
+  double frac;      // where between that step and the next
+  double offsetMs;
+  int key;
+  float vel;
+  int64_t at(const std::vector<double>& stepAt) const {
+    const double nominal = stepAt[step] + frac * (stepAt[step + 1] - stepAt[step]);
+    return static_cast<int64_t>(std::floor(nominal + offsetMs * kSr / 1000.0 + 0.5));
+  }
+};
+std::vector<Queued> kernelQueue(const std::vector<double>& stepAt, int32_t beats, const e::DrumSeqParams& p, const e::DrumSeqKit& kit,
+                                int32_t barInPhrase, e::DrumCarry& carry) {
+  const auto n = static_cast<int32_t>(stepAt.size()) - 1;
+  auto fig = std::make_unique<e::DrumFigure>();
+  fig->n = n;
+  const double t0 = stepAt.front(), t1 = stepAt.back();
+  for (int32_t k = 0; k < n; ++k) {
+    fig->phase[static_cast<size_t>(k)] = (stepAt[static_cast<size_t>(k)] - t0) / (t1 - t0);
+    fig->amp[static_cast<size_t>(k)] = 1.0f;
+  }
+  e::DrumFrame frame;
+  frame.beats = beats;
+  frame.groups = e::drumGroupsOf(p.groups, beats);
+  frame.barMs = (t1 - t0) / kSr * 1000.0;
+  auto bar = std::make_unique<e::DrumBar>();
+  e::drumBar(*fig, frame, p.pattern, kit.shape(), barInPhrase, carry, *bar);
+  std::vector<Queued> out;
+  for (int32_t i = 0; i < bar->count; ++i) {
+    const e::DrumEvent& ev = bar->events[static_cast<size_t>(i)];
+    const int16_t key = kit.keyOf(ev);
+    if (key < 0) continue;
+    out.push_back({static_cast<size_t>(std::clamp<int32_t>(ev.step >= 0 ? ev.step : ev.parentStep, 0, n - 1)),
+                   ev.step < 0 ? static_cast<double>(std::clamp(ev.parentFrac, 0.0f, 1.0f)) : 0.0, static_cast<double>(ev.offsetMs), key,
+                   std::clamp(ev.velocity, 0.0f, 1.0f)});
+  }
   return out;
 }
 
@@ -361,7 +426,7 @@ TEST_CASE("drum seq (DR.3): a param change (a mapped slot) lands at the next bar
   using M = e::DrumSeqStage::Mapping;
   // Density from slot 0 as a knob position (0 … 2), Feel from slot 1, Groups from slot 2
   const std::vector<M> map = {{e::DrumSeqParamId::Density, 0, 2.0f, 0.0f}, {e::DrumSeqParamId::Feel, 1, 6.0f, 0.0f},
-                              {e::DrumSeqParamId::Groups, 2, 9.0f, 0.0f}};
+                              {e::DrumSeqParamId::Groups, 2, 11.0f, 0.0f}};
   Harness h;
   h.params = {0.5f, 1.0f / 6.0f, 0.0f};
   e::DrumSeqStage base(p, map, im);
@@ -391,7 +456,10 @@ TEST_CASE("drum seq (DR.3): a param change (a mapped slot) lands at the next bar
   CHECK(e::drumGroupsOf(2, 8).count == 3);
   CHECK(e::drumGroupsOf(3, 7).size[0] == 3);
   e::setDrumSeqStageParam(g, e::DrumSeqParamId::Groups, 99.0f);
-  CHECK(g.groups == 9);
+  CHECK(g.groups == 11);  // (DR.6: 3+3+3 and 3+3+3+3 added)
+  CHECK(e::drumGroupsOf(10, 9).count == 3);
+  CHECK(e::drumGroupsOf(11, 12).count == 4);
+  CHECK(e::drumGroupsOf(11, 12).size[3] == 3);
 }
 
 namespace {
@@ -544,6 +612,289 @@ TEST_CASE("drum seq (DR.3): the cycle rule — tiled periods, a period of k bars
   CHECK(c.beats == 7);
   CHECK(e::drumFrameBeats(24) == 12);
   CHECK(e::drumFrameBeats(17) == 16);
+  // DR.6: which cycles are the straight fallback (played unwarped), compound bars, the 16-beat cap
+  e::drumCycleAt(im, nullptr, kBarTicks + 5, c);
+  CHECK(c.straight);
+  CHECK_FALSE(c.compound);
+  CHECK_FALSE(c.capped);
+  e::drumCycleAt(im, nullptr, 5 * kBarTicks + 100, c);
+  CHECK_FALSE(c.straight);
+  e::drumCycleAt(im, nullptr, 11 * kBarTicks + 100, c);
+  CHECK_FALSE(c.straight);
+  e::drumCycleAt(im, nullptr, 17 * kBarTicks, c);
+  CHECK(c.straight);
+  e::drumCycleAt(e::DrumSeqImage{}, &sm, 3 * bar78 + 7, c);  // 7/8: not compound
+  CHECK_FALSE(c.compound);
+  for (const auto& [num, den, compound, beats, capped] :
+       std::vector<std::tuple<int32_t, int32_t, bool, int32_t, bool>>{{6, 8, true, 6, false},   {9, 8, true, 9, false},
+                                                                      {12, 8, true, 12, false}, {3, 8, true, 3, false},
+                                                                      {6, 4, false, 6, false},  {4, 4, false, 4, false},
+                                                                      {17, 4, false, 16, true}, {19, 8, false, 16, true},
+                                                                      {32, 4, false, 16, false}, {24, 8, true, 12, false}}) {
+    CAPTURE(num);
+    CAPTURE(den);
+    const pq::TimeSigChange one[] = {{0, {num, den}}};
+    const pq::TimeSigMap m = pq::TimeSigMap::create(one).value();
+    e::drumCycleAt(e::DrumSeqImage{}, &m, 0, c);
+    CHECK(c.compound == compound);
+    CHECK(c.beats == beats);
+    CHECK(c.capped == capped);
+    CHECK(e::drumFrameBeatsCapped(num) == capped);
+    // Auto over that bar: threes when compound, lattice's twos (a three first when odd) otherwise
+    const e::DrumGroups g = e::drumGroupsOf(0, c.beats, c.compound);
+    if (compound) {
+      CHECK(g.count == c.beats / 3);
+      for (int32_t k = 0; k < g.count; ++k) CHECK(g.size[static_cast<size_t>(k)] == 3);
+    } else {
+      CHECK(g.size[0] == (c.beats % 2 == 0 ? 2 : 3));
+    }
+  }
+  // the played tick of a step: through the warp, or itself for the straight 16ths
+  {
+    const Mos mos(2, 1);
+    e::DrumCycleShape s;
+    e::drumCycleAt(*mos.image, nullptr, 0, s);
+    REQUIRE_FALSE(s.straight);
+    CHECK(e::drumStepTick(s, mos.view(), s.src[1]) == doctest::Approx(static_cast<double>(mos.dst[1])));
+    s.straight = true;
+    CHECK(e::drumStepTick(s, mos.view(), s.src[1]) == static_cast<double>(s.src[1]));
+  }
+}
+
+TEST_CASE("drum seq (DR.6): 6/8 plays in threes — the stage's bar is the kernel's on 3+3, not on 2+2+2") {
+  const e::DrumSeqParams p = plain();
+  const auto im = imageOf();
+  const pq::TimeSigChange ch[] = {{0, {6, 8}}};
+  Harness h;
+  h.sigs = pq::TimeSigMap::create(ch).value();
+  e::DrumSeqStage st(p, {}, im);
+  const int64_t bar68 = kBar * 6 / 8;
+  const std::vector<Hit> got = hits(h.run(st, {{0, gateOn(1)}}, {}, bar68 - 6000, 64));
+  std::vector<double> steps;  // 12 sixteenths
+  for (int k = 0; k <= 12; ++k) steps.push_back(static_cast<double>(k) * static_cast<double>(bar68) / 12.0);
+  auto oracle = [&](bool compound) {
+    auto fig = std::make_unique<e::DrumFigure>(e::drumStraightFigure(12));
+    e::DrumFrame frame;
+    frame.beats = 6;
+    frame.groups = e::autoDrumGroups(6, compound);
+    frame.barMs = static_cast<double>(bar68) / kSr * 1000.0;
+    auto bar = std::make_unique<e::DrumBar>();
+    e::DrumCarry carry;
+    e::drumBar(*fig, frame, p.pattern, im->kit.shape(), 0, carry, *bar);
+    std::vector<Hit> out;
+    for (int32_t i = 0; i < bar->count; ++i) {
+      const e::DrumEvent& ev = bar->events[static_cast<size_t>(i)];
+      const int16_t key = im->kit.keyOf(ev);
+      if (key < 0 || ev.step < 0) continue;
+      out.push_back({static_cast<int64_t>(std::floor(steps[static_cast<size_t>(ev.step)] + 0.5)), key, std::clamp(ev.velocity, 0.0f, 1.0f)});
+    }
+    std::sort(out.begin(), out.end());
+    return within(out, 0, bar68 - 6000);
+  };
+  std::vector<Hit> onSteps;
+  for (const Hit& x : got)
+    if (x.t % 6000 == 0) onSteps.push_back(x);
+  CHECK(onSteps == oracle(true));
+  CHECK(oracle(true) != oracle(false));  // (the grouping is audible: the test can tell them apart)
+  // two kicks: on the bar's 1 and on its second dotted beat
+  const int kick = im->kit.key[static_cast<size_t>(e::DrumRole::Kick)];
+  std::vector<int64_t> kicks;
+  for (const Hit& x : got)
+    if (x.key == kick) kicks.push_back(x.t);
+  CHECK(kicks == std::vector<int64_t>{0, bar68 / 2});
+}
+
+TEST_CASE("drum seq (DR.6): the Ride switch reads the Density knob — a hard gate plays busier on the Hat") {
+  const auto im = imageOf();
+  const int hat = im->kit.key[static_cast<size_t>(e::DrumRole::Hat)], ride = im->kit.key[static_cast<size_t>(e::DrumRole::Ride)];
+  const int bell = im->kit.key[static_cast<size_t>(e::DrumRole::Bell)];
+  auto count = [](const std::vector<Hit>& v, int key) { return std::count_if(v.begin(), v.end(), [&](const Hit& x) { return x.key == key; }); };
+  e::DrumSeqParams p = plain();
+  p.pattern.fill = 0.0f;
+  Harness h;
+  e::DrumSeqStage hard(p, {}, im);  // Density 1, a full-velocity note: × 1.27 — over the Ride's 1.1 as a product
+  const std::vector<Hit> a = hits(h.run(hard, {{0, gateOn(1, 1.0f)}}, {}, kBar - 6000, 64));
+  CHECK(count(a, hat) > 4);
+  CHECK(count(a, ride) + count(a, bell) == 0);
+  e::DrumSeqStage normal(p, {}, im);
+  const std::vector<Hit> b = hits(h.run(normal, {{0, gateOn(1)}}, {}, kBar - 6000, 64));
+  CHECK(a.size() > b.size());  // (busier all the same)
+  p.pattern.density = 1.2f;  // the knob over 1.1: the Ride, however softly the note is held
+  e::DrumSeqStage soft(p, {}, im);
+  const std::vector<Hit> c = hits(h.run(soft, {{0, gateOn(1, 0.3f)}}, {}, kBar - 6000, 64));
+  CHECK(count(c, ride) + count(c, bell) > 4);
+}
+
+TEST_CASE("drum seq (DR.6): a loop wrap keeps the phrase and what a bar tells the next — fills come in a loop shorter "
+          "than the Phrase, an early note sounds once; a locate still restarts") {
+  for (const bool human : {false, true}) {
+    CAPTURE(human);
+    e::DrumSeqParams p = human ? e::DrumSeqParams{} : plain();
+    p.pattern.phrase = 4;
+    p.pattern.fill = 2.0f;
+    p.pattern.feel = e::DrumFeel::Push;  // (anticipates: the crash on the last step is held through the next 1)
+    if (human) p.pattern.flam = 1.5f;
+    const auto im = imageOf();
+    for (const uint32_t block : {64u, 37u}) {  // (37: the wrap falls inside a block; 64: on a block's first frame)
+      CAPTURE(block);
+      e::DrumSeqStage st(p, {}, im);
+      Harness h;
+      Transport tr;  // a loop of 2 bars, 4 passes
+      for (int k = 1; k < 4; ++k) tr.wraps.push_back({2 * k * kBar, 0});
+      const auto out = h.run(st, {{0, gateOn(1)}}, tr, 8 * kBar - 9600, block);
+      CHECK(h.rtViolations == 0);
+      const std::vector<Hit> got = hits(out);
+      // the oracle: bars 0 … 7 of the phrase in a row (carry and all), bar b on song bar b % 2
+      std::vector<Hit> want;
+      e::DrumCarry carry;
+      int32_t fills = 0;
+      for (int32_t b = 0; b < 8; ++b) {
+        const e::DrumCarry before = carry;
+        const int64_t shift = (b - b % 2) * kBar;
+        for (Hit x : kernelBar(straightBar(h.tempo, b % 2), {}, 4, p, im->kit, b, carry, b == 0 ? 0 : INT64_MIN / 4, b == 0 ? kGrace : 0)) {
+          x.t += shift;
+          // what a bar plays after its own end is cut by the wrap at the loop's end (the queue restarts there)
+          if (b % 2 == 1 && x.t >= (b + 1) * kBar) continue;
+          want.push_back(x);
+        }
+        fills += carry.fill ? 1 : 0;
+        if (b % 4 == 0 && b > 0) CHECK(before.anticipated);  // the phrase's fill bar told this one to hold its 1
+      }
+      CHECK(fills == 4);  // Fill 2, Phrase 4: its half and its end, twice
+      want.erase(std::remove_if(want.begin(), want.end(), [](const Hit& x) { return x.t >= 8 * kBar - 9600; }), want.end());
+      std::sort(want.begin(), want.end());
+      CHECK(got == want);
+      // The crash: on the gate's 1 and then only where a fill anticipates it (the last step of bars 1, 3, 5, 7); a
+      // restart at every wrap would crash on every pass's 1 and never fill.
+      const int crash = im->kit.key[static_cast<size_t>(e::DrumRole::Crash)];
+      if (!human) {
+        std::vector<int64_t> crashes;
+        for (const Hit& x : got)
+          if (x.key == crash) crashes.push_back(x.t);
+        CHECK(crashes == std::vector<int64_t>{0, 2 * kBar - kSixteenth, 4 * kBar - kSixteenth, 6 * kBar - kSixteenth});
+      }
+    }
+    // a LOCATE to the same place is a new gate: the phrase starts again (its crash on the 1)
+    e::DrumSeqStage st(p, {}, im);
+    Harness h;
+    Transport tr;
+    tr.locates.push_back({2 * kBar, 0});
+    const std::vector<Hit> got = hits(h.run(st, {{0, gateOn(1)}}, tr, 3 * kBar - 9600, 64));
+    e::DrumSeqStage st2(p, {}, im);
+    Harness h2;
+    const std::vector<Hit> fresh = hits(h2.run(st2, {{0, gateOn(1)}}, {}, kBar - 9600, 64));
+    std::vector<Hit> after;
+    for (Hit x : within(got, 2 * kBar, 3 * kBar - 9600)) {
+      x.t -= 2 * kBar;
+      after.push_back(x);
+    }
+    CHECK(after == fresh);
+  }
+}
+
+TEST_CASE("drum seq (DR.6): a tempo edit re-times what is queued — the running bar and the bar built ahead; no early "
+          "note twice, no late one lost") {
+  e::DrumSeqParams p;  // humanise and flams on: events sit before and after their steps
+  p.pattern.humanise = 1.0f;
+  p.pattern.flam = 1.5f;
+  p.pattern.feel = e::DrumFeel::Tension;
+  p.pattern.fill = 0.0f;
+  const auto im = imageOf();
+  const pq::TempoPoint slowPts[] = {{0, 90.0}};
+  const pq::TempoMap slow = pq::TempoMap::create(slowPts).value();
+  const pq::TempoMap fast;  // 120
+  // the edit: in the middle of bar 0 (bar 1 not built yet), and 6.7 ms before bar 1 (built ahead, its early notes out)
+  for (const int64_t edit : {kBar / 2, kBar - 320}) {
+    CAPTURE(edit);
+    REQUIRE(edit % 64 == 0);
+    e::DrumSeqStage st(p, {}, im);
+    Harness h;
+    h.tempoAt.emplace(edit, slow);
+    const SampleTime posNew = Harness::remap(fast, slow, edit);  // the playhead's song sample under the new map
+    auto engineTime = [&](int64_t songSample) { return edit + (songSample - posNew); };
+    const int64_t end = engineTime(static_cast<int64_t>(slow.ticksToSamplesF(2 * kBarTicks, kSr))) - 9600;
+    const auto out = h.run(st, {{0, gateOn(1)}}, {}, end, 64);
+    CHECK(h.rtViolations == 0);
+    const std::vector<Hit> got = hits(out);
+    // the oracle
+    const bool ahead = edit > kBar - 5760 + 64;  // bar 1 was built (120 ms ahead) under the old map
+    std::vector<Hit> want;
+    int32_t earlySounded = 0, moved = 0;
+    e::DrumCarry carry;
+    const std::vector<Queued> bar0 = kernelQueue(straightBar(fast, 0), 4, p, im->kit, 0, carry);
+    for (const Queued& q : bar0) {
+      const int64_t old = std::max<int64_t>(q.at(straightBar(fast, 0)), 0);
+      if (old < edit) {
+        want.push_back({old, q.key, q.vel});  // sounded before the edit
+      } else {
+        want.push_back({engineTime(std::max<int64_t>(q.at(straightBar(slow, 0)), posNew)), q.key, q.vel});
+        ++moved;
+      }
+    }
+    if (ahead) {  // the same pattern it was built with (the old bar length), at the new times
+      for (const Queued& q : kernelQueue(straightBar(fast, 1), 4, p, im->kit, 1, carry)) {
+        const int64_t old = q.at(straightBar(fast, 1));
+        if (old < edit) {
+          want.push_back({old, q.key, q.vel});
+          ++earlySounded;
+        } else {
+          want.push_back({engineTime(std::max<int64_t>(q.at(straightBar(slow, 1)), posNew)), q.key, q.vel});
+        }
+      }
+      REQUIRE(earlySounded >= 1);  // (the case this is about: a note of bar 1 that sounded ahead of the line)
+    } else {  // built after the edit: on the new map (its bar is longer: the kernel thins by time)
+      for (const Hit& x : kernelBar(straightBar(slow, 1), {}, 4, p, im->kit, 1, carry, INT64_MIN / 4, 0))
+        want.push_back({engineTime(x.t), x.key, x.vel});
+    }
+    if (!ahead) REQUIRE(moved >= 4);  // (the rest of bar 0; just before the line little of it is left)
+    want.erase(std::remove_if(want.begin(), want.end(), [&](const Hit& x) { return x.t >= end; }), want.end());
+    std::sort(want.begin(), want.end());
+    CHECK(got == want);
+    CHECK(got.size() == want.size());  // every note once
+  }
+}
+
+TEST_CASE("drum seq (DR.6): a bar a section starts in the middle of plays straight 16ths UNWARPED; the section's own "
+          "bars play its steps through the warp") {
+  // a section from the middle of bar 0: half a bar in 4 steps, played L s s s at 5 : 1 : 1 : 1 (nodes on the / 8 grid)
+  pq::WarpPool pool;
+  const Ticks half = kBarTicks / 2;
+  const std::vector<pq::WarpNode> nodes = {{half / 4, half * 5 / 8}, {half / 2, half * 6 / 8}, {half * 3 / 4, half * 7 / 8}};
+  const pq::WarpCycleId cy = pool.addCycle(half, nodes);
+  const pq::WarpRange range = pool.addWarp(std::vector<pq::WarpPiece>{{cy, half, 8 * kBarTicks, half}});
+  auto im = imageOf();
+  e::DrumSeqSection sec;
+  sec.start = half;
+  sec.end = 8 * kBarTicks;
+  sec.period = half;
+  sec.n = 4;
+  sec.src = {0, half / 4, half / 2, half * 3 / 4};
+  sec.cls = {0, 1, 1, 1};
+  im->sections.push_back(sec);
+  const e::DrumSeqParams p = plain();
+  e::DrumSeqStage st(p, {}, im);
+  Harness h;
+  h.warp = pool.view(range);
+  REQUIRE(e::drumPlayedTick(h.warp, half + half / 4) == doctest::Approx(static_cast<double>(half + half * 5 / 8)));  // the warp is live in bar 0
+  const std::vector<Hit> got = hits(h.run(st, {{0, gateOn(1)}}, {}, 2 * kBar - 6000, 64));
+  // bar 0: the section does not hold its start — straight 16ths at their written places, also in its second half
+  // (through the warp the 16th at 9/16 of the bar would sound at 21/32: between the groove's nodes)
+  e::DrumCarry carry;
+  const std::vector<Hit> bar0 = kernelBar(straightBar(h.tempo, 0), {}, 4, p, im->kit, 0, carry, 0, kGrace);
+  CHECK(within(got, 0, kBar - 6000) == within(bar0, 0, kBar - 6000));
+  size_t secondHalf = 0;
+  for (const Hit& x : within(got, kBar / 2, kBar - 6000)) {
+    CHECK(x.t % kSixteenth == 0);
+    ++secondHalf;
+  }
+  CHECK(secondHalf >= 4);
+  // bar 1: the section's steps (its period tiled twice), played through the warp
+  std::vector<double> steps;
+  for (int r = 0; r < 2; ++r)
+    for (const int64_t eighths : {0, 5, 6, 7}) steps.push_back(static_cast<double>(kBar + r * kBar / 2 + eighths * kBar / 16));
+  steps.push_back(static_cast<double>(2 * kBar));
+  const std::vector<Hit> bar1 = kernelBar(steps, {0, 1, 1, 1, 0, 1, 1, 1}, 4, p, im->kit, 1, carry, 0, 0);
+  CHECK(within(got, kBar, 2 * kBar - 6000) == within(bar1, kBar, 2 * kBar - 6000));
 }
 
 TEST_CASE("drum seq (DR.3): no kit is silence; a role without a pad is dropped; Toms run high to low") {

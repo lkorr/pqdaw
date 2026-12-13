@@ -20,7 +20,8 @@
 // NoteStageBlock::clock describes the block as segments of block frames: a Song segment plays song samples
 // [pos, pos + len) at frames [frame, frame + len) (the timeline's TransportRuns); a Free segment is transport
 // stopped or counting in. A loop wrap or a locate shows as a Song segment whose pos does not continue the previous
-// one (unless StageClock::remapped: a tempo edit, AP.8a); a stop as Song → Free. Stages see positions only through this struct (and the tempo map it names), so the
+// one (unless StageClock::remapped: a tempo edit, AP.8a; a wrap's segment says so: ClockSegment::wrap, DR.6); a stop
+// as Song → Free. Stages see positions only through this struct (and the tempo map it names), so the
 // same stage runs offline over a clip's notes with segments the caller makes up (AP.7: preview == playback).
 // GR.10: StageClock::warp is the slot's groove region warp R (the timeline track's note warp, timeline.h "Region
 // warp"): a stage that grids on song ticks makes its grid on WRITTEN ticks and plays a written tick u at song tick R(u)
@@ -63,6 +64,7 @@ struct ClockSegment {
   uint32_t frame = 0, len = 0;  // block frames [frame, frame + len)
   bool song = false;            // the transport plays song samples [pos, pos + len) there
   SampleTime pos = 0;           // Song: the song sample at `frame`
+  bool wrap = false;            // DR.6: Song: `pos` is the loop start right after a loop wrap (TransportRun::wrap)
 };
 
 struct StageClock {

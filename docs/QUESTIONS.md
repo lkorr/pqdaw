@@ -5130,3 +5130,34 @@ Context: playing, the view follows the stage (its bar of the phrase, the lit ste
 names (bar 1 at first; a click steps through the phrase) at the song position's groove section, for a gate of velocity
 100 (the knob's Density). The live gate's velocity is not shown in the view (a softer held note plays sparser than drawn).
 Choice: as described. Option: carry the gate velocity in the stage's status and draw the bar at it.
+
+## Q?-DR.6-a · Drum Sequencer: which inner boundaries fill above Fill 1
+Context: the audit's item 4 says "the inner (half-phrase, Phrase ≥ 4) fill"; the kernel filled the phrase's half AND its
+quarters (lattice `phraseBounds` levels 1 – 2, the DR plan's wording). DR.6 changed only the length (1.2 × (Fill − 1)
+beats, nothing at Fill 1) and kept both levels: Phrase 8 at Fill 2 fills every second bar.
+Options: (a) halves and quarters; (b) the half only (`kInnerFillMaxLevel` 1).
+Choice: (a), as it was.
+
+## Q?-DR.6-b · Drum Sequencer: Subdivide 1 splits only half the long steps on a phrase's first bar
+Context: item 5's rule, share = Subdivide × (0.5 + 0.5 · vf) with vf = 0 on bar 1 of the phrase: at the knob's maximum
+the first bar splits half of the long steps, a one-bar Phrase never more than half; every long step splits only on the
+last bar of a phrase part. (Each step has one seeded number, so the split steps of an early bar are a subset of a later
+bar's: they grow, none comes and goes.)
+Options: (a) the rule as given; (b) a knob range 0 … 2 so the top always splits everything.
+Choice: (a).
+
+## Q?-DR.6-c · Drum Sequencer: what a loop wrap keeps, and what it cuts
+Context: a wrap now continues the phrase (`TransportRun::wrap` → `ClockSegment::wrap`). Rules chosen where the plan is
+silent: a loop that ends on a bar line (± 2 ms) hands the bar's carry on (fill → landing crash, anticipated crash → tied
+1); a loop that ends in the middle of a bar starts the next bar of the phrase with nothing carried; notes a bar would
+play after the loop's end (late flams, humanise) are cut at the wrap, as the timeline cuts its own notes; a locate, Play
+or stop still restarts the phrase. Supersedes Q?-DR.3-c's "still played through the track's warp" for the straight
+fallback (now unwarped), Q?-DR.3-e (Toms are in pad order) and takes Q?-DR.4-a's option (c) (a tagged pad keeps its role).
+Choice: as described.
+
+## Q?-DR.6-d · Drum Sequencer panel: controls left, pattern view right (844 × 176)
+Context: the 300-unit panel was cut off at the Device view's default height. Shrinking the view under the controls left
+it ~58 units for up to 13 rows, so the view moved beside them at full height: the knob row, then Feel / Linear /
+Phrase / Groups, then L steps / s steps / Seed. Wider (560 → 844), no control removed.
+Options: (a) this; (b) keep 560 wide with a foldable setup row and a short view.
+Choice: (a).

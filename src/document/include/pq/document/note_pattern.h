@@ -50,7 +50,7 @@ NotePattern notePattern(const Project& p, DeviceId device, std::span<const NoteP
 // DR.4 (docs/plans/DR.md "DR.4"): ONE BAR of a Drum Sequencer for its panel's pattern view — what the stage plays in
 // bar `barInPhrase` of a phrase at song tick `at` (its bar's cycle: the track's groove section there), under a gate of
 // velocity `gateVelocity` (0 … 1), at `bpm`. Computed by the stage's own functions run offline (pq/engine/drum_seq.h
-// drumCycleAt, drumPlayedTick, drumSeqBar → the kernel's drumBar; the bars of the phrase before it are run too, for
+// drumCycleAt, drumStepTick, drumSeqBar → the kernel's drumBar; the bars of the phrase before it are run too, for
 // what one bar tells the next): nothing re-implemented. Rows = the roles that have a pad in the kit after the device
 // (drum_kit.h drumSeqImage), top to bottom Crash, Ride, Bell, Open, Hat, Shaker, Perc 2, Perc 1, the Toms (highest
 // first), Snare, Kick. Not RT code; the caller caches it. (src/document/src/drum_pattern_view.cpp)
@@ -73,6 +73,7 @@ struct DrumPattern {
   std::vector<uint8_t> cls;   // per step: 0 = long / the only class, 1 = short
   std::vector<DrumPatternRow> rows;
   int32_t beats = 4;          // beats of the cycle
+  bool beatsCapped = false;   // the bar has more beats than the kernel reads (> 16): `figure` says so
   int32_t phrase = 4, bar = 0;  // the phrase's bars and the bar shown (0-based, < phrase)
   bool fill = false;          // the bar ends in a fill
   float fillFrom = -1.0f;     // where its first fill note sits (−1: none)

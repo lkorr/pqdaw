@@ -141,8 +141,21 @@ GrooveFigure grooveFigure(const Groove& in, Ticks bar) {
     f.src[k + 1] = nodes[k].src;
     f.dst[k + 1] = nodes[k].dst;
   }
-  if (g.mos.on())
-    for (int32_t k = 0; k < f.n; ++k) f.cls[static_cast<std::size_t>(k)] = isLarge(g.mos, f.n, k) ? 0 : 1;
+  // The classes as the steps SOUND, from what the generator makes (hand offsets do not re-class a step). The one
+  // place that decides (the Drum Sequencer's image copies them: drum_kit.cpp).
+  if (g.mos.on() && g.hardness != 0.0f) {
+    // the MOS word; left of centre (h < 0) its "L" steps are the short ones
+    const bool lIsLong = g.hardness > 0.0f;
+    for (int32_t k = 0; k < f.n; ++k) f.cls[static_cast<std::size_t>(k)] = isLarge(g.mos, f.n, k) == lIsLong ? 0 : 1;
+  } else if (g.swing != 0.0f) {
+    // pairs: swing > 0 makes each pair's first step the long one (1L 1s per pair), swing < 0 its second; an odd
+    // last step has no partner and keeps its length: class 0
+    const bool firstIsLong = g.swing > 0.0f;
+    for (int32_t k = 0; k < f.n; ++k) {
+      const bool paired = (k | 1) < f.n;
+      f.cls[static_cast<std::size_t>(k)] = paired && ((k % 2 == 0) != firstIsLong) ? 1 : 0;
+    }
+  }
   return f;
 }
 

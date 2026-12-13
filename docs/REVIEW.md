@@ -3984,3 +3984,17 @@ Per display (how it was drawn → what was wrong → what changed):
   phrase fill) wanted; Groups as a preset list (Q?-DR.3-a); the gate-velocity scaling (Q?-DR.3-b).
 - Also: the roll's grid chip and the hardness status line now name the family that sounds ("8 · 5L 3s" left of centre;
   the MOS list keeps the stored key).
+
+## DR.6 · Drum Sequencer audit fixes (2026-12-13) 👁
+- **Panel** (goldens `drumseq-panel-default`, `-playing`, `-nokit`, `-2x` re-recorded): now 844 × 176 so all of it shows
+  at the Device view's default height — left, the row of seven knobs, under it Feel / Linear / Phrase / Groups, then
+  L steps / s steps / Seed; right, the pattern view over the whole height. Groups has 3+3+3 and
+  3+3+3+3; Auto groups 6/8, 9/8, 12/8 in threes. A bar of more than 16 beats says so in the view's top line. Help lines
+  say where a knob does nothing (Ghosts / Open in Even, Subdivide on an even grid, s steps without two step lengths,
+  Flam with Linear).
+- **To hear / try**: loop 2 bars with Phrase 4 (the fill now comes every second pass, the crash only after it); Fill
+  just above 1 (a short half-phrase fill grows in; at 1 there is one fill per phrase); a hard note at Density 1 (busier,
+  still on the Hat); Subdivide 0 at a slow tempo (no soft in-between hats); a kit without a Snare (fills on the Toms)
+  and with neither (no fill, the groove plays through); drag the tempo while it plays (nothing doubles or drops);
+  drop a sample on a tagged pad (the role stays).
+- **Not checked**: by ear, or in the live app — tests only (the panel through the real window dispatch).

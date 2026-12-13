@@ -343,11 +343,16 @@ void Timeline::startCountIn(Ticks tick, uint32_t bars) noexcept {  // RT-safe
 }
 
 void Timeline::pushRun(uint32_t frame, uint32_t len, SampleTime pos, TransportRun::Kind kind) noexcept {  // RT-safe
+  bool wrap = false;
+  if (kind == TransportRun::Song) {  // DR.6: the first Song run after a loop wrap (a locate / Play resets the count)
+    wrap = loopWrapsInRun_ != 0 && loopWrapsInRun_ != wrapsInRuns_;
+    wrapsInRuns_ = loopWrapsInRun_;
+  }
   if (numRuns_ == kMaxRuns) {
     ++stats_.droppedRuns;
     return;
   }
-  runs_[numRuns_++] = TransportRun{frame, len, pos, kind};
+  runs_[numRuns_++] = TransportRun{frame, len, pos, kind, wrap};
 }
 
 void Timeline::drainCommands() noexcept {  // RT-safe

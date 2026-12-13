@@ -253,11 +253,14 @@ struct RecordWindow {
 // T6.6: what the transport played in one process() call, as runs of consecutive samples (the metronome reads them,
 // pq/engine/metronome.h). A Song run plays song samples [pos, pos + len) at block frames [frame, frame + len) (a loop
 // wrap starts a new run); a CountIn run counts in frames [pos, pos + len) of the count-in at those block frames.
+// DR.6: `wrap` marks the Song run that starts at the loop start right after a loop wrap (in the same block or the
+// next one) — what tells a wrap from a locate.
 struct TransportRun {
   enum Kind : uint8_t { Song, CountIn };
   uint32_t frame = 0, len = 0;
   SampleTime pos = 0;
   Kind kind = Song;
+  bool wrap = false;
 };
 
 // T6.6: the count-in in progress (Timeline::countIn): `frames` long, `beats` clicks, beat k at frame
@@ -698,6 +701,7 @@ private:
   // decides the same way every time.
   uint64_t playbackPass_ = 0;
   uint64_t loopWrapsInRun_ = 0;  // M6 review M1: loop wraps since the playback started (Play, Continue, a locate)
+  uint64_t wrapsInRuns_ = 0;     // DR.6: loopWrapsInRun_ as of the last Song run pushed (TransportRun::wrap)
   // A note's off tick: at least one sample after its on sample (M3 review L4: a note shorter than a sample rounded its
   // off onto its on sample and never sounded).
   Ticks offTick(Ticks on, Ticks off) const noexcept;

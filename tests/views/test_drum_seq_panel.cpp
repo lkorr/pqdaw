@@ -280,7 +280,7 @@ TEST_CASE("drum seq panel (DR.4): the pattern is the stage's bar — rows = the 
   for (const doc::DrumPatternRow& r : p.rows) names.push_back(r.name);
   CHECK(names == std::vector<std::string>{"Crash", "Open", "Hat", "Tom 1", "Tom 2", "Tom 3", "Snare", "Kick"});
   CHECK(p.rows.back().key == 36);
-  CHECK(p.rows[3].key == 42);  // the highest Tom pad first
+  CHECK(p.rows[3].key == 40);  // the FIRST Tom pad is the highest tom (DR.6: pad order, not the highest key)
   REQUIRE(p.steps.size() == 16);  // no groove section: straight 16ths
   for (size_t k = 0; k < 16; ++k) CHECK(p.steps[k] == doctest::Approx(static_cast<double>(k) / 16.0));
   CHECK(p.beats == 4);
@@ -513,4 +513,108 @@ TEST_CASE("drum seq panel (DR.4, real dispatch): a Density knob drag changes the
   u.d.step();
   CHECK(valueOf(u.ctx, u.pr.seq, "linear") == doctest::Approx(1.0));
   CHECK(u.history() == h0 + 2);
+}
+
+// ---- DR.6 ---------------------------------------------------------------------------------------------------------------
+
+TEST_CASE("drum seq panel (DR.6): the whole panel shows at the Device view's default height — nothing is cut off") {
+  Ui u;
+  // the default detail height, held (no auto fit: the Drum Sampler beside it must not be what makes room)
+  ViewPrefs prefs = u.ctx.viewPrefs();
+  prefs.deviceViewHeight = kDetailHeight;
+  u.ctx.setViewPrefs(prefs);
+  Splitter& body = dynamic_cast<Splitter&>(*u.d.find("main/body"));
+  body.setPosition(kDetailHeight);
+  u.d.tree().layoutNow();
+  u.d.step();
+  u.d.step();
+  REQUIRE(body.position() == doctest::Approx(kDetailHeight));
+  DeviceChainView* v = findDeviceChain(*u.shell);
+  REQUIRE(v != nullptr);
+  const IRect vp = v->chainViewport();
+  panel::BlockFrame* frame = v->panelOf(u.pr.seq);
+  REQUIRE(frame != nullptr);
+  const IRect fr = frame->rect();
+  MESSAGE("Device view at " << kDetailHeight << ": chain viewport y " << vp.y << " h " << vp.h << "; Drum Sequencer frame y " << fr.y
+          << " h " << fr.h << " (natural " << frame->logicalHeight() << ")");
+  CHECK(u.host().transform().scale == doctest::Approx(u.d.tree().scale()).epsilon(1e-3));  // at 1:1
+  // the frame's own height (title + panel) fits the viewport: no vertical scroll is needed for it
+  CHECK(frame->logicalHeight() * u.d.tree().scale() <= static_cast<float>(vp.h));
+  // every element of the panel — the pattern view, the setup rows — lies inside the visible chain
+  panel::GroupPanelFace& face = u.face();
+  REQUIRE(face.elementCount() >= 14);
+  for (size_t i = 0; i < face.elementCount(); ++i) {
+    const Rect r = face.element(i).rect();
+    const Vec2 top = u.host().transform().map({r.x0, r.y0}), bottom = u.host().transform().map({r.x1, r.y1});
+    CAPTURE(face.element(i).desc().kind);
+    CHECK(top.y >= static_cast<float>(vp.y));
+    CHECK(bottom.y <= static_cast<float>(vp.y + vp.h));
+  }
+  // the document's panel: 32 units of frame (title, padding) + the panel fit the 210 the default height leaves; every
+  // control is still there
+  const doc::Panel p = doc::noteDevicePanel(*doc::findDevice(*u.ctx.doc(), u.pr.seq).device);
+  CHECK(p.height <= 178.0f);
+  for (const char* name : {"feel", "density", "ghosts", "open", "subdivide", "fill", "flam", "humanise", "phrase", "groups", "laneL",
+                           "laneS", "linear", "seed"}) {
+    bool found = false;
+    for (const doc::PanelElement& e : p.elements) {
+      const doc::Binding* b = e.binding();
+      if (b == nullptr || b->name != name) continue;
+      found = true;
+      CHECK(e.y >= 0.0f);
+      CHECK(e.y + e.h <= p.height);
+      CHECK(e.x + e.w <= p.width);
+    }
+    CHECK_MESSAGE(found, name);
+  }
+  for (const doc::PanelElement& e : p.elements)
+    if (e.kind == "drumpattern") {
+      CHECK(e.y + e.h <= p.height);
+      CHECK(e.h >= 150.0f);  // (not shrunk to a strip: it moved beside the controls)
+    }
+}
+
+TEST_CASE("drum seq panel (DR.6): a bar of more than 16 beats says so; 6/8 groups in threes; the help says where a "
+          "knob does nothing") {
+  FakeTransport port;
+  ViewContext ctx{port};
+  const Project pr = makeProject(ctx);
+  doc::DrumPattern p = doc::drumPattern(*ctx.doc(), pr.seq, 0, 0);
+  CHECK_FALSE(p.beatsCapped);
+  CHECK(p.figure == "16 steps");
+  // 17/4: the kernel reads 16 beats — the view's figure line says it (it was capped silently)
+  REQUIRE(ctx.store().dispatch(doc::SetTimeSignatures{{{0, {17, 4}}}}).ok());
+  p = doc::drumPattern(*ctx.doc(), pr.seq, 0, 0);
+  CHECK(p.beatsCapped);
+  CHECK(p.beats == 16);
+  CHECK(p.figure.find("more than 16 beats") != std::string::npos);
+  // 6/8: six beats in two groups of three — two kicks, on the 1 and on the second dotted beat
+  REQUIRE(ctx.store().dispatch(doc::SetTimeSignatures{{{0, {6, 8}}}}).ok());
+  p = doc::drumPattern(*ctx.doc(), pr.seq, 0, 1);  // (bar 2 of the phrase: no crash kick)
+  CHECK_FALSE(p.beatsCapped);
+  CHECK(p.beats == 6);
+  REQUIRE(p.steps.size() == 12);
+  std::vector<int32_t> kicks;
+  for (const doc::DrumPatternRow& r : p.rows)
+    if (r.name == "Kick")
+      for (const doc::DrumPatternHit& h : r.hits) kicks.push_back(h.step);
+  std::sort(kicks.begin(), kicks.end());
+  CHECK(kicks == std::vector<int32_t>{0, 6});
+  // the Groups menu offers the compound groupings
+  CHECK(spec("groups").choices.size() == 12);
+  CHECK(spec("groups").choices[10] == "3+3+3");
+  CHECK(spec("groups").choices[11] == "3+3+3+3");
+  // help: where a control has no effect (what the info view shows for it)
+  const doc::Panel panel = doc::noteDevicePanel(*doc::findDevice(*ctx.doc(), pr.seq).device);
+  auto help = [&](std::string_view name) {
+    for (const doc::PanelElement& e : panel.elements)
+      if (const doc::Binding* b = e.binding(); b != nullptr && b->name == name) return std::string(e.text("help", ""));
+    return std::string();
+  };
+  CHECK(help("ghosts").find("Even") != std::string::npos);
+  CHECK(help("open").find("Even") != std::string::npos);
+  CHECK(help("subdivide").find("even grid") != std::string::npos);
+  CHECK(help("laneS").find("two step lengths") != std::string::npos);
+  CHECK(help("flam").find("Linear") != std::string::npos);
+  CHECK(help("density").find("knob") != std::string::npos);
 }

@@ -263,14 +263,46 @@ TEST_CASE("groove: figure and MOS list") {
     CHECK(f.dst[k + 1] == nodes[k].dst);
   }
   CHECK(f.src[8] == 0);  // past n: zero
-  // Rotation rotates the classes; a plain / swing-only groove has one class; the period is the groove's, not the bar's.
+  // Rotation rotates the classes; a plain groove has one class; the period is the groove's, not the bar's.
   const GrooveFigure fr = grooveFigure(grooveSetRotation(g, 1), bar);
   CHECK(std::vector<uint8_t>(fr.cls.begin(), fr.cls.begin() + 8) == std::vector<uint8_t>{1, 1, 0, 1, 1, 0, 1, 0});
-  const GrooveFigure fs = grooveFigure(grooveSwing(grooveDivide(kPpq, 4), 0.3), bar);
-  CHECK(fs.n == 4);
-  CHECK(fs.period == kPpq);
-  CHECK(std::all_of(fs.cls.begin(), fs.cls.end(), [](uint8_t c) { return c == 0; }));
+  auto classes = [](const GrooveFigure& x) { return std::vector<uint8_t>(x.cls.begin(), x.cls.begin() + x.n); };
+  const GrooveFigure plain = grooveFigure(grooveDivide(kPpq, 4), bar);
+  CHECK(plain.n == 4);
+  CHECK(plain.period == kPpq);
+  CHECK(classes(plain) == std::vector<uint8_t>{0, 0, 0, 0});
   CHECK(grooveFigure(grooveDivide(bar, 64), bar).n == kMaxFigure);
+
+  // DR.6: the classes are how the steps SOUND (from the generator), not the MOS key.
+  // (1) left of centre the word's "L" steps are the short ones: 3L 5s at h < 0 is classed as the 5L 3s it plays
+  const GrooveFigure fl = grooveFigure(mos(bar, 3, 5, -1.0 / 3.0), bar);
+  CHECK(classes(fl) == std::vector<uint8_t>{1, 0, 0, 1, 0, 0, 1, 0});
+  for (int k = 0; k < 8; ++k) {  // class 0 really is the longer step
+    const Ticks len = (k + 1 < 8 ? fl.dst[std::size_t(k) + 1] : bar) - fl.dst[std::size_t(k)];
+    CHECK((len > bar / 8) == (fl.cls[std::size_t(k)] == 0));
+  }
+  // (2) also when nL == nS (4L 4s: the counts say nothing, the sign of the hardness does)
+  const GrooveFigure even44 = grooveFigure(mos(bar, 4, 4, 0.5), bar), odd44 = grooveFigure(mos(bar, 4, 4, -0.5), bar);
+  CHECK(classes(even44) == std::vector<uint8_t>{0, 1, 0, 1, 0, 1, 0, 1});
+  CHECK(classes(odd44) == std::vector<uint8_t>{1, 0, 1, 0, 1, 0, 1, 0});
+  CHECK(odd44.dst[1] < bar / 8);  // (its first step IS the short one)
+  // (3) a MOS at hardness 0 plays equal steps: one class
+  CHECK(classes(grooveFigure(mos(bar, 3, 5, 0.0), bar)) == std::vector<uint8_t>(8, 0));
+  // (4) swing alone is 1L 1s per pair: swung 8ths are the SAME figure as 4L 4s at that ratio — steps and classes
+  for (const double s : {0.5, -0.5, 0.25}) {
+    CAPTURE(s);
+    const GrooveFigure swung = grooveFigure(grooveSwing(grooveDivide(bar, 8), s), bar);
+    const GrooveFigure asMos = grooveFigure(mos(bar, 4, 4, s), bar);
+    CHECK(classes(swung) == classes(asMos));
+    for (int k = 0; k < 8; ++k) CHECK(swung.dst[std::size_t(k)] == asMos.dst[std::size_t(k)]);
+    CHECK(swung.cls[0] == (s > 0 ? 0 : 1));
+  }
+  //     an odd last step has no partner and keeps its length: class 0
+  CHECK(classes(grooveFigure(grooveSwing(grooveDivide(bar, 5), 0.5), bar)) == std::vector<uint8_t>{0, 1, 0, 1, 0});
+  CHECK(classes(grooveFigure(grooveSwing(grooveDivide(bar, 5), -0.5), bar)) == std::vector<uint8_t>{1, 0, 1, 0, 0});
+  // (5) a MOS with hardness and swing: the MOS word classes it; hand offsets do not re-class
+  CHECK(classes(grooveFigure(grooveSwing(g, 0.2), bar)) == classes(f));
+  CHECK(classes(grooveFigure(grooveSetNode(g, 0, f.dst[1] - 40), bar)) == classes(f));
 
   CHECK(grooveMosList(1).empty());
   CHECK(grooveMosList(2) == std::vector<GrooveMos>{{1, 1, 0}});
