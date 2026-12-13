@@ -201,7 +201,8 @@ Controls::Controls(ControlsHost& host, bool wide) : host_(host), wide_(wide) {
   ds.dragPixels = 400.0;
   ds.decimals = 0;
   divisions_ = &r1.add<DragBox>("divisions", ds);
-  divisions_->setWidth(Length::flex(1));
+  // The roll's narrow column: "÷64" fits 26 px, which leaves the amount beside it room for "100%" (flex halves cut it).
+  divisions_->setWidth(wide_ ? Length::flex(1) : Length::fixed(26));
   divisions_->formatter = [](double v) { return "\xC3\xB7" + std::to_string(std::lround(v)); };
   divisions_->setSpec(ds);
   divisions_->setInfo("Groove Divisions",
