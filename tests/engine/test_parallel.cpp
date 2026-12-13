@@ -24,12 +24,15 @@
 #include "pq/core/rt_scope.h"
 #include "pq/core/epoch_reclaimer.h"
 #include "pq/core/tap_ring.h"
+#include "pq/core/time_warp.h"
 #include "pq/dsp/convolve.h"
 #include "pq/dsp/sample_slot.h"
 #include "pq/engine/audio_workers.h"
 #include "pq/engine/block_adapter.h"
+#include "pq/engine/drum_seq.h"
 #include "pq/engine/latency_plan.h"
 #include "pq/engine/note_list.h"
+#include "pq/engine/note_stage.h"
 #include "pq/engine/parallel_gate.h"
 #include "pq/engine/project_compile.h"
 #include "pq/engine/project_program.h"
@@ -1249,6 +1252,164 @@ TEST_CASE("DR.1 oracle: two drum kits (every voice runs every pad, a busy patter
   const Result ref = oracle([](eng::AudioWorkers* w) { return drumKitScenario(w, true); });
   const Result open = drumKitScenario(nullptr, false);
   CHECK_FALSE(sameBits(ref.out, open.out));  // the choke groups cut something
+}
+
+// DR.3: Drum Sequencer stages on the pool. Two instrument tracks whose event sources each run a note-stage chain with
+// a DrumSeqStage (as Engine::onSlot runs a slot's chain: on the worker that runs the unit) — a held gate note, the
+// bar's pattern built by drumBar on that worker at every bar (≈ 45 KiB of its stack), played on the kit's keys. Each
+// stage's state is its own; what they share is read-only during a block: one DrumSeqImage (the figure of a 3L 5s
+// section, the kit), the tempo map, a region warp's pool. Track A plays straight 16ths, track B the section through
+// the warp. Bit for bit at every thread count, RtScope on every block.
+struct DrumSeqSource {
+  eng::NoteStageChain chain{512};
+  const pq::TempoMap* tempo = nullptr;
+  pq::TimeWarp warp;
+  int64_t gateOn = 0, gateOff = 0;
+  static void produce(void* self, int64_t t, uint32_t frames, eng::EventBuffer& out) noexcept {  // RT-safe
+    auto& s = *static_cast<DrumSeqSource*>(self);
+    s.chain.input().clear();
+    if (s.gateOn >= t && s.gateOn < t + frames) s.chain.input().push(eng::noteOn(static_cast<uint32_t>(s.gateOn - t), 7, 261.6f, 0.9f));
+    if (s.gateOff >= t && s.gateOff < t + frames) s.chain.input().push(eng::noteOff(static_cast<uint32_t>(s.gateOff - t), 7));
+    const eng::ClockSegment seg{0, frames, true, t};  // the song plays from engine time 0
+    eng::NoteStageBlock b;
+    b.time = t;
+    b.frames = frames;
+    b.clock.tempo = s.tempo;
+    b.clock.sampleRate = kSr;
+    b.clock.bpm = 300.0;
+    b.clock.segments = &seg;
+    b.clock.numSegments = 1;
+    b.clock.warp = s.warp;
+    (void)s.chain.run(b, out);
+  }
+};
+
+Result drumSeqScenario(eng::AudioWorkers* w, uint64_t* barsBuilt = nullptr) {
+  const char* text = R"(
+patch KitA {
+  out out : audio global stereo
+  g = gate_to_real(voice.gate) * voice.velocity
+  k = voice.key
+  kick = sine(phasor(60)) * gate_to_real(k == 36)
+  snare = sine(phasor(190)) * gate_to_real(k == 37)
+  hat = sine(phasor(4100)) * gate_to_real(k == 38)
+  open = sine(phasor(3300)) * gate_to_real(k == 39)
+  tom = sine(phasor(120)) * gate_to_real(k == 40)
+  crash = sine(phasor(700)) * gate_to_real(k == 41)
+  out = pack(voice_sum((kick + hat + tom) * g), voice_sum((snare + open + crash) * g))
+}
+patch M {
+  in in : audio global stereo
+  out out : audio global stereo
+  out = in
+}
+)";
+  auto pr = graph::parseDetailed(text, "drumseq.pqp");
+  REQUIRE_MESSAGE(pr.ok(), (pr.diagnostics.empty() ? std::string() : pr.diagnostics.front().message));
+  std::vector<std::unique_ptr<graph::Patch>> patches;
+  for (graph::Patch& p : pr.file.patches) patches.push_back(std::make_unique<graph::Patch>(std::move(p)));
+  graph::PatchLibrary lib;
+  graph::ProjectGraph g;
+  g.library = &lib;
+  g.tracks.push_back({1, "KitA", patches[0].get(), graph::TrackRole::Instrument, 0});
+  g.tracks.push_back({2, "KitB", patches[0].get(), graph::TrackRole::Instrument, 1});
+  g.tracks.push_back({3, "M", patches[1].get(), graph::TrackRole::Master, graph::kNone});
+  for (uint32_t k = 0; k < 2; ++k) g.wires.push_back({{k, "out"}, {2, "in"}, graph::WireKind::Audio});
+  g.output = {2, "out"};
+  eng::ProjectCompiler compiler(compileOptions(-90.0f));
+  auto b = compiler.build(g);
+  REQUIRE_MESSAGE(b.ok(), (b.ok() ? "" : b.error().message));
+  // The shared read-only data: 300 BPM (a bar is 38400 samples), a 3L 5s section played at L : s = 2 : 1, the kit.
+  const pq::TempoPoint tp[] = {{0, 300.0}};
+  const pq::TempoMap tempo = pq::TempoMap::create(tp).value();
+  const pq::Ticks bar = pq::kTicksPerWhole;
+  auto image = std::make_shared<eng::DrumSeqImage>();
+  for (int r = 0; r <= static_cast<int>(eng::DrumRole::OpenHat); ++r) image->kit.key[static_cast<size_t>(r)] = static_cast<int16_t>(36 + r);
+  image->kit.key[static_cast<size_t>(eng::DrumRole::Crash)] = 41;
+  image->kit.toms = 1;
+  image->kit.tomKey[0] = 40;
+  auto straight = std::make_shared<eng::DrumSeqImage>(*image);  // track A: the kit, no section
+  eng::DrumSeqSection sec;
+  sec.start = 0;
+  sec.end = 64 * bar;
+  sec.period = bar;
+  sec.n = 8;
+  const uint8_t cls[8] = {0, 1, 1, 0, 1, 1, 0, 1};
+  std::vector<pq::WarpNode> nodes;
+  pq::Ticks at = 0;
+  for (int k = 0; k < 8; ++k) {
+    sec.src[static_cast<size_t>(k)] = k * bar / 8;
+    sec.cls[static_cast<size_t>(k)] = cls[k];
+    if (k > 0) nodes.push_back({sec.src[static_cast<size_t>(k)], at});
+    at += (cls[k] == 0 ? 2 : 1) * (bar / 11);
+  }
+  image->sections.push_back(sec);
+  pq::WarpPool pool;
+  const pq::WarpRange range = pool.addWarp(std::vector<pq::WarpPiece>{{pool.addCycle(bar, nodes), 0, 64 * bar, 0}});
+  DrumSeqSource a, bsrc;
+  eng::DrumSeqParams pa, pb;
+  pa.pattern.phrase = 2;  // (a fill and a crash inside the render)
+  pb.pattern.phrase = 1;
+  pb.pattern.feel = eng::DrumFeel::Push;
+  pb.pattern.density = 1.6f;
+  pb.pattern.seed = 11;
+  auto sa = std::make_unique<eng::DrumSeqStage>(pa, std::vector<eng::DrumSeqStage::Mapping>{}, straight);
+  auto sb = std::make_unique<eng::DrumSeqStage>(pb, std::vector<eng::DrumSeqStage::Mapping>{}, image);
+  eng::DrumSeqStage* stages[2] = {sa.get(), sb.get()};
+  REQUIRE(a.chain.add(std::move(sa)));
+  REQUIRE(bsrc.chain.add(std::move(sb)));
+  a.tempo = bsrc.tempo = &tempo;
+  bsrc.warp = pool.view(range);
+  a.gateOn = 100;  // mid-step: the rest of bar 0
+  a.gateOff = 95000;
+  bsrc.gateOn = 0;
+  bsrc.gateOff = 90000;
+  eng::ProjectConfig pc;
+  pc.sampleRate = kSr;
+  pc.maxBlockFrames = kBlock;
+  pc.numOut = 2;
+  pc.parallelMinMicros = 0;
+  pc.eventSources.push_back({&DrumSeqSource::produce, &a});
+  pc.eventSources.push_back({&DrumSeqSource::produce, &bsrc});
+  auto prog = eng::ProjectProgram::create(pc, b.value().layout);
+  REQUIRE_MESSAGE(prog.ok(), (prog.ok() ? "" : prog.error().message));
+  eng::ProjectProgram& program = **prog;
+  program.setWorkers(w);
+  for (uint32_t u = 0; u < b.value().images.size(); ++u) REQUIRE(program.publish(u, std::move(b.value().images[u])).ok());
+  Result out;
+  std::vector<float> l(kBlock), r(kBlock);
+  float* outs[2] = {l.data(), r.data()};
+  constexpr uint32_t kBlocks = 1700;  // 2.8 bars: the gates end, the tails
+  for (uint32_t k = 0; k < kBlocks; ++k) {
+    eng::AudioBlock ab;
+    ab.out = outs;
+    ab.numOut = 2;
+    ab.frames = kBlock;
+    ab.frameTime = int64_t(k) * kBlock;
+    const uint64_t before = pq::alloc_trap::violationCount();
+    {
+      pq::RtScope rt;
+      pq::DenormalGuard dg;
+      program.process(ab);
+    }
+    out.violations += pq::alloc_trap::violationCount() - before;
+    out.parallelBlocks += program.ranParallel() ? 1 : 0;
+    out.out.insert(out.out.end(), l.begin(), l.end());
+    out.out.insert(out.out.end(), r.begin(), r.end());
+  }
+  program.collect();
+  float peak = 0.0f;
+  for (float v : out.out) peak = std::max(peak, std::fabs(v));
+  CHECK(peak > 0.05f);
+  if (barsBuilt != nullptr) *barsBuilt = stages[0]->barsBuilt() + stages[1]->barsBuilt();
+  return out;
+}
+
+TEST_CASE("DR.3 oracle: two Drum Sequencer stages (bars built on the workers, a shared image / tempo map / warp) on the pool") {
+  oracle([](eng::AudioWorkers* w) { return drumSeqScenario(w); });
+  uint64_t bars = 0;
+  (void)drumSeqScenario(nullptr, &bars);
+  CHECK(bars >= 5);  // drumBar ran on the audio path, several times per track
 }
 
 // MB.1: the crossover atom on the pool. Three tracks of noise through a `crossover` (5 bands 24 dB, 3 bands 12 dB, a

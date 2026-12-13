@@ -1,11 +1,11 @@
 #pragma once
 
 // AP.7 (docs/plans/AP.md "Roll preview + Flatten"; pq/document/note_flatten.h): the ONE offline path from a MIDI
-// track's clips through its note devices (the Arpeggiator) to the notes they generate — what the roll preview draws
+// track's clips through its note devices (the Arpeggiator, DR.3: the Drum Sequencer) to the notes they generate — what the roll preview draws
 // and Flatten to clip writes. It plays what playback plays, by running playback's own code off the audio thread:
 //   the notes     the track's played clips lowered by lowerClipDesc (ProjectLink::lowerTrack's lowering: identities,
 //                 velocity, chance and velocity range under the link's chance seed, the M7 curves) into a SequenceImage
-//   the stages    the track's note chain (doc::lowerNoteChains) built by makeArpStage (what the playback link
+//   the stages    the track's note chain (doc::lowerNoteChains) built by makeNoteStage (what the playback link
 //                 publishes), its runtime params read from the devices' knob positions
 //   the run       engine::renderNoteStages: a private Timeline from song tick 0 (as an offline render from the start),
 //                 the same clock segments, block by block
@@ -19,6 +19,10 @@
 //   GR.6        the track's groove plays as in playback (doc::RegionWarps: the track's note warp, its lanes' automation
 //                warps), and a generated note is stored at its WRITTEN ticks — R⁻¹(played) − shift, the track groove's
 //                inverse — so the flattened clip, played through the groove, sounds as the preview.
+//   DR.3        a Drum Sequencer's notes are PLAIN notes: each on its pad's key, as the Degree whose key that is in the
+//                clip's tuning (doc::DegreeKeyMap::degreeOf; a key no degree has: the key's 12-TET pitch as Cents, which
+//                plays the same pad), its source the gate note it sounded under. No exact-identity composition: a
+//                device after it that moves the pitch makes the note inexact.
 // Not modelled: live input, an arrangement loop. A generated note belongs to the clip of the note that generated it,
 // starting in that clip's first pass (a clip loop's later passes are not listed) and cut at the clip's end.
 // Non-RT; any thread (the views' preview worker runs it on a document snapshot).
@@ -37,21 +41,32 @@
 #include "pq/document/note_devices.h"
 #include "pq/document/note_flatten.h"
 #include "pq/engine/arp.h"
+#include "pq/engine/drum_seq.h"
 #include "pq/engine/note_stage_offline.h"
 #include "pq/views/note_preview.h"
 
 namespace pq::app {
 
-// The engine stage of lowered note device `st` (its fixed params and lane steps from st.values; each runtime slot
-// mapped to the param slot `slotOf` gives for its key — kNoSlot: not mapped, the fixed value plays — and each cable
-// into it to the bus value `busOf` gives — engine::kNoBusValue: none). What ProjectLink::publishNoteStages publishes.
-// Null: not a type the engine plays.
+// The engine stage of lowered note device `st`, by its kind (its fixed params and lane steps from st.values; each
+// runtime slot mapped to the param slot `slotOf` gives for its key — kNoSlot: not mapped, the fixed value plays — and
+// each cable into it to the bus value `busOf` gives — engine::kNoBusValue: none). What ProjectLink::publishNoteStages
+// publishes and the offline render runs. `stage` null: not a kind the engine plays.
+//   Arpeggiator     engine::ArpStage over `tables` (`arp` set); later degree tables through boxes.arp
+//   DrumSequencer   engine::DrumSeqStage over st.drum (`drum` set); later images through boxes.drum
 inline constexpr uint32_t kNoSlot = 0xFFFFFFFFu;
-std::unique_ptr<engine::ArpStage> makeArpStage(const doc::LoweredNoteStage& st, const engine::ArpTables& tables,
-                                               const std::function<uint32_t(const std::string& key)>& slotOf,
-                                               const std::function<uint32_t(doc::WireId)>& busOf,
-                                               std::shared_ptr<engine::ArpTableMailbox> box = {},
-                                               std::shared_ptr<NoteStageStatus> status = {});
+struct NoteStageBoxes {  // where a running stage's later data arrives (the one of its kind is used; null: none)
+  std::shared_ptr<engine::ArpTableMailbox> arp;
+  std::shared_ptr<engine::DrumSeqMailbox> drum;
+};
+struct MadeNoteStage {
+  std::unique_ptr<engine::NoteStage> stage;
+  engine::ArpStage* arp = nullptr;       // `stage` as its kind (the offline render sets their traces)
+  engine::DrumSeqStage* drum = nullptr;
+};
+MadeNoteStage makeNoteStage(const doc::LoweredNoteStage& st, const engine::ArpTables& tables,
+                            const std::function<uint32_t(const std::string& key)>& slotOf,
+                            const std::function<uint32_t(doc::WireId)>& busOf, const NoteStageBoxes& boxes = {},
+                            std::shared_ptr<NoteStageStatus> status = {});
 // AP.8a (review H4): the engine's degree tables of a lowered chain (its track table, one per tuning node).
 engine::ArpTables arpTablesOf(const doc::LoweredNoteChain& c);
 

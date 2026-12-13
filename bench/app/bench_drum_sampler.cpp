@@ -12,6 +12,12 @@
 //   drums/1 sampler pattern       the same 28 notes on ONE stock Sampler (One-Shot, its sample the hat's): what the
 //                                 voices cost without the rack
 //   drums/empty track             a MIDI track without an instrument (the floor: the mixer path)
+// DR.3 (the Drum Sequencer note stage, pq/engine/drum_seq.h): the same 16-pad kit with six pads tagged (Kick, Snare,
+// Hat, Open Hat, Tom, Perc) —
+//   drums/16 pads sequencer       a Drum Sequencer before the kit, a gate note held over the looped bar: the stage
+//                                 builds the bar (drumBar, once per bar) and plays it
+//   drums/16 pads sequencer flat  the same notes from a clip: that track Flattened (the device off). The difference
+//                                 of the two rows is the stage.
 // The rows are ns per block; "% of a core" = ns / 1 333 333 (one block period).
 // Release / ship build. Usage: pq_bench_drum_sampler [runner options]
 #include <algorithm>
@@ -24,6 +30,7 @@
 #include <string>
 #include <vector>
 
+#include "pq/app/note_stage_render.h"
 #include "pq/app/project_link.h"
 #include "pq/core/denormal_guard.h"
 #include "pq/core/time.h"
@@ -32,6 +39,8 @@
 #include "pq/document/edit_ops.h"
 #include "pq/document/main_path.h"
 #include "pq/document/modules.h"
+#include "pq/document/note_devices.h"
+#include "pq/document/note_flatten.h"
 #include "pq/document/store.h"
 #include "pq/engine/wav_file.h"
 #include "pq/meta/sampler.h"
@@ -73,6 +82,7 @@ std::string burst(double seconds) {
 }
 
 enum class Kind { Kit16, Kit6, OneSampler, Empty };
+enum class Notes { None, Clip, Sequencer, Flattened };  // the drawn bar; DR.3: a gate note through a Drum Sequencer, that flattened
 
 struct Hit {
   int32_t pad;     // 0 kick, 1 snare, 2 hat, 3 open hat, 4 tom, 5 perc
@@ -113,7 +123,8 @@ struct Rig {
     return s.id;
   }
 
-  Rig(Kind kind, bool notes, bool idle) {
+  Rig(Kind kind, Notes what, bool idle) {
+    const bool notes = what != Notes::None;
     auto t = ops::createTrack(*store.current(), store.ids(), TrackKind::Midi, {}, "Drums");
     run(t);
     const TrackId track = t->tracks.at(0);
@@ -141,6 +152,13 @@ struct Rig {
         run(ops::setSamplerSample(*store.current(), kit->pads[k].sampler, k == 12 ? longS : shortS, std::nullopt, {}));
       run(ops::setDrumRole(*store.current(), kit->pads[2].chain, DrumRole::Hat));
       run(ops::setDrumRole(*store.current(), kit->pads[3].chain, DrumRole::OpenHat));
+      if (what == Notes::Sequencer || what == Notes::Flattened) {  // DR.3: the roles the sequencer plays
+        run(ops::setDrumRole(*store.current(), kit->pads[0].chain, DrumRole::Kick));
+        run(ops::setDrumRole(*store.current(), kit->pads[1].chain, DrumRole::Snare));
+        run(ops::setDrumRole(*store.current(), kit->pads[4].chain, DrumRole::Tom));
+        run(ops::setDrumRole(*store.current(), kit->pads[5].chain, DrumRole::Perc));
+        run(ops::addDevice(*store.current(), store.ids(), track, noteDevicePatch("drum_sequencer"), DeviceKind::AudioEffect));
+      }
     } else if (kind == Kind::OneSampler) {
       IdSource local;
       SamplerOptions so;
@@ -148,7 +166,26 @@ struct Rig {
       so.mode = static_cast<uint32_t>(meta::SamplerMode::OneShot);
       run(ops::pasteBlocksAtNotes(*store.current(), store.ids(), track, samplerBlocks(local, so)));
     }
-    if (notes) {
+    if (what == Notes::Sequencer || what == Notes::Flattened) {
+      NoteClip c;
+      c.id = store.ids().clip();
+      c.start = 0;
+      c.length = 4 * kPpq;
+      Note n;
+      n.id = store.ids().note();
+      n.start = 0;
+      n.length = 4 * kPpq;
+      n.pitch = tuning::PitchId::fromDegree(0, 0);
+      c.notes = NoteSeq::fromNotes({n}).value();
+      must(store.dispatch(AddClip{track, std::make_shared<const NoteClip>(std::move(c))}).ok(), "AddClip refused");
+      if (what == Notes::Flattened) {
+        app::NoteStageRenderOptions o;
+        o.sampleRate = kRate;
+        auto gen = app::renderTrackNoteStages(*store.current(), track, o);
+        must(gen.ok() && gen->any && !gen->clips.empty() && gen->clips[0].notes.size() > 8, "the sequencer generated nothing");
+        run(ops::flattenNoteStages(*store.current(), store.ids(), track, gen->clips));
+      }
+    } else if (notes) {
       NoteClip c;
       c.id = store.ids().clip();
       c.start = 0;
@@ -209,7 +246,7 @@ struct Rig {
   }
 };
 
-void row(pq::bench::Runner& runner, const char* name, Kind kind, bool notes, bool idle) {
+void row(pq::bench::Runner& runner, const char* name, Kind kind, Notes notes, bool idle) {
   runner.add(name, [name, kind, notes, idle](pq::bench::Context& ctx) {
     Rig rig(kind, notes, idle);
     // One measured call = one bar (1500 blocks), so every block of the pattern is in every sample.
@@ -229,11 +266,13 @@ void row(pq::bench::Runner& runner, const char* name, Kind kind, bool notes, boo
 int main(int argc, char** argv) {
   DenormalGuard dg;
   pq::bench::Runner runner("pq_bench_drum_sampler");
-  row(runner, "drums/empty track", Kind::Empty, false, true);
-  row(runner, "drums/16 pads idle", Kind::Kit16, false, true);
-  row(runner, "drums/16 pads idle awake", Kind::Kit16, false, false);
-  row(runner, "drums/16 pads pattern", Kind::Kit16, true, true);
-  row(runner, "drums/6 pads pattern", Kind::Kit6, true, true);
-  row(runner, "drums/1 sampler pattern", Kind::OneSampler, true, true);
+  row(runner, "drums/empty track", Kind::Empty, Notes::None, true);
+  row(runner, "drums/16 pads idle", Kind::Kit16, Notes::None, true);
+  row(runner, "drums/16 pads idle awake", Kind::Kit16, Notes::None, false);
+  row(runner, "drums/16 pads pattern", Kind::Kit16, Notes::Clip, true);
+  row(runner, "drums/6 pads pattern", Kind::Kit6, Notes::Clip, true);
+  row(runner, "drums/1 sampler pattern", Kind::OneSampler, Notes::Clip, true);
+  row(runner, "drums/16 pads sequencer", Kind::Kit16, Notes::Sequencer, true);
+  row(runner, "drums/16 pads sequencer flat", Kind::Kit16, Notes::Flattened, true);
   return runner.main(argc, argv);
 }

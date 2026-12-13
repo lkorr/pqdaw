@@ -1,0 +1,194 @@
+#pragma once
+
+// DR.3 (docs/plans/DR.md "Shape in pqdaw"): the DRUM SEQUENCER note stage — notes in, drum notes out. A held note is
+// its GATE; while one is held it plays the pattern the kernel (pq/engine/drum_pattern.h drumBar) makes for each bar,
+// as notes on the keys of a drum kit's pads (the Drum Sampler's role tags, pq/document/drum_kit.h).
+//
+// ---- The gate --------------------------------------------------------------------------------------------------------
+// Any held note (up to kDrumSeqMaxGate; more are ignored). The gate STARTS with the first one: that bar is bar 0 of the
+// phrase (fills end and crashes start phrases counted from there), and what is left of that bar's pattern plays. The
+// velocity of the newest held note scales Density (velocity kDrumGateFullVelocity = a drawn note's default plays the
+// knob's value; harder is busier). Releasing the last note stops new drum notes at once (one-shots ring out). The gate
+// notes themselves are not passed on; AllNotesOff / AllSoundOff are.
+//   A gate that starts up to kDrumGateGraceMs before a bar line starts with that next bar (nothing plays until the
+//   line); one that starts up to kDrumGateGraceMs after a step still plays that step, at once — so a key pressed a
+//   little early or late keeps its downbeat.
+//
+// ---- The cycle and its figure ----------------------------------------------------------------------------------------
+// The pattern is decided on STEPS; the track's groove decides when they sound.
+//   Song clock   the cycle is the BAR at the playhead's written tick (StageClock::signatures; R⁻¹ of the played tick).
+//                Its steps are the divisions of the track's groove section there (DrumSeqImage::sections: a section's
+//                period cut in its n divisions, each with its length class):
+//                  the period divides the bar and the bar starts a period   the periods tiled over the bar
+//                  the period is k bars and the bar starts on its bar grid  the cycle is the whole PERIOD (k bars, its
+//                                                                           beats k × the bar's; counted as one bar
+//                                                                           of the phrase)
+//                  anything else, or no section there                       straight 16ths of the bar
+//                (more than kDrumMaxSteps steps or kDrumMaxBeats beats: straight 16ths too). A step's written tick u
+//                sounds at song tick R(u) — StageClock::warp, the track's region warp, real-valued on its piece: the
+//                one place the groove is applied (with its amount) — and the DrumFigure handed to drumBar carries
+//                those PLAYED phases, so the kernel's short / long gaps are what is heard.
+//   Free clock   (transport stopped) bars of StageClock::beatsPerBar at StageClock::bpm from the gate's start, straight
+//                16ths.
+// An event of the bar sounds at its step's played time (an ornament: between its step's played ends, by its
+// parentFrac) + its offsetMs (humanise, flams). Offsets may be negative, so a bar is built kDrumSeqLookaheadMs BEFORE
+// it starts (the params, figure and kit as they are then: a knob or automation changes the pattern from the next bar
+// on); the first bar of a gate is built at the gate's start. drumBar runs once per bar on the audio thread (bench
+// "drum/…": ≈ 11 µs a typical bar, ≈ 80 µs the worst), into storage the stage owns.
+// A loop wrap, a locate, a stop or a start while the gate is held restarts the phrase there (as a new gate); a tempo
+// edit under the playhead (StageClock::remapped) re-times the running bar.
+//
+// ---- Output ----------------------------------------------------------------------------------------------------------
+// One NoteOn per event whose role has a pad (DrumSeqKit: Tom high → low by tomIndex, Perc / Perc2 the first / second
+// Perc pad, every other role its first pad; a role without a pad is dropped: no kit = silence): key = the pad's key
+// (NoteEvent::key → voice.key), hz = that key's 12-TET pitch, velocity = the event's; its NoteOff kDrumSeqGateMs later
+// (a key that is struck again first is released at that frame). Ids: stageNoteId(index, n). Hat choke is the
+// sampler's choke group.
+//
+// ---- Realtime --------------------------------------------------------------------------------------------------------
+// process: no allocation, no lock; bounded work — per block the due events, once per bar drumBar plus one pass over
+// its ≤ kDrumMaxEvents events (an insertion into the time-ordered queue). An idle stage (no gate, nothing pending)
+// returns after two loads. Every buffer is in the stage object (≈ 120 KiB), allocated when the chain is built.
+
+#include <array>
+#include <cstdint>
+#include <memory>
+#include <vector>
+
+#include "pq/core/note_stage_status.h"
+#include "pq/core/time.h"
+#include "pq/core/time_warp.h"
+#include "pq/engine/drum_pattern.h"
+#include "pq/engine/note_events.h"
+#include "pq/engine/note_stage.h"
+#include "pq/engine/stage_mailbox.h"
+
+namespace pq::engine {
+
+inline constexpr uint32_t kDrumSeqMaxGate = 16;       // held gate notes tracked
+inline constexpr uint32_t kDrumSeqMaxToms = 16;       // Tom pads of a kit
+inline constexpr double kDrumSeqGateMs = 50.0;        // a drum note's length (pads are one-shots: it changes no sound)
+inline constexpr double kDrumSeqLookaheadMs = 120.0;  // a bar is built this long before it starts (> the largest
+                                                      // negative offset: a flam ≈ −78 ms, humanise ≈ −35 ms)
+inline constexpr double kDrumGateGraceMs = 40.0;      // a gate this close to a bar line / a step still gets it
+inline constexpr float kDrumGateFullVelocity = 100.0f / 127.0f;  // the gate velocity that plays Density as set
+
+// One groove section of the track (doc::GrooveRegion → doc::grooveFigure): [start, end) in written song ticks, its
+// period (cycles anchored at start) and the period's n steps — written start ticks inside the period (src[0] = 0,
+// ascending) and length classes (0 = L / the only class, 1 = s).
+struct DrumSeqSection {
+  Ticks start = 0, end = 0, period = 0;
+  int32_t n = 0;
+  std::array<Ticks, kDrumMaxSteps> src{};
+  std::array<uint8_t, kDrumMaxSteps> cls{};
+  friend bool operator==(const DrumSeqSection&, const DrumSeqSection&) = default;
+};
+
+// The kit: per DrumRole the key of its pad (−1: none; Perc2 = the second Perc pad), and the Tom pads high → low.
+struct DrumSeqKit {
+  std::array<int16_t, kDrumRoleCount> key;
+  std::array<int16_t, kDrumSeqMaxToms> tomKey{};
+  uint8_t toms = 0;
+  constexpr DrumSeqKit() noexcept : key{} {
+    for (int16_t& k : key) k = -1;
+  }
+  DrumKitShape shape() const noexcept;                 // what drumBar is told. RT-safe
+  int16_t keyOf(const DrumEvent& e) const noexcept;   // −1: the role has no pad. RT-safe
+  bool empty() const noexcept;                         // no pad at all. RT-safe
+  friend bool operator==(const DrumSeqKit&, const DrumSeqKit&) = default;
+};
+
+// What the playback link publishes for a Drum Sequencer (built off the audio thread, read-only on it; a new one
+// reaches a running stage through its DrumSeqMailbox and is used from the next bar it builds).
+struct DrumSeqImage {
+  std::vector<DrumSeqSection> sections;  // by start, not overlapping
+  DrumSeqKit kit;
+  friend bool operator==(const DrumSeqImage&, const DrumSeqImage&) = default;
+};
+using DrumSeqMailbox = StageMailbox<DrumSeqImage>;
+
+// The stage's settings: the kernel's params and the beat groups' preset (kDrumGroupPresets' index).
+struct DrumSeqParams {
+  DrumParams pattern;
+  int32_t groups = 0;
+};
+// One param by id (DrumSeqParamId::Groups here, the rest setDrumSeqParam). RT-safe.
+void setDrumSeqStageParam(DrumSeqParams& p, DrumSeqParamId id, float value) noexcept;
+
+// The cycle at a written song tick: where it starts, how long it is, its steps (written ticks from its start, length
+// classes) and its beats — the rule under "The cycle and its figure". `signatures` null: 4/4. RT-safe.
+struct DrumCycleShape {
+  Ticks start = 0, length = 0;
+  int32_t n = 0, beats = 4;
+  std::array<Ticks, kDrumMaxSteps> src{};
+  std::array<uint8_t, kDrumMaxSteps> cls{};
+};
+void drumCycleAt(const DrumSeqImage& image, const TimeSigMap* signatures, Ticks tick, DrumCycleShape& out) noexcept;
+// The straight default: 16ths of a bar of `length` ticks. RT-safe.
+void drumStraightCycle(Ticks start, Ticks length, int32_t beats, DrumCycleShape& out) noexcept;
+// The frame's beats of a bar with `numerator` beats (halved while even and above kDrumMaxBeats, then capped). RT-safe.
+int32_t drumFrameBeats(int64_t numerator) noexcept;
+// The kernel's frame groups of preset `index` over `beats`. RT-safe.
+DrumGroups drumGroupsOf(int32_t index, int32_t beats) noexcept;
+// The played song tick (real-valued on R's linear piece, exact at its knots) of written tick `q` through region warp
+// `warp` — where a step sounds. RT-safe.
+double drumPlayedTick(const TimeWarp& warp, Ticks q) noexcept;
+// ONE BAR as the stage plays it (the stage and the panel's pattern view both call this: DR.4): the figure of `shape`
+// from its steps' played positions `stepAt` (shape.n + 1 values in any one unit — samples, ticks —, the last the
+// cycle's end), the frame (shape.beats, the Groups preset, `barMs`), Density × gateVelocity / kDrumGateFullVelocity,
+// the kit's shape → drumBar into `out` (`fig`: the figure it used). False (nothing run, out.count 0): no kit, or the
+// positions do not span time. RT-safe.
+bool drumSeqBar(const DrumCycleShape& shape, const double* stepAt, double barMs, const DrumSeqParams& params,
+                float gateVelocity, const DrumSeqKit& kit, int32_t barInPhrase, DrumCarry& carry, DrumFigure& fig,
+                DrumBar& out) noexcept;
+// The 12-TET pitch of a MIDI key (69 = 440 Hz). RT-safe.
+float drumKeyHz(int32_t key) noexcept;
+
+// One generated note-on (its id in the stage's id space), the gate note it plays under (the source's event id) and
+// its key: OFFLINE ONLY (the roll preview, Flatten: pq/app/note_stage_render.h).
+struct DrumTraceNote {
+  uint32_t id = 0, source = 0;
+  int16_t key = -1;
+};
+
+class DrumSeqStage final : public NoteStage {
+public:
+  struct Mapping {
+    DrumSeqParamId id;
+    uint32_t param;  // index into NoteStageBlock::params (out of range: ignored)
+    // The slot's value v gives the field offset + scale · v (knob positions: scale = max − min, offset = min).
+    float scale = 1.0f, offset = 0.0f;
+    bool add = false;  // adds NoteStageBlock::mods[param] (a bus value, in the param's units) to the id's value
+  };
+  // Non-RT. `params`: the values of every param (a mapped one is read from its slot at each block start while the
+  // gate is held); `image`: the figures and kit it starts with (null: none — straight 16ths, no kit); `box`
+  // (optional): where later ones arrive; `status` (optional): what the device panel reads (step fields: lane[0] the
+  // bar in the phrase, position the step, pulsePhase the step's place in the bar; −1 idle).
+  explicit DrumSeqStage(const DrumSeqParams& params = {}, std::vector<Mapping> map = {},
+                        std::shared_ptr<const DrumSeqImage> image = {}, std::shared_ptr<DrumSeqMailbox> box = {},
+                        std::shared_ptr<NoteStageStatus> status = {});
+  ~DrumSeqStage() override;
+  void setIndex(uint32_t index) override;
+
+  // One block (what the chain calls). RT-safe.
+  bool process(const NoteStageBlock& block, const EventList& in, EventBuffer& out) noexcept;
+  // OFFLINE ONLY: every generated note-on appends its DrumTraceNote (allocates). Null: nothing is recorded.
+  void setTrace(std::vector<DrumTraceNote>* trace) noexcept;
+  const DrumSeqParams& params() const noexcept { return params_; }
+  uint32_t heldCount() const noexcept;     // RT-safe
+  uint64_t barsBuilt() const noexcept;     // drumBar runs so far. RT-safe
+
+private:
+  struct State;
+  static bool processStage(void* self, const NoteStageBlock& block, const EventList& in, EventBuffer& out) noexcept;
+  static void flushStage(void* self, uint32_t frame, EventBuffer& out, EventBuffer& held) noexcept;
+  static void adoptStage(void* self, void* old) noexcept;
+  DrumSeqParams params_;
+  std::vector<Mapping> map_;
+  std::shared_ptr<const DrumSeqImage> first_;  // (kept for the stage's life)
+  std::shared_ptr<DrumSeqMailbox> box_;
+  std::shared_ptr<NoteStageStatus> status_;
+  std::unique_ptr<State> s_;
+};
+
+}  // namespace pq::engine

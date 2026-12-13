@@ -14,6 +14,7 @@ pq_add_module(pq_engine
     src/engine.cpp
     src/callback_stats.cpp
     src/drum_pattern.cpp  # DR.2: the Drum Sequencer's pattern kernel (the GrooveMapper port)
+    src/drum_seq.cpp  # DR.3: the Drum Sequencer note stage (gate, bar cycles from the groove figure, pad keys)
     src/capture_fifo.cpp
     src/image_host.cpp
     src/image_runner.cpp

@@ -175,6 +175,8 @@ public:
   // slider's note markings are placed by. Cheap (one tempo-map lookup). 120 without a document.
   virtual double tempoBpm() const { return 120.0; }
   virtual bool transportPlaying() const { return false; }  // DT.1: whether the transport plays (cheap)
+  // DR.4: the song tick the views look at: the playhead while playing, else the start marker (ViewContext::liveClipAt).
+  virtual Ticks songTick() const { return 0; }
   // DT.4: the engine's sample rate (a tempo slider shows short times in samples); 48 kHz without one.
   virtual double sampleRate() const { return 48000.0; }
   // BR.AA: the period (cents) of the tuning the panel's track plays in — what Shift+Up / Down steps a pitch control by

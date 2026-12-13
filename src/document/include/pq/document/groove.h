@@ -101,6 +101,10 @@ GrooveFigure grooveFigure(const Groove& g, Ticks bar);
 // Every aLbs with a ≥ 1, b ≥ 1, a + b = n, a ascending (non-coprime ones too: 4L4s is swing). Empty for n < 2.
 std::vector<GrooveMos> grooveMosList(int32_t n);
 std::string grooveMosLabel(GrooveMos m);     // "3L 5s"; "—" when off
+// DR.4: the family that SOUNDS — `g.mos` with its counts swapped when the hardness is left of centre (h < 0: the
+// stored "s" steps are the long ones, so 3L 5s plays as 5L 3s; the rotation is the stored one). The stored key
+// (g.mos: what the MOS list selects) is unchanged; readouts of the rhythm (the grid chip, the hardness status) show this.
+GrooveMos grooveSoundingMos(const Groove& g) noexcept;
 // L : s of a hardness as the simplest ratio within reach ("2:1", "1:1", "3:5"; "1:0" / "0:1" at the ends), else two
 // decimals ("1.37:1").
 std::string grooveHardnessLabel(float h);

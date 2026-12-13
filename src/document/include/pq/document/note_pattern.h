@@ -47,6 +47,41 @@ struct NotePattern {
 // The pattern of note device `device` over `held` (empty: the nominal note) at `bpm`. Library-free.
 NotePattern notePattern(const Project& p, DeviceId device, std::span<const NotePatternHeld> held, double bpm = 120.0);
 
+// DR.4 (docs/plans/DR.md "DR.4"): ONE BAR of a Drum Sequencer for its panel's pattern view — what the stage plays in
+// bar `barInPhrase` of a phrase at song tick `at` (its bar's cycle: the track's groove section there), under a gate of
+// velocity `gateVelocity` (0 … 1), at `bpm`. Computed by the stage's own functions run offline (pq/engine/drum_seq.h
+// drumCycleAt, drumPlayedTick, drumSeqBar → the kernel's drumBar; the bars of the phrase before it are run too, for
+// what one bar tells the next): nothing re-implemented. Rows = the roles that have a pad in the kit after the device
+// (drum_kit.h drumSeqImage), top to bottom Crash, Ride, Bell, Open, Hat, Shaker, Perc 2, Perc 1, the Toms (highest
+// first), Snare, Kick. Not RT code; the caller caches it. (src/document/src/drum_pattern_view.cpp)
+struct DrumPatternHit {
+  float x = 0.0f;         // its place in the cycle 0 … 1, as PLAYED (the groove, its humanise / flam offset)
+  float velocity = 0.0f;  // 0 … 1
+  int32_t step = -1;      // the figure's step, −1: between steps (a subdivision, a fill's grown note)
+  bool fill = false;      // part of the fill
+  bool ghost = false;     // a ghost snare / a soft keeper note
+};
+struct DrumPatternRow {
+  std::string name;
+  int32_t key = -1;       // its pad's key
+  std::vector<DrumPatternHit> hits;
+};
+struct DrumPattern {
+  bool valid = false;         // the device is a Drum Sequencer
+  bool kit = false;           // a kit with a role-tagged, loaded pad comes after it (else no rows, no hits)
+  std::vector<float> steps;   // the cycle's steps at their played places 0 … 1 (ascending, steps[0] = 0)
+  std::vector<uint8_t> cls;   // per step: 0 = long / the only class, 1 = short
+  std::vector<DrumPatternRow> rows;
+  int32_t beats = 4;          // beats of the cycle
+  int32_t phrase = 4, bar = 0;  // the phrase's bars and the bar shown (0-based, < phrase)
+  bool fill = false;          // the bar ends in a fill
+  float fillFrom = -1.0f;     // where its first fill note sits (−1: none)
+  uint32_t count = 0;         // hits in all rows
+  std::string figure;         // "16 steps", "8 steps, long + short"
+};
+DrumPattern drumPattern(const Project& p, DeviceId device, Ticks at, int32_t barInPhrase, float gateVelocity = 0.787f,
+                        double bpm = 120.0);
+
 // AR.2 (was AP.10): the GLIDES of one step of note device `device` as its bend view draws and edits them (its values
 // now, at `bpm`): the step's length, the note's (Gate), and each side as the engine reads it (pq/engine/arp.h "Glides":
 // an offset in cents | the neighbouring step, a time — a fraction 0 … 2 of the note; the sides are additive and may

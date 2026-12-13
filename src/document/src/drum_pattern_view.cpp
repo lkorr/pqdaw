@@ -1,0 +1,121 @@
+// DR.4: the Drum Sequencer's bar for its panel (pq/document/note_pattern.h drumPattern).
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "pq/document/drum_kit.h"
+#include "pq/document/lower.h"
+#include "pq/document/note_devices.h"
+#include "pq/document/note_pattern.h"
+#include "pq/document/region_groove.h"
+#include "pq/engine/drum_seq.h"
+
+namespace pq::doc {
+
+namespace {
+
+// The rows top to bottom: cymbals, keepers, percussion, toms (high → low), snare, kick.
+struct DrumRowSpec {
+  engine::DrumRole role;
+  const char* name;
+};
+constexpr DrumRowSpec kDrumRows[] = {
+    {engine::DrumRole::Crash, "Crash"},  {engine::DrumRole::Ride, "Ride"},   {engine::DrumRole::Bell, "Bell"},
+    {engine::DrumRole::OpenHat, "Open"}, {engine::DrumRole::Hat, "Hat"},     {engine::DrumRole::Shaker, "Shaker"},
+    {engine::DrumRole::Perc2, "Perc 2"}, {engine::DrumRole::Perc, "Perc 1"}, {engine::DrumRole::Tom, "Tom"},
+    {engine::DrumRole::Snare, "Snare"},  {engine::DrumRole::Kick, "Kick"},
+};
+
+}  // namespace
+
+DrumPattern drumPattern(const Project& p, DeviceId device, Ticks at, int32_t barInPhrase, float gateVelocity, double bpm) {
+  DrumPattern out;
+  const DeviceLoc loc = findDevice(p, device);
+  if (loc.device == nullptr || loc.track == nullptr) return out;
+  const NoteDeviceType* type = noteDeviceTypeOf(*loc.device);
+  if (type == nullptr || type->stage != NoteStageKind::DrumSequencer) return out;
+  out.valid = true;
+  engine::DrumSeqParams params;
+  for (size_t k = 0; k < type->params.size() && k < static_cast<size_t>(engine::DrumSeqParamId::Count); ++k)
+    engine::setDrumSeqStageParam(params, static_cast<engine::DrumSeqParamId>(k),
+                                 static_cast<float>(noteDeviceValue(*loc.device, type->params[k])));
+  params.pattern = engine::sanitized(params.pattern);
+  out.phrase = std::max(params.pattern.phrase, 1);
+  out.bar = ((barInPhrase % out.phrase) + out.phrase) % out.phrase;
+  // What the stage plays from: the image (the kit, the groove's figures), the bar's cycle at `at`, its steps' played
+  // places through the track's warp (pq/engine/drum_seq.h: the same functions).
+  const std::shared_ptr<const engine::DrumSeqImage> image = drumSeqImage(p, loc.track->id, device);
+  const engine::DrumSeqKit& kit = image->kit;
+  out.kit = !kit.empty();
+  engine::DrumCycleShape shape;
+  engine::drumCycleAt(*image, p.timeline ? &p.timeline->sigMap : nullptr, at, shape);
+  const RegionWarps regions(p);
+  const TimeWarp warp = regions.noteWarp(loc.track->id);
+  std::array<double, engine::kDrumMaxSteps + 1> stepAt{};
+  for (int32_t k = 0; k < shape.n; ++k)
+    stepAt[static_cast<size_t>(k)] = engine::drumPlayedTick(warp, shape.start + shape.src[static_cast<size_t>(k)]);
+  stepAt[static_cast<size_t>(shape.n)] = engine::drumPlayedTick(warp, shape.start + shape.length);
+  const double t0 = stepAt[0], t1 = stepAt[static_cast<size_t>(shape.n)];
+  if (!(t1 > t0)) return out;
+  out.beats = shape.beats;
+  bool classes = false;
+  for (int32_t k = 0; k < shape.n; ++k) {
+    out.steps.push_back(static_cast<float>((stepAt[static_cast<size_t>(k)] - t0) / (t1 - t0)));
+    out.cls.push_back(shape.cls[static_cast<size_t>(k)]);
+    classes = classes || shape.cls[static_cast<size_t>(k)] != 0;
+  }
+  out.figure = std::to_string(shape.n) + (classes ? " steps, long + short" : " steps");
+  const double barMs = static_cast<double>(shape.length) / static_cast<double>(kPpq) * 60000.0 / std::max(bpm, 1.0);
+  // The rows: the roles that have a pad (each Tom pad its own row, the highest first).
+  struct RowAt {
+    engine::DrumRole role;
+    uint8_t tom;
+  };
+  std::vector<RowAt> rowOf;
+  for (const DrumRowSpec& r : kDrumRows) {
+    if (r.role == engine::DrumRole::Tom) {
+      for (uint8_t t = 0; t < kit.toms && t < engine::kDrumSeqMaxToms; ++t) {
+        out.rows.push_back({kit.toms > 1 ? "Tom " + std::to_string(t + 1) : std::string("Tom"), kit.tomKey[t], {}});
+        rowOf.push_back({r.role, t});
+      }
+    } else if (kit.key[static_cast<size_t>(r.role)] >= 0) {
+      out.rows.push_back({r.name, kit.key[static_cast<size_t>(r.role)], {}});
+      rowOf.push_back({r.role, 0});
+    }
+  }
+  if (!out.kit) return out;
+  // The bar: the phrase's bars up to it (what one bar tells the next: a fill's landing, a tied crash), each the
+  // stage's own bar function.
+  auto fig = std::make_unique<engine::DrumFigure>();
+  auto bar = std::make_unique<engine::DrumBar>();
+  engine::DrumCarry carry;
+  for (int32_t b = 0; b <= out.bar; ++b)
+    if (!engine::drumSeqBar(shape, stepAt.data(), barMs, params, gateVelocity, kit, b, carry, *fig, *bar)) return out;
+  out.fill = bar->fill;
+  const uint8_t lastTom = kit.toms > 0 ? static_cast<uint8_t>(std::min<uint32_t>(kit.toms, engine::kDrumSeqMaxToms) - 1) : uint8_t{0};
+  for (int32_t i = 0; i < bar->count; ++i) {
+    const engine::DrumEvent& e = bar->events[static_cast<size_t>(i)];
+    size_t row = rowOf.size();
+    for (size_t r = 0; r < rowOf.size(); ++r)
+      if (rowOf[r].role == e.role && (e.role != engine::DrumRole::Tom || rowOf[r].tom == std::min(e.tomIndex, lastTom))) row = r;
+    if (row == rowOf.size()) continue;  // the role has no pad
+    const auto ps = static_cast<size_t>(std::clamp<int32_t>(e.step >= 0 ? e.step : e.parentStep, 0, shape.n - 1));
+    double nominal = stepAt[ps];
+    if (e.step < 0) nominal += static_cast<double>(std::clamp(e.parentFrac, 0.0f, 1.0f)) * (stepAt[ps + 1] - nominal);
+    DrumPatternHit h;
+    h.x = static_cast<float>(std::clamp((nominal - t0) / (t1 - t0) + static_cast<double>(e.offsetMs) / barMs, 0.0, 1.0));
+    h.velocity = std::clamp(e.velocity, 0.0f, 1.0f);
+    h.step = e.step;
+    h.fill = (e.flags & engine::kDrumEventFill) != 0;
+    h.ghost = (e.flags & (engine::kDrumEventGhost | engine::kDrumEventKeeperGhost)) != 0;
+    if (h.fill) out.fillFrom = out.fillFrom < 0.0f ? h.x : std::min(out.fillFrom, h.x);
+    out.rows[row].hits.push_back(h);
+    ++out.count;
+  }
+  return out;
+}
+
+}  // namespace pq::doc

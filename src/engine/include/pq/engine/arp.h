@@ -213,6 +213,7 @@
 #include "pq/core/time.h"
 #include "pq/engine/note_events.h"
 #include "pq/engine/note_stage.h"
+#include "pq/engine/stage_mailbox.h"
 
 namespace pq::engine {
 
@@ -603,25 +604,18 @@ struct ArpStats {
 // retired ones (nothing is freed on the audio thread, a table is never freed while it reads it). AP.8a (review M1): the
 // retired tables are kRetiredSlots slots, so a post racing a take can never leave a newer table untaken until a later
 // edit; ProjectLink::collect also frees them, so the slots never fill while edits stop.
-class ArpTableMailbox {
+class ArpTableMailbox {  // (the mechanism: pq/engine/stage_mailbox.h)
 public:
-  static constexpr uint32_t kRetiredSlots = 4;
-  ArpTableMailbox() = default;
-  ArpTableMailbox(const ArpTableMailbox&) = delete;
-  ArpTableMailbox& operator=(const ArpTableMailbox&) = delete;
-  ~ArpTableMailbox();
+  static constexpr uint32_t kRetiredSlots = StageMailbox<ArpTables>::kRetiredSlots;
   void post(ArpTables tables);           // non-RT (allocates, frees the retired / an untaken table set)
-  void collect();                        // non-RT: frees the retired table sets
+  void collect() { box_.collect(); }     // non-RT: frees the retired table sets
   // RT-safe: the newest posted table set (null: none, or no free retired slot: next block). The one it replaces stays
   // valid until the next take.
-  const ArpTables* take() noexcept;
-  bool pending() const noexcept { return pending_.load(std::memory_order_acquire) != nullptr; }
+  const ArpTables* take() noexcept { return box_.take(); }
+  bool pending() const noexcept { return box_.pending(); }
 
 private:
-  std::atomic<ArpTables*> pending_{nullptr};
-  std::array<std::atomic<ArpTables*>, kRetiredSlots> retired_{};
-  ArpTables* current_ = nullptr;  // audio thread: the one played
-  ArpTables* prev_ = nullptr;     // audio thread: the one it replaced (read in the block of the take)
+  StageMailbox<ArpTables> box_;
 };
 
 // AP.7 (docs/plans/AP.md "Roll preview + Flatten"): what a generated note plays relative to its source note, EXACTLY

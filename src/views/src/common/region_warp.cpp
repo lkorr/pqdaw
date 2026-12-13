@@ -31,7 +31,7 @@ void trackGridSections(const doc::Project& p, doc::TrackId track, Ticks shift, s
 
 std::string trackGridLabel(const doc::Groove& g) {
   std::string s = std::to_string(g.divisions);
-  if (g.mos.on()) s += " \xC2\xB7 " + doc::grooveMosLabel(g.mos);
+  if (g.mos.on()) s += " \xC2\xB7 " + doc::grooveMosLabel(doc::grooveSoundingMos(g));  // DR.4: the family that sounds
   return s;
 }
 

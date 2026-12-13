@@ -223,6 +223,10 @@
 #include "pq/meta/registry.h"
 #include "pq/meta/type.h"
 
+namespace pq::engine {
+struct DrumSeqImage;  // pq/engine/drum_seq.h (DR.3: LoweredNoteStage::drum)
+}
+
 namespace pq::doc {
 
 // The largest polyphony an instrument's `voices` setting may ask for (T4.12-fix1).
@@ -983,12 +987,17 @@ const graph::ParamDecl* findAnyParamDecl(const graph::Patch& patch, std::string_
 // table alone goes to the running stages (engine::ArpTableMailbox: the pattern keeps its place), and a republished
 // chain's matching stages adopt the old ones' running state (NoteStageChain::takeOver). Library-free;
 // O(tracks + blocks).
+// DR.3: a DRUM SEQUENCER stage (pq/engine/drum_seq.h) also carries its IMAGE (LoweredNoteStage::drum, doc::
+// drumSeqImage in drum_kit.h): the track's groove sections as step figures and the pad keys of the kit after it
+// (drumRoleKeys). Like the degree tables it is not structure: the link hands a changed one to the running stage
+// (engine::DrumSeqMailbox), which plays it from the next bar.
 // AP.8b (review L7): the engine stage a note device type plays as (NoteDeviceType::stage).
-enum class NoteStageKind : uint8_t { Arpeggiator };
+enum class NoteStageKind : uint8_t { Arpeggiator, DrumSequencer };
 struct LoweredNoteStage {
   DeviceId device;
   std::string type;            // the NoteDeviceType id ("arpeggiator")
   NoteStageKind kind{};        // its type's stage
+  std::shared_ptr<const engine::DrumSeqImage> drum;  // DR.3: DrumSequencer only (never null there)
   std::vector<double> values;  // per param of the type (its spec order = the engine's param ids): its value now
   struct Slot {
     uint32_t param = 0;  // the param's index in the type
@@ -1024,6 +1033,8 @@ struct LoweredNoteChain {
   // stages the new tables, ArpTableMailbox; it never republishes the chain).
   bool sameStructure(const LoweredNoteChain& o) const noexcept;
   bool sameTable(const LoweredNoteChain& o) const noexcept { return trackTable == o.trackTable && nodes == o.nodes; }
+  // DR.3: stage `i`'s drum image equals o's (true for a stage without one). Call when sameStructure(o).
+  bool sameDrum(const LoweredNoteChain& o, size_t i) const noexcept;
 };
 std::vector<LoweredNoteChain> lowerNoteChains(const Project& project);
 // AP.2b: the degree table of `def`; false: it does not build.

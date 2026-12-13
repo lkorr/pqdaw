@@ -226,6 +226,7 @@
 #include "pq/engine/project_compile.h"
 #include "pq/engine/sequence.h"
 #include "pq/app/freeze_service.h"
+#include "pq/app/note_stage_render.h"
 #include "pq/app/plugin_pool.h"
 #include "pq/app/meter_ballistics.h"
 #include "pq/app/recording.h"
@@ -948,6 +949,7 @@ private:
   // event slot (Engine::setNoteStages), only where its structure changed (a knob drag never republishes: its slot
   // plays it); a track whose chain went away publishes null. UI thread.
   void publishNoteStages(const doc::Project& p, bool reset = false);  // AP.8a: reset (New / Open) adopts nothing
+  bool drumStagesTouched(const doc::Project& p, const doc::ChangeSet& c) const;  // DR.3 (project_link.cpp)
   void pruneBusValues(const doc::Project& p, bool reset);             // AP.8a (L8): deleted wires free their index
   doc::ParamRange laneRange(const doc::Project& p, const doc::AutomationLane& lane) const;  // T4.18
   void reportDelayedSends(const doc::Project& p);
@@ -1294,7 +1296,7 @@ private:
   struct PublishedNotes {
     doc::LoweredNoteChain chain;
     uint32_t slot = 0;
-    std::vector<std::shared_ptr<engine::ArpTableMailbox>> boxes;  // AP.2b: per stage, a tuning edit's table
+    std::vector<NoteStageBoxes> boxes;  // AP.2b / DR.3: per stage, where a tuning edit's tables / a new drum image go
   };
   std::vector<PublishedNotes> noteChains_;
   std::unordered_map<uint32_t, std::shared_ptr<NoteStageStatus>> noteStatus_;  // AP.6: by device id. UI thread

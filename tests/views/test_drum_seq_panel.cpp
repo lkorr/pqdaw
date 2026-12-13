@@ -1,0 +1,516 @@
+// DR.4 (docs/plans/DR.md "DR.4"; pq/document/note_devices.h the Drum Sequencer's panel; views panel/
+// drum_seq_elements.cpp): the Drum Sequencer's device panel — the Feel menu and seven knobs in one row, the setup row,
+// and the pattern view of the bar (doc::drumPattern: the stage's own functions offline). Goldens drawn standalone (the
+// default bar; a 3L 5s groove section with the phrase's fill bar playing, a step lit; no kit; 2x). Real dispatch through
+// the shell's Device view (window → chain → panel host → face → element): a Density knob drag changes the pattern view
+// (one undo step, a param write: not structural), a Feel picked from its menu, the bar chip stepping through the phrase
+// (view state: no undo step). The pattern is recomputed only when its inputs change. Every control carries its help line.
+// The preset: "Drum Machine" placed on a MIDI track is a Drum Sequencer before a Drum Sampler whose pads have roles.
+#include <doctest/doctest.h>
+
+#include <algorithm>
+#include <cmath>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "../support/blocks.h"
+#include "../ui/golden_check.h"
+#include "pq/core/note_stage_status.h"
+#include "pq/document/devices.h"
+#include "pq/document/drum_kit.h"
+#include "pq/document/edit_ops.h"
+#include "pq/document/groove.h"
+#include "pq/document/main_path.h"
+#include "pq/document/modules.h"
+#include "pq/document/note_devices.h"
+#include "pq/document/note_pattern.h"
+#include "pq/ui/controls.h"
+#include "pq/ui/gpu.h"
+#include "pq/ui/image.h"
+#include "pq/ui/overlay.h"
+#include "pq/ui/test_driver.h"
+#include "pq/views/device_chain/device_chain.h"
+#include "pq/views/fake_transport.h"
+#include "pq/views/panel/block_frame.h"
+#include "pq/views/panel/drum_seq_elements.h"
+#include "pq/views/panel/element.h"
+#include "pq/views/panel/group_panel_face.h"
+#include "pq/views/shell/shell.h"
+#include "pq/views/view_context.h"
+
+using namespace pq;
+using namespace pq::ui;
+using namespace pq::views;
+
+namespace {
+
+const doc::DeviceLibrary& devLib() {
+  static std::unique_ptr<doc::DeviceLibrary> lib = [] {
+    auto r = doc::loadDeviceLibrary(std::string(PQ_TEST_DATA_DIR) + "/../stdlib");
+    REQUIRE_MESSAGE(r.ok(), (r.ok() ? std::string() : r.error().message));
+    return std::move(*r);
+  }();
+  return *lib;
+}
+
+void checkImage(const std::string& name, const Image& img) {
+  auto ref = readPng(std::string(PQ_TEST_DATA_DIR) + "/views/golden/" + name + ".png");
+  if (!ref) {
+    (void)writePng(name + ".actual.png", img);
+    FAIL_CHECK("no golden " << name << ": wrote " << name << ".actual.png");
+    return;
+  }
+  ImageDiff d;
+  CHECK(pq::ui::test::matchesGolden(name, img, *ref, true, &d));
+  MESSAGE(name << ": " << pq::ui::test::describe(d));
+}
+
+void run(doc::DocumentStore& st, const doc::ops::EditResult& e) {
+  REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+  REQUIRE(st.dispatch(e->command).ok());
+}
+
+// A MIDI track "Drums" with the Drum Machine preset: a Drum Sequencer before a Drum Sampler with roles on its pads.
+struct Project {
+  doc::TrackId track;
+  doc::DeviceId seq, drums;
+};
+// `load`: the pads given a sample (a table entry; no file is read here), so their roles count.
+Project makeProject(ViewContext& ctx, const std::vector<uint32_t>& load = {0, 1, 2, 3, 4, 5, 6, 7}) {
+  ctx.setDeviceLibrary(&devLib());
+  doc::DocumentStore& st = ctx.store();
+  Project p;
+  auto t = doc::ops::createTrack(*st.current(), st.ids(), doc::TrackKind::Midi, {}, "Drums");
+  run(st, t);
+  p.track = t->tracks.at(0);
+  run(st, doc::ops::addDevice(*st.current(), st.ids(), p.track, std::string(doc::kModuleItemPrefix) + "drum_machine",
+                              doc::DeviceKind::Instrument));
+  const doc::MainPath path = doc::mainPath(*st.current(), *doc::findTrackPtr(*st.current(), p.track));
+  REQUIRE(path.blocks.size() == 2);
+  p.seq = path.blocks[0]->id;
+  p.drums = path.blocks[1]->id;
+  REQUIRE(doc::isNoteDevice(*path.blocks[0]));
+  for (const uint32_t k : load) {
+    doc::SampleRef s;
+    s.id = st.ids().sample();
+    s.path = "C:/samples/pad" + std::to_string(k) + ".wav";
+    s.size = 19244;
+    s.frames = 9600;
+    s.rate = 48000.0;
+    s.channels = 1;
+    s.displayName = "pad" + std::to_string(k);
+    REQUIRE(st.dispatch(doc::Command{doc::AddSample{s}}).ok());
+    const std::optional<doc::DrumKit> kit = doc::drumKitOf(*st.current(), p.drums);
+    REQUIRE(kit.has_value());
+    run(st, doc::ops::setSamplerSample(*st.current(), kit->pads.at(k).sampler, s.id, std::nullopt, {}));
+  }
+  return p;
+}
+
+const doc::NoteParamSpec& spec(std::string_view name) {
+  const doc::NoteDeviceType* t = doc::findNoteDeviceType("drum_sequencer");
+  REQUIRE(t != nullptr);
+  const doc::NoteParamSpec* s = t->param(name);
+  REQUIRE(s != nullptr);
+  return *s;
+}
+void setValue(ViewContext& ctx, doc::DeviceId seq, std::string_view name, double value) {
+  run(ctx.store(), doc::ops::setDeviceParam(*ctx.doc(), seq, std::string(name), doc::noteParamPosition(spec(name), value)));
+}
+double valueOf(const ViewContext& ctx, doc::DeviceId seq, std::string_view name) {
+  const doc::Device* d = doc::findDevice(*ctx.doc(), seq).device;
+  REQUIRE(d != nullptr);
+  return doc::noteDeviceValue(*d, spec(name));
+}
+// The bar in 8 as 3L 5s at hardness `h`, over 16 bars of the track.
+void groove(ViewContext& ctx, doc::TrackId track, float h = 1.0f / 3.0f) {
+  const doc::Groove g = doc::grooveSetHardness(doc::grooveSetMos(doc::grooveDivide(kTicksPerWhole, 8), 3, 5), h);
+  REQUIRE(ctx.store().dispatch(doc::SetGrooveRegions{{doc::GrooveRegion{{0, 16 * kTicksPerWhole}, g, track}}}).ok());
+}
+
+int32_t findElement(const panel::GroupPanelFace& f, std::string_view kind, std::string_view what = {}) {
+  for (size_t i = 0; i < f.elementCount(); ++i) {
+    const doc::PanelElement& e = f.element(i).desc();
+    if (e.kind != kind) continue;
+    if (what.empty()) return static_cast<int32_t>(i);
+    if (const doc::Binding* b = e.binding(); b != nullptr && b->name == what) return static_cast<int32_t>(i);
+  }
+  return -1;
+}
+
+// What the stage writes while it plays step `step` of bar `bar` of the phrase.
+std::shared_ptr<NoteStageStatus> playing(int32_t step, int32_t bar, float phase) {
+  auto st = std::make_shared<NoteStageStatus>();
+  const int32_t lanes[1] = {bar};
+  st->writePulse(0, step, phase);
+  st->writeStep(lanes, 1, step, 0);
+  return st;
+}
+
+// The panel standalone (a PanelHost over the document's target), the driver its size.
+struct Standalone {
+  FakeTransport port;
+  ViewContext ctx{port};
+  Project pr;
+  std::shared_ptr<NoteStageStatus> status;
+  std::unique_ptr<TestDriver> d;
+  panel::PanelHost* host = nullptr;
+  explicit Standalone(const std::vector<uint32_t>& load = {0, 1, 2, 3, 4, 5, 6, 7}) { pr = makeProject(ctx, load); }
+  ~Standalone() {
+    if (d) d->tree().setRoot(std::make_unique<Widget>());
+  }
+  void build(float scale = 1.0f) {
+    const doc::Device* dev = doc::findDevice(*ctx.doc(), pr.seq).device;
+    REQUIRE(dev != nullptr);
+    auto p = std::make_shared<const doc::Panel>(doc::noteDevicePanel(*dev));
+    REQUIRE_FALSE(p->empty());
+    CHECK(doc::checkPanel(*p).ok());
+    if (status) ctx.setNoteStatusSource([s = status](doc::DeviceId) { return std::shared_ptr<const NoteStageStatus>(s); });
+    d = std::make_unique<TestDriver>(static_cast<uint32_t>(p->width * scale), static_cast<uint32_t>(std::ceil(p->height * scale)), scale);
+    auto face = std::make_unique<panel::GroupPanelFace>([p]() -> doc::PanelPtr { return p; },
+                                                        panel::makeDocPanelTarget(ctx, pr.seq, [this]() -> Widget* { return host; }));
+    host = &d->setRoot<panel::PanelHost>("panel", std::move(face));
+    d->tree().layoutNow();
+  }
+  panel::GroupPanelFace& face() const { return static_cast<panel::GroupPanelFace&>(host->face()); }
+  panel::Element& pattern() const {
+    const int32_t i = findElement(face(), "drumpattern");
+    REQUIRE(i >= 0);
+    return face().element(static_cast<size_t>(i));
+  }
+  const doc::DrumPattern& bar() const {
+    const doc::DrumPattern* p = panel::test::drumPatternOf(pattern(), face().target());
+    REQUIRE(p != nullptr);
+    return *p;
+  }
+  Image render() {
+    REQUIRE(d->enableGpu().ok());
+    host->wake();
+    d->advance(0.1);
+    auto img = d->render();
+    REQUIRE_MESSAGE(img.ok(), (img.ok() ? "" : img.error().message));
+    return std::move(*img);
+  }
+};
+
+// The shell over the project, its Device view showing the Drums track.
+struct Ui {
+  FakeTransport port;
+  ViewContext ctx{port};
+  TestDriver d{1600, 1200};
+  std::unique_ptr<Shell> shell;
+  Project pr;
+  Ui() {
+    pr = makeProject(ctx);
+    auto s = Shell::create(d.tree(), ctx);
+    REQUIRE_MESSAGE(s.ok(), (s.ok() ? "" : s.error().message));
+    shell = std::move(*s);
+    dynamic_cast<Splitter&>(*d.find("main/body")).setPosition(200.0f);
+    ctx.setSelectedTrack(pr.track);
+    ctx.setDetailVisible(true);
+    ctx.setDetailMode(DetailMode::Device);
+    d.tree().layoutNow();
+    d.step();
+  }
+  ~Ui() { d.tree().setRoot(std::make_unique<Widget>()); }
+  panel::PanelHost& host() {
+    d.tree().layoutNow();
+    DeviceChainView* v = findDeviceChain(*shell);
+    REQUIRE(v != nullptr);
+    panel::BlockFrame* f = v->panelOf(pr.seq);
+    REQUIRE(f != nullptr);
+    return f->host();
+  }
+  panel::GroupPanelFace& face() {
+    panel::GroupPanelFace* g = host().panelFace();
+    REQUIRE(g != nullptr);
+    (void)g->sync();
+    return *g;
+  }
+  int32_t index(std::string_view kind, std::string_view what = {}) {
+    const int32_t i = findElement(face(), kind, what);
+    REQUIRE_MESSAGE(i >= 0, "no " << kind << " " << what);
+    return i;
+  }
+  Vec2 at(int32_t i, float fx, float fy) {
+    const Rect r = face().element(static_cast<size_t>(i)).rect();
+    return host().transform().map({r.x0 + (r.x1 - r.x0) * fx, r.y0 + (r.y1 - r.y0) * fy});
+  }
+  Vec2 atLocal(int32_t i, Vec2 l) {
+    const Rect r = face().element(static_cast<size_t>(i)).rect();
+    return host().transform().map({r.x0 + l.x, r.y0 + l.y});
+  }
+  const doc::DrumPattern& bar() {
+    const doc::DrumPattern* p = panel::test::drumPatternOf(face().element(static_cast<size_t>(index("drumpattern"))), face().target());
+    REQUIRE(p != nullptr);
+    return *p;
+  }
+  Menu* lastMenu() {
+    for (size_t i = shell->overlay().childCount(); i-- > 0;)
+      if (auto* m = dynamic_cast<Menu*>(&shell->overlay().child(i))) return m;
+    return nullptr;
+  }
+  size_t history() const { return ctx.store().history().cursor(); }
+};
+
+size_t hitsOf(const doc::DrumPattern& p, std::string_view row) {
+  for (const doc::DrumPatternRow& r : p.rows)
+    if (r.name == row) return r.hits.size();
+  return 0;
+}
+
+}  // namespace
+
+// ---- the bar (doc::drumPattern) ----------------------------------------------------------------------------------------
+
+TEST_CASE("drum seq panel (DR.4): the pattern is the stage's bar — rows = the roles with a pad, steps at their played "
+          "places, the fill in the phrase's last bar") {
+  FakeTransport port;
+  ViewContext ctx{port};
+  const Project pr = makeProject(ctx);
+  setValue(ctx, pr.seq, "humanise", 0.0);
+  setValue(ctx, pr.seq, "flam", 0.0);
+  doc::DrumPattern p = doc::drumPattern(*ctx.doc(), pr.seq, 0, 0);
+  REQUIRE(p.valid);
+  CHECK(p.kit);
+  // pads 1 … 8 of the Drum Machine: Kick, Snare, Hat, Open Hat, three Toms, Crash — top to bottom
+  std::vector<std::string> names;
+  for (const doc::DrumPatternRow& r : p.rows) names.push_back(r.name);
+  CHECK(names == std::vector<std::string>{"Crash", "Open", "Hat", "Tom 1", "Tom 2", "Tom 3", "Snare", "Kick"});
+  CHECK(p.rows.back().key == 36);
+  CHECK(p.rows[3].key == 42);  // the highest Tom pad first
+  REQUIRE(p.steps.size() == 16);  // no groove section: straight 16ths
+  for (size_t k = 0; k < 16; ++k) CHECK(p.steps[k] == doctest::Approx(static_cast<double>(k) / 16.0));
+  CHECK(p.beats == 4);
+  CHECK(p.phrase == 4);
+  CHECK(p.bar == 0);
+  CHECK_FALSE(p.fill);
+  CHECK(hitsOf(p, "Kick") >= 2);
+  CHECK(hitsOf(p, "Snare") >= 2);
+  CHECK(hitsOf(p, "Hat") >= 8);
+  CHECK(hitsOf(p, "Crash") == 1);  // the phrase's first bar
+  // every note of a step sits at that step's place
+  for (const doc::DrumPatternRow& r : p.rows)
+    for (const doc::DrumPatternHit& h : r.hits)
+      if (h.step >= 0) CHECK(h.x == doctest::Approx(p.steps[static_cast<size_t>(h.step)]));
+  // the phrase's last bar ends in a fill (tinted from its first note on); bar 1 has no crash
+  const doc::DrumPattern last = doc::drumPattern(*ctx.doc(), pr.seq, 0, 3);
+  CHECK(last.bar == 3);
+  CHECK(last.fill);
+  CHECK(last.fillFrom > 0.5f);
+  CHECK(hitsOf(doc::drumPattern(*ctx.doc(), pr.seq, 0, 1), "Crash") == 0);
+  // a 3L 5s section: 8 steps at the PLAYED places (L : s = 2 : 1 → the bar / 11), long and short classes
+  groove(ctx, pr.track);
+  p = doc::drumPattern(*ctx.doc(), pr.seq, 0, 0);
+  REQUIRE(p.steps.size() == 8);
+  int longs = 0;
+  for (const uint8_t c : p.cls) longs += c == 0;
+  CHECK(longs == 3);
+  CHECK(p.steps[1] == doctest::Approx(p.cls[0] == 0 ? 2.0 / 11.0 : 1.0 / 11.0));
+  CHECK(p.figure == "8 steps, long + short");
+  // past the section the track is straight again
+  CHECK(doc::drumPattern(*ctx.doc(), pr.seq, 20 * kTicksPerWhole, 0).steps.size() == 16);
+  // Density 0: fewer notes; the velocity of the gate scales it too
+  const uint32_t full = p.count;
+  setValue(ctx, pr.seq, "density", 0.0);
+  CHECK(doc::drumPattern(*ctx.doc(), pr.seq, 0, 0).count < full);
+  setValue(ctx, pr.seq, "density", 1.0);
+  CHECK(doc::drumPattern(*ctx.doc(), pr.seq, 0, 0, 0.2f).count < full);
+  // hardness left of centre: the family that sounds is 5L 3s (the stored key stays 3L 5s) and the classes swap
+  groove(ctx, pr.track, -1.0f / 3.0f);
+  const doc::Groove& stored = ctx.doc()->timeline->grooveRegions.at(0).groove;
+  CHECK(doc::grooveMosLabel(stored.mos) == "3L 5s");
+  CHECK(doc::grooveMosLabel(doc::grooveSoundingMos(stored)) == "5L 3s");
+  CHECK(doc::grooveMosLabel(doc::grooveSoundingMos(doc::grooveSetHardness(stored, 0.5))) == "3L 5s");
+  p = doc::drumPattern(*ctx.doc(), pr.seq, 0, 0);
+  longs = 0;
+  for (const uint8_t c : p.cls) longs += c == 0;
+  CHECK(longs == 5);
+  // not a Drum Sequencer: nothing
+  CHECK_FALSE(doc::drumPattern(*ctx.doc(), pr.drums, 0, 0).valid);
+}
+
+TEST_CASE("drum seq panel (DR.4): Drum Machine on a MIDI track is a Drum Sequencer before a Drum Sampler with roles") {
+  FakeTransport port;
+  ViewContext ctx{port};
+  ctx.setDeviceLibrary(&devLib());
+  doc::DocumentStore& st = ctx.store();
+  auto t = doc::ops::createTrack(*st.current(), st.ids(), doc::TrackKind::Midi, {}, "Drums");
+  run(st, t);
+  const doc::TrackId track = t->tracks.at(0);
+  const size_t h0 = st.history().cursor();
+  run(st, doc::ops::addDevice(*st.current(), st.ids(), track, "module:drum_machine", doc::DeviceKind::Instrument));
+  CHECK(st.history().cursor() == h0 + 1);  // one undo step
+  doc::MainPath path = doc::mainPath(*st.current(), *doc::findTrackPtr(*st.current(), track));
+  REQUIRE(path.blocks.size() == 2);  // (the default instrument is replaced)
+  const doc::NoteDeviceType* type = doc::noteDeviceTypeOf(*path.blocks[0]);
+  REQUIRE(type != nullptr);
+  CHECK(type->id == "drum_sequencer");
+  const std::optional<doc::DrumKit> kit = doc::drumKitOf(*st.current(), path.blocks[1]->id);
+  REQUIRE(kit.has_value());
+  REQUIRE(kit->pads.size() == doc::kDrumPads);
+  const doc::DrumRole want[16] = {doc::DrumRole::Kick,  doc::DrumRole::Snare, doc::DrumRole::Hat,  doc::DrumRole::OpenHat,
+                                  doc::DrumRole::Tom,   doc::DrumRole::Tom,   doc::DrumRole::Tom,  doc::DrumRole::Crash,
+                                  doc::DrumRole::Ride,  doc::DrumRole::Bell,  doc::DrumRole::Perc, doc::DrumRole::Perc,
+                                  doc::DrumRole::Shaker, doc::DrumRole::None, doc::DrumRole::None, doc::DrumRole::None};
+  for (size_t k = 0; k < 16; ++k) CHECK(kit->pads[k].role == want[k]);
+  CHECK(kit->pads[2].choke == doc::kHatChokeGroup);
+  CHECK(kit->pads[3].choke == doc::kHatChokeGroup);
+  CHECK(kit->pads[0].choke == 0);
+  // placed again: the kit is replaced, the sequencer stays (one of its type is enough)
+  run(st, doc::ops::addDevice(*st.current(), st.ids(), track, "module:drum_machine", doc::DeviceKind::Instrument));
+  path = doc::mainPath(*st.current(), *doc::findTrackPtr(*st.current(), track));
+  CHECK(path.blocks.size() == 2);
+  REQUIRE(st.undo());
+  REQUIRE(st.undo());
+  path = doc::mainPath(*st.current(), *doc::findTrackPtr(*st.current(), track));
+  REQUIRE(path.blocks.size() == 1);
+  CHECK_FALSE(doc::isNoteDevice(*path.blocks[0]));
+  // the Drum Sampler alone has no roles and brings no sequencer
+  run(st, doc::ops::addDevice(*st.current(), st.ids(), track, "module:drum_sampler", doc::DeviceKind::Instrument));
+  path = doc::mainPath(*st.current(), *doc::findTrackPtr(*st.current(), track));
+  REQUIRE(path.blocks.size() == 1);
+  CHECK_FALSE(doc::drumKitOf(*st.current(), path.blocks[0]->id)->tagged());
+  // refused on an audio track
+  auto a = doc::ops::createTrack(*st.current(), st.ids(), doc::TrackKind::Audio, {}, "Audio");
+  run(st, a);
+  CHECK_FALSE(doc::ops::addDevice(*st.current(), st.ids(), a->tracks.at(0), "module:drum_machine", doc::DeviceKind::Instrument).ok());
+}
+
+// ---- goldens ---------------------------------------------------------------------------------------------------------
+
+TEST_CASE("render: drumseq-panel-default (DR.4: the Feel menu and seven knobs, the setup row, bar 1 of the phrase)") {
+  Standalone s;
+  s.build();
+  const Image img = s.render();
+  CHECK(s.bar().rows.size() == 8);
+  CHECK(panel::test::drumPatternLit(s.pattern()) == -1);
+  checkImage("drumseq-panel-default", img);
+}
+
+TEST_CASE("render: drumseq-panel-playing (DR.4: a 3L 5s section, Push, the phrase's fill bar playing — step 5 lit)") {
+  Standalone s;
+  groove(s.ctx, s.pr.track);
+  setValue(s.ctx, s.pr.seq, "feel", 4.0 /* Push */);
+  setValue(s.ctx, s.pr.seq, "density", 1.4);
+  setValue(s.ctx, s.pr.seq, "fill", 2.0);
+  s.status = playing(5, 3, 0.6f);
+  s.build();
+  const Image img = s.render();
+  CHECK(panel::test::drumPatternLit(s.pattern()) == 5);
+  CHECK(s.bar().bar == 3);  // the stage's bar of the phrase
+  CHECK(s.bar().fill);
+  CHECK(s.bar().steps.size() == 8);
+  checkImage("drumseq-panel-playing", img);
+}
+
+TEST_CASE("render: drumseq-panel-nokit (DR.4: no pad has a sample — the view says what is missing)") {
+  Standalone s({});
+  s.build();
+  const Image img = s.render();
+  CHECK_FALSE(s.bar().kit);
+  CHECK(s.bar().count == 0);
+  checkImage("drumseq-panel-nokit", img);
+}
+
+TEST_CASE("render: drumseq-panel-2x (DR.4: the default at 2x)") {
+  Standalone s;
+  s.build(2.0f);
+  checkImage("drumseq-panel-2x", s.render());
+}
+
+// ---- behaviour -------------------------------------------------------------------------------------------------------
+
+TEST_CASE("drum seq panel (DR.4): the pattern recomputes only when its inputs change, not per frame; help per control") {
+  Standalone s;
+  s.build();
+  (void)s.render();
+  const uint64_t c0 = panel::test::drumPatternComputes(s.pattern());
+  CHECK(c0 >= 1);
+  for (int i = 0; i < 5; ++i) {
+    s.host->wake();
+    s.d->advance(0.05);
+    (void)s.d->render();
+  }
+  CHECK(panel::test::drumPatternComputes(s.pattern()) == c0);
+  setValue(s.ctx, s.pr.seq, "ghosts", 2.0);
+  s.host->wake();
+  s.d->advance(0.05);
+  (void)s.d->render();
+  CHECK(panel::test::drumPatternComputes(s.pattern()) == c0 + 1);
+  // a groove section on the track: the figure follows
+  groove(s.ctx, s.pr.track);
+  CHECK(s.bar().steps.size() == 8);
+  // every control explains itself: the engine table's help line first
+  size_t controls = 0;
+  for (size_t i = 0; i < s.face().elementCount(); ++i) {
+    const panel::Element& e = s.face().element(i);
+    const doc::Binding* b = e.desc().binding();
+    if (b == nullptr || b->kind != doc::BindingKind::Control) continue;
+    ++controls;
+    std::string title, body;
+    e.describe(s.face().target(), title, body);
+    const std::string help(e.desc().text("help", ""));  // (the engine table's line: note_devices.cpp)
+    CHECK_MESSAGE(help.size() > 20, b->name);
+    CHECK_MESSAGE(body.starts_with(help + ". Now: "), b->name << ": " << body);
+    CHECK_FALSE(title.empty());
+  }
+  CHECK(controls == doc::findNoteDeviceType("drum_sequencer")->params.size());  // every param has its control
+}
+
+TEST_CASE("drum seq panel (DR.4, real dispatch): a Density knob drag changes the pattern view (one undo step, a param "
+          "write); the Feel menu picks a feel; the bar chip steps through the phrase (view state)") {
+  Ui u;
+  const uint32_t before = u.bar().count;
+  REQUIRE(before > 8);
+  const size_t h0 = u.history();
+  // Density: drag the knob up.
+  const int32_t knob = u.index("knob", "density");
+  const Vec2 c = u.at(knob, 0.5f, 0.4f);
+  u.d.drag(c, {c.x, c.y - 120.0f}, 8);
+  u.d.step();
+  CHECK(valueOf(u.ctx, u.pr.seq, "density") > 1.3);
+  REQUIRE(u.history() == h0 + 1);
+  CHECK_FALSE(u.ctx.store().history().entries()[h0].changes.structural());  // a runtime param: a slot write
+  const uint32_t busy = u.bar().count;
+  CHECK(busy > before);
+  REQUIRE(u.ctx.undo());
+  u.d.step();
+  CHECK(u.bar().count == before);
+  // Feel: its menu, "Timeline" (one kick, one snare, the perc carries it).
+  const int32_t feel = u.index("menu", "feel");
+  u.d.click(u.at(feel, 0.5f, 0.7f));
+  Menu* m = u.lastMenu();
+  REQUIRE(m != nullptr);
+  REQUIRE(m->items().size() == 7);
+  CHECK(m->items()[1].label == "Backbeat");
+  CHECK(m->items()[1].checked);
+  m->choose(6);  // Timeline
+  u.d.step();
+  CHECK(valueOf(u.ctx, u.pr.seq, "feel") == doctest::Approx(6.0));
+  CHECK(u.history() == h0 + 1);
+  CHECK(hitsOf(u.bar(), "Kick") <= 2);
+  // The bar chip: bar 2, 3, 4 (the fill), then 1 again — no undo step.
+  const int32_t pv = u.index("drumpattern");
+  const std::optional<Vec2> chip = panel::test::drumPatternBarChip(u.face().element(static_cast<size_t>(pv)));
+  REQUIRE(chip.has_value());
+  CHECK(u.bar().bar == 0);
+  for (const int want : {1, 2, 3}) {
+    u.d.click(u.atLocal(pv, *chip));
+    u.d.step();
+    CHECK(u.bar().bar == want);
+  }
+  CHECK(u.bar().fill);
+  u.d.click(u.atLocal(pv, *chip));
+  u.d.step();
+  CHECK(u.bar().bar == 0);
+  CHECK(u.history() == h0 + 1);
+  // Linear: its button (a param, one step)
+  const int32_t linear = u.index("toggle", "linear");
+  u.d.click(u.at(linear, 0.5f, 0.5f));
+  u.d.step();
+  CHECK(valueOf(u.ctx, u.pr.seq, "linear") == doctest::Approx(1.0));
+  CHECK(u.history() == h0 + 2);
+}

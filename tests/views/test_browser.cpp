@@ -27,6 +27,9 @@
 #include "pq/views/browser/preview_port.h"
 #include "pq/views/fake_transport.h"
 #include "pq/views/shell/shell.h"
+#include "pq/document/drum_kit.h"
+#include "pq/document/main_path.h"
+#include "pq/document/note_devices.h"
 #include "pq/views/view_scenes.h"
 #include "views_test_util.h"
 
@@ -111,7 +114,7 @@ TEST_CASE("browser: categories, search (best first), collections, sorting") {
   // T5.11: Instruments lists the devices (GU.11: the instrument modules, then the rack); presets whose device is not one
   // of the rows (the demo's index has no files to read a patch from) follow them, loose.
   f.b->setSource({BrowserSource::Kind::Category, static_cast<uint32_t>(library::Category::Instruments)});
-  CHECK(f.names() == std::vector<std::string>{"Wavetable Synth", "Operator", "Sampler", "Drum Sampler", "Instrument Rack",
+  CHECK(f.names() == std::vector<std::string>{"Wavetable Synth", "Operator", "Sampler", "Drum Sampler", "Drum Machine", "Instrument Rack",
                                               "Bright Pad.pqpreset", "Glass Bell.pqpreset", "Sub Pluck.pqpreset",
                                               "Warm Keys.pqpreset"});
   // A search text lists matching files flat, as before.
@@ -503,4 +506,32 @@ TEST_CASE("browser: nested folders show before the probes finish; the indexing l
   indexer.stop();
   std::error_code ec;
   fs::remove_all(root.parent_path(), ec);
+}
+
+// DR.4: the Drum Machine preset from the browser (real dispatch: a double-click on its Instruments row) — the selected
+// MIDI track gets a Drum Sequencer before a Drum Sampler, in one undo step.
+TEST_CASE("browser (DR.4): a double-click on Drum Machine puts a Drum Sequencer and a Drum Sampler on the selected MIDI track") {
+  Fixture f;
+  auto t = doc::ops::createTrack(*f.ctx.doc(), f.ctx.store().ids(), doc::TrackKind::Midi, {}, "Drums");
+  REQUIRE(t.ok());
+  REQUIRE(f.ctx.store().dispatch(t->command).ok());
+  const doc::TrackId midi = t->tracks[0];
+  f.ctx.setSelectedTrack(midi);
+  f.b->setSource({BrowserSource::Kind::Category, static_cast<uint32_t>(library::Category::Instruments)});
+  f.d.step();
+  const int32_t row = f.rowOf("Drum Machine");
+  REQUIRE(row >= 0);
+  const size_t h0 = f.ctx.store().history().cursor();
+  f.d.doubleClick(f.rowCentre(row));
+  f.d.step();
+  CHECK(f.ctx.store().history().cursor() == h0 + 1);
+  const doc::MainPath path = doc::mainPath(*f.ctx.doc(), *doc::findTrackPtr(*f.ctx.doc(), midi));
+  REQUIRE(path.blocks.size() == 2);
+  const doc::NoteDeviceType* type = doc::noteDeviceTypeOf(*path.blocks[0]);
+  REQUIRE(type != nullptr);
+  CHECK(type->id == "drum_sequencer");
+  const std::optional<doc::DrumKit> kit = doc::drumKitOf(*f.ctx.doc(), path.blocks[1]->id);
+  REQUIRE(kit.has_value());
+  CHECK(kit->tagged());
+  CHECK(kit->pads.at(0).role == doc::DrumRole::Kick);
 }

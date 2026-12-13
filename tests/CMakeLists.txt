@@ -225,6 +225,7 @@ pq_add_test(pq_tests_playback PERF SHARDS 4  # T5.12: the 60-s clip render (perf
     app/test_meta_wavetable.cpp  # TMM.5: the Wavetable through the link (off-thread tables, click-free, alias suite, golden; taps → face dots)
     app/test_note_stage_render.cpp  # AP.7: the offline note-stage render == the engine's events; Flatten round trip, undo
     app/test_note_device_playback.cpp  # AP.2: a chord through an Arpeggiator renders stepped notes; a knob drag republishes nothing
+    app/test_drum_seq_playback.cpp  # DR.3: Drum Sequencer → Drum Sampler (lowering, played steps under a 3L 5s section, engine == offline, edits reach the running stage, Flatten)
     app/test_arp_retune.cpp  # AP.8a: the arp plays on through every tuning change (drag, definition, clip / track switch), structural edits, tempo, reset
     app/test_plugin_link.cpp  # VP.4: plugin devices through the link (chain, rack, PDC, automation, fade / topology, state, CC, missing)
     golden/golden_audio.cpp
@@ -342,6 +343,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_panel_embed.cpp  # GU.6: a child group embedded on its parent's panel (send, play, rename, move out), break apart, any depth, golden
     views/test_panel_folds.cpp  # SM.9: the oval face shape (plate, hit, orbiting ports) and fold sections (fit, view state, re-layout), goldens 1x / 2x
     views/test_arp_panel.cpp  # AP.6: the Arpeggiator's panel (goldens: default, Ratio, Harmonic Walk, Pulse, lanes playing; real-dispatch lane drags, length, unit, folds)
+    views/test_drum_seq_panel.cpp  # DR.4: the Drum Sequencer panel (goldens; the bar = the stage offline; knob drag / Feel menu / bar chip through real dispatch; the Drum Machine preset)
     views/test_wavetable_synth_panel.cpp  # GU.8: the Wavetable Synth panel on each tab (goldens), a tab click in the patch view
     views/test_groups_view.cpp  # TX.groups: Ctrl+G / Ctrl+Shift+G in the circuit, capsules, the Device view group panel, goldens
     views/test_node_menu.cpp  # TX.node-menu: catalog, search, the menu, spawn / insert / Z / splice / dissolve / Ctrl-release / push-apart, golden, perf
@@ -516,6 +518,7 @@ pq_add_test(pq_tests_note_stage
     engine/test_arp_sketch.cpp  # AP.10: the resolved cycle (ArpCore offline over a held set: steps, identities, curves)
     engine/test_arp_retune_core.cpp  # AP.8a: tables per tuning node, re-resolution, mailbox race, adoption by key, tempo remap, full table, ids
     engine/test_drum_pattern.cpp  # DR.2: the drum pattern kernel against lattice's GrooveMapper fixtures, the phrase layer, RtScope
+    engine/test_drum_seq.cpp  # DR.3: the Drum Sequencer stage (gate, phrase, played figure, kit keys, free clock, handover, RtScope)
   DEPS pq_engine nlohmann_json::nlohmann_json)
 
 # T1.x-arch1: per-track compile units (partition, composition, the project runner, per-unit hot swap).

@@ -5073,3 +5073,60 @@ multi-pad sampler (one meta engine, 16 sample slots, the key picks the slot: ≈
 one-hierarchy design (pads would no longer be chains that can be rewired).
 Choice: (a), as the plan orders (numbers + a question, no native engine invented). (b) is the reversible next step if
 2 % is too much; say so and it becomes a task.
+
+## Q?-DR.3-a · Drum Sequencer: Groups is a preset list, not free text
+Context: the plan gives Groups as `Auto or text "3+2+2"`. A note device carries numbers only (params and settings are
+doubles; nothing stores a string per device), so Groups is a param whose choices are Auto, 2+2, 3+3+2, 3+2+2, 2+2+3,
+2+3+2, 3+2, 2+3, 3+3, 2+2+2 (`kDrumGroupPresets`; the kernel still parses the text). A choice that does not add up to
+the bar's beats plays as Auto. Being a param it can be automated.
+Options: (a) the presets; (b) a text field (needs a string value on Device: model, serialize, a text element bound to it).
+Choice: (a). (b) is one task if odd groupings beyond the list are wanted.
+
+## Q?-DR.3-b · Drum Sequencer: how the gate's velocity scales Density
+Context: "velocity scales energy". A drawn note has velocity 100 of 127 by default; Density × velocity (0 … 1) would play
+every default note at 0.79 of the knob and never reach the Ride keeper (≥ 1.1) at Density 1.
+Choice: Density × velocity / (100 / 127), clamped to 0 … 2 — a default note plays the knob's value, a harder one is
+busier (127 → × 1.27), a softer one sparser. One constant (`kDrumGateFullVelocity`).
+
+## Q?-DR.3-c · Drum Sequencer: the cycle when the groove section does not fit the bar; hardness and the pattern
+Context: the cycle is the bar; the section's period is tiled over it when it divides the bar, and a period of k bars is
+one cycle of k bars (beats × k; it counts as ONE bar of the Phrase, so Phrase 4 is then 4 periods). Fallback to straight
+16ths (still played through the track's warp, so they are grooved in time): a period that neither divides nor is a
+multiple of the bar, a section that does not start on the bar grid, more than 64 steps or 16 beats in the cycle, and the
+free clock (transport stopped: no playhead, so no section).
+Also: the kernel is handed the PLAYED figure (as the task says: that is what makes MOS figures sound like lattice's), so
+the hardness moves the times AND can change which steps the kernel picks (its short / long features are read from the
+played gaps). The plan's test wording "hardness … not the pattern's steps" holds only in the sense that every event
+sits on a step of the figure; the tests check that.
+Choice: as described. Option: hand the kernel the written (even) figure so hardness never changes the picks — less like
+lattice.
+
+## Q?-DR.3-d · Drum Sequencer: drumBar stays on the audio thread (the 7/8 × 64-step corner is over 100 µs)
+Context: the stage runs `drumBar` once per bar on the audio thread, 120 ms before the bar starts. bench/RESULTS.md "DR.2"
+(ship): a typical bar ≈ 18 – 20 µs (1.5 % of ONE 64-frame block, once per bar), the worst 4/4 bar (64 steps, every knob
+at its maximum) ≈ 75 – 79 µs, the same in 7/8 ≈ 135 – 139 µs — 10 % of one 64-frame block (2.6 % at 256), once per bar,
+only for a 64-division groove in an odd metre with everything at maximum.
+Options: (a) keep it; (b) split the call over two blocks (fields + features in one, roles + phrase layer in the next:
+the stage already builds 120 ms ahead, so there is room); (c) build bars on a helper thread (a param snapshot and an RT
+handover per bar).
+Choice: (a). (b) is the cheap next step if that corner ever shows in the CPU meter.
+
+## Q?-DR.3-e · Drum Sequencer: which Tom pad is "high"
+Context: fills run over the Tom pads high → low; a pad has no pitch the document knows.
+Choice: by pad KEY, the highest key first (General MIDI's order: low tom on the lower key). Option: pad order.
+
+## Q?-DR.4-a · Drum Machine: a module preset that brings a note device; which pads get which role
+Context: there are no track presets; modules are group presets. "Drum Machine" is a module (`ModuleInfo::noteDevice` =
+the Drum Sequencer): placing it on a MIDI track's path (browser, "+", node menu) replaces the instrument with a Drum
+Sampler whose pads 1 … 13 are tagged Kick, Snare, Hat, Open Hat, Tom, Tom, Tom, Crash, Ride, Bell, Perc, Perc, Shaker
+and puts a Drum Sequencer before it (unless the track has one). Pasted into a rack chain or off the path it is only the
+group. Dropping a sample on a pad still re-guesses the role from the file name (DR.1's rule), so "Snare.wav" on pad 1
+makes pad 1 a Snare.
+Options: (a) as built; (b) a real track preset (a new document concept); (c) a tagged pad keeps its role on a drop.
+Choice: (a). (c) is one line in `ops::namePadFromFile` if the pre-tagged layout should win.
+
+## Q?-DR.4-b · Drum pattern view: which bar it shows while idle, and its gate velocity
+Context: playing, the view follows the stage (its bar of the phrase, the lit step). Idle it shows the bar its chip
+names (bar 1 at first; a click steps through the phrase) at the song position's groove section, for a gate of velocity
+100 (the knob's Density). The live gate's velocity is not shown in the view (a softer held note plays sparser than drawn).
+Choice: as described. Option: carry the gate velocity in the stage's status and draw the bar at it.

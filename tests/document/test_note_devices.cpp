@@ -23,6 +23,7 @@
 #include "pq/document/store.h"
 #include "pq/document/wire_types.h"
 #include "pq/engine/arp.h"
+#include "pq/engine/drum_seq.h"
 
 using namespace pq::doc;
 using pq::Result;
@@ -462,4 +463,79 @@ TEST_CASE("note devices: a free one wired at both ends is a stage; half-wired it
   const std::vector<LoweredNoteChain> chains = lowerNoteChains(d.doc());
   REQUIRE(chains.size() == 1);
   CHECK(chains[0].stages.size() == 2);
+}
+
+// DR.3: the Drum Sequencer — the second note device type; its params are the engine's table (kDrumSeqParamInfo).
+TEST_CASE("note devices (DR.3): the Drum Sequencer's type, params from the engine's table, lowering, save / load") {
+  const NoteDeviceType* t = findNoteDeviceType("drum_sequencer");
+  REQUIRE(t != nullptr);
+  CHECK(t->name == "Drum Sequencer");
+  CHECK(t->stage == NoteStageKind::DrumSequencer);
+  CHECK(t->in == ChainSignal::Notes);
+  CHECK(t->out == ChainSignal::Notes);
+  CHECK(noteDeviceTypes().size() == 2);
+  REQUIRE(t->params.size() == std::size(pq::engine::kDrumSeqParamInfo));
+  for (size_t i = 0; i < t->params.size(); ++i) {
+    const pq::engine::DrumSeqParamInfo& r = pq::engine::kDrumSeqParamInfo[i];
+    CHECK(t->params[i].name == r.name);
+    CHECK(t->params[i].def == doctest::Approx(r.def));
+    CHECK(t->params[i].runtime);
+  }
+  CHECK(t->param("feel")->choices.size() == static_cast<size_t>(pq::engine::kDrumFeelCount));
+  CHECK(t->param("groups")->choices.size() == std::size(pq::engine::kDrumGroupPresets));
+  CHECK(t->param("phrase")->choices == std::vector<std::string>{"1", "2", "4", "8", "16"});
+  Device d;
+  d.patch = noteDevicePatch("drum_sequencer");
+  const DeviceInfo* info = library().infoOf(d);
+  REQUIRE(info != nullptr);
+  CHECK(info->name == "Drum Sequencer");
+  CHECK(info->params.size() == t->params.size());
+  for (const NoteParamSpec& s : t->params) {
+    const DeviceParamInfo* pi = info->param(s.name);
+    REQUIRE_MESSAGE(pi != nullptr, s.name);
+    CHECK(noteParamValue(s, deviceParamPosition(d, *pi)) == doctest::Approx(s.def));
+  }
+  const MainPorts mp = mainPortsOf(d, &library());
+  CHECK(mp.in == "notes");
+  CHECK(mp.out == "out");
+  // On a MIDI track it goes on the notes link before the instrument; the chain's stage is a DrumSequencer with an
+  // image (no kit, no groove section here); a knob drag keeps the structure; refused on an audio track.
+  Doc c;
+  const DeviceId seq =
+      c.edit(ops::addDevice(c.doc(), c.store.ids(), c.keys, noteDevicePatch("drum_sequencer"), DeviceKind::AudioEffect)).devices.at(0);
+  CHECK(c.path(c.keys) == std::vector<DeviceId>{seq, c.inst});
+  CHECK_FALSE(ops::addDevice(c.doc(), c.store.ids(), c.audio, noteDevicePatch("drum_sequencer"), DeviceKind::AudioEffect).ok());
+  std::vector<LoweredNoteChain> ch = lowerNoteChains(c.doc());
+  REQUIRE(ch.size() == 1);
+  REQUIRE(ch[0].stages.size() == 1);
+  CHECK(ch[0].stages[0].kind == NoteStageKind::DrumSequencer);
+  REQUIRE(ch[0].stages[0].drum != nullptr);
+  CHECK(ch[0].stages[0].drum->kit.empty());
+  CHECK(ch[0].stages[0].drum->sections.empty());
+  const int32_t feel = t->paramIndex("feel");
+  REQUIRE(feel >= 0);
+  CHECK(ch[0].stages[0].values[static_cast<size_t>(feel)] == doctest::Approx(1.0));  // Backbeat
+  c.edit(ops::setDeviceParam(c.doc(), seq, "feel", noteParamPosition(*t->param("feel"), 4.0)));
+  const std::vector<LoweredNoteChain> moved = lowerNoteChains(c.doc());
+  CHECK(moved.at(0).stages.at(0).values[static_cast<size_t>(feel)] == doctest::Approx(4.0));
+  CHECK(ch[0].sameStructure(moved[0]));
+  CHECK(ch[0].sameDrum(moved[0], 0));
+  // After an arpeggiator the chain has both stages, in order; the arp has no drum image.
+  const DeviceId arp = c.arp(0);
+  ch = lowerNoteChains(c.doc());
+  REQUIRE(ch.at(0).stages.size() == 2);
+  CHECK(ch[0].stages[0].device == arp);
+  CHECK(ch[0].stages[0].drum == nullptr);
+  CHECK(ch[0].stages[1].kind == NoteStageKind::DrumSequencer);
+  // The lowering dissolves it like any note device: the graph compiles as without it.
+  (void)lowered(c.doc());
+  // Save / load keeps the device and its params.
+  Result<std::string> text = serializeProject(c.doc());
+  REQUIRE(text.ok());
+  Result<LoadedProject> back = parseProject(*text);
+  REQUIRE_MESSAGE(back.ok(), (back.ok() ? std::string() : back.error().message));
+  const DeviceLoc l = findDevice(*back->project, seq);
+  REQUIRE(l.device != nullptr);
+  CHECK(noteDeviceTypeOf(*l.device) == t);
+  CHECK(noteDeviceValue(*l.device, *t->param("feel")) == doctest::Approx(4.0));
 }

@@ -38,6 +38,7 @@
 #include "pq/graph/patch_file.h"
 #include "pq/document/meta.h"
 #include "pq/meta/registry.h"
+#include "pq/engine/drum_seq.h"
 
 namespace pq::doc {
 
@@ -5459,6 +5460,13 @@ bool LoweredNoteChain::sameStructure(const LoweredNoteChain& o) const noexcept {
   return true;
 }
 
+bool LoweredNoteChain::sameDrum(const LoweredNoteChain& o, size_t i) const noexcept {  // DR.3
+  if (i >= stages.size() || i >= o.stages.size()) return false;
+  const auto& a = stages[i].drum;
+  const auto& b = o.stages[i].drum;
+  return a == b || (a != nullptr && b != nullptr && *a == *b);
+}
+
 namespace {
 
 // The degree table of `def` (lower.h NoteDegreeTable; false: it does not build).
@@ -5516,6 +5524,7 @@ std::vector<LoweredNoteChain> lowerNoteChains(const Project& p) {
       s.device = st.device->id;
       s.type = type->id;
       s.kind = type->stage;
+      if (s.kind == NoteStageKind::DrumSequencer) s.drum = drumSeqImage(p, t.id, st.device->id);  // DR.3
       const std::string dev = std::to_string(st.device->id.value);
       std::vector<const Wire*> into;  // AP.2b: the wires into its params
       for (const Wire& w : wiresOf(p))

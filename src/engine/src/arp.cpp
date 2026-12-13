@@ -199,39 +199,8 @@ ArpTables normalizedTables(ArpTables t) {
 
 // ---- ArpTableMailbox (AP.2b, AP.8a) ---------------------------------------------------------------------------------
 
-ArpTableMailbox::~ArpTableMailbox() {
-  delete pending_.load();
-  for (auto& r : retired_) delete r.load();
-  delete prev_;
-  delete current_;
-}
-
-void ArpTableMailbox::collect() {  // non-RT: the audio thread no longer reads a retired one
-  for (auto& r : retired_) delete r.exchange(nullptr, std::memory_order_acq_rel);
-}
-
 void ArpTableMailbox::post(ArpTables tables) {  // non-RT
-  auto* t = new ArpTables(normalizedTables(std::move(tables)));
-  collect();
-  delete pending_.exchange(t, std::memory_order_acq_rel);  // never taken: nobody read it
-}
-
-const ArpTables* ArpTableMailbox::take() noexcept {  // RT-safe
-  if (pending_.load(std::memory_order_acquire) == nullptr) return nullptr;
-  if (prev_ != nullptr) {  // the one replaced at the last take: not read since that block; into a free slot
-    for (auto& r : retired_)
-      if (r.load(std::memory_order_acquire) == nullptr) {
-        r.store(prev_, std::memory_order_release);
-        prev_ = nullptr;
-        break;
-      }
-    if (prev_ != nullptr) return nullptr;  // every slot waits for collect(): next block
-  }
-  ArpTables* t = pending_.exchange(nullptr, std::memory_order_acq_rel);
-  if (t == nullptr) return nullptr;
-  prev_ = current_;  // still read in this block (the re-resolution)
-  current_ = t;
-  return t;
+  box_.post(std::make_unique<ArpTables>(normalizedTables(std::move(tables))));
 }
 
 ArpParams sanitized(const ArpParams& in) noexcept {  // RT-safe

@@ -1796,3 +1796,20 @@ that is silent and an idle row that sounds.
 | 2026-12-12 | DR.1 (on 94ef2b35) | drums/1 sampler pattern | 2718 – 2731 | 0.20 | the same 28 notes on one stock Sampler: the voices without the rack |
 
 release (A/B, one run, another worker building): 231 / 260 / 3729 / 28292 / 10707 / 2710 ns — the same picture.
+
+## DR.3: the Drum Sequencer note stage (docs/plans/DR.md "DR.3"; bench/app/bench_drum_sampler.cpp `drums/16 pads sequencer*`)
+What a playing Drum Sequencer costs against the same notes from a clip. One MIDI track, the 16-pad Drum Sampler (six
+pads tagged), a 1-bar loop at 120 BPM, JIT images, 64-frame blocks at 48 kHz; ship preset, i7-11700F, median of 15.
+`sequencer`: a Drum Sequencer before the kit, a gate note over the bar (the stage builds the bar with `drumBar` once per
+bar and plays it). `sequencer flat`: that track Flattened (the same notes drawn in the clip, the device off).
+
+| Date | Commit | Row | ns / block (median) | % of a core | Notes |
+|---|---|---|---|---|---|
+| 2026-12-12 | DR.3 (00b0f53b) | drums/16 pads sequencer | 27 139 | 2.04 | the stage + the kit's voices |
+| 2026-12-12 | DR.3 (00b0f53b) | drums/16 pads sequencer flat | 27 360 | 2.05 | the same notes from a clip |
+| 2026-12-12 | DR.3 (00b0f53b) | drums/16 pads pattern | 27 317 | 2.05 | DR.1's drawn bar (28 notes), for scale |
+
+The stage is inside the noise of the kit (± 0.3 µs per block): its own work is the once-per-bar `drumBar` (≈ 18 – 20 µs
+a typical bar, "DR.2" above = ≈ 13 ns per block averaged, 1.5 % of ONE block when it runs) plus a few loads per block.
+Everything else is the Drum Sampler's voices (Q?-DR.1-a). The 7/8 × 64-step worst bar (135 – 139 µs) stays on the audio
+thread: Q?-DR.3-d.
