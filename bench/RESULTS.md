@@ -1777,6 +1777,12 @@ Subdivide 1, Fill 2 beats, the phrase's last bar. ship (LTCG), `pq_bench_dsp --f
 | 2026-12-12 | DR.2 (on 66251f6c) | drum/bar 64 steps 7/8 fill | 135 – 139 | 99.6 | worst, 7/8 (3+2+2): steps do not divide into the beats, every field is read twice. OVER the plan's ~100 µs: DR.3 builds such bars ahead off-thread or splits the call (10 % of one 64-frame block) |
 | 2026-12-12 | DR.2 (on 66251f6c) | drum/grid 64 steps | 17.1 – 19.8 | 12.7 | of the worst case: fields + step features |
 | 2026-12-12 | DR.2 (on 66251f6c) | drum/roles 64 steps density 2 | 28.7 – 29.2 | 24.5 | of the worst case: the nine role rows |
+| 2026-12-13 | DR.6 (on a1ed7421) | drum/bar 16 steps backbeat | 10.9 – 11.1 | 10.7 | re-measured on a quiet machine (no other build): the DR.2 rows above were taken under load. DR.6 itself moves nothing measurable (release A/B: 11.1 typical, 77 worst, as DR.2's release numbers) |
+| 2026-12-13 | DR.6 (on a1ed7421) | drum/bar 16 steps backbeat fill | 11.0 – 11.2 | 10.9 | |
+| 2026-12-13 | DR.6 (on a1ed7421) | drum/bar 64 steps density 2 fill | 41.2 – 41.8 | 40.7 | worst, 4/4 |
+| 2026-12-13 | DR.6 (on a1ed7421) | drum/bar 64 steps 7/8 fill | 75.0 – 75.6 | 73.9 | worst, 7/8: UNDER the plan's ~100 µs when the machine is quiet (5.6 % of one 64-frame block, once per bar) |
+| 2026-12-13 | DR.6 (on a1ed7421) | drum/grid 64 steps | 11.6 – 11.7 | 11.4 | |
+| 2026-12-13 | DR.6 (on a1ed7421) | drum/roles 64 steps density 2 | 16.7 – 16.9 | 16.4 | |
 
 ## DR.1: the Drum Sampler (docs/plans/DR.md "DR.1"; bench/app/bench_drum_sampler.cpp `drums/*`)
 
