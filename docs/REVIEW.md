@@ -3962,8 +3962,8 @@ Per display (how it was drawn → what was wrong → what changed):
   pitch) or hold a key, play. The note is the gate: the bar it starts in is bar 1 of the phrase; a harder note plays
   busier (velocity 100 = the Density knob). Turn Feel / Density / Ghosts / Open / Subdivide / Fill / Flam / Humanise:
   a change is heard from the next bar. Add a groove section on the track (G lane in the roll: Period Bar, 8 divisions,
-  MOS 3L 5s) and move its hardness: the drums follow the track's rhythm. Flatten to clip (the roll's device menu) writes
-  the bar as plain notes on the pad keys.
+  MOS 3L 5s) and move its hardness: the drums follow the track's rhythm. Flatten to clip (as for the Arpeggiator)
+  writes what it played as plain notes on the pad keys.
 - **Panel** (goldens `tests/views/golden/drumseq-panel-default.png`, `-playing`, `-nokit`, `-2x`): row 1 Feel + the seven
   knobs; row 2 (setup) Phrase, Groups, L steps, s steps, Linear, Seed; below, the **pattern view** of the bar — a row per
   drum of the kit, dots at the moment they sound (size = loudness, hollow = between steps, blue = the fill), ticks under
