@@ -257,6 +257,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_arp_placement.cpp  # AR.1: the Arpeggiator from the Tab node menu, notes cables only (real dispatch), golden
     views/test_sample_place.cpp  # SM.8: audio files dropped on the circuit place / replace Samplers (real dispatch)
     views/test_sampler_face.cpp  # SM.10: the closed Sampler face (goldens, a hidden face's tap unread, the chevron)
+    views/test_drum_sampler_face.cpp  # DR.1: the Drum Sampler face (goldens; pad click = select + audition, role menu, sample drop on a pad: real dispatch)
     views/test_spectrum_display.cpp  # TX.spectrum: the analysis feed, the spectrum plot, the Spectrum face, scenes, 8-display frame
     views/test_scope_display.cpp  # TX.scope: the feed's scope history, the Oscilloscope face, scenes, 4-scope frame
     views/test_analyser_zoom.cpp  # BR.P: every analyser face's frame (vertices, uploads, textures) by canvas zoom

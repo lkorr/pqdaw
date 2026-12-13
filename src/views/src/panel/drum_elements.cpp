@@ -102,14 +102,14 @@ public:
       const bool loaded = pad->sample != 0;
       const bool lit = static_cast<int32_t>(k) == pressed_ || static_cast<int32_t>(k) == drop_;
       if (lit) p.roundedRect(r, 3.0f, th.face.value);
-      else if (loaded) p.roundedRect(r, 3.0f, ui::lerp(th.face.track, th.face.value, pad->active ? 0.38f : 0.12f));
+      else if (loaded) p.roundedRect(r, 3.0f, ui::lerp(th.face.track, th.face.value, pad->active ? 0.2f : 0.07f));
       if (static_cast<int32_t>(k) == sel) outlineRect(p, r, 3.0f, 1.5f, th.circuit.selected);
       else if (env.hovered && static_cast<int32_t>(k) == hover_) outlineRect(p, r, 3.0f, 1.0f, th.face.hover);
       if (env.ghost) continue;
       const Rgba ink = lit ? th.face.body : th.face.ink;
       const float cx = (r.x0 + r.x1) * 0.5f, w = r.x1 - r.x0 - 6.0f;
       p.text({cx, r.y0 + (r.y1 - r.y0) * 0.36f}, fitted(p, pad->name, kNamePx, w), kNamePx,
-             loaded ? ink : ui::mulAlpha(ink, 0.55f));
+             loaded ? (lit ? ink : th.face.handle) : ui::mulAlpha(ink, 0.55f));
       if (pad->role != doc::DrumRole::None)
         p.textAligned({r.x0 + 3.0f, r.y1 - 5.5f}, doc::drumRoleName(pad->role), kTagPx, lit ? ink : th.face.value, 0.0f);
       p.textAligned({r.x1 - 3.0f, r.y1 - 5.5f}, keyName(pad->key), kTagPx, ui::mulAlpha(ink, 0.6f), 1.0f);

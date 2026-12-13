@@ -495,6 +495,12 @@ public:
   }
   void notice(std::string_view message) override { ctx_.setStatus(std::string(message)); }
   bool resetState(const doc::Binding& b) override { return b.device.valid() && ctx_.transport().resetDeviceState(b.device.value); }  // MX.19
+  bool auditionKey(doc::DeviceId device, int32_t key, float velocity, float durationMs) override {  // DR.1
+    if (!device.valid()) return false;
+    ctx_.transport().auditionKey(device.value, key, velocity, durationMs);
+    return true;
+  }
+  void releaseAuditions() override { ctx_.transport().releaseAuditions(); }
   // GU.6: a child group's panel (the group's track's list, indexed once per snapshot).
   doc::PanelPtr childPanel(const doc::Binding& b) const override {
     sync();

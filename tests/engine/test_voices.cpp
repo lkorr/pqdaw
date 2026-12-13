@@ -474,6 +474,78 @@ TEST_CASE("voices: without a free lane the new note waits for the victim's fade 
   CHECK(trig0 == 0xFFFFFFFFu);  // the trigger at frame 0 of that block
 }
 
+// DR.1 (VoiceConfig::choke): choke groups by key. A note-on whose key is in group g fades every sounding voice of
+// group g — held or released, its own key's too — from its frame over stealFadeMs, and starts in a fresh lane; voices
+// of other groups and of no group ring on; a key outside 0 … 127 (−1: unknown) chokes nothing.
+TEST_CASE("voices (DR.1): choke groups — a note-on fades its key's group at its frame; others ring; no allocation") {
+  auto onKey = [](int64_t t, uint32_t id, float hz, int16_t key, float vel = 0.8f) {
+    Ev e = on(t, id, hz, vel);
+    e.e.key = key;
+    return e;
+  };
+  VoiceConfig cfg;
+  cfg.maxVoices = 16;
+  cfg.choke[38] = 1;  // closed hat
+  cfg.choke[39] = 1;  // open hat
+  cfg.choke[45] = 2;
+  Rig r(kProbe, cfg, eng::voiceGroupsFor(16), 64);
+  const uint32_t y = r.mixIndex("y");
+  // The open hat (39), a kick (36: no group), a pad of group 2 (45), an unknown key.
+  r.run(64, 64, {onKey(0, 1, 100.0f, 39), onKey(0, 2, 200.0f, 36, 0.25f), onKey(0, 3, 300.0f, 45, 0.25f), onKey(0, 4, 400.0f, -1, 0.25f)});
+  CHECK(r.ve.stats().chokes == 0);
+  // The closed hat at frame 10 of the next block: the open hat fades from that frame; nothing else does.
+  const auto o = r.run(64 * 4, 64, {onKey(64 + 10, 5, 500.0f, 38, 0.5f)});
+  CHECK(r.ve.stats().chokes == 1);
+  CHECK(r.ve.stats().steals == 0);
+  CHECK(r.ve.laneOf(1) == eng::kNoSlot);  // faded out and freed (144 frames)
+  for (const uint32_t id : {2u, 3u, 4u, 5u}) {
+    CAPTURE(id);
+    REQUIRE(r.ve.laneOf(id) != eng::kNoSlot);
+    CHECK(r.ve.laneStatus(r.ve.laneOf(id)) == eng::LaneStatus::Held);
+  }
+  CHECK(r.ve.liveVoices() == 4);
+  {
+    const std::vector<float>& m = o[y];
+    const float others = 0.75f;  // the three quiet voices
+    CHECK(m[9] == doctest::Approx(0.8f + others));                 // before the note: the open hat at its level
+    CHECK(m[10] == doctest::Approx(0.8f + others + 0.5f));         // the note's frame: the fade starts at 1, the new voice on
+    for (uint32_t f = 11; f < 10 + 144; ++f) {
+      CAPTURE(f);
+      CHECK(m[f] <= m[f - 1] + 1e-6f);                             // falling
+    }
+    CHECK(m[10 + 72] == doctest::Approx(0.4f + others + 0.5f).epsilon(0.02));  // half way: a raised cosine at 1/2
+    for (uint32_t f = 10 + 145; f < 64 * 4; ++f) CHECK(m[f] == doctest::Approx(others + 0.5f));  // gone after 3 ms
+  }
+  // The group chokes itself (the closed hat again), and a released voice too (the open hat after its note-off).
+  r.run(64, 64, {onKey(r.time + 1, 6, 500.0f, 38)});
+  CHECK(r.ve.stats().chokes == 2);
+  CHECK(r.ve.laneStatus(r.ve.laneOf(5)) == eng::LaneStatus::Fading);
+  r.run(64 * 4, 64, {off(r.time + 1, 6)});
+  REQUIRE(r.ve.laneOf(6) != eng::kNoSlot);
+  CHECK(r.ve.laneStatus(r.ve.laneOf(6)) == eng::LaneStatus::Released);
+  r.run(64, 64, {onKey(r.time + 5, 7, 100.0f, 39)});
+  CHECK(r.ve.stats().chokes == 3);
+  CHECK(r.ve.laneStatus(r.ve.laneOf(6)) == eng::LaneStatus::Fading);
+  // Group 2 is its own: its note chokes voice 3 and not the hats; an unknown key chokes nothing.
+  r.run(64, 64, {onKey(r.time + 2, 8, 310.0f, 45), onKey(r.time + 3, 9, 410.0f, -1)});
+  CHECK(r.ve.stats().chokes == 4);
+  CHECK(r.ve.laneStatus(r.ve.laneOf(3)) == eng::LaneStatus::Fading);
+  CHECK(r.ve.laneStatus(r.ve.laneOf(7)) == eng::LaneStatus::Held);
+  CHECK(r.ve.laneStatus(r.ve.laneOf(4)) == eng::LaneStatus::Held);
+  CHECK(r.ve.laneStatus(r.ve.laneOf(2)) == eng::LaneStatus::Held);
+  // A burst of the group in one block: each note cuts the one before it; one survives.
+  std::vector<Ev> burst;
+  for (uint32_t i = 0; i < 8; ++i) burst.push_back(onKey(r.time + 4 * i, 20 + i, 100.0f + static_cast<float>(i), i % 2 ? 38 : 39));
+  r.run(64, 64, burst);
+  r.run(64 * 4, 64);
+  uint32_t hats = 0;
+  for (uint32_t id = 20; id < 28; ++id) hats += r.ve.laneOf(id) != eng::kNoSlot ? 1u : 0u;
+  CHECK(hats == 1);
+  CHECK(r.ve.laneOf(27) != eng::kNoSlot);
+  CHECK(r.ve.stats().droppedNotes == 0);
+  CHECK(r.rtViolations == 0);
+}
+
 TEST_CASE("voices: same-note retrigger keeps the voice and its state; otherwise a fresh lane restarts") {
   for (bool retrigger : {true, false}) {
     INFO("retrigger " << retrigger);

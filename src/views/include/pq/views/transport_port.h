@@ -140,6 +140,12 @@ public:
   virtual PlayheadSnapshot playhead() = 0;
   virtual void auditionHz(float hz, float velocity, float durationMs) = 0;
   virtual void releaseAuditions() = 0;
+  // DR.1: preview one note of MIDI key `key` (NoteEvent::key: what a drum pad answers; its pitch that key's 12-TET
+  // Hz) on the track holding block `deviceId` (a document id) — a drum pad clicked on the Drum Sampler's face.
+  // Velocity in (0, 127], released after durationMs or by releaseAuditions(). Fire and forget, as auditionHz.
+  virtual void auditionKey(uint32_t deviceId, int32_t key, float velocity, float durationMs) {
+    (void)deviceId, (void)key, (void)velocity, (void)durationMs;
+  }
   virtual void liveKey(int32_t equave, int32_t step, float velocity, bool on) {
     (void)equave, (void)step, (void)velocity, (void)on;
   }

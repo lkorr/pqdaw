@@ -712,6 +712,7 @@ public:
   void setLoop(const views::TransportLoop& loop) override;
   views::PlayheadSnapshot playhead() override;
   void auditionHz(float hz, float velocity, float durationMs) override;
+  void auditionKey(uint32_t deviceId, int32_t key, float velocity, float durationMs) override;  // DR.1
   void releaseAuditions() override;
   void liveKey(int32_t equave, int32_t step, float velocity, bool on) override;  // T6.4: the computer keyboard
   // KB.1: the auto-armed MIDI track (Live's arm on select; 0: none): it listens and records as if armed.

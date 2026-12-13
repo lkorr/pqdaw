@@ -1521,6 +1521,8 @@ private:
   // SM.8 (see "audio files dropped on the circuit"): the canvas's drag hooks off the lanes, and a drop waiting for its
   // files' probes (committed when they arrive).
   ui::DropFeedback sampleDragOver(const ui::DragPayload& p, ui::Vec2 pos);
+  void setSampleHoverFace(uint32_t node, ui::Vec2 local);  // DR.1
+  uint32_t sampleHoverNode_ = kNone;                       // DR.1: the scene node whose face shows the drop place
   void sampleDragLeave();
   ui::DropEffect sampleDropAt(const ui::DragPayload& p, ui::Vec2 pos);
   void commitSampleDrop();

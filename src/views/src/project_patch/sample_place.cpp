@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "internal.h"
+#include "pq/document/drum_kit.h"
 #include "pq/document/main_path.h"
 #include "pq/document/modules.h"
 #include "pq/document/samples.h"
@@ -95,6 +96,8 @@ doc::DeviceId ProjectPatchView::samplerOf(doc::DeviceId device) const {
 ui::DropFeedback ProjectPatchView::sampleDragOver(const ui::DragPayload& p, Vec2 pos) {
   const std::vector<std::string> audio = audioPaths(p);
   SampleDropHover h;
+  uint32_t hoverNode = kNone;  // DR.1: the scene node whose face lights the place under the pointer
+  ui::Vec2 hoverAt{0.0f, 0.0f};
   if (!audio.empty() && !patch_.scoped && !embedded() && !pendingSampleDrop_ && canvas_->rect().contains(pos)) {
     const uint32_t b = canvas_->bandAt(pos);
     const graph::Point2 w = canvas_->toWorld(pos);
@@ -107,6 +110,19 @@ ui::DropFeedback ProjectPatchView::sampleDragOver(const ui::DragPayload& p, Vec2
       if (const uint32_t n = canvas_->nodeAt(pos); n != kNone && patch_.nodes[n].device.valid()) {
         h.replace = samplerOf(patch_.nodes[n].device);
         if (!h.replace.valid()) h.replace = convolutionOf(*ctx_.doc(), patch_.nodes[n].device);  // CV.2: its IR
+        // DR.1: a place on the block's face that names a Sampler of its own (a Drum Sampler's pad).
+        if (!h.replace.valid() && n < scene_.sceneNode.size() && scene_.sceneNode[n] != kNone) {
+          const uint32_t sn = scene_.sceneNode[n];
+          Face* f = canvas_->panelOn(sn);
+          const std::optional<ui::Vec2> local = f != nullptr ? canvas_->faceLocal(sn, pos) : std::nullopt;
+          if (local) {
+            h.replace = samplerOf(f->sampleTargetAt(*local));
+            if (h.replace.valid()) {
+              hoverNode = sn;
+              hoverAt = *local;
+            }
+          }
+        }
       }
     }
   }
@@ -114,11 +130,23 @@ ui::DropFeedback ProjectPatchView::sampleDragOver(const ui::DragPayload& p, Vec2
                        h.at.x != sampleHover_.at.x || h.at.y != sampleHover_.at.y;
   sampleHover_ = h;
   if (changed) canvas_->markDirty();
+  setSampleHoverFace(hoverNode, hoverAt);
   if (!h.on) return {};
   return {ui::DropEffect::Copy, ui::Cursor::Arrow};
 }
 
+// DR.1: the face on scene node `node` lights the place a drop at `local` goes to (kNone: no face does); the face that
+// did before is told the drag left it.
+void ProjectPatchView::setSampleHoverFace(uint32_t node, ui::Vec2 local) {
+  if (sampleHoverNode_ != kNone && sampleHoverNode_ != node)
+    if (Face* old = canvas_->panelOn(sampleHoverNode_); old != nullptr && old->setSampleHover(std::nullopt)) canvas_->damageFace(sampleHoverNode_);
+  sampleHoverNode_ = node;
+  if (node == kNone) return;
+  if (Face* f = canvas_->panelOn(node); f != nullptr && f->setSampleHover(local)) canvas_->damageFace(node);
+}
+
 void ProjectPatchView::sampleDragLeave() {
+  setSampleHoverFace(kNone, {});
   if (!sampleHover_.on) return;
   sampleHover_ = {};
   canvas_->markDirty();
@@ -190,6 +218,18 @@ std::vector<doc::DeviceId> ProjectPatchView::dropSamplers(std::span<const Probed
   };
   std::vector<Made> made;
   std::vector<std::pair<std::string, doc::SampleId>> seen;  // this drop's files → their table entries
+  // DR.1: dropped on a drum pad, the files load the pads from that one on, one each in pad order (a kit dropped at
+  // once); a file past the last pad is not placed. Each pad takes its file's name and the role the name says.
+  std::vector<doc::DrumPad> pads;
+  if (replace.valid())
+    if (const doc::DeviceLoc rl = doc::findDevice(*start, replace); rl.device != nullptr && rl.device->group.valid())
+      if (std::optional<doc::DrumKit> kit = doc::drumKitOf(*start, rl.device->group)) {
+        bool from = false;
+        for (const doc::DrumPad& pad : kit->pads) {
+          from = from || pad.sampler == replace;
+          if (from) pads.push_back(pad);
+        }
+      }
   for (size_t i = 0; i < files.size(); ++i) {
     const ProbedFile& f = files[i];
     if (f.state != ProbedFile::State::Ready) continue;
@@ -219,6 +259,14 @@ std::vector<doc::DeviceId> ProjectPatchView::dropSamplers(std::span<const Probed
     if (const SampleAnalysisResult* a = ctx_.sampleAnalysis().get(sid)) {
       root = a->pitch.pitched ? static_cast<double>(a->pitch.hz) : meta::kSamplerDefaultRoot;
       slices = slicesOf(*a);
+    }
+    if (!pads.empty()) {  // DR.1
+      if (made.size() >= pads.size()) break;
+      const doc::DrumPad& pad = pads[made.size()];
+      if (!k.add(doc::ops::setSamplerSample(k.doc(), pad.sampler, sid, root, std::move(slices)))) break;
+      if (!k.add(doc::ops::namePadFromFile(k.doc(), pad.chain, f.displayName))) break;
+      made.push_back({pad.sampler, sid, false, i});
+      continue;
     }
     if (made.empty() && replace.valid()) {
       if (convolutionOf(k.doc(), replace).valid()) {  // CV.2: dropped on a Convolution Reverb: the file is its IR
@@ -251,7 +299,8 @@ std::vector<doc::DeviceId> ProjectPatchView::dropSamplers(std::span<const Probed
   }
   const bool replaced = !made.front().placed;
   const bool ir = replaced && convolutionOf(*start, made.front().sampler).valid();  // CV.2
-  const char* label = ir ? "Set Convolution IR" : replaced && made.size() == 1 ? "Replace Sample" : made.size() == 1 ? "Drop Sampler" : "Drop Samplers";
+  const char* label = ir ? "Set Convolution IR" : !pads.empty() ? (made.size() == 1 ? "Load Pad" : "Load Pads")
+                      : replaced && made.size() == 1 ? "Replace Sample" : made.size() == 1 ? "Drop Sampler" : "Drop Samplers";
   const std::vector<Place> before = places();
   for (const Made& m : made)
     if (m.placed) setSpawnScale(m.sampler);  // its size on screen as at zoom 1 (as a spawn)
