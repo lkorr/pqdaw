@@ -77,6 +77,38 @@ float drumKeyHz(int32_t key) noexcept {  // RT-safe
   return static_cast<float>(440.0 * std::exp2((static_cast<double>(key) - 69.0) / 12.0));
 }
 
+double drumPlayedTick(const TimeWarp& w, Ticks q) noexcept {  // RT-safe
+  if (w.identity()) return static_cast<double>(q);
+  WarpCursor cur;
+  const WarpSegment g = w.segmentAtY(w.fwd(q, cur), cur);
+  return static_cast<double>(g.y0) + static_cast<double>(q - g.x0) * static_cast<double>(g.dy) / static_cast<double>(g.dx);
+}
+
+bool drumSeqBar(const DrumCycleShape& shape, const double* stepAt, double barMs, const DrumSeqParams& params,
+                float gateVelocity, const DrumSeqKit& kit, int32_t barInPhrase, DrumCarry& carry, DrumFigure& fig,
+                DrumBar& out) noexcept {  // RT-safe
+  out.count = 0;
+  const int32_t n = std::clamp(shape.n, 1, kDrumMaxSteps);
+  const double t0 = stepAt[0], t1 = stepAt[static_cast<size_t>(n)];
+  if (kit.empty() || !(t1 > t0)) return false;
+  fig.n = n;
+  for (int32_t k = 0; k < n; ++k) {
+    const auto i = static_cast<size_t>(k);
+    fig.phase[i] = (stepAt[i] - t0) / (t1 - t0);
+    fig.cls[i] = shape.cls[i];
+    fig.amp[i] = 1.0f;
+  }
+  DrumFrame frame;
+  frame.beats = shape.beats;
+  frame.groups = drumGroupsOf(params.groups, shape.beats);
+  frame.barMs = barMs;
+  DrumParams dp = params.pattern;
+  if (std::isfinite(gateVelocity))
+    dp.density = std::clamp(dp.density * (std::max(gateVelocity, 0.0f) / kDrumGateFullVelocity), 0.0f, 2.0f);
+  drumBar(fig, frame, dp, kit.shape(), barInPhrase, carry, out);
+  return true;
+}
+
 void drumStraightCycle(Ticks start, Ticks length, int32_t beats, DrumCycleShape& out) noexcept {  // RT-safe
   out.start = start;
   out.length = std::max<Ticks>(length, 1);
@@ -289,14 +321,11 @@ struct DrumSeqStage::State {
   // The song sample (real) written tick `q` plays at: R(q) on its linear piece, through the tempo map.
   double playedSample(Ticks q) const noexcept {
     const TempoMap& tm = *b->clock.tempo;
-    const TimeWarp& w = b->clock.warp;
     double frac = 0.0;
-    if (!w.identity()) {
-      WarpCursor cur;
-      const WarpSegment g = w.segmentAtY(w.fwd(q, cur), cur);
-      const double y = static_cast<double>(q - g.x0) * static_cast<double>(g.dy) / static_cast<double>(g.dx);
+    if (!b->clock.warp.identity()) {
+      const double y = drumPlayedTick(b->clock.warp, q);
       const double wy = std::floor(y);
-      q = g.y0 + static_cast<int64_t>(wy);
+      q = static_cast<int64_t>(wy);
       frac = y - wy;
     }
     const double s0 = tm.ticksToSamplesF(q, sr());
@@ -345,22 +374,11 @@ struct DrumSeqStage::State {
     c.phraseBar = phraseBar;
     c.carryIn = c.carryOut = carryIn;
     const DrumSeqKit& kit = image->kit;
-    if (kit.empty() || !(t1 > t0) || r.numHeld == 0) return;  // no kit: silence (and no drumBar)
-    fig.n = n;
-    for (int32_t k = 0; k < n; ++k) {
-      const auto i = static_cast<size_t>(k);
-      fig.phase[i] = (stepAt[i] - t0) / (t1 - t0);
-      fig.cls[i] = shape.cls[i];
-      fig.amp[i] = 1.0f;
-    }
-    DrumFrame frame;
-    frame.beats = shape.beats;
-    frame.groups = drumGroupsOf(p.groups, shape.beats);
-    frame.barMs = (t1 - t0) / sr() * 1000.0;
-    DrumParams dp = p.pattern;
-    const float vel = r.held[r.numHeld - 1].velocity;
-    if (std::isfinite(vel)) dp.density = std::clamp(dp.density * (std::max(vel, 0.0f) / kDrumGateFullVelocity), 0.0f, 2.0f);
-    drumBar(fig, frame, dp, kit.shape(), phraseBar, c.carryOut, bar);
+    if (r.numHeld == 0) return;
+    // no kit: silence (and no drumBar)
+    if (!drumSeqBar(shape, stepAt.data(), (t1 - t0) / sr() * 1000.0, p, r.held[r.numHeld - 1].velocity, kit, phraseBar,
+                    c.carryOut, fig, bar))
+      return;
     ++bars;
     // what is left of the running bar moves to the front; the new events are inserted by time (stable)
     if (r.head > 0) {

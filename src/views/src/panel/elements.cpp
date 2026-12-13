@@ -379,6 +379,8 @@ void Element::describe(const PanelTarget& t, std::string& title, std::string& bo
     return;
   }
   body = t.format(*b, t.position(*b)) + (i.setting ? " (a setting: a change recompiles the group's track)." : ".");
+  // DR.4: the element's own help line (style field "help": what the control does, in plain words) comes first.
+  if (const std::string_view help = txt("help", ""); !help.empty()) body = std::string(help) + ". Now: " + body;
 }
 
 Rgba themeToken(const ui::Theme& th, std::string_view k, Rgba fallback) noexcept {
@@ -2214,6 +2216,7 @@ void registerGeneric() {
     registerCrossoverElements(reg);  // MB.2
     registerResetElement(reg);  // MX.19
     registerDrumElements(reg);  // DR.1
+    registerDrumSeqElements(reg);  // DR.4
   });
 }
 

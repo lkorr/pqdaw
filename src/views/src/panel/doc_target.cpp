@@ -453,6 +453,7 @@ public:
     return true;
   }
   bool transportPlaying() const override { return ctx_.playing(); }
+  Ticks songTick() const override { return ctx_.liveClipAt(); }  // DR.4
   double sampleRate() const override { return ctx_.sampleRate(); }
   double equaveCents() const override {  // BR.AA: the panel's track's effective tuning
     const doc::Snapshot& d = ctx_.doc();

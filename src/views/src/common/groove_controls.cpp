@@ -257,7 +257,14 @@ Controls::Controls(ControlsHost& host, bool wide) : host_(host), wide_(wide) {
                      "free). Hand-moved nodes keep their offsets. Double-click: equal.");
   gesture(
       *hardness_, "Groove Hardness", [](const doc::Groove& b, double v) { return doc::grooveSetHardness(b, v); },
-      [this](double v) { host_.grooveStatus("Hardness L:s " + doc::grooveHardnessLabel(static_cast<float>(v))); });
+      [this](double v) {
+        // DR.4: with the family that sounds (left of centre 3L 5s plays as 5L 3s; the stored key stays).
+        doc::Groove g;
+        g.mos = hardness_->mos();
+        g.hardness = static_cast<float>(v);
+        host_.grooveStatus("Hardness L:s " + doc::grooveHardnessLabel(g.hardness) +
+                           (g.mos.on() ? " Â· " + doc::grooveMosLabel(doc::grooveSoundingMos(g)) : std::string()));
+      });
 
   Widget& r4 = row();
   ValueSpec rs;

@@ -57,6 +57,7 @@
 
 #include "pq/core/note_stage_status.h"
 #include "pq/core/time.h"
+#include "pq/core/time_warp.h"
 #include "pq/engine/drum_pattern.h"
 #include "pq/engine/note_events.h"
 #include "pq/engine/note_stage.h"
@@ -129,6 +130,17 @@ void drumStraightCycle(Ticks start, Ticks length, int32_t beats, DrumCycleShape&
 int32_t drumFrameBeats(int64_t numerator) noexcept;
 // The kernel's frame groups of preset `index` over `beats`. RT-safe.
 DrumGroups drumGroupsOf(int32_t index, int32_t beats) noexcept;
+// The played song tick (real-valued on R's linear piece, exact at its knots) of written tick `q` through region warp
+// `warp` — where a step sounds. RT-safe.
+double drumPlayedTick(const TimeWarp& warp, Ticks q) noexcept;
+// ONE BAR as the stage plays it (the stage and the panel's pattern view both call this: DR.4): the figure of `shape`
+// from its steps' played positions `stepAt` (shape.n + 1 values in any one unit — samples, ticks —, the last the
+// cycle's end), the frame (shape.beats, the Groups preset, `barMs`), Density × gateVelocity / kDrumGateFullVelocity,
+// the kit's shape → drumBar into `out` (`fig`: the figure it used). False (nothing run, out.count 0): no kit, or the
+// positions do not span time. RT-safe.
+bool drumSeqBar(const DrumCycleShape& shape, const double* stepAt, double barMs, const DrumSeqParams& params,
+                float gateVelocity, const DrumSeqKit& kit, int32_t barInPhrase, DrumCarry& carry, DrumFigure& fig,
+                DrumBar& out) noexcept;
 // The 12-TET pitch of a MIDI key (69 = 440 Hz). RT-safe.
 float drumKeyHz(int32_t key) noexcept;
 

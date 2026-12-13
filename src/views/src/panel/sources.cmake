@@ -21,6 +21,7 @@ set(PQ_VIEWS_PANEL_SOURCES
   src/panel/pan_curve.cpp  # SI.2: the pan curve drawn on a Stereo Image display (the Stereo Imager's face)
   src/panel/spread_element.cpp  # FD.3: the Spread module's line (ticks between Min / Max handles) and shape cells
   src/panel/drum_elements.cpp  # DR.1: the Drum Sampler face's pad grid and role menu
+  src/panel/drum_seq_elements.cpp  # DR.4: the Drum Sequencer panel's pattern view
   src/panel/arp_elements.cpp  # AP.6: the arpeggiator panel's step lanes, pattern view, glide shape, presets
   src/panel/tempo_slider.cpp  # DT.1: the tempo-marked time slider (the Delay Tap's face)
   src/panel/cable_source.cpp  # DY.2: the cable source picker (a sidechain's source track)

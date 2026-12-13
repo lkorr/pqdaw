@@ -157,6 +157,12 @@ std::string grooveMosLabel(GrooveMos m) {
   return std::to_string(m.nL) + "L " + std::to_string(m.nS) + "s";
 }
 
+GrooveMos grooveSoundingMos(const Groove& g) noexcept {
+  GrooveMos m = g.mos;
+  if (m.on() && g.hardness < 0.0f) std::swap(m.nL, m.nS);
+  return m;
+}
+
 std::string grooveHardnessLabel(float hf) {
   const double h = std::isnan(hf) ? 0.0 : std::clamp(static_cast<double>(hf), -1.0, 1.0);
   if (h >= 1.0) return "1:0";

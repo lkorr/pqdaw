@@ -68,7 +68,8 @@ enum class ModuleKind : uint8_t {
   StereoImager,                             // SI.1
   TransientDetector,                        // TD.1
   MultibandSplit,                           // MB.1
-  DrumSampler                               // DR.1
+  DrumSampler,                              // DR.1
+  DrumMachine                               // DR.4: a Drum Sampler with roles on its pads + a Drum Sequencer before it
 };
 struct ModuleInfo {
   ModuleKind kind;
@@ -76,6 +77,10 @@ struct ModuleInfo {
   std::string_view name;  // "Phase Accumulator", "VCA"
   std::string_view description;
   bool instrument = false;  // GU.8: an instrument group (spawned at a MIDI track's notes when its path is empty)
+  // DR.4: a note device type (note_devices.h NoteDeviceType::id) the preset comes with: ops::addDevice puts one on the
+  // track's notes link before the instrument (unless one of that type is already there). "": none. Pasting the
+  // module's blocks alone (a rack chain, off the path) gives only the group.
+  std::string_view noteDevice = {};
 };
 inline constexpr std::string_view kModuleItemPrefix = "module:";
 std::span<const ModuleInfo> moduleInfos() noexcept;
@@ -280,6 +285,9 @@ struct DrumSamplerOptions {
   DeviceId id;       // the group's (invalid: a fresh one)
   DeviceId inGroup;
   std::string name;  // "" = "Drum Sampler"
+  // DR.4: the Drum Machine's kit — pads 1 … 13 tagged Kick, Snare, Hat, Open Hat (the hats in choke group 1), Tom ×3,
+  // Crash, Ride, Bell, Perc ×2, Shaker (a role counts once its pad has a sample); the group stamped "drum_machine".
+  bool machine = false;
 };
 inline constexpr float kDrumFaceW = 196.0f, kDrumFaceH = 316.0f;
 inline constexpr float kDrumPadW = 43.0f, kDrumPadH = 30.0f, kDrumPadGap = 4.0f, kDrumGridX = 6.0f, kDrumGridY = 6.0f;

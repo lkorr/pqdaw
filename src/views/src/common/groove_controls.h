@@ -58,6 +58,7 @@ public:
   explicit HardnessSlider(std::string name);
   // The MOS whose hardness this is (the end labels; nL == 0: none — drawn "—", inert).
   void setMos(doc::GrooveMos m);
+  doc::GrooveMos mos() const noexcept { return mos_; }
   // Device x of a hardness on the slider's travel, and back (tests; the snap).
   float xOf(double h) const noexcept;
   double hardnessAt(float x) const noexcept;

@@ -36,7 +36,7 @@ namespace pq::doc {
 
 namespace {
 
-constexpr std::array<ModuleInfo, 43> kModules = {{
+constexpr std::array<ModuleInfo, 44> kModules = {{
     {ModuleKind::PhaseAccumulator, "phase_acc", "Phase Accumulator",
      "A phase ramp 0 … 1 at its frequency (plus the note's Hz in an instrument group), transposed by its pitch, offset by "
      "its phase, scaled by its amplitude: hz + freq → × 2^(pitch/1200) → phasor → + phase → frac → × amp. Feed it into a "
@@ -199,6 +199,12 @@ constexpr std::array<ModuleInfo, 43> kModules = {{
      "to hear it. A pad has a role (Kick, Snare, Hat …) for the Drum Sequencer, guessed from the file name, and a choke "
      "group (a closed hat cuts the open hat). Open it: every pad is a rack chain you can rewire.",
      true},
+    // DR.4 (docs/plans/DR.md "DR.4").
+    {ModuleKind::DrumMachine, "drum_machine", "Drum Machine",
+     "A Drum Sequencer in front of a Drum Sampler whose pads already have roles (Kick, Snare, Hat, Open Hat, three "
+     "Toms, Crash, Ride, Bell, two Percs, Shaker): drop samples on the pads and hold a note: the sequencer plays the "
+     "kit in the rhythm of the track's groove.",
+     true, "drum_sequencer"},
 }};
 
 struct Builder {
@@ -516,7 +522,8 @@ std::string_view moduleEngineType(ModuleKind k) noexcept {
     case ModuleKind::StereoImager:
     case ModuleKind::TransientDetector:
     case ModuleKind::MultibandSplit:
-    case ModuleKind::DrumSampler: break;
+    case ModuleKind::DrumSampler:
+    case ModuleKind::DrumMachine: break;
   }
   return {};
 }
@@ -727,7 +734,8 @@ Panel enginePanel(ModuleKind k, DeviceId engine) {
     case ModuleKind::StereoImager:
     case ModuleKind::TransientDetector:
     case ModuleKind::MultibandSplit:
-    case ModuleKind::DrumSampler: break;
+    case ModuleKind::DrumSampler:
+    case ModuleKind::DrumMachine: break;
   }
   return p;
 }
@@ -911,6 +919,11 @@ BlockSet moduleBlocks(ModuleKind k) {
   if (k == ModuleKind::TransientDetector) return transientDetectorBlocks(ids);
   if (k == ModuleKind::MultibandSplit) return multibandSplitBlocks(ids);
   if (k == ModuleKind::DrumSampler) return drumSamplerBlocks(ids);
+  if (k == ModuleKind::DrumMachine) {
+    DrumSamplerOptions o;
+    o.machine = true;
+    return drumSamplerBlocks(ids, o);
+  }
   return engineModuleBlocks(ids, k);
 }
 
@@ -4081,6 +4094,21 @@ BlockSet drumSamplerBlocks(IdSource& ids, const DrumSamplerOptions& o, DrumSampl
   for (uint32_t k = 0; k < 16; ++k) {
     BlockSet chain = chainBlocks(ids, r.group, "Pad " + std::to_string(k + 1), true);
     r.chains[k] = chain.devices.front()->id;
+    if (o.machine) {  // DR.4: the Drum Machine's roles (drum_kit.h DrumRole: Kick 1, Snare 2, Hat 3, Open Hat 4, Ride 5,
+                      // Bell 6, Tom 7, Perc 8, Shaker 9, Crash 10) and the hats' choke group
+      constexpr uint8_t kRoles[16] = {1, 2, 3, 4, 7, 7, 7, 10, 5, 6, 8, 8, 9, 0, 0, 0};
+      if (kRoles[k] != 0) {
+        auto g = std::make_shared<Device>(*chain.devices.front());
+        auto put = [&](std::string_view name, double v) {
+          const auto at = std::lower_bound(g->settings.begin(), g->settings.end(), name,
+                                           [](const DeviceValue& x, std::string_view n) { return x.name < n; });
+          g->settings.insert(at, DeviceValue{std::string(name), v});
+        };
+        put(kDrumRoleSetting, static_cast<double>(kRoles[k]));
+        if (kRoles[k] == 3 || kRoles[k] == 4) put(kChokeSetting, 1.0);  // (kHatChokeGroup)
+        chain.devices.front() = std::move(g);
+      }
+    }
     DeviceId mixer;
     for (const DevicePtr& d : chain.devices) {
       const RackRole role = rackRole(*d);
@@ -4160,7 +4188,7 @@ BlockSet drumSamplerBlocks(IdSource& ids, const DrumSamplerOptions& o, DrumSampl
     out.devices.front() = std::move(g);
   }
   if (roles != nullptr) *roles = r;
-  return stamped(std::move(out), ModuleKind::DrumSampler);
+  return stamped(std::move(out), o.machine ? ModuleKind::DrumMachine : ModuleKind::DrumSampler);
 }
 
 // ---- FD.2: lane cables — Lanes, Merge, Unpack, Pack (modules.h "lane cables") -----------------------------------------

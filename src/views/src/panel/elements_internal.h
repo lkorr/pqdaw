@@ -224,6 +224,9 @@ void registerCrossoverElements(void (*reg)(std::string_view kind, std::string_vi
 // AP.6: the arpeggiator panel's kinds (arp_elements.cpp: presets, steplane, arppattern, arpbend, arppulse).
 void registerArpElements(void (*reg)(std::string_view kind, std::string_view label, std::span<const StyleSpec> style,
                                      std::span<const std::string_view> slots, float w, float h, ElementFactory f));
+// DR.4: the Drum Sequencer panel's pattern view (drum_seq_elements.cpp, kind "drumpattern").
+void registerDrumSeqElements(void (*reg)(std::string_view kind, std::string_view label, std::span<const StyleSpec> style,
+                                         std::span<const std::string_view> slots, float w, float h, ElementFactory f));
 // DR.1: the Drum Sampler face's pad grid and role menu (drum_elements.cpp, kinds "drumpads", "drumrole").
 void registerDrumElements(void (*reg)(std::string_view kind, std::string_view label, std::span<const StyleSpec> style,
                                       std::span<const std::string_view> slots, float w, float h, ElementFactory f));

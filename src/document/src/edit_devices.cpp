@@ -131,6 +131,13 @@ EditResult addDevice(const Project& p, IdSource& ids, TrackId track, std::string
         PQ_DOC_TRY(k.add(RemoveDevice{gone}));
       }
       PQ_DOC_TRY(splice(k, ids, track, g, 0));
+      // DR.4 (ModuleInfo::noteDevice): the preset's note device before it, unless the notes link has one of the type.
+      if (!m->noteDevice.empty()) {
+        const std::string note = noteDevicePatch(m->noteDevice);
+        const Track* now = findTrackPtr(k.doc(), track);
+        const bool has = now != nullptr && std::any_of(now->devices.begin(), now->devices.end(), [&](const DevicePtr& d) { return d->patch == note; });
+        if (!has && isNoteDevicePatch(note)) PQ_DOC_TRY(k.add(addDevice(k.doc(), ids, track, note, DeviceKind::AudioEffect, kAppend)));
+      }
     } else {
       PQ_DOC_TRY(placeOnPath(k, ids, track, g, false, index));
     }

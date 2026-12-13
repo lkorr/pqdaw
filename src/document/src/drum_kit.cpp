@@ -262,7 +262,7 @@ std::shared_ptr<const engine::DrumSeqImage> drumSeqImage(const Project& p, Track
       s.end = r.range.end;
       s.period = f.period;
       s.n = f.n;
-      const bool swapped = r.groove.mos.on() && r.groove.hardness < 0.0f;  // the "s" steps are the long ones
+      const bool swapped = grooveSoundingMos(r.groove).nL != r.groove.mos.nL;  // the "s" steps are the long ones
       for (int32_t k = 0; k < f.n; ++k) {
         s.src[static_cast<size_t>(k)] = f.src[static_cast<size_t>(k)];
         s.cls[static_cast<size_t>(k)] = swapped ? static_cast<uint8_t>(1 - f.cls[static_cast<size_t>(k)]) : f.cls[static_cast<size_t>(k)];

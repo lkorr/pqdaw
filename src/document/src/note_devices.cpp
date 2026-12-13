@@ -28,6 +28,7 @@ std::vector<std::string> splitChoices(std::string_view s) {
 }
 
 Panel arpeggiatorPanel(DeviceId dev);  // AP.6 (below)
+Panel drumSequencerPanel(DeviceId dev);  // DR.4 (below)
 
 std::vector<NoteDeviceType> makeTypes() {
   std::vector<NoteDeviceType> out;
@@ -67,6 +68,7 @@ std::vector<NoteDeviceType> makeTypes() {
                      "track's notes cable, before the Drum Sampler.";
   drum.in = drum.out = ChainSignal::Notes;
   drum.stage = NoteStageKind::DrumSequencer;
+  drum.panel = &drumSequencerPanel;
   for (const engine::DrumSeqParamInfo& r : engine::kDrumSeqParamInfo) {
     NoteParamSpec s;
     s.name = std::string(r.name);
@@ -456,6 +458,70 @@ Panel arpeggiatorPanel(DeviceId dev) {
   y += 1.0f;
   k.p.height = y + 4.0f;
   return std::move(k.p);
+}
+
+// ---- DR.4: the Drum Sequencer's panel -------------------------------------------------------------------------------
+// One row of the eight things you play with — the Feel menu and seven knobs —, a smaller row of setup (Phrase, Groups,
+// L steps, s steps, Linear, Seed), and the pattern view of the bar (`drumpattern`: the views' element, fed by
+// doc::drumPattern). Every control carries its param's help line (the engine table's, style field "help": what the
+// info view says).
+Panel drumSequencerPanel(DeviceId dev) {
+  using D = engine::DrumSeqParamId;
+  Panel p;
+  p.width = 560.0f;
+  uint32_t next = 1;
+  auto add = [&](const char* kind, float x, float y, float w, float h, std::vector<Binding> b = {}) -> PanelElement& {
+    PanelElement e;
+    e.id = next++;
+    e.kind = kind;
+    e.x = x, e.y = y, e.w = w, e.h = h;
+    e.bindings = std::move(b);
+    p.elements.push_back(std::move(e));
+    return p.elements.back();
+  };
+  auto ctl = [&](const char* kind, float x, float y, float w, float h, D id) -> PanelElement& {
+    const engine::DrumSeqParamInfo& info = engine::drumSeqParamInfo(id);
+    PanelElement& e = add(kind, x, y, w, h, {controlBinding(dev, std::string(info.name))});
+    e.setField(styleText("help", std::string(info.help)));
+    return e;
+  };
+  auto backdrop = [&](float x, float y, float w, float h) {
+    PanelElement& e = add("shape", x, y, w, h);
+    e.setField(styleText("fill", "track"));
+    e.setField(styleText("stroke", "none"));
+    e.setField(styleNumber("opacity", 0.35));
+    e.setField(styleNumber("radius", 5.0));
+  };
+  backdrop(4, 4, p.width - 8, 70);
+  backdrop(4, 78, p.width - 8, 38);
+  // The play row: Feel, then the seven knobs.
+  ctl("menu", 10, 22, 104, 28, D::Feel);
+  constexpr D kKnobs[] = {D::Density, D::Ghosts, D::Open, D::Subdivide, D::Fill, D::Flam, D::Humanise};
+  float x = 126.0f;
+  for (const D id : kKnobs) {
+    ctl("knob", x, 10, 48, 58, id);
+    x += 61.0f;
+  }
+  // The setup row (smaller).
+  ctl("menu", 10, 83, 60, 28, D::Phrase);
+  ctl("menu", 78, 83, 84, 28, D::Groups);
+  ctl("menu", 170, 83, 96, 28, D::LaneL);
+  ctl("menu", 274, 83, 96, 28, D::LaneS);
+  {
+    PanelElement& e = ctl("toggle", 382, 95, 56, 16, D::Linear);
+    e.setField(styleText("look", "button"));
+    e.setField(styleText("text", "Linear"));
+  }
+  ctl("number", 450, 83, 56, 28, D::Seed);
+  // The pattern view: the bar the sequencer plays (rows = the kit's roles), the playing step lit.
+  {
+    PanelElement& e = add("drumpattern", 4, 120, p.width - 8, 176, {dataBinding(dev)});
+    e.setField(styleText("help", "The bar the sequencer plays: a row per drum of the kit after it, a dot per note (bigger is "
+                                 "louder) at the moment it sounds in the track's groove; the fill is tinted, the step "
+                                 "playing is lit. Click the bar number to look at another bar of the phrase."));
+  }
+  p.height = 300.0f;
+  return p;
 }
 
 }  // namespace

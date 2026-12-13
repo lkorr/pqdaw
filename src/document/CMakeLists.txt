@@ -51,6 +51,7 @@ pq_add_module(pq_doc
     src/plugin_devices.cpp  # VP.4: plugin devices (the sixth block kind)
     src/note_devices.cpp  # AP.2: note devices (the arpeggiator): its params from pq/engine/arp.h's table
     src/note_pattern.cpp  # AP.10: the resolved pattern of a note device (engine sketchArp over its values)
+    src/drum_pattern_view.cpp  # DR.4: the Drum Sequencer bar for its panel (the stage functions run offline)
     src/audio_in.cpp  # RT.1: Audio In (record from a track): AudioFrom, the menus' filter, setAudioFrom
     src/wire_types.cpp  # WI.3: declared-type clashes a wiring gesture refuses
     src/wire_depth.cpp  # MD.1: declared source ranges, the Depth law's normalisation
