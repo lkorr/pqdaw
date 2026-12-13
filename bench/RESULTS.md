@@ -1761,3 +1761,19 @@ medians of 2 runs, ns per stereo frame; another worker building (indicative).
 | 2026-12-12 | GR.13 (on 31e1983c) | Beats | 1.27 – 1.70 | 1.49 – 1.56 | a lookup per slice entry |
 | 2026-12-12 | GR.13 (on 31e1983c) | Tones | 24.3 – 31.1 | 24.5 – 24.8 | a lookup per grain |
 | 2026-12-12 | GR.13 (on 31e1983c) | Complex | 292 – 301 | 311 – 314 | a lookup per vocoder chunk; within the runs' spread (min 270 – 291) |
+
+## DR.2: the drum pattern kernel (docs/plans/DR.md "DR.2"; bench/dsp/bench_drum.cpp `drum/*`)
+
+One `drumBar` call = one bar of drums (the Drum Sequencer stage, DR.3, runs it once per bar on the audio thread, in the
+bar's first block). Full kit (3 toms), 2 s bars. "worst" = 64 straight steps, Tension, Density 2, Ghosts 2, Open 2,
+Subdivide 1, Fill 2 beats, the phrase's last bar. ship (LTCG), `pq_bench_dsp --filter "^drum/"`, 15 repeats, medians of
+2 runs (min of both); another worker building (indicative).
+
+| Date | Commit | Row | µs per bar (medians) | min | Notes |
+|---|---|---|---|---|---|
+| 2026-12-12 | DR.2 (on 66251f6c) | drum/bar 16 steps backbeat | 17.9 – 20.2 | 14.2 | the typical bar: every knob at its default, no fill |
+| 2026-12-12 | DR.2 (on 66251f6c) | drum/bar 16 steps backbeat fill | 18.0 – 20.7 | 12.7 | the phrase's last bar (Fill 1 beat) |
+| 2026-12-12 | DR.2 (on 66251f6c) | drum/bar 64 steps density 2 fill | 74.2 – 78.8 | 50.0 | worst, 4/4: under the plan's ~100 µs |
+| 2026-12-12 | DR.2 (on 66251f6c) | drum/bar 64 steps 7/8 fill | 135 – 139 | 99.6 | worst, 7/8 (3+2+2): steps do not divide into the beats, every field is read twice. OVER the plan's ~100 µs: DR.3 builds such bars ahead off-thread or splits the call (10 % of one 64-frame block) |
+| 2026-12-12 | DR.2 (on 66251f6c) | drum/grid 64 steps | 17.1 – 19.8 | 12.7 | of the worst case: fields + step features |
+| 2026-12-12 | DR.2 (on 66251f6c) | drum/roles 64 steps density 2 | 28.7 – 29.2 | 24.5 | of the worst case: the nine role rows |
