@@ -15,6 +15,13 @@
 // drum_pattern_song.json  `realise` (the phrase layer) with lattice's dice forced so that it is deterministic:
 //                         vary 0, overBar 0, fillFreq 3 (every phrase boundary of level 0 … 2 fills), subAmt 0 or 2
 //                         (never / always), no foley. pqdaw's knobs map to lattice's params as `latticeParams` below.
+//                         DR.6: slow keeper notes only with Subdivide (slowOn = subdivide > 0; the "slow" config has
+//                         Subdivide 1), and pqdaw's inner fills are 1.2 × (Fill − 1) beats long — lattice's 0.6 ×
+//                         Fill only at Fill 2 — so phrases with inner boundaries are run at Fill 2 ("inner fills",
+//                         "ride, bells, inner fills") and the other configs have phrases of 2 bars (no inner
+//                         boundary). pqdaw splits a long step with Subdivide × (0.5 + 0.5 vf) from a per-step seed,
+//                         lattice's "always" (subAmt 2) is that only where vf = 1 (the last bar of a phrase part):
+//                         the test compares the other subdivided bars by rule.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -155,6 +162,7 @@ function latticeParams(k) {
     open: k.open,
     bell: 0.35 * k.open, // with a Ride keeper Open sets the bell accents (lattice's default 0.35 at Open 1)
     subOn: k.subdivide > 0,
+    slowOn: k.subdivide > 0, // DR.6: slow keeper notes are subdivisions too: none at Subdivide 0
     subAmt: k.subdivide >= 1 ? 2 : 0, // 2: lattice's dice always say "split"
     fillOn: k.fill > 0,
     fillFreq: 3, // every boundary of level 0 … 2 fills (3 × LVLW[2] > 1)
@@ -177,11 +185,12 @@ const BARE = { ride: false, hat: true, click: false, crash: false, toms: 0 };
 
 // The knob sets; `laneL` / `laneS` are pqdaw's lane choices (0 Auto, 1 Off, 2 + role).
 const CONFIGS = [
-  { id: 'default', density: 1, ghosts: 1, open: 1, subdivide: 0, fill: 1, flam: 1, humanise: 0.3, phrase: 4, linear: false, kit: FULL },
+  { id: 'default', density: 1, ghosts: 1, open: 1, subdivide: 0, fill: 1, flam: 1, humanise: 0.3, phrase: 2, linear: false, kit: FULL },
+  { id: 'inner fills', density: 1, ghosts: 1, open: 1, subdivide: 0, fill: 2, flam: 1, humanise: 0.3, phrase: 4, linear: false, kit: FULL },
   { id: 'ride, bells, inner fills', density: 1.4, ghosts: 1.5, open: 2, subdivide: 0, fill: 2, flam: 1.5, humanise: 0.3, phrase: 8, linear: false, kit: FULL, only: '16 straight' },
   { id: 'linear, bare kit', density: 1, ghosts: 1, open: 1, subdivide: 0, fill: 1.5, flam: 1, humanise: 0, phrase: 2, linear: true, kit: BARE },
   { id: 'subdivide', density: 1, ghosts: 1, open: 1, subdivide: 1, fill: 0, flam: 1, humanise: 0.3, phrase: 2, linear: false, kit: FULL },
-  { id: 'slow', density: 1, ghosts: 1, open: 1, subdivide: 0, fill: 0, flam: 1, humanise: 0.3, phrase: 2, linear: false, kit: FULL, seconds: 6 },
+  { id: 'slow', density: 1, ghosts: 1, open: 1, subdivide: 1, fill: 0, flam: 1, humanise: 0.3, phrase: 2, linear: false, kit: FULL, seconds: 6 },
   { id: 'lanes', density: 1, ghosts: 1, open: 1, subdivide: 0, fill: 1, flam: 0, humanise: 0.3, phrase: 2, linear: false, kit: FULL, laneL: 'perc', laneS: 'off' },
 ];
 const SONG_FIGURES = ['16 straight', '3L5s 2:1', 'swung 8ths 2:1', '7 in 7/8', '8 straight, accented'];

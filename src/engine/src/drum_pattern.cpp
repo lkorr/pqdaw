@@ -22,7 +22,6 @@ constexpr double kTau = 6.283185307179586;
 inline double frac(double x) noexcept { return x - std::floor(x); }
 inline double cyc(double x) noexcept { return frac(x + 0.5) - 0.5; }  // signed distance on the circle, [−0.5, 0.5)
 inline double clampd(double x, double lo, double hi) noexcept { return std::max(lo, std::min(hi, x)); }
-inline double lerp(double a, double b, double x) noexcept { return a + (b - a) * x; }
 inline double jsRound(double x) noexcept {  // Math.round: halves go up
   const double f = std::floor(x);
   return x - f >= 0.5 ? f + 1.0 : f;
@@ -79,7 +78,9 @@ constexpr double kPickupBase = 0.6, kPickupShort = 0.4, kPickupMinScore = 0.3;
 constexpr double kPickupVel = 0.55, kPickupVelRand = 0.15;
 // Snare (counter)
 constexpr double kSnareC = 0.66, kSnareOnBeat = 0.12, kSnareShallow = 0.12, kSnareLongGap = 0.1;
-constexpr double kDepthSnareClass = 0.45, kDepthSnareDeep = 0.25, kDepthSnareC = 0.55;
+// (the Depth feel; lattice scores a step 0.45 × (1, or 0.25 below class depth 1) + 0.55 C — a figure here has two
+// classes at most, depth ≤ 1, so the class term is the same for every step)
+constexpr double kDepthSnareClass = 0.45, kDepthSnareC = 0.55;
 constexpr double kSnareNearKick = 0.7;      // × the spacing: a snare this close to a kick is penalised …
 constexpr double kSnareNearKickPenalty = 0.45;  // … by this
 constexpr double kSnareVel = 0.8, kSnareVelC = 0.2;
@@ -134,6 +135,10 @@ constexpr double kLaneVel = 0.5, kLaneVelAmp = 0.45;      // velocity of an "L s
 constexpr uint8_t kTomLowest = 99;          // "the lowest tom there is"
 // Keeper subdivisions and slow keeper notes
 constexpr double kSubThreshold = 1.3;       // only steps longer than this many mean steps split
+constexpr double kSubShareBase = 0.5, kSubShareVariation = 0.5;  // the share that splits: Subdivide × (base + × variation)
+// The phrase variation of a bar (lattice `vf`): by its place in its part of the phrase
+constexpr double kVariationPhraseStart = 0.0, kVariationPartStart = 0.35, kVariationInside = 0.65, kVariationPartEnd = 1.0;
+constexpr int32_t kMaxPhraseBars = 64;      // a phrase is at most this long (sanitized)
 constexpr double kSubVel = 0.5;             // a subdivision plays this × its step's keeper velocity …
 constexpr double kOrnamentVelMin = 0.8, kOrnamentVelRange = 0.4;  // … × (min + range × a draw)
 constexpr double kSlowTargetMs = 280.0;     // slow tempi: keeper notes at most about this far apart
@@ -143,10 +148,10 @@ constexpr int32_t kSlowMaxNotes = 12;       // per step: stop splitting after th
 constexpr int32_t kSlowMaxDepth = 16;       // halvings per step (reached only by absurdly long bars)
 constexpr double kSlowTaken = 0.004;        // a keeper note within this phase of the spot: no extra note
 // Fills
-constexpr double kInnerFillLength = 0.6;    // a fill at an inner phrase boundary is this × Fill long
+constexpr double kInnerFillAbove = 1.0;     // a fill at an inner phrase boundary appears above this Fill …
+constexpr double kInnerFillPerBeat = 1.2;   // … this long per beat of Fill above it (Fill 2: 1.2 = lattice's 0.6 × 2)
 constexpr int32_t kInnerFillMaxLevel = 2;   // phrase halves and quarters fill; finer boundaries do not
 constexpr int32_t kInnerFillMinPhrase = 4;  // … and only in phrases of at least this many bars
-constexpr double kInnerFillMinBeats = 1.0;  // … with Fill at least this
 constexpr double kFillDensityPerDensity = 0.6;  // fill density = Density × this (≤ 1)
 constexpr double kFillKeep = 0.3, kFillKeepDensity = 0.7;  // an inner fill point stays with p = keep + × density
 constexpr double kFillGrow = 0.3;           // extra points grown into the fill's widest gaps: 2 × this per point
@@ -154,8 +159,8 @@ constexpr double kFillMinGap = 0.012;       // no point is grown into a gap narr
 constexpr double kFillMerge = 0.006;        // points closer than this to the one before are dropped
 constexpr double kFillToms = 0.6;           // a tom group stays a tom with this probability, else snare
 constexpr double kFillPreferred = 0.7;      // the style is one of the feel's preferred with this probability
-constexpr double kFillOnBeat = 0.06;        // a point this close to a beat (in beats) may start a hand group
-constexpr int32_t kFillShallowDepth = 1;    // … as may a step of class depth ≤ this (with ≤ 2 classes: every step)
+constexpr double kFillOnBeat = 0.06;        // a point this close to a beat (in beats) may start a hand group, as may
+                                            // any step of the figure (lattice: class depth ≤ 1 — every step here)
 constexpr int32_t kHandMin = 2, kHandMax = 4;  // notes per hand group
 constexpr double kBuildSnareShare = 0.6;    // Build: this share of the groups is snare, then toms
 constexpr double kFillVel = 0.42, kFillVelRise = 0.48;     // crescendo: base + rise × progress
@@ -176,8 +181,24 @@ constexpr double kThinGhostShare = 0.6;     // ghost snares: × the other-rows t
 constexpr double kThinFillMs = 50.0;        // snares + fill toms together
 constexpr double kThinOrnamentMs = 45.0;    // all ornaments together (ghosts, subdivisions, perc, shaker)
 constexpr double kSameMoment = 1e-4;        // phase: an ornament this close to a kick / snare / crash is not thinned
+// Thinning ranks (lower = kept first; lattice thinIOI's numbers). A step event: its class depth × kRankShort − its
+// weight W × kRankWeight (long, strong steps stay); anything between steps ranks after every step event, slow
+// keeper notes last.
+constexpr double kRankShort = 10.0, kRankWeight = 5.0;
+constexpr double kRankBetweenSteps = 100.0, kRankSlowNote = 10.0;
+// The snare stream (snares, ghosts, fill snares / toms): a main snare first, then fill notes, then ghosts; the step
+// rank only breaks ties (× kRankTie).
+constexpr double kRankSnareGhost = 50.0, kRankSnareFill = 20.0, kRankTie = 0.1;
+// The ornament stream: Perc 1 first, then the other rows, subdivisions, ghost snares, slow keeper notes.
+constexpr double kRankOrnGhost = 30.0, kRankOrnSlowNote = 40.0, kRankOrnBetweenSteps = 20.0, kRankOrnNotPerc = 10.0;
 // Linear
 constexpr double kLinearMs = 12.0;          // Linear: at most one event per this time
+// Linear's order (higher = wins the moment): kick, snare, crash, tom, open hat, perc 1 / bell, keeper, perc 2,
+// shaker, ghost snare.
+enum LinearRank : int32_t {
+  kLinearGhost = 1, kLinearShaker, kLinearPerc2, kLinearKeeper, kLinearPercBell, kLinearOpenHat, kLinearTom, kLinearCrash,
+  kLinearSnare, kLinearKick
+};
 // Flams
 constexpr double kFlamCapMs = 60.0;         // flam width = min(cap, frac × the shorter neighbouring gap)
 constexpr double kFlamFrac = 0.3;
@@ -508,7 +529,7 @@ void pickCounters(Mapping& m) noexcept {
   const int32_t n = g.n;
   double score[kDrumMaxSteps];
   for (int32_t i = 0; i < n; ++i) {
-    const double base = m.feel.fractal ? kDepthSnareClass * (g.depth[i] <= 1 ? 1.0 : kDepthSnareDeep) + kDepthSnareC * m.C[i]
+    const double base = m.feel.fractal ? kDepthSnareClass + kDepthSnareC * m.C[i]
                                        : kSnareC * m.C[i] + kSnareOnBeat * g.cons[i] + kSnareShallow * (1.0 - g.dN[i]) +
                                              kSnareLongGap * g.postN[i];
     score[i] = base + m.tieNoise();
@@ -683,7 +704,9 @@ void pickToms(Mapping& m) noexcept {
 
 // ---- The bar's events ----------------------------------------------------------------------------------------------------
 enum class Kind : uint8_t { Step, Fill, Ornament };
-constexpr uint8_t kGhost = 1, kFoot = 2, kKeeperGhost = 4;
+// An Event's flags are DrumEvent's own bits (kDrumEventGhost / Foot / KeeperGhost); the Fill and Ornament bits are
+// its `kind` until finishBar writes them.
+constexpr uint8_t kGhost = kDrumEventGhost, kFoot = kDrumEventFoot, kKeeperGhost = kDrumEventKeeperGhost;
 struct Event {  // no default values: Events holds 512 of them, filled by add()
   double t;           // phase
   double vel;
@@ -797,6 +820,7 @@ struct Bar {
   DrumRole keeper;
   double barMs;
   double density, open, subdivide, fillBeats, flam, humanise;
+  double variation;   // drumPhraseVariation of the bar
   DrumLane lane[2];
   bool linear;
   uint32_t songSeed;  // one per Seed
@@ -865,14 +889,15 @@ inline bool isKeeperStepEvent(const Bar& b, const Event& e) noexcept {
 }
 
 // The keeper splits long steps: a step longer than kSubThreshold mean steps gets one extra, softer keeper note at
-// its golden point (the figure's own long : short ratio). Which long steps split is decided per step from the Seed
-// (Subdivide = the share that does), so the choice is the same in every bar.
+// its golden point (the figure's own long : short ratio; GrooveMapper's "split position" at its default). Each long
+// step has one seeded number (per Seed and step, the same in every bar); it splits when that is below Subdivide ×
+// (0.5 + 0.5 × the bar's phrase variation): the steps that split on a phrase's first bar split in every bar, and
+// more join toward the end of each part of the phrase (lattice's `vf`, without its dice).
 void subdivideKeeper(Bar& b) noexcept {
   if (!(b.subdivide > 0.0)) return;
   const DrumGrid& g = b.g;
-  const double longPart = 1.0 / g.lam > 0.5 ? 1.0 / g.lam : 1.0 - 1.0 / g.lam;
-  const double split = lerp(0.5, longPart, 1.0);  // GrooveMapper's "split position" at its default: the golden point
-  const double where = split / (split + (1.0 - split));
+  const double where = 1.0 / g.lam > 0.5 ? 1.0 / g.lam : 1.0 - 1.0 / g.lam;  // the longer part first
+  const double share = b.subdivide * (kSubShareBase + kSubShareVariation * b.variation);
   const int32_t stepEvents = b.ev.n;
   for (int32_t k = 0; k < stepEvents; ++k) {
     const Event e = b.ev.e[k];
@@ -880,7 +905,7 @@ void subdivideKeeper(Bar& b) noexcept {
     const size_t s = static_cast<size_t>(e.step);
     if (g.post[s] <= kSubThreshold / g.n) continue;
     DrumRng rng(drumHash(b.songSeed, kSaltSubdivide, e.step));
-    if (rng.next() >= b.subdivide) continue;
+    if (rng.next() >= share) continue;
     const double vel = e.vel * kSubVel * (kOrnamentVelMin + kOrnamentVelRange * rng.next());
     if (Event* o = b.ev.addClamped(g.t[s] + where * g.post[s], b.keeper, vel, -1, Kind::Ornament)) {
       o->parent = e.step;
@@ -898,8 +923,9 @@ void slowSplit(double start, double dur, double barMs, int32_t depth, double* po
   slowSplit(start + half, half, barMs, depth + 1, points, count);
 }
 // Slow tempi: a step the keeper plays that lasts longer than the slow target gets soft keeper notes at its halves
-// (quarters, …), unless the keeper already plays there.
+// (quarters, …), unless the keeper already plays there. They are subdivisions too: none at Subdivide 0.
 void slowKeeperNotes(Bar& b, DrumRng& barRng) noexcept {
+  if (!(b.subdivide > 0.0)) return;
   const DrumGrid& g = b.g;
   const int32_t before = b.ev.n;
   for (int32_t k = 0; k < before; ++k) {
@@ -975,11 +1001,13 @@ int32_t fillPoints(const DrumGrid& g, double t0, double t1, DrumRng& rng, FillPo
 // The fill over [t0, t1): the kit's drums and cymbals there are cleared (shaker and perc play on). Its points are
 // thinned by the fill density, then played in hand groups of 2 – 4 notes: the drum changes only between groups
 // (snare → toms high to low, by the fill style), group starts are accented, the velocity rises to the end, and some
-// group starts get a kick. Lattice order of draws throughout.
+// group starts get a kick. Lattice order of draws throughout. The caller makes sure the kit has a Snare or a Tom
+// (what is cleared is replaced by something that sounds): without a Snare pad the snare groups play Toms too.
 void makeFill(Bar& b, double t0, double t1, DrumRng& rng) noexcept {
   const DrumGrid& g = b.g;
   const int32_t P = g.beats;
   const int32_t toms = b.kit.toms;
+  const bool snarePad = b.kit.has(DrumRole::Snare) || toms == 0;
   b.ev.removeIf([&](const Event& e) {
     return e.t >= t0 - 1e-9 && e.t < t1 && e.row != DrumRole::Shaker && e.row != DrumRole::Perc && e.row != DrumRole::Perc2;
   });
@@ -1003,8 +1031,8 @@ void makeFill(Bar& b, double t0, double t1, DrumRng& rng) noexcept {
   int32_t inGroup = 0;
   for (int32_t q = 0; q < count; ++q) {
     const bool onBeat = std::abs(cyc(pts[q].t * P)) < kFillOnBeat;
-    const bool shallow = pts[q].step >= 0 && g.depth[static_cast<size_t>(pts[q].step)] <= kFillShallowDepth;
-    if (inGroup == 0 || inGroup >= kHandMax || ((onBeat || shallow) && inGroup >= kHandMin)) {
+    const bool onStep = pts[q].step >= 0;
+    if (inGroup == 0 || inGroup >= kHandMax || ((onBeat || onStep) && inGroup >= kHandMin)) {
       groupStart[groups++] = q;
       inGroup = 0;
     }
@@ -1025,6 +1053,7 @@ void makeFill(Bar& b, double t0, double t1, DrumRng& rng) noexcept {
       tom = !(style == DrumFillStyle::Down && gi == 0 && groups >= 3);
     }
     if (tom && (toms == 0 || rng.next() > kFillToms)) tom = false;
+    if (!snarePad) tom = true;  // (after the draw: the other choices stay what they are with a Snare)
     isTom[gi] = tom;
     tomGroups += tom ? 1 : 0;
   }
@@ -1163,8 +1192,8 @@ void thinByTempo(Bar& b) noexcept {
   const DrumGrid& g = b.g;
   auto stepRank = [&](const Event& e) {  // lower = kept first: the long class, then the strong steps; ornaments last
     return e.kind == Kind::Step && e.step >= 0
-               ? g.depth[static_cast<size_t>(e.step)] * 10.0 - g.W[static_cast<size_t>(e.step)] * 5.0
-               : 100.0 + ((e.flags & kKeeperGhost) != 0 ? 10.0 : 0.0);
+               ? g.depth[static_cast<size_t>(e.step)] * kRankShort - g.W[static_cast<size_t>(e.step)] * kRankWeight
+               : kRankBetweenSteps + ((e.flags & kKeeperGhost) != 0 ? kRankSlowNote : 0.0);
   };
   auto ghost = [](const Event& e) { return (e.flags & kGhost) != 0; };
   thinRow(b, kThinKeeperMs, [](const Event& e) { return isKeeperRow(e.row) && (e.flags & kFoot) == 0; }, stepRank);
@@ -1176,7 +1205,9 @@ void thinByTempo(Bar& b) noexcept {
   thinRow(b, kThinOtherMs * kThinGhostShare, [&](const Event& e) { return e.row == DrumRole::Snare && ghost(e); }, stepRank);
   thinRow(
       b, kThinFillMs, [](const Event& e) { return e.row == DrumRole::Snare || (e.row == DrumRole::Tom && e.kind == Kind::Fill); },
-      [&](const Event& e) { return (ghost(e) ? 50.0 : 0.0) + (e.kind == Kind::Fill ? 20.0 : 0.0) + stepRank(e) * 0.1; });
+      [&](const Event& e) {
+        return (ghost(e) ? kRankSnareGhost : 0.0) + (e.kind == Kind::Fill ? kRankSnareFill : 0.0) + stepRank(e) * kRankTie;
+      });
   // the ornaments as one stream: everything decorative that does not sound together with a kick / snare / crash
   double structural[kDrumMaxEvents];
   int32_t nStructural = 0;
@@ -1192,8 +1223,9 @@ void thinByTempo(Bar& b) noexcept {
     return true;
   };
   thinRow(b, kThinOrnamentMs, ornament, [&](const Event& e) {
-    return (ghost(e) ? 30.0 : 0.0) + ((e.flags & kKeeperGhost) != 0 ? 40.0 : 0.0) + (e.kind == Kind::Ornament ? 20.0 : 0.0) +
-           (e.row == DrumRole::Perc ? 0.0 : 10.0) + stepRank(e) * 0.1;
+    return (ghost(e) ? kRankOrnGhost : 0.0) + ((e.flags & kKeeperGhost) != 0 ? kRankOrnSlowNote : 0.0) +
+           (e.kind == Kind::Ornament ? kRankOrnBetweenSteps : 0.0) + (e.row == DrumRole::Perc ? 0.0 : kRankOrnNotPerc) +
+           stepRank(e) * kRankTie;
   });
 }
 
@@ -1201,16 +1233,16 @@ void thinByTempo(Bar& b) noexcept {
 // snare, crash, tom, open hat, perc 1 / bell, keeper, perc 2, shaker, ghost.
 void applyLinear(Bar& b) noexcept {
   auto importance = [](const Event& e) {
-    if (e.row == DrumRole::Kick) return 10;
-    if (e.row == DrumRole::Snare && (e.flags & kGhost) == 0) return 9;
-    if (e.row == DrumRole::Crash) return 8;
-    if (e.row == DrumRole::Tom) return 7;
-    if (e.row == DrumRole::OpenHat) return 6;
-    if (e.row == DrumRole::Perc || e.row == DrumRole::Bell) return 5;
-    if (isKeeperRow(e.row)) return 4;
-    if (e.row == DrumRole::Perc2) return 3;
-    if (e.row == DrumRole::Shaker) return 2;
-    return (e.flags & kGhost) != 0 ? 1 : 0;
+    if (e.row == DrumRole::Kick) return static_cast<int32_t>(kLinearKick);
+    if (e.row == DrumRole::Snare && (e.flags & kGhost) == 0) return static_cast<int32_t>(kLinearSnare);
+    if (e.row == DrumRole::Crash) return static_cast<int32_t>(kLinearCrash);
+    if (e.row == DrumRole::Tom) return static_cast<int32_t>(kLinearTom);
+    if (e.row == DrumRole::OpenHat) return static_cast<int32_t>(kLinearOpenHat);
+    if (e.row == DrumRole::Perc || e.row == DrumRole::Bell) return static_cast<int32_t>(kLinearPercBell);
+    if (isKeeperRow(e.row)) return static_cast<int32_t>(kLinearKeeper);
+    if (e.row == DrumRole::Perc2) return static_cast<int32_t>(kLinearPerc2);
+    if (e.row == DrumRole::Shaker) return static_cast<int32_t>(kLinearShaker);
+    return static_cast<int32_t>(kLinearGhost);  // (what is left: a ghost snare)
   };
   sortEvents(b.ev, [&](const Event& x, const Event& y) { return importance(x) > importance(y); });
   const double tol = kLinearMs / b.barMs;
@@ -1303,9 +1335,7 @@ void finishBar(Bar& b) noexcept {
     o.step = e.step;
     o.role = e.row;
     o.tomIndex = static_cast<uint8_t>(std::min<int32_t>(e.tom, lowestTom));
-    o.flags = static_cast<uint8_t>(((e.flags & kGhost) != 0 ? kDrumEventGhost : 0) | ((e.flags & kFoot) != 0 ? kDrumEventFoot : 0) |
-                                   ((e.flags & kKeeperGhost) != 0 ? kDrumEventKeeperGhost : 0) |
-                                   (e.kind == Kind::Fill ? kDrumEventFill : 0) | (e.kind == Kind::Ornament ? kDrumEventOrnament : 0));
+    o.flags = static_cast<uint8_t>(e.flags | (e.kind == Kind::Fill ? kDrumEventFill : 0) | (e.kind == Kind::Ornament ? kDrumEventOrnament : 0));
     if (e.step >= 0) {
       o.parentStep = e.step;
       o.parentFrac = 0.0f;
@@ -1365,13 +1395,15 @@ DrumFigure drumStraightFigure(int32_t n) noexcept {
   return f;
 }
 
-DrumGroups autoDrumGroups(int32_t beats) noexcept {
+DrumGroups autoDrumGroups(int32_t beats, bool compound) noexcept {
   const int32_t P = std::clamp(beats, 1, kDrumMaxBeats);
   DrumGroups g;
   g.size.fill(0);
   g.count = 0;
   auto push = [&](int32_t size) { g.size[static_cast<size_t>(g.count++)] = static_cast<uint8_t>(size); };
-  if (P <= 1) {
+  if (compound && P % 3 == 0) {  // 6/8, 9/8, 12/8: dotted beats
+    for (int32_t k = 0; k < P / 3; ++k) push(3);
+  } else if (P <= 1) {
     push(1);
   } else if (P % 2 == 0) {
     for (int32_t k = 0; k < P / 2; ++k) push(2);
@@ -1382,7 +1414,7 @@ DrumGroups autoDrumGroups(int32_t beats) noexcept {
   return g;
 }
 
-DrumGroups parseDrumGroups(std::string_view text, int32_t beats) noexcept {
+DrumGroups parseDrumGroups(std::string_view text, int32_t beats, bool compound) noexcept {
   const int32_t P = std::clamp(beats, 1, kDrumMaxBeats);
   auto isSeparator = [](char c) { return c == '+' || c == ',' || c == ' ' || c == '\t' || c == '\n' || c == '\r'; };
   DrumGroups g;
@@ -1421,7 +1453,7 @@ DrumGroups parseDrumGroups(std::string_view text, int32_t beats) noexcept {
     sum += value;
   }
   if (valid && g.count > 0 && sum == P) return g;
-  return autoDrumGroups(P);
+  return autoDrumGroups(P, compound);
 }
 
 DrumParams sanitized(const DrumParams& in) noexcept {
@@ -1439,7 +1471,8 @@ DrumParams sanitized(const DrumParams& in) noexcept {
   p.fill = range(p.fill, DrumSeqParamId::Fill);
   p.flam = range(p.flam, DrumSeqParamId::Flam);
   p.humanise = range(p.humanise, DrumSeqParamId::Humanise);
-  p.phrase = std::clamp(p.phrase, 1, 64);
+  p.gate = unit(p.gate, 0.0f, 4.0f, 1.0f);
+  p.phrase = std::clamp(p.phrase, 1, kMaxPhraseBars);
   if (static_cast<uint32_t>(p.laneL) >= static_cast<uint32_t>(DrumLane::Count)) p.laneL = DrumLane::Auto;
   if (static_cast<uint32_t>(p.laneS) >= static_cast<uint32_t>(DrumLane::Count)) p.laneS = DrumLane::Auto;
   return p;
@@ -1516,8 +1549,19 @@ double drumFillBeats(const DrumParams& params, int32_t barInPhrase) noexcept {  
   const int32_t bar = ((barInPhrase % p.phrase) + p.phrase) % p.phrase;
   if (bar == p.phrase - 1) return fill;  // the phrase's last bar
   const int32_t level = boundaryLevel(bar + 1, p.phrase);
-  const bool inner = level >= 1 && level <= kInnerFillMaxLevel && p.phrase >= kInnerFillMinPhrase && fill >= kInnerFillMinBeats;
-  return inner ? fill * kInnerFillLength : 0.0;
+  const bool inner = level >= 1 && level <= kInnerFillMaxLevel && p.phrase >= kInnerFillMinPhrase && fill > kInnerFillAbove;
+  return inner ? kInnerFillPerBeat * (fill - kInnerFillAbove) : 0.0;
+}
+
+double drumPhraseVariation(const DrumParams& params, int32_t barInPhrase) noexcept {  // RT-safe
+  const int32_t bars = std::clamp(params.phrase, 1, kMaxPhraseBars);
+  const int32_t bar = ((barInPhrase % bars) + bars) % bars;
+  // the bar's part of the phrase: from the last boundary at or before it to the bar before the next one
+  int32_t first = bar, last = bar;
+  while (first > 0 && boundaryLevel(first, bars) == 0) --first;
+  while (last + 1 < bars && boundaryLevel(last + 1, bars) == 0) ++last;
+  if (bar == first) return bar == 0 ? kVariationPhraseStart : kVariationPartStart;
+  return bar == last ? kVariationPartEnd : kVariationInside;
 }
 
 void drumBar(const DrumFigure& figure, const DrumFrame& frameIn, const DrumParams& params, DrumKitShape kit,
@@ -1526,7 +1570,10 @@ void drumBar(const DrumFigure& figure, const DrumFrame& frameIn, const DrumParam
   const DrumFrame frame = sanitizedFrame(frameIn);
   const DrumFeelRow& feel = drumFeel(p.feel);
   const int32_t bar = ((barInPhrase % p.phrase) + p.phrase) % p.phrase;
-  const double density = knob(p.density);
+  // The counts follow the knob × how hard the gate is held; which cymbal keeps time is the knob's alone (a harder
+  // note must not swap the Hat for the Ride).
+  const double densityKnob = knob(p.density);
+  const double density = clampd(densityKnob * static_cast<double>(p.gate), 0.0, static_cast<double>(drumSeqParamInfo(DrumSeqParamId::Density).max));
   const uint32_t songSeed = drumHash(p.seed, 0, kSaltSong);
   const uint32_t barSeed = drumHash(p.seed, 0, bar, kSaltBar);
 
@@ -1542,9 +1589,12 @@ void drumBar(const DrumFigure& figure, const DrumFrame& frameIn, const DrumParam
   drumRoles(grid, p.feel, density, knob(p.ghosts) * density, knob(p.open), songSeed, roles);
 
   Events events;
-  const DrumRole keeper = density >= kRideKeeperDensity && kit.has(DrumRole::Ride) ? DrumRole::Ride : DrumRole::Hat;
+  const DrumRole keeper = densityKnob >= kRideKeeperDensity && kit.has(DrumRole::Ride) ? DrumRole::Ride : DrumRole::Hat;
+  // A fill needs a drum to play it: a Snare, else the Toms. A kit with neither has no fills (and nothing is cleared).
+  const bool fillVoice = kit.has(DrumRole::Snare) || kit.toms > 0;
   Bar b{grid,      feel,           kit,          keeper,          frame.barMs,       density,  knob(p.open),
-        knob(p.subdivide), drumFillBeats(p, bar), knob(p.flam), knob(p.humanise), {p.laneL, p.laneS}, p.linear,
+        knob(p.subdivide), fillVoice ? drumFillBeats(p, bar) : 0.0, knob(p.flam), knob(p.humanise),
+        drumPhraseVariation(p, bar), {p.laneL, p.laneS}, p.linear,
         songSeed,  barSeed,        events,       out};
 
   layRoles(b, roles);

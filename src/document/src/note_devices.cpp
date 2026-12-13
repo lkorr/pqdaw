@@ -461,14 +461,18 @@ Panel arpeggiatorPanel(DeviceId dev) {
 }
 
 // ---- DR.4: the Drum Sequencer's panel -------------------------------------------------------------------------------
-// One row of the eight things you play with — the Feel menu and seven knobs —, a smaller row of setup (Phrase, Groups,
-// L steps, s steps, Linear, Seed), and the pattern view of the bar (`drumpattern`: the views' element, fed by
-// doc::drumPattern). Every control carries its param's help line (the engine table's, style field "help": what the
-// info view says).
+// Left, the controls: a row of the seven knobs; under it the Feel menu, Linear, Phrase and Groups; under that L steps,
+// s steps and the Seed. Right, over the whole height, the pattern view of the bar (`drumpattern`: the views' element,
+// fed by doc::drumPattern). DR.6: 176 units tall, so the whole panel shows at the Device view's default height
+// (kDetailHeight 240 leaves a frame 210: 32 of title and padding + the panel; the first layout, 300 tall with the
+// view under the controls, was cut off there). Every control carries its param's help line (the engine table's, style
+// field "help": what the info view says).
 Panel drumSequencerPanel(DeviceId dev) {
   using D = engine::DrumSeqParamId;
   Panel p;
-  p.width = 560.0f;
+  constexpr float kControlsW = 432.0f, kViewW = 400.0f;
+  p.width = kControlsW + kViewW + 12.0f;
+  p.height = 176.0f;
   uint32_t next = 1;
   auto add = [&](const char* kind, float x, float y, float w, float h, std::vector<Binding> b = {}) -> PanelElement& {
     PanelElement e;
@@ -492,35 +496,34 @@ Panel drumSequencerPanel(DeviceId dev) {
     e.setField(styleNumber("opacity", 0.35));
     e.setField(styleNumber("radius", 5.0));
   };
-  backdrop(4, 4, p.width - 8, 70);
-  backdrop(4, 78, p.width - 8, 38);
-  // The play row: Feel, then the seven knobs.
-  ctl("menu", 10, 22, 104, 28, D::Feel);
+  backdrop(4, 4, kControlsW, 70);
+  backdrop(4, 78, kControlsW, 94);
+  // The play row: the seven knobs.
   constexpr D kKnobs[] = {D::Density, D::Ghosts, D::Open, D::Subdivide, D::Fill, D::Flam, D::Humanise};
-  float x = 126.0f;
+  float x = 10.0f;
   for (const D id : kKnobs) {
     ctl("knob", x, 10, 48, 58, id);
     x += 61.0f;
   }
-  // The setup row (smaller).
-  ctl("menu", 10, 83, 60, 28, D::Phrase);
-  ctl("menu", 78, 83, 84, 28, D::Groups);
-  ctl("menu", 170, 83, 96, 28, D::LaneL);
-  ctl("menu", 274, 83, 96, 28, D::LaneS);
+  // Feel and the setup, in two rows.
+  ctl("menu", 10, 84, 104, 28, D::Feel);
   {
-    PanelElement& e = ctl("toggle", 382, 95, 56, 16, D::Linear);
+    PanelElement& e = ctl("toggle", 124, 96, 56, 16, D::Linear);
     e.setField(styleText("look", "button"));
     e.setField(styleText("text", "Linear"));
   }
-  ctl("number", 450, 83, 56, 28, D::Seed);
+  ctl("menu", 192, 84, 60, 28, D::Phrase);
+  ctl("menu", 262, 84, 100, 28, D::Groups);
+  ctl("menu", 10, 130, 96, 28, D::LaneL);
+  ctl("menu", 116, 130, 96, 28, D::LaneS);
+  ctl("number", 222, 130, 56, 28, D::Seed);
   // The pattern view: the bar the sequencer plays (rows = the kit's roles), the playing step lit.
   {
-    PanelElement& e = add("drumpattern", 4, 120, p.width - 8, 176, {dataBinding(dev)});
+    PanelElement& e = add("drumpattern", kControlsW + 8.0f, 4, kViewW, p.height - 8.0f, {dataBinding(dev)});
     e.setField(styleText("help", "The bar the sequencer plays: a row per drum of the kit after it, a dot per note (bigger is "
                                  "louder) at the moment it sounds in the track's groove; the fill is tinted, the step "
                                  "playing is lit. Click the bar number to look at another bar of the phrase."));
   }
-  p.height = 300.0f;
   return p;
 }
 

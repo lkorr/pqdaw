@@ -244,9 +244,8 @@ std::shared_ptr<const engine::DrumSeqImage> drumSeqImage(const Project& p, Track
   put(engine::DrumRole::Perc, first(DrumRole::Perc));
   if (const std::vector<int32_t>& perc = keys.of(DrumRole::Perc); perc.size() >= 2 && perc[1] >= 0 && perc[1] <= 127)
     put(engine::DrumRole::Perc2, static_cast<int16_t>(perc[1]));
-  std::vector<int32_t> toms = keys.of(DrumRole::Tom);
+  std::vector<int32_t> toms = keys.of(DrumRole::Tom);  // in pad order: the first Tom pad is the highest tom
   std::erase_if(toms, [](int32_t k) { return k < 0 || k > 127; });
-  std::sort(toms.begin(), toms.end(), std::greater<>());  // the highest key first
   for (size_t i = 0; i < toms.size() && i < engine::kDrumSeqMaxToms; ++i) {
     im->kit.tomKey[i] = static_cast<int16_t>(toms[i]);
     im->kit.toms = static_cast<uint8_t>(i + 1);
@@ -262,10 +261,9 @@ std::shared_ptr<const engine::DrumSeqImage> drumSeqImage(const Project& p, Track
       s.end = r.range.end;
       s.period = f.period;
       s.n = f.n;
-      const bool swapped = grooveSoundingMos(r.groove).nL != r.groove.mos.nL;  // the "s" steps are the long ones
       for (int32_t k = 0; k < f.n; ++k) {
         s.src[static_cast<size_t>(k)] = f.src[static_cast<size_t>(k)];
-        s.cls[static_cast<size_t>(k)] = swapped ? static_cast<uint8_t>(1 - f.cls[static_cast<size_t>(k)]) : f.cls[static_cast<size_t>(k)];
+        s.cls[static_cast<size_t>(k)] = f.cls[static_cast<size_t>(k)];  // as the step sounds (grooveFigure decides)
       }
       im->sections.push_back(s);
     }
@@ -370,7 +368,9 @@ EditResult namePadFromFile(const Project& p, DeviceId chain, std::string_view fi
   if (const size_t slash = name.find_last_of("/\\"); slash != std::string::npos) name.erase(0, slash + 1);
   if (const size_t dot = name.rfind('.'); dot != std::string::npos && dot > 0) name.erase(dot);
   if (!name.empty() && name != at->pad.name) PQ_DOC_TRY(k.add(RenameDevice{chain, name}));
-  if (const DrumRole guess = guessDrumRole(fileName); guess != DrumRole::None) PQ_DOC_TRY(roleSteps(k, at->pad, guess));
+  // a guess fills an EMPTY tag only: a role the pad already has (the user's, a preset's) stays
+  if (const DrumRole guess = guessDrumRole(fileName); guess != DrumRole::None && at->pad.role == DrumRole::None)
+    PQ_DOC_TRY(roleSteps(k, at->pad, guess));
   batchOf(e).commands = std::move(k.commands);
   return e;
 }

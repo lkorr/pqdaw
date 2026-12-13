@@ -482,4 +482,15 @@ TEST_CASE("drum sampler face (DR.1, real dispatch): an audio file dropped on a p
   CHECK(u.kit().pads[9].sample != 0);
   CHECK(u.kit().pads[9].sample != u.kit().pads[8].sample);
   CHECK(u.kit().pads[10].sample == 0);
+  // DR.6: a pad that HAS a role keeps it — the open-hat file dropped on the Kick pad replaces its sample and its name,
+  // not its role (it used to become an Open Hat: a pre-tagged kit lost its layout to file names).
+  const size_t h2 = u.cursor();
+  const uint32_t kickSample = u.kit().pads[8].sample;
+  CHECK(dropFiles({open}, u.pad(8)) == DropEffect::Copy);
+  u.d.step();
+  CHECK(u.cursor() == h2 + 1);
+  CHECK(u.kit().pads[8].name == "Open Hat 03");
+  CHECK(u.kit().pads[8].sample != kickSample);
+  CHECK(u.kit().pads[8].role == doc::DrumRole::Kick);
+  CHECK(u.kit().pads[8].choke == 0);  // (nor the Hat choke group)
 }

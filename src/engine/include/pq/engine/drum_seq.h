@@ -8,8 +8,9 @@
 // Any held note (up to kDrumSeqMaxGate; more are ignored). The gate STARTS with the first one: that bar is bar 0 of the
 // phrase (fills end and crashes start phrases counted from there), and what is left of that bar's pattern plays. The
 // velocity of the newest held note scales Density (velocity kDrumGateFullVelocity = a drawn note's default plays the
-// knob's value; harder is busier). Releasing the last note stops new drum notes at once (one-shots ring out). The gate
-// notes themselves are not passed on; AllNotesOff / AllSoundOff are.
+// knob's value; harder is busier — the counts only: whether the Hat or the Ride keeps time is the knob's alone,
+// DrumParams::gate). Releasing the last note stops new drum notes at once (one-shots ring out). The gate notes
+// themselves are not passed on; AllNotesOff / AllSoundOff are.
 //   A gate that starts up to kDrumGateGraceMs before a bar line starts with that next bar (nothing plays until the
 //   line); one that starts up to kDrumGateGraceMs after a step still plays that step, at once — so a key pressed a
 //   little early or late keeps its downbeat.
@@ -24,10 +25,16 @@
 //                                                                           beats k × the bar's; counted as one bar
 //                                                                           of the phrase)
 //                  anything else, or no section there                       straight 16ths of the bar
-//                (more than kDrumMaxSteps steps or kDrumMaxBeats beats: straight 16ths too). A step's written tick u
-//                sounds at song tick R(u) — StageClock::warp, the track's region warp, real-valued on its piece: the
-//                one place the groove is applied (with its amount) — and the DrumFigure handed to drumBar carries
-//                those PLAYED phases, so the kernel's short / long gaps are what is heard.
+//                (more than kDrumMaxSteps steps or kDrumMaxBeats beats: straight 16ths too; "no section there"
+//                includes a bar a section starts in the middle of: a section counts from the first bar it holds the
+//                start of). A step's written tick u sounds at song tick R(u) — StageClock::warp, the track's region
+//                warp, real-valued on its piece: the one place the groove is applied (with its amount) — and the
+//                DrumFigure handed to drumBar carries those PLAYED phases, so the kernel's short / long gaps are what
+//                is heard. The straight 16ths are NOT the groove's steps, so they are played unwarped (u sounds at u:
+//                no 16th is interpolated between the nodes of a groove it is not a division of).
+//                The frame's beats are the bar's (halved while even and above kDrumMaxBeats; an odd count above it
+//                is capped: DrumCycleShape::capped, the panel says so); Groups Auto groups a bar of 6/8, 9/8, 12/8
+//                (x/8, x a multiple of 3) in threes.
 //   Free clock   (transport stopped) bars of StageClock::beatsPerBar at StageClock::bpm from the gate's start, straight
 //                16ths.
 // An event of the bar sounds at its step's played time (an ornament: between its step's played ends, by its
@@ -35,8 +42,13 @@
 // it starts (the params, figure and kit as they are then: a knob or automation changes the pattern from the next bar
 // on); the first bar of a gate is built at the gate's start. drumBar runs once per bar on the audio thread (bench
 // "drum/…": ≈ 11 µs a typical bar, ≈ 80 µs the worst), into storage the stage owns.
-// A loop wrap, a locate, a stop or a start while the gate is held restarts the phrase there (as a new gate); a tempo
-// edit under the playhead (StageClock::remapped) re-times the running bar.
+// A locate, a stop or a start while the gate is held restarts the phrase there (as a new gate). A LOOP WRAP
+// (ClockSegment::wrap) does not: the bar at the loop start is the next bar of the phrase and takes what the last bar
+// tells it (DrumCarry: a fill lands, an anticipated crash is held through the 1), so a loop shorter than the Phrase
+// still reaches its fills (a wrap in the middle of a bar: the next bar of the phrase too, with nothing carried). A
+// tempo or signature edit while playing (StageClock::remapped) RE-TIMES what is queued — the rest of the running bar
+// and the bar built ahead keep their pattern and move to the new map; what has sounded is not played again, what has
+// not is not lost. (A bar whose steps the edit changed — a new signature — is built again from the playhead on.)
 //
 // ---- Output ----------------------------------------------------------------------------------------------------------
 // One NoteOn per event whose role has a pad (DrumSeqKit: Tom high → low by tomIndex, Perc / Perc2 the first / second
@@ -71,6 +83,7 @@ inline constexpr double kDrumSeqGateMs = 50.0;        // a drum note's length (p
 inline constexpr double kDrumSeqLookaheadMs = 120.0;  // a bar is built this long before it starts (> the largest
                                                       // negative offset: a flam ≈ −78 ms, humanise ≈ −35 ms)
 inline constexpr double kDrumGateGraceMs = 40.0;      // a gate this close to a bar line / a step still gets it
+inline constexpr double kDrumWrapSlackMs = 2.0;       // a loop end / start this close to a bar line is on it
 inline constexpr float kDrumGateFullVelocity = 100.0f / 127.0f;  // the gate velocity that plays Density as set
 
 // One groove section of the track (doc::GrooveRegion → doc::grooveFigure): [start, end) in written song ticks, its
@@ -122,22 +135,31 @@ struct DrumCycleShape {
   int32_t n = 0, beats = 4;
   std::array<Ticks, kDrumMaxSteps> src{};
   std::array<uint8_t, kDrumMaxSteps> cls{};
+  bool straight = false;  // the straight 16ths (no section's steps): played unwarped
+  bool compound = false;  // the bar is x/8 with x a multiple of 3: Groups Auto is threes
+  bool capped = false;    // the bar has more beats than kDrumMaxBeats (after halving): the frame reads 16
 };
 void drumCycleAt(const DrumSeqImage& image, const TimeSigMap* signatures, Ticks tick, DrumCycleShape& out) noexcept;
-// The straight default: 16ths of a bar of `length` ticks. RT-safe.
+// The straight default: 16ths of a bar of `length` ticks (straight set; compound, capped cleared). RT-safe.
 void drumStraightCycle(Ticks start, Ticks length, int32_t beats, DrumCycleShape& out) noexcept;
-// The frame's beats of a bar with `numerator` beats (halved while even and above kDrumMaxBeats, then capped). RT-safe.
+// The frame's beats of a bar with `numerator` beats (halved while even and above kDrumMaxBeats, then capped:
+// drumFrameBeatsCapped says whether the cap cut it). RT-safe.
 int32_t drumFrameBeats(int64_t numerator) noexcept;
-// The kernel's frame groups of preset `index` over `beats`. RT-safe.
-DrumGroups drumGroupsOf(int32_t index, int32_t beats) noexcept;
+bool drumFrameBeatsCapped(int64_t numerator) noexcept;
+// The kernel's frame groups of preset `index` over `beats` (`compound`: Auto, and a preset that does not add up, in
+// threes). RT-safe.
+DrumGroups drumGroupsOf(int32_t index, int32_t beats, bool compound = false) noexcept;
+// The played song tick of written tick `q` of `shape`: through `warp` (drumPlayedTick), or `q` itself for the
+// straight 16ths. RT-safe.
+double drumStepTick(const DrumCycleShape& shape, const TimeWarp& warp, Ticks q) noexcept;
 // The played song tick (real-valued on R's linear piece, exact at its knots) of written tick `q` through region warp
 // `warp` — where a step sounds. RT-safe.
 double drumPlayedTick(const TimeWarp& warp, Ticks q) noexcept;
 // ONE BAR as the stage plays it (the stage and the panel's pattern view both call this: DR.4): the figure of `shape`
 // from its steps' played positions `stepAt` (shape.n + 1 values in any one unit — samples, ticks —, the last the
-// cycle's end), the frame (shape.beats, the Groups preset, `barMs`), Density × gateVelocity / kDrumGateFullVelocity,
-// the kit's shape → drumBar into `out` (`fig`: the figure it used). False (nothing run, out.count 0): no kit, or the
-// positions do not span time. RT-safe.
+// cycle's end), the frame (shape.beats, the Groups preset, `barMs`), DrumParams::gate = gateVelocity /
+// kDrumGateFullVelocity (the counts' scale; the Ride switch reads the knob), the kit's shape → drumBar into `out`
+// (`fig`: the figure it used). False (nothing run, out.count 0): no kit, or the positions do not span time. RT-safe.
 bool drumSeqBar(const DrumCycleShape& shape, const double* stepAt, double barMs, const DrumSeqParams& params,
                 float gateVelocity, const DrumSeqKit& kit, int32_t barInPhrase, DrumCarry& carry, DrumFigure& fig,
                 DrumBar& out) noexcept;

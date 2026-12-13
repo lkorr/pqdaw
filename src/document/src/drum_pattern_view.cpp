@@ -56,8 +56,8 @@ DrumPattern drumPattern(const Project& p, DeviceId device, Ticks at, int32_t bar
   const TimeWarp warp = regions.noteWarp(loc.track->id);
   std::array<double, engine::kDrumMaxSteps + 1> stepAt{};
   for (int32_t k = 0; k < shape.n; ++k)
-    stepAt[static_cast<size_t>(k)] = engine::drumPlayedTick(warp, shape.start + shape.src[static_cast<size_t>(k)]);
-  stepAt[static_cast<size_t>(shape.n)] = engine::drumPlayedTick(warp, shape.start + shape.length);
+    stepAt[static_cast<size_t>(k)] = engine::drumStepTick(shape, warp, shape.start + shape.src[static_cast<size_t>(k)]);
+  stepAt[static_cast<size_t>(shape.n)] = engine::drumStepTick(shape, warp, shape.start + shape.length);
   const double t0 = stepAt[0], t1 = stepAt[static_cast<size_t>(shape.n)];
   if (!(t1 > t0)) return out;
   out.beats = shape.beats;
@@ -68,6 +68,9 @@ DrumPattern drumPattern(const Project& p, DeviceId device, Ticks at, int32_t bar
     classes = classes || shape.cls[static_cast<size_t>(k)] != 0;
   }
   out.figure = std::to_string(shape.n) + (classes ? " steps, long + short" : " steps");
+  out.beatsCapped = shape.capped;
+  if (shape.capped)  // said, not silent: the pattern's beat grid is not the bar's
+    out.figure += ", bar has more than " + std::to_string(engine::kDrumMaxBeats) + " beats: read as " + std::to_string(shape.beats);
   const double barMs = static_cast<double>(shape.length) / static_cast<double>(kPpq) * 60000.0 / std::max(bpm, 1.0);
   // The rows: the roles that have a pad (each Tom pad its own row, the highest first).
   struct RowAt {

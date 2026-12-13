@@ -86,7 +86,16 @@ bool grooveIsStraight(const Groove& g);
 
 // ---- The figure (what the Drum Sequencer reads) ---------------------------------------------------------------------
 // Step k of n: written start src[k], played start dst[k] (step 0 at 0 / 0; the groove's amount is NOT applied: dst
-// is the full groove), cls[k] = 0 for an L step or the only class, 1 for an s step. Entries past n are 0.
+// is the full groove), cls[k] = the step's length class AS IT SOUNDS: 0 for a long step or the only class, 1 for a
+// short one. The classes come from the generator (DR.6), not from the MOS key:
+//   a MOS with hardness h ≠ 0   the MOS word; h > 0: its L steps are the long ones (class 0), h < 0: its L steps are
+//                               the SHORT ones (class 1) — 3L 5s left of centre is classed as the 5L 3s it plays,
+//                               and 4L 4s left of centre swaps too;
+//   else swing ≠ 0              pairs: swing > 0 the first step of each pair is long, the second short (swing < 0
+//                               the other way round), so swung 8ths are the same figure as 4L 4s at that ratio; an
+//                               odd last step has no partner: class 0;
+//   else (plain division, or a MOS at h = 0: equal steps)   one class.
+// Hand offsets move dst but do not re-class a step. Entries past n are 0.
 struct GrooveFigure {
   int32_t n = 0;
   Ticks period = 0;

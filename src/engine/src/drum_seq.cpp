@@ -67,10 +67,20 @@ int32_t drumFrameBeats(int64_t numerator) noexcept {  // RT-safe
   return static_cast<int32_t>(std::min<int64_t>(b, kDrumMaxBeats));
 }
 
-DrumGroups drumGroupsOf(int32_t index, int32_t beats) noexcept {  // RT-safe
+bool drumFrameBeatsCapped(int64_t numerator) noexcept {  // RT-safe
+  int64_t b = std::max<int64_t>(numerator, 1);
+  while (b > kDrumMaxBeats && b % 2 == 0) b /= 2;
+  return b > kDrumMaxBeats;
+}
+
+DrumGroups drumGroupsOf(int32_t index, int32_t beats, bool compound) noexcept {  // RT-safe
   const auto n = static_cast<int32_t>(std::size(kDrumGroupPresets));
-  if (index <= 0 || index >= n) return autoDrumGroups(beats);
-  return parseDrumGroups(kDrumGroupPresets[static_cast<size_t>(index)], beats);
+  if (index <= 0 || index >= n) return autoDrumGroups(beats, compound);
+  return parseDrumGroups(kDrumGroupPresets[static_cast<size_t>(index)], beats, compound);
+}
+
+double drumStepTick(const DrumCycleShape& shape, const TimeWarp& warp, Ticks q) noexcept {  // RT-safe
+  return shape.straight ? static_cast<double>(q) : drumPlayedTick(warp, q);
 }
 
 float drumKeyHz(int32_t key) noexcept {  // RT-safe
@@ -100,11 +110,10 @@ bool drumSeqBar(const DrumCycleShape& shape, const double* stepAt, double barMs,
   }
   DrumFrame frame;
   frame.beats = shape.beats;
-  frame.groups = drumGroupsOf(params.groups, shape.beats);
+  frame.groups = drumGroupsOf(params.groups, shape.beats, shape.compound);
   frame.barMs = barMs;
   DrumParams dp = params.pattern;
-  if (std::isfinite(gateVelocity))
-    dp.density = std::clamp(dp.density * (std::max(gateVelocity, 0.0f) / kDrumGateFullVelocity), 0.0f, 2.0f);
+  dp.gate = std::isfinite(gateVelocity) ? std::max(gateVelocity, 0.0f) / kDrumGateFullVelocity : 1.0f;
   drumBar(fig, frame, dp, kit.shape(), barInPhrase, carry, out);
   return true;
 }
@@ -113,6 +122,8 @@ void drumStraightCycle(Ticks start, Ticks length, int32_t beats, DrumCycleShape&
   out.start = start;
   out.length = std::max<Ticks>(length, 1);
   out.beats = beats;
+  out.straight = true;
+  out.compound = out.capped = false;
   const int64_t n = std::clamp<int64_t>((out.length + kSixteenth / 2) / kSixteenth, 1, std::min<int64_t>(kDrumMaxSteps, out.length));
   out.n = static_cast<int32_t>(n);
   for (int64_t k = 0; k < n; ++k) {
@@ -124,12 +135,14 @@ void drumStraightCycle(Ticks start, Ticks length, int32_t beats, DrumCycleShape&
 void drumCycleAt(const DrumSeqImage& image, const TimeSigMap* signatures, Ticks tick, DrumCycleShape& out) noexcept {  // RT-safe
   Ticks bar0 = 0, barLen = kTicksPerWhole;
   int64_t numerator = 4;
+  bool compound = false;
   if (signatures != nullptr) {
     const int64_t bar = signatures->ticksToBarBeat(tick).bar;
     const TimeSignature sig = signatures->signatureAtBar(bar);
     bar0 = signatures->barToTicks(bar);
     barLen = std::max<Ticks>(ticksPerBar(sig), 1);
     numerator = sig.numerator;
+    compound = sig.denominator == 8 && sig.numerator % 3 == 0;  // 6/8, 9/8, 12/8: beats in threes
   } else {
     bar0 = floorDiv(tick, barLen) * barLen;
   }
@@ -147,6 +160,9 @@ void drumCycleAt(const DrumSeqImage& image, const TimeSigMap* signatures, Ticks 
         out.start = bar0;
         out.length = barLen;
         out.beats = drumFrameBeats(numerator);
+        out.straight = false;
+        out.compound = compound;
+        out.capped = drumFrameBeatsCapped(numerator);
         out.n = static_cast<int32_t>(reps * sec->n);
         for (int64_t r = 0; r < reps; ++r)
           for (int32_t k = 0; k < sec->n; ++k) {
@@ -162,6 +178,9 @@ void drumCycleAt(const DrumSeqImage& image, const TimeSigMap* signatures, Ticks 
         out.start = bar0 - into;
         out.length = sec->period;
         out.beats = static_cast<int32_t>(numerator * k);
+        out.straight = false;
+        out.compound = compound;
+        out.capped = false;
         out.n = sec->n;
         for (int32_t i = 0; i < sec->n; ++i) {
           out.src[static_cast<size_t>(i)] = sec->src[static_cast<size_t>(i)];
@@ -172,6 +191,8 @@ void drumCycleAt(const DrumSeqImage& image, const TimeSigMap* signatures, Ticks 
     }
   }
   drumStraightCycle(bar0, barLen, drumFrameBeats(numerator), out);
+  out.compound = compound;
+  out.capped = drumFrameBeatsCapped(numerator);
 }
 
 // ---- The stage ----------------------------------------------------------------------------------------------------------
@@ -180,13 +201,17 @@ struct DrumSeqStage::State {
     int64_t at = 0;        // the clock sample it sounds at (song sample / free sample)
     float velocity = 0.0f;
     float phase = 0.0f;    // its step's place in the cycle (the status)
+    float frac = 0.0f;     // where it sits between its time step and the next (0: on the step)
+    float offsetMs = 0.0f; // humanise + flam, added to that time
     int16_t key = -1;
     int16_t step = -1;     // −1: an ornament
-    int32_t bar = 0;       // its bar in the phrase
+    int16_t timeStep = 0;  // the step its time is counted from (its own; an ornament's: the step it sits in)
+    int32_t bar = 0;       // its bar of the phrase, counted on from the gate's start (so: which cycle it is of)
   };
   struct Cycle {
     bool valid = false;
     Ticks start = 0, length = 0;  // song clock: written ticks
+    int32_t n = 0;                // its steps
     int64_t s0 = 0, s1 = 0;       // clock samples [s0, s1)
     double end = 0.0;             // its real-valued end (the free clock's next start)
     int32_t phraseBar = 0;
@@ -318,11 +343,12 @@ struct DrumSeqStage::State {
   }
 
   // ---- the song clock's ticks (as the arp's: note_stage.h "Clock") ----
-  // The song sample (real) written tick `q` plays at: R(q) on its linear piece, through the tempo map.
-  double playedSample(Ticks q) const noexcept {
+  // The song sample (real) written tick `q` plays at: R(q) on its linear piece (`warped`; else q itself: the
+  // straight 16ths), through the tempo map.
+  double playedSample(Ticks q, bool warped) const noexcept {
     const TempoMap& tm = *b->clock.tempo;
     double frac = 0.0;
-    if (!b->clock.warp.identity()) {
+    if (warped && !b->clock.warp.identity()) {
       const double y = drumPlayedTick(b->clock.warp, q);
       const double wy = std::floor(y);
       q = static_cast<int64_t>(wy);
@@ -344,8 +370,10 @@ struct DrumSeqStage::State {
   // `shape` at written tick `tick` and its steps' played samples.
   void songShape(Ticks tick) noexcept {
     drumCycleAt(*image, b->clock.signatures, tick, shape);
-    for (int32_t k = 0; k < shape.n; ++k) stepAt[static_cast<size_t>(k)] = playedSample(shape.start + shape.src[static_cast<size_t>(k)]);
-    stepAt[static_cast<size_t>(shape.n)] = playedSample(shape.start + shape.length);
+    const bool warped = !shape.straight;
+    for (int32_t k = 0; k < shape.n; ++k)
+      stepAt[static_cast<size_t>(k)] = playedSample(shape.start + shape.src[static_cast<size_t>(k)], warped);
+    stepAt[static_cast<size_t>(shape.n)] = playedSample(shape.start + shape.length, warped);
   }
   // The free clock's bar from clock sample `start`.
   void freeShape(double start) noexcept {
@@ -360,17 +388,32 @@ struct DrumSeqStage::State {
       stepAt[static_cast<size_t>(k)] = start + len * static_cast<double>(k) / static_cast<double>(shape.n);
   }
 
+  // The clock sample of a queued event on the steps in `stepAt` (before the "not before `from`" clamp).
+  int64_t sampleOf(const Entry& e) const noexcept {
+    const auto s = static_cast<size_t>(e.timeStep);
+    double nominal = stepAt[s];
+    if (e.frac != 0.0f) nominal += static_cast<double>(e.frac) * (stepAt[s + 1] - nominal);
+    return roundSample(nominal + static_cast<double>(e.offsetMs) * (sr() / 1000.0));
+  }
+  // The cycle's clock samples from `stepAt`.
+  void span(Cycle& c) const noexcept {
+    const double t0 = stepAt[0], t1 = stepAt[static_cast<size_t>(shape.n)];
+    c.s0 = roundSample(t0);
+    c.s1 = std::max(roundSample(t1), c.s0 + 1);
+    c.end = t1;
+  }
+
   // ---- one bar: `shape` + `stepAt` → drumBar → the queue. Events whose step sounded before `from − grace` are left
-  // out; the rest sound at `from` at the earliest. ----
-  void build(Cycle& c, int32_t phraseBar, const DrumCarry& carryIn, int64_t from, int64_t grace) noexcept {
+  // out; the rest sound at `from` at the earliest — or, `earlySounded` (a loop wrap onto a bar line: the bar built
+  // ahead played them before the wrap), those that would sound before `from` are left out too. ----
+  void build(Cycle& c, int32_t phraseBar, const DrumCarry& carryIn, int64_t from, int64_t grace, bool earlySounded = false) noexcept {
     const int32_t n = shape.n;
     const double t0 = stepAt[0], t1 = stepAt[static_cast<size_t>(n)];
     c.valid = true;
     c.start = shape.start;
     c.length = shape.length;
-    c.s0 = roundSample(t0);
-    c.s1 = std::max(roundSample(t1), c.s0 + 1);
-    c.end = t1;
+    c.n = n;
+    span(c);
     c.phraseBar = phraseBar;
     c.carryIn = c.carryOut = carryIn;
     const DrumSeqKit& kit = image->kit;
@@ -386,19 +429,21 @@ struct DrumSeqStage::State {
       r.count -= r.head;
       r.head = 0;
     }
-    const double perMs = sr() / 1000.0;
     for (int32_t i = 0; i < bar.count; ++i) {
       const DrumEvent& e = bar.events[static_cast<size_t>(i)];
       const int16_t pad = kit.keyOf(e);
       if (pad < 0 || pad > 127) continue;  // the role has no pad
       const int32_t ps = std::clamp<int32_t>(e.step >= 0 ? e.step : e.parentStep, 0, n - 1);
-      double nominal = stepAt[static_cast<size_t>(ps)];
-      if (e.step < 0)
-        nominal += static_cast<double>(std::clamp(e.parentFrac, 0.0f, 1.0f)) * (stepAt[static_cast<size_t>(ps) + 1] - nominal);
-      if (roundSample(nominal) < from - grace) continue;  // before the gate / the playhead
-      if (r.count >= kQueue) break;
       Entry x;
-      x.at = std::max(roundSample(nominal + static_cast<double>(e.offsetMs) * perMs), from);
+      x.timeStep = static_cast<int16_t>(ps);
+      x.frac = e.step < 0 ? std::clamp(e.parentFrac, 0.0f, 1.0f) : 0.0f;
+      x.offsetMs = 0.0f;
+      if (sampleOf(x) < from - grace) continue;  // its step / its place between steps: before the gate / the playhead
+      if (r.count >= kQueue) break;
+      x.offsetMs = e.offsetMs;
+      const int64_t sounds = sampleOf(x);
+      if (earlySounded && sounds < from) continue;
+      x.at = std::max(sounds, from);
       x.velocity = std::clamp(e.velocity, 0.0f, 1.0f);
       x.phase = static_cast<float>(fig.phase[static_cast<size_t>(ps)]);
       x.key = pad;
@@ -418,25 +463,89 @@ struct DrumSeqStage::State {
     r.next.valid = false;
     const int64_t grace = ms(kDrumGateGraceMs);
     if (song) {
-      songShape(writtenTick(pos));
-      // (the bar line's own sample may read as the bar before it by a rounding; a gate just before a line waits for it)
-      if (pos >= std::max(roundSample(stepAt[static_cast<size_t>(shape.n)]), roundSample(stepAt[0]) + 1) - grace)
-        songShape(shape.start + shape.length);
+      songShapeAt(pos, grace);  // (a gate just before a line waits for it)
     } else {
       r.freeNow = pos;
       freeShape(static_cast<double>(pos));
     }
     build(r.cur, 0, DrumCarry{}, pos, grace);
   }
-  // A tempo edit under the playhead: the running bar again, at its new times.
+  // `shape` at the bar under song sample `pos` (the bar line's own sample may read as the bar before it by a
+  // rounding: then the next one).
+  void songShapeAt(int64_t pos, int64_t grace) noexcept {
+    songShape(writtenTick(pos));
+    if (pos >= std::max(roundSample(stepAt[static_cast<size_t>(shape.n)]), roundSample(stepAt[0]) + 1) - grace)
+      songShape(shape.start + shape.length);
+  }
+  // Whether `shape` (just made at c.start) is still the cycle `c` was built on.
+  bool sameShape(const Cycle& c) const noexcept { return shape.start == c.start && shape.length == c.length && shape.n == c.n; }
+  // The queued events of cycle `c` at their times on `stepAt` (not before `pos`).
+  void place(Cycle& c, int64_t pos) noexcept {
+    span(c);
+    for (uint32_t i = r.head; i < r.count; ++i) {
+      Entry& e = r.queue[i];
+      if (e.bar == c.phraseBar) e.at = std::max(sampleOf(e), pos);
+    }
+  }
+  // A tempo / signature edit while playing (StageClock::remapped): the song samples of the bars moved. What is
+  // queued keeps its pattern and is re-timed on the new map — the queue holds exactly what has not sounded, so no
+  // early note (a flam ahead of its step) is played twice and no late one is lost. A bar whose shape the edit changed
+  // (a new signature: other steps) cannot keep its events: the running one is built again from the playhead on, the
+  // one built ahead is dropped and built again when due.
   void retime(int64_t pos) noexcept {
-    const int32_t bar0 = r.cur.phraseBar;
-    const DrumCarry carry = r.cur.carryIn;
+    songShape(r.cur.start);
+    if (!sameShape(r.cur)) {
+      const int32_t bar0 = r.cur.phraseBar;
+      const DrumCarry carry = r.cur.carryIn;
+      r.head = r.count = 0;
+      r.next.valid = false;
+      songShapeAt(pos, 0);
+      build(r.cur, bar0, carry, pos, 0);
+      return;
+    }
+    place(r.cur, pos);
+    if (r.next.valid) {
+      songShape(r.next.start);
+      if (sameShape(r.next)) {
+        place(r.next, pos);
+        r.next.s0 = r.cur.s1;  // (cycles tile)
+        r.next.s1 = std::max(r.next.s1, r.next.s0 + 1);
+      } else {
+        uint32_t w = r.head;
+        for (uint32_t i = r.head; i < r.count; ++i)
+          if (r.queue[i].bar != r.next.phraseBar) r.queue[w++] = r.queue[i];
+        r.count = w;
+        r.next.valid = false;
+      }
+    }
+    // by time again (stable; the map is monotone, so only offsets in ms reorder neighbours: near-sorted)
+    for (uint32_t i = r.head + 1; i < r.count; ++i) {
+      const Entry x = r.queue[i];
+      uint32_t at = i;
+      for (; at > r.head && r.queue[at - 1].at > x.at; --at) r.queue[at] = r.queue[at - 1];
+      r.queue[at] = x;
+    }
+  }
+  // A loop wrap to song sample `pos` while the gate is held: the phrase goes on. The bar there is the next bar of the
+  // phrase and takes the last bar's carry (its fill lands, its anticipated crash is held through the 1).
+  void wrapTo(int64_t pos) noexcept {
+    const int64_t slack = ms(kDrumWrapSlackMs);
+    int32_t bar0 = r.cur.phraseBar + 1;
+    DrumCarry carry;         // (the bar was cut short: nothing to land)
+    bool early = false;      // the notes of the bar at the loop end that sound ahead of it have sounded
+    if (r.expect - r.cur.s0 <= slack) {  // the loop ended on the bar line this bar began at: it starts again here
+      bar0 = r.cur.phraseBar;
+      carry = r.cur.carryIn;
+      early = true;
+    } else if (r.cur.s1 - r.expect <= slack) {  // … on the line the running bar ends at
+      carry = r.cur.carryOut;
+      early = r.next.valid;
+    }
     r.head = r.count = 0;
     r.next.valid = false;
-    songShape(writtenTick(pos));
-    if (pos >= std::max(roundSample(stepAt[static_cast<size_t>(shape.n)]), roundSample(stepAt[0]) + 1)) songShape(shape.start + shape.length);
-    build(r.cur, bar0, carry, pos, 0);
+    songShapeAt(pos, slack);
+    early = early && pos - roundSample(stepAt[0]) <= slack;  // (only a bar that starts at the loop start has them)
+    build(r.cur, bar0, carry, pos, slack, early);
   }
   void buildNext(int64_t pos) noexcept {
     if (r.song) songShape(r.cur.start + r.cur.length);
@@ -447,9 +556,13 @@ struct DrumSeqStage::State {
   }
 
   // Clock samples [pos0, pos0 + (f1 − f0)) play at frames [f0, f1).
-  void run(bool song, uint32_t f0, uint32_t f1, int64_t pos0, bool remapped) noexcept {
-    if (!r.running || r.song != song || (pos0 != r.expect && !remapped)) start(song, pos0);
-    else if (remapped && pos0 != r.expect) retime(pos0);
+  void run(bool song, uint32_t f0, uint32_t f1, int64_t pos0, bool remapped, bool wrap) noexcept {
+    if (!r.running || r.song != song) start(song, pos0);
+    else if (remapped) retime(pos0);  // (song; the playhead's sample may have moved with the map, or not)
+    else if (pos0 != r.expect) {
+      if (wrap) wrapTo(pos0);
+      else start(song, pos0);  // a locate
+    }
     const int64_t end = pos0 + (f1 - f0);
     const int64_t ahead = ms(kDrumSeqLookaheadMs);
     int64_t pos = pos0;
@@ -479,14 +592,14 @@ struct DrumSeqStage::State {
     if (r.numHeld > 0) {
       const StageClock& c = b->clock;
       if (c.numSegments == 0 || c.segments == nullptr || c.tempo == nullptr) {
-        run(false, f0, f1, r.running && !r.song ? r.freeNow : 0, false);
+        run(false, f0, f1, r.running && !r.song ? r.freeNow : 0, false, false);
       } else {
         for (uint32_t i = 0; i < c.numSegments; ++i) {
           const ClockSegment& g = c.segments[i];
           const uint32_t a = std::max(f0, g.frame), z = std::min(f1, g.frame + g.len);
           if (a >= z) continue;
-          if (g.song) run(true, a, z, g.pos + (a - g.frame), c.remapped && i == 0 && g.frame == 0 && a == 0);
-          else run(false, a, z, r.running && !r.song ? r.freeNow : 0, false);
+          if (g.song) run(true, a, z, g.pos + (a - g.frame), c.remapped && i == 0 && g.frame == 0 && a == 0, g.wrap && a == g.frame);
+          else run(false, a, z, r.running && !r.song ? r.freeNow : 0, false, false);
         }
       }
     }

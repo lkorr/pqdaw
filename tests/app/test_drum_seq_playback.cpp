@@ -267,7 +267,7 @@ TEST_CASE("DR.3 drum sequencer: the lowering — a DrumSequencer stage with the 
   CHECK(longs == 5);
   CHECK(chains[0].sameStructure(flipped[0]));
   CHECK_FALSE(chains[0].sameDrum(flipped[0], 0));
-  // Toms from the highest key down; the second Perc pad is Perc 2
+  // Toms in pad order (DR.6: the first Tom pad is the highest tom); the second Perc pad is Perc 2
   r.role(4, DrumRole::Tom);
   r.role(6, DrumRole::Tom);
   r.role(5, DrumRole::Perc);
@@ -275,8 +275,8 @@ TEST_CASE("DR.3 drum sequencer: the lowering — a DrumSequencer stage with the 
   for (const uint32_t k : {4u, 5u, 6u, 7u}) r.load(k, blip(500.0, 0.02));
   const auto im = drumSeqImage(r.doc(), r.track, r.seq);
   CHECK(im->kit.toms == 2);
-  CHECK(im->kit.tomKey[0] == 42);
-  CHECK(im->kit.tomKey[1] == 40);
+  CHECK(im->kit.tomKey[0] == 40);
+  CHECK(im->kit.tomKey[1] == 42);
   CHECK(im->kit.key[static_cast<size_t>(engine::DrumRole::Perc)] == 41);
   CHECK(im->kit.key[static_cast<size_t>(engine::DrumRole::Perc2)] == 43);
 }

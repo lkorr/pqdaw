@@ -20,8 +20,8 @@
 //             it writes. The same number the Sampler's Slice mode uses (slice = key − 36). The preset's pad k has key
 //             kDrumFirstKey + k (36 … 51: C1 up, in 12-EDO degrees −24 … −9).
 //   ROLE      the chain group's setting kDrumRoleSetting (a DrumRole; absent / 0: None): what the pad is to the Drum
-//             Sequencer (DR.3). A tag: it changes no sound. Guessed from the file name when a sample is dropped on the
-//             pad (guessDrumRole); the user's to change.
+//             Sequencer (DR.3). A tag: it changes no sound. Guessed from the file name when a sample is dropped on a
+//             pad that has no role yet (guessDrumRole; a pad that has one keeps it); the user's to change.
 //   CHOKE     the chain group's setting kChokeSetting (0: none, 1 … kMaxChokeGroup): a note on a pad of group g fades
 //             every sounding voice of group g (3 ms, at the note's frame: engine VoiceConfig::choke — the closed hat
 //             cuts the open hat). ops::setDrumRole puts a pad that becomes Hat / OpenHat into group kHatChokeGroup and
@@ -102,10 +102,11 @@ DrumRoleKeys drumRoleKeys(const Project& p, TrackId track, DeviceId device);
 
 // DR.3 (lower.h "Note devices"; pq/engine/drum_seq.h): what Drum Sequencer `device` on `track` plays from —
 //   the kit        drumRoleKeys(p, track, device) as the engine's roles: each role its first pad's key, Perc / Perc2 the
-//                  first / second Perc pad, the Tom pads from the highest key down (a fill runs high → low);
+//                  first / second Perc pad, the Tom pads in PAD ORDER (the first Tom pad is the highest tom: a fill
+//                  runs from it down the pads);
 //   the sections   the track's groove sections (Timeline::grooveRegions with this target, a groove with a period), each
-//                  as its period's step figure (grooveFigure: written step starts, length classes). A MOS played with
-//                  hardness < 0 has its classes swapped: the kernel's class 0 is the step that SOUNDS longer.
+//                  as its period's step figure (grooveFigure: written step starts, and the length classes as the
+//                  steps SOUND — the kernel's class 0 is the longer step; groove.h decides, nothing is swapped here).
 // Never null.
 std::shared_ptr<const engine::DrumSeqImage> drumSeqImage(const Project& p, TrackId track, DeviceId device);
 
@@ -123,7 +124,8 @@ EditResult setDrumChoke(const Project& p, DeviceId chain, uint32_t group);
 // A pad's key (0 … 127): its Pad Key constant.
 EditResult setDrumPadKey(const Project& p, DeviceId chain, int32_t key);
 // What a sample dropped on a pad adds to ops::setSamplerSample (the same undo step): the chain takes the file's name
-// and, when the name says one (guessDrumRole), that role (as setDrumRole). An empty edit when neither changes.
+// and — only when the pad has NO role yet — the role the name says (guessDrumRole; as setDrumRole). A pad that has a
+// role keeps it whatever the file is called. An empty edit when neither changes.
 EditResult namePadFromFile(const Project& p, DeviceId chain, std::string_view fileName);
 
 }  // namespace ops
