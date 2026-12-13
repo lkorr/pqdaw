@@ -1230,8 +1230,8 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [x] **GR.11 👁 Groove UI round 2: division lines; single-track strip above the track; multi-track / song strip at the top with non-targets dimmed; one region per selected track edited together** (plan GR §GR.11) *(merged 85479f06; Shift/Ctrl header clicks keep the time selection, Q?-GR.11-a; not checked live)*
 
 ## GM · MOS grooves — DR · Drum Sampler + Drum Sequencer (user 2026-12-12; plan docs/plans/DR.md; decisions asked and answered before the run)
-- [ ] **GM.1 Groove stores divisions / MOS / hardness / swing / hand offsets; `grooveNodes`, `grooveFigure`, `grooveMosList`; every reader through `grooveNodes`** (plan DR §GM.1; after GR.12)
-- [ ] **GM.2 👁 Groove header: Divisions, MOS list, Hardness (∞:1 … 1:1 … 1:∞), Rotation, Swing ± %; the section's divisions are the track's piano-roll grid** (plan DR §GM.2; after GM.1, GR.14)
+- [x] **GM.1 Groove stores divisions / MOS / hardness / swing / hand offsets; `grooveNodes`, `grooveFigure`, `grooveMosList`; every reader through `grooveNodes`** (plan DR §GM.1; after GR.12) *(merged 9cbecabb; Q?-GM.1-a)*
+- [x] **GM.2 👁 Groove header: Divisions, MOS list, Hardness (∞:1 … 1:1 … 1:∞), Rotation, Swing ± %; the section's divisions are the track's piano-roll grid** (plan DR §GM.2; after GM.1, GR.14) *(merged 9cbecabb; chip label left of centre open; Q?-GM.2-a)*
 - [ ] **DR.1 👁 Drum Sampler: stock Instrument Rack preset of 16 one-shot sampler pads, role tag + choke per pad, pad-grid face, `drumRoleKeys`** (plan DR §DR.1)
 - [ ] **DR.2 Drum pattern kernel `drumBar` (GrooveMapper port, condensed, deterministic, RT-safe) + lattice fixtures** (plan DR §DR.2; first)
 - [ ] **DR.3 Drum Sequencer note device: stage, NoteStageKind, lowering, ProjectLink figure + kit, offline render / Flatten** (plan DR §DR.3; after DR.1, DR.2)
