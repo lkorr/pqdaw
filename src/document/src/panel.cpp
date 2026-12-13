@@ -1,5 +1,6 @@
 // GU.3: group panels (pq/document/panel.h).
 #include "pq/document/panel.h"
+#include "pq/document/racks.h"
 
 #include <algorithm>
 #include <array>
@@ -440,6 +441,13 @@ const SettingSpec* groupSetting(std::string_view name) noexcept {
   static const SettingSpec kOpen{kMathOpenSetting, "Full Face", 0.0, 1.0, 1.0, 0.0, {}, ""};
   static const SettingSpec kZoom{kMathPlotZoomSetting, "Plot Zoom", static_cast<double>(kMathPlotZoomMin),
                                  static_cast<double>(kMathPlotZoomMax), 1.0, 0.0, {}, ""};
+  // DR.1: a drum pad chain's role tag and choke group (racks.h, drum_kit.h)
+  static constexpr std::array<std::string_view, 11> kDrumRoles = {"None", "Kick", "Snare", "Hat", "Open Hat", "Ride",
+                                                                  "Bell", "Tom",  "Perc",  "Shaker", "Crash"};
+  static const SettingSpec kRole{kDrumRoleSetting, "Role", 0.0, 10.0, 1.0, 0.0, std::span<const std::string_view>(kDrumRoles), ""};
+  static const SettingSpec kChoke{kChokeSetting, "Choke", 0.0, static_cast<double>(kMaxChokeGroup), 1.0, 0.0, {}, ""};
+  if (name == kDrumRoleSetting) return &kRole;
+  if (name == kChokeSetting) return &kChoke;
   if (name == kMathOpenSetting) return &kOpen;
   if (name == kMathPlotZoomSetting) return &kZoom;
   for (const SettingSpec& s : groupSettings())

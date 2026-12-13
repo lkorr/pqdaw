@@ -199,6 +199,8 @@ public:
   Face& panelAt(size_t i) const noexcept;
   uint32_t panelNode(size_t i) const noexcept;
   Face* panelOn(uint32_t node) const noexcept;
+  // DR.1: device point `pos` in the units of the face on scene node `node` (its node may be scaled); nullopt: no face.
+  std::optional<ui::Vec2> faceLocal(uint32_t node, ui::Vec2 pos) const noexcept;
   // TL.6: repaints part of the face on scene node `node` — face-local rect `local` (null: the whole face) — in device px
   // clipped to the canvas; nothing while it is not on the canvas (an automated control the playhead moved).
   void damageFace(uint32_t node, const ui::Rect* local = nullptr);

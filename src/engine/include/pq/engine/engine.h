@@ -181,7 +181,8 @@ public:
   void growParamRing(uint32_t capacity);
   uint32_t paramRingCapacity() const noexcept;
   // A note on instrument slot `slot` for durationFrames frames (velocity 0..127).
-  bool audition(uint32_t slot, float hz, float velocity, uint32_t durationFrames) noexcept;
+  // DR.1: `key` is the note's NoteEvent::key (voice.key: a drum pad's key; −1: unknown).
+  bool audition(uint32_t slot, float hz, float velocity, uint32_t durationFrames, int16_t key = -1) noexcept;
   // AU.voices: every audition requested so far is released now (the piano roll's pointer let go), or at its own end
   // when that comes first; a note always sounds for kAuditionMinMs at least (a click is still heard). In order with
   // audition(): one requested before this call is released by it.
@@ -289,12 +290,14 @@ private:
     bool started;
     int64_t onTime;   // engine sample time of the note-on (AU.voices: the earliest release is kAuditionMinMs after it)
     bool ended;       // MT.6: its note-off went out (its slot's task); removed after the block, in order
+    int16_t key = -1; // DR.1: NoteEvent::key of its note-on
   };
   static constexpr uint32_t kReleaseAuditions = 0xFFFFFFFFu;  // AuditionRequest::slot of a releaseAuditions()
   struct AuditionRequest {
     uint32_t slot;
     float hz, velocity;
     uint32_t frames;
+    int16_t key = -1;
   };
   struct SlotSource {
     Engine* engine;

@@ -1105,6 +1105,25 @@ const doc::Binding* GroupPanelFace::controlAt(Vec2 local) const {
   return b != nullptr && b->kind == doc::BindingKind::Control ? b : nullptr;
 }
 
+// DR.1: the element under `local` (shown, taking presses) names the Sampler a dropped file goes to.
+doc::DeviceId GroupPanelFace::sampleTargetAt(Vec2 local) const {
+  const int32_t i = elementAt(local);
+  if (i < 0) return {};
+  const Element& e = *elements_[static_cast<size_t>(i)];
+  return e.sampleTargetAt({local.x - e.rect().x0, local.y - e.rect().y0}, *target_);
+}
+bool GroupPanelFace::setSampleHover(std::optional<Vec2> local) {
+  bool changed = false;
+  const int32_t at = local ? elementAt(*local) : -1;
+  for (size_t k = 0; k < elements_.size(); ++k) {
+    Element& e = *elements_[k];
+    const bool here = static_cast<int32_t>(k) == at;
+    changed = e.setSampleHover(here ? std::optional<Vec2>(Vec2{local->x - e.rect().x0, local->y - e.rect().y0}) : std::nullopt,
+                               *target_) || changed;
+  }
+  return changed;
+}
+
 bool GroupPanelFace::dragging() const noexcept {
   if (ringDrag_.active()) return true;  // MD.4
   return capture_ >= 0 && static_cast<size_t>(capture_) < elements_.size() && elements_[static_cast<size_t>(capture_)]->dragging();

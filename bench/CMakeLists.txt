@@ -54,7 +54,7 @@ pq_add_bench(pq_bench_scala_ji SOURCES tuning/bench_scala_ji.cpp DEPS pq_tuning)
 pq_add_bench(pq_bench_ui SOURCES ui/bench_ui.cpp DEPS pq_ui pq_ui_scenes)
 pq_add_bench(pq_bench_graph SOURCES graph/bench_patch.cpp DEPS pq_graph)
 pq_add_bench(pq_bench_audio_io SOURCES engine/bench_audio_io.cpp DEPS pq_engine)
-pq_add_bench(pq_bench_dsp SOURCES dsp/bench_atoms.cpp dsp/bench_resample.cpp dsp/bench_frame_table.cpp dsp/bench_oversample.cpp dsp/bench_wave_live.cpp dsp/bench_curve.cpp dsp/bench_svf.cpp dsp/bench_noise.cpp dsp/bench_arp.cpp dsp/bench_warp.cpp dsp/bench_scope.cpp dsp/bench_plugin.cpp dsp/bench_convolve.cpp dsp/bench_imager.cpp dsp/bench_transient.cpp dsp/bench_crossover.cpp DEPS pq_dsp pq_engine pq_plugins pq_signalsmith pq_pffft)  # T6.3: warp/* plays clips through pq_engine's ClipPlayer
+pq_add_bench(pq_bench_dsp SOURCES dsp/bench_atoms.cpp dsp/bench_resample.cpp dsp/bench_frame_table.cpp dsp/bench_oversample.cpp dsp/bench_wave_live.cpp dsp/bench_curve.cpp dsp/bench_svf.cpp dsp/bench_noise.cpp dsp/bench_arp.cpp dsp/bench_drum.cpp dsp/bench_warp.cpp dsp/bench_scope.cpp dsp/bench_plugin.cpp dsp/bench_convolve.cpp dsp/bench_imager.cpp dsp/bench_transient.cpp dsp/bench_crossover.cpp DEPS pq_dsp pq_engine pq_plugins pq_signalsmith pq_pffft)  # T6.3: warp/* plays clips through pq_engine's ClipPlayer
 # VP.4: plugin/* plays the test plugins (tests/plugins/test_plugins).
 pq_use_build_paths(pq_bench_dsp)
 add_dependencies(pq_bench_dsp pq_test_plugins)
@@ -124,6 +124,8 @@ target_link_libraries(pq_bench_mt PRIVATE avrt)  # --mmcss
 # T3.17-fix2: the lowered mixer through the whole playback path (64 tracks x R returns, silent / notes, interp / JIT).
 pq_add_bench(pq_bench_playback SOURCES app/bench_playback.cpp DEPS pq_app)
 pq_add_bench(pq_bench_patch_cpu SOURCES app/bench_patch_cpu.cpp DEPS pq_app)  # CP.1: a saved project's CPU, notes held
+# DR.1: the Drum Sampler through the playback path (16 loaded pads idle, a busy bar over 6 pads; vs 6 pads, one Sampler).
+pq_add_bench(pq_bench_drum_sampler SOURCES app/bench_drum_sampler.cpp DEPS pq_app)
 pq_use_build_paths(pq_bench_playback)  # GU.4: the gu4_modules fixture projects
 target_compile_definitions(pq_bench_playback PRIVATE PQ_TEST_DATA_DIR=pq_build_test_data_dir)
 # OP.0 (docs/plans/OP.md): whole-engine scenarios (idle, silent tracks, the stock synths, effects, analysers, warp

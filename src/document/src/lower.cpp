@@ -1,5 +1,6 @@
 // Project → graph lowering (T3.17; IR with stable ids T3.17-fix2): pq/document/lower.h describes the signal flow.
 #include "pq/document/lower.h"
+#include "pq/document/drum_kit.h"
 
 #include "lane_replicate.h"
 
@@ -3315,7 +3316,10 @@ std::vector<std::pair<uint32_t, uint16_t>> endersBehind(const Build& b, uint32_t
     todo.pop_back();
     for (const uint32_t wi : into) {
       const LWire& w = b.wp->wires[wi];
-      if (w.toDev != dev || !w.input || w.broadcast || w.toMixer || w.fromTrack || w.notes != nullptr ||
+      // DR.1: a single signal BROADCAST into a nested group's Out terminal is followed too — a rack chain inside the
+      // group (instrument → [voices summed] → Mixer → the chain's Out): its Envelope is still each note's amplitude.
+      const bool intoOut = dev != k && w.wire->param == kGroupOutPort;
+      if (w.toDev != dev || !w.input || (w.broadcast && !intoOut) || w.toMixer || w.fromTrack || w.notes != nullptr ||
           w.fromNode != b.node || w.fromDev == k || (dev == k && w.wire->param != kGroupOutPort))
         continue;
       const uint32_t from = w.fromDev;
@@ -3458,20 +3462,26 @@ PortRef playGroup(Build& b, uint32_t k, uint16_t& width) {
 void finishGroups(Build& b) {
   for (const GroupEnd& e : b.ends) {
     PortRef done = e.ramp;
-    uint32_t s = 2;  // (NodeRole::SendInput slots 2 … 15 of the group: up to 14 enders, last or behind)
+    uint32_t s = 2;  // (NodeRole::SendInput slots 2 … 15 of the group: its first 14 ANDs)
+    // DR.1: a group with more enders (a Drum Sampler: 16 pads, an Envelope each) keys each further AND on the ENDER's
+    // own id (NodeRole::Device, kDDone: a context's slot in voiceDone, and an ender — a native engine — is no context).
+    const uint32_t gid = b.td[e.group].device->id.value;
+    auto andId = [&](uint32_t member) {
+      return s < kEntityNodeSlots ? nodeIdFor(NodeRole::SendInput, gid, s++) : nodeIdFor(NodeRole::Device, b.td[member].device->id.value, kDDone);
+    };
     if (e.held.node != graph::kNone) {  // BR.C: the enders behind Out, all done (none called: the note-off alone)
       PortRef all{graph::kNone, 0};
       for (const auto& [m, o] : e.behind) {
         if (b.calls[m] == graph::kNone) continue;
         const PortRef d{b.calls[m], o};
-        all = all.node == graph::kNone ? d : b.ir.atom("and", {all, d}, nodeIdFor(NodeRole::SendInput, b.td[e.group].device->id.value, s++));
+        all = all.node == graph::kNone ? d : b.ir.atom("and", {all, d}, andId(m));
       }
       b.ir.patch().connect(all.node == graph::kNone ? e.notGate : all, e.held);
     }
     for (const auto& [m, o] : e.dones) {
       if (b.calls[m] == graph::kNone) continue;
       const PortRef d{b.calls[m], o};
-      done = done.node == graph::kNone ? d : b.ir.atom("and", {done, d}, nodeIdFor(NodeRole::SendInput, b.td[e.group].device->id.value, s++));
+      done = done.node == graph::kNone ? d : b.ir.atom("and", {done, d}, andId(m));
     }
     voiceDone(b, done, b.td[e.group].device->id.value);
   }
@@ -5202,6 +5212,10 @@ out.wires = withLinks(wp.states, *cables, pl);
     pt.eventSlot = (voices || pluginNotes) && o.slotOf ? o.slotOf(n.track->id) : graph::kNone;
     pt.maxVoices = polyphony;  // T4.12-fix1 / IG.1-2: the voice contexts' voice count (0: the link's default)
     pt.steal = steal;          // IG.1-2: an instrument group's stealing (−1: the link's)
+    // DR.1 (drum_kit.h): the choke groups of the track's drum pads, by key (its own pads: a kit played by another
+    // track's notes runs with that track's voices and does not choke).
+    if (voices)
+      if (const Track* own = findTrackPtr(p, n.track->id)) pt.choke = drumChokeTable(p, *own);
     if (voices && pt.eventSlot == graph::kNone) out.withoutSlot.push_back(n.track->id);
     if (n.kind == Kind::Audio && !mix.sourceOff && !n.track->mixer.audioIn.none())  // T6.1 (RT.2: its slot)
       out.audioInputs.push_back(AudioInputBinding{n.track->id, n.track->mixer.audioIn, clipSlot != graph::kNone ? clipSlot : 0u});

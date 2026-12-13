@@ -51,6 +51,7 @@
 // wholeProject() + composeUnit(…, 0) is the single whole-project program of the same graph (tests compare it with
 // the per-unit project; M12's background whole-project re-optimisation starts from it).
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <span>
@@ -94,6 +95,8 @@ struct ProjectTrack {
   uint32_t maxVoices = 0;        // Instrument: its polyphony (T4.12-fix1: the instrument device's `voices` setting);
                                  // 0: the compiler's default (engine::ProjectCompileOptions::voice.maxVoices)
   std::shared_ptr<const std::vector<AlignSet>> align;  // MX.5: its aligned cables (above); null: none
+  // DR.1: Instrument: its CHOKE GROUPS, key (0 … 127) → group (0: none; engine::VoiceConfig::choke); null: none
+  std::shared_ptr<const std::array<uint8_t, 128>> choke;
 };
 
 enum class WireKind : uint8_t { Audio, Sidechain, Modulation };

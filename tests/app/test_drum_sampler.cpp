@@ -1,0 +1,248 @@
+// DR.1 (docs/plans/DR.md "DR.1"; pq/document/drum_kit.h): the Drum Sampler through the real Engine path (ProjectLink:
+// the lowering, the pinned samples, the timeline, the voices) —
+//   pad key    a drawn note of key 36 + k (12-EDO degree −24 + k: voice.key) plays pad k's sample and no other pad's;
+//              a key without a pad is silent; the sample plays at its recorded pitch whatever the note's Hz; to its
+//              end whatever the note's length (One-Shot)
+//   velocity   level = velocity ^ 1.4
+//   mixer      the pad's chain Volume / Pan reach the output
+//   voices     a pad's voice ends with its sample (a 1-voice kit without stealing plays the next note once the first
+//              has ended, and drops one that comes while it sounds)
+//   choke      a closed-hat note cuts the open hat at the note's frame over 3 ms; without the choke group it rings on;
+//              the output up to the choking note is the unchoked render sample for sample
+//   backends   the JIT plays it as the interpreter does
+#include <doctest/doctest.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <filesystem>
+#include <memory>
+#include <numbers>
+#include <string>
+#include <vector>
+
+#include "playback_fixture.h"
+#include "pq/app/project_link.h"
+#include "pq/document/drum_kit.h"
+#include "pq/document/edit_ops.h"
+#include "pq/document/main_path.h"
+#include "pq/document/modules.h"
+#include "pq/document/store.h"
+#include "pq/engine/wav_file.h"
+
+using namespace pq;
+using namespace pq::doc;
+
+namespace {
+
+namespace fs = std::filesystem;
+
+constexpr double kRate = 48000.0;
+constexpr Ticks kBeat = kPpq;  // 0.5 s at 120 BPM
+
+std::string utf8(const fs::path& p) {
+  const std::u8string s = p.generic_u8string();
+  return std::string(reinterpret_cast<const char*>(s.data()), s.size());
+}
+
+size_t at(double seconds) { return static_cast<size_t>(std::llround(seconds * kRate)); }
+
+std::vector<float> sine(double hz, double amp, double seconds) {
+  std::vector<float> x(at(seconds));
+  for (size_t i = 0; i < x.size(); ++i) x[i] = static_cast<float>(amp * std::sin(2.0 * std::numbers::pi * hz * static_cast<double>(i) / kRate));
+  return x;
+}
+
+double rms(const std::vector<float>& x, double from, double to) {
+  double s = 0.0;
+  for (size_t i = at(from); i < at(to); ++i) s += static_cast<double>(x[i]) * x[i];
+  return std::sqrt(s / static_cast<double>(at(to) - at(from)));
+}
+
+double hzBetween(const std::vector<float>& x, double from, double to) {
+  std::vector<double> c;
+  for (size_t i = std::max<size_t>(at(from), 1); i < at(to); ++i)
+    if (x[i - 1] < 0.0f && x[i] >= 0.0f) c.push_back(static_cast<double>(i - 1) + x[i - 1] / (x[i - 1] - x[i]));
+  REQUIRE(c.size() > 4);
+  return (static_cast<double>(c.size()) - 1.0) / ((c.back() - c.front()) / kRate);
+}
+
+// One MIDI track whose instrument is a Drum Sampler; pads loaded with mono samples.
+struct Kit {
+  DocumentStore store;
+  fs::path dir;
+  TrackId track;
+  DeviceId drums;
+  explicit Kit(const char* name) : dir(fs::temp_directory_path() / name) {
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir);
+    auto t = ops::createTrack(*store.current(), store.ids(), TrackKind::Midi);
+    run(t);
+    track = t->tracks.at(0);
+    std::vector<DeviceId> heads;
+    for (const Device* d : mainPath(*store.current(), *findTrackPtr(*store.current(), track)).blocks) heads.push_back(d->id);
+    if (!heads.empty()) run(ops::deleteDevices(*store.current(), heads));
+    drums = test_blocks::addModule(store, track, "drum_sampler", 0);
+  }
+  ~Kit() {
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+  }
+  void run(const ops::EditResult& e) {
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+    REQUIRE(store.dispatch(e->command).ok());
+  }
+  DrumKit kit() const {
+    std::optional<DrumKit> k = drumKitOf(*store.current(), drums);
+    REQUIRE(k.has_value());
+    return *k;
+  }
+  DrumPad pad(uint32_t k) const { return kit().pads.at(k); }
+  void load(uint32_t k, const std::vector<float>& mono) {
+    const fs::path p = dir / ("pad" + std::to_string(k) + ".wav");
+    REQUIRE(engine::writeWav(p, {mono}, static_cast<uint32_t>(kRate)).ok());
+    SampleRef s;
+    s.id = store.ids().sample();
+    s.path = utf8(p);
+    s.size = fs::file_size(p);
+    s.frames = static_cast<int64_t>(mono.size());
+    s.rate = kRate;
+    s.channels = 1;
+    s.displayName = "pad" + std::to_string(k);
+    REQUIRE(store.dispatch(Command{AddSample{s}}).ok());
+    run(ops::setSamplerSample(*store.current(), pad(k).sampler, s.id, std::nullopt, {}));
+  }
+  // {key, start beat, length beats, velocity}
+  void notes(const std::vector<std::array<double, 4>>& ns) {
+    IdSource& ids = store.ids();
+    std::vector<Note> n;
+    for (const auto& x : ns)
+      n.push_back(playback_fixture::note(ids, static_cast<Ticks>(std::llround(x[1] * kBeat)), static_cast<Ticks>(std::llround(x[2] * kBeat)),
+                                         static_cast<int32_t>(x[0]) - 60, 0, static_cast<float>(x[3])));
+    REQUIRE(store.dispatch(AddClip{track, playback_fixture::clip(ids, 0, 32 * kBeat, n, "Drums")}).ok());
+  }
+  std::vector<std::vector<float>> render(double seconds, bool jit = false) const {
+    app::LinkConfig c;
+    c.compileThread = false;
+    c.sleepAfterMs = 0.0f;
+    c.jit = jit;
+    c.sampleRate = kRate;
+    auto l = app::ProjectLink::create(c, store.current());
+    REQUIRE_MESSAGE(l.ok(), (l.ok() ? std::string() : l.error().message));
+    app::ProjectLink& link = **l;
+    REQUIRE(link.waitForSamples(30.0));
+    if (jit) REQUIRE(link.waitForJit(180.0));
+    link.flush();
+    engine::BufferSink sink;
+    auto st = link.renderOffline(0, static_cast<uint64_t>(std::llround(seconds * kRate)), sink);
+    REQUIRE_MESSAGE(st.ok(), (st.ok() ? std::string() : st.error().message));
+    CHECK(link.lastError().empty());
+    CHECK(link.stats().typeCutWires == 0);  // (a wire the compiler refused is cut: every pad would answer every key)
+    REQUIRE(sink.channels.size() == 2);
+    return sink.channels;
+  }
+};
+
+}  // namespace
+
+TEST_CASE("DR.1 Drum Sampler: a note's key plays its pad's sample (recorded pitch, to its end), no other pad's; velocity; "
+          "the chain's Volume and Pan; JIT == interpreter") {
+  Kit k("pq_dr1_pads");
+  k.load(0, sine(300.0, 0.5, 0.4));
+  k.load(1, sine(600.0, 0.5, 0.4));
+  k.load(5, sine(900.0, 0.5, 0.4));
+  // Pad 0 (key 36) at 0 s, a short note; pad 1 (key 37) at 1 s; a key no pad has (60) at 2 s; pad 5 (key 41) at 3 s at
+  // velocity 127, then at 4 s at half of it; pad 0 again at 5 s.
+  k.notes({{36, 0, 0.1, 127}, {37, 2, 1, 127}, {60, 4, 1, 127}, {41, 6, 0.5, 127}, {41, 8, 0.5, 63.5}, {36, 10, 0.5, 127}});
+  const auto o = k.render(6.0);
+  {
+    const auto oj = k.render(6.0, true);
+    double worst = 0.0;
+    for (int c = 0; c < 2; ++c)
+      for (size_t i = 0; i < o[c].size(); ++i) worst = std::max(worst, std::fabs(static_cast<double>(o[c][i]) - oj[c][i]));
+    CHECK(worst < 1e-6);
+  }
+  // Each pad's own sample, at its recorded pitch (the notes are C1 … F1: 65 … 87 Hz), to its end (0.4 s) though the
+  // first note lasts 50 ms.
+  CHECK(hzBetween(o[0], 0.05, 0.35) == doctest::Approx(300.0).epsilon(1e-3));
+  CHECK(hzBetween(o[0], 1.05, 1.35) == doctest::Approx(600.0).epsilon(1e-3));
+  CHECK(hzBetween(o[0], 3.05, 3.35) == doctest::Approx(900.0).epsilon(1e-3));
+  CHECK(rms(o[0], 0.05, 0.35) > 0.2);
+  CHECK(rms(o[0], 0.45, 0.95) < 1e-6);  // the sample ended, nothing else sounded
+  CHECK(rms(o[0], 1.45, 1.95) < 1e-6);
+  CHECK(rms(o[0], 2.0, 2.95) < 1e-6);   // key 60: no pad
+  // At velocity 127 the pad plays the sample as it is (0.5 peak: rms 0.354), centred: both channels alike.
+  CHECK(rms(o[0], 0.05, 0.35) == doctest::Approx(0.5 / std::numbers::sqrt2).epsilon(0.01));
+  CHECK(rms(o[1], 0.05, 0.35) == doctest::Approx(rms(o[0], 0.05, 0.35)).epsilon(1e-4));
+  // Velocity → level: (v / 127) ^ 1.4.
+  CHECK(rms(o[0], 4.05, 4.35) / rms(o[0], 3.05, 3.35) == doctest::Approx(std::pow(0.5, kPadVelocityCurve)).epsilon(0.01));
+  // The pad's chain mixer: Volume −6 dB, Pan hard left.
+  {
+    const DrumPad p = k.pad(0);
+    k.run(ops::setChainMixer(*k.store.current(), p.chain, -6.0f, -1.0f));
+    const auto m = k.render(1.0);
+    CHECK(rms(m[0], 0.05, 0.35) == doctest::Approx(rms(o[0], 0.05, 0.35) * std::pow(10.0, -6.0 / 20.0)).epsilon(0.01));
+    CHECK(rms(m[1], 0.05, 0.35) < 1e-4);
+  }
+}
+
+TEST_CASE("DR.1 Drum Sampler: a pad's voice ends with its sample (a 1-voice kit without stealing)") {
+  Kit k("pq_dr1_voices");
+  k.load(0, sine(300.0, 0.5, 0.3));
+  k.load(1, sine(600.0, 0.5, 0.3));
+  k.run(ops::setDeviceSetting(*k.store.current(), k.drums, std::string(kGroupVoices), 1.0));
+  k.run(ops::setDeviceSetting(*k.store.current(), k.drums, std::string(kGroupSteal), 2.0));  // None: a note beyond is dropped
+  // Pad 0 at 0 s (0.3 s of sample); pad 1 at 0.1 s — the one voice is busy: dropped; pad 1 again at 1 s: the first
+  // voice has ended (the sample's end + the 20 ms release), so it plays.
+  k.notes({{36, 0, 0.1, 127}, {37, 0.2, 0.1, 127}, {37, 2, 0.1, 127}});
+  const auto o = k.render(1.5);
+  CHECK(hzBetween(o[0], 0.12, 0.28) == doctest::Approx(300.0).epsilon(1e-3));  // pad 0 alone
+  CHECK(rms(o[0], 0.45, 0.95) < 1e-6);
+  CHECK(rms(o[0], 1.05, 1.25) > 0.2);
+  CHECK(hzBetween(o[0], 1.05, 1.25) == doctest::Approx(600.0).epsilon(1e-3));
+}
+
+TEST_CASE("DR.1 Drum Sampler choke: a closed-hat note cuts the open hat at its frame over 3 ms; unchoked it rings on") {
+  Kit k("pq_dr1_choke");
+  k.load(2, std::vector<float>(at(0.1), 0.0f));  // the closed hat: a silent sample (so what is heard is the open hat)
+  k.load(3, sine(500.0, 0.5, 1.5));              // the open hat: 1.5 s
+  k.run(ops::setDrumRole(*k.store.current(), k.pad(2).chain, DrumRole::Hat));
+  k.run(ops::setDrumRole(*k.store.current(), k.pad(3).chain, DrumRole::OpenHat));
+  CHECK(k.pad(2).choke == kHatChokeGroup);
+  CHECK(k.pad(3).choke == kHatChokeGroup);
+  // Open at 0 s; closed at 0.5 s (frame 24000).
+  k.notes({{39, 0, 0.2, 127}, {38, 1, 0.2, 127}});
+  const auto choked = k.render(1.6);
+  const size_t cut = at(0.5), fade = at(0.003);
+  CHECK(rms(choked[0], 0.1, 0.45) > 0.3);
+  double after = 0.0;
+  for (size_t i = cut + fade + 2; i < choked[0].size(); ++i) after = std::max(after, std::fabs(static_cast<double>(choked[0][i])));
+  CHECK(after < 1e-5);  // gone 3 ms after the closed hat's frame
+  // Inside the fade it still sounds (a fade, not a click to zero).
+  {
+    double mid = 0.0;
+    for (size_t i = cut; i < cut + fade / 2; ++i) mid = std::max(mid, std::fabs(static_cast<double>(choked[0][i])));
+    CHECK(mid > 0.05);
+  }
+  // Without the choke group the open hat rings on, and up to the closed hat's frame the two renders are the same
+  // samples: the cut starts exactly there.
+  k.run(ops::setDrumChoke(*k.store.current(), k.pad(2).chain, 0));
+  k.run(ops::setDrumChoke(*k.store.current(), k.pad(3).chain, 0));
+  const auto open = k.render(1.6);
+  CHECK(rms(open[0], 0.6, 1.4) > 0.3);
+  double before = 0.0;
+  for (size_t i = 0; i < cut; ++i) before = std::max(before, std::fabs(static_cast<double>(open[0][i]) - choked[0][i]));
+  CHECK(before == 0.0);
+  // The open hat chokes itself too (one hat at a time): a second open hat at 0.5 s restarts it, the first one's phase
+  // gone within the fade.
+  {
+    Kit self("pq_dr1_choke_self");
+    self.load(3, sine(500.0, 0.5, 1.5));
+    self.run(ops::setDrumChoke(*self.store.current(), self.pad(3).chain, 2));
+    self.notes({{39, 0, 0.2, 127}, {39, 1.01, 0.2, 127}});  // (off the sample's period: the phases differ)
+    const auto s = self.render(1.2);
+    // One voice's level after the fade (two overlapping would read up to twice it).
+    CHECK(rms(s[0], 0.6, 1.1) == doctest::Approx(0.5 / std::numbers::sqrt2).epsilon(0.02));
+  }
+}

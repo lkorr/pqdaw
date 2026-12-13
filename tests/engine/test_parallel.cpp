@@ -7,6 +7,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <bit>
 #include <chrono>
@@ -1107,6 +1108,148 @@ patch M {
 }
 
 TEST_CASE("TD.1 oracle: transient on three tracks and one reading two of them, the threshold stepping, on the pool") { oracle(transientScenario); }
+
+// DR.1: drum kits on the pool. Two instrument tracks whose voices each run every pad (a pad sounds when voice.key is
+// its key: the Drum Sampler's shape, pq/document/drum_kit.h), a busy pattern over several pads per track (more notes
+// than voices: stealing), each track with its own choke groups (VoiceConfig::choke through ProjectTrack::choke: the
+// closed hat cuts the open hat; a pad that cuts itself), the master. The voice engines are per unit, so the chokes of
+// one track never touch the other's: bit for bit at every thread count, and not the unchoked render.
+struct DrumSource {
+  struct Hit {
+    int64_t at;
+    int16_t key;
+    float velocity;
+  };
+  std::vector<Hit> hits;  // by time
+  int64_t length = 2400;  // each note's length
+  size_t on = 0, off = 0;
+  static void produce(void* self, int64_t t, uint32_t frames, eng::EventBuffer& out) noexcept {  // RT-safe
+    auto& s = *static_cast<DrumSource*>(self);
+    // (Offs before ons at the same frame, as a sequencer sends them.)
+    for (; s.off < s.hits.size() && s.hits[s.off].at + s.length < t + frames; ++s.off)
+      out.push(eng::noteOff(static_cast<uint32_t>(std::max<int64_t>(0, s.hits[s.off].at + s.length - t)), static_cast<uint32_t>(s.off + 1)));
+    for (; s.on < s.hits.size() && s.hits[s.on].at < t + frames; ++s.on) {
+      eng::NoteEvent e = eng::noteOn(static_cast<uint32_t>(std::max<int64_t>(0, s.hits[s.on].at - t)), static_cast<uint32_t>(s.on + 1),
+                                     65.4f * static_cast<float>(s.hits[s.on].key - 35), s.hits[s.on].velocity);
+      e.key = s.hits[s.on].key;
+      out.push(e);
+    }
+  }
+};
+
+Result drumKitScenario(eng::AudioWorkers* w, bool choke) {
+  const char* text = R"(
+patch KitA {
+  out out : audio global stereo
+  g = gate_to_real(voice.gate) * voice.velocity
+  k = voice.key
+  kick = sine(phasor(60)) * gate_to_real(k == 36)
+  snare = sine(phasor(190)) * gate_to_real(k == 37)
+  hat = sine(phasor(4100)) * gate_to_real(k == 38)
+  open = sine(phasor(3300)) * gate_to_real(k == 39)
+  tom = sine(phasor(120)) * gate_to_real(k == 40)
+  perc = sine(phasor(700)) * gate_to_real(k == 41)
+  out = pack(voice_sum((kick + hat + tom) * g), voice_sum((snare + open + perc) * g))
+}
+patch KitB {
+  out out : audio global stereo
+  g = gate_to_real(voice.gate) * voice.velocity
+  k = voice.key
+  a = sine(phasor(90)) * gate_to_real(k == 36)
+  b = sine(phasor(1500)) * gate_to_real(k == 45)
+  c = sine(phasor(520)) * gate_to_real(k == 50)
+  out = pack(voice_sum((a + c) * g), voice_sum((b + c) * g))
+}
+patch M {
+  in in : audio global stereo
+  out out : audio global stereo
+  out = in
+}
+)";
+  auto pr = graph::parseDetailed(text, "drums.pqp");
+  REQUIRE_MESSAGE(pr.ok(), (pr.diagnostics.empty() ? std::string() : pr.diagnostics.front().message));
+  std::vector<std::unique_ptr<graph::Patch>> patches;
+  for (graph::Patch& p : pr.file.patches) patches.push_back(std::make_unique<graph::Patch>(std::move(p)));
+  graph::PatchLibrary lib;
+  graph::ProjectGraph g;
+  g.library = &lib;
+  g.tracks.push_back({1, "KitA", patches[0].get(), graph::TrackRole::Instrument, 0});
+  g.tracks.push_back({2, "KitB", patches[1].get(), graph::TrackRole::Instrument, 1});
+  g.tracks.push_back({3, "M", patches[2].get(), graph::TrackRole::Master, graph::kNone});
+  if (choke) {
+    std::array<uint8_t, 128> a{}, b{};
+    a[38] = 1;  // the hats
+    a[39] = 1;
+    b[45] = 2;  // a pad that cuts itself
+    g.tracks[0].choke = std::make_shared<const std::array<uint8_t, 128>>(a);
+    g.tracks[1].choke = std::make_shared<const std::array<uint8_t, 128>>(b);
+  }
+  for (uint32_t k = 0; k < 2; ++k) g.wires.push_back({{k, "out"}, {2, "in"}, graph::WireKind::Audio});
+  g.output = {2, "out"};
+  eng::ProjectCompiler compiler(compileOptions(-90.0f));  // (8 voices per kit: the pattern steals)
+  auto b = compiler.build(g);
+  REQUIRE_MESSAGE(b.ok(), (b.ok() ? "" : b.error().message));
+  // A bar of 16ths every 1500 samples: hats on every step (open on the last of each beat), kick / snare / tom / perc
+  // over them; kit B: a pad retriggering itself faster than it rings, two others.
+  DrumSource a, bsrc;
+  for (int64_t s = 0; s < 64; ++s) {
+    const int64_t at = s * 1500 + 3;
+    a.hits.push_back({at, static_cast<int16_t>(s % 4 == 3 ? 39 : 38), s % 2 == 0 ? 0.8f : 0.5f});
+    if (s % 8 == 0) a.hits.push_back({at, 36, 0.9f});
+    if (s % 8 == 4) a.hits.push_back({at + 1, 37, 0.85f});
+    if (s % 16 == 6) a.hits.push_back({at + 2, 40, 0.7f});
+    if (s % 16 == 11) a.hits.push_back({at, 41, 0.6f});
+    bsrc.hits.push_back({s * 1500 + 700, 45, 0.6f});
+    if (s % 3 == 0) bsrc.hits.push_back({s * 1500 + 710, 36, 0.7f});
+    if (s % 5 == 2) bsrc.hits.push_back({s * 1500 + 720, 50, 0.5f});
+  }
+  a.length = 5000;     // (the open hat still held when the next closed one comes)
+  bsrc.length = 4000;  // (pad 45 still held at its next note)
+  eng::ProjectConfig pc;
+  pc.sampleRate = kSr;
+  pc.maxBlockFrames = kBlock;
+  pc.numOut = 2;
+  pc.parallelMinMicros = 0;
+  pc.eventSources.push_back({&DrumSource::produce, &a});
+  pc.eventSources.push_back({&DrumSource::produce, &bsrc});
+  auto prog = eng::ProjectProgram::create(pc, b.value().layout);
+  REQUIRE_MESSAGE(prog.ok(), (prog.ok() ? "" : prog.error().message));
+  eng::ProjectProgram& program = **prog;
+  program.setWorkers(w);
+  for (uint32_t u = 0; u < b.value().images.size(); ++u) REQUIRE(program.publish(u, std::move(b.value().images[u])).ok());
+  Result out;
+  std::vector<float> l(kBlock), r(kBlock);
+  float* outs[2] = {l.data(), r.data()};
+  constexpr uint32_t kBlocks = 1600;  // the bar and its tails
+  for (uint32_t k = 0; k < kBlocks; ++k) {
+    eng::AudioBlock ab;
+    ab.out = outs;
+    ab.numOut = 2;
+    ab.frames = kBlock;
+    ab.frameTime = int64_t(k) * kBlock;
+    const uint64_t before = pq::alloc_trap::violationCount();
+    {
+      pq::RtScope rt;
+      pq::DenormalGuard dg;
+      program.process(ab);
+    }
+    out.violations += pq::alloc_trap::violationCount() - before;
+    out.parallelBlocks += program.ranParallel() ? 1 : 0;
+    out.out.insert(out.out.end(), l.begin(), l.end());
+    out.out.insert(out.out.end(), r.begin(), r.end());
+  }
+  program.collect();
+  float peak = 0.0f;
+  for (float v : out.out) peak = std::max(peak, std::fabs(v));
+  CHECK(peak > 0.05f);
+  return out;
+}
+
+TEST_CASE("DR.1 oracle: two drum kits (every voice runs every pad, a busy pattern, stealing, choke groups per track) on the pool") {
+  const Result ref = oracle([](eng::AudioWorkers* w) { return drumKitScenario(w, true); });
+  const Result open = drumKitScenario(nullptr, false);
+  CHECK_FALSE(sameBits(ref.out, open.out));  // the choke groups cut something
+}
 
 // MB.1: the crossover atom on the pool. Three tracks of noise through a `crossover` (5 bands 24 dB, 3 bands 12 dB, a
 // fourth reading two of them: 4 bands 6 dB) whose first frequency is a param stepping every few blocks (each step a

@@ -24,6 +24,7 @@ public:
     float durationMs = 0.0f; // Audition
     int32_t equave = 0, step = 0;  // LiveKey (T6.4); velocity above, `on` below
     bool on = false;
+    int32_t key = -1;        // DR.1: an auditionKey's key (its device in `tick`), −1: an auditionHz
   };
 
   void play(Ticks from) override {
@@ -72,6 +73,13 @@ public:
   void auditionHz(float hz, float velocity, float durationMs) override {
     Record r{Call::Audition, state_.tick, {}};
     r.hz = hz;
+    r.velocity = velocity;
+    r.durationMs = durationMs;
+    calls.push_back(r);
+  }
+  void auditionKey(uint32_t deviceId, int32_t key, float velocity, float durationMs) override {  // DR.1
+    Record r{Call::Audition, static_cast<Ticks>(deviceId), {}};
+    r.key = key;
     r.velocity = velocity;
     r.durationMs = durationMs;
     calls.push_back(r);

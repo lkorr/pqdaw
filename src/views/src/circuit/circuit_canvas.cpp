@@ -4035,6 +4035,11 @@ Face* CircuitCanvas::panelOn(uint32_t node) const noexcept {
   const auto& h = m.faces[static_cast<size_t>(m.faceOf[node])];
   return h.panel ? h.face.get() : nullptr;
 }
+std::optional<ui::Vec2> CircuitCanvas::faceLocal(uint32_t node, ui::Vec2 pos) const noexcept {
+  const Impl& m = *impl_;
+  if (node >= m.faceOf.size() || m.faceOf[node] < 0) return std::nullopt;
+  return m.localOf(m.faces[static_cast<size_t>(m.faceOf[node])], toWorld(pos));
+}
 bool CircuitCanvas::faceVisible(uint32_t node) const noexcept {
   const Impl& m = *impl_;
   return m.facesShown && m.scene && node < m.faceOf.size() && m.faceOf[node] >= 0 &&

@@ -139,6 +139,9 @@ public:
   // under `local` (a Control binding: an element's own, an engine face's control, an embedded panel's), null: none.
   void visitControls(const Element::ControlVisitor& fn) const;
   const doc::Binding* controlAt(ui::Vec2 local) const;
+  // DR.1 (Face): the Sampler that takes a file dropped at `local` (the shown element there says), the drag's hover.
+  doc::DeviceId sampleTargetAt(ui::Vec2 local) const override;
+  bool setSampleHover(std::optional<ui::Vec2> local) override;
   // Where element i's control sits (panel units): its anchor (a knob's centre) or its rect's centre; nullopt: none.
   std::optional<ControlAnchor> elementAnchor(size_t i) const;
   // GU.5: a mod source's cable on the pointer (a drag from its handle; the face draws it to the pointer and outlines the

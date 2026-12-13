@@ -434,6 +434,11 @@ public:
   // TX.patching / TX.panel-faces: the param whose control is under face-local point `local` ("": none): a wire dropped
   // there drives that param.
   virtual std::string paramAt(ui::Vec2 /*local*/) const { return {}; }
+  // DR.1: the Sampler (its group) that takes an audio file dropped at `local` — a drum pad's (the Drum Sampler's pad
+  // grid); invalid: none here (the host then treats the whole block as the target, as before).
+  virtual doc::DeviceId sampleTargetAt(ui::Vec2 /*local*/) const { return {}; }
+  // DR.1: a file is dragged over `local` (nullopt: it left): the face lights the place a drop would go to. True: repaint.
+  virtual bool setSampleHover(std::optional<ui::Vec2> /*local*/) { return false; }
   // TX.mod-all: where a wire into param `param` ends (ControlAnchor); nullopt: no visible control shows it now (the host
   // keeps a pin on the edge for it). Value- and state-dependent (a slider's handle, an envelope's breakpoint, the
   // panel's selected band): the host asks again whenever it draws the wire.

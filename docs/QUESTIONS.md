@@ -5044,3 +5044,32 @@ Context: GM.2 (docs/plans/DR.md "GM.2"): the shared groove header and "a section
    targets 3:1 and 4:1 are 2.4 px apart); Shift, the wheel and Up / Down (0.05) give the values between. The strip's
    slider is wide enough for the full 4 px.
 8. Divisions are at least 2 in both headers (the roll allowed 1 = "delete the section"; Remove does that now).
+## Q?-DR.2-a · Drum kernel: the choices "deterministic" needed that lattice does not make
+Context: DR.2 ports GrooveMapper with no dice per bar (plan "Deterministic …"). The mapping is lattice's draw for draw;
+in the phrase layer these needed a decision (each is one constant or one line in drum_pattern.cpp):
+1. Subdivide = the share of long keeper steps that split, chosen per step from the Seed. Lattice: subAmt × (0.5 … 1 by
+   the bar's place in the phrase), so its default 0.25 splits 12.5 – 25 %; here 25 % in every bar. Option: × 0.75.
+2. Ride keeper: bell amount = 0.35 × Open (lattice's `bell` default at Open 1): off-beat ride notes become bells with
+   that probability (seeded per Seed), and open hats become bells only above Open ≈ 1.43 (lattice: bell > 0.5).
+3. Humanise, flam variation and fill shape are seeded by (Seed, bar in the phrase), as lattice's loop: a phrase repeats
+   exactly, its bars differ from each other. Option: Seed only (every bar the same jitter).
+4. The phrase's first bar: the crash goes on the landing step at once (lattice: on the 1, moved after humanising), and
+   a bar tied from an anticipated crash never draws for one. Only that bar's humanise draws differ from lattice.
+5. The kernel emits events for roles the kit lacks, as lattice does (the kit shape decides only: Ride keeper, foot hat,
+   crash / anticipation, tom count); DR.3 drops events without a pad.
+Choice: as described (the plan's wording where it has one, lattice's defaults elsewhere). All reversible.
+
+## Q?-DR.1-a · Drum Sampler: a playing kit costs pads × voices; a native pad engine?
+Context: DR.1 builds the Drum Sampler as the plan says (a group preset whose inside is a rack of 16 chains, each a
+one-shot `meta:sampler` gated by `voice.key == Pad Key`). Idle it costs nothing (the unit sleeps: 0.02 % of a core,
+the empty track's floor). Playing, the voice engine is the track's, so EVERY sounding voice runs ALL 16 pads' Samplers
+(15 of them gated off, silent and done, but still called): bench/RESULTS.md "DR.1", ship — a busy bar (28 notes over 6
+pads) is ≈ 2 % of a core with 16 pads, ≈ 0.8 % cut down to 6 pads, ≈ 0.2 % on one Sampler. The unit awake without a
+voice (the 16 chain mixers) is ≈ 0.25 %.
+Options: (a) keep it: 2 % of one core for a full kit under a busy pattern, nothing at rest; (b) a general engine
+mechanism — a voice lane skips a member whose gate input is constant 0 for the block and whose state is done (helps
+every keyed rack, no drum-specific code; needs a per-member "idle" proof in the image, a JIT change); (c) a native
+multi-pad sampler (one meta engine, 16 sample slots, the key picks the slot: ≈ the one-Sampler row), which leaves the
+one-hierarchy design (pads would no longer be chains that can be rewired).
+Choice: (a), as the plan orders (numbers + a question, no native engine invented). (b) is the reversible next step if
+2 % is too much; say so and it becomes a task.

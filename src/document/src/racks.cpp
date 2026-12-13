@@ -306,6 +306,7 @@ bool rackValueSetting(std::string_view name) noexcept {
 }
 bool rackGroupSetting(std::string_view name) noexcept {
   return name == kRoleSetting || name == kChainOnSetting || name == kChainSoloSetting || name == kKeyUnitSetting ||
+         name == kDrumRoleSetting || name == kChokeSetting ||                                     // DR.1 (drum_kit.h)
          name == kBandChainSetting || name == kBandSoloSetting || name == kSoloRestoreSetting ||  // EQ.3 (modules.h)
          name == kMathRoleSetting ||                                                              // MX.2 (modules.h)
          name == kLaneModuleSetting || name == kLaneCountSetting ||                               // FD.2 (modules.h)
@@ -347,7 +348,7 @@ RackRole zoneRole(ZoneKind kind) noexcept {
 }
 RackRole rackRole(const Device& d) noexcept {
   const DeviceValue* v = d.setting(kRoleSetting);
-  if (v == nullptr || !(v->value >= 1.0 && v->value <= static_cast<double>(RackRole::Selector))) return RackRole::None;
+  if (v == nullptr || !(v->value >= 1.0 && v->value <= static_cast<double>(RackRole::PadKey))) return RackRole::None;
   return static_cast<RackRole>(static_cast<uint8_t>(std::lround(v->value)));
 }
 

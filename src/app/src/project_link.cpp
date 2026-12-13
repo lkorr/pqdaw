@@ -3325,6 +3325,18 @@ void ProjectLink::auditionHz(float hz, float velocity, float durationMs) {
   engine_->audition(slot, hz, velocity, frames);
 }
 
+// DR.1: a drum pad clicked — one note of `key` on the instrument slot of the track holding block `deviceId`.
+void ProjectLink::auditionKey(uint32_t deviceId, int32_t key, float velocity, float durationMs) {
+  if (!current_ || key < 0 || key > 127) return;
+  const doc::DeviceLoc loc = doc::findDevice(*current_, doc::DeviceId{deviceId});
+  if (loc.track == nullptr) return;
+  const uint32_t slot = eventSlot(loc.track->id);
+  if (slot == kNone) return;
+  const auto frames = static_cast<uint32_t>(std::clamp(durationMs, 1.0f, 10000.0f) * 1e-3 * cfg_.sampleRate);
+  const auto hz = static_cast<float>(440.0 * std::exp2((static_cast<double>(key) - 69.0) / 12.0));
+  engine_->audition(slot, hz, velocity, frames, static_cast<int16_t>(key));
+}
+
 void ProjectLink::releaseAuditions() { engine_->releaseAuditions(); }
 
 // ---- Meters (UI thread) -----------------------------------------------------------------------------------------

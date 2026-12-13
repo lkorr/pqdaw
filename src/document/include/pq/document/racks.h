@@ -92,6 +92,8 @@ enum class RackRole : uint8_t {
   ZoneHi,
   ZoneValue,     // a select zone's input (the selector adds into it)
   Selector,      // the rack's Chain Select value block (at the chains' level)
+  PadKey,        // DR.1 (drum_kit.h): a drum pad's key — a constant value block inside the chain (its Sampler
+                 // triggers on the notes whose voice.key equals it)
 };
 inline constexpr std::string_view kRoleSetting = "rackRole";
 RackRole rackRole(const Device& d) noexcept;  // None: no (valid) role setting
@@ -111,6 +113,11 @@ inline constexpr std::string_view kRandExcludeSetting = "randExclude";  // 1: Ra
 inline constexpr std::string_view kChainOnSetting = "chainOn";          // a chain group: 0 = its activator is off
 inline constexpr std::string_view kChainSoloSetting = "chainSolo";      // a chain group: 1 = soloed
 inline constexpr std::string_view kKeyUnitSetting = "keyUnit";          // a chain group: 1 = Degree key zones
+// DR.1 (drum_kit.h): a chain group that is a drum pad — its role tag (a DrumRole; absent / 0: none) and its choke
+// group (0 … kMaxChokeGroup; absent / 0: none: a note on a pad of group g cuts every sounding pad of group g).
+inline constexpr std::string_view kDrumRoleSetting = "drumRole";
+inline constexpr std::string_view kChokeSetting = "choke";
+inline constexpr uint32_t kMaxChokeGroup = 8;
 // Whether `name` is a setting a value block / a group may carry for its rack (checks.cpp); EQ.3: also the EQ's role and
 // solo settings (modules.h kBandRoleSetting …).
 bool rackValueSetting(std::string_view name) noexcept;

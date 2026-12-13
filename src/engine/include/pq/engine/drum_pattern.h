@@ -1,0 +1,363 @@
+#pragma once
+
+// The Drum Sequencer's pattern kernel (DR.2, docs/plans/DR.md): one bar of drums from a rhythm figure, a metric frame
+// and eight knobs. A condensed, deterministic port of lattice's GrooveMapper (packages/groove-mapper/src/engine:
+// fields.ts, grid.ts, mapping.ts, song.ts). The mapping (which drum plays which step) is the same function as
+// lattice's `gridAt` + `mapBase`, draw for draw; the phrase layer (fills, crashes, subdivisions) no longer rolls dice
+// per bar: the same inputs give the same bar, every time. tests/engine/test_drum_pattern.cpp holds both to fixtures
+// written by lattice's own code (tools/fixtures/drum_pattern_fixtures.mjs).
+//
+// ---- How a bar is made (the stages of drumBar, each one function in drum_pattern.cpp) ---------------------------------
+//   metricFields     four curves over the bar from the beats and beat groups: W (how strong a moment is), A (group
+//                    starts), C (the other beats of a group, the last strongest), Lf (half way between beats)
+//   stepFeatures     per step: the gap after / before it, short / long, its length class, where it sits on the curves
+//   pickAnchors      Kick: the best A steps, one per beat group × Density; soft pickups before them when shuffled
+//   pickCounters     Snare: the best C steps, never on a kick, pushed away from kicks
+//   pickGhosts       soft Snare: short weak steps next to a kick / snare
+//   pickLifts        Open Hat: the best Lf steps (between beats), not on a snare
+//   keeperFlow       Hat / Ride on every step (thinned by weight in dense figures), Shaker louder where W is weak
+//   rotateColor      Perc 1 / 2: k of n evenly spread, rotated to where it avoids kicks and snares
+//   pickToms         Tom: the second-best A steps, off kick and snare
+//   subdivideKeeper  the keeper splits long steps at the golden point; slow bars get soft keeper notes in long steps
+//   makeFill         the end of a phrase: hand groups of 2 – 4 notes, snare → toms high to low, crescendo
+//   placeCrash       crash + kick where the fill lands (or tied over the bar line by Push / Tension)
+//   thinByTempo      notes of a row closer than its minimum time are dropped, the least important first
+//   applyLinear      (Linear) one drum at a time, the most important wins
+//   coupleFlams      drums on the same step are pulled apart by a per-feel signed offset
+//
+// Not ported (plan "Constants", "Deterministic …"): foley, tempo → swing, bar-to-bar variation, fills running over
+// the bar line, the borrowed-tree fill points, the click keeper.
+//
+// Realtime: drumBar allocates nothing, takes no lock, has only bounded loops and uses ≈ 45 KiB of stack. It runs once
+// per bar (bench/dsp/bench_drum.cpp). Doubles inside, as the JavaScript it is checked against.
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <iterator>
+#include <string_view>
+
+namespace pq::engine {
+
+inline constexpr int32_t kDrumMaxSteps = 64;    // steps of a figure
+inline constexpr int32_t kDrumMaxBeats = 16;    // beats of a bar (and so beat groups)
+inline constexpr int32_t kDrumMaxEvents = 512;  // events of a bar; what does not fit is dropped (DrumBar::truncated)
+
+// What an event plays. The Drum Sampler's pads carry role tags (DR.1); Perc / Perc2 are its first / second Perc pad.
+enum class DrumRole : uint8_t { Kick, Snare, Hat, OpenHat, Ride, Bell, Tom, Perc, Perc2, Shaker, Crash, Count };
+inline constexpr int32_t kDrumRoleCount = static_cast<int32_t>(DrumRole::Count);
+
+enum class DrumFeel : uint8_t { Even, Backbeat, Depth, LaidBack, Push, Tension, Timeline, Count };
+inline constexpr int32_t kDrumFeelCount = static_cast<int32_t>(DrumFeel::Count);
+
+// "L steps" / "s steps": what every step of a length class plays. Auto: the mapping decides; Off: nothing; else that
+// role alone (value = 2 + DrumRole).
+enum class DrumLane : uint8_t { Auto, Off, FirstRole, Count = FirstRole + static_cast<uint8_t>(DrumRole::Count) };
+constexpr DrumLane drumLane(DrumRole r) noexcept {
+  return static_cast<DrumLane>(static_cast<uint8_t>(DrumLane::FirstRole) + static_cast<uint8_t>(r));
+}
+
+enum class DrumFillStyle : uint8_t { Down, Build, Call, Unison, Count };
+
+// The rhythm: n steps of one cycle (the bar), each with the phase it is PLAYED at (ascending, in [0, 1)), its length
+// class (0 = the long or only class, 1 = the short one) and its level (1 = the loudest step; softer steps play
+// softer). All three arrays are the caller's to fill for n steps; drumStraightFigure makes the plain grid.
+struct DrumFigure {
+  int32_t n = 0;
+  std::array<double, kDrumMaxSteps> phase{};
+  std::array<uint8_t, kDrumMaxSteps> cls{};
+  std::array<float, kDrumMaxSteps> amp{};
+};
+DrumFigure drumStraightFigure(int32_t n) noexcept;  // n equal steps, one class, full level. RT-safe
+
+// The bar's beat groups: `count` groups whose sizes add up to the beats ("3+2+2").
+struct DrumGroups {
+  int32_t count = 2;
+  std::array<uint8_t, kDrumMaxBeats> size{2, 2};
+};
+// The metric frame: beats per bar, their groups, and the bar's length (tempo: thinning, slow keeper notes, flams).
+struct DrumFrame {
+  int32_t beats = 4;
+  DrumGroups groups;
+  double barMs = 2000.0;
+};
+// "Auto" or text like "3+2+2" (separators + , space) → groups. Text that does not add up to `beats` (or has a
+// number with a fraction) gives Auto: twos, with one three first when the beats are odd. Mirrors lattice `parseGroups`
+// (words in the text are skipped, as there). Setup work: the document parses the text once, the frame carries the
+// result; allocation-free.
+DrumGroups parseDrumGroups(std::string_view text, int32_t beats) noexcept;
+DrumGroups autoDrumGroups(int32_t beats) noexcept;
+
+// The eight knobs and the setup params (docs/plans/DR.md "Params"). Ranges and defaults: kDrumSeqParamInfo.
+struct DrumParams {
+  DrumFeel feel = DrumFeel::Backbeat;
+  float density = 1.0f;     // 0 … 2: kicks / snares / ghosts / perc / opens / fill density; ≥ 1.1: the keeper is the Ride
+  float ghosts = 1.0f;      // 0 … 2: ghost snares
+  float open = 1.0f;        // 0 … 2: open hats; with a Ride keeper: bell accents
+  float subdivide = 0.25f;  // 0 … 1: the share of long steps the keeper splits
+  float fill = 1.0f;        // 0 … 2 beats: the fill at the end of each phrase; 0: none
+  float flam = 1.0f;        // 0 … 1.5: how far drums on one step are pulled apart
+  float humanise = 0.3f;    // 0 … 1: timing jitter (σ 0 … 10 ms) and velocity jitter
+  int32_t phrase = 4;       // bars: 1, 2, 4, 8, 16
+  DrumLane laneL = DrumLane::Auto;  // steps of class 0 (long / only)
+  DrumLane laneS = DrumLane::Auto;  // steps of class 1 (short)
+  bool linear = false;
+  int32_t seed = 0;
+  friend bool operator==(const DrumParams&, const DrumParams&) = default;
+};
+DrumParams sanitized(const DrumParams& p) noexcept;  // every field inside its range. RT-safe
+
+// What the kit has: a bit per DrumRole, and how many Tom pads (fills run over them high → low).
+struct DrumKitShape {
+  uint16_t roles = 0;
+  uint8_t toms = 0;
+  constexpr bool has(DrumRole r) const noexcept { return (roles >> static_cast<uint32_t>(r) & 1u) != 0; }
+  constexpr void set(DrumRole r) noexcept { roles = static_cast<uint16_t>(roles | 1u << static_cast<uint32_t>(r)); }
+};
+constexpr DrumKitShape drumFullKit(uint8_t toms = 3) noexcept {
+  return {static_cast<uint16_t>((1u << kDrumRoleCount) - 1), toms};
+}
+
+inline constexpr uint8_t kDrumEventGhost = 1;        // a ghost snare
+inline constexpr uint8_t kDrumEventFoot = 2;         // the foot hat under a Ride keeper
+inline constexpr uint8_t kDrumEventFill = 4;         // part of a fill
+inline constexpr uint8_t kDrumEventOrnament = 8;     // a keeper subdivision / slow keeper note (between steps)
+inline constexpr uint8_t kDrumEventKeeperGhost = 16; // the slow-tempo kind of ornament
+
+struct DrumEvent {
+  double phase = 0.0;        // in the cycle [0, 1), on the PLAYED figure
+  float velocity = 0.0f;     // 0.05 … 1
+  float offsetMs = 0.0f;     // humanise + flam, added to the event's time
+  float parentFrac = 0.0f;   // where between parentStep and the next step it sits (0 for a step's own events)
+  int16_t step = -1;         // the figure's step, or −1: between steps (an ornament or a grown fill note)
+  int16_t parentStep = 0;    // the step it sits in (== step when step ≥ 0)
+  DrumRole role = DrumRole::Kick;
+  uint8_t tomIndex = 0;      // Tom: which Tom pad, 0 = highest … toms − 1
+  uint8_t flags = 0;         // kDrumEvent*
+};
+
+struct DrumBar {
+  int32_t count = 0;
+  std::array<DrumEvent, kDrumMaxEvents> events;  // by phase, then by role name
+  bool fill = false;         // the bar ends in a fill
+  DrumFillStyle fillStyle = DrumFillStyle::Down;
+  bool anticipated = false;  // the fill's crash sits on the last step and is held through the next bar's 1
+  bool tied = false;         // this bar's 1 is held from the previous bar's anticipated crash
+  bool truncated = false;    // more than kDrumMaxEvents: events were dropped
+  int16_t crashStep = -1;    // the step the crash is on, −1: none
+  int32_t thinned = 0;       // events thinByTempo dropped
+};
+
+// What one bar tells the next (the stage keeps one per gate; a fresh one = "nothing before": the first bar of a gate).
+struct DrumCarry {
+  bool fill = false;         // the previous bar ended in a fill: this bar's crash lands by the feel
+  bool anticipated = false;  // the previous bar's crash anticipated this bar's 1: tie through it
+};
+
+// One bar. `barInPhrase` counts from the gate's start (taken modulo the phrase length): it decides the fill and the
+// crash. `carry` is the previous bar's on entry and this bar's on return. RT-safe.
+void drumBar(const DrumFigure& figure, const DrumFrame& frame, const DrumParams& params, DrumKitShape kit,
+             int32_t barInPhrase, DrumCarry& carry, DrumBar& out) noexcept;
+// Whether bar `barInPhrase` ends in a fill, and how many beats long (0: no fill). RT-safe.
+double drumFillBeats(const DrumParams& params, int32_t barInPhrase) noexcept;
+
+// ---- The two mapping stages on their own (what the fixtures of lattice's gridAt / mapBase are compared against, and
+// what a pattern view may read) -------------------------------------------------------------------------------------------
+struct DrumFieldPoints {  // bumps: centres (phase) and weights
+  int32_t count = 0;
+  std::array<double, kDrumMaxBeats> centre{};
+  std::array<double, kDrumMaxBeats> weight{};
+};
+struct DrumBumpFields {  // the A / C / Lf point sets of one beat layout
+  DrumFieldPoints starts, counters, offbeats;
+};
+struct DrumFields {
+  int32_t terms = 0;                     // W's cosines: frequency (cycles per bar) and amplitude
+  std::array<double, 5> termFreq{};
+  std::array<double, 5> termAmp{};
+  double wLo = 0.0, wHi = 1.0;           // W's raw range over the bar (it is read normalised to 0 … 1)
+  double kappa = 1.0;                    // the bumps' sharpness
+  DrumBumpFields onBeats;                // beats at k / P
+  DrumBumpFields onSteps;                // beats at the figure's own steps (odd figures: n not a multiple of P)
+  double stepBlend = 0.0;                // 0: onBeats alone … 1: onSteps alone
+  int32_t strongCounters = 0;            // groups with a last beat that is not their first (snare count)
+};
+struct DrumGrid {
+  int32_t n = 0;
+  int32_t beats = 4;
+  int32_t groups = 2;
+  DrumFields fields;
+  std::array<double, 5> regime{};  // soft membership of the long:short ratio: even, lilt, tempered, shuffle, dotted
+  double ratio = 1.0;              // longest gap / shortest gap
+  double lam = 1.618;              // the figure's growth per level (long / short, 1.1 … 2), golden when even
+  int32_t deepest = 0;             // the largest class depth present
+  // per step
+  std::array<double, kDrumMaxSteps> t{}, post{}, pre{}, postN{}, shortN{}, arrival{}, dN{}, dev{}, amp{};
+  std::array<double, kDrumMaxSteps> W{}, A{}, C{}, Lf{}, cons{}, amb{};
+  std::array<uint8_t, kDrumMaxSteps> isS{}, isL{}, depth{};
+};
+// The nine role rows of lattice `mapBase`: 0 = the step does not play the role, else its velocity.
+struct DrumRoles {
+  using Row = std::array<float, kDrumMaxSteps>;
+  Row anchor{}, anchor2{}, counter{}, ghost{}, flow{}, flow2{}, lift{}, color{}, color2{};
+};
+void drumGrid(const DrumFigure& figure, const DrumFrame& frame, DrumGrid& out) noexcept;  // RT-safe
+// `density`, `ghost`, `open` as lattice's MapPrm (drumBar passes Density, Ghosts × Density, Open); `mapSeed` as
+// lattice's mapBase seed. RT-safe.
+void drumRoles(const DrumGrid& grid, DrumFeel feel, double density, double ghost, double open, uint32_t mapSeed,
+               DrumRoles& out) noexcept;
+
+// ---- The feel table: lattice MODES (mapping.ts) + COUPLE + FILL_PREF (song.ts), one row per DrumFeel --------------------
+enum class DrumFlow : uint8_t { Weight, Deep, Off };  // keeper velocity from W / only the deep (short) steps / from Lf
+enum class DrumLanding : uint8_t { One, Depth, Late, Anticipate, Timeline };  // where a fill resolves
+// The flam direction per drum, in units of the flam width: − ahead of the step, + behind it.
+struct DrumCouple {
+  double kick, snare, keeper, open, perc, perc2, tom, crash, shaker;
+};
+struct DrumFeelRow {
+  std::string_view name;
+  double tau;          // how far the fields are read off the step, in half beats (× sign)
+  double sign;         // +1: read later (the drums sit early against the curve), −1: earlier
+  double ghost;        // ghost snare amount
+  bool ghostAfter;     // ghosts follow a kick / snare instead of leading into it
+  DrumFlow flow;
+  double lift;         // open-hat amount
+  double color;        // perc amount
+  double arr;          // weight of "arrival" (a long gap after a short one) in the kick score
+  bool extraKick;      // one kick more than the beat groups
+  bool fractal;        // kicks / snares by length class first, fields second
+  bool timeline;       // one kick, one snare; the perc carries the pattern
+  DrumLanding land;
+  DrumCouple couple;
+  std::array<DrumFillStyle, 3> fillPref;  // the fill styles the feel prefers
+  int32_t fillPrefs;                      // how many of them
+};
+inline constexpr DrumFeelRow kDrumFeels[kDrumFeelCount] = {
+    //            tau   sign ghost after  flow              lift color arr   +kick  fract  timel  land
+    {"Even",      0.0,  1.0, 0.0, false, DrumFlow::Weight, 0.0, 0.6, 0.0,   false, false, false, DrumLanding::One,
+     {0.0, 0.15, -0.15, 0.1, 0.1, -0.1, 0.1, 0.1, -0.15},
+     {DrumFillStyle::Down, DrumFillStyle::Build, DrumFillStyle::Down}, 2},
+    {"Backbeat",  0.1,  1.0, 0.6, false, DrumFlow::Weight, 1.0, 1.0, 0.1,   false, false, false, DrumLanding::One,
+     {0.0, 0.25, -0.35, 0.2, 0.2, -0.2, 0.2, 0.2, -0.3},
+     {DrumFillStyle::Down, DrumFillStyle::Build, DrumFillStyle::Call}, 3},
+    {"Depth",     0.1,  1.0, 0.5, false, DrumFlow::Deep,   1.0, 1.0, 0.0,   false, true,  false, DrumLanding::Depth,
+     {0.0, 0.25, -0.35, 0.2, 0.2, -0.2, 0.2, 0.2, -0.3},
+     {DrumFillStyle::Down, DrumFillStyle::Call, DrumFillStyle::Down}, 2},
+    {"Laid back", 0.45, -1.0, 0.9, true, DrumFlow::Deep,   0.6, 0.8, 0.5,   false, false, false, DrumLanding::Late,
+     {0.1, 0.75, 0.0, 0.3, 0.45, 0.3, 0.4, 0.3, 0.0},
+     {DrumFillStyle::Build, DrumFillStyle::Down, DrumFillStyle::Down}, 2},
+    {"Push",      0.5,  1.0, 1.0, false, DrumFlow::Off,    1.6, 1.0, -0.4,  true,  false, false, DrumLanding::Anticipate,
+     {-0.1, -0.45, 0.45, 0.3, -0.2, 0.3, -0.2, 0.2, 0.4},
+     {DrumFillStyle::Call, DrumFillStyle::Unison, DrumFillStyle::Down}, 3},
+    {"Tension",   0.85, 1.0, 1.4, false, DrumFlow::Off,    1.6, 1.2, -0.25, true,  false, false, DrumLanding::Anticipate,
+     {-0.2, -0.6, 0.6, 0.4, -0.3, 0.4, -0.3, 0.3, 0.5},
+     {DrumFillStyle::Call, DrumFillStyle::Unison, DrumFillStyle::Call}, 2},
+    {"Timeline",  0.15, 1.0, 0.3, false, DrumFlow::Deep,   0.5, 1.5, 0.0,   false, false, true,  DrumLanding::Timeline,
+     {0.0, 0.3, -0.25, 0.2, 0.0, -0.3, 0.2, 0.2, -0.25},
+     {DrumFillStyle::Call, DrumFillStyle::Build, DrumFillStyle::Call}, 2},
+};
+constexpr const DrumFeelRow& drumFeel(DrumFeel f) noexcept { return kDrumFeels[static_cast<size_t>(f)]; }
+
+// ---- Params as the document sees them (as arp.h kArpParamInfo: one row per DrumSeqParamId in enum order; DR.3
+// registers the device from it). The beat groups are text ("Auto" / "3+2+2"): a document setting parsed with
+// parseDrumGroups into the DrumFrame, not a row here. ----------------------------------------------------------------------
+enum class DrumSeqParamId : uint16_t {
+  Feel, Density, Ghosts, Open, Subdivide, Fill, Flam, Humanise, Phrase, LaneL, LaneS, Linear, Seed, Count
+};
+struct DrumSeqParamInfo {
+  DrumSeqParamId id;
+  std::string_view name;     // the document's param name (an identifier)
+  std::string_view label;    // shown
+  float min, max, def;       // in the units setDrumSeqParam takes (an enum's index; a bool 0 / 1)
+  float step;                // 0: continuous; 1: integers
+  bool isBool;
+  std::string_view choices;  // an enum's labels, '|'-separated, index = value
+  bool runtime;              // a runtime param (read at each bar start)
+  std::string_view unit = "";
+  std::string_view help = "";  // what it does, in a line
+};
+inline constexpr int32_t kDrumPhraseBars[] = {1, 2, 4, 8, 16};  // Phrase's choices
+inline constexpr DrumSeqParamInfo kDrumSeqParamInfo[] = {
+    {DrumSeqParamId::Feel, "feel", "Feel", 0, kDrumFeelCount - 1, 1, 1, false,
+     "Even|Backbeat|Depth|Laid back|Push|Tension|Timeline", true, "",
+     "Where the drums sit against the beat, and what each drum does"},
+    {DrumSeqParamId::Density, "density", "Density", 0, 2, 1, 0, false, "", true, "",
+     "How many kicks, snares, perc and opens; from 1.1 the keeper moves to the Ride; times the gate velocity"},
+    {DrumSeqParamId::Ghosts, "ghosts", "Ghosts", 0, 2, 1, 0, false, "", true, "", "Ghost snare count"},
+    {DrumSeqParamId::Open, "open", "Open", 0, 2, 1, 0, false, "", true, "",
+     "Open-hat count; with a Ride keeper: bell accents"},
+    {DrumSeqParamId::Subdivide, "subdivide", "Subdivide", 0, 1, 0.25f, 0, false, "", true, "",
+     "The keeper splits long steps; slow tempi add soft keeper notes"},
+    {DrumSeqParamId::Fill, "fill", "Fill", 0, 2, 1, 0, false, "", true, "beats",
+     "Fill length at the end of each phrase; 0: no fills"},
+    {DrumSeqParamId::Flam, "flam", "Flam", 0, 1.5f, 1, 0, false, "", true, "",
+     "How far drums on the same step are pulled apart"},
+    {DrumSeqParamId::Humanise, "humanise", "Humanise", 0, 1, 0.3f, 0, false, "", true, "",
+     "Timing jitter (up to 10 ms) and velocity jitter"},
+    {DrumSeqParamId::Phrase, "phrase", "Phrase", 0, 4, 2, 1, false, "1|2|4|8|16", true, "bars",
+     "Where fills end and crashes land, counted from the gate note's start"},
+    {DrumSeqParamId::LaneL, "laneL", "L steps", 0, static_cast<float>(DrumLane::Count) - 1, 0, 1, false,
+     "Auto|Off|Kick|Snare|Hat|Open Hat|Ride|Bell|Tom|Perc 1|Perc 2|Shaker|Crash", true, "",
+     "Every long step plays this instead"},
+    {DrumSeqParamId::LaneS, "laneS", "s steps", 0, static_cast<float>(DrumLane::Count) - 1, 0, 1, false,
+     "Auto|Off|Kick|Snare|Hat|Open Hat|Ride|Bell|Tom|Perc 1|Perc 2|Shaker|Crash", true, "",
+     "Every short step plays this instead"},
+    {DrumSeqParamId::Linear, "linear", "Linear", 0, 1, 0, 1, true, "", true, "",
+     "One drum at a time, the most important wins"},
+    {DrumSeqParamId::Seed, "seed", "Seed", 0, 9999, 0, 1, false, "", true, "",
+     "Every seeded choice: ties, ghost velocities, fill shapes"},
+};
+consteval bool drumSeqParamInfoInOrder() {
+  for (size_t i = 0; i < std::size(kDrumSeqParamInfo); ++i)
+    if (static_cast<size_t>(kDrumSeqParamInfo[i].id) != i) return false;
+  return true;
+}
+static_assert(std::size(kDrumSeqParamInfo) == static_cast<size_t>(DrumSeqParamId::Count), "kDrumSeqParamInfo: one row per id");
+static_assert(drumSeqParamInfoInOrder(), "kDrumSeqParamInfo: rows in DrumSeqParamId order");
+consteval bool drumSeqChoicesMatchRanges() {
+  for (const DrumSeqParamInfo& r : kDrumSeqParamInfo) {
+    if (r.choices.empty()) continue;
+    size_t n = 1;
+    for (const char c : r.choices) n += c == '|' ? 1 : 0;
+    if (static_cast<float>(n) != r.max - r.min + 1) return false;
+  }
+  return true;
+}
+static_assert(drumSeqChoicesMatchRanges(), "kDrumSeqParamInfo: an enum's choices are one per value of its range");
+inline const DrumSeqParamInfo& drumSeqParamInfo(DrumSeqParamId id) noexcept {
+  return kDrumSeqParamInfo[static_cast<size_t>(id)];
+}
+// Values as floats: enums and ints rounded, booleans > 0.5; Phrase is the index into kDrumPhraseBars. RT-safe.
+void setDrumSeqParam(DrumParams& p, DrumSeqParamId id, float value) noexcept;
+
+// ---- The seeded generator, exposed for the tests (bit-exact ports of lattice util.ts) ------------------------------------
+// hashN: FNV-like mix of 32-bit integers; mulberry32: the PRNG, uniform in [0, 1).
+constexpr uint32_t drumHashStep(uint32_t h, uint32_t x) noexcept {
+  h ^= x;
+  h *= 16777619u;
+  h ^= h >> 13;
+  return h;
+}
+template <class... Ints>
+constexpr uint32_t drumHash(Ints... xs) noexcept {
+  uint32_t h = 2166136261u;
+  ((h = drumHashStep(h, static_cast<uint32_t>(xs))), ...);
+  return h;
+}
+struct DrumRng {
+  uint32_t a = 0;
+  constexpr explicit DrumRng(uint32_t seed) noexcept : a(seed) {}
+  constexpr double next() noexcept {  // RT-safe
+    a += 0x6d2b79f5u;
+    uint32_t t = (a ^ a >> 15) * (1u | a);
+    t = (t + (t ^ t >> 7) * (61u | t)) ^ t;
+    return static_cast<double>(t ^ t >> 14) / 4294967296.0;
+  }
+  // Roughly normal, σ ≈ 1 (the sum of four draws).
+  constexpr double gauss() noexcept {
+    const double a0 = next(), a1 = next(), a2 = next(), a3 = next();
+    return (a0 + a1 + a2 + a3 - 2.0) * 1.73;
+  }
+};
+
+}  // namespace pq::engine

@@ -217,6 +217,7 @@ pq_add_test(pq_tests_playback PERF SHARDS 4  # T5.12: the 60-s clip render (perf
     app/test_block_size.cpp  # PX.8: engine blocks 16 / 64 / 256 in 256-frame images (automation, a synced LFO across a wrap, note onsets)
     app/test_sampler_link.cpp  # SM.2: the Sampler's sample through the link (pin, publish, data edits, missing files); SM.5 its stretchers; SM.6 its grain tap
     app/test_sampler_group.cpp  # SM.3: the Sampler group through the Engine (= 0.5 x the bare engine, One-Shot, Slice by key, rewiring)
+    app/test_drum_sampler.cpp  # DR.1: the Drum Sampler through the Engine (pad keys, velocity, chain mixer, voices end, choke groups)
     app/test_meta_link.cpp  # TMM.3: meta modules through the link (a nested freq drag compiles nothing; chain instrument)
     app/test_scope_link.cpp  # TX.scope: the Oscilloscope through the link (its tap: beat, note, signal; pass-through)
     app/test_spectrogram_link.cpp  # TX.spectrogram: the Spectrogram through the link (its tap, RtScope, a feed's columns, pass-through)
@@ -256,6 +257,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_arp_placement.cpp  # AR.1: the Arpeggiator from the Tab node menu, notes cables only (real dispatch), golden
     views/test_sample_place.cpp  # SM.8: audio files dropped on the circuit place / replace Samplers (real dispatch)
     views/test_sampler_face.cpp  # SM.10: the closed Sampler face (goldens, a hidden face's tap unread, the chevron)
+    views/test_drum_sampler_face.cpp  # DR.1: the Drum Sampler face (goldens; pad click = select + audition, role menu, sample drop on a pad: real dispatch)
     views/test_spectrum_display.cpp  # TX.spectrum: the analysis feed, the spectrum plot, the Spectrum face, scenes, 8-display frame
     views/test_scope_display.cpp  # TX.scope: the feed's scope history, the Oscilloscope face, scenes, 4-scope frame
     views/test_analyser_zoom.cpp  # BR.P: every analyser face's frame (vertices, uploads, textures) by canvas zoom
@@ -513,7 +515,8 @@ pq_add_test(pq_tests_note_stage
     engine/test_arp_lanes.cpp  # AP.5 step lanes, AP.2b (bars follow the signature, live degree table, adoption)
     engine/test_arp_sketch.cpp  # AP.10: the resolved cycle (ArpCore offline over a held set: steps, identities, curves)
     engine/test_arp_retune_core.cpp  # AP.8a: tables per tuning node, re-resolution, mailbox race, adoption by key, tempo remap, full table, ids
-  DEPS pq_engine)
+    engine/test_drum_pattern.cpp  # DR.2: the drum pattern kernel against lattice's GrooveMapper fixtures, the phrase layer, RtScope
+  DEPS pq_engine nlohmann_json::nlohmann_json)
 
 # T1.x-arch1: per-track compile units (partition, composition, the project runner, per-unit hot swap).
 pq_add_test(pq_tests_project PERF  # MT.1b: the parallel threshold on measured wall times (perf)
@@ -734,6 +737,7 @@ pq_add_test(pq_tests_document PERF  # FD.8: a chip's op + dispatch at 16 lanes (
     document/test_clip_mode.cpp  # VP.1: MIDI clip mode (Key identities, the invariant, lossless Hz <-> MIDI, key maps, the tuning signal, paste, file, import / export)
     document/test_midi_key.cpp  # SM.1: a note's MIDI key (Degree 60 + degree / lowest .kbm key, Cents / Ratio nearest 12-TET)
     document/test_sampler_module.cpp  # SM.3: the Sampler group preset (blocks, wires, panel, module:sampler), setSamplerSample (one step, round trip)
+    document/test_drum_kit.cpp  # DR.1: the Drum Sampler preset (16 pads), kits, roles / choke groups / keys, the name guess, drumRoleKeys
     document/test_flatten.cpp  # FZ.4: Flatten / Bounce to New Track / Consolidate audio ops (one undo step, clip placement, SetTrackKind, round trip)
     document/test_note_devices.cpp  # AP.2: note devices (the arpeggiator): the engine's table, notes-link edits, chainStages, the dissolve, note chains
   DEPS pq_doc pq_engine)
