@@ -122,7 +122,7 @@ public:
   // ---- header edits (one undo step each, every region of the set; false: nothing changed, the reason in the status line) ----
   bool setAutomation(bool on);
   bool setPeriod(Period p);       // the same shape over the new period, the range re-snapped to its whole periods
-  bool setDivisions(int64_t n);   // doc::grooveResample
+  bool setDivisions(int64_t n);   // doc::grooveSetDivisions
   bool deleteRegion();            // every region of the set, and closes
 
   // ---- a groove gesture (a node drag, a header value drag): RollState's pattern ----

@@ -210,6 +210,7 @@
 #include <vector>
 
 #include "pq/core/note_stage_status.h"
+#include "pq/core/time.h"
 #include "pq/engine/note_events.h"
 #include "pq/engine/note_stage.h"
 
@@ -377,7 +378,7 @@ constexpr uint32_t arpEuclidMask(int32_t k, int32_t n) noexcept {
   k = k < 0 ? 0 : (k > n ? n : k);
   uint32_t m = 0;
   for (int32_t j = 0; j < 32; ++j)
-    if (((j % n) * k) % n < k) m |= 1u << j;
+    if (euclidOnset(j, k, n)) m |= 1u << j;  // pq/core/time.h: the one Euclid word
   return m;
 }
 

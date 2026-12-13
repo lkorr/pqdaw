@@ -41,11 +41,7 @@ const doc::GrooveRegion* GrooveStrip::find(doc::TrackId target, Ticks start) con
 namespace {
 
 // Every node where it is written: the groove warps nothing (a draft stays a draft).
-bool straight(const doc::Groove& g) noexcept {
-  for (const doc::GrooveNode& n : g.nodes)
-    if (n.dst != n.src) return false;
-  return true;
-}
+bool straight(const doc::Groove& g) { return doc::grooveIsStraight(g); }
 
 }  // namespace
 
@@ -281,7 +277,7 @@ const doc::Groove& GrooveStrip::shown() const noexcept {
 
 int64_t GrooveStrip::divisions() const noexcept {
   const doc::Groove& g = shown();
-  return g.period > 0 ? static_cast<int64_t>(g.nodes.size()) + 1 : 0;
+  return g.period > 0 ? g.divisions : 0;
 }
 
 bool GrooveStrip::inRuler(const doc::GrooveRegion& r) const {
@@ -338,14 +334,8 @@ bool GrooveStrip::setPeriod(Period p) {
   const Ticks np = periodTicks(p, start_);
   if (np == old.period) return false;
   doc::GrooveRegion r = *cur;
-  r.groove.period = np;
-  r.groove.nodes.clear();
-  const double k = static_cast<double>(np) / static_cast<double>(old.period);
-  for (const doc::GrooveNode& n : old.nodes)
-    r.groove.nodes.push_back(
-        {static_cast<Ticks>(std::llround(static_cast<double>(n.src) * k)), static_cast<Ticks>(std::llround(static_cast<double>(n.dst) * k))});
-  r.groove = doc::normalizeGroove(r.groove);
-  if (r.groove.nodes.empty()) r.groove = doc::grooveDivide(np, 2);
+  r.groove = doc::grooveSetPeriod(old, np);  // the same controls over the new period (hand offsets scaled)
+  if (r.groove.divisions < 2) r.groove = doc::grooveDivide(np, 2);
   // The range: the same length in whole new periods (at least one), from the same start.
   const Ticks len = cur->range.end - cur->range.start;
   const Ticks cycles = std::max<Ticks>(1, static_cast<Ticks>(std::llround(static_cast<double>(len) / static_cast<double>(np))));
@@ -358,7 +348,7 @@ bool GrooveStrip::setDivisions(int64_t n) {
   if (!cur) return false;
   n = std::clamp<int64_t>(n, 2, kMaxGrooveDivisions);  // (one division has no node: a region needs one)
   doc::GrooveRegion r = *cur;
-  r.groove = doc::grooveResample(cur->groove, n);
+  r.groove = doc::grooveSetDivisions(cur->groove, n);
   return commit(r, "Groove Divisions");
 }
 
@@ -684,7 +674,7 @@ GrooveHeader::GrooveHeader(GrooveStrip& strip) : Widget("groove-header"), s_(str
   divisions_->onGestureBegin = [this] { s_.beginGesture("Groove Divisions"); };
   divisions_->onChange = [this](double v) {
     const int64_t n = std::clamp<int64_t>(std::lround(v), 2, kMaxGrooveDivisions);
-    if (s_.gestureOpen()) s_.preview(doc::grooveResample(s_.gestureBase(), n));
+    if (s_.gestureOpen()) s_.preview(doc::grooveSetDivisions(s_.gestureBase(), n));
     else (void)s_.setDivisions(n);
   };
   divisions_->onGestureEnd = [this] { s_.endGesture(true); };
@@ -727,13 +717,13 @@ GrooveHeader::GrooveHeader(GrooveStrip& strip) : Widget("groove-header"), s_(str
   swing_ = &r3.add<Fader>("swing", ss, Fader::Orientation::Horizontal);
   swing_->setWidth(Length::flex(1));
   swing_->setInfo("Swing", "Moves every off-beat node toward the next step (left: toward the previous one), from "
-                           "straight. 33 % on eighths is a triplet feel. It replaces the nodes' positions.");
+                           "straight, as the arpeggiator's Groove: 100 % is half a step late, 67 % on eighths a triplet feel. Hand-moved nodes keep their offsets.");
   swingValue_ = &r3.add<Label>("swing-value", "0%", FontRoleId::Small, TextTone::Primary);  // GR.14
   swingValue_->setWidth(Length::fixed(34));
   swing_->onGestureBegin = [this] { s_.beginGesture("Swing"); };
   swing_->onChange = [this](double v) {
     if (!s_.gestureOpen()) s_.beginGesture("Swing");
-    s_.preview(doc::grooveSwing(doc::grooveReset(s_.gestureBase()), std::clamp(v, -100.0, 100.0) / 100.0));
+    s_.preview(groove::withSwingPercent(s_.gestureBase(), v));
     if (std::string t = std::to_string(std::lround(v)) + "%"; t != swingValue_->text()) swingValue_->setText(std::move(t));
   };
   swing_->onGestureEnd = [this] { s_.endGesture(true); };
@@ -765,7 +755,7 @@ void GrooveHeader::refresh() {
   if (!divisions_->inGesture()) divisions_->setValue(static_cast<double>(s_.divisions()));
   const doc::Groove& g = s_.shown();
   if (!amount_->inGesture()) amount_->setValue(static_cast<double>(g.amount) * 100.0);
-  if (!swing_->inGesture()) swing_->setValue(std::round(groove::swingOf(g) * 100.0));
+  if (!swing_->inGesture()) swing_->setValue(std::round(groove::swingPercentOf(g)));
   if (std::string t = std::to_string(std::lround(swing_->value())) + "%"; t != swingValue_->text()) swingValue_->setText(std::move(t));
   markDirty();
 }

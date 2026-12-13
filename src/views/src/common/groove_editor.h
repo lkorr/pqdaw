@@ -14,8 +14,9 @@
 //   the rect's top (towards the note area), the cycle edges. With amount < 1 the line the clip really plays (nodes
 //   blended toward straight, as pq::WarpPool::addCycle compiles them) is drawn too, fainter.
 //
-// Editing. A node drag moves the node's `dst` in time only, clamped between its neighbours (≥ 1 tick each side, the
-// pinned ends 0 and period included); within kSnapPx of a simple fraction of the period (simpleFractions(): the simplest
+// Editing. A node drag moves the node's `dst` in time only (GM.1: as a hand offset from where the groove's generator
+// puts it, doc::grooveSetNode), clamped between its neighbours (≥ 1 tick each side, the pinned ends 0 and period
+// included); within kSnapPx of a simple fraction of the period (simpleFractions(): the simplest
 // in reach) it snaps there, Shift drags free. Dragging a node in any cycle edits the pattern (every cycle). The drag reports the groove it
 // proposes; nothing is stored here.
 //
@@ -23,6 +24,7 @@
 // linear piece the exact real-valued line through the integer map's nodes (TimeWarp::segmentAtY), so a written grid
 // line w is drawn at its played tick and a pointer there maps back to w. UI thread only.
 
+#include <algorithm>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -69,25 +71,36 @@ struct CycleRange {
 inline constexpr float kSnapPx = 4.0f;
 std::span<const double> simpleFractions() noexcept;
 
-// The swing s the groove's first off-beat node has (doc::grooveSwing's s read back, in [−1, 1]; 0 without nodes): what
-// the groove headers' swing faders show (the roll's Groove lane, the arrangement's groove strip).
-double swingOf(const doc::Groove& g) noexcept;
+// The groove headers' swing number (the roll's Groove lane, the arrangement's groove strip): the arp's Groove percent
+// (pq/document/groove.h: 100 % = the off-beat half a step late), ± kSwingPercentMax on the faders.
+inline constexpr double kSwingPercentMax = 100.0;
+inline double swingPercentOf(const doc::Groove& g) noexcept { return doc::grooveSwingPercent(static_cast<double>(g.swing)); }
+inline doc::Groove withSwingPercent(const doc::Groove& g, double percent) {
+  return doc::grooveSwing(g, doc::grooveSwingOfPercent(std::clamp(percent, -kSwingPercentMax, kSwingPercentMax)));
+}
 
 class GrooveEditor {
 public:
-  // The pattern shown (normalised here). While a drag runs the drag's proposal is shown instead.
+  // The pattern shown (normalised here; GM.1: its nodes derived once per change, doc::grooveNodes). While a drag runs
+  // the drag's proposal is shown instead.
   void setGroove(const doc::Groove& g);
   // GR.14: the same for a groove that is already normalised (a stored section's): no normalise, no allocation once the
   // editor has held a groove of that size (the arrangement's row overlay paints many sections with one editor).
-  void setNormalized(const doc::Groove& g) { groove_ = g; }
+  void setNormalized(const doc::Groove& g) {
+    groove_ = g;
+    doc::grooveNodes(groove_, nodes_);
+  }
   const doc::Groove& groove() const noexcept { return drag_ ? proposal_ : groove_; }
+  // The shown groove's derived nodes (index = the node numbers below), and node i's phase src / period (0 off range).
+  std::span<const doc::GrooveNode> nodes() const noexcept { return drag_ ? proposalNodes_ : nodes_; }
+  double nodePhase(int node) const noexcept;
   void setAxis(const Axis& a) noexcept { axis_ = a; }
   const Axis& axis() const noexcept { return axis_; }
   void setRanges(std::span<const CycleRange> r) { ranges_.assign(r.begin(), r.end()); }
   std::span<const CycleRange> ranges() const noexcept { return ranges_; }
   void setScale(float uiScale) noexcept { scale_ = uiScale; }
 
-  // Device x / y of a node (index into groove().nodes; −1 = the cycle start, nodes.size() = its end) in the cycle at
+  // Device x / y of a node (index into nodes(); −1 = the cycle start, nodes().size() = its end) in the cycle at
   // `cycleStart`, inside `rect`.
   float nodeX(Ticks cycleStart, int node) const noexcept;
   float phaseY(double phase, const ui::IRect& rect) const noexcept;  // phase 0 … 1 → y (bottom → top)
@@ -105,7 +118,7 @@ public:
 
   // The node nearest `p` within reach (kHitPx logical px), in the cycle it was found in.
   struct Hit {
-    int node = -1;  // index into groove().nodes; −1: none
+    int node = -1;  // index into nodes(); −1: none
     Ticks cycleStart = 0;
     bool valid() const noexcept { return node >= 0; }
   };
@@ -132,11 +145,13 @@ private:
   // Calls f(cycleStart) for each whole cycle in the ranges whose x span meets [xa, xb].
   template <class F>
   void forCycles(float xa, float xb, F&& f) const;
-  doc::GrooveNode nodeAt(const doc::Groove& g, int i) const noexcept;  // i = −1 / nodes.size(): the pinned ends
+  doc::GrooveNode nodeAt(int i) const noexcept;  // of nodes(); i = −1 / nodes().size(): the pinned ends
 
   doc::Groove groove_;
   doc::Groove proposal_;
   doc::Groove reported_;
+  std::vector<doc::GrooveNode> nodes_;          // groove_'s
+  std::vector<doc::GrooveNode> proposalNodes_;  // proposal_'s
   Axis axis_;
   std::vector<CycleRange> ranges_;
   float scale_ = 1.0f;

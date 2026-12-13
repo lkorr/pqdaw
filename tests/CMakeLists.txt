@@ -671,7 +671,7 @@ pq_add_test(pq_tests_meta PERF  # TMM.13-fix1 M2: the preview rate of a drag (wa
 pq_add_test(pq_tests_document PERF  # FD.8: a chip's op + dispatch at 16 lanes (wall-clock)
   SOURCES
     document/test_note_seq.cpp
-    document/test_groove.cpp  # GR.1: groove generators (divide, swing, resample, reset), validation, compile
+    document/test_groove.cpp  # GR.1 / GM.1: the groove derivation (divide, MOS + hardness, swing, hand offsets), figure, MOS list, validation, hash, compile
     document/test_groove_edit.cpp  # GR.2 / GR.12: groove sections: command, ops (add / trim / delete / several tracks), files
     document/test_region_groove.cpp  # GR.6 / GR.12: sections → per-track warps (own sections only), recording inverse, MIDI export
     document/test_reset_module.cpp  # RD.1

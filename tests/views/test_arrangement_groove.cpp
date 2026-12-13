@@ -256,8 +256,8 @@ TEST_CASE("groove strip: the chip opens a draft on the selected tracks under the
     const doc::GrooveRegion& r = f.regionOf(t);
     CHECK(r.range.start == kBar);
     CHECK(r.range.end == 5 * kBar);
-    REQUIRE(r.groove.nodes.size() == 1);
-    CHECK(r.groove.nodes[0].dst == 2 * kQ / 3);
+    REQUIRE(doc::grooveNodes(r.groove).size() == 1);
+    CHECK(doc::grooveNodes(r.groove)[0].dst == 2 * kQ / 3);
     CHECK_FALSE(r.warpsAutomation);
   }
   CHECK(f.history() == h0 + 1);
@@ -286,9 +286,9 @@ TEST_CASE("groove strip: a node drag edits every region of the set identically i
   REQUIRE(f.regions().size() == 2);
   for (const doc::TrackId t : {drums, bass}) {
     const doc::GrooveRegion& r = f.regionOf(t);
-    REQUIRE(r.groove.nodes.size() == 1);
-    CHECK(r.groove.nodes[0].src == kQ / 2);
-    CHECK(r.groove.nodes[0].dst == 2 * kQ / 3);
+    REQUIRE(doc::grooveNodes(r.groove).size() == 1);
+    CHECK(doc::grooveNodes(r.groove)[0].src == kQ / 2);
+    CHECK(doc::grooveNodes(r.groove)[0].dst == 2 * kQ / 3);
     CHECK(r.range.start == kBar);
     CHECK(r.range.end == 5 * kBar);
   }
@@ -299,15 +299,15 @@ TEST_CASE("groove strip: a node drag edits every region of the set identically i
   CHECK(n5.x == doctest::Approx(f.arr->xOfTick(static_cast<double>(c5) + 2.0 * kQ / 3.0)).epsilon(1e-4));
   f.d.drag(n5, {f.arr->xOfTick(static_cast<double>(c5) + 0.58 * kQ), n5.y}, 6, mod::kShift);
   f.d.step();
-  const Ticks free = f.regionOf(drums).groove.nodes[0].dst;
+  const Ticks free = doc::grooveNodes(f.regionOf(drums).groove)[0].dst;
   CHECK(std::abs(static_cast<double>(free) - 0.58 * static_cast<double>(kQ)) < 0.02 * static_cast<double>(kQ));
   CHECK(f.regionOf(bass).groove == f.regionOf(drums).groove);
   CHECK(f.history() == h0 + 2);
   // One undo puts both back as they were after the first drag.
   REQUIRE(f.ctx.store().undo());
   f.d.step();
-  CHECK(f.regionOf(drums).groove.nodes[0].dst == 2 * kQ / 3);
-  CHECK(f.regionOf(bass).groove.nodes[0].dst == 2 * kQ / 3);
+  CHECK(doc::grooveNodes(f.regionOf(drums).groove)[0].dst == 2 * kQ / 3);
+  CHECK(doc::grooveNodes(f.regionOf(bass).groove)[0].dst == 2 * kQ / 3);
   REQUIRE(f.ctx.store().redo());
   f.d.step();
   // Esc during a drag: the document as at the press, no history; the strip stays open.
@@ -363,12 +363,12 @@ TEST_CASE("groove strip: the swing fader swings every region of the set (one und
   f.d.step();
   CHECK(swing->value() > 0.0);
   CHECK(number->text() == std::to_string(std::lround(swing->value())) + "%");
-  const doc::Groove want = doc::grooveSwing(doc::grooveDivide(kQ, 2), swing->value() / 100.0);
+  const doc::Groove want = doc::grooveSwing(doc::grooveDivide(kQ, 2), doc::grooveSwingOfPercent(swing->value()));
   REQUIRE(f.regions().size() == 2);  // the draft's first warp
   for (const doc::TrackId t : {f.trackId("Drums"), f.trackId("Bass")}) {
-    REQUIRE(f.regionOf(t).groove.nodes.size() == 1);
-    CHECK(f.regionOf(t).groove.nodes[0].dst == want.nodes[0].dst);
-    CHECK(f.regionOf(t).groove.nodes[0].dst > kQ / 2);
+    REQUIRE(doc::grooveNodes(f.regionOf(t).groove).size() == 1);
+    CHECK(doc::grooveNodes(f.regionOf(t).groove)[0].dst == doc::grooveNodes(want)[0].dst);
+    CHECK(doc::grooveNodes(f.regionOf(t).groove)[0].dst > kQ / 2);
   }
   CHECK(f.history() == h0 + 1);
 }
@@ -392,8 +392,8 @@ TEST_CASE("groove strip: the automation toggle and the period edit every region 
   for (const doc::TrackId t : {drums, bass}) {
     const doc::GrooveRegion& r = f.regionOf(t);
     CHECK(r.groove.period == kBar);
-    REQUIRE(r.groove.nodes.size() == 1);
-    CHECK(r.groove.nodes[0].src == kBar / 2);
+    REQUIRE(doc::grooveNodes(r.groove).size() == 1);
+    CHECK(doc::grooveNodes(r.groove)[0].src == kBar / 2);
     CHECK(r.range.start == kBar);
     CHECK(r.range.end == 5 * kBar);
     CHECK_FALSE(r.warpsAutomation);
@@ -444,7 +444,7 @@ TEST_CASE("groove strip: one track selected: the strip is under the ruler too; a
   f.d.step();
   REQUIRE(f.regions().size() == 1);
   CHECK(f.regions().front().target == bass);
-  CHECK(f.regions().front().groove.nodes[0].dst == 2 * kQ / 3);
+  CHECK(doc::grooveNodes(f.regions().front().groove)[0].dst == 2 * kQ / 3);
   CHECK(f.history() == h0 + 1);
   // Esc closes it: the rows go back; groove mode stays on.
   (void)f.d.press("Escape");
@@ -658,7 +658,7 @@ TEST_CASE("groove mode: a node dragged on a row edits that track's section alone
   REQUIRE(f.d.move({0.5f * (n.x + to.x), n.y}));
   REQUIRE(f.d.move(to));
   f.d.step();  // a frame: the preview reaches the document
-  CHECK(f.regionOf(drums).groove.nodes[0].dst == 2 * kQ / 3);
+  CHECK(doc::grooveNodes(f.regionOf(drums).groove)[0].dst == 2 * kQ / 3);
   CHECK(f.regionOf(bass).groove == straight);
   // (the strip is not shown while the pointer is down: the rows stay where they are)
   f.d.tree().layoutNow();
@@ -667,7 +667,7 @@ TEST_CASE("groove mode: a node dragged on a row edits that track's section alone
   (void)f.d.up(to);
   f.d.step();
   f.d.tree().layoutNow();
-  CHECK(f.regionOf(drums).groove.nodes[0].dst == 2 * kQ / 3);
+  CHECK(doc::grooveNodes(f.regionOf(drums).groove)[0].dst == 2 * kQ / 3);
   CHECK(f.regionOf(bass).groove == straight);
   CHECK(f.history() == h0 + 1);
   REQUIRE(f.arr->grooveStripOpen());
@@ -695,8 +695,8 @@ TEST_CASE("groove mode: a node dragged on a row of several selected tracks with 
   f.d.drag(n, {f.arr->xOfTick(static_cast<double>(kBar + 2 * kQ) + 2.0 * kQ / 3.0) + 2.0f, n.y}, 6);
   f.d.step();
   f.d.tree().layoutNow();
-  CHECK(f.regionOf(drums).groove.nodes[0].dst == 2 * kQ / 3);
-  CHECK(f.regionOf(bass).groove.nodes[0].dst == 2 * kQ / 3);
+  CHECK(doc::grooveNodes(f.regionOf(drums).groove)[0].dst == 2 * kQ / 3);
+  CHECK(doc::grooveNodes(f.regionOf(bass).groove)[0].dst == 2 * kQ / 3);
   CHECK(f.regionOf(piano).groove == doc::grooveDivide(kQ, 4));
   CHECK(f.history() == h0 + 1);
   // The strip is open on the set the drag moved (the pressed track first).
@@ -709,8 +709,8 @@ TEST_CASE("groove mode: a node dragged on a row of several selected tracks with 
   const Vec2 m = f.rowNode("Drums", kBar);
   f.d.drag(m, {f.arr->xOfTick(static_cast<double>(kBar) + 0.75 * kQ) + 1.0f, m.y}, 6);
   f.d.step();
-  CHECK(f.regionOf(drums).groove.nodes[0].dst == 3 * kQ / 4);
-  CHECK(f.regionOf(bass).groove.nodes[0].dst == 3 * kQ / 4);
+  CHECK(doc::grooveNodes(f.regionOf(drums).groove)[0].dst == 3 * kQ / 4);
+  CHECK(doc::grooveNodes(f.regionOf(bass).groove)[0].dst == 3 * kQ / 4);
   CHECK(f.history() == h0 + 2);
   // Esc during a row drag: both back, no history, the strip still open; a second Esc closes the strip; groove mode
   // stays on.
@@ -788,8 +788,8 @@ TEST_CASE("groove mode: a range dragged over rows opens the strip on them with a
   for (const doc::TrackId t : {drums, bass}) {
     const doc::GrooveRegion& r = f.regionOf(t);
     CHECK(r.range.end == 5 * kBar);
-    REQUIRE(r.groove.nodes.size() == 1);
-    CHECK(r.groove.nodes[0].dst == 2 * kQ / 3);
+    REQUIRE(doc::grooveNodes(r.groove).size() == 1);
+    CHECK(doc::grooveNodes(r.groove)[0].dst == 2 * kQ / 3);
   }
   CHECK(f.history() == h0 + 1);
   CHECK_FALSE(gs.draft());

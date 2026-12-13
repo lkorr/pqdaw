@@ -120,7 +120,7 @@ TEST_CASE("GR.6 RegionWarps: a 7/8 bar inside a region — period in ticks, phas
   const Ticks start = 2 * W;
   // A one-bar (7/8) groove swinging the eighth pairs: nodes every eighth, the 1st, 3rd, 5th pushed late.
   const Groove g = grooveSwing(grooveDivide(bar, 7), 1.0 / 3.0);
-  REQUIRE(g.nodes.size() == 6);
+  REQUIRE(grooveNodes(g).size() == 6);
   setRegions(f, {GrooveRegion{{start, start + 3 * bar}, g, f.bass}});
   const RegionWarps w(f.doc());
   const TimeWarp r = w.noteWarp(f.bass);
@@ -128,7 +128,7 @@ TEST_CASE("GR.6 RegionWarps: a 7/8 bar inside a region — period in ticks, phas
     const Ticks c = start + k * bar;
     CAPTURE(k);
     CHECK(r.fwd(c) == c);          // every bar line stays (whole cycles from the region start)
-    for (const GrooveNode& n : g.nodes) CHECK(r.fwd(c + n.src) == c + n.dst);
+    for (const GrooveNode& n : grooveNodes(g)) CHECK(r.fwd(c + n.src) == c + n.dst);
   }
   CHECK(r.fwd(start + 3 * bar + P / 2) == start + 3 * bar + P / 2);  // past the region
   CHECK(r.fwd(start - P / 2) == start - P / 2);                       // before it (4/4 bars untouched)

@@ -640,7 +640,7 @@ NoteClip cloneNoteClip(const NoteClip& c, IdSource& ids);
 // (the end to the nearest whole period, at least one) and replaces what it covers — a region of the same target that
 // it partly covers keeps its WHOLE cycles outside the new range, in their phase (a cycle the new range cuts is dropped:
 // identity there), one it covers entirely goes. Other targets' regions are untouched. One SetGrooveRegions. Errors: a
-// groove with period < 2 or no nodes, start < 0, a target that is not a track of the project.
+// groove with period < 2 or fewer than 2 divisions, start < 0, a target that is not a track of the project.
 EditResult addGrooveRegion(const Project& p, GrooveRegion region);
 // Removes `target`'s region starting at `start` (target invalid: the song's). NotFound when there is none.
 EditResult deleteGrooveRegion(const Project& p, TrackId target, Ticks start);

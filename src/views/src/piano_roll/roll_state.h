@@ -474,11 +474,11 @@ public:
   std::optional<GroovePeriod> groovePeriodChoice() const noexcept;
   // Divisions of the shown groove (nodes + 1); the draft's follow the roll's grid until set.
   int64_t grooveDivisions() const noexcept;
-  // The swing the shown groove's first off-beat has (grooveSwing's s; 0 when it has none).
+  // The shown groove's swing as the headers show it (the arp's percent: groove::swingPercentOf).
   double grooveSwingShown() const noexcept;
   // Header edits. Without a stored section, period and divisions change the draft only (nothing to undo); with one
   // they rescale / resample it (one undo step each; a new period keeps the section's start and its length in whole
-  // periods). Swing (from straight: grooveSwing(grooveReset(g), s)) and amount
+  // periods). Swing (GM.1: the groove's swing param; hand offsets stay) and amount
   // store the groove.
   void setGroovePeriod(GroovePeriod p);
   void setGrooveDivisions(int64_t n);

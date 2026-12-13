@@ -284,9 +284,8 @@ Vec2 ClipView::grooveNodePos(Ticks cycleStart, int node) const {
   if (!s.grooveView || !s.grooveView->visible()) return {-1.0f, -1.0f};
   s.syncGrooveEditor(tree() ? tree()->scale() : 1.0f);
   const doc::Groove& g = s.grooveEditor.groove();
-  if (g.period < 2 || node < 0 || static_cast<size_t>(node) >= g.nodes.size()) return {-1.0f, -1.0f};
-  const double phase = static_cast<double>(g.nodes[static_cast<size_t>(node)].src) / static_cast<double>(g.period);
-  return {s.grooveEditor.nodeX(cycleStart, node), s.grooveEditor.phaseY(phase, s.grooveView->rect())};
+  if (g.period < 2 || node < 0 || static_cast<size_t>(node) >= s.grooveEditor.nodes().size()) return {-1.0f, -1.0f};
+  return {s.grooveEditor.nodeX(cycleStart, node), s.grooveEditor.phaseY(s.grooveEditor.nodePhase(node), s.grooveView->rect())};
 }
 roll::RowLayout ClipView::scaleLayout() const noexcept { return state_->scaleLayout(); }
 void ClipView::setScaleLayout(roll::RowLayout layout) { state_->setScaleLayout(layout); }

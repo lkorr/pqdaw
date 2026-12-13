@@ -25,7 +25,7 @@ namespace pq::views::roll {
 using namespace pq::ui;
 
 namespace {
-constexpr int64_t kMaxGrooveDivisions = 64;
+constexpr int64_t kMaxGrooveDivisions = doc::kMaxGrooveDivisions;
 }  // namespace
 
 // --- the track's groove under the clip ---------------------------------------------------------------------------
@@ -46,7 +46,7 @@ doc::ops::EditResult RollState::grooveEdit(const doc::Groove& groove, std::strin
   const doc::GrooveRegion* cur = grooveSection();
   const doc::TrackId track = ref_.track;
   const std::span<const doc::TrackId> self(&track, 1);
-  if (g.period < 2 || g.nodes.empty()) {  // one division: nothing to warp — the section goes
+  if (g.period < 2 || g.divisions < 2) {  // one division: nothing to warp — the section goes
     doc::ops::Edit e;
     e.command = doc::Batch{std::move(label), {}};
     if (cur) {
@@ -83,8 +83,8 @@ Ticks RollState::groovePeriodTicks(GroovePeriod p) const noexcept {
 }
 
 int64_t RollState::grooveDivisions() const noexcept {
-  if (grooveGesture_ && grooveGesture_->shown) return static_cast<int64_t>(grooveGesture_->shown->nodes.size()) + 1;
-  if (const doc::GrooveRegion* s = grooveSection()) return static_cast<int64_t>(s->groove.nodes.size()) + 1;
+  if (grooveGesture_ && grooveGesture_->shown) return grooveGesture_->shown->divisions;
+  if (const doc::GrooveRegion* s = grooveSection()) return s->groove.divisions;
   if (grooveDraftDivisions_ > 0) return grooveDraftDivisions_;
   // The draft follows the roll's grid: as many cells as the period holds (at least two: one node to drag).
   const Ticks period = groovePeriodTicks(grooveDraftPeriod_);
@@ -107,7 +107,7 @@ std::optional<RollState::GroovePeriod> RollState::groovePeriodChoice() const noe
   return std::nullopt;
 }
 
-double RollState::grooveSwingShown() const noexcept { return groove::swingOf(grooveShown()); }
+double RollState::grooveSwingShown() const noexcept { return groove::swingPercentOf(grooveShown()); }
 
 void RollState::setGroovePeriod(GroovePeriod p) {
   grooveDraftPeriod_ = p;
@@ -117,17 +117,11 @@ void RollState::setGroovePeriod(GroovePeriod p) {
     if (laneHeaderView) laneHeaderView->refresh();
     return;
   }
-  // The same shape over the new period: every node scaled (rounded; normalised).
+  // The same controls over the new period (hand offsets scaled).
   const doc::Groove old = cur->groove;
   const Ticks np = groovePeriodTicks(p);
   if (np == old.period) return;
-  doc::Groove g;
-  g.period = np;
-  g.amount = old.amount;
-  const double k = static_cast<double>(np) / static_cast<double>(old.period);
-  for (const doc::GrooveNode& n : old.nodes)
-    g.nodes.push_back({static_cast<Ticks>(std::llround(static_cast<double>(n.src) * k)), static_cast<Ticks>(std::llround(static_cast<double>(n.dst) * k))});
-  (void)setGroove(g, "Groove Period");
+  (void)setGroove(doc::grooveSetPeriod(old, np), "Groove Period");
 }
 
 void RollState::setGrooveDivisions(int64_t n) {
@@ -140,7 +134,7 @@ void RollState::setGrooveDivisions(int64_t n) {
     return;
   }
   const doc::Groove old = cur->groove;
-  (void)setGroove(doc::grooveResample(old, n), "Groove Divisions");
+  (void)setGroove(doc::grooveSetDivisions(old, n), "Groove Divisions");
 }
 
 const doc::Groove& RollState::grooveGestureBase() const noexcept {
@@ -226,7 +220,7 @@ bool RollState::resetGroove() {
   if (!cur) return false;
   if (grooveGesture_) endGrooveGesture(false);
   // The section goes (the track is straight there again); the draft keeps its period and divisions.
-  const int64_t divisions = static_cast<int64_t>(cur->groove.nodes.size()) + 1;
+  const int64_t divisions = cur->groove.divisions;
   const std::optional<GroovePeriod> period = groovePeriodChoice();
   doc::Groove none;
   none.period = cur->groove.period;
@@ -351,7 +345,7 @@ LaneHeaderWidget::LaneHeaderWidget(RollState& s) : Widget("lane-header"), s_(s) 
   };
   divisions_->onChange = [this](double v) {
     const int64_t n = std::clamp<int64_t>(std::lround(v), 1, kMaxGrooveDivisions);
-    if (s_.grooveGestureOpen()) s_.previewGroove(doc::grooveResample(s_.grooveGestureBase(), n));
+    if (s_.grooveGestureOpen()) s_.previewGroove(doc::grooveSetDivisions(s_.grooveGestureBase(), n));
     else s_.setGrooveDivisions(n);
   };
   divisions_->onGestureEnd = [this] { s_.endGrooveGesture(true); };
@@ -397,11 +391,11 @@ LaneHeaderWidget::LaneHeaderWidget(RollState& s) : Widget("lane-header"), s_(s) 
   swing_ = &r2.add<Fader>("swing", ss, Fader::Orientation::Horizontal);
   swing_->setWidth(Length::flex(1));
   swing_->setInfo("Swing", "Moves every off-beat node toward the next step (left: toward the previous one), from straight. "
-                           "33 % on eighths is a triplet feel. It replaces the nodes' positions.");
+                           "As the arpeggiator's Groove: 100 % is half a step late, 67 % on eighths a triplet feel. Hand-moved nodes keep their offsets.");
   swing_->onGestureBegin = [this] { s_.beginGrooveGesture("Swing"); };
   swing_->onChange = [this](double v) {
     if (!s_.grooveGestureOpen()) s_.beginGrooveGesture("Swing");
-    s_.previewGroove(doc::grooveSwing(doc::grooveReset(s_.grooveGestureBase()), std::clamp(v, -100.0, 100.0) / 100.0));
+    s_.previewGroove(groove::withSwingPercent(s_.grooveGestureBase(), v));
     char buf[32];
     std::snprintf(buf, sizeof buf, "Swing %+.0f %%", v);
     s_.ctx.setStatus(buf);
@@ -442,7 +436,7 @@ void LaneHeaderWidget::refresh() {
     if (!divisions_->inGesture()) divisions_->setValue(static_cast<double>(s_.grooveDivisions()));
     const doc::Groove g = s_.grooveShown();
     if (!amount_->inGesture()) amount_->setValue(static_cast<double>(g.amount) * 100.0);
-    if (!swing_->inGesture()) swing_->setValue(std::round(s_.grooveSwingShown() * 100.0));
+    if (!swing_->inGesture()) swing_->setValue(std::round(s_.grooveSwingShown()));
     showSwing(swing_->value());
     reset_->setEnabled(s_.grooveStored());
   }

@@ -416,22 +416,39 @@ private:
     w_.endObject();
   }
 
-  // GR.2: {"period", "nodes": [{"src", "dst"}, …], "amount"? (written when not 1)}.
+  // GR.2 / GM.1: {"period", "divisions", "mos"? {"nL", "nS", "rotation"}, "hardness"?, "swing"?, "offsets"? [ticks],
+  // "amount"?} — the optional members written when not their default (no MOS, 0, 0, none, 1).
   void groove(const PathSeg& at, const Groove& g) {
     w_.beginObject(false);
     w_.key("period");
     w_.integer(g.period);
-    w_.key("nodes");
-    w_.beginArray(false);
-    for (const GrooveNode& n : g.nodes) {
+    w_.key("divisions");
+    w_.integer(g.divisions);
+    if (g.mos.on()) {
+      w_.key("mos");
       w_.beginObject(false);
-      w_.key("src");
-      w_.integer(n.src);
-      w_.key("dst");
-      w_.integer(n.dst);
+      w_.key("nL");
+      w_.integer(g.mos.nL);
+      w_.key("nS");
+      w_.integer(g.mos.nS);
+      w_.key("rotation");
+      w_.integer(g.mos.rotation);
       w_.endObject();
     }
-    w_.endArray();
+    if (g.hardness != 0.0f) {
+      w_.key("hardness");
+      w_.number(PathSeg(&at, "hardness"), g.hardness);
+    }
+    if (g.swing != 0.0f) {
+      w_.key("swing");
+      w_.number(PathSeg(&at, "swing"), g.swing);
+    }
+    if (!g.offsets.empty()) {
+      w_.key("offsets");
+      w_.beginArray(false);
+      for (const Ticks o : g.offsets) w_.integer(o);
+      w_.endArray();
+    }
     if (g.amount != 1.0f) {
       w_.key("amount");
       w_.number(PathSeg(&at, "amount"), g.amount);
@@ -2251,31 +2268,34 @@ private:
     return t;
   }
 
-  // GR.2: a groove (writer's groove()); refused unless normalised (what the commands store).
+  // GR.2 / GM.1: a groove (writer's groove()); refused unless normalised (what the commands store).
   Groove groove(const PathSeg& at) {
-    static constexpr std::string_view K[] = {"period", "nodes", "amount"};
+    static constexpr std::string_view K[] = {"period", "divisions", "mos", "hardness", "swing", "offsets", "amount"};
     Groove g;
     Members m(r_, at, K);
     for (int k; (k = m.next()) >= 0;) {
       const PathSeg f(&at, K[static_cast<size_t>(k)]);
       if (k == 0) g.period = r_.readInt(f);
-      if (k == 2) g.amount = r_.readFloat(f);
-      if (k == 1) {
-        r_.beginArray(f);
-        for (size_t i = 0; r_.nextElement(f); ++i) {
-          const PathSeg el(&f, i);
-          static constexpr std::string_view N[] = {"src", "dst"};
-          GrooveNode n;
-          Members nm(r_, el, N);
-          for (int q; (q = nm.next()) >= 0;) {
-            const PathSeg h(&el, N[static_cast<size_t>(q)]);
-            if (q == 0) n.src = r_.readInt(h);
-            if (q == 1) n.dst = r_.readInt(h);
-          }
-          nm.require({0, 1});
-          g.nodes.push_back(n);
+      if (k == 1) g.divisions = static_cast<int32_t>(std::clamp<int64_t>(r_.readInt(f), INT32_MIN, INT32_MAX));
+      if (k == 2) {
+        static constexpr std::string_view N[] = {"nL", "nS", "rotation"};
+        Members nm(r_, f, N);
+        for (int q; (q = nm.next()) >= 0;) {
+          const PathSeg h(&f, N[static_cast<size_t>(q)]);
+          const auto v = static_cast<int32_t>(std::clamp<int64_t>(r_.readInt(h), INT32_MIN, INT32_MAX));
+          if (q == 0) g.mos.nL = v;
+          if (q == 1) g.mos.nS = v;
+          if (q == 2) g.mos.rotation = v;
         }
+        nm.require({0, 1});
       }
+      if (k == 3) g.hardness = r_.readFloat(f);
+      if (k == 4) g.swing = r_.readFloat(f);
+      if (k == 5) {
+        r_.beginArray(f);
+        for (size_t i = 0; r_.nextElement(f); ++i) g.offsets.push_back(r_.readInt(PathSeg(&f, i)));
+      }
+      if (k == 6) g.amount = r_.readFloat(f);
     }
     m.require({0, 1});
     checkAt(at, m.start(), grooveIsNormal(g) ? Status(Ok{}) : Status(detail::invalid("groove is not normalised")));

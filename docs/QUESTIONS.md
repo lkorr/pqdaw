@@ -5006,3 +5006,19 @@ Context: GR.14 (plan GR "GR.14") leaves small view choices open; all are view ru
 5. The roll's Groove lane header is 70 px wide: no room for a third item beside the fader, so its "Swing" label itself
    reads the number while there is swing ("Swing" at 0). The strip shows label, fader and number.
 6. Note previews as played: moving-pitch notes (bends / curves) are still drawn at written positions.
+
+## Q?-GM.1-a · groove as generator + offsets: the choices made
+Context: GM.1 (docs/plans/DR.md "GM"): `Groove` stores divisions / MOS / hardness / swing / hand offsets, nodes are derived.
+1. Swing number. The arp's Groove g moves odd steps g · L / 2 late; the groove's stored swing s is the old
+   `grooveSwing` s (fraction of the way to the next even step), so g = 2 s. Options: (a) show s · 100 (33 % = triplet,
+   as GR.8 did); (b) show the arp's number (67 % = triplet, 100 % = dotted). Choice: (b), as asked ("like the
+   arpeggiator"): `grooveSwingPercent(s) = 200 s`, faders ± 100 % (s in ± 0.5); the model still accepts s in ± 1.
+2. Picking a MOS while the hardness is 0 would change nothing audible: the pick starts at L:s = 2:1 (h = 1/3).
+   Switching between MOSes keeps the hardness. No MOS: hardness is stored as 0.
+3. Hand offsets are measured from the generated node as it plays (after the ≥ 1 tick clamp) and are kept verbatim
+   through hardness / swing / rotation / period changes (period: scaled); the final nodes are clamped again, so an
+   offset can be partly eaten at an extreme hardness and comes back when the hardness does.
+4. Divisions are capped at 64 (= the figure's capacity), was 64 in the editors already.
+5. `GrooveFigure::dst` is the full groove (amount not applied; the note stage plays through the track warp, which
+   applies it). A swing-only groove has one class (cls 0); L / s classes exist only with a MOS.
+6. A section needs ≥ 2 divisions; a straight one (no warp) is valid and storable — it declares the track's grid (GM.2).

@@ -401,10 +401,8 @@ Vec2 ArrangementView::grooveNodePos(Ticks cycleStart, int node) const {
   if (!groove_->region()) return {};
   groove_->syncEditor(tree() ? tree()->scale() : 1.0f);
   const groove::GrooveEditor& ed = groove_->editor;
-  const doc::Groove& g = ed.groove();
-  if (node < 0 || static_cast<size_t>(node) >= g.nodes.size() || g.period <= 0) return {};
-  const double phase = static_cast<double>(g.nodes[static_cast<size_t>(node)].src) / static_cast<double>(g.period);
-  return {ed.nodeX(cycleStart, node), ed.phaseY(phase, grooveLane_->rect())};
+  if (node < 0 || static_cast<size_t>(node) >= ed.nodes().size() || ed.groove().period <= 0) return {};
+  return {ed.nodeX(cycleStart, node), ed.phaseY(ed.nodePhase(node), grooveLane_->rect())};
 }
 
 bool ArrangementView::rulerEditing() const noexcept { return ruler_ != nullptr && ruler_->editing(); }

@@ -195,8 +195,7 @@ TEST_CASE("GR.13 oracle: audio clips under a groove render bit-identically on th
     for (const doc::TrackId t : proj->tracks) {  // every track's own groove
       doc::GrooveRegion r;
       r.range = {0, 16 * kPpq};
-      r.groove.period = kPpq;
-      r.groove.nodes = {{kPpq / 2, kPpq * 2 / 3}};
+      r.groove = doc::grooveSwing(doc::grooveDivide(kPpq, 2), 1.0 / 3.0);  // kPpq / 2 plays at 2 kPpq / 3
       r.target = t;
       auto e = doc::ops::addGrooveRegion(*proj->store.current(), r);
       REQUIRE(e.ok());

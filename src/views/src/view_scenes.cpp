@@ -239,7 +239,7 @@ Status setupGrooveScene(Shell& shell, bool strip) {
   pointer(ui::PointerType::Up, to);
   size_t stored = 0;
   for (const doc::GrooveRegion& r : ctx.doc()->timeline->grooveRegions)
-    if ((r.target == drums || r.target == bass) && r.range.start == bar && r.groove.nodes.size() == 1 && r.groove.nodes[0].dst != r.groove.nodes[0].src)
+    if ((r.target == drums || r.target == bass) && r.range.start == bar && r.groove.divisions == 2 && !doc::grooveIsStraight(r.groove))
       ++stored;
   if (stored != 2) return Error{ErrorCode::Unknown, "arrangement-groove: the row drag stored no sections", {}};
   tree.layoutNow();
@@ -1453,7 +1453,7 @@ Status setupPianoRollGroove(Shell& shell) {
   if (!runEdit(store, doc::ops::addNotes(*store.current(), store.ids(), sc->clip, notes)))
     return Error{ErrorCode::Unknown, "pianoroll-groove: addNotes", {}};
   doc::Groove g = doc::grooveSwing(doc::grooveDivide(kTicksPerWhole, 8), 1.0 / 3.0);
-  g.nodes[3].dst += kPpq / 8;  // beat 3, a 32nd late
+  g = doc::grooveSetNode(g, 3, doc::grooveNodes(g)[3].dst + kPpq / 8);  // beat 3, a 32nd late (a hand offset)
   g.amount = 0.8f;
   doc::GrooveRegion section;  // GR.12: the clip track's groove over the clip's two bars
   section.range = {0, 2 * kTicksPerWhole};

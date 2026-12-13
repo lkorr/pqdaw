@@ -56,8 +56,8 @@ struct GrooveRoll : Roll {
   // Swung eighths: the off-beat on the triplet (2/3 of the beat).
   void swungEighths() {
     setGroove(doc::grooveSwing(doc::grooveDivide(kQ, 2), 1.0 / 3.0));
-    REQUIRE(groove().nodes.size() == 1);
-    REQUIRE(groove().nodes[0].dst == 2 * kQ / 3);
+    REQUIRE(doc::grooveNodes(groove()).size() == 1);
+    REQUIRE(doc::grooveNodes(groove())[0].dst == 2 * kQ / 3);
   }
 };
 
@@ -123,9 +123,9 @@ TEST_CASE("groove lane: a node drag edits the pattern in one undo step (snap, Sh
   CHECK(r.section()->range == TickRange{0, 4 * kTicksPerWhole});
   CHECK(r.section()->warpsAutomation);
   REQUIRE(r.groove().period == kQ);
-  REQUIRE(r.groove().nodes.size() == 1);
-  CHECK(r.groove().nodes[0].src == kQ / 2);
-  CHECK(r.groove().nodes[0].dst == 2 * kQ / 3);
+  REQUIRE(doc::grooveNodes(r.groove()).size() == 1);
+  CHECK(doc::grooveNodes(r.groove())[0].src == kQ / 2);
+  CHECK(doc::grooveNodes(r.groove())[0].dst == 2 * kQ / 3);
   CHECK(r.history() == h0 + 1);
   // The notes above are drawn as played now: the written off-beat at 2/3 of the beat.
   CHECK(r.view->xOfTick(0.5 * kQ) == doctest::Approx(r.view->xOfTick(0.0) + 2.0f / 3.0f * kBeat).epsilon(1e-4));
@@ -136,8 +136,8 @@ TEST_CASE("groove lane: a node drag edits the pattern in one undo step (snap, Sh
   const float target = r.view->xOfTick(3.0 * kQ) + 0.58f * kBeat;
   r.d.drag(n3, {target, n3.y}, 6, mod::kShift);
   r.d.step();
-  REQUIRE(r.groove().nodes.size() == 1);
-  const Ticks free = r.groove().nodes[0].dst;
+  REQUIRE(doc::grooveNodes(r.groove()).size() == 1);
+  const Ticks free = doc::grooveNodes(r.groove())[0].dst;
   CHECK(std::abs(static_cast<double>(free) - 0.58 * static_cast<double>(kQ)) < 0.01 * static_cast<double>(kQ));
   for (const double f : {0.5, 2.0 / 3.0, 0.6, 5.0 / 8.0, 7.0 / 12.0}) CHECK(free != static_cast<Ticks>(std::llround(f * static_cast<double>(kQ))));
   CHECK(r.history() == h0 + 2);
@@ -146,7 +146,7 @@ TEST_CASE("groove lane: a node drag edits the pattern in one undo step (snap, Sh
   const Vec2 n1 = r.view->grooveNodePos(kQ, 0);
   r.d.drag(n1, {r.view->xOfTick(2.6 * kQ), n1.y}, 6, mod::kShift);
   r.d.step();
-  CHECK(r.groove().nodes[0].dst == kQ - 1);
+  CHECK(doc::grooveNodes(r.groove())[0].dst == kQ - 1);
   CHECK(r.history() == h0 + 3);
 
   // Esc during a drag: the document as at the press, no history.
@@ -186,17 +186,17 @@ TEST_CASE("groove lane: the swing fader swings the off-beats (one undo step)") {
   r.d.drag(from, {from.x + 0.3f * static_cast<float>(track.w), from.y}, 6);
   r.d.step();
   REQUIRE(r.groove().period == kQ);
-  REQUIRE(r.groove().nodes.size() == 1);
-  CHECK(r.groove().nodes[0].src == kQ / 2);
-  CHECK(r.groove().nodes[0].dst > kQ / 2);  // later: swung
+  REQUIRE(doc::grooveNodes(r.groove()).size() == 1);
+  CHECK(doc::grooveNodes(r.groove())[0].src == kQ / 2);
+  CHECK(doc::grooveNodes(r.groove())[0].dst > kQ / 2);  // later: swung
   CHECK(swing->value() > 0.0);
   // GR.14: the label beside the fader reads the swing as a number.
   auto* number = dynamic_cast<Label*>(r.d.find(path("lane-header/groove/swing-label")));
   REQUIRE(number != nullptr);
   CHECK(number->text() == std::to_string(std::lround(swing->value())) + "%");
   // The node sits where grooveSwing puts it from straight.
-  const doc::Groove want = doc::grooveSwing(doc::grooveDivide(kQ, 2), swing->value() / 100.0);
-  CHECK(r.groove().nodes[0].dst == want.nodes[0].dst);
+  const doc::Groove want = doc::grooveSwing(doc::grooveDivide(kQ, 2), doc::grooveSwingOfPercent(swing->value()));
+  CHECK(doc::grooveNodes(r.groove())[0].dst == doc::grooveNodes(want)[0].dst);
   CHECK(r.history() == h0 + 1);
   CHECK(r.view->xOfTick(0.5 * kQ) > r.view->xOfTick(0.0) + 0.5f * kBeat + 1.0f);
 }
@@ -235,7 +235,7 @@ TEST_CASE("groove lane: Reset deletes the track's section (straight again, the n
   REQUIRE(r.ctx.store().undo());
   r.d.step();
   REQUIRE(r.section() != nullptr);
-  CHECK(r.groove().nodes[0].dst == 2 * kQ / 3);
+  CHECK(doc::grooveNodes(r.groove())[0].dst == 2 * kQ / 3);
 }
 
 TEST_CASE("groove lane: a note dragged under the track's groove lands on the written grid; untouched notes keep their ticks") {
@@ -263,7 +263,7 @@ TEST_CASE("groove lane: a note dragged under the track's groove lands on the wri
   r.d.drag(from2, {from2.x + (r.view->xOfTick(1.5 * kQ) - r.view->xOfTick(0.5 * kQ)) - 3.0f, from2.y}, 6);
   r.d.step();
   CHECK(r.note(ids[0]).start == 3 * kQ / 2);
-  CHECK(r.groove().nodes.size() == 1);  // the groove untouched
+  CHECK(doc::grooveNodes(r.groove()).size() == 1);  // the groove untouched
 }
 
 TEST_CASE("groove lane: a section that starts elsewhere on the clip's track is drawn as played and edited in place") {
@@ -303,7 +303,7 @@ TEST_CASE("groove lane: a section that starts elsewhere on the clip's track is d
   r.d.step();
   REQUIRE(r.sections().size() == 1);
   CHECK(r.section()->range == TickRange{kTicksPerWhole, 2 * kTicksPerWhole});
-  CHECK(std::abs(static_cast<double>(r.groove().nodes.at(0).dst) - 0.25 * static_cast<double>(kQ)) < 0.02 * static_cast<double>(kQ));
+  CHECK(std::abs(static_cast<double>(doc::grooveNodes(r.groove()).at(0).dst) - 0.25 * static_cast<double>(kQ)) < 0.02 * static_cast<double>(kQ));
   CHECK(r.history() == h0 + 1);
   CHECK(r.view->playedOf(0.5 * kQ) == doctest::Approx(0.5 * kQ));  // the first bar still straight
   // A bar-long period: the same start, one whole bar (the same length in whole periods).
