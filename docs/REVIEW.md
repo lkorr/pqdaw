@@ -3937,3 +3937,20 @@ Per display (how it was drawn → what was wrong → what changed):
 - To look at: the chip keeps saying "3L 5s" left of centre where it sounds like 5L 3s; the roll's hardness slider is
   only ~48 px of travel (3:1 and 4:1 are 2 px apart: wheel / Shift there); is 2:1 the right starting hardness.
   Choices: `Q?-GM.1-a`, `Q?-GM.2-a`.
+## DR.1 · Drum Sampler (2026-12-12) 👁
+- **Where**: browser / node menu / Device view "+" → Instruments → **Drum Sampler** (on a MIDI track it takes the notes).
+  Closed, the block is its face; opened, it is 16 parallel chains "Pad 1 … 16" (a rack inside the group), each
+  `Sampler → Mixer`, rewirable like any chain.
+- **Face** (goldens `tests/views/golden/drum-sampler-face-empty.png`, `drum-sampler-face-kit.png`, + `-2x`): the 4 × 4
+  pad grid (pad 1 bottom left, C1 up: each pad shows its name, role, key; loaded pads are filled, the selected one
+  outlined), under it the selected pad's **Role** pill (radial menu), **Choke** group (a number, 0 = none), its Sampler's
+  closed face (waveform, Transpose · Filter · Volume) and the chain's **Volume / Pan**.
+- **To try**: drop an audio file on a pad (it lights while you hover; the pad takes the file's name and — "kick", "bd",
+  "snare", "hat", "open", "tom", "ride", "crash", "clap" … — its role; "Open Hat" and "Hat" land in choke group 1). Drop
+  several files at once: they fill the pads from that one on. Click a pad: it plays (higher on the pad = louder). Draw
+  notes on C1 … D#2 in the roll: each key is one pad, the sample at its own pitch, velocity → level.
+- **To look at**: pad label contrast and size at zoom 1; whether the selected pad's controls under the grid read as
+  belonging to it; the Sampler oval's chevron does nothing here (its settings open on the pad's own Sampler: open the
+  Drum Sampler, then the pad) — should the face instead grow the full Sampler panel under the grid?
+- **Not checked live** (no app run): tests drive the real window dispatch (pad click, role menu, file drop) and render the
+  goldens. CPU and the open question about a native pad engine: `Q?-DR.1-a`, bench/RESULTS.md "DR.1".

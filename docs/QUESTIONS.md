@@ -5058,3 +5058,18 @@ in the phrase layer these needed a decision (each is one constant or one line in
 5. The kernel emits events for roles the kit lacks, as lattice does (the kit shape decides only: Ride keeper, foot hat,
    crash / anticipation, tom count); DR.3 drops events without a pad.
 Choice: as described (the plan's wording where it has one, lattice's defaults elsewhere). All reversible.
+
+## Q?-DR.1-a · Drum Sampler: a playing kit costs pads × voices; a native pad engine?
+Context: DR.1 builds the Drum Sampler as the plan says (a group preset whose inside is a rack of 16 chains, each a
+one-shot `meta:sampler` gated by `voice.key == Pad Key`). Idle it costs nothing (the unit sleeps: 0.02 % of a core,
+the empty track's floor). Playing, the voice engine is the track's, so EVERY sounding voice runs ALL 16 pads' Samplers
+(15 of them gated off, silent and done, but still called): bench/RESULTS.md "DR.1", ship — a busy bar (28 notes over 6
+pads) is ≈ 2 % of a core with 16 pads, ≈ 0.8 % cut down to 6 pads, ≈ 0.2 % on one Sampler. The unit awake without a
+voice (the 16 chain mixers) is ≈ 0.25 %.
+Options: (a) keep it: 2 % of one core for a full kit under a busy pattern, nothing at rest; (b) a general engine
+mechanism — a voice lane skips a member whose gate input is constant 0 for the block and whose state is done (helps
+every keyed rack, no drum-specific code; needs a per-member "idle" proof in the image, a JIT change); (c) a native
+multi-pad sampler (one meta engine, 16 sample slots, the key picks the slot: ≈ the one-Sampler row), which leaves the
+one-hierarchy design (pads would no longer be chains that can be rewired).
+Choice: (a), as the plan orders (numbers + a question, no native engine invented). (b) is the reversible next step if
+2 % is too much; say so and it becomes a task.

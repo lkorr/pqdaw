@@ -329,6 +329,19 @@ TEST_CASE("drum sampler face (DR.1, real dispatch): a click on a pad selects it 
   u.d.step();
   REQUIRE(u.port.calls.size() == 2);
   CHECK(u.port.calls[1].call == FakeTransport::Call::ReleaseAuditions);
+  // The embedded Sampler face follows: its knobs are pad 6's engine's now (pad 1's before).
+  {
+    panel::GroupPanelFace& f = u.face();
+    const int32_t e = f.indexOf(u.embed);
+    REQUIRE(e >= 0);
+    bool six = false, one = false;
+    f.element(static_cast<size_t>(e)).visitControls([&](const doc::Binding& b, const Rect&) {
+      six = six || b.device == kit.pads[5].engine;
+      one = one || b.device == kit.pads[0].engine;
+    });
+    CHECK(six);
+    CHECK_FALSE(one);
+  }
   CHECK(u.shown(u.elementFor(kit.pads[5].volume, "knob")));
   CHECK(u.shown(u.elementFor(kit.pads[5].pan, "knob")));
   CHECK(u.shown(u.elementFor(kit.pads[5].chain, "number")));

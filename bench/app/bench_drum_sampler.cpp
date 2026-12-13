@@ -14,6 +14,7 @@
 //   drums/empty track             a MIDI track without an instrument (the floor: the mixer path)
 // The rows are ns per block; "% of a core" = ns / 1 333 333 (one block period).
 // Release / ship build. Usage: pq_bench_drum_sampler [runner options]
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -181,6 +182,7 @@ struct Rig {
     link = std::move(made.value());
     must(link->waitForSamples(30.0), "samples not resident");
     link->flush();
+    link->setLoop(views::TransportLoop{0, 4 * kPpq, true});  // the transport's loop is the link's, not the document's
     link->play(0);
     for (int i = 0; i < 200000; ++i) {
       const app::JitStats js = link->jitStats();
@@ -189,6 +191,16 @@ struct Rig {
     }
     link->collect();
     for (int i = 0; i < 3000; ++i) block();  // two bars: the voices of a looping bar in steady state
+    // A row that should play must play (and a silent one be silent): one bar's peak.
+    float peak = 0.0f;
+    for (int i = 0; i < 1500; ++i) {
+      block();
+      for (uint32_t f = 0; f < kBlock; ++f) peak = std::max(peak, std::max(std::fabs(l[f]), std::fabs(r[f])));
+    }
+    const std::string err = link->lastError();
+    must(err.empty(), err.c_str());
+    const bool sounds = notes && kind != Kind::Empty;
+    must(sounds ? peak > 1e-3f : peak == 0.0f, sounds ? "the pattern row is silent" : "an idle row makes sound");
   }
   void block() {
     float* ch[2] = {l.data(), r.data()};
@@ -208,8 +220,7 @@ void row(pq::bench::Runner& runner, const char* name, Kind kind, bool notes, boo
           pq::bench::doNotOptimize(rig.l[0]);
         },
         kBar, "ns/block");
-    std::printf("  %s: %.3f %% of a core (median)
-", name, 100.0 * s.medianNs / (1e9 * kBlock / kRate));
+    std::printf("  %s: %.3f %% of a core (median)\n", name, 100.0 * s.medianNs / (1e9 * kBlock / kRate));
   });
 }
 
