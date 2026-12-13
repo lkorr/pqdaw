@@ -1,7 +1,7 @@
 // GR.7 / GR.12 (docs/plans/GR.md "GR.7", "Round 3"): the piano roll's Groove lane — the clip TRACK's groove under the
 // clip in RollState (the section edited, the shown groove, the draft, the header's edits, the groove gesture), the lane
-// header (Velocity / Chance / Groove selector and the groove's controls) and the Groove lane widget over the shared
-// editor (views/common/groove_editor.h).
+// header (Velocity / Chance / Groove selector, the period and GM.2's shared groove controls,
+// views/common/groove_controls.h) and the Groove lane widget over the shared editor (views/common/groove_editor.h).
 //
 // The roll draws its content as played through the track's groove (RollState::displayFwd, roll_state.cpp); this file
 // is only what edits it: one section of the track's groove lane (doc::GrooveRegion), through the ops the arrangement's
@@ -17,6 +17,7 @@
 #include "pq/document/commands.h"
 #include "pq/document/groove.h"
 #include "pq/ui/theme.h"
+#include "../common/groove_controls.h"
 #include "roll_playhead.h"
 #include "roll_widgets.h"
 
@@ -25,7 +26,7 @@ namespace pq::views::roll {
 using namespace pq::ui;
 
 namespace {
-constexpr int64_t kMaxGrooveDivisions = 64;
+constexpr int64_t kMaxGrooveDivisions = doc::kMaxGrooveDivisions;
 }  // namespace
 
 // --- the track's groove under the clip ---------------------------------------------------------------------------
@@ -46,7 +47,7 @@ doc::ops::EditResult RollState::grooveEdit(const doc::Groove& groove, std::strin
   const doc::GrooveRegion* cur = grooveSection();
   const doc::TrackId track = ref_.track;
   const std::span<const doc::TrackId> self(&track, 1);
-  if (g.period < 2 || g.nodes.empty()) {  // one division: nothing to warp — the section goes
+  if (g.period < 2 || g.divisions < 2) {  // one division: nothing to warp — the section goes
     doc::ops::Edit e;
     e.command = doc::Batch{std::move(label), {}};
     if (cur) {
@@ -83,8 +84,8 @@ Ticks RollState::groovePeriodTicks(GroovePeriod p) const noexcept {
 }
 
 int64_t RollState::grooveDivisions() const noexcept {
-  if (grooveGesture_ && grooveGesture_->shown) return static_cast<int64_t>(grooveGesture_->shown->nodes.size()) + 1;
-  if (const doc::GrooveRegion* s = grooveSection()) return static_cast<int64_t>(s->groove.nodes.size()) + 1;
+  if (grooveGesture_ && grooveGesture_->shown) return grooveGesture_->shown->divisions;
+  if (const doc::GrooveRegion* s = grooveSection()) return s->groove.divisions;
   if (grooveDraftDivisions_ > 0) return grooveDraftDivisions_;
   // The draft follows the roll's grid: as many cells as the period holds (at least two: one node to drag).
   const Ticks period = groovePeriodTicks(grooveDraftPeriod_);
@@ -107,7 +108,7 @@ std::optional<RollState::GroovePeriod> RollState::groovePeriodChoice() const noe
   return std::nullopt;
 }
 
-double RollState::grooveSwingShown() const noexcept { return groove::swingOf(grooveShown()); }
+double RollState::grooveSwingShown() const noexcept { return groove::swingPercentOf(grooveShown()); }
 
 void RollState::setGroovePeriod(GroovePeriod p) {
   grooveDraftPeriod_ = p;
@@ -117,30 +118,11 @@ void RollState::setGroovePeriod(GroovePeriod p) {
     if (laneHeaderView) laneHeaderView->refresh();
     return;
   }
-  // The same shape over the new period: every node scaled (rounded; normalised).
+  // The same controls over the new period (hand offsets scaled).
   const doc::Groove old = cur->groove;
   const Ticks np = groovePeriodTicks(p);
   if (np == old.period) return;
-  doc::Groove g;
-  g.period = np;
-  g.amount = old.amount;
-  const double k = static_cast<double>(np) / static_cast<double>(old.period);
-  for (const doc::GrooveNode& n : old.nodes)
-    g.nodes.push_back({static_cast<Ticks>(std::llround(static_cast<double>(n.src) * k)), static_cast<Ticks>(std::llround(static_cast<double>(n.dst) * k))});
-  (void)setGroove(g, "Groove Period");
-}
-
-void RollState::setGrooveDivisions(int64_t n) {
-  n = std::clamp<int64_t>(n, 1, kMaxGrooveDivisions);
-  grooveDraftDivisions_ = n;
-  const doc::GrooveRegion* cur = grooveSection();
-  if (!cur) {
-    markNotesDirty();
-    if (laneHeaderView) laneHeaderView->refresh();
-    return;
-  }
-  const doc::Groove old = cur->groove;
-  (void)setGroove(doc::grooveResample(old, n), "Groove Divisions");
+  (void)setGroove(doc::grooveSetPeriod(old, np), "Groove Period");
 }
 
 const doc::Groove& RollState::grooveGestureBase() const noexcept {
@@ -172,6 +154,7 @@ void RollState::flushGroove() {
   if (!grooveGesture_ || !grooveGesture_->pending || !clip_) return;
   const doc::Groove g = std::move(*grooveGesture_->pending);
   grooveGesture_->pending.reset();
+  if (!grooveGesture_->open && !grooveSection() && g == grooveGesture_->base) return;  // the draft, untouched: stays one
   const doc::ops::EditResult e = grooveEdit(g, grooveGesture_->label);
   if (!e) {
     ctx.setStatus("Groove: " + e.error().message);
@@ -221,16 +204,16 @@ bool RollState::setGroove(const doc::Groove& g, std::string_view what) {
   return true;
 }
 
-bool RollState::resetGroove() {
+bool RollState::removeGroove() {
   const doc::GrooveRegion* cur = grooveSection();
   if (!cur) return false;
   if (grooveGesture_) endGrooveGesture(false);
   // The section goes (the track is straight there again); the draft keeps its period and divisions.
-  const int64_t divisions = static_cast<int64_t>(cur->groove.nodes.size()) + 1;
+  const int64_t divisions = cur->groove.divisions;
   const std::optional<GroovePeriod> period = groovePeriodChoice();
   doc::Groove none;
   none.period = cur->groove.period;
-  if (!setGroove(none, "Reset Groove")) return false;
+  if (!setGroove(none, "Remove Groove")) return false;
   grooveDraftDivisions_ = divisions;
   if (period) grooveDraftPeriod_ = *period;
   markNotesDirty();
@@ -273,6 +256,22 @@ const char* modeTitle(LaneMode m) noexcept {
 }
 }  // namespace
 
+// The shared controls' host: the roll's groove gesture and its one-step edits.
+struct RollGrooveHost final : groove::ControlsHost {
+  explicit RollGrooveHost(RollState& state) : s(state) {}
+  bool grooveEditable() const override { return s.hasClip(); }
+  doc::Groove grooveShown() const override { return s.grooveShown(); }
+  void grooveBegin(std::string label) override { s.beginGrooveGesture(std::move(label)); }
+  bool grooveGestureOpen() const override { return s.grooveGestureOpen(); }
+  doc::Groove grooveBase() const override { return s.grooveGestureBase(); }
+  void groovePreview(const doc::Groove& g) override { s.previewGroove(g); }
+  void grooveEnd(bool commit) override { s.endGrooveGesture(commit); }
+  void grooveApply(const doc::Groove& g, std::string_view label) override { (void)s.setGroove(g, label); }
+  void grooveStatus(std::string text) override { s.ctx.setStatus(std::move(text)); }
+  void grooveControlsDone() override { s.focusNotes(); }
+  RollState& s;
+};
+
 LaneHeaderWidget::LaneHeaderWidget(RollState& s) : Widget("lane-header"), s_(s) {
   setLayout(LayoutKind::Column);
   setPadding({4, 4, 4, 4});
@@ -295,7 +294,7 @@ LaneHeaderWidget::LaneHeaderWidget(RollState& s) : Widget("lane-header"), s_(s) 
       {"mode-chance", "C", "Chance", "Shows and edits each note's probability of playing instead of its velocity."},
       {"mode-groove", "G", "Groove",
        "Shows and edits the track's groove under this clip: a repeating time warp that moves where the track's notes "
-       "play without moving what is written. Drag a node sideways (snaps to simple fractions of the period, Shift: "
+       "play without moving what is written, and whose divisions are the grid of this track there. Drag a node sideways (snaps to simple fractions of the period, Shift: "
        "free); the notes above follow as they will play. The groove belongs to the track, not the clip."},
   };
   for (int i = 0; i < 3; ++i) {
@@ -322,109 +321,34 @@ LaneHeaderWidget::LaneHeaderWidget(RollState& s) : Widget("lane-header"), s_(s) 
     w.setGap(2);
     return w;
   };
-  period_ = &grooveRows_->add<Dropdown>("period", std::vector<std::string>{"Beat", "Bar", "2 Bars"}, 0);
-  period_->setHeight(Length::fixed(16));
+  // The period, and Remove (the section deleted).
+  Widget& r0 = row();
+  period_ = &r0.add<Dropdown>("period", std::vector<std::string>{"Beat", "Bar", "2 Bars"}, 0);
+  period_->setWidth(Length::flex(1));
   period_->setFocusable(false);
   period_->setInfo("Groove Period", "How long one cycle of the groove is: a beat or a bar of the clip's signature, or "
-                                    "two bars. The pattern repeats every period; changing it keeps the pattern's shape.");
+                                    "two bars. The pattern repeats every period; changing it keeps the controls.");
   period_->onChange = [this](int32_t i) {
     s_.setGroovePeriod(static_cast<RollState::GroovePeriod>(std::clamp(i, 0, 2)));
     s_.focusNotes();
   };
-  Widget& r1 = row();
-  ValueSpec ds;
-  ds.min = 1.0;
-  ds.max = static_cast<double>(kMaxGrooveDivisions);
-  ds.def = 4.0;
-  ds.step = 1.0;
-  ds.keyStep = 1.0;
-  ds.dragPixels = 400.0;
-  ds.decimals = 0;
-  divisions_ = &r1.add<DragBox>("divisions", ds);
-  divisions_->setWidth(Length::flex(1));
-  divisions_->formatter = [](double v) { return "\xC3\xB7" + std::to_string(std::lround(v)); };
-  divisions_->setSpec(ds);
-  divisions_->setInfo("Groove Divisions", "How many equal steps the period has: one node between each two (follows the "
-                                          "roll's grid until a groove is stored). Changing it keeps the shape.");
-  divisions_->onGestureBegin = [this] {
-    if (s_.grooveStored()) s_.beginGrooveGesture("Groove Divisions");
-  };
-  divisions_->onChange = [this](double v) {
-    const int64_t n = std::clamp<int64_t>(std::lround(v), 1, kMaxGrooveDivisions);
-    if (s_.grooveGestureOpen()) s_.previewGroove(doc::grooveResample(s_.grooveGestureBase(), n));
-    else s_.setGrooveDivisions(n);
-  };
-  divisions_->onGestureEnd = [this] { s_.endGrooveGesture(true); };
-  divisions_->onGestureCancel = [this] { s_.endGrooveGesture(false); };
-  ValueSpec as;
-  as.min = 0.0;
-  as.max = 100.0;
-  as.def = 100.0;
-  as.step = 1.0;
-  as.keyStep = 1.0;
-  as.dragPixels = 200.0;
-  as.decimals = 0;
-  as.unit = "%";
-  amount_ = &r1.add<DragBox>("amount", as);
-  amount_->formatter = [](double v) { return std::to_string(std::lround(v)) + "%"; };
-  amount_->setSpec(as);
-  amount_->setWidth(Length::flex(1));
-  amount_->setInfo("Groove Amount", "How much of the groove plays: 100 % as drawn, 0 % straight (the nodes blended "
-                                    "toward straight time).");
-  amount_->onGestureBegin = [this] { s_.beginGrooveGesture("Groove Amount"); };
-  amount_->onChange = [this](double v) {
-    if (!s_.grooveGestureOpen()) s_.beginGrooveGesture("Groove Amount");
-    doc::Groove g = s_.grooveGestureBase();
-    g.amount = static_cast<float>(std::clamp(v, 0.0, 100.0) / 100.0);
-    s_.previewGroove(g);
-  };
-  amount_->onGestureEnd = [this] { s_.endGrooveGesture(true); };
-  amount_->onGestureCancel = [this] { s_.endGrooveGesture(false); };
-  Widget& r2 = row();
-  // GR.14: the swing as a number beside the fader. The lane's header is too narrow for a third item in the row, so
-  // the label itself reads the number whenever there is swing ("Swing" at 0).
-  swingValue_ = &r2.add<Label>("swing-label", "Swing", FontRoleId::Small, TextTone::Secondary);
-  swingValue_->setWidth(Length::fixed(35));
-  ValueSpec ss;
-  ss.min = -100.0;
-  ss.max = 100.0;
-  ss.def = 0.0;
-  ss.step = 1.0;
-  ss.keyStep = 1.0;
-  ss.dragPixels = 200.0;
-  ss.decimals = 0;
-  ss.unit = "%";
-  swing_ = &r2.add<Fader>("swing", ss, Fader::Orientation::Horizontal);
-  swing_->setWidth(Length::flex(1));
-  swing_->setInfo("Swing", "Moves every off-beat node toward the next step (left: toward the previous one), from straight. "
-                           "33 % on eighths is a triplet feel. It replaces the nodes' positions.");
-  swing_->onGestureBegin = [this] { s_.beginGrooveGesture("Swing"); };
-  swing_->onChange = [this](double v) {
-    if (!s_.grooveGestureOpen()) s_.beginGrooveGesture("Swing");
-    s_.previewGroove(doc::grooveSwing(doc::grooveReset(s_.grooveGestureBase()), std::clamp(v, -100.0, 100.0) / 100.0));
-    char buf[32];
-    std::snprintf(buf, sizeof buf, "Swing %+.0f %%", v);
-    s_.ctx.setStatus(buf);
-    showSwing(v);
-  };
-  swing_->onGestureEnd = [this] { s_.endGrooveGesture(true); };
-  swing_->onGestureCancel = [this] { s_.endGrooveGesture(false); };
-  reset_ = &row().add<Button>("reset", "Reset");
-  reset_->setWidth(Length::flex(1));
-  reset_->setFocusable(false);
-  reset_->setInfo("Reset Groove", "Removes this section of the track's groove: it plays straight again (the period and "
-                                  "divisions stay in the lane). One undo step.");
-  reset_->onClick = [this] {
-    (void)s_.resetGroove();
+  remove_ = &r0.add<Button>("remove", "\xC3\x97");
+  remove_->setWidth(Length::fixed(16));
+  remove_->setFocusable(false);
+  remove_->setTooltip("Remove the groove section");
+  remove_->setInfo("Remove Groove", "Removes this section of the track's groove: it plays straight again and the roll "
+                                    "is back on the global grid (the period and divisions stay in the lane). One undo step.");
+  remove_->onClick = [this] {
+    (void)s_.removeGroove();
     s_.focusNotes();
   };
+  // GM.2: the shared controls (divisions, amount, MOS, hardness, rotation, Reset, swing).
+  host_ = std::make_unique<RollGrooveHost>(s_);
+  controls_ = &grooveRows_->add<groove::Controls>(*host_, false);
+  controls_->setHeight(Length::flex(1));
 }
 
-void LaneHeaderWidget::showSwing(double percent) {
-  const long v = std::lround(percent);
-  std::string t = v == 0 ? std::string("Swing") : std::to_string(v) + "%";
-  if (t != swingValue_->text()) swingValue_->setText(std::move(t));
-}
+LaneHeaderWidget::~LaneHeaderWidget() = default;
 
 void LaneHeaderWidget::setMode(LaneMode m) {
   s_.setLaneMode(m);
@@ -439,12 +363,8 @@ void LaneHeaderWidget::refresh() {
   if (grooveRows_->visible() != groove) grooveRows_->setVisible(groove);
   if (groove) {
     if (const std::optional<RollState::GroovePeriod> p = s_.groovePeriodChoice()) period_->setIndex(static_cast<int32_t>(*p));
-    if (!divisions_->inGesture()) divisions_->setValue(static_cast<double>(s_.grooveDivisions()));
-    const doc::Groove g = s_.grooveShown();
-    if (!amount_->inGesture()) amount_->setValue(static_cast<double>(g.amount) * 100.0);
-    if (!swing_->inGesture()) swing_->setValue(std::round(s_.grooveSwingShown() * 100.0));
-    showSwing(swing_->value());
-    reset_->setEnabled(s_.grooveStored());
+    controls_->refresh();
+    remove_->setEnabled(s_.grooveStored());
   }
   markDirty();
 }

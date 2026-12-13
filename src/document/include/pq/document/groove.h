@@ -1,13 +1,44 @@
 #pragma once
 
-// GR.1: a groove — the document form of a repeating rhythm warp (docs/plans/GR.md "Model"). One period holds nodes;
-// node k says "written position src_k plays at dst_k"; the map is piecewise linear between them (decision 1:
-// proportional, not anchored to the nearest node) and repeats every period. (0, 0) and (period, period) are pinned
-// and implied, so the map is continuous across cycles and identity at whole-cycle edges. Subdivisions and swing are
-// editor generators, not stored fields. The RT form, its compile step and every warped lookup are pq/core/time_warp.h
-// (addGrooveCycle below is the one entry; no math is duplicated here). Not RT code.
+// GR.1 / GM.1: a groove — the document form of a repeating rhythm warp (docs/plans/GR.md "Model", docs/plans/DR.md
+// "GM · the groove as generator + offsets"). A groove stores what its controls say plus the hand offsets; its NODES
+// are derived by the one function grooveNodes. Node k says "written position src_k plays at dst_k"; the map is
+// piecewise linear between the nodes (proportional, not anchored to the nearest node) and repeats every period.
+// (0, 0) and (period, period) are pinned and implied, so the map is continuous across cycles and identity at
+// whole-cycle edges.
+//
+// The controls ("EDO : MOS = subdivisions : MOS groove"):
+//   divisions n   the period cut in n equal written steps: src_k = round(k · period / n), k = 1 … n − 1. It is also
+//                 the grid of the track the groove sits on (views: the piano roll's grid inside the section).
+//   mos           optional: nL large and nS small steps, nL + nS == n, arranged as the maximally even word (step j is
+//                 L when pq::euclidOnset(j + rotation, nL, n): the same word the arp's Euclid uses), rotated by
+//                 `rotation` steps. nL == 0: plain division.
+//   hardness h    ∈ [−1, 1] = (L − s) / (L + s), so L : s = (1 + h) : (1 − h). 0: equal steps (the division itself);
+//                 1/3: 2:1; +1: the s steps vanish (nL equal steps); −1: the L steps vanish (nS equal steps). aLbs at
+//                 h < 0 is the pattern of bLas at −h: one control crosses 3L5s → 8 equal → 5L3s. Generated dst of
+//                 division k: period · (cL·(1 + h) + cS·(1 − h)) / (nL·(1 + h) + nS·(1 − h)), cL / cS = the L / s
+//                 steps before k. At L : s = p : q the nodes sit on the period / (nL·p + nS·q) grid, exactly when
+//                 that divides the period.
+//   swing s       ∈ [−1, 1]: every second node (k odd: the off-beats) moves s of the way from where the generator
+//                 put it toward its next even neighbour (s < 0: toward the previous one), in played time:
+//                 dst = D_prev + f' · (D_next − D_prev), f = (D − D_prev) / (D_next − D_prev), f' = f + s · (1 − f)
+//                 (s ≥ 0) or f + s · f. On straight 8ths s = 1/3 puts the off-beat on the triplet (2/3 of the pair).
+//                 Swing alone is 1L1s per pair with hardness s: one formula.
+//                 USER-FACING NUMBER: the arpeggiator's Groove convention (pq/engine/arp.h: odd steps g · L / 2
+//                 late): percent = 200 · s (grooveSwingPercent), so 100 % = the off-beat half a step late (the dotted
+//                 3:1 feel), 66.7 % = the triplet, exactly what the same number does on the arp. The controls offer
+//                 ± 100 % (s ∈ [−0.5, 0.5]); the model accepts the whole [−1, 1].
+//   offsets       n − 1 hand deltas in ticks added to the generated dst (a node drag writes dragged dst − generated
+//                 dst); empty = none. Hardness / swing / rotation changes keep them, a new division count or MOS
+//                 clears them.
+//   amount        [0, 1] blend toward identity, applied at compile only.
+// grooveNodes = divide → MOS → swing → + offsets → normalise (dst strictly increasing, every step ≥ 1 tick: this is
+// also what clamps the hardness ends). The RT form, its compile step and every warped lookup are pq/core/time_warp.h
+// (addGrooveCycle below is the one entry; no warp math is duplicated here). Not RT code.
 
+#include <array>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include "pq/core/time.h"
@@ -16,6 +47,8 @@
 namespace pq::doc {
 
 inline constexpr Ticks kMaxGroovePeriod = kMaxWarpPeriod;
+inline constexpr int32_t kMaxFigure = 64;                    // GrooveFigure's capacity
+inline constexpr int32_t kMaxGrooveDivisions = kMaxFigure;   // every groove fits a figure
 
 struct GrooveNode {  // 0 < src < period, strictly increasing in both src and dst
   Ticks src = 0;
@@ -23,33 +56,90 @@ struct GrooveNode {  // 0 < src < period, strictly increasing in both src and ds
   friend bool operator==(const GrooveNode&, const GrooveNode&) = default;
 };
 
+struct GrooveMos {  // nL + nS == divisions; nL == 0 (then nS == 0, rotation == 0): plain division
+  int32_t nL = 0, nS = 0, rotation = 0;  // rotation in [0, divisions)
+  bool on() const noexcept { return nL > 0; }
+  friend bool operator==(const GrooveMos&, const GrooveMos&) = default;
+};
+
 struct Groove {
-  Ticks period = 0;               // 0 = no groove
-  std::vector<GrooveNode> nodes;  // interior nodes only; ends implied
-  float amount = 1.0f;            // [0, 1] blend toward identity, applied at compile only
+  Ticks period = 0;            // 0 = no groove
+  int32_t divisions = 1;       // n ∈ [1, min(period, kMaxGrooveDivisions)]
+  GrooveMos mos;
+  float hardness = 0.0f;       // [−1, 1]; 0 without a MOS
+  float swing = 0.0f;          // [−1, 1]
+  std::vector<Ticks> offsets;  // empty, or n − 1 deltas (not all 0), each in [−period, period]
+  float amount = 1.0f;         // [0, 1]
   friend bool operator==(const Groove&, const Groove&) = default;
 };
 
-// ---- Generators (editor actions; each returns a normalised groove) ------------------------------------------------
-// n equal divisions of the period, straight: n − 1 nodes at round(k · period / n) (exact when period % n == 0),
-// dst = src. n is clamped to [1, period]; amount 1.
+// ---- The derivation -------------------------------------------------------------------------------------------------
+// The nodes of `g` (the top of this file): n − 1 of them, normalised (what pq::normalizeWarpNodes keeps as is). `g`
+// need not be normal (it is normalised first). The second form reuses `out`'s storage (no allocation once it has held
+// a groove of that size: the views derive per paint).
+std::vector<GrooveNode> grooveNodes(const Groove& g);
+void grooveNodes(const Groove& g, std::vector<GrooveNode>& out);
+// The same without the hand offsets (what a node drag measures its offset from).
+std::vector<GrooveNode> grooveGeneratedNodes(const Groove& g);
+// Whether the groove changes nothing (every dst == src): no MOS warp, no swing, no offsets in effect.
+bool grooveIsStraight(const Groove& g);
+
+// ---- The figure (what the Drum Sequencer reads) ---------------------------------------------------------------------
+// Step k of n: written start src[k], played start dst[k] (step 0 at 0 / 0; the groove's amount is NOT applied: dst
+// is the full groove), cls[k] = 0 for an L step or the only class, 1 for an s step. Entries past n are 0.
+struct GrooveFigure {
+  int32_t n = 0;
+  Ticks period = 0;
+  std::array<Ticks, kMaxFigure> src{}, dst{};
+  std::array<uint8_t, kMaxFigure> cls{};
+};
+// The figure of `g`; without a groove (period < 2) the straight default: 16ths of `bar` (ticks of one bar; fewer
+// steps when the bar is shorter than 16 ticks).
+GrooveFigure grooveFigure(const Groove& g, Ticks bar);
+
+// ---- MOS list ---------------------------------------------------------------------------------------------------------
+// Every aLbs with a ≥ 1, b ≥ 1, a + b = n, a ascending (non-coprime ones too: 4L4s is swing). Empty for n < 2.
+std::vector<GrooveMos> grooveMosList(int32_t n);
+std::string grooveMosLabel(GrooveMos m);     // "3L 5s"; "—" when off
+// L : s of a hardness as the simplest ratio within reach ("2:1", "1:1", "3:5"; "1:0" / "0:1" at the ends), else two
+// decimals ("1.37:1").
+std::string grooveHardnessLabel(float h);
+constexpr float grooveHardnessOfRatio(int32_t L, int32_t s) noexcept {  // (L − s) / (L + s)
+  return L + s > 0 ? static_cast<float>(L - s) / static_cast<float>(L + s) : 0.0f;
+}
+// The user-facing swing number (the arp's Groove convention, the top of this file) ↔ the stored s.
+constexpr double grooveSwingPercent(double s) noexcept { return 200.0 * s; }
+constexpr double grooveSwingOfPercent(double percent) noexcept { return percent / 200.0; }
+
+// ---- Setters (editor actions; each returns a normal groove) ---------------------------------------------------------
+// n equal divisions of the period, straight; n clamped to [1, min(period, kMaxGrooveDivisions)]; amount 1.
 Groove grooveDivide(Ticks period, int64_t n);
-// Swing: every second node (the 1st, 3rd, … interior node: the off-beats between its unchanged neighbours) moves by s
-// ∈ [−1, 1] of the way toward its next neighbour (s < 0: toward the previous one), in proportion between the
-// neighbours' dst: dst = round(D_prev + f' · (D_next − D_prev)), f = (src − S_prev) / (S_next − S_prev),
-// f' = f + s · (1 − f) (s ≥ 0) or f + s · f. On straight 8ths, s = 1/3 puts the off-beat on the triplet (2/3).
-Groove grooveSwing(const Groove& g, double s);
-// The same shape at n equal divisions: nodes at grooveDivide's positions, dst = the old map there rounded to the
-// nearest tick (period and amount kept). Positions on both grids keep their dst exactly.
-Groove grooveResample(const Groove& g, int64_t n);
-// Every node back to dst = src (the division kept, the warp gone).
+// The same controls over another period: hand offsets scaled with it (rounded); divisions clamped to the new period.
+Groove grooveSetPeriod(const Groove& g, Ticks period);
+// A new division count: the MOS and the hand offsets go (swing and amount stay).
+Groove grooveSetDivisions(const Groove& g, int64_t n);
+// The MOS nL L + nS s (nL + nS must be g.divisions, both ≥ 1; anything else: no MOS). The hand offsets go when the
+// key changes; the rotation is kept (mod n); a hardness of 0 becomes 1/3 (2:1) so the pick is audible.
+Groove grooveSetMos(const Groove& g, int32_t nL, int32_t nS);
+Groove grooveSetHardness(const Groove& g, double h);  // offsets kept; no effect without a MOS
+Groove grooveSetRotation(const Groove& g, int32_t rotation);  // offsets kept; any integer (mod n)
+Groove grooveSwing(const Groove& g, double s);        // sets the swing; offsets kept
+// A node drag: node k (0-based index into grooveNodes) plays at `dst` (clamped between its neighbours, ≥ 1 tick each
+// side): offsets[k] = dst − generated dst.
+Groove grooveSetNode(const Groove& g, std::size_t k, Ticks dst);
+// The hand offsets cleared (division, MOS, hardness, swing kept).
 Groove grooveReset(const Groove& g);
 
 // ---- Validation ---------------------------------------------------------------------------------------------------
-// period clamped to [0, kMaxGroovePeriod] (< 2: no nodes), amount to [0, 1] (NaN → 1), nodes as
-// pq::normalizeWarpNodes (sorted, out-of-range / repeated src dropped, dst clamped and made strictly increasing).
+// period clamped to [0, kMaxGroovePeriod] (< 2: divisions 1, nothing else), divisions to [1, min(period,
+// kMaxGrooveDivisions)], a MOS that does not add up to the divisions dropped (rotation reduced mod n), hardness and
+// swing to [−1, 1] (NaN → 0; hardness 0 without a MOS), amount to [0, 1] (NaN → 1), offsets dropped unless there are
+// n − 1 of them and one is not 0, each clamped to [−period, period].
 Groove normalizeGroove(Groove g);
 bool grooveIsNormal(const Groove& g);  // normalizeGroove(g) == g
+
+// FNV-1a over every field of the normal form (equal grooves hash equal): a cheap key for caches of derived nodes.
+uint64_t grooveHash(const Groove& g) noexcept;
 
 // The doc → RT compile: one cycle table of `g` in `pool` (amount applied there), kIdentityCycle when it is the
 // identity. Place it with WarpPool::addWarp({cycle, begin, end, origin}).

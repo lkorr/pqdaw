@@ -382,6 +382,98 @@ TEST_CASE("grid: line queries agree with iteration (random, tuplets, signature c
   }
 }
 
+TEST_CASE("grid: sections override the grid with their own equal divisions (GM.2)") {
+  const TimeSigMap sigs = makeSigs({{0, {4, 4}}, {3, {7, 8}}, {5, {5, 4}}});
+  // 8 per bar over bars 1–2 (a bar of 4/4 = W); 5 per 3 quarters from a place off the 1/16 grid, ending off it too;
+  // two sections back to back; one of 7 divisions of a period that 7 does not divide.
+  const std::vector<GridSection> secs = {
+      {W, 3 * W, W, 8},
+      {6 * W + 1000, 6 * W + 1000 + 6 * Q, 3 * Q, 5},
+      {10 * W, 11 * W, W / 2, 3},
+      {11 * W, 11 * W + 2000, 1000, 7},
+  };
+  const Grid plain(fixedSpec(4), sigs, 1.0);
+  const Grid g = plain.withSections(secs);
+  // Inside the first section: the bar in 8, not the 1/16 grid.
+  CHECK(ticksOf(collect(g, W, 2 * W)) == std::vector<Ticks>{W, W + W / 8, W + W / 4, W + 3 * W / 8, W + W / 2, W + 5 * W / 8,
+                                                             W + 3 * W / 4, W + 7 * W / 8});
+  CHECK(g.snap(W + W / 16 + 5) == W + W / 8);
+  CHECK(g.nearestLine(W + W / 16 - 5) == W);
+  CHECK(g.lineAfter(W + W / 8) == W + W / 4);
+  CHECK(g.sectionAt(W) == &secs[0]);
+  CHECK(g.sectionAt(3 * W - 1) == &secs[0]);
+  CHECK(g.sectionAt(3 * W) == nullptr);
+  CHECK(g.sectionAt(0) == nullptr);
+  CHECK(plain.sectionAt(W) == nullptr);
+  // Outside: the plain grid.
+  CHECK(ticksOf(collect(g, 0, W)) == ticksOf(collect(plain, 0, W)));
+  CHECK(g.snap(W / 16 + 5) == W / 16);
+  // Strengths: bar lines stay bars, beats beats, the rest subdivisions.
+  const auto first = collect(g, W, 2 * W);
+  CHECK(first[0].strength == GridStrength::Bar);
+  CHECK(first[0].bar == 1);
+  CHECK(first[2].strength == GridStrength::Beat);
+  CHECK(first[1].strength == GridStrength::Subdivision);
+  CHECK(first[3].tickInBar == 3 * W / 8);
+  // A section's edges are lines even off the plain grid; 5 in 3 quarters.
+  const Ticks b = 6 * W + 1000;
+  CHECK(g.lineAtOrBefore(b + 10) == b);
+  CHECK(g.lineAtOrAfter(b - 10) == b);
+  CHECK(g.lineAfter(b) == b + 3 * Q / 5);
+  CHECK(g.lineAtOrAfter(b + 6 * Q - 3) == b + 6 * Q);
+  CHECK(g.lineAtOrBefore(b + 6 * Q + 3) == b + 6 * Q);
+  // 7 in 1000 ticks: rounded per line, from k directly.
+  CHECK(ticksOf(collect(g, 11 * W, 11 * W + 1000)) ==
+        std::vector<Ticks>{11 * W, 11 * W + 143, 11 * W + 286, 11 * W + 429, 11 * W + 571, 11 * W + 714, 11 * W + 857});
+  // An Off grid stays off.
+  GridSpec off = fixedSpec(4);
+  off.off = true;
+  const Grid go = Grid(off, sigs, 1.0).withSections(secs);
+  CHECK_FALSE(go.enabled());
+  CHECK(go.snap(W + 5) == W + 5);
+  CHECK(collect(go, 0, 4 * W).empty());
+
+  // Every query agrees with the iteration, on several plain grids (random).
+  std::mt19937_64 rng(7);
+  const Ticks lo = -2 * W, hi = 14 * W;
+  for (const GridSpec& spec : {fixedSpec(4), fixedSpec(2, 3), fixedSpec(-1), adaptiveSpec(0)}) {
+    const Grid gs = Grid(spec, sigs, 138.6 / static_cast<double>(Q)).withSections(secs);
+    const auto lines = ticksOf(collect(gs, lo, hi));
+    REQUIRE(lines.size() >= 2);
+    for (std::size_t k = 1; k < lines.size(); ++k) REQUIRE(lines[k] > lines[k - 1]);
+    for (const GridSection& s : secs) {
+      CHECK(std::binary_search(lines.begin(), lines.end(), s.begin));
+      CHECK(std::binary_search(lines.begin(), lines.end(), s.end));
+    }
+    for (int i = 0; i < 2000; ++i) {
+      const Ticks t = lines.front() + static_cast<Ticks>(rng() % static_cast<uint64_t>(lines.back() - lines.front()));
+      const auto it = std::upper_bound(lines.begin(), lines.end(), t);
+      const Ticks before = *(it - 1);
+      const Ticks after = before == t ? t : *it;
+      INFO("t=" << t);
+      CHECK(gs.lineAtOrBefore(t) == before);
+      CHECK(gs.lineAtOrAfter(t) == after);
+      CHECK(gs.lineAfter(t) == *it);
+      CHECK(gs.nearestLine(t) == ((t - before < after - t) ? before : after));
+      auto c = gs.lines(t, t + 1);
+      GridLine l;
+      CHECK(c.next(l) == (after == t));
+    }
+    for (const Ticks mid : {W + 1, 2 * W + W / 8, b + 1, b + 6 * Q, 10 * W + 5, 11 * W + 1999, 11 * W + 2000}) {
+      const auto tail = ticksOf(collect(gs, mid, hi));
+      CHECK(tail == std::vector<Ticks>(std::lower_bound(lines.begin(), lines.end(), mid), lines.end()));
+    }
+  }
+  // RT: nothing allocates.
+  REQUIRE(alloc_trap::installed());
+  Ticks sum = 0;
+  CHECK(alloc_trap::countRtViolations([&] {
+          for (const GridLine& l : g.lines(lo, hi)) sum += l.tick;
+          sum += g.snap(W + 77) + g.snapDelta(b + 5, 4000) + quantize(g, W + 9, W + 999, 100, QuantizeMode::StartEnd).end;
+        }) == 0);
+  CHECK(sum != 0);
+}
+
 TEST_CASE("grid: snap, snap toggle and Off") {
   const TimeSigMap sigs;
   GridSpec s = fixedSpec(4);  // 1/16 = S16

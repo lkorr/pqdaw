@@ -3909,3 +3909,31 @@ Per display (how it was drawn → what was wrong → what changed):
   - `docs/review/gr14-live-3-node-and-swing.png`: a node dragged on Drums's ROW snapped to 0.667 (both tracks moved, the
     fader read 33%), then the swing fader dragged in the box to 15%: both rows follow.
   - Not checked: an audio clip under a groove (the fixture has none); the roll's swing label; Esc / section click (tests only).
+
+## GM.1 / GM.2 · MOS grooves: shared groove controls + the track grid (2026-12-12) 👁
+- **The groove header** (the arrangement's strip and the roll's Groove lane share it): Period, **÷ Divisions**, Amount,
+  **MOS** dropdown ("—", then every aLbs of the division count: 1L 7s … 7L 1s for 8), **Hardness** slider (centre =
+  equal steps; the numbers at its ends are the equal divisions it collapses to; the L:s ratio is written beside the
+  thumb; snaps to 1:1, 3:2, 2:1, 3:1, 4:1 and their mirrors, Shift free, double-click = equal), **R** rotation, **Reset**
+  (clears the hand-moved nodes only), **Swing ± 100 %** (the arpeggiator's number: 67 % on eighths = triplet). In the
+  roll "×" beside the period removes the section (was Reset).
+- Picking a MOS starts at 2:1 (at 1:1 nothing would move). Dragging a node afterwards is an offset on top: hardness,
+  rotation and swing changes keep it; a new division count or another MOS clears it.
+- **Track grid**: a section's divisions are the grid of that track's piano roll inside the section (lines drawn as
+  played, snap, quantize); the grid chip in the control bar reads "8 · 3L 5s" ("3" for a plain division). Every groove
+  control now stores the section (a straight section is meaningful: it is the grid). The arrangement keeps the global grid.
+- Goldens: `tests/views/golden/pianoroll-groove.png` (header with 3L 5s at 2:1, warped grid lines),
+  `arrangement-groove.png` (the strip's controls).
+- **Live check (2026-12-12)**: check exe of this branch, my own process on a copy of the arrangement fixture, real SDL
+  events (PQ_BUGREPORT_SCRIPT), screenshots by F12. Bass A's roll → G lane → Period Bar (÷8 from the 1/8 grid) → MOS
+  list → 3L 5s:
+  - `docs/review/gm2-live-1-3L5s.png`: nodes on the /11 grid (2:1), the roll's grid lines and the notes move with
+    them, the ruler's beat labels sit where they play, chip "8 · 3L 5s", hardness reads "5 … 2:1 … 3".
+  - `docs/review/gm2-live-2-hardness-mirror.png`: hardness dragged across the centre onto 1:2 (snapped; status line
+    "Hardness L:s 1:2"): the short-long pattern mirrors, grid and notes follow.
+  - Found and fixed there: the roll header's amount read "10…" (now "100%": the ÷ box is fixed-width in the roll).
+  - Not checked live: node drag + offset kept, note-drag snap, the strip's header, swing by ear (tests cover the
+    first three through window dispatch; nothing was listened to).
+- To look at: the chip keeps saying "3L 5s" left of centre where it sounds like 5L 3s; the roll's hardness slider is
+  only ~48 px of travel (3:1 and 4:1 are 2 px apart: wheel / Shift there); is 2:1 the right starting hardness.
+  Choices: `Q?-GM.1-a`, `Q?-GM.2-a`.

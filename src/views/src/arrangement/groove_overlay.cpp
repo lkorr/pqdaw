@@ -172,10 +172,9 @@ Vec2 GrooveOverlay::nodePos(doc::TrackId track, Ticks cycleStart, int node) cons
   collect(track);
   for (const Section& sec : secs_) {
     if (cycleStart < sec.begin || cycleStart >= sec.end) continue;
-    if (node < 0 || static_cast<size_t>(node) >= sec.groove->nodes.size() || sec.groove->period <= 0) return {};
     setup(sec);
-    const double phase = static_cast<double>(sec.groove->nodes[static_cast<size_t>(node)].src) / static_cast<double>(sec.groove->period);
-    return {ed_.nodeX(cycleStart, node), ed_.phaseY(phase, band(row))};
+    if (node < 0 || static_cast<size_t>(node) >= ed_.nodes().size() || sec.groove->period <= 0) return {};
+    return {ed_.nodeX(cycleStart, node), ed_.phaseY(ed_.nodePhase(node), band(row))};
   }
   return {};
 }

@@ -56,32 +56,30 @@ std::span<const double> simpleFractions() noexcept {
   return fr;
 }
 
-double swingOf(const doc::Groove& g) noexcept {
-  if (g.nodes.empty()) return 0.0;
-  const doc::GrooveNode prev{0, 0};
-  const doc::GrooveNode next = g.nodes.size() > 1 ? g.nodes[1] : doc::GrooveNode{g.period, g.period};
-  const doc::GrooveNode& n = g.nodes[0];
-  const double f = static_cast<double>(n.src - prev.src) / static_cast<double>(next.src - prev.src);
-  const double f2 = static_cast<double>(n.dst - prev.dst) / static_cast<double>(next.dst - prev.dst);
-  const double s = f2 >= f ? (f < 1.0 ? (f2 - f) / (1.0 - f) : 0.0) : (f > 0.0 ? (f2 - f) / f : 0.0);
-  return std::clamp(s, -1.0, 1.0);
-}
-
 // ---- the editor ---------------------------------------------------------------------------------------------------
 
 void GrooveEditor::setGroove(const doc::Groove& g) {
   if (g == groove_) return;
   groove_ = doc::normalizeGroove(g);
+  doc::grooveNodes(groove_, nodes_);
 }
 
-doc::GrooveNode GrooveEditor::nodeAt(const doc::Groove& g, int i) const noexcept {
+doc::GrooveNode GrooveEditor::nodeAt(int i) const noexcept {
+  const std::span<const doc::GrooveNode> nd = nodes();
   if (i < 0) return {0, 0};
-  if (static_cast<size_t>(i) >= g.nodes.size()) return {g.period, g.period};
-  return g.nodes[static_cast<size_t>(i)];
+  if (static_cast<size_t>(i) >= nd.size()) return {groove().period, groove().period};
+  return nd[static_cast<size_t>(i)];
+}
+
+double GrooveEditor::nodePhase(int node) const noexcept {
+  const std::span<const doc::GrooveNode> nd = nodes();
+  const Ticks P = groove().period;
+  if (node < 0 || static_cast<size_t>(node) >= nd.size() || P <= 0) return 0.0;
+  return static_cast<double>(nd[static_cast<size_t>(node)].src) / static_cast<double>(P);
 }
 
 float GrooveEditor::nodeX(Ticks cycleStart, int node) const noexcept {
-  return axis_.xOf(static_cast<double>(cycleStart + nodeAt(groove(), node).dst));
+  return axis_.xOf(static_cast<double>(cycleStart + nodeAt(node).dst));
 }
 
 float GrooveEditor::phaseY(double phase, const IRect& rect) const noexcept {
@@ -123,7 +121,8 @@ void GrooveEditor::paint(ui::DrawList& dl, const ui::Theme& th, Rgba accent, con
   const float thin = std::max(1.0f, std::round(sc));
   const float line = std::max(1.0f, 1.5f * sc);
   const float dot = std::max(2.5f, 3.0f * sc);
-  const size_t n = g.nodes.size();
+  const std::span<const doc::GrooveNode> nodes = this->nodes();
+  const size_t n = nodes.size();
   const double P = static_cast<double>(g.period);
   const bool blended = g.amount < 1.0f;
   // The nodes the clip plays at with amount < 1 (as WarpPool::addCycle: rounded, then forced monotone).
@@ -132,7 +131,7 @@ void GrooveEditor::paint(ui::DrawList& dl, const ui::Theme& th, Rgba accent, con
   if (blended) {
     eff.resize(n);
     for (size_t i = 0; i < n; ++i) {
-      const double s = static_cast<double>(g.nodes[i].src), d = static_cast<double>(g.nodes[i].dst);
+      const double s = static_cast<double>(nodes[i].src), d = static_cast<double>(nodes[i].dst);
       eff[i] = static_cast<Ticks>(std::llround(s + static_cast<double>(g.amount) * (d - s)));
     }
     for (size_t i = 0; i < n; ++i) eff[i] = std::clamp<Ticks>(eff[i], (i ? eff[i - 1] : 0) + 1, g.period - static_cast<Ticks>(n - i));
@@ -150,7 +149,7 @@ void GrooveEditor::paint(ui::DrawList& dl, const ui::Theme& th, Rgba accent, con
     // GR.11: a faint horizontal line at each division's phase (every node's src / period) across the cycle, so a node
     // sits on its line's crossing with the diagonal while straight.
     for (size_t i = 0; lane && i < n; ++i) {
-      const float y = std::round(phaseY(static_cast<double>(g.nodes[i].src) / P, rect));
+      const float y = std::round(phaseY(static_cast<double>(nodes[i].src) / P, rect));
       dl.addRectFilled(ui::Rect{std::round(cx0), y, std::round(cx1), y + thin}, divCol);
     }
     // Cycle edges (the overlay: the accent, faint, so they read over any clip colour).
@@ -162,8 +161,8 @@ void GrooveEditor::paint(ui::DrawList& dl, const ui::Theme& th, Rgba accent, con
     ui::smoothPolyline(dl, diag, 2, diagCol, thin);
     // Drop lines: each node up to the rect's top (towards the notes).
     for (size_t i = 0; lane && i < n; ++i) {
-      const float x = std::round(axis_.xOf(static_cast<double>(cs + g.nodes[i].dst)));
-      const float y = phaseY(static_cast<double>(g.nodes[i].src) / P, rect);
+      const float x = std::round(axis_.xOf(static_cast<double>(cs + nodes[i].dst)));
+      const float y = phaseY(static_cast<double>(nodes[i].src) / P, rect);
       dl.addRectFilled(ui::Rect{x, top, x + thin, y}, dropCol);
     }
     // What plays with amount < 1.
@@ -171,7 +170,7 @@ void GrooveEditor::paint(ui::DrawList& dl, const ui::Theme& th, Rgba accent, con
       pts.clear();
       pts.push_back({cx0, y0});
       for (size_t i = 0; i < n; ++i)
-        pts.push_back({axis_.xOf(static_cast<double>(cs + eff[i])), phaseY(static_cast<double>(g.nodes[i].src) / P, rect)});
+        pts.push_back({axis_.xOf(static_cast<double>(cs + eff[i])), phaseY(static_cast<double>(nodes[i].src) / P, rect)});
       pts.push_back({cx1, y1});
       ui::strokePolyline(dl, pts, effCol, thin);
     }
@@ -179,12 +178,12 @@ void GrooveEditor::paint(ui::DrawList& dl, const ui::Theme& th, Rgba accent, con
     pts.clear();
     pts.push_back({cx0, y0});
     for (size_t i = 0; i < n; ++i)
-      pts.push_back({axis_.xOf(static_cast<double>(cs + g.nodes[i].dst)), phaseY(static_cast<double>(g.nodes[i].src) / P, rect)});
+      pts.push_back({axis_.xOf(static_cast<double>(cs + nodes[i].dst)), phaseY(static_cast<double>(nodes[i].src) / P, rect)});
     pts.push_back({cx1, y1});
     ui::strokePolyline(dl, pts, accent, line);
     // Node dots (the dragged / hovered one ringed).
     for (size_t i = 0; i < n; ++i) {
-      const Vec2 c{axis_.xOf(static_cast<double>(cs + g.nodes[i].dst)), phaseY(static_cast<double>(g.nodes[i].src) / P, rect)};
+      const Vec2 c{axis_.xOf(static_cast<double>(cs + nodes[i].dst)), phaseY(static_cast<double>(nodes[i].src) / P, rect)};
       const bool hot = (drag_ && grab_.node == static_cast<int>(i)) || (!drag_ && hover_.node == static_cast<int>(i) && hover_.cycleStart == cs);
       if (hot) dl.addCircleStroke(c, dot + 2.5f * sc, th.text.primary, thin);
       dl.addCircleFilled(c, dot, accent);
@@ -195,13 +194,14 @@ void GrooveEditor::paint(ui::DrawList& dl, const ui::Theme& th, Rgba accent, con
 
 void GrooveEditor::paintDropLines(ui::DrawList& dl, Rgba accent, const IRect& rect, const IRect& vis) const {
   const doc::Groove& g = groove();
-  if (g.period < 2 || g.nodes.empty() || vis.empty()) return;
+  const std::span<const doc::GrooveNode> nodes = this->nodes();
+  if (g.period < 2 || nodes.empty() || vis.empty()) return;
   const float thin = std::max(1.0f, std::round(scale_));
   const Rgba col = ui::mulAlpha(accent, 0.22f);
   const float y0 = static_cast<float>(vis.y), y1 = static_cast<float>(vis.bottom());
   (void)rect;
   forCycles(static_cast<float>(vis.x) - 2.0f, static_cast<float>(vis.right()) + 2.0f, [&](Ticks cs) {
-    for (const doc::GrooveNode& nd : g.nodes) {
+    for (const doc::GrooveNode& nd : nodes) {
       const float x = std::round(axis_.xOf(static_cast<double>(cs + nd.dst)));
       if (x < static_cast<float>(vis.x) - 1.0f || x > static_cast<float>(vis.right())) continue;
       dl.addRectFilled(ui::Rect{x, y0, x + thin, y1}, col);
@@ -212,14 +212,15 @@ void GrooveEditor::paintDropLines(ui::DrawList& dl, Rgba accent, const IRect& re
 GrooveEditor::Hit GrooveEditor::hitTest(Vec2 p, const IRect& rect) const {
   Hit best;
   const doc::Groove& g = groove();
-  if (g.period < 2 || g.nodes.empty()) return best;
+  const std::span<const doc::GrooveNode> nodes = this->nodes();
+  if (g.period < 2 || nodes.empty()) return best;
   const float reach = kHitPx * scale_;
   float bestD = reach * reach;
   const double P = static_cast<double>(g.period);
   forCycles(p.x - reach, p.x + reach, [&](Ticks cs) {
-    for (size_t i = 0; i < g.nodes.size(); ++i) {
-      const float dx = axis_.xOf(static_cast<double>(cs + g.nodes[i].dst)) - p.x;
-      const float dy = phaseY(static_cast<double>(g.nodes[i].src) / P, rect) - p.y;
+    for (size_t i = 0; i < nodes.size(); ++i) {
+      const float dx = axis_.xOf(static_cast<double>(cs + nodes[i].dst)) - p.x;
+      const float dy = phaseY(static_cast<double>(nodes[i].src) / P, rect) - p.y;
       const float d = dx * dx + dy * dy;
       if (d <= bestD) {
         bestD = d;
@@ -238,8 +239,9 @@ bool GrooveEditor::beginDrag(const ui::PointerEvent& e, const IRect& rect) {
   snapped_ = false;
   grab_ = h;
   proposal_ = groove_;
+  proposalNodes_ = nodes_;
   reported_ = groove_;
-  grabOffset_ = static_cast<double>(h.cycleStart + groove_.nodes[static_cast<size_t>(h.node)].dst) - axis_.tickAt(e.pos.x);
+  grabOffset_ = static_cast<double>(h.cycleStart + nodes_[static_cast<size_t>(h.node)].dst) - axis_.tickAt(e.pos.x);
   return true;
 }
 
@@ -249,8 +251,8 @@ std::optional<doc::Groove> GrooveEditor::updateDrag(Vec2 p, ui::Mods mods) {
   if (!tracker_.moved) return std::nullopt;
   const size_t k = static_cast<size_t>(grab_.node);
   const Ticks P = groove_.period;
-  const Ticks lo = (k == 0 ? 0 : groove_.nodes[k - 1].dst) + 1;
-  const Ticks hi = (k + 1 < groove_.nodes.size() ? groove_.nodes[k + 1].dst : P) - 1;
+  const Ticks lo = (k == 0 ? 0 : nodes_[k - 1].dst) + 1;
+  const Ticks hi = (k + 1 < nodes_.size() ? nodes_[k + 1].dst : P) - 1;
   if (lo > hi) return std::nullopt;
   const double rel = axis_.tickAt(p.x) + grabOffset_ - static_cast<double>(grab_.cycleStart);
   Ticks dst = static_cast<Ticks>(std::llround(rel));
@@ -267,8 +269,8 @@ std::optional<doc::Groove> GrooveEditor::updateDrag(Vec2 p, ui::Mods mods) {
     }
   }
   dst = std::clamp(dst, lo, hi);
-  proposal_ = groove_;
-  proposal_.nodes[k].dst = dst;
+  proposal_ = doc::grooveSetNode(groove_, k, dst);  // GM.1: a hand offset from the generated position
+  doc::grooveNodes(proposal_, proposalNodes_);
   if (proposal_ == reported_) return std::nullopt;
   reported_ = proposal_;
   return proposal_;
@@ -290,7 +292,7 @@ void GrooveEditor::cancelDrag() noexcept {
 
 double GrooveEditor::draggedFraction() const noexcept {
   if (!drag_ || proposal_.period <= 0) return 0.0;
-  return static_cast<double>(proposal_.nodes[static_cast<size_t>(grab_.node)].dst) / static_cast<double>(proposal_.period);
+  return static_cast<double>(proposalNodes_[static_cast<size_t>(grab_.node)].dst) / static_cast<double>(proposal_.period);
 }
 
 bool GrooveEditor::setHover(Hit h) noexcept {

@@ -13,7 +13,7 @@ using namespace detail;
 EditResult addGrooveRegion(const Project& p, GrooveRegion region) {
   region.groove = normalizeGroove(std::move(region.groove));
   const Ticks P = region.groove.period;
-  if (P < 2 || region.groove.nodes.empty()) return invalid("a groove region needs a groove");
+  if (P < 2 || region.groove.divisions < 2) return invalid("a groove region needs a groove");
   if (region.range.start < 0) return invalid("a groove region starts at or after 0");
   if (!findTrack(p, region.target)) return notFound("a groove section needs a track");
   // Whole periods from the start: the end to the nearest one, at least one.

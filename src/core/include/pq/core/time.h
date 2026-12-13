@@ -72,6 +72,11 @@ constexpr Ticks tupletPosition(Ticks start, Ticks span, int64_t n, int64_t k) no
   return start + ((num % den != 0 && num < 0) ? q - 1 : q);  // floor division
 }
 
+// GM.1: the maximally even (Euclidean) word of k onsets among n pulses: whether pulse j (any j ≥ 0) is an onset. Pulse 0
+// is one when k ≥ 1; consecutive onsets are floor(n / k) or ceil(n / k) apart. The ONE implementation: the arp's pulse
+// masks (pq/engine/arp.h arpEuclidMask) and the groove's MOS word (pq/document/groove.h) both read it. 0 ≤ k ≤ n, n ≥ 1.
+constexpr bool euclidOnset(int64_t j, int64_t k, int64_t n) noexcept { return ((j % n) * k) % n < k; }  // RT-safe
+
 // ---- Tempo map --------------------------------------------------------------------------------------------------
 
 inline constexpr double kMinBpm = 1.0;

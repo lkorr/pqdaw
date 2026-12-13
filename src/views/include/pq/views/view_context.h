@@ -776,9 +776,11 @@ public:
   const GridSpec& grid() const noexcept { return grid_; }
   void setGrid(const GridSpec& g);
   // The focused editor reports the division its adaptive grid resolves to at its zoom (nullopt: no editor).
-  void setResolvedGrid(std::optional<GridDivision> d);
+  // GM.2: `trackGrid` — the focused piano roll's clip sits under a groove section of its track, whose divisions are
+  // the grid there ("8 Â· 3L 5s"; empty: the global grid).
+  void setResolvedGrid(std::optional<GridDivision> d, std::string_view trackGrid = {});
   const std::optional<GridDivision>& resolvedGrid() const noexcept { return resolvedGrid_; }
-  // Control-bar text: the resolved division ("1/16", "1/8T"), else the spec ("Fixed 1/8", "Adaptive (Medium)"),
+  // Control-bar text: the track grid when there is one ("8 Â· 3L 5s"), else the resolved division ("1/16", "1/8T"), else the spec ("Fixed 1/8", "Adaptive (Medium)"),
   // "Off" for an off grid; " · Snap off" appended when snapping is off.
   std::string gridLabel() const;
 
@@ -1137,6 +1139,7 @@ private:
   TimeWindow window_{};  // TL.1
   GridSpec grid_{};
   std::optional<GridDivision> resolvedGrid_;
+  std::string trackGrid_;  // GM.2
   bool detailVisible_ = false;  // T3.x-fix-look: collapsed until a clip is shown in it (Live)
   bool detailAuto_ = true;       // no explicit show / hide yet: the first detail clip opens the detail view
   doc::TrackId selectedTrack_{};

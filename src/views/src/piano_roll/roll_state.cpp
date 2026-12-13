@@ -996,6 +996,14 @@ bool RollState::rebuildRegionWarp(const doc::Project& p) {
     }
   }
   if (changed) regionCursor_.reset();
+  // GM.2: the grid the track's sections declare (a straight section changes the grid without changing the warp).
+  gridScratch_.clear();
+  if (clip_) trackGridSections(p, ref_.track, regionShift_, gridScratch_);
+  if (gridScratch_ != gridSections_) {
+    gridSections_.swap(gridScratch_);
+    changed = true;
+  }
+  reportResolvedGrid();  // (the chip also names the section's MOS; a no-op when nothing moved)
   return changed;
 }
 
@@ -1179,12 +1187,14 @@ void RollState::afterLayout() {
 
 Grid RollState::grid() const noexcept {
   const float scale = (noteArea && noteArea->tree()) ? noteArea->tree()->scale() : 1.0f;
-  return Grid(ctx.grid(), sigs_, pxPerTick_ / static_cast<double>(scale));
+  // GM.2: inside a groove section of the clip's track the section's divisions, the global grid elsewhere.
+  return Grid(ctx.grid(), sigs_, pxPerTick_ / static_cast<double>(scale)).withSections(gridSections_);
 }
 
 void RollState::reportResolvedGrid() {
   if (!noteArea || !noteArea->focused()) return;
-  ctx.setResolvedGrid(grid().divisionAt(static_cast<Ticks>(std::llround(scrollTick_))));
+  const doc::GrooveRegion* sec = grooveSection();
+  ctx.setResolvedGrid(grid().divisionAt(static_cast<Ticks>(std::llround(scrollTick_))), sec ? trackGridLabel(sec->groove) : std::string());
 }
 
 // --- display options ------------------------------------------------------------------------------------

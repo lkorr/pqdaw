@@ -139,8 +139,12 @@ TEST_CASE("GR.2 files: groove sections round-trip; bad ones are refused") {
   Fixture f;
   Groove g = swing8();
   g.amount = 0.5f;
+  // GM.1: every field of the generator form — a MOS with a rotation, a hardness, swing and a hand offset.
+  const Groove m = grooveSetNode(grooveSwing(grooveSetRotation(grooveSetHardness(grooveSetMos(grooveDivide(4 * P, 8), 3, 5), 0.5), 2), 0.25), 3, 2 * P + 777);
+  REQUIRE(m.offsets.size() == 7);
   REQUIRE(f.store.dispatch(SetGrooveRegions{{GrooveRegion{{2 * P, 4 * P}, swing8(), f.kick, false},
-                                             GrooveRegion{{0, P}, g, f.bass}}}).ok());
+                                             GrooveRegion{{0, P}, g, f.bass},
+                                             GrooveRegion{{4 * P, 12 * P}, m, f.bass}}}).ok());
   auto text = serializeProject(f.doc());
   REQUIRE(text.ok());
   auto back = parseProject(*text);
@@ -158,7 +162,12 @@ TEST_CASE("GR.2 files: groove sections round-trip; bad ones are refused") {
   };
   const std::string target = "\"target\": " + std::to_string(f.kick.value);
   bad(target, "\"target\": 9999");
-  bad("\"dst\": " + std::to_string(2 * P / 3), "\"dst\": " + std::to_string(5 * P));
+  bad("\"divisions\": 2", "\"divisions\": 0");
+  bad("\"nL\": 3", "\"nL\": 4");                    // a MOS that does not add up to the divisions
+  bad("\"rotation\": 2", "\"rotation\": 8");
+  bad("\"hardness\": 0.5", "\"hardness\": 1.5");
+  bad("\"swing\": 0.25", "\"swing\": -2");
+  bad("\"divisions\": 2", "\"divisions\": 2, \"nodes\": []");  // GM.1: nodes are derived, not stored
   {
     std::string t = *text;
     const size_t at = t.find(target);
@@ -177,7 +186,7 @@ TEST_CASE("GR.2 files: groove sections round-trip; bad ones are refused") {
     const std::string notes = "\"notes\":";
     const size_t at = t.find(notes);
     REQUIRE(at != std::string::npos);
-    t.insert(at, "\"groove\": {\"period\": " + std::to_string(P) + ", \"nodes\": []}, ");
+    t.insert(at, "\"groove\": {\"period\": " + std::to_string(P) + ", \"divisions\": 2}, ");
     CHECK_FALSE(parseProject(t).ok());
   }
 }

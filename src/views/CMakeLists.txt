@@ -28,6 +28,7 @@
 set(PQ_VIEWS_SOURCES
   src/view_context.cpp
   src/common/groove_editor.cpp  # GR.7: the groove editor (the roll's Groove lane, GR.8's arrangement strip)
+  src/common/groove_controls.cpp  # GM.2: the shared groove header controls (divisions, MOS, hardness, rotation, swing, amount, Reset)
   src/common/region_warp.cpp  # GR.8: one track's region warp for the editors' display
   src/face_type_in.cpp  # TI.1: the faces' type-ins as text fields (caret, selection, pointer, blink)
   src/plugin_editors.cpp  # VP.6: the plugin editors' Editor menu (Off / Window / Node)

@@ -42,6 +42,13 @@
 //     StartEnd:  qe = nearestLine(end), or the first line after nearestLine(start) if that would not be later;
 //                end' = end + round(amount · (qe − end)), and always end' ≥ start' + 1.
 //
+// ---- Sections (GM.2) ------------------------------------------------------------------------------------------
+// A grid may carry GridSections: ranges whose lines are their OWN equal divisions instead of the grid's — cycles of
+// `period` ticks from `begin`, each cut in `divisions` equal steps (line k of a cycle at round(k · period /
+// divisions), from k directly). `begin` and `end` are lines. A track's groove section declares that track's grid
+// (the piano roll: Grid::withSections); every query above (lines, brackets, snap, quantize) follows it there and
+// the plain grid elsewhere. An Off grid stays off.
+//
 // All queries are RT-safe (no allocation, bounded work: a binary search over the signature changes plus O(1)
 // arithmetic per line). A Grid holds a pointer to its TimeSigMap, which must outlive it and its cursors.
 
@@ -131,6 +138,15 @@ struct TickRange {
   friend bool operator==(const TickRange&, const TickRange&) = default;
 };
 
+// GM.2: see "Sections" at the top. begin < end, period ≥ 1, 1 ≤ divisions ≤ period.
+struct GridSection {
+  Ticks begin = 0;
+  Ticks end = 0;
+  Ticks period = 0;
+  int32_t divisions = 1;
+  friend bool operator==(const GridSection&, const GridSection&) = default;
+};
+
 namespace detail {
 // Line layout of one time-signature segment (internal; shared by Grid and GridLineCursor).
 struct GridLayout {
@@ -158,6 +174,12 @@ public:
   Grid(const GridSpec& spec, const TimeSigMap& sigs, double pxPerTick) noexcept;  // RT-safe
   // An adaptive straight grid with an explicit minimum cell width, e.g. for ruler label density.
   static Grid adaptive(double minCellPx, const TimeSigMap& sigs, double pxPerTick, int tuplet = 1) noexcept;
+
+  // GM.2: the same grid with `sections` overriding it inside their ranges (sorted by begin, not overlapping; the
+  // span must outlive the grid and its cursors, like the TimeSigMap).
+  Grid withSections(std::span<const GridSection> sections) const noexcept;  // RT-safe
+  // The section holding t (begin ≤ t < end); null: the plain grid there (or an Off grid).
+  const GridSection* sectionAt(Ticks t) const noexcept;  // RT-safe
 
   bool enabled() const noexcept { return kind_ != Kind::Off; }        // has lines
   bool snapping() const noexcept { return enabled() && snap_; }       // snap() / snapDelta() act
@@ -188,8 +210,12 @@ private:
   Grid() = default;
   detail::GridLayout layoutFor(std::size_t seg) const noexcept;
   Bracket bracket(Ticks t) const noexcept;
+  Bracket plainBracket(Ticks t) const noexcept;         // the grid without its sections
+  std::size_t sectionIndexAfter(Ticks t) const noexcept;  // the first section with end > t (count: none)
 
   const TimeSigMap* sigs_ = nullptr;
+  const GridSection* sections_ = nullptr;
+  std::size_t sectionCount_ = 0;
   double pxPerTick_ = 0.0;
   double minCellPx_ = kGridAdaptiveBasePx;
   Kind kind_ = Kind::Off;
@@ -227,6 +253,8 @@ private:
   friend class Grid;
   GridLineCursor() = default;
   void advanceGroup() noexcept;
+  void seekPlain(Ticks from) noexcept;                      // the plain grid's first line ≥ from
+  void fillSectionLine(Ticks pos, bool cycleStart, GridLine& out) noexcept;
 
   Grid grid_;
   detail::GridLayout L_;
@@ -237,6 +265,13 @@ private:
   int64_t jInTuplet_ = 0;  // j_ % L_.tuplet, kept incrementally
   Ticks to_ = 0;
   bool done_ = true;
+  // GM.2 sections: the next section not yet passed, and the walk inside one.
+  std::size_t sec_ = 0;
+  bool inSection_ = false;
+  Ticks secCycle_ = 0;   // start of the current cycle
+  int64_t secK_ = 0;     // next line of that cycle (0 … divisions − 1)
+  Ticks pendingEnd_ = 0;  // a section's end, emitted as a line unless the grid or the next section has one there
+  bool hasPendingEnd_ = false;
 };
 
 }  // namespace pq
