@@ -26,7 +26,6 @@
 #include "pq/document/modules.h"
 #include "pq/document/note_devices.h"
 #include "pq/document/note_pattern.h"
-#include "pq/engine/drum_pattern.h"
 #include "pq/ui/controls.h"
 #include "pq/ui/gpu.h"
 #include "pq/ui/image.h"
@@ -319,6 +318,16 @@ TEST_CASE("drum seq panel (DR.4): the pattern is the stage's bar — rows = the 
   CHECK(doc::drumPattern(*ctx.doc(), pr.seq, 0, 0).count < full);
   setValue(ctx, pr.seq, "density", 1.0);
   CHECK(doc::drumPattern(*ctx.doc(), pr.seq, 0, 0, 0.2f).count < full);
+  // hardness left of centre: the family that sounds is 5L 3s (the stored key stays 3L 5s) and the classes swap
+  groove(ctx, pr.track, -1.0f / 3.0f);
+  const doc::Groove& stored = ctx.doc()->timeline->grooveRegions.at(0).groove;
+  CHECK(doc::grooveMosLabel(stored.mos) == "3L 5s");
+  CHECK(doc::grooveMosLabel(doc::grooveSoundingMos(stored)) == "5L 3s");
+  CHECK(doc::grooveMosLabel(doc::grooveSoundingMos(doc::grooveSetHardness(stored, 0.5))) == "3L 5s");
+  p = doc::drumPattern(*ctx.doc(), pr.seq, 0, 0);
+  longs = 0;
+  for (const uint8_t c : p.cls) longs += c == 0;
+  CHECK(longs == 5);
   // not a Drum Sequencer: nothing
   CHECK_FALSE(doc::drumPattern(*ctx.doc(), pr.drums, 0, 0).valid);
 }
@@ -384,7 +393,7 @@ TEST_CASE("render: drumseq-panel-default (DR.4: the Feel menu and seven knobs, t
 TEST_CASE("render: drumseq-panel-playing (DR.4: a 3L 5s section, Push, the phrase's fill bar playing — step 5 lit)") {
   Standalone s;
   groove(s.ctx, s.pr.track);
-  setValue(s.ctx, s.pr.seq, "feel", static_cast<double>(engine::DrumFeel::Push));
+  setValue(s.ctx, s.pr.seq, "feel", 4.0 /* Push */);
   setValue(s.ctx, s.pr.seq, "density", 1.4);
   setValue(s.ctx, s.pr.seq, "fill", 2.0);
   s.status = playing(5, 3, 0.6f);
@@ -443,11 +452,12 @@ TEST_CASE("drum seq panel (DR.4): the pattern recomputes only when its inputs ch
     ++controls;
     std::string title, body;
     e.describe(s.face().target(), title, body);
-    const auto id = static_cast<engine::DrumSeqParamId>(doc::findNoteDeviceType("drum_sequencer")->paramIndex(b->name));
-    CHECK_MESSAGE(body.starts_with(engine::drumSeqParamInfo(id).help), b->name << ": " << body);
+    const std::string help(e.desc().text("help", ""));  // (the engine table's line: note_devices.cpp)
+    CHECK_MESSAGE(help.size() > 20, b->name);
+    CHECK_MESSAGE(body.starts_with(help + ". Now: "), b->name << ": " << body);
     CHECK_FALSE(title.empty());
   }
-  CHECK(controls == static_cast<size_t>(engine::DrumSeqParamId::Count));  // every param has its control
+  CHECK(controls == doc::findNoteDeviceType("drum_sequencer")->params.size());  // every param has its control
 }
 
 TEST_CASE("drum seq panel (DR.4, real dispatch): a Density knob drag changes the pattern view (one undo step, a param "
@@ -474,12 +484,12 @@ TEST_CASE("drum seq panel (DR.4, real dispatch): a Density knob drag changes the
   u.d.click(u.at(feel, 0.5f, 0.7f));
   Menu* m = u.lastMenu();
   REQUIRE(m != nullptr);
-  REQUIRE(m->items().size() == static_cast<size_t>(engine::kDrumFeelCount));
+  REQUIRE(m->items().size() == 7);
   CHECK(m->items()[1].label == "Backbeat");
   CHECK(m->items()[1].checked);
-  m->choose(static_cast<int32_t>(engine::DrumFeel::Timeline));
+  m->choose(6);  // Timeline
   u.d.step();
-  CHECK(valueOf(u.ctx, u.pr.seq, "feel") == doctest::Approx(static_cast<double>(engine::DrumFeel::Timeline)));
+  CHECK(valueOf(u.ctx, u.pr.seq, "feel") == doctest::Approx(6.0));
   CHECK(u.history() == h0 + 1);
   CHECK(hitsOf(u.bar(), "Kick") <= 2);
   // The bar chip: bar 2, 3, 4 (the fill), then 1 again — no undo step.

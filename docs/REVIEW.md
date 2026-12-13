@@ -3954,3 +3954,33 @@ Per display (how it was drawn → what was wrong → what changed):
   Drum Sampler, then the pad) — should the face instead grow the full Sampler panel under the grid?
 - **Not checked live** (no app run): tests drive the real window dispatch (pad click, role menu, file drop) and render the
   goldens. CPU and the open question about a native pad engine: `Q?-DR.1-a`, bench/RESULTS.md "DR.1".
+## DR.3 + DR.4 · Drum Sequencer (2026-12-12) 👁
+- **Where**: browser / "+" → Instruments → **Drum Machine** on a MIDI track: a **Drum Sequencer** (a MIDI effect, like the
+  Arpeggiator) in front of a **Drum Sampler** whose pads 1 … 13 already have roles (Kick, Snare, Hat, Open Hat, Tom × 3,
+  Crash, Ride, Bell, Perc × 2, Shaker). Or MIDI effects → Drum Sequencer before any Drum Sampler with role-tagged pads.
+- **To try**: drop samples on the pads (a role counts once its pad has a sample), draw ONE long note in a clip (any
+  pitch) or hold a key, play. The note is the gate: the bar it starts in is bar 1 of the phrase; a harder note plays
+  busier (velocity 100 = the Density knob). Turn Feel / Density / Ghosts / Open / Subdivide / Fill / Flam / Humanise:
+  a change is heard from the next bar. Add a groove section on the track (G lane in the roll: Period Bar, 8 divisions,
+  MOS 3L 5s) and move its hardness: the drums follow the track's rhythm. Flatten to clip (the roll's device menu) writes
+  the bar as plain notes on the pad keys.
+- **Panel** (goldens `tests/views/golden/drumseq-panel-default.png`, `-playing`, `-nokit`, `-2x`): row 1 Feel + the seven
+  knobs; row 2 (setup) Phrase, Groups, L steps, s steps, Linear, Seed; below, the **pattern view** of the bar — a row per
+  drum of the kit, dots at the moment they sound (size = loudness, hollow = between steps, blue = the fill), ticks under
+  it for the figure's steps (long ticks = long steps), the playing step lit. Idle, click "Bar 1 / 4" to look at the other
+  bars of the phrase (bar 4 has the fill). Hover any control: its help line.
+- **Live check (2026-12-12)**: check exe of this branch, my own process, a generated project (Drum Machine, eight
+  synthesized one-shots, a 16-bar gate note, a 3L 5s section over bars 5 … 12), real SDL events (PQ_BUGREPORT_SCRIPT;
+  the recovery popup answered "Later"), screenshots by F12:
+  - `docs/review/dr4-live-1-bar2.png`: playing at 2.1.4 — track and master meters move, CPU 2.6 %, the view on
+    "Bar 2 / 4", 16 straight steps, the playing step lit.
+  - `docs/review/dr4-live-2-groove.png`: at 6.2.3 inside the section — the view reads "8 steps, long + short", the
+    steps at their 2:1 places, hollow dots between steps.
+  - **Not checked**: by ear (nothing was listened to — whether it sounds "remarkably similar" to lattice is untested
+    beyond the kernel's fixtures); knob drags, the Feel menu, the bar chip and the browser placement in the live app
+    (tests drive them through the real window dispatch); real drum samples.
+- **To look at**: the Device view was too short to show the whole 300 px panel in the default layout (the pattern view
+  is cut off until the detail area is dragged taller); the view's row labels at zoom 1; is "Bar 2 / 4 … fill" (the half-
+  phrase fill) wanted; Groups as a preset list (Q?-DR.3-a); the gate-velocity scaling (Q?-DR.3-b).
+- Also: the roll's grid chip and the hardness status line now name the family that sounds ("8 · 5L 3s" left of centre;
+  the MOS list keeps the stored key).

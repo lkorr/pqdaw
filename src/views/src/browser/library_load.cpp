@@ -203,6 +203,8 @@ Result<doc::DeviceId> addCatalogDevice(ViewContext& ctx, std::string_view patch,
       // (GU.11: as an instrument did — only on a MIDI track: no notes reach an audio track's path)
       if (const doc::Track* t = doc::findTrackPtr(p, at.track); t == nullptr || t->kind != doc::TrackKind::Midi)
         return Error{ErrorCode::InvalidArgument, "instruments go on MIDI tracks", {}};
+      if (!m->noteDevice.empty())  // DR.4: a preset with a note device (Drum Machine) goes on the path whole
+        return firstDevice(ctx, doc::ops::addDevice(p, ctx.store().ids(), at.track, std::string(patch), doc::DeviceKind::Instrument));
       return firstDevice(ctx, doc::ops::pasteBlocksAtNotes(p, ctx.store().ids(), at.track, doc::moduleBlocks(m->kind)));
     }
     // GU.11: an effect module goes onto the path at the slot (its group: one block of the chain).

@@ -5114,3 +5114,19 @@ Choice: (a). (b) is the cheap next step if that corner ever shows in the CPU met
 ## Q?-DR.3-e · Drum Sequencer: which Tom pad is "high"
 Context: fills run over the Tom pads high → low; a pad has no pitch the document knows.
 Choice: by pad KEY, the highest key first (General MIDI's order: low tom on the lower key). Option: pad order.
+
+## Q?-DR.4-a · Drum Machine: a module preset that brings a note device; which pads get which role
+Context: there are no track presets; modules are group presets. "Drum Machine" is a module (`ModuleInfo::noteDevice` =
+the Drum Sequencer): placing it on a MIDI track's path (browser, "+", node menu) replaces the instrument with a Drum
+Sampler whose pads 1 … 13 are tagged Kick, Snare, Hat, Open Hat, Tom, Tom, Tom, Crash, Ride, Bell, Perc, Perc, Shaker
+and puts a Drum Sequencer before it (unless the track has one). Pasted into a rack chain or off the path it is only the
+group. Dropping a sample on a pad still re-guesses the role from the file name (DR.1's rule), so "Snare.wav" on pad 1
+makes pad 1 a Snare.
+Options: (a) as built; (b) a real track preset (a new document concept); (c) a tagged pad keeps its role on a drop.
+Choice: (a). (c) is one line in `ops::namePadFromFile` if the pre-tagged layout should win.
+
+## Q?-DR.4-b · Drum pattern view: which bar it shows while idle, and its gate velocity
+Context: playing, the view follows the stage (its bar of the phrase, the lit step). Idle it shows the bar its chip
+names (bar 1 at first; a click steps through the phrase) at the song position's groove section, for a gate of velocity
+100 (the knob's Density). The live gate's velocity is not shown in the view (a softer held note plays sparser than drawn).
+Choice: as described. Option: carry the gate velocity in the stage's status and draw the bar at it.
