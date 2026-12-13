@@ -199,3 +199,36 @@ docs/REVIEW.md). Row: UI → `pq_tests_views`.
 - A: DR.2 → DR.1 → DR.3 → DR.4 (starts when w2 is free: GR.13 merged).
 - B: GM.1 → GM.2 (starts when GR.14 is merged; GM.1 may start on a free lane once GR.12 is merged).
 - Audit after the last merge: a reviewer agent on the port (fidelity vs lattice, leftover magic, RT rules).
+
+### DR.6 · audit fixes (auditor 2026-12-13, read-only review at dbe480cb)
+1. **Step classes come from the generator, not the MOS key**: `grooveFigure` cls = the step's length class as it SOUNDS —
+   MOS word with the sign of hardness (h < 0: the word's L steps are the short ones; also when nL == nS, where
+   `grooveSoundingMos(g).nL != g.mos.nL` is false: drum_kit.cpp ~265), swing-only = pairs classed by the sign of swing
+   (so swung 8ths ≡ 4L4s at the same ratio: same figure, same pattern). One place decides; drum_kit.cpp uses it.
+2. **Fills on small kits** (drum_pattern.cpp `makeFill`): voice fallback Snare → Tom → none; with neither, no fill and
+   nothing is cleared. Never clear a role the fill will not replace with something audible.
+3. **Loop wrap** (drum_seq.cpp ~429 / ~451): a wrap while the gate is held keeps the phrase bar counter and the
+   `DrumCarry` (anticipated crash ties through the 1; fills still come in loops shorter than Phrase). Only a new gate
+   or a seek by the user resets.
+4. **Fill has no cliff**: phrase-end fill length = Fill beats; the inner (half-phrase, Phrase ≥ 4) fill appears only
+   above 1 with length 1.2 × (Fill − 1) beats (2 → 1.2 = lattice's 0.6 × length), its crash with it. Default 1 = one
+   fill + crash per phrase, as lattice averaged.
+5. **Subdivide**: slow-tempo keeper ghosts only when Subdivide > 0; split probability = Subdivide × (0.5 + 0.5 · vf),
+   vf = lattice's phrase-position factor (0 on bar 0, 0.35 at a leaf start, 0.65 inside, 1 on the last bar of a leaf:
+   deterministic, a function of the bar in the phrase), restored for subdivisions only.
+6. **Ride switch reads the Density knob alone** (gate velocity scales counts, not the keeper choice).
+7. **Retime** (drum_seq.cpp ~398, ~432-452): a tempo / signature edit inside the running or pre-built bar re-times
+   queued events; `retime` keys on each event's emitted flag, not nominal time (no replay of early flams, no drop of
+   late ones).
+8. **Tom order = pad order** (plan; drum_kit.cpp ~249), first tagged Tom pad = highest.
+9. **Compound metres**: Auto groups in threes when the signature is x/8 with x divisible by 3 (6/8 = 3+3, 9/8, 12/8);
+   presets 3+3+3 and 3+3+3+3 added; > 16 beats: say so in the panel instead of capping silently.
+10. A section starting mid-bar: that bar plays straight and UNWARPED steps (no interpolation across foreign nodes).
+11. Clarity in drum_pattern.cpp: the no-op at ~873-875, dead two-class branches (~511, ~1006) removed or justified,
+    the unnamed rank weights (~1166-1213) named, internal flags that clash with `kDrumEvent*` (~686) renumbered.
+12. Panel: a sample dropped on a pad guesses the role only when the pad's role is None; the Drum Sequencer panel fits
+    the default Device view height (pattern view shrinks / the setup row folds) — no cut-off content.
+13. Help text says where a knob does nothing: Ghosts / Open in Even, Subdivide on an even grid, "s steps" without two
+    step lengths, Flam with Linear.
+Fixture equality with lattice (mapping: all 1176 cases) must still hold; phrase-layer fixtures re-generated only where
+items 4 / 5 change what "forced dice" means, and say which. Row: engine → `-Affected -Slow`.
