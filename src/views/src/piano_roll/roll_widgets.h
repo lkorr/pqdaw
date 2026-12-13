@@ -12,6 +12,9 @@
 //   │          ││ header │                                                                      │
 //   └──────────┘└────────┴──────────────────────────────────────────────────────────────────────┘
 
+#include <memory>
+
+#include "../common/groove_controls.h"
 #include "pq/ui/controls.h"
 #include "pq/ui/overlay.h"
 #include "pq/ui/theme.h"
@@ -31,7 +34,7 @@ inline constexpr float kBraceHeight = 13.0f;  // top strip of the ruler: loop br
 // plays from there (playing: jumps), a drag scrubs. The numbers row under it zooms (↕) and scrolls (↔).
 inline constexpr float kScrubHeight = 7.0f;
 inline constexpr float kLaneHeight = 72.0f;
-inline constexpr float kGrooveLaneHeight = 130.0f;  // GR.7: the Groove lane (its header holds the groove's controls)
+inline constexpr float kGrooveLaneHeight = 150.0f;  // GR.7 / GM.2: the Groove lane (its header holds the groove's controls)
 inline constexpr float kEdgeGrab = 4.0f;      // note edge resize zone
 inline constexpr float kStemGrab = 5.0f;      // velocity stem hit width (each side)
 inline constexpr float kHelpButton = 16.0f;   // KB.help: the ? button at the right end of the clip box's title bar
@@ -168,11 +171,14 @@ private:
 ui::MenuItem rowLabelsMenu(RollState& s);
 
 // The lane's header: its title, the Velocity / Chance / Groove selector (GR.7: three latching toggles, one lit), and
-// in Groove mode the groove's controls — period (Beat / Bar / 2 Bars), divisions, amount, swing, Reset
-// (RollState "GR.7"; each a groove gesture or one undo step).
+// in Groove mode the groove's controls — period (Beat / Bar / 2 Bars) with Remove, then GM.2's shared controls
+// (views/common/groove_controls.h: divisions, amount, MOS, hardness, rotation, Reset, swing; each a groove gesture or
+// one undo step).
+struct RollGrooveHost;
 class LaneHeaderWidget : public ui::Widget {
 public:
   explicit LaneHeaderWidget(RollState& s);
+  ~LaneHeaderWidget() override;
   void refresh();
   void paint(ui::PaintContext& ctx) override;
 
@@ -183,12 +189,9 @@ private:
   ui::Toggle* modes_[3] = {};  // Velocity, Chance, Groove
   ui::Widget* grooveRows_ = nullptr;
   ui::Dropdown* period_ = nullptr;
-  ui::DragBox* divisions_ = nullptr;
-  ui::DragBox* amount_ = nullptr;
-  ui::Fader* swing_ = nullptr;
-  ui::Label* swingValue_ = nullptr;  // GR.14: the "Swing" label, reading the number while there is swing
-  void showSwing(double percent);
-  ui::Button* reset_ = nullptr;
+  ui::Button* remove_ = nullptr;             // the section deleted
+  std::unique_ptr<RollGrooveHost> host_;
+  groove::Controls* controls_ = nullptr;     // GM.2
 };
 
 // GR.7: the Groove lane (groove_editor.h's look over the clip's played region): drag a node sideways to move where its

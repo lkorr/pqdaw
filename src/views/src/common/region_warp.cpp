@@ -21,4 +21,18 @@ bool TrackRegionWarp::update(const doc::Project& p, doc::TrackId track) {
   return !(wasIdentity && warp_.identity());
 }
 
+void trackGridSections(const doc::Project& p, doc::TrackId track, Ticks shift, std::vector<GridSection>& out) {
+  out.clear();
+  if (!track.valid()) return;
+  for (const doc::GrooveRegion& r : p.timeline->grooveRegions)  // sorted by (target, start), one target's never overlap
+    if (r.target == track && r.groove.period >= 1 && r.groove.divisions >= 1)
+      out.push_back({r.range.start - shift, r.range.end - shift, r.groove.period, r.groove.divisions});
+}
+
+std::string trackGridLabel(const doc::Groove& g) {
+  std::string s = std::to_string(g.divisions);
+  if (g.mos.on()) s += " \xC2\xB7 " + doc::grooveMosLabel(g.mos);
+  return s;
+}
+
 }  // namespace pq::views

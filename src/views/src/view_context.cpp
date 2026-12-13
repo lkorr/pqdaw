@@ -1064,9 +1064,10 @@ void ViewContext::setGrid(const GridSpec& g) {
   notify(view_change::kGrid);
 }
 
-void ViewContext::setResolvedGrid(std::optional<GridDivision> d) {
-  if (d == resolvedGrid_) return;
+void ViewContext::setResolvedGrid(std::optional<GridDivision> d, std::string_view trackGrid) {
+  if (d == resolvedGrid_ && trackGrid == trackGrid_) return;
   resolvedGrid_ = d;
+  trackGrid_ = trackGrid;
   notify(view_change::kGrid);
 }
 
@@ -1075,6 +1076,8 @@ std::string ViewContext::gridLabel() const {
   char buf[32];
   if (grid_.off) {
     s = "Off";
+  } else if (!trackGrid_.empty()) {  // GM.2: the track's groove section declares the grid
+    s = trackGrid_;
   } else if (resolvedGrid_) {
     s.assign(buf, formatGridDivision(*resolvedGrid_, buf));
   } else if (grid_.mode == GridMode::Fixed) {

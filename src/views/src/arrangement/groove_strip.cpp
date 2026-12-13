@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <memory>
 
+#include "../common/groove_controls.h"
 #include "internal.h"
 #include "pq/core/grid.h"
 #include "pq/document/commands.h"
@@ -290,11 +291,24 @@ doc::ops::EditResult GrooveStrip::replaceWith(const doc::GrooveRegion& tmpl, std
   return doc::ops::setGrooveSections(*view_.context().doc(), targets_, start_, tmpl, targets_, std::move(label));
 }
 
-bool GrooveStrip::commit(const doc::GrooveRegion& tmpl, std::string_view what) {
+void GrooveStrip::status(std::string text) { view_.context().setStatus(std::move(text)); }
+
+bool GrooveStrip::setGroove(const doc::Groove& g, std::string_view what) {
+  const doc::GrooveRegion* cur = region();
+  if (!cur) return false;
+  doc::GrooveRegion r = *cur;
+  r.groove = doc::normalizeGroove(g);
+  if (r.groove == cur->groove) return false;
+  return commit(r, what, true);
+}
+
+bool GrooveStrip::commit(const doc::GrooveRegion& tmpl, std::string_view what, bool storeDraft) {
   ViewContext& ctx = view_.context();
   if (!region()) return false;
   if (gesture_) endGesture(true);
-  if (draft_ && straight(tmpl.groove)) {  // GR.14: still straight: the draft changes, nothing is stored
+  // GR.14 / GM.2: Automation and the period on a straight draft change the draft only; a groove control stores it
+  // (its divisions are the tracks' grid there).
+  if (draft_ && !storeDraft && straight(tmpl.groove)) {
     draft_ = tmpl;
     start_ = tmpl.range.start;
     refresh();
@@ -349,7 +363,7 @@ bool GrooveStrip::setDivisions(int64_t n) {
   n = std::clamp<int64_t>(n, 2, kMaxGrooveDivisions);  // (one division has no node: a region needs one)
   doc::GrooveRegion r = *cur;
   r.groove = doc::grooveSetDivisions(cur->groove, n);
-  return commit(r, "Groove Divisions");
+  return commit(r, "Groove Divisions", true);
 }
 
 bool GrooveStrip::deleteRegion() {
@@ -411,10 +425,7 @@ void GrooveStrip::flush() {
   doc::GrooveRegion r = *cur;
   r.groove = std::move(*gesture_->pending);
   gesture_->pending.reset();
-  if (draft_ && !gesture_->open && straight(r.groove)) {  // GR.14: no warp yet: the draft follows, nothing is stored
-    draft_->groove = std::move(r.groove);
-    return;
-  }
+  if (draft_ && !gesture_->open && r.groove == gesture_->base) return;  // GM.2: the draft, untouched: stays one
   ViewContext& ctx = view_.context();
   // Every region of the set in one SetGrooveRegions (GR.11).
   const doc::ops::EditResult e = replaceWith(r, gesture_->label);
@@ -445,7 +456,7 @@ void GrooveStrip::endGesture(bool commitIt) {
     if (const doc::GrooveRegion* cur = region(); cur && !(cur->groove == *g.shown)) {
       doc::GrooveRegion r = *cur;
       r.groove = *g.shown;
-      (void)commit(r, g.label);  // the store was busy during the gesture: one plain step now
+      (void)commit(r, g.label, true);  // the store was busy during the gesture: one plain step now
     }
   }
   refresh();
@@ -615,6 +626,23 @@ Cursor GrooveLane::cursorAt(Vec2 p) const {
 
 // --- the header --------------------------------------------------------------------------------------------------
 
+// The shared controls' host: the strip's gesture and its one-step edits (every section of the set).
+struct StripGrooveHost final : groove::ControlsHost {
+  explicit StripGrooveHost(GrooveStrip& strip) : s(strip) {}
+  bool grooveEditable() const override { return s.region() != nullptr; }
+  doc::Groove grooveShown() const override { return s.shown(); }
+  void grooveBegin(std::string label) override { s.beginGesture(std::move(label)); }
+  bool grooveGestureOpen() const override { return s.gestureOpen(); }
+  doc::Groove grooveBase() const override { return s.gestureBase(); }
+  void groovePreview(const doc::Groove& g) override { s.preview(g); }
+  void grooveEnd(bool commit) override { s.endGesture(commit); }
+  void grooveApply(const doc::Groove& g, std::string_view label) override { (void)s.setGroove(g, label); }
+  void grooveStatus(std::string text) override { s.status(std::move(text)); }
+  GrooveStrip& s;
+};
+
+GrooveHeader::~GrooveHeader() = default;
+
 GrooveHeader::GrooveHeader(GrooveStrip& strip) : Widget("groove-header"), s_(strip) {
   setLayout(LayoutKind::Column);
   setPadding({4, 4, 4, 4});
@@ -656,78 +684,10 @@ GrooveHeader::GrooveHeader(GrooveStrip& strip) : Widget("groove-header"), s_(str
     (void)s_.setPeriod(static_cast<GrooveStrip::Period>(std::clamp(i, 0, 2)));
     refresh();
   };
-  Widget& r2 = row();
-  ValueSpec ds;
-  ds.min = 2.0;
-  ds.max = static_cast<double>(kMaxGrooveDivisions);
-  ds.def = 4.0;
-  ds.step = 1.0;
-  ds.keyStep = 1.0;
-  ds.dragPixels = 400.0;
-  ds.decimals = 0;
-  divisions_ = &r2.add<DragBox>("divisions", ds);
-  divisions_->setWidth(Length::flex(1));
-  divisions_->formatter = [](double v) { return "\xC3\xB7" + std::to_string(std::lround(v)); };
-  divisions_->setSpec(ds);
-  divisions_->setInfo("Groove Divisions", "How many equal steps the period has: one node between each two. Changing it "
-                                          "keeps the shape.");
-  divisions_->onGestureBegin = [this] { s_.beginGesture("Groove Divisions"); };
-  divisions_->onChange = [this](double v) {
-    const int64_t n = std::clamp<int64_t>(std::lround(v), 2, kMaxGrooveDivisions);
-    if (s_.gestureOpen()) s_.preview(doc::grooveSetDivisions(s_.gestureBase(), n));
-    else (void)s_.setDivisions(n);
-  };
-  divisions_->onGestureEnd = [this] { s_.endGesture(true); };
-  divisions_->onGestureCancel = [this] { s_.endGesture(false); };
-  ValueSpec as;
-  as.min = 0.0;
-  as.max = 100.0;
-  as.def = 100.0;
-  as.step = 1.0;
-  as.keyStep = 1.0;
-  as.dragPixels = 200.0;
-  as.decimals = 0;
-  as.unit = "%";
-  amount_ = &r2.add<DragBox>("amount", as);
-  amount_->formatter = [](double v) { return std::to_string(std::lround(v)) + "%"; };
-  amount_->setSpec(as);
-  amount_->setWidth(Length::flex(1));
-  amount_->setInfo("Groove Amount", "How much of the groove plays: 100 % as drawn, 0 % straight (the nodes blended "
-                                    "toward straight time).");
-  amount_->onGestureBegin = [this] { s_.beginGesture("Groove Amount"); };
-  amount_->onChange = [this](double v) {
-    if (!s_.gestureOpen()) s_.beginGesture("Groove Amount");
-    doc::Groove g = s_.gestureBase();
-    g.amount = static_cast<float>(std::clamp(v, 0.0, 100.0) / 100.0);
-    s_.preview(g);
-  };
-  amount_->onGestureEnd = [this] { s_.endGesture(true); };
-  amount_->onGestureCancel = [this] { s_.endGesture(false); };
-  Widget& r3 = row();
-  r3.add<Label>("swing-label", "Swing", FontRoleId::Small, TextTone::Secondary).setWidth(Length::fixed(35));
-  ValueSpec ss;
-  ss.min = -100.0;
-  ss.max = 100.0;
-  ss.def = 0.0;
-  ss.step = 1.0;
-  ss.keyStep = 1.0;
-  ss.dragPixels = 200.0;
-  ss.decimals = 0;
-  ss.unit = "%";
-  swing_ = &r3.add<Fader>("swing", ss, Fader::Orientation::Horizontal);
-  swing_->setWidth(Length::flex(1));
-  swing_->setInfo("Swing", "Moves every off-beat node toward the next step (left: toward the previous one), from "
-                           "straight, as the arpeggiator's Groove: 100 % is half a step late, 67 % on eighths a triplet feel. Hand-moved nodes keep their offsets.");
-  swingValue_ = &r3.add<Label>("swing-value", "0%", FontRoleId::Small, TextTone::Primary);  // GR.14
-  swingValue_->setWidth(Length::fixed(34));
-  swing_->onGestureBegin = [this] { s_.beginGesture("Swing"); };
-  swing_->onChange = [this](double v) {
-    if (!s_.gestureOpen()) s_.beginGesture("Swing");
-    s_.preview(groove::withSwingPercent(s_.gestureBase(), v));
-    if (std::string t = std::to_string(std::lround(v)) + "%"; t != swingValue_->text()) swingValue_->setText(std::move(t));
-  };
-  swing_->onGestureEnd = [this] { s_.endGesture(true); };
-  swing_->onGestureCancel = [this] { s_.endGesture(false); };
+  // GM.2: the shared controls (divisions, amount, MOS, hardness, rotation, Reset, swing).
+  host_ = std::make_unique<StripGrooveHost>(s_);
+  controls_ = &add<groove::Controls>(*host_, true);
+  controls_->setHeight(Length::fixed(5 * 16 + 4 * 2));
   Widget& r4 = row();
   delete_ = &r4.add<Button>("delete", "Delete");
   delete_->setWidth(Length::flex(1));
@@ -752,11 +712,7 @@ void GrooveHeader::refresh() {
   if (std::string t = s_.targetLabel(); t != target_->text()) target_->setText(std::move(t));
   automation_->setOn(r->warpsAutomation);
   if (const std::optional<GrooveStrip::Period> p = s_.periodChoice()) period_->setIndex(static_cast<int32_t>(*p));
-  if (!divisions_->inGesture()) divisions_->setValue(static_cast<double>(s_.divisions()));
-  const doc::Groove& g = s_.shown();
-  if (!amount_->inGesture()) amount_->setValue(static_cast<double>(g.amount) * 100.0);
-  if (!swing_->inGesture()) swing_->setValue(std::round(groove::swingPercentOf(g)));
-  if (std::string t = std::to_string(std::lround(swing_->value())) + "%"; t != swingValue_->text()) swingValue_->setText(std::move(t));
+  controls_->refresh();
   markDirty();
 }
 

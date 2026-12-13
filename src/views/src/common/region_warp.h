@@ -6,13 +6,23 @@
 // A document change elsewhere (a note drag frame) costs one comparison of the section list (a handful).
 // Private to pq_views; UI thread only.
 
+#include <string>
 #include <vector>
 
+#include "pq/core/grid.h"
 #include "pq/core/time_warp.h"
 #include "pq/document/model.h"
 #include "pq/document/region_groove.h"
 
 namespace pq::views {
+
+// GM.2 (docs/plans/DR.md "GM.2"): the grid a track's groove sections declare — THE one function behind "the grid at
+// this tick for this track": one pq::GridSection per section of `track` (its range moved by −shift: the roll's
+// content ticks; period and divisions the groove's), sorted, into `out`. A view's grid is then
+// Grid(ctx.grid(), sigs, zoom).withSections(out): the section's divisions inside a section, the global grid elsewhere.
+void trackGridSections(const doc::Project& p, doc::TrackId track, Ticks shift, std::vector<GridSection>& out);
+// The grid chip's text for a section's groove: "8", "8 Â· 3L 5s".
+std::string trackGridLabel(const doc::Groove& g);
 
 class TrackRegionWarp {
 public:

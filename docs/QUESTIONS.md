@@ -5022,3 +5022,25 @@ Context: GM.1 (docs/plans/DR.md "GM"): `Groove` stores divisions / MOS / hardnes
 5. `GrooveFigure::dst` is the full groove (amount not applied; the note stage plays through the track warp, which
    applies it). A swing-only groove has one class (cls 0); L / s classes exist only with a MOS.
 6. A section needs ≥ 2 divisions; a straight one (no warp) is valid and storable — it declares the track's grid (GM.2).
+
+## Q?-GM.2-a · groove controls + the track grid: the choices made
+Context: GM.2 (docs/plans/DR.md "GM.2"): the shared groove header and "a section's divisions are the track's grid".
+1. When a draft is stored. GR.14 stored a draft on its first WARP only. A straight section now means something (its
+   divisions are the track's grid), so every groove control stores the draft (Divisions, MOS, hardness, rotation,
+   swing, amount, a node drag); only the period and the Automation toggle on a straight draft still change the draft
+   alone. Replaces Q?-GR.14-a point 4 for Divisions.
+2. Reset. The plan: Reset clears the hand offsets. The roll's old Reset deleted the section; that is now "×" (Remove)
+   beside the period (the strip keeps Delete).
+3. The track grid lives in core (`pq::Grid::withSections`), not in a views wrapper: every existing grid user (snap,
+   relative snap, quantize, draw cells, step-by-cells, the line cursor) follows it without a second code path.
+   Consequence: GM.2 touches core, so it was verified with `-Affected -Slow`, not the pure-UI row.
+4. Only the piano roll uses the track grid. The arrangement's grid stays global (one grid over rows of different
+   tracks); options later: per-row snap when dragging a clip of a track with a section.
+5. The roll's grid inside a section is period / n regardless of the global grid's zoom level (no adaptive thinning: at a
+   far zoom 64 divisions per beat would be dense). The global grid Off still turns lines and snap off; the snap toggle
+   still applies.
+6. Loop passes after the first show the first pass's section (the roll draws the clip's first pass: as the display warp).
+7. Hardness on a 76 px roll header: the slider's travel is ~48 px, so the snap reach shrinks to ~1 px there (the
+   targets 3:1 and 4:1 are 2.4 px apart); Shift, the wheel and Up / Down (0.05) give the values between. The strip's
+   slider is wide enough for the full 4 px.
+8. Divisions are at least 2 in both headers (the roll allowed 1 = "delete the section"; Remove does that now).

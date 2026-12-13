@@ -472,16 +472,16 @@ public:
   Ticks groovePeriodTicks(GroovePeriod p) const noexcept;
   // The choice the shown groove's period is (nullopt: another period).
   std::optional<GroovePeriod> groovePeriodChoice() const noexcept;
-  // Divisions of the shown groove (nodes + 1); the draft's follow the roll's grid until set.
+  // Divisions of the shown groove; the draft's follow the roll's grid until set.
   int64_t grooveDivisions() const noexcept;
   // The shown groove's swing as the headers show it (the arp's percent: groove::swingPercentOf).
   double grooveSwingShown() const noexcept;
-  // Header edits. Without a stored section, period and divisions change the draft only (nothing to undo); with one
-  // they rescale / resample it (one undo step each; a new period keeps the section's start and its length in whole
-  // periods). Swing (GM.1: the groove's swing param; hand offsets stay) and amount
-  // store the groove.
+  // Header edits. The period: without a stored section it changes the draft only (nothing to undo); with one the
+  // same controls over the new period (one undo step; the section keeps its start and its length in whole periods).
+  // GM.2: every other control (divisions, MOS, hardness, rotation, swing, amount, Reset: groove_controls.h) goes
+  // through the gesture / setGroove below and STORES the section — a straight section is meaningful: its divisions
+  // are the track's grid there.
   void setGroovePeriod(GroovePeriod p);
-  void setGrooveDivisions(int64_t n);
   // A groove gesture (a node drag, a header value drag): begin, any number of previews (the document follows,
   // once per frame at most: one SetGrooveRegions dispatchReplacing'd inside one store gesture), end(true) commits ONE
   // undo step, end(false) restores the document as at the begin. The gesture's base is grooveShown() at the begin.
@@ -491,11 +491,11 @@ public:
   void endGrooveGesture(bool commit);
   bool grooveGestureOpen() const noexcept { return grooveGesture_.has_value(); }
   const doc::Groove& grooveGestureBase() const noexcept;
-  // One undo step each: the groove stored in the section (normalised; ops::setGrooveSections — a groove without
-  // nodes deletes the section), and Reset: the section deleted (the track plays straight there again; the lane goes
-  // back to a draft with the section's period and divisions).
+  // One undo step each: the groove stored in the section (normalised; ops::setGrooveSections — a groove of one
+  // division deletes the section), and Remove: the section deleted (the track plays straight there again and the
+  // roll is back on the global grid; the lane goes back to a draft with the section's period and divisions).
   bool setGroove(const doc::Groove& g, std::string_view what);
-  bool resetGroove();
+  bool removeGroove();
   // The editor the Groove lane drives (and the note area's drop lines read): groove, axis and cycles kept in step by
   // syncGrooveEditor() (the lane calls it before painting or hit-testing).
   groove::GrooveEditor grooveEditor;
@@ -1246,7 +1246,9 @@ private:
   std::optional<GrooveGesture> grooveGesture_;
   // The edit storing `g` in the lane's section (grooveSection(), else a new one over the clip's extent).
   doc::ops::EditResult grooveEdit(const doc::Groove& g, std::string label) const;
-  bool rebuildRegionWarp(const doc::Project& p);  // GR.8: true when the region warp or the shift changed
+  bool rebuildRegionWarp(const doc::Project& p);  // GR.8 / GM.2: true when the region warp, the shift or the track grid changed
+  std::vector<GridSection> gridSections_;  // GM.2: the clip track's sections as grid sections (content ticks; grid())
+  std::vector<GridSection> gridScratch_;
   // AP.7: what the last preview request was made for — AP.8b (review L10): the track and every group above it (an
   // inherited tuning), the timeline, the tunings, the project's wires (cables into the devices), the render config.
   std::vector<const void*> pvKey_;

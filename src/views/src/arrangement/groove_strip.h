@@ -21,8 +21,9 @@
 //   A DRAFT: a time selection (in groove mode its release; out of it the ruler's "Groove" chip, which also turns groove
 //   mode on) opens the strip on the selected tracks x the range (whole periods from its start) with a draft that is
 //   NOT in the document: the first existing section's groove in that range, else straight (period a beat, divisions
-//   from the arrangement grid). Header edits that keep it straight change the draft only; the first WARP (a node drag,
-//   swing) stores it on every target in one undo step. The SELECTION decides the tracks: the selected tracks (the
+//   from the arrangement grid). Automation and the period on a straight draft change the draft only; the first groove
+//   edit (GM.2: any of the shared controls — Divisions included, a straight section declares the tracks' grid — or a
+//   node drag) stores it on every target in one undo step. The SELECTION decides the tracks: the selected tracks (the
 //   header selection, or the rows a range drag covers); a selected group stands for itself and every track inside it.
 //   Without a track the chip refuses (the reason in the status line): there is no song-wide groove.
 //
@@ -35,12 +36,14 @@
 // selected tracks'; a click opens that ONE section) and a thin tint over their track's row. UI thread only.
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "../common/groove_controls.h"
 #include "../common/groove_editor.h"
 #include "pq/core/time.h"
 #include "pq/document/edit_ops.h"
@@ -56,7 +59,7 @@ struct ArrangementRow;
 
 namespace pq::views::arrangement {
 
-inline constexpr float kGrooveStripHeight = 130.0f;  // as the piano roll's Groove lane (roll::kGrooveLaneHeight)
+inline constexpr float kGrooveStripHeight = 150.0f;  // as the piano roll's Groove lane (roll::kGrooveLaneHeight)
 inline constexpr float kGrooveChipWidth = 46.0f;     // the ruler's "Groove" chip (logical px)
 inline constexpr int64_t kMaxGrooveDivisions = 64;
 
@@ -122,7 +125,10 @@ public:
   // ---- header edits (one undo step each, every region of the set; false: nothing changed, the reason in the status line) ----
   bool setAutomation(bool on);
   bool setPeriod(Period p);       // the same shape over the new period, the range re-snapped to its whole periods
-  bool setDivisions(int64_t n);   // doc::grooveSetDivisions
+  bool setDivisions(int64_t n);   // doc::grooveSetDivisions (stores a draft: the divisions are the tracks' grid there)
+  // GM.2 (the shared controls' one-step edits: MOS, Reset): `g` on every section of the set; stores a draft.
+  bool setGroove(const doc::Groove& g, std::string_view what);
+  void status(std::string text);  // the status line
   bool deleteRegion();            // every region of the set, and closes
 
   // ---- a groove gesture (a node drag, a header value drag): RollState's pattern ----
@@ -156,7 +162,8 @@ private:
   // The edit replacing every region of the set by `tmpl` on each target (its range may differ; one SetGrooveRegions).
   doc::ops::EditResult replaceWith(const doc::GrooveRegion& tmpl, std::string label) const;
   // Dispatches that as one undo step, the start moved to tmpl's (restored on failure).
-  bool commit(const doc::GrooveRegion& tmpl, std::string_view what);
+  // `storeDraft` false (Automation, the period): a straight draft only changes, nothing is stored.
+  bool commit(const doc::GrooveRegion& tmpl, std::string_view what, bool storeDraft = false);
   void setOpen(bool on);
   int64_t gridDivisions(Ticks period, Ticks at) const noexcept;
 
@@ -198,9 +205,11 @@ private:
 };
 
 // The strip's chips, in the header column beside the lane (the roll's Groove lane header's look).
+struct StripGrooveHost;
 class GrooveHeader : public ui::Widget {
 public:
   explicit GrooveHeader(GrooveStrip& strip);
+  ~GrooveHeader() override;
   void refresh();
   void paint(ui::PaintContext& ctx) override;
 
@@ -209,10 +218,8 @@ private:
   ui::Label* target_ = nullptr;  // what the strip edits
   ui::Toggle* automation_ = nullptr;
   ui::Dropdown* period_ = nullptr;
-  ui::DragBox* divisions_ = nullptr;
-  ui::DragBox* amount_ = nullptr;
-  ui::Fader* swing_ = nullptr;
-  ui::Label* swingValue_ = nullptr;  // GR.14: the swing as a number beside the fader
+  std::unique_ptr<StripGrooveHost> host_;
+  groove::Controls* controls_ = nullptr;  // GM.2: divisions, amount, MOS, hardness, rotation, Reset, swing
   ui::Button* delete_ = nullptr;
   ui::Button* close_ = nullptr;
 };

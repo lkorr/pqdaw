@@ -29,6 +29,7 @@
 #include "pq/views/shell/shell.h"
 #include "pq/views/view_scenes.h"
 #include "../../src/views/src/arrangement/groove_strip.h"
+#include "../../src/views/src/common/groove_controls.h"
 #include "../../src/views/src/common/region_warp.h"
 #include "../ui/golden_check.h"
 #include "views_test_util.h"
@@ -371,6 +372,88 @@ TEST_CASE("groove strip: the swing fader swings every region of the set (one und
     CHECK(doc::grooveNodes(f.regionOf(t).groove)[0].dst > kQ / 2);
   }
   CHECK(f.history() == h0 + 1);
+}
+
+TEST_CASE("GM.2 groove strip: Divisions store the draft; the MOS list, the hardness slider and Reset edit every section of the set") {
+  Fixture f;
+  f.create();  // a draft on Drums and Bass: a beat of two eighths
+  const doc::TrackId drums = f.trackId("Drums"), bass = f.trackId("Bass");
+  size_t h = f.history();
+  auto* div = dynamic_cast<DragBox*>(f.d.find(f.chip("divisions")));
+  auto* mos = dynamic_cast<Dropdown*>(f.d.find(f.chip("mos")));
+  auto* hard = dynamic_cast<groove::HardnessSlider*>(f.d.find(f.chip("hardness")));
+  auto* reset = dynamic_cast<Button*>(f.d.find(f.chip("reset")));
+  REQUIRE(div != nullptr);
+  REQUIRE(mos != nullptr);
+  REQUIRE(hard != nullptr);
+  REQUIRE(reset != nullptr);
+  CHECK(div->value() == 2.0);
+  CHECK_FALSE(hard->enabled());
+  // Divisions to 4: a straight section on both tracks (it declares their grid there), one undo step.
+  const float perUnit = static_cast<float>(div->spec().dragPixels / (div->spec().max - div->spec().min));
+  const Vec2 c = mid(div->rect());
+  f.d.drag(c, {c.x, c.y - 2.2f * perUnit}, 8);
+  f.d.step();
+  f.d.tree().layoutNow();
+  REQUIRE(f.regions().size() == 2);
+  CHECK_FALSE(f.arr->grooveStrip().draft());
+  CHECK(f.history() == ++h);
+  for (const doc::TrackId t : {drums, bass}) {
+    CHECK(f.regionOf(t).groove.divisions == 4);
+    CHECK(doc::grooveIsStraight(f.regionOf(t).groove));
+  }
+  // The MOS list of 4, and a pick: 1L 3s at 2:1 on both — the first node at 2/5 of the beat.
+  REQUIRE(mos->items().size() == 4);
+  CHECK(mos->items()[2] == "2L 2s");
+  f.pick("mos", "1L 3s");
+  CHECK(f.history() == ++h);
+  for (const doc::TrackId t : {drums, bass}) {
+    const doc::Groove& g = f.regionOf(t).groove;
+    CHECK(g.mos == doc::GrooveMos{1, 3, 0});
+    CHECK(g.hardness == doc::grooveHardnessOfRatio(2, 1));
+    CHECK(doc::grooveNodes(g)[0] == doc::GrooveNode{kQ / 4, 2 * kQ / 5});
+  }
+  CHECK(hard->enabled());
+  CHECK(hard->ratioText() == "2:1");
+  // Hardness dragged onto 4:1 (snaps), both tracks, one undo step.
+  const float hy = mid(hard->rect()).y;
+  f.d.drag({hard->xOf(1.0 / 3.0), hy}, {hard->xOf(0.6) + 1.0f, hy}, 8);
+  f.d.step();
+  CHECK(hard->ratioText() == "4:1");
+  CHECK(f.history() == ++h);
+  for (const doc::TrackId t : {drums, bass}) {
+    CHECK(f.regionOf(t).groove.hardness == doc::grooveHardnessOfRatio(4, 1));
+    CHECK(doc::grooveNodes(f.regionOf(t).groove)[0].dst == 4 * kQ / 7);
+  }
+  // A node moved by hand in the strip (Shift: free), then the hardness back to 2:1: the offset stays, on both.
+  f.d.tree().layoutNow();
+  const Vec2 n1 = f.arr->grooveNodePos(kBar, 1);
+  f.d.drag(n1, {n1.x + 5.0f, n1.y}, 6, mod::kShift);
+  f.d.step();
+  const std::vector<Ticks> off = f.regionOf(drums).groove.offsets;
+  REQUIRE(off.size() == 3);
+  CHECK(off[1] > 0);
+  CHECK(f.regionOf(bass).groove.offsets == off);
+  CHECK(reset->enabled());
+  CHECK(f.history() == ++h);
+  f.d.drag({hard->xOf(0.6), hy}, {hard->xOf(1.0 / 3.0), hy}, 8);
+  f.d.step();
+  CHECK(f.history() == ++h);
+  for (const doc::TrackId t : {drums, bass}) {
+    const doc::Groove& g = f.regionOf(t).groove;
+    CHECK(g.hardness == doc::grooveHardnessOfRatio(2, 1));
+    CHECK(g.offsets == off);
+    CHECK(doc::grooveNodes(g)[1].dst == 3 * kQ / 5 + off[1]);
+  }
+  // Reset: the hand offsets go on both; the MOS and hardness stay.
+  f.d.click(mid(reset->rect()));
+  f.d.step();
+  CHECK(f.history() == ++h);
+  for (const doc::TrackId t : {drums, bass}) {
+    CHECK(f.regionOf(t).groove.offsets.empty());
+    CHECK(f.regionOf(t).groove.mos == doc::GrooveMos{1, 3, 0});
+  }
+  CHECK_FALSE(reset->enabled());
 }
 
 TEST_CASE("groove strip: the automation toggle and the period edit every region of the set") {

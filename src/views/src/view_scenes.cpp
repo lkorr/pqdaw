@@ -1452,8 +1452,9 @@ Status setupPianoRollGroove(Shell& shell) {
   for (int32_t i = 0; i < 16; ++i) notes.push_back(scnNote(i * e, e, PitchId::fromDegree(kLine[i], 0), i % 2 ? 72.0f : 104.0f));
   if (!runEdit(store, doc::ops::addNotes(*store.current(), store.ids(), sc->clip, notes)))
     return Error{ErrorCode::Unknown, "pianoroll-groove: addNotes", {}};
-  doc::Groove g = doc::grooveSwing(doc::grooveDivide(kTicksPerWhole, 8), 1.0 / 3.0);
-  g = doc::grooveSetNode(g, 3, doc::grooveNodes(g)[3].dst + kPpq / 8);  // beat 3, a 32nd late (a hand offset)
+  // GM.2: the bar in 8 as 3L 5s at 2:1 (the nodes on the /11 grid), one node moved by hand on top.
+  doc::Groove g = doc::grooveSetMos(doc::grooveDivide(kTicksPerWhole, 8), 3, 5);
+  g = doc::grooveSetNode(g, 3, doc::grooveNodes(g)[3].dst + kPpq / 8);  // the 4th node a 32nd late (a hand offset)
   g.amount = 0.8f;
   doc::GrooveRegion section;  // GR.12: the clip track's groove over the clip's two bars
   section.range = {0, 2 * kTicksPerWhole};
