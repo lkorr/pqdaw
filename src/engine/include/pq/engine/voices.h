@@ -109,6 +109,7 @@
 // state, and fadeMix(i) holds the old image's mixes. Voice end and levels follow the current (new) binding.
 // prepare(image, config) = prepareLanes + makeBinding(config.doneSlot, config.monitorMask) + attach.
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <span>
@@ -147,6 +148,10 @@ struct VoiceConfig {
   uint32_t maxEventsPerBlock = 1024; // NoteOns + Pitch + Gain + Sync events applied per block; the newest beyond it are dropped
                                      // (VoiceStats::droppedEvents). Note-offs are never dropped
   uint32_t moveBudgetFrames = 32768; // compaction and Syncs: delay-ring frames copied per block at most (bench/RESULTS.md)
+  // DR.1: CHOKE GROUPS by key (NoteEvent::key, 0 … 127): a note-on whose key is in group g > 0 fades every sounding
+  // voice of group g (held or released, its own key's too) over stealFadeMs from the note-on's frame, as a steal does,
+  // and drops a deferred note of the group; then it starts as any note (a closed hat cuts the open hat). 0: none.
+  std::array<uint8_t, 128> choke{};
 };
 
 // Voice groups an image needs for maxVoices plus one group of fade headroom.
@@ -199,6 +204,7 @@ struct VoiceStats {
   uint64_t expressionEvents = 0; // VP.10b: Pressure / Timbre events
   uint64_t retriggers = 0;      // same-note retriggers
   uint64_t steals = 0;          // voices faded out to make room
+  uint64_t chokes = 0;          // DR.1: voices faded out by a note-on of their choke group
   uint64_t deferredStarts = 0;  // notes that waited for a fade (no free lane)
   uint64_t droppedNotes = 0;    // StealPolicy::None beyond maxVoices, or a deferred note replaced / released early
   uint64_t unmatchedEvents = 0; // note-off / pitch / gain for a note id that is not sounding
@@ -371,6 +377,8 @@ private:
   std::vector<uint32_t> noteId_;
   std::vector<int64_t> startTime_, releaseTime_, fadeEnd_;
   std::vector<float> noteHz_;         // the note's Hz for same-note matching (latest note-on / pitch target)
+  std::vector<uint8_t> choke_;        // DR.1: the lane's choke group (VoiceConfig::choke of its note's key; 0: none)
+  bool anyChoke_ = false;             // the config names a choke group
   std::vector<float> level_;          // peak of the monitored outs over the last block
   std::vector<uint32_t> silentFrames_;
   std::vector<uint8_t> doneTail_;     // done fired with a tail to ring out (T1.x-silence)

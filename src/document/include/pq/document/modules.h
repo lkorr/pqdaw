@@ -67,7 +67,8 @@ enum class ModuleKind : uint8_t {
   Convolution,                              // CV.1
   StereoImager,                             // SI.1
   TransientDetector,                        // TD.1
-  MultibandSplit                            // MB.1
+  MultibandSplit,                           // MB.1
+  DrumSampler                               // DR.1
 };
 struct ModuleInfo {
   ModuleKind kind;
@@ -229,6 +230,7 @@ BlockSet wavetableSynthBlocks(IdSource& ids, DeviceId inGroup = {}, WavetableSyn
 // of 5 or more a radial menu (`menu`, look "radial"; GV.1: the grain shape is its five window glyphs in the lens).
 struct SamplerRoles {
   DeviceId group, engine, key, amp;  // the group, meta:sampler, the voice.key block, the amp (mul)
+  DeviceId padKey;                         // DR.1: a drum pad's Pad Key constant (invalid: the stock Sampler)
   DeviceId filter, filterFrequency;        // the EQ band group and its Frequency value block
   EngineRoles envelope;
   DeviceId lfo, lfoOut;                    // the LFO group, the block its jack is (the Travel wire leaves it)
@@ -246,9 +248,46 @@ struct SamplerOptions {
   double rootHz = meta::kSamplerDefaultRoot;   // the engine's root
   uint32_t mode = 0;                           // meta::SamplerMode
   bool active = true;
+  // DR.1 (drum_kit.h): ≥ 0: a DRUM PAD's Sampler on that key (0 … 127). It differs from the stock one in four places:
+  //   pitch     In is not wired to the engine's `hz`: the sample plays at its recorded pitch whatever the note
+  //             (Transpose / Detune still move it)
+  //   trigger   the engine's `gate` is voice.gate · (voice.key == Pad Key) — Pad Key a constant value block of role
+  //             RackRole::PadKey — so only its own key's notes start it; on any other note it stays silent and done
+  //   level     × voice.velocity ^ kPadVelocityCurve after the Amp (lattice's drum law)
+  //   envelope  flat: attack 0, sustain 1, amount 1, release 20 ms (the sample's own shape; One-Shot's fades shorten it)
+  int32_t padKey = -1;
 };
+inline constexpr double kPadVelocityCurve = 1.4;
 inline constexpr const char* kSamplerModes = "Classic|One-Shot|Slice|Granular";  // SM.11: the mode row (the engine's mode; SM.6: + Granular)
 BlockSet samplerBlocks(IdSource& ids, const SamplerOptions& o = {}, SamplerRoles* roles = nullptr);
+
+// ---- DR.1: the Drum Sampler (docs/plans/DR.md "DR.1"; pq/document/drum_kit.h) -----------------------------------------
+// An instrument group (16 voices) holding a rack of kDrumPads (16) pads: In → every chain "Pad k" → Out, each chain
+//   In → Sampler (samplerBlocks, SamplerOptions::padKey = kDrumFirstKey + k, One-Shot) → [single-signal] → Mixer → Out
+// (drum_kit.h says what a pad, its key, its role and its choke group are). Every pad starts empty, untagged, unchoked.
+// Its panel (kDrumFaceW × kDrumFaceH): the PAD GRID (`drumpads`, 4 × 4, pad 1 bottom left: a click selects the pad and
+// auditions it, a sample dropped on a pad becomes its sample), and under it the SELECTED PAD — its role (`drumrole`: a
+// radial menu), its choke group (a number), its Sampler's face (an embedded panel that follows the selection: the
+// embed's "pick"), the chain's Volume and Pan. The selection is view state of the panel (PanelTarget::viewValue of the
+// grid's element, key "pick"): not saved, no undo step.
+struct DrumSamplerRoles {
+  DeviceId group;
+  std::array<DeviceId, 16> chains{}, samplers{}, engines{};
+  uint32_t pads = 0, role = 0, embed = 0;      // element ids: the grid, the role menu, the embedded Sampler face
+  std::array<uint32_t, 16> choke{}, volume{}, pan{};  // per pad (shown while it is selected)
+};
+struct DrumSamplerOptions {
+  DeviceId id;       // the group's (invalid: a fresh one)
+  DeviceId inGroup;
+  std::string name;  // "" = "Drum Sampler"
+};
+inline constexpr float kDrumFaceW = 196.0f, kDrumFaceH = 316.0f;
+inline constexpr float kDrumPadW = 43.0f, kDrumPadH = 30.0f, kDrumPadGap = 4.0f, kDrumGridX = 6.0f, kDrumGridY = 6.0f;
+inline constexpr std::string_view kDrumPadsKind = "drumpads", kDrumRoleKind = "drumrole";
+inline constexpr std::string_view kEmbedPickField = "pick";    // an embed with several Panel bindings: the element id
+                                                                // whose view value "pick" chooses the one shown
+inline constexpr std::string_view kEmbedFoldsField = "folds";  // "closed": the embedded panel's folds stay shut
+BlockSet drumSamplerBlocks(IdSource& ids, const DrumSamplerOptions& o = {}, DrumSamplerRoles* roles = nullptr);
 
 // ---- GU.10: the stock devices as group presets (docs/plans/GU.md "One hierarchy") ----
 // Utility, Saturator, the LFO and Operator are groups of atom blocks, value blocks and modules, each with a panel laid

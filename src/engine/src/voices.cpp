@@ -439,6 +439,8 @@ Status VoiceEngine::prepareLanes(const ImageInterface& io, const VoiceConfig& co
   releaseTime_.assign(lanes_, 0);
   fadeEnd_.assign(lanes_, 0);
   noteHz_.assign(lanes_, 0.0f);
+  choke_.assign(lanes_, 0);
+  anyChoke_ = std::any_of(cfg_.choke.begin(), cfg_.choke.end(), [](uint8_t g) { return g != 0; });
   level_.assign(lanes_, 0.0f);
   silentFrames_.assign(lanes_, 0);
   doneTail_.assign(lanes_, 0);
@@ -659,6 +661,25 @@ void VoiceEngine::onNoteOn(const NoteEvent& e, uint32_t frame) noexcept {  // RT
     return;
   }
   const int64_t t = clock_ + frame;
+  // DR.1: the note's choke group cuts what sounds of it (before the same-note retrigger: a faded lane is not retaken).
+  const uint8_t choke = anyChoke_ && e.key >= 0 && e.key < 128 ? cfg_.choke[static_cast<size_t>(e.key)] : uint8_t{0};
+  if (choke != 0) {
+    for (uint32_t l = 0; l < lanes_; ++l) {
+      if (hasPending_[l] && pending_[l].key >= 0 && pending_[l].key < 128 &&
+          cfg_.choke[static_cast<size_t>(pending_[l].key)] == choke) {  // a deferred note of the group never starts
+        hasPending_[l] = 0;
+        --live_;
+        ++stats_.droppedNotes;
+      }
+      if (choke_[l] != choke || (status_[l] != LaneStatus::Held && status_[l] != LaneStatus::Released)) continue;
+      addOp(frame, l, OpKind::Fade, e);
+      setStatus(l, LaneStatus::Fading);
+      fadeEnd_[l] = t + fadeFrames_;
+      --live_;
+      ++stats_.chokes;
+    }
+    if (lastLane_ != kNoSlot && status_[lastLane_] == LaneStatus::Fading) lastLane_ = newestLive();
+  }
   if (cfg_.retriggerSameNote) {
     // Only a released voice that started before this block, never a held one (unison notes are separate voices,
     // H5). The gate must be low for ≥ 1 frame so that the retrigger is a visible low → high edge (H4): a voice
@@ -679,6 +700,7 @@ void VoiceEngine::onNoteOn(const NoteEvent& e, uint32_t frame) noexcept {  // RT
       resetExpr(l);  // VP.10b: a new note
       setStatus(l, LaneStatus::Held);
       noteId_[l] = e.noteId;
+      choke_[l] = choke;
       startTime_[l] = t;
       silentFrames_[l] = 0;
       doneTail_[l] = 0;
@@ -734,6 +756,7 @@ void VoiceEngine::onNoteOn(const NoteEvent& e, uint32_t frame) noexcept {  // RT
   setStatus(lane, LaneStatus::Held);
   noteId_[lane] = e.noteId;
   noteHz_[lane] = e.hz;
+  choke_[lane] = choke;
   startTime_[lane] = t;
   silentFrames_[lane] = 0;
   doneTail_[lane] = 0;
@@ -771,6 +794,7 @@ void VoiceEngine::allocate(const EventList* events, uint32_t frames) noexcept { 
     setStatus(l, LaneStatus::Held);
     noteId_[l] = e.noteId;
     noteHz_[l] = e.hz;
+    choke_[l] = anyChoke_ && e.key >= 0 && e.key < 128 ? cfg_.choke[static_cast<size_t>(e.key)] : uint8_t{0};
     startTime_[l] = clock_;
     silentFrames_[l] = 0;
     doneTail_[l] = 0;
@@ -793,7 +817,8 @@ void VoiceEngine::allocate(const EventList* events, uint32_t frames) noexcept { 
       --budget;
     }
     // Cannot trigger (opCap in prepareLanes bounds the ops of a block); kept so a miscount cannot overrun ops_.
-    if (numOps_ + numCarry_ + (all ? lanes_ : 2u) > ops_.size()) {
+    // (DR.1: a note-on with choke groups may fade every lane.)
+    if (numOps_ + numCarry_ + (all || (anyChoke_ && e.kind == NoteEventKind::NoteOn) ? lanes_ + 2u : 2u) > ops_.size()) {
       ++stats_.droppedEvents;
       continue;
     }
@@ -1497,6 +1522,7 @@ void VoiceEngine::moveLane(uint32_t a, uint32_t b) noexcept {  // RT-safe
   releaseTime_[b] = releaseTime_[a];
   fadeEnd_[b] = fadeEnd_[a];
   noteHz_[b] = noteHz_[a];
+  choke_[b] = choke_[a];
   level_[b] = level_[a];
   silentFrames_[b] = silentFrames_[a];
   doneTail_[b] = doneTail_[a];

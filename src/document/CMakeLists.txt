@@ -35,6 +35,7 @@ pq_add_module(pq_doc
     src/math_expr.cpp
     src/math_plot.cpp  # MX.12: the Math face's plot (static curve, magnitude response)
     src/racks.cpp
+    src/drum_kit.cpp  # DR.1: drum kits (pads = rack chains with a Pad Key; roles, choke groups)
     src/edit_groups.cpp
     src/edit_blocks.cpp
     src/modules.cpp

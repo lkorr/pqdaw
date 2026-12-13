@@ -24,6 +24,7 @@
 
 #include "pq/document/meta.h"
 #include "pq/document/panel.h"
+#include "pq/document/racks.h"
 #include "pq/dsp/svf_design.h"
 #include "pq/meta/convolver.h"
 #include "pq/meta/imager.h"
@@ -35,7 +36,7 @@ namespace pq::doc {
 
 namespace {
 
-constexpr std::array<ModuleInfo, 42> kModules = {{
+constexpr std::array<ModuleInfo, 43> kModules = {{
     {ModuleKind::PhaseAccumulator, "phase_acc", "Phase Accumulator",
      "A phase ramp 0 … 1 at its frequency (plus the note's Hz in an instrument group), transposed by its pitch, offset by "
      "its phase, scaled by its amplitude: hz + freq → × 2^(pitch/1200) → phasor → + phase → frac → × amp. Feed it into a "
@@ -192,6 +193,12 @@ constexpr std::array<ModuleInfo, 42> kModules = {{
      "into any chain to process it alone. The crossovers are Linkwitz-Riley (24 or 12 dB/oct) or one-pole (6 dB/oct) "
      "and phase compensated, so the bands add back up to the input with a flat response. Per band: Gain, Mute and "
      "Solo; Out is the sum of the bands."},
+    // DR.1 (docs/plans/DR.md; pq/document/drum_kit.h).
+    {ModuleKind::DrumSampler, "drum_sampler", "Drum Sampler",
+     "Sixteen pads, each a one-shot Sampler on its own key (C1 up) with volume and pan: drop a sample on a pad, click it "
+     "to hear it. A pad has a role (Kick, Snare, Hat …) for the Drum Sequencer, guessed from the file name, and a choke "
+     "group (a closed hat cuts the open hat). Open it: every pad is a rack chain you can rewire.",
+     true},
 }};
 
 struct Builder {
@@ -508,7 +515,8 @@ std::string_view moduleEngineType(ModuleKind k) noexcept {
     case ModuleKind::Convolution:
     case ModuleKind::StereoImager:
     case ModuleKind::TransientDetector:
-    case ModuleKind::MultibandSplit: break;
+    case ModuleKind::MultibandSplit:
+    case ModuleKind::DrumSampler: break;
   }
   return {};
 }
@@ -718,7 +726,8 @@ Panel enginePanel(ModuleKind k, DeviceId engine) {
     case ModuleKind::Convolution:
     case ModuleKind::StereoImager:
     case ModuleKind::TransientDetector:
-    case ModuleKind::MultibandSplit: break;
+    case ModuleKind::MultibandSplit:
+    case ModuleKind::DrumSampler: break;
   }
   return p;
 }
@@ -901,6 +910,7 @@ BlockSet moduleBlocks(ModuleKind k) {
   if (k == ModuleKind::StereoImager) return stereoImagerBlocks(ids);
   if (k == ModuleKind::TransientDetector) return transientDetectorBlocks(ids);
   if (k == ModuleKind::MultibandSplit) return multibandSplitBlocks(ids);
+  if (k == ModuleKind::DrumSampler) return drumSamplerBlocks(ids);
   return engineModuleBlocks(ids, k);
 }
 
@@ -3696,6 +3706,11 @@ BlockSet samplerBlocks(IdSource& ids, const SamplerOptions& o, SamplerRoles* rol
       if (d->id == r.envelope.engine) {
         auto e = std::make_shared<Device>(*d);
         e->params = {DeviceValue{"amount", enginePosition("envelope", "amount", 0.5)}};
+        if (o.padKey >= 0)  // DR.1: a drum pad's envelope is flat (the sample's own shape)
+          e->params = {DeviceValue{"amount", enginePosition("envelope", "amount", 1.0)},
+                       DeviceValue{"attack", enginePosition("envelope", "attack", 0.0)},
+                       DeviceValue{"release", enginePosition("envelope", "release", 0.02)},
+                       DeviceValue{"sustain", enginePosition("envelope", "sustain", 1.0)}};
         d = std::move(e);
       }
     std::erase_if(env.wires, [&](const Wire& w) { return w.to == r.envelope.engine && w.from == r.envelope.group; });
@@ -3716,12 +3731,44 @@ BlockSet samplerBlocks(IdSource& ids, const SamplerOptions& o, SamplerRoles* rol
       }
     take(std::move(set));
   }
-  wire(r.group, kGroupInPort, r.engine, "hz");
+  if (o.padKey < 0) wire(r.group, kGroupInPort, r.engine, "hz");
   wire(r.key, "out", r.engine, "key");
   wire(r.engine, "out", r.filter, kMainPort);
   wire(r.filter, kMainPort, r.amp, "a");
   wire(r.envelope.group, kMainPort, r.amp, "b");
-  wire(r.amp, "out", r.group, kGroupOutPort);
+  if (o.padKey < 0) {
+    wire(r.amp, "out", r.group, kGroupOutPort);
+  } else {
+    // DR.1 (modules.h SamplerOptions::padKey): the pad's trigger and its velocity → level.
+    Builder p{ids, {}, r.group};
+    const double key = static_cast<double>(std::clamp(o.padKey, 0, 127));
+    const auto constant = [&](const char* name, double v) {
+      return p.value(name, dsp::curvePreset(dsp::CurvePreset::Linear, v, v), 1.0);
+    };
+    r.padKey = constant("Pad Key", key);
+    {
+      auto k = std::make_shared<Device>(*p.set.devices.back());
+      k->settings = {DeviceValue{std::string(kRoleSetting), static_cast<double>(RackRole::PadKey)}};
+      p.set.devices.back() = std::move(k);
+    }
+    // (The trigger is a REAL 0 / 1 — gate · match, the bools read as reals — because a gate input sums what is wired
+    // into it as reals and compares the sum with 0: lower.h "Meta modules".)
+    const DeviceId gate = p.atom("voice.gate", "Gate"), mine = p.atom("eq", "key = pad key"),
+                   trig = p.atom("mul", "this pad's note"), vel = p.atom("voice.velocity", "Velocity"),
+                   curve = constant("Velocity Curve", kPadVelocityCurve), law = p.atom("pow", "velocity ^ curve"),
+                   level = p.atom("mul", "Velocity Level");
+    for (DevicePtr& d : p.set.devices) out.devices.push_back(std::move(d));
+    wire(r.key, "out", mine, "a");
+    wire(r.padKey, kValueOutput, mine, "b");
+    wire(gate, "out", trig, "a");
+    wire(mine, "out", trig, "b");
+    wire(trig, "out", r.engine, "gate");
+    wire(vel, "out", law, "a");
+    wire(curve, kValueOutput, law, "b");
+    wire(r.amp, "out", level, "a");
+    wire(law, "out", level, "b");
+    wire(level, "out", r.group, kGroupOutPort);
+  }
   wire(r.engine, "gateOut", r.envelope.engine, "gate");  // (a gate input reads its wires' sum > 0: the compare)
   wire(r.lfoOut, lfoPort, r.filterFrequency, kValueParam, WireLaw::Depth, 0.25, true);
   std::sort(out.wires.begin(), out.wires.end(), [](const Wire& x, const Wire& y) { return x.id < y.id; });
@@ -4004,6 +4051,116 @@ BlockSet samplerBlocks(IdSource& ids, const SamplerOptions& o, SamplerRoles* rol
   }
   if (roles != nullptr) *roles = r;
   return stamped(std::move(out), ModuleKind::Sampler);
+}
+
+// ---- DR.1: the Drum Sampler (modules.h, drum_kit.h) -------------------------------------------------------------------
+
+BlockSet drumSamplerBlocks(IdSource& ids, const DrumSamplerOptions& o, DrumSamplerRoles* roles) {
+  DrumSamplerRoles r;
+  r.group = o.id.valid() ? o.id : ids.device();
+  BlockSet out;
+  {
+    auto g = std::make_shared<Device>(*makeInstrumentGroup(r.group));
+    g->name = o.name.empty() ? std::string("Drum Sampler") : o.name;
+    g->group = o.inGroup;
+    out.devices.push_back(std::move(g));
+  }
+  auto link = [&](DeviceId from, std::string_view port, DeviceId to, std::string_view param, bool single = false) {
+    Wire w;
+    w.id = ids.wire();
+    w.from = from;
+    w.port = std::string(port);
+    w.to = to;
+    w.param = std::string(param);
+    w.law = WireLaw::Raw;
+    w.chain = true;
+    w.single = single;
+    out.wires.push_back(std::move(w));
+  };
+  std::array<DeviceId, 16> volume{}, pan{};
+  for (uint32_t k = 0; k < 16; ++k) {
+    BlockSet chain = chainBlocks(ids, r.group, "Pad " + std::to_string(k + 1), true);
+    r.chains[k] = chain.devices.front()->id;
+    DeviceId mixer;
+    for (const DevicePtr& d : chain.devices) {
+      const RackRole role = rackRole(*d);
+      if (role == RackRole::Mixer) mixer = d->id;
+      if (role == RackRole::Volume) volume[k] = d->id;
+      if (role == RackRole::Pan) pan[k] = d->id;
+    }
+    SamplerOptions so;
+    so.inGroup = r.chains[k];
+    so.mode = static_cast<uint32_t>(meta::SamplerMode::OneShot);
+    so.padKey = 36 + static_cast<int32_t>(k);  // drum_kit.h kDrumFirstKey
+    SamplerRoles sr;
+    BlockSet sampler = samplerBlocks(ids, so, &sr);
+    r.samplers[k] = sr.group;
+    r.engines[k] = sr.engine;
+    for (DevicePtr& d : chain.devices) out.devices.push_back(std::move(d));
+    for (Wire& w : chain.wires) out.wires.push_back(std::move(w));
+    for (DevicePtr& d : sampler.devices) out.devices.push_back(std::move(d));
+    for (Wire& w : sampler.wires) out.wires.push_back(std::move(w));
+    // The pad's series: In → Sampler → (the voices summed here) → Mixer (→ Out: chainBlocks); and the rack: the group's
+    // In feeds every chain, every chain sums into its Out.
+    link(r.chains[k], kGroupInPort, sr.group, kMainPort);
+    link(sr.group, kMainPort, mixer, kMainPort, true);
+    link(r.group, kGroupInPort, r.chains[k], kMainPort);
+    link(r.chains[k], kMainPort, r.group, kGroupOutPort);
+  }
+  std::sort(out.wires.begin(), out.wires.end(), [](const Wire& x, const Wire& y) { return x.id < y.id; });
+  // The panel.
+  Panel panel;
+  panel.width = kDrumFaceW;
+  panel.height = kDrumFaceH;
+  uint32_t id = 1;
+  r.pads = id++;
+  r.role = id++;
+  r.embed = id++;
+  const float gridW = 4.0f * kDrumPadW + 3.0f * kDrumPadGap, gridH = 4.0f * kDrumPadH + 3.0f * kDrumPadGap;
+  panel.elements.push_back(element(r.pads, std::string(kDrumPadsKind).c_str(), kDrumGridX, kDrumGridY, gridW, gridH, dataBinding(r.group)));
+  const float rowA = kDrumGridY + gridH + 6.0f;  // the selected pad: its role and choke group
+  {
+    PanelElement role = element(r.role, std::string(kDrumRoleKind).c_str(), kDrumGridX, rowA, 92, 16, dataBinding(r.group));
+    role.setField(styleNumber(std::string(kEmbedPickField), static_cast<double>(r.pads)));
+    panel.elements.push_back(std::move(role));
+  }
+  const float rowB = rowA + 22.0f;  // its Sampler's face (the oval)
+  {
+    PanelElement face = element(r.embed, std::string(kEmbedKind).c_str(), (kDrumFaceW - kSamplerFaceW) * 0.5f, rowB, kSamplerFaceW,
+                                kSamplerFaceH, panelBinding(r.samplers[0]));
+    for (uint32_t k = 1; k < 16; ++k) face.bindings.push_back(panelBinding(r.samplers[k]));
+    face.setField(styleText(std::string(kEmbedFoldsField), "closed"));
+    face.setField(styleNumber(std::string(kEmbedPickField), static_cast<double>(r.pads)));
+    panel.elements.push_back(std::move(face));
+  }
+  const float rowC = rowB + kSamplerFaceH + 6.0f;  // the chain's Volume and Pan
+  for (uint32_t k = 0; k < 16; ++k) {
+    const Visibility shown{r.pads, {static_cast<double>(k)}, {}, false};
+    r.choke[k] = id++;
+    PanelElement choke = element(r.choke[k], "number", kDrumGridX + 98, rowA, 86, 16, settingBinding(r.chains[k], std::string(kChokeSetting)));
+    choke.setField(styleText("label", "-"));
+    choke.setField(styleText("prefix", "Choke "));
+    choke.setField(styleNumber("size", 7.5));
+    choke.when = shown;
+    panel.elements.push_back(std::move(choke));
+    r.volume[k] = id++;
+    PanelElement vol = element(r.volume[k], "knob", 44, rowC, 46, 56, controlBinding(volume[k], std::string(kValueParam)));
+    vol.setField(styleText("label", "Volume"));
+    vol.when = shown;
+    panel.elements.push_back(std::move(vol));
+    r.pan[k] = id++;
+    PanelElement pn = element(r.pan[k], "knob", 106, rowC, 46, 56, controlBinding(pan[k], std::string(kValueParam)));
+    pn.setField(styleText("label", "Pan"));
+    pn.when = shown;
+    panel.elements.push_back(std::move(pn));
+  }
+  {
+    auto g = std::make_shared<Device>(*out.devices.front());
+    g->panel = std::make_shared<const Panel>(std::move(panel));
+    out.devices.front() = std::move(g);
+  }
+  if (roles != nullptr) *roles = r;
+  return stamped(std::move(out), ModuleKind::DrumSampler);
 }
 
 // ---- FD.2: lane cables — Lanes, Merge, Unpack, Pack (modules.h "lane cables") -----------------------------------------

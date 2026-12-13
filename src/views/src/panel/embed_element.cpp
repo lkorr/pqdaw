@@ -9,11 +9,14 @@
 // CPU: the child panel is rebuilt only when its document panel changes (a persistent document: pointer compare per
 // paint); its static layers come from the shared element tile cache at the embed's scale (prepare), as the parent's.
 
+#include <algorithm>
+#include <cmath>
 #include <memory>
 #include <string>
 #include <utility>
 
 #include "elements_internal.h"
+#include "pq/document/modules.h"
 #include "pq/views/panel/group_panel_face.h"
 
 namespace pq::views::panel {
@@ -26,7 +29,16 @@ namespace {
 // The parent's target, shared by the child panel (not owned: the parent face outlives its elements).
 class ForwardTarget final : public PanelTarget {
 public:
-  explicit ForwardTarget(PanelTarget& t) : t_(t) {}
+  // `foldsClosed` (DR.1, doc::kEmbedFoldsField): the child's fold sections stay shut (its closed face only).
+  explicit ForwardTarget(PanelTarget& t, bool foldsClosed = false) : t_(t), foldsClosed_(foldsClosed) {}
+  std::optional<bool> foldOpen(uint32_t id) const override {
+    return foldsClosed_ ? std::optional<bool>(false) : PanelTarget::foldOpen(id);
+  }
+  void setFoldOpen(uint32_t id, bool open) override {
+    if (!foldsClosed_) PanelTarget::setFoldOpen(id, open);
+  }
+  bool auditionKey(doc::DeviceId d, int32_t key, float velocity, float ms) override { return t_.auditionKey(d, key, velocity, ms); }
+  void releaseAuditions() override { t_.releaseAuditions(); }
   const BoundInfo& info(const doc::Binding& b) const override { return t_.info(b); }
   double position(const doc::Binding& b) const override { return t_.position(b); }
   std::string format(const doc::Binding& b, double position) const override { return t_.format(b, position); }
@@ -78,6 +90,7 @@ public:
 
 private:
   PanelTarget& t_;
+  bool foldsClosed_ = false;
 };
 
 constexpr std::string_view kPanelSlot[] = {"panel"};
@@ -87,19 +100,17 @@ public:
   using Element::Element;
 
   void bind(PanelTarget& t, FaceHost* host) override {
+    host_ = host;
     if (face_ == nullptr || parent_ != &t) {
       parent_ = &t;
-      const doc::Binding b = binding() != nullptr ? *binding() : doc::Binding{};
-      PanelTarget* pt = &t;
-      face_ = std::make_unique<GroupPanelFace>([pt, b]() -> doc::PanelPtr { return b.bound() ? pt->childPanel(b) : nullptr; },
-                                               std::make_unique<ForwardTarget>(t));
-      face_->setOwner(b.device);
+      make(picked());
     }
     face_->attach(host);
   }
 
   // ---- painting ----
   void paintLive(ui::FacePainter& p, const ElementEnv& env) override {
+    follow();
     if (face_ == nullptr || env.theme == nullptr) return;
     (void)face_->sync();
     if (!env.hovered && hover_ != Face::kNone) {
@@ -128,6 +139,7 @@ public:
   }
   std::optional<DepthTrack> depthTrackFor(const doc::Binding& /*b*/, const Rect& /*r*/) const override { return std::nullopt; }
   bool onPointer(const FacePointer& e, PanelTarget& /*t*/) override {
+    follow();
     if (face_ == nullptr) return false;
     FacePointer x = e;
     x.local = toChild(e.local);
@@ -228,6 +240,30 @@ public:
   VoiceTapReader* voiceReader(PanelTarget& /*t*/) const override { return face_ != nullptr ? face_->voices() : nullptr; }
 
 private:
+  // DR.1 (doc::kEmbedPickField): an embed with SEVERAL Panel bindings shows one of them — the one the view value
+  // "pick" of the element its "pick" field names says (the Drum Sampler's pad grid: the selected pad's Sampler).
+  size_t picked() const {
+    const size_t n = desc_.bindings.size();
+    const auto src = static_cast<uint32_t>(num(doc::kEmbedPickField, 0.0));
+    if (n <= 1 || src == 0 || parent_ == nullptr) return 0;
+    const double v = parent_->viewValue(src, doc::kEmbedPickField, 0.0);
+    return static_cast<size_t>(std::clamp<long>(std::lround(v), 0, static_cast<long>(n) - 1));
+  }
+  void make(size_t slot) {
+    shown_ = slot;
+    const doc::Binding b = binding(slot) != nullptr ? *binding(slot) : doc::Binding{};
+    PanelTarget* pt = parent_;
+    face_ = std::make_unique<GroupPanelFace>([pt, b]() -> doc::PanelPtr { return b.bound() ? pt->childPanel(b) : nullptr; },
+                                             std::make_unique<ForwardTarget>(*parent_, txt(doc::kEmbedFoldsField, "") == "closed"));
+    face_->setOwner(b.device);
+  }
+  // The pick moved: the other child's panel (a new face: nothing of the old one's hover or drag carries over).
+  void follow() {
+    if (face_ == nullptr || parent_ == nullptr || picked() == shown_) return;
+    make(picked());
+    face_->attach(host_);
+    hover_ = Face::kNone;
+  }
   doc::EmbedFit fit() const noexcept {
     const Vec2 ws = face_ != nullptr ? face_->worldSize() : Vec2{desc_.w, desc_.h};
     return doc::embedFit(desc_.w, desc_.h, ws.x, ws.y);
@@ -245,6 +281,8 @@ private:
 
   std::unique_ptr<GroupPanelFace> face_;
   PanelTarget* parent_ = nullptr;
+  FaceHost* host_ = nullptr;
+  size_t shown_ = 0;  // the binding slot face_ shows
   int32_t hover_ = Face::kNone;
 };
 
@@ -254,7 +292,11 @@ std::unique_ptr<Element> makeEmbed(const doc::PanelElement& d) { return std::mak
 
 void registerEmbedElement(void (*reg)(std::string_view, std::string_view, std::span<const StyleSpec>, std::span<const std::string_view>,
                                       float, float, ElementFactory)) {
-  reg(doc::kEmbedKind, "Embedded Panel", {}, kPanelSlot, 120, 60, &makeEmbed);
+  static constexpr StyleSpec kStyle[] = {
+      {doc::kEmbedFoldsField, StyleSpec::Type::Text, 0, ""},  // DR.1: "closed": the child's folds stay shut
+      {doc::kEmbedPickField, StyleSpec::Type::Number, 0.0},   // DR.1: the element whose view value "pick" chooses the slot
+  };
+  reg(doc::kEmbedKind, "Embedded Panel", kStyle, kPanelSlot, 120, 60, &makeEmbed);
 }
 
 }  // namespace pq::views::panel

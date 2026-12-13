@@ -123,6 +123,11 @@ public:
   // MX.19: the Reset button — the running state of the block a Data binding names (and everything inside it) back to a
   // fresh compile's (TransportPort::resetDeviceState): no document change, no undo step. False: nothing runs it.
   virtual bool resetState(const doc::Binding& /*b*/) { return false; }
+  // DR.1: a drum pad clicked — one note of `key` (NoteEvent::key) at `velocity` (1 … 127) on the track of block
+  // `device` (TransportPort::auditionKey), released with the press (releaseAuditions) or after durationMs. Fire and
+  // forget; false: nothing plays it here.
+  virtual bool auditionKey(doc::DeviceId /*device*/, int32_t /*key*/, float /*velocity*/, float /*durationMs*/) { return false; }
+  virtual void releaseAuditions() {}
   // GU.5b: the voices of a signal (a Signal binding: what each sounding voice's tap read; the phase orbit's dots), null
   // when nothing taps it (GU.7 makes the lowering tap a placed display's signal; until then only hosts that have a
   // reader, e.g. tests, show voices).
@@ -422,6 +427,10 @@ public:
   virtual bool needsPrepare(float /*pxPerUnit*/) const noexcept { return false; }
   virtual bool prepare(float /*pxPerUnit*/) { return false; }
   virtual const doc::Binding* controlAt(ui::Vec2 /*local*/) const { return binding(); }
+  // DR.1 (Face::sampleTargetAt / setSampleHover): the Sampler group that takes a file dropped at `local` (invalid:
+  // none), and the hover of a dragged file (nullopt: gone; true: repaint).
+  virtual doc::DeviceId sampleTargetAt(ui::Vec2 /*local*/, const PanelTarget& /*t*/) const { return {}; }
+  virtual bool setSampleHover(std::optional<ui::Vec2> /*local*/, const PanelTarget& /*t*/) { return false; }
   virtual std::optional<ControlAnchor> anchorFor(const doc::Binding& want, bool shownOnly) const;
   // GU.13: every CONTROL the element shows (a Control binding) with its rect (element-local): its own binding, an engine
   // section's face controls, an embedded panel's controls (shown ones only). The Device view's drop targets, automation

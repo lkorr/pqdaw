@@ -42,6 +42,7 @@
 // notes (CompiledUnit::clipShift / eventShift), and the program delays them by A_u + T(t) (latency_plan.h).
 // Front-end and build times are reported per unit (CompiledUnit), measured with the steady clock.
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -131,6 +132,7 @@ struct CompiledUnit {
   bool eventSlotted = false;      // VP.4: its voice track has an event slot (a voice unit, or an instrument plugin's)
   uint32_t maxVoices = 0;         // voice units: the polyphony its images and VoiceEngine are built for (0: none)
   int32_t steal = -1;             // IG.1-2: its voice stealing (ProjectTrack::steal; −1: ProjectCompileOptions::voice's)
+  std::array<uint8_t, 128> choke{};  // DR.1: its choke groups by key (ProjectTrack::choke; all 0: none)
   // Identity across topology edits (rebuild).
   std::vector<uint32_t> memberIds;          // the member tracks' ids, ascending
   std::vector<std::string> readKeys, writeKeys;  // bus keys read / written, sorted

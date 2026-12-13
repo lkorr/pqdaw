@@ -57,10 +57,17 @@ int32_t stealOf(const graph::ProjectGraph& g, const graph::ProjectUnit& pu) {
   return g.tracks[pu.voiceTrack].steal;
 }
 
+// DR.1: the choke groups of unit u — its instrument track's (ProjectTrack::choke), or none.
+std::array<uint8_t, 128> chokeOf(const graph::ProjectGraph& g, const graph::ProjectUnit& pu) {
+  if (pu.voiceTrack == graph::kNone || pu.voiceTrack >= g.tracks.size() || !g.tracks[pu.voiceTrack].choke) return {};
+  return *g.tracks[pu.voiceTrack].choke;
+}
+
 // The VoiceEngine configuration of a compiled unit.
 VoiceConfig voiceConfigOf(const ProjectCompileOptions& o, const CompiledUnit& cu) {
   VoiceConfig vc = o.voice;
   if (cu.voices) vc.maxVoices = cu.maxVoices;
+  if (cu.voices) vc.choke = cu.choke;
   if (cu.voices && cu.steal >= 0)
     vc.steal = cu.steal == 1 ? StealPolicy::Quietest : cu.steal == 2 ? StealPolicy::None : StealPolicy::Oldest;
   return vc;
@@ -441,6 +448,7 @@ Result<CompiledUnit> ProjectCompiler::compileUnit(const graph::ProjectGraph& g, 
     cu.eventSlotted = vt != graph::kNone && g.tracks[vt].eventSlot != graph::kNone;
   }
   cu.steal = cu.voices ? stealOf(g, partition_.units[u]) : -1;
+  if (cu.voices) cu.choke = chokeOf(g, partition_.units[u]);
   for (uint32_t t : partition_.units[u].tracks) cu.memberIds.push_back(g.tracks[t].id);
   std::sort(cu.memberIds.begin(), cu.memberIds.end());
   for (uint32_t b : upv.inBus) {
@@ -718,7 +726,8 @@ Result<TopologyBuild> ProjectCompiler::rebuild(const graph::ProjectGraph& g, std
     for (uint32_t o = 0; o < oldUnits.size() && from == kNoUnit; ++o)
       if (!oldTaken[o] && oldUnits[o].memberIds == members && oldUnits[o].maxVoices == poly &&
           oldUnits[o].eventSlotted == (pu.voiceTrack != graph::kNone && g.tracks[pu.voiceTrack].eventSlot != graph::kNone) &&
-          oldUnits[o].steal == (pu.voiceTrack == graph::kNone ? -1 : stealOf(g, pu)))
+          oldUnits[o].steal == (pu.voiceTrack == graph::kNone ? -1 : stealOf(g, pu)) &&
+          (!oldUnits[o].voices || oldUnits[o].choke == chokeOf(g, pu)))  // DR.1: other choke groups: a new VoiceEngine
         from = o;
     bool reuse = from != kNoUnit && oldUnits[from].readKeys == reads && oldUnits[from].writeKeys == writes;
     for (uint32_t id : members) reuse = reuse && std::find(dirtyIds.begin(), dirtyIds.end(), id) == dirtyIds.end();
@@ -844,7 +853,8 @@ Result<std::vector<UnitUpdate>> ProjectCompiler::update(const graph::ProjectGrap
   // T4.12-fix1: a changed polyphony needs a new VoiceEngine for that unit: a topology change (before anything compiles).
   for (uint32_t u = 0; u < partition_.units.size(); ++u)
     if (units_[u].voices && (polyphonyOf(opt_, g, partition_.units[u]) != units_[u].maxVoices ||
-                             stealOf(g, partition_.units[u]) != units_[u].steal))
+                             stealOf(g, partition_.units[u]) != units_[u].steal ||
+                             chokeOf(g, partition_.units[u]) != units_[u].choke))
       return compileError(ErrorCode::Unsupported, "the polyphony of unit '" + partition_.units[u].name + "' changed: rebuild");
   std::sort(dirty.begin(), dirty.end());
   std::vector<UnitUpdate> out;

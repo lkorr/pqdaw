@@ -217,6 +217,7 @@ pq_add_test(pq_tests_playback PERF SHARDS 4  # T5.12: the 60-s clip render (perf
     app/test_block_size.cpp  # PX.8: engine blocks 16 / 64 / 256 in 256-frame images (automation, a synced LFO across a wrap, note onsets)
     app/test_sampler_link.cpp  # SM.2: the Sampler's sample through the link (pin, publish, data edits, missing files); SM.5 its stretchers; SM.6 its grain tap
     app/test_sampler_group.cpp  # SM.3: the Sampler group through the Engine (= 0.5 x the bare engine, One-Shot, Slice by key, rewiring)
+    app/test_drum_sampler.cpp  # DR.1: the Drum Sampler through the Engine (pad keys, velocity, chain mixer, voices end, choke groups)
     app/test_meta_link.cpp  # TMM.3: meta modules through the link (a nested freq drag compiles nothing; chain instrument)
     app/test_scope_link.cpp  # TX.scope: the Oscilloscope through the link (its tap: beat, note, signal; pass-through)
     app/test_spectrogram_link.cpp  # TX.spectrogram: the Spectrogram through the link (its tap, RtScope, a feed's columns, pass-through)
@@ -735,6 +736,7 @@ pq_add_test(pq_tests_document PERF  # FD.8: a chip's op + dispatch at 16 lanes (
     document/test_clip_mode.cpp  # VP.1: MIDI clip mode (Key identities, the invariant, lossless Hz <-> MIDI, key maps, the tuning signal, paste, file, import / export)
     document/test_midi_key.cpp  # SM.1: a note's MIDI key (Degree 60 + degree / lowest .kbm key, Cents / Ratio nearest 12-TET)
     document/test_sampler_module.cpp  # SM.3: the Sampler group preset (blocks, wires, panel, module:sampler), setSamplerSample (one step, round trip)
+    document/test_drum_kit.cpp  # DR.1: the Drum Sampler preset (16 pads), kits, roles / choke groups / keys, the name guess, drumRoleKeys
     document/test_flatten.cpp  # FZ.4: Flatten / Bounce to New Track / Consolidate audio ops (one undo step, clip placement, SetTrackKind, round trip)
     document/test_note_devices.cpp  # AP.2: note devices (the arpeggiator): the engine's table, notes-link edits, chainStages, the dissolve, note chains
   DEPS pq_doc pq_engine)
