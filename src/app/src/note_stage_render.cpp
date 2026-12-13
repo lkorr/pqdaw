@@ -8,6 +8,7 @@
 #include <optional>
 #include <unordered_map>
 
+#include "pq/document/midi_key.h"
 #include "pq/document/pitch_resolve.h"
 #include "pq/document/region_groove.h"
 #include "pq/engine/project_program.h"
@@ -24,12 +25,35 @@ engine::ArpTables arpTablesOf(const doc::LoweredNoteChain& c) {
   return r;
 }
 
+namespace {
+
+std::unique_ptr<engine::DrumSeqStage> makeDrumSeqStage(const doc::LoweredNoteStage& st,
+                                                       const std::function<uint32_t(const std::string& key)>& slotOf,
+                                                       const std::function<uint32_t(doc::WireId)>& busOf,
+                                                       std::shared_ptr<engine::DrumSeqMailbox> box,
+                                                       std::shared_ptr<NoteStageStatus> status) {
+  const auto count = static_cast<size_t>(engine::DrumSeqParamId::Count);
+  engine::DrumSeqParams fixed;
+  for (size_t k = 0; k < st.values.size() && k < count; ++k)
+    engine::setDrumSeqStageParam(fixed, static_cast<engine::DrumSeqParamId>(k), static_cast<float>(st.values[k]));
+  std::vector<engine::DrumSeqStage::Mapping> map;
+  for (const doc::LoweredNoteStage::Slot& r : st.runtime) {
+    const uint32_t ps = slotOf ? slotOf(r.key) : kNoSlot;
+    if (ps == kNoSlot || r.param >= count) continue;
+    map.push_back({static_cast<engine::DrumSeqParamId>(r.param), ps, r.scale, r.offset, false});
+    if (busOf)
+      for (const doc::WireId w : r.mods)  // each cable into it adds its bus value
+        if (const uint32_t v = busOf(w); v != engine::kNoBusValue)
+          map.push_back({static_cast<engine::DrumSeqParamId>(r.param), v, 1.0f, 0.0f, true});
+  }
+  return std::make_unique<engine::DrumSeqStage>(fixed, std::move(map), st.drum, std::move(box), std::move(status));
+}
+
 std::unique_ptr<engine::ArpStage> makeArpStage(const doc::LoweredNoteStage& st, const engine::ArpTables& table,
                                                const std::function<uint32_t(const std::string& key)>& slotOf,
                                                const std::function<uint32_t(doc::WireId)>& busOf,
                                                std::shared_ptr<engine::ArpTableMailbox> box,
                                                std::shared_ptr<NoteStageStatus> status) {
-  if (st.kind != doc::NoteStageKind::Arpeggiator) return nullptr;  // (AP.8b, L7: the type's stage, never its id)
   engine::ArpParams fixed;
   engine::ArpLaneSteps steps;  // AP.5
   for (size_t k = 0; k < st.values.size() && k < static_cast<size_t>(engine::ArpParamId::Count); ++k) {
@@ -47,9 +71,32 @@ std::unique_ptr<engine::ArpStage> makeArpStage(const doc::LoweredNoteStage& st, 
         if (const uint32_t v = busOf(w); v != engine::kNoBusValue)
           map.push_back({static_cast<engine::ArpParamId>(r.param), v, 1.0f, 0.0f, true});
   }
-  auto stage = std::make_unique<engine::ArpStage>(fixed, std::move(map), table, steps, std::move(box), std::move(status));
-  stage->key = st.device.value;  // AP.2b: a republished chain's stage adopts the running one's state
-  return stage;
+  return std::make_unique<engine::ArpStage>(fixed, std::move(map), table, steps, std::move(box), std::move(status));
+}
+
+}  // namespace
+
+MadeNoteStage makeNoteStage(const doc::LoweredNoteStage& st, const engine::ArpTables& tables,
+                            const std::function<uint32_t(const std::string& key)>& slotOf,
+                            const std::function<uint32_t(doc::WireId)>& busOf, const NoteStageBoxes& boxes,
+                            std::shared_ptr<NoteStageStatus> status) {
+  MadeNoteStage m;
+  switch (st.kind) {  // (AP.8b, L7: the type's stage, never its id)
+    case doc::NoteStageKind::Arpeggiator: {
+      auto s = makeArpStage(st, tables, slotOf, busOf, boxes.arp, std::move(status));
+      m.arp = s.get();
+      m.stage = std::move(s);
+      break;
+    }
+    case doc::NoteStageKind::DrumSequencer: {
+      auto s = makeDrumSeqStage(st, slotOf, busOf, boxes.drum, std::move(status));
+      m.drum = s.get();
+      m.stage = std::move(s);
+      break;
+    }
+  }
+  if (m.stage) m.stage->key = st.device.value;  // AP.2b: a republished chain's stage adopts the running one's state
+  return m;
 }
 
 namespace {
@@ -208,8 +255,7 @@ Result<TrackNoteRender> renderTrackNoteStages(const doc::Project& p, doc::TrackI
     const auto it = slotOfKey.find(k);
     return it == slotOfKey.end() ? kNoSlot : it->second;
   };
-  for (const doc::LoweredNoteStage& st : ch->stages)
-    if (st.kind == doc::NoteStageKind::Arpeggiator) out.devices.push_back(st.device);
+  for (const doc::LoweredNoteStage& st : ch->stages) out.devices.push_back(st.device);
   if (out.devices.empty()) return out;
   out.any = true;
   // ---- the passes: which clips play together ----
@@ -276,11 +322,13 @@ Result<TrackNoteRender> renderTrackNoteStages(const doc::Project& p, doc::TrackI
     std::vector<float> params = params0;
     engine::NoteStageChain chain;
     std::vector<std::vector<engine::ArpTraceNote>> traces(ch->stages.size());
+    std::vector<std::vector<engine::DrumTraceNote>> drumTraces(ch->stages.size());  // DR.3
     for (size_t i = 0; i < ch->stages.size(); ++i) {
-      std::unique_ptr<engine::ArpStage> stage = makeArpStage(ch->stages[i], table, slotOf, {});
-      if (!stage) continue;
-      stage->core().setTrace(&traces[chain.size()]);
-      (void)chain.add(std::move(stage));
+      MadeNoteStage made = makeNoteStage(ch->stages[i], table, slotOf, {});
+      if (!made.stage) continue;
+      if (made.arp != nullptr) made.arp->core().setTrace(&traces[chain.size()]);
+      if (made.drum != nullptr) made.drum->setTrace(&drumTraces[chain.size()]);
+      (void)chain.add(std::move(made.stage));
     }
     // ---- the notes: the playback lowering of the pass's clips ----
     engine::TrackSequenceDesc desc;
@@ -336,11 +384,16 @@ Result<TrackNoteRender> renderTrackNoteStages(const doc::Project& p, doc::TrackI
     std::unordered_map<uint32_t, uint32_t> docOf;  // sequencer event id → document note id
     for (const auto& [ev, id] : run->notes) docOf[ev] = id;
     std::vector<std::unordered_map<uint32_t, const engine::ArpTraceNote*>> traceOf(chain.size());
-    for (size_t i = 0; i < chain.size(); ++i)
+    std::vector<std::unordered_map<uint32_t, const engine::DrumTraceNote*>> drumOf(chain.size());
+    for (size_t i = 0; i < chain.size(); ++i) {
       for (const engine::ArpTraceNote& t : traces[i]) traceOf[i][t.id] = &t;
-    // The document source and the exact rule of generated note `id` (its stage index is in the id).
-    auto origin = [&](uint32_t id, uint32_t& doc, ArpExact& x) -> bool {
+      for (const engine::DrumTraceNote& t : drumTraces[i]) drumOf[i][t.id] = &t;
+    }
+    // The document source and the exact rule of generated note `id` (its stage index is in the id). DR.3: `key` ≥ 0: a
+    // Drum Sequencer's note that nothing after it moved — it plays that key whatever its gate note is.
+    auto origin = [&](uint32_t id, uint32_t& doc, ArpExact& x, int16_t& key) -> bool {
       x = {};
+      key = -1;
       for (int guard = 0; guard < 64; ++guard) {
         if (!engine::isStageNoteId(id)) {
           const auto it = docOf.find(id);
@@ -350,36 +403,45 @@ Result<TrackNoteRender> renderTrackNoteStages(const doc::Project& p, doc::TrackI
         }
         const uint32_t stage = (id >> 24) & 0x7Fu;
         if (stage >= traceOf.size()) return false;
+        if (const auto dt = drumOf[stage].find(id); dt != drumOf[stage].end()) {
+          if (key < 0 && x.kind == ArpExact::Kind::Same) key = dt->second->key;
+          else if (key < 0) x.kind = ArpExact::Kind::Inexact;  // a later stage moved the drum note
+          id = dt->second->source;
+          continue;
+        }
         const auto it = traceOf[stage].find(id);
         if (it == traceOf[stage].end()) return false;
-        x = compose(it->second->exact, x);
+        if (key < 0 && x.kind != ArpExact::Kind::Inexact) x = compose(it->second->exact, x);  // (before a drum stage: only the source)
         id = it->second->source;
       }
       return false;
     };
     std::unordered_map<uint32_t, Collected> live;
-    struct Done {
-      uint32_t doc;
+    struct Origin {
+      uint32_t doc = 0;
       ArpExact x;
+      int16_t key = -1;  // DR.3
+    };
+    struct Done {
+      Origin o;
       Collected g;
     };
     std::vector<Done> done;
-    std::unordered_map<uint32_t, std::pair<uint32_t, ArpExact>> originOf;
+    std::unordered_map<uint32_t, Origin> originOf;
     for (const engine::TimedNoteEvent& te : run->output) {
       const engine::NoteEvent& e = te.e;
       if (!engine::isStageNoteId(e.noteId)) continue;  // a note the stages passed through
       switch (e.kind) {
         case engine::NoteEventKind::NoteOn: {
-          uint32_t doc = 0;
-          ArpExact x;
-          if (!origin(e.noteId, doc, x) || sources.count(doc) == 0) break;
+          Origin from;
+          if (!origin(e.noteId, from.doc, from.x, from.key) || sources.count(from.doc) == 0) break;
           Collected g;
           g.on = te.song;
           g.hz0 = e.hz;
           g.velocity = e.velocity;
           g.gain = e.gain;
           live[e.noteId] = std::move(g);
-          originOf[e.noteId] = {doc, x};
+          originOf[e.noteId] = from;
           break;
         }
         case engine::NoteEventKind::Pitch: {
@@ -393,8 +455,7 @@ Result<TrackNoteRender> renderTrackNoteStages(const doc::Project& p, doc::TrackI
           const auto it = live.find(e.noteId);
           if (it == live.end()) break;
           it->second.off = te.song;
-          const auto& [doc, x] = originOf[e.noteId];
-          done.push_back({doc, x, std::move(it->second)});
+          done.push_back({originOf[e.noteId], std::move(it->second)});
           live.erase(it);
           break;
         }
@@ -402,8 +463,7 @@ Result<TrackNoteRender> renderTrackNoteStages(const doc::Project& p, doc::TrackI
         case engine::NoteEventKind::AllSoundOff:
           for (auto& [id, g] : live) {
             g.off = te.song;
-            const auto& [doc, x] = originOf[id];
-            done.push_back({doc, x, std::move(g)});
+            done.push_back({originOf[id], std::move(g)});
           }
           live.clear();
           break;
@@ -412,8 +472,7 @@ Result<TrackNoteRender> renderTrackNoteStages(const doc::Project& p, doc::TrackI
     }
     for (auto& [id, g] : live) {  // still sounding at the end: cut there
       g.off = frames;
-      const auto& [doc, x] = originOf[id];
-      done.push_back({doc, x, std::move(g)});
+      done.push_back({originOf[id], std::move(g)});
     }
     std::sort(done.begin(), done.end(), [](const Done& a, const Done& b) { return a.g.on < b.g.on; });
     // ---- to document notes ----
@@ -421,7 +480,24 @@ Result<TrackNoteRender> renderTrackNoteStages(const doc::Project& p, doc::TrackI
     // rule": the track groove's inverse), so the flattened clip plays back what the devices played.
     WarpCursor rcur;
     for (Done& d : done) {
-      const SourceNote& src = sources.at(d.doc);
+      const SourceNote& src = sources.at(d.o.doc);
+      ArpExact dx = d.o.x;
+      // DR.3: a drum note — the Degree whose MIDI key is the pad's in the clip's tuning (midi_key.h: what the lowering
+      // gives voice.key from), relative to nothing: as a degree step from the source when that has a Degree identity
+      // (the Degrees rule below, exact), else the key's own 12-TET pitch (the nearest key of its Hz is the pad's).
+      if (d.o.key >= 0) {
+        dx.kind = ArpExact::Kind::Inexact;
+        const doc::ClipPitches& cp = *pitchOf[src.clip];
+        if (src.note->pitch.kind() == tuning::PitchKind::Degree && cp.tuning.def != nullptr) {
+          const doc::NoteDegreeTable& tab = tableOf(src.node);
+          const int64_t N = tab.cents.empty() ? 12 : static_cast<int64_t>(tab.cents.size());
+          if (const std::optional<int64_t> deg = doc::DegreeKeyMap(cp.tuning.def).degreeOf(d.o.key)) {
+            dx.kind = ArpExact::Kind::Degrees;
+            dx.degrees = *deg - (static_cast<int64_t>(src.note->pitch.equave()) * N + src.note->pitch.degree());
+            if (dx.degrees == 0) dx.kind = ArpExact::Kind::Same;
+          }
+        }
+      }
       const doc::NoteClip& c = *clipOf[src.clip];
       const Ticks shift = c.start - c.contentStart;
       const Ticks clipEnd = c.start + std::max<Ticks>(c.length, 1);
@@ -441,7 +517,7 @@ Result<TrackNoteRender> renderTrackNoteStages(const doc::Project& p, doc::TrackI
       using K = ArpExact::Kind;
       double hz = 0.0;
       bool exact = true;
-      switch (d.x.kind) {
+      switch (dx.kind) {
         case K::Same:
           gn.pitch = sp;
           hz = src.hz;
@@ -451,19 +527,19 @@ Result<TrackNoteRender> renderTrackNoteStages(const doc::Project& p, doc::TrackI
           const int64_t N = sizeOf(tab);
           if (sp.kind() == tuning::PitchKind::Degree) {
             const int64_t D = static_cast<int64_t>(sp.equave()) * N + sp.degree();
-            const int64_t D1 = D + d.x.degrees;
+            const int64_t D1 = D + dx.degrees;
             const int64_t q = D1 >= 0 ? D1 / N : -((-D1 + N - 1) / N);
             gn.pitch = tuning::PitchId::fromDegree(static_cast<int32_t>(D1 - q * N), static_cast<int32_t>(q));
             hz = src.hz * std::exp2((centsOf(tab, D1) - centsOf(tab, D)) / 1200.0);
           } else {  // the arp shifted from round(noteDegree): its Hz, as Cents
             const int64_t d0 = std::isfinite(src.keyDegree) ? std::llround(src.keyDegree) : 0;
-            hz = src.hz * std::exp2((centsOf(tab, d0 + d.x.degrees) - centsOf(tab, d0)) / 1200.0);
+            hz = src.hz * std::exp2((centsOf(tab, d0 + dx.degrees) - centsOf(tab, d0)) / 1200.0);
             exact = false;
           }
           break;
         }
         case K::Ratio: {
-          const tuning::Rational r(d.x.num, d.x.den);
+          const tuning::Rational r(dx.num, dx.den);
           std::optional<tuning::PitchId> pid;
           if (sp.kind() == tuning::PitchKind::Ratio) {  // r times its ratio, to the same anchor (a member stays one)
             if (const std::optional<tuning::Rational> m = tuning::mul(sp.ratio(), r))
@@ -471,7 +547,7 @@ Result<TrackNoteRender> renderTrackNoteStages(const doc::Project& p, doc::TrackI
           } else {  // r anchored to the source note itself
             pid = tuning::PitchId::tryFromRatio(r, tuning::AnchorKind::Note, src.note->id.value);
           }
-          hz = src.hz * static_cast<double>(d.x.num) / static_cast<double>(d.x.den);
+          hz = src.hz * static_cast<double>(dx.num) / static_cast<double>(dx.den);
           if (pid) gn.pitch = *pid;
           else exact = false;
           break;
@@ -483,7 +559,7 @@ Result<TrackNoteRender> renderTrackNoteStages(const doc::Project& p, doc::TrackI
       }
       if (!exact) {
         // An inexact identity: the Hz it settles on (an Into glide's target when it glides in at its onset).
-        if (d.x.kind == K::Inexact && !d.g.pitches.empty() && d.g.pitches.front().at == d.g.on) hz = d.g.pitches.front().hz;
+        if (dx.kind == K::Inexact && !d.g.pitches.empty() && d.g.pitches.front().at == d.g.on) hz = d.g.pitches.front().hz;
         double ref = 0.0;
         const doc::ClipPitches& cp = *pitchOf[src.clip];
         if (cp.tuning.def != nullptr)

@@ -41,6 +41,10 @@
 #include "pq/document/model.h"
 #include "pq/document/racks.h"
 
+namespace pq::engine {
+struct DrumSeqImage;  // pq/engine/drum_seq.h
+}
+
 namespace pq::doc {
 
 enum class DrumRole : uint8_t { None, Kick, Snare, Hat, OpenHat, Ride, Bell, Tom, Perc, Shaker, Crash, Count };
@@ -95,6 +99,15 @@ struct DrumRoleKeys {
   const std::vector<int32_t>& of(DrumRole r) const noexcept { return keys[static_cast<size_t>(r)]; }
 };
 DrumRoleKeys drumRoleKeys(const Project& p, TrackId track, DeviceId device);
+
+// DR.3 (lower.h "Note devices"; pq/engine/drum_seq.h): what Drum Sequencer `device` on `track` plays from —
+//   the kit        drumRoleKeys(p, track, device) as the engine's roles: each role its first pad's key, Perc / Perc2 the
+//                  first / second Perc pad, the Tom pads from the highest key down (a fill runs high → low);
+//   the sections   the track's groove sections (Timeline::grooveRegions with this target, a groove with a period), each
+//                  as its period's step figure (grooveFigure: written step starts, length classes). A MOS played with
+//                  hardness < 0 has its classes swapped: the kernel's class 0 is the step that SOUNDS longer.
+// Never null.
+std::shared_ptr<const engine::DrumSeqImage> drumSeqImage(const Project& p, TrackId track, DeviceId device);
 
 // The choke groups of the notes of `t`'s instrument (lower.h: graph::ProjectTrack::choke → engine VoiceConfig::choke):
 // key → group over every pad of every kit of the track; null: no pad of it chokes.

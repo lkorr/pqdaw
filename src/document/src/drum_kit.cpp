@@ -9,7 +9,9 @@
 #include "edit_common.h"
 #include "edit_paths.h"
 #include "pq/document/meta.h"
+#include "pq/document/groove.h"
 #include "pq/dsp/curve.h"
+#include "pq/engine/drum_seq.h"
 #include "pq/meta/sampler.h"
 
 namespace pq::doc {
@@ -220,6 +222,54 @@ DrumRoleKeys drumRoleKeys(const Project& p, TrackId track, DeviceId device) {
   for (const DrumPad& pad : pick->pads)
     if (pad.role != DrumRole::None && pad.sample != 0 && pad.active) out.keys[static_cast<size_t>(pad.role)].push_back(pad.key);
   return out;
+}
+
+std::shared_ptr<const engine::DrumSeqImage> drumSeqImage(const Project& p, TrackId track, DeviceId device) {  // DR.3
+  auto im = std::make_shared<engine::DrumSeqImage>();
+  // ---- the kit ----
+  const DrumRoleKeys keys = drumRoleKeys(p, track, device);
+  auto first = [&](DrumRole r) -> int16_t {
+    const std::vector<int32_t>& k = keys.of(r);
+    return k.empty() || k.front() < 0 || k.front() > 127 ? static_cast<int16_t>(-1) : static_cast<int16_t>(k.front());
+  };
+  auto put = [&](engine::DrumRole to, int16_t key) { im->kit.key[static_cast<size_t>(to)] = key; };
+  put(engine::DrumRole::Kick, first(DrumRole::Kick));
+  put(engine::DrumRole::Snare, first(DrumRole::Snare));
+  put(engine::DrumRole::Hat, first(DrumRole::Hat));
+  put(engine::DrumRole::OpenHat, first(DrumRole::OpenHat));
+  put(engine::DrumRole::Ride, first(DrumRole::Ride));
+  put(engine::DrumRole::Bell, first(DrumRole::Bell));
+  put(engine::DrumRole::Shaker, first(DrumRole::Shaker));
+  put(engine::DrumRole::Crash, first(DrumRole::Crash));
+  put(engine::DrumRole::Perc, first(DrumRole::Perc));
+  if (const std::vector<int32_t>& perc = keys.of(DrumRole::Perc); perc.size() >= 2 && perc[1] >= 0 && perc[1] <= 127)
+    put(engine::DrumRole::Perc2, static_cast<int16_t>(perc[1]));
+  std::vector<int32_t> toms = keys.of(DrumRole::Tom);
+  std::erase_if(toms, [](int32_t k) { return k < 0 || k > 127; });
+  std::sort(toms.begin(), toms.end(), std::greater<>());  // the highest key first
+  for (size_t i = 0; i < toms.size() && i < engine::kDrumSeqMaxToms; ++i) {
+    im->kit.tomKey[i] = static_cast<int16_t>(toms[i]);
+    im->kit.toms = static_cast<uint8_t>(i + 1);
+  }
+  // ---- the groove sections (sorted by start: Timeline::grooveRegions is by (target, start)) ----
+  if (p.timeline)
+    for (const GrooveRegion& r : p.timeline->grooveRegions) {
+      if (r.target != track || r.groove.period < 2 || r.range.end <= r.range.start) continue;
+      const GrooveFigure f = grooveFigure(r.groove, r.groove.period);
+      if (f.n < 1 || f.n > engine::kDrumMaxSteps) continue;
+      engine::DrumSeqSection s;
+      s.start = r.range.start;
+      s.end = r.range.end;
+      s.period = f.period;
+      s.n = f.n;
+      const bool swapped = r.groove.mos.on() && r.groove.hardness < 0.0f;  // the "s" steps are the long ones
+      for (int32_t k = 0; k < f.n; ++k) {
+        s.src[static_cast<size_t>(k)] = f.src[static_cast<size_t>(k)];
+        s.cls[static_cast<size_t>(k)] = swapped ? static_cast<uint8_t>(1 - f.cls[static_cast<size_t>(k)]) : f.cls[static_cast<size_t>(k)];
+      }
+      im->sections.push_back(s);
+    }
+  return im;
 }
 
 std::shared_ptr<const std::array<uint8_t, 128>> drumChokeTable(const Project& p, const Track& t) {

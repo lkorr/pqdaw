@@ -9,6 +9,7 @@
 
 #include "pq/document/lower.h"
 #include "pq/engine/arp.h"
+#include "pq/engine/drum_pattern.h"
 
 namespace pq::doc {
 
@@ -55,6 +56,31 @@ std::vector<NoteDeviceType> makeTypes() {
     arp.params.push_back(std::move(s));
   }
   out.push_back(std::move(arp));
+  // DR.3 (docs/plans/DR.md "Drum Sequencer"): its params are the engine's table (pq/engine/drum_pattern.h
+  // kDrumSeqParamInfo), every one a runtime param (read when a bar is built: automation changes the next bar).
+  NoteDeviceType drum;
+  drum.id = "drum_sequencer";
+  drum.name = "Drum Sequencer";
+  drum.patchName = "DrumSequencer";
+  drum.description = "Plays a drum pattern while a note is held: kicks, snares, hats, fills and crashes on the pads of the "
+                     "Drum Sampler after it, in the rhythm of the track's groove. A note effect: it goes on a MIDI "
+                     "track's notes cable, before the Drum Sampler.";
+  drum.in = drum.out = ChainSignal::Notes;
+  drum.stage = NoteStageKind::DrumSequencer;
+  for (const engine::DrumSeqParamInfo& r : engine::kDrumSeqParamInfo) {
+    NoteParamSpec s;
+    s.name = std::string(r.name);
+    s.label = std::string(r.label);
+    s.min = r.min;
+    s.max = r.max;
+    s.def = r.def;
+    s.step = r.step;
+    s.isBool = r.isBool;
+    s.choices = splitChoices(r.choices);
+    s.runtime = r.runtime;
+    drum.params.push_back(std::move(s));
+  }
+  out.push_back(std::move(drum));
   return out;
 }
 

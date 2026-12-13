@@ -1411,31 +1411,42 @@ void ProjectLink::publishNoteStages(const doc::Project& p, bool reset) {  // AP.
     if (const auto it = find(noteChains_, c.track); it != noteChains_.end() && it->slot == slot && it->chain.sameStructure(c)) {
       if (!it->chain.sameTable(c)) {  // AP.2b: a tuning edit: the running stages take the new tables, nothing restarts
         const engine::ArpTables tables = arpTablesOf(c);
-        for (const auto& box : it->boxes)
-          if (box) box->post(tables);
+        for (const NoteStageBoxes& box : it->boxes)
+          if (box.arp) box.arp->post(tables);
         ++stats_.noteTablePosts;
       }
+      // DR.3: a Drum Sequencer's figures / kit changed (a groove section, a pad's role, key or sample): the running
+      // stage plays the new image from its next bar.
+      for (size_t i = 0; i < c.stages.size() && i < it->boxes.size(); ++i)
+        if (c.stages[i].drum && it->boxes[i].drum && !it->chain.sameDrum(c, i)) {
+          it->boxes[i].drum->post(std::make_unique<engine::DrumSeqImage>(*c.stages[i].drum));
+          ++stats_.noteTablePosts;
+        }
       next.push_back({std::move(c), slot, std::move(it->boxes)});
       continue;
     }
     if (const auto it = find(noteChains_, c.track); it != noteChains_.end() && it->slot != slot)
       (void)engine_->setNoteStages(it->slot, nullptr);  // (its slot changed: the old one plays nothing)
     auto chain = std::make_unique<engine::NoteStageChain>();
-    std::vector<std::shared_ptr<engine::ArpTableMailbox>> boxes;
+    std::vector<NoteStageBoxes> boxes;
     for (const doc::LoweredNoteStage& st : c.stages) {
-      auto box = std::make_shared<engine::ArpTableMailbox>();
+      NoteStageBoxes box;
+      if (st.kind == doc::NoteStageKind::Arpeggiator) box.arp = std::make_shared<engine::ArpTableMailbox>();
+      if (st.kind == doc::NoteStageKind::DrumSequencer) box.drum = std::make_shared<engine::DrumSeqMailbox>();  // DR.3
       std::shared_ptr<NoteStageStatus>& status = noteStatus_[st.device.value];  // AP.6: the panel's, kept per device
       if (!status) status = std::make_shared<NoteStageStatus>();
       // AP.7: the one builder (the offline renders use it too).
-      std::unique_ptr<engine::ArpStage> stage = makeArpStage(
+      std::unique_ptr<engine::NoteStage> stage = makeNoteStage(
           st, arpTablesOf(c),
           [this](const std::string& key) {
             const uint32_t ps = slotForParam(key);
             return ps == kNone ? kNoSlot : ps;
           },
-          [this](doc::WireId w) { return busValueIndex(w); }, box, status);
+          [this](doc::WireId w) { return busValueIndex(w); }, box, status).stage;
       if (stage) stage->key |= static_cast<uint64_t>(noteEpoch_) << 32;  // AP.8a (M9): this project's stages only
-      if (stage && chain->add(std::move(stage))) boxes.push_back(std::move(box));
+      // (a stage the chain did not take keeps its place in `boxes`: sameStructure pairs them by index)
+      if (!stage || !chain->add(std::move(stage))) box = {};
+      boxes.push_back(std::move(box));
     }
     (void)engine_->setNoteStages(slot, std::move(chain));
     ++stats_.noteStagePublishes;
@@ -1450,6 +1461,29 @@ void ProjectLink::publishNoteStages(const doc::Project& p, bool reset) {  // AP.
     it = used ? std::next(it) : noteStatus_.erase(it);
   }
   engine_->wake();
+}
+
+// DR.3: whether change `c` may move what a published Drum Sequencer plays from (lower.h LoweredNoteStage::drum: its
+// track's groove sections, the kit's roles, keys and samples) without being structural. Cheap for everything else: no
+// Drum Sequencer published → false at once; a knob drag is a Param change of a block that is no Pad Key.
+bool ProjectLink::drumStagesTouched(const doc::Project& p, const doc::ChangeSet& c) const {
+  std::vector<uint32_t> tracks;
+  for (const PublishedNotes& n : noteChains_)
+    if (std::any_of(n.chain.stages.begin(), n.chain.stages.end(), [](const doc::LoweredNoteStage& s) { return s.drum != nullptr; }))
+      tracks.push_back(n.chain.track.value);
+  if (tracks.empty()) return false;
+  // a pad's role tag (Meta), its sample (MetaData), the time signatures / groove sections of the timeline
+  if (c.has(doc::kChangeMeta) || c.has(doc::kChangeMetaData) || c.has(doc::kChangeTimeline)) return true;
+  if (c.has(doc::kChangeSequence) || c.has(doc::kChangeAutomation))  // a groove section of its track (SetGrooveRegions)
+    for (const doc::TrackId t : c.tracks)
+      if (std::find(tracks.begin(), tracks.end(), t.value) != tracks.end()) return true;
+  if (c.has(doc::kChangeParam))  // a pad's key (its Pad Key constant)
+    for (const doc::ParamRef& r : c.params)
+      if (r.kind == doc::ParamKind::DeviceParam)
+        if (const doc::Device* d = doc::findDevice(p, doc::DeviceId{r.owner}).device;
+            d != nullptr && doc::isValueDevice(*d) && doc::rackRole(*d) == doc::RackRole::PadKey)
+          return true;
+  return false;
 }
 
 std::shared_ptr<const NoteStageStatus> ProjectLink::noteStageStatus(doc::DeviceId device) const {  // AP.6
@@ -1662,7 +1696,7 @@ void ProjectLink::onDocumentChange(const doc::StoreEvent& e) {
   const bool compile = structural || newTables || sendsChanged;
   if (reset || structural || c.has(doc::kChangeParam)) applyParams(p, reset);
   // AP.2: the note chains after their params have slots and values; a tuning edit moves a chain's degree table.
-  if (reset || structural || (c.has(doc::kChangeParam) && !c.tunings.empty())) publishNoteStages(p, reset);
+  if (reset || structural || (c.has(doc::kChangeParam) && !c.tunings.empty()) || drumStagesTouched(p, c)) publishNoteStages(p, reset);
   if (reset || c.has(doc::kChangeTimeline)) publishTempo(p);
   if (reset || compile || c.has(doc::kChangeSequence)) publishSequences(p);
   else if (c.has(doc::kChangeParam) && !c.tunings.empty()) publishSequences(p, true);  // static pitches only
@@ -1924,9 +1958,11 @@ std::string ProjectLink::lastError() const {
 void ProjectLink::collect() {
   engine_->collect();
   sampleReclaimer_.collect();  // T5.4: residencies a demotion replaced
-  for (const PublishedNotes& n : noteChains_)  // AP.8a (review M1): the degree tables the stages retired
-    for (const auto& box : n.boxes)
-      if (box) box->collect();
+  for (const PublishedNotes& n : noteChains_)  // AP.8a (review M1): the degree tables / DR.3 drum images the stages retired
+    for (const NoteStageBoxes& box : n.boxes) {
+      if (box.arp) box.arp->collect();
+      if (box.drum) box.drum->collect();
+    }
 }
 
 void ProjectLink::collectIdle() {

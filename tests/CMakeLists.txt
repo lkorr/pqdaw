@@ -225,6 +225,7 @@ pq_add_test(pq_tests_playback PERF SHARDS 4  # T5.12: the 60-s clip render (perf
     app/test_meta_wavetable.cpp  # TMM.5: the Wavetable through the link (off-thread tables, click-free, alias suite, golden; taps → face dots)
     app/test_note_stage_render.cpp  # AP.7: the offline note-stage render == the engine's events; Flatten round trip, undo
     app/test_note_device_playback.cpp  # AP.2: a chord through an Arpeggiator renders stepped notes; a knob drag republishes nothing
+    app/test_drum_seq_playback.cpp  # DR.3: Drum Sequencer → Drum Sampler (lowering, played steps under a 3L 5s section, engine == offline, edits reach the running stage, Flatten)
     app/test_arp_retune.cpp  # AP.8a: the arp plays on through every tuning change (drag, definition, clip / track switch), structural edits, tempo, reset
     app/test_plugin_link.cpp  # VP.4: plugin devices through the link (chain, rack, PDC, automation, fade / topology, state, CC, missing)
     golden/golden_audio.cpp
