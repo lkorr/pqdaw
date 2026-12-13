@@ -259,10 +259,13 @@ inline constexpr DrumFeelRow kDrumFeels[kDrumFeelCount] = {
 constexpr const DrumFeelRow& drumFeel(DrumFeel f) noexcept { return kDrumFeels[static_cast<size_t>(f)]; }
 
 // ---- Params as the document sees them (as arp.h kArpParamInfo: one row per DrumSeqParamId in enum order; DR.3
-// registers the device from it). The beat groups are text ("Auto" / "3+2+2"): a document setting parsed with
-// parseDrumGroups into the DrumFrame, not a row here. ----------------------------------------------------------------------
+// registers the device from it). The beat groups are text to the kernel (parseDrumGroups into the DrumFrame); a note
+// device carries numbers only, so Groups is a row of presets (kDrumGroupPresets: the index picks the text; one that
+// does not add up to the bar's beats plays as Auto). The stage reads it (drum_seq.h), setDrumSeqParam ignores it.
+// Every row is read when a bar is built — a little before the bar starts — so a knob or automation changes the
+// pattern from the next bar on. --------------------------------------------------------------------------------------------
 enum class DrumSeqParamId : uint16_t {
-  Feel, Density, Ghosts, Open, Subdivide, Fill, Flam, Humanise, Phrase, LaneL, LaneS, Linear, Seed, Count
+  Feel, Density, Ghosts, Open, Subdivide, Fill, Flam, Humanise, Phrase, LaneL, LaneS, Linear, Seed, Groups, Count
 };
 struct DrumSeqParamInfo {
   DrumSeqParamId id;
@@ -277,35 +280,45 @@ struct DrumSeqParamInfo {
   std::string_view help = "";  // what it does, in a line
 };
 inline constexpr int32_t kDrumPhraseBars[] = {1, 2, 4, 8, 16};  // Phrase's choices
+// Groups' choices (index = value): the text parseDrumGroups reads.
+inline constexpr std::string_view kDrumGroupPresets[] = {"Auto", "2+2",   "3+3+2", "3+2+2", "2+2+3",
+                                                         "2+3+2", "3+2", "2+3",   "3+3",   "2+2+2"};
 inline constexpr DrumSeqParamInfo kDrumSeqParamInfo[] = {
     {DrumSeqParamId::Feel, "feel", "Feel", 0, kDrumFeelCount - 1, 1, 1, false,
      "Even|Backbeat|Depth|Laid back|Push|Tension|Timeline", true, "",
-     "Where the drums sit against the beat, and what each drum does"},
+     "The style: where the drums sit against the beat and what each drum does. Changes from the next bar"},
     {DrumSeqParamId::Density, "density", "Density", 0, 2, 1, 0, false, "", true, "",
-     "How many kicks, snares, perc and opens; from 1.1 the keeper moves to the Ride; times the gate velocity"},
-    {DrumSeqParamId::Ghosts, "ghosts", "Ghosts", 0, 2, 1, 0, false, "", true, "", "Ghost snare count"},
+     "How many kicks, snares, percussion hits and open hats. From 1.1 the hi-hat pattern moves to the Ride. A harder "
+     "held note plays busier. Changes from the next bar"},
+    {DrumSeqParamId::Ghosts, "ghosts", "Ghosts", 0, 2, 1, 0, false, "", true, "",
+     "How many soft snare notes sit around the main hits. Changes from the next bar"},
     {DrumSeqParamId::Open, "open", "Open", 0, 2, 1, 0, false, "", true, "",
-     "Open-hat count; with a Ride keeper: bell accents"},
+     "How many open hats; when the Ride keeps time: how many bell accents. Changes from the next bar"},
     {DrumSeqParamId::Subdivide, "subdivide", "Subdivide", 0, 1, 0.25f, 0, false, "", true, "",
-     "The keeper splits long steps; slow tempi add soft keeper notes"},
+     "How often the hi-hat (or Ride) splits a long step in two; slow tempos also get soft in-between notes. Changes "
+     "from the next bar"},
     {DrumSeqParamId::Fill, "fill", "Fill", 0, 2, 1, 0, false, "", true, "beats",
-     "Fill length at the end of each phrase; 0: no fills"},
+     "How long the fill at the end of each phrase is, in beats. 0: no fills. Changes from the next bar"},
     {DrumSeqParamId::Flam, "flam", "Flam", 0, 1.5f, 1, 0, false, "", true, "",
-     "How far drums on the same step are pulled apart"},
+     "How far drums that hit together are pulled apart in time. 0: exactly together. Changes from the next bar"},
     {DrumSeqParamId::Humanise, "humanise", "Humanise", 0, 1, 0.3f, 0, false, "", true, "",
-     "Timing jitter (up to 10 ms) and velocity jitter"},
+     "Small random changes in timing (up to 10 ms) and loudness, like a player. Changes from the next bar"},
     {DrumSeqParamId::Phrase, "phrase", "Phrase", 0, 4, 2, 1, false, "1|2|4|8|16", true, "bars",
-     "Where fills end and crashes land, counted from the gate note's start"},
+     "How many bars a phrase has: a fill ends it and a crash starts the next, counted from where the held note starts"},
     {DrumSeqParamId::LaneL, "laneL", "L steps", 0, static_cast<float>(DrumLane::Count) - 1, 0, 1, false,
      "Auto|Off|Kick|Snare|Hat|Open Hat|Ride|Bell|Tom|Perc 1|Perc 2|Shaker|Crash", true, "",
-     "Every long step plays this instead"},
+     "What the long steps of the groove play. Auto: the pattern decides; Off: nothing; a drum: only that drum"},
     {DrumSeqParamId::LaneS, "laneS", "s steps", 0, static_cast<float>(DrumLane::Count) - 1, 0, 1, false,
      "Auto|Off|Kick|Snare|Hat|Open Hat|Ride|Bell|Tom|Perc 1|Perc 2|Shaker|Crash", true, "",
-     "Every short step plays this instead"},
+     "What the short steps of the groove play. Auto: the pattern decides; Off: nothing; a drum: only that drum"},
     {DrumSeqParamId::Linear, "linear", "Linear", 0, 1, 0, 1, true, "", true, "",
-     "One drum at a time, the most important wins"},
+     "Only one drum plays at a time; where several would hit together the most important wins"},
     {DrumSeqParamId::Seed, "seed", "Seed", 0, 9999, 0, 1, false, "", true, "",
-     "Every seeded choice: ties, ghost velocities, fill shapes"},
+     "A different number gives a different pattern of the same kind (ties, ghost loudness, fill shapes)"},
+    {DrumSeqParamId::Groups, "groups", "Groups", 0, static_cast<float>(std::size(kDrumGroupPresets)) - 1, 0, 1, false,
+     "Auto|2+2|3+3+2|3+2+2|2+2+3|2+3+2|3+2|2+3|3+3|2+2+2", true, "",
+     "How the beats of the bar are grouped: kicks start groups, snares answer them. Auto: twos (one three first in an "
+     "odd bar). A choice that does not add up to the bar plays as Auto"},
 };
 consteval bool drumSeqParamInfoInOrder() {
   for (size_t i = 0; i < std::size(kDrumSeqParamInfo); ++i)

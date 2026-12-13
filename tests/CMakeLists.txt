@@ -516,6 +516,7 @@ pq_add_test(pq_tests_note_stage
     engine/test_arp_sketch.cpp  # AP.10: the resolved cycle (ArpCore offline over a held set: steps, identities, curves)
     engine/test_arp_retune_core.cpp  # AP.8a: tables per tuning node, re-resolution, mailbox race, adoption by key, tempo remap, full table, ids
     engine/test_drum_pattern.cpp  # DR.2: the drum pattern kernel against lattice's GrooveMapper fixtures, the phrase layer, RtScope
+    engine/test_drum_seq.cpp  # DR.3: the Drum Sequencer stage (gate, phrase, played figure, kit keys, free clock, handover, RtScope)
   DEPS pq_engine nlohmann_json::nlohmann_json)
 
 # T1.x-arch1: per-track compile units (partition, composition, the project runner, per-unit hot swap).

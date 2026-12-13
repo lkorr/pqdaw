@@ -1463,6 +1463,7 @@ void setDrumSeqParam(DrumParams& p, DrumSeqParamId id, float v) noexcept {  // R
     case DrumSeqParamId::LaneS: p.laneS = static_cast<DrumLane>(index(static_cast<int32_t>(DrumLane::Count))); break;
     case DrumSeqParamId::Linear: p.linear = v > 0.5f; break;
     case DrumSeqParamId::Seed: p.seed = std::isfinite(v) ? static_cast<int32_t>(std::lround(std::clamp(v, 0.0f, 9999.0f))) : 0; break;
+    case DrumSeqParamId::Groups:  // (the stage's: drum_seq.h)
     case DrumSeqParamId::Count: break;
   }
 }
