@@ -54,6 +54,68 @@ void CodeEditor::rebuildLines() {
   const size_t n = text_.size();
   for (size_t i = 0; i < n; ++i)
     if (s[i] == '\n') lineStart_.push_back(static_cast<uint32_t>(i + 1));
+  rowsDirty_ = true;
+}
+
+// BR.AD: the visual rows. Unwrapped (or without fonts): one per line. Wrapped: each line's caret stops walked once (its
+// run shaped once), a row cut where the next character would end past the width: after the last space in the row,
+// else (one word wider than the box) before that character; spaces never start a cut (they hang past the edge).
+void CodeEditor::ensureRows() {
+  const PaintResources* res = tree() ? tree()->resources() : nullptr;
+  const bool shaping = wrap_ && haveFont_ && res && res->text;
+  const int32_t w = shaping ? std::max(1, rect().w - gutterW_ - 2 * pad_) : -1;
+  if (!rowsDirty_ && w == rowsWidth_ && (w < 0 || font_ == rowsFont_)) return;
+  rowsDirty_ = false;
+  rowsWidth_ = w;
+  rowsFont_ = font_;
+  rowStart_.clear();
+  rowLine_.clear();
+  const uint32_t lines = lineCount();
+  for (uint32_t line = 0; line < lines; ++line) {
+    rowStart_.push_back(lineStart_[line]);
+    rowLine_.push_back(line);
+    if (w < 0) continue;
+    const uint32_t b = lineStart_[line], e = lineEnd(line);
+    if (e == b) continue;
+    const TextRun run = res->text->shape(font_, std::string_view(text_).substr(b, e - b));
+    if (run.advance <= w) continue;
+    uint32_t rs = 0, brk = 0, prev = 0;  // the row's start, the last break after a space, the previous stop
+    int32_t rx = 0;                      // x of the row's start
+    for (const CaretStop& cs : run.carets) {
+      const uint32_t at = cs.byte;
+      if (at == 0 || at <= rs) continue;
+      if (isSpace(static_cast<unsigned char>(text_[b + at - 1]))) {
+        brk = at;
+      } else {
+        while (cs.x - rx > w) {
+          const uint32_t cut = brk > rs ? brk : prev;
+          if (cut <= rs) break;  // one cluster wider than the box: it stays on its row
+          rowStart_.push_back(b + cut);
+          rowLine_.push_back(line);
+          rs = cut;
+          rx = run.caretX(cut);
+        }
+      }
+      prev = at;
+    }
+  }
+}
+
+void CodeEditor::setWrap(bool on) {
+  if (on == wrap_) return;
+  wrap_ = on;
+  rowsDirty_ = true;
+  if (on) scrollX_ = 0;
+  markDirty();
+}
+
+uint32_t CodeEditor::rowOf(uint32_t byte) const noexcept {
+  const auto it = std::upper_bound(rowStart_.begin(), rowStart_.end(), byte);
+  return static_cast<uint32_t>(it - rowStart_.begin()) - 1;
+}
+
+uint32_t CodeEditor::rowEnd(uint32_t row) const noexcept {
+  return rowEndsLine(row) ? lineEnd(rowLine_[row]) : rowStart_[row + 1];
 }
 
 void CodeEditor::rebuildStates(uint32_t fromLine) {
@@ -207,7 +269,10 @@ void CodeEditor::userEdit(uint32_t offset, uint32_t removed, std::string_view in
 
 bool CodeEditor::metrics() {
   const PaintResources* res = tree() ? tree()->resources() : nullptr;
-  if (!res || !res->text || !res->uiFonts || !res->theme) return false;
+  if (!res || !res->text || !res->uiFonts || !res->theme) {
+    ensureRows();
+    return false;
+  }
   const UiScale sc = tree()->uiScale();
   font_ = res->uiFonts->body;
   haveFont_ = true;
@@ -218,6 +283,7 @@ bool CodeEditor::metrics() {
   charW_ = std::max(1, res->text->measure(font_, "0"));
   const uint32_t digits = lineCount() >= 10000 ? 5 : lineCount() >= 1000 ? 4 : 3;
   gutterW_ = lineNumbers_ ? static_cast<int32_t>(digits) * charW_ + sc.px(16) : 0;
+  ensureRows();
   return true;
 }
 
@@ -230,37 +296,40 @@ void CodeEditor::setLineNumbers(bool on) {
 
 int32_t CodeEditor::lineHeight() const noexcept { return lineH_; }
 
-int32_t CodeEditor::xInLine(uint32_t line, uint32_t byte) {
+int32_t CodeEditor::xInRow(uint32_t row, uint32_t byte) {
   const PaintResources* res = tree() ? tree()->resources() : nullptr;
   if (!res || !res->text || !haveFont_) return 0;
-  const uint32_t b = lineStart(line), e = lineEnd(line);
+  const uint32_t b = rowBegin(row), e = rowEnd(row);
   const TextRun run = res->text->shape(font_, std::string_view(text_).substr(b, e - b));
   return run.caretX(std::clamp(byte, b, e) - b);
 }
 
-uint32_t CodeEditor::byteInLine(uint32_t line, int32_t x) {
+uint32_t CodeEditor::byteInRow(uint32_t row, int32_t x) {
   const PaintResources* res = tree() ? tree()->resources() : nullptr;
-  const uint32_t b = lineStart(line), e = lineEnd(line);
+  const uint32_t b = rowBegin(row), e = rowEnd(row);
   if (!res || !res->text || !haveFont_) return e;
   const TextRun run = res->text->shape(font_, std::string_view(text_).substr(b, e - b));
-  return b + std::min(run.hitTest(x), e - b);
+  const uint32_t at = b + std::min(run.hitTest(x), e - b);
+  // A soft-wrapped row's end is the next row's start: a click past its text stays on this row (before its last
+  // character, the hanging space).
+  return at == e && !rowEndsLine(row) && e > b ? prevBoundary(e) : at;
 }
 
 uint32_t CodeEditor::byteAt(Vec2 d) {
   if (!metrics()) return caret_;
   const IRect r = rect();
   const int32_t y = static_cast<int32_t>(std::floor(d.y)) - r.y + scrollY_;
-  const uint32_t line = static_cast<uint32_t>(std::clamp<int32_t>(y / std::max(1, lineH_), 0, static_cast<int32_t>(lineCount()) - 1));
+  const uint32_t row = static_cast<uint32_t>(std::clamp<int32_t>(y / std::max(1, lineH_), 0, static_cast<int32_t>(rowCount()) - 1));
   const int32_t x = static_cast<int32_t>(std::lround(d.x)) - (r.x + gutterW_ + pad_) + scrollX_;
-  return byteInLine(line, x);
+  return byteInRow(row, x);
 }
 
 Vec2 CodeEditor::positionOf(uint32_t byte) {
   if (!metrics()) return {static_cast<float>(rect().x), static_cast<float>(rect().y)};
-  const uint32_t line = lineOf(byte);
+  const uint32_t row = rowOf(byte);
   const IRect r = rect();
-  return {static_cast<float>(r.x + gutterW_ + pad_ - scrollX_ + xInLine(line, byte)),
-          static_cast<float>(r.y + static_cast<int32_t>(line) * lineH_ - scrollY_)};
+  return {static_cast<float>(r.x + gutterW_ + pad_ - scrollX_ + xInRow(row, byte)),
+          static_cast<float>(r.y + static_cast<int32_t>(row) * lineH_ - scrollY_)};
 }
 
 void CodeEditor::keepCaretVisible() {
@@ -269,41 +338,47 @@ void CodeEditor::keepCaretVisible() {
     return;
   }
   const IRect r = rect();
-  const uint32_t line = lineOf(caret_);
-  const int32_t top = static_cast<int32_t>(line) * lineH_;
+  const uint32_t row = rowOf(caret_);
+  const int32_t top = static_cast<int32_t>(row) * lineH_;
   if (top < scrollY_) scrollY_ = top;
   if (top + lineH_ > scrollY_ + r.h) scrollY_ = top + lineH_ - r.h;
-  const int32_t viewW = std::max(1, r.w - gutterW_ - 2 * pad_);
-  const int32_t x = xInLine(line, caret_);
-  if (x < scrollX_) scrollX_ = std::max(0, x - viewW / 4);
-  if (x > scrollX_ + viewW - 2) scrollX_ = x - viewW + viewW / 4;
+  if (wrap_) {
+    scrollX_ = 0;  // (no horizontal scroll: the rows fit)
+  } else {
+    const int32_t viewW = std::max(1, r.w - gutterW_ - 2 * pad_);
+    const int32_t x = xInRow(row, caret_);
+    if (x < scrollX_) scrollX_ = std::max(0, x - viewW / 4);
+    if (x > scrollX_ + viewW - 2) scrollX_ = x - viewW + viewW / 4;
+  }
   scrollY_ = std::max(0, scrollY_);
   pendingReveal_ = false;
 }
 
 void CodeEditor::reveal(uint32_t byte) {
   if (!metrics() || rect().empty()) return;
-  const uint32_t line = lineOf(std::min<uint32_t>(byte, static_cast<uint32_t>(text_.size())));
-  const int32_t top = static_cast<int32_t>(line) * lineH_;
+  const uint32_t row = rowOf(std::min<uint32_t>(byte, static_cast<uint32_t>(text_.size())));
+  const int32_t top = static_cast<int32_t>(row) * lineH_;
   if (top < scrollY_ || top + lineH_ > scrollY_ + rect().h) scrollY_ = std::max(0, top - rect().h / 2);
   markDirty();
 }
 
+// By visual rows (lines unless wrapping).
 void CodeEditor::moveVertical(int32_t lines, bool extend) {
-  const uint32_t line = lineOf(caret_);
   if (!metrics()) {  // no fonts (headless): keep the byte column
+    const uint32_t line = lineOf(caret_);
     const int32_t t = std::clamp<int32_t>(static_cast<int32_t>(line) + lines, 0, static_cast<int32_t>(lineCount()) - 1);
     const uint32_t col = caret_ - lineStart(line);
     setCaret(std::min(lineStart(static_cast<uint32_t>(t)) + col, lineEnd(static_cast<uint32_t>(t))), extend);
     return;
   }
-  if (goalX_ < 0) goalX_ = xInLine(line, caret_);
-  const int32_t target = std::clamp<int32_t>(static_cast<int32_t>(line) + lines, 0, static_cast<int32_t>(lineCount()) - 1);
+  const uint32_t row = rowOf(caret_);
+  if (goalX_ < 0) goalX_ = xInRow(row, caret_);
+  const int32_t target = std::clamp<int32_t>(static_cast<int32_t>(row) + lines, 0, static_cast<int32_t>(rowCount()) - 1);
   const int32_t gx = goalX_;
   uint32_t b;
-  if (target == static_cast<int32_t>(line) && lines < 0) b = 0;
-  else if (target == static_cast<int32_t>(line) && lines > 0) b = static_cast<uint32_t>(text_.size());
-  else b = byteInLine(static_cast<uint32_t>(target), gx);
+  if (target == static_cast<int32_t>(row) && lines < 0) b = 0;
+  else if (target == static_cast<int32_t>(row) && lines > 0) b = static_cast<uint32_t>(text_.size());
+  else b = byteInRow(static_cast<uint32_t>(target), gx);
   setCaret(b, extend);
   goalX_ = gx;
 }
@@ -328,38 +403,49 @@ void CodeEditor::paint(PaintContext& ctx) {
   if (gutterW_ > 0) ctx.dl.addRectFilled(gutter.toRect(), c.gutter);
   const int32_t codeX = r.x + gutterW_;
   const int32_t x0 = codeX + pad_ - scrollX_;
+  // BR.AD: by visual rows (one per line unless wrapping: then a row is a part of its line, `b`..`e` its bytes).
   const uint32_t lines = lineCount();
+  const uint32_t rows = rowCount();
   const int32_t clipTop = std::max(r.y, ctx.clip.y), clipBottom = std::min(r.bottom(), ctx.clip.bottom());
   const uint32_t first = static_cast<uint32_t>(std::max(0, (clipTop - r.y + scrollY_) / std::max(1, lineH_)));
-  const uint32_t last = std::min<uint32_t>(lines, static_cast<uint32_t>(std::max(0, (clipBottom - r.y + scrollY_) / std::max(1, lineH_) + 1)));
-  const uint32_t caretLine = lineOf(caret_);
+  const uint32_t last = std::min<uint32_t>(rows, static_cast<uint32_t>(std::max(0, (clipBottom - r.y + scrollY_) / std::max(1, lineH_) + 1)));
+  const uint32_t caretLine = lineOf(caret_), caretRow = rowOf(caret_);
+  uint32_t spansLine = UINT32_MAX;  // the line spans_ holds the highlighter's spans of
   const uint32_t sb = selBegin(), se = selEnd();
   const float px1 = std::max(1.0f, std::round(ctx.scale.exact(1.0f)));
   const Rect codeClip{static_cast<float>(codeX), static_cast<float>(r.y), static_cast<float>(r.right()), static_cast<float>(r.bottom())};
   // Lines with a mark, for the gutter.
-  for (uint32_t line = first; line < last; ++line) {
-    const int32_t y = r.y + static_cast<int32_t>(line) * lineH_ - scrollY_;
+  for (uint32_t row = first; row < last; ++row) {
+    const uint32_t line = rowLine_[row];
+    const int32_t y = r.y + static_cast<int32_t>(row) * lineH_ - scrollY_;
     const float fy = static_cast<float>(y), fy1 = static_cast<float>(y + lineH_);
-    const uint32_t b = lineStart_[line], e = lineEnd(line);
-    const std::string_view lineText = std::string_view(text_).substr(b, e - b);
+    const uint32_t b = rowBegin(row), e = rowEnd(row), lb = lineStart_[line];
+    const bool firstRow = b == lb, lastRow = rowEndsLine(row);
+    const std::string_view lineText = std::string_view(text_).substr(b, e - b);  // (the row's part of the line)
     ++stats_.linesPainted;
-    if (line == caretLine && focused())
+    if (row == caretRow && focused())
       ctx.dl.addRectFilled({static_cast<float>(codeX), fy, static_cast<float>(r.right()), fy1}, c.currentLine);
     const TextRun run = ts.shape(font_, lineText);
     ++stats_.runsShaped;
     const int32_t base = y + (lineH_ - (ascent_ + ts.metrics(font_).descent)) / 2 + ascent_;
     ctx.dl.pushClip(codeClip);
     // Selection.
-    const uint32_t lineNext = line + 1 < lines ? lineStart_[line + 1] : static_cast<uint32_t>(text_.size());
+    const uint32_t lineNext = row + 1 < rows ? rowStart_[row + 1] : static_cast<uint32_t>(text_.size());
     if (sb != se && sb < lineNext && se >= b && !(se == b && sb < b)) {
       const uint32_t a = std::max(sb, b), z = std::min(se, e);
       float xa = static_cast<float>(x0 + run.caretX(a - b)), xz = static_cast<float>(x0 + run.caretX(z - b));
-      if (se > e && line + 1 < lines) xz += static_cast<float>(charW_ / 2);  // the newline is selected
+      if (se > e && lastRow && line + 1 < lines) xz += static_cast<float>(charW_ / 2);  // the newline is selected
       if (xz > xa) ctx.dl.addRectFilled({xa, fy, xz, fy1}, c.selection);
     }
     // Tokens.
-    spans_.clear();
-    if (highlighter_) (void)highlighter_(lineText, line < lineState_.size() ? lineState_[line] : 0, spans_);
+    // (The line's spans, once per line; a wrapped row takes its part, shifted to the row's start.)
+    if (spansLine != line) {
+      spansLine = line;
+      spans_.clear();
+      if (highlighter_)
+        (void)highlighter_(std::string_view(text_).substr(lb, lineEnd(line) - lb), line < lineState_.size() ? lineState_[line] : 0, spans_);
+    }
+    const uint32_t shift = b - lb;
     uint32_t at = 0;
     auto draw = [&](uint32_t from, uint32_t to, CodeStyle s) {
       if (to <= from) return;
@@ -370,8 +456,9 @@ void CodeEditor::paint(PaintContext& ctx) {
       TextSystem::drawRun(ctx.dl, pr, {static_cast<float>(x0 + run.caretX(from)), static_cast<float>(base)}, styleColour(c, s));
     };
     for (const CodeSpan& sp : spans_) {
-      const uint32_t sb2 = std::min<uint32_t>(sp.begin, static_cast<uint32_t>(lineText.size()));
-      const uint32_t se2 = std::min<uint32_t>(sp.end, static_cast<uint32_t>(lineText.size()));
+      if (sp.end <= shift) continue;
+      const uint32_t sb2 = std::min<uint32_t>(sp.begin > shift ? sp.begin - shift : 0, static_cast<uint32_t>(lineText.size()));
+      const uint32_t se2 = std::min<uint32_t>(sp.end - shift, static_cast<uint32_t>(lineText.size()));
       draw(at, sb2, CodeStyle::Text);
       draw(sb2, se2, sp.style);
       at = std::max(at, se2);
@@ -381,7 +468,7 @@ void CodeEditor::paint(PaintContext& ctx) {
     bool lineMarked = false, lineError = false;
     for (const CodeMark& m : marks_) {
       const uint32_t mb = m.begin, me = std::max(m.end, m.begin + 1);
-      const uint32_t nextLine = line + 1 < lines ? lineStart_[line + 1] : static_cast<uint32_t>(text_.size()) + 1;
+      const uint32_t nextLine = row + 1 < rows ? rowStart_[row + 1] : static_cast<uint32_t>(text_.size()) + 1;
       if (mb >= nextLine || me <= b) continue;
       lineMarked = true;
       lineError |= !m.warning;
@@ -394,7 +481,7 @@ void CodeEditor::paint(PaintContext& ctx) {
       int k = 0;
       for (float x = xa; x < xz; x += step, ++k)
         ctx.dl.addRectFilled({x, uy + ((k & 1) ? px1 : 0.0f), std::min(x + step, xz), uy + ((k & 1) ? 2.0f * px1 : px1)}, col);
-      if (mb >= b && mb <= e && !m.message.empty()) {
+      if (mb >= b && (mb < e || (mb == e && lastRow)) && !m.message.empty()) {
         // After the line's text; when that is out of view, right-aligned over the line on the gutter colour.
         const FontId small = ctx.res.uiFonts->small;
         const int32_t msgW = ts.measure(small, m.message);
@@ -411,8 +498,8 @@ void CodeEditor::paint(PaintContext& ctx) {
       }
     }
     ctx.dl.popClip();
-    // Gutter: line number, a dot for a marked line.
-    if (!lineNumbers_) continue;
+    // Gutter: line number, a dot for a marked line (on its first row).
+    if (!lineNumbers_ || !firstRow) continue;
     char num[12];
     const int len = std::snprintf(num, sizeof num, "%u", line + 1);
     const int32_t nw = ts.measure(font_, std::string_view(num, static_cast<size_t>(len)));
@@ -425,14 +512,14 @@ void CodeEditor::paint(PaintContext& ctx) {
     }
   }
   // Caret (no blink: a focused editor is idle between keys).
-  if (focused() && caretLine >= first && caretLine < last) {
-    const int32_t y = r.y + static_cast<int32_t>(caretLine) * lineH_ - scrollY_;
-    const float x = static_cast<float>(x0 + xInLine(caretLine, caret_));
+  if (focused() && caretRow >= first && caretRow < last) {
+    const int32_t y = r.y + static_cast<int32_t>(caretRow) * lineH_ - scrollY_;
+    const float x = static_cast<float>(x0 + xInRow(caretRow, caret_));
     if (x >= static_cast<float>(codeX))
       ctx.dl.addRectFilled({x, static_cast<float>(y + 1), x + px1, static_cast<float>(y + lineH_ - 1)}, c.caret);
   }
   // A thin scroll thumb when the text is taller than the view.
-  const int32_t contentH = static_cast<int32_t>(lines) * lineH_;
+  const int32_t contentH = static_cast<int32_t>(rows) * lineH_;
   if (contentH > r.h && r.h > 0) {
     const float th2 = std::max(static_cast<float>(ctx.scale.px(16)), static_cast<float>(r.h) * static_cast<float>(r.h) / static_cast<float>(contentH));
     const float ty = static_cast<float>(r.y) + (static_cast<float>(r.h) - th2) * static_cast<float>(scrollY_) / static_cast<float>(contentH - r.h);
@@ -448,12 +535,13 @@ bool CodeEditor::onPointer(const PointerEvent& e) {
   switch (e.type) {
     case PointerType::Wheel: {
       if (!metrics()) return false;
-      const int32_t contentH = static_cast<int32_t>(lineCount()) * lineH_;
+      const int32_t contentH = static_cast<int32_t>(rowCount()) * lineH_;
       if (e.mods & mod::kShift) scrollX_ = std::max(0, scrollX_ - static_cast<int32_t>(e.wheel.y * 6.0f * static_cast<float>(charW_)));
       else {
         scrollY_ -= static_cast<int32_t>(e.wheel.y * 3.0f * static_cast<float>(lineH_));
         scrollX_ = std::max(0, scrollX_ + static_cast<int32_t>(e.wheel.x * 6.0f * static_cast<float>(charW_)));
       }
+      if (wrap_) scrollX_ = 0;
       scrollY_ = std::clamp(scrollY_, 0, std::max(0, contentH - lineH_));
       markDirty();
       return true;
@@ -521,16 +609,29 @@ bool CodeEditor::onKey(const KeyEvent& e) {
         setCaret(0, shift);
         return true;
       }
-      const uint32_t line = lineOf(caret_), b = lineStart(line), en = lineEnd(line);
+      (void)metrics();  // (the rows)
+      const uint32_t row = rowOf(caret_), b = rowBegin(row), en = rowEnd(row);
+      if (b != lineStart(rowLine_[row])) {  // a wrapped row: its start
+        setCaret(b, shift);
+        return true;
+      }
       uint32_t first = b;
       while (first < en && isSpace(static_cast<unsigned char>(text_[first]))) ++first;
       setCaret(caret_ == first ? b : first, shift);
       return true;
     }
-    case key::kEnd:
+    case key::kEnd: {
       goalX_ = -1;
-      setCaret(ctrl ? n : lineEnd(lineOf(caret_)), shift);
+      if (ctrl) {
+        setCaret(n, shift);
+        return true;
+      }
+      (void)metrics();
+      const uint32_t row = rowOf(caret_), en = rowEnd(row);
+      // A soft-wrapped row: before its last character (its end is the next row's start).
+      setCaret(rowEndsLine(row) || en <= rowBegin(row) ? en : prevBoundary(en), shift);
       return true;
+    }
     case key::kBackspace:
       if (readOnly_) return true;
       eraseOr(ctrl ? wordLeft(caret_) : prevBoundary(caret_), caret_);

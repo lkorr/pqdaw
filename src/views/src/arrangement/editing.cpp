@@ -860,8 +860,11 @@ void Editor::press(const PointerEvent& e) {
       drag_.pressed = h.ref;
     }
     if (h.zone == 2) return;  // Shift / Ctrl on a body: selection only
+    // BR.AD: a click on the title strip starts Play at the clip's start (MIDI and audio alike); an edge at the click.
     const std::optional<Ticks> click =
-        toggle || add ? std::nullopt : std::optional<Ticks>(std::max<Ticks>(0, snapTick(tickAt(h.row, e.pos.x))));
+        toggle || add ? std::nullopt
+                      : std::optional<Ticks>(h.zone == 0 ? std::max<Ticks>(0, h.clip->start())
+                                                         : std::max<Ticks>(0, snapTick(tickAt(h.row, e.pos.x))));
     beginClipDrag(h.zone == 0 ? DragKind::Move : DragKind::Resize, h);
     drag_.clickTick = click;  // TL.4: released without a move, the click places the start marker
     return;

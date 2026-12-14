@@ -374,6 +374,32 @@ TEST_CASE("groove strip: the swing fader swings every region of the set (one und
   CHECK(f.history() == h0 + 1);
 }
 
+// BR.AD (ticket 12-13_17-49-23): Ctrl+wheel zoom left the strip painted at the old scale (markAxisDirty did not damage it).
+TEST_CASE("BR.AD groove strip: Ctrl+wheel zoom (real dispatch) repaints the strip; its nodes sit at the new scale") {
+  Fixture f;
+  f.createStored();
+  f.d.step();
+  const IRect strip = f.d.rect(f.strip());
+  REQUIRE(strip.w > 0);
+  const double z0 = f.arr->pxPerTick();
+  const Vec2 at = {f.arr->xOfTick(3.0 * kBar), f.bodyY("Drums")};
+  REQUIRE(f.d.wheel(at, 2.0f, 0.0f, mod::kCtrl));
+  REQUIRE(f.arr->pxPerTick() != doctest::Approx(z0));
+  f.d.tree().layoutNow();
+  // The frame's damage (disjoint rects) covers the whole strip, not only the rulers and the lanes.
+  REQUIRE_FALSE(f.d.tree().damage().full());
+  int64_t covered = 0;
+  for (const ClipRect& r : f.d.tree().damage().rects()) {
+    const IRect i = intersect(strip, IRect{r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0});
+    covered += i.empty() ? 0 : static_cast<int64_t>(i.w) * i.h;
+  }
+  CHECK(covered == static_cast<int64_t>(strip.w) * strip.h);
+  // And the painted node is where the new axis puts it: the off-beat node of bar 2's first beat, at 2/3 of the beat.
+  f.d.step();
+  const Vec2 n0 = f.arr->grooveNodePos(kBar, 0);
+  CHECK(std::abs(n0.x - f.arr->xOfTick(static_cast<double>(kBar) + 2.0 * kQ / 3.0)) <= 2.0f);
+}
+
 TEST_CASE("GM.2 groove strip: Divisions store the draft; the MOS list, the hardness slider and Reset edit every section of the set") {
   Fixture f;
   f.create();  // a draft on Drums and Bass: a beat of two eighths

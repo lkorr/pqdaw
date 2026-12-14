@@ -9,6 +9,7 @@
 #include <iterator>
 #include <string>
 
+#include "pq/ui/code_editor.h"
 #include "pq/ui/input.h"
 #include "pq/ui/overlay.h"
 #include "pq/ui/test_driver.h"
@@ -246,6 +247,82 @@ TEST_CASE("bug report panel: the hovered ticket's x closes it (real dispatch)") 
   d.click(row1);
   CHECK(p->selectedTicket() == 0);
   CHECK(fs::exists(root / "2026-11-01_10-00-00"));
+  layer.closeAll();
+  fs::remove_all(root, ec);
+}
+
+// BR.AD (ticket 12-13_18-39-15): the description box soft-wraps at its width: a long line is several visual rows, no
+// horizontal scroll (every caret stop inside the box), Up / Down / Home / End move through the rows, a click on a lower
+// row lands on it, and Enter still inserts a newline. Real dispatch (fonts: the GPU).
+TEST_CASE("bug report panel (BR.AD, real dispatch): the description word-wraps at the box's width") {
+  const fs::path root = fs::temp_directory_path() / "pq_bug_wrap_panel_test";
+  std::error_code ec;
+  fs::remove_all(root, ec);
+  ui::TestDriver d(1280, 800);
+  REQUIRE(d.enableGpu().ok());
+  ui::Widget& r = d.setRoot<ui::Widget>();
+  auto& layer = r.add<ui::OverlayLayer>("overlay");
+  d.tree().layoutNow();
+  Draft draft;
+  BugReportPanel* p = openBugReportPanel(layer, draft, root, {});
+  REQUIRE(p != nullptr);
+  d.tree().layoutNow();
+  d.step();
+  auto* box = dynamic_cast<ui::CodeEditor*>(d.find("overlay/bug-report/description"));
+  REQUIRE(box != nullptr);
+  CHECK(box->wrap());
+  const ui::IRect br = box->rect();
+  REQUIRE(br.w > 100);
+  d.click({static_cast<float>(br.x + 20), static_cast<float>(br.y + 10)});
+  std::string words;
+  for (int i = 0; i < 60; ++i) {
+    const std::string w = "rhythm" + std::to_string(i) + " ";
+    d.type(w);  // (a text event carries a few bytes: one per word)
+    words += w;
+  }
+  d.type("end");
+  words += "end";
+  d.step();
+  CHECK(draft.text == words);
+  REQUIRE(box->lineCount() == 1);
+  const uint32_t rows = box->rowCount();
+  CHECK(rows >= 3);
+  // Every caret stop inside the box (no horizontal scroll), rows breaking at spaces (a row starts with a word).
+  for (uint32_t b = 0; b <= words.size(); ++b) {
+    const ui::Vec2 at = box->positionOf(b);
+    CHECK(at.x >= static_cast<float>(br.x));
+    CHECK(at.x <= static_cast<float>(br.right()));
+  }
+  for (uint32_t b = 1; b < words.size(); ++b)
+    if (box->rowOf(b) != box->rowOf(b - 1)) CHECK(words[b - 1] == ' ');
+  // The caret at the end, on the last row; Up: the row above (the same line); Home / End: that row's ends.
+  REQUIRE(box->caret() == words.size());
+  CHECK(box->rowOf(box->caret()) == rows - 1);
+  d.press("Up");
+  CHECK(box->rowOf(box->caret()) == rows - 2);
+  d.press("Home");
+  const uint32_t rowStart = box->caret();
+  CHECK(box->rowOf(rowStart) == rows - 2);
+  CHECK(box->rowOf(rowStart - 1) == rows - 3);
+  d.press("End");
+  CHECK(box->rowOf(box->caret()) == rows - 2);
+  CHECK(box->caret() > rowStart);
+  d.press("Down");
+  CHECK(box->rowOf(box->caret()) == rows - 1);
+  // A click on the second row lands on it (from the top: Ctrl+Home scrolls there).
+  d.press("Ctrl+Home");
+  uint32_t second = 0;
+  while (second < words.size() && box->rowOf(second) == 0) ++second;
+  const ui::Vec2 row1 = box->positionOf(second);
+  d.click({row1.x + 30.0f, row1.y + 0.5f * static_cast<float>(box->lineHeight())});
+  CHECK(box->rowOf(box->caret()) == 1);
+  // Enter: a newline (a new line, the rows rebuilt).
+  d.press("End");
+  d.press("Return");
+  d.step();
+  CHECK(box->lineCount() == 2);
+  CHECK(draft.text.find('\n') != std::string::npos);
+  CHECK(box->rowCount() >= rows);
   layer.closeAll();
   fs::remove_all(root, ec);
 }
