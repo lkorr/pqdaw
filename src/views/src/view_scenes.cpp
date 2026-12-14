@@ -195,7 +195,7 @@ Status setupGrooveScene(Shell& shell, bool strip) {
   auto add = [&](doc::TrackId target, Ticks from, Ticks to, const doc::Groove& groove) -> Status {
     doc::GrooveRegion r;
     r.range = {from, to};
-    r.groove = groove;
+    (groove.period >= bar ? r.groove.bar : r.groove.beat) = groove;  // GV.1: a bar-long groove is the bar layer
     r.target = target;
     auto e = doc::ops::addGrooveRegion(*ctx.doc(), r);
     if (!e || !ctx.store().dispatch(e->command)) return Error{ErrorCode::Unknown, "arrangement-groove: a section", {}};
@@ -239,7 +239,7 @@ Status setupGrooveScene(Shell& shell, bool strip) {
   pointer(ui::PointerType::Up, to);
   size_t stored = 0;
   for (const doc::GrooveRegion& r : ctx.doc()->timeline->grooveRegions)
-    if ((r.target == drums || r.target == bass) && r.range.start == bar && r.groove.divisions == 2 && !doc::grooveIsStraight(r.groove))
+    if ((r.target == drums || r.target == bass) && r.range.start == bar && r.groove.beat.divisions == 2 && !doc::grooveIsStraight(r.groove.beat))
       ++stored;
   if (stored != 2) return Error{ErrorCode::Unknown, "arrangement-groove: the row drag stored no sections", {}};
   tree.layoutNow();
@@ -1458,7 +1458,7 @@ Status setupPianoRollGroove(Shell& shell) {
   g.amount = 0.8f;
   doc::GrooveRegion section;  // GR.12: the clip track's groove over the clip's two bars
   section.range = {0, 2 * kTicksPerWhole};
-  section.groove = g;
+  section.groove.bar = g;  // GV.1: the bar layer (the lane shows it: the section's only layer)
   section.target = sc->clip.track;
   if (!runEdit(store, doc::ops::addGrooveRegion(*store.current(), section)))
     return Error{ErrorCode::Unknown, "pianoroll-groove: addGrooveRegion", {}};

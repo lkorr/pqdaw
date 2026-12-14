@@ -90,6 +90,14 @@ public:
     groove_ = g;
     doc::grooveNodes(groove_, nodes_);
   }
+  // GV.1: a map that is not one groove (a section's composed layers, doc::grooveComposed): its period and nodes, shown
+  // as they are (display only: amount 1, no drag). No allocation once the editor has held that many nodes.
+  void setComposed(Ticks period, std::span<const WarpNode> nodes) {
+    groove_ = doc::Groove{};
+    groove_.period = period;
+    nodes_.resize(nodes.size());
+    for (size_t i = 0; i < nodes.size(); ++i) nodes_[i] = {nodes[i].src, nodes[i].dst};
+  }
   const doc::Groove& groove() const noexcept { return drag_ ? proposal_ : groove_; }
   // The shown groove's derived nodes (index = the node numbers below), and node i's phase src / period (0 off range).
   std::span<const doc::GrooveNode> nodes() const noexcept { return drag_ ? proposalNodes_ : nodes_; }

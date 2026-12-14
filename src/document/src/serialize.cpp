@@ -407,8 +407,14 @@ private:
           w_.key("warpsAutomation");
           w_.boolean(false);
         }
-        w_.key("groove");
-        groove(PathSeg(&el, "groove"), r.groove);
+        if (r.groove.bar.period >= 2) {  // GV.1: the layers that are on
+          w_.key("bar");
+          groove(PathSeg(&el, "bar"), r.groove.bar);
+        }
+        if (r.groove.beat.period >= 2) {
+          w_.key("beat");
+          groove(PathSeg(&el, "beat"), r.groove.beat);
+        }
         w_.endObject();
       }
       w_.endArray();
@@ -2206,7 +2212,7 @@ private:
         r_.beginArray(list);
         for (size_t i = 0; r_.nextElement(list); ++i) {
           const PathSeg el(&list, i);
-          static constexpr std::string_view P[] = {"start", "end", "target", "warpsAutomation", "groove"};
+          static constexpr std::string_view P[] = {"start", "end", "target", "warpsAutomation", "bar", "beat"};
           GrooveRegion g;
           Members pm(r_, el, P);
           for (int q; (q = pm.next()) >= 0;) {
@@ -2215,9 +2221,10 @@ private:
             if (q == 1) g.range.end = tick(f);
             if (q == 2) g.target = TrackId{ref(f)};
             if (q == 3) g.warpsAutomation = r_.readBool(f);
-            if (q == 4) g.groove = groove(f);
+            if (q == 4) g.groove.bar = groove(f);  // GV.1: the layers (an absent one is off)
+            if (q == 5) g.groove.beat = groove(f);
           }
-          pm.require({0, 1, 2, 4});  // GR.12: a section always names its track
+          pm.require({0, 1, 2});  // GR.12: a section always names its track
           checkAt(el, pm.start(), detail::checkGrooveRegion(g));
           t->grooveRegions.push_back(std::move(g));
         }

@@ -320,6 +320,8 @@ Panel arpeggiatorPanel(DeviceId dev) {
   // (AP.8b / AR.4, review L12: not the pattern's Retrigger — a switch, no button glow)
   k.caption(244, 84, 80, "Decay restarts");
   k.ctl("toggle", 244, 97, 100, 14, A::VelocityRetrigger).setField(styleText("text", "On retrigger"));
+  // GV.1: which layers of the track's groove the arp's grid follows (Both | Bar | Beat).
+  k.ctl("menu", 282, 140, 74, 28, A::Follow, "Groove follow");
   // Pitch: Unit; Distance, Steps, Shift / Rotate; Ratio p / q (Ratio) and Base (Harmonics); the walk (Harmonic Walk).
   // The row at y 136 … 194 is the Layers' (AR.3: a count and up to three level knobs).
   const uint32_t unit = k.chips(376, 8, 190, A::Unit, "Pitch Unit", "Degrees|Ratio|Harmonics").id;
@@ -466,12 +468,13 @@ Panel arpeggiatorPanel(DeviceId dev) {
 // fed by doc::drumPattern). DR.6: 176 units tall, so the whole panel shows at the Device view's default height
 // (kDetailHeight 240 leaves a frame 210: 32 of title and padding + the panel; the first layout, 300 tall with the
 // view under the controls, was cut off there). Every control carries its param's help line (the engine table's, style
-// field "help": what the info view says).
+// field "help": what the info view says). GV.1: between the controls and the view a narrow Follow column, a small menu
+// per drum (Both | Bar | Beat: which layers of the track's groove it follows; DS.2's per-drum pages replace it).
 Panel drumSequencerPanel(DeviceId dev) {
   using D = engine::DrumSeqParamId;
   Panel p;
-  constexpr float kControlsW = 432.0f, kViewW = 400.0f;
-  p.width = kControlsW + kViewW + 12.0f;
+  constexpr float kControlsW = 432.0f, kFollowW = 104.0f, kViewW = 400.0f;
+  p.width = kControlsW + kFollowW + kViewW + 16.0f;
   p.height = 176.0f;
   uint32_t next = 1;
   auto add = [&](const char* kind, float x, float y, float w, float h, std::vector<Binding> b = {}) -> PanelElement& {
@@ -517,9 +520,29 @@ Panel drumSequencerPanel(DeviceId dev) {
   ctl("menu", 10, 130, 96, 28, D::LaneL);
   ctl("menu", 116, 130, 96, 28, D::LaneS);
   ctl("number", 222, 130, 56, 28, D::Seed);
+  // GV.1: the Follow column — a caption, then per drum its name and a small menu.
+  {
+    const float x0 = kControlsW + 8.0f;
+    backdrop(x0, 4, kFollowW, p.height - 8.0f);
+    PanelElement& c = add("label", x0 + 6.0f, 7, kFollowW - 12.0f, 10);
+    c.setField(styleText("text", "Groove follow"));
+    c.setField(styleText("align", "left"));
+    c.setField(styleNumber("size", 7.5));
+    constexpr const char* kNames[] = {"Kick", "Snare", "Hat", "Open hat", "Ride", "Bell", "Tom", "Perc 1", "Perc 2", "Shaker", "Crash"};
+    static_assert(std::size(kNames) == static_cast<size_t>(engine::kDrumRoleCount));
+    float y = 20.0f;
+    for (int32_t r = 0; r < engine::kDrumRoleCount; ++r) {
+      PanelElement& l = add("label", x0 + 6.0f, y + 1.0f, 44.0f, 10);
+      l.setField(styleText("text", kNames[r]));
+      l.setField(styleText("align", "left"));
+      l.setField(styleNumber("size", 7.5));
+      ctl("menu", x0 + 50.0f, y, kFollowW - 56.0f, 12, engine::drumFollowParam(static_cast<engine::DrumRole>(r)));
+      y += 13.6f;
+    }
+  }
   // The pattern view: the bar the sequencer plays (rows = the kit's roles), the playing step lit.
   {
-    PanelElement& e = add("drumpattern", kControlsW + 8.0f, 4, kViewW, p.height - 8.0f, {dataBinding(dev)});
+    PanelElement& e = add("drumpattern", kControlsW + kFollowW + 12.0f, 4, kViewW, p.height - 8.0f, {dataBinding(dev)});
     e.setField(styleText("help", "The bar the sequencer plays: a row per drum of the kit after it, a dot per note (bigger is "
                                  "louder) at the moment it sounds in the track's groove; the fill is tinted, the step "
                                  "playing is lit. Click the bar number to look at another bar of the phrase."));

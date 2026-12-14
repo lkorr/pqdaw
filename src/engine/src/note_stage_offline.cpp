@@ -31,6 +31,8 @@ NoteStageBlock timelineStageBlock(const Timeline& tl, uint32_t track, int64_t ti
   b.clock.numSegments = timelineSegments(tl.runs(), frames, segs);
   b.clock.remapped = tl.tempoRemapped();  // AP.8a (M3)
   b.clock.warp = tl.noteWarp(track);       // GR.10
+  b.clock.warpBar = tl.noteWarp(track, WarpFollow::Bar);    // GV.1
+  b.clock.warpBeat = tl.noteWarp(track, WarpFollow::Beat);
   return b;
 }
 

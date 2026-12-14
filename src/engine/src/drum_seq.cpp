@@ -58,6 +58,13 @@ void setDrumSeqStageParam(DrumSeqParams& p, DrumSeqParamId id, float value) noex
     p.groups = std::isfinite(value) ? std::clamp(static_cast<int32_t>(std::lround(value)), 0, n - 1) : 0;
     return;
   }
+  if (id >= DrumSeqParamId::FollowKick && id <= DrumSeqParamId::FollowLast) {  // GV.1
+    const auto r = static_cast<size_t>(static_cast<uint16_t>(id) - static_cast<uint16_t>(DrumSeqParamId::FollowKick));
+    p.follow[r] = std::isfinite(value)
+                      ? static_cast<WarpFollow>(std::clamp(static_cast<int32_t>(std::lround(value)), 0, kWarpFollowCount - 1))
+                      : drumDefaultFollow(static_cast<DrumRole>(r));
+    return;
+  }
   setDrumSeqParam(p.pattern, id, value);
 }
 
@@ -207,6 +214,7 @@ struct DrumSeqStage::State {
     int16_t step = -1;     // −1: an ornament
     int16_t timeStep = 0;  // the step its time is counted from (its own; an ornament's: the step it sits in)
     int32_t bar = 0;       // its bar of the phrase, counted on from the gate's start (so: which cycle it is of)
+    WarpFollow follow = WarpFollow::Both;  // GV.1: the groove layers its drum follows (which step times it reads)
   };
   struct Cycle {
     bool valid = false;
@@ -256,6 +264,9 @@ struct DrumSeqStage::State {
   DrumFigure fig;
   DrumBar bar;
   std::array<double, kDrumMaxSteps + 1> stepAt{};  // each step's played clock sample; [n]: the cycle's end
+  // GV.1: the same through the groove's bar layer alone ([0]) and its beat layer alone ([1]), for the drums whose Follow
+  // is Bar / Beat (the straight 16ths: = stepAt; the free clock reads stepAt only).
+  std::array<std::array<double, kDrumMaxSteps + 1>, 2> layerAt{};
 
   double sr() const noexcept { return b->clock.sampleRate > 0.0 ? b->clock.sampleRate : 48000.0; }
   int64_t ms(double v) const noexcept { return static_cast<int64_t>(std::llround(v * sr() / 1000.0)); }
@@ -345,11 +356,11 @@ struct DrumSeqStage::State {
   // ---- the song clock's ticks (as the arp's: note_stage.h "Clock") ----
   // The song sample (real) written tick `q` plays at: R(q) on its linear piece (`warped`; else q itself: the
   // straight 16ths), through the tempo map.
-  double playedSample(Ticks q, bool warped) const noexcept {
+  double playedSample(Ticks q, bool warped, const TimeWarp& w) const noexcept {
     const TempoMap& tm = *b->clock.tempo;
     double frac = 0.0;
-    if (warped && !b->clock.warp.identity()) {
-      const double y = drumPlayedTick(b->clock.warp, q);
+    if (warped && !w.identity()) {
+      const double y = drumPlayedTick(w, q);
       const double wy = std::floor(y);
       q = static_cast<int64_t>(wy);
       frac = y - wy;
@@ -371,9 +382,20 @@ struct DrumSeqStage::State {
   void songShape(Ticks tick) noexcept {
     drumCycleAt(*image, b->clock.signatures, tick, shape);
     const bool warped = !shape.straight;
-    for (int32_t k = 0; k < shape.n; ++k)
-      stepAt[static_cast<size_t>(k)] = playedSample(shape.start + shape.src[static_cast<size_t>(k)], warped);
-    stepAt[static_cast<size_t>(shape.n)] = playedSample(shape.start + shape.length, warped);
+    const auto steps = [&](const TimeWarp& w, std::array<double, kDrumMaxSteps + 1>& at) {
+      for (int32_t k = 0; k < shape.n; ++k)
+        at[static_cast<size_t>(k)] = playedSample(shape.start + shape.src[static_cast<size_t>(k)], warped, w);
+      at[static_cast<size_t>(shape.n)] = playedSample(shape.start + shape.length, warped, w);
+    };
+    steps(b->clock.warp, stepAt);
+    // GV.1: each layer alone (always: a queued entry keeps the Follow it was built with; 2 × (n + 1) lookups a bar)
+    steps(b->clock.warpBar, layerAt[0]);
+    steps(b->clock.warpBeat, layerAt[1]);
+  }
+  // The step times an entry reads: its Follow's (the free clock: one set).
+  const std::array<double, kDrumMaxSteps + 1>& stepsOf(WarpFollow f) const noexcept {
+    if (!r.song || f == WarpFollow::Both) return stepAt;
+    return layerAt[f == WarpFollow::Bar ? 0 : 1];
   }
   // The free clock's bar from clock sample `start`.
   void freeShape(double start) noexcept {
@@ -391,8 +413,9 @@ struct DrumSeqStage::State {
   // The clock sample of a queued event on the steps in `stepAt` (before the "not before `from`" clamp).
   int64_t sampleOf(const Entry& e) const noexcept {
     const auto s = static_cast<size_t>(e.timeStep);
-    double nominal = stepAt[s];
-    if (e.frac != 0.0f) nominal += static_cast<double>(e.frac) * (stepAt[s + 1] - nominal);
+    const std::array<double, kDrumMaxSteps + 1>& at = stepsOf(e.follow);
+    double nominal = at[s];
+    if (e.frac != 0.0f) nominal += static_cast<double>(e.frac) * (at[s + 1] - nominal);
     return roundSample(nominal + static_cast<double>(e.offsetMs) * (sr() / 1000.0));
   }
   // The cycle's clock samples from `stepAt`.
@@ -438,6 +461,7 @@ struct DrumSeqStage::State {
       x.timeStep = static_cast<int16_t>(ps);
       x.frac = e.step < 0 ? std::clamp(e.parentFrac, 0.0f, 1.0f) : 0.0f;
       x.offsetMs = 0.0f;
+      x.follow = p.follow[static_cast<size_t>(e.role)];
       if (sampleOf(x) < from - grace) continue;  // its step / its place between steps: before the gate / the playhead
       if (r.count >= kQueue) break;
       x.offsetMs = e.offsetMs;

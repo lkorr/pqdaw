@@ -46,19 +46,23 @@ void GrooveOverlay::collect(doc::TrackId track) const {
   if (!p) return;
   const doc::GrooveRegion* set = s_.isTarget(track) ? s_.region() : nullptr;
   const bool draft = s_.draft();
-  if (set) secs_.push_back({set->range.start, set->range.end, &s_.shown(), true});
+  if (set) secs_.push_back({set->range.start, set->range.end, &s_.shownLayers(), true, s_.layer()});
   for (const doc::GrooveRegion& r : p->timeline->grooveRegions) {
     if (r.target != track) continue;
     // What the set replaces is not drawn twice: its own stored section, or (a draft) whatever its range meets.
     if (set && (draft ? (r.range.start < set->range.end && r.range.end > set->range.start) : r.range.start == set->range.start)) continue;
-    secs_.push_back({r.range.start, r.range.end, &r.groove, false});
+    secs_.push_back({r.range.start, r.range.end, &r.groove, false, s_.layerFor(r.groove)});
   }
   if (secs_.size() > 1) std::sort(secs_.begin(), secs_.end(), [](const Section& a, const Section& b) { return a.begin < b.begin; });
 }
 
+const doc::Groove& GrooveOverlay::grooveOf(const Section& s) const {
+  return s.set ? s_.shown() : s_.layerShown(*s.layers, s.begin, shown_, s.layer);
+}
+
 void GrooveOverlay::setup(const Section& s) const {
   ed_.setScale(view_.tree() ? view_.tree()->scale() : 1.0f);
-  ed_.setNormalized(*s.groove);
+  ed_.setNormalized(grooveOf(s));
   const double t0 = view_.originTick();
   ed_.setAxis({static_cast<double>(view_.xOfTick(t0)), t0, view_.devicePxPerTick()});
   const groove::CycleRange r{s.begin, s.end, s.begin};
@@ -101,7 +105,7 @@ void GrooveOverlay::paint(PaintContext& ctx, const IRect& canvas) {
       x = std::max(x, x1);
       const float sx0 = std::max(x0, vx0), sx1 = std::min(x1, vx1);
       if (sx1 <= sx0) continue;
-      if (static_cast<double>(sec.groove->period) * k < minCycle) {  // too dense to read: the section as a band
+      if (static_cast<double>(grooveOf(sec).period) * k < minCycle) {  // too dense to read: the section as a band
         dl.addRectFilled({sx0, mid - thin, sx1, mid + 2.0f * thin}, withAlpha(accent, 200));
         continue;
       }
@@ -110,6 +114,15 @@ void GrooveOverlay::paint(PaintContext& ctx, const IRect& canvas) {
       (void)ed_.setHover(hot ? hover_.hit : groove::GrooveEditor::Hit{});
       const IRect sv{static_cast<int32_t>(sx0), vis.y, static_cast<int32_t>(sx1 - sx0), vis.h};
       dl.pushClip(sv.toRect());
+      if (s_.otherLayerWarps(*sec.layers, sec.layer)) {  // GV.1: what plays (both layers composed), fainter, under the edited layer
+        const GrooveStrip::Composed& cw = s_.composed(*sec.layers);
+        composedEd_.setScale(view_.tree() ? view_.tree()->scale() : 1.0f);
+        composedEd_.setPad(kOverlayPad);
+        composedEd_.setComposed(cw.period, cw.nodes);
+        composedEd_.setAxis(ed_.axis());
+        composedEd_.setRanges(ed_.ranges());
+        composedEd_.paint(dl, *th, withAlpha(accent, 110), b, sv, groove::GrooveEditor::Look::Overlay);
+      }
       ed_.paint(dl, *th, accent, b, sv, groove::GrooveEditor::Look::Overlay);
       dl.popClip();
     }
@@ -147,7 +160,7 @@ GrooveOverlay::NodeHit GrooveOverlay::nodeAt(int32_t row, Vec2 p) const {
   collect(rows[static_cast<size_t>(row)].id);
   for (const Section& sec : secs_) {
     if (p.x < view_.xOfTick(static_cast<double>(sec.begin)) - reach || p.x > view_.xOfTick(static_cast<double>(sec.end)) + reach) continue;
-    if (static_cast<double>(sec.groove->period) * k < static_cast<double>(kOverlayMinCyclePx * scale)) continue;  // drawn as a band
+    if (static_cast<double>(grooveOf(sec).period) * k < static_cast<double>(kOverlayMinCyclePx * scale)) continue;  // drawn as a band
     setup(sec);
     if (const groove::GrooveEditor::Hit h = ed_.hitTest(p, b); h.valid()) {
       out.sec = sec;
@@ -173,7 +186,7 @@ Vec2 GrooveOverlay::nodePos(doc::TrackId track, Ticks cycleStart, int node) cons
   for (const Section& sec : secs_) {
     if (cycleStart < sec.begin || cycleStart >= sec.end) continue;
     setup(sec);
-    if (node < 0 || static_cast<size_t>(node) >= ed_.nodes().size() || sec.groove->period <= 0) return {};
+    if (node < 0 || static_cast<size_t>(node) >= ed_.nodes().size() || ed_.groove().period <= 0) return {};
     return {ed_.nodeX(cycleStart, node), ed_.phaseY(ed_.nodePhase(node), band(row))};
   }
   return {};

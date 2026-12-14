@@ -147,12 +147,12 @@ struct Rig {
   // 3L 5s over the bar, [0, 8 bars), at hardness `h` (1/3: L : s = 2 : 1).
   void groove(float h = 1.0f / 3.0f) {
     const Groove g = grooveSetHardness(grooveSetMos(grooveDivide(kBarTicks, 8), 3, 5), h);
-    REQUIRE(store.dispatch(SetGrooveRegions{{GrooveRegion{{0, 8 * kBarTicks}, g, track}}}).ok());
+    REQUIRE(store.dispatch(SetGrooveRegions{{GrooveRegion{{0, 8 * kBarTicks}, GrooveLayers{g, Groove{}}, track}}}).ok());
   }
   // The played samples of the section's steps over `bars` bars (grooveNodes: the document's own derivation).
   std::set<SampleTime> playedSteps(int bars) const {
     std::set<SampleTime> out;
-    const Groove& g = doc().timeline->grooveRegions.at(0).groove;
+    const Groove& g = doc().timeline->grooveRegions.at(0).groove.bar;
     std::vector<Ticks> dst{0};
     for (const GrooveNode& n : grooveNodes(g)) dst.push_back(n.dst);
     for (int b = 0; b < bars; ++b)

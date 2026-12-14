@@ -1194,7 +1194,7 @@ Grid RollState::grid() const noexcept {
 void RollState::reportResolvedGrid() {
   if (!noteArea || !noteArea->focused()) return;
   const doc::GrooveRegion* sec = grooveSection();
-  ctx.setResolvedGrid(grid().divisionAt(static_cast<Ticks>(std::llround(scrollTick_))), sec ? trackGridLabel(sec->groove) : std::string());
+  ctx.setResolvedGrid(grid().divisionAt(static_cast<Ticks>(std::llround(scrollTick_))), sec ? trackGridLabel(gridLayer(sec->groove)) : std::string());
 }
 
 // --- display options ------------------------------------------------------------------------------------

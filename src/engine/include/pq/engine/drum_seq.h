@@ -32,6 +32,10 @@
 //                DrumFigure handed to drumBar carries those PLAYED phases, so the kernel's short / long gaps are what
 //                is heard. The straight 16ths are NOT the groove's steps, so they are played unwarped (u sounds at u:
 //                no 16th is interpolated between the nodes of a groove it is not a division of).
+//                GV.1: the groove has a bar layer and a beat layer (pq/document/groove.h "Layers"); the steps are one
+//                layer's (doc::grooveFigureLayer), the figure's played phases are through both (StageClock::warp), and
+//                each drum SOUNDS through the layers its Follow names (DrumSeqParams::follow: StageClock::warpOf —
+//                defaults Kick, Snare = Bar, every other drum Both).
 //                The frame's beats are the bar's (halved while even and above kDrumMaxBeats; an odd count above it
 //                is capped: DrumCycleShape::capped, the panel says so); Groups Auto groups a bar of 6/8, 9/8, 12/8
 //                (x/8, x a multiple of 3) in threes.
@@ -120,12 +124,18 @@ struct DrumSeqImage {
 };
 using DrumSeqMailbox = StageMailbox<DrumSeqImage>;
 
-// The stage's settings: the kernel's params and the beat groups' preset (kDrumGroupPresets' index).
+// The stage's settings: the kernel's params, the beat groups' preset (kDrumGroupPresets' index) and (GV.1) per drum
+// the groove layers it follows (DrumSeqParamId::FollowKick …).
 struct DrumSeqParams {
   DrumParams pattern;
   int32_t groups = 0;
+  std::array<WarpFollow, kDrumRoleCount> follow = [] {
+    std::array<WarpFollow, kDrumRoleCount> f{};
+    for (int32_t r = 0; r < kDrumRoleCount; ++r) f[static_cast<size_t>(r)] = drumDefaultFollow(static_cast<DrumRole>(r));
+    return f;
+  }();
 };
-// One param by id (DrumSeqParamId::Groups here, the rest setDrumSeqParam). RT-safe.
+// One param by id (DrumSeqParamId::Groups and the Follows here, the rest setDrumSeqParam). RT-safe.
 void setDrumSeqStageParam(DrumSeqParams& p, DrumSeqParamId id, float value) noexcept;
 
 // The cycle at a written song tick: where it starts, how long it is, its steps (written ticks from its start, length

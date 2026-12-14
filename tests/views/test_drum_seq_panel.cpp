@@ -127,7 +127,7 @@ double valueOf(const ViewContext& ctx, doc::DeviceId seq, std::string_view name)
 // The bar in 8 as 3L 5s at hardness `h`, over 16 bars of the track.
 void groove(ViewContext& ctx, doc::TrackId track, float h = 1.0f / 3.0f) {
   const doc::Groove g = doc::grooveSetHardness(doc::grooveSetMos(doc::grooveDivide(kTicksPerWhole, 8), 3, 5), h);
-  REQUIRE(ctx.store().dispatch(doc::SetGrooveRegions{{doc::GrooveRegion{{0, 16 * kTicksPerWhole}, g, track}}}).ok());
+  REQUIRE(ctx.store().dispatch(doc::SetGrooveRegions{{doc::GrooveRegion{{0, 16 * kTicksPerWhole}, doc::GrooveLayers{g, doc::Groove{}}, track}}}).ok());
 }
 
 int32_t findElement(const panel::GroupPanelFace& f, std::string_view kind, std::string_view what = {}) {
@@ -320,7 +320,7 @@ TEST_CASE("drum seq panel (DR.4): the pattern is the stage's bar — rows = the 
   CHECK(doc::drumPattern(*ctx.doc(), pr.seq, 0, 0, 0.2f).count < full);
   // hardness left of centre: the family that sounds is 5L 3s (the stored key stays 3L 5s) and the classes swap
   groove(ctx, pr.track, -1.0f / 3.0f);
-  const doc::Groove& stored = ctx.doc()->timeline->grooveRegions.at(0).groove;
+  const doc::Groove& stored = ctx.doc()->timeline->grooveRegions.at(0).groove.bar;
   CHECK(doc::grooveMosLabel(stored.mos) == "3L 5s");
   CHECK(doc::grooveMosLabel(doc::grooveSoundingMos(stored)) == "5L 3s");
   CHECK(doc::grooveMosLabel(doc::grooveSoundingMos(doc::grooveSetHardness(stored, 0.5))) == "3L 5s");

@@ -285,6 +285,7 @@ struct ArpParams {
   ArpRate rate;
   float gate = 0.5f;                  // 0.01 … 2 of a step
   float groove = 0.0f;                // −1 … 1: odd steps groove · L / 2 late (< 0: early)
+  WarpFollow follow = WarpFollow::Both;  // GV.1: the groove layers its grid follows (StageClock::warpOf)
   int32_t offset = 0;                 // cycle rotation (steps)
   int32_t repeats = 0;                // cycles, 0 = ∞
   ArpRetrigger retrigger = ArpRetrigger::Off;
@@ -353,6 +354,8 @@ enum class ArpParamId : uint16_t {
   VelocityLength, GateLength, GlideLength, TransposeLength, ChanceLength, SkipTieLength,
   LaneStep0,
   LaneStepEnd = LaneStep0 + kArpLaneCount * kArpMaxLaneSteps - 1,
+  // GV.1: which layers of the track's groove the arp's grid follows (pq/core/time_warp.h WarpFollow; Both by default)
+  Follow,
   Count
 };
 // setArpParam ignores lane step ids (their values are ArpLaneSteps: setArpLaneStep).
@@ -532,6 +535,7 @@ inline constexpr ArpParamInfo kArpParamInfo[] = {
     PQ_ARP_STEPS(PQ_ARP_STEP_ROW, SkipTie, "tieStep", "Step", 1, "Play|Skip|Tie")
 #undef PQ_ARP_STEP_ROW
 #undef PQ_ARP_STEPS
+    {ArpParamId::Follow, "follow", "Follow", 0, kWarpFollowCount - 1, 0, 1, false, "Both|Bar|Beat", true},
 };
 static_assert(std::size(kArpParamInfo) == static_cast<size_t>(ArpParamId::Count),
               "kArpParamInfo: one row per ArpParamId");

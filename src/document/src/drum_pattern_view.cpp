@@ -53,11 +53,17 @@ DrumPattern drumPattern(const Project& p, DeviceId device, Ticks at, int32_t bar
   engine::DrumCycleShape shape;
   engine::drumCycleAt(*image, p.timeline ? &p.timeline->sigMap : nullptr, at, shape);
   const RegionWarps regions(p);
-  const TimeWarp warp = regions.noteWarp(loc.track->id);
-  std::array<double, engine::kDrumMaxSteps + 1> stepAt{};
-  for (int32_t k = 0; k < shape.n; ++k)
-    stepAt[static_cast<size_t>(k)] = engine::drumStepTick(shape, warp, shape.start + shape.src[static_cast<size_t>(k)]);
-  stepAt[static_cast<size_t>(shape.n)] = engine::drumStepTick(shape, warp, shape.start + shape.length);
+  // GV.1: per Follow (Both, Bar, Beat) the steps' played ticks; the figure is Both's, each hit sits on its drum's
+  using Steps = std::array<double, engine::kDrumMaxSteps + 1>;
+  std::array<Steps, kWarpFollowCount> stepsOf{};
+  for (int32_t f = 0; f < kWarpFollowCount; ++f) {
+    const TimeWarp warp = regions.noteWarp(loc.track->id, static_cast<WarpFollow>(f));
+    Steps& st = stepsOf[static_cast<size_t>(f)];
+    for (int32_t k = 0; k < shape.n; ++k)
+      st[static_cast<size_t>(k)] = engine::drumStepTick(shape, warp, shape.start + shape.src[static_cast<size_t>(k)]);
+    st[static_cast<size_t>(shape.n)] = engine::drumStepTick(shape, warp, shape.start + shape.length);
+  }
+  const Steps& stepAt = stepsOf[0];
   const double t0 = stepAt[0], t1 = stepAt[static_cast<size_t>(shape.n)];
   if (!(t1 > t0)) return out;
   out.beats = shape.beats;
@@ -106,8 +112,9 @@ DrumPattern drumPattern(const Project& p, DeviceId device, Ticks at, int32_t bar
       if (rowOf[r].role == e.role && (e.role != engine::DrumRole::Tom || rowOf[r].tom == std::min(e.tomIndex, lastTom))) row = r;
     if (row == rowOf.size()) continue;  // the role has no pad
     const auto ps = static_cast<size_t>(std::clamp<int32_t>(e.step >= 0 ? e.step : e.parentStep, 0, shape.n - 1));
-    double nominal = stepAt[ps];
-    if (e.step < 0) nominal += static_cast<double>(std::clamp(e.parentFrac, 0.0f, 1.0f)) * (stepAt[ps + 1] - nominal);
+    const Steps& on = stepsOf[static_cast<size_t>(params.follow[static_cast<size_t>(e.role)])];
+    double nominal = on[ps];
+    if (e.step < 0) nominal += static_cast<double>(std::clamp(e.parentFrac, 0.0f, 1.0f)) * (on[ps + 1] - nominal);
     DrumPatternHit h;
     h.x = static_cast<float>(std::clamp((nominal - t0) / (t1 - t0) + static_cast<double>(e.offsetMs) / barMs, 0.0, 1.0));
     h.velocity = std::clamp(e.velocity, 0.0f, 1.0f);

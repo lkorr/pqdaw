@@ -158,4 +158,44 @@ uint64_t grooveHash(const Groove& g) noexcept;
 // identity. Place it with WarpPool::addWarp({cycle, begin, end, origin}).
 WarpCycleId addGrooveCycle(WarpPool& pool, const Groove& g);
 
+// ---- Layers (GV.1, docs/plans/BR13.md "GV.1") -------------------------------------------------------------------------
+// A track's groove section has TWO layers, each a whole groove above (its own divisions, MOS, hardness, rotation,
+// swing, offsets, amount): the BAR layer (the views offer a span of 1, 2 or 4 bars) and the BEAT layer (a span of one
+// beat). A layer with period < 2 is off. Played time = bar ∘ beat: a written tick u plays at Bar(Beat(u)) — the beat
+// layer acts on written time (swing, microtiming inside each beat), the bar layer shapes the bar on top. Every written
+// beat line is a fixed point of a beat layer, so on the beat lines Both and Bar alone agree (a kick that follows the bar
+// layer and a hat that follows both land together on the beats). A layer that changes nothing costs nothing: the
+// compile skips it (one layer warped = exactly that layer's cycle; both = one composed cycle table, so a lookup costs
+// what a single groove's does).
+struct GrooveLayers {
+  Groove bar;
+  Groove beat;
+  friend bool operator==(const GrooveLayers&, const GrooveLayers&) = default;
+};
+enum class GrooveLayer : uint8_t { Bar, Beat };
+using GrooveFollow = pq::WarpFollow;
+inline Groove& grooveLayer(GrooveLayers& l, GrooveLayer w) noexcept { return w == GrooveLayer::Bar ? l.bar : l.beat; }
+inline const Groove& grooveLayer(const GrooveLayers& l, GrooveLayer w) noexcept {
+  return w == GrooveLayer::Bar ? l.bar : l.beat;
+}
+// The section's period: the lcm of the layers that are on (0: none). A section's range is a whole number of them.
+Ticks grooveLayersPeriod(const GrooveLayers& l) noexcept;
+// Each layer normalised; the beat layer goes off when the lcm would pass kMaxGroovePeriod.
+GrooveLayers normalizeGrooveLayers(GrooveLayers l);
+bool grooveLayersIsNormal(const GrooveLayers& l);
+// Whether neither layer changes anything (an off layer is straight).
+bool grooveLayersIsStraight(const GrooveLayers& l);
+uint64_t grooveLayersHash(const GrooveLayers& l) noexcept;
+// The layer whose steps are the Drum Sequencer's (drum_kit.cpp: the section's figure): the bar layer when it is on,
+// has divisions and is not straight; else the beat layer when it is on; else the bar layer.
+const Groove& grooveFigureLayer(const GrooveLayers& l) noexcept;
+// The map `follow` names as one cycle (amounts applied): its period (0: identity) and interior nodes (normalised as
+// pq::normalizeWarpNodes keeps them). Both layers warped: period = the lcm, nodes at every knot of the composition
+// (computed with the exact integer maps of each layer's compiled cycle). The display (the arrangement overlay) and
+// addGrooveCycle below use it.
+void grooveComposed(const GrooveLayers& l, GrooveFollow follow, Ticks& period, std::vector<WarpNode>& nodes);
+// The doc → RT compile of what `follow` names: kIdentityCycle when it is the identity; one warped layer compiles
+// exactly as addGrooveCycle(pool, that layer).
+WarpCycleId addGrooveCycle(WarpPool& pool, const GrooveLayers& l, GrooveFollow follow = GrooveFollow::Both);
+
 }  // namespace pq::doc

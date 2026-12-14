@@ -537,7 +537,11 @@ void Timeline::swapSequence(const SequenceImage* next) noexcept {  // RT-safe
   // ticks are recomputed through it).
   auto setClock = [&](TrackClock& c, uint32_t j) noexcept {
     c = TrackClock{};
-    if (next != nullptr && next->hasNoteWarps()) c.warp = next->noteWarp(j);
+    if (next != nullptr && next->hasNoteWarps()) {
+      c.warp = next->noteWarp(j);
+      c.bar = next->noteWarp(j, WarpFollow::Bar);  // GV.1
+      c.beat = next->noteWarp(j, WarpFollow::Beat);
+    }
   };
   if (identity) {
     for (uint32_t k = 0; k < newN; ++k) {

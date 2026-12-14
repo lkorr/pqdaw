@@ -12,6 +12,7 @@
 #include "pq/core/alloc_trap.h"
 #include "pq/core/time_warp.h"
 #include "pq/engine/automation.h"
+#include "pq/engine/note_stage_offline.h"
 #include "pq/engine/sequence.h"
 #include "pq/engine/timeline.h"
 
@@ -453,6 +454,51 @@ TEST_CASE("GR.4 SequenceImage: warp ranges outside the pool are refused; trackIn
   CHECK(!img->noteWarp(1).identity());
   CHECK(!img->automationWarp(2).identity());
   CHECK_FALSE(image({track(1, {})})->hasNoteWarps());
+}
+
+TEST_CASE("GV.1 SequenceImage / Timeline: the groove's layers alone reach the note stages' clock (Follow), RtScope") {
+  Warps w;
+  const pq::WarpRange sw = w.swing(0, 4 * kBar);
+  const pq::WarpCycleId late = w.pool.addCycle(P, std::vector<pq::WarpNode>{{P / 2, 3 * P / 4}});
+  const pq::WarpRange lt = w.pool.addWarp(std::vector<pq::WarpPiece>{{late, 0, 4 * kBar, 0}});
+  pq::WarpRange bad = sw;
+  bad.count = 5;
+  e::TrackSequenceDesc t = track(1, {clip(1, 0, kBar, {note(1, 0, P / 4)})}, sw);
+  t.barWarp = lt;  // (any two warps: the image carries ranges, it does not compose them)
+  {
+    e::TrackSequenceDesc b = t;
+    b.beatWarp = bad;
+    e::SequenceBuildOptions o;
+    o.warps = w.pool;
+    CHECK_FALSE(e::SequenceImage::build(std::vector<e::TrackSequenceDesc>{b}, o).ok());
+  }
+  auto img = image({t, track(2, {})}, w.pool);
+  CHECK(img->noteWarp(0, pq::WarpFollow::Both).fwd(P / 2) == 2 * P / 3);
+  CHECK(img->noteWarp(0, pq::WarpFollow::Bar).fwd(P / 2) == 3 * P / 4);
+  CHECK(img->noteWarp(0, pq::WarpFollow::Beat).identity());
+  CHECK(img->noteWarp(1, pq::WarpFollow::Bar).identity());
+  // A bar warp alone still marks the image warped (the stages read it through the timeline's clocks).
+  e::TrackSequenceDesc onlyBar = track(3, {});
+  onlyBar.barWarp = lt;
+  CHECK(image({onlyBar}, w.pool)->hasNoteWarps());
+  // The timeline hands them to its tracks' clocks on the swap; the stage block carries all three.
+  e::Timeline tl(config());
+  REQUIRE(tl.publishSequence(std::move(img)));
+  tl.apply(cmd(e::TransportCommandKind::Play, 0));
+  int64_t clock = 0;
+  uint64_t rt = 0;
+  (void)run(tl, clock, 2048, 64, &rt);
+  CHECK(rt == 0);
+  CHECK(tl.noteWarp(0, pq::WarpFollow::Bar).fwd(P / 2) == 3 * P / 4);
+  CHECK(tl.noteWarp(0, pq::WarpFollow::Both).fwd(P / 2) == 2 * P / 3);
+  CHECK(tl.noteWarp(9, pq::WarpFollow::Bar).identity());
+  e::ClockSegment segs[8];
+  const e::NoteStageBlock b = e::timelineStageBlock(tl, 0, clock, 64, kSr, segs);
+  CHECK(b.clock.warp.fwd(P / 2) == 2 * P / 3);
+  CHECK(b.clock.warpBar.fwd(P / 2) == 3 * P / 4);
+  CHECK(b.clock.warpBeat.identity());
+  CHECK(&b.clock.warpOf(pq::WarpFollow::Bar) == &b.clock.warpBar);
+  CHECK(&b.clock.warpOf(pq::WarpFollow::Both) == &b.clock.warp);
 }
 
 TEST_CASE("GR.6 SequenceImage: lane owners that are not tracks (laneWarps); automationWarpOf") {

@@ -510,7 +510,7 @@ TEST_CASE("note stage render (AP.8b, review L14): golden pianoroll-arp-preview �
 // sounds as the devices did.
 TEST_CASE("GR.6 note stage render: the track's groove plays offline as in playback; Flatten round-trips through R⁻¹") {
   Rig r({7, 0, 4}, 8 * kQ, kQ / 2);  // the chord on the off-beat: swung to 2/3 of the beat
-  REQUIRE(r.store.dispatch(SetGrooveRegions{{GrooveRegion{{0, 8 * kQ}, grooveSwing(grooveDivide(kQ, 2), 1.0 / 3.0), r.track}}}).ok());
+  REQUIRE(r.store.dispatch(SetGrooveRegions{{GrooveRegion{{0, 8 * kQ}, GrooveLayers{Groove{}, grooveSwing(grooveDivide(kQ, 2), 1.0 / 3.0)}, r.track}}}).ok());
   checkConfig(r);  // the engine's events == the offline render's
   const app::TrackNoteRender off = offline(r);
   SampleTime first = -1;
@@ -545,7 +545,7 @@ SampleTime sixteenth(int64_t k, bool swung) { return swung && (k & 1) != 0 ? (k 
 
 TEST_CASE("GR.10 note stage render: a 1/16 arp under a 16th-swing region plays swung 16ths (engine == offline); Flatten round-trips") {
   Rig r;
-  REQUIRE(r.store.dispatch(SetGrooveRegions{{GrooveRegion{{0, 8 * kQ}, sixteenthSwing(), r.track}}}).ok());
+  REQUIRE(r.store.dispatch(SetGrooveRegions{{GrooveRegion{{0, 8 * kQ}, GrooveLayers{Groove{}, sixteenthSwing()}, r.track}}}).ok());
   checkConfig(r);  // the engine's events == the offline render's
   const std::vector<SampleTime> on = stageOnsets(offline(r), barsSamples(2));
   REQUIRE(on.size() == 32);
