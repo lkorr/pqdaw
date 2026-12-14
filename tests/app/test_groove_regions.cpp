@@ -113,6 +113,10 @@ using Onsets = std::vector<SampleTime>;
 
 TEST_CASE("GR.12 link: a track's sections swing that track alone; a group's warp only the group's own lanes") {
   Song s;
+  // GL.5: A and B their own (empty) grooves first — assigning a groove edits the track, which is lowered again once;
+  // the section edits below are what must lower nothing.
+  for (const TrackId t : {s.a, s.b}) (void)groove_test::trackGroove(s.store, t, {});
+  s.link->flush();
   CHECK(s.onsets({s.a, s.b}) == std::vector<Onsets>{{0, 12000}, {0, 12000}});
   const app::LinkStats st = s.link->stats();
 
