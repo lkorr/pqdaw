@@ -549,6 +549,7 @@ void ArrangementView::onViewChange(uint32_t bits) {
   if (bits & view_change::kGrid) {
     lanes_->markDirty();
     ruler_->markDirty();
+    if (groove_) groove_->refresh();  // GL.4: a track's groove layer may have switched (the circuit, the roll): the header
   }
   // T5.6: an overview arrived or grew, or a sample was found / lost (the missing overlay): the audio clips repaint.
   if (bits & (view_change::kWaveforms | view_change::kSamples)) lanes_->markDirty();
@@ -1289,11 +1290,11 @@ void ArrangementView::reportResolvedGrid() {
   if (!focusInside) return;
   const GridSpec& spec = ctx_.grid();
   if (spec.off) {
-    ctx_.setResolvedGrid(std::nullopt);
+    ctx_.setResolvedGrid(std::nullopt, {}, this);
     return;
   }
   const Grid g(spec, model_->shown->timeline->sigMap, pxPerTick_);
-  ctx_.setResolvedGrid(g.divisionAt(static_cast<Ticks>(originTick())));
+  ctx_.setResolvedGrid(g.divisionAt(static_cast<Ticks>(originTick())), {}, this);
 }
 
 void ArrangementView::onFocusChanged(bool focused) {

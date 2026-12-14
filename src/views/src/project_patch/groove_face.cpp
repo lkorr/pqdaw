@@ -12,7 +12,8 @@
 //            the MOS's modes) and the shared groove controls (common/groove_controls.h: divisions, amount, MOS,
 //            hardness, mode, Reset, swing) — editing the SAME document groove as the arrangement's groove strip and the
 //            piano roll's Groove lane (common/track_groove.h: Timeline::grooveRegions through doc::ops::
-//            setGrooveSections). A track without a section offers "Create groove", over the loop while it is on, else
+//            setGrooveLayer), on the same edited layer (GL.4: ViewContext::grooveLayer, one per track). A track
+//            without a section offers "Create groove", over the loop while it is on, else
 //            over the whole song.
 //
 // UI thread only.
@@ -84,6 +85,10 @@ public:
     controls_ = &foot.add<groove::Controls>(edit_, true);
     controls_->setHeight(ui::Length::fixed(kControlsH));
     docSub_ = ctx_.subscribe([this](const doc::StoreEvent&) { refresh(); });
+    // GL.4: the edited layer is the track's, shared with the arrangement and the roll: a switch there shows here.
+    viewSub_ = ctx_.observe([this](uint32_t bits) {
+      if ((bits & view_change::kGrid) && ctx_.grooveLayerSerial() != layerSerial_) refresh();
+    });
     refresh();
   }
 
@@ -99,6 +104,7 @@ public:
 
   // Everything again from the document (and the edit's running gesture).
   void refresh() {
+    layerSerial_ = ctx_.grooveLayerSerial();
     const doc::GrooveRegion* sec = edit_.section();
     const doc::Snapshot& p = ctx_.doc();
     const Ticks at = sec != nullptr ? sec->range.start : 0;
@@ -177,6 +183,8 @@ private:
   ui::Button* create_ = nullptr;
   groove::Controls* controls_ = nullptr;
   ViewContext::Subscription docSub_;
+  ViewContext::Subscription viewSub_;
+  uint64_t layerSerial_ = 0;
 };
 
 class GrooveFace final : public TreeFace {
@@ -214,7 +222,9 @@ protected:
     if (const doc::Snapshot& pr = ctx_.doc())
       for (const doc::GrooveRegion& r : pr->timeline->grooveRegions)
         if (r.target == track_) {
-          const doc::Groove& g = r.groove.beat.period >= 2 ? r.groove.beat : r.groove.bar;
+          const doc::GrooveLayer l = ctx_.grooveLayer(track_, &r.groove);  // GL.4: the track's edited layer (else the one it has)
+          const doc::Groove& e = doc::grooveLayer(r.groove, l);
+          const doc::Groove& g = e.period >= 2 ? e : doc::grooveLayer(r.groove, l == doc::GrooveLayer::Bar ? doc::GrooveLayer::Beat : doc::GrooveLayer::Bar);
           label = std::to_string(g.divisions);
           break;
         }

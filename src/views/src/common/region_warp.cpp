@@ -21,15 +21,6 @@ bool TrackRegionWarp::update(const doc::Project& p, doc::TrackId track) {
   return !(wasIdentity && warp_.identity());
 }
 
-const doc::Groove& gridLayer(const doc::GrooveLayers& l) noexcept {
-  const auto divided = [](const doc::Groove& g) { return g.period >= 2 && g.divisions >= 2; };
-  if (divided(l.bar) && divided(l.beat))  // the finer step (a smaller period / divisions: cross-multiplied, exact)
-    return l.bar.period * l.beat.divisions < l.beat.period * l.bar.divisions ? l.bar : l.beat;
-  if (divided(l.bar)) return l.bar;
-  if (divided(l.beat)) return l.beat;
-  return l.beat.period >= 2 ? l.beat : l.bar;
-}
-
 void trackGridSections(const doc::Project& p, doc::TrackId track, Ticks shift, std::vector<GridSection>& out) {
   out.clear();
   if (!track.valid()) return;

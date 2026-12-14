@@ -182,7 +182,7 @@ void GrooveEditor::paint(ui::DrawList& dl, const ui::Theme& th, Rgba accent, con
     pts.push_back({cx1, y1});
     ui::strokePolyline(dl, pts, accent, line);
     // Node dots (the dragged / hovered one ringed).
-    for (size_t i = 0; i < n; ++i) {
+    for (size_t i = 0; look != Look::Curve && i < n; ++i) {
       const Vec2 c{axis_.xOf(static_cast<double>(cs + nodes[i].dst)), phaseY(static_cast<double>(nodes[i].src) / P, rect)};
       const bool hot = (drag_ && grab_.node == static_cast<int>(i)) || (!drag_ && hover_.node == static_cast<int>(i) && hover_.cycleStart == cs);
       if (hot) dl.addCircleStroke(c, dot + 2.5f * sc, th.text.primary, thin);

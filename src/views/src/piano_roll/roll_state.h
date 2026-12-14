@@ -32,6 +32,7 @@
 #include <vector>
 
 #include "../common/groove_editor.h"
+#include "../common/groove_layer.h"
 #include "../common/region_warp.h"
 #include "pq/core/grid.h"
 #include "pq/core/time_warp.h"
@@ -467,15 +468,16 @@ public:
   bool grooveStored() const noexcept { return grooveSection() != nullptr; }
   // The groove the lane shows: the section's, else the draft. While a groove gesture runs, its latest proposal.
   doc::Groove grooveShown() const;
-  // Period choices: a beat, a bar (both from the clip's signature: the signature at the clip start), two bars.
-  // GL.1: the period menu also picks the LAYER the lane edits (pq/document/groove.h "Layers"): Beat the beat layer,
-  // Bar / 2 Bars / 4 Bars the bar layer (grooveLayer()); an off layer shows its default until edited.
-  enum class GroovePeriod : uint8_t { Beat, Bar, TwoBars, FourBars };
+  // Period choices (common/groove_layer.h): a beat, a bar (both from the clip's signature: the signature at the clip
+  // start), two or four bars. GL.1: the period menu also picks the LAYER the lane edits (pq/document/groove.h
+  // "Layers"): Beat the beat layer, Bar / 2 Bars / 4 Bars the bar layer; an off layer shows its default until edited.
+  // GL.4: the layer is the clip TRACK's (ViewContext::grooveLayer, shared with the arrangement and the circuit).
+  using GroovePeriod = groove::Period;
   Ticks groovePeriodTicks(GroovePeriod p) const noexcept;
   doc::GrooveLayer grooveLayer() const noexcept;
   // The choice the shown groove's period is (nullopt: another period).
   std::optional<GroovePeriod> groovePeriodChoice() const;
-  // Divisions of the shown groove; the draft's follow the roll's grid until set.
+  // Divisions of the shown groove; an off layer's follow the roll's grid (groove_layer.h layerDefault) until set.
   int64_t grooveDivisions() const noexcept;
   // The shown groove's swing as the headers show it (the arp's percent: groove::swingPercentOf).
   double grooveSwingShown() const noexcept;
@@ -494,8 +496,8 @@ public:
   void endGrooveGesture(bool commit);
   bool grooveGestureOpen() const noexcept { return grooveGesture_.has_value(); }
   const doc::Groove& grooveGestureBase() const noexcept;
-  // One undo step each: the groove stored in the section (normalised; ops::setGrooveSections — a groove of one
-  // division deletes the section), and Remove: the section deleted (the track plays straight there again and the
+  // One undo step each: the groove stored in the section's edited layer (normalised; ops::setGrooveLayer — a groove of
+  // one division turns that layer off, the section goes with its last layer), and Remove: the section deleted (the track plays straight there again and the
   // roll is back on the global grid; the lane goes back to a draft with the section's period and divisions).
   bool setGroove(const doc::Groove& g, std::string_view what);
   bool removeGroove();
@@ -1237,18 +1239,10 @@ private:
   TrackRegionWarp regionWarp_;
   Ticks regionShift_ = 0;
   mutable WarpCursor regionCursor_;
-  GroovePeriod grooveDraftPeriod_ = GroovePeriod::Beat;
-  bool grooveLayerPicked_ = false;  // GL.1: the period menu was used (else grooveLayer() follows the section)
+  GroovePeriod grooveDraftPeriod_ = GroovePeriod::Bar;  // the span an off bar layer shows (Bar, 2 Bars or 4 Bars)
   int64_t grooveDraftDivisions_ = 0;  // 0: follow the roll's grid
-  struct GrooveGesture {
-    doc::Groove base;
-    std::optional<doc::Groove> pending;  // a preview not dispatched yet
-    std::optional<doc::Groove> shown;    // the latest preview
-    std::string label;
-    bool open = false;                   // the store gesture is open
-  };
-  std::optional<GrooveGesture> grooveGesture_;
-  // The edit storing `g` in the lane's section (grooveSection(), else a new one over the clip's extent).
+  std::optional<groove::LayerGesture> grooveGesture_;
+  // The edit storing `g` in the lane's section (grooveSection(), else a new one over the clip's extent): ops::setGrooveLayer.
   doc::ops::EditResult grooveEdit(const doc::Groove& g, std::string label) const;
   bool rebuildRegionWarp(const doc::Project& p);  // GR.8 / GM.2: true when the region warp, the shift or the track grid changed
   std::vector<GridSection> gridSections_;  // GM.2: the clip track's sections as grid sections (content ticks; grid())

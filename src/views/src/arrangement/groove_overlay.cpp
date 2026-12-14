@@ -2,6 +2,8 @@
 // rows' grooves are drawn and hit-tested with ONE scratch GrooveEditor set to a section at a time (the strip's set is
 // drawn with the strip's shown groove, so a draft and a running drag show at once); a node drag is the strip's own
 // editor and gesture on the row's band (the lanes and the strip share the time axis: only the y mapping differs).
+// GL.4: the main curve is the section's COMPOSED warp (what plays: both layers); the edited layer's nodes are drawn and
+// hit-tested where they lie on it (the other layer warps nothing) and on the strip's open set (see Section::nodes).
 
 #include <algorithm>
 #include <cmath>
@@ -46,12 +48,18 @@ void GrooveOverlay::collect(doc::TrackId track) const {
   if (!p) return;
   const doc::GrooveRegion* set = s_.isTarget(track) ? s_.region() : nullptr;
   const bool draft = s_.draft();
-  if (set) secs_.push_back({set->range.start, set->range.end, &s_.shownLayers(), true, s_.layer()});
+  if (set) {
+    const doc::GrooveLayer l = s_.layer();
+    const doc::GrooveLayers& layers = s_.shownLayers();
+    // The open set's nodes always show (the strip edits them); a set a drag adopted shows them while it runs.
+    secs_.push_back({set->range.start, set->range.end, &layers, true, l, s_.open() || drag_ || !s_.otherLayerWarps(layers, l)});
+  }
   for (const doc::GrooveRegion& r : p->timeline->grooveRegions) {
     if (r.target != track) continue;
     // What the set replaces is not drawn twice: its own stored section, or (a draft) whatever its range meets.
     if (set && (draft ? (r.range.start < set->range.end && r.range.end > set->range.start) : r.range.start == set->range.start)) continue;
-    secs_.push_back({r.range.start, r.range.end, &r.groove, false, s_.layerFor(r.groove)});
+    const doc::GrooveLayer l = s_.layerOf(track, r.groove);
+    secs_.push_back({r.range.start, r.range.end, &r.groove, false, l, !s_.otherLayerWarps(r.groove, l)});
   }
   if (secs_.size() > 1) std::sort(secs_.begin(), secs_.end(), [](const Section& a, const Section& b) { return a.begin < b.begin; });
 }
@@ -105,7 +113,12 @@ void GrooveOverlay::paint(PaintContext& ctx, const IRect& canvas) {
       x = std::max(x, x1);
       const float sx0 = std::max(x0, vx0), sx1 = std::min(x1, vx1);
       if (sx1 <= sx0) continue;
-      if (static_cast<double>(grooveOf(sec).period) * k < minCycle) {  // too dense to read: the section as a band
+      // GL.4: the composed warp (what plays) is the main curve where the other layer warps too; else the edited layer
+      // is what plays (drawn with its nodes).
+      const bool composed = s_.otherLayerWarps(*sec.layers, sec.layer);
+      const GrooveStrip::Composed* cw = composed ? &s_.composed(*sec.layers) : nullptr;
+      const Ticks cycle = composed ? (sec.nodes ? std::min(cw->period, grooveOf(sec).period) : cw->period) : grooveOf(sec).period;
+      if (static_cast<double>(cycle) * k < minCycle) {  // too dense to read: the section as a band
         dl.addRectFilled({sx0, mid - thin, sx1, mid + 2.0f * thin}, withAlpha(accent, 200));
         continue;
       }
@@ -114,16 +127,17 @@ void GrooveOverlay::paint(PaintContext& ctx, const IRect& canvas) {
       (void)ed_.setHover(hot ? hover_.hit : groove::GrooveEditor::Hit{});
       const IRect sv{static_cast<int32_t>(sx0), vis.y, static_cast<int32_t>(sx1 - sx0), vis.h};
       dl.pushClip(sv.toRect());
-      if (s_.otherLayerWarps(*sec.layers, sec.layer)) {  // GL.1: what plays (both layers composed), fainter, under the edited layer
-        const GrooveStrip::Composed& cw = s_.composed(*sec.layers);
+      if (composed) {
         composedEd_.setScale(view_.tree() ? view_.tree()->scale() : 1.0f);
         composedEd_.setPad(kOverlayPad);
-        composedEd_.setComposed(cw.period, cw.nodes);
+        composedEd_.setComposed(cw->period, cw->nodes);
         composedEd_.setAxis(ed_.axis());
         composedEd_.setRanges(ed_.ranges());
-        composedEd_.paint(dl, *th, withAlpha(accent, 110), b, sv, groove::GrooveEditor::Look::Overlay);
+        composedEd_.paint(dl, *th, accent, b, sv, groove::GrooveEditor::Look::Curve);
+        if (sec.nodes) ed_.paint(dl, *th, withAlpha(accent, 150), b, sv, groove::GrooveEditor::Look::Overlay);  // the edited layer
+      } else {
+        ed_.paint(dl, *th, accent, b, sv, groove::GrooveEditor::Look::Overlay);
       }
-      ed_.paint(dl, *th, accent, b, sv, groove::GrooveEditor::Look::Overlay);
       dl.popClip();
     }
     if (x < vx1) dl.addRectFilled({x, mid, vx1, mid + thin}, flat);
@@ -159,6 +173,7 @@ GrooveOverlay::NodeHit GrooveOverlay::nodeAt(int32_t row, Vec2 p) const {
   const float reach = groove::GrooveEditor::kHitPx * scale;
   collect(rows[static_cast<size_t>(row)].id);
   for (const Section& sec : secs_) {
+    if (!sec.nodes) continue;  // GL.4: only the composed curve there (a click opens the strip on it)
     if (p.x < view_.xOfTick(static_cast<double>(sec.begin)) - reach || p.x > view_.xOfTick(static_cast<double>(sec.end)) + reach) continue;
     if (static_cast<double>(grooveOf(sec).period) * k < static_cast<double>(kOverlayMinCyclePx * scale)) continue;  // drawn as a band
     setup(sec);
@@ -185,11 +200,26 @@ Vec2 GrooveOverlay::nodePos(doc::TrackId track, Ticks cycleStart, int node) cons
   collect(track);
   for (const Section& sec : secs_) {
     if (cycleStart < sec.begin || cycleStart >= sec.end) continue;
+    if (!sec.nodes) return {};
     setup(sec);
     if (node < 0 || static_cast<size_t>(node) >= ed_.nodes().size() || ed_.groove().period <= 0) return {};
     return {ed_.nodeX(cycleStart, node), ed_.phaseY(ed_.nodePhase(node), band(row))};
   }
   return {};
+}
+
+const GrooveStrip::Composed* GrooveOverlay::curveAt(doc::TrackId track, Ticks tick) const {
+  collect(track);
+  for (const Section& sec : secs_)
+    if (tick >= sec.begin && tick < sec.end) return &s_.composed(*sec.layers);
+  return nullptr;
+}
+
+bool GrooveOverlay::nodesShown(doc::TrackId track, Ticks tick) const {
+  collect(track);
+  for (const Section& sec : secs_)
+    if (tick >= sec.begin && tick < sec.end) return sec.nodes;
+  return false;
 }
 
 void GrooveOverlay::damageRow(int32_t /*row*/) { view_.lanes().markDirty(); }

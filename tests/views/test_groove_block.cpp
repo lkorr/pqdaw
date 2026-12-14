@@ -15,16 +15,21 @@
 #include <string>
 
 #include "pq/document/edit_ops.h"
+#include "pq/document/region_groove.h"
 #include "pq/document/serialize.h"
 #include "pq/ui/controls.h"
 #include "pq/ui/gpu.h"
 #include "pq/ui/image.h"
 #include "pq/ui/test_driver.h"
+#include "pq/views/arrangement/arrangement.h"
 #include "pq/views/fake_transport.h"
+#include "pq/views/piano_roll/clip_view.h"
 #include "pq/views/project_patch/project_patch_view.h"
 #include "pq/views/shell/shell.h"
 #include "pq/views/view_scenes.h"
+#include "../../src/views/src/arrangement/groove_strip.h"
 #include "../../src/views/src/common/groove_circle.h"
+#include "../../src/views/src/piano_roll/roll_widgets.h"
 #include "../../src/views/src/project_patch/internal.h"
 #include "../ui/golden_check.h"
 #include "views_test_util.h"
@@ -150,6 +155,24 @@ struct Ui {
 };
 
 doc::Groove mos35() { return doc::grooveSetMos(doc::grooveDivide(kTicksPerWhole, 8), 3, 5); }  // 3L 5s at 2:1
+
+constexpr const char* kArr = "main/body/top/track-area/arrangement";
+
+// GL.4: the arrangement shown (the patch view off), and its view.
+ArrangementView& showArrangement(Ui& u) {
+  u.view().setShown(false, false);
+  u.d.tree().layoutNow();
+  u.d.step();
+  auto* a = dynamic_cast<ArrangementView*>(u.d.find(kArr));
+  REQUIRE(a != nullptr);
+  return *a;
+}
+void showPatch(Ui& u) {
+  u.view().setShown(true, false);
+  u.d.tree().layoutNow();
+  u.d.step();
+}
+Vec2 midOf(const IRect& r) { return {static_cast<float>(r.x) + 0.5f * static_cast<float>(r.w), static_cast<float>(r.y) + 0.5f * static_cast<float>(r.h)}; }
 
 }  // namespace
 
@@ -324,6 +347,129 @@ TEST_CASE("groove block: the Bar | Beat switch picks the layer the circle and th
   u.d.step();
   CHECK(c.mode() == 4);
   CHECK(c.word() == "sLssLsLs");
+}
+
+TEST_CASE("GL.4: one edited layer per track: the strip's Bar | Beat switch switches the circle, the circle's the strip") {
+  Ui u;
+  u.addSection("Keys", doc::GrooveLayers{mos35(), doc::grooveDivide(kPpq, 4)});  // both layers on: Beat until switched
+  const doc::TrackId keys = u.track("Keys");
+  ArrangementView& arr = showArrangement(u);
+  arrangement::GrooveStrip& gs = arr.grooveStrip();
+  REQUIRE(gs.openOn(keys, 0));
+  u.d.tree().layoutNow();
+  u.d.step();
+  CHECK(gs.layer() == doc::GrooveLayer::Beat);
+  const std::string hdr = std::string(kArr) + "/groove-header/";
+  u.d.click(midOf(u.d.rect(hdr + "layer-bar")));  // the strip's switch (real dispatch)
+  u.d.step();
+  CHECK(gs.layer() == doc::GrooveLayer::Bar);
+  CHECK(u.ctx.grooveLayer(keys) == doc::GrooveLayer::Bar);
+  // The circle opens on the bar layer: its word, its switch, its controls.
+  showPatch(u);
+  groove::GrooveCircle& c = u.open("Keys");
+  Face* f = u.face("Keys");
+  CHECK(c.word() == "LsLssLss");
+  auto* bar = dynamic_cast<Toggle*>(grooveFaceWidget(*f, "layer-bar"));
+  auto* beat = dynamic_cast<Toggle*>(grooveFaceWidget(*f, "layer-beat"));
+  REQUIRE(bar != nullptr);
+  REQUIRE(beat != nullptr);
+  CHECK(bar->on());
+  CHECK_FALSE(beat->on());
+  CHECK(dynamic_cast<DragBox*>(grooveFaceWidget(*f, "divisions"))->value() == 8.0);
+  // The circle's Beat switch: the strip (and its header) follow.
+  u.d.click(u.centreOf("Keys", *beat));
+  u.d.step();
+  CHECK(u.ctx.grooveLayer(keys) == doc::GrooveLayer::Beat);
+  CHECK(beat->on());
+  CHECK(c.word() == "4 steps");
+  CHECK(gs.layer() == doc::GrooveLayer::Beat);
+  auto* stripBeat = dynamic_cast<Toggle*>(u.d.find(hdr + "layer-beat"));
+  REQUIRE(stripBeat != nullptr);
+  CHECK(stripBeat->on());
+  CHECK(gs.spanLabel() == "4 steps over 1 beat");
+}
+
+TEST_CASE("GL.4: a circle edit on the bar layer moves the arrangement row's main curve (what plays) and the roll; the grid chip follows") {
+  Ui u;
+  // Ticket 2026-12-14_08-43-50: the bar layer 3L 5s over a bar, the beat layer straight 16ths — the beat layer edited.
+  u.addSection("Keys", doc::GrooveLayers{mos35(), doc::grooveDivide(kPpq, 4)});
+  const doc::TrackId keys = u.track("Keys");
+  // A clip on Keys in the roll.
+  doc::DocumentStore& st = u.ctx.store();
+  auto clip = doc::ops::insertEmptyClip(*u.ctx.doc(), st.ids(), keys, 0, 4 * kTicksPerWhole, "Clip");
+  REQUIRE(clip.ok());
+  REQUIRE(st.dispatch(clip->command).ok());
+  u.ctx.setDetailClip(clip->clips.at(0));
+  u.d.tree().layoutNow();
+  u.d.step();
+  auto* cv = dynamic_cast<ClipView*>(u.d.find("main/body/bottom/detail/clip/clip-view"));
+  REQUIRE(cv != nullptr);
+  REQUIRE(cv->hasClip());
+  roll::RollState& rs = cv->state();
+  // The roll reports the grid (its chip names the section's lead layer: the bar layer's MOS).
+  REQUIRE(rs.noteArea != nullptr);
+  u.d.tree().setFocus(rs.noteArea);
+  u.d.step();
+  CHECK(u.ctx.gridLabel() == "8 \xC2\xB7 3L 5s");
+  ArrangementView& arr = showArrangement(u);
+  arrangement::GrooveOverlay& ov = arr.grooveOverlay();
+  auto composed = [&] {
+    Ticks per = 0;
+    std::vector<WarpNode> nodes;
+    doc::grooveComposed(u.section("Keys")->groove, doc::GrooveFollow::Both, per, nodes);
+    return nodes;
+  };
+  // The row's main curve is what plays — the bar layer's MOS — though the beat layer (straight) is the one edited; its
+  // nodes are not drawn there (they are not on that curve).
+  const arrangement::GrooveStrip::Composed* c0 = ov.curveAt(keys, 0);
+  REQUIRE(c0 != nullptr);
+  CHECK(c0->period == kTicksPerWhole);
+  REQUIRE_FALSE(c0->nodes.empty());
+  CHECK(c0->nodes == composed());
+  const std::vector<WarpNode> before = c0->nodes;
+  CHECK_FALSE(ov.nodesShown(keys, 0));
+  const Ticks eighth3 = 3 * kTicksPerWhole / 8;
+  const double x0 = rs.displayFwd(static_cast<double>(eighth3));
+  // The circle: its Bar switch and ▶ (real dispatch).
+  showPatch(u);
+  groove::GrooveCircle& c = u.open("Keys");
+  Face* f = u.face("Keys");
+  auto* bar = dynamic_cast<Toggle*>(grooveFaceWidget(*f, "layer-bar"));
+  REQUIRE(bar != nullptr);
+  u.d.click(u.centreOf("Keys", *bar));
+  u.d.step();
+  REQUIRE(c.modeCount() == 8);
+  u.d.click(u.onBlock("Keys", {static_cast<float>(c.modeUp().x) + 4.0f, static_cast<float>(c.modeUp().y) + 4.0f}));
+  u.d.step();
+  REQUIRE(u.section("Keys")->groove.bar.mos.rotation == 1);
+  // The row's main curve moved with it, and is the new composed warp.
+  showArrangement(u);
+  const arrangement::GrooveStrip::Composed* c1 = ov.curveAt(keys, 0);
+  REQUIRE(c1 != nullptr);
+  CHECK(c1->nodes != before);
+  CHECK(c1->nodes == composed());
+  CHECK(ov.nodesShown(keys, 0));  // the bar layer is edited now and the beat layer warps nothing: its nodes are on it
+  // The roll: the third eighth plays where the new warp puts it.
+  const double x1 = rs.displayFwd(static_cast<double>(eighth3));
+  CHECK(x1 != doctest::Approx(x0));
+  const doc::RegionWarps w(*u.ctx.doc());
+  CHECK(std::abs(x1 - static_cast<double>(w.noteWarp(keys).fwd(eighth3))) <= 1.0);
+  // The chip follows a groove edit made elsewhere while the roll has no focus (2026-12-14_09-05-40's stale "8 · 3L 5s"):
+  // the bar layer's hardness left of centre plays as 5L 3s.
+  showPatch(u);
+  u.d.tree().setFocus(rs.noteArea);  // the roll reports the chip once more, then the circuit takes the focus
+  u.d.step();
+  CHECK(u.ctx.gridLabel() == "8 \xC2\xB7 3L 5s");
+  u.d.click(u.onBlock("Keys", {60.0f, metrics::kGrooveHeaderH * 0.5f}));  // the block's header
+  u.d.step();
+  REQUIRE_FALSE(rs.noteArea->focused());
+  const doc::TrackId self[1] = {keys};
+  auto e = doc::ops::setGrooveLayer(*u.ctx.doc(), self, *u.section("Keys"), doc::GrooveLayer::Bar,
+                                    doc::grooveSetHardness(u.section("Keys")->groove.bar, -1.0 / 3.0), "Groove Hardness");
+  REQUIRE(e.ok());
+  REQUIRE(st.dispatch(e->command).ok());
+  u.d.step();
+  CHECK(u.ctx.gridLabel() == "8 \xC2\xB7 5L 3s");
 }
 
 TEST_CASE("groove block: the hand sweeps clockwise from 12 o'clock as the transport plays; passed onsets glow; no frames when stopped") {

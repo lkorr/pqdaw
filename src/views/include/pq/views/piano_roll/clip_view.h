@@ -282,6 +282,7 @@ private:
   std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);  // the panel's close callback may outlive the view
   uint32_t playheadTimer_ = 0;
   uint64_t playheadReads_ = 0;
+  uint64_t grooveLayerSerial_ = 0;  // GL.4: the ViewContext's grooveLayerSerial seen (a layer switch elsewhere)
 };
 
 // Adds the clip view to the shell's ClipDetail slot and installs its pianoroll actions (one line in

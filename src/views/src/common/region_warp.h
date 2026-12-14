@@ -20,10 +20,10 @@ namespace pq::views {
 // this tick for this track": one pq::GridSection per section of `track` (its range moved by −shift: the roll's
 // content ticks; period and divisions the groove's), sorted, into `out`. A view's grid is then
 // Grid(ctx.grid(), sigs, zoom).withSections(out): the section's divisions inside a section, the global grid elsewhere.
-// GL.1: a section's grid is the layer with the finer step (of the layers with ≥ 2 divisions): gridLayer.
-const doc::Groove& gridLayer(const doc::GrooveLayers& l) noexcept;
+// GL.4: a section's grid is its lead layer (doc::grooveLeadLayer: the rule the Drum Sequencer's steps follow too).
+inline const doc::Groove& gridLayer(const doc::GrooveLayers& l) noexcept { return doc::grooveLeadLayer(l); }
 void trackGridSections(const doc::Project& p, doc::TrackId track, Ticks shift, std::vector<GridSection>& out);
-// The grid chip's text for a section's groove: "8", "8 Â· 3L 5s".
+// The grid chip's text for a section's groove: "8", "8 · 3L 5s".
 std::string trackGridLabel(const doc::Groove& g);
 
 class TrackRegionWarp {
