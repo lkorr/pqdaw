@@ -1259,7 +1259,7 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [ ] **BR.AK Piano roll Legato, ×2, ÷2, Arpeggiate (Grid or /3…/16 per beat)** (plan BR14 §BR.AK; w1)
 - [ ] **DS.3 👁 Drum Sequencer: per-element vertical sliders for the selected drum, collapsible, closed by default** (plan BR14 §DS.3; w1)
 - [ ] **DS.4 Drum Sequencer pitch: transpose, variation, fill ramps, bends; Drum Sampler "Pitch from notes"** (plan BR14 §DS.4; w1)
-- [ ] **GL.4 👁 One groove tool: shared edited-layer state, one `setGrooveLayer`, composed warp drawn, dedupe, stale chip** (plan BR14 §GL.4; w2)
+- [x] **GL.4 👁 One groove tool: shared edited-layer state, one `setGrooveLayer`, composed warp drawn, dedupe, stale chip** (plan BR14 §GL.4; w2) *(merged; not checked live)*
 - [ ] **GL.5 Named grooves like tunings: Master (disabled by default), Inherit / named / Off per track and group, groove chip, Ctrl+C/V link, Ctrl+Shift+V copy** (plan BR14 §GL.5; w2; core model change approved by the user 2026-12-14)
 - [ ] **GL.6 Nested layers (bar N beats × beat n sub-beats) as the metric grid; Drum Sequencer additive groupings (3+2, 2+2+3 …)** (plan BR14 §GL.6; w2)
 - [ ] **GL.3 Audio follows the groove: division points are clip-warp anchors** (plan BR13 §GL.3, BR14 §GL.3; w2, after GL.6)

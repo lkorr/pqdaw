@@ -2731,3 +2731,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: reproduced (env on any pad: JIT cones 0.83 off interp); new drum + graph tests fail without the fix; -Affected -Slow 87/88 (PX.3 wall-time under load, 77/77 alone); ship pq_bench_dsp links.
 - Perf / CPU-efficiency check: release "1 sampler pitch env 0" 4408–4537 → 3985–4043 ns/block; checks compile-time only.
 - Notes/blockers: not checked live with the ticket project; Q?-DQ.1a-b control-rate moving pitch still open.
+
+## 2026-12-14 · GL.4 · task/GL.4-groove-tool (merged)
+- Did: one write path `doc::ops::setGrooveLayer` (+ `grooveRegionWithLayer` re-snap; ÷1 turns a layer off) for strip / roll / circle; one edited layer per track in ViewContext; rows draw the composed warp as the main curve; one Period / gridDivisions / layerDefault (common/groove_layer); one lead-layer rule; roll chip follows edits elsewhere (gridReporter); comments + "Â·" strings fixed; stale GL.2 remote branch deleted.
+- Verified: real-dispatch tests (strip ↔ circle layer, circle edit moves row curve + roll chip), doc test; -Affected 26/27 (wavetable swap click-free 1.28237 vs 1.28192 under load, passes alone).
+- Perf / CPU-efficiency check: UI only; composed warps from the hash cache, refresh only on layer-serial change.
+- Notes/blockers: golden arrangement-groove-mode re-recorded (Bass row). Not checked live.
