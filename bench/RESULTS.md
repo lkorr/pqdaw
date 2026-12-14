@@ -1844,7 +1844,7 @@ The ticket's project (bug 2026-12-13_18-39-15, its groove regions dropped to loa
 
 ## DQ.1c: steady frames (JIT), the Sampler read's sparse lanes, the voice sum 8 frames at a time
 Same rig as DQ.1a (bench_drum_sampler: 64-frame blocks, median of 15, ship, i7-11700F); before = 98f9de5c (DQ.1b merged),
-after = the DQ.1c branch, two runs each (the after column: both). Steady frames (codegen.cpp emitSteady): a voice loop
+after = the DQ.1c branch, four runs (the after column: their range). Steady frames (codegen.cpp emitSteady): a voice loop
 of inline ops whose first frame leaves its state as it was, with its gate / block inputs one value over the block, fills
 the frames after it with that frame's values (a pad's envelope held at sustain or at rest). Sparse lanes
 (kernels_sample.cpp runSparse): a Sampler read with ≤ 3 of its 8 lanes playing and no reset reads those lanes alone. The
@@ -1852,11 +1852,11 @@ voice sum (image_host.cpp reduceKernel) adds 8 frames' lane sums at once. All th
 
 | Date | Commit | Row | ns / block before → after | % of a core after | Notes |
 |---|---|---|---|---|---|
-| 2026-12-14 | DQ.1c | drums/16 pads pattern | 8 292 → 7 370 – 7 480 | 0.56 | |
-| 2026-12-14 | DQ.1c | drums/6 pads pattern | 5 483 → 4 435 – 4 476 | 0.33 | |
+| 2026-12-14 | DQ.1c | drums/16 pads pattern | 8 292 → 7 316 – 7 480 | 0.56 | |
+| 2026-12-14 | DQ.1c | drums/6 pads pattern | 5 483 → 4 435 – 4 554 | 0.33 | |
 | 2026-12-14 | DQ.1c | drums/16 pads sequencer | 8 872 → 7 939 – 8 062 | 0.60 | |
 | 2026-12-14 | DQ.1c | drums/16 pads sequencer flat | 8 912 → 7 866 – 7 948 | 0.59 | |
-| 2026-12-14 | DQ.1c | drums/16 pads idle awake | 2 421 → 2 505 – 2 535 | 0.19 | (+0.1 µs: the steady checks of loops that never settle) |
+| 2026-12-14 | DQ.1c | drums/16 pads idle awake | 2 421 → 2 424 – 2 535 | 0.19 | (± noise; the steady checks of loops that never settle are a few ops) |
 | 2026-12-14 | DQ.1c | drums/1 sampler pattern | 2 541 → 2 437 – 2 468 | 0.18 | |
 | 2026-12-14 | DQ.1c | drums/1 sampler pattern pitch env 0 | 3 048 → 2 922 – 2 978 | 0.22 | |
 | 2026-12-14 | DQ.1c | drums/1 sampler pattern pitch env | 3 633 → 3 553 – 3 568 | 0.27 | moving pitch: not this task's (see below) |
@@ -1866,8 +1866,8 @@ after), `pq_bench_patch_cpu <dir> --play 12 --paced` (the control bar meter's fi
 
 | Date | Commit | Row | before → after | Notes |
 |---|---|---|---|---|
-| 2026-12-14 | DQ.1c | ticket drums, 256-frame blocks, paced | 1.47 % → 1.19 – 1.21 % | unpaced (hot) 1.04 → 0.76 – 0.78 % |
-| 2026-12-14 | DQ.1c | ticket drums, 1024-frame blocks, paced (the user's ASIO buffer) | 1.20 % → 0.93 % | |
+| 2026-12-14 | DQ.1c | ticket drums, 256-frame blocks, paced | 1.47 % → 1.19 – 1.22 % | unpaced (hot) 1.04 → 0.76 – 0.78 % |
+| 2026-12-14 | DQ.1c | ticket drums, 1024-frame blocks, paced (the user's ASIO buffer) | 1.20 % → 0.93 – 0.96 % | |
 | 2026-12-14 | DQ.1c | ticket project (all tracks), 1024, paced | 1.24 % → 0.94 – 0.99 % | |
 
 DS.1's `pitch` input does not put this project's Samplers on the per-frame read: their rate is block-constant (the read
