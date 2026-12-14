@@ -824,6 +824,11 @@ public:
   // saved with the project, not undoable). A double-click on the block, or its menu.
   bool grooveOpen(doc::TrackId track) const noexcept;
   void setGrooveOpen(doc::TrackId track, bool open);
+  // GL.5 (ticket 2026-12-14_08-51-06): Ctrl+C on a groove block copies the groove its track plays (ViewContext::
+  // grooveClipboard); Ctrl+V on another links that track to the same groove (Main), Ctrl+Shift+V gives it an
+  // independent copy as a new named groove. One undo step each; false (the reason in the status line): nothing done.
+  bool copyGroove(doc::TrackId track);
+  bool pasteGroove(doc::TrackId track, bool independent);
   void setAllFolded(bool folded);
   // A lane cable's tap: where it leaves its lane's top edge (world x; nullopt: back to the default, the lane's left end). One undo
   // step (doc::SetWireTap).

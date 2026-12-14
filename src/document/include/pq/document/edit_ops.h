@@ -61,6 +61,7 @@ struct Edit {
   std::vector<DeviceId> devices;  // devices created or kept (T4.1)
   std::vector<WireId> wires;      // wires created or kept (T4.7)
   std::vector<JiGroupId> jiGroups;  // JI groups created or changed, in `noteClip` (T7.13)
+  std::vector<GrooveId> grooves;    // grooves created (GL.5)
 
   bool empty() const noexcept;    // the batch has no commands
   const Batch& batch() const noexcept;
@@ -643,35 +644,44 @@ EditResult clearNoteBends(const Project& p, ClipRef clip, std::span<const NoteKe
 // duplicate uses.
 NoteClip cloneNoteClip(const NoteClip& c, IdSource& ids);
 
-// ---- Grooves (GR.2 / GR.12; model.h GrooveRegion, docs/plans/GR.md "Round 3") --------------------------------------
-// A track has one groove lane; a GrooveRegion is a section of it (straight outside every section).
-// Adds `region` (layers normalised) to its target's regions: the range is snapped to whole periods (GL.1: the section
-// period, grooveLayersPeriod) from range.start
-// (the end to the nearest whole period, at least one) and replaces what it covers — a region of the same target that
-// it partly covers keeps its WHOLE cycles outside the new range, in their phase (a cycle the new range cuts is dropped:
-// identity there), one it covers entirely goes. Other targets' regions are untouched. One SetGrooveRegions. Errors: no
-// layer with period ≥ 2 and ≥ 2 divisions, start < 0, a target that is not a track of the project.
-EditResult addGrooveRegion(const Project& p, GrooveRegion region);
-// Removes `target`'s region starting at `start` (target invalid: the song's). NotFound when there is none.
-EditResult deleteGrooveRegion(const Project& p, TrackId target, Ticks start);
-// GR.12: the same section written to several tracks in ONE step (the editors: the strip's track set, the piano roll's
-// Groove lane): the sections of `remove` starting at `removeStart` go (the ones being replaced; none: an empty span),
-// then `tmpl` is added on each track of `targets` in order (addGrooveRegion's rules each; tmpl.target is ignored). One
-// SetGrooveRegions labelled `label`, or an empty edit when the list is unchanged. The first refusal is returned as is.
-EditResult setGrooveSections(const Project& p, std::span<const TrackId> remove, Ticks removeStart, const GrooveRegion& tmpl,
-                             std::span<const TrackId> targets, std::string label);
-// GL.4 (docs/plans/BR14.md "GL.4"): THE write path of every groove editor (the arrangement's strip and rows, the
-// circuit's groove block, the piano roll's Groove lane). `section` is the section as the editor shows it (a stored one,
-// or a draft not in the document yet); its layer `layer` becomes `groove` (grooveRegionWithLayer: one re-snap rule),
-// the result replaces the sections of `targets` starting at section.range.start (setGrooveSections) — one
-// SetGrooveRegions labelled `label`, or an empty edit when nothing changes. A layer with period < 2 or < 2 divisions
-// turns that layer OFF; when neither layer is left the sections of `targets` there go (a draft: an empty edit).
-EditResult setGrooveLayer(const Project& p, std::span<const TrackId> targets, const GrooveRegion& section, GrooveLayer layer,
+// ---- Grooves (GR.2 / GR.12 / GL.4 / GL.5; model.h "Grooves", docs/plans/BR14.md "GL.5") ------------------------
+// A groove is a named project groove (GrooveSlot); tracks use it by assignment (Inherit → parent group → Master).
+// Section edits target GROOVES (every track using one plays the edit).
+// Adds `section` (layers normalised) to groove `g`: the range is snapped to whole section periods from range.start (the
+// end to the nearest whole period, at least one) and replaces what it covers — a section it partly covers keeps its
+// WHOLE cycles outside the new range, in their phase (a cycle the new range cuts is dropped: identity there), one it
+// covers entirely goes. One SetGroove. Errors: no layer with period ≥ 2 and ≥ 2 divisions, start < 0, no such groove.
+EditResult addGrooveSection(const Project& p, GrooveId g, GrooveSection section);
+// Removes groove `g`'s section starting at `start`. NotFound when there is none.
+EditResult deleteGrooveSection(const Project& p, GrooveId g, Ticks start);
+// The same section written to several grooves in ONE step (the strip's set): each groove's section at `removeStart`
+// goes (the one being replaced; nullopt: none), then `tmpl` is added by addGrooveSection's rules. One SetGroove per
+// groove that changes, labelled `label` (an empty edit when nothing changes). The first refusal is returned as is.
+EditResult setGrooveSections(const Project& p, std::span<const GrooveId> grooves, std::optional<Ticks> removeStart,
+                             const GrooveSection& tmpl, std::string label);
+// GL.4: THE write path of every groove editor (the arrangement's strip and rows, the circuit's groove block, the piano
+// roll's Groove lane): `section` as the editor shows it (stored in each of `grooves` at section.range.start, or a draft
+// not in the document yet) with its layer `layer` set to `groove` (grooveSectionWithLayer: one re-snap rule) replaces
+// the grooves' sections there (setGrooveSections). A layer with period < 2 or < 2 divisions turns that layer OFF; when
+// neither layer is left the sections there go (a draft: an empty edit).
+EditResult setGrooveLayer(const Project& p, std::span<const GrooveId> grooves, const GrooveSection& section, GrooveLayer layer,
                           const Groove& groove, std::string label);
 // `cur` with layer `layer` set to `g` (normalised; period < 2 or < 2 divisions: that layer off), the layers normalised
-// and the range re-snapped when the section period changes: same start, the same length in whole section periods (the
-// nearest count, at least one). What setGrooveLayer stores and what an editor shows of a draft.
-GrooveRegion grooveRegionWithLayer(const GrooveRegion& cur, GrooveLayer layer, const Groove& g);
+// and the range re-snapped when the section period changes: same start, the same length in whole section periods.
+GrooveSection grooveSectionWithLayer(const GrooveSection& cur, GrooveLayer layer, const Groove& g);
+// GL.5: the tracks (any kind; a group's members that Inherit follow it) assigned `a` in ONE step (one SetTrackGroove
+// per track that changes). Edit::tracks = the tracks.
+EditResult assignGroove(const Project& p, std::span<const TrackId> tracks, GrooveAssignment a, std::string label = "Track Groove");
+// A new named groove ("Groove A", "Groove B", …), empty and enabled — or (`from`) an independent copy of a groove
+// (its sections; enabled; "<name> Copy", a copy of the Master gets the next free name) — assigned to `assignTo` (Main),
+// in ONE step. Edit::grooves = its id.
+EditResult newGroove(const Project& p, IdSource& ids, const GrooveSlot* from, std::span<const TrackId> assignTo,
+                     std::string label = "New Groove");
+std::string nextGrooveName(const Project& p);
+// A groove switched on / off (off: it plays straight, its sections kept).
+EditResult setGrooveEnabled(const Project& p, GrooveId g, bool on);
+// A groove deleted; the tracks assigned it inherit again (one step). Not the Master.
+EditResult removeGroove(const Project& p, GrooveId g);
 
 // ---- Main tunings (T3.19, SPEC §3.2) ---------------------------------------------------------------------------
 

@@ -212,11 +212,18 @@ struct SetLoop { LoopRegion loop; };                               // Timeline (
 struct AddLocator { Locator locator; };                            // Meta
 struct RemoveLocator { LocatorId locator; };                       // Meta
 struct UpdateLocator { Locator locator; };                         // Meta (move / rename, matched by id)
-// GR.2 (model.h GrooveRegion): replaces the WHOLE region list (any order; stored sorted by (target, range.start)).
-// Sequence + Automation (what the regions warp); the targets (old and new; none for Song) in `tracks`. Errors: a
-// region breaking GrooveRegion's invariants (groove not normalised or period < 2, a range that is not whole periods
-// from its start, a target that is not a track, two regions of one target overlapping). ops::setGrooveRegion trims and snaps.
-struct SetGrooveRegions { std::vector<GrooveRegion> regions; };
+// ---- Grooves (GL.5, model.h "Grooves") ----
+// A new named groove (its id unused). Meta (no track uses it yet).
+struct AddGroove { GrooveSlot slot; };
+// Removes a groove. Meta. Rejected for the Master and while a track's assignment names it.
+struct RemoveGroove { GrooveId groove; };
+// Replaces a groove (matched by id; sections in any order, stored sorted by start). Its sections or `enabled` changed:
+// Sequence + Automation with every track using it in `tracks`; only its name / colour: Meta. Errors: the slot's
+// invariants (checkGrooveSlot: normalised layers, whole periods, no overlap). ops::setGrooveLayer trims and snaps.
+struct SetGroove { GrooveSlot slot; };
+// A track's groove (any kind). Sequence + Automation with the track and everything under it in `tracks`. Errors: a
+// Main groove that does not exist.
+struct SetTrackGroove { TrackId track; GrooveAssignment groove; };
 
 // ---- Main tunings ----------------------------------------------------------------------------------------------
 struct AddTuning { TuningSlot slot; };                             // Structural (a new tuning signal node)
@@ -360,7 +367,7 @@ using CommandVariant = std::variant<
     AddNotes, RemoveNotes, UpdateNotes, MoveNote, ResizeNote, SetNoteProperty,
     SetJiGroups, SetNotesWritten, SetNoteCurve, SetNoteCurves, SetClipMode,
     AddAutomationLane, RemoveAutomationLane, AddBreakpoints, RemoveBreakpoints, UpdateBreakpoints,
-    SetTempoMap, SetTimeSignatures, SetLoop, AddLocator, RemoveLocator, UpdateLocator, SetGrooveRegions,
+    SetTempoMap, SetTimeSignatures, SetLoop, AddLocator, RemoveLocator, UpdateLocator, AddGroove, RemoveGroove, SetGroove, SetTrackGroove,
     AddTuning, RemoveTuning, RenameTuning, SetTuningColour, SetTuningDef, SetTuningParam, SetDefaultTuning,
     SetMtsEspSource,
     AddDevice, RemoveDevice, MoveDevice, SetDeviceActive, SetDeviceParam, SetDeviceSetting, RenameDevice, SetEditorSize,

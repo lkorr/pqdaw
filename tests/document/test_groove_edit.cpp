@@ -1,6 +1,8 @@
-// GR.2 / GR.12: grooves in the document — Timeline::grooveRegions (the sections of the tracks' groove lanes), their
-// command, the ops (add / replace with trimming, delete, the same section on several tracks), track removal, files.
-// (The warps the sections compile to, the recording's inverse and the MIDI export: test_region_groove.cpp.)
+// GR.2 / GR.12 / GL.4 / GL.5: grooves in the document (docs/plans/BR14.md "GL.5": grooves work like tunings) — the
+// project's named grooves (Project::grooves, the Master), the tracks' assignments (Inherit → parent group → Master,
+// Main, Off), their commands, the section ops (add / replace with trimming, delete, the same section in several
+// grooves, one layer), assigning several tracks in one step, new / copied / removed grooves, files.
+// (The warps the grooves compile to, the recording's inverse and the MIDI export: test_region_groove.cpp.)
 
 #include <doctest/doctest.h>
 
@@ -33,177 +35,246 @@ void must(DocumentStore& s, const ops::EditResult& e) {
   commit(s, e);
 }
 
-std::vector<TickRange> rangesOf(const Project& p, TrackId t) {
+std::vector<TickRange> rangesOf(const Project& p, GrooveId g) {
   std::vector<TickRange> out;
-  for (const GrooveRegion& r : p.timeline->grooveRegions)
-    if (r.target == t) out.push_back(r.range);
+  for (const GrooveSection& r : findGroove(p, g)->sections) out.push_back(r.range);
   return out;
+}
+
+// A new empty groove (assigned to nothing).
+GrooveId added(Fixture& f) {
+  auto e = ops::newGroove(f.doc(), f.store.ids(), nullptr, {});
+  must(f.store, e);
+  return e->grooves.at(0);
 }
 
 }  // namespace
 
-TEST_CASE("GR.2 addGrooveRegion: snapped to whole periods, trimming per track in phase, delete") {
+TEST_CASE("GL.5 a new project: one Master groove, disabled and empty; every track inherits it") {
   Fixture f;
-  auto regions = [&]() -> const std::vector<GrooveRegion>& { return f.doc().timeline->grooveRegions; };
-  // Snapped: 3.4 periods → 3, 0.2 → 1.
-  must(f.store, ops::addGrooveRegion(f.doc(), GrooveRegion{{0, 34 * P / 10}, beatOf(swing8()), f.lead}));
-  REQUIRE(regions().size() == 1);
-  CHECK(regions()[0].range == TickRange{0, 3 * P});
-  must(f.store, ops::addGrooveRegion(f.doc(), GrooveRegion{{10 * P, 10 * P + P / 5}, beatOf(swing8()), f.lead}));
-  CHECK(rangesOf(f.doc(), f.lead).back() == TickRange{10 * P, 11 * P});
-  // Another track's lane is untouched by an overlapping section.
-  must(f.store, ops::addGrooveRegion(f.doc(), GrooveRegion{{0, 8 * P}, beatOf(swing8()), f.bass}));
-  CHECK(regions().size() == 3);
-  // A 2-beat groove over Lead [P/2, P/2 + 2·(2P)) = [P/2, 9P/2): Lead's [0, 3P) keeps nothing before P/2 (no whole
-  // cycle), its [10P, 11P) is untouched.
-  Groove two = grooveSwing(grooveDivide(2 * P, 4), 0.25);
-  must(f.store, ops::addGrooveRegion(f.doc(), GrooveRegion{{P / 2, 9 * P / 2}, barOf(two), f.lead, false}));
-  std::vector<GrooveRegion> lead;
-  for (const GrooveRegion& r : regions())
-    if (r.target == f.lead) lead.push_back(r);
-  REQUIRE(lead.size() == 2);
-  CHECK(lead[0].range == TickRange{P / 2, 9 * P / 2});
-  CHECK_FALSE(lead[0].warpsAutomation);
-  CHECK(lead[1].range == TickRange{10 * P, 11 * P});
-  // Split in phase: a 2-beat section [5P, 7P) over Bass's [0, 8P) keeps [0, 5P) and [7P, 8P).
-  must(f.store, ops::addGrooveRegion(f.doc(), GrooveRegion{{5 * P, 6 * P}, barOf(two), f.bass}));  // 2-beat: [5P, 7P)
-  CHECK(rangesOf(f.doc(), f.bass) == std::vector<TickRange>{{0, 5 * P}, {5 * P, 7 * P}, {7 * P, 8 * P}});
-  // A cut cycle is dropped: a section starting mid-cycle of Bass's [0, 5P) keeps only its whole cycles before.
-  must(f.store, ops::addGrooveRegion(f.doc(), GrooveRegion{{5 * P / 2, 9 * P / 2}, barOf(two), f.bass}));
-  CHECK(rangesOf(f.doc(), f.bass) ==
-        std::vector<TickRange>{{0, 2 * P}, {5 * P / 2, 9 * P / 2}, {5 * P, 7 * P}, {7 * P, 8 * P}});
-  // Errors. GR.12: a section belongs to a track — no target (the old "Song") and an unknown one are refused.
-  CHECK_FALSE(ops::addGrooveRegion(f.doc(), GrooveRegion{{0, P}, GrooveLayers{}, f.kick}).ok());
-  CHECK_FALSE(ops::addGrooveRegion(f.doc(), GrooveRegion{{-P, P}, beatOf(swing8()), f.kick}).ok());
-  CHECK_FALSE(ops::addGrooveRegion(f.doc(), GrooveRegion{{0, P}, beatOf(swing8()), TrackId{9999}}).ok());
-  CHECK_FALSE(ops::addGrooveRegion(f.doc(), GrooveRegion{{0, P}, beatOf(swing8()), TrackId{}}).ok());
-  // Any kind of track may carry sections: a group, a return, the master.
-  for (const TrackId t : {f.drums, f.reverb, f.master}) CHECK(ops::addGrooveRegion(f.doc(), GrooveRegion{{0, P}, beatOf(swing8()), t}).ok());
-  // Delete.
-  must(f.store, ops::deleteGrooveRegion(f.doc(), f.lead, 10 * P));
-  CHECK(std::none_of(regions().begin(), regions().end(), [&](const GrooveRegion& r) { return r.range.start == 10 * P; }));
-  CHECK_FALSE(ops::deleteGrooveRegion(f.doc(), f.lead, 10 * P).ok());
-  // The command refuses what the op would never make.
-  CHECK_FALSE(f.store.dispatch(SetGrooveRegions{{GrooveRegion{{0, 3 * P / 2}, beatOf(swing8()), f.kick}}}).ok());  // not whole
-  CHECK_FALSE(f.store.dispatch(SetGrooveRegions{{GrooveRegion{{0, 2 * P}, beatOf(swing8()), f.kick},
-                                                 GrooveRegion{{P, 2 * P}, beatOf(swing8()), f.kick}}}).ok());  // overlap
-  CHECK_FALSE(f.store.dispatch(SetGrooveRegions{{GrooveRegion{{0, P}, beatOf(swing8()), TrackId{}}}}).ok());      // no track
-  CHECK_FALSE(f.store.dispatch(SetGrooveRegions{{GrooveRegion{{0, P}, beatOf(swing8()), TrackId{9999}}}}).ok());  // unknown
+  REQUIRE(f.doc().grooves->size() == 1);
+  const GrooveSlot* m = masterGrooveOf(f.doc());
+  REQUIRE(m != nullptr);
+  CHECK(m->name == "Master");
+  CHECK_FALSE(m->enabled);
+  CHECK(m->sections.empty());
+  for (const TrackId t : {f.lead, f.drums, f.kick, f.bass, f.reverb, f.master}) {
+    CHECK(findTrackPtr(f.doc(), t)->groove == GrooveAssignment::inherit());
+    CHECK(trackGroove(f.doc(), t) == m);
+  }
+  CHECK(grooveUsers(f.doc(), m->id).size() == 6);
+  // The Master cannot be removed.
+  CHECK_FALSE(f.store.dispatch(RemoveGroove{m->id}).ok());
+  CHECK_FALSE(ops::removeGroove(f.doc(), m->id).ok());
 }
 
-TEST_CASE("GR.12 setGrooveSections: the same section on several tracks in one step; replacing removes the old ones") {
+TEST_CASE("GL.5 assignments: Inherit through the parent group, Main, Off (inherited too); several tracks in one step") {
   Fixture f;
-  const std::vector<TrackId> both{f.lead, f.bass};
-  GrooveRegion tmpl{{2 * P, 6 * P}, beatOf(swing8()), TrackId{}};  // (the template's target is ignored)
+  const GrooveId a = added(f), b = added(f);
+  CHECK(findGroove(f.doc(), a)->name == "Groove A");
+  CHECK(findGroove(f.doc(), b)->name == "Groove B");
+  CHECK(findGroove(f.doc(), a)->enabled);
+  // The group: its member follows it.
+  must(f.store, ops::assignGroove(f.doc(), std::vector<TrackId>{f.drums}, GrooveAssignment::mainGroove(a)));
+  CHECK(trackGroove(f.doc(), f.drums)->id == a);
+  CHECK(trackGroove(f.doc(), f.kick)->id == a);
+  CHECK(trackGroove(f.doc(), f.lead)->id == f.doc().masterGroove);
+  // Off on the group: its inheriting member is straight; a member's own Main wins.
+  must(f.store, ops::assignGroove(f.doc(), std::vector<TrackId>{f.drums}, GrooveAssignment::off()));
+  CHECK(trackGroove(f.doc(), f.kick) == nullptr);
+  must(f.store, ops::assignGroove(f.doc(), std::vector<TrackId>{f.kick}, GrooveAssignment::mainGroove(b)));
+  CHECK(trackGroove(f.doc(), f.kick)->id == b);
+  // Several selected tracks (any kinds) in ONE undo step.
+  const size_t h0 = f.store.history().cursor();
+  auto e = ops::assignGroove(f.doc(), std::vector<TrackId>{f.lead, f.bass, f.reverb, f.master}, GrooveAssignment::mainGroove(a));
+  must(f.store, e);
+  CHECK(f.store.history().cursor() == h0 + 1);
+  CHECK(e->tracks.size() == 4);
+  for (const TrackId t : {f.lead, f.bass, f.reverb, f.master}) CHECK(trackGroove(f.doc(), t)->id == a);
+  CHECK(grooveUsers(f.doc(), a) == std::vector<TrackId>{f.lead, f.bass, f.reverb, f.master});
+  // A groove in use cannot be removed by the command; the op sends its tracks back to Inherit first.
+  CHECK_FALSE(f.store.dispatch(RemoveGroove{a}).ok());
+  must(f.store, ops::removeGroove(f.doc(), a));
+  CHECK(findGroove(f.doc(), a) == nullptr);
+  CHECK(findTrackPtr(f.doc(), f.lead)->groove == GrooveAssignment::inherit());
+  CHECK(trackGroove(f.doc(), f.lead)->id == f.doc().masterGroove);
+  // An unknown groove is refused.
+  CHECK_FALSE(ops::assignGroove(f.doc(), std::vector<TrackId>{f.lead}, GrooveAssignment::mainGroove(GrooveId{9999})).ok());
+  CHECK_FALSE(f.store.dispatch(SetTrackGroove{f.lead, GrooveAssignment::mainGroove(GrooveId{9999})}).ok());
+}
+
+TEST_CASE("GL.5 new groove, independent copy, enable") {
+  Fixture f;
+  // A copy of the Master (with a section) on Lead and Bass: a new named groove, enabled, assigned in one step.
+  const GrooveId m = f.doc().masterGroove;
+  must(f.store, ops::addGrooveSection(f.doc(), m, GrooveSection{{0, 2 * P}, beatOf(swing8())}));
+  CHECK_FALSE(masterGrooveOf(f.doc())->enabled);
+  const size_t h0 = f.store.history().cursor();
+  auto e = ops::newGroove(f.doc(), f.store.ids(), masterGrooveOf(f.doc()), std::vector<TrackId>{f.lead, f.bass}, "Paste Groove Copy");
+  must(f.store, e);
+  CHECK(f.store.history().cursor() == h0 + 1);
+  const GrooveId c = e->grooves.at(0);
+  const GrooveSlot& copy = *findGroove(f.doc(), c);
+  CHECK(copy.name == "Groove A");
+  CHECK(copy.enabled);
+  CHECK(copy.sections == masterGrooveOf(f.doc())->sections);
+  CHECK(trackGroove(f.doc(), f.lead)->id == c);
+  CHECK(trackGroove(f.doc(), f.bass)->id == c);
+  // Independent: editing the copy leaves the Master.
+  must(f.store, ops::deleteGrooveSection(f.doc(), c, 0));
+  CHECK(findGroove(f.doc(), c)->sections.empty());
+  CHECK(masterGrooveOf(f.doc())->sections.size() == 1);
+  // A copy of a named groove is named after it.
+  auto e2 = ops::newGroove(f.doc(), f.store.ids(), findGroove(f.doc(), c), {});
+  must(f.store, e2);
+  CHECK(findGroove(f.doc(), e2->grooves.at(0))->name == "Groove A Copy");
+  // Enable: one step, only what plays changes (Sequence); a rename is Meta.
+  must(f.store, ops::setGrooveEnabled(f.doc(), m, true));
+  CHECK(masterGrooveOf(f.doc())->enabled);
+  CHECK(f.store.lastChanges().has(kChangeSequence));
+  GrooveSlot renamed = *masterGrooveOf(f.doc());
+  renamed.name = "Song";
+  REQUIRE(f.store.dispatch(SetGroove{renamed}).ok());
+  CHECK(f.store.lastChanges().has(kChangeMeta));
+  CHECK_FALSE(f.store.lastChanges().has(kChangeSequence));
+}
+
+TEST_CASE("GR.2 / GL.5 addGrooveSection: snapped to whole periods, trimming in phase within the groove, delete") {
+  Fixture f;
+  const GrooveId g = added(f), h = added(f);
+  auto sections = [&]() -> const std::vector<GrooveSection>& { return findGroove(f.doc(), g)->sections; };
+  // Snapped: 3.4 periods → 3, 0.2 → 1.
+  must(f.store, ops::addGrooveSection(f.doc(), g, GrooveSection{{0, 34 * P / 10}, beatOf(swing8())}));
+  REQUIRE(sections().size() == 1);
+  CHECK(sections()[0].range == TickRange{0, 3 * P});
+  must(f.store, ops::addGrooveSection(f.doc(), g, GrooveSection{{10 * P, 10 * P + P / 5}, beatOf(swing8())}));
+  CHECK(rangesOf(f.doc(), g).back() == TickRange{10 * P, 11 * P});
+  // Another groove is untouched by an overlapping section.
+  must(f.store, ops::addGrooveSection(f.doc(), h, GrooveSection{{0, 8 * P}, beatOf(swing8())}));
+  CHECK(sections().size() == 2);
+  // A 2-beat groove over [P/2, 9P/2): [0, 3P) keeps nothing before P/2 (no whole cycle), [10P, 11P) is untouched.
+  Groove two = grooveSwing(grooveDivide(2 * P, 4), 0.25);
+  must(f.store, ops::addGrooveSection(f.doc(), g, GrooveSection{{P / 2, 9 * P / 2}, barOf(two), false}));
+  REQUIRE(sections().size() == 2);
+  CHECK(sections()[0].range == TickRange{P / 2, 9 * P / 2});
+  CHECK_FALSE(sections()[0].warpsAutomation);
+  CHECK(sections()[1].range == TickRange{10 * P, 11 * P});
+  // Split in phase: a 2-beat section [5P, 7P) over h's [0, 8P) keeps [0, 5P) and [7P, 8P).
+  must(f.store, ops::addGrooveSection(f.doc(), h, GrooveSection{{5 * P, 6 * P}, barOf(two)}));
+  CHECK(rangesOf(f.doc(), h) == std::vector<TickRange>{{0, 5 * P}, {5 * P, 7 * P}, {7 * P, 8 * P}});
+  // A cut cycle is dropped.
+  must(f.store, ops::addGrooveSection(f.doc(), h, GrooveSection{{5 * P / 2, 9 * P / 2}, barOf(two)}));
+  CHECK(rangesOf(f.doc(), h) == std::vector<TickRange>{{0, 2 * P}, {5 * P / 2, 9 * P / 2}, {5 * P, 7 * P}, {7 * P, 8 * P}});
+  // Errors: no layer, a negative start, no such groove.
+  CHECK_FALSE(ops::addGrooveSection(f.doc(), g, GrooveSection{{0, P}, GrooveLayers{}}).ok());
+  CHECK_FALSE(ops::addGrooveSection(f.doc(), g, GrooveSection{{-P, P}, beatOf(swing8())}).ok());
+  CHECK_FALSE(ops::addGrooveSection(f.doc(), GrooveId{9999}, GrooveSection{{0, P}, beatOf(swing8())}).ok());
+  // Delete.
+  must(f.store, ops::deleteGrooveSection(f.doc(), g, 10 * P));
+  CHECK(rangesOf(f.doc(), g) == std::vector<TickRange>{{P / 2, 9 * P / 2}});
+  CHECK_FALSE(ops::deleteGrooveSection(f.doc(), g, 10 * P).ok());
+  // The command refuses what the op would never make.
+  GrooveSlot bad = *findGroove(f.doc(), g);
+  bad.sections = {GrooveSection{{0, 3 * P / 2}, beatOf(swing8())}};  // not whole
+  CHECK_FALSE(f.store.dispatch(SetGroove{bad}).ok());
+  bad.sections = {GrooveSection{{0, 2 * P}, beatOf(swing8())}, GrooveSection{{P, 2 * P}, beatOf(swing8())}};  // overlap
+  CHECK_FALSE(f.store.dispatch(SetGroove{bad}).ok());
+  bad.id = GrooveId{9999};
+  bad.sections.clear();
+  CHECK_FALSE(f.store.dispatch(SetGroove{bad}).ok());  // unknown
+}
+
+TEST_CASE("GR.12 / GL.5 setGrooveSections: the same section in several grooves in one step; replacing removes the old ones") {
+  Fixture f;
+  const std::vector<GrooveId> both{added(f), added(f)};
+  const GrooveSection tmpl{{2 * P, 6 * P}, beatOf(swing8())};
   const size_t before = f.store.history().cursor();
-  must(f.store, ops::setGrooveSections(f.doc(), {}, 0, tmpl, both, "Groove Region"));
-  CHECK(f.store.history().cursor() == before + 1);  // one step for both tracks
-  CHECK(rangesOf(f.doc(), f.lead) == std::vector<TickRange>{{2 * P, 6 * P}});
-  CHECK(rangesOf(f.doc(), f.bass) == std::vector<TickRange>{{2 * P, 6 * P}});
-  // The same again: nothing to do.
-  auto again = ops::setGrooveSections(f.doc(), both, 2 * P, tmpl, both, "Groove Region");
+  must(f.store, ops::setGrooveSections(f.doc(), both, std::nullopt, tmpl, "Groove Section"));
+  CHECK(f.store.history().cursor() == before + 1);  // one step for both grooves
+  for (const GrooveId g : both) CHECK(rangesOf(f.doc(), g) == std::vector<TickRange>{{2 * P, 6 * P}});
+  auto again = ops::setGrooveSections(f.doc(), both, 2 * P, tmpl, "Groove Section");
   REQUIRE(again.ok());
   CHECK(again->empty());
-  // Replaced by a shorter two-beat section: the old [2P, 6P) goes entirely (no remainder kept after the new end).
-  GrooveRegion shorter{{2 * P, 4 * P}, barOf(grooveSwing(grooveDivide(2 * P, 4), 0.25)), TrackId{}, false};
-  must(f.store, ops::setGrooveSections(f.doc(), both, 2 * P, shorter, both, "Groove Period"));
-  for (const TrackId t : both) {
-    CHECK(rangesOf(f.doc(), t) == std::vector<TickRange>{{2 * P, 4 * P}});
-    for (const GrooveRegion& r : f.doc().timeline->grooveRegions) {
-      CHECK(grooveLayersPeriod(r.groove) == 2 * P);
-      CHECK_FALSE(r.warpsAutomation);
-    }
+  // Replaced by a shorter two-beat section: the old [2P, 6P) goes entirely.
+  const GrooveSection shorter{{2 * P, 4 * P}, barOf(grooveSwing(grooveDivide(2 * P, 4), 0.25)), false};
+  must(f.store, ops::setGrooveSections(f.doc(), both, 2 * P, shorter, "Groove Period"));
+  for (const GrooveId g : both) {
+    CHECK(rangesOf(f.doc(), g) == std::vector<TickRange>{{2 * P, 4 * P}});
+    CHECK_FALSE(findGroove(f.doc(), g)->sections[0].warpsAutomation);
   }
-  // Only the named tracks' sections at that start are removed; a refusal (an unknown track) changes nothing.
-  must(f.store, ops::setGrooveSections(f.doc(), std::vector<TrackId>{f.lead}, 2 * P, tmpl, std::vector<TrackId>{f.lead}, "Groove"));
-  CHECK(rangesOf(f.doc(), f.lead) == std::vector<TickRange>{{2 * P, 6 * P}});
-  CHECK(rangesOf(f.doc(), f.bass) == std::vector<TickRange>{{2 * P, 4 * P}});
-  CHECK_FALSE(ops::setGrooveSections(f.doc(), {}, 0, tmpl, std::vector<TrackId>{f.kick, TrackId{9999}}, "Groove").ok());
-  CHECK_FALSE(ops::setGrooveSections(f.doc(), {}, 0, tmpl, std::vector<TrackId>{TrackId{}}, "Groove").ok());
+  CHECK_FALSE(ops::setGrooveSections(f.doc(), std::vector<GrooveId>{GrooveId{9999}}, std::nullopt, tmpl, "Groove").ok());
 }
 
-TEST_CASE("GL.4 setGrooveLayer: one layer of the sections of several tracks in one step; re-snapped; a ÷1 layer goes off") {
+TEST_CASE("GL.4 / GL.5 setGrooveLayer: one layer of the section of several grooves in one step; re-snapped; a ÷1 layer goes off") {
   Fixture f;
-  const std::vector<TrackId> both{f.lead, f.bass};
+  const std::vector<GrooveId> both{added(f), added(f)};
   const Ticks bar = 4 * P;
-  must(f.store, ops::setGrooveSections(f.doc(), {}, 0, GrooveRegion{{0, 8 * P}, beatOf(swing8()), TrackId{}}, both, "Groove"));
-  auto sectionOf = [&](TrackId t) -> const GrooveRegion& {
-    for (const GrooveRegion& r : f.doc().timeline->grooveRegions)
-      if (r.target == t) return r;
-    FAIL("no section");
-    return f.doc().timeline->grooveRegions.front();
+  must(f.store, ops::setGrooveSections(f.doc(), both, std::nullopt, GrooveSection{{0, 8 * P}, beatOf(swing8())}, "Groove"));
+  auto sectionOf = [&](GrooveId g) -> const GrooveSection& {
+    REQUIRE_FALSE(findGroove(f.doc(), g)->sections.empty());
+    return findGroove(f.doc(), g)->sections.front();
   };
-  // The bar layer comes on (a 3L 5s over a bar) on both tracks in ONE step; the beat layer and the range are kept (8P is
-  // two whole bars).
+  // The bar layer comes on (a 3L 5s over a bar) in both in ONE step; the beat layer and the range are kept.
   const Groove mos = grooveSetMos(grooveDivide(bar, 8), 3, 5);
   const size_t h0 = f.store.history().cursor();
-  must(f.store, ops::setGrooveLayer(f.doc(), both, sectionOf(f.lead), GrooveLayer::Bar, mos, "Groove MOS"));
+  must(f.store, ops::setGrooveLayer(f.doc(), both, sectionOf(both[0]), GrooveLayer::Bar, mos, "Groove MOS"));
   CHECK(f.store.history().cursor() == h0 + 1);
-  for (const TrackId t : both) {
-    const GrooveRegion& r = sectionOf(t);
-    CHECK(r.groove.bar == normalizeGroove(mos));
-    CHECK(r.groove.beat == normalizeGroove(swing8()));
-    CHECK(r.range == TickRange{0, 8 * P});
+  for (const GrooveId g : both) {
+    CHECK(sectionOf(g).groove.bar == normalizeGroove(mos));
+    CHECK(sectionOf(g).groove.beat == normalizeGroove(swing8()));
+    CHECK(sectionOf(g).range == TickRange{0, 8 * P});
   }
-  // The same again: an empty edit.
-  auto same = ops::setGrooveLayer(f.doc(), both, sectionOf(f.lead), GrooveLayer::Bar, mos, "Groove MOS");
+  auto same = ops::setGrooveLayer(f.doc(), both, sectionOf(both[0]), GrooveLayer::Bar, mos, "Groove MOS");
   REQUIRE(same.ok());
   CHECK(same->empty());
-  // A new period re-snaps the range to whole section periods, one rule: 8P over a 4-bar (16P) layer → one cycle.
-  must(f.store, ops::setGrooveLayer(f.doc(), both, sectionOf(f.lead), GrooveLayer::Bar, grooveSetPeriod(mos, 4 * bar), "Groove Period"));
-  CHECK(sectionOf(f.lead).range == TickRange{0, 4 * bar});
-  CHECK(sectionOf(f.bass).range == TickRange{0, 4 * bar});
+  // A new period re-snaps the range to whole section periods: 8P over a 4-bar (16P) layer → one cycle.
+  must(f.store, ops::setGrooveLayer(f.doc(), both, sectionOf(both[0]), GrooveLayer::Bar, grooveSetPeriod(mos, 4 * bar), "Groove Period"));
+  for (const GrooveId g : both) CHECK(sectionOf(g).range == TickRange{0, 4 * bar});
   // One division turns that layer off (the other stays); with no layer left the sections go.
-  must(f.store, ops::setGrooveLayer(f.doc(), both, sectionOf(f.lead), GrooveLayer::Bar, grooveDivide(bar, 1), "Groove"));
-  CHECK(sectionOf(f.lead).groove.bar.period == 0);
-  CHECK(sectionOf(f.lead).groove.beat == normalizeGroove(swing8()));
-  must(f.store, ops::setGrooveLayer(f.doc(), both, sectionOf(f.lead), GrooveLayer::Beat, Groove{}, "Groove"));
-  CHECK(rangesOf(f.doc(), f.lead).empty());
-  CHECK(rangesOf(f.doc(), f.bass).empty());
-  // A draft (not in the document): stored on every target from its start; turning its only layer off stores nothing.
-  const GrooveRegion draft{{2 * P, 5 * P}, GrooveLayers{}, TrackId{}};
+  must(f.store, ops::setGrooveLayer(f.doc(), both, sectionOf(both[0]), GrooveLayer::Bar, grooveDivide(bar, 1), "Groove"));
+  CHECK(sectionOf(both[0]).groove.bar.period == 0);
+  CHECK(sectionOf(both[0]).groove.beat == normalizeGroove(swing8()));
+  must(f.store, ops::setGrooveLayer(f.doc(), both, sectionOf(both[0]), GrooveLayer::Beat, Groove{}, "Groove"));
+  for (const GrooveId g : both) CHECK(rangesOf(f.doc(), g).empty());
+  // A draft (not in the document): stored in every groove from its start; turning its only layer off stores nothing.
+  const GrooveSection draft{{2 * P, 5 * P}, GrooveLayers{}};
   must(f.store, ops::setGrooveLayer(f.doc(), both, draft, GrooveLayer::Beat, swing8(), "Groove"));
-  CHECK(rangesOf(f.doc(), f.lead) == std::vector<TickRange>{{2 * P, 5 * P}});
-  CHECK(rangesOf(f.doc(), f.bass) == std::vector<TickRange>{{2 * P, 5 * P}});
-  auto none = ops::setGrooveLayer(f.doc(), both, GrooveRegion{{12 * P, 14 * P}, GrooveLayers{}, TrackId{}}, GrooveLayer::Beat, Groove{}, "Groove");
+  for (const GrooveId g : both) CHECK(rangesOf(f.doc(), g) == std::vector<TickRange>{{2 * P, 5 * P}});
+  auto none = ops::setGrooveLayer(f.doc(), both, GrooveSection{{12 * P, 14 * P}, GrooveLayers{}}, GrooveLayer::Beat, Groove{}, "Groove");
   REQUIRE(none.ok());
   CHECK(none->empty());
 }
 
-TEST_CASE("GR.2 removing a track or group drops its groove sections (one undo step)") {
+TEST_CASE("GL.5 removing a track keeps the grooves; a removed group's members go with it") {
   Fixture f;
-  REQUIRE(f.store.dispatch(SetGrooveRegions{{GrooveRegion{{0, P}, beatOf(swing8()), f.kick},
-                                             GrooveRegion{{0, P}, beatOf(swing8()), f.drums},
-                                             GrooveRegion{{0, P}, beatOf(swing8()), f.lead},
-                                             GrooveRegion{{0, P}, beatOf(swing8()), f.bass}}}).ok());
+  const GrooveId g = added(f);
+  must(f.store, ops::assignGroove(f.doc(), std::vector<TrackId>{f.drums, f.lead}, GrooveAssignment::mainGroove(g)));
   must(f.store, ops::deleteTracks(f.doc(), std::vector<TrackId>{f.drums}));  // takes Kick with it
-  const std::vector<GrooveRegion>& r = f.doc().timeline->grooveRegions;
-  REQUIRE(r.size() == 2);
-  CHECK(r[0].target == f.lead);  // sorted by (track, start)
-  CHECK(r[1].target == f.bass);
-  CHECK(f.store.lastChanges().has(kChangeSequence));
-  REQUIRE(f.store.undo());
-  CHECK(f.doc().timeline->grooveRegions.size() == 4);
+  CHECK(findGroove(f.doc(), g) != nullptr);
+  CHECK(grooveUsers(f.doc(), g) == std::vector<TrackId>{f.lead});
 }
 
-TEST_CASE("GR.2 files: groove sections round-trip; bad ones are refused") {
+TEST_CASE("GR.2 / GL.5 files: grooves and assignments round-trip; bad ones are refused; a file without grooves gets the Master") {
   Fixture f;
   Groove g = swing8();
   g.amount = 0.5f;
   // GM.1: every field of the generator form — a MOS with a rotation, a hardness, swing and a hand offset.
   const Groove m = grooveSetNode(grooveSwing(grooveSetRotation(grooveSetHardness(grooveSetMos(grooveDivide(4 * P, 8), 3, 5), 0.5), 2), 0.25), 3, 2 * P + 777);
   REQUIRE(m.offsets.size() == 7);
-  REQUIRE(f.store.dispatch(SetGrooveRegions{{GrooveRegion{{2 * P, 4 * P}, beatOf(swing8()), f.kick, false},
-                                             GrooveRegion{{0, P}, beatOf(g), f.bass},
-                                             GrooveRegion{{4 * P, 12 * P}, GrooveLayers{m, g}, f.bass}}}).ok());  // GL.1: both layers
+  const GrooveId a = added(f);
+  GrooveSlot slot = *findGroove(f.doc(), a);
+  slot.sections = {GrooveSection{{0, P}, beatOf(g)}, GrooveSection{{2 * P, 4 * P}, beatOf(swing8()), false},
+                   GrooveSection{{4 * P, 12 * P}, GrooveLayers{m, g}}};  // GL.1: both layers
+  REQUIRE(f.store.dispatch(SetGroove{slot}).ok());
+  must(f.store, ops::assignGroove(f.doc(), std::vector<TrackId>{f.kick}, GrooveAssignment::mainGroove(a)));
+  must(f.store, ops::assignGroove(f.doc(), std::vector<TrackId>{f.bass}, GrooveAssignment::off()));
+  must(f.store, ops::setGrooveEnabled(f.doc(), f.doc().masterGroove, true));
   auto text = serializeProject(f.doc());
   REQUIRE(text.ok());
   auto back = parseProject(*text);
   REQUIRE_MESSAGE(back.ok(), (back.ok() ? std::string() : back.error().message));
   CHECK(*back->project == f.doc());
-  CHECK(back->project->timeline->grooveRegions == f.doc().timeline->grooveRegions);
   CHECK(serializeProject(*back->project).value() == *text);
-  // An unknown target, no target (GR.12: a section always names its track), an unnormalised groove: load errors.
   auto bad = [&](const std::string& from, const std::string& to) {
     std::string t = *text;
     const size_t at = t.find(from);
@@ -211,33 +282,27 @@ TEST_CASE("GR.2 files: groove sections round-trip; bad ones are refused") {
     t.replace(at, from.size(), to);
     CHECK_FALSE(parseProject(t).ok());
   };
-  const std::string target = "\"target\": " + std::to_string(f.kick.value);
-  bad(target, "\"target\": 9999");
+  bad("\"main\": " + std::to_string(a.value), "\"main\": 9999");       // an unknown groove
+  bad("\"id\": " + std::to_string(kMasterGrooveId.value), "\"id\": " + std::to_string(kMasterGrooveId.value + 1));  // no Master
+  bad("\"groove\": \"off\"", "\"groove\": \"none\"");
   bad("\"divisions\": 2", "\"divisions\": 0");
-  bad("\"nL\": 3", "\"nL\": 4");                    // a MOS that does not add up to the divisions
+  bad("\"nL\": 3", "\"nL\": 4");  // a MOS that does not add up to the divisions
   bad("\"rotation\": 2", "\"rotation\": 8");
   bad("\"hardness\": 0.5", "\"hardness\": 1.5");
   bad("\"swing\": 0.25", "\"swing\": -2");
   bad("\"divisions\": 2", "\"divisions\": 2, \"nodes\": []");  // GM.1: nodes are derived, not stored
+  bad("\"end\": " + std::to_string(4 * P), "\"end\": " + std::to_string(4 * P + 1));  // not whole periods
+  // A new project's grooves (the Master alone, as made) are not written; a file without them gets that Master.
   {
-    std::string t = *text;
-    const size_t at = t.find(target);
-    REQUIRE(at != std::string::npos);
-    size_t end = at + target.size();
-    REQUIRE(t[end] == ',');  // (another key follows: the JSON stays well-formed without this one)
-    ++end;
-    t.erase(at, end - at);
-    auto r = parseProject(t);
-    REQUIRE_FALSE(r.ok());
-    CHECK(r.error().message.find("target") != std::string::npos);
-  }
-  // A clip has no groove of its own any more: the key is not part of the format.
-  {
-    std::string t = *text;
-    const std::string notes = "\"notes\":";
-    const size_t at = t.find(notes);
-    REQUIRE(at != std::string::npos);
-    t.insert(at, "\"groove\": {\"period\": " + std::to_string(P) + ", \"divisions\": 2}, ");
-    CHECK_FALSE(parseProject(t).ok());
+    Fixture plain;
+    auto s = serializeProject(plain.doc());
+    REQUIRE(s.ok());
+    CHECK(s->find("\"grooves\"") == std::string::npos);
+    auto r = parseProject(*s);
+    REQUIRE_MESSAGE(r.ok(), (r.ok() ? std::string() : r.error().message));
+    const GrooveSlot* ms = masterGrooveOf(*r->project);
+    REQUIRE(ms != nullptr);
+    CHECK(*ms == defaultMasterGroove());
+    CHECK(*r->project == plain.doc());
   }
 }

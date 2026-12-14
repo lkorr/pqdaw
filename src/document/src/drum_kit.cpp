@@ -250,12 +250,12 @@ std::shared_ptr<const engine::DrumSeqImage> drumSeqImage(const Project& p, Track
     im->kit.tomKey[i] = static_cast<int16_t>(toms[i]);
     im->kit.toms = static_cast<uint8_t>(i + 1);
   }
-  // ---- the groove sections (sorted by start: Timeline::grooveRegions is by (target, start)) ----
-  if (p.timeline)
-    for (const GrooveRegion& r : p.timeline->grooveRegions) {
+  // ---- the groove sections (GL.5: the groove the track uses, when it plays; sorted by start) ----
+  if (const GrooveSlot* gs = trackGroove(p, track); gs != nullptr && gs->enabled)
+    for (const GrooveSection& r : gs->sections) {
       // GL.1: the steps are one layer's (grooveFigureLayer: the bar layer when it shapes the bar, else the beat layer)
       const Groove& g = grooveFigureLayer(r.groove);
-      if (r.target != track || g.period < 2 || r.range.end <= r.range.start) continue;
+      if (g.period < 2 || r.range.end <= r.range.start) continue;
       const GrooveFigure f = grooveFigure(g, g.period);
       if (f.n < 1 || f.n > engine::kDrumMaxSteps) continue;
       engine::DrumSeqSection s;

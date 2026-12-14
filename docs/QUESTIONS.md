@@ -4973,6 +4973,9 @@ with the Song / group targets.)
    a straight section plays nothing but still tints the row, shows a bracket and cuts neighbours; the lane keeps the
    period and divisions as its draft.
 Reversible: all three are view rules over the same `ops::setGrooveSections`.
+**Superseded by BR14 D2 (GL.5, 2026-12-14):** grooves are named project grooves like tunings (the Master, Inherit
+through the parent group, Main, Off); a track has no private groove, and a selected group's members follow it by
+inheritance. Points 1 and 3 still hold for the groove the track uses; point 2 is moot.
 
 ## Q?-GR.13-a · Audio under a groove: which points are anchors, and how a Warp Off clip ends
 Context: GR.13 — a groove moves only points the audio already has (clip edges, warp markers); Off keeps its content.

@@ -393,8 +393,10 @@ Vec2 ArrangementView::grooveRowNodePos(doc::TrackId track, Ticks cycleStart, int
 }
 Rect ArrangementView::grooveChipRect() const { return ruler_->grooveChipRect(); }
 Rect ArrangementView::grooveBracketRect(doc::TrackId target, Ticks start) const {
-  for (const doc::GrooveRegion& r : shown()->timeline->grooveRegions)
-    if (r.target == target && r.range.start == start) return groove_->inRuler(r) ? ruler_->grooveBracketRect(r) : Rect{};
+  const doc::GrooveSlot* g = doc::trackGroove(*shown(), target);  // GL.5: the groove the track uses
+  if (g == nullptr) return {};
+  for (const doc::GrooveSection& r : g->sections)
+    if (r.range.start == start) return groove_->inRuler(g->id, r) ? ruler_->grooveBracketRect(r) : Rect{};
   return {};
 }
 Vec2 ArrangementView::grooveNodePos(Ticks cycleStart, int node) const {

@@ -1,8 +1,11 @@
 #pragma once
 
-// GR.8 / GR.12 / GR.14 (docs/plans/GR.md "Round 3", "GR.14"): the arrangement's groove UI. Every track has ONE groove
-// lane, straight by default; a doc::GrooveRegion is a SECTION of one track's lane (a groove warping song ticks over a
-// range). Grooves look and edit like automation:
+// GR.8 / GR.12 / GR.14 / GL.5 (docs/plans/GR.md "Round 3", "GR.14"; BR14.md "GL.5"): the arrangement's groove UI.
+// GL.5: grooves are the project's NAMED grooves (doc::GrooveSlot); every track uses one (Inherit → its group → the
+// Master, which starts disabled; Main; Off), and a doc::GrooveSection is a section of a groove (warping song ticks over
+// a range on every track that uses it). Everything below that says "a track's section" means a section of the groove
+// the track uses; the strip's SET is a set of GROOVES (several selected tracks may share one). Grooves look and edit
+// like automation:
 //
 //   GROOVE MODE (G, View > Groove Mode; GrooveStrip::mode, exclusive with automation mode): every track row overlays
 //   its groove over its clips (GrooveOverlay): per cycle of each section the faint identity diagonal, the warped
@@ -12,7 +15,7 @@
 //
 //   THE STRIP (GrooveStrip + GrooveLane + GrooveHeader), ALWAYS UNDER THE RULER: the detailed editor of a SET of
 //   sections sharing one start, keyed by (track, range.start) for each of its targets: every edit writes the same
-//   groove / range / automation to all of them (ONE SetGrooveRegions, ops::setGrooveLayer), so they stay identical
+//   groove / range / automation to all of them (ONE step, ops::setGrooveLayer), so they stay identical
 //   while open. While it is open its target rows and headers are highlighted (an accent edge bar + a light wash) and
 //   every other row is dimmed (TrackStack / BottomTracks paintOver). There is no "track set" in the model: closed,
 //   they are ordinary independent per-track sections. A section of the set that leaves the document (undo) leaves the
@@ -30,7 +33,7 @@
 // A press on a row section picks its set: the strip's own set when the section is in it, else the section and the
 // EQUAL sections (same range and groove) of the other selected tracks when its track is selected, else it alone. A
 // node drag on a row is the strip's gesture on that set (the strip is shown when the drag ends, so the rows do not
-// move under the pointer). A node drag or a header value drag is one undo step (a store gesture: one SetGrooveRegions
+// move under the pointer). A node drag or a header value drag is one undo step (a store gesture: one SetGroove per groove
 // per frame at most, each replacing the gesture's previous step); Esc cancels a drag, then closes the strip; leaving
 // groove mode closes the strip; closing the strip leaves groove mode on. Sections are also brackets in the ruler (the
 // selected tracks'; a click opens that ONE section) and a thin tint over their track's row. UI thread only.
@@ -68,7 +71,12 @@
 
 namespace pq::views {
 class ArrangementView;
+class ViewContext;
 struct ArrangementRow;
+}
+
+namespace pq::views::groove {
+class GrooveChip;
 }
 
 namespace pq::views::arrangement {
@@ -92,37 +100,44 @@ public:
   // ---- the regions edited ----
   // Shown under the ruler.
   bool open() const noexcept { return open_; }
-  // The set's target tracks and their shared start; target() is the first (the set's template).
-  std::span<const doc::TrackId> targets() const noexcept { return targets_; }
-  doc::TrackId target() const noexcept { return targets_.empty() ? doc::TrackId{} : targets_.front(); }
+  // The set's target GROOVES and their shared start; target() is the first (the set's template).
+  std::span<const doc::GrooveId> targets() const noexcept { return targets_; }
+  doc::GrooveId target() const noexcept { return targets_.empty() ? doc::GrooveId{} : targets_.front(); }
+  bool isTargetGroove(doc::GrooveId g) const noexcept;
+  // Track `t` uses one of the set's grooves (its row is a target row).
   bool isTarget(doc::TrackId t) const noexcept;
   Ticks start() const noexcept { return start_; }
   // The set is a draft: nothing of it is stored yet (see the top).
   bool draft() const noexcept { return draft_.has_value(); }
   // The section shown: the draft, else the first region of the set in the current document (null: no set, or gone).
-  const doc::GrooveRegion* region() const noexcept;
-  // `r` is a stored section of the set.
-  bool isOpen(const doc::GrooveRegion& r) const noexcept;
-  // Opens the strip on one existing region (false: none there).
-  bool openOn(doc::TrackId target, Ticks start);
-  // Opens it on the regions of `targets` starting at `start` (those that exist; false: none does).
-  bool openOnSet(std::vector<doc::TrackId> targets, Ticks start);
+  const doc::GrooveSection* region() const noexcept;
+  // Section `r` of groove `g` is a stored section of the set.
+  bool isOpen(doc::GrooveId g, const doc::GrooveSection& r) const noexcept;
+  // Opens the strip on one existing section (false: none there).
+  bool openOn(doc::GrooveId target, Ticks start);
+  // Opens it on the sections of `targets` starting at `start` (those that exist; false: none does).
+  bool openOnSet(std::vector<doc::GrooveId> targets, Ticks start);
   // As openOnSet, but a closed strip only takes the set (a row's node drag: show() when it ends).
-  bool adopt(std::vector<doc::TrackId> targets, Ticks start);
+  bool adopt(std::vector<doc::GrooveId> targets, Ticks start);
   void show();
   // The set a press on `track`'s section starting at `start` edits (see the top; `selected`: selectionTargets() before
-  // the press).
-  std::vector<doc::TrackId> setFor(doc::TrackId track, Ticks start, std::span<const doc::TrackId> selected) const;
+  // the press): the groove `track` uses, and the grooves of the other selected tracks with an EQUAL section there.
+  std::vector<doc::GrooveId> setFor(doc::TrackId track, Ticks start, std::span<const doc::TrackId> selected) const;
   // The time selection: the strip on selectionTargets() x the range (their equal sections when every target already
   // has the same one exactly there, else a draft: see the top) and groove mode on. False (the reason in the status
   // line) without a non-empty time selection or without a track in the selection.
   bool openFromSelection();
   void close();
-  // New sections' targets: the selected tracks (in selection order), a group followed by every track inside it.
-  // Empty: no track is selected.
+  // The selected tracks (in selection order), a group followed by every track inside it. Empty: no track is selected.
   std::vector<doc::TrackId> selectionTargets() const;
-  // What the strip edits, for its title: the track's name or "N tracks".
+  // GL.5: the grooves those tracks use (in that order, once each; an Off track has none).
+  std::vector<doc::GrooveId> selectionGrooves() const;
+  // What the strip edits, for its title: the groove's name and how many tracks use it ("Master · 6 tracks"), or
+  // "N grooves".
   std::string targetLabel() const;
+  // GL.5: the track the header's groove chip shows: a selected track that plays the set's groove, else one that does.
+  doc::TrackId chipTrack() const;
+  ViewContext& viewContext() const noexcept;
   // The rows are dimmed / highlighted (open), and whether row `i` of `rows` is not one of the targets.
   bool dimming() const noexcept;
   bool dimsRow(std::span<const ArrangementRow> rows, size_t i) const noexcept;
@@ -131,8 +146,8 @@ public:
   // From the signature at `at` (the region's start).
   Ticks periodTicks(Period p, Ticks at) const noexcept;
   std::optional<Period> periodChoice() const;  // the shown layer's span, if one of the choices (the beat layer: Beat)
-  // GL.1 / GL.4: the layer edited — the first target's (ViewContext::grooveLayer; see the top). Switching sets it on
-  // every target, ends a running gesture (stored) and repaints the rows.
+  // GL.1 / GL.4: the layer edited — the first target groove's (ViewContext::grooveLayer; see the top). Switching sets it
+  // on every target, ends a running gesture (stored) and repaints the rows.
   doc::GrooveLayer layer() const;
   void setLayer(doc::GrooveLayer l);
   // The section's layers as shown: the region's, the gesture's proposal in the edited layer (default: none open).
@@ -141,8 +156,8 @@ public:
   const doc::Groove& shown() const;
   // Layer `which` of `l` (a section starting at `at`), or its default when it is off, in `scratch`.
   const doc::Groove& layerShown(const doc::GrooveLayers& l, Ticks at, doc::Groove& scratch, doc::GrooveLayer which) const;
-  // GL.4: the layer `track` edits in a section with layers `l` (ViewContext::grooveLayer).
-  doc::GrooveLayer layerOf(doc::TrackId track, const doc::GrooveLayers& l) const;
+  // GL.4: the layer groove `g` edits in a section with layers `l` (ViewContext::grooveLayer).
+  doc::GrooveLayer layerOf(doc::GrooveId g, const doc::GrooveLayers& l) const;
   // The header's text for the shown layer: its figure over its span ("3L 5s over 1 bar", "4 steps over 1 beat").
   std::string spanLabel() const;
   int64_t divisions() const;  // nodes + 1 of the shown groove
@@ -170,7 +185,7 @@ public:
   bool deleteRegion();            // every region of the set, and closes
 
   // ---- a groove gesture (a node drag, a header value drag): RollState's pattern ----
-  // begin; any number of previews (the document follows once per frame at most: one SetGrooveRegions
+  // begin; any number of previews (the document follows once per frame at most: one SetGroove per groove
   // dispatchReplacing'd inside one store gesture); end(true) = ONE undo step, end(false) restores the document.
   void beginGesture(std::string label);
   void preview(const doc::Groove& g);
@@ -192,17 +207,17 @@ public:
   void syncEditor(float uiScale);
 
   // Whether the ruler draws section `r` as a bracket: the selected tracks', the open one.
-  bool inRuler(const doc::GrooveRegion& r) const;
+  bool inRuler(doc::GrooveId g, const doc::GrooveSection& r) const;
   // A document change: the strip closes when its region is gone; the header and lane repaint.
   void afterDocumentChange();
   // The header's chips and the lane again.
   void refresh();
 
 private:
-  const doc::GrooveRegion* find(doc::TrackId target, Ticks start) const noexcept;
+  const doc::GrooveSection* find(doc::GrooveId target, Ticks start) const noexcept;
   // The default of an off layer at `at` (groove_layer.h layerDefault over the arrangement grid at its zoom).
   doc::Groove layerDefault(doc::GrooveLayer l, Ticks at) const;
-  // The edited layer of every region of the set set to `g` (doc::ops::setGrooveLayer: one SetGrooveRegions).
+  // The edited layer of every region of the set set to `g` (doc::ops::setGrooveLayer: one step).
   doc::ops::EditResult layerEdit(const doc::Groove& g, std::string label) const;
   // `e` dispatched as one undo step (a draft is then stored).
   bool commit(const doc::ops::EditResult& e, std::string_view what);
@@ -221,11 +236,11 @@ private:
   mutable doc::Groove virtual_;                      // shown(): an off layer's default
   mutable doc::GrooveLayers layersScratch_;          // shownLayers() during a gesture
   mutable std::vector<Composed> composedCache_;
-  std::optional<doc::GrooveRegion> draft_;  // the set is not stored yet (its target is unused)
-  std::vector<doc::TrackId> targets_;
+  std::optional<doc::GrooveSection> draft_;  // the set is not stored yet
+  std::vector<doc::GrooveId> targets_;
   Ticks start_ = 0;
   struct Gesture : groove::LayerGesture {
-    std::optional<doc::GrooveRegion> draft;  // the draft at its begin (a cancel puts it back)
+    std::optional<doc::GrooveSection> draft;  // the draft at its begin (a cancel puts it back)
   };
   std::optional<Gesture> gesture_;
 };
@@ -259,6 +274,7 @@ public:
 
 private:
   GrooveStrip& s_;
+  groove::GrooveChip* chip_ = nullptr;  // GL.5: the selected tracks' groove chip
   ui::Label* target_ = nullptr;  // what the strip edits
   ui::Toggle* barLayer_ = nullptr;   // GL.1: the layer switch
   ui::Toggle* beatLayer_ = nullptr;
@@ -326,6 +342,7 @@ private:
     // GL.4: the edited layer's nodes are drawn and dragged: where the other layer warps nothing (they lie on the main
     // curve), and on the strip's set while it is open or dragged.
     bool nodes = true;
+    bool live = true;  // GL.5: the groove is enabled (a disabled one plays straight: drawn faint)
   };
   // The edited layer of a section as drawn and dragged (the strip's shown groove for its set), in shown_.
   const doc::Groove& grooveOf(const Section& s) const;
@@ -340,8 +357,8 @@ private:
     bool valid() const noexcept { return hit.valid(); }
   };
   NodeHit nodeAt(int32_t row, ui::Vec2 p) const;
-  // The stored section of `track` holding `tick` (null: straight there).
-  const doc::GrooveRegion* sectionAt(doc::TrackId track, Ticks tick) const;
+  // The stored section of the groove `track` uses holding `tick` (null: straight there).
+  const doc::GrooveSection* sectionAt(doc::TrackId track, Ticks tick) const;
   void damageRow(int32_t row);
   void setHover(const Hover& h);
 

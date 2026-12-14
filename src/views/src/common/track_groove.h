@@ -2,7 +2,7 @@
 
 // GL.2 (docs/plans/BR13.md "GL.2"): ONE track's groove as the circuit's groove block edits it — the section it shows,
 // the layer it edits, its edits. The same document regions and the same op the arrangement's groove strip writes
-// (Timeline::grooveRegions, doc::ops::setGrooveLayer), so the block and the strip are two views of one groove: an
+// (GL.5: the groove the track uses, doc::ops::setGrooveLayer), so the block and the strip are two views of one groove: an
 // edit in either shows in the other at once.
 //
 //   section  the track's section holding the playhead (stopped: where play resumes) when the block is made, else its
@@ -14,7 +14,7 @@
 //   create   a track without a section: one over the arrangement loop while it is on, else over the whole song (bar 1 to
 //            the last clip's end rounded up to a bar, at least 4 bars), its edited layer at its default.
 //   edits    one undo step each, all through doc::ops::setGrooveLayer; a gesture (a value drag, a ring drag through
-//            the modes) is one undo step of SetGrooveRegions replaced on every preview, Cancel puts the document back.
+//            the modes) is one undo step of SetGroove replaced on every preview, Cancel puts the document back.
 //
 // Implements groove::ControlsHost (the shared header controls). UI thread only.
 
@@ -39,8 +39,11 @@ public:
   TrackGroove(ViewContext& ctx, doc::TrackId track);
 
   doc::TrackId track() const noexcept { return track_; }
-  // The section shown (null: the track has none).
-  const doc::GrooveRegion* section() const;
+  // GL.5: the groove the track uses (null: Off) — shared with every track using it — and the section shown (null:
+  // the groove has none).
+  const doc::GrooveSlot* groove() const;
+  doc::GrooveId grooveId() const;
+  const doc::GrooveSection* section() const;
   // The edited layer (the track's: ViewContext::grooveLayer) and a switch of it (a running gesture is stored first).
   doc::GrooveLayer layer() const;
   void setLayer(doc::GrooveLayer l);

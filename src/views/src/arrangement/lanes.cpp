@@ -1329,14 +1329,16 @@ void LaneCanvas::paint(PaintContext& ctx) {
       if (!it->group)
         paintRecording(lp, *it, static_cast<float>(r.y + it->y) + 1.0f, static_cast<float>(r.y + it->y + it->h) - 2.0f);
 
-  // GR.8: a groove region on a track (or group) tints its row over the region's range: a faint wash and a thin line
-  // along the top in the accent colour (the track's own would vanish on its clips). A handful of regions: a scan.
-  for (const doc::GrooveRegion& g : view_.shown()->timeline->grooveRegions) {
-    const float x0 = std::max(cx0, std::floor(lp.X(static_cast<double>(g.range.start))));
-    const float x1 = std::min(cx1, std::floor(lp.X(static_cast<double>(g.range.end))));
-    if (x1 <= x0) continue;
-    for (auto it = first; it != last; ++it) {
-      if (it->id != g.target) continue;
+  // GR.8 / GL.5: a section of the groove a track plays (enabled) tints its row over the section's range: a faint wash
+  // and a thin line along the top in the accent colour (the track's own would vanish on its clips). Per visible row its
+  // groove (one lookup) and its sections (a handful).
+  for (auto it = first; it != last; ++it) {
+    const doc::GrooveSlot* g = doc::trackGroove(*view_.shown(), it->id);
+    if (g == nullptr || !g->enabled) continue;
+    for (const doc::GrooveSection& s : g->sections) {
+      const float x0 = std::max(cx0, std::floor(lp.X(static_cast<double>(s.range.start))));
+      const float x1 = std::min(cx1, std::floor(lp.X(static_cast<double>(s.range.end))));
+      if (x1 <= x0) continue;
       const Rgba col = th.accent.primary;
       const float y0 = static_cast<float>(r.y + it->y), y1 = static_cast<float>(r.y + it->y + it->h - 1);
       dl.addRectFilled({x0, y0, x1, y1}, withAlpha(col, 22));

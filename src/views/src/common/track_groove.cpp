@@ -13,22 +13,30 @@
 namespace pq::views::groove {
 
 TrackGroove::TrackGroove(ViewContext& ctx, doc::TrackId track) : ctx_(ctx), track_(track) {
-  // The edited layer: the one the section has when the track's is off there.
-  if (const doc::GrooveRegion* r = section()) ctx_.followGrooveLayer(track_, r->groove);
+  // The edited layer: the one the section has when the groove's is off there.
+  if (const doc::GrooveSection* r = section()) ctx_.followGrooveLayer(grooveId(), r->groove);
 }
 
-const doc::GrooveRegion* TrackGroove::section() const {
+const doc::GrooveSlot* TrackGroove::groove() const {
   const doc::Snapshot& p = ctx_.doc();
-  if (!p) return nullptr;
-  const std::vector<doc::GrooveRegion>& regs = p->timeline->grooveRegions;
+  return p ? doc::trackGroove(*p, track_) : nullptr;
+}
+
+doc::GrooveId TrackGroove::grooveId() const {
+  const doc::GrooveSlot* g = groove();
+  return g != nullptr ? g->id : doc::GrooveId{};
+}
+
+const doc::GrooveSection* TrackGroove::section() const {
+  const doc::GrooveSlot* g = groove();
+  if (g == nullptr) return nullptr;
   if (start_)
-    for (const doc::GrooveRegion& r : regs)
-      if (r.target == track_ && r.range.start == *start_) return &r;
-  // Not (or no longer) there: the section under the playhead, else the track's first.
+    for (const doc::GrooveSection& r : g->sections)
+      if (r.range.start == *start_) return &r;
+  // Not (or no longer) there: the section under the playhead, else the groove's first.
   const Ticks at = ctx_.transport().playhead().tick;
-  const doc::GrooveRegion* first = nullptr;
-  for (const doc::GrooveRegion& r : regs) {
-    if (r.target != track_) continue;
+  const doc::GrooveSection* first = nullptr;
+  for (const doc::GrooveSection& r : g->sections) {
     if (first == nullptr) first = &r;
     if (at >= r.range.start && at < r.range.end) {
       first = &r;
@@ -40,14 +48,14 @@ const doc::GrooveRegion* TrackGroove::section() const {
 }
 
 doc::GrooveLayer TrackGroove::layer() const {
-  const doc::GrooveRegion* r = section();
-  return ctx_.grooveLayer(track_, r != nullptr ? &r->groove : nullptr);
+  const doc::GrooveSection* r = section();
+  return ctx_.grooveLayer(grooveId(), r != nullptr ? &r->groove : nullptr);
 }
 
 void TrackGroove::setLayer(doc::GrooveLayer l) {
   if (l == layer()) return;
   if (gesture_) grooveEnd(true);
-  ctx_.setGrooveLayer(track_, l);
+  ctx_.setGrooveLayer(grooveId(), l);
 }
 
 doc::Groove TrackGroove::layerDefault(doc::GrooveLayer l, Ticks at) const {
@@ -58,7 +66,7 @@ doc::Groove TrackGroove::layerDefault(doc::GrooveLayer l, Ticks at) const {
 }
 
 doc::GrooveLayers TrackGroove::shownLayers() const {
-  const doc::GrooveRegion* r = section();
+  const doc::GrooveSection* r = section();
   doc::GrooveLayers l = r != nullptr ? r->groove : doc::GrooveLayers{};
   if (gesture_ && gesture_->shown) doc::grooveLayer(l, layer()) = *gesture_->shown;
   return l;
@@ -66,7 +74,7 @@ doc::GrooveLayers TrackGroove::shownLayers() const {
 
 doc::Groove TrackGroove::shownLayer() const {
   if (gesture_ && gesture_->shown) return *gesture_->shown;
-  const doc::GrooveRegion* r = section();
+  const doc::GrooveSection* r = section();
   if (r != nullptr)
     if (const doc::Groove& g = doc::grooveLayer(r->groove, layer()); g.period >= 2) return g;
   return layerDefault(layer(), r != nullptr ? r->range.start : 0);
@@ -88,20 +96,15 @@ TickRange TrackGroove::createRange() const {
 
 bool TrackGroove::create() {
   if (section() != nullptr) return false;
-  doc::GrooveRegion r;
+  const doc::GrooveSlot* g = groove();
+  if (g == nullptr) {
+    ctx_.setStatus("Groove: this track's groove is Off (pick one with the groove chip)");
+    return false;
+  }
+  doc::GrooveSection r;
   r.range = createRange();
-  r.target = track_;
   doc::grooveLayer(r.groove, layer()) = layerDefault(layer(), r.range.start);
-  const doc::ops::EditResult e = doc::ops::addGrooveRegion(*ctx_.doc(), r);
-  if (!e) {
-    ctx_.setStatus("Groove: " + e.error().message);
-    return false;
-  }
-  if (e->empty()) return false;
-  if (Status s = ctx_.store().dispatch(e->command); !s) {
-    ctx_.setStatus("Groove: " + s.error().message);
-    return false;
-  }
+  if (!storeEdit(ctx_, doc::ops::addGrooveSection(*ctx_.doc(), g->id, r), "Groove")) return false;
   start_ = r.range.start;
   return true;
 }
@@ -115,9 +118,9 @@ bool TrackGroove::setMode(int32_t mode) {
 }
 
 bool TrackGroove::store(const doc::Groove& g, std::string_view label, bool gesture) {
-  const doc::GrooveRegion* cur = section();
+  const doc::GrooveSection* cur = section();
   if (cur == nullptr) return false;
-  const doc::TrackId self[1] = {track_};
+  const doc::GrooveId self[1] = {grooveId()};
   const doc::ops::EditResult e = doc::ops::setGrooveLayer(*ctx_.doc(), self, *cur, layer(), g, std::string(label));
   return gesture ? gesture_->dispatch(ctx_, e) : storeEdit(ctx_, e, label);
 }

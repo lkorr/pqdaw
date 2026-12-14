@@ -1195,7 +1195,8 @@ void RollState::reportResolvedGrid() {
   // GL.4: also while the roll was the last editor to report (its chip stays on the control bar while the circuit or
   // nothing has focus): a document change (a groove edit anywhere) recomputes it.
   if (!(noteArea && noteArea->focused()) && ctx.gridReporter() != this) return;
-  const doc::GrooveRegion* sec = grooveSection();
+  const doc::GrooveSlot* gs = grooveSlot();
+  const doc::GrooveSection* sec = gs != nullptr && gs->enabled ? grooveSection() : nullptr;  // GL.5: a disabled groove: the global grid
   ctx.setResolvedGrid(grid().divisionAt(static_cast<Ticks>(std::llround(scrollTick_))), sec ? trackGridLabel(gridLayer(sec->groove)) : std::string(),
                       this);
 }

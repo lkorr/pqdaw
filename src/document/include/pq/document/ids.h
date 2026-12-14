@@ -27,6 +27,7 @@ struct DeviceTag {};  // T4.1: a device instance in a track's chain
 struct WireTag {};    // T4.7: a cross-device modulation wire
 struct SampleTag {};  // T5.3: an entry of the project's sample table
 struct JiGroupTag {};  // T7.13: a JI group of a note clip (model.h "JI groups")
+struct GrooveTag {};   // GL.5: a named project groove (model.h "Grooves")
 
 using TrackId = StableId<TrackTag>;
 using ClipId = StableId<ClipTag>;
@@ -39,6 +40,11 @@ using DeviceId = StableId<DeviceTag>;
 using WireId = StableId<WireTag>;
 using SampleId = StableId<SampleTag>;
 using JiGroupId = StableId<JiGroupTag>;
+using GrooveId = StableId<GrooveTag>;
+// GL.5: the project's Master groove has this fixed id (every project has one, as it has a master track), outside the
+// counter's reach — so making it draws nothing from IdSource (the other ids of a new project are what they were) and a
+// file without grooves gets the same Master. maxEntityId does not count it.
+inline constexpr GrooveId kMasterGrooveId{0xFFFFFF00u};
 
 // The project-wide id counter. Not thread-safe (owned by the UI thread's DocumentStore).
 class IdSource {
@@ -61,6 +67,7 @@ public:
   WireId wire() noexcept { return next<WireTag>(); }
   SampleId sample() noexcept { return next<SampleTag>(); }
   JiGroupId jiGroup() noexcept { return next<JiGroupTag>(); }
+  GrooveId groove() noexcept { return next<GrooveTag>(); }
 
   // The value next() would hand out.
   uint32_t peek() const noexcept { return next_; }

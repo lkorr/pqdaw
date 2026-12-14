@@ -46,20 +46,22 @@ void GrooveOverlay::collect(doc::TrackId track) const {
   secs_.clear();
   const doc::Snapshot& p = view_.context().doc();
   if (!p) return;
-  const doc::GrooveRegion* set = s_.isTarget(track) ? s_.region() : nullptr;
+  // GL.5: the sections of the groove the track uses (none: Off); a disabled groove's are drawn faint (`live` false).
+  const doc::GrooveSlot* g = doc::trackGroove(*p, track);
+  if (g == nullptr) return;
+  const doc::GrooveSection* set = s_.isTargetGroove(g->id) ? s_.region() : nullptr;
   const bool draft = s_.draft();
   if (set) {
     const doc::GrooveLayer l = s_.layer();
     const doc::GrooveLayers& layers = s_.shownLayers();
     // The open set's nodes always show (the strip edits them); a set a drag adopted shows them while it runs.
-    secs_.push_back({set->range.start, set->range.end, &layers, true, l, s_.open() || drag_ || !s_.otherLayerWarps(layers, l)});
+    secs_.push_back({set->range.start, set->range.end, &layers, true, l, s_.open() || drag_ || !s_.otherLayerWarps(layers, l), g->enabled});
   }
-  for (const doc::GrooveRegion& r : p->timeline->grooveRegions) {
-    if (r.target != track) continue;
+  for (const doc::GrooveSection& r : g->sections) {
     // What the set replaces is not drawn twice: its own stored section, or (a draft) whatever its range meets.
     if (set && (draft ? (r.range.start < set->range.end && r.range.end > set->range.start) : r.range.start == set->range.start)) continue;
-    const doc::GrooveLayer l = s_.layerOf(track, r.groove);
-    secs_.push_back({r.range.start, r.range.end, &r.groove, false, l, !s_.otherLayerWarps(r.groove, l)});
+    const doc::GrooveLayer l = s_.layerOf(g->id, r.groove);
+    secs_.push_back({r.range.start, r.range.end, &r.groove, false, l, !s_.otherLayerWarps(r.groove, l), g->enabled});
   }
   if (secs_.size() > 1) std::sort(secs_.begin(), secs_.end(), [](const Section& a, const Section& b) { return a.begin < b.begin; });
 }
@@ -89,8 +91,8 @@ void GrooveOverlay::paint(PaintContext& ctx, const IRect& canvas) {
   auto it = std::upper_bound(rows.begin(), rows.end(), localTop, [](int32_t y, const ArrangementRow& r) { return y < r.y + r.h; });
   const float scale = ctx.scale.factor;
   const float thin = std::max(1.0f, std::round(scale));
-  const Rgba accent = th->accent.primary;
-  const Rgba flat = withAlpha(accent, 130);
+  const Rgba accentLive = th->accent.primary;
+  const Rgba flat = withAlpha(accentLive, 130);
   const double minCycle = static_cast<double>(kOverlayMinCyclePx * scale);
   for (; it != rows.end() && it->y < localBottom; ++it) {
     const int32_t row = static_cast<int32_t>(it - rows.begin());
@@ -119,7 +121,7 @@ void GrooveOverlay::paint(PaintContext& ctx, const IRect& canvas) {
       const GrooveStrip::Composed* cw = composed ? &s_.composed(*sec.layers) : nullptr;
       const Ticks cycle = composed ? (sec.nodes ? std::min(cw->period, grooveOf(sec).period) : cw->period) : grooveOf(sec).period;
       if (static_cast<double>(cycle) * k < minCycle) {  // too dense to read: the section as a band
-        dl.addRectFilled({sx0, mid - thin, sx1, mid + 2.0f * thin}, withAlpha(accent, 200));
+        dl.addRectFilled({sx0, mid - thin, sx1, mid + 2.0f * thin}, withAlpha(accentLive, sec.live ? 200 : 90));
         continue;
       }
       setup(sec);
@@ -127,6 +129,7 @@ void GrooveOverlay::paint(PaintContext& ctx, const IRect& canvas) {
       (void)ed_.setHover(hot ? hover_.hit : groove::GrooveEditor::Hit{});
       const IRect sv{static_cast<int32_t>(sx0), vis.y, static_cast<int32_t>(sx1 - sx0), vis.h};
       dl.pushClip(sv.toRect());
+      const Rgba accent = sec.live ? accentLive : withAlpha(accentLive, 90);  // GL.5: a disabled groove plays straight
       if (composed) {
         composedEd_.setScale(view_.tree() ? view_.tree()->scale() : 1.0f);
         composedEd_.setPad(kOverlayPad);
@@ -186,11 +189,12 @@ GrooveOverlay::NodeHit GrooveOverlay::nodeAt(int32_t row, Vec2 p) const {
   return out;
 }
 
-const doc::GrooveRegion* GrooveOverlay::sectionAt(doc::TrackId track, Ticks tick) const {
+const doc::GrooveSection* GrooveOverlay::sectionAt(doc::TrackId track, Ticks tick) const {
   const doc::Snapshot& p = view_.context().doc();
-  if (!p) return nullptr;
-  for (const doc::GrooveRegion& r : p->timeline->grooveRegions)
-    if (r.target == track && tick >= r.range.start && tick < r.range.end) return &r;
+  const doc::GrooveSlot* g = p ? doc::trackGroove(*p, track) : nullptr;
+  if (g == nullptr) return nullptr;
+  for (const doc::GrooveSection& r : g->sections)
+    if (tick >= r.range.start && tick < r.range.end) return &r;
   return nullptr;
 }
 
@@ -350,9 +354,10 @@ bool GrooveOverlay::pointer(const PointerEvent& e) {
       // A click: the section there, with its equals on the tracks that were selected (which stay selected).
       if (s_.draft() && s_.isTarget(p.track) && s_.region() && p.tick >= s_.region()->range.start && p.tick < s_.region()->range.end)
         return true;  // the open draft itself
-      if (const doc::GrooveRegion* r = sectionAt(p.track, p.tick)) {
+      if (const doc::GrooveSection* r = sectionAt(p.track, p.tick)) {
         const Ticks start = r->range.start;
-        if (!s_.isOpen(*r) || !s_.open()) (void)s_.openOnSet(s_.setFor(p.track, start, p.selected), start);
+        const doc::GrooveSlot* g = doc::trackGroove(*view_.context().doc(), p.track);
+        if (g != nullptr && (!s_.isOpen(g->id, *r) || !s_.open())) (void)s_.openOnSet(s_.setFor(p.track, start, p.selected), start);
         if (p.tracks.size() > 1 && std::find(p.tracks.begin(), p.tracks.end(), p.track) != p.tracks.end()) {
           ArrangementView::Selection s2 = sel;
           s2.tracks = p.tracks;

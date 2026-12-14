@@ -192,14 +192,17 @@ TEST_CASE("GR.13 oracle: audio clips under a groove render bit-identically on th
       }
     }
     const doc::Snapshot plain = proj->store.current();
-    for (const doc::TrackId t : proj->tracks) {  // every track's own groove
-      doc::GrooveRegion r;
+    {  // GL.5: the Master groove on, every track inheriting it (one compiled table shared by all)
+      doc::GrooveSection r;
       r.range = {0, 16 * kPpq};
       r.groove.beat = doc::grooveSwing(doc::grooveDivide(kPpq, 2), 1.0 / 3.0);  // kPpq / 2 plays at 2 kPpq / 3
-      r.target = t;
-      auto e = doc::ops::addGrooveRegion(*proj->store.current(), r);
+      const doc::GrooveId m = proj->store.current()->masterGroove;
+      auto e = doc::ops::addGrooveSection(*proj->store.current(), m, r);
       REQUIRE(e.ok());
       REQUIRE(proj->store.dispatch(e->command).ok());
+      auto on = doc::ops::setGrooveEnabled(*proj->store.current(), m, true);
+      REQUIRE(on.ok());
+      REQUIRE(proj->store.dispatch(on->command).ok());
     }
     const doc::Snapshot swung = proj->store.current();
     const Render ref = render(dir, swung, 1, 0, 2.0);

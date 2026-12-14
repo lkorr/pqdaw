@@ -9,6 +9,7 @@
 #include <string>
 #include <utility>
 
+#include "../common/groove_chip.h"
 #include "../common/paint.h"
 #include "internal.h"
 #include "pq/document/plugin_devices.h"
@@ -2408,6 +2409,40 @@ bool ProjectPatchView::copyBlocks(std::span<const doc::DeviceId> devices) {
   return true;
 }
 
+bool ProjectPatchView::copyGroove(doc::TrackId track) {
+  const doc::Snapshot& p = ctx_.doc();
+  const doc::GrooveSlot* g = p ? doc::trackGroove(*p, track) : nullptr;
+  if (g == nullptr) {
+    ctx_.setStatus("Copy Groove: this track's groove is Off");
+    return false;
+  }
+  ctx_.setGrooveClipboard(g->id);
+  ctx_.setStatus("Groove copied: " + g->name + " (Ctrl+V on another groove block links it, Ctrl+Shift+V pastes a copy)");
+  return true;
+}
+
+bool ProjectPatchView::pasteGroove(doc::TrackId track, bool independent) {
+  const doc::Snapshot& p = ctx_.doc();
+  const doc::GrooveSlot* g = p ? doc::findGroove(*p, ctx_.grooveClipboard()) : nullptr;
+  if (g == nullptr) {
+    ctx_.setStatus("Paste Groove: nothing copied (Ctrl+C on a groove block copies its groove)");
+    return false;
+  }
+  const doc::TrackId self[1] = {track};
+  const doc::ops::EditResult e = independent ? doc::ops::newGroove(*p, ctx_.store().ids(), g, self, "Paste Groove Copy")
+                                             : doc::ops::assignGroove(*p, self, doc::GrooveAssignment::mainGroove(g->id), "Paste Groove");
+  if (!e) {
+    ctx_.setStatus("Paste Groove: " + e.error().message);
+    return false;
+  }
+  if (e->empty()) return false;
+  if (Status s = ctx_.store().dispatch(e->command); !s) {
+    ctx_.setStatus("Paste Groove: " + s.error().message);
+    return false;
+  }
+  return true;
+}
+
 bool ProjectPatchView::copySelection() {
   std::vector<doc::DeviceId> d = selectedDevices();
   if (selectedGroup_.valid() && std::find(d.begin(), d.end(), selectedGroup_) == d.end()) d.push_back(selectedGroup_);
@@ -3233,10 +3268,19 @@ ui::Menu* ProjectPatchView::openNodeMenu(uint32_t node, Vec2 at) {
     items.push_back(ui::MenuItem::sep());
     for (ui::MenuItem& it : tuningMenuItems(*canvas_, ctx_, TuningTarget::forTrack(t))) items.push_back(std::move(it));
   } else if (n.kind == NodeKind::Groove && n.band < patch_.bands.size()) {
-    // GL.2: open / close it in place.
+    // GL.2: open / close it in place; GL.5: copy / paste the groove, then the track's groove chip menu.
     const doc::TrackId t = patch_.bands[n.band].track;
     const bool open = grooveOpen(t);
     items.push_back(ui::MenuItem::item(open ? "Close Groove" : "Open Groove", [this, t, open] { setGrooveOpen(t, !open); }));
+    items.push_back(ui::MenuItem::sep());
+    items.push_back(ui::MenuItem::item("Copy Groove", [this, t] { (void)copyGroove(t); }, "Ctrl+C"));
+    ui::MenuItem link = ui::MenuItem::item("Paste Groove (Linked)", [this, t] { (void)pasteGroove(t, false); }, "Ctrl+V");
+    ui::MenuItem copy = ui::MenuItem::item("Paste Groove as a Copy", [this, t] { (void)pasteGroove(t, true); }, "Ctrl+Shift+V");
+    link.enabled = copy.enabled = ctx_.doc() && doc::findGroove(*ctx_.doc(), ctx_.grooveClipboard()) != nullptr;
+    items.push_back(std::move(link));
+    items.push_back(std::move(copy));
+    items.push_back(ui::MenuItem::sep());
+    for (ui::MenuItem& it : groove::grooveMenuItems(ctx_, {t})) items.push_back(std::move(it));
   } else {
     return openBandMenu(n.band, at);
   }

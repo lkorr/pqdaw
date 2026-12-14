@@ -106,6 +106,46 @@ struct TuningAssignment {
 };
 bool operator==(const TuningAssignment& a, const TuningAssignment& b) noexcept;
 
+// ---- Grooves (GL.5, docs/plans/BR14.md D2 "Grooves work like tunings") ---------------------------------------------
+// A SECTION of a groove: `groove` (its bar and beat layers, pq/document/groove.h "Layers") warps song ticks over
+// `range` (cycles anchored at range.start) on the notes and audio of every track that uses the groove, and their own
+// automation lanes while `warpsAutomation`. Invariants (SetGroove, the loader): layers normalised with at least one
+// on (period ≥ 2, ≥ 2 divisions), range.start ≥ 0, range.end − range.start a positive multiple of the section period,
+// sections sorted by start and not overlapping.
+struct GrooveSection {
+  TickRange range;
+  GrooveLayers groove;
+  bool warpsAutomation = true;
+  friend bool operator==(const GrooveSection&, const GrooveSection&) = default;
+};
+// A named project groove, as a TuningSlot is a named tuning. `enabled` false: it plays straight, but its sections and
+// settings are kept (enabling it brings them back). The project's Master groove (Project::masterGroove) is created
+// disabled.
+struct GrooveSlot {
+  GrooveId id;
+  std::string name;
+  Colour colour;
+  bool enabled = true;
+  std::vector<GrooveSection> sections;
+  friend bool operator==(const GrooveSlot&, const GrooveSlot&) = default;
+};
+using GrooveSlotPtr = std::shared_ptr<const GrooveSlot>;
+// A new project's Master: kMasterGrooveId, "Master", disabled, no sections.
+GrooveSlot defaultMasterGroove();
+// Which groove a track (of any kind) uses:
+//   Inherit: its parent group's; a top-level track (and a return, the master) the project's Master groove.
+//   Main:    a named project groove (`main`; the Master too).
+//   Off:     none: the track plays straight (and so do the tracks inheriting from it).
+enum class GrooveMode : uint8_t { Inherit, Main, Off };
+struct GrooveAssignment {
+  GrooveMode mode = GrooveMode::Inherit;
+  GrooveId main;
+  static GrooveAssignment inherit() { return {}; }
+  static GrooveAssignment mainGroove(GrooveId id) { return {GrooveMode::Main, id}; }
+  static GrooveAssignment off() { return {GrooveMode::Off, {}}; }
+  friend bool operator==(const GrooveAssignment&, const GrooveAssignment&) = default;
+};
+
 // ---- Parameters and automation (SPEC §9.6) -----------------------------------------------------------------------
 
 // Every automatable or engine-visible parameter has a stable identity. T3.17 keys param slots by ParamRef.
@@ -1342,6 +1382,7 @@ struct Track {
   std::string name;
   Colour colour;
   TuningAssignment tuning;  // used by Midi tracks and audio clips' Steps transposes (inherited through groups)
+  GrooveAssignment groove;  // GL.5: every kind (inherited through groups, to the Master groove)
   Mixer mixer;
   bool active = true;  // deactivate (`0`): structural (Q15)
   // FZ.1 (docs/plans/RB.md D2, D4; "Frozen tracks" below): MIDI and audio tracks only. Structural.
@@ -1395,28 +1436,11 @@ Track makeTrack(TrackId id, TrackKind kind, std::string name);
 
 // ---- Timeline (SPEC §9.2) --------------------------------------------------------------------------------------
 
-// GR.2 / GR.12 (docs/plans/GR.md "Round 3"): every track has ONE groove lane, straight by default; a groove region is
-// a SECTION of `target`'s lane — `groove` warps song ticks over `range` on that track's notes and audio (and its own
-// automation lanes while `warpsAutomation`). `target` is always a track of the project, of any kind; nothing is
-// inherited (a group's sections warp the group's own automation lanes only) and nothing stacks. Invariants
-// (SetGrooveRegions, the loader): the groove normalised with period ≥ 2, range.start ≥ 0, range.end − range.start a
-// positive multiple of the period (cycles anchored at range.start), the target an existing track, no two sections of
-// one track overlapping; stored sorted by (target, range.start). A section whose track is removed is dropped (apply's
-// final pass).
-struct GrooveRegion {
-  TickRange range;
-  GrooveLayers groove;  // GL.1: the bar layer and the beat layer (pq/document/groove.h "Layers")
-  TrackId target;
-  bool warpsAutomation = true;
-  friend bool operator==(const GrooveRegion&, const GrooveRegion&) = default;
-};
-
 struct Timeline {
   std::vector<TempoPoint> tempo{TempoPoint{}};
   std::vector<TimeSigChange> signatures{TimeSigChange{}};
   TempoMap tempoMap;   // built from `tempo`
   TimeSigMap sigMap;   // built from `signatures`
-  std::vector<GrooveRegion> grooveRegions;  // GR.2 (SetGrooveRegions)
 };
 bool operator==(const Timeline& a, const Timeline& b) noexcept;
 
@@ -1496,12 +1520,15 @@ std::string controlSourceLabel(const ControlMapping& m);
 // ---- Project ---------------------------------------------------------------------------------------------------
 
 using TuningList = std::vector<TuningSlotPtr>;
+using GrooveList = std::vector<GrooveSlotPtr>;
 using LocatorList = std::vector<Locator>;
 
 struct Project {
   std::shared_ptr<const Timeline> timeline;
   std::shared_ptr<const TuningList> tunings;    // never empty
   TuningId defaultTuning;                       // TU.3: one of `tunings`; what a top-level Inherit resolves to
+  std::shared_ptr<const GrooveList> grooves;    // GL.5: never empty, sorted by id
+  GrooveId masterGroove = kMasterGrooveId;      // GL.5: one of `grooves`; what a top-level Inherit resolves to
   std::shared_ptr<const LocatorList> locators;  // sorted by (tick, id)
   LoopRegion loop;
   std::vector<TrackPtr> tracks;   // the track tree (Midi + Audio + Group, nested)
@@ -1522,7 +1549,7 @@ bool operator==(const Project& a, const Project& b) noexcept;
 
 using Snapshot = std::shared_ptr<const Project>;
 
-// 120 BPM, 4/4, one main tuning "Tuning A" (12-EDO), a master track wired from its input to its mixer (TX.all-free; `wireMaster`
+// 120 BPM, 4/4, one main tuning "Tuning A" (12-EDO), the Master groove (defaultMasterGroove), a master track wired from its input to its mixer (TX.all-free; `wireMaster`
 // false: unwired, for builders that reproduce an older file's ids and wire every track at the end with
 // ops::wireSeries, as the schema 16 → 17 migration does), no other tracks. Ids are drawn from `ids`.
 Snapshot makeDefaultProject(IdSource& ids, bool wireMaster = true);
@@ -1557,6 +1584,15 @@ const Track* parentOf(const Project& p, const TrackPath& path) noexcept;
 const TuningSlot* findTuning(const Project& p, TuningId id) noexcept;
 // TU.3: the project's default tuning (what a top-level Inherit resolves to; nullptr only in an invalid project).
 const TuningSlot* defaultTuningOf(const Project& p) noexcept;
+// GL.5: a groove by id (nullptr: none), the Master, and the groove a track uses (its assignment resolved: Inherit
+// through its parent groups to the Master; nullptr: Off, or no such track). Enabled or not: a disabled groove is
+// still the one its tracks edit; it plays straight (RegionWarps).
+const GrooveSlot* findGroove(const Project& p, GrooveId id) noexcept;
+const GrooveSlot* masterGrooveOf(const Project& p) noexcept;
+const GrooveSlot* trackGroove(const Project& p, TrackId t) noexcept;
+const GrooveSlot* trackGroove(const Project& p, const TrackPath& path) noexcept;
+// The tracks using groove `g` (resolved as trackGroove), in tree order.
+std::vector<TrackId> grooveUsers(const Project& p, GrooveId g);
 // Index of the clip in track.clips, or −1.
 int32_t findClipIndex(const Track& t, ClipId id) noexcept;
 // The track holding device `id` (nullptr: none) and the device.

@@ -33,6 +33,7 @@
 #include "../../src/views/src/project_patch/internal.h"
 #include "../ui/golden_check.h"
 #include "views_test_util.h"
+#include "../document/groove_util.h"
 
 using namespace pq;
 using namespace pq::ui;
@@ -125,18 +126,18 @@ struct Ui {
     const IRect r = w.rect();
     return onBlock(name, {static_cast<float>(r.x) + static_cast<float>(r.w) * 0.5f, static_cast<float>(r.y) + static_cast<float>(r.h) * 0.5f});
   }
-  // Keys's section (null: none).
-  const doc::GrooveRegion* section(std::string_view name) const {
-    for (const doc::GrooveRegion& r : ctx.doc()->timeline->grooveRegions)
-      if (r.target == track(name)) return &r;
-    return nullptr;
+  // GL.5: the first section of the groove `name` uses (null: none), and that groove's id.
+  const doc::GrooveSection* section(std::string_view name) const {
+    const doc::GrooveSlot* g = doc::trackGroove(*ctx.doc(), track(name));
+    return g != nullptr && !g->sections.empty() ? &g->sections.front() : nullptr;
   }
+  doc::GrooveId grooveOf(std::string_view name) const { return doc::trackGroove(*ctx.doc(), track(name))->id; }
+  // A section in `name`'s OWN groove (made, enabled and assigned on first use: GL.5).
   void addSection(std::string_view name, const doc::GrooveLayers& l) {
-    doc::GrooveRegion r;
+    doc::GrooveSection r;
     r.range = {0, 8 * kTicksPerWhole};
-    r.target = track(name);
     r.groove = l;
-    auto e = doc::ops::addGrooveRegion(*ctx.doc(), r);
+    auto e = doc::ops::addGrooveSection(*ctx.doc(), groove_test::ownGroove(ctx.store(), track(name)), r);
     REQUIRE(e.ok());
     REQUIRE(ctx.store().dispatch(e->command).ok());
     d.step();
@@ -247,7 +248,7 @@ TEST_CASE("groove block: a track without a section offers Create (over the song,
   const size_t h0 = u.history();
   u.d.click(u.centreOf("Keys", *create));
   u.d.step();
-  const doc::GrooveRegion* r = u.section("Keys");
+  const doc::GrooveSection* r = u.section("Keys");
   REQUIRE(r != nullptr);
   CHECK(u.history() == h0 + 1);
   CHECK(r->range.start == 0);
@@ -338,10 +339,10 @@ TEST_CASE("groove block: the Bar | Beat switch picks the layer the circle and th
   CHECK(u.section("Keys")->groove.bar.mos.rotation == 1);
   CHECK(u.section("Keys")->groove.beat == beat);
   // An edit elsewhere (the arrangement strip's op, here the document) shows at once.
-  doc::GrooveRegion r = *u.section("Keys");
+  doc::GrooveSection r = *u.section("Keys");
   r.groove.bar = doc::grooveSetRotation(r.groove.bar, 4);
-  const doc::TrackId self[1] = {u.track("Keys")};
-  auto e = doc::ops::setGrooveSections(*u.ctx.doc(), self, r.range.start, r, self, "Groove");
+  const doc::GrooveId self[1] = {u.grooveOf("Keys")};
+  auto e = doc::ops::setGrooveSections(*u.ctx.doc(), self, r.range.start, r, "Groove");
   REQUIRE(e.ok());
   REQUIRE(u.ctx.store().dispatch(e->command).ok());
   u.d.step();
@@ -355,7 +356,7 @@ TEST_CASE("GL.4: one edited layer per track: the strip's Bar | Beat switch switc
   const doc::TrackId keys = u.track("Keys");
   ArrangementView& arr = showArrangement(u);
   arrangement::GrooveStrip& gs = arr.grooveStrip();
-  REQUIRE(gs.openOn(keys, 0));
+  REQUIRE(gs.openOn(u.grooveOf("Keys"), 0));
   u.d.tree().layoutNow();
   u.d.step();
   CHECK(gs.layer() == doc::GrooveLayer::Beat);
@@ -363,7 +364,7 @@ TEST_CASE("GL.4: one edited layer per track: the strip's Bar | Beat switch switc
   u.d.click(midOf(u.d.rect(hdr + "layer-bar")));  // the strip's switch (real dispatch)
   u.d.step();
   CHECK(gs.layer() == doc::GrooveLayer::Bar);
-  CHECK(u.ctx.grooveLayer(keys) == doc::GrooveLayer::Bar);
+  CHECK(u.ctx.grooveLayer(u.grooveOf("Keys")) == doc::GrooveLayer::Bar);
   // The circle opens on the bar layer: its word, its switch, its controls.
   showPatch(u);
   groove::GrooveCircle& c = u.open("Keys");
@@ -379,7 +380,7 @@ TEST_CASE("GL.4: one edited layer per track: the strip's Bar | Beat switch switc
   // The circle's Beat switch: the strip (and its header) follow.
   u.d.click(u.centreOf("Keys", *beat));
   u.d.step();
-  CHECK(u.ctx.grooveLayer(keys) == doc::GrooveLayer::Beat);
+  CHECK(u.ctx.grooveLayer(u.grooveOf("Keys")) == doc::GrooveLayer::Beat);
   CHECK(beat->on());
   CHECK(c.word() == "4 steps");
   CHECK(gs.layer() == doc::GrooveLayer::Beat);
@@ -463,7 +464,7 @@ TEST_CASE("GL.4: a circle edit on the bar layer moves the arrangement row's main
   u.d.click(u.onBlock("Keys", {60.0f, metrics::kGrooveHeaderH * 0.5f}));  // the block's header
   u.d.step();
   REQUIRE_FALSE(rs.noteArea->focused());
-  const doc::TrackId self[1] = {keys};
+  const doc::GrooveId self[1] = {u.grooveOf("Keys")};
   auto e = doc::ops::setGrooveLayer(*u.ctx.doc(), self, *u.section("Keys"), doc::GrooveLayer::Bar,
                                     doc::grooveSetHardness(u.section("Keys")->groove.bar, -1.0 / 3.0), "Groove Hardness");
   REQUIRE(e.ok());
@@ -525,3 +526,76 @@ TEST_CASE("render: project-patch-groove-one matches the golden image") { golden(
 TEST_CASE("render: project-patch-groove-two matches the golden image") { golden("project-patch-groove-two"); }
 // Mid-play: the hands at beat 3 + an 8th of bar 2, the passed onsets glowing.
 TEST_CASE("render: project-patch-groove-playing matches the golden image") { golden("project-patch-groove-playing"); }
+
+TEST_CASE("GL.5 groove block: Ctrl+C on a block copies its track's groove; Ctrl+V on another links it, Ctrl+Shift+V pastes an independent copy (real dispatch)") {
+  Ui u;
+  u.addSection("Keys", doc::GrooveLayers{mos35(), doc::Groove{}});  // Keys: its own groove (GL.5)
+  const doc::GrooveId keysGroove = u.grooveOf("Keys");
+  REQUIRE(keysGroove != u.ctx.doc()->masterGroove);
+  REQUIRE(u.grooveOf("Pad") == u.ctx.doc()->masterGroove);  // Pad and Mod inherit the Master
+  auto over = [&](std::string_view name) {
+    u.frame(name);
+    const Node& g = u.block(name);
+    const Vec2 at = u.dev(g.x + g.w * 0.5f, g.y + g.h * 0.5f);
+    u.d.click(at);  // (the canvas takes the keys)
+    u.d.move(at);
+    u.d.step();
+  };
+  over("Keys");
+  (void)u.d.press("Ctrl+C");
+  u.d.step();
+  CHECK(u.ctx.grooveClipboard() == keysGroove);
+  // Linked: Pad plays the same groove (one undo step); an edit of it reaches both.
+  over("Pad");
+  const size_t h0 = u.history();
+  (void)u.d.press("Ctrl+V");
+  u.d.step();
+  CHECK(u.history() == h0 + 1);
+  CHECK(u.grooveOf("Pad") == keysGroove);
+  CHECK(doc::findTrackPtr(*u.ctx.doc(), u.track("Pad"))->groove == doc::GrooveAssignment::mainGroove(keysGroove));
+  CHECK(doc::grooveUsers(*u.ctx.doc(), keysGroove).size() == 2);
+  // An independent copy: a new named groove with the same sections, assigned to Mod; editing it leaves Keys'.
+  over("Mod");
+  const size_t h1 = u.history();
+  (void)u.d.press("Ctrl+Shift+V");
+  u.d.step();
+  CHECK(u.history() == h1 + 1);
+  const doc::GrooveId modGroove = u.grooveOf("Mod");
+  CHECK(modGroove != keysGroove);
+  CHECK(modGroove != u.ctx.doc()->masterGroove);
+  CHECK(doc::findGroove(*u.ctx.doc(), modGroove)->sections == doc::findGroove(*u.ctx.doc(), keysGroove)->sections);
+  auto e = doc::ops::deleteGrooveSection(*u.ctx.doc(), modGroove, 0);
+  REQUIRE(e.ok());
+  REQUIRE(u.ctx.store().dispatch(e->command).ok());
+  CHECK(u.section("Mod") == nullptr);
+  CHECK(u.section("Keys") != nullptr);
+  CHECK(u.section("Pad") != nullptr);
+}
+
+TEST_CASE("GL.5 groove block: its chip row names the groove and its users; its On switch is the groove's (the Master starts off)") {
+  Ui u;
+  groove::GrooveCircle& c = u.open("Keys");
+  (void)c;
+  Face* f = u.face("Keys");
+  auto* on = dynamic_cast<Toggle*>(grooveFaceWidget(*f, "groove-on"));
+  auto* users = dynamic_cast<Label*>(grooveFaceWidget(*f, "users"));
+  REQUIRE(on != nullptr);
+  REQUIRE(users != nullptr);
+  const size_t n = doc::grooveUsers(*u.ctx.doc(), u.ctx.doc()->masterGroove).size();
+  CHECK(users->text() == std::to_string(n) + " tracks");
+  CHECK_FALSE(on->on());
+  const size_t h0 = u.history();
+  u.d.click(u.centreOf("Keys", *on));
+  u.d.step();
+  CHECK(u.history() == h0 + 1);
+  CHECK(doc::masterGrooveOf(*u.ctx.doc())->enabled);
+  CHECK(on->on());
+  // The control bar's Master switch follows (and switches it back).
+  auto* bar = dynamic_cast<Toggle*>(u.d.find("main/control-bar/master-groove"));
+  REQUIRE(bar != nullptr);
+  CHECK(bar->on());
+  u.d.click(midOf(bar->rect()));
+  u.d.step();
+  CHECK_FALSE(doc::masterGrooveOf(*u.ctx.doc())->enabled);
+  CHECK_FALSE(on->on());
+}

@@ -1249,19 +1249,19 @@ void ProjectLink::publishSequences(const doc::Project& p, bool onlyIfChanged) {
 }
 
 bool ProjectLink::refreshRegionWarps(const doc::Project& p) {
-  const std::vector<doc::GrooveRegion>& regions = p.timeline->grooveRegions;
-  if (regions.empty()) {
-    const bool had = !regionList_.empty();
+  doc::RegionWarps::Key key = doc::RegionWarps::keyOf(p);  // (one tree walk; nothing without a groove that plays)
+  if (key.users.empty()) {
+    const bool had = !regionKey_.users.empty();
     if (had) {
       regionWarps_ = {};
-      regionList_.clear();
+      regionKey_ = {};
       ++regionGen_;
     }
     return had;
   }
-  if (regions == regionList_) return false;  // GR.12: a track's warp is its own sections; the tree does not matter
-  regionWarps_ = doc::RegionWarps(p);
-  regionList_ = regions;
+  if (key == regionKey_) return false;
+  regionWarps_ = doc::RegionWarps(key);
+  regionKey_ = std::move(key);
   ++stats_.regionCompiles;
   ++regionGen_;
   return true;
@@ -1477,7 +1477,7 @@ bool ProjectLink::drumStagesTouched(const doc::Project& p, const doc::ChangeSet&
   if (tracks.empty()) return false;
   // a pad's role tag (Meta), its sample (MetaData), the time signatures / groove sections of the timeline
   if (c.has(doc::kChangeMeta) || c.has(doc::kChangeMetaData) || c.has(doc::kChangeTimeline)) return true;
-  if (c.has(doc::kChangeSequence) || c.has(doc::kChangeAutomation))  // a groove section of its track (SetGrooveRegions)
+  if (c.has(doc::kChangeSequence) || c.has(doc::kChangeAutomation))  // its groove (SetGroove / SetTrackGroove: its users)
     for (const doc::TrackId t : c.tracks)
       if (std::find(tracks.begin(), tracks.end(), t.value) != tracks.end()) return true;
   if (c.has(doc::kChangeParam))  // a pad's key (its Pad Key constant)

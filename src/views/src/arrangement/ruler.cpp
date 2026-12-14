@@ -111,12 +111,13 @@ Ruler::Hit Ruler::hitAt(Vec2 p) const {
   }
   // GR.8: off the locators, a region's bracket (the later one wins where two targets' brackets meet).
   if (p.y >= markY && h.grab == Grab::Zoom && view_)
-    for (const doc::GrooveRegion& r : pr.timeline->grooveRegions)
-      if (view_->grooveStrip().inRuler(r) && inside(grooveBracketRect(r), p)) {
-        h.grab = Grab::GrooveBracket;
-        h.grooveTarget = r.target;
-        h.grooveStart = r.range.start;
-      }
+    for (const doc::GrooveSlotPtr& g : *pr.grooves)  // GL.5: the grooves' sections
+      for (const doc::GrooveSection& r : g->sections)
+        if (view_->grooveStrip().inRuler(g->id, r) && inside(grooveBracketRect(r), p)) {
+          h.grab = Grab::GrooveBracket;
+          h.grooveTarget = g->id;
+          h.grooveStart = r.range.start;
+        }
   return h;
 }
 
@@ -151,7 +152,7 @@ ui::Rect Ruler::grooveChipRect() const {
   return {x0, markY, x1, bottom};
 }
 
-ui::Rect Ruler::grooveBracketRect(const doc::GrooveRegion& g) const {
+ui::Rect Ruler::grooveBracketRect(const doc::GrooveSection& g) const {
   if (!view_ || compact_ || !(ax_->devicePxPerTick() > 0.0)) return {};
   const UiScale s = tree() ? tree()->uiScale() : UiScale{};
   const IRect r = area();
@@ -173,13 +174,13 @@ void Ruler::paintGroove(PaintContext& ctx, float markY, float bottom, float rx0,
   const GrooveStrip& gs = view_->grooveStrip();
   const float px = static_cast<float>(std::max(1, ctx.scale.px(1.0f)));
   const float h = bottom - markY;
-  for (const doc::GrooveRegion& r : p.timeline->grooveRegions) {
-    if (!gs.inRuler(r)) continue;
+  for (const doc::GrooveSlotPtr& g : *p.grooves)
+  for (const doc::GrooveSection& r : g->sections) {  // GL.5: in its groove's colour
+    if (!gs.inRuler(g->id, r)) continue;
     const float x0 = std::round(xOf(static_cast<double>(r.range.start))), x1 = std::round(xOf(static_cast<double>(r.range.end)));
     if (x1 <= rx0 || x0 >= rx1) continue;
-    Rgba col = th.accent.primary;
-    if (const doc::Track* t = doc::findTrackPtr(p, r.target)) col = hex(t->colour.rgb);
-    const bool open = gs.isOpen(r);
+    const Rgba col = hex(g->colour.rgb);
+    const bool open = gs.isOpen(g->id, r);
     const float a = std::max(x0, rx0 - 2.0f), b = std::min(x1, rx1 + 2.0f);
     const float top = bottom - std::max(3.0f * px, std::round(h * 0.3f));  // low in the row: the marker labels stay legible
     dl.addRectFilled({a, top, b, bottom}, withAlpha(col, open ? 110 : 60));

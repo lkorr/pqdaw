@@ -1,13 +1,14 @@
 #pragma once
 
-// GR.6 / GR.12 (docs/plans/GR.md "Round 3"): the project's groove sections (Timeline::grooveRegions) compiled once
-// into one warp R (song ticks → song ticks) per track — the one place that says where a track's song ticks play.
-// Used by ProjectLink (the live SequenceImage), the offline note-stage render (roll preview / Flatten), the MIDI
-// export, the recording's inverse and the editors' display (`RegionWarps(p).noteWarp(track)`).
+// GR.6 / GR.12 / GL.5 (docs/plans/BR14.md "GL.5"): the project's grooves compiled once into one warp R (song ticks →
+// song ticks) per track — the one place that says where a track's song ticks play. Used by ProjectLink (the live
+// SequenceImage), the offline note-stage render (roll preview / Flatten), the MIDI export, the recording's inverse and
+// the editors' display (`RegionWarps(p).noteWarp(track)`).
 //
-// One groove lane per track: a track's warp is made of ITS OWN sections only (GrooveRegion::target), straight
-// everywhere else. Nothing is inherited (a group's sections warp the group's own automation lanes, not its children)
-// and nothing is stacked. Each section keeps its cycle phase (anchored at its range.start).
+// A track's warp is the sections of the groove it USES (its GrooveAssignment resolved: Inherit → parent group → the
+// Master; Off: straight), straight everywhere else; a disabled groove plays straight. Each groove that plays is
+// compiled ONCE and every track using it points at the same tables (tracks sharing a groove share them). Each section
+// keeps its cycle phase (anchored at its range.start).
 //
 // GL.1: a section has two layers (pq/document/groove.h "Layers"); the notes warp is both composed (what clips, audio and
 // a note stage following Both play), and two more note warps are each layer alone (a note stage following Bar or Beat
@@ -20,6 +21,7 @@
 
 #include <cstdint>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include "pq/core/time_warp.h"
@@ -33,10 +35,20 @@ public:
     uint32_t track = 0;  // TrackId value
     WarpRange notes, automation;
     WarpRange notesBar, notesBeat;  // GL.1: one layer alone
+    uint32_t groove = 0;            // GL.5: the GrooveId value it uses (its tables are that groove's)
   };
+  // GL.5: what the compile depends on — the grooves that play (id, sections) and every track using one — so a cache
+  // (ProjectLink, the views) recompiles only when it changes. One tree walk to make.
+  struct Key {
+    std::vector<std::pair<uint32_t, std::vector<GrooveSection>>> grooves;  // by id
+    std::vector<std::pair<uint32_t, uint32_t>> users;                      // (track, groove), by track
+    friend bool operator==(const Key&, const Key&) = default;
+  };
+  static Key keyOf(const Project& p);
 
-  RegionWarps() = default;  // no regions: identity everywhere
+  RegionWarps() = default;  // no grooves: identity everywhere
   explicit RegionWarps(const Project& p);
+  explicit RegionWarps(const Key& k);
   RegionWarps(const RegionWarps&) = delete;
   RegionWarps& operator=(const RegionWarps&) = delete;
   RegionWarps(RegionWarps&&) noexcept = default;
@@ -57,6 +69,7 @@ public:
   TimeWarp automationWarp(TrackId t) const noexcept { return pool_.view(automation(t)); }
 
 private:
+  void compile(const Key& k);
   const TrackWarps* find(TrackId t) const noexcept;
   WarpPool pool_;
   std::vector<TrackWarps> tracks_;

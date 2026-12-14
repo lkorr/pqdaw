@@ -91,7 +91,7 @@ inline constexpr double kDrumGateGraceMs = 40.0;      // a gate this close to a 
 inline constexpr double kDrumWrapSlackMs = 2.0;       // a loop end / start this close to a bar line is on it
 inline constexpr float kDrumGateFullVelocity = 100.0f / 127.0f;  // the gate velocity that plays Density as set
 
-// One groove section of the track (doc::GrooveRegion → doc::grooveFigure): [start, end) in written song ticks, its
+// One groove section of the track (doc::GrooveSection → doc::grooveFigure): [start, end) in written song ticks, its
 // period (cycles anchored at start) and the period's n steps — written start ticks inside the period (src[0] = 0,
 // ascending) and length classes (0 = L / the only class, 1 = s).
 struct DrumSeqSection {

@@ -3095,6 +3095,17 @@ bool ProjectCanvas::onKey(const ui::KeyEvent& e) {
 
   // TX.groups: Ctrl+G groups the selection, Ctrl+Shift+G ungroups (before the keymap: the Device view's Ctrl+G makes a
   // rack there).
+  // GL.5: Ctrl+C / Ctrl+V / Ctrl+Shift+V with the pointer on a groove block: its track's groove copied, linked, pasted as
+  // an independent copy (ProjectPatchView::copyGroove / pasteGroove).
+  if ((e.key == 'c' && mods == ui::mod::kCtrl) || (e.key == 'v' && (mods == ui::mod::kCtrl || mods == (ui::mod::kCtrl | ui::mod::kShift))))
+    if (rect().contains(pointer_)) {
+      const ProjectPatch& pp = view_.patch();
+      const uint32_t node = nodeAt(pointer_);
+      if (node != kNone && pp.nodes[node].kind == NodeKind::Groove && pp.nodes[node].band < pp.bands.size()) {
+        const doc::TrackId t = pp.bands[pp.nodes[node].band].track;
+        return (e.key == 'c' ? view_.copyGroove(t) : view_.pasteGroove(t, (mods & ui::mod::kShift) != 0)) || swallow;
+      }
+    }
   // GU.2: Ctrl+C copies the selected blocks with the wires among them, Ctrl+V pastes a fresh copy at the pointer.
   if (e.key == 'c' && mods == ui::mod::kCtrl) return view_.copySelection() || swallow;
   if (e.key == 'v' && mods == ui::mod::kCtrl) {

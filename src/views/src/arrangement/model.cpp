@@ -346,28 +346,11 @@ void Model::refreshRegionWarps() {
   const doc::Project& p = *shown;
   if (&p == regionProject_) return;
   regionProject_ = &p;
-  const std::vector<doc::GrooveRegion>& regions = p.timeline->grooveRegions;
-  std::vector<uint32_t> tree;  // the group structure the nearest-target rule reads (ids; 0 closes a group)
-  if (!regions.empty()) {
-    struct Walk {
-      std::vector<uint32_t>& out;
-      void operator()(const std::vector<doc::TrackPtr>& list) {
-        for (const doc::TrackPtr& t : list) {
-          out.push_back(t->id.value);
-          if (t->children.empty()) continue;
-          (*this)(t->children);
-          out.push_back(0);
-        }
-      }
-    } walk{tree};
-    tree.reserve(regionTree_.size());
-    walk(p.tracks);
-    walk(p.returns);
-  }
-  if (regions == regionList_ && tree == regionTree_) return;
-  regionWarps_ = regions.empty() ? doc::RegionWarps{} : doc::RegionWarps(p);
-  regionList_ = regions;
-  regionTree_ = std::move(tree);
+  // GL.5: what the compile depends on (the grooves that play and the tracks using them: one tree walk).
+  doc::RegionWarps::Key key = doc::RegionWarps::keyOf(p);
+  if (key == regionKey_) return;
+  regionWarps_ = key.users.empty() ? doc::RegionWarps{} : doc::RegionWarps(key);
+  regionKey_ = std::move(key);
   ++regionGen_;
 }
 

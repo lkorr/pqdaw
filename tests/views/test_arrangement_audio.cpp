@@ -14,6 +14,7 @@
 #include <string>
 #include <vector>
 
+#include "../document/groove_util.h"
 #include "../ui/golden_check.h"
 #include "../ui/thread_cpu.h"
 #include "audio_fixture.h"
@@ -929,13 +930,13 @@ namespace {
 struct Gr13 {
   pq::WarpPool pool;
   pq::TimeWarp R;
-  doc::GrooveRegion region;
-  explicit Gr13(doc::TrackId track) {
+  doc::GrooveSection region;
+  doc::TrackId track;
+  explicit Gr13(doc::TrackId t) : track(t) {
     constexpr Ticks P = kPpq * 3 / 2;
     region.range = {0, 64 * P};
     region.groove.beat.period = P;
     region.groove.beat = doc::grooveSwing(doc::grooveDivide(P, 2), 1.0 / 3.0);  // P / 2 plays at 2 P / 3
-    region.target = track;
     const pq::WarpCycleId cy = pool.addCycle(P, std::vector<pq::WarpNode>{{P / 2, P * 2 / 3}});
     R = pool.view(pool.addWarp(std::vector<pq::WarpPiece>{{cy, 0, 64 * P, 0}}));
   }
@@ -957,7 +958,7 @@ TEST_CASE("arrangement audio (GR.13): a clip under a groove is drawn where the g
   f.d.step();
   const IRect plainFirst = f.arr->clipRect(beat), plainSecond = f.arr->clipRect(second);
   const Gr13 g(beat.track);
-  run(doc::ops::addGrooveRegion(*f.ctx.doc(), g.region));
+  (void)groove_test::trackGroove(f.ctx.store(), g.track, {g.region});  // GL.5: the track's own groove
   f.d.step();
   const doc::AudioClip& c = f.get(beat);
   const doc::SampleRef* s = doc::findSample(*f.ctx.doc(), c.sample);
@@ -1022,7 +1023,7 @@ TEST_CASE("arrangement audio (GR.13, real dispatch): a press where the groove dr
     REQUIRE(f.ctx.store().dispatch(e->command).ok());
   };
   const Gr13 g(beat.track);
-  run(doc::ops::addGrooveRegion(*f.ctx.doc(), g.region));
+  (void)groove_test::trackGroove(f.ctx.store(), g.track, {g.region});  // GL.5: the track's own groove
   f.d.step();
   const doc::AudioClip& a = f.get(beat);
   const doc::AudioClip& b = f.get(second);

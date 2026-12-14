@@ -1,4 +1,4 @@
-// GR.2 / GR.12: groove edits (edit_ops.h "Grooves"; docs/plans/GR.md).
+// GR.2 / GR.12 / GL.4 / GL.5: groove edits (edit_ops.h "Grooves"; docs/plans/BR14.md "GL.5").
 
 #include <algorithm>
 #include <cmath>
@@ -11,23 +11,17 @@ namespace pq::doc::ops {
 
 using namespace detail;
 
-EditResult addGrooveRegion(const Project& p, GrooveRegion region) {
-  region.groove = normalizeGrooveLayers(std::move(region.groove));
-  const Ticks P = grooveLayersPeriod(region.groove);
-  const auto divided = [](const Groove& g) { return g.period >= 2 && g.divisions >= 2; };
-  if (P < 2 || !(divided(region.groove.bar) || divided(region.groove.beat))) return invalid("a groove region needs a groove");
-  if (region.range.start < 0) return invalid("a groove region starts at or after 0");
-  if (!findTrack(p, region.target)) return notFound("a groove section needs a track");
-  // Whole periods from the start: the end to the nearest one, at least one.
-  const Ticks span = std::max<Ticks>(region.range.end - region.range.start, 0);
-  const Ticks cycles = std::max<Ticks>(1, (span + P / 2) / P);
-  region.range.end = region.range.start + cycles * P;
-  PQ_DOC_TRY(checkGrooveRegion(region));
-  const TickRange r = region.range;
-  std::vector<GrooveRegion> out;
-  out.reserve(p.timeline->grooveRegions.size() + 2);
-  for (const GrooveRegion& o : p.timeline->grooveRegions) {
-    if (o.target != region.target || o.range.end <= r.start || o.range.start >= r.end) {
+namespace {
+
+bool divided(const Groove& g) { return g.period >= 2 && g.divisions >= 2; }
+
+// `sections` (one groove's, sorted by start) with `s` added by addGrooveSection's rules (s already snapped).
+void insertSection(std::vector<GrooveSection>& sections, GrooveSection s) {
+  const TickRange r = s.range;
+  std::vector<GrooveSection> out;
+  out.reserve(sections.size() + 2);
+  for (const GrooveSection& o : sections) {
+    if (o.range.end <= r.start || o.range.start >= r.end) {
       out.push_back(o);
       continue;
     }
@@ -35,59 +29,82 @@ EditResult addGrooveRegion(const Project& p, GrooveRegion region) {
     // Left: its whole cycles before r.start; right: from its first cycle boundary at or after r.end.
     const Ticks leftEnd = o.range.start + std::max<Ticks>(0, (r.start - o.range.start) / op) * op;
     if (leftEnd > o.range.start) {
-      GrooveRegion left = o;
+      GrooveSection left = o;
       left.range.end = leftEnd;
       out.push_back(std::move(left));
     }
     const Ticks rightStart = o.range.start + (std::max<Ticks>(0, r.end - o.range.start) + op - 1) / op * op;
     if (rightStart < o.range.end) {
-      GrooveRegion right = o;
+      GrooveSection right = o;
       right.range.start = rightStart;
       out.push_back(std::move(right));
     }
   }
-  out.push_back(std::move(region));
-  std::sort(out.begin(), out.end(), grooveRegionLess);
-  Edit e = makeEdit("Groove Region");
-  if (out != p.timeline->grooveRegions) batchOf(e).commands.push_back(SetGrooveRegions{std::move(out)});
+  out.push_back(std::move(s));
+  std::sort(out.begin(), out.end(), [](const GrooveSection& a, const GrooveSection& b) { return a.range.start < b.range.start; });
+  sections = std::move(out);
+}
+
+// `section` normalised and snapped to whole periods from its start (the end to the nearest one, at least one).
+Result<GrooveSection> snapped(GrooveSection section) {
+  section.groove = normalizeGrooveLayers(std::move(section.groove));
+  const Ticks P = grooveLayersPeriod(section.groove);
+  if (P < 2 || !(divided(section.groove.bar) || divided(section.groove.beat))) return invalid("a groove section needs a groove");
+  if (section.range.start < 0) return invalid("a groove section starts at or after 0");
+  const Ticks span = std::max<Ticks>(section.range.end - section.range.start, 0);
+  const Ticks cycles = std::max<Ticks>(1, (span + P / 2) / P);
+  section.range.end = section.range.start + cycles * P;
+  PQ_DOC_TRY(checkGrooveSection(section));
+  return section;
+}
+
+void pushSetGroove(Edit& e, const Project& p, const GrooveSlot& next) {
+  if (const GrooveSlot* cur = findGroove(p, next.id); cur && !(*cur == next)) batchOf(e).commands.push_back(SetGroove{next});
+}
+
+}  // namespace
+
+EditResult addGrooveSection(const Project& p, GrooveId g, GrooveSection section) {
+  const GrooveSlot* cur = findGroove(p, g);
+  if (!cur) return notFound("groove not found");
+  Result<GrooveSection> s = snapped(std::move(section));
+  if (!s) return std::move(s).error();
+  GrooveSlot next = *cur;
+  insertSection(next.sections, std::move(*s));
+  Edit e = makeEdit("Groove Section");
+  pushSetGroove(e, p, next);
   return e;
 }
 
-EditResult deleteGrooveRegion(const Project& p, TrackId target, Ticks start) {
-  std::vector<GrooveRegion> out = p.timeline->grooveRegions;
-  const auto it = std::find_if(out.begin(), out.end(),
-                               [&](const GrooveRegion& r) { return r.target == target && r.range.start == start; });
-  if (it == out.end()) return notFound("no groove region there");
-  out.erase(it);
-  Edit e = makeEdit("Delete Groove Region");
-  batchOf(e).commands.push_back(SetGrooveRegions{std::move(out)});
+EditResult deleteGrooveSection(const Project& p, GrooveId g, Ticks start) {
+  const GrooveSlot* cur = findGroove(p, g);
+  if (!cur) return notFound("groove not found");
+  GrooveSlot next = *cur;
+  if (std::erase_if(next.sections, [&](const GrooveSection& r) { return r.range.start == start; }) == 0)
+    return notFound("no groove section there");
+  Edit e = makeEdit("Delete Groove Section");
+  pushSetGroove(e, p, next);
   return e;
 }
 
-EditResult setGrooveSections(const Project& p, std::span<const TrackId> remove, Ticks removeStart, const GrooveRegion& tmpl,
-                             std::span<const TrackId> targets, std::string label) {
-  Project q = p;  // (shares every node but the timeline)
-  auto tl = std::make_shared<Timeline>(*p.timeline);
-  std::erase_if(tl->grooveRegions, [&](const GrooveRegion& x) {
-    return x.range.start == removeStart && std::find(remove.begin(), remove.end(), x.target) != remove.end();
-  });
-  q.timeline = tl;
-  for (const TrackId t : targets) {
-    GrooveRegion r = tmpl;
-    r.target = t;
-    EditResult e = addGrooveRegion(q, std::move(r));
-    if (!e) return e;
-    // addGrooveRegion's one command: a Batch holding one SetGrooveRegions (the whole list).
-    for (const Command& c : std::get<Batch>(e->command.v).commands)
-      if (const auto* sg = std::get_if<SetGrooveRegions>(&c.v)) tl->grooveRegions = sg->regions;
+EditResult setGrooveSections(const Project& p, std::span<const GrooveId> grooves, std::optional<Ticks> removeStart,
+                             const GrooveSection& tmpl, std::string label) {
+  Result<GrooveSection> s = snapped(tmpl);
+  if (!s) return std::move(s).error();
+  Edit e = makeEdit(std::move(label));
+  for (const GrooveId g : grooves) {
+    const GrooveSlot* cur = findGroove(p, g);
+    if (!cur) return notFound("groove not found");
+    GrooveSlot next = *cur;
+    if (removeStart) std::erase_if(next.sections, [&](const GrooveSection& r) { return r.range.start == *removeStart; });
+    insertSection(next.sections, *s);
+    pushSetGroove(e, p, next);
   }
-  Edit out = makeEdit(std::move(label));
-  if (tl->grooveRegions != p.timeline->grooveRegions) batchOf(out).commands.push_back(SetGrooveRegions{tl->grooveRegions});
-  return out;
+  return e;
 }
 
-GrooveRegion grooveRegionWithLayer(const GrooveRegion& cur, GrooveLayer layer, const Groove& g) {
-  GrooveRegion r = cur;
+GrooveSection grooveSectionWithLayer(const GrooveSection& cur, GrooveLayer layer, const Groove& g) {
+  GrooveSection r = cur;
   Groove n = normalizeGroove(g);
   if (n.period < 2 || n.divisions < 2) n = Groove{};  // one division (or none): the layer goes off
   grooveLayer(r.groove, layer) = std::move(n);
@@ -100,19 +117,89 @@ GrooveRegion grooveRegionWithLayer(const GrooveRegion& cur, GrooveLayer layer, c
   return r;
 }
 
-EditResult setGrooveLayer(const Project& p, std::span<const TrackId> targets, const GrooveRegion& section, GrooveLayer layer,
+EditResult setGrooveLayer(const Project& p, std::span<const GrooveId> grooves, const GrooveSection& section, GrooveLayer layer,
                           const Groove& groove, std::string label) {
-  const GrooveRegion r = grooveRegionWithLayer(section, layer, groove);
-  const auto divided = [](const Groove& x) { return x.period >= 2 && x.divisions >= 2; };
-  if (divided(r.groove.bar) || divided(r.groove.beat))
-    return setGrooveSections(p, targets, section.range.start, r, targets, std::move(label));
+  const GrooveSection r = grooveSectionWithLayer(section, layer, groove);
+  if (divided(r.groove.bar) || divided(r.groove.beat)) return setGrooveSections(p, grooves, section.range.start, r, std::move(label));
   // Nothing left to warp: the sections there go.
-  std::vector<GrooveRegion> out = p.timeline->grooveRegions;
-  std::erase_if(out, [&](const GrooveRegion& x) {
-    return x.range.start == section.range.start && std::find(targets.begin(), targets.end(), x.target) != targets.end();
-  });
   Edit e = makeEdit(std::move(label));
-  if (out != p.timeline->grooveRegions) batchOf(e).commands.push_back(SetGrooveRegions{std::move(out)});
+  for (const GrooveId g : grooves) {
+    const GrooveSlot* cur = findGroove(p, g);
+    if (!cur) return notFound("groove not found");
+    GrooveSlot next = *cur;
+    std::erase_if(next.sections, [&](const GrooveSection& x) { return x.range.start == section.range.start; });
+    pushSetGroove(e, p, next);
+  }
+  return e;
+}
+
+EditResult assignGroove(const Project& p, std::span<const TrackId> tracks, GrooveAssignment a, std::string label) {
+  if (a.mode == GrooveMode::Main && !findGroove(p, a.main)) return notFound("groove not found");
+  if (a.mode != GrooveMode::Main) a.main = {};
+  Edit e = makeEdit(std::move(label));
+  for (const TrackId t : tracks) {
+    const Track* track = findTrackPtr(p, t);
+    if (!track) return notFound("track not found");
+    if (std::find(e.tracks.begin(), e.tracks.end(), t) != e.tracks.end()) continue;
+    e.tracks.push_back(t);
+    if (!(track->groove == a)) batchOf(e).commands.push_back(SetTrackGroove{t, a});
+  }
+  return e;
+}
+
+std::string nextGrooveName(const Project& p) {
+  for (char c = 'A'; c <= 'Z'; ++c) {
+    std::string n = std::string("Groove ") + c;
+    if (std::none_of(p.grooves->begin(), p.grooves->end(), [&](const GrooveSlotPtr& g) { return g->name == n; })) return n;
+  }
+  return "Groove " + std::to_string(p.grooves->size() + 1);
+}
+
+EditResult newGroove(const Project& p, IdSource& ids, const GrooveSlot* from, std::span<const TrackId> assignTo, std::string label) {
+  // The palette the tuning chips use, by count (a new groove reads apart from the last).
+  static constexpr uint32_t kColours[] = {0x7BC67E, 0xC67BB8, 0x5EC4D6, 0xD6705E, 0x9F8BE0, 0xD6C45E};  // lint-static-ok: constant table
+  GrooveSlot slot;
+  if (from) {
+    slot = *from;
+    slot.name = from->name + " Copy";
+    slot.enabled = true;
+  } else {
+    slot.name = nextGrooveName(p);
+  }
+  slot.id = ids.groove();
+  if (!from || from->id == p.masterGroove) slot.colour = Colour{kColours[p.grooves->size() % std::size(kColours)]};
+  if (from && from->id == p.masterGroove) slot.name = nextGrooveName(p);
+  Edit e = makeEdit(std::move(label));
+  e.grooves.push_back(slot.id);
+  const GrooveId id = slot.id;
+  batchOf(e).commands.push_back(AddGroove{std::move(slot)});
+  for (const TrackId t : assignTo) {
+    if (!findTrack(p, t)) return notFound("track not found");
+    batchOf(e).commands.push_back(SetTrackGroove{t, GrooveAssignment::mainGroove(id)});
+    e.tracks.push_back(t);
+  }
+  return e;
+}
+
+EditResult setGrooveEnabled(const Project& p, GrooveId g, bool on) {
+  const GrooveSlot* cur = findGroove(p, g);
+  if (!cur) return notFound("groove not found");
+  Edit e = makeEdit(on ? "Groove On" : "Groove Off");
+  GrooveSlot next = *cur;
+  next.enabled = on;
+  pushSetGroove(e, p, next);
+  return e;
+}
+
+EditResult removeGroove(const Project& p, GrooveId g) {
+  if (!findGroove(p, g)) return notFound("groove not found");
+  if (g == p.masterGroove) return invalid("the Master groove cannot be removed");
+  Edit e = makeEdit("Delete Groove");
+  // Its tracks inherit again.
+  forEachTrack(p, [&](const Track& t, const Track*) {
+    if (t.groove.mode == GrooveMode::Main && t.groove.main == g) batchOf(e).commands.push_back(SetTrackGroove{t.id, GrooveAssignment::inherit()});
+  });
+  batchOf(e).commands.push_back(RemoveGroove{g});
   return e;
 }
 

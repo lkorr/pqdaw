@@ -509,18 +509,35 @@ std::vector<Case> cases() {
   c.push_back({"UpdateLocator", [](Fixture& f) -> Command {
                  return UpdateLocator{Locator{f.loc1, 2 * pq::kTicksPerWhole, "Chorus"}};
                }, M, noCheck});
-  c.push_back({"SetGrooveRegions (Sequence + Automation; targets touched)", [](Fixture& f) -> Command {  // GR.2
+  // ---- grooves (GL.5)
+  c.push_back({"AddGroove (Meta)", [](Fixture& f) -> Command {
+                 return AddGroove{GrooveSlot{f.store.ids().groove(), "Swing", Colour{0x22AA44}, true, {}}};
+               }, M, [](Fixture& f, const ChangeSet&) { CHECK(f.doc().grooves->size() == 2); }});
+  c.push_back({"RemoveGroove (Meta)", [](Fixture& f) -> Command {
+                 const GrooveId id = f.store.ids().groove();
+                 REQUIRE(f.store.dispatch(AddGroove{GrooveSlot{id, "Swing", Colour{0x22AA44}, true, {}}}).ok());
+                 return RemoveGroove{id};
+               }, M, [](Fixture& f, const ChangeSet&) { CHECK(f.doc().grooves->size() == 1); }});
+  c.push_back({"SetGroove (Sequence + Automation; every track using it)", [](Fixture& f) -> Command {
                  const Groove g = grooveSwing(grooveDivide(pq::kPpq, 2), 1.0 / 3.0);
-                 return SetGrooveRegions{{GrooveRegion{{0, 4 * pq::kPpq}, GrooveLayers{Groove{}, g}, f.kick, true},
-                                          GrooveRegion{{pq::kPpq, 3 * pq::kPpq}, GrooveLayers{Groove{}, g}, f.lead, false}}};
+                 GrooveSlot m = *masterGrooveOf(f.doc());
+                 m.enabled = true;
+                 m.sections = {GrooveSection{{pq::kPpq, 3 * pq::kPpq}, GrooveLayers{Groove{}, g}, false},
+                               GrooveSection{{0, pq::kPpq}, GrooveLayers{Groove{}, g}, true}};
+                 return SetGroove{m};
+               }, Q | A, [](Fixture& f, const ChangeSet& cs) {
+                 for (const TrackId t : {f.lead, f.drums, f.kick, f.bass, f.reverb, f.master}) CHECK(contains(cs.tracks, t));
+                 const GrooveSlot& m = *masterGrooveOf(f.doc());
+                 REQUIRE(m.sections.size() == 2);
+                 CHECK(m.sections[0].range.start == 0);  // sorted by start
+               }});
+  c.push_back({"SetTrackGroove (Sequence + Automation; the track and what is under it)", [](Fixture& f) -> Command {
+                 return SetTrackGroove{f.drums, GrooveAssignment::off()};
                }, Q | A, [](Fixture& f, const ChangeSet& cs) {
                  CHECK(cs.tracks.size() == 2);
+                 CHECK(contains(cs.tracks, f.drums));
                  CHECK(contains(cs.tracks, f.kick));
-                 CHECK(contains(cs.tracks, f.lead));
-                 const std::vector<GrooveRegion>& r = f.doc().timeline->grooveRegions;
-                 REQUIRE(r.size() == 2);
-                 CHECK(r[0].target == f.lead);  // sorted by (track, start)
-                 CHECK(r[1].target == f.kick);
+                 CHECK(trackGroove(f.doc(), f.kick) == nullptr);  // inherits Off
                }});
   // ---- tunings
   c.push_back({"AddTuning", [](Fixture& f) -> Command {

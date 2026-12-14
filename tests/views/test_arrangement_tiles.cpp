@@ -16,6 +16,7 @@
 #include <string>
 #include <vector>
 
+#include "../document/groove_util.h"
 #include "pq/document/edit_ops.h"
 #include "pq/ui/image.h"
 #include "pq/ui/offscreen.h"
@@ -632,11 +633,10 @@ void addSwing(ArrangementView& arr, ViewContext& ctx, std::string_view track, Ti
   for (const ArrangementRow& r : rows) {
     if (r.track->name != track && !track.empty()) continue;
     if (r.track->clips.empty()) continue;
-    doc::GrooveRegion g;
+    doc::GrooveSection g;
     g.range = {0, end};
     g.groove.beat = swing > 0.0 ? doc::grooveSwing(doc::grooveDivide(kPpq, 2), swing) : doc::grooveDivide(kPpq, 2);
-    g.target = r.id;
-    auto e = doc::ops::addGrooveRegion(*ctx.doc(), g);
+    auto e = doc::ops::addGrooveSection(*ctx.doc(), groove_test::ownGroove(ctx.store(), r.id), g);  // GL.5: its own
     REQUIRE(e.ok());
     REQUIRE(ctx.store().dispatch(e->command).ok());
     return;

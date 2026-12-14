@@ -555,7 +555,7 @@ private:
   std::unordered_map<uint32_t, ClipIndex> takeIndex_;            // T6.10: by raw take lane id
   std::unordered_map<const doc::NoteClip*, Preview> previews_;
   std::unordered_map<const doc::AudioClip*, AudioLayout> audio_;  // T5.6
-  // GR.9: the project's groove warps, recompiled when the region list or the track tree changes (as ProjectLink's);
+  // GR.9 / GL.5: the project's groove warps, recompiled when RegionWarps::keyOf changes (as ProjectLink's);
   // regionGen_ counts the compiles.
   void refreshRegionWarps();
   // GR.13: per audio track under a groove, its clips' warps (doc::lowerAudioTrack + doc::audioClipWarps: what the
@@ -576,8 +576,7 @@ private:
   const TrackClipWarps* trackClipWarps(const ArrangementRow& row);
   doc::RegionWarps regionWarps_;
   const doc::Project* regionProject_ = nullptr;
-  std::vector<doc::GrooveRegion> regionList_;
-  std::vector<uint32_t> regionTree_;
+  doc::RegionWarps::Key regionKey_;
   uint64_t regionGen_ = 0;
   uint64_t paintSerial_ = 0;
   uint32_t budgetLeft_ = 0;
@@ -1105,13 +1104,13 @@ public:
     Grab grab = Grab::Zoom;
     uint32_t locator = 0;  // index into the project's locators (Grab::Locator) when hit
     doc::LocatorId locatorId{};  // SW-A-09: the grabbed locator; its index is re-found at each use (an undo moves it)
-    doc::TrackId grooveTarget{};  // Grab::GrooveBracket: the region's key
+    doc::GrooveId grooveTarget{};  // Grab::GrooveBracket: the section's key (its groove, its start)
     Ticks grooveStart = 0;
   };
   // GR.8: device rects of the Groove chip (empty: no non-empty time selection, or not the arrangement's ruler) and of a
   // region's bracket (its x span over the marker row, clipped to the ruler; empty when not drawn there).
   ui::Rect grooveChipRect() const;
-  ui::Rect grooveBracketRect(const doc::GrooveRegion& r) const;
+  ui::Rect grooveBracketRect(const doc::GrooveSection& r) const;
   Hit hitAt(ui::Vec2 p) const;
   // The loop and a locator's tick as drawn now (a drag's preview applied).
   doc::LoopRegion shownLoop() const noexcept;

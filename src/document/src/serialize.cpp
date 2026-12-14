@@ -205,6 +205,15 @@ public:
       w_.key("defaultTuning");
       w_.integer(p.defaultTuning.value);
     }
+    // GL.5: the grooves (by id; the Master, kMasterGrooveId, last) — written unless they are a new project's (the
+    // Master alone, as made: absent = that).
+    if (p.grooves && !(p.grooves->size() == 1 && *p.grooves->front() == defaultMasterGroove())) {
+      const PathSeg grs(&root, "grooves");
+      w_.key("grooves");
+      w_.beginArray(true);
+      for (size_t i = 0; i < p.grooves->size(); ++i) grooveSlot(PathSeg(&grs, i), *(*p.grooves)[i]);
+      w_.endArray();
+    }
 
     trackList(PathSeg(&root, "tracks"), "tracks", p.tracks);
     trackList(PathSeg(&root, "returns"), "returns", p.returns);
@@ -389,36 +398,47 @@ private:
       w_.endObject();
     }
     w_.endArray();
-    if (!t.grooveRegions.empty()) {  // GR.2: written only when there are any
-      const PathSeg regions(&at, "grooveRegions");
-      w_.key("grooveRegions");
-      w_.beginArray(true);
-      for (size_t i = 0; i < t.grooveRegions.size(); ++i) {
-        const GrooveRegion& r = t.grooveRegions[i];
-        const PathSeg el(&regions, i);
-        w_.beginObject(false);
-        w_.key("start");
-        w_.integer(r.range.start);
-        w_.key("end");
-        w_.integer(r.range.end);
-        w_.key("target");
-        w_.integer(r.target.value);
-        if (!r.warpsAutomation) {
-          w_.key("warpsAutomation");
-          w_.boolean(false);
-        }
-        if (r.groove.bar.period >= 2) {  // GL.1: the layers that are on
-          w_.key("bar");
-          groove(PathSeg(&el, "bar"), r.groove.bar);
-        }
-        if (r.groove.beat.period >= 2) {
-          w_.key("beat");
-          groove(PathSeg(&el, "beat"), r.groove.beat);
-        }
-        w_.endObject();
+    w_.endObject();
+  }
+
+  // GL.5: {"id", "name", "colour", "enabled", "sections": [{"start", "end", "warpsAutomation"? (written when false),
+  // "bar"? / "beat"? (the layers that are on)}]}.
+  void grooveSlot(const PathSeg& at, const GrooveSlot& g) {
+    w_.beginObject(true);
+    w_.key("id");
+    w_.integer(g.id.value);
+    w_.key("name");
+    w_.string(PathSeg(&at, "name"), g.name);
+    w_.key("colour");
+    w_.string(at, colourText(g.colour));
+    w_.key("enabled");
+    w_.boolean(g.enabled);
+    const PathSeg secs(&at, "sections");
+    w_.key("sections");
+    w_.beginArray(true);
+    for (size_t i = 0; i < g.sections.size(); ++i) {
+      const GrooveSection& r = g.sections[i];
+      const PathSeg el(&secs, i);
+      w_.beginObject(false);
+      w_.key("start");
+      w_.integer(r.range.start);
+      w_.key("end");
+      w_.integer(r.range.end);
+      if (!r.warpsAutomation) {
+        w_.key("warpsAutomation");
+        w_.boolean(false);
       }
-      w_.endArray();
+      if (r.groove.bar.period >= 2) {  // GL.1: the layers that are on
+        w_.key("bar");
+        groove(PathSeg(&el, "bar"), r.groove.bar);
+      }
+      if (r.groove.beat.period >= 2) {
+        w_.key("beat");
+        groove(PathSeg(&el, "beat"), r.groove.beat);
+      }
+      w_.endObject();
     }
+    w_.endArray();
     w_.endObject();
   }
 
@@ -605,6 +625,17 @@ private:
     }
     w_.key("tuning");
     assignment(PathSeg(&at, "tuning"), t.tuning);
+    if (t.groove.mode != GrooveMode::Inherit) {  // GL.5: written when not Inherit ("off" or {"main": id})
+      w_.key("groove");
+      if (t.groove.mode == GrooveMode::Off) {
+        w_.string(at, "off");
+      } else {
+        w_.beginObject(false);
+        w_.key("main");
+        w_.integer(t.groove.main.value);
+        w_.endObject();
+      }
+    }
 
     const PathSeg mx(&at, "mixer");
     const Mixer& m = t.mixer;
@@ -1943,9 +1974,9 @@ public:
     static constexpr std::string_view K[] = {"schemaVersion", "timeline", "loop",   "locators", "tunings",
                                              "tracks",        "returns",  "master", "view",     "wires",
                                              "samples",       "punch",    "record", "defaultTuning",
-                                             "controlMappings", "mtsEspSource"};
+                                             "controlMappings", "mtsEspSource", "grooves"};
     enum { kVer, kTimeline, kLoop, kLocators, kTunings, kTracks, kReturns, kMaster, kView, kWires, kSamples, kPunch,
-           kRecord, kDefaultTuning, kControlMappings, kMtsEspSource };
+           kRecord, kDefaultTuning, kControlMappings, kMtsEspSource, kGrooves };
     auto np = std::make_shared<Project>();
     LoadedProject out;
     Members m(r_, root, K);
@@ -1974,6 +2005,7 @@ public:
         case kDefaultTuning: np->defaultTuning = TuningId{ref(at)}; break;  // TU.3
         case kControlMappings: mappings = controlMappingList(at); break;  // VP.9
         case kMtsEspSource: np->mtsEspSource = TrackId{ref(at)}; break;   // VP.11
+        case kGrooves: np->grooves = grooveSlots(at); break;  // GL.5
       }
     }
     m.require({kVer, kTimeline, kLoop, kLocators, kTunings, kTracks, kReturns, kMaster});
@@ -1981,15 +2013,17 @@ public:
     // TU.3: absent = the first tuning.
     if (!m.has(kDefaultTuning)) np->defaultTuning = np->tunings->front()->id;
     else if (!findTuning(*np, np->defaultTuning)) json::fail(PathSeg(&root, "defaultTuning"), "no tuning with this id");
+    // GL.5: no grooves: a new project's (the default Master). Else the Master must be among them.
+    np->masterGroove = kMasterGrooveId;
+    if (!m.has(kGrooves))
+      np->grooves = std::make_shared<const GrooveList>(GrooveList{std::make_shared<const GrooveSlot>(defaultMasterGroove())});
+    else if (!findGroove(*np, kMasterGrooveId))
+      json::fail(PathSeg(&root, "grooves"), "the Master groove (id " + std::to_string(kMasterGrooveId.value) + ") is missing");
     // T5.3: warp-Off lengths are derived from the tempo map (whatever the file says).
     for (std::vector<TrackPtr>* list : {&np->tracks, &np->returns})
       for (TrackPtr& t : *list) t = syncedTrack(*np->timeline, t);
 
     validate(root, *np);
-    if (const Status g = detail::checkGrooveRegions(*np, np->timeline->grooveRegions); !g) {  // GR.2: targets, overlaps
-      const PathSeg tl(&root, "timeline");
-      json::fail(PathSeg(&tl, "grooveRegions"), g.error().message);
-    }
     const PathSeg cmAt(&root, "controlMappings");
     for (size_t i = 0; i < mappings.size(); ++i)  // VP.9: against the whole project (the target's device)
       check(PathSeg(&cmAt, i), detail::checkControlMapping(*np, mappings[i]));
@@ -2205,36 +2239,13 @@ private:
 
   // ---- Timeline ----
   std::shared_ptr<const Timeline> timeline(const PathSeg& at) {
-    static constexpr std::string_view K[] = {"tempo", "signatures", "grooveRegions"};
+    static constexpr std::string_view K[] = {"tempo", "signatures"};
     auto t = std::make_shared<Timeline>();
     t->tempo.clear();
     t->signatures.clear();
     Members m(r_, at, K);
     for (int k; (k = m.next()) >= 0;) {
       const PathSeg list(&at, K[static_cast<size_t>(k)]);
-      if (k == 2) {  // GR.2: the targets are checked against the tracks after the whole project (readProject)
-        r_.beginArray(list);
-        for (size_t i = 0; r_.nextElement(list); ++i) {
-          const PathSeg el(&list, i);
-          static constexpr std::string_view P[] = {"start", "end", "target", "warpsAutomation", "bar", "beat"};
-          GrooveRegion g;
-          Members pm(r_, el, P);
-          for (int q; (q = pm.next()) >= 0;) {
-            const PathSeg f(&el, P[static_cast<size_t>(q)]);
-            if (q == 0) g.range.start = tick(f);
-            if (q == 1) g.range.end = tick(f);
-            if (q == 2) g.target = TrackId{ref(f)};
-            if (q == 3) g.warpsAutomation = r_.readBool(f);
-            if (q == 4) g.groove.bar = groove(f);  // GL.1: the layers (an absent one is off)
-            if (q == 5) g.groove.beat = groove(f);
-          }
-          pm.require({0, 1, 2});  // GR.12: a section always names its track
-          checkAt(el, pm.start(), detail::checkGrooveRegion(g));
-          t->grooveRegions.push_back(std::move(g));
-        }
-        std::sort(t->grooveRegions.begin(), t->grooveRegions.end(), detail::grooveRegionLess);
-        continue;
-      }
       r_.beginArray(list);
       const size_t listStart = r_.valueStart();
       for (size_t i = 0; r_.nextElement(list); ++i) {
@@ -2351,6 +2362,52 @@ private:
   }
 
   // ---- Tunings ----
+  // GL.5: the named grooves (writer's grooveSlot); each checked (checkGrooveSlot), sorted by id.
+  std::shared_ptr<const GrooveList> grooveSlots(const PathSeg& at) {
+    auto list = std::make_shared<GrooveList>();
+    r_.beginArray(at);
+    const size_t start = r_.valueStart();
+    for (size_t i = 0; r_.nextElement(at); ++i) {
+      const PathSeg el(&at, i);
+      static constexpr std::string_view K[] = {"id", "name", "colour", "enabled", "sections"};
+      GrooveSlot g;
+      Members m(r_, el, K);
+      for (int k; (k = m.next()) >= 0;) {
+        const PathSeg f(&el, K[static_cast<size_t>(k)]);
+        if (k == 0) g.id = GrooveId{defineId(f)};
+        if (k == 1) g.name = str(f);
+        if (k == 2) g.colour = colour(f);
+        if (k == 3) g.enabled = r_.readBool(f);
+        if (k == 4) {
+          r_.beginArray(f);
+          for (size_t j = 0; r_.nextElement(f); ++j) {
+            const PathSeg se(&f, j);
+            static constexpr std::string_view P[] = {"start", "end", "warpsAutomation", "bar", "beat"};
+            GrooveSection sec;
+            Members pm(r_, se, P);
+            for (int q; (q = pm.next()) >= 0;) {
+              const PathSeg pf(&se, P[static_cast<size_t>(q)]);
+              if (q == 0) sec.range.start = tick(pf);
+              if (q == 1) sec.range.end = tick(pf);
+              if (q == 2) sec.warpsAutomation = r_.readBool(pf);
+              if (q == 3) sec.groove.bar = groove(pf);  // GL.1: the layers (an absent one is off)
+              if (q == 4) sec.groove.beat = groove(pf);
+            }
+            pm.require({0, 1});
+            g.sections.push_back(std::move(sec));
+          }
+        }
+      }
+      m.require({0, 1, 2, 3, 4});
+      std::sort(g.sections.begin(), g.sections.end(), [](const GrooveSection& x, const GrooveSection& y) { return x.range.start < y.range.start; });
+      check(el, detail::checkGrooveSlot(g));
+      list->push_back(std::make_shared<const GrooveSlot>(std::move(g)));
+    }
+    if (list->empty()) json::fail(at, "a project needs its Master groove", ErrorCode::InvalidArgument, start);
+    std::sort(list->begin(), list->end(), [](const GrooveSlotPtr& x, const GrooveSlotPtr& y) { return x->id < y->id; });
+    return list;
+  }
+
   std::shared_ptr<const TuningList> tunings(const PathSeg& at) {
     auto list = std::make_shared<TuningList>();
     r_.beginArray(at);
@@ -2541,6 +2598,20 @@ private:
     return k;
   }
 
+  // GL.5: "off" or {"main": id} (absent: Inherit).
+  GrooveAssignment grooveAssignment(const PathSeg& at) {
+    if (r_.peek() == Reader::Kind::String) {
+      if (str(at) != "off") r_.failValue(at, "groove must be \"off\" or {\"main\": id}");
+      return GrooveAssignment::off();
+    }
+    static constexpr std::string_view K[] = {"main"};
+    GrooveAssignment a;
+    Members m(r_, at, K);
+    while (m.next() >= 0) a = GrooveAssignment::mainGroove(GrooveId{ref(PathSeg(&at, K[0]))});
+    m.require({0});
+    return a;
+  }
+
   TuningAssignment assignment(const PathSeg& at) {
     if (r_.peek() == Reader::Kind::String) {
       if (str(at) != "inherit") r_.failValue(at, "tuning must be \"inherit\" or {\"main\": id}");
@@ -2565,9 +2636,9 @@ private:
   TrackPtr track(const PathSeg& at, TrackList list, uint32_t depth) {
     static constexpr std::string_view K[] = {"id",      "kind",      "name",  "colour",       "active",
                                              "tuning",  "mixer",     "lanes", "clips",        "children",
-                                             "devices", "noteInput", "takes", "auditionTake", "frozen"};
+                                             "devices", "noteInput", "takes", "auditionTake", "frozen", "groove"};
     enum { kId, kKind, kName, kColour, kActive, kTuning, kMixer, kLanes, kClips, kChildren, kDevices, kNoteInput, kTakes,
-           kAudition, kFrozen };
+           kAudition, kFrozen, kGroove };
     auto t = std::make_shared<Track>();
     std::array<size_t, std::size(K)> pos{};
     Members m(r_, at, K);
@@ -2594,6 +2665,7 @@ private:
         case kTakes: t->takes = takeLanes(f); break;
         case kAudition: t->auditionTake = LaneId{ref(f)}; break;
         case kFrozen: t->frozen = r_.readBool(f); break;  // FZ.1
+        case kGroove: t->groove = grooveAssignment(f); break;  // GL.5
       }
       pos[static_cast<size_t>(k)] = r_.valueStart();
     }
@@ -4202,6 +4274,7 @@ private:
 
   void validateTrack(const PathSeg& at, const Project& p, const Track& t, std::set<ParamRef>& automated) {
     if (Status s = detail::checkAssignment(p, t.tuning); !s) json::fail(PathSeg(&at, "tuning"), s.error().message);
+    if (Status s = detail::checkGrooveAssignment(p, t.groove); !s) json::fail(PathSeg(&at, "groove"), s.error().message);
     const PathSeg mx(&at, "mixer");
     const PathSeg sends(&mx, "sends");
     for (size_t i = 0; i < t.mixer.sends.size(); ++i) {
@@ -4253,6 +4326,10 @@ private:
     };
     const PathSeg tuns(&root, "tunings");
     for (size_t i = 0; i < p.tunings->size(); ++i) see((*p.tunings)[i]->id.value, PathSeg(&tuns, i));
+    if (p.grooves) {
+      const PathSeg grs(&root, "grooves");
+      for (size_t i = 0; i < p.grooves->size(); ++i) see((*p.grooves)[i]->id.value, PathSeg(&grs, i));
+    }
     const PathSeg locs(&root, "locators");
     for (size_t i = 0; i < p.locators->size(); ++i) see((*p.locators)[i].id.value, PathSeg(&locs, i));
     const PathSeg wiresAt(&root, "wires");
