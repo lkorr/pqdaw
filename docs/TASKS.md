@@ -1238,3 +1238,12 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [x] **DR.4 👁 Drum Sequencer panel: Feel + 8 knobs, setup row, pattern view; "Drum Machine" preset; live check** (plan DR §DR.4; after DR.3) *(merged; panel taller than the default Device view; pre-tagged pad re-guesses its role; not heard)*
 - [ ] **DR.5 Drum Sampler CPU: a voice runs only the pads it sounds (general skip of gated-off, finished voice members), busy 16-pad kit toward the one-Sampler cost** (Q?-DR.1-a option b; after DR.1)
 - [x] **DR.6 Audit fixes for the Drum Sequencer: step classes from the generator (4L4s / swing), fills on kits without snare / toms, loop wrap keeps the phrase, Fill without the cliff at 1, Subdivide (slow ghosts, phrase rise), retime, tom order, compound metres, pad role re-guess, panel height** (auditor 2026-12-13; plan DR §DR.6) *(merged; Q?-DR.6-a…d; not heard)*
+
+## BR13 · Bug batch 2026-12-12 / 12-13: groove layers + circle, drum depth, automation draw, circuit Tab samples (user 2026-12-13; plan docs/plans/BR13.md; decisions asked and answered)
+- [ ] **BR.AD Groove strip repaints on zoom; clip title click → start at clip start; note fragments behind the playhead; F12 description word-wrap** (plan BR13 §BR.AD; w1)
+- [ ] **BR.AE Automation draw mode (B): freehand stroke replaces the swept range, thinned; Shift = grid steps** (plan BR13 §BR.AE; w1, after BR.AD)
+- [ ] **BR.AF Tab over a pad / sampler well in the circuit opens the sample picker into that slot; node menu Samples tab** (plan BR13 §BR.AF; w1, after BR.AE)
+- [ ] **GV.1 Groove spans: 4 Bars; two layers per track groove (bar ∘ beat); per-note-stage follow; Drum Sequencer per-element Follow** (plan BR13 §GV.1; w2)
+- [ ] **GV.2 👁 Groove circle node in the circuit (MosCircle look, clockwise hand from 12 o'clock, mode rotation by generator steps)** (plan BR13 §GV.2; w2, after GV.1)
+- [ ] **DS.1 Drum Sampler pads expand to the full Sampler panel; Sampler pitch envelope** (plan BR13 §DS.1; w2, after GV.2)
+- [ ] **DS.2 👁 Drum Sequencer layout + per-element pages Density / Level / Nudge / Chance / Regions** (plan BR13 §DS.2; w2, after DS.1)
