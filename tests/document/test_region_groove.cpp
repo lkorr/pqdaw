@@ -32,7 +32,7 @@ Groove straight8() {  // a region that governs but warps nothing
   return g;
 }
 Groove late8() { return grooveSwing(grooveDivide(P, 2), 0.5); }  // P/2 plays at 3P/4
-GrooveLayers beatOf(const Groove& g) { return GrooveLayers{Groove{}, g}; }  // GV.1: one layer
+GrooveLayers beatOf(const Groove& g) { return GrooveLayers{Groove{}, g}; }  // GL.1: one layer
 
 void setRegions(Fixture& f, std::vector<GrooveRegion> r) { REQUIRE(f.store.dispatch(SetGrooveRegions{std::move(r)}).ok()); }
 
@@ -86,7 +86,7 @@ TEST_CASE("GR.12 RegionWarps: a track's warp is its own sections only — nothin
   CHECK(RegionWarps(f.doc()).empty());
 }
 
-TEST_CASE("GV.1 RegionWarps: the note warp is both layers composed; Bar / Beat name each layer alone") {
+TEST_CASE("GL.1 RegionWarps: the note warp is both layers composed; Bar / Beat name each layer alone") {
   Fixture f;
   const Groove barMos = grooveSetMos(grooveDivide(W, 8), 3, 5);
   // Lead: both layers over [0, 2W); Bass: the beat layer only over [0, W); Kick: the bar layer only over [W, 2W).

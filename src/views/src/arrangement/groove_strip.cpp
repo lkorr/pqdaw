@@ -95,7 +95,7 @@ bool GrooveStrip::openOnSet(std::vector<doc::TrackId> targets, Ticks start) {
   close();
   targets_ = std::move(targets);
   start_ = start;
-  // GV.1: a section whose edited layer is off but whose other layer is on opens on the one it has (as the rows draw it).
+  // GL.1: a section whose edited layer is off but whose other layer is on opens on the one it has (as the rows draw it).
   if (const doc::GrooveRegion* r = region()) layer_ = layerFor(r->groove);
   setOpen(true);
   refresh();
@@ -110,7 +110,7 @@ bool GrooveStrip::adopt(std::vector<doc::TrackId> targets, Ticks start) {
   close();
   targets_ = std::move(targets);
   start_ = start;
-  if (const doc::GrooveRegion* r = region()) layer_ = layerFor(r->groove);  // GV.1: the layer the row drew
+  if (const doc::GrooveRegion* r = region()) layer_ = layerFor(r->groove);  // GL.1: the layer the row drew
   return true;
 }
 
@@ -216,7 +216,7 @@ bool GrooveStrip::openFromSelection() {
   d.warpsAutomation = first ? first->warpsAutomation : true;
   if (first) {
     d.groove = first->groove;
-  } else {  // GV.1: the layer edited comes on (straight, the grid's divisions); the other stays off until edited
+  } else {  // GL.1: the layer edited comes on (straight, the grid's divisions); the other stays off until edited
     doc::grooveLayer(d.groove, layer_) = layerDefault(layer_, start);
   }
   // Whole periods from the start (ops::addGrooveRegion's snap: the end to the nearest, at least one).
@@ -440,7 +440,7 @@ bool GrooveStrip::setAutomation(bool on) {
 bool GrooveStrip::setPeriod(Period p) {
   if (!region()) return false;
   const doc::GrooveLayer was = layer_;
-  setLayer(p == Period::Beat ? doc::GrooveLayer::Beat : doc::GrooveLayer::Bar);  // GV.1: the menu picks the layer
+  setLayer(p == Period::Beat ? doc::GrooveLayer::Beat : doc::GrooveLayer::Bar);  // GL.1: the menu picks the layer
   const doc::GrooveRegion* cur = region();  // (after: switching stores a running gesture)
   if (!cur) return false;
   if (p == Period::Beat) return layer_ != was;  // (the beat layer's span is always a beat)
@@ -569,7 +569,7 @@ void GrooveStrip::syncEditor(float uiScale) {
     n = 1;
   }
   editor.setRanges(std::span<const groove::CycleRange>(&r, n));
-  // GV.1: the composed warp (what plays) where the other layer warps too.
+  // GL.1: the composed warp (what plays) where the other layer warps too.
   if (n != 0 && otherLayerWarps(shownLayers(), layer_)) {
     const Composed& c = composed(shownLayers());
     composedEditor.setScale(uiScale);
@@ -634,7 +634,7 @@ void GrooveLane::paint(PaintContext& ctx) {
                          line.strength == GridStrength::Bar ? th->grid.bar : th->grid.sub);
       }
     sync();
-    if (s_.showsComposed())  // GV.1: what plays (both layers), fainter, under the edited layer
+    if (s_.showsComposed())  // GL.1: what plays (both layers), fainter, under the edited layer
       s_.composedEditor.paint(dl, *th, withAlpha(th->accent.primary, 110), r, vis, groove::GrooveEditor::Look::Overlay);
     s_.editor.paint(dl, *th, th->accent.primary, r, vis);
     // Outside the region: dimmed (the pattern lives in its range only).
@@ -766,7 +766,7 @@ GrooveHeader::GrooveHeader(GrooveStrip& strip) : Widget("groove-header"), s_(str
                                     "dimmed), chosen by the track selection: one track or several, edited together "
                                     "while open (a selected group = every track inside it). Every track has one "
                                     "groove of its own, straight where it has no section.");
-  // GV.1: the layer edited, and its figure over its span.
+  // GL.1: the layer edited, and its figure over its span.
   Widget& rl = row();
   barLayer_ = &rl.add<Toggle>("layer-bar", "Bar", ToggleStyle::Accent, false);
   barLayer_->setWidth(Length::fixed(34));

@@ -5162,7 +5162,7 @@ Phrase / Groups, then L steps / s steps / Seed. Wider (560 → 844), no control 
 Options: (a) this; (b) keep 560 wide with a foldable setup row and a short view.
 Choice: (a).
 
-## Q?-GV.1-a · Groove layers: which order "beat layer ∘ bar layer" means
+## Q?-GL.1-a · Groove layers: which order "beat layer ∘ bar layer" means
 Context: the plan says played time = beat layer ∘ bar layer. Read as function composition (beat(bar(u))) the bar layer
 would act first and the beat layer would then swing the bar layer's OUTPUT, so a kick following Bar and a hat following
 Both on the same written beat would flam apart, and beat swing would act on moved beats. Read as a pipeline (beat
@@ -5171,7 +5171,7 @@ on the beats (kick and hats land together, as the plan's "the backbeat keeps the
 Options: (a) Bar(Beat(u)): the beat layer on written time, the bar layer on top; (b) Beat(Bar(u)).
 Choice: (a). One place to flip: `doc::grooveComposed` (groove.cpp).
 
-## Q?-GV.1-b · Groove layers: which layer the Drum Sequencer's steps and the track grid come from
+## Q?-GL.1-b · Groove layers: which layer the Drum Sequencer's steps and the track grid come from
 Context: a section now has two layers, each with its own divisions; the Drum Sequencer needs ONE step figure per
 cycle and the roll / arrangement ONE grid per section.
 Options: steps — (a) the bar layer when it shapes the bar (on, ≥ 2 divisions, not straight), else the beat layer;

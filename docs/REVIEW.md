@@ -3999,7 +3999,7 @@ Per display (how it was drawn → what was wrong → what changed):
   drop a sample on a tagged pad (the role stays).
 - **Not checked**: by ear, or in the live app — tests only (the panel through the real window dispatch).
 
-## GV.1 · groove layers: a bar layer and a beat layer per track groove (2026-12-13)
+## GL.1 · groove layers: a bar layer and a beat layer per track groove (2026-12-13)
 - **Groove strip header** (golden `arrangement-groove` re-recorded; the strip is 18 px taller): a new row under the
   title — `Bar | Beat` (which layer the controls, the lane's nodes and the rows' nodes edit) and the layer's figure over
   its span as text ("2 steps over 1 beat", "3L 5s over 4 bars"). The period menu gained **4 Bars**; Beat picks the beat

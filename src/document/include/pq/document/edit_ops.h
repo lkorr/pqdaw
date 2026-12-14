@@ -636,7 +636,7 @@ NoteClip cloneNoteClip(const NoteClip& c, IdSource& ids);
 
 // ---- Grooves (GR.2 / GR.12; model.h GrooveRegion, docs/plans/GR.md "Round 3") --------------------------------------
 // A track has one groove lane; a GrooveRegion is a section of it (straight outside every section).
-// Adds `region` (layers normalised) to its target's regions: the range is snapped to whole periods (GV.1: the section
+// Adds `region` (layers normalised) to its target's regions: the range is snapped to whole periods (GL.1: the section
 // period, grooveLayersPeriod) from range.start
 // (the end to the nearest whole period, at least one) and replaces what it covers — a region of the same target that
 // it partly covers keeps its WHOLE cycles outside the new range, in their phase (a cycle the new range cuts is dropped:

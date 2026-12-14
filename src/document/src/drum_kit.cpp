@@ -253,7 +253,7 @@ std::shared_ptr<const engine::DrumSeqImage> drumSeqImage(const Project& p, Track
   // ---- the groove sections (sorted by start: Timeline::grooveRegions is by (target, start)) ----
   if (p.timeline)
     for (const GrooveRegion& r : p.timeline->grooveRegions) {
-      // GV.1: the steps are one layer's (grooveFigureLayer: the bar layer when it shapes the bar, else the beat layer)
+      // GL.1: the steps are one layer's (grooveFigureLayer: the bar layer when it shapes the bar, else the beat layer)
       const Groove& g = grooveFigureLayer(r.groove);
       if (r.target != track || g.period < 2 || r.range.end <= r.range.start) continue;
       const GrooveFigure f = grooveFigure(g, g.period);

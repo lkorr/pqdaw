@@ -1264,7 +1264,7 @@ struct DrumSeqSource {
   eng::NoteStageChain chain{512};
   const pq::TempoMap* tempo = nullptr;
   pq::TimeWarp warp;
-  pq::TimeWarp warpBar, warpBeat;  // GV.1: the groove's layers alone (the per-drum Follow)
+  pq::TimeWarp warpBar, warpBeat;  // GL.1: the groove's layers alone (the per-drum Follow)
   int64_t gateOn = 0, gateOff = 0;
   static void produce(void* self, int64_t t, uint32_t frames, eng::EventBuffer& out) noexcept {  // RT-safe
     auto& s = *static_cast<DrumSeqSource*>(self);
@@ -1363,7 +1363,7 @@ patch M {
   REQUIRE(bsrc.chain.add(std::move(sb)));
   a.tempo = bsrc.tempo = &tempo;
   bsrc.warp = pool.view(range);
-  // GV.1: the 3L 5s is the beat layer here (the bar layer straight), so B's kick and snare (Follow Bar by default) play
+  // GL.1: the 3L 5s is the beat layer here (the bar layer straight), so B's kick and snare (Follow Bar by default) play
   // on the written steps while its hats play warped: both step sets per bar, on the workers.
   bsrc.warpBeat = pool.view(range);
   a.gateOn = 100;  // mid-step: the rest of bar 0

@@ -2678,8 +2678,8 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Perf / CPU-efficiency check: one sample per move; thinning once per frame; repaint limited to the stroke's columns.
 - Notes/blockers: not checked live.
 
-## 2026-12-13 · GV.1 · task/GV.1-groove-layers (merged 7669970c)
+## 2026-12-13 · GL.1 · task/GL.1-groove-layers (merged 7669970c)
 - Did: two layers per track groove section (bar: 1/2/4 bars, beat: one beat), each a full groove; played = bar(beat(t)), identity layers skipped at compile; Follow Both/Bar/Beat on the arp and per drum on the Drum Sequencer (kick/snare = Bar); header Bar | Beat switch + span text; strip draws the composed warp; format "bar"/"beat", no migration; ARCHITECTURE updated.
 - Verified: -Affected -Slow after rebase 100/100; ship pq_bench_dsp links; PX.3 wall-time flake once under load.
 - Perf / CPU-efficiency check: one table per lookup as before; identity layers free; drum sequencer 2×(n+1) extra lookups per bar.
-- Notes/blockers: Q?-GV.1-a order (orchestrator: correct — beat boundaries are fixed points of the beat layer, so Bar-following kicks and Both-following hats coincide on beats), Q?-GV.1-b step source. Goldens: arrangement-groove, drumseq-panel ×4, arp-panel ×10, project-patch-arp, project-node-menu-midi. Not heard.
+- Notes/blockers: Q?-GL.1-a order (orchestrator: correct — beat boundaries are fixed points of the beat layer, so Bar-following kicks and Both-following hats coincide on beats), Q?-GL.1-b step source. Goldens: arrangement-groove, drumseq-panel ×4, arp-panel ×10, project-patch-arp, project-node-menu-midi. Not heard.

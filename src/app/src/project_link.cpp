@@ -1229,7 +1229,7 @@ void ProjectLink::publishSequences(const doc::Project& p, bool onlyIfChanged) {
     const bool live = s < used.size() && used[s] != 0;
     d.noteWarp = live ? regionWarps_.notes(doc::TrackId{d.id}) : WarpRange{};
     d.automationWarp = live ? regionWarps_.automation(doc::TrackId{d.id}) : WarpRange{};
-    d.barWarp = live ? regionWarps_.notes(doc::TrackId{d.id}, WarpFollow::Bar) : WarpRange{};  // GV.1
+    d.barWarp = live ? regionWarps_.notes(doc::TrackId{d.id}, WarpFollow::Bar) : WarpRange{};  // GL.1
     d.beatWarp = live ? regionWarps_.notes(doc::TrackId{d.id}, WarpFollow::Beat) : WarpRange{};
   }
   if (!regionWarps_.empty()) {

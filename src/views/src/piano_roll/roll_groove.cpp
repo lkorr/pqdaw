@@ -57,7 +57,7 @@ doc::ops::EditResult RollState::grooveEdit(const doc::Groove& groove, std::strin
   const doc::GrooveRegion* cur = grooveSection();
   const doc::TrackId track = ref_.track;
   const std::span<const doc::TrackId> self(&track, 1);
-  // GV.1: `groove` is the edited layer (one division: that layer goes off); the other layer is kept.
+  // GL.1: `groove` is the edited layer (one division: that layer goes off); the other layer is kept.
   doc::GrooveLayers layers = cur ? cur->groove : doc::GrooveLayers{};
   doc::Groove g = doc::normalizeGroove(groove);
   if (g.period < 2 || g.divisions < 2) g = doc::Groove{};
@@ -124,7 +124,7 @@ doc::Groove RollState::grooveShown() const {
 }
 
 std::optional<RollState::GroovePeriod> RollState::groovePeriodChoice() const {
-  if (grooveLayer() == doc::GrooveLayer::Beat) return GroovePeriod::Beat;  // GV.1: the beat layer's span is a beat
+  if (grooveLayer() == doc::GrooveLayer::Beat) return GroovePeriod::Beat;  // GL.1: the beat layer's span is a beat
   const Ticks p = grooveShown().period;
   for (const GroovePeriod c : {GroovePeriod::Bar, GroovePeriod::TwoBars, GroovePeriod::FourBars})
     if (groovePeriodTicks(c) == p) return c;
@@ -142,7 +142,7 @@ void RollState::setGroovePeriod(GroovePeriod p) {
     if (laneHeaderView) laneHeaderView->refresh();
     return;
   }
-  // GV.1: Beat edits the beat layer; Bar / 2 Bars / 4 Bars the bar layer, an ON one taking the span (the same controls
+  // GL.1: Beat edits the beat layer; Bar / 2 Bars / 4 Bars the bar layer, an ON one taking the span (the same controls
   // over it, hand offsets scaled; an off one shows its default until edited).
   const doc::Groove old = doc::grooveLayer(cur->groove, grooveLayer());
   const Ticks np = groovePeriodTicks(p);

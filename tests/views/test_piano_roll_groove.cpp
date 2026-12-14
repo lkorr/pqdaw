@@ -44,7 +44,7 @@ struct GrooveRoll : Roll {
       if (s.target == ref.track && s.range.start < 4 * kTicksPerWhole) return &s;
     return nullptr;
   }
-  // Its groove (period 0: none stored). GV.1: the layer that is on (the beat layer when both are).
+  // Its groove (period 0: none stored). GL.1: the layer that is on (the beat layer when both are).
   doc::Groove groove() const {
     if (!section()) return doc::Groove{};
     const doc::GrooveLayers& l = section()->groove;
@@ -53,7 +53,7 @@ struct GrooveRoll : Roll {
   void addSection(doc::TrackId target, Ticks a, Ticks b, const doc::Groove& g) {
     doc::GrooveRegion reg;
     reg.range = {a, b};
-    (g.period >= kTicksPerWhole ? reg.groove.bar : reg.groove.beat) = g;  // GV.1: a bar-long groove is the bar layer
+    (g.period >= kTicksPerWhole ? reg.groove.bar : reg.groove.beat) = g;  // GL.1: a bar-long groove is the bar layer
     reg.target = target;
     auto e = doc::ops::addGrooveRegion(*ctx.doc(), reg);
     REQUIRE(e.ok());
@@ -316,7 +316,7 @@ TEST_CASE("groove lane: a section that starts elsewhere on the clip's track is d
   CHECK(std::abs(static_cast<double>(doc::grooveNodes(r.groove()).at(0).dst) - 0.25 * static_cast<double>(kQ)) < 0.02 * static_cast<double>(kQ));
   CHECK(r.history() == h0 + 1);
   CHECK(r.view->playedOf(0.5 * kQ) == doctest::Approx(0.5 * kQ));  // the first bar still straight
-  // Bar (GV.1): the lane edits the bar layer — off in this section, so nothing is stored (its default shows) and the
+  // Bar (GL.1): the lane edits the bar layer — off in this section, so nothing is stored (its default shows) and the
   // beat layer is untouched.
   auto* period = dynamic_cast<Dropdown*>(r.d.find(path("lane-header/groove/period")));
   REQUIRE(period != nullptr);

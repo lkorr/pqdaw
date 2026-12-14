@@ -439,7 +439,7 @@ public:
   // GR.10: track `track`'s region warp as the cursor plays it (identity: none; an index past the tracks: identity).
   // Set on a sequence swap inside process(), read-only during the block. RT-safe.
   TimeWarp noteWarp(uint32_t track) const noexcept { return track < tracks_.size() ? tracks_[track].clock.warp : TimeWarp{}; }
-  // GV.1: the note warp `follow` names (Both: noteWarp; Bar / Beat: one layer of the groove alone, for note stages).
+  // GL.1: the note warp `follow` names (Both: noteWarp; Bar / Beat: one layer of the groove alone, for note stages).
   TimeWarp noteWarp(uint32_t track, WarpFollow follow) const noexcept {  // RT-safe
     if (track >= tracks_.size()) return TimeWarp{};
     const TrackClock& c = tracks_[track].clock;
@@ -506,7 +506,7 @@ private:
   // image is replaced.
   struct TrackClock {
     TimeWarp warp;
-    TimeWarp bar, beat;  // GV.1: the groove's layers alone (the note stages' Follow; the cursor never reads them)
+    TimeWarp bar, beat;  // GL.1: the groove's layers alone (the note stages' Follow; the cursor never reads them)
     WarpCursor on, off;
     mutable WarpCursor curve;
     Ticks song(Ticks u) const noexcept { return warp.fwd(u, curve); }  // RT-safe

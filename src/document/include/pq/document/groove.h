@@ -158,7 +158,7 @@ uint64_t grooveHash(const Groove& g) noexcept;
 // identity. Place it with WarpPool::addWarp({cycle, begin, end, origin}).
 WarpCycleId addGrooveCycle(WarpPool& pool, const Groove& g);
 
-// ---- Layers (GV.1, docs/plans/BR13.md "GV.1") -------------------------------------------------------------------------
+// ---- Layers (GL.1, docs/plans/BR13.md "GL.1") -------------------------------------------------------------------------
 // A track's groove section has TWO layers, each a whole groove above (its own divisions, MOS, hardness, rotation,
 // swing, offsets, amount): the BAR layer (the views offer a span of 1, 2 or 4 bars) and the BEAT layer (a span of one
 // beat). A layer with period < 2 is off. Played time = bar ∘ beat: a written tick u plays at Bar(Beat(u)) — the beat

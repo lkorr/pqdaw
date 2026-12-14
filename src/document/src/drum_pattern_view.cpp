@@ -53,7 +53,7 @@ DrumPattern drumPattern(const Project& p, DeviceId device, Ticks at, int32_t bar
   engine::DrumCycleShape shape;
   engine::drumCycleAt(*image, p.timeline ? &p.timeline->sigMap : nullptr, at, shape);
   const RegionWarps regions(p);
-  // GV.1: per Follow (Both, Bar, Beat) the steps' played ticks; the figure is Both's, each hit sits on its drum's
+  // GL.1: per Follow (Both, Bar, Beat) the steps' played ticks; the figure is Both's, each hit sits on its drum's
   using Steps = std::array<double, engine::kDrumMaxSteps + 1>;
   std::array<Steps, kWarpFollowCount> stepsOf{};
   for (int32_t f = 0; f < kWarpFollowCount; ++f) {

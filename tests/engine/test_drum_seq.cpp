@@ -79,7 +79,7 @@ struct Harness {
   pq::TempoMap tempo;
   pq::TimeSigMap sigs;
   pq::TimeWarp warp;
-  // GV.1: the groove's layers alone (StageClock::warpBar / warpBeat). Unset: `warp` is a bar-layer groove — the bar
+  // GL.1: the groove's layers alone (StageClock::warpBar / warpBeat). Unset: `warp` is a bar-layer groove — the bar
   // layer is `warp`, the beat layer straight (what every test before the layers meant).
   std::optional<pq::TimeWarp> warpBar, warpBeat;
   std::vector<float> params;
@@ -563,7 +563,7 @@ TEST_CASE("drum seq (DR.3): the groove moves the played times; the events sit on
   CHECK(perHardness[0] != perHardness[1]);
 }
 
-TEST_CASE("drum seq (GV.1): each drum sounds through the groove layers its Follow names (Kick, Snare: Bar by default)") {
+TEST_CASE("drum seq (GL.1): each drum sounds through the groove layers its Follow names (Kick, Snare: Bar by default)") {
   // The track's groove: both layers composed = the 3L 5s warp (`warp`); the bar layer alone straight here (identity),
   // the beat layer alone the 3L 5s warp. So a drum following Both or Beat sits on the warped steps, one following Bar
   // on the written (straight) ones — while the figure the kernel decides on is the same (its phases are Both's).

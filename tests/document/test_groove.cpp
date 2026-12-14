@@ -455,7 +455,7 @@ TEST_CASE("groove: compile through the core") {
   CHECK(addGrooveCycle(pool, grooveReset(grooveSetHardness(m, 0.0))) == kIdentityCycle);  // 8 equal: identity
 }
 
-// ---- GV.1: two layers per section --------------------------------------------------------------------------------------
+// ---- GL.1: two layers per section --------------------------------------------------------------------------------------
 
 namespace {
 
@@ -480,7 +480,7 @@ OwnedWarp grooveWarp(const Groove& g, Ticks span) {
 
 }  // namespace
 
-TEST_CASE("GV.1 layers: period, normalise, figure layer") {
+TEST_CASE("GL.1 layers: period, normalise, figure layer") {
   const Ticks beat = kPpq, bar = 4 * kPpq;
   CHECK(grooveLayersPeriod(GrooveLayers{}) == 0);
   CHECK(grooveLayersPeriod(GrooveLayers{grooveDivide(bar, 8), Groove{}}) == bar);
@@ -501,7 +501,7 @@ TEST_CASE("GV.1 layers: period, normalise, figure layer") {
   CHECK_FALSE(grooveLayersIsStraight(GrooveLayers{grooveDivide(bar, 8), swing}));
 }
 
-TEST_CASE("GV.1 layers: a layer at identity costs nothing; one layer compiles exactly as itself") {
+TEST_CASE("GL.1 layers: a layer at identity costs nothing; one layer compiles exactly as itself") {
   WarpPool pool;
   const Ticks beat = kPpq, bar = 4 * kPpq;
   const Groove barMos = grooveSetMos(grooveDivide(bar, 8), 3, 5);
@@ -527,7 +527,7 @@ TEST_CASE("GV.1 layers: a layer at identity costs nothing; one layer compiles ex
   for (Ticks x = 0; x < bar; x += 5) CHECK(beatOnly.fwd(x) == swingAlone.fwd(x));  // (its amount applied the same way)
 }
 
-TEST_CASE("GV.1 layers: played time = bar ∘ beat; Follow names each layer alone; beat lines agree") {
+TEST_CASE("GL.1 layers: played time = bar ∘ beat; Follow names each layer alone; beat lines agree") {
   const Ticks beat = kPpq, bar = 4 * kPpq;
   const Groove barMos = grooveSetMos(grooveDivide(bar, 8), 3, 5);   // 3L 5s over the bar at 2:1
   const Groove swing = grooveSwing(grooveDivide(beat, 4), 0.3);     // swung 16ths inside each beat

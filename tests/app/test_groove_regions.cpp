@@ -24,7 +24,7 @@ constexpr Ticks P = kPpq;  // 120 BPM: a beat is 24000 samples at 48 kHz
 
 Groove swing8() { return grooveSwing(grooveDivide(P, 2), 1.0 / 3.0); }  // P/2 plays at 2P/3 (16000 samples)
 Groove late8() { return grooveSwing(grooveDivide(P, 2), 0.5); }         // P/2 plays at 3P/4 (18000 samples)
-GrooveLayers beatOf(const Groove& g) { return GrooveLayers{Groove{}, g}; }  // GV.1: the beat layer
+GrooveLayers beatOf(const Groove& g) { return GrooveLayers{Groove{}, g}; }  // GL.1: the beat layer
 
 struct Song {
   DocumentStore store{playback_fixture::unwiredDefaultProject()};

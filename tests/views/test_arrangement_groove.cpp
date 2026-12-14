@@ -498,7 +498,7 @@ TEST_CASE("groove strip: the automation toggle and the period edit every region 
   CHECK_FALSE(f.regionOf(bass).warpsAutomation);
   CHECK_FALSE(autom->on());
   CHECK(f.history() == ++h);
-  // Period: Bar (GV.1) edits the BAR layer over one bar — off until now, it comes on straight (the grid's divisions
+  // Period: Bar (GL.1) edits the BAR layer over one bar — off until now, it comes on straight (the grid's divisions
   // over the bar); the beat layer keeps its swing; the range still 4 bars from its start; both tracks.
   const doc::Groove beatBefore = f.regionOf(drums).groove.beat;
   f.pick("period", "Bar");
@@ -517,7 +517,7 @@ TEST_CASE("groove strip: the automation toggle and the period edit every region 
   CHECK(f.arr->grooveStripOpen());
 }
 
-TEST_CASE("GV.1 groove strip: the Bar | Beat switch, 4 Bars, the span as text; both layers play composed") {
+TEST_CASE("GL.1 groove strip: the Bar | Beat switch, 4 Bars, the span as text; both layers play composed") {
   Fixture f;
   f.createStored();  // Drums + Bass: the beat layer swung to the triplet (2 divisions), the bar layer off
   const doc::TrackId drums = f.trackId("Drums"), bass = f.trackId("Bass");
@@ -713,7 +713,7 @@ TEST_CASE("groove strip: a bracket opens its one region; opening edits nothing")
   CHECK(f.arr->grooveLaneWidget().parent() == f.arr);
   // Its edits reach Bass only (the regions are independent once the set closed).
   f.pick("period", "Bar");
-  CHECK(f.regionOf(bass).groove.bar.period == kBar);  // GV.1: the bar layer, on Bass only
+  CHECK(f.regionOf(bass).groove.bar.period == kBar);  // GL.1: the bar layer, on Bass only
   CHECK(f.regionOf(f.trackId("Drums")).groove.bar.period == 0);
   CHECK(f.regionOf(f.trackId("Drums")).groove.beat.period == kQ);
   // Delete: Bass's region only.

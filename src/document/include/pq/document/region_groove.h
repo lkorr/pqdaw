@@ -9,7 +9,7 @@
 // everywhere else. Nothing is inherited (a group's sections warp the group's own automation lanes, not its children)
 // and nothing is stacked. Each section keeps its cycle phase (anchored at its range.start).
 //
-// GV.1: a section has two layers (pq/document/groove.h "Layers"); the notes warp is both composed (what clips, audio and
+// GL.1: a section has two layers (pq/document/groove.h "Layers"); the notes warp is both composed (what clips, audio and
 // a note stage following Both play), and two more note warps are each layer alone (a note stage following Bar or Beat
 // only: notesBar / notesBeat; the same range as `notes` when the other layer is identity in every section).
 // Two warps per track: notes (every section) and automation (the sections with warpsAutomation). Lanes of a track
@@ -32,7 +32,7 @@ public:
   struct TrackWarps {
     uint32_t track = 0;  // TrackId value
     WarpRange notes, automation;
-    WarpRange notesBar, notesBeat;  // GV.1: one layer alone
+    WarpRange notesBar, notesBeat;  // GL.1: one layer alone
   };
 
   RegionWarps() = default;  // no regions: identity everywhere
@@ -47,7 +47,7 @@ public:
   // Tracks with a non-identity warp (notes or automation), sorted by id. A track not listed is identity.
   std::span<const TrackWarps> tracks() const noexcept { return tracks_; }
   WarpRange notes(TrackId t) const noexcept;
-  // GV.1: the note warp `follow` names (Both: notes(t)).
+  // GL.1: the note warp `follow` names (Both: notes(t)).
   WarpRange notes(TrackId t, WarpFollow follow) const noexcept;
   // An invalid id (laneWarpOwner of a lane without a home track): straight.
   WarpRange automation(TrackId t) const noexcept;

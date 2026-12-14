@@ -195,7 +195,7 @@ Status setupGrooveScene(Shell& shell, bool strip) {
   auto add = [&](doc::TrackId target, Ticks from, Ticks to, const doc::Groove& groove) -> Status {
     doc::GrooveRegion r;
     r.range = {from, to};
-    (groove.period >= bar ? r.groove.bar : r.groove.beat) = groove;  // GV.1: a bar-long groove is the bar layer
+    (groove.period >= bar ? r.groove.bar : r.groove.beat) = groove;  // GL.1: a bar-long groove is the bar layer
     r.target = target;
     auto e = doc::ops::addGrooveRegion(*ctx.doc(), r);
     if (!e || !ctx.store().dispatch(e->command)) return Error{ErrorCode::Unknown, "arrangement-groove: a section", {}};
@@ -1458,7 +1458,7 @@ Status setupPianoRollGroove(Shell& shell) {
   g.amount = 0.8f;
   doc::GrooveRegion section;  // GR.12: the clip track's groove over the clip's two bars
   section.range = {0, 2 * kTicksPerWhole};
-  section.groove.bar = g;  // GV.1: the bar layer (the lane shows it: the section's only layer)
+  section.groove.bar = g;  // GL.1: the bar layer (the lane shows it: the section's only layer)
   section.target = sc->clip.track;
   if (!runEdit(store, doc::ops::addGrooveRegion(*store.current(), section)))
     return Error{ErrorCode::Unknown, "pianoroll-groove: addGrooveRegion", {}};

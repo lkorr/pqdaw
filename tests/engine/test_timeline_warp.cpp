@@ -456,7 +456,7 @@ TEST_CASE("GR.4 SequenceImage: warp ranges outside the pool are refused; trackIn
   CHECK_FALSE(image({track(1, {})})->hasNoteWarps());
 }
 
-TEST_CASE("GV.1 SequenceImage / Timeline: the groove's layers alone reach the note stages' clock (Follow), RtScope") {
+TEST_CASE("GL.1 SequenceImage / Timeline: the groove's layers alone reach the note stages' clock (Follow), RtScope") {
   Warps w;
   const pq::WarpRange sw = w.swing(0, 4 * kBar);
   const pq::WarpCycleId late = w.pool.addCycle(P, std::vector<pq::WarpNode>{{P / 2, 3 * P / 4}});

@@ -279,7 +279,7 @@ constexpr const DrumFeelRow& drumFeel(DrumFeel f) noexcept { return kDrumFeels[s
 // does not add up to the bar's beats plays as Auto). The stage reads it (drum_seq.h), setDrumSeqParam ignores it.
 // Every row is read when a bar is built — a little before the bar starts — so a knob or automation changes the
 // pattern from the next bar on. --------------------------------------------------------------------------------------------
-// GV.1: FollowKick … FollowCrash (one per DrumRole, in role order): which layers of the track's groove that drum's
+// GL.1: FollowKick … FollowCrash (one per DrumRole, in role order): which layers of the track's groove that drum's
 // notes follow (pq/core/time_warp.h WarpFollow: Both | Bar | Beat); Kick and Snare default to Bar (the backbeat keeps
 // the bar's shape without the beat-level swing), every other drum to Both. The stage reads them (drum_seq.h).
 enum class DrumSeqParamId : uint16_t {

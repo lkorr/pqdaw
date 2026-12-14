@@ -58,7 +58,7 @@ void setDrumSeqStageParam(DrumSeqParams& p, DrumSeqParamId id, float value) noex
     p.groups = std::isfinite(value) ? std::clamp(static_cast<int32_t>(std::lround(value)), 0, n - 1) : 0;
     return;
   }
-  if (id >= DrumSeqParamId::FollowKick && id <= DrumSeqParamId::FollowLast) {  // GV.1
+  if (id >= DrumSeqParamId::FollowKick && id <= DrumSeqParamId::FollowLast) {  // GL.1
     const auto r = static_cast<size_t>(static_cast<uint16_t>(id) - static_cast<uint16_t>(DrumSeqParamId::FollowKick));
     p.follow[r] = std::isfinite(value)
                       ? static_cast<WarpFollow>(std::clamp(static_cast<int32_t>(std::lround(value)), 0, kWarpFollowCount - 1))
@@ -214,7 +214,7 @@ struct DrumSeqStage::State {
     int16_t step = -1;     // −1: an ornament
     int16_t timeStep = 0;  // the step its time is counted from (its own; an ornament's: the step it sits in)
     int32_t bar = 0;       // its bar of the phrase, counted on from the gate's start (so: which cycle it is of)
-    WarpFollow follow = WarpFollow::Both;  // GV.1: the groove layers its drum follows (which step times it reads)
+    WarpFollow follow = WarpFollow::Both;  // GL.1: the groove layers its drum follows (which step times it reads)
   };
   struct Cycle {
     bool valid = false;
@@ -264,7 +264,7 @@ struct DrumSeqStage::State {
   DrumFigure fig;
   DrumBar bar;
   std::array<double, kDrumMaxSteps + 1> stepAt{};  // each step's played clock sample; [n]: the cycle's end
-  // GV.1: the same through the groove's bar layer alone ([0]) and its beat layer alone ([1]), for the drums whose Follow
+  // GL.1: the same through the groove's bar layer alone ([0]) and its beat layer alone ([1]), for the drums whose Follow
   // is Bar / Beat (the straight 16ths: = stepAt; the free clock reads stepAt only).
   std::array<std::array<double, kDrumMaxSteps + 1>, 2> layerAt{};
 
@@ -388,7 +388,7 @@ struct DrumSeqStage::State {
       at[static_cast<size_t>(shape.n)] = playedSample(shape.start + shape.length, warped, w);
     };
     steps(b->clock.warp, stepAt);
-    // GV.1: each layer alone (always: a queued entry keeps the Follow it was built with; 2 × (n + 1) lookups a bar)
+    // GL.1: each layer alone (always: a queued entry keeps the Follow it was built with; 2 × (n + 1) lookups a bar)
     steps(b->clock.warpBar, layerAt[0]);
     steps(b->clock.warpBeat, layerAt[1]);
   }

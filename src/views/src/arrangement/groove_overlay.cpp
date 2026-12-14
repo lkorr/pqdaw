@@ -114,7 +114,7 @@ void GrooveOverlay::paint(PaintContext& ctx, const IRect& canvas) {
       (void)ed_.setHover(hot ? hover_.hit : groove::GrooveEditor::Hit{});
       const IRect sv{static_cast<int32_t>(sx0), vis.y, static_cast<int32_t>(sx1 - sx0), vis.h};
       dl.pushClip(sv.toRect());
-      if (s_.otherLayerWarps(*sec.layers, sec.layer)) {  // GV.1: what plays (both layers composed), fainter, under the edited layer
+      if (s_.otherLayerWarps(*sec.layers, sec.layer)) {  // GL.1: what plays (both layers composed), fainter, under the edited layer
         const GrooveStrip::Composed& cw = s_.composed(*sec.layers);
         composedEd_.setScale(view_.tree() ? view_.tree()->scale() : 1.0f);
         composedEd_.setPad(kOverlayPad);

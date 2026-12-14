@@ -1049,7 +1049,7 @@ struct ArpCore::State {
   }
 
   // ---- Clock ----
-  // GV.1: the region warp the arp follows (its Follow: both layers of the groove, or one alone).
+  // GL.1: the region warp the arp follows (its Follow: both layers of the groove, or one alone).
   const TimeWarp& warp() const noexcept { return b->clock.warpOf(p.follow); }  // RT-safe
   // The song sample of 1/D-tick position `sub` + `extra` (fractional 1/D ticks), through the tempo map.
   double songAt(int64_t sub, double extra) const noexcept { return songAtD(sub, extra, D); }

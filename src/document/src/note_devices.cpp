@@ -320,7 +320,7 @@ Panel arpeggiatorPanel(DeviceId dev) {
   // (AP.8b / AR.4, review L12: not the pattern's Retrigger — a switch, no button glow)
   k.caption(244, 84, 80, "Decay restarts");
   k.ctl("toggle", 244, 97, 100, 14, A::VelocityRetrigger).setField(styleText("text", "On retrigger"));
-  // GV.1: which layers of the track's groove the arp's grid follows (Both | Bar | Beat).
+  // GL.1: which layers of the track's groove the arp's grid follows (Both | Bar | Beat).
   k.ctl("menu", 282, 140, 74, 28, A::Follow, "Groove follow");
   // Pitch: Unit; Distance, Steps, Shift / Rotate; Ratio p / q (Ratio) and Base (Harmonics); the walk (Harmonic Walk).
   // The row at y 136 … 194 is the Layers' (AR.3: a count and up to three level knobs).
@@ -468,7 +468,7 @@ Panel arpeggiatorPanel(DeviceId dev) {
 // fed by doc::drumPattern). DR.6: 176 units tall, so the whole panel shows at the Device view's default height
 // (kDetailHeight 240 leaves a frame 210: 32 of title and padding + the panel; the first layout, 300 tall with the
 // view under the controls, was cut off there). Every control carries its param's help line (the engine table's, style
-// field "help": what the info view says). GV.1: between the controls and the view a narrow Follow column, a small menu
+// field "help": what the info view says). GL.1: between the controls and the view a narrow Follow column, a small menu
 // per drum (Both | Bar | Beat: which layers of the track's groove it follows; DS.2's per-drum pages replace it).
 Panel drumSequencerPanel(DeviceId dev) {
   using D = engine::DrumSeqParamId;
@@ -520,7 +520,7 @@ Panel drumSequencerPanel(DeviceId dev) {
   ctl("menu", 10, 130, 96, 28, D::LaneL);
   ctl("menu", 116, 130, 96, 28, D::LaneS);
   ctl("number", 222, 130, 56, 28, D::Seed);
-  // GV.1: the Follow column — a caption, then per drum its name and a small menu.
+  // GL.1: the Follow column — a caption, then per drum its name and a small menu.
   {
     const float x0 = kControlsW + 8.0f;
     backdrop(x0, 4, kFollowW, p.height - 8.0f);

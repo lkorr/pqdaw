@@ -32,7 +32,7 @@
 //                DrumFigure handed to drumBar carries those PLAYED phases, so the kernel's short / long gaps are what
 //                is heard. The straight 16ths are NOT the groove's steps, so they are played unwarped (u sounds at u:
 //                no 16th is interpolated between the nodes of a groove it is not a division of).
-//                GV.1: the groove has a bar layer and a beat layer (pq/document/groove.h "Layers"); the steps are one
+//                GL.1: the groove has a bar layer and a beat layer (pq/document/groove.h "Layers"); the steps are one
 //                layer's (doc::grooveFigureLayer), the figure's played phases are through both (StageClock::warp), and
 //                each drum SOUNDS through the layers its Follow names (DrumSeqParams::follow: StageClock::warpOf —
 //                defaults Kick, Snare = Bar, every other drum Both).
@@ -124,7 +124,7 @@ struct DrumSeqImage {
 };
 using DrumSeqMailbox = StageMailbox<DrumSeqImage>;
 
-// The stage's settings: the kernel's params, the beat groups' preset (kDrumGroupPresets' index) and (GV.1) per drum
+// The stage's settings: the kernel's params, the beat groups' preset (kDrumGroupPresets' index) and (GL.1) per drum
 // the groove layers it follows (DrumSeqParamId::FollowKick …).
 struct DrumSeqParams {
   DrumParams pattern;

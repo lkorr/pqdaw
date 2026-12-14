@@ -41,7 +41,7 @@ namespace pq {
 inline constexpr Ticks kMaxWarpPeriod = Ticks{1} << 31;  // ≈ 9684 quarters; keeps every product below 2^62
 inline constexpr Ticks kNoWarpKnot = std::numeric_limits<Ticks>::max();
 
-// GV.1 (docs/plans/BR13.md "GV.1"): a track's groove has two layers, a bar layer (span 1 / 2 / 4 bars) and a beat
+// GL.1 (docs/plans/BR13.md "GL.1"): a track's groove has two layers, a bar layer (span 1 / 2 / 4 bars) and a beat
 // layer (span one beat); played time = bar layer ∘ beat layer (a written tick goes through the beat layer, then the
 // bar layer: pq/document/groove.h "Layers"). What a note source follows: both (the track's note warp, the default),
 // the bar layer alone or the beat layer alone. Stored as a param value (the index), so the order is fixed.

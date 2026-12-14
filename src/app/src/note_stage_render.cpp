@@ -357,7 +357,7 @@ Result<TrackNoteRender> renderTrackNoteStages(const doc::Project& p, doc::TrackI
       so.warps = regions.pool();
       desc.noteWarp = regions.notes(trackId);
       desc.automationWarp = regions.automation(trackId);
-      desc.barWarp = regions.notes(trackId, WarpFollow::Bar);  // GV.1
+      desc.barWarp = regions.notes(trackId, WarpFollow::Bar);  // GL.1
       desc.beatWarp = regions.notes(trackId, WarpFollow::Beat);
       for (const doc::RegionWarps::TrackWarps& w : regions.tracks())
         if (w.automation.count != 0) so.laneWarps.push_back({w.track, w.automation});

@@ -24,7 +24,7 @@ constexpr Ticks P = kPpq;  // a one-beat groove
 
 // Straight 8ths swung to the triplet: P/2 plays at 2P/3.
 Groove swing8() { return grooveSwing(grooveDivide(P, 2), 1.0 / 3.0); }
-// GV.1: a section's layers with one groove in the beat / the bar layer.
+// GL.1: a section's layers with one groove in the beat / the bar layer.
 GrooveLayers beatOf(const Groove& g) { return GrooveLayers{Groove{}, g}; }
 GrooveLayers barOf(const Groove& g) { return GrooveLayers{g, Groove{}}; }
 
@@ -147,7 +147,7 @@ TEST_CASE("GR.2 files: groove sections round-trip; bad ones are refused") {
   REQUIRE(m.offsets.size() == 7);
   REQUIRE(f.store.dispatch(SetGrooveRegions{{GrooveRegion{{2 * P, 4 * P}, beatOf(swing8()), f.kick, false},
                                              GrooveRegion{{0, P}, beatOf(g), f.bass},
-                                             GrooveRegion{{4 * P, 12 * P}, GrooveLayers{m, g}, f.bass}}}).ok());  // GV.1: both layers
+                                             GrooveRegion{{4 * P, 12 * P}, GrooveLayers{m, g}, f.bass}}}).ok());  // GL.1: both layers
   auto text = serializeProject(f.doc());
   REQUIRE(text.ok());
   auto back = parseProject(*text);

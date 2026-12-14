@@ -58,7 +58,7 @@ struct Harness {
   std::vector<e::ClockSegment> segs;
   uint64_t rtViolations = 0;  // inside ArpCore::process (AP.3)
   pq::TimeWarp warp;          // GR.10: the slot's region warp (identity: none)
-  pq::TimeWarp warpBar, warpBeat;  // GV.1: the groove's layers alone (identity: none)
+  pq::TimeWarp warpBar, warpBeat;  // GL.1: the groove's layers alone (identity: none)
 
   std::vector<Ev> run(e::ArpCore& arp, const e::ArpParams& p, std::vector<Ev> in, const Transport& tr, int64_t total,
                       uint32_t block) {
@@ -2071,7 +2071,7 @@ TEST_CASE("arp (GR.10): a 1/16 arp under a 16th-swing region lands on swung 16th
   }
 }
 
-TEST_CASE("arp (GV.1): Follow — the grid follows both groove layers, the bar layer alone or the beat layer alone; RtScope") {
+TEST_CASE("arp (GL.1): Follow — the grid follows both groove layers, the bar layer alone or the beat layer alone; RtScope") {
   // Both layers composed = the 16th swing; the bar layer alone straight; the beat layer alone the 16th swing.
   const Swing16 sw;
   e::ArpParams probe;

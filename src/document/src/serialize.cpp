@@ -407,7 +407,7 @@ private:
           w_.key("warpsAutomation");
           w_.boolean(false);
         }
-        if (r.groove.bar.period >= 2) {  // GV.1: the layers that are on
+        if (r.groove.bar.period >= 2) {  // GL.1: the layers that are on
           w_.key("bar");
           groove(PathSeg(&el, "bar"), r.groove.bar);
         }
@@ -2221,7 +2221,7 @@ private:
             if (q == 1) g.range.end = tick(f);
             if (q == 2) g.target = TrackId{ref(f)};
             if (q == 3) g.warpsAutomation = r_.readBool(f);
-            if (q == 4) g.groove.bar = groove(f);  // GV.1: the layers (an absent one is off)
+            if (q == 4) g.groove.bar = groove(f);  // GL.1: the layers (an absent one is off)
             if (q == 5) g.groove.beat = groove(f);
           }
           pm.require({0, 1, 2});  // GR.12: a section always names its track

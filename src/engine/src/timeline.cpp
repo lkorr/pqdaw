@@ -539,7 +539,7 @@ void Timeline::swapSequence(const SequenceImage* next) noexcept {  // RT-safe
     c = TrackClock{};
     if (next != nullptr && next->hasNoteWarps()) {
       c.warp = next->noteWarp(j);
-      c.bar = next->noteWarp(j, WarpFollow::Bar);  // GV.1
+      c.bar = next->noteWarp(j, WarpFollow::Bar);  // GL.1
       c.beat = next->noteWarp(j, WarpFollow::Beat);
     }
   };

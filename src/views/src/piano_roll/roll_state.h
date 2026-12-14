@@ -468,7 +468,7 @@ public:
   // The groove the lane shows: the section's, else the draft. While a groove gesture runs, its latest proposal.
   doc::Groove grooveShown() const;
   // Period choices: a beat, a bar (both from the clip's signature: the signature at the clip start), two bars.
-  // GV.1: the period menu also picks the LAYER the lane edits (pq/document/groove.h "Layers"): Beat the beat layer,
+  // GL.1: the period menu also picks the LAYER the lane edits (pq/document/groove.h "Layers"): Beat the beat layer,
   // Bar / 2 Bars / 4 Bars the bar layer (grooveLayer()); an off layer shows its default until edited.
   enum class GroovePeriod : uint8_t { Beat, Bar, TwoBars, FourBars };
   Ticks groovePeriodTicks(GroovePeriod p) const noexcept;
@@ -1238,7 +1238,7 @@ private:
   Ticks regionShift_ = 0;
   mutable WarpCursor regionCursor_;
   GroovePeriod grooveDraftPeriod_ = GroovePeriod::Beat;
-  bool grooveLayerPicked_ = false;  // GV.1: the period menu was used (else grooveLayer() follows the section)
+  bool grooveLayerPicked_ = false;  // GL.1: the period menu was used (else grooveLayer() follows the section)
   int64_t grooveDraftDivisions_ = 0;  // 0: follow the roll's grid
   struct GrooveGesture {
     doc::Groove base;

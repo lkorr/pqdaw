@@ -318,7 +318,7 @@ WarpCycleId addGrooveCycle(WarpPool& pool, const Groove& g) {
   return pool.addCycle(g.period, w, std::isnan(g.amount) ? 1.0 : static_cast<double>(g.amount));
 }
 
-// ---- Layers (GV.1) ------------------------------------------------------------------------------------------------
+// ---- Layers (GL.1) ------------------------------------------------------------------------------------------------
 
 namespace {
 
