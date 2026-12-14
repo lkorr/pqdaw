@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 
+#include "../common/groove_chip.h"
 #include "../common/paint.h"
 #include "internal.h"
 #include "pq/document/audio_in.h"
@@ -335,6 +336,7 @@ void MixerStrip::build(doc::TrackKind kind) {
   latency_ = nullptr;
   latencyShown_ = -1.0;
   chip_ = nullptr;
+  groove_ = nullptr;
   meter_ = nullptr;
   MixerController* ctl = ctl_.get();
   const bool master = kind == doc::TrackKind::Master;
@@ -456,6 +458,11 @@ void MixerStrip::build(doc::TrackKind kind) {
                                          "are delayed to match the latest one, so everything stays in time.");
     }
   }
+  if (layout_ == StripLayout::Header) {  // GL.5: the track's groove (every kind), in the side column
+    auto& g = add<groove::GrooveChip>("groove", ctl->ctx);
+    g.selection = [ctl] { return ctl->selectedTracks ? ctl->selectedTracks() : std::vector<doc::TrackId>{}; };
+    groove_ = &g;
+  }
   meter_ = &add<Meter>("meter");
   meter_->setInfo("Track Meter", "Peak and RMS level of the track's output (PQ Meter style). Click to reset the clip lamps.");
   meter_->onResetClip = [this] {  // T4.16-fix1: the lamps latch until this click
@@ -570,6 +577,7 @@ void MixerStrip::bind(const doc::Project& p, const doc::Track& t) {
     static_cast<LiveToggle*>(activator_)->setLabel(ctl_->activatorLabel(ctl_->ctx.doc(), t.id));
   }
   if (solo_) solo_->setOn(t.mixer.solo);
+  if (groove_) static_cast<groove::GrooveChip*>(groove_)->setTrack(t.id);  // GL.5
   if (arm_) {
     arm_->setOn(ctl_->ctx.armShown(t));  // KB.1: lit while auto-armed too
     arm_->setEnabled(!t.frozen);         // FZ.3: a frozen track records nothing (its commit would be refused)
@@ -705,6 +713,8 @@ void MixerStrip::arrangeHeader(LayoutPass& pass) {
     }
     right(monitor_, 4, 2 * L + T, 88);
   }
+  // GL.5: the groove chip in the side column, under the output (an audio track's Monitor first).
+  right(groove_, 4, (audioIn_ ? 3 : 2) * L + T, 88);
   for (size_t i = 0; i < sends_.size(); ++i) {
     const auto line = sendLine + static_cast<float>(i / 3);
     name(sends_[i].box, 4 + 54.0f * static_cast<float>(i % 3), line * L + T, 50);

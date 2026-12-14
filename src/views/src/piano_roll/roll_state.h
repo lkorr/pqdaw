@@ -459,12 +459,14 @@ public:
   bool showChance() const noexcept { return laneMode_ == LaneMode::Chance; }
 
   // --- GR.7 / GR.12: the track's groove under the clip (the Groove lane and its header) ---
-  // The lane edits ONE section of the clip track's groove lane (doc::GrooveRegion): the track's first section that
+  // The lane edits ONE section of the clip track's groove (GL.5: the groove it uses, doc::GrooveSection): its first section that
   // overlaps the clip's arrangement extent [start, start + length), edited in place (its range kept, in whole periods
   // from its start). While there is none the lane shows a straight draft (period and divisions from the header) over
   // the clip's extent; the first warp stores it as a section from the clip's start, snapped to whole periods
-  // (ops::addGrooveRegion's rules: what it covers of the track's other sections goes).
-  const doc::GrooveRegion* grooveSection() const noexcept;
+  // (ops::addGrooveSection's rules: what it covers of the groove's other sections goes).
+  // GL.5: the groove the clip's track uses (null: Off — nothing to edit; the lane says so) and its section under the clip.
+  const doc::GrooveSlot* grooveSlot() const noexcept;
+  const doc::GrooveSection* grooveSection() const noexcept;
   bool grooveStored() const noexcept { return grooveSection() != nullptr; }
   // The groove the lane shows: the section's, else the draft. While a groove gesture runs, its latest proposal.
   doc::Groove grooveShown() const;
@@ -488,7 +490,7 @@ public:
   // are the track's grid there.
   void setGroovePeriod(GroovePeriod p);
   // A groove gesture (a node drag, a header value drag): begin, any number of previews (the document follows,
-  // once per frame at most: one SetGrooveRegions dispatchReplacing'd inside one store gesture), end(true) commits ONE
+  // once per frame at most: one SetGroove dispatchReplacing'd inside one store gesture), end(true) commits ONE
   // undo step, end(false) restores the document as at the begin. The gesture's base is grooveShown() at the begin.
   void beginGrooveGesture(std::string label);
   void previewGroove(const doc::Groove& g);

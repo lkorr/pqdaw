@@ -169,10 +169,27 @@ Status setupArrangementSelection(Shell& shell) {
   return Ok{};
 }
 
+// GL.5: `track` gets its own named groove (made and assigned on first use) and `section` in it (the scenes that show
+// several tracks with different grooves).
+Status sceneTrackGroove(ViewContext& ctx, doc::TrackId track, doc::GrooveSection section) {
+  const doc::Track* t = doc::findTrackPtr(*ctx.doc(), track);
+  if (t == nullptr) return Error{ErrorCode::NotFound, "scene groove: no track", {}};
+  doc::GrooveId id = t->groove.mode == doc::GrooveMode::Main ? t->groove.main : doc::GrooveId{};
+  if (!id.valid() || id == ctx.doc()->masterGroove) {
+    auto e = doc::ops::newGroove(*ctx.doc(), ctx.store().ids(), nullptr, std::vector<doc::TrackId>{track});
+    if (!e || !ctx.store().dispatch(e->command)) return Error{ErrorCode::Unknown, "scene groove: new groove", {}};
+    id = e->grooves.at(0);
+  }
+  auto e = doc::ops::addGrooveSection(*ctx.doc(), id, std::move(section));
+  if (!e || !ctx.store().dispatch(e->command)) return Error{ErrorCode::Unknown, "scene groove: a section", {}};
+  return Ok{};
+}
+
 // GR.14: grooves in the arrangement (the eighth grid; a section on Piano, bars 9-12, a bar-long groove).
-// `arrangement-groove`: a time selection (bars 2-5) over Drums + Bass, its Groove chip clicked (the strip under the
-// ruler on a draft, groove mode on), then the first node dragged on Drums's ROW to the triplet (the first warp stores
-// the section on both tracks): the strip, its targets highlighted, the other rows dimmed, the rows' overlays.
+// `arrangement-groove`: the Master groove switched on (GL.5: Drums and Bass inherit it), a time selection (bars 2-5)
+// over Drums + Bass, its Groove chip clicked (the strip under the ruler on a draft of the Master, groove mode on), then
+// the first node dragged on Drums's ROW to the triplet (the first warp stores the section in the Master: every track
+// that inherits it): the strip, its target rows highlighted, the other rows dimmed, the rows' overlays.
 // `arrangement-groove-mode`: groove mode alone (G), the strip closed: sections on Drums (bars 2-5, a triplet swing),
 // Bass (bars 3-7, pushed 16ths under a 3L 5s bar layer: GL.4, its row draws the composed warp that plays, without the
 // edited layer's nodes) and Piano; every other row its flat straight line.
@@ -195,13 +212,10 @@ Status setupGrooveScene(Shell& shell, bool strip) {
   if (!piano.valid() || !drums.valid() || !bass.valid())
     return Error{ErrorCode::NotFound, "arrangement-groove: needs the arrangement fixture", {}};
   auto add = [&](doc::TrackId target, Ticks from, Ticks to, const doc::Groove& groove) -> Status {
-    doc::GrooveRegion r;
+    doc::GrooveSection r;
     r.range = {from, to};
     (groove.period >= bar ? r.groove.bar : r.groove.beat) = groove;  // GL.1: a bar-long groove is the bar layer
-    r.target = target;
-    auto e = doc::ops::addGrooveRegion(*ctx.doc(), r);
-    if (!e || !ctx.store().dispatch(e->command)) return Error{ErrorCode::Unknown, "arrangement-groove: a section", {}};
-    return Ok{};
+    return sceneTrackGroove(ctx, target, std::move(r));  // GL.5: the track's own groove
   };
   if (Status st = add(piano, 8 * bar, 12 * bar, doc::grooveSwing(doc::grooveDivide(bar, 4), 0.25)); !st) return st;
   auto pointer = [&](ui::PointerType t, ui::Vec2 at) {
@@ -215,18 +229,19 @@ Status setupGrooveScene(Shell& shell, bool strip) {
   if (!strip) {
     if (Status st = add(drums, bar, 5 * bar, doc::grooveSwing(doc::grooveDivide(kPpq, 2), 1.0 / 3.0)); !st) return st;
     if (Status st = add(bass, 2 * bar, 6 * bar, doc::grooveSwing(doc::grooveDivide(kPpq, 4), -0.4)); !st) return st;
-    for (const doc::GrooveRegion& r : ctx.doc()->timeline->grooveRegions)  // GL.4: Bass's bar layer too
-      if (r.target == bass) {
-        const doc::TrackId self[1] = {bass};
-        const doc::GrooveRegion sec = r;
-        auto e = doc::ops::setGrooveLayer(*ctx.doc(), self, sec, doc::GrooveLayer::Bar,
-                                          doc::grooveSetMos(doc::grooveDivide(bar, 8), 3, 5), "Groove");
-        if (!e || !ctx.store().dispatch(e->command)) return Error{ErrorCode::Unknown, "arrangement-groove: Bass's bar layer", {}};
-        break;
-      }
+    if (const doc::GrooveSlot* bg = doc::trackGroove(*ctx.doc(), bass); bg != nullptr && !bg->sections.empty()) {  // GL.4: Bass's bar layer too
+      const doc::GrooveId self[1] = {bg->id};
+      const doc::GrooveSection sec = bg->sections.front();
+      auto e = doc::ops::setGrooveLayer(*ctx.doc(), self, sec, doc::GrooveLayer::Bar, doc::grooveSetMos(doc::grooveDivide(bar, 8), 3, 5), "Groove");
+      if (!e || !ctx.store().dispatch(e->command)) return Error{ErrorCode::Unknown, "arrangement-groove: Bass's bar layer", {}};
+    }
     a->setGrooveMode(true);
     tree.layoutNow();
     return Ok{};
+  }
+  {  // GL.5: the Master switched on (as the control bar's switch does)
+    auto e = doc::ops::setGrooveEnabled(*ctx.doc(), ctx.doc()->masterGroove, true);
+    if (!e || !ctx.store().dispatch(e->command)) return Error{ErrorCode::Unknown, "arrangement-groove: the Master on", {}};
   }
   ArrangementView::Selection s;
   s.tracks = {drums, bass};
@@ -249,10 +264,9 @@ Status setupGrooveScene(Shell& shell, bool strip) {
   for (int i = 1; i <= 4; ++i) pointer(ui::PointerType::Move, {n.x + (to.x - n.x) * static_cast<float>(i) / 4.0f, n.y});
   pointer(ui::PointerType::Up, to);
   size_t stored = 0;
-  for (const doc::GrooveRegion& r : ctx.doc()->timeline->grooveRegions)
-    if ((r.target == drums || r.target == bass) && r.range.start == bar && r.groove.beat.divisions == 2 && !doc::grooveIsStraight(r.groove.beat))
-      ++stored;
-  if (stored != 2) return Error{ErrorCode::Unknown, "arrangement-groove: the row drag stored no sections", {}};
+  for (const doc::GrooveSection& r : doc::masterGrooveOf(*ctx.doc())->sections)
+    if (r.range.start == bar && r.groove.beat.divisions == 2 && !doc::grooveIsStraight(r.groove.beat)) ++stored;
+  if (stored != 1) return Error{ErrorCode::Unknown, "arrangement-groove: the row drag stored no section", {}};
   tree.layoutNow();
   return Ok{};
 }
@@ -1467,12 +1481,10 @@ Status setupPianoRollGroove(Shell& shell) {
   doc::Groove g = doc::grooveSetMos(doc::grooveDivide(kTicksPerWhole, 8), 3, 5);
   g = doc::grooveSetNode(g, 3, doc::grooveNodes(g)[3].dst + kPpq / 8);  // the 4th node a 32nd late (a hand offset)
   g.amount = 0.8f;
-  doc::GrooveRegion section;  // GR.12: the clip track's groove over the clip's two bars
+  doc::GrooveSection section;  // GR.12 / GL.5: the clip track's groove (its own) over the clip's two bars
   section.range = {0, 2 * kTicksPerWhole};
   section.groove.bar = g;  // GL.1: the bar layer (the lane shows it: the section's only layer)
-  section.target = sc->clip.track;
-  if (!runEdit(store, doc::ops::addGrooveRegion(*store.current(), section)))
-    return Error{ErrorCode::Unknown, "pianoroll-groove: addGrooveRegion", {}};
+  if (Status st = sceneTrackGroove(shell.context(), sc->clip.track, std::move(section)); !st) return st;
   sc->view->setLaneMode(roll::LaneMode::Groove);
   shell.tree().layoutNow();
   return Ok{};
@@ -2815,12 +2827,11 @@ Status setupProjectPatchGrooveAt(Shell& shell, GrooveScene kind, const char* sce
   project_patch::ProjectPatchView* v = findProjectPatch(shell);
   const doc::Track* keys = namedTrack(*ctx.doc(), "Keys");
   if (keys == nullptr) return Error{ErrorCode::NotFound, name + ": no Keys track", {}};
-  doc::GrooveRegion r;
+  doc::GrooveSection r;
   r.range = {0, 8 * kTicksPerWhole};
-  r.target = keys->id;
   r.groove.bar = doc::grooveSetMos(doc::grooveDivide(kTicksPerWhole, 8), 3, 5);  // (2:1)
   if (kind != GrooveScene::One) r.groove.beat = doc::grooveSwing(doc::grooveDivide(kPpq, 2), 1.0 / 3.0);
-  if (!runEdit(ctx.store(), doc::ops::addGrooveRegion(*ctx.doc(), r))) return Error{ErrorCode::Unknown, name + ": the section", {}};
+  if (Status st = sceneTrackGroove(ctx, keys->id, std::move(r)); !st) return Error{ErrorCode::Unknown, name + ": the section", {}};  // GL.5: Keys's own groove
   if (kind != GrooveScene::Closed) v->setGrooveOpen(keys->id, true);
   if (kind == GrooveScene::Playing) ctx.transport().play(kTicksPerWhole + 2 * kPpq + kPpq / 2);
   shell.tree().layoutNow();

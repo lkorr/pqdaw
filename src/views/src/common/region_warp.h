@@ -1,9 +1,10 @@
 #pragma once
 
-// GR.8 / GR.12: the groove warp R of ONE track (song ticks → song ticks) for the editors' display — the piano roll
-// draws the clip's first pass through it (RollState::displayFwd). The warp itself is GR.6's compile (doc::RegionWarps:
-// the track's own sections); this is only a cache that recompiles when the project's section list or the track changes.
-// A document change elsewhere (a note drag frame) costs one comparison of the section list (a handful).
+// GR.8 / GR.12 / GL.5: the groove warp R of ONE track (song ticks → song ticks) for the editors' display — the piano
+// roll draws the clip's first pass through it (RollState::displayFwd). The warp itself is GR.6's compile
+// (doc::RegionWarps: the sections of the groove the track uses, while it is enabled); this is only a cache that
+// recompiles when that groove's sections, its enabled state, the track or its assignment change. A document change
+// elsewhere (a note drag frame) costs one assignment lookup and one comparison of the groove's sections (a handful).
 // Private to pq_views; UI thread only.
 
 #include <string>
@@ -39,7 +40,7 @@ public:
   bool identity() const noexcept { return warp_.identity(); }
 
 private:
-  std::vector<doc::GrooveRegion> regions_;
+  doc::RegionWarps::Key key_;
   doc::TrackId track_;
   doc::RegionWarps compiled_;
   TimeWarp warp_;

@@ -36,11 +36,11 @@ Status checkLoop(const ClipLoop& l);
 // Everything about a clip except note validity (validated where notes enter: NoteSeq::fromNotes, note commands).
 Status checkClip(const Project& p, const NoteClip& c);
 Status checkFundamental(const ClipFundamental& f);
-// GR.2 (model.h GrooveRegion): one region's own fields; a whole list (sorted by grooveRegionLess, targets existing,
-// no overlap per target).
-Status checkGrooveRegion(const GrooveRegion& r);
-bool grooveRegionLess(const GrooveRegion& a, const GrooveRegion& b) noexcept;
-Status checkGrooveRegions(const Project& p, const std::vector<GrooveRegion>& l);  // T3.6-fix1: lock > 0; steps sorted by note id, in range
+// GL.5 (model.h "Grooves"): one section's own fields; a slot (its sections sorted by start, not overlapping); a track's
+// assignment (a Main groove exists).
+Status checkGrooveSection(const GrooveSection& r);
+Status checkGrooveSlot(const GrooveSlot& g);
+Status checkGrooveAssignment(const Project& p, const GrooveAssignment& a);  // T3.6-fix1: lock > 0; steps sorted by note id, in range
 // T7.13 (model.h "JI groups, warps and note curves").
 // A note curve: ≤ kMaxCurvePoints, ticks in [0, kMaxTicks] non-decreasing, |value| ≤ kMaxCurveCents, curve in
 // [−1, 1], no ids.

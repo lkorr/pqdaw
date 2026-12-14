@@ -86,30 +86,32 @@ Status checkClip(const Project& p, const NoteClip& c) {
   return checkAssignment(p, c.tuning);
 }
 
-// GR.2 / GL.1 (model.h GrooveRegion): normalised layers, at least one on; whole section periods (their lcm).
-Status checkGrooveRegion(const GrooveRegion& r) {
+// GR.2 / GL.1 / GL.5 (model.h GrooveSection): normalised layers, at least one on; whole section periods (their lcm).
+Status checkGrooveSection(const GrooveSection& r) {
   const Ticks period = grooveLayersPeriod(r.groove);
-  if (period < 2 || !grooveLayersIsNormal(r.groove)) return invalid("a groove region needs a normalised groove");
-  PQ_DOC_TRY(checkTick(r.range.start, "groove region start"));
-  PQ_DOC_TRY(checkTick(r.range.end, "groove region end"));
-  if (r.range.start < 0) return invalid("a groove region starts at or after 0");
+  if (period < 2 || !grooveLayersIsNormal(r.groove)) return invalid("a groove section needs a normalised groove");
+  const auto divided = [](const Groove& g) { return g.period >= 2 && g.divisions >= 2; };
+  if (!divided(r.groove.bar) && !divided(r.groove.beat)) return invalid("a groove section needs a layer with two divisions");
+  PQ_DOC_TRY(checkTick(r.range.start, "groove section start"));
+  PQ_DOC_TRY(checkTick(r.range.end, "groove section end"));
+  if (r.range.start < 0) return invalid("a groove section starts at or after 0");
   const Ticks len = r.range.end - r.range.start;
-  if (len <= 0 || len % period != 0) return invalid("a groove region is a whole number of periods");
+  if (len <= 0 || len % period != 0) return invalid("a groove section is a whole number of periods");
   return ok();
 }
 
-bool grooveRegionLess(const GrooveRegion& a, const GrooveRegion& b) noexcept {
-  return a.target != b.target ? a.target < b.target : a.range.start < b.range.start;
+Status checkGrooveSlot(const GrooveSlot& g) {
+  if (!g.id.valid()) return invalid("groove has no id");
+  for (size_t i = 0; i < g.sections.size(); ++i) {
+    PQ_DOC_TRY(checkGrooveSection(g.sections[i]));
+    if (i > 0 && g.sections[i - 1].range.end > g.sections[i].range.start)
+      return invalid("groove sections must be sorted by start and not overlap");
+  }
+  return ok();
 }
 
-Status checkGrooveRegions(const Project& p, const std::vector<GrooveRegion>& l) {
-  for (size_t i = 0; i < l.size(); ++i) {
-    PQ_DOC_TRY(checkGrooveRegion(l[i]));
-    if (!findTrack(p, l[i].target)) return notFound("a groove region's target track is missing");  // GR.12: always a track
-    if (i > 0 && !grooveRegionLess(l[i - 1], l[i])) return invalid("groove regions must be sorted by (target, start)");
-    if (i > 0 && l[i - 1].target == l[i].target && l[i - 1].range.end > l[i].range.start)
-      return invalid("groove regions of one target overlap");
-  }
+Status checkGrooveAssignment(const Project& p, const GrooveAssignment& a) {
+  if (a.mode == GrooveMode::Main && !findGroove(p, a.main)) return notFound("unknown groove id " + std::to_string(a.main.value));
   return ok();
 }
 

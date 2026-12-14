@@ -786,17 +786,22 @@ public:
   // "Off" for an off grid; " · Snap off" appended when snapping is off.
   std::string gridLabel() const;
 
-  // --- GL.4 (docs/plans/BR14.md "GL.4"): the groove layer edited, per track ---
-  // ONE value per track that the arrangement's groove strip and rows, the circuit's groove block (its circle) and the
-  // piano roll's Groove lane all read and set, so switching the layer in one switches it in all. Unset: the bar layer
-  // when `section` (the section the caller shows) has only a bar layer, else the beat layer. View state: not saved, not
-  // undoable. setGrooveLayer notifies view_change::kGrid (no bit is free; the views that draw a groove watch kGrid) and
-  // moves grooveLayerSerial, which those views compare to tell a layer switch from a grid change.
-  doc::GrooveLayer grooveLayer(doc::TrackId t, const doc::GrooveLayers* section = nullptr) const noexcept;
-  void setGrooveLayer(doc::TrackId t, doc::GrooveLayer l);
-  // An editor opening on `section`: when the track's layer is off there and the other one is on, the other one (the
-  // layer the section has) becomes the track's.
-  void followGrooveLayer(doc::TrackId t, const doc::GrooveLayers& section);
+  // --- GL.4 / GL.5 (docs/plans/BR14.md "GL.4"): the groove layer edited, per GROOVE ---
+  // ONE value per groove (GL.5: tracks sharing a groove share it) that the arrangement's groove strip and rows, the
+  // circuit's groove block (its circle) and the piano roll's Groove lane all read and set, so switching the layer in one
+  // switches it in all. Unset: the bar layer when `section` (the section the caller shows) has only a bar layer, else
+  // the beat layer. View state: not saved, not undoable. setGrooveLayer notifies view_change::kGrid (no bit is free; the
+  // views that draw a groove watch kGrid) and moves grooveLayerSerial, which those views compare to tell a layer switch
+  // from a grid change.
+  doc::GrooveLayer grooveLayer(doc::GrooveId g, const doc::GrooveLayers* section = nullptr) const noexcept;
+  void setGrooveLayer(doc::GrooveId g, doc::GrooveLayer l);
+  // An editor opening on `section`: when the groove's layer is off there and the other one is on, the other one (the
+  // layer the section has) becomes the groove's.
+  void followGrooveLayer(doc::GrooveId g, const doc::GrooveLayers& section);
+  // GL.5: the groove copied with Ctrl+C on a groove block (Ctrl+V links it, Ctrl+Shift+V pastes an independent copy).
+  // View state; invalid: none.
+  doc::GrooveId grooveClipboard() const noexcept { return grooveClipboard_; }
+  void setGrooveClipboard(doc::GrooveId g) noexcept { grooveClipboard_ = g; }
   uint64_t grooveLayerSerial() const noexcept { return grooveLayerSerial_; }
 
   // --- editing tools (T3.11) ---
@@ -1156,7 +1161,8 @@ private:
   std::optional<GridDivision> resolvedGrid_;
   std::string trackGrid_;  // GM.2
   const void* gridReporter_ = nullptr;  // GL.4
-  std::vector<std::pair<uint32_t, doc::GrooveLayer>> grooveLayers_;  // GL.4: (track id, layer), the tracks set
+  std::vector<std::pair<uint32_t, doc::GrooveLayer>> grooveLayers_;  // GL.4: (groove id, layer), the grooves set
+  doc::GrooveId grooveClipboard_;                                    // GL.5
   uint64_t grooveLayerSerial_ = 0;
   bool detailVisible_ = false;  // T3.x-fix-look: collapsed until a clip is shown in it (Live)
   bool detailAuto_ = true;       // no explicit show / hide yet: the first detail clip opens the detail view

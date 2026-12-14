@@ -1,15 +1,18 @@
-// GR.6 / GR.12 (docs/plans/GR.md "GR.6", "Round 3"; pq/document/region_groove.h): the tracks' groove sections compiled
-// into per-track warps — a track's warp is its OWN sections only (nothing inherited from groups, no song-wide groove,
-// straight elsewhere), notes vs automation (warpsAutomation), a 7/8 bar (period in ticks, phase from the section
-// start), the recording's inverse (takes and overdubs land on the written grid) and the MIDI export.
+// GR.6 / GR.12 / GL.5 (docs/plans/GR.md "GR.6", BR14.md "GL.5"; pq/document/region_groove.h): the grooves compiled into
+// per-track warps — a track's warp is the sections of the groove it uses (here mostly each track its own named groove,
+// tests/document/groove_util.h; straight elsewhere), notes vs automation (warpsAutomation), a 7/8 bar (period in
+// ticks, phase from the section start), the recording's inverse and the MIDI export. GL.5: the Master and Inherit,
+// Off, a disabled groove, shared tables.
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <vector>
 
 #include "doc_fixture.h"
 #include "edit_helpers.h"
+#include "groove_util.h"
 #include "pq/document/edit_ops.h"
 #include "pq/document/midi_export.h"
 #include "pq/document/midi_file.h"
@@ -34,7 +37,28 @@ Groove straight8() {  // a region that governs but warps nothing
 Groove late8() { return grooveSwing(grooveDivide(P, 2), 0.5); }  // P/2 plays at 3P/4
 GrooveLayers beatOf(const Groove& g) { return GrooveLayers{Groove{}, g}; }  // GL.1: one layer
 
-void setRegions(Fixture& f, std::vector<GrooveRegion> r) { REQUIRE(f.store.dispatch(SetGrooveRegions{std::move(r)}).ok()); }
+// A section of one track's own groove (groove_util.h); setRegions gives every listed track its own groove with its
+// sections, and empties the own grooves of the tracks not listed.
+struct R {
+  TickRange range;
+  GrooveLayers groove;
+  TrackId target;
+  bool warpsAutomation = true;
+};
+void setRegions(Fixture& f, std::vector<R> rs) {
+  std::vector<TrackId> tracks;
+  forEachTrack(f.doc(), [&](const Track& t, const Track*) {
+    if (t.groove.mode == GrooveMode::Main && t.groove.main != f.doc().masterGroove) tracks.push_back(t.id);
+  });
+  for (const R& r : rs)
+    if (std::find(tracks.begin(), tracks.end(), r.target) == tracks.end()) tracks.push_back(r.target);
+  for (const TrackId t : tracks) {
+    std::vector<GrooveSection> s;
+    for (const R& r : rs)
+      if (r.target == t) s.push_back({r.range, r.groove, r.warpsAutomation});
+    (void)groove_test::trackGroove(f.store, t, std::move(s));
+  }
+}
 
 void must(DocumentStore& s, const ops::EditResult& e) {
   REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
@@ -43,14 +67,14 @@ void must(DocumentStore& s, const ops::EditResult& e) {
 
 }  // namespace
 
-TEST_CASE("GR.12 RegionWarps: a track's warp is its own sections only — nothing inherited, straight elsewhere") {
+TEST_CASE("GR.12 / GL.5 RegionWarps: a track's warp is the sections of the groove it uses (a track's own named groove wins over its group's), straight elsewhere") {
   Fixture f;
   CHECK(RegionWarps(f.doc()).empty());
   // Lead: swing over [0, 2P), a later swing over [4P, 6P), a section that warps nothing (amount 0) over [6P, 8P).
   // Drums (the group): [4P, 6P). Kick (inside Drums): [4P, 5P) only. Bass, the return, the master: none.
-  setRegions(f, {GrooveRegion{{0, 2 * P}, beatOf(swing8()), f.lead}, GrooveRegion{{4 * P, 6 * P}, beatOf(late8()), f.lead},
-                 GrooveRegion{{6 * P, 8 * P}, beatOf(straight8()), f.lead}, GrooveRegion{{4 * P, 6 * P}, beatOf(late8()), f.drums},
-                 GrooveRegion{{4 * P, 5 * P}, beatOf(swing8()), f.kick}});
+  setRegions(f, {R{{0, 2 * P}, beatOf(swing8()), f.lead}, R{{4 * P, 6 * P}, beatOf(late8()), f.lead},
+                 R{{6 * P, 8 * P}, beatOf(straight8()), f.lead}, R{{4 * P, 6 * P}, beatOf(late8()), f.drums},
+                 R{{4 * P, 5 * P}, beatOf(swing8()), f.kick}});
   const RegionWarps w(f.doc());
   CHECK_FALSE(w.empty());
   auto at = [&](TrackId t, Ticks beat) { return w.noteWarp(t).fwd(beat * P + P / 2) - beat * P; };
@@ -82,7 +106,7 @@ TEST_CASE("GR.12 RegionWarps: a track's warp is its own sections only — nothin
     }
   }
   // A track whose sections all warp nothing is not listed at all.
-  setRegions(f, {GrooveRegion{{0, 2 * P}, beatOf(straight8()), f.bass}});
+  setRegions(f, {R{{0, 2 * P}, beatOf(straight8()), f.bass}});
   CHECK(RegionWarps(f.doc()).empty());
 }
 
@@ -90,9 +114,9 @@ TEST_CASE("GL.1 RegionWarps: the note warp is both layers composed; Bar / Beat n
   Fixture f;
   const Groove barMos = grooveSetMos(grooveDivide(W, 8), 3, 5);
   // Lead: both layers over [0, 2W); Bass: the beat layer only over [0, W); Kick: the bar layer only over [W, 2W).
-  setRegions(f, {GrooveRegion{{0, 2 * W}, GrooveLayers{barMos, swing8()}, f.lead},
-                 GrooveRegion{{0, W}, beatOf(swing8()), f.bass},
-                 GrooveRegion{{W, 2 * W}, GrooveLayers{barMos, Groove{}}, f.kick}});
+  setRegions(f, {R{{0, 2 * W}, GrooveLayers{barMos, swing8()}, f.lead},
+                 R{{0, W}, beatOf(swing8()), f.bass},
+                 R{{W, 2 * W}, GrooveLayers{barMos, Groove{}}, f.kick}});
   const RegionWarps w(f.doc());
   WarpPool barPool, beatPool;  // (one pool per view: a view points into its pool's vectors)
   const TimeWarp barAlone = barPool.view(barPool.addWarp(std::vector<WarpPiece>{{addGrooveCycle(barPool, barMos), 0, 2 * W, 0}}));
@@ -124,15 +148,15 @@ TEST_CASE("GL.1 RegionWarps: the note warp is both layers composed; Bar / Beat n
 
 TEST_CASE("GR.6 RegionWarps: automation follows only the sections that warp it; lanes without a home track are straight") {
   Fixture f;
-  setRegions(f, {GrooveRegion{{0, 8 * P}, beatOf(swing8()), f.lead, false}});
+  setRegions(f, {R{{0, 8 * P}, beatOf(swing8()), f.lead, false}});
   {
     const RegionWarps w(f.doc());
     CHECK_FALSE(w.noteWarp(f.lead).identity());
     CHECK(w.automationWarp(f.lead).identity());  // notes swing, automation stays straight
   }
   // Lead: [0, 2P) warps automation, [2P, 4P) does not. Bass: one that does.
-  setRegions(f, {GrooveRegion{{0, 2 * P}, beatOf(swing8()), f.lead}, GrooveRegion{{2 * P, 4 * P}, beatOf(swing8()), f.lead, false},
-                 GrooveRegion{{0, 8 * P}, beatOf(swing8()), f.bass}});
+  setRegions(f, {R{{0, 2 * P}, beatOf(swing8()), f.lead}, R{{2 * P, 4 * P}, beatOf(swing8()), f.lead, false},
+                 R{{0, 8 * P}, beatOf(swing8()), f.bass}});
   const RegionWarps w(f.doc());
   CHECK(w.noteWarp(f.lead).fwd(2 * P + P / 2) == 2 * P + 2 * P / 3);
   CHECK(w.automationWarp(f.lead).fwd(2 * P + P / 2) == 2 * P + P / 2);
@@ -159,7 +183,7 @@ TEST_CASE("GR.6 RegionWarps: a 7/8 bar inside a region — period in ticks, phas
   // A one-bar (7/8) groove swinging the eighth pairs: nodes every eighth, the 1st, 3rd, 5th pushed late.
   const Groove g = grooveSwing(grooveDivide(bar, 7), 1.0 / 3.0);
   REQUIRE(grooveNodes(g).size() == 6);
-  setRegions(f, {GrooveRegion{{start, start + 3 * bar}, GrooveLayers{g, Groove{}}, f.bass}});
+  setRegions(f, {R{{start, start + 3 * bar}, GrooveLayers{g, Groove{}}, f.bass}});
   const RegionWarps w(f.doc());
   const TimeWarp r = w.noteWarp(f.bass);
   for (Ticks k = 0; k < 3; ++k) {
@@ -174,7 +198,7 @@ TEST_CASE("GR.6 RegionWarps: a 7/8 bar inside a region — period in ticks, phas
 
 TEST_CASE("GR.6 recording under a track groove: takes and overdubs land on the written grid (R⁻¹, then quantize)") {
   Fixture f;
-  setRegions(f, {GrooveRegion{{0, 4 * W}, beatOf(swing8()), f.bass}});
+  setRegions(f, {R{{0, 4 * W}, beatOf(swing8()), f.bass}});
   // Played on the warped 8ths (k·P, k·P + 2P/3), a little late, each until the next warped line; a bend on an off-beat.
   const Ticks late = P / 48;
   auto played = [&](Ticks clipStart) {
@@ -239,13 +263,13 @@ TEST_CASE("GR.6 recording under a track groove: takes and overdubs land on the w
 
 TEST_CASE("GR.6 MIDI export: notes where their track's groove plays them (option, default on)") {
   Fixture f;
-  // Kick's clip K: quarter notes at 0, P, 2P, 3P with an 8th note added after each; Kick's groove swings them (a
-  // section on Drums, the group around it, does not: checked first).
+  // Kick's clip K: quarter notes at 0, P, 2P, 3P with an 8th note added after each; Kick's groove swings them (GL.5: a
+  // groove on Drums, the group around it, reaches Kick, which inherits it: checked first).
   std::vector<Note> add;
   for (int i = 0; i < 4; ++i) add.push_back(doctest_fixture::makeNote(f.store.ids(), i * P + P / 2, 3, P / 4));
   const ClipRef c{f.kick, f.clipK};
   REQUIRE(f.store.dispatch(AddNotes{c, add}).ok());
-  setRegions(f, {GrooveRegion{{0, 4 * P}, beatOf(swing8()), f.drums}});
+  setRegions(f, {R{{0, 4 * P}, beatOf(swing8()), f.drums}});
   {
     auto bytes = exportMidi(f.doc(), std::vector<ClipRef>{c}, ExportMidiOptions{MidiExportMode::TwelveEdo, 960});
     REQUIRE(bytes.ok());
@@ -253,9 +277,9 @@ TEST_CASE("GR.6 MIDI export: notes where their track's groove plays them (option
     REQUIRE(file.ok());
     const MidiNotes mn = resolveNotes(*file);
     REQUIRE(mn.notes.size() == 8);
-    CHECK(mn.notes[1].tick == (P / 2) / 231);  // straight
+    CHECK(mn.notes[1].tick == (2 * P / 3) / 231);  // the group's groove, inherited
   }
-  setRegions(f, {GrooveRegion{{0, 4 * P}, beatOf(swing8()), f.kick}});
+  setRegions(f, {R{{0, 4 * P}, beatOf(swing8()), f.kick}});
   for (const bool on : {true, false}) {
     CAPTURE(on);
     ExportMidiOptions o{MidiExportMode::TwelveEdo, 960};  // a file tick = 231 ticks (kPpq / 960)
@@ -272,4 +296,51 @@ TEST_CASE("GR.6 MIDI export: notes where their track's groove plays them (option
       CHECK(mn.notes[i].tick == (i % 2 == 0 ? beat : beat + (on ? 2 * P / 3 : P / 2)) / 231);
     }
   }
+}
+
+TEST_CASE("GL.5 RegionWarps: the Master is disabled (straight); enabling it grooves every inheriting track; Off stays straight; a group's groove reaches its members; one table per groove") {
+  Fixture f;
+  const GrooveId m = f.doc().masterGroove;
+  // A section on the disabled Master: nothing plays it (identical to no groove at all).
+  must(f.store, ops::addGrooveSection(f.doc(), m, GrooveSection{{0, 4 * P}, beatOf(swing8())}));
+  CHECK(RegionWarps(f.doc()).empty());
+  CHECK(RegionWarps::keyOf(f.doc()).users.empty());
+  // Enabled: every track inherits it — Lead, Drums and Kick (through Drums), Bass, the return, the master.
+  must(f.store, ops::setGrooveEnabled(f.doc(), m, true));
+  {
+    const RegionWarps w(f.doc());
+    for (const TrackId t : {f.lead, f.drums, f.kick, f.bass, f.reverb, f.master}) {
+      CAPTURE(t.value);
+      CHECK(w.noteWarp(t).fwd(P / 2) == 2 * P / 3);
+    }
+    // One compiled table shared by every track using it.
+    REQUIRE(w.tracks().size() == 6);
+    for (const RegionWarps::TrackWarps& tw : w.tracks()) {
+      CHECK(tw.notes.off == w.tracks()[0].notes.off);
+      CHECK(tw.groove == m.value);
+    }
+  }
+  // Off on Bass: straight; Off on the group: its inheriting member too.
+  must(f.store, ops::assignGroove(f.doc(), std::vector<TrackId>{f.bass, f.drums}, GrooveAssignment::off()));
+  {
+    const RegionWarps w(f.doc());
+    for (const TrackId t : {f.bass, f.drums, f.kick}) CHECK(w.noteWarp(t).identity());
+    CHECK(w.noteWarp(f.lead).fwd(P / 2) == 2 * P / 3);
+  }
+  // A named groove on the group reaches its member (Kick inherits); the Master stays on the others.
+  auto e = ops::newGroove(f.doc(), f.store.ids(), nullptr, std::vector<TrackId>{f.drums});
+  must(f.store, e);
+  const GrooveId late = e->grooves.at(0);
+  must(f.store, ops::addGrooveSection(f.doc(), late, GrooveSection{{0, 4 * P}, beatOf(late8())}));
+  {
+    const RegionWarps w(f.doc());
+    CHECK(w.noteWarp(f.drums).fwd(P / 2) == 3 * P / 4);
+    CHECK(w.noteWarp(f.kick).fwd(P / 2) == 3 * P / 4);
+    CHECK(w.noteWarp(f.lead).fwd(P / 2) == 2 * P / 3);
+    CHECK(w.noteWarp(f.bass).identity());
+  }
+  // Disabling the Master: its tracks straight again, its section kept.
+  must(f.store, ops::setGrooveEnabled(f.doc(), m, false));
+  CHECK(RegionWarps(f.doc()).noteWarp(f.lead).identity());
+  CHECK(masterGrooveOf(f.doc())->sections.size() == 1);
 }

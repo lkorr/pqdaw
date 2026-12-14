@@ -911,7 +911,7 @@ bool operator==(const TakeLane& a, const TakeLane& b) noexcept {
 }
 
 bool operator==(const Track& a, const Track& b) noexcept {
-  if (a.id != b.id || a.kind != b.kind || a.name != b.name || a.colour != b.colour || !(a.tuning == b.tuning) ||
+  if (a.id != b.id || a.kind != b.kind || a.name != b.name || a.colour != b.colour || !(a.tuning == b.tuning) || !(a.groove == b.groove) ||
       !(a.mixer == b.mixer) || a.active != b.active || a.frozen != b.frozen || a.noteInput != b.noteInput ||
       a.auditionTake != b.auditionTake)
     return false;
@@ -959,6 +959,15 @@ const std::vector<ClipSlot>& playedClips(const Track& t) noexcept {
   return t.clips;
 }
 
+GrooveSlot defaultMasterGroove() {
+  GrooveSlot g;
+  g.id = kMasterGrooveId;
+  g.name = "Master";
+  g.colour = Colour{0xD6A85E};
+  g.enabled = false;
+  return g;
+}
+
 Track makeTrack(TrackId id, TrackKind kind, std::string name) {
   Track t;
   t.id = id;
@@ -974,7 +983,7 @@ bool operator==(const Timeline& a, const Timeline& b) noexcept {
       return false;
   for (size_t i = 0; i < a.signatures.size(); ++i)
     if (a.signatures[i].bar != b.signatures[i].bar || !(a.signatures[i].sig == b.signatures[i].sig)) return false;
-  return a.grooveRegions == b.grooveRegions;  // the maps are functions of the points
+  return true;  // the maps are functions of the points
 }
 
 bool operator==(const Project& a, const Project& b) noexcept {
@@ -982,6 +991,8 @@ bool operator==(const Project& a, const Project& b) noexcept {
   return deepEq(a.timeline, b.timeline) && deepEq(a.locators, b.locators) && a.loop == b.loop &&
          (a.tunings == b.tunings || (a.tunings && b.tunings && deepEqList(*a.tunings, *b.tunings))) &&
          a.defaultTuning == b.defaultTuning &&
+         (a.grooves == b.grooves || (a.grooves && b.grooves && deepEqList(*a.grooves, *b.grooves))) &&
+         a.masterGroove == b.masterGroove &&
          deepEqList(a.tracks, b.tracks) && deepEqList(a.returns, b.returns) && deepEq(a.master, b.master) &&
          (a.wires == b.wires || wiresOf(a) == wiresOf(b)) && (a.samples == b.samples || samplesOf(a) == samplesOf(b)) &&
          a.punch == b.punch && a.record == b.record && a.mtsEspSource == b.mtsEspSource &&
@@ -1077,12 +1088,16 @@ Snapshot makeDefaultProject(IdSource& ids, bool wireMaster) {
   p->locators = std::make_shared<const LocatorList>();
   p->master = std::make_shared<const Track>(makeTrack(ids.track(), TrackKind::Master, "Master"));
   // TX.all-free: the master's input → its mixer (its main path; main_path.h).
-  if (!wireMaster) return p;
-  Wire w;
-  w.id = ids.wire();
-  w.noteSource = p->master->id;
-  w.mixer = p->master->id;
-  p->wires = std::make_shared<const WireList>(WireList{std::move(w)});
+  if (wireMaster) {
+    Wire w;
+    w.id = ids.wire();
+    w.noteSource = p->master->id;
+    w.mixer = p->master->id;
+    p->wires = std::make_shared<const WireList>(WireList{std::move(w)});
+  }
+  // GL.5: the Master groove, disabled (straight) until switched on; its fixed id (ids.h kMasterGrooveId).
+  p->masterGroove = kMasterGrooveId;
+  p->grooves = std::make_shared<const GrooveList>(GrooveList{std::make_shared<const GrooveSlot>(defaultMasterGroove())});
   return p;
 }
 
@@ -1090,6 +1105,9 @@ uint32_t maxEntityId(const Project& p) {
   uint32_t m = 0;
   auto see = [&m](uint32_t v) { m = std::max(m, v); };
   for (const TuningSlotPtr& s : *p.tunings) see(s->id.value);
+  if (p.grooves)
+    for (const GrooveSlotPtr& g : *p.grooves)
+      if (g->id != kMasterGrooveId) see(g->id.value);  // (outside the counter: ids.h)
   for (const Locator& l : *p.locators) see(l.id.value);
   for (const Wire& w : wiresOf(p)) see(w.id.value);
   for (const SampleRef& r : samplesOf(p)) see(r.id.value);
@@ -1158,6 +1176,55 @@ const TuningSlot* findTuning(const Project& p, TuningId id) noexcept {
 }
 
 const TuningSlot* defaultTuningOf(const Project& p) noexcept { return findTuning(p, p.defaultTuning); }
+
+const GrooveSlot* findGroove(const Project& p, GrooveId id) noexcept {
+  if (!p.grooves) return nullptr;
+  for (const GrooveSlotPtr& g : *p.grooves)
+    if (g->id == id) return g.get();
+  return nullptr;
+}
+
+const GrooveSlot* masterGrooveOf(const Project& p) noexcept { return findGroove(p, p.masterGroove); }
+
+const GrooveSlot* trackGroove(const Project& p, const TrackPath& path) noexcept {
+  TrackPath at = path;
+  while (at.depth > 0) {
+    const GrooveAssignment& a = trackAt(p, at).groove;
+    if (a.mode == GrooveMode::Off) return nullptr;
+    if (a.mode == GrooveMode::Main) return findGroove(p, a.main);
+    if (at.list != TrackList::Main || at.depth <= 1) break;  // a top-level track, a return, the master
+    at = at.parent();
+  }
+  return masterGrooveOf(p);
+}
+
+const GrooveSlot* trackGroove(const Project& p, TrackId t) noexcept {
+  const std::optional<TrackPath> path = findTrack(p, t);
+  return path ? trackGroove(p, *path) : nullptr;
+}
+
+std::vector<TrackId> grooveUsers(const Project& p, GrooveId g) {
+  std::vector<TrackId> out;
+  // One walk carrying the inherited groove down the tree (no per-track path lookup).
+  struct Walk {
+    const Project& p;
+    GrooveId g;
+    std::vector<TrackId>& out;
+    void operator()(const Track& t, GrooveId inherited, bool off) {
+      if (t.groove.mode == GrooveMode::Off) off = true;
+      else if (t.groove.mode == GrooveMode::Main) {
+        inherited = t.groove.main;
+        off = false;
+      }
+      if (!off && inherited == g) out.push_back(t.id);
+      for (const TrackPtr& c : t.children) (*this)(*c, inherited, off);
+    }
+  } walk{p, g, out};
+  for (const TrackPtr& t : p.tracks) walk(*t, p.masterGroove, false);
+  for (const TrackPtr& t : p.returns) walk(*t, p.masterGroove, false);
+  if (p.master) walk(*p.master, p.masterGroove, false);
+  return out;
+}
 
 int32_t findClipIndex(const Track& t, ClipId id) noexcept {
   for (size_t i = 0; i < t.clips.size(); ++i)

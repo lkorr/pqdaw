@@ -32,6 +32,7 @@ set(PQ_VIEWS_SOURCES
   src/common/groove_circle.cpp  # GL.2: the groove circle (a section as a rhythm circle in the MOS circle's look)
   src/common/track_groove.cpp  # GL.2: one track's groove as the circuit's groove block edits it
   src/common/groove_layer.cpp  # GL.4: the groove editors' shared layer rules (period menu, an off layer's default)
+  src/common/groove_chip.cpp  # GL.5: the groove chip (track header, groove block, strip) and its menu
   src/common/region_warp.cpp  # GR.8: one track's region warp for the editors' display
   src/face_type_in.cpp  # TI.1: the faces' type-ins as text fields (caret, selection, pointer, blink)
   src/plugin_editors.cpp  # VP.6: the plugin editors' Editor menu (Off / Window / Node)

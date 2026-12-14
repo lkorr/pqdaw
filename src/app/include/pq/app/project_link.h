@@ -929,7 +929,7 @@ private:
   void writeLinked(const std::string& key, float value);
   // onlyIfChanged: publish only when a track's description changed (after a tuning param change).
   void publishSequences(const doc::Project& p, bool onlyIfChanged = false);
-  // GR.6: regionWarps_ for `p`, compiled again only when the section list changed. True: recompiled.
+  // GR.6 / GL.5: regionWarps_ for `p`, compiled again only when RegionWarps::keyOf(p) changed. True: recompiled.
   bool refreshRegionWarps(const doc::Project& p);
   void publishLiveRoutes(const doc::Project& p, bool force = false);  // T6.4 (project_link_input.cpp)
   void publishMtsTables(const doc::Project& p, bool force = false);   // VP.11 (project_link_mts.cpp)
@@ -1464,9 +1464,10 @@ private:
   std::unordered_map<uint32_t, SeqCacheEntry> seqCache_;  // track id
   std::vector<engine::TrackSequenceDesc> seqDescs_;        // by event slot (T7.16b: published without a copy)
   const doc::Timeline* seqTimeline_ = nullptr;             // the timeline node the sequences were last published with
-  // GR.6 / GR.12: the track grooves compiled (doc::RegionWarps), kept while the section list is the same.
+  // GR.6 / GL.5: the track grooves compiled (doc::RegionWarps), kept while its key (the grooves that play and their
+  // users) is the same.
   doc::RegionWarps regionWarps_;
-  std::vector<doc::GrooveRegion> regionList_;
+  doc::RegionWarps::Key regionKey_;
   // GR.9: bumped whenever refreshRegionWarps changes regionWarps_ (publishSequences and publishAudio each compare it
   // with the generation they last published, so either may refresh first).
   uint64_t regionGen_ = 0, seqRegionGen_ = 0;

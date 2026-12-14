@@ -13,6 +13,7 @@
 #include "../../src/views/src/common/groove_controls.h"
 #include "piano_roll_fix.h"
 #include "views_test_util.h"
+#include "../document/groove_util.h"
 
 using namespace roll_fix;
 
@@ -29,19 +30,22 @@ struct GrooveRoll : Roll {
     g.mode = GridMode::Fixed;
     g.fixedExp = 3;  // 1/8
     ctx.setGrid(g);
+    (void)groove_test::ownGroove(ctx.store(), ref.track);  // GL.5: the clip track's own groove (enabled; the Master is off)
     d.tree().layoutNow();
   }
+  doc::GrooveId grooveOf(doc::TrackId t) const { return doc::trackGroove(*ctx.doc(), t)->id; }
   void showGroove() {
     d.click(mid(d.rect(path("lane-header/modes/mode-groove"))));
     d.step();
     d.tree().layoutNow();
     REQUIRE(view->laneMode() == roll::LaneMode::Groove);
   }
-  const std::vector<doc::GrooveRegion>& sections() const { return ctx.doc()->timeline->grooveRegions; }
+  // GL.5: the sections of the clip track's groove.
+  const std::vector<doc::GrooveSection>& sections() const { return doc::trackGroove(*ctx.doc(), ref.track)->sections; }
   // The clip track's section under the clip (the fixture's clip: [0, 4 bars)); null: the track is straight there.
-  const doc::GrooveRegion* section() const {
-    for (const doc::GrooveRegion& s : sections())
-      if (s.target == ref.track && s.range.start < 4 * kTicksPerWhole) return &s;
+  const doc::GrooveSection* section() const {
+    for (const doc::GrooveSection& s : sections())
+      if (s.range.start < 4 * kTicksPerWhole) return &s;
     return nullptr;
   }
   // Its groove (period 0: none stored). GL.1: the layer that is on (the beat layer when both are).
@@ -51,11 +55,10 @@ struct GrooveRoll : Roll {
     return l.beat.period >= 2 ? l.beat : l.bar;
   }
   void addSection(doc::TrackId target, Ticks a, Ticks b, const doc::Groove& g) {
-    doc::GrooveRegion reg;
+    doc::GrooveSection reg;
     reg.range = {a, b};
     (g.period >= kTicksPerWhole ? reg.groove.bar : reg.groove.beat) = g;  // GL.1: a bar-long groove is the bar layer
-    reg.target = target;
-    auto e = doc::ops::addGrooveRegion(*ctx.doc(), reg);
+    auto e = doc::ops::addGrooveSection(*ctx.doc(), groove_test::ownGroove(ctx.store(), target), reg);
     REQUIRE(e.ok());
     REQUIRE(ctx.store().dispatch(e->command).ok());
     d.step();
@@ -128,7 +131,7 @@ TEST_CASE("groove lane: a node drag edits the pattern in one undo step (snap, Sh
   r.d.step();
   REQUIRE(r.sections().size() == 1);
   REQUIRE(r.section() != nullptr);
-  CHECK(r.section()->target == r.ref.track);
+  CHECK(doc::trackGroove(*r.ctx.doc(), r.ref.track)->id != r.ctx.doc()->masterGroove);  // GL.5: in the track's own groove
   CHECK(r.section()->range == TickRange{0, 4 * kTicksPerWhole});
   CHECK(r.section()->warpsAutomation);
   REQUIRE(r.groove().period == kQ);
@@ -329,14 +332,14 @@ TEST_CASE("groove lane: a section that starts elsewhere on the clip's track is d
   CHECK(r.section()->range == TickRange{kTicksPerWhole, 2 * kTicksPerWhole});
   CHECK(r.section()->groove.bar.period == 0);
   CHECK(r.groove().period == kQ);
-  // A section on ANOTHER track does not reach this clip (every track has its own groove).
+  // A section of ANOTHER track's groove does not reach this clip (each its own groove here).
   auto other = doc::ops::createTrack(*r.ctx.doc(), r.ctx.store().ids(), doc::TrackKind::Midi, {}, "Other", doc::Colour{0x5FA8D8});
   REQUIRE(other.ok());
   REQUIRE(r.ctx.store().dispatch(other->command).ok());
   r.addSection(other->tracks.at(0), 0, kTicksPerWhole, swung);
   CHECK(r.view->playedOf(0.5 * kQ) == doctest::Approx(0.5 * kQ));
   // Deleting the track's section: straight again.
-  auto e = doc::ops::deleteGrooveRegion(*r.ctx.doc(), track, kTicksPerWhole);
+  auto e = doc::ops::deleteGrooveSection(*r.ctx.doc(), r.grooveOf(track), kTicksPerWhole);
   REQUIRE(e.ok());
   REQUIRE(r.ctx.store().dispatch(e->command).ok());
   r.d.step();

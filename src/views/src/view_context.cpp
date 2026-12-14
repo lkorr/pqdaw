@@ -1072,14 +1072,14 @@ void ViewContext::setResolvedGrid(std::optional<GridDivision> d, std::string_vie
   notify(view_change::kGrid);
 }
 
-doc::GrooveLayer ViewContext::grooveLayer(doc::TrackId t, const doc::GrooveLayers* section) const noexcept {
+doc::GrooveLayer ViewContext::grooveLayer(doc::GrooveId t, const doc::GrooveLayers* section) const noexcept {
   for (const auto& [id, l] : grooveLayers_)
     if (id == t.value) return l;
   if (section != nullptr && section->beat.period < 2 && section->bar.period >= 2) return doc::GrooveLayer::Bar;
   return doc::GrooveLayer::Beat;
 }
 
-void ViewContext::setGrooveLayer(doc::TrackId t, doc::GrooveLayer l) {
+void ViewContext::setGrooveLayer(doc::GrooveId t, doc::GrooveLayer l) {
   for (auto& [id, cur] : grooveLayers_)
     if (id == t.value) {
       if (cur == l) return;
@@ -1093,7 +1093,7 @@ void ViewContext::setGrooveLayer(doc::TrackId t, doc::GrooveLayer l) {
   notify(view_change::kGrid);
 }
 
-void ViewContext::followGrooveLayer(doc::TrackId t, const doc::GrooveLayers& section) {
+void ViewContext::followGrooveLayer(doc::GrooveId t, const doc::GrooveLayers& section) {
   const doc::GrooveLayer cur = grooveLayer(t, &section);
   const doc::GrooveLayer other = cur == doc::GrooveLayer::Bar ? doc::GrooveLayer::Beat : doc::GrooveLayer::Bar;
   if (doc::grooveLayer(section, cur).period < 2 && doc::grooveLayer(section, other).period >= 2) setGrooveLayer(t, other);

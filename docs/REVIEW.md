@@ -4072,3 +4072,20 @@ Per display (how it was drawn → what was wrong → what changed):
 - **To try**: ticket 08-43-50's project: put the circle on the bar layer, step the mode, then look at track 4's row in
   groove mode (G) and the roll's grid chip.
 - **Not checked**: live.
+
+## GL.5 · Named grooves like tunings: the Master, Inherit, the groove chip, copy / paste (2026-12-14)
+- **Model**: the project has named grooves and a **Master** groove, which starts **off** (straight). Every track
+  inherits the Master through its group unless it (or its group) picks another groove or Off. Editing a groove in
+  the circle, the strip or the roll edits the shared groove: every track playing it follows.
+- **Groove chip** (new, in each track header's right column, under the output; an audio track: under Monitor; the
+  strip's header; the groove block): Inherit / every named groove / Off / New Groove / Duplicate / "<groove> On" /
+  Delete. With several tracks selected (or a group) the choice applies to all of them in one undo step.
+- **Master switch**: "Groove" on the control bar, left of the tuning chip; each groove block's chip row has the
+  shown groove's On switch and "N tracks". (Not built: a separate groove block on the Master band; see report.)
+- **Copy / paste**: Ctrl+C with the pointer on a groove block copies its groove; Ctrl+V on another block links it,
+  Ctrl+Shift+V pastes an independent copy as a new named groove (also in the block's right-click menu).
+- **Goldens re-recorded** where the header chip, the control-bar switch or the block's chip row appear (list in the
+  report); the scenes now give tracks their own named grooves, `arrangement-groove` switches the Master on.
+- **To try**: switch the Master on, draw a groove in the strip on one track: every track moves; then give the drums
+  their own groove from the header chip with all drum tracks selected.
+- **Not checked**: live.

@@ -4,8 +4,9 @@
 // views/common/groove_controls.h) and the Groove lane widget over the shared editor (views/common/groove_editor.h).
 //
 // The roll draws its content as played through the track's groove (RollState::displayFwd, roll_state.cpp); this file
-// is only what edits it: one section of the track's groove lane (doc::GrooveRegion), through the ops the arrangement's
-// strip uses. Cost: a groove gesture dispatches at most once per frame (one SetGrooveRegions replacing the gesture's
+// is only what edits it: one section of the groove the track USES (GL.5: doc::trackGroove — the Master through Inherit,
+// shared by every track using it), through the op the arrangement's strip uses (doc::ops::setGrooveLayer). Cost: a
+// groove gesture dispatches at most once per frame (one SetGroove replacing the gesture's
 // previous step: the ProjectLink recompiles the track warps, and the roll its display warp); painting the lane walks
 // the visible whole cycles only (forCycles), a few nodes each; finding the section is a scan of the section list.
 
@@ -27,28 +28,35 @@ using namespace pq::ui;
 
 // --- the track's groove under the clip ---------------------------------------------------------------------------
 
-const doc::GrooveRegion* RollState::grooveSection() const noexcept {
-  if (!clip_) return nullptr;
+const doc::GrooveSlot* RollState::grooveSlot() const noexcept {
   const doc::Snapshot& p = ctx.doc();
-  if (!p) return nullptr;
+  return clip_ && p ? doc::trackGroove(*p, ref_.track) : nullptr;
+}
+
+const doc::GrooveSection* RollState::grooveSection() const noexcept {
+  const doc::GrooveSlot* g = grooveSlot();
+  if (g == nullptr) return nullptr;
   const Ticks a = clip_->start, b = clip_->start + std::max<Ticks>(clip_->length, 1);
-  for (const doc::GrooveRegion& r : p->timeline->grooveRegions)  // sorted by (target, start): the first one in reach
-    if (r.target == ref_.track && r.range.start < b && r.range.end > a) return &r;
+  for (const doc::GrooveSection& r : g->sections)  // sorted by start: the first one in reach
+    if (r.range.start < b && r.range.end > a) return &r;
   return nullptr;
 }
 
 doc::GrooveLayer RollState::grooveLayer() const noexcept {
-  const doc::GrooveRegion* s = grooveSection();
-  return ctx.grooveLayer(ref_.track, s ? &s->groove : nullptr);
+  const doc::GrooveSlot* g = grooveSlot();
+  const doc::GrooveSection* s = grooveSection();
+  return ctx.grooveLayer(g ? g->id : doc::GrooveId{}, s ? &s->groove : nullptr);
 }
 
 doc::ops::EditResult RollState::grooveEdit(const doc::Groove& groove, std::string label) const {
-  const doc::TrackId track = ref_.track;
-  const std::span<const doc::TrackId> self(&track, 1);
-  doc::GrooveRegion section;
-  if (const doc::GrooveRegion* cur = grooveSection()) {
+  const doc::GrooveSlot* g = grooveSlot();
+  if (g == nullptr) return Error{ErrorCode::InvalidArgument, "this track's groove is Off (pick one with its groove chip)", {}};
+  const doc::GrooveId id = g->id;
+  const std::span<const doc::GrooveId> self(&id, 1);
+  doc::GrooveSection section;
+  if (const doc::GrooveSection* cur = grooveSection()) {
     section = *cur;
-  } else {  // the draft: over the clip's extent (addGrooveRegion snaps the end to whole periods)
+  } else {  // the draft: over the clip's extent (addGrooveSection snaps the end to whole periods)
     section.range = {clip_->start, clip_->start + std::max<Ticks>(clip_->length, 1)};
     section.warpsAutomation = true;
   }
@@ -59,7 +67,7 @@ Ticks RollState::groovePeriodTicks(GroovePeriod p) const noexcept { return groov
 
 int64_t RollState::grooveDivisions() const noexcept {
   if (grooveGesture_ && grooveGesture_->shown) return grooveGesture_->shown->divisions;
-  if (const doc::GrooveRegion* s = grooveSection())
+  if (const doc::GrooveSection* s = grooveSection())
     if (const doc::Groove& l = doc::grooveLayer(s->groove, grooveLayer()); l.period >= 2) return l.divisions;
   if (grooveDraftDivisions_ > 0) return grooveDraftDivisions_;
   // GL.4: an off layer follows the roll's grid (the global grid, not the sections': groove_layer.h layerDefault).
@@ -72,7 +80,7 @@ int64_t RollState::grooveDivisions() const noexcept {
 
 doc::Groove RollState::grooveShown() const {
   if (grooveGesture_ && grooveGesture_->shown) return *grooveGesture_->shown;
-  if (const doc::GrooveRegion* s = grooveSection())
+  if (const doc::GrooveSection* s = grooveSection())
     if (const doc::Groove& l = doc::grooveLayer(s->groove, grooveLayer()); l.period >= 2) return l;
   // (no section, or its edited layer is off: the default — the menu's span, the grid's divisions)
   return doc::grooveDivide(groovePeriodTicks(grooveLayer() == doc::GrooveLayer::Beat ? GroovePeriod::Beat : grooveDraftPeriod_), grooveDivisions());
@@ -87,8 +95,9 @@ double RollState::grooveSwingShown() const noexcept { return groove::swingPercen
 void RollState::setGroovePeriod(GroovePeriod p) {
   if (p != GroovePeriod::Beat) grooveDraftPeriod_ = p;
   if (grooveGesture_) endGrooveGesture(true);
-  ctx.setGrooveLayer(ref_.track, groove::layerOf(p));  // GL.4: the track's layer (the arrangement and the circuit follow)
-  const doc::GrooveRegion* cur = grooveSection();
+  if (const doc::GrooveSlot* g = grooveSlot())  // GL.4 / GL.5: the groove's layer (the arrangement and the circuit follow)
+    ctx.setGrooveLayer(g->id, groove::layerOf(p));
+  const doc::GrooveSection* cur = grooveSection();
   if (!cur) {
     markNotesDirty();
     if (laneHeaderView) laneHeaderView->refresh();
@@ -147,7 +156,7 @@ void RollState::endGrooveGesture(bool commit) {
   if (g.open) {
     g.finish(ctx, commit);  // ONE undo step (or none)
   } else if (commit && g.shown && clip_) {
-    const doc::GrooveRegion* cur = grooveSection();
+    const doc::GrooveSection* cur = grooveSection();
     if (!cur || !(doc::grooveLayer(cur->groove, grooveLayer()) == *g.shown))
       (void)setGroove(*g.shown, g.label);  // the store was busy: one plain step now
   }
@@ -166,20 +175,14 @@ bool RollState::setGroove(const doc::Groove& g, std::string_view what) {
 }
 
 bool RollState::removeGroove() {
-  const doc::GrooveRegion* cur = grooveSection();
+  const doc::GrooveSection* cur = grooveSection();
   if (!cur) return false;
   if (grooveGesture_) endGrooveGesture(false);
   // The section goes, both layers (the track is straight there again); the draft keeps its period and divisions.
   const int64_t divisions = grooveDivisions();
   const std::optional<GroovePeriod> period = groovePeriodChoice();
-  std::vector<doc::GrooveRegion> out = ctx.doc()->timeline->grooveRegions;
-  const doc::TrackId track = ref_.track;
-  const Ticks start = cur->range.start;
-  std::erase_if(out, [&](const doc::GrooveRegion& r) { return r.target == track && r.range.start == start; });
-  if (Status st = ctx.store().dispatch(doc::Batch{"Remove Groove", {doc::SetGrooveRegions{std::move(out)}}}); !st) {
-    ctx.setStatus("Remove Groove: " + st.error().message);
-    return false;
-  }
+  const doc::ops::EditResult e = doc::ops::deleteGrooveSection(*ctx.doc(), grooveSlot()->id, cur->range.start);
+  if (!groove::storeEdit(ctx, e, "Remove Groove")) return false;
   (void)refresh();
   grooveDraftDivisions_ = divisions;
   if (period && *period != GroovePeriod::Beat) grooveDraftPeriod_ = *period;
@@ -194,11 +197,11 @@ void RollState::syncGrooveEditor(float uiScale) {
   if (!ed.dragging()) ed.setGroove(grooveShown());
   ed.setAxis({static_cast<double>(area().x), scrollTick_, pxPerTick_});
   // The section's cycles on the roll's axis (the clip's first pass: content = song − regionShift()); the draft's: whole
-  // periods from the clip's start, as ops::addGrooveRegion will snap them.
+  // periods from the clip's start, as ops::addGrooveSection will snap them.
   groove::CycleRange r{};
   size_t n = 0;
   if (clip_) {
-    if (const doc::GrooveRegion* s = grooveSection()) {
+    if (const doc::GrooveSection* s = grooveSection()) {
       r = {s->range.start - regionShift_, s->range.end - regionShift_, s->range.start - regionShift_};
     } else {
       const Ticks period = std::max<Ticks>(ed.groove().period, 1);

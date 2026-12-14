@@ -11,7 +11,7 @@
 //            section as a rhythm circle, the hand sweeping clockwise as the song plays, ◀ ▶ and a ring drag through
 //            the MOS's modes) and the shared groove controls (common/groove_controls.h: divisions, amount, MOS,
 //            hardness, mode, Reset, swing) — editing the SAME document groove as the arrangement's groove strip and the
-//            piano roll's Groove lane (common/track_groove.h: Timeline::grooveRegions through doc::ops::
+//            piano roll's Groove lane (common/track_groove.h: the groove the track uses, through doc::ops::
 //            setGrooveLayer), on the same edited layer (GL.4: ViewContext::grooveLayer, one per track). A track
 //            without a section offers "Create groove", over the loop while it is on, else
 //            over the whole song.
@@ -22,6 +22,7 @@
 #include <cmath>
 #include <string>
 
+#include "../common/groove_chip.h"
 #include "../common/groove_circle.h"
 #include "../common/groove_controls.h"
 #include "../common/paint.h"
@@ -64,6 +65,32 @@ public:
     beat_->setInfo("Beat Layer", "Edit the groove's beat layer: one pattern inside every beat (swing, microtiming; the inner "
                                  "ring when both layers are on). It acts first, on the written time.");
     beat_->onToggle = [this](bool) { setLayer(doc::GrooveLayer::Beat); };
+    // GL.5: which groove the track plays (its chip: Inherit / a named groove / Off …), how many tracks use it, and the
+    // groove's own on / off (the Master's switch when it is the Master).
+    auto& grow = add<ui::Widget>("groove-row");
+    grow.setLayout(ui::LayoutKind::Row);
+    grow.setHeight(ui::Length::fixed(kGrooveRowH));
+    grow.setPadding({8, 2, 8, 2});
+    grow.setGap(4);
+    grow.setAlign(ui::Align::Start, ui::Align::Center);
+    chip_ = &grow.add<groove::GrooveChip>("groove-chip", ctx_);
+    chip_->setTrack(track_);
+    chip_->setWidth(ui::Length::flex(1));
+    chip_->setHeight(ui::Length::fixed(18));
+    users_ = &grow.add<ui::Label>("users", "", ui::FontRoleId::Small, ui::TextTone::Secondary);
+    users_->setWidth(ui::Length::fixed(54));
+    users_->setInfo("Groove Users", "How many tracks play this groove (every track that inherits it, or picked it).");
+    on_ = &grow.add<ui::Toggle>("groove-on", "On", ui::ToggleStyle::Accent, false);
+    on_->setSize(ui::Length::fixed(34), ui::Length::fixed(18));
+    on_->setFocusable(false);
+    on_->setInfo("Groove On", "Switches this groove on or off for every track that plays it. Off plays straight but keeps "
+                              "its sections and settings (the Master groove starts off).");
+    on_->onToggle = [this](bool on) {
+      const doc::GrooveId id = edit_.grooveId();
+      if (!id.valid()) return;
+      (void)groove::storeEdit(ctx_, doc::ops::setGrooveEnabled(*ctx_.doc(), id, on), "Groove");
+      refresh();
+    };
     circle_ = &add<groove::GrooveCircle>("circle");
     circle_->setHeight(ui::Length::flex(1));
     circle_->playhead = [this]() -> std::optional<Ticks> {
@@ -105,7 +132,7 @@ public:
   // Everything again from the document (and the edit's running gesture).
   void refresh() {
     layerSerial_ = ctx_.grooveLayerSerial();
-    const doc::GrooveRegion* sec = edit_.section();
+    const doc::GrooveSection* sec = edit_.section();
     const doc::Snapshot& p = ctx_.doc();
     const Ticks at = sec != nullptr ? sec->range.start : 0;
     const TimeSignature sig = p ? p->timeline->sigMap.signatureAt(at) : TimeSignature{};
@@ -114,6 +141,13 @@ public:
     circle_->setGroove(edit_.shownLayers(), edit_.layer(), at, ticksPerBeat(sig), ticksPerBar(sig), sec != nullptr);
     bar_->setOn(edit_.layer() == doc::GrooveLayer::Bar);
     beat_->setOn(edit_.layer() == doc::GrooveLayer::Beat);
+    // GL.5: the groove's name (the chip), its users, its switch.
+    const doc::GrooveSlot* gs = edit_.groove();
+    const size_t users = gs != nullptr && p ? doc::grooveUsers(*p, gs->id).size() : 0;
+    const std::string u = gs != nullptr ? std::to_string(users) + (users == 1 ? " track" : " tracks") : std::string();
+    if (u != users_->text()) users_->setText(u);
+    if (on_->visible() != (gs != nullptr)) on_->setVisible(gs != nullptr);
+    if (gs != nullptr) on_->setOn(gs->enabled);
     const bool none = sec == nullptr;
     create_->setVisible(none);
     controls_->setVisible(!none);
@@ -155,6 +189,7 @@ public:
 
 private:
   static constexpr float kControlsH = 5 * 16 + 4 * 2;  // groove::Controls' five rows (as in the arrangement's header)
+  static constexpr float kGrooveRowH = 22.0f;           // GL.5: the chip row under the header
 
   // The circle's mode changes: the buttons one step, a ring drag a gesture (Live per step, then Commit / Cancel).
   void onMode(int32_t mode, groove::GrooveCircle::Gesture g) {
@@ -179,6 +214,9 @@ private:
   groove::TrackGroove edit_;
   ui::Toggle* bar_ = nullptr;
   ui::Toggle* beat_ = nullptr;
+  groove::GrooveChip* chip_ = nullptr;  // GL.5
+  ui::Label* users_ = nullptr;
+  ui::Toggle* on_ = nullptr;
   groove::GrooveCircle* circle_ = nullptr;
   ui::Button* create_ = nullptr;
   groove::Controls* controls_ = nullptr;
@@ -220,14 +258,13 @@ protected:
     q.setText(res != nullptr ? res->text : nullptr, 1);
     std::string label = "\xE2\x80\x93";
     if (const doc::Snapshot& pr = ctx_.doc())
-      for (const doc::GrooveRegion& r : pr->timeline->grooveRegions)
-        if (r.target == track_) {
-          const doc::GrooveLayer l = ctx_.grooveLayer(track_, &r.groove);  // GL.4: the track's edited layer (else the one it has)
-          const doc::Groove& e = doc::grooveLayer(r.groove, l);
-          const doc::Groove& g = e.period >= 2 ? e : doc::grooveLayer(r.groove, l == doc::GrooveLayer::Bar ? doc::GrooveLayer::Beat : doc::GrooveLayer::Bar);
-          label = std::to_string(g.divisions);
-          break;
-        }
+      if (const doc::GrooveSlot* gs = doc::trackGroove(*pr, track_); gs != nullptr && !gs->sections.empty()) {  // GL.5
+        const doc::GrooveLayers& lr = gs->sections.front().groove;
+        const doc::GrooveLayer l = ctx_.grooveLayer(gs->id, &lr);  // GL.4: the groove's edited layer (else the one it has)
+        const doc::Groove& e = doc::grooveLayer(lr, l);
+        const doc::Groove& g = e.period >= 2 ? e : doc::grooveLayer(lr, l == doc::GrooveLayer::Bar ? doc::GrooveLayer::Beat : doc::GrooveLayer::Bar);
+        label = std::to_string(g.divisions);
+      }
     if (label.size() <= 3) q.text({size_.x * 0.5f, ly + 1.5f}, label, 5.5f, th.face.ink);
   }
 

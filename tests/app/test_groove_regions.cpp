@@ -1,15 +1,17 @@
-// GR.6 / GR.12 (docs/plans/GR.md "GR.6", "Round 3"; pq/document/region_groove.h): the tracks' grooves through
-// ProjectLink. The link compiles Timeline::grooveRegions (each a section of ONE track's groove lane) into per-track
-// warps and publishes them in the SequenceImage: the events a track's slot hands its voices (Engine::setEventProbe)
-// move to R(written tick). A section edit re-lowers nothing (no clip lowering, no graph compile): only the warps and
-// the image. Automation warps per lane owner (a track of the image, a group through SequenceBuildOptions::laneWarps);
-// nothing is inherited and there is no song-wide groove.
+// GR.6 / GR.12 / GL.5 (docs/plans/GR.md "GR.6", BR14.md "GL.5"; pq/document/region_groove.h): the tracks' grooves
+// through ProjectLink. The link compiles the project's grooves (each track: the groove it uses — here mostly its own
+// named one, tests/document/groove_util.h) into per-track warps and publishes them in the SequenceImage: the events a
+// track's slot hands its voices (Engine::setEventProbe) move to R(written tick). A section edit re-lowers nothing (no
+// clip lowering, no graph compile): only the warps and the image. Automation warps per lane owner (a track of the
+// image, a group through SequenceBuildOptions::laneWarps). GL.5: a group's groove reaches the members that inherit it.
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <memory>
 #include <string>
 #include <vector>
 
+#include "../document/groove_util.h"
 #include "playback_fixture.h"
 #include "pq/app/project_link.h"
 #include "pq/document/edit_ops.h"
@@ -55,8 +57,26 @@ struct Song {
   }
   ~Song() { store.unsubscribe(sub); }
   const Project& doc() const { return *store.current(); }
-  void regions(std::vector<GrooveRegion> r) {
-    REQUIRE(store.dispatch(SetGrooveRegions{std::move(r)}).ok());
+  // GL.5: each listed track's own groove gets its sections; the own grooves of the tracks not listed are emptied.
+  struct R {
+    TickRange range;
+    GrooveLayers groove;
+    TrackId target;
+    bool warpsAutomation = true;
+  };
+  void regions(std::vector<R> rs) {
+    std::vector<TrackId> tracks;
+    forEachTrack(doc(), [&](const Track& t, const Track*) {
+      if (t.groove.mode == GrooveMode::Main && t.groove.main != doc().masterGroove) tracks.push_back(t.id);
+    });
+    for (const R& r : rs)
+      if (std::find(tracks.begin(), tracks.end(), r.target) == tracks.end()) tracks.push_back(r.target);
+    for (const TrackId t : tracks) {
+      std::vector<GrooveSection> s;
+      for (const R& r : rs)
+        if (r.target == t) s.push_back({r.range, r.groove, r.warpsAutomation});
+      (void)groove_test::trackGroove(store, t, std::move(s));
+    }
     link->flush();
   }
   // The note-on song samples the track's slot hands its voices over the first second (one render: every slot).
@@ -93,11 +113,15 @@ using Onsets = std::vector<SampleTime>;
 
 TEST_CASE("GR.12 link: a track's sections swing that track alone; a group's warp only the group's own lanes") {
   Song s;
+  // GL.5: A and B their own (empty) grooves first — assigning a groove edits the track, which is lowered again once;
+  // the section edits below are what must lower nothing.
+  for (const TrackId t : {s.a, s.b}) (void)groove_test::trackGroove(s.store, t, {});
+  s.link->flush();
   CHECK(s.onsets({s.a, s.b}) == std::vector<Onsets>{{0, 12000}, {0, 12000}});
   const app::LinkStats st = s.link->stats();
 
   // A's swing, notes only: A alone; the automation warps stay straight.
-  s.regions({GrooveRegion{{0, 4 * P}, beatOf(swing8()), s.a, false}});
+  s.regions({Song::R{{0, 4 * P}, beatOf(swing8()), s.a, false}});
   CHECK(s.onsets({s.a, s.b}) == std::vector<Onsets>{{0, 16000}, {0, 12000}});
   // A section edit: no clip or track lowered again, no graph compile; one warp compile, the image republished.
   CHECK(s.link->stats().trackLowerings == st.trackLowerings);
@@ -110,15 +134,16 @@ TEST_CASE("GR.12 link: a track's sections swing that track alone; a group's warp
   CHECK(s.image().automationWarpOf(engine::kNoWarpTrack).identity());
 
   // Each track its own groove; automation follows A's now. A lane without a home track stays straight.
-  s.regions({GrooveRegion{{0, 4 * P}, beatOf(swing8()), s.a}, GrooveRegion{{0, 2 * P}, beatOf(late8()), s.b}});
+  s.regions({Song::R{{0, 4 * P}, beatOf(swing8()), s.a}, Song::R{{0, 2 * P}, beatOf(late8()), s.b}});
   CHECK(s.onsets({s.a, s.b}) == std::vector<Onsets>{{0, 16000}, {0, 18000}});
   CHECK(s.image().automationWarpOf(s.a.value).fwd(P / 2) == 2 * P / 3);
   CHECK(s.image().automationWarpOf(s.b.value).fwd(P / 2) == 3 * P / 4);
   CHECK(s.image().automationWarpOf(engine::kNoWarpTrack).identity());
   CHECK(s.link->stats().compiles == st.compiles);
 
-  // A into a group G; only G has a section: neither track moves (nothing is inherited). G's own lanes follow its
-  // warp (G is not a track of the sequence image: SequenceBuildOptions::laneWarps).
+  // A into a group G; only G has a section (A's own groove emptied, A back to Inherit): A inherits G's groove and
+  // moves, B does not. G's own lanes follow its warp (G is not a track of the sequence image:
+  // SequenceBuildOptions::laneWarps), A's too.
   auto g = ops::groupTracks(s.doc(), s.store.ids(), std::vector<TrackId>{s.a}, "G");
   REQUIRE(g.ok());
   REQUIRE(s.store.dispatch(g->command).ok());
@@ -128,11 +153,25 @@ TEST_CASE("GR.12 link: a track's sections swing that track alone; a group's warp
     if (t.kind == TrackKind::Group) group = t.id;
   });
   REQUIRE(group.valid());
-  s.regions({GrooveRegion{{0, 4 * P}, beatOf(late8()), group}});
-  CHECK(s.onsets({s.a, s.b}) == std::vector<Onsets>{{0, 12000}, {0, 12000}});
+  s.regions({Song::R{{0, 4 * P}, beatOf(late8()), group}});
+  {
+    auto e = ops::assignGroove(s.doc(), std::vector<TrackId>{s.a, s.b}, GrooveAssignment::inherit());
+    REQUIRE(e.ok());
+    REQUIRE(s.store.dispatch(e->command).ok());
+    s.link->flush();
+  }
+  CHECK(s.onsets({s.a, s.b}) == std::vector<Onsets>{{0, 18000}, {0, 12000}});
   CHECK(s.image().automationWarpOf(group.value).fwd(P / 2) == 3 * P / 4);
-  CHECK(s.image().automationWarpOf(s.a.value).identity());
+  CHECK(s.image().automationWarpOf(s.a.value).fwd(P / 2) == 3 * P / 4);
   CHECK(s.image().automationWarpOf(s.b.value).identity());
+  // GL.5: G Off: A (inheriting) straight too.
+  {
+    auto e = ops::assignGroove(s.doc(), std::vector<TrackId>{group}, GrooveAssignment::off());
+    REQUIRE(e.ok());
+    REQUIRE(s.store.dispatch(e->command).ok());
+    s.link->flush();
+  }
+  CHECK(s.onsets({s.a, s.b}) == std::vector<Onsets>{{0, 12000}, {0, 12000}});
   // No sections: straight again.
   s.regions({});
   CHECK(s.onsets({s.a, s.b}) == std::vector<Onsets>{{0, 12000}, {0, 12000}});

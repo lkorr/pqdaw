@@ -104,7 +104,7 @@ DrumRoleKeys drumRoleKeys(const Project& p, TrackId track, DeviceId device);
 //   the kit        drumRoleKeys(p, track, device) as the engine's roles: each role its first pad's key, Perc / Perc2 the
 //                  first / second Perc pad, the Tom pads in PAD ORDER (the first Tom pad is the highest tom: a fill
 //                  runs from it down the pads);
-//   the sections   the track's groove sections (Timeline::grooveRegions with this target, a groove with a period), each
+//   the sections   the sections of the groove the track uses (GL.5: trackGroove, while enabled; a groove with a period), each
 //                  as its period's step figure (grooveFigure: written step starts, and the length classes as the
 //                  steps SOUND — the kernel's class 0 is the longer step; groove.h decides, nothing is swapped here).
 // Never null.

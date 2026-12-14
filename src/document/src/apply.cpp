@@ -1746,25 +1746,88 @@ Res apply_(const Snapshot& s, const SetTempoMap& c, ChangeSet& cs) {
 }
 
 // GR.2: the whole section list. Its tracks (old and new) are the touched tracks.
-void markGrooveRegions(const std::vector<GrooveRegion>& a, const std::vector<GrooveRegion>& b, ChangeSet& cs) {
-  cs.mark(kChangeSequence);
-  cs.mark(kChangeAutomation);
-  for (const auto* l : {&a, &b})
-    for (const GrooveRegion& r : *l)
-      cs.tracks.push_back(r.target);
+// ---- Grooves (GL.5, model.h "Grooves") ----
+
+int32_t grooveIndex(const Project& p, GrooveId id) noexcept {
+  for (size_t i = 0; i < p.grooves->size(); ++i)
+    if ((*p.grooves)[i]->id == id) return static_cast<int32_t>(i);
+  return -1;
 }
 
-Res apply_(const Snapshot& s, const SetGrooveRegions& c, ChangeSet& cs) {
-  std::vector<GrooveRegion> list = c.regions;
-  std::sort(list.begin(), list.end(), grooveRegionLess);
-  PQ_DOC_TRY(checkGrooveRegions(*s, list));
-  if (list == s->timeline->grooveRegions) return s;
-  Timeline tl = *s->timeline;
-  markGrooveRegions(tl.grooveRegions, list, cs);
-  tl.grooveRegions = std::move(list);
+// What a groove warps changed: Sequence + Automation, its users in `tracks`.
+void markGrooveUsers(const Project& p, GrooveId g, ChangeSet& cs) {
+  cs.mark(kChangeSequence);
+  cs.mark(kChangeAutomation);
+  for (const TrackId t : grooveUsers(p, g)) cs.tracks.push_back(t);
+}
+
+Res apply_(const Snapshot& s, const AddGroove& c, ChangeSet& cs) {
+  if (findGroove(*s, c.slot.id)) return invalid("groove id already in use");
+  GrooveSlot slot = c.slot;
+  std::sort(slot.sections.begin(), slot.sections.end(), [](const GrooveSection& x, const GrooveSection& y) { return x.range.start < y.range.start; });
+  PQ_DOC_TRY(checkGrooveSlot(slot));
   auto np = copyOf(s);
-  np->timeline = std::make_shared<const Timeline>(std::move(tl));
+  GrooveList list = *s->grooves;
+  const auto at = std::lower_bound(list.begin(), list.end(), slot.id, [](const GrooveSlotPtr& g, GrooveId id) { return g->id < id; });
+  list.insert(at, std::make_shared<const GrooveSlot>(std::move(slot)));
+  np->grooves = std::make_shared<const GrooveList>(std::move(list));
+  cs.mark(kChangeMeta);
   return Snapshot(std::move(np));
+}
+
+Res apply_(const Snapshot& s, const RemoveGroove& c, ChangeSet& cs) {
+  const int32_t i = grooveIndex(*s, c.groove);
+  if (i < 0) return notFound("groove not found");
+  if (s->masterGroove == c.groove) return invalid("the Master groove cannot be removed");
+  bool used = false;
+  forEachTrack(*s, [&](const Track& t, const Track*) { used = used || (t.groove.mode == GrooveMode::Main && t.groove.main == c.groove); });
+  if (used) return invalid("groove is still used by a track");
+  auto np = copyOf(s);
+  GrooveList list = *s->grooves;
+  list.erase(list.begin() + i);
+  np->grooves = std::make_shared<const GrooveList>(std::move(list));
+  cs.mark(kChangeMeta);
+  return Snapshot(std::move(np));
+}
+
+Res apply_(const Snapshot& s, const SetGroove& c, ChangeSet& cs) {
+  const int32_t i = grooveIndex(*s, c.slot.id);
+  if (i < 0) return notFound("groove not found");
+  GrooveSlot slot = c.slot;
+  std::sort(slot.sections.begin(), slot.sections.end(), [](const GrooveSection& x, const GrooveSection& y) { return x.range.start < y.range.start; });
+  PQ_DOC_TRY(checkGrooveSlot(slot));
+  const GrooveSlot& old = *(*s->grooves)[static_cast<size_t>(i)];
+  if (slot == old) return s;
+  const bool plays = slot.sections != old.sections || slot.enabled != old.enabled;
+  auto np = copyOf(s);
+  GrooveList list = *s->grooves;
+  list[static_cast<size_t>(i)] = std::make_shared<const GrooveSlot>(std::move(slot));
+  np->grooves = std::make_shared<const GrooveList>(std::move(list));
+  if (plays) markGrooveUsers(*s, c.slot.id, cs);
+  else cs.mark(kChangeMeta);
+  return Snapshot(std::move(np));
+}
+
+Res apply_(const Snapshot& s, const SetTrackGroove& c, ChangeSet& cs) {
+  Result<Loc> loc = locate(*s, c.track);
+  if (!loc) return std::move(loc).error();
+  PQ_DOC_TRY(checkGrooveAssignment(*s, c.groove));
+  if (loc->track->groove == c.groove) return s;
+  Res r = editTrack(s, loc->path, cs, kChangeSequence, [&](Track& t) { t.groove = c.groove; return ok(); });
+  if (r) {
+    cs.mark(kChangeAutomation);
+    struct Under {  // everything under it inherits it
+      ChangeSet& cs;
+      void operator()(const Track& t) {
+        for (const TrackPtr& ch : t.children) {
+          cs.tracks.push_back(ch->id);
+          (*this)(*ch);
+        }
+      }
+    } under{cs};
+    under(*loc->track);
+  }
+  return r;
 }
 
 Res apply_(const Snapshot& s, const SetTimeSignatures& c, ChangeSet& cs) {
@@ -3030,7 +3093,7 @@ constexpr std::array<std::string_view, std::variant_size_v<CommandVariant>> kLab
     "Add Notes", "Delete Notes", "Edit Notes", "Move Note", "Resize Note", "Note Property",
     "JI Groups", "Written Pitches", "Note Curve", "Note Curves", "Clip Mode",
     "Add Automation Lane", "Delete Automation Lane", "Add Breakpoints", "Delete Breakpoints", "Edit Breakpoints",
-    "Tempo", "Time Signature", "Loop", "Add Locator", "Delete Locator", "Edit Locator", "Groove Regions",
+    "Tempo", "Time Signature", "Loop", "Add Locator", "Delete Locator", "Edit Locator", "Add Groove", "Delete Groove", "Edit Groove", "Track Groove",
     "Add Tuning", "Delete Tuning", "Rename Tuning", "Tuning Colour", "Edit Tuning", "Tuning Parameter",
     "Default Tuning", "MTS-ESP Source",
     "Add Device", "Delete Device", "Move Device", "Activate Device", "Device Parameter", "Device Setting",
@@ -3349,19 +3412,6 @@ Snapshot finishCrossfades(const Snapshot& s, ChangeSet& cs) {
   }
   return np ? Snapshot(std::move(np)) : s;
 }
-// GR.2 (model.h GrooveRegion): after a structural command, the regions whose target track is gone are dropped (a
-// removed track or group, an ungrouped group). Free while the project has no track region.
-Snapshot finishGrooveRegions(const Snapshot& s, ChangeSet& cs) {
-  const std::vector<GrooveRegion>& regions = s->timeline->grooveRegions;
-  const auto gone = [&](const GrooveRegion& r) { return !findTrack(*s, r.target); };
-  if (std::none_of(regions.begin(), regions.end(), gone)) return s;
-  Timeline tl = *s->timeline;
-  std::erase_if(tl.grooveRegions, gone);
-  markGrooveRegions(regions, tl.grooveRegions, cs);
-  auto np = copyOf(s);
-  np->timeline = std::make_shared<const Timeline>(std::move(tl));
-  return Snapshot(std::move(np));
-}
 // FZ.1: a frozen track's own wires (ownedByFrozen), in id order, without their view-only tap.
 WireList ownWires(const Project& p, const Track& t) {
   WireList out;
@@ -3429,7 +3479,6 @@ Result<Snapshot> finishCommand(const Snapshot& s, Snapshot cur, ChangeSet& chang
     cur = finishDeviceLanes(cur, changes);
     cur = finishPanels(cur, changes);  // GU.3
     cur = finishControlMappings(cur, changes);  // VP.9
-    cur = finishGrooveRegions(cur, changes);  // GR.2
     changes.normalize();
   }
   if (cur != s && (changes.structural() || !changes.params.empty() || !changes.devices.empty())) {  // MX.9: a Math group's text follows its circuit
