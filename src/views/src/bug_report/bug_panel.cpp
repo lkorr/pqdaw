@@ -110,10 +110,14 @@ std::string sizeText(size_t bytes) {
 
 bool hasTag(const std::vector<std::string>& v, std::string_view t) { return std::find(v.begin(), v.end(), t) != v.end(); }
 
-// A description box: the code editor without line numbers, and a placeholder while empty.
+// A description box: the code editor without line numbers, soft-wrapped at the box's width (BR.AD), and a placeholder
+// while empty.
 class DescriptionBox final : public CodeEditor {
 public:
-  DescriptionBox() : CodeEditor("description") { setLineNumbers(false); }
+  DescriptionBox() : CodeEditor("description") {
+    setLineNumbers(false);
+    setWrap(true);
+  }
   void paintOver(PaintContext& ctx) override {
     if (!text().empty() || !ctx.res.uiFonts || !ctx.res.theme) return;
     const IRect r = rect();

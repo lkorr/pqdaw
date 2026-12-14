@@ -12,6 +12,11 @@
 // two spaces (Shift+Tab removes up to two before the caret's line), Ctrl+A / C / X / V. Mouse: click places the caret,
 // drag selects, double-click selects a word, Shift+click extends; the wheel scrolls (Shift: horizontally).
 //
+// BR.AD: setWrap(true) soft-wraps lines at word breaks to the box's width (a word wider than the box is cut between
+// characters; spaces hang past the edge): the caret and the selection move through the visual rows (Up / Down, Home /
+// End, clicks), there is no horizontal scroll, and Enter still inserts a newline. The rows are rebuilt only when the
+// text or the width changes.
+//
 // Cost: the text is one string plus a line-start table (rebuilt in O(n) per edit, ≈ µs for the stdlib's largest file)
 // and the highlighter's per-line start state (one O(n) pass per edit); painting shapes only the visible lines, one run
 // per coloured token (cached by the text system). The caret does not blink, so a focused editor is idle (no timers,
@@ -66,6 +71,11 @@ public:
   // T5.x-bugreport: off = no line-number gutter (a plain multi-line text box, e.g. the bug report's description).
   void setLineNumbers(bool on);
   bool lineNumbers() const noexcept { return lineNumbers_; }
+  void setWrap(bool on);
+  bool wrap() const noexcept { return wrap_; }
+  // Visual rows (== lines unless wrapping; after a paint or layout with fonts).
+  uint32_t rowCount() const noexcept { return static_cast<uint32_t>(rowStart_.size()); }
+  uint32_t rowOf(uint32_t byte) const noexcept;  // a byte at a soft break starts the next row
   bool readOnly() const noexcept { return readOnly_; }
 
   uint32_t caret() const noexcept { return caret_; }
@@ -117,13 +127,23 @@ private:
   uint32_t wordLeft(uint32_t i) const noexcept;
   uint32_t wordRight(uint32_t i) const noexcept;
   bool metrics();  // fonts / sizes from the tree's resources; false without them
-  int32_t xInLine(uint32_t line, uint32_t byte);
-  uint32_t byteInLine(uint32_t line, int32_t x);
+  void ensureRows();
+  uint32_t rowBegin(uint32_t row) const noexcept { return rowStart_[row]; }
+  uint32_t rowEnd(uint32_t row) const noexcept;  // the next row's start (soft break), else its line's end
+  bool rowEndsLine(uint32_t row) const noexcept { return row + 1 >= rowStart_.size() || rowLine_[row + 1] != rowLine_[row]; }
+  int32_t xInRow(uint32_t row, uint32_t byte);
+  uint32_t byteInRow(uint32_t row, int32_t x);
   void moveVertical(int32_t lines, bool extend);
 
   std::string text_;
   std::vector<uint32_t> lineStart_{0};
   std::vector<uint32_t> lineState_{0};  // highlighter state at each line's start
+  std::vector<uint32_t> rowStart_{0};   // BR.AD: visual rows' first bytes (== lineStart_ unless wrapping)
+  std::vector<uint32_t> rowLine_{0};    // the line of each row
+  bool wrap_ = false;
+  bool rowsDirty_ = true;
+  int32_t rowsWidth_ = -1;              // the wrap width the rows were built at (-1: not wrapped)
+  uint32_t rowsFont_ = UINT32_MAX;
   CodeHighlighter highlighter_;
   std::vector<CodeMark> marks_;
   std::vector<CodeSpan> spans_;  // scratch

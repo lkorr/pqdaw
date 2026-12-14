@@ -186,7 +186,8 @@ TEST_CASE("arrangement audio (SW.6): an idle project with audio tracks settles a
 // selected (its popup open) or not — puts the start marker and the playhead at the clicked time, and the lanes now
 // draw the stopped playhead there (as the roll does, bug-paused-playhead); while playing the start marker moves
 // (SPEC §15 2026-11-08, TL.4: playback goes on). A drag still moves the clip; Ctrl+click still only selects.
-TEST_CASE("arrangement audio (BR.J, real dispatch): a press on an audio clip moves the start marker / playhead there; drags, Ctrl+click and the popup still work") {
+// BR.AD (ticket 12-12_09-07-23): a click on the title strip puts them at the clip's START (the body: at the click).
+TEST_CASE("arrangement audio (BR.J, BR.AD, real dispatch): a press on an audio clip's body moves the start marker / playhead there, on its title to the clip start; drags, Ctrl+click and the popup still work") {
   Fixture f;
   GridSpec g = f.ctx.grid();
   g.mode = GridMode::Fixed;
@@ -215,12 +216,12 @@ TEST_CASE("arrangement audio (BR.J, real dispatch): a press on an audio clip mov
   expect(f.get(beat).start + 5 * eighth, "body, selected");
   f.d.click(f.title(beat, 2 * eighth));
   f.d.step();
-  expect(f.get(beat).start + 2 * eighth, "title, selected");
+  expect(f.get(beat).start, "title, selected");
   CHECK(f.arr->clipPopupShown());  // one audio clip selected: its popup stays
   f.d.click(f.title(second, 1 * eighth));
   f.d.step();
   CHECK(f.arr->clipSelected(second.clip));
-  expect(f.get(second).start + eighth, "title, unselected");
+  expect(f.get(second).start, "title, unselected");
   // Playing: the start marker moves to the click, playback goes on (TL.4).
   f.ctx.playFrom(0);
   f.d.step();
@@ -233,7 +234,7 @@ TEST_CASE("arrangement audio (BR.J, real dispatch): a press on an audio clip mov
   f.d.click(f.title(beat, 6 * eighth));
   f.d.step();
   CHECK(f.port.playhead().playing);
-  CHECK(f.ctx.startMarker() == f.get(beat).start + 6 * eighth);
+  CHECK(f.ctx.startMarker() == f.get(beat).start);
   f.ctx.stopButton();
   f.d.step();
   CHECK(f.arr->stoppedLine() == std::optional<Ticks>(f.port.playhead().tick));  // where playback stopped

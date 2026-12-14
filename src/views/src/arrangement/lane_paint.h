@@ -57,6 +57,11 @@ struct PreviewStroke {
   float xLo = 0, xHi = 0;  // the columns drawn (device px)
   ui::Rgba noteCol = 0, offCol = 0;  // an active / a deactivated note
   float scale = 1.0f;      // UI scale
+  // BR.AD: the track's groove warp (null: none). The strokes are walked at their written ticks (window [from, to) in
+  // written ticks) and drawn where they play: x → playedX0 + (fwd(tick) − start) · k, playedX0 = the clip start's
+  // device x unrounded (as paintDirect places the runs). xLo / xHi then do not limit the walk.
+  const TimeWarp* warp = nullptr;
+  double playedX0 = 0.0;
 };
 uint32_t paintPreviewPaths(ui::DrawList& dl, const Preview& pv, const doc::NoteClip& timing, Ticks start, Ticks length, Ticks from, Ticks to,
                            const PreviewStroke& st);

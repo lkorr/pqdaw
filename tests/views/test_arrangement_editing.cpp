@@ -180,6 +180,43 @@ TEST_CASE("arrangement editing: click selects and shows the clip; Shift adds, Ct
   CHECK(f.history() == h0);  // selection is not undoable (Q15)
 }
 
+// BR.AD (ticket 12-12_09-07-23): a click on a MIDI clip's title strip starts Play at the clip's start; a click on its
+// body at the (snapped) click. Selected or not, stopped or playing (playback goes on). Audio clips: test_arrangement_audio.
+TEST_CASE("arrangement editing (BR.AD, real dispatch): a MIDI clip's title click puts the start marker at the clip start, a body click at the click") {
+  Fixture f;
+  const doc::ClipRef bassB = f.clip("Bass", 1);
+  const Ticks s = f.get(bassB).start;
+  REQUIRE(s > 0);
+  f.d.click(f.title(bassB, kBar + 300));  // unselected
+  f.d.step();
+  CHECK(f.selected(bassB));
+  CHECK(f.ctx.startMarker() == s);
+  CHECK(f.port.playhead().tick == s);
+  f.d.click(f.body(bassB, kBar));  // the body: at the click (on the grid)
+  f.d.step();
+  CHECK(f.ctx.startMarker() == s + kBar);
+  f.d.click(f.title(bassB, 2 * kBar));  // selected
+  f.d.step();
+  CHECK(f.ctx.startMarker() == s);
+  f.ctx.playFrom(0);
+  f.d.step();
+  REQUIRE(f.port.playhead().playing);
+  f.d.click(f.body(bassB, kBar));
+  f.d.step();
+  CHECK(f.ctx.startMarker() == s + kBar);
+  f.d.click(f.title(bassB, 3 * kBar));
+  f.d.step();
+  CHECK(f.port.playhead().playing);
+  CHECK(f.ctx.startMarker() == s);
+  // Ctrl+click on the title only selects.
+  f.ctx.stopButton();
+  f.d.step();
+  f.d.click(f.body(bassB, kBar));
+  f.d.click(f.title(f.clip("Bass", 0), kBar), mod::kCtrl);
+  f.d.step();
+  CHECK(f.ctx.startMarker() == s + kBar);
+}
+
 // ---- T3.x-fix-edit (M3 review L19) --------------------------------------------------------------------------
 
 TEST_CASE("arrangement editing: window focus loss cancels a clip drag and a volume drag; nothing recorded, undo usable") {

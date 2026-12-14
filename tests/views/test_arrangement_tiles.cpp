@@ -620,3 +620,114 @@ TEST_CASE("render (SX.3): a fade drag builds no tile per frame, one on release; 
   (void)rig.drawFull(*rig.partial, rig.res);
   CHECK(rig.gpu->validationErrorCount() == 0);
 }
+
+// BR.AD (ticket 12-13_18-35-57: notes broke into fragments behind the playhead while playing). On a track with a groove
+// section the notes are drawn where they play (paintDirect through the warp); each playhead strip cut its window's end
+// into a long note as a note's end (a 1 px gap), so the strips the playhead left behind notched every long note. Long
+// notes (Strings, Piano) and curved ones (the curve scene: the strokes follow the warp too) under a swung section: the
+// strips leave exactly the pixels of a full repaint.
+namespace {
+void addSwing(ArrangementView& arr, ViewContext& ctx, std::string_view track, Ticks end, double swing = 0.7) {
+  const auto rows = arr.rows();
+  for (const ArrangementRow& r : rows) {
+    if (r.track->name != track && !track.empty()) continue;
+    if (r.track->clips.empty()) continue;
+    doc::GrooveRegion g;
+    g.range = {0, end};
+    g.groove = swing > 0.0 ? doc::grooveSwing(doc::grooveDivide(kPpq, 2), swing) : doc::grooveDivide(kPpq, 2);
+    g.target = r.id;
+    auto e = doc::ops::addGrooveRegion(*ctx.doc(), g);
+    REQUIRE(e.ok());
+    REQUIRE(ctx.store().dispatch(e->command).ok());
+    return;
+  }
+  FAIL("no track " << track);
+}
+void playOver(Rig& rig, Ticks from, Ticks to, const std::string& what) {
+  rig.settle();
+  (void)rig.drawFull(*rig.partial, rig.res);
+  rig.ctx.playFrom(from);
+  const uint64_t before = rig.partialFrames;
+  const Ticks step = kPpq / 7;  // a few px a frame, as a playing transport moves it
+  int checkpoint = 0;
+  for (Ticks t = from; t <= to; t += step) {
+    rig.port.setPlayheadTick(t);
+    rig.frame();
+    if (t >= from + (checkpoint + 1) * kTicksPerWhole) {
+      ++checkpoint;
+      rig.comparePartial(what + std::to_string(checkpoint));
+    }
+  }
+  CHECK(rig.partialFrames - before > 30);  // the playhead's strips, not full repaints
+  CHECK(checkpoint >= 2);
+}
+}  // namespace
+
+TEST_CASE("render (BR.AD): the playhead's strips over notes drawn through a groove warp equal a full repaint (long and curved notes)") {
+  {
+    Rig rig(1280, 800, 1.0f, "arrangement");
+    rig.install();
+    addSwing(*rig.arr, rig.ctx, "Strings", 16 * kTicksPerWhole);
+    addSwing(*rig.arr, rig.ctx, "Piano", 16 * kTicksPerWhole);
+    rig.arr->setTimeView(static_cast<double>(kTicksPerWhole), 300.0 / static_cast<double>(kTicksPerWhole));
+    playOver(rig, kTicksPerWhole, 4 * kTicksPerWhole, "br-ad-long-");
+    CHECK(rig.gpu->validationErrorCount() == 0);
+  }
+  {
+    Rig rig(1280, 800, 1.0f, "empty");
+    rig.installScene("arrangement-curve-preview");
+    // The scene's first bar holds moving notes only (strokes, no runs): a swing there moves their pixels only if the
+    // strokes follow the warp. (A straight section first: the row looks the same with either, but for the notes.)
+    addSwing(*rig.arr, rig.ctx, "", kTicksPerWhole, 0.0);
+    rig.settle();
+    const Image straight = rig.drawFull(*rig.full, rig.res);
+    REQUIRE(rig.arr->stats().pathVertices > 0);
+    addSwing(*rig.arr, rig.ctx, "", kTicksPerWhole);
+    rig.settle();
+    const Image swung = rig.drawFull(*rig.full, rig.res);
+    const ImageDiff moved = compareImages(straight, swung, 0);
+    MESSAGE("BR.AD curves: " << moved.pixelsOverTolerance << " px moved by the swing");
+    CHECK(moved.pixelsOverTolerance > 200);
+    playOver(rig, 0, 3 * kTicksPerWhole, "br-ad-curves-");
+    CHECK(rig.gpu->validationErrorCount() == 0);
+  }
+}
+
+// BR.AD: a playhead strip that draws a clip approximately (here: right after a zoom, its stale tile stretched; also a
+// missing preview or the fallback budget) could show another representation than the columns around it. The clip is
+// then painted whole in the next frame, so it never shows two.
+TEST_CASE("render (BR.AD): a playhead strip drawing a clip approximately repaints the whole clip next frame") {
+  Rig rig(1280, 800, 1.0f, nullptr);
+  views::test::buildLargeArrangement(rig.ctx.store(), 16, 200, 50);
+  rig.install();
+  ArrangementView& arr = *rig.arr;
+  const auto& st = arr.stats();
+  rig.settle();
+  (void)rig.drawFull(*rig.partial, rig.res);
+  const IRect lv = arr.lanesViewport();
+  arr.zoomAt(static_cast<float>(lv.x) + 0.4f * static_cast<float>(lv.w), 0.8);
+  rig.frame();
+  REQUIRE(arr.zooming());
+  REQUIRE(st.tilesStale > 0);
+  const Ticks t0 = static_cast<Ticks>(arr.tickAtX(static_cast<float>(lv.x) + 0.5f * static_cast<float>(lv.w)));
+  rig.ctx.playFrom(t0);
+  rig.port.setPlayheadTick(t0);
+  rig.frame();
+  const uint64_t partial0 = rig.partialFrames;
+  rig.port.setPlayheadTick(t0 + kPpq / 7);
+  for (int i = 0; i < 8 && rig.partialFrames == partial0; ++i) rig.frame();  // the strips (the playhead is polled)
+  REQUIRE(rig.partialFrames == partial0 + 1);
+  REQUIRE(arr.zooming());
+  rig.now += 1.0 / 144.0;
+  rig.tree.update(rig.now);
+  int32_t widest = 0;
+  for (const ClipRect& r : rig.tree.damage().rects())
+    if (r.y0 >= lv.y && r.y1 <= lv.bottom()) widest = std::max(widest, r.x1 - r.x0);  // (in the lanes: not the readouts)
+  CHECK(widest > 20);  // whole clips, not the playhead's 1–3 px columns
+  rig.now -= 1.0 / 144.0;
+  rig.frame();
+  rig.comparePartial("br-ad-stale");
+  rig.settle();
+  rig.comparePartial("br-ad-stale-settled");
+  CHECK(rig.gpu->validationErrorCount() == 0);
+}

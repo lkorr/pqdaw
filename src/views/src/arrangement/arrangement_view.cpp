@@ -1123,6 +1123,9 @@ void ArrangementView::markAxisDirty() {
   ruler_->markDirty();
   timeRuler_->markDirty();
   lanes_->markDirty();
+  // BR.AD: the groove strip draws on the same axis (its editor re-reads it on paint); its header shows the section.
+  if (grooveLane_->visible()) grooveLane_->markDirty();
+  if (grooveHeader_->visible()) grooveHeader_->markDirty();
   if (bottom_->childCount()) bottom_->child(0).markDirty();
 }
 

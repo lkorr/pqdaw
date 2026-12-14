@@ -97,8 +97,17 @@ uint32_t paintPreviewPaths(DrawList& dl, const Preview& pv, const doc::NoteClip&
   const Ticks padTicks = static_cast<Ticks>(std::ceil(pad / std::max(k, 1e-12))) + 1;
   const double chunk = pathChunkTicks(k, st.scale);
   // The painted columns (the window within the drawn columns), widened by pad.
-  const double xFrom = std::max(static_cast<double>(st.xLo), static_cast<double>(st.cx0) + static_cast<double>(from - start) * k) - pad;
-  const double xTo = std::min(static_cast<double>(st.xHi), static_cast<double>(st.cx0) + static_cast<double>(to - start) * k) + pad;
+  // (Warped: [from, to) is the written window, xLo / xHi are played columns and do not apply.)
+  const TimeWarp* warp = st.warp;
+  const double xLo = warp ? -INFINITY : static_cast<double>(st.xLo), xHi = warp ? INFINITY : static_cast<double>(st.xHi);
+  const double xFrom = std::max(xLo, static_cast<double>(st.cx0) + static_cast<double>(from - start) * k) - pad;
+  const double xTo = std::min(xHi, static_cast<double>(st.cx0) + static_cast<double>(to - start) * k) + pad;
+  // BR.AD: a written x (on the clip's columns from cx0) → the x it plays at.
+  WarpCursor wc;
+  const auto played = [&](float x) {
+    const double t = static_cast<double>(start) + (static_cast<double>(x) - static_cast<double>(st.cx0)) / k;
+    return static_cast<float>(st.playedX0 + (groove::warpFwdReal(*warp, t, wc) - static_cast<double>(start)) * k);
+  };
   static thread_local std::vector<Vec2> pts, up, dn;
   static thread_local std::vector<double> ticks, knots;
   // The passes over the window widened by the longest note (and pad): a note meeting the window is never cut by the
@@ -139,14 +148,25 @@ uint32_t paintPreviewPaths(DrawList& dl, const Preview& pv, const doc::NoteClip&
       }
       if (pts.size() < 2) continue;
       // The stroke's ends square on the steady notes' columns: where the note starts / ends, not where a walk does.
+      // Warped: every point where it plays, the ends on the played columns (rounded, as paintDirect's runs).
       const bool head = ta <= 0.0, tail = tb >= len;
-      if (head) pts.front().x = x0;
-      if (tail) pts.back().x = x1;
+      float ex0 = x0, ex1 = x1;
+      if (warp) {
+        for (Vec2& q : pts) q.x = played(q.x);
+        ex0 = std::round(played(x0));
+        ex1 = std::max(ex0 + 1.0f, std::round(played(x1)));
+      }
+      if (head) pts.front().x = ex0;
+      if (tail) pts.back().x = ex1;
       if (band) {
         bandSpan(up, dn, ticks, knots, curve, n.restCurved, n.vib, ta, tb, stepTicks, chunk, 0.5f * thick, xAt, yAt);
         if (!up.empty()) {
-          if (head && ticks.front() <= 0.0) up.front().x = dn.front().x = x0;
-          if (tail && ticks.back() >= len) up.back().x = dn.back().x = x1;
+          if (warp) {
+            for (Vec2& q : up) q.x = played(q.x);
+            for (Vec2& q : dn) q.x = played(q.x);
+          }
+          if (head && ticks.front() <= 0.0) up.front().x = dn.front().x = ex0;
+          if (tail && ticks.back() >= len) up.back().x = dn.back().x = ex1;
           smoothBand(dl, up.data(), dn.data(), static_cast<uint32_t>(up.size()), mulAlpha(col, kVibratoBandAlpha));
         }
       }
@@ -426,6 +446,12 @@ LaneCanvas::LaneCanvas(ArrangementView& view) : Widget("lanes"), view_(view) {}
 // a budget per frame, without painting; repaint once they are all there (one repaint instead of one per frame).
 void LaneCanvas::onFrame(double /*now*/) {
   view_.grooveStrip().flush();  // GR.14: a row's node drag: its preview reaches the document once per frame
+  // BR.AD: clips a partial paint drew approximately: painted whole in this frame.
+  if (std::vector<IRect>& rc = view_.model().repaintClips; !rc.empty()) {
+    if (UiTree* t = tree())
+      for (const IRect& b : rc) t->damage().add(b.toRect());
+    rc.clear();
+  }
   // T3.x-fix-paint: the automation envelopes' missing tiles too (they damage the chunks they build).
   const PaintResources* res = tree() ? tree()->resources() : nullptr;
   const bool envDone = view_.automation().buildEnvelopeTiles(res ? res->tiles : nullptr, rect(), view_.lanesViewport());
@@ -710,7 +736,12 @@ uint32_t paintDirect(LanePaint& lp, const Preview& pv, const doc::NoteClip& timi
                      float vx0, float vx1, float by0, int32_t bodyH, Rgba noteCol, const TimeWarp* warp = nullptr) {
   const RunGeom geo = runGeom(pv, g.length, lp.k, bodyH);
   WarpCursor wc;
-  const Ticks from = warp ? warp->inv(lp.from) - 1 : lp.from, to = warp ? warp->inv(lp.to) + 1 : lp.to;
+  // BR.AD (ticket 12-13_18-35-57: notes fragmented behind the playhead): the runs are cut at the window's ends, and a
+  // cut end is drawn as a note's end (rounded, a pixel gap). Unwarped, lp's pixel of slack keeps it off the painted
+  // columns; through the warp that slack is only a tick, so every playhead strip cut a 1 px notch into a long note.
+  // 3 written px each way (more than the rounding and the gap) keep a cut end outside the painted columns.
+  const Ticks margin = warp ? static_cast<Ticks>(std::ceil(3.0 / lp.k)) + 1 : 0;
+  const Ticks from = warp ? warp->inv(lp.from) - margin : lp.from, to = warp ? warp->inv(lp.to) + margin : lp.to;
   const auto played = [&](int32_t lx) {  // a clip-local written px → the device x it plays at
     const double t = static_cast<double>(g.start) + static_cast<double>(lx) / lp.k;
     return std::round(lp.X(groove::warpFwdReal(*warp, t, wc)));
@@ -742,10 +773,20 @@ uint32_t paintDirect(LanePaint& lp, const Preview& pv, const doc::NoteClip& timi
   lp.m.stats.noteRectsEmitted += emitted;
   // bug-curve-render: the moving notes, over the rects (as buildTile rasterises them over the runs).
   // BR.D: the strokes run past the painted columns (whole chunks); the body's columns on the canvas cut them.
-  const PreviewStroke st{lp.k, bodyH, geo.noteH, cx0, by0, lo, hi, noteCol, offCol, lp.ctx.scale.factor};
+  // BR.AD: warped, the strokes are drawn where they play too (they ignored the warp the runs follow); their written
+  // window is the played one widened by a stroke's reach before the inverse map (a squeezed cycle shrinks written px).
+  PreviewStroke st{lp.k, bodyH, geo.noteH, cx0, by0, lo, hi, noteCol, offCol, lp.ctx.scale.factor};
   if (!pv.paths.empty() && hi > lo) {
+    Ticks pFrom = lp.from, pTo = lp.to;
+    if (warp) {
+      st.warp = warp;
+      st.playedX0 = lp.X(static_cast<double>(g.start));
+      const auto reach = static_cast<Ticks>(std::ceil((static_cast<double>(geo.noteH) + 4.0 * static_cast<double>(lp.ctx.scale.factor) + 4.0) / lp.k));
+      pFrom = std::min(from, warp->inv(lp.from - reach) - margin);
+      pTo = std::max(to, warp->inv(lp.to + reach) + margin);
+    }
     lp.ctx.dl.pushClip({lo, by0, hi, by0 + static_cast<float>(bodyH)});
-    lp.m.stats.pathVertices += paintPreviewPaths(lp.ctx.dl, pv, timing, g.start, g.length, lp.from, lp.to, st);
+    lp.m.stats.pathVertices += paintPreviewPaths(lp.ctx.dl, pv, timing, g.start, g.length, pFrom, pTo, st);
     lp.ctx.dl.popClip();
   }
   return emitted;
@@ -1002,8 +1043,20 @@ void paintClip(LanePaint& lp, const ArrangementRow& row, const doc::ClipPtr& cli
                      cc.cx1 - cc.cx0 < am::kZoomPreviewMinPxPerNote * static_cast<float>(clip.notes.size());
   // A tile quad and its clip's border go after the rows (flushTiles); everything else is drawn now.
   bool deferred = false;
-  if (detailed && bodyH >= 3 && !clip.notes.empty())
+  if (detailed && bodyH >= 3 && !clip.notes.empty()) {
+    const bool approxBefore = lp.m.approxDrawn;
+    lp.m.approxDrawn = false;
     deferred = paintNotes(lp, row, clipPtr, timing, g, cc.cx0, cc.cx1, cc.vx0, cc.vx1, by0, bodyH, dense, clipNoteColour(colour));
+    // BR.AD: drawn approximately by a paint of part of it: the whole clip again next frame (Model::repaintClips).
+    if (lp.m.approxDrawn && lp.arrangementLanes) {
+      const IRect vp = lp.view.lanesViewport();  // (clamped in float first: a clip at deep zoom spans far past int range)
+      const auto x0 = static_cast<int32_t>(std::max(cc.cx0, static_cast<float>(vp.x)));
+      const auto x1 = static_cast<int32_t>(std::min(cc.cx1, static_cast<float>(vp.right())));
+      const IRect box = intersect(IRect{x0, static_cast<int32_t>(top), x1 - x0, static_cast<int32_t>(bottom - top)}, vp);
+      if (!box.empty() && intersect(box, lp.c) != box) lp.m.repaintClips.push_back(box);
+    }
+    lp.m.approxDrawn = lp.m.approxDrawn || approxBefore;
+  }
   paintClipBorder(lp, cc, top, bottom, titleB, selected, hover, deferred);
 }
 
@@ -1334,7 +1387,7 @@ void LaneCanvas::paint(PaintContext& ctx) {
     if (m.approxForZoom) latchBuilds_ = UINT64_MAX;  // skipped only for the zoom: repaint even if nothing is built
     repaintWhenBuilt_ = true;
   }
-  if (m.buildsDeferred || (m.tilesMissing && !view_.zooming())) requestFrame();
+  if (m.buildsDeferred || (m.tilesMissing && !view_.zooming()) || !m.repaintClips.empty()) requestFrame();
 
   // T5.7: ghost clips of files dragged over the lanes.
   view_.fileDrop().paint(lp, view_.surfaces().own());

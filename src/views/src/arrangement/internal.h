@@ -478,6 +478,10 @@ public:
   bool approxDrawn = false;
   bool approxForZoom = false;  // ... of which a clip skipped only because the zoom is changing
   uint32_t fallbackRects = 0;
+  // BR.AD: clips drawn approximately by a paint that covered only part of them (a playhead strip): the strip may show
+  // another representation than its neighbours (stretched tile, direct rects, nothing). Their visible boxes are damaged
+  // in the next frame (LaneCanvas::onFrame), so each such clip is painted whole, in one representation.
+  std::vector<ui::IRect> repaintClips;
   // After a document change: drops tuning objects and, when the caches outgrew the project, entries for clips and
   // tracks that are gone.
   void afterDocumentChange(size_t clipsInProject);
