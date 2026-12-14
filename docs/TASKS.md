@@ -1244,7 +1244,7 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [x] **BR.AE Automation draw mode (B): freehand stroke replaces the swept range, thinned; Shift = grid steps** (plan BR13 §BR.AE; w1) *(merged 27d417a9; arrangement lanes, clip overlay, circuit band lanes; click writes one cell; not checked live)*
 - [x] **BR.AF Tab over a pad / sampler well in the circuit opens the sample picker into that slot; node menu Samples tab** (plan BR13 §BR.AF; w1) *(merged 36038dee; patch + group + device-panel canvases; 3 node-menu goldens; not checked live)*
 - [x] **GL.1 Groove spans: 4 Bars; two layers per track groove (bar ∘ beat); per-note-stage follow; Drum Sequencer per-element Follow** (plan BR13 §GL.1; w2) *(merged 7669970c; bar layer applied after the beat layer, Q?-GL.1-a/b; not heard)*
-- [ ] **GL.2 👁 Groove circle node in the circuit (MosCircle look, clockwise hand from 12 o'clock, mode rotation by generator steps)** (plan BR13 §GL.2; w2, after GL.1)
+- [x] **GL.2 👁 Groove circle node in the circuit (MosCircle look, clockwise hand from 12 o'clock, mode rotation by generator steps)** (plan BR13 §GL.2; w2) *(merged f219d276; block left of Tuning; rotation = mode index (chip M1); open panel repaints whole each frame while playing → DQ.1; not checked live)*
 - [ ] **DS.1 Drum Sampler pads expand to the full Sampler panel; Sampler pitch envelope** (plan BR13 §DS.1; w2, after GL.2)
 - [ ] **DS.2 👁 Drum Sequencer layout + per-element pages Density / Level / Nudge / Chance / Regions** (plan BR13 §DS.2; w2, after DS.1)
 - [ ] **DQ.1 Drum Sequencer + kit CPU ≤ 1 % playing: profile first; DR.5 general skip of idle rack members; drumBar split if it shows; UI repaint while playing** (plan BR13 §DQ.1; after DS.2; supersedes DR.5)

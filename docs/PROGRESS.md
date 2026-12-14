@@ -2689,3 +2689,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: real-dispatch Tab tests (pad 3, selected pad's well, Samples tab); -Affected after rebase 19/22 → node-menu golden re-recorded; PB.6 crash-containment SIGSEGV and wavetable click-free swap flake pass on re-run (untouched areas).
 - Perf / CPU-efficiency check: slot lookup only on Tab; Samples entries built once per index snapshot, searched only on that tab.
 - Notes/blockers: goldens project-node-menu(-midi, -plugins). Not checked live.
+
+## 2026-12-14 · GL.2 · task/GL.2-groove-circle (merged f219d276)
+- Did: NodeKind::Groove block per MIDI/audio band, left of the Tuning block; closed plate G-R-O-O-V-E, open = Bar|Beat switch + GrooveCircle + groove::Controls through TrackGroove (same document groove as the arrangement header); "Create Groove" over the loop (on) or song; GrooveCircle in the MosCircle look via shared circle_paint (TreeFace base shared with Tuning): played-angle onsets, L/s slices, polygon, word, two rings, clockwise hands from 12 o'clock, glow; GrooveMos::rotation = mode index brightest→darkest (chip M1).
+- Verified: pq_tests_views 1479/1479, pq_tests_document 520/520; -Affected after rebase 51/52 (library indexer wake count flake, 26/26 re-run).
+- Perf / CPU-efficiency check: repaints only the groove block while playing, none stopped (0.2 s transport poll); composed warp cached by hash. Open: the whole open panel repaints per frame → DQ.1.
+- Notes/blockers: 3L 5s now starts on the brightest mode. Goldens: 4 new groove-block, 16 patch/ortho re-recorded for the gutter plates, 3 for the M chip. Not checked live.
