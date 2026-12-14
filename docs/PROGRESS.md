@@ -2755,3 +2755,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: real-dispatch tests (roll, circuit lanes); old CB.2 / circuit / MX.24 / cursor pan tests unchanged; -Affected 24/24.
 - Perf / CPU-efficiency check: one virtual call per move while panning; press path adds a button check.
 - Notes/blockers: offered on the way up (not after nothing consumed it) because popovers take every press. Not checked live.
+
+## 2026-12-14 · GL.5 · task/GL.5-named-grooves (merged)
+- Did: named grooves like tunings: Project::grooves + Master (kMasterGrooveId, created disabled = straight, keeps sections); GrooveAssignment Inherit/Main/Off on tracks and groups (Inherit → group → Master); Timeline::grooveRegions deleted (no migration); commands AddGroove/RemoveGroove/SetGroove/SetTrackGroove; RegionWarps compiles each playing groove once (shared tables); groove chip + menu in track header, strip, groove block (multi-select assigns in one undo); control-bar Groove master switch; block Ctrl+C/V link, Ctrl+Shift+V copy.
+- Verified: -Affected -Slow 72/75 → groove-link test fixed, 2 goldens re-recorded, rest load flakes (plugin editor timing, JI CPU 25.4 vs 25 ms, SI poly), 3/3 alone; second rebase onto BR.AJ → pq_tests_views 1/1.
+- Perf / CPU-efficiency check: one compile per groove instead of per track; recompile decided by key compare per publish.
+- Notes/blockers: no separate groove block on the Master band (switch on control bar / any Master block). 172 goldens re-recorded (control-bar switch shifts layout, header chip). Not checked live.
