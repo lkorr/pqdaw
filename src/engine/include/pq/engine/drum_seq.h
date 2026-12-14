@@ -84,8 +84,9 @@ namespace pq::engine {
 inline constexpr uint32_t kDrumSeqMaxGate = 16;       // held gate notes tracked
 inline constexpr uint32_t kDrumSeqMaxToms = 16;       // Tom pads of a kit
 inline constexpr double kDrumSeqGateMs = 50.0;        // a drum note's length (pads are one-shots: it changes no sound)
-inline constexpr double kDrumSeqLookaheadMs = 120.0;  // a bar is built this long before it starts (> the largest
-                                                      // negative offset: a flam ≈ −78 ms, humanise ≈ −35 ms)
+inline constexpr double kDrumSeqLookaheadMs = 180.0;  // a bar is built this long before it starts (> the largest
+                                                      // negative offset: a flam ≈ −78 ms, humanise ≈ −35 ms, DS.2's
+                                                      // Nudge −50 ms)
 inline constexpr double kDrumGateGraceMs = 40.0;      // a gate this close to a bar line / a step still gets it
 inline constexpr double kDrumWrapSlackMs = 2.0;       // a loop end / start this close to a bar line is on it
 inline constexpr float kDrumGateFullVelocity = 100.0f / 127.0f;  // the gate velocity that plays Density as set
@@ -134,8 +135,11 @@ struct DrumSeqParams {
     for (int32_t r = 0; r < kDrumRoleCount; ++r) f[static_cast<size_t>(r)] = drumDefaultFollow(static_cast<DrumRole>(r));
     return f;
   }();
+  // DS.2: per DrumRole its Level (velocity × this, 0 … 2) and Nudge (ms added to its notes' times, ± kDrumNudgeMaxMs).
+  std::array<float, kDrumRoleCount> level = drumFilled(1.0f);
+  std::array<float, kDrumRoleCount> nudgeMs = drumFilled(0.0f);
 };
-// One param by id (DrumSeqParamId::Groups and the Follows here, the rest setDrumSeqParam). RT-safe.
+// One param by id (DrumSeqParamId::Groups, the Follows, Levels and Nudges here, the rest setDrumSeqParam). RT-safe.
 void setDrumSeqStageParam(DrumSeqParams& p, DrumSeqParamId id, float value) noexcept;
 
 // The cycle at a written song tick: where it starts, how long it is, its steps (written ticks from its start, length
@@ -192,7 +196,7 @@ public:
     float scale = 1.0f, offset = 0.0f;
     bool add = false;  // adds NoteStageBlock::mods[param] (a bus value, in the param's units) to the id's value
   };
-  // Non-RT. `params`: the values of every param (a mapped one is read from its slot at each block start while the
+  // Non-RT. `params`: the values of every param (DS.2: a mapped one is read from its slot when a bar is built, while the
   // gate is held); `image`: the figures and kit it starts with (null: none — straight 16ths, no kit); `box`
   // (optional): where later ones arrive; `status` (optional): what the device panel reads (step fields: lane[0] the
   // bar in the phrase, position the step, pulsePhase the step's place in the bar; −1 idle).

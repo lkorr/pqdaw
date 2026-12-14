@@ -421,6 +421,34 @@ TEST_CASE("render: drumseq-panel-2x (DR.4: the default at 2x)") {
   checkImage("drumseq-panel-2x", s.render());
 }
 
+// DS.2: the Density page mixed (Kick 0.4, Snare 1.6, Hat 0.5, Open 0), the Snare selected (its values on the line).
+TEST_CASE("render: drumseq-panel-pages-density (DS.2: the per-drum Density mix, a drum selected)") {
+  Standalone s;
+  setValue(s.ctx, s.pr.seq, "mixKick", 0.4);
+  setValue(s.ctx, s.pr.seq, "mixSnare", 1.6);
+  setValue(s.ctx, s.pr.seq, "mixHat", 0.5);
+  setValue(s.ctx, s.pr.seq, "mixOpenHat", 0.0);
+  s.build();
+  size_t snare = 0;
+  for (size_t i = 0; i < s.bar().rows.size(); ++i)
+    if (s.bar().rows[i].name == "Snare") snare = i;
+  panel::test::drumPatternShow(s.pattern(), 0, static_cast<int32_t>(snare));
+  checkImage("drumseq-panel-pages-density", s.render());
+}
+// DS.2: the Bars page — the Crash on bar 1, the Toms on bar 4, the Open hat every other bar; bar 4 shown.
+TEST_CASE("render: drumseq-panel-pages-bars (DS.2: the per-drum bars of the phrase)") {
+  Standalone s;
+  setValue(s.ctx, s.pr.seq, "barsCrash", 1.0);
+  setValue(s.ctx, s.pr.seq, "barsTom", 8.0);
+  setValue(s.ctx, s.pr.seq, "barsOpenHat", 5.0);
+  CHECK(valueOf(s.ctx, s.pr.seq, "barsCrash") == 1.0);
+  CHECK(valueOf(s.ctx, s.pr.seq, "barsOpenHat") == 5.0);
+  s.status = playing(2, 3, 0.2f);
+  s.build();
+  panel::test::drumPatternShow(s.pattern(), 4, -1);
+  checkImage("drumseq-panel-pages-bars", s.render());
+}
+
 // ---- behaviour -------------------------------------------------------------------------------------------------------
 
 TEST_CASE("drum seq panel (DR.4): the pattern recomputes only when its inputs change, not per frame; help per control") {
@@ -457,7 +485,8 @@ TEST_CASE("drum seq panel (DR.4): the pattern recomputes only when its inputs ch
     CHECK_MESSAGE(body.starts_with(help + ". Now: "), b->name << ": " << body);
     CHECK_FALSE(title.empty());
   }
-  CHECK(controls == doc::findNoteDeviceType("drum_sequencer")->params.size());  // every param has its control
+  // every param has its control: the knobs and menus, and (DS.2) the per-drum rows on the pattern view's six pages
+  CHECK(controls + 6 * 11 == doc::findNoteDeviceType("drum_sequencer")->params.size());
 }
 
 TEST_CASE("drum seq panel (DR.4, real dispatch): a Density knob drag changes the pattern view (one undo step, a param "
@@ -617,4 +646,89 @@ TEST_CASE("drum seq panel (DR.6): a bar of more than 16 beats says so; 6/8 group
   CHECK(help("laneS").find("two step lengths") != std::string::npos);
   CHECK(help("flam").find("Linear") != std::string::npos);
   CHECK(help("density").find("knob") != std::string::npos);
+}
+
+TEST_CASE("drum seq panel (DS.2, real dispatch): the pages — tabs switch, a fader drag mixes a drum out, a name selects it, Bars and Follow cells") {
+  Ui u;
+  const int32_t pv = u.index("drumpattern");
+  panel::Element& e = u.face().element(static_cast<size_t>(pv));
+  auto rowOf = [&](std::string_view name) {
+    const doc::DrumPattern& p = u.bar();
+    for (size_t i = 0; i < p.rows.size(); ++i)
+      if (p.rows[i].name == name) return i;
+    FAIL("no row " << name);
+    return size_t{0};
+  };
+  CHECK(panel::test::drumPatternPage(e) == 0);  // Density
+  REQUIRE(hitsOf(u.bar(), "Kick") > 0);
+  // The Density fader of the Kick, from neutral down to 0: one undo step, the kick gone from the bar.
+  const size_t kick = rowOf("Kick");
+  size_t h = u.history();
+  const Vec2 from = u.atLocal(pv, *panel::test::drumPatternFader(e, kick, 0.5f));
+  const Vec2 to = u.atLocal(pv, *panel::test::drumPatternFader(e, kick, 0.0f));
+  u.d.drag(from, {from.x, to.y + 6.0f}, 8);
+  u.d.step();
+  CHECK(valueOf(u.ctx, u.pr.seq, "mixKick") == doctest::Approx(0.0));
+  CHECK(u.history() == ++h);
+  CHECK(hitsOf(u.bar(), "Kick") == 0);
+  CHECK(hitsOf(u.bar(), "Snare") > 0);
+  // A click on its name selects it: its values on one line.
+  u.d.click(u.atLocal(pv, *panel::test::drumPatternRowName(e, kick)));
+  u.d.step();
+  CHECK(panel::test::drumPatternSelected(e) == static_cast<int32_t>(kick));
+  const std::string line = panel::test::drumPatternSelectionLine(e, u.face().target());
+  CHECK(line.find("Kick") == 0);
+  CHECK(line.find("density 0.00") != std::string::npos);
+  CHECK(line.find("follows Bar") != std::string::npos);
+  CHECK(u.history() == h);  // (selecting edits nothing)
+  // The Level page: the Snare's fader to the top (2×).
+  u.d.click(u.atLocal(pv, *panel::test::drumPatternTab(e, 1)));
+  u.d.step();
+  CHECK(panel::test::drumPatternPage(e) == 1);
+  const size_t snare = rowOf("Snare");
+  const Vec2 lf = u.atLocal(pv, *panel::test::drumPatternFader(e, snare, 0.5f));
+  const Vec2 lt = u.atLocal(pv, *panel::test::drumPatternFader(e, snare, 1.0f));
+  u.d.drag(lf, {lf.x, lt.y - 6.0f}, 8);
+  u.d.step();
+  CHECK(valueOf(u.ctx, u.pr.seq, "levelSnare") == doctest::Approx(2.0));
+  CHECK(u.history() == ++h);
+  // The Bars page: the Crash's bar 2 switched off (the phrase is 4 bars).
+  u.d.click(u.atLocal(pv, *panel::test::drumPatternTab(e, 4)));
+  u.d.step();
+  const size_t crash = rowOf("Crash");
+  u.d.click(u.atLocal(pv, *panel::test::drumPatternBarCell(e, crash, 1)));
+  u.d.step();
+  CHECK(valueOf(u.ctx, u.pr.seq, "barsCrash") == doctest::Approx(65535.0 - 2.0));
+  CHECK(u.history() == ++h);
+  // The Follow page: the Kick's top cell is Both.
+  u.d.click(u.atLocal(pv, *panel::test::drumPatternTab(e, 5)));
+  u.d.step();
+  const Vec2 top = *panel::test::drumPatternFader(e, kick, 0.95f);
+  u.d.click(u.atLocal(pv, top));
+  u.d.step();
+  CHECK(valueOf(u.ctx, u.pr.seq, "followKick") == doctest::Approx(0.0));
+  CHECK(u.history() == ++h);
+  // Undo walks back one page edit at a time.
+  REQUIRE(u.ctx.undo());
+  CHECK(valueOf(u.ctx, u.pr.seq, "followKick") == doctest::Approx(1.0));
+}
+
+TEST_CASE("drum seq panel (DS.2): the pattern view shows the pages' Level and Nudge as the stage plays them") {
+  Ui u;
+  const doc::DrumPattern before = u.bar();
+  setValue(u.ctx, u.pr.seq, "levelHat", 0.5);
+  setValue(u.ctx, u.pr.seq, "nudgeSnare", 30.0);
+  u.d.step();
+  const doc::DrumPattern& after = u.bar();
+  REQUIRE(after.rows.size() == before.rows.size());
+  for (size_t i = 0; i < after.rows.size(); ++i) {
+    REQUIRE(after.rows[i].hits.size() == before.rows[i].hits.size());
+    for (size_t k = 0; k < after.rows[i].hits.size(); ++k) {
+      const doc::DrumPatternHit &a = after.rows[i].hits[k], &b = before.rows[i].hits[k];
+      if (after.rows[i].name == "Hat") CHECK(a.velocity == doctest::Approx(b.velocity * 0.5f));
+      else CHECK(a.velocity == doctest::Approx(b.velocity));
+      if (after.rows[i].name == "Snare" && b.x < 0.9f) CHECK(a.x > b.x);
+      if (after.rows[i].name != "Snare") CHECK(a.x == doctest::Approx(b.x));
+    }
+  }
 }

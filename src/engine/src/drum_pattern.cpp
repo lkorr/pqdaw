@@ -473,12 +473,15 @@ struct Mapping {
   double density, ghost, open;
   DrumRng rng;
   DrumRoles& roles;
+  const float* mix;  // DS.2: per DrumRole weights (null: all 1)
   double A[kDrumMaxSteps], C[kDrumMaxSteps], Lf[kDrumMaxSteps];  // the fields read at the feel's shift
   uint8_t isKick[kDrumMaxSteps] = {};
   uint8_t isSnare[kDrumMaxSteps] = {};
   int32_t kicks[kDrumMaxSteps];  // the picked kicks (not the pickups): the snare keeps away from them
   int32_t kickCount = 0;
   double tieNoise() noexcept { return rng.next() * kTieNoise; }
+  // DS.2: a role's weight (exactly 1 when neutral: the counts are then what they were).
+  double w(DrumRole r) const noexcept { return mix != nullptr ? static_cast<double>(mix[static_cast<size_t>(r)]) : 1.0; }
 };
 
 // Kick: the steps with the best A (the Depth feel: the long class first), a long gap after, on a beat. One per beat
@@ -494,7 +497,9 @@ void pickAnchors(Mapping& m) noexcept {
                                              kKickOnBeat * g.cons[i];
     score[i] = base + kKickArrival * m.feel.arr * g.arrival[i] + m.tieNoise();
   }
-  const int32_t want = m.feel.timeline ? 1 : std::max(1, roundToInt(g.groups * m.density + (m.feel.extraKick ? 1 : 0)));
+  const double kickW = m.w(DrumRole::Kick);
+  if (!(kickW > 0.0)) return;  // DS.2: the kick mixed out
+  const int32_t want = m.feel.timeline ? 1 : std::max(1, roundToInt(g.groups * m.density * kickW + (m.feel.extraKick ? 1 : 0)));
   PickRules rules;
   rules.lock = m.feel.tau < kNoLockTau ? 0 : -1;
   rules.spacing = kKickSpacing / g.beats;
@@ -506,7 +511,7 @@ void pickAnchors(Mapping& m) noexcept {
     m.roles.anchor[static_cast<size_t>(i)] = static_cast<float>(kKickVel + kKickVelA * g.A[i]);
   }
   const int32_t pickups =
-      roundToInt((g.regime[kShuffle] + g.regime[kDotted]) * kPickupShare * g.groups * m.density * (m.even ? 0 : 1));
+      roundToInt((g.regime[kShuffle] + g.regime[kDotted]) * kPickupShare * g.groups * m.density * kickW * (m.even ? 0 : 1));
   if (pickups == 0) return;
   for (int32_t i = 0; i < n; ++i)
     score[i] = m.isKick[i] == 0 && g.isS[i] != 0 && m.isKick[(i + 1) % n] != 0
@@ -534,7 +539,9 @@ void pickCounters(Mapping& m) noexcept {
                                              kSnareLongGap * g.postN[i];
     score[i] = base + m.tieNoise();
   }
-  const int32_t want = m.feel.timeline ? 1 : std::max(1, roundToInt(std::max(1, g.fields.strongCounters) * m.density));
+  const double snareW = m.w(DrumRole::Snare);
+  if (!(snareW > 0.0)) return;  // DS.2
+  const int32_t want = m.feel.timeline ? 1 : std::max(1, roundToInt(std::max(1, g.fields.strongCounters) * m.density * snareW));
   PickRules rules;
   rules.blocked = m.isKick;
   rules.spacing = kKickSpacing / g.beats;
@@ -569,7 +576,7 @@ void pickGhosts(Mapping& m) noexcept {
                kGhostWeak * (1.0 - g.W[i]) + kGhostDeep * g.dN[i] + kGhostRand * m.rng.next() +
                g.isS[i] * shortBonus * (neighbour ? 1.0 : kGhostShortAlone);
   }
-  const int32_t want = roundToInt(m.ghost * m.feel.ghost * n * kGhostsPerStep);
+  const int32_t want = roundToInt(m.ghost * m.w(DrumRole::Snare) * m.feel.ghost * n * kGhostsPerStep);
   PickRules rules;
   rules.spacing = kGhostSpacing / g.beats;
   rules.spacingPenalty = kGhostSpacingPenalty;
@@ -589,7 +596,7 @@ void pickLifts(Mapping& m) noexcept {
   for (int32_t i = 0; i < n; ++i)
     score[i] = kLiftLf * m.Lf[i] + kLiftEarly * clampd(-g.dev[i], 0.0, 1.0) + kLiftLongGap * g.postN[i] -
                (m.isSnare[i] != 0 ? kLiftOnSnare : 0.0) - (m.isKick[i] != 0 ? kLiftOnKick : 0.0) + m.tieNoise();
-  const int32_t want = std::max(0, roundToInt(g.groups * kLiftsPerGroup * m.density * m.feel.lift * m.open));
+  const int32_t want = std::max(0, roundToInt(g.groups * kLiftsPerGroup * m.density * m.w(DrumRole::OpenHat) * m.feel.lift * m.open));
   PickRules rules;
   rules.spacing = kLiftSpacing / g.beats;
   rules.spacingPenalty = kLiftSpacingPenalty;
@@ -662,22 +669,23 @@ void rotateColor(Mapping& m) noexcept {
     fit[i] = kPercOffBeat * (1.0 - g.cons[i]) + kPercLf * g.Lf[i] + kPercDisplaced * std::min(1.0, std::abs(g.dev[i])) +
              kPercShallow * (1.0 - g.dN[i]) - kPercOnKick * m.isKick[i] - kPercOnSnare * m.isSnare[i] -
              kPercShortDotted * g.isS[i] * g.regime[kDotted];
+  const double percW = m.w(DrumRole::Perc), perc2W = m.w(DrumRole::Perc2);
   const int32_t k1 = static_cast<int32_t>(clampd(
-      jsRound(n * (m.feel.timeline ? kPercShareTimeline : kPercShare) * m.density * m.feel.color), 1.0, std::max(1, n - 1)));
+      jsRound(n * (m.feel.timeline ? kPercShareTimeline : kPercShare) * m.density * percW * m.feel.color), 1.0, std::max(1, n - 1)));
   const EvenPattern perc(k1, n);
   const int32_t r1 = bestRotation(perc, fit);
   for (int32_t i = 0; i < n; ++i)
-    if (perc.at(i, r1, n))
+    if (percW > 0.0 && perc.at(i, r1, n))
       m.roles.color[static_cast<size_t>(i)] = static_cast<float>(kPercVel + kPercVelLf * g.Lf[i] + kPercVelRand * m.rng.next());
   for (int32_t i = 0; i < n; ++i)
     fit[i] = kPerc2Ambiguous * g.amb[i] + kPerc2Weak * (1.0 - g.W[i]) -
              kPerc2OnPerc * (m.roles.color[static_cast<size_t>(i)] > 0.0f ? 1.0 : 0.0) - kPerc2OnKick * m.isKick[i] -
              kPerc2OnSnare * m.isSnare[i];
-  const int32_t k2 = static_cast<int32_t>(clampd(jsRound(n * kPerc2Share * m.density), 1.0, std::max(1, n - 1)));
+  const int32_t k2 = static_cast<int32_t>(clampd(jsRound(n * kPerc2Share * m.density * perc2W), 1.0, std::max(1, n - 1)));
   const EvenPattern perc2(k2, n);
   const int32_t r2 = bestRotation(perc2, fit);
   for (int32_t i = 0; i < n; ++i)
-    if (perc2.at(i, r2, n))
+    if (perc2W > 0.0 && perc2.at(i, r2, n))
       m.roles.color2[static_cast<size_t>(i)] = static_cast<float>(kPerc2Vel + kPerc2VelRand * m.rng.next());
 }
 
@@ -697,7 +705,9 @@ void pickToms(Mapping& m) noexcept {
   rules.spacingPenalty = kTomSpacingPenalty;
   rules.minScore = kTomMinScore;
   int32_t chosen[kDrumMaxSteps];
-  const int32_t got = pickSteps(score, n, g.t.data(), std::max(1, roundToInt(g.groups * kTomsPerGroup * m.density)), rules, chosen);
+  const double tomW = m.w(DrumRole::Tom);
+  if (!(tomW > 0.0)) return;  // DS.2 (the fills keep their toms)
+  const int32_t got = pickSteps(score, n, g.t.data(), std::max(1, roundToInt(g.groups * kTomsPerGroup * m.density * tomW)), rules, chosen);
   for (int32_t k = 0; k < got; ++k)
     m.roles.anchor2[static_cast<size_t>(chosen[k])] = static_cast<float>(kTomVel + kTomVelA * g.A[chosen[k]]);
 }
@@ -1316,6 +1326,48 @@ void coupleFlams(Bar& b) noexcept {
 
 // The bar as the caller reads it: by phase, then in the fixed row order; every between-step event knows the step it
 // sits in.
+// DS.2: the per-drum pages that act on the made bar, in this order — (0) Density 0: none of the drum's notes (its fill
+// and ornament notes too; the pick stages already made none of its own); (1) Density of a row every step fills (the keeper:
+// Hat, Ride, Bell; the Shaker; the Crash) below 1: of its notes only the round(count × weight) loudest stay (ties: the
+// earlier); (2) Bars: a drum outside its bars of the phrase plays nothing there; (3) Chance below 1: each note stays
+// when a draw seeded by (Seed, bar of the phrase, drum, its index in its row) is under it — the same notes every
+// time. Nothing here when every page is neutral (the bar is exactly what it was). Bounded: a pass per drum over the
+// bar's events.
+void applyPages(Bar& b, const DrumParams& p, int32_t barInPhrase) noexcept {
+  constexpr uint32_t kSaltChance = 29;
+  const uint32_t bit = 1u << static_cast<uint32_t>(barInPhrase % kDrumRegionBars);
+  for (int32_t r = 0; r < kDrumRoleCount; ++r) {
+    const auto role = static_cast<DrumRole>(r);
+    const float w = p.mix[static_cast<size_t>(r)];
+    const bool filled = isKeeperRow(role) || role == DrumRole::Shaker || role == DrumRole::Crash;
+    const bool inBars = (p.bars[static_cast<size_t>(r)] & bit) != 0;
+    const float chance = p.chance[static_cast<size_t>(r)];
+    const bool off = !(w > 0.0f);  // mixed out: none of its notes (the fills' and the ornaments' too)
+    if ((!filled || w >= 1.0f) && !off && inBars && chance >= 1.0f) continue;
+    // (1) the loudest round(count × w) of a filled row
+    bool drop[kDrumMaxEvents] = {};
+    if (filled && w < 1.0f) {
+      uint16_t idx[kDrumMaxEvents];
+      int32_t m = 0;
+      for (int32_t k = 0; k < b.ev.n; ++k)
+        if (b.ev.e[k].row == role) idx[m++] = static_cast<uint16_t>(k);
+      stableSort(idx, m, [&](uint16_t x, uint16_t y) { return b.ev.e[x].vel > b.ev.e[y].vel; });
+      const int32_t keep = roundToInt(static_cast<double>(m) * static_cast<double>(w));
+      for (int32_t k = keep; k < m; ++k) drop[idx[k]] = true;
+    }
+    // (2) the bars, (3) the chance
+    int32_t nth = 0;
+    for (int32_t k = 0; k < b.ev.n; ++k) {
+      if (b.ev.e[k].row != role) continue;
+      const int32_t i = nth++;
+      if (off || !inBars) drop[k] = true;
+      else if (chance < 1.0f && drumHash(p.seed, barInPhrase, r, i, kSaltChance) / 4294967296.0 >= static_cast<double>(chance)) drop[k] = true;
+    }
+    int32_t index = 0;
+    (void)b.ev.removeIf([&](const Event&) { return drop[index++]; });
+  }
+}
+
 void finishBar(Bar& b) noexcept {
   const DrumGrid& g = b.g;
   sortEvents(b.ev, [](const Event& x, const Event& y) {
@@ -1475,6 +1527,8 @@ DrumParams sanitized(const DrumParams& in) noexcept {
   p.phrase = std::clamp(p.phrase, 1, kMaxPhraseBars);
   if (static_cast<uint32_t>(p.laneL) >= static_cast<uint32_t>(DrumLane::Count)) p.laneL = DrumLane::Auto;
   if (static_cast<uint32_t>(p.laneS) >= static_cast<uint32_t>(DrumLane::Count)) p.laneS = DrumLane::Auto;
+  for (float& v : p.mix) v = unit(v, 0.0f, kDrumMixMax, 1.0f);  // DS.2
+  for (float& v : p.chance) v = unit(v, 0.0f, 1.0f, 1.0f);
   return p;
 }
 
@@ -1496,11 +1550,16 @@ void setDrumSeqParam(DrumParams& p, DrumSeqParamId id, float v) noexcept {  // R
     case DrumSeqParamId::LaneS: p.laneS = static_cast<DrumLane>(index(static_cast<int32_t>(DrumLane::Count))); break;
     case DrumSeqParamId::Linear: p.linear = v > 0.5f; break;
     case DrumSeqParamId::Seed: p.seed = std::isfinite(v) ? static_cast<int32_t>(std::lround(std::clamp(v, 0.0f, 9999.0f))) : 0; break;
-    case DrumSeqParamId::Groups:  // (the stage's: drum_seq.h, as the Follows)
+    case DrumSeqParamId::Groups:  // (the stage's: drum_seq.h, as the Follows, Levels and Nudges)
     case DrumSeqParamId::FollowKick:
     case DrumSeqParamId::FollowLast:
     case DrumSeqParamId::Count:
-    default: break;
+    default:
+      if (const int32_t r = drumRoleOf(id, DrumSeqParamId::MixKick); r >= 0) p.mix[static_cast<size_t>(r)] = v;  // DS.2
+      if (const int32_t r = drumRoleOf(id, DrumSeqParamId::ChanceKick); r >= 0) p.chance[static_cast<size_t>(r)] = v;
+      if (const int32_t r = drumRoleOf(id, DrumSeqParamId::RegionKick); r >= 0)
+        p.bars[static_cast<size_t>(r)] = std::isfinite(v) ? static_cast<uint16_t>(std::clamp(std::lround(v), 0L, 65535L)) : kDrumAllBars;
+      break;
   }
 }
 
@@ -1514,12 +1573,12 @@ void drumGrid(const DrumFigure& figure, const DrumFrame& frameIn, DrumGrid& g) n
 }
 
 void drumRoles(const DrumGrid& g, DrumFeel feelId, double density, double ghost, double open, uint32_t mapSeed,
-               DrumRoles& out) noexcept {  // RT-safe
+               DrumRoles& out, const float* mix) noexcept {  // RT-safe
   const int32_t feelIndex = std::clamp(static_cast<int32_t>(feelId), 0, kDrumFeelCount - 1);
   const DrumFeelRow& feel = kDrumFeels[feelIndex];
   out = DrumRoles{};
   Mapping m{g, feel, feelIndex == static_cast<int32_t>(DrumFeel::Even), density, ghost, open,
-            DrumRng(mapSeed * kMapSeedMul + static_cast<uint32_t>(feelIndex) * kMapSeedFeel + kMapSeedAdd), out, {}, {}, {}};
+            DrumRng(mapSeed * kMapSeedMul + static_cast<uint32_t>(feelIndex) * kMapSeedFeel + kMapSeedAdd), out, mix, {}, {}, {}};
   // the feel reads A / C / Lf a little after (or before) each step
   const double shift = (feel.tau * feel.sign * kShiftPerTau) / g.beats;
   for (int32_t i = 0; i < g.n; ++i) {
@@ -1589,7 +1648,7 @@ void drumBar(const DrumFigure& figure, const DrumFrame& frameIn, const DrumParam
   DrumGrid grid;
   drumGrid(figure, frame, grid);
   DrumRoles roles;
-  drumRoles(grid, p.feel, density, knob(p.ghosts) * density, knob(p.open), songSeed, roles);
+  drumRoles(grid, p.feel, density, knob(p.ghosts) * density, knob(p.open), songSeed, roles, p.mix.data());
 
   Events events;
   const DrumRole keeper = densityKnob >= kRideKeeperDensity && kit.has(DrumRole::Ride) ? DrumRole::Ride : DrumRole::Hat;
@@ -1627,6 +1686,7 @@ void drumBar(const DrumFigure& figure, const DrumFrame& frameIn, const DrumParam
   humanise(b);
   sortEvents(events, [](const Event& x, const Event& y) { return x.t < y.t; });
   if (carry.anticipated) tieThroughOne(b);
+  applyPages(b, p, bar);  // DS.2: the per-drum density of the rows every step fills, the bars, the chance
   thinByTempo(b);
   if (b.linear) applyLinear(b);
   coupleFlams(b);

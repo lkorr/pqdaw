@@ -463,18 +463,19 @@ Panel arpeggiatorPanel(DeviceId dev) {
 }
 
 // ---- DR.4: the Drum Sequencer's panel -------------------------------------------------------------------------------
-// Left, the controls: a row of the seven knobs; under it the Feel menu, Linear, Phrase and Groups; under that L steps,
-// s steps and the Seed. Right, over the whole height, the pattern view of the bar (`drumpattern`: the views' element,
-// fed by doc::drumPattern). DR.6: 176 units tall, so the whole panel shows at the Device view's default height
-// (kDetailHeight 240 leaves a frame 210: 32 of title and padding + the panel; the first layout, 300 tall with the
-// view under the controls, was cut off there). Every control carries its param's help line (the engine table's, style
-// field "help": what the info view says). GL.1: between the controls and the view a narrow Follow column, a small menu
-// per drum (Both | Bar | Beat: which layers of the track's groove it follows; DS.2's per-drum pages replace it).
+// DS.2 (ticket 2026-12-13_18-39-15: "the left group can be thinned in width and expanded vertically"): left, a narrow
+// column of the controls over the whole height — the seven knobs and the Seed in two columns of four, beside them Feel,
+// Phrase, Groups, L steps, s steps and Linear stacked; right, the pattern view (`drumpattern`: the views' element, fed
+// by doc::drumPattern) with the per-drum PAGES beside its grid (Density · Level · Nudge · Chance · Bars · Follow: a
+// column per drum row, drum_seq_elements.cpp) — GL.1's Follow column is its Follow page now. DR.6: 176 units tall, so
+// the whole panel shows at the Device view's default height (kDetailHeight 240 leaves a frame 210: 32 of title and
+// padding + the panel). Every control carries its param's help line (the engine table's, style field "help").
 Panel drumSequencerPanel(DeviceId dev) {
   using D = engine::DrumSeqParamId;
   Panel p;
-  constexpr float kControlsW = 432.0f, kFollowW = 104.0f, kViewW = 400.0f;
-  p.width = kControlsW + kFollowW + kViewW + 16.0f;
+  constexpr float kKnobW = 42.0f, kKnobPitchX = 46.0f, kKnobPitchY = 43.0f, kMenuX = 102.0f, kMenuW = 92.0f;
+  constexpr float kControlsW = kMenuX + kMenuW + 4.0f, kViewW = 756.0f;
+  p.width = kControlsW + kViewW + 12.0f;
   p.height = 176.0f;
   uint32_t next = 1;
   auto add = [&](const char* kind, float x, float y, float w, float h, std::vector<Binding> b = {}) -> PanelElement& {
@@ -499,53 +500,33 @@ Panel drumSequencerPanel(DeviceId dev) {
     e.setField(styleNumber("opacity", 0.35));
     e.setField(styleNumber("radius", 5.0));
   };
-  backdrop(4, 4, kControlsW, 70);
-  backdrop(4, 78, kControlsW, 94);
-  // The play row: the seven knobs.
+  backdrop(4, 4, kMenuX - 6.0f, p.height - 8.0f);
+  backdrop(kMenuX, 4, kMenuW, p.height - 8.0f);
+  // The knobs in two columns, the Seed in the last cell.
   constexpr D kKnobs[] = {D::Density, D::Ghosts, D::Open, D::Subdivide, D::Fill, D::Flam, D::Humanise};
-  float x = 10.0f;
-  for (const D id : kKnobs) {
-    ctl("knob", x, 10, 48, 58, id);
-    x += 61.0f;
-  }
-  // Feel and the setup, in two rows.
-  ctl("menu", 10, 84, 104, 28, D::Feel);
+  for (size_t i = 0; i < std::size(kKnobs); ++i)
+    ctl("knob", 8.0f + kKnobPitchX * static_cast<float>(i % 2), 6.0f + kKnobPitchY * static_cast<float>(i / 2), kKnobW, 41, kKnobs[i]);
+  ctl("number", 8.0f + kKnobPitchX, 6.0f + kKnobPitchY * 3.0f + 8.0f, kKnobW, 26, D::Seed);
+  // The setup, stacked.
+  const float mx = kMenuX + 5.0f, mw = kMenuW - 10.0f;
+  ctl("menu", mx, 6, mw, 26, D::Feel);
+  ctl("menu", mx, 33, mw, 26, D::Phrase);
+  ctl("menu", mx, 60, mw, 26, D::Groups);
+  ctl("menu", mx, 87, mw, 26, D::LaneL);
+  ctl("menu", mx, 114, mw, 26, D::LaneS);
   {
-    PanelElement& e = ctl("toggle", 124, 96, 56, 16, D::Linear);
+    PanelElement& e = ctl("toggle", mx, 150, mw, 16, D::Linear);
     e.setField(styleText("look", "button"));
     e.setField(styleText("text", "Linear"));
   }
-  ctl("menu", 192, 84, 60, 28, D::Phrase);
-  ctl("menu", 262, 84, 100, 28, D::Groups);
-  ctl("menu", 10, 130, 96, 28, D::LaneL);
-  ctl("menu", 116, 130, 96, 28, D::LaneS);
-  ctl("number", 222, 130, 56, 28, D::Seed);
-  // GL.1: the Follow column — a caption, then per drum its name and a small menu.
+  // The pattern view and its pages.
   {
-    const float x0 = kControlsW + 8.0f;
-    backdrop(x0, 4, kFollowW, p.height - 8.0f);
-    PanelElement& c = add("label", x0 + 6.0f, 7, kFollowW - 12.0f, 10);
-    c.setField(styleText("text", "Groove follow"));
-    c.setField(styleText("align", "left"));
-    c.setField(styleNumber("size", 7.5));
-    constexpr const char* kNames[] = {"Kick", "Snare", "Hat", "Open hat", "Ride", "Bell", "Tom", "Perc 1", "Perc 2", "Shaker", "Crash"};
-    static_assert(std::size(kNames) == static_cast<size_t>(engine::kDrumRoleCount));
-    float y = 20.0f;
-    for (int32_t r = 0; r < engine::kDrumRoleCount; ++r) {
-      PanelElement& l = add("label", x0 + 6.0f, y + 1.0f, 44.0f, 10);
-      l.setField(styleText("text", kNames[r]));
-      l.setField(styleText("align", "left"));
-      l.setField(styleNumber("size", 7.5));
-      ctl("menu", x0 + 50.0f, y, kFollowW - 56.0f, 12, engine::drumFollowParam(static_cast<engine::DrumRole>(r)));
-      y += 13.6f;
-    }
-  }
-  // The pattern view: the bar the sequencer plays (rows = the kit's roles), the playing step lit.
-  {
-    PanelElement& e = add("drumpattern", kControlsW + kFollowW + 12.0f, 4, kViewW, p.height - 8.0f, {dataBinding(dev)});
+    PanelElement& e = add("drumpattern", kControlsW + 8.0f, 4, kViewW, p.height - 8.0f, {dataBinding(dev)});
     e.setField(styleText("help", "The bar the sequencer plays: a row per drum of the kit after it, a dot per note (bigger is "
                                  "louder) at the moment it sounds in the track's groove; the fill is tinted, the step "
-                                 "playing is lit. Click the bar number to look at another bar of the phrase."));
+                                 "playing is lit. Click the bar number to look at another bar of the phrase. Right of it the "
+                                 "drums' pages: pick one (Density, Level, Nudge, Chance, Bars, Follow) and mix it per drum; "
+                                 "click a drum's name for all its values on one line."));
   }
   return p;
 }

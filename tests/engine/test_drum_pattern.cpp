@@ -1089,3 +1089,120 @@ TEST_CASE("drum pattern (DR.2): drumBar allocates nothing (RtScope), typical and
   CHECK(violations == 0);
   CHECK(events > 1000);
 }
+
+// ---- DS.2: the per-drum pages in the kernel (Density mix, Bars, Chance) ----------------------------------------------------
+namespace {
+size_t countRole(const std::vector<e::DrumBar>& bars, e::DrumRole r, int32_t onlyBar = -1) {
+  size_t n = 0;
+  for (size_t b = 0; b < bars.size(); ++b) {
+    if (onlyBar >= 0 && static_cast<int32_t>(b) != onlyBar) continue;
+    for (int32_t i = 0; i < bars[b].count; ++i) n += bars[b].events[static_cast<size_t>(i)].role == r ? 1 : 0;
+  }
+  return n;
+}
+bool sameBars(const std::vector<e::DrumBar>& a, const std::vector<e::DrumBar>& b) {
+  if (a.size() != b.size()) return false;
+  for (size_t k = 0; k < a.size(); ++k) {
+    if (a[k].count != b[k].count) return false;
+    for (int32_t i = 0; i < a[k].count; ++i) {
+      const e::DrumEvent& x = a[k].events[static_cast<size_t>(i)];
+      const e::DrumEvent& y = b[k].events[static_cast<size_t>(i)];
+      if (x.role != y.role || x.phase != y.phase || x.velocity != y.velocity || x.offsetMs != y.offsetMs) return false;
+    }
+  }
+  return true;
+}
+}  // namespace
+
+TEST_CASE("drum pattern (DS.2): Density per drum — 0 removes it, more adds to it; neutral pages are today's bars") {
+  const e::DrumFigure fig = e::drumStraightFigure(16);
+  e::DrumFrame fr;
+  const e::DrumKitShape kit = e::drumFullKit(3);
+  e::DrumParams base;
+  base.density = 1.4f;
+  base.phrase = 4;
+  const auto ref = runPhrase(fig, fr, base, kit);
+  REQUIRE(countRole(ref, e::DrumRole::Kick) > 0);
+  // Neutral pages set explicitly: the same bars, event for event.
+  e::DrumParams neutral = base;
+  for (int32_t r = 0; r < e::kDrumRoleCount; ++r) {
+    e::setDrumSeqParam(neutral, e::drumMixParam(static_cast<e::DrumRole>(r)), 1.0f);
+    e::setDrumSeqParam(neutral, e::drumChanceParam(static_cast<e::DrumRole>(r)), 1.0f);
+    e::setDrumSeqParam(neutral, e::drumRegionParam(static_cast<e::DrumRole>(r)), 65535.0f);
+  }
+  CHECK(sameBars(runPhrase(fig, fr, neutral, kit), ref));
+  for (const e::DrumRole r : {e::DrumRole::Kick, e::DrumRole::Snare, e::DrumRole::Perc, e::DrumRole::Perc2, e::DrumRole::OpenHat,
+                              e::DrumRole::Shaker, e::DrumRole::Ride, e::DrumRole::Crash}) {
+    CAPTURE(static_cast<int>(r));
+    e::DrumParams p = base;
+    e::setDrumSeqParam(p, e::drumMixParam(r), 0.0f);
+    const auto bars = runPhrase(fig, fr, p, kit);
+    CHECK(countRole(bars, r) == 0);
+    // the other drums keep their notes (a removed kick only frees steps for the snare, not the other way)
+    if (r != e::DrumRole::Kick) CHECK(countRole(bars, e::DrumRole::Kick) == countRole(ref, e::DrumRole::Kick));
+  }
+  // Ghosts go with the snare; more snare = at least as many snares.
+  {
+    e::DrumParams p = base;
+    e::setDrumSeqParam(p, e::drumMixParam(e::DrumRole::Snare), 2.0f);
+    CHECK(countRole(runPhrase(fig, fr, p, kit), e::DrumRole::Snare) >= countRole(ref, e::DrumRole::Snare));
+    e::setDrumSeqParam(p, e::drumMixParam(e::DrumRole::Perc), 2.0f);
+    CHECK(countRole(runPhrase(fig, fr, p, kit), e::DrumRole::Perc) > countRole(ref, e::DrumRole::Perc));
+  }
+  // A row every step fills keeps its loudest share: half the hats.
+  {
+    e::DrumParams p = base;
+    p.density = 1.0f;  // (the Hat keeps time below 1.1)
+    const size_t hats = countRole(runPhrase(fig, fr, p, kit), e::DrumRole::Hat);
+    REQUIRE(hats >= 8);
+    e::setDrumSeqParam(p, e::drumMixParam(e::DrumRole::Hat), 0.5f);
+    const size_t half = countRole(runPhrase(fig, fr, p, kit), e::DrumRole::Hat);
+    CHECK(half < hats);
+    CHECK(half + 4 >= hats / 2);
+  }
+}
+
+TEST_CASE("drum pattern (DS.2): Bars — a drum plays only in its bars of the phrase (the crash on bar 1, the toms on the last)") {
+  const e::DrumFigure fig = e::drumStraightFigure(16);
+  e::DrumFrame fr;
+  const e::DrumKitShape kit = e::drumFullKit(3);
+  e::DrumParams p;
+  p.feel = e::DrumFeel::Push;  // (an anticipated crash at the end of the phrase's last bar too)
+  p.density = 1.5f;
+  p.phrase = 4;
+  const auto ref = runPhrase(fig, fr, p, kit);
+  REQUIRE(countRole(ref, e::DrumRole::Crash) > countRole(ref, e::DrumRole::Crash, 0));  // crashes beyond bar 1
+  e::setDrumSeqParam(p, e::drumRegionParam(e::DrumRole::Crash), 1.0f);       // bar 1 only
+  e::setDrumSeqParam(p, e::drumRegionParam(e::DrumRole::Tom), 8.0f);         // bar 4 only
+  e::setDrumSeqParam(p, e::drumRegionParam(e::DrumRole::Shaker), 0.0f);      // never
+  const auto bars = runPhrase(fig, fr, p, kit);
+  CHECK(countRole(bars, e::DrumRole::Crash) == countRole(bars, e::DrumRole::Crash, 0));
+  CHECK(countRole(bars, e::DrumRole::Crash, 0) == countRole(ref, e::DrumRole::Crash, 0));
+  CHECK(countRole(bars, e::DrumRole::Tom) == countRole(bars, e::DrumRole::Tom, 3));
+  CHECK(countRole(bars, e::DrumRole::Shaker) == 0);
+}
+
+TEST_CASE("drum pattern (DS.2): Chance — 0 silences a drum, 1 changes nothing, in between the same notes every time") {
+  const e::DrumFigure fig = e::drumStraightFigure(16);
+  e::DrumFrame fr;
+  const e::DrumKitShape kit = e::drumFullKit(3);
+  e::DrumParams p;
+  p.phrase = 2;
+  const auto ref = runPhrase(fig, fr, p, kit);
+  e::DrumParams none = p;
+  e::setDrumSeqParam(none, e::drumChanceParam(e::DrumRole::Hat), 0.0f);
+  CHECK(countRole(runPhrase(fig, fr, none, kit), e::DrumRole::Hat) == 0);
+  e::DrumParams half = p;
+  e::setDrumSeqParam(half, e::drumChanceParam(e::DrumRole::Hat), 0.5f);
+  const auto a = runPhrase(fig, fr, half, kit), b = runPhrase(fig, fr, half, kit);
+  CHECK(sameBars(a, b));
+  const size_t all = countRole(ref, e::DrumRole::Hat), some = countRole(a, e::DrumRole::Hat);
+  CHECK(some > 0);
+  CHECK(some < all);
+  // another Seed: other notes stay
+  e::DrumParams other = half;
+  other.seed = 9;
+  e::DrumParams otherRef = p;
+  otherRef.seed = 9;
+  CHECK(countRole(runPhrase(fig, fr, other, kit), e::DrumRole::Hat) <= countRole(runPhrase(fig, fr, otherRef, kit), e::DrumRole::Hat));
+}
