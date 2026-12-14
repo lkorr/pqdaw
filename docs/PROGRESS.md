@@ -2665,3 +2665,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: worker `./scripts/build.ps1 -Affected -Slow` 99/100 (`pq_tests_audio` one load-sensitive `asleep()` check, 1/1 alone); ship pq_bench_dsp links; mapping fixtures 1176 / 0 mismatches; fixes 2, 3, 6, 7, 10 mutation-checked.
 - Perf / CPU-efficiency check (ship, quiet machine): `drumBar` 11.0 µs typical, 75.3 µs worst (7/8 × 64 steps) — under the 100 µs target; earlier 135 µs rows were taken under load.
 - Notes: Q?-DR.6-a…d. Open: a signature edit that changes a pre-built bar can sound an early note twice (untested path); late notes past a loop end are cut at the wrap; the Drum Machine preset's first Tom pad is now the highest. Nothing listened to.
+
+## 2026-12-13 · BR.AD · task/BR.AD-small-fixes (merged 43f5e6c6)
+- Did: groove strip + header damaged on zoom; clip title click → start marker at the clip start (MIDI, audio, circuit lanes); warped playhead strips no longer cut long notes (window padded 3 px), curved notes follow the groove warp, approximately drawn clips repainted whole next frame; CodeEditor soft wrap, on for the F12 DescriptionBox.
+- Verified: real-dispatch + strip-vs-full render tests (fail without the fix); -Affected after rebase: pq_tests_views fixed + re-run 1/1; 3 load-sensitive playback checks (ji CPU timing, SI.4 reverb, PF.9 table count) failed under load, pass alone.
+- Perf / CPU-efficiency check: wrap rows rebuilt only on text/width/font change; warp mapping only for curved notes on grooved tracks.
+- Notes/blockers: goldens arrangement-groove(+mode) moved one column (the old cut). Not checked live.

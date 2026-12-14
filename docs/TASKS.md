@@ -1240,7 +1240,7 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [x] **DR.6 Audit fixes for the Drum Sequencer: step classes from the generator (4L4s / swing), fills on kits without snare / toms, loop wrap keeps the phrase, Fill without the cliff at 1, Subdivide (slow ghosts, phrase rise), retime, tom order, compound metres, pad role re-guess, panel height** (auditor 2026-12-13; plan DR §DR.6) *(merged; Q?-DR.6-a…d; not heard)*
 
 ## BR13 · Bug batch 2026-12-12 / 12-13: groove layers + circle, drum depth, automation draw, circuit Tab samples (user 2026-12-13; plan docs/plans/BR13.md; decisions asked and answered)
-- [ ] **BR.AD Groove strip repaints on zoom; clip title click → start at clip start; note fragments behind the playhead; F12 description word-wrap** (plan BR13 §BR.AD; w1)
+- [x] **BR.AD Groove strip repaints on zoom; clip title click → start at clip start; note fragments behind the playhead; F12 description word-wrap** (plan BR13 §BR.AD; w1) *(merged 43f5e6c6; 2 groove goldens moved one column; not checked live)*
 - [ ] **BR.AE Automation draw mode (B): freehand stroke replaces the swept range, thinned; Shift = grid steps** (plan BR13 §BR.AE; w1, after BR.AD)
 - [ ] **BR.AF Tab over a pad / sampler well in the circuit opens the sample picker into that slot; node menu Samples tab** (plan BR13 §BR.AF; w1, after BR.AE)
 - [ ] **GV.1 Groove spans: 4 Bars; two layers per track groove (bar ∘ beat); per-note-stage follow; Drum Sequencer per-element Follow** (plan BR13 §GV.1; w2)
