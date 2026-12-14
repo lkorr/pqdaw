@@ -674,10 +674,16 @@ struct Schedule {
 void planSleep(Schedule& s);
 // DQ.1a ("Voice cones" above): the cones of a complete schedule. draftVoiceCones gives, per node of the scheduled
 // patch, the cone its ops would be skipped by (0: none, k: cone k − 1), for a second schedule() that orders each cone's
-// items together; planVoiceCones builds s.cones on that schedule from the same conditions (nodes), keeping only the
-// regions all of whose ops a cone skips.
-std::vector<uint32_t> draftVoiceCones(const Schedule& s, std::vector<NodeIndex>* conditions);
-void planVoiceCones(Schedule& s, std::span<const NodeIndex> conditions);
+// items together; planVoiceCones builds s.cones on that schedule from the same conditions, keeping only the regions
+// all of whose ops a cone skips. A condition names its op across the two schedules: its node and kernel (channel 0, a
+// bool output, in a voice stage's Control region; BR.AG: the node alone could name another op of a node that lowers
+// to several); one that names no op, or several, plans no cone.
+struct VoiceConeCondition {
+  NodeIndex node = kNone;
+  dsp::Atom kernel = dsp::Atom::Count_;
+};
+std::vector<uint32_t> draftVoiceCones(const Schedule& s, std::vector<VoiceConeCondition>* conditions);
+void planVoiceCones(Schedule& s, std::span<const VoiceConeCondition> conditions);
 
 struct ScheduleOptions {
   double sampleRate = 48000.0;          // > 0: sizes delay rings, values `sr`, converts delay `max`

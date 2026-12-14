@@ -141,6 +141,12 @@ struct Kit {
     auto st = link.renderOffline(0, static_cast<uint64_t>(std::llround(seconds * kRate)), sink);
     REQUIRE_MESSAGE(st.ok(), (st.ok() ? std::string() : st.error().message));
     CHECK(link.lastError().empty());
+    if (jit) {  // (BR.AG: a compile the JIT refuses leaves the unit interpreted, which would match the interpreter)
+      const app::JitStats js = link.jitStats();
+      CHECK(js.errors == 0);
+      CHECK(js.refineErrors == 0);
+      CHECK(js.published >= 1);
+    }
     CHECK(link.stats().typeCutWires == 0);  // (a wire the compiler refused is cut: every pad would answer every key)
     REQUIRE(sink.channels.size() == 2);
     return sink.channels;
@@ -277,4 +283,47 @@ TEST_CASE("DQ.1a Drum Sampler voice cones: a busy 16-pad pattern renders as with
   CHECK(worst(ref, jitOn) < 1e-5);
   const auto jitOff = k.render(9.0, true, false);
   CHECK(worst(jitOff, jitOn) < 1e-6);
+}
+
+// BR.AG (ticket 2026-12-14_09-02-41): a pad's Pitch Envelope switched on (Amount 0: a structural change only) gives its
+// voice cone a per-sample loop, so a chain; the JIT's chain edges (joinEdges) took ops of the regions around it from
+// another cone (other pads, shared code), skipped while the envelope's pad slept: pads that did play went silent or
+// wrong. Pads 0, 1 and 5 play; the envelope on each of the 16 pads in turn: the JIT with its cones renders as the
+// interpreter and as the JIT without cones.
+TEST_CASE("BR.AG Drum Sampler: a Pitch Envelope on any one pad leaves the other pads' render alone (JIT cones == "
+          "interpreter == JIT without cones)" * doctest::test_suite("slow")) {
+  Kit k("pq_brag_cones");
+  k.load(0, sine(300.0, 0.5, 0.3));
+  k.load(1, sine(600.0, 0.5, 0.3));
+  k.load(5, sine(900.0, 0.5, 0.3));
+  k.notes({{36, 0, 0.1, 127}, {37, 0.5, 0.2, 100}, {41, 1, 0.5, 127}, {36, 1.5, 0.1, 80}, {37, 1.75, 0.1, 127}, {41, 2, 0.1, 64}});
+  auto worst = [](const std::vector<std::vector<float>>& a, const std::vector<std::vector<float>>& b) {
+    double w = 0.0;
+    for (int c = 0; c < 2; ++c)
+      for (size_t i = 0; i < a[c].size(); ++i) w = std::max(w, std::fabs(static_cast<double>(a[c][i]) - b[c][i]));
+    return w;
+  };
+  auto pitchEnvOf = [&](uint32_t pad) {
+    const DeviceId group = k.pad(pad).sampler;
+    DeviceId env;
+    forEachDevice(*k.store.current(), [&](const Device& d, const Track&) {
+      if (d.group == group && d.name == "Pitch Envelope") env = d.id;
+    });
+    REQUIRE(env.valid());
+    return env;
+  };
+  const auto ref = k.render(1.8);
+  CHECK(rms(ref[0], 0.0, 1.8) > 0.05);
+  for (uint32_t p = 0; p < 16; ++p) {
+    CAPTURE(p);
+    const DeviceId env[] = {pitchEnvOf(p)};
+    k.run(ops::setDevicesActive(*k.store.current(), env, true));
+    const auto interp = k.render(1.8);
+    const auto jitOn = k.render(1.8, true, true);
+    const auto jitOff = k.render(1.8, true, false);
+    CHECK(worst(ref, interp) < 1e-6);
+    CHECK(worst(interp, jitOn) < 1e-6);
+    CHECK(worst(jitOff, jitOn) < 1e-6);
+    k.run(ops::setDevicesActive(*k.store.current(), env, false));
+  }
 }

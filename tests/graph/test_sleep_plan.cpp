@@ -409,3 +409,52 @@ TEST_CASE("DQ.1a voice cones: each pad of a keyed kit is a cone of whole regions
   compile(noSleep, src, false, true);
   CHECK_FALSE(noSleep.sched.cones.any());
 }
+
+// BR.AG: planVoiceCones finds each condition again on the final schedule by its node and kernel among the bool Control
+// ops of a voice stage. By node alone it took the node's first Control op of a voice stage. Two pads here, keyed by
+// k == 36 and k > 40 (two kernels); the earlier condition op is made an op of the later one's node, as a node that
+// lowers to two Control ops would be: the later cone keeps its own condition (not the earlier op's value), and the
+// earlier condition, whose node now has no op, plans no cone.
+TEST_CASE("BR.AG voice cones: a condition is its node's bool op of the first schedule, not the node's first Control op") {
+  Compiled c;
+  compile(c, R"(patch Kit {
+  out out : audio global mono
+  k = voice.key
+  e0 = max(gate_to_real(rise(and(voice.gate, k == 36))), z1(e0) * 0.999)
+  e1 = max(gate_to_real(rise(and(voice.gate, k > 40))), z1(e1) * 0.998)
+  out = voice_sum((sin(e0 * 30) * e0 + sin(e1 * 41) * e1) * voice.velocity)
+})", true, true);
+  REQUIRE(c.sched.cones.cones.size() == 2);
+  std::vector<VoiceConeCondition> conditions;
+  draftVoiceCones(c.sched, &conditions);
+  REQUIRE(conditions.size() == 2);
+  Schedule s = c.sched;
+  auto opOf = [&](const VoiceConeCondition& cond) {
+    uint32_t at = kNone;
+    for (uint32_t i = 0; i < s.ops.size(); ++i)
+      if (s.ops[i].node == cond.node && s.ops[i].kernel == cond.kernel && s.ops[i].channel == 0) at = i;
+    return at;
+  };
+  uint32_t first = opOf(conditions[0]), second = opOf(conditions[1]);
+  REQUIRE(first != kNone);
+  REQUIRE(second != kNone);
+  if (first > second) std::swap(first, second);
+  REQUIRE(s.ops[first].kernel != s.ops[second].kernel);
+  const Operand secondOut = s.operands[s.ops[second].firstOperand + s.ops[second].numIn];
+  const Operand firstOut = s.operands[s.ops[first].firstOperand + s.ops[first].numIn];
+  REQUIRE_FALSE((firstOut.kind == secondOut.kind && firstOut.index == secondOut.index));
+  s.ops[first].node = s.ops[second].node;  // that node now lowers to two Control ops, the other one first
+  planVoiceCones(s, conditions);
+  REQUIRE(s.cones.cones.size() == 1);
+  CHECK(s.cones.cones[0].cond.kind == secondOut.kind);
+  CHECK(s.cones.cones[0].cond.index == secondOut.index);
+  // A condition that names no op of the schedule (the right node, another kernel): no cone.
+  std::vector<VoiceConeCondition> wrong = conditions;
+  for (VoiceConeCondition& w : wrong) w.kernel = pq::dsp::Atom::Count_;
+  planVoiceCones(s, wrong);
+  CHECK_FALSE(s.cones.any());
+  // Unchanged, the conditions plan the cones the schedule has.
+  Schedule again = c.sched;
+  planVoiceCones(again, conditions);
+  CHECK(again.cones.cones.size() == 2);
+}
