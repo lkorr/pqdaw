@@ -1245,8 +1245,23 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [x] **BR.AF Tab over a pad / sampler well in the circuit opens the sample picker into that slot; node menu Samples tab** (plan BR13 §BR.AF; w1) *(merged 36038dee; patch + group + device-panel canvases; 3 node-menu goldens; not checked live)*
 - [x] **GL.1 Groove spans: 4 Bars; two layers per track groove (bar ∘ beat); per-note-stage follow; Drum Sequencer per-element Follow** (plan BR13 §GL.1; w2) *(merged 7669970c; bar layer applied after the beat layer, Q?-GL.1-a/b; not heard)*
 - [x] **GL.2 👁 Groove circle node in the circuit (MosCircle look, clockwise hand from 12 o'clock, mode rotation by generator steps)** (plan BR13 §GL.2; w2) *(merged f219d276; block left of Tuning; rotation = mode index (chip M1); open panel repaints whole each frame while playing → DQ.1; not checked live)*
-- [ ] **GL.3 Audio follows the groove: the groove's division points are clip-warp anchors (markers keep priority, Warp Off unchanged); reverses GR.13 "existing points only"** (plan BR13 §GL.3; user 2026-12-14; not started)
+- [ ] **GL.3 Audio follows the groove: the groove's division points are clip-warp anchors (markers keep priority, Warp Off unchanged); reverses GR.13 "existing points only"** (plan BR13 §GL.3; user 2026-12-14; not started)  → moved to BR14
 - [x] **DS.1 Drum Sampler pads expand to the full Sampler panel; Sampler pitch envelope** (plan BR13 §DS.1; w1) *(merged 44f63e04; pitch env off by default; on = 3.4× a voice even at Amount 0 → DQ.1a; not heard)*
 - [x] **DS.2 👁 Drum Sequencer layout + per-element pages Density / Level / Nudge / Chance / Regions** (plan BR13 §DS.2; w2) *(merged c48f340e; pages + Bars + Follow; panel height kept 176 (Device view); lookahead 180 ms; not heard)*
 - [x] **DQ.1 Drum Sequencer + kit CPU ≤ 1 % playing: profile first; DR.5 general skip of idle rack members; drumBar split if it shows; UI repaint while playing** (plan BR13 §DQ.1; after DS.2; supersedes DR.5) — split DQ.1a (engine: idle rack members, pitch env cost; w1 now) + DQ.1b (profile + UI; after DS.2) *(3.1–3.5 % → ~1 %)*
 - [x] **DQ.1c Sampler read: the pitch input DS.1 added keeps every Sampler on the per-frame modulated read path (28 % + 5 % pitch maths of the drum project) — block-constant pitch takes the fixed-ratio path; control-rate ratio when moving (Q?-DQ.1a-b); then the pads code; target ≤ 1 % control bar** (plan BR13 §DQ.1; w2) *(merged ae2fcca1; 0.93–0.96 % @1024, 1.2 % @256; rest needs per-pad voice scheduling, not started)*
+
+## BR14 · Groove polish + bug batch 2026-12-14: grooves like tunings, nested layers, drum JIT bug, editor gaps (user 2026-12-14; plan docs/plans/BR14.md; D1–D3 answered)
+- [ ] **BR.AG JIT fuses ops across voice cones (`joinEdges`): Pitch Envelope on one pad breaks other pads; cone-condition assert, steady-load bound, Amount-0 skip** (plan BR14 §BR.AG; w1, first)
+- [ ] **BR.AH Warped waveforms keep their size during a tempo drag (stale render drawn through its own tempo map)** (plan BR14 §BR.AH; w1)
+- [ ] **BR.AI Automation draw: curve-fitting thinning (~1 px), grid on = steps, Shift = freehand** (plan BR14 §BR.AI; w1)
+- [ ] **BR.AJ Middle-button pan everywhere: one `panBegin/panBy` mechanism; piano roll; circuit lanes pan their time** (plan BR14 §BR.AJ; w1)
+- [ ] **BR.AK Piano roll Legato, ×2, ÷2, Arpeggiate (Grid or /3…/16 per beat)** (plan BR14 §BR.AK; w1)
+- [ ] **DS.3 👁 Drum Sequencer: per-element vertical sliders for the selected drum, collapsible, closed by default** (plan BR14 §DS.3; w1)
+- [ ] **DS.4 Drum Sequencer pitch: transpose, variation, fill ramps, bends; Drum Sampler "Pitch from notes"** (plan BR14 §DS.4; w1)
+- [ ] **GL.4 👁 One groove tool: shared edited-layer state, one `setGrooveLayer`, composed warp drawn, dedupe, stale chip** (plan BR14 §GL.4; w2)
+- [ ] **GL.5 Named grooves like tunings: Master (disabled by default), Inherit / named / Off per track and group, groove chip, Ctrl+C/V link, Ctrl+Shift+V copy** (plan BR14 §GL.5; w2; core model change approved by the user 2026-12-14)
+- [ ] **GL.6 Nested layers (bar N beats × beat n sub-beats) as the metric grid; Drum Sequencer additive groupings (3+2, 2+2+3 …)** (plan BR14 §GL.6; w2)
+- [ ] **GL.3 Audio follows the groove: division points are clip-warp anchors** (plan BR13 §GL.3, BR14 §GL.3; w2, after GL.6)
+- [ ] **GL.7 Automate groove hardness / swing / mode (per-cycle tables, owner = groove)** (plan BR14 §GL.7; w2)
+- [ ] **AU.BR14 Audit of the whole run: bugs, UI/UX intuitiveness, CPU / compiler optimisation** (after both lanes; user 2026-12-14)
