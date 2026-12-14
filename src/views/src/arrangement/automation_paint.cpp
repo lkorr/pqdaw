@@ -396,7 +396,9 @@ LaneHeader::LaneHeader(std::string name, ArrangementView& view) : Control(std::m
           "Shows one parameter's automation. Choose the parameter with the chooser. The lane at the bottom follows the "
           "control you last pressed; the pin keeps its parameter as a lane of its own (a pinned lane's pin unpins it). + "
           "adds another lane, − hides this one. Click the line to add a breakpoint, drag breakpoints to move them, Alt-drag a segment to curve it, "
-          "double-click a breakpoint to delete it; right-click for shapes. Drag the lane's bottom edge to resize it.");
+          "double-click a breakpoint to delete it; right-click for shapes. Drag the lane's bottom edge to resize it. In Draw Mode "
+          "a drag draws: with the grid snapping, one step per grid cell; with it off, freehand, as few curved segments as "
+          "follow the stroke. Shift swaps the two.");
 }
 
 void LaneHeader::bind(const AutomationLaneRow& lane, uint16_t depth) {

@@ -26,6 +26,7 @@
 // Not RT code (UI thread).
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <span>
 #include <string>
@@ -320,6 +321,14 @@ struct RecordedAutomation {
 // The fewest of `samples` (ticks increasing) whose polyline stays within `tolerance` of every sample (Ramer–Douglas–
 // Peucker on the value axis; the first and last always kept). tolerance <= 0 keeps every value change.
 std::vector<Breakpoint> thinAutomation(std::span<const Breakpoint> samples, double tolerance);
+// BR.AI: the fewest of `samples` (ticks increasing) whose envelope — each segment with its own Breakpoint::curve
+// (pq/core/automation_curve.h), the one that minimises its largest error — stays within `tolerance` of every sample.
+// The error is measured through `display` (a value → the units the tolerance is in: a Log / Db lane's display position;
+// empty: the values themselves). Segments are taken greedily from the start, each as long as it can be (the fewest
+// for a stroke whose every sub-stroke of a fitting one fits too). The first and last samples are always kept (a kept
+// point is its sample with the fitted curve; the last keeps its own). O(log) curve searches per segment, each over it.
+std::vector<Breakpoint> fitAutomation(std::span<const Breakpoint> samples, double tolerance,
+                                      const std::function<double(double)>& display = {});
 struct RecordingCommit {
   std::vector<SampleRef> samples;
   std::vector<RecordedTrack> tracks;
@@ -714,8 +723,9 @@ struct ShapeParams {
 EditResult insertShape(const Project& p, IdSource& ids, TrackId track, LaneId lane, Ticks start, Ticks end,
                        const ShapeParams& shape);
 // BR.AE (draw mode): replaces the envelope over [stroke.front().tick, stroke.back().tick] with `stroke` (ticks never
-// decreasing, at least two different; values clamped to the parameter's range; ids and curves ignored: fresh ids in
-// order, so same-tick steps keep their order); the envelope outside the range is unchanged (exact). One Batch.
+// decreasing, at least two different; values clamped to the parameter's range; ids ignored: fresh ids in order, so
+// same-tick steps keep their order; BR.AI: each point's curve kept, clamped to [−1, 1], the last one's 0: the stroke
+// ends there); the envelope outside the range is unchanged (exact). One Batch.
 EditResult drawAutomation(const Project& p, IdSource& ids, TrackId track, LaneId lane, std::span<const Breakpoint> stroke);
 
 // ---- The main path (TX.all-free, SPEC §15 2026-11-03 "everything is free; the chain is just cables"; main_path.h) ----

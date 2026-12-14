@@ -2,9 +2,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <numbers>
 
 #include "edit_common.h"
+#include "pq/core/automation_curve.h"
 
 namespace pq::doc::ops {
 
@@ -203,7 +205,11 @@ EditResult drawAutomation(const Project& p, IdSource& ids, TrackId track, LaneId
   const uint32_t firstNew = ids.peek();
   const Points& pts = f->lane->points;
   Points r = envBefore(pts, start, ids, true);
-  for (const Breakpoint& b : stroke) r.push_back(Breakpoint{b.tick, clampValue(f->lane->param, b.value), 0.0f, ids.breakpoint()});
+  for (size_t i = 0; i < stroke.size(); ++i) {
+    const Breakpoint& b = stroke[i];
+    const float curve = i + 1 < stroke.size() && std::isfinite(b.curve) ? std::clamp(b.curve, -1.0f, 1.0f) : 0.0f;  // BR.AI
+    r.push_back(Breakpoint{b.tick, clampValue(f->lane->param, b.value), curve, ids.breakpoint()});
+  }
   append(r, envFrom(pts, end, ids));
   simplify(r, firstNew, ids);
   Edit e = makeEdit("Draw Automation");
@@ -211,6 +217,108 @@ EditResult drawAutomation(const Project& p, IdSource& ids, TrackId track, LaneId
     if (b.tick >= start && b.tick <= end && !findPoint(*f->lane, b.id)) e.points.push_back(b.id);
   emitLaneDiff(batchOf(e), track, *f->lane, std::move(r));
   return e;
+}
+
+// ---- BR.AI: the curve-aware fit ----------------------------------------------------------------------------------
+
+namespace {
+
+struct CurveFit {
+  std::span<const Breakpoint> s;
+  std::vector<double> shown;  // each sample through `display`
+  const std::function<double(double)>& display;
+
+  double show(double v) const { return display ? display(v) : v; }
+  // The largest error of segment a → b with curvature c over the samples between them; stops once it exceeds `cap`.
+  double error(size_t a, size_t b, double c, double cap) const {
+    const double ta = static_cast<double>(s[a].tick), span = static_cast<double>(s[b].tick) - ta;
+    const double va = s[a].value, dv = static_cast<double>(s[b].value) - va;
+    double worst = 0.0;
+    for (size_t i = a + 1; i < b; ++i) {
+      const double x = span > 0.0 ? (static_cast<double>(s[i].tick) - ta) / span : 1.0;
+      worst = std::max(worst, std::fabs(show(va + dv * automationShape(x, c)) - shown[i]));
+      if (worst > cap) break;
+    }
+    return worst;
+  }
+  // The curvature in [−1, 1] with the least largest error (golden-section search: each sample's model value is
+  // monotonic in c, so the largest error is quasi-convex in it). `enough` > 0: stop at the first curvature within it.
+  std::pair<double, double> best(size_t a, size_t b, double enough) const {
+    constexpr double kInf = std::numeric_limits<double>::infinity();
+    if (b <= a + 1) return {0.0, 0.0};
+    const double flat = error(a, b, 0.0, kInf);
+    if (flat <= enough || s[a].value == s[b].value) return {0.0, flat};  // (equal ends: every curvature is the line)
+    constexpr double g = 0.6180339887498949;
+    double lo = -1.0, hi = 1.0;
+    double x1 = hi - g * (hi - lo), x2 = lo + g * (hi - lo);
+    double f1 = error(a, b, x1, kInf), f2 = error(a, b, x2, kInf);
+    double bc = 0.0, be = flat;
+    for (int it = 0; it < 48 && hi - lo > 1e-7; ++it) {
+      if (f1 < be) bc = x1, be = f1;
+      if (f2 < be) bc = x2, be = f2;
+      if (be <= enough) return {bc, be};
+      if (f1 < f2) {
+        hi = x2;
+        x2 = x1;
+        f2 = f1;
+        x1 = hi - g * (hi - lo);
+        f1 = error(a, b, x1, f2);  // (capped: it only has to beat f2)
+      } else {
+        lo = x1;
+        x1 = x2;
+        f1 = f2;
+        x2 = lo + g * (hi - lo);
+        f2 = error(a, b, x2, f1);
+      }
+    }
+    return {bc, be};
+  }
+};
+
+}  // namespace
+
+std::vector<Breakpoint> fitAutomation(std::span<const Breakpoint> samples, double tolerance, const std::function<double(double)>& display) {
+  const size_t n = samples.size();
+  if (n <= 2) return {samples.begin(), samples.end()};
+  CurveFit f{samples, {}, display};
+  f.shown.resize(n);
+  for (size_t i = 0; i < n; ++i) f.shown[i] = f.show(samples[i].value);
+  const double tol = std::max(0.0, tolerance);
+  std::vector<Breakpoint> out;
+  size_t a = 0;
+  while (a + 1 < n) {
+    // The furthest end b whose segment fits (b = a + 1 always does: no sample between). Galloping (a + 2, a + 4,
+    // a + 8 …) to the first end that does not fit, then a binary search below it: the cost follows the segments'
+    // lengths, not the stroke's (a long stroke's first tries are not whole-stroke fits).
+    const auto fits = [&](size_t m) { return f.best(a, m, tol).second <= tol; };
+    size_t b = a + 1, step = 1, lo = a + 2, hi = n - 1;
+    while (true) {
+      const size_t m = std::min(a + 2 * step, n - 1);
+      if (!fits(m)) {
+        hi = m - 1;
+        break;
+      }
+      b = m;
+      lo = m + 1;
+      if (m == n - 1) break;
+      step *= 2;
+    }
+    while (lo <= hi) {
+      const size_t m = lo + (hi - lo) / 2;
+      if (fits(m)) {
+        b = m;
+        lo = m + 1;
+      } else {
+        hi = m - 1;
+      }
+    }
+    Breakpoint p = samples[a];
+    p.curve = static_cast<float>(f.best(a, b, 0.0).first);
+    out.push_back(p);
+    a = b;
+  }
+  out.push_back(samples[n - 1]);
+  return out;
 }
 
 }  // namespace pq::doc::ops

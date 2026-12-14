@@ -1015,10 +1015,11 @@ void ArrangementAutomation::drawTo(Vec2 pos, bool steps) {
   drag_.steps = steps;
 }
 
-// BR.AE: the stroke in parameter units. Freehand: thinned (Ramer–Douglas–Peucker on the lane's display position, 0.5 %
-// of its height), so a smooth gesture gives few points. Shift (and a snapping grid): one flat step per grid cell the
-// stroke crossed, at the last value drawn in it (a cell jumped over keeps the previous one). A click (one tick): one
-// grid cell (a beat without a grid) at its value.
+// BR.AE: the stroke in parameter units. BR.AI: with the grid snapping, one flat step per grid cell the stroke crossed,
+// at the last value drawn in it (a cell jumped over keeps the previous one); with it off, freehand: the fewest points
+// whose curved segments (each its own Breakpoint::curve) stay within max(0.3 %, 0.75 px) of the stroke on the lane's
+// display position (doc::ops::fitAutomation). Shift swaps the two (freehand while snapping; steps of a beat, or of
+// the grid's cells, without). A click (one tick): one grid cell (a beat without a grid) at its value.
 std::vector<doc::Breakpoint> ArrangementAutomation::strokePoints() const {
   std::vector<doc::Breakpoint> out;
   const std::vector<doc::Breakpoint>& st = drag_.stroke;
@@ -1029,7 +1030,7 @@ std::vector<doc::Breakpoint> ArrangementAutomation::strokePoints() const {
   const Grid g = grid();
   auto cellAt = [&](Ticks t) { return g.enabled() ? g.cellAt(t) : TickRange{t, t + kPpq}; };
   const bool click = st.back().tick == st.front().tick;
-  if (click || (drag_.steps && g.enabled())) {
+  if (click || g.snapping() != drag_.steps) {
     TickRange c = cellAt(st.front().tick);
     size_t i = 0;
     double v = st.front().value;
@@ -1043,9 +1044,10 @@ std::vector<doc::Breakpoint> ArrangementAutomation::strokePoints() const {
     }
     return out;
   }
-  out = doc::ops::thinAutomation(st, 0.005);
-  for (doc::Breakpoint& p : out) p.value = value(p.value);
-  return out;
+  std::vector<doc::Breakpoint> vals(st.begin(), st.end());
+  for (doc::Breakpoint& p : vals) p.value = value(p.value);
+  const double span = std::max(1.0, static_cast<double>(drag_.band.bottom - drag_.band.top));
+  return doc::ops::fitAutomation(vals, std::max(0.003, 0.75 / span), [&](double v) { return displayNorm(d, v); });
 }
 
 void ArrangementAutomation::release() {
