@@ -154,6 +154,10 @@ public:
     return face_->onPointer(x) || changed;
   }
   bool dragging() const noexcept override { return face_ != nullptr && face_->dragging(); }
+  // BR.AF: the embedded panel's sample slot (the Drum Sampler's selected pad: its Sampler's well).
+  doc::DeviceId sampleTargetAt(Vec2 local, const PanelTarget& /*t*/) const override {
+    return face_ != nullptr ? face_->sampleTargetAt(toChild(local)) : doc::DeviceId{};
+  }
   void cancelDrag(PanelTarget& /*t*/) override {
     if (face_ != nullptr) face_->cancelDrag();
   }

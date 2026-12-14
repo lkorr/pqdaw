@@ -1107,10 +1107,20 @@ const doc::Binding* GroupPanelFace::controlAt(Vec2 local) const {
 
 // DR.1: the element under `local` (shown, taking presses) names the Sampler a dropped file goes to.
 doc::DeviceId GroupPanelFace::sampleTargetAt(Vec2 local) const {
-  const int32_t i = elementAt(local);
-  if (i < 0) return {};
-  const Element& e = *elements_[static_cast<size_t>(i)];
-  return e.sampleTargetAt({local.x - e.rect().x0, local.y - e.rect().y0}, *target_);
+  if (const int32_t i = elementAt(local); i >= 0) {
+    const Element& e = *elements_[static_cast<size_t>(i)];
+    if (const doc::DeviceId d = e.sampleTargetAt({local.x - e.rect().x0, local.y - e.rect().y0}, *target_); d.valid()) return d;
+  }
+  // BR.AF: a slot that takes no presses of its own (an empty Sampler well: no part of the face there) still takes a
+  // sample: the shown elements under the point, top first.
+  std::vector<int8_t>& memo = freshMemo();
+  for (size_t k = elements_.size(); k-- > 0;) {
+    const Element& e = *elements_[k];
+    const Rect r = e.rect();
+    if (local.x < r.x0 || local.x > r.x1 || local.y < r.y0 || local.y > r.y1 || !shownNow(k, memo)) continue;
+    if (const doc::DeviceId d = e.sampleTargetAt({local.x - r.x0, local.y - r.y0}, *target_); d.valid()) return d;
+  }
+  return {};
 }
 bool GroupPanelFace::setSampleHover(std::optional<Vec2> local) {
   bool changed = false;

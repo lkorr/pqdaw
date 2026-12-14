@@ -437,6 +437,9 @@ public:
   // DR.1: the Sampler (its group) that takes an audio file dropped at `local` — a drum pad's (the Drum Sampler's pad
   // grid); invalid: none here (the host then treats the whole block as the target, as before).
   virtual doc::DeviceId sampleTargetAt(ui::Vec2 /*local*/) const { return {}; }
+  // BR.AF: a meta face's own sample slot is under `local` (the Sampler's "Drop a sample here" well): the element hosting
+  // it (EngineSection) names its engine as the sample target.
+  virtual bool sampleWellAt(ui::Vec2 /*local*/) const { return false; }
   // DR.1: a file is dragged over `local` (nullopt: it left): the face lights the place a drop would go to. True: repaint.
   virtual bool setSampleHover(std::optional<ui::Vec2> /*local*/) { return false; }
   // TX.mod-all: where a wire into param `param` ends (ControlAnchor); nullopt: no visible control shows it now (the host

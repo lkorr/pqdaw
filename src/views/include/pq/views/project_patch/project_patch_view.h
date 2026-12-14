@@ -187,6 +187,7 @@ class Shell;
 class MeterSource;
 class PluginEditors;  // VP.6 (pq/views/plugin_editors.h)
 struct ProbedFile;
+class SamplePicker;  // BR.AF (pq/views/browser/sample_picker.h)
 class ArrangementView;
 namespace panel {
 class PanelWindow;
@@ -1159,6 +1160,16 @@ public:
   // TX.node-menu-fix1: while a node menu is open, where its choice goes (world units; drawn as a marker), else nullopt.
   const std::optional<graph::Point2>& spawnMark() const noexcept { return spawnMark_; }
   circuit::NodeMenu* openInsertMenu(uint32_t edge, ui::Vec2 at);
+  // BR.AF: the sample slot under device point `pos` — a drum pad, a Sampler's well (Face::sampleTargetAt) — as the
+  // Sampler group a file goes to (invalid: none). Tab there opens the sample picker (views::openSamplePicker, the
+  // arrangement's) whose choice loads that slot through the drop's path (loadSampleFiles); null: no slot there.
+  doc::DeviceId sampleSlotAt(ui::Vec2 pos) const;
+  SamplePicker* openSamplePickerAt(ui::Vec2 pos);
+  // BR.AF: audio files placed as a drop at world point `at` on `track` places them (into `replace` when valid): probed,
+  // then dropSamplers, one undo step. The canvas drop, the slot picker and the node menu's Samples tab all come here.
+  void loadSampleFiles(std::vector<std::string> audio, graph::Point2 at, doc::TrackId track, doc::DeviceId replace);
+  // BR.AF: the node menu's Samples tab: a Sampler loaded with `path` placed at world point `at` (a drop there).
+  void placeSampleAt(const std::string& path, graph::Point2 at);
 
   // ---- SM.8: audio files dropped on the circuit (docs/plans/SM.md "Decisions", Drop) --------------------------------
   // Audio files (Explorer or the browser) dragged over a band's circuit (any band: MIDI, audio, return, master; not its
