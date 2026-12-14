@@ -8,6 +8,7 @@
 
 #include <windows.h>
 
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <thread>
@@ -604,4 +605,46 @@ TEST_CASE("sample slot: publish refuses more than 10 minutes; a silent slot neve
   pq::dsp::SampleSource src = SampleData::source(d, 1.0);  // 1000 frames at 1 Hz: 16 minutes
   CHECK(!slot.publish(src, 48000.0, reclaimer).ok());
   CHECK(slot.generation() == 1);
+}
+
+// DQ.1c: a block in which at most three of the eight lanes play (and none resets) reads those lanes alone
+// (kernels_sample.cpp runSparse): the same bits as the eight-lane loop for them — the read, `playing`, the position,
+// a lane that ends mid-block — and an idle lane's frames as the loop writes them.
+TEST_CASE("sample atoms: DQ.1c sparse lanes — the same bits as the eight-lane loop, the idle lanes silent") {
+  const std::vector<float> l = noise(700, 11), r = noise(700, 12);
+  Slot s(l, r, 0, 44100.0);
+  const float rates[8] = {1.0f, 0.5f, 1.7f, 0.93f, 1.25f, 2.0f, 0.31f, 1.0f};
+  const float starts[8] = {0.0f, 10.0f, 3.5f, 100.0f, 0.0f, 0.25f, 7.0f, 100.0f};
+  Reader all(8), few(8);
+  for (Reader* x : {&all, &few})
+    for (uint32_t k = 0; k < 8; ++k) {
+      x->rate[k] = rates[k];
+      x->start[k] = starts[k];
+    }
+  const uint32_t lanes = (1u << 2) | (1u << 5) | (1u << 7);
+  all.run(s.slot, 256, 0xFF);  // (the trigger blocks: both in the vector loop, which resets)
+  few.run(s.slot, 256, lanes);
+  uint32_t sparseBlocks = 0, ended = 0;
+  for (int b = 0; b < 4; ++b) {
+    all.run(s.slot, 256);
+    few.run(s.slot, 256);
+    ++sparseBlocks;
+    for (uint32_t t = 0; t < 256; ++t)
+      for (uint32_t k = 0; k < 8; ++k) {
+        const size_t i = static_cast<size_t>(t) * 8 + k;
+        if (((lanes >> k) & 1u) != 0) {
+          CHECK(std::bit_cast<uint32_t>(few.out[i]) == std::bit_cast<uint32_t>(all.out[i]));
+          CHECK(std::bit_cast<uint32_t>(few.right[i]) == std::bit_cast<uint32_t>(all.right[i]));
+          CHECK(std::bit_cast<uint32_t>(few.playing[i]) == std::bit_cast<uint32_t>(all.playing[i]));
+          CHECK(std::bit_cast<uint32_t>(few.pos[i]) == std::bit_cast<uint32_t>(all.pos[i]));
+          if (t > 0 && pq::dsp::maskIsTrue(all.playing[i - 8]) && !pq::dsp::maskIsTrue(all.playing[i])) ++ended;
+        } else {
+          CHECK(few.out[i] == 0.0f);
+          CHECK(few.right[i] == 0.0f);
+          CHECK(!pq::dsp::maskIsTrue(few.playing[i]));
+        }
+      }
+  }
+  CHECK(sparseBlocks == 4);
+  CHECK(ended == 3);  // lanes 2, 5 and 7 reach the sample's end inside a sparse block
 }

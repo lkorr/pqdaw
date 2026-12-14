@@ -573,6 +573,30 @@ TEST_CASE("jit: a voice stage's independent recursions chain across the calls th
   CHECK(cs.maxVsInterp == 0.0);
 }
 
+// DQ.1c (codegen.cpp emitSteady): a voice loop of envelopes whose state settles (a one-pole at its target with the gate
+// held, at rest with it off) runs its first frame and fills the rest when the frame left the state as it was and the
+// gate held one value: bit-identical to running every frame, at every block size (blocks with a gate edge run frame by
+// frame). One voice: the group's other seven lanes idle, its own gate on for 450 frames at a time.
+TEST_CASE("jit: steady frames — a settled envelope loop fills its frames with the first one's, bit-identical (DQ.1c)") {
+  const Compiled c = compileText(R"(patch Steady {
+  out y : audio voice
+  g = gate_to_real(voice.gate)
+  e1 = z1(e1 + (g - e1) * 0.5)
+  e2 = z1(e2 + (g * 0.25 - e2) * 0.3)
+  e3 = z1(max(e3 * 0.9, g * 0.75))
+  y = (e1 + e2 + e3) * 0.1
+}
+)");
+  jit::CompileStats st;
+  REQUIRE(compiler().compile(c.sched, {}, &st).ok());
+  CHECK(st.steadyLoops >= 1);
+  CorpusStats cs;
+  jit::CompileOptions jo;
+  jo.voiceCode = jit::VoiceCode::Groups;
+  for (uint32_t voices : {1u, 8u, 19u}) checkPatch(c, voices, 0, jo, cs, true, kBlocks, std::size(kBlocks));
+  CHECK(cs.maxVsInterp == 0.0);
+}
+
 // OP.5: a stage starts with the kernel calls that are ready, so what leads into a per-sample loop (an oscillator's
 // phase that reads a call) and what reads the loop are inline ops next to it, in Block regions that also hold calls.
 // The loop's chain takes those ops (codegen.h "Chains"): they run in its loop over frames.

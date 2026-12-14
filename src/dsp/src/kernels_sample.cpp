@@ -1,8 +1,10 @@
 // The sample atoms (SM.2; semantics in pq/dsp/atoms.h "Tables", data in pq/dsp/sample_slot.h): sample_read_linear /
 // _cubic, sample_pos_linear / _cubic, sample_slice, sample_scrub — every one reads a SampleSlot.
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <type_traits>
 
 #include "kernels_common.h"
 #include "pq/dsp/atom_state.h"
@@ -377,6 +379,88 @@ struct SampleReadK {
     }
   }
 
+  // DQ.1c: runSimple's plain loop (no loop taps, a block-constant rate, no reset, no tempo law) for ≤ kSparseLanes
+  // playing lanes of eight. The idle lanes' frames are what the vector loop writes for them (silence, `playing` off,
+  // the frozen position) — one vector store per output and frame —, then each playing lane runs alone over the block
+  // with scalar taps (four neighbouring floats) and the same arithmetic as a vector lane (cubic4, the 32.32 step): the
+  // output is bit-identical. A drum kit's pads run for every voice of the group while one or two voices play each pad.
+  static constexpr uint32_t kSparseLanes = 3;
+  template <bool kStereo>
+  static void runSparse(const KernelArgs& a, SampleReadState& st, const float* dl, const float* dr, S8::I index, S8::I frac,
+                        S8::F active, S8::I incHi, S8::I incLo, S8::I lastIndex, S8::I endEff, S8::F posMul) noexcept {  // RT-safe
+    using F = S8::F;
+    constexpr uint32_t W = 8;
+    float* outL = a.out[0];
+    float* playing = a.out[1];
+    float* outR = a.out[2];
+    float* posOut = a.out[3];
+    const F fr0 = S8::mul(S8::toFloat(S8::template srli<8>(frac)), S8::set(k2pm24));
+    const F pos0 = S8::mul(S8::add(S8::toFloat(index), fr0), posMul);  // an idle lane's position (frozen)
+    const F zero = S8::zero(), idle = S8::band(active, zero);           // (+0: S::band(active, y) of an idle lane)
+    for (uint32_t f = 0; f < a.frames; ++f) {
+      S8::store(outL + f * W, idle);
+      S8::store(outR + f * W, idle);
+      S8::store(playing + f * W, zero);
+      S8::store(posOut + f * W, pos0);
+    }
+    alignas(32) int32_t ix[W], fx[W], ihA[W], ilA[W], lastA[W], endA[W];
+    alignas(32) float actA[W], pmA[W];
+    S8::storei(ix, index);
+    S8::storei(fx, frac);
+    S8::storei(ihA, incHi);
+    S8::storei(ilA, incLo);
+    S8::storei(lastA, lastIndex);
+    S8::storei(endA, endEff);
+    S8::store(actA, active);
+    S8::store(pmA, posMul);
+    const uint32_t lanes = static_cast<uint32_t>(_mm256_movemask_ps(active));
+    for (uint32_t l = 0; l < W; ++l) {
+      if (((lanes >> l) & 1u) == 0) continue;
+      int32_t idx = ix[l];
+      uint32_t fr = static_cast<uint32_t>(fx[l]);
+      const int32_t incH = ihA[l], last = lastA[l], end = endA[l];
+      const uint32_t incL = static_cast<uint32_t>(ilA[l]);
+      const __m128 pm = _mm_load_ss(pmA + l), on = _mm_load_ss(actA + l);  // (the mask's bits as they are)
+      const __m128 k24 = _mm_set_ss(k2pm24);
+      uint32_t f = 0;
+      bool alive = true;
+      for (; f < a.frames; ++f) {
+        const int32_t i = std::min(std::max(idx, 0), last);
+        const __m128 t = _mm_mul_ss(_mm_cvtepi32_ps(_mm_cvtsi32_si128(static_cast<int32_t>(fr >> 8))), k24);
+        const float* pl = dl + i;
+        const __m128 yl = interp4<S1, kCubic>(_mm_set_ss(pl[-1]), _mm_set_ss(pl[0]), _mm_set_ss(pl[1]), _mm_set_ss(pl[2]), t);
+        __m128 yr = yl;
+        if constexpr (kStereo) {
+          const float* pr = dr + i;
+          yr = interp4<S1, kCubic>(_mm_set_ss(pr[-1]), _mm_set_ss(pr[0]), _mm_set_ss(pr[1]), _mm_set_ss(pr[2]), t);
+        }
+        const size_t o = static_cast<size_t>(f) * W + l;
+        _mm_store_ss(outL + o, _mm_and_ps(on, yl));
+        _mm_store_ss(outR + o, _mm_and_ps(on, yr));
+        _mm_store_ss(playing + o, on);
+        _mm_store_ss(posOut + o, _mm_mul_ss(_mm_add_ss(_mm_cvtepi32_ps(_mm_cvtsi32_si128(idx)), t), pm));
+        const uint32_t nf = fr + incL;
+        const int32_t next = static_cast<int32_t>(static_cast<uint32_t>(idx) + static_cast<uint32_t>(incH) + (nf < fr ? 1u : 0u));
+        idx = next;
+        fr = nf;
+        if (!(next > -1 && end > next)) {  // the sample ends: idle from the next frame (its position frozen there)
+          alive = false;
+          ++f;
+          break;
+        }
+      }
+      if (!alive) actA[l] = 0.0f;
+      const __m128 tEnd = _mm_mul_ss(_mm_cvtepi32_ps(_mm_cvtsi32_si128(static_cast<int32_t>(fr >> 8))), k24);
+      const float posEnd = _mm_cvtss_f32(_mm_mul_ss(_mm_add_ss(_mm_cvtepi32_ps(_mm_cvtsi32_si128(idx)), tEnd), pm));
+      for (; f < a.frames; ++f) posOut[static_cast<size_t>(f) * W + l] = posEnd;  // (outputs: idle, written above)
+      ix[l] = idx;
+      fx[l] = static_cast<int32_t>(fr);
+    }
+    S8::storei(st.index, S8::loadi(ix));
+    S8::storeu32(st.frac, S8::loadi(fx));
+    S8::store(st.active, S8::load(actA));
+  }
+
   template <class S, uint32_t SM, int kTap, bool kStereo>
   static void runSimple(const KernelArgs& a, SampleReadState& st, const float* dl, const float* dr,
                         const LaneConsts<S>& cc, uint32_t newGen, bool resetActive, TempoLaw<S>& tl) noexcept {  // RT-safe
@@ -404,6 +488,14 @@ struct SampleReadK {
     const I newGenV = S::seti(static_cast<int32_t>(newGen));
     I incHi = zero, incLo = zero;
     if constexpr (splBit(SM, 0)) toFixed<S>(S::mul(rate.at(0), scale), incHi, incLo);
+    if constexpr (std::is_same_v<S, S8> && kTap == Taps::None && splBit(SM, 0)) {
+      // DQ.1c: few lanes playing (a rack's member runs for every voice of its group, while one or two of them play it:
+      // a drum pad) — read those lanes alone, the rest written as the vector loop writes an idle lane. Same values.
+      if (!resetActive && !tl.on && static_cast<uint32_t>(_mm_popcnt_u32(static_cast<unsigned>(_mm256_movemask_ps(active)))) <= kSparseLanes) {
+        runSparse<kStereo>(a, st, dl, dr, index, frac, active, incHi, incLo, lastIndex, endEff, posMul);
+        return;
+      }
+    }
     for (uint32_t f = 0; f < a.frames; ++f) {
       if (resetActive) {
         const auto r = reset.at(f);
