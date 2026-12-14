@@ -63,6 +63,11 @@ ClipView::ClipView(ViewContext& ctx) : Widget("clip-view"), ctx_(ctx), state_(st
   bind("pianoroll.duplicate", [](ClipView& v) { v.duplicateSelection(); });
   bind("pianoroll.delete", [](ClipView& v) { v.deleteSelection(); });
   bind("pianoroll.quantize", [](ClipView& v) { v.quantizeSelection(); });
+  // BR.AK: Legato, ×2, ÷2, Arpeggiate (the clip box's buttons; the selection, or the whole clip).
+  ctx_.setViewAction("pianoroll.legato", [this] { state_->legatoSelection(); }, [this] { return hasClip(); });
+  ctx_.setViewAction("pianoroll.doubleTime", [this] { state_->scaleSelectionTime(2, 1); }, [this] { return hasClip(); });
+  ctx_.setViewAction("pianoroll.halveTime", [this] { state_->scaleSelectionTime(1, 2); }, [this] { return hasClip(); });
+  ctx_.setViewAction("pianoroll.arpeggiate", [this] { state_->arpeggiateSelection(); }, [this] { return hasClip(); });
   bind("pianoroll.stepUp", [](ClipView& v) { v.stepSelection(1, doc::ops::StepUnit::Grid); });
   bind("pianoroll.stepDown", [](ClipView& v) { v.stepSelection(-1, doc::ops::StepUnit::Grid); });
   bind("pianoroll.equaveUp", [](ClipView& v) { v.stepSelection(1, doc::ops::StepUnit::Equave); });

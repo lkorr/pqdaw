@@ -568,6 +568,15 @@ public:
   void deleteSelection();
   void duplicateSelection();
   void quantizeSelection();
+  // BR.AK (Live's Legato / ×2 / ÷2, and Arpeggiate): the selection, or the whole clip when nothing is selected (as
+  // Quantize); one undo step each (ops::legatoNotes / scaleNotesTime / arpeggiateNotes). Arpeggiate's step is
+  // arpDivision(): 0 = the roll's grid (grid(): it follows the track's groove), else kPpq / N (N per beat).
+  void legatoSelection();
+  void scaleSelectionTime(int32_t num, int32_t den);
+  void arpeggiateSelection();
+  static constexpr int32_t kArpDivisions[] = {0, 3, 4, 5, 6, 7, 8, 12, 16};  // the clip box's ÷ menu (0: Grid)
+  int32_t arpDivision() const noexcept { return arpDivision_; }
+  void setArpDivision(int32_t perBeat) noexcept { arpDivision_ = perBeat; }
   void toggleSelectionActive();
   // Up / Down (StepUnit::Grid) and Shift+Up / Down (StepUnit::Equave) through ops::transposeNotes; Ratio notes step
   // on the harmonics of the clip's virtual fundamental (doc::virtualFundamental, kept by the document: T3.6-fix1).
@@ -1235,6 +1244,7 @@ private:
   bool fold_ = false;
   bool scale_ = false;
   bool harmonics_ = true;
+  int32_t arpDivision_ = 0;  // BR.AK: 0 = Grid, else N per beat (view state)
   LaneMode laneMode_ = LaneMode::Velocity;
   // GR.7 / GR.12: the display warp (the clip track's groove warp), the first-pass shift, its lookup hint, the draft
   // groove's header choices, and the open groove gesture.

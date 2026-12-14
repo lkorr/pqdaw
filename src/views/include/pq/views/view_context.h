@@ -1035,7 +1035,9 @@ public:
       // T7.14: Tune to JI / back (Ctrl+Shift+J), walk the active JI group (Alt+Up / Alt+Down), the proportion tool (J)
       "pianoroll.tuneToJi", "pianoroll.walkUp", "pianoroll.walkDown", "pianoroll.proportionTool",
       // AP.7: Flatten to Clip (Ctrl+Alt+F)
-      "pianoroll.flattenArp"};
+      "pianoroll.flattenArp",
+      // BR.AK: the clip box's Legato / ×2 / ÷2 / Arp buttons (no default keys)
+      "pianoroll.legato", "pianoroll.doubleTime", "pianoroll.halveTime", "pianoroll.arpeggiate"};
   // View actions of the MOS wheel (T3.14): installMosWheel sets the handler (Ctrl+Shift+W, Q15).
   static constexpr std::string_view kMosWheelActions[] = {"tuning.openMosWheel"};
   // T3.10: the mixer view's toggle (Ctrl+Alt+M), forwarded the same way (installMixer sets the handler).

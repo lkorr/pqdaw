@@ -703,6 +703,326 @@ EditResult duplicateNotes(const Project& p, IdSource& ids, ClipRef clip, std::sp
   return e;
 }
 
+// ---- BR.AK: Legato, ×2 / ÷2, Arpeggiate -----------------------------------------------------------------------
+
+namespace {
+
+// The notes an op acts on, in the clip's order (start, id): `keys`, or every note of the clip when it is empty.
+Result<std::vector<Note>> notesOf(const NoteClip& c, std::span<const NoteKey> keys) {
+  std::vector<Note> out;
+  if (keys.empty()) {
+    out.assign(c.notes.begin(), c.notes.end());
+    return out;
+  }
+  out.reserve(keys.size());
+  for (const NoteKey& k : distinct(keys)) {
+    const Note* n = c.notes.locate(k);
+    if (!n) return notFound("note not found");
+    out.push_back(*n);
+  }
+  std::sort(out.begin(), out.end(), [](const Note& a, const Note& b) { return keyOf(a) < keyOf(b); });
+  return out;
+}
+
+// d · num / den rounded half up (towards +∞), exact in integers for |d| ≤ kMaxTicks and num, den ≤ kMaxTimeScale.
+Ticks scaleTicks(Ticks d, int64_t num, int64_t den) noexcept {
+  const int64_t q = floorDiv(d, den);
+  const int64_t r = d - q * den;  // 0 ≤ r < den
+  return q * num + floorDiv(2 * r * num + den, 2 * den);
+}
+
+// Applies commands to a working snapshot one by one, keeping them for the edit (builders that read their own results).
+struct Scratch {
+  Snapshot snap;
+  std::vector<Command> done;
+  explicit Scratch(const Project& p) : snap(Snapshot{}, &p) {}  // non-owning: p outlives the builder
+  Status push(Command c) {
+    ChangeSet cs;
+    Result<Snapshot> next = apply(snap, c, cs);
+    if (!next) return std::move(next).error();
+    snap = std::move(*next);
+    done.push_back(std::move(c));
+    return ok();
+  }
+};
+
+}  // namespace
+
+EditResult legatoNotes(const Project& p, ClipRef clip, std::span<const NoteKey> notes) {
+  Result<ClipFound> f = findClip(p, clip);
+  if (!f) return std::move(f).error();
+  Result<std::vector<Note>> set = notesOf(*f->clip, notes);
+  if (!set) return std::move(set).error();
+  Edit e = makeEdit("Legato");
+  e.noteClip = clip;
+  UpdateNotes u{clip, {}};
+  const std::vector<Note>& v = *set;
+  e.notes.reserve(v.size());
+  size_t next = 0;  // the first note that starts later than v[i]
+  for (size_t i = 0; i < v.size(); ++i) {
+    while (next < v.size() && v[next].start <= v[i].start) ++next;
+    Note m = v[i];
+    if (next < v.size()) m.length = v[next].start - m.start;
+    if (!(m == v[i])) u.updates.push_back({keyOf(v[i]), m});
+    e.notes.push_back(keyOf(m));
+  }
+  if (!u.updates.empty()) batchOf(e).commands.push_back(std::move(u));
+  return e;
+}
+
+EditResult scaleNotesTime(const Project& p, ClipRef clip, std::span<const NoteKey> notes, int32_t num, int32_t den) {
+  if (num < 1 || den < 1 || num > kMaxTimeScale || den > kMaxTimeScale) return invalid("time scale out of range");
+  Result<ClipFound> f = findClip(p, clip);
+  if (!f) return std::move(f).error();
+  const NoteClip& c = *f->clip;
+  Result<std::vector<Note>> set = notesOf(c, notes);
+  if (!set) return std::move(set).error();
+  const bool whole = notes.empty();
+  Edit e = makeEdit(num > den ? "Stretch Notes" : "Compress Notes");
+  e.noteClip = clip;
+  if (set->empty() && !whole) return e;
+  const int64_t g = std::gcd(num, den);
+  const int64_t N = num / g, D = den / g;
+  Ticks origin = whole ? (c.loop.enabled ? c.loop.start : c.contentStart) : kMaxTicks;
+  for (const Note& n : *set) origin = std::min(origin, n.start);
+  auto at = [&](Ticks t) { return origin + scaleTicks(t - origin, N, D); };  // a content tick
+  auto len = [&](Ticks t) { return scaleTicks(t, N, D); };                   // a span (note ticks, glides)
+  UpdateNotes u{clip, {}};
+  std::vector<NoteId> ids;
+  ids.reserve(set->size());
+  e.notes.reserve(set->size());
+  for (const Note& n : *set) {
+    Note m = n;
+    m.start = at(n.start);
+    m.length = std::max<Ticks>(at(n.start + n.length) - m.start, 1);
+    PQ_DOC_TRY(checkTick(m.start, "note start"));
+    PQ_DOC_TRY(checkLength(m.length, "note length"));
+    if (!(m == n)) u.updates.push_back({keyOf(n), m});
+    e.notes.push_back(keyOf(m));
+    ids.push_back(n.id);
+  }
+  std::sort(ids.begin(), ids.end());
+  auto inSet = [&](NoteId id) { return std::binary_search(ids.begin(), ids.end(), id); };
+  if (!u.updates.empty()) batchOf(e).commands.push_back(std::move(u));
+  // The note-tick curves.
+  SetNoteCurves sc{clip, {}};
+  for (const NoteCurves& nc : noteCurvesOf(c)) {
+    if (!inSet(nc.note)) continue;
+    NoteCurves m = nc;
+    for (std::vector<Breakpoint>* pts : {&m.pitch, &m.pressure, &m.timbre})
+      for (Breakpoint& b : *pts) b.tick = len(b.tick);
+    for (NoteBend* b : {&m.bendIn, &m.bendOut})
+      if (b->set()) b->length = std::max<Ticks>(len(b->length), 1);
+    if (NoteVibrato& v = m.vibrato; v.set()) {
+      v.onset = len(v.onset);
+      v.fadeIn = len(v.fadeIn);
+      v.fadeOut = len(v.fadeOut);
+      if (v.end != 0) v.end = std::max(len(v.end), v.onset + 1);
+      if (v.unit == NoteVibrato::RateUnit::Beats)
+        v.rate = std::clamp(static_cast<float>(static_cast<double>(v.rate) * static_cast<double>(D) / static_cast<double>(N)),
+                            kMinVibratoBeats, kMaxVibratoBeats);
+    }
+    if (!(m == nc)) sc.curves.push_back(std::move(m));
+  }
+  if (!sc.curves.empty()) batchOf(e).commands.push_back(std::move(sc));
+  // The warps of the groups whose anchor scales (group ticks from the anchor's start: a span).
+  if (c.groups) {
+    JiGroupList list(jiGroupsOf(c).begin(), jiGroupsOf(c).end());
+    bool changed = false;
+    for (JiGroup& gr : list) {
+      if (!inSet(gr.anchor)) continue;
+      for (JiWarp& w : gr.warps) {
+        const Ticks a = len(w.at), b = len(w.at + w.glide);
+        changed |= a != w.at || b - a != w.glide;
+        w.at = a;
+        w.glide = b - a;
+      }
+    }
+    if (changed) batchOf(e).commands.push_back(SetJiGroups{clip, std::move(list)});
+  }
+  if (whole) {
+    ClipLoop l = c.loop;
+    l.start = at(c.loop.start);
+    l.end = std::max(at(c.loop.end), l.start + 1);
+    if (!(l == c.loop)) batchOf(e).commands.push_back(SetClipLoop{clip, l});
+  }
+  return e;
+}
+
+EditResult arpeggiateNotes(const Project& p, IdSource& ids, ClipRef clip, std::span<const NoteKey> notes,
+                           const ArpStep& step, ArpOrder order) {
+  if (step.ticks < 0) return invalid("arpeggio step must be positive");
+  if (step.ticks == 0 && (step.grid == nullptr || !step.grid->enabled())) return invalid("the grid is off");
+  Result<ClipFound> f = findClip(p, clip);
+  if (!f) return std::move(f).error();
+  const NoteClip& c = *f->clip;
+  Result<std::vector<Note>> set = notesOf(c, notes);
+  if (!set) return std::move(set).error();
+  Edit e = makeEdit("Arpeggiate");
+  e.noteClip = clip;
+  const std::vector<Note>& v = *set;
+  // The chords: runs of ≥ 2 notes with one start (v is in start order).
+  struct Chord {
+    size_t first = 0, count = 0;
+  };
+  std::vector<Chord> chords;
+  for (size_t i = 0; i < v.size();) {
+    size_t j = i + 1;
+    while (j < v.size() && v[j].start == v[i].start) ++j;
+    if (j - i >= 2) chords.push_back({i, j - i});
+    i = j;
+  }
+  if (chords.empty()) {
+    for (const Note& n : v) e.notes.push_back(keyOf(n));
+    return e;
+  }
+  // Pitch order: the resolved Hz (an unresolvable note last), ties by id.
+  const ClipPitches cp = resolveClipPitches(p, f->path, c);
+  std::vector<std::pair<NoteId, double>> hz;
+  hz.reserve(cp.notes.size());
+  for (const NotePitch& np : cp.notes) hz.emplace_back(np.note, np.hz.value_or(std::numeric_limits<double>::infinity()));
+  std::sort(hz.begin(), hz.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+  auto hzOf = [&](NoteId id) {
+    const auto it = std::lower_bound(hz.begin(), hz.end(), id, [](const auto& x, NoteId k) { return x.first < k; });
+    return it != hz.end() && it->first == id ? it->second : std::numeric_limits<double>::infinity();
+  };
+  // The plan: per chord, its notes in play order and its slots.
+  struct Move {
+    NoteKey key;
+    Ticks start = 0, length = 0;
+  };
+  struct Copy {
+    NoteKey source;
+    Ticks start = 0, length = 0;
+  };
+  std::vector<Move> moves;
+  std::vector<Copy> copies;
+  std::vector<NoteKey> gone;
+  std::vector<std::pair<NoteId, Ticks>> moved;  // (note, dt) of the moved notes
+  std::vector<Ticks> slots;
+  std::vector<const Note*> played;
+  for (const Chord& ch : chords) {
+    played.clear();
+    Ticks end = 0;
+    for (size_t i = ch.first; i < ch.first + ch.count; ++i) {
+      played.push_back(&v[i]);
+      end = std::max(end, v[i].start + v[i].length);
+    }
+    std::stable_sort(played.begin(), played.end(), [&](const Note* a, const Note* b) {
+      const double ha = hzOf(a->id), hb = hzOf(b->id);
+      if (ha != hb) return order == ArpOrder::Up ? ha < hb : ha > hb;
+      return a->id < b->id;
+    });
+    const Ticks start = played.front()->start;
+    slots.clear();
+    for (Ticks t = start; t < end;) {
+      slots.push_back(t);
+      if (moves.size() + copies.size() + slots.size() > kMaxArpNotes) return invalid("the arpeggio would make too many notes");
+      const Ticks nt = step.ticks > 0 ? t + step.ticks : step.grid->lineAfter(t + step.gridOrigin) - step.gridOrigin;
+      if (nt <= t) break;  // (a grid without lines past t)
+      t = nt;
+    }
+    slots.push_back(end);
+    const size_t n = slots.size() - 1, m = played.size();
+    for (size_t i = 0; i < n; ++i) {
+      const Note& src = *played[i % m];
+      const Ticks len = std::max<Ticks>(slots[i + 1] - slots[i], 1);
+      if (i < m) {
+        moves.push_back({keyOf(src), slots[i], len});
+        if (slots[i] != src.start) moved.emplace_back(src.id, slots[i] - src.start);
+      } else {
+        copies.push_back({keyOf(src), slots[i], len});
+      }
+    }
+    for (size_t j = n; j < m; ++j) gone.push_back(keyOf(*played[j]));
+  }
+  Scratch s(p);
+  // 1. The notes without a slot go first (their members re-anchored: deleteNotes), so what follows reads the result.
+  if (!gone.empty()) {
+    EditResult d = deleteNotes(p, clip, gone);
+    if (!d) return d;
+    for (const Command& cmd : d->batch().commands) PQ_DOC_TRY(s.push(cmd));
+  }
+  // 2. The chord notes to their first slot; a JI group whose anchor moves keeps its warps where they are in the clip.
+  {
+    Result<ClipFound> now = findClip(*s.snap, clip);
+    if (!now) return std::move(now).error();
+    const NoteClip& cc = *now->clip;
+    UpdateNotes u{clip, {}};
+    for (const Move& mv : moves) {
+      const Note* n = cc.notes.locate(mv.key);
+      if (!n) return notFound("note not found");
+      Note m = *n;
+      m.start = mv.start;
+      m.length = mv.length;
+      if (!(m == *n)) u.updates.push_back({keyOf(*n), m});
+      e.notes.push_back(keyOf(m));
+    }
+    std::optional<SetJiGroups> warps;
+    if (cc.groups && !moved.empty()) {
+      std::sort(moved.begin(), moved.end());
+      JiGroupList list(jiGroupsOf(cc).begin(), jiGroupsOf(cc).end());
+      bool changed = false;
+      for (JiGroup& gr : list) {
+        const auto it = std::lower_bound(moved.begin(), moved.end(), gr.anchor, [](const auto& x, NoteId k) { return x.first < k; });
+        if (it == moved.end() || it->first != gr.anchor || gr.warps.empty()) continue;
+        gr.warps = shiftedWarps(gr.warps, it->second);
+        changed = true;
+      }
+      if (changed) warps = SetJiGroups{clip, std::move(list)};
+    }
+    if (!u.updates.empty()) PQ_DOC_TRY(s.push(std::move(u)));
+    if (warps) PQ_DOC_TRY(s.push(std::move(*warps)));
+  }
+  // 3. The later slots: copies of the chord notes, with their curves and JI (as duplicateNotes).
+  if (!copies.empty()) {
+    Result<ClipFound> now = findClip(*s.snap, clip);
+    if (!now) return std::move(now).error();
+    const NoteClip& cc = *now->clip;
+    AddNotes a{clip, {}};
+    a.notes.reserve(copies.size());
+    std::vector<NoteId> sources;
+    sources.reserve(copies.size());
+    // A chord with copies gave every one of its notes a slot (moved in step 2): where each one is now.
+    std::vector<NoteKey> now2;
+    now2.reserve(moves.size());
+    for (const Move& mv : moves) now2.push_back({mv.start, mv.key.id});
+    std::sort(now2.begin(), now2.end(), [](const NoteKey& x, const NoteKey& y) { return x.id < y.id; });
+    for (const Copy& cp2 : copies) {
+      const auto it = std::lower_bound(now2.begin(), now2.end(), cp2.source.id, [](const NoteKey& x, NoteId k) { return x.id < k; });
+      const Note* n = it != now2.end() && it->id == cp2.source.id ? cc.notes.locate(*it) : nullptr;
+      if (!n) return notFound("note not found");
+      Note m = *n;
+      m.id = ids.note();
+      m.start = cp2.start;
+      m.length = cp2.length;
+      PQ_DOC_TRY(validateNote(m));
+      sources.push_back(n->id);
+      a.notes.push_back(m);
+      e.notes.push_back(keyOf(m));
+    }
+    Result<std::optional<SetNoteCurves>> carried = copiedCurves(clip, cc, noteCurvesOf(cc), sources, a.notes);
+    if (!carried) return std::move(carried).error();
+    Result<CopiedJi> cj = copyJi(clip, cc, JiSource{jiGroupsOf(cc), notesWrittenOf(cc)}, sources, a.notes, ids);
+    if (!cj) return std::move(cj).error();
+    e.jiGroups = cj->made;
+    std::vector<Command> tail;
+    tail.push_back(std::move(a));
+    if (*carried) tail.push_back(std::move(**carried));
+    if (cj->groups) tail.push_back(std::move(*cj->groups));
+    if (cj->written) tail.push_back(std::move(*cj->written));
+    for (Command& cmd : tail) s.done.push_back(std::move(cmd));  // (the last step: nothing reads its result)
+  }
+  // The single notes of the set stay selected with the arpeggios.
+  for (size_t i = 0, k = 0; i < v.size(); ++i) {
+    while (k < chords.size() && chords[k].first + chords[k].count <= i) ++k;
+    if (k == chords.size() || i < chords[k].first) e.notes.push_back(keyOf(v[i]));
+  }
+  Batch& b = batchOf(e);
+  b.commands = std::move(s.done);
+  return e;
+}
+
 std::optional<Rational> simplestRatioBetween(double lo, double hi) noexcept {
   if (!(lo > 0.0) || !(hi >= lo) || !std::isfinite(hi)) return std::nullopt;
   // Continued-fraction terms of the simplest number in [lo, hi] (the Stern–Brocot node closest to the root): the

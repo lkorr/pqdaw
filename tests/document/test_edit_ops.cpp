@@ -519,6 +519,140 @@ TEST_CASE("edit ops: quantize (Ctrl+U) to straight and tuplet grids, amount, all
   }
 }
 
+// ---- BR.AK: Legato, ×2 / ÷2, Arpeggiate ------------------------------------------------------------------------------
+
+namespace {
+std::vector<const Note*> notesFrom(const NoteClip& c, pq::Ticks from) {
+  std::vector<const Note*> v;
+  for (const Note& n : c.notes)
+    if (n.start >= from) v.push_back(&n);
+  return v;
+}
+}  // namespace
+
+TEST_CASE("edit ops: legato (BR.AK) — each note to the next later start, chords together, the last kept") {
+  Fixture f;
+  const ClipRef b{f.lead, f.clipB};  // degrees 0, 2, 4 at 0, kPpq, 2·kPpq, each kPpq/2
+  const Note chord[] = {makeNote(f.store.ids(), 3 * pq::kPpq, 1, 100), makeNote(f.store.ids(), 3 * pq::kPpq, 3, 50)};
+  commit(f.store, ops::addNotes(f.doc(), f.store.ids(), b, chord));
+  commit(f.store, ops::legatoNotes(f.doc(), b, {}));  // the whole clip
+  std::vector<pq::Ticks> lengths;
+  for (const Note& n : f.clip(f.lead, f.clipB).notes) lengths.push_back(n.length);
+  CHECK(lengths == std::vector<pq::Ticks>{pq::kPpq, pq::kPpq, pq::kPpq, 100, 50});
+  // A selection: only its own notes count (the first ends at the second selected one).
+  REQUIRE(f.store.undo());
+  std::vector<NoteKey> sel;
+  for (const Note& n : f.clip(f.lead, f.clipB).notes)
+    if (n.start == 0 || n.start == 2 * pq::kPpq) sel.push_back(keyOf(n));
+  auto l = ops::legatoNotes(f.doc(), b, sel);
+  commit(f.store, l);
+  CHECK(f.clip(f.lead, f.clipB).notes.begin()->length == 2 * pq::kPpq);
+  CHECK(l->notes.size() == 2);
+}
+
+TEST_CASE("edit ops: ×2 / ÷2 (BR.AK) — from the earliest start, curves and loop scaled, ×2 then ÷2 exact") {
+  Fixture f;
+  const ClipRef b{f.lead, f.clipB};
+  const NoteClip& c0 = f.clip(f.lead, f.clipB);
+  std::vector<Note> notes0(c0.notes.begin(), c0.notes.end());
+  // A drawn curve and a bend on the second note, a vibrato on the third.
+  NoteCurves nc;
+  nc.note = notes0[1].id;
+  nc.pitch = {Breakpoint{0, 0.0f}, Breakpoint{pq::kPpq / 8 + 1, 50.0f}};
+  nc.bendOut.length = pq::kPpq / 6;
+  nc.bendOut.other = notes0[2].id;
+  NoteCurves vib;
+  vib.note = notes0[2].id;
+  vib.vibrato.depthCents = 20.0f;
+  vib.vibrato.rate = 4.0f;
+  vib.vibrato.unit = NoteVibrato::RateUnit::Beats;
+  vib.vibrato.onset = pq::kPpq / 10;
+  vib.vibrato.fadeIn = 7;
+  REQUIRE(f.store.dispatch(SetNoteCurves{b, {nc, vib}}).ok());
+  const NoteClip before = f.clip(f.lead, f.clipB);
+
+  commit(f.store, ops::scaleNotesTime(f.doc(), b, {}, 2, 1));
+  const NoteClip& x2 = f.clip(f.lead, f.clipB);
+  std::vector<pq::Ticks> starts, lengths;
+  for (const Note& n : x2.notes) {
+    starts.push_back(n.start);
+    lengths.push_back(n.length);
+  }
+  CHECK(starts == std::vector<pq::Ticks>{0, 2 * pq::kPpq, 4 * pq::kPpq});
+  CHECK(lengths == std::vector<pq::Ticks>{pq::kPpq, pq::kPpq, pq::kPpq});
+  CHECK(x2.loop.end == 2 * before.loop.end);
+  const NoteCurves* c1 = findNoteCurves(x2, notes0[1].id);
+  REQUIRE(c1);
+  CHECK(c1->pitch[1].tick == pq::kPpq / 4 + 2);
+  CHECK(c1->bendOut.length == pq::kPpq / 3);
+  const NoteCurves* c2 = findNoteCurves(x2, notes0[2].id);
+  REQUIRE(c2);
+  CHECK(c2->vibrato.onset == pq::kPpq / 5);
+  CHECK(c2->vibrato.fadeIn == 14);
+  CHECK(c2->vibrato.rate == doctest::Approx(2.0f));
+
+  commit(f.store, ops::scaleNotesTime(f.doc(), b, {}, 1, 2));
+  const NoteClip& back = f.clip(f.lead, f.clipB);
+  CHECK(std::equal(back.notes.begin(), back.notes.end(), before.notes.begin(), before.notes.end()));
+  CHECK(*back.curves == *before.curves);
+  CHECK(back.loop == before.loop);
+
+  // A selection scales from its own earliest start, and leaves the loop alone.
+  const NoteKey two[] = {keyOf(notes0[1]), keyOf(notes0[2])};
+  auto s = ops::scaleNotesTime(f.doc(), b, two, 2, 1);
+  commit(f.store, s);
+  starts.clear();
+  for (const Note& n : f.clip(f.lead, f.clipB).notes) starts.push_back(n.start);
+  CHECK(starts == std::vector<pq::Ticks>{0, pq::kPpq, 3 * pq::kPpq});
+  CHECK(f.clip(f.lead, f.clipB).loop == before.loop);
+  CHECK_FALSE(ops::scaleNotesTime(f.doc(), b, {}, 0, 1).ok());
+}
+
+TEST_CASE("edit ops: arpeggiate (BR.AK) — a chord becomes one cycling voice at /5 per beat, Down, the grid") {
+  Fixture f;
+  const ClipRef b{f.lead, f.clipB};
+  const pq::Ticks at = 3 * pq::kPpq;
+  const Note chord[] = {makeNote(f.store.ids(), at, 7, pq::kPpq), makeNote(f.store.ids(), at, 3, pq::kPpq),
+                        makeNote(f.store.ids(), at, 5, pq::kPpq)};
+  commit(f.store, ops::addNotes(f.doc(), f.store.ids(), b, chord));
+  auto degreesFrom = [&](pq::Ticks from) {
+    std::vector<int32_t> d;
+    for (const Note* n : notesFrom(f.clip(f.lead, f.clipB), from)) d.push_back(n->pitch.degree());
+    return d;
+  };
+
+  auto a = ops::arpeggiateNotes(f.doc(), f.store.ids(), b, {}, ops::ArpStep{pq::kPpq / 5});
+  commit(f.store, a);
+  const std::vector<const Note*> run = notesFrom(f.clip(f.lead, f.clipB), at);
+  REQUIRE(run.size() == 5);
+  for (size_t i = 0; i < run.size(); ++i) {
+    CHECK(run[i]->start == at + static_cast<pq::Ticks>(i) * (pq::kPpq / 5));
+    CHECK(run[i]->length == pq::kPpq / 5);
+  }
+  CHECK(degreesFrom(at) == std::vector<int32_t>{3, 5, 7, 3, 5});  // Up, cycling
+  CHECK(f.clip(f.lead, f.clipB).notes.size() == 3 + 5);          // the single notes are untouched
+  CHECK(a->notes.size() == 3 + 5);
+
+  REQUIRE(f.store.undo());
+  commit(f.store, ops::arpeggiateNotes(f.doc(), f.store.ids(), b, {}, ops::ArpStep{pq::kPpq / 5}, ops::ArpOrder::Down));
+  CHECK(degreesFrom(at) == std::vector<int32_t>{7, 5, 3, 7, 5});
+
+  // Fewer slots than notes: the notes left without one go.
+  REQUIRE(f.store.undo());
+  commit(f.store, ops::arpeggiateNotes(f.doc(), f.store.ids(), b, {}, ops::ArpStep{pq::kPpq / 2}));
+  CHECK(degreesFrom(at) == std::vector<int32_t>{3, 5});
+
+  // The grid (1/16): its lines inside the chord's span.
+  REQUIRE(f.store.undo());
+  const pq::TimeSigMap sigs;
+  const pq::Grid g16(pq::GridSpec{pq::GridMode::Fixed, 0, 4, 1, true, false}, sigs, 0.0);
+  commit(f.store, ops::arpeggiateNotes(f.doc(), f.store.ids(), b, {}, ops::ArpStep{0, &g16}));
+  CHECK(degreesFrom(at) == std::vector<int32_t>{3, 5, 7, 3});
+  for (const Note* n : notesFrom(f.clip(f.lead, f.clipB), at)) CHECK(n->length == pq::kPpq / 4);
+  const pq::Grid off(pq::GridSpec{pq::GridMode::Fixed, 0, 4, 1, true, true}, sigs, 0.0);
+  CHECK_FALSE(ops::arpeggiateNotes(f.doc(), f.store.ids(), b, {}, ops::ArpStep{0, &off}).ok());
+}
+
 TEST_CASE("edit ops: identity conversions (freeze to cents, snap to degree)") {
   Fixture f;
   const ClipRef a{f.lead, f.clipA};  // 31-EDO

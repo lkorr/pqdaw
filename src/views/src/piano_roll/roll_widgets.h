@@ -70,6 +70,9 @@ private:
   ui::Widget* arpRow_ = nullptr;
   ui::Toggle* arpPreview_ = nullptr;
   ui::Button* arpFlatten_ = nullptr;
+  // BR.AK: Legato · ×2 · ÷2 and Arp [step] above the Loop switch (not counted by paint's info lines).
+  ui::Widget* ops_ = nullptr;
+  ui::Dropdown* arpStep_ = nullptr;
 };
 
 class CornerPanel : public ui::Widget {
