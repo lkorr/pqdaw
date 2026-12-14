@@ -660,6 +660,94 @@ TEST_CASE("rendered waves (BR.V): a clip whose render is arriving draws the arri
   }
 }
 
+// BR.AH (ticket 2026-12-14_08-37-23): while the tempo is dragged every move is a new key, so the newest render never
+// arrives and the older one is drawn. A render's frames follow the tempo it was rendered under; drawn through the song's
+// tempo now, a warped clip changed size during the drag and jumped back when it ended. The render keeps its timeline,
+// and the stale render is drawn through it: a Complex clip rendered at 120 BPM draws the same columns at 140 BPM, and
+// under a tempo ramp, as at 120 (its length in ticks never changes).
+TEST_CASE("rendered waves (BR.AH): a stale render is drawn through the tempo it was rendered under; a tempo drag leaves the clip's picture alone") {
+  Rig r;
+  r.apply(doc::ops::setAudioClipWarp(*r.ctx->doc(), std::span<const doc::ClipRef>(&r.drums[0], 1), doc::AudioWarp::Complex, 120.0));
+  REQUIRE(r.ctx->doc()->timeline->tempoMap.bpmAt(r.clip(0).start) == 120.0);
+  // A render whose level rises over its frames (where a frame lands shows in the picture). No poster: it runs at once.
+  // Once `dragging`, a render never finishes (each move of a drag cancels it).
+  std::atomic<bool> dragging{false};
+  r.ctx->waveforms().setClipRenderer([&dragging](const doc::Project& p, const ClipWaveRequest& q) -> Result<std::vector<std::vector<float>>> {
+    if (dragging.load()) {
+      while (q.cancel == nullptr || !q.cancel->load()) std::this_thread::sleep_for(1ms);
+      return Error{ErrorCode::Unknown, "cancelled", {}};
+    }
+    const doc::Track* t = doc::findTrackPtr(p, q.clip.track);
+    const doc::AudioClip& c = *t->clips[static_cast<size_t>(doc::findClipIndex(*t, q.clip.clip))].audio;
+    const TempoMap& tm = p.timeline->tempoMap;
+    const int64_t n = tm.ticksToSamples(c.start + c.length, q.config.sampleRate) - tm.ticksToSamples(c.start, q.config.sampleRate);
+    std::vector<std::vector<float>> out(1, std::vector<float>(static_cast<size_t>(n)));
+    for (int64_t i = 0; i < n; ++i)
+      out[0][static_cast<size_t>(i)] = static_cast<float>(i) / static_cast<float>(n) * static_cast<float>(std::sin(static_cast<double>(i) * 0.37));
+    return out;
+  });
+  const RenderedLookup at120 = r.look(0);
+  REQUIRE(at120.wave != nullptr);
+  CHECK_FALSE(at120.stale);
+  const RenderedWave* w = at120.wave;
+  REQUIRE(w->timeline != nullptr);
+  CHECK(w->timeline->tempoMap.bpmAt(r.clip(0).start) == 120.0);
+  const media::WaveformOverview* srcOv = r.ctx->waveforms().overview(r.clip(0).sample);
+  REQUIRE(srcOv != nullptr);
+  // The clip's picture under the song's tempo map now, drawn from `wave`.
+  auto picture = [&](const RenderedWave& wave) {
+    const doc::Track* t = doc::findTrackPtr(*r.ctx->doc(), r.drums[0].track);
+    const doc::AudioClipPtr clip = t->clips[static_cast<size_t>(doc::findClipIndex(*t, r.drums[0].clip))].audio;
+    const TempoMap& tm = r.ctx->doc()->timeline->tempoMap;
+    const arrangement::AudioLayout L = arrangement::makeAudioLayout(*r.ctx->doc(), r.drums[0].track, clip);
+    const arrangement::AudioEnvelope env = arrangement::audioEnvelope(*clip, L, tm, {});
+    const double W = 800.0, k = W / static_cast<double>(clip->length);
+    arrangement::WaveSource src;
+    src.rendered = &wave;
+    ui::DrawList dl;
+    dl.reset(800, 200);
+    (void)arrangement::paintClipWaveform(dl, r.ctx->waveforms(), *srcOv, *clip, L, env, tm, k, 0.0, 0.0f, static_cast<float>(W), 0.0f,
+                                         200.0f, ui::rgba(255, 255, 255), 1.0f, src);
+    std::vector<std::pair<float, float>> v;
+    for (const ui::Vertex& x : dl.vertices()) v.emplace_back(x.pos.x, x.pos.y);
+    return v;
+  };
+  const auto ref = picture(*w);
+  REQUIRE(ref.size() > 100);
+  // The drag: a poster, so the new key's render waits for its debounce (and each move would cancel it).
+  QueuePoster qp;
+  r.ctx->setUiPoster(qp.poster());
+  dragging = true;
+  const std::vector<std::vector<TempoPoint>> maps = {{TempoPoint{0, 140.0}},
+                                                      {TempoPoint{0, 100.0, TempoCurve::Linear}, TempoPoint{16 * kPpq, 170.0}}};
+  for (const auto& m : maps) {
+    CAPTURE(m.size());
+    REQUIRE(r.ctx->store().dispatch(doc::SetTempoMap{m}).ok());
+    const RenderedLookup l = r.look(0);
+    REQUIRE(l.wave == w);  // the older render stands in
+    CHECK(l.stale);
+    const auto now = picture(*l.wave);
+    REQUIRE(now.size() == ref.size());
+    float worst = 0.0f;
+    for (size_t i = 0; i < ref.size(); ++i)
+      worst = std::max({worst, std::abs(now[i].first - ref[i].first), std::abs(now[i].second - ref[i].second)});
+    CHECK(worst < 1e-3f);
+  }
+  // Without its timeline (the old behaviour) the same render drawn at 140 BPM is another picture: the test sees it.
+  {
+    REQUIRE(r.ctx->store().dispatch(doc::SetTempoMap{{TempoPoint{0, 140.0}}}).ok());
+    RenderedWave bare = *w;
+    bare.timeline.reset();
+    const auto now = picture(bare);
+    bool differs = now.size() != ref.size();
+    for (size_t i = 0; i < ref.size() && !differs; ++i)
+      differs = std::abs(now[i].first - ref[i].first) > 0.5f || std::abs(now[i].second - ref[i].second) > 0.5f;
+    CHECK(differs);
+  }
+  r.ctx->waveforms().setClipRenderer({});
+  r.ctx->setUiPoster({});
+}
+
 #ifdef _WIN32
 // BR.R: in Windows' background mode (idle CPU priority) the render waited for seconds to minutes while the cores were
 // busy: the drawn clip followed its edit only once playback stopped.
