@@ -2713,3 +2713,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: -Affected -Slow 78/78; cones tests (graph, parallel chaos oracle within 1e-6 under RtScope, 16-pad render cones on vs off); ship pq_bench_dsp links.
 - Perf / CPU-efficiency check (ship ns/block @64): 16-pad pattern 27123 → 8531, sequencer 26615 → 9250, 6 pads 10597 → 5463, idle 3500 → 2412, pitch env on 9354 → 3034; ticket project headless 0.96 % → 0.38 % of a core.
 - Notes/blockers: control-rate pitch conversion + Amount-0 skip not done, now 0.04–0.09 % of a core (Q?-DQ.1a-b); pitch env gate change (Q?-DQ.1a-a). No live check.
+
+## 2026-12-14 · DQ.1b · task/DQ.1b-drum-profile-ui (merged 6134741f)
+- Did: measured the ticket project in an own ship pqdaw + headless; pattern view resolves its device once per snapshot (page specs cached); groove circle repaints stopped only when the position moves; pq_bench_patch_cpu --play waits for samples, prints RMS, --paced = the control-bar figure.
+- Verified: pq_tests_views 1522 cases; ship pqdaw + bench built after rebase.
+- Perf / CPU-efficiency check: control bar 3.1–3.5 % → 1.4 % (mostly DQ.1a); audio thread 80 → 34–36 Mcyc/s; UI barely moved (meter counts only the callback); no drumBar spike (Q?-DR.3-d (b) not needed). Remaining: pads' code 41 %, pitch-modulated sample read 28 %, pitch maths 5 %.
+- Notes/blockers: ≤ 1 % not reached → DQ.1c. DQ.1a's headless 0.38 % row was a silent run (marked invalid in RESULTS). A scripted click discarded a stale autosave (12 Dec 10:36) from %LOCALAPPDATA%\pqdaw\Unsaved; later launches used a scratch LOCALAPPDATA.

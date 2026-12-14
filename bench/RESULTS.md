@@ -1840,4 +1840,4 @@ note instead of gateOut, so the sample read is no longer in a per-sample loop wi
 
 The ticket's project (bug 2026-12-13_18-39-15, its groove regions dropped to load under schema 23+), release,
 `pq_bench_patch_cpu <dir> --block 256 --play 10`, parallel units off: playing 0.96 % (cones off) → 0.38 % of one core
-(two runs each, identical); idle 0.04 %.
+(two runs each, identical); idle 0.04 %. **Invalid (DQ.1b): those runs were silent — the pads had not loaded. Use the DQ.1b paced rows: control bar 3.1–3.5 % → 1.4 %.**
