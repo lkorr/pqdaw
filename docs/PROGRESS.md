@@ -2737,3 +2737,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: real-dispatch tests (strip ↔ circle layer, circle edit moves row curve + roll chip), doc test; -Affected 26/27 (wavetable swap click-free 1.28237 vs 1.28192 under load, passes alone).
 - Perf / CPU-efficiency check: UI only; composed warps from the hash cache, refresh only on layer-serial change.
 - Notes/blockers: golden arrangement-groove-mode re-recorded (Bass row). Not checked live.
+
+## 2026-12-14 · BR.AH · task/BR.AH-tempo-drag-waves (merged)
+- Did: `RenderedWave` keeps the timeline it was rendered under (all three render paths); framesPerPx, forEachRenderedPiece and BR.V's arrived range map a stale render through it, so warped clips keep their picture during a tempo drag or tempo-automation edit.
+- Verified: new "rendered waves (BR.AH)" test (120 → 140 and a ramp, stale picture equal < 1e-3 px; old behaviour differs); pq_tests_views default tier after rebase.
+- Perf / CPU-efficiency check: one shared_ptr per render; paint cost unchanged.
+- Notes/blockers: not checked live.
