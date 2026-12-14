@@ -617,7 +617,7 @@ void GrooveLane::paint(PaintContext& ctx) {
 }
 
 bool GrooveLane::onPointer(const PointerEvent& e) {
-  if (view_.panPointer(e)) return true;  // CB.2: the middle button pans here too
+  if (e.type == PointerType::Down && e.button == PointerButton::Middle) return false;  // BR.AJ: the view's pan
   if (!s_.region()) return false;
   groove::GrooveEditor& ed = s_.editor;
   switch (e.type) {
@@ -671,7 +671,6 @@ bool GrooveLane::onPointer(const PointerEvent& e) {
 }
 
 void GrooveLane::onCaptureLost() {
-  view_.endPan();
   if (!s_.editor.dragging()) return;
   s_.editor.cancelDrag();
   s_.endGesture(false);
@@ -686,7 +685,6 @@ void GrooveLane::onHoverChanged(bool hovered) {
 void GrooveLane::onFrame(double) { s_.flush(); }
 
 Cursor GrooveLane::cursorAt(Vec2 p) const {
-  if (view_.panning()) return Cursor::Move;
   if (!s_.region()) return Cursor::Inherit;
   if (s_.editor.dragging()) return Cursor::ResizeEW;
   sync();

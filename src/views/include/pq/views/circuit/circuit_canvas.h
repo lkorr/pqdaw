@@ -379,6 +379,10 @@ public:
   void onCaptureLost() override;
   void onInteractionCancelled() override;
   void finishWheelRun() override;  // SW-A-03: a face's wheel run ends (its undo step)
+  // BR.AJ: the middle-button drag (the tree's pan) moves the world under the pointer; Alt+Left stays the canvas's own.
+  bool panBegin(ui::Vec2 pos) override;
+  void panBy(ui::Vec2 delta) override;
+  void panEnd() override;
   ui::InfoText info() const override;
   // T4.16c: Move while panning; otherwise inherited (the read-only viewer: Arrow). The hovered pin is ringed, the
   // hovered node and wire drawn in the hover colour.

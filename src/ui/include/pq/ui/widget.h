@@ -339,6 +339,14 @@ public:
   virtual void onHoverChanged(bool /*hovered*/) {}
   virtual void onFocusChanged(bool /*focused*/) {}
   virtual void onCaptureLost() {}  // capture ended without a button release (widget removed, window lost focus)
+  // BR.AJ: the middle-button pan, one mechanism for every view. A middle press that nothing under the pointer took
+  // (onPointer false all the way up) is offered to that widget and its ancestors, nearest first: the first whose
+  // panBegin(pos) returns true is captured and gets panBy(delta) — the device px the pointer moved — on every move
+  // until the release, then panEnd() (also when the capture is lost). Meanwhile the tree's cursor is Cursor::Move and
+  // the widget gets no onPointer. Default: no pan.
+  virtual bool panBegin(Vec2 /*pos*/) { return false; }
+  virtual void panBy(Vec2 /*delta*/) {}
+  virtual void panEnd() {}
   // The user abandoned what the pointer was doing (the window lost focus: UiTree::cancelInteraction): drop any drag
   // or value gesture without keeping it. Called on the captured widget before its onCaptureLost (T3.x-fix-edit).
   virtual void onInteractionCancelled() {}
@@ -595,6 +603,10 @@ public:
   bool dispatchPointer(const PointerEvent& e);
   KeyResult dispatchKey(const KeyEvent& e);
   bool dispatchText(const TextEvent& e);
+  // BR.AJ: starts the tree's pan on `w` (Widget::panBegin; the pointer captured to it) — what dispatchPointer does
+  // with a middle press nothing took, for a widget that receives presses on another's behalf (a popup's outside-press
+  // handler handing the pan to the widget it opened from). False: something holds the pointer, or w does not pan.
+  bool beginPan(Widget& w, Vec2 pos);
   // Deepest visible, hittable widget under p (children outside their parent's rect are not hit).
   Widget* hitTest(Vec2 p) const noexcept;
 
@@ -714,7 +726,7 @@ private:
   void paintWidget(Widget& w, PaintContext& ctx);
   Widget* hitRec(Widget& w, Vec2 p) const noexcept;
   void updateHover(Vec2 p);
-  bool bubblePointer(Widget* from, const PointerEvent& e);
+  bool bubblePointer(Widget* from, const PointerEvent& e, bool only = false);  // only: `from` alone (BR.AJ)
   bool runBinding(ScopeId scope, const KeyEvent& e, KeyResult& result) const;
   bool canFocus(const Widget& w) const noexcept;
   void requestFrame(Widget& w);
@@ -731,6 +743,8 @@ private:
 
   Widget* hovered_ = nullptr;
   Widget* captured_ = nullptr;
+  bool panning_ = false;  // BR.AJ: captured_ pans (Widget::panBegin)
+  Vec2 panLast_{0, 0};
   Widget* focus_ = nullptr;
   Widget* wheelRun_ = nullptr;  // SW-A-03
   bool focusVisible_ = false;

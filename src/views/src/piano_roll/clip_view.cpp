@@ -259,6 +259,18 @@ void ClipView::setZoom(double devicePxPerTick, double anchorTick) {
 }
 
 void ClipView::scrollToTick(double t) { state_->scrollToTick(t); }
+
+bool ClipView::panBegin(ui::Vec2) {
+  panRestY_ = 0.0f;
+  return state_->hasClip();
+}
+
+void ClipView::panBy(ui::Vec2 d) {
+  const float y = panRestY_ - d.y;
+  const float whole = std::round(y);
+  panRestY_ = y - whole;
+  state_->scrollByPx(-d.x, whole);  // (the content follows the pointer: a drag right shows earlier time)
+}
 int32_t ClipView::rowHeight() const noexcept { return state_->rowPx(); }
 void ClipView::setRowHeight(int32_t px) { state_->setRowHeight(px); }
 void ClipView::centreOnDegree(int64_t d) { state_->centreOnDegree(d); }

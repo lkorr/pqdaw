@@ -48,6 +48,10 @@ public:
 
   bool onKey(const ui::KeyEvent& e) override;
   bool onPointer(const ui::PointerEvent& e) override;
+  // BR.AJ: a middle drag on the bubble pans the canvas it opened from (the tree's pan, handed on); the keys stay here.
+  bool panBegin(ui::Vec2 pos) override;
+  void panBy(ui::Vec2 delta) override;
+  void panEnd() override;
   void paintOver(ui::PaintContext& ctx) override;
 
   doc::DeviceId group() const noexcept { return group_; }
@@ -88,7 +92,7 @@ private:
   ui::Widget* canvas_ = nullptr;  // MX.24: the widget it opened from
   Anchor anchor_ = Anchor::Box;
   ui::IRect at_{};                // the anchor it is placed at (host tree, device px)
-  bool panning_ = false;          // a middle-button drag goes to the canvas
+  bool panning_ = false;          // a middle-button drag pans the canvas (BR.AJ: panBegin took it on)
 };
 
 // Opens the editor on `host`'s overlay layer below `anchor` (a rect of host's tree, device px). Null: no layer.

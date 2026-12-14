@@ -1529,7 +1529,24 @@ void ProjectCanvas::damageReadout() {
   tr->damage().add({std::max(static_cast<float>(r.x), x0 - grow), y0, std::min(static_cast<float>(r.right()), x1), y1});
 }
 
+// BR.AJ: the middle drag over a band's lane moves the shared time window sideways (as the arrangement's pan) and the
+// canvas up and down; elsewhere the world, as the circuit canvas.
+bool ProjectCanvas::panBegin(ui::Vec2 pos) {
+  panLane_ = view_.laneAt(pos) != kNone;
+  return CircuitCanvas::panBegin(pos);
+}
+
+void ProjectCanvas::panBy(ui::Vec2 d) {
+  if (!panLane_) {
+    CircuitCanvas::panBy(d);
+    return;
+  }
+  if (d.x != 0.0f) view_.scrollLanesPx(-static_cast<double>(d.x));
+  if (d.y != 0.0f) CircuitCanvas::panBy(0.0f, d.y);
+}
+
 bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
+  if (e.type == ui::PointerType::Down && e.button == ui::PointerButton::Middle) return false;  // BR.AJ: the tree's pan
   ProjectPatchView& v = view_;
   const ProjectPatch& pp = v.patch();
   const float us = tree() ? tree()->scale() : 1.0f;
