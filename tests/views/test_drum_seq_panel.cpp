@@ -6,6 +6,8 @@
 // (one undo step, a param write: not structural), a Feel picked from its menu, the bar chip stepping through the phrase
 // (view state: no undo step). The pattern is recomputed only when its inputs change. Every control carries its help line.
 // The preset: "Drum Machine" placed on a MIDI track is a Drum Sequencer before a Drum Sampler whose pads have roles.
+// DS.3: the selected drum's values (drummix) behind a side chevron, closed by default (the device narrower); real
+// dispatch opens it, picks a drum by its name and drags its sliders / clicks its cells.
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -141,6 +143,13 @@ int32_t findElement(const panel::GroupPanelFace& f, std::string_view kind, std::
   return -1;
 }
 
+// DS.3: the id of the panel's side fold (the drum values' chevron), 0: none.
+uint32_t valuesFold(const doc::Panel& p) {
+  for (const doc::PanelElement& e : p.elements)
+    if (e.kind == doc::kFoldKind && e.text("look", "") == "side") return e.id;
+  return 0;
+}
+
 // What the stage writes while it plays step `step` of bar `bar` of the phrase.
 std::shared_ptr<NoteStageStatus> playing(int32_t step, int32_t bar, float phase) {
   auto st = std::make_shared<NoteStageStatus>();
@@ -162,14 +171,19 @@ struct Standalone {
   ~Standalone() {
     if (d) d->tree().setRoot(std::make_unique<Widget>());
   }
-  void build(float scale = 1.0f) {
+  // `values`: the drum values' fold open (DS.3; the driver is the panel's shown size either way).
+  void build(float scale = 1.0f, bool values = false) {
     const doc::Device* dev = doc::findDevice(*ctx.doc(), pr.seq).device;
     REQUIRE(dev != nullptr);
     auto p = std::make_shared<const doc::Panel>(doc::noteDevicePanel(*dev));
     REQUIRE_FALSE(p->empty());
     CHECK(doc::checkPanel(*p).ok());
+    doc::PanelWindowView& pv = ctx.store().view().panelWindows[pr.seq.value];
+    REQUIRE(valuesFold(*p) != 0);
+    if (values) pv.setFoldOpen(valuesFold(*p), true);
+    const float w = panel::viewFoldLayout(*p, &pv).width;
     if (status) ctx.setNoteStatusSource([s = status](doc::DeviceId) { return std::shared_ptr<const NoteStageStatus>(s); });
-    d = std::make_unique<TestDriver>(static_cast<uint32_t>(p->width * scale), static_cast<uint32_t>(std::ceil(p->height * scale)), scale);
+    d = std::make_unique<TestDriver>(static_cast<uint32_t>(w * scale), static_cast<uint32_t>(std::ceil(p->height * scale)), scale);
     auto face = std::make_unique<panel::GroupPanelFace>([p]() -> doc::PanelPtr { return p; },
                                                         panel::makeDocPanelTarget(ctx, pr.seq, [this]() -> Widget* { return host; }));
     host = &d->setRoot<panel::PanelHost>("panel", std::move(face));
@@ -180,6 +194,11 @@ struct Standalone {
     const int32_t i = findElement(face(), "drumpattern");
     REQUIRE(i >= 0);
     return face().element(static_cast<size_t>(i));
+  }
+  void select(std::string_view role) {  // DS.3: as a click on its name would
+    static constexpr std::string_view kRoles[] = {"Kick", "Snare", "Hat", "OpenHat", "Ride", "Bell", "Tom", "Perc", "Perc2", "Shaker", "Crash"};
+    for (size_t r = 0; r < std::size(kRoles); ++r)
+      if (kRoles[r] == role) panel::test::drumSelectRole(face().target(), static_cast<int32_t>(r));
   }
   const doc::DrumPattern& bar() const {
     const doc::DrumPattern* p = panel::test::drumPatternOf(pattern(), face().target());
@@ -422,22 +441,20 @@ TEST_CASE("render: drumseq-panel-2x (DR.4: the default at 2x)") {
   checkImage("drumseq-panel-2x", s.render());
 }
 
-// DS.2: the Density page mixed (Kick 0.4, Snare 1.6, Hat 0.5, Open 0), the Snare selected (its values on the line).
-TEST_CASE("render: drumseq-panel-pages-density (DS.2: the per-drum Density mix, a drum selected)") {
+// DS.3: the values open, the Snare selected: its Density 1.6, Nudge -12 ms (Kick 0.4, Hat 0.5, Open 0: the grid shows the mix).
+TEST_CASE("render: drumseq-panel-values-density (DS.3: the selected drum's values open, its Density mixed up)") {
   Standalone s;
   setValue(s.ctx, s.pr.seq, "mixKick", 0.4);
   setValue(s.ctx, s.pr.seq, "mixSnare", 1.6);
   setValue(s.ctx, s.pr.seq, "mixHat", 0.5);
   setValue(s.ctx, s.pr.seq, "mixOpenHat", 0.0);
-  s.build();
-  size_t snare = 0;
-  for (size_t i = 0; i < s.bar().rows.size(); ++i)
-    if (s.bar().rows[i].name == "Snare") snare = i;
-  panel::test::drumPatternShow(s.pattern(), 0, static_cast<int32_t>(snare));
-  checkImage("drumseq-panel-pages-density", s.render());
+  setValue(s.ctx, s.pr.seq, "nudgeSnare", -12.0);
+  s.build(1.0f, true);
+  s.select("Snare");
+  checkImage("drumseq-panel-values-density", s.render());
 }
-// DS.2: the Bars page — the Crash on bar 1, the Toms on bar 4, the Open hat every other bar; bar 4 shown.
-TEST_CASE("render: drumseq-panel-pages-bars (DS.2: the per-drum bars of the phrase)") {
+// DS.3: the Crash selected: on bar 1 of the phrase only; bar 4 playing.
+TEST_CASE("render: drumseq-panel-values-bars (DS.3: the selected drum's bars of the phrase, bar 4 playing)") {
   Standalone s;
   setValue(s.ctx, s.pr.seq, "barsCrash", 1.0);
   setValue(s.ctx, s.pr.seq, "barsTom", 8.0);
@@ -445,9 +462,9 @@ TEST_CASE("render: drumseq-panel-pages-bars (DS.2: the per-drum bars of the phra
   CHECK(valueOf(s.ctx, s.pr.seq, "barsCrash") == 1.0);
   CHECK(valueOf(s.ctx, s.pr.seq, "barsOpenHat") == 5.0);
   s.status = playing(2, 3, 0.2f);
-  s.build();
-  panel::test::drumPatternShow(s.pattern(), 4, -1);
-  checkImage("drumseq-panel-pages-bars", s.render());
+  s.build(1.0f, true);
+  s.select("Crash");
+  checkImage("drumseq-panel-values-bars", s.render());
 }
 
 // ---- behaviour -------------------------------------------------------------------------------------------------------
@@ -486,7 +503,7 @@ TEST_CASE("drum seq panel (DR.4): the pattern recomputes only when its inputs ch
     CHECK_MESSAGE(body.starts_with(help + ". Now: "), b->name << ": " << body);
     CHECK_FALSE(title.empty());
   }
-  // every param has its control: the knobs and menus, and (DS.2) the per-drum rows on the pattern view's six pages
+  // every param has its control: the knobs and menus, and (DS.2 / DS.3) the per-drum values of the selected drum
   CHECK(controls + 6 * 11 == doc::findNoteDeviceType("drum_sequencer")->params.size());
 }
 
@@ -687,10 +704,16 @@ TEST_CASE("drum seq panel (DR.6): a bar of more than 16 beats says so; 6/8 group
   CHECK(help("density").find("knob") != std::string::npos);
 }
 
-TEST_CASE("drum seq panel (DS.2, real dispatch): the pages — tabs switch, a fader drag mixes a drum out, a name selects it, Bars and Follow cells") {
+TEST_CASE("drum seq panel (DS.3, real dispatch): the drum values: closed by default (narrower), the chevron opens "
+          "them, a name picks the drum, its sliders and cells edit it") {
   Ui u;
-  const int32_t pv = u.index("drumpattern");
+  const int32_t pv = u.index("drumpattern"), mix = u.index("drummix");
+  int32_t chevron = -1;
+  for (size_t i = 0; i < u.face().elementCount(); ++i)
+    if (u.face().element(i).desc().kind == doc::kFoldKind) chevron = static_cast<int32_t>(i);
+  REQUIRE(chevron >= 0);
   panel::Element& e = u.face().element(static_cast<size_t>(pv));
+  panel::Element& m = u.face().element(static_cast<size_t>(mix));
   auto rowOf = [&](std::string_view name) {
     const doc::DrumPattern& p = u.bar();
     for (size_t i = 0; i < p.rows.size(); ++i)
@@ -698,58 +721,90 @@ TEST_CASE("drum seq panel (DS.2, real dispatch): the pages — tabs switch, a fa
     FAIL("no row " << name);
     return size_t{0};
   };
-  CHECK(panel::test::drumPatternPage(e) == 0);  // Density
-  REQUIRE(hitsOf(u.bar(), "Kick") > 0);
-  // The Density fader of the Kick, from neutral down to 0: one undo step, the kick gone from the bar.
-  const size_t kick = rowOf("Kick");
+  DeviceChainView* chain = findDeviceChain(*u.shell);
+  REQUIRE(chain != nullptr);
+  auto frameW = [&] {
+    u.d.tree().layoutNow();
+    panel::BlockFrame* f = chain->panelOf(u.pr.seq);
+    REQUIRE(f != nullptr);
+    return f->logicalWidth();
+  };
+  const doc::Panel doc = doc::noteDevicePanel(*doc::findDevice(*u.ctx.doc(), u.pr.seq).device);
+  // Closed by default: the values hidden, the device the values' width narrower; the line says the Kick's values.
+  CHECK(u.face().folds().hidden.at(static_cast<size_t>(mix)) == 1);
+  const float closed = u.face().worldSize().x, closedFrame = frameW();
+  CHECK(closed <= doc.width - 280.0f);
+  CHECK(panel::test::drumSelectedRole(u.face().target()) == 0);  // Kick
+  CHECK(panel::test::drumPatternSelectionLine(e, u.face().target()).find("Kick") == 0);
+  // The chevron opens them (view state: no undo step); the device widens by them.
   size_t h = u.history();
-  const Vec2 from = u.atLocal(pv, *panel::test::drumPatternFader(e, kick, 0.5f));
-  const Vec2 to = u.atLocal(pv, *panel::test::drumPatternFader(e, kick, 0.0f));
-  u.d.drag(from, {from.x, to.y + 6.0f}, 8);
+  u.d.click(u.at(chevron, 0.5f, 0.5f));
+  u.d.step();
+  CHECK(u.face().folds().hidden.at(static_cast<size_t>(mix)) == 0);
+  CHECK(u.face().worldSize().x == doctest::Approx(doc.width));
+  CHECK(frameW() >= closedFrame + 280.0f);
+  CHECK(u.history() == h);
+  // A click on the Snare's name picks it; its Density slider dragged to the top: mixSnare 2, one undo step.
+  const size_t snare = rowOf("Snare");
+  u.d.click(u.atLocal(pv, *panel::test::drumPatternRowName(e, snare)));
+  u.d.step();
+  CHECK(panel::test::drumSelectedRole(u.face().target()) == 1);
+  CHECK(panel::test::drumPatternSelectionLine(e, u.face().target()).find("Snare") == 0);
+  CHECK(u.history() == h);  // (picking edits nothing)
+  const size_t density = static_cast<size_t>(panel::test::drumMixColumn("Density"));
+  const Vec2 from = u.atLocal(mix, *panel::test::drumMixSlider(m, density, 0.5f));
+  const Vec2 top = u.atLocal(mix, *panel::test::drumMixSlider(m, density, 1.0f));
+  u.d.drag(from, {from.x, top.y - 6.0f}, 8);
+  u.d.step();
+  CHECK(valueOf(u.ctx, u.pr.seq, "mixSnare") == doctest::Approx(2.0));
+  CHECK(valueOf(u.ctx, u.pr.seq, "mixKick") == doctest::Approx(1.0));
+  CHECK(u.history() == ++h);
+  CHECK(panel::test::drumPatternSelectionLine(e, u.face().target()).find("density 2.00") != std::string::npos);
+  // The Kick: its Density to the bottom, the kick gone from the bar.
+  REQUIRE(hitsOf(u.bar(), "Kick") > 0);
+  u.d.click(u.atLocal(pv, *panel::test::drumPatternRowName(e, rowOf("Kick"))));
+  u.d.step();
+  CHECK(panel::test::drumSelectedRole(u.face().target()) == 0);
+  const Vec2 bottom = u.atLocal(mix, *panel::test::drumMixSlider(m, density, 0.0f));
+  u.d.drag(from, {from.x, bottom.y + 6.0f}, 8);
   u.d.step();
   CHECK(valueOf(u.ctx, u.pr.seq, "mixKick") == doctest::Approx(0.0));
   CHECK(u.history() == ++h);
   CHECK(hitsOf(u.bar(), "Kick") == 0);
   CHECK(hitsOf(u.bar(), "Snare") > 0);
-  // A click on its name selects it: its values on one line.
-  u.d.click(u.atLocal(pv, *panel::test::drumPatternRowName(e, kick)));
-  u.d.step();
-  CHECK(panel::test::drumPatternSelected(e) == static_cast<int32_t>(kick));
-  const std::string line = panel::test::drumPatternSelectionLine(e, u.face().target());
-  CHECK(line.find("Kick") == 0);
-  CHECK(line.find("density 0.00") != std::string::npos);
-  CHECK(line.find("follows Bar") != std::string::npos);
-  CHECK(u.history() == h);  // (selecting edits nothing)
-  // The Level page: the Snare's fader to the top (2×).
-  u.d.click(u.atLocal(pv, *panel::test::drumPatternTab(e, 1)));
-  u.d.step();
-  CHECK(panel::test::drumPatternPage(e) == 1);
-  const size_t snare = rowOf("Snare");
-  const Vec2 lf = u.atLocal(pv, *panel::test::drumPatternFader(e, snare, 0.5f));
-  const Vec2 lt = u.atLocal(pv, *panel::test::drumPatternFader(e, snare, 1.0f));
+  // Its Level slider to the top (2x).
+  const size_t level = static_cast<size_t>(panel::test::drumMixColumn("Level"));
+  const Vec2 lf = u.atLocal(mix, *panel::test::drumMixSlider(m, level, 0.5f));
+  const Vec2 lt = u.atLocal(mix, *panel::test::drumMixSlider(m, level, 1.0f));
   u.d.drag(lf, {lf.x, lt.y - 6.0f}, 8);
   u.d.step();
-  CHECK(valueOf(u.ctx, u.pr.seq, "levelSnare") == doctest::Approx(2.0));
+  CHECK(valueOf(u.ctx, u.pr.seq, "levelKick") == doctest::Approx(2.0));
   CHECK(u.history() == ++h);
-  // The Bars page: the Crash's bar 2 switched off (the phrase is 4 bars).
-  u.d.click(u.atLocal(pv, *panel::test::drumPatternTab(e, 4)));
-  u.d.step();
-  const size_t crash = rowOf("Crash");
-  u.d.click(u.atLocal(pv, *panel::test::drumPatternBarCell(e, crash, 1)));
-  u.d.step();
-  CHECK(valueOf(u.ctx, u.pr.seq, "barsCrash") == doctest::Approx(65535.0 - 2.0));
-  CHECK(u.history() == ++h);
-  // The Follow page: the Kick's top cell is Both.
-  u.d.click(u.atLocal(pv, *panel::test::drumPatternTab(e, 5)));
-  u.d.step();
-  const Vec2 top = *panel::test::drumPatternFader(e, kick, 0.95f);
-  u.d.click(u.atLocal(pv, top));
+  // Its Follow switch: the top cell is Both.
+  u.d.click(u.atLocal(mix, *panel::test::drumMixFollowCell(m, 0)));
   u.d.step();
   CHECK(valueOf(u.ctx, u.pr.seq, "followKick") == doctest::Approx(0.0));
   CHECK(u.history() == ++h);
-  // Undo walks back one page edit at a time.
+  // The Crash: its bar 2 switched off (the phrase is 4 bars).
+  u.d.click(u.atLocal(pv, *panel::test::drumPatternRowName(e, rowOf("Crash"))));
+  u.d.step();
+  CHECK(panel::test::drumSelectedRole(u.face().target()) == 10);
+  u.d.click(u.atLocal(mix, *panel::test::drumMixBarCell(m, u.face().target(), 1)));
+  u.d.step();
+  CHECK(valueOf(u.ctx, u.pr.seq, "barsCrash") == doctest::Approx(65535.0 - 2.0));
+  CHECK(u.history() == ++h);
+  // Undo walks back one edit at a time.
+  REQUIRE(u.ctx.undo());
+  CHECK(valueOf(u.ctx, u.pr.seq, "barsCrash") == doctest::Approx(65535.0));
   REQUIRE(u.ctx.undo());
   CHECK(valueOf(u.ctx, u.pr.seq, "followKick") == doctest::Approx(1.0));
+  // The chevron again: closed, as narrow as before.
+  u.d.step();
+  u.d.click(u.at(chevron, 0.5f, 0.5f));
+  u.d.step();
+  CHECK(u.face().folds().hidden.at(static_cast<size_t>(mix)) == 1);
+  CHECK(u.face().worldSize().x == doctest::Approx(closed));
+  CHECK(frameW() == doctest::Approx(closedFrame));
 }
 
 TEST_CASE("drum seq panel (DS.2): the pattern view shows the pages' Level and Nudge as the stage plays them") {

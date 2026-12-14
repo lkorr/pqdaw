@@ -4097,3 +4097,14 @@ Per display (how it was drawn → what was wrong → what changed):
   runs Up through each chord (Down exists in the op, not in the UI); an unlooped clip's end is not scaled.
 - **To try**: draw a C-E-G chord a beat long, pick ÷5, press Arpeggiate; then ×2 / ÷2 and Legato.
 - **Not checked**: live.
+
+## DS.3 · Drum Sequencer: the selected drum's values, collapsible (2026-12-14)
+- **Where**: the Drum Sequencer's panel. A chevron strip at the grid's right edge; closed (the default) the device is
+  286 units narrower and the line under the grid says the selected drum's values. Open: the selected drum's name on
+  top, then a column per value: Density, Level, Nudge, Chance (vertical sliders), Bars (the phrase's bar cells,
+  bar 1 at the top), Follow (Both / Bar / Beat). Click a drum's name in the grid to pick it (Kick by default).
+- **Choices**: the open state is per device view state (like the Sampler's chevron: saved, not undoable); the pick
+  is not saved (back to Kick on reopen); the Toms share one set of values, so all Tom rows light together; the old
+  page tabs are gone.
+- **To try**: open the chevron, click Snare, drag Density up; close it again.
+- **Not checked**: live.

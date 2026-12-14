@@ -12,6 +12,14 @@
 //                1 / 4", top left: a click steps through the phrase — view state). Recomputed only when its input key
 //                (the device's values, the track, the timeline, the tempo, the bar) moved.
 //
+// DS.3 (docs/plans/BR14.md "DS.3"):
+//   drummix      the SELECTED drum's values (slot 0: a Data binding naming the device): a column per value — Density,
+//                Level, Nudge, Chance (vertical sliders), Bars (a vertical stack of the phrase's bar cells), Follow (a
+//                three-cell switch). The drum is picked by a click on its name in the drumpattern's grid (Kick until
+//                then): VIEW state the two share through the target (PanelTarget::viewValue, element 0), not saved.
+//                The panel puts it in a side fold (closed by default): closed, the device is narrower and the grid's
+//                one-line readout says the values.
+//
 // Cost: the status is read only while painted: per host frame tick a few relaxed loads. DQ.1b: what the view reads
 // from the document (the device, the key of its values, the page params' specs) is resolved once per target revision
 // (a new snapshot), not per frame: a playing frame (the song position moved) costs the bar lookup and a hash, a paint
@@ -53,31 +61,85 @@ uint64_t bitsOf(double v) noexcept {
   return b;
 }
 
-// DS.2: the per-drum pages (docs/plans/BR13.md "DS.2"), drawn by the pattern view beside its grid so their columns
-// are the grid's rows: a tab per page, a column per row (cymbals left … kick right, as the rows top … bottom).
-enum class Page : uint8_t { Density, Level, Nudge, Chance, Bars, Follow, Count };
-// (views never include the engine: its DrumRole count and the Bars mask's length, as pq/engine/drum_pattern.h has them)
-constexpr int32_t kDrumRoles = 11, kRegionBars = 16;
-constexpr std::array<std::string_view, static_cast<size_t>(Page::Count)> kPageName = {"Density", "Level", "Nudge", "Chance", "Bars", "Follow"};
-constexpr std::array<std::string_view, static_cast<size_t>(Page::Count)> kRolePrefix = {"mix", "level", "nudge", "chance", "bars", "follow"};
+// DS.2 / DS.3: the per-drum values (docs/plans/BR13.md "DS.2", BR14.md "DS.3"): the drummix element's columns, one per
+// value of the selected drum. DS.4's pitch columns (Pitch, Var, Fill, Bend) join kColumns (the element widens with them).
+enum class Value : uint8_t { Density, Level, Nudge, Chance, Bars, Follow, Count };
+// (views never include the engine: its DrumRole count, the Bars mask's length and the Phrase menu's bars (1 << index,
+// kDrumPhraseBars), as pq/engine/drum_pattern.h has them)
+constexpr int32_t kDrumRoles = 11, kRegionBars = 16, kPhraseChoices = 5;
+constexpr std::array<std::string_view, static_cast<size_t>(Value::Count)> kValueName = {"Density", "Level", "Nudge", "Chance", "Bars", "Follow"};
+constexpr std::array<std::string_view, static_cast<size_t>(Value::Count)> kRolePrefix = {"mix", "level", "nudge", "chance", "bars", "follow"};
+// engine::DrumRole's param suffixes and the names the panel shows for them.
+constexpr std::array<std::string_view, kDrumRoles> kRoleParam = {"Kick", "Snare", "Hat",   "OpenHat", "Ride",  "Bell",
+                                                                 "Tom",  "Perc",  "Perc2", "Shaker",  "Crash"};
+constexpr std::array<std::string_view, kDrumRoles> kRoleName = {"Kick", "Snare",  "Hat",    "Open Hat", "Ride", "Bell",
+                                                                "Tom",  "Perc 1", "Perc 2", "Shaker",   "Crash"};
+constexpr std::array<std::string_view, 3> kFollowWord = {"Both", "Bar", "Beat"};
+enum class Look : uint8_t { Fader, Bars, Follow };
+struct Column {
+  Value value;
+  Look look;
+};
+constexpr std::array<Column, 6> kColumns = {{{Value::Density, Look::Fader},
+                                             {Value::Level, Look::Fader},
+                                             {Value::Nudge, Look::Fader},
+                                             {Value::Chance, Look::Fader},
+                                             {Value::Bars, Look::Bars},
+                                             {Value::Follow, Look::Follow}}};
 
-// The document param a page edits for engine::DrumRole `role` ("mixKick", "barsTom", "followHat" …).
-std::string pageParam(Page page, int32_t role) {
-  static constexpr std::array<std::string_view, kDrumRoles> kRole = {"Kick", "Snare", "Hat",   "OpenHat", "Ride",  "Bell",
-                                                                                 "Tom",  "Perc",  "Perc2", "Shaker",  "Crash"};  // lint-static-ok: constant
-  if (role < 0 || role >= kDrumRoles) return {};
-  return std::string(kRolePrefix[static_cast<size_t>(page)]) + std::string(kRole[static_cast<size_t>(role)]);
+// The view state the pattern view and the values share (PanelTarget::viewValue under element 0: no element has id 0):
+// the selected drum (an engine::DrumRole; Kick by default) and the bar of the phrase the pattern view shows (−1: none).
+constexpr uint32_t kShared = 0;
+constexpr std::string_view kRoleKey = "drumRole", kBarKey = "drumBar";
+int32_t selectedRole(const PanelTarget& t) {
+  return std::clamp(static_cast<int32_t>(std::lround(t.viewValue(kShared, kRoleKey, 0.0))), 0, kDrumRoles - 1);
 }
 
-// A column's short name ("Kick", "Snr", "T2", "P1" …).
-std::string shortName(const std::string& n) {
-  if (n.starts_with("Tom ")) return "T" + n.substr(4);
-  if (n.starts_with("Perc ")) return "P" + n.substr(5);
-  if (n == "Snare") return "Snr";
-  if (n == "Crash") return "Crsh";
-  if (n == "Shaker") return "Shk";
-  if (n == "Open") return "Open";
-  return n.substr(0, 4);
+// The document param value `v` is for engine::DrumRole `role` ("mixKick", "barsTom", "followHat" …).
+std::string valueParam(Value v, int32_t role) {
+  if (role < 0 || role >= kDrumRoles) return {};
+  return std::string(kRolePrefix[static_cast<size_t>(v)]) + std::string(kRoleParam[static_cast<size_t>(role)]);
+}
+const doc::NoteParamSpec* paramSpec(std::string_view name) {
+  const doc::NoteDeviceType* type = doc::findNoteDeviceType("drum_sequencer");
+  return type != nullptr ? type->param(name) : nullptr;
+}
+// DQ.1b: the specs of the per-drum values, looked up once per element (the type table's specs live as long as the
+// program).
+class ValueSpecs {
+public:
+  const doc::NoteParamSpec* of(Value v, int32_t role) const {
+    if (role < 0 || role >= kDrumRoles) return nullptr;
+    if (!ready_) {
+      for (size_t k = 0; k < specs_.size(); ++k)
+        for (int32_t r = 0; r < kDrumRoles; ++r) specs_[k][static_cast<size_t>(r)] = paramSpec(valueParam(static_cast<Value>(k), r));
+      phrase_ = paramSpec("phrase");
+      ready_ = true;
+    }
+    return specs_[static_cast<size_t>(v)][static_cast<size_t>(role)];
+  }
+  const doc::NoteParamSpec* phrase() const {
+    (void)of(Value::Density, 0);
+    return phrase_;
+  }
+
+private:
+  mutable std::array<std::array<const doc::NoteParamSpec*, kDrumRoles>, static_cast<size_t>(Value::Count)> specs_{};
+  mutable const doc::NoteParamSpec* phrase_ = nullptr;
+  mutable bool ready_ = false;
+};
+
+std::string valueHelp(Value v) {
+  switch (v) {
+    case Value::Density: return "How much this drum plays: 0 none, 1 as the pattern makes it, up to 2. The Density knob scales every drum.";
+    case Value::Level: return "This drum's loudness: its velocities scaled (1: as made).";
+    case Value::Nudge: return "This drum moved earlier (down) or later (up) in time, up to 50 ms.";
+    case Value::Chance: return "The chance each of this drum's notes plays (the Seed decides which: the same every time).";
+    case Value::Bars: return "The bars of the phrase this drum plays in: click a cell (bar 1 at the top) to switch it.";
+    case Value::Follow: return "Which layers of the track's groove this drum follows: both, the bar layer or the beat layer.";
+    case Value::Count: break;
+  }
+  return {};
 }
 
 class DrumPatternView final : public Element {
@@ -96,6 +158,7 @@ public:
     if (env.target != nullptr) {
       if (const NoteStageStatus* st = status(*env.target)) (void)read(*st);
       ensure(*env.target);
+      publishBar(*env.target);
     }
     const Rgba accent = colour(th, "colour", "value", th.face.value);
     const Rgba ink = th.device.displayText;
@@ -113,14 +176,6 @@ public:
     std::snprintf(s, sizeof s, "%s \xC2\xB7 %u note%s%s", pat_.figure.c_str(), pat_.count, pat_.count == 1 ? "" : "s",
                   pat_.fill ? " \xC2\xB7 fill" : "");
     p.textAligned({c.x1 + 6.0f, 8.5f}, s, 6.0f, ink, 0.0f);
-    // The page tabs over the columns.
-    for (size_t i = 0; i < kPageName.size(); ++i) {
-      const Rect t = tab(i);
-      const bool on = static_cast<size_t>(page_) == i;
-      if (on) p.roundedRect(t, 2.5f, ui::mulAlpha(accent, 0.22f));
-      outlineRect(p, t, 2.5f, 1.0f, on ? accent : (hoverTab_ == static_cast<int32_t>(i) ? th.face.hover : ui::mulAlpha(ink, 0.6f)));
-      p.text({(t.x0 + t.x1) * 0.5f, (t.y0 + t.y1) * 0.5f}, kPageName[i], 5.6f, on ? accent : ink);
-    }
     const Rect r = plot();
     if (!pat_.kit || pat_.rows.empty()) {
       p.text({(r.x0 + r.x1) * 0.5f, (r.y0 + r.y1) * 0.5f - 5.0f}, "No kit to play", 7.5f, ink);
@@ -133,10 +188,12 @@ public:
     const auto rows = static_cast<float>(pat_.rows.size());
     const float rowH = (r.y1 - r.y0) / rows;
     auto Y = [&](size_t row) { return r.y0 + (static_cast<float>(row) + 0.5f) * rowH; };
-    // The selected row (its name lit, a faint band across the grid).
-    if (selected_ >= 0 && static_cast<size_t>(selected_) < pat_.rows.size())
-      p.roundedRect({2.0f, r.y0 + static_cast<float>(selected_) * rowH, r.x1, r.y0 + static_cast<float>(selected_ + 1) * rowH}, 1.5f,
-                    ui::mulAlpha(accent, 0.10f));
+    // The selected drum's rows (their names lit, a faint band across the grid; the Toms share one role).
+    const int32_t role = env.target != nullptr ? selectedRole(*env.target) : -1;
+    for (size_t i = 0; i < pat_.rows.size(); ++i)
+      if (pat_.rows[i].role == role)
+        p.roundedRect({2.0f, r.y0 + static_cast<float>(i) * rowH, r.x1, r.y0 + static_cast<float>(i + 1) * rowH}, 1.5f,
+                      ui::mulAlpha(accent, 0.10f));
     // The fill's stretch.
     if (pat_.fill && pat_.fillFrom >= 0.0f) p.roundedRect({X(pat_.fillFrom) - 3.0f, r.y0, r.x1, r.y1}, 2.0f, ui::mulAlpha(tint, 0.10f));
     // The playing step.
@@ -148,7 +205,7 @@ public:
     }
     // Rows, beats, steps.
     for (size_t i = 0; i < pat_.rows.size(); ++i) {
-      const bool sel = static_cast<int32_t>(i) == selected_, hov = static_cast<int32_t>(i) == hoverRow_;
+      const bool sel = pat_.rows[i].role == role, hov = static_cast<int32_t>(i) == hoverRow_;
       p.textAligned({r.x0 - 5.0f, Y(i)}, pat_.rows[i].name, std::min(6.5f, rowH * 0.8f), sel ? accent : (hov ? th.face.hover : ink), 1.0f);
       if (i > 0) p.line({r.x0, r.y0 + static_cast<float>(i) * rowH}, {r.x1, r.y0 + static_cast<float>(i) * rowH}, 0.5f, ui::mulAlpha(th.device.displayGrid, 0.5f));
     }
@@ -177,13 +234,13 @@ public:
         if (h.step < 0) p.ring(at, rad, 0.9f, ui::mulAlpha(col, h.ghost ? 0.6f : 0.95f));  // between steps: hollow
         else p.disc(at, rad, ui::mulAlpha(col, on ? 1.0f : (h.ghost ? 0.5f : 0.9f)));
       }
-    paintColumns(p, th, accent, ink, env.target);
+    // The selected drum's values on one line, under the grid (what shows of them while the values' fold is closed).
+    if (env.target != nullptr) p.textAligned({4.0f, desc_.h - 5.5f}, selectionText(*env.target), 5.6f, accent, 0.0f);
   }
   uint64_t liveKey(const PanelTarget& t) const override {
     uint64_t h = hmix(hmix(0x44525054ull, serial_), static_cast<uint64_t>(litStep_ + 2) | (static_cast<uint64_t>(barLive_ + 2) << 16));
     h = hmix(h, (hoverChip_ ? 1u : 0u) | (static_cast<uint64_t>(shownBar_) << 8));
-    h = hmix(h, static_cast<uint64_t>(page_) | static_cast<uint64_t>(selected_ + 1) << 8 | static_cast<uint64_t>(hoverRow_ + 1) << 16 |
-                    static_cast<uint64_t>(hoverTab_ + 1) << 24 | static_cast<uint64_t>(hoverCol_ + 1) << 32);
+    h = hmix(h, static_cast<uint64_t>(selectedRole(t) + 1) | static_cast<uint64_t>(hoverRow_ + 1) << 16);
     h = hmix(h, inputKey(t));
     return h == kAnyChange ? h - 1 : h;
   }
@@ -193,18 +250,14 @@ public:
     const bool moved = at != tick_;  // (the bar under the playhead: the figure follows the groove section there)
     const NoteStageStatus* st = status(t);
     const bool changed = st != nullptr && read(*st);
+    if (changed) publishBar(t);
     return changed || (moved && inputKey(t) != key_);
   }
   bool ticking() const noexcept override { return status_ != nullptr && (playing_ || litStep_ >= 0); }
   void describe(const PanelTarget&, std::string& title, std::string& body) const override {
-    if (hoverTab_ >= 0) {
-      title = std::string(kPageName[static_cast<size_t>(hoverTab_)]);
-      body = pageHelp(static_cast<Page>(hoverTab_));
-      return;
-    }
-    if (hoverCol_ >= 0 && static_cast<size_t>(hoverCol_) < pat_.rows.size()) {
-      title = pat_.rows[static_cast<size_t>(hoverCol_)].name + " " + std::string(kPageName[static_cast<size_t>(page_)]);
-      body = pageHelp(page_);
+    if (hoverRow_ >= 0 && static_cast<size_t>(hoverRow_) < pat_.rows.size()) {
+      title = pat_.rows[static_cast<size_t>(hoverRow_)].name;
+      body = "Click to pick this drum: its values on the line under the grid, and as sliders behind the chevron on the right.";
       return;
     }
     title = "Pattern";
@@ -212,42 +265,17 @@ public:
   }
   bool hit(Vec2 l) const noexcept override { return l.x >= 0.0f && l.y >= 0.0f && l.x <= desc_.w && l.y <= desc_.h; }
   bool interactive() const noexcept override { return true; }
-  ui::Cursor cursor() const noexcept override {
-    if (drag_ >= 0) return ui::Cursor::ResizeNS;
-    if (hoverCol_ >= 0) return page_ == Page::Bars || page_ == Page::Follow ? ui::Cursor::Pointer : ui::Cursor::ResizeNS;
-    return hoverChip_ || hoverTab_ >= 0 || hoverRow_ >= 0 ? ui::Cursor::Pointer : ui::Cursor::Inherit;
-  }
-  bool dragging() const noexcept override { return drag_ >= 0; }
-  void cancelDrag(PanelTarget& t) override {
-    if (drag_ < 0) return;
-    t.cancel();
-    drag_ = -1;
-  }
+  ui::Cursor cursor() const noexcept override { return hoverChip_ || hoverRow_ >= 0 ? ui::Cursor::Pointer : ui::Cursor::Inherit; }
   bool onPointer(const FacePointer& e, PanelTarget& t) override {
     using K = FacePointer::Kind;
     const Vec2 l = e.local;
-    if (drag_ >= 0) {  // a fader drag
-      if (e.kind == K::Move) {
-        t.setPosition(doc::controlBinding(device(), dragParam_), faderPosition(l.y));
-        return true;
-      }
-      if (e.kind == K::Up) {
-        t.setPosition(doc::controlBinding(device(), dragParam_), faderPosition(l.y));
-        t.end();
-        drag_ = -1;
-        return true;
-      }
-      return false;
-    }
     if (e.kind == K::Move || e.kind == K::Leave) {
       const bool leave = e.kind == K::Leave;
       const bool chip = !leave && inside(barChip(), l);
-      const int32_t tb = leave ? -1 : tabAt(l), rw = leave ? -1 : rowNameAt(l), cl = leave ? -1 : columnAt(l);
-      const bool changed = chip != hoverChip_ || tb != hoverTab_ || rw != hoverRow_ || cl != hoverCol_;
+      const int32_t rw = leave ? -1 : rowNameAt(l);
+      const bool changed = chip != hoverChip_ || rw != hoverRow_;
       hoverChip_ = chip;
-      hoverTab_ = tb;
       hoverRow_ = rw;
-      hoverCol_ = cl;
       return changed;
     }
     if (e.kind != K::Down || e.button != ui::PointerButton::Left) return false;
@@ -255,45 +283,15 @@ public:
     if (inside(barChip(), l)) {
       shownBar_ = (shownBar_ + 1) % std::max(pat_.phrase, 1);  // the next bar of the phrase (idle: what the view shows)
       ensure(t);
-      return true;
-    }
-    if (const int32_t tb = tabAt(l); tb >= 0) {
-      page_ = static_cast<Page>(tb);
+      publishBar(t);
       return true;
     }
     if (const int32_t rw = rowNameAt(l); rw >= 0) {
-      selected_ = rw;
+      if (const int32_t role = pat_.rows[static_cast<size_t>(rw)].role; role >= 0 && role < kDrumRoles)
+        t.setViewValue(kShared, kRoleKey, static_cast<double>(role));
       return true;
     }
-    const int32_t col = columnAt(l);
-    if (col < 0) return false;
-    selected_ = col;
-    const int32_t role = pat_.rows[static_cast<size_t>(col)].role;
-    const std::string name = pageParam(page_, role);
-    const doc::NoteParamSpec* spec = paramSpec(name);
-    if (spec == nullptr) return true;
-    const doc::Binding b = doc::controlBinding(device(), name);
-    if (page_ == Page::Bars) {  // a click on a bar's cell toggles it
-      const int32_t bar = barCellAt(l.y);
-      if (bar < 0) return true;
-      const auto mask = static_cast<uint32_t>(std::lround(value(t, *spec)));
-      const uint32_t next = mask ^ (1u << static_cast<uint32_t>(bar));
-      t.setOnce(b, doc::noteParamPosition(*spec, static_cast<double>(next)), (pat_.rows[static_cast<size_t>(col)].name + " Bars").c_str());
-      return true;
-    }
-    if (page_ == Page::Follow) {  // three cells: Both, Bar, Beat
-      const int32_t which = followCellAt(l.y);
-      if (which < 0) return true;
-      t.setOnce(b, doc::noteParamPosition(*spec, static_cast<double>(which)), (pat_.rows[static_cast<size_t>(col)].name + " Follow").c_str());
-      return true;
-    }
-    // a fader: the press sets it there, the drag follows (one undo step)
-    drag_ = col;
-    dragParam_ = name;
-    dragLabel_ = pat_.rows[static_cast<size_t>(col)].name + " " + std::string(kPageName[static_cast<size_t>(page_)]);
-    t.begin(b, dragLabel_.c_str());
-    t.setPosition(b, faderPosition(l.y));
-    return true;
+    return false;
   }
   // tests
   const doc::DrumPattern& pattern(const PanelTarget& t) {
@@ -307,102 +305,29 @@ public:
     const Rect c = barChip();
     return {(c.x0 + c.x1) * 0.5f, (c.y0 + c.y1) * 0.5f};
   }
-  int32_t page() const noexcept { return static_cast<int32_t>(page_); }
-  void show(int32_t page, int32_t row) noexcept {
-    page_ = static_cast<Page>(std::clamp(page, 0, static_cast<int32_t>(Page::Count) - 1));
-    selected_ = row;
-  }
-  int32_t selectedRow() const noexcept { return selected_; }
-  Vec2 tabCentre(size_t i) const noexcept {
-    const Rect t = tab(i);
-    return {(t.x0 + t.x1) * 0.5f, (t.y0 + t.y1) * 0.5f};
-  }
-  // Column `row`'s fader at value fraction `f` (0 bottom … 1 top); a bar cell / follow cell centre.
-  Vec2 faderAt(size_t row, float f) const noexcept {
-    const Rect c = column(row);
-    const Rect tr = faderTrack(c);
-    return {(c.x0 + c.x1) * 0.5f, tr.y1 - f * (tr.y1 - tr.y0)};
-  }
-  Vec2 barCell(size_t row, int32_t bar) const noexcept {
-    const Rect c = column(row);
-    const Rect tr = faderTrack(c);
-    const float h = (tr.y1 - tr.y0) / static_cast<float>(cells());
-    return {(c.x0 + c.x1) * 0.5f, tr.y0 + (static_cast<float>(bar) + 0.5f) * h};
-  }
   Vec2 rowName(size_t row) const noexcept {
     const Rect r = plot();
     const float rowH = (r.y1 - r.y0) / static_cast<float>(std::max<size_t>(1, pat_.rows.size()));
     return {r.x0 - 14.0f, r.y0 + (static_cast<float>(row) + 0.5f) * rowH};
   }
-  std::string selectedLine(const PanelTarget& t) const { return selectionText(&t); }
+  std::string selectedLine(const PanelTarget& t) const { return selectionText(t); }
 
 private:
-  static constexpr float kColumnsW = 300.0f;  // the pages' area right of the grid
   static constexpr float kTop = 19.0f, kLine = 11.0f;
   Rect barChip() const noexcept { return {5.0f, 3.0f, 55.0f, 14.0f}; }
-  Rect plot() const noexcept { return {46.0f, kTop, desc_.w - kColumnsW - 14.0f, desc_.h - kLine - 8.0f}; }
-  Rect columns() const noexcept { return {desc_.w - kColumnsW - 4.0f, kTop, desc_.w - 6.0f, desc_.h - kLine - 8.0f}; }
-  Rect tab(size_t i) const noexcept {
-    const Rect a = columns();
-    const float w = (a.x1 - a.x0) / static_cast<float>(kPageName.size());
-    return {a.x0 + w * static_cast<float>(i) + 1.0f, 3.0f, a.x0 + w * static_cast<float>(i + 1) - 1.0f, 14.0f};
-  }
-  Rect column(size_t row) const noexcept {
-    const Rect a = columns();
-    const float w = (a.x1 - a.x0) / static_cast<float>(std::max<size_t>(1, pat_.rows.size()));
-    return {a.x0 + w * static_cast<float>(row), a.y0, a.x0 + w * static_cast<float>(row + 1), a.y1};
-  }
-  static Rect faderTrack(const Rect& c) noexcept { return {c.x0 + 3.0f, c.y0 + 11.0f, c.x1 - 3.0f, c.y1 - 9.0f}; }
+  Rect plot() const noexcept { return {46.0f, kTop, desc_.w - 14.0f, desc_.h - kLine - 8.0f}; }
   static bool inside(const Rect& r, Vec2 l) noexcept { return l.x >= r.x0 && l.x <= r.x1 && l.y >= r.y0 && l.y <= r.y1; }
-  int32_t tabAt(Vec2 l) const noexcept {
-    for (size_t i = 0; i < kPageName.size(); ++i)
-      if (inside(tab(i), l)) return static_cast<int32_t>(i);
-    return -1;
-  }
   int32_t rowNameAt(Vec2 l) const noexcept {
     const Rect r = plot();
     if (!pat_.kit || pat_.rows.empty() || l.x < 0.0f || l.x >= r.x0 || l.y < r.y0 || l.y >= r.y1) return -1;
     const auto i = static_cast<int32_t>((l.y - r.y0) / ((r.y1 - r.y0) / static_cast<float>(pat_.rows.size())));
     return std::clamp(i, 0, static_cast<int32_t>(pat_.rows.size()) - 1);
   }
-  int32_t columnAt(Vec2 l) const noexcept {
-    if (!pat_.kit || pat_.rows.empty()) return -1;
-    for (size_t i = 0; i < pat_.rows.size(); ++i)
-      if (inside(column(i), l)) return static_cast<int32_t>(i);
-    return -1;
-  }
   int32_t cells() const noexcept { return std::clamp(pat_.phrase, 1, kRegionBars); }
-  int32_t barCellAt(float y) const noexcept {
-    const Rect tr = faderTrack(column(0));
-    if (y < tr.y0 || y > tr.y1) return -1;
-    return std::clamp(static_cast<int32_t>((y - tr.y0) / ((tr.y1 - tr.y0) / static_cast<float>(cells()))), 0, cells() - 1);
-  }
-  int32_t followCellAt(float y) const noexcept {
-    const Rect tr = faderTrack(column(0));
-    if (y < tr.y0 || y > tr.y1) return -1;
-    return std::clamp(static_cast<int32_t>((y - tr.y0) / ((tr.y1 - tr.y0) / 3.0f)), 0, 2);
-  }
-  double faderPosition(float y) const noexcept {
-    const Rect tr = faderTrack(column(0));
-    return std::clamp(static_cast<double>((tr.y1 - y) / std::max(1.0f, tr.y1 - tr.y0)), 0.0, 1.0);
-  }
-  doc::DeviceId device() const noexcept {
-    const doc::Binding* b = binding();
-    return b != nullptr ? b->device : doc::DeviceId{};
-  }
-  static const doc::NoteParamSpec* paramSpec(std::string_view name) {
-    const doc::NoteDeviceType* type = doc::findNoteDeviceType("drum_sequencer");
-    return type != nullptr ? type->param(name) : nullptr;
-  }
-  // DQ.1b: the spec page `page` edits for `role`, looked up once (the type table's specs live as long as the program).
-  const doc::NoteParamSpec* pageSpec(Page page, int32_t role) const {
-    if (role < 0 || role >= kDrumRoles) return nullptr;
-    if (!specsReady_) {
-      for (size_t pg = 0; pg < specs_.size(); ++pg)
-        for (int32_t r = 0; r < kDrumRoles; ++r) specs_[pg][static_cast<size_t>(r)] = paramSpec(pageParam(static_cast<Page>(pg), r));
-      specsReady_ = true;
-    }
-    return specs_[static_cast<size_t>(page)][static_cast<size_t>(role)];
+  // The bar of the phrase the view shows, for the values' Bars column (it lights that bar's cell).
+  void publishBar(PanelTarget& t) const {
+    const int32_t bar = pat_.valid ? barNow() % std::max(pat_.phrase, 1) : -1;
+    if (t.viewValue(kShared, kBarKey, -1.0) != static_cast<double>(bar)) t.setViewValue(kShared, kBarKey, static_cast<double>(bar));
   }
   // DQ.1b: the document as the view reads it, resolved once per target revision (PanelTarget::revision moves with
   // every new snapshot): the device and the key of everything of it the pattern depends on.
@@ -435,95 +360,24 @@ private:
     const doc::Device* d = docView(t).device;
     return d != nullptr ? doc::noteDeviceValue(*d, spec) : spec.def;
   }
-  static std::string pageHelp(Page p) {
-    switch (p) {
-      case Page::Density: return "How much each drum plays, mixed: 0 none, 1 as the pattern makes it, up to 2. The Density knob scales them all.";
-      case Page::Level: return "Each drum's loudness: its velocities scaled (1: as made).";
-      case Page::Nudge: return "Each drum moved earlier (down) or later (up) in time, up to 50 ms.";
-      case Page::Chance: return "The chance each of a drum's notes plays (the Seed decides which: the same every time).";
-      case Page::Bars: return "The bars of the phrase each drum plays in: click a cell (bar 1 at the top) to switch it.";
-      case Page::Follow: return "Which layers of the track's groove each drum follows: both, the bar layer or the beat layer.";
-      case Page::Count: break;
-    }
-    return {};
-  }
-  // "Kick · density 1.00 · level 1.00 · nudge +0 ms · chance 1.00 · bars 1-4 · follows Bar" (empty: nothing selected).
-  std::string selectionText(const PanelTarget* t) const {
-    if (t == nullptr || selected_ < 0 || static_cast<size_t>(selected_) >= pat_.rows.size()) return {};
-    const doc::DrumPatternRow& row = pat_.rows[static_cast<size_t>(selected_)];
-    auto v = [&](Page p) {
-      const doc::NoteParamSpec* s = pageSpec(p, row.role);
-      return s != nullptr ? value(*t, *s) : 0.0;
+  // "Kick · density 1.00 · level 1.00 · nudge +0 ms · chance 1.00 · bars 1 2 3 4 · follows Bar" (the selected drum's).
+  std::string selectionText(const PanelTarget& t) const {
+    const int32_t role = selectedRole(t);
+    auto v = [&](Value p) {
+      const doc::NoteParamSpec* s = specs_.of(p, role);
+      return s != nullptr ? value(t, *s) : 0.0;
     };
-    const auto mask = static_cast<uint32_t>(std::lround(v(Page::Bars)));
+    const auto mask = static_cast<uint32_t>(std::lround(v(Value::Bars)));
     std::string bars;
     for (int32_t k = 0; k < cells(); ++k)
       if ((mask >> static_cast<uint32_t>(k) & 1u) != 0) bars += (bars.empty() ? "" : " ") + std::to_string(k + 1);
     if (bars.empty()) bars = "none";
-    static constexpr std::array<std::string_view, 3> kFollow = {"Both", "Bar", "Beat"};  // lint-static-ok: constant
     char buf[200];
     std::snprintf(buf, sizeof buf, "%s \xC2\xB7 density %.2f \xC2\xB7 level %.2f \xC2\xB7 nudge %+.0f ms \xC2\xB7 chance %.2f \xC2\xB7 bars %s \xC2\xB7 follows %s",
-                  row.name.c_str(), v(Page::Density), v(Page::Level), v(Page::Nudge), v(Page::Chance), bars.c_str(),
-                  std::string(kFollow[static_cast<size_t>(std::clamp<long>(std::lround(v(Page::Follow)), 0, 2))]).c_str());
+                  std::string(kRoleName[static_cast<size_t>(role)]).c_str(), v(Value::Density), v(Value::Level), v(Value::Nudge),
+                  v(Value::Chance), bars.c_str(),
+                  std::string(kFollowWord[static_cast<size_t>(std::clamp<long>(std::lround(v(Value::Follow)), 0, 2))]).c_str());
     return buf;
-  }
-  void paintColumns(ui::FacePainter& p, const ui::Theme& th, Rgba accent, Rgba ink, PanelTarget* target) {
-    const Rect a = columns();
-    p.roundedRect({a.x0 - 2.0f, a.y0 - 2.0f, a.x1 + 2.0f, a.y1 + 2.0f}, 3.0f, ui::mulAlpha(th.device.displayGrid, 0.25f));
-    for (size_t i = 0; i < pat_.rows.size(); ++i) {
-      const doc::DrumPatternRow& row = pat_.rows[i];
-      const Rect c = column(i);
-      const bool sel = static_cast<int32_t>(i) == selected_, hov = static_cast<int32_t>(i) == hoverCol_;
-      const float cx = (c.x0 + c.x1) * 0.5f;
-      p.text({cx, c.y0 + 4.5f}, shortName(row.name), 5.2f, sel ? accent : (hov ? th.face.hover : ink));
-      const Rect tr = faderTrack(c);
-      const doc::NoteParamSpec* spec = pageSpec(page_, row.role);
-      if (spec == nullptr || target == nullptr) continue;
-      const double v = value(*target, *spec);
-      if (page_ == Page::Bars) {
-        const auto mask = static_cast<uint32_t>(std::lround(v));
-        const float h = (tr.y1 - tr.y0) / static_cast<float>(cells());
-        for (int32_t k = 0; k < cells(); ++k) {
-          const Rect cell{tr.x0, tr.y0 + h * static_cast<float>(k) + 0.6f, tr.x1, tr.y0 + h * static_cast<float>(k + 1) - 0.6f};
-          const bool on = (mask >> static_cast<uint32_t>(k) & 1u) != 0;
-          const bool here = k == pat_.bar;
-          p.roundedRect(cell, 1.0f, on ? ui::mulAlpha(accent, here ? 0.95f : 0.6f) : ui::mulAlpha(ink, here ? 0.3f : 0.12f));
-        }
-        continue;
-      }
-      if (page_ == Page::Follow) {
-        static constexpr std::array<std::string_view, 3> kWord = {"Both", "Bar", "Beat"};  // lint-static-ok: constant
-        const float h = (tr.y1 - tr.y0) / 3.0f;
-        const auto which = static_cast<int32_t>(std::lround(v));
-        for (int32_t k = 0; k < 3; ++k) {
-          const Rect cell{tr.x0, tr.y0 + h * static_cast<float>(k) + 1.0f, tr.x1, tr.y0 + h * static_cast<float>(k + 1) - 1.0f};
-          const bool on = k == which;
-          p.roundedRect(cell, 1.5f, on ? ui::mulAlpha(accent, 0.75f) : ui::mulAlpha(ink, 0.12f));
-          p.text({cx, (cell.y0 + cell.y1) * 0.5f}, kWord[static_cast<size_t>(k)].substr(0, 2), 4.6f, on ? th.device.display : ink);
-        }
-        continue;
-      }
-      // a fader: the track, the neutral mark, the fill from the neutral value to the value, the handle
-      const double f = std::clamp(doc::noteParamPosition(*spec, v), 0.0, 1.0);
-      const double neutral = std::clamp(doc::noteParamPosition(*spec, spec->def), 0.0, 1.0);
-      const float x0 = cx - 1.5f, x1 = cx + 1.5f;
-      p.roundedRect({x0, tr.y0, x1, tr.y1}, 1.5f, ui::mulAlpha(ink, 0.18f));
-      auto yOf = [&](double q) { return tr.y1 - static_cast<float>(q) * (tr.y1 - tr.y0); };
-      const float yv = yOf(f), yn = yOf(neutral);
-      p.roundedRect({x0, std::min(yv, yn), x1, std::max(yv, yn)}, 1.5f, ui::mulAlpha(accent, sel ? 0.95f : 0.75f));
-      p.line({tr.x0 + 1.0f, yn}, {tr.x1 - 1.0f, yn}, 0.6f, ui::mulAlpha(ink, 0.45f));
-      p.roundedRect({tr.x0 + 1.0f, yv - 1.6f, tr.x1 - 1.0f, yv + 1.6f}, 1.0f, std::abs(f - neutral) > 1e-6 ? accent : ink);
-      char buf[16];
-      if (page_ == Page::Nudge) std::snprintf(buf, sizeof buf, "%+.0f", v);
-      else std::snprintf(buf, sizeof buf, "%.2f", v);
-      p.text({cx, c.y1 - 4.0f}, buf, 4.6f, ui::mulAlpha(ink, 0.85f));
-    }
-    // the selected drum's values on one line, under the grid
-    const Rect r = plot();
-    const std::string line = selectionText(target);
-    p.textAligned({4.0f, desc_.h - 5.5f}, line.empty() ? std::string("Click a drum's name for its values; a page tab to mix one of them") : line,
-                  5.6f, line.empty() ? ui::mulAlpha(ink, 0.6f) : accent, 0.0f);
-    (void)r;
   }
   bool live() const noexcept { return litStep_ >= 0; }
   const NoteStageStatus* status(const PanelTarget& t) {
@@ -556,7 +410,6 @@ private:
     pat_ = b != nullptr && pr != nullptr ? doc::drumPattern(*pr, b->device, tick_, barNow(), 100.0f / 127.0f, t.tempoBpm())
                                          : doc::DrumPattern{};
     if (pat_.valid) shownBar_ = std::clamp(shownBar_, 0, pat_.phrase - 1);
-    if (selected_ >= static_cast<int32_t>(pat_.rows.size())) selected_ = -1;
   }
   // A new status (its serial moved): the step played last and the bar of the phrase (−1: idle).
   bool read(const NoteStageStatus& st) {
@@ -572,18 +425,234 @@ private:
   int32_t litStep_ = -1, barLive_ = -1;
   int32_t shownBar_ = 0;
   bool playing_ = false, hoverChip_ = false;
-  Page page_ = Page::Density;   // DS.2 (view state)
-  int32_t selected_ = -1;       // the selected row (−1: none)
-  int32_t hoverTab_ = -1, hoverRow_ = -1, hoverCol_ = -1;
-  int32_t drag_ = -1;           // the column a fader drag holds
-  std::string dragParam_, dragLabel_;
+  int32_t hoverRow_ = -1;
   doc::DrumPattern pat_;
   uint64_t key_ = 0, computes_ = 0;
   mutable DocView doc_;            // DQ.1b
   mutable uint64_t resolves_ = 0;  // DQ.1b (tests): document resolutions
-  mutable std::array<std::array<const doc::NoteParamSpec*, kDrumRoles>, static_cast<size_t>(Page::Count)> specs_{};
-  mutable bool specsReady_ = false;
+  ValueSpecs specs_;
   Ticks tick_ = 0;
+};
+
+// DS.3: the selected drum's values — a column per value (kColumns), each the drum's one control: a vertical slider, the
+// Bars cells, the Follow switch. A press on a slider sets it there and a drag follows (one undo step); a cell click is
+// one step. Its document reads are resolved once per target revision.
+class DrumMixView final : public Element {
+public:
+  using Element::Element;
+  static constexpr StyleSpec kStyle[] = {
+      {"colour", StyleSpec::Type::Token, 0, "value"},
+  };
+  uint32_t staticLayerCount() const noexcept override { return 1; }
+  Rgba staticLayerColour(const ui::Theme& th, uint32_t) const noexcept override { return th.device.display; }
+  void paintStatic(ui::FacePainter& p, uint32_t) const override {
+    p.roundedRect({0.0f, 0.0f, desc_.w, desc_.h}, 4.0f, ui::rgba(255, 255, 255));
+  }
+  void paintLive(ui::FacePainter& p, const ElementEnv& env) override {
+    if (env.target == nullptr) return;
+    const PanelTarget& t = *env.target;
+    const ui::Theme& th = *env.theme;
+    const Rgba accent = colour(th, "colour", "value", th.face.value);
+    const Rgba ink = th.device.displayText;
+    const int32_t role = selectedRole(t);
+    p.textAligned({7.0f, 8.5f}, kRoleName[static_cast<size_t>(role)], 6.5f, accent, 0.0f);
+    p.textAligned({desc_.w - 7.0f, 8.5f}, "pick a drum by its name", 5.2f, ui::mulAlpha(ink, 0.55f), 1.0f);
+    const doc::Device* d = device(t);
+    if (d == nullptr) return;
+    const int32_t n = cells(*d), shownBar = static_cast<int32_t>(std::lround(t.viewValue(kShared, kBarKey, -1.0)));
+    for (size_t i = 0; i < kColumns.size(); ++i) {
+      const Column& col = kColumns[i];
+      const Rect c = column(i);
+      const bool hov = static_cast<int32_t>(i) == hoverCol_ || static_cast<int32_t>(i) == drag_;
+      const float cx = (c.x0 + c.x1) * 0.5f;
+      if (i > 0) p.line({c.x0, c.y0 + 2.0f}, {c.x0, c.y1 - 2.0f}, 0.5f, ui::mulAlpha(th.device.displayGrid, 0.5f));
+      p.text({cx, c.y0 + 4.5f}, kValueName[static_cast<size_t>(col.value)], 5.6f, hov ? th.face.hover : ink);
+      const doc::NoteParamSpec* spec = specs_.of(col.value, role);
+      if (spec == nullptr) continue;
+      const double v = doc::noteDeviceValue(*d, *spec);
+      const Rect tr = track(c);
+      if (col.look == Look::Bars) {  // the phrase's bars top to bottom
+        const auto mask = static_cast<uint32_t>(std::lround(v));
+        const float h = (tr.y1 - tr.y0) / static_cast<float>(n);
+        for (int32_t k = 0; k < n; ++k) {
+          const Rect cell{tr.x0, tr.y0 + h * static_cast<float>(k) + 0.6f, tr.x1, tr.y0 + h * static_cast<float>(k + 1) - 0.6f};
+          const bool on = (mask >> static_cast<uint32_t>(k) & 1u) != 0, here = k == shownBar;
+          p.roundedRect(cell, 1.0f, on ? ui::mulAlpha(accent, here ? 0.95f : 0.6f) : ui::mulAlpha(ink, here ? 0.3f : 0.12f));
+          if (h >= 7.0f)
+            p.text({cx, (cell.y0 + cell.y1) * 0.5f}, std::to_string(k + 1), std::min(5.0f, h * 0.6f), on ? th.device.display : ink);
+        }
+        continue;
+      }
+      if (col.look == Look::Follow) {  // three cells: Both, Bar, Beat
+        const float h = (tr.y1 - tr.y0) / 3.0f;
+        const auto which = static_cast<int32_t>(std::lround(v));
+        for (int32_t k = 0; k < 3; ++k) {
+          const Rect cell{tr.x0, tr.y0 + h * static_cast<float>(k) + 1.0f, tr.x1, tr.y0 + h * static_cast<float>(k + 1) - 1.0f};
+          const bool on = k == which;
+          p.roundedRect(cell, 1.5f, on ? ui::mulAlpha(accent, 0.75f) : ui::mulAlpha(ink, 0.12f));
+          p.text({cx, (cell.y0 + cell.y1) * 0.5f}, kFollowWord[static_cast<size_t>(k)], 5.2f, on ? th.device.display : ink);
+        }
+        continue;
+      }
+      // a slider: the track, the neutral mark, the fill from the neutral value to the value, the handle, the value
+      const double f = std::clamp(doc::noteParamPosition(*spec, v), 0.0, 1.0);
+      const double neutral = std::clamp(doc::noteParamPosition(*spec, spec->def), 0.0, 1.0);
+      const float x0 = cx - 1.5f, x1 = cx + 1.5f;
+      p.roundedRect({x0, tr.y0, x1, tr.y1}, 1.5f, ui::mulAlpha(ink, 0.18f));
+      auto yOf = [&](double q) { return tr.y1 - static_cast<float>(q) * (tr.y1 - tr.y0); };
+      const float yv = yOf(f), yn = yOf(neutral);
+      p.roundedRect({x0, std::min(yv, yn), x1, std::max(yv, yn)}, 1.5f, ui::mulAlpha(accent, hov ? 0.95f : 0.8f));
+      p.line({tr.x0 + 3.0f, yn}, {tr.x1 - 3.0f, yn}, 0.6f, ui::mulAlpha(ink, 0.45f));
+      p.roundedRect({tr.x0 + 1.0f, yv - 1.6f, tr.x1 - 1.0f, yv + 1.6f}, 1.0f, std::abs(f - neutral) > 1e-6 ? accent : ink);
+      char buf[24];
+      if (col.value == Value::Nudge) std::snprintf(buf, sizeof buf, "%+.0f ms", v);
+      else std::snprintf(buf, sizeof buf, "%.2f", v);
+      p.text({cx, c.y1 - 4.0f}, buf, 5.0f, ui::mulAlpha(ink, 0.85f));
+    }
+  }
+  uint64_t liveKey(const PanelTarget& t) const override {
+    uint64_t h = hmix(0x44524D58ull, t.revision());
+    h = hmix(h, static_cast<uint64_t>(selectedRole(t) + 1) | static_cast<uint64_t>(hoverCol_ + 1) << 16 |
+                    static_cast<uint64_t>(drag_ + 1) << 24);
+    h = hmix(h, bitsOf(t.viewValue(kShared, kBarKey, -1.0)));
+    return h == kAnyChange ? h - 1 : h;
+  }
+  void describe(const PanelTarget& t, std::string& title, std::string& body) const override {
+    const int32_t col = drag_ >= 0 ? drag_ : hoverCol_;
+    if (col >= 0) {
+      const Value v = kColumns[static_cast<size_t>(col)].value;
+      title = std::string(kRoleName[static_cast<size_t>(selectedRole(t))]) + " " + std::string(kValueName[static_cast<size_t>(v)]);
+      body = valueHelp(v);
+      return;
+    }
+    title = "Drum values";
+    body = std::string(txt("help", "The selected drum's values."));
+  }
+  bool interactive() const noexcept override { return true; }
+  ui::Cursor cursor() const noexcept override {
+    if (drag_ >= 0) return ui::Cursor::ResizeNS;
+    if (hoverCol_ < 0) return ui::Cursor::Inherit;
+    return kColumns[static_cast<size_t>(hoverCol_)].look == Look::Fader ? ui::Cursor::ResizeNS : ui::Cursor::Pointer;
+  }
+  bool dragging() const noexcept override { return drag_ >= 0; }
+  void cancelDrag(PanelTarget& t) override {
+    if (drag_ < 0) return;
+    t.cancel();
+    drag_ = -1;
+  }
+  bool onPointer(const FacePointer& e, PanelTarget& t) override {
+    using K = FacePointer::Kind;
+    const Vec2 l = e.local;
+    if (drag_ >= 0) {  // a slider drag
+      if (e.kind != K::Move && e.kind != K::Up) return false;
+      t.setPosition(dragBinding_, sliderPosition(static_cast<size_t>(drag_), l.y));
+      if (e.kind == K::Up) {
+        t.end();
+        drag_ = -1;
+      }
+      return true;
+    }
+    if (e.kind == K::Move || e.kind == K::Leave) {
+      const int32_t c = e.kind == K::Leave ? -1 : columnAt(l);
+      const bool changed = c != hoverCol_;
+      hoverCol_ = c;
+      return changed;
+    }
+    if (e.kind != K::Down || e.button != ui::PointerButton::Left) return false;
+    const int32_t col = columnAt(l);
+    const doc::Device* d = device(t);
+    if (col < 0 || d == nullptr) return false;
+    const Column& c = kColumns[static_cast<size_t>(col)];
+    const int32_t role = selectedRole(t);
+    const doc::NoteParamSpec* spec = specs_.of(c.value, role);
+    if (spec == nullptr) return true;
+    const doc::Binding b = doc::controlBinding(deviceId(), valueParam(c.value, role));
+    const std::string label = std::string(kRoleName[static_cast<size_t>(role)]) + " " + std::string(kValueName[static_cast<size_t>(c.value)]);
+    const Rect tr = track(column(static_cast<size_t>(col)));
+    if (c.look == Look::Bars) {  // a click on a bar's cell toggles it
+      const int32_t n = cells(*d);
+      if (l.y < tr.y0 || l.y > tr.y1) return true;
+      const int32_t bar = std::clamp(static_cast<int32_t>((l.y - tr.y0) / ((tr.y1 - tr.y0) / static_cast<float>(n))), 0, n - 1);
+      const auto mask = static_cast<uint32_t>(std::lround(doc::noteDeviceValue(*d, *spec)));
+      t.setOnce(b, doc::noteParamPosition(*spec, static_cast<double>(mask ^ (1u << static_cast<uint32_t>(bar)))), label.c_str());
+      return true;
+    }
+    if (c.look == Look::Follow) {  // three cells: Both, Bar, Beat
+      if (l.y < tr.y0 || l.y > tr.y1) return true;
+      const int32_t which = std::clamp(static_cast<int32_t>((l.y - tr.y0) / ((tr.y1 - tr.y0) / 3.0f)), 0, 2);
+      t.setOnce(b, doc::noteParamPosition(*spec, static_cast<double>(which)), label.c_str());
+      return true;
+    }
+    // a slider: the press sets it there, the drag follows (one undo step)
+    drag_ = col;
+    dragBinding_ = b;
+    dragLabel_ = label;
+    t.begin(b, dragLabel_.c_str());
+    t.setPosition(b, sliderPosition(static_cast<size_t>(col), l.y));
+    return true;
+  }
+  // tests: column `col`'s slider at value fraction `f` (0 bottom … 1 top), the centre of its cell `k` of `n`.
+  Vec2 sliderAt(size_t col, float f) const noexcept {
+    const Rect c = column(col);
+    const Rect tr = track(c);
+    return {(c.x0 + c.x1) * 0.5f, tr.y1 - f * (tr.y1 - tr.y0)};
+  }
+  Vec2 cellAt(size_t col, int32_t k, int32_t n) const noexcept {
+    const Rect c = column(col);
+    const Rect tr = track(c);
+    const float h = (tr.y1 - tr.y0) / static_cast<float>(std::max(n, 1));
+    return {(c.x0 + c.x1) * 0.5f, tr.y0 + (static_cast<float>(k) + 0.5f) * h};
+  }
+  int32_t barCells(const PanelTarget& t) const {
+    const doc::Device* d = device(t);
+    return d != nullptr ? cells(*d) : 0;
+  }
+
+private:
+  static constexpr float kHead = 16.0f;
+  Rect column(size_t i) const noexcept {
+    const float x0 = 4.0f, x1 = desc_.w - 4.0f, w = (x1 - x0) / static_cast<float>(kColumns.size());
+    return {x0 + w * static_cast<float>(i), kHead, x0 + w * static_cast<float>(i + 1), desc_.h - 4.0f};
+  }
+  static Rect track(const Rect& c) noexcept { return {c.x0 + 6.0f, c.y0 + 11.0f, c.x1 - 6.0f, c.y1 - 11.0f}; }
+  int32_t columnAt(Vec2 l) const noexcept {
+    for (size_t i = 0; i < kColumns.size(); ++i) {
+      const Rect c = column(i);
+      if (l.x >= c.x0 && l.x < c.x1 && l.y >= c.y0 && l.y <= c.y1) return static_cast<int32_t>(i);
+    }
+    return -1;
+  }
+  double sliderPosition(size_t col, float y) const noexcept {
+    const Rect tr = track(column(col));
+    return std::clamp(static_cast<double>((tr.y1 - y) / std::max(1.0f, tr.y1 - tr.y0)), 0.0, 1.0);
+  }
+  // The phrase's bars (the Bars column's cells): the Phrase menu's index → 1, 2, 4, 8, 16 bars.
+  int32_t cells(const doc::Device& d) const {
+    const doc::NoteParamSpec* s = specs_.phrase();
+    const int32_t idx = s != nullptr ? std::clamp(static_cast<int32_t>(std::lround(doc::noteDeviceValue(d, *s))), 0, kPhraseChoices - 1) : 2;
+    return std::min(1 << idx, kRegionBars);
+  }
+  doc::DeviceId deviceId() const noexcept {
+    const doc::Binding* b = binding();
+    return b != nullptr ? b->device : doc::DeviceId{};
+  }
+  // The device, resolved once per target revision.
+  const doc::Device* device(const PanelTarget& t) const {
+    const uint64_t rev = t.revision();
+    const doc::Project* pr = t.project();
+    if (rev == rev_ && pr == project_) return device_;
+    rev_ = rev;
+    project_ = pr;
+    device_ = pr != nullptr && deviceId().valid() ? doc::findDevice(*pr, deviceId()).device : nullptr;
+    return device_;
+  }
+  int32_t hoverCol_ = -1, drag_ = -1;
+  doc::Binding dragBinding_;
+  std::string dragLabel_;
+  ValueSpecs specs_;
+  mutable uint64_t rev_ = ~0ull;
+  mutable const doc::Project* project_ = nullptr;
+  mutable const doc::Device* device_ = nullptr;
 };
 
 template <class T>
@@ -596,6 +665,7 @@ std::unique_ptr<Element> make(const doc::PanelElement& d) {
 void registerDrumSeqElements(void (*reg)(std::string_view, std::string_view, std::span<const StyleSpec>, std::span<const std::string_view>,
                                          float, float, ElementFactory)) {
   reg("drumpattern", "Drum Pattern View", DrumPatternView::kStyle, kPatternSlots, 400, 160, &make<DrumPatternView>);
+  reg("drummix", "Drum Values", DrumMixView::kStyle, kPatternSlots, 280, 160, &make<DrumMixView>);  // DS.3
 }
 
 namespace test {
@@ -620,29 +690,6 @@ std::optional<ui::Vec2> drumPatternBarChip(const Element& e) {
   const auto* v = dynamic_cast<const DrumPatternView*>(&e);
   return v != nullptr ? std::optional<ui::Vec2>(v->chipCentre()) : std::nullopt;
 }
-int32_t drumPatternPage(const Element& e) {
-  const auto* v = dynamic_cast<const DrumPatternView*>(&e);
-  return v != nullptr ? v->page() : -1;
-}
-void drumPatternShow(Element& e, int32_t page, int32_t row) {
-  if (auto* v = dynamic_cast<DrumPatternView*>(&e)) v->show(page, row);
-}
-int32_t drumPatternSelected(const Element& e) {
-  const auto* v = dynamic_cast<const DrumPatternView*>(&e);
-  return v != nullptr ? v->selectedRow() : -2;
-}
-std::optional<ui::Vec2> drumPatternTab(const Element& e, size_t page) {
-  const auto* v = dynamic_cast<const DrumPatternView*>(&e);
-  return v != nullptr ? std::optional<ui::Vec2>(v->tabCentre(page)) : std::nullopt;
-}
-std::optional<ui::Vec2> drumPatternFader(const Element& e, size_t row, float fraction) {
-  const auto* v = dynamic_cast<const DrumPatternView*>(&e);
-  return v != nullptr ? std::optional<ui::Vec2>(v->faderAt(row, fraction)) : std::nullopt;
-}
-std::optional<ui::Vec2> drumPatternBarCell(const Element& e, size_t row, int32_t bar) {
-  const auto* v = dynamic_cast<const DrumPatternView*>(&e);
-  return v != nullptr ? std::optional<ui::Vec2>(v->barCell(row, bar)) : std::nullopt;
-}
 std::optional<ui::Vec2> drumPatternRowName(const Element& e, size_t row) {
   const auto* v = dynamic_cast<const DrumPatternView*>(&e);
   return v != nullptr ? std::optional<ui::Vec2>(v->rowName(row)) : std::nullopt;
@@ -650,6 +697,31 @@ std::optional<ui::Vec2> drumPatternRowName(const Element& e, size_t row) {
 std::string drumPatternSelectionLine(const Element& e, const PanelTarget& t) {
   const auto* v = dynamic_cast<const DrumPatternView*>(&e);
   return v != nullptr ? v->selectedLine(t) : std::string();
+}
+int32_t drumSelectedRole(const PanelTarget& t) { return selectedRole(t); }
+void drumSelectRole(PanelTarget& t, int32_t role) {
+  t.setViewValue(kShared, kRoleKey, static_cast<double>(std::clamp(role, 0, kDrumRoles - 1)));
+}
+int32_t drumMixColumn(std::string_view name) {
+  for (size_t i = 0; i < kColumns.size(); ++i)
+    if (kValueName[static_cast<size_t>(kColumns[i].value)] == name) return static_cast<int32_t>(i);
+  return -1;
+}
+std::optional<ui::Vec2> drumMixSlider(const Element& e, size_t column, float fraction) {
+  const auto* v = dynamic_cast<const DrumMixView*>(&e);
+  return v != nullptr && column < kColumns.size() ? std::optional<ui::Vec2>(v->sliderAt(column, fraction)) : std::nullopt;
+}
+std::optional<ui::Vec2> drumMixBarCell(const Element& e, const PanelTarget& t, int32_t bar) {
+  const auto* v = dynamic_cast<const DrumMixView*>(&e);
+  const int32_t col = drumMixColumn("Bars");
+  if (v == nullptr || col < 0) return std::nullopt;
+  return v->cellAt(static_cast<size_t>(col), bar, v->barCells(t));
+}
+std::optional<ui::Vec2> drumMixFollowCell(const Element& e, int32_t which) {
+  const auto* v = dynamic_cast<const DrumMixView*>(&e);
+  const int32_t col = drumMixColumn("Follow");
+  if (v == nullptr || col < 0) return std::nullopt;
+  return v->cellAt(static_cast<size_t>(col), which, 3);
 }
 
 }  // namespace test
