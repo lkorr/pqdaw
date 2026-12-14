@@ -2532,6 +2532,138 @@ private:
     return v;
   }
 
+  // DQ.1c: STEADY FRAMES. A frame loop over inline ops computes each frame as f(its state, its inputs). When one frame
+  // leaves the state exactly as it found it and the loop's block inputs hold one value over the frames, every later
+  // frame computes exactly the same: the loop runs its first frame, then fills the frames after it with that frame's
+  // stored values (an envelope at its sustain or at rest with its gate steady, a settled smoother). Bit-identical to
+  // running every frame. Taken for the runs of a voice stage (8 lanes) whose every op is inline arithmetic or a simple
+  // stateful atom (state in the arena: z1, rise, flip-flops, counters ...; no kernel calls, no ramp mode) and that are
+  // big enough for the check to pay: the state compare costs a few vector ops, the input scan a load and a compare per
+  // frame and input, against the run's every op per frame.
+  static constexpr uint32_t kSteadyMinOps = 8;
+  using OpRanges = std::vector<std::pair<uint32_t, uint32_t>>;
+  bool steadyRun(uint32_t a, uint32_t b) const { return steadyOps(OpRanges{{a, b}}); }
+  bool steadyOps(const OpRanges& rs) const {
+    uint32_t count = 0;
+    for (const auto& [a, b] : rs) count += b - a;
+    if (!voice_ || vw_ != 8 || o_.scalarLanes || rampMode_ || gainsSettled_ || count < kSteadyMinOps) return false;
+    bool state = false;
+    for (const auto& [a, b] : rs)
+      for (uint32_t i = a; i < b; ++i) {
+        const g::Op& op = s_.ops[i];
+        if (op.kind != g::OpKind::Kernel || !inline_[i] || body_[i] || op.lanes != 8) return false;
+        const dsp::InlineForm f = dsp::inlineForm(op.kernel);
+        if (f != dsp::InlineForm::Elementwise && f != dsp::InlineForm::Exact && f != dsp::InlineForm::Stateful) return false;
+        if (f == dsp::InlineForm::Stateful) {
+          if (op.state == g::kNone) return false;
+          state = true;
+        }
+      }
+    return state;
+  }
+  // The ops of `rs` over frames [t0, t0 + n) (n >= 1): `first(map)` emits frame t0 into `map`, `rest(from)` the frames
+  // [from, t0 + n) as the loop runs them.
+  template <class First, class Rest>
+  void emitSteady(const OpRanges& rs, Value* t0, Value* n, First&& first, Rest&& rest) {
+    auto each = [&](auto&& fn) {
+      for (const auto& [a, b] : rs)
+        for (uint32_t i = a; i < b; ++i) fn(i);
+    };
+    ++res_.steadyLoops;
+    llvm::Type* i8 = llvm::Type::getInt8Ty(C_);
+    llvm::Type* v8i = llvm::FixedVectorType::get(i32_, 8);
+    Value* end = B_.CreateAdd(t0, n, "", true, true);
+    Value* t1 = B_.CreateAdd(t0, c64(1), "", true, true);
+    // The state the ops keep (each entry once), and what it is before the first frame.
+    std::vector<uint32_t> entries;
+    each([&](uint32_t i) {
+      if (const uint32_t e = s_.ops[i].state; e != g::kNone && std::find(entries.begin(), entries.end(), e) == entries.end())
+        entries.push_back(e);
+    });
+    // (values, not a stack copy: a copy per loop grew the stage's frame past the stack-probe page)
+    std::vector<Value*> before;
+    for (const uint32_t e : entries)
+      for (uint32_t off = 0; off < s_.state.entries[e].size; off += 32)
+        before.push_back(B_.CreateAlignedLoad(v8i, B_.CreateConstInBoundsGEP1_64(i8, statePtr(e), off), llvm::Align(32)));
+    Map m0;
+    first(m0);
+    Value* diff = llvm::Constant::getNullValue(v8i);
+    size_t q = 0;
+    for (const uint32_t e : entries)
+      for (uint32_t off = 0; off < s_.state.entries[e].size; off += 32) {
+        Value* y = B_.CreateAlignedLoad(v8i, B_.CreateConstInBoundsGEP1_64(i8, statePtr(e), off), llvm::Align(32));
+        diff = B_.CreateOr(diff, B_.CreateXor(before[q++], y));
+      }
+    Value* stateSame = B_.CreateICmpEQ(B_.CreateOrReduce(diff), c32(0));
+    // The block inputs: every buffer or engine block an op reads before an op of the loop wrote it in the frame (in
+    // op order: an op that writes its own input in place still reads the block's frame).
+    std::vector<uint32_t> written;
+    std::vector<g::Operand> inputs;
+    each([&](uint32_t i) {
+      for (const g::Operand& o : s_.inputs(s_.ops[i])) {
+        if ((o.kind != g::Operand::Kind::Buffer && o.kind != g::Operand::Kind::External) || isPattern(o)) continue;
+        if (o.kind == g::Operand::Kind::Buffer && std::find(written.begin(), written.end(), o.index) != written.end()) continue;
+        if (std::find(inputs.begin(), inputs.end(), o) == inputs.end()) inputs.push_back(o);
+      }
+      for (const g::Operand& o : s_.outputsOf(s_.ops[i]))
+        if (o.kind == g::Operand::Kind::Buffer) written.push_back(o.index);
+    });
+    llvm::BasicBlock* scan = llvm::BasicBlock::Create(C_, "steady_scan", F_);
+    llvm::BasicBlock* fill = llvm::BasicBlock::Create(C_, "steady_fill", F_);
+    llvm::BasicBlock* moving = llvm::BasicBlock::Create(C_, "steady_moving", F_);
+    llvm::BasicBlock* done = llvm::BasicBlock::Create(C_, "steady_done", F_);
+    B_.CreateCondBr(stateSame, scan, moving);
+    // Every input frame the same bits as the first?
+    B_.SetInsertPoint(scan);
+    if (inputs.empty()) {
+      B_.CreateBr(fill);
+    } else {
+      std::vector<Value*> at0;
+      for (const g::Operand& o : inputs) at0.push_back(B_.CreateBitCast(voiceLoad(o, t0, B_), v8i));
+      llvm::BasicBlock* pre = B_.GetInsertBlock();
+      llvm::BasicBlock* head = llvm::BasicBlock::Create(C_, "steady_scan_head", F_);
+      llvm::BasicBlock* body = llvm::BasicBlock::Create(C_, "steady_scan_body", F_);
+      llvm::BasicBlock* out = llvm::BasicBlock::Create(C_, "steady_scan_end", F_);
+      B_.CreateBr(head);
+      B_.SetInsertPoint(head);
+      llvm::PHINode* t = B_.CreatePHI(i64_, 2);
+      llvm::PHINode* acc = B_.CreatePHI(v8i, 2);
+      t->addIncoming(t1, pre);
+      acc->addIncoming(llvm::Constant::getNullValue(v8i), pre);
+      B_.CreateCondBr(B_.CreateICmpSLT(t, end), body, out);
+      B_.SetInsertPoint(body);
+      Value* x = acc;
+      for (size_t k = 0; k < inputs.size(); ++k)
+        x = B_.CreateOr(x, B_.CreateXor(at0[k], B_.CreateBitCast(voiceLoad(inputs[k], t, B_), v8i)));
+      t->addIncoming(B_.CreateAdd(t, c64(1), "", true, true), body);
+      acc->addIncoming(x, body);
+      B_.CreateBr(head);
+      B_.SetInsertPoint(out);
+      B_.CreateCondBr(B_.CreateICmpEQ(B_.CreateOrReduce(acc), c32(0)), fill, moving);
+    }
+    // Steady: the first frame's stored values in the frames after it.
+    B_.SetInsertPoint(fill);
+    std::vector<std::pair<g::Operand, Value*>> outs;
+    each([&](uint32_t i) {
+      const g::Op& op = s_.ops[i];
+      for (uint32_t k = 0; k < op.numOut; ++k) {
+        const uint32_t operand = op.firstOperand + op.numIn + k;
+        const g::Operand& o = s_.operands[operand];
+        if (!store_[operand] || isPattern(o)) continue;
+        if (auto it = m0.find(o.index); it != m0.end()) outs.emplace_back(o, it->second);
+      }
+    });
+    forLoop(t1, end, 1, [&](Value* t) {
+      for (const auto& [o, val] : outs) voiceStore(val, o, t);
+    });
+    B_.CreateBr(done);
+    // Moving: the frames after the first, as the loop runs them.
+    B_.SetInsertPoint(moving);
+    rest(t1);
+    B_.CreateBr(done);
+    B_.SetInsertPoint(done);
+  }
+
   void emitRegion(uint32_t ri) {
     const g::Region& reg = s_.regions[ri];
     if (reg.kind == g::RegionKind::Control) {
@@ -2807,7 +2939,54 @@ private:
     hoistIP_ = B_.CreateBr(body);
     inv_.clear();
     B_.SetInsertPoint(body);
+    // DQ.1c: the chain's ops (with its head and tail edges) for the steady-frames check (emitSteady).
+    OpRanges rs;
+    if (const uint32_t k = chainHead_[r0]) {
+      const g::Region& reg = s_.regions[r0 - 1];
+      rs.emplace_back(reg.firstOp + reg.numOps - k, reg.firstOp + reg.numOps);
+    }
+    bool plain = true;
+    for (uint32_t r = r0; r <= r1; ++r) {
+      const g::Region& reg = s_.regions[r];
+      plain = plain && reg.numSolves == 0 && reg.factor <= 1 && !bounded(reg);
+      rs.emplace_back(reg.firstOp, reg.firstOp + reg.numOps);
+    }
+    if (const uint32_t k = chainTail_[r0]) {
+      const g::Region& reg = s_.regions[r1 + 1];
+      rs.emplace_back(reg.firstOp, reg.firstOp + k);
+    }
+    auto frameAt = [&](Value* t, Map& m) {
+      const Frame edge{t, w, &m, true};
+      if (const uint32_t k = chainHead_[r0]) {
+        const g::Region& reg = s_.regions[r0 - 1];
+        for (uint32_t i = reg.firstOp + reg.numOps - k; i < reg.firstOp + reg.numOps; ++i) emitInline(i, edge);
+      }
+      for (uint32_t r = r0; r <= r1; ++r) {
+        const g::Region& reg = s_.regions[r];
+        if (reg.kind == g::RegionKind::Block) {
+          const Frame fr{t, w, &m, true};
+          for (uint32_t i = reg.firstOp; i < reg.firstOp + reg.numOps; ++i) emitInline(i, fr);
+        } else {
+          emitPerFrame(reg, t, w, m, true);
+        }
+      }
+      if (const uint32_t k = chainTail_[r0]) {
+        const g::Region& reg = s_.regions[r1 + 1];
+        for (uint32_t i = reg.firstOp; i < reg.firstOp + k; ++i) emitInline(i, edge);
+      }
+    };
     emitGainBranch(voice_ ? nullptr : emitRegionGainPrologues(r0, r1), [&] {
+      if (plain && steadyOps(rs)) {
+        emitSteady(
+            rs, c64(0), regionFrames(r0), [&](Map& m) { frameAt(c64(0), m); },
+            [&](Value* from) {
+              forLoop(from, regionFrames(r0), 1, [&](Value* t) {
+                Map m;
+                frameAt(t, m);
+              });
+            });
+        return;
+      }
       forLoop(c64(0), regionFrames(r0), 1, [&](Value* t) {
         Map m;
         const Frame edge{t, w, &m, true};
@@ -3216,6 +3395,19 @@ private:
         for (unsigned c = 0; c < chunks; ++c) emitInline(i, frs[c]);
     };
     runT0_ = t0;
+    if (lanes == 8 && steadyRun(a, b)) {  // DQ.1c
+      emitSteady(
+          OpRanges{{a, b}}, t0, n,
+          [&](Map& m) {
+            const Frame fr{t0, w, &m, true, nullptr};
+            for (uint32_t i = a; i < b; ++i) emitInline(i, fr);
+          },
+          [&](Value* from) {
+            forLoop(B_.CreateSub(from, t0, "", true, true), n, 1,
+                    [&](Value* f) { bodyAt(B_.CreateAdd(t0, f, "", true, true), 1, nullptr); });
+          });
+      return;
+    }
     Value* done = c64(0);
     if (u > 1) {
       Value* nu = B_.CreateAnd(n, c64(~(u * chunk - 1)));

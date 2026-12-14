@@ -5203,3 +5203,13 @@ it: 12 c at the default 0.3 s decay from +1200 → ≤ 0.02 cent).
 Options: (a) leave both; (b) fast_cents_to_hz for the envelope's factor only (max error 1.5e-3 cent, ~0.6 µs);
 (c) implement both as asked.
 Choice: (a) until a profile says otherwise.
+
+## Q?-DQ.1c-a · The drum pads' Sampler read: block-constant already; the moving-pitch control rate left out
+Context: DQ.1c suspected DS.1's `pitch` input of putting every Sampler on the per-frame modulated read. Measured on the
+ticket project: the read runs `runSimple<S8, SM = 1>` (rate block-constant, the fixed-ratio path); its cost was reading
+all 8 lanes of a group for the one or two voices that play a pad. With the Pitch Envelope on, the rate does move per
+frame (the 1-sampler pitch-env row: +1.1 µs per 64-frame block over a plain Sampler).
+Options: (a) sparse lanes for the fixed-ratio read (done) and leave the moving-pitch path; (b) also a 16-frame
+control-rate ratio for a moving pitch (Q?-DQ.1a-b's error bound); (c) both.
+Choice: (a): the ticket project has no moving pitch, and (b) changes bits and block-boundary behaviour for 0.08 % of a
+core when an envelope is on. Q?-DQ.1a-b stays open for it.

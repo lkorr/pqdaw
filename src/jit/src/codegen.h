@@ -153,6 +153,7 @@ struct GenResult {
   uint32_t inlinedOps = 0;   // ops generated inline
   uint32_t calledOps = 0;    // ops that call a dsp kernel or runtime helper
   uint32_t chainedOps = 0;   // ops of chains (regions fused into one loop over frames, with the ops joined at their edges)
+  uint32_t steadyLoops = 0;  // DQ.1c: frame loops emitted with the steady-frames check (emitSteady)
 };
 
 Result<GenResult> generate(const graph::Schedule& s, const HostLayout& layout, PtrTable& tab, llvm::Module& m,

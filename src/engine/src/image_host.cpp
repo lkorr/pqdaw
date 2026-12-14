@@ -42,6 +42,21 @@ inline float horizontalSum(__m256 v) noexcept {  // RT-safe
   return _mm_cvtss_f32(s);
 }
 
+// DQ.1c: horizontalSum of eight vectors at once, sum k in lane k: the same additions in the same order per vector
+// (lane j + lane j+4, then pairs 0+2 and 1+3, then those two), so each lane is bit-identical to horizontalSum(v[k]).
+// Frames k and k + 4 share a 128-bit half after the first step; the transpose gathers each step's operands.
+inline __m256 horizontalSums8(const __m256* v) noexcept {  // RT-safe
+  __m256 a[4];
+  for (int k = 0; k < 4; ++k)  // [lo k + hi k | lo k+4 + hi k+4]: s_j = x_j + x_{j+4} of frames k and k + 4
+    a[k] = _mm256_add_ps(_mm256_permute2f128_ps(v[k], v[k + 4], 0x20), _mm256_permute2f128_ps(v[k], v[k + 4], 0x31));
+  const __m256 t0 = _mm256_unpacklo_ps(a[0], a[1]), t1 = _mm256_unpackhi_ps(a[0], a[1]);
+  const __m256 t2 = _mm256_unpacklo_ps(a[2], a[3]), t3 = _mm256_unpackhi_ps(a[2], a[3]);
+  const __m256 s0 = _mm256_shuffle_ps(t0, t2, 0x44), s1 = _mm256_shuffle_ps(t0, t2, 0xEE);  // s_0, s_1 of each
+  const __m256 s2 = _mm256_shuffle_ps(t1, t3, 0x44), s3 = _mm256_shuffle_ps(t1, t3, 0xEE);  // s_2, s_3
+  // lanes: frames 0 1 2 3 | 4 5 6 7
+  return _mm256_add_ps(_mm256_add_ps(s0, s2), _mm256_add_ps(s1, s3));
+}
+
 inline __m256 laneMaskVector(uint32_t mask) noexcept {  // RT-safe: bit v → lane v all ones
   const __m256i bits = _mm256_setr_epi32(1, 2, 4, 8, 16, 32, 64, 128);
   const __m256i m = _mm256_and_si256(_mm256_set1_epi32(static_cast<int32_t>(mask)), bits);
@@ -168,14 +183,32 @@ void reduceKernel(const dsp::KernelArgs& a) noexcept {  // RT-safe
     const __m256 m = laneMaskVector(mask);
     if (gain != nullptr) {  // select(gain ≠ 0, x, 0) · gain: a pre-onset / idle lane's NaN never gets in
       const __m256 z = _mm256_setzero_ps();
-      for (uint32_t f = 0; f < a.frames; ++f) {
+      uint32_t f0 = 0;
+      if (inStride == 8)  // DQ.1c: eight frames' lane sums at once (horizontalSums8: the same additions, the same bits)
+        for (; f0 + 8 <= a.frames; f0 += 8) {
+          __m256 v[8];
+          for (uint32_t k = 0; k < 8; ++k) {
+            const __m256 gv = _mm256_load_ps(gain + (f0 + k) * 8);
+            const __m256 x = _mm256_and_ps(_mm256_loadu_ps(in + (f0 + k) * 8), _mm256_and_ps(m, _mm256_cmp_ps(gv, z, _CMP_NEQ_OQ)));
+            v[k] = _mm256_mul_ps(x, gv);
+          }
+          _mm256_storeu_ps(out + f0, _mm256_add_ps(_mm256_loadu_ps(out + f0), horizontalSums8(v)));
+        }
+      for (uint32_t f = f0; f < a.frames; ++f) {
         const __m256 gv = _mm256_load_ps(gain + f * 8);
         const __m256 x = _mm256_and_ps(_mm256_loadu_ps(in + f * inStride), _mm256_and_ps(m, _mm256_cmp_ps(gv, z, _CMP_NEQ_OQ)));
         out[f] += horizontalSum(_mm256_mul_ps(x, gv));
       }
       return;
     }
-    for (uint32_t f = 0; f < a.frames; ++f) out[f] += horizontalSum(_mm256_and_ps(_mm256_loadu_ps(in + f * inStride), m));
+    uint32_t f0 = 0;
+    if (inStride == 8)  // DQ.1c: as above
+      for (; f0 + 8 <= a.frames; f0 += 8) {
+        __m256 v[8];
+        for (uint32_t k = 0; k < 8; ++k) v[k] = _mm256_and_ps(_mm256_loadu_ps(in + (f0 + k) * 8), m);
+        _mm256_storeu_ps(out + f0, _mm256_add_ps(_mm256_loadu_ps(out + f0), horizontalSums8(v)));
+      }
+    for (uint32_t f = f0; f < a.frames; ++f) out[f] += horizontalSum(_mm256_and_ps(_mm256_loadu_ps(in + f * inStride), m));
     return;
   }
   if (gain != nullptr && ri.mode == ReduceMode::Last) {  // the last voice only from its onset (gain ≠ 0)

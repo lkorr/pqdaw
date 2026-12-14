@@ -37,6 +37,7 @@
 #include <cassert>
 #include <chrono>
 #include <condition_variable>
+#include <cstdio>
 #include <cstdlib>
 #include <list>
 #include <mutex>
@@ -760,6 +761,14 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
       if (it == found->end()) return false;
       c->fn = it->second.getAddress().toPtr<detail::StageFn>();
     }
+    // Developer aid (DQ.1c): PQ_JIT_MAP=<file> appends "<hex address> <symbol>" per linked stage function, the
+    // --jit-map of tools/bench/symbolize_samples.py (with PQ_JIT_DUMP's assembly: tools/bench/annotate_jit.py).
+    if (const char* map = std::getenv("PQ_JIT_MAP"); map != nullptr && *map != '\0')
+      if (FILE* f = std::fopen(map, "a")) {
+        for (const auto& c : done)
+          std::fprintf(f, "%llx %s\n", static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(c->fn)), c->sym.c_str());
+        std::fclose(f);
+      }
     std::lock_guard lock(s.mutex);
     for (const auto& c : done) s.stageCodes[c->key] = c;
     return true;
@@ -972,6 +981,7 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
   st.inlinedOps = gen->inlinedOps;
   st.calledOps = gen->calledOps;
   st.chainedOps = gen->chainedOps;
+  st.steadyLoops = gen->steadyLoops;
   Key irHash;
   if (cc.verify) {
     std::string text;
