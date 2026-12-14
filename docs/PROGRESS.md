@@ -2761,3 +2761,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: -Affected -Slow 72/75 → groove-link test fixed, 2 goldens re-recorded, rest load flakes (plugin editor timing, JI CPU 25.4 vs 25 ms, SI poly), 3/3 alone; second rebase onto BR.AJ → pq_tests_views 1/1.
 - Perf / CPU-efficiency check: one compile per groove instead of per track; recompile decided by key compare per publish.
 - Notes/blockers: no separate groove block on the Master band (switch on control bar / any Master block). 172 goldens re-recorded (control-bar switch shifts layout, header chip). Not checked live.
+
+## 2026-12-14 · BR.AK · task/BR.AK-roll-note-ops (merged)
+- Did: note ops legatoNotes, scaleNotesTime (curves, bends, vibrato, JI warps, loop on whole clip), arpeggiateNotes (Grid or ÷3…÷16 per beat, Up/Down); ClipBoxPanel rows Legato · ×2 · ÷2 and Arpeggiate [Grid▾]; note menu entries; pianoroll.* actions in HOTKEYS.md.
+- Verified: pq_tests_document BR.AK 144/144 assertions; real-dispatch views 76/76; -Affected 48/52 → 5 clip-box goldens re-recorded, media stream 55.6 ms + library indexer wakeups load flakes (pass alone).
+- Perf / CPU-efficiency check: off-thread edit builders, O(n log n), capped arp notes.
+- Notes/blockers: UI arps Up only; whole-clip ×2 doesn't change an unlooped clip's arrangement length. 39 goldens (clip box rows, menu). Not checked live.
