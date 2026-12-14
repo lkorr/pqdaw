@@ -39,6 +39,7 @@
 #include "pq/document/meta.h"
 #include "pq/document/modules.h"
 #include "pq/document/note_devices.h"
+#include "pq/document/note_pattern.h"
 #include "pq/meta/registry.h"
 #include "pq/views/devices/device_model.h"
 #include "pq/views/live_modulation.h"
@@ -989,6 +990,9 @@ private:
         i.label = ns->label;
         i.curve = linearOver(ns->min, ns->max, ns->isBool ? 1.0 : ns->step);
         i.choices = ns->choices;
+        // GL.6: the Drum Sequencer's Grouping names the groupings of the beat count it plays
+        if (b.name == "grouping")
+          if (std::vector<std::string> items = doc::drumGroupingChoices(*ctx_.doc(), b.device); !items.empty()) i.choices = std::move(items);
         i.isSwitch = ns->isBool;
         i.steps = ns->isBool ? 2 : ns->step > 0.0 ? static_cast<int32_t>(std::lround((ns->max - ns->min) / ns->step)) + 1 : 0;
       } else {

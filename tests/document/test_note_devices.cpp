@@ -482,7 +482,7 @@ TEST_CASE("note devices (DR.3): the Drum Sequencer's type, params from the engin
     CHECK(t->params[i].runtime);
   }
   CHECK(t->param("feel")->choices.size() == static_cast<size_t>(pq::engine::kDrumFeelCount));
-  CHECK(t->param("groups")->choices.size() == std::size(pq::engine::kDrumGroupPresets));
+  CHECK(t->param("grouping")->choices.size() == static_cast<size_t>(pq::engine::kDrumGroupingValues));  // GL.6: Auto, Vary, the list
   CHECK(t->param("phrase")->choices == std::vector<std::string>{"1", "2", "4", "8", "16"});
   Device d;
   d.patch = noteDevicePatch("drum_sequencer");

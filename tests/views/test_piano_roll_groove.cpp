@@ -378,7 +378,7 @@ TEST_CASE("GM.2 groove lane: Divisions store a straight section whose divisions 
   CHECK(g.lineAfter(0) == kQ / 3);
   CHECK(g.lineAfter(kQ / 3) == 2 * kQ / 3);
   CHECK(g.snap(kQ / 2 + 100) == 2 * kQ / 3);
-  CHECK(r.ctx.gridLabel() == "3");
+  CHECK(r.ctx.gridLabel() == "3 per beat");  // (GL.6: a lone beat layer)
   // A note dragged a third of a beat lands on the section's division (the 1/8 grid would give half a beat or none).
   const IRect nr = r.view->noteRect(ids[0]);
   REQUIRE_FALSE(nr.empty());
@@ -401,13 +401,25 @@ TEST_CASE("GM.2 groove lane: Divisions store a straight section whose divisions 
 TEST_CASE("GM.2 groove lane: the MOS list moves the nodes; hardness (snaps, Shift), rotation; a hand-moved node keeps its offset; Reset") {
   GrooveRoll r;
   r.showGroove();
-  // A bar of eight eighths (the draft follows the grid).
+  // A bar of eight (GL.6: an off bar layer is the signature's 4 beats; Divisions dragged to 8 store it, straight).
   auto* period = dynamic_cast<Dropdown*>(r.d.find(path("lane-header/groove/period")));
   REQUIRE(period != nullptr);
   period->onChange(1);  // Bar
   r.d.step();
   r.d.tree().layoutNow();
   REQUIRE(r.section() == nullptr);  // still a draft
+  {
+    auto* div = dynamic_cast<DragBox*>(r.d.find(path("lane-header/groove/divisions")));
+    REQUIRE(div != nullptr);
+    CHECK(div->value() == 4.0);
+    const float perUnit = static_cast<float>(div->spec().dragPixels / (div->spec().max - div->spec().min));
+    const Vec2 c = mid(r.d.rect(path("lane-header/groove/divisions")));
+    r.d.drag(c, {c.x, c.y - 4.2f * perUnit}, 8);
+    r.d.step();
+    r.d.tree().layoutNow();
+    REQUIRE(r.section() != nullptr);
+    REQUIRE(r.groove().divisions == 8);
+  }
   auto* mos = dynamic_cast<Dropdown*>(r.d.find(path("lane-header/groove/mos")));
   auto* hard = dynamic_cast<groove::HardnessSlider*>(r.d.find(path("lane-header/groove/hardness")));
   auto* rot = dynamic_cast<DragBox*>(r.d.find(path("lane-header/groove/rotation")));
@@ -543,6 +555,35 @@ TEST_CASE("GM.2 groove lane: the MOS list moves the nodes; hardness (snaps, Shif
   CHECK(doc::grooveIsStraight(r.groove()));
   CHECK(r.section() != nullptr);  // still the track's grid there: 8 in the bar
   CHECK_FALSE(hard->enabled());
+}
+
+TEST_CASE("GL.6 groove lane: a ÷7 bar over ÷3 beats is the roll's grid — major lines at the bar's sevenths, minor ones inside") {
+  GrooveRoll r;  // the global grid: 1/8
+  doc::GrooveSection reg;
+  reg.range = {0, 4 * kTicksPerWhole};
+  reg.groove.bar = doc::grooveDivide(kTicksPerWhole, 7);
+  reg.groove.beat = doc::grooveDivide(kQ, 3);  // (normalised to a seventh of the bar)
+  auto e = doc::ops::addGrooveSection(*r.ctx.doc(), groove_test::ownGroove(r.ctx.store(), r.ref.track), reg);
+  REQUIRE(e.ok());
+  REQUIRE(r.ctx.store().dispatch(e->command).ok());
+  r.d.step();
+  r.d.tree().layoutNow();
+  r.focusNotes();
+  const Grid g = r.view->grid();
+  REQUIRE(g.sectionAt(0) != nullptr);
+  constexpr Ticks W = kTicksPerWhole;
+  std::vector<GridLine> lines;
+  for (const GridLine& l : g.lines(0, W)) lines.push_back(l);
+  REQUIRE(lines.size() == 21);
+  for (int32_t k = 0; k < 7; ++k) {
+    CAPTURE(k);
+    CHECK(lines[static_cast<size_t>(3 * k)].tick == k * W / 7);
+    CHECK(lines[static_cast<size_t>(3 * k)].strength == (k == 0 ? GridStrength::Bar : GridStrength::Beat));
+    CHECK(lines[static_cast<size_t>(3 * k + 1)].tick == k * W / 7 + W / 21);
+    CHECK(lines[static_cast<size_t>(3 * k + 1)].strength == GridStrength::Subdivision);
+  }
+  CHECK(g.snap(W / 7 + 100) == W / 7);
+  CHECK(r.ctx.gridLabel() == "7 \xC3\x97 3 \xC2\xB7 2+2+3");
 }
 
 TEST_CASE("render: piano roll Groove lane (pianoroll-groove) matches the golden image") { checkGolden("pianoroll-groove"); }

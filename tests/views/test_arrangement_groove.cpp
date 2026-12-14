@@ -568,34 +568,34 @@ TEST_CASE("GL.1 groove strip: the Bar | Beat switch, 4 Bars, the span as text; b
     return std::string(l->text());
   };
   CHECK(gs.layer() == doc::GrooveLayer::Beat);
-  CHECK(span() == "2 steps over 1 beat");
+  CHECK(span() == "2 per beat");  // GL.6: a lone beat layer
   const doc::Groove beat = f.regionOf(drums).groove.beat;
   CHECK_FALSE(gs.showsComposed());  // one layer warps: nothing composed to draw
-  // The switch: the bar layer (off: its default, straight, the grid's 8ths over a bar), nothing stored.
+  // The switch: the bar layer (off: its default, straight, GL.6: the signature's 4 beats), nothing stored.
   size_t h = f.history();
   f.d.click(mid(f.d.rect(f.chip("layer-bar"))));
   f.d.step();
   CHECK(gs.layer() == doc::GrooveLayer::Bar);
   CHECK(f.history() == h);
-  CHECK(span() == "8 steps over 1 bar");
+  CHECK(span() == "4 \xC3\x97 2 over 1 bar");
   CHECK(gs.showsComposed());  // the beat layer warps under the edited bar layer
   // 4 Bars: the bar layer over 4 bars (stored, both tracks; the section is already 4 bars long).
   f.pick("period", "4 Bars");
   CHECK(f.history() == ++h);
   for (const doc::TrackId t : {drums, bass}) {
     CHECK(f.regionOf(t).groove.bar.period == 4 * kBar);
-    CHECK(f.regionOf(t).groove.beat == beat);
+    CHECK(f.regionOf(t).groove.beat == doc::grooveSetPeriod(beat, kBar));  // GL.6: nested in the 4 beats, a bar each
     CHECK(f.regionOf(t).range.end == 5 * kBar);
   }
-  CHECK(span() == "8 steps over 4 bars");
+  CHECK(span() == "4 \xC3\x97 2 over 4 bars");
   // A MOS on the bar layer: the span names it; the beat layer keeps its swing.
-  REQUIRE(gs.setGroove(doc::grooveSetMos(gs.shown(), 3, 5), "Groove MOS"));
+  REQUIRE(gs.setGroove(doc::grooveSetMos(gs.shown(), 1, 3), "Groove MOS"));
   f.d.step();
   CHECK(f.history() == ++h);
-  CHECK(span() == "3L 5s over 4 bars");
+  CHECK(span() == "4 \xC3\x97 2 \xC2\xB7 1L 3s over 4 bars");
   for (const doc::TrackId t : {drums, bass}) {
-    CHECK(f.regionOf(t).groove.bar.mos == doc::GrooveMos{3, 5, 0});
-    CHECK(f.regionOf(t).groove.beat == beat);
+    CHECK(f.regionOf(t).groove.bar.mos == doc::GrooveMos{1, 3, 0});
+    CHECK(f.regionOf(t).groove.beat == doc::grooveSetPeriod(beat, kBar));
   }
   // What plays: the bar layer applied to the beat layer's output (each track's note warp).
   const doc::RegionWarps w(*f.ctx.doc());
@@ -607,11 +607,11 @@ TEST_CASE("GL.1 groove strip: the Bar | Beat switch, 4 Bars, the span as text; b
   // Beat again (the menu's Beat): the beat layer edited; the span says so.
   f.pick("period", "Beat");
   CHECK(gs.layer() == doc::GrooveLayer::Beat);
-  CHECK(span() == "2 steps over 1 beat");
+  CHECK(span() == "4 × 2 over 4 bars");  // (GL.6: the section's meter)
   CHECK(gs.showsComposed());  // now the bar layer warps under it
-  // The rows draw the edited layer's nodes (the beat layer's off-beat at 2/3 of the beat).
+  // The rows draw the edited layer's nodes (the beat layer's off-beat at 2/3 of its beat: GL.6, a bar here).
   const Vec2 n = f.rowNode("Drums", kBar);
-  CHECK(std::abs(n.x - f.arr->xOfTick(static_cast<double>(kBar) + 2.0 * kQ / 3.0)) < 2.0f);
+  CHECK(std::abs(n.x - f.arr->xOfTick(static_cast<double>(kBar) + 2.0 * kBar / 3.0)) < 2.0f);
 }
 
 TEST_CASE("groove strip: one track selected: the strip is under the ruler too; a drag edits that track alone") {
@@ -1283,4 +1283,40 @@ TEST_CASE("GL.5 groove strip: tracks sharing the Master are one target; the stri
     (void)w.update(*f.ctx.doc(), t);
     CHECK(w.warp().fwd(kBar + kQ / 2) == kBar + 2 * kQ / 3);
   }
+}
+
+TEST_CASE("GL.6 arrangement: inside a track's groove section the snap grid is its beats (a straight ÷7 bar); a clip drag lands on them") {
+  Fixture f;
+  const doc::TrackId drums = f.trackId("Drums");
+  // A straight bar layer of 7 over the first 8 bars: it warps nothing, it defines the grid.
+  doc::GrooveSection s;
+  s.range = {0, 8 * kBar};
+  s.groove.bar = doc::grooveDivide(kBar, 7);
+  auto e = doc::ops::addGrooveSection(*f.ctx.doc(), f.grooveOf(drums), s);
+  REQUIRE(e.ok());
+  REQUIRE(f.ctx.store().dispatch(e->command).ok());
+  f.d.step();
+  f.d.tree().layoutNow();
+  // The first clip of Drums that starts on a bar line inside the section.
+  doc::ClipRef ref{};
+  Ticks start = -1;
+  for (const doc::ClipSlot& c : doc::findTrackPtr(*f.ctx.doc(), drums)->clips)
+    if (start < 0 && c.start() % kBar == 0 && c.start() + 2 * kBar <= 8 * kBar) {
+      ref = {drums, c.id};
+      start = c.start();
+    }
+  REQUIRE(start >= 0);
+  const IRect box = f.arr->clipRect(ref);
+  REQUIRE(box.w > 0);
+  // Dragged by 1.15 sevenths of a bar (the global 1/8 grid would give an eighth): it lands on the next seventh.
+  const Vec2 from{static_cast<float>(box.x) + 10.0f, static_cast<float>(box.y) + 4.0f};
+  const float dx = f.arr->xOfTick(static_cast<double>(start) + 1.15 * static_cast<double>(kBar) / 7.0) - f.arr->xOfTick(static_cast<double>(start));
+  const size_t h0 = f.history();
+  f.d.drag(from, {from.x + dx, from.y}, 8);
+  f.d.step();
+  CHECK(f.history() == h0 + 1);
+  Ticks now = -1;
+  for (const doc::ClipSlot& c : doc::findTrackPtr(*f.ctx.doc(), drums)->clips)
+    if (c.id == ref.clip) now = c.start();
+  CHECK(now == start + kBar / 7);
 }

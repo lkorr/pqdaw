@@ -105,8 +105,9 @@ DrumRoleKeys drumRoleKeys(const Project& p, TrackId track, DeviceId device);
 //                  first / second Perc pad, the Tom pads in PAD ORDER (the first Tom pad is the highest tom: a fill
 //                  runs from it down the pads);
 //   the sections   the sections of the groove the track uses (GL.5: trackGroove, while enabled; a groove with a period), each
-//                  as its period's step figure (grooveFigure: written step starts, and the length classes as the
-//                  steps SOUND — the kernel's class 0 is the longer step; groove.h decides, nothing is swapped here).
+//                  as its period's step figure (GL.6 grooveLayersFigure: the metric grid's N beats × n sub-beats,
+//                  written step starts, and the length classes as the steps SOUND — the kernel's class 0 is the longer
+//                  step; groove.h decides, nothing is swapped here).
 // Never null.
 std::shared_ptr<const engine::DrumSeqImage> drumSeqImage(const Project& p, TrackId track, DeviceId device);
 

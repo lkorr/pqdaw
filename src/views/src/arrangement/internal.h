@@ -836,7 +836,11 @@ private:
   void adoptRangeClips();  // BR.E: the time range's clips after an edit cut them at its edges
   std::vector<doc::ClipRef> clipsMeeting(int32_t r0, int32_t r1, bool selectedTracksOnly, Ticks s, Ticks e,
                                          std::vector<doc::ClipRef> base) const;
+  // The snap grid: GL.6 — inside a groove section of the grid track (the track under the pointer's last press / drag,
+  // else the first selected track) the section's metric grid (trackGridSections: its beats and sub-beats), the shared
+  // grid elsewhere.
   Grid grid() const noexcept;
+  doc::TrackId gridTrack() const noexcept;
   Ticks snapTick(Ticks t) const noexcept;
   Ticks tickAt(int32_t row, float x) const noexcept;  // on that row's time axis
   int32_t clampRow(float y) const noexcept;
@@ -881,6 +885,8 @@ private:
   std::vector<uint32_t> ids_;       // selected clip ids, sorted
   std::vector<uint32_t> trackIds_;  // selected track ids, sorted
   Drag drag_;
+  int32_t gridRow_ = -1;                              // GL.6: the row of the last press / drag move (grid())
+  mutable std::vector<GridSection> gridSections_;     // GL.6: grid()'s sections (the Grid points into it)
   HoverPart hover_;
   Clipboard clipboard_;
   std::optional<TickRange> lastPaste_;  // the range the last paste selected (pasting again goes after it)

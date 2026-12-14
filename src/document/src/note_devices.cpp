@@ -518,7 +518,7 @@ Panel drumSequencerPanel(DeviceId dev) {
   const float mx = kMenuX + 5.0f, mw = kMenuW - 10.0f;
   ctl("menu", mx, 6, mw, 26, D::Feel);
   ctl("menu", mx, 33, mw, 26, D::Phrase);
-  ctl("menu", mx, 60, mw, 26, D::Groups);
+  ctl("menu", mx, 60, mw, 26, D::Grouping);
   ctl("menu", mx, 87, mw, 26, D::LaneL);
   ctl("menu", mx, 114, mw, 26, D::LaneS);
   {

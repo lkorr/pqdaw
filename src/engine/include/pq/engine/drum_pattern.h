@@ -39,6 +39,7 @@
 #include <iterator>
 #include <string_view>
 
+#include "pq/core/meter_grouping.h"
 #include "pq/core/time_warp.h"
 
 namespace pq::engine {
@@ -79,11 +80,28 @@ struct DrumGroups {
   int32_t count = 2;
   std::array<uint8_t, kDrumMaxBeats> size{2, 2};
 };
+// GL.6 (docs/plans/BR14.md "GL.6"): how the frame's beat groups place kick and snare.
+//   Lattice  lattice's frame (bumpFields): A on every group start, C on a group's other beats (its last strongest) — the
+//            backbeat inside each group (2+2: kick 1 and 3, snare 2 and 4).
+//   Starts   an ADDITIVE metre (an unequal grouping, 2+2+3 — pq/core/meter_grouping.h): the group starts ARE the felt
+//            beats, so kick and snare alternate over them — A on the even-numbered starts (the 1 first), C on the
+//            odd-numbered ones (2+2+3: kick 0, snare 2, kick 4; 3+2: kick 0, snare 3); the beats inside a group carry
+//            neither, the hats and ghosts fill them. The kick count follows the A starts (one per start × Density), the
+//            snare count the C starts, so neither spills onto the inner beats at Density 1.
+enum class DrumAccent : uint8_t { Lattice, Starts };
 // The metric frame: beats per bar, their groups, and the bar's length (tempo: thinning, slow keeper notes, flams).
+// GL.6: `sub` > 1 when the figure is beats × sub steps (the groove's N beats × n sub-beats); `subGroups` the grouping
+// of the sub steps inside every beat (sizes adding up to `sub`). An UNEQUAL one (5 = 3+2, 7 = 3+2+2) makes the later
+// starts of its groups accents: per step a weight G (1 on such a start, else 0) that the pick stages read as one more
+// term — hats accent and thin to them, open hats, perc 1, ghosts and extra kicks lean to them (the general mechanism:
+// per-group anchor weights, no per-step rule). An equal one (2+2, 3+3) adds nothing: W's beat cosines already say it.
 struct DrumFrame {
   int32_t beats = 4;
   DrumGroups groups;
   double barMs = 2000.0;
+  DrumAccent accent = DrumAccent::Lattice;
+  int32_t sub = 0;
+  DrumGroups subGroups{0, {}};
 };
 // "Auto" or text like "3+2+2" (separators + , space) → groups. Text that does not add up to `beats` (or has a
 // number with a fraction) gives Auto: twos, with one three first when the beats are odd. Mirrors lattice `parseGroups`
@@ -211,7 +229,7 @@ struct DrumFields {
   DrumBumpFields onBeats;                // beats at k / P
   DrumBumpFields onSteps;                // beats at the figure's own steps (odd figures: n not a multiple of P)
   double stepBlend = 0.0;                // 0: onBeats alone … 1: onSteps alone
-  int32_t strongCounters = 0;            // groups with a last beat that is not their first (snare count)
+  int32_t strongCounters = 0;            // groups with a last beat that is not their first (snare count; Starts: the C starts)
 };
 struct DrumGrid {
   int32_t n = 0;
@@ -225,6 +243,8 @@ struct DrumGrid {
   // per step
   std::array<double, kDrumMaxSteps> t{}, post{}, pre{}, postN{}, shortN{}, arrival{}, dN{}, dev{}, amp{};
   std::array<double, kDrumMaxSteps> W{}, A{}, C{}, Lf{}, cons{}, amb{};
+  std::array<double, kDrumMaxSteps> G{};  // GL.6: 1 on a later group start inside a beat (DrumFrame::subGroups), else 0
+  bool subAccents = false;               // G has a 1 somewhere (the stages read it only then)
   std::array<uint8_t, kDrumMaxSteps> isS{}, isL{}, depth{};
 };
 // The nine role rows of lattice `mapBase`: 0 = the step does not play the role, else its velocity.
@@ -292,16 +312,18 @@ inline constexpr DrumFeelRow kDrumFeels[kDrumFeelCount] = {
 constexpr const DrumFeelRow& drumFeel(DrumFeel f) noexcept { return kDrumFeels[static_cast<size_t>(f)]; }
 
 // ---- Params as the document sees them (as arp.h kArpParamInfo: one row per DrumSeqParamId in enum order; DR.3
-// registers the device from it). The beat groups are text to the kernel (parseDrumGroups into the DrumFrame); a note
-// device carries numbers only, so Groups is a row of presets (kDrumGroupPresets: the index picks the text; one that
-// does not add up to the bar's beats plays as Auto). The stage reads it (drum_seq.h), setDrumSeqParam ignores it.
+// registers the device from it). GL.6: Grouping picks the beat groups from the table of the bar's beat count
+// (pq/core/meter_grouping.h): 0 Auto (the conventional grouping of that count), 1 Vary (a seeded grouping from that
+// count's list, changing between phrases, the grouping inside the beats too), 2 + k the list's item k (one past the
+// list plays as Auto). The stage reads it (drum_seq.h "Grouping"), setDrumSeqParam ignores it; the panel names the
+// items for the bar it shows (doc::drumGroupingChoices).
 // Every row is read when a bar is built — a little before the bar starts — so a knob or automation changes the
 // pattern from the next bar on. --------------------------------------------------------------------------------------------
 // GL.1: FollowKick … FollowCrash (one per DrumRole, in role order): which layers of the track's groove that drum's
 // notes follow (pq/core/time_warp.h WarpFollow: Both | Bar | Beat); Kick and Snare default to Bar (the backbeat keeps
 // the bar's shape without the beat-level swing), every other drum to Both. The stage reads them (drum_seq.h).
 enum class DrumSeqParamId : uint16_t {
-  Feel, Density, Ghosts, Open, Subdivide, Fill, Flam, Humanise, Phrase, LaneL, LaneS, Linear, Seed, Groups,
+  Feel, Density, Ghosts, Open, Subdivide, Fill, Flam, Humanise, Phrase, LaneL, LaneS, Linear, Seed, Grouping,
   FollowKick, FollowLast = FollowKick + kDrumRoleCount - 1,
   // DS.2 (docs/plans/BR13.md "DS.2"): the per-drum pages, one row per DrumRole each, in role order — Density (the
   // drum's weight in the pick stages, × the Density knob), Level (velocity scale, the stage's), Nudge (± ms, the
@@ -349,9 +371,9 @@ struct DrumSeqParamInfo {
   std::string_view help = "";  // what it does, in a line
 };
 inline constexpr int32_t kDrumPhraseBars[] = {1, 2, 4, 8, 16};  // Phrase's choices
-// Groups' choices (index = value): the text parseDrumGroups reads.
-inline constexpr std::string_view kDrumGroupPresets[] = {"Auto", "2+2", "3+3+2", "3+2+2", "2+2+3", "2+3+2",
-                                                         "3+2",  "2+3", "3+3",   "2+2+2", "3+3+3", "3+3+3+3"};
+// Grouping's values (GL.6): Auto, Vary, then the items of the beat count's list (at most kMaxGroupingChoices).
+inline constexpr int32_t kDrumGroupingAuto = 0, kDrumGroupingVary = 1, kDrumGroupingFirstItem = 2;
+inline constexpr int32_t kDrumGroupingValues = kDrumGroupingFirstItem + kMaxGroupingChoices;
 inline constexpr DrumSeqParamInfo kDrumSeqParamInfo[] = {
     {DrumSeqParamId::Feel, "feel", "Feel", 0, kDrumFeelCount - 1, 1, 1, false,
      "Even|Backbeat|Depth|Laid back|Push|Tension|Timeline", true, "",
@@ -390,10 +412,11 @@ inline constexpr DrumSeqParamInfo kDrumSeqParamInfo[] = {
      "Only one drum plays at a time; where several would hit together the most important wins"},
     {DrumSeqParamId::Seed, "seed", "Seed", 0, 9999, 0, 1, false, "", true, "",
      "A different number gives a different pattern of the same kind (ties, ghost loudness, fill shapes)"},
-    {DrumSeqParamId::Groups, "groups", "Groups", 0, static_cast<float>(std::size(kDrumGroupPresets)) - 1, 0, 1, false,
-     "Auto|2+2|3+3+2|3+2+2|2+2+3|2+3+2|3+2|2+3|3+3|2+2+2|3+3+3|3+3+3+3", true, "",
-     "How the beats of the bar are grouped: kicks start groups, snares answer them. Auto: twos (one three first in an "
-     "odd bar), threes in 6/8, 9/8 and 12/8. A choice that does not add up to the bar plays as Auto"},
+    {DrumSeqParamId::Grouping, "grouping", "Grouping", 0, static_cast<float>(kDrumGroupingValues) - 1, 0, 1, false,
+     "Auto|Vary|1st|2nd|3rd|4th", true, "",
+     "How the beats of the bar are grouped (the groove's beats, else the time signature's): kick and snare land on the "
+     "groups' starts, the hats fill them. Auto: the usual grouping of that count (7 = 2+2+3, 9 = 2+2+2+3, threes in "
+     "6/8, 9/8, 12/8); Vary: a different grouping each phrase (and inside the beats), by the Seed; or one of the list"},
     {drumFollowParam(DrumRole::Kick), "followKick", "Kick follows", 0, kWarpFollowCount - 1, 1, 1, false, "Both|Bar|Beat", true, "",
      "Which layers of the track's groove the kick follows: both, the bar layer only or the beat layer only. Changes from the next bar"},
     {drumFollowParam(DrumRole::Snare), "followSnare", "Snare follows", 0, kWarpFollowCount - 1, 1, 1, false, "Both|Bar|Beat", true, "",

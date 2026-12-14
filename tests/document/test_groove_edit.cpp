@@ -214,8 +214,9 @@ TEST_CASE("GL.4 / GL.5 setGrooveLayer: one layer of the section of several groov
     REQUIRE_FALSE(findGroove(f.doc(), g)->sections.empty());
     return findGroove(f.doc(), g)->sections.front();
   };
-  // The bar layer comes on (a 3L 5s over a bar) in both in ONE step; the beat layer and the range are kept.
-  const Groove mos = grooveSetMos(grooveDivide(bar, 8), 3, 5);
+  // The bar layer comes on (a 1L 3s over a bar: GL.6, its 4 beats are the beat layer's) in both in ONE step; the beat
+  // layer and the range are kept.
+  const Groove mos = grooveSetMos(grooveDivide(bar, 4), 1, 3);
   const size_t h0 = f.store.history().cursor();
   must(f.store, ops::setGrooveLayer(f.doc(), both, sectionOf(both[0]), GrooveLayer::Bar, mos, "Groove MOS"));
   CHECK(f.store.history().cursor() == h0 + 1);
@@ -227,13 +228,15 @@ TEST_CASE("GL.4 / GL.5 setGrooveLayer: one layer of the section of several groov
   auto same = ops::setGrooveLayer(f.doc(), both, sectionOf(both[0]), GrooveLayer::Bar, mos, "Groove MOS");
   REQUIRE(same.ok());
   CHECK(same->empty());
-  // A new period re-snaps the range to whole section periods: 8P over a 4-bar (16P) layer → one cycle.
+  // A new period re-snaps the range to whole section periods: 8P over a 4-bar (16P) layer → one cycle. GL.6: the beat
+  // layer nests in the bar layer's 4 beats, now a bar each (its controls kept).
   must(f.store, ops::setGrooveLayer(f.doc(), both, sectionOf(both[0]), GrooveLayer::Bar, grooveSetPeriod(mos, 4 * bar), "Groove Period"));
   for (const GrooveId g : both) CHECK(sectionOf(g).range == TickRange{0, 4 * bar});
+  CHECK(sectionOf(both[0]).groove.beat == grooveSetPeriod(swing8(), bar));
   // One division turns that layer off (the other stays); with no layer left the sections go.
   must(f.store, ops::setGrooveLayer(f.doc(), both, sectionOf(both[0]), GrooveLayer::Bar, grooveDivide(bar, 1), "Groove"));
   CHECK(sectionOf(both[0]).groove.bar.period == 0);
-  CHECK(sectionOf(both[0]).groove.beat == normalizeGroove(swing8()));
+  CHECK(sectionOf(both[0]).groove.beat == grooveSetPeriod(swing8(), bar));
   must(f.store, ops::setGrooveLayer(f.doc(), both, sectionOf(both[0]), GrooveLayer::Beat, Groove{}, "Groove"));
   for (const GrooveId g : both) CHECK(rangesOf(f.doc(), g).empty());
   // A draft (not in the document): stored in every groove from its start; turning its only layer off stores nothing.
@@ -264,7 +267,8 @@ TEST_CASE("GR.2 / GL.5 files: grooves and assignments round-trip; bad ones are r
   const GrooveId a = added(f);
   GrooveSlot slot = *findGroove(f.doc(), a);
   slot.sections = {GrooveSection{{0, P}, beatOf(g)}, GrooveSection{{2 * P, 4 * P}, beatOf(swing8()), false},
-                   GrooveSection{{4 * P, 12 * P}, GrooveLayers{m, g}}};  // GL.1: both layers
+                   GrooveSection{{4 * P, 12 * P}, GrooveLayers{m, grooveSetPeriod(g, P / 2)}}};  // GL.1: both layers (GL.6: the
+                                                                                                  // beat one in m's 8ths)
   REQUIRE(f.store.dispatch(SetGroove{slot}).ok());
   must(f.store, ops::assignGroove(f.doc(), std::vector<TrackId>{f.kick}, GrooveAssignment::mainGroove(a)));
   must(f.store, ops::assignGroove(f.doc(), std::vector<TrackId>{f.bass}, GrooveAssignment::off()));

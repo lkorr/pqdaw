@@ -29,6 +29,7 @@
 #include "pq/document/modules.h"
 #include "pq/document/note_devices.h"
 #include "pq/document/note_pattern.h"
+#include "pq/core/meter_grouping.h"
 #include "pq/ui/controls.h"
 #include "pq/ui/gpu.h"
 #include "pq/ui/image.h"
@@ -329,7 +330,7 @@ TEST_CASE("drum seq panel (DR.4): the pattern is the stage's bar — rows = the 
   for (const uint8_t c : p.cls) longs += c == 0;
   CHECK(longs == 3);
   CHECK(p.steps[1] == doctest::Approx(p.cls[0] == 0 ? 2.0 / 11.0 : 1.0 / 11.0));
-  CHECK(p.figure == "8 steps, long + short");
+  CHECK(p.figure == "8 steps, long + short \xC2\xB7 8");  // GL.6: the meter (8 beats; twos are not named)
   // past the section the track is straight again
   CHECK(doc::drumPattern(*ctx.doc(), pr.seq, 20 * kTicksPerWhole, 0).steps.size() == 16);
   // Density 0: fewer notes; the velocity of the gate scales it too
@@ -639,7 +640,7 @@ TEST_CASE("drum seq panel (DR.6): the whole panel shows at the Device view's def
   // control is still there
   const doc::Panel p = doc::noteDevicePanel(*doc::findDevice(*u.ctx.doc(), u.pr.seq).device);
   CHECK(p.height <= 178.0f);
-  for (const char* name : {"feel", "density", "ghosts", "open", "subdivide", "fill", "flam", "humanise", "phrase", "groups", "laneL",
+  for (const char* name : {"feel", "density", "ghosts", "open", "subdivide", "fill", "flam", "humanise", "phrase", "grouping", "laneL",
                            "laneS", "linear", "seed"}) {
     bool found = false;
     for (const doc::PanelElement& e : p.elements) {
@@ -685,10 +686,9 @@ TEST_CASE("drum seq panel (DR.6): a bar of more than 16 beats says so; 6/8 group
       for (const doc::DrumPatternHit& h : r.hits) kicks.push_back(h.step);
   std::sort(kicks.begin(), kicks.end());
   CHECK(kicks == std::vector<int32_t>{0, 6});
-  // the Groups menu offers the compound groupings
-  CHECK(spec("groups").choices.size() == 12);
-  CHECK(spec("groups").choices[10] == "3+3+3");
-  CHECK(spec("groups").choices[11] == "3+3+3+3");
+  // GL.6: the Grouping menu names the groupings of the bar it plays: Auto (here threes), Vary, the list for 6
+  CHECK(spec("grouping").choices.size() == static_cast<size_t>(2 + pq::kMaxGroupingChoices));
+  CHECK(doc::drumGroupingChoices(*ctx.doc(), pr.seq) == std::vector<std::string>{"Auto \xC2\xB7 3+3", "Vary", "2+2+2", "3+3"});
   // help: where a control has no effect (what the info view shows for it)
   const doc::Panel panel = doc::noteDevicePanel(*doc::findDevice(*ctx.doc(), pr.seq).device);
   auto help = [&](std::string_view name) {

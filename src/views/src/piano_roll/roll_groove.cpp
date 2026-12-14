@@ -70,20 +70,29 @@ int64_t RollState::grooveDivisions() const noexcept {
   if (const doc::GrooveSection* s = grooveSection())
     if (const doc::Groove& l = doc::grooveLayer(s->groove, grooveLayer()); l.period >= 2) return l.divisions;
   if (grooveDraftDivisions_ > 0) return grooveDraftDivisions_;
-  // GL.4: an off layer follows the roll's grid (the global grid, not the sections': groove_layer.h layerDefault).
+  // GL.4 / GL.6 (groove_layer.h layerDefault): an off bar layer is cut in the signature's beats over its span; an off
+  // beat layer follows the roll's grid (the global grid, not the sections') over one beat of the section.
+  const TimeSignature sig = clip_ ? clip_->signature : TimeSignature{};
+  if (grooveLayer() == doc::GrooveLayer::Bar)
+    return std::max<int64_t>(2, static_cast<int64_t>(sig.numerator) * (groovePeriodTicks(grooveDraftPeriod_) / std::max<Ticks>(1, ticksPerBar(sig))));
   const float scale = (noteArea && noteArea->tree()) ? noteArea->tree()->scale() : 1.0f;
   const Grid g(ctx.grid(), sigs_, pxPerTick_ / static_cast<double>(scale));
-  return groove::gridDivisions(groove::periodTicks(grooveLayer() == doc::GrooveLayer::Beat ? GroovePeriod::Beat : grooveDraftPeriod_,
-                                                   clip_ ? clip_->signature : TimeSignature{}),
-                               groove::gridCell(g, 0));
+  return groove::gridDivisions(grooveDefaultPeriod(), groove::gridCell(g, 0));
+}
+
+Ticks RollState::grooveDefaultPeriod() const noexcept {
+  if (grooveLayer() == doc::GrooveLayer::Bar) return groovePeriodTicks(grooveDraftPeriod_);
+  const doc::GrooveSection* s = grooveSection();
+  const Ticks beat = groovePeriodTicks(GroovePeriod::Beat);
+  return s != nullptr ? doc::grooveBeatPeriod(s->groove, beat) : beat;  // GL.6: the beat layer nests in the bar layer
 }
 
 doc::Groove RollState::grooveShown() const {
   if (grooveGesture_ && grooveGesture_->shown) return *grooveGesture_->shown;
   if (const doc::GrooveSection* s = grooveSection())
     if (const doc::Groove& l = doc::grooveLayer(s->groove, grooveLayer()); l.period >= 2) return l;
-  // (no section, or its edited layer is off: the default — the menu's span, the grid's divisions)
-  return doc::grooveDivide(groovePeriodTicks(grooveLayer() == doc::GrooveLayer::Beat ? GroovePeriod::Beat : grooveDraftPeriod_), grooveDivisions());
+  // (no section, or its edited layer is off: the default — the menu's span, its divisions)
+  return doc::grooveDivide(grooveDefaultPeriod(), grooveDivisions());
 }
 
 std::optional<RollState::GroovePeriod> RollState::groovePeriodChoice() const {

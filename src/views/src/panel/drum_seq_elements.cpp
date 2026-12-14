@@ -209,13 +209,27 @@ public:
       p.textAligned({r.x0 - 5.0f, Y(i)}, pat_.rows[i].name, std::min(6.5f, rowH * 0.8f), sel ? accent : (hov ? th.face.hover : ink), 1.0f);
       if (i > 0) p.line({r.x0, r.y0 + static_cast<float>(i) * rowH}, {r.x1, r.y0 + static_cast<float>(i) * rowH}, 0.5f, ui::mulAlpha(th.device.displayGrid, 0.5f));
     }
-    for (int32_t b = 0; b <= pat_.beats; ++b) {
-      const float x = X(static_cast<float>(b) / static_cast<float>(pat_.beats));
-      p.line({x, r.y0}, {x, r.y1}, b == 0 || b == pat_.beats ? 0.8f : 0.5f, th.device.displayGridMajor);
+    // GL.6: the beats at their played places when the steps are the groove's beats × sub-beats; the beat groups'
+    // starts (where kick and snare anchor) drawn strong, the other beats faint; a sub-group start inside a beat (5 =
+    // 3+2) gets a long tick like a long step.
+    const auto beats = static_cast<size_t>(std::max(pat_.beats, 1)), sub = static_cast<size_t>(std::max(pat_.sub, 1));
+    const bool grid = pat_.steps.size() == beats * sub;
+    std::vector<uint8_t> groupStart(beats + 1, 0), subStart(sub, 0);
+    groupStart[0] = groupStart[beats] = 1;
+    for (size_t g = 0, b = 0; g < pat_.groups.size() && b < beats; b += static_cast<size_t>(std::max(pat_.groups[g], 1)), ++g) groupStart[b] = 1;
+    if (pat_.groups.empty()) std::fill(groupStart.begin(), groupStart.end(), uint8_t{1});
+    for (size_t g = 0, j = 0; g + 1 < pat_.subGroups.size(); ++g) {
+      j += static_cast<size_t>(std::max(pat_.subGroups[g], 1));
+      if (j < sub) subStart[j] = 1;
+    }
+    for (size_t b = 0; b <= beats; ++b) {
+      const float x = b == beats ? r.x1 : grid ? X(pat_.steps[b * sub]) : X(static_cast<float>(b) / static_cast<float>(beats));
+      const bool strong = groupStart[b] != 0;
+      p.line({x, r.y0}, {x, r.y1}, strong ? 0.8f : 0.5f, strong ? th.device.displayGridMajor : ui::mulAlpha(th.device.displayGridMajor, 0.55f));
     }
     for (size_t k = 0; k < pat_.steps.size(); ++k) {
       const float x = X(pat_.steps[k]);
-      const bool lng = pat_.cls[k] == 0;
+      const bool lng = pat_.cls[k] == 0 || (grid && subStart[k % sub] != 0);
       p.line({x, r.y1}, {x, r.y1 + (lng ? 5.0f : 3.0f)}, lng ? 1.0f : 0.7f, ui::mulAlpha(ink, lng ? 0.9f : 0.55f));
     }
     // The notes.

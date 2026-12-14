@@ -143,12 +143,10 @@ TEST_CASE("drum pattern (DR.2): the seeded generator and the beat groups are lat
   CHECK(compound("Auto", 8) == std::vector<int>{2, 2, 2, 2});  // (not a multiple of 3: twos)
   CHECK(e::autoDrumGroups(6).count == 3);
   CHECK(e::autoDrumGroups(6, true).count == 2);
-  // the two presets a compound bar may want by hand
+  // the groupings a compound bar may want by hand (GL.6: in the grouping table's lists for 9 and 12)
   bool nine = false, twelve = false;
-  for (const std::string_view preset : e::kDrumGroupPresets) {
-    nine = nine || preset == "3+3+3";
-    twelve = twelve || preset == "3+3+3+3";
-  }
+  for (int32_t i = 0; i < pq::groupingCount(9); ++i) nine = nine || pq::grouping(9, i) == pq::grouping(9, pq::groupingDefault(9, false, true));
+  for (int32_t i = 0; i < pq::groupingCount(12); ++i) twelve = twelve || pq::grouping(12, i).count == 4;
   CHECK(nine);
   CHECK(twelve);
   CHECK(groups("3+3+3", 9) == std::vector<int>{3, 3, 3});

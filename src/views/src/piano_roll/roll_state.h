@@ -479,8 +479,11 @@ public:
   doc::GrooveLayer grooveLayer() const noexcept;
   // The choice the shown groove's period is (nullopt: another period).
   std::optional<GroovePeriod> groovePeriodChoice() const;
-  // Divisions of the shown groove; an off layer's follow the roll's grid (groove_layer.h layerDefault) until set.
+  // Divisions of the shown groove; an off layer's: the bar layer the signature's beats, the beat layer the roll's grid
+  // (groove_layer.h layerDefault) until set.
   int64_t grooveDivisions() const noexcept;
+  // An off layer's period: the bar layer the menu's span, the beat layer one beat of the section (doc::grooveBeatPeriod).
+  Ticks grooveDefaultPeriod() const noexcept;
   // The shown groove's swing as the headers show it (the arp's percent: groove::swingPercentOf).
   double grooveSwingShown() const noexcept;
   // Header edits. The period: without a stored section it changes the draft only (nothing to undo); with one the

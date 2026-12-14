@@ -1197,7 +1197,7 @@ void RollState::reportResolvedGrid() {
   if (!(noteArea && noteArea->focused()) && ctx.gridReporter() != this) return;
   const doc::GrooveSlot* gs = grooveSlot();
   const doc::GrooveSection* sec = gs != nullptr && gs->enabled ? grooveSection() : nullptr;  // GL.5: a disabled groove: the global grid
-  ctx.setResolvedGrid(grid().divisionAt(static_cast<Ticks>(std::llround(scrollTick_))), sec ? trackGridLabel(gridLayer(sec->groove)) : std::string(),
+  ctx.setResolvedGrid(grid().divisionAt(static_cast<Ticks>(std::llround(scrollTick_))), sec ? trackGridLabel(sec->groove) : std::string(),
                       this);
 }
 

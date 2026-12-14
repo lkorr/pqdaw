@@ -40,6 +40,12 @@ constexpr int32_t kWeightScan = 1024;       // W's range is taken over this many
 constexpr double kBumpWidthBeats = 0.35;    // σ of a field bump, in beats
 constexpr double kLaterGroupStart = 0.85;   // A: weight of a group start that is not the bar's 1
 constexpr double kInnerCounter = 0.7;       // C: weight of a group's inner beats (its last beat is 1)
+// GL.6: a later group start inside a beat (DrumFrame::subGroups, the field G) adds this to a step's …
+constexpr double kKickSubStart = 0.1;       // … kick score (where an extra kick goes)
+constexpr double kGhostSubStart = 0.2;      // … ghost snare score
+constexpr double kLiftSubStart = 0.3;       // … open hat score
+constexpr double kPercSubStart = 0.3;       // … perc 1 fit
+constexpr double kKeeperSubAccent = 0.75;   // the keeper's weight on such a start (≥ W there): its accent
 
 // ---- Constants: regimes (how swung the figure is, from its longest : shortest gap) -----------------------------------------
 enum Regime { kEven, kLilt, kTempered, kShuffle, kDotted, kRegimes };
@@ -245,8 +251,10 @@ constexpr std::array<double, kWeightScan> kCosTable = makeCosTable();
 
 // ---- metricFields ------------------------------------------------------------------------------------------------------
 // The bump sets of one beat layout: A on the first beat of every group, C on a group's other beats (its last beat
-// strongest), Lf half way between neighbouring beats. `beatPos`: where the beats are (null: evenly, k / P).
-void bumpFields(int32_t P, const DrumGroups& groups, const double* beatPos, DrumBumpFields& out) noexcept {
+// strongest), Lf half way between neighbouring beats. `beatPos`: where the beats are (null: evenly, k / P). GL.6:
+// DrumAccent::Starts (an additive metre) puts A on the even-numbered group starts and C on the odd-numbered ones, and
+// nothing on the beats inside a group.
+void bumpFields(int32_t P, const DrumGroups& groups, const double* beatPos, DrumAccent accent, DrumBumpFields& out) noexcept {
   auto beatAt = [&](int32_t k) { return beatPos != nullptr ? beatPos[k] : static_cast<double>(k) / P; };
   out.starts.count = out.counters.count = out.offbeats.count = 0;
   auto push = [](DrumFieldPoints& pts, double c, double w) {
@@ -258,8 +266,13 @@ void bumpFields(int32_t P, const DrumGroups& groups, const double* beatPos, Drum
   int32_t b = 0;
   for (int32_t gi = 0; gi < groups.count; ++gi) {
     const int32_t g = groups.size[static_cast<size_t>(gi)];
-    push(out.starts, beatAt(b), b == 0 ? 1.0 : kLaterGroupStart);
-    for (int32_t j = 1; j < g; ++j) push(out.counters, beatAt(b + j), j == g - 1 ? 1.0 : kInnerCounter);
+    if (accent == DrumAccent::Starts) {
+      if (gi % 2 == 0) push(out.starts, beatAt(b), b == 0 ? 1.0 : kLaterGroupStart);
+      else push(out.counters, beatAt(b), 1.0);
+    } else {
+      push(out.starts, beatAt(b), b == 0 ? 1.0 : kLaterGroupStart);
+      for (int32_t j = 1; j < g; ++j) push(out.counters, beatAt(b + j), j == g - 1 ? 1.0 : kInnerCounter);
+    }
     b += g;
   }
   for (int32_t k = 0; k < P; ++k) {
@@ -324,7 +337,7 @@ void metricFields(const DrumFigure& fig, int32_t n, const DrumFrame& frame, cons
   f.wHi = hi;
   const double sigma = kBumpWidthBeats / P;
   f.kappa = 1.0 / ((kTau * sigma) * (kTau * sigma));
-  bumpFields(P, frame.groups, nullptr, f.onBeats);
+  bumpFields(P, frame.groups, nullptr, frame.accent, f.onBeats);
   f.strongCounters = 0;
   for (int32_t k = 0; k < f.onBeats.counters.count; ++k) f.strongCounters += f.onBeats.counters.weight[static_cast<size_t>(k)] == 1.0 ? 1 : 0;
   f.stepBlend = 0.0;
@@ -332,7 +345,7 @@ void metricFields(const DrumFigure& fig, int32_t n, const DrumFrame& frame, cons
     double beatPos[kDrumMaxBeats];
     for (int32_t k = 0; k < P; ++k)
       beatPos[k] = fig.phase[static_cast<size_t>(roundToInt(static_cast<double>(k * n) / P) % n)];
-    bumpFields(P, frame.groups, beatPos, f.onSteps);
+    bumpFields(P, frame.groups, beatPos, frame.accent, f.onSteps);
     f.stepBlend = regime[kEven] + kLiltStepShare * regime[kLilt];
   }
 }
@@ -385,6 +398,22 @@ void stepFeatures(const DrumFigure& fig, const DrumFrame& frame, DrumGrid& g) no
               : kGoldenLam;
   regimeWeights(g.ratio, g.regime);
   metricFields(fig, n, frame, g.regime, g.fields);
+  // GL.6: the later group starts inside each beat (an unequal grouping of the beat's sub steps), by step index.
+  g.G.fill(0.0);
+  g.subAccents = false;
+  if (frame.sub > 1 && n == frame.beats * frame.sub && frame.subGroups.count >= 2) {
+    bool equal = true;
+    for (int32_t k = 1; k < frame.subGroups.count; ++k) equal = equal && frame.subGroups.size[static_cast<size_t>(k)] == frame.subGroups.size[0];
+    if (!equal)
+      for (int32_t beat = 0; beat < frame.beats; ++beat) {
+        int32_t j = 0;
+        for (int32_t k = 0; k + 1 < frame.subGroups.count; ++k) {
+          j += frame.subGroups.size[static_cast<size_t>(k)];
+          g.G[static_cast<size_t>(beat * frame.sub + j)] = 1.0;
+        }
+        g.subAccents = true;
+      }
+  }
   const double maxDepth = 1.0;  // lattice: max(deepest depth, 1); with two classes at most that is 1
   const double meanDur = 1.0 / n;
   g.deepest = 0;
@@ -496,10 +525,13 @@ void pickAnchors(Mapping& m) noexcept {
                                        : kKickA * m.A[i] + kKickLongGap * g.postN[i] + kKickShallow * (1.0 - g.dN[i]) +
                                              kKickOnBeat * g.cons[i];
     score[i] = base + kKickArrival * m.feel.arr * g.arrival[i] + m.tieNoise();
+    if (g.subAccents) score[i] += kKickSubStart * g.G[i];  // GL.6
   }
   const double kickW = m.w(DrumRole::Kick);
   if (!(kickW > 0.0)) return;  // DS.2: the kick mixed out
-  const int32_t want = m.feel.timeline ? 1 : std::max(1, roundToInt(g.groups * m.density * kickW + (m.feel.extraKick ? 1 : 0)));
+  // One per A start (lattice: one per group; GL.6 Starts: the even-numbered group starts) × Density.
+  const int32_t anchors = g.fields.onBeats.starts.count;
+  const int32_t want = m.feel.timeline ? 1 : std::max(1, roundToInt(anchors * m.density * kickW + (m.feel.extraKick ? 1 : 0)));
   PickRules rules;
   rules.lock = m.feel.tau < kNoLockTau ? 0 : -1;
   rules.spacing = kKickSpacing / g.beats;
@@ -511,7 +543,7 @@ void pickAnchors(Mapping& m) noexcept {
     m.roles.anchor[static_cast<size_t>(i)] = static_cast<float>(kKickVel + kKickVelA * g.A[i]);
   }
   const int32_t pickups =
-      roundToInt((g.regime[kShuffle] + g.regime[kDotted]) * kPickupShare * g.groups * m.density * kickW * (m.even ? 0 : 1));
+      roundToInt((g.regime[kShuffle] + g.regime[kDotted]) * kPickupShare * anchors * m.density * kickW * (m.even ? 0 : 1));
   if (pickups == 0) return;
   for (int32_t i = 0; i < n; ++i)
     score[i] = m.isKick[i] == 0 && g.isS[i] != 0 && m.isKick[(i + 1) % n] != 0
@@ -575,6 +607,7 @@ void pickGhosts(Mapping& m) noexcept {
     score[i] = kGhostNeighbour * (neighbour ? 1.0 : 0.0) * (kGhostNeighbourBase + kGhostNeighbourShort * g.shortN[i]) +
                kGhostWeak * (1.0 - g.W[i]) + kGhostDeep * g.dN[i] + kGhostRand * m.rng.next() +
                g.isS[i] * shortBonus * (neighbour ? 1.0 : kGhostShortAlone);
+    if (g.subAccents) score[i] += kGhostSubStart * g.G[i];  // GL.6
   }
   const int32_t want = roundToInt(m.ghost * m.w(DrumRole::Snare) * m.feel.ghost * n * kGhostsPerStep);
   PickRules rules;
@@ -595,7 +628,8 @@ void pickLifts(Mapping& m) noexcept {
   double score[kDrumMaxSteps];
   for (int32_t i = 0; i < n; ++i)
     score[i] = kLiftLf * m.Lf[i] + kLiftEarly * clampd(-g.dev[i], 0.0, 1.0) + kLiftLongGap * g.postN[i] -
-               (m.isSnare[i] != 0 ? kLiftOnSnare : 0.0) - (m.isKick[i] != 0 ? kLiftOnKick : 0.0) + m.tieNoise();
+               (m.isSnare[i] != 0 ? kLiftOnSnare : 0.0) - (m.isKick[i] != 0 ? kLiftOnKick : 0.0) + m.tieNoise() +
+               (g.subAccents ? kLiftSubStart * g.G[i] : 0.0);  // GL.6
   const int32_t want = std::max(0, roundToInt(g.groups * kLiftsPerGroup * m.density * m.w(DrumRole::OpenHat) * m.feel.lift * m.open));
   PickRules rules;
   rules.spacing = kLiftSpacing / g.beats;
@@ -619,14 +653,16 @@ void keeperFlow(Mapping& m) noexcept {
                           kShortPenShuffle * g.regime[kShuffle] + kShortPenDotted * g.regime[kDotted];
   for (int32_t i = 0; i < n; ++i) {
     const size_t s = static_cast<size_t>(i);
-    bool on = n <= kDenseStepsPerBeat * P ? true : g.W[s] > kDenseKeepWeight || g.depth[s] < g.deepest;
+    bool on = n <= kDenseStepsPerBeat * P ? true : g.W[s] > kDenseKeepWeight || g.depth[s] < g.deepest || g.G[s] > 0.0;
     if (m.feel.flow == DrumFlow::Deep && n > kDeepStepsPerBeat * P)
       on = g.depth[s] >= std::max(1, g.deepest - 1) || g.W[s] > kDeepKeepWeight;
     if (m.roles.lift[s] > 0.0f) on = false;
     const double pen = g.isS[s] * shortPen;
     if (g.isS[s] != 0 && g.regime[kDotted] > kDottedDropsShort) on = false;
     if (!on) continue;
-    const double env = 0.5 * g.amp[s] + 0.5 * g.W[s];
+    // GL.6: a later group start inside the beat is accented (as strong as kKeeperSubAccent, or W where that is more)
+    const double weight = g.subAccents ? std::max(g.W[s], kKeeperSubAccent * g.G[s]) : g.W[s];
+    const double env = 0.5 * g.amp[s] + 0.5 * weight;
     m.roles.flow[s] = static_cast<float>(
         (m.feel.flow == DrumFlow::Off ? kFlowVel + kFlowVelEnv * g.Lf[s] : kFlowVel + kFlowVelEnv * env) * (1.0 - pen));
     m.roles.flow2[s] = static_cast<float>((kShakerVel + kShakerVelWeak * (1.0 - g.W[s])) * (1.0 - kShakerShortPen * pen));
@@ -668,7 +704,7 @@ void rotateColor(Mapping& m) noexcept {
   for (int32_t i = 0; i < n; ++i)
     fit[i] = kPercOffBeat * (1.0 - g.cons[i]) + kPercLf * g.Lf[i] + kPercDisplaced * std::min(1.0, std::abs(g.dev[i])) +
              kPercShallow * (1.0 - g.dN[i]) - kPercOnKick * m.isKick[i] - kPercOnSnare * m.isSnare[i] -
-             kPercShortDotted * g.isS[i] * g.regime[kDotted];
+             kPercShortDotted * g.isS[i] * g.regime[kDotted] + (g.subAccents ? kPercSubStart * g.G[i] : 0.0);  // GL.6
   const double percW = m.w(DrumRole::Perc), perc2W = m.w(DrumRole::Perc2);
   const int32_t k1 = static_cast<int32_t>(clampd(
       jsRound(n * (m.feel.timeline ? kPercShareTimeline : kPercShare) * m.density * percW * m.feel.color), 1.0, std::max(1, n - 1)));
@@ -1430,6 +1466,15 @@ DrumFrame sanitizedFrame(const DrumFrame& in) noexcept {
     sum += f.groups.size[static_cast<size_t>(k)];
   }
   if (!ok || sum != f.beats) f.groups = autoDrumGroups(f.beats);
+  // GL.6: a grouping inside the beats counts only when its sizes add up to `sub`
+  int32_t subSum = 0;
+  bool subOk = f.sub > 1 && f.subGroups.count > 0 && f.subGroups.count <= kDrumMaxBeats;
+  for (int32_t k = 0; subOk && k < f.subGroups.count; ++k) {
+    subOk = f.subGroups.size[static_cast<size_t>(k)] > 0;
+    subSum += f.subGroups.size[static_cast<size_t>(k)];
+  }
+  if (!subOk || subSum != f.sub) f.subGroups = DrumGroups{0, {}};
+  if (static_cast<uint32_t>(f.accent) > static_cast<uint32_t>(DrumAccent::Starts)) f.accent = DrumAccent::Lattice;
   f.barMs = std::isfinite(f.barMs) ? std::max(kMinBarMs, f.barMs) : 2000.0;
   return f;
 }
@@ -1550,7 +1595,7 @@ void setDrumSeqParam(DrumParams& p, DrumSeqParamId id, float v) noexcept {  // R
     case DrumSeqParamId::LaneS: p.laneS = static_cast<DrumLane>(index(static_cast<int32_t>(DrumLane::Count))); break;
     case DrumSeqParamId::Linear: p.linear = v > 0.5f; break;
     case DrumSeqParamId::Seed: p.seed = std::isfinite(v) ? static_cast<int32_t>(std::lround(std::clamp(v, 0.0f, 9999.0f))) : 0; break;
-    case DrumSeqParamId::Groups:  // (the stage's: drum_seq.h, as the Follows, Levels and Nudges)
+    case DrumSeqParamId::Grouping:  // (the stage's: drum_seq.h, as the Follows, Levels and Nudges)
     case DrumSeqParamId::FollowKick:
     case DrumSeqParamId::FollowLast:
     case DrumSeqParamId::Count:

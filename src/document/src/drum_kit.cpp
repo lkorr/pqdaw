@@ -253,16 +253,18 @@ std::shared_ptr<const engine::DrumSeqImage> drumSeqImage(const Project& p, Track
   // ---- the groove sections (GL.5: the groove the track uses, when it plays; sorted by start) ----
   if (const GrooveSlot* gs = trackGroove(p, track); gs != nullptr && gs->enabled)
     for (const GrooveSection& r : gs->sections) {
-      // GL.1: the steps are one layer's (grooveFigureLayer: the bar layer when it shapes the bar, else the beat layer)
-      const Groove& g = grooveFigureLayer(r.groove);
-      if (g.period < 2 || r.range.end <= r.range.start) continue;
-      const GrooveFigure f = grooveFigure(g, g.period);
-      if (f.n < 1 || f.n > engine::kDrumMaxSteps) continue;
+      // GL.6: the steps are the section's metric grid — its N beats × n sub-beats (grooveLayersFigure), the beats the
+      // frame's (the kick / snare groups are N's, not the signature's)
+      if (r.range.end <= r.range.start) continue;
+      const GrooveFigure f = grooveLayersFigure(r.groove);
+      if (f.period < 2 || f.n < 1 || f.n > engine::kDrumMaxSteps) continue;
       engine::DrumSeqSection s;
       s.start = r.range.start;
       s.end = r.range.end;
       s.period = f.period;
       s.n = f.n;
+      s.beats = f.beats;
+      s.sub = f.sub;
       for (int32_t k = 0; k < f.n; ++k) {
         s.src[static_cast<size_t>(k)] = f.src[static_cast<size_t>(k)];
         s.cls[static_cast<size_t>(k)] = f.cls[static_cast<size_t>(k)];  // as the step sounds (grooveFigure decides)

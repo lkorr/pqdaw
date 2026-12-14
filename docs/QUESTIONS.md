@@ -5180,6 +5180,33 @@ cycle and the roll / arrangement ONE grid per section.
 Options: steps — (a) the bar layer when it shapes the bar (on, ≥ 2 divisions, not straight), else the beat layer;
 (b) always the beat layer. Grid — (a) the layer with the finer step; (b) always the beat layer.
 Choice: (a) / (a) (`doc::grooveFigureLayer`, `views::gridLayer`). The figure's played phases are Both's either way.
+**Superseded by GL.6 (BR14.md D1, 2026-12-14):** the layers nest, so there is no single layer to pick — the steps and the
+grid are both layers' metric grid (`doc::grooveMeter`: the bar layer's N beats × the beat layer's n sub-beats;
+`grooveLayersFigure`, `trackGridSections`). `grooveLeadLayer` / `grooveFigureLayer` / `gridLayer` are deleted.
+
+## Q?-GL.6-a · Additive groupings: which groupings move kick and snare onto the group starts
+Context: lattice's frame puts the snare on a group's inner beats (2+2 in 4/4: the backbeat on 2 and 4). In an additive
+metre the group starts are the felt beats (2+2+3: K . S . K . .), and the plan's test wants kick and snare only there.
+Options: (a) every grouping by group starts; (b) only UNEQUAL groupings (2+2+3, 3+2, 3+3+2) by starts (kick and snare
+alternating over them), equal ones (2+2, 3+3, 2+2+2) keep lattice's frame; (c) a user switch.
+Choice: (b) (`DrumAccent::Starts`, set by the stage when the grouping is unequal): 4/4, 6/8 and every lattice fixture
+play as before; one place to change (`drumSeqFrame`).
+
+## Q?-GL.6-b · Nested layers: the defaults of an off layer and of a lone beat layer
+Context: with the bar layer's N now the section's beat count, its old default (as many grid cells as the bar holds:
+16 on a 1/16 grid) would make 16 beats. A section with the bar layer off has no N.
+Options: bar default — (a) the signature's numerator; (b) the grid's cells. Bar off — (a) N = 1 per beat-layer period
+(a lone beat layer over one signature beat, tiled: the bar's beats are the signature's), (b) refuse.
+Choice: (a) / (a) (`groove::layerDefault`, `RollState::grooveDivisions`, `doc::grooveMeter`). A beat layer keeps the
+nested period it had when the bar layer is turned off (its span then reads in beats of the old cell); reversible.
+
+## Q?-GL.6-c · The Grouping menu's items: which beat count they are named for
+Context: the items depend on the bar's beat count, which can differ per groove section; the panel target resolves a
+param's choices per document revision, not per playhead position.
+Options: (a) the beat count at the start of the track's first groove section (else the signature at tick 0); (b) the
+bar under the playhead (re-resolved as it moves).
+Choice: (a) (`doc::drumGroupingChoices`). The stored value is an index (Auto, Vary, item k), so a section with another
+count plays that count's item k (Auto when it has fewer).
 
 ## Q?-DQ.1a-a · The Sampler's Pitch Envelope: gated by the note, not by the engine's gateOut
 Context: DS.1 gated the Pitch Envelope from the Sampler engine's gateOut. In One-Shot / Gate modes gateOut is the

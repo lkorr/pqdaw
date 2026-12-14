@@ -19,13 +19,14 @@ namespace pq::views {
 
 // GM.2 (docs/plans/DR.md "GM.2"): the grid a track's groove sections declare — THE one function behind "the grid at
 // this tick for this track": one pq::GridSection per section of `track` (its range moved by −shift: the roll's
-// content ticks; period and divisions the groove's), sorted, into `out`. A view's grid is then
-// Grid(ctx.grid(), sigs, zoom).withSections(out): the section's divisions inside a section, the global grid elsewhere.
-// GL.4: a section's grid is its lead layer (doc::grooveLeadLayer: the rule the Drum Sequencer's steps follow too).
-inline const doc::Groove& gridLayer(const doc::GrooveLayers& l) noexcept { return doc::grooveLeadLayer(l); }
+// content ticks), sorted, into `out`. A view's grid is then Grid(ctx.grid(), sigs, zoom).withSections(out): the
+// section's lines inside a section, the global grid elsewhere. GL.6: a section's grid is its metric grid
+// (doc::grooveMeter: the bar layer's N beats as major lines, the beat layer's n sub-beats as minor ones — straight
+// layers too; the Drum Sequencer's steps are the same grid).
 void trackGridSections(const doc::Project& p, doc::TrackId track, Ticks shift, std::vector<GridSection>& out);
-// The grid chip's text for a section's groove: "8", "8 · 3L 5s".
-std::string trackGridLabel(const doc::Groove& g);
+// The grid chip's text for a section's groove: "7 × 3 · 2+2+3" (doc::grooveMeterLabel), the bar layer's MOS after it
+// ("8 × 2 · 3L 5s").
+std::string trackGridLabel(const doc::GrooveLayers& l);
 
 class TrackRegionWarp {
 public:

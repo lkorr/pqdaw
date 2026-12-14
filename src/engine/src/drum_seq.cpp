@@ -16,6 +16,15 @@ namespace {
 constexpr uint32_t kQueue = 2 * kDrumMaxEvents;  // what is left of the running bar + the next one
 constexpr uint32_t kOffs = 128;                  // note-offs waiting (a ring; full: the oldest goes at once)
 constexpr Ticks kSixteenth = kTicksPerWhole / 16;
+constexpr uint32_t kSaltGrouping = 29;           // GL.6: Vary's draw
+
+DrumGroups toDrumGroups(const MeterGrouping& m) noexcept {
+  DrumGroups g;
+  g.size.fill(0);
+  g.count = std::min(m.count, kDrumMaxBeats);
+  for (int32_t i = 0; i < g.count; ++i) g.size[static_cast<size_t>(i)] = m.size[static_cast<size_t>(i)];
+  return g;
+}
 
 int64_t floorDiv(int64_t a, int64_t b) noexcept {
   const int64_t q = a / b;
@@ -53,9 +62,8 @@ bool DrumSeqKit::empty() const noexcept {  // RT-safe
 
 // ---- Params, cycles -----------------------------------------------------------------------------------------------------
 void setDrumSeqStageParam(DrumSeqParams& p, DrumSeqParamId id, float value) noexcept {  // RT-safe
-  if (id == DrumSeqParamId::Groups) {
-    const auto n = static_cast<int32_t>(std::size(kDrumGroupPresets));
-    p.groups = std::isfinite(value) ? std::clamp(static_cast<int32_t>(std::lround(value)), 0, n - 1) : 0;
+  if (id == DrumSeqParamId::Grouping) {
+    p.grouping = std::isfinite(value) ? std::clamp(static_cast<int32_t>(std::lround(value)), 0, kDrumGroupingValues - 1) : kDrumGroupingAuto;
     return;
   }
   if (id >= DrumSeqParamId::FollowKick && id <= DrumSeqParamId::FollowLast) {  // GL.1
@@ -88,10 +96,24 @@ bool drumFrameBeatsCapped(int64_t numerator) noexcept {  // RT-safe
   return b > kDrumMaxBeats;
 }
 
-DrumGroups drumGroupsOf(int32_t index, int32_t beats, bool compound) noexcept {  // RT-safe
-  const auto n = static_cast<int32_t>(std::size(kDrumGroupPresets));
-  if (index <= 0 || index >= n) return autoDrumGroups(beats, compound);
-  return parseDrumGroups(kDrumGroupPresets[static_cast<size_t>(index)], beats, compound);
+int32_t drumGroupingIndex(int32_t grouping, int32_t count, bool inner, bool compound, int32_t seed, int32_t phrase) noexcept {  // RT-safe
+  const int32_t items = groupingCount(count);
+  const int32_t def = groupingDefault(count, inner, compound);
+  if (grouping == kDrumGroupingVary) {
+    // The convention on even phrases, another item of the list on odd ones (a different one by the Seed and phrase):
+    // the grouping changes at every phrase boundary.
+    if (items <= 1 || phrase % 2 == 0) return def;
+    const uint32_t h = drumHash(seed, phrase, count, inner ? 1 : 0, kSaltGrouping);
+    return (def + 1 + static_cast<int32_t>(h % static_cast<uint32_t>(items - 1))) % items;
+  }
+  const int32_t item = grouping - kDrumGroupingFirstItem;
+  if (!inner && item >= 0 && item < items) return item;
+  return def;
+}
+
+DrumGroups drumGroupsOf(int32_t beats, int32_t index) noexcept {  // RT-safe
+  if (beats < 1 || beats > kDrumMaxBeats) return autoDrumGroups(beats);
+  return toDrumGroups(grouping(beats, index));
 }
 
 double drumStepTick(const DrumCycleShape& shape, const TimeWarp& warp, Ticks q) noexcept {  // RT-safe
@@ -109,6 +131,27 @@ double drumPlayedTick(const TimeWarp& w, Ticks q) noexcept {  // RT-safe
   return static_cast<double>(g.y0) + static_cast<double>(q - g.x0) * static_cast<double>(g.dy) / static_cast<double>(g.dx);
 }
 
+DrumFrame drumSeqFrame(int32_t beats, int32_t sub, bool compound, int32_t steps, const DrumSeqParams& params,
+                       int32_t barInPhrase, double barMs) noexcept {  // RT-safe
+  DrumFrame frame;
+  frame.beats = beats;
+  // GL.6: the groups from the grouping table (drum_seq.h "Grouping"); an unequal one is an additive metre
+  const int32_t phraseBars = std::max(params.pattern.phrase, 1);
+  const int32_t phrase = barInPhrase >= 0 ? barInPhrase / phraseBars : (barInPhrase - phraseBars + 1) / phraseBars;
+  const int32_t seed = params.pattern.seed;
+  frame.groups = drumGroupsOf(beats, drumGroupingIndex(params.grouping, beats, false, compound, seed, phrase));
+  bool equal = true;
+  for (int32_t k = 1; k < frame.groups.count; ++k) equal = equal && frame.groups.size[static_cast<size_t>(k)] == frame.groups.size[0];
+  frame.accent = equal ? DrumAccent::Lattice : DrumAccent::Starts;
+  if (sub > 1 && steps == beats * sub) {
+    frame.sub = sub;
+    const int32_t inner = params.grouping == kDrumGroupingVary ? kDrumGroupingVary : kDrumGroupingAuto;
+    frame.subGroups = toDrumGroups(grouping(sub, drumGroupingIndex(inner, sub, true, false, seed, phrase)));
+  }
+  frame.barMs = barMs;
+  return frame;
+}
+
 bool drumSeqBar(const DrumCycleShape& shape, const double* stepAt, double barMs, const DrumSeqParams& params,
                 float gateVelocity, const DrumSeqKit& kit, int32_t barInPhrase, DrumCarry& carry, DrumFigure& fig,
                 DrumBar& out) noexcept {  // RT-safe
@@ -123,10 +166,7 @@ bool drumSeqBar(const DrumCycleShape& shape, const double* stepAt, double barMs,
     fig.cls[i] = shape.cls[i];
     fig.amp[i] = 1.0f;
   }
-  DrumFrame frame;
-  frame.beats = shape.beats;
-  frame.groups = drumGroupsOf(params.groups, shape.beats, shape.compound);
-  frame.barMs = barMs;
+  const DrumFrame frame = drumSeqFrame(shape.beats, shape.sub, shape.compound, n, params, barInPhrase, barMs);
   DrumParams dp = params.pattern;
   dp.gate = std::isfinite(gateVelocity) ? std::max(gateVelocity, 0.0f) / kDrumGateFullVelocity : 1.0f;
   drumBar(fig, frame, dp, kit.shape(), barInPhrase, carry, out);
@@ -139,6 +179,7 @@ void drumStraightCycle(Ticks start, Ticks length, int32_t beats, DrumCycleShape&
   out.beats = beats;
   out.straight = true;
   out.compound = out.capped = false;
+  out.sub = 1;
   const int64_t n = std::clamp<int64_t>((out.length + kSixteenth / 2) / kSixteenth, 1, std::min<int64_t>(kDrumMaxSteps, out.length));
   out.n = static_cast<int32_t>(n);
   for (int64_t k = 0; k < n; ++k) {
@@ -172,12 +213,15 @@ void drumCycleAt(const DrumSeqImage& image, const TimeSigMap* signatures, Ticks 
     if (barLen % sec->period == 0 && into == 0) {  // the periods tiled over the bar
       const int64_t reps = barLen / sec->period;
       if (reps * sec->n <= kDrumMaxSteps) {
+        // GL.6: the section's beats (N per period), not the signature's
+        const int64_t beats = sec->beats > 0 ? reps * sec->beats : numerator;
         out.start = bar0;
         out.length = barLen;
-        out.beats = drumFrameBeats(numerator);
+        out.beats = drumFrameBeats(beats);
         out.straight = false;
         out.compound = compound;
-        out.capped = drumFrameBeatsCapped(numerator);
+        out.capped = drumFrameBeatsCapped(beats);
+        out.sub = sec->beats > 0 && out.beats == beats ? std::max(sec->sub, 1) : 1;
         out.n = static_cast<int32_t>(reps * sec->n);
         for (int64_t r = 0; r < reps; ++r)
           for (int32_t k = 0; k < sec->n; ++k) {
@@ -188,14 +232,15 @@ void drumCycleAt(const DrumSeqImage& image, const TimeSigMap* signatures, Ticks 
         return;
       }
     } else if (sec->period % barLen == 0 && into % barLen == 0) {  // the period is k bars: the cycle is the period
-      const int64_t k = sec->period / barLen;
-      if (numerator * k <= kDrumMaxBeats) {
+      const int64_t beats = sec->beats > 0 ? sec->beats : numerator * (sec->period / barLen);  // GL.6: the section's N over its k bars
+      {
         out.start = bar0 - into;
         out.length = sec->period;
-        out.beats = static_cast<int32_t>(numerator * k);
+        out.beats = drumFrameBeats(beats);
         out.straight = false;
         out.compound = compound;
-        out.capped = false;
+        out.capped = drumFrameBeatsCapped(beats);
+        out.sub = sec->beats > 0 && out.beats == beats ? std::max(sec->sub, 1) : 1;
         out.n = sec->n;
         for (int32_t i = 0; i < sec->n; ++i) {
           out.src[static_cast<size_t>(i)] = sec->src[static_cast<size_t>(i)];

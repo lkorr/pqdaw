@@ -266,6 +266,33 @@ const GridSection* Grid::sectionAt(Ticks t) const noexcept {
   return i < sectionCount_ && sections_[i].begin <= t ? &sections_[i] : nullptr;
 }
 
+namespace {
+// GL.6: line m (0 … divisions · sub) of a section cycle starting at cs: beat m / sub, its sub-beat m % sub.
+Ticks sectionLine(const GridSection& s, Ticks cs, int64_t m) noexcept {
+  const Ticks P = std::max<Ticks>(s.period, 1);
+  const int64_t n = std::max<int64_t>(s.divisions, 1), sub = std::max<int64_t>(s.sub, 1);
+  const int64_t k = m / sub, j = m % sub;
+  const Ticks c0 = tupletPosition(cs, P, n, k);
+  if (j == 0) return c0;
+  return tupletPosition(c0, tupletPosition(cs, P, n, k + 1) - c0, sub, j);
+}
+// The first line index m of a cycle with sectionLine(cs, m) ≥ cs + r, 0 ≤ r ≤ P (divisions · sub when only the next cycle's start is).
+int64_t sectionLineAtOrAfter(const GridSection& s, Ticks r) noexcept {
+  if (r <= 0) return 0;
+  const Ticks P = std::max<Ticks>(s.period, 1);
+  const int64_t n = std::max<int64_t>(s.divisions, 1), sub = std::max<int64_t>(s.sub, 1);
+  // Smallest k with round(k·P/n) ≥ r  ⇔  2·k·P ≥ (2·r − 1)·n: the first beat line at or after r.
+  const int64_t k = ceilDivPos((2 * r - 1) * n, 2 * P);
+  if (sub == 1 || k == 0) return k * sub;
+  const Ticks c0 = tupletPosition(0, P, n, k - 1), c1 = tupletPosition(0, P, n, k);
+  if (c1 == r) return k * sub;
+  // inside beat k − 1: the smallest j with round(j·len/sub) ≥ r − c0
+  const Ticks len = c1 - c0, rr = r - c0;
+  const int64_t j = ceilDivPos((2 * rr - 1) * sub, 2 * len);
+  return (k - 1) * sub + std::min<int64_t>(j, sub);
+}
+}  // namespace
+
 Grid::Bracket Grid::bracket(Ticks t) const noexcept {
   if (kind_ == Kind::Off) return {t, t};
   if (sectionCount_ == 0) return plainBracket(t);
@@ -273,17 +300,16 @@ Grid::Bracket Grid::bracket(Ticks t) const noexcept {
   if (i < sectionCount_ && sections_[i].begin <= t) {  // inside a section: its own divisions
     const GridSection& s = sections_[i];
     const Ticks P = std::max<Ticks>(s.period, 1);
-    const int64_t n = std::max<int64_t>(s.divisions, 1);
+    const int64_t lines = std::max<int64_t>(s.divisions, 1) * std::max<int64_t>(s.sub, 1);
     const Ticks off = t - s.begin;
     const Ticks cs = s.begin + (off / P) * P;
     const Ticks r = t - cs;
     if (r == 0) return {t, t};
-    // Smallest k with round(k·P/n) ≥ r  ⇔  2·k·P ≥ (2·r − 1)·n.
-    const int64_t k = ceilDivPos((2 * r - 1) * n, 2 * P);
-    const Ticks lineK = k >= n ? cs + P : tupletPosition(cs, P, n, k);
-    const Ticks after = std::min(lineK, s.end);
+    const int64_t m = sectionLineAtOrAfter(s, r);
+    const Ticks lineM = m >= lines ? cs + P : sectionLine(s, cs, m);
+    const Ticks after = std::min(lineM, s.end);
     if (after == t) return {t, t};
-    return {tupletPosition(cs, P, n, k - 1), after};
+    return {sectionLine(s, cs, m - 1), after};
   }
   // Outside: the plain grid, cut by the sections around (their edges are lines).
   if (i > 0 && sections_[i - 1].end == t) return {t, t};
@@ -338,11 +364,9 @@ GridLineCursor Grid::lines(Ticks from, Ticks to) const noexcept {
   if (c.sec_ < sectionCount_ && sections_[c.sec_].begin <= from) {  // starts inside a section
     const GridSection& s = sections_[c.sec_];
     const Ticks P = std::max<Ticks>(s.period, 1);
-    const int64_t n = std::max<int64_t>(s.divisions, 1);
     c.inSection_ = true;
     c.secCycle_ = s.begin + ((from - s.begin) / P) * P;
-    const Ticks r = from - c.secCycle_;
-    c.secK_ = r == 0 ? 0 : ceilDivPos((2 * r - 1) * n, 2 * P);
+    c.secK_ = sectionLineAtOrAfter(s, from - c.secCycle_);
     c.L_ = layoutFor(sigs_->changeIndexAt(from));
     return c;
   }
@@ -370,7 +394,7 @@ void GridLineCursor::seekPlain(Ticks from) noexcept {
 
 // A line the sections make (a division, a cycle start, a section's end): its bar position from the signature map
 // (L_ is the cache: the plain walk is re-sought when the section is left).
-void GridLineCursor::fillSectionLine(Ticks pos, bool cycleStart, GridLine& out) noexcept {
+void GridLineCursor::fillSectionLine(Ticks pos, bool major, GridLine& out) noexcept {
   if (pos < L_.segTick || pos >= L_.segEndTick) L_ = grid_.layoutFor(grid_.sigs_->changeIndexAt(pos));
   const int64_t barsIn = floorDiv(pos - L_.segTick, L_.barLen);
   const Ticks inBar = pos - L_.segTick - barsIn * L_.barLen;
@@ -378,9 +402,8 @@ void GridLineCursor::fillSectionLine(Ticks pos, bool cycleStart, GridLine& out) 
   out.bar = L_.segBar + barsIn;
   out.tickInBar = inBar;
   out.sig = L_.sig;
-  out.strength = inBar == 0                                   ? GridStrength::Bar
-                 : (cycleStart || inBar % L_.beatLen == 0)    ? GridStrength::Beat
-                                                              : GridStrength::Subdivision;
+  // GL.6: the section's beats (major lines) are Beat, its sub-beats Subdivision.
+  out.strength = inBar == 0 ? GridStrength::Bar : major ? GridStrength::Beat : GridStrength::Subdivision;
 }
 
 void GridLineCursor::advanceGroup() noexcept {
@@ -404,18 +427,18 @@ bool GridLineCursor::next(GridLine& out) noexcept {
     if (!inSection_) break;
     const GridSection& s = grid_.sections_[sec_];
     const Ticks P = std::max<Ticks>(s.period, 1);
-    const int64_t n = std::max<int64_t>(s.divisions, 1);
-    if (secK_ >= n) {
+    const int64_t sub = std::max<int64_t>(s.sub, 1);
+    if (secK_ >= std::max<int64_t>(s.divisions, 1) * sub) {
       secCycle_ += P;
       secK_ = 0;
     }
-    const Ticks pos = tupletPosition(secCycle_, P, n, secK_);
+    const Ticks pos = sectionLine(s, secCycle_, secK_);
     if (pos < s.end) {
       if (pos >= to_) {
         done_ = true;
         return false;
       }
-      fillSectionLine(pos, secK_ == 0, out);
+      fillSectionLine(pos, secK_ % sub == 0, out);
       ++secK_;
       return true;
     }

@@ -8,6 +8,8 @@
 #include <numbers>
 
 #include "../mos_wheel/circle_paint.h"
+#include "pq/core/meter_grouping.h"
+#include "pq/core/time_warp.h"
 #include "../mos_wheel/mos_palette.h"
 #include "pq/ui/lines.h"
 #include "pq/ui/text.h"
@@ -35,6 +37,7 @@ constexpr float kModeLabelW = 40.0f;    // between the mode buttons ("mode": wid
 constexpr double kStoppedPoll = 0.2;    // s: while stopped, how often the transport is looked at
 // Glow: an onset lights when the hand reaches it and fades over this share of its step.
 constexpr double kGlowSteps = 0.9;
+constexpr size_t kMaxRingSteps = 256;   // GL.6: a nested beat ring with more steps than this is drawn as one beat
 
 double wrap01(double x) noexcept { return x - std::floor(x); }
 
@@ -60,7 +63,43 @@ void GrooveCircle::rebuild(Ring& r, const doc::Groove& in, doc::GrooveLayer l) {
   }
 }
 
-void GrooveCircle::setGroove(const doc::GrooveLayers& layers, doc::GrooveLayer edited, Ticks start, Ticks beat, Ticks bar, bool present) {
+void GrooveCircle::rebuildNested(Ring& r) {
+  const doc::GrooveLayers& l = layers_;
+  const doc::GrooveMeter m = doc::grooveMeter(l);
+  const size_t steps = static_cast<size_t>(std::max(m.beats, 1)) * static_cast<size_t>(std::max(m.sub, 1));
+  if (l.bar.period < 2 || l.beat.period < 2 || steps > kMaxRingSteps) {
+    rebuild(r, l.beat, doc::GrooveLayer::Beat);
+    return;
+  }
+  r = Ring{};
+  r.layer = doc::GrooveLayer::Beat;
+  r.on = true;
+  r.period = m.period;
+  // Played: both layers (the sub-beats inside the beats as the outer ring plays them; the compile's map, amounts
+  // applied).
+  Ticks per = 0;
+  std::vector<WarpNode> nodes;
+  doc::grooveComposed(l, doc::GrooveFollow::Both, per, nodes);
+  WarpPool pool;
+  const WarpCycleId cyc = per >= 2 ? pool.addCycle(per, nodes, 1.0) : kIdentityCycle;
+  const WarpPiece piece{cyc, 0, m.period, 0};
+  const TimeWarp w = cyc == kIdentityCycle ? TimeWarp{} : pool.view(pool.addWarp(std::span(&piece, 1)));
+  const doc::GrooveFigure bf = doc::grooveFigure(l.beat, l.beat.period);
+  const double P = static_cast<double>(m.period);
+  for (int32_t k = 0; k < m.beats; ++k) {
+    const Ticks c0 = tupletPosition(0, m.period, m.beats, k), c1 = tupletPosition(0, m.period, m.beats, k + 1);
+    for (int32_t j = 0; j < m.sub; ++j) {
+      const Ticks src = tupletPosition(c0, c1 - c0, m.sub, j);
+      r.written.push_back(static_cast<double>(src) / P);
+      r.onset.push_back(static_cast<double>(w.identity() ? src : w.fwd(src)) / P);
+      r.cls.push_back(j < bf.n ? bf.cls[static_cast<size_t>(j)] : uint8_t{0});
+      r.mark.push_back(j == 0 ? 1 : 0);
+    }
+  }
+}
+
+void GrooveCircle::setGroove(const doc::GrooveLayers& layersIn, doc::GrooveLayer edited, Ticks start, Ticks beat, Ticks bar, bool present) {
+  const doc::GrooveLayers layers = doc::normalizeGrooveLayers(layersIn);  // (GL.6: the beat layer's span in the bar's)
   layers_ = layers;
   edited_ = edited;
   start_ = start;
@@ -68,7 +107,16 @@ void GrooveCircle::setGroove(const doc::GrooveLayers& layers, doc::GrooveLayer e
   bar_t_ = bar;
   present_ = present;
   rebuild(bar_, layers.bar, doc::GrooveLayer::Bar);
-  rebuild(beat_, layers.beat, doc::GrooveLayer::Beat);
+  rebuildNested(beat_);
+  // GL.6: the bar ring's group starts (the conventional grouping of its N beats)
+  if (bar_.on && bar_.onset.size() >= 2) {
+    const MeterGrouping g = grouping(static_cast<int32_t>(bar_.onset.size()), groupingDefault(static_cast<int32_t>(bar_.onset.size()), false));
+    if (g.count >= 2) {
+      bar_.mark.assign(bar_.onset.size(), 0);
+      for (int32_t i = 0, b = 0; i < g.count && static_cast<size_t>(b) < bar_.mark.size(); b += g.size[static_cast<size_t>(i)], ++i)
+        bar_.mark[static_cast<size_t>(b)] = 1;
+    }
+  }
   glowBar_.assign(bar_.onset.size(), 0.0f);
   glowBeat_.assign(beat_.onset.size(), 0.0f);
   geoRect_ = {};  // radii again
@@ -82,33 +130,34 @@ std::string GrooveCircle::word() const {
   const doc::Groove& g = edited();
   if (g.period < 2) return {};
   if (std::string w = doc::grooveWord(g); !w.empty()) return w;
-  const Ring& r = editedRing();
-  if (std::any_of(r.cls.begin(), r.cls.end(), [](uint8_t c) { return c != 0; })) {  // swing: long / short pairs
+  // (the layer's own steps, not its ring: a nested beat ring repeats them in every beat)
+  const doc::GrooveFigure f = doc::grooveFigure(g, g.period);
+  if (std::any_of(f.cls.begin(), f.cls.begin() + f.n, [](uint8_t c) { return c != 0; })) {  // swing: long / short pairs
     std::string w;
-    for (const uint8_t c : r.cls) w += c == 0 ? 'L' : 's';
+    for (int32_t k = 0; k < f.n; ++k) w += f.cls[static_cast<size_t>(k)] == 0 ? 'L' : 's';
     return w;
   }
-  return std::to_string(r.onset.size()) + (r.onset.size() == 1 ? " step" : " steps");
+  return std::to_string(f.n) + (f.n == 1 ? " step" : " steps");
 }
 
 std::string GrooveCircle::titleText() const {
   const doc::Groove& g = edited();
   if (!present_ || g.period < 2) return "Groove";
-  std::string t;
+  // GL.6: the section's meter first ("7 × 3 · 2+2+3"), then what the edited layer does to it, then the span.
+  const doc::GrooveMeter m = doc::grooveMeter(layers_);
+  std::string t = doc::grooveMeterLabel(m);
   if (g.mos.on()) {
-    t = doc::grooveMosLabel(doc::grooveSoundingMos(g)) + "  " + doc::grooveHardnessLabel(std::fabs(g.hardness));
+    t += "  " + doc::grooveMosLabel(doc::grooveSoundingMos(g)) + "  " + doc::grooveHardnessLabel(std::fabs(g.hardness));
   } else if (g.swing != 0.0f) {
     char buf[32];
-    std::snprintf(buf, sizeof buf, "swing %.0f%%", doc::grooveSwingPercent(static_cast<double>(g.swing)));
-    t = buf;
-  } else {
-    t = std::to_string(g.divisions) + (g.divisions == 1 ? " step" : " steps");
+    std::snprintf(buf, sizeof buf, "  swing %.0f%%", doc::grooveSwingPercent(static_cast<double>(g.swing)));
+    t += buf;
   }
   auto plural = [](Ticks n, const char* one) { return std::to_string(n) + " " + one + (n == 1 ? "" : "s"); };
   std::string span;
-  if (bar_t_ > 0 && g.period % bar_t_ == 0) span = plural(g.period / bar_t_, "bar");
-  else if (beat_t_ > 0 && g.period % beat_t_ == 0) span = plural(g.period / beat_t_, "beat");
-  if (!span.empty()) t += "  over " + span;
+  if (bar_t_ > 0 && m.period % bar_t_ == 0) span = plural(m.period / bar_t_, "bar");
+  else if (beat_t_ > 0 && m.period % beat_t_ == 0) span = plural(m.period / beat_t_, "beat");
+  if (!span.empty() && m.beats > 1) t += "  over " + span;
   return t;
 }
 
@@ -266,9 +315,15 @@ void GrooveCircle::paint(PaintContext& ctx) {
       }
     }
     if (r.layer == doc::GrooveLayer::Beat && both) dl.addCircleStroke(C, rad, fade(T.ring), s.exact(1.5f));
-    // straight divisions: faint ticks outside the rim (where the steps are written)
-    for (const double w : r.written)
-      cp::segment(dl, at(ang(w), rad + s.exact(3.0f)), at(ang(w), rad + s.exact(8.0f)), setAlpha(T.dimText, 0.55f * dim), s.exact(1.0f));
+    // straight divisions: faint ticks outside the rim (where the steps are written); GL.6: a group start (bar ring) or
+    // a beat's first sub-beat (nested beat ring) a long, strong tick
+    for (size_t k = 0; k < r.written.size(); ++k) {
+      const double w = r.written[k];
+      if (k < r.mark.size() && r.mark[k] != 0)
+        cp::segment(dl, at(ang(w), rad + s.exact(3.0f)), at(ang(w), rad + s.exact(12.0f)), setAlpha(T.degreeText, 0.9f * dim), s.exact(2.0f));
+      else
+        cp::segment(dl, at(ang(w), rad + s.exact(3.0f)), at(ang(w), rad + s.exact(8.0f)), setAlpha(T.dimText, 0.55f * dim), s.exact(1.0f));
+    }
     // a faint polygon through the onsets
     if (n >= 3) {
       scratch_.clear();

@@ -14,6 +14,11 @@
 //                   ╲ ╰───────╯     ╱                      straight divisions (where the steps are written)
 //                     ╰───────────╯                        both layers: two rings, the BAR layer outside, the beat
 //                                                          layer inside; the one not edited dimmer
+// GL.6 (the layers nest: doc groove.h "Layers"): the title is the section's meter ("7 × 3 · 2+2+3  over 1 bar", then
+// the edited layer's MOS or swing); with the bar layer on, the inner ring is the beat layer NESTED in the bar — its n
+// sub-beats inside each of the N beats as they play (both layers), all the way round (one turn = the bar), each beat's first sub-beat ticked
+// strong; the outer ring marks the starts of the N beats' conventional grouping (pq/core/meter_grouping.h) with a long
+// tick (where the Drum Sequencer anchors kick and snare).
 //
 // Playhead: a hand from the centre sweeping CLOCKWISE (one turn per cycle of its ring), the downbeat at 12 o'clock; each
 // onset's dot glows as the hand passes it and fades (the TU.2 glow look). It reads the transport (`playhead`) at the
@@ -62,11 +67,13 @@ public:
     std::vector<double> onset;    // played phase 0 … 1 of each step's start (onset[0] = 0)
     std::vector<double> written;  // written phase of each step's start
     std::vector<uint8_t> cls;     // 0 long / only class, 1 short
+    std::vector<uint8_t> mark;    // GL.6: per step, 1 where a long tick goes (bar ring: a group start; nested beat
+                                  // ring: a beat's first sub-beat); empty: none
     float radius = 0.0f;          // device px (last layout)
   };
   const Ring& ring(doc::GrooveLayer l) const noexcept { return l == doc::GrooveLayer::Bar ? bar_ : beat_; }
   std::string word() const;        // the edited layer's word ("LsLssLss"; "8 steps" without a MOS)
-  std::string titleText() const;   // "3L 5s  2:1  over 1 bar"
+  std::string titleText() const;   // "8  3L 5s  2:1  over 1 bar", "7 × 3 · 2+2+3  over 1 bar"
   int32_t mode() const noexcept;   // the edited layer's (0 = brightest); 0 without a MOS
   int32_t modeCount() const noexcept;
   // The hand's angle on ring `l` (radians clockwise from 12 o'clock, 0 … 2π) at the last frame; nullopt: no hand.
@@ -105,6 +112,7 @@ private:
   };
   void layout() const;
   void rebuild(Ring& r, const doc::Groove& g, doc::GrooveLayer l);
+  void rebuildNested(Ring& r);  // GL.6: the beat ring nested in the bar layer's beats
   const doc::Groove& edited() const noexcept;
   const Ring& editedRing() const noexcept { return ring(edited_); }
   bool onRing(ui::Vec2 p) const;

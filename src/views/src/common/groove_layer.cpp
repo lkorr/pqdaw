@@ -41,8 +41,10 @@ Grid referenceGrid(const GridSpec& spec, const TimeSigMap& sigs) noexcept {
   return Grid(spec, sigs, kRefBeatPx / static_cast<double>(kPpq));
 }
 
-doc::Groove layerDefault(doc::GrooveLayer l, TimeSignature sig, Ticks cell) {
-  const Ticks period = periodTicks(l == doc::GrooveLayer::Bar ? Period::Bar : Period::Beat, sig);
+doc::Groove layerDefault(doc::GrooveLayer l, TimeSignature sig, Ticks cell, const doc::GrooveLayers* section) {
+  if (l == doc::GrooveLayer::Bar) return doc::grooveDivide(periodTicks(Period::Bar, sig), std::max<int32_t>(2, sig.numerator));
+  const Ticks beat = periodTicks(Period::Beat, sig);
+  const Ticks period = section != nullptr ? doc::grooveBeatPeriod(*section, beat) : beat;
   return doc::grooveDivide(period, gridDivisions(period, cell));
 }
 

@@ -16,6 +16,7 @@
 #include <unordered_set>
 
 #include "../common/drag.h"
+#include "../common/region_warp.h"
 #include "internal.h"
 #include "pq/views/render_edit_port.h"
 #include "pq/document/audio_clip.h"
@@ -290,7 +291,20 @@ void Editor::syncClipPopup() {
   clipMenuSurface_ = sp;
 }
 
-Grid Editor::grid() const noexcept { return Grid(ctx_.grid(), view_.shown()->timeline->sigMap, geo().gridPxPerTick()); }
+Grid Editor::grid() const noexcept {
+  const doc::Snapshot& p = view_.shown();
+  trackGridSections(*p, gridTrack(), 0, gridSections_);  // (a handful of sections; the arrangement's time is song ticks)
+  return Grid(ctx_.grid(), p->timeline->sigMap, geo().gridPxPerTick()).withSections(gridSections_);
+}
+
+doc::TrackId Editor::gridTrack() const noexcept {
+  const auto& rows = geo().rows();
+  if (gridRow_ >= 0 && static_cast<size_t>(gridRow_) < rows.size() && !rows[static_cast<size_t>(gridRow_)].group)
+    return rows[static_cast<size_t>(gridRow_)].id;
+  for (const ArrangementRow& r : rows)
+    if (!r.group && trackSelected(r.id)) return r.id;
+  return {};
+}
 
 Ticks Editor::snapTick(Ticks t) const noexcept { return grid().snap(t); }
 
@@ -762,6 +776,7 @@ void Editor::stepTrack(int32_t rows) {
 // --- pointer ------------------------------------------------------------------------------------------------
 
 bool Editor::pointer(const PointerEvent& e) {
+  if (e.type == PointerType::Down || (e.type == PointerType::Move && drag_.kind != DragKind::None)) gridRow_ = clampRow(e.pos.y);
   switch (e.type) {
     case PointerType::Down:
       if (e.button != PointerButton::Left && e.button != PointerButton::Right) return false;
