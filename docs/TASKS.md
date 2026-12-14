@@ -1236,7 +1236,7 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [x] **DR.2 Drum pattern kernel `drumBar` (GrooveMapper port, condensed, deterministic, RT-safe) + lattice fixtures** (plan DR §DR.2; first) *(merged with DR.1; Q?-DR.2-a)*
 - [x] **DR.3 Drum Sequencer note device: stage, NoteStageKind, lowering, ProjectLink figure + kit, offline render / Flatten** (plan DR §DR.3; after DR.1, DR.2) *(merged; all-max bar 135 µs on the audio thread, Q?-DR.3-d)*
 - [x] **DR.4 👁 Drum Sequencer panel: Feel + 8 knobs, setup row, pattern view; "Drum Machine" preset; live check** (plan DR §DR.4; after DR.3) *(merged; panel taller than the default Device view; pre-tagged pad re-guesses its role; not heard)*
-- [ ] **DR.5 Drum Sampler CPU: a voice runs only the pads it sounds (general skip of gated-off, finished voice members), busy 16-pad kit toward the one-Sampler cost** (Q?-DR.1-a option b; after DR.1)
+- [~] **DR.5 Drum Sampler CPU: a voice runs only the pads it sounds (general skip of gated-off, finished voice members), busy 16-pad kit toward the one-Sampler cost** (Q?-DR.1-a option b; after DR.1) → folded into DQ.1
 - [x] **DR.6 Audit fixes for the Drum Sequencer: step classes from the generator (4L4s / swing), fills on kits without snare / toms, loop wrap keeps the phrase, Fill without the cliff at 1, Subdivide (slow ghosts, phrase rise), retime, tom order, compound metres, pad role re-guess, panel height** (auditor 2026-12-13; plan DR §DR.6) *(merged; Q?-DR.6-a…d; not heard)*
 
 ## BR13 · Bug batch 2026-12-12 / 12-13: groove layers + circle, drum depth, automation draw, circuit Tab samples (user 2026-12-13; plan docs/plans/BR13.md; decisions asked and answered)
@@ -1247,3 +1247,4 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [ ] **GL.2 👁 Groove circle node in the circuit (MosCircle look, clockwise hand from 12 o'clock, mode rotation by generator steps)** (plan BR13 §GL.2; w2, after GL.1)
 - [ ] **DS.1 Drum Sampler pads expand to the full Sampler panel; Sampler pitch envelope** (plan BR13 §DS.1; w2, after GL.2)
 - [ ] **DS.2 👁 Drum Sequencer layout + per-element pages Density / Level / Nudge / Chance / Regions** (plan BR13 §DS.2; w2, after DS.1)
+- [ ] **DQ.1 Drum Sequencer + kit CPU ≤ 1 % playing: profile first; DR.5 general skip of idle rack members; drumBar split if it shows; UI repaint while playing** (plan BR13 §DQ.1; after DS.2; supersedes DR.5)
