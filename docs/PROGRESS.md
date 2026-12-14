@@ -2695,3 +2695,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_views 1479/1479, pq_tests_document 520/520; -Affected after rebase 51/52 (library indexer wake count flake, 26/26 re-run).
 - Perf / CPU-efficiency check: repaints only the groove block while playing, none stopped (0.2 s transport poll); composed warp cached by hash. Open: the whole open panel repaints per frame → DQ.1.
 - Notes/blockers: 3L 5s now starts on the brightest mode. Goldens: 4 new groove-block, 16 patch/ortho re-recorded for the gutter plates, 3 for the M chip. Not checked live.
+
+## 2026-12-14 · DS.1 · task/DS.1-drum-sampler-full (merged 44f63e04)
+- Did: the selected pad's Sampler embed opens via the chevron to the full Sampler panel (embed "grow" style, panel::growEmbeds in GroupPanelFace + viewFoldLayout; fold states stored with the Drum Sampler, embedFoldId); Sampler engine pitch input (cents) before the warp rate; per-Sampler "Pitch Envelope" (Envelope module, off by default) × "Pitch Amount" (±4800 c).
+- Verified: off and on-at-0 renders sample-exact vs no Pitch Envelope; +1200 c sweeps 676 → 440 Hz under RtScope; real-dispatch chevron tests; -Affected -Slow 65/65; ship pq_bench_dsp links.
+- Perf / CPU-efficiency check: release, one Sampler 28-note bar: off 2580 ns/block, on (Amount 0 or not) ≈ 8.9 µs = 3.4× (envelope + pitch→rate per sample) → DQ.1a.
+- Notes/blockers: goldens drum-sampler-face-open(+2x) new, kit(+2x) ring colour, sampler-panel-* new row. The merge commit carried REVIEW.md conflict markers; fixed in the next commit. Not heard.

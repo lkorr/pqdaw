@@ -4016,7 +4016,6 @@ Per display (how it was drawn → what was wrong → what changed):
   bar's shape, hats add the swing on top; set Kick to Both and its off-beat kicks move with the hats.
 - **Not checked**: by ear, or in the live app — tests only.
 
-<<<<<<< HEAD
 ## GL.2 · groove circle in the circuit (2026-12-13)
 - **Where**: every MIDI and audio band now has a GROOVE plate in the gutter left of its TUNING plate (same size, same
   look, G-R-O-O-V-E, the step count under it). Double-click (or its menu) opens it leftward; its right edge stays.
@@ -4032,7 +4031,7 @@ Per display (how it was drawn → what was wrong → what changed):
 - **Moved goldens** (the new plates in every circuit picture's left gutter): project-patch-overview, -group, -group-panel,
   -nested, -tuning, -tuning-wheel, -arp, project-meta-faces, project-circuit-device, project-cables-far, ortho-*.
 - **Not checked**: live, by ear.
-=======
+
 ## 2026-12-14 · DS.1 · Drum Sampler: the full Sampler per pad; Sampler Pitch Envelope
 - **Drum Sampler** (new goldens `drum-sampler-face-open`, `-2x`): the chevron under the selected pad's Sampler oval opens
   that pad's full Sampler panel in place (mode row, root, warp, waveform editor, Sample / Warp / Slices / Granular /
@@ -4045,4 +4044,3 @@ Per display (how it was drawn → what was wrong → what changed):
   envelope's own panel (attack 0, decay 0.3 s to sustain 0 by default: a drum's pitch drop). Off by default.
 - **To hear / try**: a kick on a pad, Pitch Envelope On, Amount +1200: the octave drop at the hit.
 - **Not checked**: by ear, or in the live app — tests only.
->>>>>>> origin/task/DS.1-drum-sampler-full
