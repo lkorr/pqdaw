@@ -2719,3 +2719,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_views 1522 cases; ship pqdaw + bench built after rebase.
 - Perf / CPU-efficiency check: control bar 3.1–3.5 % → 1.4 % (mostly DQ.1a); audio thread 80 → 34–36 Mcyc/s; UI barely moved (meter counts only the callback); no drumBar spike (Q?-DR.3-d (b) not needed). Remaining: pads' code 41 %, pitch-modulated sample read 28 %, pitch maths 5 %.
 - Notes/blockers: ≤ 1 % not reached → DQ.1c. DQ.1a's headless 0.38 % row was a silent run (marked invalid in RESULTS). A scripted click discarded a stale autosave (12 Dec 10:36) from %LOCALAPPDATA%\pqdaw\Unsaved; later launches used a scratch LOCALAPPDATA.
+
+## 2026-12-14 · DQ.1c · task/DQ.1c-sampler-read (merged ae2fcca1)
+- Did: JIT steady frames (a voice loop whose state and inputs hold still fills the block from frame 0, bit-identical); Sampler sparse-lane read (≤ 3 of 8 lanes playing); voice sum 8 frames at once; PQ_JIT_MAP developer aid.
+- Verified: -Affected -Slow 88/88 (wavetable swap-step timing flake passes on rerun); ship pq_bench_dsp links; sparse and steady paths bit-equal to the reference.
+- Perf / CPU-efficiency check (ship, --paced, samples loaded, RMS unchanged): ticket drums @256 1.47 → 1.19–1.22 %, @1024 1.20 → 0.93–0.96 %; 16-pad pattern 8292 → ~7400 ns/block.
+- Notes/blockers: ≤ 1 % at 256 not reached; the rest is each pad's mix/gain/gate code over all 8 lanes — needs a scheduler change (per-pad code only for the voices that play it). Control-rate moving pitch skipped (Q?-DQ.1c-a). Whole run: from 3.1–3.5 % to ~1 %.
