@@ -22,6 +22,8 @@
 
 #include "playback_fixture.h"
 #include "pq/app/project_link.h"
+#include "pq/core/denormal_guard.h"
+#include "pq/core/rt_scope.h"
 #include "pq/document/edit_ops.h"
 #include "pq/document/main_path.h"
 #include "pq/document/modules.h"
@@ -132,8 +134,9 @@ struct Song {
       });
       REQUIRE(envelope.valid());
       envelope = DeviceId{};  // the Sampler's own (in its Envelope block), not one put `after`
-      forEachDevice(*store.current(), [&](const Device& d, const Track&) {
-        if (d.patch == "meta:envelope" && d.group != group) envelope = d.id;
+      forEachDevice(*store.current(), [&](const Device& d, const Track&) {  // (DS.1: not the Pitch Envelope's)
+        const Device* holder = d.group.valid() ? findDevice(*store.current(), d.group).device : nullptr;
+        if (d.patch == "meta:envelope" && d.group != group && holder != nullptr && holder->name == "Envelope") envelope = d.id;
       });
       REQUIRE(envelope.valid());
       REQUIRE(filterFrequency.valid());
@@ -186,6 +189,37 @@ struct Song {
     return sink.channels;
   }
 };
+
+// DS.1: the same through the engine's audio callback, every 64-frame block under RtScope (no allocation, no lock).
+std::vector<std::vector<float>> renderRt(const Song& song, double seconds) {
+  app::LinkConfig c;
+  c.compileThread = false;
+  c.sleepAfterMs = 0.0f;
+  c.sampleRate = kRate;
+  auto l = app::ProjectLink::create(c, song.store.current());
+  REQUIRE_MESSAGE(l.ok(), (l.ok() ? std::string() : l.error().message));
+  app::ProjectLink& link = **l;
+  REQUIRE(link.waitForSamples(30.0));
+  link.flush();
+  link.play(0);
+  std::vector<std::vector<float>> out(2);
+  constexpr uint32_t kBlock = 64;
+  std::vector<float> L(kBlock), R(kBlock);
+  int64_t t = 0;
+  for (uint64_t b = 0; b < static_cast<uint64_t>(seconds * kRate) / kBlock; ++b) {
+    float* ch[2] = {L.data(), R.data()};
+    {
+      RtScope rt;
+      DenormalGuard dg;
+      link.engine().process(engine::AudioBlock{nullptr, 0, ch, 2, kBlock, t});
+    }
+    t += kBlock;
+    out[0].insert(out[0].end(), L.begin(), L.end());
+    out[1].insert(out[1].end(), R.begin(), R.end());
+  }
+  CHECK(link.lastError().empty());
+  return out;
+}
 
 std::vector<float> sine(double hz, double amp, size_t frames) {
   std::vector<float> x(frames);
@@ -416,4 +450,55 @@ TEST_CASE("BR.K a stereo Sampler stays stereo through an Envelope and a Wavetabl
     CHECK(rms(o[1], 0.1, 0.45) > 0.01);
     CHECK(maxDiff(o[0], o[1], 1.0, 0.1, 0.45) > 0.01);  // L != R: two phases read, not their mid
   }
+}
+
+// DS.1 (modules.h SamplerRoles::pitchEnv): the Sampler's Pitch Envelope. Switched off (as every Sampler starts) the
+// render is the one of the same song with no Pitch Envelope at all, sample for sample; on at Amount 0 too. At +1200
+// cents (attack 0, a 0.3 s decay to sustain 0) a 440 Hz sample starts an octave up and glides down to 440 Hz: the
+// zero-crossing rate falls over the note. Through the audio callback under RtScope.
+TEST_CASE("DS.1 Sampler group: the Pitch Envelope bends the pitch over the note; off or at Amount 0 it renders as without it; RT-safe") {
+  const size_t frames = at(2.0);
+  const std::vector<std::vector<float>> ch = {sine(440.0, 0.5, frames), sine(440.0, 0.5, frames)};
+  Song g("pq_ds1_pitch", false, ch, 440.0), ref("pq_ds1_ref", false, ch, 440.0);
+  g.notes({{9, 0, 1}});
+  ref.notes({{9, 0, 1}});
+  auto roles = [](const Song& s) {
+    DeviceId env, amount;
+    forEachDevice(*s.store.current(), [&](const Device& d, const Track&) {
+      if (d.group == s.group && d.name == "Pitch Envelope") env = d.id;
+      if (d.group == s.group && d.name == "Pitch Amount") amount = d.id;
+    });
+    REQUIRE(env.valid());
+    REQUIRE(amount.valid());
+    return std::pair{env, amount};
+  };
+  const auto [env, amount] = roles(g);
+  {
+    const Device* e = findDevice(*g.store.current(), env).device;
+    REQUIRE(e != nullptr);
+    CHECK_FALSE(e->active);  // off until wanted
+  }
+  {  // the reference: no Pitch Envelope at all (its blocks and wires gone)
+    const auto [re, ra] = roles(ref);
+    const std::vector<DeviceId> gone{re, ra};  // (the group's members go with it)
+    run(ref.store, ops::deleteDevices(*ref.store.current(), gone));
+  }
+  const auto without = ref.render(1.2), off = g.render(1.2);
+  for (int c = 0; c < 2; ++c) CHECK(maxDiff(off[c], without[c], 1.0, 0.0, 1.2) == 0.0);
+  {
+    const DeviceId one[] = {env};
+    run(g.store, ops::setDevicesActive(*g.store.current(), one, true));
+  }
+  const auto zero = g.render(1.2);
+  for (int c = 0; c < 2; ++c) CHECK(maxDiff(zero[c], without[c], 1.0, 0.0, 1.2) == 0.0);
+  const dsp::Curve cents = dsp::curvePreset(dsp::CurvePreset::Linear, -kPitchEnvMaxCents, kPitchEnvMaxCents);
+  run(g.store, ops::setDeviceParam(*g.store.current(), amount, std::string(kValueParam), dsp::curvePosition(cents, 1200.0, 0.5)));
+  const auto bent = renderRt(g, 1.2);
+  const double early = hzBetween(bent[0], 0.004, 0.03), mid = hzBetween(bent[0], 0.12, 0.2), late = hzBetween(bent[0], 0.42, 0.49);
+  MESSAGE("DS.1 pitch envelope +1200 c: " << early << " Hz -> " << mid << " Hz -> " << late << " Hz");
+  CHECK(early > 600.0);  // (the decay is the Envelope's exponential: most of the octave is gone in 30 ms)
+  CHECK(early > mid);
+  CHECK(mid > late);
+  CHECK(late == doctest::Approx(440.0).epsilon(0.03));
+  CHECK(hzBetween(without[0], 0.004, 0.03) == doctest::Approx(440.0).epsilon(0.01));
 }

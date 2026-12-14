@@ -319,8 +319,9 @@ public:
   const doc::PanelElement& desc() const noexcept { return desc_; }
   uint32_t id() const noexcept { return desc_.id; }
   ui::Rect rect() const noexcept { return {desc_.x, desc_.y, desc_.x + desc_.w, desc_.y + desc_.h}; }
-  // SM.9: where the panel's fold layout shows it (its top and height; the document's element keeps its own).
-  void setPlacement(float y, float h) noexcept;
+  // SM.9: where the panel's fold layout shows it (its top and height; the document's element keeps its own). DS.1:
+  // `w` ≥ 0: its shown width too (a growing embed).
+  void setPlacement(float y, float h, float w = -1.0f) noexcept;
   ui::Vec2 size() const noexcept { return {desc_.w, desc_.h}; }
   const doc::Binding* binding(size_t slot = 0) const noexcept { return desc_.binding(slot); }
 

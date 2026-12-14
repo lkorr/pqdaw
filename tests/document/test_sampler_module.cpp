@@ -102,12 +102,31 @@ TEST_CASE("SM.3 Sampler group: its blocks and wires, the panel, spawned by `modu
     if (x.patch == "atom:voice.key") key = x.id;
     if (x.patch == "atom:mul" && x.name == "Amp") amp = x.id;
     if (x.name == "Filter") filter = x.id;
-    if (x.patch == "meta:envelope") {
+    if (x.patch == "meta:envelope" && x.group.valid() && findDevice(d.doc(), x.group).device->name == "Envelope") {
       env = x.id;
       envGroup = x.group;
     }
     if (x.name == "LFO" && x.group == g) lfo = x.id;
   });
+  // DS.1: the Pitch Envelope — off, its Amount (a value block, cents, 0) into its In, its Out into the engine's pitch.
+  DeviceId pitchGroup, pitchEnv, pitchAmount;
+  forEachDevice(d.doc(), [&](const Device& x, const Track&) {
+    if (x.name == "Pitch Envelope" && x.group == g) pitchGroup = x.id;
+    if (x.name == "Pitch Amount" && x.group == g) pitchAmount = x.id;
+  });
+  forEachDevice(d.doc(), [&](const Device& x, const Track&) {
+    if (x.patch == "meta:envelope" && x.group == pitchGroup && pitchGroup.valid()) pitchEnv = x.id;
+  });
+  REQUIRE(pitchGroup.valid());
+  REQUIRE(pitchEnv.valid());
+  REQUIRE(pitchAmount.valid());
+  CHECK_FALSE(d.dev(pitchGroup).active);
+  CHECK(d.wire(pitchAmount, std::string(kValueOutput), pitchEnv, "in") != nullptr);
+  CHECK(d.wire(pitchGroup, kMainPort, engine, "pitch") != nullptr);
+  CHECK(d.wire(engine, "gateOut", pitchEnv, "gate") != nullptr);
+  CHECK(d.wire(pitchGroup, kGroupInPort, pitchEnv, "in") == nullptr);
+  REQUIRE(d.dev(pitchAmount).params.size() == 1);
+  CHECK(d.dev(pitchAmount).params[0].value == doctest::Approx(0.5));  // (± kPitchEnvMaxCents, linear: 0 cents)
   forEachDevice(d.doc(), [&](const Device& x, const Track&) {
     if (x.group == filter && bandRole(x) == BandRole::Frequency) freq = x.id;
   });

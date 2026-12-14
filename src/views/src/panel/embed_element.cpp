@@ -29,14 +29,11 @@ namespace {
 // The parent's target, shared by the child panel (not owned: the parent face outlives its elements).
 class ForwardTarget final : public PanelTarget {
 public:
-  // `foldsClosed` (DR.1, doc::kEmbedFoldsField): the child's fold sections stay shut (its closed face only).
-  explicit ForwardTarget(PanelTarget& t, bool foldsClosed = false) : t_(t), foldsClosed_(foldsClosed) {}
-  std::optional<bool> foldOpen(uint32_t id) const override {
-    return foldsClosed_ ? std::optional<bool>(false) : PanelTarget::foldOpen(id);
-  }
-  void setFoldOpen(uint32_t id, bool open) override {
-    if (!foldsClosed_) PanelTarget::setFoldOpen(id, open);
-  }
+  // DS.1: the child's folds are the PARENT's view state under doc::embedFoldId(embed element, fold): saved with the
+  // parent group, shared by every child the embed shows, and what the circuit's model sizes the parent's block by.
+  ForwardTarget(PanelTarget& t, uint32_t embed) : t_(t), embed_(embed) {}
+  std::optional<bool> foldOpen(uint32_t id) const override { return t_.foldOpen(doc::embedFoldId(embed_, id)); }
+  void setFoldOpen(uint32_t id, bool open) override { t_.setFoldOpen(doc::embedFoldId(embed_, id), open); }
   bool auditionKey(doc::DeviceId d, int32_t key, float velocity, float ms) override { return t_.auditionKey(d, key, velocity, ms); }
   void releaseAuditions() override { t_.releaseAuditions(); }
   const BoundInfo& info(const doc::Binding& b) const override { return t_.info(b); }
@@ -90,7 +87,7 @@ public:
 
 private:
   PanelTarget& t_;
-  bool foldsClosed_ = false;
+  uint32_t embed_ = 0;
 };
 
 constexpr std::string_view kPanelSlot[] = {"panel"};
@@ -258,7 +255,7 @@ private:
     const doc::Binding b = binding(slot) != nullptr ? *binding(slot) : doc::Binding{};
     PanelTarget* pt = parent_;
     face_ = std::make_unique<GroupPanelFace>([pt, b]() -> doc::PanelPtr { return b.bound() ? pt->childPanel(b) : nullptr; },
-                                             std::make_unique<ForwardTarget>(*parent_, txt(doc::kEmbedFoldsField, "") == "closed"));
+                                             std::make_unique<ForwardTarget>(*parent_, desc_.id));
     face_->setOwner(b.device);
   }
   // The pick moved: the other child's panel (a new face: nothing of the old one's hover or drag carries over).
@@ -269,6 +266,8 @@ private:
     hover_ = Face::kNone;
   }
   doc::EmbedFit fit() const noexcept {
+    // DS.1: a growing embed shows its child at scale 1 from its top-left (the panel's layout gave it the room).
+    if (txt(doc::kEmbedGrowField, "") == "on") return {};
     const Vec2 ws = face_ != nullptr ? face_->worldSize() : Vec2{desc_.w, desc_.h};
     return doc::embedFit(desc_.w, desc_.h, ws.x, ws.y);
   }
@@ -297,7 +296,7 @@ std::unique_ptr<Element> makeEmbed(const doc::PanelElement& d) { return std::mak
 void registerEmbedElement(void (*reg)(std::string_view, std::string_view, std::span<const StyleSpec>, std::span<const std::string_view>,
                                       float, float, ElementFactory)) {
   static constexpr StyleSpec kStyle[] = {
-      {doc::kEmbedFoldsField, StyleSpec::Type::Text, 0, ""},  // DR.1: "closed": the child's folds stay shut
+      {doc::kEmbedGrowField, StyleSpec::Type::Text, 0, ""},   // DS.1: "on": it takes its child's shown size
       {doc::kEmbedPickField, StyleSpec::Type::Number, 0.0},   // DR.1: the element whose view value "pick" chooses the slot
   };
   reg(doc::kEmbedKind, "Embedded Panel", kStyle, kPanelSlot, 120, 60, &makeEmbed);

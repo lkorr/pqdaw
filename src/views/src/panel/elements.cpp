@@ -50,11 +50,12 @@ uint64_t hashText(uint64_t h, std::string_view s) noexcept {
 
 Element::Element(doc::PanelElement desc) : desc_(std::move(desc)) { rekey(); }
 
-void Element::setPlacement(float y, float h) noexcept {
-  if (desc_.y == y && desc_.h == h) return;
-  const bool sized = desc_.h != h;
+void Element::setPlacement(float y, float h, float w) noexcept {
+  if (desc_.y == y && desc_.h == h && (w < 0.0f || desc_.w == w)) return;
+  const bool sized = desc_.h != h || (w >= 0.0f && desc_.w != w);
   desc_.y = y;
   desc_.h = h;
+  if (w >= 0.0f) desc_.w = w;
   if (sized) rekey();
 }
 

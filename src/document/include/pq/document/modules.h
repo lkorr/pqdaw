@@ -239,11 +239,17 @@ struct SamplerRoles {
   DeviceId filter, filterFrequency;        // the EQ band group and its Frequency value block
   EngineRoles envelope;
   DeviceId lfo, lfoOut;                    // the LFO group, the block its jack is (the Travel wire leaves it)
+  // DS.1: the Pitch Envelope (an Envelope module, switched off until wanted) and its Amount (a value block, cents):
+  // Amount → the envelope's In, its Out → the engine's `pitch` (cents added to the transpose). Off, its wire is
+  // inactive: the engine's pitch input is unwired and the path costs what it did.
+  EngineRoles pitchEnv;
+  DeviceId pitchAmount;
   uint32_t tabs = 0;                       // the mode row's (a tabs element bound to the engine's mode) id
   uint32_t expand = 0;                     // SM.10: the Expand chevron's (a fold element) id
 };
 inline constexpr float kSamplerFaceW = 152.0f, kSamplerFaceH = 84.0f;  // SM.10: the closed face (the oval)
 inline constexpr float kSamplerPanelW = 340.0f;  // SM.11: the expanded panel's width
+inline constexpr double kPitchEnvMaxCents = 4800.0;  // DS.1: the Pitch Envelope's Amount, ± four octaves
 struct SamplerOptions {
   DeviceId id;       // the group's (invalid: a fresh one)
   DeviceId inGroup;  // the group it sits in, or none
@@ -274,7 +280,8 @@ BlockSet samplerBlocks(IdSource& ids, const SamplerOptions& o = {}, SamplerRoles
 // auditions it, a sample dropped on a pad becomes its sample), and under it the SELECTED PAD — its role (`drumrole`: a
 // radial menu), its choke group (a number), its Sampler's face (an embedded panel that follows the selection: the
 // embed's "pick"), the chain's Volume and Pan. The selection is view state of the panel (PanelTarget::viewValue of the
-// grid's element, key "pick"): not saved, no undo step.
+// grid's element, key "pick"): not saved, no undo step. DS.1: the Sampler face's chevron opens the pad's FULL Sampler
+// panel in place (the embed "grow"s: panel.h kEmbedGrowField); the Volume and Pan move down under it, the frame grows.
 struct DrumSamplerRoles {
   DeviceId group;
   std::array<DeviceId, 16> chains{}, samplers{}, engines{};
@@ -294,7 +301,6 @@ inline constexpr float kDrumPadW = 43.0f, kDrumPadH = 30.0f, kDrumPadGap = 4.0f,
 inline constexpr std::string_view kDrumPadsKind = "drumpads", kDrumRoleKind = "drumrole";
 inline constexpr std::string_view kEmbedPickField = "pick";    // an embed with several Panel bindings: the element id
                                                                 // whose view value "pick" chooses the one shown
-inline constexpr std::string_view kEmbedFoldsField = "folds";  // "closed": the embedded panel's folds stay shut
 BlockSet drumSamplerBlocks(IdSource& ids, const DrumSamplerOptions& o = {}, DrumSamplerRoles* roles = nullptr);
 
 // ---- GU.10: the stock devices as group presets (docs/plans/GU.md "One hierarchy") ----

@@ -152,13 +152,57 @@ bool GroupPanelFace::syncFolds() {
     now.push_back(static_cast<uint8_t>((open ? 1 : 0) | (cond ? 2 : 0)));
   }
   folds_.hidden.swap(keepHidden);
+  // DS.1: a growing embed's size follows its children's folds (kept here under doc::embedFoldId) and their settings (a
+  // mode row): those states and the document's revision join the key (only on a panel with such an embed).
+  const doc::Project* project = growing_ ? target_->project() : nullptr;
+  const std::vector<doc::DevicePtr>* list = nullptr;
+  if (project != nullptr) {
+    for (const doc::PanelElement& e : panel_->elements) {
+      if (e.kind != doc::kEmbedKind || e.text(doc::kEmbedGrowField, "") != "on") continue;
+      const doc::Binding* b = e.binding();
+      if (b == nullptr) continue;
+      if (list == nullptr)
+        if (const doc::Track* t = doc::findDevice(*project, b->device).track) list = &t->devices;
+      if (const doc::PanelPtr child = target_->childPanel(*b))
+        for (const doc::PanelElement& c : child->elements)
+          if (c.kind == doc::kFoldKind) {
+            const std::optional<bool> o = target_->foldOpen(doc::embedFoldId(e.id, c.id));
+            now.push_back(static_cast<uint8_t>(o ? (*o ? 5 : 4) : 8));
+          }
+    }
+    const uint64_t rev = target_->revision();
+    for (int k = 0; k < 8; ++k) now.push_back(static_cast<uint8_t>(rev >> (8 * k)));
+  }
   if (foldsLaid_ && now == foldOpen_) return false;
   const bool first = !foldsLaid_;
   foldsLaid_ = true;
   foldOpen_ = now;
-  if (now.empty()) {  // no folds: as the document has it
+  const auto place = [&] {  // the elements where the layout shows them (a growing embed at its grown width)
+    if (!folds_.folds) return;
+    for (size_t i = 0; i < elements_.size() && i < folds_.y.size(); ++i) {
+      float w = panel_->elements[i].w;
+      for (const EmbedGrowth& g : grown_)
+        if (g.element == i) w = g.w;
+      elements_[i]->setPlacement(folds_.y[i], folds_.h[i], w);
+    }
+  };
+  const FoldState fold = [&](uint32_t id) { return target_->foldOpen(id); };
+  bool hasFolds = false;
+  for (const doc::PanelElement& e : panel_->elements) hasFolds = hasFolds || e.kind == doc::kFoldKind;
+  if (!hasFolds) {  // no folds: as the document has it (DS.1: but for a growing embed)
     folds_ = {};
     folds_.height = panel_->height;
+    for (size_t i = 0; i < elements_.size(); ++i) {  // (an embed that grew before: its own size again)
+      const doc::PanelElement& d = panel_->elements[i];
+      elements_[i]->setPlacement(d.y, d.h, d.w);
+    }
+    if (growEmbeds(*panel_, folds_, fold, list, &grown_)) {
+      place();
+      updateShape();
+      liveKeys_.clear();
+      return !first;
+    }
+    grown_.clear();
     return false;
   }
   folds_ = doc::foldLayout(
@@ -171,7 +215,8 @@ bool GroupPanelFace::syncFolds() {
           }
         return true;
       });
-  for (size_t i = 0; i < elements_.size() && i < folds_.y.size(); ++i) elements_[i]->setPlacement(folds_.y[i], folds_.h[i]);
+  (void)growEmbeds(*panel_, folds_, fold, list, &grown_);
+  place();
   updateShape();
   liveKeys_.clear();  // repaint the whole panel
   return !first;
@@ -250,6 +295,9 @@ void GroupPanelFace::rebuild(const doc::PanelPtr& p) {
   whenFirst_.push_back(static_cast<uint32_t>(whenSource_.size()));
   foldsLaid_ = false;
   foldOpen_.clear();
+  grown_.clear();
+  growing_ = false;  // DS.1
+  for (const doc::PanelElement& d : p->elements) growing_ = growing_ || (d.kind == doc::kEmbedKind && d.text(doc::kEmbedGrowField, "") == "on");
   updateShape();
 }
 
@@ -276,10 +324,18 @@ FaceShape GroupPanelFace::shape() const noexcept {
 }
 
 doc::FoldLayout viewFoldLayout(const doc::Panel& panel, const doc::PanelWindowView* v, const std::vector<doc::DevicePtr>* list) {
-  const auto open = [&](const doc::PanelElement& e) {
-    const std::optional<bool> o = v != nullptr ? v->foldOpen(e.id) : std::nullopt;
-    return o.value_or(doc::foldOpenByDefault(e));
-  };
+  return foldLayoutOf(panel, [v](uint32_t id) { return v != nullptr ? v->foldOpen(id) : std::nullopt; }, list);
+}
+
+doc::FoldLayout foldLayoutOf(const doc::Panel& panel, const FoldState& fold, const std::vector<doc::DevicePtr>* list,
+                             std::vector<EmbedGrowth>* grown) {
+  doc::FoldLayout f = settledFoldLayout(panel, fold, list);
+  growEmbeds(panel, f, fold, list, grown);
+  return f;
+}
+
+doc::FoldLayout settledFoldLayout(const doc::Panel& panel, const FoldState& fold, const std::vector<doc::DevicePtr>* list) {
+  const auto open = [&](const doc::PanelElement& e) { return fold(e.id).value_or(doc::foldOpenByDefault(e)); };
   // SM.11: a term's source bound to a setting reads it; anything else holds.
   const auto settingOf = [&](uint32_t element) -> std::optional<double> {
     const doc::PanelElement* src = panel.find(element);
@@ -314,6 +370,59 @@ doc::FoldLayout viewFoldLayout(const doc::Panel& panel, const doc::PanelWindowVi
     return on;
   };
   return doc::foldLayout(panel, open, shown);
+}
+
+// DS.1 (doc::kEmbedGrowField): see the header.
+bool growEmbeds(const doc::Panel& panel, doc::FoldLayout& f, const FoldState& fold, const std::vector<doc::DevicePtr>* list,
+                std::vector<EmbedGrowth>* grown) {
+  if (grown != nullptr) grown->clear();
+  if (list == nullptr) return false;
+  bool any = false;
+  for (size_t i = 0; i < panel.elements.size(); ++i) {
+    const doc::PanelElement& e = panel.elements[i];
+    if (e.kind != doc::kEmbedKind || e.text(doc::kEmbedGrowField, "") != "on") continue;
+    if (f.folds && i < f.hidden.size() && f.hidden[i] != 0) continue;
+    // The largest shown size of its children (each laid out with the folds the parent keeps for this embed).
+    Vec2 size{0.0f, 0.0f};
+    for (const doc::Binding& b : e.bindings) {
+      if (!b.bound() || b.kind != doc::BindingKind::Panel) continue;
+      const doc::Panel* child = nullptr;
+      for (const doc::DevicePtr& d : *list)
+        if (d->id == b.device && d->panel) child = d->panel.get();
+      if (child == nullptr) continue;
+      const doc::FoldLayout c = settledFoldLayout(*child, [&](uint32_t id) { return fold(doc::embedFoldId(e.id, id)); }, list);
+      size.x = std::max(size.x, c.folds ? c.width : child->width);
+      size.y = std::max(size.y, c.folds ? c.height : child->height);
+    }
+    const float y0 = f.folds ? f.y[i] : e.y, h0 = f.folds ? f.h[i] : e.h;
+    if (size.x <= e.w + 0.01f && size.y <= h0 + 0.01f) continue;
+    if (!f.folds) {  // (a panel without folds: its own places, now laid out)
+      f.folds = true;
+      f.y.clear();
+      f.h.clear();
+      for (const doc::PanelElement& x : panel.elements) {
+        f.y.push_back(x.y);
+        f.h.push_back(x.h);
+      }
+      f.hidden.assign(panel.elements.size(), 0);
+      f.width = panel.width;
+      f.height = panel.height;
+    }
+    const float w = std::max(e.w, size.x), h = std::max(h0, size.y), dy = h - h0, bottom = y0 + h0;
+    if (dy > 0.0f) {
+      for (size_t j = 0; j < panel.elements.size(); ++j) {
+        if (j == i) continue;
+        if (f.y[j] >= bottom - 0.5f) f.y[j] += dy;                                   // below it: down
+        else if (f.y[j] <= y0 && f.y[j] + f.h[j] >= bottom - 0.5f) f.h[j] += dy;    // spanning it: longer
+      }
+      f.height += dy;
+    }
+    f.h[i] = h;
+    f.width = std::max(f.width, e.x + w);
+    if (grown != nullptr) grown->push_back({i, w, h});
+    any = true;
+  }
+  return any;
 }
 
 std::optional<FaceShape> panelShape(const doc::Panel& panel, const std::vector<doc::DevicePtr>* list, const doc::FoldLayout* folds) {

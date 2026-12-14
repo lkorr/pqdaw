@@ -230,6 +230,18 @@ struct EmbedFit {
 };
 // The fit of a `childW` × `childH` panel into a `w` × `h` element (k = 1 when either size is not positive).
 EmbedFit embedFit(float w, float h, float childW, float childH) noexcept;
+// DS.1: an embed's style "grow" = "on": while its child panel shows larger than the element (a Sampler's chevron opened),
+// the element takes the child's shown size at scale 1 (top-left kept) instead of fitting it in; the elements whose top
+// lies at or below its bottom move down by the growth, an element spanning its bottom grows with it, and the panel's
+// shown width and height grow to hold it. The size is the largest of its Panel bindings' children's (each laid out
+// with its folds as the parent keeps them: embedFoldId), so the frame does not jump as the embed's pick changes.
+inline constexpr std::string_view kEmbedGrowField = "grow";
+// DS.1: the id under which a PARENT keeps the open state of fold `fold` of the panel embedded by its element `embed`
+// (the parent's fold view state: ViewState::panelWindows[parent group].folds): every child an embed shows shares it
+// (the Drum Sampler's pads: one Sampler panel open for all of them).
+constexpr uint32_t embedFoldId(uint32_t embed, uint32_t fold) noexcept {
+  return 0x80000000u | ((embed & 0x7FFFu) << 16) | (fold & 0xFFFFu);
+}
 // The group an embed element shows (its Panel binding), invalid: `e` is not one. (EQ.4: a Panel binding on another kind
 // names a group without embedding it: the EQ's band columns, a `shape` that lights up while its band is selected.)
 DeviceId embeddedGroup(const PanelElement& e) noexcept;

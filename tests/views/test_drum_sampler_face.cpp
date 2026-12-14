@@ -303,6 +303,27 @@ TEST_CASE("render: drum-sampler-face-empty / -kit (DR.1: the pad grid, the selec
       s.d.advance(0.3);
       checkImage("drum-sampler-face-kit" + suffix, s.render());
     }
+    {  // DS.1: pad 1 (a kick) selected, its Sampler's chevron open: the full Sampler panel in the Drum Sampler
+      Standalone s(scale);
+      loadPad(s.ctx.store(), s.ids.group, 0, "Kick 01");
+      const uint32_t embed = elementOfKind(*s.ctx.doc(), s.ids.group, doc::kEmbedKind);
+      const doc::DrumKit kit = kitOf(*s.ctx.doc(), s.ids.group);
+      uint32_t chevron = 0;
+      for (const doc::PanelElement& e : doc::findDevice(*s.ctx.doc(), kit.pads[0].sampler).device->panel->elements)
+        if (e.kind == doc::kFoldKind && e.text("look", "") == "chevron") chevron = e.id;
+      REQUIRE(chevron != 0);
+      s.ctx.store().view().panelWindows[s.ids.group.value].setFoldOpen(doc::embedFoldId(embed, chevron), true);
+      s.show();
+      (void)s.face().sync();
+      const Vec2 ws = s.face().worldSize();
+      CHECK(ws.x == doctest::Approx((doc::kDrumFaceW - doc::kSamplerFaceW) * 0.5f + doc::kSamplerPanelW));
+      CHECK(ws.y > doc::kDrumFaceH + 200.0f);
+      s.d.tree().setViewport(static_cast<uint32_t>(std::ceil(ws.x * scale)), static_cast<uint32_t>(std::ceil(ws.y * scale)), UiScale(scale));
+      s.d.tree().layoutNow();
+      (void)s.render();
+      s.d.advance(0.3);
+      checkImage("drum-sampler-face-open" + suffix, s.render());
+    }
   }
 }
 
@@ -599,4 +620,64 @@ TEST_CASE("drum sampler face (BR.AF, real dispatch): Tab over a pad or the Sampl
   CHECK(u.cursor() == h2 + 1);
   CHECK(samplers() == s0 + 1);  // a new Sampler (beside the pads' own), loaded with the snare
   CHECK(u.kit().pads[2].name == "Clap Big");  // (the pads untouched)
+}
+
+// DS.1 (ticket 2026-12-13_17-54-42): the selected pad's Sampler face's chevron opens the pad's FULL Sampler panel in
+// place (the embed grows to it at scale 1; Volume and Pan move under it; the block grows down and to the right) and
+// closes it again — real dispatch. The open state is the Drum Sampler's view state, shared by every pad.
+TEST_CASE("drum sampler face (DS.1, real dispatch): the Sampler chevron opens the pad's full Sampler panel; the block grows; it closes again") {
+  Ui u;
+  const doc::DrumKit kit = u.kit();
+  const float w0 = u.node().w, h0 = u.node().h;
+  const Rect e0 = u.rectOf(u.embed);
+  const Rect v0 = u.rectOf(u.elementFor(kit.pads[0].volume, "knob"));
+  CHECK(e0.x1 - e0.x0 == doctest::Approx(doc::kSamplerFaceW));
+  // The chevron of the pad's Sampler face: its fold element in the Sampler's own panel.
+  const doc::Device* s0 = doc::findDevice(*u.ctx.doc(), kit.pads[0].sampler).device;
+  REQUIRE((s0 != nullptr && s0->panel != nullptr));
+  const doc::PanelElement* chevron = nullptr;
+  for (const doc::PanelElement& e : s0->panel->elements)
+    if (e.kind == doc::kFoldKind && e.text("look", "") == "chevron") chevron = &e;
+  REQUIRE(chevron != nullptr);
+  const uint32_t chevronId = chevron->id;
+  auto chevronAt = [&] {
+    const Rect er = u.rectOf(u.embed);
+    return u.view().canvas().toDevice({u.node().x + er.x0 + chevron->x + chevron->w * 0.5f, u.node().y + er.y0 + chevron->y + chevron->h * 0.5f});
+  };
+  const size_t h = u.cursor();
+  u.d.click(chevronAt());
+  u.d.step();
+  u.d.tree().layoutNow();
+  u.d.step();
+  // Open: view state of the Drum Sampler (no undo step), the embed at the Sampler panel's full size, scale 1.
+  const auto& views = u.ctx.store().view().panelWindows;
+  REQUIRE(views.count(u.ids.group.value) == 1);
+  CHECK(views.at(u.ids.group.value).foldOpen(doc::embedFoldId(u.embed, chevronId)) == std::optional<bool>(true));
+  CHECK(u.cursor() == h);
+  const Rect e1 = u.rectOf(u.embed);
+  CHECK(e1.x1 - e1.x0 == doctest::Approx(doc::kSamplerPanelW));
+  CHECK(e1.y1 - e1.y0 > 300.0f);
+  CHECK(u.node().h > h0 + 200.0f);  // the block grew down …
+  CHECK(u.node().w >= e1.x1 - 0.5f);  // … and holds the panel's width
+  CHECK(u.node().w > w0);
+  CHECK(u.face().worldSize().y == doctest::Approx(u.node().h).epsilon(0.02));
+  // Volume and Pan moved under the open panel.
+  const Rect v1 = u.rectOf(u.elementFor(kit.pads[0].volume, "knob"));
+  CHECK(v1.y0 >= e1.y1 - 0.5f);
+  CHECK(v1.y0 - v0.y0 == doctest::Approx((e1.y1 - e1.y0) - (e0.y1 - e0.y0)));
+  // Another pad: still open (one state for the kit).
+  u.d.click(u.pad(4));
+  u.d.step();
+  CHECK(u.picked() == 4);
+  CHECK(u.rectOf(u.embed).y1 - u.rectOf(u.embed).y0 == doctest::Approx(e1.y1 - e1.y0));
+  // The chevron again: closed, the block back to its size.
+  u.d.click(chevronAt());
+  u.d.step();
+  u.d.tree().layoutNow();
+  u.d.step();
+  CHECK(views.at(u.ids.group.value).foldOpen(doc::embedFoldId(u.embed, chevronId)) == std::optional<bool>(false));
+  CHECK(u.rectOf(u.embed).y1 - u.rectOf(u.embed).y0 == doctest::Approx(e0.y1 - e0.y0));
+  CHECK(u.node().h == doctest::Approx(h0));
+  CHECK(u.node().w == doctest::Approx(w0));
+  CHECK(u.cursor() == h);
 }
