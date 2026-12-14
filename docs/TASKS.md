@@ -1254,7 +1254,7 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 ## BR14 · Groove polish + bug batch 2026-12-14: grooves like tunings, nested layers, drum JIT bug, editor gaps (user 2026-12-14; plan docs/plans/BR14.md; D1–D3 answered)
 - [x] **BR.AG JIT fuses ops across voice cones (`joinEdges`): Pitch Envelope on one pad breaks other pads; cone-condition assert, steady-load bound, Amount-0 skip** (plan BR14 §BR.AG; w1, first) *(merged; reproduced + fixed; not checked live)*
 - [x] **BR.AH Warped waveforms keep their size during a tempo drag (stale render drawn through its own tempo map)** (plan BR14 §BR.AH; w1) *(merged; not checked live)*
-- [ ] **BR.AI Automation draw: curve-fitting thinning (~1 px), grid on = steps, Shift = freehand** (plan BR14 §BR.AI; w1)
+- [x] **BR.AI Automation draw: curve-fitting thinning (~1 px), grid on = steps, Shift = freehand** (plan BR14 §BR.AI; w1) *(merged; not checked live)*
 - [ ] **BR.AJ Middle-button pan everywhere: one `panBegin/panBy` mechanism; piano roll; circuit lanes pan their time** (plan BR14 §BR.AJ; w1)
 - [ ] **BR.AK Piano roll Legato, ×2, ÷2, Arpeggiate (Grid or /3…/16 per beat)** (plan BR14 §BR.AK; w1)
 - [ ] **DS.3 👁 Drum Sequencer: per-element vertical sliders for the selected drum, collapsible, closed by default** (plan BR14 §DS.3; w1)

@@ -2743,3 +2743,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: new "rendered waves (BR.AH)" test (120 → 140 and a ramp, stale picture equal < 1e-3 px; old behaviour differs); pq_tests_views default tier after rebase.
 - Perf / CPU-efficiency check: one shared_ptr per render; paint cost unchanged.
 - Notes/blockers: not checked live.
+
+## 2026-12-14 · BR.AI · task/BR.AI-automation-curves (merged)
+- Did: `doc::ops::fitAutomation` (fewest points, per-segment Breakpoint::curve by golden-section, error through the display mapping); drawAutomation carries curves; snapping on → flat steps per cell, off → freehand at max(0.003, 0.75 px / lane height), Shift swaps; roll pitch pen uses the same fitter; help text.
+- Verified: document fitter test + real-dispatch views test; BR.AE tests turn snapping off for freehand parts (assertions unchanged); -Affected 26/27 (timeline preview-player wait timeout, 152/152 alone).
+- Perf / CPU-efficiency check: 2000 samples → 18 points in 4.3 ms (galloping search); typical strokes < 1 ms, UI thread only.
+- Notes/blockers: a full-height peak needs 5+ points (exp family). Not checked live.
