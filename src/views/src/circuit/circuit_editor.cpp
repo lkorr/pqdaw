@@ -166,6 +166,7 @@ uint32_t EditCanvas::pinNear(ui::Vec2 d, bool wantInput) const {
 }
 
 bool EditCanvas::onPointer(const ui::PointerEvent& e) {
+  if (e.type == ui::PointerType::Down && e.button == ui::PointerButton::Middle) return false;  // BR.AJ: the tree's pan
   if (e.type == ui::PointerType::Move || e.type == ui::PointerType::Down) {
     pointer_ = e.pos;
     if (overlay_ && overlay_->readout) markDirty();  // the readout follows the pointer

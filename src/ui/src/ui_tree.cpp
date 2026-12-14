@@ -4,6 +4,7 @@
 #include <cassert>
 #include <cmath>
 #include <limits>
+#include <utility>
 
 #include "pq/ui/widget.h"
 #include "pq/ui/overlay.h"
@@ -475,6 +476,7 @@ void UiTree::clearInteraction(Widget& w) noexcept {
     captured_ = nullptr;
     buttonsHeld_ = 0;
     c->set(Widget::kCaptured, false);
+    if (std::exchange(panning_, false)) c->panEnd();
     c->onCaptureLost();
   }
   if (inside(focus_)) setFocus(nullptr);
@@ -535,6 +537,7 @@ Cursor UiTree::cursor() const {
     if (drag_->feedback.effect == DropEffect::None) return Cursor::NotAllowed;
     return drag_->feedback.cursor == Cursor::Inherit ? Cursor::Arrow : drag_->feedback.cursor;
   }
+  if (panning_) return Cursor::Move;  // BR.AJ
   const Widget* w = captured_ ? captured_ : (pointerInside_ ? hovered_ : nullptr);
   for (; w; w = w->parent_) {
     if (!w->enabled()) continue;
@@ -544,8 +547,8 @@ Cursor UiTree::cursor() const {
   return Cursor::Arrow;
 }
 
-bool UiTree::bubblePointer(Widget* from, const PointerEvent& e) {
-  for (Widget* w = from; w; w = w->parent_) {
+bool UiTree::bubblePointer(Widget* from, const PointerEvent& e, bool only) {
+  for (Widget* w = from; w; w = only ? nullptr : w->parent_) {
     if (!w->enabled() || !w->onPointer(e)) continue;
     // TX.node-menu-fix1: a widget may leave the tree inside its own handler (a popup closing on the press that chose:
     // OverlayLayer::close retires it until the next frame). It is never captured then: the capture would outlive it,
@@ -613,10 +616,19 @@ bool UiTree::dispatchPointer(const PointerEvent& e) {
 
   if (captured_ && e.type != PointerType::Wheel) {
     Widget* c = captured_;
-    if (c->enabled()) c->onPointer(e);
+    if (panning_) {  // BR.AJ: the pan's moves (other buttons and the rest: nothing)
+      if (e.type == PointerType::Move && (e.pos.x != panLast_.x || e.pos.y != panLast_.y)) {
+        const Vec2 d{e.pos.x - panLast_.x, e.pos.y - panLast_.y};
+        panLast_ = e.pos;
+        if (c->enabled()) c->panBy(d);
+      }
+    } else if (c->enabled()) {
+      c->onPointer(e);
+    }
     if (e.type == PointerType::Up && buttonsHeld_ == 0 && captured_ == c) {
       captured_ = nullptr;
       c->set(Widget::kCaptured, false);
+      if (std::exchange(panning_, false)) c->panEnd();
       updateHover(e.pos);  // leave the captured widget if the pointer is elsewhere now
     }
     return true;
@@ -629,7 +641,28 @@ bool UiTree::dispatchPointer(const PointerEvent& e) {
     while (f && !canFocus(*f) && !f->keepsFocus()) f = f->parent_;
     if (!f || !f->keepsFocus() || canFocus(*f)) setFocus(f);
   }
+  // BR.AJ: a middle press bubbles as any press, but each widget on the way that leaves it is asked to pan
+  // (Widget::panBegin) before its ancestors see it: the nearest view that pans takes the drag, and a container above
+  // it that takes every press (a popover) never does.
+  if (e.type == PointerType::Down && e.button == PointerButton::Middle && !captured_) {
+    for (Widget* w = target; w; w = w->parent_) {
+      if (!w->enabled()) continue;
+      if (bubblePointer(w, e, true)) return true;
+      if (beginPan(*w, e.pos)) return true;
+    }
+    return false;
+  }
   return bubblePointer(target, e);
+}
+
+bool UiTree::beginPan(Widget& w, Vec2 pos) {
+  if (captured_ || w.tree_ != this || !w.panBegin(pos)) return false;
+  if (w.tree_ != this) return true;  // (it left the tree in its handler: nothing to capture)
+  captured_ = &w;
+  w.set(Widget::kCaptured, true);
+  panning_ = true;
+  panLast_ = pos;
+  return true;
 }
 
 bool UiTree::dispatchText(const TextEvent& e) {
@@ -828,6 +861,7 @@ void UiTree::releaseCapture() {
   captured_ = nullptr;
   buttonsHeld_ = 0;
   c->set(Widget::kCaptured, false);
+  if (std::exchange(panning_, false)) c->panEnd();
   c->onCaptureLost();
   updateHover(pointer_);
 }

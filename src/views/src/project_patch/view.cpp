@@ -1164,6 +1164,12 @@ void ProjectPatchView::scrollLanes(double notches) {
   ctx_.setTimeWindow(w.start + notches * kLaneScrollStep * w.span, w.span);
 }
 
+void ProjectPatchView::scrollLanesPx(double devicePx) {
+  const ViewContext::TimeWindow w = ctx_.timeWindow();
+  const Rect r = canvas_->deviceRect(patch_.laneX0, 0.0f, patch_.laneX1 - patch_.laneX0, 0.0f);
+  ctx_.setTimeWindow(w.start + devicePx / static_cast<double>(std::max(1.0f, r.x1 - r.x0)) * w.span, w.span);
+}
+
 void ProjectPatchView::zoomLanes(double notches, float anchor) {
   const ViewContext::TimeWindow w = ctx_.timeWindow();
   const double u = std::clamp(static_cast<double>(anchor), 0.0, 1.0);

@@ -1088,7 +1088,6 @@ public:
   void paint(ui::PaintContext& ctx) override;
   bool onPointer(const ui::PointerEvent& e) override;
   void onCaptureLost() override {
-    if (view_) view_->endPan();  // CB.2
     cancelDrag();
   }
   ui::Cursor cursorAt(ui::Vec2 p) const override;

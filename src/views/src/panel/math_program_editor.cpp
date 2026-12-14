@@ -126,13 +126,7 @@ bool MathProgramEditor::toCanvas(const ui::PointerEvent& e) {
       go = ctrl || !over || !scrolls();
       break;
     }
-    case ui::PointerType::Down: go = panning_ = e.button == ui::PointerButton::Middle; break;
-    case ui::PointerType::Move: go = panning_; break;
-    case ui::PointerType::Up:
-      go = panning_ && e.button == ui::PointerButton::Middle;
-      if (go) panning_ = false;
-      break;
-    default: break;
+    default: break;  // (BR.AJ: a middle drag is the tree's pan: panBegin)
   }
   if (!go) return false;
   ui::Widget* keep = tree() != nullptr ? tree()->focus() : nullptr;
@@ -142,8 +136,25 @@ bool MathProgramEditor::toCanvas(const ui::PointerEvent& e) {
 }
 
 bool MathProgramEditor::onPointer(const ui::PointerEvent& e) {
+  if (e.type == ui::PointerType::Down && e.button == ui::PointerButton::Middle) return false;  // BR.AJ: panBegin
   if (toCanvas(e)) return true;
   return ui::CodeEditor::onPointer(e);
+}
+
+bool MathProgramEditor::panBegin(ui::Vec2 pos) {
+  if (canvas_ == nullptr) return false;
+  ui::Widget* keep = tree() != nullptr ? tree()->focus() : nullptr;
+  panning_ = canvas_->panBegin(pos);
+  if (keep != nullptr && tree() != nullptr && tree()->focus() != keep) tree()->setFocus(keep);  // (the bubble keeps the keys)
+  return panning_;
+}
+
+void MathProgramEditor::panBy(ui::Vec2 d) {
+  if (panning_ && canvas_ != nullptr) canvas_->panBy(d);
+}
+
+void MathProgramEditor::panEnd() {
+  if (std::exchange(panning_, false) && canvas_ != nullptr) canvas_->panEnd();
 }
 
 void MathProgramEditor::follow(const ui::Widget& host, const ui::IRect& anchor) {
@@ -211,6 +222,9 @@ MathProgramEditor* openMathProgramEditor(ui::Widget& host, const ui::IRect& anch
   // (a press outside commits: the handler takes the press, so the layer's own dismiss does not run and a refused text
   // keeps the bubble open. MX.24: the canvas gestures — the wheel, a middle-button drag — go to the canvas.)
   o.onOutsidePointer = [raw](const ui::PointerEvent& e) {
+    // BR.AJ: a middle press out here pans the canvas too (the tree's pan, on the bubble: it hands it on).
+    if (e.type == ui::PointerType::Down && e.button == ui::PointerButton::Middle)
+      return raw->tree() != nullptr && raw->tree()->beginPan(*raw, e.pos);
     if (raw->toCanvas(e)) return true;
     if (e.type != ui::PointerType::Down) return false;
     (void)raw->commit();

@@ -3737,9 +3737,10 @@ bool CircuitCanvas::onPointer(const ui::PointerEvent& e) {
       return true;
     }
     case ui::PointerType::Down: {
+      if (e.button == ui::PointerButton::Middle) return false;  // BR.AJ: the tree's pan (panBegin)
       if (tree()) tree()->setFocus(this);
       m.tracker.begin(e);
-      if (e.button == ui::PointerButton::Middle || (e.button == ui::PointerButton::Left && (e.mods & ui::mod::kAlt))) {
+      if (e.button == ui::PointerButton::Left && (e.mods & ui::mod::kAlt)) {
         m.mode = Impl::DragMode::Pan;
         m.panLast = e.pos;
         return true;
@@ -3939,6 +3940,18 @@ void CircuitCanvas::onInteractionCancelled() {
 
 const CanvasHit& CircuitCanvas::hovered() const noexcept { return impl_->hover; }
 bool CircuitCanvas::panning() const noexcept { return impl_->mode == Impl::DragMode::Pan; }
+
+bool CircuitCanvas::panBegin(ui::Vec2) {
+  if (tree()) tree()->setFocus(this);
+  impl_->mode = Impl::DragMode::Pan;
+  return true;
+}
+
+void CircuitCanvas::panBy(ui::Vec2 d) { panBy(d.x, d.y); }
+
+void CircuitCanvas::panEnd() {
+  if (impl_->mode == Impl::DragMode::Pan) impl_->mode = Impl::DragMode::None;
+}
 
 bool CircuitCanvas::altHeld() const noexcept { return tree() && (tree()->mods() & ui::mod::kAlt) != 0; }
 

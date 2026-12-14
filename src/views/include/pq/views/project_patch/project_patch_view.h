@@ -226,6 +226,9 @@ public:
   void damageReadout();  // BR.U: the hovered wire's readout repaints (its box as last painted)
   using circuit::CircuitCanvas::faceDepthAt;  // MD.4: (tests) a face's range ring under a device point
   using circuit::CircuitCanvas::faceParamAt;
+  using CircuitCanvas::panBy;
+  bool panBegin(ui::Vec2 pos) override;  // BR.AJ
+  void panBy(ui::Vec2 delta) override;
   bool onPointer(const ui::PointerEvent& e) override;
   bool onKey(const ui::KeyEvent& e) override;
   void onCaptureLost() override;
@@ -476,6 +479,7 @@ protected:
   void paintOverlay(ui::PaintContext& ctx) override;
 
 private:
+  bool panLane_ = false;  // BR.AJ: the pan began over a lane (x moves the time window)
   friend class ProjectPatchView;
   ui::Cursor pressCursor(ui::Vec2 pos) const;  // T4.16c: the cursor for what a left press at `pos` would start
   void finishWire(ui::Vec2 pos);
@@ -795,6 +799,7 @@ public:
   double laneSpan() const noexcept;
   void setLaneTime(double start, double span);
   void scrollLanes(double notches);                  // + = later
+  void scrollLanesPx(double devicePx);               // BR.AJ: by device px across the lanes (+ = later)
   void zoomLanes(double notches, float anchor = 0.0f);  // + = zoom in (a shorter span); anchor: 0..1 across the lanes
   float laneAnchor(ui::Vec2 device) const;           // where a device x is across the lanes (0..1)
   double laneTickAt(float deviceX) const;            // the tick at a device x on the lanes

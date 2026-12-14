@@ -3741,6 +3741,52 @@ TEST_CASE("lanes (TL.4): each lane's thin scrub ruler — a click locates, a dra
   CHECK(v.canvas().laneEdgeAt(edge).kind != ProjectCanvas::LaneEdgeHit::Kind::None);
 }
 
+// BR.AJ (ticket 2026-12-14_08-54-16: "it also should adjust the track lanes if used on the tracks themselves while in
+// circuit view"): a middle drag over a band's lane moves the shared time window with the pointer (sideways) and the
+// canvas up and down — not the canvas sideways; off the lanes it pans the canvas both ways.
+TEST_CASE("lanes (BR.AJ, real dispatch): a middle drag over a lane scrolls the time window, the canvas only vertically") {
+  Ui u;
+  const Ticks bar = ticksPerBar(u.ctx.doc()->timeline->sigMap.signatureAt(0));
+  u.show();
+  ProjectPatchView& v = u.view();
+  v.setLaneTime(static_cast<double>(4 * bar), static_cast<double>(8 * bar));
+  u.zoomTo("Pad");
+  const Band& b = v.patch().bands[v.patch().bandOf(u.track("Pad").id)];
+  const LaneRect body = laneBody(v.patch(), b);
+  const Vec2 at = u.dev((body.x0 + body.x1) * 0.5f, (body.y0 + body.y1) * 0.5f);
+  REQUIRE(v.laneAt(at) != kNone);
+  const float laneW = u.dev(v.patch().laneX1, 0.0f).x - u.dev(v.patch().laneX0, 0.0f).x;
+  const ViewContext::TimeWindow tw0 = u.ctx.timeWindow();
+  const circuit::CircuitCanvas::View view0 = v.canvas().view();
+  const size_t h0 = u.history();
+  u.d.move(at);
+  REQUIRE(u.d.down(at, PointerButton::Middle));
+  u.d.move({at.x - 20.0f, at.y - 6.0f});
+  CHECK(u.d.tree().cursor() == Cursor::Move);
+  u.d.move({at.x - 40.0f, at.y - 12.0f});
+  REQUIRE(u.d.up({at.x - 40.0f, at.y - 12.0f}, PointerButton::Middle));
+  u.d.step();
+  // 40 px left: the window shows 40 px later; the span as it was.
+  CHECK(u.ctx.timeWindow().start == doctest::Approx(tw0.start + 40.0 / laneW * tw0.span).epsilon(1e-6));
+  CHECK(u.ctx.timeWindow().span == doctest::Approx(tw0.span));
+  CHECK(v.canvas().view().x == view0.x);  // not sideways
+  CHECK(v.canvas().view().y > view0.y);   // 12 px up: the canvas shows further down
+  CHECK(u.history() == h0);
+  CHECK(v.canvas().drag() == ProjectCanvas::Drag::None);
+  // Off the lanes (over a device node): the canvas pans both ways, the window stays.
+  const circuit::CircuitCanvas::View view1 = v.canvas().view();
+  const ViewContext::TimeWindow tw1 = u.ctx.timeWindow();
+  const IRect cr = v.canvas().rect();
+  const Vec2 off{static_cast<float>(cr.x + 12), static_cast<float>(cr.bottom() - 12)};
+  REQUIRE(v.laneAt(off) == kNone);
+  u.d.move(off);
+  REQUIRE(u.d.down(off, PointerButton::Middle));
+  u.d.move({off.x + 30.0f, off.y});
+  REQUIRE(u.d.up({off.x + 30.0f, off.y}, PointerButton::Middle));
+  CHECK(v.canvas().view().x < view1.x);
+  CHECK(u.ctx.timeWindow().start == tw1.start);
+}
+
 // TL.4 (user: "mixer needs to be resizeable, and made 2x larger by default"): the mixer face at 2× by default, its controls
 // where its face draws them; S + drag resizes it as a block (saved, Esc restores, S + double-click resets).
 TEST_CASE("project patch (TL.4): the mixer face is 2x by default and S-drag resizes it") {

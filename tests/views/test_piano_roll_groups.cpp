@@ -1273,3 +1273,29 @@ TEST_CASE("render: pianoroll-group-walk (22:26:30:33 duplicated and walked to 21
 TEST_CASE("render: pianoroll-group-proportion (a typed 8:9:10:12:15) matches the golden image") { checkGolden("pianoroll-group-proportion"); }
 TEST_CASE("render: pianoroll-group-ratio (3/2 above harmonic 5: the labels read 10 and 15) matches the golden image") { checkGolden("pianoroll-group-ratio"); }
 TEST_CASE("render: pianoroll-group-31edo (a tuned chord with a warp in 31-EDO: the labels name the clip's tuning) matches the golden image") { checkGolden("pianoroll-group-31edo"); }
+
+// BR.AJ (ticket 2026-12-14_08-54-16: "middle mouse button to move around doesnt work on the piano roll"): a middle drag
+// on the notes — on a note, too — scrolls the roll 1:1 under the pointer, in time and through the rows; the selection,
+// the notes and the history stay; the pan cursor meanwhile.
+TEST_CASE("piano roll (BR.AJ, real dispatch): a middle drag scrolls the roll and keeps the selection") {
+  Roll r;
+  const std::vector<doc::NoteId> ids = r.chord({0, 4, 7}, 0, 8 * kQ);
+  r.select(ids);
+  const size_t h0 = r.history();
+  const double k = r.view->pxPerTick(), tick0 = r.view->scrollTick();
+  const Vec2 from = r.at(3.0 * kQ, 4);  // on the middle note
+  const float y0 = r.view->yOfDegree(4);
+  r.d.move(from);
+  REQUIRE(r.d.down(from, PointerButton::Middle));
+  for (int i = 1; i <= 4; ++i) r.d.move({from.x - 15.0f * static_cast<float>(i), from.y - 7.0f * static_cast<float>(i)});
+  CHECK(r.d.tree().cursor() == Cursor::Move);
+  REQUIRE(r.d.up({from.x - 60.0f, from.y - 28.0f}, PointerButton::Middle));
+  r.d.step();
+  CHECK(r.view->scrollTick() == doctest::Approx(tick0 + 60.0 / k));  // 60 px left: 60 px later
+  CHECK(r.view->yOfDegree(4) == doctest::Approx(y0 - 28.0f));        // 28 px up: the rows with it
+  CHECK(r.history() == h0);
+  REQUIRE(r.view->selection().size() == 3);
+  for (const doc::NoteId id : ids) CHECK(std::binary_search(r.view->selection().begin(), r.view->selection().end(), id.value));
+  CHECK(r.noteCount() == 3);
+  CHECK(r.d.tree().captured() == nullptr);
+}

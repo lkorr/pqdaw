@@ -54,6 +54,10 @@ public:
 
   void paint(ui::PaintContext& ctx) override;
   void arrange(ui::LayoutPass& pass) override;
+  // BR.AJ: a middle drag anywhere in the clip view (the tree's pan) scrolls the roll 1:1 under the pointer, in time and
+  // through the rows; nothing is selected or edited.
+  bool panBegin(ui::Vec2 pos) override;
+  void panBy(ui::Vec2 delta) override;
 
   // --- state (tests, scenes) ---
   bool hasClip() const noexcept;
@@ -275,6 +279,7 @@ private:
 
   ViewContext& ctx_;
   std::unique_ptr<roll::RollState> state_;
+  float panRestY_ = 0.0f;  // BR.AJ: the part of a pan's rows move under a whole device px (scrollY is whole px)
   ViewContext::Subscription docSub_, viewSub_;
   ui::Toggle* help_ = nullptr;  // KB.help: `?`; lit while the panel is open
   MacroOverlay* macroOverlay_ = nullptr;  // T8.1: over the note area
