@@ -2767,3 +2767,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_document BR.AK 144/144 assertions; real-dispatch views 76/76; -Affected 48/52 → 5 clip-box goldens re-recorded, media stream 55.6 ms + library indexer wakeups load flakes (pass alone).
 - Perf / CPU-efficiency check: off-thread edit builders, O(n log n), capped arp notes.
 - Notes/blockers: UI arps Up only; whole-clip ×2 doesn't change an unlooped clip's arrangement length. 39 goldens (clip box rows, menu). Not checked live.
+
+## 2026-12-14 · DS.3 · task/DS.3-drum-element-sliders (merged)
+- Did: Drum Sequencer page tabs replaced by `drummix`: the selected drum's Density / Level / Nudge / Chance sliders, Bars cell stack, Follow switch; row name picks the drum (Kick default, view state); side fold (chevron at the grid's right), closed by default; closed panel 966 → 680 wide; `kColumns` table ready for DS.4.
+- Verified: pq_tests_views default tier after rebase; real-dispatch test (closed default, chevron widens, Snare density → mixSnare 2.0, undo steps, close narrows).
+- Perf / CPU-efficiency check: UI only; device/spec lookup per document revision.
+- Notes/blockers: Toms share one value set. Goldens drumseq-panel-default/-playing/-nokit/-2x re-recorded, pages-* → values-*. Not checked live.
