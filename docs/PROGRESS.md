@@ -2683,3 +2683,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: -Affected -Slow after rebase 100/100; ship pq_bench_dsp links; PX.3 wall-time flake once under load.
 - Perf / CPU-efficiency check: one table per lookup as before; identity layers free; drum sequencer 2×(n+1) extra lookups per bar.
 - Notes/blockers: Q?-GL.1-a order (orchestrator: correct — beat boundaries are fixed points of the beat layer, so Bar-following kicks and Both-following hats coincide on beats), Q?-GL.1-b step source. Goldens: arrangement-groove, drumseq-panel ×4, arp-panel ×10, project-patch-arp, project-node-menu-midi. Not heard.
+
+## 2026-12-13 · BR.AF · task/BR.AF-circuit-tab-samples (merged 36038dee)
+- Did: Tab over a drum pad / Sampler well in any circuit canvas opens the sample picker for that slot; the pick loads through the one drop path (loadSampleFiles → commitSampleDrop → dropSamplers), one undo step; node menu Samples tab places a loaded Sampler; empty well now a sample target (a file dropped on it goes to the selected pad).
+- Verified: real-dispatch Tab tests (pad 3, selected pad's well, Samples tab); -Affected after rebase 19/22 → node-menu golden re-recorded; PB.6 crash-containment SIGSEGV and wavetable click-free swap flake pass on re-run (untouched areas).
+- Perf / CPU-efficiency check: slot lookup only on Tab; Samples entries built once per index snapshot, searched only on that tab.
+- Notes/blockers: goldens project-node-menu(-midi, -plugins). Not checked live.
