@@ -2749,3 +2749,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: document fitter test + real-dispatch views test; BR.AE tests turn snapping off for freehand parts (assertions unchanged); -Affected 26/27 (timeline preview-player wait timeout, 152/152 alone).
 - Perf / CPU-efficiency check: 2000 samples → 18 points in 4.3 ms (galloping search); typical strokes < 1 ms, UI thread only.
 - Notes/blockers: a full-height peak needs 5+ points (exp family). Not checked live.
+
+## 2026-12-14 · BR.AJ · task/BR.AJ-middle-pan (merged)
+- Did: one pan mechanism: `ui::Widget::panBegin/panBy/panEnd`; UiTree offers a middle press as a pan to each widget from the target up and captures the first that accepts. Arrangement (panPointer + per-widget pan code deleted), piano roll (scrollByPx), circuit canvas, project canvas over a lane (x → scrollLanesPx, y → canvas), math editor.
+- Verified: real-dispatch tests (roll, circuit lanes); old CB.2 / circuit / MX.24 / cursor pan tests unchanged; -Affected 24/24.
+- Perf / CPU-efficiency check: one virtual call per move while panning; press path adds a button check.
+- Notes/blockers: offered on the way up (not after nothing consumed it) because popovers take every press. Not checked live.
