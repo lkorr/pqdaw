@@ -65,6 +65,14 @@ void setDrumSeqStageParam(DrumSeqParams& p, DrumSeqParamId id, float value) noex
                       : drumDefaultFollow(static_cast<DrumRole>(r));
     return;
   }
+  if (const int32_t r = drumRoleOf(id, DrumSeqParamId::LevelKick); r >= 0) {  // DS.2
+    p.level[static_cast<size_t>(r)] = std::isfinite(value) ? std::clamp(value, 0.0f, kDrumLevelMax) : 1.0f;
+    return;
+  }
+  if (const int32_t r = drumRoleOf(id, DrumSeqParamId::NudgeKick); r >= 0) {
+    p.nudgeMs[static_cast<size_t>(r)] = std::isfinite(value) ? std::clamp(value, -kDrumNudgeMaxMs, kDrumNudgeMaxMs) : 0.0f;
+    return;
+  }
   setDrumSeqParam(p.pattern, id, value);
 }
 
@@ -258,7 +266,9 @@ struct DrumSeqStage::State {
   // per block
   const NoteStageBlock* b = nullptr;
   EventBuffer* out = nullptr;
-  DrumSeqParams p;
+  DrumSeqParams p;  // read by build (readParams)
+  const DrumSeqParams* base = nullptr;
+  const std::vector<Mapping>* map = nullptr;
   // per build (scratch)
   DrumCycleShape shape;
   DrumFigure fig;
@@ -429,7 +439,23 @@ struct DrumSeqStage::State {
   // ---- one bar: `shape` + `stepAt` → drumBar → the queue. Events whose step sounded before `from − grace` are left
   // out; the rest sound at `from` at the earliest — or, `earlySounded` (a loop wrap onto a bar line: the bar built
   // ahead played them before the wrap), those that would sound before `from` are left out too. ----
+  // The params as the block has them (DS.2: read only when a bar is built — every one of them acts on a bar — so a
+  // block that builds none reads none, however many per-drum rows the device has).
+  void readParams() noexcept {
+    p = *base;
+    const std::vector<Mapping>& mp = *map;
+    const size_t n = mp.size();
+    for (size_t i = 0; i < n;) {
+      const Mapping& m = mp[i++];
+      const bool have = m.param < b->params.size();
+      float v = have ? m.offset + m.scale * b->params[m.param] : 0.0f;
+      for (; i < n && mp[i].add; ++i)
+        if (mp[i].param < b->mods.size()) v += b->mods[mp[i].param];
+      if (have) setDrumSeqStageParam(p, m.id, v);
+    }
+  }
   void build(Cycle& c, int32_t phraseBar, const DrumCarry& carryIn, int64_t from, int64_t grace, bool earlySounded = false) noexcept {
+    readParams();
     const int32_t n = shape.n;
     const double t0 = stepAt[0], t1 = stepAt[static_cast<size_t>(n)];
     c.valid = true;
@@ -464,11 +490,11 @@ struct DrumSeqStage::State {
       x.follow = p.follow[static_cast<size_t>(e.role)];
       if (sampleOf(x) < from - grace) continue;  // its step / its place between steps: before the gate / the playhead
       if (r.count >= kQueue) break;
-      x.offsetMs = e.offsetMs;
+      x.offsetMs = e.offsetMs + p.nudgeMs[static_cast<size_t>(e.role)];  // DS.2: the drum's Nudge
       const int64_t sounds = sampleOf(x);
       if (earlySounded && sounds < from) continue;
       x.at = std::max(sounds, from);
-      x.velocity = std::clamp(e.velocity, 0.0f, 1.0f);
+      x.velocity = std::clamp(e.velocity * p.level[static_cast<size_t>(e.role)], 0.0f, 1.0f);  // DS.2: its Level
       x.phase = static_cast<float>(fig.phase[static_cast<size_t>(ps)]);
       x.key = pad;
       x.step = e.step;
@@ -662,16 +688,8 @@ bool DrumSeqStage::process(const NoteStageBlock& block, const EventList& in, Eve
   if (in.count == 0 && s.r.numHeld == 0 && s.r.offCount == 0) return false;  // idle
   s.b = &block;
   s.out = &out;
-  s.p = params_;
-  const size_t n = map_.size();
-  for (size_t i = 0; i < n;) {
-    const Mapping& m = map_[i++];
-    const bool have = m.param < block.params.size();
-    float v = have ? m.offset + m.scale * block.params[m.param] : 0.0f;
-    for (; i < n && map_[i].add; ++i)
-      if (map_[i].param < block.mods.size()) v += block.mods[map_[i].param];
-    if (have) setDrumSeqStageParam(s.p, m.id, v);
-  }
+  s.base = &params_;
+  s.map = &map_;
   uint32_t at = 0;
   for (uint32_t i = 0; i < in.count; ++i) {
     const NoteEvent& e = in.events[i];

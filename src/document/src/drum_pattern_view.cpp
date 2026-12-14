@@ -87,11 +87,11 @@ DrumPattern drumPattern(const Project& p, DeviceId device, Ticks at, int32_t bar
   for (const DrumRowSpec& r : kDrumRows) {
     if (r.role == engine::DrumRole::Tom) {
       for (uint8_t t = 0; t < kit.toms && t < engine::kDrumSeqMaxToms; ++t) {
-        out.rows.push_back({kit.toms > 1 ? "Tom " + std::to_string(t + 1) : std::string("Tom"), kit.tomKey[t], {}});
+        out.rows.push_back({kit.toms > 1 ? "Tom " + std::to_string(t + 1) : std::string("Tom"), kit.tomKey[t], {}, static_cast<int32_t>(r.role)});
         rowOf.push_back({r.role, t});
       }
     } else if (kit.key[static_cast<size_t>(r.role)] >= 0) {
-      out.rows.push_back({r.name, kit.key[static_cast<size_t>(r.role)], {}});
+      out.rows.push_back({r.name, kit.key[static_cast<size_t>(r.role)], {}, static_cast<int32_t>(r.role)});
       rowOf.push_back({r.role, 0});
     }
   }
@@ -116,8 +116,9 @@ DrumPattern drumPattern(const Project& p, DeviceId device, Ticks at, int32_t bar
     double nominal = on[ps];
     if (e.step < 0) nominal += static_cast<double>(std::clamp(e.parentFrac, 0.0f, 1.0f)) * (on[ps + 1] - nominal);
     DrumPatternHit h;
-    h.x = static_cast<float>(std::clamp((nominal - t0) / (t1 - t0) + static_cast<double>(e.offsetMs) / barMs, 0.0, 1.0));
-    h.velocity = std::clamp(e.velocity, 0.0f, 1.0f);
+    const auto role = static_cast<size_t>(e.role);  // DS.2: the drum's Nudge and Level, as the stage plays them
+    h.x = static_cast<float>(std::clamp((nominal - t0) / (t1 - t0) + static_cast<double>(e.offsetMs + params.nudgeMs[role]) / barMs, 0.0, 1.0));
+    h.velocity = std::clamp(e.velocity * params.level[role], 0.0f, 1.0f);
     h.step = e.step;
     h.fill = (e.flags & engine::kDrumEventFill) != 0;
     h.ghost = (e.flags & (engine::kDrumEventGhost | engine::kDrumEventKeeperGhost)) != 0;

@@ -4044,3 +4044,16 @@ Per display (how it was drawn → what was wrong → what changed):
   envelope's own panel (attack 0, decay 0.3 s to sustain 0 by default: a drum's pitch drop). Off by default.
 - **To hear / try**: a kick on a pad, Pitch Envelope On, Amount +1200: the octave drop at the hit.
 - **Not checked**: by ear, or in the live app — tests only.
+
+## DS.2 · Drum Sequencer: layout and per-drum pages (2026-12-14)
+- **Layout** (goldens `drumseq-panel-default`, `-playing`, `-nokit`, `-2x` re-recorded): the knob group is a narrow column
+  (two columns of four: the seven knobs and the Seed) with Feel, Phrase, Groups, L steps, s steps and Linear stacked
+  beside it; the pattern grid takes the width.
+- **Pages** (new goldens `drumseq-panel-pages-density`, `-pages-bars`): tabs right of the grid — Density · Level · Nudge ·
+  Chance · Bars · Follow — and a column per drum row: a vertical fader (neutral marked; the fill shows the change), the
+  phrase's bar cells (Bars: click to switch a bar; the shown bar brighter), or Both / Bar / Beat cells (Follow; GL.1's
+  column moved here). Density mixes each drum 0 … 2 (0: gone, fills too); the Density knob still scales everything.
+  Chance drops notes repeatably (the Seed decides which).
+- **Select**: click a drum's name in the grid: its row is lit and its values are on one line under the grid.
+- **To try**: Kick density 0.5 + Snare 1.5; Crash on bar 1 only, Toms on the last bar; Hat chance 0.7; Snare nudge +15 ms.
+- **Not checked**: live, by ear.

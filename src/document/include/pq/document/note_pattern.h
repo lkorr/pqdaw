@@ -65,6 +65,7 @@ struct DrumPatternRow {
   std::string name;
   int32_t key = -1;       // its pad's key
   std::vector<DrumPatternHit> hits;
+  int32_t role = -1;      // DS.2: its engine::DrumRole (several Tom rows share one): the pages' per-drum values
 };
 struct DrumPattern {
   bool valid = false;         // the device is a Drum Sequencer

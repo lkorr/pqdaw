@@ -915,7 +915,7 @@ TEST_CASE("drum seq (DR.6): a tempo edit re-times what is queued — the running
     CHECK(h.rtViolations == 0);
     const std::vector<Hit> got = hits(out);
     // the oracle
-    const bool ahead = edit > kBar - 5760 + 64;  // bar 1 was built (120 ms ahead) under the old map
+    const bool ahead = edit > kBar - static_cast<int64_t>(e::kDrumSeqLookaheadMs * 48.0) + 64;  // bar 1 was built (the lookahead) under the old map
     std::vector<Hit> want;
     int32_t earlySounded = 0, moved = 0;
     e::DrumCarry carry;
@@ -1180,4 +1180,54 @@ TEST_CASE("drum seq (DR.3): a new image (kit, figures) through the mailbox plays
   for (const Ev& x : o2)
     if (x.ev.kind == e::NoteEventKind::NoteOn) CHECK(x.t < kBar / 2);
   CHECK(st2.heldCount() == 0);
+}
+
+TEST_CASE("drum seq (DS.2): Level scales a drum's velocities, Nudge moves its notes by the ms; the others stay; RtScope") {
+  auto run = [&](const e::DrumSeqParams& p) {
+    e::DrumSeqStage st(p, {}, imageOf());
+    Harness h;
+    const std::vector<Ev> out = h.run(st, {{0, gateOn(1)}, {2 * kBar, gateOff(1)}}, {}, 2 * kBar + 4800, 256);
+    CHECK(h.rtViolations == 0);
+    return hits(out);
+  };
+  const int kick = 36 + static_cast<int>(e::DrumRole::Kick), snare = 36 + static_cast<int>(e::DrumRole::Snare);
+  e::DrumSeqParams p = plain();
+  const std::vector<Hit> ref = run(p);
+  auto only = [](const std::vector<Hit>& v, int key, bool want) {
+    std::vector<Hit> r;
+    for (const Hit& x : v)
+      if ((x.key == key) == want) r.push_back(x);
+    return r;
+  };
+  REQUIRE_FALSE(only(ref, kick, true).empty());
+  // Level 0.5 on the kick: its velocities halved, nothing else changes.
+  e::DrumSeqParams lv = p;
+  e::setDrumSeqStageParam(lv, e::drumLevelParam(e::DrumRole::Kick), 0.5f);
+  const std::vector<Hit> quiet = run(lv);
+  const std::vector<Hit> k0 = only(ref, kick, true), k1 = only(quiet, kick, true);
+  REQUIRE(k0.size() == k1.size());
+  for (size_t i = 0; i < k0.size(); ++i) {
+    CHECK(k1[i].t == k0[i].t);
+    CHECK(k1[i].vel == doctest::Approx(k0[i].vel * 0.5f));
+  }
+  CHECK(only(quiet, kick, false) == only(ref, kick, false));
+  // Nudge +20 ms on the snare: every snare 960 samples later (48 kHz), the rest where they were.
+  e::DrumSeqParams nd = p;
+  e::setDrumSeqStageParam(nd, e::drumNudgeParam(e::DrumRole::Snare), 20.0f);
+  const std::vector<Hit> late = run(nd);
+  const std::vector<Hit> s0 = only(ref, snare, true), s1 = only(late, snare, true);
+  REQUIRE(s0.size() == s1.size());
+  REQUIRE_FALSE(s0.empty());
+  for (size_t i = 0; i < s0.size(); ++i) CHECK(s1[i].t == s0[i].t + 960);
+  CHECK(only(late, snare, false) == only(ref, snare, false));
+  // An earlier Nudge (−50 ms) still sounds: the bar is built far enough ahead.
+  e::setDrumSeqStageParam(nd, e::drumNudgeParam(e::DrumRole::Snare), -50.0f);
+  const std::vector<Hit> early = only(run(nd), snare, true);
+  REQUIRE(early.size() == s0.size());
+  for (size_t i = 0; i < s0.size(); ++i) CHECK(early[i].t == s0[i].t - 2400);
+  // The clamps.
+  e::setDrumSeqStageParam(nd, e::drumNudgeParam(e::DrumRole::Snare), 999.0f);
+  CHECK(nd.nudgeMs[static_cast<size_t>(e::DrumRole::Snare)] == e::kDrumNudgeMaxMs);
+  e::setDrumSeqStageParam(nd, e::drumLevelParam(e::DrumRole::Snare), -1.0f);
+  CHECK(nd.level[static_cast<size_t>(e::DrumRole::Snare)] == 0.0f);
 }

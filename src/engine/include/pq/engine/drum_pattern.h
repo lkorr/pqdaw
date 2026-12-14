@@ -93,6 +93,12 @@ struct DrumFrame {
 DrumGroups parseDrumGroups(std::string_view text, int32_t beats, bool compound = false) noexcept;
 DrumGroups autoDrumGroups(int32_t beats, bool compound = false) noexcept;
 
+constexpr std::array<float, kDrumRoleCount> drumFilled(float v) noexcept {
+  std::array<float, kDrumRoleCount> a{};
+  for (float& x : a) x = v;
+  return a;
+}
+
 // The eight knobs and the setup params (docs/plans/DR.md "Params"). Ranges and defaults: kDrumSeqParamInfo.
 struct DrumParams {
   DrumFeel feel = DrumFeel::Backbeat;
@@ -112,6 +118,16 @@ struct DrumParams {
   DrumLane laneS = DrumLane::Auto;  // steps of class 1 (short)
   bool linear = false;
   int32_t seed = 0;
+  // DS.2: per DrumRole — its weight in the pick stages (0 … 2; a row every step fills, the keeper / shaker / bell /
+  // crash: its best notes by velocity kept, ≥ 1 all), the chance each of its notes plays (0 … 1), the phrase bars it
+  // plays in (bit k: bar k of the phrase, mod 16). Neutral: 1, 1, every bar.
+  std::array<float, kDrumRoleCount> mix = drumFilled(1.0f);
+  std::array<float, kDrumRoleCount> chance = drumFilled(1.0f);
+  std::array<uint16_t, kDrumRoleCount> bars = [] {
+    std::array<uint16_t, kDrumRoleCount> a{};
+    a.fill(0xFFFFu);
+    return a;
+  }();
   friend bool operator==(const DrumParams&, const DrumParams&) = default;
 };
 DrumParams sanitized(const DrumParams& p) noexcept;  // every field inside its range. RT-safe
@@ -219,8 +235,10 @@ struct DrumRoles {
 void drumGrid(const DrumFigure& figure, const DrumFrame& frame, DrumGrid& out) noexcept;  // RT-safe
 // `density`, `ghost`, `open` as lattice's MapPrm (drumBar passes Density, Ghosts × Density, Open); `mapSeed` as
 // lattice's mapBase seed. RT-safe.
+// DS.2: `mix` (kDrumRoleCount weights; null: all 1) scales each picked role's count (Kick: the kicks and pickups,
+// Snare: the snares and ghosts, Open Hat, Tom, Perc 1, Perc 2); 0: none of it.
 void drumRoles(const DrumGrid& grid, DrumFeel feel, double density, double ghost, double open, uint32_t mapSeed,
-               DrumRoles& out) noexcept;
+               DrumRoles& out, const float* mix = nullptr) noexcept;
 
 // ---- The feel table: lattice MODES (mapping.ts) + COUPLE + FILL_PREF (song.ts), one row per DrumFeel --------------------
 enum class DrumFlow : uint8_t { Weight, Deep, Off };  // keeper velocity from W / only the deep (short) steps / from Lf
@@ -285,8 +303,33 @@ constexpr const DrumFeelRow& drumFeel(DrumFeel f) noexcept { return kDrumFeels[s
 enum class DrumSeqParamId : uint16_t {
   Feel, Density, Ghosts, Open, Subdivide, Fill, Flam, Humanise, Phrase, LaneL, LaneS, Linear, Seed, Groups,
   FollowKick, FollowLast = FollowKick + kDrumRoleCount - 1,
+  // DS.2 (docs/plans/BR13.md "DS.2"): the per-drum pages, one row per DrumRole each, in role order — Density (the
+  // drum's weight in the pick stages, × the Density knob), Level (velocity scale, the stage's), Nudge (± ms, the
+  // stage's), Chance (each note plays with this probability, seeded), Bars (a mask over the phrase's bars: bit k = bar
+  // k + 1 of the phrase, mod 16). All neutral by default: the pattern is exactly what it was without them.
+  MixKick, MixLast = MixKick + kDrumRoleCount - 1,
+  LevelKick, LevelLast = LevelKick + kDrumRoleCount - 1,
+  NudgeKick, NudgeLast = NudgeKick + kDrumRoleCount - 1,
+  ChanceKick, ChanceLast = ChanceKick + kDrumRoleCount - 1,
+  RegionKick, RegionLast = RegionKick + kDrumRoleCount - 1,
   Count
 };
+inline constexpr float kDrumMixMax = 2.0f, kDrumLevelMax = 2.0f, kDrumNudgeMaxMs = 50.0f;
+inline constexpr uint16_t kDrumAllBars = 0xFFFFu;
+inline constexpr int32_t kDrumRegionBars = 16;  // the mask's bars (the longest Phrase)
+constexpr DrumSeqParamId drumRoleParam(DrumSeqParamId first, DrumRole r) noexcept {
+  return static_cast<DrumSeqParamId>(static_cast<uint16_t>(first) + static_cast<uint16_t>(r));
+}
+constexpr DrumSeqParamId drumMixParam(DrumRole r) noexcept { return drumRoleParam(DrumSeqParamId::MixKick, r); }
+constexpr DrumSeqParamId drumLevelParam(DrumRole r) noexcept { return drumRoleParam(DrumSeqParamId::LevelKick, r); }
+constexpr DrumSeqParamId drumNudgeParam(DrumRole r) noexcept { return drumRoleParam(DrumSeqParamId::NudgeKick, r); }
+constexpr DrumSeqParamId drumChanceParam(DrumRole r) noexcept { return drumRoleParam(DrumSeqParamId::ChanceKick, r); }
+constexpr DrumSeqParamId drumRegionParam(DrumRole r) noexcept { return drumRoleParam(DrumSeqParamId::RegionKick, r); }
+// The role of a per-drum row id `id` in the run starting at `first` (−1: not in it).
+constexpr int32_t drumRoleOf(DrumSeqParamId id, DrumSeqParamId first) noexcept {
+  const int32_t k = static_cast<int32_t>(id) - static_cast<int32_t>(first);
+  return k >= 0 && k < kDrumRoleCount ? k : -1;
+}
 constexpr DrumSeqParamId drumFollowParam(DrumRole r) noexcept {
   return static_cast<DrumSeqParamId>(static_cast<uint16_t>(DrumSeqParamId::FollowKick) + static_cast<uint16_t>(r));
 }
@@ -373,6 +416,116 @@ inline constexpr DrumSeqParamInfo kDrumSeqParamInfo[] = {
      "Which layers of the track's groove the shaker follows: both, the bar layer only or the beat layer only. Changes from the next bar"},
     {drumFollowParam(DrumRole::Crash), "followCrash", "Crash follows", 0, kWarpFollowCount - 1, 0, 1, false, "Both|Bar|Beat", true, "",
      "Which layers of the track's groove the crash follows: both, the bar layer only or the beat layer only. Changes from the next bar"},
+    {drumMixParam(DrumRole::Kick), "mixKick", "Kick density", 0, kDrumMixMax, 1, 0, false, "", true, "",
+     "How much the kick plays, in the mix of the drums: 0 none, 1 as the pattern makes it, 2 twice as busy (where its part has more to give). The Density knob scales every drum on top. Changes from the next bar"},
+    {drumMixParam(DrumRole::Snare), "mixSnare", "Snare density", 0, kDrumMixMax, 1, 0, false, "", true, "",
+     "How much the snare plays, in the mix of the drums: 0 none, 1 as the pattern makes it, 2 twice as busy (where its part has more to give). The Density knob scales every drum on top. Changes from the next bar"},
+    {drumMixParam(DrumRole::Hat), "mixHat", "Hat density", 0, kDrumMixMax, 1, 0, false, "", true, "",
+     "How much the hat plays, in the mix of the drums: 0 none, 1 as the pattern makes it, 2 twice as busy (where its part has more to give). The Density knob scales every drum on top. Changes from the next bar"},
+    {drumMixParam(DrumRole::OpenHat), "mixOpenHat", "Open Hat density", 0, kDrumMixMax, 1, 0, false, "", true, "",
+     "How much the open hat plays, in the mix of the drums: 0 none, 1 as the pattern makes it, 2 twice as busy (where its part has more to give). The Density knob scales every drum on top. Changes from the next bar"},
+    {drumMixParam(DrumRole::Ride), "mixRide", "Ride density", 0, kDrumMixMax, 1, 0, false, "", true, "",
+     "How much the ride plays, in the mix of the drums: 0 none, 1 as the pattern makes it, 2 twice as busy (where its part has more to give). The Density knob scales every drum on top. Changes from the next bar"},
+    {drumMixParam(DrumRole::Bell), "mixBell", "Bell density", 0, kDrumMixMax, 1, 0, false, "", true, "",
+     "How much the bell plays, in the mix of the drums: 0 none, 1 as the pattern makes it, 2 twice as busy (where its part has more to give). The Density knob scales every drum on top. Changes from the next bar"},
+    {drumMixParam(DrumRole::Tom), "mixTom", "Tom density", 0, kDrumMixMax, 1, 0, false, "", true, "",
+     "How much the tom plays, in the mix of the drums: 0 none, 1 as the pattern makes it, 2 twice as busy (where its part has more to give). The Density knob scales every drum on top. Changes from the next bar"},
+    {drumMixParam(DrumRole::Perc), "mixPerc", "Perc 1 density", 0, kDrumMixMax, 1, 0, false, "", true, "",
+     "How much the perc 1 plays, in the mix of the drums: 0 none, 1 as the pattern makes it, 2 twice as busy (where its part has more to give). The Density knob scales every drum on top. Changes from the next bar"},
+    {drumMixParam(DrumRole::Perc2), "mixPerc2", "Perc 2 density", 0, kDrumMixMax, 1, 0, false, "", true, "",
+     "How much the perc 2 plays, in the mix of the drums: 0 none, 1 as the pattern makes it, 2 twice as busy (where its part has more to give). The Density knob scales every drum on top. Changes from the next bar"},
+    {drumMixParam(DrumRole::Shaker), "mixShaker", "Shaker density", 0, kDrumMixMax, 1, 0, false, "", true, "",
+     "How much the shaker plays, in the mix of the drums: 0 none, 1 as the pattern makes it, 2 twice as busy (where its part has more to give). The Density knob scales every drum on top. Changes from the next bar"},
+    {drumMixParam(DrumRole::Crash), "mixCrash", "Crash density", 0, kDrumMixMax, 1, 0, false, "", true, "",
+     "How much the crash plays, in the mix of the drums: 0 none, 1 as the pattern makes it, 2 twice as busy (where its part has more to give). The Density knob scales every drum on top. Changes from the next bar"},
+    {drumLevelParam(DrumRole::Kick), "levelKick", "Kick level", 0, kDrumLevelMax, 1, 0, false, "", true, "",
+     "The kick's loudness: its velocities scaled by this. Changes from the next bar"},
+    {drumLevelParam(DrumRole::Snare), "levelSnare", "Snare level", 0, kDrumLevelMax, 1, 0, false, "", true, "",
+     "The snare's loudness: its velocities scaled by this. Changes from the next bar"},
+    {drumLevelParam(DrumRole::Hat), "levelHat", "Hat level", 0, kDrumLevelMax, 1, 0, false, "", true, "",
+     "The hat's loudness: its velocities scaled by this. Changes from the next bar"},
+    {drumLevelParam(DrumRole::OpenHat), "levelOpenHat", "Open Hat level", 0, kDrumLevelMax, 1, 0, false, "", true, "",
+     "The open hat's loudness: its velocities scaled by this. Changes from the next bar"},
+    {drumLevelParam(DrumRole::Ride), "levelRide", "Ride level", 0, kDrumLevelMax, 1, 0, false, "", true, "",
+     "The ride's loudness: its velocities scaled by this. Changes from the next bar"},
+    {drumLevelParam(DrumRole::Bell), "levelBell", "Bell level", 0, kDrumLevelMax, 1, 0, false, "", true, "",
+     "The bell's loudness: its velocities scaled by this. Changes from the next bar"},
+    {drumLevelParam(DrumRole::Tom), "levelTom", "Tom level", 0, kDrumLevelMax, 1, 0, false, "", true, "",
+     "The tom's loudness: its velocities scaled by this. Changes from the next bar"},
+    {drumLevelParam(DrumRole::Perc), "levelPerc", "Perc 1 level", 0, kDrumLevelMax, 1, 0, false, "", true, "",
+     "The perc 1's loudness: its velocities scaled by this. Changes from the next bar"},
+    {drumLevelParam(DrumRole::Perc2), "levelPerc2", "Perc 2 level", 0, kDrumLevelMax, 1, 0, false, "", true, "",
+     "The perc 2's loudness: its velocities scaled by this. Changes from the next bar"},
+    {drumLevelParam(DrumRole::Shaker), "levelShaker", "Shaker level", 0, kDrumLevelMax, 1, 0, false, "", true, "",
+     "The shaker's loudness: its velocities scaled by this. Changes from the next bar"},
+    {drumLevelParam(DrumRole::Crash), "levelCrash", "Crash level", 0, kDrumLevelMax, 1, 0, false, "", true, "",
+     "The crash's loudness: its velocities scaled by this. Changes from the next bar"},
+    {drumNudgeParam(DrumRole::Kick), "nudgeKick", "Kick nudge", -kDrumNudgeMaxMs, kDrumNudgeMaxMs, 0, 0, false, "", true, "ms",
+     "Moves every kick note earlier (negative) or later in time by this many milliseconds. Changes from the next bar"},
+    {drumNudgeParam(DrumRole::Snare), "nudgeSnare", "Snare nudge", -kDrumNudgeMaxMs, kDrumNudgeMaxMs, 0, 0, false, "", true, "ms",
+     "Moves every snare note earlier (negative) or later in time by this many milliseconds. Changes from the next bar"},
+    {drumNudgeParam(DrumRole::Hat), "nudgeHat", "Hat nudge", -kDrumNudgeMaxMs, kDrumNudgeMaxMs, 0, 0, false, "", true, "ms",
+     "Moves every hat note earlier (negative) or later in time by this many milliseconds. Changes from the next bar"},
+    {drumNudgeParam(DrumRole::OpenHat), "nudgeOpenHat", "Open Hat nudge", -kDrumNudgeMaxMs, kDrumNudgeMaxMs, 0, 0, false, "", true, "ms",
+     "Moves every open hat note earlier (negative) or later in time by this many milliseconds. Changes from the next bar"},
+    {drumNudgeParam(DrumRole::Ride), "nudgeRide", "Ride nudge", -kDrumNudgeMaxMs, kDrumNudgeMaxMs, 0, 0, false, "", true, "ms",
+     "Moves every ride note earlier (negative) or later in time by this many milliseconds. Changes from the next bar"},
+    {drumNudgeParam(DrumRole::Bell), "nudgeBell", "Bell nudge", -kDrumNudgeMaxMs, kDrumNudgeMaxMs, 0, 0, false, "", true, "ms",
+     "Moves every bell note earlier (negative) or later in time by this many milliseconds. Changes from the next bar"},
+    {drumNudgeParam(DrumRole::Tom), "nudgeTom", "Tom nudge", -kDrumNudgeMaxMs, kDrumNudgeMaxMs, 0, 0, false, "", true, "ms",
+     "Moves every tom note earlier (negative) or later in time by this many milliseconds. Changes from the next bar"},
+    {drumNudgeParam(DrumRole::Perc), "nudgePerc", "Perc 1 nudge", -kDrumNudgeMaxMs, kDrumNudgeMaxMs, 0, 0, false, "", true, "ms",
+     "Moves every perc 1 note earlier (negative) or later in time by this many milliseconds. Changes from the next bar"},
+    {drumNudgeParam(DrumRole::Perc2), "nudgePerc2", "Perc 2 nudge", -kDrumNudgeMaxMs, kDrumNudgeMaxMs, 0, 0, false, "", true, "ms",
+     "Moves every perc 2 note earlier (negative) or later in time by this many milliseconds. Changes from the next bar"},
+    {drumNudgeParam(DrumRole::Shaker), "nudgeShaker", "Shaker nudge", -kDrumNudgeMaxMs, kDrumNudgeMaxMs, 0, 0, false, "", true, "ms",
+     "Moves every shaker note earlier (negative) or later in time by this many milliseconds. Changes from the next bar"},
+    {drumNudgeParam(DrumRole::Crash), "nudgeCrash", "Crash nudge", -kDrumNudgeMaxMs, kDrumNudgeMaxMs, 0, 0, false, "", true, "ms",
+     "Moves every crash note earlier (negative) or later in time by this many milliseconds. Changes from the next bar"},
+    {drumChanceParam(DrumRole::Kick), "chanceKick", "Kick chance", 0, 1, 1, 0, false, "", true, "",
+     "The chance each kick note plays (repeatable: the Seed decides which). 1: every one. Changes from the next bar"},
+    {drumChanceParam(DrumRole::Snare), "chanceSnare", "Snare chance", 0, 1, 1, 0, false, "", true, "",
+     "The chance each snare note plays (repeatable: the Seed decides which). 1: every one. Changes from the next bar"},
+    {drumChanceParam(DrumRole::Hat), "chanceHat", "Hat chance", 0, 1, 1, 0, false, "", true, "",
+     "The chance each hat note plays (repeatable: the Seed decides which). 1: every one. Changes from the next bar"},
+    {drumChanceParam(DrumRole::OpenHat), "chanceOpenHat", "Open Hat chance", 0, 1, 1, 0, false, "", true, "",
+     "The chance each open hat note plays (repeatable: the Seed decides which). 1: every one. Changes from the next bar"},
+    {drumChanceParam(DrumRole::Ride), "chanceRide", "Ride chance", 0, 1, 1, 0, false, "", true, "",
+     "The chance each ride note plays (repeatable: the Seed decides which). 1: every one. Changes from the next bar"},
+    {drumChanceParam(DrumRole::Bell), "chanceBell", "Bell chance", 0, 1, 1, 0, false, "", true, "",
+     "The chance each bell note plays (repeatable: the Seed decides which). 1: every one. Changes from the next bar"},
+    {drumChanceParam(DrumRole::Tom), "chanceTom", "Tom chance", 0, 1, 1, 0, false, "", true, "",
+     "The chance each tom note plays (repeatable: the Seed decides which). 1: every one. Changes from the next bar"},
+    {drumChanceParam(DrumRole::Perc), "chancePerc", "Perc 1 chance", 0, 1, 1, 0, false, "", true, "",
+     "The chance each perc 1 note plays (repeatable: the Seed decides which). 1: every one. Changes from the next bar"},
+    {drumChanceParam(DrumRole::Perc2), "chancePerc2", "Perc 2 chance", 0, 1, 1, 0, false, "", true, "",
+     "The chance each perc 2 note plays (repeatable: the Seed decides which). 1: every one. Changes from the next bar"},
+    {drumChanceParam(DrumRole::Shaker), "chanceShaker", "Shaker chance", 0, 1, 1, 0, false, "", true, "",
+     "The chance each shaker note plays (repeatable: the Seed decides which). 1: every one. Changes from the next bar"},
+    {drumChanceParam(DrumRole::Crash), "chanceCrash", "Crash chance", 0, 1, 1, 0, false, "", true, "",
+     "The chance each crash note plays (repeatable: the Seed decides which). 1: every one. Changes from the next bar"},
+    {drumRegionParam(DrumRole::Kick), "barsKick", "Kick bars", 0, 65535, 65535, 1, false, "", true, "",
+     "The bars of the phrase the kick plays in (a bit per bar, bar 1 the lowest). Changes from the next bar"},
+    {drumRegionParam(DrumRole::Snare), "barsSnare", "Snare bars", 0, 65535, 65535, 1, false, "", true, "",
+     "The bars of the phrase the snare plays in (a bit per bar, bar 1 the lowest). Changes from the next bar"},
+    {drumRegionParam(DrumRole::Hat), "barsHat", "Hat bars", 0, 65535, 65535, 1, false, "", true, "",
+     "The bars of the phrase the hat plays in (a bit per bar, bar 1 the lowest). Changes from the next bar"},
+    {drumRegionParam(DrumRole::OpenHat), "barsOpenHat", "Open Hat bars", 0, 65535, 65535, 1, false, "", true, "",
+     "The bars of the phrase the open hat plays in (a bit per bar, bar 1 the lowest). Changes from the next bar"},
+    {drumRegionParam(DrumRole::Ride), "barsRide", "Ride bars", 0, 65535, 65535, 1, false, "", true, "",
+     "The bars of the phrase the ride plays in (a bit per bar, bar 1 the lowest). Changes from the next bar"},
+    {drumRegionParam(DrumRole::Bell), "barsBell", "Bell bars", 0, 65535, 65535, 1, false, "", true, "",
+     "The bars of the phrase the bell plays in (a bit per bar, bar 1 the lowest). Changes from the next bar"},
+    {drumRegionParam(DrumRole::Tom), "barsTom", "Tom bars", 0, 65535, 65535, 1, false, "", true, "",
+     "The bars of the phrase the tom plays in (a bit per bar, bar 1 the lowest). Changes from the next bar"},
+    {drumRegionParam(DrumRole::Perc), "barsPerc", "Perc 1 bars", 0, 65535, 65535, 1, false, "", true, "",
+     "The bars of the phrase the perc 1 plays in (a bit per bar, bar 1 the lowest). Changes from the next bar"},
+    {drumRegionParam(DrumRole::Perc2), "barsPerc2", "Perc 2 bars", 0, 65535, 65535, 1, false, "", true, "",
+     "The bars of the phrase the perc 2 plays in (a bit per bar, bar 1 the lowest). Changes from the next bar"},
+    {drumRegionParam(DrumRole::Shaker), "barsShaker", "Shaker bars", 0, 65535, 65535, 1, false, "", true, "",
+     "The bars of the phrase the shaker plays in (a bit per bar, bar 1 the lowest). Changes from the next bar"},
+    {drumRegionParam(DrumRole::Crash), "barsCrash", "Crash bars", 0, 65535, 65535, 1, false, "", true, "",
+     "The bars of the phrase the crash plays in (a bit per bar, bar 1 the lowest). Changes from the next bar"},
 };
 consteval bool drumSeqParamInfoInOrder() {
   for (size_t i = 0; i < std::size(kDrumSeqParamInfo); ++i)

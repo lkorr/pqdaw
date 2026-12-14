@@ -1783,6 +1783,7 @@ Subdivide 1, Fill 2 beats, the phrase's last bar. ship (LTCG), `pq_bench_dsp --f
 | 2026-12-13 | DR.6 (on a1ed7421) | drum/bar 64 steps 7/8 fill | 75.0 – 75.6 | 73.9 | worst, 7/8: UNDER the plan's ~100 µs when the machine is quiet (5.6 % of one 64-frame block, once per bar) |
 | 2026-12-13 | DR.6 (on a1ed7421) | drum/grid 64 steps | 11.6 – 11.7 | 11.4 | |
 | 2026-12-13 | DR.6 (on a1ed7421) | drum/roles 64 steps density 2 | 16.7 – 16.9 | 16.4 | |
+| 2026-12-14 | DS.2 (on 643a14a6) | drum/bar 16 steps backbeat | 10.9 | 10.8 | neutral pages: unchanged (the post-pass returns at once per drum) || 2026-12-14 | DS.2 (on 643a14a6) | drum/bar 64 steps density 2 fill | 41.2 | 40.8 | worst 4/4, neutral pages: unchanged || 2026-12-14 | DS.2 (on 643a14a6) | drum/bar 16 steps backbeat pages | 10.5 | 10.4 | every page off neutral (each drum's row thinned, bars, chance): the post-pass costs less than the events it removes save || 2026-12-14 | DS.2 (on 643a14a6) | drum/bar 64 steps density 2 fill pages | 39.5 | 39.0 | worst 4/4 with every page active |
 
 ## DR.1: the Drum Sampler (docs/plans/DR.md "DR.1"; bench/app/bench_drum_sampler.cpp `drums/*`)
 
