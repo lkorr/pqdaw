@@ -20,8 +20,9 @@ namespace {
 
 namespace e = pq::engine;
 
-void benchBar(pq::bench::Runner& runner, const std::string& name, int32_t steps, bool worst, bool fillBar, int32_t beats) {
-  runner.add("drum/" + name, [steps, worst, fillBar, beats](pq::bench::Context& ctx) {
+void benchBar(pq::bench::Runner& runner, const std::string& name, int32_t steps, bool worst, bool fillBar, int32_t beats,
+              bool pages = false) {
+  runner.add("drum/" + name, [steps, worst, fillBar, beats, pages](pq::bench::Context& ctx) {
     const e::DrumFigure fig = e::drumStraightFigure(steps);
     e::DrumFrame frame;
     frame.beats = beats;
@@ -35,6 +36,12 @@ void benchBar(pq::bench::Runner& runner, const std::string& name, int32_t steps,
       p.subdivide = 1.0f;
       p.fill = 2.0f;
     }
+    if (pages)  // DS.2: every page off neutral (every drum's post-pass runs: a filled row thinned, bars, chance)
+      for (int32_t r = 0; r < e::kDrumRoleCount; ++r) {
+        p.mix[static_cast<size_t>(r)] = 0.7f;
+        p.chance[static_cast<size_t>(r)] = 0.8f;
+        p.bars[static_cast<size_t>(r)] = 0xFFFEu;
+      }
     const e::DrumKitShape kit = e::drumFullKit(3);
     auto bar = std::make_unique<e::DrumBar>();
     const int32_t barInPhrase = fillBar ? p.phrase - 1 : 1;
@@ -55,6 +62,8 @@ void addDrumBenches(pq::bench::Runner& runner) {
   benchBar(runner, "bar 16 steps backbeat fill", 16, false, true, 4);
   benchBar(runner, "bar 64 steps density 2 fill", 64, true, true, 4);
   benchBar(runner, "bar 64 steps 7/8 fill", 64, true, true, 7);
+  benchBar(runner, "bar 16 steps backbeat pages", 16, false, false, 4, true);  // DS.2
+  benchBar(runner, "bar 64 steps density 2 fill pages", 64, true, true, 4, true);
   runner.add("drum/grid 64 steps", [](pq::bench::Context& ctx) {
     const e::DrumFigure fig = e::drumStraightFigure(64);
     const e::DrumFrame frame;
