@@ -19,6 +19,7 @@
 #include "pq/ui/text.h"
 #include "pq/ui/theme.h"
 #include "../common/voice_colour.h"
+#include "circle_paint.h"
 #include "mos_palette.h"
 
 namespace pq::views {
@@ -34,17 +35,11 @@ constexpr double kInf = std::numeric_limits<double>::infinity();
 // Hardness ticks on the slider (and its snap targets): supersoft 4:3 … superhard 4:1.
 constexpr std::array<double, 7> kHardnessTicks = {4.0 / 3.0, 1.5, 5.0 / 3.0, 2.0, 2.5, 3.0, 4.0};
 
-// lerpColor / complementaryColor (index.html 3127–3135): per channel, rounded, opaque.
-Rgba lerpHex(Rgba a, Rgba b, double t) noexcept {
-  auto ch = [&](int shift) {
-    const double x = static_cast<double>((a >> shift) & 0xFFu), y = static_cast<double>((b >> shift) & 0xFFu);
-    return static_cast<uint32_t>(std::clamp(std::lround(x + (y - x) * t), 0L, 255L));
-  };
-  return rgba(ch(0), ch(8), ch(16), 255u);
-}
-Rgba complement(Rgba c) noexcept {
-  return rgba(255u - (c & 0xFFu), 255u - ((c >> 8) & 0xFFu), 255u - ((c >> 16) & 0xFFu), 255u);
-}
+// GL.2: the drawing helpers are shared with the groove circle (circle_paint.h).
+using circle_paint::complement;
+using circle_paint::dashedLine;
+using circle_paint::lerpHex;
+using circle_paint::segment;
 
 // TU.2: the explorer's lit-note envelope (SYNTH defaults: attack 15 ms, decay 100 ms, sustain 1, release 1.5 s).
 constexpr double kGlowAttack = 0.015, kGlowDecay = 0.1, kGlowRelease = 1.5;
@@ -71,24 +66,6 @@ std::pair<double, double> exactSteps(double gen, int32_t n, double period, const
 bool equalizedLow(const MosSelection& sel) {
   const double lo = sel.regionLow + 0.01, hi = sel.regionHigh - 0.01;
   return tu::computeHardness(lo, sel.notesPerPeriod(), sel.period).ratio < tu::computeHardness(hi, sel.notesPerPeriod(), sel.period).ratio;
-}
-
-// A dashed antialiased line p0 → p1 (dash `on`, gap `off`, device px).
-void dashedLine(DrawList& dl, Vec2 p0, Vec2 p1, float on, float off, Rgba col, float thick) {
-  const float dx = p1.x - p0.x, dy = p1.y - p0.y;
-  const float len = std::sqrt(dx * dx + dy * dy);
-  if (!(len > 0.0f) || on <= 0.0f) return;
-  const float ux = dx / len, uy = dy / len;
-  for (float t = 0.0f; t < len; t += on + off) {
-    const float e = std::min(len, t + on);
-    const Vec2 pts[2] = {{p0.x + ux * t, p0.y + uy * t}, {p0.x + ux * e, p0.y + uy * e}};
-    smoothPolyline(dl, pts, 2, col, thick);
-  }
-}
-
-void segment(DrawList& dl, Vec2 a, Vec2 b, Rgba col, float thick) {
-  const Vec2 pts[2] = {a, b};
-  smoothPolyline(dl, pts, 2, col, thick);
 }
 
 }  // namespace
@@ -491,9 +468,7 @@ void MosCircle::ensureModel() const {
     equalized = mos_palette::region(r.equalizedColor);
   }
   const double ratio = m.s > 0.01 ? m.L / m.s : 20.0;
-  const double softness = std::clamp(1.0 - (ratio - 1.0) / 2.0, 0.0, 1.0);
-  const Rgba Lc = lerpHex(collapsed, equalized, softness);
-  const Rgba sc = lerpHex(Lc, complement(Lc), 1.0 - softness);
+  const auto [Lc, sc] = circle_paint::stepColours(collapsed, equalized, ratio);
   auto bucket = [](double v) { return std::round(v * 100.0) / 100.0; };
   std::vector<double> uniq;
   for (double st : m.steps) {
@@ -1268,22 +1243,10 @@ void MosCircle::paint(PaintContext& ctx) {
   const float rS = g.radius / s.exact(mcc::kRefRadius);  // the explorer's rScale
   const Vec2 C = g.centre;
   const float rad = g.radius;
-  // Text centred on (x, y) (capitals centred vertically); returns its rect.
-  auto centred = [&](FontId f, std::string_view str, float x, float y, Rgba col) -> Rect {
-    if (!text || f == kNoFont || str.empty()) return {};
-    const TextRun run = ts->shape(f, str);
-    const float cap = 0.727f * static_cast<float>(ts->metrics(f).pixelSize);
-    const float x0 = std::round(x - static_cast<float>(run.advance) / 2.0f), base = std::round(y + cap / 2.0f);
-    TextSystem::drawRun(dl, run, {x0, base}, col);
-    return {x0, base - cap, x0 + static_cast<float>(run.advance), base};
-  };
-  auto leftText = [&](FontId f, std::string_view str, float x, float y, Rgba col) -> float {
-    if (!text || f == kNoFont || str.empty()) return 0.0f;
-    const TextRun run = ts->shape(f, str);
-    const float cap = 0.727f * static_cast<float>(ts->metrics(f).pixelSize);
-    TextSystem::drawRun(dl, run, {std::round(x), std::round(y + cap / 2.0f)}, col);
-    return static_cast<float>(run.advance);
-  };
+  // Text centred on (x, y) (capitals centred vertically), or from x (circle_paint::Text: shared with the groove circle).
+  const circle_paint::Text tx{dl, text ? ts : nullptr};
+  auto centred = [&](FontId f, std::string_view str, float x, float y, Rgba col) { return tx.centred(f, str, x, y, col); };
+  auto leftText = [&](FontId f, std::string_view str, float x, float y, Rgba col) { return tx.left(f, str, x, y, col); };
   auto ang = [&](double cents) { return cents / m.displayP * 2.0 * kPi - kPi / 2.0; };
   auto at = [&](double a, float r) {
     return Vec2{C.x + static_cast<float>(std::cos(a)) * r, C.y + static_cast<float>(std::sin(a)) * r};
@@ -1318,13 +1281,7 @@ void MosCircle::paint(PaintContext& ctx) {
     centred(fStrong, "MOS", C.x, Y(mcc::kTitleY), T.tonic);
   }
   if (m.valid) {
-    auto button = [&](const IRect& b, bool right) {
-      paint::box(dl, b, s.exact(3.0f), T.button, T.buttonBorder);
-      const float cx = static_cast<float>(b.x) + static_cast<float>(b.w) / 2.0f, cy = static_cast<float>(b.y) + static_cast<float>(b.h) / 2.0f;
-      const float h = s.exact(3.5f);
-      if (right) dl.addTriangleFilled({cx - h * 0.8f, cy - h}, {cx - h * 0.8f, cy + h}, {cx + h, cy}, T.buttonText);
-      else dl.addTriangleFilled({cx + h * 0.8f, cy - h}, {cx + h * 0.8f, cy + h}, {cx - h, cy}, T.buttonText);
-    };
+    auto button = [&](const IRect& b, bool right) { circle_paint::modeButton(dl, b, right, T, s); };
     button(g.genDown, false);
     button(g.genUp, true);
     button(g.stepDown, false);
@@ -1415,27 +1372,10 @@ void MosCircle::paint(PaintContext& ctx) {
 
   // --- step slices ---
   {
-    const uint32_t segsFull = DrawList::circleSegments(rad);
-    std::vector<Vec2>& pts = scratchPts_;
     for (size_t i = 0; i < N; ++i) {
       const double a1 = ang(m.pitches[i]), a2 = ang(m.pitches[i] + m.steps[i]);
       const Rgba col = rankColour(m.sliceRank[i]);
-      const double sweep = a2 - a1;
-      if (sweep > 1e-6) {
-        // Convex pieces of ≤ 90°: the centre plus the arc points.
-        const int pieces = static_cast<int>(std::ceil(sweep / (kPi / 2.0)));
-        for (int p = 0; p < pieces; ++p) {
-          const double b1 = a1 + sweep * p / pieces, b2 = a1 + sweep * (p + 1) / pieces;
-          const auto segs = std::max<uint32_t>(1, static_cast<uint32_t>(std::ceil((b2 - b1) / (2.0 * kPi) * segsFull)));
-          pts.clear();
-          pts.push_back(C);
-          for (uint32_t k = 0; k <= segs; ++k) pts.push_back(at(b1 + (b2 - b1) * k / segs, rad));
-          dl.addConvexPolyFilled(pts, setAlpha(col, 0.25f));
-        }
-        segment(dl, C, at(a1, rad), setAlpha(col, 0.6f), px1);
-        segment(dl, C, at(a2, rad), setAlpha(col, 0.6f), px1);
-        dl.addArcStroke(C, rad, static_cast<float>(a1), static_cast<float>(a2), setAlpha(col, 0.9f), s.exact(5.0f));
-      }
+      circle_paint::stepSlice(dl, C, rad, a1, a2, col, s, scratchPts_);
       if (!mdrag) centred(fStrong, m.sliceLabel[i], at(ang(m.pitches[i] + m.steps[i] / 2.0), rad * 0.6f).x,
                           at(ang(m.pitches[i] + m.steps[i] / 2.0), rad * 0.6f).y, col);
     }
@@ -1570,27 +1510,14 @@ void MosCircle::paint(PaintContext& ctx) {
     const bool lit = glow > 0.003f;
     if (lit) {
       const Rgba gc = glowColour_[i];
-      dl.setBlend(BlendMode::Additive);
-      const float len = std::sqrt((p.x - C.x) * (p.x - C.x) + (p.y - C.y) * (p.y - C.y));
-      const float br = s.exact(13.0f * glow + 2.0f);
-      const int blobs = std::max(2, static_cast<int>(len / std::max(1.0f, br * 0.6f)));
-      const Rgba bc = setAlpha(gc, 0.16f * glow);
-      for (int k = 1; k <= blobs; ++k) {
-        const float t = static_cast<float>(k) / static_cast<float>(blobs);
-        dl.addBlob({C.x + (p.x - C.x) * t, C.y + (p.y - C.y) * t}, br, bc);
-      }
-      dl.addBlob(p, s.exact(24.0f * glow + 4.0f), setAlpha(gc, 0.7f * glow));
-      dl.setBlend(BlendMode::Alpha);
-      segment(dl, C, p, setAlpha(gc, glow), s.exact(1.0f + 2.5f * glow));
+      circle_paint::glowSpoke(dl, C, p, gc, glow, s);
       lineCol = lerpHex(lineCol, gc, glow);
       dotCol = lerpHex(dotCol, gc, glow);
       labelCol = lerpHex(labelCol, gc, glow);
     }
-    segment(dl, C, p, setAlpha(lineCol, lit ? 0.5f + 0.5f * glow : 0.53f), px1);
+    circle_paint::spoke(dl, C, p, setAlpha(lineCol, lit ? 0.5f + 0.5f * glow : 0.53f), s);
     const float baseR = hoverDot_ == static_cast<int32_t>(i) || (mdrag && m.origDegs[i] == mdrag_.origDeg) ? 6.5f : mcc::kDotR;
-    const float dr = s.exact(baseR + 4.0f * glow);
-    dl.addCircleFilled(p, dr, dotCol);
-    dl.addCircleStroke(p, dr, T.dotEdge, s.exact(1.5f));
+    circle_paint::dot(dl, p, s.exact(baseR + 4.0f * glow), dotCol, T, s);
     if (i > 0) {
       const Vec2 lp = at(a, rad + s.exact(std::round(18.0f * rS)) + s.exact(4.0f));
       centred(fSmall, m.degreeLabel[i], lp.x, lp.y, mdrag ? setAlpha(labelCol, 0.3f) : labelCol);

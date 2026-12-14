@@ -1368,6 +1368,22 @@ void ProjectPatchView::setTuningOpen(doc::TrackId track, bool open) {
   relayout();
 }
 
+bool ProjectPatchView::grooveOpen(doc::TrackId track) const noexcept {
+  const auto& nudges = ctx_.store().view().patchNudges;
+  const auto it = nudges.find(track.value);
+  return it != nudges.end() && it->second.grooveOpen;
+}
+
+void ProjectPatchView::setGrooveOpen(doc::TrackId track, bool open) {
+  if (grooveOpen(track) == open) return;
+  auto& nudges = ctx_.store().view().patchNudges;
+  doc::PatchNudge& n = nudges[track.value];
+  n.grooveOpen = open;
+  if (n.empty()) nudges.erase(track.value);
+  ctx_.viewStateChanged();
+  relayout();
+}
+
 bool ProjectPatchView::tuningWheel(doc::TrackId track) const noexcept {
   const auto& nudges = ctx_.store().view().patchNudges;
   const auto it = nudges.find(track.value);
@@ -3210,6 +3226,11 @@ ui::Menu* ProjectPatchView::openNodeMenu(uint32_t node, Vec2 at) {
     items.push_back(ui::MenuItem::item(wheel ? "Circle Only" : "Open Wheel Here", [this, t, wheel] { setTuningWheel(t, !wheel); }));
     items.push_back(ui::MenuItem::sep());
     for (ui::MenuItem& it : tuningMenuItems(*canvas_, ctx_, TuningTarget::forTrack(t))) items.push_back(std::move(it));
+  } else if (n.kind == NodeKind::Groove && n.band < patch_.bands.size()) {
+    // GL.2: open / close it in place.
+    const doc::TrackId t = patch_.bands[n.band].track;
+    const bool open = grooveOpen(t);
+    items.push_back(ui::MenuItem::item(open ? "Close Groove" : "Open Groove", [this, t, open] { setGrooveOpen(t, !open); }));
   } else {
     return openBandMenu(n.band, at);
   }

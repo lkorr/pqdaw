@@ -1527,6 +1527,20 @@ struct Builder {
         s.h = open ? m::kTuningOpenH : m::kTuningH;
         out.bands[bi].tuning = addNode(std::move(s));
       }
+      // GL.2: a MIDI or audio track's groove block (a view of its groove: no device, no sockets), closed or opened.
+      if (t.kind == doc::TrackKind::Midi || t.kind == doc::TrackKind::Audio) {
+        bool open = false;
+        if (opt.nudges != nullptr)
+          if (const auto it = opt.nudges->find(t.id.value); it != opt.nudges->end()) open = it->second.grooveOpen;
+        Node s;
+        s.kind = NodeKind::Groove;
+        s.band = bi;
+        s.title = "Groove";
+        s.expanded = open;
+        s.w = open ? m::kGrooveOpenW : m::kGrooveW;
+        s.h = open ? m::kGrooveOpenH : m::kGrooveH;
+        out.bands[bi].groove = addNode(std::move(s));
+      }
     }
     DocDerived::PerTrack& td = derived->tracks[t.id.value];
     if (!td.made) {  // PF.2: once per document (DocDerived)
@@ -2049,6 +2063,12 @@ struct Builder {
       if (b.tuning != kNone) {
         out.nodes[b.tuning].x = m::kLeft - m::kTuningGap - out.nodes[b.tuning].w;
         place(b.tuning);
+      }
+      // GL.2: its groove block left of the tuning block (or where the tuning block's right edge would be), level with it.
+      if (b.groove != kNone) {
+        const float right = b.tuning != kNone ? out.nodes[b.tuning].x - m::kGrooveGap : m::kLeft - m::kTuningGap;
+        out.nodes[b.groove].x = right - out.nodes[b.groove].w;
+        place(b.groove);
       }
       for (const uint32_t d : b.devices)
         if (!out.nodes[d].offPath && stackUnder.count(d) == 0) place(d);

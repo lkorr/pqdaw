@@ -31,6 +31,10 @@ class PanelTarget;
 class MosCircle;
 }
 
+namespace pq::views::groove {
+class GrooveCircle;
+}
+
 namespace pq::views::project_patch {
 
 // Builders applied in turn to a scratch snapshot (each reads what the previous made), kept as the steps of one Batch
@@ -187,6 +191,17 @@ bool tuningWheelShown(const Node& n) noexcept;
 // The opened face's Wheel button (world units from the block's top-left; none: not an opened tuning face, not laid out).
 // The canvas takes its presses (a toggle re-lays out and replaces the face: never from inside the face's dispatch).
 std::optional<ui::Rect> tuningFaceWheelButton(const Face& f);
+
+// GL.2: a MIDI / audio band's groove block drawn as its face (groove_face.cpp): closed, a narrow plate labelled GROOVE;
+// opened, a tree of its own (the groove circle, the Bar | Beat switch, the shared groove controls) editing the track's
+// groove (groove::TrackGroove). A groove node's SceneFace has the track as its owner and grooveFacePath as its path.
+inline constexpr std::string_view kGrooveFacePrefix = "groove:";
+std::string grooveFacePath(const Node& n);
+std::unique_ptr<Face> makeGrooveFace(ProjectPatchView& view, const ProjectPatch& pp, const Node& n);
+// The opened face's circle and a widget of its panel by name ("layer-bar", "create", "rotation", …) (tests; null: not
+// an opened groove face, not laid out yet).
+groove::GrooveCircle* grooveFaceCircle(Face& f);
+ui::Widget* grooveFaceWidget(Face& f, std::string_view name);
 
 // TX.lane-edit: the title strip of the clips in a window body `bodyH` device px high (0: the body is too low for one).
 inline float laneClipTitleH(float bodyH, float uiScale) noexcept {

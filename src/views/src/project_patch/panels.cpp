@@ -32,6 +32,11 @@ std::unique_ptr<Face> ProjectPatchView::makePanel(const circuit::SceneFace& f) {
     const uint32_t mn = f.node < scene_.modelNode.size() ? scene_.modelNode[f.node] : kNone;
     return mn < patch_.nodes.size() ? makeTuningFace(*this, patch_, patch_.nodes[mn]) : nullptr;
   }
+  // GL.2: a band's groove block (closed or opened to its circle).
+  if (std::string_view(f.path).starts_with(kGrooveFacePrefix)) {
+    const uint32_t mn = f.node < scene_.modelNode.size() ? scene_.modelNode[f.node] : kNone;
+    return mn < patch_.nodes.size() ? makeGrooveFace(*this, patch_, patch_.nodes[mn]) : nullptr;
+  }
   // GU.5b: a value block drawn as its knob (a one-knob panel bound to its `value`; a wire into it ends on the knob).
   if (std::string_view(f.path).starts_with(kValueKnobFacePrefix)) {
     const doc::DeviceId v{f.owner};

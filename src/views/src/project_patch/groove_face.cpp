@@ -1,0 +1,259 @@
+// GL.2 (docs/plans/BR13.md "GL.2", ticket 2026-12-13_18-31-25: "the groove options … also in the circuit, to the left of
+// the track like how the MOS circle works for tuning … a clear clockwise movement as it plays … offset the scale by
+// generator steps"): a MIDI or audio band's GROOVE BLOCK, hitched outside its band's left edge LEFT of the tuning block
+// (the tuning block stays next to the band: its notes cable runs into the band; the groove block is a view only, no
+// sockets), drawn as a face (TreeFace, tree_face.h: the tuning block's hosting).
+//
+//   closed   a narrow vertical plate like the tuning block's: the track's colour on its cap, G-R-O-O-V-E down it, under
+//            them the edited layer's step count when the track has a section ("8"), a dash when it has none.
+//   opened   (doc::PatchNudge::grooveOpen: a double-click, its menu) it grows LEFTWARD in place (its right edge stays) to
+//            a panel: a header (GROOVE, the Bar | Beat layer switch), the GrooveCircle (common/groove_circle.h: the
+//            section as a rhythm circle, the hand sweeping clockwise as the song plays, ◀ ▶ and a ring drag through
+//            the MOS's modes) and the shared groove controls (common/groove_controls.h: divisions, amount, MOS,
+//            hardness, mode, Reset, swing) — editing the SAME document groove as the arrangement's groove strip and the
+//            piano roll's Groove lane (common/track_groove.h: Timeline::grooveRegions through doc::ops::
+//            setGrooveSections). A track without a section offers "Create groove", over the loop while it is on, else
+//            over the whole song.
+//
+// UI thread only.
+
+#include <algorithm>
+#include <cmath>
+#include <string>
+
+#include "../common/groove_circle.h"
+#include "../common/groove_controls.h"
+#include "../common/paint.h"
+#include "../common/track_groove.h"
+#include "internal.h"
+#include "pq/ui/controls.h"
+#include "pq/ui/text.h"
+#include "pq/ui/theme.h"
+#include "tree_face.h"
+
+namespace pq::views::project_patch {
+
+using ui::Rect;
+using ui::Vec2;
+
+namespace {
+
+class GroovePanel final : public ui::Widget {
+public:
+  static constexpr float kHeaderH = metrics::kGrooveHeaderH;
+  static constexpr float kLabelW = 96.0f;  // the GROOVE label's room at the header's left
+
+  GroovePanel(ViewContext& ctx, doc::TrackId track) : Widget("groove-panel"), ctx_(ctx), track_(track), edit_(ctx, track) {
+    setLayout(ui::LayoutKind::Column);
+    auto& header = add<ui::Widget>("header");
+    header.setLayout(ui::LayoutKind::Row);
+    header.setHeight(ui::Length::fixed(kHeaderH));
+    header.setPadding({static_cast<int16_t>(kLabelW), 4, 8, 4});
+    header.setGap(2);
+    header.setAlign(ui::Align::End, ui::Align::Center);
+    bar_ = &header.add<ui::Toggle>("layer-bar", "Bar", ui::ToggleStyle::Accent, false);
+    bar_->setSize(ui::Length::fixed(34), ui::Length::fixed(18));
+    bar_->setFocusable(false);
+    bar_->setInfo("Bar Layer", "Edit the groove's bar layer: one pattern over 1, 2 or 4 bars (the outer ring), e.g. a 3L 5s "
+                               "timeline across the bar. It shapes the bar on top of the beat layer.");
+    bar_->onToggle = [this](bool) { setLayer(doc::GrooveLayer::Bar); };
+    beat_ = &header.add<ui::Toggle>("layer-beat", "Beat", ui::ToggleStyle::Accent, true);
+    beat_->setSize(ui::Length::fixed(34), ui::Length::fixed(18));
+    beat_->setFocusable(false);
+    beat_->setInfo("Beat Layer", "Edit the groove's beat layer: one pattern inside every beat (swing, microtiming; the inner "
+                                 "ring when both layers are on). It acts first, on the written time.");
+    beat_->onToggle = [this](bool) { setLayer(doc::GrooveLayer::Beat); };
+    circle_ = &add<groove::GrooveCircle>("circle");
+    circle_->setHeight(ui::Length::flex(1));
+    circle_->playhead = [this]() -> std::optional<Ticks> {
+      const PlayheadSnapshot p = ctx_.transport().playhead();
+      return p.playing ? std::optional<Ticks>(p.tick) : std::nullopt;
+    };
+    circle_->stoppedAt = [this] { return ctx_.transport().playhead().tick; };
+    circle_->onMode = [this](int32_t mode, groove::GrooveCircle::Gesture g) { onMode(mode, g); };
+    auto& foot = add<ui::Widget>("foot");
+    foot.setLayout(ui::LayoutKind::Column);
+    foot.setHeight(ui::Length::fixed(kControlsH + 8.0f));
+    foot.setPadding({8, 4, 10, 6});
+    create_ = &foot.add<ui::Button>("create", "Create Groove");
+    create_->setHeight(ui::Length::fixed(20));
+    create_->setFocusable(false);
+    create_->onClick = [this] {
+      if (edit_.create()) refresh();
+    };
+    controls_ = &foot.add<groove::Controls>(edit_, true);
+    controls_->setHeight(ui::Length::fixed(kControlsH));
+    docSub_ = ctx_.subscribe([this](const doc::StoreEvent&) { refresh(); });
+    refresh();
+  }
+
+  groove::GrooveCircle& circle() const noexcept { return *circle_; }
+  groove::Controls& controls() const noexcept { return *controls_; }
+  groove::TrackGroove& edit() noexcept { return edit_; }
+  void startClock() { circle_->start(); }
+
+  void setLayer(doc::GrooveLayer l) {
+    edit_.setLayer(l);
+    refresh();
+  }
+
+  // Everything again from the document (and the edit's running gesture).
+  void refresh() {
+    const doc::GrooveRegion* sec = edit_.section();
+    const doc::Snapshot& p = ctx_.doc();
+    const Ticks at = sec != nullptr ? sec->range.start : 0;
+    const TimeSignature sig = p ? p->timeline->sigMap.signatureAt(at) : TimeSignature{};
+    circle_->setGroove(edit_.shownLayers(), edit_.layer(), at, ticksPerBeat(sig), ticksPerBar(sig), sec != nullptr);
+    bar_->setOn(edit_.layer() == doc::GrooveLayer::Bar);
+    beat_->setOn(edit_.layer() == doc::GrooveLayer::Beat);
+    const bool none = sec == nullptr;
+    create_->setVisible(none);
+    controls_->setVisible(!none);
+    if (none) {
+      const TickRange r = edit_.createRange();
+      const bool loop = p && p->loop.enabled && p->loop.end > p->loop.start;
+      create_->setText(loop ? "Create Groove over the Loop" : "Create Groove over the Song");
+      create_->setInfo("Create Groove", std::string("Gives this track a groove section ") +
+                                            (loop ? "over the arrangement loop" : "over the whole song") +
+                                            ", straight at first (" + std::to_string(r.end - r.start) + " ticks): then shape it here or "
+                                            "in the arrangement's groove strip.");
+    } else {
+      controls_->refresh();
+    }
+    markDirty();
+  }
+
+  void paint(ui::PaintContext& ctx) override {
+    if (ctx.res.theme == nullptr) return;
+    const ui::Theme& th = *ctx.res.theme;
+    const ui::IRect r = rect();
+    const float us = ctx.scale.factor;
+    const auto hh = static_cast<int32_t>(std::lround(kHeaderH * us));
+    ctx.dl.addRectFilled(r.toRect(), th.mosCircle.background);
+    ctx.dl.addRectFilled(ui::IRect{r.x, r.y, r.w, hh}.toRect(), th.face.body);
+    ctx.dl.addRectFilled(ui::IRect{r.x, r.y + hh - std::max(1, static_cast<int32_t>(us)), r.w, std::max(1, static_cast<int32_t>(us))}.toRect(),
+                         th.face.frame);
+    if (const doc::Track* t = doc::findTrackPtr(*ctx_.doc(), track_)) {
+      const float s = std::round(3.0f * us);
+      ctx.dl.addRectFilled({static_cast<float>(r.x) + std::round(6.0f * us), static_cast<float>(r.y) + std::round(8.0f * us),
+                            static_cast<float>(r.x) + std::round(6.0f * us) + s, static_cast<float>(r.y + hh) - std::round(8.0f * us)},
+                           ui::hex(t->colour.rgb));
+    }
+    if (ctx.res.uiFonts != nullptr && ctx.res.text != nullptr)
+      (void)paint::text(ctx, ctx.res.uiFonts->bodyStrong,
+                        {r.x + static_cast<int32_t>(std::lround(13.0f * us)), r.y, static_cast<int32_t>(std::lround((kLabelW - 13.0f) * us)), hh},
+                        "G R O O V E", th.face.value, ui::TextAlign::Left);
+  }
+
+private:
+  static constexpr float kControlsH = 5 * 16 + 4 * 2;  // groove::Controls' five rows (as in the arrangement's header)
+
+  // The circle's mode changes: the buttons one step, a ring drag a gesture (Live per step, then Commit / Cancel).
+  void onMode(int32_t mode, groove::GrooveCircle::Gesture g) {
+    using G = groove::GrooveCircle::Gesture;
+    const doc::Groove next = doc::grooveSetRotation(edit_.shownLayer(), mode);
+    if (g == G::Commit && !edit_.grooveGestureOpen()) {
+      (void)edit_.setMode(mode);
+    } else {
+      if (!edit_.grooveGestureOpen()) edit_.grooveBegin("Groove Mode");
+      if (g == G::Cancel) edit_.grooveEnd(false);
+      else {
+        edit_.groovePreview(g == G::Cancel ? edit_.grooveBase() : next);
+        if (g == G::Commit) edit_.grooveEnd(true);
+      }
+    }
+    refresh();
+  }
+
+  ViewContext& ctx_;
+  doc::TrackId track_;
+  groove::TrackGroove edit_;
+  ui::Toggle* bar_ = nullptr;
+  ui::Toggle* beat_ = nullptr;
+  groove::GrooveCircle* circle_ = nullptr;
+  ui::Button* create_ = nullptr;
+  groove::Controls* controls_ = nullptr;
+  ViewContext::Subscription docSub_;
+};
+
+class GrooveFace final : public TreeFace {
+public:
+  GrooveFace(ViewContext& ctx, doc::TrackId track, bool open, Vec2 size) : TreeFace(ctx, track, open, size) {
+    if (open_) groove_ = &emplacePanel<GroovePanel>(ctx, track);
+  }
+  GroovePanel* panel() const noexcept { return groove_; }
+
+protected:
+  bool frameWidget(const ui::Widget& w) const override {
+    // The header's empty strip and the panel's spare room are the block's (a double-click there closes it).
+    for (const std::string_view n : {"header", "foot"})
+      if (w.name() == n) return true;
+    return false;
+  }
+  void startClocks() override {
+    if (groove_ != nullptr) groove_->startClock();
+  }
+  void describeBlock(std::string& title, std::string& body) const override {
+    title = "Groove";
+    body = open_ ? "The track's groove as a rhythm circle: the bar layer outside, the beat layer inside, the hand sweeping "
+                   "clockwise as the song plays. \xE2\x97\x80 \xE2\x96\xB6 or a drag round the ring step through the MOS's modes; the "
+                   "controls under it are the arrangement's groove controls (the same groove). Double-click the header to close it."
+                 : "The track's groove (when its notes and audio play: the arrangement's groove lane). Double-click to open its "
+                   "rhythm circle.";
+  }
+  // The closed plate: G-R-O-O-V-E down it, the edited layer's step count under them ("–": no section).
+  void paintClosed(ui::FacePainter& p, const ui::Theme& th) override {
+    const float ly = paintPlate(p, th, "GROOVE");
+    const ui::PaintResources* res = hostResources();
+    ui::FacePainter q = p.at(p.transform());
+    q.setText(res != nullptr ? res->text : nullptr, 1);
+    std::string label = "\xE2\x80\x93";
+    if (const doc::Snapshot& pr = ctx_.doc())
+      for (const doc::GrooveRegion& r : pr->timeline->grooveRegions)
+        if (r.target == track_) {
+          const doc::Groove& g = r.groove.beat.period >= 2 ? r.groove.beat : r.groove.bar;
+          label = std::to_string(g.divisions);
+          break;
+        }
+    if (label.size() <= 3) q.text({size_.x * 0.5f, ly + 1.5f}, label, 5.5f, th.face.ink);
+  }
+
+private:
+  GroovePanel* groove_ = nullptr;
+};
+
+}  // namespace
+
+std::string grooveFacePath(const Node& n) { return std::string(kGrooveFacePrefix) + (n.expanded ? "open" : "closed"); }
+
+std::unique_ptr<Face> makeGrooveFace(ProjectPatchView& view, const ProjectPatch& pp, const Node& n) {
+  if (n.kind != NodeKind::Groove || n.band >= pp.bands.size()) return nullptr;
+  return std::make_unique<GrooveFace>(view.context(), pp.bands[n.band].track, n.expanded, Vec2{n.w, n.h});
+}
+
+groove::GrooveCircle* grooveFaceCircle(Face& f) {
+  auto* g = dynamic_cast<GrooveFace*>(&f);
+  return g != nullptr && g->panel() != nullptr && g->layoutScale() > 0.0f ? &g->panel()->circle() : nullptr;
+}
+
+ui::Widget* grooveFaceWidget(Face& f, std::string_view name) {
+  auto* g = dynamic_cast<GrooveFace*>(&f);
+  if (g == nullptr || g->panel() == nullptr || g->layoutScale() <= 0.0f) return nullptr;
+  ui::Widget* found = nullptr;
+  struct Find {
+    std::string_view name;
+    ui::Widget*& out;
+    void operator()(ui::Widget& w) {
+      if (out != nullptr) return;
+      if (w.name() == name) {
+        out = &w;
+        return;
+      }
+      for (size_t i = 0; i < w.childCount(); ++i) (*this)(w.child(i));
+    }
+  } find{name, found};
+  find(*g->panel());
+  return found;
+}
+
+}  // namespace pq::views::project_patch

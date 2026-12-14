@@ -277,11 +277,12 @@ Controls::Controls(ControlsHost& host, bool wide) : host_(host), wide_(wide) {
   rs.decimals = 0;
   rotation_ = &r4.add<DragBox>("rotation", rs);
   rotation_->setWidth(Length::fixed(26));  // ("R12": the Reset beside it keeps its word in the roll's column)
-  rotation_->formatter = [](double v) { return "R" + std::to_string(std::lround(v)); };
+  rotation_->formatter = [](double v) { return "M" + std::to_string(std::lround(v) + 1); };  // GL.2: the mode, 1 = brightest
   rotation_->setSpec(rs);
-  rotation_->setInfo("Groove Rotation", "Which step of the MOS pattern the cycle starts on (0: a large step first). "
-                                        "Hand-moved nodes keep their offsets.");
-  gesture(*rotation_, "Groove Rotation",
+  rotation_->setInfo("Groove Mode", "Which mode of the MOS the cycle plays: M1 is the brightest (its long steps earliest), "
+                                    "each next one a generator step darker (3L 5s: LsLssLss, LssLsLss, LssLssLs, â¦). "
+                                    "Hand-moved nodes keep their offsets.");
+  gesture(*rotation_, "Groove Mode",
           [](const doc::Groove& b, double v) { return doc::grooveSetRotation(b, static_cast<int32_t>(std::lround(v))); });
   reset_ = &r4.add<Button>("reset", "Reset");
   reset_->setWidth(Length::flex(1));
@@ -358,8 +359,9 @@ void Controls::refresh() {
   if (!hardness_->inGesture()) hardness_->setValue(static_cast<double>(g.hardness));
   if (!rotation_->inGesture()) {
     ValueSpec rs = rotation_->spec();
-    if (rs.max != static_cast<double>(std::max(1, g.divisions - 1))) {
-      rs.max = static_cast<double>(std::max(1, g.divisions - 1));
+    const double top = static_cast<double>(std::max(1, doc::grooveModeCount(g.mos) - 1));  // GL.2: the modes
+    if (rs.max != top) {
+      rs.max = top;
       rotation_->setSpec(rs);
     }
     rotation_->setValue(static_cast<double>(g.mos.rotation));

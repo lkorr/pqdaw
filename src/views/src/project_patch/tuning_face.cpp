@@ -48,6 +48,7 @@
 #include "../common/paint.h"
 #include "../mos_wheel/circle_notes.h"
 #include "internal.h"
+#include "tree_face.h"
 #include "pq/ui/atlas.h"
 #include "pq/ui/controls.h"
 #include "pq/ui/face_painter.h"
@@ -429,170 +430,34 @@ private:
   std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);  // false once destroyed (late dialog / menu callbacks)
 };
 
-constexpr float kCorner = 4.0f;
-
-class TuningFace final : public Face, private ui::TreeHost {
+// GL.2: the hosting (closed plate, opened tree, scale, parking) is TreeFace's (tree_face.h), shared with the groove block.
+class TuningFace final : public TreeFace {
 public:
-  static constexpr float kMinScale = 0.5f;  // device px per world unit: below it the recording is drawn shrunk
-  static constexpr float kMaxScale = 8.0f;  // above it, stretched
-
-  TuningFace(ViewContext& ctx, doc::TrackId track, bool open, bool wheel, Vec2 size)
-      : ctx_(ctx), track_(track), open_(open), size_(size) {
-    if (!open_) return;
-    panel_ = &tree_.emplaceRoot<TuningPanel>(ctx, track, wheel);
-    tree_.setHost(this);
+  TuningFace(ViewContext& ctx, doc::TrackId track, bool open, bool wheel, Vec2 size) : TreeFace(ctx, track, open, size) {
+    if (open_) tuning_ = &emplacePanel<TuningPanel>(ctx, track, wheel);
   }
-  ~TuningFace() override { tree_.setHost(nullptr); }
 
-  TuningPanel* panel() const noexcept { return panel_; }
-  float layoutScale() const noexcept { return layScale_; }
+  TuningPanel* panel() const noexcept { return tuning_; }
   // The Wheel button's rect (world units from the block's top-left; none: closed, not laid out yet).
-  std::optional<Rect> wheelButton() const noexcept {
-    if (panel_ == nullptr || layScale_ == 0.0f) return std::nullopt;
-    const ui::IRect r = panel_->wheelButton().rect();
-    return Rect{static_cast<float>(r.x) / layScale_, static_cast<float>(r.y) / layScale_, static_cast<float>(r.right()) / layScale_,
-                static_cast<float>(r.bottom()) / layScale_};
-  }
+  std::optional<Rect> wheelButton() const noexcept { return tuning_ != nullptr ? worldRectOf(tuning_->wheelButton()) : std::nullopt; }
 
-  // ---- geometry ----
-  Vec2 worldSize() const noexcept override { return size_; }
-  FaceShape shape() const noexcept override { return {false, {0.0f, 0.0f}, kCorner}; }
-  float jackInset() const noexcept override { return 0.0f; }
-
-  // ---- painting ----
-  void paintJacks(ui::FacePainter& p, const FaceEnv& env) const override {
-    const ui::Theme& th = *env.theme;
-    for (const FaceJack& j : env.jacks) {
-      if (!j.visible) continue;
-      const Vec2 c = j.at;  // on the edge itself: the notes in on the bottom, out on the right
-      p.disc(c, 3.4f, th.face.jack);
-      p.ring(c, 2.75f, 1.1f, th.face.jackRing);
-      p.disc(c, 1.25f, j.connected ? th.circuit.wireNotes : ui::mulAlpha(th.face.jackRing, 0.35f));
-    }
-  }
-
-  void paintLive(ui::FacePainter& p, const FaceEnv& env) override {
-    awaiting_ = 0;
-    if (parked_) {  // on screen again: its tree catches up at the next update
-      parked_ = false;
-      if (host_ != nullptr) host_->faceNeedsUpdate(*this);
-    }
-    if (env.theme == nullptr) return;
-    const ui::Theme& th = *env.theme;
-    if (open_) paintOpen(p, env);
-    else paintClosed(p, th);
-    if (env.selected || env.hovered) {
-      const float sc = p.transform().scale;
-      const Vec2 o = p.transform().origin;
-      const float t = std::max(1.0f, std::round((env.selected ? 2.0f : 1.0f) * env.uiScale));
-      p.drawList().addRectStroke({std::round(o.x) - t, std::round(o.y) - t, std::round(o.x + size_.x * sc) + t, std::round(o.y + size_.y * sc) + t},
-                                 env.selected ? th.circuit.selected : th.circuit.hover, t);
-    }
-  }
-  void liveRects(std::vector<Rect>& out) const override { out.push_back({0.0f, 0.0f, size_.x, size_.y}); }
-
-  // ---- interaction ----
-  int32_t hitTest(Vec2 local, float /*pxPerUnit*/) const noexcept override {
-    if (local.x < 0.0f || local.y < 0.0f || local.x > size_.x || local.y > size_.y) return kNone;
-    if (!open_ || layScale_ == 0.0f) return kFrame;  // closed: the block (a double-click opens it)
-    const ui::Widget* w = tree_.hitTest(toPanel(local));
+protected:
+  bool frameWidget(const ui::Widget& w) const override {
     // The headers' empty strips and the TUNING label are the block's (a double-click there closes it).
-    if (w == nullptr || w == panel_) return kFrame;
     for (const std::string_view n : {"header", "name", "wheel-header", "wheel-side", "chart-box", "circle-side"})
-      if (w->name() == n) return kFrame;
-    return 0;
-  }
-
-  bool onPointer(const FacePointer& e) override {
-    if (!open_ || layScale_ == 0.0f) return false;
-    ui::PointerEvent pe;
-    pe.mods = e.mods;
-    pe.clickCount = e.clicks;
-    // A drag reads the pointer's movement in device px (at most 1:1 with the panel's px): the slider laid out at
-    // kMinScale and drawn smaller moves as it does at its own scale; zoomed in past kMaxScale it follows the pointer.
-    auto dragPos = [&](Vec2 device) {
-      const float f = downK_ >= 1.0f ? 1.0f / downK_ : 1.0f;
-      return Vec2{downPanel_.x + (device.x - downDevice_.x) * f, downPanel_.y + (device.y - downDevice_.y) * f};
-    };
-    switch (e.kind) {
-      case FacePointer::Kind::Down: {
-        pe.type = ui::PointerType::Down;
-        pe.button = e.button;
-        pe.pos = toPanel(e.local);
-        quiet_ = true;
-        tree_.update(hostNow());  // due timers first, the layout current for the hit test
-        quiet_ = false;
-        downPanel_ = pe.pos;
-        downDevice_ = e.device;
-        downK_ = e.pxPerUnit / layScale_;
-        if (!tree_.dispatchPointer(pe)) {
-          // Nothing took it (a right press): the release goes to the tree at once, the press is the host's (its menu).
-          ui::PointerEvent up = pe;
-          up.type = ui::PointerType::Up;
-          (void)tree_.dispatchPointer(up);
-          pressed_ = false;
-          return false;
-        }
-        pressed_ = tree_.captured() != nullptr;
-        return true;
-      }
-      case FacePointer::Kind::Move:
-        pe.type = ui::PointerType::Move;
-        pe.pos = pressed_ ? dragPos(e.device) : toPanel(e.local);
-        (void)tree_.dispatchPointer(pe);
-        return tree_.needsPaint();
-      case FacePointer::Kind::Up:
-        pe.type = ui::PointerType::Up;
-        pe.button = e.button;
-        pe.pos = pressed_ ? dragPos(e.device) : toPanel(e.local);
-        (void)tree_.dispatchPointer(pe);
-        pressed_ = false;
-        return true;
-      case FacePointer::Kind::Leave:
-        pe.type = ui::PointerType::Leave;
-        (void)tree_.dispatchPointer(pe);
-        return tree_.needsPaint();
-      case FacePointer::Kind::Wheel: {
-        // Over the wheel's chart, the chart's (it zooms its cents, Shift scrolls its rows, Ctrl scales them: as in the
-        // popover); elsewhere the canvas's (it pans and zooms).
-        const MosChart* chart = panel_ != nullptr ? panel_->chart() : nullptr;
-        if (chart == nullptr || !chart->rect().contains(toPanel(e.local))) return false;
-        pe.type = ui::PointerType::Wheel;
-        pe.pos = toPanel(e.local);
-        pe.wheel = e.wheel;
-        (void)tree_.dispatchPointer(pe);
-        return true;
-      }
-    }
+      if (w.name() == n) return true;
     return false;
   }
-  bool dragging() const noexcept override { return pressed_ && tree_.captured() != nullptr; }
-  bool onKey(const ui::KeyEvent& e) override {
-    if (!open_ || tree_.focus() == nullptr || e.key == ui::key::kTab) return false;
-    const ui::KeyResult r = tree_.dispatchKey(e);
-    return r == ui::KeyResult::Widget || r == ui::KeyResult::TextSwallowed;
+  bool wheelToTree(Vec2 pos) const override {
+    // Over the wheel's chart, the chart's (it zooms its cents, Shift scrolls its rows, Ctrl scales them: as in the
+    // popover); elsewhere the canvas's (it pans and zooms).
+    const MosChart* chart = tuning_ != nullptr ? tuning_->chart() : nullptr;
+    return chart != nullptr && chart->rect().contains(pos);
   }
-  bool onText(const ui::TextEvent& e) override { return open_ && tree_.dispatchText(e); }
-  bool wantsText() const noexcept override { return open_ && tree_.focus() != nullptr && tree_.focus()->acceptsTextInput(); }
-  void focusLost() override {
-    if (tree_.focus() != nullptr) tree_.setFocus(nullptr);
+  void startClocks() override {
+    if (tuning_ != nullptr) tuning_->startNotes();
   }
-  void cancelDrag() override {
-    if (pressed_) tree_.cancelInteraction();
-    pressed_ = false;
-  }
-  ui::Cursor cursor(int32_t part) const noexcept override {
-    if (!open_ || (part < 0 && !dragging())) return ui::Cursor::Inherit;
-    const ui::Cursor c = tree_.cursor();
-    return c == ui::Cursor::Arrow ? ui::Cursor::Inherit : c;
-  }
-  void describe(int32_t part, std::string& title, std::string& body) const override {
-    if (open_ && part >= 0) {
-      const ui::InfoText t = ui::infoFor(tree_.hovered());
-      title.assign(t.title);
-      body.assign(t.body);
-      if (!title.empty()) return;
-    }
+  void describeBlock(std::string& title, std::string& body) const override {
     title = "Tuning";
     body = open_ ? "The track's tuning on the MOS circle: drag its slider (collapsed \xE2\x80\x93 equalized \xE2\x80\x93 collapsed, through the MOS "
                    "and its sister), step through its modes, type an EDO; Wheel "
@@ -600,209 +465,24 @@ public:
                    "to close it."
                  : "The track's tuning: its notes pass through here to the instrument. Double-click to open its MOS circle.";
   }
-  bool setHoveredPart(int32_t part) noexcept override {
-    bool changed = Face::setHoveredPart(part);
-    if (open_ && part == kNone && !pressed_) {
-      ui::PointerEvent pe;
-      pe.type = ui::PointerType::Leave;
-      (void)tree_.dispatchPointer(pe);
-      changed = changed || tree_.needsPaint();
-    }
-    return changed;
-  }
-
-  // ---- its own clock ----
-  void attach(FaceHost* host) override {
-    host_ = host;
-    if (host_ != nullptr && panel_ != nullptr && layScale_ > 0.0f) panel_->startNotes();
-  }
-  bool update(double now) override {
-    if (!open_ || parked_) return false;
-    // Two repaints asked for and neither painted: off screen (scrolled away, the view hidden). Park until painted.
-    if (awaiting_ >= 2) {
-      parked_ = true;
-      return false;
-    }
-    quiet_ = true;
-    tree_.update(now);
-    quiet_ = false;
-    const bool dirty = tree_.needsPaint();
-    if (dirty) ++awaiting_;
-    return dirty;
-  }
-  double nextWake() const noexcept override {
-    if (!open_ || parked_) return std::numeric_limits<double>::infinity();
-    if (tree_.framesRequested()) return -std::numeric_limits<double>::infinity();
-    return tree_.nextWakeTime();
-  }
-  bool needsPrepare(float pxPerUnit) const noexcept override {
-    if (!open_) return false;
-    if (clampScale(pxPerUnit) != layScale_) return true;
-    const ui::PaintResources* hr = hostResources();  // a theme reload, another text system: fonts again
-    return hr != nullptr && (from_.text != hr->text || from_.theme != hr->theme || from_.tiles != hr->tiles);
-  }
-  bool prepare(float pxPerUnit) override { return open_ && layoutAt(pxPerUnit); }
-
-private:
-  // ui::TreeHost
-  ui::Widget* hostWidget() const noexcept override { return host_ != nullptr ? host_->hostWidget() : nullptr; }
-  ui::IRect toHost(const ui::IRect& r) const noexcept override {
-    const float k = layScale_ > 0.0f ? lastScale_ / layScale_ : 1.0f;
-    const float x0 = std::round(lastOrigin_.x + static_cast<float>(r.x) * k), y0 = std::round(lastOrigin_.y + static_cast<float>(r.y) * k);
-    const float x1 = std::round(lastOrigin_.x + static_cast<float>(r.right()) * k), y1 = std::round(lastOrigin_.y + static_cast<float>(r.bottom()) * k);
-    return {static_cast<int32_t>(x0), static_cast<int32_t>(y0), static_cast<int32_t>(x1 - x0), static_cast<int32_t>(y1 - y0)};
-  }
-  void treeNeedsUpdate() noexcept override {
-    if (!quiet_ && !parked_ && host_ != nullptr) host_->faceNeedsUpdate(*this);
-  }
-
-  static float clampScale(float s) noexcept { return std::clamp(s, kMinScale, kMaxScale); }
-  Vec2 toPanel(Vec2 local) const noexcept { return {local.x * layScale_, local.y * layScale_}; }
-  const ui::PaintResources* hostResources() const noexcept {
-    const ui::Widget* w = hostWidget();
-    return w != nullptr && w->tree() != nullptr ? w->tree()->resources() : nullptr;
-  }
-  double hostNow() const noexcept {
-    const ui::Widget* w = hostWidget();
-    return w != nullptr && w->tree() != nullptr ? w->tree()->now() : 0.0;
-  }
-
-  // Lays the tree out at scale `s` (the theme's fonts resolved at it). False when nothing changed.
-  bool layoutAt(float s) {
-    s = clampScale(s);
-    const ui::PaintResources* hr = hostResources();
-    const bool sameRes = hr == nullptr || (from_.text == hr->text && from_.theme == hr->theme && from_.tiles == hr->tiles);
-    if (s == layScale_ && sameRes) return false;
-    if (hr != nullptr) from_ = *hr;
-    res_ = hr != nullptr ? *hr : ui::PaintResources{};
-    res_.uiFonts = nullptr;
-    ui::UiScale us;
-    us.factor = s;  // not UiScale's window range: a canvas zooms past it (fonts stay within the text system's sizes)
-    if (res_.text != nullptr && res_.theme != nullptr) {
-      // Faces 0 and 1 are the UI's regular and semibold faces (pq/ui/scene_textures.h loads them first, in that order).
-      if (auto f = ui::resolveThemeFonts(*res_.text, 0, 1, *res_.theme, us)) {
-        fonts_ = *f;
-        res_.uiFonts = &fonts_;
-      } else {
-        res_.text = nullptr;  // no glyphs rather than a font that does not exist
-      }
-    }
-    tree_.setResources(&res_);
-    if (ui::Widget* w = hostWidget(); w != nullptr && w->tree() != nullptr) tree_.setClipboard(&w->tree()->clipboard());
-    quiet_ = true;
-    tree_.setViewport(static_cast<uint32_t>(std::ceil(size_.x * s)), static_cast<uint32_t>(std::ceil(size_.y * s)), us);
-    tree_.layoutNow();
-    quiet_ = false;
-    const bool first = layScale_ == 0.0f;
-    layScale_ = s;
-    recValid_ = false;
-    if (first && host_ != nullptr && panel_ != nullptr) panel_->startNotes();
-    return true;
-  }
-
-  void record() {
-    rec_.reset(tree_.width(), tree_.height());
-    quiet_ = true;
-    tree_.paint(rec_, res_, hostNow());
-    quiet_ = false;
-    recValid_ = true;
-    recTiles_ = false;
-    for (const ui::DrawCmd& c : rec_.commands()) recTiles_ = recTiles_ || c.texture >= ui::kFirstTileTexture;
-    recEvictions_ = res_.text != nullptr && res_.text->atlas() ? res_.text->atlas()->evictions() : 0;
-  }
-
-  void paintOpen(ui::FacePainter& p, const FaceEnv& env) {
-    const float sc = p.transform().scale;
-    if (layScale_ == 0.0f) (void)layoutAt(sc);  // the first paint lays out at once (later scales: prepare, settled)
-    lastOrigin_ = p.transform().origin;
-    lastScale_ = sc;
-    if (layScale_ == 0.0f) return;
-    const ui::Atlas* glyphs = res_.text != nullptr && res_.text->atlas() ? res_.text->atlas().get() : nullptr;
-    // Re-record only when the panel changed (or what the recording samples may have moved: an evicted glyph page).
-    if (!recValid_ || tree_.needsPaint() || tree_.framesRequested() || recTiles_ || (glyphs != nullptr && glyphs->evictions() != recEvictions_)) {
-      quiet_ = true;
-      tree_.layoutNow();
-      quiet_ = false;
-      record();
-    }
-    ui::DrawList& dl = p.drawList();
-    dl.appendTransformed(rec_, lastOrigin_, sc / layScale_);
-    for (const ui::DrawCmd& c : rec_.commands()) {  // the pages the recording samples stay resident this frame
-      if (ui::isAtlasPageTexture(c.texture) && res_.text != nullptr && res_.text->atlas()) res_.text->atlas()->touch(c.texture - 1);
-      else if (c.texture >= ui::kFirstTileTexture && res_.tiles != nullptr) res_.tiles->touch(c.texture - ui::kFirstTileTexture);
-    }
-    // The plate's edge over the recording (its corners: the canvas's background shows through).
-    const ui::Theme& th = *env.theme;
-    outline(p, th.face.frame, 1.0f);
-  }
-
-  // A rounded rect's outline (the painter fills rounded rects only).
-  void outline(ui::FacePainter& p, Rgba col, float t) const {
-    const float W = size_.x, H = size_.y, r = kCorner, h = t * 0.5f;
-    constexpr float kPi = 3.14159265f;
-    p.line({r, h}, {W - r, h}, t, col);
-    p.line({r, H - h}, {W - r, H - h}, t, col);
-    p.line({h, r}, {h, H - r}, t, col);
-    p.line({W - h, r}, {W - h, H - r}, t, col);
-    p.arc({r, r}, r - h, kPi, 1.5f * kPi, t, col);
-    p.arc({W - r, r}, r - h, -0.5f * kPi, 0.0f, t, col);
-    p.arc({W - r, H - r}, r - h, 0.0f, 0.5f * kPi, t, col);
-    p.arc({r, H - r}, r - h, 0.5f * kPi, kPi, t, col);
-  }
-
   // The closed plate: the track's colour on its cap, T-U-N-I-N-G down it, the tuning's short label under them.
-  void paintClosed(ui::FacePainter& p, const ui::Theme& th) {
-    const float W = size_.x, H = size_.y;
-    p.roundedRect({0.0f, 0.0f, W, H}, kCorner, th.face.body);
-    const Vec2 sheen[2] = {{1.5f, 1.0f}, {W - 1.5f, 1.0f}};
-    p.fillUnder(sheen, H * 0.5f, ui::rgba(255, 255, 255, 14), ui::rgba(255, 255, 255, 0));
-    outline(p, th.face.frame, 1.0f);
-    const doc::Project& pr = *ctx_.doc();
-    const doc::Track* t = doc::findTrackPtr(pr, track_);
-    if (t != nullptr) p.roundedRect({3.0f, 3.0f, W - 3.0f, 5.5f}, 1.2f, ui::hex(t->colour.rgb));
-    // The letters: the UI's semibold face, stacked and spaced, a faint glow behind the column.
+  void paintClosed(ui::FacePainter& p, const ui::Theme& th) override {
+    const float W = size_.x;
+    const float ly = paintPlate(p, th, "TUNING");
+    // Under them (clear of the notes plug on the bottom edge) its tuning's shortest label when it fits ("12", "31").
     const ui::PaintResources* res = hostResources();
     ui::FacePainter q = p.at(p.transform());
     q.setText(res != nullptr ? res->text : nullptr, 1);
-    constexpr std::string_view kWord = "TUNING";
-    constexpr float kTop = 12.0f, kPitch = 8.0f, kPx = 6.5f;
-    q.beginGlow();
-    q.glow({W * 0.5f, kTop + kPitch * 2.5f}, 16.0f, ui::mulAlpha(th.face.glow, 0.35f));
-    q.endGlow();
-    for (size_t i = 0; i < kWord.size(); ++i) q.text({W * 0.5f, kTop + kPitch * static_cast<float>(i)}, kWord.substr(i, 1), kPx, th.face.value);
-    // Under them (clear of the notes plug on the bottom edge) its tuning's shortest label when it fits ("12", "31").
-    const float ly = kTop + kPitch * static_cast<float>(kWord.size()) + 3.0f;
-    p.line({4.0f, ly - 5.0f}, {W - 4.0f, ly - 5.0f}, 0.8f, ui::mulAlpha(th.face.ink, 0.45f));
-    if (t != nullptr)
+    const doc::Project& pr = *ctx_.doc();
+    if (doc::findTrackPtr(pr, track_) != nullptr)
       if (const doc::TuningDef* d = targetTuning(pr, TuningTarget::forTrack(track_))) {
-        const std::string s = compactTuningLabel(*d);
-        if (s.size() <= 3) q.text({W * 0.5f, ly + 1.5f}, s, 5.5f, th.face.ink);
+        const std::string str = compactTuningLabel(*d);
+        if (str.size() <= 3) q.text({W * 0.5f, ly + 1.5f}, str, 5.5f, th.face.ink);
       }
   }
 
-  ViewContext& ctx_;
-  doc::TrackId track_;
-  bool open_ = false;
-  Vec2 size_{0.0f, 0.0f};
-  FaceHost* host_ = nullptr;
-  ui::UiTree tree_;
-  TuningPanel* panel_ = nullptr;
-  ui::PaintResources res_{};   // what the tree paints with (the host's, fonts at layScale_)
-  ui::PaintResources from_{};  // the host's resources it was built from
-  ui::ThemeFonts fonts_{};
-  float layScale_ = 0.0f;               // the tree's scale (0: never laid out)
-  Vec2 lastOrigin_{0.0f, 0.0f};         // where the last paint put the block (host device px)
-  float lastScale_ = 1.0f;              // ... at this many host device px per world unit
-  ui::DrawList rec_;                    // the tree's last paint, in panel px
-  bool recValid_ = false;
-  bool recTiles_ = false;
-  uint64_t recEvictions_ = 0;
-  bool quiet_ = false;                  // inside our own update / paint: the tree's notifications are ours
-  bool pressed_ = false;                // a press went to the tree and it holds the pointer
-  Vec2 downPanel_{0.0f, 0.0f}, downDevice_{0.0f, 0.0f};
-  float downK_ = 1.0f;
-  uint32_t awaiting_ = 0;               // repaints asked for (update) since the last paint
-  bool parked_ = false;                 // off screen: no updates, no frames, until painted again
+private:
+  TuningPanel* tuning_ = nullptr;
 };
 
 }  // namespace

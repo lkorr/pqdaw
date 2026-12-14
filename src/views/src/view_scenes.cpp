@@ -57,6 +57,7 @@
 #include "pq/views/plugin_editors.h"
 #include "pq/views/prefs/audio_prefs.h"
 #include "pq/views/project_patch/project_patch_view.h"
+#include "common/groove_circle.h"
 #include "project_patch/internal.h"
 #include "pq/views/tunings/tunings_panel.h"
 #include "pq/document/audio_clip.h"
@@ -2793,6 +2794,63 @@ Status setupProjectPatchTuningAt(Shell& shell, bool wheel, const char* scene) {
   shell.tree().layoutNow();
   return Ok{};
 }
+// GL.2: Keys's groove block beside its tuning block — closed (both plates, close up), opened on one layer (3L 5s over a
+// bar at 2:1), on two (that bar layer outside, swung 8ths inside, the bar layer edited), and mid-play (the transport at
+// beat 3 + an 8th of bar 2: the hands and the passed onsets glowing).
+enum class GrooveScene : uint8_t { Closed, One, Two, Playing };
+Status setupProjectPatchGrooveAt(Shell& shell, GrooveScene kind, const char* scene) {
+  const std::string name(scene);
+  if (Status s = setupProjectPatch(shell, true); !s) return s;
+  ViewContext& ctx = shell.context();
+  project_patch::ProjectPatchView* v = findProjectPatch(shell);
+  const doc::Track* keys = namedTrack(*ctx.doc(), "Keys");
+  if (keys == nullptr) return Error{ErrorCode::NotFound, name + ": no Keys track", {}};
+  doc::GrooveRegion r;
+  r.range = {0, 8 * kTicksPerWhole};
+  r.target = keys->id;
+  r.groove.bar = doc::grooveSetMos(doc::grooveDivide(kTicksPerWhole, 8), 3, 5);  // (2:1)
+  if (kind != GrooveScene::One) r.groove.beat = doc::grooveSwing(doc::grooveDivide(kPpq, 2), 1.0 / 3.0);
+  if (!runEdit(ctx.store(), doc::ops::addGrooveRegion(*ctx.doc(), r))) return Error{ErrorCode::Unknown, name + ": the section", {}};
+  if (kind != GrooveScene::Closed) v->setGrooveOpen(keys->id, true);
+  if (kind == GrooveScene::Playing) ctx.transport().play(kTicksPerWhole + 2 * kPpq + kPpq / 2);
+  shell.tree().layoutNow();
+  const project_patch::ProjectPatch& pp = v->patch();
+  const uint32_t b = pp.bandOf(keys->id);
+  if (b == project_patch::kNone || pp.bands[b].groove == project_patch::kNone)
+    return Error{ErrorCode::NotFound, name + ": Keys has no groove block", {}};
+  const project_patch::Node& gn = pp.nodes[pp.bands[b].groove];
+  const ui::IRect cr = v->canvas().rect();
+  const float us = shell.tree().scale();
+  circuit::CircuitCanvas::View view;
+  if (kind == GrooveScene::Closed) {
+    view.zoom = 3.0;
+    view.x = gn.x - 12.0;
+    view.y = gn.y - 16.0;
+  } else {
+    view.zoom = std::min({1.4, static_cast<double>(cr.h) / (static_cast<double>(us) * (gn.h + 80.0)),
+                          static_cast<double>(cr.w) / (static_cast<double>(us) * (gn.w + 260.0))});
+    view.x = gn.x - 24.0;
+    view.y = gn.y - 24.0;
+  }
+  v->canvas().setView(view);
+  shell.tree().layoutNow();
+  if (kind == GrooveScene::Closed) return Ok{};
+  const uint32_t sn = pp.bands[b].groove < v->scene().sceneNode.size() ? v->scene().sceneNode[pp.bands[b].groove] : project_patch::kNone;
+  Face* f = sn != project_patch::kNone ? v->canvas().panelOn(sn) : nullptr;
+  if (f == nullptr) return Error{ErrorCode::NotFound, name + ": no groove face", {}};
+  (void)f->prepare(v->canvas().deviceScale());  // laid out now (the canvas would at its first settled frame)
+  groove::GrooveCircle* c = project_patch::grooveFaceCircle(*f);
+  if (c == nullptr) return Error{ErrorCode::NotFound, name + ": the face has no circle", {}};
+  if (kind != GrooveScene::One)  // the bar layer edited (the outer ring bright)
+    if (auto* t = dynamic_cast<ui::Toggle*>(project_patch::grooveFaceWidget(*f, "layer-bar"))) t->onToggle(true);
+  if (kind == GrooveScene::Playing) c->samplePlayhead();
+  shell.tree().layoutNow();
+  return Ok{};
+}
+Status setupProjectPatchGrooveClosed(Shell& shell) { return setupProjectPatchGrooveAt(shell, GrooveScene::Closed, "project-patch-groove-closed"); }
+Status setupProjectPatchGrooveOne(Shell& shell) { return setupProjectPatchGrooveAt(shell, GrooveScene::One, "project-patch-groove-one"); }
+Status setupProjectPatchGrooveTwo(Shell& shell) { return setupProjectPatchGrooveAt(shell, GrooveScene::Two, "project-patch-groove-two"); }
+Status setupProjectPatchGroovePlaying(Shell& shell) { return setupProjectPatchGrooveAt(shell, GrooveScene::Playing, "project-patch-groove-playing"); }
 Status setupProjectPatchTuning(Shell& shell) { return setupProjectPatchTuningAt(shell, false, "project-patch-tuning"); }
 Status setupProjectPatchTuningWheel(Shell& shell) { return setupProjectPatchTuningAt(shell, true, "project-patch-tuning-wheel"); }
 // AP.9: a MIDI band's Arpeggiator drawn as its panel (the Device view's, project_patch.h Node::typePanel) between the
@@ -5050,6 +5108,10 @@ constexpr SceneEntry kScenes[] = {
     {"project-mixer", 1280, 800, setupProjectMixer},  // TX.mixer-look
     {"project-patch-tuning", 1280, 800, setupProjectPatchTuning},  // BR.tuning-block
     {"project-patch-tuning-wheel", 1280, 800, setupProjectPatchTuningWheel},  // BR.tuning-outside
+    {"project-patch-groove-closed", 1280, 800, setupProjectPatchGrooveClosed},  // GL.2
+    {"project-patch-groove-one", 1280, 800, setupProjectPatchGrooveOne},
+    {"project-patch-groove-two", 1280, 800, setupProjectPatchGrooveTwo},
+    {"project-patch-groove-playing", 1280, 800, setupProjectPatchGroovePlaying},
     {"project-patch-arp", 1280, 800, setupProjectPatchArp},  // AP.9
     {"project-patch-zoom", 1280, 800, setupProjectPatchZoom},     // T5.x-circuit-chain
     {"project-circuit-device", 1280, 800, setupProjectCircuitDevice},  // T5.x-one-circuit

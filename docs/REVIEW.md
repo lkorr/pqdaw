@@ -4015,3 +4015,19 @@ Per display (how it was drawn → what was wrong → what changed):
 - **To hear / try**: a 3L 5s bar layer over 1 bar with a swung beat layer on a drum track: kick and snare keep the
   bar's shape, hats add the swing on top; set Kick to Both and its off-beat kicks move with the hats.
 - **Not checked**: by ear, or in the live app — tests only.
+
+## GL.2 · groove circle in the circuit (2026-12-13)
+- **Where**: every MIDI and audio band now has a GROOVE plate in the gutter left of its TUNING plate (same size, same
+  look, G-R-O-O-V-E, the step count under it). Double-click (or its menu) opens it leftward; its right edge stays.
+- **Open** (goldens `project-patch-groove-one`, `-two`, `-playing`; `-closed` for the plates): header GROOVE + Bar | Beat;
+  the groove circle in the MOS circle's look — title "3L 5s 2:1 over 1 bar", ◀ mode ▶, the word (LsLssLss), "1 / 8";
+  onsets where they PLAY, faint rim ticks where they are written, L / s coloured slices, a faint polygon; two layers =
+  two rings (bar outside); under it the same controls as the arrangement's groove header (one groove: edits show in
+  both). No section yet: "Create Groove over the Song" (or "… over the Loop" while the loop is on).
+- **Modes**: ◀ ▶ or dragging round the ring steps through the MOS's modes brightest → darkest (a generator step each).
+  The stored rotation now MEANS the mode (M1 = brightest; the header's R0 chip is now M1…), so existing 3L 5s grooves
+  start on LsLssLss instead of LssLssLs (re-recorded: `pianoroll-groove`, `drumseq-panel-playing`, `arrangement-groove`).
+- **Playing**: a hand per ring sweeps clockwise from 12 o'clock, passed onsets glow; stopped, a dim hand where play resumes.
+- **Moved goldens** (the new plates in every circuit picture's left gutter): project-patch-overview, -group, -group-panel,
+  -nested, -tuning, -tuning-wheel, -arp, project-meta-faces, project-circuit-device, project-cables-far, ortho-*.
+- **Not checked**: live, by ear.

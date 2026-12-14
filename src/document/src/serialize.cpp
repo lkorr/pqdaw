@@ -1789,6 +1789,10 @@ private:
           w_.key("tuningWheel");
           w_.boolean(true);
         }
+        if (n.grooveOpen) {  // GL.2: a band's groove block opened to its circle
+          w_.key("grooveOpen");
+          w_.boolean(true);
+        }
         if (n.placeIn != 0) {  // BR.H: dx / dy are the block's place in this group
           w_.key("in");
           w_.integer(n.placeIn);
@@ -4419,7 +4423,7 @@ private:
         for (size_t i = 0; r_.nextElement(list); ++i) {
           const PathSeg el(&list, i);
           static constexpr std::string_view N[] = {"id", "dx", "dy", "scale", "pinIn", "pinOut", "mixerX", "mixerY", "laneH", "folded", "tuningOpen",
-                                                   "tuningWheel", "in", "slot"};
+                                                   "tuningWheel", "in", "slot", "grooveOpen"};
           RawNudge e{0, {}, r_.pos()};
           bool mixerSeen[2] = {false, false};
           Members em(r_, el, N);
@@ -4454,6 +4458,7 @@ private:
             if (q == 10) e.nudge.tuningOpen = r_.readBool(f);  // BR.tuning-block (optional)
             if (q == 11) e.nudge.tuningWheel = r_.readBool(f);  // BR.tuning-outside (optional)
             if (q == 12) e.nudge.placeIn = ref(f);  // BR.H (optional)
+            if (q == 14) e.nudge.grooveOpen = r_.readBool(f);  // GL.2 (optional)
             if (q == 13) {  // BR.H (optional): [pinTop, w, h]
               float slot[3] = {0.0f, 0.0f, 0.0f};
               size_t count = 0;

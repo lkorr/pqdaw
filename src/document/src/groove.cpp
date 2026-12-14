@@ -1,6 +1,7 @@
 #include "pq/document/groove.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -13,9 +14,9 @@ namespace {
 
 float unitBipolar(float v) noexcept { return std::isnan(v) ? 0.0f : std::clamp(v, -1.0f, 1.0f); }
 
-// Whether step j (0 … n − 1) of the MOS word is a large step.
-bool isLarge(const GrooveMos& m, int32_t n, int32_t j) noexcept {
-  return euclidOnset(static_cast<int64_t>(j) + m.rotation, m.nL, n);
+// Whether step j (0 … n − 1) of the MOS word is a large step (GL.2: `off` = grooveModeOffset of its mode).
+bool isLarge(const GrooveMos& m, int32_t n, int32_t j, int32_t off) noexcept {
+  return euclidOnset(static_cast<int64_t>(j) + off, m.nL, n);
 }
 
 // divide → MOS → swing (no offsets, not yet forced monotone) of a NORMAL groove into out[k].dst.
@@ -31,9 +32,10 @@ void generate(const Groove& g, std::vector<GrooveNode>& out) {
     const double L = 1.0 + h, S = 1.0 - h;
     const double total = static_cast<double>(g.mos.nL) * L + static_cast<double>(g.mos.nS) * S;
     if (total > 0.0) {
+      const int32_t off = grooveModeOffset(g.mos, g.mos.rotation);
       double acc = 0.0;
       for (int32_t k = 1; k < n; ++k) {
-        acc += isLarge(g.mos, n, k - 1) ? L : S;
+        acc += isLarge(g.mos, n, k - 1, off) ? L : S;
         out[static_cast<std::size_t>(k - 1)].dst = static_cast<Ticks>(std::llround(static_cast<double>(g.period) * acc / total));
       }
     }
@@ -75,6 +77,38 @@ void derive(const Groove& g, bool withOffsets, std::vector<GrooveNode>& out) {  
 
 }  // namespace
 
+int32_t grooveModeCount(GrooveMos m) noexcept {
+  if (m.nL < 1 || m.nS < 1) return 1;
+  const int32_t n = m.nL + m.nS;
+  return n / std::gcd(m.nL, n);
+}
+
+int32_t grooveModeOffset(GrooveMos m, int32_t mode) noexcept {
+  if (m.nL < 1 || m.nS < 1) return 0;
+  const int32_t n = std::min(m.nL + m.nS, kMaxGrooveDivisions), count = grooveModeCount(m);
+  // Brightness of the rotation by r steps: the sum over its prefixes of their L counts (a brighter mode has its L steps
+  // earlier; the modes of a MOS are totally ordered by it). Sorted brightest first; ties (none for distinct rotations of
+  // a MOS) by r.
+  std::array<std::pair<int32_t, int32_t>, kMaxGrooveDivisions> order{};
+  for (int32_t r = 0; r < count; ++r) {
+    int32_t ls = 0, score = 0;
+    for (int32_t j = 0; j < n; ++j) score += ls += euclidOnset(static_cast<int64_t>(j) + r, m.nL, n) ? 1 : 0;
+    order[static_cast<std::size_t>(r)] = {-score, r};
+  }
+  std::sort(order.begin(), order.begin() + count);
+  return order[static_cast<std::size_t>(((mode % count) + count) % count)].second;
+}
+
+std::string grooveWord(const Groove& in) {
+  const Groove g = normalizeGroove(in);
+  if (!g.mos.on()) return {};
+  const bool swap = g.hardness < 0.0f;  // left of centre the stored L steps are the short ones
+  std::string w;
+  const int32_t off = grooveModeOffset(g.mos, g.mos.rotation);
+  for (int32_t j = 0; j < g.divisions; ++j) w += isLarge(g.mos, g.divisions, j, off) != swap ? 'L' : 's';
+  return w;
+}
+
 Groove normalizeGroove(Groove g) {
   g.period = std::clamp<Ticks>(g.period, 0, kMaxGroovePeriod);
   g.amount = std::isnan(g.amount) ? 1.0f : std::clamp(g.amount, 0.0f, 1.0f);
@@ -90,7 +124,7 @@ Groove normalizeGroove(Groove g) {
       std::clamp<Ticks>(g.divisions, 1, std::min<Ticks>(g.period, kMaxGrooveDivisions)));
   const int32_t n = g.divisions;
   if (g.mos.nL < 1 || g.mos.nS < 1 || g.mos.nL + g.mos.nS != n) g.mos = {};
-  else g.mos.rotation = ((g.mos.rotation % n) + n) % n;
+  else g.mos.rotation = ((g.mos.rotation % grooveModeCount(g.mos)) + grooveModeCount(g.mos)) % grooveModeCount(g.mos);
   g.hardness = g.mos.on() ? unitBipolar(g.hardness) : 0.0f;
   g.swing = unitBipolar(g.swing);
   if (g.offsets.size() != static_cast<std::size_t>(n - 1) ||
@@ -147,7 +181,8 @@ GrooveFigure grooveFigure(const Groove& in, Ticks bar) {
   if (g.mos.on() && g.hardness != 0.0f) {
     // the MOS word; left of centre (h < 0) its "L" steps are the short ones
     const bool lIsLong = g.hardness > 0.0f;
-    for (int32_t k = 0; k < f.n; ++k) f.cls[static_cast<std::size_t>(k)] = isLarge(g.mos, f.n, k) == lIsLong ? 0 : 1;
+    const int32_t off = grooveModeOffset(g.mos, g.mos.rotation);
+    for (int32_t k = 0; k < f.n; ++k) f.cls[static_cast<std::size_t>(k)] = isLarge(g.mos, f.n, k, off) == lIsLong ? 0 : 1;
   } else if (g.swing != 0.0f) {
     // pairs: swing > 0 makes each pair's first step the long one (1L 1s per pair), swing < 0 its second; an odd
     // last step has no partner and keeps its length: class 0

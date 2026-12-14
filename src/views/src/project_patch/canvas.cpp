@@ -1841,6 +1841,12 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
           v.setTuningOpen(t, !v.tuningOpen(t));
           return true;
         }
+        // GL.2: a double-click on a groove block (closed: anywhere; opened: its header strip) opens or closes it.
+        if (node != kNone && pp.nodes[node].kind == NodeKind::Groove && pp.nodes[node].band < pp.bands.size()) {
+          const doc::TrackId t = pp.bands[pp.nodes[node].band].track;
+          v.setGrooveOpen(t, !v.grooveOpen(t));
+          return true;
+        }
         // PB.4: a double-click on a plugin block opens its editor (as its face's "Open editor").
         if (node != kNone && pp.nodes[node].kind == NodeKind::Device && pp.nodes[node].pluginFace) {
           openPluginEditor(v.context(), pp.nodes[node].device);

@@ -509,14 +509,15 @@ TEST_CASE("GM.2 groove lane: the MOS list moves the nodes; hardness (snaps, Shif
   CHECK(r.groove().offsets == off);
   CHECK(doc::grooveNodes(r.groove())[1].dst == 4 * W / 14 + off[1]);
   CHECK(r.history() == ++h);
-  // Rotation: the word starts one step later (s first); the offsets stay.
+  // Rotation (GL.2: the mode): M2, one generator step darker (LsLssLss → LssLsLss); the offsets stay.
   const float perStep = static_cast<float>(rot->spec().dragPixels / (rot->spec().max - rot->spec().min));
   const Vec2 rc = mid(rot->rect());
   r.d.drag(rc, {rc.x, rc.y - 1.2f * perStep}, 6);
   r.d.step();
   CHECK(r.groove().mos.rotation == 1);
   CHECK(r.groove().offsets == off);
-  CHECK(doc::grooveNodes(r.groove())[0].dst == W / 14);
+  CHECK(doc::grooveWord(r.groove()) == "LssLsLss");
+  CHECK(doc::grooveNodes(r.groove())[2].dst == 5 * W / 14 + off[2]);  // L s s: 3 + 1 + 1 (the hand offset on top)
   CHECK(r.history() == ++h);
   // Reset: the hand offsets go, the MOS, hardness and rotation stay. One undo step; undo brings them back.
   r.d.click(mid(reset->rect()));
