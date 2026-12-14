@@ -2725,3 +2725,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: -Affected -Slow 88/88 (wavetable swap-step timing flake passes on rerun); ship pq_bench_dsp links; sparse and steady paths bit-equal to the reference.
 - Perf / CPU-efficiency check (ship, --paced, samples loaded, RMS unchanged): ticket drums @256 1.47 → 1.19–1.22 %, @1024 1.20 → 0.93–0.96 %; 16-pad pattern 8292 → ~7400 ns/block.
 - Notes/blockers: ≤ 1 % at 256 not reached; the rest is each pad's mix/gain/gate code over all 8 lanes — needs a scheduler change (per-pad code only for the voices that play it). Control-rate moving pitch skipped (Q?-DQ.1c-a). Whole run: from 3.1–3.5 % to ~1 %.
+
+## 2026-12-14 · BR.AG · task/BR.AG-cone-edges (merged)
+- Did: `joinEdges` borrows edge ops only within the chain's own cone; codegen refuses a chain crossing a cone/sleep segment (stays interpreted); `planVoiceCones` matches conditions by {node, kernel}; emitSteady 32-byte entry guard; Sampler block-constant per-frame rate takes the fixed-ratio + sparse path (Amount-0 skip).
+- Verified: reproduced (env on any pad: JIT cones 0.83 off interp); new drum + graph tests fail without the fix; -Affected -Slow 87/88 (PX.3 wall-time under load, 77/77 alone); ship pq_bench_dsp links.
+- Perf / CPU-efficiency check: release "1 sampler pitch env 0" 4408–4537 → 3985–4043 ns/block; checks compile-time only.
+- Notes/blockers: not checked live with the ticket project; Q?-DQ.1a-b control-rate moving pitch still open.

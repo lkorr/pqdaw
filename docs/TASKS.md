@@ -1252,7 +1252,7 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [x] **DQ.1c Sampler read: the pitch input DS.1 added keeps every Sampler on the per-frame modulated read path (28 % + 5 % pitch maths of the drum project) — block-constant pitch takes the fixed-ratio path; control-rate ratio when moving (Q?-DQ.1a-b); then the pads code; target ≤ 1 % control bar** (plan BR13 §DQ.1; w2) *(merged ae2fcca1; 0.93–0.96 % @1024, 1.2 % @256; rest needs per-pad voice scheduling, not started)*
 
 ## BR14 · Groove polish + bug batch 2026-12-14: grooves like tunings, nested layers, drum JIT bug, editor gaps (user 2026-12-14; plan docs/plans/BR14.md; D1–D3 answered)
-- [ ] **BR.AG JIT fuses ops across voice cones (`joinEdges`): Pitch Envelope on one pad breaks other pads; cone-condition assert, steady-load bound, Amount-0 skip** (plan BR14 §BR.AG; w1, first)
+- [x] **BR.AG JIT fuses ops across voice cones (`joinEdges`): Pitch Envelope on one pad breaks other pads; cone-condition assert, steady-load bound, Amount-0 skip** (plan BR14 §BR.AG; w1, first) *(merged; reproduced + fixed; not checked live)*
 - [ ] **BR.AH Warped waveforms keep their size during a tempo drag (stale render drawn through its own tempo map)** (plan BR14 §BR.AH; w1)
 - [ ] **BR.AI Automation draw: curve-fitting thinning (~1 px), grid on = steps, Shift = freehand** (plan BR14 §BR.AI; w1)
 - [ ] **BR.AJ Middle-button pan everywhere: one `panBegin/panBy` mechanism; piano roll; circuit lanes pan their time** (plan BR14 §BR.AJ; w1)
