@@ -1145,7 +1145,7 @@ void ClipBoxPanel::paint(PaintContext& ctx) {
   int32_t y = title.bottom() + ctx.scale.px(4) + lh;
   for (size_t i = 0; i < childCount(); ++i) {
     const Widget& w = child(i);
-    if (w.visible() && w.height().kind == SizeKind::Fixed && &w != loop_ && &w != tuning_) y = std::max(y, w.rect().bottom() + ctx.scale.px(2));
+    if (w.visible() && w.height().kind == SizeKind::Fixed && &w != loop_ && &w != tuning_ && &w != ops_) y = std::max(y, w.rect().bottom() + ctx.scale.px(2));
   }
   auto line = [&](std::string_view key, std::string_view value) {
     const IRect row{r.x, y, r.w, lh};

@@ -4088,4 +4088,12 @@ Per display (how it was drawn → what was wrong → what changed):
   report); the scenes now give tracks their own named grooves, `arrangement-groove` switches the Master on.
 - **To try**: switch the Master on, draw a groove in the strip on one track: every track moves; then give the drums
   their own groove from the header chip with all drum tracks selected.
+
+## BR.AK · Piano roll Legato / ×2 / ÷2 / Arpeggiate (2026-12-14)
+- **Where**: two rows above the clip box's Loop switch: Legato · ×2 · ÷2, then Arpeggiate with its step menu (Grid,
+  ÷3 … ÷16 per beat). Also in the note right-click menu. Nothing selected = the whole clip (×2 / ÷2 then scale the
+  loop too). Each is one undo step.
+- **Choices**: the button says "Arpeggiate", not "Arp" (the Arp row above is the Arpeggiator device's); Arpeggiate
+  runs Up through each chord (Down exists in the op, not in the UI); an unlooped clip's end is not scaled.
+- **To try**: draw a C-E-G chord a beat long, pick ÷5, press Arpeggiate; then ×2 / ÷2 and Legato.
 - **Not checked**: live.

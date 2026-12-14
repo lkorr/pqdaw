@@ -778,6 +778,15 @@ Menu* NoteAreaWidget::openMenu(Vec2 at) {
     MenuItem dup = MenuItem::item("Duplicate", guarded([](RollState& st) { st.duplicateSelection(); }), keyOf("pianoroll.duplicate"));
     items.push_back(std::move(dup));
     items.push_back(MenuItem::item("Quantize", guarded([](RollState& st) { st.quantizeSelection(); }), keyOf("pianoroll.quantize")));
+    // BR.AK: the clip box's note operations, on the selection.
+    items.push_back(MenuItem::item("Legato", guarded([](RollState& st) { st.legatoSelection(); }), keyOf("pianoroll.legato")));
+    items.push_back(MenuItem::item("Double Time (\xC3\x97" "2)", guarded([](RollState& st) { st.scaleSelectionTime(2, 1); }),
+                                   keyOf("pianoroll.doubleTime")));
+    items.push_back(MenuItem::item("Half Time (\xC3\xB7" "2)", guarded([](RollState& st) { st.scaleSelectionTime(1, 2); }),
+                                   keyOf("pianoroll.halveTime")));
+    MenuItem arp = MenuItem::item("Arpeggiate", guarded([](RollState& st) { st.arpeggiateSelection(); }), keyOf("pianoroll.arpeggiate"));
+    arp.enabled = sel.size() >= 2;
+    items.push_back(std::move(arp));
     items.push_back(MenuItem::item("Delete", guarded([](RollState& st) { st.deleteSelection(); }), keyOf("pianoroll.delete")));
     // T7.16a (M7 review L1): on empty space the proportion tool is offered with a selection too.
     if (!under) {
@@ -1344,6 +1353,69 @@ ClipBoxPanel::ClipBoxPanel(RollState& s) : Widget("clip-box"), s_(s) {
   };
   auto& spacer = add<Widget>();
   spacer.setHeight(Length::flex(1));
+  // BR.AK (Live's clip view buttons): Legato · ×2 · ÷2, then Arpeggiate with its step menu. Each acts on the selected notes,
+  // or the whole clip when none are selected; one undo step each.
+  ops_ = &add<Widget>("note-ops");
+  ops_->setLayout(LayoutKind::Column);
+  ops_->setGap(2);
+  ops_->setPadding({0, 0, 0, 4});
+  ops_->setHeight(Length::fixed(18 + 2 + 18 + 4));
+  auto opsRow = [this](const char* name) -> Widget& {
+    Widget& w = ops_->add<Widget>(name);
+    w.setLayout(LayoutKind::Row);
+    w.setGap(2);
+    w.setHeight(Length::fixed(18));
+    return w;
+  };
+  Widget& timeRow = opsRow("time-ops");
+  auto opButton = [](Widget& row, const char* name, const char* text, float width) -> Button& {
+    Button& b = row.add<Button>(name, text);
+    b.setSize(Length::fixed(width), Length::fixed(18));
+    b.setFocusable(false);
+    return b;
+  };
+  Button& legato = opButton(timeRow, "legato", "Legato", 52);
+  legato.setInfo("Legato", "Each note lasts until the next later note starts (a chord's notes end together); the last "
+                           "notes keep their length. The selected notes, or the whole clip when none are selected. "
+                           "One undo step.");
+  legato.onClick = [this] {
+    s_.legatoSelection();
+    s_.focusNotes();
+  };
+  Button& twice = opButton(timeRow, "double-time", "\xC3\x97" "2", 40);
+  twice.setInfo("Double Time", "Twice as slow: starts (from the earliest one), lengths, drawn curves, bends, vibratos and "
+                               "JI warps \xC3\x97" " 2. The selected notes, or the whole clip with its loop. One undo step.");
+  twice.onClick = [this] {
+    s_.scaleSelectionTime(2, 1);
+    s_.focusNotes();
+  };
+  Button& half = opButton(timeRow, "half-time", "\xC3\xB7" "2", 40);
+  half.setInfo("Half Time", "Twice as fast: starts (from the earliest one), lengths, drawn curves, bends, vibratos and "
+                            "JI warps \xC3\xB7" " 2. The selected notes, or the whole clip with its loop. One undo step.");
+  half.onClick = [this] {
+    s_.scaleSelectionTime(1, 2);
+    s_.focusNotes();
+  };
+  Widget& arpOps = opsRow("arp-ops");
+  Button& arp = opButton(arpOps, "arpeggiate", "Arpeggiate", 66);  // (not "Arp": the Arp row is the device's)
+  arp.setInfo("Arpeggiate", "Each chord (notes that start together) becomes one voice that runs up through its notes, "
+                            "cycling, over the chord's length, one note per step of the menu beside it. The selected "
+                            "notes, or the whole clip. One undo step.");
+  arp.onClick = [this] {
+    s_.arpeggiateSelection();
+    s_.focusNotes();
+  };
+  std::vector<std::string> steps;
+  for (const int32_t d : RollState::kArpDivisions) steps.push_back(d == 0 ? std::string("Grid") : "\xC3\xB7" + std::to_string(d));
+  arpStep_ = &arpOps.add<Dropdown>("arp-step", std::move(steps), 0);
+  arpStep_->setSize(Length::fixed(66), Length::fixed(18));
+  arpStep_->setFocusable(false);
+  arpStep_->setInfo("Arpeggio Step", "How long each note of an arpeggio is: Grid follows the piano roll's grid (and the "
+                                     "track's groove), \xC3\xB7" "N divides each beat (quarter note) into N.");
+  arpStep_->onChange = [this](int32_t i) {
+    s_.setArpDivision(RollState::kArpDivisions[static_cast<size_t>(std::clamp<int32_t>(i, 0, std::size(RollState::kArpDivisions) - 1))]);
+    s_.focusNotes();
+  };
   loop_ = &add<Toggle>("loop", "Loop", ToggleStyle::Accent);
   loop_->setSize(Length::fixed(56), Length::fixed(18));
   loop_->setFocusable(false);
@@ -1374,6 +1446,8 @@ void ClipBoxPanel::refresh() {
     if (!grid_->inGesture()) grid_->setValue(static_cast<double>(s_.overlayEdo()));
   }
   labels_->setIndex(static_cast<int32_t>(s_.rowLabels()));
+  for (size_t i = 0; i < std::size(RollState::kArpDivisions); ++i)
+    if (RollState::kArpDivisions[i] == s_.arpDivision()) arpStep_->setIndex(static_cast<int32_t>(i));
   // (Shown whenever there is a series to snap to, switched on or off: T7.16a, the switch is what decides snapping.)
   const bool ji = s_.hasClip() && (s_.clip()->groups != nullptr || s_.referenceHarmonics().has_value());
   if (jiRow_->visible() != ji) jiRow_->setVisible(ji);

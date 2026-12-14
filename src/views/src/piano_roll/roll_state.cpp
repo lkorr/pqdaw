@@ -1624,6 +1624,38 @@ void RollState::quantizeSelection() {
   if (apply(doc::ops::quantizeNotes(*ctx.doc(), ref_, keys, g), "Quantize") && keys.empty()) select(keep);
 }
 
+void RollState::legatoSelection() {
+  if (!clip_) return;
+  const std::vector<doc::NoteKey> keys = selectionKeys();  // empty: the whole clip
+  const std::vector<uint32_t> keep = sel_;
+  if (apply(doc::ops::legatoNotes(*ctx.doc(), ref_, keys), "Legato") && keys.empty()) select(keep);
+}
+
+void RollState::scaleSelectionTime(int32_t num, int32_t den) {
+  if (!clip_) return;
+  const std::vector<doc::NoteKey> keys = selectionKeys();
+  const std::vector<uint32_t> keep = sel_;
+  if (apply(doc::ops::scaleNotesTime(*ctx.doc(), ref_, keys, num, den), num > den ? "Stretch Notes" : "Compress Notes") &&
+      keys.empty())
+    select(keep);
+}
+
+void RollState::arpeggiateSelection() {
+  if (!clip_) return;
+  const std::vector<doc::NoteKey> keys = selectionKeys();
+  const Grid g = grid();
+  doc::ops::ArpStep step;
+  if (arpDivision_ > 0) {
+    step.ticks = kPpq / arpDivision_;  // exact for every kArpDivisions entry (kPpq = 2^6 · 3^2 · 5 · 7 · 11)
+  } else if (!g.enabled()) {
+    ctx.setStatus("Arpeggiate: the grid is off");
+    return;
+  } else {
+    step.grid = &g;
+  }
+  (void)apply(doc::ops::arpeggiateNotes(*ctx.doc(), ctx.store().ids(), ref_, keys, step), "Arpeggiate");
+}
+
 void RollState::toggleSelectionActive() {
   if (!clip_) return;
   const std::vector<doc::NoteKey> keys = selectionKeys();

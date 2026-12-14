@@ -476,6 +476,34 @@ EditResult quantizeNotes(const Project& p, ClipRef clip, std::span<const NoteKey
 // group is copied with them (fresh id; Edit::jiGroups); a member copied without its anchor stays in its group.
 EditResult duplicateNotes(const Project& p, IdSource& ids, ClipRef clip, std::span<const NoteKey> notes,
                           Ticks offset = 0);
+// BR.AK (Live's Legato / ×2 / ÷2 and an Arpeggiate). Each acts on `notes`, or on every note of the clip when `notes` is
+// empty, and is one undo step.
+// Legato: each note ends where the next LATER start of the set is (the notes of a chord end together); the notes that
+// start last keep their length.
+EditResult legatoNotes(const Project& p, ClipRef clip, std::span<const NoteKey> notes);
+// Time × num / den (1 … kMaxTimeScale each) from the set's earliest start (the whole clip: from the earlier of that and
+// the loop start — the content start when the clip does not loop). Starts and ends are scaled (exact integer rounding,
+// half up; a length stays ≥ 1 tick), and so is everything counted in ticks on the notes: their drawn pitch / pressure /
+// timbre curves, bend lengths, vibrato onset / fades / end (a Beats-rate vibrato's rate by den / num, clamped), and the
+// warps of the JI groups whose anchor is in the set. The whole clip: its loop start and end too. ×2 then ÷2 is exact.
+inline constexpr int32_t kMaxTimeScale = 64;
+EditResult scaleNotesTime(const Project& p, ClipRef clip, std::span<const NoteKey> notes, int32_t num, int32_t den);
+// Arpeggiate: every CHORD of the set (≥ 2 notes with one start) becomes one voice over the chord's span [start, its
+// latest end): slots at the chord's start and then every `step.ticks` (> 0), or — step.ticks == 0 — at the lines of
+// `step.grid` (evaluated at content tick + step.gridOrigin; an Off grid: InvalidArgument) inside the span; each slot
+// plays the chord's notes in pitch order (`order`, cycling) and lasts to the next slot. A chord's notes are reused for
+// their first slot (moved; a JI group's warps whose anchor moves stay where they are in the clip), later slots are
+// copies (curves and JI as duplicateNotes), notes left without a slot are deleted (as deleteNotes). At most
+// kMaxArpNotes notes made. Single notes are left alone.
+enum class ArpOrder : uint8_t { Up, Down };
+struct ArpStep {
+  Ticks ticks = 0;           // > 0: a fixed step (e.g. kPpq / 5); 0: the grid's lines
+  const Grid* grid = nullptr;
+  Ticks gridOrigin = 0;
+};
+inline constexpr size_t kMaxArpNotes = 1u << 16;
+EditResult arpeggiateNotes(const Project& p, IdSource& ids, ClipRef clip, std::span<const NoteKey> notes,
+                           const ArpStep& step, ArpOrder order = ArpOrder::Up);
 
 // SPEC §3.1 explicit identity conversions. Degree and Ratio (reference-anchored) → Cents: the exact same pitch
 // ("freeze"). Ratio/Cents → Degree: the nearest degree of the clip's tuning ("snap"). Degree/Cents → Ratio (T3.19):
