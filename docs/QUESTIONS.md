@@ -5161,3 +5161,19 @@ it ~58 units for up to 13 rows, so the view moved beside them at full height: th
 Phrase / Groups, then L steps / s steps / Seed. Wider (560 → 844), no control removed.
 Options: (a) this; (b) keep 560 wide with a foldable setup row and a short view.
 Choice: (a).
+
+## Q?-GV.1-a · Groove layers: which order "beat layer ∘ bar layer" means
+Context: the plan says played time = beat layer ∘ bar layer. Read as function composition (beat(bar(u))) the bar layer
+would act first and the beat layer would then swing the bar layer's OUTPUT, so a kick following Bar and a hat following
+Both on the same written beat would flam apart, and beat swing would act on moved beats. Read as a pipeline (beat
+first, then bar: Bar(Beat(u))) every written beat line is a fixed point of the beat layer, so Bar-only and Both agree
+on the beats (kick and hats land together, as the plan's "the backbeat keeps the bar shape" wants).
+Options: (a) Bar(Beat(u)): the beat layer on written time, the bar layer on top; (b) Beat(Bar(u)).
+Choice: (a). One place to flip: `doc::grooveComposed` (groove.cpp).
+
+## Q?-GV.1-b · Groove layers: which layer the Drum Sequencer's steps and the track grid come from
+Context: a section now has two layers, each with its own divisions; the Drum Sequencer needs ONE step figure per
+cycle and the roll / arrangement ONE grid per section.
+Options: steps — (a) the bar layer when it shapes the bar (on, ≥ 2 divisions, not straight), else the beat layer;
+(b) always the beat layer. Grid — (a) the layer with the finer step; (b) always the beat layer.
+Choice: (a) / (a) (`doc::grooveFigureLayer`, `views::gridLayer`). The figure's played phases are Both's either way.

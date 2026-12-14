@@ -1405,7 +1405,7 @@ Track makeTrack(TrackId id, TrackKind kind, std::string name);
 // final pass).
 struct GrooveRegion {
   TickRange range;
-  Groove groove;
+  GrooveLayers groove;  // GV.1: the bar layer and the beat layer (pq/document/groove.h "Layers")
   TrackId target;
   bool warpsAutomation = true;
   friend bool operator==(const GrooveRegion&, const GrooveRegion&) = default;

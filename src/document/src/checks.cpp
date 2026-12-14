@@ -86,14 +86,15 @@ Status checkClip(const Project& p, const NoteClip& c) {
   return checkAssignment(p, c.tuning);
 }
 
-// GR.2 (model.h GrooveRegion).
+// GR.2 / GV.1 (model.h GrooveRegion): normalised layers, at least one on; whole section periods (their lcm).
 Status checkGrooveRegion(const GrooveRegion& r) {
-  if (r.groove.period < 2 || !grooveIsNormal(r.groove)) return invalid("a groove region needs a normalised groove");
+  const Ticks period = grooveLayersPeriod(r.groove);
+  if (period < 2 || !grooveLayersIsNormal(r.groove)) return invalid("a groove region needs a normalised groove");
   PQ_DOC_TRY(checkTick(r.range.start, "groove region start"));
   PQ_DOC_TRY(checkTick(r.range.end, "groove region end"));
   if (r.range.start < 0) return invalid("a groove region starts at or after 0");
   const Ticks len = r.range.end - r.range.start;
-  if (len <= 0 || len % r.groove.period != 0) return invalid("a groove region is a whole number of periods");
+  if (len <= 0 || len % period != 0) return invalid("a groove region is a whole number of periods");
   return ok();
 }
 

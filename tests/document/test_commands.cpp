@@ -511,8 +511,8 @@ std::vector<Case> cases() {
                }, M, noCheck});
   c.push_back({"SetGrooveRegions (Sequence + Automation; targets touched)", [](Fixture& f) -> Command {  // GR.2
                  const Groove g = grooveSwing(grooveDivide(pq::kPpq, 2), 1.0 / 3.0);
-                 return SetGrooveRegions{{GrooveRegion{{0, 4 * pq::kPpq}, g, f.kick, true},
-                                          GrooveRegion{{pq::kPpq, 3 * pq::kPpq}, g, f.lead, false}}};
+                 return SetGrooveRegions{{GrooveRegion{{0, 4 * pq::kPpq}, GrooveLayers{Groove{}, g}, f.kick, true},
+                                          GrooveRegion{{pq::kPpq, 3 * pq::kPpq}, GrooveLayers{Groove{}, g}, f.lead, false}}};
                }, Q | A, [](Fixture& f, const ChangeSet& cs) {
                  CHECK(cs.tracks.size() == 2);
                  CHECK(contains(cs.tracks, f.kick));

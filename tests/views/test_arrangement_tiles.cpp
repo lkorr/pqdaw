@@ -634,7 +634,7 @@ void addSwing(ArrangementView& arr, ViewContext& ctx, std::string_view track, Ti
     if (r.track->clips.empty()) continue;
     doc::GrooveRegion g;
     g.range = {0, end};
-    g.groove = swing > 0.0 ? doc::grooveSwing(doc::grooveDivide(kPpq, 2), swing) : doc::grooveDivide(kPpq, 2);
+    g.groove.beat = swing > 0.0 ? doc::grooveSwing(doc::grooveDivide(kPpq, 2), swing) : doc::grooveDivide(kPpq, 2);
     g.target = r.id;
     auto e = doc::ops::addGrooveRegion(*ctx.doc(), g);
     REQUIRE(e.ok());

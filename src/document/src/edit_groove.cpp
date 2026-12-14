@@ -11,9 +11,10 @@ namespace pq::doc::ops {
 using namespace detail;
 
 EditResult addGrooveRegion(const Project& p, GrooveRegion region) {
-  region.groove = normalizeGroove(std::move(region.groove));
-  const Ticks P = region.groove.period;
-  if (P < 2 || region.groove.divisions < 2) return invalid("a groove region needs a groove");
+  region.groove = normalizeGrooveLayers(std::move(region.groove));
+  const Ticks P = grooveLayersPeriod(region.groove);
+  const auto divided = [](const Groove& g) { return g.period >= 2 && g.divisions >= 2; };
+  if (P < 2 || !(divided(region.groove.bar) || divided(region.groove.beat))) return invalid("a groove region needs a groove");
   if (region.range.start < 0) return invalid("a groove region starts at or after 0");
   if (!findTrack(p, region.target)) return notFound("a groove section needs a track");
   // Whole periods from the start: the end to the nearest one, at least one.
@@ -29,7 +30,7 @@ EditResult addGrooveRegion(const Project& p, GrooveRegion region) {
       out.push_back(o);
       continue;
     }
-    const Ticks op = o.groove.period;
+    const Ticks op = grooveLayersPeriod(o.groove);
     // Left: its whole cycles before r.start; right: from its first cycle boundary at or after r.end.
     const Ticks leftEnd = o.range.start + std::max<Ticks>(0, (r.start - o.range.start) / op) * op;
     if (leftEnd > o.range.start) {

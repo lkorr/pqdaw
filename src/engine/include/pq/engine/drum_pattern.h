@@ -39,6 +39,8 @@
 #include <iterator>
 #include <string_view>
 
+#include "pq/core/time_warp.h"
+
 namespace pq::engine {
 
 inline constexpr int32_t kDrumMaxSteps = 64;    // steps of a figure
@@ -277,9 +279,20 @@ constexpr const DrumFeelRow& drumFeel(DrumFeel f) noexcept { return kDrumFeels[s
 // does not add up to the bar's beats plays as Auto). The stage reads it (drum_seq.h), setDrumSeqParam ignores it.
 // Every row is read when a bar is built — a little before the bar starts — so a knob or automation changes the
 // pattern from the next bar on. --------------------------------------------------------------------------------------------
+// GV.1: FollowKick … FollowCrash (one per DrumRole, in role order): which layers of the track's groove that drum's
+// notes follow (pq/core/time_warp.h WarpFollow: Both | Bar | Beat); Kick and Snare default to Bar (the backbeat keeps
+// the bar's shape without the beat-level swing), every other drum to Both. The stage reads them (drum_seq.h).
 enum class DrumSeqParamId : uint16_t {
-  Feel, Density, Ghosts, Open, Subdivide, Fill, Flam, Humanise, Phrase, LaneL, LaneS, Linear, Seed, Groups, Count
+  Feel, Density, Ghosts, Open, Subdivide, Fill, Flam, Humanise, Phrase, LaneL, LaneS, Linear, Seed, Groups,
+  FollowKick, FollowLast = FollowKick + kDrumRoleCount - 1,
+  Count
 };
+constexpr DrumSeqParamId drumFollowParam(DrumRole r) noexcept {
+  return static_cast<DrumSeqParamId>(static_cast<uint16_t>(DrumSeqParamId::FollowKick) + static_cast<uint16_t>(r));
+}
+constexpr WarpFollow drumDefaultFollow(DrumRole r) noexcept {
+  return r == DrumRole::Kick || r == DrumRole::Snare ? WarpFollow::Bar : WarpFollow::Both;
+}
 struct DrumSeqParamInfo {
   DrumSeqParamId id;
   std::string_view name;     // the document's param name (an identifier)
@@ -338,6 +351,28 @@ inline constexpr DrumSeqParamInfo kDrumSeqParamInfo[] = {
      "Auto|2+2|3+3+2|3+2+2|2+2+3|2+3+2|3+2|2+3|3+3|2+2+2|3+3+3|3+3+3+3", true, "",
      "How the beats of the bar are grouped: kicks start groups, snares answer them. Auto: twos (one three first in an "
      "odd bar), threes in 6/8, 9/8 and 12/8. A choice that does not add up to the bar plays as Auto"},
+    {drumFollowParam(DrumRole::Kick), "followKick", "Kick follows", 0, kWarpFollowCount - 1, 1, 1, false, "Both|Bar|Beat", true, "",
+     "Which layers of the track's groove the kick follows: both, the bar layer only or the beat layer only. Changes from the next bar"},
+    {drumFollowParam(DrumRole::Snare), "followSnare", "Snare follows", 0, kWarpFollowCount - 1, 1, 1, false, "Both|Bar|Beat", true, "",
+     "Which layers of the track's groove the snare follows: both, the bar layer only or the beat layer only. Changes from the next bar"},
+    {drumFollowParam(DrumRole::Hat), "followHat", "Hat follows", 0, kWarpFollowCount - 1, 0, 1, false, "Both|Bar|Beat", true, "",
+     "Which layers of the track's groove the hat follows: both, the bar layer only or the beat layer only. Changes from the next bar"},
+    {drumFollowParam(DrumRole::OpenHat), "followOpenHat", "Open Hat follows", 0, kWarpFollowCount - 1, 0, 1, false, "Both|Bar|Beat", true, "",
+     "Which layers of the track's groove the open hat follows: both, the bar layer only or the beat layer only. Changes from the next bar"},
+    {drumFollowParam(DrumRole::Ride), "followRide", "Ride follows", 0, kWarpFollowCount - 1, 0, 1, false, "Both|Bar|Beat", true, "",
+     "Which layers of the track's groove the ride follows: both, the bar layer only or the beat layer only. Changes from the next bar"},
+    {drumFollowParam(DrumRole::Bell), "followBell", "Bell follows", 0, kWarpFollowCount - 1, 0, 1, false, "Both|Bar|Beat", true, "",
+     "Which layers of the track's groove the bell follows: both, the bar layer only or the beat layer only. Changes from the next bar"},
+    {drumFollowParam(DrumRole::Tom), "followTom", "Tom follows", 0, kWarpFollowCount - 1, 0, 1, false, "Both|Bar|Beat", true, "",
+     "Which layers of the track's groove the tom follows: both, the bar layer only or the beat layer only. Changes from the next bar"},
+    {drumFollowParam(DrumRole::Perc), "followPerc", "Perc 1 follows", 0, kWarpFollowCount - 1, 0, 1, false, "Both|Bar|Beat", true, "",
+     "Which layers of the track's groove the perc 1 follows: both, the bar layer only or the beat layer only. Changes from the next bar"},
+    {drumFollowParam(DrumRole::Perc2), "followPerc2", "Perc 2 follows", 0, kWarpFollowCount - 1, 0, 1, false, "Both|Bar|Beat", true, "",
+     "Which layers of the track's groove the perc 2 follows: both, the bar layer only or the beat layer only. Changes from the next bar"},
+    {drumFollowParam(DrumRole::Shaker), "followShaker", "Shaker follows", 0, kWarpFollowCount - 1, 0, 1, false, "Both|Bar|Beat", true, "",
+     "Which layers of the track's groove the shaker follows: both, the bar layer only or the beat layer only. Changes from the next bar"},
+    {drumFollowParam(DrumRole::Crash), "followCrash", "Crash follows", 0, kWarpFollowCount - 1, 0, 1, false, "Both|Bar|Beat", true, "",
+     "Which layers of the track's groove the crash follows: both, the bar layer only or the beat layer only. Changes from the next bar"},
 };
 consteval bool drumSeqParamInfoInOrder() {
   for (size_t i = 0; i < std::size(kDrumSeqParamInfo); ++i)

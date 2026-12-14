@@ -58,6 +58,7 @@ struct Harness {
   std::vector<e::ClockSegment> segs;
   uint64_t rtViolations = 0;  // inside ArpCore::process (AP.3)
   pq::TimeWarp warp;          // GR.10: the slot's region warp (identity: none)
+  pq::TimeWarp warpBar, warpBeat;  // GV.1: the groove's layers alone (identity: none)
 
   std::vector<Ev> run(e::ArpCore& arp, const e::ArpParams& p, std::vector<Ev> in, const Transport& tr, int64_t total,
                       uint32_t block) {
@@ -98,6 +99,8 @@ struct Harness {
       b.clock.segments = segs.data();
       b.clock.numSegments = static_cast<uint32_t>(segs.size());
       b.clock.warp = warp;
+      b.clock.warpBar = warpBar;
+      b.clock.warpBeat = warpBeat;
       out.clear();
       rtViolations += pq::alloc_trap::countRtViolations([&] { arp.process(p, b, inBuf.list(), out); });
       for (uint32_t i = 0; i < out.size(); ++i) res.push_back({T + out.list().events[i].frame, out.list().events[i]});
@@ -2065,6 +2068,37 @@ TEST_CASE("arp (GR.10): a 1/16 arp under a 16th-swing region lands on swung 16th
     const int64_t step = 60 + static_cast<int64_t>(k);
     const int64_t song = step < 64 ? swungSixteenth(step) : step * kSixteenth;
     CHECK(out[k].t == song - tr.startPos);
+  }
+}
+
+TEST_CASE("arp (GV.1): Follow — the grid follows both groove layers, the bar layer alone or the beat layer alone; RtScope") {
+  // Both layers composed = the 16th swing; the bar layer alone straight; the beat layer alone the 16th swing.
+  const Swing16 sw;
+  e::ArpParams probe;
+  CHECK(probe.follow == pq::WarpFollow::Both);
+  e::setArpParam(probe, e::ArpParamId::Follow, 1.0f);
+  CHECK(probe.follow == pq::WarpFollow::Bar);
+  e::setArpParam(probe, e::ArpParamId::Follow, 7.0f);
+  CHECK(probe.follow == pq::WarpFollow::Beat);
+  for (const pq::WarpFollow f : {pq::WarpFollow::Both, pq::WarpFollow::Bar, pq::WarpFollow::Beat}) {
+    CAPTURE(static_cast<int>(f));
+    e::ArpCore arp;
+    Harness h;
+    h.warp = sw.view();
+    h.warpBeat = sw.view();
+    e::ArpParams p;
+    p.rate = {true, 1, 16, 1, 1, 50.0f};
+    p.follow = f;
+    Transport tr;
+    tr.playing = true;
+    const auto out = ons(h.run(arp, p, {{0, on(1, 440.0f)}}, tr, 48000 * 2, 64));
+    REQUIRE(out.size() >= 14);
+    for (size_t k = 0; k < out.size(); ++k) {
+      CAPTURE(k);
+      const auto step = static_cast<int64_t>(k);
+      CHECK(out[k].t == (f == pq::WarpFollow::Bar ? step * kSixteenth : swungSixteenth(step)));
+    }
+    CHECK(h.rtViolations == 0);
   }
 }
 

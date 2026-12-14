@@ -24,6 +24,7 @@ constexpr Ticks P = kPpq;  // 120 BPM: a beat is 24000 samples at 48 kHz
 
 Groove swing8() { return grooveSwing(grooveDivide(P, 2), 1.0 / 3.0); }  // P/2 plays at 2P/3 (16000 samples)
 Groove late8() { return grooveSwing(grooveDivide(P, 2), 0.5); }         // P/2 plays at 3P/4 (18000 samples)
+GrooveLayers beatOf(const Groove& g) { return GrooveLayers{Groove{}, g}; }  // GV.1: the beat layer
 
 struct Song {
   DocumentStore store{playback_fixture::unwiredDefaultProject()};
@@ -96,7 +97,7 @@ TEST_CASE("GR.12 link: a track's sections swing that track alone; a group's warp
   const app::LinkStats st = s.link->stats();
 
   // A's swing, notes only: A alone; the automation warps stay straight.
-  s.regions({GrooveRegion{{0, 4 * P}, swing8(), s.a, false}});
+  s.regions({GrooveRegion{{0, 4 * P}, beatOf(swing8()), s.a, false}});
   CHECK(s.onsets({s.a, s.b}) == std::vector<Onsets>{{0, 16000}, {0, 12000}});
   // A section edit: no clip or track lowered again, no graph compile; one warp compile, the image republished.
   CHECK(s.link->stats().trackLowerings == st.trackLowerings);
@@ -109,7 +110,7 @@ TEST_CASE("GR.12 link: a track's sections swing that track alone; a group's warp
   CHECK(s.image().automationWarpOf(engine::kNoWarpTrack).identity());
 
   // Each track its own groove; automation follows A's now. A lane without a home track stays straight.
-  s.regions({GrooveRegion{{0, 4 * P}, swing8(), s.a}, GrooveRegion{{0, 2 * P}, late8(), s.b}});
+  s.regions({GrooveRegion{{0, 4 * P}, beatOf(swing8()), s.a}, GrooveRegion{{0, 2 * P}, beatOf(late8()), s.b}});
   CHECK(s.onsets({s.a, s.b}) == std::vector<Onsets>{{0, 16000}, {0, 18000}});
   CHECK(s.image().automationWarpOf(s.a.value).fwd(P / 2) == 2 * P / 3);
   CHECK(s.image().automationWarpOf(s.b.value).fwd(P / 2) == 3 * P / 4);
@@ -127,7 +128,7 @@ TEST_CASE("GR.12 link: a track's sections swing that track alone; a group's warp
     if (t.kind == TrackKind::Group) group = t.id;
   });
   REQUIRE(group.valid());
-  s.regions({GrooveRegion{{0, 4 * P}, late8(), group}});
+  s.regions({GrooveRegion{{0, 4 * P}, beatOf(late8()), group}});
   CHECK(s.onsets({s.a, s.b}) == std::vector<Onsets>{{0, 12000}, {0, 12000}});
   CHECK(s.image().automationWarpOf(group.value).fwd(P / 2) == 3 * P / 4);
   CHECK(s.image().automationWarpOf(s.a.value).identity());

@@ -26,7 +26,8 @@
 // GR.10: StageClock::warp is the slot's groove region warp R (the timeline track's note warp, timeline.h "Region
 // warp"): a stage that grids on song ticks makes its grid on WRITTEN ticks and plays a written tick u at song tick R(u)
 // (real-valued on R's linear piece), reading the playhead's written tick as R⁻¹, so its steps move as the track's notes
-// do. Identity (no region): exactly the unwarped code (one test per step position).
+// do. Identity (no region): exactly the unwarped code (one test per step position). GV.1: a stage may follow one layer
+// of the groove only (StageClock::warpOf; the arp's Follow, the Drum Sequencer's per-drum Follow).
 //
 // ---- Handover (Engine::setNoteStages) ------------------------------------------------------------------------------
 // A chain is built off the audio thread (stages added, buffers sized) and published per slot; the audio thread takes
@@ -81,6 +82,12 @@ struct StageClock {
   // GR.10 (see "Clock"): the slot's region warp R, written song ticks → played song ticks (identity: none). A view of
   // the sequence image's pool, valid for the block.
   TimeWarp warp;
+  // GV.1: the groove's two layers alone (`warp` is both composed: pq/core/time_warp.h WarpFollow). A stage that
+  // follows one layer reads warpOf(follow) where it read `warp`. Views of the same pool, valid for the block.
+  TimeWarp warpBar, warpBeat;
+  const TimeWarp& warpOf(WarpFollow f) const noexcept {  // RT-safe
+    return f == WarpFollow::Bar ? warpBar : f == WarpFollow::Beat ? warpBeat : warp;
+  }
 };
 
 struct NoteStageBlock {

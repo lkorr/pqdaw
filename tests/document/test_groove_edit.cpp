@@ -24,6 +24,9 @@ constexpr Ticks P = kPpq;  // a one-beat groove
 
 // Straight 8ths swung to the triplet: P/2 plays at 2P/3.
 Groove swing8() { return grooveSwing(grooveDivide(P, 2), 1.0 / 3.0); }
+// GV.1: a section's layers with one groove in the beat / the bar layer.
+GrooveLayers beatOf(const Groove& g) { return GrooveLayers{Groove{}, g}; }
+GrooveLayers barOf(const Groove& g) { return GrooveLayers{g, Groove{}}; }
 
 void must(DocumentStore& s, const ops::EditResult& e) {
   REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
@@ -43,18 +46,18 @@ TEST_CASE("GR.2 addGrooveRegion: snapped to whole periods, trimming per track in
   Fixture f;
   auto regions = [&]() -> const std::vector<GrooveRegion>& { return f.doc().timeline->grooveRegions; };
   // Snapped: 3.4 periods → 3, 0.2 → 1.
-  must(f.store, ops::addGrooveRegion(f.doc(), GrooveRegion{{0, 34 * P / 10}, swing8(), f.lead}));
+  must(f.store, ops::addGrooveRegion(f.doc(), GrooveRegion{{0, 34 * P / 10}, beatOf(swing8()), f.lead}));
   REQUIRE(regions().size() == 1);
   CHECK(regions()[0].range == TickRange{0, 3 * P});
-  must(f.store, ops::addGrooveRegion(f.doc(), GrooveRegion{{10 * P, 10 * P + P / 5}, swing8(), f.lead}));
+  must(f.store, ops::addGrooveRegion(f.doc(), GrooveRegion{{10 * P, 10 * P + P / 5}, beatOf(swing8()), f.lead}));
   CHECK(rangesOf(f.doc(), f.lead).back() == TickRange{10 * P, 11 * P});
   // Another track's lane is untouched by an overlapping section.
-  must(f.store, ops::addGrooveRegion(f.doc(), GrooveRegion{{0, 8 * P}, swing8(), f.bass}));
+  must(f.store, ops::addGrooveRegion(f.doc(), GrooveRegion{{0, 8 * P}, beatOf(swing8()), f.bass}));
   CHECK(regions().size() == 3);
   // A 2-beat groove over Lead [P/2, P/2 + 2·(2P)) = [P/2, 9P/2): Lead's [0, 3P) keeps nothing before P/2 (no whole
   // cycle), its [10P, 11P) is untouched.
   Groove two = grooveSwing(grooveDivide(2 * P, 4), 0.25);
-  must(f.store, ops::addGrooveRegion(f.doc(), GrooveRegion{{P / 2, 9 * P / 2}, two, f.lead, false}));
+  must(f.store, ops::addGrooveRegion(f.doc(), GrooveRegion{{P / 2, 9 * P / 2}, barOf(two), f.lead, false}));
   std::vector<GrooveRegion> lead;
   for (const GrooveRegion& r : regions())
     if (r.target == f.lead) lead.push_back(r);
@@ -63,35 +66,35 @@ TEST_CASE("GR.2 addGrooveRegion: snapped to whole periods, trimming per track in
   CHECK_FALSE(lead[0].warpsAutomation);
   CHECK(lead[1].range == TickRange{10 * P, 11 * P});
   // Split in phase: a 2-beat section [5P, 7P) over Bass's [0, 8P) keeps [0, 5P) and [7P, 8P).
-  must(f.store, ops::addGrooveRegion(f.doc(), GrooveRegion{{5 * P, 6 * P}, two, f.bass}));  // 2-beat: [5P, 7P)
+  must(f.store, ops::addGrooveRegion(f.doc(), GrooveRegion{{5 * P, 6 * P}, barOf(two), f.bass}));  // 2-beat: [5P, 7P)
   CHECK(rangesOf(f.doc(), f.bass) == std::vector<TickRange>{{0, 5 * P}, {5 * P, 7 * P}, {7 * P, 8 * P}});
   // A cut cycle is dropped: a section starting mid-cycle of Bass's [0, 5P) keeps only its whole cycles before.
-  must(f.store, ops::addGrooveRegion(f.doc(), GrooveRegion{{5 * P / 2, 9 * P / 2}, two, f.bass}));
+  must(f.store, ops::addGrooveRegion(f.doc(), GrooveRegion{{5 * P / 2, 9 * P / 2}, barOf(two), f.bass}));
   CHECK(rangesOf(f.doc(), f.bass) ==
         std::vector<TickRange>{{0, 2 * P}, {5 * P / 2, 9 * P / 2}, {5 * P, 7 * P}, {7 * P, 8 * P}});
   // Errors. GR.12: a section belongs to a track — no target (the old "Song") and an unknown one are refused.
-  CHECK_FALSE(ops::addGrooveRegion(f.doc(), GrooveRegion{{0, P}, Groove{}, f.kick}).ok());
-  CHECK_FALSE(ops::addGrooveRegion(f.doc(), GrooveRegion{{-P, P}, swing8(), f.kick}).ok());
-  CHECK_FALSE(ops::addGrooveRegion(f.doc(), GrooveRegion{{0, P}, swing8(), TrackId{9999}}).ok());
-  CHECK_FALSE(ops::addGrooveRegion(f.doc(), GrooveRegion{{0, P}, swing8(), TrackId{}}).ok());
+  CHECK_FALSE(ops::addGrooveRegion(f.doc(), GrooveRegion{{0, P}, GrooveLayers{}, f.kick}).ok());
+  CHECK_FALSE(ops::addGrooveRegion(f.doc(), GrooveRegion{{-P, P}, beatOf(swing8()), f.kick}).ok());
+  CHECK_FALSE(ops::addGrooveRegion(f.doc(), GrooveRegion{{0, P}, beatOf(swing8()), TrackId{9999}}).ok());
+  CHECK_FALSE(ops::addGrooveRegion(f.doc(), GrooveRegion{{0, P}, beatOf(swing8()), TrackId{}}).ok());
   // Any kind of track may carry sections: a group, a return, the master.
-  for (const TrackId t : {f.drums, f.reverb, f.master}) CHECK(ops::addGrooveRegion(f.doc(), GrooveRegion{{0, P}, swing8(), t}).ok());
+  for (const TrackId t : {f.drums, f.reverb, f.master}) CHECK(ops::addGrooveRegion(f.doc(), GrooveRegion{{0, P}, beatOf(swing8()), t}).ok());
   // Delete.
   must(f.store, ops::deleteGrooveRegion(f.doc(), f.lead, 10 * P));
   CHECK(std::none_of(regions().begin(), regions().end(), [&](const GrooveRegion& r) { return r.range.start == 10 * P; }));
   CHECK_FALSE(ops::deleteGrooveRegion(f.doc(), f.lead, 10 * P).ok());
   // The command refuses what the op would never make.
-  CHECK_FALSE(f.store.dispatch(SetGrooveRegions{{GrooveRegion{{0, 3 * P / 2}, swing8(), f.kick}}}).ok());  // not whole
-  CHECK_FALSE(f.store.dispatch(SetGrooveRegions{{GrooveRegion{{0, 2 * P}, swing8(), f.kick},
-                                                 GrooveRegion{{P, 2 * P}, swing8(), f.kick}}}).ok());  // overlap
-  CHECK_FALSE(f.store.dispatch(SetGrooveRegions{{GrooveRegion{{0, P}, swing8(), TrackId{}}}}).ok());      // no track
-  CHECK_FALSE(f.store.dispatch(SetGrooveRegions{{GrooveRegion{{0, P}, swing8(), TrackId{9999}}}}).ok());  // unknown
+  CHECK_FALSE(f.store.dispatch(SetGrooveRegions{{GrooveRegion{{0, 3 * P / 2}, beatOf(swing8()), f.kick}}}).ok());  // not whole
+  CHECK_FALSE(f.store.dispatch(SetGrooveRegions{{GrooveRegion{{0, 2 * P}, beatOf(swing8()), f.kick},
+                                                 GrooveRegion{{P, 2 * P}, beatOf(swing8()), f.kick}}}).ok());  // overlap
+  CHECK_FALSE(f.store.dispatch(SetGrooveRegions{{GrooveRegion{{0, P}, beatOf(swing8()), TrackId{}}}}).ok());      // no track
+  CHECK_FALSE(f.store.dispatch(SetGrooveRegions{{GrooveRegion{{0, P}, beatOf(swing8()), TrackId{9999}}}}).ok());  // unknown
 }
 
 TEST_CASE("GR.12 setGrooveSections: the same section on several tracks in one step; replacing removes the old ones") {
   Fixture f;
   const std::vector<TrackId> both{f.lead, f.bass};
-  GrooveRegion tmpl{{2 * P, 6 * P}, swing8(), TrackId{}};  // (the template's target is ignored)
+  GrooveRegion tmpl{{2 * P, 6 * P}, beatOf(swing8()), TrackId{}};  // (the template's target is ignored)
   const size_t before = f.store.history().cursor();
   must(f.store, ops::setGrooveSections(f.doc(), {}, 0, tmpl, both, "Groove Region"));
   CHECK(f.store.history().cursor() == before + 1);  // one step for both tracks
@@ -102,12 +105,12 @@ TEST_CASE("GR.12 setGrooveSections: the same section on several tracks in one st
   REQUIRE(again.ok());
   CHECK(again->empty());
   // Replaced by a shorter two-beat section: the old [2P, 6P) goes entirely (no remainder kept after the new end).
-  GrooveRegion shorter{{2 * P, 4 * P}, grooveSwing(grooveDivide(2 * P, 4), 0.25), TrackId{}, false};
+  GrooveRegion shorter{{2 * P, 4 * P}, barOf(grooveSwing(grooveDivide(2 * P, 4), 0.25)), TrackId{}, false};
   must(f.store, ops::setGrooveSections(f.doc(), both, 2 * P, shorter, both, "Groove Period"));
   for (const TrackId t : both) {
     CHECK(rangesOf(f.doc(), t) == std::vector<TickRange>{{2 * P, 4 * P}});
     for (const GrooveRegion& r : f.doc().timeline->grooveRegions) {
-      CHECK(r.groove.period == 2 * P);
+      CHECK(grooveLayersPeriod(r.groove) == 2 * P);
       CHECK_FALSE(r.warpsAutomation);
     }
   }
@@ -121,10 +124,10 @@ TEST_CASE("GR.12 setGrooveSections: the same section on several tracks in one st
 
 TEST_CASE("GR.2 removing a track or group drops its groove sections (one undo step)") {
   Fixture f;
-  REQUIRE(f.store.dispatch(SetGrooveRegions{{GrooveRegion{{0, P}, swing8(), f.kick},
-                                             GrooveRegion{{0, P}, swing8(), f.drums},
-                                             GrooveRegion{{0, P}, swing8(), f.lead},
-                                             GrooveRegion{{0, P}, swing8(), f.bass}}}).ok());
+  REQUIRE(f.store.dispatch(SetGrooveRegions{{GrooveRegion{{0, P}, beatOf(swing8()), f.kick},
+                                             GrooveRegion{{0, P}, beatOf(swing8()), f.drums},
+                                             GrooveRegion{{0, P}, beatOf(swing8()), f.lead},
+                                             GrooveRegion{{0, P}, beatOf(swing8()), f.bass}}}).ok());
   must(f.store, ops::deleteTracks(f.doc(), std::vector<TrackId>{f.drums}));  // takes Kick with it
   const std::vector<GrooveRegion>& r = f.doc().timeline->grooveRegions;
   REQUIRE(r.size() == 2);
@@ -142,9 +145,9 @@ TEST_CASE("GR.2 files: groove sections round-trip; bad ones are refused") {
   // GM.1: every field of the generator form — a MOS with a rotation, a hardness, swing and a hand offset.
   const Groove m = grooveSetNode(grooveSwing(grooveSetRotation(grooveSetHardness(grooveSetMos(grooveDivide(4 * P, 8), 3, 5), 0.5), 2), 0.25), 3, 2 * P + 777);
   REQUIRE(m.offsets.size() == 7);
-  REQUIRE(f.store.dispatch(SetGrooveRegions{{GrooveRegion{{2 * P, 4 * P}, swing8(), f.kick, false},
-                                             GrooveRegion{{0, P}, g, f.bass},
-                                             GrooveRegion{{4 * P, 12 * P}, m, f.bass}}}).ok());
+  REQUIRE(f.store.dispatch(SetGrooveRegions{{GrooveRegion{{2 * P, 4 * P}, beatOf(swing8()), f.kick, false},
+                                             GrooveRegion{{0, P}, beatOf(g), f.bass},
+                                             GrooveRegion{{4 * P, 12 * P}, GrooveLayers{m, g}, f.bass}}}).ok());  // GV.1: both layers
   auto text = serializeProject(f.doc());
   REQUIRE(text.ok());
   auto back = parseProject(*text);

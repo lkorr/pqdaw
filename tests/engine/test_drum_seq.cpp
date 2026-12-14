@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <optional>
 #include <memory>
 #include <set>
 #include <tuple>
@@ -78,6 +79,9 @@ struct Harness {
   pq::TempoMap tempo;
   pq::TimeSigMap sigs;
   pq::TimeWarp warp;
+  // GV.1: the groove's layers alone (StageClock::warpBar / warpBeat). Unset: `warp` is a bar-layer groove — the bar
+  // layer is `warp`, the beat layer straight (what every test before the layers meant).
+  std::optional<pq::TimeWarp> warpBar, warpBeat;
   std::vector<float> params;
   std::map<int64_t, std::vector<float>> paramsAt;  // from that engine time on (block starts)
   // A tempo edit while playing, at that engine time (a block start): the playhead keeps its tick, its song sample
@@ -142,6 +146,8 @@ struct Harness {
       b.clock.numSegments = static_cast<uint32_t>(segs.size());
       b.clock.remapped = remapped;
       b.clock.warp = warp;
+      b.clock.warpBar = warpBar ? *warpBar : warp;
+      b.clock.warpBeat = warpBeat ? *warpBeat : pq::TimeWarp{};
       b.params = params;
       out.clear();
       rtViolations += pq::alloc_trap::countRtViolations([&] { (void)st.process(b, inBuf.list(), out); });
@@ -555,6 +561,98 @@ TEST_CASE("drum seq (DR.3): the groove moves the played times; the events sit on
   }
   // The two hardnesses differ in WHEN (the steps moved)
   CHECK(perHardness[0] != perHardness[1]);
+}
+
+TEST_CASE("drum seq (GV.1): each drum sounds through the groove layers its Follow names (Kick, Snare: Bar by default)") {
+  // The track's groove: both layers composed = the 3L 5s warp (`warp`); the bar layer alone straight here (identity),
+  // the beat layer alone the 3L 5s warp. So a drum following Both or Beat sits on the warped steps, one following Bar
+  // on the written (straight) ones — while the figure the kernel decides on is the same (its phases are Both's).
+  const Mos mos(2, 1);
+  const std::vector<uint8_t> cls = {0, 1, 1, 0, 1, 1, 0, 1};
+  struct Case {
+    const char* name;
+    std::array<pq::WarpFollow, e::kDrumRoleCount> follow;
+  };
+  e::DrumSeqParams def = plain();
+  CHECK(def.follow[static_cast<size_t>(e::DrumRole::Kick)] == pq::WarpFollow::Bar);
+  CHECK(def.follow[static_cast<size_t>(e::DrumRole::Snare)] == pq::WarpFollow::Bar);
+  CHECK(def.follow[static_cast<size_t>(e::DrumRole::Hat)] == pq::WarpFollow::Both);
+  CHECK(def.follow[static_cast<size_t>(e::DrumRole::Crash)] == pq::WarpFollow::Both);
+  std::array<pq::WarpFollow, e::kDrumRoleCount> allBar{}, allBeat{};
+  allBar.fill(pq::WarpFollow::Bar);
+  allBeat.fill(pq::WarpFollow::Beat);
+  // The params' setter: one row per drum, clamped; NaN is the default.
+  e::DrumSeqParams q = plain();
+  e::setDrumSeqStageParam(q, e::drumFollowParam(e::DrumRole::Hat), 2.0f);
+  CHECK(q.follow[static_cast<size_t>(e::DrumRole::Hat)] == pq::WarpFollow::Beat);
+  e::setDrumSeqStageParam(q, e::drumFollowParam(e::DrumRole::Hat), 9.0f);
+  CHECK(q.follow[static_cast<size_t>(e::DrumRole::Hat)] == pq::WarpFollow::Beat);
+  e::setDrumSeqStageParam(q, e::drumFollowParam(e::DrumRole::Kick), std::nanf(""));
+  CHECK(q.follow[static_cast<size_t>(e::DrumRole::Kick)] == pq::WarpFollow::Bar);
+  for (const Case& c : {Case{"defaults", def.follow}, Case{"all Bar", allBar}, Case{"all Beat", allBeat}}) {
+    CAPTURE(c.name);
+    e::DrumSeqParams p = plain();
+    p.follow = c.follow;
+    e::DrumSeqStage st(p, {}, mos.image);
+    Harness h;
+    h.warp = mos.view();
+    h.warpBar = pq::TimeWarp{};
+    h.warpBeat = mos.view();
+    const std::vector<Ev> run = h.run(st, {{0, gateOn(1)}, {3 * kBar, gateOff(1)}}, {}, 3 * kBar + 4800, 256);
+    CHECK(h.rtViolations == 0);
+    checkPaired(run);
+    // The oracle: the kernel on Both's played figure; each event timed on its drum's steps.
+    std::vector<Hit> want;
+    e::DrumCarry carry;
+    for (int32_t b = 0; b < 3; ++b) {
+      const std::vector<double> both = mos.bar(h.tempo, b);
+      std::vector<double> written;
+      for (int k = 0; k <= 8; ++k) written.push_back(h.tempo.ticksToSamplesF(b * kBarTicks + k * kBarTicks / 8, kSr));
+      auto fig = std::make_unique<e::DrumFigure>();
+      fig->n = 8;
+      for (int32_t k = 0; k < 8; ++k) {
+        fig->phase[static_cast<size_t>(k)] = (both[static_cast<size_t>(k)] - both.front()) / (both.back() - both.front());
+        fig->cls[static_cast<size_t>(k)] = cls[static_cast<size_t>(k)];
+        fig->amp[static_cast<size_t>(k)] = 1.0f;
+      }
+      e::DrumFrame frame;
+      frame.beats = 4;
+      frame.groups = e::drumGroupsOf(p.groups, 4);
+      frame.barMs = (both.back() - both.front()) / kSr * 1000.0;
+      e::DrumParams dp = p.pattern;
+      dp.gate = 1.0f;
+      auto bar = std::make_unique<e::DrumBar>();
+      e::drumBar(*fig, frame, dp, mos.image->kit.shape(), b, carry, *bar);
+      for (int32_t i = 0; i < bar->count; ++i) {
+        const e::DrumEvent& ev = bar->events[static_cast<size_t>(i)];
+        const int16_t key = mos.image->kit.keyOf(ev);
+        if (key < 0) continue;
+        const std::vector<double>& at = p.follow[static_cast<size_t>(ev.role)] == pq::WarpFollow::Bar ? written : both;
+        const auto ps = static_cast<size_t>(std::clamp<int32_t>(ev.step >= 0 ? ev.step : ev.parentStep, 0, 7));
+        double nominal = at[ps];
+        if (ev.step < 0) nominal += static_cast<double>(std::clamp(ev.parentFrac, 0.0f, 1.0f)) * (at[ps + 1] - nominal);
+        const auto t = static_cast<int64_t>(std::floor(nominal + static_cast<double>(ev.offsetMs) * kSr / 1000.0 + 0.5));
+        if (t < 3 * kBar) want.push_back({t, key, std::clamp(ev.velocity, 0.0f, 1.0f)});
+      }
+    }
+    std::sort(want.begin(), want.end());
+    const std::vector<Hit> got = hits(run);
+    CHECK(got == want);
+    // The defaults really split: some kick or snare sits on a WRITTEN step the 3L 5s warp moves (the backbeat).
+    if (c.follow == def.follow) {
+      std::set<int64_t> moved;
+      for (int b = 0; b < 3; ++b) {
+        const std::vector<double> both = mos.bar(h.tempo, b);
+        for (int k = 1; k < 8; ++k) {
+          const auto w = static_cast<int64_t>(std::floor(h.tempo.ticksToSamplesF(b * kBarTicks + k * kBarTicks / 8, kSr) + 0.5));
+          if (w != static_cast<int64_t>(std::floor(both[static_cast<size_t>(k)] + 0.5))) moved.insert(w);
+        }
+      }
+      size_t onWritten = 0;
+      for (const Hit& x : got) onWritten += (x.key == 36 || x.key == 37) && moved.count(x.t) != 0 ? 1 : 0;
+      CHECK(onWritten > 0);
+    }
+  }
 }
 
 TEST_CASE("drum seq (DR.3): the cycle rule — tiled periods, a period of k bars, straight 16ths, odd bars") {

@@ -44,12 +44,16 @@ struct GrooveRoll : Roll {
       if (s.target == ref.track && s.range.start < 4 * kTicksPerWhole) return &s;
     return nullptr;
   }
-  // Its groove (period 0: none stored).
-  doc::Groove groove() const { return section() ? section()->groove : doc::Groove{}; }
+  // Its groove (period 0: none stored). GV.1: the layer that is on (the beat layer when both are).
+  doc::Groove groove() const {
+    if (!section()) return doc::Groove{};
+    const doc::GrooveLayers& l = section()->groove;
+    return l.beat.period >= 2 ? l.beat : l.bar;
+  }
   void addSection(doc::TrackId target, Ticks a, Ticks b, const doc::Groove& g) {
     doc::GrooveRegion reg;
     reg.range = {a, b};
-    reg.groove = g;
+    (g.period >= kTicksPerWhole ? reg.groove.bar : reg.groove.beat) = g;  // GV.1: a bar-long groove is the bar layer
     reg.target = target;
     auto e = doc::ops::addGrooveRegion(*ctx.doc(), reg);
     REQUIRE(e.ok());
@@ -312,15 +316,19 @@ TEST_CASE("groove lane: a section that starts elsewhere on the clip's track is d
   CHECK(std::abs(static_cast<double>(doc::grooveNodes(r.groove()).at(0).dst) - 0.25 * static_cast<double>(kQ)) < 0.02 * static_cast<double>(kQ));
   CHECK(r.history() == h0 + 1);
   CHECK(r.view->playedOf(0.5 * kQ) == doctest::Approx(0.5 * kQ));  // the first bar still straight
-  // A bar-long period: the same start, one whole bar (the same length in whole periods).
+  // Bar (GV.1): the lane edits the bar layer — off in this section, so nothing is stored (its default shows) and the
+  // beat layer is untouched.
   auto* period = dynamic_cast<Dropdown*>(r.d.find(path("lane-header/groove/period")));
   REQUIRE(period != nullptr);
   REQUIRE(period->onChange);
+  const size_t h1 = r.history();
   period->onChange(1);  // Bar
   r.d.step();
   REQUIRE(r.sections().size() == 1);
+  CHECK(r.history() == h1);
   CHECK(r.section()->range == TickRange{kTicksPerWhole, 2 * kTicksPerWhole});
-  CHECK(r.groove().period == 4 * kQ);
+  CHECK(r.section()->groove.bar.period == 0);
+  CHECK(r.groove().period == kQ);
   // A section on ANOTHER track does not reach this clip (every track has its own groove).
   auto other = doc::ops::createTrack(*r.ctx.doc(), r.ctx.store().ids(), doc::TrackKind::Midi, {}, "Other", doc::Colour{0x5FA8D8});
   REQUIRE(other.ok());

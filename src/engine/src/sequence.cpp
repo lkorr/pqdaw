@@ -140,13 +140,17 @@ Result<std::unique_ptr<SequenceImage>> SequenceImage::build(std::span<const Trac
   img->warps_ = options.warps;
   img->noteWarps_.reserve(tracks.size());
   img->autoWarps_.reserve(tracks.size());
+  img->barWarps_.reserve(tracks.size());
+  img->beatWarps_.reserve(tracks.size());
   img->byId_.reserve(tracks.size());
   for (const TrackSequenceDesc& t : tracks) {
-    if (!validRange(t.noteWarp) || !validRange(t.automationWarp))
+    if (!validRange(t.noteWarp) || !validRange(t.automationWarp) || !validRange(t.barWarp) || !validRange(t.beatWarp))
       return invalid("track " + std::to_string(t.id) + ": warp outside the warp pool");
     img->noteWarps_.push_back(t.noteWarp);
     img->autoWarps_.push_back(t.automationWarp);
-    img->anyNoteWarp_ |= t.noteWarp.count != 0;
+    img->barWarps_.push_back(t.barWarp);
+    img->beatWarps_.push_back(t.beatWarp);
+    img->anyNoteWarp_ |= t.noteWarp.count != 0 || t.barWarp.count != 0 || t.beatWarp.count != 0;
     img->anyAutoWarp_ |= t.automationWarp.count != 0;
     img->byId_.emplace_back(t.id, static_cast<uint32_t>(img->byId_.size()));
   }

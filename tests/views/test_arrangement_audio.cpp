@@ -933,8 +933,8 @@ struct Gr13 {
   explicit Gr13(doc::TrackId track) {
     constexpr Ticks P = kPpq * 3 / 2;
     region.range = {0, 64 * P};
-    region.groove.period = P;
-    region.groove = doc::grooveSwing(doc::grooveDivide(P, 2), 1.0 / 3.0);  // P / 2 plays at 2 P / 3
+    region.groove.beat.period = P;
+    region.groove.beat = doc::grooveSwing(doc::grooveDivide(P, 2), 1.0 / 3.0);  // P / 2 plays at 2 P / 3
     region.target = track;
     const pq::WarpCycleId cy = pool.addCycle(P, std::vector<pq::WarpNode>{{P / 2, P * 2 / 3}});
     R = pool.view(pool.addWarp(std::vector<pq::WarpPiece>{{cy, 0, 64 * P, 0}}));

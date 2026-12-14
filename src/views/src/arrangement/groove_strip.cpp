@@ -42,7 +42,15 @@ const doc::GrooveRegion* GrooveStrip::find(doc::TrackId target, Ticks start) con
 namespace {
 
 // Every node where it is written: the groove warps nothing (a draft stays a draft).
-bool straight(const doc::Groove& g) { return doc::grooveIsStraight(g); }
+bool straight(const doc::GrooveLayers& g) { return doc::grooveLayersIsStraight(g); }
+
+// A span in bars / beats for the header ("1 bar", "2 bars", "1 beat", "3 beats"; else ticks).
+std::string spanText(Ticks period, Ticks beat, Ticks bar) {
+  auto plural = [](Ticks n, const char* one) { return std::to_string(n) + " " + one + (n == 1 ? "" : "s"); };
+  if (bar > 0 && period % bar == 0) return plural(period / bar, "bar");
+  if (beat > 0 && period % beat == 0) return plural(period / beat, "beat");
+  return std::to_string(period) + " ticks";
+}
 
 }  // namespace
 
@@ -87,6 +95,8 @@ bool GrooveStrip::openOnSet(std::vector<doc::TrackId> targets, Ticks start) {
   close();
   targets_ = std::move(targets);
   start_ = start;
+  // GV.1: a section whose edited layer is off but whose other layer is on opens on the one it has (as the rows draw it).
+  if (const doc::GrooveRegion* r = region()) layer_ = layerFor(r->groove);
   setOpen(true);
   refresh();
   view_.lanes().markDirty();
@@ -100,6 +110,7 @@ bool GrooveStrip::adopt(std::vector<doc::TrackId> targets, Ticks start) {
   close();
   targets_ = std::move(targets);
   start_ = start;
+  if (const doc::GrooveRegion* r = region()) layer_ = layerFor(r->groove);  // GV.1: the layer the row drew
   return true;
 }
 
@@ -205,12 +216,11 @@ bool GrooveStrip::openFromSelection() {
   d.warpsAutomation = first ? first->warpsAutomation : true;
   if (first) {
     d.groove = first->groove;
-  } else {
-    const Ticks period = periodTicks(Period::Beat, start);
-    d.groove = doc::grooveDivide(period, gridDivisions(period, start));
+  } else {  // GV.1: the layer edited comes on (straight, the grid's divisions); the other stays off until edited
+    doc::grooveLayer(d.groove, layer_) = layerDefault(layer_, start);
   }
   // Whole periods from the start (ops::addGrooveRegion's snap: the end to the nearest, at least one).
-  const Ticks per = std::max<Ticks>(1, d.groove.period);
+  const Ticks per = std::max<Ticks>(1, doc::grooveLayersPeriod(d.groove));
   const Ticks cycles = std::max<Ticks>(1, static_cast<Ticks>(std::llround(static_cast<double>(t->end - start) / static_cast<double>(per))));
   d.range = {start, start + cycles * per};
   // Every target already has exactly this section: the strip on them (nothing to draft).
@@ -258,25 +268,99 @@ Ticks GrooveStrip::periodTicks(Period p, Ticks at) const noexcept {
     case Period::Beat: return beat;
     case Period::Bar: return bar;
     case Period::TwoBars: return 2 * bar;
+    case Period::FourBars: return 4 * bar;
   }
   return beat;
 }
 
-std::optional<GrooveStrip::Period> GrooveStrip::periodChoice() const noexcept {
+std::optional<GrooveStrip::Period> GrooveStrip::periodChoice() const {
+  if (layer_ == doc::GrooveLayer::Beat) return Period::Beat;
   const Ticks per = shown().period;
-  for (const Period c : {Period::Beat, Period::Bar, Period::TwoBars})
+  for (const Period c : {Period::Bar, Period::TwoBars, Period::FourBars})
     if (periodTicks(c, start_) == per) return c;
   return std::nullopt;
 }
 
-const doc::Groove& GrooveStrip::shown() const noexcept {
+void GrooveStrip::setLayer(doc::GrooveLayer l) {
+  if (l == layer_) return;
+  if (editor.dragging()) editor.cancelDrag();
+  if (gesture_) endGesture(true);
+  layer_ = l;
+  refresh();
+  view_.lanes().markDirty();  // the rows' nodes are the edited layer's
+}
+
+doc::Groove GrooveStrip::layerDefault(doc::GrooveLayer l, Ticks at) const {
+  const Ticks period = periodTicks(l == doc::GrooveLayer::Bar ? Period::Bar : Period::Beat, at);
+  return doc::grooveDivide(period, gridDivisions(period, at));
+}
+
+const doc::Groove& GrooveStrip::layerShown(const doc::GrooveLayers& l, Ticks at, doc::Groove& scratch, doc::GrooveLayer which) const {
+  const doc::Groove& g = doc::grooveLayer(l, which);
+  if (g.period >= 2) return g;
+  scratch = layerDefault(which, at);
+  return scratch;
+}
+
+doc::GrooveLayer GrooveStrip::layerFor(const doc::GrooveLayers& l) const noexcept {
+  const doc::GrooveLayer other = layer_ == doc::GrooveLayer::Bar ? doc::GrooveLayer::Beat : doc::GrooveLayer::Bar;
+  return doc::grooveLayer(l, layer_).period < 2 && doc::grooveLayer(l, other).period >= 2 ? other : layer_;
+}
+
+const doc::GrooveLayers& GrooveStrip::shownLayers() const {
+  static const doc::GrooveLayers none{};  // lint-static-ok: immutable (UI thread)
+  const doc::GrooveRegion* r = region();
+  if (!r) return none;
+  if (!(gesture_ && gesture_->shown)) return r->groove;
+  layersScratch_ = r->groove;
+  doc::grooveLayer(layersScratch_, layer_) = *gesture_->shown;
+  return layersScratch_;
+}
+
+const doc::Groove& GrooveStrip::shown() const {
   static const doc::Groove none{};  // lint-static-ok: immutable (UI thread)
   if (gesture_ && gesture_->shown) return *gesture_->shown;
-  if (const doc::GrooveRegion* r = region()) return r->groove;
+  if (const doc::GrooveRegion* r = region()) return layerShown(r->groove, start_, virtual_, layer_);
   return none;
 }
 
-int64_t GrooveStrip::divisions() const noexcept {
+std::string GrooveStrip::spanLabel() const {
+  const doc::Groove& g = shown();
+  if (g.period < 2) return {};
+  const doc::Snapshot& s = view_.context().doc();
+  const TimeSignature sig = s ? s->timeline->sigMap.signatureAt(start_) : TimeSignature{};
+  const Ticks beat = ticksPerBeat(sig), bar = beat * std::max<int32_t>(1, sig.numerator);
+  const std::string figure = g.mos.on() ? doc::grooveMosLabel(doc::grooveSoundingMos(g))
+                                        : std::to_string(g.divisions) + (g.divisions == 1 ? " step" : " steps");
+  return figure + " over " + spanText(g.period, beat, bar);
+}
+
+const GrooveStrip::Composed& GrooveStrip::composed(const doc::GrooveLayers& l) const {
+  const uint64_t key = doc::grooveLayersHash(l);
+  for (const Composed& c : composedCache_)
+    if (c.key == key) return c;
+  if (composedCache_.size() >= 64) composedCache_.clear();  // (a handful of distinct sections in practice)
+  Composed c;
+  c.key = key;
+  doc::grooveComposed(l, doc::GrooveFollow::Both, c.period, c.nodes);
+  Ticks p = 0;
+  std::vector<WarpNode> scratch;
+  doc::grooveComposed(l, doc::GrooveFollow::Bar, p, scratch);
+  c.barWarps = p != 0;
+  doc::grooveComposed(l, doc::GrooveFollow::Beat, p, scratch);
+  c.beatWarps = p != 0;
+  composedCache_.push_back(std::move(c));
+  return composedCache_.back();
+}
+
+bool GrooveStrip::otherLayerWarps(const doc::GrooveLayers& l, doc::GrooveLayer which) const {
+  const Composed& c = composed(l);
+  return which == doc::GrooveLayer::Bar ? c.beatWarps : c.barWarps;
+}
+
+bool GrooveStrip::showsComposed() const { return region() != nullptr && otherLayerWarps(shownLayers(), layer_); }
+
+int64_t GrooveStrip::divisions() const {
   const doc::Groove& g = shown();
   return g.period > 0 ? g.divisions : 0;
 }
@@ -293,11 +377,23 @@ doc::ops::EditResult GrooveStrip::replaceWith(const doc::GrooveRegion& tmpl, std
 
 void GrooveStrip::status(std::string text) { view_.context().setStatus(std::move(text)); }
 
+doc::GrooveRegion GrooveStrip::withLayer(const doc::GrooveRegion& cur, const doc::Groove& g) const {
+  doc::GrooveRegion r = cur;
+  doc::grooveLayer(r.groove, layer_) = doc::normalizeGroove(g);
+  r.groove = doc::normalizeGrooveLayers(std::move(r.groove));
+  // The range: the same length in whole section periods (at least one), from the same start.
+  if (const Ticks per = doc::grooveLayersPeriod(r.groove); per >= 2 && per != doc::grooveLayersPeriod(cur.groove)) {
+    const Ticks len = cur.range.end - cur.range.start;
+    const Ticks cycles = std::max<Ticks>(1, static_cast<Ticks>(std::llround(static_cast<double>(len) / static_cast<double>(per))));
+    r.range.end = r.range.start + cycles * per;
+  }
+  return r;
+}
+
 bool GrooveStrip::setGroove(const doc::Groove& g, std::string_view what) {
   const doc::GrooveRegion* cur = region();
   if (!cur) return false;
-  doc::GrooveRegion r = *cur;
-  r.groove = doc::normalizeGroove(g);
+  const doc::GrooveRegion r = withLayer(*cur, g);
   if (r.groove == cur->groove) return false;
   return commit(r, what, true);
 }
@@ -342,28 +438,26 @@ bool GrooveStrip::setAutomation(bool on) {
 }
 
 bool GrooveStrip::setPeriod(Period p) {
-  const doc::GrooveRegion* cur = region();
+  if (!region()) return false;
+  const doc::GrooveLayer was = layer_;
+  setLayer(p == Period::Beat ? doc::GrooveLayer::Beat : doc::GrooveLayer::Bar);  // GV.1: the menu picks the layer
+  const doc::GrooveRegion* cur = region();  // (after: switching stores a running gesture)
   if (!cur) return false;
-  const doc::Groove& old = cur->groove;
+  if (p == Period::Beat) return layer_ != was;  // (the beat layer's span is always a beat)
+  const doc::Groove old = shown();
   const Ticks np = periodTicks(p, start_);
-  if (np == old.period) return false;
-  doc::GrooveRegion r = *cur;
-  r.groove = doc::grooveSetPeriod(old, np);  // the same controls over the new period (hand offsets scaled)
-  if (r.groove.divisions < 2) r.groove = doc::grooveDivide(np, 2);
-  // The range: the same length in whole new periods (at least one), from the same start.
-  const Ticks len = cur->range.end - cur->range.start;
-  const Ticks cycles = std::max<Ticks>(1, static_cast<Ticks>(std::llround(static_cast<double>(len) / static_cast<double>(np))));
-  r.range.end = r.range.start + cycles * np;
-  return commit(r, "Groove Period");
+  const bool on = doc::grooveLayer(cur->groove, layer_).period >= 2;
+  if (on && np == old.period) return layer_ != was;  // (an off layer comes on: its span is picked)
+  doc::Groove g = doc::grooveSetPeriod(old, np);  // the same controls over the new period (hand offsets scaled)
+  if (g.divisions < 2) g = doc::grooveDivide(np, 2);
+  return commit(withLayer(*cur, g), "Groove Period");
 }
 
 bool GrooveStrip::setDivisions(int64_t n) {
   const doc::GrooveRegion* cur = region();
   if (!cur) return false;
   n = std::clamp<int64_t>(n, 2, kMaxGrooveDivisions);  // (one division has no node: a region needs one)
-  doc::GrooveRegion r = *cur;
-  r.groove = doc::grooveSetDivisions(cur->groove, n);
-  return commit(r, "Groove Divisions", true);
+  return commit(withLayer(*cur, doc::grooveSetDivisions(shown(), n)), "Groove Divisions", true);
 }
 
 bool GrooveStrip::deleteRegion() {
@@ -422,10 +516,10 @@ void GrooveStrip::flush() {
   if (!gesture_ || !gesture_->pending) return;
   const doc::GrooveRegion* cur = region();
   if (!cur) return;
-  doc::GrooveRegion r = *cur;
-  r.groove = std::move(*gesture_->pending);
+  const doc::Groove pending = std::move(*gesture_->pending);
   gesture_->pending.reset();
-  if (draft_ && !gesture_->open && r.groove == gesture_->base) return;  // GM.2: the draft, untouched: stays one
+  if (draft_ && !gesture_->open && pending == gesture_->base) return;  // GM.2: the draft, untouched: stays one
+  const doc::GrooveRegion r = withLayer(*cur, pending);
   ViewContext& ctx = view_.context();
   // Every region of the set in one SetGrooveRegions (GR.11).
   const doc::ops::EditResult e = replaceWith(r, gesture_->label);
@@ -453,10 +547,9 @@ void GrooveStrip::endGesture(bool commitIt) {
     if (st.inGesture()) (void)(commitIt ? st.commitGesture() : st.cancelGesture());  // ONE undo step (or none)
     if (commitIt && !targets_.empty() && find(targets_.front(), start_)) draft_.reset();  // GR.14: the draft is stored
   } else if (commitIt && g.shown) {
-    if (const doc::GrooveRegion* cur = region(); cur && !(cur->groove == *g.shown)) {
-      doc::GrooveRegion r = *cur;
-      r.groove = *g.shown;
-      (void)commit(r, g.label, true);  // the store was busy during the gesture: one plain step now
+    if (const doc::GrooveRegion* cur = region()) {
+      const doc::GrooveRegion r = withLayer(*cur, *g.shown);
+      if (!(r.groove == cur->groove)) (void)commit(r, g.label, true);  // the store was busy during the gesture: one plain step now
     }
   }
   refresh();
@@ -476,6 +569,14 @@ void GrooveStrip::syncEditor(float uiScale) {
     n = 1;
   }
   editor.setRanges(std::span<const groove::CycleRange>(&r, n));
+  // GV.1: the composed warp (what plays) where the other layer warps too.
+  if (n != 0 && otherLayerWarps(shownLayers(), layer_)) {
+    const Composed& c = composed(shownLayers());
+    composedEditor.setScale(uiScale);
+    composedEditor.setComposed(c.period, c.nodes);
+    composedEditor.setAxis(editor.axis());
+    composedEditor.setRanges(std::span<const groove::CycleRange>(&r, n));
+  }
 }
 
 void GrooveStrip::refresh() {
@@ -533,6 +634,8 @@ void GrooveLane::paint(PaintContext& ctx) {
                          line.strength == GridStrength::Bar ? th->grid.bar : th->grid.sub);
       }
     sync();
+    if (s_.showsComposed())  // GV.1: what plays (both layers), fainter, under the edited layer
+      s_.composedEditor.paint(dl, *th, withAlpha(th->accent.primary, 110), r, vis, groove::GrooveEditor::Look::Overlay);
     s_.editor.paint(dl, *th, th->accent.primary, r, vis);
     // Outside the region: dimmed (the pattern lives in its range only).
     const float x0 = std::floor(view_.xOfTick(static_cast<double>(reg->range.start)));
@@ -663,6 +766,30 @@ GrooveHeader::GrooveHeader(GrooveStrip& strip) : Widget("groove-header"), s_(str
                                     "dimmed), chosen by the track selection: one track or several, edited together "
                                     "while open (a selected group = every track inside it). Every track has one "
                                     "groove of its own, straight where it has no section.");
+  // GV.1: the layer edited, and its figure over its span.
+  Widget& rl = row();
+  barLayer_ = &rl.add<Toggle>("layer-bar", "Bar", ToggleStyle::Accent, false);
+  barLayer_->setWidth(Length::fixed(34));
+  barLayer_->setFocusable(false);
+  barLayer_->setInfo("Bar Layer", "Edit the groove's bar layer: one pattern over 1, 2 or 4 bars (the period menu), "
+                                  "e.g. a 3L 5s timeline across the bar. It shapes the bar on top of the beat layer; "
+                                  "drums can follow either layer or both.");
+  barLayer_->onToggle = [this](bool) {
+    s_.setLayer(doc::GrooveLayer::Bar);
+    refresh();
+  };
+  beatLayer_ = &rl.add<Toggle>("layer-beat", "Beat", ToggleStyle::Accent, true);
+  beatLayer_->setWidth(Length::fixed(34));
+  beatLayer_->setFocusable(false);
+  beatLayer_->setInfo("Beat Layer", "Edit the groove's beat layer: one pattern inside every beat (swing, microtiming). "
+                                    "It acts first, on the written time; the bar layer shapes the bar on top.");
+  beatLayer_->onToggle = [this](bool) {
+    s_.setLayer(doc::GrooveLayer::Beat);
+    refresh();
+  };
+  span_ = &rl.add<Label>("span", "", FontRoleId::Small, TextTone::Secondary);
+  span_->setWidth(Length::flex(1));
+  span_->setInfo("Groove Span", "The edited layer's figure (its MOS, or its number of steps) and how long one cycle of it is.");
   Widget& r1 = row();
   automation_ = &r1.add<Toggle>("automation", "Automation", ToggleStyle::Accent, true);
   automation_->setWidth(Length::fixed(68));
@@ -674,14 +801,15 @@ GrooveHeader::GrooveHeader(GrooveStrip& strip) : Widget("groove-header"), s_(str
     (void)s_.setAutomation(on);
     refresh();
   };
-  period_ = &r1.add<Dropdown>("period", std::vector<std::string>{"Beat", "Bar", "2 Bars"}, 0);
+  period_ = &r1.add<Dropdown>("period", std::vector<std::string>{"Beat", "Bar", "2 Bars", "4 Bars"}, 0);
   period_->setWidth(Length::flex(1));
   period_->setFocusable(false);
-  period_->setInfo("Groove Period", "How long one cycle of the groove is: a beat or a bar of the signature at the "
-                                    "region's start, or two bars. The pattern keeps its shape; the region keeps its "
-                                    "start and length in whole periods.");
+  period_->setInfo("Groove Period", "How long one cycle of the edited layer is: Beat edits the beat layer (a beat of "
+                                    "the signature at the section's start); Bar, 2 Bars and 4 Bars edit the bar layer "
+                                    "over that span. The pattern keeps its shape; the section keeps its start and "
+                                    "length in whole periods.");
   period_->onChange = [this](int32_t i) {
-    (void)s_.setPeriod(static_cast<GrooveStrip::Period>(std::clamp(i, 0, 2)));
+    (void)s_.setPeriod(static_cast<GrooveStrip::Period>(std::clamp(i, 0, 3)));
     refresh();
   };
   // GM.2: the shared controls (divisions, amount, MOS, hardness, rotation, Reset, swing).
@@ -711,6 +839,9 @@ void GrooveHeader::refresh() {
   }
   if (std::string t = s_.targetLabel(); t != target_->text()) target_->setText(std::move(t));
   automation_->setOn(r->warpsAutomation);
+  barLayer_->setOn(s_.layer() == doc::GrooveLayer::Bar);
+  beatLayer_->setOn(s_.layer() == doc::GrooveLayer::Beat);
+  if (std::string t = s_.spanLabel(); t != span_->text()) span_->setText(std::move(t));
   if (const std::optional<GrooveStrip::Period> p = s_.periodChoice()) period_->setIndex(static_cast<int32_t>(*p));
   controls_->refresh();
   markDirty();

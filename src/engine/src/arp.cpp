@@ -87,6 +87,7 @@ void setArpParam(ArpParams& p, ArpParamId id, float v) noexcept {  // RT-safe
     case ArpParamId::RateMs: p.rate.ms = v; break;
     case ArpParamId::Gate: p.gate = v; break;
     case ArpParamId::Groove: p.groove = v; break;
+    case ArpParamId::Follow: p.follow = static_cast<WarpFollow>(clampi(v, 0, kWarpFollowCount - 1)); break;
     case ArpParamId::Offset: p.offset = clampi(v, -4096, 4096); break;
     case ArpParamId::Repeats: p.repeats = clampi(v, 0, 1 << 20); break;
     case ArpParamId::Retrigger: p.retrigger = static_cast<ArpRetrigger>(clampi(v, 0, 2)); break;
@@ -1048,6 +1049,8 @@ struct ArpCore::State {
   }
 
   // ---- Clock ----
+  // GV.1: the region warp the arp follows (its Follow: both layers of the groove, or one alone).
+  const TimeWarp& warp() const noexcept { return b->clock.warpOf(p.follow); }  // RT-safe
   // The song sample of 1/D-tick position `sub` + `extra` (fractional 1/D ticks), through the tempo map.
   double songAt(int64_t sub, double extra) const noexcept { return songAtD(sub, extra, D); }
   // (AR.3: in 1/den ticks; `extra` may be negative: a pulse row's shift.)
@@ -1061,7 +1064,7 @@ struct ArpCore::State {
     }
     const TempoMap& tm = *b->clock.tempo;
     const double sr = b->clock.sampleRate;
-    if (!b->clock.warp.identity()) warpTick(q, frac);  // GR.10: the written tick q + frac plays at R of it
+    if (!warp().identity()) warpTick(q, frac);  // GR.10: the written tick q + frac plays at R of it
     const double s0 = tm.ticksToSamplesF(q, sr);
     if (frac == 0.0) return s0;
     return s0 + frac * (tm.ticksToSamplesF(q + 1, sr) - s0);
@@ -1069,7 +1072,7 @@ struct ArpCore::State {
   // GR.10 (note_stage.h "Clock"): written tick q + frac (frac in [0, 1)) → the played tick through the region warp R,
   // real-valued on R's linear piece (exact at its knots), split again into q + frac. RT-safe.
   void warpTick(int64_t& q, double& frac) const noexcept {
-    const TimeWarp& w = b->clock.warp;
+    const TimeWarp& w = warp();
     WarpCursor cur;
     // The piece holding q is the one holding fwd(q) (fwd is strictly increasing across pieces).
     const pq::WarpSegment g = w.segmentAtY(w.fwd(q, cur), cur);
@@ -1082,7 +1085,7 @@ struct ArpCore::State {
   }
   // GR.10: the written tick played at song tick `ticks` (fractional): R⁻¹ on its piece; `ticks` itself without a warp.
   double writtenTicks(double ticks) const noexcept {
-    const TimeWarp& w = b->clock.warp;
+    const TimeWarp& w = warp();
     if (w.identity()) return ticks;
     WarpCursor cur;
     const pq::WarpSegment g = w.segmentAtY(static_cast<Ticks>(std::floor(ticks)), cur);

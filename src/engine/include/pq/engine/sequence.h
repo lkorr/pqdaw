@@ -154,6 +154,9 @@ struct TrackSequenceDesc {
   // GR.4 / GR.5 (see "Region warps"): ranges in SequenceBuildOptions::warps; empty = identity.
   WarpRange noteWarp;             // the notes (and their curves)
   WarpRange automationWarp;       // the automation lanes whose AutomationLaneDesc::warpTrack is this track's id
+  // GV.1: the groove's bar layer / beat layer alone (noteWarp is both composed): what the track's note stages read
+  // when they follow one layer (StageClock::warpOf). Empty = identity.
+  WarpRange barWarp, beatWarp;
 };
 
 // GR.6: the automation warp of a lane owner that is not a track of the image (see "Region warps").
@@ -277,6 +280,11 @@ public:
 
   // GR.4 / GR.5 (see "Region warps"). Views into the image's pool (valid while the image lives). RT-safe.
   TimeWarp noteWarp(uint32_t track) const noexcept { return warps_.view(noteWarps_[track]); }
+  // GV.1: the note warp `follow` names (Both: noteWarp).
+  TimeWarp noteWarp(uint32_t track, WarpFollow follow) const noexcept {  // RT-safe
+    return follow == WarpFollow::Bar ? warps_.view(barWarps_[track])
+         : follow == WarpFollow::Beat ? warps_.view(beatWarps_[track]) : noteWarp(track);
+  }
   TimeWarp automationWarp(uint32_t track) const noexcept { return warps_.view(autoWarps_[track]); }
   // GR.6: the automation warp a lane with AutomationLaneDesc::warpTrack `owner` follows: kNoWarpTrack → identity,
   // a track of the image → its automationWarp, else its SequenceBuildOptions::laneWarps entry (none: identity).
@@ -311,6 +319,7 @@ private:
   uint64_t seed_ = 0;
   WarpPool warps_;                      // GR.4 / GR.5
   std::vector<WarpRange> noteWarps_, autoWarps_;  // per track
+  std::vector<WarpRange> barWarps_, beatWarps_;   // GV.1: per track
   std::vector<LaneOwnerWarp> laneWarps_;  // GR.6: sorted by owner
   bool anyNoteWarp_ = false, anyAutoWarp_ = false;
   std::vector<std::pair<uint32_t, uint32_t>> byId_;  // (track id, index), sorted: trackIndexOf

@@ -3998,3 +3998,20 @@ Per display (how it was drawn → what was wrong → what changed):
   and with neither (no fill, the groove plays through); drag the tempo while it plays (nothing doubles or drops);
   drop a sample on a tagged pad (the role stays).
 - **Not checked**: by ear, or in the live app — tests only (the panel through the real window dispatch).
+
+## GV.1 · groove layers: a bar layer and a beat layer per track groove (2026-12-13)
+- **Groove strip header** (golden `arrangement-groove` re-recorded; the strip is 18 px taller): a new row under the
+  title — `Bar | Beat` (which layer the controls, the lane's nodes and the rows' nodes edit) and the layer's figure over
+  its span as text ("2 steps over 1 beat", "3L 5s over 4 bars"). The period menu gained **4 Bars**; Beat picks the beat
+  layer, Bar / 2 Bars / 4 Bars the bar layer and its span. An off layer shows straight at the grid's divisions and comes
+  on with the first edit. Where the other layer warps too, the lane and the rows draw the composed warp (what plays)
+  fainter under the edited layer.
+- **Piano roll Groove lane**: its period menu picks the layer the same way (Beat = beat layer; Bar / 2 / 4 Bars = bar
+  layer). Remove deletes the whole section (both layers).
+- **Drum Sequencer panel** (goldens `drumseq-panel-default`, `-playing`, `-nokit`, `-2x` re-recorded; now 956 wide): a
+  narrow "Groove follow" column between the controls and the pattern view — a small Both | Bar | Beat menu per drum;
+  Kick and Snare default to Bar. DS.2's per-drum pages will replace it.
+- **Arpeggiator panel**: a "Groove follow" menu (Both | Bar | Beat) under the velocity decay.
+- **To hear / try**: a 3L 5s bar layer over 1 bar with a swung beat layer on a drum track: kick and snare keep the
+  bar's shape, hats add the swing on top; set Kick to Both and its off-beat kicks move with the hats.
+- **Not checked**: by ear, or in the live app — tests only.

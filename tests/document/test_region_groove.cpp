@@ -5,6 +5,7 @@
 
 #include <doctest/doctest.h>
 
+#include <cstdlib>
 #include <vector>
 
 #include "doc_fixture.h"
@@ -31,6 +32,7 @@ Groove straight8() {  // a region that governs but warps nothing
   return g;
 }
 Groove late8() { return grooveSwing(grooveDivide(P, 2), 0.5); }  // P/2 plays at 3P/4
+GrooveLayers beatOf(const Groove& g) { return GrooveLayers{Groove{}, g}; }  // GV.1: one layer
 
 void setRegions(Fixture& f, std::vector<GrooveRegion> r) { REQUIRE(f.store.dispatch(SetGrooveRegions{std::move(r)}).ok()); }
 
@@ -46,9 +48,9 @@ TEST_CASE("GR.12 RegionWarps: a track's warp is its own sections only — nothin
   CHECK(RegionWarps(f.doc()).empty());
   // Lead: swing over [0, 2P), a later swing over [4P, 6P), a section that warps nothing (amount 0) over [6P, 8P).
   // Drums (the group): [4P, 6P). Kick (inside Drums): [4P, 5P) only. Bass, the return, the master: none.
-  setRegions(f, {GrooveRegion{{0, 2 * P}, swing8(), f.lead}, GrooveRegion{{4 * P, 6 * P}, late8(), f.lead},
-                 GrooveRegion{{6 * P, 8 * P}, straight8(), f.lead}, GrooveRegion{{4 * P, 6 * P}, late8(), f.drums},
-                 GrooveRegion{{4 * P, 5 * P}, swing8(), f.kick}});
+  setRegions(f, {GrooveRegion{{0, 2 * P}, beatOf(swing8()), f.lead}, GrooveRegion{{4 * P, 6 * P}, beatOf(late8()), f.lead},
+                 GrooveRegion{{6 * P, 8 * P}, beatOf(straight8()), f.lead}, GrooveRegion{{4 * P, 6 * P}, beatOf(late8()), f.drums},
+                 GrooveRegion{{4 * P, 5 * P}, beatOf(swing8()), f.kick}});
   const RegionWarps w(f.doc());
   CHECK_FALSE(w.empty());
   auto at = [&](TrackId t, Ticks beat) { return w.noteWarp(t).fwd(beat * P + P / 2) - beat * P; };
@@ -80,21 +82,57 @@ TEST_CASE("GR.12 RegionWarps: a track's warp is its own sections only — nothin
     }
   }
   // A track whose sections all warp nothing is not listed at all.
-  setRegions(f, {GrooveRegion{{0, 2 * P}, straight8(), f.bass}});
+  setRegions(f, {GrooveRegion{{0, 2 * P}, beatOf(straight8()), f.bass}});
   CHECK(RegionWarps(f.doc()).empty());
+}
+
+TEST_CASE("GV.1 RegionWarps: the note warp is both layers composed; Bar / Beat name each layer alone") {
+  Fixture f;
+  const Groove barMos = grooveSetMos(grooveDivide(W, 8), 3, 5);
+  // Lead: both layers over [0, 2W); Bass: the beat layer only over [0, W); Kick: the bar layer only over [W, 2W).
+  setRegions(f, {GrooveRegion{{0, 2 * W}, GrooveLayers{barMos, swing8()}, f.lead},
+                 GrooveRegion{{0, W}, beatOf(swing8()), f.bass},
+                 GrooveRegion{{W, 2 * W}, GrooveLayers{barMos, Groove{}}, f.kick}});
+  const RegionWarps w(f.doc());
+  WarpPool barPool, beatPool;  // (one pool per view: a view points into its pool's vectors)
+  const TimeWarp barAlone = barPool.view(barPool.addWarp(std::vector<WarpPiece>{{addGrooveCycle(barPool, barMos), 0, 2 * W, 0}}));
+  const TimeWarp beatAlone = beatPool.view(beatPool.addWarp(std::vector<WarpPiece>{{addGrooveCycle(beatPool, swing8()), 0, 2 * W, 0}}));
+  for (Ticks x = 0; x < 2 * W; x += 13) {
+    CAPTURE(x);
+    CHECK(w.noteWarp(f.lead, WarpFollow::Bar).fwd(x) == barAlone.fwd(x));
+    CHECK(w.noteWarp(f.lead, WarpFollow::Beat).fwd(x) == beatAlone.fwd(x));
+    CHECK(std::abs(w.noteWarp(f.lead).fwd(x) - barAlone.fwd(beatAlone.fwd(x))) <= 2);
+    CHECK(w.noteWarp(f.lead, WarpFollow::Both).fwd(x) == w.noteWarp(f.lead).fwd(x));
+  }
+  // One layer warped: Both is that layer, the layer's own range is the same range, the other layer is straight.
+  const RegionWarps::TrackWarps* bass = nullptr;
+  const RegionWarps::TrackWarps* kick = nullptr;
+  for (const RegionWarps::TrackWarps& t : w.tracks()) {
+    if (t.track == f.bass.value) bass = &t;
+    if (t.track == f.kick.value) kick = &t;
+  }
+  REQUIRE(bass != nullptr);
+  REQUIRE(kick != nullptr);
+  CHECK(bass->notesBeat.off == bass->notes.off);
+  CHECK(bass->notesBeat.count == bass->notes.count);
+  CHECK(bass->notesBar.count == 0);
+  CHECK(w.noteWarp(f.bass, WarpFollow::Bar).identity());
+  CHECK(kick->notesBar.off == kick->notes.off);
+  CHECK(kick->notesBeat.count == 0);
+  for (Ticks x = W; x < 2 * W; x += 11) CHECK(w.noteWarp(f.kick).fwd(x) == barAlone.fwd(x - W) + W);
 }
 
 TEST_CASE("GR.6 RegionWarps: automation follows only the sections that warp it; lanes without a home track are straight") {
   Fixture f;
-  setRegions(f, {GrooveRegion{{0, 8 * P}, swing8(), f.lead, false}});
+  setRegions(f, {GrooveRegion{{0, 8 * P}, beatOf(swing8()), f.lead, false}});
   {
     const RegionWarps w(f.doc());
     CHECK_FALSE(w.noteWarp(f.lead).identity());
     CHECK(w.automationWarp(f.lead).identity());  // notes swing, automation stays straight
   }
   // Lead: [0, 2P) warps automation, [2P, 4P) does not. Bass: one that does.
-  setRegions(f, {GrooveRegion{{0, 2 * P}, swing8(), f.lead}, GrooveRegion{{2 * P, 4 * P}, swing8(), f.lead, false},
-                 GrooveRegion{{0, 8 * P}, swing8(), f.bass}});
+  setRegions(f, {GrooveRegion{{0, 2 * P}, beatOf(swing8()), f.lead}, GrooveRegion{{2 * P, 4 * P}, beatOf(swing8()), f.lead, false},
+                 GrooveRegion{{0, 8 * P}, beatOf(swing8()), f.bass}});
   const RegionWarps w(f.doc());
   CHECK(w.noteWarp(f.lead).fwd(2 * P + P / 2) == 2 * P + 2 * P / 3);
   CHECK(w.automationWarp(f.lead).fwd(2 * P + P / 2) == 2 * P + P / 2);
@@ -121,7 +159,7 @@ TEST_CASE("GR.6 RegionWarps: a 7/8 bar inside a region — period in ticks, phas
   // A one-bar (7/8) groove swinging the eighth pairs: nodes every eighth, the 1st, 3rd, 5th pushed late.
   const Groove g = grooveSwing(grooveDivide(bar, 7), 1.0 / 3.0);
   REQUIRE(grooveNodes(g).size() == 6);
-  setRegions(f, {GrooveRegion{{start, start + 3 * bar}, g, f.bass}});
+  setRegions(f, {GrooveRegion{{start, start + 3 * bar}, GrooveLayers{g, Groove{}}, f.bass}});
   const RegionWarps w(f.doc());
   const TimeWarp r = w.noteWarp(f.bass);
   for (Ticks k = 0; k < 3; ++k) {
@@ -136,7 +174,7 @@ TEST_CASE("GR.6 RegionWarps: a 7/8 bar inside a region — period in ticks, phas
 
 TEST_CASE("GR.6 recording under a track groove: takes and overdubs land on the written grid (R⁻¹, then quantize)") {
   Fixture f;
-  setRegions(f, {GrooveRegion{{0, 4 * W}, swing8(), f.bass}});
+  setRegions(f, {GrooveRegion{{0, 4 * W}, beatOf(swing8()), f.bass}});
   // Played on the warped 8ths (k·P, k·P + 2P/3), a little late, each until the next warped line; a bend on an off-beat.
   const Ticks late = P / 48;
   auto played = [&](Ticks clipStart) {
@@ -207,7 +245,7 @@ TEST_CASE("GR.6 MIDI export: notes where their track's groove plays them (option
   for (int i = 0; i < 4; ++i) add.push_back(doctest_fixture::makeNote(f.store.ids(), i * P + P / 2, 3, P / 4));
   const ClipRef c{f.kick, f.clipK};
   REQUIRE(f.store.dispatch(AddNotes{c, add}).ok());
-  setRegions(f, {GrooveRegion{{0, 4 * P}, swing8(), f.drums}});
+  setRegions(f, {GrooveRegion{{0, 4 * P}, beatOf(swing8()), f.drums}});
   {
     auto bytes = exportMidi(f.doc(), std::vector<ClipRef>{c}, ExportMidiOptions{MidiExportMode::TwelveEdo, 960});
     REQUIRE(bytes.ok());
@@ -217,7 +255,7 @@ TEST_CASE("GR.6 MIDI export: notes where their track's groove plays them (option
     REQUIRE(mn.notes.size() == 8);
     CHECK(mn.notes[1].tick == (P / 2) / 231);  // straight
   }
-  setRegions(f, {GrooveRegion{{0, 4 * P}, swing8(), f.kick}});
+  setRegions(f, {GrooveRegion{{0, 4 * P}, beatOf(swing8()), f.kick}});
   for (const bool on : {true, false}) {
     CAPTURE(on);
     ExportMidiOptions o{MidiExportMode::TwelveEdo, 960};  // a file tick = 231 ticks (kPpq / 960)

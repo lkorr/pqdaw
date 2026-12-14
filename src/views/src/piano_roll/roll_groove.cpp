@@ -41,13 +41,31 @@ const doc::GrooveRegion* RollState::grooveSection() const noexcept {
   return nullptr;
 }
 
+doc::GrooveLayer RollState::grooveLayer() const noexcept {
+  const doc::GrooveLayer chosen = grooveDraftPeriod_ == GroovePeriod::Beat ? doc::GrooveLayer::Beat : doc::GrooveLayer::Bar;
+  // Until the menu is used: a section whose menu layer is off but whose other layer is on shows the one it has.
+  if (!grooveLayerPicked_)
+    if (const doc::GrooveRegion* s = grooveSection()) {
+      const doc::GrooveLayer other = chosen == doc::GrooveLayer::Beat ? doc::GrooveLayer::Bar : doc::GrooveLayer::Beat;
+      if (doc::grooveLayer(s->groove, chosen).period < 2 && doc::grooveLayer(s->groove, other).period >= 2) return other;
+    }
+  return chosen;
+}
+
 doc::ops::EditResult RollState::grooveEdit(const doc::Groove& groove, std::string label) const {
   const doc::Project& p = *ctx.doc();
-  doc::Groove g = doc::normalizeGroove(groove);
   const doc::GrooveRegion* cur = grooveSection();
   const doc::TrackId track = ref_.track;
   const std::span<const doc::TrackId> self(&track, 1);
-  if (g.period < 2 || g.divisions < 2) {  // one division: nothing to warp — the section goes
+  // GV.1: `groove` is the edited layer (one division: that layer goes off); the other layer is kept.
+  doc::GrooveLayers layers = cur ? cur->groove : doc::GrooveLayers{};
+  doc::Groove g = doc::normalizeGroove(groove);
+  if (g.period < 2 || g.divisions < 2) g = doc::Groove{};
+  doc::grooveLayer(layers, grooveLayer()) = std::move(g);
+  layers = doc::normalizeGrooveLayers(std::move(layers));
+  const Ticks per = doc::grooveLayersPeriod(layers);
+  const auto divided = [](const doc::Groove& x) { return x.period >= 2 && x.divisions >= 2; };
+  if (per < 2 || !(divided(layers.bar) || divided(layers.beat))) {  // nothing left to warp — the section goes
     doc::ops::Edit e;
     e.command = doc::Batch{std::move(label), {}};
     if (cur) {
@@ -61,12 +79,12 @@ doc::ops::EditResult RollState::grooveEdit(const doc::Groove& groove, std::strin
   if (cur) {  // in place: its start, its length in whole periods (of a new period: the nearest count, at least one)
     r = *cur;
     const Ticks len = cur->range.end - cur->range.start;
-    r.range.end = r.range.start + std::max<Ticks>(1, (len + g.period / 2) / g.period) * g.period;
+    r.range.end = r.range.start + std::max<Ticks>(1, (len + per / 2) / per) * per;
   } else {  // the draft: over the clip's extent (addGrooveRegion snaps the end to whole periods)
     r.range = {clip_->start, clip_->start + std::max<Ticks>(clip_->length, 1)};
     r.warpsAutomation = true;
   }
-  r.groove = std::move(g);
+  r.groove = std::move(layers);
   return doc::ops::setGrooveSections(p, cur ? self : std::span<const doc::TrackId>{}, cur ? cur->range.start : 0, r, self,
                                      std::move(label));
 }
@@ -79,13 +97,15 @@ Ticks RollState::groovePeriodTicks(GroovePeriod p) const noexcept {
     case GroovePeriod::Beat: return beat;
     case GroovePeriod::Bar: return bar;
     case GroovePeriod::TwoBars: return 2 * bar;
+    case GroovePeriod::FourBars: return 4 * bar;
   }
   return beat;
 }
 
 int64_t RollState::grooveDivisions() const noexcept {
   if (grooveGesture_ && grooveGesture_->shown) return grooveGesture_->shown->divisions;
-  if (const doc::GrooveRegion* s = grooveSection()) return s->groove.divisions;
+  if (const doc::GrooveRegion* s = grooveSection())
+    if (const doc::Groove& l = doc::grooveLayer(s->groove, grooveLayer()); l.period >= 2) return l.divisions;
   if (grooveDraftDivisions_ > 0) return grooveDraftDivisions_;
   // The draft follows the roll's grid: as many cells as the period holds (at least two: one node to drag).
   const Ticks period = groovePeriodTicks(grooveDraftPeriod_);
@@ -97,13 +117,16 @@ int64_t RollState::grooveDivisions() const noexcept {
 
 doc::Groove RollState::grooveShown() const {
   if (grooveGesture_ && grooveGesture_->shown) return *grooveGesture_->shown;
-  if (const doc::GrooveRegion* s = grooveSection()) return s->groove;
+  if (const doc::GrooveRegion* s = grooveSection())
+    if (const doc::Groove& l = doc::grooveLayer(s->groove, grooveLayer()); l.period >= 2) return l;
+  // (no section, or its edited layer is off: the default — the menu's span, the grid's divisions)
   return doc::grooveDivide(groovePeriodTicks(grooveDraftPeriod_), grooveDivisions());
 }
 
-std::optional<RollState::GroovePeriod> RollState::groovePeriodChoice() const noexcept {
+std::optional<RollState::GroovePeriod> RollState::groovePeriodChoice() const {
+  if (grooveLayer() == doc::GrooveLayer::Beat) return GroovePeriod::Beat;  // GV.1: the beat layer's span is a beat
   const Ticks p = grooveShown().period;
-  for (const GroovePeriod c : {GroovePeriod::Beat, GroovePeriod::Bar, GroovePeriod::TwoBars})
+  for (const GroovePeriod c : {GroovePeriod::Bar, GroovePeriod::TwoBars, GroovePeriod::FourBars})
     if (groovePeriodTicks(c) == p) return c;
   return std::nullopt;
 }
@@ -112,16 +135,22 @@ double RollState::grooveSwingShown() const noexcept { return groove::swingPercen
 
 void RollState::setGroovePeriod(GroovePeriod p) {
   grooveDraftPeriod_ = p;
+  grooveLayerPicked_ = true;
   const doc::GrooveRegion* cur = grooveSection();
   if (!cur) {
     markNotesDirty();
     if (laneHeaderView) laneHeaderView->refresh();
     return;
   }
-  // The same controls over the new period (hand offsets scaled).
-  const doc::Groove old = cur->groove;
+  // GV.1: Beat edits the beat layer; Bar / 2 Bars / 4 Bars the bar layer, an ON one taking the span (the same controls
+  // over it, hand offsets scaled; an off one shows its default until edited).
+  const doc::Groove old = doc::grooveLayer(cur->groove, grooveLayer());
   const Ticks np = groovePeriodTicks(p);
-  if (np == old.period) return;
+  if (old.period < 2 || np == old.period) {
+    markNotesDirty();
+    if (laneHeaderView) laneHeaderView->refresh();
+    return;
+  }
   (void)setGroove(doc::grooveSetPeriod(old, np), "Groove Period");
 }
 
@@ -179,7 +208,8 @@ void RollState::endGrooveGesture(bool commit) {
     if (st.inGesture()) (void)(commit ? st.commitGesture() : st.cancelGesture());  // ONE undo step (or none)
   } else if (commit && g.shown && clip_) {
     const doc::GrooveRegion* cur = grooveSection();
-    if (!cur || !(cur->groove == *g.shown)) (void)setGroove(*g.shown, g.label);  // the store was busy: one plain step now
+    if (!cur || !(doc::grooveLayer(cur->groove, grooveLayer()) == *g.shown))
+      (void)setGroove(*g.shown, g.label);  // the store was busy: one plain step now
   }
   (void)refresh();
   markNotesDirty();
@@ -208,12 +238,18 @@ bool RollState::removeGroove() {
   const doc::GrooveRegion* cur = grooveSection();
   if (!cur) return false;
   if (grooveGesture_) endGrooveGesture(false);
-  // The section goes (the track is straight there again); the draft keeps its period and divisions.
-  const int64_t divisions = cur->groove.divisions;
+  // The section goes, both layers (the track is straight there again); the draft keeps its period and divisions.
+  const int64_t divisions = grooveDivisions();
   const std::optional<GroovePeriod> period = groovePeriodChoice();
-  doc::Groove none;
-  none.period = cur->groove.period;
-  if (!setGroove(none, "Remove Groove")) return false;
+  std::vector<doc::GrooveRegion> out = ctx.doc()->timeline->grooveRegions;
+  const doc::TrackId track = ref_.track;
+  const Ticks start = cur->range.start;
+  std::erase_if(out, [&](const doc::GrooveRegion& r) { return r.target == track && r.range.start == start; });
+  if (Status st = ctx.store().dispatch(doc::Batch{"Remove Groove", {doc::SetGrooveRegions{std::move(out)}}}); !st) {
+    ctx.setStatus("Remove Groove: " + st.error().message);
+    return false;
+  }
+  (void)refresh();
   grooveDraftDivisions_ = divisions;
   if (period) grooveDraftPeriod_ = *period;
   markNotesDirty();
@@ -323,13 +359,14 @@ LaneHeaderWidget::LaneHeaderWidget(RollState& s) : Widget("lane-header"), s_(s) 
   };
   // The period, and Remove (the section deleted).
   Widget& r0 = row();
-  period_ = &r0.add<Dropdown>("period", std::vector<std::string>{"Beat", "Bar", "2 Bars"}, 0);
+  period_ = &r0.add<Dropdown>("period", std::vector<std::string>{"Beat", "Bar", "2 Bars", "4 Bars"}, 0);
   period_->setWidth(Length::flex(1));
   period_->setFocusable(false);
-  period_->setInfo("Groove Period", "How long one cycle of the groove is: a beat or a bar of the clip's signature, or "
-                                    "two bars. The pattern repeats every period; changing it keeps the controls.");
+  period_->setInfo("Groove Period", "Which layer of the groove the lane edits and how long its cycle is: Beat edits the "
+                                    "beat layer (a beat of the clip's signature); Bar, 2 Bars and 4 Bars edit the bar "
+                                    "layer over that span. Played time is the bar layer applied after the beat layer.");
   period_->onChange = [this](int32_t i) {
-    s_.setGroovePeriod(static_cast<RollState::GroovePeriod>(std::clamp(i, 0, 2)));
+    s_.setGroovePeriod(static_cast<RollState::GroovePeriod>(std::clamp(i, 0, 3)));
     s_.focusNotes();
   };
   remove_ = &r0.add<Button>("remove", "\xC3\x97");

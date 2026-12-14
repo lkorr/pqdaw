@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <numeric>
 #include <utility>
 
 namespace pq::doc {
@@ -315,6 +316,85 @@ WarpCycleId addGrooveCycle(WarpPool& pool, const Groove& g) {
   w.reserve(nodes.size());
   for (const GrooveNode& n : nodes) w.push_back({n.src, n.dst});
   return pool.addCycle(g.period, w, std::isnan(g.amount) ? 1.0 : static_cast<double>(g.amount));
+}
+
+// ---- Layers (GV.1) ------------------------------------------------------------------------------------------------
+
+namespace {
+
+bool layerOn(const Groove& g) noexcept { return g.period >= 2; }
+
+// lcm of two periods ≥ 2, or 0 when it passes kMaxGroovePeriod.
+Ticks periodLcm(Ticks a, Ticks b) noexcept {
+  const Ticks q = a / std::gcd(a, b);
+  return q > kMaxGroovePeriod / b ? 0 : q * b;
+}
+
+}  // namespace
+
+Ticks grooveLayersPeriod(const GrooveLayers& l) noexcept {
+  const bool bar = layerOn(l.bar), beat = layerOn(l.beat);
+  if (bar && beat) return periodLcm(l.bar.period, l.beat.period);
+  return bar ? l.bar.period : beat ? l.beat.period : 0;
+}
+
+GrooveLayers normalizeGrooveLayers(GrooveLayers l) {
+  l.bar = normalizeGroove(std::move(l.bar));
+  l.beat = normalizeGroove(std::move(l.beat));
+  if (layerOn(l.bar) && layerOn(l.beat) && periodLcm(l.bar.period, l.beat.period) == 0) l.beat = Groove{};
+  return l;
+}
+
+bool grooveLayersIsNormal(const GrooveLayers& l) { return normalizeGrooveLayers(l) == l; }
+
+bool grooveLayersIsStraight(const GrooveLayers& l) { return grooveIsStraight(l.bar) && grooveIsStraight(l.beat); }
+
+uint64_t grooveLayersHash(const GrooveLayers& l) noexcept {
+  return grooveHash(l.bar) * 1099511628211ull ^ grooveHash(l.beat);
+}
+
+const Groove& grooveFigureLayer(const GrooveLayers& l) noexcept {
+  if (layerOn(l.bar) && l.bar.divisions >= 2 && !grooveIsStraight(l.bar)) return l.bar;
+  return layerOn(l.beat) ? l.beat : l.bar;
+}
+
+void grooveComposed(const GrooveLayers& l, GrooveFollow follow, Ticks& period, std::vector<WarpNode>& nodes) {
+  period = 0;
+  nodes.clear();
+  // Each layer's compiled cycle (amount applied, monotone): the exact integer maps the composition is made of.
+  WarpPool tmp;
+  const WarpCycleId beat = follow != GrooveFollow::Bar && layerOn(l.beat) ? addGrooveCycle(tmp, l.beat) : kIdentityCycle;
+  const WarpCycleId bar = follow != GrooveFollow::Beat && layerOn(l.bar) ? addGrooveCycle(tmp, l.bar) : kIdentityCycle;
+  if (beat == kIdentityCycle && bar == kIdentityCycle) return;
+  const Ticks pb = tmp.cyclePeriod(beat), pa = tmp.cyclePeriod(bar);
+  const Ticks p = beat == kIdentityCycle ? pa : bar == kIdentityCycle ? pb : periodLcm(pa, pb);
+  if (p < 2) return;
+  const WarpPiece pieceB{beat, 0, p, 0}, pieceA{bar, 0, p, 0};
+  // (both ranges first: a view points into the pool's vectors, which the second addWarp may move)
+  const WarpRange rb = beat == kIdentityCycle ? WarpRange{} : tmp.addWarp(std::span(&pieceB, 1));
+  const WarpRange ra = bar == kIdentityCycle ? WarpRange{} : tmp.addWarp(std::span(&pieceA, 1));
+  const TimeWarp B = tmp.view(rb), A = tmp.view(ra);
+  // The composition's knots: B's own, and where B reaches each of A's (the smallest x with B(x) ≥ the knot).
+  std::vector<Ticks> xs;
+  WarpCursor cb, ca;
+  for (Ticks x = B.nextKnot(0, cb); x < p; x = B.nextKnot(x, cb)) xs.push_back(x);
+  for (Ticks a = A.nextKnot(0, ca); a < p; a = A.nextKnot(a, ca)) xs.push_back(B.inv(a));
+  std::sort(xs.begin(), xs.end());
+  xs.erase(std::unique(xs.begin(), xs.end()), xs.end());
+  nodes.reserve(xs.size());
+  for (const Ticks x : xs)
+    if (x > 0 && x < p) nodes.push_back({x, A.fwd(B.fwd(x))});
+  normalizeWarpNodes(p, nodes);
+  period = p;
+}
+
+WarpCycleId addGrooveCycle(WarpPool& pool, const GrooveLayers& l, GrooveFollow follow) {
+  // (One warped layer: grooveComposed returns its compiled nodes, which addCycle at amount 1 keeps as they are, so the
+  // table is exactly addGrooveCycle(pool, that layer)'s.)
+  Ticks period = 0;
+  std::vector<WarpNode> nodes;
+  grooveComposed(l, follow, period, nodes);
+  return period < 2 ? kIdentityCycle : pool.addCycle(period, nodes, 1.0);
 }
 
 }  // namespace pq::doc
