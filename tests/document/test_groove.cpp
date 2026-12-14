@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <memory>
 #include <random>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -135,9 +136,10 @@ TEST_CASE("groove: MOS and hardness") {
     euclid = same;
   }
   CHECK(euclid);
-  // The word: maximally even, L first (LssLssLs); rotation shifts it (ssLssLsL).
-  CHECK(dsts(g) == std::vector<Ticks>{2 * u, 3 * u, 4 * u, 6 * u, 7 * u, 8 * u, 10 * u});
-  CHECK(dsts(mos(bar, 3, 5, 1.0 / 3.0, 1)) == std::vector<Ticks>{u, 2 * u, 4 * u, 5 * u, 6 * u, 8 * u, 9 * u});
+  // The word: maximally even; GL.2: rotation is the MODE, brightest first (LsLssLss), each next one a generator step
+  // darker (LssLsLss, LssLssLs, sLsLssLs, sLssLsLs, sLssLssL, ssLsLssL, ssLssLsL).
+  CHECK(dsts(g) == std::vector<Ticks>{2 * u, 3 * u, 5 * u, 6 * u, 7 * u, 9 * u, 10 * u});
+  CHECK(dsts(mos(bar, 3, 5, 1.0 / 3.0, 1)) == std::vector<Ticks>{2 * u, 3 * u, 4 * u, 6 * u, 7 * u, 9 * u, 10 * u});
   CHECK(grooveSetRotation(g, 8 + 3).mos.rotation == 3);
   CHECK(grooveSetRotation(g, -1).mos.rotation == 7);
   // Another simple ratio on its grid: 3:1 on /14.
@@ -154,9 +156,9 @@ TEST_CASE("groove: MOS and hardness") {
   // h = +1: the 5 small steps vanish (1 tick each), 3 equal steps remain; h = −1: the L steps vanish, 5 equal remain.
   const std::vector<Ticks> hard = dsts(mos(bar, 3, 5, 1.0));
   CHECK(hard[0] == doctest::Approx(double(bar) / 3).epsilon(1e-4));
-  CHECK(hard[1] - hard[0] == 1);
-  CHECK(hard[2] - hard[1] == 1);
-  CHECK(hard[3] == doctest::Approx(2.0 * double(bar) / 3).epsilon(1e-4));
+  CHECK(hard[1] - hard[0] == 1);  // (GL.2: mode 1 = LsLssLss)
+  CHECK(hard[2] == doctest::Approx(2.0 * double(bar) / 3).epsilon(1e-4));
+  CHECK(hard[3] - hard[2] == 1);
   const std::vector<Ticks> soft = dsts(mos(bar, 3, 5, -1.0));
   CHECK(soft[0] == 1);
   CHECK(soft[1] == doctest::Approx(double(bar) / 5).epsilon(1e-4));
@@ -250,12 +252,12 @@ TEST_CASE("groove: figure and MOS list") {
   }
   CHECK(grooveFigure(Groove{}, 5).n == 5);
   CHECK(grooveFigure(Groove{}, 0).n == 0);
-  // 3L5s: classes follow the word LssLssLs; src on the 8 grid, dst as the nodes.
+  // 3L5s: classes follow the word (GL.2: the brightest mode, LsLssLss); src on the 8 grid, dst as the nodes.
   const Groove g = mos(bar, 3, 5, 1.0 / 3.0);
   const GrooveFigure f = grooveFigure(g, bar);
   CHECK(f.n == 8);
   CHECK(f.period == bar);
-  CHECK(std::vector<uint8_t>(f.cls.begin(), f.cls.begin() + 8) == std::vector<uint8_t>{0, 1, 1, 0, 1, 1, 0, 1});
+  CHECK(std::vector<uint8_t>(f.cls.begin(), f.cls.begin() + 8) == std::vector<uint8_t>{0, 1, 0, 1, 1, 0, 1, 1});
   const Nodes nodes = grooveNodes(g);
   CHECK(f.src[0] == 0);
   CHECK(f.dst[0] == 0);
@@ -264,9 +266,9 @@ TEST_CASE("groove: figure and MOS list") {
     CHECK(f.dst[k + 1] == nodes[k].dst);
   }
   CHECK(f.src[8] == 0);  // past n: zero
-  // Rotation rotates the classes; a plain groove has one class; the period is the groove's, not the bar's.
+  // The mode rotates the classes (mode 2: LssLsLss); a plain groove has one class; the period is the groove's.
   const GrooveFigure fr = grooveFigure(grooveSetRotation(g, 1), bar);
-  CHECK(std::vector<uint8_t>(fr.cls.begin(), fr.cls.begin() + 8) == std::vector<uint8_t>{1, 1, 0, 1, 1, 0, 1, 0});
+  CHECK(std::vector<uint8_t>(fr.cls.begin(), fr.cls.begin() + 8) == std::vector<uint8_t>{0, 1, 1, 0, 1, 0, 1, 1});
   auto classes = [](const GrooveFigure& x) { return std::vector<uint8_t>(x.cls.begin(), x.cls.begin() + x.n); };
   const GrooveFigure plain = grooveFigure(grooveDivide(kPpq, 4), bar);
   CHECK(plain.n == 4);
@@ -277,7 +279,7 @@ TEST_CASE("groove: figure and MOS list") {
   // DR.6: the classes are how the steps SOUND (from the generator), not the MOS key.
   // (1) left of centre the word's "L" steps are the short ones: 3L 5s at h < 0 is classed as the 5L 3s it plays
   const GrooveFigure fl = grooveFigure(mos(bar, 3, 5, -1.0 / 3.0), bar);
-  CHECK(classes(fl) == std::vector<uint8_t>{1, 0, 0, 1, 0, 0, 1, 0});
+  CHECK(classes(fl) == std::vector<uint8_t>{1, 0, 1, 0, 0, 1, 0, 0});
   for (int k = 0; k < 8; ++k) {  // class 0 really is the longer step
     const Ticks len = (k + 1 < 8 ? fl.dst[std::size_t(k) + 1] : bar) - fl.dst[std::size_t(k)];
     CHECK((len > bar / 8) == (fl.cls[std::size_t(k)] == 0));
@@ -572,4 +574,32 @@ TEST_CASE("GL.1 layers: played time = bar ∘ beat; Follow names each layer alon
   CHECK(period == bar);
   REQUIRE(both.spans()[0].n <= nodes.size() + 2);  // (addCycle may drop a collinear one)
   for (const WarpNode& n : nodes) CHECK(both.fwd(n.src) == n.dst);
+}
+
+TEST_CASE("GL.2 groove modes: rotation is the mode index, brightest to darkest in generator order") {
+  const Ticks bar = 4 * kPpq;
+  const std::vector<std::string> want = {"LsLssLss", "LssLsLss", "LssLssLs", "sLsLssLs", "sLssLsLs", "sLssLssL", "ssLsLssL", "ssLssLsL"};
+  CHECK(grooveModeCount(GrooveMos{3, 5, 0}) == 8);
+  for (int32_t k = 0; k < 8; ++k) CHECK(grooveWord(mos(bar, 3, 5, 1.0 / 3.0, k)) == want[static_cast<size_t>(k)]);
+  // 5L 2s: the diatonic modes, Lydian first (LLLsLLs) … Locrian last; the ticket's LLLsLLs → LsLLsLL is four modes on
+  // (Lydian, Ionian, Mixolydian, Dorian, Aeolian: one generator each).
+  CHECK(grooveWord(mos(7 * 840, 5, 2, 1.0 / 3.0, 0)) == "LLLsLLs");
+  CHECK(grooveWord(mos(7 * 840, 5, 2, 1.0 / 3.0, 1)) == "LLsLLLs");
+  CHECK(grooveWord(mos(7 * 840, 5, 2, 1.0 / 3.0, 6)) == "sLLsLLL");
+  CHECK(grooveWord(mos(7 * 840, 5, 2, 1.0 / 3.0, 4)) == "LsLLsLL");
+  // Not coprime: 4L 4s has two modes (LsLsLsLs, sLsLsLsL); rotation wraps by the mode count.
+  CHECK(grooveModeCount(GrooveMos{4, 4, 0}) == 2);
+  CHECK(grooveSetRotation(mos(bar, 4, 4, 0.2), 3).mos.rotation == 1);
+  CHECK(grooveWord(mos(bar, 4, 4, 0.2, 1)) == "sLsLsLsL");
+  // Left of centre the word is what sounds (the stored L steps are the short ones).
+  CHECK(grooveWord(mos(bar, 3, 5, -1.0 / 3.0, 0)) == "sLsLLsLL");
+  CHECK(grooveWord(grooveDivide(bar, 8)).empty());
+  // Every mode is a distinct rotation of the one maximally even word.
+  for (int32_t n = 2; n <= 16; ++n)
+    for (const GrooveMos m : grooveMosList(n)) {
+      std::vector<int32_t> offs;
+      for (int32_t k = 0; k < grooveModeCount(m); ++k) offs.push_back(grooveModeOffset(m, k));
+      std::sort(offs.begin(), offs.end());
+      CHECK(std::adjacent_find(offs.begin(), offs.end()) == offs.end());
+    }
 }

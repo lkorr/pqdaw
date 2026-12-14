@@ -815,6 +815,10 @@ public:
   // the circle (PatchNudge::tuningWheel; showing it opens the block). Its Wheel button, its menu.
   bool tuningWheel(doc::TrackId track) const noexcept;
   void setTuningWheel(doc::TrackId track, bool wheel);
+  // GL.2: a band's groove block opened in place to its groove circle, or closed (doc::PatchNudge::grooveOpen; view state
+  // saved with the project, not undoable). A double-click on the block, or its menu.
+  bool grooveOpen(doc::TrackId track) const noexcept;
+  void setGrooveOpen(doc::TrackId track, bool open);
   void setAllFolded(bool folded);
   // A lane cable's tap: where it leaves its lane's top edge (world x; nullopt: back to the default, the lane's left end). One undo
   // step (doc::SetWireTap).

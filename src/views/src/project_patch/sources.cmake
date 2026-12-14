@@ -8,7 +8,9 @@ set(PQ_VIEWS_PROJECT_PATCH_SOURCES
   src/project_patch/panels.cpp  # TX.panel-faces: closed stock devices as their Device-view panels
   src/project_patch/panel_windows.cpp  # GU.5: the groups' panel windows, send-to-panel, link lines
   src/project_patch/mixer_face.cpp  # TX.mixer-look: a track's mixer drawn as a face
+  src/project_patch/tree_face.cpp  # GL.2: a band block hosting a widget tree when opened (the tuning and groove blocks)
   src/project_patch/tuning_face.cpp  # BR.tuning-block: a MIDI band's tuning block (closed panel / opened MOS wheel)
+  src/project_patch/groove_face.cpp  # GL.2: a MIDI / audio band's groove block (closed plate / opened groove circle)
   src/project_patch/lane_window.cpp  # T5.x-one-circuit: the MIDI / audio sources as windows onto their lanes
   src/project_patch/lane_edit.cpp  # TX.lane-edit: the windows as an edit surface of the arrangement
   src/project_patch/node_menu_edits.cpp  # TX.node-menu: spawn, insert on a cable, splice, dissolve, push-apart

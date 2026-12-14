@@ -10,9 +10,12 @@
 // The controls ("EDO : MOS = subdivisions : MOS groove"):
 //   divisions n   the period cut in n equal written steps: src_k = round(k · period / n), k = 1 … n − 1. It is also
 //                 the grid of the track the groove sits on (views: the piano roll's grid inside the section).
-//   mos           optional: nL large and nS small steps, nL + nS == n, arranged as the maximally even word (step j is
-//                 L when pq::euclidOnset(j + rotation, nL, n): the same word the arp's Euclid uses), rotated by
-//                 `rotation` steps. nL == 0: plain division.
+//   mos           optional: nL large and nS small steps, nL + nS == n, arranged as the maximally even word (the same
+//                 word the arp's Euclid uses: pq::euclidOnset(j + r, nL, n) for some step offset r) in MODE `rotation`
+//                 (GL.2): the word's distinct rotations ordered brightest → darkest (L steps earliest first; the
+//                 tuning MOS circle's order of a scale's modes), so rotation + 1 is the next mode down the generator
+//                 chain — 3L 5s: LsLssLss, LssLsLss, LssLssLs, sLsLssLs, … (grooveModeOffset). nL == 0: plain
+//                 division.
 //   hardness h    ∈ [−1, 1] = (L − s) / (L + s), so L : s = (1 + h) : (1 − h). 0: equal steps (the division itself);
 //                 1/3: 2:1; +1: the s steps vanish (nL equal steps); −1: the L steps vanish (nS equal steps). aLbs at
 //                 h < 0 is the pattern of bLas at −h: one control crosses 3L5s → 8 equal → 5L3s. Generated dst of
@@ -57,7 +60,7 @@ struct GrooveNode {  // 0 < src < period, strictly increasing in both src and ds
 };
 
 struct GrooveMos {  // nL + nS == divisions; nL == 0 (then nS == 0, rotation == 0): plain division
-  int32_t nL = 0, nS = 0, rotation = 0;  // rotation in [0, divisions)
+  int32_t nL = 0, nS = 0, rotation = 0;  // rotation: the mode, in [0, grooveModeCount)
   bool on() const noexcept { return nL > 0; }
   friend bool operator==(const GrooveMos&, const GrooveMos&) = default;
 };
@@ -132,10 +135,19 @@ Groove grooveSetPeriod(const Groove& g, Ticks period);
 // A new division count: the MOS and the hand offsets go (swing and amount stay).
 Groove grooveSetDivisions(const Groove& g, int64_t n);
 // The MOS nL L + nS s (nL + nS must be g.divisions, both ≥ 1; anything else: no MOS). The hand offsets go when the
-// key changes; the rotation is kept (mod n); a hardness of 0 becomes 1/3 (2:1) so the pick is audible.
+// key changes; the rotation (mode) is kept (mod the new mode count); a hardness of 0 becomes 1/3 (2:1) so the pick is
+// audible.
 Groove grooveSetMos(const Groove& g, int32_t nL, int32_t nS);
 Groove grooveSetHardness(const Groove& g, double h);  // offsets kept; no effect without a MOS
-Groove grooveSetRotation(const Groove& g, int32_t rotation);  // offsets kept; any integer (mod n)
+Groove grooveSetRotation(const Groove& g, int32_t rotation);  // offsets kept; any integer (mod the mode count)
+// ---- Modes (GL.2) ----
+// How many distinct modes the MOS has: n / gcd(nL, n) (4L 4s: 2); 1 without a MOS.
+int32_t grooveModeCount(GrooveMos m) noexcept;
+// The step offset r of mode `mode` (taken mod the count): its step j is L when pq::euclidOnset(j + r, nL, n).
+int32_t grooveModeOffset(GrooveMos m, int32_t mode) noexcept;
+// The word of `g` as it SOUNDS ("LsLssLss"; L = a long step: a MOS left of centre swaps the letters, as
+// grooveFigure classes them); empty without a MOS.
+std::string grooveWord(const Groove& g);
 Groove grooveSwing(const Groove& g, double s);        // sets the swing; offsets kept
 // A node drag: node k (0-based index into grooveNodes) plays at `dst` (clamped between its neighbours, ≥ 1 tick each
 // side): offsets[k] = dst − generated dst.
@@ -145,7 +157,7 @@ Groove grooveReset(const Groove& g);
 
 // ---- Validation ---------------------------------------------------------------------------------------------------
 // period clamped to [0, kMaxGroovePeriod] (< 2: divisions 1, nothing else), divisions to [1, min(period,
-// kMaxGrooveDivisions)], a MOS that does not add up to the divisions dropped (rotation reduced mod n), hardness and
+// kMaxGrooveDivisions)], a MOS that does not add up to the divisions dropped (rotation reduced mod the mode count), hardness and
 // swing to [−1, 1] (NaN → 0; hardness 0 without a MOS), amount to [0, 1] (NaN → 1), offsets dropped unless there are
 // n − 1 of them and one is not 0, each clamped to [−period, period].
 Groove normalizeGroove(Groove g);

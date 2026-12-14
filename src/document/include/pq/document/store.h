@@ -67,6 +67,9 @@ inline constexpr float kMaxPatchScale = 3.0f;
 // outside its band's left edge) is OPENED to its MOS circle, and (BR.tuning-outside) whether that opened block is grown
 // to the full WHEEL (the region chart left of the circle). Saved as the entry's optional "tuningOpen" / "tuningWheel";
 // view state like the nudge (not undoable).
+// GL.2: a MIDI or audio track's entry also keeps whether its band's GROOVE BLOCK (the view of the track's groove, hitched
+// outside its band's left edge, left of the tuning block) is OPENED to its groove circle. Saved as the entry's optional
+// "grooveOpen"; view state like the nudge (not undoable).
 // BR.H: a block inside an opened group has a PLACE there instead of a nudge: `placeIn` its group's device id, dx / dy its
 // top-left in the group's own units (from the capsule's top-left, before the group's scale), kept whatever the group's
 // layouter does later (wires, blocks added or removed, sizes); 0 = none (a block outside any group: dx / dy its nudge).
@@ -88,11 +91,12 @@ struct PatchNudge {
   bool folded = false;  // TL.1
   bool tuningOpen = false;   // BR.tuning-block
   bool tuningWheel = false;  // BR.tuning-outside (only while tuningOpen)
+  bool grooveOpen = false;   // GL.2
   uint32_t placeIn = 0;      // BR.H
   float pinTop = 0.0f, slotW = 0.0f, slotH = 0.0f;  // BR.H (a group's)
   bool empty() const noexcept {
     return dx == 0.0f && dy == 0.0f && scale == 1.0f && !inPinned && !outPinned && !mixerPlaced && laneH == 0.0f && !folded &&
-           !tuningOpen && !tuningWheel && placeIn == 0 && pinTop == 0.0f;
+           !tuningOpen && !tuningWheel && !grooveOpen && placeIn == 0 && pinTop == 0.0f;
   }
   friend bool operator==(const PatchNudge&, const PatchNudge&) noexcept = default;
 };

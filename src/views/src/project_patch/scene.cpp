@@ -70,6 +70,7 @@ SymbolSpec specOf(const Node& n) {
       inStub = outStub = 0.0f;
       break;
     case NodeKind::Tuning:  // BR.tuning-block: drawn as its face (TuningFace), its sockets on its edges
+    case NodeKind::Groove:  // GL.2: drawn as its face (GrooveFace), no sockets
       s.symbol = Symbol::Subcircuit;
       inStub = outStub = 0.0f;
       break;
@@ -148,6 +149,7 @@ uint64_t nodeIdentity(const ProjectPatch& pp, uint32_t i) noexcept {
     case NodeKind::Input: return (7ull << 60) | track;
     case NodeKind::Tuning: return (8ull << 60) | track;
     case NodeKind::AudioIn: return (9ull << 60) | track;  // RT.3
+    case NodeKind::Groove: return (10ull << 60) | track;  // GL.2
   }
   return 0;
 }
@@ -347,6 +349,15 @@ ProjectScene buildProjectScene(const ProjectPatch& pp, std::span<const InnerScen
       f.panel = true;
       sc.faces.push_back(std::move(f));
     }
+    // GL.2: a band's groove block is drawn as its face (GrooveFace; closed and opened are two faces).
+    if (n.kind == NodeKind::Groove && n.band < pp.bands.size()) {
+      circuit::SceneFace f;
+      f.node = v;
+      f.owner = pp.bands[n.band].track.value;
+      f.path = grooveFacePath(n);
+      f.panel = true;
+      sc.faces.push_back(std::move(f));
+    }
     // Labels: titles as buildScene places them; pin labels inside blocks.
     SceneLabel title;
     title.node = v;
@@ -380,7 +391,8 @@ ProjectScene buildProjectScene(const ProjectPatch& pp, std::span<const InnerScen
       case NodeKind::Sum:
       case NodeKind::Input:
       case NodeKind::AudioIn:  // RT.3: the canvas draws its chip
-      case NodeKind::Tuning: title.node = UINT32_MAX; break;  // the symbol says it (an input socket: hidden; a tuning block: its face)
+      case NodeKind::Tuning:
+      case NodeKind::Groove: title.node = UINT32_MAX; break;  // the symbol says it (an input socket: hidden; a tuning / groove block: its face)
     }
     if (title.node != UINT32_MAX) sc.labels.push_back(title);
     // TMM.13-fix2 (MM review "UI and aesthetic" 8): in a scoped canvas (the free-device rack, a group's panel) a face has

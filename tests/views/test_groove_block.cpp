@@ -1,0 +1,381 @@
+// GL.2 (docs/plans/BR13.md "GL.2"): every MIDI and audio band's GROOVE BLOCK in the project patch view — hitched outside
+// its band left of the tuning block, level with it; opened in place by a double-click (saved with the project) growing
+// leftward; a track without a section creates one over the song (or the loop) with its button; the circle's ◀ ▶ and a
+// ring drag step the MOS through its modes in generator order (the document's GrooveMos::rotation, one undo step each);
+// the Bar | Beat switch picks the layer the circle and the controls edit — the same document groove the arrangement's
+// strip edits; the hand sweeps clockwise from 12 o'clock as the transport plays and the passed onsets glow. Real
+// dispatch through the window. Goldens: project-patch-groove-closed, -one, -two, -playing.
+
+#include <doctest/doctest.h>
+
+#include <cmath>
+#include <memory>
+#include <numbers>
+#include <optional>
+#include <string>
+
+#include "pq/document/edit_ops.h"
+#include "pq/document/serialize.h"
+#include "pq/ui/controls.h"
+#include "pq/ui/gpu.h"
+#include "pq/ui/image.h"
+#include "pq/ui/test_driver.h"
+#include "pq/views/fake_transport.h"
+#include "pq/views/project_patch/project_patch_view.h"
+#include "pq/views/shell/shell.h"
+#include "pq/views/view_scenes.h"
+#include "../../src/views/src/common/groove_circle.h"
+#include "../../src/views/src/project_patch/internal.h"
+#include "../ui/golden_check.h"
+#include "views_test_util.h"
+
+using namespace pq;
+using namespace pq::ui;
+using namespace pq::views;
+using namespace pq::views::project_patch;
+
+namespace {
+
+const doc::DeviceLibrary& library() {
+  static std::unique_ptr<doc::DeviceLibrary> lib = [] {
+    auto r = doc::loadDeviceLibrary(std::string(PQ_TEST_DATA_DIR) + "/../stdlib");
+    REQUIRE_MESSAGE(r.ok(), (r.ok() ? std::string() : r.error().message));
+    return std::move(*r);
+  }();
+  return *lib;
+}
+
+const doc::Track* named(const doc::Project& p, std::string_view name) {
+  const doc::Track* found = nullptr;
+  doc::forEachTrack(p, [&](const doc::Track& t, const doc::Track*) {
+    if (!found && t.name == name) found = &t;
+  });
+  REQUIRE_MESSAGE(found != nullptr, "no track " << std::string(name));
+  return found;
+}
+
+// The shell over the sketch project (Keys, Pad, Mod: MIDI; Space: a return), the patch view shown without the morph.
+struct Ui {
+  FakeTransport port;
+  ViewContext ctx{port};
+  TestDriver d{1280, 800};
+  std::unique_ptr<Shell> shell;
+
+  Ui() {
+    ctx.setDeviceLibrary(&library());
+    const pq::Status built = buildSketchProject(ctx.store());
+    REQUIRE_MESSAGE(built.ok(), (built.ok() ? std::string() : built.error().message));
+    auto s = Shell::create(d.tree(), ctx);
+    REQUIRE_MESSAGE(s.ok(), (s.ok() ? "" : s.error().message));
+    shell = std::move(*s);
+    REQUIRE(d.enableGpu().ok());
+    d.tree().layoutNow();
+    view().setShown(true, false);
+    d.tree().layoutNow();
+  }
+  ~Ui() { d.tree().setRoot(std::make_unique<Widget>()); }
+
+  ProjectPatchView& view() const {
+    ProjectPatchView* v = findProjectPatch(*shell);
+    REQUIRE(v != nullptr);
+    return *v;
+  }
+  const ProjectPatch& pp() const { return view().patch(); }
+  doc::TrackId track(std::string_view name) const { return named(*ctx.doc(), name)->id; }
+  const Band& band(std::string_view name) const {
+    const uint32_t b = pp().bandOf(track(name));
+    REQUIRE(b != kNone);
+    return pp().bands[b];
+  }
+  const Node& block(std::string_view name) const {
+    REQUIRE(band(name).groove != kNone);
+    return pp().nodes[band(name).groove];
+  }
+  size_t history() const { return ctx.store().history().cursor(); }
+  Vec2 dev(float x, float y) const { return view().canvas().toDevice({x, y}); }
+  // The band's groove block framed at zoom 1 (its panel px are device px from its top-left).
+  void frame(std::string_view name) {
+    const Node& g = block(name);
+    circuit::CircuitCanvas::View cv;
+    cv.zoom = 1.0;
+    cv.x = static_cast<double>(g.x) - 20.0;
+    cv.y = static_cast<double>(g.y) - 20.0;
+    view().canvas().setView(cv);
+    d.tree().layoutNow();
+    d.step();
+  }
+  Face* face(std::string_view name) const {
+    const uint32_t gn = band(name).groove;
+    const uint32_t sn = gn < view().scene().sceneNode.size() ? view().scene().sceneNode[gn] : kNone;
+    REQUIRE(sn != kNone);
+    return view().canvas().panelOn(sn);
+  }
+  // Device point of panel px `p` of `name`'s opened block.
+  Vec2 onBlock(std::string_view name, Vec2 p) const {
+    const Node& g = block(name);
+    const Vec2 o = dev(g.x, g.y);
+    return {std::round(o.x) + p.x, std::round(o.y) + p.y};
+  }
+  Vec2 centreOf(std::string_view name, const Widget& w) const {
+    const IRect r = w.rect();
+    return onBlock(name, {static_cast<float>(r.x) + static_cast<float>(r.w) * 0.5f, static_cast<float>(r.y) + static_cast<float>(r.h) * 0.5f});
+  }
+  // Keys's section (null: none).
+  const doc::GrooveRegion* section(std::string_view name) const {
+    for (const doc::GrooveRegion& r : ctx.doc()->timeline->grooveRegions)
+      if (r.target == track(name)) return &r;
+    return nullptr;
+  }
+  void addSection(std::string_view name, const doc::GrooveLayers& l) {
+    doc::GrooveRegion r;
+    r.range = {0, 8 * kTicksPerWhole};
+    r.target = track(name);
+    r.groove = l;
+    auto e = doc::ops::addGrooveRegion(*ctx.doc(), r);
+    REQUIRE(e.ok());
+    REQUIRE(ctx.store().dispatch(e->command).ok());
+    d.step();
+  }
+  // Keys's block opened, framed and laid out: its circle.
+  groove::GrooveCircle& open(std::string_view name) {
+    view().setGrooveOpen(track(name), true);
+    frame(name);
+    d.step();
+    Face* f = face(name);
+    REQUIRE(f != nullptr);
+    groove::GrooveCircle* c = grooveFaceCircle(*f);
+    REQUIRE(c != nullptr);
+    return *c;
+  }
+};
+
+doc::Groove mos35() { return doc::grooveSetMos(doc::grooveDivide(kTicksPerWhole, 8), 3, 5); }  // 3L 5s at 2:1
+
+}  // namespace
+
+TEST_CASE("groove block (GL.2): one per MIDI and audio band, left of the tuning block and level with it; none on a return") {
+  Ui u;
+  for (const char* name : {"Keys", "Pad", "Mod"}) {
+    CAPTURE(name);
+    const Band& b = u.band(name);
+    REQUIRE(b.groove != kNone);
+    REQUIRE(b.tuning != kNone);
+    const Node& g = u.pp().nodes[b.groove];
+    const Node& t = u.pp().nodes[b.tuning];
+    CHECK(g.kind == NodeKind::Groove);
+    CHECK_FALSE(g.expanded);
+    CHECK(g.w == metrics::kGrooveW);
+    CHECK(g.h == metrics::kGrooveH);
+    CHECK(g.x + g.w == doctest::Approx(t.x - metrics::kGrooveGap));
+    CHECK(g.y == doctest::Approx(t.y));
+    CHECK(g.inputs.empty());
+    CHECK(g.outputs.empty());
+  }
+  CHECK(u.band("Space").groove == kNone);
+  CHECK(checkAgainstGraph(u.pp(), *u.ctx.doc(), *u.view().lowered()) == "");
+}
+
+TEST_CASE("groove block: a double-click opens it in place (saved), growing leftward; another on its header closes it") {
+  Ui u;
+  const doc::TrackId keys = u.track("Keys");
+  const float right = u.block("Keys").x + u.block("Keys").w;
+  u.frame("Keys");
+  {
+    const Node& g = u.block("Keys");
+    u.d.doubleClick(u.dev(g.x + g.w * 0.5f, g.y + g.h * 0.5f));
+  }
+  u.d.step();
+  CHECK(u.view().grooveOpen(keys));
+  const Node& g = u.block("Keys");
+  CHECK(g.expanded);
+  CHECK(g.w == metrics::kGrooveOpenW);
+  CHECK(g.x + g.w == doctest::Approx(right));
+  CHECK(g.y + g.h < u.band("Keys").laneY);
+  {
+    auto text = doc::serializeProject(*u.ctx.doc(), u.ctx.store().view());
+    REQUIRE(text.ok());
+    CHECK(text->find("\"grooveOpen\"") != std::string::npos);
+    auto back = doc::parseProject(*text);
+    REQUIRE_MESSAGE(back.ok(), (back.ok() ? std::string() : back.error().message));
+    const auto it = back->view.patchNudges.find(keys.value);
+    REQUIRE(it != back->view.patchNudges.end());
+    CHECK(it->second.grooveOpen);
+  }
+  u.frame("Keys");
+  {
+    const Node& o = u.block("Keys");
+    u.d.doubleClick(u.dev(o.x + 60.0f, o.y + metrics::kGrooveHeaderH * 0.5f));  // the header's GROOVE label
+  }
+  u.d.step();
+  CHECK_FALSE(u.view().grooveOpen(keys));
+  CHECK(u.block("Keys").w == metrics::kGrooveW);
+  CHECK(u.ctx.store().view().patchNudges.count(keys.value) == 0);
+}
+
+TEST_CASE("groove block: a track without a section offers Create (over the song, or the loop while it is on): one undo step") {
+  Ui u;
+  REQUIRE(u.section("Keys") == nullptr);
+  groove::GrooveCircle& c = u.open("Keys");
+  Face* f = u.face("Keys");
+  auto* create = dynamic_cast<Button*>(grooveFaceWidget(*f, "create"));
+  REQUIRE(create != nullptr);
+  CHECK(create->visible());
+  CHECK(create->text() == "Create Groove over the Song");
+  const size_t h0 = u.history();
+  u.d.click(u.centreOf("Keys", *create));
+  u.d.step();
+  const doc::GrooveRegion* r = u.section("Keys");
+  REQUIRE(r != nullptr);
+  CHECK(u.history() == h0 + 1);
+  CHECK(r->range.start == 0);
+  CHECK(r->range.end % kTicksPerWhole == 0);
+  CHECK(r->range.end >= 4 * kTicksPerWhole);
+  CHECK(r->groove.beat.period == kPpq);  // the edited layer (the beat layer) at its default: straight 16ths
+  CHECK(r->groove.beat.divisions == 4);
+  CHECK(r->groove.bar.period == 0);
+  CHECK_FALSE(create->visible());
+  CHECK(c.ring(doc::GrooveLayer::Beat).onset.size() == 4);
+  // Undo: none again; with the loop on, the button offers the loop.
+  REQUIRE(u.ctx.undo());
+  u.d.step();
+  CHECK(u.section("Keys") == nullptr);
+  doc::LoopRegion loop{2 * kTicksPerWhole, 4 * kTicksPerWhole, true};
+  REQUIRE(u.ctx.store().dispatch(doc::SetLoop{loop}).ok());
+  u.d.step();
+  CHECK(create->text() == "Create Groove over the Loop");
+  u.d.click(u.centreOf("Keys", *create));
+  u.d.step();
+  REQUIRE(u.section("Keys") != nullptr);
+  CHECK(u.section("Keys")->range == TickRange{2 * kTicksPerWhole, 4 * kTicksPerWhole});
+}
+
+TEST_CASE("groove block: the circle's mode buttons and a ring drag step the MOS through its modes (generator order), one undo step each") {
+  Ui u;
+  u.addSection("Keys", doc::GrooveLayers{mos35(), doc::Groove{}});
+  groove::GrooveCircle& c = u.open("Keys");
+  // A section with only a bar layer opens on it.
+  CHECK(c.ring(doc::GrooveLayer::Bar).on);
+  CHECK(c.word() == "LsLssLss");
+  CHECK(c.titleText() == "3L 5s  2:1  over 1 bar");
+  CHECK(c.modeCount() == 8);
+  const size_t h0 = u.history();
+  u.d.click(u.onBlock("Keys", {static_cast<float>(c.modeUp().x) + 4.0f, static_cast<float>(c.modeUp().y) + 4.0f}));
+  u.d.step();
+  CHECK(u.history() == h0 + 1);
+  CHECK(u.section("Keys")->groove.bar.mos.rotation == 1);
+  CHECK(doc::grooveWord(u.section("Keys")->groove.bar) == "LssLsLss");
+  CHECK(c.word() == "LssLsLss");
+  // ◀ from the brightest wraps to the darkest.
+  u.d.click(u.onBlock("Keys", {static_cast<float>(c.modeDown().x) + 4.0f, static_cast<float>(c.modeDown().y) + 4.0f}));
+  u.d.step();
+  u.d.click(u.onBlock("Keys", {static_cast<float>(c.modeDown().x) + 4.0f, static_cast<float>(c.modeDown().y) + 4.0f}));
+  u.d.step();
+  CHECK(u.section("Keys")->groove.bar.mos.rotation == 7);
+  CHECK(u.history() == h0 + 3);
+  // A drag clockwise round the ring, a quarter turn: two modes on (8 modes: one per eighth of a turn), live; one step.
+  constexpr double kPi = std::numbers::pi;
+  const Vec2 a = u.onBlock("Keys", c.ringPoint(doc::GrooveLayer::Bar, 0.0));
+  u.d.down(a);
+  for (int k = 1; k <= 8; ++k) u.d.move(u.onBlock("Keys", c.ringPoint(doc::GrooveLayer::Bar, kPi / 2.0 * k / 8.0)));
+  CHECK(u.section("Keys")->groove.bar.mos.rotation == 1);  // live: 7 → 0 → 1
+  u.d.up(u.onBlock("Keys", c.ringPoint(doc::GrooveLayer::Bar, kPi / 2.0)));
+  u.d.step();
+  CHECK(u.section("Keys")->groove.bar.mos.rotation == 1);
+  CHECK(u.history() == h0 + 4);
+  REQUIRE(u.ctx.undo());
+  u.d.step();
+  CHECK(u.section("Keys")->groove.bar.mos.rotation == 7);
+}
+
+TEST_CASE("groove block: the Bar | Beat switch picks the layer the circle and the controls edit (the arrangement's groove)") {
+  Ui u;
+  u.addSection("Keys", doc::GrooveLayers{mos35(), doc::grooveSwing(doc::grooveDivide(kPpq, 2), 1.0 / 3.0)});
+  groove::GrooveCircle& c = u.open("Keys");
+  Face* f = u.face("Keys");
+  // Both layers: two rings, the bar layer outside; the beat layer edited first (the section has both).
+  CHECK(c.ring(doc::GrooveLayer::Bar).on);
+  CHECK(c.ring(doc::GrooveLayer::Beat).on);
+  CHECK(c.word() == "Ls");  // swung 8ths: a long and a short step
+  CHECK(c.modeCount() == 0);
+  auto* bar = dynamic_cast<Toggle*>(grooveFaceWidget(*f, "layer-bar"));
+  REQUIRE(bar != nullptr);
+  u.d.click(u.centreOf("Keys", *bar));
+  u.d.step();
+  CHECK(bar->on());
+  CHECK(c.word() == "LsLssLss");
+  CHECK(c.modeCount() == 8);
+  // The shared controls now edit the bar layer: its divisions read 8.
+  auto* div = dynamic_cast<DragBox*>(grooveFaceWidget(*f, "divisions"));
+  REQUIRE(div != nullptr);
+  CHECK(div->value() == 8.0);
+  // ▶ edits the bar layer; the beat layer stays.
+  const doc::Groove beat = u.section("Keys")->groove.beat;
+  u.d.click(u.onBlock("Keys", {static_cast<float>(c.modeUp().x) + 4.0f, static_cast<float>(c.modeUp().y) + 4.0f}));
+  u.d.step();
+  CHECK(u.section("Keys")->groove.bar.mos.rotation == 1);
+  CHECK(u.section("Keys")->groove.beat == beat);
+  // An edit elsewhere (the arrangement strip's op, here the document) shows at once.
+  doc::GrooveRegion r = *u.section("Keys");
+  r.groove.bar = doc::grooveSetRotation(r.groove.bar, 4);
+  const doc::TrackId self[1] = {u.track("Keys")};
+  auto e = doc::ops::setGrooveSections(*u.ctx.doc(), self, r.range.start, r, self, "Groove");
+  REQUIRE(e.ok());
+  REQUIRE(u.ctx.store().dispatch(e->command).ok());
+  u.d.step();
+  CHECK(c.mode() == 4);
+  CHECK(c.word() == "sLssLsLs");
+}
+
+TEST_CASE("groove block: the hand sweeps clockwise from 12 o'clock as the transport plays; passed onsets glow; no frames when stopped") {
+  Ui u;
+  u.addSection("Keys", doc::GrooveLayers{mos35(), doc::Groove{}});
+  groove::GrooveCircle& c = u.open("Keys");
+  constexpr double kTwoPi = 2.0 * std::numbers::pi;
+  // Stopped at bar 1: the (dim) hand at 12 o'clock.
+  REQUIRE(c.handAngle(doc::GrooveLayer::Bar).has_value());
+  CHECK(*c.handAngle(doc::GrooveLayer::Bar) == doctest::Approx(0.0));
+  // Playing from a quarter of bar 2: a quarter turn clockwise; the onset just passed glows, the next ones do not.
+  u.port.play(kTicksPerWhole + kTicksPerWhole / 4);
+  u.d.advance(0.3);
+  REQUIRE(c.handAngle(doc::GrooveLayer::Bar).has_value());
+  CHECK(*c.handAngle(doc::GrooveLayer::Bar) == doctest::Approx(kTwoPi / 4.0).epsilon(1e-6));
+  CHECK(c.animating());
+  // 3L 5s at 2:1: onsets at 0, 2, 3, 5, 6, 7, 9, 10 elevenths; a quarter (2.75 / 11) has just passed the one at 2 / 11.
+  CHECK(c.glowOf(doc::GrooveLayer::Bar, 1) > 0.3f);
+  CHECK(c.glowOf(doc::GrooveLayer::Bar, 3) == doctest::Approx(0.0f));
+  // Later in the bar the hand has gone on round (clockwise: the angle grows).
+  u.port.setPlayheadTick(kTicksPerWhole + 3 * kTicksPerWhole / 4);
+  u.d.advance(0.1);
+  CHECK(*c.handAngle(doc::GrooveLayer::Bar) == doctest::Approx(3.0 * kTwoPi / 4.0).epsilon(1e-6));
+  // Stopped: the glows go and the frames stop.
+  u.port.stop();
+  u.d.advance(0.5);
+  CHECK_FALSE(c.animating());
+  CHECK(c.glowOf(doc::GrooveLayer::Bar, 1) == doctest::Approx(0.0f));
+}
+
+namespace {
+void golden(const char* name) {
+  uint32_t w = 0, h = 0;
+  viewSceneDefaultSize(name, w, h);
+  GpuOptions o;
+  o.validation = true;
+  auto img = renderViewScene(name, {}, w, h, {}, o, &library());
+  REQUIRE_MESSAGE(img.ok(), (img.ok() ? "" : img.error().message));
+  const std::string path = std::string(PQ_TEST_DATA_DIR) + "/views/golden/" + name + ".png";
+  auto ref = readPng(path);
+  if (!ref) (void)writePng(std::string(name) + ".actual.png", *img);
+  REQUIRE_MESSAGE(ref.ok(), (ref.ok() ? "" : ref.error().message));
+  ImageDiff d;
+  CHECK(pq::ui::test::matchesGolden(name, *img, *ref, true, &d));
+}
+}  // namespace
+
+// Keys's groove and tuning blocks closed, close up (G-R-O-O-V-E, the bar layer's 8 steps).
+TEST_CASE("render: project-patch-groove-closed matches the golden image") { golden("project-patch-groove-closed"); }
+// Opened on one layer: 3L 5s over a bar at 2:1.
+TEST_CASE("render: project-patch-groove-one matches the golden image") { golden("project-patch-groove-one"); }
+// Two layers: that bar layer outside (edited), swung 8ths inside.
+TEST_CASE("render: project-patch-groove-two matches the golden image") { golden("project-patch-groove-two"); }
+// Mid-play: the hands at beat 3 + an 8th of bar 2, the passed onsets glowing.
+TEST_CASE("render: project-patch-groove-playing matches the golden image") { golden("project-patch-groove-playing"); }

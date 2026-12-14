@@ -52,6 +52,12 @@
 //              spine. The lane's notes link is drawn into it (Edge::drawnTo: a cable out of the lane's left end) and a
 //              cable of the same wire goes on from its output across the band's edge to the instrument. It cannot be
 //              deleted or rewired.
+//   groove     (GL.2) every MIDI and audio band's GROOVE BLOCK (lanes() mode only), hitched outside its band like the
+//              tuning block, in the same gutter LEFT of it (its right edge kGrooveGap left of the tuning block's left edge;
+//              without a tuning block, where the tuning block's right edge would be), level with it on the spine. A view
+//              of the track's groove (the arrangement's groove lane), not a device: no sockets, it cannot be deleted.
+//              Closed (the default) a narrow vertical plate labelled GROOVE; opened (doc::PatchNudge::grooveOpen: a
+//              double-click, its menu) it grows LEFTWARD in place to its groove circle and controls (groove_face.cpp).
 //   group      a container around its band and its members' bands; its own chain starts right of its members' mixers.
 // Edges: TX.all-free — every document wire is one edge (notes, chain, modulation: EdgeKind; BR.patch-io: one per frame it
 // crosses more, Edge::hops), the main path's links included; route (a track's `out` → the summing input of its group or the master: graph wire out → in), send (a
@@ -119,7 +125,7 @@ inline constexpr uint32_t kNone = 0xFFFFFFFFu;
 // BR.K: the hover text of a dead-end port (Port::deadEnd).
 inline constexpr std::string_view kDeadEndInputText = "Nothing reads this input \xE2\x80\x94 the audio stops here.";
 inline constexpr std::string_view kDeadEndOutputText = "Nothing reads this output \xE2\x80\x94 the audio stops here.";
-enum class NodeKind : uint8_t { Lane, Sum, Device, Mixer, Output, Terminal, Input, Tuning, AudioIn };
+enum class NodeKind : uint8_t { Lane, Sum, Device, Mixer, Output, Terminal, Input, Tuning, AudioIn, Groove };
 
 struct Port {
   std::string name;   // the graph port (`in`, `out`, an export, a param, `notes`, a note output, "s<id>" for a send)
@@ -425,6 +431,7 @@ struct Band {
   uint32_t source = kNone, mixer = kNone, output = kNone;  // node indices (source: the Lane, or the Σ)
   uint32_t input = kNone;  // BR.patch-io: its input socket on its left edge (NodeKind::Input; kNone: none)
   uint32_t tuning = kNone;  // BR.tuning-block: a MIDI band's tuning block (NodeKind::Tuning; kNone: none)
+  uint32_t groove = kNone;  // GL.2: a MIDI / audio band's groove block (NodeKind::Groove; kNone: none)
   uint32_t audioIn = kNone;  // RT.3: an audio band's Audio In terminal (NodeKind::AudioIn; kNone: none)
   std::vector<uint32_t> devices;                           // node indices (its blocks, list order)
   float y = 0, h = 0;          // world: the band's strip
@@ -513,6 +520,11 @@ inline constexpr float kTuningW = 16.0f, kTuningH = 80.0f;
 inline constexpr float kTuningOpenW = 320.0f, kTuningOpenH = 432.0f, kTuningHeaderH = 28.0f;
 inline constexpr float kTuningWheelW = 560.0f;
 inline constexpr float kTuningGap = 40.0f;
+// GL.2: a band's groove block — closed (a plate as the tuning block's), opened (the groove circle over its controls; the
+// face's own header strip on top) — and the gap between it and the tuning block on its right.
+inline constexpr float kGrooveW = 16.0f, kGrooveH = 80.0f;
+inline constexpr float kGrooveOpenW = 300.0f, kGrooveOpenH = 432.0f, kGrooveHeaderH = 28.0f;
+inline constexpr float kGrooveGap = 16.0f;
 inline constexpr float kClosedGroupW = 168.0f, kClosedGroupH = 96.0f;  // a closed group's block (its miniature)
 // MX.11 (Node "CIRCUIT AREAS"): the on-screen scales (canvas zoom × the area's scale) where an area's inside is drawn in
 // full (circuit::CircuitCanvas::kFarZoom's step) and edited (kNearZoom's: titles and pins); the margin round its blocks
@@ -723,6 +735,7 @@ inline float pinOffset(const Node& n, size_t i) noexcept {
       return ((n.pinTop > 0.0f ? n.pinTop : metrics::kPinTop) + metrics::kPinPitch * static_cast<float>(i)) * n.scale;
     case NodeKind::Terminal: return metrics::kTerminalH * 0.5f * n.scale;  // TX.group-resize: scaled with its group
     case NodeKind::Tuning: return metrics::kPinTop;  // BR.tuning-block: its output on the spine (its input: inputEntry)
+    case NodeKind::Groove: return metrics::kPinTop;  // GL.2: no pins; its top level with the tuning block's
     case NodeKind::Mixer:  // TX.mixer-look: in / out under the header; a send's pin level with its row (TL.4: scaled)
       return (i == 0 ? metrics::kPinTop : metrics::kMixerSendTop + metrics::kPinPitch * static_cast<float>(i - 1)) * n.scale;
     default: return metrics::kPinTop + metrics::kPinPitch * static_cast<float>(i);
