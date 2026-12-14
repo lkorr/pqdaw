@@ -117,6 +117,11 @@ struct RenderedWave {
   media::SampleWindowPtr frames;  // every frame (frame0 0); null once dropped for the memory budget
   double rate = 48000.0;
   uint64_t key = 0;
+  // BR.AH: the timeline it was rendered under. Its frames follow that tempo map (frame j = song sample
+  // ticksToSamples(start) + j there), so an older render drawn while the tempo moves (a drag: every move a new key, the
+  // newest render never arrives) is mapped through it: a warped clip keeps its picture in ticks. Null: the current one.
+  std::shared_ptr<const doc::Timeline> timeline;
+  const TempoMap& tempo(const TempoMap& now) const noexcept { return timeline ? timeline->tempoMap : now; }
 };
 // BR.V: a render that is still arriving: the overview holds the frame ranges `done` (sorted, disjoint, merged); the rest
 // of it is silence. `serial` is new with every part that arrives (what a cache of its picture is keyed by).

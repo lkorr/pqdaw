@@ -301,6 +301,7 @@ void Waveforms::requestRender(RenderJob j) {
     ClipWaveRequest q{j.ref, j.path, j.config, nullptr};
     Result<std::vector<std::vector<float>>> res = r.fn(*j.doc, q);
     d.failed = !res || !makeWave(*res, j.config.sampleRate, j.key, j.frameLimit, d.wave);
+    d.wave.timeline = j.doc->timeline;
     storeRender(std::move(d));
     return;
   }
@@ -380,6 +381,7 @@ void Waveforms::requestRender(RenderJob j) {
       d.doc = job.doc.get();
       d.run = job.run;
       {
+        const std::shared_ptr<const doc::Timeline> timeline = job.doc->timeline;  // BR.AH: what the render follows
         ClipWaveRequest q{job.ref, job.path, job.config, cancel.get()};
         q.focusFrom = job.focusFrom;
         q.focusTo = job.focusTo;
@@ -425,6 +427,7 @@ void Waveforms::requestRender(RenderJob j) {
             pd.wave.overview = std::move(o);
             pd.wave.rate = job.config.sampleRate;
             pd.wave.key = job.key;
+            pd.wave.timeline = timeline;
             pd.done = have;
             std::unique_lock pl(rr.m);
             if (rr.quit) return;
@@ -438,6 +441,7 @@ void Waveforms::requestRender(RenderJob j) {
         job.doc.reset();  // the snapshot goes on this thread, not held until the UI drains
         if (cancel->load(std::memory_order_relaxed)) d.cancelled = true;
         else d.failed = !res || !makeWave(*res, job.config.sampleRate, job.key, job.frameLimit, d.wave);
+        d.wave.timeline = timeline;
       }
       l.lock();
       rr.running = false;

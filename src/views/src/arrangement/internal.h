@@ -308,9 +308,9 @@ struct WaveSource {
 
 // SX.4: the pieces of a rendered clip's waveform (frames at `rate` from its start) meeting clip-local [xFrom, xTo): one
 // under a single tempo, else pieces of 32 px whose ends are exact (the tempo map). Never mirrored (the render is).
+// BR.AH: `tm` is the tempo map the render was made under (RenderedWave::tempo), not necessarily the song's now.
 template <class F>
-void forEachRenderedPiece(const doc::AudioClip& c, const AudioLayout& L, const TempoMap& tm, double rate, double k, double xFrom,
-                          double xTo, F&& f) {
+void forEachRenderedPiece(const doc::AudioClip& c, const TempoMap& tm, double rate, double k, double xFrom, double xTo, F&& f) {
   const double W = static_cast<double>(c.length) * k;
   xFrom = std::max(0.0, xFrom);
   xTo = std::min(W, xTo);
@@ -322,7 +322,7 @@ void forEachRenderedPiece(const doc::AudioClip& c, const AudioLayout& L, const T
     const double a = tm.ticksToSeconds(static_cast<Ticks>(t0)), b = tm.ticksToSeconds(static_cast<Ticks>(t0) + 1);
     return (a + (b - a) * (tick - t0)) * rate - s0;
   };
-  if (L.constantTempo) {
+  if (tm.segmentCount() == 1) {
     f(AudioPiece{xFrom, xTo, at(xFrom), at(xTo), false});
     return;
   }

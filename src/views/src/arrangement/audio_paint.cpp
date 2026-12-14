@@ -36,8 +36,9 @@ namespace {
 // Source frames per device px at the clip start (the level of detail; exact for constant tempo and RePitch). Warped:
 // the warp law's least slope (its finest detail).
 double framesPerPx(const AudioLayout& L, const doc::AudioClip& c, const TempoMap& tm, double k, const WaveSource& src = {}) noexcept {
-  if (src.rendered) {  // SX.4: the render's frames follow song time
-    const double secPerTick = tm.ticksToSeconds(c.start + kPpq) - tm.ticksToSeconds(c.start);
+  if (src.rendered) {  // SX.4: the render's frames follow song time (BR.AH: the tempo it was rendered under)
+    const TempoMap& rt = src.rendered->tempo(tm);
+    const double secPerTick = rt.ticksToSeconds(c.start + kPpq) - rt.ticksToSeconds(c.start);
     return src.rendered->rate * secPerTick / static_cast<double>(kPpq) / k;
   }
   if (doc::isWarped(c.warp)) return L.fptMin / k;
@@ -114,7 +115,7 @@ void forEachWavePiece(const doc::AudioClip& c, const AudioLayout& L, const Tempo
                       double xTo, F&& f) {
   // GR.13: through the clip's warp (drawn as played; the render is of the written clip).
   forEachPlayedPiece(c, L, k, xFrom, xTo, [&](double a, double b, auto&& g) {
-    if (src.rendered) forEachRenderedPiece(c, L, tm, src.rendered->rate, k, a, b, g);
+    if (src.rendered) forEachRenderedPiece(c, src.rendered->tempo(tm), src.rendered->rate, k, a, b, g);  // (BR.AH)
     else forEachAudioPiece(c, L, tm, k, a, b, g);
   }, f);
 }
@@ -132,8 +133,9 @@ void forEachSourcePiece(const doc::AudioClip& c, const AudioLayout& L, const Tem
   }
   auto arrived = [&](const AudioPiece& p) { f(p, true); };
   const double rate = src.partial->wave.rate;
-  const SampleTime s0 = tm.ticksToSamples(c.start, rate);
-  auto xOf = [&](int64_t frame) { return (tm.samplesToTicks(s0 + frame, rate) - static_cast<double>(c.start)) * k; };
+  const TempoMap& pt = src.partial->wave.tempo(tm);  // BR.AH: the tempo the arriving render follows
+  const SampleTime s0 = pt.ticksToSamples(c.start, rate);
+  auto xOf = [&](int64_t frame) { return (pt.samplesToTicks(s0 + frame, rate) - static_cast<double>(c.start)) * k; };
   xFrom = std::max(0.0, xFrom);
   xTo = std::min(static_cast<double>(c.length) * k, xTo);
   double at = xFrom;
@@ -142,7 +144,7 @@ void forEachSourcePiece(const doc::AudioClip& c, const AudioLayout& L, const Tem
     const double xa = std::max(at, xOf(fa)), xb = std::min(xTo, xOf(fb));
     if (!(xb > xa)) continue;
     if (xa > at) forEachWavePiece(c, L, tm, k, src, at, xa, before);
-    forEachRenderedPiece(c, L, tm, rate, k, xa, xb, arrived);
+    forEachRenderedPiece(c, pt, rate, k, xa, xb, arrived);
     at = xb;
   }
   if (at < xTo) forEachWavePiece(c, L, tm, k, src, at, xTo, before);
