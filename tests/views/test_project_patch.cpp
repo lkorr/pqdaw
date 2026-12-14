@@ -3646,10 +3646,10 @@ TEST_CASE("lanes (TL.4): a click on a clip in a lane moves where Play starts —
   u.d.step();
   CHECK(u.port.playhead().playing);
   CHECK(u.port.playhead().tick == want);  // Play starts at the click, not where the start marker was
-  // Playing: a click on the clip's title strip (a click, not a drag) moves the start marker; playback goes on; the Play
-  // button starts again there.
-  const Ticks title = clip.start() + 2 * beat;
-  u.d.click(u.dev(xAt(title), pr.y0 + 2.0f));
+  // Playing: a click on the clip's title strip (a click, not a drag) moves the start marker to the clip's start (BR.AD,
+  // ticket 12-12_09-07-23); playback goes on; the Play button starts again there.
+  const Ticks title = clip.start();
+  u.d.click(u.dev(xAt(clip.start() + 2 * beat), pr.y0 + 2.0f));
   u.d.step();
   CHECK(u.ctx.startMarker() == title);
   CHECK(u.port.playhead().playing);
