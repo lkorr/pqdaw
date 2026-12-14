@@ -4015,3 +4015,16 @@ Per display (how it was drawn → what was wrong → what changed):
 - **To hear / try**: a 3L 5s bar layer over 1 bar with a swung beat layer on a drum track: kick and snare keep the
   bar's shape, hats add the swing on top; set Kick to Both and its off-beat kicks move with the hats.
 - **Not checked**: by ear, or in the live app — tests only.
+
+## 2026-12-14 · DS.1 · Drum Sampler: the full Sampler per pad; Sampler Pitch Envelope
+- **Drum Sampler** (new goldens `drum-sampler-face-open`, `-2x`): the chevron under the selected pad's Sampler oval opens
+  that pad's full Sampler panel in place (mode row, root, warp, waveform editor, Sample / Warp / Slices / Granular /
+  Envelope / Pitch Envelope / Filter / LFO). The block grows down and to the right (362 wide; the pad grid stays left),
+  Volume and Pan move under the panel. One open state for the whole kit: switching pads keeps it open; the chevron
+  closes it again. `drum-sampler-face-kit` re-recorded: only the Filter mini knob's modulation-ring colour changed (the
+  new blocks shift the pads' wire ids).
+- **Sampler panel** (goldens `sampler-panel-*` re-recorded; the classic / warp scenes 440 high now): a new **Pitch
+  Envelope** section under Envelope — On switch beside the header, an Amount knob (cents, ± 4800) left of the
+  envelope's own panel (attack 0, decay 0.3 s to sustain 0 by default: a drum's pitch drop). Off by default.
+- **To hear / try**: a kick on a pad, Pitch Envelope On, Amount +1200: the octave drop at the hit.
+- **Not checked**: by ear, or in the live app — tests only.

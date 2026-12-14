@@ -658,14 +658,14 @@ TEST_CASE("sampler root field (SW-A-27 / SW-A-02, real dispatch): UTF-8-safe Bac
   CHECK(u.value(meta::kSmpRoot) == doctest::Approx(220.0));
 }
 
-TEST_CASE("sampler panel (SM.11, real dispatch): the Filter's and the LFO's switches beside their headers turn the blocks "
-          "on and off (one undo step each; Q?-SM.10-a)") {
+TEST_CASE("sampler panel (SM.11, real dispatch): the Filter's, the LFO's and (DS.1) the Pitch Envelope's switches beside "
+          "their headers turn the blocks on and off (one undo step each; Q?-SM.10-a)") {
   Expanded u;
   // The switches, bound to the blocks' activators.
   std::vector<std::pair<uint32_t, doc::DeviceId>> sw;
   for (const doc::PanelElement& e : doc::findDevice(*u.ctx.doc(), u.ids.group).device->panel->elements)
     if (e.kind == "toggle" && e.binding() != nullptr && e.binding()->name == doc::kActiveSetting) sw.emplace_back(e.id, e.binding()->device);
-  REQUIRE(sw.size() == 2);
+  REQUIRE(sw.size() == 3);
   for (const auto& [el, dev] : sw) {
     CAPTURE(el);
     CHECK(u.shownEl(el));  // (beside a folded header: shown with the header)
@@ -688,7 +688,7 @@ TEST_CASE("render: sampler-panel-classic / -oneshot / -slice (SM.11: the expande
     const std::string sfx = scale == 1.0f ? "" : "-2x";
     for (const int mode : {0, 1, 2}) {
       CAPTURE(mode);
-      Standalone s(scale, true, {{0, 0.0, 0.3}}, doc::kSamplerPanelW, 420.0f);  // (SM.17: Classic + Beats is 414 high)
+      Standalone s(scale, true, {{0, 0.0, 0.3}}, doc::kSamplerPanelW, 440.0f);  // (SM.17: Classic + Beats is 414 high; DS.1: 430)
       doc::DocumentStore& st = s.ctx.store();
       const doc::PanelElement* chev = elementOf(*st.current(), s.ids.group, "fold", "Settings");
       REQUIRE(chev != nullptr);
@@ -1486,7 +1486,7 @@ TEST_CASE("render: sampler-panel-warp / sampler-panel-radial (SM.17: a stretch m
     CAPTURE(scale);
     const std::string sfx = scale == 1.0f ? "" : "-2x";
     {
-      Standalone s(scale, true, {{0, 0.0, 0.3}}, doc::kSamplerPanelW, 420.0f);
+      Standalone s(scale, true, {{0, 0.0, 0.3}}, doc::kSamplerPanelW, 440.0f);  // (DS.1: + the Pitch Envelope header)
       doc::DocumentStore& st = s.ctx.store();
       st.view().panelWindows[s.ids.group.value].setFoldOpen(elementOf(*st.current(), s.ids.group, "fold", "Settings")->id, true);
       setSetting(st, s.ids.engine, "mode", 1.0);

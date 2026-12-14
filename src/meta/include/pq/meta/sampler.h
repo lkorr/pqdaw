@@ -10,6 +10,9 @@
 //            key       (a MIDI key: Slice plays slice key − 36; unwired 0: no slice)
 //            position  (0 … 1; unwired: the engine's own playhead) — wired, the output is a direct read at that
 //                      position of the sample (sample_scrub: its slope picks the mip level), gate and rate ignored
+//            pitch     DS.1: cents added to transpose · 100 + detune (every mode's ratio, per voice, before the warp's
+//                      rate): the Sampler group's Pitch Envelope. Unwired it reads −0, which the optimiser removes:
+//                      the ratio stays a param-rate value and the path costs what it did
 //   params   start, end           0 … 1 of the sample (default 0, 1)
 //            loopStart, loopLength 0 … 1 (default 0, 1): the loop is [loopStart, min(loopStart + loopLength, 1))
 //            loopFade             0 … 1 s (the loop's equal-power crossfade, Classic, warp Off / Re-Pitch)
@@ -73,7 +76,7 @@ namespace pq::meta {
 
 const Type& samplerType() noexcept;
 
-enum SamplerInput : uint32_t { kSmpHz, kSmpGate, kSmpKey, kSmpPosition, kSmpInputs };
+enum SamplerInput : uint32_t { kSmpHz, kSmpGate, kSmpKey, kSmpPosition, kSmpPitch, kSmpInputs };
 enum SamplerParam : uint32_t { kSmpStart, kSmpEnd, kSmpLoopStart, kSmpLoopLength, kSmpLoopFade, kSmpTranspose,
                                kSmpDetune, kSmpGain, kSmpRoot, kSmpSampleBpm, kSmpFadeIn, kSmpFadeOut, kSmpGrain,
                                kSmpFlux, kSmpEnvelope, kSmpFormants, kSmpFormantOrder, kSmpGrainPosition, kSmpScan,

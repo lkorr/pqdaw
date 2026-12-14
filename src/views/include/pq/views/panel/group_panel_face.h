@@ -48,6 +48,12 @@ class ViewContext;
 
 namespace pq::views::panel {
 
+// DS.1: a fold's open state by element id (nullopt: never toggled: its default), and a growing embed as laid out.
+using FoldState = std::function<std::optional<bool>(uint32_t)>;
+struct EmbedGrowth {
+  size_t element = 0;
+  float w = 0.0f, h = 0.0f;
+};
 class GroupPanelFace final : public Face {
 public:
   using Source = std::function<doc::PanelPtr()>;
@@ -261,6 +267,8 @@ private:
   FaceShape roundShape_;
   doc::FoldLayout folds_;            // SM.9
   std::vector<uint8_t> foldOpen_;    // the fold elements' open states folds_ was made for (paint order)
+  bool growing_ = false;             // DS.1: an embed of the panel grows (doc::kEmbedGrowField)
+  std::vector<EmbedGrowth> grown_;  // DS.1: the embeds that grew, as the layout placed them
   std::vector<uint8_t> foldScratch_;
   bool foldsLaid_ = false;
   // PF.2: the stand-in's swatches (one per element, by index) and the draw list their live layers are averaged from.
@@ -287,6 +295,15 @@ std::optional<FaceShape> panelShape(const doc::Panel& panel, const std::vector<d
 // that index, a toggle 0 / 1); a source bound otherwise (or unbound) counts as holding.
 doc::FoldLayout viewFoldLayout(const doc::Panel& panel, const doc::PanelWindowView* view,
                                const std::vector<doc::DevicePtr>* list = nullptr);
+// DS.1: the same with the folds' open states from `fold` (nullopt: the fold's default), and the embeds that grow
+// (doc::kEmbedGrowField) grown: settledFoldLayout without them, growEmbeds alone (true: one grew; `grown` lists each
+// growing embed's element index and its shown width and height). A growing embed's children are looked up in `list`
+// (none: nothing grows) and laid out with their folds as `fold` has them under doc::embedFoldId.
+doc::FoldLayout foldLayoutOf(const doc::Panel& panel, const FoldState& fold, const std::vector<doc::DevicePtr>* list,
+                             std::vector<EmbedGrowth>* grown = nullptr);
+doc::FoldLayout settledFoldLayout(const doc::Panel& panel, const FoldState& fold, const std::vector<doc::DevicePtr>* list);
+bool growEmbeds(const doc::Panel& panel, doc::FoldLayout& f, const FoldState& fold, const std::vector<doc::DevicePtr>* list,
+                std::vector<EmbedGrowth>* grown = nullptr);
 
 // GU.5b: the face of a VALUE BLOCK in a circuit (an opened group's): one knob filling w × h, bound to the block's
 // `value` (its name above, its value below).

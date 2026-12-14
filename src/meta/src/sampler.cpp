@@ -15,6 +15,7 @@ constexpr std::array<InputSpec, kSmpInputs> kInputs = {{
     {"gate", "Gate", InputDefault::VoiceGate, graph::Kind::Bool, Reads::Gate},
     {"key", "Key in", InputDefault::Zero, graph::Kind::Real, Reads::Signal},
     {"position", "Position in", InputDefault::Unwired, graph::Kind::Real, Reads::Signal},
+    {"pitch", "Pitch in (cents)", InputDefault::Zero, graph::Kind::Real, Reads::Signal},  // DS.1: the Pitch Envelope
 }};
 constexpr std::array<ParamSpec, kSmpParams> kParams = {{
     {"start", "Start", 0.0, 0.0, 1.0},
@@ -102,8 +103,10 @@ Status body(Builder& bld) {
   // Rate (1: the file's own speed): hz / root (unwired hz: the root), × the transpose / detune ratio; Slice keeps the
   // ratio only (its slices play at their recorded pitch); Re-Pitch × the song's tempo over the sample's.
   const P root = bld.param(kSmpRoot);
-  const P ratio = b.op("cents_to_hz", {b.op("add", {b.op("mul", {bld.param(kSmpTranspose), b.k(100.0)}),
-                                                    bld.param(kSmpDetune)}),
+  // DS.1: + the pitch input in cents (the Pitch Envelope; unwired −0, removed by the optimiser).
+  const P ratio = b.op("cents_to_hz", {b.op("add", {b.op("add", {b.op("mul", {bld.param(kSmpTranspose), b.k(100.0)}),
+                                                                 bld.param(kSmpDetune)}),
+                                                    bld.input(kSmpPitch)}),
                                        b.k(1.0)});
   P rate = ratio;
   const P hzIn = bld.input(kSmpHz);

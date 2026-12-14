@@ -3784,6 +3784,32 @@ BlockSet samplerBlocks(IdSource& ids, const SamplerOptions& o, SamplerRoles* rol
   }
   wire(r.engine, "gateOut", r.envelope.engine, "gate");  // (a gate input reads its wires' sum > 0: the compare)
   wire(r.lfoOut, lfoPort, r.filterFrequency, kValueParam, WireLaw::Depth, 0.25, true);
+  // DS.1: the Pitch Envelope (made last: the ids before it stay what they were) — an Envelope module (its In unplugged
+  // inside: the Amount drives it), switched off until wanted: attack 0, a 0.3 s decay to sustain 0 (a drum's pitch
+  // drop), release 0.1 s; its Amount a value block in cents (± kPitchEnvMaxCents, 0 at first).
+  {
+    BlockSet env = engineModuleBlocks(ids, ModuleKind::Envelope, {DeviceId{}, r.group, "Pitch Envelope", false}, &r.pitchEnv);
+    for (DevicePtr& d : env.devices)
+      if (d->id == r.pitchEnv.engine) {
+        auto e = std::make_shared<Device>(*d);
+        e->params = {DeviceValue{"amount", enginePosition("envelope", "amount", 1.0)},
+                     DeviceValue{"attack", enginePosition("envelope", "attack", 0.0)},
+                     DeviceValue{"decay", enginePosition("envelope", "decay", 0.3)},
+                     DeviceValue{"release", enginePosition("envelope", "release", 0.1)},
+                     DeviceValue{"sustain", enginePosition("envelope", "sustain", 0.0)}};
+        d = std::move(e);
+      }
+    std::erase_if(env.wires, [&](const Wire& w) { return w.to == r.pitchEnv.engine && w.from == r.pitchEnv.group; });
+    take(std::move(env));
+    Builder p{ids, {}, r.group};
+    dsp::Curve c = dsp::curvePreset(dsp::CurvePreset::Linear, -kPitchEnvMaxCents, kPitchEnvMaxCents);
+    c.unit = dsp::CurveUnit::Cents;
+    r.pitchAmount = p.value("Pitch Amount", c, 0.5);
+    for (DevicePtr& d : p.set.devices) out.devices.push_back(std::move(d));
+  }
+  wire(r.engine, "gateOut", r.pitchEnv.engine, "gate");  // DS.1
+  wire(r.pitchAmount, kValueOutput, r.pitchEnv.engine, "in");
+  wire(r.pitchEnv.group, kMainPort, r.engine, "pitch");
   std::sort(out.wires.begin(), out.wires.end(), [](const Wire& x, const Wire& y) { return x.id < y.id; });
   // The panel (SM.10 / SM.11 / SM.17, docs/plans/SM.md "Face"): the CLOSED FACE — an oval plate (152 × 84) holding the
   // sample's waveform and the voices' playheads (the engine face's `samplewave` section), three mini knobs with their
@@ -4053,6 +4079,20 @@ BlockSet samplerBlocks(IdSource& ids, const SamplerOptions& o, SamplerRoles* rol
     y += 144.0f;
   };
   embedded("Envelope", r.envelope.group, DeviceId{});
+  // DS.1: the Pitch Envelope — its switch beside the header, its Amount (cents) left of its own panel.
+  {
+    const float head = y;
+    header("Pitch Envelope", false);
+    PanelElement on = element(id++, "toggle", kSamplerPanelW - 40, head + 1, 28, 12, activeBinding(r.pitchEnv.group));
+    on.setField(styleText("look", "button"));
+    on.setField(styleText("text", "On"));
+    panel.elements.push_back(std::move(on));
+    PanelElement amount = element(id++, "knob", 6, y + 40, 46, 56, controlBinding(r.pitchAmount, std::string(kValueParam)));
+    amount.setField(styleText("label", "Amount"));
+    panel.elements.push_back(std::move(amount));
+    panel.elements.push_back(element(id++, "panel", 58, y, kSamplerPanelW - 64, 140, panelBinding(r.pitchEnv.group)));
+    y += 144.0f;
+  }
   embedded("Filter", r.filter, r.filter);
   embedded("LFO", r.lfo, r.lfo);
   panel.height = y;
@@ -4157,7 +4197,7 @@ BlockSet drumSamplerBlocks(IdSource& ids, const DrumSamplerOptions& o, DrumSampl
     PanelElement face = element(r.embed, std::string(kEmbedKind).c_str(), (kDrumFaceW - kSamplerFaceW) * 0.5f, rowB, kSamplerFaceW,
                                 kSamplerFaceH, panelBinding(r.samplers[0]));
     for (uint32_t k = 1; k < 16; ++k) face.bindings.push_back(panelBinding(r.samplers[k]));
-    face.setField(styleText(std::string(kEmbedFoldsField), "closed"));
+    face.setField(styleText(std::string(kEmbedGrowField), "on"));  // DS.1: its chevron opens the full Sampler here
     face.setField(styleNumber(std::string(kEmbedPickField), static_cast<double>(r.pads)));
     panel.elements.push_back(std::move(face));
   }

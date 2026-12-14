@@ -11,6 +11,8 @@
 //                                 every voice runs every pad's Sampler, drum_kit.h)
 //   drums/1 sampler pattern       the same 28 notes on ONE stock Sampler (One-Shot, its sample the hat's): what the
 //                                 voices cost without the rack
+//   drums/1 sampler pattern pitch env 0 / pitch env   DS.1: that Sampler with its Pitch Envelope switched on, at Amount
+//                                 0 and at +1200 cents (the off row above is every Sampler as made: no envelope work)
 //   drums/empty track             a MIDI track without an instrument (the floor: the mixer path)
 // DR.3 (the Drum Sequencer note stage, pq/engine/drum_seq.h): the same 16-pad kit with six pads tagged (Kick, Snare,
 // Hat, Open Hat, Tom, Perc) —
@@ -81,7 +83,7 @@ std::string burst(double seconds) {
   return std::string(reinterpret_cast<const char*>(u.data()), u.size());
 }
 
-enum class Kind { Kit16, Kit6, OneSampler, Empty };
+enum class Kind { Kit16, Kit6, OneSampler, OneSamplerPitch0, OneSamplerPitch, Empty };
 enum class Notes { None, Clip, Sequencer, Flattened };  // the drawn bar; DR.3: a gate note through a Drum Sequencer, that flattened
 
 struct Hit {
@@ -159,12 +161,26 @@ struct Rig {
         run(ops::setDrumRole(*store.current(), kit->pads[5].chain, DrumRole::Perc));
         run(ops::addDevice(*store.current(), store.ids(), track, noteDevicePatch("drum_sequencer"), DeviceKind::AudioEffect));
       }
-    } else if (kind == Kind::OneSampler) {
+    } else if (kind == Kind::OneSampler || kind == Kind::OneSamplerPitch0 || kind == Kind::OneSamplerPitch) {
       IdSource local;
       SamplerOptions so;
       so.sample = shortS.value;
       so.mode = static_cast<uint32_t>(meta::SamplerMode::OneShot);
-      run(ops::pasteBlocksAtNotes(*store.current(), store.ids(), track, samplerBlocks(local, so)));
+      const ops::EditResult pasted = ops::pasteBlocksAtNotes(*store.current(), store.ids(), track, samplerBlocks(local, so));
+      run(pasted);
+      if (kind != Kind::OneSampler) {  // DS.1: its Pitch Envelope on, at Amount 0 or +1200 cents
+        const DeviceId group = pasted->devices.at(0);
+        DeviceId env, amount;
+        forEachDevice(*store.current(), [&](const Device& d, const Track&) {
+          if (d.group == group && d.name == "Pitch Envelope") env = d.id;
+          if (d.group == group && d.name == "Pitch Amount") amount = d.id;
+        });
+        must(env.valid() && amount.valid(), "no Pitch Envelope");
+        const DeviceId one[] = {env};
+        run(ops::setDevicesActive(*store.current(), one, true));
+        if (kind == Kind::OneSamplerPitch)
+          run(ops::setDeviceParam(*store.current(), amount, std::string(kValueParam), (1200.0 + kPitchEnvMaxCents) / (2.0 * kPitchEnvMaxCents)));
+      }
     }
     if (what == Notes::Sequencer || what == Notes::Flattened) {
       NoteClip c;
@@ -272,6 +288,8 @@ int main(int argc, char** argv) {
   row(runner, "drums/16 pads pattern", Kind::Kit16, Notes::Clip, true);
   row(runner, "drums/6 pads pattern", Kind::Kit6, Notes::Clip, true);
   row(runner, "drums/1 sampler pattern", Kind::OneSampler, Notes::Clip, true);
+  row(runner, "drums/1 sampler pattern pitch env 0", Kind::OneSamplerPitch0, Notes::Clip, true);  // DS.1
+  row(runner, "drums/1 sampler pattern pitch env", Kind::OneSamplerPitch, Notes::Clip, true);    // DS.1
   row(runner, "drums/16 pads sequencer", Kind::Kit16, Notes::Sequencer, true);
   row(runner, "drums/16 pads sequencer flat", Kind::Kit16, Notes::Flattened, true);
   return runner.main(argc, argv);
