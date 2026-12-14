@@ -1111,6 +1111,18 @@ bool ProjectPatchView::dissolve(doc::DeviceId device) {
 
 // ---- the menus -------------------------------------------------------------------------------------------------------
 
+void ProjectPatchView::placeSampleAt(const std::string& path, graph::Point2 at) {
+  // As a sample dropped on the canvas there (sampleDragOver's rules: the main view's bands, not inside a scoped view).
+  doc::TrackId track;
+  doc::DeviceId group;
+  uint32_t band = kNone;
+  if (patch_.scoped || embedded() || !placeTarget(at, track, group, band)) {
+    ctx_.setStatus("Samples: place them on the circuit view's canvas (or drop them on a Sampler or a pad)");
+    return;
+  }
+  loadSampleFiles({path}, at, track, {});
+}
+
 circuit::NodeMenu* ProjectPatchView::openSpawnMenu(Vec2 at, const SpawnLink& link) {
   circuit::NodeMenuOptions o;
   o.catalog = circuit::nodeCatalog(circuit::NodeCatalog::Scope::Project, ctx_);
@@ -1136,7 +1148,9 @@ circuit::NodeMenu* ProjectPatchView::openSpawnMenu(Vec2 at, const SpawnLink& lin
   const graph::Point2 world = canvas_->toWorld(at);
   std::weak_ptr<int> alive = alive_;
   o.onPick = [this, alive, world, link](const circuit::NodeEntry& e) {
-    if (!alive.expired()) (void)spawnNode(choiceOf(e), world, link);
+    if (alive.expired()) return;
+    if (e.item == circuit::NodeItem::Sample) placeSampleAt(e.id, world);  // BR.AF: the Samples tab
+    else (void)spawnNode(choiceOf(e), world, link);
   };
   o.onSpec = [this, alive, world, link](const std::string& s) {
     if (!alive.expired()) (void)spawnNode(specChoice(s), world, link);
@@ -1223,6 +1237,7 @@ circuit::NodeMenu* ProjectPatchView::openInsertMenu(uint32_t edge, Vec2 at) {
   spawnMark_ = world;
   o.onPick = [this, alive, resolve, world](const circuit::NodeEntry& en) {
     if (alive.expired()) return;
+    if (en.item == circuit::NodeItem::Sample) return placeSampleAt(en.id, world);  // BR.AF: a Sampler, unwired
     if (const uint32_t i = resolve(); i != kNone) (void)insertOnEdge(i, choiceOf(en), world);
   };
   o.onSpec = [this, alive, resolve, world](const std::string& s) {

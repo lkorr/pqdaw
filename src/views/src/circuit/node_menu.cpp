@@ -421,6 +421,14 @@ void glyph(ui::DrawList& dl, NodeTab t, Vec2 c, float sz, Rgba col, float lw) {
       for (int k = 0; k < 5; ++k) segment(dl, p[k], p[(k + 1) % 5], col, lw);
       break;
     }
+    case NodeTab::Samples: {  // BR.AF: a waveform — five bars around the middle
+      const float hs[5] = {0.35f, 0.8f, 0.55f, 0.95f, 0.4f};
+      for (int k = 0; k < 5; ++k) {
+        const float x = c.x - 0.8f * h + static_cast<float>(k) * 0.4f * h;
+        segment(dl, {x, c.y - hs[k] * h}, {x, c.y + hs[k] * h}, col, lw);
+      }
+      break;
+    }
     case NodeTab::Recent:  // a clock
       dl.addCircleStroke(c, 0.82f * h, col, lw);
       segment(dl, c, {c.x, c.y - 0.5f * h}, col, lw);
@@ -555,6 +563,7 @@ void NodeMenu::paintMenu(ui::PaintContext& ctx) {
     paint::text(ctx, f->body, IRect{l.x, l.y + m.pad, l.w, m.rowH},
                 tab_ == NodeTab::MidiEffects ? "No MIDI effects yet"
                 : tab_ == NodeTab::Recent    ? "Nothing placed yet"
+                : tab_ == NodeTab::Samples && buf_.text().empty() ? "No samples in the browser's places"
                 : tab_ == NodeTab::Plugins && buf_.text().empty() ? "No plugins scanned (Preferences \xE2\x86\x92 Plugins)"
                                                                    : "No match",
                 F.ink,

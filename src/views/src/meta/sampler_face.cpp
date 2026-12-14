@@ -184,6 +184,9 @@ using pq::dsp::AudioWarp;
 
 class SamplerFace final : public MetaFace {
 public:
+  // BR.AF: the well takes a sample (Tab there opens the sample picker into this Sampler; a dropped file goes there too).
+  bool sampleWellAt(ui::Vec2 l) const override { return l.x >= kWell.x0 && l.x <= kWell.x1 && l.y >= kWell.y0 && l.y <= kWell.y1; }
+
   explicit SamplerFace(const meta::Type& t) : MetaFace(t) {}
   ~SamplerFace() override {
     if (said_ != nullptr) said_->forget(this);

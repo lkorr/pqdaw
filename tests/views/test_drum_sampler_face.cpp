@@ -23,12 +23,16 @@
 #include "pq/document/edit_ops.h"
 #include "pq/document/main_path.h"
 #include "pq/document/modules.h"
+#include "pq/library/scan.h"
 #include "pq/media/wav_file.h"
 #include "pq/ui/drag.h"
 #include "pq/ui/image.h"
 #include "pq/ui/overlay.h"
 #include "pq/ui/radial_menu.h"
 #include "pq/ui/test_driver.h"
+#include "pq/views/browser/library.h"
+#include "pq/views/browser/sample_picker.h"
+#include "pq/views/circuit/node_menu.h"
 #include "pq/views/fake_transport.h"
 #include "pq/views/panel/group_panel_face.h"
 #include "pq/views/panel/panel_window.h"
@@ -493,4 +497,106 @@ TEST_CASE("drum sampler face (DR.1, real dispatch): an audio file dropped on a p
   CHECK(u.kit().pads[8].sample != kickSample);
   CHECK(u.kit().pads[8].role == doc::DrumRole::Kick);
   CHECK(u.kit().pads[8].choke == 0);  // (nor the Hat choke group)
+}
+
+// BR.AF (ticket 2026-12-13_17-51-59): Tab over a sample slot in the circuit — a drum pad, the selected pad's Sampler well
+// — opens the sample picker (the arrangement's: the library's samples) into that slot; typing filters, Enter loads it
+// through the drop's path (the pad takes the file's name; one undo step). Tab elsewhere opens the node menu, whose
+// Samples tab places a Sampler loaded with the pick. All through the window's events.
+TEST_CASE("drum sampler face (BR.AF, real dispatch): Tab over a pad or the Sampler well picks a sample into it; the node menu's Samples tab places a Sampler") {
+  Ui u;
+  // A scanned library: three samples in a folder place.
+  const std::string clap = hitWav("Clap Big.wav", 1200.0), kick = hitWav("Kick Deep.wav", 50.0), snare = hitWav("Snare Tight.wav", 300.0);
+  const std::filesystem::path lib(views::test::tempDir("braf_lib"));
+  for (const std::string& f : {clap, kick, snare}) {
+    const std::filesystem::path src(std::u8string(reinterpret_cast<const char8_t*>(f.data()), f.size()));
+    std::filesystem::copy_file(src, lib / src.filename(), std::filesystem::copy_options::overwrite_existing);
+  }
+  library::ScanRequest req;
+  req.places = {{u8(lib), library::PlaceKind::Folder, "Lib"}};
+  library::DiskSource disk;
+  std::shared_ptr<const library::Index> index = library::rebuild(nullptr, req, disk, {}).index;
+  REQUIRE(index != nullptr);
+  REQUIRE(index->entryCount() == 3);
+  u.ctx.library().setIndex(index);
+  const doc::DrumKit kit0 = u.kit();
+  OverlayLayer* overlay = OverlayLayer::of(u.view().canvas());
+  REQUIRE(overlay != nullptr);
+  auto picker = [&] { return dynamic_cast<SamplePicker*>(overlay->top()); };
+  auto pickWith = [&](Vec2 at, std::string_view text) {
+    u.d.move(at);
+    u.d.step();
+    REQUIRE(u.d.press("Tab") == KeyResult::Widget);
+    u.d.step();
+    SamplePicker* m = picker();
+    REQUIRE(m != nullptr);
+    REQUIRE(u.d.type(text));
+    m->waitForSearch();
+    REQUIRE_FALSE(m->rows().empty());
+    CHECK(m->highlighted() == 0);
+    u.d.press("Return");
+    u.d.step();
+    CHECK(picker() == nullptr);
+  };
+  // Focus on the canvas (a click on empty canvas left of the block).
+  // (u.node() each time: an edit rebuilds the model's nodes)
+  u.d.click(u.view().canvas().toDevice({u.node().x - 30.0f, u.node().y + 20.0f}));
+  u.d.step();
+  // Pad 3: Tab, "clap", Enter.
+  CHECK(u.view().sampleSlotAt(u.pad(2)) == kit0.pads[2].sampler);
+  const size_t h0 = u.cursor();
+  const size_t blocks0 = doc::findTrackPtr(*u.ctx.doc(), u.ids.track)->devices.size();
+  pickWith(u.pad(2), "clap");
+  CAPTURE(u.ctx.status());
+  CHECK(u.cursor() == h0 + 1);
+  CHECK(doc::findTrackPtr(*u.ctx.doc(), u.ids.track)->devices.size() == blocks0);
+  CHECK(u.kit().pads[2].sample != 0);
+  CHECK(u.kit().pads[2].name == "Clap Big");
+  CHECK(u.kit().pads[3].sample == 0);
+  // The selected pad's Sampler well (the embedded Sampler face): pad 6 selected, Tab over its well, "kick".
+  u.d.click(u.pad(5));
+  u.d.step();
+  REQUIRE(u.picked() == 5);
+  const Rect er = u.rectOf(u.embed);
+  std::optional<Vec2> well;
+  for (int iy = 1; iy < 40 && !well; ++iy)
+    for (int ix = 1; ix < 40 && !well; ++ix) {
+      const Vec2 p = u.view().canvas().toDevice({u.node().x + er.x0 + (er.x1 - er.x0) * ix / 40.0f, u.node().y + er.y0 + (er.y1 - er.y0) * iy / 40.0f});
+      if (u.view().sampleSlotAt(p) == kit0.pads[5].sampler) well = p;
+    }
+  REQUIRE(well.has_value());
+  const size_t h1 = u.cursor();
+  pickWith(*well, "kick");
+  CHECK(u.cursor() == h1 + 1);
+  CHECK(u.kit().pads[5].sample != 0);
+  CHECK(u.kit().pads[5].name == "Kick Deep");
+  // Tab on empty canvas: the node menu; its Samples tab lists the samples; Enter places a Sampler loaded with one.
+  const Vec2 empty = u.view().canvas().toDevice({u.node().x + u.node().w + 120.0f, u.node().y + 40.0f});
+  REQUIRE(u.view().canvas().rect().contains(empty));
+  CHECK_FALSE(u.view().sampleSlotAt(empty).valid());
+  u.d.move(empty);
+  u.d.step();
+  REQUIRE(u.d.press("Tab") == KeyResult::Widget);
+  u.d.step();
+  auto* menu = dynamic_cast<circuit::NodeMenu*>(overlay->top());
+  REQUIRE(menu != nullptr);
+  u.d.click({static_cast<float>(menu->tabRect(circuit::NodeTab::Samples).x + 20), static_cast<float>(menu->tabRect(circuit::NodeTab::Samples).y + 8)});
+  u.d.step();
+  REQUIRE(menu->tab() == circuit::NodeTab::Samples);
+  REQUIRE(u.d.type("snare"));
+  u.d.step();
+  auto samplers = [&] {
+    size_t k = 0;
+    doc::forEachDeviceIn(doc::findTrackPtr(*u.ctx.doc(), u.ids.track)->devices, [&](const doc::Device& d) {
+      if (doc::isMetaDevice(d) && doc::metaDeviceType(d) == "sampler") ++k;
+    });
+    return k;
+  };
+  const size_t h2 = u.cursor(), s0 = samplers();
+  u.d.press("Return");
+  u.d.step();
+  CAPTURE(u.ctx.status());
+  CHECK(u.cursor() == h2 + 1);
+  CHECK(samplers() == s0 + 1);  // a new Sampler (beside the pads' own), loaded with the snare
+  CHECK(u.kit().pads[2].name == "Clap Big");  // (the pads untouched)
 }

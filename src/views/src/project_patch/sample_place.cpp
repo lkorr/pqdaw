@@ -16,6 +16,7 @@
 #include "pq/meta/sampler.h"
 #include "pq/ui/theme.h"
 #include "pq/views/browser/library.h"
+#include "pq/views/browser/sample_picker.h"
 #include "pq/views/file_probes.h"
 #include "pq/views/sample_analysis.h"
 #include "pq/views/sample_drop.h"
@@ -156,11 +157,17 @@ ui::DropEffect ProjectPatchView::sampleDropAt(const ui::DragPayload& p, Vec2 pos
   if (sampleDragOver(p, pos).effect == ui::DropEffect::None) return ui::DropEffect::None;
   const SampleDropHover h = sampleHover_;
   sampleDragLeave();
+  loadSampleFiles(audioPaths(p), h.at, patch_.bands[h.band].track, h.replace);
+  return ui::DropEffect::Copy;
+}
+
+void ProjectPatchView::loadSampleFiles(std::vector<std::string> audio, graph::Point2 at, doc::TrackId track, doc::DeviceId replace) {
+  if (audio.empty() || pendingSampleDrop_) return;  // (one drop at a time: its probes are still running)
   PendingSampleDrop d;
-  d.audio = audioPaths(p);
-  d.at = h.at;
-  d.track = patch_.bands[h.band].track;
-  d.replace = h.replace;
+  d.audio = std::move(audio);
+  d.at = at;
+  d.track = track;
+  d.replace = replace;
   FileProbes& probes = ctx_.fileProbes();
   (void)probes.request(d.audio);
   pendingSampleDrop_ = std::move(d);
@@ -170,12 +177,39 @@ ui::DropEffect ProjectPatchView::sampleDropAt(const ui::DragPayload& p, Vec2 pos
         if (pendingSampleDrop_ && ctx_.fileProbes().ready(pendingSampleDrop_->audio)) commitSampleDrop();
       });
       ctx_.setStatus("Importing\xE2\x80\xA6");
-      return ui::DropEffect::Copy;
+      return;
     }
     (void)probes.wait(pendingSampleDrop_->audio, std::chrono::seconds(30));  // no UI poster (tests, scenes): wait here
   }
   commitSampleDrop();
-  return ui::DropEffect::Copy;
+}
+
+// ---- BR.AF: Tab over a sample slot -----------------------------------------------------------------------------------
+
+doc::DeviceId ProjectPatchView::sampleSlotAt(Vec2 pos) const {
+  if (!canvas_->rect().contains(pos)) return {};
+  const uint32_t n = canvas_->nodeAt(pos);
+  if (n == kNone || !patch_.nodes[n].device.valid() || n >= scene_.sceneNode.size() || scene_.sceneNode[n] == kNone) return {};
+  const uint32_t sn = scene_.sceneNode[n];
+  Face* f = canvas_->panelOn(sn);
+  const std::optional<Vec2> local = f != nullptr ? canvas_->faceLocal(sn, pos) : std::nullopt;
+  return local ? samplerOf(f->sampleTargetAt(*local)) : doc::DeviceId{};
+}
+
+SamplePicker* ProjectPatchView::openSamplePickerAt(Vec2 pos) {
+  const doc::DeviceId slot = sampleSlotAt(pos);
+  if (!slot.valid()) return nullptr;
+  const doc::DeviceLoc loc = doc::findDevice(*ctx_.doc(), slot);
+  if (loc.track == nullptr || loc.device == nullptr) return nullptr;
+  SamplePickerOptions o;
+  o.chooseText = "Load it into " + (loc.device->name.empty() ? std::string("the Sampler") : loc.device->name);
+  std::weak_ptr<int> alive = alive_;
+  const graph::Point2 at = canvas_->toWorld(pos);
+  const doc::TrackId track = loc.track->id;
+  o.onChoose = [this, alive, at, track, slot](const std::string& path) {
+    if (!alive.expired()) loadSampleFiles({path}, at, track, slot);
+  };
+  return views::openSamplePicker(*canvas_, pos, ctx_, std::move(o));
 }
 
 void ProjectPatchView::commitSampleDrop() {

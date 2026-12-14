@@ -340,6 +340,39 @@ void addLibrary(NodeCatalog& c, const library::Index& index) {
   for (NodeEntry& e : files) c.entries.push_back(std::move(e));
 }
 
+// BR.AF: the index's samples (every place: the User Library, packs, folders, the project), by name. One entry each: a
+// name, the place and folder as searchable aliases and secondary text. Built with the catalog (once per index snapshot).
+void addSamples(NodeCatalog& c, const library::Index& index) {
+  std::vector<NodeEntry> files;
+  for (uint32_t i = 0; i < index.entryCount(); ++i) {
+    if (index.kind(i) != library::ItemKind::Sample) continue;
+    NodeEntry e;
+    e.item = NodeItem::Sample;
+    e.category = NodeCategory::Samples;
+    e.id = index.path(i);
+    e.key = "sample:" + e.id;
+    e.name = std::string(index.stem(i));
+    // The folder holding it and its place ("Drums / Kicks · User Library").
+    std::string_view dir(e.id);
+    if (const size_t cut = dir.find_last_of("/\\"); cut != std::string_view::npos) dir = dir.substr(0, cut);
+    if (const size_t cut = dir.find_last_of("/\\"); cut != std::string_view::npos) dir = dir.substr(cut + 1);
+    const uint32_t place = index.placeOf(i);
+    const std::string placeName = place < index.places.size() ? index.places[place].name : std::string();
+    e.detail = std::string(dir) + (placeName.empty() ? std::string() : std::string(" \xC2\xB7 ") + placeName);
+    e.aliases = std::string(dir) + " " + placeName + " sample";
+    e.chip = "SAMPLE";
+    e.description = "A sample: placed, a Sampler that plays it.";
+    e.instrument = true;  // a Sampler takes the notes
+    e.takesNotes = true;
+    e.hasOut = true;
+    e.outputs = {"out"};
+    finish(e);
+    files.push_back(std::move(e));
+  }
+  std::stable_sort(files.begin(), files.end(), [](const NodeEntry& a, const NodeEntry& b) { return a.foldedName < b.foldedName; });
+  for (NodeEntry& e : files) c.entries.push_back(std::move(e));
+}
+
 // PB.2: the scanned plugins, one entry per plugin (library::buildPluginList: the browser's rows, its default format),
 // instruments then effects, by vendor then name; the vendor is the row's secondary text and searchable.
 void addPlugins(NodeCatalog& c, std::vector<doc::PluginRef> refs) {
@@ -398,6 +431,7 @@ std::shared_ptr<const NodeCatalog> build(NodeCatalog::Scope scope, const doc::De
   for (NodeEntry& e : visualisers) c->entries.push_back(std::move(e));
   if (scope == NodeCatalog::Scope::Project) addPlugins(*c, std::move(plugins));
   if (scope == NodeCatalog::Scope::Project && index != nullptr) addLibrary(*c, *index);
+  if (scope == NodeCatalog::Scope::Project && index != nullptr) addSamples(*c, *index);  // BR.AF
   return c;
 }
 
@@ -416,6 +450,7 @@ std::string_view tabName(NodeTab t) noexcept {
     case NodeTab::Visualisers: return "Visualisers";
     case NodeTab::Plugins: return "Plugins";
     case NodeTab::UserLibrary: return "User library";
+    case NodeTab::Samples: return "Samples";
     case NodeTab::Recent: return "Recent";
     case NodeTab::Count: break;
   }
@@ -440,6 +475,7 @@ NodeTab tabOf(NodeCategory c) noexcept {
     case NodeCategory::PluginInstruments:
     case NodeCategory::PluginEffects: return NodeTab::Plugins;
     case NodeCategory::UserLibrary: return NodeTab::UserLibrary;
+    case NodeCategory::Samples: return NodeTab::Samples;
     case NodeCategory::Count: break;
   }
   return NodeTab::All;
@@ -562,7 +598,9 @@ std::vector<NodeHit> searchNodes(const NodeCatalog& c, std::string_view query, N
   const bool atoms = !terms.empty() && tab == NodeTab::All;  // TM.1: atoms have no tab: a query finds them in All
   for (uint32_t i = 0; i < c.entries.size(); ++i) {
     const NodeCategory cat = c.entries[i].category;
-    if (cat == NodeCategory::Atoms ? atoms : (tab == NodeTab::All || tabOf(cat) == tab)) consider(i);
+    // BR.AF: samples on their own tab only (not in All: thousands of them would bury the devices).
+    if (cat == NodeCategory::Atoms ? atoms : cat == NodeCategory::Samples ? tab == NodeTab::Samples : (tab == NodeTab::All || tabOf(cat) == tab))
+      consider(i);
   }
   // Grouped by category; with a query the group holding the best match comes first (then the next best group …).
   int32_t best[2][static_cast<size_t>(NodeCategory::Count)];

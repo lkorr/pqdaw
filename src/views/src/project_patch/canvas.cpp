@@ -16,6 +16,7 @@
 #include "internal.h"
 #include "pq/ui/lines.h"
 #include "pq/ui/face_painter.h"
+#include "pq/views/browser/sample_picker.h"
 #include "pq/views/arrangement/arrangement.h"
 #include "pq/views/circuit/cables.h"
 #include "pq/views/circuit/probes.h"
@@ -2997,6 +2998,8 @@ bool ProjectCanvas::onKey(const ui::KeyEvent& e) {
   if (drag_ == Drag::None && mods == ui::mod::kNone && (e.key == ui::key::kTab || e.key == 'z')) {
     Vec2 at = pointer_;
     if (!rect().contains(at)) at = {static_cast<float>(rect().x + rect().w / 2), static_cast<float>(rect().y + rect().h / 2)};
+    // BR.AF: over a sample slot (a drum pad, a Sampler's well) Tab opens the sample picker into that slot.
+    if (e.key == ui::key::kTab && view_.openSamplePickerAt(at) != nullptr) return true;
     uint32_t edge = edgeAt(at);
     // TX.node-menu-fix1: over a cable nothing can be inserted into (routes, sends), Tab adds a node as on empty canvas
     // (it did nothing but a status line). AR.1: a NOTES cable takes a note effect (the insert menu offers the entries

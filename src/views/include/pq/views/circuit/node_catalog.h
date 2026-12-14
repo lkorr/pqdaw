@@ -14,6 +14,9 @@
 //   modules       the built-in modules (doc::moduleInfos: group presets), the two racks
 //   MIDI effects  AR.1: every registered note device type (doc::noteDeviceTypes: the Arpeggiator), the project only
 //   user library  the User Library's saved presets and racks (the browser's index: Library::index())
+//   samples       BR.AF: every sample of the browser's index (the User Library, packs, folders, the project), the
+//                 project only; on the Samples tab alone (All and its searches leave them out: a library of thousands
+//                 would bury the devices); picked, a Sampler loaded with it is placed as a sample dropped there
 //   plugins       PB.2: the scanned VST3 / CLAP plugins (ViewContext::pluginCatalog, one entry per plugin as the browser
 //                 lists them: library::buildPluginList, its default format), the project only: two categories (Plugin
 //                 instruments, Plugin effects) under one Plugins tab, each entry's vendor as its row's secondary text
@@ -57,12 +60,13 @@ namespace pq::views::circuit {
 // The categories of the catalog in menu order (a tab each, but PB.2's two plugin categories share the Plugins tab;
 // TM.1: atoms have no tab and come last: search-only, see searchNodes).
 enum class NodeCategory : uint8_t {
-  MetaModules, Instruments, AudioEffects, MidiEffects, Visualisers, PluginInstruments, PluginEffects, UserLibrary, Atoms, Count
+  MetaModules, Instruments, AudioEffects, MidiEffects, Visualisers, PluginInstruments, PluginEffects, UserLibrary, Samples, Atoms,
+  Count
 };
 // The menu's tabs (TM.1): Modules (the meta modules; first, and the one the menu opens on), All, every other category
 // (the plugins: one), Recent. No Atoms tab.
 enum class NodeTab : uint8_t {
-  MetaModules, All, Instruments, AudioEffects, MidiEffects, Visualisers, Plugins, UserLibrary, Recent, Count
+  MetaModules, All, Instruments, AudioEffects, MidiEffects, Visualisers, Plugins, UserLibrary, Samples, Recent, Count
 };
 std::string_view tabName(NodeTab t) noexcept;
 std::string_view categoryName(NodeCategory c) noexcept;
@@ -79,6 +83,7 @@ enum class NodeItem : uint8_t {
   Plugin,      // PB.2, id: the browser's item path of the plugin in its default format (catalogItemPath of
                // "plugin:<format>:<uid>"): placed as a browser drop places it (loadDeviceItem; project only)
   Spec,        // id: a typed patch-language node spec (not in the catalog: the menu's typed row)
+  Sample,      // BR.AF, id: an audio file's absolute path (the index's): a Sampler loaded with it (project only)
 };
 
 struct NodeEntry {

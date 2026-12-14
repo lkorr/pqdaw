@@ -297,6 +297,11 @@ public:
     return false;
   }
   bool dragging() const noexcept override { return pressed_ && face_ && face_->dragging(); }
+  // BR.AF: the engine's own sample slot (the Sampler's well) under `local`: this engine takes the sample.
+  doc::DeviceId sampleTargetAt(Vec2 local, const PanelTarget& /*t*/) const override {
+    const doc::Binding* b = binding();
+    return face_ && b != nullptr && face_->sampleWellAt(toFace(local, fit())) ? b->device : doc::DeviceId{};
+  }
   // MD.2: an Alt+press on the face's depth arc is the face's (it flips the cable's polarity).
   bool altPress(Vec2 local, const PanelTarget& /*t*/, float pxPerUnit = 0.0f) const override {
     return face_ && face_->altPress(toFace(local, fit()), pxPerUnit * fit().k);
