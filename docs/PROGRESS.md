@@ -2671,3 +2671,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: real-dispatch + strip-vs-full render tests (fail without the fix); -Affected after rebase: pq_tests_views fixed + re-run 1/1; 3 load-sensitive playback checks (ji CPU timing, SI.4 reverb, PF.9 table count) failed under load, pass alone.
 - Perf / CPU-efficiency check: wrap rows rebuilt only on text/width/font change; warp mapping only for curved notes on grooved tracks.
 - Notes/blockers: goldens arrangement-groove(+mode) moved one column (the old cut). Not checked live.
+
+## 2026-12-13 · BR.AE · task/BR.AE-automation-draw (merged 27d417a9)
+- Did: draw mode (B) in automation lanes: freehand stroke replaces the swept range in one undo step (doc::ops::drawAutomation), thinned to 0.5 % of lane height on screen, backwards trims, Shift = flat step per grid cell, click writes one cell; crosshair, no breakpoint grabs. Arrangement lanes, clip overlay envelope, circuit band lanes.
+- Verified: pq_tests_views automation* 17/17 (real dispatch); -Affected (rebuilt -NoTests after a low-memory kill) + ctest 26/27, the library indexer watcher timing check passes alone.
+- Perf / CPU-efficiency check: one sample per move; thinning once per frame; repaint limited to the stroke's columns.
+- Notes/blockers: not checked live.
