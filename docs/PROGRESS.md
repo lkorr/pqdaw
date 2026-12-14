@@ -2701,3 +2701,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: off and on-at-0 renders sample-exact vs no Pitch Envelope; +1200 c sweeps 676 → 440 Hz under RtScope; real-dispatch chevron tests; -Affected -Slow 65/65; ship pq_bench_dsp links.
 - Perf / CPU-efficiency check: release, one Sampler 28-note bar: off 2580 ns/block, on (Amount 0 or not) ≈ 8.9 µs = 3.4× (envelope + pitch→rate per sample) → DQ.1a.
 - Notes/blockers: goldens drum-sampler-face-open(+2x) new, kit(+2x) ring colour, sampler-panel-* new row. The merge commit carried REVIEW.md conflict markers; fixed in the next commit. Not heard.
+
+## 2026-12-14 · DS.2 · task/DS.2-drum-seq-pages (merged c48f340e)
+- Did: Drum Sequencer knob column narrowed (two columns of 4 + stacked setup), grid wider; pages Density · Level · Nudge · Chance · Bars · Follow (one column per row: fader / bar cells / follow cells), row name selects a drum and shows its values; per-role density weights in the pick stages (0 removes the drum incl. fills), Bars mask + seeded Chance post-pass, Level + Nudge (±50 ms) in the note stage; 55 per-drum params; lookahead 120 → 180 ms.
+- Verified: pq_tests_note_stage 92/92 (lattice fixtures neutral), pq_tests_views 1484/1484 (real dispatch), -Affected -Slow 75/75, ship pq_bench_dsp links.
+- Perf / CPU-efficiency check: runtime params read per bar, not per block (net saving); bar 10.9 / 41.2 µs neutral, 10.5 / 39.5 µs all pages (ship, RESULTS).
+- Notes/blockers: panel height stays 176 to fit the Device view default (user asked taller). Goldens drumseq-panel-* re-recorded, 2 new. Not heard.
