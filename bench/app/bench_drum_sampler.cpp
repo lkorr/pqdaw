@@ -21,7 +21,8 @@
 //   drums/16 pads sequencer flat  the same notes from a clip: that track Flattened (the device off). The difference
 //                                 of the two rows is the stage.
 // The rows are ns per block; "% of a core" = ns / 1 333 333 (one block period).
-// Release / ship build. Usage: pq_bench_drum_sampler [runner options]
+// Release / ship build. Usage: pq_bench_drum_sampler [runner options]. DQ.1a: PQ_BENCH_SAMPLE=<file> adds a sampling
+// profile per row (symbolize_samples.py with the linker map), PQ_BENCH_INTERP=1 runs the interpreter (kernels by name).
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -47,6 +48,7 @@
 #include "pq/engine/wav_file.h"
 #include "pq/meta/sampler.h"
 #include "pq_bench.h"
+#include "pq_bench_sampler.h"
 
 using namespace pq;
 using namespace pq::doc;
@@ -227,8 +229,9 @@ struct Rig {
     app::LinkConfig cfg;
     cfg.compileThread = false;
     cfg.sleepAfterMs = 0.0f;
-    cfg.jit = true;
+    cfg.jit = std::getenv("PQ_BENCH_INTERP") == nullptr;  // DQ.1a: PQ_BENCH_INTERP=1 profiles the interpreter (per kernel)
     cfg.idleUnits = idle;
+    cfg.voiceCones = std::getenv("PQ_BENCH_NO_CONES") == nullptr;  // DQ.1a: A/B of the voice cones
     cfg.sampleRate = kRate;
     auto made = app::ProjectLink::create(cfg, store.current());
     must(made.ok(), made.ok() ? "" : made.error().message.c_str());
@@ -274,6 +277,13 @@ void row(pq::bench::Runner& runner, const char* name, Kind kind, Notes notes, bo
         },
         kBar, "ns/block");
     std::printf("  %s: %.3f %% of a core (median)\n", name, 100.0 * s.medianNs / (1e9 * kBlock / kRate));
+    // DQ.1a: PQ_BENCH_SAMPLE=<file> — a sampling profile of 8 more bars (pq_bench_sampler.h; resolve with
+    // tools/bench/symbolize_samples.py and this executable's linker map).
+    if (const char* out = std::getenv("PQ_BENCH_SAMPLE"); out != nullptr && *out != '\0') {
+      pq::bench::Sampler sampler;
+      for (uint32_t i = 0; i < 8 * kBar; ++i) rig.block();
+      sampler.write(out, name);
+    }
   });
 }
 

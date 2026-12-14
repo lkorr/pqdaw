@@ -229,6 +229,31 @@
 // stale value of an earlier block can leak, whichever side the next block takes. Buffers are allocated as without
 // branches (identical schedules with ScheduleOptions::uniformBranches = false, except for these two tables).
 
+// ---- Voice cones (DQ.1a: a voice group skips what a gate keeps silent) ----------------------------------------------
+// In a voice stage, a CONE is the work a block-constant condition keeps exactly silent: given a pattern value c of the
+// stage's Control region whose kernel gives a bool (the condition: a drum pad's `voice.key == Pad Key`), the values
+// that are exactly ±0 under the hypothesis H_c = "c is false (±0) in every checked lane of the group, and the cone's
+// states are quiescent in those lanes" (checked: the occupied lanes when a free lane's state is reset before a note
+// starts in it — VoiceTable::freeLanesReset — else all 8). Classified as the sleep plan classifies (the atoms' silence rules,
+// dsp::silenceInfo) plus: a select whose condition is ±0 is its false side; a stateless kernel whose inputs are all known
+// under H (±0, literals, values computed from them) is evaluated (its own kernel, bit for bit); sample_read_* with a
+// silent trigger and an inactive playhead gives silent out / playing / right (its position stays); an input read
+// through a param ramp (Schedule::rampOf) is its source only while the ramp rests: ±0 when the source is and H holds
+// the ramp at rest on 0 (a Ramp state: rem 0 and target ±0, or not started). The ops a cone
+// SKIPS (VoiceCone regions: whole regions of its own, which the scheduler forms by ordering a cone's items together
+// and closing a region where the cone changes) are those whose every output is ±0 under H or read only by skipped
+// ops: stateless kernels, the stateful ones whose state H keeps (z1 / rise / fall / change halves: every checked
+// lane's word ≤ ε, then flushed to 0; sample_read: every checked lane inactive; a voice_tap sink, which then records
+// nothing for the group), a voice_sum of a silent value (adding ±0). A value a skipped op makes that something else
+// reads (an op that runs, a voice output, a probe) is ±0 under H: its buffer is FILLED with zeros instead (per region,
+// where the region would have run). At run time, per voice group and block, after the stage's Control region: the
+// host checks each cone of the stage (c's checked lanes ±0, its states quiescent; the condition's one pattern and a
+// few state words per lane: ImageHost::decideCones) and sets its flag; the backends skip a flagged cone's regions and
+// zero their fills (the interpreter: regionConeAsleep; generated code: one branch per region or chain on the cone's
+// flag word in aux, HostLayout::coneOff). A cone is kept only when every op it skips lies in its regions. Stages
+// with cones never pair groups. Exact but for the ε flush of decaying states (as the sleep plan's). Keyed racks of any
+// kind benefit: a voice that is not a chain's key runs none of the chain's per-voice work once that work has gone
+// quiet. ScheduleOptions::voiceCones = false (or sleep = false): none.
 // ---- Watched taps (JF.1: a display costs nothing while nobody looks at it) ------------------------------------------
 // A display tap (signal_tap / trace_tap: a module's scope, a Math module's trace) is a sink that writes its ring only
 // while a reader is registered (TapRing::wanted). What FEEDS it still ran every block: above all the voice reducers
@@ -475,6 +500,8 @@ enum class SleepStateKind : uint8_t {
   Smoother,  // gain / gain_add: lane 0's residual exactly 0
   Settled,   // a z1 of a K value: equal to its input while the params are unchanged (not checked)
   Decay,     // EQ.1b, an svf (dsp::hasDecayState): every state word of lane 0 ≤ ε (dsp::decayStateSmall; then flushed)
+  SampleRead, // DQ.1a voice cones: a sample_read's playhead, inactive in every occupied lane (not flushed)
+  Ramp,      // DQ.1a voice cones: a param_ramp (side table) at rest on 0 in every occupied lane (not flushed)
   Converged, // AU.dsp, a follower on a C input (dsp::hasConvergeState): y did not move in a block that ran under H from
              // the segment's other states flushed (dsp::convergeStateStill: a fixed point, kept; or decayed to ≤ ε
              // toward 0, set to 0)
@@ -513,6 +540,24 @@ struct SleepPlan {
   // The longest delay-line memory of the voice stages (dsp::silenceTail; z1s not counted): how long a released voice
   // may still sound after its outputs fall silent (the VoiceEngine's voice end, pq/engine/voices.h).
   uint32_t voiceTailFrames = 0;
+};
+
+// DQ.1a: the voice cones (see "Voice cones" above).
+struct VoiceCone {
+  uint32_t stage = 0;                       // Schedule::stages index (a voice stage)
+  Operand cond;                             // the condition's pattern (a Buffer of the stage's Control region)
+  uint32_t firstState = 0, numStates = 0;   // into VoiceConePlan::states (kind Memory or SampleRead)
+};
+struct VoiceConeRegion {
+  uint32_t cone = kNone;                    // the cone it belongs to, or kNone: always runs
+  uint32_t firstFill = 0, numFills = 0;     // into VoiceConePlan::fills (Schedule::buffers indices, never perGroup)
+};
+struct VoiceConePlan {
+  std::vector<VoiceCone> cones;
+  std::vector<SleepState> states;
+  std::vector<uint32_t> fills;
+  std::vector<VoiceConeRegion> regions;     // parallel to Schedule::regions (empty: no cone)
+  bool any() const noexcept { return !cones.empty(); }
 };
 
 // A live probe (T4.5, pq/graph/inspect.h): a value the host copies into the probe's tap. Its value is kept alive past
@@ -614,6 +659,7 @@ struct Schedule {
   // CX.3 (see "Pass-through outputs" above): the ops whose outputs a backend may hand on as the inputs they copy.
   std::vector<uint32_t> passOps;
   std::vector<LoopBound> loopBounds;         // FD.1b (see "Run-time bounds" above): per region, Region::firstBound
+  VoiceConePlan cones;                       // DQ.1a (see "Voice cones" above)
 
   std::span<const Operand> inputs(const Op& op) const noexcept { return {operands.data() + op.firstOperand, op.numIn}; }
   std::span<const Operand> outputsOf(const Op& op) const noexcept {
@@ -626,6 +672,12 @@ struct Schedule {
 // Builds `s.sleep` for a complete schedule (schedule() calls it; ScheduleOptions::sleep = false keeps only the voice
 // tail).
 void planSleep(Schedule& s);
+// DQ.1a ("Voice cones" above): the cones of a complete schedule. draftVoiceCones gives, per node of the scheduled
+// patch, the cone its ops would be skipped by (0: none, k: cone k − 1), for a second schedule() that orders each cone's
+// items together; planVoiceCones builds s.cones on that schedule from the same conditions (nodes), keeping only the
+// regions all of whose ops a cone skips.
+std::vector<uint32_t> draftVoiceCones(const Schedule& s, std::vector<NodeIndex>* conditions);
+void planVoiceCones(Schedule& s, std::span<const NodeIndex> conditions);
 
 struct ScheduleOptions {
   double sampleRate = 48000.0;          // > 0: sizes delay rings, values `sr`, converts delay `max`
@@ -652,6 +704,8 @@ struct ScheduleOptions {
   // TX.uniform-branch: find selects of block-uniform conditions and guard what only one side needs
   // (Schedule::branches). false: none (the schedule before TX.uniform-branch, op for op and buffer for buffer).
   bool uniformBranches = true;
+  // DQ.1a: voice cones (see "Voice cones" above; only with `sleep`). false: none (the schedule op for op as before).
+  bool voiceCones = true;
 };
 
 // FD.1b: a loop with a compile-time sub-block of at least this many frames keeps it (no run-time work at all).

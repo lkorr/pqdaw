@@ -477,7 +477,8 @@ private:
       const g::Stage& st = s_.stages[sk];
       const bool voice = st.poly == g::Poly::Voice;
       auto segmentOf = [&](uint32_t r) {
-        return !voice && r < s_.sleep.regions.size() ? s_.sleep.regions[r].segment : g::kNone;
+        if (voice) return r < s_.cones.regions.size() ? s_.cones.regions[r].cone : g::kNone;  // DQ.1a
+        return r < s_.sleep.regions.size() ? s_.sleep.regions[r].segment : g::kNone;
       };
       auto chainable = [&](uint32_t r) {
         const g::Region& reg = s_.regions[r];
@@ -785,6 +786,14 @@ private:
             B_.CreateAlignedStore(B_.CreateConstInBoundsGEP1_64(f32_, buf_, bufOffset(b, h)), aliasSlotPtr(b, h), llvm::Align(8));
     if (vw == 16 && !lateStage) stagePairState(true);
     emitRegions(st.firstRegion, ctrlEnd);
+    // DQ.1a: the stage's voice cones, decided by the host for this group once its Control region has run.
+    coneOn_ = voice_ && vw == 8 && k < L_.coneSlot.size() && L_.coneSlot[k] != g::kNone;
+    if (coneOn_) {
+      llvm::FunctionType* ty = llvm::FunctionType::get(void_, {ptr_}, false);
+      llvm::CallInst* c = callPtr(ty, tabLoad(reinterpret_cast<const void*>(&engine::host::ImageHost::decideConesCall)),
+                                  {tabSlot(L_.coneSlot[k])});
+      c->setDoesNotThrow();
+    }
     Value* rampOn = nullptr;  // i1: this block runs in ramp mode (null: never)
     if (bail) emitRampBail(checked);
     else if (dispatch) rampOn = emitRampsMoving(checked);
@@ -875,6 +884,7 @@ private:
       res_.partFunctions.push_back(part);
     }
     unitHeld_.assign(s_.ramps.size(), 0);
+    coneOn_ = false;
     voice_ = false;
     vw_ = 8;
   }
@@ -1137,6 +1147,7 @@ private:
         else emitRegion(r);
       };
       if (!voice_ && r < s_.sleep.regions.size() && s_.sleep.regions[r].segment != g::kNone) emitSleeping(r, last, body);
+      else if (coneOn_ && r < s_.cones.regions.size() && s_.cones.regions[r].cone != g::kNone) emitConeAsleep(r, last, body);
       else body();
       r = last;
       meterStop(first, t0);
@@ -2667,6 +2678,42 @@ private:
     B_.SetInsertPoint(done);
   }
 
+  // DQ.1a: voice cone regions r0..r1 (one region, or a chain of one cone) behind their cone's flag (the host decided
+  // it after the stage's Control region, decideConesCall): asleep, their fill buffers are zeroed instead of running
+  // them. One branch per region (or chain) per group and block.
+  template <class Body>
+  void emitConeAsleep(uint32_t r0, uint32_t r1, Body&& body) {
+    const uint32_t cone = s_.cones.regions[r0].cone;
+    Value* flag = B_.CreateAlignedLoad(i32_, B_.CreateConstInBoundsGEP1_64(f32_, aux_, L_.coneOff + cone), llvm::Align(4));
+    llvm::BasicBlock* asleep = llvm::BasicBlock::Create(C_, "cone_asleep", F_);
+    llvm::BasicBlock* awake = llvm::BasicBlock::Create(C_, "cone_awake", F_);
+    llvm::BasicBlock* done = llvm::BasicBlock::Create(C_, "cone_after", F_);
+    B_.CreateCondBr(B_.CreateICmpNE(flag, c32(0)), asleep, awake);
+    B_.SetInsertPoint(asleep);
+    llvm::Constant* zero8 = llvm::Constant::getNullValue(vecTy(8));
+    for (uint32_t r = r0; r <= r1; ++r) {
+      const g::VoiceConeRegion& cr = s_.cones.regions[r];
+      for (uint32_t q = cr.firstFill; q < cr.firstFill + cr.numFills; ++q) {
+        const uint32_t b = s_.cones.fills[q];
+        const g::Buffer& buf = s_.buffers[b];
+        // Whole 8-float chunks (a buffer is sized in 16-float units: the rounded-up tail stays inside it).
+        Value* n = buf.cls == g::Buffer::Class::Pattern ? static_cast<Value*>(c64(8))
+                                                        : B_.CreateMul(frames64_, c64(uint64_t{buf.lanes} * buf.factor), "", true, true);
+        n = B_.CreateAnd(B_.CreateAdd(n, c64(7)), c64(~uint64_t{7}));
+        forLoop(c64(0), n, 8, [&](Value* i) {
+          const auto [root, off] = bufRoot(b, L_.bufOff[b], B_);
+          Value* p = B_.CreateInBoundsGEP(f32_, root, B_.CreateAdd(i, c64(off), "", true, true));
+          B_.CreateAlignedStore(zero8, p, llvm::Align(32));
+        });
+      }
+    }
+    B_.CreateBr(done);
+    B_.SetInsertPoint(awake);
+    body();
+    B_.CreateBr(done);
+    B_.SetInsertPoint(done);
+  }
+
   // T1b.x-perf (Q126): a memo Control region (analyse()) runs only in a block whose params differ from the previous
   // block's (the flag word JitImage::process writes); otherwise its buffers still hold this block's values. One
   // branch per block: a settled mixer's dB / pan math (exact transcendentals) costs nothing, as in the interpreter.
@@ -3496,6 +3543,7 @@ private:
   std::vector<uint8_t> taken_;
   std::vector<uint32_t> guardEff_, branchOf_;
   std::unordered_map<uint32_t, Value*> guardOn_, branchAll_, branchNone_;
+  bool coneOn_ = false;  // DQ.1a: the stage function being emitted runs its voice cones (emitConeAsleep)
   uint32_t pickOp_ = g::kNone;
   int pick_ = -1;
   // current function

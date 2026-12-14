@@ -5177,3 +5177,29 @@ cycle and the roll / arrangement ONE grid per section.
 Options: steps — (a) the bar layer when it shapes the bar (on, ≥ 2 divisions, not straight), else the beat layer;
 (b) always the beat layer. Grid — (a) the layer with the finer step; (b) always the beat layer.
 Choice: (a) / (a) (`doc::grooveFigureLayer`, `views::gridLayer`). The figure's played phases are Both's either way.
+
+## Q?-DQ.1a-a · The Sampler's Pitch Envelope: gated by the note, not by the engine's gateOut
+Context: DS.1 gated the Pitch Envelope from the Sampler engine's gateOut. In One-Shot / Gate modes gateOut is the
+playhead's `playing`, which the pitch (the rate) moves, so envelope → pitch → rate → sample_read → playing → gate was one
+per-sample feedback loop: the sample read was called frame by frame (a Sampler with the envelope on cost 3.7× one
+without it, 9.3 vs 2.5 µs per 64-frame block). While the sample plays, the note's gate and gateOut agree in Classic and Gate
+modes; after the sample's end the pitch moves nothing.
+Options: (a) gate the envelope by the note (what the engine's gate reads: a pad's trigger, else the voice gate) and give
+a pad (One-Shot) the Envelope's Trigger mode, so its attack + decay run whatever the note's length; (b) keep gateOut and
+make the per-frame sample read cheaper (still a per-sample loop); (c) a control-rate gate (needs a block-delayed signal
+the scheduler does not have).
+Choice: (a) (modules.cpp samplerBlocks). Differences while the sample sounds: a pad's envelope with sustain > 0 now
+releases after its decay instead of holding until the sample ends; a non-pad One-Shot Sampler's envelope releases at
+note-off. Measured: pitch env at 0 → 3.0 µs, at +1200 c → 3.6 µs per block (plain Sampler 2.5).
+
+## Q?-DQ.1a-b · Control-rate pitch → rate and an Amount-0 skip: not done (measured: nothing left to win)
+Context: DQ.1a asked for a 16/32-frame linearly interpolated pitch → rate conversion and a runtime skip of the Pitch
+Envelope at Amount 0. With the loop gone (Q?-DQ.1a-a) what the envelope still costs is 0.5 µs per block at Amount 0
+and 1.15 µs at +1200 c per 64-frame block (0.04 / 0.09 % of a core); the per-frame cents → ratio (exact exp) is ~0.8 µs of
+the latter. A control-rate converter needs a new stateful atom and makes the output depend on block boundaries
+(segments restart per block); an Amount-0 skip needs a new "freeze while dead" guard (the envelope's state would stop
+and resume stale). Error bound had it been done: relative ≤ (ln2·Δc/1200)²/8 per 16-frame segment (Δc the cents moved in
+it: 12 c at the default 0.3 s decay from +1200 → ≤ 0.02 cent).
+Options: (a) leave both; (b) fast_cents_to_hz for the envelope's factor only (max error 1.5e-3 cent, ~0.6 µs);
+(c) implement both as asked.
+Choice: (a) until a profile says otherwise.

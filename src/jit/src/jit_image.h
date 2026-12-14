@@ -56,6 +56,10 @@ struct HostLayout {
   uint32_t callOff = 0, callPtrs = 0;        // pointer arrays of wide kernel calls (callPtrs pointers; 0: none)
   uint32_t paramOff = 0, constOff = 0;
   uint32_t sleepOff = 0;                     // aux: the sleep segments' flag words (T1.x-silence, image_host.h)
+  // DQ.1a (graph/schedule.h "Voice cones"): aux: the voice cones' flag words; per stage, the host pointer-table slot of
+  // its ImageHost::ConeRecord (kNone: no cone runs in it: none, sleep off, or a pair function's stage).
+  uint32_t coneOff = 0;
+  std::vector<uint32_t> coneSlot;
   uint32_t meterOff = 0;                     // buf: per region (cycles, timings) as two uint64: the cost meter (T4.5)
   uint32_t meterFlagOff = 0;                 // aux: non-zero while the block is metered (T4.5)
   // T1b.x-perf (Q126): buf: one word, non-zero when this block's params equal the previous block's (written by

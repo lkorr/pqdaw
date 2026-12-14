@@ -1254,6 +1254,112 @@ TEST_CASE("DR.1 oracle: two drum kits (every voice runs every pad, a busy patter
   CHECK_FALSE(sameBits(ref.out, open.out));  // the choke groups cut something
 }
 
+// DQ.1a: voice cones on the pool (pq/graph/schedule.h "Voice cones"). A keyed kit whose pads are cones — each pad a
+// rise-triggered, z1-decayed envelope shaping a stateless tone, on its key — played by two tracks (busy, overlapping
+// tails, stealing): a voice skips every pad it does not play once that pad's envelope has decayed. Bit for bit at every
+// thread count; within 1e-6 of the same project with the cones off (a skipped pad's ≤ ε residue is flushed); and the
+// cones did skip.
+Result conesScenario(eng::AudioWorkers* w, bool cones, uint64_t* skips) {
+  std::string text = "patch Kit {\n  out out : audio global stereo\n  k = voice.key\n";
+  const int keys[6] = {36, 37, 38, 39, 40, 41};
+  std::string left = "0", right = "0";
+  for (int i = 0; i < 6; ++i) {
+    const std::string n = std::to_string(i), key = std::to_string(keys[i]);
+    text += "  e" + n + " = max(gate_to_real(rise(and(voice.gate, k == " + key + "))), z1(e" + n + ") * " +
+            std::to_string(0.9990 + 0.0001 * i) + ")\n";
+    text += "  p" + n + " = sin(e" + n + " * " + std::to_string(30 + 11 * i) + ") * e" + n + "\n";
+    (i % 2 == 0 ? left : right) += " + p" + n;
+  }
+  text += "  out = pack(voice_sum((" + left + ") * voice.velocity), voice_sum((" + right + ") * voice.velocity))\n}\n";
+  text += "patch M {\n  in in : audio global stereo\n  out out : audio global stereo\n  out = in\n}\n";
+  auto pr = graph::parseDetailed(text, "cones.pqp");
+  REQUIRE_MESSAGE(pr.ok(), (pr.diagnostics.empty() ? std::string() : pr.diagnostics.front().message));
+  std::vector<std::unique_ptr<graph::Patch>> patches;
+  for (graph::Patch& q : pr.file.patches) patches.push_back(std::make_unique<graph::Patch>(std::move(q)));
+  graph::PatchLibrary lib;
+  graph::ProjectGraph g;
+  g.library = &lib;
+  g.tracks.push_back({1, "KitA", patches[0].get(), graph::TrackRole::Instrument, 0});
+  g.tracks.push_back({2, "KitB", patches[0].get(), graph::TrackRole::Instrument, 1});
+  g.tracks.push_back({3, "M", patches[1].get(), graph::TrackRole::Master, graph::kNone});
+  for (uint32_t k = 0; k < 2; ++k) g.wires.push_back({{k, "out"}, {2, "in"}, graph::WireKind::Audio});
+  g.output = {2, "out"};
+  eng::ProjectCompileOptions co = compileOptions(-90.0f);  // (8 voices per kit: the pattern steals)
+  co.voiceCones = cones;
+  eng::ProjectCompiler compiler(co);
+  auto b = compiler.build(g);
+  REQUIRE_MESSAGE(b.ok(), (b.ok() ? "" : b.error().message));
+  DrumSource a, bsrc;
+  for (int64_t st = 0; st < 48; ++st) {
+    a.hits.push_back({st * 1100 + 5, static_cast<int16_t>(36 + (st * 5) % 6), st % 2 == 0 ? 0.8f : 0.5f});
+    if (st % 3 == 0) a.hits.push_back({st * 1100 + 9, static_cast<int16_t>(36 + (st + 2) % 6), 0.6f});
+    bsrc.hits.push_back({st * 1700 + 300, static_cast<int16_t>(36 + (st * 7 + 1) % 6), 0.7f});
+  }
+  a.length = 3000;
+  bsrc.length = 900;
+  eng::ProjectConfig pc;
+  pc.sampleRate = kSr;
+  pc.maxBlockFrames = kBlock;
+  pc.numOut = 2;
+  pc.parallelMinMicros = 0;
+  pc.eventSources.push_back({&DrumSource::produce, &a});
+  pc.eventSources.push_back({&DrumSource::produce, &bsrc});
+  auto prog = eng::ProjectProgram::create(pc, b.value().layout);
+  REQUIRE_MESSAGE(prog.ok(), (prog.ok() ? "" : prog.error().message));
+  eng::ProjectProgram& program = **prog;
+  program.setWorkers(w);
+  std::vector<const eng::ProgramImage*> images;
+  for (uint32_t u = 0; u < b.value().images.size(); ++u) {
+    images.push_back(b.value().images[u].image.get());
+    REQUIRE(program.publish(u, std::move(b.value().images[u])).ok());
+  }
+  Result out;
+  std::vector<float> l(kBlock), r(kBlock);
+  float* outs[2] = {l.data(), r.data()};
+  constexpr uint32_t kBlocks = 900;
+  for (uint32_t k = 0; k < kBlocks; ++k) {
+    eng::AudioBlock ab;
+    ab.out = outs;
+    ab.numOut = 2;
+    ab.frames = kBlock;
+    ab.frameTime = int64_t(k) * kBlock;
+    const uint64_t before = pq::alloc_trap::violationCount();
+    {
+      pq::RtScope rt;
+      pq::DenormalGuard dg;
+      program.process(ab);
+    }
+    out.violations += pq::alloc_trap::violationCount() - before;
+    out.parallelBlocks += program.ranParallel() ? 1 : 0;
+    out.out.insert(out.out.end(), l.begin(), l.end());
+    out.out.insert(out.out.end(), r.begin(), r.end());
+  }
+  if (skips != nullptr) {
+    *skips = 0;
+    for (const eng::ProgramImage* im : images)
+      if (const eng::SleepStats* ss = im->sleepStats()) *skips += ss->coneSkips;
+  }
+  program.collect();
+  float peak = 0.0f;
+  for (float v : out.out) peak = std::max(peak, std::fabs(v));
+  CHECK(peak > 0.05f);
+  return out;
+}
+
+TEST_CASE("DQ.1a oracle: keyed kits whose pads are voice cones (busy, overlapping tails, stealing) on the pool; as without the cones") {
+  const Result ref = oracle([](eng::AudioWorkers* w) { return conesScenario(w, true, nullptr); });
+  uint64_t skips = 0, none = 0;
+  const Result on = conesScenario(nullptr, true, &skips);
+  const Result off = conesScenario(nullptr, false, &none);
+  CHECK(sameBits(on.out, ref.out));
+  CHECK(skips > 100);  // (cones x voice groups x blocks found asleep: 587 at the time of writing)
+  CHECK(none == 0);
+  REQUIRE(on.out.size() == off.out.size());
+  double worst = 0.0;
+  for (size_t i = 0; i < on.out.size(); ++i) worst = std::max(worst, std::fabs(static_cast<double>(on.out[i]) - off.out[i]));
+  CHECK(worst < 1e-6);
+}
+
 // DR.3: Drum Sequencer stages on the pool. Two instrument tracks whose event sources each run a note-stage chain with
 // a DrumSeqStage (as Engine::onSlot runs a slot's chain: on the worker that runs the unit) — a held gate note, the
 // bar's pattern built by drumBar on that worker at every bar (≈ 45 KiB of its stack), played on the kit's keys. Each

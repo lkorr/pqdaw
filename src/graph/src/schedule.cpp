@@ -146,6 +146,9 @@ constexpr uint32_t kMaxSubBlock = 1u << 20;
 class Scheduler {
 public:
   Scheduler(const TypedPatch& tp, const ScheduleOptions& o) : opt_(o), tp_(&tp) {}
+  // DQ.1a: per node of the patch, the voice cone its ops belong to (0: none; draftVoiceCones): the items of one cone
+  // are ordered together and get regions of their own.
+  void setConeHint(std::vector<uint32_t> hint) { coneHint_ = std::move(hint); }
 
   ScheduleResult run() {
     S().sampleRate = opt_.sampleRate;
@@ -996,6 +999,7 @@ private:
     outStage_.assign(N, -1);
     ctl_.assign(N, 0);
     sccFree_.assign(numScc, 0);
+    sccCone_.assign(numScc, 0);
     // FD.6: the SCCs that read a signal source (below), directly or through any input (a delayed one too: to a fixpoint).
     std::vector<uint8_t> signal(numScc, 0);
     for (bool changed = true; changed;) {
@@ -1051,6 +1055,23 @@ private:
       if (sccClass_[c] == kItemLoop) sccSub_[c] = subBlockOf(c);
     }
     markFreeRunning(signal);
+    markCones();
+  }
+
+  // DQ.1a: an item of a voice stage's Block / Loop class whose every member carries one cone's hint is that cone's.
+  void markCones() {
+    if (coneHint_.empty()) return;
+    const auto numScc = static_cast<uint32_t>(sccBegin_.size() - 1);
+    for (uint32_t c = 0; c < numScc; ++c) {
+      if ((sccClass_[c] != kItemBlock && sccClass_[c] != kItemLoop) || sccStage_[c] < 0 || (sccStage_[c] & 1) == 0) continue;
+      uint32_t cone = kNone;
+      for (NodeIndex m : members(c)) {
+        const uint32_t h = m < coneHint_.size() ? coneHint_[m] : 0;
+        if (cone == kNone) cone = h;
+        else if (cone != h) cone = 0;
+      }
+      sccCone_[c] = cone == kNone ? 0 : cone;
+    }
   }
 
   // FD.6 (schedule.h "Order", free-running items): whether node n is a SIGNAL SOURCE — what a sleep segment assumes
@@ -1119,6 +1140,7 @@ private:
   struct Ready {
     int32_t stage;
     uint32_t cls;
+    uint32_t cone;    // DQ.1a: a voice cone's items after the stage's others, each cone's together
     uint32_t factor;  // TMM.6: higher first, so an oversample region's ops stay together (one region, few boundaries)
     uint32_t seq;
     uint32_t scc;
@@ -1127,6 +1149,7 @@ private:
     bool operator()(const Ready& a, const Ready& b) const noexcept {
       if (a.stage != b.stage) return a.stage > b.stage;
       if (a.cls != b.cls) return a.cls > b.cls;
+      if (a.cone != b.cone) return a.cone > b.cone;
       if (a.factor != b.factor) return a.factor < b.factor;
       return a.seq < b.seq;
     }
@@ -1187,7 +1210,8 @@ private:
     for (uint32_t c = 0; c < numScc; ++c) form[c] = formOf(c);
     auto push = [&](uint32_t c) {
       // (FD.6: a stage's free-running items between its Control and its other Block / Loop items.)
-      ready[form[c] == kFormCall ? 1 : 0].push({sccStage_[c], 2 * std::min(sccClass_[c], kItemBlock) - sccFree_[c], sccFactor(c), seq++, c});
+      ready[form[c] == kFormCall ? 1 : 0].push(
+          {sccStage_[c], 2 * std::min(sccClass_[c], kItemBlock) - sccFree_[c], sccCone_[c], sccFactor(c), seq++, c});
     };
     for (uint32_t c = numScc; c-- > 0;)
       if (indeg[c] == 0) push(c);
@@ -1207,7 +1231,7 @@ private:
       if (!ready[0].empty() && !ready[1].empty()) {
         const Ready& a = ready[0].top();
         const Ready& b = ready[1].top();
-        if (a.stage != b.stage || a.cls != b.cls || a.factor != b.factor) q = ReadyLess{}(a, b) ? 1u : 0u;
+        if (a.stage != b.stage || a.cls != b.cls || a.cone != b.cone || a.factor != b.factor) q = ReadyLess{}(a, b) ? 1u : 0u;
         else if (form[a.scc] == kFormNone) q = a.seq > b.seq ? 0u : 1u;  // as one queue would
         else q = cur == kFormCall ? 1u : 0u;
       }
@@ -2283,6 +2307,9 @@ private:
       // FD.6: free-running items and the rest of the stage never share a region (markFreeRunning).
       if (sccFree_[c] != regionFree_ && !S().regions.empty() && S().regions.back().stage == stage) closeRegion_ = true;
       regionFree_ = sccFree_[c];
+      // DQ.1a: a voice cone's items and the rest of the stage never share a region.
+      if (sccCone_[c] != regionCone_ && !S().regions.empty() && S().regions.back().stage == stage) closeRegion_ = true;
+      regionCone_ = sccCone_[c];
       openRegion(stage, kind, kind == RegionKind::Loop ? sccSub_[c] : 0, sccFactor(c), kind == RegionKind::Loop && sccRt_[c]);
       if (kind == RegionKind::Loop && sccRt_[c]) S().regions.back().numBounds = 1;  // marked; filled by loopBounds()
       const bool control = kind == RegionKind::Control;
@@ -3523,6 +3550,9 @@ private:
   std::vector<uint32_t> rtKey_;
   bool regionRt_ = false;
   std::vector<uint8_t> sccFree_;  // FD.6: a free-running item (markFreeRunning)
+  std::vector<uint32_t> coneHint_;  // DQ.1a: per node (setConeHint)
+  std::vector<uint32_t> sccCone_;   // DQ.1a: per item, its voice cone + 1 (0: none)
+  uint32_t regionCone_ = 0;         // … of the region emit() is filling
   uint8_t regionFree_ = 0;        // … of the region emit() is filling
   bool closeRegion_ = false;      // the next openRegion starts a new region
   std::vector<uint32_t> sccOrder_;
@@ -3572,6 +3602,20 @@ uint32_t Schedule::patternBuffers() const noexcept {
 
 ScheduleResult scheduleDetailed(const TypedPatch& patch, const ScheduleOptions& options) {
   ScheduleResult r = Scheduler(patch, options).run();
+  // DQ.1a: voice cones — found on this schedule, then the patch scheduled again with each cone's items together.
+  if (r.ok() && options.sleep && options.voiceCones) {
+    std::vector<NodeIndex> conditions;
+    std::vector<uint32_t> hint = draftVoiceCones(r.schedule, &conditions);
+    if (!conditions.empty()) {
+      Scheduler again(patch, options);
+      again.setConeHint(std::move(hint));
+      ScheduleResult r2 = again.run();
+      if (r2.ok()) {
+        planVoiceCones(r2.schedule, conditions);
+        r = std::move(r2);
+      }
+    }
+  }
   if (r.ok()) {
     planSleep(r.schedule);
     if (!options.sleep) {  // nothing sleeps; the voice tail stays (voice end does not depend on the switch)

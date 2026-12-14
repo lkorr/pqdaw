@@ -119,6 +119,9 @@ struct VoiceTable {
   uint32_t numGroups = 0;               // groups run this block (≤ io().maxVoiceGroups; extra ones are ignored)
   uint32_t lastGroup = kNoVoice;        // the most recently started voice (voice_last), or kNoVoice
   uint32_t lastLane = 0;
+  // DQ.1a: a free lane's state is reset before a note starts in it (VoiceConfig::resetOnNoteOn): what a free lane
+  // holds or computes is never heard or read, so the voice cones (ImageHost::decideCones) look at occupied lanes only.
+  bool freeLanesReset = false;
 };
 
 // A send bus (the `send(x, bus)` atom adds into it; the caller zeroes it before the block).
@@ -200,6 +203,7 @@ struct SleepStats {
   // and how often they asked. Counted by the interpreter only (generated code keeps no count): tests and diagnostics.
   uint64_t loopSubBlocks = 0;
   uint64_t loopBoundQueries = 0;
+  uint64_t coneSkips = 0;       // DQ.1a: voice cones found asleep (per voice group and block; ImageHost::decideCones)
 };
 
 // One slot of the program's interface: a root `in`, `out` or `export` channel.

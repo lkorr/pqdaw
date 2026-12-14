@@ -343,3 +343,69 @@ patch Quiet {
     CHECK(c.sched.sleep.segments[g].numSources == 1);  // the root input
   }
 }
+
+// DQ.1a (pq/graph/schedule.h "Voice cones"): a keyed kit's pads are voice cones — per pad its condition (a bool of the
+// voice stage's Control region: key == pad key), the states H relies on (the trigger's rise, the envelope's z1) and
+// whole regions of its own (the scheduler orders each cone's items together); the sum and the voice output run. Off with
+// ScheduleOptions::voiceCones = false, and with sleep off.
+TEST_CASE("DQ.1a voice cones: each pad of a keyed kit is a cone of whole regions with its states; off when asked") {
+  const char* src = R"(patch Kit {
+  out out : audio global mono
+  k = voice.key
+  e0 = max(gate_to_real(rise(and(voice.gate, k == 36))), z1(e0) * 0.999)
+  e1 = max(gate_to_real(rise(and(voice.gate, k == 37))), z1(e1) * 0.998)
+  e2 = max(gate_to_real(rise(and(voice.gate, k == 38))), z1(e2) * 0.997)
+  out = voice_sum((sin(e0 * 30) * e0 + sin(e1 * 41) * e1 + sin(e2 * 52) * e2) * voice.velocity)
+})";
+  Compiled c;
+  compile(c, src, true, true);
+  const Schedule& s = c.sched;
+  REQUIRE(s.cones.cones.size() == 3);
+  REQUIRE(s.cones.regions.size() == s.regions.size());
+  std::vector<uint32_t> regionsOf(3, 0);
+  for (uint32_t r = 0; r < s.regions.size(); ++r) {
+    const VoiceConeRegion& cr = s.cones.regions[r];
+    if (cr.cone == kNone) continue;
+    REQUIRE(cr.cone < 3);
+    ++regionsOf[cr.cone];
+    CHECK(s.regions[r].kind != RegionKind::Control);
+    CHECK(s.regions[r].stage == s.stages[s.cones.cones[cr.cone].stage].index);
+  }
+  for (uint32_t k = 0; k < 3; ++k) {
+    const VoiceCone& cone = s.cones.cones[k];
+    CAPTURE(k);
+    CHECK(regionsOf[k] >= 1);
+    CHECK(s.stages[cone.stage].poly == Poly::Voice);
+    REQUIRE(cone.cond.kind == Operand::Kind::Buffer);
+    CHECK(s.buffers[cone.cond.index].cls == Buffer::Class::Pattern);
+    uint32_t memory = 0;
+    for (uint32_t q = cone.firstState; q < cone.firstState + cone.numStates; ++q)
+      memory += s.cones.states[q].kind == SleepStateKind::Memory ? 1u : 0u;
+    CHECK(memory == 2);  // the rise and the z1
+  }
+  Compiled off;
+  {
+    off.text = src;
+    off.parsed = parseDetailed(off.text, "test.pqp");
+    REQUIRE(off.parsed.ok());
+    off.lib.add(off.parsed.file);
+    InferOptions io;
+    io.library = &off.lib;
+    io.voiceContext = true;
+    InferResult inf = inferDetailed(off.parsed.file.patches[0], io);
+    REQUIRE(inf.ok());
+    OptimiseOptions oo;
+    oo.sampleRate = 48000.0;
+    auto opt = optimise(std::move(inf.typed), oo);
+    REQUIRE(opt.ok());
+    off.typed = std::move(opt.value());
+    ScheduleOptions so;
+    so.voiceCones = false;
+    ScheduleResult r = scheduleDetailed(off.typed, so);
+    REQUIRE(r.ok());
+    CHECK_FALSE(r.schedule.cones.any());
+  }
+  Compiled noSleep;
+  compile(noSleep, src, false, true);
+  CHECK_FALSE(noSleep.sched.cones.any());
+}

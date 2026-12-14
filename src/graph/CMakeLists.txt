@@ -22,6 +22,7 @@ pq_add_module(pq_graph
     src/schedule_dump.cpp
     src/value_range.cpp
     src/sleep_plan.cpp
+    src/voice_cones.cpp
     src/inspect.cpp
     src/project.cpp
     src/param_curve.cpp
