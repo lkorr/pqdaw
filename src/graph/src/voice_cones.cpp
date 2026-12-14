@@ -492,7 +492,7 @@ std::vector<Found> findCones(Cones& c, const Schedule& s, std::vector<uint32_t> 
 
 }  // namespace
 
-std::vector<uint32_t> draftVoiceCones(const Schedule& s, std::vector<NodeIndex>* conditions) {
+std::vector<uint32_t> draftVoiceCones(const Schedule& s, std::vector<VoiceConeCondition>* conditions) {
   std::vector<uint32_t> hint;
   if (conditions != nullptr) conditions->clear();
   bool anyVoice = false;
@@ -521,23 +521,28 @@ std::vector<uint32_t> draftVoiceCones(const Schedule& s, std::vector<NodeIndex>*
   }
   for (size_t nd = 0; nd < hint.size(); ++nd) hint[nd] = state[nd] != kNone ? state[nd] : 0;
   if (conditions != nullptr)
-    for (const Found& f : found) conditions->push_back(s.ops[f.op].node);
+    for (const Found& f : found) conditions->push_back({s.ops[f.op].node, s.ops[f.op].kernel});
   return hint;
 }
 
-void planVoiceCones(Schedule& s, std::span<const NodeIndex> conditions) {
+void planVoiceCones(Schedule& s, std::span<const VoiceConeCondition> conditions) {
   s.cones = VoiceConePlan{};
   if (conditions.empty() || s.rewritten) return;
   Cones c(s);
   const auto n = static_cast<uint32_t>(s.ops.size());
-  // The condition ops of this schedule (by node: the first schedule's conditions; channel 0).
+  // The condition ops of this schedule: the first schedule's, by node and kernel among the candidates (channel 0, a bool
+  // output read in a voice stage's Control region). BR.AG: by node alone it took the node's first Control op, another
+  // op than the condition when the node lowers to several; a condition that names none or several plans no cone.
+  const std::vector<uint32_t> cands = c.candidates();
   std::vector<uint32_t> conds;
-  for (const NodeIndex nd : conditions) {
-    uint32_t best = kNone;
-    for (uint32_t i = 0; i < n && best == kNone; ++i)
-      if (s.ops[i].node == nd && s.ops[i].channel == 0 && c.voiceStage(i) && c.regionKind(i) == RegionKind::Control)
+  for (const VoiceConeCondition& cond : conditions) {
+    uint32_t best = kNone, matches = 0;
+    for (const uint32_t i : cands)
+      if (s.ops[i].node == cond.node && s.ops[i].kernel == cond.kernel && s.ops[i].channel == 0) {
         best = i;
-    if (best != kNone) conds.push_back(best);
+        ++matches;
+      }
+    if (matches == 1) conds.push_back(best);
   }
   std::vector<Found> found = findCones(c, s, conds);
   if (found.empty()) return;

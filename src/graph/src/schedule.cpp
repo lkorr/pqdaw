@@ -3604,7 +3604,7 @@ ScheduleResult scheduleDetailed(const TypedPatch& patch, const ScheduleOptions& 
   ScheduleResult r = Scheduler(patch, options).run();
   // DQ.1a: voice cones — found on this schedule, then the patch scheduled again with each cone's items together.
   if (r.ok() && options.sleep && options.voiceCones) {
-    std::vector<NodeIndex> conditions;
+    std::vector<VoiceConeCondition> conditions;
     std::vector<uint32_t> hint = draftVoiceCones(r.schedule, &conditions);
     if (!conditions.empty()) {
       Scheduler again(patch, options);

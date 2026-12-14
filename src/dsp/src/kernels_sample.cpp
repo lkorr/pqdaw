@@ -293,12 +293,32 @@ struct TempoLaw {
   }
 };
 
+// Every frame of block `x` (frames × W floats) the same bits as its first.
+template <class S>
+bool steadyBlock(const float* x, uint32_t frames) noexcept {  // RT-safe
+  using F = typename S::F;
+  const F x0 = S::load(x);
+  F diff = S::zero();
+  for (uint32_t f = 1; f < frames; ++f) diff = S::bor(diff, S::bxor(x0, S::load(x + f * S::kW)));
+  return !S::any(S::bnot(S::asF(S::eqi(S::asI(diff), S::seti(0)))));
+}
+
 template <bool kCubic>
 struct SampleReadK {
   static constexpr uint32_t kSpec = 2;  // rate, reset (the rest: Spl only)
   template <class S, uint32_t SM>
   static void run(const KernelArgs& a) noexcept {  // RT-safe
     using I = typename S::I;
+    // BR.AG (Q?-DQ.1a-b): a per-frame rate that holds one value over the block (a Pitch Envelope at Amount 0, or one
+    // that has settled) reads as a block-constant rate — the fixed-ratio loop and DQ.1c's sparse lanes. The step is
+    // toFixed(rate × scale) either way (once instead of per frame), and a pattern is the block's first frame: the
+    // output is bit-identical. The scan is a load and two ops per frame against the per-frame read's step and taps.
+    if constexpr (!splBit(SM, 0)) {
+      if (steadyBlock<S>(a.in[0], a.frames)) {
+        run<S, SM | 1u>(a);
+        return;
+      }
+    }
     // Three frame loops: plain (no lane loops), forward loops (the seam taps), ping-pong (mirrored taps and the turns),
     // chosen per block, so an unlooped read pays nothing for the seam handling.
     const I loopStart = clampedFloor<S>(S::load(a.in[3]));

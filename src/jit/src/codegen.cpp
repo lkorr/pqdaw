@@ -176,6 +176,7 @@ public:
     }();
     if (!formsAgree) return Error{ErrorCode::Unknown, "jit: dsp::inlineForm and the exact transcendentals disagree", {}};
     analyse();
+    if (const std::string why = chainCrossesSleep(); !why.empty()) return Error{ErrorCode::Unknown, why, {}};
     if (o_.scalarLanes)
       for (const g::Stage& st : s_.stages) {
         if (st.poly != g::Poly::Voice) continue;
@@ -207,6 +208,29 @@ public:
     llvm::raw_string_ostream os(err);
     if (llvm::verifyModule(M_, &os)) return Error{ErrorCode::Unknown, "jit: generated IR does not verify: " + err, {}};
     return res_;
+  }
+
+  // BR.AG: a chain runs (or sleeps) as one: every region it holds and the ones it took edge ops from belong to its voice
+  // cone (voice stages) or sleep segment (global stages), or all to none. Empty, else what crosses. O(regions).
+  std::string chainCrossesSleep() const {
+    for (const g::Stage& st : s_.stages) {
+      const bool voice = st.poly == g::Poly::Voice;
+      auto segmentOf = [&](uint32_t r) {
+        if (voice) return r < s_.cones.regions.size() ? s_.cones.regions[r].cone : g::kNone;
+        return r < s_.sleep.regions.size() ? s_.sleep.regions[r].segment : g::kNone;
+      };
+      for (uint32_t r = st.firstRegion; r < st.firstRegion + st.numRegions; ++r) {
+        if (chainEnd_[r] < 0) continue;
+        const uint32_t last = static_cast<uint32_t>(chainEnd_[r]), seg = segmentOf(r);
+        bool same = (!chainHead_[r] || segmentOf(r - 1) == seg) && (!chainTail_[r] || segmentOf(last + 1) == seg);
+        for (uint32_t q = r; q <= last; ++q) same = same && segmentOf(q) == seg;
+        if (!same)
+          return "jit: the chain of regions " + std::to_string(r) + ".." + std::to_string(last) + " crosses a " +
+                 (voice ? "voice cone" : "sleep segment");
+        r = last;
+      }
+    }
+    return {};
   }
 
   // T1b.x-perf (Q111 C): which stages run() gives a pair function, without generating any code.
@@ -557,7 +581,7 @@ private:
           chainCap = cap;
         }
       }
-      if (voice) joinEdges(st, chains, pairsBut(sk) ? std::min(chainCap, pairChainCap(st)) : chainCap, chainable);
+      if (voice) joinEdges(st, chains, pairsBut(sk) ? std::min(chainCap, pairChainCap(st)) : chainCap, chainable, segmentOf);
       for (const Chain& ch : chains) {
         if (voice) chainCost_[sk] = std::max(chainCost_[sk], ch.cost);
         chainEnd_[ch.first] = static_cast<int32_t>(ch.last);
@@ -639,8 +663,11 @@ private:
   // envelope's loop and the oscillator's phase after it; before, the phase was a loop of its own). A per-sample
   // loop with no chainable neighbour becomes a chain of its own for them. Ops under a taken branch stay where
   // their guard is decided. Within the chain's cap, like its regions.
-  template <class Chainable>
-  void joinEdges(const g::Stage& st, std::vector<Chain>& chains, uint32_t cap, Chainable&& chainable) {
+  // BR.AG: and only from a region of the chain's own voice cone (or of none, with a chain of none), as form() chains
+  // regions: a sleeping cone skips its chain (emitConeAsleep), and the borrowed ops of another pad or of shared code
+  // went with it, while a running chain rewrote a sleeping cone's buffers.
+  template <class Chainable, class SegmentOf>
+  void joinEdges(const g::Stage& st, std::vector<Chain>& chains, uint32_t cap, Chainable&& chainable, SegmentOf&& segmentOf) {
     const uint32_t end = st.firstRegion + st.numRegions;
     std::vector<uint8_t> member(s_.regions.size(), 0);
     for (const Chain& ch : chains)
@@ -652,14 +679,14 @@ private:
     }
     std::sort(chains.begin(), chains.end(), [](const Chain& a, const Chain& b) { return a.first < b.first; });
     auto joins = [&](uint32_t i) { return inline_[i] && guardEff_[i] == g::kNone && !branchSelect(i); };
-    auto edge = [&](uint32_t q, uint16_t factor) {  // a Block region of this rate with a call in it
+    auto edge = [&](uint32_t q, const Chain& ch) {  // a Block region of the chain's rate and cone with a call in it
       if (q < st.firstRegion || q >= end || member[q]) return false;
       const g::Region& reg = s_.regions[q];
-      return reg.kind == g::RegionKind::Block && reg.factor == factor && reg.numOps > 0 && !chainable(q);
+      return reg.kind == g::RegionKind::Block && reg.factor == s_.regions[ch.first].factor && reg.numOps > 0 &&
+             !chainable(q) && segmentOf(q) == segmentOf(ch.first);
     };
     for (Chain& ch : chains) {
-      const uint16_t factor = s_.regions[ch.first].factor;
-      if (ch.first > st.firstRegion && edge(ch.first - 1, factor)) {
+      if (ch.first > st.firstRegion && edge(ch.first - 1, ch)) {
         const g::Region& reg = s_.regions[ch.first - 1];
         uint32_t k = 0, c = 0;  // as many of them as the cap allows, from the loop outwards
         while (k < reg.numOps && joins(reg.firstOp + reg.numOps - 1 - k) &&
@@ -669,7 +696,7 @@ private:
         skipTail_[ch.first - 1] = k;
         ch.cost += c;
       }
-      if (edge(ch.last + 1, factor)) {
+      if (edge(ch.last + 1, ch)) {
         const g::Region& reg = s_.regions[ch.last + 1];
         uint32_t k = 0, c = 0;
         while (k < reg.numOps && joins(reg.firstOp + k) && ch.cost + c + opCost(reg.firstOp + k) <= cap)
@@ -2541,6 +2568,9 @@ private:
   // big enough for the check to pay: the state compare costs a few vector ops, the input scan a load and a compare per
   // frame and input, against the run's every op per frame.
   static constexpr uint32_t kSteadyMinOps = 8;
+  // BR.AG: emitSteady compares state in 32-byte loads; StateEntry sizes are multiples of kStateAlign (steadyOps checks
+  // each entry too).
+  static_assert(dsp::kStateAlign % 32 == 0, "emitSteady reads state entries in whole 32-byte vectors");
   using OpRanges = std::vector<std::pair<uint32_t, uint32_t>>;
   bool steadyRun(uint32_t a, uint32_t b) const { return steadyOps(OpRanges{{a, b}}); }
   bool steadyOps(const OpRanges& rs) const {
@@ -2555,7 +2585,8 @@ private:
         const dsp::InlineForm f = dsp::inlineForm(op.kernel);
         if (f != dsp::InlineForm::Elementwise && f != dsp::InlineForm::Exact && f != dsp::InlineForm::Stateful) return false;
         if (f == dsp::InlineForm::Stateful) {
-          if (op.state == g::kNone) return false;
+          // (emitSteady compares a state entry in 32-byte loads: one of another size would be read past its end)
+          if (op.state == g::kNone || s_.state.entries[op.state].size % 32 != 0) return false;
           state = true;
         }
       }
