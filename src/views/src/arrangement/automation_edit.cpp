@@ -584,6 +584,16 @@ void ArrangementAutomation::damageDrag() {
     }
     padL = s.px(au::kPointGrab) + 2;
     padR = s.px(au::kPointGrab) + s.px(96.0f);  // the readout sits right of the point
+  } else if (drag_.kind == DragKind::Draw) {
+    // The stroke's range (its ends hold the old envelope outside: nothing else changes).
+    if (!drag_.preview.empty() && drag_.previewValid) {
+      const std::vector<doc::Breakpoint> drawn = strokePoints();
+      if (!drawn.empty()) {
+        t0 = static_cast<double>(drawn.front().tick);
+        t1 = static_cast<double>(drawn.back().tick);
+      }
+    }
+    padL = padR = s.px(au::kPointRadius) + 2;
   } else if (drag_.kind == DragKind::Curve) {
     for (size_t i = 0; i + 1 < o.size(); ++i)
       if (o[i].id == drag_.segment) {
@@ -682,10 +692,12 @@ std::optional<Cursor> ArrangementAutomation::cursorAt(Vec2 p, Mods mods) const {
     case DragKind::Points: return Cursor::Move;
     case DragKind::Curve: return Cursor::ResizeNS;
     case DragKind::Range: return Cursor::Arrow;
+    case DragKind::Draw: return Cursor::Crosshair;
     case DragKind::None: break;
   }
   const std::optional<AutomationBand> b = pressBand(p);
   if (!b) return std::nullopt;
+  if (ctx_.drawMode()) return Cursor::Crosshair;  // BR.AE: a press draws (no breakpoint hit zones)
   const std::span<const doc::Breakpoint> pts = b->lane ? std::span<const doc::Breakpoint>(b->lane->points) : std::span<const doc::Breakpoint>{};
   // The same order as press(): Alt bends a segment (or does nothing), a breakpoint moves, the line adds one.
   if ((mods & mod::kAlt) && pts.size() >= 2) return segmentAt(pts, std::max(0.0, geo().axis(b->row).tick(p.x))) ? Cursor::ResizeNS : Cursor::Arrow;
@@ -716,7 +728,8 @@ bool ArrangementAutomation::hoverAt(Vec2 p, Mods mods) {
     return false;
   }
   const std::span<const doc::Breakpoint> pts = b->lane ? std::span<const doc::Breakpoint>(b->lane->points) : std::span<const doc::Breakpoint>{};
-  const int32_t hit = (mods & mod::kAlt) ? -1 : pointAt(*b, pts, p);  // Alt: a press bends the segment instead
+  // Alt: a press bends the segment instead; draw mode (BR.AE): a press draws, no breakpoint is grabbed.
+  const int32_t hit = (mods & mod::kAlt) || ctx_.drawMode() ? -1 : pointAt(*b, pts, p);
   if (hit < 0) clearHover();
   else setHover(b->track, b->param, b->overClips, pts[static_cast<size_t>(hit)].id, pts[static_cast<size_t>(hit)].tick);
   return true;
@@ -778,6 +791,16 @@ void ArrangementAutomation::press(const PointerEvent& e, const AutomationBand& b
 
   drag_.band = b;
   drag_.press = e.pos;
+  // BR.AE: draw mode (B, as in the piano roll): every left press draws; the stroke replaces the swept range on release.
+  if (ctx_.drawMode()) {
+    clearSelection();
+    drag_.kind = DragKind::Draw;
+    drag_.orig.assign(pts.begin(), pts.end());
+    drawTo(e.pos, shift);
+    updatePreview();
+    damageDrag();
+    return;
+  }
   const double tick = std::max(0.0, geo().axis(b.row).tick(e.pos.x));
   const double fallback = currentParamValue(*view_.shown(), b.param, ctx_.deviceLibrary());
 
@@ -881,6 +904,13 @@ void ArrangementAutomation::press(const PointerEvent& e, const AutomationBand& b
 }
 
 void ArrangementAutomation::dragTo(const PointerEvent& e) {
+  if (drag_.kind == DragKind::Draw) {  // BR.AE: every move draws (no slop: the stroke starts at the press)
+    drag_.moved = true;
+    drawTo(e.pos, (e.mods & mod::kShift) != 0);
+    updatePreview();
+    damageDrag();
+    return;
+  }
   const float scale = view_.tree() ? view_.tree()->scale() : 1.0f;
   if (!drag_.moved && !drag::beyondSlop(e.pos, drag_.press, scale))  // shared click slop (M17)
     return;
@@ -922,6 +952,7 @@ void ArrangementAutomation::dragTo(const PointerEvent& e) {
       select(b.track, b.param, std::move(ids), r);
       return;
     }
+    case DragKind::Draw:
     case DragKind::None: return;
   }
   updatePreview();
@@ -947,8 +978,74 @@ void ArrangementAutomation::updatePreview() {
   } else if (drag_.kind == DragKind::Curve) {
     for (doc::Breakpoint& p : drag_.preview)
       if (p.id == drag_.segment) p.curve = drag_.curve;
+  } else if (drag_.kind == DragKind::Draw) {
+    // The envelope before the stroke, its value at the stroke's ends (kept outside: a jump there), the stroke, after.
+    const std::vector<doc::Breakpoint> drawn = strokePoints();
+    const std::vector<doc::Breakpoint>& o = drag_.orig;
+    std::vector<doc::Breakpoint>& pv = drag_.preview;
+    pv.clear();
+    if (!drawn.empty()) {
+      const Ticks a = drawn.front().tick, z = drawn.back().tick;
+      const double fallback = currentParamValue(*view_.shown(), drag_.band.param, ctx_.deviceLibrary());
+      for (const doc::Breakpoint& p : o)
+        if (p.tick < a) pv.push_back(p);
+      if (!o.empty()) pv.push_back({a, static_cast<float>(pq::evalAutomation(std::span<const doc::Breakpoint>(o), static_cast<double>(a), fallback)), 0.0f, {}});
+      pv.insert(pv.end(), drawn.begin(), drawn.end());
+      if (!o.empty()) pv.push_back({z, static_cast<float>(pq::evalAutomation(std::span<const doc::Breakpoint>(o), static_cast<double>(z), fallback)), 0.0f, {}});
+      for (const doc::Breakpoint& p : o)
+        if (p.tick > z) pv.push_back(p);
+    } else {
+      pv = o;
+    }
   }
   drag_.previewValid = true;
+}
+
+// BR.AE: a pointer sample of the stroke. Moving back in time trims the samples after the pointer (the stroke never
+// folds over itself); a sample on the last one's tick replaces its value.
+void ArrangementAutomation::drawTo(Vec2 pos, bool steps) {
+  const AutomationBand& b = drag_.band;
+  const auto tick = std::max<Ticks>(0, static_cast<Ticks>(std::llround(geo().axis(b.row).tick(pos.x))));
+  const double span = std::max(1.0, static_cast<double>(b.bottom - b.top));
+  const auto norm = static_cast<float>(std::clamp((static_cast<double>(b.bottom) - static_cast<double>(pos.y)) / span, 0.0, 1.0));
+  std::vector<doc::Breakpoint>& st = drag_.stroke;
+  while (!st.empty() && st.back().tick > tick) st.pop_back();
+  if (!st.empty() && st.back().tick == tick) st.back().value = norm;
+  else st.push_back({tick, norm, 0.0f, {}});
+  drag_.steps = steps;
+}
+
+// BR.AE: the stroke in parameter units. Freehand: thinned (Ramer–Douglas–Peucker on the lane's display position, 0.5 %
+// of its height), so a smooth gesture gives few points. Shift (and a snapping grid): one flat step per grid cell the
+// stroke crossed, at the last value drawn in it (a cell jumped over keeps the previous one). A click (one tick): one
+// grid cell (a beat without a grid) at its value.
+std::vector<doc::Breakpoint> ArrangementAutomation::strokePoints() const {
+  std::vector<doc::Breakpoint> out;
+  const std::vector<doc::Breakpoint>& st = drag_.stroke;
+  if (st.empty()) return out;
+  const ParamDisplay d = paramDisplay(*view_.shown(), drag_.band.param, ctx_.deviceLibrary());
+  const doc::ParamRange range = editRange(*view_.shown(), drag_.band.param, ctx_.deviceLibrary());
+  auto value = [&](double norm) { return static_cast<float>(std::clamp(displayValue(d, norm), range.min, range.max)); };
+  const Grid g = grid();
+  auto cellAt = [&](Ticks t) { return g.enabled() ? g.cellAt(t) : TickRange{t, t + kPpq}; };
+  const bool click = st.back().tick == st.front().tick;
+  if (click || (drag_.steps && g.enabled())) {
+    TickRange c = cellAt(st.front().tick);
+    size_t i = 0;
+    double v = st.front().value;
+    constexpr int kMaxCells = 4096;
+    for (int n = 0; n < kMaxCells && c.end > c.start; ++n) {
+      while (i < st.size() && st[i].tick < c.end) v = st[i++].value;
+      out.push_back({c.start, value(v), 0.0f, {}});
+      out.push_back({c.end, value(v), 0.0f, {}});
+      if (c.end > st.back().tick) break;
+      c = cellAt(c.end);
+    }
+    return out;
+  }
+  out = doc::ops::thinAutomation(st, 0.005);
+  for (doc::Breakpoint& p : out) p.value = value(p.value);
+  return out;
 }
 
 void ArrangementAutomation::release() {
@@ -993,6 +1090,17 @@ void ArrangementAutomation::release() {
     case DragKind::Range:
       if (selRange_ && selRange_->end <= selRange_->start && selPoints_.empty()) clearSelection();  // a click
       return;
+    case DragKind::Draw: {
+      const AutomationBand band = d.band;
+      drag_ = std::move(d);  // (strokePoints reads the stroke from drag_)
+      const std::vector<doc::Breakpoint> drawn = strokePoints();
+      drag_ = {};
+      if (drawn.size() >= 2)
+        (void)editLane(band, "Draw Automation", [&](const doc::Project& p, doc::TrackId owner, doc::LaneId lane) {
+          return doc::ops::drawAutomation(p, ctx_.store().ids(), owner, lane, drawn);
+        });
+      return;
+    }
     case DragKind::None: return;
   }
 }

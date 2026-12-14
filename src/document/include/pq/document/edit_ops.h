@@ -700,6 +700,10 @@ struct ShapeParams {
 // Sine uses 16 linear segments per cycle; Square and Saw use jumps.
 EditResult insertShape(const Project& p, IdSource& ids, TrackId track, LaneId lane, Ticks start, Ticks end,
                        const ShapeParams& shape);
+// BR.AE (draw mode): replaces the envelope over [stroke.front().tick, stroke.back().tick] with `stroke` (ticks never
+// decreasing, at least two different; values clamped to the parameter's range; ids and curves ignored: fresh ids in
+// order, so same-tick steps keep their order); the envelope outside the range is unchanged (exact). One Batch.
+EditResult drawAutomation(const Project& p, IdSource& ids, TrackId track, LaneId lane, std::span<const Breakpoint> stroke);
 
 // ---- The main path (TX.all-free, SPEC §15 2026-11-03 "everything is free; the chain is just cables"; main_path.h) ----
 // A track's blocks are a set and its audio path is its wires. These builders rewire it; each is one Batch = one undo
