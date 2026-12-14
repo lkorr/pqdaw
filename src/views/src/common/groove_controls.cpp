@@ -263,7 +263,7 @@ Controls::Controls(ControlsHost& host, bool wide) : host_(host), wide_(wide) {
         g.mos = hardness_->mos();
         g.hardness = static_cast<float>(v);
         host_.grooveStatus("Hardness L:s " + doc::grooveHardnessLabel(g.hardness) +
-                           (g.mos.on() ? " Â· " + doc::grooveMosLabel(doc::grooveSoundingMos(g)) : std::string()));
+                           (g.mos.on() ? " · " + doc::grooveMosLabel(doc::grooveSoundingMos(g)) : std::string()));
       });
 
   Widget& r4 = row();

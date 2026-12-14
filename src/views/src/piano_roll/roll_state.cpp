@@ -1192,9 +1192,12 @@ Grid RollState::grid() const noexcept {
 }
 
 void RollState::reportResolvedGrid() {
-  if (!noteArea || !noteArea->focused()) return;
+  // GL.4: also while the roll was the last editor to report (its chip stays on the control bar while the circuit or
+  // nothing has focus): a document change (a groove edit anywhere) recomputes it.
+  if (!(noteArea && noteArea->focused()) && ctx.gridReporter() != this) return;
   const doc::GrooveRegion* sec = grooveSection();
-  ctx.setResolvedGrid(grid().divisionAt(static_cast<Ticks>(std::llround(scrollTick_))), sec ? trackGridLabel(gridLayer(sec->groove)) : std::string());
+  ctx.setResolvedGrid(grid().divisionAt(static_cast<Ticks>(std::llround(scrollTick_))), sec ? trackGridLabel(gridLayer(sec->groove)) : std::string(),
+                      this);
 }
 
 // --- display options ------------------------------------------------------------------------------------

@@ -198,9 +198,11 @@ bool grooveLayersIsNormal(const GrooveLayers& l);
 // Whether neither layer changes anything (an off layer is straight).
 bool grooveLayersIsStraight(const GrooveLayers& l);
 uint64_t grooveLayersHash(const GrooveLayers& l) noexcept;
-// The layer whose steps are the Drum Sequencer's (drum_kit.cpp: the section's figure): the bar layer when it is on,
-// has divisions and is not straight; else the beat layer when it is on; else the bar layer.
-const Groove& grooveFigureLayer(const GrooveLayers& l) noexcept;
+// GL.4: THE "which layer counts" rule (until GL.6 reads both layers): the bar layer when it is on, has divisions and is
+// not straight (it shapes the bar); else the beat layer when it is on; else the bar layer. The Drum Sequencer's steps
+// (grooveFigureLayer, drum_kit.cpp: the section's figure) and a section's grid (views: gridLayer) are this layer's.
+const Groove& grooveLeadLayer(const GrooveLayers& l) noexcept;
+inline const Groove& grooveFigureLayer(const GrooveLayers& l) noexcept { return grooveLeadLayer(l); }
 // The map `follow` names as one cycle (amounts applied): its period (0: identity) and interior nodes (normalised as
 // pq::normalizeWarpNodes keeps them). Both layers warped: period = the lcm, nodes at every knot of the composition
 // (computed with the exact integer maps of each layer's compiled cycle). The display (the arrangement overlay) and

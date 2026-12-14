@@ -388,7 +388,7 @@ uint64_t grooveLayersHash(const GrooveLayers& l) noexcept {
   return grooveHash(l.bar) * 1099511628211ull ^ grooveHash(l.beat);
 }
 
-const Groove& grooveFigureLayer(const GrooveLayers& l) noexcept {
+const Groove& grooveLeadLayer(const GrooveLayers& l) noexcept {
   if (layerOn(l.bar) && l.bar.divisions >= 2 && !grooveIsStraight(l.bar)) return l.bar;
   return layerOn(l.beat) ? l.beat : l.bar;
 }

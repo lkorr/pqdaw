@@ -4057,3 +4057,18 @@ Per display (how it was drawn → what was wrong → what changed):
 - **Select**: click a drum's name in the grid: its row is lit and its values are on one line under the grid.
 - **To try**: Kick density 0.5 + Snare 1.5; Crash on bar 1 only, Toms on the last bar; Hat chance 0.7; Snare nudge +15 ms.
 - **Not checked**: live, by ear.
+
+## GL.4 · One groove tool: shared layer, one write path, the composed curve (2026-12-14)
+- **One layer per track**: the Bar | Beat switch in the arrangement's groove strip, the circuit's groove block (circle)
+  and the piano roll's Groove lane period menu is now ONE value per track: switch it anywhere and the others follow.
+- **Groove-mode rows draw what plays**: the bold curve on a row is the composed warp (bar layer after beat layer). The
+  edited layer's nodes show only where they lie on that curve (the other layer is straight) or on the strip's open set;
+  elsewhere click the section to open the strip, then drag. Golden `arrangement-groove-mode` re-recorded (Bass now has a
+  3L 5s bar layer over its pushed 16ths: its row shows the composed curve, no dots).
+- **Grid chip**: the control bar's "8 · 3L 5s" now follows groove edits made in the circuit or the arrangement while the
+  roll keeps the chip (it was stale until the roll got focus again). The section grid and the Drum Sequencer now use
+  one rule: the bar layer when it shapes the bar (on, divided, not straight), else the beat layer.
+- **Defaults**: an off layer shows the grid's cells over its span in every editor (the circle no longer uses 8 / 4).
+- **To try**: ticket 08-43-50's project: put the circle on the bar layer, step the mode, then look at track 4's row in
+  groove mode (G) and the roll's grid chip.
+- **Not checked**: live.

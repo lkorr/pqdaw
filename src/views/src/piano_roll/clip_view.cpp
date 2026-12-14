@@ -169,6 +169,11 @@ void ClipView::onView(uint32_t bits) {
   if (bits & view_change::kGrid) {
     if (s.rulerView) s.rulerView->markDirty();
     s.markNotesDirty();
+    if (ctx_.grooveLayerSerial() != grooveLayerSerial_) {  // GL.4: the track's groove layer switched (here or elsewhere)
+      grooveLayerSerial_ = ctx_.grooveLayerSerial();
+      if (s.laneHeaderView) s.laneHeaderView->refresh();
+      if (s.grooveView) s.grooveView->markDirty();
+    }
   }
   if ((bits & view_change::kTool) && s.cornerPanel) s.cornerPanel->markDirty();
   if (bits & view_change::kTool) s.refreshHoverPart();  // Draw Mode shows no edges

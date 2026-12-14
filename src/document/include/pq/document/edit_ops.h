@@ -651,6 +651,18 @@ EditResult deleteGrooveRegion(const Project& p, TrackId target, Ticks start);
 // SetGrooveRegions labelled `label`, or an empty edit when the list is unchanged. The first refusal is returned as is.
 EditResult setGrooveSections(const Project& p, std::span<const TrackId> remove, Ticks removeStart, const GrooveRegion& tmpl,
                              std::span<const TrackId> targets, std::string label);
+// GL.4 (docs/plans/BR14.md "GL.4"): THE write path of every groove editor (the arrangement's strip and rows, the
+// circuit's groove block, the piano roll's Groove lane). `section` is the section as the editor shows it (a stored one,
+// or a draft not in the document yet); its layer `layer` becomes `groove` (grooveRegionWithLayer: one re-snap rule),
+// the result replaces the sections of `targets` starting at section.range.start (setGrooveSections) — one
+// SetGrooveRegions labelled `label`, or an empty edit when nothing changes. A layer with period < 2 or < 2 divisions
+// turns that layer OFF; when neither layer is left the sections of `targets` there go (a draft: an empty edit).
+EditResult setGrooveLayer(const Project& p, std::span<const TrackId> targets, const GrooveRegion& section, GrooveLayer layer,
+                          const Groove& groove, std::string label);
+// `cur` with layer `layer` set to `g` (normalised; period < 2 or < 2 divisions: that layer off), the layers normalised
+// and the range re-snapped when the section period changes: same start, the same length in whole section periods (the
+// nearest count, at least one). What setGrooveLayer stores and what an editor shows of a draft.
+GrooveRegion grooveRegionWithLayer(const GrooveRegion& cur, GrooveLayer layer, const Groove& g);
 
 // ---- Main tunings (T3.19, SPEC §3.2) ---------------------------------------------------------------------------
 

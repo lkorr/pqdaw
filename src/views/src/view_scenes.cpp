@@ -174,7 +174,8 @@ Status setupArrangementSelection(Shell& shell) {
 // ruler on a draft, groove mode on), then the first node dragged on Drums's ROW to the triplet (the first warp stores
 // the section on both tracks): the strip, its targets highlighted, the other rows dimmed, the rows' overlays.
 // `arrangement-groove-mode`: groove mode alone (G), the strip closed: sections on Drums (bars 2-5, a triplet swing),
-// Bass (bars 3-7, pushed) and Piano; every other row its flat straight line.
+// Bass (bars 3-7, pushed 16ths under a 3L 5s bar layer: GL.4, its row draws the composed warp that plays, without the
+// edited layer's nodes) and Piano; every other row its flat straight line.
 Status setupGrooveScene(Shell& shell, bool strip) {
   ArrangementView* a = arrangementOf(shell);
   if (!a) return Error{ErrorCode::NotFound, "arrangement view not installed", {}};
@@ -214,6 +215,15 @@ Status setupGrooveScene(Shell& shell, bool strip) {
   if (!strip) {
     if (Status st = add(drums, bar, 5 * bar, doc::grooveSwing(doc::grooveDivide(kPpq, 2), 1.0 / 3.0)); !st) return st;
     if (Status st = add(bass, 2 * bar, 6 * bar, doc::grooveSwing(doc::grooveDivide(kPpq, 4), -0.4)); !st) return st;
+    for (const doc::GrooveRegion& r : ctx.doc()->timeline->grooveRegions)  // GL.4: Bass's bar layer too
+      if (r.target == bass) {
+        const doc::TrackId self[1] = {bass};
+        const doc::GrooveRegion sec = r;
+        auto e = doc::ops::setGrooveLayer(*ctx.doc(), self, sec, doc::GrooveLayer::Bar,
+                                          doc::grooveSetMos(doc::grooveDivide(bar, 8), 3, 5), "Groove");
+        if (!e || !ctx.store().dispatch(e->command)) return Error{ErrorCode::Unknown, "arrangement-groove: Bass's bar layer", {}};
+        break;
+      }
     a->setGrooveMode(true);
     tree.layoutNow();
     return Ok{};

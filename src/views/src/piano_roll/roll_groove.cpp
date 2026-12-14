@@ -25,10 +25,6 @@ namespace pq::views::roll {
 
 using namespace pq::ui;
 
-namespace {
-constexpr int64_t kMaxGrooveDivisions = doc::kMaxGrooveDivisions;
-}  // namespace
-
 // --- the track's groove under the clip ---------------------------------------------------------------------------
 
 const doc::GrooveRegion* RollState::grooveSection() const noexcept {
@@ -42,77 +38,36 @@ const doc::GrooveRegion* RollState::grooveSection() const noexcept {
 }
 
 doc::GrooveLayer RollState::grooveLayer() const noexcept {
-  const doc::GrooveLayer chosen = grooveDraftPeriod_ == GroovePeriod::Beat ? doc::GrooveLayer::Beat : doc::GrooveLayer::Bar;
-  // Until the menu is used: a section whose menu layer is off but whose other layer is on shows the one it has.
-  if (!grooveLayerPicked_)
-    if (const doc::GrooveRegion* s = grooveSection()) {
-      const doc::GrooveLayer other = chosen == doc::GrooveLayer::Beat ? doc::GrooveLayer::Bar : doc::GrooveLayer::Beat;
-      if (doc::grooveLayer(s->groove, chosen).period < 2 && doc::grooveLayer(s->groove, other).period >= 2) return other;
-    }
-  return chosen;
+  const doc::GrooveRegion* s = grooveSection();
+  return ctx.grooveLayer(ref_.track, s ? &s->groove : nullptr);
 }
 
 doc::ops::EditResult RollState::grooveEdit(const doc::Groove& groove, std::string label) const {
-  const doc::Project& p = *ctx.doc();
-  const doc::GrooveRegion* cur = grooveSection();
   const doc::TrackId track = ref_.track;
   const std::span<const doc::TrackId> self(&track, 1);
-  // GL.1: `groove` is the edited layer (one division: that layer goes off); the other layer is kept.
-  doc::GrooveLayers layers = cur ? cur->groove : doc::GrooveLayers{};
-  doc::Groove g = doc::normalizeGroove(groove);
-  if (g.period < 2 || g.divisions < 2) g = doc::Groove{};
-  doc::grooveLayer(layers, grooveLayer()) = std::move(g);
-  layers = doc::normalizeGrooveLayers(std::move(layers));
-  const Ticks per = doc::grooveLayersPeriod(layers);
-  const auto divided = [](const doc::Groove& x) { return x.period >= 2 && x.divisions >= 2; };
-  if (per < 2 || !(divided(layers.bar) || divided(layers.beat))) {  // nothing left to warp — the section goes
-    doc::ops::Edit e;
-    e.command = doc::Batch{std::move(label), {}};
-    if (cur) {
-      std::vector<doc::GrooveRegion> out = p.timeline->grooveRegions;
-      std::erase_if(out, [&](const doc::GrooveRegion& r) { return r.target == track && r.range.start == cur->range.start; });
-      std::get<doc::Batch>(e.command.v).commands.push_back(doc::SetGrooveRegions{std::move(out)});
-    }
-    return e;
-  }
-  doc::GrooveRegion r;
-  if (cur) {  // in place: its start, its length in whole periods (of a new period: the nearest count, at least one)
-    r = *cur;
-    const Ticks len = cur->range.end - cur->range.start;
-    r.range.end = r.range.start + std::max<Ticks>(1, (len + per / 2) / per) * per;
+  doc::GrooveRegion section;
+  if (const doc::GrooveRegion* cur = grooveSection()) {
+    section = *cur;
   } else {  // the draft: over the clip's extent (addGrooveRegion snaps the end to whole periods)
-    r.range = {clip_->start, clip_->start + std::max<Ticks>(clip_->length, 1)};
-    r.warpsAutomation = true;
+    section.range = {clip_->start, clip_->start + std::max<Ticks>(clip_->length, 1)};
+    section.warpsAutomation = true;
   }
-  r.groove = std::move(layers);
-  return doc::ops::setGrooveSections(p, cur ? self : std::span<const doc::TrackId>{}, cur ? cur->range.start : 0, r, self,
-                                     std::move(label));
+  return doc::ops::setGrooveLayer(*ctx.doc(), self, section, grooveLayer(), groove, std::move(label));
 }
 
-Ticks RollState::groovePeriodTicks(GroovePeriod p) const noexcept {
-  const TimeSignature sig = clip_ ? clip_->signature : TimeSignature{};
-  const Ticks beat = ticksPerBeat(sig);
-  const Ticks bar = beat * std::max<int32_t>(1, sig.numerator);
-  switch (p) {
-    case GroovePeriod::Beat: return beat;
-    case GroovePeriod::Bar: return bar;
-    case GroovePeriod::TwoBars: return 2 * bar;
-    case GroovePeriod::FourBars: return 4 * bar;
-  }
-  return beat;
-}
+Ticks RollState::groovePeriodTicks(GroovePeriod p) const noexcept { return groove::periodTicks(p, clip_ ? clip_->signature : TimeSignature{}); }
 
 int64_t RollState::grooveDivisions() const noexcept {
   if (grooveGesture_ && grooveGesture_->shown) return grooveGesture_->shown->divisions;
   if (const doc::GrooveRegion* s = grooveSection())
     if (const doc::Groove& l = doc::grooveLayer(s->groove, grooveLayer()); l.period >= 2) return l.divisions;
   if (grooveDraftDivisions_ > 0) return grooveDraftDivisions_;
-  // The draft follows the roll's grid: as many cells as the period holds (at least two: one node to drag).
-  const Ticks period = groovePeriodTicks(grooveDraftPeriod_);
-  const Grid g = grid();
-  const Ticks cell = g.enabled() ? g.lineAfter(0) - g.lineAtOrBefore(0) : 0;
-  if (cell <= 0) return 4;
-  return std::clamp<int64_t>(static_cast<int64_t>(std::llround(static_cast<double>(period) / static_cast<double>(cell))), 2, kMaxGrooveDivisions);
+  // GL.4: an off layer follows the roll's grid (the global grid, not the sections': groove_layer.h layerDefault).
+  const float scale = (noteArea && noteArea->tree()) ? noteArea->tree()->scale() : 1.0f;
+  const Grid g(ctx.grid(), sigs_, pxPerTick_ / static_cast<double>(scale));
+  return groove::gridDivisions(groove::periodTicks(grooveLayer() == doc::GrooveLayer::Beat ? GroovePeriod::Beat : grooveDraftPeriod_,
+                                                   clip_ ? clip_->signature : TimeSignature{}),
+                               groove::gridCell(g, 0));
 }
 
 doc::Groove RollState::grooveShown() const {
@@ -120,22 +75,19 @@ doc::Groove RollState::grooveShown() const {
   if (const doc::GrooveRegion* s = grooveSection())
     if (const doc::Groove& l = doc::grooveLayer(s->groove, grooveLayer()); l.period >= 2) return l;
   // (no section, or its edited layer is off: the default — the menu's span, the grid's divisions)
-  return doc::grooveDivide(groovePeriodTicks(grooveDraftPeriod_), grooveDivisions());
+  return doc::grooveDivide(groovePeriodTicks(grooveLayer() == doc::GrooveLayer::Beat ? GroovePeriod::Beat : grooveDraftPeriod_), grooveDivisions());
 }
 
 std::optional<RollState::GroovePeriod> RollState::groovePeriodChoice() const {
-  if (grooveLayer() == doc::GrooveLayer::Beat) return GroovePeriod::Beat;  // GL.1: the beat layer's span is a beat
-  const Ticks p = grooveShown().period;
-  for (const GroovePeriod c : {GroovePeriod::Bar, GroovePeriod::TwoBars, GroovePeriod::FourBars})
-    if (groovePeriodTicks(c) == p) return c;
-  return std::nullopt;
+  return groove::periodChoice(grooveLayer(), grooveShown().period, clip_ ? clip_->signature : TimeSignature{});
 }
 
 double RollState::grooveSwingShown() const noexcept { return groove::swingPercentOf(grooveShown()); }
 
 void RollState::setGroovePeriod(GroovePeriod p) {
-  grooveDraftPeriod_ = p;
-  grooveLayerPicked_ = true;
+  if (p != GroovePeriod::Beat) grooveDraftPeriod_ = p;
+  if (grooveGesture_) endGrooveGesture(true);
+  ctx.setGrooveLayer(ref_.track, groove::layerOf(p));  // GL.4: the track's layer (the arrangement and the circuit follow)
   const doc::GrooveRegion* cur = grooveSection();
   if (!cur) {
     markNotesDirty();
@@ -162,7 +114,7 @@ const doc::Groove& RollState::grooveGestureBase() const noexcept {
 void RollState::beginGrooveGesture(std::string label) {
   if (!clip_) return;
   if (grooveGesture_) endGrooveGesture(true);
-  GrooveGesture g;
+  groove::LayerGesture g;
   g.base = doc::normalizeGroove(grooveShown());
   g.label = std::move(label);
   grooveGesture_ = std::move(g);
@@ -184,28 +136,16 @@ void RollState::flushGroove() {
   const doc::Groove g = std::move(*grooveGesture_->pending);
   grooveGesture_->pending.reset();
   if (!grooveGesture_->open && !grooveSection() && g == grooveGesture_->base) return;  // the draft, untouched: stays one
-  const doc::ops::EditResult e = grooveEdit(g, grooveGesture_->label);
-  if (!e) {
-    ctx.setStatus("Groove: " + e.error().message);
-    return;
-  }
-  if (e->empty()) return;
-  doc::DocumentStore& st = ctx.store();
-  if (!grooveGesture_->open) {
-    if (st.inGesture() || !st.beginGesture(grooveGesture_->label)) return;  // another gesture holds the store: the end stores it
-    grooveGesture_->open = true;  // (before the dispatch: its notification's refresh keeps the gesture)
-  }
-  if (Status s = st.dispatchReplacing(e->command); !s) ctx.setStatus("Groove: " + s.error().message);
+  (void)grooveGesture_->dispatch(ctx, grooveEdit(g, grooveGesture_->label));
 }
 
 void RollState::endGrooveGesture(bool commit) {
   if (!grooveGesture_) return;
   if (commit) flushGroove();
-  const GrooveGesture g = std::move(*grooveGesture_);
+  groove::LayerGesture g = std::move(*grooveGesture_);
   grooveGesture_.reset();
-  doc::DocumentStore& st = ctx.store();
   if (g.open) {
-    if (st.inGesture()) (void)(commit ? st.commitGesture() : st.cancelGesture());  // ONE undo step (or none)
+    g.finish(ctx, commit);  // ONE undo step (or none)
   } else if (commit && g.shown && clip_) {
     const doc::GrooveRegion* cur = grooveSection();
     if (!cur || !(doc::grooveLayer(cur->groove, grooveLayer()) == *g.shown))
@@ -218,16 +158,7 @@ void RollState::endGrooveGesture(bool commit) {
 
 bool RollState::setGroove(const doc::Groove& g, std::string_view what) {
   if (!clip_) return false;
-  const doc::ops::EditResult e = grooveEdit(g, std::string(what));
-  if (!e) {
-    ctx.setStatus(std::string(what) + ": " + e.error().message);
-    return false;
-  }
-  if (e->empty()) return false;
-  if (Status s = ctx.store().dispatch(e->command); !s) {
-    ctx.setStatus(std::string(what) + ": " + s.error().message);
-    return false;
-  }
+  if (!groove::storeEdit(ctx, grooveEdit(g, std::string(what)), what)) return false;
   (void)refresh();
   markNotesDirty();
   if (laneHeaderView) laneHeaderView->refresh();
@@ -251,7 +182,7 @@ bool RollState::removeGroove() {
   }
   (void)refresh();
   grooveDraftDivisions_ = divisions;
-  if (period) grooveDraftPeriod_ = *period;
+  if (period && *period != GroovePeriod::Beat) grooveDraftPeriod_ = *period;
   markNotesDirty();
   if (laneHeaderView) laneHeaderView->refresh();
   return true;
@@ -359,14 +290,14 @@ LaneHeaderWidget::LaneHeaderWidget(RollState& s) : Widget("lane-header"), s_(s) 
   };
   // The period, and Remove (the section deleted).
   Widget& r0 = row();
-  period_ = &r0.add<Dropdown>("period", std::vector<std::string>{"Beat", "Bar", "2 Bars", "4 Bars"}, 0);
+  period_ = &r0.add<Dropdown>("period", std::vector<std::string>(std::begin(groove::kPeriodNames), std::end(groove::kPeriodNames)), 0);
   period_->setWidth(Length::flex(1));
   period_->setFocusable(false);
   period_->setInfo("Groove Period", "Which layer of the groove the lane edits and how long its cycle is: Beat edits the "
                                     "beat layer (a beat of the clip's signature); Bar, 2 Bars and 4 Bars edit the bar "
                                     "layer over that span. Played time is the bar layer applied after the beat layer.");
   period_->onChange = [this](int32_t i) {
-    s_.setGroovePeriod(static_cast<RollState::GroovePeriod>(std::clamp(i, 0, 3)));
+    s_.setGroovePeriod(static_cast<RollState::GroovePeriod>(std::clamp(i, 0, groove::kPeriodCount - 1)));
     s_.focusNotes();
   };
   remove_ = &r0.add<Button>("remove", "\xC3\x97");

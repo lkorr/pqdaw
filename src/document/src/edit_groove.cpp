@@ -1,6 +1,7 @@
 // GR.2 / GR.12: groove edits (edit_ops.h "Grooves"; docs/plans/GR.md).
 
 #include <algorithm>
+#include <cmath>
 #include <memory>
 
 #include "edit_common.h"
@@ -83,6 +84,36 @@ EditResult setGrooveSections(const Project& p, std::span<const TrackId> remove, 
   Edit out = makeEdit(std::move(label));
   if (tl->grooveRegions != p.timeline->grooveRegions) batchOf(out).commands.push_back(SetGrooveRegions{tl->grooveRegions});
   return out;
+}
+
+GrooveRegion grooveRegionWithLayer(const GrooveRegion& cur, GrooveLayer layer, const Groove& g) {
+  GrooveRegion r = cur;
+  Groove n = normalizeGroove(g);
+  if (n.period < 2 || n.divisions < 2) n = Groove{};  // one division (or none): the layer goes off
+  grooveLayer(r.groove, layer) = std::move(n);
+  r.groove = normalizeGrooveLayers(std::move(r.groove));
+  if (const Ticks per = grooveLayersPeriod(r.groove); per >= 2 && per != grooveLayersPeriod(cur.groove)) {
+    const Ticks len = std::max<Ticks>(cur.range.end - cur.range.start, 0);
+    const Ticks cycles = std::max<Ticks>(1, static_cast<Ticks>(std::llround(static_cast<double>(len) / static_cast<double>(per))));
+    r.range.end = r.range.start + cycles * per;
+  }
+  return r;
+}
+
+EditResult setGrooveLayer(const Project& p, std::span<const TrackId> targets, const GrooveRegion& section, GrooveLayer layer,
+                          const Groove& groove, std::string label) {
+  const GrooveRegion r = grooveRegionWithLayer(section, layer, groove);
+  const auto divided = [](const Groove& x) { return x.period >= 2 && x.divisions >= 2; };
+  if (divided(r.groove.bar) || divided(r.groove.beat))
+    return setGrooveSections(p, targets, section.range.start, r, targets, std::move(label));
+  // Nothing left to warp: the sections there go.
+  std::vector<GrooveRegion> out = p.timeline->grooveRegions;
+  std::erase_if(out, [&](const GrooveRegion& x) {
+    return x.range.start == section.range.start && std::find(targets.begin(), targets.end(), x.target) != targets.end();
+  });
+  Edit e = makeEdit(std::move(label));
+  if (out != p.timeline->grooveRegions) batchOf(e).commands.push_back(SetGrooveRegions{std::move(out)});
+  return e;
 }
 
 }  // namespace pq::doc::ops

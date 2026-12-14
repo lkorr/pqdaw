@@ -122,6 +122,54 @@ TEST_CASE("GR.12 setGrooveSections: the same section on several tracks in one st
   CHECK_FALSE(ops::setGrooveSections(f.doc(), {}, 0, tmpl, std::vector<TrackId>{TrackId{}}, "Groove").ok());
 }
 
+TEST_CASE("GL.4 setGrooveLayer: one layer of the sections of several tracks in one step; re-snapped; a ÷1 layer goes off") {
+  Fixture f;
+  const std::vector<TrackId> both{f.lead, f.bass};
+  const Ticks bar = 4 * P;
+  must(f.store, ops::setGrooveSections(f.doc(), {}, 0, GrooveRegion{{0, 8 * P}, beatOf(swing8()), TrackId{}}, both, "Groove"));
+  auto sectionOf = [&](TrackId t) -> const GrooveRegion& {
+    for (const GrooveRegion& r : f.doc().timeline->grooveRegions)
+      if (r.target == t) return r;
+    FAIL("no section");
+    return f.doc().timeline->grooveRegions.front();
+  };
+  // The bar layer comes on (a 3L 5s over a bar) on both tracks in ONE step; the beat layer and the range are kept (8P is
+  // two whole bars).
+  const Groove mos = grooveSetMos(grooveDivide(bar, 8), 3, 5);
+  const size_t h0 = f.store.history().cursor();
+  must(f.store, ops::setGrooveLayer(f.doc(), both, sectionOf(f.lead), GrooveLayer::Bar, mos, "Groove MOS"));
+  CHECK(f.store.history().cursor() == h0 + 1);
+  for (const TrackId t : both) {
+    const GrooveRegion& r = sectionOf(t);
+    CHECK(r.groove.bar == normalizeGroove(mos));
+    CHECK(r.groove.beat == normalizeGroove(swing8()));
+    CHECK(r.range == TickRange{0, 8 * P});
+  }
+  // The same again: an empty edit.
+  auto same = ops::setGrooveLayer(f.doc(), both, sectionOf(f.lead), GrooveLayer::Bar, mos, "Groove MOS");
+  REQUIRE(same.ok());
+  CHECK(same->empty());
+  // A new period re-snaps the range to whole section periods, one rule: 8P over a 4-bar (16P) layer → one cycle.
+  must(f.store, ops::setGrooveLayer(f.doc(), both, sectionOf(f.lead), GrooveLayer::Bar, grooveSetPeriod(mos, 4 * bar), "Groove Period"));
+  CHECK(sectionOf(f.lead).range == TickRange{0, 4 * bar});
+  CHECK(sectionOf(f.bass).range == TickRange{0, 4 * bar});
+  // One division turns that layer off (the other stays); with no layer left the sections go.
+  must(f.store, ops::setGrooveLayer(f.doc(), both, sectionOf(f.lead), GrooveLayer::Bar, grooveDivide(bar, 1), "Groove"));
+  CHECK(sectionOf(f.lead).groove.bar.period == 0);
+  CHECK(sectionOf(f.lead).groove.beat == normalizeGroove(swing8()));
+  must(f.store, ops::setGrooveLayer(f.doc(), both, sectionOf(f.lead), GrooveLayer::Beat, Groove{}, "Groove"));
+  CHECK(rangesOf(f.doc(), f.lead).empty());
+  CHECK(rangesOf(f.doc(), f.bass).empty());
+  // A draft (not in the document): stored on every target from its start; turning its only layer off stores nothing.
+  const GrooveRegion draft{{2 * P, 5 * P}, GrooveLayers{}, TrackId{}};
+  must(f.store, ops::setGrooveLayer(f.doc(), both, draft, GrooveLayer::Beat, swing8(), "Groove"));
+  CHECK(rangesOf(f.doc(), f.lead) == std::vector<TickRange>{{2 * P, 5 * P}});
+  CHECK(rangesOf(f.doc(), f.bass) == std::vector<TickRange>{{2 * P, 5 * P}});
+  auto none = ops::setGrooveLayer(f.doc(), both, GrooveRegion{{12 * P, 14 * P}, GrooveLayers{}, TrackId{}}, GrooveLayer::Beat, Groove{}, "Groove");
+  REQUIRE(none.ok());
+  CHECK(none->empty());
+}
+
 TEST_CASE("GR.2 removing a track or group drops its groove sections (one undo step)") {
   Fixture f;
   REQUIRE(f.store.dispatch(SetGrooveRegions{{GrooveRegion{{0, P}, beatOf(swing8()), f.kick},

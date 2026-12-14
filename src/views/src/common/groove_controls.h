@@ -1,9 +1,10 @@
 #pragma once
 
-// GM.2 (docs/plans/DR.md "GM.2"): the groove header's controls, shared by the piano roll's Groove lane header and the
-// arrangement's groove strip header — one widget, two hosts. It edits a doc::Groove (pq/document/groove.h: generator
-// + offsets) through its host, which owns the gesture (one undo step per drag) and the storage (a section of a
-// track's groove lane):
+// GM.2 (docs/plans/DR.md "GM.2"): the groove header's controls, shared by the piano roll's Groove lane header, the
+// arrangement's groove strip header and the circuit's groove block (GL.2) — one widget, three hosts. It edits a
+// doc::Groove (pq/document/groove.h: generator + offsets) — one LAYER of a track's groove section, the track's edited
+// one (GL.4: ViewContext::grooveLayer) — through its host, which owns the gesture (one undo step per drag:
+// groove_layer.h LayerGesture) and stores through the one write path, doc::ops::setGrooveLayer:
 //   ÷ Divisions   the period in n equal steps — and the grid of the track there (doc::grooveSetDivisions: the MOS and
 //                 the hand offsets go)
 //   Amount        how much of the groove plays
@@ -12,7 +13,8 @@
 //   Hardness      HardnessSlider: centre = equal steps, right = harder (L grows), left = the mirrored family; shows
 //                 L:s ("2:1"); the ends are labelled with the equal division it collapses to (nS on the left, nL on
 //                 the right); snaps to 1:1, 3:2, 2:1, 3:1, 4:1 and their mirrors within kHardnessSnapPx, Shift: free
-//   Rotation      which step of the MOS word the cycle starts on (0 … n − 1)
+//   Mode          which mode of the MOS the cycle plays (GL.2: GrooveMos::rotation, shown M1 = the brightest … the
+//                 darkest, in generator order; doc::grooveSetRotation)
 //   Reset         clears the hand offsets (the nodes back where the controls put them)
 //   Swing         ± 100 %, the arpeggiator's Groove number (groove_editor.h withSwingPercent), shown as a number
 // Private to pq_views. UI thread only; nothing here runs per frame (refresh() on a document / gesture change).
@@ -30,7 +32,8 @@
 
 namespace pq::views::groove {
 
-// What a groove header edits through (RollState's Groove lane; the arrangement's GrooveStrip).
+// What a groove header edits through (RollState's Groove lane, the arrangement's GrooveStrip, the circuit's
+// TrackGroove): a thin adapter over the host's gesture and doc::ops::setGrooveLayer.
 class ControlsHost {
 public:
   virtual ~ControlsHost() = default;

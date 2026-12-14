@@ -116,7 +116,8 @@ public:
   // The lane look (see the top) inside `rect`, culled to `vis`. `accent`: the line, nodes and drops.
   // GR.14: Look::Overlay is the arrangement's row overlay (over clips, like an automation envelope): per cycle only the
   // faint identity diagonal, short cycle ticks, the warped polyline and the node dots — no division lines, no drops.
-  enum class Look : uint8_t { Lane, Overlay };
+  // GL.4: Look::Curve is the overlay without the node dots (a composed warp: its knots are not editable).
+  enum class Look : uint8_t { Lane, Overlay, Curve };
   void paint(ui::DrawList& dl, const ui::Theme& th, ui::Rgba accent, const ui::IRect& rect, const ui::IRect& vis,
              Look look = Look::Lane) const;
   // Vertical inset of phase 0 / 1 from the rect's edges (logical px; the lane's 6, the row overlay's 3).
