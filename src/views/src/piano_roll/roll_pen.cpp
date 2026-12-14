@@ -18,7 +18,7 @@
 //                                      written into its free curve.
 //   Ctrl+G                             each selected note glides out into the next selected one over one grid step.
 //   Draw Mode (B) on a note            drag: the stroke is the note's pitch curve where it is drawn (smoothed over
-//                                      kPenSmoothPx each way, then thinned to 0.5 ¢, at
+//                                      kPenSmoothPx each way, then fitted with curved segments to 0.5 ¢ (BR.AI), at
 //                                      most kMaxPenPoints points; a drag under kMinPenStroke px is a click); off
 //                                      the old curve at its ends it returns to it over kPenRampTicks (bug-bend-shape:
 //                                      the rest of the note keeps its pitch); past the note's end it lengthens the
@@ -825,8 +825,9 @@ void RollState::penTo(ui::Vec2 p, ui::Mods) {
     const bool tailJoins = !past && std::fabs(raw.back().value - valueAt(old, tb)) <= px2;
     if (tailJoins) raw.back().value = static_cast<float>(valueAt(old, tb));
     double tolerance = kThinCents;
-    Pts fresh = doc::ops::thinAutomation(raw, tolerance);
-    while (fresh.size() > kMaxPenPoints) fresh = doc::ops::thinAutomation(raw, tolerance *= 2.0);
+    // BR.AI: curved segments (the automation fitter): a bend's swoop is a few points, not a polyline.
+    Pts fresh = doc::ops::fitAutomation(raw, tolerance);
+    while (fresh.size() > kMaxPenPoints) fresh = doc::ops::fitAutomation(raw, tolerance *= 2.0);
     // bug-bend-shape: the stroke replaces only what it covers. Where it ends off the curve that was there, the pitch
     // returns to that curve over kPenRampTicks (eased: it leaves the stroke fast and settles into the note); where it
     // begins off it (a stroke drawn leftwards), it comes from it the same way. The rest of the note keeps its pitch.

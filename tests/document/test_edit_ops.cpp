@@ -4,7 +4,9 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <numbers>
 
 #include "edit_helpers.h"
 #include "pq/document/serialize.h"
@@ -715,4 +717,65 @@ TEST_CASE("edit ops: Alt-drag copy with automation copies the envelope over the 
   }
   CHECK(f.track(f.lead).clips.size() == 3);
   CHECK(idsUnique(f.doc()));
+}
+
+// BR.AI: the curve-aware fit (ops::fitAutomation) — a segment of the curve law recovered (its two ends, its curvature
+// within 1e-3), a half-sine in a handful of curved points with every sample within the tolerance, the error measured
+// through a display mapping, and drawAutomation keeping the curves it is given.
+TEST_CASE("BR.AI fitAutomation: an exponential segment recovered; a half-sine in a few curved points within the tolerance") {
+  using pq::Ticks;
+  std::vector<Breakpoint> s;
+  for (int i = 0; i <= 200; ++i) {
+    const double x = i / 200.0;
+    s.push_back(Breakpoint{static_cast<Ticks>(i * 12), static_cast<float>(0.2 + 0.7 * pq::automationShape(x, 0.4)), 0.0f, {}});
+  }
+  const auto e = ops::fitAutomation(s, 1e-4);
+  REQUIRE(e.size() == 2);
+  CHECK(e[0].tick == 0);
+  CHECK(e[1].tick == 2400);
+  CHECK(e[0].curve == doctest::Approx(0.4).epsilon(0.0025));  // within 1e-3
+  CHECK(std::fabs(e[0].curve - 0.4f) <= 1e-3f);
+  // A half-sine bump of 0.25 at a 0.0075 tolerance (0.75 px on a 100 px lane).
+  std::vector<Breakpoint> bump;
+  for (int i = 0; i <= 400; ++i)
+    bump.push_back(Breakpoint{static_cast<Ticks>(i * 6), static_cast<float>(0.5 + 0.25 * std::sin(std::numbers::pi * i / 400.0)), 0.0f, {}});
+  const auto f = ops::fitAutomation(bump, 0.0075);
+  CHECK(f.size() <= 4);
+  bool curved = false;
+  for (const Breakpoint& b : f) curved = curved || b.curve != 0.0f;
+  CHECK(curved);
+  const std::span<const Breakpoint> sf(f);
+  for (const Breakpoint& b : bump) CHECK(std::fabs(pq::evalAutomation(sf, static_cast<double>(b.tick)) - b.value) <= 0.0075 + 1e-6);
+  CHECK(ops::thinAutomation(bump, 0.0075).size() > f.size());  // straight lines need more
+  // Measured through a display mapping (a square law: the error where the display is steep counts more).
+  auto sq = [](double v) { return v * v; };
+  const auto g = ops::fitAutomation(bump, 0.0075, sq);
+  const std::span<const Breakpoint> sg(g);
+  for (const Breakpoint& b : bump)
+    CHECK(std::fabs(sq(pq::evalAutomation(sg, static_cast<double>(b.tick))) - sq(b.value)) <= 0.0075 + 1e-6);
+  {  // What a long stroke costs (the draw preview fits on every pointer move): 2000 samples of two sine cycles at 0.3 %.
+    std::vector<Breakpoint> wave;
+    for (int i = 0; i < 2000; ++i)
+      wave.push_back(Breakpoint{static_cast<Ticks>(i * 4), static_cast<float>(0.5 + 0.45 * std::sin(4.0 * std::numbers::pi * i / 2000.0)), 0.0f, {}});
+    const auto t0 = std::chrono::steady_clock::now();
+    const auto w = ops::fitAutomation(wave, 0.003);
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    MESSAGE("BR.AI fit: 2000 samples -> " << w.size() << " points in " << ms << " ms");
+    CHECK(w.size() < 40);
+  }
+  // Two samples, or one: as they are.
+  CHECK(ops::fitAutomation(std::span<const Breakpoint>(s.data(), 2), 0.1).size() == 2);
+  // drawAutomation keeps the stroke's curves (the last point's is 0: the envelope after it is the lane's).
+  Fixture fx;
+  std::vector<Breakpoint> stroke = f;
+  stroke.back().curve = 0.7f;
+  for (Breakpoint& b : stroke) b.tick += 3 * pq::kTicksPerWhole;  // (after the lane's points)
+  commit(fx.store, ops::drawAutomation(fx.doc(), fx.store.ids(), fx.lead, fx.leadVolLane, stroke));
+  const AutomationLane& l = laneOf(fx.doc(), fx.lead, fx.leadVolLane);
+  for (const Breakpoint& b : stroke) {
+    // (the last point on the tick: the lane's value cut at the stroke's start comes before it)
+    const auto it = std::find_if(l.points.rbegin(), l.points.rend(), [&](const Breakpoint& p) { return p.tick == b.tick; });
+    REQUIRE(it != l.points.rend());
+    CHECK(it->curve == (&b == &stroke.back() ? 0.0f : b.curve));
+  }
 }

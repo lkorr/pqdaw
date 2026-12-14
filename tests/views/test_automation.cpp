@@ -1003,6 +1003,12 @@ TEST_CASE("automation: a dense lane costs O(width): one span per pixel column, n
 
 namespace {
 // A freehand drag through real dispatch: `steps` moves along y(u), u = 0 … 1 over bars [b0, b1].
+// BR.AI: snapping on, a stroke draws one step per grid cell; off, freehand.
+void setSnap(Fixture& f, bool on) {
+  GridSpec g = f.ctx.grid();
+  g.snap = on;
+  f.ctx.setGrid(g);
+}
 template <class Y>
 void drawStroke(Fixture& f, double b0, double b1, int steps, Y&& y, Mods m = mod::kNone) {
   f.d.move({f.x(b0), y(0.0)}, m);
@@ -1018,6 +1024,7 @@ void drawStroke(Fixture& f, double b0, double b1, int steps, Y&& y, Mods m = mod
 
 TEST_CASE("automation (BR.AE, real dispatch): B turns on drawing; a stroke replaces the swept range, thinned, one undo step") {
   Fixture f;
+  setSnap(f, false);  // (BR.AI: freehand with the grid's snapping off)
   f.au().showLanes(f.track("Bass").id, true);
   const AutomationBand b = f.band("Bass", f.pan("Bass"));
   const auto before = f.points(b.param);
@@ -1072,6 +1079,7 @@ TEST_CASE("automation (BR.AE, real dispatch): B turns on drawing; a stroke repla
 
 TEST_CASE("automation (BR.AE, real dispatch): moving back trims the stroke; Shift draws one flat step per grid cell; a click writes a cell") {
   Fixture f;
+  setSnap(f, false);  // (BR.AI: freehand with the grid's snapping off; Shift then draws steps)
   f.au().showLanes(f.track("Bass").id, true);
   const AutomationBand b = f.band("Bass", f.pan("Bass"));
   const auto before = f.points(b.param);
@@ -1115,4 +1123,75 @@ TEST_CASE("automation (BR.AE, real dispatch): moving back trims the stroke; Shif
   sp = std::span<const doc::Breakpoint>(pts);
   CHECK(pq::evalAutomation(sp, 6.3 * kBar) == doctest::Approx(topValue).epsilon(1e-3));
   CHECK(pq::evalAutomation(sp, 6.6 * kBar) == doctest::Approx(pq::evalAutomation(sb, 6.6 * kBar)).epsilon(1e-6));
+}
+
+// ---- BR.AI (ticket 2026-12-14_08-31-03: "minimize the number of points … using curved lines … extremely accurate
+// precision to the drawn shape"; "when snap grid is on draw should just be drawing stepwise automation of that grid
+// size") ------------------------------------------------------------------------------------------------------------
+
+TEST_CASE("automation (BR.AI, real dispatch): grid off, a freehand half-sine is a few curved points within a pixel; grid on, one step per cell; Shift freehand") {
+  Fixture f;
+  f.au().showLanes(f.track("Bass").id, true);
+  const AutomationBand b = f.band("Bass", f.pan("Bass"));
+  const double H = static_cast<double>(b.bottom - b.top);
+  MESSAGE("lane height " << H << " px");
+  f.ctx.setDrawMode(true);
+  const float mid = 0.5f * (b.top + b.bottom), amp = 0.25f * static_cast<float>(H);
+  auto y = [&](double u) { return mid - amp * static_cast<float>(std::sin(std::numbers::pi * u)); };
+  const double pxValue = 2.0 / H;  // pan −1 … 1 over the lane
+  auto want = [&](double u) { return 2.0 * (static_cast<double>(b.bottom) - y(u)) / H - 1.0; };
+  // The stroke's points: one per tick over [b0, b1] (where it starts and ends the lane's old value is cut on the same
+  // tick: a jump, not a point of the stroke).
+  auto inside = [&](const std::vector<doc::Breakpoint>& pts, double b0, double b1) {
+    std::vector<doc::Breakpoint> in;
+    for (const doc::Breakpoint& p : pts)
+      if (p.tick >= static_cast<Ticks>(b0 * kBar) && p.tick <= static_cast<Ticks>(b1 * kBar)) {
+        if (!in.empty() && in.back().tick == p.tick) in.back() = p;
+        else in.push_back(p);
+      }
+    return in;
+  };
+  // Grid off: freehand, fitted.
+  setSnap(f, false);
+  drawStroke(f, 2.0, 4.0, 120, y);
+  {
+    const auto pts = f.points(b.param);
+    const std::span<const doc::Breakpoint> sp(pts);
+    const auto in = inside(pts, 2.0, 4.0);
+    CAPTURE(in.size());
+    CHECK(in.size() <= 4);
+    bool curved = false;
+    for (size_t i = 0; i + 1 < in.size(); ++i) curved = curved || in[i].curve != 0.0f;
+    CHECK(curved);
+    double worst = 0.0;
+    for (int i = 2; i <= 198; ++i) {  // (the ends: the pointer's first and last ticks are a pixel's rounding off)
+      const double u = i / 200.0;
+      worst = std::max(worst, std::abs(pq::evalAutomation(sp, (2.0 + 2.0 * u) * kBar) - want(u)));
+    }
+    CHECK(worst <= pxValue);  // within a pixel of the stroke
+  }
+  REQUIRE(f.ctx.store().undo());
+  // Grid on (snapping, quarter cells): one flat step per cell, on the cells' ticks.
+  setSnap(f, true);
+  drawStroke(f, 5.0, 6.0, 60, y);
+  const Ticks q = kBar / 4;
+  {
+    const auto pts = f.points(b.param);
+    const std::span<const doc::Breakpoint> sp(pts);
+    for (const doc::Breakpoint& p : inside(pts, 5.0, 6.0)) CHECK(p.tick % q == 0);
+    for (int c = 0; c < 4; ++c) {
+      const Ticks c0 = 5 * kBar + c * q;
+      CHECK(pq::evalAutomation(sp, static_cast<double>(c0 + q / 8)) ==
+            doctest::Approx(pq::evalAutomation(sp, static_cast<double>(c0 + 7 * q / 8))).epsilon(1e-6));
+    }
+  }
+  REQUIRE(f.ctx.store().undo());
+  // Shift while snapping: freehand (not flat in a cell, a few curved points).
+  drawStroke(f, 5.0, 6.0, 60, y, mod::kShift);
+  {
+    const auto pts = f.points(b.param);
+    const std::span<const doc::Breakpoint> sp(pts);
+    CHECK(inside(pts, 5.0, 6.0).size() <= 4);
+    CHECK(std::abs(pq::evalAutomation(sp, 5.0 * kBar + q / 8) - pq::evalAutomation(sp, 5.0 * kBar + 7 * q / 8)) > 2.0 * pxValue);
+  }
 }
