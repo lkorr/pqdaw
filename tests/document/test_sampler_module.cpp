@@ -123,7 +123,10 @@ TEST_CASE("SM.3 Sampler group: its blocks and wires, the panel, spawned by `modu
   CHECK_FALSE(d.dev(pitchGroup).active);
   CHECK(d.wire(pitchAmount, std::string(kValueOutput), pitchEnv, "in") != nullptr);
   CHECK(d.wire(pitchGroup, kMainPort, engine, "pitch") != nullptr);
-  CHECK(d.wire(engine, "gateOut", pitchEnv, "gate") != nullptr);
+  // DQ.1a: its gate is the note's (unwired: the voice's gate, as the engine's), not the engine's gateOut (that made the
+  // envelope, the rate and the sample read one per-sample loop); Gate mode (a pad's is Trigger: test_drum_kit).
+  CHECK(d.wire(engine, "gateOut", pitchEnv, "gate") == nullptr);
+  CHECK(d.dev(pitchEnv).setting("mode") == nullptr);
   CHECK(d.wire(pitchGroup, kGroupInPort, pitchEnv, "in") == nullptr);
   REQUIRE(d.dev(pitchAmount).params.size() == 1);
   CHECK(d.dev(pitchAmount).params[0].value == doctest::Approx(0.5));  // (± kPitchEnvMaxCents, linear: 0 cents)

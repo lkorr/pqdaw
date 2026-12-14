@@ -16,6 +16,7 @@
 #include <string_view>
 
 #include "pq/core/tap_ring.h"
+#include "pq/dsp/atom_state.h"
 #include "pq/dsp/atoms.h"
 #include "pq/dsp/frame_table_build.h"
 #include "pq/dsp/oversample.h"
@@ -378,7 +379,7 @@ Status ImageHost::build(const g::Schedule& s, const BuildOptions& o) {
   io_.voiceTailFrames = s.sleep.voiceTailFrames;
   if (!validate(s) || !layoutMemory(s, o.extraBufFloats) || !externals(s)) return err_;
   specialOps(s);
-  if (!stages(s) || !sleepLayout(s, o.sleep) || !probeLayout(s)) return err_;
+  if (!stages(s) || !sleepLayout(s, o.sleep) || !coneLayout(s, o.sleep) || !probeLayout(s)) return err_;
   tapLayout(s);
   // TX.smooth: the image is dormant only once its global param ramps have settled (a moving one changes its state).
   globalRampRem_.clear();
@@ -685,6 +686,8 @@ bool ImageHost::layoutMemory(const g::Schedule& s, uint32_t extraBufFloats) {
   aux = roundUp(aux, kFloatAlign);
   L_.sleepOff = aux;  // one flag word per sleep segment (T1.x-silence)
   aux += roundUp(std::max<uint32_t>(static_cast<uint32_t>(s.sleep.segments.size()), 1u), kFloatAlign);
+  L_.coneOff = aux;  // DQ.1a: one flag word per voice cone
+  aux += roundUp(std::max<uint32_t>(static_cast<uint32_t>(s.cones.cones.size()), 1u), kFloatAlign);
   L_.meterFlagOff = aux;  // T4.5
   aux += kFloatAlign;
   L_.zeroOff = aux;
@@ -934,7 +937,7 @@ const SendInfo* ImageHost::sendInfo(uint32_t op) const noexcept {
 void ImageHost::enablePairs(const std::vector<uint8_t>& pairableStages, const std::function<float*(uint32_t, uint32_t)>& alt) {
   pairable_.assign(stages_.size(), 0);
   for (uint32_t k = 0; k < stages_.size() && k < pairableStages.size(); ++k) {
-    if (!pairableStages[k] || !stages_[k].voice) continue;
+    if (!pairableStages[k] || !stages_[k].voice || stageHasCones(k)) continue;  // DQ.1a: a cone's check is per group
     bool sends = false;
     for (uint32_t i = 0; i < opStage_.size(); ++i) sends = sends || (opStage_[i] == k && opKind_[i] == g::OpKind::Send);
     if (sends) continue;  // a bus channel adds one group's sends in op order: a pair would interleave two groups
@@ -1369,6 +1372,161 @@ inline bool small(float v) noexcept { return std::fabs(v) <= kSleepEpsilon; }  /
 
 }  // namespace
 
+// ---- DQ.1a: voice cones ------------------------------------------------------------------------------------------
+
+bool ImageHost::coneLayout(const g::Schedule& s, SleepMode mode) {
+  const g::VoiceConePlan& plan = s.cones;
+  cones_.clear();
+  coneStates_.clear();
+  coneFills_.clear();
+  stageConeFirst_.assign(s.stages.size() + 1, 0);
+  regionCone_.assign(s.regions.size(), g::kNone);
+  coneFillFirst_.assign(s.regions.size() + 1, 0);
+  coneRecords_.assign(s.stages.size(), ConeRecord{});
+  for (uint32_t k = 0; k < s.stages.size(); ++k) coneRecords_[k] = ConeRecord{this, k};
+  coneFlag_.assign(std::max<size_t>(plan.cones.size(), 1), 0);
+  if (mode != SleepMode::On || !plan.any() || plan.regions.size() != s.regions.size()) {
+    std::fill(stageConeFirst_.begin(), stageConeFirst_.end(), 0u);
+    return true;
+  }
+  for (uint32_t c = 0; c < plan.cones.size(); ++c) {
+    const g::VoiceCone& vc = plan.cones[c];
+    if (vc.stage >= s.stages.size() || s.stages[vc.stage].poly != g::Poly::Voice) return fail("voice cone outside a voice stage");
+    if (c > 0 && vc.stage < plan.cones[c - 1].stage) return fail("voice cones out of stage order");
+    if (vc.cond.kind != g::Operand::Kind::Buffer || vc.cond.index >= s.buffers.size() ||
+        s.buffers[vc.cond.index].cls != g::Buffer::Class::Pattern)
+      return fail("a voice cone's condition is not a pattern buffer");
+    if (vc.firstState + vc.numStates > plan.states.size()) return fail("voice cone states out of range");
+    ConeRun cr;
+    cr.cond = vc.cond;
+    cr.firstState = static_cast<uint32_t>(coneStates_.size());
+    for (uint32_t q = vc.firstState; q < vc.firstState + vc.numStates; ++q) {
+      const g::SleepState& st = plan.states[q];
+      if (st.entry >= s.state.entries.size() || s.state.entries[st.entry].arena != g::Poly::Voice ||
+          s.state.entries[st.entry].side != (st.kind == g::SleepStateKind::Ramp))
+        return fail("a voice cone's state is not a voice state");
+      const g::StateEntry& e = s.state.entries[st.entry];
+      ConeState cs;
+      cs.offset = e.offset;
+      cs.kind = st.kind;
+      if (st.kind == g::SleepStateKind::Memory) {
+        const dsp::LaneStateInfo li = dsp::laneStateInfo(static_cast<dsp::Atom>(e.tag.kernel));
+        if (li.kind != dsp::LaneState::PerLane || li.perLaneBytes == 0 || li.perLaneBytes > e.size)
+          return fail("a voice cone's memory state has no per-lane words");
+        cs.words = li.perLaneBytes / 4;
+      } else if (st.kind == g::SleepStateKind::Ramp) {
+        if (e.size < sizeof(dsp::ParamRampState)) return fail("a voice cone's ramp state is too small");
+      } else if (st.kind != g::SleepStateKind::SampleRead || e.size < sizeof(dsp::SampleReadState)) {
+        return fail("a voice cone's state kind is not checkable");
+      }
+      coneStates_.push_back(cs);
+    }
+    cr.numStates = static_cast<uint32_t>(coneStates_.size()) - cr.firstState;
+    cones_.push_back(cr);
+    stageConeFirst_[vc.stage + 1] = c + 1;
+  }
+  for (uint32_t k = 1; k <= s.stages.size(); ++k) stageConeFirst_[k] = std::max(stageConeFirst_[k], stageConeFirst_[k - 1]);
+  for (uint32_t r = 0; r < s.regions.size(); ++r) {
+    const g::VoiceConeRegion& vr = plan.regions[r];
+    coneFillFirst_[r] = static_cast<uint32_t>(coneFills_.size());
+    if (vr.cone == g::kNone) continue;
+    if (vr.cone >= plan.cones.size() || vr.firstFill + vr.numFills > plan.fills.size()) return fail("voice cone region out of range");
+    regionCone_[r] = vr.cone;
+    for (uint32_t q = vr.firstFill; q < vr.firstFill + vr.numFills; ++q) {
+      const uint32_t b = plan.fills[q];
+      if (b >= s.buffers.size() || s.buffers[b].perGroup) return fail("a voice cone fills a per-group buffer");
+      FillRun f;
+      f.ptr = bufMem_ + L_.bufOff[b];
+      f.perFrame = s.buffers[b].cls == g::Buffer::Class::Pattern ? 0u : static_cast<uint32_t>(s.buffers[b].lanes) * s.buffers[b].factor;
+      coneFills_.push_back(f);
+    }
+  }
+  coneFillFirst_[s.regions.size()] = static_cast<uint32_t>(coneFills_.size());
+  return true;
+}
+
+namespace {
+// Bit l set: lane l of the 8 floats at p is not ±0.
+inline uint32_t nonzeroLanes(const void* p) noexcept {
+  const __m256i v = _mm256_and_si256(_mm256_loadu_si256(static_cast<const __m256i*>(p)), _mm256_set1_epi32(0x7FFFFFFF));
+  return ~static_cast<uint32_t>(_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpeq_epi32(v, _mm256_setzero_si256())))) & 0xFFu;
+}
+}  // namespace
+
+// Per cone of the stage, for the group being run (run_): H holds when its condition is ±0 in every checked lane and
+// its states are quiescent there (memories ≤ ε, then flushed to exactly 0; playheads stopped; ramps at rest on 0).
+void ImageHost::decideCones(uint32_t stage) noexcept {  // RT-safe
+  if (stage + 1 >= stageConeFirst_.size()) return;
+  const uint32_t lanes = run_.laneMask & 0xFFu, gi = run_.group;
+  // The lanes H must hold in: the occupied ones when a free lane's state is reset before a note starts in it (what a
+  // free lane computes is then never heard or read), else all 8.
+  const uint32_t check = voices_ != nullptr && voices_->freeLanesReset ? lanes : 0xFFu;
+  const __m256i bits = _mm256_setr_epi32(1, 2, 4, 8, 16, 32, 64, 128);
+  const __m256 checkV = _mm256_castsi256_ps(_mm256_cmpeq_epi32(_mm256_and_si256(_mm256_set1_epi32(static_cast<int>(check)), bits), bits));
+  const __m256 absMask = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
+  const __m256 eps = _mm256_set1_ps(kSleepEpsilon);
+  uint32_t* flags = reinterpret_cast<uint32_t*>(auxMem_ + L_.coneOff);
+  std::byte* vs = voiceState(gi);
+  for (uint32_t c = stageConeFirst_[stage]; c < stageConeFirst_[stage + 1]; ++c) {
+    const ConeRun& cr = cones_[c];
+    bool asleep = lanes != 0 && (nonzeroLanes(resolve(cr.cond, gi)) & check) == 0;
+    bool flush = false;
+    for (uint32_t q = cr.firstState; q < cr.firstState + cr.numStates && asleep; ++q) {
+      const ConeState& st = coneStates_[q];
+      switch (st.kind) {
+        case g::SleepStateKind::Ramp: {  // at rest on 0 (rem 0, target ±0), or not started (it starts at its input)
+          const auto* rs = reinterpret_cast<const dsp::ParamRampState*>(sideVoiceState(gi) + st.offset);
+          const uint32_t moving = static_cast<uint32_t>(_mm256_movemask_ps(_mm256_cmp_ps(_mm256_loadu_ps(rs->rem), _mm256_setzero_ps(), _CMP_NEQ_UQ)));
+          asleep = (nonzeroLanes(rs->started) & (moving | nonzeroLanes(rs->target)) & check) == 0;
+          break;
+        }
+        case g::SleepStateKind::SampleRead:
+          asleep = (nonzeroLanes(reinterpret_cast<const dsp::SampleReadState*>(vs + st.offset)->active) & check) == 0;
+          break;
+        default: {  // Memory: per-lane words (lane = word mod 8), ≤ ε (NaN: awake)
+          const auto* w = reinterpret_cast<const float*>(vs + st.offset);
+          uint32_t k = 0, loud = 0, small = 0;
+          for (; k + 8 <= st.words; k += 8) {
+            const __m256 a = _mm256_and_ps(_mm256_loadu_ps(w + k), absMask);
+            loud |= static_cast<uint32_t>(_mm256_movemask_ps(_mm256_cmp_ps(a, eps, _CMP_NLE_UQ)));
+            small |= static_cast<uint32_t>(_mm256_movemask_ps(_mm256_cmp_ps(a, _mm256_setzero_ps(), _CMP_NEQ_UQ)));
+          }
+          for (; k < st.words; ++k) {
+            const float a = std::fabs(w[k]);
+            loud |= !(a <= kSleepEpsilon) ? 1u << (k & 7u) : 0u;
+            small |= a != 0.0f ? 1u << (k & 7u) : 0u;
+          }
+          asleep = (loud & check) == 0;
+          flush = flush || (small & check) != 0;
+          break;
+        }
+      }
+    }
+    if (asleep && flush) {  // the residue of the checked lanes' memories to exactly 0 (what H assumes)
+      for (uint32_t q = cr.firstState; q < cr.firstState + cr.numStates; ++q) {
+        const ConeState& st = coneStates_[q];
+        if (st.kind != g::SleepStateKind::Memory) continue;
+        auto* w = reinterpret_cast<float*>(vs + st.offset);
+        uint32_t k = 0;
+        for (; k + 8 <= st.words; k += 8) _mm256_storeu_ps(w + k, _mm256_andnot_ps(checkV, _mm256_loadu_ps(w + k)));
+        for (; k < st.words; ++k)
+          if ((check >> (k & 7u)) & 1u) w[k] = 0.0f;
+      }
+      ++sleepStats_.flushes;
+    }
+    sleepStats_.coneSkips += asleep ? 1u : 0u;
+    coneFlag_[c] = asleep ? 1 : 0;
+    flags[c] = asleep ? 1u : 0u;
+  }
+}
+
+void ImageHost::fillConeRegion(uint32_t region, uint32_t frames) noexcept {  // RT-safe
+  for (uint32_t k = coneFillFirst_[region]; k < coneFillFirst_[region + 1]; ++k) {
+    const FillRun& f = coneFills_[k];
+    std::memset(f.ptr, 0, sizeof(float) * (f.perFrame == 0 ? 8u : frames * f.perFrame));
+  }
+}
+
 void ImageHost::fillRegion(uint32_t region, uint32_t frames) noexcept {  // RT-safe
   for (uint32_t k = regionFillFirst_[region]; k < regionFillFirst_[region + 1]; ++k) {
     const FillRun& f = fills_[k];
@@ -1710,9 +1868,11 @@ void ImageHost::zeroOutputs(const ProcessContext& ctx) noexcept {  // RT-safe
 void ImageHost::initReducers(const StageRun& st, uint32_t frames, bool zero) noexcept {  // RT-safe
   for (uint32_t k = st.firstReduce; k < st.firstReduce + st.numReduce; ++k) {
     const ReduceInit& ri = reduceInits_[k];
-    const uint32_t count = ri.pattern ? 8u : frames;
-    const float v = zero ? 0.0f : ri.value;
-    for (uint32_t f = 0; f < count; ++f) ri.out[f] = v;
+    // DQ.1a: whole 8-float stores (a buffer is sized in 16-float units, layoutMemory: the rounded-up tail stays inside
+    // it); the scalar loop was not vectorised (a 16-pad kit's 32 accumulators: 8 % of its block).
+    const uint32_t count = ri.pattern ? 8u : (frames + 7u) & ~7u;
+    const __m256 v = _mm256_set1_ps(zero ? 0.0f : ri.value);
+    for (uint32_t f = 0; f < count; f += 8) _mm256_storeu_ps(ri.out + f, v);
   }
 }
 

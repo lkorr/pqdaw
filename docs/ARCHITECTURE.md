@@ -490,6 +490,23 @@ namespace pq::graph {
   // (HostLayout::aliasSlot / aliasOff), reset to the buffer at the stage function's entry; at the op (a whole-block
   // call) the predicate runs first and, when it holds, the slots take the inputs' blocks and the kernel is skipped. The
   // interpreter runs the kernel (the same values). An unmodulated tuning node no longer copies each group's pitch rows.
+  // DQ.1a voice cones (schedule.h "Voice cones"; src/graph/src/voice_cones.cpp): with sleep and
+  // ScheduleOptions::voiceCones (ProjectCompileOptions / LinkConfig::voiceCones; false for A/B and reference renders),
+  // scheduleDetailed schedules, draftVoiceCones finds each bool Control value c of a voice stage whose hypothesis H_c ("c
+  // is ±0 in every checked lane, the cone's states quiescent there") makes ≥ 4 ops skippable (values classified ±0 /
+  // known / unknown by a greatest fixpoint over what c reaches: silence rules, a select's false side, stateless kernels
+  // evaluated on known inputs, sample_read's outputs on a ±0 reset, z1 / rise / fall / change on a ±0 input, ramped
+  // inputs as their source while H holds the ramp at rest), and hints each node's cone to a second schedule (Ready::cone:
+  // a cone's items are ordered together and never share a region with anything else). planVoiceCones then keeps whole
+  // regions only, each with its fills (the ±0 values running code reads: plain buffers) — VoiceConePlan {cones (stage,
+  // cond pattern buffer, states), states (Memory / SampleRead / Ramp), fills, per-region cone}; a cone whose skipped ops
+  // are not all in its regions is dropped. Run time: ImageHost::decideCones(stage) per voice group after the stage's
+  // Control region (lanes checked: the occupied ones when VoiceTable::freeLanesReset, i.e. VoiceConfig::resetOnNoteOn,
+  // else all 8; AVX2 masks; memories ≤ ε are flushed to 0); asleep, a cone's regions are not run and their fills are
+  // zeroed (interpreter: regionConeAsleep / fillConeRegion; JIT: the decide call through ImageHost::ConeRecord and
+  // HostLayout::coneSlot, each cone region / chain behind its aux flag word at HostLayout::coneOff, emitConeAsleep;
+  // chains break at cone changes). A stage with cones is never paired. SleepStats::coneSkips counts. The Drum Sampler's
+  // pads are cones (key == pad key): a voice runs only the pad it plays, while that pad's tail lasts.
   ScheduleResult scheduleDetailed(const TypedPatch&, const ScheduleOptions& = {});  // + warnings in the Schedule
   Result<Schedule> schedule(const TypedPatch&, const ScheduleOptions& = {});
 }

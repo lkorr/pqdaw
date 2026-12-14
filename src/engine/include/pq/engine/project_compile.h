@@ -101,6 +101,7 @@ struct ProjectCompileOptions {
   // FD.1 / FD.1b: graph::ScheduleOptions::maxLoopSubBlock and runtimeLoopBounds (1 / false: references, A/B only).
   uint32_t maxLoopSubBlock = 0;
   bool runtimeLoopBounds = true;
+  bool voiceCones = true;               // DQ.1a: graph::ScheduleOptions::voiceCones (false: A/B, references)
   UnitBackend backend;
   std::vector<ProjectParamLink> paramLinks;
   // T2.6-fix4 (optional): the owner of resource `index` of `kind` (Tuning, and TMM.2's FrameTable / VoiceTap slots are

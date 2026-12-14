@@ -163,6 +163,20 @@ TEST_CASE("DR.1 Drum Sampler preset: 16 pads (chains), each a one-shot Sampler o
     CHECK(d.wire(trig, "out", p.engine, "gate") != nullptr);
     CHECK(d.wire(p.keyBlock, kValueOutput, eq, "b") != nullptr);
     CHECK(d.wire(level, "out", p.sampler, kGroupOutPort) != nullptr);
+    // DQ.1a: the pad's Pitch Envelope opens on the pad's trigger (not the engine's gateOut), in Trigger mode.
+    DeviceId pitchGroup, pitchEnv;
+    forEachDevice(d.doc(), [&](const Device& x, const Track&) {
+      if (x.group == p.sampler && x.name == "Pitch Envelope") pitchGroup = x.id;
+    });
+    forEachDevice(d.doc(), [&](const Device& x, const Track&) {
+      if (pitchGroup.valid() && x.group == pitchGroup && x.patch == "meta:envelope") pitchEnv = x.id;
+    });
+    REQUIRE(pitchEnv.valid());
+    CHECK(d.wire(trig, "out", pitchEnv, "gate") != nullptr);
+    CHECK(d.wire(p.engine, "gateOut", pitchEnv, "gate") == nullptr);
+    const DeviceValue* envMode = d.dev(pitchEnv).setting("mode");
+    REQUIRE(envMode != nullptr);
+    CHECK(envMode->value == 1.0);
   }
   // The panel: the grid, the role menu, the embedded face (16 Sampler panels), per pad its choke / volume / pan.
   REQUIRE(d.dev(d.drums).hasPanel());

@@ -3749,6 +3749,7 @@ BlockSet samplerBlocks(IdSource& ids, const SamplerOptions& o, SamplerRoles* rol
   wire(r.engine, "out", r.filter, kMainPort);
   wire(r.filter, kMainPort, r.amp, "a");
   wire(r.envelope.group, kMainPort, r.amp, "b");
+  DeviceId padTrig;  // DQ.1a: the pad's trigger (also the Pitch Envelope's gate)
   if (o.padKey < 0) {
     wire(r.amp, "out", r.group, kGroupOutPort);
   } else {
@@ -3776,6 +3777,7 @@ BlockSet samplerBlocks(IdSource& ids, const SamplerOptions& o, SamplerRoles* rol
     wire(gate, "out", trig, "a");
     wire(mine, "out", trig, "b");
     wire(trig, "out", r.engine, "gate");
+    padTrig = trig;
     wire(vel, "out", law, "a");
     wire(curve, kValueOutput, law, "b");
     wire(r.amp, "out", level, "a");
@@ -3787,6 +3789,12 @@ BlockSet samplerBlocks(IdSource& ids, const SamplerOptions& o, SamplerRoles* rol
   // DS.1: the Pitch Envelope (made last: the ids before it stay what they were) — an Envelope module (its In unplugged
   // inside: the Amount drives it), switched off until wanted: attack 0, a 0.3 s decay to sustain 0 (a drum's pitch
   // drop), release 0.1 s; its Amount a value block in cents (± kPitchEnvMaxCents, 0 at first).
+  // DQ.1a: its gate is the note's (what the engine's gate reads: a pad's trigger, else the voice's gate by default), not
+  // the engine's gateOut — gateOut follows the playhead, which the pitch moves, so the envelope, the rate and the sample
+  // read were one per-sample feedback loop (the read called frame by frame: ~3× a plain Sampler's cost). While the
+  // sample plays the two gates agree in Classic and Gate trigger modes; a pad (One-Shot) gets the Envelope's Trigger
+  // mode, so its attack and decay run whatever the note's length, as under gateOut (with sustain 0, its default, the
+  // same shape while the sample sounds; after the sample's end the pitch moves nothing).
   {
     BlockSet env = engineModuleBlocks(ids, ModuleKind::Envelope, {DeviceId{}, r.group, "Pitch Envelope", false}, &r.pitchEnv);
     for (DevicePtr& d : env.devices)
@@ -3797,6 +3805,7 @@ BlockSet samplerBlocks(IdSource& ids, const SamplerOptions& o, SamplerRoles* rol
                      DeviceValue{"decay", enginePosition("envelope", "decay", 0.3)},
                      DeviceValue{"release", enginePosition("envelope", "release", 0.1)},
                      DeviceValue{"sustain", enginePosition("envelope", "sustain", 0.0)}};
+        if (padTrig.valid()) e->settings = {DeviceValue{"mode", 1.0}};  // Trigger (DQ.1a, above)
         d = std::move(e);
       }
     std::erase_if(env.wires, [&](const Wire& w) { return w.to == r.pitchEnv.engine && w.from == r.pitchEnv.group; });
@@ -3807,7 +3816,7 @@ BlockSet samplerBlocks(IdSource& ids, const SamplerOptions& o, SamplerRoles* rol
     r.pitchAmount = p.value("Pitch Amount", c, 0.5);
     for (DevicePtr& d : p.set.devices) out.devices.push_back(std::move(d));
   }
-  wire(r.engine, "gateOut", r.pitchEnv.engine, "gate");  // DS.1
+  if (padTrig.valid()) wire(padTrig, "out", r.pitchEnv.engine, "gate");  // DQ.1a (above); else its default gate
   wire(r.pitchAmount, kValueOutput, r.pitchEnv.engine, "in");
   wire(r.pitchEnv.group, kMainPort, r.engine, "pitch");
   std::sort(out.wires.begin(), out.wires.end(), [](const Wire& x, const Wire& y) { return x.id < y.id; });

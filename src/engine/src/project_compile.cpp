@@ -397,6 +397,7 @@ Result<CompiledUnit> ProjectCompiler::compileUnit(const graph::ProjectGraph& g, 
   so.paramRamps = opt_.paramRamps;
   so.maxLoopSubBlock = opt_.maxLoopSubBlock;
   so.runtimeLoopBounds = opt_.runtimeLoopBounds;
+  so.voiceCones = opt_.voiceCones;
   const auto tSchedule = std::chrono::steady_clock::now();
   ScheduleResult sr = scheduleDetailed(opt.value(), so);
   const double scheduleMs = msSince(tSchedule);

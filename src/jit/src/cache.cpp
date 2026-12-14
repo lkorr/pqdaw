@@ -142,14 +142,16 @@ static_assert(sizeof(g::StateTag) == 8, "graph::StateTag changed: update codegen
 static_assert(sizeof(dsp::StateInit) == 40, "dsp::StateInit changed: update codegenDigest");
 static_assert(sizeof(g::StateEntry) == 80, "graph::StateEntry changed: update codegenDigest");
 static_assert(sizeof(g::StateLayout) == 48, "graph::StateLayout changed: update codegenDigest");
-static_assert(sizeof(g::Schedule) == 720 + sizeof(g::SleepPlan), "graph::Schedule changed: update codegenDigest");
+static_assert(sizeof(g::Schedule) == 720 + sizeof(g::SleepPlan) + sizeof(g::VoiceConePlan), "graph::Schedule changed: update codegenDigest");
+static_assert(sizeof(g::VoiceConePlan) == 96, "graph::VoiceConePlan changed: update codegenDigest");  // DQ.1a
+static_assert(sizeof(g::VoiceConeRegion) == 12, "graph::VoiceConeRegion changed: update codegenDigest");
 static_assert(sizeof(g::LoopBound) == 8, "graph::LoopBound changed: update codegenDigest");  // FD.1b
 static_assert(sizeof(g::Branch) == 12, "graph::Branch changed: update codegenDigest");  // TX.uniform-branch
 static_assert(sizeof(g::Ramp) == 24, "graph::Ramp changed: update codegenDigest");
 static_assert(sizeof(g::ProbeRef) == 28, "graph::ProbeRef changed: update codegenDigest");
 static_assert(sizeof(g::SleepPlan) == 152, "graph::SleepPlan changed: update codegenDigest");
 static_assert(sizeof(g::RegionSleep) == 12, "graph::RegionSleep changed: update codegenDigest");
-static_assert(sizeof(HostLayout) == 248, "HostLayout changed: update codegenDigest");  // (memoOff fills padding; SM.14 runSlot)
+static_assert(sizeof(HostLayout) == 272, "HostLayout changed: update codegenDigest");  // (memoOff fills padding; SM.14 runSlot)
 static_assert(sizeof(g::RampStage) == 24, "graph::RampStage changed: update codegenDigest");
 
 Key codegenDigest(const g::Schedule& s, const HostLayout& L, uint32_t hostSlots) {
@@ -254,6 +256,13 @@ Key codegenDigest(const g::Schedule& s, const HostLayout& L, uint32_t hostSlots)
   h.put(s.sleep.regions.size());
   for (const g::RegionSleep& x : s.sleep.regions) h.put(x.segment), h.put(x.firstFill), h.put(x.numFills);
   h.putU32s(s.sleep.fills);
+  // DQ.1a: the voice cones (which voice regions are behind which cone's flag, what they fill; conditions and states are
+  // the host's), their flag words and the stages' decide records.
+  h.put(s.cones.regions.size());
+  for (const g::VoiceConeRegion& x : s.cones.regions) h.put(x.cone), h.put(x.firstFill), h.put(x.numFills);
+  h.putU32s(s.cones.fills);
+  h.put(L.coneOff);
+  h.putU32s(L.coneSlot);
   // TX.smooth: the ramps and which op inputs read them (codegen emits the ramp-mode copies and selects from them).
   h.put(s.ramps.size());
   for (const g::Ramp& x : s.ramps) {

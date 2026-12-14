@@ -124,6 +124,9 @@ Result<std::unique_ptr<JitImage>> buildHost(const g::Schedule& s, uint32_t maxBl
       for (uint32_t ri = st.firstRegion; ri < st.firstRegion + st.numRegions && ok; ++ri)
         for (uint32_t i = s.regions[ri].firstOp; i < s.regions[ri].firstOp + s.regions[ri].numOps && ok; ++i)
           ok = i < s.ops.size() && s.ops[i].kind != g::OpKind::Send;
+      // DQ.1a: a stage with voice cones checks them per group (ImageHost::decideCones): never paired.
+      if (sleep == e::SleepMode::On)
+        for (const g::VoiceCone& c : s.cones.cones) ok = ok && c.stage != k;
       if (!ok) continue;
       pairable[k] = 1;
       const std::vector<uint8_t> local = stageLocalBuffers(s, k);
@@ -187,6 +190,10 @@ Result<std::unique_ptr<JitImage>> buildHost(const g::Schedule& s, uint32_t maxBl
   L.paramOff = HL.paramOff;
   L.constOff = HL.constOff;
   L.sleepOff = HL.sleepOff;
+  L.coneOff = HL.coneOff;  // DQ.1a
+  L.coneSlot.assign(s.stages.size(), g::kNone);
+  for (uint32_t k = 0; k < s.stages.size(); ++k)
+    if (host.stageHasCones(k)) L.coneSlot[k] = tab.slot(host.coneRecord(k));
   L.meterOff = HL.meterOff;
   L.meterFlagOff = HL.meterFlagOff;
   // TX.smooth-fix1: the ramp side table's bases, through the pointer table (generated code adds the group's block).

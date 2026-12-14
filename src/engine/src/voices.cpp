@@ -1883,6 +1883,7 @@ void VoiceEngine::process(ProcessContext& ctx, ProcessContext* fadeCtx) noexcept
   table.numGroups = numGroups;
   table.lastGroup = lastLane_ != kNoVoice ? lastLane_ >> 3 : kNoVoice;
   table.lastLane = lastLane_ != kNoVoice ? lastLane_ & 7u : 0u;
+  table.freeLanesReset = cfg_.resetOnNoteOn;  // DQ.1a
   ctx.voices = &table;
   b_->image->process(ctx);
   mixOutputs(*b_, frames);
@@ -1890,6 +1891,7 @@ void VoiceEngine::process(ProcessContext& ctx, ProcessContext* fadeCtx) noexcept
     fade->table.numGroups = table.numGroups;
     fade->table.lastGroup = table.lastGroup;
     fade->table.lastLane = table.lastLane;
+    fade->table.freeLanesReset = table.freeLanesReset;
     fadeCtx->frames = frames;
     fadeCtx->events = ctx.events;
     fadeCtx->voices = &fade->table;

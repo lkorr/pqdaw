@@ -6,7 +6,9 @@
 //   release +k s  the seconds after the keys are let go (how long the voices and tails keep running)
 // PQ_BENCH_SAMPLE=<file> (CX.1): the held phase also runs a sampling profile of this thread (pq_bench_sampler.h; resolve
 // with build/<preset>/bench/pq_bench_patch_cpu.map: tools/bench/symbolize_samples.py), outside its timing.
-// Usage: pq_bench_patch_cpu <project dir> [--notes N] [--block FRAMES] [--hold S] [--release S] [--parallel]
+// DQ.1a: --play S plays the song instead (the transport from the project's loop start, looping as the project does) for
+// S seconds after the idle phase: "playing" (what the control bar's meter shows while the song plays, headless).
+// Usage: pq_bench_patch_cpu <project dir> [--notes N] [--block FRAMES] [--hold S] [--release S] [--parallel] [--play S]
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -23,13 +25,13 @@ using namespace pq;
 
 int main(int argc, char** argv) {
   if (argc < 2) {
-    std::fprintf(stderr, "usage: pq_bench_patch_cpu <project dir> [--notes N] [--block FRAMES] [--hold S] [--release S] [--parallel]\n");
+    std::fprintf(stderr, "usage: pq_bench_patch_cpu <project dir> [--notes N] [--block FRAMES] [--hold S] [--release S] [--parallel] [--play S]\n");
     return 2;
   }
   const std::string dir = argv[1];
   int notes = 1;
   uint32_t block = 1024;
-  double hold = 4.0, releaseS = 30.0;
+  double hold = 4.0, releaseS = 30.0, play = 0.0;
   bool parallel = false;
   for (int i = 2; i < argc; ++i) {
     const std::string a = argv[i];
@@ -38,6 +40,7 @@ int main(int argc, char** argv) {
     else if (a == "--hold" && i + 1 < argc) hold = std::atof(argv[++i]);
     else if (a == "--release" && i + 1 < argc) releaseS = std::atof(argv[++i]);
     else if (a == "--parallel") parallel = true;
+    else if (a == "--play" && i + 1 < argc) play = std::atof(argv[++i]);
   }
   auto loaded = doc::loadProject(dir);
   if (!loaded) {
@@ -49,6 +52,7 @@ int main(int argc, char** argv) {
   c.sleepAfterMs = 0.0f;
   c.projectDir = dir;
   if (!parallel) c.parallelMinMicros = 1000000000u;
+  c.voiceCones = std::getenv("PQ_BENCH_NO_CONES") == nullptr;  // DQ.1a: A/B of the voice cones
   const auto t0 = std::chrono::steady_clock::now();
   auto made = app::ProjectLink::create(c, loaded->project);
   if (!made.ok()) {
@@ -81,6 +85,20 @@ int main(int argc, char** argv) {
   };
   (void)runFor(2.0);
   std::printf("idle: %.2f %% of one core\n", runFor(3.0));
+  if (play > 0.0) {
+    const doc::LoopRegion& lp = loaded->project->loop;
+    link->setLoop(views::TransportLoop{lp.start, lp.end, lp.enabled});
+    link->play(lp.enabled ? lp.start : 0);
+    (void)runFor(2.0);  // (the JIT's refined images, the voices of a looping bar in steady state)
+    link->collect();
+    std::printf("playing: %.2f %% of one core\n", runFor(play));
+    if (const char* out = std::getenv("PQ_BENCH_SAMPLE"); out != nullptr && *out != '\0') {
+      bench::Sampler sampler;
+      (void)runFor(play);
+      sampler.write(out, "playing");
+    }
+    return 0;
+  }
   constexpr int kSteps[] = {0, 7, 4, 5, 2, 9, 11, 12, 14, 16, 17, 19, 21, 23, 24, 26, 28, 29, 31, 33, 35};
   constexpr int kMaxNotes = static_cast<int>(std::size(kSteps));
   for (int i = 0; i < notes && i < kMaxNotes; ++i) link->liveKey(0, kSteps[i], 100.0f, true);

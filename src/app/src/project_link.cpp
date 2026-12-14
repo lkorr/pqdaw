@@ -548,6 +548,7 @@ Status ProjectLink::makeEngine() {
   co.maxBlockFrames = cfg_.blockFrames;
   co.maxLoopSubBlock = cfg_.maxLoopSubBlock;
   co.runtimeLoopBounds = cfg_.runtimeLoopBounds;
+  co.voiceCones = cfg_.voiceCones;
   co.voice.maxVoices = std::max(cfg_.maxVoices, 1u);
   co.visualMode = true;
   resources_.tunings = tuningViews_;  // fixed array: entries are filled in as tables are built

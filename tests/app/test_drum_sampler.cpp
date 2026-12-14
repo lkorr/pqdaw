@@ -10,6 +10,8 @@
 //   choke      a closed-hat note cuts the open hat at the note's frame over 3 ms; without the choke group it rings on;
 //              the output up to the choking note is the unchoked render sample for sample
 //   backends   the JIT plays it as the interpreter does
+//   cones      DQ.1a: a busy 16-pad pattern (overlapping tails, two voice groups, lanes reused) renders the same with
+//              the voice cones as without them (a pad a voice does not play is skipped), interpreter and JIT
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -122,11 +124,12 @@ struct Kit {
                                          static_cast<int32_t>(x[0]) - 60, 0, static_cast<float>(x[3])));
     REQUIRE(store.dispatch(AddClip{track, playback_fixture::clip(ids, 0, 32 * kBeat, n, "Drums")}).ok());
   }
-  std::vector<std::vector<float>> render(double seconds, bool jit = false) const {
+  std::vector<std::vector<float>> render(double seconds, bool jit = false, bool cones = true) const {
     app::LinkConfig c;
     c.compileThread = false;
     c.sleepAfterMs = 0.0f;
     c.jit = jit;
+    c.voiceCones = cones;
     c.sampleRate = kRate;
     auto l = app::ProjectLink::create(c, store.current());
     REQUIRE_MESSAGE(l.ok(), (l.ok() ? std::string() : l.error().message));
@@ -245,4 +248,33 @@ TEST_CASE("DR.1 Drum Sampler choke: a closed-hat note cuts the open hat at its f
     // One voice's level after the fade (two overlapping would read up to twice it).
     CHECK(rms(s[0], 0.6, 1.1) == doctest::Approx(0.5 / std::numbers::sqrt2).epsilon(0.02));
   }
+}
+
+TEST_CASE("DQ.1a Drum Sampler voice cones: a busy 16-pad pattern renders as without them (interpreter, JIT)") {
+  Kit k("pq_dq1a_cones");
+  // 16 pads, sample lengths 0.05 … 0.8 s (tails overlap the next notes), each its own pitch.
+  for (uint32_t p = 0; p < 16; ++p) k.load(p, sine(200.0 + 37.0 * p, 0.3, 0.05 + 0.05 * p));
+  // Sixteenth notes over 4 beats cycling through the pads in a scrambled order, chords of two now and then, short and
+  // long notes: up to ~10 voices at once (two groups), lanes freed and reused.
+  std::vector<std::array<double, 4>> ns;
+  for (int i = 0; i < 64; ++i) {
+    const int pad = (i * 7 + i / 5) % 16;
+    ns.push_back({36.0 + pad, 0.25 * i, (i % 3 == 0) ? 0.6 : 0.1, 40.0 + (i * 13) % 88});
+    if (i % 4 == 1) ns.push_back({36.0 + (pad + 5) % 16, 0.25 * i, 0.2, 100.0});
+  }
+  k.notes(ns);
+  auto worst = [](const std::vector<std::vector<float>>& a, const std::vector<std::vector<float>>& b) {
+    double w = 0.0;
+    for (int c = 0; c < 2; ++c)
+      for (size_t i = 0; i < a[c].size(); ++i) w = std::max(w, std::fabs(static_cast<double>(a[c][i]) - b[c][i]));
+    return w;
+  };
+  const auto ref = k.render(9.0, false, false);
+  CHECK(rms(ref[0], 0.0, 8.0) > 0.05);
+  const auto on = k.render(9.0, false, true);
+  CHECK(worst(ref, on) < 1e-6);
+  const auto jitOn = k.render(9.0, true, true);
+  CHECK(worst(ref, jitOn) < 1e-5);
+  const auto jitOff = k.render(9.0, true, false);
+  CHECK(worst(jitOff, jitOn) < 1e-6);
 }

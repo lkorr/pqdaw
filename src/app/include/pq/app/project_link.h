@@ -321,6 +321,7 @@ struct LinkConfig {
   // sub-blocked schedule: tests, A/B); false takes compile-time loop bounds only.
   uint32_t maxLoopSubBlock = 0;
   bool runtimeLoopBounds = true;
+  bool voiceCones = true;  // DQ.1a: graph::ScheduleOptions::voiceCones (false: A/B and reference renders only)
   // T1b.5: swap every unit to its JIT image once the background compile has it (false: interpreter images only).
   bool jit = true;
   // T1b.x-perf (the T4.12-fix1 follow-up): an edit of a unit that plays a JIT image keeps that image playing, instead

@@ -98,6 +98,7 @@ struct RunCtx {
   const SendBus* sends = nullptr;
   uint32_t numSends = 0;
   const ProcessContext* ctx = nullptr;  // VP.4: the block's context (plugin ops: transport, events, crossfade flags)
+  uint32_t group = 0;              // DQ.1a: the voice group being run (decideCones)
 };
 
 enum class ReduceMode : uint8_t { Sum, Last, Highest, Lowest, Loudest };
@@ -174,6 +175,7 @@ struct Layout {
   uint32_t sideGlobalBytes = 0, sideVoiceStride = 0;  // TX.smooth-fix1: the ramp side table
   uint32_t maxSolveN = 0;                // unknowns of the largest solve block
   uint32_t sleepOff = 0;                  // aux: one flag word per sleep segment (non-zero bits: skip its regions)
+  uint32_t coneOff = 0;                   // aux: one flag word per voice cone (DQ.1a; non-zero: skip its regions)
   uint32_t meterOff = 0;                  // buf: per schedule region two uint64: cycles, timings (4 floats), T4.5
   uint32_t meterFlagOff = 0;              // aux: one word, non-zero while this block is metered, T4.5
 };
@@ -263,6 +265,24 @@ public:
   void fillRegion(uint32_t region, uint32_t frames) noexcept;                // zero the region's fill buffers
   bool regionFillsSilent(uint32_t region, uint32_t frames) const noexcept;   // every fill buffer is ±0 (Shadow)
   void countViolation() noexcept { ++sleepStats_.violations; }
+  // ---- voice cones (DQ.1a, graph::Schedule::cones; RT-safe) ----
+  // After a voice stage's Control region, per voice group (run_: its lanes and index): each cone of the stage is
+  // checked (its condition ±0 in every occupied lane, its states quiescent there, then flushed) and its flag set (the
+  // aux word layout().coneOff + cone for generated code). SleepMode::Off / Shadow: never asleep.
+  bool stageHasCones(uint32_t stage) const noexcept { return stage + 1 < stageConeFirst_.size() && stageConeFirst_[stage] != stageConeFirst_[stage + 1]; }
+  void decideCones(uint32_t stage) noexcept;
+  bool regionConeAsleep(uint32_t region) const noexcept {
+    const uint32_t c = region < regionCone_.size() ? regionCone_[region] : graph::kNone;
+    return c != graph::kNone && coneFlag_[c] != 0;
+  }
+  void fillConeRegion(uint32_t region, uint32_t frames) noexcept;  // zero the region's cone fills
+  // Generated code's call after a stage's Control region: decideCones for record->stage (record: coneRecord(stage)).
+  struct ConeRecord {
+    ImageHost* host = nullptr;
+    uint32_t stage = 0;
+  };
+  const ConeRecord* coneRecord(uint32_t stage) const noexcept { return stage < coneRecords_.size() ? &coneRecords_[stage] : nullptr; }
+  static void decideConesCall(const ConeRecord* r) noexcept { r->host->decideCones(r->stage); }  // RT-safe
   uint32_t numSegments() const noexcept { return static_cast<uint32_t>(segs_.size()); }
   bool segmentAsleep(uint32_t segment) const noexcept { return segment < segs_.size() && segs_[segment].asleep; }
   const SleepStats& sleepStats() const noexcept { return sleepStats_; }
@@ -416,6 +436,16 @@ private:
     uint32_t perFrame = 1;           // floats per frame (0: an 8-float pattern)
   };
   bool sleepLayout(const graph::Schedule& s, SleepMode mode);
+  bool coneLayout(const graph::Schedule& s, SleepMode mode);  // DQ.1a
+  struct ConeRun {
+    graph::Operand cond;
+    uint32_t firstState = 0, numStates = 0;  // into coneStates_
+  };
+  struct ConeState {
+    uint32_t offset = 0;                     // in a voice group's state block (Ramp: its side-table block)
+    uint32_t words = 0;                      // Memory: per-lane words (lane = word mod 8)
+    graph::SleepStateKind kind = graph::SleepStateKind::Memory;
+  };
   void decideSleep(uint32_t stage, const ProcessContext& ctx, uint32_t frames) noexcept;
   bool segmentQuiescent(SegRun& g) noexcept;
   // outsSilent: every global out written this block is exactly ±0 (copyGlobalOut's reports; ctx.outSilent is set).
@@ -493,6 +523,15 @@ private:
   Table<OutCopy> outs_{rtHeap()};            // voice stage copies (via StageRun), then the global ones
   uint32_t asleepSegs_ = 0;  // PX.3 (X8): segments of segs_ asleep (decideSleep keeps it; sleepReports reads it)
   Table<SegRun> segs_{rtHeap()};
+  // DQ.1a voice cones (coneLayout).
+  Table<ConeRun> cones_{rtHeap()};
+  Table<ConeState> coneStates_{rtHeap()};
+  Table<uint32_t> stageConeFirst_{rtHeap()};  // per stage + 1: its first cone (cones in stage order)
+  Table<uint32_t> regionCone_{rtHeap()};      // per region: its cone, or kNone
+  Table<uint32_t> coneFillFirst_{rtHeap()};   // per region + 1: its fills in coneFills_
+  Table<FillRun> coneFills_{rtHeap()};
+  Table<uint8_t> coneFlag_{rtHeap()};         // per cone: asleep for the group being run
+  std::vector<ConeRecord> coneRecords_;       // per stage (generated code's decideCones record)
   Table<const float*> globalRampRem_{rtHeap()};  // TX.smooth: lane 0's frames left of each global param ramp
   Table<VoiceTap*> voiceTaps_{rtHeap()};     // TMM.2 (tapLayout)
   // ---- colder: params (read when they change), ramps, voice stages, special ops, build-time data.
@@ -561,6 +600,7 @@ private:
 
 inline void ImageHost::setRun(RunCtx& rc, const VoiceTable* vt, uint32_t gi) const noexcept {  // RT-safe
   const VoiceGroupIO& gr = vt->groups[gi];
+  rc.group = gi;
   rc.laneMask = gr.laneMask & 0xFFu;
   rc.gain = gr.gain;
   rc.lastLane = vt->lastGroup == gi && vt->lastLane < 8 && ((gr.laneMask >> vt->lastLane) & 1u) ? vt->lastLane : kNoVoice;

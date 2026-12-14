@@ -625,7 +625,19 @@ void InterpretedImage::process(ProcessContext& ctx) noexcept {  // RT-safe
         const StageRegions& st = stages_[k];
         const uint32_t base = st.firstRegion + gi * st.numRegions;
         const uint32_t lanes = host_.runCtx().laneMask;
+        const bool cones = host_.stageHasCones(k);  // DQ.1a: decided after the Control region, per group
+        bool decided = false;
         for (uint32_t r = base; r < base + st.numRegions; ++r) {
+          if (cones) {
+            if (!decided && regions_[r].kind != g::RegionKind::Control) {
+              host_.decideCones(k);
+              decided = true;
+            }
+            if (host_.regionConeAsleep(regions_[r].schedRegion)) {
+              host_.fillConeRegion(regions_[r].schedRegion, frames);
+              continue;
+            }
+          }
           setLanes(regions_[r], lanes);
           runRegion(regions_[r], frames);
         }
@@ -659,10 +671,20 @@ void InterpretedImage::runMetered(ProcessContext& ctx) noexcept {  // RT-safe
         const StageRegions& st = stages_[k];
         const uint32_t base = st.firstRegion + gi * st.numRegions;
         const uint32_t lanes = host_.runCtx().laneMask;
+        const bool cones = host_.stageHasCones(k);  // DQ.1a (as process())
+        bool decided = false;
         for (uint32_t r = base; r < base + st.numRegions; ++r) {
           const uint64_t t0 = __rdtsc();
-          setLanes(regions_[r], lanes);
-          runRegion(regions_[r], frames);
+          if (cones && !decided && regions_[r].kind != g::RegionKind::Control) {
+            host_.decideCones(k);
+            decided = true;
+          }
+          if (cones && host_.regionConeAsleep(regions_[r].schedRegion)) {
+            host_.fillConeRegion(regions_[r].schedRegion, frames);
+          } else {
+            setLanes(regions_[r], lanes);
+            runRegion(regions_[r], frames);
+          }
           host_.addRegionCycles(regions_[r].schedRegion, __rdtsc() - t0);
         }
       });
