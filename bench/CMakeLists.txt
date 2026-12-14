@@ -139,6 +139,7 @@ target_compile_definitions(pq_bench_math_drag PRIVATE PQ_TEST_DATA_DIR=pq_build_
 target_link_options(pq_bench_scenarios PRIVATE /MAP)
 target_link_options(pq_bench_patch_cpu PRIVATE /MAP)  # CX.1: its profile (pq_sample_process) resolves through the map
 target_link_options(pq_bench_drum_sampler PRIVATE /MAP)  # DQ.1a: its PQ_BENCH_SAMPLE profile resolves through the map
+target_link_libraries(pq_bench_patch_cpu PRIVATE winmm)  # DQ.1b: --paced (timeBeginPeriod)
 # OP.0: the same kind of profile of a RUNNING pqdaw (its UI thread, the device's audio thread): pq_sample_process <pid>
 # <seconds> <out file>; resolve with pqdaw's linker map (link pqdaw with /MAP for that run).
 pq_add_bench(pq_sample_process SOURCES support/sample_process.cpp)

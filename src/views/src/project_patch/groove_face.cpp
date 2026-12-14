@@ -103,6 +103,8 @@ public:
     const doc::Snapshot& p = ctx_.doc();
     const Ticks at = sec != nullptr ? sec->range.start : 0;
     const TimeSignature sig = p ? p->timeline->sigMap.signatureAt(at) : TimeSignature{};
+    const doc::Track* t = p ? doc::findTrackPtr(*p, track_) : nullptr;  // DQ.1b: its colour per snapshot, not per paint
+    colour_ = t != nullptr ? std::optional<uint32_t>(t->colour.rgb) : std::nullopt;
     circle_->setGroove(edit_.shownLayers(), edit_.layer(), at, ticksPerBeat(sig), ticksPerBar(sig), sec != nullptr);
     bar_->setOn(edit_.layer() == doc::GrooveLayer::Bar);
     beat_->setOn(edit_.layer() == doc::GrooveLayer::Beat);
@@ -133,11 +135,11 @@ public:
     ctx.dl.addRectFilled(ui::IRect{r.x, r.y, r.w, hh}.toRect(), th.face.body);
     ctx.dl.addRectFilled(ui::IRect{r.x, r.y + hh - std::max(1, static_cast<int32_t>(us)), r.w, std::max(1, static_cast<int32_t>(us))}.toRect(),
                          th.face.frame);
-    if (const doc::Track* t = doc::findTrackPtr(*ctx_.doc(), track_)) {
+    if (colour_) {
       const float s = std::round(3.0f * us);
       ctx.dl.addRectFilled({static_cast<float>(r.x) + std::round(6.0f * us), static_cast<float>(r.y) + std::round(8.0f * us),
                             static_cast<float>(r.x) + std::round(6.0f * us) + s, static_cast<float>(r.y + hh) - std::round(8.0f * us)},
-                           ui::hex(t->colour.rgb));
+                           ui::hex(*colour_));
     }
     if (ctx.res.uiFonts != nullptr && ctx.res.text != nullptr)
       (void)paint::text(ctx, ctx.res.uiFonts->bodyStrong,
@@ -167,6 +169,7 @@ private:
 
   ViewContext& ctx_;
   doc::TrackId track_;
+  std::optional<uint32_t> colour_;  // the track's (refresh)
   groove::TrackGroove edit_;
   ui::Toggle* bar_ = nullptr;
   ui::Toggle* beat_ = nullptr;

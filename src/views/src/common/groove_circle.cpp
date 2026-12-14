@@ -343,14 +343,13 @@ void GrooveCircle::sample(double /*now*/) {
 }
 
 void GrooveCircle::onFrame(double now) {
-  const bool was = playing_;
   sample(now);
   markDirty();
   if (playing_) {
     requestFrame();
-  } else {
+  } else {  // the frame after the stop: the hands dim where it stopped
     animating_ = false;
-    (void)was;
+    shownStop_ = stoppedAt ? std::optional<Ticks>(stoppedAt()) : std::nullopt;
     (void)requestTimer(kStoppedPoll);
   }
 }
@@ -362,7 +361,12 @@ void GrooveCircle::onTimer(uint32_t /*id*/) {
     requestFrame();
     return;
   }
-  markDirty();
+  // DQ.1b: repaints only when the stopped position moved (a locate): an idle circle (and the open block around it, which
+  // re-records with it) costs a compare per poll.
+  if (const std::optional<Ticks> at = stoppedAt ? std::optional<Ticks>(stoppedAt()) : std::nullopt; at != shownStop_) {
+    shownStop_ = at;
+    markDirty();
+  }
   (void)requestTimer(kStoppedPoll);
 }
 

@@ -489,6 +489,44 @@ TEST_CASE("drum seq panel (DR.4): the pattern recomputes only when its inputs ch
   CHECK(controls + 6 * 11 == doc::findNoteDeviceType("drum_sequencer")->params.size());
 }
 
+TEST_CASE("drum seq panel (DQ.1b): playing frames do no document lookups — the device resolves once per snapshot") {
+  Standalone s;
+  s.status = playing(0, 0, 0.0f);
+  s.build();
+  s.port.play(0);
+  (void)s.render();
+  const uint64_t r0 = panel::test::drumPatternResolves(s.pattern());
+  const uint64_t c0 = panel::test::drumPatternComputes(s.pattern());
+  CHECK(r0 >= 1);
+  // a bar of 16th steps played: the song position moves every frame, the status every step (each lit, painted)
+  for (int i = 1; i <= 12; ++i) {
+    s.port.play(static_cast<Ticks>(i) * kTicksPerWhole / 16);
+    const int32_t lanes[1] = {0};
+    s.status->writeStep(lanes, 1, i % 8, 0);
+    s.host->wake();
+    s.d->advance(1.0 / 60.0);
+    (void)s.d->render();
+  }
+  CHECK(panel::test::drumPatternLit(s.pattern()) == 12 % 8);
+  CHECK(panel::test::drumPatternResolves(s.pattern()) == r0);
+  CHECK(panel::test::drumPatternComputes(s.pattern()) == c0);  // the same bar: the pattern is not recomputed either
+  // an edit (a new snapshot): resolved again, once, and the pattern follows it
+  setValue(s.ctx, s.pr.seq, "ghosts", 2.0);
+  for (int i = 0; i < 3; ++i) {
+    s.host->wake();
+    s.d->advance(1.0 / 60.0);
+    (void)s.d->render();
+  }
+  CHECK(panel::test::drumPatternResolves(s.pattern()) == r0 + 1);
+  CHECK(panel::test::drumPatternComputes(s.pattern()) == c0 + 1);
+  // the next bar under the playhead: recomputed (the figure follows the bar there), still no lookup
+  s.port.play(kTicksPerWhole + kTicksPerWhole / 16);
+  s.host->wake();
+  s.d->advance(1.0 / 60.0);
+  (void)s.d->render();
+  CHECK(panel::test::drumPatternResolves(s.pattern()) == r0 + 1);
+}
+
 TEST_CASE("drum seq panel (DR.4, real dispatch): a Density knob drag changes the pattern view (one undo step, a param "
           "write); the Feel menu picks a feel; the bar chip steps through the phrase (view state)") {
   Ui u;

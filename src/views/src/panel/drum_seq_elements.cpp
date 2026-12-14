@@ -12,7 +12,10 @@
 //                1 / 4", top left: a click steps through the phrase — view state). Recomputed only when its input key
 //                (the device's values, the track, the timeline, the tempo, the bar) moved.
 //
-// Cost: the status is read only while painted: per host frame tick a few relaxed loads. UI thread only.
+// Cost: the status is read only while painted: per host frame tick a few relaxed loads. DQ.1b: what the view reads
+// from the document (the device, the key of its values, the page params' specs) is resolved once per target revision
+// (a new snapshot), not per frame: a playing frame (the song position moved) costs the bar lookup and a hash, a paint
+// no device lookups. UI thread only.
 
 #include <algorithm>
 #include <array>
@@ -299,6 +302,7 @@ public:
   }
   int32_t litStep() const noexcept { return live() ? litStep_ : -1; }
   uint64_t computes() const noexcept { return computes_; }
+  uint64_t resolves() const noexcept { return resolves_; }
   Vec2 chipCentre() const noexcept {
     const Rect c = barChip();
     return {(c.x0 + c.x1) * 0.5f, (c.y0 + c.y1) * 0.5f};
@@ -390,9 +394,45 @@ private:
     const doc::NoteDeviceType* type = doc::findNoteDeviceType("drum_sequencer");
     return type != nullptr ? type->param(name) : nullptr;
   }
-  double value(const PanelTarget& t, const doc::NoteParamSpec& spec) const {
+  // DQ.1b: the spec page `page` edits for `role`, looked up once (the type table's specs live as long as the program).
+  const doc::NoteParamSpec* pageSpec(Page page, int32_t role) const {
+    if (role < 0 || role >= kDrumRoles) return nullptr;
+    if (!specsReady_) {
+      for (size_t pg = 0; pg < specs_.size(); ++pg)
+        for (int32_t r = 0; r < kDrumRoles; ++r) specs_[pg][static_cast<size_t>(r)] = paramSpec(pageParam(static_cast<Page>(pg), r));
+      specsReady_ = true;
+    }
+    return specs_[static_cast<size_t>(page)][static_cast<size_t>(role)];
+  }
+  // DQ.1b: the document as the view reads it, resolved once per target revision (PanelTarget::revision moves with
+  // every new snapshot): the device and the key of everything of it the pattern depends on.
+  struct DocView {
+    uint64_t rev = ~0ull;
+    const doc::Project* project = nullptr;
+    const doc::Device* device = nullptr;
+    uint64_t key = 0;
+  };
+  const DocView& docView(const PanelTarget& t) const {
+    const uint64_t rev = t.revision();
     const doc::Project* pr = t.project();
-    const doc::Device* d = pr != nullptr ? doc::findDevice(*pr, device()).device : nullptr;
+    if (rev == doc_.rev && pr == doc_.project) return doc_;
+    ++resolves_;
+    doc_ = DocView{rev, pr, nullptr, 0};
+    const doc::Binding* b = binding();
+    if (b == nullptr || pr == nullptr) return doc_;
+    const doc::DeviceLoc loc = doc::findDevice(*pr, b->device);
+    if (loc.device == nullptr) return doc_;
+    doc_.device = loc.device;
+    uint64_t h = hmix(0xD7u, reinterpret_cast<uintptr_t>(loc.track));  // (a track edit: the kit's pads, roles, samples)
+    h = hmix(h, reinterpret_cast<uintptr_t>(loc.device));
+    h = hmix(h, reinterpret_cast<uintptr_t>(pr->timeline.get()));  // the groove sections, the signatures
+    if (const doc::NoteDeviceType* type = doc::noteDeviceTypeOf(*loc.device))
+      for (const doc::NoteParamSpec& s : type->params) h = hmix(h, bitsOf(doc::noteDeviceValue(*loc.device, s)));
+    doc_.key = h;
+    return doc_;
+  }
+  double value(const PanelTarget& t, const doc::NoteParamSpec& spec) const {
+    const doc::Device* d = docView(t).device;
     return d != nullptr ? doc::noteDeviceValue(*d, spec) : spec.def;
   }
   static std::string pageHelp(Page p) {
@@ -412,7 +452,7 @@ private:
     if (t == nullptr || selected_ < 0 || static_cast<size_t>(selected_) >= pat_.rows.size()) return {};
     const doc::DrumPatternRow& row = pat_.rows[static_cast<size_t>(selected_)];
     auto v = [&](Page p) {
-      const doc::NoteParamSpec* s = paramSpec(pageParam(p, row.role));
+      const doc::NoteParamSpec* s = pageSpec(p, row.role);
       return s != nullptr ? value(*t, *s) : 0.0;
     };
     const auto mask = static_cast<uint32_t>(std::lround(v(Page::Bars)));
@@ -437,7 +477,7 @@ private:
       const float cx = (c.x0 + c.x1) * 0.5f;
       p.text({cx, c.y0 + 4.5f}, shortName(row.name), 5.2f, sel ? accent : (hov ? th.face.hover : ink));
       const Rect tr = faderTrack(c);
-      const doc::NoteParamSpec* spec = paramSpec(pageParam(page_, row.role));
+      const doc::NoteParamSpec* spec = pageSpec(page_, row.role);
       if (spec == nullptr || target == nullptr) continue;
       const double v = value(*target, *spec);
       if (page_ == Page::Bars) {
@@ -494,16 +534,10 @@ private:
   // The bar shown: the stage's bar of the phrase while it plays, else the chip's.
   int32_t barNow() const noexcept { return live() && barLive_ >= 0 ? barLive_ : shownBar_; }
   uint64_t inputKey(const PanelTarget& t) const {
-    const doc::Binding* b = binding();
-    const doc::Project* pr = t.project();
-    if (b == nullptr || pr == nullptr) return 0;
-    const doc::DeviceLoc loc = doc::findDevice(*pr, b->device);
-    if (loc.device == nullptr) return 0;
-    uint64_t h = hmix(0xD7u, reinterpret_cast<uintptr_t>(loc.track));  // (a track edit: the kit's pads, roles, samples)
-    h = hmix(h, reinterpret_cast<uintptr_t>(loc.device));
-    h = hmix(h, reinterpret_cast<uintptr_t>(pr->timeline.get()));  // the groove sections, the signatures
-    if (const doc::NoteDeviceType* type = doc::noteDeviceTypeOf(*loc.device))
-      for (const doc::NoteParamSpec& s : type->params) h = hmix(h, bitsOf(doc::noteDeviceValue(*loc.device, s)));
+    const DocView& dv = docView(t);
+    if (dv.device == nullptr) return 0;
+    const doc::Project* pr = dv.project;
+    uint64_t h = dv.key;
     // the cycle under the song position: the bar (a signature's bars; sections start on bars)
     const Ticks at = t.songTick();
     const int64_t bar = pr->timeline ? pr->timeline->sigMap.ticksToBarBeat(at).bar : at / kTicksPerWhole;
@@ -545,6 +579,10 @@ private:
   std::string dragParam_, dragLabel_;
   doc::DrumPattern pat_;
   uint64_t key_ = 0, computes_ = 0;
+  mutable DocView doc_;            // DQ.1b
+  mutable uint64_t resolves_ = 0;  // DQ.1b (tests): document resolutions
+  mutable std::array<std::array<const doc::NoteParamSpec*, kDrumRoles>, static_cast<size_t>(Page::Count)> specs_{};
+  mutable bool specsReady_ = false;
   Ticks tick_ = 0;
 };
 
@@ -573,6 +611,10 @@ int32_t drumPatternLit(const Element& e) {
 uint64_t drumPatternComputes(const Element& e) {
   const auto* v = dynamic_cast<const DrumPatternView*>(&e);
   return v != nullptr ? v->computes() : 0;
+}
+uint64_t drumPatternResolves(const Element& e) {
+  const auto* v = dynamic_cast<const DrumPatternView*>(&e);
+  return v != nullptr ? v->resolves() : 0;
 }
 std::optional<ui::Vec2> drumPatternBarChip(const Element& e) {
   const auto* v = dynamic_cast<const DrumPatternView*>(&e);

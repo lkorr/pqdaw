@@ -8,18 +8,29 @@
 // with build/<preset>/bench/pq_bench_patch_cpu.map: tools/bench/symbolize_samples.py), outside its timing.
 // DQ.1a: --play S plays the song instead (the transport from the project's loop start, looping as the project does) for
 // S seconds after the idle phase: "playing" (what the control bar's meter shows while the song plays, headless).
+// DQ.1b: with it the dearest block (the callback max), the spread of the block costs, where in the bar the dearest
+// start (a per-bar spike shows as one phase) and the output's RMS (what played: a silent kit measures nothing); the
+// samples are loaded before any phase (faster than real time, a pad whose sample still loads plays silence).
+//   --paced: each block waits for its audio time (as a device callback does: the thread sleeps between blocks, its
+//   caches go cold) and % is the blocks' own time / audio time: the control bar meter's figure (the callback mean /
+//   period); unpaced, the blocks run back to back (hot caches: the engine's work alone).
 // Usage: pq_bench_patch_cpu <project dir> [--notes N] [--block FRAMES] [--hold S] [--release S] [--parallel] [--play S]
+//        [--paced]
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "pq/app/project_link.h"
 #include "pq/core/denormal_guard.h"
 #include "pq/document/serialize.h"
-#include "pq_bench_sampler.h"
+#include "pq_bench_sampler.h"  // (windows.h)
+
+#include <timeapi.h>  // DQ.1b: --paced
 
 using namespace pq;
 
@@ -32,7 +43,7 @@ int main(int argc, char** argv) {
   int notes = 1;
   uint32_t block = 1024;
   double hold = 4.0, releaseS = 30.0, play = 0.0;
-  bool parallel = false;
+  bool parallel = false, paced = false;
   for (int i = 2; i < argc; ++i) {
     const std::string a = argv[i];
     if (a == "--notes" && i + 1 < argc) notes = std::atoi(argv[++i]);
@@ -41,6 +52,7 @@ int main(int argc, char** argv) {
     else if (a == "--release" && i + 1 < argc) releaseS = std::atof(argv[++i]);
     else if (a == "--parallel") parallel = true;
     else if (a == "--play" && i + 1 < argc) play = std::atof(argv[++i]);
+    else if (a == "--paced") paced = true;
   }
   auto loaded = doc::loadProject(dir);
   if (!loaded) {
@@ -61,7 +73,11 @@ int main(int argc, char** argv) {
   }
   auto link = std::move(made.value());
   (void)link->waitForMetaTables();
+  // DQ.1b: the samples in memory first (a clip or pad whose sample still loads plays silence: the blocks, faster than
+  // real time, would otherwise measure a kit that plays nothing), then the images published again with them
+  const bool samplesDone = link->waitForSamples(600.0);
   const bool jitDone = link->waitForJit(600.0);
+  if (!samplesDone) std::printf("samples: TIMEOUT (what plays may be silent)\n");
   const app::JitStats js = link->jitStats();
   std::printf("link + JIT: %.1f s (%s); JIT wanted %llu built %llu published %llu stale %llu errors %llu\n",
               std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), jitDone ? "done" : "TIMEOUT",
@@ -89,14 +105,66 @@ int main(int argc, char** argv) {
     const doc::LoopRegion& lp = loaded->project->loop;
     link->setLoop(views::TransportLoop{lp.start, lp.end, lp.enabled});
     link->play(lp.enabled ? lp.start : 0);
-    (void)runFor(2.0);  // (the JIT's refined images, the voices of a looping bar in steady state)
+    double worst = 0.0;
+    std::vector<std::pair<double, Ticks>> costs;  // per block: seconds, the song tick at its start
+    double energy = 0.0;                          // the left channel's, over the phase (what played: a sanity check)
+    auto playFor = [&](double seconds) {
+      const uint64_t blocks = std::max<uint64_t>(1, static_cast<uint64_t>(seconds * c.sampleRate / block));
+      costs.clear();
+      costs.reserve(blocks);
+      const auto a = std::chrono::steady_clock::now();
+      const auto period = std::chrono::duration<double>(static_cast<double>(block) / c.sampleRate);
+      double own = 0.0;
+      for (uint64_t i = 0; i < blocks; ++i) {
+        float* ch[2] = {l.data(), r.data()};
+        if (paced)
+          std::this_thread::sleep_until(a + std::chrono::duration_cast<std::chrono::steady_clock::duration>(period * static_cast<double>(i)));
+        const Ticks at = link->playhead().tick;
+        const auto b0 = std::chrono::steady_clock::now();
+        link->engine().process(engine::AudioBlock{nullptr, 0, ch, 2, block, time});
+        const double dt = std::chrono::duration<double>(std::chrono::steady_clock::now() - b0).count();
+        worst = std::max(worst, dt);
+        own += dt;
+        costs.emplace_back(dt, at);
+        for (uint32_t k = 0; k < block; ++k) energy += static_cast<double>(l[k]) * l[k];
+        time += block;
+        link->collect();
+      }
+      const double wall = paced ? own : std::chrono::duration<double>(std::chrono::steady_clock::now() - a).count();
+      return 100.0 * wall / (static_cast<double>(blocks * block) / c.sampleRate);
+    };
+    if (paced) timeBeginPeriod(1);  // sleep_until to the millisecond (the null device's waitable timer does better)
+    (void)playFor(2.0);  // (the JIT's refined images, the voices of a looping bar in steady state)
     link->collect();
-    std::printf("playing: %.2f %% of one core\n", runFor(play));
+    worst = 0.0;
+    energy = 0.0;
+    const double pct = playFor(play);
+    std::printf("playing%s: %.2f %% of one core; dearest block %.1f us = %.1f %% of its %.1f ms\n", paced ? " (paced)" : "", pct,
+                worst * 1e6, 100.0 * worst / (block / c.sampleRate), 1e3 * block / c.sampleRate);
+    {  // the spread of the block costs, and where in the bar the dearest ones start (a per-bar spike: one phase)
+      std::vector<std::pair<double, Ticks>> sorted = costs;
+      std::sort(sorted.begin(), sorted.end(), [](const auto& x, const auto& y) { return x.first > y.first; });
+      const auto q = [&](double f) {
+        return sorted[std::min(sorted.size() - 1, static_cast<size_t>(f * static_cast<double>(sorted.size())))].first * 1e6;
+      };
+      std::printf("  block us: median %.1f, the dearest 1 %% from %.1f, 0.1 %% from %.1f; output RMS %.4f\n", q(0.5), q(0.01), q(0.001),
+                  std::sqrt(energy / static_cast<double>(std::max<size_t>(1, costs.size()) * block)));
+      const TimeSigMap& sig = loaded->project->timeline->sigMap;
+      std::printf("  dearest blocks (us @ bar.percent):");
+      for (size_t k = 0; k < std::min<size_t>(8, sorted.size()); ++k) {
+        const BarBeatTick bb = sig.ticksToBarBeat(sorted[k].second);
+        const Ticks b0 = sig.barToTicks(bb.bar), b1 = sig.barToTicks(bb.bar + 1);
+        std::printf(" %.0f@%lld.%02d", sorted[k].first * 1e6, static_cast<long long>(bb.bar + 1),
+                    static_cast<int>(100.0 * static_cast<double>(sorted[k].second - b0) / static_cast<double>(std::max<Ticks>(1, b1 - b0))));
+      }
+      std::printf("\n");
+    }
     if (const char* out = std::getenv("PQ_BENCH_SAMPLE"); out != nullptr && *out != '\0') {
       bench::Sampler sampler;
-      (void)runFor(play);
+      (void)playFor(play);
       sampler.write(out, "playing");
     }
+    if (paced) timeEndPeriod(1);
     return 0;
   }
   constexpr int kSteps[] = {0, 7, 4, 5, 2, 9, 11, 12, 14, 16, 17, 19, 21, 23, 24, 26, 28, 29, 31, 33, 35};
