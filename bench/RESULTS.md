@@ -1820,3 +1820,24 @@ The stage is inside the noise of the kit (± 0.3 µs per block): its own work is
 a typical bar, "DR.2" above = ≈ 13 ns per block averaged, 1.5 % of ONE block when it runs) plus a few loads per block.
 Everything else is the Drum Sampler's voices (Q?-DR.1-a). The 7/8 × 64-step worst bar (135 – 139 µs) stays on the audio
 thread: Q?-DR.3-d.
+
+## DQ.1a: voice cones + the Pitch Envelope's loop (bench/app/bench_drum_sampler.cpp; pq_bench_patch_cpu --play)
+Same rig as DR.1 / DR.3 (64-frame blocks at 48 kHz, % of a core = ns / 1 333 333), ship preset, i7-11700F, median of 15;
+before = 29f0719f (DS.1 merged), after = the DQ.1a branch. Voice cones: a voice group skips each pad its voices do not
+play once that pad's envelope and playhead are quiet (pq/graph/schedule.h "Voice cones"). Pitch Envelope: gated by the
+note instead of gateOut, so the sample read is no longer in a per-sample loop with the envelope (Q?-DQ.1a-a).
+
+| Date | Commit | Row | ns / block before → after | % of a core after | Notes |
+|---|---|---|---|---|---|
+| 2026-12-14 | DQ.1a | drums/16 pads pattern | 27 123 → 8 531 | 0.64 | ×3.2: a voice runs the pad it plays (and tails), not all 16 |
+| 2026-12-14 | DQ.1a | drums/6 pads pattern | 10 597 → 5 463 | 0.41 | |
+| 2026-12-14 | DQ.1a | drums/16 pads sequencer | 26 615 → 9 250 | 0.69 | the user's "5 %" case |
+| 2026-12-14 | DQ.1a | drums/16 pads sequencer flat | 26 654 → 8 988 | 0.67 | |
+| 2026-12-14 | DQ.1a | drums/16 pads idle awake | 3 344 – 3 680 (DR.1) → 2 412 | 0.18 | 32 reducer inits vectorised |
+| 2026-12-14 | DQ.1a | drums/1 sampler pattern | 2 667 → 2 554 | 0.19 | |
+| 2026-12-14 | DQ.1a | drums/1 sampler pattern pitch env 0 | 9 354 → 3 034 | 0.23 | the loop gone; +0.5 µs for the envelope |
+| 2026-12-14 | DQ.1a | drums/1 sampler pattern pitch env | 9 247 → 3 673 | 0.28 | +1200 c; ~0.8 µs of it the per-frame exact cents → ratio (Q?-DQ.1a-b) |
+
+The ticket's project (bug 2026-12-13_18-39-15, its groove regions dropped to load under schema 23+), release,
+`pq_bench_patch_cpu <dir> --block 256 --play 10`, parallel units off: playing 0.96 % (cones off) → 0.38 % of one core
+(two runs each, identical); idle 0.04 %.
