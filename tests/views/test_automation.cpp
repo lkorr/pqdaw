@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <climits>
 #include <cmath>
+#include <numbers>
 #include <fstream>
 #include <random>
 #include <sstream>
@@ -995,4 +996,123 @@ TEST_CASE("automation: a dense lane costs O(width): one span per pixel column, n
   CHECK(st.vertices <= static_cast<uint32_t>(arr->lanesViewport().w) + 2);  // spans, one per column
   CHECK(st.vertices > 100);
   d.tree().setRoot(std::make_unique<Widget>());
+}
+
+// ---- BR.AE: draw mode (ticket 2026-12-12_09-10-29: "B should turn on the draw tool … draw entire automation curves
+// smoothly like in Ableton") ----------------------------------------------------------------------------------------
+
+namespace {
+// A freehand drag through real dispatch: `steps` moves along y(u), u = 0 … 1 over bars [b0, b1].
+template <class Y>
+void drawStroke(Fixture& f, double b0, double b1, int steps, Y&& y, Mods m = mod::kNone) {
+  f.d.move({f.x(b0), y(0.0)}, m);
+  f.d.down({f.x(b0), y(0.0)}, PointerButton::Left, m);
+  for (int i = 1; i <= steps; ++i) {
+    const double u = static_cast<double>(i) / steps;
+    f.d.move({f.x(b0 + u * (b1 - b0)), y(u)}, m);
+  }
+  f.d.up({f.x(b1), y(1.0)}, PointerButton::Left, m);
+  f.d.step();
+}
+}  // namespace
+
+TEST_CASE("automation (BR.AE, real dispatch): B turns on drawing; a stroke replaces the swept range, thinned, one undo step") {
+  Fixture f;
+  f.au().showLanes(f.track("Bass").id, true);
+  const AutomationBand b = f.band("Bass", f.pan("Bass"));
+  const auto before = f.points(b.param);
+  REQUIRE(before.size() >= 3);
+  const std::span<const doc::Breakpoint> sb(before);
+  f.d.tree().setFocus(f.arr);
+  REQUIRE_FALSE(f.ctx.drawMode());
+  f.d.press("B");
+  REQUIRE(f.ctx.drawMode());
+  // Crosshair over the lane, also over a breakpoint (no hit zones in draw mode).
+  const Vec2 onPoint = *f.au().pointPos(b, before[1].id);
+  f.d.move(onPoint);
+  CHECK(f.d.tree().cursor() == Cursor::Crosshair);
+  // One sine cycle over bars 2 … 4, drawn with 160 moves (a smooth gesture).
+  const float mid = 0.5f * (b.top + b.bottom), amp = 0.4f * (b.bottom - b.top);
+  auto y = [&](double u) { return mid - amp * static_cast<float>(std::sin(2.0 * std::numbers::pi * u)); };
+  const size_t h0 = f.history();
+  drawStroke(f, 2.0, 4.0, 160, y);
+  REQUIRE(f.history() == h0 + 1);
+  CHECK(f.lastChanges().automationOnly());
+  const auto after = f.points(b.param);
+  const std::span<const doc::Breakpoint> sa(after);
+  // Outside the stroke: the envelope as it was (exact).
+  for (double bars : {0.0, 0.5, 1.0, 1.9, 4.1, 5.0, 6.0, 7.5})
+    CHECK(pq::evalAutomation(sa, bars * kBar) == doctest::Approx(pq::evalAutomation(sb, bars * kBar)).epsilon(1e-6));
+  // Inside: the drawn sine (pan −1 … 1 over the lane's height: ±0.8 at the peaks), within a pixel row and the thinning.
+  const double pxValue = 2.0 / static_cast<double>(b.bottom - b.top);
+  for (double u : {0.1, 0.25, 0.4, 0.6, 0.75, 0.9}) {
+    const double want = 0.8 * std::sin(2.0 * std::numbers::pi * u);
+    CAPTURE(u);
+    CHECK(std::abs(pq::evalAutomation(sa, (2.0 + 2.0 * u) * kBar) - want) <= 2.0 * pxValue + 0.02);
+  }
+  // Thinned: far fewer points than moves in the range.
+  size_t inside = 0;
+  for (const doc::Breakpoint& p : after) inside += p.tick >= 2 * kBar && p.tick <= 4 * kBar ? 1 : 0;
+  CHECK(inside >= 6);
+  CHECK(inside <= 40);
+  // Undo: the old envelope.
+  REQUIRE(f.ctx.store().undo());
+  CHECK(f.points(b.param) == before);
+  // A press on a breakpoint draws (it does not grab the point): a short flat stroke through it.
+  const size_t h1 = f.history();
+  drawStroke(f, static_cast<double>(before[1].tick) / kBar, static_cast<double>(before[1].tick) / kBar + 0.5, 20,
+             [&](double) { return b.top + 2.0f; });
+  REQUIRE(f.history() == h1 + 1);
+  const auto flat = f.points(b.param);
+  CHECK(pq::evalAutomation(std::span<const doc::Breakpoint>(flat), static_cast<double>(before[1].tick) + kBar / 4) ==
+        doctest::Approx(1.0 - 4.0 / static_cast<double>(b.bottom - b.top)).epsilon(1e-3));  // 2 px under the top
+  f.d.press("B");
+  CHECK_FALSE(f.ctx.drawMode());
+}
+
+TEST_CASE("automation (BR.AE, real dispatch): moving back trims the stroke; Shift draws one flat step per grid cell; a click writes a cell") {
+  Fixture f;
+  f.au().showLanes(f.track("Bass").id, true);
+  const AutomationBand b = f.band("Bass", f.pan("Bass"));
+  const auto before = f.points(b.param);
+  const std::span<const doc::Breakpoint> sb(before);
+  f.ctx.setDrawMode(true);
+  const float top = b.top + 2.0f;  // 2 px under +1
+  const double topValue = 1.0 - 4.0 / static_cast<double>(b.bottom - b.top);
+  // Right to bar 4, then back to bar 3: the stroke ends at bar 3; after it the old envelope.
+  f.d.move({f.x(2.0), top});
+  f.d.down({f.x(2.0), top});
+  for (int i = 1; i <= 40; ++i) f.d.move({f.x(2.0 + 2.0 * i / 40.0), top});
+  for (int i = 1; i <= 20; ++i) f.d.move({f.x(4.0 - 1.0 * i / 20.0), top});
+  f.d.up({f.x(3.0), top});
+  f.d.step();
+  auto pts = f.points(b.param);
+  std::span<const doc::Breakpoint> sp(pts);
+  CHECK(pq::evalAutomation(sp, 2.5 * kBar) == doctest::Approx(topValue).epsilon(1e-3));
+  for (double bars : {3.1, 3.5, 3.9, 5.0})
+    CHECK(pq::evalAutomation(sp, bars * kBar) == doctest::Approx(pq::evalAutomation(sb, bars * kBar)).epsilon(1e-6));
+  // Shift: quarter cells (the fixture's grid) over bar 5, the value rising cell by cell: flat inside each cell.
+  REQUIRE(f.ctx.store().undo());
+  const float bot = b.bottom - 2.0f;
+  drawStroke(f, 5.0, 5.9, 36, [&](double u) { return bot + static_cast<float>(u) * (top - bot); }, mod::kShift);
+  pts = f.points(b.param);
+  sp = std::span<const doc::Breakpoint>(pts);
+  const Ticks q = kBar / 4;
+  for (int c = 0; c < 4; ++c) {
+    const Ticks c0 = 5 * kBar + c * q;
+    const double a = pq::evalAutomation(sp, static_cast<double>(c0 + q / 8)), z = pq::evalAutomation(sp, static_cast<double>(c0 + 7 * q / 8));
+    CHECK(a == doctest::Approx(z).epsilon(1e-6));
+    if (c > 0) CHECK(a > pq::evalAutomation(sp, static_cast<double>(c0 - q / 8)));
+  }
+  for (const doc::Breakpoint& p : pts)
+    if (p.tick > 5 * kBar && p.tick < 6 * kBar) CHECK(p.tick % q == 0);
+  // A click: one grid cell at its value.
+  const size_t h = f.history();
+  f.d.click({f.x(6.3), top});
+  f.d.step();
+  REQUIRE(f.history() == h + 1);
+  pts = f.points(b.param);
+  sp = std::span<const doc::Breakpoint>(pts);
+  CHECK(pq::evalAutomation(sp, 6.3 * kBar) == doctest::Approx(topValue).epsilon(1e-3));
+  CHECK(pq::evalAutomation(sp, 6.6 * kBar) == doctest::Approx(pq::evalAutomation(sb, 6.6 * kBar)).epsilon(1e-6));
 }

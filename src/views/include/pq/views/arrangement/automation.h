@@ -29,6 +29,9 @@
 //                               their unselected neighbours); the value is read out next to the point while dragging
 //   double-click a breakpoint   deletes it; Delete deletes the selected breakpoints
 //   drag elsewhere in a lane    a time selection in that lane; it selects the breakpoints inside it
+//   draw mode (B), drag         BR.AE: a freehand stroke replacing the envelope over the swept range, thinned to 0.5 %
+//                               of the lane's height (moving back in time trims it); Shift: one flat step per grid
+//                               cell; a click writes one cell. No breakpoint hit zones in draw mode (crosshair).
 //   Alt+drag on a segment       bends it (the curve law of pq/core/automation_curve.h, Q39: up bulges it upwards)
 //   right-click                 the envelope menu: Insert Shape ▸ (Ramp Up / Ramp Down / Sine / Triangle / Square /
 //                               Saw over the time selection), Delete Breakpoints, Re-enable Automation, the lane's
@@ -416,7 +419,7 @@ private:
     std::optional<doc::ParamRef> chosen;
     std::vector<std::pair<doc::ParamRef, float>> heights;  // logical px, lanes without a document lane
   };
-  enum class DragKind : uint8_t { None, Points, Curve, Range };
+  enum class DragKind : uint8_t { None, Points, Curve, Range, Draw };
   struct Drag {
     DragKind kind = DragKind::None;
     arrangement::EditSurface* surface = nullptr;  // TX.lane-edit: the surface the gesture began on
@@ -434,6 +437,10 @@ private:
     double curveSign = 1.0;
     doc::BreakpointId segment{};           // Curve: the point starting the segment
     Ticks anchor = 0;                      // Range
+    // BR.AE Draw: the pointer's samples (tick, value = the lane's display position 0…1), ticks never decreasing (moving
+    // back trims them); steps: Shift, one flat step per grid cell.
+    std::vector<doc::Breakpoint> stroke;
+    bool steps = false;
     std::vector<doc::Breakpoint> preview;  // the lane's points as drawn now (sorted)
     bool previewValid = false;
     // The ticks damaged last frame (and the pads in device px beyond them); t0 > t1: whole bands. damaged: any.
@@ -460,6 +467,9 @@ private:
   void dragTo(const ui::PointerEvent& e);
   void release();
   void updatePreview();
+  // BR.AE: the drawn stroke as breakpoints in parameter units (thinned, or Shift's grid steps); empty: nothing to write.
+  std::vector<doc::Breakpoint> strokePoints() const;
+  void drawTo(ui::Vec2 pos, bool steps);
   void damageDrag();
   // The columns of ticks [t0, t1] plus padL / padR device px of every band showing `p` on every active surface (each on
   // its row's axis); t0 > t1: the whole bands.

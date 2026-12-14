@@ -186,4 +186,31 @@ EditResult insertShape(const Project& p, IdSource& ids, TrackId track, LaneId la
   return e;
 }
 
+EditResult drawAutomation(const Project& p, IdSource& ids, TrackId track, LaneId lane, std::span<const Breakpoint> stroke) {
+  Result<LaneFound> f = lookupLane(p, track, lane);
+  if (!f) return std::move(f).error();
+  if (stroke.size() < 2) return invalid("a stroke needs two points");
+  const Ticks start = stroke.front().tick, end = stroke.back().tick;
+  PQ_DOC_TRY(checkTick(start, "start"));
+  PQ_DOC_TRY(checkTick(end, "end"));
+  if (end <= start) return invalid("the stroke is empty");
+  for (size_t i = 0; i < stroke.size(); ++i) {
+    if (!std::isfinite(stroke[i].value)) return invalid("values must be finite");
+    if (i > 0 && stroke[i].tick < stroke[i - 1].tick) return invalid("the stroke goes back in time");
+  }
+  // As insertShape: the envelope before the stroke (cut at its start), the stroke, the envelope after it. simplify()
+  // may drop stroke points that change nothing (a flat run's inner points).
+  const uint32_t firstNew = ids.peek();
+  const Points& pts = f->lane->points;
+  Points r = envBefore(pts, start, ids, true);
+  for (const Breakpoint& b : stroke) r.push_back(Breakpoint{b.tick, clampValue(f->lane->param, b.value), 0.0f, ids.breakpoint()});
+  append(r, envFrom(pts, end, ids));
+  simplify(r, firstNew, ids);
+  Edit e = makeEdit("Draw Automation");
+  for (const Breakpoint& b : r)
+    if (b.tick >= start && b.tick <= end && !findPoint(*f->lane, b.id)) e.points.push_back(b.id);
+  emitLaneDiff(batchOf(e), track, *f->lane, std::move(r));
+  return e;
+}
+
 }  // namespace pq::doc::ops
