@@ -17,6 +17,8 @@ namespace pq::views::panel::test {
 const doc::DrumPattern* drumPatternOf(Element& e, const PanelTarget& t);
 int32_t drumPatternLit(const Element& e);
 uint64_t drumPatternComputes(const Element& e);
+// DQ.1b: how often it resolved its device in the document (once per target revision, not per frame or paint).
+uint64_t drumPatternResolves(const Element& e);
 std::optional<ui::Vec2> drumPatternBarChip(const Element& e);
 // DS.2: the pages — the page shown (Density 0, Level, Nudge, Chance, Bars, Follow 5), the selected row (−1: none), and
 // element-local points: a page's tab, row `row`'s fader at value fraction `f` (0 bottom … 1 top), its cell of phrase

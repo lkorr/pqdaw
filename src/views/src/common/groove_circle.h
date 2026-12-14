@@ -17,7 +17,8 @@
 //
 // Playhead: a hand from the centre sweeping CLOCKWISE (one turn per cycle of its ring), the downbeat at 12 o'clock; each
 // onset's dot glows as the hand passes it and fades (the TU.2 glow look). It reads the transport (`playhead`) at the
-// display rate — frames only while the transport plays (and once more after it stops) — and damages only itself.
+// display rate — frames only while the transport plays (and once more after it stops) — and damages only itself; stopped,
+// a slow poll repaints only when the stopped position moved.
 //
 // Modes (GL.2: doc::GrooveMos::rotation = the mode, brightest first in generator order): ◀ / ▶ step to the brighter /
 // darker mode (wrapping), and a drag on the edited ring turns through them — one mode per 1 / (mode count) of a turn,
@@ -125,6 +126,7 @@ private:
   std::optional<Ticks> tick_;      // the last frame's (playing)
   bool playing_ = false;
   bool animating_ = false;
+  std::optional<Ticks> shownStop_;  // DQ.1b: the stopped position the dim hands were last drawn at
   std::vector<float> glowBar_, glowBeat_;
 
   // a ring drag
