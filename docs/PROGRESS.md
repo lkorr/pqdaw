@@ -2707,3 +2707,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_note_stage 92/92 (lattice fixtures neutral), pq_tests_views 1484/1484 (real dispatch), -Affected -Slow 75/75, ship pq_bench_dsp links.
 - Perf / CPU-efficiency check: runtime params read per bar, not per block (net saving); bar 10.9 / 41.2 µs neutral, 10.5 / 39.5 µs all pages (ship, RESULTS).
 - Notes/blockers: panel height stays 176 to fit the Device view default (user asked taller). Goldens drumseq-panel-* re-recorded, 2 new. Not heard.
+
+## 2026-12-14 · DQ.1a · task/DQ.1a-drum-engine-cpu (merged 8e51fc46)
+- Did: voice cones: a voice group skips each rack member it doesn't play once that member is quiet (condition 0 in the checked lanes, envelope flushed, playhead stopped, ramps at rest); general (src/graph/src/voice_cones.cpp, ImageHost::decideCones, interpreter + JIT skip regions); LinkConfig::voiceCones for A/B. Sampler Pitch Envelope gated by the note/trigger instead of gateOut (removed a per-sample feedback loop).
+- Verified: -Affected -Slow 78/78; cones tests (graph, parallel chaos oracle within 1e-6 under RtScope, 16-pad render cones on vs off); ship pq_bench_dsp links.
+- Perf / CPU-efficiency check (ship ns/block @64): 16-pad pattern 27123 → 8531, sequencer 26615 → 9250, 6 pads 10597 → 5463, idle 3500 → 2412, pitch env on 9354 → 3034; ticket project headless 0.96 % → 0.38 % of a core.
+- Notes/blockers: control-rate pitch conversion + Amount-0 skip not done, now 0.04–0.09 % of a core (Q?-DQ.1a-b); pitch env gate change (Q?-DQ.1a-a). No live check.
