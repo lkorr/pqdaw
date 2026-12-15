@@ -1265,3 +1265,8 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [x] **GL.3 Audio follows the groove: division points are clip-warp anchors** (plan BR13 §GL.3, BR14 §GL.3; w2, after GL.6) *(merged; not heard)*
 - [x] **GL.7 Automate groove hardness / swing / mode (per-cycle tables, owner = groove)** (plan BR14 §GL.7; w2) *(merged; not checked live)*
 - [-] **AU.BR14 Audit of the whole run: bugs, UI/UX intuitiveness, CPU / compiler optimisation** (after both lanes; user 2026-12-14) *(skipped: user 2026-12-14)*
+
+## DF · Drum Sequencer: live regeneration, panel below, warped grid, fills rebuilt (user 2026-12-14; plan docs/plans/DF.md)
+- [ ] **DF.1 Live regeneration: any change rebuilds the current bar from the playhead (same seed); ticket 12-14_23-48-34 sub-beats 2→7** (plan DF §DF.1; w1)
+- [ ] **DF.2 👁 Per-element sliders open below the grid; step grid drawn through the composed groove** (plan DF §DF.2; w2)
+- [ ] **DF.3 Fills rebuilt: rhythm cells + orchestration paths + sticking + dynamics + feet; calibrated from exported AD2 fill statistics** (plan DF §DF.3; w1, after DF.1)
