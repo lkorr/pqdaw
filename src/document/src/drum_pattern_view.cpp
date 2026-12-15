@@ -32,7 +32,8 @@ constexpr DrumRowSpec kDrumRows[] = {
 
 }  // namespace
 
-DrumPattern drumPattern(const Project& p, DeviceId device, Ticks at, int32_t barInPhrase, float gateVelocity, double bpm) {
+DrumPattern drumPattern(const Project& p, DeviceId device, Ticks at, int32_t barInPhrase, float gateVelocity, double bpm,
+                        const RegionWarps* warps) {
   DrumPattern out;
   const DeviceLoc loc = findDevice(p, device);
   if (loc.device == nullptr || loc.track == nullptr) return out;
@@ -53,7 +54,13 @@ DrumPattern drumPattern(const Project& p, DeviceId device, Ticks at, int32_t bar
   out.kit = !kit.empty();
   engine::DrumCycleShape shape;
   engine::drumCycleAt(*image, p.timeline ? &p.timeline->sigMap : nullptr, at, shape);
-  const RegionWarps regions(p);
+  // DF.2: the caller's compile (cached per groove version), else the track's groove alone compiled here
+  RegionWarps own;
+  if (warps == nullptr) {
+    const RegionWarps::Key key = RegionWarps::keyOfTrack(p, loc.track->id);
+    if (!key.users.empty()) own = RegionWarps(key);
+  }
+  const RegionWarps& regions = warps != nullptr ? *warps : own;
   // GL.1: per Follow (Both, Bar, Beat) the steps' played ticks; the figure is Both's, each hit sits on its drum's
   using Steps = std::array<double, engine::kDrumMaxSteps + 1>;
   std::array<Steps, kWarpFollowCount> stepsOf{};
@@ -81,6 +88,21 @@ DrumPattern drumPattern(const Project& p, DeviceId device, Ticks at, int32_t bar
   out.sub = frame.sub > 1 ? frame.sub : 1;
   for (int32_t k = 0; k < frame.groups.count; ++k) out.groups.push_back(frame.groups.size[static_cast<size_t>(k)]);
   for (int32_t k = 0; k < frame.subGroups.count; ++k) out.subGroups.push_back(frame.subGroups.size[static_cast<size_t>(k)]);
+  // DF.2: the beats where they play — the grid's own steps, else the written beat through the same warp as the steps
+  {
+    const int32_t beats = std::max(out.beats, 1);
+    const bool grid = static_cast<int32_t>(out.steps.size()) == beats * out.sub;
+    const TimeWarp both = regions.noteWarp(loc.track->id, WarpFollow::Both);
+    out.beatAt.resize(static_cast<size_t>(beats) + 1);
+    for (int32_t b = 0; b < beats; ++b) {
+      float x = static_cast<float>(b) / static_cast<float>(beats);
+      if (grid) x = out.steps[static_cast<size_t>(b * out.sub)];
+      else if (!shape.straight)
+        x = static_cast<float>((engine::drumStepTick(shape, both, shape.start + shape.length * b / beats) - t0) / (t1 - t0));
+      out.beatAt[static_cast<size_t>(b)] = std::clamp(x, 0.0f, 1.0f);
+    }
+    out.beatAt.back() = 1.0f;
+  }
   if (!shape.straight) {
     std::string meter = std::to_string(shape.beats);
     if (out.sub > 1) meter += " \xC3\x97 " + std::to_string(out.sub);  // ×

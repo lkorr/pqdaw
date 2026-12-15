@@ -39,6 +39,8 @@ public:
   void clear();
   const TimeWarp& warp() const noexcept { return warp_; }
   bool identity() const noexcept { return warp_.identity(); }
+  // DF.2: the compile itself (every follow of the track: the Drum Sequencer's pattern view reads Both, Bar and Beat).
+  const doc::RegionWarps& compiled() const noexcept { return compiled_; }
 
 private:
   doc::RegionWarps::Key key_;

@@ -4144,3 +4144,16 @@ Per display (how it was drawn → what was wrong → what changed):
 - **To try**: Drum Machine, hold a note, open the values, pick Tom, Fill +1200; pick Snare, Var 100; Kick Bend −1200
   over 80 ms.
 - **Not checked**: live.
+
+## DF.2 · Drum Sequencer: values below the grid, grid follows the groove (2026-12-15)
+- **Where**: the Drum Sequencer's chevron (the strip right of the grid) now opens the drum values BELOW the grid, as
+  wide as the grid. Closed, the device is the same size as before. Open, it is about 160 px taller and the Device view
+  grows down to fit (up to half the window, then it scrolls). The chevron points down while closed and up while open.
+- **Grid**: the steps and beat lines already went through the groove. The bug was that the grid did not redraw when
+  only the groove changed: a hardness, swing or division edit on the circle or strip, or a GL.7 groove lane on any
+  track, showed the old grid until something else changed. It now redraws, using the warp the engine plays: both
+  layers composed, with automated values at the shown bar. Bars whose beat count is capped (more than 16) now also
+  draw their beat lines warped. Straight or Off grooves draw exactly as before.
+- **To try**: Drum Machine on a track with a 3L 5s groove. Change the hardness in the circle: the dots and lines
+  move with it. Open the values: the sliders appear under the grid.
+- **Not checked**: live.

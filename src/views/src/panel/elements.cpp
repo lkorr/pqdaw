@@ -1901,11 +1901,8 @@ public:
 // AR.4: look "band" — NO header at all (nothing drawn, no press): a layout band alone. With a visibility condition its
 // section is taken out of a fit panel while the condition fails (the arpeggiator's step lanes: a lane switched off
 // is only its name strip; the lane's element spans the band and shrinks by it).
-// DS.3: look "side" — a SIDE chevron alone, centred in a strip (right: folded, "more to the right"; left: open): its
-// section's elements (owned by name: the "section" field) lie right of it, and a fit panel narrows by them while it is
-// folded (foldLayout's shown width). The strip reaches the panel's bottom, so its own band is empty and nothing below
-// it folds (the Drum Sequencer's drum values).
-constexpr std::array<std::string_view, 4> kFoldLooks = {"header", "chevron", "band", "side"};
+// (DS.3's look "side" went with DF.2: the Drum Sequencer's drum values open below the grid out of a "chevron".)
+constexpr std::array<std::string_view, 3> kFoldLooks = {"header", "chevron", "band"};
 class Fold final : public Element {
 public:
   using Element::Element;
@@ -1921,8 +1918,7 @@ public:
   bool interactive() const noexcept override { return !band(); }
   bool hit(Vec2 l) const noexcept override { return !band() && Element::hit(l); }
   bool chevron() const { return txt("look", "header") == "chevron"; }
-  bool side() const { return txt("look", "header") == "side"; }
-  uint32_t staticLayerCount() const noexcept override { return chevron() || band() || side() ? 0 : 1; }
+  uint32_t staticLayerCount() const noexcept override { return chevron() || band() ? 0 : 1; }
   Rgba staticLayerColour(const ui::Theme& th, uint32_t) const noexcept override { return ui::mulAlpha(th.face.frame, 0.8f); }
   void paintStatic(ui::FacePainter& p, uint32_t) const override {
     p.line({1.0f, desc_.h - 0.5f}, {desc_.w - 1.0f, desc_.h - 0.5f}, 1.0f, ui::rgba(255, 255, 255));
@@ -1937,15 +1933,6 @@ public:
       const Rgba ink = colour(th, "colour", "ink", th.face.ink);
       if (env.hovered) p.roundedRect({0.5f, 0.5f, desc_.w - 0.5f, desc_.h - 0.5f}, 3.0f, ui::mulAlpha(th.face.hover, 0.45f));
       const Vec2 pts[3] = {{cx - s, cy - dy}, {cx, cy + dy}, {cx + s, cy - dy}};
-      p.polyline(pts, 1.3f, ui::mulAlpha(ink, env.hovered ? 1.0f : 0.8f));
-      return;
-    }
-    if (side()) {  // DS.3: pointing right while folded (there is more to the right), left while open
-      const float cx = desc_.w * 0.5f, cy = desc_.h * 0.5f;
-      const float s = std::min(desc_.w * 0.3f, 4.0f), dx = (o ? -1.0f : 1.0f) * s * 0.5f;
-      const Rgba ink = colour(th, "colour", "ink", th.face.ink);
-      p.roundedRect({0.5f, 0.5f, desc_.w - 0.5f, desc_.h - 0.5f}, 3.0f, ui::mulAlpha(env.hovered ? th.face.hover : ink, env.hovered ? 0.45f : 0.08f));
-      const Vec2 pts[3] = {{cx - dx, cy - s}, {cx + dx, cy}, {cx - dx, cy + s}};
       p.polyline(pts, 1.3f, ui::mulAlpha(ink, env.hovered ? 1.0f : 0.8f));
       return;
     }
@@ -1965,11 +1952,6 @@ public:
   }
   std::optional<double> selection(const PanelTarget& t) const override { return open(t) ? 1.0 : 0.0; }
   void describe(const PanelTarget& t, std::string& title, std::string& body) const override {
-    if (side()) {
-      title = std::string(txt("title", "Section"));
-      body = open(t) ? "Click to fold it away (the device gets narrower)." : "Click to show it beside.";
-      return;
-    }
     if (chevron()) {
       title = open(t) ? "Collapse" : "Expand";
       body = open(t) ? "Click to fold the settings away." : "Click to show the settings.";

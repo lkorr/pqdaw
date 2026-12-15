@@ -6,8 +6,9 @@
 // (one undo step, a param write: not structural), a Feel picked from its menu, the bar chip stepping through the phrase
 // (view state: no undo step). The pattern is recomputed only when its inputs change. Every control carries its help line.
 // The preset: "Drum Machine" placed on a MIDI track is a Drum Sequencer before a Drum Sampler whose pads have roles.
-// DS.3: the selected drum's values (drummix) behind a side chevron, closed by default (the device narrower); real
-// dispatch opens it, picks a drum by its name and drags its sliders / clicks its cells.
+// DS.3: the selected drum's values (drummix) behind a chevron, closed by default; real dispatch opens it, picks a drum
+// by its name and drags its sliders / clicks its cells. DF.2: they open BELOW the grid (closed: the top row alone, the
+// size it had; open: taller, as wide), and the grid follows the track's groove as it is edited (GL.7 lanes too).
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -144,10 +145,10 @@ int32_t findElement(const panel::GroupPanelFace& f, std::string_view kind, std::
   return -1;
 }
 
-// DS.3: the id of the panel's side fold (the drum values' chevron), 0: none.
+// DS.3: the id of the panel's fold (the drum values' chevron), 0: none.
 uint32_t valuesFold(const doc::Panel& p) {
   for (const doc::PanelElement& e : p.elements)
-    if (e.kind == doc::kFoldKind && e.text("look", "") == "side") return e.id;
+    if (e.kind == doc::kFoldKind && e.text("look", "") == "chevron") return e.id;
   return 0;
 }
 
@@ -182,9 +183,9 @@ struct Standalone {
     doc::PanelWindowView& pv = ctx.store().view().panelWindows[pr.seq.value];
     REQUIRE(valuesFold(*p) != 0);
     if (values) pv.setFoldOpen(valuesFold(*p), true);
-    const float w = panel::viewFoldLayout(*p, &pv).width;
+    const doc::FoldLayout fl = panel::viewFoldLayout(*p, &pv);
     if (status) ctx.setNoteStatusSource([s = status](doc::DeviceId) { return std::shared_ptr<const NoteStageStatus>(s); });
-    d = std::make_unique<TestDriver>(static_cast<uint32_t>(w * scale), static_cast<uint32_t>(std::ceil(p->height * scale)), scale);
+    d = std::make_unique<TestDriver>(static_cast<uint32_t>(fl.width * scale), static_cast<uint32_t>(std::ceil(fl.height * scale)), scale);
     auto face = std::make_unique<panel::GroupPanelFace>([p]() -> doc::PanelPtr { return p; },
                                                         panel::makeDocPanelTarget(ctx, pr.seq, [this]() -> Widget* { return host; }));
     host = &d->setRoot<panel::PanelHost>("panel", std::move(face));
@@ -629,10 +630,12 @@ TEST_CASE("drum seq panel (DR.6): the whole panel shows at the Device view's def
   CHECK(u.host().transform().scale == doctest::Approx(u.d.tree().scale()).epsilon(1e-3));  // at 1:1
   // the frame's own height (title + panel) fits the viewport: no vertical scroll is needed for it
   CHECK(frame->logicalHeight() * u.d.tree().scale() <= static_cast<float>(vp.h));
-  // every element of the panel — the pattern view, the setup rows — lies inside the visible chain
+  // every shown element of the panel — the pattern view, the setup rows — lies inside the visible chain (DF.2: the
+  // drum values, folded by default, open below and grow the view)
   panel::GroupPanelFace& face = u.face();
   REQUIRE(face.elementCount() >= 14);
   for (size_t i = 0; i < face.elementCount(); ++i) {
+    if (face.folds().hidden.at(i) != 0) continue;
     const Rect r = face.element(i).rect();
     const Vec2 top = u.host().transform().map({r.x0, r.y0}), bottom = u.host().transform().map({r.x1, r.y1});
     CAPTURE(face.element(i).desc().kind);
@@ -642,7 +645,7 @@ TEST_CASE("drum seq panel (DR.6): the whole panel shows at the Device view's def
   // the document's panel: 32 units of frame (title, padding) + the panel fit the 210 the default height leaves; every
   // control is still there
   const doc::Panel p = doc::noteDevicePanel(*doc::findDevice(*u.ctx.doc(), u.pr.seq).device);
-  CHECK(p.height <= 178.0f);
+  CHECK(panel::viewFoldLayout(p, nullptr).height <= 178.0f);  // (DF.2: closed, as it opens)
   for (const char* name : {"feel", "density", "ghosts", "open", "subdivide", "fill", "flam", "humanise", "phrase", "grouping", "laneL",
                            "laneS", "linear", "seed"}) {
     bool found = false;
@@ -707,8 +710,8 @@ TEST_CASE("drum seq panel (DR.6): a bar of more than 16 beats says so; 6/8 group
   CHECK(help("density").find("knob") != std::string::npos);
 }
 
-TEST_CASE("drum seq panel (DS.3, real dispatch): the drum values: closed by default (narrower), the chevron opens "
-          "them, a name picks the drum, its sliders and cells edit it") {
+TEST_CASE("drum seq panel (DS.3 / DF.2, real dispatch): the drum values: closed by default (the top row alone), the "
+          "chevron opens them below the grid, a name picks the drum, its sliders and cells edit it") {
   Ui u;
   const int32_t pv = u.index("drumpattern"), mix = u.index("drummix");
   int32_t chevron = -1;
@@ -726,26 +729,39 @@ TEST_CASE("drum seq panel (DS.3, real dispatch): the drum values: closed by defa
   };
   DeviceChainView* chain = findDeviceChain(*u.shell);
   REQUIRE(chain != nullptr);
-  auto frameW = [&] {
+  auto frameSize = [&] {
     u.d.tree().layoutNow();
     panel::BlockFrame* f = chain->panelOf(u.pr.seq);
     REQUIRE(f != nullptr);
-    return f->logicalWidth();
+    return Vec2{f->logicalWidth(), f->logicalHeight()};
   };
   const doc::Panel doc = doc::noteDevicePanel(*doc::findDevice(*u.ctx.doc(), u.pr.seq).device);
-  // Closed by default: the values hidden, the device the values' width narrower; the line says the Kick's values.
+  // Closed by default: the values hidden, the device the top row alone (176 tall, as it was closed before DF.2); the
+  // line says the Kick's values.
   CHECK(u.face().folds().hidden.at(static_cast<size_t>(mix)) == 1);
-  const float closed = u.face().worldSize().x, closedFrame = frameW();
-  CHECK(closed <= doc.width - 280.0f);
+  const Vec2 closed = u.face().worldSize(), closedFrame = frameSize();
+  CHECK(closed.x == doctest::Approx(doc.width));
+  CHECK(closed.y == doctest::Approx(176.0f));
+  CHECK(closed.y <= doc.height - 150.0f);
   CHECK(panel::test::drumSelectedRole(u.face().target()) == 0);  // Kick
   CHECK(panel::test::drumPatternSelectionLine(e, u.face().target()).find("Kick") == 0);
-  // The chevron opens them (view state: no undo step); the device widens by them.
+  // The chevron opens them (view state: no undo step): below the grid, as wide as the grid and the chevron's strip;
+  // the device grows downward by them (as wide as before).
   size_t h = u.history();
   u.d.click(u.at(chevron, 0.5f, 0.5f));
   u.d.step();
   CHECK(u.face().folds().hidden.at(static_cast<size_t>(mix)) == 0);
-  CHECK(u.face().worldSize().x == doctest::Approx(doc.width));
-  CHECK(frameW() >= closedFrame + 280.0f);
+  CHECK(u.face().worldSize().x == doctest::Approx(closed.x));
+  CHECK(u.face().worldSize().y == doctest::Approx(doc.height));
+  {
+    const Rect g = e.rect(), v = m.rect(), c = u.face().element(static_cast<size_t>(chevron)).rect();
+    CHECK(v.y0 >= g.y1);
+    CHECK(v.y0 >= c.y1);
+    CHECK(v.x0 == doctest::Approx(g.x0));
+    CHECK(v.x1 == doctest::Approx(c.x1));
+  }
+  CHECK(frameSize().x == doctest::Approx(closedFrame.x));
+  CHECK(frameSize().y >= closedFrame.y + 150.0f);
   CHECK(u.history() == h);
   // A click on the Snare's name picks it; its Density slider dragged to the top: mixSnare 2, one undo step.
   const size_t snare = rowOf("Snare");
@@ -801,13 +817,58 @@ TEST_CASE("drum seq panel (DS.3, real dispatch): the drum values: closed by defa
   CHECK(valueOf(u.ctx, u.pr.seq, "barsCrash") == doctest::Approx(65535.0));
   REQUIRE(u.ctx.undo());
   CHECK(valueOf(u.ctx, u.pr.seq, "followKick") == doctest::Approx(1.0));
-  // The chevron again: closed, as narrow as before.
+  // The chevron again: closed, as short as before.
   u.d.step();
   u.d.click(u.at(chevron, 0.5f, 0.5f));
   u.d.step();
   CHECK(u.face().folds().hidden.at(static_cast<size_t>(mix)) == 1);
-  CHECK(u.face().worldSize().x == doctest::Approx(closed));
-  CHECK(frameW() == doctest::Approx(closedFrame));
+  CHECK(u.face().worldSize().y == doctest::Approx(closed.y));
+  CHECK(frameSize().y == doctest::Approx(closedFrame.y));
+}
+
+TEST_CASE("drum seq panel (DF.2): the grid follows the track's composed groove as it is edited (its layers' hardness, "
+          "a GL.7 hardness lane on another track) and draws its beats where they play") {
+  Ui u;
+  panel::Element& e = u.face().element(static_cast<size_t>(u.index("drumpattern")));
+  auto fresh = [&] { return doc::drumPattern(*u.ctx.doc(), u.pr.seq, 0, 0, 100.0f / 127.0f, 120.0); };
+  auto same = [](const std::vector<float>& a, const std::vector<float>& b) {
+    if (a.size() != b.size()) return false;
+    for (size_t k = 0; k < a.size(); ++k)
+      if (std::abs(a[k] - b[k]) > 1e-6f) return false;
+    return true;
+  };
+  // Straight: the beats at b / beats exactly (the drawing as before).
+  REQUIRE(u.bar().beatAt.size() == 5);
+  for (size_t b = 0; b < 4; ++b) CHECK(u.bar().beatAt[b] == static_cast<float>(b) / 4.0f);
+  CHECK(u.bar().beatAt[4] == 1.0f);
+  // A 3L 5s bar layer (its groove made and assigned to the track).
+  groove(u.ctx, u.pr.track, 1.0f / 3.0f);
+  u.d.step();
+  const std::vector<float> first = u.bar().steps;
+  CHECK(same(first, fresh().steps));
+  CHECK(same(u.bar().beatAt, fresh().beatAt));
+  REQUIRE(u.bar().steps.size() == 8);
+  for (size_t b = 0; b < 8; ++b) CHECK(u.bar().beatAt[b] == u.bar().steps[b]);  // the grid's beats are its steps
+  // Its hardness edited (only the groove changes, not the track): the grid follows.
+  const uint64_t before = panel::test::drumPatternComputes(e);
+  groove(u.ctx, u.pr.track, 0.8f);
+  u.d.step();
+  CHECK_FALSE(same(u.bar().steps, first));
+  CHECK(panel::test::drumPatternComputes(e) > before);
+  CHECK(same(u.bar().steps, fresh().steps));
+  const std::vector<float> second = u.bar().steps;
+  // GL.7: a hardness lane on ANOTHER track (0.2 everywhere): the shown cycle plays 0.2, and the grid shows it.
+  auto other = doc::ops::createTrack(*u.ctx.doc(), u.ctx.store().ids(), doc::TrackKind::Midi, {}, "Other");
+  run(u.ctx.store(), other);
+  const doc::GrooveId g = groove_test::ownGroove(u.ctx.store(), u.pr.track);
+  auto lane = std::make_shared<doc::AutomationLane>();
+  lane->id = u.ctx.store().ids().lane();
+  lane->param = doc::ParamRef::groove(doc::ParamKind::GrooveHardness, g, doc::GrooveLayer::Bar);
+  lane->points.push_back({0, 0.2f, 0.0f, u.ctx.store().ids().breakpoint()});
+  REQUIRE(u.ctx.store().dispatch(doc::AddAutomationLane{other->tracks.at(0), lane}).ok());
+  u.d.step();
+  CHECK_FALSE(same(u.bar().steps, second));
+  CHECK(same(u.bar().steps, fresh().steps));
 }
 
 TEST_CASE("drum seq panel (DS.2): the pattern view shows the pages' Level and Nudge as the stage plays them") {
