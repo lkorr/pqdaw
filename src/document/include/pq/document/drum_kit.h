@@ -26,6 +26,11 @@
 //             every sounding voice of group g (3 ms, at the note's frame: engine VoiceConfig::choke — the closed hat
 //             cuts the open hat). ops::setDrumRole puts a pad that becomes Hat / OpenHat into group kHatChokeGroup and
 //             takes one that stops being either out of it; the number is the user's to change.
+//   PITCH FROM NOTES  DS.4: a pad's Sampler holds a group of role RackRole::NotePitch (modules.h SamplerOptions::padKey):
+//             switched on, the pad plays at the note's pitch relative to its key (a note at drumKeyHz(key) · 2^(c/1200)
+//             plays c cents up) — what the Drum Sequencer's pitch values need; off (the preset's default) the pad
+//             plays at its recorded pitch whatever the note, so a clip in another tuning does not detune the kit. A
+//             KIT's "Pitch from notes" is on while any of its pads' groups is (ops::setDrumPitchFromNotes switches all).
 //
 // Not RT code (UI / compile threads). O(blocks + wires) per call.
 
@@ -74,6 +79,8 @@ struct DrumPad {
   uint32_t sample = 0;      // the engine's SampleId value (0: empty pad)
   std::string name;         // the chain's name
   bool active = true;       // the chain plays (its activator and solo)
+  DeviceId notePitch;       // DS.4: its Sampler's Pitch from notes group (invalid: none)
+  bool notePitchOn = false; // … switched on
 };
 struct DrumKit {
   DeviceId rack;            // RackInfo::id
@@ -82,6 +89,7 @@ struct DrumKit {
   std::vector<DrumPad> pads;  // in chain order (Track::devices)
   const DrumPad* pad(DeviceId chain) const noexcept;
   bool tagged() const noexcept;  // a pad has a role
+  bool pitchFromNotes() const noexcept;  // DS.4: a pad's Pitch from notes group is on
 };
 // The kits of track `t`: every rack with at least one pad (chains without a Pad Key are left out), in findRacks order.
 std::vector<DrumKit> drumKits(const Project& p, const Track& t);
@@ -99,6 +107,8 @@ struct DrumRoleKeys {
   const std::vector<int32_t>& of(DrumRole r) const noexcept { return keys[static_cast<size_t>(r)]; }
 };
 DrumRoleKeys drumRoleKeys(const Project& p, TrackId track, DeviceId device);
+// DS.4: the kit drumRoleKeys picks for `device` (the one a Drum Sequencer plays), nullopt: none.
+std::optional<DrumKit> drumKitAfter(const Project& p, TrackId track, DeviceId device);
 
 // DR.3 (lower.h "Note devices"; pq/engine/drum_seq.h): what Drum Sequencer `device` on `track` plays from —
 //   the kit        drumRoleKeys(p, track, device) as the engine's roles: each role its first pad's key, Perc / Perc2 the
@@ -123,6 +133,12 @@ EditResult setDrumRole(const Project& p, DeviceId chain, DrumRole role);
 EditResult setDrumChoke(const Project& p, DeviceId chain, uint32_t group);
 // A pad's key (0 … 127): its Pad Key constant.
 EditResult setDrumPadKey(const Project& p, DeviceId chain, int32_t key);
+// DS.4: the kit's Pitch from notes ("Pitch from Notes"): every pad's group switched on / off. `group`: the Drum Sampler
+// (the group the kit's chains sit in) or one of its pads. Refused for a kit none of whose pads has the group.
+EditResult setDrumPitchFromNotes(const Project& p, DeviceId group, bool on);
+// DS.4: a pitch value of Drum Sequencer `seq` (param `param`, at knob position `position`) and — the same undo step —
+// Pitch from notes switched on in the kit it plays (drumKitAfter; nothing more when it is on, or there is none).
+EditResult setDrumSeqPitch(const Project& p, DeviceId seq, std::string param, double position);
 // What a sample dropped on a pad adds to ops::setSamplerSample (the same undo step): the chain takes the file's name
 // and — only when the pad has NO role yet — the role the name says (guessDrumRole; as setDrumRole). A pad that has a
 // role keeps it whatever the file is called. An empty edit when neither changes.

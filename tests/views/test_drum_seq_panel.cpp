@@ -449,6 +449,9 @@ TEST_CASE("render: drumseq-panel-values-density (DS.3: the selected drum's value
   setValue(s.ctx, s.pr.seq, "mixHat", 0.5);
   setValue(s.ctx, s.pr.seq, "mixOpenHat", 0.0);
   setValue(s.ctx, s.pr.seq, "nudgeSnare", -12.0);
+  setValue(s.ctx, s.pr.seq, "pitchSnare", 700.0);  // DS.4: the pitch columns
+  setValue(s.ctx, s.pr.seq, "pitchVarSnare", 150.0);
+  setValue(s.ctx, s.pr.seq, "bendSnare", -600.0);
   s.build(1.0f, true);
   s.select("Snare");
   checkImage("drumseq-panel-values-density", s.render());
@@ -504,7 +507,7 @@ TEST_CASE("drum seq panel (DR.4): the pattern recomputes only when its inputs ch
     CHECK_FALSE(title.empty());
   }
   // every param has its control: the knobs and menus, and (DS.2 / DS.3) the per-drum values of the selected drum
-  CHECK(controls + 6 * 11 == doc::findNoteDeviceType("drum_sequencer")->params.size());
+  CHECK(controls + 11 * 11 == doc::findNoteDeviceType("drum_sequencer")->params.size());  // DS.4: + five pitch rows
 }
 
 TEST_CASE("drum seq panel (DQ.1b): playing frames do no document lookups — the device resolves once per snapshot") {
@@ -825,4 +828,50 @@ TEST_CASE("drum seq panel (DS.2): the pattern view shows the pages' Level and Nu
       if (after.rows[i].name != "Snare") CHECK(a.x == doctest::Approx(b.x));
     }
   }
+}
+
+TEST_CASE("drum seq panel (DS.4, real dispatch): a pitch column switches the kit's Pitch from notes on in the same undo "
+          "step") {
+  Ui u;
+  const int32_t pv = u.index("drumpattern"), mix = u.index("drummix");
+  int32_t chevron = -1;
+  for (size_t i = 0; i < u.face().elementCount(); ++i)
+    if (u.face().element(i).desc().kind == doc::kFoldKind) chevron = static_cast<int32_t>(i);
+  REQUIRE(chevron >= 0);
+  u.d.click(u.at(chevron, 0.5f, 0.5f));
+  u.d.step();
+  panel::Element& e = u.face().element(static_cast<size_t>(pv));
+  panel::Element& m = u.face().element(static_cast<size_t>(mix));
+  size_t snare = 0;
+  for (size_t i = 0; i < u.bar().rows.size(); ++i)
+    if (u.bar().rows[i].name == "Snare") snare = i;
+  u.d.click(u.atLocal(pv, *panel::test::drumPatternRowName(e, snare)));
+  u.d.step();
+  auto pitchOn = [&] { return doc::drumKitOf(*u.ctx.doc(), u.pr.drums)->pitchFromNotes(); };
+  REQUIRE_FALSE(pitchOn());
+  // A click at the top of the Snare's Pitch slider: +2400 c and Pitch from notes on, one undo step.
+  size_t h = u.history();
+  const size_t pitch = static_cast<size_t>(panel::test::drumMixColumn("Pitch"));
+  u.d.click(u.atLocal(mix, *panel::test::drumMixSlider(m, pitch, 1.0f)));
+  u.d.step();
+  CHECK(valueOf(u.ctx, u.pr.seq, "pitchSnare") == doctest::Approx(2400.0));
+  CHECK(pitchOn());
+  CHECK(u.history() == ++h);
+  // Now on: a Bend drag is a plain value drag (one step, nothing else changes).
+  const size_t bend = static_cast<size_t>(panel::test::drumMixColumn("Bend"));
+  const Vec2 from = u.atLocal(mix, *panel::test::drumMixSlider(m, bend, 0.5f));
+  const Vec2 low = u.atLocal(mix, *panel::test::drumMixSlider(m, bend, 0.0f));
+  u.d.drag(from, {from.x, low.y + 6.0f}, 8);
+  u.d.step();
+  CHECK(valueOf(u.ctx, u.pr.seq, "bendSnare") == doctest::Approx(-2400.0));
+  CHECK(u.history() == ++h);
+  // Undo twice: the bend, then the pitch with the switch.
+  REQUIRE(u.ctx.undo());
+  REQUIRE(u.ctx.undo());
+  u.d.step();
+  CHECK(valueOf(u.ctx, u.pr.seq, "pitchSnare") == doctest::Approx(0.0));
+  CHECK_FALSE(pitchOn());
+  REQUIRE(u.ctx.redo());
+  u.d.step();
+  CHECK(pitchOn());
 }

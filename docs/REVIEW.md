@@ -4108,3 +4108,16 @@ Per display (how it was drawn → what was wrong → what changed):
   page tabs are gone.
 - **To try**: open the chevron, click Snare, drag Density up; close it again.
 - **Not checked**: live.
+
+## DS.4 · Drum Sequencer pitch: transpose, variation, fill ramps, bends (2026-12-14)
+- **Where**: the Drum Sequencer's drum values (open the chevron) have five more columns for the selected drum: Pitch
+  (± 2400 c), Var (each note moved up to ± this, the Seed decides), Fill (cents reached at the end of a fill), Bend
+  (cents each note glides by) and Time (the bend's ms). The Drum Sampler has a new "Pitch from notes" button under
+  Volume / Pan.
+- **Choices**: pads follow pitch only with Pitch from notes on (off by default, so a clip in another tuning does not
+  detune the kit). The first press on a pitch column while it is off sets the value and switches it on in one undo
+  step; it does not start a drag (the next press does). The bend is a straight (linear) glide. Flatten keeps the pad
+  keys, not the pitch.
+- **To try**: Drum Machine, hold a note, open the values, pick Tom, Fill +1200; pick Snare, Var 100; Kick Bend −1200
+  over 80 ms.
+- **Not checked**: live.

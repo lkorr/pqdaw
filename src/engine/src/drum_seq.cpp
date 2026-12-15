@@ -73,6 +73,28 @@ void setDrumSeqStageParam(DrumSeqParams& p, DrumSeqParamId id, float value) noex
     p.nudgeMs[static_cast<size_t>(r)] = std::isfinite(value) ? std::clamp(value, -kDrumNudgeMaxMs, kDrumNudgeMaxMs) : 0.0f;
     return;
   }
+  // DS.4: the pitch rows
+  const auto cents = [&](float lo, float hi) { return std::isfinite(value) ? std::clamp(value, lo, hi) : 0.0f; };
+  if (const int32_t r = drumRoleOf(id, DrumSeqParamId::PitchKick); r >= 0) {
+    p.pitchCents[static_cast<size_t>(r)] = cents(-kDrumPitchMaxCents, kDrumPitchMaxCents);
+    return;
+  }
+  if (const int32_t r = drumRoleOf(id, DrumSeqParamId::PitchVarKick); r >= 0) {
+    p.pitchVar[static_cast<size_t>(r)] = cents(0.0f, kDrumPitchVarMaxCents);
+    return;
+  }
+  if (const int32_t r = drumRoleOf(id, DrumSeqParamId::FillPitchKick); r >= 0) {
+    p.fillCents[static_cast<size_t>(r)] = cents(-kDrumPitchMaxCents, kDrumPitchMaxCents);
+    return;
+  }
+  if (const int32_t r = drumRoleOf(id, DrumSeqParamId::BendKick); r >= 0) {
+    p.bendCents[static_cast<size_t>(r)] = cents(-kDrumPitchMaxCents, kDrumPitchMaxCents);
+    return;
+  }
+  if (const int32_t r = drumRoleOf(id, DrumSeqParamId::BendMsKick); r >= 0) {
+    p.bendMs[static_cast<size_t>(r)] = std::isfinite(value) ? std::clamp(value, kDrumBendMinMs, kDrumBendMaxMs) : kDrumBendDefMs;
+    return;
+  }
   setDrumSeqParam(p.pattern, id, value);
 }
 
@@ -100,6 +122,20 @@ double drumStepTick(const DrumCycleShape& shape, const TimeWarp& warp, Ticks q) 
 
 float drumKeyHz(int32_t key) noexcept {  // RT-safe
   return static_cast<float>(440.0 * std::exp2((static_cast<double>(key) - 69.0) / 12.0));
+}
+
+float drumNoteCents(const DrumSeqParams& p, DrumRole role, int32_t index, float fillAt, int32_t barInPhrase,
+                    int32_t seed) noexcept {  // RT-safe
+  constexpr uint32_t kSaltPitch = 31;  // (drum_pattern.cpp's salts end below it)
+  const auto r = static_cast<size_t>(role);
+  if (r >= static_cast<size_t>(kDrumRoleCount)) return 0.0f;
+  float c = p.pitchCents[r];
+  if (p.pitchVar[r] > 0.0f) {  // uniform in ± the variation, the same for the same seed, bar and note
+    const double u = drumHash(seed, barInPhrase, static_cast<uint32_t>(r), index, kSaltPitch) / 4294967296.0;
+    c += static_cast<float>((2.0 * u - 1.0) * static_cast<double>(p.pitchVar[r]));
+  }
+  if (fillAt >= 0.0f && p.fillCents[r] != 0.0f) c += std::clamp(fillAt, 0.0f, 1.0f) * p.fillCents[r];
+  return c;
 }
 
 double drumPlayedTick(const TimeWarp& w, Ticks q) noexcept {  // RT-safe
@@ -223,6 +259,9 @@ struct DrumSeqStage::State {
     int16_t timeStep = 0;  // the step its time is counted from (its own; an ornament's: the step it sits in)
     int32_t bar = 0;       // its bar of the phrase, counted on from the gate's start (so: which cycle it is of)
     WarpFollow follow = WarpFollow::Both;  // GL.1: the groove layers its drum follows (which step times it reads)
+    float cents = 0.0f;      // DS.4: its pitch from the pad's key (drumNoteCents)
+    float bendCents = 0.0f;  // DS.4: the glide after its start (0: none) and its time
+    float bendMs = 0.0f;
   };
   struct Cycle {
     bool valid = false;
@@ -349,9 +388,16 @@ struct DrumSeqStage::State {
       --r.offCount;
     }
     const uint32_t id = stageNoteId(index, r.nextId++);
-    NoteEvent on = engine::noteOn(frame, id, drumKeyHz(e.key), e.velocity);
+    // DS.4: the pad's key at the note's pitch (all pitch values 0: drumKeyHz exactly), a bend a glide from there
+    float hz = drumKeyHz(e.key);
+    if (e.cents != 0.0f) hz = static_cast<float>(static_cast<double>(hz) * std::exp2(static_cast<double>(e.cents) / 1200.0));
+    NoteEvent on = engine::noteOn(frame, id, hz, e.velocity);
     on.key = e.key;
     if (!out->push(on)) return;
+    if (e.bendCents != 0.0f) {
+      const float to = static_cast<float>(static_cast<double>(hz) * std::exp2(static_cast<double>(e.bendCents) / 1200.0));
+      (void)out->push(notePitch(frame, id, to, static_cast<uint32_t>(std::max<int64_t>(ms(e.bendMs), 1)), RampShape::Linear));
+    }
     r.offs[(r.offHead + r.offCount++) % kOffs] = {b->time + frame + std::max<int64_t>(ms(kDrumSeqGateMs), 1), id, e.key};
     if (trace != nullptr) trace->push_back({id, r.numHeld > 0 ? r.held[r.numHeld - 1].noteId : 0u, e.key});  // offline only
     if (status != nullptr && e.step >= 0 && (e.step != r.litStep || e.bar != r.litBar)) {
@@ -478,8 +524,15 @@ struct DrumSeqStage::State {
       r.count -= r.head;
       r.head = 0;
     }
+    // DS.4: each drum's notes counted in bar order (the variation's draw), the fill's first note (its ramp's start)
+    std::array<int32_t, kDrumRoleCount> nth{};
+    double fillFrom = 2.0;
+    for (int32_t i = 0; i < bar.count; ++i)
+      if ((bar.events[static_cast<size_t>(i)].flags & kDrumEventFill) != 0) fillFrom = std::min(fillFrom, bar.events[static_cast<size_t>(i)].phase);
     for (int32_t i = 0; i < bar.count; ++i) {
       const DrumEvent& e = bar.events[static_cast<size_t>(i)];
+      const auto role = static_cast<size_t>(e.role);
+      const int32_t nthOfRole = role < nth.size() ? nth[role]++ : 0;
       const int16_t pad = kit.keyOf(e);
       if (pad < 0 || pad > 127) continue;  // the role has no pad
       const int32_t ps = std::clamp<int32_t>(e.step >= 0 ? e.step : e.parentStep, 0, n - 1);
@@ -495,6 +548,12 @@ struct DrumSeqStage::State {
       if (earlySounded && sounds < from) continue;
       x.at = std::max(sounds, from);
       x.velocity = std::clamp(e.velocity * p.level[static_cast<size_t>(e.role)], 0.0f, 1.0f);  // DS.2: its Level
+      const float fillAt = (e.flags & kDrumEventFill) != 0 && fillFrom < 1.0
+                               ? static_cast<float>((e.phase - fillFrom) / (1.0 - fillFrom))
+                               : -1.0f;
+      x.cents = drumNoteCents(p, e.role, nthOfRole, fillAt, phraseBar, p.pattern.seed);  // DS.4
+      x.bendCents = p.bendCents[role];
+      x.bendMs = p.bendMs[role];
       x.phase = static_cast<float>(fig.phase[static_cast<size_t>(ps)]);
       x.key = pad;
       x.step = e.step;

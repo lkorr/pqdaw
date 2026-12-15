@@ -1231,3 +1231,125 @@ TEST_CASE("drum seq (DS.2): Level scales a drum's velocities, Nudge moves its no
   e::setDrumSeqStageParam(nd, e::drumLevelParam(e::DrumRole::Snare), -1.0f);
   CHECK(nd.level[static_cast<size_t>(e::DrumRole::Snare)] == 0.0f);
 }
+
+// ---- DS.4: pitch ------------------------------------------------------------------------------------------------------
+
+namespace {
+struct PitchOn {
+  int64_t t;
+  int key;
+  float hz;
+  uint32_t id;
+};
+// The stage's note-ons (with their Hz) and its Pitch events (by note id: target Hz, ramp frames) over `bars` bars.
+struct PitchRun {
+  std::vector<PitchOn> ons;
+  std::map<uint32_t, std::pair<float, uint32_t>> glides;
+  uint64_t rtViolations = 0;
+};
+PitchRun pitchRun(const e::DrumSeqParams& p, int bars = 4) {
+  e::DrumSeqStage st(p, {}, imageOf());
+  Harness h;
+  const std::vector<Ev> out = h.run(st, {{0, gateOn(1)}, {bars * kBar, gateOff(1)}}, {}, bars * kBar + 4800, 256);
+  PitchRun r;
+  r.rtViolations = h.rtViolations;
+  for (const Ev& x : out) {
+    if (x.ev.kind == e::NoteEventKind::NoteOn) r.ons.push_back({x.t, x.ev.key, x.ev.hz, x.ev.noteId});
+    if (x.ev.kind == e::NoteEventKind::Pitch) r.glides[x.ev.noteId] = {x.ev.hz, x.ev.rampFrames};
+  }
+  return r;
+}
+double centsOf(const PitchOn& o) { return 1200.0 * std::log2(static_cast<double>(o.hz) / static_cast<double>(e::drumKeyHz(o.key))); }
+}  // namespace
+
+TEST_CASE("drum seq (DS.4): pitch — all 0 plays every note at its pad key's Hz exactly, no glide; Pitch moves one drum; "
+          "Variation repeats per Seed; the fill ramps; Bend glides; RtScope") {
+  const int snare = 36 + static_cast<int>(e::DrumRole::Snare), kick = 36 + static_cast<int>(e::DrumRole::Kick);
+  e::DrumSeqParams p = plain();
+  p.pattern.fill = 1.0f;  // (a fill in the phrase's last bar only)
+  const PitchRun ref = pitchRun(p);
+  REQUIRE(ref.ons.size() > 20);
+  CHECK(ref.rtViolations == 0);
+  for (const PitchOn& o : ref.ons) CHECK(o.hz == e::drumKeyHz(o.key));  // bit-exact: the notes as before DS.4
+  CHECK(ref.glides.empty());
+  // Pitch +1200 on the snare: its notes an octave up (twice the Hz), the same times; every other note untouched.
+  e::DrumSeqParams up = p;
+  e::setDrumSeqStageParam(up, e::drumPitchParam(e::DrumRole::Snare), 1200.0f);
+  const PitchRun oct = pitchRun(up);
+  REQUIRE(oct.ons.size() == ref.ons.size());
+  size_t snares = 0;
+  for (size_t i = 0; i < ref.ons.size(); ++i) {
+    CHECK(oct.ons[i].t == ref.ons[i].t);
+    CHECK(oct.ons[i].key == ref.ons[i].key);
+    if (ref.ons[i].key == snare) {
+      ++snares;
+      CHECK(oct.ons[i].hz == doctest::Approx(2.0f * ref.ons[i].hz).epsilon(1e-6));
+    } else {
+      CHECK(oct.ons[i].hz == ref.ons[i].hz);
+    }
+  }
+  CHECK(snares > 2);
+  // Variation 300 c on the kick: each kick within ± 300 c, not all alike; the same Seed the same pitches, another Seed others.
+  e::DrumSeqParams var = p;
+  e::setDrumSeqStageParam(var, e::drumPitchVarParam(e::DrumRole::Kick), 300.0f);
+  const PitchRun v1 = pitchRun(var), v2 = pitchRun(var);
+  std::vector<double> c1, c2;
+  for (const PitchOn& o : v1.ons)
+    if (o.key == kick) c1.push_back(centsOf(o));
+  for (const PitchOn& o : v2.ons)
+    if (o.key == kick) c2.push_back(centsOf(o));
+  REQUIRE(c1.size() > 2);
+  CHECK(c1 == c2);
+  CHECK(*std::max_element(c1.begin(), c1.end()) - *std::min_element(c1.begin(), c1.end()) > 30.0);
+  for (const double c : c1) CHECK(std::fabs(c) <= 300.01);
+  var.pattern.seed = 7;
+  std::vector<double> c3;
+  for (const PitchOn& o : pitchRun(var).ons)
+    if (o.key == kick) c3.push_back(centsOf(o));
+  CHECK(c3 != c1);
+  // The fill ramp (+600 c on every drum): notes outside the fill bar stay at 0; in the fill they rise toward 600.
+  e::DrumSeqParams fill = p;
+  for (int r = 0; r < e::kDrumRoleCount; ++r) e::setDrumSeqStageParam(fill, e::drumFillPitchParam(static_cast<e::DrumRole>(r)), 600.0f);
+  const PitchRun fr = pitchRun(fill);
+  double before = 0.0, in = 0.0, last = -1.0;
+  bool rising = true;
+  for (const PitchOn& o : fr.ons) {
+    const double c = centsOf(o);
+    if (o.t < 3 * kBar) before = std::max(before, std::fabs(c));
+    else if (o.t < 4 * kBar && c > 0.5) {
+      in = std::max(in, c);
+      rising = rising && c >= last - 1e-3;
+      last = c;
+    }
+    CHECK(c <= 600.01);
+  }
+  CHECK(before < 1e-3);
+  CHECK(in > 100.0);
+  CHECK(rising);
+  // Bend −1200 c over 100 ms on the snare: each snare note-on is followed by a glide to half its Hz over 4800 frames.
+  e::DrumSeqParams bend = p;
+  e::setDrumSeqStageParam(bend, e::drumBendParam(e::DrumRole::Snare), -1200.0f);
+  e::setDrumSeqStageParam(bend, e::drumBendMsParam(e::DrumRole::Snare), 100.0f);
+  const PitchRun br = pitchRun(bend);
+  CHECK(br.rtViolations == 0);
+  size_t glides = 0;
+  for (const PitchOn& o : br.ons) {
+    const auto it = br.glides.find(o.id);
+    if (o.key != snare) {
+      CHECK(it == br.glides.end());
+      continue;
+    }
+    REQUIRE(it != br.glides.end());
+    ++glides;
+    CHECK(it->second.first == doctest::Approx(o.hz * 0.5f).epsilon(1e-6));
+    CHECK(it->second.second == 4800u);
+  }
+  CHECK(glides == snares);
+  // The clamps.
+  e::setDrumSeqStageParam(bend, e::drumPitchParam(e::DrumRole::Snare), 9999.0f);
+  CHECK(bend.pitchCents[static_cast<size_t>(e::DrumRole::Snare)] == e::kDrumPitchMaxCents);
+  e::setDrumSeqStageParam(bend, e::drumPitchVarParam(e::DrumRole::Snare), -5.0f);
+  CHECK(bend.pitchVar[static_cast<size_t>(e::DrumRole::Snare)] == 0.0f);
+  e::setDrumSeqStageParam(bend, e::drumBendMsParam(e::DrumRole::Snare), 0.0f);
+  CHECK(bend.bendMs[static_cast<size_t>(e::DrumRole::Snare)] == e::kDrumBendMinMs);
+}

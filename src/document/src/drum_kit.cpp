@@ -96,6 +96,14 @@ DrumKit kitOf(const Track& t, const RackInfo& r) {
         p.sample = m != nullptr ? meta::samplerSample(m->data.get()) : 0u;
       }
   }
+  for (const DevicePtr& d : t.devices) {  // DS.4: each pad's Pitch from notes group, inside its Sampler
+    if (rackRole(*d) != RackRole::NotePitch) continue;
+    for (auto& [id, p] : pads)
+      if (!p.notePitch.valid() && d->group == p.sampler) {
+        p.notePitch = d->id;
+        p.notePitchOn = d->active;
+      }
+  }
   for (const RackChain& c : r.chains)
     if (const auto it = pads.find(c.id.value); it != pads.end()) kit.pads.push_back(std::move(it->second));
   return kit;
@@ -171,6 +179,9 @@ const DrumPad* DrumKit::pad(DeviceId chain) const noexcept {
 bool DrumKit::tagged() const noexcept {
   return std::any_of(pads.begin(), pads.end(), [](const DrumPad& p) { return p.role != DrumRole::None; });
 }
+bool DrumKit::pitchFromNotes() const noexcept {
+  return std::any_of(pads.begin(), pads.end(), [](const DrumPad& p) { return p.notePitch.valid() && p.notePitchOn; });
+}
 
 std::vector<DrumKit> drumKits(const Project& p, const Track& t) {
   std::vector<DrumKit> out;
@@ -222,6 +233,15 @@ DrumRoleKeys drumRoleKeys(const Project& p, TrackId track, DeviceId device) {
   for (const DrumPad& pad : pick->pads)
     if (pad.role != DrumRole::None && pad.sample != 0 && pad.active) out.keys[static_cast<size_t>(pad.role)].push_back(pad.key);
   return out;
+}
+
+std::optional<DrumKit> drumKitAfter(const Project& p, TrackId track, DeviceId device) {  // DS.4
+  const DrumRoleKeys keys = drumRoleKeys(p, track, device);
+  const Track* t = findTrackPtr(p, track);
+  if (keys.empty() || t == nullptr) return std::nullopt;
+  for (DrumKit& k : drumKits(p, *t))
+    if (k.rack == keys.rack) return std::move(k);
+  return std::nullopt;
 }
 
 std::shared_ptr<const engine::DrumSeqImage> drumSeqImage(const Project& p, TrackId track, DeviceId device) {  // DR.3
@@ -356,6 +376,36 @@ EditResult setDrumPadKey(const Project& p, DeviceId chain, int32_t key) {
   const double v = static_cast<double>(key);
   batchOf(e).commands.push_back(
       SetParamCurve{at->pad.keyBlock, std::string(kValueParam), dsp::curvePreset(dsp::CurvePreset::Linear, v, v), true});
+  return e;
+}
+
+EditResult setDrumPitchFromNotes(const Project& p, DeviceId group, bool on) {  // DS.4
+  const std::optional<DrumKit> kit = drumKitOf(p, group);
+  if (!kit) return invalid("not a Drum Sampler or a pad of one");
+  Edit e = makeEdit(on ? "Pitch From Notes On" : "Pitch From Notes Off");
+  e.devices.push_back(group);
+  e.tracks.push_back(kit->track);
+  bool any = false;
+  for (const DrumPad& pad : kit->pads) {
+    if (!pad.notePitch.valid()) continue;
+    any = true;
+    if (pad.notePitchOn != on) batchOf(e).commands.push_back(SetDeviceActive{pad.notePitch, on});
+  }
+  if (!any) return invalid("this kit's pads have no Pitch from notes (a Drum Sampler's pads have it)");
+  return e;
+}
+
+EditResult setDrumSeqPitch(const Project& p, DeviceId seq, std::string param, double position) {  // DS.4
+  EditResult r = setDeviceParam(p, seq, std::move(param), position);
+  if (!r) return r;
+  Edit e = std::move(*r);
+  batchOf(e).label = "Set Drum Pitch";
+  const DeviceLoc loc = findDevice(p, seq);
+  if (loc.track == nullptr) return e;
+  const std::optional<DrumKit> kit = drumKitAfter(p, loc.track->id, seq);
+  if (!kit || kit->pitchFromNotes()) return e;
+  for (const DrumPad& pad : kit->pads)
+    if (pad.notePitch.valid()) batchOf(e).commands.push_back(SetDeviceActive{pad.notePitch, true});
   return e;
 }
 

@@ -138,7 +138,19 @@ struct DrumSeqParams {
   // DS.2: per DrumRole its Level (velocity × this, 0 … 2) and Nudge (ms added to its notes' times, ± kDrumNudgeMaxMs).
   std::array<float, kDrumRoleCount> level = drumFilled(1.0f);
   std::array<float, kDrumRoleCount> nudgeMs = drumFilled(0.0f);
+  // DS.4: per DrumRole its pitch (cents on every note), variation (± cents, seeded), fill ramp (cents at a fill's end),
+  // bend (cents a note glides by) and bend time (ms). All 0 (bend time aside): every note at drumKeyHz(key), no glide.
+  std::array<float, kDrumRoleCount> pitchCents = drumFilled(0.0f);
+  std::array<float, kDrumRoleCount> pitchVar = drumFilled(0.0f);
+  std::array<float, kDrumRoleCount> fillCents = drumFilled(0.0f);
+  std::array<float, kDrumRoleCount> bendCents = drumFilled(0.0f);
+  std::array<float, kDrumRoleCount> bendMs = drumFilled(kDrumBendDefMs);
 };
+// DS.4: the cents a note of the stage is played at (its drum's pitch, the seeded variation, the fill ramp): `role`'s
+// values in `p`, the note's `index` among its drum's notes of the bar, `fillAt` its place in the bar's fill (0 at the
+// fill's first note … 1 at the bar's end; < 0: not in a fill), the bar of the phrase and the Seed (`seed`). 0 exactly
+// when the role's values are 0. RT-safe.
+float drumNoteCents(const DrumSeqParams& p, DrumRole role, int32_t index, float fillAt, int32_t barInPhrase, int32_t seed) noexcept;
 // One param by id (DrumSeqParamId::Groups, the Follows, Levels and Nudges here, the rest setDrumSeqParam). RT-safe.
 void setDrumSeqStageParam(DrumSeqParams& p, DrumSeqParamId id, float value) noexcept;
 

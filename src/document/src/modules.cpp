@@ -3819,6 +3819,34 @@ BlockSet samplerBlocks(IdSource& ids, const SamplerOptions& o, SamplerRoles* rol
   if (padTrig.valid()) wire(padTrig, "out", r.pitchEnv.engine, "gate");  // DQ.1a (above); else its default gate
   wire(r.pitchAmount, kValueOutput, r.pitchEnv.engine, "in");
   wire(r.pitchEnv.group, kMainPort, r.engine, "pitch");
+  // DS.4: a pad's Pitch from notes (made last: the ids before it stay), switched off: cents = hz_to_cents(voice.hz,
+  // ref = the Hz of MIDI key 0) − 100 · Pad Key — 0 for a note at its pad key's 12-TET pitch (drumKeyHz), +1200 an
+  // octave up. Per voice it is block-constant unless a glide moves the note (the sample read keeps its fixed-ratio path).
+  if (padTrig.valid()) {
+    r.notePitch = ids.device();
+    out.devices.push_back(groupDevice(r.notePitch, r.group, "Pitch from Notes", false, Panel{}));
+    {
+      auto g = std::make_shared<Device>(*out.devices.back());
+      g->settings = {DeviceValue{std::string(kRoleSetting), static_cast<double>(RackRole::NotePitch)}};
+      g->panel = nullptr;  // (a plain group: no face of its own)
+      out.devices.back() = std::move(g);
+    }
+    Builder p{ids, {}, r.notePitch};
+    const auto constant = [&](const char* name, double v) {
+      return p.value(name, dsp::curvePreset(dsp::CurvePreset::Linear, v, v), 1.0);
+    };
+    const DeviceId hz = p.atom("voice.hz", "Note Hz"), key0 = constant("Key 0 Hz", 440.0 * std::exp2(-69.0 / 12.0)),
+                   cents = p.atom("hz_to_cents", "note in cents"), perKey = constant("-100 per key", -100.0),
+                   rel = p.atom("muladd", "cents above the pad key");
+    for (DevicePtr& d : p.set.devices) out.devices.push_back(std::move(d));
+    wire(hz, "out", cents, "hz");
+    wire(key0, kValueOutput, cents, "ref");
+    wire(r.padKey, kValueOutput, rel, "a");
+    wire(perKey, kValueOutput, rel, "b");
+    wire(cents, "out", rel, "c");
+    wire(rel, "out", r.notePitch, kGroupOutPort);
+    wire(r.notePitch, kMainPort, r.engine, "pitch");
+  }
   std::sort(out.wires.begin(), out.wires.end(), [](const Wire& x, const Wire& y) { return x.id < y.id; });
   // The panel (SM.10 / SM.11 / SM.17, docs/plans/SM.md "Face"): the CLOSED FACE — an oval plate (152 × 84) holding the
   // sample's waveform and the voices' playheads (the engine face's `samplewave` section), three mini knobs with their
@@ -4231,6 +4259,8 @@ BlockSet drumSamplerBlocks(IdSource& ids, const DrumSamplerOptions& o, DrumSampl
     pn.when = shown;
     panel.elements.push_back(std::move(pn));
   }
+  r.pitch = id++;  // DS.4: the kit's Pitch from notes, under the Volume and Pan
+  panel.elements.push_back(element(r.pitch, std::string(kDrumPitchKind).c_str(), kDrumGridX, rowC + 60.0f, gridW, 14, dataBinding(r.group)));
   {
     auto g = std::make_shared<Device>(*out.devices.front());
     g->panel = std::make_shared<const Panel>(std::move(panel));

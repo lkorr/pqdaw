@@ -305,7 +305,59 @@ private:
   std::shared_ptr<bool> open_ = std::make_shared<bool>(false);
 };
 
+// DS.4: the kit's PITCH FROM NOTES switch (drum_kit.h): a button, lit while the kit's pads follow the notes' pitch;
+// a click switches every pad's group (doc::ops::setDrumPitchFromNotes, one undo step).
+class DrumPitchSwitch final : public Element {
+public:
+  using Element::Element;
+  uint32_t staticLayerCount() const noexcept override { return 1; }
+  Rgba staticLayerColour(const ui::Theme& th, uint32_t) const noexcept override { return ui::lerp(th.face.body, th.face.track, 0.5f); }
+  void paintStatic(ui::FacePainter& p, uint32_t) const override {
+    const Rect r = box();
+    p.roundedRect(r, (r.y1 - r.y0) * 0.5f, ui::rgba(255, 255, 255));
+  }
+  void paintLive(ui::FacePainter& p, const ElementEnv& env) override {
+    const ui::Theme& th = *env.theme;
+    const Rect r = box();
+    const float rad = (r.y1 - r.y0) * 0.5f;
+    const bool on = this->on(*env.target);
+    if (on) p.roundedRect(r, rad, ui::mulAlpha(th.face.value, 0.8f));
+    outlineRect(p, r, rad, env.hovered ? 1.25f : 1.0f, env.hovered ? th.face.hover : th.face.frame);
+    if (env.ghost) return;
+    p.text({(r.x0 + r.x1) * 0.5f, (r.y0 + r.y1) * 0.5f}, "Pitch from notes", 7.0f, on ? th.face.body : th.face.ink);
+  }
+  bool ghosted(const PanelTarget& /*t*/) const override { return false; }
+  void paintGhost(ui::FacePainter&, const ElementEnv&) override {}
+  uint64_t liveKey(const PanelTarget& t) const override { return on(t) ? 0x5049544348ull : 0x5049544330ull; }
+  bool interactive() const noexcept override { return true; }
+  ui::Cursor cursor() const noexcept override { return ui::Cursor::Pointer; }
+  const doc::Binding* controlAt(Vec2 /*local*/) const override { return nullptr; }
+  void visitControls(const ControlVisitor& /*fn*/) const override {}
+  bool onPointer(const FacePointer& e, PanelTarget& t) override {
+    if (e.kind != FacePointer::Kind::Down || e.button != ui::PointerButton::Left) return false;
+    const doc::Binding* b = binding();
+    if (b == nullptr || !b->device.valid()) return true;
+    const doc::DeviceId group = b->device;
+    const bool next = !on(t);
+    (void)t.run([group, next](const doc::Project& p, doc::IdSource&) { return doc::ops::setDrumPitchFromNotes(p, group, next); });
+    return true;
+  }
+  void describe(const PanelTarget& t, std::string& title, std::string& body) const override {
+    title = "Pitch from notes";
+    body = std::string(on(t) ? "On" : "Off") +
+           ": the pads play at the notes' pitch, relative to each pad's key (a note an octave above the pad's key plays it "
+           "an octave up) — what the Drum Sequencer's Pitch, Variation, Fill and Bend need. Off, each pad plays at its "
+           "recorded pitch whatever the note (a clip in another tuning does not detune the kit). Click to switch.";
+  }
+
+private:
+  Rect box() const noexcept { return {0.5f, 0.5f, desc_.w - 0.5f, desc_.h - 0.5f}; }
+  bool on(const PanelTarget& t) const { return kit_.get(t, binding()).pitchFromNotes(); }
+  KitCache kit_;
+};
+
 std::unique_ptr<Element> makePads(const doc::PanelElement& d) { return std::make_unique<DrumPads>(d); }
+std::unique_ptr<Element> makePitch(const doc::PanelElement& d) { return std::make_unique<DrumPitchSwitch>(d); }
 std::unique_ptr<Element> makeRole(const doc::PanelElement& d) { return std::make_unique<DrumRoleMenu>(d); }
 
 }  // namespace
@@ -314,6 +366,7 @@ void registerDrumElements(void (*reg)(std::string_view, std::string_view, std::s
                                       float, float, ElementFactory)) {
   reg(doc::kDrumPadsKind, "Drum Pads", {}, kSlots, 184, 132, &makePads);
   reg(doc::kDrumRoleKind, "Drum Pad Role", DrumRoleMenu::kStyle, kSlots, 92, 16, &makeRole);
+  reg(doc::kDrumPitchKind, "Drum Pitch From Notes", {}, kSlots, 184, 14, &makePitch);  // DS.4
 }
 
 }  // namespace pq::views::panel
