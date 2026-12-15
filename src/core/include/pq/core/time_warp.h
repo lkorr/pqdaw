@@ -176,17 +176,23 @@ struct ClipWarpClip {
   std::span<const Ticks> markers;  // the warp markers' content ticks (any order; none for Warp Off)
   Ticks crossfadeIn = 0;           // with the previous clip (counts only when that clip ends at `start`)
   Ticks cutEnd = 0;                // > 0: the clip stops sounding here
+  bool grooveGrid = true;          // GL.3: r's division points inside the clip are anchors too (false: Warp Off)
 };
 // The clips' warps under their track's groove warp `r`, appended to `pool`, one range per clip in `out` (resized).
-// A groove moves only points the audio already has: clip i's warp Rc is the straight-line interpolation of r through
-// the clip's ANCHORS (arrangement ticks) — its start, its end (and its cut end), every occurrence of a warp marker
-// inside it (each loop pass), and the edges of its crossfade windows with both neighbours (the ends of what it
-// sounds; both clips of a crossfade get all three ticks of it, so they agree over the window). An anchor a plays at
-// r(a) (forced ≥ 1 tick after the anchor before it); between two anchors the rate is constant; nothing at r's own
-// nodes. Outside its first / last anchor Rc continues at slope 1 for a quarter note (what a clip reads just outside
-// its range), then joins the identity. A clip whose anchors all sit where r(a) = a gets the empty range (unwarped).
-// Marker occurrences per clip are capped (kMaxClipWarpAnchors; the ends always stay). `r` must not be a view of
-// `pool` (the pool grows). Off-thread.
+// Clip i's warp Rc is the straight-line interpolation of r through the clip's ANCHORS (arrangement ticks) — its
+// start, its end (and its cut end), every occurrence of a warp marker inside it (each loop pass), the edges of its
+// crossfade windows with both neighbours (the ends of what it sounds; both clips of a crossfade get all three ticks
+// of it, so they agree over the window) and (GL.3, docs/plans/BR13.md "GL.3"; `grooveGrid`) the groove's DIVISION
+// POINTS between its first and last anchor: r's knots (a groove's nodes sit only on its layers' divisions, so every
+// point where r's slope changes is a bar-layer beat, a beat-layer sub-beat or a section edge; a division point that
+// is not a knot lies on r's line and would change nothing). A marker keeps priority: a division point closer than
+// 1/8 of its division (the shorter of r's pieces beside it) to a marker occurrence is dropped, except inside a
+// crossfade window. An anchor a plays at r(a) (forced ≥ 1 tick after the anchor before it); between two anchors the
+// rate is constant. Outside its first / last anchor Rc continues at slope 1 for a quarter note (what a clip reads
+// just outside its range), then joins the identity. A clip whose anchors all sit where r(a) = a (outside every
+// groove section, or an identity groove) gets the empty range (unwarped, bit-identical). Marker occurrences and
+// division points per clip are each capped (kMaxClipWarpAnchors: 64 divisions × 1024 bars; past that the clip's
+// tail is one line to its end; the ends always stay). `r` must not be a view of `pool` (the pool grows). Off-thread.
 inline constexpr size_t kMaxClipWarpAnchors = size_t{1} << 16;
 void addClipWarps(WarpPool& pool, const TimeWarp& r, std::span<const ClipWarpClip> clips, std::vector<WarpRange>& out);
 

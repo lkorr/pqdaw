@@ -372,7 +372,7 @@ void setClipWarps(AudioTrackDesc& slot, const TimeWarp& r, WarpPool& pool) {
     const AudioClipDesc& d = slot.clips[i];
     if (d.warp != dsp::AudioWarp::Off)
       for (const WarpSegment& g : d.segments) markers[i].push_back(g.content0);
-    in[i] = {d.start, d.length, d.contentStart, d.loop, d.reverse, markers[i], d.crossfadeIn, d.cutEnd};
+    in[i] = {d.start, d.length, d.contentStart, d.loop, d.reverse, markers[i], d.crossfadeIn, d.cutEnd, d.warp != dsp::AudioWarp::Off};
   }
   std::vector<WarpRange> out;
   addClipWarps(pool, r, in, out);

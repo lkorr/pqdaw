@@ -1792,9 +1792,10 @@ TEST_CASE("BL: a looped Beats clip plays every loop pass like the first (level, 
 }
 
 // ---- GR.13: audio clips under a groove (audio_sequence.h "Clip warp") -------------------------------------------------
-// A groove moves only points the audio already has: the clip's start and end, its warp markers (each loop pass), its
-// crossfade edges. These replace GR.9's cases, whose rule (every clip reads R⁻¹: a rate change at every groove node,
-// a resampled Warp Off) is gone by the user's decision (docs/plans/GR.md "Round 3", 5).
+// A clip's anchors: its start and end, its warp markers (each loop pass), its crossfade edges and (GL.3,
+// docs/plans/BR13.md "GL.3": the user reversed GR.13's "existing points only" on 2026-12-14) the groove's division
+// points inside it; Warp Off only its ends. These replace GR.9's cases (every clip read R⁻¹ and Warp Off was
+// resampled: gone by the user's decision, docs/plans/GR.md "Round 3", 5).
 
 namespace {
 
@@ -1822,10 +1823,20 @@ std::unique_ptr<e::AudioSequenceImage> buildWarped(const Rig& rig, std::vector<e
   return std::move(img.value());
 }
 
+// `extra` and every multiple of `step` in [0, end] (GL.3: a groove's division points are a clip's anchors).
+std::vector<Ticks> gridAnd(Ticks step, Ticks end, std::initializer_list<Ticks> extra) {
+  std::vector<Ticks> v(extra);
+  for (Ticks t = 0; t <= end; t += step) v.push_back(t);
+  return v;
+}
+
 // The straight lines through (written anchor, R(anchor)), computed here: written → played and back.
 struct Anchors {
   std::vector<double> x, y;
-  Anchors(const Region& r, std::initializer_list<Ticks> written) {
+  Anchors(const Region& r, std::initializer_list<Ticks> written) : Anchors(r, std::vector<Ticks>(written)) {}
+  Anchors(const Region& r, std::vector<Ticks> written) {
+    std::sort(written.begin(), written.end());
+    written.erase(std::unique(written.begin(), written.end()), written.end());
     for (const Ticks a : written) {
       x.push_back(static_cast<double>(a));
       y.push_back(static_cast<double>(r.view().fwd(a)));
@@ -1898,17 +1909,18 @@ e::AudioClipDesc marked(pq::dsp::AudioWarp w, uint32_t id, Ticks start, Ticks le
 
 }  // namespace
 
-TEST_CASE("GR.13: Re-Pitch under a swing groove changes rate only at its markers (never at a groove node); a marker written "
+TEST_CASE("GL.3: Re-Pitch under a swing groove changes rate at the groove's divisions (each plays at R); a marker written "
           "at a plays at R(a)") {
   Rig rig(64);
   rig.tempo({{0, 120.0, pq::TempoCurve::Step}});
-  // 8th swing over the clip: R has a node at every beat and at 2/3 of every beat. The clip's ends sit on beats (R is
-  // the identity there); its markers: the written offbeat of beat 1, one in a stretched part, one in a squeezed part.
+  // 8th swing over the clip: R's divisions are every 8th (the written offbeat plays at 2/3 of its beat). The clip's
+  // ends sit on beats (R is the identity there); its markers: the written offbeat of beat 1 (a division itself), one in
+  // a stretched part, one in a squeezed part (both on R's line between two divisions: they bend nothing).
   const Region sw = region(0, kPpq * 8, kPpq, kPpq / 2, kPpq * 2 / 3);
   const Ticks m1 = kPpq + kPpq / 2, m2 = kPpq * 3 + kPpq / 4, m3 = kPpq * 5 + kPpq * 3 / 4;
   const e::AudioClipDesc c = marked(pq::dsp::AudioWarp::RePitch, 1, 0, kPpq * 8, {m1, m2, m3});  // rate 1 unwarped
-  const Anchors an(sw, {0, m1, m2, m3, kPpq * 8});
-  CHECK(an.y[1] == doctest::Approx(static_cast<double>(kPpq) * (1.0 + 2.0 / 3.0)).epsilon(1e-9));  // R(1.5) = 1 2/3
+  const Anchors an(sw, gridAnd(kPpq / 2, kPpq * 8, {m1, m2, m3}));
+  CHECK(sw.view().fwd(m1) == kPpq + kPpq * 2 / 3);  // R(1.5) = 1 2/3
   auto img = buildWarped(rig, {{1, {c}}}, {sine64(300000)}, sw);
   const e::AudioSequenceImage::Clip& ic = img->clips(0)[0];
   REQUIRE(ic.warped);
@@ -1923,36 +1935,28 @@ TEST_CASE("GR.13: Re-Pitch under a swing groove changes rate only at its markers
   }
   CHECK(lawErr < 1e-6);
   // Each marker plays at R(marker): the frame at that sample is the marker's (within the sample's rounding).
-  std::vector<SampleTime> markerSamples;
-  for (size_t k = 1; k <= 3; ++k) {
-    const SampleTime s = rig.map.ticksToSamples(static_cast<Ticks>(an.y[k]), kSr);
-    markerSamples.push_back(s);
-    CHECK(std::abs(law[static_cast<size_t>(s)] - an.x[k] * c.framesPerTick) < 2.0);
+  for (const Ticks m : {m1, m2, m3}) {
+    const SampleTime s = rig.map.ticksToSamples(sw.view().fwd(m), kSr);
+    CHECK(std::abs(law[static_cast<size_t>(s)] - static_cast<double>(m) * c.framesPerTick) < 2.0);
   }
-  // The rate changes at the three markers and nowhere else: not at a beat, not at 2/3 of a beat.
+  // The rate changes at every division (played: each beat and 2/3 of each beat) and nowhere else (not at m2, m3).
+  std::vector<SampleTime> divSamples;
+  for (Ticks d = kPpq / 2; d < kPpq * 8; d += kPpq / 2) divSamples.push_back(rig.map.ticksToSamples(sw.view().fwd(d), kSr));
   const std::vector<SampleTime> ch = rateChanges(law, ic.bodyStart);
-  CHECK(!ch.empty());
-  size_t seen[3] = {0, 0, 0};
+  std::vector<size_t> seen(divSamples.size(), 0);
   for (const SampleTime s : ch) {
-    bool atMarker = false;
-    for (size_t k = 0; k < 3; ++k)
-      if (std::abs(s - markerSamples[k]) <= 1) {
-        atMarker = true;
+    bool atDiv = false;
+    for (size_t k = 0; k < divSamples.size(); ++k)
+      if (std::abs(s - divSamples[k]) <= 1) {
+        atDiv = true;
         ++seen[k];
       }
-    CHECK_MESSAGE(atMarker, "rate change at sample ", s);
+    CHECK_MESSAGE(atDiv, "rate change at sample ", s);
   }
-  CHECK(seen[0] > 0);
-  CHECK(seen[1] > 0);
-  CHECK(seen[2] > 0);
-  for (int beat = 1; beat < 8; ++beat)
-    for (const Ticks node : {kPpq * beat, kPpq * beat + kPpq * 2 / 3}) {
-      const auto s = static_cast<size_t>(rig.map.ticksToSamples(node, kSr));
-      if (std::abs(static_cast<SampleTime>(s) - markerSamples[0]) < 100) continue;  // (R(m1) is itself a node of R)
-      CHECK(std::abs(law[s + 40] - 2.0 * law[s] + law[s - 40]) < 1e-6);  // one straight line across the node
-    }
-  // The rates: between the first two anchors (0 → 0, 1.5 → 1 2/3 beats) 0.9; pitch follows, as Re-Pitch does.
-  CHECK((law[5000] - law[4000]) / 1000.0 == doctest::Approx(0.9).epsilon(1e-6));
+  for (size_t k = 0; k < seen.size(); ++k) CHECK_MESSAGE(seen[k] > 0, "no rate change at division ", k + 1);
+  // The rates: over the first written 8th (0 → 0, 0.5 → 2/3 beats) 0.75, over the second 1.5; pitch follows.
+  CHECK((law[5000] - law[4000]) / 1000.0 == doctest::Approx(0.75).epsilon(1e-6));
+  CHECK((law[21000] - law[20000]) / 1000.0 == doctest::Approx(1.5).epsilon(1e-6));
   const SampleTime s0 = ic.bodyStart, s1 = ic.bodyEnd;
   REQUIRE(rig.tl->publishAudio(std::move(img)).ok());
   rig.play(0);
@@ -1964,8 +1968,8 @@ TEST_CASE("GR.13: Re-Pitch under a swing groove changes rate only at its markers
   CHECK(worst < 0.01);
 }
 
-TEST_CASE("GR.13: Beats under a swing groove: a hit on a marker plays at R(marker), the hits between two markers on the "
-          "straight line between them (within 1 ms; grid and transient slices); the law bends only at the markers") {
+TEST_CASE("GL.3: Beats under a swing groove: the slices move with Rc — a hit on a marker plays at R(marker), every hit on a "
+          "division at R of it (within 1 ms; grid and transient slices); the law bends only at the anchors") {
   const e::ClipSample loop = makeSample(kHitFrames * kHits, 1, [](uint32_t, int64_t i) { return drum(i); });
   std::vector<float> src(static_cast<size_t>(kHitFrames * kHits));
   for (size_t i = 0; i < src.size(); ++i) src[i] = drum(static_cast<int64_t>(i));
@@ -1974,7 +1978,7 @@ TEST_CASE("GR.13: Beats under a swing groove: a hit on a marker plays at R(marke
   REQUIRE(onsets.size() == static_cast<size_t>(kHits));
   const Region sw = region(0, kPpq * 8, kPpq, kPpq / 2, kPpq * 2 / 3);
   const Ticks m1 = kPpq + kPpq / 2, m2 = kPpq * 5;  // the offbeat of beat 1 (R: 1 2/3), beat 5 (R: 5)
-  const Anchors an(sw, {0, m1, m2, kPpq * 8});
+  const Anchors an(sw, gridAnd(kPpq / 2, kPpq * 8, {m1, m2}));
   for (const Ticks gran : {kPpq / 4, Ticks{0}}) {
     CAPTURE(gran);
     Rig rig(256);
@@ -1987,8 +1991,11 @@ TEST_CASE("GR.13: Beats under a swing groove: a hit on a marker plays at R(marke
     REQUIRE(ic.warped);
     std::vector<double> law;
     for (SampleTime s = ic.bodyStart; s < ic.bodyEnd; ++s) law.push_back(*img->sourceFrame(ic, s));
-    const SampleTime k1 = rig.map.ticksToSamples(static_cast<Ticks>(an.y[1]), kSr), k2 = rig.map.ticksToSamples(m2, kSr);
-    for (const SampleTime s : rateChanges(law, ic.bodyStart)) CHECK((std::abs(s - k1) <= 1 || std::abs(s - k2) <= 1));
+    for (const SampleTime s : rateChanges(law, ic.bodyStart)) {
+      bool atAnchor = false;
+      for (const double y : an.y) atAnchor = atAnchor || std::abs(s - rig.map.ticksToSamples(static_cast<Ticks>(y), kSr)) <= 1;
+      CHECK_MESSAGE(atAnchor, "rate change at sample ", s);
+    }
     REQUIRE(rig.tl->publishAudio(std::move(img)).ok());
     rig.play(0);
     const std::vector<float> out = rig.render(static_cast<uint64_t>(rig.map.ticksToSamples(kPpq * 8, kSr)));
@@ -2005,6 +2012,47 @@ TEST_CASE("GR.13: Beats under a swing groove: a hit on a marker plays at R(marke
     MESSAGE("Beats under a groove: worst hit offset ", worst / 48.0, " ms");
     CHECK(worst <= 48.0);
     CHECK(moved > static_cast<double>(kPpq) / 8.0);  // (the groove did move hits)
+  }
+}
+
+TEST_CASE("GL.3: a break with no markers, its edges on beats, under a 16th swing: the hit on each written 16th plays at "
+          "that 16th's R (within 1 ms on the render; grid and transient slices)") {
+  // The loop read as 60 BPM (its 8ths, 12000 frames, are 16ths at 60 BPM) at 60 BPM in Beats: a hit on every written
+  // 16th, nothing stretched but by the groove. 16th swing: the odd 16ths at 2/3 of their 8th.
+  // GR.13 left this clip unwarped (no anchor inside it moved); GL.3's divisions move every odd 16th.
+  const e::ClipSample loop = makeSample(kHitFrames * kHits, 1, [](uint32_t, int64_t i) { return drum(i); });
+  std::vector<float> src(static_cast<size_t>(kHitFrames * kHits));
+  for (size_t i = 0; i < src.size(); ++i) src[i] = drum(static_cast<int64_t>(i));
+  const float* ch = src.data();
+  const std::vector<double> onsets = pq::media::detectTransients(&ch, 1, static_cast<int64_t>(src.size()), 48000);
+  REQUIRE(onsets.size() == static_cast<size_t>(kHits));
+  const Ticks len = kHits * kPpq / 4;
+  const Region sw = region(0, len, kPpq / 2, kPpq / 4, kPpq / 3);
+  for (const Ticks gran : {kPpq / 4, Ticks{0}}) {
+    CAPTURE(gran);
+    Rig rig(256);
+    rig.tempo({{0, 60.0, pq::TempoCurve::Step}});
+    e::AudioClipDesc c = warped(pq::dsp::AudioWarp::Beats, 1, 0, len, 60.0);
+    c.stretch.granulation = gran;
+    c.transients = onsets;
+    auto img = buildWarped(rig, {{1, {c}}}, {loop}, sw);
+    REQUIRE(img->clips(0)[0].warped);
+    REQUIRE(rig.tl->publishAudio(std::move(img)).ok());
+    rig.play(0);
+    const std::vector<float> out = rig.render(static_cast<uint64_t>(rig.map.ticksToSamples(len + kPpq, kSr)));
+    double worst = 0.0;
+    int moved = 0;
+    for (int h = 0; h < kHits; ++h) {
+      const Ticks written = static_cast<Ticks>(h) * kPpq / 4, played = sw.view().fwd(written);
+      moved += played != written ? 1 : 0;
+      const SampleTime expected = rig.map.ticksToSamples(played, kSr);
+      const double off = std::abs(static_cast<double>(hitNear(out, expected, src, static_cast<int64_t>(h) * kHitFrames)));
+      if (off > 48.0) MESSAGE("hit ", h, ": ", off, " samples from ", expected);
+      worst = std::max(worst, off);
+    }
+    MESSAGE("a break under a 16th swing (no markers): worst hit offset ", worst / 48.0, " ms");
+    CHECK(worst <= 48.0);
+    CHECK(moved == kHits / 2);
   }
 }
 
@@ -2112,17 +2160,20 @@ TEST_CASE("GR.13: adjacent clips stay adjacent under a groove (the boundary play
   }
 }
 
-TEST_CASE("GR.13: a looped Re-Pitch clip with a marker under a groove: every pass's marker plays at R of its own tick, "
-          "the rate changes only there; every block size") {
+TEST_CASE("GR.13 / GL.3: a looped Re-Pitch clip with a marker under a groove: every pass's marker plays at R of its own "
+          "tick, the rate changes only there and at the groove's divisions; every block size") {
   // A 3-beat cycle: the first 1.5 beats stretched to 2, the rest squeezed into 1. The clip loops 2 beats of content
   // with a marker a quarter beat in: its passes' markers at 0.25, 2.25 and 4.25 beats sit under different parts of R.
   constexpr Ticks P = kPpq * 3, S = kPpq * 3 / 2, D = kPpq * 2;
   const Region rg = region(0, kPpq * 6, P, S, D);
   e::AudioClipDesc rp = marked(pq::dsp::AudioWarp::RePitch, 1, 0, kPpq * 6, {kPpq / 4});
   rp.loop = {true, 0, kPpq * 2};
-  const Anchors an(rg, {0, kPpq / 4, kPpq * 9 / 4, kPpq * 17 / 4, kPpq * 6});
-  CHECK(an.y[1] != an.x[1]);
-  CHECK(an.y[2] - an.x[2] != doctest::Approx(an.y[1] - an.x[1]));  // (the passes are moved differently)
+  // GL.3: R's divisions (every S) are anchors too; none is within S / 8 of a marker.
+  const Ticks mk[] = {kPpq / 4, kPpq * 9 / 4, kPpq * 17 / 4};
+  const Anchors an(rg, gridAnd(S, kPpq * 6, {mk[0], mk[1], mk[2]}));
+  const pq::TimeWarp R = rg.view();
+  CHECK(R.fwd(mk[0]) != mk[0]);
+  CHECK(R.fwd(mk[1]) - mk[1] != R.fwd(mk[0]) - mk[0]);  // (the passes are moved differently)
   std::vector<std::vector<float>> renders;
   for (const uint32_t block : {64u, 1000u}) {
     CAPTURE(block);
@@ -2140,14 +2191,17 @@ TEST_CASE("GR.13: a looped Re-Pitch clip with a marker under a groove: every pas
       if (p > 1e-6 && span - p > 1e-6) err = std::max(err, std::abs(law.back() - p * rp.framesPerTick));  // (not on a wrap)
     }
     CHECK(err < 1e-6);
-    // Rate changes: at the three marker occurrences (and the law's jumps at the two loop wraps).
+    // Rate changes: at the three marker occurrences and the divisions (and the law's jumps at the two loop wraps).
     std::vector<SampleTime> allowed;
-    for (size_t k = 1; k <= 3; ++k) {
-      const SampleTime s = rig.map.ticksToSamples(static_cast<Ticks>(an.y[k]), kSr);
-      allowed.push_back(s);
+    for (const Ticks m : mk) {
+      const SampleTime s = rig.map.ticksToSamples(R.fwd(m), kSr);
       CHECK(std::abs(law[static_cast<size_t>(s)] - static_cast<double>(kPpq / 4) * rp.framesPerTick) < 2.0);  // the marker's frame
     }
-    for (const double wrap : {span, 2.0 * span}) allowed.push_back(static_cast<SampleTime>(std::ceil(rig.map.ticksToSamplesF(static_cast<Ticks>(an.played(wrap)), kSr))));
+    for (const double y : an.y) allowed.push_back(rig.map.ticksToSamples(static_cast<Ticks>(y), kSr));
+    const SampleTime w1 = static_cast<SampleTime>(std::ceil(rig.map.ticksToSamplesF(static_cast<Ticks>(an.played(span)), kSr)));
+    const SampleTime w2 = static_cast<SampleTime>(std::ceil(rig.map.ticksToSamplesF(static_cast<Ticks>(an.played(2.0 * span)), kSr)));
+    allowed.push_back(w1);
+    allowed.push_back(w2);
     for (const SampleTime s : rateChanges(law, a.bodyStart)) {
       bool ok = false;
       for (const SampleTime k : allowed) ok = ok || std::abs(s - k) <= 2;
@@ -2159,7 +2213,6 @@ TEST_CASE("GR.13: a looped Re-Pitch clip with a marker under a groove: every pas
     // Each pass sounds its law (away from the wraps' declicks, which ramp the sine's amplitude).
     int windows = 0;
     double worst = 0.0;
-    const SampleTime w1 = allowed[3], w2 = allowed[4];
     for (const auto& [from, to] : {std::pair<SampleTime, SampleTime>{512, w1 - 512}, {w1 + 512, w2 - 512}, {w2 + 512, static_cast<SampleTime>(law.size()) - 512}}) {
       int n = 0;
       worst = std::max(worst, worstPhase(out, law, 0, from, to, &n));
@@ -2173,18 +2226,17 @@ TEST_CASE("GR.13: a looped Re-Pitch clip with a marker under a groove: every pas
   CHECK(diffCount(renders[0], renders[1]) == 0);
 }
 
-TEST_CASE("GR.13: every mode under a groove renders bit-identically across blocks; a groove that moves none of a clip's "
-          "anchors changes no bit") {
+TEST_CASE("GR.13 / GL.3: every mode under a groove renders bit-identically across blocks; a groove outside the clips or "
+          "at identity changes no bit") {
   const e::ClipSample s = makeSample(400000, 2, busy);
   const std::vector<e::AudioClipDesc> all = everyMode();
   // A cycle that is not a whole beat: clip edges and markers fall inside it (every clip has a moved anchor).
   constexpr Ticks P = kPpq * 7 / 8;
   const Region sw = region(0, kEveryModeEnd + kPpq, P, P / 2, P * 2 / 3);
-  // Whole beats, swung: every edge and marker of everyMode()'s clips without a crossfade sits where R is the identity.
-  const Region onBeats = region(0, kEveryModeEnd + kPpq, kPpq, kPpq / 2, kPpq * 2 / 3);
+  // GL.3: a straight groove (amount 0: the identity) over the clips. (GR.13's "swung whole beats under clips whose
+  // edges sit on beats change nothing" is gone: the divisions inside a clip are its anchors now.)
+  const Region straight = region(0, kEveryModeEnd + kPpq, kPpq, kPpq / 2, kPpq * 2 / 3, 0.0);
   const Region far = region(kEveryModeEnd + 4 * kPpq, kEveryModeEnd + 8 * kPpq, kPpq, kPpq / 2, kPpq * 2 / 3);
-  std::vector<e::AudioClipDesc> plainEdges = all;
-  for (e::AudioClipDesc& c : plainEdges) c.crossfadeIn = 0;
   auto renderWith = [&](uint32_t block, const Region* r, const std::vector<e::AudioClipDesc>& clips) {
     Rig rig(block);
     rig.tempo({{0, 100.0, pq::TempoCurve::Linear}, {kEveryModeEnd, 150.0, pq::TempoCurve::Step}});
@@ -2199,7 +2251,7 @@ TEST_CASE("GR.13: every mode under a groove renders bit-identically across block
   };
   const std::vector<float> plain = renderWith(64, nullptr, all);
   CHECK(diffCount(plain, renderWith(64, &far, all)) == 0);
-  CHECK(diffCount(renderWith(64, nullptr, plainEdges), renderWith(64, &onBeats, plainEdges)) == 0);
+  CHECK(diffCount(plain, renderWith(64, &straight, all)) == 0);
   const std::vector<float> w64 = renderWith(64, &sw, all), w1000 = renderWith(1000, &sw, all);
   CHECK(diffCount(w64, w1000) == 0);
   CHECK(diffCount(w64, plain) > 0);
