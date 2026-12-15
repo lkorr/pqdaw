@@ -57,11 +57,11 @@
 //            envelope of order `formantEnvelope`. No free stretcher: the voice plays as Tones (its grain fields are
 //            prepared).
 // ---- Clip warp (GR.13; docs/plans/GR.md "GR.13", pq/core/time_warp.h addClipWarps) --------------------------------
-// A groove moves only points the audio already has. Under its track's groove warp R a clip carries its own warp Rc
-// (written song ticks → played song ticks; AudioClipDesc::warp, a range into AudioBuildOptions::warps, copied into the
-// image): the straight-line interpolation of R through the clip's ANCHORS — its start, its end, every warp marker
-// occurrence inside it (each loop pass) and the edges of its crossfade windows. An anchor a plays at R(a); between two
-// anchors the rate is constant; nothing happens at R's own nodes. The app builds it (pq::addClipWarps; setClipWarps
+// Under its track's groove warp R a clip carries its own warp Rc (written song ticks → played song ticks;
+// AudioClipDesc::warp, a range into AudioBuildOptions::warps, copied into the image): the straight-line interpolation
+// of R through the clip's ANCHORS — its start, its end, every warp marker occurrence inside it (each loop pass), the
+// edges of its crossfade windows and (GL.3) the groove's division points inside it (R's knots; one within 1/8 of a
+// division of a marker gives way to it). An anchor a plays at R(a); between two anchors the rate is constant. The app builds it (pq::addClipWarps; setClipWarps
 // below does it from a slot's descriptions).
 //   The clip MOVES: every placement above (S0, S1, a cut end, fades, crossfade windows) is the sample of Rc(tick), so
 //   its body is [Rc(start), Rc(end)) and adjacent clips stay adjacent (both use R at the shared edge; both clips of a

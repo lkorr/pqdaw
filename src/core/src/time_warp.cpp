@@ -262,7 +262,7 @@ void addClipWarps(WarpPool& pool, const TimeWarp& r, std::span<const ClipWarpCli
     if (i == 0 || i >= clips.size() || clips[i].crossfadeIn <= 0) return 0;
     return soundEnd(clips[i - 1]) == clips[i].start ? clips[i].crossfadeIn : 0;
   };
-  std::vector<Ticks> a;
+  std::vector<Ticks> a, markerAt, knots;
   std::vector<WarpNode> pts;
   for (std::size_t i = 0; i < clips.size(); ++i) {
     const ClipWarpClip& c = clips[i];
@@ -290,7 +290,9 @@ void addClipWarps(WarpPool& pool, const TimeWarp& r, std::span<const ClipWarpCli
       if (u <= u0 || u >= u1 || room == 0) return;
       --room;
       a.push_back(c.start + (c.reverse ? u1 - u : u - u0));
+      markerAt.push_back(a.back());
     };
+    markerAt.clear();
     for (const Ticks m : c.markers) {
       if (!looped || m < c.loop.start) {
         occurrence(m);
@@ -298,6 +300,39 @@ void addClipWarps(WarpPool& pool, const TimeWarp& r, std::span<const ClipWarpCli
         Ticks u = m;
         if (u <= u0) u += (u0 - u) / span * span;
         for (; u < u1 && room != 0; u += span) occurrence(u);
+      }
+    }
+    // GL.3: the groove's division points inside the clip (r's knots: every point where its slope may change is a
+    // division point of a layer or a section edge; a division point that is not a knot lies on r's line, so as an
+    // anchor it changes nothing). One within 1/8 of its division of a marker occurrence gives way to the marker;
+    // inside a crossfade window every one stays (both clips must agree there).
+    if (c.grooveGrid) {
+      const auto range = std::minmax_element(a.begin(), a.end());
+      const Ticks from = *range.first, to = *range.second;
+      std::sort(markerAt.begin(), markerAt.end());
+      const Ticks xi = xfade(i), xo = xfade(i + 1);
+      auto inWindow = [&](Ticks g) {
+        return (xi > 0 && g > c.start - xi / 2 && g < c.start + xi - xi / 2) ||
+               (xo > 0 && g > snd - xo / 2 && g < snd + xo - xo / 2);
+      };
+      // The knots in (from, to) and the first one at or after `to` (the last one's division), at most
+      // kMaxClipWarpAnchors (64 divisions × 1024 bars; past that the clip's tail is one line to its end).
+      knots.clear();
+      WarpCursor kc;
+      for (Ticks g = r.nextKnot(from, kc); g != kNoWarpKnot && knots.size() <= kMaxClipWarpAnchors; g = r.nextKnot(g, kc)) {
+        knots.push_back(g);
+        if (g >= to) break;
+      }
+      for (std::size_t k = 0; k < knots.size() && k < kMaxClipWarpAnchors; ++k) {
+        const Ticks g = knots[k];
+        if (g >= to) break;
+        if (!inWindow(g) && !markerAt.empty()) {
+          const Ticks div = std::min(k > 0 ? g - knots[k - 1] : kNoWarpKnot, k + 1 < knots.size() ? knots[k + 1] - g : kNoWarpKnot);
+          const Ticks eps = div == kNoWarpKnot ? 0 : div / 8;
+          const auto m = std::lower_bound(markerAt.begin(), markerAt.end(), g);
+          if ((m != markerAt.end() && *m - g < eps) || (m != markerAt.begin() && g - *(m - 1) < eps)) continue;
+        }
+        a.push_back(g);
       }
     }
     std::sort(a.begin(), a.end());

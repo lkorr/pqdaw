@@ -924,7 +924,7 @@ TEST_CASE("arrangement audio (SX.3): a warped clip's waveform follows its warp m
   CHECK(bent > 1000.0);  // the markers moved the audio (the one-slope mapping was off by this much)
 }
 
-// GR.13: a groove moves only what the audio has. The Drums track's groove: a 1.5-beat cycle whose middle plays late, so
+// GR.13 / GL.3: a clip's anchors are its own points and the groove's divisions inside it. The Drums track's groove: a 1.5-beat cycle whose middle plays late, so
 // the boundary between its first two clips (beat 4) plays 1/6 beat later.
 namespace {
 struct Gr13 {
@@ -943,8 +943,8 @@ struct Gr13 {
 };
 }  // namespace
 
-TEST_CASE("arrangement audio (GR.13): a clip under a groove is drawn where the groove plays it — its box at [R(start), "
-          "R(end)), its markers at R(marker), the audio between two of its points on one straight line") {
+TEST_CASE("arrangement audio (GR.13 / GL.3): a clip under a groove is drawn where the groove plays it — its box at "
+          "[R(start), R(end)), its markers and the groove's divisions at R, straight lines between them (what plays)") {
   Fixture f;
   const doc::ClipRef beat = f.clip("Drums", 0), second = f.clip("Drums", 1);
   auto run = [&](const doc::ops::EditResult& e) {
@@ -977,20 +977,27 @@ TEST_CASE("arrangement audio (GR.13): a clip under a groove is drawn where the g
   CHECK(next.x > plainSecond.x + 3);
   CHECK(first.y == plainFirst.y);
 
-  // The waveform: straight lines through (R(anchor), anchor) for the clip's anchors, nothing at the groove's nodes.
-  // (The fixture crossfades the two clips: the window's left edge is an anchor of the first clip too.)
-  const Ticks xf = f.get(second).crossfadeIn;
+  // The waveform: straight lines through (R(anchor), anchor) for the clip's anchors: its ends, its markers, the
+  // groove's divisions (every P / 2; one within 1/8 of a division of a marker gives way to it). (The fixture
+  // crossfades the two clips: the window's left edge is an anchor of the first clip too.)
+  const Ticks xf = f.get(second).crossfadeIn, div = kPpq * 3 / 4;
   std::vector<Ticks> anchors{start, start + m1, start + m2};
   if (xf > 0) anchors.push_back(end - xf / 2);
   anchors.push_back(end);
-  REQUIRE(std::is_sorted(anchors.begin(), anchors.end()));
+  for (Ticks d = (start / div + 1) * div; d < end; d += div) {
+    bool nearMarker = false;
+    for (const Ticks m : {start + m1, start + m2}) nearMarker = nearMarker || (d != m && std::abs(d - m) < div / 8);
+    if (!nearMarker) anchors.push_back(d);
+  }
+  std::sort(anchors.begin(), anchors.end());
+  anchors.erase(std::unique(anchors.begin(), anchors.end()), anchors.end());
   auto written = [&](double t) {
     size_t k = 1;
     while (k + 1 < anchors.size() && t >= static_cast<double>(g.R.fwd(anchors[k]))) ++k;
     const double y0 = static_cast<double>(g.R.fwd(anchors[k - 1])), y1 = static_cast<double>(g.R.fwd(anchors[k]));
     return static_cast<double>(anchors[k - 1]) + (t - y0) * static_cast<double>(anchors[k] - anchors[k - 1]) / (y1 - y0);
   };
-  double moved = 0.0, offGroove = 0.0;
+  double moved = 0.0, offGroove = 0.0;  // (offGroove: how far from reading every tick through R itself)
   int checked = 0;
   const double p0 = static_cast<double>(g.R.fwd(start)), p1 = static_cast<double>(g.R.fwd(end));
   for (int k = 0; k < 200; ++k) {
@@ -1000,14 +1007,13 @@ TEST_CASE("arrangement audio (GR.13): a clip under a groove is drawn where the g
     CAPTURE(t);
     CHECK(f.arr->audioDrawnFrameAt(beat, t) == doctest::Approx(want).epsilon(1e-9));
     moved = std::max(moved, std::abs(want - doc::warpFrameAt(c, s->rate, static_cast<double>(c.contentStart) + (t - static_cast<double>(start)))));
-    // What reading every tick through the groove itself (GR.9's rule) would have drawn here.
     const double viaGroove = static_cast<double>(g.R.inv(static_cast<Ticks>(t)));
     offGroove = std::max(offGroove, std::abs(x - viaGroove));
     ++checked;
   }
   CHECK(checked == 200);
   CHECK(moved > 1000.0);                                  // the groove moved the drawn audio
-  CHECK(offGroove > static_cast<double>(kPpq) / 16.0);    // ... but not node by node: only the clip's own points
+  CHECK(offGroove < 2.0);  // GL.3: the divisions are anchors, so the clip follows R itself (to a tick)
   // Each marker is drawn at R(marker).
   for (const Ticks m : {m1, m2})
     CHECK(f.arr->audioDrawnFrameAt(beat, static_cast<double>(g.R.fwd(start + m))) ==

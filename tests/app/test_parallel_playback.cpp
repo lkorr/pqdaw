@@ -224,6 +224,42 @@ TEST_CASE("GR.13 oracle: audio clips under a groove render bit-identically on th
   }
 }
 
+// GL.3: the same clips WITHOUT markers under the swing: the groove's divisions inside each clip are its anchors, so
+// the groove moves the audio (GR.13 left these clips unwarped), and the render is bit-identical on chaos pools.
+TEST_CASE("GL.3 oracle: clips with no markers follow the groove's divisions; bit-identical on the pool (Re-Pitch, Beats)") {
+  for (const doc::AudioWarp warp : {doc::AudioWarp::RePitch, doc::AudioWarp::Beats}) {
+    CAPTURE(static_cast<int>(warp));
+    const fs::path dir = fs::temp_directory_path() / "pq_gl3_clips";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    std::string err;
+    auto proj = clip_fixture::make(dir, 2, warp, 3.0, &err);
+    REQUIRE_MESSAGE(proj != nullptr, err);
+    const doc::Snapshot plain = proj->store.current();
+    {
+      doc::GrooveSection r;
+      r.range = {0, 16 * kPpq};
+      r.groove.beat = doc::grooveSwing(doc::grooveDivide(kPpq, 4), 1.0 / 3.0);  // 16th swing
+      const doc::GrooveId m = proj->store.current()->masterGroove;
+      auto e = doc::ops::addGrooveSection(*proj->store.current(), m, r);
+      REQUIRE(e.ok());
+      REQUIRE(proj->store.dispatch(e->command).ok());
+      auto on = doc::ops::setGrooveEnabled(*proj->store.current(), m, true);
+      REQUIRE(on.ok());
+      REQUIRE(proj->store.dispatch(on->command).ok());
+    }
+    const doc::Snapshot swung = proj->store.current();
+    const Render ref = render(dir, swung, 1, 0, 2.0);
+    REQUIRE(ref.ok);
+    CHECK(!same(render(dir, plain, 1, 0, 2.0), ref));  // the divisions moved the audio
+    const Render rr = render(dir, swung, 2, 4242, 2.0);
+    CHECK(rr.parallelBlocks > 0);
+    CHECK(same(rr, ref));
+    proj.reset();
+    fs::remove_all(dir, ec);
+  }
+}
+
 // MT.5 (review H2): the JIT images and their runtime helpers on the pool. One chaos seed at 2 threads per fixture.
 TEST_CASE("MT.5 oracle: every project fixture's JIT images render bit-identically on a chaos pool" * doctest::test_suite("slow")) {
   std::vector<fs::path> dirs;

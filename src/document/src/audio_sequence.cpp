@@ -17,7 +17,7 @@ void audioClipWarps(const AudioTrackDesc& desc, const TimeWarp& r, WarpPool& poo
     const AudioClipDesc& d = desc.clips[i];
     if (d.warp != AudioWarp::Off)
       for (const WarpMarker& m : d.markers) markers[i].push_back(m.content);
-    in[i] = {d.start, d.length, d.contentStart, d.loop, d.reverse, markers[i], d.crossfadeIn, d.cutEnd};
+    in[i] = {d.start, d.length, d.contentStart, d.loop, d.reverse, markers[i], d.crossfadeIn, d.cutEnd, d.warp != AudioWarp::Off};
   }
   addClipWarps(pool, r, in, out);
 }
