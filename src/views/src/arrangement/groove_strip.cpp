@@ -292,6 +292,13 @@ doc::TrackId GrooveStrip::chipTrack() const {
 
 ViewContext& GrooveStrip::viewContext() const noexcept { return view_.context(); }
 
+bool GrooveStrip::showAutomation(doc::ParamKind k) {
+  const doc::TrackId t = chipTrack();
+  if (targets_.empty() || !t.valid()) return false;
+  view_.context().showAutomation(t, doc::ParamRef::groove(k, targets_.front(), layer()));
+  return true;
+}
+
 bool GrooveStrip::dimming() const noexcept { return open_; }
 
 bool GrooveStrip::dimsTrack(doc::TrackId id) const noexcept { return dimming() && !isTarget(id); }
@@ -757,6 +764,8 @@ struct StripGrooveHost final : groove::ControlsHost {
   void grooveEnd(bool commit) override { s.endGesture(commit); }
   void grooveApply(const doc::Groove& g, std::string_view label) override { (void)s.setGroove(g, label); }
   void grooveStatus(std::string text) override { s.status(std::move(text)); }
+  bool grooveCanAutomate() const override { return s.region() != nullptr; }
+  void grooveShowAutomation(doc::ParamKind k) override { (void)s.showAutomation(k); }
   GrooveStrip& s;
 };
 

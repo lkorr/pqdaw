@@ -31,6 +31,7 @@
 #include "pq/ui/controls.h"
 #include "pq/ui/text.h"
 #include "pq/ui/theme.h"
+#include "pq/document/region_groove.h"
 #include "tree_face.h"
 
 namespace pq::views::project_patch {
@@ -95,9 +96,14 @@ public:
     circle_->setHeight(ui::Length::flex(1));
     circle_->playhead = [this]() -> std::optional<Ticks> {
       const PlayheadSnapshot p = ctx_.transport().playhead();
+      followCycle(p.tick);
       return p.playing ? std::optional<Ticks>(p.tick) : std::nullopt;
     };
-    circle_->stoppedAt = [this] { return ctx_.transport().playhead().tick; };
+    circle_->stoppedAt = [this] {
+      const Ticks t = ctx_.transport().playhead().tick;
+      followCycle(t);
+      return t;
+    };
     circle_->onMode = [this](int32_t mode, groove::GrooveCircle::Gesture g) { onMode(mode, g); };
     auto& foot = add<ui::Widget>("foot");
     foot.setLayout(ui::LayoutKind::Column);
@@ -138,7 +144,17 @@ public:
     const TimeSignature sig = p ? p->timeline->sigMap.signatureAt(at) : TimeSignature{};
     const doc::Track* t = p ? doc::findTrackPtr(*p, track_) : nullptr;  // DQ.1b: its colour per snapshot, not per paint
     colour_ = t != nullptr ? std::optional<uint32_t>(t->colour.rgb) : std::nullopt;
-    circle_->setGroove(edit_.shownLayers(), edit_.layer(), at, ticksPerBeat(sig), ticksPerBar(sig), sec != nullptr);
+    // GL.7: an automated groove shows the cycle that plays at the playhead (the compile's own sampling: region_groove.h
+    // grooveLayersAt); the controls keep the section's own values (what an edit starts from).
+    doc::GrooveLayers shown = edit_.shownLayers();
+    snap_ = p;
+    lanes_.clear();
+    if (p && sec != nullptr && edit_.grooveId().valid()) lanes_ = doc::grooveLanes(*p, edit_.grooveId());
+    if (!lanes_.empty() && !edit_.grooveGestureOpen()) {
+      shownCycle_ = doc::automatedCycleStart(*sec, ctx_.transport().playhead().tick);
+      shown = doc::grooveLayersAt(shown, lanes_, shownCycle_);
+    }
+    circle_->setGroove(shown, edit_.layer(), at, ticksPerBeat(sig), ticksPerBar(sig), sec != nullptr);
     bar_->setOn(edit_.layer() == doc::GrooveLayer::Bar);
     beat_->setOn(edit_.layer() == doc::GrooveLayer::Beat);
     // GL.5: the groove's name (the chip), its users, its switch.
@@ -187,7 +203,16 @@ public:
                         "G R O O V E", th.face.value, ui::TextAlign::Left);
   }
 
+  void onFrame(double /*now*/) override { refresh(); }  // GL.7: the playhead entered another automated cycle
+
 private:
+  // GL.7: while the groove is automated, a playhead in another cycle than the one shown asks for a refresh next frame.
+  void followCycle(Ticks t) {
+    if (lanes_.empty()) return;
+    const doc::GrooveSection* sec = edit_.section();
+    if (sec != nullptr && doc::automatedCycleStart(*sec, t) != shownCycle_) requestFrame();
+  }
+
   static constexpr float kControlsH = 5 * 16 + 4 * 2;  // groove::Controls' five rows (as in the arrangement's header)
   static constexpr float kGrooveRowH = 22.0f;           // GL.5: the chip row under the header
 
@@ -223,6 +248,9 @@ private:
   ViewContext::Subscription docSub_;
   ViewContext::Subscription viewSub_;
   uint64_t layerSerial_ = 0;
+  doc::Snapshot snap_;                             // GL.7: keeps lanes_ alive
+  std::vector<const doc::AutomationLane*> lanes_;  // the groove's lanes (empty: not automated)
+  Ticks shownCycle_ = 0;                           // the cycle start whose values the circle shows
 };
 
 class GrooveFace final : public TreeFace {

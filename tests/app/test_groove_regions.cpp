@@ -177,3 +177,33 @@ TEST_CASE("GR.12 link: a track's sections swing that track alone; a group's warp
   CHECK(s.onsets({s.a, s.b}) == std::vector<Onsets>{{0, 12000}, {0, 12000}});
   CHECK_FALSE(s.image().hasNoteWarps());
 }
+
+TEST_CASE("GL.7 link: a groove's swing lane plays through the warp; a breakpoint edit recompiles the warp, lowers and compiles nothing") {
+  Song s;
+  s.regions({Song::R{{0, 4 * P}, beatOf(swing8()), s.a}});
+  CHECK(s.onsets({s.a}) == std::vector<Onsets>{{0, 16000}});
+  const GrooveId g = trackGroove(s.doc(), s.a)->id;
+  // The lane on B (any track holds it): s = 0.5 → the off-beat at 3P/4.
+  auto l = std::make_shared<AutomationLane>();
+  l->id = s.store.ids().lane();
+  l->param = ParamRef::groove(ParamKind::GrooveSwing, g, GrooveLayer::Beat);
+  const BreakpointId bp = s.store.ids().breakpoint();
+  l->points.push_back({0, 0.5f, 0.0f, bp});
+  REQUIRE(s.store.dispatch(AddAutomationLane{s.b, l}).ok());
+  s.link->flush();
+  CHECK(s.onsets({s.a, s.b}) == std::vector<Onsets>{{0, 18000}, {0, 12000}});
+  const app::LinkStats st = s.link->stats();
+  // Move it back to 1/3: an Automation-only change; the warp is compiled again and the image republished.
+  REQUIRE(s.store.dispatch(UpdateBreakpoints{s.b, l->id, {{0, static_cast<float>(1.0 / 3.0), 0.0f, bp}}}).ok());
+  s.link->flush();
+  CHECK(s.onsets({s.a}) == std::vector<Onsets>{{0, 16000}});
+  CHECK(s.link->stats().regionCompiles == st.regionCompiles + 1);
+  CHECK(s.link->stats().sequencePublishes > st.sequencePublishes);
+  // The lane's host track (B) is a new Track object, so its sequence key moves and B alone is lowered again (its clips
+  // reused); the groove's users and the graph are untouched.
+  CHECK(s.link->stats().trackLowerings <= st.trackLowerings + 1);
+  CHECK(s.link->stats().clipLowerings == st.clipLowerings);
+  CHECK(s.link->stats().compiles == st.compiles);
+  // The lane itself drives no runtime param and follows no warp.
+  CHECK(s.image().automationWarpOf(s.b.value).identity());
+}

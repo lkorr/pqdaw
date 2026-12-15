@@ -1299,7 +1299,7 @@ void ProjectLink::publishAutomation(const doc::Project& p) {
       // Overridden by hand (T3.15's "Re-enable Automation"): the document value plays until re-enabled (M4).
       if (ctx_ != nullptr && ctx_->automationOverridden(lane->param)) continue;
       const bool deviceKind = doc::isDeviceParamKind(lane->param.kind);
-      if (!doc::isTrackParam(lane->param.kind) && !deviceKind)
+      if (doc::isTuningParamKind(lane->param.kind))
         if (const doc::TuningSlot* ts = doc::findTuning(p, doc::TuningId{lane->param.owner});
             ts != nullptr && !doc::hasTuningSignal(ts->def) && inert.empty())
           inert = ts->name;
@@ -1497,7 +1497,7 @@ std::shared_ptr<const NoteStageStatus> ProjectLink::noteStageStatus(doc::DeviceI
 // The tuning node input an automation lane on `ref` drives per sample (T2.6-fix2): the live input of the current
 // table of its tuning, or null (not a tuning param, or the tuning has no table).
 const float** ProjectLink::liveTap(const doc::Project& p, const doc::ParamRef& ref, uint32_t* slotOut) {
-  if (doc::isTrackParam(ref.kind) || doc::isDeviceParamKind(ref.kind)) return nullptr;
+  if (!doc::isTuningParamKind(ref.kind)) return nullptr;  // (GL.7: a groove lane has no tap either)
   const doc::TuningSlot* slot = doc::findTuning(p, doc::TuningId{ref.owner});
   if (slot == nullptr) return nullptr;
   std::lock_guard lock(mutex_);
@@ -1724,6 +1724,13 @@ void ProjectLink::onDocumentChange(const doc::StoreEvent& e) {
       (c.has(doc::kChangeParam) && !c.tunings.empty())) {
     if (reset || relocated) ++resolution_;
     publishAudio(p);
+  }
+  // GL.7: a groove's automation lanes are compiled into the warps (not runtime params): a lane edit that changes the
+  // warps republishes what plays through them (the sequences; the audio clips' warps).
+  if (c.has(doc::kChangeAutomation) && !reset) {
+    const bool audioToo = refreshRegionWarps(p);
+    if (regionGen_ != seqRegionGen_) publishSequences(p, true);
+    if (audioToo) publishAudio(p);
   }
   if (reset || compile || c.has(doc::kChangeAutomation)) publishAutomation(p);  // taps follow the tables
   if (compile) {

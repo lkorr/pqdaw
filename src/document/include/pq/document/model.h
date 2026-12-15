@@ -174,6 +174,12 @@ enum class ParamKind : uint8_t {
   // set the monitor gate "<id>:monitor" of an audio track with an input (lower.h "Signal flow": Audio).
   TrackArm,
   TrackMonitor,
+  // GL.7: a groove's controls (owner = groove id, target = the layer: GrooveLayer as a number, Bar 0 / Beat 1). Their
+  // lanes live on any track, as tuning lanes do; they are not runtime params: the off-thread warp compile
+  // (region_groove.h) samples them at every cycle start of the groove's sections.
+  GrooveHardness,  // [−1, 1] (pq/document/groove.h "hardness")
+  GrooveSwing,     // [−1, 1], the stored s (the controls show 200 · s %)
+  GrooveMode,      // the MOS mode (GrooveMos::rotation), rounded, taken mod the mode count
 };
 
 struct ParamRef {
@@ -184,6 +190,8 @@ struct ParamRef {
 
   static ParamRef track(ParamKind k, TrackId t, TrackId target = {}) { return {k, t.value, target.value}; }
   static ParamRef tuning(ParamKind k, TuningId t) { return {k, t.value, 0}; }
+  // GL.7: a groove control of one layer (GrooveHardness / GrooveSwing / GrooveMode).
+  static ParamRef groove(ParamKind k, GrooveId g, GrooveLayer layer) { return {k, g.value, static_cast<uint32_t>(layer)}; }
   static ParamRef device(DeviceId d, std::string_view param);  // {DeviceParam, d, deviceParamHash(param)}
   static ParamRef wireAmount(WireId w) { return {ParamKind::WireAmount, w.value, 0}; }
   // TMM.3: {MetaParam, d, deviceParamHash(path + "." + param)}.
@@ -192,6 +200,10 @@ struct ParamRef {
 // FNV-1a 32 of a device param's name: the ParamRef target of a device param (QUESTIONS Q129, item 2).
 uint32_t deviceParamHash(std::string_view name) noexcept;
 bool isTrackParam(ParamKind k) noexcept;
+// A tuning's param (owner = tuning id): TuningReference … MosStretch.
+bool isTuningParamKind(ParamKind k) noexcept;
+// GL.7: a groove's control (owner = groove id, target = layer): GrooveHardness, GrooveSwing, GrooveMode.
+bool isGrooveParamKind(ParamKind k) noexcept;
 // Whether a param of kind `k` can have an automation lane (every kind but solo; T4.18: device params, wire amounts and
 // chain volumes / pans too). The ParamRef form is exact: of a chain's values only kChainVolume / kChainPan.
 bool isAutomatable(ParamKind k) noexcept;

@@ -7,6 +7,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <vector>
 
@@ -17,6 +18,9 @@
 #include "pq/document/midi_export.h"
 #include "pq/document/midi_file.h"
 #include "pq/document/region_groove.h"
+#include "pq/document/serialize.h"
+#include "pq/core/alloc_trap.h"
+#include "pq/core/automation_curve.h"
 
 using namespace pq;
 using namespace pq::doc;
@@ -343,4 +347,138 @@ TEST_CASE("GL.5 RegionWarps: the Master is disabled (straight); enabling it groo
   must(f.store, ops::setGrooveEnabled(f.doc(), m, false));
   CHECK(RegionWarps(f.doc()).noteWarp(f.lead).identity());
   CHECK(masterGrooveOf(f.doc())->sections.size() == 1);
+}
+
+// ---- GL.7: groove automation (hardness, swing, mode), sampled per cycle ----
+
+namespace {
+
+// A lane of `r` on track `on` with `pts` (tick, value), linear.
+LaneId addGrooveLane(Fixture& f, TrackId on, ParamRef r, std::vector<std::pair<Ticks, float>> pts) {
+  auto l = std::make_shared<AutomationLane>();
+  l->id = f.store.ids().lane();
+  l->param = r;
+  for (const auto& [t, v] : pts) l->points.push_back({t, v, 0.0f, f.store.ids().breakpoint()});
+  const Status s = f.store.dispatch(AddAutomationLane{on, l});
+  REQUIRE_MESSAGE(s.ok(), (s.ok() ? std::string() : s.error().message));
+  return l->id;
+}
+
+// fwd of `x` under one static section [0, period) of layers `l` (the reference a cycle must match).
+Ticks staticFwd(const GrooveLayers& l, Ticks x) {
+  WarpPool pool;
+  const WarpCycleId c = addGrooveCycle(pool, l, WarpFollow::Both);
+  const WarpRange r = pool.addWarp(std::vector<WarpPiece>{{c, 0, grooveLayersPeriod(l), 0}});
+  return pool.view(r).fwd(x);
+}
+
+}  // namespace
+
+TEST_CASE("GL.7 groove automation: a hardness ramp over 4 bars — each bar's onsets are that bar's static groove") {
+  Fixture f;
+  const GrooveLayers base{grooveSetMos(grooveDivide(W, 8), 3, 5), Groove{}};  // a 3L 5s bar layer
+  const GrooveId g = groove_test::trackGroove(f.store, f.lead, {groove_test::section({0, 4 * W}, base)});
+  // The lane lives on another track (any track holds it, as a tuning lane): 0.2 at bar 1 → 0.8 at bar 4.
+  addGrooveLane(f, f.bass, ParamRef::groove(ParamKind::GrooveHardness, g, GrooveLayer::Bar), {{0, 0.2f}, {3 * W, 0.8f}});
+  const AutomationLane& lane = *findTrackPtr(f.doc(), f.bass)->lanes.back();
+  const RegionWarps w(f.doc());
+  const TimeWarp r = w.noteWarp(f.lead);
+  REQUIRE_FALSE(r.identity());
+  CHECK(r.spans().size() == 4);  // one table per distinct value, one piece per bar
+  const std::vector<GrooveNode> nodes = grooveNodes(base.bar);
+  for (Ticks bar = 0; bar < 4; ++bar) {
+    CAPTURE(bar);
+    GrooveLayers l = base;
+    const double h = pq::evalAutomation(std::span<const Breakpoint>(lane.points), static_cast<double>(bar * W));
+    CHECK(h == doctest::Approx(0.2 + 0.2 * static_cast<double>(bar)));
+    l.bar = grooveSetHardness(base.bar, h);
+    CHECK_FALSE(grooveLayersIsStraight(l));
+    for (const GrooveNode& n : nodes) CHECK(r.fwd(bar * W + n.src) - bar * W == staticFwd(l, n.src));
+    CHECK(r.fwd(bar * W) == bar * W);  // continuous: identity at every cycle start
+  }
+  // Harder bars move the onsets: bar 4's third onset is not bar 1's.
+  CHECK(r.fwd(3 * W + nodes[2].src) - 3 * W != r.fwd(nodes[2].src));
+  // The lane itself is never warped (no home track): straight.
+  const Track* bass = findTrackPtr(f.doc(), f.bass);
+  REQUIRE(bass != nullptr);
+  CHECK_FALSE(laneWarpOwner(*bass, *bass->lanes.back()).valid());
+  // A constant lane: one value everywhere → one piece over the whole section.
+  Fixture f2;
+  const GrooveId g2 = groove_test::trackGroove(f2.store, f2.lead, {groove_test::section({0, 4 * W}, base)});
+  addGrooveLane(f2, f2.lead, ParamRef::groove(ParamKind::GrooveHardness, g2, GrooveLayer::Bar), {{0, 0.5f}});
+  const RegionWarps w2(f2.doc());
+  CHECK(w2.noteWarp(f2.lead).spans().size() == 1);
+  GrooveLayers half = base;
+  half.bar = grooveSetHardness(base.bar, 0.5);
+  CHECK(w2.noteWarp(f2.lead).fwd(3 * W + nodes[2].src) - 3 * W == staticFwd(half, nodes[2].src));
+}
+
+TEST_CASE("GL.7 groove automation: swing and mode lanes per layer, the key follows the points, RemoveGroove drops the lanes") {
+  Fixture f;
+  // (GL.6: nested — the beat layer's period becomes the bar's eighth, P/2, each cut in two)
+  const GrooveLayers base = normalizeGrooveLayers({grooveSetMos(grooveDivide(W, 8), 3, 5), grooveDivide(P, 2)});
+  const GrooveId g = groove_test::trackGroove(f.store, f.lead, {groove_test::section({0, 2 * W}, base)});
+  const RegionWarps::Key k0 = RegionWarps::keyOf(f.doc());
+  // Beat-layer swing steps at bar 2 (the section period is the bar layer's); the bar layer's mode M2 there.
+  addGrooveLane(f, f.lead, ParamRef::groove(ParamKind::GrooveSwing, g, GrooveLayer::Beat), {{0, 0.0f}, {W, 0.0f}, {W, 1.0f / 3.0f}});
+  addGrooveLane(f, f.lead, ParamRef::groove(ParamKind::GrooveMode, g, GrooveLayer::Bar), {{0, 0.0f}, {W, 0.0f}, {W, 1.0f}});
+  const RegionWarps::Key k1 = RegionWarps::keyOf(f.doc());
+  CHECK_FALSE(k1 == k0);
+  CHECK(k1.lanes.size() == 2);
+  const RegionWarps w(f.doc());
+  GrooveLayers bar2 = base;
+  bar2.beat = grooveSwing(base.beat, 1.0 / 3.0);
+  bar2.bar = grooveSetRotation(base.bar, 1);
+  for (Ticks x = 0; x < W; x += P / 8) {
+    CAPTURE(x);
+    CHECK(w.noteWarp(f.lead).fwd(x) == staticFwd(base, x));
+    CHECK(w.noteWarp(f.lead).fwd(W + x) - W == staticFwd(bar2, x));
+  }
+  // Asked again: the same key (no recompile).
+  CHECK(RegionWarps::keyOf(f.doc()) == k1);
+  // grooveLayersAt / automatedCycleStart: what the views show for a tick inside bar 2.
+  const GrooveSection& sec = findGroove(f.doc(), g)->sections.front();
+  CHECK(automatedCycleStart(sec, W + 7) == W);
+  CHECK(grooveLayersAt(sec.groove, grooveLanes(f.doc(), g), W) == bar2);
+  // A file round trip keeps a beat-layer lane (target 1).
+  {
+    const Result<std::string> text = serializeProject(f.doc());
+    REQUIRE(text.ok());
+    const Result<LoadedProject> back = parseProject(text.value());
+    REQUIRE_MESSAGE(back.ok(), (back.ok() ? std::string() : back.error().message));
+    CHECK(RegionWarps::keyOf(*back.value().project) == k1);
+  }
+  // Removing the groove (the track Off first) removes its lanes wherever they live.
+  REQUIRE(f.store.dispatch(SetTrackGroove{f.lead, GrooveAssignment::off()}).ok());
+  REQUIRE(f.store.dispatch(RemoveGroove{g}).ok());
+  bool any = false;
+  forEachTrack(f.doc(), [&](const Track& t, const Track*) {
+    for (const LanePtr& l : t.lanes) any = any || isGrooveParamKind(l->param.kind);
+  });
+  CHECK_FALSE(any);
+}
+
+TEST_CASE("GL.7 groove automation: lookups over per-cycle pieces allocate nothing (RtScope); the compile cost and the cap") {
+  Fixture f;
+  const GrooveLayers base = normalizeGrooveLayers({grooveSetMos(grooveDivide(W, 8), 3, 5), grooveSwing(grooveDivide(P, 2), 0.1)});
+  // 4096 bars, hardness ramping over all of them: past kMaxAutomatedCycles, so every 2nd cycle start is sampled.
+  const Ticks bars = 2 * kMaxAutomatedCycles;
+  const GrooveId g = groove_test::trackGroove(f.store, f.lead, {groove_test::section({0, bars * W}, base)});
+  addGrooveLane(f, f.bass, ParamRef::groove(ParamKind::GrooveHardness, g, GrooveLayer::Bar), {{0, -0.9f}, {bars * W, 0.9f}});
+  const auto t0 = std::chrono::steady_clock::now();
+  const RegionWarps w(f.doc());
+  const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+  MESSAGE("GL.7 compile: " << bars << " bars ramped, " << w.noteWarp(f.lead).spans().size() << " spans, " << ms << " ms");
+  const TimeWarp r = w.noteWarp(f.lead);
+  CHECK(r.spans().size() <= static_cast<size_t>(kMaxAutomatedCycles));
+  CHECK(automatedCycleStride(bars) == 2);
+  // Values step per sampled cycle: bar 3 plays bar 2's table.
+  const std::vector<GrooveNode> nodes = grooveNodes(base.bar);
+  CHECK(r.fwd(3 * W + nodes[2].src) - 3 * W == r.fwd(2 * W + nodes[2].src) - 2 * W);
+  WarpCursor c;
+  Ticks sum = 0;
+  CHECK(pq::alloc_trap::countRtViolations([&] {
+          for (Ticks x = 0; x < 64 * W; x += P / 8) sum += r.fwd(x, c) + r.inv(x, c);
+        }) == 0);
+  CHECK(sum > 0);
 }

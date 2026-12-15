@@ -17,6 +17,15 @@
 // param or a device-kind param follow their home track's automation warp (laneWarpOwner); every other lane (tuning
 // params, …) has no home track and is straight.
 //
+// GL.7: a groove's automation lanes (ParamKind GrooveHardness / GrooveSwing / GrooveMode, owner = the groove, target =
+// the layer; on any track) are sampled at every CYCLE START of each section (cycles of the section period, anchored at
+// range.start): cycle c plays grooveLayersAt(section layers, lanes, c) — the values step per cycle (a mid-cycle change
+// would break the cycle's continuity). One cycle table per distinct sampled layers (deduplicated by grooveLayersHash,
+// then compared exactly), one WarpPiece per run of equal cycles. A section of more than kMaxAutomatedCycles cycles
+// samples every `stride`-th cycle start (automatedCycleStride; measured: tests/document/test_region_groove.cpp "GL.7
+// compile cost"), so a long fine section cannot blow up the compile or the span pool. These lanes are not runtime params
+// and never warped themselves (laneWarpOwner: straight).
+//
 // Not RT code; the lookups (TimeWarp) are RT-safe. Movable (the pool's buffers move with it: views stay valid).
 
 #include <cstdint>
@@ -39,12 +48,23 @@ public:
   };
   // GL.5: what the compile depends on — the grooves that play (id, sections) and every track using one — so a cache
   // (ProjectLink, the views) recompiles only when it changes. One tree walk to make.
+  // GL.7: an automation lane of a groove that plays (with points), by param; equal when its points are.
+  struct LaneKey {
+    ParamRef param;
+    LanePtr lane;
+    friend bool operator==(const LaneKey& a, const LaneKey& b) noexcept {
+      return a.param == b.param && (a.lane == b.lane || (a.lane && b.lane && a.lane->points == b.lane->points));
+    }
+  };
   struct Key {
     std::vector<std::pair<uint32_t, std::vector<GrooveSection>>> grooves;  // by id
     std::vector<std::pair<uint32_t, uint32_t>> users;                      // (track, groove), by track
+    std::vector<LaneKey> lanes;                                            // GL.7: the grooves' lanes, by param
     friend bool operator==(const Key&, const Key&) = default;
   };
   static Key keyOf(const Project& p);
+  // The key of one track's groove alone (one groove, one user, its lanes; empty: the track plays straight).
+  static Key keyOfTrack(const Project& p, TrackId t);
 
   RegionWarps() = default;  // no grooves: identity everywhere
   explicit RegionWarps(const Project& p);
@@ -75,8 +95,23 @@ private:
   std::vector<TrackWarps> tracks_;
 };
 
+// ---- GL.7: groove automation ----
+inline constexpr int64_t kMaxAutomatedCycles = 2048;  // per section (see the top)
+// Every how many cycles an automated section of `cycles` cycles samples its lanes (1 up to kMaxAutomatedCycles).
+constexpr int64_t automatedCycleStride(int64_t cycles) noexcept {
+  return cycles <= kMaxAutomatedCycles ? 1 : (cycles + kMaxAutomatedCycles - 1) / kMaxAutomatedCycles;
+}
+// The lanes of groove `g` that have points, on any track (at most one per param).
+std::vector<const AutomationLane*> grooveLanes(const Project& p, GrooveId g);
+// `base` (a section's layers) with `lanes` (one groove's) sampled at tick `at`: hardness, swing, mode set on their layer
+// through the groove setters (the hand offsets stay; no MOS: hardness and mode change nothing). THE function the
+// compile uses per cycle; the views use it to show the cycle that plays.
+GrooveLayers grooveLayersAt(const GrooveLayers& base, std::span<const AutomationLane* const> lanes, Ticks at);
+// The cycle start whose sampled values play at `t` inside section `s` (t clamped into the section; the stride above).
+Ticks automatedCycleStart(const GrooveSection& s, Ticks t) noexcept;
+
 // Whose automation warp lane `lane` (on track `home`) follows: home's id for a track or device-kind param, invalid
-// (straight) for every other kind.
+// (straight) for every other kind (tuning and GL.7 groove lanes).
 TrackId laneWarpOwner(const Track& home, const AutomationLane& lane) noexcept;
 
 }  // namespace pq::doc

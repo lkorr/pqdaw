@@ -11,13 +11,8 @@ void TrackRegionWarp::clear() {
 }
 
 bool TrackRegionWarp::update(const doc::Project& p, doc::TrackId track) {
-  // GL.5: the key of the track's groove alone (RegionWarps::Key with one groove and one user; empty: straight).
-  doc::RegionWarps::Key key;
-  const doc::GrooveSlot* g = track.valid() ? doc::trackGroove(p, track) : nullptr;
-  if (g != nullptr && g->enabled && !g->sections.empty()) {
-    key.grooves.emplace_back(g->id.value, g->sections);
-    key.users.emplace_back(track.value, g->id.value);
-  }
+  // GL.5: the key of the track's groove alone (one groove, one user; GL.7: its lanes; empty: straight).
+  doc::RegionWarps::Key key = doc::RegionWarps::keyOfTrack(p, track);
   if (track == track_ && key == key_) return false;
   const bool wasIdentity = warp_.identity();
   track_ = track;

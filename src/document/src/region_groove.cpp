@@ -1,7 +1,11 @@
 #include "pq/document/region_groove.h"
 
 #include <algorithm>
+#include <cmath>
+#include <optional>
+#include <unordered_map>
 
+#include "pq/core/automation_curve.h"
 #include "pq/document/groove.h"
 
 namespace pq::doc {
@@ -39,17 +43,48 @@ void collect(const Project& p, RegionWarps::Key& k) {
   std::sort(k.users.begin(), k.users.end());
 }
 
+// GL.7: the lanes (with points) of the grooves in k.grooves, by param.
+void collectLanes(const Project& p, RegionWarps::Key& k) {
+  k.lanes.clear();
+  if (k.grooves.empty()) return;
+  forEachTrack(p, [&](const Track& t, const Track*) {
+    for (const LanePtr& l : t.lanes)
+      if (isGrooveParamKind(l->param.kind) && !l->points.empty() &&
+          std::any_of(k.grooves.begin(), k.grooves.end(), [&](const auto& g) { return g.first == l->param.owner; }))
+        k.lanes.push_back({l->param, l});
+  });
+  std::sort(k.lanes.begin(), k.lanes.end(), [](const auto& a, const auto& b) { return a.param < b.param; });
+}
+
+// GL.7: the cycle tables of one set of layers (Bar, Beat, Both; one layer at identity: Both is the other one's table).
+struct Tables {
+  WarpCycleId a = kIdentityCycle, b = kIdentityCycle, both = kIdentityCycle;
+  bool operator==(const Tables&) const = default;
+};
+
 }  // namespace
 
 RegionWarps::Key RegionWarps::keyOf(const Project& p) {
   Key k;
   collect(p, k);
+  collectLanes(p, k);
+  return k;
+}
+
+RegionWarps::Key RegionWarps::keyOfTrack(const Project& p, TrackId track) {
+  Key k;
+  const GrooveSlot* g = track.valid() ? trackGroove(p, track) : nullptr;
+  if (g == nullptr || !g->enabled || g->sections.empty()) return k;
+  k.grooves.emplace_back(g->id.value, g->sections);
+  k.users.emplace_back(track.value, g->id.value);
+  collectLanes(p, k);
   return k;
 }
 
 RegionWarps::RegionWarps(const Project& p) {
   Key k;
   collect(p, k);
+  collectLanes(p, k);
   compile(k);
 }
 
@@ -65,6 +100,9 @@ void RegionWarps::compile(const Key& k) {
   std::vector<GrooveWarps> grooves;
   grooves.reserve(k.grooves.size());
   std::vector<WarpPiece> notes, automation, bar, beat;
+  std::vector<const AutomationLane*> lanes;
+  std::unordered_multimap<uint64_t, size_t> seen;  // GL.7: grooveLayersHash → index into `cache`
+  std::vector<std::pair<GrooveLayers, Tables>> cache;
   for (const auto& [id, sections] : k.grooves) {
     if (std::none_of(k.users.begin(), k.users.end(), [&](const auto& u) { return u.second == id; })) continue;
     notes.clear();
@@ -72,20 +110,66 @@ void RegionWarps::compile(const Key& k) {
     bar.clear();
     beat.clear();
     bool layered = false;  // some section warps both layers (else each layer alone is `notes` where it warps)
-    for (const GrooveSection& r : sections) {
-      const WarpCycleId a = addGrooveCycle(pool_, r.groove, WarpFollow::Bar);
-      const WarpCycleId b = addGrooveCycle(pool_, r.groove, WarpFollow::Beat);
-      const bool two = a != kIdentityCycle && b != kIdentityCycle;
+    // GL.7: this groove's lanes (the key's, by param).
+    lanes.clear();
+    for (const LaneKey& l : k.lanes)
+      if (l.param.owner == id) lanes.push_back(l.lane.get());
+    const auto tablesOf = [&](const GrooveLayers& l) {
+      Tables t{addGrooveCycle(pool_, l, WarpFollow::Bar), addGrooveCycle(pool_, l, WarpFollow::Beat), kIdentityCycle};
+      const bool two = t.a != kIdentityCycle && t.b != kIdentityCycle;
       layered |= two;
-      // (one layer at identity: Both is the other one's table)
-      const WarpCycleId both = two ? addGrooveCycle(pool_, r.groove, WarpFollow::Both) : a != kIdentityCycle ? a : b;
-      if (a != kIdentityCycle) bar.push_back({a, r.range.start, r.range.end, r.range.start});
-      if (b != kIdentityCycle) beat.push_back({b, r.range.start, r.range.end, r.range.start});
-      if (both == kIdentityCycle) continue;
-      const WarpPiece w{both, r.range.start, r.range.end, r.range.start};
-      notes.push_back(w);
-      if (r.warpsAutomation) automation.push_back(w);
+      t.both = two ? addGrooveCycle(pool_, l, WarpFollow::Both) : t.a != kIdentityCycle ? t.a : t.b;
+      return t;
+    };
+    // The pieces of [begin, end), cycles anchored at `origin`; a run continuing the last one (same tables, adjacent,
+    // same section) extends it instead.
+    std::optional<Tables> last;
+    Ticks lastEnd = 0;
+    const auto emit = [&](const Tables& t, Ticks begin, Ticks end, Ticks origin, bool warpsAuto) {
+      const bool extend = last && *last == t && lastEnd == begin;
+      const auto put = [&](std::vector<WarpPiece>& v, WarpCycleId c) {
+        if (c == kIdentityCycle) return;
+        if (extend) v.back().end = end;
+        else v.push_back({c, begin, end, origin});
+      };
+      put(bar, t.a);
+      put(beat, t.b);
+      put(notes, t.both);
+      if (warpsAuto) put(automation, t.both);
+      last = t;
+      lastEnd = end;
+    };
+    for (const GrooveSection& r : sections) {
+      last.reset();
+      const Ticks period = grooveLayersPeriod(r.groove);
+      if (lanes.empty() || period < 2) {
+        emit(tablesOf(r.groove), r.range.start, r.range.end, r.range.start, r.warpsAutomation);
+        continue;
+      }
+      // GL.7: one sample per cycle start (every stride-th), one table set per distinct sampled layers.
+      const Ticks step = period * automatedCycleStride((r.range.end - r.range.start) / period);
+      for (Ticks c = r.range.start; c < r.range.end; c += step) {
+        GrooveLayers l = grooveLayersAt(r.groove, lanes, c);
+        const uint64_t h = grooveLayersHash(l);
+        Tables t;
+        bool found = false;
+        for (auto [it, e] = seen.equal_range(h); it != e; ++it)
+          if (cache[it->second].first == l) {
+            t = cache[it->second].second;
+            found = true;
+            break;
+          }
+        if (!found) {
+          t = tablesOf(l);
+          seen.emplace(h, cache.size());
+          cache.emplace_back(std::move(l), t);
+        }
+        // (every piece's origin is the section's start: each cycle start is start + k · period)
+        emit(t, c, std::min(c + step, r.range.end), r.range.start, r.warpsAutomation);
+      }
     }
+    seen.clear();
+    cache.clear();
     if (notes.empty()) continue;
     GrooveWarps w{id, pool_.addWarp(notes), {}, {}, {}};
     if (automation.size() == notes.size()) w.automation = w.notes;
@@ -124,6 +208,43 @@ WarpRange RegionWarps::notes(TrackId t, WarpFollow follow) const noexcept {
 WarpRange RegionWarps::automation(TrackId t) const noexcept {
   const TrackWarps* w = find(t);
   return w != nullptr ? w->automation : WarpRange{};
+}
+
+std::vector<const AutomationLane*> grooveLanes(const Project& p, GrooveId g) {
+  std::vector<const AutomationLane*> out;
+  forEachTrack(p, [&](const Track& t, const Track*) {
+    for (const LanePtr& l : t.lanes)
+      if (isGrooveParamKind(l->param.kind) && l->param.owner == g.value && !l->points.empty()) out.push_back(l.get());
+  });
+  std::sort(out.begin(), out.end(), [](const AutomationLane* a, const AutomationLane* b) { return a->param < b->param; });
+  return out;
+}
+
+GrooveLayers grooveLayersAt(const GrooveLayers& base, std::span<const AutomationLane* const> lanes, Ticks at) {
+  GrooveLayers l = base;
+  for (const AutomationLane* lane : lanes) {
+    if (lane->param.target > static_cast<uint32_t>(GrooveLayer::Beat)) continue;
+    Groove& g = grooveLayer(l, static_cast<GrooveLayer>(lane->param.target));
+    if (g.period < 2) continue;  // an off layer stays off
+    const double v = pq::evalAutomation(std::span<const Breakpoint>(lane->points), static_cast<double>(at), 0.0);
+    switch (lane->param.kind) {
+      case ParamKind::GrooveHardness: g = grooveSetHardness(g, std::clamp(v, -1.0, 1.0)); break;
+      case ParamKind::GrooveSwing: g = grooveSwing(g, v); break;
+      case ParamKind::GrooveMode:
+        g = grooveSetRotation(g, static_cast<int32_t>(std::lround(std::clamp(v, 0.0, static_cast<double>(kMaxFigure)))));
+        break;
+      default: break;
+    }
+  }
+  return l;
+}
+
+Ticks automatedCycleStart(const GrooveSection& s, Ticks t) noexcept {
+  const Ticks period = grooveLayersPeriod(s.groove);
+  if (period < 2 || s.range.end <= s.range.start) return s.range.start;
+  const Ticks step = period * automatedCycleStride((s.range.end - s.range.start) / period);
+  const Ticks u = std::clamp(t, s.range.start, s.range.end - 1) - s.range.start;
+  return s.range.start + (u / step) * step;
 }
 
 TrackId laneWarpOwner(const Track& home, const AutomationLane& lane) noexcept {

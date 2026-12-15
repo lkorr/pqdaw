@@ -539,7 +539,13 @@ void ArrangementView::onDocument(const doc::StoreEvent& e) {
       lanesUnchanged = c.clips.empty() && c.locators.empty() && c.tunings.empty() && c.lanes.empty();
     }
   }
+  // GL.7: breakpoints of a groove's lanes move the warped clips (the groove compile samples them): everything repaints.
+  const uint64_t regionGen = model_->regionGeneration();
   rebuildRows(lanesUnchanged);
+  if (automationOnly && model_->regionGeneration() != regionGen) {
+    automationOnly = false;
+    invalidateArrange();
+  }
   if (automationOnly) automation_->damageLanes(c.lanes);
   editor_->afterDocumentChange(e);
   comper_->afterDocumentChange();

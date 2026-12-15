@@ -137,6 +137,8 @@ public:
   std::string targetLabel() const;
   // GL.5: the track the header's groove chip shows: a selected track that plays the set's groove, else one that does.
   doc::TrackId chipTrack() const;
+  // GL.7: "Show Automation" of the edited layer's control `k` of the set's (first) groove, under chipTrack().
+  bool showAutomation(doc::ParamKind k);
   ViewContext& viewContext() const noexcept;
   // The rows are dimmed / highlighted (open), and whether row `i` of `rows` is not one of the targets.
   bool dimming() const noexcept;

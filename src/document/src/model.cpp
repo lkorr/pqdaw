@@ -138,6 +138,23 @@ bool isTrackParam(ParamKind k) noexcept {
   }
 }
 
+bool isTuningParamKind(ParamKind k) noexcept {
+  switch (k) {
+    case ParamKind::TuningReference:
+    case ParamKind::TuningEquave:
+    case ParamKind::MosGenerator:
+    case ParamKind::MosPeriod:
+    case ParamKind::MosStretch:
+      return true;
+    default:
+      return false;
+  }
+}
+
+bool isGrooveParamKind(ParamKind k) noexcept {
+  return k == ParamKind::GrooveHardness || k == ParamKind::GrooveSwing || k == ParamKind::GrooveMode;
+}
+
 // T4.18: device params and wire amounts are automatable too (lanes on the device's track).
 bool isAutomatable(ParamKind k) noexcept {
   return k != ParamKind::TrackSolo && k != ParamKind::MetaParam && k != ParamKind::TrackArm &&  // TMM.3, T6.1
@@ -613,6 +630,9 @@ ParamRange paramRange(ParamKind k) noexcept {
     case ParamKind::MetaParam: return {-1e30, 1e30};  // TMM.3: the meta type's own range applies
     case ParamKind::TrackArm: return {0.0, 1.0};       // T6.1
     case ParamKind::TrackMonitor: return {0.0, 2.0};   // T6.1: MonitorMode
+    case ParamKind::GrooveHardness:                    // GL.7
+    case ParamKind::GrooveSwing: return {-1.0, 1.0};
+    case ParamKind::GrooveMode: return {0.0, static_cast<double>(kMaxFigure - 1)};
   }
   return {};
 }

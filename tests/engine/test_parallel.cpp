@@ -2343,7 +2343,9 @@ TEST_CASE("MT.1 oracle: sidechain and modulation merges") {
 // GR.4: the timeline as every track's event source and the block hook, its sequence warped per track (8th swing, a
 // 3-beat cycle, one track unwarped), with curved notes, a clip loop, an arrangement loop and a locate: the events the
 // preamble produces are the same at every thread count, so is everything rendered from them.
-Result warpedTimelineScenario(eng::AudioWorkers* w) {
+// GL.7: `perCycle` — the swing warp as a groove automation compiles it (doc::RegionWarps: one piece per cycle run, a
+// table per distinct value): every beat its own piece, stepping through three swing amounts.
+Result warpedTimelineScenario(eng::AudioWorkers* w, bool perCycle) {
   const pq::Ticks P = pq::kPpq;
   auto r = std::make_unique<Rig>();
   r->proj = project_fixture::makeProject(Options{6, 2, -1, -1});
@@ -2360,7 +2362,14 @@ Result warpedTimelineScenario(eng::AudioWorkers* w) {
   eng::SequenceBuildOptions so;
   const pq::WarpCycleId swing = so.warps.addCycle(P, std::vector<pq::WarpNode>{{P / 2, 2 * P / 3}});
   const pq::WarpCycleId three = so.warps.addCycle(3 * P, std::vector<pq::WarpNode>{{P, P / 2}, {2 * P, 5 * P / 2}});
-  const pq::WarpRange sw = so.warps.addWarp(std::vector<pq::WarpPiece>{{swing, 0, 64 * P, 0}});
+  std::vector<pq::WarpPiece> swPieces{{swing, 0, 64 * P, 0}};
+  if (perCycle) {
+    swPieces.clear();
+    pq::WarpCycleId amounts[3];
+    for (int a = 0; a < 3; ++a) amounts[a] = so.warps.addCycle(P, std::vector<pq::WarpNode>{{P / 2, P / 2 + (a + 1) * P / 12}});
+    for (pq::Ticks k = 0; k < 64; ++k) swPieces.push_back({amounts[k % 3], k * P, (k + 1) * P, 0});
+  }
+  const pq::WarpRange sw = so.warps.addWarp(swPieces);
   const pq::WarpRange tri = so.warps.addWarp(std::vector<pq::WarpPiece>{{three, 3 * P, 60 * P, 0}});
   std::vector<eng::TrackSequenceDesc> tracks(6);
   uint32_t id = 1;
@@ -2431,7 +2440,12 @@ Result warpedTimelineScenario(eng::AudioWorkers* w) {
 }
 
 TEST_CASE("GR.4 oracle: a timeline with region-warped tracks (swing, a 3-beat warp, curves, loops, a locate) on the pool") {
-  const Result ref = oracle(warpedTimelineScenario);
+  const Result ref = oracle([](eng::AudioWorkers* w) { return warpedTimelineScenario(w, false); });
+  CHECK(ref.violations == 0);
+}
+
+TEST_CASE("GL.7 oracle: a groove automation's per-cycle warp (a piece per beat, three swing tables) on the pool") {
+  const Result ref = oracle([](eng::AudioWorkers* w) { return warpedTimelineScenario(w, true); });
   CHECK(ref.violations == 0);
 }
 
