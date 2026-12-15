@@ -2783,3 +2783,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 ## 2026-12-14 · GL.6 merge fix · task/GL.6-merge-fix (merged 691affd2)
 - Did: the GL.6 × DS.4 merge pushed conflict markers to main (607d1254, orchestrator error); markers resolved in f6766cca; this branch restores a dropped `}` in test_drum_seq.cpp and re-records drumseq-panel-values-density/-bars (pitch columns + Grouping).
 - Verified: pq_tests_note_stage 1/1, pq_tests_document 530/531 (wavetable wall-clock under load, passes alone), pq_tests_views *rum* 64/64.
+
+## 2026-12-14 · GL.3 · task/GL.3-audio-groove-anchors (merged)
+- Did: pq::addClipWarps adds the groove's knots inside a clip (bar beats, sub-beats, section edges where R's slope changes) as anchors; markers keep priority (a knot within 1/8 of its R piece of a marker dropped, except in crossfades); Warp Off ends only; outside sections / identity / disabled groove bit-identical. GR.13 tests moved to the new rule.
+- Verified: pq_tests_core 132/132, pq_tests_timeline 153/153, pq_tests_playback GR.13/GL.3/groove/warp 18/18 (incl. 2-thread chaos), pq_tests_views arrangement audio/groove 66/66.
+- Perf / CPU-efficiency check: off-thread, O(knots); 64 div × 64 bars = 4095 knots in 0.46 ms; cap 2^16 anchors per clip; RT lookups unchanged.
+- Notes/blockers: marker margin measured from R's pieces (wider when only the bar layer swings). Not heard.
