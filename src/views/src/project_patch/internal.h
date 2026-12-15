@@ -198,7 +198,7 @@ std::optional<ui::Rect> tuningFaceWheelButton(const Face& f);
 inline constexpr std::string_view kGrooveFacePrefix = "groove:";
 std::string grooveFacePath(const Node& n);
 std::unique_ptr<Face> makeGrooveFace(ProjectPatchView& view, const ProjectPatch& pp, const Node& n);
-// The opened face's circle and a widget of its panel by name ("layer-bar", "create", "rotation", …) (tests; null: not
+// The opened face's circle and a widget of its panel by name ("layer-bar", "create", "mode", "mos-picker", …) (tests; null: not
 // an opened groove face, not laid out yet).
 groove::GrooveCircle* grooveFaceCircle(Face& f);
 ui::Widget* grooveFaceWidget(Face& f, std::string_view name);

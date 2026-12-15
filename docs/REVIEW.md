@@ -4157,3 +4157,18 @@ Per display (how it was drawn → what was wrong → what changed):
 - **To try**: Drum Machine on a track with a 3L 5s groove. Change the hardness in the circle: the dots and lines
   move with it. Open the values: the sliders appear under the grid.
 - **Not checked**: live.
+
+## 2026-12-15 · GC.1 · groove circle panel controls
+- **What changed**: under the opened groove block's circle there is now a row of MOS tiles: Even, then one tile per
+  family (1L 7s, 2L 6s, 3L 5s, 4L 4s for ÷8). 3L 5s and 5L 3s are one family. When the hardness is left of centre
+  the tiles read mirrored ("5L 3s"), so each tile names the rhythm you hear. With five tiles or fewer, each tile also
+  draws its rhythm as a row of long and short bars. Six to ten tiles go in two rows of names. Past ten (÷20 and up),
+  the last tile is "More ▾" and opens a menu with the rest.
+- Under the tiles is a notched **Mode** slider showing "Mode 3 / 8" and the mode's word. Click a notch, drag, or use
+  the wheel. Esc during a drag cancels it. The ◀ ▶ buttons in the circle's title are gone; the ring drag still works.
+- Captioned rows below: **Steps** `[−] ÷ 8 [+]` (drag sideways, wheel, double-click to type), Hardness, Swing (with
+  its number), Amount, and Reset Nodes. The block opens taller (540, was 432).
+- The arrangement strip and the piano roll keep their MOS dropdown, now one entry per family, labelled the same way.
+- **To try**: open a track's groove block, click through the tiles, drag the mode slider, and step ÷ with + and −.
+  Then move the hardness left of centre and watch the tile labels flip.
+- **Not checked**: live (goldens project-patch-groove-one / -two / -playing only).

@@ -111,13 +111,25 @@ struct GrooveFigure {
 GrooveFigure grooveFigure(const Groove& g, Ticks bar);
 
 // ---- MOS list ---------------------------------------------------------------------------------------------------------
-// Every aLbs with a ≥ 1, b ≥ 1, a + b = n, a ascending (non-coprime ones too: 4L4s is swing). Empty for n < 2.
+// GC.1: one entry per FAMILY — the unordered pair {a, b}, a + b = n, both ≥ 1, stored a ≤ b, a ascending (non-coprime
+// ones too: 4L4s is swing). aLbs and bLas are one family: the hardness is bipolar, its left half plays the mirror (DR.4),
+// so the list does not offer both. Empty for n < 2. (A stored MOS with nL > nS stays a valid document: grooveSetMos and
+// normalizeGroove accept either orientation.)
 std::vector<GrooveMos> grooveMosList(int32_t n);
 std::string grooveMosLabel(GrooveMos m);     // "3L 5s"; "—" when off
 // DR.4: the family that SOUNDS — `g.mos` with its counts swapped when the hardness is left of centre (h < 0: the
 // stored "s" steps are the long ones, so 3L 5s plays as 5L 3s; the rotation is the stored one). The stored key
 // (g.mos: what the MOS list selects) is unchanged; readouts of the rhythm (the grid chip, the hardness status) show this.
 GrooveMos grooveSoundingMos(const Groove& g) noexcept;
+// GC.1: whether the family of `g` sounds with more L than s steps (its sounding nL > nS; for nL == nS: a hardness left
+// of centre); false without a MOS. The MOS list reads mirrored then ("5L 3s" for the pair {3, 5}), and a pick keeps
+// that side (grooveSetMosPair).
+bool grooveMosMirrored(const Groove& g) noexcept;
+// The orientation the list shows pair {a, b} in for `g` (what a pick of it sounds as): {b, a} when grooveMosMirrored
+// and a ≠ b, else {a, b}. For g's own family this is grooveSoundingMos(g) (rotation aside).
+GrooveMos grooveMosPairShown(const Groove& g, GrooveMos pair) noexcept;
+// Whether `pair` is g's family, in either orientation.
+bool grooveIsMosFamily(const Groove& g, GrooveMos pair) noexcept;
 // L : s of a hardness as the simplest ratio within reach ("2:1", "1:1", "3:5"; "1:0" / "0:1" at the ends), else two
 // decimals ("1.37:1").
 std::string grooveHardnessLabel(float h);
@@ -139,6 +151,10 @@ Groove grooveSetDivisions(const Groove& g, int64_t n);
 // key changes; the rotation (mode) is kept (mod the new mode count); a hardness of 0 becomes 1/3 (2:1) so the pick is
 // audible.
 Groove grooveSetMos(const Groove& g, int32_t nL, int32_t nS);
+// GC.1: a pick from the family list: `g` unchanged when {a, b} is already its family (either orientation); else the
+// pair stored a ≤ b through grooveSetMos, its hardness on the side that sounds as the list showed it (negative when
+// grooveMosMirrored(g) and a ≠ b, else positive; magnitude kept, 0 → 2:1). Not a pair of g.divisions: no MOS.
+Groove grooveSetMosPair(const Groove& g, int32_t a, int32_t b);
 Groove grooveSetHardness(const Groove& g, double h);  // offsets kept; no effect without a MOS
 Groove grooveSetRotation(const Groove& g, int32_t rotation);  // offsets kept; any integer (mod the mode count)
 // ---- Modes (GL.2) ----

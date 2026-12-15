@@ -471,7 +471,7 @@ TEST_CASE("GM.2 groove strip: Divisions store the draft; the MOS list, the hardn
     CHECK(doc::grooveIsStraight(f.regionOf(t).groove.beat));
   }
   // The MOS list of 4, and a pick: 1L 3s at 2:1 on both — the first node at 2/5 of the beat.
-  REQUIRE(mos->items().size() == 4);
+  REQUIRE(mos->items().size() == 3);  // GC.1: "—", 1L 3s, 2L 2s (3L 1s is 1L 3s left of centre)
   CHECK(mos->items()[2] == "2L 2s");
   f.pick("mos", "1L 3s");
   CHECK(f.history() == ++h);

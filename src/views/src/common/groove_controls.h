@@ -8,8 +8,10 @@
 //   ÷ Divisions   the period in n equal steps — and the grid of the track there (doc::grooveSetDivisions: the MOS and
 //                 the hand offsets go)
 //   Amount        how much of the groove plays
-//   MOS           "—" (plain division) then every aLbs with a + b = n, shown "3L 5s" (doc::grooveMosList /
-//                 grooveSetMos; a pick on a plain division starts at 2:1)
+//   MOS           "—" (plain division) then one entry per FAMILY {a, b}, a + b = n (GC.1: doc::grooveMosList; aLbs and
+//                 bLas are one family, the hardness's left half plays the mirror), each shown as it sounds
+//                 (doc::grooveMosPairShown: "5L 3s" while the hardness is left of centre); a pick is
+//                 doc::grooveSetMosPair (its own family: nothing; a plain division starts at 2:1)
 //   Hardness      HardnessSlider: centre = equal steps, right = harder (L grows), left = the mirrored family; shows
 //                 L:s ("2:1"); the ends are labelled with the equal division it collapses to (nS on the left, nL on
 //                 the right); snaps to 1:1, 3:2, 2:1, 3:1, 4:1 and their mirrors within kHardnessSnapPx, Shift: free
@@ -17,6 +19,19 @@
 //                 darkest, in generator order; doc::grooveSetRotation)
 //   Reset         clears the hand offsets (the nodes back where the controls put them)
 //   Swing         ± 100 %, the arpeggiator's Groove number (groove_editor.h withSwingPercent), shown as a number
+//
+// Three looks (Controls::Style): Column (the roll's 76-px column), Wide (the arrangement strip's header: five 16-px
+// rows) and Panel (GC.1, the circuit's groove circle panel, kPanelHeight tall):
+//
+//     ┌Even─┐┌1L 7s┐┌2L 6s┐┌3L 5s┐┌4L 4s┐      MosPicker: a tile per family (Even first), the selected one in the
+//     │▮▮▮▮▮││▮▯▯▯▯││▮▯▯▮▯││▮▯▮▯▯││▮▯▮▯▮│      accent; one row of tall tiles with the rhythm drawn under the name,
+//     └─────┘└─────┘└─────┘└─────┘└─────┘      or two rows of names (> 5 tiles); past 10, a "More" tile's menu
+//     Mode 3 / 8                  LssLssLs     ModeSlider: a notch per mode, the thumb snaps (drag = one gesture)
+//     ├──┼──●──┼──┼──┼──┼──┤
+//     Steps     [ − ]   ÷ 8   [ + ]            the divisions as a stepper (DivisionBox: drag sideways, wheel,
+//     Hardness  [5 ·····|··2:1····· 3]          double-click types)
+//     Swing     [────────●────────]  0%
+//     Amount    [100%]         [Reset Nodes]
 // Private to pq_views. UI thread only; nothing here runs per frame (refresh() on a document / gesture change).
 
 #include <array>
@@ -83,29 +98,117 @@ private:
   bool down_ = false;
 };
 
+// GC.1: the groove panel's MOS families as a grid of tiles: "Even" (the plain division) then one per family {a, b}
+// (doc::grooveMosList), labelled as it sounds (doc::grooveMosPairShown). Up to kSlots tiles: ≤ kPerRow in one row of
+// tall tiles (the family's rhythm drawn under its name: its brightest mode at the current L:s, 2:1 without one), more
+// in two rows of names; past kSlots the last tile is "More" (the selected family's name when it is one of the rest),
+// whose menu lists the rest. A click on a tile = onPick (one edit); the items are rebuilt only when the division count
+// or the mirrored side changes.
+class MosPicker : public ui::Control {
+public:
+  static constexpr int32_t kPerRow = 5;
+  static constexpr int32_t kSlots = 2 * kPerRow;
+  explicit MosPicker(std::string name);
+  void setGroove(const doc::Groove& g);
+  // A tile picked: the family (stored a ≤ b), or {} for Even.
+  std::function<void(doc::GrooveMos pair)> onPick;
+
+  // --- what is shown (tests) ---
+  size_t slotCount() const noexcept;
+  ui::IRect slotRect(size_t slot) const noexcept;  // device px (last layout)
+  const std::string& slotLabel(size_t slot) const noexcept;
+  int32_t selectedSlot() const noexcept;           // the selected item's tile (the "More" tile for one of the rest)
+  bool overflow() const noexcept { return items_.size() > static_cast<size_t>(kSlots); }
+
+  void paint(ui::PaintContext& ctx) override;
+  bool onPointer(const ui::PointerEvent& e) override;
+  void onHoverChanged(bool hovered) override;
+  ui::Cursor cursorAt(ui::Vec2 pos) const override;
+
+private:
+  struct Item {
+    doc::GrooveMos pair;          // stored a ≤ b; {} = Even
+    std::string label;            // as it sounds
+    std::vector<uint8_t> steps;   // the brightest mode's word as it sounds: 1 = L, 0 = s (Even: all 1)
+  };
+  int32_t slotAt(ui::Vec2 p) const noexcept;
+  void pickSlot(int32_t slot, ui::Vec2 at);
+  std::vector<Item> items_;
+  std::string more_;           // the "More" tile's label
+  int32_t divisions_ = -1;
+  bool mirrored_ = false;
+  int32_t selected_ = 0;       // the selected item
+  float hardness_ = 0.0f;
+  int32_t hover_ = -1, press_ = -1;
+};
+
+// GC.1: the mode as a horizontal notched slider: one notch per mode of the MOS (0 = the brightest … count − 1),
+// absolute (a press jumps to the nearest notch, a drag follows it, snapping), the wheel steps; "Mode 3 / 8" and the
+// mode's word above the track. Inert (drawn "no MOS") with fewer than two modes. A ValueControl: a drag is one
+// gesture, Esc / capture loss cancel it.
+class ModeSlider : public ui::ValueControl {
+public:
+  explicit ModeSlider(std::string name);
+  void setModes(int32_t count, std::string word);
+  int32_t count() const noexcept { return count_; }
+  const std::string& word() const noexcept { return word_; }
+  float xOfMode(int32_t mode) const noexcept;  // device x of a notch (tests)
+  int32_t modeAt(float x) const noexcept;
+  float trackY() const noexcept;               // device y of the track's centre
+
+  void paint(ui::PaintContext& ctx) override;
+  bool onPointer(const ui::PointerEvent& e) override;
+  void onCaptureLost() override;
+
+private:
+  void track(float& x0, float& w) const noexcept;
+  int32_t count_ = 0;
+  std::string word_;
+  bool down_ = false;
+};
+
+// GC.1: the panel's division count: "÷ 8" set large, drag sideways (right = more), wheel, double-click or Ctrl+click
+// to type; the [−] [+] beside it are Buttons of the Controls.
+class DivisionBox : public ui::DragBox {
+public:
+  DivisionBox(std::string name, ui::ValueSpec spec);
+  void paint(ui::PaintContext& ctx) override;
+  bool onPointer(const ui::PointerEvent& e) override;
+  ui::Cursor cursorAt(ui::Vec2 pos) const override;
+};
+
 class Controls : public ui::Widget {
 public:
-  // `wide`: the arrangement's header (the swing number in its own label "swing-value"); else the roll's 76-px column
-  // (the "swing-label" reads the number while there is swing).
-  Controls(ControlsHost& host, bool wide);
+  // Column: the roll's 76-px column (the "swing-label" reads the number while there is swing). Wide: the arrangement's
+  // header (the swing number in its own label "swing-value"). Panel (GC.1): the groove circle panel — the MOS tiles,
+  // the mode slider, the divisions stepper, captioned rows; no MOS dropdown, no mode box.
+  enum class Style : uint8_t { Column, Wide, Panel };
+  static constexpr float kPanelHeight = 48 + 34 + 26 + 3 * 18 + 5 * 6;  // the Panel style's rows and gaps (logical px)
+  Controls(ControlsHost& host, Style style);
   void refresh();
   // GL.7: a right-click over Hardness, Swing or Mode (bubbled up from the control) opens "Show Automation".
   bool onPointer(const ui::PointerEvent& e) override;
 
 private:
   void showSwing(double percent);
+  void stepDivisions(int32_t delta);
   ControlsHost& host_;
-  bool wide_;
+  Style style_;
   ui::DragBox* divisions_ = nullptr;
+  ui::Button* divDown_ = nullptr;  // Panel
+  ui::Button* divUp_ = nullptr;    // Panel
   ui::DragBox* amount_ = nullptr;
-  ui::Dropdown* mos_ = nullptr;
+  ui::Dropdown* mos_ = nullptr;     // Column / Wide
+  MosPicker* picker_ = nullptr;     // Panel
   HardnessSlider* hardness_ = nullptr;
-  ui::DragBox* rotation_ = nullptr;
+  ui::DragBox* rotation_ = nullptr; // Column / Wide
+  ModeSlider* mode_ = nullptr;      // Panel
   ui::Button* reset_ = nullptr;
   ui::Fader* swing_ = nullptr;
   ui::Label* swingLabel_ = nullptr;
-  ui::Label* swingValue_ = nullptr;  // wide only
+  ui::Label* swingValue_ = nullptr;  // Wide / Panel
   int32_t mosFor_ = -1;              // the division count the MOS list was built for
+  bool mosMirrored_ = false;         // ... and its side (doc::grooveMosMirrored)
 };
 
 }  // namespace pq::views::groove

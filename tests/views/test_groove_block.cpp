@@ -1,7 +1,8 @@
 // GL.2 (docs/plans/BR13.md "GL.2"): every MIDI and audio band's GROOVE BLOCK in the project patch view — hitched outside
 // its band left of the tuning block, level with it; opened in place by a double-click (saved with the project) growing
-// leftward; a track without a section creates one over the song (or the loop) with its button; the circle's ◀ ▶ and a
-// ring drag step the MOS through its modes in generator order (the document's GrooveMos::rotation, one undo step each);
+// leftward; a track without a section creates one over the song (or the loop) with its button; the mode slider under
+// the circle and a ring drag step the MOS through its modes in generator order (the document's GrooveMos::rotation, one
+// undo step each); GC.1: the MOS family tiles, the divisions stepper;
 // the Bar | Beat switch picks the layer the circle and the controls edit — the same document groove the arrangement's
 // strip edits; the hand sweeps clockwise from 12 o'clock as the transport plays and the passed onsets glow. Real
 // dispatch through the window. Goldens: project-patch-groove-closed, -one, -two, -playing.
@@ -32,6 +33,7 @@
 #include "pq/views/view_scenes.h"
 #include "../../src/views/src/arrangement/groove_strip.h"
 #include "../../src/views/src/common/groove_circle.h"
+#include "../../src/views/src/common/groove_controls.h"
 #include "../../src/views/src/piano_roll/roll_widgets.h"
 #include "../../src/views/src/project_patch/internal.h"
 #include "../ui/golden_check.h"
@@ -144,6 +146,19 @@ struct Ui {
     REQUIRE(e.ok());
     REQUIRE(ctx.store().dispatch(e->command).ok());
     d.step();
+  }
+  // A widget of `name`'s opened panel.
+  template <class W>
+  W& widget(std::string_view name, std::string_view w) {
+    Face* f = face(name);
+    REQUIRE(f != nullptr);
+    W* x = dynamic_cast<W*>(grooveFaceWidget(*f, w));
+    REQUIRE_MESSAGE(x != nullptr, std::string(w));
+    return *x;
+  }
+  // GC.1: the mode slider's notch `m` (block-relative device px).
+  Vec2 notch(std::string_view name, const groove::ModeSlider& s, int32_t m) const {
+    return onBlock(name, {s.xOfMode(m), s.trackY()});
   }
   // Keys's block opened, framed and laid out: its circle.
   groove::GrooveCircle& open(std::string_view name) {
@@ -276,7 +291,7 @@ TEST_CASE("groove block: a track without a section offers Create (over the song,
   CHECK(u.section("Keys")->range == TickRange{2 * kTicksPerWhole, 4 * kTicksPerWhole});
 }
 
-TEST_CASE("groove block: the circle's mode buttons and a ring drag step the MOS through its modes (generator order), one undo step each") {
+TEST_CASE("groove block: the mode slider and a ring drag step the MOS through its modes (generator order), one undo step each") {
   Ui u;
   u.addSection("Keys", doc::GrooveLayers{mos35(), doc::Groove{}});
   groove::GrooveCircle& c = u.open("Keys");
@@ -285,22 +300,52 @@ TEST_CASE("groove block: the circle's mode buttons and a ring drag step the MOS 
   CHECK(c.word() == "LsLssLss");
   CHECK(c.titleText() == "8  3L 5s  2:1  over 1 bar");  // GL.6: the meter first
   CHECK(c.modeCount() == 8);
+  auto& ms = u.widget<groove::ModeSlider>("Keys", "mode");
+  CHECK(ms.count() == 8);
+  CHECK(ms.value() == 0.0);
+  CHECK(ms.word() == "LsLssLss");
+  // A click on the second notch: mode 2, one undo step.
   const size_t h0 = u.history();
-  u.d.click(u.onBlock("Keys", {static_cast<float>(c.modeUp().x) + 4.0f, static_cast<float>(c.modeUp().y) + 4.0f}));
+  u.d.click(u.notch("Keys", ms, 1));
   u.d.step();
   CHECK(u.history() == h0 + 1);
   CHECK(u.section("Keys")->groove.bar.mos.rotation == 1);
   CHECK(doc::grooveWord(u.section("Keys")->groove.bar) == "LssLsLss");
   CHECK(c.word() == "LssLsLss");
-  // ◀ from the brightest wraps to the darkest.
-  u.d.click(u.onBlock("Keys", {static_cast<float>(c.modeDown().x) + 4.0f, static_cast<float>(c.modeDown().y) + 4.0f}));
-  u.d.step();
-  u.d.click(u.onBlock("Keys", {static_cast<float>(c.modeDown().x) + 4.0f, static_cast<float>(c.modeDown().y) + 4.0f}));
+  CHECK(ms.word() == "LssLsLss");
+  // A drag along the notches: live per notch, one undo step on release.
+  u.d.down(u.notch("Keys", ms, 1));
+  for (int32_t m = 2; m <= 7; ++m) u.d.move(u.notch("Keys", ms, m));
+  CHECK(u.section("Keys")->groove.bar.mos.rotation == 7);  // live
+  CHECK(u.history() == h0 + 1);
+  u.d.up(u.notch("Keys", ms, 7));
   u.d.step();
   CHECK(u.section("Keys")->groove.bar.mos.rotation == 7);
+  CHECK(u.history() == h0 + 2);
+  // Esc mid-drag: back where it started, nothing stored.
+  u.d.down(u.notch("Keys", ms, 7));
+  u.d.move(u.notch("Keys", ms, 3));
+  CHECK(u.section("Keys")->groove.bar.mos.rotation == 3);
+  (void)u.d.press("Escape");
+  u.d.step();
+  u.d.up(u.notch("Keys", ms, 3));
+  u.d.step();
+  CHECK(u.section("Keys")->groove.bar.mos.rotation == 7);
+  CHECK(ms.value() == 7.0);
+  CHECK(u.history() == h0 + 2);
+  // The wheel over the slider steps it (one undo step per wheel run), not the canvas.
+  const circuit::CircuitCanvas::View before = u.view().canvas().view();
+  u.d.wheel(u.notch("Keys", ms, 4), -1.0f);
+  u.d.advance(0.6);
+  CHECK(u.view().canvas().view().zoom == before.zoom);
+  CHECK(u.section("Keys")->groove.bar.mos.rotation != 7);
   CHECK(u.history() == h0 + 3);
+  REQUIRE(u.ctx.undo());
+  u.d.step();
+  REQUIRE(u.section("Keys")->groove.bar.mos.rotation == 7);
   // A drag clockwise round the ring, a quarter turn: two modes on (8 modes: one per eighth of a turn), live; one step.
   constexpr double kPi = std::numbers::pi;
+  const size_t h1 = u.history();
   const Vec2 a = u.onBlock("Keys", c.ringPoint(doc::GrooveLayer::Bar, 0.0));
   u.d.down(a);
   for (int k = 1; k <= 8; ++k) u.d.move(u.onBlock("Keys", c.ringPoint(doc::GrooveLayer::Bar, kPi / 2.0 * k / 8.0)));
@@ -308,10 +353,160 @@ TEST_CASE("groove block: the circle's mode buttons and a ring drag step the MOS 
   u.d.up(u.onBlock("Keys", c.ringPoint(doc::GrooveLayer::Bar, kPi / 2.0)));
   u.d.step();
   CHECK(u.section("Keys")->groove.bar.mos.rotation == 1);
-  CHECK(u.history() == h0 + 4);
+  CHECK(ms.value() == 1.0);  // the slider follows the ring
+  CHECK(u.history() == h1 + 1);
   REQUIRE(u.ctx.undo());
   u.d.step();
   CHECK(u.section("Keys")->groove.bar.mos.rotation == 7);
+}
+
+TEST_CASE("GC.1 groove block: the MOS tiles — one per family, labelled as it sounds; a click is one undo step") {
+  Ui u;
+  u.addSection("Keys", doc::GrooveLayers{mos35(), doc::Groove{}});
+  u.open("Keys");
+  auto& mp = u.widget<groove::MosPicker>("Keys", "mos-picker");
+  auto& ms = u.widget<groove::ModeSlider>("Keys", "mode");
+  REQUIRE(mp.slotCount() == 5);
+  CHECK(mp.slotLabel(0) == "Even");
+  CHECK(mp.slotLabel(1) == "1L 7s");
+  CHECK(mp.slotLabel(3) == "3L 5s");
+  CHECK(mp.slotLabel(4) == "4L 4s");
+  CHECK(mp.selectedSlot() == 3);
+  CHECK_FALSE(mp.overflow());
+  // The panel has no MOS dropdown and no mode box (the tiles and the slider are them).
+  CHECK(grooveFaceWidget(*u.face("Keys"), "mos") == nullptr);
+  CHECK(grooveFaceWidget(*u.face("Keys"), "rotation") == nullptr);
+  // Every tile inside the picker, none overlapping (the panel's width).
+  for (size_t i = 0; i < mp.slotCount(); ++i) {
+    const IRect r = mp.slotRect(i);
+    CHECK(r.x >= mp.rect().x);
+    CHECK(r.right() <= mp.rect().right());
+    if (i > 0) CHECK(r.x >= mp.slotRect(i - 1).right());
+  }
+  const size_t h0 = u.history();
+  // 2L 6s: one undo step, the mode kept (mod its count), the hardness kept.
+  u.d.click(u.onBlock("Keys", midOf(mp.slotRect(2))));
+  u.d.step();
+  CHECK(u.history() == h0 + 1);
+  CHECK(u.section("Keys")->groove.bar.mos == doc::GrooveMos{2, 6, 0});
+  CHECK(u.section("Keys")->groove.bar.hardness == doc::grooveHardnessOfRatio(2, 1));
+  CHECK(mp.selectedSlot() == 2);
+  CHECK(ms.count() == 4);  // 2L 6s: 8 / gcd(2, 8) modes
+  // Its own tile again: nothing.
+  u.d.click(u.onBlock("Keys", midOf(mp.slotRect(2))));
+  u.d.step();
+  CHECK(u.history() == h0 + 1);
+  // Left of centre the family sounds mirrored: the tiles read so, and a pick keeps that side.
+  const doc::GrooveId self[1] = {u.grooveOf("Keys")};
+  auto e = doc::ops::setGrooveLayer(*u.ctx.doc(), self, *u.section("Keys"), doc::GrooveLayer::Bar,
+                                    doc::grooveSetHardness(u.section("Keys")->groove.bar, -1.0 / 3.0), "Groove Hardness");
+  REQUIRE(e.ok());
+  REQUIRE(u.ctx.store().dispatch(e->command).ok());
+  u.d.step();
+  CHECK(mp.slotLabel(1) == "7L 1s");
+  CHECK(mp.slotLabel(2) == "6L 2s");
+  CHECK(mp.slotLabel(3) == "5L 3s");
+  CHECK(mp.slotLabel(4) == "4L 4s");
+  CHECK(mp.selectedSlot() == 2);
+  const size_t h1 = u.history();
+  u.d.click(u.onBlock("Keys", midOf(mp.slotRect(3))));
+  u.d.step();
+  CHECK(u.history() == h1 + 1);
+  CHECK(u.section("Keys")->groove.bar.mos == doc::GrooveMos{3, 5, 0});
+  CHECK(doc::grooveMosLabel(doc::grooveSoundingMos(u.section("Keys")->groove.bar)) == "5L 3s");
+  // Even: the plain division; the mode slider goes inert.
+  u.d.click(u.onBlock("Keys", midOf(mp.slotRect(0))));
+  u.d.step();
+  CHECK(u.history() == h1 + 2);
+  CHECK_FALSE(u.section("Keys")->groove.bar.mos.on());
+  CHECK(mp.selectedSlot() == 0);
+  CHECK(ms.count() == 0);
+  const size_t h2 = u.history();
+  u.d.click(u.notch("Keys", ms, 0));
+  u.d.step();
+  CHECK(u.history() == h2);
+  REQUIRE(u.ctx.undo());
+  u.d.step();
+  CHECK(u.section("Keys")->groove.bar.mos == doc::GrooveMos{3, 5, 0});
+  CHECK(mp.selectedSlot() == 3);
+}
+
+TEST_CASE("GC.1 groove block: two rows of tiles past five, a More tile past ten (its menu holds the rest)") {
+  Ui u;
+  u.addSection("Keys", doc::GrooveLayers{doc::grooveSetMos(doc::grooveDivide(kTicksPerWhole, 13), 5, 8), doc::Groove{}});
+  u.open("Keys");
+  auto& mp = u.widget<groove::MosPicker>("Keys", "mos-picker");
+  REQUIRE(mp.slotCount() == 7);  // Even + 6 families
+  CHECK_FALSE(mp.overflow());
+  CHECK(mp.slotRect(4).y > mp.slotRect(0).y);  // two rows
+  for (size_t i = 0; i < mp.slotCount(); ++i) {
+    CHECK(mp.slotRect(i).x >= mp.rect().x);
+    CHECK(mp.slotRect(i).right() <= mp.rect().right());
+    CHECK(mp.slotRect(i).bottom() <= mp.rect().bottom());
+  }
+  CHECK(mp.selectedSlot() == 5);
+  CHECK(mp.slotLabel(5) == "5L 8s");
+  // ÷24: Even + 12 families — nine tiles and More.
+  const doc::GrooveId self[1] = {u.grooveOf("Keys")};
+  auto e = doc::ops::setGrooveLayer(*u.ctx.doc(), self, *u.section("Keys"), doc::GrooveLayer::Bar,
+                                    doc::grooveSetMos(doc::grooveDivide(kTicksPerWhole, 24), 11, 13), "Groove");
+  REQUIRE(e.ok());
+  REQUIRE(u.ctx.store().dispatch(e->command).ok());
+  u.d.step();
+  REQUIRE(mp.overflow());
+  REQUIRE(mp.slotCount() == 10);
+  CHECK(mp.selectedSlot() == 9);
+  CHECK(mp.slotLabel(9) == "11L 13s \xE2\x96\xBE");  // the selected one of the rest names the More tile
+  const size_t h0 = u.history();
+  u.d.click(u.onBlock("Keys", midOf(mp.slotRect(9))));
+  u.d.step();
+  views::test::clickMenuItem(u.d, u.shell->overlay(), "9L 15s");
+  u.d.step();
+  CHECK(u.history() == h0 + 1);
+  CHECK(u.section("Keys")->groove.bar.mos == doc::GrooveMos{9, 15, 0});
+  CHECK(mp.slotLabel(9) == "9L 15s \xE2\x96\xBE");
+}
+
+TEST_CASE("GC.1 groove block: the divisions stepper — [+] / [−] one undo step each, a sideways drag one, the wheel steps") {
+  Ui u;
+  u.addSection("Keys", doc::GrooveLayers{mos35(), doc::Groove{}});
+  u.open("Keys");
+  auto& div = u.widget<DragBox>("Keys", "divisions");
+  auto& up = u.widget<Button>("Keys", "divisions-up");
+  auto& down = u.widget<Button>("Keys", "divisions-down");
+  CHECK(div.value() == 8.0);
+  const size_t h0 = u.history();
+  u.d.click(u.centreOf("Keys", up));
+  u.d.step();
+  CHECK(u.history() == h0 + 1);
+  CHECK(u.section("Keys")->groove.bar.divisions == 9);
+  CHECK_FALSE(u.section("Keys")->groove.bar.mos.on());  // a new count clears the MOS
+  CHECK(div.value() == 9.0);
+  u.d.click(u.centreOf("Keys", down));
+  u.d.step();
+  u.d.click(u.centreOf("Keys", down));
+  u.d.step();
+  CHECK(u.history() == h0 + 3);
+  CHECK(u.section("Keys")->groove.bar.divisions == 7);
+  CHECK(u.widget<groove::MosPicker>("Keys", "mos-picker").slotLabel(3) == "3L 4s");  // the tiles follow the count
+  // A drag sideways: right = more; one undo step for the whole drag.
+  const float perUnit = static_cast<float>(div.spec().dragPixels / (div.spec().max - div.spec().min));
+  const Vec2 c = u.centreOf("Keys", div);
+  u.d.drag(c, {c.x + 3.4f * perUnit, c.y}, 8);
+  u.d.step();
+  CHECK(u.section("Keys")->groove.bar.divisions == 10);
+  CHECK(u.history() == h0 + 4);
+  // The wheel over it steps the count (not the canvas).
+  const double zoom = u.view().canvas().view().zoom;
+  u.d.wheel(c, 1.0f);
+  u.d.advance(0.6);
+  CHECK(u.view().canvas().view().zoom == zoom);
+  CHECK(u.section("Keys")->groove.bar.divisions == 11);
+  CHECK(u.history() == h0 + 5);
+  // A double-click types a count.
+  u.d.doubleClick(c);
+  u.d.step();
+  CHECK(dynamic_cast<DragBox&>(div).editing());
 }
 
 TEST_CASE("groove block: the Bar | Beat switch picks the layer the circle and the controls edit (the arrangement's groove)") {
@@ -335,9 +530,9 @@ TEST_CASE("groove block: the Bar | Beat switch picks the layer the circle and th
   auto* div = dynamic_cast<DragBox*>(grooveFaceWidget(*f, "divisions"));
   REQUIRE(div != nullptr);
   CHECK(div->value() == 8.0);
-  // ▶ edits the bar layer; the beat layer stays.
+  // The mode slider edits the bar layer; the beat layer stays.
   const doc::Groove beat = u.section("Keys")->groove.beat;
-  u.d.click(u.onBlock("Keys", {static_cast<float>(c.modeUp().x) + 4.0f, static_cast<float>(c.modeUp().y) + 4.0f}));
+  u.d.click(u.notch("Keys", u.widget<groove::ModeSlider>("Keys", "mode"), 1));
   u.d.step();
   CHECK(u.section("Keys")->groove.bar.mos.rotation == 1);
   CHECK(u.section("Keys")->groove.beat == beat);
@@ -434,7 +629,7 @@ TEST_CASE("GL.4: a circle edit on the bar layer moves the arrangement row's main
   CHECK_FALSE(ov.nodesShown(keys, 0));
   const Ticks eighth3 = 3 * kTicksPerWhole / 8;
   const double x0 = rs.displayFwd(static_cast<double>(eighth3));
-  // The circle: its Bar switch and ▶ (real dispatch).
+  // The circle: its Bar switch and the mode slider (real dispatch).
   showPatch(u);
   groove::GrooveCircle& c = u.open("Keys");
   Face* f = u.face("Keys");
@@ -443,7 +638,7 @@ TEST_CASE("GL.4: a circle edit on the bar layer moves the arrangement row's main
   u.d.click(u.centreOf("Keys", *bar));
   u.d.step();
   REQUIRE(c.modeCount() == 8);
-  u.d.click(u.onBlock("Keys", {static_cast<float>(c.modeUp().x) + 4.0f, static_cast<float>(c.modeUp().y) + 4.0f}));
+  u.d.click(u.notch("Keys", u.widget<groove::ModeSlider>("Keys", "mode"), 1));
   u.d.step();
   REQUIRE(u.section("Keys")->groove.bar.mos.rotation == 1);
   // The row's main curve moved with it, and is the new composed warp.

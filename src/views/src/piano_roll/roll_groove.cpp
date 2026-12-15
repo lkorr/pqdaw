@@ -324,7 +324,7 @@ LaneHeaderWidget::LaneHeaderWidget(RollState& s) : Widget("lane-header"), s_(s) 
   };
   // GM.2: the shared controls (divisions, amount, MOS, hardness, rotation, Reset, swing).
   host_ = std::make_unique<RollGrooveHost>(s_);
-  controls_ = &grooveRows_->add<groove::Controls>(*host_, false);
+  controls_ = &grooveRows_->add<groove::Controls>(*host_, groove::Controls::Style::Column);
   controls_->setHeight(Length::flex(1));
 }
 

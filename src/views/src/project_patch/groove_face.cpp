@@ -8,9 +8,11 @@
 //            them the edited layer's step count when the track has a section ("8"), a dash when it has none.
 //   opened   (doc::PatchNudge::grooveOpen: a double-click, its menu) it grows LEFTWARD in place (its right edge stays) to
 //            a panel: a header (GROOVE, the Bar | Beat layer switch), the GrooveCircle (common/groove_circle.h: the
-//            section as a rhythm circle, the hand sweeping clockwise as the song plays, ◀ ▶ and a ring drag through
-//            the MOS's modes) and the shared groove controls (common/groove_controls.h: divisions, amount, MOS,
-//            hardness, mode, Reset, swing) — editing the SAME document groove as the arrangement's groove strip and the
+//            section as a rhythm circle, the hand sweeping clockwise as the song plays, a ring drag through the MOS's
+//            modes) and under it the shared groove controls in their Panel style (common/groove_controls.h, GC.1):
+//            the MOS families as tiles (Even, 1L 7s, … one click each), the mode slider (a notch per mode), then
+//            Steps (the divisions stepper [−] ÷ n [+]), Hardness, Swing, Amount and Reset Nodes — editing the SAME
+//            document groove as the arrangement's groove strip and the
 //            piano roll's Groove lane (common/track_groove.h: the groove the track uses, through doc::ops::
 //            setGrooveLayer), on the same edited layer (GL.4: ViewContext::grooveLayer, one per track). A track
 //            without a section offers "Create groove", over the loop while it is on, else
@@ -107,16 +109,16 @@ public:
     circle_->onMode = [this](int32_t mode, groove::GrooveCircle::Gesture g) { onMode(mode, g); };
     auto& foot = add<ui::Widget>("foot");
     foot.setLayout(ui::LayoutKind::Column);
-    foot.setHeight(ui::Length::fixed(kControlsH + 8.0f));
-    foot.setPadding({8, 4, 10, 6});
+    foot.setHeight(ui::Length::fixed(kFootH));
+    foot.setPadding({10, 6, 10, 10});
     create_ = &foot.add<ui::Button>("create", "Create Groove");
     create_->setHeight(ui::Length::fixed(20));
     create_->setFocusable(false);
     create_->onClick = [this] {
       if (edit_.create()) refresh();
     };
-    controls_ = &foot.add<groove::Controls>(edit_, true);
-    controls_->setHeight(ui::Length::fixed(kControlsH));
+    controls_ = &foot.add<groove::Controls>(edit_, groove::Controls::Style::Panel);
+    controls_->setHeight(ui::Length::fixed(groove::Controls::kPanelHeight));
     docSub_ = ctx_.subscribe([this](const doc::StoreEvent&) { refresh(); });
     // GL.4: the edited layer is the track's, shared with the arrangement and the roll: a switch there shows here.
     viewSub_ = ctx_.observe([this](uint32_t bits) {
@@ -181,6 +183,17 @@ public:
     markDirty();
   }
 
+  // GC.1: the foot under the circle (its padding included).
+  static constexpr float kFootH = groove::Controls::kPanelHeight + 16.0f;
+
+  // GC.1: a wheel over the mode slider or the divisions box steps them (elsewhere the canvas pans and zooms).
+  bool wheelOver(ui::Vec2 pos) const {
+    if (!controls_->visible()) return false;
+    for (const char* n : {"mode", "divisions"})
+      if (const ui::Widget* w = find(*controls_, n); w != nullptr && w->rect().contains(pos)) return true;
+    return false;
+  }
+
   void paint(ui::PaintContext& ctx) override {
     if (ctx.res.theme == nullptr) return;
     const ui::Theme& th = *ctx.res.theme;
@@ -206,6 +219,12 @@ public:
   void onFrame(double /*now*/) override { refresh(); }  // GL.7: the playhead entered another automated cycle
 
 private:
+  static const ui::Widget* find(const ui::Widget& w, std::string_view name) {
+    if (w.name() == name) return &w;
+    for (size_t i = 0; i < w.childCount(); ++i)
+      if (const ui::Widget* f = find(w.child(i), name)) return f;
+    return nullptr;
+  }
   // GL.7: while the groove is automated, a playhead in another cycle than the one shown asks for a refresh next frame.
   void followCycle(Ticks t) {
     if (lanes_.empty()) return;
@@ -213,10 +232,9 @@ private:
     if (sec != nullptr && doc::automatedCycleStart(*sec, t) != shownCycle_) requestFrame();
   }
 
-  static constexpr float kControlsH = 5 * 16 + 4 * 2;  // groove::Controls' five rows (as in the arrangement's header)
-  static constexpr float kGrooveRowH = 22.0f;           // GL.5: the chip row under the header
+  static constexpr float kGrooveRowH = 22.0f;  // GL.5: the chip row under the header
 
-  // The circle's mode changes: the buttons one step, a ring drag a gesture (Live per step, then Commit / Cancel).
+  // The circle's mode changes: a ring drag is a gesture (Live per step, then Commit / Cancel).
   void onMode(int32_t mode, groove::GrooveCircle::Gesture g) {
     using G = groove::GrooveCircle::Gesture;
     const doc::Groove next = doc::grooveSetRotation(edit_.shownLayer(), mode);
@@ -270,11 +288,13 @@ protected:
   void startClocks() override {
     if (groove_ != nullptr) groove_->startClock();
   }
+  bool wheelToTree(Vec2 pos) const override { return groove_ != nullptr && groove_->wheelOver(pos); }
   void describeBlock(std::string& title, std::string& body) const override {
     title = "Groove";
     body = open_ ? "The track's groove as a rhythm circle: the bar layer outside, the beat layer inside, the hand sweeping "
-                   "clockwise as the song plays. \xE2\x97\x80 \xE2\x96\xB6 or a drag round the ring step through the MOS's modes; the "
-                   "controls under it are the arrangement's groove controls (the same groove). Double-click the header to close it."
+                   "clockwise as the song plays. A drag round the ring, or the mode slider, steps through the MOS's modes; the tiles "
+                   "pick the MOS family; the controls edit the same groove as the arrangement's groove strip. Double-click "
+                   "the header to close it."
                  : "The track's groove (when its notes and audio play: the arrangement's groove lane). Double-click to open its "
                    "rhythm circle.";
   }
