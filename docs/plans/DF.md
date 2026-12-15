@@ -88,8 +88,8 @@ The user wants every change heard at once.
 - The user's AD2 library is in encrypted `.xpak` archives. We **don't decrypt** them. AD2 exports any beat or fill
   as a plain MIDI file by drag-and-drop (it writes `Documents/Addictive Drums 2/<id>/Settings/AD2Beat.mid`; the
   exported MIDI uses the GM drum map: 36 kick, 37/38 snare, 49/55/57 crashes, 50/48/47/45/43 toms …). The user drops
-  exported fills into `reference/inspiration/ad2_fills/` (git-ignored, not committed: XLN's licensed content).
-- `tools/fixtures/drum_fill_stats.py` reads that folder and writes **statistics only** to
+  exported MIDI into `reference/inspiration/ad2_midi/` (git-ignored, not committed: XLN's licensed content).
+- `tools/fixtures/drum_fill_stats.py` reads that folder (every AD2 entry × variant the user can access, exported through AD2's own drag-export by an automated host; fills are the entries named `…Fill…`, the beats are useful for what the fills sit in) and writes **statistics only** to
   `tests/engine/fixtures/fill_stats.json`. It never writes the notes. The statistics:
   - length in beats, notes per beat, cell histogram per unit
   - voice-change count, path classes, share of fills with toms
