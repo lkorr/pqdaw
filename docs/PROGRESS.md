@@ -2779,3 +2779,7 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: -Affected -Slow 75/75; ship pq_bench_dsp links; snare +1200 c doubles zero crossings; off = identical render; all-0 notes exactly drumKeyHz; seeded variation repeats; RtScope clean.
 - Perf / CPU-efficiency check: zero cost while off; on = hz_to_cents + muladd per pad voice, block-steady so the fixed-ratio read stays (not benched).
 - Notes/blockers: Flatten writes pad keys, not pitch. 8 drum goldens re-recorded. Not heard.
+
+## 2026-12-14 · GL.6 merge fix · task/GL.6-merge-fix (merged 691affd2)
+- Did: the GL.6 × DS.4 merge pushed conflict markers to main (607d1254, orchestrator error); markers resolved in f6766cca; this branch restores a dropped `}` in test_drum_seq.cpp and re-records drumseq-panel-values-density/-bars (pitch columns + Grouping).
+- Verified: pq_tests_note_stage 1/1, pq_tests_document 530/531 (wavetable wall-clock under load, passes alone), pq_tests_views *rum* 64/64.
