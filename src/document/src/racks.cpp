@@ -348,7 +348,7 @@ RackRole zoneRole(ZoneKind kind) noexcept {
 }
 RackRole rackRole(const Device& d) noexcept {
   const DeviceValue* v = d.setting(kRoleSetting);
-  if (v == nullptr || !(v->value >= 1.0 && v->value <= static_cast<double>(RackRole::PadKey))) return RackRole::None;
+  if (v == nullptr || !(v->value >= 1.0 && v->value <= static_cast<double>(RackRole::NotePitch))) return RackRole::None;
   return static_cast<RackRole>(static_cast<uint8_t>(std::lround(v->value)));
 }
 

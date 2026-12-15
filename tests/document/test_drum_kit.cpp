@@ -22,6 +22,7 @@
 #include "pq/document/meta.h"
 #include "pq/document/model.h"
 #include "pq/document/modules.h"
+#include "pq/document/note_devices.h"
 #include "pq/document/panel.h"
 #include "pq/document/racks.h"
 #include "pq/document/serialize.h"
@@ -421,3 +422,68 @@ TEST_CASE("DR.1 drumRoleKeys: tagged, loaded, playing pads by role in pad order;
   CHECK(drumChokeTable(plain.doc(), *findTrackPtr(plain.doc(), plain.track)) == nullptr);
 }
 
+
+TEST_CASE("DS.4 Pitch from notes: every pad's group, off by default; one undo step switches the kit; on it lowers and "
+          "type-checks; a Drum Sequencer pitch value switches it on in the same step") {
+  Doc d;
+  DrumKit kit = d.kit();
+  CHECK_FALSE(kit.pitchFromNotes());
+  for (const DrumPad& p : kit.pads) {
+    CAPTURE(p.name);
+    REQUIRE(p.notePitch.valid());
+    CHECK_FALSE(p.notePitchOn);
+    CHECK(d.dev(p.notePitch).group == p.sampler);
+    CHECK(rackRole(d.dev(p.notePitch)) == RackRole::NotePitch);
+    CHECK(d.wire(p.notePitch, kMainPort, p.engine, "pitch") != nullptr);
+    DeviceId cents, rel;
+    forEachDevice(d.doc(), [&](const Device& x, const Track&) {
+      if (x.group != p.notePitch) return;
+      if (x.patch == "atom:hz_to_cents") cents = x.id;
+      if (x.patch == "atom:muladd") rel = x.id;
+    });
+    REQUIRE(cents.valid());
+    REQUIRE(rel.valid());
+    CHECK(d.wire(p.keyBlock, kValueOutput, rel, "a") != nullptr);  // relative to the pad's own key (a re-key follows)
+    CHECK(d.wire(rel, "out", p.notePitch, kGroupOutPort) != nullptr);
+  }
+  // On: one undo step, every pad; off again the same way.
+  const size_t h0 = d.store.history().cursor();
+  d.edit(ops::setDrumPitchFromNotes(d.doc(), d.drums, true));
+  CHECK(d.store.history().cursor() == h0 + 1);
+  kit = d.kit();
+  CHECK(kit.pitchFromNotes());
+  for (const DrumPad& p : kit.pads) CHECK(p.notePitchOn);
+  CHECK(d.edit(ops::setDrumPitchFromNotes(d.doc(), kit.pads[3].chain, true)).empty());  // (a pad names its kit; already on)
+  for (const WireState& s : wireStates(d.doc(), library())) CHECK((s.status == WireStatus::Lowered || s.status == WireStatus::Inactive));
+  {
+    const LoweredProject low = d.lowered();
+    pq::graph::InferOptions io;
+    io.library = low.graph.library;
+    for (size_t i = 0; i < low.trackIds.size(); ++i)
+      if (low.trackIds[i] == d.track) {
+        auto typed = pq::graph::infer(low.patches[i]->patch, io);
+        CHECK_MESSAGE(typed.ok(), (typed.ok() ? std::string() : typed.error().message));
+      }
+  }
+  REQUIRE(d.store.undo());
+  CHECK_FALSE(d.kit().pitchFromNotes());
+  // Not a kit: refused.
+  CHECK_FALSE(ops::setDrumPitchFromNotes(d.doc(), kit.pads[0].engine, true).ok());
+  // A Drum Sequencer before the kit: its pitch value and Pitch from notes in one step; then a second value: the param alone.
+  for (uint32_t k = 0; k < 2; ++k) d.edit(ops::setDrumRole(d.doc(), kit.pads[k].chain, k == 0 ? DrumRole::Kick : DrumRole::Snare));
+  const DeviceId seq =
+      d.edit(ops::addDevice(d.doc(), d.store.ids(), d.track, noteDevicePatch("drum_sequencer"), DeviceKind::AudioEffect)).devices.at(0);
+  REQUIRE(drumKitAfter(d.doc(), d.track, seq).has_value());
+  const size_t h1 = d.store.history().cursor();
+  d.edit(ops::setDrumSeqPitch(d.doc(), seq, "pitchSnare", 0.75));
+  CHECK(d.store.history().cursor() == h1 + 1);
+  CHECK(d.kit().pitchFromNotes());
+  const DeviceValue* v = d.dev(seq).param("pitchSnare");
+  REQUIRE(v != nullptr);
+  CHECK(v->value == doctest::Approx(0.75));
+  const ops::Edit again = d.edit(ops::setDrumSeqPitch(d.doc(), seq, "bendSnare", 0.25));
+  CHECK(again.batch().commands.size() == 1);
+  REQUIRE(d.store.undo());
+  REQUIRE(d.store.undo());
+  CHECK_FALSE(d.kit().pitchFromNotes());
+}

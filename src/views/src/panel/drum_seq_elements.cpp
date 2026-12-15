@@ -36,6 +36,7 @@
 
 #include "elements_internal.h"
 #include "pq/core/note_stage_status.h"
+#include "pq/document/drum_kit.h"
 #include "pq/document/note_devices.h"
 #include "pq/document/note_pattern.h"
 #include "pq/document/panel.h"
@@ -62,13 +63,17 @@ uint64_t bitsOf(double v) noexcept {
 }
 
 // DS.2 / DS.3: the per-drum values (docs/plans/BR13.md "DS.2", BR14.md "DS.3"): the drummix element's columns, one per
-// value of the selected drum. DS.4's pitch columns (Pitch, Var, Fill, Bend) join kColumns (the element widens with them).
-enum class Value : uint8_t { Density, Level, Nudge, Chance, Bars, Follow, Count };
+// value of the selected drum. DS.4: the pitch columns — Pitch, Var(iation), Fill (the fill ramp), Bend and its Time.
+enum class Value : uint8_t { Density, Level, Nudge, Chance, Bars, Follow, Pitch, Var, Fill, Bend, BendTime, Count };
+// DS.4: a value that sounds only through the kit's Pitch from notes (an edit of it switches that on: drum_kit.h).
+constexpr bool pitchValue(Value v) noexcept { return v == Value::Pitch || v == Value::Var || v == Value::Fill || v == Value::Bend; }
 // (views never include the engine: its DrumRole count, the Bars mask's length and the Phrase menu's bars (1 << index,
 // kDrumPhraseBars), as pq/engine/drum_pattern.h has them)
 constexpr int32_t kDrumRoles = 11, kRegionBars = 16, kPhraseChoices = 5;
-constexpr std::array<std::string_view, static_cast<size_t>(Value::Count)> kValueName = {"Density", "Level", "Nudge", "Chance", "Bars", "Follow"};
-constexpr std::array<std::string_view, static_cast<size_t>(Value::Count)> kRolePrefix = {"mix", "level", "nudge", "chance", "bars", "follow"};
+constexpr std::array<std::string_view, static_cast<size_t>(Value::Count)> kValueName = {
+    "Density", "Level", "Nudge", "Chance", "Bars", "Follow", "Pitch", "Var", "Fill", "Bend", "Time"};
+constexpr std::array<std::string_view, static_cast<size_t>(Value::Count)> kRolePrefix = {
+    "mix", "level", "nudge", "chance", "bars", "follow", "pitch", "pitchVar", "fillPitch", "bend", "bendMs"};
 // engine::DrumRole's param suffixes and the names the panel shows for them.
 constexpr std::array<std::string_view, kDrumRoles> kRoleParam = {"Kick", "Snare", "Hat",   "OpenHat", "Ride",  "Bell",
                                                                  "Tom",  "Perc",  "Perc2", "Shaker",  "Crash"};
@@ -80,12 +85,17 @@ struct Column {
   Value value;
   Look look;
 };
-constexpr std::array<Column, 6> kColumns = {{{Value::Density, Look::Fader},
-                                             {Value::Level, Look::Fader},
-                                             {Value::Nudge, Look::Fader},
-                                             {Value::Chance, Look::Fader},
-                                             {Value::Bars, Look::Bars},
-                                             {Value::Follow, Look::Follow}}};
+constexpr std::array<Column, 11> kColumns = {{{Value::Density, Look::Fader},
+                                              {Value::Level, Look::Fader},
+                                              {Value::Nudge, Look::Fader},
+                                              {Value::Chance, Look::Fader},
+                                              {Value::Bars, Look::Bars},
+                                              {Value::Follow, Look::Follow},
+                                              {Value::Pitch, Look::Fader},
+                                              {Value::Var, Look::Fader},
+                                              {Value::Fill, Look::Fader},
+                                              {Value::Bend, Look::Fader},
+                                              {Value::BendTime, Look::Fader}}};
 
 // The view state the pattern view and the values share (PanelTarget::viewValue under element 0: no element has id 0):
 // the selected drum (an engine::DrumRole; Kick by default) and the bar of the phrase the pattern view shows (−1: none).
@@ -137,6 +147,11 @@ std::string valueHelp(Value v) {
     case Value::Chance: return "The chance each of this drum's notes plays (the Seed decides which: the same every time).";
     case Value::Bars: return "The bars of the phrase this drum plays in: click a cell (bar 1 at the top) to switch it.";
     case Value::Follow: return "Which layers of the track's groove this drum follows: both, the bar layer or the beat layer.";
+    case Value::Pitch: return "This drum's notes moved up or down in pitch, in cents (± two octaves). Needs the Drum Sampler's Pitch from notes: an edit here switches it on.";
+    case Value::Var: return "Each of this drum's notes moved by up to this many cents, up or down (the Seed decides how far: the same every time). Needs Pitch from notes.";
+    case Value::Fill: return "In a fill, this drum's notes bend from 0 at the fill's first note to this many cents at its end. Needs Pitch from notes.";
+    case Value::Bend: return "How far each of this drum's notes glides in pitch after it starts, in cents (down: a tom's drop). Needs Pitch from notes.";
+    case Value::BendTime: return "How long this drum's Bend takes, in milliseconds.";
     case Value::Count: break;
   }
   return {};
@@ -456,8 +471,10 @@ public:
     const Rgba ink = th.device.displayText;
     const int32_t role = selectedRole(t);
     p.textAligned({7.0f, 8.5f}, kRoleName[static_cast<size_t>(role)], 6.5f, accent, 0.0f);
-    p.textAligned({desc_.w - 7.0f, 8.5f}, "pick a drum by its name", 5.2f, ui::mulAlpha(ink, 0.55f), 1.0f);
     const doc::Device* d = device(t);
+    p.textAligned({desc_.w - 7.0f, 8.5f},
+                  kitPitch_ == KitPitch::Off ? "Pitch from notes is off: a pitch edit switches it on" : "pick a drum by its name",
+                  5.2f, ui::mulAlpha(ink, 0.55f), 1.0f);
     if (d == nullptr) return;
     const int32_t n = cells(*d), shownBar = static_cast<int32_t>(std::lround(t.viewValue(kShared, kBarKey, -1.0)));
     for (size_t i = 0; i < kColumns.size(); ++i) {
@@ -506,6 +523,8 @@ public:
       p.roundedRect({tr.x0 + 1.0f, yv - 1.6f, tr.x1 - 1.0f, yv + 1.6f}, 1.0f, std::abs(f - neutral) > 1e-6 ? accent : ink);
       char buf[24];
       if (col.value == Value::Nudge) std::snprintf(buf, sizeof buf, "%+.0f ms", v);
+      else if (col.value == Value::BendTime) std::snprintf(buf, sizeof buf, "%.0f ms", v);
+      else if (pitchValue(col.value)) std::snprintf(buf, sizeof buf, col.value == Value::Var ? "\xC2\xB1%.0f c" : "%+.0f c", v);
       else std::snprintf(buf, sizeof buf, "%.2f", v);
       p.text({cx, c.y1 - 4.0f}, buf, 5.0f, ui::mulAlpha(ink, 0.85f));
     }
@@ -583,6 +602,15 @@ public:
       t.setOnce(b, doc::noteParamPosition(*spec, static_cast<double>(which)), label.c_str());
       return true;
     }
+    // DS.4: a pitch value while the kit's Pitch from notes is off — the press sets it there and switches Pitch from notes
+    // on, one undo step (a drag starts with the next press)
+    if (pitchValue(c.value) && kitPitch_ == KitPitch::Off) {
+      const doc::DeviceId dev = deviceId();
+      const std::string name = valueParam(c.value, role);
+      const double pos = sliderPosition(static_cast<size_t>(col), l.y);
+      (void)t.run([dev, name, pos](const doc::Project& p, doc::IdSource&) { return doc::ops::setDrumSeqPitch(p, dev, name, pos); });
+      return true;
+    }
     // a slider: the press sets it there, the drag follows (one undo step)
     drag_ = col;
     dragBinding_ = b;
@@ -643,9 +671,18 @@ private:
     if (rev == rev_ && pr == project_) return device_;
     rev_ = rev;
     project_ = pr;
-    device_ = pr != nullptr && deviceId().valid() ? doc::findDevice(*pr, deviceId()).device : nullptr;
+    device_ = nullptr;
+    kitPitch_ = KitPitch::NoKit;
+    if (pr == nullptr || !deviceId().valid()) return device_;
+    const doc::DeviceLoc loc = doc::findDevice(*pr, deviceId());
+    device_ = loc.device;
+    if (loc.track != nullptr)  // DS.4: the kit it plays, and whether its Pitch from notes is on
+      if (const std::optional<doc::DrumKit> kit = doc::drumKitAfter(*pr, loc.track->id, deviceId()))
+        kitPitch_ = kit->pitchFromNotes() ? KitPitch::On : KitPitch::Off;
     return device_;
   }
+  enum class KitPitch : uint8_t { NoKit, Off, On };
+  mutable KitPitch kitPitch_ = KitPitch::NoKit;
   int32_t hoverCol_ = -1, drag_ = -1;
   doc::Binding dragBinding_;
   std::string dragLabel_;

@@ -478,8 +478,8 @@ Panel drumSequencerPanel(DeviceId dev) {
   using D = engine::DrumSeqParamId;
   Panel p;
   constexpr float kKnobW = 42.0f, kKnobPitchX = 46.0f, kKnobPitchY = 43.0f, kMenuX = 102.0f, kMenuW = 92.0f;
-  // DS.3: the grid, the chevron's strip, the values (kMixW: six columns; DS.4's pitch columns widen it)
-  constexpr float kControlsW = kMenuX + kMenuW + 4.0f, kGridW = 456.0f, kFoldW = 12.0f, kMixW = 284.0f;
+  // DS.3: the grid, the chevron's strip, the values (kMixW: DS.3's six columns and DS.4's five pitch columns, 40 each)
+  constexpr float kControlsW = kMenuX + kMenuW + 4.0f, kGridW = 456.0f, kFoldW = 12.0f, kMixW = 448.0f;
   constexpr float kGridX = kControlsW + 8.0f, kFoldX = kGridX + kGridW + 2.0f, kMixX = kFoldX + kFoldW + 2.0f;
   p.width = kMixX + kMixW + 4.0f;
   p.height = 176.0f;
@@ -544,7 +544,8 @@ Panel drumSequencerPanel(DeviceId dev) {
     PanelElement& e = add("drummix", kMixX, 4, kMixW, p.height - 8.0f, {dataBinding(dev)});
     e.setField(styleNumber(std::string(kFoldSectionField), static_cast<double>(foldId)));
     e.setField(styleText("help", "The selected drum's values: Density, Level, Nudge, Chance (drag a slider), the bars of the "
-                                 "phrase it plays in and the groove layers it follows (click a cell)."));
+                                 "phrase it plays in and the groove layers it follows (click a cell); DS.4: its Pitch, Variation, Fill ramp, "
+                                 "Bend and Bend time (the pitch ones sound through the Drum Sampler's Pitch from notes)."));
   }
   return p;
 }

@@ -94,6 +94,8 @@ enum class RackRole : uint8_t {
   Selector,      // the rack's Chain Select value block (at the chains' level)
   PadKey,        // DR.1 (drum_kit.h): a drum pad's key — a constant value block inside the chain (its Sampler
                  // triggers on the notes whose voice.key equals it)
+  NotePitch,     // DS.4 (drum_kit.h): a drum pad Sampler's "Pitch from notes" group (switched off: the pad plays at its
+                 // recorded pitch)
 };
 inline constexpr std::string_view kRoleSetting = "rackRole";
 RackRole rackRole(const Device& d) noexcept;  // None: no (valid) role setting

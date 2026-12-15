@@ -244,6 +244,10 @@ struct SamplerRoles {
   // inactive: the engine's pitch input is unwired and the path costs what it did.
   EngineRoles pitchEnv;
   DeviceId pitchAmount;
+  // DS.4: a drum pad's PITCH FROM NOTES (invalid: the stock Sampler): a group (RackRole::NotePitch, switched off until
+  // wanted) whose Out → the engine's `pitch`: the note's pitch in cents above its Pad Key's —
+  // hz_to_cents(voice.hz, ref = MIDI key 0's Hz) − 100 · Pad Key. Off, its wire is inactive (no cost, the recorded pitch).
+  DeviceId notePitch;
   uint32_t tabs = 0;                       // the mode row's (a tabs element bound to the engine's mode) id
   uint32_t expand = 0;                     // SM.10: the Expand chevron's (a fold element) id
 };
@@ -266,6 +270,8 @@ struct SamplerOptions {
   //             RackRole::PadKey — so only its own key's notes start it; on any other note it stays silent and done
   //   level     × voice.velocity ^ kPadVelocityCurve after the Amp (lattice's drum law)
   //   envelope  flat: attack 0, sustain 1, amount 1, release 20 ms (the sample's own shape; One-Shot's fades shorten it)
+  // DS.4: and a "Pitch from notes" group (SamplerRoles::notePitch), off: switched on, the pad follows the note's pitch
+  // relative to its key (the Drum Sequencer's pitch values; drum_kit.h ops::setDrumPitchFromNotes).
   int32_t padKey = -1;
 };
 inline constexpr double kPadVelocityCurve = 1.4;
@@ -286,6 +292,7 @@ struct DrumSamplerRoles {
   DeviceId group;
   std::array<DeviceId, 16> chains{}, samplers{}, engines{};
   uint32_t pads = 0, role = 0, embed = 0;      // element ids: the grid, the role menu, the embedded Sampler face
+  uint32_t pitch = 0;                          // DS.4: the Pitch from notes switch (under the Volume and Pan)
   std::array<uint32_t, 16> choke{}, volume{}, pan{};  // per pad (shown while it is selected)
 };
 struct DrumSamplerOptions {
@@ -296,9 +303,10 @@ struct DrumSamplerOptions {
   // Crash, Ride, Bell, Perc ×2, Shaker (a role counts once its pad has a sample); the group stamped "drum_machine".
   bool machine = false;
 };
-inline constexpr float kDrumFaceW = 196.0f, kDrumFaceH = 316.0f;
+inline constexpr float kDrumFaceW = 196.0f, kDrumFaceH = 334.0f;  // DS.4: + the Pitch from notes row
 inline constexpr float kDrumPadW = 43.0f, kDrumPadH = 30.0f, kDrumPadGap = 4.0f, kDrumGridX = 6.0f, kDrumGridY = 6.0f;
 inline constexpr std::string_view kDrumPadsKind = "drumpads", kDrumRoleKind = "drumrole";
+inline constexpr std::string_view kDrumPitchKind = "drumpitch";  // DS.4: the kit's Pitch from notes switch (drum_kit.h)
 inline constexpr std::string_view kEmbedPickField = "pick";    // an embed with several Panel bindings: the element id
                                                                 // whose view value "pick" chooses the one shown
 BlockSet drumSamplerBlocks(IdSource& ids, const DrumSamplerOptions& o = {}, DrumSamplerRoles* roles = nullptr);

@@ -681,3 +681,21 @@ TEST_CASE("drum sampler face (DS.1, real dispatch): the Sampler chevron opens th
   CHECK(u.node().w == doctest::Approx(w0));
   CHECK(u.cursor() == h);
 }
+
+TEST_CASE("drum sampler face (DS.4, real dispatch): the Pitch from notes button switches every pad's group (one undo step)") {
+  Ui u;
+  const uint32_t sw = elementOfKind(*u.ctx.doc(), u.ids.group, doc::kDrumPitchKind);
+  REQUIRE(sw != 0);
+  CHECK(u.shown(sw));
+  CHECK_FALSE(u.kit().pitchFromNotes());
+  const size_t h = u.cursor();
+  u.d.click(u.at(sw));
+  u.d.step();
+  CHECK(u.kit().pitchFromNotes());
+  for (const doc::DrumPad& p : u.kit().pads) CHECK(p.notePitchOn);
+  CHECK(u.cursor() == h + 1);
+  u.d.click(u.at(sw));
+  u.d.step();
+  CHECK_FALSE(u.kit().pitchFromNotes());
+  CHECK(u.cursor() == h + 2);
+}

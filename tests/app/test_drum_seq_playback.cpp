@@ -17,6 +17,7 @@
 #include <filesystem>
 #include <memory>
 #include <numbers>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -416,4 +417,50 @@ TEST_CASE("DR.3 drum sequencer: Flatten writes plain notes on the pad keys that 
   REQUIRE(back != nullptr);
   REQUIRE(was != nullptr);
   CHECK(back->notes == was->notes);
+}
+
+// DS.4: the Drum Sequencer's pitch through the real path — the pads follow it only with the kit's Pitch from notes on.
+TEST_CASE("DS.4 drum sequencer: Pitch +1200 c on the snare doubles its rendered rate with Pitch from notes on; off, the "
+          "pads play at their recorded pitch (the audio bit-identical to all pitch values 0)") {
+  Rig r("pq_ds4_pitch", 2.0);
+  for (const char* m : {"mixKick", "mixHat", "mixCrash"}) r.param(m, 0.0);  // the snare alone
+  // The zero crossings over 25 ms after the first snare note (pad 2, key 37).
+  auto crossings = [&](const std::vector<Ev>& ev, const std::vector<float>& a) {
+    SampleTime at = -1;
+    for (const On& x : ons(ev, true))
+      if (x.key == 37) {
+        at = x.at;
+        break;
+      }
+    REQUIRE(at >= 0);
+    int n = 0;
+    for (SampleTime i = at + 1; i < at + 1200; ++i) n += (a[static_cast<size_t>(i - 1)] < 0.0f) != (a[static_cast<size_t>(i)] < 0.0f);
+    return n;
+  };
+  std::vector<float> base, offUp, onZero, onUp;
+  const std::vector<Ev> e0 = engineEvents(r, 4.0, &base);
+  const int n0 = crossings(e0, base);
+  CHECK(n0 >= 14);  // (330 Hz: ~16 in 25 ms)
+  r.param("pitchSnare", 1200.0);  // Pitch from notes off (the default): nothing moves
+  (void)engineEvents(r, 4.0, &offUp);
+  REQUIRE(offUp.size() == base.size());
+  CHECK(offUp == base);
+  // On (one undo step), the pitch back at 0: the pads at their key's pitch (the same audio but for the rate's rounding).
+  std::optional<DrumKit> kit = drumKitOf(r.doc(), r.drums);
+  REQUIRE(kit.has_value());
+  CHECK_FALSE(kit->pitchFromNotes());
+  r.edit(ops::setDrumPitchFromNotes(r.doc(), r.drums, true));
+  CHECK(drumKitOf(r.doc(), r.drums)->pitchFromNotes());
+  r.param("pitchSnare", 0.0);
+  (void)engineEvents(r, 4.0, &onZero);
+  float worst = 0.0f;
+  for (size_t i = 0; i < base.size(); ++i) worst = std::max(worst, std::fabs(onZero[i] - base[i]));
+  MESSAGE("Pitch from notes on, pitch 0: largest sample difference from off " << worst);
+  CHECK(worst < 1e-4f);
+  // +1200 c: twice the crossings.
+  r.param("pitchSnare", 1200.0);
+  const std::vector<Ev> e2 = engineEvents(r, 4.0, &onUp);
+  const int n2 = crossings(e2, onUp);
+  MESSAGE("snare zero crossings in 25 ms: " << n0 << " at 0 c, " << n2 << " at +1200 c");
+  CHECK(static_cast<double>(n2) == doctest::Approx(2.0 * n0).epsilon(0.1));
 }
