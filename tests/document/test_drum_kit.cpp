@@ -11,11 +11,13 @@
 #include <doctest/doctest.h>
 
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "../support/blocks.h"
 #include "pq/document/drum_kit.h"
 #include "pq/document/edit_ops.h"
+#include "pq/document/groove.h"
 #include "pq/document/instrument_groups.h"
 #include "pq/document/lower.h"
 #include "pq/document/main_path.h"
@@ -486,4 +488,40 @@ TEST_CASE("DS.4 Pitch from notes: every pad's group, off by default; one undo st
   REQUIRE(d.store.undo());
   REQUIRE(d.store.undo());
   CHECK_FALSE(d.kit().pitchFromNotes());
+}
+
+// DF.1, ticket 2026-12-14_23-48-34 ("changing from 2 sub-beats to 7 doesn't change the generated rhythms at all"): the
+// ticket's project had its sections on the Master groove, which a new project creates DISABLED — so drumSeqImage gave
+// the sequencer no section and it played straight 16ths whatever the sub-beats were. A groove edit now switches its
+// groove on; the image then carries the edited grid (bar 4 × beat 2 → 8 steps, bar 4 × beat 7 → 28).
+TEST_CASE("DF.1 ticket 12-14_23-48-34: sub-beats reach the Drum Sequencer's image; editing a disabled groove switches it on") {
+  Doc d;
+  const pq::Ticks bar = 4 * pq::kPpq;
+  const GrooveId m = d.doc().masterGroove;
+  REQUIRE_FALSE(masterGrooveOf(d.doc())->enabled);
+  GrooveSection s;
+  s.range = {0, 4 * bar};
+  s.groove = GrooveLayers{grooveDivide(bar, 4), grooveDivide(pq::kPpq, 2)};
+  d.edit(ops::addGrooveSection(d.doc(), m, s));
+  CHECK(masterGrooveOf(d.doc())->enabled);
+  auto steps = [&] {
+    const auto im = drumSeqImage(d.doc(), d.track, {});
+    REQUIRE(im->sections.size() == 1);
+    CHECK(im->sections[0].beats == 4);
+    return std::pair{im->sections[0].sub, im->sections[0].n};
+  };
+  CHECK(steps() == std::pair{2, 8});
+  // the ticket's edit: the beat layer's divisions 2 → 7 (the circle's / strip's write path)
+  const GrooveId self[1] = {m};
+  const GrooveSection cur = masterGrooveOf(d.doc())->sections.at(0);
+  d.edit(ops::setGrooveLayer(d.doc(), self, cur, GrooveLayer::Beat, grooveSetDivisions(cur.groove.beat, 7), "Groove Divisions"));
+  CHECK(steps() == std::pair{7, 28});
+  // Off is still Off: the sections stay, the sequencer plays straight 16ths
+  d.edit(ops::setGrooveEnabled(d.doc(), m, false));
+  CHECK(drumSeqImage(d.doc(), d.track, {})->sections.empty());
+  // … until the groove is edited again
+  const GrooveSection again = masterGrooveOf(d.doc())->sections.at(0);
+  d.edit(ops::setGrooveLayer(d.doc(), self, again, GrooveLayer::Beat, grooveSetDivisions(again.groove.beat, 5), "Groove Divisions"));
+  CHECK(masterGrooveOf(d.doc())->enabled);
+  CHECK(steps() == std::pair{5, 20});
 }

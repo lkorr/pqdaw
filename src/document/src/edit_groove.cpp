@@ -71,6 +71,7 @@ EditResult addGrooveSection(const Project& p, GrooveId g, GrooveSection section)
   if (!s) return std::move(s).error();
   GrooveSlot next = *cur;
   insertSection(next.sections, std::move(*s));
+  next.enabled = true;  // DF.1: an edited groove is heard
   Edit e = makeEdit("Groove Section");
   pushSetGroove(e, p, next);
   return e;
@@ -98,6 +99,7 @@ EditResult setGrooveSections(const Project& p, std::span<const GrooveId> grooves
     GrooveSlot next = *cur;
     if (removeStart) std::erase_if(next.sections, [&](const GrooveSection& r) { return r.range.start == *removeStart; });
     insertSection(next.sections, *s);
+    next.enabled = true;  // DF.1: an edited groove is heard
     pushSetGroove(e, p, next);
   }
   return e;

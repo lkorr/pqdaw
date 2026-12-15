@@ -5243,3 +5243,15 @@ Options: (a) sparse lanes for the fixed-ratio read (done) and leave the moving-p
 control-rate ratio for a moving pitch (Q?-DQ.1a-b's error bound); (c) both.
 Choice: (a): the ticket project has no moving pitch, and (b) changes bits and block-boundary behaviour for 0.08 % of a
 core when an envelope is on. Q?-DQ.1a-b stays open for it.
+
+## Q?-DF.1-a · Editing a disabled groove switches it on (ticket 2026-12-14_23-48-34)
+Context: the ticket's sub-beats 2 → 7 never reached the Drum Sequencer: its project's section sat on the Master groove,
+which a new project creates disabled (GL.5 / BR14 D2), and no editor switches it on — "Create groove", the circle, the
+strip, the roll all wrote sections the user could not hear (drumSeqImage and RegionWarps skip a disabled groove). The
+next-bar delay was a second, smaller part (DF.1 rebuilds the running bar now).
+Options: (a) `addGrooveSection` / `setGrooveSections` (so `setGrooveLayer`) switch the groove on in the same undo step;
+(b) only "Create groove" does; (c) a disabled groove's grid still drives the Drum Sequencer, unwarped; (d) leave it and
+make Off more visible.
+Choice: (a) — one rule for every editor; Off is still Off until the next section edit (a deliberate A/B by the switch
+holds while nothing is edited). Reversible: two lines in edit_groove.cpp. Two GL.5 tests now build the
+"disabled with sections" state by switching it off after adding the section.

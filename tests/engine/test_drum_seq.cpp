@@ -3,7 +3,8 @@
 //     played samples, on the kit's pad keys; every note-on gets its note-off;
 //   - the gate: on / off mid-bar, the phrase counted from the gate's bar, a press just before a line / after a step,
 //     the velocity scales Density;
-//   - a param change lands at the next bar; the groove (the region warp) moves the played times, the events stay on
+//   - DF.1: a param / velocity / image change rebuilds the running bar from the playhead (same seed; nothing sounded
+//     plays again, what is gone is withdrawn; rate-limited under a moving control); the groove (the region warp) moves the played times, the events stay on
 //     the figure's steps; the cycle rule (tiled periods, a period of k bars, straight 16ths);
 //   - no kit: silence; a role without a pad is dropped; Toms high → low;
 //   - the free clock; a locate restarts the phrase; the same events at any block size; no allocation (RtScope);
@@ -411,17 +412,20 @@ TEST_CASE("drum seq (DR.3): the gate's velocity scales Density; the newest held 
   e::DrumSeqStage hard(p, {}, im);
   const std::vector<Hit> hi = hits(h.run(hard, {{0, gateOn(1, 1.0f)}}, {}, kBar - 6000, 64));
   CHECK(hi.size() > lo.size());
-  // a second, harder note pressed in bar 0 sets bar 1
+  // DF.1: a second, harder note pressed in bar 0 sets the rest of bar 0 (rebuilt from the press, same seed) and bar 1
   e::DrumSeqStage two(p, {}, im);
   const std::vector<Hit> got = hits(h.run(two, {{0, gateOn(1, 0.35f)}, {kBar / 2, gateOn(2, 1.0f)}, {kBar / 2 + 100, gateOff(1)}}, {},
                                           2 * kBar - 6000, 64));
-  CHECK(within(got, 0, kBar - 6000) == lo);
+  CHECK(within(got, 0, kBar / 2) == within(lo, 0, kBar / 2));
   e::DrumCarry c2;
-  (void)kernelBar(straightBar(h.tempo, 0), {}, 4, p, im->kit, 0, c2, 0, kGrace, 0.35f);
+  const std::vector<Hit> hard0 = kernelBar(straightBar(h.tempo, 0), {}, 4, p, im->kit, 0, c2, 0, kGrace, 1.0f);
+  CHECK(within(got, kBar / 2, kBar) == within(hard0, kBar / 2, kBar));
+  CHECK(within(got, kBar / 2, kBar) != within(lo, kBar / 2, kBar));
   CHECK(within(got, kBar, 2 * kBar - 6000) == within(kernelBar(straightBar(h.tempo, 1), {}, 4, p, im->kit, 1, c2, 0, 0, 1.0f), kBar, 2 * kBar - 6000));
+  CHECK(two.liveRebuilds() == 1);
 }
 
-TEST_CASE("drum seq (DR.3): a param change (a mapped slot) lands at the next bar") {
+TEST_CASE("drum seq (DR.3, DF.1): a param change (a mapped slot) rebuilds the running bar from the playhead; RtScope") {
   const e::DrumSeqParams p = plain();
   const auto im = imageOf();
   using M = e::DrumSeqStage::Mapping;
@@ -437,12 +441,18 @@ TEST_CASE("drum seq (DR.3): a param change (a mapped slot) lands at the next bar
   h2.paramsAt[kBar / 2] = {0.9f, 4.0f / 6.0f, 0.0f};  // mid bar 0: Density 1.8, Push
   e::DrumSeqStage moved(p, map, im);
   const std::vector<Hit> got = hits(h2.run(moved, {{0, gateOn(1)}}, {}, 3 * kBar, 64));
-  CHECK(within(got, 0, kBar - 6000) == within(same, 0, kBar - 6000));  // bar 0 as it was built
+  CHECK(h2.rtViolations == 0);
+  CHECK(moved.liveRebuilds() == 1);
+  CHECK(base.liveRebuilds() == 0);
+  CHECK(within(got, 0, kBar / 2) == within(same, 0, kBar / 2));  // what sounded before the change
   e::DrumSeqParams q = p;
   q.pattern.density = 1.8f;
   q.pattern.feel = e::DrumFeel::Push;
   e::DrumCarry carry;
-  (void)kernelBar(straightBar(h.tempo, 0), {}, 4, p, im->kit, 0, carry, 0, kGrace);
+  // the rest of bar 0 is bar 0 as the new params make it (the same seed and bar of the phrase); the old notes are gone
+  const std::vector<Hit> q0 = kernelBar(straightBar(h.tempo, 0), {}, 4, q, im->kit, 0, carry, 0, kGrace);
+  CHECK(within(got, kBar / 2, kBar) == within(q0, kBar / 2, kBar));
+  CHECK(within(got, kBar / 2, kBar) != within(same, kBar / 2, kBar));
   std::vector<Hit> want = kernelBar(straightBar(h.tempo, 1), {}, 4, q, im->kit, 1, carry, 0, 0);
   const std::vector<Hit> b2 = kernelBar(straightBar(h.tempo, 2), {}, 4, q, im->kit, 2, carry, 0, 0);
   want.insert(want.end(), b2.begin(), b2.end());
@@ -1154,7 +1164,7 @@ TEST_CASE("drum seq (DR.3): the handover — flush ends the notes and hands the 
   CHECK(c.heldCount() == 0);
 }
 
-TEST_CASE("drum seq (DR.3): a new image (kit, figures) through the mailbox plays from the next bar; AllNotesOff passes") {
+TEST_CASE("drum seq (DR.3, DF.1): a new image (kit, figures) through the mailbox plays at once; AllNotesOff passes") {
   const e::DrumSeqParams p = plain();
   e::DrumSeqKit kickOnly;
   kickOnly.key[static_cast<size_t>(e::DrumRole::Kick)] = 36;
@@ -1172,7 +1182,7 @@ TEST_CASE("drum seq (DR.3): a new image (kit, figures) through the mailbox plays
   out.insert(out.end(), rest.begin(), rest.end());
   const std::vector<Hit> got = hits(out);
   REQUIRE_FALSE(got.empty());
-  for (const Hit& x : got) CHECK(x.key == (x.t < kBar - 6000 ? 36 : 40));
+  for (const Hit& x : got) CHECK(x.key == (x.t < kBar / 2 ? 36 : 40));  // DF.1: from the block it arrives in
   CHECK(std::any_of(got.begin(), got.end(), [](const Hit& x) { return x.key == 40; }));
   CHECK(h.rtViolations == 0);
   // AllNotesOff: the gate ends, the event goes on
@@ -1527,4 +1537,156 @@ TEST_CASE("drum seq (GL.6): a grouping inside the beat accents its starts; Group
   for (int32_t i = 0, at = 0; i < v.groups.count; at += v.groups.size[static_cast<size_t>(i)], ++i) starts.insert(at);
   for (const int32_t k : stepsOf(*vb, e::DrumRole::Kick)) CHECK(starts.count(k) == 1);
   for (const int32_t k : stepsOf(*vb, e::DrumRole::Snare)) CHECK(starts.count(k) == 1);
+}
+
+// ---- DF.1: live changes (drum_seq.h "Live changes") ------------------------------------------------------------------
+
+TEST_CASE("drum seq (DF.1): an unchanged input plays the same notes — a slot that moves without changing a param, an "
+          "identical image re-posted") {
+  const e::DrumSeqParams p = plain();
+  using M = e::DrumSeqStage::Mapping;
+  const std::vector<M> map = {{e::DrumSeqParamId::Grouping, 0, 5.0f, 0.0f}};
+  Harness h;
+  h.params = {0.0f};
+  e::DrumSeqStage base(p, map, imageOf());
+  const std::vector<Hit> same = hits(h.run(base, {{0, gateOn(1)}}, {}, 2 * kBar, 64));
+  // Grouping = round(5 · v): 0 → 0.04 is still Auto: no rebuild
+  Harness h2;
+  h2.params = {0.0f};
+  h2.paramsAt[kBar / 3 - (kBar / 3) % 64] = {0.04f};
+  auto box = std::make_shared<e::DrumSeqMailbox>();
+  e::DrumSeqStage st(p, map, imageOf(), box);
+  SampleTime pos = 0;
+  std::vector<Ev> out = h2.run(st, {{0, gateOn(1)}}, {}, kBar / 2, 64, 0, &pos);
+  CHECK(st.liveRebuilds() == 0);
+  // an identical image: rebuilt (an image is not compared), the same notes (the same seed and bar)
+  box->post(std::make_unique<e::DrumSeqImage>(*imageOf()));
+  const std::vector<Ev> rest = h2.run(st, {}, {}, 2 * kBar, 64, kBar / 2, &pos);
+  out.insert(out.end(), rest.begin(), rest.end());
+  CHECK(st.liveRebuilds() == 1);
+  CHECK(hits(out) == same);
+  checkPaired(out);
+  CHECK(h2.rtViolations == 0);
+}
+
+TEST_CASE("drum seq (DF.1): a note that sounded ahead of its step (negative Nudge) is not played again by a rebuild") {
+  e::DrumSeqParams p = plain();
+  using M = e::DrumSeqStage::Mapping;
+  // the Kick's Nudge from slot 0 (ms), Density from slot 1 (knob 0 … 2)
+  const std::vector<M> map = {{e::DrumSeqParamId::NudgeKick, 0, 1.0f, 0.0f}, {e::DrumSeqParamId::Density, 1, 2.0f, 0.0f}};
+  const auto im = imageOf();
+  const int kick = im->kit.key[static_cast<size_t>(e::DrumRole::Kick)];
+  auto kicksNear = [&](const std::vector<Hit>& v, int64_t at) {
+    return std::count_if(v.begin(), v.end(), [&](const Hit& x) { return x.key == kick && x.t > at - 3000 && x.t < at + 3000; });
+  };
+  // bar 1's downbeat kick sounds 40 ms (1920 samples) early, inside bar 0; 640 samples before the line the Nudge goes
+  // to 0 and Density moves (a real rebuild of both bars): the kick at the line must not sound a second time
+  Harness h;
+  h.params = {-40.0f, 0.5f};
+  h.paramsAt[kBar - 640] = {0.0f, 0.55f};
+  e::DrumSeqStage st(p, map, im);
+  const std::vector<Ev> out = h.run(st, {{0, gateOn(1)}}, {}, 2 * kBar, 64);
+  const std::vector<Hit> got = hits(out);
+  CHECK(st.liveRebuilds() == 1);
+  CHECK(kicksNear(got, kBar) == 1);
+  CHECK(std::any_of(got.begin(), got.end(), [&](const Hit& x) { return x.key == kick && x.t == kBar - 1920; }));
+  checkPaired(out);
+  CHECK(h.rtViolations == 0);
+}
+
+TEST_CASE("drum seq (DF.1): a control that keeps moving rebuilds at most every kDrumSeqLiveMs; its last value is built; RtScope") {
+  e::DrumSeqParams p = plain();
+  using M = e::DrumSeqStage::Mapping;
+  const std::vector<M> map = {{e::drumLevelParam(e::DrumRole::Hat), 0, 2.0f, 0.0f}};  // the Hat's Level (0 … 2)
+  const auto im = imageOf();
+  const int hat = im->kit.key[static_cast<size_t>(e::DrumRole::Hat)];
+  Harness h;
+  h.params = {0.5f};
+  // a ramp every block (64 samples) over [kBar / 4, kBar / 2), then still at 0.25 (Level 0.5)
+  for (int64_t t = kBar / 4; t < kBar / 2; t += 64) h.paramsAt[t] = {0.5f - 0.25f * static_cast<float>(t - kBar / 4) / static_cast<float>(kBar / 4)};
+  h.paramsAt[kBar / 2] = {0.25f};
+  e::DrumSeqStage st(p, map, im);
+  const std::vector<Ev> out = h.run(st, {{0, gateOn(1)}}, {}, kBar, 64);
+  CHECK(h.rtViolations == 0);
+  const int64_t window = static_cast<int64_t>(e::kDrumSeqLiveMs * kSr / 1000.0);
+  const auto blocks = static_cast<uint64_t>((kBar / 4) / 64);
+  CHECK(st.liveRebuilds() >= 5);
+  CHECK(st.liveRebuilds() <= static_cast<uint64_t>((kBar / 4) / window) + 2);
+  CHECK(st.liveRebuilds() < blocks / 4);
+  // after the ramp (and one window) the hats play at Level 0.5 exactly: the kernel's velocity × 0.5
+  e::DrumCarry carry;
+  const std::vector<Hit> k0 = kernelBar(straightBar(h.tempo, 0), {}, 4, p, im->kit, 0, carry, 0, kGrace);
+  std::vector<Hit> want, got;
+  for (const Hit& x : within(k0, kBar / 2 + window, kBar - 6000))
+    if (x.key == hat) want.push_back({x.t, x.key, std::clamp(x.vel * 0.5f, 0.0f, 1.0f)});
+  for (const Hit& x : within(hits(out), kBar / 2 + window, kBar - 6000))
+    if (x.key == hat) got.push_back(x);
+  REQUIRE_FALSE(want.empty());
+  CHECK(got == want);
+  checkPaired(out);
+}
+
+TEST_CASE("drum seq (DF.1): the free clock rebuilds too (transport stopped)") {
+  const e::DrumSeqParams p = plain();
+  using M = e::DrumSeqStage::Mapping;
+  const std::vector<M> map = {{e::DrumSeqParamId::Density, 0, 2.0f, 0.0f}};
+  Transport stopped;
+  stopped.playing = false;
+  auto runWith = [&](std::map<int64_t, std::vector<float>> at, uint64_t* live) {
+    Harness h;
+    h.params = {0.5f};
+    h.paramsAt = std::move(at);
+    e::DrumSeqStage st(p, map, imageOf());
+    const std::vector<Hit> r = hits(h.run(st, {{0, gateOn(1)}}, stopped, kBar, 64));
+    CHECK(h.rtViolations == 0);
+    if (live != nullptr) *live = st.liveRebuilds();
+    return r;
+  };
+  uint64_t live = 0;
+  const std::vector<Hit> before = runWith({}, nullptr);
+  const std::vector<Hit> after = runWith({{0, {0.95f}}}, nullptr);
+  const std::vector<Hit> got = runWith({{kBar / 2, {0.95f}}}, &live);
+  CHECK(live == 1);
+  CHECK(within(got, 0, kBar / 2) == within(before, 0, kBar / 2));
+  CHECK(within(got, kBar / 2, kBar - 6000) == within(after, kBar / 2, kBar - 6000));
+  CHECK(within(after, kBar / 2, kBar - 6000) != within(before, kBar / 2, kBar - 6000));
+}
+
+TEST_CASE("drum seq (DF.1, ticket 12-14_23-48-34): sub-beats 2 → 7 change the running bar at once") {
+  const e::DrumSeqParams p = plain();
+  auto sectioned = [](int32_t sub) {
+    auto im = imageOf();
+    e::DrumSeqSection s;
+    s.start = 0;
+    s.end = 64 * kBarTicks;
+    s.period = kBarTicks;
+    s.beats = 4;
+    s.sub = sub;
+    s.n = 4 * sub;
+    for (int32_t k = 0; k < s.n; ++k) s.src[static_cast<size_t>(k)] = k * kBarTicks / s.n;
+    im->sections.push_back(s);
+    return im;
+  };
+  auto alone = [&](int32_t sub) {
+    e::DrumSeqStage st(p, {}, sectioned(sub));
+    Harness h;
+    return hits(h.run(st, {{0, gateOn(1)}}, {}, 2 * kBar, 64));
+  };
+  const std::vector<Hit> two = alone(2), seven = alone(7);
+  CHECK(within(two, 0, kBar) != within(seven, 0, kBar));  // the generator reads the sub-beats
+  // 2 sub-beats, then the image with 7 arrives mid-bar: the rest of the bar is the 7's
+  auto box = std::make_shared<e::DrumSeqMailbox>();
+  e::DrumSeqStage st(p, {}, sectioned(2), box);
+  Harness h;
+  SampleTime pos = 0;
+  std::vector<Ev> out = h.run(st, {{0, gateOn(1)}}, {}, kBar / 2, 64, 0, &pos);
+  box->post(std::make_unique<e::DrumSeqImage>(*sectioned(7)));
+  const std::vector<Ev> rest = h.run(st, {}, {}, 2 * kBar, 64, kBar / 2, &pos);
+  out.insert(out.end(), rest.begin(), rest.end());
+  const std::vector<Hit> got = hits(out);
+  CHECK(st.liveRebuilds() == 1);
+  CHECK(within(got, 0, kBar / 2) == within(two, 0, kBar / 2));
+  CHECK(within(got, kBar / 2, 2 * kBar) == within(seven, kBar / 2, 2 * kBar));
+  checkPaired(out);
+  CHECK(h.rtViolations == 0);
 }
