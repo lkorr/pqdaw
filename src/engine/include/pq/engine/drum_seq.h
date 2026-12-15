@@ -157,16 +157,12 @@ struct DrumSeqParams {
   std::array<float, kDrumRoleCount> bendCents = drumFilled(0.0f);
   std::array<float, kDrumRoleCount> bendMs = drumFilled(kDrumBendDefMs);
 };
-<<<<<<< HEAD
 // DS.4: the cents a note of the stage is played at (its drum's pitch, the seeded variation, the fill ramp): `role`'s
 // values in `p`, the note's `index` among its drum's notes of the bar, `fillAt` its place in the bar's fill (0 at the
 // fill's first note … 1 at the bar's end; < 0: not in a fill), the bar of the phrase and the Seed (`seed`). 0 exactly
 // when the role's values are 0. RT-safe.
 float drumNoteCents(const DrumSeqParams& p, DrumRole role, int32_t index, float fillAt, int32_t barInPhrase, int32_t seed) noexcept;
-// One param by id (DrumSeqParamId::Groups, the Follows, Levels and Nudges here, the rest setDrumSeqParam). RT-safe.
-=======
 // One param by id (DrumSeqParamId::Grouping, the Follows, Levels and Nudges here, the rest setDrumSeqParam). RT-safe.
->>>>>>> origin/task/GL.6-nested-layers
 void setDrumSeqStageParam(DrumSeqParams& p, DrumSeqParamId id, float value) noexcept;
 
 // The cycle at a written song tick: where it starts, how long it is, its steps (written ticks from its start, length

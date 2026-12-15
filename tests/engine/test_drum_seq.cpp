@@ -1237,7 +1237,6 @@ TEST_CASE("drum seq (DS.2): Level scales a drum's velocities, Nudge moves its no
   CHECK(nd.level[static_cast<size_t>(e::DrumRole::Snare)] == 0.0f);
 }
 
-<<<<<<< HEAD
 // ---- DS.4: pitch ------------------------------------------------------------------------------------------------------
 
 namespace {
@@ -1358,7 +1357,7 @@ TEST_CASE("drum seq (DS.4): pitch — all 0 plays every note at its pad key's Hz
   CHECK(bend.pitchVar[static_cast<size_t>(e::DrumRole::Snare)] == 0.0f);
   e::setDrumSeqStageParam(bend, e::drumBendMsParam(e::DrumRole::Snare), 0.0f);
   CHECK(bend.bendMs[static_cast<size_t>(e::DrumRole::Snare)] == e::kDrumBendMinMs);
-=======
+
 // ---- GL.6: the groove's metric grid and additive groupings ------------------------------------------------------------
 namespace {
 
@@ -1527,5 +1526,4 @@ TEST_CASE("drum seq (GL.6): a grouping inside the beat accents its starts; Group
   for (int32_t i = 0, at = 0; i < v.groups.count; at += v.groups.size[static_cast<size_t>(i)], ++i) starts.insert(at);
   for (const int32_t k : stepsOf(*vb, e::DrumRole::Kick)) CHECK(starts.count(k) == 1);
   for (const int32_t k : stepsOf(*vb, e::DrumRole::Snare)) CHECK(starts.count(k) == 1);
->>>>>>> origin/task/GL.6-nested-layers
 }
