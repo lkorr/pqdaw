@@ -2789,3 +2789,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_core 132/132, pq_tests_timeline 153/153, pq_tests_playback GR.13/GL.3/groove/warp 18/18 (incl. 2-thread chaos), pq_tests_views arrangement audio/groove 66/66.
 - Perf / CPU-efficiency check: off-thread, O(knots); 64 div × 64 bars = 4095 knots in 0.46 ms; cap 2^16 anchors per clip; RT lookups unchanged.
 - Notes/blockers: marker margin measured from R's pieces (wider when only the bar layer swings). Not heard.
+
+## 2026-12-14 · GL.7 · task/GL.7-groove-automation (merged)
+- Did: ParamKinds GrooveHardness / GrooveSwing / GrooveMode (ParamRef::groove, target = layer, lanes on any track); RegionWarps samples each lane per cycle start, one table per distinct value, one piece per run (cap 2048 cycles per section, strided past it); ProjectLink republishes on lane edits; Show Automation from the circle / strip controls; circle shows the playing cycle; isTuningParamKind.
+- Verified: before the last rebase pq_tests_document 534/534, pq_tests_views 1502/1502, playback GL.7/GR 3/3, project parallel scenario 2/2; after rebasing onto GL.3 (orchestrator) pq_tests_document + pq_tests_timeline 2/2.
+- Perf / CPU-efficiency check: off-thread; 4096 ramped bars → 2048 spans in 19–28 ms; RT lookup unchanged, RtScope 0.
+- Notes/blockers: steps per bar-layer cycle (beat-layer lanes too); strip rows + drum steps use static values; no hand override of an automated control. Not checked live.
