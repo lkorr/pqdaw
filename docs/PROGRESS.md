@@ -2807,3 +2807,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: -Affected -Slow 76/76 after rebase onto fac0f624 (1126 s); new DF.1 tests, chaos-pool oracle, ticket test; 3 DR.3 + 2 GL.5 tests updated to the new contract.
 - Perf / CPU-efficiency check: idle block 0.13–0.24 µs; block with rebuild 21 µs (16 steps) / 50 µs (64) vs drumBar 14 / 49 µs; moving control ≤ ~0.5 % of a core.
 - Notes/blockers: Level / Nudge / pitch changes still re-run drumBar (cache would save ~15 µs). Not checked live.
+
+## 2026-12-15 · DF.3 · task/DF.3-fills
+- Did: tools/fixtures/drum_fill_stats.py → tests/engine/fixtures/fill_stats.json (aggregate stats of 417 AD2 fills, no notes). makeFill rebuilt: beat units (GL.6 groups, 5/7 sub-beat splits), constexpr cell tables per family, grammar (motif+answer / build / space+burst), endings, 9 orchestration paths, accent/ghost/contour dynamics, flams/drags as grace notes, hat foot, groove kicks kept; DrumFillStyle → DrumFillFamily {Rock, Funk, Song, Shuffle}; kick linear / under cymbal stabs (corpus), not under hand accents. Fill range 0…4 beats; quiet landing after 40 % of inner fills.
+- Verified: pq_tests_note_stage 106/106 (test_drum_fill: stats vs corpus, properties, RtScope); -Affected -Slow 98/100 (6 drumseq goldens re-recorded, then 65/65; test_plugin_editors glStats load flake, passes alone); ship pq_bench_dsp links.
+- Perf / CPU-efficiency check: fill ≈ 0.3 µs (Fill 1) / 0.9 µs (Fill 4) on a 12 µs bar vs old 0.26 / 0.62 µs.
+- Notes/blockers: renders in bug_reports/DF3-renders/ unheard; no Fill Style param, no choked crash (Q?-DF.3-a). Corpus stops at "Jazz" (export paused). Not checked live.
