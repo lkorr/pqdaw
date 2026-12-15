@@ -1267,6 +1267,6 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [-] **AU.BR14 Audit of the whole run: bugs, UI/UX intuitiveness, CPU / compiler optimisation** (after both lanes; user 2026-12-14) *(skipped: user 2026-12-14)*
 
 ## DF · Drum Sequencer: live regeneration, panel below, warped grid, fills rebuilt (user 2026-12-14; plan docs/plans/DF.md)
-- [ ] **DF.1 Live regeneration: any change rebuilds the current bar from the playhead (same seed); ticket 12-14_23-48-34 sub-beats 2→7** (plan DF §DF.1; w1)
+- [x] **DF.1 Live regeneration: any change rebuilds the current bar from the playhead (same seed); ticket 12-14_23-48-34 sub-beats 2→7** (plan DF §DF.1; w1) *(merged; Q?-DF.1-a open; not checked live)*
 - [x] **DF.2 👁 Per-element sliders open below the grid; step grid drawn through the composed groove** (plan DF §DF.2; w2) *(merged 47ba1b86; grid redraws on groove-only edits; 6 goldens; not checked live)*
 - [ ] **DF.3 Fills rebuilt: rhythm cells + orchestration paths + sticking + dynamics + feet; calibrated from exported AD2 fill statistics** (plan DF §DF.3; w1, after DF.1)

@@ -2801,3 +2801,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_views default tier 100 % after rebase; DS.3 dispatch test checks heights; new DF.2 test fails on the old key.
 - Perf / CPU-efficiency check: groove compile once per groove-key change, never per frame; bar recompute reuses it instead of compiling the project. Not timed.
 - Notes/blockers: 6 drumseq goldens moved (chevron strip, values below). Not checked live.
+
+## 2026-12-15 · DF.1 · task/DF.1-live-regen
+- Did: the Drum Sequencer rebuilds the playing bar when params, gate velocity, image or the groove's region warps change (same bar of the phrase + carry = same seed), queues only events at or after the playhead; fired note-ons are recorded so nothing sounds twice, withdrawn notes drop before they sound; ≤ 1 rebuild per block, ≤ 1 per 10 ms under a moving control, final value always built. Ticket 12-14_23-48-34: the section was on the disabled Master groove; adding or editing a section now enables its groove (Q?-DF.1-a). drum_seq.h contract + ARCHITECTURE updated.
+- Verified: -Affected -Slow 76/76 after rebase onto fac0f624 (1126 s); new DF.1 tests, chaos-pool oracle, ticket test; 3 DR.3 + 2 GL.5 tests updated to the new contract.
+- Perf / CPU-efficiency check: idle block 0.13–0.24 µs; block with rebuild 21 µs (16 steps) / 50 µs (64) vs drumBar 14 / 49 µs; moving control ≤ ~0.5 % of a core.
+- Notes/blockers: Level / Nudge / pitch changes still re-run drumBar (cache would save ~15 µs). Not checked live.
