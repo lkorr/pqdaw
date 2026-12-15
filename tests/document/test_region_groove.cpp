@@ -415,10 +415,11 @@ TEST_CASE("GL.7 groove automation: a hardness ramp over 4 bars — each bar's on
 
 TEST_CASE("GL.7 groove automation: swing and mode lanes per layer, the key follows the points, RemoveGroove drops the lanes") {
   Fixture f;
-  const GrooveLayers base{grooveSetMos(grooveDivide(W, 8), 3, 5), grooveDivide(P, 2)};
+  // (GL.6: nested — the beat layer's period becomes the bar's eighth, P/2, each cut in two)
+  const GrooveLayers base = normalizeGrooveLayers({grooveSetMos(grooveDivide(W, 8), 3, 5), grooveDivide(P, 2)});
   const GrooveId g = groove_test::trackGroove(f.store, f.lead, {groove_test::section({0, 2 * W}, base)});
   const RegionWarps::Key k0 = RegionWarps::keyOf(f.doc());
-  // Beat-layer swing steps at bar 2 (the section period is the bar: lcm of the layers); the bar layer's mode M2 there.
+  // Beat-layer swing steps at bar 2 (the section period is the bar layer's); the bar layer's mode M2 there.
   addGrooveLane(f, f.lead, ParamRef::groove(ParamKind::GrooveSwing, g, GrooveLayer::Beat), {{0, 0.0f}, {W, 0.0f}, {W, 1.0f / 3.0f}});
   addGrooveLane(f, f.lead, ParamRef::groove(ParamKind::GrooveMode, g, GrooveLayer::Bar), {{0, 0.0f}, {W, 0.0f}, {W, 1.0f}});
   const RegionWarps::Key k1 = RegionWarps::keyOf(f.doc());
@@ -428,7 +429,7 @@ TEST_CASE("GL.7 groove automation: swing and mode lanes per layer, the key follo
   GrooveLayers bar2 = base;
   bar2.beat = grooveSwing(base.beat, 1.0 / 3.0);
   bar2.bar = grooveSetRotation(base.bar, 1);
-  for (Ticks x = 0; x < W; x += P / 4) {
+  for (Ticks x = 0; x < W; x += P / 8) {
     CAPTURE(x);
     CHECK(w.noteWarp(f.lead).fwd(x) == staticFwd(base, x));
     CHECK(w.noteWarp(f.lead).fwd(W + x) - W == staticFwd(bar2, x));
@@ -459,7 +460,7 @@ TEST_CASE("GL.7 groove automation: swing and mode lanes per layer, the key follo
 
 TEST_CASE("GL.7 groove automation: lookups over per-cycle pieces allocate nothing (RtScope); the compile cost and the cap") {
   Fixture f;
-  const GrooveLayers base{grooveSetMos(grooveDivide(W, 8), 3, 5), grooveSwing(grooveDivide(P, 2), 0.1)};
+  const GrooveLayers base = normalizeGrooveLayers({grooveSetMos(grooveDivide(W, 8), 3, 5), grooveSwing(grooveDivide(P, 2), 0.1)});
   // 4096 bars, hardness ramping over all of them: past kMaxAutomatedCycles, so every 2nd cycle start is sampled.
   const Ticks bars = 2 * kMaxAutomatedCycles;
   const GrooveId g = groove_test::trackGroove(f.store, f.lead, {groove_test::section({0, bars * W}, base)});
