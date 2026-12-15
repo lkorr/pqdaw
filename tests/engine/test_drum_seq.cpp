@@ -884,7 +884,15 @@ TEST_CASE("drum seq (DR.6): a loop wrap keeps the phrase and what a bar tells th
         std::vector<int64_t> crashes;
         for (const Hit& x : got)
           if (x.key == crash) crashes.push_back(x.t);
-        CHECK(crashes == std::vector<int64_t>{0, 2 * kBar - kSixteenth, 4 * kBar - kSixteenth, 6 * kBar - kSixteenth});
+        // DF.3: a fill may also play cymbal stabs (crash + kick) inside its span — the last 2 beats of bars 1, 3, 5, 7
+        const std::vector<int64_t> landings = {0, 2 * kBar - kSixteenth, 4 * kBar - kSixteenth, 6 * kBar - kSixteenth};
+        for (const int64_t t : landings) CHECK(std::count(crashes.begin(), crashes.end(), t) == 1);
+        for (const int64_t t : crashes) {
+          if (std::find(landings.begin(), landings.end(), t) != landings.end()) continue;
+          const int64_t bar = t / kBar;
+          CHECK(bar % 2 == 1);
+          CHECK(t - bar * kBar >= kBar / 2);
+        }
       }
     }
     // a LOCATE to the same place is a new gate: the phrase starts again (its crash on the 1)

@@ -1,0 +1,3240 @@
+{
+ "about": "DF.3: aggregate statistics of Addictive Drums 2 fills (tools/fixtures/drum_fill_stats.py). Statistics only -- no notes of any file. Units: quarters (4/4, 3/4), dotted quarters (6/8).",
+ "files": 1967,
+ "fills": 417,
+ "skipped": 0,
+ "unclassified_notes": {
+  "28": 8,
+  "30": 25,
+  "31": 36,
+  "32": 11,
+  "33": 28,
+  "43": 135,
+  "47": 141,
+  "96": 8,
+  "102": 8,
+  "103": 8
+ },
+ "families": {
+  "rock": {
+   "feel": "straight",
+   "metre": "4/4",
+   "unit_ticks": 960,
+   "level_units": {
+    "1": 2,
+    "2": 2,
+    "3": 4,
+    "4": 4
+   },
+   "level_units_hist": {
+    "1:1": 21,
+    "1:2": 2,
+    "2:2": 23,
+    "3:3": 17,
+    "3:4": 2,
+    "4:4": 17
+   },
+   "all": {
+    "count": 82,
+    "units_mean": 2.415,
+    "onsets_per_unit": 4.702,
+    "hand_onsets_per_unit": 2.944,
+    "kick_onsets_per_unit": 1.838,
+    "kick_alone_share": 0.323,
+    "voice_changes_mean": 1.793,
+    "voice_changes_per_hand_onset": 0.293,
+    "run_length_hist": {
+     "2": 0.319,
+     "1": 0.284,
+     "4": 0.183,
+     "3": 0.127,
+     "6": 0.044,
+     "5": 0.035,
+     "8": 0.009
+    },
+    "share_with_toms": 0.841,
+    "share_with_snare": 0.878,
+    "distinct_toms_hist": {
+     "2": 0.317,
+     "1": 0.293,
+     "3": 0.183,
+     "0": 0.159,
+     "4": 0.049
+    },
+    "tom_direction": {
+     "descending": 0.594,
+     "static": 0.348,
+     "mostly_descending": 0.043,
+     "mixed": 0.014
+    },
+    "paths": {
+     "snare_then_toms": 0.341,
+     "kick_heavy": 0.317,
+     "cymbal_stabs": 0.11,
+     "toms_then_snare": 0.073,
+     "call_answer": 0.061,
+     "toms_descending": 0.049,
+     "linear_snare_kick": 0.024,
+     "toms_static": 0.012,
+     "unison": 0.012
+    },
+    "grammar": {
+     "repeat": 0.476,
+     "single": 0.256,
+     "varied": 0.22,
+     "build": 0.049
+    },
+    "kick_under_accent": 0.038,
+    "kick_under_nonaccent": 0.014,
+    "kick_with_cymbal": 0.767,
+    "accents_on_unit_start": 0.245,
+    "accent_share": 0.636,
+    "ghost_share": 0.014,
+    "unison_share": 0.015,
+    "share_with_hat_foot": 0.049,
+    "hat_foot_per_unit": 0.02,
+    "share_with_flam": 0.134,
+    "share_with_drag": 0.207,
+    "share_with_cymbal": 0.22,
+    "contour": {
+     "flat": 0.549,
+     "sparse": 0.195,
+     "decrescendo": 0.146,
+     "crescendo": 0.11
+    },
+    "last_accented": 0.89,
+    "end_pos_hist": {
+     "0.750": 0.451,
+     "0.833": 0.329,
+     "0.500": 0.11,
+     "0.917": 0.037,
+     "0.667": 0.037,
+     "0.250": 0.012
+    },
+    "end_cymbal": 0.061,
+    "lands_in_file": 0.0,
+    "cells": {
+     "4:xxxx": 0.384,
+     "6:xxxxxx": 0.197,
+     "8:xxxxxxxx": 0.071,
+     "8:xxxxx.x.": 0.025,
+     "6:xxxx..": 0.025,
+     "16:.x..x...x...x.x.": 0.025,
+     "4:xxx.": 0.025,
+     "4:xx.x": 0.025,
+     "8:.xx.x.xx": 0.02,
+     "8:......xx": 0.015,
+     "12:.xx.x.x.x.x.": 0.015,
+     "4:x.xx": 0.01,
+     "12:.x..x...x...": 0.01,
+     "8:x.x.x.xx": 0.01,
+     "8:xxx.x.xx": 0.01,
+     "3:xxx": 0.01,
+     "6:xxx.x.": 0.01,
+     "12:.x.x..x...x.": 0.01,
+     "12:x..x..x...x.": 0.005,
+     "12:xx..x...x...": 0.005,
+     "12:.x..x.x.x.x.": 0.005,
+     "4:..xx": 0.005,
+     "2:xx": 0.005,
+     "8:xxxx.xxx": 0.005
+    },
+    "cell_grid": {
+     "4": 0.449,
+     "6": 0.232,
+     "8": 0.167,
+     "12": 0.091,
+     "16": 0.03,
+     "3": 0.01,
+     "2": 0.005,
+     "0": 0.005,
+     "1": 0.005,
+     "9": 0.005
+    },
+    "vel_accent_median": 105,
+    "vel_ghost_median": 46.0,
+    "vel_max_median": 114.0
+   },
+   "levels": {
+    "1": {
+     "count": 23,
+     "units_mean": 1.087,
+     "onsets_per_unit": 4.96,
+     "hand_onsets_per_unit": 3.2,
+     "kick_onsets_per_unit": 1.84,
+     "kick_alone_share": 0.347,
+     "voice_changes_mean": 0.957,
+     "voice_changes_per_hand_onset": 0.386,
+     "run_length_hist": {
+      "1": 0.511,
+      "2": 0.311,
+      "4": 0.111,
+      "3": 0.067
+     },
+     "share_with_toms": 0.739,
+     "share_with_snare": 0.739,
+     "distinct_toms_hist": {
+      "1": 0.348,
+      "0": 0.261,
+      "2": 0.261,
+      "3": 0.13
+     },
+     "tom_direction": {
+      "descending": 0.529,
+      "static": 0.471
+     },
+     "paths": {
+      "kick_heavy": 0.391,
+      "snare_then_toms": 0.348,
+      "toms_descending": 0.087,
+      "toms_static": 0.043,
+      "linear_snare_kick": 0.043,
+      "unison": 0.043,
+      "toms_then_snare": 0.043
+     },
+     "grammar": {
+      "single": 0.913,
+      "build": 0.087
+     },
+     "kick_under_accent": 0.027,
+     "kick_under_nonaccent": 0.143,
+     "kick_with_cymbal": 0.0,
+     "accents_on_unit_start": 0.205,
+     "accent_share": 0.912,
+     "ghost_share": 0.0,
+     "unison_share": 0.025,
+     "share_with_hat_foot": 0.087,
+     "hat_foot_per_unit": 0.08,
+     "share_with_flam": 0.087,
+     "share_with_drag": 0.13,
+     "share_with_cymbal": 0.13,
+     "contour": {
+      "flat": 0.478,
+      "sparse": 0.435,
+      "decrescendo": 0.087
+     },
+     "last_accented": 0.957,
+     "end_pos_hist": {
+      "0.750": 0.435,
+      "0.833": 0.391,
+      "0.917": 0.087,
+      "0.667": 0.043,
+      "0.500": 0.043
+     },
+     "end_cymbal": 0.0,
+     "lands_in_file": 0.0,
+     "cells": {
+      "4:xxxx": 0.32,
+      "6:xxxxxx": 0.2,
+      "8:xxxxxxxx": 0.16,
+      "12:x..x..x...x.": 0.04,
+      "12:xx..x...x...": 0.04,
+      "12:.x..x.x.x.x.": 0.04,
+      "8:xxxxx.x.": 0.04,
+      "4:x.xx": 0.04,
+      "4:..xx": 0.04,
+      "8:......xx": 0.04,
+      "6:xxxx..": 0.04
+     },
+     "cell_grid": {
+      "4": 0.4,
+      "8": 0.24,
+      "6": 0.24,
+      "12": 0.12
+     },
+     "vel_accent_median": 100,
+     "vel_ghost_median": 0,
+     "vel_max_median": 111
+    },
+    "2": {
+     "count": 23,
+     "units_mean": 2.0,
+     "onsets_per_unit": 4.761,
+     "hand_onsets_per_unit": 2.913,
+     "kick_onsets_per_unit": 1.848,
+     "kick_alone_share": 0.329,
+     "voice_changes_mean": 1.348,
+     "voice_changes_per_hand_onset": 0.279,
+     "run_length_hist": {
+      "2": 0.352,
+      "1": 0.259,
+      "3": 0.185,
+      "4": 0.111,
+      "6": 0.056,
+      "5": 0.037
+     },
+     "share_with_toms": 0.87,
+     "share_with_snare": 0.826,
+     "distinct_toms_hist": {
+      "1": 0.478,
+      "2": 0.304,
+      "0": 0.13,
+      "3": 0.087
+     },
+     "tom_direction": {
+      "static": 0.55,
+      "descending": 0.4,
+      "mostly_descending": 0.05
+     },
+     "paths": {
+      "snare_then_toms": 0.391,
+      "kick_heavy": 0.304,
+      "cymbal_stabs": 0.13,
+      "toms_descending": 0.087,
+      "call_answer": 0.043,
+      "toms_then_snare": 0.043
+     },
+     "grammar": {
+      "repeat": 0.478,
+      "varied": 0.435,
+      "build": 0.087
+     },
+     "kick_under_accent": 0.0,
+     "kick_under_nonaccent": 0.0,
+     "kick_with_cymbal": 0.867,
+     "accents_on_unit_start": 0.259,
+     "accent_share": 0.634,
+     "ghost_share": 0.007,
+     "unison_share": 0.03,
+     "share_with_hat_foot": 0.0,
+     "hat_foot_per_unit": 0.0,
+     "share_with_flam": 0.087,
+     "share_with_drag": 0.13,
+     "share_with_cymbal": 0.174,
+     "contour": {
+      "flat": 0.522,
+      "crescendo": 0.217,
+      "decrescendo": 0.13,
+      "sparse": 0.13
+     },
+     "last_accented": 0.913,
+     "end_pos_hist": {
+      "0.750": 0.391,
+      "0.833": 0.261,
+      "0.500": 0.261,
+      "0.667": 0.043,
+      "0.917": 0.043
+     },
+     "end_cymbal": 0.13,
+     "lands_in_file": 0.0,
+     "cells": {
+      "4:xxxx": 0.261,
+      "8:xxxxxxxx": 0.13,
+      "6:xxxxxx": 0.087,
+      "4:xxx.": 0.087,
+      "8:xxxxx.x.": 0.065,
+      "6:xxxx..": 0.065,
+      "4:xx.x": 0.065,
+      "8:.xx.x.xx": 0.043,
+      "12:.x..x...x...": 0.043,
+      "8:x.x.x.xx": 0.043,
+      "8:xxx.x.xx": 0.043,
+      "16:.x..x...x...x.x.": 0.022,
+      "2:xx": 0.022,
+      "4:x.xx": 0.022
+     },
+     "cell_grid": {
+      "4": 0.435,
+      "8": 0.326,
+      "6": 0.152,
+      "12": 0.043,
+      "16": 0.022,
+      "2": 0.022
+     },
+     "vel_accent_median": 108,
+     "vel_ghost_median": 49,
+     "vel_max_median": 115
+    },
+    "3": {
+     "count": 19,
+     "units_mean": 3.105,
+     "onsets_per_unit": 4.39,
+     "hand_onsets_per_unit": 2.678,
+     "kick_onsets_per_unit": 1.712,
+     "kick_alone_share": 0.347,
+     "voice_changes_mean": 2.316,
+     "voice_changes_per_hand_onset": 0.317,
+     "run_length_hist": {
+      "2": 0.317,
+      "1": 0.286,
+      "4": 0.159,
+      "3": 0.159,
+      "5": 0.048,
+      "8": 0.016,
+      "6": 0.016
+     },
+     "share_with_toms": 0.789,
+     "share_with_snare": 1.0,
+     "distinct_toms_hist": {
+      "2": 0.474,
+      "0": 0.211,
+      "3": 0.158,
+      "1": 0.105,
+      "4": 0.053
+     },
+     "tom_direction": {
+      "descending": 0.8,
+      "static": 0.133,
+      "mostly_descending": 0.067
+     },
+     "paths": {
+      "kick_heavy": 0.263,
+      "snare_then_toms": 0.263,
+      "call_answer": 0.211,
+      "cymbal_stabs": 0.158,
+      "linear_snare_kick": 0.053,
+      "toms_then_snare": 0.053
+     },
+     "grammar": {
+      "repeat": 0.632,
+      "varied": 0.368
+     },
+     "kick_under_accent": 0.0,
+     "kick_under_nonaccent": 0.0,
+     "kick_with_cymbal": 0.786,
+     "accents_on_unit_start": 0.276,
+     "accent_share": 0.62,
+     "ghost_share": 0.031,
+     "unison_share": 0.006,
+     "share_with_hat_foot": 0.105,
+     "hat_foot_per_unit": 0.034,
+     "share_with_flam": 0.211,
+     "share_with_drag": 0.474,
+     "share_with_cymbal": 0.211,
+     "contour": {
+      "flat": 0.579,
+      "crescendo": 0.211,
+      "sparse": 0.158,
+      "decrescendo": 0.053
+     },
+     "last_accented": 0.895,
+     "end_pos_hist": {
+      "0.750": 0.526,
+      "0.833": 0.263,
+      "0.500": 0.105,
+      "0.667": 0.053,
+      "0.250": 0.053
+     },
+     "end_cymbal": 0.053,
+     "lands_in_file": 0.0,
+     "cells": {
+      "4:xxxx": 0.373,
+      "6:xxxxxx": 0.119,
+      "16:.x..x...x...x.x.": 0.068,
+      "12:.xx.x.x.x.x.": 0.051,
+      "8:......xx": 0.034,
+      "8:.xx.x.xx": 0.034,
+      "3:xxx": 0.034,
+      "6:xxx.x.": 0.034,
+      "4:xx.x": 0.034,
+      "8:xxxxx.x.": 0.017,
+      "8:xxxx.xxx": 0.017,
+      "8:xxxxxxxx": 0.017,
+      "off-grid": 0.017,
+      "6:xxxx..": 0.017,
+      "12:.x.x..x...x.": 0.017,
+      "8:x.x..xx.": 0.017,
+      "16:.x..x...x....x..": 0.017,
+      "4:xxx.": 0.017,
+      "12:.x....x..x..": 0.017,
+      "12:.x.x..x.....": 0.017,
+      "12:.x.....x....": 0.017,
+      "12:.x.x........": 0.017
+     },
+     "cell_grid": {
+      "4": 0.424,
+      "6": 0.169,
+      "8": 0.136,
+      "12": 0.136,
+      "16": 0.085,
+      "3": 0.034,
+      "0": 0.017
+     },
+     "vel_accent_median": 106.0,
+     "vel_ghost_median": 45,
+     "vel_max_median": 117
+    },
+    "4": {
+     "count": 17,
+     "units_mean": 4.0,
+     "onsets_per_unit": 4.838,
+     "hand_onsets_per_unit": 3.103,
+     "kick_onsets_per_unit": 1.941,
+     "kick_alone_share": 0.292,
+     "voice_changes_mean": 2.941,
+     "voice_changes_per_hand_onset": 0.258,
+     "run_length_hist": {
+      "4": 0.313,
+      "2": 0.299,
+      "1": 0.149,
+      "6": 0.09,
+      "3": 0.09,
+      "5": 0.045,
+      "8": 0.015
+     },
+     "share_with_toms": 1.0,
+     "share_with_snare": 1.0,
+     "distinct_toms_hist": {
+      "3": 0.412,
+      "2": 0.235,
+      "4": 0.176,
+      "1": 0.176
+     },
+     "tom_direction": {
+      "descending": 0.706,
+      "static": 0.176,
+      "mixed": 0.059,
+      "mostly_descending": 0.059
+     },
+     "paths": {
+      "snare_then_toms": 0.353,
+      "kick_heavy": 0.294,
+      "cymbal_stabs": 0.176,
+      "toms_then_snare": 0.176
+     },
+     "grammar": {
+      "repeat": 0.941,
+      "varied": 0.059
+     },
+     "kick_under_accent": 0.104,
+     "kick_under_nonaccent": 0.021,
+     "kick_with_cymbal": 0.815,
+     "accents_on_unit_start": 0.235,
+     "accent_share": 0.545,
+     "ghost_share": 0.009,
+     "unison_share": 0.009,
+     "share_with_hat_foot": 0.0,
+     "hat_foot_per_unit": 0.0,
+     "share_with_flam": 0.176,
+     "share_with_drag": 0.118,
+     "share_with_cymbal": 0.412,
+     "contour": {
+      "flat": 0.647,
+      "decrescendo": 0.353
+     },
+     "last_accented": 0.765,
+     "end_pos_hist": {
+      "0.750": 0.471,
+      "0.833": 0.412,
+      "0.000": 0.059,
+      "0.583": 0.059
+     },
+     "end_cymbal": 0.059,
+     "lands_in_file": 0.0,
+     "cells": {
+      "4:xxxx": 0.5,
+      "6:xxxxxx": 0.338,
+      "8:xxxxxxxx": 0.044,
+      "8:x.x.xxx.": 0.015,
+      "12:x..x..x.x.x.": 0.015,
+      "1:x": 0.015,
+      "12:x.x.x.x..x..": 0.015,
+      "12:.x.x..x...x.": 0.015,
+      "9:x.x..x.x.": 0.015,
+      "12:x...x.x..x..": 0.015,
+      "12:.x.x...x....": 0.015
+     },
+     "cell_grid": {
+      "4": 0.5,
+      "6": 0.338,
+      "12": 0.074,
+      "8": 0.059,
+      "1": 0.015,
+      "9": 0.015
+     },
+     "vel_accent_median": 104,
+     "vel_ghost_median": 45.0,
+     "vel_max_median": 114
+    }
+   }
+  },
+  "funk": {
+   "feel": "straight",
+   "metre": "4/4",
+   "unit_ticks": 960,
+   "level_units": {
+    "1": 2,
+    "2": 3,
+    "3": 4,
+    "4": 4
+   },
+   "level_units_hist": {
+    "1:1": 7,
+    "1:2": 11,
+    "2:2": 14,
+    "2:3": 9,
+    "3:3": 17,
+    "3:4": 10,
+    "4:4": 28
+   },
+   "all": {
+    "count": 96,
+    "units_mean": 2.99,
+    "onsets_per_unit": 3.547,
+    "hand_onsets_per_unit": 2.892,
+    "kick_onsets_per_unit": 0.397,
+    "kick_alone_share": 0.081,
+    "voice_changes_mean": 2.698,
+    "voice_changes_per_hand_onset": 0.353,
+    "run_length_hist": {
+     "1": 0.504,
+     "2": 0.228,
+     "3": 0.09,
+     "5": 0.059,
+     "8": 0.039,
+     "6": 0.037,
+     "4": 0.034,
+     "7": 0.008
+    },
+    "share_with_toms": 0.812,
+    "share_with_snare": 0.948,
+    "distinct_toms_hist": {
+     "2": 0.375,
+     "1": 0.188,
+     "0": 0.188,
+     "3": 0.167,
+     "4": 0.083
+    },
+    "tom_direction": {
+     "descending": 0.577,
+     "static": 0.231,
+     "mixed": 0.09,
+     "ascending": 0.064,
+     "mostly_descending": 0.038
+    },
+    "paths": {
+     "call_answer": 0.323,
+     "snare_then_toms": 0.26,
+     "cymbal_stabs": 0.208,
+     "toms_then_snare": 0.062,
+     "linear_snare_kick": 0.052,
+     "toms_descending": 0.031,
+     "kick_heavy": 0.031,
+     "toms_mixed": 0.021,
+     "snare_only": 0.01
+    },
+    "grammar": {
+     "varied": 0.385,
+     "repeat": 0.354,
+     "space_burst": 0.104,
+     "build": 0.083,
+     "single": 0.073
+    },
+    "kick_under_accent": 0.0,
+    "kick_under_nonaccent": 0.015,
+    "kick_with_cymbal": 0.216,
+    "accents_on_unit_start": 0.209,
+    "accent_share": 0.449,
+    "ghost_share": 0.371,
+    "unison_share": 0.01,
+    "share_with_hat_foot": 0.448,
+    "hat_foot_per_unit": 0.185,
+    "share_with_flam": 0.177,
+    "share_with_drag": 0.292,
+    "share_with_cymbal": 0.375,
+    "contour": {
+     "flat": 0.354,
+     "crescendo": 0.344,
+     "decrescendo": 0.156,
+     "sparse": 0.146
+    },
+    "last_accented": 0.854,
+    "end_pos_hist": {
+     "0.500": 0.427,
+     "0.750": 0.354,
+     "0.833": 0.062,
+     "0.000": 0.052,
+     "0.250": 0.052,
+     "0.333": 0.021
+    },
+    "end_cymbal": 0.0,
+    "lands_in_file": 0.0,
+    "cells": {
+     "4:xxxx": 0.317,
+     "4:xxx.": 0.105,
+     "4:..xx": 0.038,
+     "6:xxxxxx": 0.031,
+     "off-grid": 0.031,
+     "4:.xxx": 0.024,
+     "8:....xxxx": 0.024,
+     "8:......xx": 0.021,
+     "2:.x": 0.021,
+     "12:.x.x..x..x..": 0.021,
+     "1:x": 0.017,
+     "4:xx.x": 0.017,
+     "8:x.xxx.x.": 0.017,
+     "4:...x": 0.014,
+     "8:..xxx.x.": 0.014,
+     "8:x.x.x.xx": 0.014,
+     "4:.x.x": 0.014,
+     "4:xx..": 0.01,
+     "4:x.xx": 0.01,
+     "6:xxxx..": 0.01,
+     "4:.xx.": 0.01,
+     "2:xx": 0.01,
+     "16:.x..x...x...x...": 0.01,
+     "8:xxxxxxxx": 0.01
+    },
+    "cell_grid": {
+     "4": 0.561,
+     "8": 0.164,
+     "6": 0.063,
+     "12": 0.045,
+     "16": 0.031,
+     "2": 0.031,
+     "0": 0.031,
+     "9": 0.028,
+     "1": 0.017,
+     "24": 0.014,
+     "18": 0.007,
+     "3": 0.007
+    },
+    "vel_accent_median": 113,
+    "vel_ghost_median": 34,
+    "vel_max_median": 118.0
+   },
+   "levels": {
+    "1": {
+     "count": 18,
+     "units_mean": 1.611,
+     "onsets_per_unit": 2.517,
+     "hand_onsets_per_unit": 1.759,
+     "kick_onsets_per_unit": 0.759,
+     "kick_alone_share": 0.274,
+     "voice_changes_mean": 1.222,
+     "voice_changes_per_hand_onset": 0.667,
+     "run_length_hist": {
+      "1": 0.75,
+      "2": 0.225,
+      "3": 0.025
+     },
+     "share_with_toms": 0.667,
+     "share_with_snare": 0.889,
+     "distinct_toms_hist": {
+      "0": 0.333,
+      "1": 0.278,
+      "2": 0.278,
+      "3": 0.111
+     },
+     "tom_direction": {
+      "descending": 0.5,
+      "static": 0.417,
+      "mixed": 0.083
+     },
+     "paths": {
+      "snare_then_toms": 0.333,
+      "toms_then_snare": 0.167,
+      "linear_snare_kick": 0.167,
+      "kick_heavy": 0.111,
+      "cymbal_stabs": 0.056,
+      "call_answer": 0.056,
+      "toms_descending": 0.056,
+      "toms_mixed": 0.056
+     },
+     "grammar": {
+      "single": 0.389,
+      "space_burst": 0.278,
+      "varied": 0.222,
+      "build": 0.111
+     },
+     "kick_under_accent": 0.0,
+     "kick_under_nonaccent": 0.0,
+     "kick_with_cymbal": 0.4,
+     "accents_on_unit_start": 0.231,
+     "accent_share": 0.765,
+     "ghost_share": 0.118,
+     "unison_share": 0.0,
+     "share_with_hat_foot": 0.667,
+     "hat_foot_per_unit": 0.483,
+     "share_with_flam": 0.278,
+     "share_with_drag": 0.222,
+     "share_with_cymbal": 0.222,
+     "contour": {
+      "sparse": 0.667,
+      "crescendo": 0.222,
+      "flat": 0.111
+     },
+     "last_accented": 0.889,
+     "end_pos_hist": {
+      "0.750": 0.444,
+      "0.500": 0.278,
+      "0.250": 0.111,
+      "0.000": 0.056,
+      "0.833": 0.056,
+      "0.333": 0.056
+     },
+     "end_cymbal": 0.0,
+     "lands_in_file": 0.0,
+     "cells": {
+      "2:.x": 0.069,
+      "4:xxx.": 0.069,
+      "4:.xxx": 0.069,
+      "6:xxxx..": 0.069,
+      "4:...x": 0.069,
+      "9:.....x.x.": 0.069,
+      "8:......xx": 0.034,
+      "1:x": 0.034,
+      "16:.x......x.......": 0.034,
+      "4:..xx": 0.034,
+      "4:xx..": 0.034,
+      "6:xxxxxx": 0.034,
+      "4:x.xx": 0.034,
+      "9:..x..x.x.": 0.034,
+      "6:...xxx": 0.034,
+      "4:xx.x": 0.034,
+      "9:.xx....x.": 0.034,
+      "12:.x.x..x..x..": 0.034,
+      "9:.....x...": 0.034,
+      "12:.x..x.......": 0.034,
+      "18:..........x.x..x..": 0.034,
+      "18:.x....x.......x...": 0.034,
+      "24:..x....x................": 0.034
+     },
+     "cell_grid": {
+      "4": 0.345,
+      "9": 0.172,
+      "6": 0.138,
+      "2": 0.069,
+      "12": 0.069,
+      "18": 0.069,
+      "8": 0.034,
+      "1": 0.034,
+      "16": 0.034,
+      "24": 0.034
+     },
+     "vel_accent_median": 110,
+     "vel_ghost_median": 39.5,
+     "vel_max_median": 115.5
+    },
+    "2": {
+     "count": 23,
+     "units_mean": 2.391,
+     "onsets_per_unit": 3.545,
+     "hand_onsets_per_unit": 2.927,
+     "kick_onsets_per_unit": 0.364,
+     "kick_alone_share": 0.082,
+     "voice_changes_mean": 2.304,
+     "voice_changes_per_hand_onset": 0.384,
+     "run_length_hist": {
+      "1": 0.539,
+      "2": 0.197,
+      "3": 0.105,
+      "5": 0.066,
+      "6": 0.039,
+      "4": 0.039,
+      "8": 0.013
+     },
+     "share_with_toms": 0.826,
+     "share_with_snare": 1.0,
+     "distinct_toms_hist": {
+      "2": 0.391,
+      "1": 0.261,
+      "0": 0.174,
+      "4": 0.13,
+      "3": 0.043
+     },
+     "tom_direction": {
+      "descending": 0.474,
+      "static": 0.316,
+      "ascending": 0.158,
+      "mostly_descending": 0.053
+     },
+     "paths": {
+      "snare_then_toms": 0.348,
+      "cymbal_stabs": 0.217,
+      "call_answer": 0.217,
+      "toms_then_snare": 0.087,
+      "snare_only": 0.043,
+      "kick_heavy": 0.043,
+      "linear_snare_kick": 0.043
+     },
+     "grammar": {
+      "varied": 0.609,
+      "repeat": 0.217,
+      "build": 0.087,
+      "space_burst": 0.087
+     },
+     "kick_under_accent": 0.0,
+     "kick_under_nonaccent": 0.023,
+     "kick_with_cymbal": 0.091,
+     "accents_on_unit_start": 0.164,
+     "accent_share": 0.453,
+     "ghost_share": 0.315,
+     "unison_share": 0.006,
+     "share_with_hat_foot": 0.435,
+     "hat_foot_per_unit": 0.2,
+     "share_with_flam": 0.13,
+     "share_with_drag": 0.261,
+     "share_with_cymbal": 0.348,
+     "contour": {
+      "flat": 0.478,
+      "decrescendo": 0.304,
+      "crescendo": 0.174,
+      "sparse": 0.043
+     },
+     "last_accented": 0.913,
+     "end_pos_hist": {
+      "0.750": 0.478,
+      "0.500": 0.348,
+      "0.250": 0.087,
+      "0.833": 0.043,
+      "0.583": 0.043
+     },
+     "end_cymbal": 0.0,
+     "lands_in_file": 0.0,
+     "cells": {
+      "4:xxxx": 0.327,
+      "4:xxx.": 0.091,
+      "4:..xx": 0.073,
+      "4:xx.x": 0.036,
+      "8:xxxxx...": 0.036,
+      "8:xxxxx.x.": 0.036,
+      "24:x.....x.....x....x..x...": 0.018,
+      "4:...x": 0.018,
+      "4:.xxx": 0.018,
+      "8:xxx.xxxx": 0.018,
+      "2:.x": 0.018,
+      "4:xx..": 0.018,
+      "6:xxxxxx": 0.018,
+      "12:.x....x.....": 0.018,
+      "4:.xx.": 0.018,
+      "8:..xxx.x.": 0.018,
+      "2:xx": 0.018,
+      "8:.xx.....": 0.018,
+      "8:....xxxx": 0.018,
+      "8:......xx": 0.018,
+      "6:x..xxx": 0.018,
+      "16:.....x......x...": 0.018,
+      "9:x.x..x...": 0.018,
+      "8:x.xxx.x.": 0.018
+     },
+     "cell_grid": {
+      "4": 0.6,
+      "8": 0.218,
+      "2": 0.036,
+      "6": 0.036,
+      "16": 0.036,
+      "9": 0.036,
+      "24": 0.018,
+      "12": 0.018
+     },
+     "vel_accent_median": 114,
+     "vel_ghost_median": 36,
+     "vel_max_median": 119
+    },
+    "3": {
+     "count": 27,
+     "units_mean": 3.37,
+     "onsets_per_unit": 3.187,
+     "hand_onsets_per_unit": 2.67,
+     "kick_onsets_per_unit": 0.297,
+     "kick_alone_share": 0.072,
+     "voice_changes_mean": 3.037,
+     "voice_changes_per_hand_onset": 0.38,
+     "run_length_hist": {
+      "1": 0.486,
+      "2": 0.22,
+      "3": 0.138,
+      "6": 0.064,
+      "4": 0.046,
+      "8": 0.018,
+      "5": 0.018,
+      "7": 0.009
+     },
+     "share_with_toms": 0.852,
+     "share_with_snare": 0.889,
+     "distinct_toms_hist": {
+      "2": 0.37,
+      "1": 0.185,
+      "3": 0.185,
+      "0": 0.148,
+      "4": 0.111
+     },
+     "tom_direction": {
+      "descending": 0.565,
+      "static": 0.217,
+      "mixed": 0.174,
+      "ascending": 0.043
+     },
+     "paths": {
+      "call_answer": 0.37,
+      "snare_then_toms": 0.259,
+      "cymbal_stabs": 0.185,
+      "toms_descending": 0.074,
+      "linear_snare_kick": 0.037,
+      "toms_mixed": 0.037,
+      "toms_then_snare": 0.037
+     },
+     "grammar": {
+      "varied": 0.481,
+      "repeat": 0.333,
+      "build": 0.111,
+      "space_burst": 0.074
+     },
+     "kick_under_accent": 0.0,
+     "kick_under_nonaccent": 0.0,
+     "kick_with_cymbal": 0.188,
+     "accents_on_unit_start": 0.225,
+     "accent_share": 0.457,
+     "ghost_share": 0.36,
+     "unison_share": 0.012,
+     "share_with_hat_foot": 0.593,
+     "hat_foot_per_unit": 0.187,
+     "share_with_flam": 0.222,
+     "share_with_drag": 0.185,
+     "share_with_cymbal": 0.296,
+     "contour": {
+      "flat": 0.444,
+      "crescendo": 0.37,
+      "decrescendo": 0.148,
+      "sparse": 0.037
+     },
+     "last_accented": 0.889,
+     "end_pos_hist": {
+      "0.500": 0.63,
+      "0.750": 0.185,
+      "0.000": 0.074,
+      "0.083": 0.037,
+      "0.833": 0.037,
+      "0.333": 0.037
+     },
+     "end_cymbal": 0.0,
+     "lands_in_file": 0.0,
+     "cells": {
+      "4:xxxx": 0.297,
+      "4:xxx.": 0.165,
+      "4:..xx": 0.066,
+      "8:......xx": 0.044,
+      "6:xxxxxx": 0.033,
+      "4:.x.x": 0.033,
+      "12:.x.x..x..x..": 0.022,
+      "16:.x.......x......": 0.022,
+      "2:xx": 0.022,
+      "8:....xxxx": 0.022,
+      "16:.x..x...x...x...": 0.022,
+      "8:..xxx.x.": 0.022,
+      "1:x": 0.022,
+      "2:.x": 0.022,
+      "4:x.xx": 0.022,
+      "6:x.xx.x": 0.022,
+      "12:.x..........": 0.011,
+      "4:.xxx": 0.011,
+      "4:...x": 0.011,
+      "4:.xx.": 0.011,
+      "24:x.....x.....x...x..x....": 0.011,
+      "3:xxx": 0.011,
+      "8:x..x..x.": 0.011,
+      "16:.x......x.......": 0.011
+     },
+     "cell_grid": {
+      "4": 0.626,
+      "8": 0.11,
+      "16": 0.055,
+      "6": 0.055,
+      "12": 0.044,
+      "2": 0.044,
+      "1": 0.022,
+      "3": 0.022,
+      "24": 0.011,
+      "0": 0.011
+     },
+     "vel_accent_median": 111,
+     "vel_ghost_median": 35.0,
+     "vel_max_median": 115
+    },
+    "4": {
+     "count": 28,
+     "units_mean": 4.0,
+     "onsets_per_unit": 4.107,
+     "hand_onsets_per_unit": 3.348,
+     "kick_onsets_per_unit": 0.402,
+     "kick_alone_share": 0.054,
+     "voice_changes_mean": 3.643,
+     "voice_changes_per_hand_onset": 0.294,
+     "run_length_hist": {
+      "1": 0.423,
+      "2": 0.254,
+      "5": 0.108,
+      "8": 0.085,
+      "3": 0.062,
+      "4": 0.031,
+      "6": 0.023,
+      "7": 0.015
+     },
+     "share_with_toms": 0.857,
+     "share_with_snare": 1.0,
+     "distinct_toms_hist": {
+      "2": 0.429,
+      "3": 0.286,
+      "0": 0.143,
+      "1": 0.071,
+      "4": 0.071
+     },
+     "tom_direction": {
+      "descending": 0.708,
+      "mostly_descending": 0.083,
+      "static": 0.083,
+      "mixed": 0.083,
+      "ascending": 0.042
+     },
+     "paths": {
+      "call_answer": 0.536,
+      "cymbal_stabs": 0.321,
+      "snare_then_toms": 0.143
+     },
+     "grammar": {
+      "repeat": 0.714,
+      "varied": 0.214,
+      "space_burst": 0.036,
+      "build": 0.036
+     },
+     "kick_under_accent": 0.0,
+     "kick_under_nonaccent": 0.022,
+     "kick_with_cymbal": 0.258,
+     "accents_on_unit_start": 0.213,
+     "accent_share": 0.4,
+     "ghost_share": 0.437,
+     "unison_share": 0.011,
+     "share_with_hat_foot": 0.179,
+     "hat_foot_per_unit": 0.098,
+     "share_with_flam": 0.107,
+     "share_with_drag": 0.464,
+     "share_with_cymbal": 0.571,
+     "contour": {
+      "crescendo": 0.536,
+      "flat": 0.321,
+      "decrescendo": 0.143
+     },
+     "last_accented": 0.75,
+     "end_pos_hist": {
+      "0.500": 0.393,
+      "0.750": 0.357,
+      "0.833": 0.107,
+      "0.000": 0.071,
+      "0.250": 0.036,
+      "0.083": 0.036
+     },
+     "end_cymbal": 0.0,
+     "lands_in_file": 0.0,
+     "cells": {
+      "4:xxxx": 0.411,
+      "4:xxx.": 0.071,
+      "off-grid": 0.071,
+      "8:x.xxx.x.": 0.036,
+      "6:xxxxxx": 0.036,
+      "8:....xxxx": 0.036,
+      "12:.x.x..x..x..": 0.027,
+      "8:x.x.x.xx": 0.027,
+      "8:xxxxxxxx": 0.027,
+      "4:.xxx": 0.027,
+      "8:xxx.x.x.": 0.018,
+      "1:x": 0.018,
+      "8:.xx.x.x.": 0.009,
+      "9:x.x..x.x.": 0.009,
+      "8:..xxx.x.": 0.009,
+      "2:.x": 0.009,
+      "4:xx..": 0.009,
+      "8:xxx.xxxx": 0.009,
+      "6:x.xxxx": 0.009,
+      "8:x.xxx...": 0.009,
+      "16:x.x.x..x.x..x.x.": 0.009,
+      "6:x.xx..": 0.009,
+      "8:.xx...x.": 0.009,
+      "4:.x.x": 0.009
+     },
+     "cell_grid": {
+      "4": 0.545,
+      "8": 0.214,
+      "0": 0.071,
+      "6": 0.062,
+      "12": 0.054,
+      "1": 0.018,
+      "9": 0.009,
+      "2": 0.009,
+      "16": 0.009,
+      "24": 0.009
+     },
+     "vel_accent_median": 113.0,
+     "vel_ghost_median": 33.5,
+     "vel_max_median": 121.0
+    }
+   },
+   "beats": {
+    "H": {
+     "median_vel": 46,
+     "n": 4401
+    },
+    "K": {
+     "median_vel": 75.0,
+     "n": 2056
+    },
+    "S": {
+     "median_vel": 102,
+     "n": 1557
+    }
+   }
+  },
+  "34_straight": {
+   "feel": "straight",
+   "metre": "3/4",
+   "unit_ticks": 960,
+   "level_units": {
+    "1": 2,
+    "2": 4,
+    "3": 4,
+    "4": 6
+   },
+   "level_units_hist": {
+    "1:1": 1,
+    "1:2": 5,
+    "2:3": 7,
+    "2:4": 1,
+    "3:4": 5,
+    "4:6": 5
+   },
+   "all": {
+    "count": 24,
+    "units_mean": 3.583,
+    "onsets_per_unit": 3.395,
+    "hand_onsets_per_unit": 3.07,
+    "kick_onsets_per_unit": 0.337,
+    "kick_alone_share": 0.045,
+    "voice_changes_mean": 3.167,
+    "voice_changes_per_hand_onset": 0.317,
+    "run_length_hist": {
+     "2": 0.36,
+     "1": 0.28,
+     "4": 0.18,
+     "3": 0.07,
+     "5": 0.03,
+     "6": 0.03,
+     "8": 0.03,
+     "7": 0.02
+    },
+    "share_with_toms": 0.917,
+    "share_with_snare": 0.875,
+    "distinct_toms_hist": {
+     "4": 0.375,
+     "2": 0.208,
+     "1": 0.167,
+     "3": 0.167,
+     "0": 0.083
+    },
+    "tom_direction": {
+     "descending": 0.636,
+     "static": 0.182,
+     "mostly_descending": 0.136,
+     "ascending": 0.045
+    },
+    "paths": {
+     "snare_then_toms": 0.333,
+     "call_answer": 0.333,
+     "toms_then_snare": 0.125,
+     "toms_descending": 0.083,
+     "cymbal_stabs": 0.083,
+     "kick_heavy": 0.042
+    },
+    "grammar": {
+     "repeat": 0.5,
+     "varied": 0.208,
+     "space_burst": 0.167,
+     "build": 0.083,
+     "single": 0.042
+    },
+    "kick_under_accent": 0.018,
+    "kick_under_nonaccent": 0.0,
+    "kick_with_cymbal": 0.824,
+    "accents_on_unit_start": 0.312,
+    "accent_share": 0.413,
+    "ghost_share": 0.205,
+    "unison_share": 0.0,
+    "share_with_hat_foot": 0.25,
+    "hat_foot_per_unit": 0.07,
+    "share_with_flam": 0.0,
+    "share_with_drag": 0.208,
+    "share_with_cymbal": 0.417,
+    "contour": {
+     "flat": 0.542,
+     "decrescendo": 0.167,
+     "crescendo": 0.167,
+     "sparse": 0.125
+    },
+    "last_accented": 0.667,
+    "end_pos_hist": {
+     "0.750": 0.708,
+     "0.500": 0.25,
+     "0.583": 0.042
+    },
+    "end_cymbal": 0.0,
+    "lands_in_file": 0.0,
+    "cells": {
+     "4:xxxx": 0.593,
+     "4:xxx.": 0.105,
+     "2:xx": 0.081,
+     "2:.x": 0.023,
+     "4:.xxx": 0.023,
+     "8:x...xx..": 0.023,
+     "4:x.xx": 0.023,
+     "8:.x..x...": 0.023,
+     "9:.....x...": 0.012,
+     "8:.....x..": 0.012,
+     "9:x....x...": 0.012,
+     "4:...x": 0.012,
+     "12:.x.x..x...x.": 0.012,
+     "6:x.xx.x": 0.012,
+     "off-grid": 0.012,
+     "12:x...x.x..x..": 0.012,
+     "12:.x....x.....": 0.012
+    },
+    "cell_grid": {
+     "4": 0.756,
+     "2": 0.105,
+     "8": 0.058,
+     "12": 0.035,
+     "9": 0.023,
+     "6": 0.012,
+     "0": 0.012
+    },
+    "vel_accent_median": 93,
+    "vel_ghost_median": 30.5,
+    "vel_max_median": 104.0
+   },
+   "levels": {
+    "1": {
+     "count": 6,
+     "units_mean": 1.833,
+     "onsets_per_unit": 2.364,
+     "hand_onsets_per_unit": 2.091,
+     "kick_onsets_per_unit": 0.182,
+     "kick_alone_share": 0.038,
+     "voice_changes_mean": 1.167,
+     "voice_changes_per_hand_onset": 0.412,
+     "run_length_hist": {
+      "2": 0.462,
+      "1": 0.385,
+      "3": 0.154
+     },
+     "share_with_toms": 0.833,
+     "share_with_snare": 0.5,
+     "distinct_toms_hist": {
+      "1": 0.333,
+      "2": 0.333,
+      "0": 0.167,
+      "4": 0.167
+     },
+     "tom_direction": {
+      "static": 0.4,
+      "descending": 0.4,
+      "ascending": 0.2
+     },
+     "paths": {
+      "snare_then_toms": 0.333,
+      "toms_descending": 0.333,
+      "kick_heavy": 0.167,
+      "cymbal_stabs": 0.167
+     },
+     "grammar": {
+      "space_burst": 0.667,
+      "single": 0.167,
+      "build": 0.167
+     },
+     "kick_under_accent": 0.0,
+     "kick_under_nonaccent": 0.0,
+     "kick_with_cymbal": 0.25,
+     "accents_on_unit_start": 0.154,
+     "accent_share": 0.565,
+     "ghost_share": 0.043,
+     "unison_share": 0.0,
+     "share_with_hat_foot": 0.833,
+     "hat_foot_per_unit": 0.455,
+     "share_with_flam": 0.0,
+     "share_with_drag": 0.333,
+     "share_with_cymbal": 0.5,
+     "contour": {
+      "sparse": 0.5,
+      "decrescendo": 0.333,
+      "flat": 0.167
+     },
+     "last_accented": 1.0,
+     "end_pos_hist": {
+      "0.750": 0.5,
+      "0.500": 0.5
+     },
+     "end_cymbal": 0.0,
+     "lands_in_file": 0.0,
+     "cells": {
+      "4:xxxx": 0.273,
+      "2:.x": 0.182,
+      "2:xx": 0.182,
+      "9:.....x...": 0.091,
+      "4:xxx.": 0.091,
+      "8:.....x..": 0.091,
+      "4:.xxx": 0.091
+     },
+     "cell_grid": {
+      "4": 0.455,
+      "2": 0.364,
+      "9": 0.091,
+      "8": 0.091
+     },
+     "vel_accent_median": 102,
+     "vel_ghost_median": 20,
+     "vel_max_median": 109.5
+    },
+    "2": {
+     "count": 8,
+     "units_mean": 3.125,
+     "onsets_per_unit": 3.52,
+     "hand_onsets_per_unit": 3.08,
+     "kick_onsets_per_unit": 0.44,
+     "kick_alone_share": 0.023,
+     "voice_changes_mean": 3,
+     "voice_changes_per_hand_onset": 0.348,
+     "run_length_hist": {
+      "2": 0.438,
+      "1": 0.25,
+      "4": 0.188,
+      "3": 0.062,
+      "5": 0.031,
+      "6": 0.031
+     },
+     "share_with_toms": 0.875,
+     "share_with_snare": 1.0,
+     "distinct_toms_hist": {
+      "4": 0.25,
+      "2": 0.25,
+      "1": 0.25,
+      "3": 0.125,
+      "0": 0.125
+     },
+     "tom_direction": {
+      "descending": 0.571,
+      "static": 0.286,
+      "mostly_descending": 0.143
+     },
+     "paths": {
+      "snare_then_toms": 0.625,
+      "call_answer": 0.25,
+      "cymbal_stabs": 0.125
+     },
+     "grammar": {
+      "repeat": 0.5,
+      "varied": 0.5
+     },
+     "kick_under_accent": 0.0,
+     "kick_under_nonaccent": 0.0,
+     "kick_with_cymbal": 1.0,
+     "accents_on_unit_start": 0.219,
+     "accent_share": 0.416,
+     "ghost_share": 0.26,
+     "unison_share": 0.0,
+     "share_with_hat_foot": 0.125,
+     "hat_foot_per_unit": 0.04,
+     "share_with_flam": 0.0,
+     "share_with_drag": 0.125,
+     "share_with_cymbal": 0.625,
+     "contour": {
+      "flat": 0.5,
+      "crescendo": 0.375,
+      "decrescendo": 0.125
+     },
+     "last_accented": 0.75,
+     "end_pos_hist": {
+      "0.750": 0.625,
+      "0.500": 0.25,
+      "0.583": 0.125
+     },
+     "end_cymbal": 0.0,
+     "lands_in_file": 0.0,
+     "cells": {
+      "4:xxxx": 0.64,
+      "4:xxx.": 0.16,
+      "8:x...xx..": 0.08,
+      "9:x....x...": 0.04,
+      "4:...x": 0.04,
+      "4:x.xx": 0.04
+     },
+     "cell_grid": {
+      "4": 0.88,
+      "8": 0.08,
+      "9": 0.04
+     },
+     "vel_accent_median": 93.5,
+     "vel_ghost_median": 29.5,
+     "vel_max_median": 106.5
+    },
+    "3": {
+     "count": 5,
+     "units_mean": 4.0,
+     "onsets_per_unit": 3.4,
+     "hand_onsets_per_unit": 3.2,
+     "kick_onsets_per_unit": 0.3,
+     "kick_alone_share": 0.015,
+     "voice_changes_mean": 4,
+     "voice_changes_per_hand_onset": 0.339,
+     "run_length_hist": {
+      "2": 0.4,
+      "4": 0.2,
+      "1": 0.2,
+      "3": 0.12,
+      "5": 0.08
+     },
+     "share_with_toms": 1.0,
+     "share_with_snare": 1.0,
+     "distinct_toms_hist": {
+      "3": 0.6,
+      "4": 0.2,
+      "2": 0.2
+     },
+     "tom_direction": {
+      "descending": 1.0
+     },
+     "paths": {
+      "call_answer": 0.6,
+      "toms_then_snare": 0.4
+     },
+     "grammar": {
+      "repeat": 0.6,
+      "build": 0.2,
+      "varied": 0.2
+     },
+     "kick_under_accent": 0.077,
+     "kick_under_nonaccent": 0.0,
+     "kick_with_cymbal": 1.0,
+     "accents_on_unit_start": 0.385,
+     "accent_share": 0.406,
+     "ghost_share": 0.172,
+     "unison_share": 0.0,
+     "share_with_hat_foot": 0.0,
+     "hat_foot_per_unit": 0.0,
+     "share_with_flam": 0.0,
+     "share_with_drag": 0.2,
+     "share_with_cymbal": 0.2,
+     "contour": {
+      "flat": 1.0
+     },
+     "last_accented": 0.4,
+     "end_pos_hist": {
+      "0.750": 0.8,
+      "0.500": 0.2
+     },
+     "end_cymbal": 0.0,
+     "lands_in_file": 0.0,
+     "cells": {
+      "4:xxxx": 0.5,
+      "4:xxx.": 0.2,
+      "2:xx": 0.15,
+      "4:x.xx": 0.05,
+      "12:.x.x..x...x.": 0.05,
+      "4:.xxx": 0.05
+     },
+     "cell_grid": {
+      "4": 0.8,
+      "2": 0.15,
+      "12": 0.05
+     },
+     "vel_accent_median": 92.0,
+     "vel_ghost_median": 35,
+     "vel_max_median": 100
+    },
+    "4": {
+     "count": 5,
+     "units_mean": 6.0,
+     "onsets_per_unit": 3.667,
+     "hand_onsets_per_unit": 3.333,
+     "kick_onsets_per_unit": 0.333,
+     "kick_alone_share": 0.082,
+     "voice_changes_mean": 5,
+     "voice_changes_per_hand_onset": 0.263,
+     "run_length_hist": {
+      "1": 0.333,
+      "4": 0.233,
+      "2": 0.2,
+      "8": 0.1,
+      "7": 0.067,
+      "6": 0.067
+     },
+     "share_with_toms": 1.0,
+     "share_with_snare": 1.0,
+     "distinct_toms_hist": {
+      "4": 1.0
+     },
+     "tom_direction": {
+      "descending": 0.6,
+      "mostly_descending": 0.4
+     },
+     "paths": {
+      "call_answer": 0.6,
+      "toms_then_snare": 0.2,
+      "snare_then_toms": 0.2
+     },
+     "grammar": {
+      "repeat": 1.0
+     },
+     "kick_under_accent": 0.0,
+     "kick_under_nonaccent": 0.0,
+     "kick_with_cymbal": 1.0,
+     "accents_on_unit_start": 0.395,
+     "accent_share": 0.38,
+     "ghost_share": 0.22,
+     "unison_share": 0.0,
+     "share_with_hat_foot": 0.0,
+     "hat_foot_per_unit": 0.0,
+     "share_with_flam": 0.0,
+     "share_with_drag": 0.2,
+     "share_with_cymbal": 0.2,
+     "contour": {
+      "flat": 0.6,
+      "crescendo": 0.2,
+      "decrescendo": 0.2
+     },
+     "last_accented": 0.4,
+     "end_pos_hist": {
+      "0.750": 1.0
+     },
+     "end_cymbal": 0.0,
+     "lands_in_file": 0.0,
+     "cells": {
+      "4:xxxx": 0.733,
+      "2:xx": 0.067,
+      "8:.x..x...": 0.067,
+      "6:x.xx.x": 0.033,
+      "off-grid": 0.033,
+      "12:x...x.x..x..": 0.033,
+      "12:.x....x.....": 0.033
+     },
+     "cell_grid": {
+      "4": 0.733,
+      "12": 0.067,
+      "2": 0.067,
+      "8": 0.067,
+      "6": 0.033,
+      "0": 0.033
+     },
+     "vel_accent_median": 91.5,
+     "vel_ghost_median": 32.0,
+     "vel_max_median": 99
+    }
+   },
+   "beats": {
+    "H": {
+     "median_vel": 35.0,
+     "n": 1470
+    },
+    "K": {
+     "median_vel": 62,
+     "n": 581
+    },
+    "S": {
+     "median_vel": 85,
+     "n": 729
+    }
+   }
+  },
+  "34_swing": {
+   "feel": "swing",
+   "metre": "3/4",
+   "unit_ticks": 960,
+   "level_units": {
+    "1": 2,
+    "2": 3,
+    "3": 5,
+    "4": 6
+   },
+   "level_units_hist": {
+    "1:2": 16,
+    "2:3": 12,
+    "3:5": 5,
+    "4:6": 5
+   },
+   "all": {
+    "count": 38,
+    "units_mean": 3.237,
+    "onsets_per_unit": 2.748,
+    "hand_onsets_per_unit": 2.585,
+    "kick_onsets_per_unit": 0.146,
+    "kick_alone_share": 0.053,
+    "voice_changes_mean": 2.789,
+    "voice_changes_per_hand_onset": 0.379,
+    "run_length_hist": {
+     "1": 0.347,
+     "2": 0.319,
+     "3": 0.215,
+     "4": 0.056,
+     "5": 0.028,
+     "6": 0.028,
+     "7": 0.007
+    },
+    "share_with_toms": 0.921,
+    "share_with_snare": 0.974,
+    "distinct_toms_hist": {
+     "2": 0.342,
+     "1": 0.237,
+     "3": 0.237,
+     "4": 0.105,
+     "0": 0.079
+    },
+    "tom_direction": {
+     "descending": 0.629,
+     "static": 0.257,
+     "mostly_descending": 0.086,
+     "ascending": 0.029
+    },
+    "paths": {
+     "snare_then_toms": 0.474,
+     "call_answer": 0.237,
+     "toms_then_snare": 0.158,
+     "kick_heavy": 0.079,
+     "toms_ascending": 0.026,
+     "snare_only": 0.026
+    },
+    "grammar": {
+     "repeat": 0.605,
+     "varied": 0.342,
+     "build": 0.026,
+     "space_burst": 0.026
+    },
+    "kick_under_accent": 0.0,
+    "kick_under_nonaccent": 0.0,
+    "kick_with_cymbal": 0.0,
+    "accents_on_unit_start": 0.707,
+    "accent_share": 0.258,
+    "ghost_share": 0.283,
+    "unison_share": 0.0,
+    "share_with_hat_foot": 0.026,
+    "hat_foot_per_unit": 0.008,
+    "share_with_flam": 0.053,
+    "share_with_drag": 0.105,
+    "share_with_cymbal": 0.0,
+    "contour": {
+     "flat": 0.605,
+     "decrescendo": 0.211,
+     "crescendo": 0.105,
+     "sparse": 0.079
+    },
+    "last_accented": 0.474,
+    "end_pos_hist": {
+     "0.667": 0.553,
+     "0.000": 0.316,
+     "0.750": 0.079,
+     "0.583": 0.026,
+     "0.500": 0.026
+    },
+    "end_cymbal": 0.0,
+    "lands_in_file": 0.0,
+    "cells": {
+     "3:xxx": 0.602,
+     "1:x": 0.106,
+     "3:x.x": 0.049,
+     "4:xxxx": 0.024,
+     "3:.xx": 0.024,
+     "9:.x....x..": 0.024,
+     "2:xx": 0.024,
+     "4:x..x": 0.016,
+     "6:xxxxxx": 0.016,
+     "6:x.xxxx": 0.016,
+     "6:x.xxx.": 0.016,
+     "18:.x...x..x..x..x...": 0.008,
+     "16:.x.......x......": 0.008,
+     "9:.......xx": 0.008,
+     "9:.xx.xx.x.": 0.008,
+     "3:..x": 0.008,
+     "4:...x": 0.008,
+     "9:.x..x..x.": 0.008,
+     "12:.x...x...x..": 0.008,
+     "8:.x....x.": 0.008,
+     "8:x..x..x.": 0.008
+    },
+    "cell_grid": {
+     "3": 0.683,
+     "1": 0.106,
+     "4": 0.049,
+     "9": 0.049,
+     "6": 0.049,
+     "2": 0.024,
+     "8": 0.016,
+     "18": 0.008,
+     "16": 0.008,
+     "12": 0.008
+    },
+    "vel_accent_median": 91.0,
+    "vel_ghost_median": 36.0,
+    "vel_max_median": 102.0
+   },
+   "levels": {
+    "1": {
+     "count": 16,
+     "units_mean": 2.0,
+     "onsets_per_unit": 2.531,
+     "hand_onsets_per_unit": 2.25,
+     "kick_onsets_per_unit": 0.281,
+     "kick_alone_share": 0.111,
+     "voice_changes_mean": 1.25,
+     "voice_changes_per_hand_onset": 0.357,
+     "run_length_hist": {
+      "1": 0.472,
+      "2": 0.278,
+      "3": 0.111,
+      "4": 0.083,
+      "5": 0.028,
+      "6": 0.028
+     },
+     "share_with_toms": 0.812,
+     "share_with_snare": 0.938,
+     "distinct_toms_hist": {
+      "1": 0.438,
+      "2": 0.312,
+      "0": 0.188,
+      "3": 0.062
+     },
+     "tom_direction": {
+      "static": 0.538,
+      "descending": 0.385,
+      "ascending": 0.077
+     },
+     "paths": {
+      "toms_then_snare": 0.375,
+      "snare_then_toms": 0.312,
+      "kick_heavy": 0.188,
+      "toms_ascending": 0.062,
+      "snare_only": 0.062
+     },
+     "grammar": {
+      "varied": 0.562,
+      "repeat": 0.375,
+      "build": 0.062
+     },
+     "kick_under_accent": 0.0,
+     "kick_under_nonaccent": 0.0,
+     "kick_with_cymbal": 0.0,
+     "accents_on_unit_start": 0.692,
+     "accent_share": 0.361,
+     "ghost_share": 0.306,
+     "unison_share": 0.0,
+     "share_with_hat_foot": 0.0,
+     "hat_foot_per_unit": 0.0,
+     "share_with_flam": 0.125,
+     "share_with_drag": 0.0,
+     "share_with_cymbal": 0.0,
+     "contour": {
+      "flat": 0.625,
+      "sparse": 0.188,
+      "decrescendo": 0.125,
+      "crescendo": 0.062
+     },
+     "last_accented": 0.688,
+     "end_pos_hist": {
+      "0.000": 0.5,
+      "0.667": 0.312,
+      "0.750": 0.125,
+      "0.583": 0.062
+     },
+     "end_cymbal": 0.0,
+     "lands_in_file": 0.0,
+     "cells": {
+      "3:xxx": 0.406,
+      "1:x": 0.25,
+      "4:xxxx": 0.094,
+      "3:x.x": 0.062,
+      "4:x..x": 0.062,
+      "18:.x...x..x..x..x...": 0.031,
+      "16:.x.......x......": 0.031,
+      "9:.......xx": 0.031,
+      "9:.xx.xx.x.": 0.031
+     },
+     "cell_grid": {
+      "3": 0.469,
+      "1": 0.25,
+      "4": 0.156,
+      "9": 0.062,
+      "18": 0.031,
+      "16": 0.031
+     },
+     "vel_accent_median": 93.5,
+     "vel_ghost_median": 39.5,
+     "vel_max_median": 105.5
+    },
+    "2": {
+     "count": 12,
+     "units_mean": 3.0,
+     "onsets_per_unit": 2.722,
+     "hand_onsets_per_unit": 2.528,
+     "kick_onsets_per_unit": 0.139,
+     "kick_alone_share": 0.051,
+     "voice_changes_mean": 2.583,
+     "voice_changes_per_hand_onset": 0.392,
+     "run_length_hist": {
+      "2": 0.395,
+      "1": 0.279,
+      "3": 0.279,
+      "4": 0.023,
+      "5": 0.023
+     },
+     "share_with_toms": 1.0,
+     "share_with_snare": 1.0,
+     "distinct_toms_hist": {
+      "2": 0.583,
+      "1": 0.167,
+      "3": 0.167,
+      "4": 0.083
+     },
+     "tom_direction": {
+      "descending": 0.833,
+      "static": 0.167
+     },
+     "paths": {
+      "snare_then_toms": 0.833,
+      "call_answer": 0.167
+     },
+     "grammar": {
+      "repeat": 0.667,
+      "varied": 0.25,
+      "space_burst": 0.083
+     },
+     "kick_under_accent": 0.0,
+     "kick_under_nonaccent": 0.0,
+     "kick_with_cymbal": 0.0,
+     "accents_on_unit_start": 0.792,
+     "accent_share": 0.264,
+     "ghost_share": 0.363,
+     "unison_share": 0.0,
+     "share_with_hat_foot": 0.083,
+     "hat_foot_per_unit": 0.028,
+     "share_with_flam": 0.0,
+     "share_with_drag": 0.083,
+     "share_with_cymbal": 0.0,
+     "contour": {
+      "flat": 0.417,
+      "decrescendo": 0.417,
+      "crescendo": 0.167
+     },
+     "last_accented": 0.417,
+     "end_pos_hist": {
+      "0.667": 0.583,
+      "0.000": 0.25,
+      "0.500": 0.083,
+      "0.750": 0.083
+     },
+     "end_cymbal": 0.0,
+     "lands_in_file": 0.0,
+     "cells": {
+      "3:xxx": 0.583,
+      "1:x": 0.083,
+      "2:xx": 0.083,
+      "6:xxxxxx": 0.056,
+      "3:.xx": 0.028,
+      "9:.x....x..": 0.028,
+      "3:x.x": 0.028,
+      "3:..x": 0.028,
+      "4:...x": 0.028,
+      "9:.x..x..x.": 0.028,
+      "12:.x...x...x..": 0.028
+     },
+     "cell_grid": {
+      "3": 0.667,
+      "1": 0.083,
+      "2": 0.083,
+      "9": 0.056,
+      "6": 0.056,
+      "4": 0.028,
+      "12": 0.028
+     },
+     "vel_accent_median": 91.5,
+     "vel_ghost_median": 38,
+     "vel_max_median": 104.0
+    },
+    "3": {
+     "count": 5,
+     "units_mean": 5.0,
+     "onsets_per_unit": 2.72,
+     "hand_onsets_per_unit": 2.56,
+     "kick_onsets_per_unit": 0.16,
+     "kick_alone_share": 0.059,
+     "voice_changes_mean": 4.4,
+     "voice_changes_per_hand_onset": 0.373,
+     "run_length_hist": {
+      "2": 0.333,
+      "3": 0.333,
+      "1": 0.222,
+      "4": 0.074,
+      "5": 0.037
+     },
+     "share_with_toms": 1.0,
+     "share_with_snare": 1.0,
+     "distinct_toms_hist": {
+      "3": 0.6,
+      "2": 0.2,
+      "4": 0.2
+     },
+     "tom_direction": {
+      "descending": 1.0
+     },
+     "paths": {
+      "snare_then_toms": 0.6,
+      "call_answer": 0.4
+     },
+     "grammar": {
+      "repeat": 0.8,
+      "varied": 0.2
+     },
+     "kick_under_accent": 0.0,
+     "kick_under_nonaccent": 0.0,
+     "kick_with_cymbal": 0.0,
+     "accents_on_unit_start": 0.571,
+     "accent_share": 0.219,
+     "ghost_share": 0.188,
+     "unison_share": 0.0,
+     "share_with_hat_foot": 0.0,
+     "hat_foot_per_unit": 0.0,
+     "share_with_flam": 0.0,
+     "share_with_drag": 0.6,
+     "share_with_cymbal": 0.0,
+     "contour": {
+      "flat": 1.0
+     },
+     "last_accented": 0.4,
+     "end_pos_hist": {
+      "0.667": 0.8,
+      "0.000": 0.2
+     },
+     "end_cymbal": 0.0,
+     "lands_in_file": 0.0,
+     "cells": {
+      "3:xxx": 0.64,
+      "9:.x....x..": 0.08,
+      "1:x": 0.08,
+      "8:.x....x.": 0.04,
+      "8:x..x..x.": 0.04,
+      "3:x.x": 0.04,
+      "3:.xx": 0.04,
+      "6:x.xxxx": 0.04
+     },
+     "cell_grid": {
+      "3": 0.72,
+      "9": 0.08,
+      "8": 0.08,
+      "1": 0.08,
+      "6": 0.04
+     },
+     "vel_accent_median": 84.0,
+     "vel_ghost_median": 31.5,
+     "vel_max_median": 98
+    },
+    "4": {
+     "count": 5,
+     "units_mean": 6.0,
+     "onsets_per_unit": 3.033,
+     "hand_onsets_per_unit": 3.033,
+     "kick_onsets_per_unit": 0.0,
+     "kick_alone_share": 0.0,
+     "voice_changes_mean": 6.6,
+     "voice_changes_per_hand_onset": 0.384,
+     "run_length_hist": {
+      "1": 0.395,
+      "2": 0.263,
+      "3": 0.158,
+      "6": 0.079,
+      "4": 0.053,
+      "7": 0.026,
+      "5": 0.026
+     },
+     "share_with_toms": 1.0,
+     "share_with_snare": 1.0,
+     "distinct_toms_hist": {
+      "3": 0.6,
+      "4": 0.4
+     },
+     "tom_direction": {
+      "mostly_descending": 0.6,
+      "descending": 0.4
+     },
+     "paths": {
+      "call_answer": 1.0
+     },
+     "grammar": {
+      "repeat": 1.0
+     },
+     "kick_under_accent": 0.0,
+     "kick_under_nonaccent": 0.0,
+     "kick_with_cymbal": 0.0,
+     "accents_on_unit_start": 0.722,
+     "accent_share": 0.198,
+     "ghost_share": 0.253,
+     "unison_share": 0.0,
+     "share_with_hat_foot": 0.0,
+     "hat_foot_per_unit": 0.0,
+     "share_with_flam": 0.0,
+     "share_with_drag": 0.0,
+     "share_with_cymbal": 0.0,
+     "contour": {
+      "flat": 0.6,
+      "crescendo": 0.2,
+      "decrescendo": 0.2
+     },
+     "last_accented": 0.0,
+     "end_pos_hist": {
+      "0.667": 1.0
+     },
+     "end_cymbal": 0.0,
+     "lands_in_file": 0.0,
+     "cells": {
+      "3:xxx": 0.8,
+      "6:x.xxx.": 0.067,
+      "3:x.x": 0.067,
+      "3:.xx": 0.033,
+      "6:x.xxxx": 0.033
+     },
+     "cell_grid": {
+      "3": 0.9,
+      "6": 0.1
+     },
+     "vel_accent_median": 91.5,
+     "vel_ghost_median": 25,
+     "vel_max_median": 97
+    }
+   },
+   "beats": {
+    "H": {
+     "median_vel": 35.0,
+     "n": 1456
+    },
+    "K": {
+     "median_vel": 60,
+     "n": 581
+    },
+    "S": {
+     "median_vel": 85.0,
+     "n": 706
+    }
+   }
+  },
+  "68_straight": {
+   "feel": "straight",
+   "metre": "6/8",
+   "unit_ticks": 1440,
+   "level_units": {
+    "1": 2,
+    "2": 2,
+    "3": 3,
+    "4": 4
+   },
+   "level_units_hist": {
+    "1:1": 22,
+    "1:2": 1,
+    "2:2": 33,
+    "3:3": 27,
+    "4:4": 22
+   },
+   "all": {
+    "count": 105,
+    "units_mean": 2.467,
+    "onsets_per_unit": 5.803,
+    "hand_onsets_per_unit": 5.212,
+    "kick_onsets_per_unit": 0.564,
+    "kick_alone_share": 0.082,
+    "voice_changes_mean": 3.6,
+    "voice_changes_per_hand_onset": 0.304,
+    "run_length_hist": {
+     "1": 0.356,
+     "2": 0.246,
+     "3": 0.104,
+     "4": 0.099,
+     "6": 0.081,
+     "5": 0.064,
+     "8": 0.035,
+     "7": 0.014
+    },
+    "share_with_toms": 0.924,
+    "share_with_snare": 0.943,
+    "distinct_toms_hist": {
+     "4": 0.295,
+     "3": 0.267,
+     "2": 0.257,
+     "1": 0.105,
+     "0": 0.076
+    },
+    "tom_direction": {
+     "descending": 0.639,
+     "static": 0.113,
+     "mostly_descending": 0.113,
+     "mixed": 0.093,
+     "ascending": 0.041
+    },
+    "paths": {
+     "snare_then_toms": 0.438,
+     "call_answer": 0.305,
+     "kick_heavy": 0.086,
+     "toms_descending": 0.057,
+     "toms_then_snare": 0.057,
+     "snare_only": 0.029,
+     "cymbal_stabs": 0.019,
+     "linear_snare_kick": 0.01
+    },
+    "grammar": {
+     "repeat": 0.429,
+     "varied": 0.286,
+     "single": 0.21,
+     "build": 0.067,
+     "space_burst": 0.01
+    },
+    "kick_under_accent": 0.002,
+    "kick_under_nonaccent": 0.002,
+    "kick_with_cymbal": 0.769,
+    "accents_on_unit_start": 0.34,
+    "accent_share": 0.392,
+    "ghost_share": 0.293,
+    "unison_share": 0.004,
+    "share_with_hat_foot": 0.019,
+    "hat_foot_per_unit": 0.008,
+    "share_with_flam": 0.086,
+    "share_with_drag": 0.133,
+    "share_with_cymbal": 0.114,
+    "contour": {
+     "flat": 0.514,
+     "crescendo": 0.267,
+     "decrescendo": 0.143,
+     "sparse": 0.076
+    },
+    "last_accented": 0.581,
+    "end_pos_hist": {
+     "0.833": 0.514,
+     "0.667": 0.39,
+     "0.917": 0.086,
+     "0.750": 0.01
+    },
+    "end_cymbal": 0.0,
+    "lands_in_file": 0.0,
+    "cells": {
+     "6:xxxxxx": 0.409,
+     "6:xxxxx.": 0.058,
+     "off-grid": 0.05,
+     "3:xxx": 0.042,
+     "9:xxxxxxxxx": 0.042,
+     "6:x.xxxx": 0.035,
+     "12:xxxxx.x.x.x.": 0.027,
+     "9:xxxx..x..": 0.019,
+     "6:xx.xx.": 0.019,
+     "6:xxx.x.": 0.015,
+     "12:x.xxx.x.x.x.": 0.015,
+     "9:xxxxxxx..": 0.012,
+     "12:x.x.xxx.x...": 0.012,
+     "6:xxxx.x": 0.012,
+     "12:xxxxxxxxxxxx": 0.012,
+     "6:x.xxx.": 0.008,
+     "18:.x....x..x..x.....": 0.008,
+     "12:x...x.xxx.xx": 0.008,
+     "12:x.x.xxxxx.x.": 0.008,
+     "6:x.xx.x": 0.008,
+     "18:.x.....x.....x....": 0.008,
+     "18:.x.x.....x.....x..": 0.008,
+     "6:xx.xxx": 0.008,
+     "18:.x.....x....x.....": 0.008
+    },
+    "cell_grid": {
+     "6": 0.587,
+     "12": 0.17,
+     "9": 0.073,
+     "18": 0.058,
+     "0": 0.05,
+     "3": 0.042,
+     "24": 0.019
+    },
+    "vel_accent_median": 105,
+    "vel_ghost_median": 37,
+    "vel_max_median": 113
+   },
+   "levels": {
+    "1": {
+     "count": 23,
+     "units_mean": 1.043,
+     "onsets_per_unit": 5.167,
+     "hand_onsets_per_unit": 4.792,
+     "kick_onsets_per_unit": 0.333,
+     "kick_alone_share": 0.065,
+     "voice_changes_mean": 1.522,
+     "voice_changes_per_hand_onset": 0.38,
+     "run_length_hist": {
+      "1": 0.483,
+      "2": 0.259,
+      "3": 0.155,
+      "4": 0.052,
+      "7": 0.017,
+      "6": 0.017,
+      "5": 0.017
+     },
+     "share_with_toms": 0.739,
+     "share_with_snare": 0.87,
+     "distinct_toms_hist": {
+      "2": 0.304,
+      "1": 0.261,
+      "0": 0.261,
+      "3": 0.087,
+      "4": 0.087
+     },
+     "tom_direction": {
+      "descending": 0.588,
+      "static": 0.353,
+      "mixed": 0.059
+     },
+     "paths": {
+      "snare_then_toms": 0.565,
+      "toms_descending": 0.13,
+      "snare_only": 0.13,
+      "kick_heavy": 0.087,
+      "linear_snare_kick": 0.043,
+      "toms_then_snare": 0.043
+     },
+     "grammar": {
+      "single": 0.957,
+      "build": 0.043
+     },
+     "kick_under_accent": 0.0,
+     "kick_under_nonaccent": 0.0,
+     "kick_with_cymbal": 0.0,
+     "accents_on_unit_start": 0.34,
+     "accent_share": 0.409,
+     "ghost_share": 0.252,
+     "unison_share": 0.0,
+     "share_with_hat_foot": 0.087,
+     "hat_foot_per_unit": 0.083,
+     "share_with_flam": 0.043,
+     "share_with_drag": 0.087,
+     "share_with_cymbal": 0.087,
+     "contour": {
+      "flat": 0.348,
+      "crescendo": 0.304,
+      "sparse": 0.217,
+      "decrescendo": 0.13
+     },
+     "last_accented": 0.739,
+     "end_pos_hist": {
+      "0.667": 0.696,
+      "0.833": 0.217,
+      "0.917": 0.087
+     },
+     "end_cymbal": 0.0,
+     "lands_in_file": 0.0,
+     "cells": {
+      "6:xxxxx.": 0.167,
+      "9:xxxxxxx..": 0.125,
+      "6:xxxxxx": 0.083,
+      "off-grid": 0.083,
+      "3:xxx": 0.042,
+      "9:xxxx..x..": 0.042,
+      "9:xxxxxxxxx": 0.042,
+      "6:xx.xx.": 0.042,
+      "12:x.x.xxx.x...": 0.042,
+      "6:....xx": 0.042,
+      "12:xxxxx.x.x.x.": 0.042,
+      "12:.x..x...x...": 0.042,
+      "6:x.xxxx": 0.042,
+      "6:x.xxx.": 0.042,
+      "6:xxx.x.": 0.042,
+      "6:..xxxx": 0.042,
+      "18:.x....x..x..x.....": 0.042
+     },
+     "cell_grid": {
+      "6": 0.5,
+      "9": 0.208,
+      "12": 0.125,
+      "0": 0.083,
+      "3": 0.042,
+      "18": 0.042
+     },
+     "vel_accent_median": 111,
+     "vel_ghost_median": 44,
+     "vel_max_median": 116
+    },
+    "2": {
+     "count": 33,
+     "units_mean": 2.0,
+     "onsets_per_unit": 6.152,
+     "hand_onsets_per_unit": 5.379,
+     "kick_onsets_per_unit": 0.697,
+     "kick_alone_share": 0.091,
+     "voice_changes_mean": 2.848,
+     "voice_changes_per_hand_onset": 0.292,
+     "run_length_hist": {
+      "1": 0.409,
+      "2": 0.244,
+      "4": 0.11,
+      "6": 0.063,
+      "5": 0.063,
+      "8": 0.055,
+      "3": 0.039,
+      "7": 0.016
+     },
+     "share_with_toms": 0.97,
+     "share_with_snare": 0.939,
+     "distinct_toms_hist": {
+      "2": 0.424,
+      "3": 0.273,
+      "1": 0.152,
+      "4": 0.121,
+      "0": 0.03
+     },
+     "tom_direction": {
+      "descending": 0.531,
+      "static": 0.156,
+      "mixed": 0.125,
+      "ascending": 0.125,
+      "mostly_descending": 0.062
+     },
+     "paths": {
+      "snare_then_toms": 0.424,
+      "call_answer": 0.273,
+      "kick_heavy": 0.121,
+      "toms_then_snare": 0.091,
+      "toms_descending": 0.061,
+      "cymbal_stabs": 0.03
+     },
+     "grammar": {
+      "varied": 0.515,
+      "repeat": 0.394,
+      "build": 0.091
+     },
+     "kick_under_accent": 0.0,
+     "kick_under_nonaccent": 0.0,
+     "kick_with_cymbal": 1.0,
+     "accents_on_unit_start": 0.289,
+     "accent_share": 0.38,
+     "ghost_share": 0.279,
+     "unison_share": 0.008,
+     "share_with_hat_foot": 0.0,
+     "hat_foot_per_unit": 0.0,
+     "share_with_flam": 0.03,
+     "share_with_drag": 0.091,
+     "share_with_cymbal": 0.212,
+     "contour": {
+      "flat": 0.424,
+      "crescendo": 0.394,
+      "sparse": 0.091,
+      "decrescendo": 0.091
+     },
+     "last_accented": 0.576,
+     "end_pos_hist": {
+      "0.833": 0.545,
+      "0.667": 0.303,
+      "0.917": 0.121,
+      "0.750": 0.03
+     },
+     "end_cymbal": 0.0,
+     "lands_in_file": 0.0,
+     "cells": {
+      "6:xxxxxx": 0.394,
+      "6:xxxxx.": 0.106,
+      "off-grid": 0.076,
+      "3:xxx": 0.061,
+      "12:xxxxx.x.x.x.": 0.061,
+      "9:xxxxxxxxx": 0.061,
+      "6:x.xxxx": 0.045,
+      "6:xxx.x.": 0.03,
+      "12:x.x.xxx.x.x.": 0.015,
+      "12:x....xx...x.": 0.015,
+      "12:x...x.xxx.xx": 0.015,
+      "12:xxx.x.xxx.x.": 0.015,
+      "12:xxx.x.x.x...": 0.015,
+      "18:x..x..x.x.x.x..x..": 0.015,
+      "12:xxxxx...x.x.": 0.015,
+      "12:x.x.xxxxx.x.": 0.015,
+      "18:.x.x..x...x....x..": 0.015,
+      "12:x...xx..x...": 0.015,
+      "24:.x......x.......x.x.....": 0.015
+     },
+     "cell_grid": {
+      "6": 0.576,
+      "12": 0.182,
+      "0": 0.076,
+      "3": 0.061,
+      "9": 0.061,
+      "18": 0.03,
+      "24": 0.015
+     },
+     "vel_accent_median": 103,
+     "vel_ghost_median": 35.0,
+     "vel_max_median": 111
+    },
+    "3": {
+     "count": 27,
+     "units_mean": 3.0,
+     "onsets_per_unit": 5.926,
+     "hand_onsets_per_unit": 5.383,
+     "kick_onsets_per_unit": 0.568,
+     "kick_alone_share": 0.092,
+     "voice_changes_mean": 4.926,
+     "voice_changes_per_hand_onset": 0.325,
+     "run_length_hist": {
+      "1": 0.312,
+      "2": 0.294,
+      "3": 0.113,
+      "4": 0.106,
+      "6": 0.069,
+      "5": 0.062,
+      "8": 0.025,
+      "7": 0.019
+     },
+     "share_with_toms": 1.0,
+     "share_with_snare": 0.963,
+     "distinct_toms_hist": {
+      "4": 0.519,
+      "3": 0.333,
+      "2": 0.148
+     },
+     "tom_direction": {
+      "descending": 0.704,
+      "mostly_descending": 0.222,
+      "mixed": 0.074
+     },
+     "paths": {
+      "call_answer": 0.444,
+      "snare_then_toms": 0.407,
+      "kick_heavy": 0.111,
+      "toms_descending": 0.037
+     },
+     "grammar": {
+      "repeat": 0.593,
+      "varied": 0.333,
+      "build": 0.074
+     },
+     "kick_under_accent": 0.0,
+     "kick_under_nonaccent": 0.007,
+     "kick_with_cymbal": 0.0,
+     "accents_on_unit_start": 0.37,
+     "accent_share": 0.372,
+     "ghost_share": 0.317,
+     "unison_share": 0.005,
+     "share_with_hat_foot": 0.0,
+     "hat_foot_per_unit": 0.0,
+     "share_with_flam": 0.148,
+     "share_with_drag": 0.148,
+     "share_with_cymbal": 0.0,
+     "contour": {
+      "flat": 0.704,
+      "decrescendo": 0.185,
+      "crescendo": 0.111
+     },
+     "last_accented": 0.519,
+     "end_pos_hist": {
+      "0.833": 0.556,
+      "0.667": 0.333,
+      "0.917": 0.111
+     },
+     "end_cymbal": 0.0,
+     "lands_in_file": 0.0,
+     "cells": {
+      "6:xxxxxx": 0.383,
+      "9:xxxxxxxxx": 0.074,
+      "3:xxx": 0.062,
+      "12:xxxxxxxxxxxx": 0.037,
+      "6:x.xxxx": 0.037,
+      "6:xxxx.x": 0.025,
+      "6:xxxxx.": 0.025,
+      "6:x.xx.x": 0.025,
+      "12:x.xxx.x.x.x.": 0.025,
+      "18:.x.x.....x.....x..": 0.025,
+      "18:.x.x..x..x.....x..": 0.012,
+      "12:x.x.x.x.xxx.": 0.012,
+      "12:x.xxx.x.x...": 0.012,
+      "12:x.x.xxxxx.x.": 0.012,
+      "12:xxxxx.x.x.x.": 0.012,
+      "24:.x..x...x...x...x...x...": 0.012,
+      "12:x...xxxxx.x.": 0.012,
+      "18:.x.....x.....x....": 0.012,
+      "24:.x.......x.......x......": 0.012,
+      "off-grid": 0.012,
+      "12:xxx...x...x.": 0.012,
+      "12:x.x.xxx.x...": 0.012,
+      "12:x.x.x.x...xx": 0.012,
+      "6:xx.xxx": 0.012
+     },
+     "cell_grid": {
+      "6": 0.543,
+      "12": 0.21,
+      "9": 0.074,
+      "3": 0.062,
+      "18": 0.062,
+      "24": 0.037,
+      "0": 0.012
+     },
+     "vel_accent_median": 107.0,
+     "vel_ghost_median": 38.5,
+     "vel_max_median": 113
+    },
+    "4": {
+     "count": 22,
+     "units_mean": 4.0,
+     "onsets_per_unit": 5.602,
+     "hand_onsets_per_unit": 5.045,
+     "kick_onsets_per_unit": 0.523,
+     "kick_alone_share": 0.069,
+     "voice_changes_mean": 5.273,
+     "voice_changes_per_hand_onset": 0.275,
+     "run_length_hist": {
+      "1": 0.304,
+      "2": 0.188,
+      "6": 0.138,
+      "3": 0.13,
+      "4": 0.101,
+      "5": 0.087,
+      "8": 0.043,
+      "7": 0.007
+     },
+     "share_with_toms": 0.955,
+     "share_with_snare": 1.0,
+     "distinct_toms_hist": {
+      "4": 0.5,
+      "3": 0.364,
+      "2": 0.091,
+      "0": 0.045
+     },
+     "tom_direction": {
+      "descending": 0.762,
+      "mostly_descending": 0.143,
+      "mixed": 0.095
+     },
+     "paths": {
+      "call_answer": 0.5,
+      "snare_then_toms": 0.364,
+      "toms_then_snare": 0.091,
+      "cymbal_stabs": 0.045
+     },
+     "grammar": {
+      "repeat": 0.727,
+      "varied": 0.182,
+      "build": 0.045,
+      "space_burst": 0.045
+     },
+     "kick_under_accent": 0.005,
+     "kick_under_nonaccent": 0.0,
+     "kick_with_cymbal": 0.733,
+     "accents_on_unit_start": 0.351,
+     "accent_share": 0.417,
+     "ghost_share": 0.29,
+     "unison_share": 0.002,
+     "share_with_hat_foot": 0.0,
+     "hat_foot_per_unit": 0.0,
+     "share_with_flam": 0.136,
+     "share_with_drag": 0.227,
+     "share_with_cymbal": 0.136,
+     "contour": {
+      "flat": 0.591,
+      "crescendo": 0.227,
+      "decrescendo": 0.182
+     },
+     "last_accented": 0.5,
+     "end_pos_hist": {
+      "0.833": 0.727,
+      "0.667": 0.273
+     },
+     "end_cymbal": 0.0,
+     "lands_in_file": 0.0,
+     "cells": {
+      "6:xxxxxx": 0.534,
+      "off-grid": 0.057,
+      "6:xx.xx.": 0.045,
+      "9:xxxx..x..": 0.045,
+      "6:x.xxxx": 0.023,
+      "6:xxxxx.": 0.023,
+      "12:x.xxx.x.x.x.": 0.023,
+      "18:.x.....x....x.....": 0.023,
+      "18:.x....x.....x.....": 0.023,
+      "12:x.xxxxx.x.x.": 0.023,
+      "6:xxx.xx": 0.011,
+      "18:x..x.....x...x....": 0.011,
+      "18:.x....x..x..x.....": 0.011,
+      "24:x...x..x.x..x...x...x...": 0.011,
+      "12:xxxxx.x.xxx.": 0.011,
+      "18:.x.....x.....x....": 0.011,
+      "12:x.x.x.xxx.x.": 0.011,
+      "12:x.x.xxx.x...": 0.011,
+      "3:xxx": 0.011,
+      "6:xx.xxx": 0.011,
+      "12:xxxxx.x.x.x.": 0.011,
+      "6:xxxx.x": 0.011,
+      "12:x...x.xxx.xx": 0.011,
+      "12:x...x....x..": 0.011
+     },
+     "cell_grid": {
+      "6": 0.659,
+      "12": 0.136,
+      "18": 0.08,
+      "0": 0.057,
+      "9": 0.045,
+      "24": 0.011,
+      "3": 0.011
+     },
+     "vel_accent_median": 104,
+     "vel_ghost_median": 36.0,
+     "vel_max_median": 112.0
+    }
+   },
+   "beats": {
+    "H": {
+     "median_vel": 39,
+     "n": 1601
+    },
+    "K": {
+     "median_vel": 82,
+     "n": 843
+    },
+    "S": {
+     "median_vel": 35,
+     "n": 839
+    }
+   }
+  },
+  "68_swing": {
+   "feel": "swing",
+   "metre": "6/8",
+   "unit_ticks": 1440,
+   "level_units": {
+    "1": 2,
+    "2": 2,
+    "3": 3,
+    "4": 4
+   },
+   "level_units_hist": {
+    "1:1": 22,
+    "1:2": 2,
+    "2:2": 24,
+    "3:3": 16,
+    "4:4": 8
+   },
+   "all": {
+    "count": 72,
+    "units_mean": 2.139,
+    "onsets_per_unit": 5.448,
+    "hand_onsets_per_unit": 4.896,
+    "kick_onsets_per_unit": 0.552,
+    "kick_alone_share": 0.1,
+    "voice_changes_mean": 3.083,
+    "voice_changes_per_hand_onset": 0.326,
+    "run_length_hist": {
+     "1": 0.449,
+     "2": 0.262,
+     "3": 0.099,
+     "4": 0.068,
+     "8": 0.058,
+     "5": 0.034,
+     "6": 0.024,
+     "7": 0.007
+    },
+    "share_with_toms": 0.944,
+    "share_with_snare": 0.972,
+    "distinct_toms_hist": {
+     "2": 0.333,
+     "4": 0.222,
+     "1": 0.208,
+     "3": 0.181,
+     "0": 0.056
+    },
+    "tom_direction": {
+     "descending": 0.559,
+     "static": 0.221,
+     "mostly_descending": 0.103,
+     "mixed": 0.088,
+     "ascending": 0.029
+    },
+    "paths": {
+     "snare_then_toms": 0.444,
+     "call_answer": 0.306,
+     "toms_then_snare": 0.097,
+     "kick_heavy": 0.056,
+     "unison": 0.042,
+     "snare_only": 0.028,
+     "toms_descending": 0.028
+    },
+    "grammar": {
+     "single": 0.306,
+     "repeat": 0.25,
+     "varied": 0.236,
+     "space_burst": 0.111,
+     "build": 0.097
+    },
+    "kick_under_accent": 0.0,
+    "kick_under_nonaccent": 0.0,
+    "kick_with_cymbal": 1.0,
+    "accents_on_unit_start": 0.339,
+    "accent_share": 0.454,
+    "ghost_share": 0.3,
+    "unison_share": 0.023,
+    "share_with_hat_foot": 0.028,
+    "hat_foot_per_unit": 0.013,
+    "share_with_flam": 0.139,
+    "share_with_drag": 0.264,
+    "share_with_cymbal": 0.014,
+    "contour": {
+     "crescendo": 0.375,
+     "flat": 0.361,
+     "sparse": 0.153,
+     "decrescendo": 0.111
+    },
+    "last_accented": 0.736,
+    "end_pos_hist": {
+     "0.667": 0.792,
+     "0.917": 0.153,
+     "0.333": 0.028,
+     "0.833": 0.028
+    },
+    "end_cymbal": 0.014,
+    "lands_in_file": 0.0,
+    "cells": {
+     "9:xxxxxxxxx": 0.143,
+     "3:xxx": 0.097,
+     "off-grid": 0.084,
+     "9:xxxx..x..": 0.065,
+     "9:x..xxxx..": 0.058,
+     "9:xxxxxxx..": 0.058,
+     "9:x..x.xx..": 0.045,
+     "9:x.xx.xx..": 0.039,
+     "9:x.xx.xx.x": 0.032,
+     "9:x.xxxxx..": 0.026,
+     "9:x.x..xx..": 0.019,
+     "18:.x..x.....x.....x.": 0.019,
+     "9:x.xxxxxxx": 0.019,
+     "9:x..x.x..x": 0.019,
+     "9:xxxx.xx..": 0.013,
+     "9:x.xx..x..": 0.013,
+     "24:.x......x.......x.......": 0.013,
+     "18:.x....x.....x.....": 0.013,
+     "9:x.xx..x.x": 0.013,
+     "6:x.xx.x": 0.013,
+     "9:......x.x": 0.006,
+     "9:.....x..x": 0.006,
+     "3:xx.": 0.006,
+     "12:xxxxxxxxxxxx": 0.006
+    },
+    "cell_grid": {
+     "9": 0.682,
+     "3": 0.104,
+     "0": 0.084,
+     "18": 0.058,
+     "24": 0.039,
+     "6": 0.019,
+     "12": 0.013
+    },
+    "vel_accent_median": 109.0,
+    "vel_ghost_median": 34.5,
+    "vel_max_median": 115.0
+   },
+   "levels": {
+    "1": {
+     "count": 24,
+     "units_mean": 1.083,
+     "onsets_per_unit": 4.962,
+     "hand_onsets_per_unit": 4.615,
+     "kick_onsets_per_unit": 0.346,
+     "kick_alone_share": 0.07,
+     "voice_changes_mean": 1.542,
+     "voice_changes_per_hand_onset": 0.385,
+     "run_length_hist": {
+      "1": 0.541,
+      "2": 0.246,
+      "3": 0.115,
+      "4": 0.049,
+      "6": 0.033,
+      "8": 0.016
+     },
+     "share_with_toms": 0.917,
+     "share_with_snare": 1.0,
+     "distinct_toms_hist": {
+      "2": 0.458,
+      "1": 0.417,
+      "0": 0.083,
+      "3": 0.042
+     },
+     "tom_direction": {
+      "static": 0.455,
+      "descending": 0.455,
+      "ascending": 0.091
+     },
+     "paths": {
+      "snare_then_toms": 0.542,
+      "toms_then_snare": 0.208,
+      "call_answer": 0.125,
+      "kick_heavy": 0.042,
+      "unison": 0.042,
+      "snare_only": 0.042
+     },
+     "grammar": {
+      "single": 0.917,
+      "build": 0.083
+     },
+     "kick_under_accent": 0.0,
+     "kick_under_nonaccent": 0.0,
+     "kick_with_cymbal": 0.0,
+     "accents_on_unit_start": 0.317,
+     "accent_share": 0.5,
+     "ghost_share": 0.285,
+     "unison_share": 0.025,
+     "share_with_hat_foot": 0.083,
+     "hat_foot_per_unit": 0.077,
+     "share_with_flam": 0.125,
+     "share_with_drag": 0.042,
+     "share_with_cymbal": 0.0,
+     "contour": {
+      "crescendo": 0.458,
+      "sparse": 0.333,
+      "flat": 0.167,
+      "decrescendo": 0.042
+     },
+     "last_accented": 0.75,
+     "end_pos_hist": {
+      "0.667": 0.917,
+      "0.333": 0.042,
+      "0.917": 0.042
+     },
+     "end_cymbal": 0.0,
+     "lands_in_file": 0.0,
+     "cells": {
+      "9:xxxxxxx..": 0.231,
+      "off-grid": 0.115,
+      "9:x.xx.xx..": 0.115,
+      "3:xxx": 0.115,
+      "9:x..x.xx..": 0.077,
+      "9:xxxx.xx..": 0.077,
+      "9:xxxx..x..": 0.077,
+      "9:x..xxxx..": 0.038,
+      "9:......x.x": 0.038,
+      "9:.....x..x": 0.038,
+      "3:xx.": 0.038,
+      "12:xxxxxxxxxxxx": 0.038
+     },
+     "cell_grid": {
+      "9": 0.692,
+      "3": 0.154,
+      "0": 0.115,
+      "12": 0.038
+     },
+     "vel_accent_median": 111.0,
+     "vel_ghost_median": 35,
+     "vel_max_median": 114.0
+    },
+    "2": {
+     "count": 24,
+     "units_mean": 2.0,
+     "onsets_per_unit": 5.333,
+     "hand_onsets_per_unit": 4.542,
+     "kick_onsets_per_unit": 0.792,
+     "kick_alone_share": 0.145,
+     "voice_changes_mean": 2.75,
+     "voice_changes_per_hand_onset": 0.34,
+     "run_length_hist": {
+      "1": 0.478,
+      "2": 0.2,
+      "3": 0.111,
+      "4": 0.078,
+      "6": 0.056,
+      "8": 0.044,
+      "5": 0.022,
+      "7": 0.011
+     },
+     "share_with_toms": 0.958,
+     "share_with_snare": 0.917,
+     "distinct_toms_hist": {
+      "2": 0.292,
+      "4": 0.25,
+      "3": 0.25,
+      "1": 0.167,
+      "0": 0.042
+     },
+     "tom_direction": {
+      "descending": 0.652,
+      "static": 0.174,
+      "mostly_descending": 0.13,
+      "mixed": 0.043
+     },
+     "paths": {
+      "snare_then_toms": 0.542,
+      "call_answer": 0.208,
+      "kick_heavy": 0.125,
+      "toms_descending": 0.083,
+      "toms_then_snare": 0.042
+     },
+     "grammar": {
+      "repeat": 0.333,
+      "varied": 0.292,
+      "build": 0.208,
+      "space_burst": 0.167
+     },
+     "kick_under_accent": 0.0,
+     "kick_under_nonaccent": 0.0,
+     "kick_with_cymbal": 1.0,
+     "accents_on_unit_start": 0.309,
+     "accent_share": 0.505,
+     "ghost_share": 0.197,
+     "unison_share": 0.0,
+     "share_with_hat_foot": 0.0,
+     "hat_foot_per_unit": 0.0,
+     "share_with_flam": 0.167,
+     "share_with_drag": 0.292,
+     "share_with_cymbal": 0.042,
+     "contour": {
+      "flat": 0.458,
+      "crescendo": 0.292,
+      "sparse": 0.125,
+      "decrescendo": 0.125
+     },
+     "last_accented": 0.75,
+     "end_pos_hist": {
+      "0.667": 0.708,
+      "0.917": 0.208,
+      "0.833": 0.042,
+      "0.333": 0.042
+     },
+     "end_cymbal": 0.042,
+     "lands_in_file": 0.0,
+     "cells": {
+      "9:xxxxxxxxx": 0.146,
+      "3:xxx": 0.125,
+      "9:x..x.xx..": 0.104,
+      "off-grid": 0.083,
+      "9:x.xx.xx.x": 0.062,
+      "9:xxxx..x..": 0.062,
+      "9:x..xxxx..": 0.062,
+      "9:xxxxxxx..": 0.042,
+      "24:.x......x.......x.......": 0.042,
+      "9:x.x..xx..": 0.021,
+      "24:x........x......x.......": 0.021,
+      "12:x...x...x.xx": 0.021,
+      "9:x.xxxxx..": 0.021,
+      "6:xx.x.x": 0.021,
+      "9:x..xxxxxx": 0.021,
+      "9:x.xx.x..x": 0.021,
+      "18:.x..x.....x.....x.": 0.021,
+      "9:x.xx..x..": 0.021,
+      "24:.x.......x...x.........x": 0.021,
+      "9:x.x..x..x": 0.021,
+      "9:xxxxxxx.x": 0.021,
+      "18:.....x............": 0.021
+     },
+     "cell_grid": {
+      "9": 0.625,
+      "3": 0.125,
+      "24": 0.083,
+      "0": 0.083,
+      "18": 0.042,
+      "12": 0.021,
+      "6": 0.021
+     },
+     "vel_accent_median": 111.0,
+     "vel_ghost_median": 38,
+     "vel_max_median": 117.5
+    },
+    "3": {
+     "count": 16,
+     "units_mean": 3.0,
+     "onsets_per_unit": 5.562,
+     "hand_onsets_per_unit": 5.354,
+     "kick_onsets_per_unit": 0.208,
+     "kick_alone_share": 0.037,
+     "voice_changes_mean": 4.625,
+     "voice_changes_per_hand_onset": 0.307,
+     "run_length_hist": {
+      "1": 0.467,
+      "2": 0.256,
+      "8": 0.089,
+      "3": 0.089,
+      "4": 0.056,
+      "5": 0.033,
+      "7": 0.011
+     },
+     "share_with_toms": 0.938,
+     "share_with_snare": 1.0,
+     "distinct_toms_hist": {
+      "4": 0.438,
+      "2": 0.312,
+      "3": 0.125,
+      "1": 0.062,
+      "0": 0.062
+     },
+     "tom_direction": {
+      "descending": 0.533,
+      "mixed": 0.267,
+      "mostly_descending": 0.133,
+      "static": 0.067
+     },
+     "paths": {
+      "call_answer": 0.562,
+      "snare_then_toms": 0.188,
+      "unison": 0.125,
+      "toms_then_snare": 0.062,
+      "snare_only": 0.062
+     },
+     "grammar": {
+      "repeat": 0.5,
+      "varied": 0.312,
+      "space_burst": 0.188
+     },
+     "kick_under_accent": 0.0,
+     "kick_under_nonaccent": 0.0,
+     "kick_with_cymbal": 0.0,
+     "accents_on_unit_start": 0.346,
+     "accent_share": 0.416,
+     "ghost_share": 0.352,
+     "unison_share": 0.054,
+     "share_with_hat_foot": 0.0,
+     "hat_foot_per_unit": 0.0,
+     "share_with_flam": 0.125,
+     "share_with_drag": 0.438,
+     "share_with_cymbal": 0.0,
+     "contour": {
+      "flat": 0.562,
+      "crescendo": 0.438
+     },
+     "last_accented": 0.688,
+     "end_pos_hist": {
+      "0.667": 0.75,
+      "0.917": 0.188,
+      "0.833": 0.062
+     },
+     "end_cymbal": 0.0,
+     "lands_in_file": 0.0,
+     "cells": {
+      "9:xxxxxxxxx": 0.167,
+      "3:xxx": 0.104,
+      "off-grid": 0.083,
+      "9:xxxx..x..": 0.083,
+      "9:x.xx.xx..": 0.062,
+      "18:.x....x.....x.....": 0.042,
+      "9:x.xx..x.x": 0.042,
+      "9:x..xxxx..": 0.042,
+      "9:x.xxxxxxx": 0.042,
+      "9:x.x..xx..": 0.042,
+      "6:x.xx.x": 0.042,
+      "18:.x.....x....x.....": 0.021,
+      "18:.x....x.x.x.x...x.": 0.021,
+      "18:.x.x..x...x...x.x.": 0.021,
+      "9:x.xx.xx.x": 0.021,
+      "9:xxxx.xx.x": 0.021,
+      "9:x.xx.x.xx": 0.021,
+      "9:x.xx.xxxx": 0.021,
+      "24:.x.......x.......x......": 0.021,
+      "9:xxxx.x..x": 0.021,
+      "9:x..x.x..x": 0.021,
+      "24:.x......x...x.......x...": 0.021,
+      "9:xxxxxxx..": 0.021
+     },
+     "cell_grid": {
+      "9": 0.625,
+      "18": 0.104,
+      "3": 0.104,
+      "0": 0.083,
+      "24": 0.042,
+      "6": 0.042
+     },
+     "vel_accent_median": 108,
+     "vel_ghost_median": 35.0,
+     "vel_max_median": 114.5
+    },
+    "4": {
+     "count": 8,
+     "units_mean": 4.0,
+     "onsets_per_unit": 5.844,
+     "hand_onsets_per_unit": 4.969,
+     "kick_onsets_per_unit": 0.875,
+     "kick_alone_share": 0.15,
+     "voice_changes_mean": 5.625,
+     "voice_changes_per_hand_onset": 0.298,
+     "run_length_hist": {
+      "2": 0.396,
+      "1": 0.264,
+      "4": 0.094,
+      "5": 0.094,
+      "8": 0.075,
+      "3": 0.075
+     },
+     "share_with_toms": 1.0,
+     "share_with_snare": 1.0,
+     "distinct_toms_hist": {
+      "3": 0.5,
+      "4": 0.375,
+      "2": 0.125
+     },
+     "tom_direction": {
+      "descending": 0.625,
+      "mostly_descending": 0.25,
+      "mixed": 0.125
+     },
+     "paths": {
+      "call_answer": 0.625,
+      "snare_then_toms": 0.375
+     },
+     "grammar": {
+      "varied": 0.625,
+      "repeat": 0.25,
+      "space_burst": 0.125
+     },
+     "kick_under_accent": 0.0,
+     "kick_under_nonaccent": 0.0,
+     "kick_with_cymbal": 0.0,
+     "accents_on_unit_start": 0.4,
+     "accent_share": 0.409,
+     "ghost_share": 0.365,
+     "unison_share": 0.0,
+     "share_with_hat_foot": 0.0,
+     "hat_foot_per_unit": 0.0,
+     "share_with_flam": 0.125,
+     "share_with_drag": 0.5,
+     "share_with_cymbal": 0.0,
+     "contour": {
+      "decrescendo": 0.5,
+      "crescendo": 0.25,
+      "flat": 0.25
+     },
+     "last_accented": 0.75,
+     "end_pos_hist": {
+      "0.667": 0.75,
+      "0.917": 0.25
+     },
+     "end_cymbal": 0.0,
+     "lands_in_file": 0.0,
+     "cells": {
+      "9:xxxxxxxxx": 0.219,
+      "9:x.xxxxx..": 0.094,
+      "9:x..xxxx..": 0.094,
+      "18:.x..x.....x.....x.": 0.062,
+      "off-grid": 0.062,
+      "9:x..x.x..x": 0.062,
+      "9:x..x.xx.x": 0.031,
+      "9:x....xx.x": 0.031,
+      "3:xxx": 0.031,
+      "9:x.xxxxxxx": 0.031,
+      "9:xxxx.xxx.": 0.031,
+      "9:xx.x.xx..": 0.031,
+      "9:x.xxxxx.x": 0.031,
+      "9:x..x..x.x": 0.031,
+      "9:x.xx..x..": 0.031,
+      "9:x.xx.xx.x": 0.031,
+      "9:xxxx..x..": 0.031,
+      "9:.xxx..x..": 0.031,
+      "9:x....x..x": 0.031
+     },
+     "cell_grid": {
+      "9": 0.844,
+      "18": 0.062,
+      "0": 0.062,
+      "3": 0.031
+     },
+     "vel_accent_median": 108,
+     "vel_ghost_median": 31.0,
+     "vel_max_median": 115.0
+    }
+   },
+   "beats": {
+    "H": {
+     "median_vel": 37,
+     "n": 1599
+    },
+    "K": {
+     "median_vel": 82,
+     "n": 837
+    },
+    "S": {
+     "median_vel": 31.0,
+     "n": 904
+    }
+   }
+  }
+ }
+}

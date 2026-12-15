@@ -158,22 +158,24 @@ constexpr double kInnerFillAbove = 1.0;     // a fill at an inner phrase boundar
 constexpr double kInnerFillPerBeat = 1.2;   // … this long per beat of Fill above it (Fill 2: 1.2 = lattice's 0.6 × 2)
 constexpr int32_t kInnerFillMaxLevel = 2;   // phrase halves and quarters fill; finer boundaries do not
 constexpr int32_t kInnerFillMinPhrase = 4;  // … and only in phrases of at least this many bars
-constexpr double kFillDensityPerDensity = 0.6;  // fill density = Density × this (≤ 1)
-constexpr double kFillKeep = 0.3, kFillKeepDensity = 0.7;  // an inner fill point stays with p = keep + × density
-constexpr double kFillGrow = 0.3;           // extra points grown into the fill's widest gaps: 2 × this per point
-constexpr double kFillMinGap = 0.012;       // no point is grown into a gap narrower than this (phase)
-constexpr double kFillMerge = 0.006;        // points closer than this to the one before are dropped
-constexpr double kFillToms = 0.6;           // a tom group stays a tom with this probability, else snare
-constexpr double kFillPreferred = 0.7;      // the style is one of the feel's preferred with this probability
-constexpr double kFillOnBeat = 0.06;        // a point this close to a beat (in beats) may start a hand group, as may
-                                            // any step of the figure (lattice: class depth ≤ 1 — every step here)
-constexpr int32_t kHandMin = 2, kHandMax = 4;  // notes per hand group
-constexpr double kBuildSnareShare = 0.6;    // Build: this share of the groups is snare, then toms
-constexpr double kFillVel = 0.42, kFillVelRise = 0.48;     // crescendo: base + rise × progress
-constexpr double kFillAccent = 0.12, kFillInGroupDrop = 0.03, kFillLastAccent = 0.1;
-constexpr double kFillKickA = 0.55;         // a group start with A above this may get a kick …
-constexpr double kFillKickChance = 0.7;     // … with this probability …
-constexpr double kFillKickVel = 0.72;       // … at this velocity
+constexpr double kInnerFillShare = 0.6;     // … and at most this × Fill (Fill 4: 2.4 beats, not 3.6)
+// DF.3 fills: see "Fills" below for the model and the tables.
+constexpr double kFillDensityCell = 0.5;    // Density away from 1 tilts the cell weights by exp(this × (Density − 1) × (onsets − 3))
+constexpr int32_t kFillMaxUnits = kDrumMaxBeats;
+constexpr int32_t kFillMaxOnsets = 208;     // ≤ 16 units × 12 slots (the densest cells) + 1 per unit (an ending)
+constexpr double kFillUnitStartAccent = 1.5, kFillRunStartAccent = 1.3, kFillInnerAccent = 0.7;  // × the family's accent share
+constexpr double kFillVelJitter = 0.04;     // ± per note (seeded), before Humanise
+constexpr double kFillCrescendoFrom = 0.72; // crescendo: × (from + (1 − from) × progress)
+constexpr double kFillDecrescendoBy = 0.2;  // decrescendo: × (1 − by × progress), the last note excepted
+constexpr double kFillGraceVel = 0.45;      // a grace note plays this × its note
+constexpr double kFlamGraceMs = 18.0, kFlamGraceSlot = 0.25;  // a flam's grace: min(ms, share of the slot) ahead
+constexpr double kDragGraceMs = 32.0, kDragGraceSlot = 0.3;   // a drag's two graces: this far apart, ahead
+constexpr double kFillKickVel = 0.74, kFillKickAccentVel = 0.86;  // lone / linear kicks; the first of a kick block
+constexpr double kFillStabVel = 0.9;        // a cymbal stab and the kick under it
+constexpr double kFillStabOnUnit = 0.7;     // a stab on a unit start with this probability (and on the last note)
+constexpr double kFillThrees = 0.12;        // straight families, units of four slots: runs of three across the beats
+constexpr double kFillStraightSwing = 3.0;  // a swung figure: Shuffle's weight += this × its swing membership
+constexpr double kInnerLandingQuiet = 0.4;  // after an inner fill (not the phrase's end) the landing has no crash this often
 constexpr double kCrashVel = 0.95;          // crash, and the kick under it
 constexpr double kLandFrom = 0.12, kLandTo = 1.25;  // beats: where a Depth / Timeline fill may land
 // Humanise
@@ -765,6 +767,7 @@ struct Event {  // no default values: Events holds 512 of them, filled by add()
   Kind kind;
   uint8_t flags;
   uint8_t tom;
+  bool together;      // DF.3: a grace note or a unison's second hand — tempo thinning leaves it alone
 };
 struct Events {
   Event e[kDrumMaxEvents];  // only e[0 … n) is meaningful
@@ -776,7 +779,7 @@ struct Events {
       return nullptr;
     }
     Event& ev = e[n++];
-    ev = Event{t, vel, 0.0, 0.0, 0.0, static_cast<int16_t>(step), -1, row, kind, 0, 0};
+    ev = Event{t, vel, 0.0, 0.0, 0.0, static_cast<int16_t>(step), -1, row, kind, 0, 0, false};
     return &ev;
   }
   Event* addClamped(double t, DrumRole row, double vel, int32_t step, Kind kind) noexcept {
@@ -873,6 +876,7 @@ struct Bar {
   uint32_t barSeed;   // one per Seed and bar of the phrase
   Events& ev;
   DrumBar& out;
+  const DrumFrame& frame;
 };
 
 // The role rows become events, step by step (lattice order: kick, snare, ghost, keeper, open hat, foot hat, shaker,
@@ -997,146 +1001,609 @@ void slowKeeperNotes(Bar& b, DrumRng& barRng) noexcept {
   }
 }
 
-// The fill's points: the figure's steps from t0 on, plus points grown into the widest gaps (each at the gap's
-// golden point, from either end), then points almost on top of the one before dropped. Returns how many.
-struct FillPoint {
-  double t;
-  int32_t step;  // −1: grown
+// ---- Fills (DF.3, docs/plans/DF.md "DF.3") ------------------------------------------------------------------------------
+// A fill is a short phrase, not a cloud of points:
+//   units     the span cut into beat units: the beats, or — an additive metre (2+2+3) or threes (6/8) with beats of at
+//             most two steps — the beat groups (a group of more than three split into twos and threes). A fill that
+//             starts inside a unit drops the unit's notes before its start.
+//   cells     one rhythm cell per unit from the family's table: onsets at k / d of the unit (16ths, sextuplets, 32nds,
+//             triplets, a 6/8 group's swung 16ths as ninths …); a beat of five / seven sub-beats takes its cells from
+//             its additive split. Everything sits on unit fractions → step + fraction, so it plays through the warp.
+//   grammar   motif + answer (one cell repeated, the last unit changed), build (density rising), space + burst, or
+//             free; then the ending: the last note on the unit's last slots (full), on its "&", or on its 1.
+//   path      one orchestration per fill: snare → toms, toms → snare, call and answer, toms, snare, kick linear (hands
+//             and kick in half-unit blocks, or R-L-K), snare + kick, cymbal stabs (crash + kick), unison.
+//   runs      the drum changes only between runs of one drum (lengths from the corpus), snapped to unit starts; the
+//             toms are taken one after another (high → low mostly).
+//   dynamics  accents on unit and run starts, ghosts inside, a contour (flat / crescendo / decrescendo), the last note
+//             accented or not; flams and drags as grace notes ahead of an accent.
+//   feet      the groove's kicks stay where the hands rest (all of them in a fill of a beat or less), lone kicks in
+//             the gaps, the hat foot on the unit starts (mostly Funk). AD2's kicks almost never sound with a hand drum
+//             (fill_stats.json "kick_under_accent" ≈ 0) but do with a cymbal ("kick_with_cymbal" ≈ 0.8): the kick
+//             plays linear, and under the stabs.
+// Every share below is measured from Addictive Drums 2's fills by tools/fixtures/drum_fill_stats.py
+// (tests/engine/fixtures/fill_stats.json; the quoted names are its keys): rock = "Hard Rock Fill", funk = "Funk Fill",
+// song = the 3-4 / 6-8 Straight sets, shuffle = the 3-4 / 6-8 Swing sets (each weighted by its fill count).
+enum class FillPath : uint8_t { SnareToms, CallAnswer, TomsSnare, Toms, Snare, KickLinear, SnareKick, Stabs, Unison, Count };
+constexpr int32_t kFillPaths = static_cast<int32_t>(FillPath::Count);
+enum class FillGrammar : uint8_t { Repeat, Varied, Build, SpaceBurst, Count };
+enum class FillEnd : uint8_t { Full, And, Beat, Count };
+enum class FillContour : uint8_t { Flat, Crescendo, Decrescendo, Count };
+enum class TomMove : uint8_t { Down, Mixed, Up, Count };
+enum class UnitKind : uint8_t { Simple, Triple, Additive };
+
+struct FillCell {
+  uint8_t d = 1;      // slots in the unit (≤ 16)
+  uint16_t mask = 0;  // bit k: an onset at k / d of the unit
 };
-constexpr int32_t kMaxFillPoints = 2 * kDrumMaxSteps;
-int32_t fillPoints(const DrumGrid& g, double t0, double t1, DrumRng& rng, FillPoint* pts) noexcept {
-  int32_t count = 0;
-  for (int32_t i = 0; i < g.n; ++i)
-    if (g.t[static_cast<size_t>(i)] >= t0 - 1e-9 && g.t[static_cast<size_t>(i)] < t1) pts[count++] = {g.t[static_cast<size_t>(i)], i};
-  const int32_t grow = roundToInt(std::min(kFillGrow, 0.5) * 2.0 * std::max(1, count));
-  for (int32_t k = 0; k < grow && count < kMaxFillPoints; ++k) {
-    // the widest gap between neighbours of: t0, the points after t0, t1 (the first of equals)
-    double from = t0, widest = 0.0, prev = t0;
-    for (int32_t q = 0; q <= count; ++q) {
-      double x = t1;
-      if (q < count) {
-        if (!(pts[q].t > t0 + 1e-9)) continue;
-        x = pts[q].t;
-      }
-      if (x - prev > widest) {
-        widest = x - prev;
-        from = prev;
-      }
-      prev = x;
-    }
-    if (widest < kFillMinGap) break;
-    const double t = from + widest * (rng.next() < 0.5 ? 1.0 / g.lam : 1.0 - 1.0 / g.lam);
-    int32_t at = count;  // sorted insert, after equals
-    while (at > 0 && pts[at - 1].t > t) {
-      pts[at] = pts[at - 1];
-      --at;
-    }
-    pts[at] = {t, -1};
-    ++count;
+constexpr FillCell cellOf(std::string_view pattern) noexcept {  // "x.xx": slot 0 first
+  FillCell c;
+  c.d = static_cast<uint8_t>(pattern.size());
+  for (size_t k = 0; k < pattern.size(); ++k)
+    if (pattern[k] == 'x') c.mask = static_cast<uint16_t>(c.mask | 1u << k);
+  return c;
+}
+struct WeightedCell {
+  FillCell cell;
+  float w;
+};
+// "cells": each cell's share of the family's fill units. Simple: one-beat units of an even step count (the quarters
+// of 4/4 and 3/4); triple: units of three (a 6/8 group, a beat of triplets). Rock and Funk are 4/4 sets: their triple
+// units use the Straight sets' table.
+constexpr WeightedCell kRockSimple[] = {
+    {cellOf("xxxx"), 0.384f},   {cellOf("xxxxxx"), 0.197f}, {cellOf("xxxxxxxx"), 0.071f}, {cellOf("xxxxx.x."), 0.025f},
+    {cellOf("xxxx.."), 0.025f}, {cellOf("xxx."), 0.025f},   {cellOf("xx.x"), 0.025f},     {cellOf("......xx"), 0.015f},
+    {cellOf("x.xx"), 0.01f},    {cellOf("x.x.x.xx"), 0.01f}, {cellOf("xx"), 0.01f},       {cellOf("x"), 0.01f}};
+constexpr WeightedCell kFunkSimple[] = {
+    {cellOf("xxxx"), 0.317f},     {cellOf("xxx."), 0.105f},     {cellOf("..xx"), 0.038f},   {cellOf("xxxxxx"), 0.031f},
+    {cellOf(".xxx"), 0.024f},     {cellOf("....xxxx"), 0.024f}, {cellOf("......xx"), 0.021f}, {cellOf(".x"), 0.021f},
+    {cellOf("x"), 0.017f},        {cellOf("xx.x"), 0.017f},     {cellOf("x.xxx.x."), 0.017f}, {cellOf("...x"), 0.014f}};
+constexpr WeightedCell kSongSimple[] = {
+    {cellOf("xxxx"), 0.593f}, {cellOf("xxx."), 0.105f}, {cellOf("xx"), 0.081f},       {cellOf(".x"), 0.023f},
+    {cellOf(".xxx"), 0.023f}, {cellOf("x.xx"), 0.023f}, {cellOf("x...xx.."), 0.023f}, {cellOf("...x"), 0.012f},
+    {cellOf("x.xx.x"), 0.012f}};
+constexpr WeightedCell kShuffleSimple[] = {
+    {cellOf("xxx"), 0.602f}, {cellOf("x"), 0.106f},      {cellOf("x.x"), 0.049f},    {cellOf("xxxx"), 0.024f},
+    {cellOf(".xx"), 0.024f}, {cellOf("xx"), 0.024f},     {cellOf("xxxxxx"), 0.016f}, {cellOf("x.xxxx"), 0.016f},
+    {cellOf("x.xxx."), 0.016f}};
+constexpr WeightedCell kStraightTriple[] = {
+    {cellOf("xxxxxx"), 0.409f},       {cellOf("xxxxx."), 0.058f},    {cellOf("xxx"), 0.042f},
+    {cellOf("xxxxxxxxx"), 0.042f},    {cellOf("x.xxxx"), 0.035f},    {cellOf("xxxxx.x.x.x."), 0.027f},
+    {cellOf("xx.xx."), 0.019f},       {cellOf("xxxx..x.."), 0.019f}, {cellOf("xxx.x."), 0.015f},
+    {cellOf("x.xxx.x.x.x."), 0.015f}, {cellOf("xxxx.x"), 0.012f},    {cellOf("xxxxxxx.."), 0.012f}};
+constexpr WeightedCell kShuffleTriple[] = {
+    {cellOf("xxxxxxxxx"), 0.143f}, {cellOf("xxx"), 0.097f},       {cellOf("xxxx..x.."), 0.065f},
+    {cellOf("x..xxxx.."), 0.058f}, {cellOf("xxxxxxx.."), 0.058f}, {cellOf("x..x.xx.."), 0.045f},
+    {cellOf("x.xx.xx.."), 0.039f}, {cellOf("x.xx.xx.x"), 0.032f}, {cellOf("x.xxxxx.."), 0.026f},
+    {cellOf("x.x..xx.."), 0.019f}, {cellOf("x.xxxxxxx"), 0.019f}, {cellOf("x..x.x..x"), 0.019f}};
+
+struct FillFamilyRow {
+  std::array<float, kFillPaths> path;  // "paths" (classes as the script names them; toms_static / toms_descending → Toms)
+  std::array<float, 8> run;            // "run_length_hist": runs of one drum, 1 … 8 hand notes
+  std::array<float, 4> toms;           // "distinct_toms_hist" of the fills with toms: 1 … 4 toms
+  std::array<float, 3> move;           // "tom_direction" with ≥ 2 toms: down (+ mostly down), mixed, up
+  std::array<float, 4> grammar;        // "grammar" with ≥ 2 units: repeat, varied, build, space + burst
+  std::array<float, 3> end;            // "end_pos_hist": the last unit's last slots, its "&", its 1
+  std::array<float, 3> contour;        // "contour" (sparse counted as flat): flat, crescendo, decrescendo
+  float accent, ghost;                 // "accent_share"; "ghost_share" × 1.3 (inner notes only: see the stats test)
+  float velAccent, velMid, velGhost;   // "vel_accent_median", "vel_ghost_median" / 127; mid between them
+  float lastAccent;                    // "last_accented"
+  float flam, drag;                    // "share_with_flam", "share_with_drag" × 1.25 (on accents only)
+  std::array<float, 4> foot;           // "share_with_hat_foot" per level (fills of 1 … 4 units) of one-beat units …
+  std::array<float, 4> footTriple;     // … and of units of three (Song: 3-4 vs 6-8 Straight "levels")
+  float gapKick;                       // "kick_alone_share" outside the kick paths: a hand note becomes a lone kick
+                                       // (Rock: × 1.8, its kick-linear fills are not all kick-linear by path)
+  const WeightedCell* simple;
+  int32_t simpleCount;
+  const WeightedCell* triple;
+  int32_t tripleCount;
+};
+template <size_t N>
+constexpr int32_t countOf(const WeightedCell (&)[N]) noexcept {
+  return static_cast<int32_t>(N);
+}
+// paths: SnareToms, CallAnswer, TomsSnare, Toms, Snare, KickLinear, SnareKick, Stabs, Unison
+constexpr FillFamilyRow kFillFamilies[kDrumFillFamilyCount] = {
+    // rock (82 fills): loud, flat, kick-linear double-kick runs, sextuplets
+    {{0.341f, 0.061f, 0.073f, 0.061f, 0.01f, 0.317f, 0.024f, 0.11f, 0.012f},
+     {0.284f, 0.319f, 0.127f, 0.183f, 0.035f, 0.044f, 0.0f, 0.009f},
+     {0.35f, 0.38f, 0.22f, 0.06f}, {0.97f, 0.03f, 0.0f}, {0.64f, 0.30f, 0.06f, 0.0f}, {0.82f, 0.15f, 0.03f},
+     {0.744f, 0.11f, 0.146f}, 0.64f, 0.013f, 0.83f, 0.6f, 0.36f, 0.89f, 0.16f, 0.26f, {0.09f, 0.03f, 0.1f, 0.02f},
+     {0.09f, 0.03f, 0.1f, 0.02f}, 0.18f,
+     kRockSimple, countOf(kRockSimple), kStraightTriple, countOf(kStraightTriple)},
+    // funk (96 fills): ghosts, call and answer, cymbal stabs, the hat foot, crescendos, endings on the "&"
+    {{0.26f, 0.323f, 0.062f, 0.052f, 0.01f, 0.031f, 0.052f, 0.208f, 0.0f},
+     {0.504f, 0.228f, 0.09f, 0.034f, 0.059f, 0.037f, 0.008f, 0.039f},
+     {0.23f, 0.46f, 0.21f, 0.10f}, {0.80f, 0.12f, 0.08f}, {0.38f, 0.42f, 0.09f, 0.11f}, {0.42f, 0.45f, 0.13f},
+     {0.5f, 0.344f, 0.156f}, 0.45f, 0.48f, 0.89f, 0.6f, 0.27f, 0.85f, 0.22f, 0.36f, {0.67f, 0.43f, 0.59f, 0.18f},
+     {0.67f, 0.43f, 0.59f, 0.18f}, 0.06f,
+     kFunkSimple, countOf(kFunkSimple), kStraightTriple, countOf(kStraightTriple)},
+    // song (129 fills: 3-4 + 6-8 Straight): snare then around the kit, ghosts, more toms
+    {{0.42f, 0.31f, 0.07f, 0.062f, 0.024f, 0.078f, 0.008f, 0.03f, 0.0f},
+     {0.34f, 0.27f, 0.10f, 0.11f, 0.06f, 0.07f, 0.015f, 0.035f},
+     {0.11f, 0.28f, 0.29f, 0.32f}, {0.85f, 0.10f, 0.05f}, {0.54f, 0.36f, 0.085f, 0.015f}, {0.63f, 0.35f, 0.02f},
+     {0.59f, 0.267f, 0.143f}, 0.39f, 0.35f, 0.81f, 0.55f, 0.29f, 0.58f, 0.09f, 0.19f, {0.83f, 0.83f, 0.12f, 0.0f},
+     {0.09f, 0.0f, 0.0f, 0.0f}, 0.07f,
+     kSongSimple, countOf(kSongSimple), kStraightTriple, countOf(kStraightTriple)},
+    // shuffle (110 fills: 3-4 + 6-8 Swing): triplets and swung 16ths
+    {{0.454f, 0.282f, 0.118f, 0.027f, 0.027f, 0.045f, 0.0f, 0.0f, 0.028f},
+     {0.41f, 0.28f, 0.14f, 0.064f, 0.032f, 0.025f, 0.007f, 0.04f},
+     {0.24f, 0.36f, 0.22f, 0.17f}, {0.85f, 0.11f, 0.04f}, {0.36f, 0.34f, 0.14f, 0.16f}, {0.40f, 0.45f, 0.15f},
+     {0.57f, 0.28f, 0.15f}, 0.38f, 0.38f, 0.83f, 0.58f, 0.28f, 0.65f, 0.14f, 0.25f, {0.0f, 0.08f, 0.0f, 0.0f},
+     {0.08f, 0.0f, 0.0f, 0.0f}, 0.05f,
+     kShuffleSimple, countOf(kShuffleSimple), kShuffleTriple, countOf(kShuffleTriple)},
+};
+
+constexpr uint32_t kSaltFillRhythm = 41, kSaltFillOrch = 43, kSaltLanding = 47;
+
+template <size_t N>
+int32_t pickWeighted(const std::array<float, N>& w, DrumRng& rng) noexcept {
+  double sum = 0.0;
+  for (const float x : w) sum += std::max(0.0f, x);
+  if (!(sum > 0.0)) return 0;
+  double r = rng.next() * sum;
+  for (size_t k = 0; k < N; ++k) {
+    r -= std::max(0.0f, w[k]);
+    if (r < 0.0) return static_cast<int32_t>(k);
   }
-  int32_t kept = 0;
-  double before = 0.0;
-  for (int32_t q = 0; q < count; ++q) {
-    const double t = pts[q].t;
-    if (q == 0 || t - before > kFillMerge) pts[kept++] = pts[q];
-    before = t;
+  return static_cast<int32_t>(N) - 1;
+}
+FillCell pickCell(const WeightedCell* cells, int32_t count, double density, DrumRng& rng) noexcept {
+  double sum = 0.0;
+  double w[24];
+  for (int32_t k = 0; k < count && k < 24; ++k) {
+    w[k] = cells[k].w * std::exp(kFillDensityCell * (density - 1.0) * (std::popcount(cells[k].cell.mask) - 3.0));
+    sum += w[k];
   }
-  return kept;
+  double r = rng.next() * sum;
+  for (int32_t k = 0; k < count && k < 24; ++k) {
+    r -= w[k];
+    if (r < 0.0) return cells[k].cell;
+  }
+  return cells[0].cell;
+}
+// A beat of five / seven … sub-beats: all of them, the starts of its groups, all but the last, the starts and the last.
+FillCell additiveCell(const DrumGroups& sub, int32_t d, DrumRng& rng) noexcept {
+  FillCell c;
+  c.d = static_cast<uint8_t>(std::clamp(d, 1, 16));
+  const uint16_t all = static_cast<uint16_t>((1u << c.d) - 1u);
+  uint16_t starts = 1;
+  int32_t at = 0;
+  for (int32_t k = 0; k + 1 < sub.count && k < kDrumMaxBeats; ++k) {
+    at += sub.size[static_cast<size_t>(k)];
+    if (at < c.d) starts = static_cast<uint16_t>(starts | 1u << at);
+  }
+  if (sub.count <= 1) starts = static_cast<uint16_t>(1u | 1u << (c.d / 2 + c.d % 2));  // (no grouping: 3+2 / 4+3)
+  const std::array<float, 4> w = {0.5f, 0.2f, 0.2f, 0.1f};
+  switch (pickWeighted(w, rng)) {
+    case 0: c.mask = all; break;
+    case 1: c.mask = starts; break;
+    case 2: c.mask = static_cast<uint16_t>(all & ~(1u << (c.d - 1))); break;
+    default: c.mask = static_cast<uint16_t>(starts | 1u << (c.d - 1)); break;
+  }
+  return c;
 }
 
-// The fill over [t0, t1): the kit's drums and cymbals there are cleared (shaker and perc play on). Its points are
-// thinned by the fill density, then played in hand groups of 2 – 4 notes: the drum changes only between groups
-// (snare → toms high to low, by the fill style), group starts are accented, the velocity rises to the end, and some
-// group starts get a kick. Lattice order of draws throughout. The caller makes sure the kit has a Snare or a Tom
-// (what is cleared is replaced by something that sounds): without a Snare pad the snare groups play Toms too.
-void makeFill(Bar& b, double t0, double t1, DrumRng& rng) noexcept {
+struct FillUnit {
+  double from, to;  // beats
+  UnitKind kind;
+};
+// The fill's units from `start` (beats) to the bar's end. `perBeat`: steps per beat (0: the figure's steps are not
+// on the beats).
+int32_t fillUnits(const DrumFrame& f, double perBeat, int32_t subPerBeat, double start, FillUnit* u) noexcept {
+  bool threes = f.groups.count >= 2;
+  for (int32_t k = 0; k < f.groups.count; ++k) threes = threes && f.groups.size[static_cast<size_t>(k)] == 3;
+  const bool groupUnits = (f.accent == DrumAccent::Starts || threes) && perBeat > 0.0 && perBeat <= 2.0 + 1e-9;
+  int32_t count = 0;
+  int32_t at = 0;
+  for (int32_t gi = 0; gi < f.groups.count && count < kFillMaxUnits; ++gi) {
+    int32_t left = f.groups.size[static_cast<size_t>(gi)];
+    while (left > 0 && count < kFillMaxUnits) {
+      const int32_t len = !groupUnits ? 1 : left <= 3 ? left : left - 3 == 1 ? 2 : 3;
+      const double a = at, b = at + len;
+      at += len;
+      left -= len;
+      if (b <= start + 1e-9) continue;
+      const double from = a < start ? std::floor(start + 1e-9) : a;
+      const double size = b - from;
+      UnitKind kind = UnitKind::Simple;
+      if (std::abs(size - 3.0) < 1e-9) {
+        kind = UnitKind::Triple;
+      } else if (std::abs(size - 1.0) < 1e-9 && subPerBeat > 1) {
+        kind = subPerBeat % 3 == 0 ? UnitKind::Triple : subPerBeat % 2 != 0 && subPerBeat >= 5 ? UnitKind::Additive : UnitKind::Simple;
+      }
+      u[count++] = {from, b, kind};
+    }
+  }
+  return count;
+}
+
+struct FillAt {
+  double t;
+  int32_t step;    // ≥ 0: on that step
+  int32_t parent;  // the step it sits in
+  double frac;     // where in that step (0 … 1)
+};
+// A position in beats → the figure: step + fraction (steps on the beats: by index, so the warp moves it with the
+// steps), else by phase.
+FillAt fillAt(const DrumGrid& g, int32_t perBeat, double beat) noexcept {
+  int32_t i = 0;
+  double frac = 0.0;
+  if (perBeat > 0) {
+    const double s = beat * perBeat;
+    i = std::clamp(static_cast<int32_t>(std::floor(s + 1e-9)), 0, g.n - 1);
+    frac = clampd(s - i, 0.0, 1.0);
+  } else {
+    const double p = beat / g.beats;
+    while (i + 1 < g.n && g.t[static_cast<size_t>(i + 1)] <= p + 1e-12) ++i;
+    const double post = g.post[static_cast<size_t>(i)];
+    frac = post > 0.0 ? clampd((p - g.t[static_cast<size_t>(i)]) / post, 0.0, 1.0) : 0.0;
+  }
+  if (frac < 1e-6) return {g.t[static_cast<size_t>(i)], i, i, 0.0};
+  return {g.t[static_cast<size_t>(i)] + frac * g.post[static_cast<size_t>(i)], -1, i, frac};
+}
+
+enum class FillVoice : uint8_t { Snare, Tom, Kick, Stab, Unison };
+struct FillNote {
+  double beat;      // where
+  double slot;      // the cell's slot length, beats
+  int16_t unit;
+  bool unitStart;
+  bool runStart = false;
+  FillVoice voice = FillVoice::Snare;
+  uint8_t tom = 0;  // kit tom index (Tom, Unison)
+  uint8_t level = 1;  // 0 ghost, 1 mid, 2 accent
+  bool kickBlockStart = false;
+  double t = 0.0;   // its phase on the figure
+};
+
+// The fill over [start, beats) of the bar (start in beats). `bar` = the bar of the phrase, `phraseIndex` = which phrase.
+// The caller makes sure the kit has a Snare or a Tom.
+void makeFill(Bar& b, double start, int32_t bar, int32_t phraseIndex) noexcept {
   const DrumGrid& g = b.g;
-  const int32_t P = g.beats;
+  const DrumFrame& f = b.frame;
+  const int32_t beats = g.beats;
   const int32_t toms = b.kit.toms;
   const bool snarePad = b.kit.has(DrumRole::Snare) || toms == 0;
-  b.ev.removeIf([&](const Event& e) {
-    return e.t >= t0 - 1e-9 && e.t < t1 && e.row != DrumRole::Shaker && e.row != DrumRole::Perc && e.row != DrumRole::Perc2;
-  });
-  FillPoint pts[kMaxFillPoints];
-  const int32_t all = fillPoints(g, t0, t1, rng, pts);
-  const double fillDensity = clampd(kFillDensityPerDensity * b.density, 0.0, 1.0);
-  int32_t count = 0;
-  for (int32_t q = 0; q < all; ++q)
-    if (q == 0 || q == all - 1 || rng.next() < kFillKeep + kFillKeepDensity * fillDensity) pts[count++] = pts[q];
-  if (count == 0) return;
-  DrumFillStyle style;
-  if (rng.next() < kFillPreferred) {
-    style = b.feel.fillPref[static_cast<size_t>(std::floor(rng.next() * b.feel.fillPrefs))];
-  } else {
-    style = static_cast<DrumFillStyle>(static_cast<int32_t>(std::floor(rng.next() * static_cast<int32_t>(DrumFillStyle::Count))));
-  }
-  b.out.fillStyle = style;
-  // hand groups: a new group starts when the hand is full, or on a beat / shallow step once it has two notes
-  int32_t groupStart[kMaxFillPoints + 1];
-  int32_t groups = 0;
-  int32_t inGroup = 0;
-  for (int32_t q = 0; q < count; ++q) {
-    const bool onBeat = std::abs(cyc(pts[q].t * P)) < kFillOnBeat;
-    const bool onStep = pts[q].step >= 0;
-    if (inGroup == 0 || inGroup >= kHandMax || ((onBeat || onStep) && inGroup >= kHandMin)) {
-      groupStart[groups++] = q;
-      inGroup = 0;
-    }
-    ++inGroup;
-  }
-  groupStart[groups] = count;
-  const double span = t1 - t0 != 0.0 ? t1 - t0 : 1.0;
-  // which drum each group plays
-  bool isTom[kMaxFillPoints];
-  int32_t tomGroups = 0;
-  for (int32_t gi = 0; gi < groups; ++gi) {
-    bool tom;
-    if (style == DrumFillStyle::Build) {
-      tom = !(gi < static_cast<int32_t>(std::ceil(groups * kBuildSnareShare)));
-    } else if (style == DrumFillStyle::Call) {
-      tom = gi % 2 != 0;
-    } else {
-      tom = !(style == DrumFillStyle::Down && gi == 0 && groups >= 3);
-    }
-    if (tom && (toms == 0 || rng.next() > kFillToms)) tom = false;
-    if (!snarePad) tom = true;  // (after the draw: the other choices stay what they are with a Snare)
-    isTom[gi] = tom;
-    tomGroups += tom ? 1 : 0;
-  }
-  int32_t tomGroup = 0;
-  for (int32_t gi = 0; gi < groups; ++gi) {
-    uint8_t tomIndex = 0;
-    if (isTom[gi]) {  // high → low over the tom groups
-      const double pos = tomGroups > 1 ? static_cast<double>(tomGroup * (toms - 1)) / (tomGroups - 1) : static_cast<double>(toms - 1);
-      tomIndex = static_cast<uint8_t>(std::min(toms - 1, roundToInt(pos)));
-      ++tomGroup;
-    }
-    const int32_t size = groupStart[gi + 1] - groupStart[gi];
-    for (int32_t k = 0; k < size; ++k) {
-      const FillPoint& q = pts[groupStart[gi] + k];
-      const bool last = gi == groups - 1 && k == size - 1;
-      const double progress = (q.t - t0) / span;
-      const double vel = kFillVel + kFillVelRise * progress + (k == 0 ? kFillAccent : -kFillInGroupDrop * k) +
-                         (last ? kFillLastAccent : 0.0);
-      if (Event* e = b.ev.addClamped(q.t, isTom[gi] ? DrumRole::Tom : DrumRole::Snare, vel, q.step, Kind::Fill)) e->tom = tomIndex;
-      bool kick;
-      if (style == DrumFillStyle::Unison) {
-        kick = k == 0 || last;
-      } else {
-        kick = k == 0 &&
-               (q.step >= 0 ? g.A[static_cast<size_t>(q.step)] : fieldAt(g.fields, &DrumBumpFields::starts, q.t)) > kFillKickA &&
-               rng.next() < kFillKickChance;
+  const bool kickPad = b.kit.has(DrumRole::Kick);
+  const bool stabPad = b.kit.has(DrumRole::Crash) || b.kit.has(DrumRole::OpenHat);
+  const DrumRole stabRole = b.kit.has(DrumRole::Crash) ? DrumRole::Crash : DrumRole::OpenHat;
+  // steps per beat: the GL.6 sub count, or the figure's steps when they divide into the beats
+  const int32_t perBeat = f.sub > 1 && g.n == beats * f.sub ? f.sub : g.n % beats == 0 ? g.n / beats : 0;
+  const double perBeatD = perBeat > 0 ? perBeat : static_cast<double>(g.n) / beats;
+  const int32_t subPerBeat = perBeat;
+  DrumRng rhythm(drumHash(b.songSeed, kSaltFillRhythm, bar, phraseIndex >> 1));  // two phrases share a rhythm …
+  DrumRng orch(drumHash(b.songSeed, kSaltFillOrch, bar, phraseIndex));           // … each orchestrates it its own way
+
+  // ---- the family (from the rhythm generator: a shared rhythm keeps its family) -----------------------------------
+  std::array<float, kDrumFillFamilyCount> fw = b.feel.fillWeights;
+  const double swing = g.regime[kShuffle] + g.regime[kDotted] + 0.5 * g.regime[kTempered];
+  fw[static_cast<size_t>(DrumFillFamily::Shuffle)] += static_cast<float>(kFillStraightSwing * swing);
+  const auto family = static_cast<DrumFillFamily>(pickWeighted(fw, rhythm));
+  const FillFamilyRow& fam = kFillFamilies[static_cast<size_t>(family)];
+  b.out.fillFamily = family;
+
+  // ---- units and cells ----------------------------------------------------------------------------------------------
+  FillUnit units[kFillMaxUnits];
+  const int32_t nUnits = fillUnits(f, perBeatD, subPerBeat, start, units);
+  if (nUnits == 0) return;
+  auto pick = [&](UnitKind kind) {
+    if (kind == UnitKind::Additive) return additiveCell(f.subGroups, subPerBeat, rhythm);
+    if (kind == UnitKind::Triple) return pickCell(fam.triple, fam.tripleCount, b.density, rhythm);
+    return pickCell(fam.simple, fam.simpleCount, b.density, rhythm);
+  };
+  FillCell cells[kFillMaxUnits];
+  const auto grammar = nUnits >= 2 ? static_cast<FillGrammar>(pickWeighted(fam.grammar, rhythm)) : FillGrammar::Varied;
+  FillCell motif[3];
+  bool haveMotif[3] = {};
+  for (int32_t u = 0; u < nUnits; ++u) {
+    const auto kind = static_cast<size_t>(units[u].kind);
+    if (grammar == FillGrammar::Repeat && u < nUnits - 1) {  // motif + answer
+      if (!haveMotif[kind]) {
+        motif[kind] = pick(units[u].kind);
+        haveMotif[kind] = true;
       }
-      if (kick) b.ev.add(q.t, DrumRole::Kick, kFillKickVel, q.step, Kind::Fill);
+      cells[u] = motif[kind];
+    } else {
+      cells[u] = pick(units[u].kind);
+      if (grammar == FillGrammar::Repeat && haveMotif[kind])  // the answer differs from the motif
+        for (int32_t tries = 0; tries < 4 && cells[u].mask == motif[kind].mask && cells[u].d == motif[kind].d; ++tries)
+          cells[u] = pick(units[u].kind);
     }
   }
+  if (grammar == FillGrammar::Build) {  // density rising unit by unit (within each kind's own cells)
+    for (int32_t u = 1; u < nUnits; ++u)
+      for (int32_t v = u; v > 0 && units[v].kind == units[v - 1].kind &&
+                          std::popcount(cells[v].mask) * cells[v - 1].d < std::popcount(cells[v - 1].mask) * cells[v].d;
+           --v)
+        std::swap(cells[v], cells[v - 1]);
+  } else if (grammar == FillGrammar::SpaceBurst) {  // a hit (or a rest) first, the densest cell last
+    cells[0] = {1, static_cast<uint16_t>(rhythm.next() < 0.5 ? 1 : 0)};
+    const FillCell& last = cells[nUnits - 1];
+    if (std::popcount(last.mask) < last.d) cells[nUnits - 1] = {last.d, static_cast<uint16_t>((1u << last.d) - 1u)};
+  }
+  // the ending
+  {
+    FillCell& c = cells[nUnits - 1];
+    switch (static_cast<FillEnd>(pickWeighted(fam.end, rhythm))) {
+      case FillEnd::Full:
+        if (c.mask == 0 || (static_cast<int32_t>(std::bit_width(c.mask)) - 1) * 10 < c.d * 7)
+          c = c.d <= 2 ? pick(units[nUnits - 1].kind) : FillCell{c.d, static_cast<uint16_t>((1u << c.d) - 1u)};
+        break;
+      case FillEnd::And: {
+        if (c.d == 1) c = {2, static_cast<uint16_t>((c.mask & 1u) | 2u)};
+        const int32_t k = c.d % 2 == 0 ? c.d / 2 : c.d % 3 == 0 ? 2 * c.d / 3 : c.d - 1;
+        c.mask = static_cast<uint16_t>((c.mask & ((1u << k) - 1u)) | 1u << k);
+        break;
+      }
+      case FillEnd::Beat:
+      case FillEnd::Count: c = {1, 1}; break;
+    }
+  }
+  // the notes
+  FillNote notes[kFillMaxOnsets];
+  int32_t n = 0;
+  for (int32_t u = 0; u < nUnits; ++u) {
+    const double len = units[u].to - units[u].from;
+    for (int32_t k = 0; k < cells[u].d && n < kFillMaxOnsets; ++k) {
+      if ((cells[u].mask >> k & 1u) == 0) continue;
+      const double beat = units[u].from + len * k / cells[u].d;
+      if (beat < start - 1e-9) continue;
+      notes[n++] = FillNote{beat, len / cells[u].d, static_cast<int16_t>(u), k == 0};
+    }
+  }
+  if (n == 0) {  // (every cell a rest, or the ending's 1 before a fill that starts inside its unit): one hit
+    const FillUnit& u = units[nUnits - 1];
+    notes[n++] = FillNote{std::max(u.from, start), u.to - std::max(u.from, start), static_cast<int16_t>(nUnits - 1), true};
+  }
+
+  // ---- the path, as the kit allows -----------------------------------------------------------------------------------
+  std::array<float, kFillPaths> pw = fam.path;
+  auto move = [&](FillPath from, FillPath to) {
+    pw[static_cast<size_t>(to)] += pw[static_cast<size_t>(from)];
+    pw[static_cast<size_t>(from)] = 0.0f;
+  };
+  if (toms == 0)
+    for (const FillPath p : {FillPath::SnareToms, FillPath::CallAnswer, FillPath::TomsSnare, FillPath::Toms, FillPath::Unison})
+      move(p, FillPath::Snare);
+  if (!snarePad) {
+    move(FillPath::Snare, FillPath::Toms);
+    move(FillPath::SnareKick, FillPath::KickLinear);
+    move(FillPath::Unison, FillPath::Toms);
+  }
+  if (!kickPad) {
+    move(FillPath::KickLinear, toms > 0 ? FillPath::SnareToms : FillPath::Snare);
+    move(FillPath::SnareKick, snarePad ? FillPath::Snare : FillPath::Toms);
+  }
+  if (!stabPad) move(FillPath::Stabs, toms > 0 ? FillPath::SnareToms : FillPath::Snare);
+  const auto path = static_cast<FillPath>(pickWeighted(pw, orch));
+
+  // the toms it uses, in the order it takes them
+  uint8_t order[4] = {0, 0, 0, 0};
+  int32_t nToms = 0;
+  if (toms > 0) {
+    nToms = std::min<int32_t>(toms, 1 + pickWeighted(fam.toms, orch));
+    const int32_t span = std::min<int32_t>(toms, 4);
+    nToms = std::min(nToms, span);
+    if (nToms == 2 && toms >= 3 && orch.next() < 0.4) {  // high and floor
+      order[0] = 0;
+      order[1] = static_cast<uint8_t>(toms - 1);
+    } else {
+      const int32_t first = static_cast<int32_t>(std::floor(orch.next() * (toms - nToms + 1)));
+      for (int32_t k = 0; k < nToms; ++k) order[k] = static_cast<uint8_t>(std::min(toms - 1, first + k));
+    }
+    if (nToms >= 2) {
+      const auto tm = static_cast<TomMove>(pickWeighted(fam.move, orch));
+      if (tm == TomMove::Up) std::reverse(order, order + nToms);
+      if (tm == TomMove::Mixed) std::swap(order[0], order[1]);
+    }
+  }
+  const uint8_t lowTom = nToms > 0 ? *std::max_element(order, order + nToms) : 0;
+
+  // kicks of the linear paths
+  if (path == FillPath::KickLinear || path == FillPath::SnareKick) {
+    const bool blocks = path == FillPath::KickLinear && orch.next() < 0.75;
+    const int32_t period = orch.next() < 0.5 ? 3 : 4;  // R-L-K or R-R-L-K
+    if (blocks) {  // half-unit blocks, alternating, the last one hands
+      auto blockOf = [&](const FillNote& x) {
+        const FillUnit& u = units[x.unit];
+        return 2 * x.unit + (x.beat - u.from >= 0.5 * (u.to - u.from) - 1e-9 ? 1 : 0);
+      };
+      const int32_t lastBlock = blockOf(notes[n - 1]);
+      int32_t prevBlock = -1;
+      for (int32_t q = 0; q < n; ++q) {
+        const int32_t blk = blockOf(notes[q]);
+        if ((lastBlock - blk) % 2 != 0) {
+          notes[q].voice = FillVoice::Kick;
+          notes[q].kickBlockStart = blk != prevBlock;
+        }
+        prevBlock = blk;
+      }
+    } else {
+      for (int32_t q = 0; q + 1 < n; ++q)
+        if (q % period == period - 1) notes[q].voice = FillVoice::Kick;
+    }
+  }
+  // cymbal stabs: crash + kick on unit starts (some) and on the last note
+  if (path == FillPath::Stabs)
+    for (int32_t q = 0; q < n; ++q)
+      if (q == n - 1 || (notes[q].unitStart && orch.next() < kFillStabOnUnit)) notes[q].voice = FillVoice::Stab;
+
+  // ---- runs of one drum over the hand notes ---------------------------------------------------------------------------
+  int32_t hands[kFillMaxOnsets];
+  int32_t nHands = 0;
+  for (int32_t q = 0; q < n; ++q)
+    if (notes[q].voice == FillVoice::Snare) hands[nHands++] = q;
+  const bool threes = family != DrumFillFamily::Shuffle && units[0].kind == UnitKind::Simple && orch.next() < kFillThrees;
+  int32_t runStarts[kFillMaxOnsets + 1];
+  int32_t nRuns = 0;
+  for (int32_t j = 0; j < nHands;) {
+    runStarts[nRuns++] = j;
+    int32_t len = threes ? 3 : 1 + pickWeighted(fam.run, orch);
+    // snap the change onto a unit start one note either side
+    const int32_t end = j + len;
+    if (end < nHands && !notes[hands[end]].unitStart) {
+      if (end + 1 < nHands && notes[hands[end + 1]].unitStart) ++len;
+      else if (end - 1 > j && notes[hands[end - 1]].unitStart) --len;
+    }
+    j += std::max(1, len);
+  }
+  runStarts[nRuns] = nHands;
+  // the drum of each run
+  const bool snareFirst = path != FillPath::TomsSnare && path != FillPath::Toms && (path != FillPath::CallAnswer || orch.next() < 0.7);
+  const int32_t snareRuns = path == FillPath::SnareToms || path == FillPath::KickLinear || path == FillPath::Stabs
+                                ? (nRuns >= 4 && orch.next() < 0.3 ? 2 : 1)
+                                : 0;
+  int32_t tomRun = 0, answer = 0;
+  for (int32_t r = 0; r < nRuns; ++r) {
+    bool tom = false;
+    switch (path) {
+      case FillPath::SnareToms:
+      case FillPath::KickLinear:
+      case FillPath::Stabs: tom = r >= snareRuns; break;
+      case FillPath::CallAnswer: tom = (r % 2 == 0) != snareFirst; break;
+      case FillPath::TomsSnare: tom = r < nRuns - 1 || nRuns == 1; break;
+      case FillPath::Toms: tom = true; break;
+      default: tom = false; break;
+    }
+    if (nToms == 0) tom = false;
+    // the toms used up: the last one answers the snare (call and answer to the end) rather than one long run
+    if (tom && tomRun >= nToms && path != FillPath::Toms && path != FillPath::TomsSnare && snarePad) tom = answer++ % 2 == 1;
+    if (!snarePad) tom = true;
+    const uint8_t which = order[std::min(tomRun, std::max(nToms, 1) - 1)];
+    if (tom) ++tomRun;
+    for (int32_t j = runStarts[r]; j < runStarts[r + 1]; ++j) {
+      FillNote& x = notes[hands[j]];
+      x.voice = path == FillPath::Unison && snarePad && nToms > 0 ? FillVoice::Unison : tom ? FillVoice::Tom : FillVoice::Snare;
+      x.tom = path == FillPath::Unison ? lowTom : which;
+      x.runStart = j == runStarts[r];
+    }
+  }
+  // lone kicks in the gaps (not on a unit or run start, not the last note)
+  if (kickPad && path != FillPath::KickLinear && path != FillPath::SnareKick)
+    for (int32_t j = 0; j + 1 < nHands; ++j) {
+      FillNote& x = notes[hands[j]];
+      if (!x.unitStart && !x.runStart && orch.next() < fam.gapKick) x.voice = FillVoice::Kick;
+    }
+
+  // ---- dynamics ----------------------------------------------------------------------------------------------------
+  const auto contour = static_cast<FillContour>(pickWeighted(fam.contour, orch));
+  const double ghostGivenSoft = fam.accent < 1.0f ? fam.ghost / (1.0 - fam.accent) : 0.0;
+  for (int32_t q = 0; q < n; ++q) {
+    FillNote& x = notes[q];
+    if (q == n - 1) {
+      x.level = orch.next() < fam.lastAccent ? 2 : 1;
+      continue;
+    }
+    const double pa = clampd(fam.accent * (x.unitStart ? kFillUnitStartAccent : x.runStart ? kFillRunStartAccent : kFillInnerAccent), 0.0, 0.97);
+    if (orch.next() < pa) {
+      x.level = 2;
+    } else {
+      x.level = orch.next() < clampd(ghostGivenSoft * (x.unitStart ? 0.3 : 1.0), 0.0, 1.0) ? 0 : 1;
+    }
+  }
+  const double spanBeats = std::max(1e-9, beats - start);
+  auto velOf = [&](const FillNote& x, bool last) {
+    double v = x.level == 2 ? fam.velAccent : x.level == 0 ? fam.velGhost : fam.velMid;
+    v += kFillVelJitter * (2.0 * orch.next() - 1.0);
+    const double progress = clampd((x.beat - start) / spanBeats, 0.0, 1.0);
+    if (contour == FillContour::Crescendo) v *= kFillCrescendoFrom + (1.0 - kFillCrescendoFrom) * progress;
+    if (contour == FillContour::Decrescendo && !last) v *= 1.0 - kFillDecrescendoBy * progress;
+    return v;
+  };
+
+  // ---- the groove under the span makes way ---------------------------------------------------------------------------
+  for (int32_t q = 0; q < n; ++q) notes[q].t = fillAt(g, perBeat, notes[q].beat).t;
+  const double t0 = fillAt(g, perBeat, start).t;  // (on the figure: a warped / uneven figure moves it with its steps)
+  const bool short1 = spanBeats <= 1.0 + 1e-9;
+  auto nearNote = [&](double t, bool kickOnly) {
+    for (int32_t q = 0; q < n; ++q) {
+      const bool isKick = notes[q].voice == FillVoice::Kick || notes[q].voice == FillVoice::Stab;
+      if (kickOnly ? !isKick : isKick) continue;
+      if (std::abs(notes[q].t - t) < 0.5 * notes[q].slot / beats) return true;
+    }
+    return false;
+  };
+  b.ev.removeIf([&](const Event& e) {
+    if (!(e.t >= t0 - 1e-9 && e.t < 1.0)) return false;
+    if (e.row == DrumRole::Shaker || e.row == DrumRole::Perc || e.row == DrumRole::Perc2) return false;
+    if ((e.flags & kFoot) != 0) return false;  // the foot hat under a Ride keeps the time
+    if (e.row == DrumRole::Kick) {
+      if (nearNote(e.t, true)) return true;  // a fill kick there
+      if (short1) return false;              // a fill of a beat or less keeps the groove's kicks
+      return path == FillPath::KickLinear || nearNote(e.t, false);  // under a hand note: linear
+    }
+    return true;
+  });
+
+  // ---- the events ----------------------------------------------------------------------------------------------------
+  auto emit = [&](double beat, DrumRole role, double vel, uint8_t tom, uint8_t flags, double offsetMs, bool together = false) {
+    const FillAt at = fillAt(g, perBeat, beat);
+    if (Event* e = b.ev.addClamped(at.t, role, vel, at.step, Kind::Fill)) {
+      e->tom = tom;
+      e->flags = flags;
+      e->flamMs = offsetMs;
+      e->together = together || (flags & kDrumEventGrace) != 0;
+      if (at.step < 0) {
+        e->parent = static_cast<int16_t>(at.parent);
+        e->parentFrac = at.frac;
+      }
+    }
+  };
+  const bool flam = orch.next() < fam.flam, drag = orch.next() < fam.drag;
+  int32_t flams = flam ? (orch.next() < 0.3 ? 2 : 1) : 0;
+  bool dragged = !drag;
+  for (int32_t q = 0; q < n; ++q) {
+    const FillNote& x = notes[q];
+    const bool last = q == n - 1;
+    const double vel = velOf(x, last);
+    const double slotMs = x.slot / beats * b.barMs;
+    switch (x.voice) {
+      case FillVoice::Kick:
+        emit(x.beat, DrumRole::Kick, x.kickBlockStart ? kFillKickAccentVel : kFillKickVel, 0, 0, 0.0);
+        continue;
+      case FillVoice::Stab:
+        emit(x.beat, stabRole, kFillStabVel, 0, 0, 0.0);
+        if (kickPad) emit(x.beat, DrumRole::Kick, kFillStabVel, 0, 0, 0.0);
+        continue;
+      default: break;
+    }
+    const DrumRole role = x.voice == FillVoice::Snare && snarePad ? DrumRole::Snare : DrumRole::Tom;
+    const uint8_t tom = x.voice == FillVoice::Snare ? order[0] : x.tom;
+    emit(x.beat, role, vel, tom, 0, 0.0);
+    if (x.voice == FillVoice::Unison) emit(x.beat, DrumRole::Snare, vel, 0, 0, 0.0, true);
+    // grace notes ahead of accents: a drag on the first accent, flams on the next ones
+    if (x.level == 2 && !last) {
+      if (!dragged) {
+        const double gap = std::min(kDragGraceMs, kDragGraceSlot * slotMs);
+        emit(x.beat, role, vel * kFillGraceVel, tom, kDrumEventGrace, -2.0 * gap);
+        emit(x.beat, role, vel * kFillGraceVel, tom, kDrumEventGrace, -gap);
+        dragged = true;
+      } else if (flams > 0) {
+        emit(x.beat, role, vel * kFillGraceVel, tom, kDrumEventGrace, -std::min(kFlamGraceMs, kFlamGraceSlot * slotMs));
+        --flams;
+      }
+    }
+  }
+  // the hat foot on the unit starts
+  const auto& footShare = units[nUnits - 1].kind == UnitKind::Triple ? fam.footTriple : fam.foot;
+  if (b.kit.has(DrumRole::Hat) && orch.next() < footShare[static_cast<size_t>(std::min(nUnits, 4) - 1)])
+    for (int32_t u = 0; u < nUnits; ++u)
+      if (units[u].from >= start - 1e-9) {
+        const double t = fillAt(g, perBeat, units[u].from).t;
+        bool there = false;  // (a Ride keeper's foot hat already on it)
+        for (int32_t k = 0; k < b.ev.n && !there; ++k)
+          there = b.ev.e[k].row == DrumRole::Hat && (b.ev.e[k].flags & kFoot) != 0 && std::abs(b.ev.e[k].t - t) < 1e-9;
+        if (!there) emit(units[u].from, DrumRole::Hat, kFootHatVel, 0, kFoot, 0.0);
+      }
 }
 
 // Crash on step i with a kick under it; the step's hats / ride (and, when the crash ends a fill, the fill's own
 // notes there) make way.
 void placeCrash(Bar& b, int32_t i, bool endsFill) noexcept {
   b.ev.removeIf([&](const Event& e) {
-    return e.step == i && ((isCymbal(e.row) && (e.flags & kFoot) == 0) || (endsFill && e.kind == Kind::Fill));
+    return (e.step == i && isCymbal(e.row) && (e.flags & kFoot) == 0) ||
+           (endsFill && e.kind == Kind::Fill && (e.step == i || (e.step < 0 && e.parent == i)));
   });
   const double t = b.g.t[static_cast<size_t>(i)];
   b.ev.add(t, DrumRole::Crash, kCrashVel, i, Kind::Step);
@@ -1250,7 +1717,8 @@ void thinByTempo(Bar& b) noexcept {
   thinRow(b, kThinOtherMs, [](const Event& e) { return e.row == DrumRole::Tom && e.kind != Kind::Fill; }, stepRank);
   thinRow(b, kThinOtherMs * kThinGhostShare, [&](const Event& e) { return e.row == DrumRole::Snare && ghost(e); }, stepRank);
   thinRow(
-      b, kThinFillMs, [](const Event& e) { return e.row == DrumRole::Snare || (e.row == DrumRole::Tom && e.kind == Kind::Fill); },
+      b, kThinFillMs,
+      [](const Event& e) { return !e.together && (e.row == DrumRole::Snare || (e.row == DrumRole::Tom && e.kind == Kind::Fill)); },
       [&](const Event& e) {
         return (ghost(e) ? kRankSnareGhost : 0.0) + (e.kind == Kind::Fill ? kRankSnareFill : 0.0) + stepRank(e) * kRankTie;
       });
@@ -1657,7 +2125,7 @@ double drumFillBeats(const DrumParams& params, int32_t barInPhrase) noexcept {  
   if (bar == p.phrase - 1) return fill;  // the phrase's last bar
   const int32_t level = boundaryLevel(bar + 1, p.phrase);
   const bool inner = level >= 1 && level <= kInnerFillMaxLevel && p.phrase >= kInnerFillMinPhrase && fill > kInnerFillAbove;
-  return inner ? kInnerFillPerBeat * (fill - kInnerFillAbove) : 0.0;
+  return inner ? std::min(kInnerFillPerBeat * (fill - kInnerFillAbove), kInnerFillShare * fill) : 0.0;
 }
 
 double drumPhraseVariation(const DrumParams& params, int32_t barInPhrase) noexcept {  // RT-safe
@@ -1686,7 +2154,7 @@ void drumBar(const DrumFigure& figure, const DrumFrame& frameIn, const DrumParam
 
   out.count = 0;
   out.fill = out.anticipated = out.tied = out.truncated = false;
-  out.fillStyle = DrumFillStyle::Down;
+  out.fillFamily = DrumFillFamily::Rock;
   out.crashStep = -1;
   out.thinned = 0;
 
@@ -1702,18 +2170,18 @@ void drumBar(const DrumFigure& figure, const DrumFrame& frameIn, const DrumParam
   Bar b{grid,      feel,           kit,          keeper,          frame.barMs,       density,  knob(p.open),
         knob(p.subdivide), fillVoice ? drumFillBeats(p, bar) : 0.0, knob(p.flam), knob(p.humanise),
         drumPhraseVariation(p, bar), {p.laneL, p.laneS}, p.linear,
-        songSeed,  barSeed,        events,       out};
+        songSeed,  barSeed,        events,       out,             frame};
 
   layRoles(b, roles);
   applyLanes(b);
   subdivideKeeper(b);
-  // One generator per bar of the phrase, used in lattice's order: slow keeper velocities, then the fill.
+  // One generator per bar of the phrase (lattice's): the slow keeper velocities. The fill has its own (DF.3).
   DrumRng barRng(barSeed);
   slowKeeperNotes(b, barRng);
   const bool crashPad = kit.has(DrumRole::Crash);
+  const int32_t phraseIndex = barInPhrase >= 0 ? barInPhrase / p.phrase : (barInPhrase - p.phrase + 1) / p.phrase;
   if (b.fillBeats > 0.0) {
-    (void)barRng.next();  // where GrooveMapper rolled "fill or not": drawn so the fill's own draws stay the same
-    makeFill(b, std::max(0.0, 1.0 - b.fillBeats / grid.beats), 1.0, barRng);
+    makeFill(b, std::max(0.0, grid.beats - b.fillBeats), bar, phraseIndex);
     out.fill = true;
     if (feel.land == DrumLanding::Anticipate && crashPad) {  // Push / Tension: the crash comes a step early
       placeCrash(b, grid.n - 1, true);
@@ -1723,7 +2191,9 @@ void drumBar(const DrumFigure& figure, const DrumFrame& frameIn, const DrumParam
   // the crash: where the previous bar's fill lands, else on the 1 of a phrase; none after an anticipated crash
   if (crashPad && !carry.anticipated) {
     if (carry.fill) {
-      placeCrash(b, landingStep(b), false);
+      // DF.3: after an inner fill (not the phrase's end) the landing is sometimes quiet: the groove's own 1, no crash
+      const bool quiet = bar != 0 && DrumRng(drumHash(barSeed, kSaltLanding)).next() < kInnerLandingQuiet;
+      if (!quiet) placeCrash(b, landingStep(b), false);
     } else if (bar == 0) {
       placeCrash(b, 0, false);
     }
