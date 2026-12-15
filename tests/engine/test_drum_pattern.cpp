@@ -4,7 +4,8 @@
 //     (same steps, velocities within 1e-4);
 //   - the phrase layer against lattice `realise` with its dice forced (drum_pattern_song.json): whole bars, event by
 //     event, wherever the port keeps lattice's order of draws; the bars that differ by design (the first bar of a
-//     phrase after an anticipated or moved crash, subdivision velocities) are compared by what must still hold;
+//     phrase after an anticipated or moved crash, subdivision velocities, DF.3's fills — the groove before the fill is
+//     still lattice's — and its quiet landings after inner fills) are compared by what must still hold;
 //   - properties of the deterministic phrase layer (fills, crashes, ties, thinning, flams, Linear, lanes, subdivide);
 //   - determinism, the event bound, the param table, RtScope on drumBar.
 #include <doctest/doctest.h>
@@ -95,6 +96,17 @@ double circular(double a, double b) {
   return std::min(d, 1.0 - d);
 }
 bool isKeeperRole(e::DrumRole r) { return r == e::DrumRole::Hat || r == e::DrumRole::Ride || r == e::DrumRole::Bell; }
+
+// DF.3: where a fill of `fillBeats` starts on the figure (by step index when the steps divide into the beats, as the
+// fill places its notes; else by phase).
+double fillStartPhase(const e::DrumFigure& fig, const e::DrumFrame& fr, double fillBeats) {
+  const double start = std::max(0.0, fr.beats - fillBeats);
+  if (fig.n % fr.beats != 0) return start / fr.beats;
+  const double s = start * fig.n / fr.beats;
+  const auto i = std::min(static_cast<size_t>(std::floor(s + 1e-9)), static_cast<size_t>(fig.n - 1));
+  const double next = i + 1 < static_cast<size_t>(fig.n) ? fig.phase[i + 1] : 1.0;
+  return fig.phase[i] + (s - static_cast<double>(i)) * (next - fig.phase[i]);
+}
 
 }  // namespace
 
@@ -312,7 +324,38 @@ TEST_CASE("drum pattern (DR.2): whole bars equal lattice's realise where the por
         }
         continue;
       }
+      if (b > 0 && bars[b - 1].fill && bar.crashStep == -1 && crashAt >= 0) {
+        // By design (DF.3): after an inner fill the landing is sometimes quiet — no crash, so the humanise draws after
+        // it shift. What must hold: no crash at all.
+        ++barsByDesign;
+        for (int32_t q = 0; q < bar.count; ++q)
+          if (bar.events[static_cast<size_t>(q)].role == e::DrumRole::Crash) fail(where + ": a crash on a quiet landing");
+        continue;
+      }
       if (bar.crashStep != crashAt) fail(where + ": crash step " + std::to_string(bar.crashStep) + " want " + std::to_string(crashAt));
+      if (bar.fill) {
+        // By design (DF.3): the fill is ours, not lattice's. What must hold: before the fill (and away from where tempo
+        // thinning reaches across its start) the bar is lattice's, event by event.
+        ++barsByDesign;
+        const double fillBeats = e::drumFillBeats(p, static_cast<int32_t>(b));
+        const double cut = std::min(fillStartPhase(fig, fr, fillBeats), 1.0 - fillBeats / fr.beats) - 70.0 / fr.barMs;
+        std::vector<std::string> mine, theirs;
+        char key[160];
+        for (int32_t q = 0; q < bar.count; ++q) {
+          const e::DrumEvent& ev = bar.events[static_cast<size_t>(q)];
+          if (ev.phase >= cut) continue;
+          std::snprintf(key, sizeof key, "%.5f %d %d %.3f %.2f", ev.phase, static_cast<int>(ev.role), ev.step, ev.velocity, ev.offsetMs);
+          mine.emplace_back(key);
+        }
+        for (const json& w : want["events"]) {
+          if (w[0].get<double>() >= cut) continue;
+          std::snprintf(key, sizeof key, "%.5f %d %d %.3f %.2f", w[0].get<double>(), w[1].get<int>(), w[3].get<int>(), w[2].get<double>(),
+                        w[7].get<double>() + w[8].get<double>());
+          theirs.emplace_back(key);
+        }
+        if (mine != theirs) fail(where + ": the groove before the fill differs from lattice's");
+        continue;
+      }
       if (subdivided && longSteps && e::drumPhraseVariation(p, static_cast<int32_t>(b)) < 1.0) {
         // By design (DR.6): here Subdivide × (0.5 + 0.5 vf) of the long steps split, chosen per step from the Seed;
         // the fixture's lattice run splits every one (its dice forced to "always"). Fewer subdivisions shift the
@@ -377,7 +420,7 @@ TEST_CASE("drum pattern (DR.2): whole bars equal lattice's realise where the por
   }
   INFO("first mismatch: " << first);
   MESSAGE("bars equal to lattice event by event: " << barsCompared << "; different by design (checked by rule): " << barsByDesign);
-  CHECK(barsCompared > 300);
+  CHECK(barsCompared > 150);  // (DF.3: the fill bars are compared by rule now — the groove before the fill — 345 of 546)
   CHECK(mismatches == 0);
 }
 
@@ -436,7 +479,9 @@ TEST_CASE("drum pattern (DR.2): the deterministic phrase layer") {
     }
   }
 
-  SUBCASE("a fill clears the drums and cymbals under it, toms run high → low, the velocity rises to the landing") {
+  SUBCASE("a fill clears the hands' drums and cymbals under it; kicks stay only where the hands rest; perc plays on") {
+    // DF.3 (it was: everything cleared, toms strictly high → low, a crescendo every time — the old makeFill's shape;
+    // tests/engine/test_drum_fill.cpp holds the new fills to Addictive Drums 2's statistics instead)
     int32_t fills = 0, tomFills = 0;
     for (const e::DrumFigure& fig : figures)
       for (int32_t feel = 0; feel < e::kDrumFeelCount; ++feel)
@@ -451,38 +496,36 @@ TEST_CASE("drum pattern (DR.2): the deterministic phrase layer") {
           const e::DrumBar& bar = bars[1];
           REQUIRE(bar.fill);
           ++fills;
-          const double t0 = 1.0 - 2.0 / fr.beats;
-          std::vector<const e::DrumEvent*> notes;  // the fill's snare / tom notes, in time order
-          int32_t lastTom = -1;
+          const double t0 = fillStartPhase(fig, fr, 2.0);
+          int32_t hands = 0;
+          bool tom = false;
           for (int32_t q = 0; q < bar.count; ++q) {
             const e::DrumEvent& ev = bar.events[static_cast<size_t>(q)];
             if (q > 0) CHECK(ev.phase >= bar.events[static_cast<size_t>(q - 1)].phase);
             const bool isFill = (ev.flags & e::kDrumEventFill) != 0;
-            const bool plays = ev.role == e::DrumRole::Shaker || ev.role == e::DrumRole::Perc || ev.role == e::DrumRole::Perc2;
-            if (ev.phase >= t0 && !isFill && !plays) {
-              // only the anticipated crash and its kick may sit inside the fill
+            const bool plays = ev.role == e::DrumRole::Shaker || ev.role == e::DrumRole::Perc || ev.role == e::DrumRole::Perc2 ||
+                               ev.role == e::DrumRole::Kick || (ev.flags & e::kDrumEventFoot) != 0;
+            if (ev.phase >= t0 - 1e-9 && !isFill && !plays) {
+              // only the anticipated crash may sit inside the fill besides what plays on
               CHECK(bar.anticipated);
               CHECK(ev.step == fig.n - 1);
-              CHECK((ev.role == e::DrumRole::Crash || ev.role == e::DrumRole::Kick));
+              CHECK(ev.role == e::DrumRole::Crash);
             }
             if (isFill) CHECK(ev.phase >= t0 - 1e-9);
-            if (isFill && (ev.role == e::DrumRole::Snare || ev.role == e::DrumRole::Tom)) notes.push_back(&ev);
+            if (isFill && (ev.role == e::DrumRole::Snare || ev.role == e::DrumRole::Tom) && (ev.flags & e::kDrumEventGrace) == 0) ++hands;
             if (isFill && ev.role == e::DrumRole::Tom) {
-              CHECK(ev.tomIndex >= lastTom);  // 0 = the highest tom
               CHECK(ev.tomIndex < 3);
-              lastTom = ev.tomIndex;
+              tom = true;
             }
+            if (!isFill && ev.role == e::DrumRole::Kick && ev.phase >= t0 - 1e-9 && !(bar.anticipated && ev.step == bar.crashStep))
+              for (int32_t k = 0; k < bar.count; ++k) {  // a kept groove kick: no hand note on it (linear)
+                const e::DrumEvent& o = bar.events[static_cast<size_t>(k)];
+                const bool hand = (o.flags & e::kDrumEventFill) != 0 && (o.role == e::DrumRole::Snare || o.role == e::DrumRole::Tom);
+                CHECK_FALSE((hand && std::abs(o.phase - ev.phase) < 1e-9));
+              }
           }
-          tomFills += lastTom >= 0 ? 1 : 0;
-          REQUIRE(notes.size() >= 2);
-          // crescendo: the line under the accents rises (velocity minus the hand-group accent pattern is monotone in
-          // time), so the last note is louder than the first and the second half louder than the first half
-          CHECK(notes.back()->velocity > notes.front()->velocity - 0.13f);
-          double firstHalf = 0.0, secondHalf = 0.0;
-          const size_t h = notes.size() / 2;
-          for (size_t q = 0; q < h; ++q) firstHalf += notes[q]->velocity;
-          for (size_t q = notes.size() - h; q < notes.size(); ++q) secondHalf += notes[q]->velocity;
-          CHECK(secondHalf > firstHalf);
+          tomFills += tom ? 1 : 0;
+          CHECK(hands >= 1);
         }
     CHECK(fills == 5 * 7 * 4);
     CHECK(tomFills > fills / 2);
@@ -499,7 +542,11 @@ TEST_CASE("drum pattern (DR.2): the deterministic phrase layer") {
       for (size_t b = 0; b < bars.size(); ++b) {
         const e::DrumBar& bar = bars[b];
         int32_t crashes = 0;
-        for (int32_t q = 0; q < bar.count; ++q) crashes += bar.events[static_cast<size_t>(q)].role == e::DrumRole::Crash ? 1 : 0;
+        for (int32_t q = 0; q < bar.count; ++q)  // (DF.3: a fill's own cymbal stabs are not the crash)
+          crashes += bar.events[static_cast<size_t>(q)].role == e::DrumRole::Crash &&
+                             (bar.events[static_cast<size_t>(q)].flags & e::kDrumEventFill) == 0
+                         ? 1
+                         : 0;
         const bool endsInFill = b == 1 || b == 3;  // Fill 2 in a 4-bar phrase: its half and its end
         const bool afterFill = b == 0 || b == 2;
         CHECK(bar.fill == endsInFill);
@@ -508,6 +555,11 @@ TEST_CASE("drum pattern (DR.2): the deterministic phrase layer") {
         if (anticipates) {
           CHECK(crashes == (endsInFill ? 1 : 0));
           if (endsInFill) CHECK(bar.crashStep == 15);
+        } else if (b == 2) {
+          // DF.3: the landing of an inner fill may be quiet (no crash); when it crashes, it does on its landing step
+          CHECK(crashes <= 1);
+          CHECK(crashes == (bar.crashStep >= 0 ? 1 : 0));
+          if (bar.crashStep >= 0 && e::drumFeel(p.feel).land == e::DrumLanding::One) CHECK(bar.crashStep == 0);
         } else {
           CHECK(crashes == (afterFill ? 1 : 0));
           if (afterFill) CHECK(bar.crashStep >= 0);
@@ -753,22 +805,22 @@ TEST_CASE("drum pattern (DR.2): the deterministic phrase layer") {
         e::DrumBar probe;
         e::drumBar(figures[0], fr, p, bare, 0, carry, probe);
         CHECK_FALSE(carry.fill);  // (and the next bar gets no landing crash)
-        // kick + hat + two toms: the fill plays on the toms alone, high → low
+        // kick + hat + two toms: the fill plays on the toms alone (DF.3: in the path's order, not always high → low)
         const e::DrumKitShape tomsOnly = kitOf({e::DrumRole::Kick, e::DrumRole::Hat}, 2);
         const auto t = run(p, tomsOnly);
         CHECK(t->fill);
-        int32_t toms = 0, last = -1;
+        int32_t toms = 0;
         for (int32_t q = 0; q < t->count; ++q) {
           const e::DrumEvent& ev = t->events[static_cast<size_t>(q)];
           if ((ev.flags & e::kDrumEventFill) == 0) continue;
-          CHECK((ev.role == e::DrumRole::Tom || ev.role == e::DrumRole::Kick));  // never a Snare: no pad plays one
+          // never a Snare (no pad plays one), no cymbal stab (no Crash / Open Hat pad); the hat only as the foot
+          CHECK((ev.role == e::DrumRole::Tom || ev.role == e::DrumRole::Kick ||
+                 (ev.role == e::DrumRole::Hat && (ev.flags & e::kDrumEventFoot) != 0)));
           if (ev.role != e::DrumRole::Tom) continue;
           ++toms;
-          CHECK(ev.tomIndex >= last);
           CHECK(ev.tomIndex < 2);
-          last = ev.tomIndex;
         }
-        CHECK(toms >= 2);
+        CHECK(toms >= 1);
         tomFills += toms;
         // kick + hat + snare (no toms): snare fills, as before; with a Snare and Toms the fill is lattice's
         // (the fixture test), the fallback changes no draw
@@ -1017,7 +1069,8 @@ TEST_CASE("drum pattern (DR.2): the same inputs give the same bar; the Seed and 
   auto b = std::make_unique<e::DrumBar>();
   e::DrumCarry ca, cb;
   e::drumBar(e::drumStraightFigure(14), bad, wild, kit, 5, ca, *a);
-  e::drumBar(e::drumStraightFigure(14), good, tame, kit, 0, cb, *b);
+  // (the same bar of the phrase: DF.3's fills also follow the phrase number, 5 / 1 here)
+  e::drumBar(e::drumStraightFigure(14), good, tame, kit, 5, cb, *b);
   CHECK(same(*a, *b));
 }
 

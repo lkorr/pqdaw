@@ -5255,3 +5255,14 @@ make Off more visible.
 Choice: (a) — one rule for every editor; Off is still Off until the next section edit (a deliberate A/B by the switch
 holds while nothing is edited). Reversible: two lines in edit_groove.cpp. Two GL.5 tests now build the
 "disabled with sections" state by switching it off after adding the section.
+
+## Q?-DF.3-a · Fill up to 4 beats; the kick plays linear, not under the accents
+Context: AD2's fill sets come in four lengths, L-1 … L-4 = 1 … 4 pulse units (quarters in 4/4, dotted quarters in 6/8);
+40 % of its fills are 3–4 units long. The Fill knob stopped at 2 beats, so no full-bar fill was possible. The plan
+also says the kick plays under the accents; the corpus says otherwise: a kick sounds with a hand drum in 0–4 % of
+accents ("kick_under_accent") but with 77 % of the cymbal hits ("kick_with_cymbal"), and alone in the gaps.
+Options: Fill (a) 0 … 4 beats, inner fills min(1.2 (Fill − 1), 0.6 Fill); (b) keep 0 … 2; (c) count Fill in units
+(groups in 6/8). Kick: (a) linear + under cymbal stabs (the data); (b) under accents (the plan).
+Choice: Fill (a) — values ≤ 2 behave as before (the 0.6 cap only bites above 2); 6/8 still counts eighths (Fill 3 = one
+dotted quarter). Kick (a). Not done from the plan: a Fill Style choice (Auto or one family) on the panel — the family
+is picked by the feel's weights only; a choked crash (DrumEvent has no length or choke). Say if either is wanted.

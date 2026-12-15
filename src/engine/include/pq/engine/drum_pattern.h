@@ -20,8 +20,13 @@
 //   pickToms         Tom: the second-best A steps, off kick and snare
 //   subdivideKeeper  the keeper splits long steps at the golden point (more of them toward the end of a phrase's
 //                    part); with Subdivide on, slow bars get soft keeper notes in long steps
-//   makeFill         the end of a phrase: hand groups of 2 – 4 notes, snare → toms high to low, crescendo (a kit
-//                    without a Snare fills on its Toms; without either there is no fill)
+//   makeFill         (DF.3) the end of a phrase: a short phrase over beat units (GL.6 groups in additive metres) —
+//                    a rhythm cell per unit from a fixed table, a grammar over the cells (motif + answer, build, space +
+//                    burst), one orchestration path (snare → toms, call and answer, kick linear, cymbal stabs …),
+//                    runs of one drum between voice changes, accent / ghost dynamics, flams and drags, the hat foot;
+//                    the style family and every probability come from Addictive Drums 2's fills
+//                    (tests/engine/fixtures/fill_stats.json). A kit without a Snare fills on its Toms; without either
+//                    there is no fill
 //   placeCrash       crash + kick where the fill lands (or tied over the bar line by Push / Tension)
 //   thinByTempo      notes of a row closer than its minimum time are dropped, the least important first
 //   applyLinear      (Linear) one drum at a time, the most important wins
@@ -30,7 +35,7 @@
 // Not ported (plan "Constants", "Deterministic …"): foley, tempo → swing, bar-to-bar variation, fills running over
 // the bar line, the borrowed-tree fill points, the click keeper.
 //
-// Realtime: drumBar allocates nothing, takes no lock, has only bounded loops and uses ≈ 45 KiB of stack. It runs once
+// Realtime: drumBar allocates nothing, takes no lock, has only bounded loops and uses ≈ 50 KiB of stack. It runs once
 // per bar (bench/dsp/bench_drum.cpp). Doubles inside, as the JavaScript it is checked against.
 
 #include <array>
@@ -62,7 +67,11 @@ constexpr DrumLane drumLane(DrumRole r) noexcept {
   return static_cast<DrumLane>(static_cast<uint8_t>(DrumLane::FirstRole) + static_cast<uint8_t>(r));
 }
 
-enum class DrumFillStyle : uint8_t { Down, Build, Call, Unison, Count };
+// DF.3: the fill's style family (AD2's fill sets: Hard Rock, Funk, the 3/4 + 6/8 Straight sets, the Swing sets). The
+// feel weighs them (DrumFeelRow::fillWeights); a swung figure leans to Shuffle. The family picks the cells, the
+// orchestration paths, the dynamics (drum_pattern.cpp kFillFamilies).
+enum class DrumFillFamily : uint8_t { Rock, Funk, Song, Shuffle, Count };
+inline constexpr int32_t kDrumFillFamilyCount = static_cast<int32_t>(DrumFillFamily::Count);
 
 // The rhythm: n steps of one cycle (the bar), each with the phase it is PLAYED at (ascending, in [0, 1)), its length
 // class (0 = the long or only class, 1 = the short one) and its level (1 = the loudest step; softer steps play
@@ -127,8 +136,8 @@ struct DrumParams {
   float open = 1.0f;        // 0 … 2: open hats; with a Ride keeper: bell accents
   float subdivide = 0.25f;  // 0 … 1: the share of long steps the keeper splits (× 0.5 … 1 by the bar's place in its
                             // phrase: drumPhraseVariation); 0: no slow keeper notes either
-  float fill = 1.0f;        // 0 … 2 beats: the fill at the end of each phrase; 0: none. Above 1: a fill of
-                            // 1.2 × (fill − 1) beats also ends each half / quarter of a phrase of ≥ 4 bars
+  float fill = 1.0f;        // 0 … 4 beats: the fill at the end of each phrase; 0: none. Above 1: a fill of
+                            // min(1.2 × (fill − 1), 0.6 × fill) beats also ends each half / quarter of a phrase of ≥ 4 bars
   float flam = 1.0f;        // 0 … 1.5: how far drums on one step are pulled apart
   float humanise = 0.3f;    // 0 … 1: timing jitter (σ 0 … 10 ms) and velocity jitter
   int32_t phrase = 4;       // bars: 1, 2, 4, 8, 16
@@ -166,6 +175,7 @@ inline constexpr uint8_t kDrumEventFoot = 2;         // the foot hat under a Rid
 inline constexpr uint8_t kDrumEventFill = 4;         // part of a fill
 inline constexpr uint8_t kDrumEventOrnament = 8;     // a keeper subdivision / slow keeper note (between steps)
 inline constexpr uint8_t kDrumEventKeeperGhost = 16; // the slow-tempo kind of ornament
+inline constexpr uint8_t kDrumEventGrace = 32;       // a fill's grace note (flam / drag): ahead of its note by offsetMs
 
 struct DrumEvent {
   double phase = 0.0;        // in the cycle [0, 1), on the PLAYED figure
@@ -183,7 +193,7 @@ struct DrumBar {
   int32_t count = 0;
   std::array<DrumEvent, kDrumMaxEvents> events;  // by phase, then by role name
   bool fill = false;         // the bar ends in a fill
-  DrumFillStyle fillStyle = DrumFillStyle::Down;
+  DrumFillFamily fillFamily = DrumFillFamily::Rock;  // the fill's style family (when `fill`)
   bool anticipated = false;  // the fill's crash sits on the last step and is held through the next bar's 1
   bool tied = false;         // this bar's 1 is held from the previous bar's anticipated crash
   bool truncated = false;    // more than kDrumMaxEvents: events were dropped
@@ -198,12 +208,14 @@ struct DrumCarry {
 };
 
 // One bar. `barInPhrase` counts from the gate's start (taken modulo the phrase length): it decides the fill and the
-// crash. `carry` is the previous bar's on entry and this bar's on return. RT-safe.
+// crash. `carry` is the previous bar's on entry and this bar's on return. DF.3: the phrase number (barInPhrase /
+// phrase) varies the fills — two phrases in a row share a fill's rhythm, each orchestrates it its own way; the same
+// barInPhrase always gives the same bar. RT-safe.
 void drumBar(const DrumFigure& figure, const DrumFrame& frame, const DrumParams& params, DrumKitShape kit,
              int32_t barInPhrase, DrumCarry& carry, DrumBar& out) noexcept;
 // Whether bar `barInPhrase` ends in a fill, and how many beats long (0: no fill): Fill beats on the phrase's last bar;
-// above Fill 1, 1.2 × (Fill − 1) beats before the phrase's half and quarters (phrases of 4 bars or more) — nothing
-// at 1, lattice's 0.6 × the length at 2, no jump between. RT-safe.
+// above Fill 1, min(1.2 × (Fill − 1), 0.6 × Fill) beats before the phrase's half and quarters (phrases of 4 bars or
+// more) — nothing at 1, lattice's 0.6 × the length at 2, no jump between. RT-safe.
 double drumFillBeats(const DrumParams& params, int32_t barInPhrase) noexcept;
 // Where bar `barInPhrase` sits in its part of the phrase (the phrase cut at its halves, quarters, eighths: lattice
 // `phraseBounds`), as lattice's variation factor `vf`: 0 on the phrase's first bar, 0.35 on the first bar of a later
@@ -260,7 +272,9 @@ void drumGrid(const DrumFigure& figure, const DrumFrame& frame, DrumGrid& out) n
 void drumRoles(const DrumGrid& grid, DrumFeel feel, double density, double ghost, double open, uint32_t mapSeed,
                DrumRoles& out, const float* mix = nullptr) noexcept;
 
-// ---- The feel table: lattice MODES (mapping.ts) + COUPLE + FILL_PREF (song.ts), one row per DrumFeel --------------------
+// ---- The feel table: lattice MODES (mapping.ts) + COUPLE (song.ts) + DF.3's fill family weights, one row per DrumFeel ------
+// (the fill weights are ours: the busy, pushing feels lean to Rock, the laid-back and timeline ones to Funk, the even
+// ones to Song; AD2's sets have no feel tags to measure them from)
 enum class DrumFlow : uint8_t { Weight, Deep, Off };  // keeper velocity from W / only the deep (short) steps / from Lf
 enum class DrumLanding : uint8_t { One, Depth, Late, Anticipate, Timeline };  // where a fill resolves
 // The flam direction per drum, in units of the flam width: − ahead of the step, + behind it.
@@ -282,32 +296,31 @@ struct DrumFeelRow {
   bool timeline;       // one kick, one snare; the perc carries the pattern
   DrumLanding land;
   DrumCouple couple;
-  std::array<DrumFillStyle, 3> fillPref;  // the fill styles the feel prefers
-  int32_t fillPrefs;                      // how many of them
+  std::array<float, kDrumFillFamilyCount> fillWeights;  // DF.3: how likely each fill family is (Rock, Funk, Song, Shuffle)
 };
 inline constexpr DrumFeelRow kDrumFeels[kDrumFeelCount] = {
     //            tau   sign ghost after  flow              lift color arr   +kick  fract  timel  land
     {"Even",      0.0,  1.0, 0.0, false, DrumFlow::Weight, 0.0, 0.6, 0.0,   false, false, false, DrumLanding::One,
      {0.0, 0.15, -0.15, 0.1, 0.1, -0.1, 0.1, 0.1, -0.15},
-     {DrumFillStyle::Down, DrumFillStyle::Build, DrumFillStyle::Down}, 2},
+     {0.2f, 0.2f, 0.6f, 0.0f}},
     {"Backbeat",  0.1,  1.0, 0.6, false, DrumFlow::Weight, 1.0, 1.0, 0.1,   false, false, false, DrumLanding::One,
      {0.0, 0.25, -0.35, 0.2, 0.2, -0.2, 0.2, 0.2, -0.3},
-     {DrumFillStyle::Down, DrumFillStyle::Build, DrumFillStyle::Call}, 3},
+     {0.5f, 0.2f, 0.3f, 0.0f}},
     {"Depth",     0.1,  1.0, 0.5, false, DrumFlow::Deep,   1.0, 1.0, 0.0,   false, true,  false, DrumLanding::Depth,
      {0.0, 0.25, -0.35, 0.2, 0.2, -0.2, 0.2, 0.2, -0.3},
-     {DrumFillStyle::Down, DrumFillStyle::Call, DrumFillStyle::Down}, 2},
+     {0.3f, 0.2f, 0.5f, 0.0f}},
     {"Laid back", 0.45, -1.0, 0.9, true, DrumFlow::Deep,   0.6, 0.8, 0.5,   false, false, false, DrumLanding::Late,
      {0.1, 0.75, 0.0, 0.3, 0.45, 0.3, 0.4, 0.3, 0.0},
-     {DrumFillStyle::Build, DrumFillStyle::Down, DrumFillStyle::Down}, 2},
+     {0.1f, 0.45f, 0.35f, 0.1f}},
     {"Push",      0.5,  1.0, 1.0, false, DrumFlow::Off,    1.6, 1.0, -0.4,  true,  false, false, DrumLanding::Anticipate,
      {-0.1, -0.45, 0.45, 0.3, -0.2, 0.3, -0.2, 0.2, 0.4},
-     {DrumFillStyle::Call, DrumFillStyle::Unison, DrumFillStyle::Down}, 3},
+     {0.6f, 0.3f, 0.1f, 0.0f}},
     {"Tension",   0.85, 1.0, 1.4, false, DrumFlow::Off,    1.6, 1.2, -0.25, true,  false, false, DrumLanding::Anticipate,
      {-0.2, -0.6, 0.6, 0.4, -0.3, 0.4, -0.3, 0.3, 0.5},
-     {DrumFillStyle::Call, DrumFillStyle::Unison, DrumFillStyle::Call}, 2},
+     {0.5f, 0.4f, 0.1f, 0.0f}},
     {"Timeline",  0.15, 1.0, 0.3, false, DrumFlow::Deep,   0.5, 1.5, 0.0,   false, false, true,  DrumLanding::Timeline,
      {0.0, 0.3, -0.25, 0.2, 0.0, -0.3, 0.2, 0.2, -0.25},
-     {DrumFillStyle::Call, DrumFillStyle::Build, DrumFillStyle::Call}, 2},
+     {0.0f, 0.6f, 0.4f, 0.0f}},
 };
 constexpr const DrumFeelRow& drumFeel(DrumFeel f) noexcept { return kDrumFeels[static_cast<size_t>(f)]; }
 
@@ -409,9 +422,10 @@ inline constexpr DrumSeqParamInfo kDrumSeqParamInfo[] = {
      "How often the hi-hat (or Ride) splits a long step in two, more often toward the end of a phrase; above 0, slow "
      "tempos also get soft in-between notes. Only steps longer than the others split: on an even grid it does nothing "
      "unless the tempo is slow. Changes from the next bar"},
-    {DrumSeqParamId::Fill, "fill", "Fill", 0, 2, 1, 0, false, "", true, "beats",
-     "How long the fill at the end of each phrase is, in beats. 0: no fills. Above 1, phrases of 4 bars or more also "
-     "get a shorter fill half way (and at their quarters). Needs a Snare or a Tom pad. Changes from the next bar"},
+    {DrumSeqParamId::Fill, "fill", "Fill", 0, 4, 1, 0, false, "", true, "beats",
+     "How long the fill at the end of each phrase is, in beats (4: a whole bar of 4/4). 0: no fills. Above 1, phrases "
+     "of 4 bars or more also get a shorter fill half way (and at their quarters). Needs a Snare or a Tom pad. Changes "
+     "from the next bar"},
     {DrumSeqParamId::Flam, "flam", "Flam", 0, 1.5f, 1, 0, false, "", true, "",
      "How far drums that hit together are pulled apart in time. 0: exactly together. Does nothing with Linear on (no "
      "two drums hit together then). Changes from the next bar"},
