@@ -2773,3 +2773,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_views default tier after rebase; real-dispatch test (closed default, chevron widens, Snare density → mixSnare 2.0, undo steps, close narrows).
 - Perf / CPU-efficiency check: UI only; device/spec lookup per document revision.
 - Notes/blockers: Toms share one value set. Goldens drumseq-panel-default/-playing/-nokit/-2x re-recorded, pages-* → values-*. Not checked live.
+
+## 2026-12-14 · DS.4 · task/DS.4-drum-pitch (merged)
+- Did: per-drum Pitch (±2400 c), Variation (seeded), Fill ramp, Bend + Bend time in the Drum Sequencer; Drum Sampler "Pitch from Notes" per pad (off by default, left out of the graph when off), panel button; values gain Pitch · Var · Fill · Bend · Time columns, a pitch edit switches Pitch from notes on in the same undo step.
+- Verified: -Affected -Slow 75/75; ship pq_bench_dsp links; snare +1200 c doubles zero crossings; off = identical render; all-0 notes exactly drumKeyHz; seeded variation repeats; RtScope clean.
+- Perf / CPU-efficiency check: zero cost while off; on = hz_to_cents + muladd per pad voice, block-steady so the fixed-ratio read stays (not benched).
+- Notes/blockers: Flatten writes pad keys, not pitch. 8 drum goldens re-recorded. Not heard.
