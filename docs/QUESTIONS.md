@@ -5266,3 +5266,11 @@ Options: Fill (a) 0 … 4 beats, inner fills min(1.2 (Fill − 1), 0.6 Fill); (b
 Choice: Fill (a) — values ≤ 2 behave as before (the 0.6 cap only bites above 2); 6/8 still counts eighths (Fill 3 = one
 dotted quarter). Kick (a). Not done from the plan: a Fill Style choice (Auto or one family) on the panel — the family
 is picked by the feel's weights only; a choked crash (DrumEvent has no length or choke). Say if either is wanted.
+
+## Q?-GC.1-a · MOS family picks: which side, and which tiles show past ten
+Context: GC.1 lists one entry per family {a, b}. Picking another family has to land on one side of the bipolar
+hardness, and divisions past 19 have more families than the 10 tiles.
+Options: side: (a) keep the side that sounds now (the tile labels show it), (b) always the stored a ≤ b at h > 0.
+Overflow: (a) the first nine tiles ascending plus "More" holding the rest, (b) the families nearest a = b first.
+Choice: side (a): a pick sounds as its tile reads. 4L 4s always picks h > 0 (swing, not its mirror). Overflow (a).
+Stored grooves with nL > nS stay valid, and there are no groove presets to convert.

@@ -523,7 +523,7 @@ inline constexpr float kTuningGap = 40.0f;
 // GL.2: a band's groove block — closed (a plate as the tuning block's), opened (the groove circle over its controls; the
 // face's own header strip on top) — and the gap between it and the tuning block on its right.
 inline constexpr float kGrooveW = 16.0f, kGrooveH = 80.0f;
-inline constexpr float kGrooveOpenW = 300.0f, kGrooveOpenH = 432.0f, kGrooveHeaderH = 28.0f;
+inline constexpr float kGrooveOpenW = 300.0f, kGrooveOpenH = 540.0f, kGrooveHeaderH = 28.0f;
 inline constexpr float kGrooveGap = 16.0f;
 inline constexpr float kClosedGroupW = 168.0f, kClosedGroupH = 96.0f;  // a closed group's block (its miniature)
 // MX.11 (Node "CIRCUIT AREAS"): the on-screen scales (canvas zoom × the area's scale) where an area's inside is drawn in

@@ -842,7 +842,7 @@ GrooveHeader::GrooveHeader(GrooveStrip& strip) : Widget("groove-header"), s_(str
   };
   // GM.2: the shared controls (divisions, amount, MOS, hardness, rotation, Reset, swing).
   host_ = std::make_unique<StripGrooveHost>(s_);
-  controls_ = &add<groove::Controls>(*host_, true);
+  controls_ = &add<groove::Controls>(*host_, groove::Controls::Style::Wide);
   controls_->setHeight(Length::fixed(5 * 16 + 4 * 2));
   Widget& r4 = row();
   delete_ = &r4.add<Button>("delete", "Delete");

@@ -46,6 +46,14 @@ Groove mos(Ticks period, int32_t nL, int32_t nS, double h, int32_t rot = 0) {
   return grooveSetRotation(grooveSetHardness(grooveSetMos(grooveDivide(period, nL + nS), nL, nS), h), rot);
 }
 
+// Every stored orientation of every family of n (GC.1: the list holds one per family; aLbs with a > b is still a valid
+// stored MOS, so the derivation checks cover both).
+std::vector<GrooveMos> everyMos(int32_t n) {
+  std::vector<GrooveMos> v;
+  for (int32_t a = 1; a < n; ++a) v.push_back({a, n - a, 0});
+  return v;
+}
+
 }  // namespace
 
 TEST_CASE("groove: divide") {
@@ -105,7 +113,7 @@ TEST_CASE("groove: MOS and hardness") {
   const Ticks bar = 4 * kPpq;  // divisible by 8 and 11
   // h = 0 is the division itself, whatever the MOS and rotation.
   for (int32_t n = 2; n <= 13; ++n)
-    for (const GrooveMos m : grooveMosList(n))
+    for (const GrooveMos m : everyMos(n))
       for (int32_t r = 0; r < n; ++r) CHECK(grooveNodes(mos(bar, m.nL, m.nS, 0.0, r)) == grooveNodes(grooveDivide(bar, n)));
 
   // 3L5s at L : s = 2 : 1 (h = 1/3) sits on the /11 grid: steps of 2 and 1 elevenths, the Euclid E(8, 11) onsets.
@@ -149,7 +157,7 @@ TEST_CASE("groove: MOS and hardness") {
 
   // Monotone all the way to h = ±1: every step keeps ≥ 1 tick.
   for (int32_t n = 2; n <= 16; ++n)
-    for (const GrooveMos m : grooveMosList(n))
+    for (const GrooveMos m : everyMos(n))
       for (int i = -20; i <= 20; ++i) {
         const Groove x = mos(bar, m.nL, m.nS, i / 20.0, i & 3);
         REQUIRE(strictlyInside(x));
@@ -312,7 +320,7 @@ TEST_CASE("groove: figure and MOS list") {
   CHECK(grooveMosList(1).empty());
   CHECK(grooveMosList(2) == std::vector<GrooveMos>{{1, 1, 0}});
   const std::vector<GrooveMos> l8 = grooveMosList(8);
-  REQUIRE(l8.size() == 7);
+  REQUIRE(l8.size() == 4);  // GC.1: one per family
   CHECK(l8[2] == GrooveMos{3, 5, 0});
   CHECK(l8[3] == GrooveMos{4, 4, 0});  // non-coprime ones too: swing
   CHECK(grooveMosLabel(l8[2]) == "3L 5s");
@@ -698,10 +706,54 @@ TEST_CASE("GL.2 groove modes: rotation is the mode index, brightest to darkest i
   CHECK(grooveWord(grooveDivide(bar, 8)).empty());
   // Every mode is a distinct rotation of the one maximally even word.
   for (int32_t n = 2; n <= 16; ++n)
-    for (const GrooveMos m : grooveMosList(n)) {
+    for (const GrooveMos m : everyMos(n)) {
       std::vector<int32_t> offs;
       for (int32_t k = 0; k < grooveModeCount(m); ++k) offs.push_back(grooveModeOffset(m, k));
       std::sort(offs.begin(), offs.end());
       CHECK(std::adjacent_find(offs.begin(), offs.end()) == offs.end());
     }
+}
+
+TEST_CASE("GC.1 groove: the MOS list holds one entry per family; a pick keeps the side that sounds") {
+  CHECK(grooveMosList(7) == std::vector<GrooveMos>{{1, 6, 0}, {2, 5, 0}, {3, 4, 0}});
+  CHECK(grooveMosList(8) == std::vector<GrooveMos>{{1, 7, 0}, {2, 6, 0}, {3, 5, 0}, {4, 4, 0}});
+  CHECK(grooveMosList(17).size() == 8);
+  CHECK(grooveMosList(64).size() == 32);
+  const Ticks bar = 4 * kPpq;
+  // Right of centre the list reads as stored; left of centre (the mirrored family sounds) it reads mirrored.
+  const Groove g = mos(bar, 3, 5, 1.0 / 3.0);
+  CHECK_FALSE(grooveMosMirrored(g));
+  CHECK(grooveMosPairShown(g, {1, 7, 0}) == GrooveMos{1, 7, 0});
+  const Groove left = grooveSetHardness(g, -1.0 / 3.0);
+  CHECK(grooveMosMirrored(left));
+  CHECK(grooveMosLabel(grooveMosPairShown(left, {1, 7, 0})) == "7L 1s");
+  CHECK(grooveMosLabel(grooveMosPairShown(left, {3, 5, 0})) == "5L 3s");
+  CHECK(grooveMosPairShown(left, {4, 4, 0}) == GrooveMos{4, 4, 0});
+  CHECK(grooveMosPairShown(left, {3, 5, 0}).nL == grooveSoundingMos(left).nL);
+  // A stored nL > nS (a valid document) reads mirrored right of centre.
+  const Groove stored53 = mos(bar, 5, 3, 1.0 / 3.0);
+  REQUIRE(grooveIsNormal(stored53));
+  CHECK(stored53.mos == GrooveMos{5, 3, 0});
+  CHECK(grooveMosMirrored(stored53));
+  // Picking the family it already is (either orientation) changes nothing.
+  CHECK(grooveIsMosFamily(g, {5, 3, 0}));
+  CHECK(grooveSetMosPair(g, 5, 3) == g);
+  CHECK(grooveSetMosPair(stored53, 3, 5) == stored53);
+  CHECK(grooveSetMosPair(left, 3, 5) == left);
+  // Another family: stored a ≤ b, sounding on the side the list showed (the hardness's magnitude kept).
+  const Groove p = grooveSetMosPair(left, 2, 6);
+  CHECK(p.mos == GrooveMos{2, 6, 0});
+  CHECK(p.hardness == doctest::Approx(-1.0 / 3.0));
+  CHECK(grooveMosLabel(grooveSoundingMos(p)) == "6L 2s");
+  const Groove q = grooveSetMosPair(stored53, 1, 7);
+  CHECK(q.mos == GrooveMos{1, 7, 0});
+  CHECK(q.hardness < 0.0f);
+  CHECK(grooveMosLabel(grooveSoundingMos(q)) == "7L 1s");
+  // From a plain division: the stored pair at 2:1; 4L 4s keeps a positive hardness (swing, not its mirror).
+  const Groove fromEven = grooveSetMosPair(grooveDivide(bar, 8), 5, 3);
+  CHECK(fromEven.mos == GrooveMos{3, 5, 0});
+  CHECK(fromEven.hardness == grooveHardnessOfRatio(2, 1));
+  CHECK(grooveSetMosPair(left, 4, 4).hardness > 0.0f);
+  // Not a pair of the divisions: no MOS.
+  CHECK_FALSE(grooveSetMosPair(g, 2, 2).mos.on());
 }

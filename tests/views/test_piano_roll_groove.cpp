@@ -428,11 +428,11 @@ TEST_CASE("GM.2 groove lane: the MOS list moves the nodes; hardness (snaps, Shif
   REQUIRE(hard != nullptr);
   REQUIRE(rot != nullptr);
   REQUIRE(reset != nullptr);
-  // The list: "—" then every aLbs of 8.
-  REQUIRE(mos->items().size() == 8);
+  // The list: "—" then one entry per family of 8 (GC.1: 5L 3s is 3L 5s left of centre).
+  REQUIRE(mos->items().size() == 5);
   CHECK(mos->items()[1] == "1L 7s");
   CHECK(mos->items()[3] == "3L 5s");
-  CHECK(mos->items()[7] == "7L 1s");
+  CHECK(mos->items()[4] == "4L 4s");
   CHECK(mos->index() == 0);
   CHECK_FALSE(hard->enabled());  // no MOS: no hardness, no rotation
   CHECK_FALSE(rot->enabled());

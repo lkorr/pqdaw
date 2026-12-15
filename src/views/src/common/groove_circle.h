@@ -6,7 +6,7 @@
 // needs it:
 //
 //          3L 5s  2:1  over 1 bar                         title: the edited layer's figure, its L : s, its span
-//      [◀ mode ▶]        LsLssLss        mode 1 / 8       the mode buttons, the word, which mode (brightest = 1)
+//                     LsLssLss                             the edited layer's word as it sounds
 //                     ╭──── ● ────╮                        12 o'clock = the cycle's start (the downbeat dot, red)
 //                   ╱ L ╲      ╱ s  ╲                      onsets at their PLAYED angle (the warped times), the ring
 //                  │  ╭── ● ──╮      │                     between them as L / s coloured slices, a faint polygon
@@ -25,9 +25,10 @@
 // display rate — frames only while the transport plays (and once more after it stops) — and damages only itself; stopped,
 // a slow poll repaints only when the stopped position moved.
 //
-// Modes (GL.2: doc::GrooveMos::rotation = the mode, brightest first in generator order): ◀ / ▶ step to the brighter /
-// darker mode (wrapping), and a drag on the edited ring turns through them — one mode per 1 / (mode count) of a turn,
-// clockwise darker — as one gesture (onMode Live per step, Commit on release, Cancel on Esc / capture loss).
+// Modes (GL.2: doc::GrooveMos::rotation = the mode, brightest first in generator order): a drag on the edited ring
+// turns through them — one mode per 1 / (mode count) of a turn, clockwise darker, wrapping — as one gesture (onMode
+// Live per step, Commit on release, Cancel on Esc / capture loss). (GC.1: the ◀ ▶ buttons went; the groove panel's
+// mode slider under the circle steps them: groove_controls.h ModeSlider.)
 //
 // Input: setGroove(layers, edited layer, section start, signature beat / bar ticks); no document dependency (the groove
 // block turns onMode into edits). UI thread only.
@@ -56,7 +57,7 @@ public:
   // drawn there, dim, while stopped).
   std::function<std::optional<Ticks>()> playhead;
   std::function<Ticks()> stoppedAt;
-  // A mode change (the buttons: Commit; a ring drag: Live per step, then Commit or Cancel).
+  // A mode change (a ring drag: Live per step, then Commit or Cancel).
   std::function<void(int32_t mode, Gesture)> onMode;
 
   // --- what is shown (tests) ---
@@ -80,10 +81,8 @@ public:
   std::optional<double> handAngle(doc::GrooveLayer l) const noexcept;
   float glowOf(doc::GrooveLayer l, size_t step) const noexcept;
   bool animating() const noexcept { return animating_; }
-  // Geometry (device px, last layout): the centre, the mode buttons, a point on the edited ring at angle `a`.
+  // Geometry (device px, last layout): the centre, a point on the edited ring at angle `a`.
   ui::Vec2 centre() const;
-  ui::IRect modeDown() const;
-  ui::IRect modeUp() const;
   ui::Vec2 ringPoint(doc::GrooveLayer l, double angle) const;
 
   // --- widget ---
@@ -108,7 +107,6 @@ private:
   struct Geometry {
     ui::Vec2 centre{};
     float outer = 0.0f, inner = 0.0f;
-    ui::IRect down{}, up{};
   };
   void layout() const;
   void rebuild(Ring& r, const doc::Groove& g, doc::GrooveLayer l);
@@ -116,7 +114,6 @@ private:
   const doc::Groove& edited() const noexcept;
   const Ring& editedRing() const noexcept { return ring(edited_); }
   bool onRing(ui::Vec2 p) const;
-  void stepMode(int32_t delta, Gesture g);
   void kick();
   void sample(double now);  // the playhead now: hand angles and glows
 

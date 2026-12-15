@@ -33,7 +33,6 @@ constexpr float kBottom = 12.0f;
 constexpr float kSide = 22.0f;
 constexpr float kInnerFrac = 0.56f;     // the beat ring's radius in the bar ring's
 constexpr float kRingHitPx = 12.0f;     // a press this close to the edited ring drags through the modes
-constexpr float kModeLabelW = 40.0f;    // between the mode buttons ("mode": wider than the MOS circle's "gen")
 constexpr double kStoppedPoll = 0.2;    // s: while stopped, how often the transport is looked at
 // Glow: an onset lights when the hand reaches it and fades over this share of its step.
 constexpr double kGlowSteps = 0.9;
@@ -197,31 +196,15 @@ void GrooveCircle::layout() const {
   r = std::max(mcc::kMinRadius, r);
   const float extra = std::max(0.0f, H - kCircleTop - kBottom - 2.0f * r);
   const float cx = W / 2.0f, cy = kCircleTop + r + extra / 2.0f;
-  auto box = [&](float lx, float ly, float lw, float lh) {
-    return IRect{R.x + s.px(lx), R.y + s.px(ly), s.px(lx + lw) - s.px(lx), s.px(ly + lh) - s.px(ly)};
-  };
   Geometry& g = geo_;
   g.centre = {static_cast<float>(R.x) + s.exact(cx), static_cast<float>(R.y) + s.exact(cy)};
   g.outer = s.exact(r);
   g.inner = s.exact(r * kInnerFrac);
-  // The mode buttons where the MOS circle has its "gen" pair (left of the step pattern).
-  const float sx = cx - r - 8.0f;
-  const float by = mcc::kModeRowY - mcc::kModeBtnH / 2.0f;
-  g.down = box(std::max(4.0f, sx), by, mcc::kModeBtnW, mcc::kModeBtnH);
-  g.up = box(std::max(4.0f, sx) + mcc::kModeBtnW + kModeLabelW, by, mcc::kModeBtnW, mcc::kModeBtnH);
 }
 
 Vec2 GrooveCircle::centre() const {
   layout();
   return geo_.centre;
-}
-IRect GrooveCircle::modeDown() const {
-  layout();
-  return geo_.down;
-}
-IRect GrooveCircle::modeUp() const {
-  layout();
-  return geo_.up;
 }
 
 Vec2 GrooveCircle::ringPoint(doc::GrooveLayer l, double angle) const {
@@ -252,22 +235,12 @@ void GrooveCircle::paint(PaintContext& ctx) {
   dl.pushClip(clip.toRect());
   dl.addRectFilled(clip.toRect(), T.background);
 
-  // --- title, mode row ---
+  // --- title, word ---
   const doc::Groove& eg = edited();
   const bool mos = present_ && eg.mos.on();
   tx.centredFit(fStrong, titleText(), C.x, Y(mcc::kTitleY), R.w - s.px(16.0f), T.info);
-  if (mos) {
-    cp::modeButton(dl, geo_.down, false, T, s);
-    cp::modeButton(dl, geo_.up, true, T, s);
-    tx.centred(fSmall, "mode", (static_cast<float>(geo_.down.right()) + static_cast<float>(geo_.up.x)) / 2.0f, Y(mcc::kModeRowY), T.dimText);
-    char buf[24];
-    std::snprintf(buf, sizeof buf, "%d / %d", mode() + 1, modeCount());
-    const float rx = std::min(static_cast<float>(R.right()) - s.exact(8.0f), C.x + geo_.outer + s.exact(8.0f));
-    const float w = ts != nullptr && fonts != nullptr ? static_cast<float>(ts->measure(fSmall, buf)) : 0.0f;
-    tx.left(fSmall, buf, rx - w, Y(mcc::kModeRowY), T.dimText);
-  }
   if (present_) {
-    const int32_t avail = static_cast<int32_t>(geo_.outer * 1.4f);
+    const int32_t avail = R.w - s.px(24.0f);
     tx.centredFit(fSmall, word(), C.x, Y(mcc::kModeRowY), avail, mos ? T.degreeText : T.dimText);
   }
 
@@ -438,26 +411,12 @@ bool GrooveCircle::onRing(Vec2 p) const {
   return std::fabs(d - rad) <= reach;
 }
 
-void GrooveCircle::stepMode(int32_t delta, Gesture g) {
-  const int32_t n = modeCount();
-  if (n < 2 || !onMode) return;
-  onMode(((mode() + delta) % n + n) % n, g);
-}
-
 bool GrooveCircle::onPointer(const PointerEvent& e) {
   auto angleAt = [&](Vec2 p) { return std::atan2(static_cast<double>(p.y - geo_.centre.y), static_cast<double>(p.x - geo_.centre.x)); };
   switch (e.type) {
     case PointerType::Down: {
       if (e.button != PointerButton::Left) return false;
       layout();
-      if (modeCount() >= 2 && geo_.down.contains(e.pos)) {
-        stepMode(-1, Gesture::Commit);
-        return true;
-      }
-      if (modeCount() >= 2 && geo_.up.contains(e.pos)) {
-        stepMode(+1, Gesture::Commit);
-        return true;
-      }
       if (modeCount() >= 2 && onRing(e.pos)) {
         dragging_ = true;
         dragAngle_ = 0.0;
@@ -516,13 +475,12 @@ InfoText GrooveCircle::info() const {
           "The track's groove as a rhythm circle: one turn is one cycle, the downbeat at 12 o'clock; each dot is where a step "
           "PLAYS (the faint ticks outside the rim: where it is written), the ring between them coloured long (L) or short (s). "
           "The bar layer is the outer ring, the beat layer the inner one. The hand sweeps clockwise as the song plays. "
-          "\xE2\x97\x80 \xE2\x96\xB6 or a drag round the ring step through the MOS's modes, brightest to darkest."};
+          "A drag round the ring steps through the MOS's modes, brightest to darkest (as the mode slider under it does)."};
 }
 
 Cursor GrooveCircle::cursorAt(Vec2 pos) const {
   if (dragging_) return Cursor::Move;
   layout();
-  if (modeCount() >= 2 && (geo_.down.contains(pos) || geo_.up.contains(pos))) return Cursor::Pointer;
   if (modeCount() >= 2 && onRing(pos)) return Cursor::Move;
   return Cursor::Arrow;
 }

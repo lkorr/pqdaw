@@ -200,7 +200,7 @@ GrooveFigure grooveFigure(const Groove& in, Ticks bar) {
 
 std::vector<GrooveMos> grooveMosList(int32_t n) {
   std::vector<GrooveMos> v;
-  for (int32_t a = 1; a < n; ++a) v.push_back({a, n - a, 0});
+  for (int32_t a = 1; 2 * a <= n; ++a) v.push_back({a, n - a, 0});
   return v;
 }
 
@@ -213,6 +213,23 @@ GrooveMos grooveSoundingMos(const Groove& g) noexcept {
   GrooveMos m = g.mos;
   if (m.on() && g.hardness < 0.0f) std::swap(m.nL, m.nS);
   return m;
+}
+
+bool grooveMosMirrored(const Groove& g) noexcept {
+  if (!g.mos.on()) return false;
+  if (g.mos.nL == g.mos.nS) return g.hardness < 0.0f;
+  return (g.mos.nL > g.mos.nS) != (g.hardness < 0.0f);
+}
+
+GrooveMos grooveMosPairShown(const Groove& g, GrooveMos pair) noexcept {
+  GrooveMos m{std::min(pair.nL, pair.nS), std::max(pair.nL, pair.nS), 0};
+  if (m.nL != m.nS && grooveMosMirrored(g)) std::swap(m.nL, m.nS);
+  return m;
+}
+
+bool grooveIsMosFamily(const Groove& g, GrooveMos pair) noexcept {
+  if (!g.mos.on() || !pair.on()) return false;
+  return std::min(g.mos.nL, g.mos.nS) == std::min(pair.nL, pair.nS) && std::max(g.mos.nL, g.mos.nS) == std::max(pair.nL, pair.nS);
 }
 
 std::string grooveHardnessLabel(float hf) {
@@ -278,6 +295,18 @@ Groove grooveSetMos(const Groove& in, int32_t nL, int32_t nS) {
   g.hardness = valid && h == 0.0f ? grooveHardnessOfRatio(2, 1) : h;
   g.offsets.clear();
   return normalizeGroove(std::move(g));
+}
+
+Groove grooveSetMosPair(const Groove& in, int32_t a, int32_t b) {
+  Groove g = normalizeGroove(in);
+  if (a > b) std::swap(a, b);
+  if (grooveIsMosFamily(g, GrooveMos{a, b, 0})) return g;
+  const bool mirrored = grooveMosMirrored(g);
+  Groove r = grooveSetMos(g, a, b);
+  if (!r.mos.on()) return r;
+  const float mag = std::fabs(r.hardness);
+  r.hardness = mirrored && a != b ? -mag : mag;
+  return normalizeGroove(std::move(r));
 }
 
 Groove grooveSetHardness(const Groove& in, double h) {
