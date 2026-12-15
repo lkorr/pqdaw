@@ -1357,6 +1357,7 @@ TEST_CASE("drum seq (DS.4): pitch — all 0 plays every note at its pad key's Hz
   CHECK(bend.pitchVar[static_cast<size_t>(e::DrumRole::Snare)] == 0.0f);
   e::setDrumSeqStageParam(bend, e::drumBendMsParam(e::DrumRole::Snare), 0.0f);
   CHECK(bend.bendMs[static_cast<size_t>(e::DrumRole::Snare)] == e::kDrumBendMinMs);
+}
 
 // ---- GL.6: the groove's metric grid and additive groupings ------------------------------------------------------------
 namespace {
