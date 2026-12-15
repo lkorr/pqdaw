@@ -2813,3 +2813,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_note_stage 106/106 (test_drum_fill: stats vs corpus, properties, RtScope); -Affected -Slow 98/100 (6 drumseq goldens re-recorded, then 65/65; test_plugin_editors glStats load flake, passes alone); ship pq_bench_dsp links.
 - Perf / CPU-efficiency check: fill ≈ 0.3 µs (Fill 1) / 0.9 µs (Fill 4) on a 12 µs bar vs old 0.26 / 0.62 µs.
 - Notes/blockers: renders in bug_reports/DF3-renders/ unheard; no Fill Style param, no choked crash (Q?-DF.3-a). Corpus stops at "Jazz" (export paused). Not checked live.
+
+## 2026-12-15 · GC.1 · task/GC.1-groove-circle-ui (merged 8e23de60)
+- Did: grooveMosList one entry per family {a,b} (a ≤ b; labels read as it sounds, flipping left of centre); groove panel: MosPicker tiles (Even + families, rhythm strip; two rows 6–10, "More ▾" past 10), notched ModeSlider (click / drag gesture / Esc / wheel), Steps [−] ÷n [+] stepper, captioned Hardness / Swing / Amount, Reset Nodes; circle's ◀ ▶ removed (ring drag kept); kGrooveOpenH 432 → 540; arrangement / roll dropdowns one entry per family.
+- Verified: pq_tests_views default tier passed (after rebase); pq_tests_document default tier passed; goldens project-patch-groove-one/-two/-playing re-recorded (layout), arrangement/roll groove goldens unmoved.
+- Perf / CPU-efficiency check: UI thread only; tiles rebuilt only on division count / mirrored-side change; paint allocates nothing.
+- Notes/blockers: Q?-GC.1-a (family pick keeps the heard side; tiles past ten). Not checked live.
