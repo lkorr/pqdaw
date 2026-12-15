@@ -8,6 +8,7 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <memory>
 #include <numbers>
@@ -22,6 +23,8 @@
 #include "pq/ui/image.h"
 #include "pq/ui/test_driver.h"
 #include "pq/views/arrangement/arrangement.h"
+#include "pq/views/arrangement/automation.h"
+#include "pq/ui/overlay.h"
 #include "pq/views/fake_transport.h"
 #include "pq/views/piano_roll/clip_view.h"
 #include "pq/views/project_patch/project_patch_view.h"
@@ -598,4 +601,50 @@ TEST_CASE("GL.5 groove block: its chip row names the groove and its users; its O
   u.d.step();
   CHECK_FALSE(doc::masterGrooveOf(*u.ctx.doc())->enabled);
   CHECK_FALSE(on->on());
+}
+
+TEST_CASE("groove automation (GL.7): right-click Hardness on the circle's controls → Show Automation; a click on the lane creates it") {
+  Ui u;
+  u.addSection("Keys", doc::GrooveLayers{mos35(), doc::Groove{}});
+  const doc::TrackId keys = u.track("Keys");
+  const doc::GrooveId g = u.grooveOf("Keys");
+  u.ctx.setGrooveLayer(g, doc::GrooveLayer::Bar);
+  u.open("Keys");
+  Face* f = u.face("Keys");
+  REQUIRE(f != nullptr);
+  Widget* hardness = grooveFaceWidget(*f, "hardness");
+  REQUIRE(hardness != nullptr);
+  const size_t h0 = u.history();
+  u.d.click(u.centreOf("Keys", *hardness), mod::kNone, PointerButton::Right);
+  u.d.step();
+  Menu* m = nullptr;
+  for (size_t i = u.shell->overlay().childCount(); i-- > 0 && m == nullptr;) m = dynamic_cast<Menu*>(&u.shell->overlay().child(i));
+  REQUIRE(m != nullptr);
+  int32_t show = -1;
+  for (size_t i = 0; i < m->items().size(); ++i)
+    if (m->items()[i].label == "Show Automation") show = static_cast<int32_t>(i);
+  REQUIRE(show >= 0);
+  m->choose(show);
+  u.d.step();
+  CHECK(u.history() == h0);  // showing a lane is view state
+  CHECK(doc::trackGroove(*u.ctx.doc(), keys)->sections.front().groove.bar.hardness == doctest::Approx(1.0 / 3.0));
+  const doc::ParamRef ref = doc::ParamRef::groove(doc::ParamKind::GrooveHardness, g, doc::GrooveLayer::Bar);
+  ArrangementView& a = showArrangement(u);
+  const std::vector<doc::ParamRef> shown = a.automation().shownLanes(keys);
+  REQUIRE(std::find(shown.begin(), shown.end(), ref) != shown.end());
+  CHECK(paramName(*u.ctx.doc(), ref, &library()).find("Bar Hardness") != std::string::npos);
+  // The follow lane's dashed line sits at the groove's hardness (2:1); a click on it at bar 2 makes the lane and a point.
+  u.d.tree().layoutNow();
+  const std::optional<AutomationBand> b = a.automation().band(keys, ref, false);
+  REQUIRE(b.has_value());
+  CHECK(b->lane == nullptr);
+  u.d.click({a.xOfTick(static_cast<double>(kTicksPerWhole)), a.automation().yOfValue(*b, 1.0 / 3.0)});
+  u.d.step();
+  CHECK(u.history() == h0 + 1);
+  const doc::AutomationLane* lane = findAutomationLane(*u.ctx.doc(), ref).lane;
+  REQUIRE(lane != nullptr);
+  REQUIRE(lane->points.size() == 1);
+  CHECK(lane->points[0].value == doctest::Approx(1.0 / 3.0).epsilon(0.05));
+  // The groove compile now samples it: the key carries the lane.
+  CHECK(doc::RegionWarps::keyOf(*u.ctx.doc()).lanes.size() == 1);
 }

@@ -1530,6 +1530,8 @@ double ViewContext::recordTolerance(const doc::Project& p, const doc::ParamRef& 
     case doc::ParamKind::MosGenerator:
     case doc::ParamKind::MosPeriod:
     case doc::ParamKind::MosStretch: return 0.05;
+    case doc::ParamKind::GrooveHardness:  // GL.7
+    case doc::ParamKind::GrooveSwing: return 0.005;
     case doc::ParamKind::DeviceParam:
     case doc::ParamKind::WireAmount: {
       const doc::ParamRange g = editRange(p, r, lib);

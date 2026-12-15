@@ -154,4 +154,9 @@ void TrackGroove::grooveApply(const doc::Groove& g, std::string_view label) { (v
 
 void TrackGroove::grooveStatus(std::string text) { ctx_.setStatus(std::move(text)); }
 
+void TrackGroove::grooveShowAutomation(doc::ParamKind k) {
+  const doc::GrooveId g = grooveId();
+  if (g.valid()) ctx_.showAutomation(track_, doc::ParamRef::groove(k, g, layer()));
+}
+
 }  // namespace pq::views::groove

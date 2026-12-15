@@ -1639,7 +1639,7 @@ Res apply_(const Snapshot& s, const AddAutomationLane& c, ChangeSet& cs) {
   Result<Loc> loc = locate(*s, c.track);
   if (!loc) return std::move(loc).error();
   PQ_DOC_TRY(checkLaneParam(*s, *loc->track, c.lane->param, c.lane->paramName));
-  const bool tuningLane = !isTrackParam(c.lane->param.kind) && !isDeviceParamKind(c.lane->param.kind);
+  const bool tuningLane = isTuningParamKind(c.lane->param.kind);
   // T3.17-fix3 (M3 review M3): a tuning without a signal (Scala, MODMOS, out-of-range values) has no node for a lane
   // to drive; a new lane on it would play nothing. (A file may still hold one: it loads, and playback says it is
   // inert.)
@@ -1787,6 +1787,19 @@ Res apply_(const Snapshot& s, const RemoveGroove& c, ChangeSet& cs) {
   list.erase(list.begin() + i);
   np->grooves = std::make_shared<const GrooveList>(std::move(list));
   cs.mark(kChangeMeta);
+  // GL.7: its automation lanes go with it (wherever they live).
+  rewriteAll(*np, [&](const Track& t) -> std::optional<Track> {
+    auto doomed = [&](const LanePtr& l) { return isGrooveParamKind(l->param.kind) && l->param.owner == c.groove.value; };
+    if (std::none_of(t.lanes.begin(), t.lanes.end(), doomed)) return std::nullopt;
+    Track n = t;
+    std::erase_if(n.lanes, [&](const LanePtr& l) {
+      if (!doomed(l)) return false;
+      cs.lanes.push_back(l->id);
+      return true;
+    });
+    cs.mark(kChangeStructural);
+    return n;
+  }, cs);
   return Snapshot(std::move(np));
 }
 
@@ -1914,8 +1927,7 @@ template <class Keep>
 void dropTuningLanes(Project& np, TuningId id, Keep keep, ChangeSet& cs) {
   rewriteAll(np, [&](const Track& t) -> std::optional<Track> {
     auto doomed = [&](const LanePtr& l) {
-      return !isTrackParam(l->param.kind) && !isDeviceParamKind(l->param.kind) && l->param.owner == id.value &&
-             !keep(l->param.kind);
+      return isTuningParamKind(l->param.kind) && l->param.owner == id.value && !keep(l->param.kind);
     };
     if (std::none_of(t.lanes.begin(), t.lanes.end(), doomed)) return std::nullopt;
     Track c = t;

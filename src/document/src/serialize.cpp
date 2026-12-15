@@ -44,9 +44,12 @@ using json::Writer;
 // ---- Names -------------------------------------------------------------------------------------------------------
 
 constexpr std::array<std::string_view, 5> kTrackKindNames = {"midi", "group", "return", "master", "audio"};
-constexpr std::array<std::string_view, 12> kParamKindNames = {
-    "trackVolume", "trackPan", "trackMute", "trackSolo", "trackSend",
-    "tuningReference", "tuningEquave", "mosGenerator", "mosPeriod", "mosStretch", "deviceParam", "wireAmount"};
+// Indexed by ParamKind (metaParam, trackArm, trackMonitor are never automated: a lane naming one fails the checks).
+constexpr std::array<std::string_view, 18> kParamKindNames = {
+    "trackVolume", "trackPan",     "trackMute",       "trackSolo",      "trackSend",     "tuningReference",
+    "tuningEquave", "mosGenerator", "mosPeriod",       "mosStretch",     "deviceParam",   "wireAmount",
+    "metaParam",    "trackArm",     "trackMonitor",    "grooveHardness", "grooveSwing",   "grooveMode"};  // GL.7
+static_assert(kParamKindNames.size() == static_cast<size_t>(ParamKind::GrooveMode) + 1);
 constexpr std::array<std::string_view, 5> kWireReducerNames = {"sum", "last", "highest", "lowest", "loudest"};
 constexpr std::array<std::string_view, 2> kWireLawNames = {"raw", "depth"};  // MD.1 (WireLaw)
 // GU.1 (schema 20): a device's "curves" {param: {curve}} (model.h ControlCurve, pq/dsp/curve.h).
@@ -3677,7 +3680,7 @@ private:
     }
     m.require({0, 1});
     if (r.kind == ParamKind::TrackSend) m.require({2});
-    else if (m.has(2))
+    else if (m.has(2) && !isGrooveParamKind(r.kind))  // GL.7: a groove control's target is its layer
       json::fail(PathSeg(&at, "target"), "only sends have a target", ErrorCode::InvalidArgument, targetPos);
     if (r.kind == ParamKind::DeviceParam) {
       m.require({3});

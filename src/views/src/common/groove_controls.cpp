@@ -8,6 +8,7 @@
 
 #include "groove_editor.h"
 #include "paint.h"
+#include "pq/ui/overlay.h"
 #include "pq/ui/theme.h"
 
 namespace pq::views::groove {
@@ -325,6 +326,20 @@ Controls::Controls(ControlsHost& host, bool wide) : host_(host), wide_(wide) {
         host_.grooveStatus(buf);
         showSwing(v);
       });
+}
+
+bool Controls::onPointer(const PointerEvent& e) {
+  if (e.type != PointerType::Down || e.button != PointerButton::Right || !host_.grooveCanAutomate()) return false;
+  doc::ParamKind k;
+  if (hardness_->rect().contains(e.pos)) k = doc::ParamKind::GrooveHardness;
+  else if (swing_->rect().contains(e.pos) || swingLabel_->rect().contains(e.pos)) k = doc::ParamKind::GrooveSwing;
+  else if (rotation_->rect().contains(e.pos)) k = doc::ParamKind::GrooveMode;
+  else return false;
+  ControlsHost* host = &host_;
+  std::vector<MenuItem> items;
+  items.push_back(MenuItem::item("Show Automation", [host, k] { host->grooveShowAutomation(k); }));
+  (void)openContextMenu(*this, e.pos, std::move(items));
+  return true;
 }
 
 void Controls::showSwing(double percent) {

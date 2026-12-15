@@ -547,6 +547,11 @@ public:
     refreshRegionWarps();
     return regionWarps_.noteWarp(t);
   }
+  // GL.7: the compile count of the groove warps (a groove automation edit moves the warped clips: they repaint).
+  uint64_t regionGeneration() {
+    if (shown != nullptr) refreshRegionWarps();
+    return regionGen_;
+  }
 
 private:
   const tuning::Tuning* tuningFor(const doc::TuningDef* def);

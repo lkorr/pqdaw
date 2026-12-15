@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "pq/document/groove.h"
+#include "pq/document/model.h"
 #include "pq/ui/controls.h"
 #include "pq/ui/widget.h"
 
@@ -49,6 +50,10 @@ public:
   virtual void grooveApply(const doc::Groove& g, std::string_view label) = 0;
   virtual void grooveStatus(std::string text) = 0;
   virtual void grooveControlsDone() {}               // after a click-type edit (the roll: focus back to the notes)
+  // GL.7: right-click Hardness / Swing / Mode → "Show Automation": the edited layer's lane of `k` (ParamRef::groove)
+  // under the host's track, as any knob's (ViewContext::showAutomation). False: this host offers none.
+  virtual bool grooveCanAutomate() const { return false; }
+  virtual void grooveShowAutomation(doc::ParamKind /*k*/) {}
 };
 
 inline constexpr float kHardnessSnapPx = 4.0f;  // logical px (less on a narrow slider: HardnessSlider::pick)
@@ -84,6 +89,8 @@ public:
   // (the "swing-label" reads the number while there is swing).
   Controls(ControlsHost& host, bool wide);
   void refresh();
+  // GL.7: a right-click over Hardness, Swing or Mode (bubbled up from the control) opens "Show Automation".
+  bool onPointer(const ui::PointerEvent& e) override;
 
 private:
   void showSwing(double percent);

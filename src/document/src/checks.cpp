@@ -550,6 +550,11 @@ Status checkLaneParam(const Project& p, const Track& host, const ParamRef& r, st
     }
     return ok();
   }
+  if (isGrooveParamKind(r.kind)) {  // GL.7: any track holds it (as a tuning lane)
+    if (findGroove(p, GrooveId{r.owner}) == nullptr) return notFound("automated groove not found");
+    if (r.target > static_cast<uint32_t>(GrooveLayer::Beat)) return invalid("a groove parameter's target is its layer (0 bar, 1 beat)");
+    return ok();
+  }
   const TuningSlot* slot = findTuning(p, TuningId{r.owner});
   if (!slot) return notFound("automated tuning not found");
   if (r.target != 0) return invalid("tuning parameters have no target");

@@ -61,6 +61,29 @@ const char* tuningParamLabel(doc::ParamKind k) noexcept {
   }
 }
 
+// ---- GL.7: groove controls ----
+
+const doc::GrooveSlot* grooveOf(const doc::Project& p, const doc::ParamRef& r) noexcept {
+  return doc::isGrooveParamKind(r.kind) ? doc::findGroove(p, doc::GrooveId{r.owner}) : nullptr;
+}
+
+// The layer a groove param names in the groove's first section (its static value; nullptr: no section).
+const doc::Groove* grooveLayerOf(const doc::Project& p, const doc::ParamRef& r) noexcept {
+  const doc::GrooveSlot* g = grooveOf(p, r);
+  if (g == nullptr || g->sections.empty() || r.target > 1) return nullptr;
+  return &doc::grooveLayer(g->sections.front().groove, static_cast<doc::GrooveLayer>(r.target));
+}
+
+std::string grooveParamLabel(const doc::ParamRef& r) {
+  std::string s = r.target == static_cast<uint32_t>(doc::GrooveLayer::Beat) ? "Beat " : "Bar ";
+  switch (r.kind) {
+    case doc::ParamKind::GrooveHardness: return s + "Hardness";
+    case doc::ParamKind::GrooveSwing: return s + "Swing";
+    case doc::ParamKind::GrooveMode: return s + "Mode";
+    default: return s;
+  }
+}
+
 // ---- T4.18: device params ----
 
 // A device's name as its panel title shows it: its own name, else its block's (the library's description).
@@ -196,6 +219,14 @@ ParamDisplay paramDisplay(const doc::Project& p, const doc::ParamRef& r, const d
     }
     case doc::ParamKind::MosPeriod: return {S::Linear, 600.0, 2400.0};
     case doc::ParamKind::MosStretch: return {S::Linear, -100.0, 100.0};
+    // GL.7: the controls' travel (swing: the ± 100 % the fader offers; mode: the MOS's modes).
+    case doc::ParamKind::GrooveHardness: return {S::Linear, -1.0, 1.0};
+    case doc::ParamKind::GrooveSwing: return {S::Linear, -0.5, 0.5};
+    case doc::ParamKind::GrooveMode: {
+      const doc::Groove* g = grooveLayerOf(p, r);
+      return {S::Linear, 0.0, static_cast<double>(std::max(1, g != nullptr ? doc::grooveModeCount(g->mos) - 1 : 1))};
+    }
+    default: break;
   }
   return {};
 }
@@ -240,6 +271,10 @@ std::string paramName(const doc::Project& p, const doc::ParamRef& r, const doc::
     case doc::ParamKind::TrackSend: return "Send " + returnLetter(returnIndex(p, r.target));
     default: break;
   }
+  if (doc::isGrooveParamKind(r.kind)) {  // GL.7
+    const doc::GrooveSlot* g = grooveOf(p, r);
+    return (g ? g->name : std::string("Groove")) + ": " + grooveParamLabel(r);
+  }
   const doc::TuningSlot* s = doc::findTuning(p, doc::TuningId{r.owner});
   return (s ? s->name : std::string("Tuning")) + ": " + tuningParamLabel(r.kind);
 }
@@ -254,6 +289,7 @@ std::string paramShortName(const doc::Project& p, const doc::ParamRef& r, const 
     case doc::ParamKind::TrackSend: return "Send " + returnLetter(returnIndex(p, r.target));
     default: break;
   }
+  if (doc::isGrooveParamKind(r.kind)) return "Groove " + grooveParamLabel(r);  // GL.7
   const doc::TuningSlot* s = doc::findTuning(p, doc::TuningId{r.owner});
   return (s ? s->name : std::string("Tuning")) + " " + tuningParamLabel(r.kind);
 }
@@ -269,6 +305,9 @@ std::string formatParamValue(const doc::ParamRef& r, double v) {
     case doc::ParamKind::TuningReference: std::snprintf(buf, sizeof buf, "%.1f Hz", v); return buf;
     case doc::ParamKind::DeviceParam: std::snprintf(buf, sizeof buf, "%.2f", v); return buf;  // T4.18: no library
     case doc::ParamKind::WireAmount: std::snprintf(buf, sizeof buf, "%.0f %%", v * 100.0); return buf;
+    case doc::ParamKind::GrooveHardness: return "L:s " + doc::grooveHardnessLabel(static_cast<float>(v));  // GL.7
+    case doc::ParamKind::GrooveSwing: std::snprintf(buf, sizeof buf, "%+.0f %%", doc::grooveSwingPercent(v)); return buf;
+    case doc::ParamKind::GrooveMode: return "M" + std::to_string(std::lround(v) + 1);
     default: std::snprintf(buf, sizeof buf, "%.1f \xC2\xA2", v); return buf;  // cents: U+00A2
   }
 }
@@ -289,6 +328,15 @@ double currentParamValue(const doc::Project& p, const doc::ParamRef& r, const do
     case doc::ParamKind::WireAmount: {
       const doc::Wire* w = doc::findWire(p, doc::WireId{r.owner});
       return w != nullptr ? w->amount : 0.0;
+    }
+    case doc::ParamKind::GrooveHardness:  // GL.7: the first section's layer
+    case doc::ParamKind::GrooveSwing:
+    case doc::ParamKind::GrooveMode: {
+      const doc::Groove* g = grooveLayerOf(p, r);
+      if (g == nullptr) return 0.0;
+      return r.kind == doc::ParamKind::GrooveHardness ? g->hardness
+             : r.kind == doc::ParamKind::GrooveSwing  ? g->swing
+                                                      : static_cast<double>(g->mos.rotation);
     }
     default: break;
   }
@@ -332,6 +380,7 @@ bool paramValid(const doc::Project& p, const doc::ParamRef& r) noexcept {
     }
     return r.target == 0;
   }
+  if (doc::isGrooveParamKind(r.kind)) return grooveOf(p, r) != nullptr && r.target <= 1;  // GL.7
   const doc::TuningSlot* s = doc::findTuning(p, doc::TuningId{r.owner});
   return s && r.target == 0 && tuningParamFits(s->def, r.kind);
 }
@@ -376,6 +425,17 @@ std::vector<ParamChoice> paramChoices(const doc::Project& p, const doc::Track& t
                                doc::ParamKind::MosPeriod, doc::ParamKind::MosStretch})
         // T3.17-fix3: only a tuning with a signal (EDO, MOS) has a node a lane can drive (the model refuses others).
         if (doc::hasTuningSignal(s->def) && tuningParamFits(s->def, k)) add(doc::ParamRef::tuning(k, s->id), s->name, tuningParamLabel(k));
+  // GL.7: the groove the track plays, per layer that is on (hardness and mode with a MOS), in its first section.
+  if (const doc::GrooveSlot* g = doc::trackGroove(p, t.id); g != nullptr && !g->sections.empty())
+    for (const doc::GrooveLayer layer : {doc::GrooveLayer::Bar, doc::GrooveLayer::Beat}) {
+      const doc::Groove& gl = doc::grooveLayer(g->sections.front().groove, layer);
+      if (gl.period < 2) continue;
+      for (const doc::ParamKind k : {doc::ParamKind::GrooveHardness, doc::ParamKind::GrooveSwing, doc::ParamKind::GrooveMode}) {
+        if (k != doc::ParamKind::GrooveSwing && !gl.mos.on()) continue;
+        const doc::ParamRef r = doc::ParamRef::groove(k, g->id, layer);
+        add(r, "Groove " + g->name, grooveParamLabel(r));
+      }
+    }
   // T4.18: the track's devices.
   auto addDevice = [&](const doc::Device& d, const std::string& name, const std::string& group, std::string label) {
     add(doc::ParamRef::device(d.id, name), group, std::move(label));

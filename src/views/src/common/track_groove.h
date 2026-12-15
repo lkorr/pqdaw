@@ -69,6 +69,8 @@ public:
   void grooveEnd(bool commit) override;
   void grooveApply(const doc::Groove& g, std::string_view label) override;
   void grooveStatus(std::string text) override;
+  bool grooveCanAutomate() const override { return grooveId().valid(); }
+  void grooveShowAutomation(doc::ParamKind k) override;  // GL.7: under this track
 
 private:
   // The edited layer of the shown section set to `g` (doc::ops::setGrooveLayer): one plain step, or (`gesture`) the
