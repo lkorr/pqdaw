@@ -17,6 +17,8 @@
 
 namespace pq::doc {
 
+class RegionWarps;  // pq/document/region_groove.h
+
 // One held note's identity (pq/core/note_stage_status.h NoteStageStatus::HeldNote; NaN degree / equave: none).
 struct NotePatternHeld {
   float hz = 0.0f, velocity = 0.8f, ratio = 1.0f, harmonic = 0.0f, degree = 0.0f, equave = 0.0f, tuning = 0.0f,
@@ -84,9 +86,15 @@ struct DrumPattern {
   // (their sizes, in order) and the grouping inside each beat (empty: none) — the view marks their starts.
   int32_t sub = 1;
   std::vector<int32_t> groups, subGroups;
+  // DF.2: the beats' played places 0 … 1 (beats + 1 values, the last 1): through the track's composed groove warp
+  // (both layers, GL.7's automated values at this cycle) like the steps — the steps' own places when the steps are
+  // the beats × sub-beats grid, b / beats exactly for the straight 16ths.
+  std::vector<float> beatAt;
 };
+// DF.2: `warps` — the compiled grooves to play through (a cache the caller keeps per groove version: views/common/
+// region_warp.h TrackRegionWarp); null: compiled here from the track's groove alone (RegionWarps::keyOfTrack).
 DrumPattern drumPattern(const Project& p, DeviceId device, Ticks at, int32_t barInPhrase, float gateVelocity = 0.787f,
-                        double bpm = 120.0);
+                        double bpm = 120.0, const RegionWarps* warps = nullptr);
 // GL.6: the Grouping menu's items of Drum Sequencer `device` (engine::kDrumGroupingValues of them at most): "Auto ·
 // 2+2+3" (the conventional grouping of the beat count), "Vary", then the count's list (pq/core/meter_grouping.h) —
 // the beat count of the cycle at the start of the track's first groove section (else at tick 0). Empty: not a Drum

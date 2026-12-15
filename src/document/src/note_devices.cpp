@@ -471,19 +471,22 @@ Panel arpeggiatorPanel(DeviceId dev) {
 // the whole panel shows at the Device view's default height (kDetailHeight 240 leaves a frame 210: 32 of title and
 // padding + the panel). Every control carries its param's help line (the engine table's, style field "help").
 // DS.3 (docs/plans/BR14.md "DS.3"; ticket 2026-12-14_08-58-34): the pages became the SELECTED drum's values (`drummix`:
-// a vertical slider per value, Bars and Follow as cells; the drum picked by its name in the grid) right of the grid,
-// behind a side chevron (a fold of look "side", closed by default: view state, like every fold): the panel is fit, so
-// closed it is the values' width narrower, and the grid's one-line readout says them.
+// a vertical slider per value, Bars and Follow as cells; the drum picked by its name in the grid) behind a chevron
+// (a fold, closed by default: view state, like every fold); the panel is fit, and while closed the grid's one-line
+// readout says them.
+// DF.2 (docs/plans/DF.md "DF.2"): the values open BELOW the grid (a fold of look "chevron" in the strip right of the
+// grid, its section the band under the top row): closed, the panel is exactly the top row (the size it had closed);
+// open, it grows downward by the values' row and the Device view follows its tallest panel.
 Panel drumSequencerPanel(DeviceId dev) {
   using D = engine::DrumSeqParamId;
   Panel p;
   constexpr float kKnobW = 42.0f, kKnobPitchX = 46.0f, kKnobPitchY = 43.0f, kMenuX = 102.0f, kMenuW = 92.0f;
-  // DS.3: the grid, the chevron's strip, the values (kMixW: DS.3's six columns and DS.4's five pitch columns, 40 each)
-  constexpr float kControlsW = kMenuX + kMenuW + 4.0f, kGridW = 456.0f, kFoldW = 12.0f, kMixW = 448.0f;
-  constexpr float kGridX = kControlsW + 8.0f, kFoldX = kGridX + kGridW + 2.0f, kMixX = kFoldX + kFoldW + 2.0f;
-  p.width = kMixX + kMixW + 4.0f;
-  p.height = 176.0f;
-  p.fit = true;  // (the closed values come off the width)
+  // DS.3: the grid, the chevron's strip; DF.2: the values (DS.3's six columns and DS.4's five) under both, kMixH tall
+  constexpr float kControlsW = kMenuX + kMenuW + 4.0f, kGridW = 456.0f, kFoldW = 12.0f, kTopH = 176.0f, kMixH = 156.0f;
+  constexpr float kGridX = kControlsW + 8.0f, kFoldX = kGridX + kGridW + 2.0f, kMixY = kTopH + 2.0f;
+  p.width = kFoldX + kFoldW + 4.0f;
+  p.height = kMixY + kMixH + 4.0f;
+  p.fit = true;  // (the closed values come off the height)
   uint32_t next = 1;
   auto add = [&](const char* kind, float x, float y, float w, float h, std::vector<Binding> b = {}) -> PanelElement& {
     PanelElement e;
@@ -507,8 +510,8 @@ Panel drumSequencerPanel(DeviceId dev) {
     e.setField(styleNumber("opacity", 0.35));
     e.setField(styleNumber("radius", 5.0));
   };
-  backdrop(4, 4, kMenuX - 6.0f, p.height - 8.0f);
-  backdrop(kMenuX, 4, kMenuW, p.height - 8.0f);
+  backdrop(4, 4, kMenuX - 6.0f, kTopH - 8.0f);
+  backdrop(kMenuX, 4, kMenuW, kTopH - 8.0f);
   // The knobs in two columns, the Seed in the last cell.
   constexpr D kKnobs[] = {D::Density, D::Ghosts, D::Open, D::Subdivide, D::Fill, D::Flam, D::Humanise};
   for (size_t i = 0; i < std::size(kKnobs); ++i)
@@ -528,20 +531,20 @@ Panel drumSequencerPanel(DeviceId dev) {
   }
   // The pattern view, the chevron, the selected drum's values.
   {
-    PanelElement& e = add("drumpattern", kGridX, 4, kGridW, p.height - 8.0f, {dataBinding(dev)});
+    PanelElement& e = add("drumpattern", kGridX, 4, kGridW, kTopH - 8.0f, {dataBinding(dev)});
     e.setField(styleText("help", "The bar the sequencer plays: a row per drum of the kit after it, a dot per note (bigger is "
                                  "louder) at the moment it sounds in the track's groove; the fill is tinted, the step "
                                  "playing is lit. Click the bar number to look at another bar of the phrase. Click a drum's "
-                                 "name to pick it: its values on the line below, and as sliders behind the chevron."));
+                                 "name to pick it: its values on the line below, and as sliders under the grid (the chevron)."));
   }
-  // (the strip reaches the panel's bottom: the fold's own band is empty, so only what it owns by name folds)
-  PanelElement& fold = add("fold", kFoldX, 4, kFoldW, p.height - 4.0f);
-  fold.setField(styleText("look", "side"));
+  // (the strip reaches the top row's bottom: the fold's band is the values' row, which it also owns by name)
+  PanelElement& fold = add("fold", kFoldX, 4, kFoldW, kTopH - 4.0f);
+  fold.setField(styleText("look", "chevron"));
   fold.setField(styleNumber("open", 0.0));
   fold.setField(styleText("title", "Drum values"));
   const uint32_t foldId = fold.id;
   {
-    PanelElement& e = add("drummix", kMixX, 4, kMixW, p.height - 8.0f, {dataBinding(dev)});
+    PanelElement& e = add("drummix", kGridX, kMixY, kFoldX + kFoldW - kGridX, kMixH, {dataBinding(dev)});
     e.setField(styleNumber(std::string(kFoldSectionField), static_cast<double>(foldId)));
     e.setField(styleText("help", "The selected drum's values: Density, Level, Nudge, Chance (drag a slider), the bars of the "
                                  "phrase it plays in and the groove layers it follows (click a cell); DS.4: its Pitch, Variation, Fill ramp, "

@@ -17,8 +17,13 @@
 //                Level, Nudge, Chance (vertical sliders), Bars (a vertical stack of the phrase's bar cells), Follow (a
 //                three-cell switch). The drum is picked by a click on its name in the drumpattern's grid (Kick until
 //                then): VIEW state the two share through the target (PanelTarget::viewValue, element 0), not saved.
-//                The panel puts it in a side fold (closed by default): closed, the device is narrower and the grid's
-//                one-line readout says the values.
+//                The panel puts it in a fold under the grid (closed by default; DF.2): closed, the device is only
+//                the top row and the grid's one-line readout says the values.
+//
+// DF.2: the grid's steps and beat lines sit where the bar plays them — through the track's composed groove (both
+// layers, GL.6's nested grid, GL.7's automated values at the shown cycle), the compile the engine plays (doc::
+// RegionWarps via views/common/region_warp.h TrackRegionWarp), kept per groove version: a groove edit (on another
+// track's lane too) recomputes the bar; a playing frame compiles nothing.
 //
 // Cost: the status is read only while painted: per host frame tick a few relaxed loads. DQ.1b: what the view reads
 // from the document (the device, the key of its values, the page params' specs) is resolved once per target revision
@@ -34,6 +39,7 @@
 #include <string>
 #include <vector>
 
+#include "../common/region_warp.h"
 #include "elements_internal.h"
 #include "pq/core/note_stage_status.h"
 #include "pq/document/drum_kit.h"
@@ -237,8 +243,9 @@ public:
       j += static_cast<size_t>(std::max(pat_.subGroups[g], 1));
       if (j < sub) subStart[j] = 1;
     }
+    // DF.2: every beat at its played place (doc::drumPattern's beatAt: through the track's composed groove).
     for (size_t b = 0; b <= beats; ++b) {
-      const float x = b == beats ? r.x1 : grid ? X(pat_.steps[b * sub]) : X(static_cast<float>(b) / static_cast<float>(beats));
+      const float x = b == beats ? r.x1 : X(b < pat_.beatAt.size() ? pat_.beatAt[b] : static_cast<float>(b) / static_cast<float>(beats));
       const bool strong = groupStart[b] != 0;
       p.line({x, r.y0}, {x, r.y1}, strong ? 0.8f : 0.5f, strong ? th.device.displayGridMajor : ui::mulAlpha(th.device.displayGridMajor, 0.55f));
     }
@@ -286,7 +293,7 @@ public:
   void describe(const PanelTarget&, std::string& title, std::string& body) const override {
     if (hoverRow_ >= 0 && static_cast<size_t>(hoverRow_) < pat_.rows.size()) {
       title = pat_.rows[static_cast<size_t>(hoverRow_)].name;
-      body = "Click to pick this drum: its values on the line under the grid, and as sliders behind the chevron on the right.";
+      body = "Click to pick this drum: its values on the line under the grid, and as sliders below it (the chevron on the right opens them).";
       return;
     }
     title = "Pattern";
@@ -379,7 +386,10 @@ private:
     doc_.device = loc.device;
     uint64_t h = hmix(0xD7u, reinterpret_cast<uintptr_t>(loc.track));  // (a track edit: the kit's pads, roles, samples)
     h = hmix(h, reinterpret_cast<uintptr_t>(loc.device));
-    h = hmix(h, reinterpret_cast<uintptr_t>(pr->timeline.get()));  // the groove sections, the signatures
+    h = hmix(h, reinterpret_cast<uintptr_t>(pr->timeline.get()));  // the signatures
+    // DF.2: the track's groove (its sections, layers, GL.7 lanes on any track): recompiled only when its key moved
+    if (warp_.update(*pr, loc.track->id)) ++warpVersion_;
+    h = hmix(h, warpVersion_);
     if (const doc::NoteDeviceType* type = doc::noteDeviceTypeOf(*loc.device))
       for (const doc::NoteParamSpec& s : type->params) h = hmix(h, bitsOf(doc::noteDeviceValue(*loc.device, s)));
     doc_.key = h;
@@ -436,8 +446,9 @@ private:
     ++computes_;
     const doc::Binding* b = binding();
     const doc::Project* pr = t.project();
-    pat_ = b != nullptr && pr != nullptr ? doc::drumPattern(*pr, b->device, tick_, barNow(), 100.0f / 127.0f, t.tempoBpm())
-                                         : doc::DrumPattern{};
+    pat_ = b != nullptr && pr != nullptr
+               ? doc::drumPattern(*pr, b->device, tick_, barNow(), 100.0f / 127.0f, t.tempoBpm(), &warp_.compiled())
+               : doc::DrumPattern{};
     if (pat_.valid) shownBar_ = std::clamp(shownBar_, 0, pat_.phrase - 1);
   }
   // A new status (its serial moved): the step played last and the bar of the phrase (−1: idle).
@@ -458,6 +469,8 @@ private:
   doc::DrumPattern pat_;
   uint64_t key_ = 0, computes_ = 0;
   mutable DocView doc_;            // DQ.1b
+  mutable TrackRegionWarp warp_;   // DF.2: the track's groove compiled, per groove version
+  mutable uint64_t warpVersion_ = 0;
   mutable uint64_t resolves_ = 0;  // DQ.1b (tests): document resolutions
   ValueSpecs specs_;
   Ticks tick_ = 0;
