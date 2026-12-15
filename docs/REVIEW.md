@@ -4107,6 +4107,29 @@ Per display (how it was drawn → what was wrong → what changed):
   is not saved (back to Kick on reopen); the Toms share one set of values, so all Tom rows light together; the old
   page tabs are gone.
 - **To try**: open the chevron, click Snare, drag Density up; close it again.
+
+## GL.6 · Nested layers: the groove is the metric grid, and the drums play it (2026-12-14)
+- **Model**: the bar layer's ÷N is now the number of BEATS in the bar (÷7 over a 4/4 bar = a song in 7; the bar keeps
+  its length), and the beat layer's ÷n cuts each of those beats into n (bar ÷4 · beat ÷7 = septuplets, mishra). A
+  straight groove still sets the grid. ÷4 × 4 in 4/4 plays exactly as before.
+- **Grid**: inside a groove section the roll's grid is the N beats (beat lines) with n sub-lines in each, drawn where
+  they play; the arrangement now snaps to that grid for the track you press / drag on (else the first selected track).
+  The grid chip reads e.g. "7 × 3 · 2+2+3".
+- **Drum Sequencer**: it plays N beats × n steps. Odd counts are played as conventional groupings, not flat tuplets:
+  kick and snare alternate on the group starts (7 = 2+2+3: kick 1, snare 3, kick 5), hats accent the groups inside the
+  beat (5 = 3+2, 7 = 3+2+2). New **Grouping** menu (was Groups): Auto, Vary (another grouping every other phrase), or
+  one of the listed groupings for that count. The pattern view's beat lines sit where they play, group starts strong.
+- **Circle / strip header**: the title / span reads the meter ("7 × 3 · 2+2+3  over 1 bar"); with both layers the inner
+  ring shows the n sub-beats inside each beat, and the outer ring marks the grouping starts with long ticks.
+- **Defaults changed**: an off bar layer now comes on as the signature's beats (4 in 4/4), not the grid's cells.
+- **Renders to listen to** (your 09-05 ticket's Drum Machine kit, Backbeat, defaults, 8 bars at 86 BPM):
+  `bug_reports/2026-12-14_09-05-40/renders/drums_N<beats>_n<sub>.wav` for 5, 7, 9 × 3, 4, 5, plus
+  `drums_N4_n4_reference.wav` and `drums_N7_n4_vary.wav` (Grouping Vary: bars 5–8 switch to 3+2+2). The projects are
+  beside them (`renders/projects/…`, open with `pqdaw --project <folder>`). Whether it "sounds sick" is yours to judge.
+- **Goldens re-recorded**: drumseq-panel-* (6: "Grouping" label, beat lines; the 3L 5s scene now has 8 beats),
+  project-patch-groove-one / -two / -playing (title, nested ring, group ticks), pianoroll-groove (÷8 lines are beats
+  now), arrangement-groove (span text), arrangement-groove-mode (the scene's Bass bar layer is now 1L 3s over 4 beats so
+  its 16ths stay 16ths).
 - **Not checked**: live.
 
 ## DS.4 · Drum Sequencer pitch: transpose, variation, fill ramps, bends (2026-12-14)

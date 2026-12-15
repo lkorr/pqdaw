@@ -408,12 +408,12 @@ TEST_CASE("grid: sections override the grid with their own equal divisions (GM.2
   // Outside: the plain grid.
   CHECK(ticksOf(collect(g, 0, W)) == ticksOf(collect(plain, 0, W)));
   CHECK(g.snap(W / 16 + 5) == W / 16);
-  // Strengths: bar lines stay bars, beats beats, the rest subdivisions.
+  // Strengths: bar lines stay bars; GL.6: every division is one of the section's beats (its sub-beats: below).
   const auto first = collect(g, W, 2 * W);
   CHECK(first[0].strength == GridStrength::Bar);
   CHECK(first[0].bar == 1);
   CHECK(first[2].strength == GridStrength::Beat);
-  CHECK(first[1].strength == GridStrength::Subdivision);
+  CHECK(first[1].strength == GridStrength::Beat);
   CHECK(first[3].tickInBar == 3 * W / 8);
   // A section's edges are lines even off the plain grid; 5 in 3 quarters.
   const Ticks b = 6 * W + 1000;
@@ -540,6 +540,62 @@ TEST_CASE("grid: snapDelta (Ableton relative snap)") {
   const Grid g78(fixedSpec(2), s78, 1.0);
   const Ticks bar = 7 * W / 8;
   CHECK(bar + 500 + g78.snapDelta(bar + 500, -(Q / 2 + 600)) == 3 * Q + 500);  // last (short) cell of bar 0
+}
+
+TEST_CASE("grid: GL.6 sections nest — N beats (major lines), each cut in n sub-beats (minor lines)") {
+  const TimeSigMap sigs = makeSigs({{0, {4, 4}}, {3, {7, 8}}, {5, {5, 4}}});
+  // 7 × 3 over bars 1–2; 5 × 2 in 3 quarters off the 1/16 grid; 3 × 4 per half bar; 7 × 3 in 1000 ticks (rounding).
+  const std::vector<GridSection> secs = {
+      {W, 3 * W, W, 7, 3},
+      {6 * W + 1000, 6 * W + 1000 + 6 * Q, 3 * Q, 5, 2},
+      {10 * W, 11 * W, W / 2, 3, 4},
+      {11 * W, 11 * W + 2000, 1000, 7, 3},
+  };
+  const Grid g = Grid(fixedSpec(4), sigs, 1.0).withSections(secs);
+  // The bar of 7 × 3: 21 lines, line (k, j) at c_k + round(j · (c_{k+1} − c_k) / 3), c_k = round(k · W / 7).
+  const auto bar7 = collect(g, W, 2 * W);
+  REQUIRE(bar7.size() == 21);
+  for (int64_t k = 0; k < 7; ++k)
+    for (int64_t j = 0; j < 3; ++j) {
+      const Ticks c0 = tupletPosition(W, W, 7, k), c1 = tupletPosition(W, W, 7, k + 1);
+      const GridLine& l = bar7[static_cast<size_t>(3 * k + j)];
+      CHECK(l.tick == tupletPosition(c0, c1 - c0, 3, j));
+      CHECK(l.strength == (k == 0 && j == 0 ? GridStrength::Bar : j == 0 ? GridStrength::Beat : GridStrength::Subdivision));
+    }
+  // The plan's case: major lines at the bar / 7 ticks, and snapping reaches them.
+  CHECK(g.nearestLine(W + W / 7 + 7) == W + W / 7);
+  CHECK(g.lineAfter(W + W / 7) == W + W / 7 + W / 21);
+  // Equal to the plain GM.2 section when sub = 1 (one sub-beat per beat).
+  const std::vector<GridSection> flat = {{W, 3 * W, W, 7, 1}};
+  const Grid gf = Grid(fixedSpec(4), sigs, 1.0).withSections(flat);
+  const auto f7 = ticksOf(collect(gf, W, 2 * W));
+  REQUIRE(f7.size() == 7);
+  for (int64_t k = 0; k < 7; ++k) CHECK(f7[static_cast<size_t>(k)] == tupletPosition(W, W, 7, k));
+  // Every query agrees with the iteration (random), as GM.2's.
+  std::mt19937_64 rng(11);
+  const Ticks lo = -2 * W, hi = 14 * W;
+  for (const GridSpec& spec : {fixedSpec(4), fixedSpec(2, 3), adaptiveSpec(0)}) {
+    const Grid gs = Grid(spec, sigs, 138.6 / static_cast<double>(Q)).withSections(secs);
+    const auto lines = ticksOf(collect(gs, lo, hi));
+    for (std::size_t k = 1; k < lines.size(); ++k) REQUIRE(lines[k] > lines[k - 1]);
+    for (int i = 0; i < 4000; ++i) {
+      const Ticks t = lines.front() + static_cast<Ticks>(rng() % static_cast<uint64_t>(lines.back() - lines.front()));
+      const auto it = std::upper_bound(lines.begin(), lines.end(), t);
+      const Ticks before = *(it - 1);
+      const Ticks after = before == t ? t : *it;
+      INFO("t=" << t);
+      CHECK(gs.lineAtOrBefore(t) == before);
+      CHECK(gs.lineAtOrAfter(t) == after);
+      CHECK(gs.lineAfter(t) == *it);
+      auto c = gs.lines(t, t + 1);
+      GridLine l;
+      CHECK(c.next(l) == (after == t));
+    }
+    for (const Ticks mid : {W + 1, W + W / 7 + 1, 6 * W + 1001, 10 * W + 5, 11 * W + 1999}) {
+      const auto tail = ticksOf(collect(gs, mid, hi));
+      CHECK(tail == std::vector<Ticks>(std::lower_bound(lines.begin(), lines.end(), mid), lines.end()));
+    }
+  }
 }
 
 TEST_CASE("grid: quantize at 0/50/100% and to tuplet grids") {

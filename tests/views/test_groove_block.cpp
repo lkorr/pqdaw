@@ -280,7 +280,7 @@ TEST_CASE("groove block: the circle's mode buttons and a ring drag step the MOS 
   // A section with only a bar layer opens on it.
   CHECK(c.ring(doc::GrooveLayer::Bar).on);
   CHECK(c.word() == "LsLssLss");
-  CHECK(c.titleText() == "3L 5s  2:1  over 1 bar");
+  CHECK(c.titleText() == "8  3L 5s  2:1  over 1 bar");  // GL.6: the meter first
   CHECK(c.modeCount() == 8);
   const size_t h0 = u.history();
   u.d.click(u.onBlock("Keys", {static_cast<float>(c.modeUp().x) + 4.0f, static_cast<float>(c.modeUp().y) + 4.0f}));
@@ -387,7 +387,7 @@ TEST_CASE("GL.4: one edited layer per track: the strip's Bar | Beat switch switc
   auto* stripBeat = dynamic_cast<Toggle*>(u.d.find(hdr + "layer-beat"));
   REQUIRE(stripBeat != nullptr);
   CHECK(stripBeat->on());
-  CHECK(gs.spanLabel() == "4 steps over 1 beat");
+  CHECK(gs.spanLabel() == "8 \xC3\x97 4 over 1 bar");  // GL.6: the section's meter with the beat layer's default
 }
 
 TEST_CASE("GL.4: a circle edit on the bar layer moves the arrangement row's main curve (what plays) and the roll; the grid chip follows") {
@@ -411,7 +411,7 @@ TEST_CASE("GL.4: a circle edit on the bar layer moves the arrangement row's main
   REQUIRE(rs.noteArea != nullptr);
   u.d.tree().setFocus(rs.noteArea);
   u.d.step();
-  CHECK(u.ctx.gridLabel() == "8 \xC2\xB7 3L 5s");
+  CHECK(u.ctx.gridLabel() == "8 \xC3\x97 4 \xC2\xB7 3L 5s");
   ArrangementView& arr = showArrangement(u);
   arrangement::GrooveOverlay& ov = arr.grooveOverlay();
   auto composed = [&] {
@@ -460,7 +460,7 @@ TEST_CASE("GL.4: a circle edit on the bar layer moves the arrangement row's main
   showPatch(u);
   u.d.tree().setFocus(rs.noteArea);  // the roll reports the chip once more, then the circuit takes the focus
   u.d.step();
-  CHECK(u.ctx.gridLabel() == "8 \xC2\xB7 3L 5s");
+  CHECK(u.ctx.gridLabel() == "8 \xC3\x97 4 \xC2\xB7 3L 5s");
   u.d.click(u.onBlock("Keys", {60.0f, metrics::kGrooveHeaderH * 0.5f}));  // the block's header
   u.d.step();
   REQUIRE_FALSE(rs.noteArea->focused());
@@ -470,7 +470,7 @@ TEST_CASE("GL.4: a circle edit on the bar layer moves the arrangement row's main
   REQUIRE(e.ok());
   REQUIRE(st.dispatch(e->command).ok());
   u.d.step();
-  CHECK(u.ctx.gridLabel() == "8 \xC2\xB7 5L 3s");
+  CHECK(u.ctx.gridLabel() == "8 \xC3\x97 4 \xC2\xB7 5L 3s");
 }
 
 TEST_CASE("groove block: the hand sweeps clockwise from 12 o'clock as the transport plays; passed onsets glow; no frames when stopped") {

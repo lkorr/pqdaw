@@ -229,10 +229,10 @@ Status setupGrooveScene(Shell& shell, bool strip) {
   if (!strip) {
     if (Status st = add(drums, bar, 5 * bar, doc::grooveSwing(doc::grooveDivide(kPpq, 2), 1.0 / 3.0)); !st) return st;
     if (Status st = add(bass, 2 * bar, 6 * bar, doc::grooveSwing(doc::grooveDivide(kPpq, 4), -0.4)); !st) return st;
-    if (const doc::GrooveSlot* bg = doc::trackGroove(*ctx.doc(), bass); bg != nullptr && !bg->sections.empty()) {  // GL.4: Bass's bar layer too
+    if (const doc::GrooveSlot* bg = doc::trackGroove(*ctx.doc(), bass); bg != nullptr && !bg->sections.empty()) {  // GL.4: Bass's bar layer too (GL.6: 4 beats, so its 16ths stay 16ths)
       const doc::GrooveId self[1] = {bg->id};
       const doc::GrooveSection sec = bg->sections.front();
-      auto e = doc::ops::setGrooveLayer(*ctx.doc(), self, sec, doc::GrooveLayer::Bar, doc::grooveSetMos(doc::grooveDivide(bar, 8), 3, 5), "Groove");
+      auto e = doc::ops::setGrooveLayer(*ctx.doc(), self, sec, doc::GrooveLayer::Bar, doc::grooveSetMos(doc::grooveDivide(bar, 4), 1, 3), "Groove");
       if (!e || !ctx.store().dispatch(e->command)) return Error{ErrorCode::Unknown, "arrangement-groove: Bass's bar layer", {}};
     }
     a->setGrooveMode(true);

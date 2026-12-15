@@ -34,14 +34,15 @@ void trackGridSections(const doc::Project& p, doc::TrackId track, Ticks shift, s
   const doc::GrooveSlot* gs = doc::trackGroove(p, track);
   if (gs == nullptr || !gs->enabled) return;
   for (const doc::GrooveSection& r : gs->sections) {  // sorted by start, never overlapping
-    const doc::Groove& g = gridLayer(r.groove);
-    if (g.period >= 1 && g.divisions >= 1) out.push_back({r.range.start - shift, r.range.end - shift, g.period, g.divisions});
+    const doc::GrooveMeter m = doc::grooveMeter(r.groove);
+    if (m.period >= 1 && m.beats >= 1) out.push_back({r.range.start - shift, r.range.end - shift, m.period, m.beats, m.sub});
   }
 }
 
-std::string trackGridLabel(const doc::Groove& g) {
-  std::string s = std::to_string(g.divisions);
-  if (g.mos.on()) s += " \xC2\xB7 " + doc::grooveMosLabel(doc::grooveSoundingMos(g));  // DR.4: the family that sounds
+std::string trackGridLabel(const doc::GrooveLayers& l) {
+  std::string s = doc::grooveMeterLabel(doc::grooveMeter(l));
+  if (l.bar.period >= 2 && l.bar.mos.on())  // DR.4: the family that sounds
+    s += " \xC2\xB7 " + doc::grooveMosLabel(doc::grooveSoundingMos(l.bar));
   return s;
 }
 

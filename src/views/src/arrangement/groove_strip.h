@@ -216,7 +216,7 @@ public:
 private:
   const doc::GrooveSection* find(doc::GrooveId target, Ticks start) const noexcept;
   // The default of an off layer at `at` (groove_layer.h layerDefault over the arrangement grid at its zoom).
-  doc::Groove layerDefault(doc::GrooveLayer l, Ticks at) const;
+  doc::Groove layerDefault(doc::GrooveLayer l, Ticks at, const doc::GrooveLayers* section = nullptr) const;
   // The edited layer of every region of the set set to `g` (doc::ops::setGrooveLayer: one step).
   doc::ops::EditResult layerEdit(const doc::Groove& g, std::string label) const;
   // `e` dispatched as one undo step (a draft is then stored).

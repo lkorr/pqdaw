@@ -7,7 +7,9 @@
 #include <cmath>
 #include <cstdint>
 #include <memory>
+#include <numeric>
 #include <random>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -482,32 +484,132 @@ OwnedWarp grooveWarp(const Groove& g, Ticks span) {
 
 }  // namespace
 
-TEST_CASE("GL.1 layers: period, normalise, figure layer") {
+TEST_CASE("GL.6 layers: the bar layer's N beats, the beat layer nested in each; period, meter, figure, label") {
   const Ticks beat = kPpq, bar = 4 * kPpq;
   CHECK(grooveLayersPeriod(GrooveLayers{}) == 0);
   CHECK(grooveLayersPeriod(GrooveLayers{grooveDivide(bar, 8), Groove{}}) == bar);
-  CHECK(grooveLayersPeriod(GrooveLayers{Groove{}, grooveDivide(beat, 2)}) == beat);
+  CHECK(grooveLayersPeriod(GrooveLayers{Groove{}, grooveDivide(beat, 2)}) == beat);  // a lone beat layer: its own span
   CHECK(grooveLayersPeriod(GrooveLayers{grooveDivide(2 * bar, 8), grooveDivide(beat, 2)}) == 2 * bar);
-  CHECK(grooveLayersPeriod(GrooveLayers{grooveDivide(7 * beat / 2, 7), grooveDivide(beat, 2)}) == 7 * beat);  // the lcm
-  // An lcm past the longest period: the beat layer goes off.
-  const GrooveLayers huge = normalizeGrooveLayers(GrooveLayers{grooveDivide(kMaxGroovePeriod, 2), grooveDivide(kMaxGroovePeriod - 1, 2)});
-  CHECK(huge.beat.period == 0);
-  CHECK(grooveLayersIsNormal(huge));
-  // The Drum Sequencer's steps: a shaping bar layer, else the beat layer.
-  const Groove barMos = grooveSetMos(grooveDivide(bar, 8), 3, 5);
+  CHECK(grooveLayersPeriod(GrooveLayers{grooveDivide(bar, 7), grooveDivide(beat, 2)}) == bar);  // the beat layer nests
+  // Normalised, the beat layer's period is the bar's N-th (its hand offsets scaled with it).
+  const GrooveLayers seven = normalizeGrooveLayers(GrooveLayers{grooveDivide(bar, 7), grooveDivide(beat, 3)});
+  CHECK(seven.beat.period == bar / 7);
+  CHECK(seven.beat.divisions == 3);
+  CHECK(grooveLayersIsNormal(seven));
+  CHECK(grooveBeatPeriod(seven, beat) == bar / 7);
+  CHECK(grooveBeatPeriod(GrooveLayers{Groove{}, grooveDivide(beat, 3)}, beat) == beat);
+  // The meter: a straight bar layer still defines the grid.
+  CHECK(grooveMeter(seven) == GrooveMeter{bar, 7, 3});
+  CHECK(grooveMeter(GrooveLayers{grooveDivide(bar, 7), Groove{}}) == GrooveMeter{bar, 7, 1});
+  CHECK(grooveMeter(GrooveLayers{Groove{}, grooveDivide(beat, 4)}) == GrooveMeter{beat, 1, 4});
+  CHECK(grooveMeter(GrooveLayers{}) == GrooveMeter{});
+  // The plan's case: a ÷7 straight bar over ÷3 gives 21 sequencer steps, three in each seventh of the bar.
+  const GrooveFigure f = grooveLayersFigure(seven);
+  REQUIRE(f.n == 21);
+  CHECK(f.beats == 7);
+  CHECK(f.sub == 3);
+  CHECK(f.period == bar);
+  for (int32_t k = 0; k < 7; ++k)
+    for (int32_t j = 0; j < 3; ++j) {
+      const Ticks c0 = tupletPosition(0, bar, 7, k), c1 = tupletPosition(0, bar, 7, k + 1);
+      CHECK(f.src[static_cast<size_t>(3 * k + j)] == tupletPosition(c0, c1 - c0, 3, j));
+      CHECK(f.dst[static_cast<size_t>(3 * k + j)] == f.src[static_cast<size_t>(3 * k + j)]);  // straight
+      CHECK(f.cls[static_cast<size_t>(3 * k + j)] == 0);
+    }
+  // Classes: the beat layer's when it has two (swung sub-beats), else the bar layer's beat (all its sub-beats).
+  const GrooveFigure swung = grooveLayersFigure(GrooveLayers{grooveDivide(bar, 4), grooveSwing(grooveDivide(beat, 2), 1.0 / 3.0)});
+  REQUIRE(swung.n == 8);
+  for (int32_t i = 0; i < 8; ++i) CHECK(swung.cls[static_cast<size_t>(i)] == (i % 2 == 0 ? 0 : 1));
+  CHECK(swung.dst[1] > swung.src[1]);  // the off-beat plays late
+  const GrooveFigure mosBar = grooveLayersFigure(GrooveLayers{grooveSetMos(grooveDivide(bar, 5), 2, 3), grooveDivide(beat, 2)});
+  REQUIRE(mosBar.n == 10);
+  for (int32_t k = 0; k < 5; ++k) CHECK(mosBar.cls[static_cast<size_t>(2 * k)] == mosBar.cls[static_cast<size_t>(2 * k + 1)]);
+  // Too many steps for a figure: none.
+  CHECK(grooveLayersFigure(GrooveLayers{grooveDivide(bar, 16), grooveDivide(beat, 5)}).n == 0);
+  // The span text.
+  CHECK(grooveMeterLabel(grooveMeter(seven)) == "7 \xC3\x97 3 \xC2\xB7 2+2+3");
+  CHECK(grooveMeterLabel(GrooveMeter{bar, 4, 4}) == "4 \xC3\x97 4");
+  CHECK(grooveMeterLabel(GrooveMeter{bar, 5, 1}) == "5 \xC2\xB7 3+2");
+  CHECK(grooveMeterLabel(GrooveMeter{beat, 1, 3}) == "3 per beat");
+  CHECK(grooveMeterLabel(GrooveMeter{}).empty());
   const Groove swing = grooveSwing(grooveDivide(beat, 2), 1.0 / 3.0);
-  CHECK(grooveFigureLayer(GrooveLayers{barMos, swing}) == barMos);
-  CHECK(grooveFigureLayer(GrooveLayers{grooveDivide(bar, 8), swing}) == swing);  // a straight bar layer does not shape
-  CHECK(grooveFigureLayer(GrooveLayers{barMos, Groove{}}) == barMos);
   CHECK(grooveLayersIsStraight(GrooveLayers{grooveDivide(bar, 8), grooveDivide(beat, 4)}));
   CHECK_FALSE(grooveLayersIsStraight(GrooveLayers{grooveDivide(bar, 8), swing}));
+}
+
+namespace {
+// The GL.1 composition as it was before GL.6 (the beat layer's own periodic cycle, composed under the bar layer's): the
+// oracle of "÷N in a bar N divides compiles exactly as before".
+void oldComposed(const GrooveLayers& l, GrooveFollow follow, Ticks& period, std::vector<WarpNode>& nodes) {
+  period = 0;
+  nodes.clear();
+  WarpPool tmp;
+  const WarpCycleId beat = follow != GrooveFollow::Bar && l.beat.period >= 2 ? addGrooveCycle(tmp, l.beat) : kIdentityCycle;
+  const WarpCycleId bar = follow != GrooveFollow::Beat && l.bar.period >= 2 ? addGrooveCycle(tmp, l.bar) : kIdentityCycle;
+  if (beat == kIdentityCycle && bar == kIdentityCycle) return;
+  const Ticks pb = tmp.cyclePeriod(beat), pa = tmp.cyclePeriod(bar);
+  const Ticks p = beat == kIdentityCycle ? pa : bar == kIdentityCycle ? pb : std::lcm(pa, pb);
+  const WarpPiece pieceB{beat, 0, p, 0}, pieceA{bar, 0, p, 0};
+  const WarpRange rb = beat == kIdentityCycle ? WarpRange{} : tmp.addWarp(std::span(&pieceB, 1));
+  const WarpRange ra = bar == kIdentityCycle ? WarpRange{} : tmp.addWarp(std::span(&pieceA, 1));
+  const TimeWarp B = tmp.view(rb), A = tmp.view(ra);
+  std::vector<Ticks> xs;
+  WarpCursor cb, ca;
+  for (Ticks x = B.nextKnot(0, cb); x < p; x = B.nextKnot(x, cb)) xs.push_back(x);
+  for (Ticks a = A.nextKnot(0, ca); a < p; a = A.nextKnot(a, ca)) xs.push_back(B.inv(a));
+  std::sort(xs.begin(), xs.end());
+  xs.erase(std::unique(xs.begin(), xs.end()), xs.end());
+  for (const Ticks x : xs)
+    if (x > 0 && x < p) nodes.push_back({x, A.fwd(B.fwd(x))});
+  normalizeWarpNodes(p, nodes);
+  period = p;
+}
+}  // namespace
+
+TEST_CASE("GL.6 layers: ÷4 in 4/4 compiles exactly as before; a bar N does not divide nests the beat in each cell") {
+  const Ticks beat = kPpq, bar = 4 * kPpq;
+  Groove swing = grooveSwing(grooveDivide(beat, 4), 0.3);
+  swing.amount = 0.8f;
+  const Groove barMos = grooveSetMos(grooveDivide(bar, 4), 1, 3);
+  for (const GrooveLayers& l : {GrooveLayers{grooveDivide(bar, 4), swing}, GrooveLayers{barMos, swing},
+                                GrooveLayers{barMos, grooveDivide(beat, 4)}, GrooveLayers{Groove{}, swing}}) {
+    CHECK(normalizeGrooveLayers(l) == l);  // (a beat of 4/4 is already the bar's quarter)
+    for (const GrooveFollow follow : {GrooveFollow::Both, GrooveFollow::Bar, GrooveFollow::Beat}) {
+      Ticks pNew = 0, pOld = 0;
+      std::vector<WarpNode> nNew, nOld;
+      grooveComposed(l, follow, pNew, nNew);
+      oldComposed(l, follow, pOld, nOld);
+      CHECK(pNew == pOld);
+      CHECK(nNew == nOld);
+    }
+  }
+  // 13 beats in a bar of 4/4 (887040 / 13 is not whole): each written cell holds the swung beat scaled to it; the cell
+  // edges are fixed points of the beat layer, and Both agrees with Bar alone there.
+  const GrooveLayers thirteen =
+      normalizeGrooveLayers(GrooveLayers{grooveSetMos(grooveDivide(bar, 13), 5, 8), grooveSwing(grooveDivide(beat, 2), 0.4)});
+  REQUIRE(bar % 13 != 0);
+  const OwnedWarp botho = layersWarp(thirteen, GrooveFollow::Both, 2 * bar);
+  const OwnedWarp baro = layersWarp(thirteen, GrooveFollow::Bar, 2 * bar);
+  const OwnedWarp beato = layersWarp(thirteen, GrooveFollow::Beat, 2 * bar);
+  REQUIRE_FALSE(beato.w.identity());
+  CHECK(beato.w.spans()[0].period == bar);
+  for (int32_t k = 0; k <= 26; ++k) {
+    const Ticks edge = (k / 13) * bar + tupletPosition(0, bar, 13, k % 13);
+    CHECK(beato.w.fwd(edge) == edge);
+    CHECK(botho.w.fwd(edge) == baro.w.fwd(edge));
+    // the cell's off-beat (its half) plays late
+    if (k < 26) {
+      const Ticks next = ((k + 1) / 13) * bar + tupletPosition(0, bar, 13, (k + 1) % 13);
+      CHECK(beato.w.fwd(edge + (next - edge) / 2) > edge + (next - edge) / 2);
+    }
+  }
 }
 
 TEST_CASE("GL.1 layers: a layer at identity costs nothing; one layer compiles exactly as itself") {
   WarpPool pool;
   const Ticks beat = kPpq, bar = 4 * kPpq;
   const Groove barMos = grooveSetMos(grooveDivide(bar, 8), 3, 5);
-  Groove swing = grooveSwing(grooveDivide(beat, 2), 1.0 / 3.0);
+  Groove swing = grooveSwing(grooveDivide(bar / 8, 2), 1.0 / 3.0);  // (GL.6: nested in the bar's 8 beats)
   swing.amount = 0.7f;
   CHECK(addGrooveCycle(pool, GrooveLayers{}) == kIdentityCycle);
   CHECK(addGrooveCycle(pool, GrooveLayers{grooveDivide(bar, 8), grooveDivide(beat, 4)}) == kIdentityCycle);
@@ -530,9 +632,9 @@ TEST_CASE("GL.1 layers: a layer at identity costs nothing; one layer compiles ex
 }
 
 TEST_CASE("GL.1 layers: played time = bar ∘ beat; Follow names each layer alone; beat lines agree") {
-  const Ticks beat = kPpq, bar = 4 * kPpq;
+  const Ticks bar = 4 * kPpq;
   const Groove barMos = grooveSetMos(grooveDivide(bar, 8), 3, 5);   // 3L 5s over the bar at 2:1
-  const Groove swing = grooveSwing(grooveDivide(beat, 4), 0.3);     // swung 16ths inside each beat
+  const Groove swing = grooveSwing(grooveDivide(bar / 8, 4), 0.3);  // swung sub-beats inside each of the 8 beats (GL.6)
   const GrooveLayers l{barMos, swing};
   const OwnedWarp botho = layersWarp(l, GrooveFollow::Both, 4 * bar);
   const TimeWarp& both = botho.w;
@@ -562,9 +664,9 @@ TEST_CASE("GL.1 layers: played time = bar ∘ beat; Follow names each layer alon
     worst = std::max<int64_t>(worst, std::abs(both.fwd(x, c4) - want));
   }
   CHECK(worst <= 2);
-  // Every written beat line is a fixed point of the beat layer: Both and Bar alone play it at the same tick (a kick
-  // following the bar layer and a hat following both land together on the beats).
-  for (Ticks k = 0; k < 16; ++k) CHECK(both.fwd(k * beat) == a.fwd(k * beat));
+  // Every written beat line (GL.6: the bar layer's divisions) is a fixed point of the beat layer: Both and Bar alone
+  // play it at the same tick (a kick following the bar layer and a hat following both land together on the beats).
+  for (Ticks k = 0; k < 32; ++k) CHECK(both.fwd(k * bar / 8) == a.fwd(k * bar / 8));
   // The inverse holds on the composed table too.
   for (Ticks x = 0; x < 4 * bar; x += 3) CHECK(both.inv(both.fwd(x)) <= x);
   // The display's composed nodes are the compiled table's.

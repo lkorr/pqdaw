@@ -44,10 +44,12 @@
 //
 // ---- Sections (GM.2) ------------------------------------------------------------------------------------------
 // A grid may carry GridSections: ranges whose lines are their OWN equal divisions instead of the grid's — cycles of
-// `period` ticks from `begin`, each cut in `divisions` equal steps (line k of a cycle at round(k · period /
-// divisions), from k directly). `begin` and `end` are lines. A track's groove section declares that track's grid
-// (the piano roll: Grid::withSections); every query above (lines, brackets, snap, quantize) follows it there and
-// the plain grid elsewhere. An Off grid stays off.
+// `period` ticks from `begin`, each cut in `divisions` equal beats (MAJOR line k of a cycle at c_k = round(k · period
+// / divisions), from k directly), GL.6: each beat cut again in `sub` equal sub-beats (MINOR line j of beat k at c_k +
+// round(j · (c_{k+1} − c_k) / sub)). Major lines are Beat strength (Bar on a bar line), minor ones Subdivision.
+// `begin` and `end` are lines. A track's groove section declares that track's grid (doc::grooveMeter: the bar layer's
+// N beats × the beat layer's n; the piano roll and the arrangement: Grid::withSections); every query above (lines,
+// brackets, snap, quantize) follows it there and the plain grid elsewhere. An Off grid stays off.
 //
 // All queries are RT-safe (no allocation, bounded work: a binary search over the signature changes plus O(1)
 // arithmetic per line). A Grid holds a pointer to its TimeSigMap, which must outlive it and its cursors.
@@ -138,12 +140,13 @@ struct TickRange {
   friend bool operator==(const TickRange&, const TickRange&) = default;
 };
 
-// GM.2: see "Sections" at the top. begin < end, period ≥ 1, 1 ≤ divisions ≤ period.
+// GM.2: see "Sections" at the top. begin < end, period ≥ 1, 1 ≤ divisions ≤ period, sub ≥ 1 (GL.6).
 struct GridSection {
   Ticks begin = 0;
   Ticks end = 0;
   Ticks period = 0;
   int32_t divisions = 1;
+  int32_t sub = 1;
   friend bool operator==(const GridSection&, const GridSection&) = default;
 };
 
@@ -254,7 +257,7 @@ private:
   GridLineCursor() = default;
   void advanceGroup() noexcept;
   void seekPlain(Ticks from) noexcept;                      // the plain grid's first line ≥ from
-  void fillSectionLine(Ticks pos, bool cycleStart, GridLine& out) noexcept;
+  void fillSectionLine(Ticks pos, bool major, GridLine& out) noexcept;
 
   Grid grid_;
   detail::GridLayout L_;
@@ -269,7 +272,7 @@ private:
   std::size_t sec_ = 0;
   bool inSection_ = false;
   Ticks secCycle_ = 0;   // start of the current cycle
-  int64_t secK_ = 0;     // next line of that cycle (0 … divisions − 1)
+  int64_t secK_ = 0;     // next line of that cycle (0 … divisions · sub − 1: beat secK_ / sub, sub-beat secK_ % sub)
   Ticks pendingEnd_ = 0;  // a section's end, emitted as a line unless the grid or the next section has one there
   bool hasPendingEnd_ = false;
 };

@@ -6,8 +6,11 @@
 // holds the rest, once:
 //   Period         the period menu (the strip's header, the roll's lane header): Beat edits the beat layer; Bar,
 //                  2 Bars, 4 Bars the bar layer over that span
-//   layerDefault   an off layer as shown until its first edit: straight, as many cells of the editor's grid as its
-//                  span holds (gridDivisions: at least 2, at most doc::kMaxGrooveDivisions; no grid: 4)
+//   layerDefault   an off layer as shown until its first edit, straight. GL.6 (the layers nest: doc groove.h
+//                  "Layers"): the bar layer cut in the signature's beats (its N: the meter as written); the beat
+//                  layer over one beat of the section (doc::grooveBeatPeriod: the bar layer's N-th when that is on,
+//                  else a beat of the signature) cut in as many cells of the editor's grid as it holds (gridDivisions:
+//                  at least 2, at most doc::kMaxGrooveDivisions; no grid: 4)
 // Private to pq_views. UI thread only.
 
 #include <cstdint>
@@ -45,8 +48,8 @@ Ticks gridCell(const Grid& g, Ticks at) noexcept;
 // reference zoom (a beat kRefBeatPx logical px wide).
 inline constexpr double kRefBeatPx = 96.0;
 Grid referenceGrid(const GridSpec& spec, const TimeSigMap& sigs) noexcept;
-// An off layer's default (see the top): `l`'s span (a bar or a beat of `sig`), gridDivisions(span, cell), straight.
-doc::Groove layerDefault(doc::GrooveLayer l, TimeSignature sig, Ticks cell);
+// An off layer's default (see the top) in a section whose layers are `section` (null: none yet).
+doc::Groove layerDefault(doc::GrooveLayer l, TimeSignature sig, Ticks cell, const doc::GrooveLayers* section = nullptr);
 
 // ---- storing ----
 // One plain edit (one undo step): `e` dispatched; false when it is refused or changes nothing (the reason, prefixed

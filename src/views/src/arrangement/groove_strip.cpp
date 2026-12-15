@@ -246,7 +246,7 @@ bool GrooveStrip::openFromSelection() {
     d.groove = first->groove;
   } else {  // GL.1: the layer edited comes on (straight, the grid's divisions); the other stays off until edited
     const doc::GrooveLayer l = ctx.grooveLayer(targets.front());
-    doc::grooveLayer(d.groove, l) = layerDefault(l, start);
+    doc::grooveLayer(d.groove, l) = layerDefault(l, start, &d.groove);
   }
   // Whole periods from the start (ops::addGrooveSection's snap: the end to the nearest, at least one).
   const Ticks per = std::max<Ticks>(1, doc::grooveLayersPeriod(d.groove));
@@ -324,17 +324,18 @@ void GrooveStrip::setLayer(doc::GrooveLayer l) {
   view_.lanes().markDirty();
 }
 
-doc::Groove GrooveStrip::layerDefault(doc::GrooveLayer l, Ticks at) const {
+doc::Groove GrooveStrip::layerDefault(doc::GrooveLayer l, Ticks at, const doc::GrooveLayers* section) const {
   const doc::Snapshot& p = view_.context().doc();
-  if (!p) return groove::layerDefault(l, TimeSignature{}, 0);
+  if (!p) return groove::layerDefault(l, TimeSignature{}, 0, section);
   const TimeSigMap& sigs = p->timeline->sigMap;
-  return groove::layerDefault(l, sigs.signatureAt(at), groove::gridCell(Grid(view_.context().grid(), sigs, view_.pxPerTick()), at));
+  return groove::layerDefault(l, sigs.signatureAt(at), groove::gridCell(Grid(view_.context().grid(), sigs, view_.pxPerTick()), at),
+                              section);
 }
 
 const doc::Groove& GrooveStrip::layerShown(const doc::GrooveLayers& l, Ticks at, doc::Groove& scratch, doc::GrooveLayer which) const {
   const doc::Groove& g = doc::grooveLayer(l, which);
   if (g.period >= 2) return g;
-  scratch = layerDefault(which, at);
+  scratch = layerDefault(which, at, &l);
   return scratch;
 }
 
@@ -365,9 +366,14 @@ std::string GrooveStrip::spanLabel() const {
   const doc::Snapshot& s = view_.context().doc();
   const TimeSignature sig = s ? s->timeline->sigMap.signatureAt(start_) : TimeSignature{};
   const Ticks beat = ticksPerBeat(sig), bar = beat * std::max<int32_t>(1, sig.numerator);
-  const std::string figure = g.mos.on() ? doc::grooveMosLabel(doc::grooveSoundingMos(g))
-                                        : std::to_string(g.divisions) + (g.divisions == 1 ? " step" : " steps");
-  return figure + " over " + spanText(g.period, beat, bar);
+  // GL.6: the section's meter as it would be with the shown layer ("7 × 3 · 2+2+3"), the edited layer's MOS after it
+  doc::GrooveLayers l = region() != nullptr ? shownLayers() : doc::GrooveLayers{};
+  doc::grooveLayer(l, layer()) = g;
+  const doc::GrooveMeter m = doc::grooveMeter(doc::normalizeGrooveLayers(l));
+  std::string text = doc::grooveMeterLabel(m);
+  if (g.mos.on()) text += " \xC2\xB7 " + doc::grooveMosLabel(doc::grooveSoundingMos(g));
+  if (m.beats <= 1) return text;  // (a lone beat layer: "4 per beat")
+  return text + " over " + spanText(m.period, beat, bar);
 }
 
 const GrooveStrip::Composed& GrooveStrip::composed(const doc::GrooveLayers& l) const {

@@ -86,7 +86,7 @@ Status checkClip(const Project& p, const NoteClip& c) {
   return checkAssignment(p, c.tuning);
 }
 
-// GR.2 / GL.1 / GL.5 (model.h GrooveSection): normalised layers, at least one on; whole section periods (their lcm).
+// GR.2 / GL.1 / GL.5 (model.h GrooveSection): normalised layers, at least one on; whole section periods (GL.6: the bar layer's, the beat layer nests in it).
 Status checkGrooveSection(const GrooveSection& r) {
   const Ticks period = grooveLayersPeriod(r.groove);
   if (period < 2 || !grooveLayersIsNormal(r.groove)) return invalid("a groove section needs a normalised groove");

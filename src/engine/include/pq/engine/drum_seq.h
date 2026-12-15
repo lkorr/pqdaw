@@ -32,13 +32,22 @@
 //                DrumFigure handed to drumBar carries those PLAYED phases, so the kernel's short / long gaps are what
 //                is heard. The straight 16ths are NOT the groove's steps, so they are played unwarped (u sounds at u:
 //                no 16th is interpolated between the nodes of a groove it is not a division of).
-//                GL.1: the groove has a bar layer and a beat layer (pq/document/groove.h "Layers"); the steps are one
-//                layer's (doc::grooveFigureLayer), the figure's played phases are through both (StageClock::warp), and
-//                each drum SOUNDS through the layers its Follow names (DrumSeqParams::follow: StageClock::warpOf —
-//                defaults Kick, Snare = Bar, every other drum Both).
-//                The frame's beats are the bar's (halved while even and above kDrumMaxBeats; an odd count above it
-//                is capped: DrumCycleShape::capped, the panel says so); Groups Auto groups a bar of 6/8, 9/8, 12/8
-//                (x/8, x a multiple of 3) in threes.
+//                GL.6: the groove is the section's metric grid (pq/document/groove.h "Layers": the bar layer's N beats,
+//                each cut in the beat layer's n sub-beats); the steps are its N · n (doc::grooveLayersFigure), the
+//                figure's played phases are through both layers (StageClock::warp), and each drum SOUNDS through the
+//                layers its Follow names (DrumSeqParams::follow: StageClock::warpOf — defaults Kick, Snare = Bar, every
+//                other drum Both).
+//                The frame's beats are the SECTION's N (tiled periods: N per period; a lone beat layer: 1 per beat) —
+//                else the bar's from its signature — halved while even and above kDrumMaxBeats (an odd count above it
+//                is capped: DrumCycleShape::capped, the panel says so).
+// ---- Grouping (GL.6) ---------------------------------------------------------------------------------------------------
+// The frame's beat groups come from the table of its beat count (pq/core/meter_grouping.h) by the Grouping param:
+// Auto the conventional grouping (a bar of x/8, x a multiple of 3, in threes), Vary a seeded item of the list per
+// phrase (the phrase index floor(barInPhrase / Phrase), the Seed: drumGroupingIndex), else the list's item. An UNEQUAL
+// grouping (2+2+3) is an additive metre: DrumAccent::Starts (kick and snare alternate over the group starts). The
+// sub steps inside each beat (DrumCycleShape::sub > 1) are grouped too — the count's inner default (the jati: 5 =
+// 3+2, 7 = 3+2+2), varied with the bar's under Vary — and an unequal inner grouping accents its later starts
+// (DrumFrame::subGroups).
 //   Free clock   (transport stopped) bars of StageClock::beatsPerBar at StageClock::bpm from the gate's start, straight
 //                16ths.
 // An event of the bar sounds at its step's played time (an ornament: between its step's played ends, by its
@@ -91,12 +100,14 @@ inline constexpr double kDrumGateGraceMs = 40.0;      // a gate this close to a 
 inline constexpr double kDrumWrapSlackMs = 2.0;       // a loop end / start this close to a bar line is on it
 inline constexpr float kDrumGateFullVelocity = 100.0f / 127.0f;  // the gate velocity that plays Density as set
 
-// One groove section of the track (doc::GrooveSection → doc::grooveFigure): [start, end) in written song ticks, its
-// period (cycles anchored at start) and the period's n steps — written start ticks inside the period (src[0] = 0,
-// ascending) and length classes (0 = L / the only class, 1 = s).
+// One groove section of the track (doc::GrooveSection → doc::grooveLayersFigure): [start, end) in written song ticks,
+// its period (cycles anchored at start) and the period's n steps — written start ticks inside the period (src[0] = 0,
+// ascending) and length classes (0 = L / the only class, 1 = s); GL.6: the period's beats (the groove's N; 0: the
+// signature's, as before GL.6) and the steps per beat (n = beats · sub).
 struct DrumSeqSection {
   Ticks start = 0, end = 0, period = 0;
   int32_t n = 0;
+  int32_t beats = 0, sub = 1;
   std::array<Ticks, kDrumMaxSteps> src{};
   std::array<uint8_t, kDrumMaxSteps> cls{};
   friend bool operator==(const DrumSeqSection&, const DrumSeqSection&) = default;
@@ -125,11 +136,11 @@ struct DrumSeqImage {
 };
 using DrumSeqMailbox = StageMailbox<DrumSeqImage>;
 
-// The stage's settings: the kernel's params, the beat groups' preset (kDrumGroupPresets' index) and (GL.1) per drum
-// the groove layers it follows (DrumSeqParamId::FollowKick …).
+// The stage's settings: the kernel's params, the Grouping (GL.6: kDrumGroupingAuto / Vary / FirstItem + k) and (GL.1)
+// per drum the groove layers it follows (DrumSeqParamId::FollowKick …).
 struct DrumSeqParams {
   DrumParams pattern;
-  int32_t groups = 0;
+  int32_t grouping = kDrumGroupingAuto;
   std::array<WarpFollow, kDrumRoleCount> follow = [] {
     std::array<WarpFollow, kDrumRoleCount> f{};
     for (int32_t r = 0; r < kDrumRoleCount; ++r) f[static_cast<size_t>(r)] = drumDefaultFollow(static_cast<DrumRole>(r));
@@ -146,12 +157,16 @@ struct DrumSeqParams {
   std::array<float, kDrumRoleCount> bendCents = drumFilled(0.0f);
   std::array<float, kDrumRoleCount> bendMs = drumFilled(kDrumBendDefMs);
 };
+<<<<<<< HEAD
 // DS.4: the cents a note of the stage is played at (its drum's pitch, the seeded variation, the fill ramp): `role`'s
 // values in `p`, the note's `index` among its drum's notes of the bar, `fillAt` its place in the bar's fill (0 at the
 // fill's first note … 1 at the bar's end; < 0: not in a fill), the bar of the phrase and the Seed (`seed`). 0 exactly
 // when the role's values are 0. RT-safe.
 float drumNoteCents(const DrumSeqParams& p, DrumRole role, int32_t index, float fillAt, int32_t barInPhrase, int32_t seed) noexcept;
 // One param by id (DrumSeqParamId::Groups, the Follows, Levels and Nudges here, the rest setDrumSeqParam). RT-safe.
+=======
+// One param by id (DrumSeqParamId::Grouping, the Follows, Levels and Nudges here, the rest setDrumSeqParam). RT-safe.
+>>>>>>> origin/task/GL.6-nested-layers
 void setDrumSeqStageParam(DrumSeqParams& p, DrumSeqParamId id, float value) noexcept;
 
 // The cycle at a written song tick: where it starts, how long it is, its steps (written ticks from its start, length
@@ -159,6 +174,7 @@ void setDrumSeqStageParam(DrumSeqParams& p, DrumSeqParamId id, float value) noex
 struct DrumCycleShape {
   Ticks start = 0, length = 0;
   int32_t n = 0, beats = 4;
+  int32_t sub = 1;        // GL.6: steps per beat (n = beats · sub) when the steps are a section's grid; else 1
   std::array<Ticks, kDrumMaxSteps> src{};
   std::array<uint8_t, kDrumMaxSteps> cls{};
   bool straight = false;  // the straight 16ths (no section's steps): played unwarped
@@ -172,9 +188,17 @@ void drumStraightCycle(Ticks start, Ticks length, int32_t beats, DrumCycleShape&
 // drumFrameBeatsCapped says whether the cap cut it). RT-safe.
 int32_t drumFrameBeats(int64_t numerator) noexcept;
 bool drumFrameBeatsCapped(int64_t numerator) noexcept;
-// The kernel's frame groups of preset `index` over `beats` (`compound`: Auto, and a preset that does not add up, in
-// threes). RT-safe.
-DrumGroups drumGroupsOf(int32_t index, int32_t beats, bool compound = false) noexcept;
+// GL.6: which item of `count`'s grouping list Grouping value `grouping` plays in phrase `phrase` (`inner`: the
+// grouping inside a beat; Auto: groupingDefault; Vary: a draw from Seed and phrase; an item past the list: Auto). RT-safe.
+int32_t drumGroupingIndex(int32_t grouping, int32_t count, bool inner, bool compound, int32_t seed, int32_t phrase) noexcept;
+// The kernel's frame groups of `beats` for item `index` of its list (pq::grouping; beats > kDrumMaxBeats: none fit,
+// autoDrumGroups). RT-safe.
+DrumGroups drumGroupsOf(int32_t beats, int32_t index) noexcept;
+// GL.6: the frame drumSeqBar hands the kernel for a cycle of `beats` beats × `sub` steps per beat (`steps` steps;
+// `compound`: a bar of x/8 in threes) at bar `barInPhrase` of the gate (its phrase: Vary's draw) — the beat groups and
+// their DrumAccent, the grouping inside the beats ("Grouping" above), `barMs`. RT-safe.
+DrumFrame drumSeqFrame(int32_t beats, int32_t sub, bool compound, int32_t steps, const DrumSeqParams& params,
+                       int32_t barInPhrase, double barMs) noexcept;
 // The played song tick of written tick `q` of `shape`: through `warp` (drumPlayedTick), or `q` itself for the
 // straight 16ths. RT-safe.
 double drumStepTick(const DrumCycleShape& shape, const TimeWarp& warp, Ticks q) noexcept;

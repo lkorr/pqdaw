@@ -58,11 +58,11 @@ void TrackGroove::setLayer(doc::GrooveLayer l) {
   ctx_.setGrooveLayer(grooveId(), l);
 }
 
-doc::Groove TrackGroove::layerDefault(doc::GrooveLayer l, Ticks at) const {
+doc::Groove TrackGroove::layerDefault(doc::GrooveLayer l, Ticks at, const doc::GrooveLayers* section) const {
   const doc::Snapshot& p = ctx_.doc();
-  if (!p) return groove::layerDefault(l, TimeSignature{}, 0);
+  if (!p) return groove::layerDefault(l, TimeSignature{}, 0, section);
   const TimeSigMap& sigs = p->timeline->sigMap;
-  return groove::layerDefault(l, sigs.signatureAt(at), gridCell(referenceGrid(ctx_.grid(), sigs), at));
+  return groove::layerDefault(l, sigs.signatureAt(at), gridCell(referenceGrid(ctx_.grid(), sigs), at), section);
 }
 
 doc::GrooveLayers TrackGroove::shownLayers() const {
@@ -77,7 +77,7 @@ doc::Groove TrackGroove::shownLayer() const {
   const doc::GrooveSection* r = section();
   if (r != nullptr)
     if (const doc::Groove& g = doc::grooveLayer(r->groove, layer()); g.period >= 2) return g;
-  return layerDefault(layer(), r != nullptr ? r->range.start : 0);
+  return layerDefault(layer(), r != nullptr ? r->range.start : 0, r != nullptr ? &r->groove : nullptr);
 }
 
 TickRange TrackGroove::createRange() const {

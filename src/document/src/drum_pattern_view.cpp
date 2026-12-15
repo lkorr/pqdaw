@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "pq/core/meter_grouping.h"
 #include "pq/document/drum_kit.h"
 #include "pq/document/lower.h"
 #include "pq/document/note_devices.h"
@@ -74,6 +75,26 @@ DrumPattern drumPattern(const Project& p, DeviceId device, Ticks at, int32_t bar
     classes = classes || shape.cls[static_cast<size_t>(k)] != 0;
   }
   out.figure = std::to_string(shape.n) + (classes ? " steps, long + short" : " steps");
+  // GL.6: the frame the bar plays (its groups, the grouping inside the beats) and the meter in the figure line
+  const engine::DrumFrame frame =
+      engine::drumSeqFrame(shape.beats, shape.sub, shape.compound, shape.n, params, barInPhrase, 1000.0);
+  out.sub = frame.sub > 1 ? frame.sub : 1;
+  for (int32_t k = 0; k < frame.groups.count; ++k) out.groups.push_back(frame.groups.size[static_cast<size_t>(k)]);
+  for (int32_t k = 0; k < frame.subGroups.count; ++k) out.subGroups.push_back(frame.subGroups.size[static_cast<size_t>(k)]);
+  if (!shape.straight) {
+    std::string meter = std::to_string(shape.beats);
+    if (out.sub > 1) meter += " \xC3\x97 " + std::to_string(out.sub);  // ×
+    bool twos = true;  // (all twos says nothing the beat count does not: as grooveMeterLabel)
+    for (int32_t k = 0; k < frame.groups.count; ++k) twos = twos && frame.groups.size[static_cast<size_t>(k)] == 2;
+    if (frame.groups.count >= 2 && !twos) {
+      MeterGrouping g;
+      g.count = frame.groups.count;
+      for (int32_t k = 0; k < g.count; ++k) g.size[static_cast<size_t>(k)] = frame.groups.size[static_cast<size_t>(k)];
+      char buf[64];
+      meter += " \xC2\xB7 " + std::string(buf, formatGrouping(g, buf));  // ·
+    }
+    out.figure += " \xC2\xB7 " + meter;
+  }
   out.beatsCapped = shape.capped;
   if (shape.capped)  // said, not silent: the pattern's beat grid is not the bar's
     out.figure += ", bar has more than " + std::to_string(engine::kDrumMaxBeats) + " beats: read as " + std::to_string(shape.beats);
@@ -126,6 +147,29 @@ DrumPattern drumPattern(const Project& p, DeviceId device, Ticks at, int32_t bar
     out.rows[row].hits.push_back(h);
     ++out.count;
   }
+  return out;
+}
+
+std::vector<std::string> drumGroupingChoices(const Project& p, DeviceId device) {
+  std::vector<std::string> out;
+  const DeviceLoc loc = findDevice(p, device);
+  if (loc.device == nullptr || loc.track == nullptr) return out;
+  const NoteDeviceType* type = noteDeviceTypeOf(*loc.device);
+  if (type == nullptr || type->stage != NoteStageKind::DrumSequencer) return out;
+  Ticks at = 0;
+  if (const GrooveSlot* gs = trackGroove(p, loc.track->id); gs != nullptr && gs->enabled && !gs->sections.empty())
+    at = gs->sections.front().range.start;
+  const std::shared_ptr<const engine::DrumSeqImage> image = drumSeqImage(p, loc.track->id, device);
+  engine::DrumCycleShape shape;
+  engine::drumCycleAt(*image, p.timeline ? &p.timeline->sigMap : nullptr, at, shape);
+  auto text = [](const MeterGrouping& g) {
+    char buf[64];
+    return std::string(buf, formatGrouping(g, buf));
+  };
+  const int32_t n = shape.beats;
+  out.push_back("Auto \xC2\xB7 " + text(grouping(n, groupingDefault(n, false, shape.compound))));
+  out.push_back("Vary");
+  for (int32_t i = 0; i < groupingCount(n) && i < kMaxGroupingChoices; ++i) out.push_back(text(grouping(n, i)));
   return out;
 }
 

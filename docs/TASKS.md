@@ -1261,7 +1261,7 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [x] **DS.4 Drum Sequencer pitch: transpose, variation, fill ramps, bends; Drum Sampler "Pitch from notes"** (plan BR14 §DS.4; w1) *(merged; not heard)*
 - [x] **GL.4 👁 One groove tool: shared edited-layer state, one `setGrooveLayer`, composed warp drawn, dedupe, stale chip** (plan BR14 §GL.4; w2) *(merged; not checked live)*
 - [x] **GL.5 Named grooves like tunings: Master (disabled by default), Inherit / named / Off per track and group, groove chip, Ctrl+C/V link, Ctrl+Shift+V copy** (plan BR14 §GL.5; w2; core model change approved by the user 2026-12-14) *(merged; 172 goldens by design; not checked live)*
-- [ ] **GL.6 Nested layers (bar N beats × beat n sub-beats) as the metric grid; Drum Sequencer additive groupings (3+2, 2+2+3 …)** (plan BR14 §GL.6; w2)
+- [x] **GL.6 Nested layers (bar N beats × beat n sub-beats) as the metric grid; Drum Sequencer additive groupings (3+2, 2+2+3 …)** (plan BR14 §GL.6; w2) *(merged; renders await the user; not heard)*
 - [ ] **GL.3 Audio follows the groove: division points are clip-warp anchors** (plan BR13 §GL.3, BR14 §GL.3; w2, after GL.6)
 - [ ] **GL.7 Automate groove hardness / swing / mode (per-cycle tables, owner = groove)** (plan BR14 §GL.7; w2)
 - [-] **AU.BR14 Audit of the whole run: bugs, UI/UX intuitiveness, CPU / compiler optimisation** (after both lanes; user 2026-12-14) *(skipped: user 2026-12-14)*

@@ -79,10 +79,19 @@ struct DrumPattern {
   bool fill = false;          // the bar ends in a fill
   float fillFrom = -1.0f;     // where its first fill note sits (−1: none)
   uint32_t count = 0;         // hits in all rows
-  std::string figure;         // "16 steps", "8 steps, long + short"
+  std::string figure;         // "16 steps", "8 steps, long + short"; GL.6: "21 steps · 7 × 3 · 2+2+3"
+  // GL.6: the cycle as beats × sub-beats (sub 1: the steps are not a groove's grid), and the beat groups the bar plays
+  // (their sizes, in order) and the grouping inside each beat (empty: none) — the view marks their starts.
+  int32_t sub = 1;
+  std::vector<int32_t> groups, subGroups;
 };
 DrumPattern drumPattern(const Project& p, DeviceId device, Ticks at, int32_t barInPhrase, float gateVelocity = 0.787f,
                         double bpm = 120.0);
+// GL.6: the Grouping menu's items of Drum Sequencer `device` (engine::kDrumGroupingValues of them at most): "Auto ·
+// 2+2+3" (the conventional grouping of the beat count), "Vary", then the count's list (pq/core/meter_grouping.h) —
+// the beat count of the cycle at the start of the track's first groove section (else at tick 0). Empty: not a Drum
+// Sequencer.
+std::vector<std::string> drumGroupingChoices(const Project& p, DeviceId device);
 
 // AR.2 (was AP.10): the GLIDES of one step of note device `device` as its bend view draws and edits them (its values
 // now, at `bpm`): the step's length, the note's (Gate), and each side as the engine reads it (pq/engine/arp.h "Glides":

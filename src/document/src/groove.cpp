@@ -8,6 +8,8 @@
 #include <numeric>
 #include <utility>
 
+#include "pq/core/meter_grouping.h"
+
 namespace pq::doc {
 
 namespace {
@@ -167,10 +169,11 @@ GrooveFigure grooveFigure(const Groove& in, Ticks bar) {
     f.period = std::max<Ticks>(bar, 0);
     f.n = static_cast<int32_t>(std::clamp<Ticks>(f.period, 0, 16));
     for (int32_t k = 0; k < f.n; ++k) f.src[static_cast<std::size_t>(k)] = f.dst[static_cast<std::size_t>(k)] = tupletPosition(0, f.period, f.n, k);
+    f.beats = f.n;
     return f;
   }
   f.period = g.period;
-  f.n = g.divisions;
+  f.n = f.beats = g.divisions;
   const std::vector<GrooveNode> nodes = grooveNodes(g);
   for (std::size_t k = 0; k < nodes.size(); ++k) {
     f.src[k + 1] = nodes[k].src;
@@ -353,7 +356,7 @@ WarpCycleId addGrooveCycle(WarpPool& pool, const Groove& g) {
   return pool.addCycle(g.period, w, std::isnan(g.amount) ? 1.0 : static_cast<double>(g.amount));
 }
 
-// ---- Layers (GL.1) ------------------------------------------------------------------------------------------------
+// ---- Layers (GL.1; nested since GL.6: groove.h "Layers") --------------------------------------------------------------
 
 namespace {
 
@@ -365,18 +368,63 @@ Ticks periodLcm(Ticks a, Ticks b) noexcept {
   return q > kMaxGroovePeriod / b ? 0 : q * b;
 }
 
+int32_t barBeats(const Groove& bar) noexcept { return std::max<int32_t>(bar.divisions, 1); }
+
+// The written edge of beat cell k (0 … N) of a bar layer of period P cut in N.
+Ticks cellEdge(Ticks P, int32_t N, int32_t k) noexcept { return tupletPosition(0, P, N, k); }
+
+// The beat layer nested in the bar layer (bar on) as one cycle in `pool`. N divides the bar: the beat groove's own
+// periodic table over one cell (exactly GL.1's). Else one table over the bar: each written cell holds the beat groove
+// scaled to the cell (the cells are ⌊P/N⌋ or ⌈P/N⌉ ticks: each length's compiled map once, its knots placed in every
+// cell of that length; the cell edges are fixed points).
+WarpCycleId addNestedBeat(WarpPool& pool, const GrooveLayers& l) {
+  const Ticks P = l.bar.period;
+  const int32_t N = barBeats(l.bar);
+  if (P % N == 0) return addGrooveCycle(pool, grooveSetPeriod(l.beat, P / N));
+  struct Cell {
+    Ticks len = 0;
+    std::vector<WarpNode> knots;
+  };
+  std::array<Cell, 2> cells{Cell{P / N, {}}, Cell{P / N + 1, {}}};
+  for (Cell& c : cells) {
+    WarpPool tmp;
+    const WarpCycleId id = addGrooveCycle(tmp, grooveSetPeriod(l.beat, c.len));
+    if (id == kIdentityCycle) continue;
+    const WarpPiece piece{id, 0, c.len, 0};
+    const TimeWarp w = tmp.view(tmp.addWarp(std::span(&piece, 1)));
+    WarpCursor cur;
+    for (Ticks x = w.nextKnot(0, cur); x < c.len; x = w.nextKnot(x, cur)) c.knots.push_back({x, w.fwd(x)});
+  }
+  std::vector<WarpNode> nodes;
+  for (int32_t k = 0; k < N; ++k) {
+    const Ticks c0 = cellEdge(P, N, k), len = cellEdge(P, N, k + 1) - c0;
+    if (k > 0) nodes.push_back({c0, c0});
+    for (const Cell& c : cells)
+      if (c.len == len)
+        for (const WarpNode& n : c.knots) nodes.push_back({c0 + n.src, c0 + n.dst});
+  }
+  return pool.addCycle(P, nodes, 1.0);
+}
+
 }  // namespace
 
 Ticks grooveLayersPeriod(const GrooveLayers& l) noexcept {
-  const bool bar = layerOn(l.bar), beat = layerOn(l.beat);
-  if (bar && beat) return periodLcm(l.bar.period, l.beat.period);
-  return bar ? l.bar.period : beat ? l.beat.period : 0;
+  return layerOn(l.bar) ? l.bar.period : layerOn(l.beat) ? l.beat.period : 0;
+}
+
+Ticks grooveBeatPeriod(const GrooveLayers& l, Ticks standalone) noexcept {
+  if (!layerOn(l.bar)) return standalone;
+  const Ticks N = barBeats(l.bar);
+  return (l.bar.period + N / 2) / N;
 }
 
 GrooveLayers normalizeGrooveLayers(GrooveLayers l) {
   l.bar = normalizeGroove(std::move(l.bar));
   l.beat = normalizeGroove(std::move(l.beat));
-  if (layerOn(l.bar) && layerOn(l.beat) && periodLcm(l.bar.period, l.beat.period) == 0) l.beat = Groove{};
+  if (layerOn(l.bar) && layerOn(l.beat)) {
+    const Ticks cell = grooveBeatPeriod(l, 0);
+    l.beat = cell >= 2 ? grooveSetPeriod(l.beat, cell) : Groove{};
+  }
   return l;
 }
 
@@ -388,17 +436,73 @@ uint64_t grooveLayersHash(const GrooveLayers& l) noexcept {
   return grooveHash(l.bar) * 1099511628211ull ^ grooveHash(l.beat);
 }
 
-const Groove& grooveLeadLayer(const GrooveLayers& l) noexcept {
-  if (layerOn(l.bar) && l.bar.divisions >= 2 && !grooveIsStraight(l.bar)) return l.bar;
-  return layerOn(l.beat) ? l.beat : l.bar;
+GrooveMeter grooveMeter(const GrooveLayers& l) noexcept {
+  if (layerOn(l.bar)) return {l.bar.period, barBeats(l.bar), layerOn(l.beat) ? std::max<int32_t>(l.beat.divisions, 1) : 1};
+  if (layerOn(l.beat)) return {l.beat.period, 1, std::max<int32_t>(l.beat.divisions, 1)};
+  return {};
+}
+
+GrooveFigure grooveLayersFigure(const GrooveLayers& in) {
+  GrooveFigure f;
+  const GrooveLayers l = normalizeGrooveLayers(in);
+  const GrooveMeter m = grooveMeter(l);
+  if (m.period < 2 || m.beats < 1) return f;
+  f.period = m.period;
+  f.beats = m.beats;
+  f.sub = m.sub;
+  const int64_t n = static_cast<int64_t>(m.beats) * m.sub;
+  if (n > kMaxFigure) return f;  // (n = 0: no figure)
+  f.n = static_cast<int32_t>(n);
+  const bool bar = layerOn(l.bar);
+  const GrooveFigure barF = bar ? grooveFigure(l.bar, l.bar.period) : GrooveFigure{};
+  const GrooveFigure beatF = layerOn(l.beat) ? grooveFigure(l.beat, l.beat.period) : GrooveFigure{};
+  bool beatClasses = false;
+  for (int32_t j = 0; j < beatF.n; ++j) beatClasses = beatClasses || beatF.cls[static_cast<size_t>(j)] != 0;
+  // Played places through the composed map (amounts applied).
+  Ticks period = 0;
+  std::vector<WarpNode> nodes;
+  grooveComposed(l, GrooveFollow::Both, period, nodes);
+  WarpPool pool;
+  const WarpCycleId cyc = period >= 2 ? pool.addCycle(period, nodes, 1.0) : kIdentityCycle;
+  const WarpPiece piece{cyc, 0, m.period, 0};
+  const TimeWarp w = cyc == kIdentityCycle ? TimeWarp{} : pool.view(pool.addWarp(std::span(&piece, 1)));
+  WarpCursor cur;
+  for (int32_t k = 0; k < m.beats; ++k) {
+    const Ticks c0 = cellEdge(m.period, m.beats, k), len = cellEdge(m.period, m.beats, k + 1) - c0;
+    for (int32_t j = 0; j < m.sub; ++j) {
+      const auto i = static_cast<size_t>(k * m.sub + j);
+      f.src[i] = tupletPosition(c0, len, m.sub, j);
+      f.dst[i] = w.identity() ? f.src[i] : w.fwd(f.src[i], cur);
+      f.cls[i] = beatClasses ? beatF.cls[static_cast<size_t>(j)] : bar ? barF.cls[static_cast<size_t>(k)] : uint8_t{0};
+    }
+  }
+  return f;
+}
+
+std::string grooveMeterLabel(const GrooveMeter& m) {
+  if (m.period < 2 || m.beats < 1) return {};
+  if (m.beats == 1) return std::to_string(m.sub) + " per beat";  // (a lone beat layer: no bar layer counts the beats)
+  std::string s = std::to_string(m.beats);
+  if (m.sub > 1) s += " \xC3\x97 " + std::to_string(m.sub);  // ×
+  const MeterGrouping g = grouping(m.beats, groupingDefault(m.beats, false));
+  bool twos = true;
+  for (int32_t i = 0; i < g.count; ++i) twos = twos && g.size[static_cast<size_t>(i)] == 2;
+  if (g.count >= 2 && !twos) {
+    char buf[64];
+    const size_t len = formatGrouping(g, buf);
+    s += " \xC2\xB7 " + std::string(buf, len);  // ·
+  }
+  return s;
 }
 
 void grooveComposed(const GrooveLayers& l, GrooveFollow follow, Ticks& period, std::vector<WarpNode>& nodes) {
   period = 0;
   nodes.clear();
-  // Each layer's compiled cycle (amount applied, monotone): the exact integer maps the composition is made of.
+  // Each layer's compiled cycle (amount applied, monotone): the exact integer maps the composition is made of. The beat
+  // layer nests in the bar layer when that is on (addNestedBeat).
   WarpPool tmp;
-  const WarpCycleId beat = follow != GrooveFollow::Bar && layerOn(l.beat) ? addGrooveCycle(tmp, l.beat) : kIdentityCycle;
+  const bool beatOn = follow != GrooveFollow::Bar && layerOn(l.beat);
+  const WarpCycleId beat = !beatOn ? kIdentityCycle : layerOn(l.bar) ? addNestedBeat(tmp, l) : addGrooveCycle(tmp, l.beat);
   const WarpCycleId bar = follow != GrooveFollow::Beat && layerOn(l.bar) ? addGrooveCycle(tmp, l.bar) : kIdentityCycle;
   if (beat == kIdentityCycle && bar == kIdentityCycle) return;
   const Ticks pb = tmp.cyclePeriod(beat), pa = tmp.cyclePeriod(bar);
@@ -425,7 +529,7 @@ void grooveComposed(const GrooveLayers& l, GrooveFollow follow, Ticks& period, s
 
 WarpCycleId addGrooveCycle(WarpPool& pool, const GrooveLayers& l, GrooveFollow follow) {
   // (One warped layer: grooveComposed returns its compiled nodes, which addCycle at amount 1 keeps as they are, so the
-  // table is exactly addGrooveCycle(pool, that layer)'s.)
+  // table is exactly that layer's.)
   Ticks period = 0;
   std::vector<WarpNode> nodes;
   grooveComposed(l, follow, period, nodes);

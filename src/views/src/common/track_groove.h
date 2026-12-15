@@ -52,7 +52,7 @@ public:
   doc::GrooveLayers shownLayers() const;
   doc::Groove shownLayer() const;
   // A layer's default at `at` (groove_layer.h layerDefault over the shared grid at its reference zoom).
-  doc::Groove layerDefault(doc::GrooveLayer l, Ticks at) const;
+  doc::Groove layerDefault(doc::GrooveLayer l, Ticks at, const doc::GrooveLayers* section = nullptr) const;
   // The range a new section would get (the loop while on, else the whole song).
   TickRange createRange() const;
   bool create();

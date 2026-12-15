@@ -112,7 +112,7 @@ TEST_CASE("GR.12 / GL.5 RegionWarps: a track's warp is the sections of the groov
 
 TEST_CASE("GL.1 RegionWarps: the note warp is both layers composed; Bar / Beat name each layer alone") {
   Fixture f;
-  const Groove barMos = grooveSetMos(grooveDivide(W, 8), 3, 5);
+  const Groove barMos = grooveSetMos(grooveDivide(W, 4), 1, 3);  // (GL.6: 4 beats, so the beat layer is swing8's beat)
   // Lead: both layers over [0, 2W); Bass: the beat layer only over [0, W); Kick: the bar layer only over [W, 2W).
   setRegions(f, {R{{0, 2 * W}, GrooveLayers{barMos, swing8()}, f.lead},
                  R{{0, W}, beatOf(swing8()), f.bass},

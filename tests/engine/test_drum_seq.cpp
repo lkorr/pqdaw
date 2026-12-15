@@ -14,6 +14,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <map>
 #include <optional>
@@ -221,10 +222,7 @@ std::vector<Hit> kernelBar(const std::vector<double>& stepAt, const std::vector<
     fig->cls[static_cast<size_t>(k)] = cls.empty() ? 0 : cls[static_cast<size_t>(k)];
     fig->amp[static_cast<size_t>(k)] = 1.0f;
   }
-  e::DrumFrame frame;
-  frame.beats = beats;
-  frame.groups = e::drumGroupsOf(p.groups, beats);
-  frame.barMs = (t1 - t0) / kSr * 1000.0;
+  const e::DrumFrame frame = e::drumSeqFrame(beats, 1, false, n, p, barInPhrase, (t1 - t0) / kSr * 1000.0);
   e::DrumParams dp = p.pattern;
   dp.gate = gateVel / e::kDrumGateFullVelocity;  // (the counts' scale; the Ride switch is the knob's: DR.6)
   auto bar = std::make_unique<e::DrumBar>();
@@ -268,10 +266,7 @@ std::vector<Queued> kernelQueue(const std::vector<double>& stepAt, int32_t beats
     fig->phase[static_cast<size_t>(k)] = (stepAt[static_cast<size_t>(k)] - t0) / (t1 - t0);
     fig->amp[static_cast<size_t>(k)] = 1.0f;
   }
-  e::DrumFrame frame;
-  frame.beats = beats;
-  frame.groups = e::drumGroupsOf(p.groups, beats);
-  frame.barMs = (t1 - t0) / kSr * 1000.0;
+  const e::DrumFrame frame = e::drumSeqFrame(beats, 1, false, n, p, barInPhrase, (t1 - t0) / kSr * 1000.0);
   auto bar = std::make_unique<e::DrumBar>();
   e::drumBar(*fig, frame, p.pattern, kit.shape(), barInPhrase, carry, *bar);
   std::vector<Queued> out;
@@ -430,9 +425,9 @@ TEST_CASE("drum seq (DR.3): a param change (a mapped slot) lands at the next bar
   const e::DrumSeqParams p = plain();
   const auto im = imageOf();
   using M = e::DrumSeqStage::Mapping;
-  // Density from slot 0 as a knob position (0 … 2), Feel from slot 1, Groups from slot 2
+  // Density from slot 0 as a knob position (0 … 2), Feel from slot 1, Grouping from slot 2
   const std::vector<M> map = {{e::DrumSeqParamId::Density, 0, 2.0f, 0.0f}, {e::DrumSeqParamId::Feel, 1, 6.0f, 0.0f},
-                              {e::DrumSeqParamId::Groups, 2, 11.0f, 0.0f}};
+                              {e::DrumSeqParamId::Grouping, 2, 5.0f, 0.0f}};
   Harness h;
   h.params = {0.5f, 1.0f / 6.0f, 0.0f};
   e::DrumSeqStage base(p, map, im);
@@ -454,18 +449,29 @@ TEST_CASE("drum seq (DR.3): a param change (a mapped slot) lands at the next bar
   std::sort(want.begin(), want.end());
   CHECK(within(got, kBar, 3 * kBar - 6000) == within(want, kBar, 3 * kBar - 6000));
   CHECK(within(got, kBar, 2 * kBar) != within(same, kBar, 2 * kBar));
-  // Groups: a preset that adds up (2+2) is Auto's 4/4; 3+3+2 over 4 beats does not add up: Auto
+  // GL.6 Grouping: Auto / Vary / the items of the beat count's list (pq/core/meter_grouping.h)
   e::DrumSeqParams g;
-  e::setDrumSeqStageParam(g, e::DrumSeqParamId::Groups, 2.0f);
-  CHECK(g.groups == 2);
-  CHECK(e::drumGroupsOf(2, 4).count == e::autoDrumGroups(4).count);
-  CHECK(e::drumGroupsOf(2, 8).count == 3);
-  CHECK(e::drumGroupsOf(3, 7).size[0] == 3);
-  e::setDrumSeqStageParam(g, e::DrumSeqParamId::Groups, 99.0f);
-  CHECK(g.groups == 11);  // (DR.6: 3+3+3 and 3+3+3+3 added)
-  CHECK(e::drumGroupsOf(10, 9).count == 3);
-  CHECK(e::drumGroupsOf(11, 12).count == 4);
-  CHECK(e::drumGroupsOf(11, 12).size[3] == 3);
+  e::setDrumSeqStageParam(g, e::DrumSeqParamId::Grouping, 3.0f);
+  CHECK(g.grouping == 3);
+  e::setDrumSeqStageParam(g, e::DrumSeqParamId::Grouping, 99.0f);
+  CHECK(g.grouping == e::kDrumGroupingValues - 1);
+  CHECK(e::drumGroupsOf(4, 0).count == e::autoDrumGroups(4).count);
+  CHECK(e::drumGroupsOf(8, 1).count == 3);  // 3+3+2
+  CHECK(e::drumGroupsOf(7, 0).size[2] == 3);  // Auto 7 = 2+2+3 (rachenitsa)
+  CHECK(e::drumGroupsOf(9, 1).count == 3);  // 3+3+3
+  // Auto, an item, an item past the list (Auto), the inner default (mishra 7 = 3+2+2), compound threes
+  CHECK(e::drumGroupingIndex(e::kDrumGroupingAuto, 7, false, false, 0, 0) == 0);
+  CHECK(e::drumGroupingIndex(e::kDrumGroupingFirstItem + 2, 7, false, false, 0, 0) == 2);
+  CHECK(e::drumGroupingIndex(e::kDrumGroupingFirstItem + 3, 7, false, false, 0, 0) == 0);
+  CHECK(e::drumGroupingIndex(e::kDrumGroupingFirstItem + 2, 7, true, false, 0, 0) == 1);
+  CHECK(e::drumGroupingIndex(e::kDrumGroupingAuto, 9, false, true, 0, 0) == 1);
+  // Vary: the convention on even phrases, another item on odd ones (the grouping changes at every phrase)
+  for (int32_t phrase = 0; phrase < 8; ++phrase) {
+    const int32_t i = e::drumGroupingIndex(e::kDrumGroupingVary, 7, false, false, 5, phrase);
+    if (phrase % 2 == 0) CHECK(i == 0);
+    else CHECK((i > 0 && i < pq::groupingCount(7)));
+  }
+  CHECK(e::drumGroupingIndex(e::kDrumGroupingVary, 4, false, false, 5, 1) == 0);  // one item: nothing to vary
 }
 
 namespace {
@@ -615,10 +621,7 @@ TEST_CASE("drum seq (GL.1): each drum sounds through the groove layers its Follo
         fig->cls[static_cast<size_t>(k)] = cls[static_cast<size_t>(k)];
         fig->amp[static_cast<size_t>(k)] = 1.0f;
       }
-      e::DrumFrame frame;
-      frame.beats = 4;
-      frame.groups = e::drumGroupsOf(p.groups, 4);
-      frame.barMs = (both.back() - both.front()) / kSr * 1000.0;
+      const e::DrumFrame frame = e::drumSeqFrame(4, 1, false, 8, p, b, (both.back() - both.front()) / kSr * 1000.0);
       e::DrumParams dp = p.pattern;
       dp.gate = 1.0f;
       auto bar = std::make_unique<e::DrumBar>();
@@ -738,13 +741,15 @@ TEST_CASE("drum seq (DR.3): the cycle rule — tiled periods, a period of k bars
     CHECK(c.beats == beats);
     CHECK(c.capped == capped);
     CHECK(e::drumFrameBeatsCapped(num) == capped);
-    // Auto over that bar: threes when compound, lattice's twos (a three first when odd) otherwise
-    const e::DrumGroups g = e::drumGroupsOf(0, c.beats, c.compound);
+    // Auto over that bar (GL.6: the grouping table): threes when compound, else the count's conventional grouping —
+    // twos in an even bar, the three last in an odd one (3 = 3)
+    const e::DrumGroups g = e::drumGroupsOf(c.beats, e::drumGroupingIndex(e::kDrumGroupingAuto, c.beats, false, c.compound, 0, 0));
     if (compound) {
       CHECK(g.count == c.beats / 3);
       for (int32_t k = 0; k < g.count; ++k) CHECK(g.size[static_cast<size_t>(k)] == 3);
     } else {
-      CHECK(g.size[0] == (c.beats % 2 == 0 ? 2 : 3));
+      CHECK(g.size[0] == (c.beats % 2 == 0 ? 2 : c.beats == 3 ? 3 : 2));
+      CHECK(g.size[static_cast<size_t>(g.count - 1)] == (c.beats % 2 == 0 ? 2 : 3));
     }
   }
   // the played tick of a step: through the warp, or itself for the straight 16ths
@@ -1232,6 +1237,7 @@ TEST_CASE("drum seq (DS.2): Level scales a drum's velocities, Nudge moves its no
   CHECK(nd.level[static_cast<size_t>(e::DrumRole::Snare)] == 0.0f);
 }
 
+<<<<<<< HEAD
 // ---- DS.4: pitch ------------------------------------------------------------------------------------------------------
 
 namespace {
@@ -1352,4 +1358,174 @@ TEST_CASE("drum seq (DS.4): pitch — all 0 plays every note at its pad key's Hz
   CHECK(bend.pitchVar[static_cast<size_t>(e::DrumRole::Snare)] == 0.0f);
   e::setDrumSeqStageParam(bend, e::drumBendMsParam(e::DrumRole::Snare), 0.0f);
   CHECK(bend.bendMs[static_cast<size_t>(e::DrumRole::Snare)] == e::kDrumBendMinMs);
+=======
+// ---- GL.6: the groove's metric grid and additive groupings ------------------------------------------------------------
+namespace {
+
+// A section of `beats` beats × `sub` steps per beat over a 4/4 bar (straight; `beats` 0: an old-style section that
+// leaves the beats to the signature).
+std::shared_ptr<e::DrumSeqImage> meterImage(int32_t beats, int32_t sub, int32_t n = -1) {
+  auto im = imageOf();
+  e::DrumSeqSection sec;
+  sec.start = 0;
+  sec.end = 64 * kBarTicks;
+  sec.period = kBarTicks;
+  const int32_t B = beats > 0 ? beats : 4;
+  sec.n = n > 0 ? n : B * sub;
+  sec.beats = beats;
+  sec.sub = sub;
+  const int32_t per = sec.n / B;  // (steps per beat as written: an old-style section's 16 are 4 per beat)
+  for (int32_t k = 0; k < B; ++k)
+    for (int32_t j = 0; j < per; ++j) {
+      const Ticks c0 = pq::tupletPosition(0, kBarTicks, B, k), c1 = pq::tupletPosition(0, kBarTicks, B, k + 1);
+      sec.src[static_cast<size_t>(k * per + j)] = pq::tupletPosition(c0, c1 - c0, per, j);
+    }
+  im->sections.push_back(sec);
+  return im;
+}
+
+// Bar `bar` of the phrase through the stage's own function (drumSeqBar) on the written steps.
+std::unique_ptr<e::DrumBar> meterBar(const e::DrumSeqImage& im, const e::DrumSeqParams& p, int32_t bar, e::DrumCarry& carry,
+                                     e::DrumCycleShape* shapeOut = nullptr) {
+  e::DrumCycleShape shape;
+  e::drumCycleAt(im, nullptr, 0, shape);
+  std::array<double, e::kDrumMaxSteps + 1> at{};
+  for (int32_t k = 0; k < shape.n; ++k) at[static_cast<size_t>(k)] = static_cast<double>(shape.src[static_cast<size_t>(k)]);
+  at[static_cast<size_t>(shape.n)] = static_cast<double>(shape.length);
+  auto fig = std::make_unique<e::DrumFigure>();
+  auto out = std::make_unique<e::DrumBar>();
+  REQUIRE(e::drumSeqBar(shape, at.data(), 2000.0, p, e::kDrumGateFullVelocity, im.kit, bar, carry, *fig, *out));
+  if (shapeOut != nullptr) *shapeOut = shape;
+  return out;
+}
+
+std::set<int32_t> stepsOf(const e::DrumBar& b, e::DrumRole role) {  // the main hits (no fills, ghosts)
+  std::set<int32_t> s;
+  for (int32_t i = 0; i < b.count; ++i) {
+    const e::DrumEvent& ev = b.events[static_cast<size_t>(i)];
+    if (ev.role == role && ev.step >= 0 && (ev.flags & (e::kDrumEventFill | e::kDrumEventGhost)) == 0) s.insert(ev.step);
+  }
+  return s;
+}
+
+}  // namespace
+
+TEST_CASE("drum seq (GL.6): the cycle's beats and sub-beats are the groove's; ÷4 × 4 in 4/4 plays exactly as before") {
+  e::DrumCycleShape s;
+  e::drumCycleAt(*meterImage(7, 3), nullptr, 0, s);
+  CHECK(s.n == 21);
+  CHECK(s.beats == 7);
+  CHECK(s.sub == 3);
+  CHECK_FALSE(s.straight);
+  // A section that leaves the beats to the signature (beats 0) reads the bar's, as before GL.6.
+  e::drumCycleAt(*meterImage(0, 1, 16), nullptr, 0, s);
+  CHECK(s.beats == 4);
+  CHECK(s.sub == 1);
+  // ÷4 × 4 (16 steps, beats 4 from the groove) = the same 16 steps with the signature's 4 beats: bar for bar.
+  for (const e::DrumFeel feel : {e::DrumFeel::Backbeat, e::DrumFeel::Depth, e::DrumFeel::Push}) {
+    e::DrumSeqParams p = plain();
+    p.pattern.feel = feel;
+    e::DrumCarry c1, c2;
+    for (int32_t bar = 0; bar < 8; ++bar) {
+      const auto a = meterBar(*meterImage(4, 4), p, bar, c1);
+      const auto b = meterBar(*meterImage(0, 1, 16), p, bar, c2);
+      REQUIRE(a->count == b->count);
+      for (int32_t i = 0; i < a->count; ++i) {
+        const e::DrumEvent &x = a->events[static_cast<size_t>(i)], &y = b->events[static_cast<size_t>(i)];
+        CHECK(x.phase == y.phase);
+        CHECK(x.velocity == y.velocity);
+        CHECK(x.role == y.role);
+        CHECK(x.step == y.step);
+      }
+    }
+  }
+}
+
+TEST_CASE("drum seq (GL.6): in a bar of 7 (2+2+3) kick and snare land only on the groups' starts — beats 0, 2, 4") {
+  for (const int32_t sub : {1, 3, 4}) {
+    for (const e::DrumFeel feel : {e::DrumFeel::Even, e::DrumFeel::Backbeat, e::DrumFeel::Depth}) {
+      for (const int32_t seed : {0, 7, 1234}) {
+        CAPTURE(sub);
+        CAPTURE(static_cast<int>(feel));
+        CAPTURE(seed);
+        e::DrumSeqParams p = plain();
+        p.pattern.feel = feel;
+        p.pattern.seed = seed;
+        p.pattern.fill = 0.0f;  // (a fill plays on every step it reaches)
+        const auto im = meterImage(7, sub);
+        e::DrumCarry carry;
+        std::set<int32_t> kicks, snares;
+        for (int32_t bar = 0; bar < 4; ++bar) {
+          const auto b = meterBar(*im, p, bar, carry);
+          for (const int32_t k : stepsOf(*b, e::DrumRole::Kick)) kicks.insert(k);
+          for (const int32_t k : stepsOf(*b, e::DrumRole::Snare)) snares.insert(k);
+        }
+        const std::set<int32_t> starts{0, 2 * sub, 4 * sub};
+        CHECK(kicks.count(0) == 1);
+        for (const int32_t k : kicks) CHECK(starts.count(k) == 1);
+        for (const int32_t k : snares) CHECK(starts.count(k) == 1);
+        CHECK(snares.count(2 * sub) == 1);  // the snare answers on the second group's start
+      }
+    }
+  }
+  // 3+2 (Auto 5): kick on the 1, snare on the second group (beat 3); 2+2+2+3 (Auto 9): kick 0, 4, snare 2, 6.
+  e::DrumSeqParams p = plain();
+  p.pattern.fill = 0.0f;
+  e::DrumCarry carry;
+  auto five = meterBar(*meterImage(5, 2), p, 1, carry);
+  CHECK(stepsOf(*five, e::DrumRole::Kick) == std::set<int32_t>{0});
+  CHECK(stepsOf(*five, e::DrumRole::Snare) == std::set<int32_t>{6});
+  auto nine = meterBar(*meterImage(9, 2), p, 1, carry);
+  CHECK(stepsOf(*nine, e::DrumRole::Kick) == std::set<int32_t>{0, 8});
+  CHECK(stepsOf(*nine, e::DrumRole::Snare) == std::set<int32_t>{4, 12});
+}
+
+TEST_CASE("drum seq (GL.6): a grouping inside the beat accents its starts; Grouping picks and varies the groups") {
+  // 4 beats × 5 (khanda: 3+2): the hat is louder on each beat's third sub-beat (the second group's start) than on the
+  // sub-beats around it.
+  e::DrumSeqParams p = plain();
+  p.pattern.fill = 0.0f;
+  p.pattern.open = 0.0f;  // (an open hat takes the closed hat's step)
+  e::DrumCarry carry;
+  const auto b = meterBar(*meterImage(4, 5), p, 1, carry);
+  std::array<float, 20> hat{};
+  for (int32_t i = 0; i < b->count; ++i) {
+    const e::DrumEvent& ev = b->events[static_cast<size_t>(i)];
+    if (ev.role == e::DrumRole::Hat && ev.step >= 0 && (ev.flags & e::kDrumEventOrnament) == 0) hat[static_cast<size_t>(ev.step)] = ev.velocity;
+  }
+  for (int32_t beat = 0; beat < 4; ++beat) {
+    CAPTURE(beat);
+    const auto v = [&](int32_t j) { return hat[static_cast<size_t>(beat * 5 + j)]; };
+    CHECK(v(3) > v(2));
+    CHECK(v(3) > v(4));
+  }
+  // The same bar of 4 × 4 (2+2 inside: equal) has no such accent: the frame carries no inner grouping.
+  const e::DrumFrame even = e::drumSeqFrame(4, 4, false, 16, p, 0, 2000.0);
+  CHECK(even.subGroups.count == 2);  // 2+2 (equal: adds nothing)
+  const e::DrumFrame khanda = e::drumSeqFrame(4, 5, false, 20, p, 0, 2000.0);
+  CHECK(khanda.subGroups.count == 2);
+  CHECK(khanda.subGroups.size[0] == 3);
+  CHECK(khanda.accent == e::DrumAccent::Lattice);  // (4 beats: 2+2, the backbeat)
+  // Grouping: an item of the list; Vary changes it at the phrase boundary (phrase 4 bars: bars 4 … 7 are phrase 1).
+  p.grouping = e::kDrumGroupingFirstItem + 1;  // 7 = 3+2+2
+  e::DrumFrame f = e::drumSeqFrame(7, 1, false, 7, p, 0, 2000.0);
+  CHECK(f.groups.size[0] == 3);
+  CHECK(f.accent == e::DrumAccent::Starts);
+  p.grouping = e::kDrumGroupingVary;
+  p.pattern.phrase = 4;
+  const e::DrumFrame a = e::drumSeqFrame(7, 3, false, 21, p, 3, 2000.0), v = e::drumSeqFrame(7, 3, false, 21, p, 4, 2000.0);
+  CHECK(a.groups.size[2] == 3);  // phrase 0: the convention, 2+2+3
+  CHECK(v.groups.size[2] != 3);  // phrase 1: another grouping of 7
+  CHECK(a.subGroups.size[0] == 3);
+  CHECK(v.subGroups.count == 1);  // (3 has one grouping: inside the beat it stays)
+  // and the kick follows it: in phrase 1 the kicks sit on that grouping's starts
+  e::DrumCarry c2;
+  p.pattern.fill = 0.0f;
+  const auto im = meterImage(7, 1);
+  const auto vb = meterBar(*im, p, 5, c2);
+  std::set<int32_t> starts;
+  for (int32_t i = 0, at = 0; i < v.groups.count; at += v.groups.size[static_cast<size_t>(i)], ++i) starts.insert(at);
+  for (const int32_t k : stepsOf(*vb, e::DrumRole::Kick)) CHECK(starts.count(k) == 1);
+  for (const int32_t k : stepsOf(*vb, e::DrumRole::Snare)) CHECK(starts.count(k) == 1);
+>>>>>>> origin/task/GL.6-nested-layers
 }
