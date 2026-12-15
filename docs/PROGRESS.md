@@ -2795,3 +2795,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: before the last rebase pq_tests_document 534/534, pq_tests_views 1502/1502, playback GL.7/GR 3/3, project parallel scenario 2/2; after rebasing onto GL.3 (orchestrator) pq_tests_document + pq_tests_timeline 2/2.
 - Perf / CPU-efficiency check: off-thread; 4096 ramped bars → 2048 spans in 19–28 ms; RT lookup unchanged, RtScope 0.
 - Notes/blockers: steps per bar-layer cycle (beat-layer lanes too); strip rows + drum steps use static values; no hand override of an automated control. Not checked live.
+
+## 2026-12-15 · DF.2 · task/DF.2-panel-warp
+- Did: Drum Sequencer drum values open BELOW the grid (chevron strip; closed 680 × 176 unchanged, open 680 × 338, Device view grows down); DS.3 "side" look deleted. Grid already used the played warp; the bug was the view's cache key ignoring groove-only edits (layers, GL.7 lanes on other tracks): now keyed by a cached TrackRegionWarp version, which is also passed to the pattern computation; beat lines drawn through the warp (DrumPattern::beatAt).
+- Verified: pq_tests_views default tier 100 % after rebase; DS.3 dispatch test checks heights; new DF.2 test fails on the old key.
+- Perf / CPU-efficiency check: groove compile once per groove-key change, never per frame; bar recompute reuses it instead of compiling the project. Not timed.
+- Notes/blockers: 6 drumseq goldens moved (chevron strip, values below). Not checked live.
