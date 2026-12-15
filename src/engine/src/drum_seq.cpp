@@ -2,6 +2,7 @@
 #include "pq/engine/drum_seq.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <iterator>
@@ -313,7 +314,7 @@ struct DrumSeqStage::State {
     Ticks start = 0, length = 0;  // song clock: written ticks
     int32_t n = 0;                // its steps
     int64_t s0 = 0, s1 = 0;       // clock samples [s0, s1)
-    double end = 0.0;             // its real-valued end (the free clock's next start)
+    double begin = 0.0, end = 0.0;  // its real-valued start / end (the free clock's: its span when built again)
     int32_t phraseBar = 0;
     DrumCarry carryIn, carryOut;
   };
@@ -322,6 +323,20 @@ struct DrumSeqStage::State {
     uint32_t id = 0;   // 0: already sent
     int16_t key = -1;
   };
+  // DF.1: a note handed out of the queue — what a live rebuild must not play again (one record per note-on of the
+  // running cycle and the one built ahead; `used`: the rebuild that matched it last).
+  struct Fired {
+    int32_t bar = 0;
+    int16_t key = -1, step = -1, timeStep = 0;
+    float frac = 0.0f;
+    uint32_t used = 0;
+  };
+  struct WarpKey {
+    const void* spans = nullptr;
+    size_t count = 0;
+    friend bool operator==(const WarpKey&, const WarpKey&) = default;
+  };
+  static WarpKey keyOf(const TimeWarp& w) noexcept { return {w.spans().data(), w.spans().size()}; }
   // What a republished chain's stage adopts (trivially copyable).
   struct Run {
     std::array<NoteEvent, kDrumSeqMaxGate> held{};  // the gate notes, in press order
@@ -337,6 +352,16 @@ struct DrumSeqStage::State {
     uint32_t offHead = 0, offCount = 0;
     uint32_t nextId = 0;
     int32_t litStep = -2, litBar = -1;
+    // DF.1: what the queued cycles were built from (the last build: every valid cycle is built from the same), so a
+    // change is seen and the cycles built again from the playhead (drum_seq.h "Live changes").
+    DrumSeqParams built;
+    float builtVel = 0.0f;
+    std::array<WarpKey, 3> builtWarp{};  // warp, warpBar, warpBeat (song clock)
+    bool imageDirty = false;             // a new image arrived since the last build
+    int64_t liveAt = INT64_MIN / 2;      // engine time of the last live rebuild (the rate limit)
+    uint32_t liveSerial = 0;
+    std::array<Fired, kQueue> fired;
+    uint32_t firedCount = 0;
   };
   static_assert(std::is_trivially_copyable_v<Run>);
 
@@ -344,9 +369,13 @@ struct DrumSeqStage::State {
   const DrumSeqImage* image = nullptr;
   DrumSeqImage none;  // no figures, no kit
   uint32_t index = 0;
-  uint64_t bars = 0;
+  uint64_t bars = 0, live = 0;
   std::vector<DrumTraceNote>* trace = nullptr;
   NoteStageStatus* status = nullptr;
+  // DF.1: each mapping's raw value (slot + mods, as bits) at the last look: an unmoved slot costs a load and a
+  // compare per block; `paramsDirty`: a move gave params other than the built ones (kept while rate-limited).
+  std::vector<uint32_t> raw;
+  bool rawValid = false, paramsDirty = false;
   // per block
   const NoteStageBlock* b = nullptr;
   EventBuffer* out = nullptr;
@@ -371,6 +400,7 @@ struct DrumSeqStage::State {
     r.running = false;
     r.cur.valid = r.next.valid = false;
     r.head = r.count = 0;
+    r.firedCount = 0;
     if (status != nullptr && r.litStep != -1) {
       const int32_t lanes[1] = {-1};
       status->writePulse(0, -1, -1.0f);
@@ -499,14 +529,14 @@ struct DrumSeqStage::State {
     return layerAt[f == WarpFollow::Bar ? 0 : 1];
   }
   // The free clock's bar from clock sample `start`.
-  void freeShape(double start) noexcept {
+  void freeShape(double start, double length = 0.0) noexcept {
     const double bpm = b->clock.bpm > 0.0 && std::isfinite(b->clock.bpm) ? b->clock.bpm : 120.0;
     const double bpb = b->clock.beatsPerBar > 0.0 && std::isfinite(b->clock.beatsPerBar) ? b->clock.beatsPerBar : 4.0;
     int64_t beats = 4;
     if (std::floor(bpb) == bpb) beats = static_cast<int64_t>(bpb);
     else if (std::floor(2.0 * bpb) == 2.0 * bpb) beats = static_cast<int64_t>(2.0 * bpb);
     drumStraightCycle(0, static_cast<Ticks>(std::llround(bpb * static_cast<double>(kPpq))), drumFrameBeats(beats), shape);
-    const double len = std::max(bpb * 60.0 / bpm * sr(), 1.0);
+    const double len = length > 0.0 ? length : std::max(bpb * 60.0 / bpm * sr(), 1.0);
     for (int32_t k = 0; k <= shape.n; ++k)
       stepAt[static_cast<size_t>(k)] = start + len * static_cast<double>(k) / static_cast<double>(shape.n);
   }
@@ -524,14 +554,18 @@ struct DrumSeqStage::State {
     const double t0 = stepAt[0], t1 = stepAt[static_cast<size_t>(shape.n)];
     c.s0 = roundSample(t0);
     c.s1 = std::max(roundSample(t1), c.s0 + 1);
+    c.begin = t0;
     c.end = t1;
   }
 
   // ---- one bar: `shape` + `stepAt` → drumBar → the queue. Events whose step sounded before `from − grace` are left
-  // out; the rest sound at `from` at the earliest — or, `earlySounded` (a loop wrap onto a bar line: the bar built
-  // ahead played them before the wrap), those that would sound before `from` are left out too. ----
-  // The params as the block has them (DS.2: read only when a bar is built — every one of them acts on a bar — so a
-  // block that builds none reads none, however many per-drum rows the device has).
+  // out; the rest sound at `from` at the earliest — or, Early (a loop wrap onto a bar line: the bar built ahead played
+  // them before the wrap), those that would sound before `from` are left out too. Live (DF.1, the bar built again
+  // from the playhead `from`): exactly the events that sound at or after `from` and are not a note already handed
+  // out (Fired). ----
+  enum class Mode : uint8_t { Normal, Early, Live };
+  // The params as the block has them (DS.2: read when a bar is built — every one of them acts on a bar — and, DF.1,
+  // when a mapped slot moved: rawMoved; an unmoved block reads none, however many per-drum rows the device has).
   void readParams() noexcept {
     p = *base;
     const std::vector<Mapping>& mp = *map;
@@ -545,8 +579,25 @@ struct DrumSeqStage::State {
       if (have) setDrumSeqStageParam(p, m.id, v);
     }
   }
-  void build(Cycle& c, int32_t phraseBar, const DrumCarry& carryIn, int64_t from, int64_t grace, bool earlySounded = false) noexcept {
+  // Whether a note of bar `phraseBar` like `x` was handed out already (each record matches once per rebuild).
+  bool fired(const Entry& x, int32_t phraseBar) noexcept {
+    for (uint32_t i = 0; i < r.firedCount; ++i) {
+      Fired& f = r.fired[i];
+      if (f.used != r.liveSerial && f.bar == phraseBar && f.key == x.key && f.step == x.step && f.timeStep == x.timeStep && f.frac == x.frac) {
+        f.used = r.liveSerial;
+        return true;
+      }
+    }
+    return false;
+  }
+  void build(Cycle& c, int32_t phraseBar, const DrumCarry& carryIn, int64_t from, int64_t grace, Mode mode = Mode::Normal) noexcept {
     readParams();
+    // DF.1: what every valid cycle is now built from
+    r.built = p;
+    r.builtVel = r.numHeld > 0 ? r.held[r.numHeld - 1].velocity : 0.0f;
+    r.builtWarp = {keyOf(b->clock.warp), keyOf(b->clock.warpBar), keyOf(b->clock.warpBeat)};
+    r.imageDirty = false;
+    paramsDirty = false;
     const int32_t n = shape.n;
     const double t0 = stepAt[0], t1 = stepAt[static_cast<size_t>(n)];
     c.valid = true;
@@ -586,11 +637,16 @@ struct DrumSeqStage::State {
       x.frac = e.step < 0 ? std::clamp(e.parentFrac, 0.0f, 1.0f) : 0.0f;
       x.offsetMs = 0.0f;
       x.follow = p.follow[static_cast<size_t>(e.role)];
-      if (sampleOf(x) < from - grace) continue;  // its step / its place between steps: before the gate / the playhead
+      if (mode != Mode::Live && sampleOf(x) < from - grace) continue;  // its step / its place: before the gate / the playhead
       if (r.count >= kQueue) break;
       x.offsetMs = e.offsetMs + p.nudgeMs[static_cast<size_t>(e.role)];  // DS.2: the drum's Nudge
       const int64_t sounds = sampleOf(x);
-      if (earlySounded && sounds < from) continue;
+      if (mode != Mode::Normal && sounds < from) continue;
+      if (mode == Mode::Live) {
+        x.key = pad;
+        x.step = e.step;
+        if (fired(x, phraseBar)) continue;  // (it sounded before the change, ahead of its step)
+      }
       x.at = std::max(sounds, from);
       x.velocity = std::clamp(e.velocity * p.level[static_cast<size_t>(e.role)], 0.0f, 1.0f);  // DS.2: its Level
       const float fillAt = (e.flags & kDrumEventFill) != 0 && fillFrom < 1.0
@@ -614,6 +670,7 @@ struct DrumSeqStage::State {
     r.running = true;
     r.song = song;
     r.head = r.count = 0;
+    r.firedCount = 0;
     r.next.valid = false;
     const int64_t grace = ms(kDrumGateGraceMs);
     if (song) {
@@ -654,7 +711,8 @@ struct DrumSeqStage::State {
       r.head = r.count = 0;
       r.next.valid = false;
       songShapeAt(pos, 0);
-      build(r.cur, bar0, carry, pos, 0);
+      ++r.liveSerial;
+      build(r.cur, bar0, carry, pos, 0, Mode::Live);  // (DF.1: what sounded ahead of its step is not played again)
       return;
     }
     place(r.cur, pos);
@@ -697,16 +755,82 @@ struct DrumSeqStage::State {
     }
     r.head = r.count = 0;
     r.next.valid = false;
+    r.firedCount = 0;
     songShapeAt(pos, slack);
     early = early && pos - roundSample(stepAt[0]) <= slack;  // (only a bar that starts at the loop start has them)
-    build(r.cur, bar0, carry, pos, slack, early);
+    build(r.cur, bar0, carry, pos, slack, early ? Mode::Early : Mode::Normal);
   }
-  void buildNext(int64_t pos) noexcept {
+  void buildNext(int64_t pos, Mode mode = Mode::Normal) noexcept {
     if (r.song) songShape(r.cur.start + r.cur.length);
     else freeShape(r.cur.end);
-    build(r.next, r.cur.phraseBar + 1, r.cur.carryOut, pos, 0);
+    build(r.next, r.cur.phraseBar + 1, r.cur.carryOut, pos, 0, mode);
     r.next.s0 = r.cur.s1;  // (cycles tile)
     r.next.s1 = std::max(r.next.s1, r.next.s0 + 1);
+  }
+
+  // ---- DF.1: live changes (drum_seq.h "Live changes") ----
+  // Whether a mapped slot moved since the last look (as bits: a NaN that stays NaN is no move).
+  bool rawMoved() noexcept {
+    const std::vector<Mapping>& mp = *map;
+    const size_t n = mp.size();
+    bool moved = !rawValid;
+    for (size_t i = 0; i < n;) {
+      const size_t k = i;
+      const Mapping& m = mp[i++];
+      float v = m.param < b->params.size() ? b->params[m.param] : 0.0f;
+      for (; i < n && mp[i].add; ++i)
+        if (mp[i].param < b->mods.size()) v += b->mods[mp[i].param];
+      const uint32_t bits = std::bit_cast<uint32_t>(v);
+      if (raw[k] != bits) {
+        raw[k] = bits;
+        moved = true;
+      }
+    }
+    rawValid = true;
+    return moved;
+  }
+  // Whether anything the queued cycles were built from differs now: the params as the bar reads them (a slot that
+  // moves without changing them is no change), the gate's velocity, a new image, the region warps.
+  bool liveChanged() noexcept {
+    if (rawMoved()) {
+      readParams();
+      paramsDirty = !(p == r.built);
+    }
+    if (paramsDirty || r.imageDirty) return true;
+    if (r.numHeld > 0 && r.held[r.numHeld - 1].velocity != r.builtVel) return true;
+    return r.song && !(r.builtWarp[0] == keyOf(b->clock.warp) && r.builtWarp[1] == keyOf(b->clock.warpBar) &&
+                       r.builtWarp[2] == keyOf(b->clock.warpBeat));
+  }
+  // The running cycle (and the one built ahead) built again at clock sample `pos` with the same bar of the phrase and
+  // carry — the same seed, so what did not change plays as it would have — keeping only what sounds from `pos` on and
+  // was not handed out. Whatever was queued and is gone is withdrawn (it had not sounded: the queue holds only those).
+  void rebuildLive(int64_t pos) noexcept {
+    const bool ahead = r.next.valid;
+    r.head = r.count = 0;
+    r.next.valid = false;
+    if (r.song) {
+      songShape(r.cur.start);
+      if (shape.start != r.cur.start || shape.length != r.cur.length) songShapeAt(pos, 0);  // (new sections: another cycle)
+    } else {
+      freeShape(r.cur.begin, r.cur.end - r.cur.begin);
+    }
+    ++r.liveSerial;
+    r.liveAt = b->time;
+    ++live;
+    build(r.cur, r.cur.phraseBar, r.cur.carryIn, pos, 0, Mode::Live);
+    if (ahead) buildNext(pos, Mode::Live);
+  }
+  // Records `e` (just handed out) for live rebuilds.
+  void noteFired(const Entry& e) noexcept {
+    if (r.firedCount >= kQueue) return;  // (more than two bars' worth: not recorded)
+    r.fired[r.firedCount++] = {e.bar, e.key, e.step, e.timeStep, e.frac, 0};
+  }
+  // The running cycle is now bar `phraseBar` of the phrase: the records of the bars before it go.
+  void pruneFired(int32_t phraseBar) noexcept {
+    uint32_t w = 0;
+    for (uint32_t i = 0; i < r.firedCount; ++i)
+      if (r.fired[i].bar >= phraseBar) r.fired[w++] = r.fired[i];
+    r.firedCount = w;
   }
 
   // Clock samples [pos0, pos0 + (f1 − f0)) play at frames [f0, f1).
@@ -719,12 +843,18 @@ struct DrumSeqStage::State {
     }
     const int64_t end = pos0 + (f1 - f0);
     const int64_t ahead = ms(kDrumSeqLookaheadMs);
+    // DF.1: a change builds the bar again from here — at most once per block, and under a moving control at most
+    // every kDrumSeqLiveMs, unless a bar is to be built in this block anyway (it must not be built on stale values)
+    if (liveChanged() && r.liveAt != b->time &&
+        (b->time - r.liveAt >= ms(kDrumSeqLiveMs) || (!r.next.valid && end + ahead > r.cur.s1)))
+      rebuildLive(pos0);
     int64_t pos = pos0;
     while (pos < end) {
       if (pos >= r.cur.s1) {
         if (!r.next.valid) buildNext(pos);
         r.cur = r.next;
         r.next.valid = false;
+        pruneFired(r.cur.phraseBar);
         continue;
       }
       if (!r.next.valid && end + ahead > r.cur.s1) buildNext(pos);
@@ -732,6 +862,7 @@ struct DrumSeqStage::State {
       while (r.head < r.count && r.queue[r.head].at < lim) {
         const Entry& e = r.queue[r.head++];
         noteOn(f0 + static_cast<uint32_t>(std::max(e.at, pos) - pos0), e);
+        noteFired(e);
       }
       pos = lim;
     }
@@ -776,6 +907,7 @@ DrumSeqStage::DrumSeqStage(const DrumSeqParams& params, std::vector<Mapping> map
     for (const Mapping& a : map)
       if (a.add && a.id == m.id) map_.push_back(a);
   }
+  s_->raw.assign(map_.size(), 0u);  // DF.1
 }
 
 DrumSeqStage::~DrumSeqStage() = default;
@@ -784,11 +916,15 @@ void DrumSeqStage::setIndex(uint32_t index) { s_->index = index; }
 void DrumSeqStage::setTrace(std::vector<DrumTraceNote>* trace) noexcept { s_->trace = trace; }
 uint32_t DrumSeqStage::heldCount() const noexcept { return s_->r.numHeld; }
 uint64_t DrumSeqStage::barsBuilt() const noexcept { return s_->bars; }
+uint64_t DrumSeqStage::liveRebuilds() const noexcept { return s_->live; }
 
 bool DrumSeqStage::process(const NoteStageBlock& block, const EventList& in, EventBuffer& out) noexcept {  // RT-safe
   State& s = *s_;
   if (box_)
-    if (const DrumSeqImage* t = box_->take()) s.image = t;  // (used from the next bar built)
+    if (const DrumSeqImage* t = box_->take()) {  // DF.1: the running bar is built again with it
+      s.image = t;
+      s.r.imageDirty = true;
+    }
   if (in.count == 0 && s.r.numHeld == 0 && s.r.offCount == 0) return false;  // idle
   s.b = &block;
   s.out = &out;
@@ -811,7 +947,12 @@ bool DrumSeqStage::processStage(void* self, const NoteStageBlock& block, const E
 }
 
 void DrumSeqStage::adoptStage(void* self, void* old) noexcept {  // RT-safe
-  static_cast<DrumSeqStage*>(self)->s_->r = static_cast<DrumSeqStage*>(old)->s_->r;
+  State& s = *static_cast<DrumSeqStage*>(self)->s_;
+  const State& o = *static_cast<DrumSeqStage*>(old)->s_;
+  s.r = o.r;
+  // DF.1: another image (kit, sections) builds the running bar again; other params are seen at the next block (the
+  // slots are read afresh — rawValid is false — and compared with Run::built)
+  if (!(*s.image == *o.image)) s.r.imageDirty = true;
 }
 
 void DrumSeqStage::flushStage(void* self, uint32_t frame, EventBuffer& out, EventBuffer& held) noexcept {  // RT-safe

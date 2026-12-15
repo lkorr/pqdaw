@@ -678,12 +678,15 @@ NoteClip cloneNoteClip(const NoteClip& c, IdSource& ids);
 // Adds `section` (layers normalised) to groove `g`: the range is snapped to whole section periods from range.start (the
 // end to the nearest whole period, at least one) and replaces what it covers — a section it partly covers keeps its
 // WHOLE cycles outside the new range, in their phase (a cycle the new range cuts is dropped: identity there), one it
-// covers entirely goes. One SetGroove. Errors: no layer with period ≥ 2 and ≥ 2 divisions, start < 0, no such groove.
+// covers entirely goes. DF.1 (ticket 2026-12-14_23-48-34): a disabled groove is switched ON in the same step — a
+// groove edited where it cannot be heard was never the intent (the Master starts disabled). One SetGroove. Errors: no
+// layer with period ≥ 2 and ≥ 2 divisions, start < 0, no such groove.
 EditResult addGrooveSection(const Project& p, GrooveId g, GrooveSection section);
 // Removes groove `g`'s section starting at `start`. NotFound when there is none.
 EditResult deleteGrooveSection(const Project& p, GrooveId g, Ticks start);
 // The same section written to several grooves in ONE step (the strip's set): each groove's section at `removeStart`
-// goes (the one being replaced; nullopt: none), then `tmpl` is added by addGrooveSection's rules. One SetGroove per
+// goes (the one being replaced; nullopt: none), then `tmpl` is added by addGrooveSection's rules (a disabled groove is
+// switched on). One SetGroove per
 // groove that changes, labelled `label` (an empty edit when nothing changes). The first refusal is returned as is.
 EditResult setGrooveSections(const Project& p, std::span<const GrooveId> grooves, std::optional<Ticks> removeStart,
                              const GrooveSection& tmpl, std::string label);

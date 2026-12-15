@@ -108,6 +108,8 @@ TEST_CASE("GL.5 new groove, independent copy, enable") {
   // A copy of the Master (with a section) on Lead and Bass: a new named groove, enabled, assigned in one step.
   const GrooveId m = f.doc().masterGroove;
   must(f.store, ops::addGrooveSection(f.doc(), m, GrooveSection{{0, 2 * P}, beatOf(swing8())}));
+  CHECK(masterGrooveOf(f.doc())->enabled);  // DF.1: a section added switches the groove on
+  must(f.store, ops::setGrooveEnabled(f.doc(), m, false));
   CHECK_FALSE(masterGrooveOf(f.doc())->enabled);
   const size_t h0 = f.store.history().cursor();
   auto e = ops::newGroove(f.doc(), f.store.ids(), masterGrooveOf(f.doc()), std::vector<TrackId>{f.lead, f.bass}, "Paste Groove Copy");

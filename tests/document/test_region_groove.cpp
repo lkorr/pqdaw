@@ -305,8 +305,10 @@ TEST_CASE("GR.6 MIDI export: notes where their track's groove plays them (option
 TEST_CASE("GL.5 RegionWarps: the Master is disabled (straight); enabling it grooves every inheriting track; Off stays straight; a group's groove reaches its members; one table per groove") {
   Fixture f;
   const GrooveId m = f.doc().masterGroove;
-  // A section on the disabled Master: nothing plays it (identical to no groove at all).
+  // A section on the disabled Master: nothing plays it (identical to no groove at all). (DF.1: adding it switches the
+  // groove on; switched off again, the section is kept and plays nothing.)
   must(f.store, ops::addGrooveSection(f.doc(), m, GrooveSection{{0, 4 * P}, beatOf(swing8())}));
+  must(f.store, ops::setGrooveEnabled(f.doc(), m, false));
   CHECK(RegionWarps(f.doc()).empty());
   CHECK(RegionWarps::keyOf(f.doc()).users.empty());
   // Enabled: every track inherits it — Lead, Drums and Kick (through Drums), Bass, the return, the master.

@@ -120,7 +120,7 @@ struct GrooveSection {
 };
 // A named project groove, as a TuningSlot is a named tuning. `enabled` false: it plays straight, but its sections and
 // settings are kept (enabling it brings them back). The project's Master groove (Project::masterGroove) is created
-// disabled.
+// disabled; adding or editing a section switches a groove on (DF.1: ops::addGrooveSection / setGrooveSections).
 struct GrooveSlot {
   GrooveId id;
   std::string name;

@@ -9,11 +9,22 @@
 //                                     field is read twice (on-beat and on-step bumps blended)
 //   drum/grid 64 steps                of the worst case: the fields + step features alone
 //   drum/roles 64 steps density 2     of the worst case: the mapping (nine role rows) alone
+// DF.1: the Drum Sequencer STAGE (pq/engine/drum_seq.h "Live changes"), one 256-frame block at 48 kHz per call, the
+// engine time moving 1024 samples (21 ms: past kDrumSeqLiveMs) per call, the song playing on, a held gate, 2 s bars:
+//   drum/stage block <steps> idle     a block with no change (the live check: 13 mapped slots compared)
+//   drum/stage block <steps> live     the same with Density moving every call: each block rebuilds the running bar
+//                                     (and the bar built ahead for the last 180 ms of a bar). live − idle = the
+//                                     rebuild's cost
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
+#include "pq/core/time.h"
+#include "pq/core/time_warp.h"
 #include "pq/engine/drum_pattern.h"
+#include "pq/engine/drum_seq.h"
+#include "pq/engine/note_stage.h"
 #include "pq_bench.h"
 
 namespace {
@@ -55,9 +66,71 @@ void benchBar(pq::bench::Runner& runner, const std::string& name, int32_t steps,
   });
 }
 
+void benchStage(pq::bench::Runner& runner, int32_t steps, bool live) {
+  runner.add("drum/stage block " + std::to_string(steps) + (live ? " live" : " idle"), [steps, live](pq::bench::Context& ctx) {
+    auto im = std::make_shared<e::DrumSeqImage>();
+    for (int32_t r = 0; r < e::kDrumRoleCount; ++r) im->kit.key[static_cast<size_t>(r)] = static_cast<int16_t>(36 + r);
+    im->kit.toms = 3;
+    im->kit.tomKey = {60, 59, 58};
+    if (steps != 16) {  // a section of `steps` equal steps over each bar (4 beats)
+      e::DrumSeqSection sec;
+      sec.start = 0;
+      sec.end = int64_t{1} << 40;
+      sec.period = pq::kTicksPerWhole;
+      sec.n = steps;
+      sec.beats = 4;
+      sec.sub = steps / 4;
+      for (int32_t k = 0; k < steps; ++k) sec.src[static_cast<size_t>(k)] = k * pq::kTicksPerWhole / steps;
+      im->sections.push_back(sec);
+    }
+    e::DrumSeqParams p;
+    p.pattern.fill = 2.0f;
+    using M = e::DrumSeqStage::Mapping;
+    std::vector<M> map = {{e::DrumSeqParamId::Density, 0, 2.0f, 0.0f}};
+    for (int32_t r = 0; r < e::kDrumRoleCount; ++r) map.push_back({e::drumLevelParam(static_cast<e::DrumRole>(r)), 1, 2.0f, 0.0f});
+    e::DrumSeqStage st(p, map, im);
+    st.setIndex(0);
+    const pq::TempoPoint tp[] = {{0, 120.0}};
+    const pq::TempoMap tempo = pq::TempoMap::create(tp).value();
+    pq::TimeSigMap sigs;
+    std::vector<float> params = {0.5f, 0.5f};
+    e::EventBuffer in(16), out(4096);
+    int64_t t = 0, song = 0;  // engine time 1024 per call (the rate limit passes), the song contiguous
+    bool gate = true;
+    uint32_t flip = 0;
+    ctx.measure(
+        [&] {
+          in.clear();
+          if (gate) {
+            in.push(e::noteOn(0, 1, 261.6f, e::kDrumGateFullVelocity));
+            gate = false;
+          }
+          if (live) params[0] = (++flip & 1) != 0 ? 0.55f : 0.5f;
+          const e::ClockSegment seg{0, 256, true, song};
+          e::NoteStageBlock b;
+          b.time = t;
+          b.frames = 256;
+          b.clock.tempo = &tempo;
+          b.clock.signatures = &sigs;
+          b.clock.sampleRate = 48000.0;
+          b.clock.segments = &seg;
+          b.clock.numSegments = 1;
+          b.params = params;
+          out.clear();
+          (void)st.process(b, in.list(), out);
+          t += 1024;
+          song += 256;
+          pq::bench::doNotOptimize(out.size());
+        },
+        1, "ns/block");
+  });
+}
+
 }  // namespace
 
 void addDrumBenches(pq::bench::Runner& runner) {
+  for (const int32_t steps : {16, 64})
+    for (const bool live : {false, true}) benchStage(runner, steps, live);
   benchBar(runner, "bar 16 steps backbeat", 16, false, false, 4);
   benchBar(runner, "bar 16 steps backbeat fill", 16, false, true, 4);
   benchBar(runner, "bar 64 steps density 2 fill", 64, true, true, 4);

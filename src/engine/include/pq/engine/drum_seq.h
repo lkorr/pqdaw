@@ -52,9 +52,21 @@
 //                16ths.
 // An event of the bar sounds at its step's played time (an ornament: between its step's played ends, by its
 // parentFrac) + its offsetMs (humanise, flams). Offsets may be negative, so a bar is built kDrumSeqLookaheadMs BEFORE
-// it starts (the params, figure and kit as they are then: a knob or automation changes the pattern from the next bar
-// on); the first bar of a gate is built at the gate's start. drumBar runs once per bar on the audio thread (bench
-// "drum/…": ≈ 11 µs a typical bar, ≈ 80 µs the worst), into storage the stage owns.
+// it starts; the first bar of a gate is built at the gate's start. drumBar runs once per bar on the audio thread (bench
+// "drum/…": ≈ 11 µs a typical bar, ≈ 80 µs the worst), into storage the stage owns — plus once per live change.
+// ---- Live changes (DF.1) ---------------------------------------------------------------------------------------------
+// Every change is heard at once: when anything a queued bar was built from differs at a block — a param as the bar
+// reads it (a mapped slot or cable: knob, automation, modulation; a slot that moves without changing the param is no
+// change), the gate's velocity (the newest held note), a new image (kit, sections: the mailbox, or an adopted chain's
+// other image), the region warps (a groove edit: StageClock::warp / warpBar / warpBeat views of another pool) — the
+// running bar is built again (and the bar built ahead, if there is one) with the SAME bar of the phrase and carry, so
+// the same seed: what did not change plays as it would have. Of the rebuilt bar only the events that sound at or after
+// the playhead are queued, minus every note already handed out (a flam or a negative Nudge sounds ahead of its step:
+// each note-on of the two bars is recorded and matched once — bar, key, step, place); what was queued and is not in
+// the new bar is withdrawn (the queue holds only notes not yet sounded). Cost: at most one rebuild per block, and
+// under a control that keeps moving at most one per kDrumSeqLiveMs (the last value is always built; a bar due in the
+// block is built on current values regardless); an unmoved block costs one load + compare per mapped slot.
+// (A tempo / signature edit is the retime below, not a rebuild.)
 // A locate, a stop or a start while the gate is held restarts the phrase there (as a new gate). A LOOP WRAP
 // (ClockSegment::wrap) does not: the bar at the loop start is the next bar of the phrase and takes what the last bar
 // tells it (DrumCarry: a fill lands, an anticipated crash is held through the 1), so a loop shorter than the Phrase
@@ -71,9 +83,10 @@
 // sampler's choke group.
 //
 // ---- Realtime --------------------------------------------------------------------------------------------------------
-// process: no allocation, no lock; bounded work — per block the due events, once per bar drumBar plus one pass over
-// its ≤ kDrumMaxEvents events (an insertion into the time-ordered queue). An idle stage (no gate, nothing pending)
-// returns after two loads. Every buffer is in the stage object (≈ 120 KiB), allocated when the chain is built.
+// process: no allocation, no lock; bounded work — per block the due events and the live check (one compare per mapped
+// slot), once per bar drumBar plus one pass over its ≤ kDrumMaxEvents events (an insertion into the time-ordered
+// queue), a live rebuild ≤ 2 of those plus the fired-note match. An idle stage (no gate, nothing pending) returns
+// after two loads. Every buffer is in the stage object (≈ 150 KiB), allocated when the chain is built.
 
 #include <array>
 #include <cstdint>
@@ -98,6 +111,7 @@ inline constexpr double kDrumSeqLookaheadMs = 180.0;  // a bar is built this lon
                                                       // Nudge −50 ms)
 inline constexpr double kDrumGateGraceMs = 40.0;      // a gate this close to a bar line / a step still gets it
 inline constexpr double kDrumWrapSlackMs = 2.0;       // a loop end / start this close to a bar line is on it
+inline constexpr double kDrumSeqLiveMs = 10.0;        // DF.1: live rebuilds under a moving control at most this often
 inline constexpr float kDrumGateFullVelocity = 100.0f / 127.0f;  // the gate velocity that plays Density as set
 
 // One groove section of the track (doc::GrooveSection → doc::grooveLayersFigure): [start, end) in written song ticks,
@@ -128,7 +142,7 @@ struct DrumSeqKit {
 };
 
 // What the playback link publishes for a Drum Sequencer (built off the audio thread, read-only on it; a new one
-// reaches a running stage through its DrumSeqMailbox and is used from the next bar it builds).
+// reaches a running stage through its DrumSeqMailbox and rebuilds its running bar: "Live changes").
 struct DrumSeqImage {
   std::vector<DrumSeqSection> sections;  // by start, not overlapping
   DrumSeqKit kit;
@@ -156,6 +170,7 @@ struct DrumSeqParams {
   std::array<float, kDrumRoleCount> fillCents = drumFilled(0.0f);
   std::array<float, kDrumRoleCount> bendCents = drumFilled(0.0f);
   std::array<float, kDrumRoleCount> bendMs = drumFilled(kDrumBendDefMs);
+  friend bool operator==(const DrumSeqParams&, const DrumSeqParams&) = default;
 };
 // DS.4: the cents a note of the stage is played at (its drum's pitch, the seeded variation, the fill ramp): `role`'s
 // values in `p`, the note's `index` among its drum's notes of the bar, `fillAt` its place in the bar's fill (0 at the
@@ -228,8 +243,8 @@ public:
     float scale = 1.0f, offset = 0.0f;
     bool add = false;  // adds NoteStageBlock::mods[param] (a bus value, in the param's units) to the id's value
   };
-  // Non-RT. `params`: the values of every param (DS.2: a mapped one is read from its slot when a bar is built, while the
-  // gate is held); `image`: the figures and kit it starts with (null: none — straight 16ths, no kit); `box`
+  // Non-RT. `params`: the values of every param (DS.2: a mapped one is read from its slot while the gate is held — DF.1:
+  // checked every block, a change rebuilds the running bar); `image`: the figures and kit it starts with (null: none — straight 16ths, no kit); `box`
   // (optional): where later ones arrive; `status` (optional): what the device panel reads (step fields: lane[0] the
   // bar in the phrase, position the step, pulsePhase the step's place in the bar; −1 idle).
   explicit DrumSeqStage(const DrumSeqParams& params = {}, std::vector<Mapping> map = {},
@@ -245,6 +260,7 @@ public:
   const DrumSeqParams& params() const noexcept { return params_; }
   uint32_t heldCount() const noexcept;     // RT-safe
   uint64_t barsBuilt() const noexcept;     // drumBar runs so far. RT-safe
+  uint64_t liveRebuilds() const noexcept;  // DF.1: live rebuilds so far ("Live changes"). RT-safe
 
 private:
   struct State;

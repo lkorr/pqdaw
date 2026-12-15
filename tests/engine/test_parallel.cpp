@@ -1372,6 +1372,7 @@ struct DrumSeqSource {
   pq::TimeWarp warp;
   pq::TimeWarp warpBar, warpBeat;  // GL.1: the groove's layers alone (the per-drum Follow)
   int64_t gateOn = 0, gateOff = 0;
+  std::vector<float> params = {0.5f};  // DF.1: the stage's mapped slots (set between blocks, read-only in one)
   static void produce(void* self, int64_t t, uint32_t frames, eng::EventBuffer& out) noexcept {  // RT-safe
     auto& s = *static_cast<DrumSeqSource*>(self);
     s.chain.input().clear();
@@ -1389,11 +1390,15 @@ struct DrumSeqSource {
     b.clock.warp = s.warp;
     b.clock.warpBar = s.warpBar;
     b.clock.warpBeat = s.warpBeat;
+    b.params = s.params;
     (void)s.chain.run(b, out);
   }
 };
 
-Result drumSeqScenario(eng::AudioWorkers* w, uint64_t* barsBuilt = nullptr) {
+// DF.1 (`live`): live changes on the workers — A's Density slot moves (steps, then a ramp every block: the rate limit),
+// B gets a new image mid-bar through its mailbox (another kit key, the section's steps 8 → 12), posted between blocks
+// as the link does: each stage rebuilds its running bar from the playhead on the worker that runs it.
+Result drumSeqScenario(eng::AudioWorkers* w, uint64_t* barsBuilt = nullptr, bool live = false, uint64_t* liveRebuilds = nullptr) {
   const char* text = R"(
 patch KitA {
   out out : audio global stereo
@@ -1462,8 +1467,19 @@ patch M {
   pb.pattern.feel = eng::DrumFeel::Push;
   pb.pattern.density = 1.6f;
   pb.pattern.seed = 11;
-  auto sa = std::make_unique<eng::DrumSeqStage>(pa, std::vector<eng::DrumSeqStage::Mapping>{}, straight);
-  auto sb = std::make_unique<eng::DrumSeqStage>(pb, std::vector<eng::DrumSeqStage::Mapping>{}, image);
+  std::vector<eng::DrumSeqStage::Mapping> mapA;
+  if (live) mapA.push_back({eng::DrumSeqParamId::Density, 0, 2.0f, 0.0f});
+  auto boxB = std::make_shared<eng::DrumSeqMailbox>();
+  auto sa = std::make_unique<eng::DrumSeqStage>(pa, mapA, straight);
+  auto sb = std::make_unique<eng::DrumSeqStage>(pb, std::vector<eng::DrumSeqStage::Mapping>{}, image, live ? boxB : nullptr);
+  // B's next image: the open hat on the tom's key, the section's 12 equal steps
+  auto nextB = std::make_unique<eng::DrumSeqImage>(*image);
+  nextB->kit.key[static_cast<size_t>(eng::DrumRole::OpenHat)] = 40;
+  nextB->sections[0].n = 12;
+  for (int k = 0; k < 12; ++k) {
+    nextB->sections[0].src[static_cast<size_t>(k)] = k * bar / 12;
+    nextB->sections[0].cls[static_cast<size_t>(k)] = 0;
+  }
   eng::DrumSeqStage* stages[2] = {sa.get(), sb.get()};
   REQUIRE(a.chain.add(std::move(sa)));
   REQUIRE(bsrc.chain.add(std::move(sb)));
@@ -1493,6 +1509,11 @@ patch M {
   float* outs[2] = {l.data(), r.data()};
   constexpr uint32_t kBlocks = 1700;  // 2.8 bars: the gates end, the tails
   for (uint32_t k = 0; k < kBlocks; ++k) {
+    if (live) {  // (between blocks: the UI / the link)
+      if (k == 300 || k == 700) a.params[0] = k == 300 ? 0.8f : 0.3f;
+      if (k >= 900 && k < 1100) a.params[0] = 0.3f + 0.002f * static_cast<float>(k - 900);
+      if (k == 450 && nextB) boxB->post(std::move(nextB));
+    }
     eng::AudioBlock ab;
     ab.out = outs;
     ab.numOut = 2;
@@ -1514,6 +1535,7 @@ patch M {
   for (float v : out.out) peak = std::max(peak, std::fabs(v));
   CHECK(peak > 0.05f);
   if (barsBuilt != nullptr) *barsBuilt = stages[0]->barsBuilt() + stages[1]->barsBuilt();
+  if (liveRebuilds != nullptr) *liveRebuilds = stages[0]->liveRebuilds() + stages[1]->liveRebuilds();
   return out;
 }
 
@@ -1522,6 +1544,14 @@ TEST_CASE("DR.3 oracle: two Drum Sequencer stages (bars built on the workers, a 
   uint64_t bars = 0;
   (void)drumSeqScenario(nullptr, &bars);
   CHECK(bars >= 5);  // drumBar ran on the audio path, several times per track
+}
+
+TEST_CASE("DF.1 oracle: Drum Sequencer live changes (a moving slot, a mid-bar image) rebuild on the pool") {
+  oracle([](eng::AudioWorkers* w) { return drumSeqScenario(w, nullptr, true); });
+  uint64_t live = 0;
+  const Result r = drumSeqScenario(nullptr, nullptr, true, &live);
+  CHECK(r.violations == 0);
+  CHECK(live >= 4);  // two steps + the image + the ramp (rate-limited)
 }
 
 // MB.1: the crossover atom on the pool. Three tracks of noise through a `crossover` (5 bands 24 dB, 3 bands 12 dB, a
