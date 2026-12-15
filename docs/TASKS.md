@@ -1264,4 +1264,4 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [ ] **GL.6 Nested layers (bar N beats × beat n sub-beats) as the metric grid; Drum Sequencer additive groupings (3+2, 2+2+3 …)** (plan BR14 §GL.6; w2)
 - [ ] **GL.3 Audio follows the groove: division points are clip-warp anchors** (plan BR13 §GL.3, BR14 §GL.3; w2, after GL.6)
 - [ ] **GL.7 Automate groove hardness / swing / mode (per-cycle tables, owner = groove)** (plan BR14 §GL.7; w2)
-- [ ] **AU.BR14 Audit of the whole run: bugs, UI/UX intuitiveness, CPU / compiler optimisation** (after both lanes; user 2026-12-14)
+- [-] **AU.BR14 Audit of the whole run: bugs, UI/UX intuitiveness, CPU / compiler optimisation** (after both lanes; user 2026-12-14) *(skipped: user 2026-12-14)*
