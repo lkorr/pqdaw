@@ -2874,3 +2874,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Perf / CPU-efficiency check: ticket project release 1 key 3.3–3.5 → 1.9–2.0 %, 3 keys 5.0–5.1 → 3.7–3.8 %; delay calls 43 % → 0; converters 0.52 → 0.27 %.
 - Notes/blockers: ship rows not in bench/RESULTS.md (release rows are); after release the held cost persists ≥ 40 s (voices or loop not ending), not investigated; not checked live.
 - Orchestrator: EV.1 had left tests/app/fixtures/playback + tuning_automation stale (Envelope panel size); re-saved, audio goldens unchanged (old WAV still within tolerance).
+
+## 2026-12-16 · MM.1 (partial) · task/MM.1-midi-map
+- Did: ControlMapping targets any automatable ParamRef (device, track volume/pan/mute/sends, wire amount, tuning, groove); Pickup/Scale/None on all; one source → several targets; relative-encoder detection; one-shot right-click "MIDI Learn". UI: Ctrl+M mapping list (source, target, min/max, takeover, encoding, remove), canvas + mixer tints and "CC n" labels, right-click learn on knobs, mixer, Tuning slider, tunings rows, groove controls.
+- Verified: mapping document tests + 4 playback-link end-to-end tests; pq_tests_views 1546/1550 before rebase (3 load-timing, midi-map golden: re-recorded by the orchestrator after review, expected change). Not run: -Affected -Slow.
+- Perf / CPU-efficiency check: live-input route image extended to new targets; no per-sample cost without mappings.
+- Notes/blockers: wrapped up early at the user's request. Missing: control-bar MIDI button (built, pulled: 167 shell goldens), Esc cancels a one-shot learn, tuning/groove tints in map mode; untested: right-click learn on tuning/groove, relative detection outside map mode; not checked live.
