@@ -2910,3 +2910,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_document 100 % (13 new op tests); pq_tests_views default 100 % (test_transform_menu.cpp, real key/click/drag/Enter/Esc dispatch); pq_tests_ui only test_waveform.cpp:742 wall-clock 164.6 vs 160 µs under a concurrent build; live check in a worker-launched pqdaw (strum via ring + popover).
 - Perf / CPU-efficiency check: menu built once per open; preview rebuilt only when a control's integer value changes; idle popover costs nothing.
 - Notes/blockers: 38 goldens (clip box row, help text); Q?-TF.1-a; project-patch lane window has no Ctrl+Q yet.
+
+## 2026-12-17 · TF.2 👁 · task/TF.2-generators
+- Did: Generate category in the Ctrl+Q ring: Rhythm (Euclidean steps/pulses/rotation, accent), Seed (seeded random in a degree range), Stacks (chords from the tuning's own degrees; EDO/MIDI: nearest 5/4, 3/2, 7/4); target = selected notes' span else the loop range, Replace/Add; Ctrl+Q / Ctrl+Shift+Q in project-patch lane windows.
+- Verified: pq_tests_document (3 new; only test_meta_wavetable.cpp:117 wall-clock 32 vs 20 ms under load, passes alone); pq_tests_views default (real-dispatch generator + lane-window tests; 2 help goldens re-recorded); live check in a worker-launched pqdaw (Stacks over the loop).
+- Perf / CPU-efficiency check: O(slots) + one dispatch per value change; idle popover costs nothing.
+- Notes/blockers: Q?-TF.2-a (selection span as the time range, Stacks per tuning type).

@@ -1289,7 +1289,7 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 
 ## LX · Live-parity run: note transforms, LFO, modulation effects, lock envelopes, Ctrl+D, Tab samples, .als import (user 2026-12-17; plan docs/plans/LX.md; decisions D1–D5 by the orchestrator, user away)
 - [x] **TF.1 👁 Transform menu (Ctrl+Q / Transform button → radial → popover with live preview) + the transformations, tuning-aware** (plan LX §TF.1; w1) *(merged 70ac3ff5; 12 transforms in edit_transform.cpp, Ctrl+Q ring at the pointer, popover previews live, Enter = one undo, Esc reverts, Ctrl+Shift+Q repeats; Transform… button in the clip box; 38 goldens (clip box row); Q?-TF.1-a; project-patch lane window lacks Ctrl+Q)*
-- [ ] **TF.2 👁 Generators: Rhythm, Seed, Stacks** (plan LX §TF.2; w1)
+- [x] **TF.2 👁 Generators: Rhythm, Seed, Stacks** (plan LX §TF.2; w1) *(merged; Rhythm (Euclidean), Seed, Stacks (tuning-native thirds) in the ring; target = selected notes' span else loop range; Ctrl+Q in lane windows; 2 help goldens; Q?-TF.2-a)*
 - [ ] **DU.1 Ctrl+D everywhere: notes after the selection, every effect in chain / circuit / project patch** (plan LX §DU.1; w1)
 - [ ] **LK.1 👁 Lock envelopes: automation follows clips, control-bar lock button** (plan LX §LK.1; w1)
 - [ ] **SP.2 👁 Tab sample picker: click to audition, resizable, waveform strip** (plan LX §SP.2; w1)
