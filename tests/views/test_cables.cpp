@@ -669,6 +669,14 @@ TEST_CASE("cables: hit tests follow the hanging curve (within 4 px), not the cho
     auto e = doc::ops::connectWire(*m.ctx.doc(), m.ctx.store().ids(), env->id, "out", wt->id, "position");
     REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
     REQUIRE(m.ctx.store().dispatch(e->command).ok());
+    // CB.3: that feedback cable now goes round the Envelope instead of over its controls; a forward one onto the
+    // Envelope's Release crosses its other knobs on the way.
+    auto f = doc::ops::connectWire(*m.ctx.doc(), m.ctx.store().ids(), wt->id, "out", env->id, "release");
+    REQUIRE_MESSAGE(f.ok(), (f.ok() ? std::string() : f.error().message));
+    REQUIRE(m.ctx.store().dispatch(f->command).ok());
+    auto g = doc::ops::connectWire(*m.ctx.doc(), m.ctx.store().ids(), env->id, "out", wt->id, "pd");
+    REQUIRE_MESSAGE(g.ok(), (g.ok() ? std::string() : g.error().message));
+    REQUIRE(m.ctx.store().dispatch(g->command).ok());
   }
   m.view().rebindFaces();
   doc::TrackId midi;
@@ -706,6 +714,32 @@ TEST_CASE("cables: hit tests follow the hanging curve (within 4 px), not the cho
   }
   CHECK(checkedPlug >= 1);  // a plug on a pin is the pin's (a new wire); on a control, the cable's
   CHECK(checkedControl >= 1);
+  // CB.3: a feedback cable (a right-hand jack into something to its left: the Envelope into the Wavetable's position)
+  // goes round its source block, never over its face, and is hit where it is drawn (under the block).
+  uint32_t feedback = 0;
+  for (uint32_t cw = 0; cw < ms.wires.size(); ++cw) {
+    const circuit::SceneWire& sw = ms.wires[cw];
+    if (!sw.cable || sw.ortho) continue;
+    const std::span<const Point2> r = m.canvas().cablePoints(cw);
+    const circuit::SceneNode& n = ms.nodes[ms.pins[sw.fromPin].node];
+    if (std::fabs(r.front().x - (n.x + n.w)) > 8.0f || r.back().x >= n.x) continue;  // not a right-hand jack going back left
+    ++feedback;
+    size_t low = 0;
+    for (size_t i = 1; i + 1 < r.size(); ++i) {
+      INFO("cable " << cw << " point " << i << " (" << r[i].x << ", " << r[i].y << ")");
+      CHECK_FALSE((r[i].x > n.x + 3.0f && r[i].x < n.x + n.w - 3.0f && r[i].y > n.y + 3.0f && r[i].y < n.y + n.h - 3.0f));
+      if (r[i].x > n.x && r[i].x < n.x + n.w && (low == 0 || r[i].y > r[low].y)) low = i;  // under the block
+    }
+    REQUIRE(low != 0);
+    CHECK(r[low].y > n.y + n.h);  // it passes under the block
+    const Vec2 p = m.dev(r[low]);
+    if (m.canvas().rect().contains(p)) {  // (cables from one jack share the way round: either is the hit)
+      const circuit::CanvasHit h = m.canvas().hitTest(p);
+      CHECK(h.kind == circuit::CanvasHit::Kind::Wire);
+      CHECK((h.index < ms.wires.size() && ms.wires[h.index].fromPin == sw.fromPin));
+    }
+  }
+  CHECK(feedback >= 1);
 }
 
 // KB.3: a live key while stopped (no transport change): the link's kSignal re-arms the cable glow's poll.

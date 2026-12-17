@@ -1135,11 +1135,19 @@ struct CircuitCanvas::Impl final : FaceHost {
     if (c.ortho) return sim.setOrtho(i, orthoNow(c), orthoOffsets(i));
     Point2 a, b;
     cableEnds(c, a, b);
+    const bool boxMoved = sim.setAround(i, aroundOf(c));  // CB.3: the block it goes round, where it is drawn now
     if (std::max({std::fabs(a.x - sim.endA(i).x), std::fabs(a.y - sim.endA(i).y), std::fabs(b.x - sim.endB(i).x),
                   std::fabs(b.y - sim.endB(i).y)}) < 1e-3f)
-      return false;
+      return boxMoved;
     sim.setEnds(i, a, b, animate);
     return true;
+  }
+  // CB.3: a rope cable's source block's box as it is drawn now (its drag / lift offset); empty: none (no routing).
+  CableBox aroundOf(const CableRef& c) const {
+    if (c.ortho || !scene || c.fromNode >= scene->nodes.size()) return {};
+    const SceneNode& n = scene->nodes[c.fromNode];
+    const Point2 s = anyLift() && lifted(c.fromNode) ? shiftOf(c.fromNode) : Point2{};
+    return {n.x + s.x, n.y + s.y, n.x + n.w + s.x, n.y + n.h + s.y};
   }
   // The bundle pass over the orthogonal cables as their ends are now (orthoLane), `pinned`: the dragged segment.
   void relane() {
@@ -1490,6 +1498,7 @@ struct CircuitCanvas::Impl final : FaceHost {
         if (k == sp.key) c.glow = g;
       cableOf[w] = static_cast<int32_t>(cables.size());
       cableEnds(c, sp.a, sp.b);
+      sp.around = aroundOf(c);  // CB.3
       specs.push_back(sp);
       simKeys.push_back(sp.key);
       cables.push_back(c);

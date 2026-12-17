@@ -85,6 +85,24 @@ void cableRest(graph::Point2 a, graph::Point2 b, uint32_t n, graph::Point2* out,
 // BR.F's loop cables (Spec::slack; placed when their ends move, never per paint).
 void cableRestSolved(graph::Point2 a, graph::Point2 b, uint32_t n, graph::Point2* out, float slack) noexcept;
 
+// CB.3: a cable that would hang across its own source block (a feedback cable from a later block back to an earlier
+// one: the default Basic Synth's Envelope → Fold) goes AROUND it instead: from the jack down past the block's corner on
+// the jack's side, along under its bottom edge, then it hangs to its target (over the top edge instead when the target
+// is above the block) — each stretch a hanging rope of its own (the look of the rest: hang and sag), so it never lies
+// across the block's face. Decided by the geometry alone: a jack on a side edge whose target lies back across the box,
+// and a plain rest shape (cableRest) that passes through the box (inset by kCableAroundInset). `box` is the source
+// block's world box (x0 < x1, y0 < y1; an empty one: no routing). A block's output into itself keeps BR.F's deep U.
+inline constexpr float kCableAroundGap = 10.0f;   // world units between the block's edge and the cable going round it
+inline constexpr float kCableAroundInset = 2.0f;  // a jack on the box's edge does not count as crossing it
+struct CableBox {
+  float x0 = 0.0f, y0 = 0.0f, x1 = 0.0f, y1 = 0.0f;
+  bool valid() const noexcept { return x1 > x0 && y1 > y0; }
+  bool operator==(const CableBox&) const = default;
+};
+bool cableGoesAround(graph::Point2 a, graph::Point2 b, const CableBox& box) noexcept;
+// The route's rest shape: `n` (≥ 8) points from `a` to `b` (exact ends) along the stretches round `box`.
+void cableRestAround(graph::Point2 a, graph::Point2 b, const CableBox& box, uint32_t n, graph::Point2* out) noexcept;
+
 class CableSim {
 public:
   // A cable by its identity (stable across rebuilds of the scene: a kept cable keeps its motion), its ends now.
@@ -92,6 +110,7 @@ public:
     uint64_t key = 0;
     graph::Point2 a, b;
     float slack = 0.0f;  // BR.F: > 0 its rest length / chord (solved: any slack ≥ 1), else cableSlack(chord)
+    CableBox around;     // CB.3: its source block's box (a rope crossing it goes round it: cableGoesAround)
     // CB.1: an orthogonal cable (no rope): its ends with their directions and boxes (oe.a / oe.b are a / b), its
     // offsets (the user's + its lanes).
     bool ortho = false;
@@ -107,6 +126,10 @@ public:
   // the way and wakes to swing over the rest (off: it is on the new rest shape at once, asleep). No-op when they did
   // not move. `animate` false: onto the new rest shape at once (a control's anchor shifting with its face's layout).
   void setEnds(uint32_t i, graph::Point2 a, graph::Point2 b, bool animate = true);
+  // CB.3: cable i's source block box is `box` now (a drag or a lift moved it): its rest shape follows at once when it
+  // differs (the ends usually move with it: setEnds after this carries the swing). Returns whether it changed.
+  bool setAround(uint32_t i, const CableBox& box);
+  bool goesAround(uint32_t i) const noexcept { return cables_[i].routed; }
   graph::Point2 endA(uint32_t i) const noexcept { return cables_[i].a; }
   graph::Point2 endB(uint32_t i) const noexcept { return cables_[i].b; }
 
@@ -162,6 +185,8 @@ private:
     float seg = 0.0f;           // the longest a segment may be (the rest shape's longest)
     float pull = 0.0f;          // the restoring pull per step (ω² dt², ω² = g / sag)
     float slack = 0.0f;         // Spec::slack
+    CableBox around;            // CB.3: Spec::around
+    bool routed = false;        // CB.3: its rest shape goes round `around`
     bool awake = false;
     uint32_t calm = 0, awakeSteps = 0;
     Box box, prevBox;
