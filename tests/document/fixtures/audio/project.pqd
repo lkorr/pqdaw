@@ -124,12 +124,16 @@
           "name": "Envelope",
           "group": 5,
           "panel": {
-            "size": [208.0, 146.0],
+            "size": [208.0, 208.0],
             "elements": [
-              {"id": 1, "kind": "shape", "rect": [0.0, 0.0, 208.0, 146.0], "style": {"fill": "none", "plate": 1.0, "radius": 12.0, "stroke": "none"}},
+              {"id": 1, "kind": "shape", "rect": [0.0, 0.0, 208.0, 208.0], "style": {"fill": "none", "plate": 1.0, "radius": 12.0, "stroke": "none"}},
               {"id": 2, "kind": "envelope", "rect": [6.0, 6.0, 178.0, 116.0], "bind": [{"kind": "data", "device": 37}]},
               {"id": 3, "kind": "slider", "rect": [184.0, 12.0, 16.0, 104.0], "bind": [{"kind": "control", "device": 37, "name": "amount"}], "style": {"label": "-", "orientation": "vertical", "readout": "none"}},
-              {"id": 4, "kind": "tabs", "rect": [6.0, 124.0, 178.0, 16.0], "bind": [{"kind": "setting", "device": 37, "name": "mode"}], "style": {"items": "Gate|Trigger"}}
+              {"id": 4, "kind": "tabs", "rect": [6.0, 124.0, 178.0, 16.0], "bind": [{"kind": "setting", "device": 37, "name": "mode"}], "style": {"items": "Gate|Trigger"}},
+              {"id": 5, "kind": "knob", "rect": [6.0, 144.0, 49.0, 58.0], "bind": [{"kind": "control", "device": 37, "name": "attack"}]},
+              {"id": 6, "kind": "knob", "rect": [55.0, 144.0, 49.0, 58.0], "bind": [{"kind": "control", "device": 37, "name": "decay"}]},
+              {"id": 7, "kind": "knob", "rect": [104.0, 144.0, 49.0, 58.0], "bind": [{"kind": "control", "device": 37, "name": "sustain"}]},
+              {"id": 8, "kind": "knob", "rect": [153.0, 144.0, 49.0, 58.0], "bind": [{"kind": "control", "device": 37, "name": "release"}]}
             ]
           },
           "module": "envelope"
