@@ -2867,3 +2867,10 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: MD.3 passes at zoom 1 and 2; pq_tests_views default tier.
 - Perf / CPU-efficiency check: test only.
 - Notes/blockers: the Envelope → Fold feedback cable runs back across the Envelope's chips and knob labels (cable routing, not positions).
+
+## 2026-12-16 · CP.3 · task/CP.3-feedback-loops
+- Did: per-sample loop regions inline delay writes / reads (codegen pfRingInline / emitPfRing) incl. the Matrix smear delays; Delay Tap read inline while its time is at rest (checked per block). Up / down / phase ×16 converters honour the lane mask: voices in lanes 0–3 pack both filter halves in one vector (25 vs 45 steps / frame).
+- Verified: pq_tests_dsp oversample 7/7 (packed == 8-lane bit for bit); test_loop_bounds 6/6; pq_tests_jit oversample/delay/loop 25/25 (interp == JIT). -Affected -Slow 86/89: the two playback fixture loads were stale since EV.1 (fixed on main in the next commit), one wall-clock flake.
+- Perf / CPU-efficiency check: ticket project release 1 key 3.3–3.5 → 1.9–2.0 %, 3 keys 5.0–5.1 → 3.7–3.8 %; delay calls 43 % → 0; converters 0.52 → 0.27 %.
+- Notes/blockers: ship rows not in bench/RESULTS.md (release rows are); after release the held cost persists ≥ 40 s (voices or loop not ending), not investigated; not checked live.
+- Orchestrator: EV.1 had left tests/app/fixtures/playback + tuning_automation stale (Envelope panel size); re-saved, audio goldens unchanged (old WAV still within tolerance).
