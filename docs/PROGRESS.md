@@ -2819,3 +2819,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_views default tier passed (after rebase); pq_tests_document default tier passed; goldens project-patch-groove-one/-two/-playing re-recorded (layout), arrangement/roll groove goldens unmoved.
 - Perf / CPU-efficiency check: UI thread only; tiles rebuilt only on division count / mirrored-side change; paint allocates nothing.
 - Notes/blockers: Q?-GC.1-a (family pick keeps the heard side; tiles past ten). Not checked live.
+
+## 2026-12-16 · CP.2 · task/CP.2-synth-cpu
+- Did: wavetable_live reads laneMask; ≤ 6 sounding voices run alone, 8 frames per AVX2 vector (liveRunT); free lanes output 0, fresh state. pd sin/cos + fold sines on fastSinPi; Bend exp only when warp moves.
+- Verified: pq_tests_dsp wavetable* 33/33 (sparse == 8-lane bit for bit, RtScope); -Affected -Slow 88/89 (test_plugin_editors flake passed alone); ship pq_bench_dsp links.
+- Perf / CPU-efficiency check: ticket project release 1 key 9.0–9.5 → 3.2–3.6 %, 3 keys 8.9–9.9 → 4.8–5.0 %; kernel 1 voice 1675 → 368 ns per 8-voice frame.
+- Notes/blockers: left: user patch's Matrix↔Delay Tap loop runs per sample (Time spread puts lane 1 at 1 sample), ×16 converters all 8 lanes; no paced live figure.
