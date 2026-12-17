@@ -205,29 +205,15 @@ uint32_t frameTableLevel(const FrameTableView& t, float inc) noexcept {
   return t.bucketLevel[_mm_cvtsi128_si32(detail::ft::levelBucket<simd::S1>(_mm_set_ss(inc)))];
 }
 
-double readFrameTableReference(const FrameTableView& t, double phase, double position, uint32_t level) noexcept {
-  if (t.frames == 0 || t.levels == 0) return 0.0;
-  level = std::min(level, t.levels - 1);
-  const uint32_t info = t.levelInfo[level];
-  const std::size_t off = info & kOffsetMask;
-  const double len = static_cast<double>(info >> kOffsetBits);
-  // The frame pair and weight as the readers choose them (a discrete choice, like the level), from the float
-  // position; the blend itself is in double.
-  std::size_t k = 0;
-  double w = 0.0;
-  if (t.frames > 1) {
-    __m128i ki;
-    __m128 wf;
-    detail::ft::framePosition<simd::S1>(t, _mm_set_ss(static_cast<float>(position)), ki, wf);
-    k = static_cast<std::size_t>(_mm_cvtsi128_si32(ki));
-    w = _mm_cvtss_f32(wf);
-  }
+namespace {
+// readFrameTableReference's read at one phase, the level's row and the frame pair (k, w) already chosen.
+inline double referenceRead(const FrameTableView& t, const float* row, double len, double w, double phase) noexcept {
   double ph = phase - std::floor(phase);
   if (!(ph >= 0.0)) ph = 0.0;  // ±inf, NaN (as the readers)
   const double pos = ph * len;
   const double fi = std::floor(pos);
   const double x = pos - fi;
-  const float* a = t.data + k * t.frameStride + off + static_cast<std::ptrdiff_t>(fi);
+  const float* a = row + static_cast<std::ptrdiff_t>(fi);
   double y[6];
   for (int q = 0; q < 6; ++q) {
     const double va = a[q - 2];
@@ -244,6 +230,44 @@ double readFrameTableReference(const FrameTableView& t, double phase, double pos
     out = out * z + c;
   }
   return out;
+}
+// The level's row of the frame pair at `position` (as the readers choose it), its length and the pair's weight.
+inline const float* referenceRow(const FrameTableView& t, double position, uint32_t level, double& len, double& w) noexcept {
+  level = std::min(level, t.levels - 1);
+  const uint32_t info = t.levelInfo[level];
+  const std::size_t off = info & kOffsetMask;
+  len = static_cast<double>(info >> kOffsetBits);
+  // The frame pair and weight as the readers choose them (a discrete choice, like the level), from the float
+  // position; the blend itself is in double.
+  std::size_t k = 0;
+  w = 0.0;
+  if (t.frames > 1) {
+    __m128i ki;
+    __m128 wf;
+    detail::ft::framePosition<simd::S1>(t, _mm_set_ss(static_cast<float>(position)), ki, wf);
+    k = static_cast<std::size_t>(_mm_cvtsi128_si32(ki));
+    w = _mm_cvtss_f32(wf);
+  }
+  return t.data + k * t.frameStride + off;
+}
+}  // namespace
+
+double readFrameTableReference(const FrameTableView& t, double phase, double position, uint32_t level) noexcept {
+  if (t.frames == 0 || t.levels == 0) return 0.0;
+  double len = 0.0, w = 0.0;
+  const float* row = referenceRow(t, position, level, len, w);
+  return referenceRead(t, row, len, w, phase);
+}
+
+void readFrameTableReferenceMany(const FrameTableView& t, const double* phase, uint32_t n, double position,
+                                 uint32_t level, double* out) noexcept {
+  if (t.frames == 0 || t.levels == 0) {
+    for (uint32_t i = 0; i < n; ++i) out[i] = 0.0;
+    return;
+  }
+  double len = 0.0, w = 0.0;
+  const float* row = referenceRow(t, position, level, len, w);
+  for (uint32_t i = 0; i < n; ++i) out[i] = referenceRead(t, row, len, w, phase[i]);
 }
 
 void readFrameTableReferenceBlock(const FrameTableView& t, FrameReadState& st, const float* phase,

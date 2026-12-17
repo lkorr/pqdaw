@@ -482,6 +482,7 @@ public:
   }
 
   void paintLive(ui::FacePainter& p, const FaceEnv& env) override {
+    ghostPass_ = env.ghost;  // (reset at the end of the paint: every other path reads the solid display)
     refresh();
     followHeard();  // TMM.16 (also on every voice poll: a new table wakes the face like a record)
     const ui::Theme& th = *env.theme;
@@ -497,6 +498,7 @@ public:
     const Rgba ring = env.selected ? th.circuit.selected : (env.hovered && hovered_ == kFrame ? th.circuit.hover : 0);
     outline(p, 0.75f, env.selected ? 1.75f : 1.25f, ring);
     paintDepthArcs(p, env);  // MD.2: the focused cables' ranges round the knobs, beside the sliders
+    ghostPass_ = false;
   }
 
   void liveRects(std::vector<Rect>& out) const override {
@@ -825,15 +827,21 @@ private:
   // side plays (wt::Heard): the level the lowest sounding voice reads (level 0 when none sounds), the live path's
   // controls applied on top. Without one (the circuit viewer, a standalone file, tests without a link), the face's own
   // Model renders them from the state.
+  // BR.AM: the ghost pass (bug-mod-ghost: the target reads the modulated values) has its own Heard. Sharing one, the
+  // ghost's controls and the knob's alternated in every pass of every frame (≈ 10 a frame: a pass per damage rect,
+  // ghost and solid), and each switch reshaped the whole stack for the gain: 70 ms a frame. The ghost draws only the
+  // sounding frame (no stack, no voices) at the solid display's gain, so it reads one curve per modulation step.
+  wt::Heard& hd() const noexcept { return ghostPass_ ? ghostHeard_ : heard_; }
   void followHeard() const {
+    wt::Heard& heard = hd();
     VoiceTapReader* rd = voices();
     if (rd == nullptr) {
-      if (heard_.active()) (void)heard_.update(nullptr, 0, {});
+      if (heard.active()) (void)heard.update(nullptr, 0, {});
       return;
     }
     HeardTable h = rd->heardTable();
     if (!h.table) {
-      if (heard_.active()) (void)heard_.update(nullptr, 0, {});
+      if (heard.active()) (void)heard.update(nullptr, 0, {});
       return;
     }
     uint32_t level = 0;
@@ -857,14 +865,14 @@ private:
     if (liveBits & meta::kWtLiveDrive) live.drive = static_cast<float>(param(meta::kWtDrive));
     if (liveBits & meta::kWtLiveBias) live.bias = static_cast<float>(param(meta::kWtBias));
     live.warpMode = live.warp != 0.0f ? static_cast<uint32_t>(std::clamp(std::round(target().setting(meta::kWtWarpMode)), 0.0, 2.0)) : 0u;
-    (void)heard_.update(std::move(h.table), level, live);
+    (void)heard.update(std::move(h.table), level, live);
   }
-  uint32_t dispFrames() const noexcept { return heard_.active() ? heard_.frames() : model_.frames(); }
-  std::span<const float> dispFrame(uint32_t d) const { return heard_.active() ? heard_.frame(d) : model_.frame(d); }
-  float dispGain() const { return heard_.active() ? heard_.gain() : model_.gain(); }
-  uint64_t dispKey() const noexcept { return heard_.active() ? heard_.key() : model_.key(); }
+  uint32_t dispFrames() const noexcept { return hd().active() ? hd().frames() : model_.frames(); }
+  std::span<const float> dispFrame(uint32_t d) const { return hd().active() ? hd().frame(d) : model_.frame(d); }
+  float dispGain() const { return heard_.active() ? heard_.gain() : model_.gain(); }  // (the ghost too: the solid's)
+  uint64_t dispKey() const noexcept { return hd().active() ? hd().key() : model_.key(); }
   void dispSounding(float u, std::span<float> out) const {
-    if (heard_.active()) heard_.sounding(u, out);
+    if (hd().active()) hd().sounding(u, out);
     else model_.sounding(u, out);
   }
   // TMM.13-fix2 (MM review H5): sound_ = the sounding frame at u, recomputed only when u or what is displayed changed
@@ -877,9 +885,9 @@ private:
     soundU_ = u;
     soundKey_ = key;
   }
-  float dispSoundAt(float u, float ph) const { return heard_.active() ? heard_.soundAt(u, ph) : model_.soundAt(u, ph); }
+  float dispSoundAt(float u, float ph) const { return hd().active() ? hd().soundAt(u, ph) : model_.soundAt(u, ph); }
   void dispBlended(float u, std::span<float> out) const {
-    if (heard_.active()) heard_.blended(u, out);
+    if (hd().active()) hd().blended(u, out);
     else model_.blended(u, out);
   }
 
@@ -1592,22 +1600,29 @@ private:
     uint32_t total = 0;
     for (const Shown& s : shown_) total += s.dying ? 0u : s.v.sampleCount;
     const float density = std::clamp(2400.0f / static_cast<float>(std::max(total, 1u)), 3.0f, 40.0f) / 48.0f;
+    // BR.AM: a voice on the highlighted frame (within half a frame, as above) is drawn on the highlighted curve: its
+    // points read that curve (wt::Heard::soundAt at the shown position), not the table again at its own position
+    // with the live controls (hundreds of reads a voice, every paint pass).
+    auto onCurve = [&](const Shown& s) {
+      const float vu = std::clamp(s.v.position, 0.0f, 1.0f);
+      return std::fabs(vu - hiU) <= frameStep ? hiU : vu;
+    };
     for (const Shown& s : shown_) {
       if (s.dying) continue;
       const float a = alphaOf(s, now);
-      const float vu = std::clamp(s.v.position, 0.0f, 1.0f);
+      const float vu = onCurve(s);
       const Rgba gc = ui::withAlpha(th.face.glow, static_cast<uint32_t>(48.0f * density * a));
       for (uint32_t k = 0; k < s.v.sampleCount; ++k) p.glow(pointAt(vu, s.v.samples[k]), 3.5f, gc);
     }
     for (const Shown& s : shown_) {
       const float a = alphaOf(s, now);
-      const Vec2 d = pointAt(std::clamp(s.v.position, 0.0f, 1.0f), s.v.phase);
+      const Vec2 d = pointAt(onCurve(s), s.v.phase);
       p.glow(d, 9.0f, ui::withAlpha(th.face.glow, static_cast<uint32_t>(150.0f * a)));
     }
     p.endGlow();
     for (const Shown& s : shown_) {
       const float a = alphaOf(s, now);
-      const float vu = std::clamp(s.v.position, 0.0f, 1.0f);
+      const float vu = onCurve(s);
       const FrameGeom g = geom(vu);
       const Vec2 d = pointAt(vu, s.v.phase);
       const Vec2 bar[2] = {{d.x, g.cy - g.a - 2.0f}, {d.x, g.cy + g.a + 2.0f}};
@@ -2012,6 +2027,8 @@ private:
   // State read from the target (mutable: refreshed from const paths such as the static layers and the tile key).
   mutable wt::Model model_;
   mutable wt::Heard heard_;  // TMM.16: the published table, when the host knows it
+  mutable wt::Heard ghostHeard_;  // BR.AM: the same at the modulated values (the ghost pass)
+  mutable bool ghostPass_ = false;
   mutable int32_t selected_ = 0;
   mutable bool atPosition_ = false;  // the edited keyframe follows the position (set by a position drag)
   mutable bool virtual_ = false;     // ... and none sits there: the blended frame, until the first edit

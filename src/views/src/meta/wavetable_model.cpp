@@ -60,6 +60,34 @@ void smoothFrame(std::span<const double> x, uint32_t top, std::span<float> out, 
   out[m] = out[0];
 }
 
+// BR.AM: smoothFrame with the forward transform in float (PFFFT's real transform, `fft` of x.size() points): the
+// stack's 64 thumbnails and the sounding frame are smoothed again at every step of a modulated control.
+void smoothFrameFast(std::span<const double> x, uint32_t top, std::span<float> out, dsp::RealFft& fft, std::vector<float>& xf,
+                     std::vector<float>& fre, std::vector<float>& fim, std::vector<double>& re, std::vector<double>& im) {
+  const auto n = static_cast<uint32_t>(x.size());
+  const auto m = static_cast<uint32_t>(out.size() - 1);
+  xf.resize(n);
+  fre.resize(n / 2 + 1);
+  fim.resize(n / 2 + 1);
+  for (uint32_t i = 0; i < n; ++i) xf[i] = static_cast<float>(x[i]);
+  fft.forward(xf.data(), fre.data(), fim.data());
+  const uint32_t k = std::min({top, m / 2 - 1, n / 2 - 1});
+  re.assign(m, 0.0);
+  im.assign(m, 0.0);
+  re[0] = fre[0] / n;
+  for (uint32_t h = 1; h <= k; ++h) {
+    const double a = kPi * h / (k + 1);
+    const double s = std::sin(a) / a / n;  // Lanczos σ, as smoothFrame
+    re[h] = fre[h] * s;
+    im[h] = fim[h] * s;
+    re[m - h] = re[h];
+    im[m - h] = -im[h];
+  }
+  dsp::fftInPlace(re, im, true);
+  for (uint32_t i = 0; i < m; ++i) out[i] = static_cast<float>(re[i]);
+  out[m] = out[0];
+}
+
 void Model::ensure() const {
   if (denseDirty_) {
     rebuildDense();
@@ -441,6 +469,9 @@ bool Heard::update(std::shared_ptr<const dsp::FrameTable> table, uint32_t level,
   table_ = std::move(table);
   level_ = level;
   live_ = live;
+  liveShaping_ = live_.shaping();
+  liveValue_ = dsp::valueShape(liveShaping_.fold, liveShaping_.drive, liveShaping_.bias);
+  for (TapGrid& g : grids_) g.n = 0;
   thumbs_.clear();
   sharp_.clear();
   liveCurve_.clear();
@@ -467,11 +498,43 @@ bool Heard::update(std::shared_ptr<const dsp::FrameTable> table, uint32_t level,
 double Heard::readAt(double u, double phase, uint32_t level) const noexcept {
   const dsp::FrameTableView& v = table_->view();
   if (!liveActive()) return dsp::readFrameTableReference(v, phase, u, level);
-  const dsp::Shaping sh = live_.shaping();
-  const dsp::WarpTaps<double> t = dsp::shapedTaps(sh, phase);
+  const dsp::WarpTaps<double> t = dsp::shapedTaps(liveShaping_, phase);  // (the controls' constants: the update's)
   double x = dsp::readFrameTableReference(v, t.a, u, level);
   if (t.mixB != 0.0) x = (1.0 - t.mixB) * x + t.mixB * dsp::readFrameTableReference(v, t.b, u, level);
-  return dsp::shapeValue(x, dsp::valueShape(sh.fold, sh.drive, sh.bias));
+  return dsp::shapeValue(x, liveValue_);
+}
+
+const Heard::TapGrid& Heard::tapGrid(uint32_t n) const {
+  TapGrid& g = grids_[n == kCycle ? 1 : 0];
+  if (g.n == n) return g;
+  g.n = n;
+  g.a.resize(n);
+  g.b.resize(n);
+  for (uint32_t i = 0; i < n; ++i) {
+    const dsp::WarpTaps<double> t = dsp::shapedTaps(liveShaping_, static_cast<double>(i) / n);
+    g.a[i] = t.a;
+    g.b[i] = t.b;
+    g.mix = t.mixB;
+  }
+  return g;
+}
+
+void Heard::reads(double u, std::span<double> out) const {
+  const auto n = static_cast<uint32_t>(out.size());
+  if (!liveActive()) {
+    for (uint32_t i = 0; i < n; ++i) out[i] = readAt(u, static_cast<double>(i) / n, level_);
+    return;
+  }
+  // BR.AM: the taps from the grid, the value stage in float (the shared formula; a picture: ~1e-6 of full scale).
+  const dsp::FrameTableView& v = table_->view();
+  const TapGrid& g = tapGrid(n);
+  dsp::readFrameTableReferenceMany(v, g.a.data(), n, u, level_, out.data());
+  if (g.mix != 0.0) {
+    re_.resize(n);
+    dsp::readFrameTableReferenceMany(v, g.b.data(), n, u, level_, re_.data());
+    for (uint32_t i = 0; i < n; ++i) out[i] += g.mix * (re_[i] - out[i]);
+  }
+  for (uint32_t i = 0; i < n; ++i) out[i] = dsp::shapeValue(static_cast<float>(out[i]), liveValue_);
 }
 
 std::span<const float> Heard::frame(uint32_t f) const {
@@ -484,11 +547,10 @@ std::span<const float> Heard::frame(uint32_t f) const {
     // saw's: < 1e-3; a baked sync or pulse width: up to ≈ 2 % of full scale, measured): faint lines, a quarter of
     // the reads a full frame needs.
     // (Live controls on top spread the read's band (a live fold): twice the reads then.)
-    const uint32_t reads = liveActive() ? 4 * kPoints : 2 * kPoints;
-    buf_.resize(reads);
-    const double u = frames_ > 1 ? static_cast<double>(f) / (frames_ - 1) : 0.0;
-    for (uint32_t i = 0; i < reads; ++i) buf_[i] = readAt(u, static_cast<double>(i) / reads, level_);
-    smoothFrame(buf_, table_->layout().top[level_], std::span<float>(row, kPoints + 1), re_, im_);
+    const uint32_t n = liveActive() ? 4 * kPoints : 2 * kPoints;
+    buf_.resize(n);
+    reads(frames_ > 1 ? static_cast<double>(f) / (frames_ - 1) : 0.0, buf_);
+    smooth(buf_, std::span<float>(row, kPoints + 1));
     thumbDone_[f] = 1;
   }
   return {row, kPoints + 1};
@@ -496,9 +558,16 @@ std::span<const float> Heard::frame(uint32_t f) const {
 
 float Heard::gain() const {
   if (gain_ < 0.0f) {
+    // BR.AM: over at most 64 frames (every s-th and the last: the frames a full stack draws), not every dense frame —
+    // a 256-frame table under a modulated control read all 256 thumbnails per displayed frame for the gain alone
+    // (≈ 28 ms). The dense frames morph smoothly, so the frames between change the peak by little.
     float peak = 0.0f;
-    for (uint32_t d = 0; d < frames_; ++d)
+    const uint32_t s = (frames_ + 63) / 64;
+    auto take = [&](uint32_t d) {
       for (const float v : frame(d)) peak = std::max(peak, std::fabs(v));
+    };
+    for (uint32_t d = 0; d < frames_; d += s) take(d);
+    if ((frames_ - 1) % s != 0) take(frames_ - 1);
     gain_ = 1.0f / std::max(peak, 1.0f);
   }
   return gain_;
@@ -521,8 +590,15 @@ void Heard::blended(float u, std::span<float> out) const {
 
 void Heard::curveAt(double u, std::span<float> out) const {
   buf_.resize(kCycle);  // 2048 reads hold every harmonic a level keeps (≤ 1023)
-  for (uint32_t i = 0; i < kCycle; ++i) buf_[i] = readAt(u, static_cast<double>(i) / kCycle, level_);
-  smoothFrame(buf_, table_->layout().top[level_], out, re_, im_);
+  reads(u, buf_);
+  smooth(buf_, out);
+}
+
+void Heard::smooth(std::span<const double> x, std::span<float> out) const {
+  const auto n = static_cast<uint32_t>(x.size());
+  std::unique_ptr<dsp::RealFft>& fft = fft_[n == kCycle ? 1 : 0];
+  if (!fft || fft->size() != n) fft = std::make_unique<dsp::RealFft>(n);
+  smoothFrameFast(x, table_->layout().top[level_], out, *fft, xf_, fre_, fim_, re_, im_);
 }
 
 std::span<const float> Heard::sharp(uint32_t frame) {
@@ -565,14 +641,17 @@ void Heard::sounding(float u, std::span<float> out) {
 
 float Heard::soundAt(float u, float phase) {
   if (!table_) return 0.0f;
-  if (liveActive() && frames_ > 1) {
-    const double uu = std::clamp(std::isfinite(u) ? static_cast<double>(u) : 0.0, 0.0, 1.0);
-    return static_cast<float>(readAt(uu, std::isfinite(phase) ? phase - std::floor(phase) : 0.0, level_));
-  }
   const float ph = phase - std::floor(phase);
   const float p = (std::isfinite(ph) ? ph : 0.0f) * kSoundPoints;
   const uint32_t i = std::min(static_cast<uint32_t>(p), kSoundPoints - 1);
   const float f = p - static_cast<float>(i);
+  if (liveActive() && frames_ > 1) {
+    // BR.AM: at the position whose curve is drawn (sounding() keeps it), on that curve — a voice's glow reads
+    // hundreds of points a frame, each paint pass; elsewhere (a voice on its own frame) the read itself.
+    if (u == liveU_ && liveCurve_.size() == kSoundPoints + 1) return liveCurve_[i] + f * (liveCurve_[i + 1] - liveCurve_[i]);
+    const double uu = std::clamp(std::isfinite(u) ? static_cast<double>(u) : 0.0, 0.0, 1.0);
+    return static_cast<float>(readAt(uu, std::isfinite(phase) ? phase - std::floor(phase) : 0.0, level_));
+  }
   auto at = [&](uint32_t frame) {
     const auto r = sharp(frame);
     return r[i] + f * (r[i + 1] - r[i]);
