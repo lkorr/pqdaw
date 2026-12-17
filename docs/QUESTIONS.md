@@ -5310,3 +5310,13 @@ Choice: placement (a) — nothing is overwritten and the status line names the b
 12-bar clip at bar 131 (after the track's clips)"). Copied (a): the chords under the improvisation, as heard, cut at
 their pass ends and the take's end. MIDI-mode clips are not copied (their notes cannot sit in an Hz clip); their curves
 are not copied either. A one-pass capture is unchanged (on the song where it was played).
+
+## Q?-CP.4-a · A feedback loop's sleep waits its delay line's whole capacity, not its read time
+Context: ticket 2026-12-16_16-37-20 — after the voice ends, the track's Matrix ↔ Delay Tap loop rings below −90 dBFS down
+to the sleep ε (−180 dB) and then stays awake for the Delay Tap's reach: its 5 s capacity (Time's maximum), though the
+loop reads only ≈ 0.1 s back while Time is at rest. ≈ 0.6 % of a core for those 5 s after every note.
+Options: (a) leave it (the reach is the only bound that holds while Time moves); (b) a delay whose time is a param at
+rest uses its current read time + the interpolator's taps as the reach, and the flush zeroes the whole ring when it falls
+asleep (so a later longer Time cannot read stale history); (c) a higher sleep ε for loops (−120 dB).
+Choice: (a) for CP.4 (a sleep-rule change across every delay; (b) is the candidate, ≈ a day with tests); (c) rejected:
+ε is chosen for 60 dB of resonance (program_image.h kSleepEpsilon).
