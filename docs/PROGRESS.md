@@ -2916,3 +2916,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_document (3 new; only test_meta_wavetable.cpp:117 wall-clock 32 vs 20 ms under load, passes alone); pq_tests_views default (real-dispatch generator + lane-window tests; 2 help goldens re-recorded); live check in a worker-launched pqdaw (Stacks over the loop).
 - Perf / CPU-efficiency check: O(slots) + one dispatch per value change; idle popover costs nothing.
 - Notes/blockers: Q?-TF.2-a (selection span as the time range, Stacks per tuning type).
+
+## 2026-12-17 · DU.1 · task/DU.1-ctrl-d
+- Did: roll Ctrl+D copies replace overlapped same-pitch notes (paste semantics; the stacked duplicates were the bug, focus/stepping already worked); device duplicate/paste select only the copies (not a group's hidden members); Project Patch canvas (= circuit view) gets Ctrl+D + "Duplicate" in the block menu: blocks / groups with inner cables, placed to the right, selected, one undo, clipboard untouched; live-check `key:ctrl+d` chords.
+- Verified: pq_tests_document all; pq_tests_views default all (real key dispatch: roll overwrite + stepping + undo, module / rack / plugin duplicate, canvas block + nested group with 2 inner cables); live check in a worker-launched pqdaw (roll).
+- Perf / CPU-efficiency check: overlap check walks only the copies' span; canvas duplicate = one copy-paste + one rebuild.
+- Notes/blockers: canvas Ctrl+D not driven live (tests only); no goldens changed.
