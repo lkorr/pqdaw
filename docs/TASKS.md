@@ -1275,8 +1275,8 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 ## BR16 · Bug batch 2026-12-15 / 12-16: synth CPU, envelope knobs, note → param, capture, MIDI map (user 2026-12-16; plan docs/plans/BR16.md; rhythm work paused)
 - [x] **BR.AP Drum Sampler: clicking a pad auditions only that pad** (plan BR16 §BR.AP; w1) *(merged d3d560ae; pad click bypasses note devices (the Drum Sequencer took it as its gate); not checked live)*
 - [x] **BR.AL Note outputs (Hz / gate / velocity) into a param inside a voice modulate per voice (key tracking)** (plan BR16 §BR.AL; w1) *(merged db367022; group In into a knob was dropped + Hz treated as ±1; now per-voice pitch-scaled Depth, new Hz cables default Depth; Q?-BR.AL-a; not checked live)*
-- [ ] **BR.AO MOS hardness is an automatable param** (plan BR16 §BR.AO; w1)
-- [ ] **BR.AN Capture MIDI over a loop: one long take laid out in time + the playing clip's notes** (plan BR16 §BR.AN; w1)
+- [x] **BR.AO MOS hardness is an automatable param** (plan BR16 §BR.AO; w1) *(merged 324dc48b; slider = view of the Generator lane, right-click Show Automation, circle follows the lane while playing; Q?-BR.AO-a; not checked live)*
+- [x] **BR.AN Capture MIDI over a loop: one long take laid out in time + the playing clip's notes** (plan BR16 §BR.AN; w1) *(merged; passes unfolded into one clip after the track's last clip + Hz-mode clips copied per pass; Q?-BR.AN-a; not checked live)*
 - [ ] **MM.1 👁 MIDI map: control-bar button, every automatable param on every surface, indicators, mapping list, right-click learn** (plan BR16 §MM.1; w1, last)
 - [x] **CP.2 Basic Synth playing keys 9.4 % → minimum: profile, then fix the largest costs** (plan BR16 §CP.2; w2) *(merged b7159c9a; ticket project 1 key 9.2 → 3.3 %, 3 keys 9.3 → 4.9 % release; rest: user patch Delay Tap 1-sample loop, ×16 converters; not checked live)*
 - [x] **BR.AM Wavetable display moves smoothly under modulation (no frame jumps)** (plan BR16 §BR.AM; w2) *(merged; ghost + solid passes shared one Heard and flip-flopped ~10×/frame: frame build 72–88 → 1.3–1.8 ms; face redraws at the 30 Hz readout rate; not checked by eye)*

@@ -2849,3 +2849,15 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: new tests/views/test_envelope_knobs.cpp (real dispatch, zoom 1 + 2: row layout, Sustain drag one undo step, cable drop on Decay wires it); pq_tests_views default tier; pq_tests_document (one wall-clock save/load check flaked under load, passes alone). 32 goldens re-recorded (Envelope in default Basic Synth / Operator); 4 fixtures regenerated.
 - Perf / CPU-efficiency check: four standard knob elements; no new paths.
 - Notes/blockers: saved Envelopes keep the stored 146 panel; MD.3 test drags the Envelope down because the default layout's Envelope → Fold cable now overlaps Wavetable → Envelope; not checked live.
+
+## 2026-12-16 · BR.AO · task/BR.AO-mos-hardness-param
+- Did: Tuning block hardness slider is a view of the tuning's Generator param (same range: MOS ↔ sister); right-click "Show Automation" opens the Generator lane; the circle shows the lane's value at the playhead while playing and on document changes.
+- Verified: new test_tuning_block "BR.AO" (real right-click → lane; 700 → 640 ¢ lane sweeps 5L 2s → equalized → 2L 5s); -Affected 22/22.
+- Perf / CPU-efficiency check: UI thread only, one lane lookup per frame while playing.
+- Notes/blockers: lane reads cents; no macro / cable / MIDI map onto tuning params yet (MM.1); Q?-BR.AO-a; not checked live.
+
+## 2026-12-16 · BR.AN · task/BR.AN-capture-long-take
+- Did: Capture over a loop unfolds passes one loop length apart into one clip; the track's Hz-mode clips are copied per pass; held notes cut at the capture point; take goes after the track's last clip on a bar, status line says where.
+- Verified: new test_capture_link "BR.AN" (two passes over a 1-bar loop + chord clip → 2-bar clip, chord/note order, ±1 ms); 9 capture tests; -Affected 22/22.
+- Perf / CPU-efficiency check: UI thread at capture time, linear in notes.
+- Notes/blockers: copied notes drop curves; MIDI-mode clips not copied; Q?-BR.AN-a; not checked live.
