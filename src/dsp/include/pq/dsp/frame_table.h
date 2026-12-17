@@ -239,6 +239,9 @@ bool frameTableSineCoefs(const FrameTableView& t, const float* position, uint32_
 // widened), the blend in double. The frame pair and weight are the readers' (from float(position), a discrete
 // choice like the level). RT-safe.
 double readFrameTableReference(const FrameTableView& t, double phase, double position, uint32_t level) noexcept;
+// BR.AM: n reads at one position and level (the same values, the frame pair and the level's row chosen once). RT-safe.
+void readFrameTableReferenceMany(const FrameTableView& t, const double* phase, uint32_t n, double position,
+                                 uint32_t level, double* out) noexcept;
 // A block as the readers do it (lanes 1 or 8, same buffer layouts), with the level chosen exactly as they choose it
 // (the same float increment estimate and frameTableLevel) and every read in double. RT-safe.
 void readFrameTableReferenceBlock(const FrameTableView& t, FrameReadState& st, const float* phase,

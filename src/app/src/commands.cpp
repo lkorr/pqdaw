@@ -296,6 +296,7 @@ struct WindowApp {
   // Runs the tree's timers/frame requests/layout and turns its damage into a frame request.
   void updateUi() {
     if (!ui) return;
+    const auto u0 = Clock::now();
     uint32_t w = 0, h = 0;
     window->pixelSize(w, h);
     if (w && h) ui->setViewport(w, h, scale);
@@ -303,6 +304,54 @@ struct WindowApp {
     ui->update(now());
     applyCursor(ui->cursor());  // a layout or state change can move what is under a still pointer
     takeUiDamage();
+    if (frameStats.on) frameStats.updateMs += std::chrono::duration<double, std::milli>(Clock::now() - u0).count();
+  }
+
+  // BR.AM developer aid: PQ_FRAME_STATS=1 prints, every 2 s of frames, the presented frames' spacing (a skipped
+  // refresh shows as a gap over 1.5 periods), the draw-list build and the tree updates since the previous frame.
+  struct FrameStats {
+    bool on = [] {
+      const char* e = std::getenv("PQ_FRAME_STATS");
+      return e != nullptr && e[0] != 0 && e[0] != '0';
+    }();
+    double updateMs = 0, lastPresent = -1, windowStart = -1;
+    std::vector<double> gaps, builds, updates;
+  } frameStats;
+  void noteFrameStats() {
+    FrameStats& fs = frameStats;
+    const double t = now();
+    if (fs.windowStart < 0) fs.windowStart = t;
+    if (fs.lastPresent >= 0) fs.gaps.push_back((t - fs.lastPresent) * 1e3);
+    fs.lastPresent = t;
+    fs.builds.push_back(lastTiming.buildMs);
+    fs.updates.push_back(fs.updateMs);
+    fs.updateMs = 0;
+    if (t - fs.windowStart < 2.0) return;
+    auto stat = [](std::vector<double>& v, double& mean, double& p95, double& mx) {
+      mean = p95 = mx = 0;
+      if (v.empty()) return;
+      for (double x : v) mean += x;
+      mean /= static_cast<double>(v.size());
+      std::sort(v.begin(), v.end());
+      p95 = v[std::min(v.size() - 1, v.size() * 95 / 100)];
+      mx = v.back();
+    };
+    const double period = displayPeriod > 0 ? displayPeriod * 1e3 : 1000.0 / 60.0;
+    size_t skips = 0;
+    for (double g : fs.gaps) skips += g > 1.5 * period ? 1 : 0;
+    double gm, gp, gx, bm, bp, bx, um, up, ux;
+    const size_t n = fs.builds.size();
+    stat(fs.gaps, gm, gp, gx);
+    stat(fs.builds, bm, bp, bx);
+    stat(fs.updates, um, up, ux);
+    std::printf("frame stats: %zu frames in %.2f s (period %.2f ms); gap mean %.2f p95 %.2f max %.2f ms, %zu over 1.5 periods; "
+                "build mean %.3f p95 %.3f max %.3f ms; update mean %.3f p95 %.3f max %.3f ms\n",
+                n, t - fs.windowStart, period, gm, gp, gx, skips, bm, bp, bx, um, up, ux);
+    std::fflush(stdout);
+    fs.gaps.clear();
+    fs.builds.clear();
+    fs.updates.clear();
+    fs.windowStart = t;
   }
 
   // Draws and presents one frame if the window has a drawable surface. Returns false on a hard error.
@@ -407,6 +456,7 @@ struct WindowApp {
         ++(full ? fullFrames : partialFrames);
         if (!full) lastPartialArea = static_cast<double>(area) / (static_cast<double>(W) * H);
         if (shell) shell->onFramePresented();
+        if (frameStats.on) noteFrameStats();
         lastFrameScale = textures.scale;
         lastOverlay = overlay;
       }

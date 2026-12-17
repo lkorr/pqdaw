@@ -26,10 +26,12 @@
 #include <algorithm>
 #include <array>
 #include <complex>
+#include <memory>
 #include <cstdint>
 #include <span>
 #include <vector>
 
+#include "pq/dsp/fft.h"
 #include "pq/dsp/frame_table.h"
 #include "pq/dsp/wave_warp.h"
 #include "pq/meta/wavetable.h"
@@ -41,6 +43,9 @@ namespace pq::views::wt {
 // Gibbs ringing in the picture: a band-limited edge shows as an edge, not as ripples), the rest dropped.
 void smoothFrame(std::span<const double> x, uint32_t top, std::span<float> out, std::vector<double>& re,
                  std::vector<double>& im);
+// BR.AM: the same with the forward transform in float (dsp::RealFft of x.size() points); the scratch is the caller's.
+void smoothFrameFast(std::span<const double> x, uint32_t top, std::span<float> out, dsp::RealFft& fft, std::vector<float>& xf,
+                     std::vector<float>& fre, std::vector<float>& fim, std::vector<double>& re, std::vector<double>& im);
 
 inline constexpr uint32_t kHarmonics = 1024;        // c_0 … c_1023 of a 2048-sample cycle (the builder's)
 inline constexpr uint32_t kDisplayHarmonics = 192;  // drawn harmonics (σ-smoothed)
@@ -152,6 +157,18 @@ public:
 
 private:
   double readAt(double u, double phase, uint32_t level) const noexcept;  // the read at u, live controls applied
+  // BR.AM: a modulated control moves every frame, and each move reshaped every displayed frame (the stack's 64, the
+  // sounding one) with the shared formulas per read — 2 exp / sin per point, the value stage's constants recomputed per
+  // point: 24 ms a step, 70 ms a frame in the app. The taps' phases are the same for every frame: per read grid (n
+  // phases of a cycle) they are mapped once per update (a, and Mirror's b with its weight), so a frame's reads are the
+  // reference read(s) and the value stage (float, its constants from the update) per point.
+  struct TapGrid {
+    uint32_t n = 0;  // 0: not built for these controls
+    std::vector<double> a, b;
+    double mix = 0.0;
+  };
+  const TapGrid& tapGrid(uint32_t n) const;
+  void reads(double u, std::span<double> out) const;  // out.size() phases i / n of one cycle at u (readAt's values)
   void curveAt(double u, std::span<float> out) const;  // the curve at u: 2048 reads at the level, smoothed
   bool liveActive() const noexcept {
     return live_.fold != 0.0f || live_.warp != 0.0f || live_.sync != 0.0f || live_.pd != 0.0f || live_.drive != 0.0f ||
@@ -161,6 +178,8 @@ private:
   std::shared_ptr<const dsp::FrameTable> table_;
   uint32_t level_ = 0;
   Bake live_{};
+  dsp::Shaping liveShaping_{};    // BR.AM: live_'s controls and value stage, once per update (not per read)
+  dsp::ValueShape liveValue_{};
   uint32_t frames_ = 1;
   mutable std::vector<float> thumbs_;       // frames × (kPoints + 1), each read when first asked for
   mutable std::vector<uint8_t> thumbDone_;
@@ -168,6 +187,13 @@ private:
   mutable float gain_ = 1.0f;               // < 0: not computed yet
   uint64_t key_ = 0;
   mutable std::vector<double> buf_, re_, im_;  // scratch
+  mutable std::vector<float> raw_;          // BR.AM: frames × (rawN_ + 3) (one guard before, two after: the cubic)
+  mutable std::vector<uint8_t> rawDone_;
+  mutable TapGrid grids_[2];                // the thumbnails' reads, a full cycle's
+  mutable std::unique_ptr<dsp::RealFft> fft_[2];  // their transforms (made when first needed)
+  mutable std::vector<float> xf_, fre_, fim_;
+  void smooth(std::span<const double> x, std::span<float> out) const;
+  uint32_t rawN_ = 0;
   float liveU_ = -1.0f;                     // live controls: the curve at one position (the controls act on the
   std::vector<float> liveCurve_;            // blended read)
 };

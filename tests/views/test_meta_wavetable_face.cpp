@@ -394,6 +394,114 @@ TEST_CASE("wavetable face (WT.1): a new heard table (a knob step) is drawn withi
 #endif
 }
 
+// BR.AM (ticket 2026-12-16_16-38-42): an envelope on fold and pd moves the live controls every displayed frame; each
+// move reshaped the stack, the gain and the highlighted frame from scratch (≈ 70 ms a frame in the app: 10 fps).
+double liveStepMs(uint32_t level, double* worstOut) {
+  const AlignedBuffer<float> saw = dsp::basicCycle(dsp::BasicCycle::Saw), sq = dsp::basicCycle(dsp::BasicCycle::Square);
+  const dsp::Keyframe keys[] = {{0.0f, saw.span()}, {0.6f, sq.span()}};
+  dsp::FrameTableSpec spec;
+  spec.keyframes = keys;
+  spec.denseFrames = 256;  // (the ticket's table: 256 dense frames; the stack draws every 4th)
+  dsp::FrameTableBuilder b;
+  auto t = b.build(spec);
+  REQUIRE(t.ok());
+  auto table = std::make_shared<const dsp::FrameTable>(std::move(t.value()));
+  wt::Heard h;
+  std::vector<float> sound(wt::kSoundPoints + 1);
+  double worst = 0.0, total = 0.0;
+  for (int i = 0; i <= 8; ++i) {
+    wt::Bake live;  // the ticket's Wavetable: Bend 0.88, bias 0.41; fold and pd on the envelope
+    live.warp = 0.88f;
+    live.bias = 0.41f;
+    live.fold = 0.02f * static_cast<float>(i + 1);
+    live.pd = 0.12f + 0.01f * static_cast<float>(i);
+    const auto a = std::chrono::steady_clock::now();
+    REQUIRE(h.update(table, level, live));
+    for (uint32_t f = 0; f < 256; f += 4) (void)h.frame(f);
+    (void)h.gain();
+    h.sounding(0.37f, sound);
+    for (int v = 0; v < 400; ++v) (void)h.soundAt(0.37f, static_cast<float>(v) / 400.0f);  // a voice's glow
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count();
+    if (i == 0) continue;  // (the first step also reads the table's cycles once)
+    worst = std::max(worst, ms);
+    total += ms;
+  }
+  *worstOut = worst;
+  return total / 8;
+}
+
+TEST_CASE("wavetable face model (BR.AM): live controls on the kept cycles draw what the reference reads draw") {
+  // The float transform's smoothing equals the double one's.
+  std::vector<double> x(1024);
+  for (size_t i = 0; i < x.size(); ++i) x[i] = std::sin(0.37 * i) + 0.3 * std::cos(2.1 * i + 0.4) - 0.1;
+  std::vector<float> a(wt::kPoints + 1), c(wt::kPoints + 1), xf, fre, fim;
+  std::vector<double> re, im;
+  dsp::RealFft fft(1024);
+  wt::smoothFrame(x, 100, a, re, im);
+  wt::smoothFrameFast(x, 100, c, fft, xf, fre, fim, re, im);
+  for (size_t i = 0; i < a.size(); ++i) CHECK(c[i] == doctest::Approx(a[i]).epsilon(2e-5).scale(1.0));
+  // The sounding frame and a thumbnail under live controls (the ticket's: Bend 0.88, bias 0.41, fold, pd) against
+  // the reference reads with the shared formulas in double, smoothed alike, at the richest level and a high one.
+  const AlignedBuffer<float> saw = dsp::basicCycle(dsp::BasicCycle::Saw), sq = dsp::basicCycle(dsp::BasicCycle::Square);
+  const dsp::Keyframe keys[] = {{0.0f, saw.span()}, {0.6f, sq.span()}};
+  dsp::FrameTableSpec spec;
+  spec.keyframes = keys;
+  spec.denseFrames = 64;
+  dsp::FrameTableBuilder b;
+  auto t = b.build(spec);
+  REQUIRE(t.ok());
+  auto table = std::make_shared<const dsp::FrameTable>(std::move(t.value()));
+  wt::Bake live;
+  live.warp = 0.88f;
+  live.bias = 0.41f;
+  live.fold = 0.12f;
+  live.pd = 0.3f;
+  for (const uint32_t level : {0u, 6u}) {
+    CAPTURE(level);
+    wt::Heard h;
+    REQUIRE(h.update(table, level, live));
+    std::vector<float> sound(wt::kSoundPoints + 1), want(wt::kSoundPoints + 1), thumb(wt::kPoints + 1);
+    h.sounding(0.37f, sound);
+    const dsp::Shaping sh = live.shaping();
+    const dsp::ValueShape vs = dsp::valueShape(sh.fold, sh.drive, sh.bias);
+    auto refRead = [&](double u, uint32_t n) {
+      std::vector<double> r(n);
+      for (uint32_t i = 0; i < n; ++i) {
+        const dsp::WarpTaps<double> tp = dsp::shapedTaps(sh, static_cast<double>(i) / n);
+        r[i] = dsp::shapeValue(dsp::readFrameTableReference(table->view(), tp.a, u, level), vs);
+      }
+      return r;
+    };
+    wt::smoothFrame(refRead(0.37f, 2048), table->layout().top[level], want, re, im);
+    double worst = 0.0;
+    for (size_t i = 0; i < sound.size(); ++i) worst = std::max(worst, std::fabs(double(sound[i]) - want[i]));
+    MESSAGE("sounding frame vs the reference reads: " << worst);
+    CHECK(worst < 2e-3);  // (a pixel of a 300 px tall display is 7e-3 of full scale)
+    const uint32_t f = 21;
+    wt::smoothFrame(refRead(static_cast<double>(f) / 63.0, 4 * wt::kPoints), table->layout().top[level], thumb, re, im);
+    const auto got = h.frame(f);
+    worst = 0.0;
+    for (size_t i = 0; i < thumb.size(); ++i) worst = std::max(worst, std::fabs(double(got[i]) - thumb[i]));
+    MESSAGE("thumbnail vs the reference reads: " << worst);
+    CHECK(worst < 2e-3);
+    // A voice's dot on the drawn curve.
+    CHECK(h.soundAt(0.37f, 0.25f) == doctest::Approx(sound[wt::kSoundPoints / 4]).epsilon(1e-6));
+  }
+}
+
+TEST_CASE("wavetable face (BR.AM): a modulated control's step is drawn well within a frame (UI thread)" *
+          doctest::test_suite("perf")) {  // wall-clock bounds: load-sensitive
+  for (const uint32_t level : {0u, 7u}) {
+    double worst = 0.0;
+    const double mean = liveStepMs(level, &worst);
+    MESSAGE("live control step at level " << level << " (256 frames: 64 thumbnails drawn, gain, the sounding frame, 400 glow reads): mean "
+                                          << mean << " ms, worst " << worst << " ms");
+#if PQ_OPTIMIZED
+    CHECK(mean < 3.0);
+#endif
+  }
+}
+
 // ---- goldens and the canvas -------------------------------------------------------------------------------------
 
 TEST_CASE("wavetable face: golden at zoom 0.1 / 0.5 / 1 / 2, 1x and 2x") {
