@@ -5,7 +5,9 @@
 //   held N        N keys held (degrees 0, 7, 4, 5, 2, 9, 11, 12, … of equave 0)
 //   release +k s  the seconds after the keys are let go (how long the voices and tails keep running)
 // PQ_BENCH_SAMPLE=<file> (CX.1): the held phase also runs a sampling profile of this thread (pq_bench_sampler.h; resolve
-// with build/<preset>/bench/pq_bench_patch_cpu.map: tools/bench/symbolize_samples.py), outside its timing.
+// with build/<preset>/bench/pq_bench_patch_cpu.map: tools/bench/symbolize_samples.py), outside its timing; CP.3: and
+// 2 s of the release tail after the release phases ("release tail").
+// The live keys reach a track that listens (armed, or monitor In): a ticket project saved unarmed measures nothing held.
 // DQ.1a: --play S plays the song instead (the transport from the project's loop start, looping as the project does) for
 // S seconds after the idle phase: "playing" (what the control bar's meter shows while the song plays, headless).
 // DQ.1b: with it the dearest block (the callback max), the spread of the block costs, where in the bar the dearest
@@ -179,5 +181,10 @@ int main(int argc, char** argv) {
   }
   for (int i = 0; i < notes && i < kMaxNotes; ++i) link->liveKey(0, kSteps[i], 0.0f, false);
   for (int k = 0; k < static_cast<int>(releaseS); ++k) std::printf("release +%2d s: %.2f %% of one core\n", k + 1, runFor(1.0));
+  if (const char* out = std::getenv("PQ_BENCH_SAMPLE"); out != nullptr && *out != '\0' && releaseS > 0.0) {
+    bench::Sampler sampler;  // CP.3: what the release tail runs (after the release phases)
+    (void)runFor(2.0);
+    sampler.write(out, "release tail");
+  }
   return 0;
 }

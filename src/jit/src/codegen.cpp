@@ -419,7 +419,9 @@ private:
                      // emitInline), not a kernel call per block
                      (!pf && r.poly == g::Poly::Global && op.lanes == 1 && op.kernel == Atom::Z1) ||
                      // MO.2c: a global delay line's write and whole-sample reads of a block-constant time
-                     (!pf && !bounded(r) && r.poly == g::Poly::Global && ringInline(i)));
+                     (!pf && !bounded(r) && r.poly == g::Poly::Global && ringInline(i)) ||
+                     // CP.3: a global delay line's split write and reads in a per-frame loop (pfRingInline)
+                     (pf && r.kind == g::RegionKind::Loop && r.poly == g::Poly::Global && !body_[i] && pfRingInline(i)));
         if (pf) {
           grp_[i] = inline_[i] && !body_[i] ? regionGroup : -1;
           continue;
@@ -742,7 +744,7 @@ private:
     uint32_t maxOperands = 1;
     for (uint32_t r = st.firstRegion; r < st.firstRegion + st.numRegions; ++r)
       for (uint32_t i = s_.regions[r].firstOp; i < s_.regions[r].firstOp + s_.regions[r].numOps; ++i)
-        if (!inline_[i] && !wideCall(s_.ops[i]))
+        if ((!inline_[i] || s_.ops[i].kernel == Atom::DelayReadFade) && !wideCall(s_.ops[i]))  // (CP.3: its call at a move)
           maxOperands = std::max<uint32_t>(maxOperands, std::max<uint32_t>(s_.ops[i].numIn, s_.ops[i].numOut));
     voice_ = vw != 0;
     vw_ = voice_ ? vw : 8u;
@@ -1248,6 +1250,7 @@ private:
     rampAct_.clear();
     stageSlot_.clear();
     inv_.clear();
+    fadeRest_.clear();  // (CP.3: its tests live in the same preheader)
     hoistIP_ = nullptr;
     {
       llvm::IRBuilder<> eb(entryTerm_);
@@ -2137,6 +2140,150 @@ private:
     }
   }
 
+  // CP.3: a global delay line in a per-frame loop (a feedback loop run one sample at a time: a per-sample Loop region,
+  // or a run-time bounded loop's frame-by-frame form, FD.1b). A kernel call per line and frame paid the call, its
+  // KernelArgs and the spills of every live register around it (the ticket 12-16_16-37-20's 8-lane Matrix ↔ Delay Tap
+  // loop: 16 calls a frame). Inline: the split write is one store and writePos + 1 (in memory, so a kernel call on the
+  // same line in a later frame sees it); a split read, or a whole line's write-then-read (the Matrix's stage delays fused
+  // inside), is delayTap's arithmetic on one (whole), two (linear) or four (cubic) ring loads at this frame's time;
+  // delay_fade's read (a pattern time, not ramped) is that cubic read at its head while the line is at rest (started, no
+  // glide, no fade, the time where the head is: what its kernel then does, kernels_memory.cpp DelayFade), and a kernel
+  // call for that frame otherwise. The kernels' operations, so the kernels' bits.
+  bool pfRingInline(uint32_t i) const noexcept {
+    const g::Op& op = s_.ops[i];
+    if (op.kind != g::OpKind::Kernel || op.lanes != 1 || op.state == g::kNone) return false;
+    uint32_t need = 1;  // the time is a pattern (delay_fade's fade and crossfade too)
+    switch (op.kernel) {
+      case Atom::DelayWrite: return true;
+      case Atom::DelayReadLinear:
+      case Atom::DelayReadCubic:
+      case Atom::DelayReadWhole: break;
+      case Atom::DelayReadFade: need = 0b111u; break;
+      case Atom::DelayLinear:  // a whole line inside the loop (write, then read): (x, time)
+      case Atom::DelayCubic:
+      case Atom::DelayWhole: need = 0b10u; break;
+      default: return false;
+    }
+    if (op.numIn < static_cast<uint32_t>(std::bit_width(need))) return false;
+    if (op.kernel != Atom::DelayReadFade) return true;  // (a block or ramped time: read per frame, as the kernel does)
+    if ((op.splMask & need) != need) return false;
+    if (!s_.rampOf.empty())  // (delay_fade's moving time is its own path: called)
+      for (uint32_t k = 0; k < op.numIn; ++k)
+        if (s_.rampOf[op.firstOperand + k] != g::kNone) return false;
+    return true;
+  }
+  void emitPfRing(uint32_t i, const std::vector<Value*>& a, const Frame& fr) {
+    const g::Op& op = s_.ops[i];
+    using DS = dsp::DelayState;
+    llvm::Type* i8 = llvm::Type::getInt8Ty(C_);
+    Vx v(B_, 1);
+    Value* st = statePtr(op.state);
+    auto at = [&](uint64_t off) { return B_.CreateConstInBoundsGEP1_64(i8, st, off); };
+    auto ldI = [&](uint64_t off) { return B_.CreateAlignedLoad(i32_, at(off), llvm::Align(4)); };
+    auto ldFl = [&](uint64_t off) { return B_.CreateAlignedLoad(f32_, at(off), llvm::Align(4)); };
+    Value* ring = at(sizeof(DS));
+    Value* mask = ldI(offsetof(DS, mask));
+    Value* wp = ldI(offsetof(DS, writePos));
+    auto slot = [&](Value* frame) { return B_.CreateInBoundsGEP(f32_, ring, B_.CreateZExt(B_.CreateAnd(frame, mask), i64_)); };
+    const bool writes = op.kernel == Atom::DelayWrite || op.kernel == Atom::DelayLinear || op.kernel == Atom::DelayCubic ||
+                        op.kernel == Atom::DelayWhole;
+    if (writes) {  // (a whole line writes its frame first, then reads at the same position: every tap ≥ 1 frame old)
+      B_.CreateAlignedStore(a[0], slot(wp), llvm::Align(4));
+      B_.CreateAlignedStore(B_.CreateAdd(wp, c32(1)), at(offsetof(DS, writePos)), llvm::Align(4));
+      if (op.kernel == Atom::DelayWrite) return;
+    }
+    Value* maxD = ldFl(offsetof(DS, maxDelay));
+    auto clampD = [&](Value* t) { return v.min(v.max(t, v.cf(1.0f)), maxD); };  // NaN → 1, as delayTap
+    auto tap = [&](Value* k) { return B_.CreateAlignedLoad(f32_, slot(B_.CreateSub(wp, k)), llvm::Align(4)); };
+    Atom kind = op.kernel;
+    switch (op.kernel) {
+      case Atom::DelayReadFade: case Atom::DelayCubic: kind = Atom::DelayReadCubic; break;
+      case Atom::DelayLinear: kind = Atom::DelayReadLinear; break;
+      case Atom::DelayWhole: kind = Atom::DelayReadWhole; break;
+      default: break;
+    }
+    auto readAt = [&](Value* dIn) -> Value* {  // kernels_memory.cpp delayTap<S1, K>
+      Value* d = clampD(dIn);
+      if (kind == Atom::DelayReadWhole) return tap(v.truncToInt(v.floor(v.add(d, v.cf(0.5f)))));
+      Value* fl = v.floor(d);
+      Value* frac = v.sub(d, fl);
+      Value* n = v.truncToInt(fl);
+      Value* x0 = tap(n);
+      Value* x1 = tap(v.addi(n, v.ci(1)));
+      Value* lin = v.fma(frac, v.sub(x1, x0), x0);
+      if (kind == Atom::DelayReadLinear) return lin;
+      Value* xm1 = tap(v.subi(n, v.ci(1)));
+      Value* x2 = tap(v.addi(n, v.ci(2)));
+      // simd.h cubic4
+      Value* half = v.cf(0.5f);
+      Value* c1 = v.mul(half, v.sub(x1, xm1));
+      Value* c2 = v.add(v.fnma(v.cf(2.5f), x0, xm1), v.fnma(half, x2, v.add(x1, x1)));
+      Value* c3 = v.fma(half, v.sub(x2, xm1), v.mul(v.cf(1.5f), v.sub(x0, x1)));
+      Value* cub = v.fma(v.fma(v.fma(c3, frac, c2), frac, c1), frac, x0);
+      return B_.CreateSelect(B_.CreateFCmpOLT(d, v.cf(2.0f)), lin, cub);
+    };
+    if (op.kernel != Atom::DelayReadFade) {
+      write(i, 0, readAt(a[writes ? 1 : 0]), fr);
+      return;
+    }
+    // delay_fade at rest (DelayFade::run with one frame and a pattern time: no mode conversion without a glide, the
+    // plain read at the head, every head stored back unchanged). The time is a pattern, so a line at rest when the
+    // region starts stays at rest through the block (its kernel, called on slices of it, keeps it there) and one that is
+    // not calls its kernel every frame (always right; a glide that ends mid-block reads inline from the next block): the
+    // test is made once, in the region's preheader. Without one (no hoisting here), every frame.
+    auto restTest = [&](Value* time, Value* xf) {
+      Value* r = B_.CreateICmpEQ(ldI(offsetof(DS, lanes)), c32(1));
+      r = B_.CreateAnd(r, B_.CreateFCmpUNE(ldFl(offsetof(DS, fdStarted)), v.zero()));
+      r = B_.CreateAnd(r, B_.CreateFCmpOEQ(ldFl(offsetof(DS, fdRem)), v.zero()));
+      r = B_.CreateAnd(r, B_.CreateFCmpOEQ(ldFl(offsetof(DS, fdFadeRem)), v.zero()));
+      Value* tgt = ldFl(offsetof(DS, fdTarget));
+      r = B_.CreateAnd(r, B_.CreateFCmpOEQ(ldFl(offsetof(DS, fdEnd)), tgt));
+      r = B_.CreateAnd(r, B_.CreateFCmpOEQ(v.min(v.max(time, v.cf(1.0f)), ldFl(offsetof(DS, maxDelay))), tgt));  // (clampD here)
+      // The kernel stores the block's mode every call (Repitch = crossfade < 0.5); read only while a glide converts, so
+      // at rest storing it once is the same. Not at rest it stays for the kernel's own conversion test.
+      Value* p = at(offsetof(DS, fdRepitch));
+      Value* mode = B_.CreateSelect(B_.CreateFCmpOLT(xf, v.cf(0.5f)), v.cf(1.0f), v.zero());
+      B_.CreateAlignedStore(B_.CreateSelect(r, mode, B_.CreateAlignedLoad(f32_, p, llvm::Align(4))), p, llvm::Align(4));
+      return r;
+    };
+    Value* rest = nullptr;
+    if (fr.hoist && hoistIP_ != nullptr) {
+      const auto key = std::make_pair(hoistIP_, i);
+      if (auto it = fadeRest_.find(key); it != fadeRest_.end()) {
+        rest = it->second;
+      } else {
+        llvm::IRBuilderBase::InsertPointGuard guard(B_);
+        B_.SetInsertPoint(hoistIP_);
+        const auto ins = s_.inputs(op);
+        Value* xf = loadPattern(ins[2], 1, true);
+        rest = restTest(loadPattern(ins[0], 1, true), xf);
+        fadeRest_.emplace(key, rest);
+      }
+    } else {
+      rest = restTest(a[0], a[2]);
+    }
+    llvm::BasicBlock* fast = llvm::BasicBlock::Create(C_, "fade_rest", F_);
+    llvm::BasicBlock* slow = llvm::BasicBlock::Create(C_, "fade_call", F_);
+    llvm::BasicBlock* join = llvm::BasicBlock::Create(C_, "fade_join", F_);
+    llvm::MDBuilder md(C_);
+    B_.CreateCondBr(rest, fast, slow, md.createBranchWeights(63, 1));
+    B_.SetInsertPoint(fast);
+    Value* yFast = readAt(ldFl(offsetof(DS, fdEnd)));
+    llvm::BasicBlock* fastEnd = B_.GetInsertBlock();
+    B_.CreateBr(join);
+    B_.SetInsertPoint(slow);
+    emitCall(i, fr.t, c32(1));
+    const Frame plain{fr.t, fr.w, nullptr, fr.hoist, fr.mask};
+    Value* ySlow = loadBlk(s_.outputsOf(op)[0], plain);
+    llvm::BasicBlock* slowEnd = B_.GetInsertBlock();
+    B_.CreateBr(join);
+    B_.SetInsertPoint(join);
+    llvm::PHINode* y = B_.CreatePHI(f32_, 2);
+    y->addIncoming(yFast, fastEnd);
+    y->addIncoming(ySlow, slowEnd);
+    write(i, 0, y, fr);
+  }
+
   void emitInline(uint32_t i, const Frame& fr, std::vector<Value*>* argsOut = nullptr) {
     const g::Op& op = s_.ops[i];
     const auto ins = s_.inputs(op);
@@ -2244,6 +2391,10 @@ private:
       default: break;
     }
     // ---- stateful (one frame per evaluation) ----
+    if (pfLoop_ && pfRingInline(i)) {
+      emitPfRing(i, a, fr);
+      return;
+    }
     if (ringInline(i)) {
       emitRing(i, a, fr);
       return;
@@ -2706,6 +2857,7 @@ private:
     llvm::BasicBlock* body = llvm::BasicBlock::Create(C_, "region", F_);
     hoistIP_ = B_.CreateBr(body);
     inv_.clear();
+    fadeRest_.clear();  // (CP.3: its tests live in the same preheader)
     B_.SetInsertPoint(body);
     const unsigned lanes = voice_ ? vw_ : 1u;
     if (reg.kind == g::RegionKind::Block) {
@@ -2733,6 +2885,7 @@ private:
     }
     hoistIP_ = nullptr;
     inv_.clear();
+    fadeRest_.clear();  // (CP.3: its tests live in the same preheader)
   }
 
   // FD.1b (graph/schedule.h "Run-time bounds"): a loop whose sub-block is found while it runs. At frame t the tap-age
@@ -2969,6 +3122,7 @@ private:
     llvm::BasicBlock* body = llvm::BasicBlock::Create(C_, "chain", F_);
     hoistIP_ = B_.CreateBr(body);
     inv_.clear();
+    fadeRest_.clear();  // (CP.3: its tests live in the same preheader)
     B_.SetInsertPoint(body);
     // DQ.1c: the chain's ops (with its head and tail edges) for the steady-frames check (emitSteady).
     OpRanges rs;
@@ -3042,6 +3196,7 @@ private:
     });
     hoistIP_ = nullptr;
     inv_.clear();
+    fadeRest_.clear();  // (CP.3: its tests live in the same preheader)
   }
 
   // TX.uniform-branch: at a Block region's start, per taken branch of it (outer first): whether its condition is true
@@ -3461,6 +3616,11 @@ private:
   // A Control region (t = 0, 8 lanes) or one frame of a per-sample Loop region: ops and solve blocks in order.
   void emitPerFrame(const g::Region& reg, Value* t, unsigned lanes, Map& map, bool hoist) {
     const Frame fr{t, lanes, &map, hoist};
+    pfLoop_ = reg.kind == g::RegionKind::Loop;  // CP.3: emitInline's per-frame ring ops
+    struct Reset {
+      bool& f;
+      ~Reset() { f = false; }
+    } reset{pfLoop_};
     uint32_t sIdx = reg.firstSolve;
     const uint32_t sEnd = reg.firstSolve + reg.numSolves;
     uint32_t i = reg.firstOp;
@@ -3753,6 +3913,8 @@ private:
   std::vector<bool> pfInline_, pfStore_;
   std::vector<int32_t> pfGrp_;
   bool boundedPerFrame_ = false;
+  bool pfLoop_ = false;  // CP.3: emitPerFrame of a Loop region is running (emitInline's per-frame ring ops)
+  std::map<std::pair<llvm::Instruction*, uint32_t>, Value*> fadeRest_;  // CP.3: (preheader, op) → delay_fade at rest
   std::vector<uint32_t> opRegion_;
   std::vector<int32_t> chainEnd_;  // per region: the last region of the chain it starts, or −1
   // OP.5 (joinEdges): per chain start, the inline ops it takes from the end of the region before it and from the

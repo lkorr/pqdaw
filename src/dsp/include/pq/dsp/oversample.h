@@ -44,6 +44,8 @@
 // Kernel convention: input 1 is the factor n (Spl; 2, 4, 8 or 16; anything else acts as 1: a copy). KernelArgs::frames
 // is the oversampled count (the region's frames · n): up / phase / hold read frames / n samples and write frames,
 // down / any read frames and write frames / n. Everything is RT-safe.
+// CP.3 (KernelInfo::readsLanes): an 8-lane up / down / phase whose group has every voice in lanes 0 … 3 runs packed
+// (kernels_oversample.cpp "Packed"): the same values for those lanes, 0 in lanes 4 … 7.
 
 #include <array>
 #include <complex>

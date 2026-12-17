@@ -1898,3 +1898,21 @@ because the Delay Tap's Time spread puts lane 1 at 1 sample (FD.1b's bound is th
 a sample; the live kernel ≈ 0.7 % per voice; the ×16 converters (8 lanes at any occupancy) ≈ 0.4 %. pd's ×16 is
 needed: an LFO / envelope sweep of pd ±1 measured −76 / −93 / −102 dBFS at ×4 / ×8 / ×16 (−69 / −77 / −89 with Bend
 0.88), against the slow-modulation bound of −100.
+
+## CP.3: per-frame feedback loops inline their delay lines; ×N converters packed for voices in lanes 0 … 3 (pq_bench_patch_cpu)
+Ticket 12-16_16-37-20 (a copy with the MIDI track armed: saved unarmed, the live keys reach nothing). before = b5b8b72d,
+after = the CP.3 branch, **release** (not ship: the run was cut short), i7-11700F, another worker building; 512 frames,
+unpaced, three interleaved A/B runs each. Profile before (1 key): delay kernel calls in the Matrix ↔ Delay Tap loop 43 %
+(delay_fade's read + its plain cubic read 31 %, the Matrix's stage delays — delay_whole, a ramped time — 9 %, the write
+3 %: one call per line per frame, the loop running frame by frame), the ×16 converters 10.5 % (up 5.3, down 3.2, phase
+2.0). After: no delay call left in the loop (its JIT body ≈ 17 %); the converters 14 % of the smaller total (≈ 0.27 % of
+a core, was ≈ 0.52 %).
+
+| Date | Commit | Row | before → after | Notes |
+|---|---|---|---|---|
+| 2026-12-16 | CP.3 | ticket project, 1 key held, release | 3.3 – 3.5 % → 1.9 – 2.0 % of a core | |
+| 2026-12-16 | CP.3 | ticket project, 3 keys held, release | 5.0 – 5.1 % → 3.7 – 3.8 % | |
+| 2026-12-16 | CP.3 | release tail (+1 … +3 s), 1 / 3 keys | ≈ held → ≈ held | the tail costs what held does for ≥ 40 s (not investigated: voices or the loop not ending) |
+
+Ship rows (pq_bench_jit fd1b "… at size 0", pq_bench_dsp oversample "L8 lanes 0-3") not recorded: the bench rows are in
+place (bench_oversample.cpp `L8 lanes 0-3`), the measurement is open.

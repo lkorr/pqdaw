@@ -81,7 +81,7 @@ struct RefCascade {
 // Runs a converter kernel on `in` in blocks of `block` base frames (lanes 1 or 8, the same signal in every lane
 // shifted by the lane index · 0.01 when `lanes` = 8).
 std::vector<float> runKernel(Atom a, uint32_t lanes, uint32_t n, const std::vector<float>& in, uint32_t block,
-                             pq::AlignedBuffer<float>* keepState = nullptr) {
+                             pq::AlignedBuffer<float>* keepState = nullptr, uint32_t laneMask = 0xFFu) {
   const bool up = a == Atom::OversampleUp || a == Atom::OversamplePhase || a == Atom::OversampleHold;
   const size_t inPerFrame = up ? 1 : n, outPerFrame = up ? n : 1;
   const size_t frames = in.size() / inPerFrame / lanes;
@@ -99,6 +99,7 @@ std::vector<float> runKernel(Atom a, uint32_t lanes, uint32_t n, const std::vect
     const float* ins[2] = {in.data() + f0 * inPerFrame * lanes, factor};
     float* outs[1] = {out.data() + f0 * outPerFrame * lanes};
     pq::dsp::KernelArgs args{ins, outs, state.data(), nullptr, static_cast<uint32_t>(cnt * n), 2, 1, 2u};
+    args.laneMask = laneMask;  // CP.3: the group's occupied lanes
     fn(args);
   }
   if (keepState) *keepState = std::move(state);
@@ -293,5 +294,44 @@ TEST_CASE("oversample: a NaN or inf input does not latch the half-band filters (
         bool finite = true;
         for (size_t i = 256 * perFrame; i < out.size(); ++i) finite = finite && std::isfinite(out[i]);
         CHECK(finite);
+      }
+}
+
+// CP.3: a voice group whose voices are all in lanes 0 … 3 runs up / down with A0 and A1 in one vector, and phase two
+// sub-samples a vector: each occupied lane bit for bit what the 8-lane form gives it, the free lanes 0, their state
+// untouched; and a group that grows past lane 3 continues in the 8-lane form from the same state.
+TEST_CASE("oversample: voices in lanes 0 … 3 run packed, bit for bit the 8-lane form's lanes (CP.3)") {
+  for (Atom a : {Atom::OversampleUp, Atom::OversampleDown, Atom::OversamplePhase})
+    for (uint32_t n : {2u, 4u, 8u, 16u})
+      for (uint32_t mask : {0x01u, 0x05u, 0x0Fu}) {
+        CAPTURE(pq::dsp::kernelInfo(a).name);
+        CAPTURE(n);
+        CAPTURE(mask);
+        const bool up = a != Atom::OversampleDown;
+        const uint32_t frames = 515, perFrame = up ? 1 : n;
+        std::vector<float> x(frames * perFrame * 8);
+        for (uint32_t i = 0; i < frames * perFrame; ++i)
+          for (uint32_t l = 0; l < 8; ++l) {
+            const double v = a == Atom::OversamplePhase ? std::fmod(0.013 * (l + 1) * i, 1.0) : std::sin(0.05 * i + l);
+            x[i * 8 + l] = static_cast<float>(v);
+          }
+        pq::AlignedBuffer<float> s8, sp;
+        const std::vector<float> full = runKernel(a, 8, n, x, 13, &s8);
+        const std::vector<float> packed = runKernel(a, 8, n, x, 13, &sp, mask);
+        REQUIRE(full.size() == packed.size());
+        bool same = true, zero = true;
+        for (size_t f = 0; f < full.size() / 8; ++f)
+          for (uint32_t l = 0; l < 8; ++l) {
+            if (l < 4) same &= std::memcmp(&full[f * 8 + l], &packed[f * 8 + l], 4) == 0;
+            else zero &= packed[f * 8 + l] == 0.0f;
+          }
+        CHECK(same);
+        CHECK(zero);
+        // The state of lanes 0 … 3 is the 8-lane form's (a group that grows continues from it).
+        const size_t words = pq::dsp::kernelInfo(a).stateSize / 4;
+        bool state = true;
+        for (size_t w = 0; w < words; ++w)
+          if (w % 8 < 4) state &= std::memcmp(&s8.data()[w], &sp.data()[w], 4) == 0;
+        CHECK(state);
       }
 }

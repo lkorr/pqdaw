@@ -2,7 +2,8 @@
 // 1 lane (a global signal) and 8 lanes (a voice group), 64 base frames per call (the kernel's frames = 64 · n), called
 // through the KernelFn pointer as both backends call it. Rows `oversample/<kind> xN L1` (ns per base-rate sample) and
 // `… L8` (ns per frame of 8 voices); the summary prints ns per channel-sample per ×2 stage (the TMM.6 target: ≤ 1.5 ns
-// per stage at L8, per lane).
+// per stage at L8, per lane). CP.3: `… L8 lanes 0-3` the same 8-lane call with KernelArgs::laneMask 0x0F (every voice
+// in lanes 0 … 3: the packed form, A0 and A1 in one vector).
 #include <cmath>
 #include <cstdio>
 #include <string>
@@ -22,13 +23,14 @@ constexpr uint32_t kBase = 64;
 struct Row {
   std::string name;
   uint32_t stages = 0;
-  double l1 = 0, l8 = 0;
+  double l1 = 0, l8 = 0, l8p = 0;
 };
 std::vector<Row> gRows;
 
 void benchConverter(pq::bench::Context& ctx, Atom a, uint32_t n, Row& row) {
   const bool up = a != Atom::OversampleDown;
-  for (uint32_t lanes : {1u, 8u}) {
+  for (uint32_t cfg : {0u, 1u, 2u}) {  // 1 lane; 8 lanes; 8 lanes, voices in lanes 0 … 3 (CP.3)
+    const uint32_t lanes = cfg == 0 ? 1u : 8u;
     const size_t inCount = static_cast<size_t>(kBase) * (up ? 1 : n) * lanes;
     const size_t outCount = static_cast<size_t>(kBase) * (up ? n : 1) * lanes;
     pq::AlignedBuffer<float> in(inCount), out(outCount), state(1024);
@@ -44,11 +46,12 @@ void benchConverter(pq::bench::Context& ctx, Atom a, uint32_t n, Row& row) {
     float* outs[1] = {out.data()};
     const pq::dsp::KernelFn fn = pq::dsp::findKernel(a, lanes, 2u);
     pq::dsp::KernelArgs args{ins, outs, state.data(), nullptr, kBase * n, 2, 1, 2u};
+    if (cfg == 2) args.laneMask = 0x0Fu;
     const auto s = ctx.measure([&] {
       fn(args);
       pq::bench::doNotOptimize(out[0]);
-    }, kBase, lanes == 1 ? "ns/sample" : "ns/frame(8 voices)", lanes == 1 ? "L1" : "L8");
-    (lanes == 1 ? row.l1 : row.l8) = s.medianNs;
+    }, kBase, lanes == 1 ? "ns/sample" : "ns/frame(8 voices)", cfg == 0 ? "L1" : cfg == 1 ? "L8" : "L8 lanes 0-3");
+    (cfg == 0 ? row.l1 : cfg == 1 ? row.l8 : row.l8p) = s.medianNs;
   }
 }
 
@@ -71,9 +74,9 @@ void addOversampleBenches(pq::bench::Runner& runner) {
 
 void printOversampleTable() {
   if (gRows.empty()) return;
-  std::printf("\n| Converter | L1 ns/sample | L8 ns/voice-sample | L1 ns per x2 stage | L8 ns per x2 stage per lane |\n"
-              "|---|---|---|---|---|\n");
+  std::printf("\n| Converter | L1 ns/sample | L8 ns/voice-sample | L1 ns per x2 stage | L8 ns per x2 stage per lane | L8 ns/frame | L8 lanes 0-3 ns/frame |\n"
+              "|---|---|---|---|---|---|---|\n");
   for (const Row& r : gRows)
-    std::printf("| %s | %.2f | %.3f | %.2f | %.3f |\n", r.name.c_str(), r.l1, r.l8 / 8.0, r.l1 / r.stages,
-                r.l8 / 8.0 / r.stages);
+    std::printf("| %s | %.2f | %.3f | %.2f | %.3f | %.2f | %.2f |\n", r.name.c_str(), r.l1, r.l8 / 8.0, r.l1 / r.stages,
+                r.l8 / 8.0 / r.stages, r.l8, r.l8p);
 }
