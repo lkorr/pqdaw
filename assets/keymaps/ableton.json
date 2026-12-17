@@ -35,6 +35,7 @@
     {"scope": "global", "keys": "Ctrl+,", "action": "app.preferences", "status": "implemented", "task": "T3.18"},
     {"scope": "global", "keys": "Ctrl+CapsLock", "action": "macro.toggle", "status": "implemented", "task": "T8.1"},
     {"scope": "global", "keys": "Ctrl+M", "action": "mapping.toggleMidiMap", "status": "implemented", "task": "VP.9"},
+    {"scope": "global", "keys": "Escape", "action": "mapping.cancel", "status": "implemented", "task": "MM.2"},
     {"scope": "global", "keys": "Ctrl+K", "action": "mapping.toggleKeyMap", "status": "deferred:M8"},
     {"scope": "arrangement", "keys": "Z", "action": "arrangement.zoomToSelection", "status": "implemented", "task": "T3.8"},
     {"scope": "arrangement", "keys": "X", "action": "arrangement.zoomBack", "status": "implemented", "task": "T3.8"},

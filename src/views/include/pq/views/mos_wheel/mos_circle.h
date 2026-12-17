@@ -134,6 +134,9 @@ public:
   // BR.AO: a right press on the hardness slider while nothing is dragged (the host's menu: Show Automation); true:
   // taken. Unset: a right press there is not the circle's.
   std::function<bool(ui::Vec2 pos)> onSliderMenu;
+  // MM.2: a left press on the hardness slider, asked before it drags (MIDI Map mode: the host picks the slider's param
+  // instead); true: taken, nothing moves.
+  std::function<bool(ui::Vec2 pos)> onSliderPress;
 
   // --- actions (the buttons and arrows; each emits onChange, Commit) ---
   bool modeAction(tuning::ModeAction a);

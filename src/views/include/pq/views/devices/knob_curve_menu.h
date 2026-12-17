@@ -10,6 +10,7 @@
 
 #include "pq/document/model.h"
 #include "pq/ui/overlay.h"
+#include "pq/ui/widget.h"
 
 namespace pq::views {
 
@@ -24,5 +25,11 @@ std::optional<ui::MenuItem> knobCurveMenu(ViewContext& ctx, doc::DeviceId device
 // "Remove MIDI Mapping (CC 21)" for any automatable param `ref` (`param`: a device param's name) — every control menu
 // that offers Show Automation carries them. Nothing for a param that cannot be mapped.
 void appendMidiLearnItems(std::vector<ui::MenuItem>& items, ViewContext& ctx, const doc::ParamRef& ref, const std::string& param = {});
+
+// MM.2: one look for a mappable control on every surface (the Device view's overlay, the groove controls, the tuning
+// block's slider). In MIDI Map mode (`mode`) `r` is tinted (a mapped one stronger, its source "CC 21" on a pill at its
+// bottom, or at its right end when it is thin) and outlined (the picked or `hot` one in the focus colour, the picked one twice); outside the mode a mapped
+// control carries a small accent dot at its top right, and nothing else is drawn.
+void paintMidiMapMark(ui::PaintContext& ctx, ui::IRect r, bool mode, const doc::ControlMapping* m, bool picked, bool hot = false);
 
 }  // namespace pq::views

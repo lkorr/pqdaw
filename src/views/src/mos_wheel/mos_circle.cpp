@@ -906,6 +906,7 @@ bool MosCircle::onPointer(const PointerEvent& e) {
       if (e.button == PointerButton::Right && drag_ == Drag::None && onSliderMenu && partAt(e.pos) == Part::Slider)
         return onSliderMenu(e.pos);  // BR.AO
       if (e.button != PointerButton::Left) return false;
+      if (drag_ == Drag::None && onSliderPress && partAt(e.pos) == Part::Slider && onSliderPress(e.pos)) return true;  // MM.2
       if (tree() && focusable()) tree()->setFocus(this);
       pressPos_ = e.pos;
       if (!sel_) return false;

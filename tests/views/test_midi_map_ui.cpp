@@ -94,6 +94,47 @@ TEST_CASE("MM.1 MIDI Map: Ctrl+M turns the mode on and opens the mapping list; a
   CHECK(midiMapList(*u.shell) == nullptr);
 }
 
+// MM.2: the control bar's MIDI switch (beside MACRO) and Esc.
+TEST_CASE("MM.2 the control bar's MIDI switch: a click turns MIDI Map mode on (lit), Ctrl+M off; Esc ends the mode and "
+          "cancels a pending MIDI Learn, and otherwise is not taken") {
+  Ui u;
+  auto* midi = dynamic_cast<Toggle*>(u.d.find("main/control-bar/midi-map"));
+  REQUIRE(midi != nullptr);
+  CHECK_FALSE(midi->on());
+  u.d.click(u.d.center("main/control-bar/midi-map"));
+  u.d.step();
+  CHECK(u.ctx.midiMapMode());
+  CHECK(midi->on());
+  CHECK(midiMapList(*u.shell) != nullptr);
+  u.d.press("Ctrl+M");
+  u.d.step();
+  CHECK_FALSE(u.ctx.midiMapMode());
+  CHECK_FALSE(midi->on());
+  // Esc ends the mode (no learn pending).
+  u.d.click(u.d.center("main/control-bar/midi-map"));
+  u.d.step();
+  REQUIRE(u.ctx.midiMapMode());
+  CHECK(u.d.press("Escape") != KeyResult::Unhandled);
+  u.d.step();
+  CHECK_FALSE(u.ctx.midiMapMode());
+  CHECK_FALSE(midi->on());
+  CHECK(midiMapList(*u.shell) == nullptr);
+  // Esc cancels a one-shot learn (the mode stays off; the transport stops listening).
+  const doc::ParamRef pan = doc::ParamRef::track(doc::ParamKind::TrackPan, u.track("Keys"));
+  u.ctx.learnOnce(ViewContext::MidiMapTarget{pan, {}});
+  REQUIRE(u.ctx.learningOnce());
+  CHECK(u.port.midiLearn);
+  CHECK(u.d.press("Escape") != KeyResult::Unhandled);
+  CHECK_FALSE(u.ctx.learningOnce());
+  CHECK_FALSE(u.ctx.midiMapTarget().has_value());
+  CHECK_FALSE(u.port.midiLearn);
+  CHECK_FALSE(u.ctx.midiMapMode());
+  // Neither: Esc is not the mapping's (it goes on as before).
+  CHECK(u.d.tree().keyListener() == &u.ctx.computerKeyboard());  // (the mapping keys stood down)
+  (void)u.d.press("Escape");
+  CHECK_FALSE(u.ctx.midiMapMode());
+}
+
 TEST_CASE("MM.1 MIDI Map on the canvas: a click on a block's control picks it (the control does not move)") {
   Ui u;
   u.patch().setShown(true, false);

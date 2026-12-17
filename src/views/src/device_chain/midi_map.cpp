@@ -13,6 +13,7 @@
 #include "pq/document/commands.h"
 #include "pq/ui/overlay.h"
 #include "pq/ui/theme.h"
+#include "pq/views/devices/knob_curve_menu.h"
 #include "pq/views/panel/group_panel_face.h"
 
 namespace pq::views {
@@ -85,30 +86,11 @@ public:
   }
 
   void paint(ui::PaintContext& ctx) override {
-    const ui::Theme* th = ctx.res.theme;
-    if (th == nullptr) return;
     const doc::Project& p = impl_.doc();
     const std::optional<ViewContext::MidiMapTarget>& picked = impl_.ctx().midiMapTarget();
-    const ui::Rgba tint = th->accent.primary;
     forEachTarget([&](const Target& t) {
-      const doc::ControlMapping* m = doc::findControlMapping(p, doc::ParamRef::device(t.device, t.param));
-      const bool isPicked = picked && picked->ref == doc::ParamRef::device(t.device, t.param);
-      const bool hot = t.rect == hover_;
-      paint::box(ctx.dl, t.rect, 0.0f, ui::withAlpha(tint, m != nullptr ? 110 : hot ? 70 : 40),
-                 isPicked || hot ? th->accent.focus : ui::withAlpha(tint, 200));
-      if (isPicked) {  // a second outline: the picked control reads at a glance
-        const int32_t g = ctx.scale.px(2.0f);
-        paint::box(ctx.dl, {t.rect.x - g, t.rect.y - g, t.rect.w + 2 * g, t.rect.h + 2 * g}, 0.0f, 0, th->accent.focus);
-      }
-      if (m != nullptr && ctx.res.uiFonts != nullptr && ctx.res.text != nullptr) {  // its source, on a pill at the bottom
-        const std::string label = doc::controlSourceLabel(*m);
-        const ui::FontId font = ctx.res.uiFonts->small;
-        const int32_t pad = ctx.scale.px(3.0f), h = ctx.scale.px(13.0f);
-        const int32_t w = std::min(t.rect.w, ctx.res.text->shape(font, label).advance + 2 * pad);
-        const ui::IRect pill{t.rect.x + (t.rect.w - w) / 2, t.rect.bottom() - h, w, h};
-        ctx.dl.addRoundedRectFilled(pill.toRect(), 0.5f * static_cast<float>(h), ui::withAlpha(tint, 230));
-        paint::text(ctx, font, pill, label, th->surface.background, ui::TextAlign::Center);
-      }
+      const doc::ParamRef ref = doc::ParamRef::device(t.device, t.param);
+      paintMidiMapMark(ctx, t.rect, true, doc::findControlMapping(p, ref), picked && picked->ref == ref, t.rect == hover_);
       return false;
     });
   }

@@ -139,7 +139,7 @@ public:
   doc::TrackId chipTrack() const;
   // GL.7: "Show Automation" of the edited layer's control `k` of the set's (first) groove, under chipTrack().
   bool showAutomation(doc::ParamKind k);
-  void midiItems(doc::ParamKind k, std::vector<ui::MenuItem>& items);  // MM.1: MIDI Learn on the groove param
+  std::optional<doc::ParamRef> paramRef(doc::ParamKind k) const;  // MM.1: the edited layer's param `k` (MIDI mapping)
   ViewContext& viewContext() const noexcept;
   // The rows are dimmed / highlighted (open), and whether row `i` of `rows` is not one of the targets.
   bool dimming() const noexcept;

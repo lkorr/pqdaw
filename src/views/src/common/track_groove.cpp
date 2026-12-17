@@ -8,7 +8,6 @@
 #include "pq/core/grid.h"
 #include "pq/document/commands.h"
 #include "pq/document/edit_ops.h"
-#include "pq/views/devices/knob_curve_menu.h"
 #include "pq/views/view_context.h"
 
 namespace pq::views::groove {
@@ -155,9 +154,10 @@ void TrackGroove::grooveApply(const doc::Groove& g, std::string_view label) { (v
 
 void TrackGroove::grooveStatus(std::string text) { ctx_.setStatus(std::move(text)); }
 
-void TrackGroove::grooveMidiItems(doc::ParamKind k, std::vector<ui::MenuItem>& items) {  // MM.1
+std::optional<doc::ParamRef> TrackGroove::grooveParam(doc::ParamKind k) const {  // MM.1
   const doc::GrooveId g = grooveId();
-  if (g.valid()) appendMidiLearnItems(items, ctx_, doc::ParamRef::groove(k, g, layer()));
+  if (!g.valid()) return std::nullopt;
+  return doc::ParamRef::groove(k, g, layer());
 }
 
 void TrackGroove::grooveShowAutomation(doc::ParamKind k) {

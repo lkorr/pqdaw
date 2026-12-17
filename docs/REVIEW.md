@@ -4196,3 +4196,15 @@ Per display (how it was drawn → what was wrong → what changed):
 - Judge: tint strength and the label pills on the canvas; the list's place (it floats over the top right).
 - Not done: the control bar's MIDI switch (its layout shift moves every shell golden: left for a pass that re-records
   them), Esc to cancel a one-shot learn, map-mode tints on the Tuning / groove controls (right-click works there).
+
+## MM.2 · MIDI Map finished (ticket 2026-12-16_17-10-24)
+- What: a **MIDI** switch in the control bar, right of MACRO (lit while MIDI Map mode is on; Ctrl+M still works). In the
+  mode the **Tuning block's hardness slider**, the **groove controls** (Hardness, Swing, Mode: circuit groove block and
+  arrangement groove strip) and the **tunings panel's rows** are tinted like the canvas knobs; a click picks one (it
+  does not move), a mapped one shows "CC 21" at its right end, outside the mode a small accent dot. **Esc** cancels a
+  pending right-click MIDI Learn, else ends MIDI Map mode; with neither, Esc does what it did before.
+- Try: open a track's Tuning block (MOS tuning), click MIDI, click the hardness slider, turn a knob, Esc, turn it again:
+  the circle moves. Right-click the slider → MIDI Learn → Esc: nothing gets mapped.
+- Judge: the tint over the thin sliders (the pill sits at the right end so the thumb stays visible); the MIDI switch's
+  place and orange-when-on look next to MACRO. To fit it in a 1280-px window the tuning chip (132 → 120), CPU meter
+  (84 → 76), grid readout (96 → 84) and keyboard readout (52 → 48) got narrower; long tuning names elide sooner.

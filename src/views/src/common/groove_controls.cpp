@@ -10,6 +10,7 @@
 #include "paint.h"
 #include "pq/ui/overlay.h"
 #include "pq/ui/theme.h"
+#include "pq/views/devices/knob_curve_menu.h"
 
 namespace pq::views::groove {
 
@@ -744,6 +745,7 @@ Controls::Controls(ControlsHost& host, Style style) : host_(host), style_(style)
     r4.add<Widget>().setWidth(Length::flex(1));
     makeReset(r4);
     reset_->setWidth(Length::fixed(84));
+    syncMidiMap();
     return;
   }
 
@@ -799,6 +801,58 @@ Controls::Controls(ControlsHost& host, Style style) : host_(host), style_(style)
   swingLabel_ = &r5.add<Label>("swing-label", "Swing", FontRoleId::Small, TextTone::Secondary);
   swingLabel_->setWidth(Length::fixed(35));
   makeSwing(r5);
+  syncMidiMap();
+}
+
+// ---- MM.2: MIDI Map mode --------------------------------------------------------------------------------------------
+
+std::vector<Controls::Mappable> Controls::mappables() const {
+  std::vector<Mappable> out;
+  out.push_back({hardness_, doc::ParamKind::GrooveHardness});
+  out.push_back({swing_, doc::ParamKind::GrooveSwing});
+  if (rotation_ != nullptr) out.push_back({rotation_, doc::ParamKind::GrooveMode});
+  if (mode_ != nullptr) out.push_back({mode_, doc::ParamKind::GrooveMode});
+  return out;
+}
+
+std::optional<doc::ParamRef> Controls::mappableParam(doc::ParamKind k) const {
+  ViewContext* ctx = host_.grooveContext();
+  if (ctx == nullptr || !ctx->doc()) return std::nullopt;
+  std::optional<doc::ParamRef> r = host_.grooveParam(k);
+  if (r && !doc::paramTargetExists(*ctx->doc(), *r)) r.reset();
+  return r;
+}
+
+void Controls::syncMidiMap() {
+  ViewContext* ctx = host_.grooveContext();
+  if (ctx == nullptr) return;
+  if (!mapSubscribed_) {
+    mapSubscribed_ = true;
+    mapSub_ = ctx->observe([this](uint32_t bits) {
+      if (bits & view_change::kMidiMap) syncMidiMap();
+    });
+  }
+  const bool on = ctx->midiMapMode();
+  if (on != mapMode_) {
+    mapMode_ = on;
+    // While on, a press on a mappable control reaches onPointer (it picks the control) instead of moving it.
+    for (const Mappable& m : mappables()) m.widget->setHittable(!on);
+  }
+  markDirty();
+}
+
+void Controls::paintOver(PaintContext& pc) {
+  ViewContext* ctx = host_.grooveContext();
+  if (ctx == nullptr || !ctx->doc()) return;
+  const doc::Project& p = *ctx->doc();
+  if (!mapMode_ && doc::controlMappingsOf(p).empty()) return;
+  const std::optional<ViewContext::MidiMapTarget>& picked = ctx->midiMapTarget();
+  for (const Mappable& m : mappables()) {
+    if (!m.widget->visible()) continue;
+    const std::optional<doc::ParamRef> r = mappableParam(m.kind);
+    if (!r) continue;
+    paintMidiMapMark(pc, m.widget->rect(), mapMode_, doc::findControlMapping(p, *r), picked && picked->ref == *r);
+  }
 }
 
 void Controls::stepDivisions(int32_t delta) {
@@ -811,6 +865,18 @@ void Controls::stepDivisions(int32_t delta) {
 }
 
 bool Controls::onPointer(const PointerEvent& e) {
+  if (mapMode_ && e.type == PointerType::Down && e.button == PointerButton::Left) {  // MM.2: a pick
+    ViewContext* ctx = host_.grooveContext();
+    for (const Mappable& m : mappables())
+      if (m.widget->visible() && m.widget->rect().contains(e.pos)) {
+        if (const std::optional<doc::ParamRef> r = mappableParam(m.kind); r && ctx != nullptr) {
+          ctx->setMidiMapTarget(ViewContext::MidiMapTarget{*r, {}});
+          markDirty();
+        }
+        return true;  // (a control that cannot be mapped now does not move either)
+      }
+    return false;
+  }
   if (e.type != PointerType::Down || e.button != PointerButton::Right || !host_.grooveCanAutomate()) return false;
   doc::ParamKind k;
   if (hardness_->rect().contains(e.pos)) k = doc::ParamKind::GrooveHardness;
@@ -821,7 +887,7 @@ bool Controls::onPointer(const PointerEvent& e) {
   ControlsHost* host = &host_;
   std::vector<MenuItem> items;
   items.push_back(MenuItem::item("Show Automation", [host, k] { host->grooveShowAutomation(k); }));
-  host_.grooveMidiItems(k, items);  // MM.1
+  if (const std::optional<doc::ParamRef> r = mappableParam(k)) appendMidiLearnItems(items, *host_.grooveContext(), *r);  // MM.1
   (void)openContextMenu(*this, e.pos, std::move(items));
   return true;
 }

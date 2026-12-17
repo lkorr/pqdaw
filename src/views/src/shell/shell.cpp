@@ -11,6 +11,31 @@ using shell::SlotHost;
 
 namespace {
 
+// MM.2: while MIDI Map mode is on or a MIDI Learn waits, the tree's key listener: Esc is theirs (ViewContext::
+// cancelMidiMapping) ahead of the focused view (a canvas's Esc deselects); every other key goes on to the listener it
+// stands in for (the computer keyboard or macro mode).
+class MidiMapKeys final : public KeyListener {
+public:
+  explicit MidiMapKeys(ViewContext& ctx) : ctx_(ctx) {}
+  KeyListener* next = nullptr;
+  bool onTreeKey(const KeyEvent& e) override {
+    if (e.down && e.key == key::kEscape && (e.mods & mod::kChordMask) == 0 && ctx_.cancelMidiMapping()) return true;
+    return next != nullptr && next->onTreeKey(e);
+  }
+
+private:
+  ViewContext& ctx_;
+};
+
+// T6.4, T8.1, MM.2: the tree's key listener — macro mode while it is on, else the computer keyboard; MidiMapKeys in
+// front of that one while MIDI Map mode or a learn is on.
+void syncKeyListener(UiTree& tree, ViewContext& ctx, MidiMapKeys& mapKeys) {
+  KeyListener* base = ctx.macro().on() ? static_cast<KeyListener*>(&ctx.macro()) : &ctx.computerKeyboard();
+  mapKeys.next = base;
+  KeyListener* want = ctx.midiMapMode() || ctx.learningOnce() ? static_cast<KeyListener*>(&mapKeys) : base;
+  if (tree.keyListener() != want) tree.setKeyListener(want);
+}
+
 // The window background: the dark gaps between the panels.
 class Backdrop : public Widget {
 public:
@@ -35,12 +60,14 @@ struct Shell::Impl {
   shell::StatusBar* status = nullptr;
   shell::ControlBar* controlBar = nullptr;
   Widget* cables = nullptr;
+  std::unique_ptr<MidiMapKeys> mapKeys;  // MM.2
 };
 
 Shell::Shell(UiTree& tree, ViewContext& ctx) : tree_(tree), ctx_(ctx), impl_(std::make_unique<Impl>()) {}
 
 Shell::~Shell() {
-  if (tree_.keyListener() == &ctx_.computerKeyboard() || tree_.keyListener() == &ctx_.macro()) {  // T6.4, T8.1
+  if (tree_.keyListener() == &ctx_.computerKeyboard() || tree_.keyListener() == &ctx_.macro() ||
+      tree_.keyListener() == impl_->mapKeys.get()) {  // T6.4, T8.1, MM.2
     ctx_.computerKeyboard().releaseAll();
     tree_.setKeyListener(nullptr);
   }
@@ -113,14 +140,12 @@ Result<std::unique_ptr<Shell>> Shell::create(UiTree& tree, ViewContext& ctx, con
   };
   applyLayout();
   tree.setReadoutRate(static_cast<double>(ctx.viewPrefs().readoutHz));  // OP.2
-  m.layoutSub = ctx.observe([applyLayout, &tree, &ctx](uint32_t what) {
+  m.mapKeys = std::make_unique<MidiMapKeys>(ctx);
+  m.layoutSub = ctx.observe([applyLayout, &tree, &ctx, keys = m.mapKeys.get()](uint32_t what) {
     if (what & view_change::kLayout) applyLayout();
     if (what & view_change::kPrefs) tree.setReadoutRate(static_cast<double>(ctx.viewPrefs().readoutHz));  // OP.2: live
     // T8.1: macro mode takes the computer keyboard's place as the tree's key listener while it is on.
-    if (what & view_change::kMacro) {
-      ui::KeyListener* want = ctx.macro().on() ? static_cast<ui::KeyListener*>(&ctx.macro()) : &ctx.computerKeyboard();
-      if (tree.keyListener() != want) tree.setKeyListener(want);
-    }
+    if (what & (view_change::kMacro | view_change::kMidiMap)) syncKeyListener(tree, ctx, *keys);
   });
 
   if (options.installContent) installDefaultContent(*s);
@@ -128,7 +153,7 @@ Result<std::unique_ptr<Shell>> Shell::create(UiTree& tree, ViewContext& ctx, con
   Status bound = options.keymap ? ctx.applyKeymap(*options.keymap) : ctx.applyDefaultKeymap();
   if (!bound) return std::move(bound).error();
   tree.setKeymap(&ctx.actions(), &ctx.keymap());
-  tree.setKeyListener(ctx.macro().on() ? static_cast<ui::KeyListener*>(&ctx.macro()) : &ctx.computerKeyboard());  // T6.4, T8.1
+  syncKeyListener(tree, ctx, *m.mapKeys);  // T6.4, T8.1, MM.2
   tree.addObserver(&ctx.macro());  // T8.1: a click on empty space in the roll puts the macro cursor there
   m.info->attachTo(tree);
   m.status->attachTo(tree);  // FD.13: the info line

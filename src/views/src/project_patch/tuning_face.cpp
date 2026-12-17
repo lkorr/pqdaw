@@ -228,7 +228,22 @@ public:
       circle_->noteOn(CircleNotes::auditionId(0), 0, hz, 0.4);
     };
     circle_->onSliderMenu = [this](Vec2 pos) { return sliderMenu(pos); };
+    // MM.2: in MIDI Map mode a press on the slider picks its param (the Generator) for the next controller; it does not
+    // move. The marks follow the mode, the pick and the mappings.
+    circle_->onSliderPress = [this](Vec2) {
+      if (!ctx_.midiMapMode()) return false;
+      if (const std::optional<doc::ParamRef> r = generatorRef()) ctx_.setMidiMapTarget(ViewContext::MidiMapTarget{*r, {}});
+      return true;
+    };
+    mapSub_ = ctx_.observe([this](uint32_t bits) {
+      if (bits & view_change::kMidiMap) markDirty();
+    });
+    mapLabel_ = mappingLabel();
     docSub_ = ctx_.subscribe([this](const doc::StoreEvent& e) {
+      if (std::string l = mappingLabel(); l != mapLabel_) {  // MM.2: mapped, remapped or unmapped elsewhere
+        mapLabel_ = std::move(l);
+        markDirty();
+      }
       if (applying_) return;
       if (!TuningChip::tuningMayChange(e)) {  // BR.AO: a Generator lane made, edited or removed shows at once
         if (!circle_->dragging() && (chart_ == nullptr || !chart_->dragging()) && automatedGenerator() != shownLaneGen_) showDraft();
@@ -261,6 +276,17 @@ public:
     if (!circle_->dragging() && (chart_ == nullptr || !chart_->dragging()) && automatedGenerator() != shownLaneGen_) showDraft();
   }
   void cancelEdit() { edit_.cancel(); }
+
+  // MM.2: the hardness slider's MIDI Map mark (pq/views/devices/knob_curve_menu.h paintMidiMapMark).
+  void paintOver(ui::PaintContext& ctx) override {
+    const std::optional<doc::ParamRef> r = generatorRef();
+    if (!r || !ctx_.doc()) return;
+    const bool mode = ctx_.midiMapMode();
+    const doc::ControlMapping* m = doc::findControlMapping(*ctx_.doc(), *r);
+    if (!mode && m == nullptr) return;
+    const std::optional<ViewContext::MidiMapTarget>& picked = ctx_.midiMapTarget();
+    paintMidiMapMark(ctx, circle_->geometry().slider, mode, m, picked && picked->ref == *r);
+  }
 
   void paint(ui::PaintContext& ctx) override {
     if (ctx.res.theme == nullptr) return;
@@ -318,6 +344,12 @@ private:
     const tu::MosParams* m = draft_.mos();
     return evalAutomation(std::span<const doc::Breakpoint>(l.lane->points), static_cast<double>(ctx_.transport().playhead().tick),
                           m->generator);
+  }
+  // MM.2: the slider's mapping's source ("CC 21"; empty: none).
+  std::string mappingLabel() const {
+    const std::optional<doc::ParamRef> r = generatorRef();
+    const doc::ControlMapping* m = r && ctx_.doc() ? doc::findControlMapping(*ctx_.doc(), *r) : nullptr;
+    return m != nullptr ? doc::controlSourceLabel(*m) : std::string();
   }
   // A right press on the slider: Show Automation (the Generator lane under this track).
   bool sliderMenu(Vec2 pos) {
@@ -482,6 +514,8 @@ private:
   std::unique_ptr<CircleNotes> notes_;
   std::optional<double> shownLaneGen_;  // BR.AO: the lane value the circle shows (nullopt: the document's)
   ViewContext::Subscription docSub_;
+  ViewContext::Subscription mapSub_;  // MM.2: view_change::kMidiMap
+  std::string mapLabel_;              // MM.2: mappingLabel() as last painted
   bool applying_ = false;
   std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);  // false once destroyed (late dialog / menu callbacks)
 };

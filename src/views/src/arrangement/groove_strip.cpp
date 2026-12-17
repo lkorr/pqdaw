@@ -16,7 +16,6 @@
 #include "pq/core/grid.h"
 #include "pq/document/commands.h"
 #include "pq/ui/theme.h"
-#include "pq/views/devices/knob_curve_menu.h"
 
 namespace pq::views::arrangement {
 
@@ -300,8 +299,9 @@ bool GrooveStrip::showAutomation(doc::ParamKind k) {
   return true;
 }
 
-void GrooveStrip::midiItems(doc::ParamKind k, std::vector<ui::MenuItem>& items) {  // MM.1
-  if (!targets_.empty()) appendMidiLearnItems(items, view_.context(), doc::ParamRef::groove(k, targets_.front(), layer()));
+std::optional<doc::ParamRef> GrooveStrip::paramRef(doc::ParamKind k) const {  // MM.1
+  if (targets_.empty()) return std::nullopt;
+  return doc::ParamRef::groove(k, targets_.front(), layer());
 }
 
 bool GrooveStrip::dimming() const noexcept { return open_; }
@@ -771,9 +771,8 @@ struct StripGrooveHost final : groove::ControlsHost {
   void grooveStatus(std::string text) override { s.status(std::move(text)); }
   bool grooveCanAutomate() const override { return s.region() != nullptr; }
   void grooveShowAutomation(doc::ParamKind k) override { (void)s.showAutomation(k); }
-  void grooveMidiItems(doc::ParamKind k, std::vector<ui::MenuItem>& items) override {  // MM.1
-    s.midiItems(k, items);
-  }
+  ViewContext* grooveContext() const override { return &s.viewContext(); }  // MM.1
+  std::optional<doc::ParamRef> grooveParam(doc::ParamKind k) const override { return s.paramRef(k); }
   GrooveStrip& s;
 };
 
