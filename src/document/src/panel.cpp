@@ -323,6 +323,30 @@ bool remapVisibility(Visibility& v, const std::function<uint32_t(uint32_t)>& map
   return true;
 }
 
+std::vector<uint32_t> appendPanelElements(Panel& p, std::span<const PanelElement> elements, float dx, float dy, float margin) {
+  std::vector<std::pair<uint32_t, uint32_t>> ids;  // old → new
+  uint32_t next = p.nextId();
+  for (const PanelElement& e : elements) ids.emplace_back(e.id, next++);
+  std::vector<uint32_t> out;
+  for (size_t i = 0; i < elements.size(); ++i) {
+    PanelElement c = elements[i];
+    c.id = ids[i].second;
+    c.x += dx;
+    c.y += dy;
+    if (c.when && !remapVisibility(*c.when, [&](uint32_t old) {
+          for (const auto& [from, to] : ids)
+            if (from == old) return to;
+          return 0u;
+        }))
+      c.when.reset();
+    p.width = std::min(kMaxPanelSize, std::max(p.width, c.x + c.w + margin));
+    p.height = std::min(kMaxPanelSize, std::max(p.height, c.y + c.h + margin));
+    out.push_back(c.id);
+    p.elements.push_back(std::move(c));
+  }
+  return out;
+}
+
 Panel remapPanel(const Panel& p, std::span<const std::pair<DeviceId, DeviceId>> map) {
   Panel out = p;
   for (PanelElement& e : out.elements)

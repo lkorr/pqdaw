@@ -169,6 +169,8 @@ public:
 
   bool onPointer(const ui::PointerEvent& e) override {
     using T = ui::PointerType;
+    hasPointer_ = true;  // (FX.1: Ctrl+V pastes here)
+    lastPointer_ = e.pos;
     const ui::FaceTransform tr = win_.panelTransform();
     const Vec2 p = tr.unmap(e.pos);
     GroupPanelFace& f = win_.face();
@@ -309,6 +311,13 @@ public:
       return true;
     }
     if (e.key == 'd' && m == ui::mod::kCtrl) return win_.duplicateSelected() || true;
+    if (e.key == 'c' && m == ui::mod::kCtrl) return win_.copySelected() || true;  // FX.1
+    if (e.key == 'v' && m == ui::mod::kCtrl) {
+      std::optional<Vec2> at;
+      Vec2 p;
+      if (hasPointer_ && win_.panelPoint(lastPointer_, p)) at = Vec2{std::round(p.x), std::round(p.y)};
+      return win_.paste(at) || true;
+    }
     if (e.key == 'g' && m == (ui::mod::kCtrl | ui::mod::kShift)) return win_.breakApartSelected() || true;  // GU.6
     const float step = (m & ui::mod::kShift) ? 10.0f : 1.0f;
     if ((m & ~ui::mod::kShift) == ui::mod::kNone && !win_.selection_.empty()) {
@@ -525,10 +534,46 @@ private:
     items.push_back(std::move(brk));
     items.push_back(std::move(dup));
     items.push_back(std::move(del));
+    // FX.1: the clipboard, the palette (every registered kind) and Embed Panel (the groups inside with a panel).
+    Vec2 here{kPlaceGap, kPlaceGap};
+    (void)win_.panelPoint(at, here);
+    here = {std::round(here.x), std::round(here.y)};
+    items.push_back(ui::MenuItem::sep());
+    ui::MenuItem copy = ui::MenuItem::item("Copy", [alive, w] {
+      if (!alive.expired()) (void)w->copySelected();
+    }, "Ctrl+C");
+    copy.enabled = any;
+    ui::MenuItem paste = ui::MenuItem::item("Paste", [alive, w, here] {
+      if (!alive.expired()) (void)w->paste(here);
+    }, "Ctrl+V");
+    paste.enabled = PanelWindow::canPaste();
+    items.push_back(std::move(copy));
+    items.push_back(std::move(paste));
+    std::vector<ui::MenuItem> add;
+    for (const std::string_view kind : elementKinds()) {
+      const ElementSchema* s = elementSchema(kind);
+      add.push_back(ui::MenuItem::item(std::string(s != nullptr ? s->label : kind), [alive, w, here, k = std::string(kind)] {
+        if (!alive.expired()) (void)w->addElement(k, here);
+      }));
+    }
+    items.push_back(ui::MenuItem::sub("Add", std::move(add)));
+    std::vector<ui::MenuItem> embed;
+    if (const doc::Snapshot& s = win_.ctx_.doc())
+      for (const doc::DeviceId g : win_.embeddableGroups()) {
+        const doc::Device* d = doc::findDevice(*s, g).device;
+        embed.push_back(ui::MenuItem::item(d != nullptr && !d->name.empty() ? d->name : std::string("Group"), [alive, w, here, g] {
+          if (!alive.expired()) (void)w->embedPanel(g, here);
+        }));
+      }
+    ui::MenuItem embedSub = ui::MenuItem::sub("Embed Panel", std::move(embed));
+    embedSub.enabled = !win_.embeddableGroups().empty();
+    items.push_back(std::move(embedSub));
     (void)ui::openContextMenu(*this, at, std::move(items));
   }
 
   PanelWindow& win_;
+  bool hasPointer_ = false;  // FX.1: where Ctrl+V pastes (the last pointer position over the editor)
+  Vec2 lastPointer_{0.0f, 0.0f};
   Drag drag_ = Drag::None;
   int32_t handle_ = -1, hover_ = -1;
   uint32_t clickOnly_ = 0;
@@ -643,7 +688,18 @@ private:
       }
       bool same = true;
       for (const doc::PanelElement* e : sel) same = same && e->kind == sel.front()->kind;
+      // FX.1: their size and their visibility, all at once.
+      const std::vector<uint32_t> ids = win_.selection_;
+      geometryRow("w", "Width", sel.front()->w, [ids](doc::Panel& q, double v) {
+        for (const uint32_t id : ids) if (doc::PanelElement* x = find(q, id)) x->w = std::max(1.0f, static_cast<float>(v));
+      });
+      geometryRow("h", "Height", sel.front()->h, [ids](doc::Panel& q, double v) {
+        for (const uint32_t id : ids) if (doc::PanelElement* x = find(q, id)) x->h = std::max(1.0f, static_cast<float>(v));
+      });
+      h += 2.0f * 24.0f;
+      h += whenRow(*p, sel);
       if (same) h += styleRows(*sel.front()) + schemaRows(*sel.front());
+      else h += styleRows(*sel.front(), commonStyle(sel));  // FX.1: the fields every selected kind has
       setHeight(ui::Length::fixed(h));
       invalidateLayout();
       return;
@@ -802,14 +858,61 @@ private:
     };
   }
 
+  // FX.1: the style fields of the first selected element's kind that every selected kind has too (same name and type).
+  static std::vector<std::string> commonStyle(const std::vector<const doc::PanelElement*>& sel) {
+    std::vector<std::string> out;
+    const ElementSchema* first = elementSchema(sel.front()->kind);
+    if (first == nullptr) return out;
+    for (const StyleSpec& s : first->style) {
+      bool all = true;
+      for (const doc::PanelElement* e : sel) {
+        const ElementSchema* o = elementSchema(e->kind);
+        bool has = false;
+        if (o != nullptr)
+          for (const StyleSpec& t : o->style) has = has || (t.name == s.name && t.type == s.type);
+        all = all && has;
+      }
+      if (all) out.emplace_back(s.name);
+    }
+    return out;
+  }
+
+  // FX.1: the visibility row of several selected elements (a source none of them is); height added.
+  float whenRow(const doc::Panel& p, const std::vector<const doc::PanelElement*>& sel) {
+    ui::Widget& r = row(*this, "row:when", "Shown");
+    std::vector<std::string> names{"Always"};
+    std::vector<std::pair<uint32_t, double>> choices{{0, 0.0}};
+    for (const doc::PanelElement& src : p.elements) {
+      if (std::any_of(sel.begin(), sel.end(), [&](const doc::PanelElement* e) { return e->id == src.id; })) continue;
+      const std::vector<std::string> values = sourceValues(src);
+      for (size_t v = 0; v < values.size(); ++v) {
+        names.push_back(sourceName(src) + " = " + values[v]);
+        choices.push_back({src.id, static_cast<double>(v)});
+      }
+    }
+    auto& d = r.add<ui::Dropdown>("when", std::move(names), 0);
+    PanelWindow* w = &win_;
+    d.onChange = [w, choices](int32_t i) {
+      if (i < 0 || static_cast<size_t>(i) >= choices.size()) return;
+      const auto [src, v] = choices[static_cast<size_t>(i)];
+      (void)w->editSelected([&](doc::PanelElement& x) {
+        if (src == 0) x.when.reset();
+        else x.when = doc::Visibility{src, {v}};
+      }, "Element Visibility");
+    };
+    return 24.0f;
+  }
+
   // The kind's style fields (registry schema): a number box, a choice, a theme token or a text each. Height added.
-  float styleRows(const doc::PanelElement& e) {
+  // FX.1: `only` (non-empty): just those fields (several kinds selected: the ones they share).
+  float styleRows(const doc::PanelElement& e, const std::vector<std::string>& only = {}) {
     const ElementSchema* schema = elementSchema(e.kind);
     if (schema == nullptr || schema->style.empty()) return 0.0f;
     add<ui::Label>("style-label", "Style").setHeight(ui::Length::fixed(14.0f));
     float h = 18.0f;
     PanelWindow* w = &win_;
     for (const StyleSpec& s : schema->style) {
+      if (!only.empty() && std::find(only.begin(), only.end(), std::string(s.name)) == only.end()) continue;
       const std::string field(s.name);
       ui::Widget& r = row(*this, "row:style:" + field, field);
       const std::string name = "style:" + field;
@@ -1414,6 +1517,110 @@ bool PanelWindow::duplicateSelected() {
   }
   preview_ = std::make_shared<doc::Panel>(std::move(p));
   if (!commitPreview("Duplicate Panel Elements")) return false;
+  setSelection(std::move(ids));
+  return true;
+}
+
+// ---- FX.1: the clipboard, the palette, embedding ----
+
+namespace {
+
+// The panel clipboard: the copied elements and the group they came from (UI thread only; one for every window).
+struct PanelClipboard {
+  doc::DeviceId from;
+  std::vector<doc::PanelElement> elements;
+};
+PanelClipboard& clipboard() {
+  static PanelClipboard c;
+  return c;
+}
+
+}  // namespace
+
+bool PanelWindow::canPaste() noexcept { return !clipboard().elements.empty(); }
+
+bool PanelWindow::copySelected() {
+  const doc::PanelPtr base = docPanel();
+  if (!base || selection_.empty()) return false;
+  PanelClipboard c;
+  c.from = group_;
+  for (const doc::PanelElement& e : base->elements)
+    if (std::find(selection_.begin(), selection_.end(), e.id) != selection_.end()) c.elements.push_back(e);
+  if (c.elements.empty()) return false;
+  clipboard() = std::move(c);
+  return true;
+}
+
+bool PanelWindow::paste(std::optional<Vec2> at) {
+  const PanelClipboard& c = clipboard();
+  const doc::Snapshot& s = ctx_.doc();
+  if (c.elements.empty() || !s) return false;
+  const doc::DeviceLoc gl = doc::findDevice(*s, group_);
+  if (gl.track == nullptr) return false;
+  std::vector<doc::PanelElement> els = c.elements;
+  // A binding this group may not hold (a block outside it) is cleared: the element comes over unbound.
+  for (doc::PanelElement& e : els)
+    for (doc::Binding& b : e.bindings)
+      if (b.bound() && !doc::bindingAllowed(gl.list(), group_, b)) b = doc::Binding{};
+  float x0 = els.front().x, y0 = els.front().y;
+  for (const doc::PanelElement& e : els) x0 = std::min(x0, e.x), y0 = std::min(y0, e.y);
+  const Vec2 to = at ? *at : c.from == group_ ? Vec2{x0 + 12.0f, y0 + 12.0f} : Vec2{x0, y0};
+  const doc::PanelPtr base = docPanel();
+  doc::Panel p = base ? *base : *empty_;
+  std::vector<uint32_t> ids = doc::appendPanelElements(p, els, to.x - x0, to.y - y0, kPlaceGap);
+  preview_ = std::make_shared<doc::Panel>(std::move(p));
+  if (!commitPreview("Paste Panel Elements")) return false;
+  setSelection(std::move(ids));
+  return true;
+}
+
+bool PanelWindow::addElement(std::string_view kind, Vec2 at) {
+  const ElementSchema* schema = elementSchema(kind);
+  if (schema == nullptr) return false;
+  doc::PanelElement e;
+  e.kind = std::string(kind);
+  e.w = schema->defaultW;
+  e.h = schema->defaultH;
+  e.x = std::max(0.0f, std::round(at.x - e.w * 0.5f));
+  e.y = std::max(0.0f, std::round(at.y - e.h * 0.5f));
+  const doc::PanelPtr base = docPanel();
+  doc::Panel p = base ? *base : *empty_;
+  std::vector<uint32_t> ids = doc::appendPanelElements(p, std::span(&e, 1), 0.0f, 0.0f, kPlaceGap);
+  preview_ = std::make_shared<doc::Panel>(std::move(p));
+  if (!commitPreview("Add Panel Element")) return false;
+  setSelection(std::move(ids));
+  return true;
+}
+
+std::vector<doc::DeviceId> PanelWindow::embeddableGroups() const {
+  std::vector<doc::DeviceId> out;
+  const doc::Snapshot& s = ctx_.doc();
+  if (!s) return out;
+  const doc::DeviceLoc gl = doc::findDevice(*s, group_);
+  if (gl.track == nullptr) return out;
+  for (const doc::Device* d : doc::groupMembersDeep(gl.list(), group_))
+    if (doc::isGroupDevice(*d) && d->panel && !d->panel->empty()) out.push_back(d->id);
+  return out;
+}
+
+bool PanelWindow::embedPanel(doc::DeviceId child, Vec2 at) {
+  const doc::Snapshot& s = ctx_.doc();
+  if (!s) return false;
+  const std::vector<doc::DeviceId> ok = embeddableGroups();
+  if (std::find(ok.begin(), ok.end(), child) == ok.end()) return false;
+  const doc::Device* d = doc::findDevice(*s, child).device;
+  doc::PanelElement e;
+  e.kind = std::string(doc::kEmbedKind);
+  e.x = std::max(0.0f, at.x);
+  e.y = std::max(0.0f, at.y);
+  e.w = d->panel->width;
+  e.h = d->panel->height;
+  e.bindings.push_back(doc::panelBinding(child));
+  const doc::PanelPtr base = docPanel();
+  doc::Panel p = base ? *base : *empty_;
+  std::vector<uint32_t> ids = doc::appendPanelElements(p, std::span(&e, 1), 0.0f, 0.0f, kPlaceGap);
+  preview_ = std::make_shared<doc::Panel>(std::move(p));
+  if (!commitPreview("Embed Panel")) return false;
   setSelection(std::move(ids));
   return true;
 }

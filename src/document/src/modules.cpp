@@ -36,7 +36,7 @@ namespace pq::doc {
 
 namespace {
 
-constexpr std::array<ModuleInfo, 44> kModules = {{
+constexpr std::array<ModuleInfo, 46> kModules = {{
     {ModuleKind::PhaseAccumulator, "phase_acc", "Phase Accumulator",
      "A phase ramp 0 … 1 at its frequency (plus the note's Hz in an instrument group), transposed by its pitch, offset by "
      "its phase, scaled by its amplitude: hz + freq → × 2^(pitch/1200) → phasor → + phase → frac → × amp. Feed it into a "
@@ -205,6 +205,14 @@ constexpr std::array<ModuleInfo, 44> kModules = {{
      "Toms, Crash, Ride, Bell, two Percs, Shaker): drop samples on the pads and hold a note: the sequencer plays the "
      "kit in the rhythm of the track's groove.",
      true, "drum_sequencer"},
+    // FX.1 (docs/plans/LX.md "FX.1"): Live's modulation effects, each with the LFO inside.
+    {ModuleKind::AutoPan, "auto_pan", "Auto Pan",
+     "Pans or tremolos the sound with an LFO inside (every LFO control: shape, rate in Hz or note values, phase, jitter, "
+     "smooth, hold, retrigger): Amount, Invert, and the right channel's Stereo Phase and Spin."},
+    {ModuleKind::AutoFilter, "auto_filter", "Auto Filter",
+     "A filter (an EQ Band: low / high / band pass, notch, shelves, its curve) swept by an LFO and an envelope of the input "
+     "(or a sidechain from another track), with drive and dry/wet. The LFO's and the Envelope Follower's own controls are "
+     "on its panel."},
 }};
 
 struct Builder {
@@ -523,7 +531,9 @@ std::string_view moduleEngineType(ModuleKind k) noexcept {
     case ModuleKind::TransientDetector:
     case ModuleKind::MultibandSplit:
     case ModuleKind::DrumSampler:
-    case ModuleKind::DrumMachine: break;
+    case ModuleKind::DrumMachine:
+    case ModuleKind::AutoPan:
+    case ModuleKind::AutoFilter: break;
   }
   return {};
 }
@@ -743,7 +753,9 @@ Panel enginePanel(ModuleKind k, DeviceId engine) {
     case ModuleKind::TransientDetector:
     case ModuleKind::MultibandSplit:
     case ModuleKind::DrumSampler:
-    case ModuleKind::DrumMachine: break;
+    case ModuleKind::DrumMachine:
+    case ModuleKind::AutoPan:
+    case ModuleKind::AutoFilter: break;
   }
   return p;
 }
@@ -927,6 +939,8 @@ BlockSet moduleBlocks(ModuleKind k) {
   if (k == ModuleKind::TransientDetector) return transientDetectorBlocks(ids);
   if (k == ModuleKind::MultibandSplit) return multibandSplitBlocks(ids);
   if (k == ModuleKind::DrumSampler) return drumSamplerBlocks(ids);
+  if (k == ModuleKind::AutoPan) return autoPanBlocks(ids);        // FX.1
+  if (k == ModuleKind::AutoFilter) return autoFilterBlocks(ids);  // FX.1
   if (k == ModuleKind::DrumMachine) {
     DrumSamplerOptions o;
     o.machine = true;
@@ -1261,7 +1275,7 @@ std::string_view lfoSyncRateName(size_t index) noexcept { return kLfoSyncRates[s
 double lfoSyncRateBeats(size_t index) noexcept { return kLfoSyncRates[std::min(index, kLfoSyncRateCount - 1)].beats; }
 
 // LF.1 (modules.h "LFO"; docs/plans/LX.md "LF.1"): Live 12's LFO from atoms.
-BlockSet lfoBlocks(IdSource& ids, const StockModuleOptions& o, LfoRoles* roles) {
+BlockSet lfoBlocks(IdSource& ids, const StockModuleOptions& o, LfoRoles* roles, bool stereo) {
   const DeviceId group = o.id.valid() ? o.id : ids.device();
   Kit k(ids, group);
   LfoRoles r;
@@ -1309,59 +1323,81 @@ BlockSet lfoBlocks(IdSource& ids, const StockModuleOptions& o, LfoRoles* roles) 
   const Sig song = k.op("frac", "song phase", {{"x", k.op("mul", "beats x rate", {{"a", fromTrig}, {"b", perBeat}})}});
   const Sig held = k.op("latch", "hold", {{"x", song}, {"enable", k.op("lt", "not held", {{"a", hold}, {"b", k.k(0.5)}})}});
   const Sig ph = k.choose(sync, std::array<Sig, 2>{free, held}, "sync?");
-  // The Wave group: In = the phase, Out = Offset + Depth · shape(phase + Phase).
-  const DeviceId wave = ids.device();
-  {
-    auto g = std::make_shared<Device>(*makeGroup(wave));
-    g->name = "Wave";
-    g->group = group;
-    k.b.set.devices.push_back(std::move(g));
-  }
-  k.b.wire(ph.dev, ph.port, wave, kMainPort);
-  k.b.group = wave;
-  const Sig in{wave, std::string(kGroupInPort)};
-  const Sig at = k.op("add", "+ phase", {{"a", in}, {"b", phase}});
-  const Sig u = k.op("frac", "frac", {{"x", at}});
-  const Sig sine = k.op("sine", "Sine", {{"phase", at}});
-  const Sig q = k.op("frac", "frac 3/4", {{"x", k.op("add", "+ phase + 3/4", {{"a", in}, {"b", k.op("add", "phase + 3/4", {{"a", phase}, {"b", k.k(0.75)}})}})}});
-  const Sig tri = k.op("muladd", "Triangle", {{"a", k.k(4.0)}, {"b", k.op("abs", "|.|", {{"x", k.op("sub", "- 1/2", {{"a", q}, {"b", k.k(0.5)}})}})}, {"c", k.k(-1.0)}});
-  const Sig h = k.op("frac", "frac 1/2", {{"x", k.op("add", "+ phase + 1/2", {{"a", in}, {"b", k.op("add", "phase + 1/2", {{"a", phase}, {"b", k.k(0.5)}})}})}});
-  const Sig sawUp = k.op("muladd", "Saw Up", {{"a", k.k(2.0)}, {"b", h}, {"c", k.k(-1.0)}});
-  const Sig sawDown = k.op("muladd", "Saw Down", {{"a", k.k(-2.0)}, {"b", h}, {"c", k.k(1.0)}});
-  // (floor, not a mux: a choice's index would make every stepped control before it structural — Hold among them)
-  const Sig half = k.op("floor", "2nd half", {{"x", k.op("mul", "2 u", {{"a", k.k(2.0)}, {"b", u}})}});
-  const Sig square = k.op("muladd", "Square", {{"a", k.k(-2.0)}, {"b", half}, {"c", k.k(1.0)}});
-  // Random and Wander are not here: they hold state (noise_step), and the static curve (GroupTransfer) needs a memoryless
-  // circuit between In and Out made of pure kernels. For them the group gives 0 / 0 (NaN: no curve, the plot shows its
-  // sweep) and the module picks them after it. The choice is a chain of selects on Shape < i + 1/2 (a select is a pure
-  // kernel, a mux is not); Shape a literal, the optimiser folds it to the chosen wave.
-  const Sig noCurve = k.op("div", "no curve", {{"a", k.k(0.0)}, {"b", k.k(0.0)}});
-  const std::array<Sig, 6> waves = {sine, tri, sawUp, sawDown, square, noCurve};
-  Sig w = waves.back();
-  for (size_t i = waves.size() - 1; i-- > 0;) {
-    const Sig below = k.op("lt", "shape < " + std::to_string(i + 1), {{"a", shape}, {"b", k.k(static_cast<double>(i) + 0.5)}});
-    w = k.op("select", "shape " + std::to_string(i), {{"cond", below}, {"a", waves[i]}, {"b", w}});
-  }
-  const Sig shaped = k.op("muladd", "offset + depth x", {{"a", depth}, {"b", w}, {"c", offset}});
-  k.b.wire(shaped.dev, shaped.port, wave, kGroupOutPort);
-  k.b.group = group;
-  // Random / Wander: a value drawn at each wrap of the phase (+ Phase), held or gliding over the cycle.
-  const Sig wrapped = k.op("lt", "wrapped", {{"a", k.op("frac", "frac", {{"x", k.op("add", "+ phase", {{"a", ph}, {"b", phase}})}})}, {"b", k.k(0.5)}});
-  const Sig random = k.op("noise_step", "Random", {{"rate", k.k(0.0)}, {"trig", wrapped}});
-  const Sig wander = k.op("noise_step", "Wander", {{"rate", k.k(0.0)}, {"trig", wrapped}, {"smooth", k.k(1.0)}});
-  const Sig drawn = k.op("select", "random?", {{"cond", k.op("lt", "shape < 6", {{"a", shape}, {"b", k.k(5.5)}})}, {"a", random}, {"b", wander}});
-  const Sig randomOut = k.op("muladd", "offset + depth x random", {{"a", depth}, {"b", drawn}, {"c", offset}});
-  const Sig waveOut = k.op("select", "periodic?", {{"cond", k.op("lt", "shape < 5", {{"a", shape}, {"b", k.k(4.5)}})}, {"a", Sig{wave, std::string(kMainPort)}}, {"b", randomOut}});
-  // Jitter and Smooth, each switched in by its control above 0 (a structural choice).
-  const Sig noise = k.op("noise_step", "jitter noise", {{"rate", k.op("mul", "16 per cycle", {{"a", cycleHz}, {"b", k.k(16.0)}})}, {"smooth", k.k(1.0)}});
-  const Sig jittered = k.op("muladd", "+ jitter", {{"a", k.op("mul", "jitter x depth", {{"a", jitter}, {"b", depth}})}, {"b", noise}, {"c", waveOut}});
-  const Sig j = k.op("select", "jitter?", {{"cond", k.op("gt", "jitter > 0", {{"a", jitter}, {"b", k.k(0.0)}})}, {"a", jittered}, {"b", waveOut}});
-  const Sig cycleS = k.op("div", "1 / cycle Hz", {{"a", k.k(1.0)}, {"b", k.op("max", "> 0", {{"a", cycleHz}, {"b", k.k(1e-3)}})}});
-  const Sig time = k.op("mul", "smooth time", {{"a", k.op("mul", "smooth / 5", {{"a", smooth}, {"b", k.k(0.2)}})}, {"b", cycleS}});
-  const Sig smoothed = k.op("follow", "smoothed", {{"x", j}, {"attack", time}, {"release", time}});
-  const Sig lfo = k.op("select", "smooth?", {{"cond", k.op("gt", "smooth > 0", {{"a", smooth}, {"b", k.k(0.0)}})}, {"a", smoothed}, {"b", j}});
+  // One channel's wave from a phase: the Wave group (In = the phase, Out = Offset + Depth · shape(phase + Phase)), Random
+  // / Wander after it, then Jitter and Smooth. FX.1: a stereo LFO runs it twice (the right channel's phase offset).
+  auto channel = [&](const Sig& chPh, const std::string& suffix, DeviceId& waveOutGroup) -> Sig {
+    const DeviceId wave = ids.device();
+    {
+      auto g = std::make_shared<Device>(*makeGroup(wave));
+      g->name = "Wave" + suffix;
+      g->group = group;
+      k.b.set.devices.push_back(std::move(g));
+    }
+    waveOutGroup = wave;
+    k.b.wire(chPh.dev, chPh.port, wave, kMainPort);
+    k.b.group = wave;
+    const Sig in{wave, std::string(kGroupInPort)};
+    const Sig at = k.op("add", "+ phase", {{"a", in}, {"b", phase}});
+    const Sig u = k.op("frac", "frac", {{"x", at}});
+    const Sig sine = k.op("sine", "Sine", {{"phase", at}});
+    const Sig q = k.op("frac", "frac 3/4", {{"x", k.op("add", "+ phase + 3/4", {{"a", in}, {"b", k.op("add", "phase + 3/4", {{"a", phase}, {"b", k.k(0.75)}})}})}});
+    const Sig tri = k.op("muladd", "Triangle", {{"a", k.k(4.0)}, {"b", k.op("abs", "|.|", {{"x", k.op("sub", "- 1/2", {{"a", q}, {"b", k.k(0.5)}})}})}, {"c", k.k(-1.0)}});
+    const Sig h = k.op("frac", "frac 1/2", {{"x", k.op("add", "+ phase + 1/2", {{"a", in}, {"b", k.op("add", "phase + 1/2", {{"a", phase}, {"b", k.k(0.5)}})}})}});
+    const Sig sawUp = k.op("muladd", "Saw Up", {{"a", k.k(2.0)}, {"b", h}, {"c", k.k(-1.0)}});
+    const Sig sawDown = k.op("muladd", "Saw Down", {{"a", k.k(-2.0)}, {"b", h}, {"c", k.k(1.0)}});
+    // (floor, not a mux: a choice's index would make every stepped control before it structural — Hold among them)
+    const Sig half = k.op("floor", "2nd half", {{"x", k.op("mul", "2 u", {{"a", k.k(2.0)}, {"b", u}})}});
+    const Sig square = k.op("muladd", "Square", {{"a", k.k(-2.0)}, {"b", half}, {"c", k.k(1.0)}});
+    // Random and Wander are not here: they hold state (noise_step), and the static curve (GroupTransfer) needs a
+    // memoryless circuit between In and Out made of pure kernels. For them the group gives 0 / 0 (NaN: no curve, the plot
+    // shows its sweep) and the module picks them after it. The choice is a chain of selects on Shape < i + 1/2 (a select
+    // is a pure kernel, a mux is not); Shape a literal, the optimiser folds it to the chosen wave.
+    const Sig noCurve = k.op("div", "no curve", {{"a", k.k(0.0)}, {"b", k.k(0.0)}});
+    const std::array<Sig, 6> waves = {sine, tri, sawUp, sawDown, square, noCurve};
+    Sig w = waves.back();
+    for (size_t i = waves.size() - 1; i-- > 0;) {
+      const Sig below = k.op("lt", "shape < " + std::to_string(i + 1), {{"a", shape}, {"b", k.k(static_cast<double>(i) + 0.5)}});
+      w = k.op("select", "shape " + std::to_string(i), {{"cond", below}, {"a", waves[i]}, {"b", w}});
+    }
+    const Sig shaped = k.op("muladd", "offset + depth x", {{"a", depth}, {"b", w}, {"c", offset}});
+    k.b.wire(shaped.dev, shaped.port, wave, kGroupOutPort);
+    k.b.group = group;
+    // Random / Wander: a value drawn at each wrap of the phase (+ Phase), held or gliding over the cycle.
+    const Sig wrapped = k.op("lt", "wrapped" + suffix, {{"a", k.op("frac", "frac", {{"x", k.op("add", "+ phase", {{"a", chPh}, {"b", phase}})}})}, {"b", k.k(0.5)}});
+    const Sig random = k.op("noise_step", "Random" + suffix, {{"rate", k.k(0.0)}, {"trig", wrapped}});
+    const Sig wander = k.op("noise_step", "Wander" + suffix, {{"rate", k.k(0.0)}, {"trig", wrapped}, {"smooth", k.k(1.0)}});
+    const Sig drawn = k.op("select", "random?", {{"cond", k.op("lt", "shape < 6", {{"a", shape}, {"b", k.k(5.5)}})}, {"a", random}, {"b", wander}});
+    const Sig randomOut = k.op("muladd", "offset + depth x random", {{"a", depth}, {"b", drawn}, {"c", offset}});
+    const Sig waveOut = k.op("select", "periodic?", {{"cond", k.op("lt", "shape < 5", {{"a", shape}, {"b", k.k(4.5)}})}, {"a", Sig{wave, std::string(kMainPort)}}, {"b", randomOut}});
+    // Jitter and Smooth, each switched in by its control above 0 (a structural choice).
+    const Sig noise = k.op("noise_step", "jitter noise" + suffix, {{"rate", k.op("mul", "16 per cycle", {{"a", cycleHz}, {"b", k.k(16.0)}})}, {"smooth", k.k(1.0)}});
+    const Sig jittered = k.op("muladd", "+ jitter", {{"a", k.op("mul", "jitter x depth", {{"a", jitter}, {"b", depth}})}, {"b", noise}, {"c", waveOut}});
+    const Sig j = k.op("select", "jitter?", {{"cond", k.op("gt", "jitter > 0", {{"a", jitter}, {"b", k.k(0.0)}})}, {"a", jittered}, {"b", waveOut}});
+    const Sig cycleS = k.op("div", "1 / cycle Hz", {{"a", k.k(1.0)}, {"b", k.op("max", "> 0", {{"a", cycleHz}, {"b", k.k(1e-3)}})}});
+    const Sig time = k.op("mul", "smooth time", {{"a", k.op("mul", "smooth / 5", {{"a", smooth}, {"b", k.k(0.2)}})}, {"b", cycleS}});
+    const Sig smoothed = k.op("follow", "smoothed" + suffix, {{"x", j}, {"attack", time}, {"release", time}});
+    return k.op("select", "smooth?", {{"cond", k.op("gt", "smooth > 0", {{"a", smooth}, {"b", k.k(0.0)}})}, {"a", smoothed}, {"b", j}});
+  };
+  const Sig lfo = channel(ph, "", r.wave);
   k.out(lfo);
-  r.wave = wave;
+  if (stereo) {
+    // FX.1: the right channel's phase: the left's, or (Spin above 0: off at zero) its own at the rate · (1 + Spin),
+    // then + Stereo Phase.
+    const Sig stereoPhase = k.val("Stereo Phase", linear(0.0, 1.0), 0.5);
+    const Sig spin = offAtZero(k, "Spin");
+    r.stereoPhase = stereoPhase.dev, r.spin = spin.dev;
+    const Sig faster = k.op("add", "1 + spin", {{"a", k.k(1.0)}, {"b", spin}});
+    const Sig hzR = k.op("mul", "rate x running x spin", {{"a", k.op("mul", "rate x running R", {{"a", rate}, {"b", running}})}, {"b", faster}});
+    const Sig freeR = k.op("phasor", "free phase R", {{"hz", hzR}, {"reset", trig}});
+    const Sig songR = k.op("frac", "song phase R", {{"x", k.op("mul", "x spin", {{"a", k.op("mul", "beats x rate R", {{"a", fromTrig}, {"b", perBeat}})}, {"b", faster}})}});
+    const Sig heldR = k.op("latch", "hold R", {{"x", songR}, {"enable", k.op("lt", "not held R", {{"a", hold}, {"b", k.k(0.5)}})}});
+    const Sig spun = k.choose(sync, std::array<Sig, 2>{freeR, heldR}, "sync R?");
+    const Sig base = k.op("select", "spin?", {{"cond", k.op("gt", "spin > 0", {{"a", spin}, {"b", k.k(0.0)}})}, {"a", spun}, {"b", ph}});
+    const Sig phR = k.op("frac", "right phase", {{"x", k.op("add", "+ stereo phase", {{"a", base}, {"b", stereoPhase}})}});
+    const Sig right = channel(phR, " R", r.waveR);
+    r.outR = right.dev;
+    r.outRPort = right.port;
+  }
   r.trigger = trigger;
   r.phaseOut = ph.dev;
   r.phasePort = ph.port;
@@ -2511,6 +2547,179 @@ BlockSet envelopeFollowerBlocks(IdSource& ids, const StockModuleOptions& o) {
   p.elements.push_back(element(22, "jack", 279, 46, 10, 10, signalBinding(group, "y")));
   p.elements.push_back(styled(caption(23, 272, 57, 24, 10, "Out"), {styleText("align", "centre"), styleNumber("size", 7.5)}));
   return stamped(k.finish(stereoInput(groupDevice(group, o.inGroup, o.name.empty() ? std::string("Envelope Follower") : o.name, o.active, std::move(p)))), ModuleKind::EnvelopeFollower);
+}
+
+// ---- FX.1: Auto Pan and Auto Filter (modules.h "Auto Pan", "Auto Filter") ----------------------------------------------
+
+namespace {
+
+// A module's BlockSet taken into `k`'s (its devices and wires; its group already names `k`'s group as its own).
+void takeInto(Kit& k, BlockSet s) {
+  for (DevicePtr& d : s.devices) k.b.set.devices.push_back(std::move(d));
+  for (Wire& w : s.wires) k.b.set.wires.push_back(std::move(w));
+}
+// The panel a module's builder gave its group (the BlockSet's first device).
+Panel panelOf(const BlockSet& s) { return s.devices.front()->panel ? *s.devices.front()->panel : Panel{}; }
+// The elements `ids` of panel `from` (in that order), as the panel editor's Copy takes them.
+std::vector<PanelElement> pick(const Panel& from, std::initializer_list<uint32_t> ids) {
+  std::vector<PanelElement> out;
+  for (const uint32_t id : ids)
+    if (const PanelElement* e = from.find(id)) out.push_back(*e);
+  return out;
+}
+// Group `child`'s whole panel embedded at (x, y) at its own size (the editor's Embed Panel).
+PanelElement embedAt(uint32_t id, float x, float y, DeviceId child, const Panel& childPanel) {
+  return element(id, std::string(kEmbedKind).c_str(), x, y, childPanel.width, childPanel.height, panelBinding(child));
+}
+DeviceId memberNamed(const BlockSet& s, std::string_view name) {
+  for (const DevicePtr& d : s.devices)
+    if (d->name == name) return d->id;
+  return {};
+}
+
+}  // namespace
+
+BlockSet autoPanBlocks(IdSource& ids, const StockModuleOptions& o, AutoPanRoles* roles) {
+  const DeviceId group = o.id.valid() ? o.id : ids.device();
+  Kit k(ids, group);
+  AutoPanRoles r;
+  r.group = group;
+  const Sig mode = k.val("Mode", stepped(2), 0.0);  // Panning | Tremolo (structural)
+  const Sig amount = k.val("Amount", linear(0.0, 1.0, dsp::CurveUnit::Percent), 1.0);
+  const Sig invert = k.val("Invert", stepped(2), 0.0);  // (runtime: a sign)
+  r.mode = mode.dev, r.amount = amount.dev, r.invert = invert.dev;
+  // The stereo LFO inside: its left and right channels (Stereo Phase 1/2: the right half a cycle on).
+  StockModuleOptions lo;
+  lo.inGroup = group;
+  BlockSet lfoSet = lfoBlocks(ids, lo, &r.lfo, true);
+  const Panel lfoFace = panelOf(lfoSet);
+  takeInto(k, std::move(lfoSet));
+  const Sig sign = k.op("muladd", "1 - 2 invert", {{"a", invert}, {"b", k.k(-2.0)}, {"c", k.k(1.0)}});
+  const Sig mL = k.op("mul", "left x sign", {{"a", Sig{r.lfo.out, r.lfo.outPort}}, {"b", sign}});
+  const Sig mR = k.op("mul", "right x sign", {{"a", Sig{r.lfo.outR, r.lfo.outRPort}}, {"b", sign}});
+  // Panning: p = Amount · left (−1 … 1); each side keeps 1 and loses what the other gains (the balance law).
+  const Sig p = k.op("clip", "pan", {{"x", k.op("mul", "amount x left", {{"a", amount}, {"b", mL}})}, {"lo", k.k(-1.0)}, {"hi", k.k(1.0)}});
+  const Sig panL = k.op("clip", "pan L", {{"x", k.op("sub", "1 - p", {{"a", k.k(1.0)}, {"b", p}})}, {"lo", k.k(0.0)}, {"hi", k.k(1.0)}});
+  const Sig panR = k.op("clip", "pan R", {{"x", k.op("add", "1 + p", {{"a", k.k(1.0)}, {"b", p}})}, {"lo", k.k(0.0)}, {"hi", k.k(1.0)}});
+  // Tremolo: each channel's gain 1 − Amount · (1 − m) / 2 from its own LFO channel (1 at the top, 1 − Amount at the foot).
+  auto trem = [&](const Sig& m, const char* n) {
+    const Sig dip = k.op("mul", std::string("dip ") + n, {{"a", amount}, {"b", k.op("muladd", std::string("(1 - m) / 2 ") + n, {{"a", m}, {"b", k.k(-0.5)}, {"c", k.k(0.5)}})}});
+    return k.op("clip", std::string("tremolo ") + n, {{"x", k.op("sub", std::string("1 - dip ") + n, {{"a", k.k(1.0)}, {"b", dip}})}, {"lo", k.k(0.0)}, {"hi", k.k(1.0)}});
+  };
+  const Sig gL = k.choose(mode, std::array<Sig, 2>{panL, trem(mL, "L")}, "gain L");
+  const Sig gR = k.choose(mode, std::array<Sig, 2>{panR, trem(mR, "R")}, "gain R");
+  const DeviceId chL = k.block("channel", "L", {{"x", k.in()}}), chR = k.block("channel", "R", {{"x", k.in()}});
+  k.setting(chL, "index", 0.0);
+  k.setting(chR, "index", 1.0);
+  const Sig outL = k.op("mul", "L x gain", {{"a", Sig{chL, "out"}}, {"b", gL}});
+  const Sig outR = k.op("mul", "R x gain", {{"a", Sig{chR, "out"}}, {"b", gR}});
+  k.out(k.op("pack", "L, R", {{"in0", outL}, {"in1", outR}}));
+  // The panel, as the panel editor composes it: the LFO's whole panel embedded (Embed Panel) and beside it the module's
+  // own controls (Add: tabs, knobs, a toggle) — Mode, Amount, Invert — and the stereo LFO's Stereo Phase and Spin.
+  Panel pn;
+  pn.width = 8.0f + lfoFace.width + 8.0f + 116.0f;
+  pn.height = 8.0f + lfoFace.height + 8.0f;
+  pn.elements.push_back(plate(pn.width, pn.height, 6.0));
+  pn.elements.push_back(embedAt(2, 8, 8, r.lfo.group, lfoFace));
+  const float x = 8.0f + lfoFace.width + 8.0f;
+  PanelElement modeTabs = control(3, "tabs", x, 8, 108, 16, mode);
+  modeTabs.setField(styleText("items", "Pan|Tremolo"));
+  pn.elements.push_back(std::move(modeTabs));
+  pn.elements.push_back(control(4, "knob", x, 30, 52, 58, amount));
+  pn.elements.push_back(button(control(5, "toggle", x + 56, 50, 52, 18, invert), "Invert"));
+  pn.elements.push_back(element(6, "knob", x, 92, 52, 58, controlBinding(r.lfo.stereoPhase, std::string(kValueParam))));
+  pn.elements.push_back(element(7, "knob", x + 56, 92, 52, 58, controlBinding(r.lfo.spin, std::string(kValueParam))));
+  if (roles != nullptr) *roles = r;
+  return stamped(k.finish(stereoInput(groupDevice(group, o.inGroup, o.name.empty() ? std::string("Auto Pan") : o.name, o.active, std::move(pn)))),
+                 ModuleKind::AutoPan);
+}
+
+BlockSet autoFilterBlocks(IdSource& ids, const StockModuleOptions& o, AutoFilterRoles* roles) {
+  const DeviceId group = o.id.valid() ? o.id : ids.device();
+  Kit k(ids, group);
+  AutoFilterRoles r;
+  r.group = group;
+  dsp::Curve driveCurve = linear(0.0, 24.0, dsp::CurveUnit::Db);
+  const Sig drive = k.val("Drive", driveCurve, 0.0);
+  k.setting(drive.dev, std::string(kValueOffAtZeroSetting), 1.0);
+  const Sig lfoAmount = offAtZero(k, "LFO Amount");
+  const Sig envAmount = k.val("Env Amount", detent(linear(-1.0, 1.0, dsp::CurveUnit::Percent), 0.0), 0.0);
+  k.setting(envAmount.dev, std::string(kValueOffAtZeroSetting), 1.0);
+  const Sig dryWet = k.val("Dry/Wet", linear(0.0, 1.0, dsp::CurveUnit::Percent), 1.0);
+  r.drive = drive.dev, r.lfoAmount = lfoAmount.dev, r.envAmount = envAmount.dev, r.dryWet = dryWet.dev;
+  // Drive (above 0 dB, off at zero): a soft clip of the input pushed by it.
+  const Sig pushed = k.op("mul", "x drive", {{"a", k.in()}, {"b", k.op("db_to_gain", "drive gain", {{"db", drive}})}});
+  const Sig driven = k.op("select", "drive?", {{"cond", k.op("gt", "drive > 0", {{"a", drive}, {"b", k.k(0.0)}})}, {"a", k.op("fast_tanh", "soft clip", {{"x", pushed}})}, {"b", k.in()}});
+  // The filter: an EQ Band module (low pass, 1 kHz, Q 0.707, 2 stages: 24 dB), its own curve on the panel.
+  EqBandOptions bo;
+  bo.inGroup = group;
+  bo.name = "Filter";
+  bo.type = static_cast<uint32_t>(dsp::SvfMode::Lowpass);
+  bo.stages = 2;
+  BlockSet band = eqBandBlocks(ids, bo);
+  r.filter = band.devices.front()->id;
+  r.frequency = memberNamed(band, "Frequency");
+  const Panel bandFace = panelOf(band);
+  takeInto(k, std::move(band));
+  k.b.wire(driven.dev, driven.port, r.filter, kMainPort);
+  // The envelope: an Envelope Follower module on the input (its sidechain section: another track instead).
+  StockModuleOptions eo;
+  eo.inGroup = group;
+  BlockSet ef = envelopeFollowerBlocks(ids, eo);
+  r.envelope = ef.devices.front()->id;
+  const Panel efFace = panelOf(ef);
+  takeInto(k, std::move(ef));
+  k.b.wire(k.in().dev, k.in().port, r.envelope, kMainPort);
+  // The LFO (stereo: its right channel is not used here — the filter is one band).
+  StockModuleOptions lo;
+  lo.inGroup = group;
+  BlockSet lfoSet = lfoBlocks(ids, lo, &r.lfo);
+  const Panel lfoFace = panelOf(lfoSet);
+  takeInto(k, std::move(lfoSet));
+  // The cutoff's modulation, −1 … 1 of 36 % of the Frequency knob's travel (≈ ±4 octaves): LFO Amount · LFO + Env Amount
+  // · Env, each off at zero (nothing of it compiled), into the band's Frequency by a bipolar Depth cable.
+  const Sig lfoMod = k.op("select", "lfo?", {{"cond", k.op("gt", "lfo amount > 0", {{"a", lfoAmount}, {"b", k.k(0.0)}})},
+                                            {"a", k.op("mul", "amount x lfo", {{"a", lfoAmount}, {"b", Sig{r.lfo.out, r.lfo.outPort}}})}, {"b", k.k(0.0)}});
+  const Sig envMod = k.op("select", "env?", {{"cond", k.op("ne", "env amount != 0", {{"a", envAmount}, {"b", k.k(0.0)}})},
+                                            {"a", k.op("mul", "amount x env", {{"a", envAmount}, {"b", Sig{r.envelope, std::string(kMainPort)}}})}, {"b", k.k(0.0)}});
+  const Sig mod = k.op("clip", "modulation", {{"x", k.op("add", "lfo + env", {{"a", lfoMod}, {"b", envMod}})}, {"lo", k.k(-1.0)}, {"hi", k.k(1.0)}});
+  {
+    Wire w;
+    w.id = ids.wire();
+    w.from = mod.dev;
+    w.port = mod.port;
+    w.to = r.frequency;
+    w.param = std::string(kValueParam);
+    w.law = WireLaw::Depth;
+    w.amount = kAutoFilterModTravel;
+    w.bipolar = true;
+    k.b.set.wires.push_back(std::move(w));
+  }
+  // Dry / Wet: x + dryWet · (filtered − x), a smoothed gain_add.
+  const Sig filtered{r.filter, std::string(kMainPort)};
+  const DeviceId mix = k.block("gain_add", "dry/wet", {{"acc", k.in()}, {"x", k.op("sub", "wet - x", {{"a", filtered}, {"b", k.in()}})}, {"g", dryWet}});
+  k.setting(mix, "start", 1.0);
+  k.out(Sig{mix, "out"});
+  // The panel, as the panel editor composes it from the pieces' own panels: the Filter's curve, type, frequency, Q and
+  // stages (Copy / Paste from the EQ Band's panel), the module's knobs (Add), the Envelope Follower's Attack / Release
+  // and its sidechain picker (Copy / Paste), and the LFO's whole panel (Embed Panel) under them.
+  Panel pn;
+  pn.elements.push_back(plate(1.0f, 1.0f, 6.0));
+  appendPanelElements(pn, pick(bandFace, {7, 2, 3, 4, 6}), 0.0f, 0.0f);  // (the stages box keeps its condition on Type)
+  constexpr float kX = 244.0f;
+  appendPanelElements(pn, std::vector<PanelElement>{control(1, "knob", kX, 8, 52, 58, drive), control(2, "knob", kX + 56, 8, 52, 58, dryWet),
+                                                    control(3, "knob", kX, 76, 52, 58, lfoAmount), control(4, "knob", kX + 56, 76, 52, 58, envAmount)},
+                      0.0f, 0.0f);
+  appendPanelElements(pn, pick(efFace, {5, 6}), kX - 62.0f, 144.0f - 78.0f);  // Attack, Release (EF: x 62, 116; y 78)
+  appendPanelElements(pn, pick(efFace, {14, 15, 16}), kX + 116.0f - 306.0f, 0.0f);  // "Sidechain", On, Source (EF: x 306)
+  const float lfoY = std::max(bandFace.height, 212.0f) + 4.0f;
+  appendPanelElements(pn, std::vector<PanelElement>{embedAt(1, 8, lfoY, r.lfo.group, lfoFace)}, 0.0f, 0.0f);
+  pn.width = std::max(pn.width, 8.0f + lfoFace.width + 8.0f);
+  pn.elements.front().w = pn.width;
+  pn.elements.front().h = pn.height;
+  if (roles != nullptr) *roles = r;
+  return stamped(k.finish(stereoInput(groupDevice(group, o.inGroup, o.name.empty() ? std::string("Auto Filter") : o.name, o.active, std::move(pn)))),
+                 ModuleKind::AutoFilter);
 }
 
 // ---- TD.1: the Transient Detector (modules.h "the Transient Detector") -------------------------------------------------
