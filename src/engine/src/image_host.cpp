@@ -1704,13 +1704,19 @@ void ImageHost::decideSleep(uint32_t stage, const ProcessContext& ctx, uint32_t 
         for (uint32_t k = g.firstState; k < g.firstState + g.numStates; ++k) segStates_[k].small = segStates_[k].flushed = false;
         g.clean = true;
       }
-      // This block writes the delay lines: count it as loud (the next look starts after it).
+      // This block writes the delay lines. CP.4: what it writes is scanned at the next look like any other write (a block
+      // awake for a param change or for its input writes what the region computes: zeros from a silent region), instead
+      // of counting the block as loud — which kept every segment with a delay awake for the ring's whole reach after
+      // any wake: 5 s of a Delay Tap's loop at a project's start and after each param move. The scan window stays
+      // within the ring (older writes are overwritten; the positions stay comparable however long it is awake).
       for (uint32_t k = g.firstState; g.hasDelay && k < g.firstState + g.numStates; ++k) {
         SegState& st = segStates_[k];
-        if (st.kind != g::SleepStateKind::Delay) continue;
-        const uint32_t w = reinterpret_cast<const dsp::DelayState*>(st.ptr)->writePos + frames;
-        st.known = true;
-        st.scanPos = st.loudPos = st.nonzeroPos = w;
+        if (st.kind != g::SleepStateKind::Delay || !st.known) continue;  // unknown: the next look scans the reach
+        const auto& d = *reinterpret_cast<const dsp::DelayState*>(st.ptr);
+        const uint32_t oldest = d.writePos + frames - d.capacity;
+        if (static_cast<int32_t>(st.scanPos - oldest) < 0) st.scanPos = oldest;
+        if (static_cast<int32_t>(st.loudPos - oldest) < 0) st.loudPos = oldest;
+        if (static_cast<int32_t>(st.nonzeroPos - oldest) < 0) st.nonzeroPos = oldest;
       }
     } else if (!g.asleep && segmentQuiescent(g)) {
       g.asleep = true;
