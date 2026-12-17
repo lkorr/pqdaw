@@ -4275,5 +4275,5 @@ Per display (how it was drawn → what was wrong → what changed):
 - Try: drop an LFO, cable its jack to a Utility's Gain, play; switch shapes, turn Phase / Depth / Offset, flip to ♪,
   turn up Jitter and Smooth, toggle Hold.
 - Judge: the icons' legibility at 1x (Wander's glyph especially), the display's ±1.15 headroom, the ♪ glyph, the
-  Trig jack's place under Retrigger. Jitter and Smooth move in 1 % steps and each step recompiles (Q?-LF.1-a).
+  Trig jack's place under Retrigger. Jitter and Smooth recompile only when they cross 0 (Q?-LF.1-a).
 - Goldens: stock-lfo-panel (the new face), lfo-panel-live (new: Triangle, synced 1/4D, a live dot).

@@ -1101,6 +1101,13 @@ inline constexpr std::string_view kValueRangedSetting = "ranged";
 // Whether `d` is a value block with that setting whose curve has a range to declare: min < max, not stepped, Clip
 // mode, no output conversion (its output is then within [min, max] at every position).
 bool rangedValueBlock(const Device& d) noexcept;
+// LF.1: an OFF-AT-ZERO value block — the setting kValueOffAtZeroSetting = 1 on a continuous one (the LFO's Jitter and
+// Smooth) — is STRUCTURAL only while its knob gives exactly 0 and it chooses a branch (lower.h "Structural value
+// blocks"): there it lowers as the literal 0, so what it switches on is not compiled; anywhere else it is a runtime param
+// (a drag never recompiles, only crossing 0 does).
+inline constexpr std::string_view kValueOffAtZeroSetting = "offAtZero";
+// Whether `d` is such a block whose knob now gives exactly 0 (its curve's output at its position).
+bool offAtZeroNow(const Device& d) noexcept;
 std::string_view valuePatchText() noexcept;  // the patch every value block plays (devices.h valuePatch)
 
 // ---- Instrument groups (IG.1-2; SPEC §15 2026-11-04 "instrument groups", 2026-11-06 "single-signal cables";

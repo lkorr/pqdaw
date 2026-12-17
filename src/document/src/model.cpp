@@ -301,6 +301,15 @@ std::string_view atomDeviceName(const Device& d) noexcept {
   return isAtomDevice(d) ? std::string_view(d.patch).substr(kAtomDevicePrefix.size()) : std::string_view();
 }
 bool isValueDevice(const Device& d) noexcept { return d.patch == kValueDevice; }
+bool offAtZeroNow(const Device& d) noexcept {
+  if (!isValueDevice(d)) return false;
+  const DeviceValue* s = d.setting(kValueOffAtZeroSetting);
+  const dsp::Curve* c = d.curve(kValueParam);
+  if (s == nullptr || s->value != 1.0 || c == nullptr || c->step > 0.0 || c->output != dsp::CurveOutput::None) return false;
+  const DeviceValue* pos = d.param(kValueParam);
+  return dsp::evalCurve(*c, pos != nullptr ? pos->value : 0.0) == 0.0;
+}
+
 bool rangedValueBlock(const Device& d) noexcept {
   if (!isValueDevice(d)) return false;
   const DeviceValue* r = d.setting(kValueRangedSetting);

@@ -402,6 +402,12 @@ TEST_CASE("GU.f4 LFO: only the chosen shape and phase path are compiled") {
   CHECK(b.count("phasor") == 1);
   CHECK(b.count("noise_step") == 0);  // Jitter 0
   CHECK(b.count("follow") == 0);      // Smooth 0
+  b.set("Jitter", 0.3);               // off at zero: above it a runtime param (a drag recompiles nothing)
+  CHECK_FALSE(b.literal("Jitter"));
+  CHECK(b.count("noise_step") == 1);
+  b.set("Jitter", 0.0);
+  CHECK(b.literal("Jitter"));
+  CHECK(b.count("noise_step") == 0);
   b.set("Shape", 4.0);  // Square: a floor on the phase (LF.1: no mux)
   b.set("Sync", 1.0);   // synced: the song position, no phasor; Hold's latch
   CHECK(b.count("sine") == 0);

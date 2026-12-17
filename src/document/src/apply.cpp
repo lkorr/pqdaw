@@ -2367,8 +2367,15 @@ Res apply_(const Snapshot& s, const SetDeviceParam& c, ChangeSet& cs) {
   // FD.12: the same for a spread's end. SW-B-09: its shape and seed set the fractions, runtime params of the lowering
   // (lower.h "Lane tabs"): a change of either, stored or cleared, is a param write (the spread is on by its ends).
   const bool fractions = spread && (part == LaneSpreadPart::Shape || part == LaneSpreadPart::Seed);
+  // LF.1 (model.h kValueOffAtZeroSetting): such a block becomes a literal when the edit puts it at 0, too.
+  bool toLiteral = false;
+  if (isValueDevice(*loc.device) && loc.device->setting(kValueOffAtZeroSetting) != nullptr) {
+    Device after = *loc.device;
+    after.params = params;
+    toLiteral = lowersAsLiteral(*s, after);
+  }
   const ChangeFlag cls =
-      lowersAsLiteral(*s, *loc.device) || (lane && !fractions && had != c.value.has_value()) ||
+      lowersAsLiteral(*s, *loc.device) || toLiteral || (lane && !fractions && had != c.value.has_value()) ||
               (plugin && had != c.value.has_value())  // VP.4: a plugin param exposed or no longer: its patch changes
           ? kChangeStructural
           : kChangeParam;

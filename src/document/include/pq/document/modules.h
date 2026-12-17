@@ -350,8 +350,9 @@ BlockSet saturatorBlocks(IdSource& ids, const StockModuleOptions& o = {});
 //   Sync S       Hz (Rate: a free phasor, 0.01 … 40 Hz) or ♪ (Sync Rate S: a note value of kLfoSyncRates, 1/64 … 16/1
 //                with triplets and dotted: frac(beats since the last trigger / its length), locked to the song).
 //   Depth, Offset, Phase   out = Offset + Depth · shape(phase + Phase), in the Wave group (In: the phase 0 … 1).
-//   Jitter S     (1 % steps) + Jitter · Depth · a gliding random value stepping 16 times per cycle.
-//   Smooth S     (1 % steps) a one-pole (`follow`) of time constant Smooth · 0.2 cycles after the jitter.
+//   Jitter       (off at zero: model.h kValueOffAtZeroSetting — structural only at 0, where it compiles nothing; a
+//                runtime param above it) + Jitter · Depth · a gliding random value stepping 16 times per cycle.
+//   Smooth       (off at zero) a one-pole (`follow`) of time constant Smooth · 0.2 cycles after the jitter.
 //   Hold         (a runtime switch) free: the phasor's rate × (1 − Hold); synced: a latch holds the phase. The jitter's
 //                steps and the smoothing's time follow the held rate (0: they stop).
 //   Retrigger S  Off / Note / Bar (transport.barPhase wrapping): resets the phasor, or restarts the synced count. Note:

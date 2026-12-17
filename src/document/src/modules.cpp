@@ -1246,12 +1246,13 @@ constexpr SyncRate kLfoSyncRates[] = {
     {"4/1", 16.0},        {"8/1", 32.0},         {"16/1", 64.0}};
 static_assert(std::size(kLfoSyncRates) == kLfoSyncRateCount);
 
-// A 0 … 100 % control in 1 % steps: a STRUCTURAL value (lower.h "Structural value blocks": it chooses a branch), so at
-// 0 the circuit it switches in is not lowered — a Jitter or Smooth at 0 costs nothing.
-dsp::Curve percentSteps() {
-  dsp::Curve c = linear(0.0, 1.0, dsp::CurveUnit::Percent);
-  c.step = 0.01;
-  return c;
+// A 0 … 100 % control that is OFF AT ZERO (model.h kValueOffAtZeroSetting): at 0 the circuit it switches in (a branch
+// it chooses) is not lowered — a Jitter or Smooth at 0 costs nothing — and above 0 it is a runtime param (a drag
+// recompiles only when it crosses 0).
+Sig offAtZero(Kit& k, std::string name) {
+  const Sig v = k.val(std::move(name), linear(0.0, 1.0, dsp::CurveUnit::Percent), 0.0);
+  k.setting(v.dev, std::string(kValueOffAtZeroSetting), 1.0);
+  return v;
 }
 
 }  // namespace
@@ -1272,8 +1273,8 @@ BlockSet lfoBlocks(IdSource& ids, const StockModuleOptions& o, LfoRoles* roles) 
   const Sig depth = k.val("Depth", linear(0.0, 1.0, dsp::CurveUnit::Percent), 1.0);
   const Sig offset = k.val("Offset", detent(linear(-1.0, 1.0), 0.0), 0.0);
   const Sig phase = k.val("Phase", linear(0.0, 1.0), 0.0);
-  const Sig jitter = k.val("Jitter", percentSteps(), 0.0);
-  const Sig smooth = k.val("Smooth", percentSteps(), 0.0);
+  const Sig jitter = offAtZero(k, "Jitter");
+  const Sig smooth = offAtZero(k, "Smooth");
   const Sig hold = k.val("Hold", stepped(2), 0.0);
   const Sig retrig = k.val("Retrigger", stepped(3), 0.0);
   r.shape = shape.dev, r.sync = sync.dev, r.rate = rate.dev, r.syncRate = division.dev, r.depth = depth.dev;

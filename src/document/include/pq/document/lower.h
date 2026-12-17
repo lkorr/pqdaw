@@ -937,6 +937,7 @@ double paramValue(const Device& device, std::string_view param, const graph::Par
 //                 as that wire: the wires out of the mux start at the picked source (the mux block stays, unread). The
 //                 choice is made before type inference, so each branch keeps its own width (the EQ's matrix: the
 //                 stereo In in Stereo mode, a mono channel in L/R and M/S).
+// LF.1: an OFF-AT-ZERO block (model.h kValueOffAtZeroSetting), continuous, is such a literal only while it gives 0.
 bool lowersAsLiteral(const Project& project, const Device& device);
 // The knob curve menus' presets (the "Knob Curve" submenus; the patch language's names): the curves `declared` can
 // switch to, in menu order — Octave (min > 0 and not a dB gain, or a declared exp0 curve, which it keeps), Exponential,

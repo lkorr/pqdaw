@@ -4762,8 +4762,10 @@ bool feedsConstIn(const LiteralIndex& ix, const Device& d) {
 bool literalIn(const LiteralIndex& ix, const Device& d) {
   if (!isValueDevice(d) || !d.active) return false;
   const dsp::Curve* c = d.curve(kValueParam);  // the declared curve (linear 0 … 1) is neither stepped nor a constant
-  if (c == nullptr || !(c->step > 0.0 || c->min == c->max)) return false;
+  const bool offAtZero = offAtZeroNow(d);        // LF.1 (model.h kValueOffAtZeroSetting): at 0, it chooses as a literal
+  if (c == nullptr || !(c->step > 0.0 || c->min == c->max || offAtZero)) return false;
   if (ix.driven.count(d.id.value) != 0 || ix.laned.count(d.id.value) != 0) return false;  // driven
+  if (offAtZero) return ix.choosing.count(d.id.value) != 0;
   // AU.dsp (RB-DY H4): an undriven constant is its literal wherever it goes (a module's `k.k(0)`, `- 3 dB`): its knob
   // cannot move it, the optimiser folds it, and the sleep plan knows its value (0 is 0: max(0, −inf) is silent).
   if (c->step <= 0.0 && c->min == c->max) return true;
@@ -4777,7 +4779,7 @@ std::unordered_set<uint32_t> literalValueBlocks(const Project& p) {
   std::optional<LiteralIndex> ix;  // built at the first stepped or constant value block
   forEachDevice(p, [&](const Device& d, const Track&) {
     const dsp::Curve* c = isValueDevice(d) ? d.curve(kValueParam) : nullptr;
-    if (c == nullptr || !(c->step > 0.0 || c->min == c->max)) return;
+    if (c == nullptr || !(c->step > 0.0 || c->min == c->max || offAtZeroNow(d))) return;
     if (!ix) ix.emplace(p);
     if (literalIn(*ix, d)) out.insert(d.id.value);
   });
@@ -4787,7 +4789,7 @@ std::unordered_set<uint32_t> literalValueBlocks(const Project& p) {
 
 bool lowersAsLiteral(const Project& p, const Device& d) {
   const dsp::Curve* c = isValueDevice(d) ? d.curve(kValueParam) : nullptr;
-  if (c == nullptr || !(c->step > 0.0 || c->min == c->max)) return false;  // (before indexing the project)
+  if (c == nullptr || !(c->step > 0.0 || c->min == c->max || offAtZeroNow(d))) return false;  // (before indexing the project)
   const LiteralIndex ix(p);
   // EQ.3: a block setting a const input is structural even when driven (the input takes its knob value).
   return literalIn(ix, d) || (d.active && feedsConstIn(ix, d));
