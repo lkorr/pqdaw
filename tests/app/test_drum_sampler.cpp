@@ -10,6 +10,7 @@
 //   choke      a closed-hat note cuts the open hat at the note's frame over 3 ms; without the choke group it rings on;
 //              the output up to the choking note is the unchoked render sample for sample
 //   backends   the JIT plays it as the interpreter does
+//   audition   BR.AP: a pad click (ProjectLink::auditionKey) plays only that pad, past a Drum Sequencer in front
 //   cones      DQ.1a: a busy 16-pad pattern (overlapping tails, two voice groups, lanes reused) renders the same with
 //              the voice cones as without them (a pad a voice does not play is skipped), interpreter and JIT
 #include <doctest/doctest.h>
@@ -29,6 +30,7 @@
 #include "pq/document/edit_ops.h"
 #include "pq/document/main_path.h"
 #include "pq/document/modules.h"
+#include "pq/document/note_devices.h"
 #include "pq/document/store.h"
 #include "pq/engine/wav_file.h"
 
@@ -325,5 +327,58 @@ TEST_CASE("BR.AG Drum Sampler: a Pitch Envelope on any one pad leaves the other 
     CHECK(worst(interp, jitOn) < 1e-6);
     CHECK(worst(jitOff, jitOn) < 1e-6);
     k.run(ops::setDevicesActive(*k.store.current(), env, false));
+  }
+}
+
+// BR.AP (ticket 2026-12-15_17-40-21): a click on a pad auditions that pad alone. The ticket's kit had a Drum Sequencer
+// in front of it: the audition entered the note stages, the sequencer took it as its gate and played its pattern (every
+// tagged pad at once). ProjectLink::auditionKey (what the face's pad click calls, tests/views/test_drum_sampler_face.cpp)
+// goes past the note stages: only the clicked pad's sample sounds, at its recorded pitch; interpreter and JIT.
+TEST_CASE("BR.AP Drum Sampler: a pad audition (ProjectLink::auditionKey) plays only that pad, past a Drum Sequencer") {
+  Kit k("pq_brap_audition");
+  k.load(0, sine(300.0, 0.5, 0.4));
+  k.load(1, sine(600.0, 0.5, 0.4));
+  k.load(2, sine(750.0, 0.5, 0.4));
+  k.load(5, sine(900.0, 0.5, 0.4));
+  k.run(ops::setDrumRole(*k.store.current(), k.pad(0).chain, DrumRole::Kick));
+  k.run(ops::setDrumRole(*k.store.current(), k.pad(1).chain, DrumRole::Snare));
+  k.run(ops::setDrumRole(*k.store.current(), k.pad(2).chain, DrumRole::Hat));
+  k.run(ops::setDrumRole(*k.store.current(), k.pad(5).chain, DrumRole::Tom));
+  for (const bool seq : {false, true}) {
+    if (seq)
+      k.run(ops::addDevice(*k.store.current(), k.store.ids(), k.track, noteDevicePatch("drum_sequencer"), DeviceKind::AudioEffect));
+    for (const bool jit : {false, true}) {
+      CAPTURE(seq);
+      CAPTURE(jit);
+      app::LinkConfig c;
+      c.compileThread = false;
+      c.sleepAfterMs = 0.0f;
+      c.jit = jit;
+      c.sampleRate = kRate;
+      auto l = app::ProjectLink::create(c, k.store.current());
+      REQUIRE(l.ok());
+      app::ProjectLink& link = **l;
+      REQUIRE(link.waitForSamples(30.0));
+      if (jit) REQUIRE(link.waitForJit(180.0));
+      link.flush();
+      constexpr uint32_t kBlock = 256;
+      int64_t t = 0;
+      for (const uint32_t pad : {1u, 5u, 0u}) {
+        CAPTURE(pad);
+        link.auditionKey(k.drums.value, k.pad(pad).key, 127.0f, 100.0f);
+        std::vector<float> lch(kBlock), rch(kBlock), out;
+        for (uint32_t b = 0; b < static_cast<uint32_t>(0.6 * kRate) / kBlock; ++b) {
+          float* ch[2] = {lch.data(), rch.data()};
+          link.engine().process(engine::AudioBlock{nullptr, 0, ch, 2, kBlock, t});
+          t += kBlock;
+          out.insert(out.end(), lch.begin(), lch.end());
+        }
+        const double hz = pad == 0 ? 300.0 : pad == 1 ? 600.0 : 900.0;
+        // The pad's sample alone, at full velocity: its own level and pitch (another pad's would add to both).
+        CHECK(rms(out, 0.05, 0.3) == doctest::Approx(0.5 / std::numbers::sqrt2).epsilon(0.01));
+        CHECK(hzBetween(out, 0.05, 0.3) == doctest::Approx(hz).epsilon(1e-3));
+        CHECK(rms(out, 0.45, 0.58) < 1e-6);  // nothing after it (no pattern goes on)
+      }
+    }
   }
 }

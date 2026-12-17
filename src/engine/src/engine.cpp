@@ -196,9 +196,9 @@ void Engine::growParamRing(uint32_t capacity) {  // UI thread (the producer)
 
 uint32_t Engine::paramRingCapacity() const noexcept { return paramProducer_->ring.capacity(); }
 
-bool Engine::audition(uint32_t slot, float hz, float velocity, uint32_t durationFrames, int16_t key) noexcept {  // UI thread (wait-free push + wake hook)
+bool Engine::audition(uint32_t slot, float hz, float velocity, uint32_t durationFrames, int16_t key, bool direct) noexcept {  // UI thread (wait-free push + wake hook)
   if (slot >= cfg_.maxSlots || !(hz > 0.0f) || !std::isfinite(hz)) return false;
-  const bool ok = auditionIn_.tryPush(AuditionRequest{slot, hz, std::clamp(velocity, 1.0f, 127.0f), std::max(durationFrames, 1u), key});
+  const bool ok = auditionIn_.tryPush(AuditionRequest{slot, hz, std::clamp(velocity, 1.0f, 127.0f), std::max(durationFrames, 1u), key, direct});
   wake();
   return ok;
 }
@@ -290,24 +290,35 @@ void Engine::onSlot(void* slot, int64_t sampleTime, uint32_t frames, EventBuffer
   // Auditions of this slot: the note-on at the first block after the request, the note-off at its time. MT.6: other
   // slots' tasks read the list at the same time, so an ended one is only flagged (Engine::process removes it after
   // the block, keeping the order) and nothing but this slot's entries is touched.
+  // BR.AP: a direct audition (a drum pad's click) goes into the stages' output, past them (Engine::audition).
   const int64_t end = sampleTime + frames;
-  for (uint32_t i = 0; i < e.numAuditions_; ++i) {
-    Audition& a = e.auditions_[i];
-    if (a.slot != s.slot || a.ended) continue;
-    if (!a.started) {
-      NoteEvent on = noteOn(0, a.id, a.hz, a.velocity * (1.0f / 127.0f));
-      on.key = a.key;  // DR.1
-      merge.push(on);
-      a.started = true;
+  bool direct = false;
+  auto auditions = [&](bool past, EventBuffer& to) {
+    for (uint32_t i = 0; i < e.numAuditions_; ++i) {
+      Audition& a = e.auditions_[i];
+      if (a.slot != s.slot || a.ended) continue;
+      if (a.direct && cur != nullptr && !past) {
+        direct = true;
+        continue;
+      }
+      if (past && !a.direct) continue;
+      if (!a.started) {
+        NoteEvent on = noteOn(0, a.id, a.hz, a.velocity * (1.0f / 127.0f));
+        on.key = a.key;  // DR.1
+        to.push(on);
+        a.started = true;
+      }
+      if (a.offTime < end) {
+        to.push(noteOff(static_cast<uint32_t>(std::max<int64_t>(0, a.offTime - sampleTime)), a.id));
+        a.ended = true;
+        std::atomic_ref<uint64_t>(e.stats_.auditionOffs).fetch_add(1, std::memory_order_relaxed);
+      }
     }
-    if (a.offTime < end) {
-      merge.push(noteOff(static_cast<uint32_t>(std::max<int64_t>(0, a.offTime - sampleTime)), a.id));
-      a.ended = true;
-      std::atomic_ref<uint64_t>(e.stats_.auditionOffs).fetch_add(1, std::memory_order_relaxed);
-    }
-  }
+  };
+  auditions(false, merge);
   e.live_->emit(s.slot, sampleTime, frames, merge);  // T6.4: live notes routed to this slot
   if (cur != nullptr) e.runStages(*cur, s.slot, sampleTime, frames, out);
+  if (direct) auditions(true, out);
   if (EventProbe* pr = e.probes_[s.slot].load(std::memory_order_relaxed)) e.probe(*pr, out.list(), sampleTime);  // AP.7
 }
 
@@ -483,7 +494,7 @@ void Engine::processBlock(const AudioBlock& device) noexcept {  // RT-safe
     if (numAuditions_ < auditions_.size()) {
       nextAuditionId_ = (nextAuditionId_ + 1) & 0x0FFFFFFFu;
       auditions_[numAuditions_++] =
-          Audition{ar.slot, 0xF0000000u | nextAuditionId_, ar.hz, ar.velocity, block.frameTime + ar.frames, false, block.frameTime, false, ar.key};
+          Audition{ar.slot, 0xF0000000u | nextAuditionId_, ar.hz, ar.velocity, block.frameTime + ar.frames, false, block.frameTime, false, ar.key, ar.direct};
     }
   }
   {  // T6.4: live input (MIDI ports, the computer keyboard)
