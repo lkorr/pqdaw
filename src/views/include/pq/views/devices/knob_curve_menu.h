@@ -6,6 +6,7 @@
 
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "pq/document/model.h"
 #include "pq/ui/overlay.h"
@@ -18,5 +19,10 @@ class ViewContext;
 // declared one marked "(default)"; choosing the declared one stores Default), or nullopt when the knob has no curve to
 // choose (a rack's macro, a bool or stepped param, an input, a param the patch does not declare).
 std::optional<ui::MenuItem> knobCurveMenu(ViewContext& ctx, doc::DeviceId device, const std::string& param);
+
+// MM.1: "MIDI Learn" (ViewContext::learnOnce: the next controller maps it, no MIDI Map mode needed) and, when mapped,
+// "Remove MIDI Mapping (CC 21)" for any automatable param `ref` (`param`: a device param's name) — every control menu
+// that offers Show Automation carries them. Nothing for a param that cannot be mapped.
+void appendMidiLearnItems(std::vector<ui::MenuItem>& items, ViewContext& ctx, const doc::ParamRef& ref, const std::string& param = {});
 
 }  // namespace pq::views

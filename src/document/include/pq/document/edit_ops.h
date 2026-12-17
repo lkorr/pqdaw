@@ -322,6 +322,10 @@ struct RecordedAutomation {
 // The fewest of `samples` (ticks increasing) whose polyline stays within `tolerance` of every sample (Ramer–Douglas–
 // Peucker on the value axis; the first and last always kept). tolerance <= 0 keeps every value change.
 std::vector<Breakpoint> thinAutomation(std::span<const Breakpoint> samples, double tolerance);
+// MM.1: the command that sets param `r` to `value` — what a mapped controller's move dispatches (model.h "Control
+// mappings"). `value` in the param's units (a DeviceParam: its knob position; `param` its name); a groove param sets
+// that layer in every section of the groove. nullopt: nothing names it (paramTargetExists).
+std::optional<Command> paramValueCommand(const Project& p, const ParamRef& r, std::string_view param, double value);
 // BR.AI: the fewest of `samples` (ticks increasing) whose envelope — each segment with its own Breakpoint::curve
 // (pq/core/automation_curve.h), the one that minimises its largest error — stays within `tolerance` of every sample.
 // The error is measured through `display` (a value → the units the tolerance is in: a Log / Db lane's display position;

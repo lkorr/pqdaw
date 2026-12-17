@@ -219,10 +219,14 @@ Status checkRecordSettings(const RecordSettings& r) {
 }
 
 Status checkControlMapping(const Project& p, const ControlMapping& m) {  // VP.9
-  if (m.target.kind != ParamKind::DeviceParam) return invalid("a control mapping targets a device param");
-  if (m.param.empty() || m.target != ParamRef::device(DeviceId{m.target.owner}, m.param))
-    return invalid("a control mapping's target must name its param");
-  if (findDevice(p, DeviceId{m.target.owner}).device == nullptr) return notFound("device not found");
+  if (!isAutomatable(m.target)) return invalid("a control mapping targets an automatable param");  // MM.1
+  if (m.target.kind == ParamKind::DeviceParam) {
+    if (m.param.empty() || m.target != ParamRef::device(DeviceId{m.target.owner}, m.param))
+      return invalid("a control mapping's target must name its param");
+  } else if (!m.param.empty()) {
+    return invalid("only a device param's mapping names a param");
+  }
+  if (!paramTargetExists(p, m.target)) return notFound("the mapped param's owner was not found");
   if (m.channel > 16) return invalid("a MIDI channel is 1 to 16 (0: any)");
   if (m.number > 127) return invalid("a controller or key number is 0 to 127");
   if ((m.source == ControlSourceKind::PitchBend || m.source == ControlSourceKind::ChannelPressure) && m.number != 0)
@@ -230,8 +234,11 @@ Status checkControlMapping(const Project& p, const ControlMapping& m) {  // VP.9
   if (!finiteIn(m.min, 0.0, 1.0) || !finiteIn(m.max, 0.0, 1.0)) return invalid("a mapping's range is in [0, 1]");
   if (m.port.find_first_of("\r\n") != std::string::npos) return invalid("a port name is one line");
   if (static_cast<uint8_t>(m.source) > static_cast<uint8_t>(ControlSourceKind::NoteVelocity) ||
-      static_cast<uint8_t>(m.takeover) > static_cast<uint8_t>(ControlTakeover::None))
-    return invalid("unknown control source or takeover");
+      static_cast<uint8_t>(m.takeover) > static_cast<uint8_t>(ControlTakeover::None) ||
+      static_cast<uint8_t>(m.encoding) > static_cast<uint8_t>(ControlEncoding::BinaryOffset))
+    return invalid("unknown control source, takeover or encoding");
+  if (m.encoding != ControlEncoding::Absolute && m.source != ControlSourceKind::Cc)
+    return invalid("only a CC is a relative encoder");
   return ok();
 }
 

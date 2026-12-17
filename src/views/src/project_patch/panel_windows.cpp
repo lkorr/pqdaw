@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "../common/paint.h"
 #include "internal.h"
 #include "pq/document/devices.h"
 #include "pq/document/edit_ops.h"
@@ -371,11 +372,69 @@ std::vector<ProjectPatchView::PanelLink> ProjectPatchView::panelLinks() const {
   return out;
 }
 
+// MM.1: MIDI Map mode on the canvas — every control of the shown blocks a controller can move tinted (a leaf block's
+// params, a group panel's control elements), a mapped one stronger with its source on a pill, the picked one ringed.
+// Outside the mode a mapped control carries a small accent dot.
+void ProjectPatchView::paintMidiMap(ui::PaintContext& ctx, ui::FacePainter& p) {
+  const doc::Snapshot& snap = ctx_.doc();
+  if (!snap || ctx.res.theme == nullptr) return;
+  const bool mode = ctx_.midiMapMode();
+  const doc::ControlMappingList& maps = doc::controlMappingsOf(*snap);
+  if (!mode && maps.empty()) return;
+  const ui::Theme& th = *ctx.res.theme;
+  const float us = ctx.scale.factor;
+  const std::optional<ViewContext::MidiMapTarget>& picked = ctx_.midiMapTarget();
+  auto one = [&](const doc::Binding& b) {
+    float r = 0.0f;
+    const std::optional<graph::Point2> c = controlWorld(b, &r);
+    if (!c) return;
+    const Vec2 d = canvas_->toDevice(*c);
+    const float rr = std::max(5.0f * us, r * canvas_->deviceScale() + 2.0f * us);
+    const doc::ParamRef ref = doc::ParamRef::device(b.device, b.name);
+    const doc::ControlMapping* m = doc::findControlMapping(*snap, ref);
+    if (!mode) {
+      if (m != nullptr) p.disc({d.x + rr * 0.75f, d.y - rr * 0.75f}, 2.0f * us, th.accent.primary);
+      return;
+    }
+    p.disc(d, rr, ui::withAlpha(th.accent.primary, m != nullptr ? 110 : 45));
+    if (picked && picked->ref == ref) p.ring(d, rr + 2.0f * us, std::max(1.0f, 2.0f * us), th.accent.focus);
+    if (m != nullptr && ctx.res.uiFonts != nullptr && ctx.res.text != nullptr) {
+      const std::string label = doc::controlSourceLabel(*m);
+      const ui::FontId font = ctx.res.uiFonts->small;
+      const auto w = static_cast<float>(ctx.res.text->shape(font, label).advance) + 6.0f * us, h = 13.0f * us;
+      const ui::Rect pill{d.x - 0.5f * w, d.y + rr - 0.5f * h, d.x + 0.5f * w, d.y + rr + 0.5f * h};
+      ctx.dl.addRoundedRectFilled(pill, 0.5f * h, ui::withAlpha(th.accent.primary, 230));
+      const ui::IRect pr{static_cast<int32_t>(std::lround(pill.x0)), static_cast<int32_t>(std::lround(pill.y0)),
+                         static_cast<int32_t>(std::lround(w)), static_cast<int32_t>(std::lround(h))};
+      paint::text(ctx, font, pr, label, th.surface.background, ui::TextAlign::Center);
+    }
+  };
+  if (!mode) {  // only the mapped ones
+    for (const doc::ControlMapping& m : maps)
+      if (m.target.kind == doc::ParamKind::DeviceParam) one(doc::controlBinding(doc::DeviceId{m.target.owner}, m.param));
+    return;
+  }
+  for (const Node& n : patch_.nodes) {
+    if (n.kind != NodeKind::Device || !n.device.valid()) continue;
+    const doc::Device* dev = doc::findDevice(*snap, n.device).device;
+    if (dev == nullptr) continue;
+    if (doc::isGroupDevice(*dev)) {
+      if (!dev->hasPanel()) continue;
+      for (const doc::PanelElement& e : dev->panel->elements)
+        for (const doc::Binding& b : e.bindings)
+          if (b.kind == doc::BindingKind::Control && b.meta.empty() && b.device.valid()) one(b);
+      continue;
+    }
+    for (const doc::Binding& b : controlsOf(n.device)) one(b);
+  }
+}
+
 void ProjectPatchView::paintPanelLinks(ui::PaintContext& ctx) {
   if (ctx.res.theme == nullptr) return;
   const ui::Theme& th = *ctx.res.theme;
   const float us = ctx.scale.factor;
   ui::FacePainter p(ctx.dl, ui::FaceTransform{});
+  paintMidiMap(ctx, p);  // MM.1
   // The selected control: a ring round it (what P sends).
   if (selectedControl_.bound()) {
     float r = 0.0f;

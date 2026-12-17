@@ -88,6 +88,7 @@ ProjectPatchView::ProjectPatchView(ViewContext& ctx) : Widget("project-patch"), 
   viewSub_ = ctx_.observe([this](uint32_t bits) {
     if ((bits & view_change::kProject) && stale_ && shown()) sync();  // a project opened: laid out with its view state
     if (bits & view_change::kTransport) refreshTransport();
+    if (bits & view_change::kMidiMap) canvas_->markDirty();  // MM.1: the map tints, labels, the pick
     if (bits & view_change::kAutomation) refreshAutomation();  // TL.6: overridden / re-enabled
     else if ((bits & view_change::kTransport) && !autoControls_.empty()) applyAutomation();  // TL.6: played, located
     if (bits & view_change::kTimeWindow) timeWindowChanged();  // TL.1: zoomed / scrolled here or in the arrangement
@@ -3090,7 +3091,12 @@ ui::Menu* ProjectPatchView::openNodeMenu(uint32_t node, Vec2 at) {
     // TX.knob-curves: over a knob / slider of the block's face or panel, its curve first.
     const doc::Device* pdev = ctx_.doc() != nullptr ? doc::findDevice(*ctx_.doc(), d).device : nullptr;
     // MD.5: over a control (or its modulation ring): its Depth cables' items first, a submenu per cable.
-    if (const doc::Binding c = controlAt(at); c.device.valid()) appendControlDepthItems(items, ctx_, c.device, c.name);
+    if (const doc::Binding c = controlAt(at); c.device.valid()) {
+      appendControlDepthItems(items, ctx_, c.device, c.name);
+      const size_t before = items.size();
+      if (c.kind == doc::BindingKind::Control && c.meta.empty()) appendMidiLearnItems(items, ctx_, doc::ParamRef::device(c.device, c.name), c.name);  // MM.1
+      if (items.size() != before) items.push_back(ui::MenuItem::sep());
+    }
     if (pdev != nullptr && doc::isPluginDevice(*pdev)) {  // PB.7: a plugin param's strip entry (no knob curves: plugins have none)
       const circuit::CircuitCanvas::FaceParamHit fh = canvas_->faceParamAt(at);
       if (const std::optional<uint32_t> id = doc::pluginParamId(fh.param)) {

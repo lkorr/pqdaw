@@ -233,6 +233,7 @@
 #include "pq/media/sample_pool.h"
 #include "pq/meta/table_builder.h"
 #include "pq/tuning/tuning.h"
+#include "pq/views/arrangement/automation.h"
 #include "pq/views/device_chain/wiring.h"
 #include "pq/views/mixer/mixer.h"
 #include "pq/views/project_patch/device_cost.h"
@@ -1256,7 +1257,17 @@ private:
     float lastSeen = std::numeric_limits<float>::quiet_NaN();  // the document's position at the last sync
     float followed = std::numeric_limits<float>::quiet_NaN();  // the position the controller last put there
     std::shared_ptr<engine::ControlState> state;
+    views::ParamDisplay display;  // MM.1: a non-device param's lane law (its position ↔ its value)
   };
+  // MM.1: where a mapping's position lives (project_link_input.cpp controlTarget).
+  struct ControlTarget {
+    float position = 0.0f;       // the param's position now
+    uint32_t slot = kNoSlot;     // its project param slot (kNoSlot: the document alone)
+    bool curved = false;         // the slot holds curve(position)
+    dsp::Curve curve;
+    views::ParamDisplay display;
+  };
+  std::optional<ControlTarget> controlTarget(const doc::Project& p, const doc::ControlMapping& m) const;
   void controlDescs(const doc::Project& p, std::vector<engine::LiveControlDesc>& out);  // also fills controls_
   void syncControlPositions(const doc::Project& p);  // a position that moved elsewhere re-arms takeover
   std::vector<ControlEntry> controls_;

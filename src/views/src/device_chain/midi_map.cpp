@@ -72,7 +72,7 @@ public:
       return true;
     }
     if (tree()) tree()->setFocus(&impl_.view);  // Delete removes the picked control's mapping (device.delete)
-    ctx.setMidiMapTarget(ViewContext::MidiMapTarget{t->device, t->param});
+    ctx.setMidiMapTarget(ViewContext::MidiMapTarget::device(t->device, t->param));
     if (e.button == ui::PointerButton::Right) openMenu(*t, e.pos);
     markDirty();
     return true;
@@ -92,7 +92,7 @@ public:
     const ui::Rgba tint = th->accent.primary;
     forEachTarget([&](const Target& t) {
       const doc::ControlMapping* m = doc::findControlMapping(p, doc::ParamRef::device(t.device, t.param));
-      const bool isPicked = picked && picked->device == t.device && picked->param == t.param;
+      const bool isPicked = picked && picked->ref == doc::ParamRef::device(t.device, t.param);
       const bool hot = t.rect == hover_;
       paint::box(ctx.dl, t.rect, 0.0f, ui::withAlpha(tint, m != nullptr ? 110 : hot ? 70 : 40),
                  isPicked || hot ? th->accent.focus : ui::withAlpha(tint, 200));

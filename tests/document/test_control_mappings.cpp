@@ -90,10 +90,55 @@ TEST_CASE("control mappings: checks refuse what cannot play") {
   m = ok;
   m.port = "two\nlines";
   refused(m);
-  m = ok;
-  m.target = ParamRef::track(ParamKind::TrackVolume, f.track);
+  // MM.1: any automatable param maps — but not solo (not automatable), not a missing track, no name on a non-device
+  // param, no relative encoding on a non-CC.
+  m = controlMappingFor(ParamRef::track(ParamKind::TrackSolo, f.track), "", "", 0, ControlSourceKind::Cc, 7);
+  refused(m);
+  m = controlMappingFor(ParamRef::track(ParamKind::TrackVolume, TrackId{4242}), "", "", 0, ControlSourceKind::Cc, 7);
+  refused(m);
+  m = controlMappingFor(ParamRef::track(ParamKind::TrackVolume, f.track), "", "", 0, ControlSourceKind::Cc, 7);
+  m.param = "volume";
+  refused(m);
+  m = controlMappingFor(ParamRef::track(ParamKind::TrackVolume, f.track), "", "", 0, ControlSourceKind::PitchBend, 0);
+  m.encoding = ControlEncoding::TwosComplement;
   refused(m);
   CHECK(f.list().empty());
+}
+
+// MM.1: every automatable param is a target — a track's volume, a tuning's generator, a groove's hardness, a wire's
+// amount — with its encoding; the file keeps them; one leaves with its owner (the tuning stops being a MOS).
+TEST_CASE("control mappings (MM.1): any automatable param; relative encodings; the file; a mapping leaves with its owner") {
+  Fx f;
+  const ParamRef vol = ParamRef::track(ParamKind::TrackVolume, f.track);
+  const TuningId tid = f.store.current()->defaultTuning;
+  {
+    pq::tuning::MosParams mos;
+    mos.n = 7;
+    mos.generator = 700.0;
+    TuningDef def;
+    def.system = mos;
+    REQUIRE(f.store.dispatch(SetTuningDef{tid, def}).ok());
+  }
+  const ParamRef gen = ParamRef::tuning(ParamKind::MosGenerator, tid);
+  ControlMapping a = controlMappingFor(vol, "", "Ctl", 0, ControlSourceKind::Cc, 7);
+  a.encoding = ControlEncoding::BinaryOffset;
+  ControlMapping b = controlMappingFor(gen, "", "", 1, ControlSourceKind::Cc, 7);  // the same CC: both kept
+  REQUIRE(f.store.dispatch(SetControlMapping{a}).ok());
+  REQUIRE(f.store.dispatch(SetControlMapping{b}).ok());
+  REQUIRE(f.list().size() == 2);
+  CHECK(paramTargetExists(*f.store.current(), gen));
+  auto text = serializeProject(*f.store.current());
+  REQUIRE(text.ok());
+  CHECK(text->find("\"binaryOffset\"") != std::string::npos);
+  auto back = parseProject(*text);
+  REQUIRE_MESSAGE(back.ok(), (back.ok() ? std::string() : back.error().message));
+  CHECK(controlMappingsOf(*back->project) == f.list());
+  // An EDO again: no generator, so its mapping goes in the same step; undo brings it back.
+  REQUIRE(f.store.dispatch(SetTuningDef{tid, TuningDef{}}).ok());
+  CHECK(findControlMapping(*f.store.current(), gen) == nullptr);
+  CHECK(findControlMapping(*f.store.current(), vol) != nullptr);
+  REQUIRE(f.store.undo());
+  CHECK(findControlMapping(*f.store.current(), gen) != nullptr);
 }
 
 TEST_CASE("control mappings: a deleted device takes its mapping along; undo brings both back") {
@@ -134,7 +179,7 @@ TEST_CASE("control mappings: file round trip; errors name the mapping") {
   // A mapping of a device the file does not have is an error at that mapping.
   std::string bad = *text;
   const size_t sec = bad.find("controlMappings");
-  const size_t key = bad.find("\"device\"", sec);
+  const size_t key = bad.find("\"owner\"", sec);
   REQUIRE(key != std::string::npos);
   const size_t num = bad.find(std::to_string(f.a.value), key);
   REQUIRE(num != std::string::npos);

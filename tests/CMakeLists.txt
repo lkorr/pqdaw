@@ -313,6 +313,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_project_patch.cpp  # T4.13: the project patch view (graph match, layout, edits, morph, zoom), goldens
     views/test_band_automation.cpp  # TL.6: automated controls in the band view follow the playhead (mixer, panel, meta face)
     views/test_tuning_block.cpp  # BR.tuning-block: the MIDI bands' tuning blocks (model, open by double-click, hardness drag, Z, lit notes), golden
+    views/test_midi_map_ui.cpp  # MM.1: MIDI Map made visible (control-bar switch + list, canvas pick, mixer MIDI Learn, list edits): real dispatch
     views/test_groove_block.cpp  # GL.2: the bands' groove blocks (model, open by double-click, Create, modes by buttons / ring drag, layer switch, the hand), goldens
     views/test_lane_edit.cpp  # TX.lane-edit: the lane windows as the arrangement's editing surface (gestures, keys, automation), golden, perf
     views/test_nested_groups_view.cpp  # GU.2: capsules in capsules, the instrument group's look, nest / unnest, copy / paste, group presets from the node menu (real dispatch), golden

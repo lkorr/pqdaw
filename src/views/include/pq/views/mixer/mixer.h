@@ -174,6 +174,8 @@ public:
   // T3.15: Live's automation marker on automated controls (red; grey while overridden).
   void paintOver(ui::PaintContext& ctx) override;
   bool onPointer(const ui::PointerEvent& e) override;
+  // MM.1: the mappable param of the control at `pos` (volume, pan, activator, a send).
+  std::optional<doc::ParamRef> paramAt(ui::Vec2 pos) const;
   // Automated / overridden controls (bit 0 volume, 1 pan, 2 activator, 3 + i send i), for tests.
   uint32_t automatedMask() const noexcept { return automated_; }
   uint32_t overriddenMask() const noexcept { return overridden_; }
@@ -188,6 +190,7 @@ private:
   void resyncToggles();  // after a toggle's edit: the document's state (a refused edit flips the button back)
   void arrangeHeader(ui::LayoutPass& pass);
   void arrangeVertical(ui::LayoutPass& pass);
+  void paintMidiMap(ui::PaintContext& ctx);  // MM.1
 
   std::shared_ptr<MixerController> ctl_;
   StripLayout layout_;

@@ -93,5 +93,8 @@ private:
 // Fills the shell's slots with the views that exist (T3.7: placeholders only). One line per view; the order is the
 // order their actions are registered in.
 void installDefaultContent(Shell& shell);
+// MM.1: the MIDI mapping list (src/shell/midi_map_list.cpp) — a floating window on the overlay while MIDI Map mode is on.
+void installMidiMapList(Shell& shell);
+ui::Widget* midiMapList(Shell& shell);  // the open list (null: closed)
 
 }  // namespace pq::views

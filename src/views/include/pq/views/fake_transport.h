@@ -153,6 +153,8 @@ public:
   RecordingOverlay overlay;                                // T6.7: what recordingOverlay hands out (bump its revision)
   uint64_t overlayReads = 0;
   bool captures = true;                                    // T6.9: what captureMidi returns
+  bool midiLearn = false;                                   // MM.1: what setMidiLearn last said
+  void setMidiLearn(bool on) override { midiLearn = on; }
   uint32_t autoArm = 0;                                    // KB.1: the last setAutoArm
   int32_t midiListeners = 0;                               // TU.2b: listenMidiNotes(true) − (false)
   std::vector<LiveMidiNote> midiNotes;                     // TU.2b: what liveMidiNotes hands out

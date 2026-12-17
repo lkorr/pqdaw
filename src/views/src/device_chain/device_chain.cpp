@@ -883,6 +883,9 @@ bool FrameBase::onPointer(const ui::PointerEvent& e) {
           }));
           any = true;
         }
+        const size_t before = items.size();
+        appendMidiLearnItems(items, ctx_, doc::ParamRef::device(cd, param), param);  // MM.1
+        any |= items.size() != before;
         if (std::optional<ui::MenuItem> curve = knobCurveMenu(ctx_, cd, param)) {  // TX.knob-curves (a mapped knob too)
           items.push_back(std::move(*curve));
           any = true;

@@ -14,6 +14,7 @@
 #include "pq/ui/theme.h"
 #include "pq/views/arrangement/arrangement.h"
 #include "pq/views/arrangement/automation.h"
+#include "pq/views/devices/knob_curve_menu.h"
 #include "pq/views/mos_wheel/mos_wheel.h"
 
 namespace pq::views {
@@ -179,6 +180,7 @@ bool TuningParamRow::onPointer(const PointerEvent& e) {
   std::vector<MenuItem> items;
   MenuItem show = MenuItem::item("Show Automation Lane", [panel, ref] { (void)panel->showAutomationLane(ref); });
   items.push_back(std::move(show));
+  appendMidiLearnItems(items, panel_.context(), ref);  // MM.1
   (void)openContextMenu(*this, e.pos, std::move(items));
   return true;
 }

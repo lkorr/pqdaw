@@ -821,6 +821,7 @@ bool Controls::onPointer(const PointerEvent& e) {
   ControlsHost* host = &host_;
   std::vector<MenuItem> items;
   items.push_back(MenuItem::item("Show Automation", [host, k] { host->grooveShowAutomation(k); }));
+  host_.grooveMidiItems(k, items);  // MM.1
   (void)openContextMenu(*this, e.pos, std::move(items));
   return true;
 }

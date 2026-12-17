@@ -9,6 +9,7 @@
 #include "../common/paint.h"
 #include "internal.h"
 #include "pq/document/audio_in.h"
+#include "pq/views/devices/knob_curve_menu.h"
 #include "pq/views/mixer/audio_from.h"
 #include "pq/views/prefs/audio_prefs.h"
 
@@ -821,8 +822,10 @@ void MixerStrip::paint(PaintContext& ctx) {
 }
 
 void MixerStrip::paintOver(PaintContext& ctx) {
-  if (!automated_ || !ctx.res.theme) return;
+  if (!ctx.res.theme) return;
   const Theme& th = *ctx.res.theme;
+  paintMidiMap(ctx);  // MM.1
+  if (!automated_) return;
   const float size = static_cast<float>(std::max(2, ctx.scale.px(4.0f)));
   auto mark = [&](const Widget* w, uint32_t bit) {
     if (!w || !w->visible() || !(automated_ & (1u << bit))) return;
@@ -838,7 +841,61 @@ void MixerStrip::paintOver(PaintContext& ctx) {
   for (size_t i = 0; i < sends_.size() && i < 29; ++i) mark(sends_[i].box, static_cast<uint32_t>(3 + i));
 }
 
+// MM.1: in MIDI Map mode every mappable control tinted (a mapped one stronger, its source on a pill; the picked one
+// outlined); outside it a mapped control carries a small accent mark at its top right.
+void MixerStrip::paintMidiMap(PaintContext& ctx) {
+  const Theme& th = *ctx.res.theme;
+  ViewContext& vc = ctl_->ctx;
+  const doc::Snapshot& d = vc.doc();
+  if (!d) return;
+  const bool mode = vc.midiMapMode();
+  if (!mode && doc::controlMappingsOf(*d).empty()) return;
+  const std::optional<ViewContext::MidiMapTarget>& picked = vc.midiMapTarget();
+  auto one = [&](const Widget* w, const doc::ParamRef& r) {
+    if (w == nullptr || !w->visible()) return;
+    const IRect rc = intersect(w->rect(), rect());
+    if (rc.w < 4 || rc.h < 4) return;
+    const doc::ControlMapping* m = doc::findControlMapping(*d, r);
+    if (!mode) {
+      if (m == nullptr) return;
+      const float s = static_cast<float>(std::max(2, ctx.scale.px(4.0f)));
+      const float x = static_cast<float>(rc.right() - 1) - s, y = static_cast<float>(rc.y + 1);
+      ctx.dl.addRectFilled({x, y, x + s, y + s}, th.accent.primary);
+      return;
+    }
+    const bool isPicked = picked && picked->ref == r;
+    paint::box(ctx.dl, rc, 0.0f, withAlpha(th.accent.primary, m != nullptr ? 110 : 40),
+               isPicked ? th.accent.focus : withAlpha(th.accent.primary, 200));
+    if (m != nullptr && ctx.res.uiFonts != nullptr && ctx.res.text != nullptr)
+      paint::text(ctx, ctx.res.uiFonts->small, rc, doc::controlSourceLabel(*m), th.surface.background, TextAlign::Center);
+  };
+  one(fader_ != nullptr && fader_->visible() ? static_cast<const Widget*>(fader_) : volume_,
+      doc::ParamRef::track(doc::ParamKind::TrackVolume, id_));
+  one(pan_, doc::ParamRef::track(doc::ParamKind::TrackPan, id_));
+  one(activator_, doc::ParamRef::track(doc::ParamKind::TrackMute, id_));
+  for (const SendBox& s : sends_) one(s.box, doc::ParamRef::track(doc::ParamKind::TrackSend, id_, s.target));
+}
+
+// MM.1: the param of the control at `pos` (volume / fader, pan, activator, a send), or nothing.
+std::optional<doc::ParamRef> MixerStrip::paramAt(Vec2 pos) const {
+  auto in = [&](const Widget* w) { return w != nullptr && w->visible() && w->rect().contains(pos); };
+  if (in(volume_) || in(fader_)) return doc::ParamRef::track(doc::ParamKind::TrackVolume, id_);
+  if (in(pan_)) return doc::ParamRef::track(doc::ParamKind::TrackPan, id_);
+  if (in(activator_)) return doc::ParamRef::track(doc::ParamKind::TrackMute, id_);
+  for (const SendBox& s : sends_)
+    if (in(s.box)) return doc::ParamRef::track(doc::ParamKind::TrackSend, id_, s.target);
+  return std::nullopt;
+}
+
 bool MixerStrip::onPointer(const PointerEvent& e) {
+  // MM.1: a right-click on a mixer control: MIDI Learn (in MIDI Map mode: picks it) and its mapping's removal.
+  if (e.type == PointerType::Down && e.button == PointerButton::Right)
+    if (const std::optional<doc::ParamRef> r = paramAt(e.pos)) {
+      std::vector<MenuItem> items;
+      appendMidiLearnItems(items, ctl_->ctx, *r);
+      if (!items.empty()) (void)openContextMenu(*this, e.pos, std::move(items));
+      return true;
+    }
   // Vertical strips: a click on the title selects the track (Shift / Ctrl as in the arrangement).
   if (layout_ == StripLayout::Vertical && e.type == PointerType::Down && e.button == PointerButton::Left) {
     if (ctl_->selectTrack) ctl_->selectTrack(id_, e.mods);
