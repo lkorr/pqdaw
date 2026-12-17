@@ -1280,4 +1280,4 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [ ] **MM.1 👁 MIDI map: control-bar button, every automatable param on every surface, indicators, mapping list, right-click learn** (plan BR16 §MM.1; w1, last)
 - [x] **CP.2 Basic Synth playing keys 9.4 % → minimum: profile, then fix the largest costs** (plan BR16 §CP.2; w2) *(merged b7159c9a; ticket project 1 key 9.2 → 3.3 %, 3 keys 9.3 → 4.9 % release; rest: user patch Delay Tap 1-sample loop, ×16 converters; not checked live)*
 - [x] **BR.AM Wavetable display moves smoothly under modulation (no frame jumps)** (plan BR16 §BR.AM; w2) *(merged; ghost + solid passes shared one Heard and flip-flopped ~10×/frame: frame build 72–88 → 1.3–1.8 ms; face redraws at the 30 Hz readout rate; not checked by eye)*
-- [ ] **EV.1 👁 Envelope: A · D · S · R knobs with values underneath** (plan BR16 §EV.1; w2)
+- [x] **EV.1 👁 Envelope: A · D · S · R knobs with values underneath** (plan BR16 §EV.1; w2) *(merged; panel 208×146 → 208×208, 32 goldens; saved Envelopes keep the old size; default Basic Synth: Envelope → Fold cable overlaps Wavetable → Envelope; not checked live)*

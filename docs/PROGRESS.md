@@ -2843,3 +2843,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_views + pq_tests_dsp default tiers pass; new tests (live controls vs reference ≤ 1e-6, float vs double smoothing ≤ 2e-5, perf-tier controls step 2.8 ms < 3 ms).
 - Perf / CPU-efficiency check: release, own instance, 1 key held: frame build 72–88 → 1.3–1.8 ms, tree update 3.5–4.4 → 0.2 ms; even redraw on the 30 Hz readout grid.
 - Notes/blockers: Heard::gain on > 64-frame tables samples frames; not checked by eye.
+
+## 2026-12-16 · EV.1 👁 · task/EV.1-envelope-knobs
+- Did: Envelope panel 208×146 → 208×208; a row of four knob elements (attack / decay / sustain / release) with name above and value below; curve unchanged above, same params.
+- Verified: new tests/views/test_envelope_knobs.cpp (real dispatch, zoom 1 + 2: row layout, Sustain drag one undo step, cable drop on Decay wires it); pq_tests_views default tier; pq_tests_document (one wall-clock save/load check flaked under load, passes alone). 32 goldens re-recorded (Envelope in default Basic Synth / Operator); 4 fixtures regenerated.
+- Perf / CPU-efficiency check: four standard knob elements; no new paths.
+- Notes/blockers: saved Envelopes keep the stored 146 panel; MD.3 test drags the Envelope down because the default layout's Envelope → Fold cable now overlaps Wavetable → Envelope; not checked live.
