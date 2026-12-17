@@ -2922,3 +2922,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_document all; pq_tests_views default all (real key dispatch: roll overwrite + stepping + undo, module / rack / plugin duplicate, canvas block + nested group with 2 inner cables); live check in a worker-launched pqdaw (roll).
 - Perf / CPU-efficiency check: overlap check walks only the copies' span; canvas duplicate = one copy-paste + one rebuild.
 - Notes/blockers: canvas Ctrl+D not driven live (tests only); no goldens changed.
+
+## 2026-12-17 · LK.1 👁 · task/LK.1-lock-envelopes
+- Did: Project::lockEnvelopes (default off = automation follows clips; SetLockEnvelopes command, undoable, saved when on); "Lock" switch at the right end of the control bar; nudge / drag-move / Alt-copy / move-to-row pass moveAutomation, Ctrl+D duplicateClips copies envelopes, same-track paste / range duplicate copy them (ops::copyTrackAutomation); one undo per gesture.
+- Verified: pq_tests_document all (adjacent, multi-track, Ctrl+D, paste); pq_tests_views default all (real dispatch: nudge, Lock click, drag, Ctrl+D, Ctrl+C/V); test_shell's "keyboard menu is last" now expects keyboard then Lock (plan places Lock last); live check in a worker-launched pqdaw.
+- Perf / CPU-efficiency check: O(breakpoints in the moved range) once per gesture; nothing per frame.
+- Notes/blockers: 172 goldens (control-bar row only, diff boxes checked); grid readout 84 → 52 px so long labels clip at 1280 → LK.1b.
