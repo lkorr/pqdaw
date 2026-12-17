@@ -94,9 +94,9 @@ constexpr KernelInfo kInfo[kAtomCount] = {
     {"wavetable_pos", 2, 1, false, false, 0, 0, kB0 | kB1, 0, sizeof(WavetablePosState), Resource::FrameTable, false},
     {"voice_tap", 1, 0, false, false, 0, 0, kB0, 0, sizeof(VoiceTapState), Resource::VoiceTap, false},
     // TMM.6 (kernels_oversample.cpp): x is a block, the factor a splat; the output has another frame count.
-    {"oversample_up", 2, 1, false, false, 0, 0, 0, kB1, sizeof(OversampleState), Resource::None, false},
-    {"oversample_down", 2, 1, false, false, 0, 0, 0, kB1, sizeof(OversampleState), Resource::None, false},
-    {"oversample_phase", 2, 1, false, false, 0, 0, 0, kB1, sizeof(OversamplePhaseState), Resource::None, false},
+    {"oversample_up", 2, 1, false, false, 0, 0, 0, kB1, sizeof(OversampleState), Resource::None, false, true},  // CP.3: readsLanes (voices in lanes 0 … 3: packed)
+    {"oversample_down", 2, 1, false, false, 0, 0, 0, kB1, sizeof(OversampleState), Resource::None, false, true},  // CP.3: readsLanes (voices in lanes 0 … 3: packed)
+    {"oversample_phase", 2, 1, false, false, 0, 0, 0, kB1, sizeof(OversamplePhaseState), Resource::None, false, true},  // CP.3: readsLanes
     {"oversample_hold", 2, 1, false, false, kB0, kB0, 0, kB1, 0, Resource::None, false},
     {"oversample_any", 2, 1, false, false, kB0, kB0, 0, kB1, 0, Resource::None, false},
     // TMM.8 (kernels_wave_live.cpp): every signal input may be Spl or Blk (the kernel reads splMask); mode, corr are
