@@ -2886,3 +2886,21 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: tests/app/test_midi_map.cpp (real dispatch, CC through live input moves the visible value; relative encoder outside map mode) 11/11; views test_midi_map_ui 5/5; -Affected -Slow 32/32 after re-recording. 174 goldens (172 views, 2 playback): changed-pixel boxes all inside the control-bar rows; crops checked at 1280 and 1600.
 - Perf / CPU-efficiency check: UI thread only.
 - Notes/blockers: wheel mode rotation / generator steps not mappable (no ParamKind); not checked live.
+
+## 2026-12-17 · CP.4 · task/CP.4-voice-tail
+- Did: traced the ticket's release tail: wire 1563 (Basic Synth In → Envelope Release, BR.AL now live) gives high notes a ~60 s release, so the voice really sounds ~57 s and ends on the Envelope's done. Fixed: a delay segment woken by a param change / load counted the block as loud and stayed awake for its whole 5 s reach (image_host.cpp). pq_bench_patch_cpu now uses the app's block geometry.
+- Verified: new tests/engine/test_silence.cpp "CP.4" (fails on the old rule); -Affected -Slow 74/75 (pq_tests_audio timing passed 3/3 alone); ship pq_bench_dsp / jit / patch_cpu link.
+- Perf / CPU-efficiency check: idle after load 0.56–0.77 → 0.01–0.02 %; ship 1 key 2.4–2.8 %, 3 keys 4.5–5.8 % (busy machine); CP.3 ship rows recorded.
+- Notes/blockers: next costs wavetable_live 42 %, loop JIT code 29 %, ×16 converters 14 %; Q?-CP.4-a (sleep waits the delay's capacity).
+
+## 2026-12-17 · BR.AQ · task/BR.AQ-wavetable-60hz
+- Did: readout rate defaults to 60 Hz (capped by display refresh); Preferences setting kept. Orchestrator: the user's settings.json set 30 → 60 (backup settings.json.bak-br16); slow idle-sweep tests pinned to 30 Hz (missed: BR.AQ ran the default tier only); 3 goldens re-rendered on top of MM.2.
+- Verified: pq_tests_views default + idle sweeps; pq_tests_ui 254/254; pq_tests_app 76/76.
+- Perf / CPU-efficiency check: one key held, 60 Hz display: 30 Hz UI thread ≈3.5 %, frames 2 refreshes apart; 60 Hz ≈6.4 %, none late.
+- Notes/blockers: Q?-BR.AQ-a.
+
+## 2026-12-17 · CB.3 👁 · task/CB.3-feedback-cable-route
+- Did: a rope cable whose plain hang crosses its own source block goes round it (down past the corner, under the block, then hangs to the target); same rule in canvas sim and scene; hit-testing follows.
+- Verified: new "CB.3 feedback cable" test (default Basic Synth Envelope → Fold, zoom 1 + 2); test_cables checks; pq_tests_views default tier. 5 goldens (phase-orb → Drive cable now goes over the orb).
+- Perf / CPU-efficiency check: route decided only when ends / box move.
+- Notes/blockers: small kink at the joins; not checked live.
