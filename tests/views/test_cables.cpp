@@ -741,6 +741,7 @@ TEST_CASE("cables (KB.3): a signal wake while stopped re-arms the glow poll") {
 
 TEST_CASE("cables: a playing source lights its cable (≤ 30 Hz while live); silence: no polls, no repaints") {
   Ui u;
+  u.d.tree().setReadoutRate(30.0);  // the 30 Hz grid (BR.AQ: the default is 60)
   REQUIRE(u.d.enableGpu().ok());
   FixedMeterSource meters;
   u.view().setMeterSource(&meters);

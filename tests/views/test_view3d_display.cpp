@@ -619,6 +619,7 @@ TEST_CASE("panel host: BR.U — a Spectrum in its module panel moves every displ
   REQUIRE(p != nullptr);
   TestDriver d(static_cast<uint32_t>(p->width * 2.0f), static_cast<uint32_t>(p->height * 2.0f), 2.0f);
   d.setFrameRate(120.0);
+  d.tree().setReadoutRate(30.0);  // the readout grid at 30 Hz (BR.AQ: the default is 60)
   static double gBase = 0.0;
   static TestDriver* gDriver = nullptr;
   gBase = 100.0, gDriver = &d;

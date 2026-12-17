@@ -249,7 +249,7 @@ struct ViewPrefs {
   // OP.2 (Preferences → Display): how often meters, visualiser faces, analysers, modulation rings and cable glow are
   // redrawn, Hz: 30 or 60 (ui::UiTree::setReadoutRate; the Shell applies it to its tree at once). The playhead and
   // whatever is being dragged stay at the display's rate.
-  uint32_t readoutHz = 30;
+  uint32_t readoutHz = 60;  // BR.AQ: 60 by default (was 30): capped by the display's refresh (readoutPasses)
   static constexpr uint32_t kReadoutRates[] = {30, 60};
   // SP.1: the sample picker's sort (its header; Tab in the picker).
   SampleSort samplePickerSort = SampleSort::Relevance;

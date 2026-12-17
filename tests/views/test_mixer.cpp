@@ -547,6 +547,7 @@ TEST_CASE("mixer: the mixer view (Ctrl+Alt+M): strips from the same widget, a fa
 
 TEST_CASE("mixer: meters poll the MeterSource only while it is live, in one batched read; idle costs nothing") {
   Fixture f;
+  f.d.tree().setReadoutRate(30.0);  // the 30 Hz grid (BR.AQ: the default is 60)
   FixedMeterSource src;
   MeterLevels loud;
   loud.rmsDb[0] = loud.rmsDb[1] = -10.0f;
@@ -597,6 +598,11 @@ public:
 
 TEST_CASE("mixer (OP.2): with only meters animating, the tree draws at most the readout rate; the setting applies live") {
   Fixture f;
+  {  // the 30 Hz setting first (BR.AQ: the default is 60)
+    ViewPrefs p = f.ctx.viewPrefs();
+    p.readoutHz = 30;
+    f.ctx.setViewPrefs(p);
+  }
   MovingMeters src;
   f.mixer->setMeterSource(&src);
   f.d.setFrameRate(1000.0);  // the loop's clock: 1 ms steps (a frame whenever something is damaged)
@@ -643,6 +649,7 @@ TEST_CASE("mixer (OP.2): with only meters animating, the tree draws at most the 
 // the link post view_change::kSignal (ViewContext::signalWaking), and the poll runs again until the source goes quiet.
 TEST_CASE("mixer (KB.3): a signal wake while stopped re-arms the stopped meter poll; quiet again, it stops") {
   Fixture f;
+  f.d.tree().setReadoutRate(30.0);  // the 30 Hz grid (BR.AQ: the default is 60)
   FixedMeterSource src;
   f.mixer->setMeterSource(&src);
   f.d.advance(0.5);

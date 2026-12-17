@@ -320,7 +320,7 @@ public:
   uint32_t requestTimer(double delaySeconds);
   // OP.2: onTimer(id) at the tree's next readout tick (pq/ui/readout_clock.h). For widgets that only SHOW live audio
   // data (meters, visualiser faces, analysers, modulation rings, cable glow): every one of them is polled in the same
-  // frames, at the readout rate (30 Hz by default, a setting), instead of each at its own period and phase. Not for
+  // frames, at the readout rate (60 Hz by default, a setting), instead of each at its own period and phase. Not for
   // playheads, gestures or open / hover animations: those keep requestFrame / requestTimer. 0 outside a tree.
   uint32_t requestReadoutTimer();
   void cancelTimer(uint32_t id) noexcept;
