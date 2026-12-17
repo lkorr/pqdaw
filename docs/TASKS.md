@@ -1286,3 +1286,16 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [x] **CP.4 Voices hold the held-key CPU ≥ 40 s after release (end silent voices incl. in-voice feedback loops); then the next costs; ship rows** (plan BR16 §CP.4; w2) *(merged; the 57 s tail is the user patch's In → Envelope Release cable (60 s release on high notes); fixed: delay segments woken by a param change stayed awake 5 s — idle 0.6 → 0.02 %; ship rows recorded; Q?-CP.4-a)*
 - [x] **BR.AQ Wavetable face animates at 60 Hz (readout default 60, capped at display rate)** (plan BR16 §BR.AQ; w2) *(merged; UI thread 3.5 → 6.4 % while a face animates; user settings.json set to 60; Q?-BR.AQ-a)*
 - [x] **CB.3 👁 Feedback cables route around their own block, not across its face** (plan BR16 §CB.3; w2) *(merged; route decided on move only; 5 goldens; not checked live)*
+
+## LX · Live-parity run: note transforms, LFO, modulation effects, lock envelopes, Ctrl+D, Tab samples, .als import (user 2026-12-17; plan docs/plans/LX.md; decisions D1–D5 by the orchestrator, user away)
+- [ ] **TF.1 👁 Transform menu (Ctrl+Q / Transform button → radial → popover with live preview) + the transformations, tuning-aware** (plan LX §TF.1; w1)
+- [ ] **TF.2 👁 Generators: Rhythm, Seed, Stacks** (plan LX §TF.2; w1)
+- [ ] **DU.1 Ctrl+D everywhere: notes after the selection, every effect in chain / circuit / project patch** (plan LX §DU.1; w1)
+- [ ] **LK.1 👁 Lock envelopes: automation follows clips, control-bar lock button** (plan LX §LK.1; w1)
+- [ ] **SP.2 👁 Tab sample picker: click to audition, resizable, waveform strip** (plan LX §SP.2; w1)
+- [ ] **AL.1 .als import: structure, clips, mixer, automation** (plan LX §AL.1; w1)
+- [ ] **AL.2 .als import: devices** (plan LX §AL.2; w1, after FX.2)
+- [ ] **LF.1 👁 LFO like Live's: waveform display, Hz / ♪, Jitter, Smooth, Random, Wander, Hold, Retrigger** (plan LX §LF.1; w2)
+- [ ] **FX.1 👁 Auto Pan + Auto Filter (embedded LFO), panel editor improvements** (plan LX §FX.1; w2)
+- [ ] **FX.2 👁 Chorus-Ensemble, Phaser-Flanger, EQ Three** (plan LX §FX.2; w2)
+- [ ] **FX.3 👁 Tuner (tuning-aware, analysis off the audio thread)** (plan LX §FX.3; w2)
