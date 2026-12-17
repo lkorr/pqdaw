@@ -359,7 +359,9 @@ uint32_t nodeIdFor(NodeRole role, uint32_t entity, uint32_t k) noexcept;
 // TMM.10-fix2: a wire from a MIDI track's NOTE SOURCE (Wire::noteSource; its port a model.h kNoteOutputs entry) is the
 // same math with src = that track's voice terminal (NodeRole::Wire slot kWNote): "hz" the pitch the devices hear (the
 // last tuning node's `hz` when the patch has tuning nodes, else voice.hz), "gate" gate_to_real(voice.gate) (kWNoteReal),
-// "velocity" voice.velocity. Per voice into a device of its own track that runs per voice (the instrument, a meta voice
+// "velocity" voice.velocity (BR.AL: a Depth cable from "hz" — or from an instrument group's In into a knob — reads it
+// in cents from middle C first, max(hz, 1) → hz_to_cents: wire_depth.h's pitch normalisation). Per voice into a
+// device of its own track that runs per voice (the instrument, a meta voice
 // run's stage, a per-voice rack chain's effect); through the wire's reducer into any other device (a global one of the
 // track, or across tracks: `export m<wire>` as for an export's wire). Inactive while the track plays no voices (no
 // lowered instrument at the start of its chain: voice terminals exist only in a voice context). It never closes a
@@ -504,8 +506,9 @@ uint32_t nodeIdFor(NodeRole role, uint32_t entity, uint32_t k) noexcept;
 //            the notes as a meta device there does; free members then run in the voice context). A wire from its In
 //            gives the input it reaches the note's signal of that input's meaning (meta::Reads, planWires): a
 //            Frequency input the note's Hz (`input` = voice.hz inside the group's call: the tuned pitch), a Phase input
-//            the note's phase (`phase` = phasor(voice.hz), 0 at note-on), anything else nothing (Inactive: an
-//            Envelope's `in`, a param, a stock device's input) — exactly what a chain input at the note source reads.
+//            the note's phase (`phase` = phasor(voice.hz), 0 at note-on), BR.AL a KNOB (a real param) the note's Hz
+//            (keytracking, per voice; a Depth cable normalises it as a pitch: wire_depth.h), anything else nothing
+//            (Inactive: an Envelope's `in`, a stock device's input) — what a chain input at the note source reads.
 //            An atom block's input has no meaning of its own: the note's Hz (GU.4). A nested group's main input means
 //            what the group's own In reaches inside it, followed through nested groups (MD.2: an Envelope module fed
 //            from In is its envelope, not the note's Hz times it; a Phase Accumulator preset's In → hz + freq: Hz).

@@ -218,6 +218,7 @@ pq_add_test(pq_tests_playback PERF SHARDS 4  # T5.12: the 60-s clip render (perf
     app/test_sampler_link.cpp  # SM.2: the Sampler's sample through the link (pin, publish, data edits, missing files); SM.5 its stretchers; SM.6 its grain tap
     app/test_sampler_group.cpp  # SM.3: the Sampler group through the Engine (= 0.5 x the bare engine, One-Shot, Slice by key, rewiring)
     app/test_drum_sampler.cpp  # DR.1: the Drum Sampler through the Engine (pad keys, velocity, chain mixer, voices end, choke groups)
+    app/test_note_keytrack.cpp  # BR.AL: a note's Hz into a knob inside the instrument is per voice (In and note output; pitch-normalised Depth)
     app/test_meta_link.cpp  # TMM.3: meta modules through the link (a nested freq drag compiles nothing; chain instrument)
     app/test_scope_link.cpp  # TX.scope: the Oscilloscope through the link (its tap: beat, note, signal; pass-through)
     app/test_spectrogram_link.cpp  # TX.spectrogram: the Spectrogram through the link (its tap, RtScope, a feed's columns, pass-through)

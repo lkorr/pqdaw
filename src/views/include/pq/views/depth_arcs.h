@@ -238,8 +238,12 @@ void appendDepthItems(std::vector<ui::MenuItem>& items, ViewContext& ctx, doc::W
 // its ring, the Device view's control menu): the ring had no menu of its own. Nothing when no Depth cable drives it.
 void appendControlDepthItems(std::vector<ui::MenuItem>& items, ViewContext& ctx, doc::DeviceId device, std::string_view param);
 // "LFO → Cutoff: depth +25 % bipolar" (the hover help and the status line; MD.5: the control it drives is named, and a
-// depth below 10 % has one decimal — a Shift-fine step shows).
+// depth below 10 % has one decimal — a Shift-fine step shows). BR.AL: then what the cable spans in the control's own
+// units, where the document knows its curve (a meta module's param, a value block): "(120 ms … 2.10 s)" — the value at
+// the source's two ends (a pitch source: "over C−2 … C8", ±5 octaves around middle C).
 std::string depthText(const doc::Project& p, const doc::Wire& w);
+// A value in a curve's units as text ("250 ms", "1.20 kHz", "−6.0 dB", "35 %"; a plain number without a unit).
+std::string formatCurveUnits(const dsp::Curve& c, double v);
 // The name of the control a cable drives: a value block's name, else "<device> <param>".
 std::string depthTargetName(const doc::Project& p, const doc::Wire& w);
 // The name of a cable's source as the arcs' help names it (a block inside a group: the group's name).

@@ -376,9 +376,19 @@ TEST_CASE("MD.5 depth arcs: a colour per source on one control (no two of six al
   // The text names source and control; a small depth has a decimal.
   const doc::Wire* w0 = doc::findWire(*ctx.doc(), wires[0]);
   REQUIRE(w0 != nullptr);
-  CHECK(depthText(*ctx.doc(), *w0) == "LFO → Drive: depth +90 % unipolar");
+  // BR.AL: then the span in the control's units — the Drive at the knob and at knob + depth (clamped to the travel).
+  const doc::Device* dv = doc::findDevice(*ctx.doc(), drive).device;
+  REQUIRE(dv->curve(doc::kValueParam) != nullptr);
+  const dsp::Curve dc = *dv->curve(doc::kValueParam);
+  const double knob = dv->param(doc::kValueParam) != nullptr ? dv->param(doc::kValueParam)->value : dv->defaultPosition.value_or(0.0);
+  auto span = [&](double depth) {
+    return " (" + formatCurveUnits(dc, dsp::evalCurveUnits(dc, knob)) + " … " +
+           formatCurveUnits(dc, dsp::evalCurveUnits(dc, std::min(knob + depth, 1.0))) + ")";
+  };
+  CHECK(depthText(*ctx.doc(), *w0) == "LFO → Drive: depth +90 % unipolar" + span(0.9));
   auto fine = doc::ops::setWireAmount(*ctx.doc(), wires[0], 0.045);
   REQUIRE(fine.ok());
   REQUIRE(st.dispatch(fine->command).ok());
-  CHECK(depthText(*ctx.doc(), *doc::findWire(*ctx.doc(), wires[0])) == "LFO → Drive: depth +4.5 % unipolar");
+  CHECK(depthText(*ctx.doc(), *doc::findWire(*ctx.doc(), wires[0])) == "LFO → Drive: depth +4.5 % unipolar" + span(0.045));
+  MESSAGE(depthText(*ctx.doc(), *doc::findWire(*ctx.doc(), wires[0])));
 }

@@ -1192,7 +1192,7 @@ DevicePtr makeGroup(DeviceId id);              // TX.groups: an empty group devi
 //            wrapped by a wrap curve, mirrored by a signed one):
 //                position = clamp(knob + Σ depth_i · n_i(source_i), 0, 1)
 //            n normalises the source by its DECLARED RANGE (wire_depth.h declaredRange: an envelope 0..1, an LFO ±1,
-//            velocity / gate 0..1, …, ±1 when nothing is declared) and the wire's POLARITY: unipolar (`bipolar` false)
+//            velocity / gate 0..1, a frequency as a pitch, …, ±1 when nothing is declared) and the wire's POLARITY: unipolar (`bipolar` false)
 //            maps the range to 0..1 (the knob is one end of the arc, knob + depth the other), bipolar to −1..1 (±depth
 //            around the knob). `amount` is the depth, in [−1, 1] (negative inverts); a new cable takes 0.5 and its
 //            source's natural polarity (a range below 0: bipolar). Depth and polarity are RUNTIME values (the lowering
@@ -1203,9 +1203,10 @@ DevicePtr makeGroup(DeviceId id);              // TX.groups: an empty group devi
 //            = +Hz exactly; dB into a dB gain), clamped to the curve's range (wrap: not clamped; signed:
 //            ±max(|min|, |max|)); into an input, added to what the input reads (the chain's signal; an unpatched
 //            input's default is what it reads only while no wire reaches it). No depth (`amount` 1), no polarity.
-//            Every cable into a main input, a mixer or an Audio In, and every chain link is Raw (checkWire). A new
-//            cable from a source declared in physical units (a note source's Hz: keytracking) starts Raw;
-//            ops::connectWire / connectNoteWire (the programmatic builders) make Raw cables.
+//            Every cable into a main input, a mixer or an Audio In, and every chain link is Raw (checkWire);
+//            ops::connectWire / connectNoteWire (the programmatic builders) make Raw cables. BR.AL: a FREQUENCY
+//            source (a note source's Hz, an instrument group's In: the note) declares a PITCH range (wire_depth.h), so
+//            a new cable from it into a knob is Depth like any other (keytracking: bipolar, ±depth over ±5 octaves).
 // (TX.patching's Travel and Units laws are gone with MD.1: Depth replaced Travel — a macro mapping is a unipolar Depth
 // cable from the macro's 0..1 value block — and no stock patch needed Units.)
 // TX.groups-fix1: a wire may be a CHAIN LINK (`chain`): a link of a series that Ctrl+G turned into wires (In → first,
@@ -1342,8 +1343,9 @@ struct NoteOutput {
   std::string_view pin;    // drawn next to its pin (short)
   std::string_view atom;   // the voice terminal
   bool boolean = false;
-  // MD.1 (wire_depth.h): its declared range (0 … 1), or `units`: a physical unit (Hz) a cable adds Raw by default.
-  bool units = false;
+  // MD.1 (wire_depth.h): its declared range (0 … 1), or BR.AL `pitch`: a frequency, normalised as a pitch (wire_depth.h
+  // pitchRange: ±kPitchOctaves around middle C, in cents).
+  bool pitch = false;
 };
 inline constexpr NoteOutput kNoteOutputs[] = {
     {"hz", "Hz", "Hz", "voice.hz", false, true},

@@ -8,7 +8,9 @@
 
 #include "pq/document/edit_ops.h"
 #include "pq/document/lower.h"
+#include "pq/document/meta.h"
 #include "pq/document/wire_depth.h"
+#include "pq/meta/registry.h"
 #include "pq/views/meta/meta_face.h"
 #include "pq/views/view_context.h"
 
@@ -526,6 +528,39 @@ std::string depthTargetName(const doc::Project& p, const doc::Wire& w) {
   return w.param.empty() || w.param == doc::kValueParam ? name : name + " " + w.param;
 }
 
+namespace {
+// BR.AL: " (a … b)" — the control's value at the source's two ends (unipolar: knob … knob + depth; bipolar: knob − depth
+// … knob + depth; clamped to the travel), in its units; a pitch source names the ends' notes. "" where the document
+// does not know the control's curve (a patch's or a plugin's param: its library does).
+std::string depthSpanText(const doc::Project& p, const doc::Wire& w) {
+  const doc::Device* d = w.toMixer() ? nullptr : doc::findDevice(p, w.to).device;
+  if (d == nullptr) return {};
+  dsp::Curve curve;
+  double knob = 0.0;
+  if (doc::isValueDevice(*d) && w.param == doc::kValueParam) {
+    const dsp::Curve* c = d->curve(doc::kValueParam);
+    const doc::DeviceValue* v = d->param(doc::kValueParam);
+    if (c == nullptr) return {};
+    curve = *c;
+    knob = v != nullptr ? v->value : d->defaultPosition.value_or(0.0);  // (unset: its default position)
+  } else if (doc::isMetaDevice(*d)) {
+    const meta::Type* t = meta::findType(doc::metaDeviceType(*d));
+    const int32_t i = t != nullptr ? t->paramIndex(w.param) : -1;
+    if (i < 0) return {};
+    curve = doc::metaParamCurve(*d, "", *t, static_cast<size_t>(i));
+    knob = doc::metaParamPosition(*d, "", *t, static_cast<size_t>(i));
+  } else {
+    return {};
+  }
+  const double a = w.bipolar ? knob - w.amount : knob, b = knob + w.amount;
+  const double lo = dsp::evalCurveUnits(curve, std::clamp(a, 0.0, 1.0)), hi = dsp::evalCurveUnits(curve, std::clamp(b, 0.0, 1.0));
+  std::string s = " (" + formatCurveUnits(curve, lo) + " … " + formatCurveUnits(curve, hi);
+  static_assert(doc::kPitchOctaves == 5.0, "the notes named below");
+  if (doc::declaredRange(p, w).pitch) s += " over C−2 … C8";  // middle C (C3 here) ± 5 octaves
+  return s + ")";
+}
+}  // namespace
+
 std::string depthText(const doc::Project& p, const doc::Wire& w) {
   char buf[64];
   if (doc::depthInUnits(p, w)) {  // MX.5: a number curve's depth is in its units (100 % = ±1)
@@ -535,7 +570,29 @@ std::string depthText(const doc::Project& p, const doc::Wire& w) {
   const double pct = w.amount * 100.0;
   // MD.5: one decimal below 10 % (a Shift-fine step is 0.1 %; "+0 %" said nothing).
   std::snprintf(buf, sizeof buf, std::fabs(pct) < 9.95 ? ": depth %+.1f %% %s" : ": depth %+.0f %% %s", pct, w.bipolar ? "bipolar" : "unipolar");
-  return depthSourceName(p, w) + " \u2192 " + depthTargetName(p, w) + buf;
+  return depthSourceName(p, w) + " \u2192 " + depthTargetName(p, w) + buf + depthSpanText(p, w);
+}
+
+std::string formatCurveUnits(const dsp::Curve& c, double v) {
+  char b[64];
+  auto fmt = [&](const char* f, double x) {
+    std::snprintf(b, sizeof b, f, x);
+    return std::string(b);
+  };
+  auto at = [](double x, double t) { return x >= t * (1.0 - 1e-9); };
+  switch (c.unit) {
+    case dsp::CurveUnit::Hz:
+      if (at(v, 10000.0)) return fmt("%.1f kHz", v / 1000.0);
+      if (at(v, 1000.0)) return fmt("%.2f kHz", v / 1000.0);
+      return fmt(at(v, 100.0) ? "%.0f Hz" : "%.1f Hz", v);
+    case dsp::CurveUnit::Db: return fmt("%.1f dB", v);
+    case dsp::CurveUnit::Percent: return fmt("%.0f %%", v * 100.0);
+    case dsp::CurveUnit::Seconds: return at(v, 1.0) ? fmt("%.2f s", v) : fmt("%.0f ms", v * 1000.0);
+    case dsp::CurveUnit::Cents: return fmt("%.0f c", v);
+    case dsp::CurveUnit::None: break;
+  }
+  if (c.step >= 1.0) return fmt("%.0f", v);
+  return fmt(std::fabs(v) >= 10.0 ? "%.1f" : "%.2f", v);
 }
 
 void appendControlDepthItems(std::vector<ui::MenuItem>& items, ViewContext& ctx, doc::DeviceId device, std::string_view param) {

@@ -1132,6 +1132,7 @@ enum Fixed : uint32_t {
   kIn = 8, kOut, kPost, kPre, kDone,
   kInstrument = 16, kVoiceSum,
   kC0 = 20, kC1, kCHalf, kCFloor, kCQuarterPi, kCHalfPi, kCTime,
+  kCPitchCentre,  // BR.AL: a pitch source's cents are from middle C (wire_depth.h kPitchCentreHz)
   kVolLe = 32, kVolDb, kVg, kUnmuted, kGateOut, kGateSends, kGOut, kGPost,
   kPanA = 40, kPanB, kTheta, kPl, kPr,
   kOutL = 48, kOutR, kOutPack, kOutGain, kPostL, kPostR, kPostPack, kPostGain, kPreL, kPreR, kPrePack, kPreGain,
@@ -1910,6 +1911,8 @@ struct LWire {
   // latency-compensated, every channel); into a param it stays modulation (never delayed).
   bool signalIn = false;
   bool phase = false;  // TX.all-free-fix1: a notes cable into a phase input: the note's phase (phasor of its Hz)
+  // BR.AL: a Depth wire from a PITCH source (wire_depth.h: a note's Hz): its term reads the source in cents first.
+  bool pitch = false;
   // IG.1-2: a single-signal term into an instrument group's Out (from a member that runs once, a single-signal cable or
   // from outside): added once after the voices' sum, not per voice.
   bool outGlobal = false;
@@ -2363,6 +2366,16 @@ WirePlan planWires(const Project& p, const Plan& pl, const std::vector<TrackDevs
     LWire lw;
     lw.wire = &w;
     lw.reducer = w.reducer;
+    // BR.AL: wire_depth.h's pitch sources — a note output declared a pitch, an instrument group's In. (By the lowering's
+    // own contexts: `p` may be the plan's copy without its main-path links, where no group is an instrument group.)
+    if (w.depth()) {
+      if (w.fromNoteSource()) {
+        const NoteOutput* o = w.port.empty() ? nullptr : findNoteOutput(w.port);
+        lw.pitch = o != nullptr && o->pitch;
+      } else {
+        lw.pitch = w.port == kGroupInPort && ctxs != nullptr && ctxs->blockOf(w.from) != nullptr;
+      }
+    }
     auto inactive = [&] {
       st.status = WireStatus::Inactive;
       wp.states.push_back(st);
@@ -2628,8 +2641,8 @@ WirePlan planWires(const Project& p, const Plan& pl, const std::vector<TrackDevs
     }
     // TX.groups-fix1: the In terminal of an instrument group (GroupNotes) gives the input it reaches the note's signal of
     // that input's meaning (meta::Reads, as a chain input at the note source reads it): a frequency the note's Hz
-    // (`input`), a phase its phase (`phase`). An input of no such meaning (a signal, a param, a stock effect's input)
-    // gets nothing from the notes: the wire is inactive.
+    // (`input`), a phase its phase (`phase`). An input of no such meaning (a signal, a stock effect's input) gets nothing
+    // from the notes: the wire is inactive. BR.AL: a knob (a real param) gets the note's Hz (keytracking).
     // GU.4: an atom block's input has no meaning of its own: it gets the In terminal's own signal, the note's frequency
     // (`input` = voice.hz), so a Phase Accumulator preset (In → its group → hz + freq → phasor) plays the note as the
     // meta module did. MD.2: a nested group's main input means what its own In reaches inside it (groupReads).
@@ -2639,6 +2652,9 @@ WirePlan planWires(const Project& p, const Plan& pl, const std::vector<TrackDevs
       auto targetReads = [&] {
         meta::Reads reads = meta::Reads::Signal;
         if (!dd.bypass && isAtomDevice(*dd.device) && lw.paramNode == graph::kNone) reads = meta::Reads::Frequency;
+        // BR.AL: a KNOB (a real param) reads the note's Hz: keytracking, per voice (a Depth cable: as a pitch,
+        // wire_depth.h).
+        if (!dd.bypass && !lw.input && lw.paramNode != graph::kNone) reads = meta::Reads::Frequency;
         if (!dd.bypass && isGroupDevice(*dd.device) && lw.paramNode == graph::kNone)
           reads = groupReads(dd.device->id, 0);  // MD.2: what its In reaches inside it means
         if (lw.input && !dd.bypass && isMetaDevice(*dd.device))
@@ -3842,7 +3858,12 @@ void lowerSites(Build& b, uint32_t node, uint32_t track, const WirePlan& wp, std
       const PortRef c = ir.param("wc" + id, 0.0, -kDepthMapLimit, kDepthMapLimit, wid(w, kWDepthOffset));
       const PortRef gain = ir.atom("mul", {amt, k}, wid(w, kWDepthGain));
       const PortRef bias = ir.atom("mul", {amt, c}, wid(w, kWDepthBias));
-      return ir.atom("muladd", {gain, arriving(w), bias}, wid(w, kWTerm));
+      PortRef src = arriving(w);
+      static_assert(kPitchFloorHz == 1.0, "the floor is the constant 1 (c1)");
+      if (w.pitch)  // BR.AL: a pitch source in cents from middle C (wire_depth.h; stateless: pooled ids)
+        src = ir.atom("hz_to_cents", {ir.atom("max", {src, b.c1()}, ir.pooledId()), ir.konst(kPitchCentreHz, kCPitchCentre)},
+                      ir.pooledId());
+      return ir.atom("muladd", {gain, src, bias}, wid(w, kWTerm));
     };
     auto addStage = [&](const std::vector<const LWire*>& list, double lo, double hi, bool clamp, double step,
                         bool tapIt, ModulationTap::Domain domain) {
@@ -4522,7 +4543,7 @@ void addParams(const Project& doc, const Plan& pl, uint32_t index, const Audibil
   for (const uint32_t wi : wp.wiresInto(index))
     if (const LWire& w = wp.wires[wi]; w.wire->depth() && !w.input) {  // a Raw wire has no depth
       const std::string wid = std::to_string(w.wire->id.value);
-      const DepthMap m = depthMap(rangeOf(*w.wire), w.wire->bipolar);
+      const DepthMap m = depthMap(w.pitch ? pitchRange() : rangeOf(*w.wire), w.wire->bipolar);  // (BR.AL: planWires)
       out.push_back(LoweredParam{"wire" + wid + ":amount", index, "w" + wid, static_cast<float>(w.wire->amount),
                                  ParamRef::wireAmount(w.wire->id)});
       out.push_back(LoweredParam{"wire" + wid + ":scale", index, "wk" + wid, static_cast<float>(m.scale), std::nullopt});

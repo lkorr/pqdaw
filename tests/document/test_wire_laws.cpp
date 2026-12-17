@@ -147,7 +147,7 @@ TEST_CASE("wire laws: a Raw wire adds in units and has no depth; a Depth wire ke
   CHECK(findWire(d.doc(), add)->amount == 1.0);
 }
 
-TEST_CASE("wire laws (MD.1): a user's cable into a knob is a Depth cable; into an input, a main port or from Hz, Raw") {
+TEST_CASE("wire laws (MD.1): a user's cable into a knob is a Depth cable (BR.AL: from Hz too, as a pitch); into an input or a main port, Raw") {
   Doc d;
   const DeviceId util = d.engine("wavetable");
   Wire knob;
@@ -170,7 +170,10 @@ TEST_CASE("wire laws (MD.1): a user's cable into a knob is a Depth cable; into a
   hz.to = util;
   hz.param = "fold";
   const WireId h = d.run(ops::connect(d.doc(), d.store.ids(), hz));
-  CHECK(findWire(d.doc(), h)->law == WireLaw::Raw);  // keytracking adds Hz (a physical unit)
+  // BR.AL (was Raw: "Hz is a physical unit"): Hz declares a pitch range now, so keytracking is a Depth cable like any
+  // other — bipolar around middle C (adding raw Hz to a knob that is not in Hz pinned it at the top).
+  CHECK(findWire(d.doc(), h)->law == WireLaw::Depth);
+  CHECK(findWire(d.doc(), h)->bipolar);
   Wire vel = hz;
   vel.port = "velocity";
   vel.param = "warp";
@@ -179,11 +182,29 @@ TEST_CASE("wire laws (MD.1): a user's cable into a knob is a Depth cable; into a
   CHECK_FALSE(findWire(d.doc(), v)->bipolar);
   // A cable into an input cannot become a Depth cable.
   CHECK_FALSE(ops::setWireLaw(d.doc(), i, WireLaw::Depth).ok());
-  // Declared ranges: an envelope 0 … 1, a wave ±1, a gate / velocity 0 … 1, Hz in units.
+  // Declared ranges: an envelope 0 … 1, a wave ±1, a gate / velocity 0 … 1, Hz a pitch (middle C ± 5 octaves).
   CHECK(declaredRange(d.doc(), *findWire(d.doc(), k)) == SourceRange{0.0, 1.0});
   CHECK(declaredRange(d.doc(), *findWire(d.doc(), i)) == SourceRange{-1.0, 1.0});
   CHECK(declaredRange(d.doc(), *findWire(d.doc(), v)) == SourceRange{0.0, 1.0});
-  CHECK(declaredRange(d.doc(), *findWire(d.doc(), h)).units);
+  CHECK(declaredRange(d.doc(), *findWire(d.doc(), h)) == pitchRange());
+  CHECK(pitchRange().pitch);
+  CHECK(pitchRange().lo == doctest::Approx(kPitchCentreHz / 32.0));
+  CHECK(pitchRange().hi == doctest::Approx(kPitchCentreHz * 32.0));
+  // An instrument group's In (the note) is a pitch too; a wave's output is not.
+  {
+    Wire in;
+    in.from = d.inst;
+    in.port = std::string(kGroupInPort);
+    CHECK(declaredRange(d.doc(), in) == pitchRange());
+  }
+  // A pitch's normalisation is in cents from middle C: ±6000 → ±1 (bipolar), → 0 … 1 (unipolar).
+  {
+    const DepthMap pb = depthMap(pitchRange(), true), pu = depthMap(pitchRange(), false);
+    CHECK(pb.scale * 6000.0 == doctest::Approx(1.0));
+    CHECK(pb.offset == 0.0);
+    CHECK(pu.scale * 6000.0 + pu.offset == doctest::Approx(1.0));
+    CHECK(pu.offset == doctest::Approx(0.5));
+  }
   // The normalisation: unipolar maps [lo, hi] to [0, 1], bipolar to [−1, 1].
   const DepthMap u = depthMap(SourceRange{0.0, 1.0}, false), b = depthMap(SourceRange{0.0, 1.0}, true);
   CHECK(u.scale == 1.0);
