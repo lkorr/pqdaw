@@ -3,7 +3,10 @@
 // --parallel), no device. Prints % of one core (wall time of the blocks / their audio time) per phase:
 //   idle          no notes
 //   held N        N keys held (degrees 0, 7, 4, 5, 2, 9, 11, 12, … of equave 0)
-//   release +k s  the seconds after the keys are let go (how long the voices and tails keep running)
+//   release +k s  the seconds after the keys are let go (how long the voices and tails keep running); CP.4: with the
+//                 voices still live, the unit blocks the idle-unit scan skipped and the output's peak in that second
+// CP.4: the images and engine blocks are the app's for a device buffer of --block frames (PX.8: 256-frame images and
+// engine blocks for 512; PQ_ENGINE_BLOCK caps the engine block as in the app).
 // PQ_BENCH_SAMPLE=<file> (CX.1): the held phase also runs a sampling profile of this thread (pq_bench_sampler.h; resolve
 // with build/<preset>/bench/pq_bench_patch_cpu.map: tools/bench/symbolize_samples.py), outside its timing; CP.3: and
 // 2 s of the release tail after the release phases ("release tail").
@@ -27,6 +30,7 @@
 #include <thread>
 #include <vector>
 
+#include "pq/app/audio_output.h"
 #include "pq/app/project_link.h"
 #include "pq/core/denormal_guard.h"
 #include "pq/document/serialize.h"
@@ -65,6 +69,11 @@ int main(int argc, char** argv) {
   c.compileThread = false;
   c.sleepAfterMs = 0.0f;
   c.projectDir = dir;
+  // CP.4: the app's geometry for a device buffer of `block` (PX.8): images of deviceImageBlock's block, the engine called
+  // with deviceEngineBlock's (256 for 512 / 1024; 64 below 256), whole engine blocks per device block. Before CP.4 the
+  // bench ran 64-frame images (LinkConfig's default) whatever the buffer.
+  c.blockFrames = app::deviceImageBlock(block);
+  const uint32_t engineBlock = app::deviceEngineBlock(block);
   if (!parallel) c.parallelMinMicros = 1000000000u;
   c.voiceCones = std::getenv("PQ_BENCH_NO_CONES") == nullptr;  // DQ.1a: A/B of the voice cones
   const auto t0 = std::chrono::steady_clock::now();
@@ -89,14 +98,27 @@ int main(int argc, char** argv) {
   DenormalGuard dg;
   std::vector<float> l(block), r(block);
   int64_t time = 0;
+  // One device block of `block` frames, as the app's adapter runs it: engine blocks of engineBlock frames (a remainder,
+  // when the buffer has no such divisor, as one shorter block: the bench only times it).
+  auto processDevice = [&](float* const* ch) {
+    for (uint32_t f = 0; f < block;) {
+      const uint32_t n = std::min(engineBlock, block - f);
+      float* sub[2] = {ch[0] + f, ch[1] + f};
+      link->engine().process(engine::AudioBlock{nullptr, 0, sub, 2, n, time});
+      time += n;
+      f += n;
+    }
+  };
+  float peak = 0.0f;  // CP.4: the output's peak over the last runFor (what a release tail still plays)
   auto runFor = [&](double seconds) {
+    peak = 0.0f;
     const uint64_t blocks = std::max<uint64_t>(1, static_cast<uint64_t>(seconds * c.sampleRate / block));
     const auto a = std::chrono::steady_clock::now();
     for (uint64_t i = 0; i < blocks; ++i) {
       float* ch[2] = {l.data(), r.data()};
-      link->engine().process(engine::AudioBlock{nullptr, 0, ch, 2, block, time});
-      time += block;
+      processDevice(ch);
       link->collect();
+      for (uint32_t k = 0; k < block; ++k) peak = std::max(peak, std::max(std::fabs(l[k]), std::fabs(r[k])));
     }
     const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - a).count();
     return 100.0 * wall / (static_cast<double>(blocks * block) / c.sampleRate);
@@ -123,13 +145,12 @@ int main(int argc, char** argv) {
           std::this_thread::sleep_until(a + std::chrono::duration_cast<std::chrono::steady_clock::duration>(period * static_cast<double>(i)));
         const Ticks at = link->playhead().tick;
         const auto b0 = std::chrono::steady_clock::now();
-        link->engine().process(engine::AudioBlock{nullptr, 0, ch, 2, block, time});
+        processDevice(ch);
         const double dt = std::chrono::duration<double>(std::chrono::steady_clock::now() - b0).count();
         worst = std::max(worst, dt);
         own += dt;
         costs.emplace_back(dt, at);
         for (uint32_t k = 0; k < block; ++k) energy += static_cast<double>(l[k]) * l[k];
-        time += block;
         link->collect();
       }
       const double wall = paced ? own : std::chrono::duration<double>(std::chrono::steady_clock::now() - a).count();
@@ -180,7 +201,23 @@ int main(int argc, char** argv) {
     sampler.write(out, "held " + std::to_string(std::min(notes, kMaxNotes)));
   }
   for (int i = 0; i < notes && i < kMaxNotes; ++i) link->liveKey(0, kSteps[i], 0.0f, false);
-  for (int k = 0; k < static_cast<int>(releaseS); ++k) std::printf("release +%2d s: %.2f %% of one core\n", k + 1, runFor(1.0));
+  // CP.4: with each release second the live voices (every unit) and the units the idle-unit scan skipped in it (what
+  // still runs: voices that do not end, or a unit whose image never reports itself dormant)
+  engine::ProjectProgram* prog = link->engine().program();
+  auto idleBlocks = [&] {
+    uint64_t n = 0;
+    for (uint32_t u = 0; prog != nullptr && u < prog->numUnits(); ++u) n += prog->unitStats(u).idleBlocks;
+    return n;
+  };
+  for (int k = 0; k < static_cast<int>(releaseS); ++k) {
+    const uint64_t i0 = idleBlocks();
+    const double pct = runFor(1.0);
+    uint32_t live = 0;
+    for (uint32_t u = 0; prog != nullptr && u < prog->numUnits(); ++u)
+      if (engine::VoiceEngine* v = prog->voices(u)) live += v->liveVoices();
+    std::printf("release +%2d s: %.2f %% of one core; %u voices live, %llu unit blocks idle, peak %.1f dBFS\n", k + 1, pct,
+                live, static_cast<unsigned long long>(idleBlocks() - i0), 20.0 * std::log10(std::max(peak, 1e-12f)));
+  }
   if (const char* out = std::getenv("PQ_BENCH_SAMPLE"); out != nullptr && *out != '\0' && releaseS > 0.0) {
     bench::Sampler sampler;  // CP.3: what the release tail runs (after the release phases)
     (void)runFor(2.0);

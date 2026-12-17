@@ -243,3 +243,44 @@ patch Two {
   CHECK(on.stats.wakes == 1);   // the gain's segment only
   CHECK(on.stats.sleeps == 3);  // both after the burst, the gain again after its ramp
 }
+
+TEST_CASE("silence (CP.4): a delay's segment woken while silent sleeps again without waiting out the delay's reach") {
+  // A smoothed gain into a feedback delay of 500 ms reach (≈ 24000 frames): a fresh image's first block (every param
+  // changed) and a later vol move wake the segment while its input and its ring are silent. Before CP.4 an awake block
+  // counted as loud, so the segment then stayed awake for the ring's whole reach (a project's Delay Tap loop: 5 s at
+  // load and after each param move); now what the block wrote is scanned: zeros, asleep again after the ramp.
+  const interp_test::Compiled c = interp_test::compileText(R"(
+patch Echo {
+  in    x : audio
+  param vol = 0.5 [0..1]
+  out   y : audio
+  d = delay(gain(x, vol, 2ms) + d * 0.5, 100ms, 500ms)
+  y = d
+}
+)");
+  REQUIRE(c.sched.sleep.segments.size() == 1);
+  const Input silent = [](const eng::IoSlot&, bool, bool, uint64_t) { return 0.0f; };
+  constexpr uint64_t kMove = 30000;
+  auto params = [](uint64_t t, std::vector<float>& p) { p[0] = t < kMove ? 0.5f : 0.9f; };
+  const std::vector<uint32_t> blocks{64};
+  const Run on = run(c, eng::SleepMode::On, silent, 60000, blocks, interp_test::rigImageBuilder(), params);
+  REQUIRE(on.error.empty());
+  CHECK(firstSleepFrame(on) <= 2048);  // at load, once the params' ramps (kParamRampSeconds) end: not after the reach
+  uint64_t back = ~uint64_t{0};          // woken by the move, asleep again once its ramp ends
+  for (size_t b = 0; b < on.tailsDone.size(); ++b)
+    if (on.blockStart[b] > kMove && on.tailsDone[b]) {
+      back = on.blockStart[b];
+      break;
+    }
+  CHECK(on.stats.wakes == 1);
+  CHECK(back <= kMove + 2048);
+  // With sound: a burst still rings out (what an awake block writes loud, the scan finds), and sleeping equals the
+  // Shadow run.
+  const Run loudOn = run(c, eng::SleepMode::On, burst(), 130000, blocks, interp_test::rigImageBuilder(), params);
+  const Run loudShadow = run(c, eng::SleepMode::Shadow, burst(), 130000, blocks, interp_test::rigImageBuilder(), params);
+  REQUIRE(loudOn.error.empty());
+  CHECK(loudShadow.stats.violations == 0);
+  std::string where;
+  CHECK_MESSAGE(sameValues(loudOn, loudShadow, where), where);
+  CHECK(firstSleepFrame(loudOn) > 4800 + 24000);  // the echo decays below ε, then the reach passes
+}
