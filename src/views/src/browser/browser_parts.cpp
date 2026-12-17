@@ -798,7 +798,7 @@ void List::onTimer(uint32_t id) {
 
 // --- Waveform + PreviewStrip -------------------------------------------------------------------------------------------
 
-Waveform::Waveform(BrowserPanel& panel) : Control("waveform"), panel_(panel) {
+Waveform::Waveform(PreviewSource& source) : Control("waveform"), panel_(source) {
   setInfo("Preview", "The selected sample. Click to play it from there (scrub); the line follows the preview.");
   setCursor(Cursor::Pointer);
 }
@@ -824,7 +824,7 @@ void Waveform::paint(PaintContext& ctx) {
     (void)drawWaveform(ctx.dl, data, d);
     ctx.dl.popClip();
   } else if (const ThemeFonts* f = ctx.res.uiFonts) {
-    paint::text(ctx, f->small, r, panel_.selected() >= 0 ? "" : "Select a sample to preview it", th->text.disabled,
+    paint::text(ctx, f->small, r, panel_.hasPreviewItem() ? std::string_view() : panel_.previewHint(), th->text.disabled,
                 TextAlign::Center, 4, 4);
   }
   const double len = panel_.previewLength();
@@ -846,7 +846,7 @@ bool Waveform::onPointer(const PointerEvent& e) {
   return true;
 }
 
-PreviewStrip::PreviewStrip(BrowserPanel& panel) : Widget("preview"), panel_(panel) {
+PreviewStrip::PreviewStrip(PreviewSource& source) : Widget("preview"), panel_(source) {
   setLayout(LayoutKind::Row);
   setPadding({6, 4, 6, 6});
   setGap(4);
@@ -880,10 +880,10 @@ PreviewStrip::PreviewStrip(BrowserPanel& panel) : Widget("preview"), panel_(pane
   volume_ = &add<DragBox>("volume", vs);
   volume_->setWidth(Length::fixed(56));
   volume_->setHeight(Length::fixed(18));
-  volume_->setValue(static_cast<double>(panel_.context().library().previewSettings().volumeDb));
+  volume_->setValue(static_cast<double>(panel_.previewContext().library().previewSettings().volumeDb));
   volume_->setInfo("Preview Volume", "The level of the browser's preview (drag; Ctrl+click to type; double-click: the default).");
   volume_->onChange = [this](double db) {
-    panel_.context().library().setPreviewVolumeDb(static_cast<float>(db));  // SP.1: kept (each new preview reset it to −6 dB)
+    panel_.previewContext().library().setPreviewVolumeDb(static_cast<float>(db));  // SP.1: kept (each new preview reset it to −6 dB)
   };
 }
 

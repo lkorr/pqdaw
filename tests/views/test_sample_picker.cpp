@@ -289,7 +289,8 @@ TEST_CASE("sample picker: Tab over a lane, type, arrow (audition), Enter — the
   CHECK(f.ctx.library().usage().countOf(*f.index, f.entry("Kick Tight.wav")) == 1);
 }
 
-TEST_CASE("sample picker: a click on a row places it; Esc closes without an edit and stops the audition; hovering only highlights") {
+TEST_CASE("sample picker: a double-click on a row places it (SP.2: a click auditions); Esc closes without an edit and stops "
+          "the audition; hovering only highlights") {
   Fixture f("click");
   f.focusArrangement(f.other, 0);
   SamplePicker* m = f.openAndType(f.at(f.other, 3 * kBar), "snare");
@@ -330,10 +331,10 @@ TEST_CASE("sample picker: a click on a row places it; Esc closes without an edit
   CHECK(f.preview.played.size() == played);
   CHECK(f.preview.selected.size() == selected + 1);
   f.ctx.library().setPreviewOn(true);
-  // A click on a row: placed on the lane the picker was opened over, at that time.
+  // SP.2: a double-click on a row: placed on the lane the picker was opened over, at that time.
   f.d.tree().layoutNow();
   const IRect r0 = m->rowRect(0);
-  f.d.click({static_cast<float>(r0.x + r0.w / 3), static_cast<float>(r0.y + r0.h / 2)});
+  f.d.doubleClick({static_cast<float>(r0.x + r0.w / 3), static_cast<float>(r0.y + r0.h / 2)});
   f.d.step();
   f.d.step();  // (the closed picker is destroyed here: nothing of it is used again)
   CHECK(f.picker() == nullptr);
@@ -658,4 +659,124 @@ TEST_CASE("BR.X sample picker: Tab with the pointer outside the arrangement plac
   const doc::Track& t = f.track(f.other);
   REQUIRE(t.clips.size() == 1);
   CHECK(t.clips[0].audio->start == 6 * kBar);
+}
+
+// ---- SP.2: a sidebar on Tab -------------------------------------------------------------------------------------------
+
+TEST_CASE("sample picker (SP.2, real dispatch): a click plays a row whatever the preview switch, again stops it; the "
+          "strip shows its waveform and scrubs; nothing is placed") {
+  Fixture f("audition");
+  f.focusArrangement(f.other, 0);
+  SamplePicker* m = f.openAndType(f.at(f.other, 3 * kBar), "");
+  REQUIRE(m->rows().size() == 4);
+  f.ctx.library().setPreviewOn(false);  // the switch off: the keys only load, a click still plays
+  const size_t h0 = f.history(), played0 = f.preview.played.size();
+  f.d.tree().layoutNow();
+  const IRect r1 = m->rowRect(1);
+  const Vec2 p1{static_cast<float>(r1.x + r1.w / 3), static_cast<float>(r1.y + r1.h / 2)};
+  f.d.click(p1);
+  f.d.step();
+  REQUIRE(f.picker() == m);  // still open
+  CHECK(f.history() == h0);   // nothing placed
+  REQUIRE(f.preview.played.size() == played0 + 1);
+  CHECK(f.preview.played.back().path == f.index->path(m->rows()[1].entry));
+  CHECK(f.preview.isPlaying);
+  CHECK(m->highlighted() == 1);
+  CHECK(m->auditioned() == 1);
+  // The strip: the waveform of that sample arrives (its loader posts through the UI poster).
+  REQUIRE(f.pumpUntil([&] { return m->previewOverview() != nullptr; }));
+  CHECK(m->previewLength() > 0.0);
+  const IRect wave = m->strip().find("waveform")->rect();
+  REQUIRE_FALSE(wave.empty());
+  CHECK(wave.y >= m->listRectForTests().bottom());  // below the list
+  f.d.click({static_cast<float>(wave.x + wave.w / 2), static_cast<float>(wave.y + wave.h / 2)});
+  REQUIRE_FALSE(f.preview.scrubs.empty());
+  CHECK(f.preview.scrubs.back() == doctest::Approx(m->previewLength() * 0.5).epsilon(0.05));
+  // The playing row again: stops.
+  const int stops0 = f.preview.stops;
+  f.d.click(p1);
+  f.d.step();
+  CHECK(f.preview.stops == stops0 + 1);
+  CHECK_FALSE(f.preview.isPlaying);
+  // Another row: plays that one.
+  const IRect r2 = m->rowRect(2);
+  f.d.click({static_cast<float>(r2.x + r2.w / 3), static_cast<float>(r2.y + r2.h / 2)});
+  CHECK(f.preview.played.back().path == f.index->path(m->rows()[2].entry));
+  CHECK(f.history() == h0);
+  f.ctx.library().setPreviewOn(true);
+  CHECK(f.d.press("Escape") == KeyResult::Widget);
+  f.d.step();
+  CHECK_FALSE(f.preview.isPlaying);
+}
+
+TEST_CASE("sample picker (SP.2, real dispatch): the right / bottom edges resize it (remembered); a long name is shortened in "
+          "the middle and whole in the tooltip; a row dragged onto a lane places it") {
+  Fixture f("resize");
+  makeWav(f.dir / "lib" / "Loops" / "An Extremely Long Sample Name For A Field Recording Of Heavy Rain On A Corrugated Tin Roof In The Middle Of A Stormy Night Take 7.wav", 0.2);
+  {
+    library::ScanRequest req;
+    req.places = {{u8(f.dir / "lib"), library::PlaceKind::Folder, "Lib"}};
+    library::DiskSource disk;
+    f.index = library::rebuild(nullptr, req, disk, {}).index;
+    f.ctx.library().setIndex(f.index);
+  }
+  f.focusArrangement(f.other, 0);
+  SamplePicker* m = f.openAndType(f.at(f.other, 3 * kBar), "rain");
+  REQUIRE(m->rows().size() == 1);
+  f.d.step();
+  f.d.tree().layoutNow();
+  (void)f.d.render();  // a paint: the name is measured against its row
+  CHECK(m->nameCut(0));
+  // The tooltip: the whole name, when the pointer is on the row.
+  const IRect r0 = m->rowRect(0);
+  f.d.move({static_cast<float>(r0.x + r0.w / 2), static_cast<float>(r0.y + r0.h / 2)});
+  CHECK(std::string(m->tooltip()).find("Stormy Night Take 7") != std::string::npos);
+  // The right edge dragged 400 px wider: the whole name fits; the width remembered.
+  const IRect r = m->rect();
+  const float w0 = m->logicalWidth();
+  f.d.drag({static_cast<float>(r.right() - 2), static_cast<float>(r.y + r.h / 2)}, {static_cast<float>(r.right() + 398), static_cast<float>(r.y + r.h / 2)}, 6);
+  f.d.step();
+  f.d.tree().layoutNow();
+  CHECK(m->logicalWidth() == doctest::Approx(w0 + 400.0f).epsilon(0.01));
+  CHECK(m->rect().w > r.w + 300);
+  CHECK(f.ctx.viewPrefs().samplePickerWidth == doctest::Approx(m->logicalWidth()));
+  (void)f.d.render();
+  CHECK_FALSE(m->nameCut(0));
+  // The bottom edge: taller.
+  const IRect rb = m->rect();
+  f.d.drag({static_cast<float>(rb.x + rb.w / 3), static_cast<float>(rb.bottom() - 2)}, {static_cast<float>(rb.x + rb.w / 3), static_cast<float>(rb.bottom() + 60)}, 6);
+  f.d.tree().layoutNow();
+  CHECK(m->rect().h > rb.h);
+  CHECK(f.ctx.viewPrefs().samplePickerHeight == doctest::Approx(m->logicalHeight()));
+  // A new picker opens at the remembered size.
+  CHECK(f.d.press("Escape") == KeyResult::Widget);
+  f.d.step();
+  SamplePicker* m2 = f.openAndType(f.at(f.other, 3 * kBar), "rain");
+  CHECK(m2->logicalWidth() == doctest::Approx(w0 + 400.0f).epsilon(0.01));
+  // Drag the row out onto the Drums lane, where the picker does not cover it: placed there (the browser's drop through
+  // the overlay layer), one undo step.
+  f.d.tree().layoutNow();
+  const IRect row = m2->rowRect(0);
+  const size_t h0 = f.history();
+  Vec2 to{-1.0f, -1.0f};
+  for (Ticks t = 0; t < 6 * kBar && to.x < 0.0f; t += kBar / 2)
+    if (const Vec2 p = f.at(f.drums, t); !m2->rect().contains(p)) to = p;
+  REQUIRE(to.x >= 0.0f);
+  f.d.move({static_cast<float>(row.x + 40), static_cast<float>(row.y + row.h / 2)});
+  f.d.down({static_cast<float>(row.x + 40), static_cast<float>(row.y + row.h / 2)});
+  f.d.move({static_cast<float>(row.x + 80), static_cast<float>(row.y + row.h / 2)});  // past the slop: the drag starts
+  CHECK(f.d.tree().dragging());
+  // Over the lane (each move lets the lane probe the file, its answer through the UI poster), then the release.
+  for (int k = 1; k <= 10; ++k) {
+    const float u = static_cast<float>(k) / 10.0f;
+    f.d.move({static_cast<float>(row.x + 80) + (to.x - static_cast<float>(row.x + 80)) * u,
+              static_cast<float>(row.y + row.h / 2) + (to.y - static_cast<float>(row.y + row.h / 2)) * u});
+    f.qp.pump();
+  }
+  REQUIRE(f.pumpUntil([&] { f.d.move(to); return f.d.tree().dropTarget() != nullptr; }));
+  f.d.up(to);
+  REQUIRE(f.pumpUntil([&] { return f.history() == h0 + 1; }));
+  CHECK(f.history() == h0 + 1);
+  REQUIRE(f.track(f.drums).clips.size() == 1);
+  CHECK(f.track(f.drums).clips[0].audio != nullptr);
 }

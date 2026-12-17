@@ -196,19 +196,20 @@ private:
 };
 
 // The selected sample's waveform: click = scrub (or start the preview there), the playhead while it plays.
+// SP.2: over a PreviewSource (the browser panel, the Tab sample picker).
 class Waveform : public ui::Control {
 public:
-  explicit Waveform(BrowserPanel& panel);
+  explicit Waveform(PreviewSource& source);
   void paint(ui::PaintContext& ctx) override;
   bool onPointer(const ui::PointerEvent& e) override;
 
 private:
-  BrowserPanel& panel_;
+  PreviewSource& panel_;
 };
 
 class PreviewStrip : public ui::Widget {
 public:
-  explicit PreviewStrip(BrowserPanel& panel);
+  explicit PreviewStrip(PreviewSource& source);
   void paint(ui::PaintContext& ctx) override;
   void sync();  // toggles / volume from the panel's state
   ui::Toggle& previewToggle() const noexcept { return *preview_; }
@@ -217,7 +218,7 @@ public:
   Waveform& waveform() const noexcept { return *wave_; }
 
 private:
-  BrowserPanel& panel_;
+  PreviewSource& panel_;
   ui::Toggle* preview_ = nullptr;
   ui::Toggle* sync_ = nullptr;
   ui::DragBox* volume_ = nullptr;

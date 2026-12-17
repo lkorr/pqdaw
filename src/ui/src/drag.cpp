@@ -5,6 +5,7 @@
 
 #include "controls_paint.h"
 #include "drag_state.h"
+#include "pq/ui/overlay.h"
 #include "pq/ui/text.h"
 #include "pq/ui/theme.h"
 
@@ -69,7 +70,11 @@ void UiTree::updateDrag(Vec2 pos, Mods mods) {
   d.mods = mods;
   Widget* target = nullptr;
   DropFeedback fb;
-  for (Widget* w = hitTest(pos); w; w = w->parent_) {
+  Widget* hit = hitTest(pos);
+  // SP.2: outside every popup the overlay layer (it covers the window while a popup is open, for its outside-click
+  // dismiss) is no drop target: what lies under it is (a row dragged out of the Tab sample picker onto a lane).
+  if (hit != nullptr && dynamic_cast<OverlayLayer*>(hit) != nullptr && root_) hit = hitRec(*root_, pos, hit);
+  for (Widget* w = hit; w; w = w->parent_) {
     if (!w->enabled()) continue;
     const DropFeedback f = w->dragOver(d.payload, pos, mods);
     if (f.effect != DropEffect::None) {

@@ -49,6 +49,7 @@
 #include "pq/ui/controls.h"
 #include "pq/ui/widget.h"
 #include "pq/views/browser/library.h"
+#include "pq/views/browser/preview_source.h"
 #include "pq/views/prefs/plugin_prefs.h"
 #include "pq/views/view_context.h"
 
@@ -130,7 +131,7 @@ class HotSwapBar;
 class IndexStatus;
 }  // namespace browser
 
-class BrowserPanel : public ui::Widget {
+class BrowserPanel : public ui::Widget, public PreviewSource {  // SP.2: its preview strip reads it as a PreviewSource
 public:
   explicit BrowserPanel(Shell& shell);
   ~BrowserPanel() override;
@@ -192,10 +193,10 @@ public:
   // Waits until the search in flight (if any) has delivered (tests).
   void waitForSearch();
   // Preview settings.
-  bool previewOn() const noexcept { return lib_.previewSettings().on; }  // SP.1: the Library's (the sample picker's too)
-  void setPreviewOn(bool on);
-  bool sync() const noexcept { return lib_.previewSettings().sync; }
-  void setSync(bool on);
+  bool previewOn() const noexcept override { return lib_.previewSettings().on; }  // SP.1: the Library's (the sample picker's too)
+  void setPreviewOn(bool on) override;
+  bool sync() const noexcept override { return lib_.previewSettings().sync; }
+  void setSync(bool on) override;
   void focusSearch();
   // The ghost of a drag of the selection (tests).
   ui::DragPayload selectionPayload() const;
@@ -244,14 +245,16 @@ public:
   // The text of a column for a row ("" when it has none).
   std::string cellText(const BrowserRow& r, BrowserColumn c) const;
   void openContextMenu(int32_t row, ui::Vec2 at);
-  const media::WaveformOverview* previewOverview() const noexcept { return overview_.get(); }
+  const media::WaveformOverview* previewOverview() const noexcept override { return overviews_.overview(); }
   // WF.1: the selected sample's frames when it is short (≤ kPreviewSampleFrames: its strip is below the overview's
   // resolution, so the waveform is drawn from the samples, never the overview stretched); null: long, or not read yet.
-  const media::SampleWindow* previewSamples() const noexcept { return samples_.get(); }
-  inline static constexpr uint64_t kPreviewSampleFrames = uint64_t{1} << 19;
-  double previewLength() const noexcept;      // seconds of the selected sample (0: none)
-  double previewPosition();                  // seconds (< 0: not playing)
-  void scrubTo(double seconds);              // click in the preview waveform
+  const media::SampleWindow* previewSamples() const noexcept override { return overviews_.samples(); }
+  inline static constexpr uint64_t kPreviewSampleFrames = OverviewLoader::kPreviewSampleFrames;
+  double previewLength() const noexcept override;  // seconds of the selected sample (0: none)
+  double previewPosition() override;               // seconds (< 0: not playing)
+  void scrubTo(double seconds) override;           // click in the preview waveform
+  ViewContext& previewContext() const override { return ctx_; }
+  bool hasPreviewItem() const noexcept override { return selected_ >= 0; }
   void startPreview(double fromSeconds = 0);
   void stopPreview();
   bool previewPlaying();
@@ -324,14 +327,8 @@ private:
   std::unique_ptr<library::Searcher> searcher_;
   uint64_t ticket_ = 0;
 
-  media::OverviewPtr overview_;
-  media::SampleWindowPtr samples_;  // WF.1 (previewSamples)
-  std::string overviewFor_;
-  uint64_t overviewGen_ = 0;
-  // M5 review H6: one worker builds the preview overviews; a newer selection cancels the running
-  // build and makes queued ones return at once (their flags), and the destructor joins it.
-  std::shared_ptr<std::atomic<bool>> overviewCancel_;  // the newest job's flag
-  std::unique_ptr<media::AnalysisWorker> overviewWorker_;
+  // SP.2: the selected sample's overview (and WF.1 frames): one worker, the newest selection wins (M5 review H6).
+  OverviewLoader overviews_;
   uint32_t pollTimer_ = 0;
   std::shared_ptr<char> life_ = std::make_shared<char>();
   Stats stats_;

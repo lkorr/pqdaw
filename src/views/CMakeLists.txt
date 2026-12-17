@@ -47,6 +47,7 @@ set(PQ_VIEWS_SOURCES
   src/note_preview.cpp  # AP.7: the roll preview's worker
   src/sample_drop.cpp
   src/browser/sample_picker.cpp  # SP.1: Tab in the arrangement
+  src/browser/preview_source.cpp  # SP.2: the overview loader the browser and the picker share
   src/midi_import.cpp  # MF.2: MIDI files into the project (drops, the browser)
   src/midi_export.cpp  # MF.3: note clips → .mid files (the clip menu's Export MIDI, the app's drag-out)
   src/shell/shell.cpp
