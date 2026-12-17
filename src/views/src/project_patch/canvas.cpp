@@ -1735,6 +1735,19 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
     return true;
   }
   if (!overFace && lanePointer(e)) return true;  // TX.lane-edit: a lane is the arrangement's editing surface
+  // MM.1: in MIDI Map mode a press on a control (a face's or panel's knob, a value block) picks it for the next
+  // controller (ViewContext::setMidiMapTarget) instead of moving it; a press elsewhere clears the pick.
+  if (v.context().midiMapMode() && drag_ == Drag::None && e.type == ui::PointerType::Down &&
+      e.button == ui::PointerButton::Left && !v.embedded()) {
+    const doc::Binding ctl = v.controlAt(e.pos);
+    if (ctl.kind == doc::BindingKind::Control && ctl.meta.empty() && ctl.device.valid()) {
+      v.context().setMidiMapTarget(ViewContext::MidiMapTarget::device(ctl.device, ctl.name));
+      if (tree()) tree()->setFocus(this);
+      swallowUp_ = true;
+      markDirty();
+      return true;
+    }
+  }
   // GU.5: a left press selects the control under it (a face's or panel's, a param pin, a value block): what P sends.
   // MD.3: not a press on a control's modulation range (its ring / band: the cable's depth, not the control).
   if (drag_ == Drag::None && e.type == ui::PointerType::Down && e.button == ui::PointerButton::Left && !(e.mods & ui::mod::kAlt) &&

@@ -48,6 +48,7 @@ void installDefaultContent(Shell& shell) {
   installWiring(shell);               // the cables between its jacks and knobs
   installProjectPatch(shell);         // after the mixer: each one's toggle hides the other
   installBrowser(shell);
+  installMidiMapList(shell);  // MM.1
 }
 
 }  // namespace pq::views

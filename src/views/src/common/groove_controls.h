@@ -44,6 +44,7 @@
 #include "pq/document/groove.h"
 #include "pq/document/model.h"
 #include "pq/ui/controls.h"
+#include "pq/ui/overlay.h"
 #include "pq/ui/widget.h"
 
 namespace pq::views::groove {
@@ -69,6 +70,8 @@ public:
   // under the host's track, as any knob's (ViewContext::showAutomation). False: this host offers none.
   virtual bool grooveCanAutomate() const { return false; }
   virtual void grooveShowAutomation(doc::ParamKind /*k*/) {}
+  // MM.1: the param's MIDI Learn items (pq/views/devices/knob_curve_menu.h appendMidiLearnItems).
+  virtual void grooveMidiItems(doc::ParamKind /*k*/, std::vector<ui::MenuItem>& /*items*/) {}
 };
 
 inline constexpr float kHardnessSnapPx = 4.0f;  // logical px (less on a narrow slider: HardnessSlider::pick)

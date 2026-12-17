@@ -181,6 +181,10 @@
 #include "pq/views/project_patch/project_patch.h"
 #include "pq/views/view_context.h"
 
+namespace pq::ui {
+class FacePainter;
+}
+
 namespace pq::views {
 
 class Shell;
@@ -1331,6 +1335,7 @@ public:
   // (one undo step). False: nothing changed.
   bool bypassPress(uint32_t node);
   void paintPanelLinks(ui::PaintContext& ctx);  // (the canvas's overlay)
+  void paintMidiMap(ui::PaintContext& ctx, ui::FacePainter& p);  // MM.1 (within paintPanelLinks)
   void paintAutomationWire(ui::PaintContext& ctx);  // TL.3 (the canvas's overlay)
   void paintLaneDrop(ui::PaintContext& ctx);        // TX.lane-drop: a drop's ghost clips over the lanes (the overlay)
   void paintSampleDrop(ui::PaintContext& ctx);      // SM.8: where a dragged sample's sampler goes (the overlay)

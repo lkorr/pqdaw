@@ -68,6 +68,7 @@
 #include "pq/tuning/mos_regions.h"
 #include "pq/ui/overlay.h"
 #include "pq/views/arrangement/automation.h"
+#include "pq/views/devices/knob_curve_menu.h"
 #include "pq/views/mos_wheel/mos_wheel.h"
 
 namespace pq::views::project_patch {
@@ -327,6 +328,7 @@ private:
     const doc::ParamRef ref = *r;
     std::vector<ui::MenuItem> items;
     items.push_back(ui::MenuItem::item("Show Automation", [ctx, track, ref] { ctx->showAutomation(track, ref); }));
+    appendMidiLearnItems(items, ctx_, ref);  // MM.1: the hardness slider maps (as the generator)
     (void)ui::openContextMenu(*circle_, pos, std::move(items));
     return true;
   }

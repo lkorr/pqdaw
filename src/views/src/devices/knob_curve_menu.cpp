@@ -15,6 +15,20 @@
 
 namespace pq::views {
 
+void appendMidiLearnItems(std::vector<ui::MenuItem>& items, ViewContext& ctx, const doc::ParamRef& ref, const std::string& param) {
+  const doc::Snapshot& d = ctx.doc();
+  if (!d || !doc::paramTargetExists(*d, ref)) return;
+  if (ref.kind == doc::ParamKind::DeviceParam && (param.empty() || ref != doc::ParamRef::device(doc::DeviceId{ref.owner}, param)))
+    return;
+  ViewContext* c = &ctx;
+  const std::string name = ref.kind == doc::ParamKind::DeviceParam ? param : std::string();
+  items.push_back(ui::MenuItem::item("MIDI Learn", [c, ref, name] { c->learnOnce(ViewContext::MidiMapTarget{ref, name}); }));
+  if (const doc::ControlMapping* m = doc::findControlMapping(*d, ref))
+    items.push_back(ui::MenuItem::item("Remove MIDI Mapping (" + doc::controlSourceLabel(*m) + ")", [c, ref] {
+      if (doc::findControlMapping(*c->doc(), ref) != nullptr) (void)c->store().dispatch(doc::RemoveControlMapping{ref});
+    }));
+}
+
 std::optional<ui::MenuItem> knobCurveMenu(ViewContext& ctx, doc::DeviceId device, const std::string& param) {
   const doc::DeviceLoc loc = doc::findDevice(*ctx.doc(), device);
   const doc::DeviceLibrary* lib = ctx.deviceLibrary();

@@ -82,6 +82,11 @@ private:
   std::vector<MixerStrip*> strips_;
   std::vector<doc::TrackId> ids_;          // poll scratch
   std::vector<ui::MeterLevels> levels_;    // poll scratch
+  // MM.1: MIDI Map mode on / off, a pick, a learn: the strips repaint their tints and labels.
+  ViewContext::Subscription mapSub_ = ctx.observe([this](uint32_t bits) {
+    if (bits & view_change::kMidiMap)
+      for (MixerStrip* s : strips_) s->markDirty();
+  });
 };
 
 namespace mixer {

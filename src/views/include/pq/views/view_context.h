@@ -835,7 +835,7 @@ public:
   const std::optional<MidiMapTarget>& midiMapTarget() const noexcept { return midiMapTarget_; }
   void setMidiMapTarget(std::optional<MidiMapTarget> t);
   // MM.1: "MIDI Learn" from any control's menu without entering the mode: the next controller message maps `t` (one
-  // undo step), then learning ends; Esc / another learn / entering the mode cancels it. learningOnce: one is waiting.
+  // undo step), then learning ends; another learn or entering the mode cancels it. learningOnce: one is waiting.
   void learnOnce(MidiMapTarget t);
   bool learningOnce() const noexcept { return learnOnce_; }
   void cancelLearnOnce();

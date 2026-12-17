@@ -1183,7 +1183,7 @@ void ViewContext::learnOnce(MidiMapTarget t) {  // MM.1
   learnValues_.clear();
   transport_.setMidiLearn(true);
   const std::string name = doc() ? paramName(*doc(), midiMapTarget_->ref, deviceLibrary()) : midiMapTarget_->param;
-  setStatus("MIDI Learn: move a controller to map " + name + " (Esc cancels)");
+  setStatus("MIDI Learn: move a controller to map " + name + " (Ctrl+M twice cancels)");
   notify(view_change::kMidiMap);
 }
 

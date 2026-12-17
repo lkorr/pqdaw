@@ -4182,3 +4182,17 @@ Per display (how it was drawn → what was wrong → what changed):
 - Judge: the readout under the knobs near the panel's bottom edge (6 units); Sustain reads as the param's own value
   (0.60), not dB or %; at small zooms the knobs scale with the panel like the other modules' knobs. Envelopes saved in
   older projects keep their old panel (no migration); a new Envelope has the knobs.
+
+## MM.1 · MIDI Map (ticket 2026-12-16_17-10-24)
+- What: any automatable param maps to a controller — device knobs, track volume / pan / activator / sends, cable
+  depths, tuning params (the Tuning block's hardness slider = its generator), groove hardness / swing / mode. Ctrl+M
+  (MIDI Map mode) opens a mapping list at the top right (source, target, Min / Max, Takeover, encoding, ✕). In the
+  mode the circuit canvas tints every mappable knob (mapped ones show "CC 21"); a click picks one; outside the mode a
+  mapped knob has a small accent dot. Right-click → "MIDI Learn" on device knobs (Device view and circuit), mixer
+  volume / pan / activator / sends, the Tuning slider, tunings-panel rows, groove controls: the next controller maps
+  it without entering the mode. Endless encoders are detected (repeated 1 / 127 or 63 / 65 steps).
+- Try: Ctrl+M, click a knob on the canvas, turn a controller knob; edit Min / Max in the list. Right-click a mixer
+  fader → MIDI Learn → move a fader. Map the same CC onto two knobs: both move.
+- Judge: tint strength and the label pills on the canvas; the list's place (it floats over the top right).
+- Not done: the control bar's MIDI switch (its layout shift moves every shell golden: left for a pass that re-records
+  them), Esc to cancel a one-shot learn, map-mode tints on the Tuning / groove controls (right-click works there).
