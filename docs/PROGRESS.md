@@ -2837,3 +2837,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: new tests/app/test_note_keytrack.cpp (A1+A5 chord == sum of solo renders; JIT == interp); test_wire_laws / test_depth_arcs updated for the new default; -Affected -Slow 100/100.
 - Perf / CPU-efficiency check: only Depth cables from Hz pay one max + Hz→cents per sample per voice; depth drags recompile nothing.
 - Notes/blockers: nested group In passing Hz still ±1 for Depth; Q?-BR.AL-a; not checked live.
+
+## 2026-12-16 · BR.AM · task/BR.AM-wavetable-display
+- Did: ghost (modulated) and solid passes shared one wt::Heard and flipped value sets every paint pass (~10/frame), re-reading thumbnails each time. Ghost gets its own Heard; controls-only changes map taps once per update (dsp::readFrameTableReferenceMany), float value stage, PFFFT float smoothing, gain over ≤ 64 frames. Dev aid PQ_FRAME_STATS=1.
+- Verified: pq_tests_views + pq_tests_dsp default tiers pass; new tests (live controls vs reference ≤ 1e-6, float vs double smoothing ≤ 2e-5, perf-tier controls step 2.8 ms < 3 ms).
+- Perf / CPU-efficiency check: release, own instance, 1 key held: frame build 72–88 → 1.3–1.8 ms, tree update 3.5–4.4 → 0.2 ms; even redraw on the 30 Hz readout grid.
+- Notes/blockers: Heard::gain on > 64-frame tables samples frames; not checked by eye.
