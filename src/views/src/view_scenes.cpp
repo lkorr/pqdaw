@@ -2157,7 +2157,7 @@ Status setupMidiMap(Shell& shell) {
       doc::controlMappingFor(synth, doc::pluginParamName(1), "Controller", 0, doc::ControlSourceKind::Cc, 21);
   if (!ctx.store().dispatch(doc::SetControlMapping{m}).ok()) return Error{ErrorCode::Unknown, "midi-map: mapping failed", {}};
   ctx.setMidiMapMode(true);
-  ctx.setMidiMapTarget(ViewContext::MidiMapTarget{fx, doc::pluginParamName(1)});
+  ctx.setMidiMapTarget(ViewContext::MidiMapTarget::device(fx, doc::pluginParamName(1)));
   shell.tree().layoutNow();
   return Ok{};
 }

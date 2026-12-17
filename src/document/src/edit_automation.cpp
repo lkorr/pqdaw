@@ -7,6 +7,7 @@
 
 #include "edit_common.h"
 #include "pq/core/automation_curve.h"
+#include "pq/document/groove.h"
 
 namespace pq::doc::ops {
 
@@ -319,6 +320,38 @@ std::vector<Breakpoint> fitAutomation(std::span<const Breakpoint> samples, doubl
   }
   out.push_back(samples[n - 1]);
   return out;
+}
+
+std::optional<Command> paramValueCommand(const Project& p, const ParamRef& r, std::string_view param, double value) {  // MM.1
+  if (!paramTargetExists(p, r) || !std::isfinite(value)) return std::nullopt;
+  const auto f = static_cast<float>(value);
+  switch (r.kind) {
+    case ParamKind::DeviceParam: return SetDeviceParam{DeviceId{r.owner}, std::string(param), value};
+    case ParamKind::WireAmount: return SetWireAmount{WireId{r.owner}, value};
+    case ParamKind::TrackVolume: return SetTrackVolume{TrackId{r.owner}, f};
+    case ParamKind::TrackPan: return SetTrackPan{TrackId{r.owner}, f};
+    case ParamKind::TrackMute: return SetTrackMute{TrackId{r.owner}, value >= 0.5};
+    case ParamKind::TrackSend: return SetSendLevel{TrackId{r.owner}, TrackId{r.target}, f};
+    case ParamKind::TuningReference:
+    case ParamKind::TuningEquave:
+    case ParamKind::MosGenerator:
+    case ParamKind::MosPeriod:
+    case ParamKind::MosStretch: return SetTuningParam{TuningId{r.owner}, r.kind, value};
+    case ParamKind::GrooveHardness:
+    case ParamKind::GrooveSwing:
+    case ParamKind::GrooveMode: {
+      GrooveSlot g = *findGroove(p, GrooveId{r.owner});
+      const auto layer = static_cast<GrooveLayer>(r.target);
+      for (GrooveSection& s : g.sections) {
+        Groove& l = grooveLayer(s.groove, layer);
+        l = r.kind == ParamKind::GrooveHardness ? grooveSetHardness(l, std::clamp(value, -1.0, 1.0))
+            : r.kind == ParamKind::GrooveSwing  ? grooveSwing(l, std::clamp(value, -1.0, 1.0))
+                                                : grooveSetRotation(l, static_cast<int32_t>(std::lround(value)));
+      }
+      return SetGroove{std::move(g)};
+    }
+    default: return std::nullopt;
+  }
 }
 
 }  // namespace pq::doc::ops

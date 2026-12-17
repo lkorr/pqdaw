@@ -263,6 +263,10 @@ private:
 // ---- Control mappings (VP.9; see "Control mappings" above) ----
 enum class ControlSource : uint8_t { Cc, PitchBend, ChannelPressure, NoteVelocity };  // doc::ControlSourceKind's order
 enum class ControlTakeover : uint8_t { Pickup, Scale, None };                         // doc::ControlTakeover's order
+// MM.1: a CC's values (doc::ControlEncoding's order): absolute, or a relative encoder's steps — two's complement
+// (1 … 63 up, 127 … 65 down) or binary offset (around 64). A relative step moves the position by span / 127 per unit
+// from where it is (no takeover), clamped to the mapping's range.
+enum class ControlEncoding : uint8_t { Absolute, TwosComplement, BinaryOffset };
 inline constexpr uint32_t kNoControlParam = 0xFFFFFFFFu;
 
 // ---- MPE (VP.10; see "MPE" above) ----
@@ -293,6 +297,7 @@ struct LiveControlDesc {
   uint32_t param = kNoControlParam;  // project param slot
   float min = 0.0f, max = 1.0f;      // the knob-position range the controller sweeps
   ControlTakeover takeover = ControlTakeover::Pickup;
+  ControlEncoding encoding = ControlEncoding::Absolute;  // MM.1 (a CC only)
   bool curved = false;    // the slot holds curve(position) (an undriven control), else the position itself
   dsp::Curve curve;
   uint32_t tag = 0;       // the UI's index of the mapping (ControlFeedback::tag)

@@ -733,7 +733,13 @@ void LiveInput::control(ControlSource kind, uint32_t source, uint32_t channel, u
     const float span = c.max - c.min;
     const float target = c.min + x * span;
     float pos = st.position;
-    switch (c.takeover) {
+    if (c.encoding != ControlEncoding::Absolute && kind == ControlSource::Cc) {
+      // MM.1: a relative encoder: the value is a signed step from where the param is (no takeover).
+      const auto v = static_cast<int32_t>(std::lround(x * 127.0f));
+      const int32_t step = c.encoding == ControlEncoding::TwosComplement ? (v < 64 ? v : v - 128) : v - 64;
+      pos = std::clamp(st.position + static_cast<float>(step) * span * (1.0f / 127.0f), std::min(c.min, c.max),
+                       std::max(c.min, c.max));
+    } else switch (c.takeover) {
       case ControlTakeover::None: pos = target; break;
       case ControlTakeover::Pickup: {
         // Picked up once the controller reaches the param (within a controller step) or passes it between two values.

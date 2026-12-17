@@ -1042,6 +1042,46 @@ ControlMapping controlMappingFor(DeviceId device, std::string_view param, std::s
   return m;
 }
 
+ControlMapping controlMappingFor(const ParamRef& target, std::string_view param, std::string port, uint8_t channel,
+                                 ControlSourceKind source, uint8_t number) {  // MM.1
+  if (target.kind == ParamKind::DeviceParam) return controlMappingFor(DeviceId{target.owner}, param, std::move(port), channel, source, number);
+  ControlMapping m = controlMappingFor(DeviceId{}, "", std::move(port), channel, source, number);
+  m.target = target;
+  m.param.clear();
+  return m;
+}
+
+bool paramTargetExists(const Project& p, const ParamRef& r) noexcept {  // MM.1
+  if (!isAutomatable(r)) return false;
+  switch (r.kind) {
+    case ParamKind::DeviceParam: return findDevice(p, DeviceId{r.owner}).device != nullptr;
+    case ParamKind::WireAmount: return findWire(p, WireId{r.owner}) != nullptr;
+    case ParamKind::GrooveHardness:
+    case ParamKind::GrooveSwing:
+    case ParamKind::GrooveMode: {
+      const GrooveSlot* g = findGroove(p, GrooveId{r.owner});
+      return g != nullptr && !g->sections.empty() && r.target <= 1;
+    }
+    default: break;
+  }
+  if (isTrackParam(r.kind)) {
+    const Track* t = findTrackPtr(p, TrackId{r.owner});
+    if (t == nullptr) return false;
+    if (r.kind != ParamKind::TrackSend) return true;
+    return std::any_of(t->mixer.sends.begin(), t->mixer.sends.end(), [&](const Send& s) { return s.target.value == r.target; });
+  }
+  if (isTuningParamKind(r.kind)) {
+    const TuningSlot* s = findTuning(p, TuningId{r.owner});
+    if (s == nullptr) return false;
+    switch (r.kind) {
+      case ParamKind::TuningReference: return true;
+      case ParamKind::TuningEquave: return s->def.edo() != nullptr;
+      default: return s->def.mos() != nullptr;  // generator, period, stretch
+    }
+  }
+  return false;
+}
+
 std::string controlSourceLabel(const ControlMapping& m) {
   static constexpr const char* kNames[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
   std::string s;

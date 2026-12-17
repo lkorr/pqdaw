@@ -814,9 +814,13 @@ public:
   // on, the Device view tints every control a controller can move (mapped ones show their source) and a click picks one
   // (setMidiMapTarget); the next controller message (midiLearned, from the app's MIDI feed) maps the picked control:
   // SetControlMapping, one undo step (a remapped control keeps its range and takeover). Off clears the pick.
+  // MM.1: the target is ANY automatable param (model.h "Control mappings"): `ref`, and `param` a device param's name.
   struct MidiMapTarget {
-    doc::DeviceId device;
+    doc::ParamRef ref;
     std::string param;
+    static MidiMapTarget device(doc::DeviceId d, std::string name) {
+      return {doc::ParamRef::device(d, name), std::move(name)};
+    }
     friend bool operator==(const MidiMapTarget&, const MidiMapTarget&) = default;
   };
   struct LearnedControl {
@@ -824,12 +828,22 @@ public:
     uint8_t channel = 1;  // 1 … 16
     doc::ControlSourceKind source = doc::ControlSourceKind::Cc;
     uint8_t number = 0;   // CC / key (0: bend, pressure)
+    uint8_t value = 0;    // MM.1: the message's value (a CC's 0 … 127): a relative encoder is told by them
   };
   bool midiMapMode() const noexcept { return midiMapMode_; }
   void setMidiMapMode(bool on);
   const std::optional<MidiMapTarget>& midiMapTarget() const noexcept { return midiMapTarget_; }
   void setMidiMapTarget(std::optional<MidiMapTarget> t);
-  // UI thread. False (nothing mapped): map mode off or no control picked.
+  // MM.1: "MIDI Learn" from any control's menu without entering the mode: the next controller message maps `t` (one
+  // undo step), then learning ends; Esc / another learn / entering the mode cancels it. learningOnce: one is waiting.
+  void learnOnce(MidiMapTarget t);
+  bool learningOnce() const noexcept { return learnOnce_; }
+  void cancelLearnOnce();
+  // MM.1: a readable name of a mapping's target ("Basic Synth: Release", "Keys: Volume", "5L 7s: Generator").
+  std::string mappingTargetName(const doc::ControlMapping& m) const;
+  // UI thread. False (nothing mapped): map mode off (and no learnOnce) or no control picked. MM.1: a learn onto a new
+  // target keeps the source's other mappings (one controller may drive several params); a CC whose values come as a
+  // relative encoder's (the same step value repeated: 1 / 127 two's complement, 63 / 65 binary offset) becomes one.
   bool midiLearned(const LearnedControl& c);
   // The picked control's mapping removed (Delete in map mode); false: none.
   bool removePickedMapping();
@@ -1184,6 +1198,9 @@ private:
   bool drawMode_ = false;
   bool midiMapMode_ = false;                         // VP.9
   std::optional<MidiMapTarget> midiMapTarget_;
+  bool learnOnce_ = false;                           // MM.1: one learn outside the mode
+  std::vector<uint8_t> learnValues_;                 // MM.1: the picked source's recent values (relative detection)
+  std::string learnKey_;                             // … of this source and target
   doc::ClipRef detailClip_{};
   std::vector<doc::ParamRef> overrides_;  // sorted (T3.15)
   // AR.1: one per parameter touched while recording.

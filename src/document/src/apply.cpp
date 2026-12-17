@@ -3179,14 +3179,14 @@ Snapshot finishDeviceLanes(const Snapshot& s, ChangeSet& cs) {
   return Snapshot(std::move(np));
 }
 
-// VP.9: after a structural command, a control mapping whose device is gone leaves with it (one undo step brings both
+// VP.9: after a structural command, a control mapping whose device (MM.1: track, send, wire, tuning, groove) is gone leaves with it (one undo step brings both
 // back). Free while the project has no mapping.
 Snapshot finishControlMappings(const Snapshot& s, ChangeSet& cs) {
   const ControlMappingList& v = controlMappingsOf(*s);
   if (v.empty()) return s;
   ControlMappingList kept;
   for (const ControlMapping& m : v)
-    if (findDevice(*s, DeviceId{m.target.owner}).device != nullptr) kept.push_back(m);
+    if (paramTargetExists(*s, m.target)) kept.push_back(m);  // MM.1: any param's owner
   if (kept.size() == v.size()) return s;
   auto np = copyOf(s);
   np->controlMappings = kept.empty() ? nullptr : std::make_shared<const ControlMappingList>(std::move(kept));

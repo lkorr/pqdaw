@@ -211,7 +211,8 @@ void ProjectLink::publishLiveRoutes(const doc::Project& p, bool force) {  // UI 
   controlDescs(p, desc.controls);
   auto same = [](const engine::LiveControlDesc& a, const engine::LiveControlDesc& b) {
     return a.sources == b.sources && a.channel == b.channel && a.kind == b.kind && a.number == b.number &&
-           a.param == b.param && a.min == b.min && a.max == b.max && a.takeover == b.takeover && a.curved == b.curved &&
+           a.param == b.param && a.min == b.min && a.max == b.max && a.takeover == b.takeover && a.encoding == b.encoding &&
+           a.curved == b.curved &&
            (!a.curved || a.curve == b.curve) && a.tag == b.tag && a.state == b.state;
   };
   const bool controlsSame = std::equal(desc.controls.begin(), desc.controls.end(), publishedControls_.begin(),
@@ -244,22 +245,66 @@ double controlNow() {
 }
 }  // namespace
 
-// Each mapping of a device param whose patch declares it: its slot (a driven control's knob position, else its value
-// with the control's curve), its sources (by port name; "": every open port), its shared state — VP.13b (L12): kept per
-// MAPPING (its target, param and controller), so two mappings never mix Pickup / Scale state and a remapped
-// controller starts afresh.
+// MM.1: where a mapping's position lives. A device param: its knob position (the patch's declaration), its slot the
+// driven control's position or its value through the control's curve. Any other param: its position on its automation
+// lane (views::paramDisplay — the fader, a log frequency, a generator across its MOS and sister), its slot (if the
+// lowering has one: lower.h paramKey) holding the value in units through a curve sampled from that law; a param with
+// no slot (a groove's: the warp compile samples the document) moves through the document alone (pollControls).
+// nullopt: the target cannot be mapped now (its device's patch lacks the param, its owner is gone).
+std::optional<ProjectLink::ControlTarget> ProjectLink::controlTarget(const doc::Project& p, const doc::ControlMapping& m) const {
+  ControlTarget t;
+  if (m.target.kind == doc::ParamKind::DeviceParam) {
+    const doc::Device* d = doc::findDevice(p, doc::DeviceId{m.target.owner}).device;
+    const graph::Patch* callee = d != nullptr ? devices_->patchOf(*d) : nullptr;
+    if (callee == nullptr) return std::nullopt;
+    const graph::ParamDecl* decl = nullptr;
+    for (graph::NodeIndex v = 0; v < callee->nodeCount() && decl == nullptr; ++v)
+      if (callee->node(v).kind == graph::NodeKind::Param && callee->nodeName(v) == m.param) decl = &callee->paramDecl(v);
+    if (decl == nullptr) return std::nullopt;  // the patch has no such param (now)
+    t.position = static_cast<float>(doc::paramPosition(*d, m.param, *decl));
+    const std::string key = "dev" + std::to_string(m.target.owner) + ":" + m.param;
+    if (drivenKeys_.count(key) != 0) {
+      t.slot = paramSlot(key + std::string(doc::kPositionKeySuffix));
+    } else {
+      t.slot = paramSlot(key);
+      t.curved = true;
+      t.curve = doc::controlCurve(*d, m.param, *decl);
+    }
+    return t;
+  }
+  if (!doc::paramTargetExists(p, m.target)) return std::nullopt;
+  t.display = views::paramDisplay(p, m.target, devices_.get());
+  t.position = static_cast<float>(views::displayNorm(t.display, views::currentParamValue(p, m.target, devices_.get())));
+  const std::string key = doc::paramKey(m.target);
+  t.slot = key.empty() ? kNoSlot : paramSlot(key);
+  t.curved = true;
+  // The lane's law as a curve of 16 linear pieces (exact for a linear law; a fader / log law within a piece's chord).
+  const double lo = views::displayValue(t.display, 0.0), hi = views::displayValue(t.display, 1.0);
+  dsp::Curve c = dsp::curvePreset(dsp::CurvePreset::Linear, lo, hi);
+  if (hi != lo && t.display.scale != views::ParamDisplay::Scale::Linear) {
+    c.preset = dsp::CurvePreset::Custom;
+    c.segments = dsp::kMaxCurveSegments;
+    for (uint32_t i = 0; i <= dsp::kMaxCurveSegments; ++i) {
+      const double u = static_cast<double>(i) / dsp::kMaxCurveSegments;
+      c.points[i] = {u, std::clamp((views::displayValue(t.display, u) - lo) / (hi - lo), 0.0, 1.0)};
+    }
+    for (uint32_t i = 0; i < dsp::kMaxCurveSegments; ++i) c.shapes[i] = {};
+  }
+  if (m.target.kind == doc::ParamKind::TrackMute) c.step = 1.0;  // the activator: on or off
+  t.curve = c;
+  return t;
+}
+
+// Each mapping whose target can play (controlTarget): its slot, its sources (by port name; "": every open port), its
+// shared state — VP.13b (L12): kept per MAPPING (its target, param and controller), so two mappings never mix Pickup /
+// Scale state and a remapped controller starts afresh.
 void ProjectLink::controlDescs(const doc::Project& p, std::vector<engine::LiveControlDesc>& out) {
   out.clear();
   controls_.clear();
   std::map<std::string, std::pair<uint32_t, std::shared_ptr<engine::ControlState>>> states;
   for (const doc::ControlMapping& m : doc::controlMappingsOf(p)) {
-    const doc::Device* d = doc::findDevice(p, doc::DeviceId{m.target.owner}).device;
-    const graph::Patch* callee = d != nullptr ? devices_->patchOf(*d) : nullptr;
-    if (callee == nullptr) continue;
-    const graph::ParamDecl* decl = nullptr;
-    for (graph::NodeIndex v = 0; v < callee->nodeCount() && decl == nullptr; ++v)
-      if (callee->node(v).kind == graph::NodeKind::Param && callee->nodeName(v) == m.param) decl = &callee->paramDecl(v);
-    if (decl == nullptr) continue;  // the patch has no such param (now)
+    const std::optional<ControlTarget> target = controlTarget(p, m);
+    if (!target) continue;
     uint32_t sources = 0;
     for (uint32_t i = 0; i < engine::kLivePorts; ++i)
       if (!livePortNames_[i].empty() && (m.port.empty() || livePortNames_[i] == m.port)) sources |= 1u << i;
@@ -272,11 +317,10 @@ void ProjectLink::controlDescs(const doc::Project& p, std::vector<engine::LiveCo
       st = it->second;
     } else {
       st = {nextControlTag_++, std::make_shared<engine::ControlState>()};
-      st.second->external.store(static_cast<float>(doc::paramPosition(*d, m.param, *decl)), std::memory_order_relaxed);
+      st.second->external.store(target->position, std::memory_order_relaxed);
       st.second->gen.store(1, std::memory_order_release);
     }
     states[id] = st;
-    const std::string key = "dev" + std::to_string(m.target.owner) + ":" + m.param;
     engine::LiveControlDesc c;
     c.sources = sources;
     c.channel = m.channel;
@@ -285,18 +329,16 @@ void ProjectLink::controlDescs(const doc::Project& p, std::vector<engine::LiveCo
     c.min = static_cast<float>(m.min);
     c.max = static_cast<float>(m.max);
     c.takeover = static_cast<engine::ControlTakeover>(m.takeover);
+    c.encoding = static_cast<engine::ControlEncoding>(m.encoding);  // MM.1
     c.tag = st.first;
     c.state = st.second;
-    if (drivenKeys_.count(key) != 0) {
-      c.param = paramSlot(key + std::string(doc::kPositionKeySuffix));
-    } else {
-      c.param = paramSlot(key);
-      c.curved = true;
-      c.curve = doc::controlCurve(*d, m.param, *decl);
-    }
+    c.param = target->slot;
+    c.curved = target->curved;
+    c.curve = target->curve;
     ControlEntry e;
     e.target = m.target;
     e.param = m.param;
+    e.display = target->display;
     e.slot = c.param;
     e.tag = c.tag;
     e.state = c.state;
@@ -308,20 +350,26 @@ void ProjectLink::controlDescs(const doc::Project& p, std::vector<engine::LiveCo
 
 void ProjectLink::syncControlPositions(const doc::Project& p) {  // UI thread
   for (ControlEntry& e : controls_) {
-    const doc::Device* d = doc::findDevice(p, doc::DeviceId{e.target.owner}).device;
-    const graph::Patch* callee = d != nullptr ? devices_->patchOf(*d) : nullptr;
-    if (callee == nullptr) continue;
-    for (graph::NodeIndex v = 0; v < callee->nodeCount(); ++v) {
-      if (callee->node(v).kind != graph::NodeKind::Param || callee->nodeName(v) != e.param) continue;
-      const auto pos = static_cast<float>(doc::paramPosition(*d, e.param, callee->paramDecl(v)));
-      if (pos != e.lastSeen) {
-        e.lastSeen = pos;
-        if (pos != e.followed) {  // moved by something else than the controller: takeover starts again from there
-          e.state->external.store(pos, std::memory_order_relaxed);
-          e.state->gen.fetch_add(1, std::memory_order_release);
-        }
-      }
-      break;
+    float pos = 0.0f;
+    if (e.target.kind == doc::ParamKind::DeviceParam) {
+      const doc::Device* d = doc::findDevice(p, doc::DeviceId{e.target.owner}).device;
+      const graph::Patch* callee = d != nullptr ? devices_->patchOf(*d) : nullptr;
+      if (callee == nullptr) continue;
+      graph::NodeIndex v = 0;
+      while (v < callee->nodeCount() && (callee->node(v).kind != graph::NodeKind::Param || callee->nodeName(v) != e.param)) ++v;
+      if (v == callee->nodeCount()) continue;
+      pos = static_cast<float>(doc::paramPosition(*d, e.param, callee->paramDecl(v)));
+    } else {  // MM.1: its position on its lane's law
+      if (!doc::paramTargetExists(p, e.target)) continue;
+      pos = static_cast<float>(views::displayNorm(e.display, views::currentParamValue(p, e.target, devices_.get())));
+    }
+    if (pos == e.lastSeen) continue;
+    e.lastSeen = pos;
+    // Moved by something else than the controller: takeover starts again from there. (MM.1: a param the document
+    // keeps in units comes back through its law, so the controller's own move is compared within a hair.)
+    if (std::fabs(pos - e.followed) > 1e-4f || std::isnan(e.followed)) {
+      e.state->external.store(pos, std::memory_order_relaxed);
+      e.state->gen.fetch_add(1, std::memory_order_release);
     }
   }
 }
@@ -358,9 +406,12 @@ bool ProjectLink::pollControls() {  // UI thread
     }
     e->followed = f.position;
     e->lastSeen = f.position;
-    const Status st = store->dispatchCoalescing(
-        doc::SetDeviceParam{doc::DeviceId{e->target.owner}, e->param, static_cast<double>(f.position)},
-        0x5650390000000000ull | controlGesture_);
+    // MM.1: a device param takes its knob position; any other param its value on its lane's law.
+    const double value = e->target.kind == doc::ParamKind::DeviceParam ? static_cast<double>(f.position)
+                                                                       : views::displayValue(e->display, f.position);
+    const std::optional<doc::Command> cmd = doc::ops::paramValueCommand(*store->current(), e->target, e->param, value);
+    if (!cmd) continue;
+    const Status st = store->dispatchCoalescing(*cmd, 0x5650390000000000ull | controlGesture_);
     changed |= st.ok();
   }
   return changed;
@@ -457,6 +508,7 @@ void ProjectLink::drainMidiNotes() {  // UI thread
                       : kind == 0xE0 ? doc::ControlSourceKind::PitchBend
                                      : doc::ControlSourceKind::NoteVelocity;
           lc.number = kind == 0xB0 || kind == 0x90 ? static_cast<uint8_t>(m.d1 & 0x7F) : 0;
+          lc.value = static_cast<uint8_t>(m.d2 & 0x7F);  // MM.1: a relative encoder is told by its values
           (void)ctx_->midiLearned(lc);
         }
       }

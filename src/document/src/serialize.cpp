@@ -60,6 +60,7 @@ constexpr std::array<std::string_view, 2> kCurveOutputNames = {"none", "dbToGain
 constexpr std::array<std::string_view, 7> kCurvePresetNames = {"custom", "linear", "octave", "exponential", "logarithmic", "exp0", "vca"};
 constexpr std::array<std::string_view, 4> kControlSourceNames = {"cc", "pitchBend", "pressure", "note"};  // VP.9
 constexpr std::array<std::string_view, 3> kTakeoverNames = {"pickup", "scale", "none"};
+constexpr std::array<std::string_view, 3> kEncodingNames = {"absolute", "twosComplement", "binaryOffset"};  // MM.1
 constexpr std::array<std::string_view, 2> kDeviceKindNames = {"instrument", "audioEffect"};
 constexpr std::array<std::string_view, 2> kTempoCurveNames = {"step", "linear"};
 constexpr std::array<std::string_view, 2> kAnchorNames = {"reference", "note"};
@@ -268,7 +269,9 @@ public:
     out_ += "\n";
   }
 
-  // VP.9: [{port?, channel, source, number, device, param, min, max, takeover}, …] (absent: none).
+  // VP.9: [{port?, channel, source, number, kind, owner, target?, param?, min, max, takeover, encoding?}, …] (absent:
+  // none). MM.1: the target any param (kind / owner / target as a lane's; `param` a device param's name; `target` written
+  // when not 0 or a send's); `encoding` when not absolute.
   void controlMappings(const PathSeg& at, const ControlMappingList& v) {
     if (v.empty()) return;
     w_.key("controlMappings");
@@ -287,16 +290,27 @@ public:
       w_.string(el, kControlSourceNames[static_cast<size_t>(m.source)]);
       w_.key("number");
       w_.integer(m.number);
-      w_.key("device");
+      w_.key("kind");
+      w_.string(el, kParamKindNames[static_cast<size_t>(m.target.kind)]);
+      w_.key("owner");
       w_.integer(m.target.owner);
-      w_.key("param");
-      w_.string(PathSeg(&el, "param"), m.param);
+      if (m.target.kind == ParamKind::DeviceParam) {
+        w_.key("param");
+        w_.string(PathSeg(&el, "param"), m.param);
+      } else if (m.target.kind == ParamKind::TrackSend || m.target.target != 0) {
+        w_.key("target");
+        w_.integer(m.target.target);
+      }
       w_.key("min");
       w_.number(PathSeg(&el, "min"), m.min);
       w_.key("max");
       w_.number(PathSeg(&el, "max"), m.max);
       w_.key("takeover");
       w_.string(el, kTakeoverNames[static_cast<size_t>(m.takeover)]);
+      if (m.encoding != ControlEncoding::Absolute) {
+        w_.key("encoding");
+        w_.string(el, kEncodingNames[static_cast<size_t>(m.encoding)]);
+      }
       w_.endObject();
     }
     w_.endArray();
@@ -3531,7 +3545,8 @@ private:
     r_.beginArray(at);
     for (size_t i = 0; r_.nextElement(at); ++i) {
       const PathSeg el(&at, i);
-      static constexpr std::string_view K[] = {"port", "channel", "source", "number", "device", "param", "min", "max", "takeover"};
+      static constexpr std::string_view K[] = {"port", "channel", "source", "number", "kind",     "owner",
+                                               "target", "param", "min",    "max",    "takeover", "encoding"};
       ControlMapping cm;
       Members m(r_, el, K);
       for (int k; (k = m.next()) >= 0;) {
@@ -3541,15 +3556,18 @@ private:
           case 1: cm.channel = static_cast<uint8_t>(std::clamp<int64_t>(r_.readInt(f), 0, 255)); break;
           case 2: cm.source = static_cast<ControlSourceKind>(name(f, kControlSourceNames, "a control source")); break;
           case 3: cm.number = static_cast<uint8_t>(std::clamp<int64_t>(r_.readInt(f), 0, 255)); break;
-          case 4: cm.target.owner = static_cast<uint32_t>(r_.readInt(f)); break;
-          case 5: cm.param = str(f); break;
-          case 6: cm.min = r_.readDouble(f); break;
-          case 7: cm.max = r_.readDouble(f); break;
-          case 8: cm.takeover = static_cast<ControlTakeover>(name(f, kTakeoverNames, "a takeover mode")); break;
+          case 4: cm.target.kind = static_cast<ParamKind>(name(f, kParamKindNames, "parameter kind")); break;
+          case 5: cm.target.owner = static_cast<uint32_t>(r_.readInt(f)); break;
+          case 6: cm.target.target = static_cast<uint32_t>(r_.readInt(f)); break;
+          case 7: cm.param = str(f); break;
+          case 8: cm.min = r_.readDouble(f); break;
+          case 9: cm.max = r_.readDouble(f); break;
+          case 10: cm.takeover = static_cast<ControlTakeover>(name(f, kTakeoverNames, "a takeover mode")); break;
+          case 11: cm.encoding = static_cast<ControlEncoding>(name(f, kEncodingNames, "an encoding")); break;
         }
       }
-      m.require({1, 2, 3, 4, 5, 6, 7, 8});
-      cm.target = ParamRef::device(DeviceId{cm.target.owner}, cm.param);
+      m.require({1, 2, 3, 4, 5, 8, 9, 10});
+      if (cm.target.kind == ParamKind::DeviceParam) cm.target = ParamRef::device(DeviceId{cm.target.owner}, cm.param);
       v.push_back(std::move(cm));
     }
     return v;

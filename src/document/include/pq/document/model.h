@@ -1505,14 +1505,23 @@ struct RecordSettings {
 //   port      the MIDI input port's name ("": any open port)
 //   channel   1 … 16, 0: any
 //   source    Cc (number = the controller), PitchBend, ChannelPressure (number 0), NoteVelocity (number = the key)
-//   target    the param: DeviceParam (owner = the device, target = deviceParamHash(param)); `param` its name. Plugin
-//             params (VP.4) are device params by name ("p<id>"), so they map without a model change. One mapping per
-//             target (a new learn replaces it); one source may drive several targets.
-//   min, max  the knob-position range [0, 1] the controller sweeps (min > max: inverted)
+//   target    MM.1: ANY automatable param (isAutomatable): a device param (owner = the device, target =
+//             deviceParamHash(param); `param` its name — plugin params "p<id>" too), a track's volume / pan / activator
+//             / send, a wire's amount, a tuning's reference / equave / generator (the MOS circle's hardness slider is a
+//             view of the generator) / period / stretch, a groove's hardness / swing / mode. `param` is empty for
+//             every kind but DeviceParam. One mapping per target (a new learn replaces it); one source may drive
+//             several targets (a learn onto another target keeps the first).
+//   min, max  the range [0, 1] the controller sweeps, in the param's POSITION — a device param's knob position; any
+//             other param's position on its automation lane (views::paramDisplay: volume as the fader, a frequency
+//             log, a generator across its MOS and sister) — min > max: inverted
 //   takeover  Pickup: nothing moves until the controller passes the param's value; Scale: the param moves toward the
 //             controller's end proportionally until they meet (Live's Value Scaling); None: the param jumps
+//   encoding  MM.1: a CC's values as Absolute (0 … 127), or a RELATIVE encoder's steps: TwosComplement (1 … 63 up,
+//             127 … 65 down: 128 − v) or BinaryOffset (65 … 127 up, 63 … 0 down, around 64); a relative step moves the
+//             position by 1/127 of the range per unit (no takeover: it starts where the param is)
 enum class ControlSourceKind : uint8_t { Cc, PitchBend, ChannelPressure, NoteVelocity };
 enum class ControlTakeover : uint8_t { Pickup, Scale, None };
+enum class ControlEncoding : uint8_t { Absolute, TwosComplement, BinaryOffset };
 struct ControlMapping {
   std::string port;
   uint8_t channel = 0;
@@ -1522,12 +1531,19 @@ struct ControlMapping {
   std::string param;
   double min = 0.0, max = 1.0;
   ControlTakeover takeover = ControlTakeover::Pickup;
+  ControlEncoding encoding = ControlEncoding::Absolute;
   friend bool operator==(const ControlMapping&, const ControlMapping&) = default;
 };
 using ControlMappingList = std::vector<ControlMapping>;  // sorted by target, unique targets
-// A device param's mapping (min 0, max 1, Pickup) from `source`.
+// A device param's mapping (min 0, max 1, Pickup, Absolute) from `source`.
 ControlMapping controlMappingFor(DeviceId device, std::string_view param, std::string port, uint8_t channel,
                                  ControlSourceKind source, uint8_t number);
+// MM.1: any param's (`param`: a device param's name, else ignored).
+ControlMapping controlMappingFor(const ParamRef& target, std::string_view param, std::string port, uint8_t channel,
+                                 ControlSourceKind source, uint8_t number);
+// MM.1: whether what `r` names exists in `p` (its device, track and send, wire, tuning of a kind the param applies
+// to, groove with a section); a mapping onto one that does not is refused, and leaves when it goes.
+bool paramTargetExists(const Project& p, const ParamRef& r) noexcept;
 // "CC 21", "Pitch Bend", "Pressure", "Note C3 (60)"; with the channel when one is set ("CC 21 · ch 2").
 std::string controlSourceLabel(const ControlMapping& m);
 

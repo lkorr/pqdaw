@@ -14,6 +14,7 @@
 #include "pq/app/project_link.h"
 #include "pq/core/rt_scope.h"
 #include "pq/document/edit_ops.h"
+#include "pq/document/groove.h"
 #include "pq/document/lower.h"
 #include "pq/ui/test_driver.h"
 #include "pq/views/device_chain/device_chain.h"
@@ -111,6 +112,11 @@ struct MapApp {
     REQUIRE(link->livePorts()->push(0, m));
     link->feedMidiNote(0, m);
   }
+  // A learn message: the UI's feed only (the engine ring would play it into the mappings at the next block).
+  void learn(const engine::RawMidi& m) {
+    link->feedMidiNote(0, m);
+    link->drainMidiNotes();
+  }
   void block() {
     float l[64], r[64];
     float* outs[2] = {l, r};
@@ -139,7 +145,7 @@ TEST_CASE("MIDI Map: Ctrl+M, click a control, move a controller = mapped; the co
   a.d.click(a.controlCenter());
   a.frame();
   REQUIRE(a.ctx->midiMapTarget().has_value());
-  CHECK(a.ctx->midiMapTarget()->device == a.control.device);
+  CHECK(a.ctx->midiMapTarget()->ref == doc::ParamRef::device(a.control.device, a.control.name));  // MM.1: any ParamRef
   CHECK(a.ctx->midiMapTarget()->param == a.control.name);
   CHECK(a.position() == before);
   // A controller message: CC 21 on channel 2 of port "Ctl" maps it (one undo step).
@@ -254,4 +260,122 @@ TEST_CASE("VP.13b MIDI Map (VP review L12): takeover state is per mapping — th
   a.block();
   a.link->drainMidiNotes();
   CHECK(a.position() == doctest::Approx(64.0 / 127.0));
+}
+
+// MM.1 (ticket 2026-12-16_17-10-24): every automatable param maps, not only device knobs — a track's volume (its
+// slot written on the audio thread, the document following, on the fader's law), a tuning's generator (the MOS circle's
+// hardness slider: across its MOS and sister), a groove's hardness (no runtime slot: the document alone); a learn onto a
+// second target keeps the first (one controller drives both); a relative encoder is detected by its repeated steps and
+// moves the param from where it is.
+TEST_CASE("MM.1 MIDI Map: track volume, a MOS generator and a groove's hardness map and move; one CC drives two; a "
+          "relative encoder is detected") {
+  MapApp a;
+  doc::DocumentStore& st = a.ctx->store();
+  // A MOS tuning (5L 2s at 696 cents) as the project's default; a groove section on the master groove (3L 5s).
+  const doc::TuningId tid = a.ctx->doc()->defaultTuning;
+  {
+    tuning::MosParams m;
+    m.n = 7;
+    m.generator = 696.0;
+    doc::TuningDef def;
+    def.system = m;
+    def.referenceHz = doc::findTuning(*a.ctx->doc(), tid)->def.referenceHz;
+    REQUIRE(st.dispatch(doc::SetTuningDef{tid, def}).ok());
+    doc::GrooveSection sec;
+    sec.range = {0, 8 * kTicksPerWhole};
+    sec.groove.bar = doc::grooveSetMos(doc::grooveDivide(kTicksPerWhole, 8), 3, 5);
+    auto e = doc::ops::addGrooveSection(*a.ctx->doc(), a.ctx->doc()->masterGroove, sec);
+    REQUIRE(e.ok());
+    REQUIRE(st.dispatch(e->command).ok());
+  }
+  a.frame();
+  const doc::ParamRef vol = doc::ParamRef::track(doc::ParamKind::TrackVolume, a.track);
+  const doc::ParamRef gen = doc::ParamRef::tuning(doc::ParamKind::MosGenerator, tid);
+  const doc::ParamRef hard = doc::ParamRef::groove(doc::ParamKind::GrooveHardness, a.ctx->doc()->masterGroove, doc::GrooveLayer::Bar);
+  // Learn: map mode, pick (as a surface would), a controller. CC 30 → volume, then CC 30 again → generator: both kept.
+  a.ctx->setMidiMapMode(true);
+  a.ctx->setMidiMapTarget(views::ViewContext::MidiMapTarget{vol, {}});
+  a.learn(midi(0xB0, 30, 40));
+  a.ctx->setMidiMapTarget(views::ViewContext::MidiMapTarget{gen, {}});
+  a.learn(midi(0xB0, 30, 41));
+  a.ctx->setMidiMapTarget(views::ViewContext::MidiMapTarget{hard, {}});
+  a.learn(midi(0xB0, 31, 5));
+  REQUIRE(doc::findControlMapping(*a.ctx->doc(), vol) != nullptr);
+  REQUIRE(doc::findControlMapping(*a.ctx->doc(), gen) != nullptr);
+  REQUIRE(doc::findControlMapping(*a.ctx->doc(), hard) != nullptr);
+  CHECK(doc::findControlMapping(*a.ctx->doc(), vol)->number == 30);
+  CHECK(doc::findControlMapping(*a.ctx->doc(), gen)->number == 30);
+  CHECK(a.ctx->mappingTargetName(*doc::findControlMapping(*a.ctx->doc(), vol)).find("Volume") != std::string::npos);
+  // Takeover None for all three, so a far value moves them at once.
+  for (const doc::ParamRef& r : {vol, gen, hard}) {
+    doc::ControlMapping m = *doc::findControlMapping(*a.ctx->doc(), r);
+    m.takeover = doc::ControlTakeover::None;
+    REQUIRE(st.dispatch(doc::SetControlMapping{m}).ok());
+  }
+  a.ctx->setMidiMapMode(false);
+  a.frame();
+  CHECK(a.link->controlMappingsRouted() == 3);
+  // CC 30 at the top: volume at the fader's top (+6 dB), the generator at its span's high end (3\5 = 720 ¢, collapsed).
+  a.send(midi(0xB0, 30, 127));
+  a.block();
+  a.link->drainMidiNotes();
+  const doc::Track* t = doc::findTrackPtr(*a.ctx->doc(), a.track);
+  CHECK(t->mixer.volumeDb == doctest::Approx(views::faderToVolume(1.0)).epsilon(1e-3));
+  CHECK(doc::findTuning(*a.ctx->doc(), tid)->def.mos()->generator == doctest::Approx(720.0).epsilon(1e-3));
+  // Low: the generator crosses equalized into the sister (2L 5s, below 4\7 = 685.7 ¢); the volume follows the fader.
+  a.send(midi(0xB0, 30, 20));
+  a.block();
+  a.link->drainMidiNotes();
+  CHECK(doc::findTuning(*a.ctx->doc(), tid)->def.mos()->generator < 685.0);
+  CHECK(doc::findTuning(*a.ctx->doc(), tid)->def.mos()->generator > 600.0);
+  CHECK(doc::findTrackPtr(*a.ctx->doc(), a.track)->mixer.volumeDb ==
+        doctest::Approx(views::faderToVolume(20.0 / 127.0)).epsilon(0.02));
+  // The groove's hardness (lane law −1 … 1): CC 31 at 127 → 1 (no runtime slot: the document alone).
+  a.send(midi(0xB0, 31, 127));
+  a.block();
+  a.link->drainMidiNotes();
+  CHECK(doc::findGroove(*a.ctx->doc(), a.ctx->doc()->masterGroove)->sections.front().groove.bar.hardness == doctest::Approx(1.0));
+
+  // A relative encoder (two's complement: 1 up, 127 down, repeated): learnt as one; a step moves the volume up from
+  // where it is.
+  a.ctx->setMidiMapMode(true);
+  a.ctx->setMidiMapTarget(views::ViewContext::MidiMapTarget{vol, {}});
+  for (const int v : {1, 1, 1, 1}) a.learn(midi(0xB0, 40, static_cast<uint8_t>(v)));
+  REQUIRE(doc::findControlMapping(*a.ctx->doc(), vol) != nullptr);
+  CHECK(doc::findControlMapping(*a.ctx->doc(), vol)->number == 40);
+  CHECK(doc::findControlMapping(*a.ctx->doc(), vol)->encoding == doc::ControlEncoding::TwosComplement);
+  a.ctx->setMidiMapMode(false);
+  a.frame();
+  const double before = views::volumeToFader(doc::findTrackPtr(*a.ctx->doc(), a.track)->mixer.volumeDb);
+  for (int i = 0; i < 10; ++i) {
+    a.send(midi(0xB0, 40, 1));
+    a.block();
+  }
+  a.link->drainMidiNotes();
+  const double after = views::volumeToFader(doc::findTrackPtr(*a.ctx->doc(), a.track)->mixer.volumeDb);
+  CHECK(after == doctest::Approx(before + 10.0 / 127.0).epsilon(0.02));
+  a.send(midi(0xB0, 40, 125));  // −3 steps
+  a.block();
+  a.link->drainMidiNotes();
+  CHECK(views::volumeToFader(doc::findTrackPtr(*a.ctx->doc(), a.track)->mixer.volumeDb) ==
+        doctest::Approx(after - 3.0 / 127.0).epsilon(0.02));
+
+  // A mapping leaves with its owner: the tuning becomes an EDO (no generator) → the generator's mapping goes.
+  REQUIRE(st.dispatch(doc::SetTuningDef{tid, doc::TuningDef{}}).ok());
+  CHECK(doc::findControlMapping(*a.ctx->doc(), gen) == nullptr);
+}
+
+// MM.1: "MIDI Learn" without the mode — the next controller maps the param, then learning ends.
+TEST_CASE("MM.1 MIDI Learn once: one controller message maps the param outside MIDI Map mode, then it stops listening") {
+  MapApp a;
+  const doc::ParamRef pan = doc::ParamRef::track(doc::ParamKind::TrackPan, a.track);
+  a.ctx->learnOnce(views::ViewContext::MidiMapTarget{pan, {}});
+  CHECK(a.ctx->learningOnce());
+  CHECK_FALSE(a.ctx->midiMapMode());
+  a.learn(midi(0xE0, 0, 64));  // the pitch wheel: one message is enough
+  REQUIRE(doc::findControlMapping(*a.ctx->doc(), pan) != nullptr);
+  CHECK(doc::findControlMapping(*a.ctx->doc(), pan)->source == doc::ControlSourceKind::PitchBend);
+  CHECK_FALSE(a.ctx->learningOnce());
+  a.learn(midi(0xB0, 50, 3));  // not listening any more
+  CHECK(doc::controlMappingsOf(*a.ctx->doc()).size() == 1);
 }

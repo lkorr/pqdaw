@@ -1145,50 +1145,118 @@ void ViewContext::setMidiMapMode(bool on) {
   if (on == midiMapMode_) return;
   midiMapMode_ = on;
   midiMapTarget_.reset();
+  learnOnce_ = false;
+  learnValues_.clear();
   transport_.setMidiLearn(on);
   setStatus(on ? "MIDI Map: click a control, then move a controller (Delete removes its mapping); Ctrl+M ends."
                : "MIDI Map off");
   notify(view_change::kMidiMap);
 }
 
+std::string ViewContext::mappingTargetName(const doc::ControlMapping& m) const {  // MM.1
+  const doc::Snapshot& d = doc();
+  if (!d) return m.param;
+  return paramName(*d, m.target, deviceLibrary());
+}
+
 void ViewContext::setMidiMapTarget(std::optional<MidiMapTarget> t) {
   if (t == midiMapTarget_) return;
   midiMapTarget_ = std::move(t);
+  learnValues_.clear();
   if (midiMapTarget_) {
-    const doc::ControlMapping* m =
-        doc::findControlMapping(*doc(), doc::ParamRef::device(midiMapTarget_->device, midiMapTarget_->param));
-    setStatus(m != nullptr ? "MIDI Map: " + midiMapTarget_->param + " ← " + doc::controlSourceLabel(*m) +
+    const std::string name = doc() ? paramName(*doc(), midiMapTarget_->ref, deviceLibrary()) : midiMapTarget_->param;
+    const doc::ControlMapping* m = doc::findControlMapping(*doc(), midiMapTarget_->ref);
+    setStatus(m != nullptr ? "MIDI Map: " + name + " \xE2\x86\x90 " + doc::controlSourceLabel(*m) +
                                  " (move a controller to remap it; Delete removes it)"
-                           : "MIDI Map: move a controller to map " + midiMapTarget_->param);
+                           : "MIDI Map: move a controller to map " + name);
   }
   notify(view_change::kMidiMap);
 }
 
+void ViewContext::learnOnce(MidiMapTarget t) {  // MM.1
+  if (midiMapMode_) {  // in the mode a learn is a pick
+    setMidiMapTarget(std::move(t));
+    return;
+  }
+  learnOnce_ = true;
+  midiMapTarget_ = std::move(t);
+  learnValues_.clear();
+  transport_.setMidiLearn(true);
+  const std::string name = doc() ? paramName(*doc(), midiMapTarget_->ref, deviceLibrary()) : midiMapTarget_->param;
+  setStatus("MIDI Learn: move a controller to map " + name + " (Esc cancels)");
+  notify(view_change::kMidiMap);
+}
+
+void ViewContext::cancelLearnOnce() {  // MM.1
+  if (!learnOnce_) return;
+  learnOnce_ = false;
+  midiMapTarget_.reset();
+  transport_.setMidiLearn(false);
+  setStatus("MIDI Learn cancelled");
+  notify(view_change::kMidiMap);
+}
+
 bool ViewContext::midiLearned(const LearnedControl& c) {
-  if (!midiMapMode_ || !midiMapTarget_) return false;
-  const doc::ParamRef ref = doc::ParamRef::device(midiMapTarget_->device, midiMapTarget_->param);
-  doc::ControlMapping m = doc::controlMappingFor(midiMapTarget_->device, midiMapTarget_->param, c.port, c.channel, c.source, c.number);
-  if (const doc::ControlMapping* old = doc::findControlMapping(*doc(), ref)) {  // a remap keeps the range and takeover
+  if ((!midiMapMode_ && !learnOnce_) || !midiMapTarget_) return false;
+  const doc::ParamRef ref = midiMapTarget_->ref;
+  doc::ControlMapping m = doc::controlMappingFor(ref, midiMapTarget_->param, c.port, c.channel, c.source, c.number);
+  const doc::ControlMapping* old = doc::findControlMapping(*doc(), ref);
+  if (old != nullptr) {  // a remap keeps the range, takeover and encoding
     m.min = old->min;
     m.max = old->max;
     m.takeover = old->takeover;
-    if (*old == m) return true;  // already so (a controller moved in map mode): no command, its follow-up keeps coalescing
+    m.encoding = old->encoding;
   }
-  if (Status s = store().dispatch(doc::SetControlMapping{m}); !s) {
-    setStatus("MIDI Map: " + s.error().message);
-    return false;
+  // MM.1: a relative encoder sends the same small step again and again while it turns (an absolute knob never repeats a
+  // value: it sends on change): two equal values in a row, every value in a relative band, decide it.
+  if (c.source == doc::ControlSourceKind::Cc) {
+    const std::string key = c.port + "|" + std::to_string(c.channel) + "|" + std::to_string(c.number);
+    if (key != learnKey_) learnValues_.clear();
+    learnKey_ = key;
+    learnValues_.push_back(c.value);
+    if (learnValues_.size() > 8) learnValues_.erase(learnValues_.begin());
+    bool repeat = false;
+    for (size_t i = 1; i < learnValues_.size(); ++i) repeat |= learnValues_[i] == learnValues_[i - 1];
+    auto all = [&](auto in) { return std::all_of(learnValues_.begin(), learnValues_.end(), in); };
+    if (repeat && learnValues_.size() >= 3) {
+      if (all([](uint8_t v) { return (v >= 1 && v <= 15) || (v >= 113 && v <= 127); }))
+        m.encoding = doc::ControlEncoding::TwosComplement;
+      else if (all([](uint8_t v) { return v >= 49 && v <= 79 && v != 64; }))
+        m.encoding = doc::ControlEncoding::BinaryOffset;
+    }
   }
-  setStatus("MIDI Map: " + doc::controlSourceLabel(m) + " → " + midiMapTarget_->param);
-  notify(view_change::kMidiMap);
+  const bool same = old != nullptr && *old == m;  // already so (a controller moved in map mode): no command
+  if (!same) {
+    if (Status s = store().dispatch(doc::SetControlMapping{m}); !s) {
+      setStatus("MIDI Map: " + s.error().message);
+      return false;
+    }
+    const char* enc = m.encoding == doc::ControlEncoding::TwosComplement ? " (relative encoder)"
+                      : m.encoding == doc::ControlEncoding::BinaryOffset ? " (relative encoder, offset)"
+                                                                         : "";
+    setStatus((learnOnce_ ? "MIDI Learn: " : "MIDI Map: ") + doc::controlSourceLabel(m) + enc + " \xE2\x86\x92 " +
+              mappingTargetName(m));
+  }
+  // One learn: done — a CC after a few values (they tell a relative encoder; the same source again is no new command).
+  bool ended = false;
+  if (learnOnce_ && (c.source != doc::ControlSourceKind::Cc || learnValues_.size() >= 4)) {
+    learnOnce_ = false;
+    midiMapTarget_.reset();
+    transport_.setMidiLearn(false);
+    ended = true;
+  }
+  if (!same || ended) notify(view_change::kMidiMap);
   return true;
 }
 
 bool ViewContext::removePickedMapping() {
   if (!midiMapTarget_) return false;
-  const doc::ParamRef ref = doc::ParamRef::device(midiMapTarget_->device, midiMapTarget_->param);
-  if (doc::findControlMapping(*doc(), ref) == nullptr) return false;
+  const doc::ParamRef ref = midiMapTarget_->ref;
+  const doc::ControlMapping* m = doc::findControlMapping(*doc(), ref);
+  if (m == nullptr) return false;
+  const std::string name = mappingTargetName(*m);
   if (Status s = store().dispatch(doc::RemoveControlMapping{ref}); !s) return false;
-  setStatus("MIDI Map: mapping of " + midiMapTarget_->param + " removed");
+  setStatus("MIDI Map: mapping of " + name + " removed");
   notify(view_change::kMidiMap);
   return true;
 }
