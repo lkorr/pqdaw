@@ -244,6 +244,8 @@ struct SetTuningParam { TuningId tuning; ParamKind param = ParamKind::TuningRefe
 struct SetDefaultTuning { TuningId tuning; };
 // VP.11. Meta: the project's MTS-ESP source (Project::mtsEspSource): a MIDI track, or none (the default tuning).
 struct SetMtsEspSource { TrackId track; };
+// LK.1. Meta: Project::lockEnvelopes (the control bar's lock).
+struct SetLockEnvelopes { bool locked = false; };
 
 // ---- Devices (T4.1; QUESTIONS Q129) -----------------------------------------------------------------------
 // TX.all-free: a track's devices are BLOCKS (a set: Track::devices) wired by cables; these commands add, remove and move
@@ -369,7 +371,7 @@ using CommandVariant = std::variant<
     AddAutomationLane, RemoveAutomationLane, AddBreakpoints, RemoveBreakpoints, UpdateBreakpoints,
     SetTempoMap, SetTimeSignatures, SetLoop, AddLocator, RemoveLocator, UpdateLocator, AddGroove, RemoveGroove, SetGroove, SetTrackGroove,
     AddTuning, RemoveTuning, RenameTuning, SetTuningColour, SetTuningDef, SetTuningParam, SetDefaultTuning,
-    SetMtsEspSource,
+    SetMtsEspSource, SetLockEnvelopes,
     AddDevice, RemoveDevice, MoveDevice, SetDeviceActive, SetDeviceParam, SetDeviceSetting, RenameDevice, SetEditorSize,
     SetPluginParamConfigured,
     SetDeviceGroup, SetParamCurve, SetGroupPanel, AddWire, RemoveWire, SetWireAmount, SetWirePolarity, SetWireLaw, SetWireReducer, SetWireSignal, SetWireTap, SetWireRoute,

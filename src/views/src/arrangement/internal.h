@@ -634,6 +634,8 @@ struct DragClip {
 struct ClipboardEntry {
   uint32_t rowOffset = 0;
   doc::ClipSlot clip;  // start = offset from the clipboard origin
+  doc::TrackId track;  // LK.1: the track it was copied from, and its start there (a paste onto that track brings the
+  Ticks from = 0;      //        envelopes of that range unless Project::lockEnvelopes)
 };
 struct Clipboard {
   std::vector<ClipboardEntry> clips;

@@ -170,7 +170,16 @@ EditResult resizeClips(const Project& p, IdSource& ids, std::span<const ClipRef>
 // what the original played there.
 EditResult splitClips(const Project& p, IdSource& ids, std::span<const ClipRef> clips, std::span<const Ticks> at);
 // Ctrl+D: copies the clips right after the selection (per the selection's overall span [min start, max end)).
-EditResult duplicateClips(const Project& p, IdSource& ids, std::span<const ClipRef> clips);
+// LK.1 `withAutomation` (Project::lockEnvelopes off): each copy takes the envelopes of its source range on its track
+// (MoveClipsOptions::moveAutomation, copying).
+EditResult duplicateClips(const Project& p, IdSource& ids, std::span<const ClipRef> clips, bool withAutomation = false);
+// LK.1: every automation lane of `track` copies its envelope over [from, from + length) to start at `to` (exactly,
+// curves included; the destination range overwritten), per copy in order — what a pasted clip brings along on the
+// track it was copied from. One Edit (empty when the track has no envelopes there).
+struct AutomationCopy {
+  Ticks from = 0, to = 0, length = 0;
+};
+EditResult copyTrackAutomation(const Project& p, IdSource& ids, TrackId track, std::span<const AutomationCopy> copies);
 // Ctrl+J: per track, merges the selected clips (and any clip between them) into one clip spanning them. Every note
 // that played keeps its absolute time and pitch identity; looped content is unrolled; notes are cut where playback
 // cut them (clip end, loop wrap); notes of deactivated clips come in deactivated. The first occurrence of a note

@@ -576,6 +576,14 @@ void Editor::nudgeMarker(int32_t cells) {
   geo().revealTick(t);
 }
 
+// LK.1 (Live's Lock Envelopes; Project::lockEnvelopes): unlocked, every clip move / copy takes the automation of its
+// range on its track along (MoveClipsOptions::moveAutomation).
+static doc::ops::MoveClipsOptions followOptions(const doc::Project& p) {
+  doc::ops::MoveClipsOptions o;
+  o.moveAutomation = !p.lockEnvelopes;
+  return o;
+}
+
 // T4.16b: the clips move by whole grid cells measured from the earliest one's start (as the piano roll nudges notes);
 // moveClipsBy overwrites what lies at the destination, as a drag does.
 bool Editor::nudgeClips(int32_t cells) {
@@ -587,7 +595,7 @@ bool Editor::nudgeClips(int32_t cells) {
   if (first == std::numeric_limits<Ticks>::max()) return false;
   const Ticks dt = std::max<Ticks>(0, drag::stepByCells(grid(), first, cells)) - first;
   if (dt == 0) return false;
-  return apply(doc::ops::moveClipsBy(p, ctx_.store().ids(), sel_.clips, dt), "Move", true);
+  return apply(doc::ops::moveClipsBy(p, ctx_.store().ids(), sel_.clips, dt, followOptions(p)), "Move", true);
 }
 
 bool Editor::nudgeClipsFine(int32_t dir) {
@@ -599,7 +607,7 @@ bool Editor::nudgeClipsFine(int32_t dir) {
   if (first == std::numeric_limits<Ticks>::max()) return false;
   const Ticks dt = std::max<Ticks>(dir * drag::kFineNudge, -first);
   if (dt == 0) return false;
-  return apply(doc::ops::moveClipsBy(p, ctx_.store().ids(), sel_.clips, dt), "Move", true);
+  return apply(doc::ops::moveClipsBy(p, ctx_.store().ids(), sel_.clips, dt, followOptions(p)), "Move", true);
 }
 
 bool Editor::moveClipsRows(int32_t dir) {
@@ -637,7 +645,7 @@ bool Editor::moveClipsRows(int32_t dir) {
     std::vector<doc::ops::ClipMove> moves;
     moves.reserve(items.size());
     for (const Item& it : items) moves.push_back({it.ref, rows[static_cast<size_t>(it.row + d)].id, it.start});
-    if (!apply(doc::ops::moveClips(p, ctx_.store().ids(), moves), "Move", true)) return false;
+    if (!apply(doc::ops::moveClips(p, ctx_.store().ids(), moves, followOptions(p)), "Move", true)) return false;
     geo().revealRow(std::clamp(items.front().row + d, 0, n - 1));
     return true;
   }
@@ -1326,7 +1334,7 @@ void Editor::commitDrag() {
       if (d.drow != 0 && c.row >= 0) m.toTrack = rows[static_cast<size_t>(c.row + d.drow)].id;
       moves.push_back(m);
     }
-    doc::ops::MoveClipsOptions o;
+    doc::ops::MoveClipsOptions o = followOptions(p);  // LK.1: the envelopes follow unless locked
     o.copy = d.copy;
     (void)apply(doc::ops::moveClips(p, ids, moves, o), d.copy ? "Copy" : "Move", true);
     return;
@@ -1434,6 +1442,7 @@ bool Editor::fillClipboard(Clipboard& out) const {
   struct Src {
     int32_t index;
     doc::ClipSlot clip;
+    doc::TrackId track;  // LK.1: where it was copied from
   };
   std::vector<Src> src;
   Ticks origin = 0;
@@ -1445,7 +1454,7 @@ bool Editor::fillClipboard(Clipboard& out) const {
     if (!ch.error.empty()) return false;
     for (const doc::ClipRef& r : inside)
       if (const int32_t mi = midiIndex(r.track); mi >= 0)
-        if (const doc::ClipSlot* c = findClip(*ch.snap, r)) src.push_back({mi, *c});
+        if (const doc::ClipSlot* c = findClip(*ch.snap, r)) src.push_back({mi, *c, r.track});
     origin = s;
     out.length = e - s;
     // Offsets from the first selected MIDI row, even if it has no clip in the range.
@@ -1464,7 +1473,7 @@ bool Editor::fillClipboard(Clipboard& out) const {
       const int32_t mi = midiIndex(r.track);
       if (i < 0 || mi < 0) continue;
       const doc::ClipSlot& c = t->clips[static_cast<size_t>(i)];
-      src.push_back({mi, c});
+      src.push_back({mi, c, r.track});
       lo = std::min(lo, c.start());
       hi = std::max(hi, c.end());
       first = std::min(first, mi);
@@ -1476,6 +1485,7 @@ bool Editor::fillClipboard(Clipboard& out) const {
   }
   for (const Src& x : src) {
     doc::ClipSlot c = x.clip;
+    const Ticks from = c.start();
     if (c.audio) {  // the start relative to the origin; pasting re-derives a warp-Off clip's length at its new start
       auto a = std::make_shared<doc::AudioClip>(*c.audio);
       a->start -= origin;
@@ -1485,7 +1495,7 @@ bool Editor::fillClipboard(Clipboard& out) const {
       n->start -= origin;
       c.clip = std::move(n);
     }
-    out.clips.push_back({static_cast<uint32_t>(x.index), std::move(c)});
+    out.clips.push_back({static_cast<uint32_t>(x.index), std::move(c), x.track, from});
   }
   return !out.clips.empty() || out.length > 0;
 }
@@ -1530,6 +1540,16 @@ bool Editor::pasteAt(const Clipboard& cb, Ticks at, int32_t firstMidi, std::stri
     const doc::ClipRef ref{track, c.id};
     if (!ch.run(doc::AddClip{track, c.clip, c.audio})) break;
     made.push_back(ref);
+    // LK.1: on the track it was copied from, the clip brings the envelopes of its source range (unless locked).
+    if (!ch.snap->lockEnvelopes && e.track == track && e.from != start) {
+      const doc::ops::AutomationCopy one[1] = {{e.from, start, c.length()}};
+      const doc::ops::EditResult a = doc::ops::copyTrackAutomation(*ch.snap, ids, track, one);
+      if (!a) {
+        ch.error = a.error().message;
+        break;
+      }
+      if (!a->empty() && !ch.run(a->command)) break;
+    }
   }
   if (!ch.error.empty()) {
     ctx_.setStatus(std::string(what) + ": " + ch.error);
@@ -1599,7 +1619,7 @@ bool Editor::duplicateSelection() {
     return pasteAt(cb, end, first, "Duplicate", true);
   }
   if (sel_.clips.empty()) return false;
-  return apply(doc::ops::duplicateClips(*ctx_.doc(), ctx_.store().ids(), sel_.clips), "Duplicate", true);
+  return apply(doc::ops::duplicateClips(*ctx_.doc(), ctx_.store().ids(), sel_.clips, !ctx_.doc()->lockEnvelopes), "Duplicate", true);
 }
 
 bool Editor::splitSelection() {

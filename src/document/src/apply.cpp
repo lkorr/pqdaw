@@ -2121,6 +2121,14 @@ Res apply_(const Snapshot& s, const SetMtsEspSource& c, ChangeSet& cs) {  // VP.
   return Snapshot(std::move(np));
 }
 
+Res apply_(const Snapshot& s, const SetLockEnvelopes& c, ChangeSet& cs) {  // LK.1
+  if (s->lockEnvelopes == c.locked) return s;
+  auto np = copyOf(s);
+  np->lockEnvelopes = c.locked;
+  cs.mark(kChangeMeta);  // read by the clip edits; nothing plays differently
+  return Snapshot(std::move(np));
+}
+
 // ---- Devices (T4.1) -----------------------------------------------------------------------------
 
 // ---- Device lists: edits of a FRESH copy of a track's list (Track::devices of a mutableTrack) ------------------------
@@ -3107,7 +3115,7 @@ constexpr std::array<std::string_view, std::variant_size_v<CommandVariant>> kLab
     "Add Automation Lane", "Delete Automation Lane", "Add Breakpoints", "Delete Breakpoints", "Edit Breakpoints",
     "Tempo", "Time Signature", "Loop", "Add Locator", "Delete Locator", "Edit Locator", "Add Groove", "Delete Groove", "Edit Groove", "Track Groove",
     "Add Tuning", "Delete Tuning", "Rename Tuning", "Tuning Colour", "Edit Tuning", "Tuning Parameter",
-    "Default Tuning", "MTS-ESP Source",
+    "Default Tuning", "MTS-ESP Source", "Lock Envelopes",
     "Add Device", "Delete Device", "Move Device", "Activate Device", "Device Parameter", "Device Setting",
     "Rename Device", "Resize Editor", "Configure Plugin Param", "Device Group", "Knob Curve", "Edit Panel",
     "Add Wire", "Delete Wire", "Wire Amount", "Modulation Polarity", "Modulation Law", "Wire Reducer", "Cable Signal",

@@ -1573,6 +1573,9 @@ struct Project {
   // default table; invalid (or not a MIDI track of the project): the project's default tuning (Project::defaultTuning)
   // through the default note input. Not checked against the tracks: a deleted track falls back to the default.
   TrackId mtsEspSource;
+  // LK.1 (Live's Lock Envelopes; SPEC §9.6): false (the default) = a clip moved, nudged, copied, duplicated or pasted
+  // on its track takes the automation of its range with it; true = the envelopes stay where they are in time.
+  bool lockEnvelopes = false;
 };
 // Deep equality (pointer-equal subtrees are not descended into).
 bool operator==(const Project& a, const Project& b) noexcept;

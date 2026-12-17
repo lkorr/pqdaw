@@ -1015,7 +1015,7 @@ bool operator==(const Project& a, const Project& b) noexcept {
          a.masterGroove == b.masterGroove &&
          deepEqList(a.tracks, b.tracks) && deepEqList(a.returns, b.returns) && deepEq(a.master, b.master) &&
          (a.wires == b.wires || wiresOf(a) == wiresOf(b)) && (a.samples == b.samples || samplesOf(a) == samplesOf(b)) &&
-         a.punch == b.punch && a.record == b.record && a.mtsEspSource == b.mtsEspSource &&
+         a.punch == b.punch && a.record == b.record && a.mtsEspSource == b.mtsEspSource && a.lockEnvelopes == b.lockEnvelopes &&
          (a.controlMappings == b.controlMappings || controlMappingsOf(a) == controlMappingsOf(b));
 }
 

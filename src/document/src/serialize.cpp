@@ -264,6 +264,10 @@ public:
       w_.key("mtsEspSource");
       w_.integer(p.mtsEspSource.value);
     }
+    if (p.lockEnvelopes) {  // LK.1 (absent: unlocked)
+      w_.key("lockEnvelopes");
+      w_.boolean(true);
+    }
     viewState(p, view);
     w_.endObject();
     out_ += "\n";
@@ -1991,9 +1995,9 @@ public:
     static constexpr std::string_view K[] = {"schemaVersion", "timeline", "loop",   "locators", "tunings",
                                              "tracks",        "returns",  "master", "view",     "wires",
                                              "samples",       "punch",    "record", "defaultTuning",
-                                             "controlMappings", "mtsEspSource", "grooves"};
+                                             "controlMappings", "mtsEspSource", "grooves", "lockEnvelopes"};
     enum { kVer, kTimeline, kLoop, kLocators, kTunings, kTracks, kReturns, kMaster, kView, kWires, kSamples, kPunch,
-           kRecord, kDefaultTuning, kControlMappings, kMtsEspSource, kGrooves };
+           kRecord, kDefaultTuning, kControlMappings, kMtsEspSource, kGrooves, kLockEnvelopes };
     auto np = std::make_shared<Project>();
     LoadedProject out;
     Members m(r_, root, K);
@@ -2023,6 +2027,7 @@ public:
         case kControlMappings: mappings = controlMappingList(at); break;  // VP.9
         case kMtsEspSource: np->mtsEspSource = TrackId{ref(at)}; break;   // VP.11
         case kGrooves: np->grooves = grooveSlots(at); break;  // GL.5
+        case kLockEnvelopes: np->lockEnvelopes = r_.readBool(at); break;  // LK.1
       }
     }
     m.require({kVer, kTimeline, kLoop, kLocators, kTunings, kTracks, kReturns, kMaster});

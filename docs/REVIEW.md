@@ -4253,3 +4253,14 @@ Per display (how it was drawn → what was wrong → what changed):
   blocks, groups with their contents and inner cables, copied into the same group, placed to the right, selected.
 - Try: select a phrase in the roll and press Ctrl+D a few times; in the Project Patch select a module and Ctrl+D.
 - Goldens: none.
+
+## 2026-12-17 · LK.1 👁 · Lock Envelopes (task/LK.1-lock-envelopes)
+- What: a "Lock" switch at the right end of the control bar (Live's Lock Envelopes; saved with the project, one undo
+  step). Off (default): moving, nudging (arrows), Alt-copying, Ctrl+D duplicating, pasting or range-duplicating a clip
+  takes the automation of its time range on its track with it (a paste: when it lands on the track it was copied
+  from); several clips, adjacent ones and several tracks move their envelopes together in one undo step. On: the
+  envelopes stay put. To make room at 1280 px the grid readout went from 84 to 52 px (long grids such as "4 Bars 3:2"
+  may be cut on the left).
+- Try: draw a volume ramp under a clip, drag the clip; then press Lock and drag again.
+- Goldens: 172 re-recorded, every one only in the control bar row (its right group shifted; the scaled ones at 1.5x /
+  2x, the bar crops control-bar-keyboard-on / -off, sampler-panel-radial's top strip).

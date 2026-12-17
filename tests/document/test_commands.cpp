@@ -152,6 +152,13 @@ std::vector<Case> cases() {
   c.push_back({"SetRecordSettings (Meta)", [](Fixture&) -> Command {
                  return SetRecordSettings{RecordSettings{2, true, -12.0f, true, pq::kPpq / 4}};
                }, M, [](Fixture& f, const ChangeSet&) { CHECK(f.doc().record.countInBars == 2); }});
+  c.push_back({"SetLockEnvelopes (LK.1, Meta)", [](Fixture&) -> Command { return SetLockEnvelopes{true}; }, M,
+               [](Fixture& f, const ChangeSet&) {
+                 CHECK(f.doc().lockEnvelopes);
+                 const auto text = serializeProject(f.doc());
+                 REQUIRE(text.ok());
+                 CHECK(text->find("\"lockEnvelopes\": true") != std::string::npos);  // saved
+               }});
   c.push_back({"SetMtsEspSource (VP.11, Meta)", [](Fixture& f) -> Command { return SetMtsEspSource{f.bass}; }, M,
                [](Fixture& f, const ChangeSet&) {
                  CHECK(f.doc().mtsEspSource == f.bass);
@@ -1080,6 +1087,7 @@ TEST_CASE("commands: no-op commands keep the snapshot and record nothing") {
       SetPunch{PunchRegion{}},
       SetRecordSettings{RecordSettings{}},
       SetMtsEspSource{TrackId{}},  // VP.11: the default tuning
+      SetLockEnvelopes{false},     // LK.1: unlocked by default
   };
   for (const Command& c : noops) {
     CAPTURE(std::string(label(c)));
