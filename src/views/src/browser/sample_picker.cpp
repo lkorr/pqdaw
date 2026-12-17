@@ -9,8 +9,10 @@
 
 #include "../common/menu_parts.h"
 #include "../common/paint.h"
+#include "browser_parts.h"
 #include "pq/library/index.h"
 #include "pq/library/usage.h"
+#include "pq/ui/drag.h"
 #include "pq/ui/text.h"
 #include "pq/ui/theme.h"
 #include "pq/views/browser/library.h"
@@ -45,6 +47,33 @@ std::string bpmText(float b) {
   return buf;
 }
 
+constexpr double kPollSeconds = 1.0 / 30.0;  // the playhead while the audition plays (as the browser's)
+
+// SP.2: `s` shortened in the middle to fit `avail` px ("Long kick … room.wav"); whole when it fits. Cuts at UTF-8
+// character boundaries; O(log n) measures.
+std::string middleEllipsis(ui::TextSystem& ts, ui::FontId font, std::string_view s, int32_t avail) {
+  if (ts.measure(font, s) <= avail) return std::string(s);
+  static constexpr std::string_view kDots = "\xE2\x80\xA6";
+  auto boundary = [&](size_t i) {  // back to a character start
+    while (i > 0 && i < s.size() && (static_cast<unsigned char>(s[i]) & 0xC0) == 0x80) --i;
+    return i;
+  };
+  std::string best(kDots);
+  size_t lo = 0, hi = s.size();
+  while (lo < hi) {  // the most bytes kept (half from each end) that fit
+    const size_t keep = (lo + hi + 1) / 2;
+    const size_t head = boundary(keep / 2 + keep % 2), tail = boundary(s.size() - keep / 2);
+    std::string t = std::string(s.substr(0, head)) + std::string(kDots) + std::string(s.substr(std::max(tail, head)));
+    if (ts.measure(font, t) <= avail) {
+      best = std::move(t);
+      lo = keep;
+    } else {
+      hi = keep - 1;
+    }
+  }
+  return best;
+}
+
 // A file's root key (a MIDI note from its sampler chunk) as a name: 60 → "C4".
 std::string keyText(int8_t note) {
   if (note < 0) return {};
@@ -59,6 +88,13 @@ SamplePicker::SamplePicker(ViewContext& ctx, SamplePickerOptions options)
   setFocusable(true);
   setAcceptsTextInput(true);
   setVisualOverflow(ui::Insets::all(8));
+  setLayout(ui::LayoutKind::Custom);
+  // SP.2: the remembered size, and the browser's preview strip at the bottom over this picker.
+  if (const ViewPrefs& vp = ctx_.viewPrefs(); vp.samplePickerWidth > 0.0f) w_ = std::clamp(vp.samplePickerWidth, kMinWidth, kMaxSize);
+  if (const ViewPrefs& vp = ctx_.viewPrefs(); vp.samplePickerHeight > 0.0f) h_ = std::clamp(vp.samplePickerHeight, kMinHeight, kMaxSize);
+  strip_ = &add<browser::PreviewStrip>(*this);
+  strip_->waveform().setInfo("Preview", "The sample you clicked. Click in it to play from there (scrub); the line follows the "
+                                        "preview.");
   searcher_ = std::make_unique<library::Searcher>();
   // The worker's result comes back through the UI poster (the app's; without one — tests, scenes — waitForSearch()).
   searcher_->setOnResult([post = ctx_.uiPoster(), alive = std::weak_ptr<char>(life_), this](uint64_t) {
@@ -74,7 +110,9 @@ SamplePicker::SamplePicker(ViewContext& ctx, SamplePickerOptions options)
   submit();
 }
 
-SamplePicker::~SamplePicker() = default;
+SamplePicker::~SamplePicker() {
+  if (pollTimer_) cancelTimer(pollTimer_);
+}
 
 SampleSort SamplePicker::sort() const noexcept { return ctx_.viewPrefs().samplePickerSort; }
 
@@ -208,7 +246,38 @@ std::string SamplePicker::rowDetail(int32_t row) const {
 ui::ISize SamplePicker::contentExtent(ui::ISize viewport) const {
   const ui::UiScale s = tree() ? tree()->uiScale() : ui::UiScale{};
   const int32_t margin = 2 * s.px(12);
-  return {std::min(s.px(kWidth), std::max(s.px(380), viewport.w - margin)), std::min(s.px(kHeight), std::max(s.px(300), viewport.h - margin))};
+  return {std::min(s.px(w_), std::max(s.px(kMinWidth), viewport.w - margin)),
+          std::min(s.px(h_), std::max(s.px(kMinHeight), viewport.h - margin))};
+}
+
+IRect SamplePicker::stripRect() const noexcept {
+  const ui::UiScale s = tree() ? tree()->uiScale() : ui::UiScale{};
+  const IRect r = rect();
+  const int32_t e = s.px(kEdge), h = s.px(kStripHeight);
+  return {r.x + 1, r.bottom() - e - h, std::max(0, r.w - 1 - e), h};
+}
+
+void SamplePicker::arrange(ui::LayoutPass& pass) { pass.place(*strip_, stripRect()); }
+
+ui::Widget& SamplePicker::strip() const noexcept { return *strip_; }
+
+uint8_t SamplePicker::edgeAt(Vec2 p) const noexcept {
+  const IRect r = rect();
+  if (!r.contains(p)) return 0;
+  const float e = static_cast<float>(tree() ? tree()->uiScale().px(kEdge) : static_cast<int32_t>(kEdge));
+  uint8_t m = 0;
+  if (p.x >= static_cast<float>(r.right()) - e) m |= 1;
+  if (p.y >= static_cast<float>(r.bottom()) - e) m |= 2;
+  return m;
+}
+
+ui::Cursor SamplePicker::cursorAt(Vec2 pos) const {
+  switch (resize_ ? resize_ : edgeAt(pos)) {
+    case 1: return ui::Cursor::ResizeEW;
+    case 2: return ui::Cursor::ResizeNS;
+    case 3: return ui::Cursor::ResizeNWSE;
+    default: return ui::Cursor::Arrow;
+  }
 }
 
 SamplePicker::Metrics SamplePicker::metrics() const noexcept {
@@ -226,7 +295,8 @@ SamplePicker::Metrics SamplePicker::metrics() const noexcept {
 IRect SamplePicker::listRect() const noexcept {
   const Metrics m = metrics();
   const IRect r = rect();
-  return {r.x + 1, r.y + m.header, std::max(0, r.w - 2), std::max(0, r.h - m.header - 1)};
+  const IRect st = stripRect();  // SP.2: the list ends above the preview strip
+  return {r.x + 1, r.y + m.header, std::max(0, r.w - 2), std::max(0, st.y - (r.y + m.header))};
 }
 
 IRect SamplePicker::sortRect(SampleSort s) const noexcept {
@@ -277,15 +347,103 @@ void SamplePicker::setHighlighted(int32_t row, bool play) {
   if (play) audition(row);
 }
 
-// As the browser's selection does: the head loads now; with the preview on it plays.
-void SamplePicker::audition(int32_t row) {
+// As the browser's selection does: the head loads now; with the preview on (or `play`: a click) it plays. SP.2: the
+// strip shows its waveform.
+void SamplePicker::audition(int32_t row, bool play) {
   if (row < 0 || row >= static_cast<int32_t>(rows_.size()) || !index_) return;
   Library& lib = ctx_.library();
+  const uint32_t e = rows_[static_cast<size_t>(row)].entry;
+  const std::string path = index_->path(e);
+  auditionIndex_ = index_;
+  auditionEntry_ = e;
+  auditionSeconds_ = index_->seconds(e);
+  overviews_.request(ctx_, path, [alive = std::weak_ptr<char>(life_), this] {
+    if (alive.lock()) strip_->waveform().markDirty();
+  });
+  strip_->waveform().markDirty();
   PreviewPort* port = lib.preview();
   if (!port) return;
-  const uint32_t e = rows_[static_cast<size_t>(row)].entry;
-  port->select(index_->path(e));
-  if (lib.previewSettings().on) (void)lib.playPreview(*index_, e, 0.0);
+  port->select(path);
+  if (play || lib.previewSettings().on) {
+    (void)lib.playPreview(*index_, e, 0.0);
+    if (!pollTimer_) pollTimer_ = requestTimer(kPollSeconds);
+  }
+}
+
+void SamplePicker::stopAudition() {
+  if (PreviewPort* port = ctx_.library().preview(); port && port->playing()) port->stop();
+  strip_->waveform().markDirty();
+}
+
+int32_t SamplePicker::auditioned() const noexcept {
+  if (!auditionIndex_ || auditionIndex_ != index_) return -1;
+  for (size_t i = 0; i < rows_.size(); ++i)
+    if (rows_[i].entry == auditionEntry_) return static_cast<int32_t>(i);
+  return -1;
+}
+
+void SamplePicker::clickAudition(int32_t row) {
+  if (row < 0 || row >= static_cast<int32_t>(rows_.size())) return;
+  PreviewPort* port = ctx_.library().preview();
+  if (row == auditioned() && port && port->playing()) {  // the playing row again: stop
+    setHighlighted(row, false);
+    stopAudition();
+    return;
+  }
+  setHighlighted(row, false);
+  audition(row, true);
+}
+
+double SamplePicker::previewPosition() {
+  PreviewPort* port = ctx_.library().preview();
+  return port && port->playing() ? port->position() : -1.0;
+}
+
+void SamplePicker::scrubTo(double seconds) {
+  PreviewPort* port = ctx_.library().preview();
+  if (!port || !auditionIndex_) return;
+  if (!port->scrub(seconds)) (void)ctx_.library().playPreview(*auditionIndex_, auditionEntry_, seconds);
+  if (!pollTimer_) pollTimer_ = requestTimer(kPollSeconds);
+  strip_->waveform().markDirty();
+}
+
+bool SamplePicker::previewOn() const noexcept { return ctx_.library().previewSettings().on; }
+
+void SamplePicker::setPreviewOn(bool on) {
+  if (on == previewOn()) return;
+  ctx_.library().setPreviewOn(on);
+  if (!on) stopAudition();
+  strip_->sync();
+}
+
+bool SamplePicker::sync() const noexcept { return ctx_.library().previewSettings().sync; }
+
+void SamplePicker::setSync(bool on) {
+  if (on == sync()) return;
+  ctx_.library().setPreviewSync(on);
+  strip_->sync();
+  PreviewPort* port = ctx_.library().preview();
+  if (port && port->playing() && auditionIndex_)
+    (void)ctx_.library().playPreview(*auditionIndex_, auditionEntry_, std::max(0.0, port->position()));
+}
+
+void SamplePicker::onTimer(uint32_t id) {
+  if (id != pollTimer_) return;
+  pollTimer_ = 0;
+  strip_->waveform().markDirty();  // the playhead
+  if (PreviewPort* port = ctx_.library().preview(); port && port->playing()) pollTimer_ = requestTimer(kPollSeconds);
+}
+
+bool SamplePicker::nameCut(int32_t row) const noexcept {
+  return row >= 0 && static_cast<size_t>(row) < cut_.size() && cut_[static_cast<size_t>(row)] != 0;
+}
+
+void SamplePicker::savedSize() {
+  ViewPrefs p = ctx_.viewPrefs();
+  if (p.samplePickerWidth == w_ && p.samplePickerHeight == h_) return;
+  p.samplePickerWidth = w_;
+  p.samplePickerHeight = h_;
+  ctx_.setViewPrefs(p);
 }
 
 bool SamplePicker::choose() {
@@ -317,9 +475,41 @@ void SamplePicker::close() {
 bool SamplePicker::onPointer(const ui::PointerEvent& e) {
   switch (e.type) {
     case ui::PointerType::Move: {
+      if (resize_) {  // SP.2: an edge drag: the size follows (the overlay re-places the picker at its next layout)
+        const float k = tree() ? tree()->uiScale().factor : 1.0f;
+        if (resize_ & 1) w_ = std::clamp(resizeW0_ + (e.pos.x - resizeAt_.x) / k, kMinWidth, kMaxSize);
+        if (resize_ & 2) h_ = std::clamp(resizeH0_ + (e.pos.y - resizeAt_.y) / k, kMinHeight, kMaxSize);
+        invalidateArrange();
+        if (ui::Widget* up = parent()) up->invalidateArrange();
+        markDirty();
+        return true;
+      }
+      if (pressRow_ >= 0 && !dragStarted_ && tree() && index_ && pressRow_ < static_cast<int32_t>(rows_.size())) {
+        // SP.2: a row dragged out travels as the browser's drag (a lane takes it as a placement).
+        const float d = std::fabs(e.pos.x - pressAt_.x) + std::fabs(e.pos.y - pressAt_.y);
+        if (d > 5.0f * tree()->scale()) {
+          dragStarted_ = true;
+          ui::DragPayload pl;
+          pl.kind = ui::DragKind::BrowserItems;
+          const uint32_t entry = rows_[static_cast<size_t>(pressRow_)].entry;
+          pl.paths.push_back(index_->path(entry));
+          pl.ids.push_back(entry);
+          pl.label = std::string(index_->name(entry));
+          (void)tree()->beginDrag(std::move(pl));
+          return true;
+        }
+      }
       // BR.X: hover highlights, it does not audition (sweeping across the list would play every row); after the keys
       // moved the highlight, only a real move of the pointer takes it (a nudge leaves the keyboard's choice).
       pointer_ = e.pos;
+      {  // SP.2: the hovered row's whole name in the tooltip when it was shortened
+        const int32_t r = rowAt(e.pos);
+        if (r != hoverRow_) {
+          hoverRow_ = r;
+          tip_ = nameCut(r) ? rowName(r) : std::string();
+          infoChanged();
+        }
+      }
       if (!hoverArmed_) {
         const float slop = static_cast<float>(tree() ? tree()->uiScale().px(kHoverSlop) : static_cast<int32_t>(kHoverSlop));
         if (std::fabs(e.pos.x - armAt_.x) < slop && std::fabs(e.pos.y - armAt_.y) < slop) return true;
@@ -330,15 +520,38 @@ bool SamplePicker::onPointer(const ui::PointerEvent& e) {
     }
     case ui::PointerType::Down: {
       if (e.button != ui::PointerButton::Left) return true;
+      if (const uint8_t edge = edgeAt(e.pos)) {  // SP.2: resize from the right / bottom edge
+        resize_ = edge;
+        resizeAt_ = e.pos;
+        resizeW0_ = w_;
+        resizeH0_ = h_;
+        return true;
+      }
       for (const SampleSort s : {SampleSort::Relevance, SampleSort::MostUsed})
         if (sortRect(s).contains(e.pos)) {
           if (!sortInert()) setSort(s);
           return true;
         }
       if (const int32_t r = rowAt(e.pos); r >= 0) {
-        setHighlighted(r);
-        (void)choose();
+        if (e.clickCount >= 2) {  // SP.2 (D2): a double-click places
+          setHighlighted(r);
+          (void)choose();
+          return true;
+        }
+        clickAudition(r);  // a click auditions (the playing row: stops)
+        pressRow_ = r;
+        pressAt_ = e.pos;
+        dragStarted_ = false;
       }
+      return true;
+    }
+    case ui::PointerType::Up: {
+      if (resize_) {
+        resize_ = 0;
+        savedSize();
+      }
+      pressRow_ = -1;
+      dragStarted_ = false;
       return true;
     }
     case ui::PointerType::Wheel: {
@@ -351,6 +564,15 @@ bool SamplePicker::onPointer(const ui::PointerEvent& e) {
     }
     default: return true;  // presses inside never reach the layer (no outside-dismiss)
   }
+}
+
+void SamplePicker::onCaptureLost() {
+  if (resize_) {
+    resize_ = 0;
+    savedSize();
+  }
+  pressRow_ = -1;
+  dragStarted_ = false;
 }
 
 bool SamplePicker::onKey(const ui::KeyEvent& e) {
@@ -407,8 +629,10 @@ ui::InfoText SamplePicker::info() const {
   std::string enter = opt_.onChoose ? "Enter chooses it" + (opt_.chooseText.empty() ? std::string() : " (" + opt_.chooseText + ")")
                       : opt_.where  ? std::string("Enter places it on the lane under the pointer")
                                     : std::string("Enter places it on the selected track at the insert marker");
-  infoBody_ = "Type to search the library's samples. Up / Down choose and play the sample, " + enter +
-              ", Tab switches Relevance / Most used (with search text), Esc closes.";
+  infoBody_ = (tip_.empty() ? std::string() : tip_ + "\n\n") +
+              "Type to search the library's samples. A click plays a sample (again: stops it), Up / Down choose and "
+              "play, " + enter + " (a double-click too, or drag it onto a lane), Tab switches Relevance / Most used "
+              "(with search text), Esc closes. Drag the right or bottom edge to make the picker wider or taller.";
   return {"Sample picker", infoBody_};
 }
 
@@ -479,23 +703,39 @@ void SamplePicker::paintMenu(ui::PaintContext& ctx) {
   const IRect l = listRect();
   ctx.dl.pushClip(l.toRect());
   const int32_t firstRow = m.rowH > 0 ? std::max(0, (scroll_ - m.pad / 2) / m.rowH) : 0;
+  cut_.assign(rows_.size(), 0);
+  const int32_t playing = auditioned();
   for (int32_t i = firstRow; i < static_cast<int32_t>(rows_.size()); ++i) {
     const IRect rr = rowRect(i);
     if (rr.y > l.bottom()) break;
     const bool hi = i == hi_;
     if (hi) menu_parts::rowHighlight(ctx, menu_parts::rowCell(ctx, rr));
     const Rgba ink = hi ? ui::lerp(th->text.primary, F.signal, 0.25f) : th->text.primary;
-    // The secondary text (folder, length, tempo, key, uses): quiet, right-aligned, at most 3/5 of the row.
-    const std::string detail = rowDetail(i);
-    int32_t detailW = 0;
-    if (!detail.empty()) {
-      detailW = std::min(ts.measure(f->small, detail), rr.w * 3 / 5);
-      paint::text(ctx, f->small, IRect{rr.right() - m.pad - ctx.scale.px(10) - detailW, rr.y, detailW, rr.h}, detail,
-                  hi ? ui::lerp(F.ink, F.signal, 0.35f) : F.ink, ui::TextAlign::Right, 0, 0);
-      detailW += ctx.scale.px(12);
-    }
+    // SP.2: the name first. The secondary text (folder, length, tempo, key, uses: quiet, right-aligned) takes what the
+    // name leaves (cut, or gone below 48 px); a name wider than the row is shortened in the middle (tooltip: whole).
+    const int32_t padL = m.pad + ctx.scale.px(10), padR = m.pad + ctx.scale.px(10), gapW = ctx.scale.px(12);
+    const int32_t avail = rr.w - padL - padR;
     const std::string_view name = index_->stem(rows_[static_cast<size_t>(i)].entry);
-    (void)paint::text(ctx, f->body, rr, name, ink, ui::TextAlign::Left, m.pad + ctx.scale.px(10), m.pad + ctx.scale.px(10) + detailW);
+    const int32_t nameW = ts.measure(f->body, name);
+    const std::string detail = rowDetail(i);
+    int32_t detailW = detail.empty() ? 0 : std::min(ts.measure(f->small, detail), std::max(0, avail - nameW - gapW));
+    if (detailW < ctx.scale.px(48)) detailW = 0;
+    if (detailW > 0)
+      paint::text(ctx, f->small, IRect{rr.right() - padR - detailW, rr.y, detailW, rr.h}, detail,
+                  hi ? ui::lerp(F.ink, F.signal, 0.35f) : F.ink, ui::TextAlign::Right, 0, 0);
+    const int32_t nameAvail = avail - (detailW > 0 ? detailW + gapW : 0);
+    if (nameW > nameAvail) {
+      cut_[static_cast<size_t>(i)] = 1;
+      (void)paint::text(ctx, f->body, IRect{rr.x + padL, rr.y, nameAvail, rr.h}, middleEllipsis(ts, f->body, name, nameAvail), ink,
+                        ui::TextAlign::Left, 0, 0);
+    } else {
+      (void)paint::text(ctx, f->body, IRect{rr.x + padL, rr.y, nameAvail, rr.h}, name, ink, ui::TextAlign::Left, 0, 0);
+    }
+    if (i == playing) {  // the auditioned row: a small mark at its left edge
+      const float cy = static_cast<float>(rr.y) + static_cast<float>(rr.h) * 0.5f, x = static_cast<float>(rr.x + m.pad);
+      const float a = static_cast<float>(ctx.scale.px(3));
+      ctx.dl.addTriangleFilled({x, cy - a}, {x + a * 1.5f, cy}, {x, cy + a}, F.signal);
+    }
   }
   if (rows_.empty()) {
     const char* msg = !index_ || index_->entryCount() == 0 ? "No sample folders yet: add one in the browser (Places)"
@@ -506,6 +746,15 @@ void SamplePicker::paintMenu(ui::PaintContext& ctx) {
   }
   ctx.dl.popClip();
   menu_parts::scrollThumb(ctx, l, scroll_, contentHeight());
+  {  // SP.2: the resize corner's grip (a triangle of dots)
+    const float d = static_cast<float>(std::max(1, ctx.scale.px(2))), st = static_cast<float>(ctx.scale.px(4));
+    const float x1 = static_cast<float>(r.right() - ctx.scale.px(3)) - d, y1 = static_cast<float>(r.bottom() - ctx.scale.px(3)) - d;
+    for (int i = 0; i < 3; ++i)
+      for (int j = 0; i + j < 3; ++j) {
+        const float x = x1 - st * static_cast<float>(i), y = y1 - st * static_cast<float>(j);
+        ctx.dl.addRectFilled({x, y, x + d, y + d}, ui::mulAlpha(F.ink, 0.7f));
+      }
+  }
 }
 
 SamplePicker* openSamplePicker(ui::Widget& from, Vec2 at, ViewContext& ctx, SamplePickerOptions options) {

@@ -724,7 +724,7 @@ private:
   void damageWidget(const Widget& w) noexcept;
   void noteOverflow(const Insets& o) noexcept;
   void paintWidget(Widget& w, PaintContext& ctx);
-  Widget* hitRec(Widget& w, Vec2 p) const noexcept;
+  Widget* hitRec(Widget& w, Vec2 p, const Widget* skip = nullptr) const noexcept;  // skip: that subtree is not there
   void updateHover(Vec2 p);
   bool bubblePointer(Widget* from, const PointerEvent& e, bool only = false);  // only: `from` alone (BR.AJ)
   bool runBinding(ScopeId scope, const KeyEvent& e, KeyResult& result) const;

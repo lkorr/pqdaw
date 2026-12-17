@@ -125,8 +125,6 @@ BrowserPanel::BrowserPanel(Shell& shell)
 }
 
 BrowserPanel::~BrowserPanel() {
-  if (overviewCancel_) overviewCancel_->store(true, std::memory_order_relaxed);  // a running build ends; join below
-  overviewWorker_.reset();
   lib_.setHotSwapHandler(nullptr);
   if (pollTimer_) cancelTimer(pollTimer_);
   if (indexTimer_) cancelTimer(indexTimer_);
@@ -866,9 +864,7 @@ void BrowserPanel::loadInPlace() {
 
 void BrowserPanel::selectionChanged(bool preview) {
   PreviewPort* port = lib_.preview();
-  overview_.reset();
-  samples_.reset();
-  overviewFor_.clear();
+  overviews_.clear();
   if (selected_ < 0 || !index_) {
     strip_->markDirty();
     return;
@@ -887,42 +883,7 @@ void BrowserPanel::selectionChanged(bool preview) {
 }
 
 void BrowserPanel::requestOverview() {
-  const std::string path = selectedPath();
-  if (path.empty() || path == overviewFor_) return;
-  overviewFor_ = path;
-  const uint64_t gen = ++overviewGen_;
-  media::OverviewRequest req;
-  req.path = std::filesystem::path(std::u8string(path.begin(), path.end()));
-  req.cacheDir = ctx_.waveforms().sharedCacheDir();  // the app's shared cache (none in tests and scenes)
-  req.cacheLimitBytes = req.cacheDir.empty() ? 0 : (1ull << 30);
-  if (!ctx_.uiPoster()) {  // tests, scenes: here
-    if (auto o = media::loadOrBuildOverview(req)) {
-      overview_ = *o;
-      if (overview_->frames() <= kPreviewSampleFrames)  // WF.1
-        if (auto w = media::readSampleWindow(req.path, 0, static_cast<int64_t>(overview_->frames()))) samples_ = *w;
-    }
-    return;
-  }
-  // One worker (M5 review H6: it was a detached thread per selection, so holding Down ran N full decodes at once). A
-  // newer selection makes queued jobs return at once and cancels a running build. (BR.U: at normal priority — in
-  // Windows' background mode the preview's waveform did not appear while the cores were busy.)
-  if (!overviewWorker_) overviewWorker_ = std::make_unique<media::AnalysisWorker>();
-  if (overviewCancel_) overviewCancel_->store(true, std::memory_order_relaxed);
-  overviewCancel_ = std::make_shared<std::atomic<bool>>(false);
-  overviewWorker_->post([req, gen, cancel = overviewCancel_, post = ctx_.uiPoster(), alive = std::weak_ptr<char>(life_), this] {
-    if (cancel->load(std::memory_order_relaxed)) return;  // a newer selection came first
-    auto o = media::loadOrBuildOverview(req, {}, cancel.get());
-    if (!o || cancel->load(std::memory_order_relaxed)) return;
-    media::SampleWindowPtr samples;  // WF.1: a short sample's frames (the strip draws them)
-    if ((*o)->frames() <= kPreviewSampleFrames)
-      if (auto w = media::readSampleWindow(req.path, 0, static_cast<int64_t>((*o)->frames()))) samples = *w;
-    post([o = *o, samples, gen, alive, this] {
-      if (!alive.lock() || gen != overviewGen_) return;
-      overview_ = o;
-      samples_ = samples;
-      strip_->markDirty();
-    });
-  });
+  overviews_.request(ctx_, selectedPath(), [this] { strip_->markDirty(); });  // SP.2: the loader the picker shares
 }
 
 double BrowserPanel::previewLength() const noexcept {

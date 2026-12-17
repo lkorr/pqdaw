@@ -5374,3 +5374,12 @@ Note retrigger: (a) `voice.trigger` (inside an instrument) OR the rising edge of
 track's note gate); (b) wire the track's notes automatically.
 Choice: (a) for all three (each reversible: one block setting, one latch, one jack). Cable-driven Jitter / Smooth fall
 back to runtime (b) automatically.
+
+## Q?-SP.2-a · Picker sidebar: places and tag filters not added yet
+Context: SP.2 asks the picker to gain what the browser sidebar has "that matters for picking (places, search, tags
+filter)", reusing the browser's parts. Built: search (it had it), click-to-audition, resize, the preview strip, drag
+out. Not built: a places switch and tag filter chips — the browser's chips (FilterBar) are bound to BrowserPanel's
+state, and making them a shared part is a refactor of its own.
+Options: (a) a follow-up that factors the browser's filter bar over an interface (as the preview strip now is) and puts
+it in the picker header; (b) leave the picker search-only (the search already matches folder names and tags).
+Choice: (b) for now, (a) as a follow-up task if wanted.

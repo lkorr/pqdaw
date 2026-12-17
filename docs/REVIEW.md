@@ -4277,3 +4277,13 @@ Per display (how it was drawn → what was wrong → what changed):
 - Judge: the icons' legibility at 1x (Wander's glyph especially), the display's ±1.15 headroom, the ♪ glyph, the
   Trig jack's place under Retrigger. Jitter and Smooth recompile only when they cross 0 (Q?-LF.1-a).
 - Goldens: stock-lfo-panel (the new face), lfo-panel-live (new: Triangle, synced 1/4D, a live dot).
+
+## 2026-12-17 · SP.2 👁 · Tab sample picker as a sidebar (task/SP.2-tab-sample-picker)
+- What: in the Tab sample picker a click plays a sample (again: stops it), a double-click / Enter places it, a row
+  dragged onto a lane places it there. The right and bottom edges (grip in the corner) resize it, remembered in the
+  settings. Long names show whole when there is room (the folder / length text gives way first), else shortened in
+  the middle with the whole name in the tooltip / info view. At the bottom, the browser's preview strip: the clicked
+  sample's waveform with its playhead (click to scrub), Prev / Sync and the preview volume.
+- Try: Tab over a lane, click a few samples, drag the right edge wider, drag a sample onto another lane.
+- Judge: the strip's height (64 px), the default size (580 × 520), the grip's look.
+- Goldens: arrangement-sample-picker (the strip, taller default).
