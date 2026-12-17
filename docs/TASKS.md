@@ -1273,8 +1273,8 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [x] **GC.1 Groove circle panel: one MOS entry per aLbs/bLas family, MOS tiles under the circle, mode slider, ÷ steps stepper, layout polish** 👁 *(merged 8e23de60; Q?-GC.1-a; not checked live)*
 
 ## BR16 · Bug batch 2026-12-15 / 12-16: synth CPU, envelope knobs, note → param, capture, MIDI map (user 2026-12-16; plan docs/plans/BR16.md; rhythm work paused)
-- [ ] **BR.AP Drum Sampler: clicking a pad auditions only that pad** (plan BR16 §BR.AP; w1)
-- [ ] **BR.AL Note outputs (Hz / gate / velocity) into a param inside a voice modulate per voice (key tracking)** (plan BR16 §BR.AL; w1)
+- [x] **BR.AP Drum Sampler: clicking a pad auditions only that pad** (plan BR16 §BR.AP; w1) *(merged d3d560ae; pad click bypasses note devices (the Drum Sequencer took it as its gate); not checked live)*
+- [x] **BR.AL Note outputs (Hz / gate / velocity) into a param inside a voice modulate per voice (key tracking)** (plan BR16 §BR.AL; w1) *(merged db367022; group In into a knob was dropped + Hz treated as ±1; now per-voice pitch-scaled Depth, new Hz cables default Depth; Q?-BR.AL-a; not checked live)*
 - [ ] **BR.AO MOS hardness is an automatable param** (plan BR16 §BR.AO; w1)
 - [ ] **BR.AN Capture MIDI over a loop: one long take laid out in time + the playing clip's notes** (plan BR16 §BR.AN; w1)
 - [ ] **MM.1 👁 MIDI map: control-bar button, every automatable param on every surface, indicators, mapping list, right-click learn** (plan BR16 §MM.1; w1, last)

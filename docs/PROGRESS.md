@@ -2825,3 +2825,15 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_dsp wavetable* 33/33 (sparse == 8-lane bit for bit, RtScope); -Affected -Slow 88/89 (test_plugin_editors flake passed alone); ship pq_bench_dsp links.
 - Perf / CPU-efficiency check: ticket project release 1 key 9.0–9.5 → 3.2–3.6 %, 3 keys 8.9–9.9 → 4.8–5.0 %; kernel 1 voice 1675 → 368 ns per 8-voice frame.
 - Notes/blockers: left: user patch's Matrix↔Delay Tap loop runs per sample (Time spread puts lane 1 at 1 sample), ×16 converters all 8 lanes; no paced live figure.
+
+## 2026-12-16 · BR.AP · task/BR.AP-pad-audition
+- Did: a pad click's note went through the track's note devices; the Drum Sequencer took it as its gate and played its pattern. Engine::audition `direct` flag: pad clicks go straight to the kit; piano-roll preview unchanged.
+- Verified: new test_drum_sampler "BR.AP" (with/without sequencer, interp + JIT; failed before); pq_tests_playback, pq_tests_engine, pq_tests_note_stage 6/6; views drum sampler click tests pass.
+- Perf / CPU-efficiency check: no work when nothing auditions; one extra pass over active auditions per click.
+- Notes/blockers: click path tested in two halves; not checked live.
+
+## 2026-12-16 · BR.AL · task/BR.AL-note-param-per-voice
+- Did: instrument group's In into a knob was switched off; Depth cables treated Hz as ±1. Now In → knob is per-voice Hz; Hz sources scale as pitch (middle C = knob, ±depth over ±5 octaves); new Hz cables start Depth bipolar 50 %; readout shows the span in the knob's units.
+- Verified: new tests/app/test_note_keytrack.cpp (A1+A5 chord == sum of solo renders; JIT == interp); test_wire_laws / test_depth_arcs updated for the new default; -Affected -Slow 100/100.
+- Perf / CPU-efficiency check: only Depth cables from Hz pay one max + Hz→cents per sample per voice; depth drags recompile nothing.
+- Notes/blockers: nested group In passing Hz still ±1 for Depth; Q?-BR.AL-a; not checked live.
