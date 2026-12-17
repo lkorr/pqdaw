@@ -421,6 +421,30 @@ int main(int argc, char** argv) {
       if (bf == 256 && std::string(m) != "module:eq" && std::string(m) != "module:compressor") continue;
       scenario(runner, "fx/" + std::string(m).substr(7), [=](Proj& p) { (void)p.fx(fxBase(p), m); }, bf);
     }
+  // LF.1: the LFO off the path, unwired (idle) and wired into a Utility's Gain (running; free and synced; S&H with
+  // Jitter + Smooth), its cost the row less fx/none.
+  auto lfoRow = [&](const char* label, bool wired, std::vector<std::pair<const char*, double>> set) {
+    scenario(runner, std::string("lfo/") + label, [=](Proj& p) {
+      const TrackId id = fxBase(p);
+      const DeviceId lfo = p.run(ops::addDevice(*p.store.current(), p.ids, id, "module:lfo", DeviceKind::AudioEffect, ops::kOffPath)).devices.at(0);
+      const Track& t = *findTrackPtr(*p.store.current(), id);
+      auto member = [&](DeviceId g, std::string_view name) {
+        for (const Device* m : groupMembersDeep(t.devices, g))
+          if (m->name == name) return m->id;
+        std::fprintf(stderr, "no member %.*s\n", static_cast<int>(name.size()), name.data());
+        std::exit(7);
+      };
+      for (const auto& [name, pos] : set) (void)p.run(ops::setDeviceParam(*p.store.current(), member(lfo, name), std::string(kValueParam), pos));
+      if (!wired) return;
+      DeviceId util;
+      for (const DevicePtr& d : t.devices)
+        if (d->name == "Utility") util = d->id;
+      (void)p.run(ops::connectWire(*p.store.current(), p.ids, lfo, "y", member(util, "Gain"), std::string(kValueParam)));
+    });
+  };
+  lfoRow("idle", false, {});
+  lfoRow("free -> gain", true, {});
+  lfoRow("synced -> gain", true, {{"Sync", 1.0}});
   // FD.6: the Reverb (a group of the lane modules; its loop runs in 383-frame sub-blocks: whole blocks here) at 8 and
   // 16 lanes for each preset; its cost is the row less fx/none, against fx/delay_tap's.
   for (const uint32_t lanes : {8u, 16u})
