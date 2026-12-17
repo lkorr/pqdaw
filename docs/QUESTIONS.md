@@ -5360,6 +5360,7 @@ thirds, so the chord quality follows the root), in an EDO (and a MIDI clip's key
 Options: (a) as built; (b) add a time selection to the roll (a ruler drag) and use it first; (c) EDO thirds as every
 k-th step of a chosen generator.
 Choice: (a); (b) is a separate roll feature (the range code takes [from, to) already).
+
 ## Q?-LF.1-a · LFO: Jitter / Smooth structural (1 % steps), Hold semantics, Note retrigger via a Trig jack
 Context: LF.1 (Live 12's LFO) must cost no more than the old LFO by default. Jitter (a noise_step) and Smooth (a
 follow) are stateful kernels: they run every block whenever lowered, and neither the uniform branches nor the watched

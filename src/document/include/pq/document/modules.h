@@ -358,7 +358,9 @@ BlockSet saturatorBlocks(IdSource& ids, const StockModuleOptions& o = {});
 //                voice.trigger (per voice inside an instrument) or the rising edge of a cable into the Trigger block
 //                (the panel's Trig jack: a track's note gate, any gate) — a global LFO sees no voices of its own.
 // Cost: the default (Sine, free, no Jitter / Smooth) is a phasor and three element-wise ops per sample; Jitter and
-// Smooth at 0 are not lowered (each a stateful kernel when on); synced Hold is one latch.
+// Smooth at 0 are not lowered (each a stateful kernel when on); synced Hold is one latch. Measured (release, 64-frame
+// blocks, an LFO into a Utility's Gain): the circuit costs what the old LFO did; the display's trace tap adds ≈ 70 ns a
+// block unwatched (it keeps the phase computed when nothing is wired).
 // The panel (lfoPanel, kLfoPanelW × kLfoPanelH, reusable: an effect embeds it): the shape icons (a `tabs`, look icons),
 // the display (a `plot` bound to Wave's In and the LFO's out: the static curve through GroupTransfer, the dot live),
 // Rate / Sync Rate over the Hz / ♪ tabs, Depth, Offset, Phase, Jitter, Smooth, Hold, Retrigger, the jack.
