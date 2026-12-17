@@ -4243,3 +4243,13 @@ Per display (how it was drawn → what was wrong → what changed):
 - Try: select one long note, Ctrl+Q > Generate > Rhythm, drag Pulses / Rotate; Stacks in a 19-EDO clip vs a 5L2s clip.
 - Judge: the Generate sub-ring's placement, the Seed popover's width (four knobs a row).
 - Goldens: pianoroll-help-scrolled, pianoroll-help-moved (the longer help entry moves the scrollbar thumb).
+
+## 2026-12-17 · DU.1 · Ctrl+D everywhere (task/DU.1-ctrl-d)
+- What: in the piano roll, Ctrl+D's copies (right after the selection, stepping on with each press, selected) now replace
+  the notes of their pitch they land on, as a paste does — before, a copy over a note of its pitch left two notes
+  stacked. In the Device view, duplicating a module / rack / group selected only the copy (it selected every hidden
+  member too, so a second Ctrl+D copied members out of their groups); plugins and racks duplicate like any effect.
+  The Project Patch canvas (and a group's embedded canvas) has Ctrl+D (and Duplicate in the block menu): the selected
+  blocks, groups with their contents and inner cables, copied into the same group, placed to the right, selected.
+- Try: select a phrase in the roll and press Ctrl+D a few times; in the Project Patch select a module and Ctrl+D.
+- Goldens: none.

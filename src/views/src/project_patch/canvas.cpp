@@ -3126,6 +3126,9 @@ bool ProjectCanvas::onKey(const ui::KeyEvent& e) {
     if (!rect().contains(at)) at = {static_cast<float>(rect().x + rect().w / 2), static_cast<float>(rect().y + rect().h / 2)};
     return view_.pasteAt(toWorld(at)) || swallow;
   }
+  // DU.1: Ctrl+D duplicates the selected blocks beside them (an embedded canvas with nothing selected leaves it to the
+  // Device view around it).
+  if (e.key == 'd' && mods == ui::mod::kCtrl) return view_.duplicateSelection() || swallow;
   if (e.key == 'g' && mods == ui::mod::kCtrl) return view_.groupSelection() || swallow;
   // GU.5: P sends the selected control (or the selected blocks' controls) to its group's panel.
   if (e.key == 'p' && mods == ui::mod::kNone && !view_.embedded()) return view_.sendSelectionToPanel() || swallow;

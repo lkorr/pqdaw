@@ -17,7 +17,7 @@
 // PQ_BUGREPORT_SCRIPT (a scripted run; see runScript): steps separated by ';', one every 0.6 s after the first frame:
 // `f12`, `shift+f12`, `move:x,y` / `click:x,y` (device px: synthetic SDL events), `text:...`, `tag:t`, `ticket:i`,
 // (SM.17, for live checks of any view:) `dclick:x,y`, `down:x,y` / `up:x,y` (a drag: down, moves, up), `wheel:x,y,n`,
-// `type:text` (text input to the focus), `key:name`, (WF.1:) `mods:ctrl` / `mods:shift` / `mods:none` (the modifiers held
+// `type:text` (text input to the focus), `key:name` (DU.1: `key:ctrl+d`, `key:ctrl+shift+q`), (WF.1:) `mods:ctrl` / `mods:shift` / `mods:none` (the modifiers held
 // for the pointer and wheel steps that follow),
 // (PF.9:) `keydown:name` / `keyup:name` (a key held over the steps between), `every:seconds` (the time between the
 // steps from here on: a drag at 100 Hz is `every:0.01`),

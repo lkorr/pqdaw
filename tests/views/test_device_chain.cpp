@@ -363,3 +363,60 @@ TEST_CASE("render: device-chain matches the golden image") {
   CHECK(pq::ui::test::matchesGolden("device-chain", *img, *ref, true, &d));
   MESSAGE("device-chain: " << pq::ui::test::describe(d));
 }
+
+namespace pq::views {
+std::vector<doc::PluginRef> demoPluginCatalog();  // pq/views/browser/demo_index.h (not included: its `library` namespace)
+}
+
+TEST_CASE("device view (DU.1): Ctrl+D duplicates every kind of effect — a module group, an Audio Effect Rack with its "
+          "chains, a plugin — right after it, the copy selected, one step each (real dispatch)") {
+  Ui u;
+  DeviceChainView& v = u.view();
+  u.addFromMenu("Utility");
+  u.addFromMenu("Audio Effect Rack");
+  {
+    doc::PluginRef ref;
+    for (const doc::PluginRef& r : demoPluginCatalog())
+      if (r.name == "Tape Echo") ref = r;
+    REQUIRE(!ref.uid.empty());
+    auto e = doc::ops::addPluginDevice(*u.ctx.doc(), u.ctx.store().ids(), u.keys, ref, false, doc::kAppend);
+    REQUIRE(e.ok());
+    REQUIRE(u.ctx.store().dispatch(e->command).ok());
+  }
+  u.d.tree().layoutNow();
+  REQUIRE(u.chain(u.keys).size() == 4);
+  auto deviceCount = [&] { return u.track(u.keys).devices.size(); };
+  // The devices inside group `g` at any depth.
+  auto inside = [&](doc::DeviceId g) {
+    size_t n = 0;
+    for (const doc::DevicePtr& x : u.track(u.keys).devices)
+      for (doc::DeviceId up = x->group; up.valid(); up = doc::findDevice(*u.ctx.doc(), up).device->group)
+        if (up == g) {
+          ++n;
+          break;
+        }
+    return n;
+  };
+  for (size_t slot : {3u, 2u, 1u}) {  // the plugin, the rack, Utility (each copy lands right after its original; last first: the frames before stay in view)
+    const doc::DeviceId id = u.onPath(u.keys, slot);
+    const std::string name = u.chain(u.keys)[slot];
+    const size_t h = u.history(), n0 = deviceCount();
+    const IRect f = u.frame(id);
+    u.d.click({static_cast<float>(f.x + f.w / 2), static_cast<float>(f.y + 18)});
+    INFO("slot " << slot << " " << name);
+    REQUIRE(v.selection().size() == 1);
+    REQUIRE(v.selection()[0] == id);
+    CHECK(u.d.press("Ctrl+D") == KeyResult::Action);
+    CHECK(u.history() == h + 1);
+    REQUIRE(u.chain(u.keys).size() > slot + 1);
+    CHECK(u.chain(u.keys)[slot + 1] == name);
+    const doc::DeviceId copy = u.onPath(u.keys, slot + 1);
+    CHECK(copy != id);
+    REQUIRE(v.selection().size() >= 1);
+    CHECK(v.selection()[0] == copy);
+    // A group's contents come along: the track grows by the block and everything inside it.
+    CHECK(deviceCount() == n0 + 1 + inside(id));
+    CHECK(doc::findDevice(*u.ctx.doc(), copy).device->patch == doc::findDevice(*u.ctx.doc(), id).device->patch);
+  }
+  CHECK(u.chain(u.keys).size() == 7);
+}

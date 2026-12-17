@@ -15,6 +15,7 @@
 #include "pq/views/note_preview.h"
 
 #include <algorithm>
+#include <cstring>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -1105,8 +1106,19 @@ void ShellApp::runBugScriptStep() {
     SDL_PushEvent(&ev);
   } else if (step.rfind("every:", 0) == 0) {  // PF.9: seconds between the steps from here on ("every:0.01": a drag at 100 Hz)
     bugScriptEvery_ = std::clamp(std::strtod(value("every:").c_str(), nullptr), 0.001, 10.0);
-  } else if (step.rfind("key:", 0) == 0) {  // one plain key by name ("key:space")
-    pushKey(SDL_GetKeyFromName(value("key:").c_str()), SDL_KMOD_NONE);
+  } else if (step.rfind("key:", 0) == 0) {  // one key by name ("key:space"); DU.1: with modifiers ("key:ctrl+d", "key:ctrl+shift+q")
+    std::string k = value("key:");
+    int mod = SDL_KMOD_NONE;
+    for (bool more = true; more;) {
+      more = false;
+      for (const auto& [name, m] : {std::pair{"ctrl+", SDL_KMOD_LCTRL}, std::pair{"shift+", SDL_KMOD_LSHIFT}, std::pair{"alt+", SDL_KMOD_LALT}})
+        if (k.size() > std::strlen(name) && k.rfind(name, 0) == 0) {
+          mod |= m;
+          k = k.substr(std::strlen(name));
+          more = true;
+        }
+    }
+    pushKey(SDL_GetKeyFromName(k.c_str()), static_cast<SDL_Keymod>(mod));
   } else if (step.rfind("text:", 0) == 0 && panel) {
     bug_->draft().text = value("text:");
     panel->description().setText(bug_->draft().text, static_cast<uint32_t>(bug_->draft().text.size()));

@@ -1266,6 +1266,10 @@ public:
   bool copyBlocks(std::span<const doc::DeviceId> devices);
   bool copySelection();
   bool pasteAt(graph::Point2 at);
+  // DU.1: Ctrl+D — a copy of the selected blocks (groups with everything inside them, the wires among them) on the same
+  // track and in the same group, each placed as far right of its original as the selection is wide (+ a gap), one undo
+  // step, the copies selected (the clipboard untouched).
+  bool duplicateSelection();
   bool saveGroupPreset(doc::DeviceId group);
   // An opened group's capsule (its contents placed inside) or a closed block (a miniature): view state of the session.
   void setGroupOpen(doc::DeviceId group, bool open);

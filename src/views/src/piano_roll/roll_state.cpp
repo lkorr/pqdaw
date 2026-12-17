@@ -1609,7 +1609,31 @@ void RollState::duplicateSelection() {
   if (!clip_) return;
   const std::vector<doc::NoteKey> keys = selectionKeys();
   if (keys.empty()) return;
-  (void)apply(doc::ops::duplicateNotes(*ctx.doc(), ctx.store().ids(), ref_, keys), "Duplicate Notes");
+  // DU.1: the copies go right after the selection's span (each press steps on, the copies selected) and, like a paste,
+  // replace the notes of their pitch they land on (overwriteCommands), in the same undo step — before, a copy over a
+  // note of its pitch left two notes stacked there.
+  Ticks lo = INT64_MAX, hi = INT64_MIN;
+  for (const doc::NoteKey& k : keys)
+    if (const doc::Note* n = clip_->notes.locate(k)) lo = std::min(lo, n->start), hi = std::max(hi, n->start + n->length);
+  if (lo > hi) return;
+  const Ticks offset = hi - lo;
+  std::vector<NoteCover> covers;
+  covers.reserve(keys.size());
+  for (const doc::NoteKey& k : keys)
+    if (const doc::Note* n = clip_->notes.locate(k))
+      covers.push_back({n->start + offset, n->start + n->length + offset, centsOf(n->pitch).value_or(std::nan(""))});
+  doc::ops::EditResult e = doc::ops::duplicateNotes(*ctx.doc(), ctx.store().ids(), ref_, keys, offset);
+  std::vector<doc::Command> under;
+  if (e && !overwriteCommands(covers, under)) e = Error{ErrorCode::InvalidArgument, "the notes under the copies", {}};
+  if (e && !under.empty()) {
+    if (doc::Batch* b = std::get_if<doc::Batch>(&e->command.v)) {
+      b->commands.insert(b->commands.begin(), std::make_move_iterator(under.begin()), std::make_move_iterator(under.end()));
+    } else {
+      under.push_back(std::move(e->command));
+      e->command = doc::Command{doc::Batch{"Duplicate Notes", std::move(under)}};
+    }
+  }
+  (void)apply(e, "Duplicate Notes");
 }
 
 void RollState::quantizeSelection() {

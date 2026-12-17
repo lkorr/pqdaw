@@ -574,3 +574,63 @@ TEST_CASE("render: project-patch-nested matches the golden image") {
   CHECK(pq::ui::test::matchesGolden("project-patch-nested", *img, *ref, true, &d));
   MESSAGE(pq::ui::test::describe(d));
 }
+
+TEST_CASE("nested groups view (DU.1): Ctrl+D duplicates the selection beside it — a block in its group, a nested group "
+          "with its contents and inner wires — one step each, the copies selected; real key and pointer dispatch") {
+  Ui u;
+  const size_t h0 = u.history();
+  // A block (selected as the canvas selects it): its copy in the same group, right of it, selected.
+  u.selectBlocks({u.ids.pa});
+  REQUIRE(u.view().selectedDevices() == std::vector<doc::DeviceId>{u.ids.pa});
+  const uint32_t since = u.maxId();
+  CHECK(u.d.press("Ctrl+D") != KeyResult::Unhandled);
+  u.d.step();
+  CHECK(u.history() == h0 + 1);
+  const std::vector<doc::DeviceId> made = u.newOn(u.ids.keys, since);
+  REQUIRE(made.size() == 1);
+  CHECK(u.device(made[0])->patch == u.device(u.ids.pa)->patch);
+  CHECK(u.device(made[0])->group == u.device(u.ids.pa)->group);
+  {
+    const Node& o = u.pp().nodes[u.node(u.ids.pa)];
+    const Node& c = u.pp().nodes[u.node(made[0])];
+    CHECK(c.x > o.x + o.w * 0.5f);  // beside it, to the right
+  }
+  CHECK(u.view().selectedDevices() == made);
+  // Again: the copy of the copy goes on to the right.
+  const uint32_t since2 = u.maxId();
+  CHECK(u.d.press("Ctrl+D") != KeyResult::Unhandled);
+  u.d.step();
+  CHECK(u.history() == h0 + 2);
+  const std::vector<doc::DeviceId> made2 = u.newOn(u.ids.keys, since2);
+  REQUIRE(made2.size() == 1);
+  CHECK(u.pp().nodes[u.node(made2[0])].x > u.pp().nodes[u.node(made[0])].x);
+  REQUIRE(u.ctx.undo());
+  REQUIRE(u.ctx.undo());
+  CHECK(u.history() == h0);
+
+  // The Osc capsule (its group selected): a copy with its Wavetable and the wires inside, in the same group.
+  u.view().selectGroup(u.ids.osc);
+  u.d.tree().setFocus(&u.view().canvas());
+  const uint32_t since3 = u.maxId();
+  CHECK(u.d.press("Ctrl+D") != KeyResult::Unhandled);
+  u.d.step();
+  CHECK(u.history() == h0 + 1);
+  const std::vector<doc::DeviceId> made3 = u.newOn(u.ids.keys, since3);
+  REQUIRE(made3.size() == 2);
+  doc::DeviceId g2, wt2;
+  for (const doc::DeviceId id : made3) (doc::isGroupDevice(*u.device(id)) ? g2 : wt2) = id;
+  REQUIRE(g2.valid());
+  REQUIRE(wt2.valid());
+  CHECK(u.device(g2)->group == u.device(u.ids.osc)->group);
+  CHECK(u.device(wt2)->group == g2);
+  size_t inner = 0;
+  for (const doc::Wire& w : doc::wiresOf(*u.ctx.doc()))
+    if ((w.from == g2 || w.from == wt2) && (w.to == g2 || w.to == wt2)) ++inner;
+  CHECK(inner == 2);
+  const std::vector<doc::DeviceId> sel = u.view().selectedDevices();
+  CHECK(std::find(sel.begin(), sel.end(), g2) != sel.end());
+  CHECK(u.ctx.blockClipboard().devices.empty());  // the clipboard untouched
+  CHECK(checkAgainstGraph(u.pp(), *u.ctx.doc(), *u.view().lowered()) == "");
+  REQUIRE(u.ctx.undo());
+  CHECK(u.device(g2) == nullptr);
+}

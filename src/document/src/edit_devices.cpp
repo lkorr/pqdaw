@@ -305,7 +305,7 @@ namespace {
 // TX.groups (model.h "Groups"): a copy of device `src` for a paste or a duplicate. A copied member is no member (its
 // group is not copied with it): a free device. A copied group brings copies of its members (from `p`, appended to the
 // destination list after it) and of the wires among them and its terminals — the group as it is, one step.
-DevicePtr copyForPaste(const Project& p, IdSource& ids, const Device& src, TrackId track, Edit& e,
+DevicePtr copyForPaste(const Project& p, IdSource& ids, const Device& src, TrackId track,
                        std::vector<Command>& after) {
   DevicePtr d = cloneDevice(src, ids);
   if (d->group.valid()) {
@@ -338,10 +338,9 @@ DevicePtr copyForPaste(const Project& p, IdSource& ids, const Device& src, Track
     if (!w.fromNoteSource() && w.from == tmp) w.from = d->id;
     if (!w.toMixer() && w.to == tmp) w.to = d->id;
   }
-  for (DevicePtr& m : fresh.devices) {
-    e.devices.push_back(m->id);
-    after.push_back(AddDevice{track, std::move(m), kAppend});
-  }
+  // DU.1: Edit::devices holds the copies the caller places (the view selects them), not the members inside them:
+  // a selection of a group's hidden members made the next Ctrl+D copy them out of their groups.
+  for (DevicePtr& m : fresh.devices) after.push_back(AddDevice{track, std::move(m), kAppend});
   for (Wire& w : fresh.wires) after.push_back(AddWire{std::move(w)});
   return d;
 }
@@ -359,7 +358,7 @@ EditResult pasteDevices(const Project& p, IdSource& ids, TrackId track, std::spa
   uint32_t slot = index;
   for (const DevicePtr& src : devices) {
     if (!src) continue;
-    DevicePtr d = copyForPaste(p, ids, *src, l->track, e, after);
+    DevicePtr d = copyForPaste(p, ids, *src, l->track, after);
     const DeviceId id = d->id;
     const bool meta = isMetaDevice(*d);
     e.devices.push_back(id);
@@ -417,7 +416,7 @@ EditResult duplicateDevices(const Project& p, IdSource& ids, std::span<const Dev
         }
       uint32_t slot = last + 1;
       for (size_t q = i; q < j; ++q) {
-        DevicePtr d = copyForPaste(p, ids, *picks[q].device, picks[i].track, e, after);
+        DevicePtr d = copyForPaste(p, ids, *picks[q].device, picks[i].track, after);
         const DeviceId id = d->id;
         e.devices.push_back(id);
         PQ_DOC_TRY(k.add(AddDevice{picks[i].track, std::move(d), kAppend}));
