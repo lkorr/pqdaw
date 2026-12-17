@@ -58,7 +58,10 @@ public:
   void setAutomated(bool on);
   bool automated() const noexcept { return automated_; }
   void paint(ui::PaintContext& ctx) override;
+  void paintOver(ui::PaintContext& ctx) override;  // MM.2: the MIDI Map mark on the value
+  // MM.2: in MIDI Map mode a left press on the value picks its param (the value does not move).
   bool onPointer(const ui::PointerEvent& e) override;
+  void syncMidiMap();  // MM.2: the mode on / off, a mapping changed
 
 private:
   TuningsPanel& panel_;
@@ -146,6 +149,8 @@ private:
   Shell& shell_;
   ViewContext& ctx_;
   ViewContext::Subscription docSub_, viewSub_;
+  std::shared_ptr<const doc::ControlMappingList> maps_;  // MM.2: the mappings the rows show (a change repaints them)
+  void syncMidiMap();                                    // MM.2: every row's
   ui::Widget* list_ = nullptr;  // the ScrollView's content column
   std::vector<TuningCard*> cards_;
   std::vector<std::pair<uint32_t, size_t>> built_;  // (tuning id, kind) per card

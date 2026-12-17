@@ -154,6 +154,22 @@ TuningParamRow::TuningParamRow(std::string name, TuningsPanel& panel, doc::Tunin
   l.setWidth(Length::flex(1));
   box_ = &add<DragBox>("value", std::move(spec));
   box_->setWidth(Length::fixed(92));
+  syncMidiMap();
+}
+
+void TuningParamRow::syncMidiMap() {  // MM.2
+  const bool on = panel_.context().midiMapMode() && param_.has_value();
+  box_->setHittable(!on);  // while on, a press on the value is the row's (a pick)
+  markDirty();
+}
+
+void TuningParamRow::paintOver(PaintContext& ctx) {  // MM.2
+  ViewContext& c = panel_.context();
+  if (!param_ || !c.doc()) return;
+  const doc::ParamRef ref = doc::ParamRef::tuning(*param_, tuning_);
+  if (!doc::paramTargetExists(*c.doc(), ref)) return;
+  const std::optional<ViewContext::MidiMapTarget>& picked = c.midiMapTarget();
+  paintMidiMapMark(ctx, box_->rect(), c.midiMapMode(), doc::findControlMapping(*c.doc(), ref), picked && picked->ref == ref);
 }
 
 void TuningParamRow::setAutomated(bool on) {
@@ -173,6 +189,13 @@ void TuningParamRow::paint(PaintContext& ctx) {
 }
 
 bool TuningParamRow::onPointer(const PointerEvent& e) {
+  if (param_ && panel_.context().midiMapMode() && e.button == PointerButton::Left) {  // MM.2: a pick
+    if (e.type != PointerType::Down || !box_->rect().contains(e.pos)) return false;
+    const doc::ParamRef ref = doc::ParamRef::tuning(*param_, tuning_);
+    if (panel_.context().doc() && doc::paramTargetExists(*panel_.context().doc(), ref))
+      panel_.context().setMidiMapTarget(ViewContext::MidiMapTarget{ref, {}});
+    return true;
+  }
   if (e.button != PointerButton::Right || !param_) return false;
   if (e.type != PointerType::Down) return true;
   TuningsPanel* panel = &panel_;
@@ -516,7 +539,12 @@ TuningsPanel::TuningsPanel(Shell& shell) : Widget("tunings-panel"), shell_(shell
 
   // A tuning or who uses it can change only on these events (the tuning chip's filter); hidden, the panel only marks
   // itself stale and catches up when it is shown.
+  maps_ = ctx_.doc()->controlMappings;
   docSub_ = ctx_.subscribe([this](const doc::StoreEvent& e) {
+    if (ctx_.doc()->controlMappings != maps_) {  // MM.2: mapped / unmapped: the rows' marks
+      maps_ = ctx_.doc()->controlMappings;
+      syncMidiMap();
+    }
     if (!TuningChip::tuningMayChange(e)) return;
     // A parameter drag (Param only) changes values, not who uses a tuning or which lanes exist.
     const bool full = staleFull_ || e.kind == doc::StoreEventKind::Reset || !e.changes.paramOnly();
@@ -527,11 +555,17 @@ TuningsPanel::TuningsPanel(Shell& shell) : Widget("tunings-panel"), shell_(shell
   ctx_.setViewAction("tuning.newMain", [this] { (void)addTuning(); });
   viewSub_ = ctx_.observe([this](uint32_t bits) {
     if ((bits & view_change::kLayout) && ctx_.tuningsVisible() && stale_) refresh();
+    if (bits & view_change::kMidiMap) syncMidiMap();  // MM.2
   });
   refresh();
 }
 
 TuningsPanel::~TuningsPanel() { ctx_.clearViewAction("tuning.newMain"); }
+
+void TuningsPanel::syncMidiMap() {  // MM.2
+  for (TuningCard* c : cards_)
+    for (TuningParamRow* r : c->rows_) r->syncMidiMap();
+}
 
 TuningCard* TuningsPanel::card(doc::TuningId id) const noexcept {
   for (TuningCard* c : cards_)

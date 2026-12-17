@@ -590,10 +590,18 @@ ControlBar::ControlBar(ViewContext& ctx) : Widget("control-bar"), ctx_(ctx) {
     auto& sp = add<Widget>();  // unnamed: transparent in widget paths
     sp.setLayout(LayoutKind::Row);
     sp.setAlign(Align::End, Align::Center);
-    sp.setWidth(Length::flex(1, 100));
+    sp.setWidth(Length::flex(1, 136));  // MACRO + MIDI (MM.2: the chip, CPU, grid and readout gave up 36 px for it at 1280)
     sp.setHeight(Length::fixed(20));
     sp.setHittable(false);
     macroLamp_ = &sized(sp.add<MacroLamp>(ctx_), 96, 17);
+    gap(sp, 4);
+    // MM.2: MIDI Map mode's switch beside it (Live's "MIDI"; action mapping.toggleMidiMap, Ctrl+M), lit while on.
+    midiMap_ = &sized(sp.add<Toggle>("midi-map", "MIDI", ToggleStyle::Accent, ctx_.midiMapMode()), 32, 17);
+    midiMap_->setFocusable(false);
+    midiMap_->setInfo("MIDI Map Mode", "Switches MIDI Map mode on or off (Ctrl+M). While on, every control a MIDI controller "
+                                       "can move is tinted: click one, then move a knob, fader or key of the controller. The "
+                                       "mapping list shows every mapping (range, takeover, removal). Esc ends it.");
+    midiMap_->onToggle = [this](bool on) { ctx_.setMidiMapMode(on); };
     gap(sp, 4);
   }
   // GL.5 (docs/plans/BR14.md D2): the Master groove's switch, beside the tuning chip. The Master starts off (straight);
@@ -610,23 +618,23 @@ ControlBar::ControlBar(ViewContext& ctx) : Widget("control-bar"), ctx_(ctx) {
   };
   gap(*this, 4);
   // Right: the selected track's tuning (tunings are first-class: a chip like the header's), the CPU meter and the grid.
-  auto& chip = sized(add<TuningChip>("tuning", ctx_), 132, 17);
+  auto& chip = sized(add<TuningChip>("tuning", ctx_), 120, 17);
   chip.setInfo("Tuning of the Selected Track", "The named tuning the selected track plays in (with no track selected: the "
                                                "project's default tuning). Click: the MOS wheel edits it. Right-click: "
                                                "choose the track's tuning, or the project's default (Project Default).");
   chip.setOffersProjectDefault(true);  // TU.3
   tuningChip_ = &chip;
   gap(*this, 6);
-  cpu_ = &sized(add<CpuMeter>(ctx_), 84, 17);
+  cpu_ = &sized(add<CpuMeter>(ctx_), 76, 17);
   gap(*this, 6);
-  grid_ = &sized(add<Label>("grid", "", FontRoleId::Small, TextTone::Secondary, TextAlign::Right), 96);
+  grid_ = &sized(add<Label>("grid", "", FontRoleId::Small, TextTone::Secondary, TextAlign::Right), 84);
   grid_->setInfo("Grid", "The editing grid of the arrangement and the clip view. Ctrl+1 / Ctrl+2 make it narrower / "
                          "wider, Ctrl+3 triplet, Ctrl+4 snap, Ctrl+5 fixed or adaptive; right-click an editor for "
                          "the grid menu.");
   // KB.1: the computer MIDI keyboard (Live keeps its switch at the top right): a click toggles it (action keyboard.toggleComputerMidi; no default key since KB.help);
   // the arrow or a right click opens its menu; while on, the readout beside it shows the equave offset and velocity.
   gap(*this, 6);
-  keyboardReadout_ = &sized(add<Label>("keyboard-readout", "", FontRoleId::Small, TextTone::Secondary, TextAlign::Right), 52);
+  keyboardReadout_ = &sized(add<Label>("keyboard-readout", "", FontRoleId::Small, TextTone::Secondary, TextAlign::Right), 48);
   keyboardReadout_->setHittable(false);
   gap(*this, 4);
   keyboard_ = &sized(add<TransportButton>("computer-keyboard", TransportButton::Icon::Keyboard), 24);
@@ -654,6 +662,7 @@ ControlBar::ControlBar(ViewContext& ctx) : Widget("control-bar"), ctx_(ctx) {
     if (what & view_change::kGrid) grid_->setText(ctx_.gridLabel());
     if (what & (view_change::kSelection | view_change::kProject)) refreshTuningChip();
     if (what & (view_change::kMacro | view_change::kDetailClip | view_change::kLayout)) macroLamp_->refresh();  // T8.1
+    if (what & view_change::kMidiMap) midiMap_->setOn(ctx_.midiMapMode());  // MM.2
     // KB.2: the layout follows the keyboard track's live clip (the clip view's clip, the start marker / playhead).
     if (what & (view_change::kSelection | view_change::kProject | view_change::kKeyboard | view_change::kDetailClip |
                 view_change::kLayout | view_change::kTransport))

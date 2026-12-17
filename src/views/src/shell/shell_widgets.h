@@ -160,6 +160,7 @@ private:
   ui::Label* grid_ = nullptr;
   CpuMeter* cpu_ = nullptr;
   ui::Toggle* masterGroove_ = nullptr;  // GL.5: the Master groove's on / off
+  ui::Toggle* midiMap_ = nullptr;       // MM.2: MIDI Map mode's switch ("MIDI", lit while on)
   ui::Widget* tuningChip_ = nullptr;  // TuningChip (mos_wheel.h) of the selected track, else the project default
   const void* timeline_ = nullptr;  // the timeline node the controls were last read from
   doc::LoopRegion loopShown_{};

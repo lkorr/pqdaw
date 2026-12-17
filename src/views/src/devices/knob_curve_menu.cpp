@@ -2,18 +2,50 @@
 
 #include "pq/views/devices/knob_curve_menu.h"
 
+#include <algorithm>
 #include <memory>
 #include <vector>
 
+#include "../common/paint.h"
 #include "pq/document/devices.h"
 #include "pq/document/edit_ops.h"
 #include "pq/document/lower.h"
 #include "pq/graph/param_curve.h"
 #include "pq/meta/registry.h"
 #include "pq/views/devices/device_model.h"
+#include "pq/ui/theme.h"
 #include "pq/views/view_context.h"
 
 namespace pq::views {
+
+void paintMidiMapMark(ui::PaintContext& ctx, ui::IRect r, bool mode, const doc::ControlMapping* m, bool picked, bool hot) {
+  const ui::Theme* th = ctx.res.theme;
+  if (th == nullptr || r.w <= 0 || r.h <= 0) return;
+  const ui::Rgba tint = th->accent.primary;
+  if (!mode) {  // a mapped control's mark: a small accent dot at its top right
+    if (m == nullptr) return;
+    const float d = std::max(1.5f, 2.0f * ctx.scale.factor);
+    ctx.dl.addCircleFilled({static_cast<float>(r.x + r.w) - d - 1.0f, static_cast<float>(r.y) + d + 1.0f}, d, tint);
+    return;
+  }
+  paint::box(ctx.dl, r, 0.0f, ui::withAlpha(tint, m != nullptr ? 110 : hot ? 70 : 40),
+             picked || hot ? th->accent.focus : ui::withAlpha(tint, 200));
+  if (picked) {  // a second outline: the picked control reads at a glance
+    const int32_t g = ctx.scale.px(2.0f);
+    paint::box(ctx.dl, {r.x - g, r.y - g, r.w + 2 * g, r.h + 2 * g}, 0.0f, 0, th->accent.focus);
+  }
+  if (m != nullptr && ctx.res.uiFonts != nullptr && ctx.res.text != nullptr) {  // its source, on a pill at the bottom
+    const std::string label = doc::controlSourceLabel(*m);
+    const ui::FontId font = ctx.res.uiFonts->small;
+    const int32_t pad = ctx.scale.px(3.0f), h = std::min(r.h, ctx.scale.px(13.0f));
+    const int32_t w = std::min(r.w, ctx.res.text->shape(font, label).advance + 2 * pad);
+    // (a thin control — a slider, a fader — has it at its right end: at its bottom it would cover the whole track)
+    const bool thin = r.h < 2 * ctx.scale.px(13.0f);
+    const ui::IRect pill = thin ? ui::IRect{r.x + r.w - w, r.y + (r.h - h) / 2, w, h} : ui::IRect{r.x + (r.w - w) / 2, r.bottom() - h, w, h};
+    ctx.dl.addRoundedRectFilled(pill.toRect(), 0.5f * static_cast<float>(h), ui::withAlpha(tint, 230));
+    paint::text(ctx, font, pill, label, th->surface.background, ui::TextAlign::Center);
+  }
+}
 
 void appendMidiLearnItems(std::vector<ui::MenuItem>& items, ViewContext& ctx, const doc::ParamRef& ref, const std::string& param) {
   const doc::Snapshot& d = ctx.doc();

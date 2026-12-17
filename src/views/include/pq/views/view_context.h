@@ -835,10 +835,14 @@ public:
   const std::optional<MidiMapTarget>& midiMapTarget() const noexcept { return midiMapTarget_; }
   void setMidiMapTarget(std::optional<MidiMapTarget> t);
   // MM.1: "MIDI Learn" from any control's menu without entering the mode: the next controller message maps `t` (one
-  // undo step), then learning ends; another learn or entering the mode cancels it. learningOnce: one is waiting.
+  // undo step), then learning ends; Esc (mapping.cancel), another learn or entering the mode cancels it. learningOnce:
+  // one is waiting.
   void learnOnce(MidiMapTarget t);
   bool learningOnce() const noexcept { return learnOnce_; }
   void cancelLearnOnce();
+  // MM.2: Esc (mapping.cancel; the shell's key listener takes it ahead of a focused view while either is on): a pending
+  // learn cancelled, else MIDI Map mode ended. False: neither was on.
+  bool cancelMidiMapping();
   // MM.1: a readable name of a mapping's target ("Basic Synth: Release", "Keys: Volume", "5L 7s: Generator").
   std::string mappingTargetName(const doc::ControlMapping& m) const;
   // UI thread. False (nothing mapped): map mode off (and no learnOnce) or no control picked. MM.1: a learn onto a new
@@ -1086,7 +1090,7 @@ public:
       "file.open",          "file.save",          "file.saveAs", "view.toggleClipDevice", "view.toggleDetail",
       "edit.toggleDrawMode", "grid.narrow",        "grid.widen",  "grid.toggleTriplet", "grid.toggleSnap",
       "grid.toggleFixed",   "view.toggleTunings", "file.collectAllAndSave", "file.relinkSamples",
-      "view.toggleBrowser", "macro.toggle", "view.toggleFollow", "mapping.toggleMidiMap"};
+      "view.toggleBrowser", "macro.toggle", "view.toggleFollow", "mapping.toggleMidiMap", "mapping.cancel"};
 
 private:
   void notify(uint32_t bits);

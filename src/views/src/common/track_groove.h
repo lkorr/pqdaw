@@ -71,7 +71,8 @@ public:
   void grooveStatus(std::string text) override;
   bool grooveCanAutomate() const override { return grooveId().valid(); }
   void grooveShowAutomation(doc::ParamKind k) override;  // GL.7: under this track
-  void grooveMidiItems(doc::ParamKind k, std::vector<ui::MenuItem>& items) override;  // MM.1
+  ViewContext* grooveContext() const override { return &ctx_; }  // MM.1
+  std::optional<doc::ParamRef> grooveParam(doc::ParamKind k) const override;
 
 private:
   // The edited layer of the shown section set to `g` (doc::ops::setGrooveLayer): one plain step, or (`gesture`) the

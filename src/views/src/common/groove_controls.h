@@ -36,6 +36,7 @@
 
 #include <array>
 #include <functional>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -46,6 +47,7 @@
 #include "pq/ui/controls.h"
 #include "pq/ui/overlay.h"
 #include "pq/ui/widget.h"
+#include "pq/views/view_context.h"
 
 namespace pq::views::groove {
 
@@ -70,8 +72,11 @@ public:
   // under the host's track, as any knob's (ViewContext::showAutomation). False: this host offers none.
   virtual bool grooveCanAutomate() const { return false; }
   virtual void grooveShowAutomation(doc::ParamKind /*k*/) {}
-  // MM.1: the param's MIDI Learn items (pq/views/devices/knob_curve_menu.h appendMidiLearnItems).
-  virtual void grooveMidiItems(doc::ParamKind /*k*/, std::vector<ui::MenuItem>& /*items*/) {}
+  // MM.1 / MM.2: MIDI mapping — the context (MIDI Map mode, the mappings) and the edited layer's param of `k`
+  // (ParamRef::groove). With both, the right-click menu carries MIDI Learn (knob_curve_menu.h appendMidiLearnItems) and
+  // MIDI Map mode tints Hardness, Swing and Mode, labels the mapped ones and a click picks one. Null / nullopt: none.
+  virtual ViewContext* grooveContext() const { return nullptr; }
+  virtual std::optional<doc::ParamRef> grooveParam(doc::ParamKind /*k*/) const { return std::nullopt; }
 };
 
 inline constexpr float kHardnessSnapPx = 4.0f;  // logical px (less on a narrow slider: HardnessSlider::pick)
@@ -190,9 +195,19 @@ public:
   Controls(ControlsHost& host, Style style);
   void refresh();
   // GL.7: a right-click over Hardness, Swing or Mode (bubbled up from the control) opens "Show Automation".
+  // MM.2: in MIDI Map mode a left press on one of them picks it (ViewContext::setMidiMapTarget) instead of moving it.
   bool onPointer(const ui::PointerEvent& e) override;
+  void paintOver(ui::PaintContext& ctx) override;  // MM.2: the MIDI Map marks
+  // MM.2: the mappable controls (Hardness, Swing, Mode) and their params (tests; the marks).
+  struct Mappable {
+    ui::Widget* widget = nullptr;
+    doc::ParamKind kind{};
+  };
+  std::vector<Mappable> mappables() const;
 
 private:
+  void syncMidiMap();  // MM.2: the mode on / off (the controls pass presses to this while it is on)
+  std::optional<doc::ParamRef> mappableParam(doc::ParamKind k) const;  // the host's, when it can be mapped now
   void showSwing(double percent);
   void stepDivisions(int32_t delta);
   ControlsHost& host_;
@@ -212,6 +227,9 @@ private:
   ui::Label* swingValue_ = nullptr;  // Wide / Panel
   int32_t mosFor_ = -1;              // the division count the MOS list was built for
   bool mosMirrored_ = false;         // ... and its side (doc::grooveMosMirrored)
+  ViewContext::Subscription mapSub_;  // MM.2: view_change::kMidiMap
+  bool mapSubscribed_ = false;
+  bool mapMode_ = false;
 };
 
 }  // namespace pq::views::groove

@@ -4,6 +4,7 @@
 // (one undo step per gesture); the right-click menu's takeover; Delete removes the mapping; save / load keeps it.
 #include <doctest/doctest.h>
 
+#include <cmath>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -18,9 +19,16 @@
 #include "pq/document/lower.h"
 #include "pq/ui/test_driver.h"
 #include "pq/views/device_chain/device_chain.h"
+#include "pq/views/mos_wheel/mos_circle.h"
+#include "pq/views/mos_wheel/mos_wheel.h"
 #include "pq/views/panel/group_panel_face.h"
+#include "pq/views/project_patch/project_patch_view.h"
 #include "pq/views/shell/shell.h"
+#include "pq/views/tunings/tunings_panel.h"
 #include "pq/views/view_context.h"
+#include "../../src/views/src/common/groove_controls.h"
+#include "../../src/views/src/project_patch/internal.h"
+#include "../document/groove_util.h"
 
 using namespace pq;
 
@@ -378,4 +386,291 @@ TEST_CASE("MM.1 MIDI Learn once: one controller message maps the param outside M
   CHECK_FALSE(a.ctx->learningOnce());
   a.learn(midi(0xB0, 50, 3));  // not listening any more
   CHECK(doc::controlMappingsOf(*a.ctx->doc()).size() == 1);
+}
+
+// ---- MM.2: the Tuning block, the tunings panel and the groove controls, end to end ----------------------------------
+// Each surface by real dispatch on the shell: a right-click → MIDI Learn (outside the mode; Esc cancels one) or Ctrl+M +
+// a click (the pick: nothing moves), a controller message through the link's feed (the learn), then a CC through the
+// live input (the engine's ring, a block, the drain) moves the param — and the control the user sees shows it.
+
+namespace {
+
+namespace pp = views::project_patch;
+
+// The circuit view in the track area (the detail panel cut to 150 px); `node` framed at the top left at zoom 1.
+struct PatchSurface {
+  MapApp& a;
+  pp::ProjectPatchView* v = nullptr;
+  explicit PatchSurface(MapApp& app) : a(app) {
+    dynamic_cast<ui::Splitter&>(*a.d.find("main/body")).setPosition(150.0f);  // (the detail panel short: the canvas gets the rest)
+    v = views::findProjectPatch(*a.shell);
+    REQUIRE(v != nullptr);
+    v->setShown(true, false);
+    a.d.tree().layoutNow();
+    a.frame();
+  }
+  const pp::Band& band() const {
+    const uint32_t b = v->patch().bandOf(a.track);
+    REQUIRE(b != pp::kNone);
+    return v->patch().bands[b];
+  }
+  void frameNode(uint32_t node) {
+    REQUIRE(node != pp::kNone);
+    const pp::Node& n = v->patch().nodes[node];
+    views::circuit::CircuitCanvas::View cv;
+    cv.zoom = 1.0;
+    cv.x = static_cast<double>(n.x) - 20.0;
+    cv.y = static_cast<double>(n.y) - 20.0;
+    v->canvas().setView(cv);
+    a.d.tree().layoutNow();
+    a.frame();
+    a.frame();
+  }
+  auto* face(uint32_t node) const {
+    const uint32_t sn = node < v->scene().sceneNode.size() ? v->scene().sceneNode[node] : pp::kNone;
+    REQUIRE(sn != pp::kNone);
+    return v->canvas().panelOn(sn);
+  }
+  // Device point of block px `p` of `node`'s opened face.
+  ui::Vec2 onBlock(uint32_t node, ui::Vec2 p) const {
+    const pp::Node& n = v->patch().nodes[node];
+    const ui::Vec2 o = v->canvas().toDevice({n.x, n.y});
+    return {std::round(o.x) + p.x, std::round(o.y) + p.y};
+  }
+  ui::Vec2 centreOn(uint32_t node, const ui::IRect& r) const {
+    return onBlock(node, {static_cast<float>(r.x) + 0.5f * static_cast<float>(r.w), static_cast<float>(r.y) + 0.5f * static_cast<float>(r.h)});
+  }
+  // The opened tuning block's circle (fetched anew: a document change may rebuild the face).
+  views::MosCircle& circle() {
+    auto* f = face(band().tuning);
+    REQUIRE(f != nullptr);
+    views::MosCircle* c = pp::tuningFaceCircle(*f);
+    REQUIRE(c != nullptr);
+    return *c;
+  }
+  ui::Vec2 sliderAt(double ratio) {
+    views::MosCircle& c = circle();
+    const views::MosCircle::Geometry& g = c.geometry();
+    return onBlock(band().tuning, {c.sliderXOfHardness(ratio), static_cast<float>(g.slider.y) + 0.5f * static_cast<float>(g.slider.h)});
+  }
+  ui::Widget& grooveWidget(std::string_view name) {
+    auto* f = face(band().groove);
+    REQUIRE(f != nullptr);
+    ui::Widget* w = pp::grooveFaceWidget(*f, name);
+    REQUIRE_MESSAGE(w != nullptr, std::string(name));
+    return *w;
+  }
+};
+
+// The track's tuning made a MOS (5L 2s at 696 ¢): the slider is the Generator's view. Its id.
+doc::TuningId mosTuning(MapApp& a) {
+  const views::TuningTarget target = views::TuningTarget::forTrack(a.track);
+  const doc::TuningId tid = views::targetTuningId(*a.ctx->doc(), target);
+  tuning::MosParams m;
+  m.n = 7;
+  m.generator = 696.0;
+  doc::TuningDef def;
+  def.system = m;
+  def.referenceHz = views::targetTuning(*a.ctx->doc(), target)->referenceHz;
+  REQUIRE(a.ctx->store().dispatch(doc::SetTuningDef{tid, def}).ok());
+  a.frame();
+  return tid;
+}
+
+void takeoverNone(MapApp& a, const doc::ParamRef& r) {
+  REQUIRE(doc::findControlMapping(*a.ctx->doc(), r) != nullptr);
+  doc::ControlMapping m = *doc::findControlMapping(*a.ctx->doc(), r);
+  m.takeover = doc::ControlTakeover::None;
+  REQUIRE(a.ctx->store().dispatch(doc::SetControlMapping{m}).ok());
+}
+
+// A controller message played (not learnt): the engine's ring, a block, the drain, a UI frame.
+void play(MapApp& a, const engine::RawMidi& m) {
+  a.send(m);
+  a.block();
+  a.link->drainMidiNotes();
+  a.frame();
+}
+
+double generatorOf(MapApp& a, doc::TuningId tid) { return doc::findTuning(*a.ctx->doc(), tid)->def.mos()->generator; }
+
+ui::Vec2 midOf(const ui::Widget& w) {
+  const ui::IRect r = w.rect();
+  return {static_cast<float>(r.x) + 0.5f * static_cast<float>(r.w), static_cast<float>(r.y) + 0.5f * static_cast<float>(r.h)};
+}
+
+}  // namespace
+
+TEST_CASE("MM.2 the Tuning block's slider: Ctrl+M + a click picks the Generator (nothing moves), a controller maps it, "
+          "Esc ends the mode; the CC then moves the circle") {
+  MapApp a;
+  const doc::TuningId tid = mosTuning(a);
+  PatchSurface s(a);
+  s.v->setTuningOpen(a.track, true);
+  s.frameNode(s.band().tuning);
+  const doc::ParamRef gen = doc::ParamRef::tuning(doc::ParamKind::MosGenerator, tid);
+  const size_t h0 = a.ctx->store().history().cursor();
+  a.d.press("Ctrl+M");
+  REQUIRE(a.ctx->midiMapMode());
+  a.frame();
+  a.d.click(s.sliderAt(2.0));
+  a.frame();
+  REQUIRE(a.ctx->midiMapTarget().has_value());
+  CHECK(a.ctx->midiMapTarget()->ref == gen);
+  CHECK(generatorOf(a, tid) == 696.0);  // picked, not dragged
+  CHECK(a.ctx->store().history().cursor() == h0);
+  a.learn(midi(0xB0, 21, 64));
+  REQUIRE(doc::findControlMapping(*a.ctx->doc(), gen) != nullptr);
+  CHECK(doc::findControlMapping(*a.ctx->doc(), gen)->number == 21);
+  a.d.press("Escape");  // no learn pending: Esc ends the mode (Live's)
+  CHECK_FALSE(a.ctx->midiMapMode());
+  takeoverNone(a, gen);
+  a.frame();
+  play(a, midi(0xB0, 21, 127));  // the span's top: 3\5 = 720 ¢ (collapsed)
+  CHECK(generatorOf(a, tid) == doctest::Approx(720.0).epsilon(1e-3));
+  REQUIRE(s.circle().selection().has_value());
+  CHECK(s.circle().selection()->generatorCents == doctest::Approx(720.0).epsilon(1e-3));
+  play(a, midi(0xB0, 21, 20));  // low: across equalized into the sister (2L 5s)
+  REQUIRE(s.circle().selection().has_value());
+  CHECK(s.circle().selection()->generatorCents == doctest::Approx(generatorOf(a, tid)).epsilon(1e-6));
+  CHECK(s.circle().selection()->perPeriodKey == tuning::MosKey{2, 5});
+}
+
+TEST_CASE("MM.2 the Tuning block's slider: right-click MIDI Learn (Esc cancels it); a relative encoder is detected outside "
+          "the mode and steps the circle") {
+  MapApp a;
+  const doc::TuningId tid = mosTuning(a);
+  PatchSurface s(a);
+  s.v->setTuningOpen(a.track, true);
+  s.frameNode(s.band().tuning);
+  const doc::ParamRef gen = doc::ParamRef::tuning(doc::ParamKind::MosGenerator, tid);
+  // Learn, then Esc: cancelled — a controller then maps nothing.
+  a.d.click(s.sliderAt(2.0), ui::mod::kNone, ui::PointerButton::Right);
+  a.d.step();
+  views::test::clickMenuItem(a.d, a.shell->overlay(), "MIDI Learn");
+  REQUIRE(a.ctx->learningOnce());
+  CHECK(a.ctx->midiMapTarget()->ref == gen);
+  a.d.press("Escape");
+  CHECK_FALSE(a.ctx->learningOnce());
+  CHECK_FALSE(a.ctx->midiMapMode());
+  a.learn(midi(0xB0, 21, 10));
+  CHECK(doc::controlMappingsOf(*a.ctx->doc()).empty());
+  CHECK(generatorOf(a, tid) == 696.0);
+  // Learn again; an encoder turned up (two's complement: 1, 1, 1, 1): a relative mapping, and the learn ends.
+  a.d.click(s.sliderAt(2.0), ui::mod::kNone, ui::PointerButton::Right);
+  a.d.step();
+  views::test::clickMenuItem(a.d, a.shell->overlay(), "MIDI Learn");
+  REQUIRE(a.ctx->learningOnce());
+  for (int i = 0; i < 4; ++i) a.learn(midi(0xB0, 22, 1));
+  REQUIRE(doc::findControlMapping(*a.ctx->doc(), gen) != nullptr);
+  CHECK(doc::findControlMapping(*a.ctx->doc(), gen)->number == 22);
+  CHECK(doc::findControlMapping(*a.ctx->doc(), gen)->encoding == doc::ControlEncoding::TwosComplement);
+  CHECK_FALSE(a.ctx->learningOnce());
+  a.frame();
+  // Turned down 5 steps (127 = −1): the generator falls from where it is, and the circle shows it.
+  for (int i = 0; i < 5; ++i) {
+    a.send(midi(0xB0, 22, 127));
+    a.block();
+  }
+  a.link->drainMidiNotes();
+  a.frame();
+  CHECK(generatorOf(a, tid) < 696.0);
+  REQUIRE(s.circle().selection().has_value());
+  CHECK(s.circle().selection()->generatorCents == doctest::Approx(generatorOf(a, tid)).epsilon(1e-6));
+}
+
+TEST_CASE("MM.2 the tunings panel: in the mode a click on a row's value picks it; right-click → MIDI Learn, the CC moves "
+          "the value shown") {
+  MapApp a;
+  const doc::TuningId tid = mosTuning(a);
+  a.ctx->setTuningsVisible(true);
+  a.d.tree().layoutNow();
+  a.frame();
+  auto* panel = dynamic_cast<views::TuningsPanel*>(a.shell->slot(views::ShellSlot::Tunings).find("tunings-panel"));
+  REQUIRE(panel != nullptr);
+  REQUIRE(panel->card(tid) != nullptr);
+  views::TuningParamRow* row = panel->card(tid)->row(doc::ParamKind::MosGenerator);
+  REQUIRE(row != nullptr);
+  const doc::ParamRef gen = doc::ParamRef::tuning(doc::ParamKind::MosGenerator, tid);
+  // Map mode: a click on the value picks it (the value does not move).
+  a.d.press("Ctrl+M");
+  a.frame();
+  a.d.click(midOf(row->box()));
+  a.frame();
+  REQUIRE(a.ctx->midiMapTarget().has_value());
+  CHECK(a.ctx->midiMapTarget()->ref == gen);
+  CHECK(generatorOf(a, tid) == 696.0);
+  a.d.press("Escape");
+  REQUIRE_FALSE(a.ctx->midiMapMode());
+  a.frame();
+  // Right-click → MIDI Learn → a knob (absolute: four values end the learn).
+  row = panel->card(tid)->row(doc::ParamKind::MosGenerator);
+  a.d.click(midOf(row->box()), ui::mod::kNone, ui::PointerButton::Right);
+  a.d.step();
+  views::test::clickMenuItem(a.d, a.shell->overlay(), "MIDI Learn");
+  REQUIRE(a.ctx->learningOnce());
+  for (const int v : {10, 12, 14, 16}) a.learn(midi(0xB0, 23, static_cast<uint8_t>(v)));
+  CHECK_FALSE(a.ctx->learningOnce());
+  REQUIRE(doc::findControlMapping(*a.ctx->doc(), gen) != nullptr);
+  CHECK(doc::findControlMapping(*a.ctx->doc(), gen)->encoding == doc::ControlEncoding::Absolute);
+  takeoverNone(a, gen);
+  a.frame();
+  play(a, midi(0xB0, 23, 127));
+  CHECK(generatorOf(a, tid) == doctest::Approx(720.0).epsilon(1e-3));
+  row = panel->card(tid)->row(doc::ParamKind::MosGenerator);
+  REQUIRE(row != nullptr);
+  CHECK(row->box().value() == doctest::Approx(720.0).epsilon(1e-3));
+}
+
+TEST_CASE("MM.2 the groove block's controls: Ctrl+M + a click on Swing picks it (nothing moves); right-click Hardness → "
+          "MIDI Learn, the CC moves the slider") {
+  MapApp a;
+  {
+    doc::GrooveSection sec;
+    sec.range = {0, 8 * kTicksPerWhole};
+    sec.groove.bar = doc::grooveSetMos(doc::grooveDivide(kTicksPerWhole, 8), 3, 5);
+    auto e = doc::ops::addGrooveSection(*a.ctx->doc(), groove_test::ownGroove(a.ctx->store(), a.track), sec);
+    REQUIRE(e.ok());
+    REQUIRE(a.ctx->store().dispatch(e->command).ok());
+  }
+  const doc::GrooveId g = doc::trackGroove(*a.ctx->doc(), a.track)->id;
+  a.ctx->setGrooveLayer(g, doc::GrooveLayer::Bar);
+  PatchSurface s(a);
+  s.v->setGrooveOpen(a.track, true);
+  s.frameNode(s.band().groove);
+  const uint32_t node = s.band().groove;
+  const doc::ParamRef swing = doc::ParamRef::groove(doc::ParamKind::GrooveSwing, g, doc::GrooveLayer::Bar);
+  const doc::ParamRef hard = doc::ParamRef::groove(doc::ParamKind::GrooveHardness, g, doc::GrooveLayer::Bar);
+  auto hardness = [&] { return doc::trackGroove(*a.ctx->doc(), a.track)->sections.front().groove.bar.hardness; };
+  const float h0 = hardness();
+  const doc::Snapshot before = a.ctx->doc();
+  a.d.press("Ctrl+M");
+  a.frame();
+  a.d.click(s.centreOn(node, s.grooveWidget("swing").rect()));
+  a.frame();
+  REQUIRE(a.ctx->midiMapTarget().has_value());
+  CHECK(a.ctx->midiMapTarget()->ref == swing);
+  CHECK(a.ctx->doc() == before);  // picked, not moved
+  a.learn(midi(0xB0, 30, 64));
+  CHECK(doc::findControlMapping(*a.ctx->doc(), swing) != nullptr);
+  a.d.press("Ctrl+M");
+  REQUIRE_FALSE(a.ctx->midiMapMode());
+  a.frame();
+  // Right-click Hardness → MIDI Learn → a knob.
+  a.d.click(s.centreOn(node, s.grooveWidget("hardness").rect()), ui::mod::kNone, ui::PointerButton::Right);
+  a.d.step();
+  views::test::clickMenuItem(a.d, a.shell->overlay(), "MIDI Learn");
+  REQUIRE(a.ctx->learningOnce());
+  CHECK(a.ctx->midiMapTarget()->ref == hard);
+  for (const int v : {40, 42, 44, 46}) a.learn(midi(0xB0, 31, static_cast<uint8_t>(v)));
+  CHECK_FALSE(a.ctx->learningOnce());
+  REQUIRE(doc::findControlMapping(*a.ctx->doc(), hard) != nullptr);
+  CHECK(hardness() == h0);  // learning moves nothing
+  takeoverNone(a, hard);
+  a.frame();
+  play(a, midi(0xB0, 31, 127));
+  CHECK(hardness() == doctest::Approx(1.0));
+  auto* slider = dynamic_cast<views::groove::HardnessSlider*>(&s.grooveWidget("hardness"));
+  REQUIRE(slider != nullptr);
+  CHECK(slider->value() == doctest::Approx(1.0));
 }

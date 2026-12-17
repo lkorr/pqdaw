@@ -1148,7 +1148,7 @@ void ViewContext::setMidiMapMode(bool on) {
   learnOnce_ = false;
   learnValues_.clear();
   transport_.setMidiLearn(on);
-  setStatus(on ? "MIDI Map: click a control, then move a controller (Delete removes its mapping); Ctrl+M ends."
+  setStatus(on ? "MIDI Map: click a control, then move a controller (Delete removes its mapping); Esc or Ctrl+M ends."
                : "MIDI Map off");
   notify(view_change::kMidiMap);
 }
@@ -1183,7 +1183,7 @@ void ViewContext::learnOnce(MidiMapTarget t) {  // MM.1
   learnValues_.clear();
   transport_.setMidiLearn(true);
   const std::string name = doc() ? paramName(*doc(), midiMapTarget_->ref, deviceLibrary()) : midiMapTarget_->param;
-  setStatus("MIDI Learn: move a controller to map " + name + " (Ctrl+M twice cancels)");
+  setStatus("MIDI Learn: move a controller to map " + name + " (Esc cancels)");
   notify(view_change::kMidiMap);
 }
 
@@ -1194,6 +1194,13 @@ void ViewContext::cancelLearnOnce() {  // MM.1
   transport_.setMidiLearn(false);
   setStatus("MIDI Learn cancelled");
   notify(view_change::kMidiMap);
+}
+
+bool ViewContext::cancelMidiMapping() {  // MM.2
+  if (learnOnce_) cancelLearnOnce();
+  else if (midiMapMode_) setMidiMapMode(false);
+  else return false;
+  return true;
 }
 
 bool ViewContext::midiLearned(const LearnedControl& c) {
@@ -1882,6 +1889,8 @@ void ViewContext::registerGlobalActions() {
       },
       [this] { return !collecting() && (dialogs_ != nullptr || !projectDir_.empty()); });
   add("mapping.toggleMidiMap", [this] { setMidiMapMode(!midiMapMode_); });  // VP.9
+  // MM.2: Esc cancels a pending MIDI Learn, else ends MIDI Map mode (as Live's); with neither it is not this (falls through).
+  add("mapping.cancel", [this] { (void)cancelMidiMapping(); }, [this] { return learnOnce_ || midiMapMode_; });
   add("file.exportScala", [this] { exportScalaTuning(*this, TuningTarget::forProject()); },
       [this] { return dialogs_ != nullptr; });  // VP.8
   add("file.relinkSamples",
