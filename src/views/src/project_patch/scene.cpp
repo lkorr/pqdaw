@@ -461,10 +461,18 @@ ProjectScene buildProjectScene(const ProjectPatch& pp, std::span<const InnerScen
       addWire(cablePts, style, netOf(e.net), k);
     } else if (cable) {  // TX.cables: its rest shape between its two ends (the canvas animates it from there)
       const Point2 a = e.points.front(), b = e.points.back();
-      const uint32_t n = circuit::cablePointCount(std::hypot(b.x - a.x, b.y - a.y));
+      // CB.3: one that would hang across its source block goes round it (the canvas's rest shape too).
+      circuit::CableBox around;
+      if (const uint32_t v = out.sceneNode[e.from]; v != kNone && e.from != e.to) {
+        const circuit::SceneNode& sn = sc.nodes[v];
+        around = {sn.x, sn.y, sn.x + sn.w, sn.y + sn.h};
+      }
+      const bool routed = circuit::cableGoesAround(a, b, around);
+      const uint32_t n = routed ? circuit::kCableMaxPoints : circuit::cablePointCount(std::hypot(b.x - a.x, b.y - a.y));
       cablePts.resize(n);
       // BR.F: a block's output into its own input: a deep U under the block (its ports turned down: model orbit()).
       if (e.from == e.to) circuit::cableRestSolved(a, b, n, cablePts.data(), circuit::kLoopCableSlack);
+      else if (routed) circuit::cableRestAround(a, b, around, n, cablePts.data());
       else circuit::cableRest(a, b, n, cablePts.data());
       addWire(cablePts, style, netOf(e.net), k);
     } else {

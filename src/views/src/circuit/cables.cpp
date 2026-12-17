@@ -205,11 +205,115 @@ void cableRestSolved(Point2 a, Point2 b, uint32_t n, Point2* out, float slack) n
   pinEnds(a, b, n, out);
 }
 
+// ---- CB.3: round the source block -------------------------------------------------------------------------------------
+
+namespace {
+
+bool insideBox(Point2 p, const CableBox& b, float inset) noexcept {
+  return p.x > b.x0 + inset && p.x < b.x1 - inset && p.y > b.y0 + inset && p.y < b.y1 - inset;
+}
+
+// The route's corners into c (≤ 4): the jack; past the box's corner on the jack's side; along the edge to where the
+// target is (clamped to the box's span: a target to the left leaves from the corner); the target. Under the bottom edge,
+// or over the top one when the target is above the box (going under it would bring the cable back up across it).
+uint32_t aroundCorners(Point2 a, Point2 b, const CableBox& box, Point2* c) noexcept {
+  const float g = kCableAroundGap;
+  const bool over = b.y < box.y0;
+  const float yb = over ? box.y0 - g : box.y1 + g;
+  uint32_t k = 0;
+  c[k++] = a;
+  if (over ? a.y > box.y0 : a.y < box.y1) {
+    const bool right = a.x >= 0.5f * (box.x0 + box.x1);
+    c[k++] = {right ? std::max(a.x, box.x1) + g : std::min(a.x, box.x0) - g, yb};
+  }
+  const Point2 under{std::clamp(b.x, box.x0 - g, box.x1 + g), yb};
+  if (std::fabs(under.x - c[k - 1].x) > 1.0f || std::fabs(under.y - c[k - 1].y) > 1.0f) c[k++] = under;
+  c[k++] = b;
+  return k;
+}
+
+}  // namespace
+
+bool cableGoesAround(Point2 a, Point2 b, const CableBox& box) noexcept {
+  if (!box.valid()) return false;
+  // Only a jack on a side edge whose target lies back across the box (a right-hand output into something to its left:
+  // a feedback cable). A jack on the top or bottom edge leaves away from the box already (its hang under the jack is
+  // the rope's own droop, not a crossing).
+  const float dl = std::fabs(a.x - box.x0), dr = std::fabs(a.x - box.x1), dt = std::fabs(a.y - box.y0), db = std::fabs(a.y - box.y1);
+  if (dr <= std::min({dl, dt, db})) {
+    if (b.x >= box.x1 - kCableAroundInset) return false;
+  } else if (dl <= std::min(dt, db)) {
+    if (b.x <= box.x0 + kCableAroundInset) return false;
+  } else {
+    return false;
+  }
+  const uint32_t n = cablePointCount(std::hypot(b.x - a.x, b.y - a.y));
+  Point2 p[kCableMaxPoints];
+  cableRest(a, b, n, p);
+  for (uint32_t i = 1; i + 1 < n; ++i)
+    if (insideBox(p[i], box, kCableAroundInset)) return true;
+  return false;
+}
+
+void cableRestAround(Point2 a, Point2 b, const CableBox& box, uint32_t n, Point2* out) noexcept {
+  Point2 c[4];
+  const uint32_t k = aroundCorners(a, b, box, c);
+  const uint32_t s = k - 1;  // stretches
+  float len[3], total = 0.0f;
+  for (uint32_t j = 0; j < s; ++j) total += len[j] = std::hypot(c[j + 1].x - c[j].x, c[j + 1].y - c[j].y);
+  // Points after each stretch's start, by its share of the length (≥ 2 each), summing to n − 1.
+  uint32_t m[3], sum = 0, longest = 0;
+  for (uint32_t j = 0; j < s; ++j) {
+    m[j] = std::max(2u, static_cast<uint32_t>(std::lround(static_cast<float>(n - 1) * len[j] / std::max(total, 1e-3f))));
+    sum += m[j];
+    if (len[j] > len[longest]) longest = j;
+  }
+  while (sum > n - 1) {  // too many: take from the stretches with points to spare, longest first
+    uint32_t j = longest;
+    if (m[j] <= 2)
+      for (uint32_t q = 0; q < s; ++q)
+        if (m[q] > 2) j = q;
+    if (m[j] <= 2) break;
+    --m[j], --sum;
+  }
+  m[longest] += (n - 1) - std::min(sum, n - 1);
+  Point2 tmp[kCableMaxPoints * 4];
+  uint32_t at = 0;
+  out[at++] = a;
+  for (uint32_t j = 0; j < s && at < n; ++j) {
+    const uint32_t cnt = std::min(m[j], n - at);
+    cableRest(c[j], c[j + 1], cnt + 1, tmp);
+    for (uint32_t q = 1; q <= cnt; ++q) out[at++] = tmp[q];
+  }
+  while (at < n) out[at++] = b;
+  out[n - 1] = b;
+}
+
 // ---- CableSim ---------------------------------------------------------------------------------------------------------
+
+bool CableSim::setAround(uint32_t i, const CableBox& box) {
+  Cable& c = cables_[i];
+  if (c.ortho || c.around == box) return false;
+  c.around = box;
+  c.prevBox = c.box;
+  const bool was = c.routed;
+  place(c);
+  if (!c.awake || was != c.routed) {  // asleep (or a new route): onto the new rest shape at once
+    if (c.awake) --awakeCount_;
+    c.awake = false;
+    c.calm = c.awakeSteps = 0;
+    toRest(c);
+  }
+  updateBox(c);
+  ++version_;
+  return true;
+}
 
 void CableSim::place(Cable& c) {
   const float dx = c.b.x - c.a.x, dy = c.b.y - c.a.y;
-  const uint32_t want = cablePointCount(std::sqrt(dx * dx + dy * dy));
+  // CB.3: a cable round its source block: the most points (its path is longer than its chord, and has corners).
+  c.routed = c.slack <= 0.0f && cableGoesAround(c.a, c.b, c.around);
+  const uint32_t want = c.routed ? kCableMaxPoints : cablePointCount(std::sqrt(dx * dx + dy * dy));
   // Hysteresis: a cable keeps its count through small length changes (a drag would otherwise resample every frame).
   if (c.n == 0 || want + 3 <= c.n || want >= c.n + 3 || want == kCableMinPoints || want == kCableMaxPoints) {
     if (c.n != 0 && want != c.n) {  // resample the motion to the new count (by index fraction)
@@ -230,6 +334,7 @@ void CableSim::place(Cable& c) {
   }
   Point2* R = rest_.data() + c.first;
   if (c.slack > 0.0f) cableRestSolved(c.a, c.b, c.n, R, c.slack);  // BR.F: a loop round a block (a few per scene)
+  else if (c.routed) cableRestAround(c.a, c.b, c.around, c.n, R);
   else cableRest(c.a, c.b, c.n, R);
   float longest = 0.0f;
   for (uint32_t i = 0; i + 1 < c.n; ++i) {
@@ -289,6 +394,7 @@ void CableSim::sync(std::span<const Spec> specs) {
     c = Cable{};
     c.key = specs[i].key;
     c.slack = specs[i].slack;
+    c.around = specs[i].around;
     c.first = i * kCableMaxPoints;
     const auto it = std::lower_bound(order.begin(), order.end(), c.key, [&](uint32_t x, uint64_t k) { return old[x].key < k; });
     if (specs[i].ortho) {  // CB.1: its path, at once (a kept one's old box for the damage)
@@ -313,6 +419,7 @@ void CableSim::sync(std::span<const Spec> specs) {
       c.awake = o.awake, c.calm = o.calm, c.awakeSteps = o.awakeSteps;
       awakeCount_ += c.awake ? 1u : 0u;
       place(c);  // its rest shape for the old ends (the pools are new)
+      if (!c.awake) toRest(c);  // CB.3: an asleep cable sits on its rest shape (its source box may route it now)
       updateBox(c);
       c.prevBox = c.box;
       old[*it].n = 0;  // a duplicate key takes a fresh cable

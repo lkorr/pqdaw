@@ -4208,3 +4208,15 @@ Per display (how it was drawn → what was wrong → what changed):
 - Judge: the tint over the thin sliders (the pill sits at the right end so the thumb stays visible); the MIDI switch's
   place and orange-when-on look next to MACRO. To fit it in a 1280-px window the tuning chip (132 → 120), CPU meter
   (84 → 76), grid readout (96 → 84) and keyboard readout (52 → 48) got narrower; long tuning names elide sooner.
+
+## 2026-12-17 · CB.3 👁 · Feedback cables go round their own block (task/CB.3-feedback-cable-route)
+- What: a modulation cable whose jack is on a block's side and whose target lies back across that block (the default
+  Basic Synth's Envelope → Fold) no longer hangs over the block's face. It leaves the jack, drops past the block's
+  corner, runs under its bottom edge (over the top edge when the target is above the block) and then hangs to its
+  target. Each stretch is a hanging rope, and the cable swings and is clicked along the drawn path. Forward cables and
+  a block into itself (BR.F's deep U) are unchanged.
+- Try: a new MIDI track with the Basic Synth in the Project Patch: Envelope → Fold. Drag the Envelope around: the
+  route follows it. Click the cable under the block to select it.
+- Judge: the corners where the stretches meet (a small kink), and the 10-unit gap from the block's edge.
+- Goldens: project-patch-free, project-node-menu, project-node-menu-midi, project-node-menu-plugins, project-cable-drag
+  (a phase orb's cable to the Wavetable's Drive now goes over the orb's top instead of dipping into it).

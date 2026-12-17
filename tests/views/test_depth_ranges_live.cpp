@@ -235,6 +235,40 @@ TEST_CASE("MD.3 ranges live: a cable dragged onto Basic Synth's Fold -> its ring
   }
 }
 
+// CB.3: the user's Envelope → Fold cable (the Envelope's output on its right, the Wavetable to its left) goes round the
+// Envelope — down past its corner, under it, then up to the knob — never over its face (its Gate chips and knob labels,
+// EV.1b), and the canvas hits it where it is drawn (under the Envelope), at zoom 1 and 2.
+TEST_CASE("CB.3 feedback cable: Basic Synth's Envelope -> Fold goes round the Envelope, hit where drawn") {
+  Live r;
+  Ui& u = r.u;
+  for (const double zoom : {1.0, 2.0}) {
+    CAPTURE(zoom);
+    r.zoom(zoom);
+    u.d.advance(2.5);  // the dropped cable has swung onto its rest shape (kCableMaxAwakeSeconds)
+    const ProjectScene& ps = u.view().scene();
+    uint32_t sw = kNone, edge = kNone;
+    for (uint32_t k = 0; k < ps.modelEdge.size(); ++k)
+      if (ps.modelEdge[k] < u.pp().edges.size() && u.pp().edges[ps.modelEdge[k]].wire == r.cable) sw = k, edge = ps.modelEdge[k];
+    REQUIRE(sw != kNone);
+    const uint32_t en = ps.sceneNode[u.pp().nodeOf(r.env)];
+    REQUIRE(en != kNone);
+    const circuit::SceneNode& n = ps.scene->nodes[en];
+    const std::span<const graph::Point2> p = u.view().canvas().cablePoints(sw);
+    REQUIRE(p.size() >= 8);
+    CHECK(p.back().x < n.x);  // (the knob lies left of the Envelope: a feedback cable)
+    size_t low = 0;
+    for (size_t i = 1; i + 1 < p.size(); ++i) {
+      CAPTURE(i);
+      CHECK_FALSE((p[i].x > n.x + 3.0f && p[i].x < n.x + n.w - 3.0f && p[i].y > n.y + 3.0f && p[i].y < n.y + n.h - 3.0f));
+      if (p[i].x > n.x + 0.25f * n.w && p[i].x < n.x + 0.75f * n.w && (low == 0 || p[i].y > p[low].y)) low = i;
+    }
+    REQUIRE(low != 0);
+    CHECK(p[low].y > n.y + n.h);  // under the Envelope
+    const Vec2 at = u.view().canvas().toDevice(p[low]);
+    if (u.view().canvas().rect().contains(at)) CHECK(u.view().canvas().edgeAt(at) == edge);
+  }
+}
+
 namespace {
 Menu* openMenu(const Ui& u) {
   for (size_t i = u.shell->overlay().childCount(); i-- > 0;)
