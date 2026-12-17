@@ -5349,3 +5349,14 @@ to the simplest ratio near the stepped degree.
 Choice: (a): it keeps every identity exact and matches the arrow keys; (b) is a contained change in edit_transform.cpp.
 The popover previews the transform at once when it opens (Live shows nothing until you press Transform); Esc puts the
 notes back.
+
+## Q?-TF.2-a · Generators: the "time selection" is the selected notes' span; Stacks' thirds per tuning kind
+Context: TF.2's plan targets "the time selection in the clip, else the clip's loop range", but the clip view has no time
+selection. Built: the selected notes' span [earliest start, latest end), else the loop brace (on or off); the lowest
+selected note is the generators' base pitch (else degree 0 / key 60); Replace (default on) deletes every note of the
+clip starting in the range. Stacks: in a scale / MOS tuning Triad / Seventh stack every other degree (the scale's own
+thirds, so the chord quality follows the root), in an EDO (and a MIDI clip's keys) the degrees nearest 5/4, 3/2 and 7/4
+(a 4:5:6[:7] chord, the same on every root).
+Options: (a) as built; (b) add a time selection to the roll (a ruler drag) and use it first; (c) EDO thirds as every
+k-th step of a chosen generator.
+Choice: (a); (b) is a separate roll feature (the range code takes [from, to) already).

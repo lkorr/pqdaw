@@ -1574,3 +1574,34 @@ TEST_CASE("lane edit (BR.ui): a plain click on a sub-lane or a group's lane move
   CHECK(u.ctx.startMarker() == want3);
   CHECK(u.port.playhead().tick == want3);
 }
+
+TEST_CASE("lane edit (TF.2): Ctrl+Q on a window's MIDI clip opens the transform menu over it; a pick previews, Esc reverts") {
+  Ui u;
+  u.show();
+  u.frame();
+  u.d.click(u.title("Pad", 3 * u.bar));
+  REQUIRE(u.arrangement().selection().clips.size() == 1);
+  const doc::Snapshot before = u.ctx.store().current();
+  const size_t h = u.history();
+  u.d.move(u.at("Pad", 3 * u.bar));
+  CHECK(u.d.press("Ctrl+Q") == KeyResult::Widget);
+  u.d.advance(0.3);
+  u.d.step();
+  auto* ring = dynamic_cast<RadialMenu*>(u.shell->overlay().openCount() ? u.shell->overlay().top() : nullptr);
+  REQUIRE(ring != nullptr);
+  CHECK(ring->centreText() == "Transform\n1 clip");
+  const Vec2 p = ring->centreOf(ring->find("velocity"));
+  u.d.move(p);
+  u.d.click(p);
+  u.d.advance(0.3);
+  u.d.step();
+  auto* pop = dynamic_cast<RadialMenu*>(u.shell->overlay().openCount() ? u.shell->overlay().top() : nullptr);
+  REQUIRE(pop != nullptr);
+  CHECK(pop->bands());
+  CHECK(u.ctx.store().inGesture());
+  CHECK(u.d.press("Escape") != KeyResult::Unhandled);
+  u.d.step();
+  CHECK_FALSE(u.ctx.store().inGesture());
+  CHECK(u.history() == h);
+  CHECK(u.ctx.store().current() == before);
+}

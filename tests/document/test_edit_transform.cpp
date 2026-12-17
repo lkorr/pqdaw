@@ -439,3 +439,94 @@ TEST_CASE("transform: Time ×2 / ×3/2 and transformClips over two clips as one 
   REQUIRE(f.store.undo());
   CHECK(f.degrees() == std::vector<int32_t>{0, 1});
 }
+
+// ---- TF.2: generators ------------------------------------------------------------------------------------------------
+
+TEST_CASE("generate: Rhythm — a Euclidean pattern over the selection's span on its lowest note, replacing it (or added)") {
+  TFix f;
+  const Note n = f.add(0, PitchId::fromDegree(2), kPpq);
+  const NoteKey sel[] = {keyOf(n)};
+  ops::RhythmParams r;
+  r.steps = 4;
+  r.pulses = 2;
+  commit(f.store, ops::rhythmGenerate(f.doc(), f.store.ids(), f.ref, sel, r));
+  CHECK(f.starts() == std::vector<Ticks>{0, 2 * k16});  // x . x .
+  CHECK(f.degrees() == std::vector<int32_t>{2, 2});
+  CHECK(f.lengths() == std::vector<Ticks>{k16 / 2, k16 / 2});
+  CHECK(f.velocities() == std::vector<float>{110.0f, 90.0f});  // the turn's first pulse accented
+  REQUIRE(f.store.undo());
+  commit(f.store, ops::rhythmGenerate(f.doc(), f.store.ids(), f.ref, sel, r, /*replace*/ false));
+  CHECK(f.clip().notes.size() == 3);  // the note stays
+  REQUIRE(f.store.undo());
+  r.steps = 8;
+  r.pulses = 3;
+  r.rotation = 1;
+  r.rate = 8;
+  commit(f.store, ops::rhythmGenerate(f.doc(), f.store.ids(), f.ref, sel, r));
+  CHECK(f.starts() == std::vector<Ticks>{kPpq / 8, 4 * kPpq / 8, 7 * kPpq / 8});  // the tresillo turned one step later
+}
+
+TEST_CASE("generate: nothing selected — the clip's loop brace; Seed is seeded, in its degree range, density 0 / 100") {
+  TFix f;
+  ops::TransformParams t = of(ops::TransformKind::Seed);
+  t.seed.density = 100;
+  const ops::Edit e = f.run(t);
+  CHECK(f.clip().notes.size() == 16);  // a 16th per slot over the one-bar loop
+  CHECK(e.notes.size() == 16);
+  for (const int32_t d : f.degrees()) CHECK((d >= 0 && d <= 7));
+  for (const Ticks l : f.lengths()) CHECK((l == k16 || l == 2 * k16));
+  const std::vector<int32_t> d1 = f.degrees();
+  REQUIRE(f.store.undo());
+  f.run(t);
+  CHECK(f.degrees() == d1);
+  REQUIRE(f.store.undo());
+  t.seed.seed = 2;
+  f.run(t);
+  CHECK(f.degrees() != d1);
+  REQUIRE(f.store.undo());
+  t.seed.density = 0;
+  CHECK(f.run(t).empty());
+}
+
+TEST_CASE("generate: Stacks — 4:5:6 chords in 12-EDO, walk, seventh, inversion, spread; a MOS stacks its own thirds") {
+  TFix f;
+  const Note n = f.add(0, PitchId::fromDegree(0), 2 * kPpq);
+  const NoteKey sel[] = {keyOf(n)};
+  ops::StacksParams s;
+  s.walk = 2;
+  commit(f.store, ops::stacksGenerate(f.doc(), f.store.ids(), f.ref, sel, s));
+  CHECK(f.degrees() == std::vector<int32_t>{0, 4, 7, 2, 6, 9});
+  CHECK(f.starts() == std::vector<Ticks>{0, 0, 0, kPpq, kPpq, kPpq});
+  REQUIRE(f.store.undo());
+  s.walk = 0;
+  s.stack = ops::StacksParams::Stack::Seventh;
+  s.inversion = 1;
+  s.rate = 0;
+  CHECK_FALSE(ops::stacksGenerate(f.doc(), f.store.ids(), f.ref, sel, s).ok());  // the grid: none given
+  const pq::TimeSigMap sigs;
+  const pq::Grid g2(pq::GridSpec{pq::GridMode::Fixed, 0, 1, 1, true, false}, sigs, 0.0);  // 1/2: one chord over 2 beats
+  commit(f.store, ops::stacksGenerate(f.doc(), f.store.ids(), f.ref, sel, s, true, {&g2, 0}));
+  std::vector<int32_t> d = f.degrees();
+  std::sort(d.begin(), d.end());
+  CHECK(d == std::vector<int32_t>{4, 7, 10, 12});  // 4:5:6:7, the root up an octave
+  REQUIRE(f.store.undo());
+  s.inversion = 0;
+  s.stack = ops::StacksParams::Stack::Triad;
+  s.spread = true;
+  s.rate = 0;
+  commit(f.store, ops::stacksGenerate(f.doc(), f.store.ids(), f.ref, sel, s, true, {&g2, 0}));
+  d = f.degrees();
+  std::sort(d.begin(), d.end());
+  CHECK(d == std::vector<int32_t>{0, 7, 16});
+  REQUIRE(f.store.undo());
+
+  // 5L2s: the scale's own thirds (degrees 0, 2, 4 of the MOS), Degree identities.
+  REQUIRE(f.store.dispatch(SetTrackTuning{f.bass, TuningAssignment::mainTuning(f.tMos)}).ok());
+  s = {};
+  commit(f.store, ops::stacksGenerate(f.doc(), f.store.ids(), f.ref, sel, s));
+  std::vector<int32_t> m;
+  for (const Note& x : f.clip().notes)
+    if (x.start == 0) m.push_back(x.pitch.degree());
+  std::sort(m.begin(), m.end());
+  CHECK(m == std::vector<int32_t>{0, 2, 4});
+}

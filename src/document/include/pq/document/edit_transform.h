@@ -39,8 +39,15 @@ enum class TransformKind : uint8_t {
   Reverse,     // the notes in reverse time order
   Invert,      // pitches mirrored in tuning steps
   Time,        // × 2, ÷ 2, × 3/2, × 2/3 (scaleNotesTime)
+  // TF.2 generators (Live 12's Generate): new notes over the TARGET RANGE — the selected notes' span [earliest start,
+  // latest end), else the clip's loop brace [loop.start, loop.end) — replacing every note of the clip that starts in it
+  // (TransformParams::generateReplace; off: added to them).
+  Rhythm,  // a Euclidean pattern on one pitch
+  Seed,    // random notes in a degree range
+  Stacks,  // chords of the tuning's own degree stacks
 };
-inline constexpr int32_t kTransformCount = 12;
+inline constexpr int32_t kTransformCount = 15;
+constexpr bool isGenerator(TransformKind k) noexcept { return k >= TransformKind::Rhythm; }
 std::string_view transformName(TransformKind k) noexcept;  // "Arpeggiate", …
 
 // A rate or grid in divisions per beat (quarter note): 0 = the editor's grid (TransformContext::grid), else kPpq / N
@@ -117,6 +124,38 @@ struct InvertParams {
 struct TimeParams {
   int32_t num = 2, den = 1;  // scaleNotesTime
 };
+// The generators' pitch: steps of the clip's tuning (Degree identities; a MIDI clip's keys) above the BASE — the lowest
+// selected note (a Degree / Key note itself, any other the tuning's nearest degree to it), else degree 0 (key 60).
+struct RhythmParams {
+  int32_t rate = 4;               // per beat (0: the grid): one step
+  int32_t steps = 16, pulses = 5;  // the Euclidean pattern (1 … 32 steps, 0 … steps pulses), repeated over the range
+  int32_t rotation = 0;           // steps the pattern turns (−32 … 32)
+  int32_t length = 50;            // % of a step each note lasts (5 … 400)
+  int32_t velocity = 90;          // 1 … 127
+  int32_t accent = 20;            // added to the first pulse of each turn of the pattern (0 … 127)
+};
+struct SeedParams {
+  int32_t rate = 4;                         // per beat (0: the grid): the slots
+  int32_t density = 50;                     // % chance of a note on each slot
+  int32_t low = 0, high = 7;                // steps above the base (−48 … 48)
+  int32_t minLength = 1, maxLength = 2;     // 16ths (1 … 64)
+  int32_t minVelocity = 60, maxVelocity = 110;
+  uint32_t seed = 1;
+};
+struct StacksParams {
+  // Triad / Seventh are the tuning's own: in a scale or MOS every other degree (0 2 4 [6]: its own thirds, major or
+  // minor by where the root is); in an EDO (and a MIDI clip's keys) the degrees nearest 5/4 and 3/2 [and 7/4]: 4:5:6[:7].
+  // Custom: the root and the degrees `a`, `b`, `c` above it (0: none).
+  enum class Stack : uint8_t { Triad, Seventh, Custom };
+  Stack stack = Stack::Triad;
+  int32_t a = 2, b = 4, c = 0;
+  int32_t rate = 1;       // chords per beat (0: the grid)
+  int32_t walk = 0;       // steps each chord's root moves from the last (−12 … 12)
+  int32_t inversion = 0;  // the lowest notes moved up an equave (0 … 3)
+  bool spread = false;    // open voicing: the second note up an equave
+  int32_t gate = 100;     // % of a step (5 … 100)
+  int32_t velocity = 90;
+};
 
 // Every transform's settings (the menu remembers them for the session); `kind` picks the one transformNotes runs.
 struct TransformParams {
@@ -132,6 +171,10 @@ struct TransformParams {
   HumanizeParams humanize;
   InvertParams invert;
   TimeParams time;
+  RhythmParams rhythm;
+  SeedParams seed;
+  StacksParams stacks;
+  bool generateReplace = true;  // the generators replace the notes starting in their range (false: add)
 };
 
 // The editor's grid (rate / grid 0), evaluated at content tick + gridOrigin (0: the clip's own grid, as the clip view's;
@@ -185,6 +228,14 @@ EditResult humanizeTransform(const Project& p, IdSource& ids, ClipRef clip, std:
                              const HumanizeParams& h);
 EditResult reverseTransform(const Project& p, IdSource& ids, ClipRef clip, std::span<const NoteKey> notes);
 EditResult invertTransform(const Project& p, IdSource& ids, ClipRef clip, std::span<const NoteKey> notes, const InvertParams& i);
+// TF.2: `notes` give the range and the base (empty: the loop brace, degree 0); `replace` as generateReplace. The made
+// notes are the edit's selection.
+EditResult rhythmGenerate(const Project& p, IdSource& ids, ClipRef clip, std::span<const NoteKey> notes, const RhythmParams& r,
+                          bool replace = true, const TransformContext& c = {});
+EditResult seedGenerate(const Project& p, IdSource& ids, ClipRef clip, std::span<const NoteKey> notes, const SeedParams& s,
+                        bool replace = true, const TransformContext& c = {});
+EditResult stacksGenerate(const Project& p, IdSource& ids, ClipRef clip, std::span<const NoteKey> notes, const StacksParams& s,
+                          bool replace = true, const TransformContext& c = {});
 
 // One transform over several clips (the arrangement's selected MIDI clips): one Edit whose batch holds each clip's,
 // labelled with the transform's name; `notes`/`noteClip` are the first clip's. A clip whose transform fails fails all.

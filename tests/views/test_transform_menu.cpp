@@ -92,7 +92,9 @@ TEST_CASE("transform menu (real dispatch): Ctrl+Q at the pointer, a pick preview
   for (const doc::ops::TransformKind k : {doc::ops::TransformKind::Arpeggiate, doc::ops::TransformKind::Invert,
                                           doc::ops::TransformKind::Humanize, doc::ops::TransformKind::Time})
     CHECK(ring.find(transformKey(k)) >= 0);
-  CHECK(ring.find("generate") < 0);  // (TF.2 adds the generators)
+  REQUIRE(ring.find("Generate") >= 0);  // TF.2: the generators' category (its ring opens on hover)
+  CHECK(ring.find("rhythm") >= 0);
+  CHECK_FALSE(ring.shown(ring.find("rhythm")));
 
   clickItem(r, "arpeggiate");
   settle(r);
@@ -226,7 +228,7 @@ TEST_CASE("transform menu (real dispatch): the clip box's Transform button opens
   settle(r);
   RadialMenu& ring = radial(r);
   CHECK(ring.centreText() == "Transform\nwhole clip");
-  CHECK(ring.itemCount() == doc::ops::kTransformCount);
+  CHECK(ring.itemCount() == doc::ops::kTransformCount + 1);  // + the Generate category
   clickItem(r, "velocity");
   settle(r);
   for (const doc::Note& n : r.clip().notes) CHECK(n.velocity == doctest::Approx(n.start == 0 ? 40.0f : 120.0f));  // the ramp
@@ -256,4 +258,55 @@ TEST_CASE("transform menu (real dispatch): the clip box's Transform button opens
   CHECK(r.history() == h0 + 1);
   CHECK(starts(r) == std::vector<Ticks>{0, 2 * kQ, 2 * kQ, 2 * kQ});  // reversed in [0, 3 beats)
   CHECK(transformMemory(r.ctx).last == doc::ops::TransformKind::Reverse);
+}
+
+TEST_CASE("generate (TF.2, real dispatch): Generate > Rhythm previews a pattern over the selection's span, Replace off adds, "
+          "Enter one step; Stacks then Esc puts everything back") {
+  Roll r;
+  r.focusNotes();
+  const std::vector<doc::NoteId> one = r.addNotes({Roll::plain(0, 2 * kQ, 4)});
+  r.select(one);
+  const size_t h0 = r.history();
+  const doc::Snapshot before = r.ctx.store().current();
+  const Vec2 over = r.at(static_cast<double>(kQ), 4);
+
+  r.d.move(over);
+  CHECK(r.d.press("Ctrl+Q") == KeyResult::Action);
+  settle(r);
+  clickItem(r, "Generate");  // opens its ring
+  settle(r);
+  clickItem(r, "rhythm");
+  settle(r);
+  REQUIRE(radial(r).bands());
+  CHECK(r.ctx.store().inGesture());
+  // 5 of 16 at 1/16 over two beats (8 steps): x . . . x . . x — on the selected note's degree, which it replaces.
+  CHECK(starts(r) == std::vector<Ticks>{0, kQ, 7 * kQ / 4});
+  for (const doc::Note& n : r.clip().notes) CHECK(n.pitch == PitchId::fromDegree(4, 0));
+  CHECK(r.view->selection().size() == 3);
+  clickItem(r, "replace");  // off: added to the note
+  CHECK(r.noteCount() == 4);
+  CHECK(r.d.press("Enter") != KeyResult::Unhandled);
+  r.d.step();
+  CHECK_FALSE(r.ctx.store().inGesture());
+  CHECK(r.history() == h0 + 1);
+  CHECK(r.noteCount() == 4);
+  REQUIRE(r.ctx.store().undo());
+  r.d.step();
+  REQUIRE(r.ctx.store().current() == before);
+
+  r.select(one);
+  r.d.move(over);
+  CHECK(r.d.press("Ctrl+Q") == KeyResult::Action);
+  settle(r);
+  clickItem(r, "Generate");
+  settle(r);
+  clickItem(r, "stacks");
+  settle(r);
+  CHECK(r.noteCount() == 2 * 3 + 1);  // a triad per beat, added (Replace is remembered off), the note kept
+  CHECK(r.d.press("Escape") != KeyResult::Unhandled);
+  r.d.step();
+  CHECK(topRadial(r) == nullptr);
+  CHECK(r.history() == h0);
+  CHECK(r.ctx.store().current() == before);
+  CHECK(r.view->selection().size() == 1);
 }

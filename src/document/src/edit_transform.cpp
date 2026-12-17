@@ -332,6 +332,9 @@ std::string_view transformName(TransformKind k) noexcept {
     case TransformKind::Reverse: return "Reverse";
     case TransformKind::Invert: return "Invert";
     case TransformKind::Time: return "Time";
+    case TransformKind::Rhythm: return "Rhythm";
+    case TransformKind::Seed: return "Seed";
+    case TransformKind::Stacks: return "Stacks";
   }
   return "Transform";
 }
@@ -743,6 +746,223 @@ EditResult invertTransform(const Project& p, IdSource& ids, ClipRef clip, std::s
   return applyPlan(p, ids, clip, *set, outs, "Invert");
 }
 
+// ---- TF.2: generators ------------------------------------------------------------------------------------------------
+
+namespace {
+
+// What a generator writes into: the range, the clip's degrees (a MIDI clip: keys) and the base.
+struct Gen {
+  Set set;
+  Ticks from = 0, to = 0;
+  bool keyed = false;  // a MIDI clip: Key identities, 12 per octave
+  bool edo = false;
+  int64_t size = 0;  // degrees per equave
+  int64_t base = 0;  // absolute degree (key)
+  std::optional<tuning::Tuning> tuning;
+
+  PitchId pitchOf(int64_t abs) const {
+    if (keyed) return PitchId::fromKey(static_cast<int32_t>(std::clamp<int64_t>(abs, 0, tuning::kMaxPitchKey)));
+    const int64_t e = floorDiv(abs, size);
+    return PitchId::fromDegree(static_cast<int32_t>(abs - e * size), static_cast<int32_t>(std::clamp<int64_t>(e, -1000, 1000)));
+  }
+  // The steps above degree 0 nearest `cents` (keys: 100 ¢ each).
+  int64_t stepsNear(double cents) const {
+    if (keyed) return std::llround(cents / 100.0);
+    const std::optional<PitchId> q = tuning ? nearestDegreePitch(*tuning, cents) : std::nullopt;
+    return q && q->kind() == PitchKind::Degree ? int64_t{q->equave()} * size + q->degree() : 0;
+  }
+};
+
+Result<Gen> genOf(const Project& p, ClipRef clip, std::span<const NoteKey> keys) {
+  Result<Set> set = gather(p, clip, keys);
+  if (!set) return std::move(set).error();
+  Gen g{std::move(*set)};
+  const NoteClip& c = g.set.clip();
+  g.keyed = c.mode == NoteClipMode::Midi;
+  if (g.keyed) {
+    g.size = 12;
+    g.base = 60;
+  } else {
+    Result<tuning::Tuning> t = clipTuning(p, g.set.found);
+    if (!t) return std::move(t).error();
+    g.tuning = std::move(*t);
+    if (const tuning::Edo* e = g.tuning->edo()) g.size = e->n(), g.edo = true;
+    else if (const tuning::Mos* m = g.tuning->mos()) g.size = m->size();
+    else if (const tuning::Scale* sc = g.tuning->scale()) g.size = sc->size();
+    if (g.size <= 0) return invalid("the clip's tuning has no degrees");
+  }
+  if (g.set.v.empty()) {
+    g.from = c.loop.start;
+    g.to = c.loop.end;
+  } else {
+    g.from = kMaxTicks;
+    g.to = -kMaxTicks;
+    for (const Note& n : g.set.v) g.from = std::min(g.from, n.start), g.to = std::max(g.to, n.start + n.length);
+    // The base: the lowest selected note (as it sounds), as a degree of the tuning.
+    const Pitches pp = pitchesOf(p, g.set);
+    size_t lo = 0;
+    for (size_t i = 1; i < g.set.v.size(); ++i)
+      if (pp.cents[i] < pp.cents[lo]) lo = i;
+    const PitchId& q = g.set.v[lo].pitch;
+    if (q.kind() == PitchKind::Key) g.base = q.key();
+    else if (q.kind() == PitchKind::Degree) g.base = int64_t{q.equave()} * g.size + q.degree();
+    else if (g.tuning && pp.cents[lo] != kInf)
+      g.base = g.stepsNear(pp.cents[lo] - 1200.0 * std::log2(g.tuning->referenceHz()));
+  }
+  if (g.to <= g.from) return invalid("the range is empty");
+  return g;
+}
+
+// The slots of a rate over [from, to): fixed steps from `from`, or the grid's lines from the first at or after it.
+Result<std::vector<Ticks>> slotsOf(const Gen& g, int32_t perBeat, const TransformContext& c) {
+  Result<Rate> rate = rateOf(perBeat, c);
+  if (!rate) return std::move(rate).error();
+  std::vector<Ticks> out;
+  Ticks t = rate->fixed > 0 ? g.from : rate->grid->lineAtOrAfter(g.from + rate->origin) - rate->origin;
+  while (t < g.to) {
+    out.push_back(t);
+    if (out.size() > kMaxArpNotes) return invalid("the generator would make too many notes");
+    const Ticks nt = rate->after(t);
+    if (nt <= t) break;
+    t = nt;
+  }
+  return out;
+}
+Ticks slotEnd(const Gen& g, const std::vector<Ticks>& slots, size_t i) { return i + 1 < slots.size() ? slots[i + 1] : g.to; }
+
+Note made(Ticks start, Ticks length, const PitchId& pitch, double velocity) {
+  Note n;
+  n.start = start;
+  n.length = std::max<Ticks>(length, 1);
+  n.pitch = pitch;
+  n.velocity = clampVelocity(std::round(velocity));
+  return n;
+}
+
+// The notes of the clip starting in the range go (replace), the made ones come in: one batch, the made notes selected.
+EditResult finishGen(const Project& p, IdSource& ids, ClipRef clip, const Gen& g, std::vector<Note> notes, bool replace,
+                     std::string_view label) {
+  Edit e = makeEdit(std::string(label));
+  e.noteClip = clip;
+  Scratch sc(p);
+  if (replace) {
+    std::vector<NoteKey> gone;
+    for (const Note& n : g.set.clip().notes)
+      if (n.start >= g.from && n.start < g.to) gone.push_back(keyOf(n));
+    if (!gone.empty()) {
+      EditResult d = deleteNotes(p, clip, gone);
+      if (!d) return d;
+      for (const Command& cmd : d->batch().commands) PQ_DOC_TRY(sc.push(cmd));
+    }
+  }
+  AddNotes a{clip, {}};
+  a.notes.reserve(notes.size());
+  for (Note& n : notes) {
+    n.id = ids.note();
+    PQ_DOC_TRY(checkTick(n.start, "note start"));
+    PQ_DOC_TRY(validateNote(n));
+    e.notes.push_back(keyOf(n));
+    a.notes.push_back(n);
+  }
+  if (!a.notes.empty()) sc.done.push_back(std::move(a));
+  batchOf(e).commands = std::move(sc.done);
+  return e;
+}
+
+}  // namespace
+
+EditResult rhythmGenerate(const Project& p, IdSource& ids, ClipRef clip, std::span<const NoteKey> notes, const RhythmParams& r,
+                          bool replace, const TransformContext& c) {
+  Result<Gen> g = genOf(p, clip, notes);
+  if (!g) return std::move(g).error();
+  Result<std::vector<Ticks>> slots = slotsOf(*g, r.rate, c);
+  if (!slots) return std::move(slots).error();
+  const int64_t n = std::clamp(r.steps, 1, 32), k = std::clamp<int64_t>(r.pulses, 0, n);
+  const int64_t rot = std::clamp(r.rotation, -32, 32);
+  const int64_t len = std::clamp(r.length, 5, 400);
+  std::vector<Note> out;
+  const PitchId pitch = g->pitchOf(g->base);
+  for (size_t i = 0; i < slots->size(); ++i) {
+    const int64_t x = static_cast<int64_t>(i) - rot;
+    const int64_t j = x - floorDiv(x, n) * n;  // the pattern's step here (rotated)
+    if ((j * k) % n >= k) continue;            // Euclidean: k pulses spread evenly over n steps
+    const Ticks step = slotEnd(*g, *slots, i) - (*slots)[i];
+    const Ticks end = std::min((*slots)[i] + step * len / 100, g->to);
+    const double v = std::clamp(r.velocity, 1, 127) + (j == 0 ? std::clamp(r.accent, 0, 127) : 0);
+    out.push_back(made((*slots)[i], end - (*slots)[i], pitch, v));
+  }
+  return finishGen(p, ids, clip, *g, std::move(out), replace, "Rhythm");
+}
+
+EditResult seedGenerate(const Project& p, IdSource& ids, ClipRef clip, std::span<const NoteKey> notes, const SeedParams& s,
+                        bool replace, const TransformContext& c) {
+  Result<Gen> g = genOf(p, clip, notes);
+  if (!g) return std::move(g).error();
+  Result<std::vector<Ticks>> slots = slotsOf(*g, s.rate, c);
+  if (!slots) return std::move(slots).error();
+  const int32_t density = std::clamp(s.density, 0, 100);
+  const int32_t lo = std::clamp(std::min(s.low, s.high), -48, 48), hi = std::clamp(std::max(s.low, s.high), -48, 48);
+  const int32_t l0 = std::clamp(std::min(s.minLength, s.maxLength), 1, 64), l1 = std::clamp(std::max(s.minLength, s.maxLength), 1, 64);
+  const int32_t v0 = std::clamp(std::min(s.minVelocity, s.maxVelocity), 1, 127), v1 = std::clamp(std::max(s.minVelocity, s.maxVelocity), 1, 127);
+  Rng rng(s.seed);
+  std::vector<Note> out;
+  for (const Ticks t : *slots) {
+    // Four draws per slot whatever happens, so a setting changes only what it is about.
+    const double on = rng.unit() * 100.0;
+    const uint32_t d = rng.below(static_cast<uint32_t>(hi - lo + 1)), l = rng.below(static_cast<uint32_t>(l1 - l0 + 1)),
+                   v = rng.below(static_cast<uint32_t>(v1 - v0 + 1));
+    if (on >= density) continue;
+    const Ticks end = std::min(t + static_cast<Ticks>(l0 + static_cast<int32_t>(l)) * k16th, g->to);
+    out.push_back(made(t, end - t, g->pitchOf(g->base + lo + d), v0 + static_cast<int32_t>(v)));
+  }
+  return finishGen(p, ids, clip, *g, std::move(out), replace, "Seed");
+}
+
+EditResult stacksGenerate(const Project& p, IdSource& ids, ClipRef clip, std::span<const NoteKey> notes, const StacksParams& s,
+                          bool replace, const TransformContext& c) {
+  Result<Gen> g = genOf(p, clip, notes);
+  if (!g) return std::move(g).error();
+  Result<std::vector<Ticks>> slots = slotsOf(*g, s.rate, c);
+  if (!slots) return std::move(slots).error();
+  // The stack: steps above the root.
+  std::vector<int64_t> stack{0};
+  const bool justSteps = g->edo || g->keyed;  // an EDO's (keys') thirds are its nearest to 5/4 and 3/2
+  switch (s.stack) {
+    case StacksParams::Stack::Triad:
+    case StacksParams::Stack::Seventh:
+      if (justSteps) {
+        stack.push_back(g->stepsNear(tuning::cents(Rational(5, 4))));
+        stack.push_back(g->stepsNear(tuning::cents(Rational(3, 2))));
+        if (s.stack == StacksParams::Stack::Seventh) stack.push_back(g->stepsNear(tuning::cents(Rational(7, 4))));
+      } else {
+        stack.push_back(2);
+        stack.push_back(4);
+        if (s.stack == StacksParams::Stack::Seventh) stack.push_back(6);
+      }
+      break;
+    case StacksParams::Stack::Custom:
+      for (const int32_t d : {s.a, s.b, s.c})
+        if (d != 0) stack.push_back(std::clamp(d, -48, 48));
+      break;
+  }
+  std::sort(stack.begin(), stack.end());
+  stack.erase(std::unique(stack.begin(), stack.end()), stack.end());
+  // Voicing: the lowest `inversion` notes up an equave, then (spread) the second lowest up one more.
+  const int64_t inv = std::clamp<int64_t>(s.inversion, 0, static_cast<int64_t>(stack.size()) - 1);
+  for (int64_t i = 0; i < inv; ++i) stack[static_cast<size_t>(i)] += g->size;
+  std::sort(stack.begin(), stack.end());
+  if (s.spread && stack.size() > 2) stack[1] += g->size;
+  const int64_t walk = std::clamp(s.walk, -12, 12), gate = std::clamp(s.gate, 5, 100);
+  std::vector<Note> out;
+  for (size_t i = 0; i < slots->size(); ++i) {
+    const int64_t root = g->base + walk * static_cast<int64_t>(i);
+    const Ticks len = (slotEnd(*g, *slots, i) - (*slots)[i]) * gate / 100;
+    for (const int64_t d : stack) out.push_back(made((*slots)[i], len, g->pitchOf(root + d), std::clamp(s.velocity, 1, 127)));
+    if (out.size() > kMaxArpNotes) return invalid("the generator would make too many notes");
+  }
+  return finishGen(p, ids, clip, *g, std::move(out), replace, "Stacks");
+}
+
 EditResult transformNotes(const Project& p, IdSource& ids, ClipRef clip, std::span<const NoteKey> notes,
                           const TransformParams& t, const TransformContext& c) {
   switch (t.kind) {
@@ -758,6 +978,9 @@ EditResult transformNotes(const Project& p, IdSource& ids, ClipRef clip, std::sp
     case TransformKind::Reverse: return reverseTransform(p, ids, clip, notes);
     case TransformKind::Invert: return invertTransform(p, ids, clip, notes, t.invert);
     case TransformKind::Time: return scaleNotesTime(p, clip, notes, std::clamp(t.time.num, 1, kMaxTimeScale), std::clamp(t.time.den, 1, kMaxTimeScale));
+    case TransformKind::Rhythm: return rhythmGenerate(p, ids, clip, notes, t.rhythm, t.generateReplace, c);
+    case TransformKind::Seed: return seedGenerate(p, ids, clip, notes, t.seed, t.generateReplace, c);
+    case TransformKind::Stacks: return stacksGenerate(p, ids, clip, notes, t.stacks, t.generateReplace, c);
   }
   return invalid("unknown transform");
 }
