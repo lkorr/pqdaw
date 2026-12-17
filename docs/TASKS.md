@@ -1271,3 +1271,13 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [x] **DF.2 👁 Per-element sliders open below the grid; step grid drawn through the composed groove** (plan DF §DF.2; w2) *(merged 47ba1b86; grid redraws on groove-only edits; 6 goldens; not checked live)*
 - [x] **DF.3 Fills rebuilt: rhythm cells + orchestration paths + sticking + dynamics + feet; calibrated from exported AD2 fill statistics** (plan DF §DF.3; w1, after DF.1) *(merged; renders bug_reports/DF3-renders unheard; Q?-DF.3-a; corpus A–Jazz only)*
 - [x] **GC.1 Groove circle panel: one MOS entry per aLbs/bLas family, MOS tiles under the circle, mode slider, ÷ steps stepper, layout polish** 👁 *(merged 8e23de60; Q?-GC.1-a; not checked live)*
+
+## BR16 · Bug batch 2026-12-15 / 12-16: synth CPU, envelope knobs, note → param, capture, MIDI map (user 2026-12-16; plan docs/plans/BR16.md; rhythm work paused)
+- [ ] **BR.AP Drum Sampler: clicking a pad auditions only that pad** (plan BR16 §BR.AP; w1)
+- [ ] **BR.AL Note outputs (Hz / gate / velocity) into a param inside a voice modulate per voice (key tracking)** (plan BR16 §BR.AL; w1)
+- [ ] **BR.AO MOS hardness is an automatable param** (plan BR16 §BR.AO; w1)
+- [ ] **BR.AN Capture MIDI over a loop: one long take laid out in time + the playing clip's notes** (plan BR16 §BR.AN; w1)
+- [ ] **MM.1 👁 MIDI map: control-bar button, every automatable param on every surface, indicators, mapping list, right-click learn** (plan BR16 §MM.1; w1, last)
+- [ ] **CP.2 Basic Synth playing keys 9.4 % → minimum: profile, then fix the largest costs** (plan BR16 §CP.2; w2)
+- [ ] **BR.AM Wavetable display moves smoothly under modulation (no frame jumps)** (plan BR16 §BR.AM; w2)
+- [ ] **EV.1 👁 Envelope: A · D · S · R knobs with values underneath** (plan BR16 §EV.1; w2)
