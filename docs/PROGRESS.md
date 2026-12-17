@@ -2861,3 +2861,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: new test_capture_link "BR.AN" (two passes over a 1-bar loop + chord clip → 2-bar clip, chord/note order, ±1 ms); 9 capture tests; -Affected 22/22.
 - Perf / CPU-efficiency check: UI thread at capture time, linear in notes.
 - Notes/blockers: copied notes drop curves; MIDI-mode clips not copied; Q?-BR.AN-a; not checked live.
+
+## 2026-12-16 · EV.1b · task/EV.1b-default-layout
+- Did: checked the default Basic Synth layout: Envelope → Fold and Wavetable → Envelope cables don't overlap (EV.1's claim was wrong); MD.3's pick searched only 20 units below a sagging cable. Removed EV.1's workaround drag; search extended to 80 units. No layout change.
+- Verified: MD.3 passes at zoom 1 and 2; pq_tests_views default tier.
+- Perf / CPU-efficiency check: test only.
+- Notes/blockers: the Envelope → Fold feedback cable runs back across the Envelope's chips and knob labels (cable routing, not positions).
