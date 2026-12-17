@@ -104,7 +104,7 @@ constexpr KernelInfo kInfo[kAtomCount] = {
     // prefix).
     {"wavetable_live", 10, 1, false, false, 0, 0, kB0 | kB1 | kB2 | kB3 | kB4 | kB5 | kB6 | kB7, kB8 | kB9,
      sizeof(WavetableLiveState),
-     Resource::FrameTable, false},
+     Resource::FrameTable, false, true},  // CP.2: readsLanes (a few voices run the 1-lane form per occupied lane)
     {"wavetable_shape", 2, 1, false, false, 0, 0, kB0 | kB1, 0, sizeof(WavetableShapeState), Resource::FrameTable,
      false},
     // TX.smooth (kernels_ramp.cpp): the compiler's param smoothing; x and frames are patterns, the output a block.

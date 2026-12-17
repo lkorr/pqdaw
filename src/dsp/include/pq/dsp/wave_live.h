@@ -31,7 +31,9 @@
 // 1 where the buckets switch to level j and 0 where they switch to j + 1 (FrameTableView::bucketRich / bucketTop /
 // bucketInvSpan), so a speed that changes inside a cycle (bend, pulse width, a modulated control) changes the harmonic
 // content continuously instead of in steps.
-// Cost: two reads per tap (Mirror: four).
+// Cost: two reads per tap (Mirror: four). CP.2 (KernelInfo::readsLanes): a voice group with at most 6 occupied lanes
+// runs each lane alone, 8 consecutive frames per vector, bit for bit the 8-lane run's lane (≈ 1/8 of the 8-lane form's
+// cost per voice); a free lane outputs 0 and starts from the initial state when a voice takes it again.
 //
 // Corrections (`corr` 1; the expansion sets it when warp or sync is live): the composed read has jumps and kinks at
 // known places — a sync reset (φ wraps while s is not an integer: a value jump and a slope jump), the cycle wrap of

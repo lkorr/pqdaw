@@ -220,6 +220,81 @@ TEST_CASE("wavetable_live: the kernel is its double evaluation (os 1, static con
   }
 }
 
+TEST_CASE("wavetable_live (CP.2): a few occupied lanes run per lane, bit for bit; free lanes are 0 and start fresh") {
+  REQUIRE(pq::alloc_trap::installed());
+  const TablePtr t = build({ftfix::basic(BasicCycle::Saw), ftfix::basic(BasicCycle::Square)}, kSr);
+  FrameTableSlot slot(t);
+  constexpr uint32_t F = 900;  // > the sparse path's chunk, in calls of 300 frames
+  std::vector<float> src[6];
+  for (auto& v : src) v.resize(F * 8);
+  for (uint32_t i = 0; i < F; ++i)
+    for (uint32_t l = 0; l < 8; ++l) {
+      src[0][i * 8 + l] = static_cast<float>(std::fmod((0.003 + 0.0041 * l) * i, 1.0));  // phase
+      src[1][i * 8 + l] = static_cast<float>(0.5 + 0.5 * std::sin(0.01 * i + l));         // position
+      src[3][i * 8 + l] = static_cast<float>(0.2 + 0.2 * std::sin(0.013 * i + l));        // fold
+      src[4][i * 8 + l] = static_cast<float>(0.3 + 0.3 * std::sin(0.017 * i + 2 * l));    // sync
+      src[5][i * 8 + l] = static_cast<float>(0.8 * std::sin(0.006 * i + 3 * l));          // pd (audio rate)
+    }
+  alignas(32) float warpP[8], modeV[8], corrV[8];
+  for (uint32_t l = 0; l < 8; ++l) warpP[l] = 0.1f * static_cast<float>(l) - 0.3f;  // warp: a pattern per lane
+  std::fill(corrV, corrV + 8, 1.0f);
+  alignas(32) static const float zero8[8] = {};
+  const uint32_t mask = (1u << 2) | (1u << 6) | (1u << 7) | (1u << 8) | (1u << 9);
+  for (const uint32_t mode : {0u, 1u, 2u}) {
+    CAPTURE(mode);
+    std::fill(modeV, modeV + 8, static_cast<float>(mode));
+    const KernelFn fn = findKernel(Atom::WavetableLive, 8, mask);
+    REQUIRE(fn != nullptr);
+    // masks per call: all lanes, then three of them (sparse), then lane 6 freed and lane 2 taken again (fresh)
+    auto run = [&](State& st, std::vector<float>& out, const uint32_t (&lanes)[3]) {
+      for (uint32_t c = 0; c < 3; ++c) {
+        const uint32_t f0 = c * 300;
+        const float* ins[10] = {src[0].data() + f0 * 8, src[1].data() + f0 * 8, warpP, src[3].data() + f0 * 8,
+                                src[4].data() + f0 * 8, src[5].data() + f0 * 8, zero8, zero8, modeV, corrV};
+        float* outs[1] = {out.data() + f0 * 8};
+        KernelArgs a{ins, outs, st.mem.data(), &slot, 300, 10, 1, mask};
+        a.laneMask = lanes[c];
+        fn(a);
+      }
+    };
+    State dense(Atom::WavetableLive, 8, kSr), sparse(Atom::WavetableLive, 8, kSr);
+    std::vector<float> yd(F * 8), ys(F * 8);
+    run(dense, yd, {0xFFu, 0xFFu, 0xFFu});
+    uint64_t violations = pq::alloc_trap::countRtViolations([&] { run(sparse, ys, {0xFFu, 0x49u, 0x0Du}); });
+    CHECK(violations == 0);
+    // Calls 1 and 2: every occupied lane equals the 8-lane form bit for bit; free lanes are 0.
+    bool same = true, silent = true;
+    for (uint32_t i = 0; i < 600; ++i)
+      for (uint32_t l = 0; l < 8; ++l) {
+        const bool on = i < 300 || ((0x49u >> l) & 1u) != 0;
+        if (on) same &= std::memcmp(&yd[i * 8 + l], &ys[i * 8 + l], 4) == 0;
+        else silent &= ys[i * 8 + l] == 0.0f;
+      }
+    CHECK(same);
+    CHECK(silent);
+    // Call 3: lanes 0 and 3 continue (bit for bit); lane 2, free in call 2, starts as on a fresh state: the 1-lane
+    // form from its initial state on that lane's inputs.
+    std::vector<float> src1[6], y1(300);
+    for (int k : {0, 1, 3, 4, 5}) {
+      src1[k].resize(300);
+      for (uint32_t i = 0; i < 300; ++i) src1[k][i] = src[k][(600 + i) * 8 + 2];
+    }
+    State one(Atom::WavetableLive, 1, kSr);
+    const float* ins1[10] = {src1[0].data(), src1[1].data(), warpP + 2, src1[3].data(), src1[4].data(), src1[5].data(),
+                             zero8, zero8, modeV, corrV};
+    float* outs1[1] = {y1.data()};
+    KernelArgs a1{ins1, outs1, one.mem.data(), &slot, 300, 10, 1, mask};
+    findKernel(Atom::WavetableLive, 1, mask)(a1);
+    bool cont = true, fresh = true;
+    for (uint32_t i = 600; i < F; ++i) {
+      for (const uint32_t l : {0u, 3u}) cont &= std::memcmp(&yd[i * 8 + l], &ys[i * 8 + l], 4) == 0;
+      fresh &= std::memcmp(&y1[i - 600], &ys[i * 8 + 2], 4) == 0;
+    }
+    CHECK(cont);
+    CHECK(fresh);
+  }
+}
+
 TEST_CASE("wavetable_live: static controls agree with the baked table below 20 kHz (in-band tables)") {
   // Tables whose harmonics the region's read keeps at every speed the controls reach (a saw cut where the fastest read
   // of its top harmonic, times the band headroom and the fold's spread, stays inside the os-4 level rule): the live and
