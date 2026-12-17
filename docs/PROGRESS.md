@@ -2928,3 +2928,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_document all (adjacent, multi-track, Ctrl+D, paste); pq_tests_views default all (real dispatch: nudge, Lock click, drag, Ctrl+D, Ctrl+C/V); test_shell's "keyboard menu is last" now expects keyboard then Lock (plan places Lock last); live check in a worker-launched pqdaw.
 - Perf / CPU-efficiency check: O(breakpoints in the moved range) once per gesture; nothing per frame.
 - Notes/blockers: 172 goldens (control-bar row only, diff boxes checked); grid readout 84 → 52 px so long labels clip at 1280 → LK.1b.
+
+## 2026-12-17 · LF.1 👁 · task/LF.1-lfo-live
+- Did: LFO like Live 12's from atoms only: Sine / Tri / Saw Up / Saw Down / Square / Random (noise_step per wrap) / Wander (gliding); Hz / ♪ with 23 synced values; Depth / Offset / Phase in a stateless Wave group; Jitter + Smooth as `offAtZero` value blocks (literal 0 compiles them out, otherwise runtime params: recompile only at the 0 crossing); Hold; Retrigger Off / Note (Trig jack) / Bar; generic `plot` panel element (curve + live dot, last-cycle trace for random shapes); icon tabs, named knob steps; LfoRoles + lfoPanel() for embedding.
+- Verified: after rebase onto LK.1: pq_tests_views default 1526/1526; pq_tests_playback s1 159/159 (pianoroll-arp-preview re-recorded for TF.1's Transform row + LK.1's bar); document default 1/1; test_meta_wavetable swap check failed once, passed on re-run (known load flake, TS.1).
+- Perf / CPU-efficiency check: wired LFO at par with before when the display is absent; the display tap adds ~60–75 ns / 64-frame block and keeps an unwired LFO computing → LF.2.
+- Notes/blockers: ~22 goldens (LFO panel / cables); merge first conflicted with LK.1's goldens → rebased + re-recorded; Q?-LF.1-a.
