@@ -192,6 +192,10 @@ void registerCableSource(void (*reg)(std::string_view kind, std::string_view lab
 void registerTransferElement(void (*reg)(std::string_view kind, std::string_view label, std::span<const StyleSpec> style,
                                          std::span<const std::string_view> slots, float w, float h, ElementFactory f));
 
+// LF.1: the shape plot (plot_element.cpp, kind "plot").
+void registerPlotElement(void (*reg)(std::string_view kind, std::string_view label, std::span<const StyleSpec> style,
+                                     std::span<const std::string_view> slots, float w, float h, ElementFactory f));
+
 // MX.6: the Math module's equation box (math_element.cpp, kind "equation").
 void registerMathElement(void (*reg)(std::string_view kind, std::string_view label, std::span<const StyleSpec> style,
                                      std::span<const std::string_view> slots, float w, float h, ElementFactory f));

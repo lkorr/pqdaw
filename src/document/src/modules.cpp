@@ -1231,51 +1231,172 @@ BlockSet saturatorBlocks(IdSource& ids, const StockModuleOptions& o) {
   return stamped(k.finish(groupDevice(group, o.inGroup, o.name.empty() ? std::string("Saturator") : o.name, o.active, std::move(p))), ModuleKind::Saturator);
 }
 
-BlockSet lfoBlocks(IdSource& ids, const StockModuleOptions& o) {
+namespace {
+
+// LF.1: the synced rates, shortest first (note values: 1/4 = one beat; T triplet, D dotted), and their lengths in beats.
+struct SyncRate {
+  const char* name;
+  double beats;
+};
+constexpr SyncRate kLfoSyncRates[] = {
+    {"1/64", 1.0 / 16.0}, {"1/32T", 1.0 / 12.0}, {"1/32", 1.0 / 8.0}, {"1/16T", 1.0 / 6.0}, {"1/32D", 3.0 / 16.0},
+    {"1/16", 1.0 / 4.0},  {"1/8T", 1.0 / 3.0},   {"1/16D", 3.0 / 8.0}, {"1/8", 1.0 / 2.0},  {"1/4T", 2.0 / 3.0},
+    {"1/8D", 3.0 / 4.0},  {"1/4", 1.0},          {"1/2T", 4.0 / 3.0},  {"1/4D", 3.0 / 2.0}, {"1/2", 2.0},
+    {"1/1T", 8.0 / 3.0},  {"1/2D", 3.0},         {"1/1", 4.0},         {"1/1D", 6.0},       {"2/1", 8.0},
+    {"4/1", 16.0},        {"8/1", 32.0},         {"16/1", 64.0}};
+static_assert(std::size(kLfoSyncRates) == kLfoSyncRateCount);
+
+// A 0 … 100 % control in 1 % steps: a STRUCTURAL value (lower.h "Structural value blocks": it chooses a branch), so at
+// 0 the circuit it switches in is not lowered — a Jitter or Smooth at 0 costs nothing.
+dsp::Curve percentSteps() {
+  dsp::Curve c = linear(0.0, 1.0, dsp::CurveUnit::Percent);
+  c.step = 0.01;
+  return c;
+}
+
+}  // namespace
+
+std::string_view lfoSyncRateName(size_t index) noexcept { return kLfoSyncRates[std::min(index, kLfoSyncRateCount - 1)].name; }
+double lfoSyncRateBeats(size_t index) noexcept { return kLfoSyncRates[std::min(index, kLfoSyncRateCount - 1)].beats; }
+
+// LF.1 (modules.h "LFO"; docs/plans/LX.md "LF.1"): Live 12's LFO from atoms.
+BlockSet lfoBlocks(IdSource& ids, const StockModuleOptions& o, LfoRoles* roles) {
   const DeviceId group = o.id.valid() ? o.id : ids.device();
   Kit k(ids, group);
-  const Sig shape = k.val("Shape", stepped(5), 0.0);
+  LfoRoles r;
+  r.group = group;
+  const Sig shape = k.val("Shape", stepped(static_cast<double>(kLfoShapeCount)), 0.0);
   const Sig sync = k.val("Sync", stepped(2), 0.0);
   const Sig rate = k.val("Rate", octave(0.01, 40.0, dsp::CurveUnit::Hz), 1.0);
-  const Sig beats = k.val("Beats", octave(1.0 / 16.0, 64.0), 1.0);
-  const Sig phase = k.val("Phase", linear(0.0, 1.0), 0.0);
+  const Sig division = k.val("Sync Rate", stepped(static_cast<double>(kLfoSyncRateCount)), static_cast<double>(kLfoSyncRateDefault));
   const Sig depth = k.val("Depth", linear(0.0, 1.0, dsp::CurveUnit::Percent), 1.0);
   const Sig offset = k.val("Offset", detent(linear(-1.0, 1.0), 0.0), 0.0);
-  // stdlib/control/lfo.pqp, atom for atom: free = phasor(rate); song = frac(beat / beats); ph = frac((sync ? song :
-  // free) + phase); the waves; then offset + depth · wave.
-  const Sig free = k.op("phasor", "phasor", {{"hz", rate}});
+  const Sig phase = k.val("Phase", linear(0.0, 1.0), 0.0);
+  const Sig jitter = k.val("Jitter", percentSteps(), 0.0);
+  const Sig smooth = k.val("Smooth", percentSteps(), 0.0);
+  const Sig hold = k.val("Hold", stepped(2), 0.0);
+  const Sig retrig = k.val("Retrigger", stepped(3), 0.0);
+  r.shape = shape.dev, r.sync = sync.dev, r.rate = rate.dev, r.syncRate = division.dev, r.depth = depth.dev;
+  r.offset = offset.dev, r.phase = phase.dev, r.jitter = jitter.dev, r.smooth = smooth.dev, r.hold = hold.dev;
+  r.retrigger = retrig.dev;
+  // (Hold reaches no choice's index: a runtime switch, so the phasor and the latch keep their state through it.)
+  const Sig running = k.op("sub", "1 - hold", {{"a", k.k(1.0)}, {"b", hold}});
+  std::vector<Sig> invBeats;
+  for (const SyncRate& s : kLfoSyncRates) invBeats.push_back(k.k(1.0 / s.beats));
+  const Sig perBeat = k.choose(division, invBeats, "1 / beats");
+  // The cycle's rate in Hz (param rate; 0 while held): the jitter's steps and the smoothing's time follow it.
+  const Sig bps = k.op("mul", "bpm / 60", {{"a", k.op("transport.bpm", "bpm", {})}, {"b", k.k(1.0 / 60.0)}});
+  const Sig syncHz = k.op("mul", "bpm / 60 / beats", {{"a", bps}, {"b", perBeat}});
+  const Sig cycleHz = k.op("mul", "cycle Hz", {{"a", k.choose(sync, std::array<Sig, 2>{rate, syncHz}, "Hz?")}, {"b", running}});
+  // Retrigger: Off / Note / Bar.
+  const Sig never = k.op("lt", "false", {{"a", k.k(1.0)}, {"b", k.k(0.0)}});
+  // Note: a voice's start in a voice context (an LFO inside an instrument), and the rising edge of what is cabled into
+  // the Trigger block's `b` (the panel's Trig jack: a track's note gate, any gate) anywhere.
+  const DeviceId trigger = k.block("max", "Trigger", {{"a", k.k(0.0)}, {"b", k.k(0.0)}});  // (b: 0 + what is cabled in)
+  const Sig cabled = k.op("rise", "trigger rises", {{"x", k.op("gt", "trigger > 1/2", {{"a", Sig{trigger, "out"}}, {"b", k.k(0.5)}})}});
+  const Sig note = k.op("or", "note on", {{"a", k.op("voice.trigger", "voice starts", {})}, {"b", cabled}});
+  const Sig barWrap = k.op("lt", "bar wrapped", {{"a", k.op("transport.barPhase", "bar phase", {})}, {"b", k.k(0.5)}});
+  const Sig bar = k.op("rise", "bar starts", {{"x", barWrap}});
+  const Sig trig = k.choose(retrig, std::array<Sig, 3>{never, note, bar}, "retrigger");
+  // Free: the phasor, reset by the trigger.
+  const Sig free = k.op("phasor", "free phase", {{"hz", k.op("mul", "rate x running", {{"a", rate}, {"b", running}})}, {"reset", trig}});
+  // Sync: the song's beat (counted from the last trigger) in cycles, held by a latch while Hold is on.
   const Sig beat = k.op("transport.beat", "beat", {});
-  const Sig song = k.op("frac", "song frac", {{"x", k.op("div", "beat / beats", {{"a", beat}, {"b", beats}})}});
-  const Sig synced = k.op("mux", "sync?", {{"index", sync}, {"in0", free}, {"in1", song}});
-  const Sig ph = k.op("frac", "phase", {{"x", k.op("add", "+ phase", {{"a", synced}, {"b", phase}})}});
-  const Sig sine = k.op("sine", "Sine", {{"phase", ph}});
-  const Sig q = k.op("frac", "frac", {{"x", k.op("add", "+ 0.75", {{"a", ph}, {"b", k.k(0.75)}})}});
-  const Sig tri4 = k.op("mul", "4 |.|", {{"a", k.k(4.0)}, {"b", k.op("abs", "|.|", {{"x", k.op("sub", "- 0.5", {{"a", q}, {"b", k.k(0.5)}})}})}});
-  const Sig tri = k.op("sub", "Triangle", {{"a", tri4}, {"b", k.k(1.0)}});
-  const Sig h = k.op("frac", "frac", {{"x", k.op("add", "+ 0.5", {{"a", ph}, {"b", k.k(0.5)}})}});
-  const Sig saw = k.op("sub", "Saw Up", {{"a", k.op("mul", "2 .", {{"a", k.k(2.0)}, {"b", h}})}, {"b", k.k(1.0)}});
-  const Sig down = k.op("neg", "Saw Down", {{"x", saw}});
-  const Sig square = k.op("mux", "Square", {{"index", k.op("mul", "2 ph", {{"a", ph}, {"b", k.k(2.0)}})}, {"in0", k.k(1.0)}, {"in1", k.k(-1.0)}});
-  const std::array<Sig, 5> waves = {sine, tri, saw, down, square};
+  const Sig sinceNote = k.op("sub", "since note", {{"a", beat}, {"b", k.op("samplehold", "note beat", {{"x", beat}, {"trig", note}})}});
+  const Sig sinceBar = k.op("sub", "since bar", {{"a", beat}, {"b", k.op("samplehold", "bar beat", {{"x", beat}, {"trig", bar}})}});
+  const Sig fromTrig = k.choose(retrig, std::array<Sig, 3>{beat, sinceNote, sinceBar}, "beats from");
+  const Sig song = k.op("frac", "song phase", {{"x", k.op("mul", "beats x rate", {{"a", fromTrig}, {"b", perBeat}})}});
+  const Sig held = k.op("latch", "hold", {{"x", song}, {"enable", k.op("lt", "not held", {{"a", hold}, {"b", k.k(0.5)}})}});
+  const Sig ph = k.choose(sync, std::array<Sig, 2>{free, held}, "sync?");
+  // The Wave group: In = the phase, Out = Offset + Depth · shape(phase + Phase).
+  const DeviceId wave = ids.device();
+  {
+    auto g = std::make_shared<Device>(*makeGroup(wave));
+    g->name = "Wave";
+    g->group = group;
+    k.b.set.devices.push_back(std::move(g));
+  }
+  k.b.wire(ph.dev, ph.port, wave, kMainPort);
+  k.b.group = wave;
+  const Sig in{wave, std::string(kGroupInPort)};
+  const Sig at = k.op("add", "+ phase", {{"a", in}, {"b", phase}});
+  const Sig u = k.op("frac", "frac", {{"x", at}});
+  const Sig sine = k.op("sine", "Sine", {{"phase", at}});
+  const Sig q = k.op("frac", "frac 3/4", {{"x", k.op("add", "+ phase + 3/4", {{"a", in}, {"b", k.op("add", "phase + 3/4", {{"a", phase}, {"b", k.k(0.75)}})}})}});
+  const Sig tri = k.op("muladd", "Triangle", {{"a", k.k(4.0)}, {"b", k.op("abs", "|.|", {{"x", k.op("sub", "- 1/2", {{"a", q}, {"b", k.k(0.5)}})}})}, {"c", k.k(-1.0)}});
+  const Sig h = k.op("frac", "frac 1/2", {{"x", k.op("add", "+ phase + 1/2", {{"a", in}, {"b", k.op("add", "phase + 1/2", {{"a", phase}, {"b", k.k(0.5)}})}})}});
+  const Sig sawUp = k.op("muladd", "Saw Up", {{"a", k.k(2.0)}, {"b", h}, {"c", k.k(-1.0)}});
+  const Sig sawDown = k.op("muladd", "Saw Down", {{"a", k.k(-2.0)}, {"b", h}, {"c", k.k(1.0)}});
+  // (floor, not a mux: a choice's index would make every stepped control before it structural — Hold among them)
+  const Sig half = k.op("floor", "2nd half", {{"x", k.op("mul", "2 u", {{"a", k.k(2.0)}, {"b", u}})}});
+  const Sig square = k.op("muladd", "Square", {{"a", k.k(-2.0)}, {"b", half}, {"c", k.k(1.0)}});
+  const Sig wrapped = k.op("lt", "wrapped", {{"a", u}, {"b", k.k(0.5)}});
+  const Sig random = k.op("noise_step", "Random", {{"rate", k.k(0.0)}, {"trig", wrapped}});
+  const Sig wander = k.op("noise_step", "Wander", {{"rate", k.k(0.0)}, {"trig", wrapped}, {"smooth", k.k(1.0)}});
+  const std::array<Sig, kLfoShapeCount> waves = {sine, tri, sawUp, sawDown, square, random, wander};
   const Sig w = k.choose(shape, waves, "shape");
-  const Sig lfo = k.op("add", "offset +", {{"a", offset}, {"b", k.op("mul", "depth x", {{"a", depth}, {"b", w}})}});
+  const Sig shaped = k.op("muladd", "offset + depth x", {{"a", depth}, {"b", w}, {"c", offset}});
+  k.b.wire(shaped.dev, shaped.port, wave, kGroupOutPort);
+  k.b.group = group;
+  const Sig waveOut{wave, std::string(kMainPort)};
+  // Jitter and Smooth, each switched in by its control above 0 (a structural choice).
+  const Sig noise = k.op("noise_step", "jitter noise", {{"rate", k.op("mul", "16 per cycle", {{"a", cycleHz}, {"b", k.k(16.0)}})}, {"smooth", k.k(1.0)}});
+  const Sig jittered = k.op("muladd", "+ jitter", {{"a", k.op("mul", "jitter x depth", {{"a", jitter}, {"b", depth}})}, {"b", noise}, {"c", waveOut}});
+  const Sig j = k.op("select", "jitter?", {{"cond", k.op("gt", "jitter > 0", {{"a", jitter}, {"b", k.k(0.0)}})}, {"a", jittered}, {"b", waveOut}});
+  const Sig cycleS = k.op("div", "1 / cycle Hz", {{"a", k.k(1.0)}, {"b", k.op("max", "> 0", {{"a", cycleHz}, {"b", k.k(1e-3)}})}});
+  const Sig time = k.op("mul", "smooth time", {{"a", k.op("mul", "smooth / 5", {{"a", smooth}, {"b", k.k(0.2)}})}, {"b", cycleS}});
+  const Sig smoothed = k.op("follow", "smoothed", {{"x", j}, {"attack", time}, {"release", time}});
+  const Sig lfo = k.op("select", "smooth?", {{"cond", k.op("gt", "smooth > 0", {{"a", smooth}, {"b", k.k(0.0)}})}, {"a", smoothed}, {"b", j}});
   k.out(lfo);
-  // The panel: the old face (retired/stdlib/devices/lfo_device.panel.json) at its places, 8 px in, and its jack (a mod
-  // source: drag a cable from it onto any control).
-  Panel p;
-  p.width = 236.0f;
-  p.height = 140.0f;
-  p.elements.push_back(plate(p.width, p.height, 6.0));
-  p.elements.push_back(caption(2, 8, 8, 72, 14, "Shape"));
-  p.elements.push_back(menu(control(3, "menu", 8, 22, 72, 18, shape), "Sine|Triangle|Saw Up|Saw Down|Square"));
-  p.elements.push_back(button(control(4, "toggle", 8, 48, 72, 18, sync), "Sync"));
-  p.elements.push_back(shownWhen(control(5, "knob", 84, 8, 56, 58, rate), 4, {0.0}));
-  p.elements.push_back(shownWhen(control(6, "knob", 84, 8, 56, 58, beats), 4, {1.0}));
-  p.elements.push_back(control(7, "knob", 84, 74, 56, 58, phase));
-  p.elements.push_back(control(8, "knob", 144, 8, 56, 58, depth));
-  p.elements.push_back(control(9, "knob", 144, 74, 56, 58, offset));
-  p.elements.push_back(element(10, "modsource", 206, 54, 24, 32, signalBinding(lfo.dev, lfo.port)));
+  r.wave = wave;
+  r.trigger = trigger;
+  r.phaseOut = ph.dev;
+  r.phasePort = ph.port;
+  r.out = lfo.dev;
+  r.outPort = lfo.port;
+  Panel p = lfoPanel(r);
+  if (roles != nullptr) *roles = r;
   return stamped(k.finish(groupDevice(group, o.inGroup, o.name.empty() ? std::string("LFO") : o.name, o.active, std::move(p))), ModuleKind::Lfo);
+}
+
+Panel lfoPanel(const LfoRoles& r) {
+  auto ctl = [](uint32_t id, const char* kind, float x, float y, float w, float h, DeviceId d) {
+    return element(id, kind, x, y, w, h, controlBinding(d, std::string(kValueParam)));
+  };
+  std::string rates;
+  for (size_t i = 0; i < kLfoSyncRateCount; ++i) rates += (i == 0 ? "" : "|") + std::string(lfoSyncRateName(i));
+  Panel p;
+  p.width = kLfoPanelW;
+  p.height = kLfoPanelH;
+  p.elements.push_back(plate(p.width, p.height, 6.0));
+  PanelElement shapes = ctl(kLfoShapesId, "tabs", 8, 8, 168, 16, r.shape);
+  shapes.setField(styleText("items", "sine|triangle|saw up|saw down|square|random|wander"));
+  shapes.setField(styleText("look", "icons"));
+  p.elements.push_back(std::move(shapes));
+  PanelElement plot = element(kLfoPlotId, "plot", 8, 28, 168, 116, signalBinding(r.wave, std::string(kGroupInPort)));
+  plot.bindings.push_back(signalBinding(r.out, r.outPort));
+  p.elements.push_back(std::move(plot));
+  PanelElement mode = ctl(4, "tabs", 186, 68, 48, 14, r.sync);
+  mode.setField(styleText("items", "Hz|note"));
+  mode.setField(styleText("look", "icons"));
+  p.elements.push_back(std::move(mode));
+  p.elements.push_back(shownWhen(ctl(5, "knob", 184, 8, 52, 58, r.rate), 4, {0.0}));
+  PanelElement synced = ctl(6, "knob", 184, 8, 52, 58, r.syncRate);
+  synced.setField(styleText("items", rates));
+  synced.setField(styleText("label", "Rate"));
+  p.elements.push_back(shownWhen(std::move(synced), 4, {1.0}));
+  p.elements.push_back(ctl(7, "knob", 240, 8, 52, 58, r.depth));
+  p.elements.push_back(ctl(8, "knob", 296, 8, 52, 58, r.offset));
+  p.elements.push_back(ctl(9, "knob", 184, 86, 52, 58, r.phase));
+  p.elements.push_back(ctl(10, "knob", 240, 86, 52, 58, r.jitter));
+  p.elements.push_back(ctl(11, "knob", 296, 86, 52, 58, r.smooth));
+  p.elements.push_back(button(ctl(12, "toggle", 356, 10, 52, 18, r.hold), "Hold"));
+  p.elements.push_back(caption(13, 356, 34, 52, 12, "Retrigger"));
+  p.elements.push_back(menu(ctl(14, "menu", 356, 46, 52, 18, r.retrigger), "Off|Note|Bar"));
+  p.elements.push_back(caption(16, 356, 70, 30, 12, "Trig"));  // the note gate's way in (Retrigger Note)
+  p.elements.push_back(element(17, "jack", 392, 71, 10, 10, inputBinding(r.trigger, "b")));
+  p.elements.push_back(element(15, "modsource", 370, 100, 24, 36, signalBinding(r.out, r.outPort)));
+  return p;
 }
 
 namespace {
@@ -4111,7 +4232,7 @@ BlockSet samplerBlocks(IdSource& ids, const SamplerOptions& o, SamplerRoles* rol
     y = k + 88.0f;
   }
   // The Envelope, the Filter and the LFO: their own panels; the Filter and LFO switches beside their headers.
-  const auto embedded = [&](const char* title, DeviceId group, DeviceId onOff) {
+  const auto embedded = [&](const char* title, DeviceId group, DeviceId onOff, float h = 140.0f) {
     const float head = y;
     header(title, false);
     if (onOff.valid()) {
@@ -4120,8 +4241,8 @@ BlockSet samplerBlocks(IdSource& ids, const SamplerOptions& o, SamplerRoles* rol
       on.setField(styleText("text", "On"));
       panel.elements.push_back(std::move(on));
     }
-    panel.elements.push_back(element(id++, "panel", 6, y, kSamplerPanelW - 12, 140, panelBinding(group)));
-    y += 144.0f;
+    panel.elements.push_back(element(id++, "panel", 6, y, kSamplerPanelW - 12, h, panelBinding(group)));
+    y += h + 4.0f;
   };
   embedded("Envelope", r.envelope.group, DeviceId{});
   // DS.1: the Pitch Envelope — its switch beside the header, its Amount (cents) left of its own panel.
@@ -4139,7 +4260,7 @@ BlockSet samplerBlocks(IdSource& ids, const SamplerOptions& o, SamplerRoles* rol
     y += 144.0f;
   }
   embedded("Filter", r.filter, r.filter);
-  embedded("LFO", r.lfo, r.lfo);
+  embedded("LFO", r.lfo, r.lfo, std::round((kSamplerPanelW - 12.0f) * kLfoPanelH / kLfoPanelW));  // (LF.1: its aspect)
   panel.height = y;
   panel.elements[backAt].h = y - panel.elements[backAt].y;
   {
