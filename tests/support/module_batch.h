@@ -64,7 +64,21 @@ inline bool innerWire(const pq::doc::Project& p, const pq::doc::Wire& w) {
   if (from == nullptr || to == nullptr) return false;
   if (from->group.valid() && from->group == to->group) return true;
   if (w.from == to->group && w.port == kGroupInPort) return true;
-  return w.to == from->group && w.param == kGroupOutPort;
+  if (w.to == from->group && w.param == kGroupOutPort) return true;
+  // LF.1: a wire between two levels of one stock module (the LFO's controls into its nested Wave group): its own wiring.
+  auto module = [&](const Device* d) -> DeviceId {
+    DeviceId top;
+    for (DeviceId g = d->group; g.valid();) {
+      const Device* gd = findDevice(p, g).device;
+      if (gd == nullptr) break;
+      top = g;
+      g = gd->group;
+    }
+    const Device* td = top.valid() ? findDevice(p, top).device : nullptr;
+    return td != nullptr && !td->module.empty() ? top : DeviceId{};
+  };
+  const DeviceId m = module(from);
+  return m.valid() && m == module(to);
 }
 
 }  // namespace module_batch

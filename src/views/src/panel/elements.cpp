@@ -356,11 +356,20 @@ const std::string& Element::readoutText(const PanelTarget& t, double position, s
   static const std::string kNone;
   const doc::Binding* b = binding(slot);
   if (b == nullptr) return kNone;
-  const uint64_t gen = t.info(*b).generation;
+  const BoundInfo& info = t.info(*b);
+  const uint64_t gen = info.generation;
   if (gen != readoutGen_ || position != readoutPos_) {
     readoutGen_ = gen;
     readoutPos_ = position;
-    readout_ = t.format(*b, position);
+    // LF.1: a style "items" names the steps ("1/16|1/8|…": the LFO's synced Rate knob), as a menu's items do.
+    const std::vector<std::string> items = slot == 0 ? splitItems(txt("items", "")) : std::vector<std::string>{};
+    if (!items.empty()) {
+      const size_t span = info.valid && info.steps >= 2 && static_cast<size_t>(info.steps) > items.size() ? static_cast<size_t>(info.steps) : items.size();
+      const auto k = static_cast<size_t>(std::clamp(std::lround(std::clamp(position, 0.0, 1.0) * static_cast<double>(span - 1)), 0l, static_cast<long>(span - 1)));
+      readout_ = items[std::min(k, items.size() - 1)];
+    } else {
+      readout_ = t.format(*b, position);
+    }
   }
   return readout_;
 }
@@ -711,6 +720,7 @@ public:
       {"colour", StyleSpec::Type::Token, 0, "value"},
       {"readout", StyleSpec::Type::Choice, 0, "below", kReadouts},
       {"label", StyleSpec::Type::Text, 0, ""},
+      {"items", StyleSpec::Type::Text, 0, ""},  // LF.1: the readout names the steps ("1/16|1/8|…")
   };
 
   bool interactive() const noexcept override { return true; }
@@ -1964,6 +1974,53 @@ public:
 
 // ---- tabs ---------------------------------------------------------------------------------------------------------
 
+constexpr std::array<std::string_view, 2> kTabLooks = {"text", "icons"};  // LF.1
+
+// LF.1: the glyph named `name` in cell `c` (the LFO's shapes as they come out at Phase 0: one cycle; "note": ♪). False:
+// no such glyph (the caller writes the text).
+bool tabGlyph(ui::FacePainter& p, std::string_view name, const Rect& c, Rgba ink) {
+  const float h = std::min(c.height() - 5.0f, 8.0f), w = std::min(c.width() - 6.0f, 2.2f * h);
+  const float x0 = (c.x0 + c.x1 - w) * 0.5f, cy = (c.y0 + c.y1) * 0.5f, a = h * 0.5f;
+  auto at = [&](float u, float v) { return Vec2{x0 + u * w, cy - v * a}; };
+  std::vector<Vec2> pts;
+  static constexpr float kRandom[] = {0.3f, -0.8f, 0.9f, -0.3f, 0.6f};
+  if (name == "sine") {
+    for (int i = 0; i <= 24; ++i) pts.push_back(at(i / 24.0f, std::sin(6.2831853f * i / 24.0f)));
+  } else if (name == "triangle") {
+    pts = {at(0, 0), at(0.25f, 1), at(0.75f, -1), at(1, 0)};
+  } else if (name == "saw up") {
+    pts = {at(0, 0), at(0.5f, 1), at(0.5f, -1), at(1, 0)};
+  } else if (name == "saw down") {
+    pts = {at(0, 0), at(0.5f, -1), at(0.5f, 1), at(1, 0)};
+  } else if (name == "square") {
+    pts = {at(0, 1), at(0.5f, 1), at(0.5f, -1), at(1, -1)};
+  } else if (name == "random") {
+    for (int i = 0; i < 5; ++i) {
+      pts.push_back(at(i / 5.0f, kRandom[i]));
+      pts.push_back(at((i + 1) / 5.0f, kRandom[i]));
+    }
+  } else if (name == "wander") {
+    for (int i = 0; i <= 20; ++i) {  // a smoothstep glide between the random values
+      const float u = i / 20.0f * 4.0f;
+      const int k = std::min(static_cast<int>(u), 3);
+      const float f = u - static_cast<float>(k), s = f * f * (3.0f - 2.0f * f);
+      pts.push_back(at(i / 20.0f, kRandom[k] + (kRandom[k + 1] - kRandom[k]) * s));
+    }
+  } else if (name == "note") {
+    const float r = h * 0.2f;
+    const Vec2 head{(c.x0 + c.x1) * 0.5f - r, cy + a - r};
+    p.disc(head, r, ink);
+    const Vec2 top{head.x + r - 0.4f, cy - a};
+    p.line({top.x, head.y}, top, 1.0f, ink);
+    p.line(top, {top.x + r * 1.6f, top.y + a * 0.6f}, 1.0f, ink);
+    return true;
+  } else {
+    return false;
+  }
+  p.polyline(pts, 1.1f, ink);
+  return true;
+}
+
 class Tabs final : public ValueElement {
 public:
   using ValueElement::ValueElement;
@@ -1973,6 +2030,8 @@ public:
       {"default", StyleSpec::Type::Number, 0.0, {}, {}, 0.0, 64.0},
       // SM.17: what a stored value past the items shows as (items fewer than the binding's steps: see the menu).
       {"beyond", StyleSpec::Type::Choice, 0, "last", kBeyond},
+      // LF.1: "icons": an item naming a glyph (tabGlyph: the LFO's shapes, "note") is drawn as it, others as text.
+      {"look", StyleSpec::Type::Choice, 0, "text", kTabLooks},
   };
   explicit Tabs(doc::PanelElement d) : ValueElement(std::move(d)) { local_ = std::max(0.0, std::round(num("default", 0.0))); }
   // bug-mod-ghost: a ghost only while the modulation selects another tab.
@@ -1996,7 +2055,18 @@ public:
       const Rect c = cell(k, it.size());
       if (k == sel) p.roundedRect(c, 3.0f, accent);
       else if (env.hovered && static_cast<int32_t>(k) == hoverCell_) outlineRect(p, c, 3.0f, 1.0f, th.face.hover);
-      p.text({(c.x0 + c.x1) * 0.5f, (c.y0 + c.y1) * 0.5f}, it[k], kLabelPx, k == sel ? th.face.body : th.face.ink);
+      const Rgba ink = k == sel ? th.face.body : th.face.ink;
+      if (!icons() || !tabGlyph(p, it[k], c, ink)) p.text({(c.x0 + c.x1) * 0.5f, (c.y0 + c.y1) * 0.5f}, it[k], kLabelPx, ink);
+    }
+  }
+  void describe(const PanelTarget& t, std::string& title, std::string& body) const override {
+    ValueElement::describe(t, title, body);
+    const std::vector<std::string> it = items();
+    if (icons() && hoverCell_ >= 0 && static_cast<size_t>(hoverCell_) < it.size()) {  // (an icon names itself)
+      std::string name = it[static_cast<size_t>(hoverCell_)];
+      for (size_t i = 0; i < name.size(); ++i)
+        if (i == 0 || name[i - 1] == ' ') name[i] = static_cast<char>(std::toupper(static_cast<unsigned char>(name[i])));
+      title += title.empty() ? name : ": " + name;
     }
   }
   bool onPointer(const FacePointer& e, PanelTarget& t) override {
@@ -2043,6 +2113,7 @@ private:
     return -1;
   }
   std::string hint() const override { return " Click a tab."; }
+  bool icons() const noexcept { return txt("look", "text") == "icons"; }
   double local_ = 0.0;
   double shownSel_ = 0.0;  // bug-mod-ghost: the tab the solid pass drew
   int32_t hoverCell_ = -1;
@@ -2206,6 +2277,7 @@ void registerGeneric() {
     registerTempoSlider(reg);  // DT.1
     registerCableSource(reg);  // DY.2
     registerTransferElement(reg);  // DY.3
+    registerPlotElement(reg);  // LF.1
     registerMathElement(reg);  // MX.3
     registerCircuitElement(reg);  // MX.11
     registerMathPlotElement(reg);  // MX.12

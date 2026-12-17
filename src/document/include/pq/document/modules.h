@@ -322,9 +322,9 @@ BlockSet drumSamplerBlocks(IdSource& ids, const DrumSamplerOptions& o = {}, Drum
 //   Saturator    drive (a smoothed gain) → seven of the old nine curves (each a nested group of the old sat_shape's
 //                atoms) chosen by Type (a menu: a chain of muxes) → output (a smoothed gain) → soft clip → dry/wet (a
 //                smoothed gain_add). No Waveshaper, Shaper (a drawn table), colour EQ (a filter) or HQ oversampling.
-//   LFO          stdlib/control/lfo.pqp's atoms (free phasor or song-synced phase, + phase, the five waves chosen by
-//                Shape), then offset + depth · wave on the group's Out (a modulation source: no audio passes through);
-//                its panel has the jack (a modsource element).
+//   LFO          LF.1 (Live 12's LFO; "LFO" below): a free phasor or a song-synced phase, Hold, Retrigger, a nested
+//                Wave group (7 shapes, Phase, Depth, Offset), Jitter, Smooth, on the group's Out (a modulation source:
+//                no audio passes through); its panel has the display (a `plot` of Wave), the shape icons, the jack.
 //   Operator     an instrument group of four operator rows A … D: In (the note's Hz) → × Coarse → Phase Accumulator
 //                (Pitch = fine tune) → Wavetable (a sine) → Envelope (Amount = level); FM by wires, D → C → B → A, each
 //                Envelope into the next row's Phase Accumulator Phase (a per-voice cable into the control: algorithm 1),
@@ -343,7 +343,45 @@ inline constexpr std::string_view kDefaultInstrumentName = "Basic Synth";
 inline constexpr std::string_view kDefaultInstrumentKey = "basic_synth";
 BlockSet utilityBlocks(IdSource& ids, const StockModuleOptions& o = {});
 BlockSet saturatorBlocks(IdSource& ids, const StockModuleOptions& o = {});
-BlockSet lfoBlocks(IdSource& ids, const StockModuleOptions& o = {});
+// ---- LFO (LF.1; docs/plans/LX.md "LF.1": Live 12's LFO) ---------------------------------------------------------------
+// Controls (value blocks; S = structural, a recompile when it changes, what it switches off is not lowered):
+//   Shape S      Sine, Triangle, Saw Up, Saw Down, Square, Random (a value drawn at each wrap, held: noise_step), Wander
+//                (the same, gliding over the cycle by a smoothstep).
+//   Sync S       Hz (Rate: a free phasor, 0.01 … 40 Hz) or ♪ (Sync Rate S: a note value of kLfoSyncRates, 1/64 … 16/1
+//                with triplets and dotted: frac(beats since the last trigger / its length), locked to the song).
+//   Depth, Offset, Phase   out = Offset + Depth · shape(phase + Phase), in the Wave group (In: the phase 0 … 1).
+//   Jitter       (off at zero: model.h kValueOffAtZeroSetting — structural only at 0, where it compiles nothing; a
+//                runtime param above it) + Jitter · Depth · a gliding random value stepping 16 times per cycle.
+//   Smooth       (off at zero) a one-pole (`follow`) of time constant Smooth · 0.2 cycles after the jitter.
+//   Hold         (a runtime switch) free: the phasor's rate × (1 − Hold); synced: a latch holds the phase. The jitter's
+//                steps and the smoothing's time follow the held rate (0: they stop).
+//   Retrigger S  Off / Note / Bar (transport.barPhase wrapping): resets the phasor, or restarts the synced count. Note:
+//                voice.trigger (per voice inside an instrument) or the rising edge of a cable into the Trigger block
+//                (the panel's Trig jack: a track's note gate, any gate) — a global LFO sees no voices of its own.
+// Cost: the default (Sine, free, no Jitter / Smooth) is a phasor and three element-wise ops per sample; Jitter and
+// Smooth at 0 are not lowered (each a stateful kernel when on); synced Hold is one latch. Measured (release, 64-frame
+// blocks, an LFO into a Utility's Gain): the circuit costs what the old LFO did; the display's trace tap adds ≈ 70 ns a
+// block unwatched (it keeps the phase computed when nothing is wired).
+// The panel (lfoPanel, kLfoPanelW × kLfoPanelH, reusable: an effect embeds it): the shape icons (a `tabs`, look icons),
+// the display (a `plot` bound to Wave's In and the LFO's out: the static curve through GroupTransfer, the dot live),
+// Depth, Offset, Rate / Sync Rate over the Hz / ♪ tabs, Phase, Jitter, Smooth, Hold, Retrigger, the jack (the panel's
+// centre stays plate: a press there drags the block).
+inline constexpr size_t kLfoShapeCount = 7;
+inline constexpr size_t kLfoSyncRateCount = 23;
+inline constexpr size_t kLfoSyncRateDefault = 11;  // 1/4: one beat
+inline constexpr float kLfoPanelW = 416.0f, kLfoPanelH = 152.0f;
+inline constexpr uint32_t kLfoShapesId = 2, kLfoPlotId = 3;  // its panel's shape icons and display
+std::string_view lfoSyncRateName(size_t index) noexcept;
+double lfoSyncRateBeats(size_t index) noexcept;
+struct LfoRoles {
+  DeviceId group, wave;  // the module, its Wave group
+  DeviceId shape, sync, rate, syncRate, depth, offset, phase, jitter, smooth, hold, retrigger;  // value blocks
+  DeviceId trigger;        // a `max` block: what is cabled into its `b` retriggers it (Retrigger Note; the Trig jack)
+  DeviceId phaseOut, out;  // the phase (Wave's In) and the LFO's output (what feeds Out: the jack's signal)
+  std::string phasePort, outPort;
+};
+BlockSet lfoBlocks(IdSource& ids, const StockModuleOptions& o = {}, LfoRoles* roles = nullptr);
+Panel lfoPanel(const LfoRoles& r);
 BlockSet operatorBlocks(IdSource& ids, const StockModuleOptions& o = {});
 // The default instrument (an instrument group, its polyphony written out, and its blocks; the group first).
 BlockSet defaultInstrumentBlocks(IdSource& ids, const StockModuleOptions& o = {});

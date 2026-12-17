@@ -270,6 +270,8 @@ bool panelBinds(const Panel& p, DeviceId d) noexcept;
 //   n ≤ 3   signal_tap(transport.beat, s0[0], s1[0], s2[0]) (s1 again when there are two): the 4-channel ring
 //   n > 3   (MX.7a) trace_tap(slot, transport.beat, s0[0], …, s(n−1)[0]): a ring of 1 + n channels
 //           (meta::ResourceRequest::channels)
+// LF.1: a "plot" (an XY display: x = slot 0, y = slot 1) is a trace element as well — its two signals on one tap, so
+// each x is shown with its own sample's y.
 // Requested under slot 0's device as traceTapPath(e) ("#trace:<port0>|<device1>:<port1>…"); the outputs are those a
 // single tap may take (the first two of their blocks). One trace tap per first signal: a second element starting at the
 // same output with other traces gets none — elements that show different slots of one tap bind the SAME signals in the

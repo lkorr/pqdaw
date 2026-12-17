@@ -189,6 +189,7 @@ pq_add_test(pq_tests_playback PERF SHARDS 4  # T5.12: the 60-s clip render (perf
     app/test_compressor_module.cpp  # DY.4: the Compressor (static curve vs the formula, attack / release, lookahead latency, a sidechain ducking a pad; interp == JIT)
     app/test_multiband_split_module.cpp  # MB.1: the Multiband Split (flat sum at every count / slope, interp == JIT, Solo / Mute / Gain, band jacks' crossover points, setMultibandBands keeps named bands and their cables, undo)
     app/test_transient_detector_module.cpp  # TD.1: the Transient Detector (Bang → Envelope Trigger on the aligned audio with Lookahead 0 / 2 / 1 / 5 / 10 ms, latency, interp == JIT, Out = Bang, Amount 0 … 1, defaults)
+    app/test_lfo_module.cpp  # LF.1: the LFO (shapes vs formulas, Random / Wander, synced note values, Jitter, Smooth, Hold, Retrigger Bar / Note, structural cost, interp == JIT)
     app/test_envelope_follower_module.cpp  # EF.1: the Envelope Follower (attack / release, Peak / RMS / dB, Env declared 0 … 1, a sidechain ducking a pad ahead of the burst with Lookahead, latency, literals, sleep; interp == JIT)
     app/test_math_module.cpp  # MX.2: every Math op vs its reference through the trace tap (interp + JIT), oversample region, (perf) off-screen cost
     app/test_trace_tap.cpp  # MX.7a: panel scopes bound to 4 / 8 / 27 signals: one trace_tap, slots aligned through the link (interp + JIT)
@@ -373,6 +374,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_envelope_knobs.cpp  # EV.1: the Envelope's A · D · S · R knobs by real dispatch (drags, a cable onto Decay)
     views/test_mod_ghost.cpp  # bug-mod-ghost: modulation ghosts on any param-bound element (a kind with no ghost code), polling, meta faces, goldens
     views/test_transfer_display.cpp  # DY.3: the transfer curve display and the reduction meter (curve = GroupTransfer, eval counts, goldens)
+    views/test_lfo_panel.cpp  # LF.1: the LFO panel (the plot = the Wave group's curve, shape icons clicked, Random sweeps; golden)
     views/test_reset_default.cpp  # TX.reset-default: a reset goes to a value block's default (Delete, double-click, macros); VCA / EQ Q detents
     views/test_panel_gestures.cpp  # GU.13: one panel system: a leaf's and a group's knob take the same gestures (wheel, type-in, menu, map mode) through real dispatch
     views/test_affordances.cpp  # T4.16b: cursors, hover highlights and editing keys (arrangement, piano roll, automation)

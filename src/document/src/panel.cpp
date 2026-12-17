@@ -344,7 +344,8 @@ ElementTap elementTap(std::string_view kind) noexcept {
       kind == "stereofield" || kind == "stereoimage" || kind == "phasescope" ||    // VZ.5
       kind == "bandlevels" || kind == "waveform" ||                                   // VZ.6
       kind == "waterfall" || kind == "stereospectrogram" ||                        // VZ.7
-      kind == "crossover")                                                          // MB.2: the input spectrum
+      kind == "crossover" ||                                                        // MB.2: the input spectrum
+      kind == "plot")                                                               // LF.1: its x and y signals
     return ElementTap::Signal;
   return ElementTap::None;
 }
@@ -355,7 +356,7 @@ std::string tapPath(ElementTap kind, std::string_view port) {
 
 std::vector<std::pair<DeviceId, std::string>> elementTraces(const PanelElement& e) {
   std::vector<std::pair<DeviceId, std::string>> out;
-  if (e.kind != "scope") return out;
+  if (e.kind != "scope" && e.kind != "plot") return out;  // (LF.1: a plot's x and y, one time base)
   auto signal = [&](size_t slot) {
     const Binding* b = e.binding(slot);
     return b != nullptr && b->kind == BindingKind::Signal && b->device.valid() && !b->name.empty() ? b : nullptr;

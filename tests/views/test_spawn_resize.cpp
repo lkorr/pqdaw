@@ -428,7 +428,9 @@ TEST_CASE("bug-spawn-resize: an edge stretch moves no block it does not come to 
   const R t1 = u.rect(u.tap);
   CHECK(t1.w == doctest::Approx(t0.w + 20.0f).epsilon(0.02));
   CHECK(t1.x == t0.x);
-  const std::vector<std::string> moved = u.changed(was, u.all(), {u.tap});
+  // (blocks only: since LF.1's wider LFO pushes the Delay Tap to the end of the row, its stretch reaches past the
+  // bands' right end and the mixers there follow — a layout rule for what is not a block, as for a spawn there)
+  const std::vector<std::string> moved = u.changed(was, u.all(), {u.tap}, true);
   CHECK_MESSAGE(moved.empty(), (moved.empty() ? std::string() : moved.front()));
   // Undo: back to its width; the others still where they are.
   REQUIRE(u.ctx.undo());

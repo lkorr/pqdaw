@@ -1,0 +1,172 @@
+// LF.1 (pq/document/modules.h "LFO"; plot_element.cpp; elements.cpp tabs look icons, knob items): the LFO's panel.
+//   plot       draws the Wave group's static curve: Offset + Depth · shape(x + Phase); a Random shape has none (the dot
+//              sweeps instead)
+//   icons      a click on a shape icon (through the window's events) sets Shape, and the plot follows
+//   golden     (2x) lfo-panel-live: Triangle, synced at 1/4D, Depth 80 %, Phase 1/4, Jitter 20 %, a live dot
+#include <doctest/doctest.h>
+
+#include <cmath>
+#include <memory>
+#include <optional>
+#include <string>
+
+#include "../support/blocks.h"
+#include "../ui/golden_check.h"
+#include "pq/document/devices.h"
+#include "pq/document/edit_ops.h"
+#include "pq/document/modules.h"
+#include "pq/document/panel.h"
+#include "pq/ui/image.h"
+#include "pq/ui/test_driver.h"
+#include "pq/views/fake_transport.h"
+#include "pq/views/panel/group_panel_face.h"
+#include "pq/views/panel/plot_display.h"
+#include "pq/views/view_context.h"
+
+using namespace pq;
+using namespace pq::ui;
+using namespace pq::views;
+
+namespace {
+
+constexpr double kTwoPi = 6.283185307179586;
+constexpr float kScale = 2.0f;
+
+const doc::DeviceLibrary& devLib() {
+  static std::unique_ptr<doc::DeviceLibrary> lib = [] {
+    auto r = doc::loadDeviceLibrary(std::string(PQ_TEST_DATA_DIR) + "/../stdlib");
+    REQUIRE_MESSAGE(r.ok(), (r.ok() ? std::string() : r.error().message));
+    return std::move(*r);
+  }();
+  return *lib;
+}
+
+void checkImage(const std::string& name, const Image& img) {
+  auto ref = readPng(std::string(PQ_TEST_DATA_DIR) + "/views/golden/" + name + ".png");
+  if (!ref) {
+    (void)writePng(name + ".actual.png", img);
+    FAIL_CHECK("no golden " << name << ": wrote " << name << ".actual.png");
+    return;
+  }
+  ImageDiff d;
+  CHECK(pq::ui::test::matchesGolden(name, img, *ref, true, &d));
+  MESSAGE(name << ": " << pq::ui::test::describe(d));
+}
+
+// An LFO off the path of a MIDI track, its panel alone at 2x.
+struct Scene {
+  FakeTransport port;
+  ViewContext ctx{port};
+  doc::TrackId track;
+  doc::DeviceId lfo;
+  std::unique_ptr<TestDriver> d;
+  panel::PanelHost* host = nullptr;
+
+  Scene() {
+    ctx.setDeviceLibrary(&devLib());
+    auto t = doc::ops::createTrack(*ctx.doc(), st().ids(), doc::TrackKind::Midi, {}, "Keys");
+    REQUIRE(t.ok());
+    REQUIRE(st().dispatch(t->command).ok());
+    track = t->tracks.at(0);
+    lfo = test_blocks::addModule(st(), track, "lfo", doc::ops::kOffPath);
+  }
+  ~Scene() {
+    if (d) d->tree().setRoot(std::make_unique<Widget>());
+  }
+  doc::DocumentStore& st() { return ctx.store(); }
+  doc::DeviceId member(std::string_view name) {
+    const doc::DeviceId v = test_blocks::member(*ctx.doc(), lfo, name);
+    REQUIRE_MESSAGE(v.valid(), std::string(name));
+    return v;
+  }
+  void set(std::string_view name, double units) {
+    const doc::DeviceId v = member(name);
+    const dsp::Curve& c = *doc::findDevice(*ctx.doc(), v).device->curve(doc::kValueParam);
+    REQUIRE(st().dispatch(doc::SetDeviceParam{v, std::string(doc::kValueParam), dsp::curvePosition(c, dsp::curveOutput(c, units), 0.0)}).ok());
+  }
+  double units(std::string_view name) { return doc::valueBlockUnits(*doc::findDevice(*ctx.doc(), member(name)).device); }
+  void show() {
+    const doc::Panel* p = doc::findDevice(*ctx.doc(), lfo).device->panel.get();
+    REQUIRE(p != nullptr);
+    CHECK(doc::bindingsProblem(doc::findTrackPtr(*ctx.doc(), track)->devices, lfo, *p) == "");
+    d = std::make_unique<TestDriver>(static_cast<uint32_t>(p->width * kScale), static_cast<uint32_t>(p->height * kScale), kScale);
+    auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, lfo),
+                                                        panel::makeDocPanelTarget(ctx, lfo, [this]() -> Widget* { return host; }));
+    host = &d->setRoot<panel::PanelHost>("panel", std::move(face));
+    d->tree().layoutNow();
+    REQUIRE(d->enableGpu().ok());
+    d->step();
+  }
+  panel::Element& element(uint32_t id) {
+    panel::GroupPanelFace& f = *host->panelFace();
+    (void)f.sync();
+    for (size_t i = 0; i < f.elementCount(); ++i)
+      if (f.element(i).desc().id == id) return f.element(i);
+    FAIL("no element " << id);
+    return f.element(0);
+  }
+  void repaint() {  // (a structural edit: the face rebuilds its elements, then the new plot paints its curve)
+    for (int i = 0; i < 3; ++i) {
+      host->notifyChanged();
+      d->step();
+    }
+  }
+  Image render() {
+    host->notifyChanged();
+    d->advance(0.1);
+    auto img = d->render();
+    REQUIRE_MESSAGE(img.ok(), (img.ok() ? "" : img.error().message));
+    return std::move(*img);
+  }
+};
+
+double frac(double x) { return x - std::floor(x); }
+
+}  // namespace
+
+TEST_CASE("LF.1 LFO panel: the plot draws Wave's curve (Depth, Offset, Phase); a shape icon clicked sets Shape; Random sweeps") {
+  Scene s;
+  s.set("Depth", 0.5);
+  s.set("Offset", 0.25);
+  s.set("Phase", 0.125);
+  s.show();
+  const panel::Element& plot = s.element(doc::kLfoPlotId);
+  for (const double x : {0.0, 0.1, 0.37, 0.5, 0.81, 1.0}) {
+    CAPTURE(x);
+    const std::optional<double> y = panel::test::plotDrawn(plot, x);
+    REQUIRE(y.has_value());
+    CHECK(*y == doctest::Approx(0.25 + 0.5 * std::sin(kTwoPi * (x + 0.125))).epsilon(1e-3));
+  }
+  // Saw Up, the third icon, clicked through the window (its cell: 7 across the element's 168 units, 2 apart).
+  const doc::PanelElement& icons = s.element(doc::kLfoShapesId).desc();
+  const float w = (icons.w - 2.0f * 6.0f) / 7.0f;
+  s.d->click({(icons.x + 2.0f * (w + 2.0f) + 0.5f * w) * kScale, (icons.y + 0.5f * icons.h) * kScale});
+  CHECK(s.units("Shape") == doctest::Approx(2.0));
+  s.repaint();
+  for (const double x : {0.05, 0.2, 0.6, 0.9}) {
+    CAPTURE(x);
+    const std::optional<double> y = panel::test::plotDrawn(s.element(doc::kLfoPlotId), x);
+    REQUIRE(y.has_value());
+    CHECK(*y == doctest::Approx(0.25 + 0.5 * (2.0 * frac(x + 0.125 + 0.5) - 1.0)).epsilon(1e-2));
+  }
+  // Random has state between In and Out: no static curve; the dot sweeps.
+  s.set("Shape", 5.0);
+  s.repaint();
+  panel::Element& random = s.element(doc::kLfoPlotId);
+  CHECK_FALSE(panel::test::plotDrawn(random, 0.5).has_value());
+  CHECK(panel::test::showPlotDot(random, 0.3, 0.4));
+}
+
+TEST_CASE("render: lfo-panel-live (LF.1, 2x): Triangle, synced 1/4D, Depth 80 %, Phase 1/4, Jitter 20 %, the dot at 0.3") {
+  Scene s;
+  s.set("Shape", 1.0);
+  s.set("Sync", 1.0);
+  s.set("Sync Rate", 13.0);  // 1/4D
+  s.set("Depth", 0.8);
+  s.set("Phase", 0.25);
+  s.set("Jitter", 0.2);
+  s.show();
+  const double x = 0.3, tri = 4.0 * std::fabs(frac(x + 0.25 + 0.75) - 0.5) - 1.0;
+  REQUIRE(panel::test::showPlotDot(s.element(doc::kLfoPlotId), x, 0.8 * tri + 0.05));
+  checkImage("lfo-panel-live", s.render());
+}

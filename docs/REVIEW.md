@@ -4264,3 +4264,16 @@ Per display (how it was drawn → what was wrong → what changed):
 - Try: draw a volume ramp under a clip, drag the clip; then press Lock and drag again.
 - Goldens: 172 re-recorded, every one only in the control bar row (its right group shifted; the scaled ones at 1.5x /
   2x, the bar crops control-bar-keyboard-on / -off, sampler-panel-radial's top strip).
+
+## 2026-12-17 · LF.1 👁 · The LFO like Live's (task/LF.1-lfo-live)
+- What: the LFO's panel is rebuilt around a large display: the current shape with Depth, Offset and Phase applied,
+  and a dot that moves with the live output (Jitter and Smooth included). Above it, seven shape icons (Sine,
+  Triangle, Saw Up, Saw Down, Square, Random, Wander). Beside it: Rate with an Hz / ♪ switch (♪: note values 1/64 …
+  16/1 with triplets and dotted, locked to the song), Depth, Offset, Phase, Jitter, Smooth, Hold, Retrigger (Off /
+  Note / Bar) and a Trig jack (cable a track's note gate into it for Note on a track-level LFO). Random and Wander have
+  no fixed curve: the display draws what the output did over the last cycle.
+- Try: drop an LFO, cable its jack to a Utility's Gain, play; switch shapes, turn Phase / Depth / Offset, flip to ♪,
+  turn up Jitter and Smooth, toggle Hold.
+- Judge: the icons' legibility at 1x (Wander's glyph especially), the display's ±1.15 headroom, the ♪ glyph, the
+  Trig jack's place under Retrigger. Jitter and Smooth recompile only when they cross 0 (Q?-LF.1-a).
+- Goldens: stock-lfo-panel (the new face), lfo-panel-live (new: Triangle, synced 1/4D, a live dot).

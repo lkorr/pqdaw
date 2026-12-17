@@ -64,7 +64,7 @@ struct Rig {
   doc::WireId cable;
   explicit Rig(Spec spec) : s(std::move(spec)) {
     lfo = u.place(u.spot(0, 0), "lfo", "LFO");
-    mod = u.place(u.spot(1, 1), s.query, s.name);
+    mod = u.place(u.spot(2, 1), s.query, s.name);  // (LF.1: clear of the LFO's wider panel, so its cable shows)
     block = s.block(*u.ctx.doc(), mod);
     REQUIRE(block.valid());
     doc::Wire w;

@@ -388,17 +388,32 @@ TEST_CASE("GU.f4 Saturator: only the chosen curve is compiled (Type and Soft Cli
 }
 
 TEST_CASE("GU.f4 LFO: only the chosen shape and phase path are compiled") {
-  Bench b(&lfoBlocks, true);
+  Bench b([](IdSource& ids, const StockModuleOptions& o) { return lfoBlocks(ids, o); }, true);
   CHECK(b.literal("Shape"));
   CHECK(b.literal("Sync"));
+  CHECK(b.literal("Sync Rate"));  // LF.1: the menus and the 1 %-step Jitter / Smooth are structural; Hold is not
+  CHECK(b.literal("Retrigger"));
+  CHECK(b.literal("Jitter"));
+  CHECK(b.literal("Smooth"));
+  CHECK_FALSE(b.literal("Hold"));
   CHECK(b.count("sine") == 1);  // Sine, free-running
   CHECK(b.count("mux") == 0);
   CHECK(b.count("transport.beat") == 0);
   CHECK(b.count("phasor") == 1);
-  b.set("Shape", 4.0);  // Square: its own mux on the phase
-  b.set("Sync", 1.0);   // synced: the song position, no phasor
+  CHECK(b.count("noise_step") == 0);  // Jitter 0
+  CHECK(b.count("follow") == 0);      // Smooth 0
+  b.set("Jitter", 0.3);               // off at zero: above it a runtime param (a drag recompiles nothing)
+  CHECK_FALSE(b.literal("Jitter"));
+  CHECK(b.count("noise_step") == 1);
+  b.set("Jitter", 0.0);
+  CHECK(b.literal("Jitter"));
+  CHECK(b.count("noise_step") == 0);
+  b.set("Shape", 4.0);  // Square: a floor on the phase (LF.1: no mux)
+  b.set("Sync", 1.0);   // synced: the song position, no phasor; Hold's latch
   CHECK(b.count("sine") == 0);
-  CHECK(b.count("mux") == 1);
+  CHECK(b.count("mux") == 0);
+  CHECK(b.count("floor") == 1);
+  CHECK(b.count("latch") == 1);
   CHECK(b.count("transport.beat") == 1);
   CHECK(b.count("phasor") == 0);
 }
