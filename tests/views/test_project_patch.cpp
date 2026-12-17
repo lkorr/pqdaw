@@ -4793,6 +4793,7 @@ TEST_CASE("idle sweep (BR.U): what repaints stopped, hovering, with steady meter
       {doc::ModuleKind::StereoSpectrogram, "Stereo Spectrogram", true},
   };
   Ui u;
+  u.d.tree().setReadoutRate(30.0);  // the 30 Hz grid the bounds below count (BR.AQ: the default is 60)
   REQUIRE(u.d.enableGpu().ok());
   u.d.setFrameRate(kHz);
   static double gBase = 0.0;
@@ -5030,6 +5031,7 @@ TEST_CASE("idle sweep (BR.U): what repaints stopped, hovering, with steady meter
 TEST_CASE("idle sweep (BR.V): the arrangement, the mixer and the Device view — stopped, steady and moving meters, playing" * doctest::test_suite("slow")) {
   constexpr double kHz = 60.0;
   Ui u;
+  u.d.tree().setReadoutRate(30.0);  // the 30 Hz grid the bounds below count (BR.AQ: the default is 60)
   REQUIRE(u.d.enableGpu().ok());
   u.d.setFrameRate(kHz);
   static double gBase = 0.0;
