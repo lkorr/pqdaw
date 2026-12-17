@@ -1082,6 +1082,7 @@ void RadialMenu::pick(int32_t item) {
   const std::string key = nodes_[static_cast<size_t>(item)].key;
   const std::function<void(std::string_view)> cb = std::move(options_.onPick);
   options_.onPick = nullptr;
+  pickedKey_ = key;
   close();
   if (cb) cb(key);
 }
@@ -1284,7 +1285,12 @@ bool RadialMenu::keyNodeKey(const KeyEvent& e) {
     return true;
   }
   if (e.key == key::kReturn) {
-    if (!e.repeat) beginTypeIn(keyNode_);
+    if (e.repeat) return true;
+    if (const int32_t enter = options_.enterKey.empty() ? -1 : find(options_.enterKey); enter >= 0 && !arrowed_) {
+      pick(enter);  // TF.1: Enter applies (Ctrl+click types a value)
+      return true;
+    }
+    beginTypeIn(keyNode_);
     return true;
   }
   return false;
@@ -1298,6 +1304,7 @@ void RadialMenu::bandStep(int32_t dir) {
   const Bubble& b = bubbles_[static_cast<size_t>(i)];
   focusRing_ = b.ring;
   hi_ = b.node;
+  arrowed_ = true;
   relayout();
 }
 
@@ -1406,6 +1413,7 @@ bool RadialMenu::onPointer(const PointerEvent& e) {
   if (closed_) return true;
   switch (e.type) {
     case PointerType::Move: {
+      arrowed_ = false;
       if (drag_ >= 0 && dragAlt_) {  // SX.2: an Alt-drag edits the alt value, vertically
         const RadialBinding* b = bindingOf(drag_);
         const ValueSpec& as = b->altSpec;
@@ -1631,6 +1639,10 @@ bool RadialMenu::onKey(const KeyEvent& e) {
       case key::kLeft: bandStep(-1); return true;
       case key::kReturn: {
         if (e.repeat) return true;
+        if (const int32_t enter = options_.enterKey.empty() ? -1 : find(options_.enterKey); enter >= 0 && !arrowed_) {
+          pick(enter);  // TF.1
+          return true;
+        }
         if (hi_ < 0 || !shown(hi_)) {
           bandStep(1);
           return true;

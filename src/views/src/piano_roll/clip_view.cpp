@@ -68,6 +68,9 @@ ClipView::ClipView(ViewContext& ctx) : Widget("clip-view"), ctx_(ctx), state_(st
   ctx_.setViewAction("pianoroll.doubleTime", [this] { state_->scaleSelectionTime(2, 1); }, [this] { return hasClip(); });
   ctx_.setViewAction("pianoroll.halveTime", [this] { state_->scaleSelectionTime(1, 2); }, [this] { return hasClip(); });
   ctx_.setViewAction("pianoroll.arpeggiate", [this] { state_->arpeggiateSelection(); }, [this] { return hasClip(); });
+  // TF.1: Ctrl+Q the transform menu at the pointer; Ctrl+Shift+Q the last transform again.
+  ctx_.setViewAction("pianoroll.transform", [this] { (void)state_->openTransform(); }, [this] { return hasClip(); });
+  ctx_.setViewAction("pianoroll.transformRepeat", [this] { (void)state_->repeatTransform(); }, [this] { return hasClip(); });
   bind("pianoroll.stepUp", [](ClipView& v) { v.stepSelection(1, doc::ops::StepUnit::Grid); });
   bind("pianoroll.stepDown", [](ClipView& v) { v.stepSelection(-1, doc::ops::StepUnit::Grid); });
   bind("pianoroll.equaveUp", [](ClipView& v) { v.stepSelection(1, doc::ops::StepUnit::Equave); });

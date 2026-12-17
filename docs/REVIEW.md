@@ -4220,3 +4220,15 @@ Per display (how it was drawn → what was wrong → what changed):
 - Judge: the corners where the stretches meet (a small kink), and the 10-unit gap from the block's edge.
 - Goldens: project-patch-free, project-node-menu, project-node-menu-midi, project-node-menu-plugins, project-cable-drag
   (a phase orb's cable to the Wavetable's Drive now goes over the orb's top instead of dipping into it).
+
+## 2026-12-17 · TF.1 👁 · Note transform menu: Ctrl+Q radial + live popover (task/TF.1-transform-menu)
+- What: Ctrl+Q in the piano roll (or the clip box's new Transform… button, or the arrangement with MIDI clips
+  selected) opens a ring of twelve transforms at the pointer: Arpeggiate, Strum, Ornament, Connect, Recombine, Invert,
+  Reverse, Time ×÷, Quantize, Span, Humanize, Velocity. Clicking one shows it on the notes at once and opens a small
+  band popover beside them (never over them) with its chips / knobs, a Seed + Re-roll for the random ones, and
+  Apply / Cancel. Enter applies (one undo step), Esc or a click elsewhere puts everything back. Settings are remembered
+  for the session; Ctrl+Shift+Q repeats the last transform.
+- Try: draw a chord, select it, Ctrl+Q over it → Arpeggiate → Up-Down, 1/32, drag Gate → Enter. Then Invert a major
+  triad (minor), Connect two notes a fifth apart, Strum with Tension.
+- Judge: the ring's size (12 labelled bubbles), whether the popover sits where your eye is, the chip labels.
+- Goldens: the 38 roll-showing ones (pianoroll-*, arrangement-selection, mos-wheel-popover*) for the clip box's new Transform… row; the pianoroll-help* ones also for the new help entry.

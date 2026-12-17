@@ -14,4 +14,6 @@ set(PQ_VIEWS_PIANO_ROLL_SOURCES
   src/piano_roll/roll_help_content.cpp  # KB.help: its text (the table of sections and entries)
   src/piano_roll/roll_groove.cpp        # GR.7 / GR.12: the Groove lane, its header, the track's groove under the clip
   src/piano_roll/roll_playhead.cpp      # bug-roll-playhead: the transport's playhead in clip time, the scrub area
+  src/piano_roll/transform_menu.cpp     # TF.1: the note transform menu and popover (the roll's and the arrangement's)
+  src/piano_roll/roll_transform.cpp     # TF.1: the roll's transform host (selection, grid, where the popover goes)
   src/piano_roll/clip_view.cpp)

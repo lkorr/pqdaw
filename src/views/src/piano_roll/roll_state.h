@@ -52,6 +52,10 @@
 #include "pq/views/piano_roll/row_model.h"
 #include "pq/views/view_context.h"
 
+namespace pq::ui {
+class RadialMenu;
+}
+
 namespace pq::views::roll {
 
 class ClipBoxPanel;
@@ -577,6 +581,11 @@ public:
   void legatoSelection();
   void scaleSelectionTime(int32_t num, int32_t den);
   void arpeggiateSelection();
+  // TF.1 (roll_transform.cpp; pq/views/transform_menu.h): Ctrl+Q / the clip box's Transform button: the transform menu
+  // centred on `at` (device px; nullopt: the pointer when it is over the note area, else the area's centre) over the
+  // selection, or the whole clip; its popover hugs the selected notes. Ctrl+Shift+Q: the last transform again.
+  ui::RadialMenu* openTransform(std::optional<ui::Vec2> at = std::nullopt);
+  bool repeatTransform();
   static constexpr int32_t kArpDivisions[] = {0, 3, 4, 5, 6, 7, 8, 12, 16};  // the clip box's ÷ menu (0: Grid)
   int32_t arpDivision() const noexcept { return arpDivision_; }
   void setArpDivision(int32_t perBeat) noexcept { arpDivision_ = perBeat; }

@@ -189,6 +189,10 @@ struct RadialMenuOptions {
   // go to the focused widget, except while a typed entry is open (the entry takes the focus and gives it back) or a
   // knob / slider has the key focus (BR.Q, above). A right press on it does nothing. The opener decides when it closes (close(); Esc is the opener's key too).
   bool modeless = false;
+  // TF.1: bands: the key of a leaf Enter picks (a popover's Apply) wherever the highlight is — unless the arrows moved
+  // it onto an item since the pointer last moved (Enter then acts on that item as above) or a typed entry is open (Enter
+  // commits it). A key-focused knob / slider's Enter picks it too (Ctrl+click still types a value). "" : none.
+  std::string enterKey;
 };
 
 class RadialMenu : public Widget {
@@ -255,6 +259,8 @@ public:
 
   // Picks a leaf: closes the menu, then onPick. Ignored for items with children and for controls.
   void pick(int32_t item);
+  // TF.1: while the menu closes for a pick (its onClosed), the picked leaf's key ("" for any other close).
+  const std::string& pickedKey() const noexcept { return pickedKey_; }
   void close();
 
   void arrange(LayoutPass& pass) override;
@@ -374,6 +380,7 @@ private:
   int32_t drag_ = -1, gesture_ = -1, typing_ = -1, wheel_ = -1;
   int32_t keyNode_ = -1;  // BR.Q: the key-focused knob / slider
   bool keyRun_ = false;   // the run in wheel_ is a run of arrow presses (not notches)
+  bool arrowed_ = false;  // TF.1: bands: the arrows moved the highlight since the pointer last moved (enterKey)
   bool dragAlt_ = false, gestureAlt_ = false;  // SX.2: the drag / gesture edits the binding's alt value
   uint32_t wheelTimer_ = 0;
   double dragRaw_ = 0.0, wheelRaw_ = 0.0;
@@ -381,6 +388,7 @@ private:
   TextBuffer typeIn_;
   std::string centreText_;
   bool closed_ = false;
+  std::string pickedKey_;  // TF.1
   Widget* restoreFocus_ = nullptr;  // modeless: what had the focus before a typed entry took it
 
   // measured (device px)

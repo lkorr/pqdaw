@@ -18,6 +18,7 @@ pq_add_module(pq_doc
     src/edit_tracks.cpp
     src/edit_clips.cpp
     src/edit_notes.cpp
+    src/edit_transform.cpp  # TF.1: note transformations
     src/edit_time.cpp
     src/edit_automation.cpp
     src/edit_mixer.cpp

@@ -731,21 +731,6 @@ Ticks scaleTicks(Ticks d, int64_t num, int64_t den) noexcept {
   return q * num + floorDiv(2 * r * num + den, 2 * den);
 }
 
-// Applies commands to a working snapshot one by one, keeping them for the edit (builders that read their own results).
-struct Scratch {
-  Snapshot snap;
-  std::vector<Command> done;
-  explicit Scratch(const Project& p) : snap(Snapshot{}, &p) {}  // non-owning: p outlives the builder
-  Status push(Command c) {
-    ChangeSet cs;
-    Result<Snapshot> next = apply(snap, c, cs);
-    if (!next) return std::move(next).error();
-    snap = std::move(*next);
-    done.push_back(std::move(c));
-    return ok();
-  }
-};
-
 }  // namespace
 
 EditResult legatoNotes(const Project& p, ClipRef clip, std::span<const NoteKey> notes) {
