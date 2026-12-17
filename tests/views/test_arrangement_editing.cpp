@@ -12,6 +12,7 @@
 #include <ostream>
 #include <string>
 
+#include "pq/document/automation_curve.h"
 #include "pq/ui/image.h"
 #include "pq/ui/offscreen.h"
 #include "pq/ui/overlay.h"
@@ -1200,4 +1201,83 @@ TEST_CASE("arrangement (CB.2, real dispatch): a middle-button drag pans the view
     (void)f.d.up({p.x - 80.0f, p.y}, PointerButton::Middle);
   }
   CHECK(f.history() == h0);
+}
+
+TEST_CASE("arrangement editing (LK.1, real dispatch): automation follows a nudged, dragged, duplicated and pasted clip; "
+          "the control bar's Lock keeps it in place") {
+  Fixture f;
+  f.arr->setTimeView(0.0, 40.0 / static_cast<double>(kBar));  // 40 px per bar
+  f.d.step();
+  const doc::ClipRef bassA = f.clip("Bass", 0);
+  // A volume ramp on Bass under Bass A: -24 dB at 0 rising to 0 dB at bar 4.
+  doc::AutomationLane lane;
+  lane.id = f.ctx.store().ids().lane();
+  lane.param = doc::ParamRef::track(doc::ParamKind::TrackVolume, bassA.track);
+  lane.points = {{0, -24.0f, 0.0f, f.ctx.store().ids().breakpoint()}, {4 * kBar, 0.0f, 0.0f, f.ctx.store().ids().breakpoint()}};
+  REQUIRE(f.ctx.store().dispatch(doc::AddAutomationLane{bassA.track, std::make_shared<const doc::AutomationLane>(lane)}).ok());
+  const doc::AutomationLane before = lane;
+  auto vol = [&](Ticks t) {
+    for (const doc::LanePtr& l : f.track("Bass").lanes)
+      if (l->id == lane.id) return doc::automationValueAt(l->points, t);
+    FAIL("no lane");
+    return 0.0;
+  };
+  auto was = [&](Ticks t) { return doc::automationValueAt(before.points, t); };
+  auto* lock = dynamic_cast<Toggle*>(f.d.find("main/control-bar/lock-envelopes"));
+  REQUIRE(lock != nullptr);
+  CHECK_FALSE(lock->on());
+  CHECK_FALSE(f.ctx.doc()->lockEnvelopes);
+
+  // Nudge (Right: one grid cell): the ramp moves with the clip, one undo step.
+  size_t h = f.history();
+  f.d.click(f.title(bassA, kBar / 2));
+  REQUIRE(f.selected(bassA));
+  CHECK(f.d.press("Right") == KeyResult::Action);
+  CHECK(f.history() == h + 1);
+  const Ticks dt = f.get(bassA).start;
+  REQUIRE(dt > 0);
+  CHECK(vol(dt + kBar) == doctest::Approx(was(kBar)).epsilon(1e-4));
+  REQUIRE(f.ctx.undo());
+
+  // Locked (the button): the same nudge leaves the ramp where it is.
+  h = f.history();
+  f.d.click(f.d.center("main/control-bar/lock-envelopes"));
+  CHECK(f.ctx.doc()->lockEnvelopes);
+  CHECK(lock->on());
+  CHECK(f.history() == h + 1);
+  f.d.click(f.title(bassA, kBar / 2));
+  CHECK(f.d.press("Right") == KeyResult::Action);
+  CHECK(f.get(bassA).start == dt);
+  CHECK(vol(kBar) == doctest::Approx(was(kBar)).epsilon(1e-4));
+  REQUIRE(f.ctx.undo());
+  f.d.click(f.d.center("main/control-bar/lock-envelopes"));  // unlocked again
+  CHECK_FALSE(f.ctx.doc()->lockEnvelopes);
+
+  // A drag two bars right: one step, the ramp two bars later.
+  h = f.history();
+  const Vec2 from = f.title(bassA, kBar / 2);
+  f.d.drag(from, {from.x + 2.0f * 40.0f, from.y}, 8);
+  CHECK(f.history() == h + 1);
+  REQUIRE(f.get(bassA).start == 2 * kBar);
+  for (Ticks t = 2 * kBar; t < 6 * kBar; t += kBar / 3) CHECK(vol(t) == doctest::Approx(was(t - 2 * kBar)).epsilon(1e-4));
+  REQUIRE(f.ctx.undo());
+
+  // Ctrl+D: the copy right after it carries the ramp.
+  h = f.history();
+  f.d.click(f.title(bassA, kBar / 2));
+  CHECK(f.d.press("Ctrl+D") == KeyResult::Action);
+  CHECK(f.history() == h + 1);
+  CHECK(vol(4 * kBar + kBar) == doctest::Approx(was(kBar)).epsilon(1e-4));
+  CHECK(vol(kBar) == doctest::Approx(was(kBar)).epsilon(1e-4));
+  REQUIRE(f.ctx.undo());
+
+  // Copy, then paste at bar 16 of the same track: the ramp comes along (one step).
+  f.d.click(f.title(bassA, kBar / 2));
+  CHECK(f.d.press("Ctrl+C") == KeyResult::Action);
+  f.d.click(f.lane("Bass", 16 * kBar));
+  h = f.history();
+  CHECK(f.d.press("Ctrl+V") == KeyResult::Action);
+  CHECK(f.history() == h + 1);
+  CHECK(vol(16 * kBar + kBar) == doctest::Approx(was(kBar)).epsilon(1e-4));
+  CHECK(vol(16 * kBar + 3 * kBar) == doctest::Approx(was(3 * kBar)).epsilon(1e-4));
 }

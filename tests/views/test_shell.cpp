@@ -499,7 +499,10 @@ TEST_CASE("shell + KB.1: the computer keyboard button at the top right (click, M
   // At the right end of the bar (right of the grid readout).
   const IRect bar = f.get<Widget>("main/control-bar").rect();
   CHECK(btn.rect().right() > f.get<Widget>("main/control-bar/grid").rect().right());
-  CHECK(bar.right() - f.get<Widget>("main/control-bar/computer-keyboard-menu").rect().right() <= 12);
+  // LK.1: then only the Lock Envelopes switch, at the very end.
+  const IRect lock = f.get<Widget>("main/control-bar/lock-envelopes").rect();
+  CHECK(f.get<Widget>("main/control-bar/computer-keyboard-menu").rect().right() <= lock.x);
+  CHECK(bar.right() - lock.right() <= 12);
   // KB.help: M is not bound any more: the key leaves the keyboard off (and, once on, on).
   CHECK(f.d.press("M") == KeyResult::Unhandled);
   CHECK_FALSE(kb.active());

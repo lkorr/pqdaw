@@ -235,6 +235,56 @@ TEST_CASE("edit ops: moving clips with automation following (lock envelopes off)
   CHECK(idsUnique(f.doc()));
 }
 
+TEST_CASE("edit ops (LK.1): automation follows adjacent clips moved together, clips of several tracks, Ctrl+D copies, "
+          "and a pasted clip's range (copyTrackAutomation)") {
+  Fixture f;
+  const AutomationLane before = laneOf(f.doc(), f.lead, f.leadVolLane);
+  auto vol = [&](Ticks t) { return automationValueAt(laneOf(f.doc(), f.lead, f.leadVolLane).points, t); };
+  auto was = [&](Ticks t) { return automationValueAt(before.points, t); };
+  // Two adjacent clips (A split at bar 2) moved half a bar together: one envelope shift, no seam.
+  const ClipRef a[] = {{f.lead, f.clipA}};
+  const Ticks cut[] = {2 * kBar};
+  commit(f.store, ops::splitClips(f.doc(), f.store.ids(), a, cut));
+  std::vector<ClipRef> halves;
+  for (const ClipSlot& c : f.track(f.lead).clips)
+    if (c.start() < 4 * kBar) halves.push_back({f.lead, c.id});
+  REQUIRE(halves.size() == 2);
+  commit(f.store, ops::moveClipsBy(f.doc(), f.store.ids(), halves, kBar / 2, {.moveAutomation = true}));
+  for (Ticks t = 0; t < 6 * kBar; t += 991)
+    CHECK(vol(t) == doctest::Approx(t < kBar / 2 ? was(0) : was(t - kBar / 2)).epsilon(1e-5));
+  REQUIRE(f.store.undo());
+  REQUIRE(f.store.undo());
+
+  // Clips of two tracks: each track's lanes follow its own clip.
+  AutomationLane kl;
+  kl.id = f.store.ids().lane();
+  kl.param = ParamRef::track(ParamKind::TrackVolume, f.kick);
+  kl.points = {{0, -3.0f, 0.0f, f.store.ids().breakpoint()}, {kBar / 2, 3.0f, 0.0f, f.store.ids().breakpoint()}};
+  REQUIRE(f.store.dispatch(AddAutomationLane{f.kick, std::make_shared<const AutomationLane>(kl)}).ok());
+  const ClipRef two[] = {{f.lead, f.clipA}, {f.kick, f.clipK}};
+  commit(f.store, ops::moveClipsBy(f.doc(), f.store.ids(), two, kBar, {.moveAutomation = true}));
+  CHECK(vol(kBar + kBar / 3) == doctest::Approx(was(kBar / 3)).epsilon(1e-5));
+  const AutomationLane& kafter = laneOf(f.doc(), f.kick, kl.id);
+  CHECK(automationValueAt(kafter.points, kBar + kBar / 2) == doctest::Approx(3.0));
+  CHECK(automationValueAt(kafter.points, kBar + kBar / 4) == doctest::Approx(automationValueAt(kl.points, kBar / 4)));
+  REQUIRE(f.store.undo());
+
+  // Ctrl+D: the copy of A [4, 8) bars carries A's envelope; locked (no automation), the lane is untouched.
+  commit(f.store, ops::duplicateClips(f.doc(), f.store.ids(), a, false));
+  CHECK(laneOf(f.doc(), f.lead, f.leadVolLane).points == before.points);
+  REQUIRE(f.store.undo());
+  commit(f.store, ops::duplicateClips(f.doc(), f.store.ids(), a, true));
+  for (Ticks t = 0; t < 8 * kBar; t += 997) CHECK(vol(t) == doctest::Approx(t < 4 * kBar ? was(t) : was(t - 4 * kBar)).epsilon(1e-5));
+  REQUIRE(f.store.undo());
+
+  // A paste onto the track it was copied from: its source range's envelope at the new place.
+  const ops::AutomationCopy cp[] = {{0, 5 * kBar, 2 * kBar}};
+  commit(f.store, ops::copyTrackAutomation(f.doc(), f.store.ids(), f.lead, cp));
+  CHECK(vol(5 * kBar + kBar / 2) == doctest::Approx(was(kBar / 2)).epsilon(1e-5));
+  CHECK(vol(kBar / 2) == doctest::Approx(was(kBar / 2)).epsilon(1e-5));  // the source stays
+  CHECK(idsUnique(f.doc()));
+}
+
 TEST_CASE("edit ops: resize clip edges keeps notes at their absolute time") {
   Fixture f;
   const auto before = played(f.track(f.lead));

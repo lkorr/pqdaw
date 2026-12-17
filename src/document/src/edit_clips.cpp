@@ -317,7 +317,8 @@ EditResult splitClips(const Project& p, IdSource& ids, std::span<const ClipRef> 
   return e;
 }
 
-EditResult duplicateClips(const Project& p, IdSource& ids, std::span<const ClipRef> clips) {
+EditResult duplicateClips(const Project& p, IdSource& ids, std::span<const ClipRef> clips, bool withAutomation) {
+  const uint32_t firstNew = ids.peek();
   std::vector<ClipFound> found;
   Ticks s = kMaxTicks, en = -kMaxTicks;
   for (const ClipRef& r : clips) {
@@ -345,6 +346,32 @@ EditResult duplicateClips(const Project& p, IdSource& ids, std::span<const ClipR
     te->add(std::move(c));
   }
   ed.emit(batchOf(e));
+  if (withAutomation) {  // LK.1: per track, each copy's range takes its source range's envelopes
+    std::vector<const Track*> tracks;
+    for (const ClipFound& f : found)
+      if (std::find(tracks.begin(), tracks.end(), f.track) == tracks.end()) tracks.push_back(f.track);
+    for (const Track* t : tracks) {
+      std::vector<RangeMove> rm;
+      for (const ClipFound& f : found)
+        if (f.track == t) rm.push_back({f.slot().start(), f.slot().start() + len, f.slot().length()});
+      followAutomation(*t, rm, true, ids, firstNew, batchOf(e));
+    }
+  }
+  return e;
+}
+
+EditResult copyTrackAutomation(const Project& p, IdSource& ids, TrackId track, std::span<const AutomationCopy> copies) {
+  const uint32_t firstNew = ids.peek();
+  const Track* t = findTrackPtr(p, track);
+  if (t == nullptr) return notFound("track not found");
+  Edit e = makeEdit("Automation");
+  std::vector<RangeMove> rm;
+  for (const AutomationCopy& c : copies) {
+    if (c.length <= 0 || c.from == c.to) continue;
+    PQ_DOC_TRY(checkTick(c.to, "automation destination"));
+    rm.push_back({c.from, c.to, c.length});
+  }
+  if (!rm.empty()) followAutomation(*t, rm, true, ids, firstNew, batchOf(e));
   return e;
 }
 

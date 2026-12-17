@@ -627,7 +627,7 @@ ControlBar::ControlBar(ViewContext& ctx) : Widget("control-bar"), ctx_(ctx) {
   gap(*this, 6);
   cpu_ = &sized(add<CpuMeter>(ctx_), 76, 17);
   gap(*this, 6);
-  grid_ = &sized(add<Label>("grid", "", FontRoleId::Small, TextTone::Secondary, TextAlign::Right), 84);
+  grid_ = &sized(add<Label>("grid", "", FontRoleId::Small, TextTone::Secondary, TextAlign::Right), 52);  // LK.1: 84 → 52 (room for the lock)
   grid_->setInfo("Grid", "The editing grid of the arrangement and the clip view. Ctrl+1 / Ctrl+2 make it narrower / "
                          "wider, Ctrl+3 triplet, Ctrl+4 snap, Ctrl+5 fixed or adaptive; right-click an editor for "
                          "the grid menu.");
@@ -647,6 +647,19 @@ ControlBar::ControlBar(ViewContext& ctx) : Widget("control-bar"), ctx_(ctx) {
   keyboardMenu_->setInfo("Computer MIDI Keyboard Options", "The layout for tunings that are not 12 degrees per equave "
                                                            "(1Row or Continuous), the equave offset and the velocity.");
   keyboardMenu_->onPress = [this] { openKeyboardMenu(); };
+  // LK.1 (Live's Lock Envelopes, at the right end): off (the default), automation follows the clips it lies under.
+  gap(*this, 4);
+  lockEnvelopes_ = &sized(add<Toggle>("lock-envelopes", "Lock", ToggleStyle::Accent, false), 30, 17);
+  lockEnvelopes_->setFocusable(false);
+  lockEnvelopes_->setTooltip("Lock Envelopes: automation stays put when clips move");
+  lockEnvelopes_->setInfo("Lock Envelopes", "Off (the default): moving, nudging, copying, duplicating (Ctrl+D) or pasting a "
+                                            "clip takes the automation of its time range on its track along with it. On: "
+                                            "the automation stays where it is in time while clips move. Saved with the "
+                                            "project; one undo step.");
+  lockEnvelopes_->onToggle = [this](bool on) {
+    (void)ctx_.store().dispatch(doc::SetLockEnvelopes{on});
+    refreshDocument();
+  };
 
   docSub_ = ctx_.subscribe([this](const doc::StoreEvent&) {
     refreshDocument();
@@ -741,6 +754,7 @@ void ControlBar::refreshDocument() {
   if (const doc::TrackId t = ctx_.selectedTrack(); t.valid() && !doc::findTrackPtr(p, t)) refreshTuningChip();  // deleted
   if (const doc::GrooveSlot* m = doc::masterGrooveOf(p); m != nullptr && masterGroove_->on() != m->enabled)  // GL.5
     masterGroove_->setOn(m->enabled);
+  if (lockEnvelopes_->on() != p.lockEnvelopes) lockEnvelopes_->setOn(p.lockEnvelopes);  // LK.1 (undo, a load)
   const bool timelineChanged = p.timeline.get() != timeline_;
   if (timelineChanged) {
     timeline_ = p.timeline.get();
