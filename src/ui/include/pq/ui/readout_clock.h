@@ -1,7 +1,7 @@
 #pragma once
 
 // OP.2: the readout grid. Meters, visualiser faces, analysers, modulation rings and cable glow only show live audio
-// data; nobody needs them at the display's rate (30 Hz by default, 60 Hz as a setting: Preferences → Display). Such
+// data; they need not follow a faster display (60 Hz by default — BR.AQ —, 30 Hz as a setting: Preferences → Display). Such
 // widgets ask for their next poll with Widget::requestReadoutTimer() instead of a period of their own, and every
 // one of them gets the SAME next tick of one grid owned by the tree (UiTree::setReadoutRate). So N readouts cause at
 // most `rate` frames per second together (independent 1/30 s timers at N phases caused up to N × 30), and a readout
@@ -27,7 +27,7 @@
 
 namespace pq::ui {
 
-inline constexpr double kReadoutHzDefault = 30.0;
+inline constexpr double kReadoutHzDefault = 60.0;  // BR.AQ (was 30): no frame jumps in an animating face
 inline constexpr double kReadoutLead = 0.5;       // of a refresh period: how far before a pass a tick lies
 inline constexpr double kReadoutTolerance = 1e-4; // of the grid's period: a tick counts as reached this early (a clock
                                                   // stepped in k / rate must not miss the tick by a rounding error)

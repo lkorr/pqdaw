@@ -5310,3 +5310,20 @@ Choice: placement (a) — nothing is overwritten and the status line names the b
 12-bar clip at bar 131 (after the track's clips)"). Copied (a): the chords under the improvisation, as heard, cut at
 their pass ends and the take's end. MIDI-mode clips are not copied (their notes cannot sit in an Hz clip); their curves
 are not copied either. A one-pass capture is unchanged (on the song where it was played).
+
+## Q?-BR.AQ-a · Readouts at 60 Hz by default: what it costs, and whether only animating faces should get it
+Context: ticket 2026-12-16_16-38-42 ("no frame jumps in animation"): the readout rate's default is now 60 Hz (never
+above the display's refresh: readoutPasses). Measured in a release pqdaw I launched (the ticket's shot-2 project, Project
+Patch view, one key held on the computer keyboard, null audio device, 1280 × 800, 60 Hz display, PQ_FRAME_STATS):
+30 Hz: 64–65 frames / 2 s, 56–60 of them more than 1.5 refresh periods apart (the face steps every other refresh);
+build 0.92–0.95 + update 0.13 ms a frame ≈ 3.5 % of a core on the UI thread; the whole process 29.3 % of a core.
+60 Hz: 120–121 frames / 2 s, none late; build 0.87–1.03 + update 0.12–0.14 ms ≈ 6.4 %; the whole process 38.7 %
+(+9.4 points: the frame builds plus present / driver work per frame).
+A frame costs the same whichever readouts changed (≈ 1 ms build), so the cost is the frame count: while one face
+animates, limiting the other readouts to 30 Hz saves nothing.
+Options: (a) 60 Hz for every readout by default (Preferences → Display keeps 30 Hz); (b) two tiers: faces that animate
+a shape (wavetable, scope, envelope dots) at 60, level meters / rings / cable glow at 30 — fewer frames only when no face
+animates (a song playing with meters only); (c) keep 30 by default.
+Choice: (a). (b) is the follow-up if the meters-only case matters (≈ half the frames while a song plays with no face
+open). Note: the user's settings.json holds "readoutHz": 30 (every save writes the value), so the new default reaches
+them only after picking 60 Hz once in Preferences → Display (no settings migration).

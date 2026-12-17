@@ -170,7 +170,9 @@ TEST_CASE("readout grid: a new rate or refresh period takes over at once; an unk
 
 TEST_CASE("readout timers: N readouts at unrelated phases draw at most `rate` frames per second together") {
   {
-    Bank b(8);  // a free grid (no display known): 30 Hz
+    Bank b(8);  // a free grid (no display known) at 30 Hz
+    CHECK(b.d.tree().readoutRate() == 60.0);  // BR.AQ: the default
+    b.d.tree().setReadoutRate(30.0);
     const uint64_t frames = b.run(2.0);
     CHECK(frames <= 61);
     CHECK(frames >= 59);
@@ -190,6 +192,7 @@ TEST_CASE("readout timers: N readouts at unrelated phases draw at most `rate` fr
   }
   {
     Bank b(8);  // a 100 Hz display: every 3rd pass
+    b.d.tree().setReadoutRate(30.0);
     b.d.tree().setReadoutRefresh(0.01, 0.0042);
     const uint64_t frames = b.run(3.0);
     CHECK(frames <= 101);
@@ -209,6 +212,7 @@ TEST_CASE("readout timers: N readouts at unrelated phases draw at most `rate` fr
   }
   {
     Bank b(3);  // 144 Hz: every 5th pass (28.8 Hz) / every 2nd (72 Hz)
+    b.d.tree().setReadoutRate(30.0);
     b.d.tree().setReadoutRefresh(1.0 / 144.0, 0.001);
     const uint64_t frames = b.run(5.0);
     CHECK(frames <= 145);

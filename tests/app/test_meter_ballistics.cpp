@@ -142,14 +142,14 @@ TEST_CASE("meter ballistics: each meter falls on its own clock (a second meter r
   CHECK(c.advance(200.0) == MeterBallistics::kMaxStepSeconds);
 }
 
-TEST_CASE("user settings (OP.2): the meter & visualiser rate round-trips; 30 by default; only 30 or 60 are taken") {
+TEST_CASE("user settings (OP.2): the meter & visualiser rate round-trips; 60 by default (BR.AQ); only 30 or 60 are taken") {
   namespace fs = std::filesystem;
   const fs::path dir = fs::temp_directory_path() / "pq_op2_readout_settings";
   fs::remove_all(dir);
   fs::create_directories(dir);
   const std::string path = (dir / "settings.json").string();
-  CHECK(pq::views::ViewPrefs{}.readoutHz == 30);
-  CHECK(pq::app::loadViewPrefs(path).readoutHz == 30);  // no file
+  CHECK(pq::views::ViewPrefs{}.readoutHz == 60);
+  CHECK(pq::app::loadViewPrefs(path).readoutHz == 60);  // no file
   pq::views::ViewPrefs p;
   p.readoutHz = 60;
   REQUIRE(pq::app::saveViewPrefs(path, p).ok());
@@ -159,10 +159,10 @@ TEST_CASE("user settings (OP.2): the meter & visualiser rate round-trips; 30 by 
   REQUIRE(pq::app::saveViewPrefs(path, p).ok());
   CHECK(pq::app::loadViewPrefs(path).readoutHz == 30);
   { std::ofstream(path) << R"({"views": {"readoutHz": 45}})"; }
-  CHECK(pq::app::loadViewPrefs(path).readoutHz == 30);  // not a rate the app offers: the default
+  CHECK(pq::app::loadViewPrefs(path).readoutHz == 60);  // not a rate the app offers: the default
   { std::ofstream(path) << R"({"views": {"readoutHz": "60"}})"; }
-  CHECK(pq::app::loadViewPrefs(path).readoutHz == 30);  // the wrong type keeps the default
-  { std::ofstream(path) << R"({"views": {"readoutHz": 60}})"; }
-  CHECK(pq::app::loadViewPrefs(path).readoutHz == 60);
+  CHECK(pq::app::loadViewPrefs(path).readoutHz == 60);  // the wrong type keeps the default
+  { std::ofstream(path) << R"({"views": {"readoutHz": 30}})"; }
+  CHECK(pq::app::loadViewPrefs(path).readoutHz == 30);
   fs::remove_all(dir);
 }

@@ -426,6 +426,7 @@ TEST_CASE("panel host (OP.2): a voice wake after every frame keeps a live panel 
   d.tree().layoutNow();
   REQUIRE(d.step());      // the first frame
   host->wakeVoices();     // (the app's call after it)
+  d.tree().setReadoutRate(30.0);  // the 30 Hz grid first (BR.AQ: the default is 60)
   // The frame loop at 1 ms steps; after each drawn frame, the app's call.
   auto run = [&](double seconds) {
     uint64_t frames = 0;
