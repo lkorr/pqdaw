@@ -2904,3 +2904,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: new "CB.3 feedback cable" test (default Basic Synth Envelope → Fold, zoom 1 + 2); test_cables checks; pq_tests_views default tier. 5 goldens (phase-orb → Drive cable now goes over the orb).
 - Perf / CPU-efficiency check: route decided only when ends / box move.
 - Notes/blockers: small kink at the joins; not checked live.
+
+## 2026-12-17 · TF.1 👁 · task/TF.1-transform-menu
+- Did: pure transform ops (`edit_transform.cpp`: Arpeggiate, Strum, Ornament, Recombine, Quantize, Span, Connect, Velocity, Humanize, Reverse, Invert, Time) as one batch each, pitch moves in Up/Down steps (identities exact, JI members keep ratios), seeded splitmix64; Ctrl+Q ring at the pointer → popover with live preview, Enter/Apply = one undo, Esc/click-away reverts, Ctrl+Shift+Q repeats; Transform… button in the clip box; Ctrl+Q on selected MIDI clips in the arrangement.
+- Verified: pq_tests_document 100 % (13 new op tests); pq_tests_views default 100 % (test_transform_menu.cpp, real key/click/drag/Enter/Esc dispatch); pq_tests_ui only test_waveform.cpp:742 wall-clock 164.6 vs 160 µs under a concurrent build; live check in a worker-launched pqdaw (strum via ring + popover).
+- Perf / CPU-efficiency check: menu built once per open; preview rebuilt only when a control's integer value changes; idle popover costs nothing.
+- Notes/blockers: 38 goldens (clip box row, help text); Q?-TF.1-a; project-patch lane window has no Ctrl+Q yet.
