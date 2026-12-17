@@ -1916,3 +1916,29 @@ a core, was ≈ 0.52 %).
 
 Ship rows (pq_bench_jit fd1b "… at size 0", pq_bench_dsp oversample "L8 lanes 0-3") not recorded: the bench rows are in
 place (bench_oversample.cpp `L8 lanes 0-3`), the measurement is open.
+
+## CP.4: the release tail of the ticket project; delay segments that woke while silent; CP.3's ship rows
+Ticket 12-16_16-37-20 (armed copy), i7-11700F, another worker building (ranges of runs). The bench now runs the app's
+geometry for a 512-frame buffer (PX.8: 256-frame images and engine blocks; before CP.4 it ran 64-frame images whatever
+`--block` said — the CP.2 / CP.3 rows above are at 64; at this patch the two cost the same within noise).
+The tail is the patch's: the Basic Synth's In is wired to the Envelope's Release (wire 1563), which puts the release at
+its 60 s maximum, so the voice really sounds −14 → −90 dBFS over 57 s (−1.3 dB/s) and ends there by the Envelope's
+`done`, as it should (without that wire: ends at +2.5 s). After the voice the track's Matrix ↔ Delay Tap loop rings
+below −90 dBFS down to the sleep ε (−180 dB, ≈ 12 dB/s) and then the Delay Tap's 5 s reach: ≈ 0.6 % of a core for
+≈ 17 s more. What CP.4 fixed: a segment with a delay line that woke for a param change or at load counted the block as
+loud and stayed awake for the ring's whole reach (5 s at 0.6 % at every load and param move); now the block's writes
+are scanned like any other (tests/engine/test_silence.cpp "CP.4").
+
+| Date | Commit | Row | before → after | Notes |
+|---|---|---|---|---|
+| 2026-12-17 | CP.4 | ticket project idle (no notes, first 5 s after load), release | 0.56 – 0.77 % → 0.01 – 0.02 % of a core | before: asleep only after the Delay Tap's 5 s reach |
+| 2026-12-17 | CP.4 | ticket project, 1 key held, ship | 2.38 – 2.76 % of a core | heavy load from another build; release the same day 2.1 – 2.9 % |
+| 2026-12-17 | CP.4 | ticket project, 3 keys held, ship | 4.51 – 5.83 % | |
+| 2026-12-17 | CP.4 | release tail, 1 key, ship / release | voice live to +57 s (audible, the patch's 60 s release), loop to +70 s | without the Release wire: voice to +2.5 s, loop to +19.5 s (≈ 0.6 % between) |
+| 2026-12-17 | CP.3 (on CP.4) | jit/fd1b/fdn8 at size 0, per sample (the Delay Tap loop's form) | 218.8 (FD.1b) → 64.3 ns/sample | CP.3's inline delay lines; fdn16 478.1 → 154.6 |
+| 2026-12-17 | CP.3 (on CP.4) | oversample x16 L8 → L8 lanes 0-3, ns/frame | up 17.40 → 16.27, down 21.82 → 18.48, phase 13.92 → 8.20 | ship pq_bench_dsp, n = 15 medians |
+
+Where the held key goes now (release, 1 key, sampled): wavetable_live 42 % (liveRunT 31, liveSparse's de-interleave /
+re-interleave of the ×16 region's 8-lane buffers 9), JIT code 29 % (the per-sample Matrix ↔ Delay Tap loop and the
+voice), the ×16 converters 14 %, SVML exp 5 %. Next: liveSparse's gathers (128 KB per input per 256-frame block at ×16
+in the 8-lane layout), and the loop's 5 s reach (the Delay Tap's capacity, not its current read time).
