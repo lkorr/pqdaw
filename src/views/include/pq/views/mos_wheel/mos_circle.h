@@ -131,6 +131,9 @@ public:
   using ChangeFn = std::function<void(const std::optional<MosSelection>&, std::span<const double> modmos, MosGesture)>;
   void setOnChange(ChangeFn fn) { onChange_ = std::move(fn); }
   std::function<void(double cents)> onAudition;  // a click on the tonic (unstretched cents from the tonic)
+  // BR.AO: a right press on the hardness slider while nothing is dragged (the host's menu: Show Automation); true:
+  // taken. Unset: a right press there is not the circle's.
+  std::function<bool(ui::Vec2 pos)> onSliderMenu;
 
   // --- actions (the buttons and arrows; each emits onChange, Commit) ---
   bool modeAction(tuning::ModeAction a);

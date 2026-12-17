@@ -5286,3 +5286,15 @@ Options: range (a) a pitch: cents from middle C, ±5 octaves (C−2 … C8) = ±
 Choice: range (a) (middle C is the knob; 50 % = 10 % of the travel per octave), default (a). Raw keeps exact Hz
 keytracking into a Hz knob from the cable menu. The In into a knob reads the note's Hz per voice (as an atom block's
 input does). Not done: a nested group's In that carries the Hz on is still ±1 for a Depth cable (wire_depth.h).
+
+## Q?-BR.AO-a · MOS hardness automation: a view of the Generator, not its own param
+Context: ticket 2026-12-16_17-09-11 wants the Tuning block's hardness slider (collapsed – equalized – collapsed)
+automatable. Hardness only sets the generator; the Generator lane already spans exactly the slider's range (the MOS and
+its sister, tuning::mosSisterSpan) and the tuning node plays it per sample (TuningLiveInputs::generator).
+Options: (a) the slider is a view of `MosGenerator` (its lane in cents, linear between the collapsed ends); (b) a new
+`ParamKind::MosHardness` (the lane in L:s, converted to a generator per sample on the audio thread).
+Choice: (a) — no new param, no per-sample hardness → generator solve, a lane glides through the equalized point into
+the sister and stays inside the two MOSes. The lane reads in cents, so equal lane steps are not equal hardness steps
+(the slider's ticks are). Not done: macros, cables and MIDI mapping onto tuning params (no tuning param has them; MM.1
+is the MIDI map); the slider shows the lane's value only while playing or after an edit, not when the playhead is moved
+while stopped.
