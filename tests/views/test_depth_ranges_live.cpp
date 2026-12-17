@@ -56,6 +56,18 @@ struct Live {
     if (!u.view().groupOpen(synth)) u.view().setGroupOpen(synth, true);  // (as the app shows a new track's instrument)
     settle(u);
     zoom(1.0);
+    // EV.1: the Envelope (208 units tall since its knobs) has its in and out jacks at the Fold knob's height, so the
+    // cable to Fold would run on top of the Wavetable -> Envelope cable between the blocks, with no point of its own to
+    // click (onCable). The user's first move: the Envelope dragged down by its top margin, 60 units (one step).
+    {
+      const Node& n = u.node(env);
+      const float y0 = n.y;
+      const Vec2 grab = u.view().canvas().toDevice({n.x + n.w * 0.5f, n.y + 2.0f});
+      const Vec2 to = u.view().canvas().toDevice({n.x + n.w * 0.5f, n.y + 62.0f});
+      u.d.drag(grab, to, 8);
+      settle(u);
+      REQUIRE(u.node(env).y > y0 + 30.0f);
+    }
     // The user's cable: a drag from the Envelope's output onto the Wavetable's Fold knob.
     const size_t h0 = u.history();
     const uint32_t n = u.pp().nodeOf(env);
