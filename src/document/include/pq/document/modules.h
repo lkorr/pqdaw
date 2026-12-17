@@ -364,7 +364,8 @@ BlockSet saturatorBlocks(IdSource& ids, const StockModuleOptions& o = {});
 // block unwatched (it keeps the phase computed when nothing is wired).
 // The panel (lfoPanel, kLfoPanelW × kLfoPanelH, reusable: an effect embeds it): the shape icons (a `tabs`, look icons),
 // the display (a `plot` bound to Wave's In and the LFO's out: the static curve through GroupTransfer, the dot live),
-// Rate / Sync Rate over the Hz / ♪ tabs, Depth, Offset, Phase, Jitter, Smooth, Hold, Retrigger, the jack.
+// Depth, Offset, Rate / Sync Rate over the Hz / ♪ tabs, Phase, Jitter, Smooth, Hold, Retrigger, the jack (the panel's
+// centre stays plate: a press there drags the block).
 inline constexpr size_t kLfoShapeCount = 7;
 inline constexpr size_t kLfoSyncRateCount = 23;
 inline constexpr size_t kLfoSyncRateDefault = 11;  // 1/4: one beat

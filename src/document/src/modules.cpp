@@ -1391,17 +1391,17 @@ Panel lfoPanel(const LfoRoles& r) {
   plot.setField(styleNumber("ymin", -1.15));  // (a full-depth wave clear of the edges)
   plot.setField(styleNumber("ymax", 1.15));
   p.elements.push_back(std::move(plot));
-  PanelElement mode = ctl(4, "tabs", 186, 68, 48, 14, r.sync);
+  PanelElement mode = ctl(4, "tabs", 298, 68, 48, 14, r.sync);
   mode.setField(styleText("items", "Hz|note"));
   mode.setField(styleText("look", "icons"));
   p.elements.push_back(std::move(mode));
-  p.elements.push_back(shownWhen(ctl(5, "knob", 184, 8, 52, 58, r.rate), 4, {0.0}));
-  PanelElement synced = ctl(6, "knob", 184, 8, 52, 58, r.syncRate);
+  p.elements.push_back(shownWhen(ctl(5, "knob", 296, 8, 52, 58, r.rate), 4, {0.0}));
+  PanelElement synced = ctl(6, "knob", 296, 8, 52, 58, r.syncRate);
   synced.setField(styleText("items", rates));
   synced.setField(styleText("label", "Rate"));
   p.elements.push_back(shownWhen(std::move(synced), 4, {1.0}));
-  p.elements.push_back(ctl(7, "knob", 240, 8, 52, 58, r.depth));
-  p.elements.push_back(ctl(8, "knob", 296, 8, 52, 58, r.offset));
+  p.elements.push_back(ctl(7, "knob", 184, 8, 52, 58, r.depth));
+  p.elements.push_back(ctl(8, "knob", 240, 8, 52, 58, r.offset));
   p.elements.push_back(ctl(9, "knob", 184, 86, 52, 58, r.phase));
   p.elements.push_back(ctl(10, "knob", 240, 86, 52, 58, r.jitter));
   p.elements.push_back(ctl(11, "knob", 296, 86, 52, 58, r.smooth));
