@@ -23,7 +23,10 @@
 #include "pq/document/serialize.h"
 #include "pq/ui/gpu.h"
 #include "pq/ui/image.h"
+#include "pq/ui/overlay.h"
 #include "pq/ui/test_driver.h"
+#include "pq/views/arrangement/arrangement.h"
+#include "pq/views/arrangement/automation.h"
 #include "pq/views/fake_transport.h"
 #include "pq/views/mos_wheel/mos_chart.h"
 #include "pq/views/mos_wheel/mos_circle.h"
@@ -711,6 +714,86 @@ void golden(const char* name) {
 }  // namespace
 
 // Keys's block opened (12-EDO, C E G lit), the band under it closed.
+// BR.AO (ticket 2026-12-16_17-09-11: "the mos hardness tuning slider needs to be an automatable param"): the slider is a
+// view of the tuning's Generator, whose lane spans the MOS and its sister (collapsed – equalized – collapsed). A right
+// press on it (real dispatch) offers Show Automation, which shows the Generator lane under the track (no undo step);
+// with a lane the circle shows the lane's value at the playhead as it plays — across the equalized point into the
+// sister MOS.
+TEST_CASE("tuning block (BR.AO): right-click the hardness slider → Show Automation (the Generator lane); an automated "
+          "generator moves the circle as it plays, through equalized into the sister") {
+  Ui u;
+  const doc::TrackId keys = u.track("Keys");
+  const TuningTarget target = TuningTarget::forTrack(keys);
+  const doc::TuningId tid = targetTuningId(*u.ctx.doc(), target);
+  {
+    tuning::MosParams m;
+    m.n = 7;
+    m.generator = 696.0;
+    m.rotation = 1;
+    m.region = tuning::RegionHint{7, tuning::regionEndCents(4, 7, 1200.0), 720.0};
+    doc::TuningDef def;
+    def.system = m;
+    def.referenceHz = targetTuning(*u.ctx.doc(), target)->referenceHz;
+    REQUIRE(u.ctx.store().dispatch(doc::SetTuningDef{tid, def}).ok());
+  }
+  u.view().setTuningOpen(keys, true);
+  u.frame("Keys");
+  u.d.step();
+  Face* f = u.tuningFace("Keys");
+  REQUIRE(f != nullptr);
+  MosCircle* c = tuningFaceCircle(*f);
+  REQUIRE(c != nullptr);
+  const Node& t = u.pp().nodes[u.band("Keys").tuning];
+  const Vec2 o = u.dev(t.x, t.y);
+  const MosCircle::Geometry& g = c->geometry();
+  const Vec2 at{std::round(o.x) + c->sliderXOfHardness(2.0), std::round(o.y) + static_cast<float>(g.slider.y) + static_cast<float>(g.slider.h) * 0.5f};
+  const size_t h0 = u.history();
+  u.d.click(at, mod::kNone, PointerButton::Right);
+  u.d.step();
+  Menu* m = nullptr;
+  for (size_t i = u.shell->overlay().childCount(); i-- > 0 && m == nullptr;) m = dynamic_cast<Menu*>(&u.shell->overlay().child(i));
+  REQUIRE(m != nullptr);
+  int32_t show = -1;
+  for (size_t i = 0; i < m->items().size(); ++i)
+    if (m->items()[i].label == "Show Automation") show = static_cast<int32_t>(i);
+  REQUIRE(show >= 0);
+  m->choose(show);
+  u.d.step();
+  CHECK(u.history() == h0);  // a view change, no drag started
+  CHECK(targetTuning(*u.ctx.doc(), target)->mos()->generator == 696.0);
+  const doc::ParamRef ref = doc::ParamRef::tuning(doc::ParamKind::MosGenerator, tid);
+
+  // A Generator lane from 700 ¢ (5L 2s) at bar 1 down to 640 ¢ (2L 5s) at bar 5: the circle follows the playhead.
+  auto lane = std::make_shared<doc::AutomationLane>();
+  lane->id = u.ctx.store().ids().lane();
+  lane->param = ref;
+  lane->points = {doc::Breakpoint{0, 700.0f, 0.0f, u.ctx.store().ids().breakpoint()},
+                  doc::Breakpoint{4 * kTicksPerWhole, 640.0f, 0.0f, u.ctx.store().ids().breakpoint()}};
+  REQUIRE(u.ctx.store().dispatch(doc::AddAutomationLane{keys, lane}).ok());
+  u.ctx.play();  // (from the start marker, bar 1: the view hears the transport start)
+  u.d.step();
+  u.d.step();
+  REQUIRE(c->selection().has_value());
+  CHECK(c->selection()->generatorCents == doctest::Approx(700.0).epsilon(1e-4));
+  CHECK(c->selection()->perPeriodKey == tuning::MosKey{5, 2});
+  u.port.setPlayheadTick(4 * kTicksPerWhole);
+  u.d.step();
+  u.d.step();
+  REQUIRE(c->selection().has_value());
+  CHECK(c->selection()->generatorCents == doctest::Approx(640.0).epsilon(1e-4));
+  CHECK(c->selection()->perPeriodKey == tuning::MosKey{2, 5});  // through equalized: the sister
+  CHECK(targetTuning(*u.ctx.doc(), target)->mos()->generator == 696.0);  // the document's own value is untouched
+  u.port.stop();
+  // The arrangement shows the Generator lane under Keys (Show Automation's request).
+  u.view().setShown(false, false);
+  u.d.tree().layoutNow();
+  u.d.step();
+  auto* a = dynamic_cast<ArrangementView*>(u.d.find("main/body/top/track-area/arrangement"));
+  REQUIRE(a != nullptr);
+  const std::vector<doc::ParamRef> shown = a->automation().shownLanes(keys);
+  CHECK(std::find(shown.begin(), shown.end(), ref) != shown.end());
+}
+
 TEST_CASE("render: project-patch-tuning matches the golden image") { golden("project-patch-tuning"); }
 // Keys's block grown to the full wheel (the region chart left of the circle).
 TEST_CASE("render: project-patch-tuning-wheel matches the golden image") { golden("project-patch-tuning-wheel"); }

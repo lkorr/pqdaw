@@ -28,6 +28,12 @@
 //   edits    the circle's and chart's drags and buttons, a typed EDO: TuningEdit (pq/views/mos_wheel/mos_wheel.h) — live while
 //            dragging, one undo step per gesture, Esc during a drag cancels it. A document change from elsewhere (undo,
 //            the wheel, another track sharing the tuning) is shown at once.
+//   automate BR.AO: the hardness slider is a view of the tuning's Generator (its lane spans the MOS and its sister,
+//            collapsed – equalized – collapsed, as the slider: arrangement/automation.h paramRange). A right press on the
+//            slider offers Show Automation (the Generator lane under this track); with a lane the circle shows the
+//            lane's value at the playhead (followed each frame while playing, and at every document change), the
+//            document's own value untouched. A drag edits that own value (SetTuningParam(MosGenerator)), as every
+//            automated control's hand edit does (Record writes the lane while Automation Arm is on).
 //   EDO      an equal division of the octave is shown on the circle as its n equal steps: the n-note MOS of its fifth's
 //            generator at that region's equalized end (L = s), so 12-EDO — a new track's default — shows its 12
 //            degrees and lights them. A drag of the hardness slider then makes it that MOS, as on the wheel.
@@ -58,6 +64,10 @@
 #include "pq/tuning/mos_data.h"
 #include "pq/views/meta/meta_face.h"
 #include "pq/views/mos_wheel/mos_circle.h"
+#include "pq/core/automation_curve.h"
+#include "pq/tuning/mos_regions.h"
+#include "pq/ui/overlay.h"
+#include "pq/views/arrangement/automation.h"
 #include "pq/views/mos_wheel/mos_wheel.h"
 
 namespace pq::views::project_patch {
@@ -216,8 +226,13 @@ public:
       ctx_.transport().auditionHz(static_cast<float>(hz), 100.0f, 400.0f);
       circle_->noteOn(CircleNotes::auditionId(0), 0, hz, 0.4);
     };
+    circle_->onSliderMenu = [this](Vec2 pos) { return sliderMenu(pos); };
     docSub_ = ctx_.subscribe([this](const doc::StoreEvent& e) {
-      if (applying_ || !TuningChip::tuningMayChange(e)) return;
+      if (applying_) return;
+      if (!TuningChip::tuningMayChange(e)) {  // BR.AO: a Generator lane made, edited or removed shows at once
+        if (!circle_->dragging() && (chart_ == nullptr || !chart_->dragging()) && automatedGenerator() != shownLaneGen_) showDraft();
+        return;
+      }
       const doc::TuningDef* d = targetTuning(*ctx_.doc(), target_);
       if (d == nullptr || *d == draft_ || circle_->dragging() || (chart_ != nullptr && chart_->dragging())) return;
       draft_ = *d;
@@ -241,6 +256,8 @@ public:
   }
   void onFrame(double now) override {
     if (notes_) notes_->frame(now);
+    // BR.AO: an automated generator moves the slider as it plays (frames run while the transport plays: CircleNotes).
+    if (!circle_->dragging() && (chart_ == nullptr || !chart_->dragging()) && automatedGenerator() != shownLaneGen_) showDraft();
   }
   void cancelEdit() { edit_.cancel(); }
 
@@ -283,13 +300,49 @@ private:
     return cfg;
   }
 
-  // The circle, the name and the EDO entry from the draft (no document change).
+  // BR.AO: the hardness slider is a view of the tuning's Generator (the lane spans the MOS and its sister, collapsed –
+  // equalized – collapsed, as the slider: automation.h paramRange). Its param; nullopt: not a MOS tuning.
+  std::optional<doc::ParamRef> generatorRef() const {
+    if (draft_.mos() == nullptr) return std::nullopt;
+    const doc::TuningId id = targetTuningId(*ctx_.doc(), target_);
+    if (!id.valid()) return std::nullopt;
+    return doc::ParamRef::tuning(doc::ParamKind::MosGenerator, id);
+  }
+  // The Generator lane's value at the playhead (nullopt: no lane, or an empty one).
+  std::optional<double> automatedGenerator() const {
+    const std::optional<doc::ParamRef> r = generatorRef();
+    if (!r) return std::nullopt;
+    const LaneLookup l = findAutomationLane(*ctx_.doc(), *r);
+    if (l.lane == nullptr || l.lane->points.empty()) return std::nullopt;
+    const tu::MosParams* m = draft_.mos();
+    return evalAutomation(std::span<const doc::Breakpoint>(l.lane->points), static_cast<double>(ctx_.transport().playhead().tick),
+                          m->generator);
+  }
+  // A right press on the slider: Show Automation (the Generator lane under this track).
+  bool sliderMenu(Vec2 pos) {
+    const std::optional<doc::ParamRef> r = generatorRef();
+    if (!r) return false;
+    ViewContext* ctx = &ctx_;
+    const doc::TrackId track = track_;
+    const doc::ParamRef ref = *r;
+    std::vector<ui::MenuItem> items;
+    items.push_back(ui::MenuItem::item("Show Automation", [ctx, track, ref] { ctx->showAutomation(track, ref); }));
+    (void)ui::openContextMenu(*circle_, pos, std::move(items));
+    return true;
+  }
+
+  // The circle, the name and the EDO entry from the draft (no document change). BR.AO: an automated Generator shows
+  // the lane's value at the playhead (the slider follows the automation as it plays).
   void showDraft() {
-    MosChartConfig cfg = configFor(draft_);
-    if (const tu::MosParams* m = draft_.mos()) cfg.maxSize = std::max(circle_->config().maxSize, std::clamp(m->n, 2, 64));
+    doc::TuningDef shown = draft_;
+    shownLaneGen_ = automatedGenerator();
+    if (shownLaneGen_)
+      if (auto* m = std::get_if<tu::MosParams>(&shown.system)) tu::setMosGenerator(*m, *shownLaneGen_);
+    MosChartConfig cfg = configFor(shown);
+    if (const tu::MosParams* m = shown.mos()) cfg.maxSize = std::max(circle_->config().maxSize, std::clamp(m->n, 2, 64));
     else cfg.maxSize = std::max(cfg.maxSize, circle_->config().maxSize);  // (regions only grow: a size once shown stays)
     circle_->setConfig(cfg);
-    if (const tu::MosParams* m = draft_.mos()) {
+    if (const tu::MosParams* m = shown.mos()) {
       circle_->setSelection(selectionOf(*circle_, *m));
       circle_->setModmos(m->modmos);
       edo_->setText({});
@@ -425,6 +478,7 @@ private:
   ui::TextEdit* edo_ = nullptr;
   ui::Button* wheel_ = nullptr;
   std::unique_ptr<CircleNotes> notes_;
+  std::optional<double> shownLaneGen_;  // BR.AO: the lane value the circle shows (nullopt: the document's)
   ViewContext::Subscription docSub_;
   bool applying_ = false;
   std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);  // false once destroyed (late dialog / menu callbacks)
