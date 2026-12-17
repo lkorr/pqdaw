@@ -80,3 +80,35 @@ TEST_CASE("roll note ops: Arp at /5 turns a chord into a cycling run, x2 and /2 
   CHECK(r.noteCount() == 3);
   CHECK(starts(r) == std::vector<Ticks>{0, 0, 0});
 }
+
+TEST_CASE("roll Ctrl+D (DU.1, real dispatch): the copies go right after the selection, step on with each press, take the "
+          "selection, and replace the notes of their pitch they land on (one step each)") {
+  Roll r;
+  r.focusNotes();
+  // A (degree 4, beat 0), B (degree 4, beat 1: where A's copy lands), C (degree 7, beat 1: another pitch, kept).
+  const std::vector<doc::NoteId> ids = r.addNotes({Roll::plain(0, kQ, 4), Roll::plain(kQ, kQ, 4), Roll::plain(kQ, kQ / 2, 7)});
+  r.d.click(r.at(static_cast<double>(kQ) / 2.0, 4));  // a click on A selects it (and focuses the notes)
+  r.d.step();
+  REQUIRE(r.view->selection().size() == 1);
+  REQUIRE(r.view->selection()[0] == ids[0].value);
+  const size_t h0 = r.history();
+  CHECK(r.d.press("Ctrl+D") == KeyResult::Action);
+  CHECK(r.history() == h0 + 1);
+  CHECK(r.noteCount() == 3);  // B replaced by A's copy; C stays
+  CHECK(r.clip().notes.findById(ids[1]) == nullptr);
+  CHECK(r.clip().notes.findById(ids[2]) != nullptr);
+  REQUIRE(r.view->selection().size() == 1);
+  const doc::Note& copy = r.note(doc::NoteId{r.view->selection()[0]});
+  CHECK(copy.start == kQ);
+  CHECK(copy.pitch == PitchId::fromDegree(4, 0));
+  // Again: one more step to the right, the selection follows.
+  CHECK(r.d.press("Ctrl+D") == KeyResult::Action);
+  CHECK(r.history() == h0 + 2);
+  CHECK(r.note(doc::NoteId{r.view->selection()[0]}).start == 2 * kQ);
+  CHECK(r.noteCount() == 4);
+  REQUIRE(r.ctx.store().undo());
+  REQUIRE(r.ctx.store().undo());
+  r.d.step();
+  CHECK(r.noteCount() == 3);
+  CHECK(r.clip().notes.findById(ids[1]) != nullptr);
+}

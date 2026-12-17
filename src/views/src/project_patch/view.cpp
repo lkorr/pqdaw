@@ -2507,6 +2507,98 @@ bool ProjectPatchView::pasteAt(graph::Point2 at) {
   return true;
 }
 
+bool ProjectPatchView::duplicateSelection() {
+  sync();
+  std::vector<doc::DeviceId> d = selectedDevices();
+  if (scope_.valid()) std::erase(d, scope_);  // (a group panel's own group is not a block there)
+  if (d.empty()) {
+    if (scope_.valid()) return false;
+    ctx_.setStatus("Duplicate: select blocks first (click, Ctrl+click or drag a box around them)");
+    return false;
+  }
+  const doc::Project& p = *ctx_.doc();
+  Result<doc::BlockSet> set = doc::ops::copyBlocks(p, d);
+  if (!set) {
+    ctx_.setStatus("Duplicate: " + set.error().message);
+    return false;
+  }
+  const doc::DeviceLoc first = doc::findDevice(p, d.front());
+  if (first.track == nullptr) return false;
+  // The originals' world rects (an opened capsule: its frame) and the selection's width: the copies go that far right.
+  struct Orig {
+    doc::DeviceId id;
+    graph::Point2 centre;
+  };
+  std::vector<Orig> origs;
+  float x0 = 1e30f, x1 = -1e30f;
+  for (const doc::DevicePtr& dev : set->devices) {
+    if (dev->group.valid()) continue;  // (inside a copied group)
+    const uint32_t n = patch_.nodeOf(dev->id);
+    if (n == kNone) continue;
+    const Node& nd = patch_.nodes[n];
+    const bool capsule = nd.group && nd.groupOpen;
+    const float a = capsule ? nd.frameX0 : nd.x, b = capsule ? nd.frameX1 : nd.x + nd.w;
+    const float ya = capsule ? nd.frameY0 : nd.y, yb = capsule ? nd.frameY1 : nd.y + nd.h;
+    x0 = std::min(x0, a);
+    x1 = std::max(x1, b);
+    origs.push_back({dev->id, {0.5f * (a + b), 0.5f * (ya + yb)}});
+  }
+  doc::ops::EditResult e = doc::ops::pasteBlocks(p, ctx_.store().ids(), first.track->id, *set, first.device->group);
+  if (!e) {
+    ctx_.setStatus("Duplicate: " + e.error().message);
+    return false;
+  }
+  size_t count = 0;
+  for (const doc::DevicePtr& dev : set->devices)
+    if (!dev->group.valid()) ++count;
+  const std::vector<doc::DeviceId> top(e->devices.begin(), e->devices.begin() + static_cast<std::ptrdiff_t>(std::min(count, e->devices.size())));
+  // The copies keep their originals' sizes.
+  auto& nudges = ctx_.store().view().patchNudges;
+  size_t oi = 0;
+  for (const doc::DevicePtr& dev : set->devices) {
+    if (dev->group.valid()) continue;
+    if (oi < top.size())
+      if (const auto it = nudges.find(dev->id.value); it != nudges.end() && it->second.scale != 1.0f) {
+        const float k = it->second.scale;
+        nudges[top[oi].value].scale = k;
+      }
+    ++oi;
+  }
+  const std::vector<Place> before = places();
+  settleHeld_ = true;
+  if (!apply(e, "Duplicate")) {
+    settleHeld_ = false;
+    for (const doc::DeviceId id : top) nudges.erase(id.value);
+    return false;
+  }
+  (void)keepPlaces(before);
+  const float dx = (x1 > x0 ? x1 - x0 : 0.0f) + 24.0f;
+  for (size_t i = 0; i < top.size(); ++i) {
+    // The copy of the i-th top-level block (set order) beside its original.
+    const doc::DevicePtr* src = nullptr;
+    size_t k = 0;
+    for (const doc::DevicePtr& dev : set->devices)
+      if (!dev->group.valid() && k++ == i) src = &dev;
+    for (const Orig& o : origs)
+      if (src && o.id == (*src)->id) placeAt(top[i], {o.centre.x + dx, o.centre.y});
+  }
+  settleHeld_ = false;
+  (void)settleOverlaps();
+  sync();
+  // The copies selected.
+  canvas_->clearSelection();
+  selectedGroup_ = {};
+  std::vector<uint32_t> nodes;
+  for (const doc::DeviceId id : top) {
+    const uint32_t n = patch_.nodeOf(id);
+    if (n != kNone && n < scene_.sceneNode.size() && scene_.sceneNode[n] != kNone) nodes.push_back(scene_.sceneNode[n]);
+  }
+  if (!nodes.empty()) canvas_->select(nodes, {});
+  else if (top.size() == 1 && doc::isGroupDevice(*doc::findDevice(*ctx_.doc(), top.front()).device)) selectGroup(top.front());
+  ctx_.setStatus("Duplicated " + std::to_string(top.size()) + (top.size() == 1 ? " block" : " blocks"));
+  return true;
+}
+
 bool ProjectPatchView::saveGroupPreset(doc::DeviceId group) {
   const doc::DeviceLoc l = doc::findDevice(*ctx_.doc(), group);
   if (l.device == nullptr || !doc::isGroupDevice(*l.device)) {
@@ -3162,6 +3254,7 @@ ui::Menu* ProjectPatchView::openNodeMenu(uint32_t node, Vec2 at) {
       }
       // GU.2: copy / paste of blocks with the wires among them; a group saved as a group preset (the node menu spawns it).
       items.push_back(ui::MenuItem::item("Copy", [this, sel] { (void)copyBlocks(sel); }, "Ctrl+C"));
+      items.push_back(ui::MenuItem::item("Duplicate", [this] { (void)duplicateSelection(); }, "Ctrl+D"));  // DU.1
       if (n.group)
         items.push_back(ui::MenuItem::item("Save as Group Preset", [this, d] { (void)saveGroupPreset(d); }));
       // SM.12: a Sampler's slices as a note clip at the start marker (one undo step).

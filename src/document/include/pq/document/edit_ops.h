@@ -850,7 +850,8 @@ EditResult toggleDevicesActive(const Project& p, std::span<const DeviceId> devic
 // among them replaces the track's instrument (MIDI tracks only); the rest keep their order.
 EditResult pasteDevices(const Project& p, IdSource& ids, TrackId track, std::span<const DevicePtr> devices,
                         uint32_t index = kAppend);
-// Ctrl+D: copies of the devices right after the last of them in its list (instruments are not duplicated).
+// Ctrl+D: copies of the devices right after the last of them in its list (instruments are not duplicated). DU.1: for
+// both, Edit::devices is the copies of the given devices only (a copied group's members come along but are not listed).
 EditResult duplicateDevices(const Project& p, IdSource& ids, std::span<const DeviceId> devices);
 // A copy of `d` with a fresh id. GU.2: `remap` (optional) gets the (old, new) device id.
 DevicePtr cloneDevice(const Device& d, IdSource& ids, std::vector<std::pair<DeviceId, DeviceId>>* remap = nullptr);
