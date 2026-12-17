@@ -7,6 +7,9 @@
 //                                            no sync, no corrections
 //   wavelive/atom os 4 (fold only)           the same with fold modulated (two sines per sample)
 //   wavelive/atom os 8 (fold 1)              bug-wavetable: fold held at 1 (the knob's top) at ×8 (auto for fold)
+//   wavelive/region os 16 (ticket CP.2, k of 8) CP.2: the 12-16_16-37-20 Basic Synth's Wavetable (Bend 0.88 and bias 0.41
+//                                            held, pd and fold per sample, corrections on, its auto ×16) with k of the
+//                                            group's 8 lanes occupied (KernelArgs::laneMask: k ≤ 6 runs per lane)
 //   wavelive/shape region os 2 (ADAA)        Shape mode's region at ×2: oversample_up, wavetable_shape, oversample_down
 //   wavelive/shape atom (ADAA)               wavetable_shape alone at the base rate
 //   wavelive/shaper atom (plain, no ADAA)    the plain `shaper` atom at the base rate (a 1025-point curve), for scale
@@ -71,8 +74,8 @@ void addWaveLiveBenches(pq::bench::Runner& runner) {
       }
     return ph;
   };
-  auto region = [phases](uint32_t os, int what) {
-    return [os, what, phases](pq::bench::Context& c) {
+  auto region = [phases](uint32_t os, int what, uint32_t laneMask = 0xFFu) {
+    return [os, what, laneMask, phases](pq::bench::Context& c) {
       const std::vector<float> ph = phases();
       const uint32_t m = kFrames * os;
       // Controls at the oversampled rate (per sample, per voice).
@@ -88,21 +91,26 @@ void addWaveLiveBenches(pq::bench::Runner& runner) {
           dr[i * 8 + l] = static_cast<float>(0.3 + 0.2 * std::sin(2.0 * 3.14159265 * 1100.0 * t + l));
           bi[i * 8 + l] = static_cast<float>(0.4 * std::sin(2.0 * 3.14159265 * 500.0 * t + l));
         }
-      alignas(32) float factor[8], zero[8] = {}, modeV[8], corrV[8], pos[8];
+      alignas(32) float factor[8], zero[8] = {}, modeV[8], corrV[8], pos[8], warpT[8], biasT[8];
       for (uint32_t l = 0; l < 8; ++l) {
         factor[l] = static_cast<float>(os);
         modeV[l] = what == 0 ? 2.0f : 0.0f;  // Pulse width; Bend
-        corrV[l] = what == 0 ? 1.0f : 0.0f;
+        corrV[l] = what == 0 || what == 5 ? 1.0f : 0.0f;
         pos[l] = 0.13f + 0.097f * l;
+        warpT[l] = 0.88f;  // CP.2 (what 5): the ticket's held warp and bias
+        biasT[l] = 0.41f;
       }
       Kernel phUp(Atom::OversamplePhase, 2u, kRate), down(Atom::OversampleDown, 2u, kRate);
       // what 0: warp + sync + fold per sample (Spl mask: position, mode, corr); 1: warp only; 2: fold only; 3: fold at 1;
       // WT.3, 4: pd + fold + drive + bias per sample. pd / drive / bias are a Spl 0 (off) except in 4.
       // (Kernel inputs: phase, position, warp, fold, sync, pd, drive, bias, mode, corr.)
-      const uint32_t mask = (1u << 1) | (1u << 8) | (1u << 9) | (what == 1 ? (1u << 3) | (1u << 4) : 0u) |
-                            (what >= 2 ? (1u << 2) | (1u << 4) : 0u) | (what == 4 ? 0u : (1u << 5) | (1u << 6) | (1u << 7));
+      // CP.2, 5: the ticket's Wavetable (warp, sync, drive, bias Spl; fold, pd per sample).
+      const uint32_t mask = what == 5 ? (1u << 1) | (1u << 2) | (1u << 4) | (1u << 6) | (1u << 7) | (1u << 8) | (1u << 9)
+                                      : (1u << 1) | (1u << 8) | (1u << 9) | (what == 1 ? (1u << 3) | (1u << 4) : 0u) |
+                                            (what >= 2 ? (1u << 2) | (1u << 4) : 0u) |
+                                            (what == 4 ? 0u : (1u << 5) | (1u << 6) | (1u << 7));
       Kernel live(Atom::WavetableLive, mask, kRate * os);
-      const bool full = what == 0;
+      const bool full = what == 0 || what == 5;
       uint32_t blk = 0;
       c.measure(
           [&] {
@@ -112,11 +120,14 @@ void addWaveLiveBenches(pq::bench::Runner& runner) {
               float* uo[1] = {up.data()};
               phUp.fn(pq::dsp::KernelArgs{ui, uo, phUp.state.data(), nullptr, m, 2, 1, 2u});
             }
-            const float* li[10] = {up.data(), pos, what >= 2 ? zero : w.data(), what == 1 ? zero : f.data(),
-                                   what == 0 ? s.data() : zero, what == 4 ? pd.data() : zero,
-                                   what == 4 ? dr.data() : zero, what == 4 ? bi.data() : zero, modeV, corrV};
+            const float* li[10] = {up.data(), pos, what == 5 ? warpT : what >= 2 ? zero : w.data(),
+                                   what == 1 ? zero : f.data(), what == 0 ? s.data() : zero,
+                                   what >= 4 ? pd.data() : zero, what == 4 ? dr.data() : zero,
+                                   what == 4 ? bi.data() : what == 5 ? biasT : zero, modeV, corrV};
             float* lo[1] = {y.data()};
-            live.fn(pq::dsp::KernelArgs{li, lo, live.state.data(), phaseSlot, m, 10, 1, mask});
+            pq::dsp::KernelArgs la{li, lo, live.state.data(), phaseSlot, m, 10, 1, mask};
+            la.laneMask = laneMask;
+            live.fn(la);
             if (full) {
               const float* di[2] = {y.data(), factor};
               float* dout[1] = {out.data()};
@@ -136,6 +147,9 @@ void addWaveLiveBenches(pq::bench::Runner& runner) {
   runner.add("wavelive/atom os 4 (fold only)", region(4, 2));
   runner.add("wavelive/atom os 8 (fold 1)", region(8, 3));
   runner.add("wavelive/atom os 8 (pd + fold + drive + bias, WT.3)", region(8, 4));
+  runner.add("wavelive/region os 16 (ticket CP.2, 8 of 8)", region(16, 5));
+  runner.add("wavelive/region os 16 (ticket CP.2, 3 of 8)", region(16, 5, 0x25u));
+  runner.add("wavelive/region os 16 (ticket CP.2, 1 of 8)", region(16, 5, 0x01u));
 
   auto shape = [](int what) {
     return [what](pq::bench::Context& c) {

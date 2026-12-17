@@ -1875,3 +1875,26 @@ ran `runSimple<S8, SM = 1>`, the fixed-ratio path) — the read's 28 % was eight
 which sparse lanes removes. What is left (profile, 256): the pads' compiled code 36 % (per-pad elementwise loops over
 the group's 8 lanes: the mix, the gains, the gate masks), the sparse read 15 %, the voice sum 6 %, param-rate exps
 (envelope coefficients, cents → Hz, dB → gain) ≈ 8 %, the host's per-block work ≈ 10 %.
+
+## CP.2: the Wavetable's live path per occupied lane (bench/dsp/bench_wave_live.cpp; pq_bench_patch_cpu)
+Ticket 12-16_16-37-20 (Basic Synth: Wavetable Bend 0.88 / bias 0.41 held, an Envelope on pd and fold → the live path at
+its auto ×16, corrections on; then a Matrix ↔ Delay Tap feedback). before = af8d0b16, after = the CP.2 branch, ship,
+i7-11700F, another worker building (rows are ranges of interleaved runs). Profile before (1 note, release): the
+wavetable_live kernel 55 %, SVML sines (pd's sin/cos, fold's two) 16 %, the Matrix ↔ Delay Tap loop 16 %, the ×16
+converters 3 %. The 8-lane kernel cost the same at 1 voice as at 8, and its 1-lane form as much per frame as the 8-lane
+one; now a group with ≤ 6 voices runs each lane alone, 8 consecutive frames per vector (bit for bit the 8-lane run's
+lane), and pd / fold use fastSinPi.
+
+| Date | Commit | Row | before → after | Notes |
+|---|---|---|---|---|
+| 2026-12-16 | CP.2 | wavelive/region os 16 (ticket CP.2, 1 of 8) | 1675 → 368 ns per base frame | ×4.6 (≈ 300 of it the kernel, the rest the 8-lane ×16 converters) |
+| 2026-12-16 | CP.2 | wavelive/region os 16 (ticket CP.2, 3 of 8) | 1697 → 1030 | |
+| 2026-12-16 | CP.2 | wavelive/region os 16 (ticket CP.2, 8 of 8) | 1834 → 1516 | the 8-lane form: the fast sines only |
+| 2026-12-16 | CP.2 | ticket project, 1 key held, 512 frames, unpaced | 9.2 – 12.5 % → 3.1 – 4.3 % of a core | release: 9.0 – 9.5 → 3.2 – 3.6 % |
+| 2026-12-16 | CP.2 | ticket project, 3 keys held | 8.8 – 12.9 % → 4.8 – 6.5 % | release: 8.9 – 9.9 → 4.8 – 5.0 %; 6 keys 8.5 → 7.0, 8 keys 8.7 → 7.9 |
+
+Left (1 key, release 2.9 %): the Matrix ↔ Delay Tap feedback loop ≈ 1.2 % of a core while it rings — it runs per sample
+because the Delay Tap's Time spread puts lane 1 at 1 sample (FD.1b's bound is the shortest tap), 32 delay-kernel calls
+a sample; the live kernel ≈ 0.7 % per voice; the ×16 converters (8 lanes at any occupancy) ≈ 0.4 %. pd's ×16 is
+needed: an LFO / envelope sweep of pd ±1 measured −76 / −93 / −102 dBFS at ×4 / ×8 / ×16 (−69 / −77 / −89 with Bend
+0.88), against the slow-modulation bound of −100.
