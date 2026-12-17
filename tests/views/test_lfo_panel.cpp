@@ -105,9 +105,11 @@ struct Scene {
     FAIL("no element " << id);
     return f.element(0);
   }
-  void repaint() {
-    host->notifyChanged();
-    d->step();
+  void repaint() {  // (a structural edit: the face rebuilds its elements, then the new plot paints its curve)
+    for (int i = 0; i < 3; ++i) {
+      host->notifyChanged();
+      d->step();
+    }
   }
   Image render() {
     host->notifyChanged();

@@ -1330,15 +1330,27 @@ BlockSet lfoBlocks(IdSource& ids, const StockModuleOptions& o, LfoRoles* roles) 
   // (floor, not a mux: a choice's index would make every stepped control before it structural — Hold among them)
   const Sig half = k.op("floor", "2nd half", {{"x", k.op("mul", "2 u", {{"a", k.k(2.0)}, {"b", u}})}});
   const Sig square = k.op("muladd", "Square", {{"a", k.k(-2.0)}, {"b", half}, {"c", k.k(1.0)}});
-  const Sig wrapped = k.op("lt", "wrapped", {{"a", u}, {"b", k.k(0.5)}});
-  const Sig random = k.op("noise_step", "Random", {{"rate", k.k(0.0)}, {"trig", wrapped}});
-  const Sig wander = k.op("noise_step", "Wander", {{"rate", k.k(0.0)}, {"trig", wrapped}, {"smooth", k.k(1.0)}});
-  const std::array<Sig, kLfoShapeCount> waves = {sine, tri, sawUp, sawDown, square, random, wander};
-  const Sig w = k.choose(shape, waves, "shape");
+  // Random and Wander are not here: they hold state (noise_step), and the static curve (GroupTransfer) needs a memoryless
+  // circuit between In and Out made of pure kernels. For them the group gives 0 / 0 (NaN: no curve, the plot shows its
+  // sweep) and the module picks them after it. The choice is a chain of selects on Shape < i + 1/2 (a select is a pure
+  // kernel, a mux is not); Shape a literal, the optimiser folds it to the chosen wave.
+  const Sig noCurve = k.op("div", "no curve", {{"a", k.k(0.0)}, {"b", k.k(0.0)}});
+  const std::array<Sig, 6> waves = {sine, tri, sawUp, sawDown, square, noCurve};
+  Sig w = waves.back();
+  for (size_t i = waves.size() - 1; i-- > 0;) {
+    const Sig below = k.op("lt", "shape < " + std::to_string(i + 1), {{"a", shape}, {"b", k.k(static_cast<double>(i) + 0.5)}});
+    w = k.op("select", "shape " + std::to_string(i), {{"cond", below}, {"a", waves[i]}, {"b", w}});
+  }
   const Sig shaped = k.op("muladd", "offset + depth x", {{"a", depth}, {"b", w}, {"c", offset}});
   k.b.wire(shaped.dev, shaped.port, wave, kGroupOutPort);
   k.b.group = group;
-  const Sig waveOut{wave, std::string(kMainPort)};
+  // Random / Wander: a value drawn at each wrap of the phase (+ Phase), held or gliding over the cycle.
+  const Sig wrapped = k.op("lt", "wrapped", {{"a", k.op("frac", "frac", {{"x", k.op("add", "+ phase", {{"a", ph}, {"b", phase}})}})}, {"b", k.k(0.5)}});
+  const Sig random = k.op("noise_step", "Random", {{"rate", k.k(0.0)}, {"trig", wrapped}});
+  const Sig wander = k.op("noise_step", "Wander", {{"rate", k.k(0.0)}, {"trig", wrapped}, {"smooth", k.k(1.0)}});
+  const Sig drawn = k.op("select", "random?", {{"cond", k.op("lt", "shape < 6", {{"a", shape}, {"b", k.k(5.5)}})}, {"a", random}, {"b", wander}});
+  const Sig randomOut = k.op("muladd", "offset + depth x random", {{"a", depth}, {"b", drawn}, {"c", offset}});
+  const Sig waveOut = k.op("select", "periodic?", {{"cond", k.op("lt", "shape < 5", {{"a", shape}, {"b", k.k(4.5)}})}, {"a", Sig{wave, std::string(kMainPort)}}, {"b", randomOut}});
   // Jitter and Smooth, each switched in by its control above 0 (a structural choice).
   const Sig noise = k.op("noise_step", "jitter noise", {{"rate", k.op("mul", "16 per cycle", {{"a", cycleHz}, {"b", k.k(16.0)}})}, {"smooth", k.k(1.0)}});
   const Sig jittered = k.op("muladd", "+ jitter", {{"a", k.op("mul", "jitter x depth", {{"a", jitter}, {"b", depth}})}, {"b", noise}, {"c", waveOut}});
@@ -1375,6 +1387,8 @@ Panel lfoPanel(const LfoRoles& r) {
   p.elements.push_back(std::move(shapes));
   PanelElement plot = element(kLfoPlotId, "plot", 8, 28, 168, 116, signalBinding(r.wave, std::string(kGroupInPort)));
   plot.bindings.push_back(signalBinding(r.out, r.outPort));
+  plot.setField(styleNumber("ymin", -1.15));  // (a full-depth wave clear of the edges)
+  plot.setField(styleNumber("ymax", 1.15));
   p.elements.push_back(std::move(plot));
   PanelElement mode = ctl(4, "tabs", 186, 68, 48, 14, r.sync);
   mode.setField(styleText("items", "Hz|note"));
