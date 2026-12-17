@@ -510,6 +510,11 @@ public:
   bool clipPopupShown() const noexcept;
   bool dismissClipPopup();
   void syncClipPopup();
+  // TF.1: Ctrl+Q with MIDI clips selected: the transform menu (pq/views/transform_menu.h) over every note of the selected
+  // note clips, centred on `at` (device px; nullopt: the pointer), its popover hugging the clips; Ctrl+Shift+Q the last
+  // transform again. nullptr / false: no note clip selected.
+  ui::RadialMenu* openTransform(std::optional<ui::Vec2> at = std::nullopt);
+  bool repeatTransform();
   // SX.6: a ruler loop / locator drag runs (the clip popup hides meanwhile).
   bool rulerEditing() const noexcept;
   // T4.16b: the clip part highlighted under the pointer (the one a press would grab): zone −1 / +1 an edge, 0 the
@@ -701,6 +706,7 @@ private:
   std::unique_ptr<ArrangementAutomation> automation_;
   std::unique_ptr<arrangement::FileDrop> fileDrop_;  // T5.7
   std::shared_ptr<char> pickerLife_ = std::make_shared<char>();  // SP.1: the picker's callback outlives nothing
+  std::shared_ptr<char> transformLife_ = std::make_shared<char>();  // TF.1: the transform menu's host outlives nothing
   ViewContext::Subscription docSub_, viewSub_;
   arrangement::Overview* overview_ = nullptr;
   arrangement::Ruler* ruler_ = nullptr;

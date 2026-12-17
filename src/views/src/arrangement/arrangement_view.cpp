@@ -11,6 +11,7 @@
 #include "pq/document/edit_ops.h"
 #include "pq/views/browser/sample_picker.h"
 #include "pq/views/shell/shell.h"
+#include "pq/views/transform_menu.h"
 
 namespace pq::views {
 
@@ -30,6 +31,8 @@ constexpr std::string_view kActionIds[] = {
     "arrangement.delete", "arrangement.split", "arrangement.consolidate", "arrangement.loopSelection",
     "arrangement.insertMidiClip", "arrangement.insertTime", "arrangement.duplicateTime", "arrangement.deleteTime",
     "arrangement.toggleActive", "arrangement.reverse", "arrangement.clipMenu",
+    // TF.1
+    "arrangement.transform", "arrangement.transformRepeat",
     // T3.x-fix-look: arrow keys
     "arrangement.markerLeft", "arrangement.markerRight", "arrangement.trackUp", "arrangement.trackDown",
     "arrangement.markerHome", "arrangement.markerEnd", "arrangement.pointsUpFine", "arrangement.pointsDownFine",
@@ -44,6 +47,14 @@ constexpr std::string_view kActionIds[] = {
     "arrangement.toggleAutomationMode",
     // GR.14
     "arrangement.toggleGrooveMode"};
+
+// TF.1: the note clip a ref names (nullptr: none, or an audio clip).
+const doc::NoteClip* noteClipOf(const doc::Project& p, const doc::ClipRef& r) {
+  const doc::Track* t = doc::findTrackPtr(p, r.track);
+  if (!t) return nullptr;
+  const int32_t i = doc::findClipIndex(*t, r.clip);
+  return i < 0 ? nullptr : t->clips[static_cast<size_t>(i)].clip.get();
+}
 
 float scrollbarWidth(const UiTree* tree) {
   const PaintResources* res = tree ? tree->resources() : nullptr;
@@ -193,6 +204,14 @@ void ArrangementView::registerActions() {
   edit("arrangement.reverse", [ed] { (void)ed->reverseSelection(); }, clipsOrRange);  // BR.E: R
   // SX.6: Ctrl+Space: hides / shows the clip popup of the one selected audio clip.
   edit("arrangement.clipMenu", [ed] { ed->toggleClipPopup(); }, [ed] { return ed->popupTarget().clip.valid(); });
+  // TF.1: Ctrl+Q / Ctrl+Shift+Q with MIDI clips selected (else the chords fall through).
+  auto noteClips = [this, ed] {
+    for (const doc::ClipRef& r : ed->selection().clips)
+      if (noteClipOf(*ctx_.doc(), r)) return true;
+    return false;
+  };
+  edit("arrangement.transform", [this] { (void)openTransform(); }, noteClips);
+  edit("arrangement.transformRepeat", [this] { (void)repeatTransform(); }, noteClips);
   // T3.10 tracks. Ctrl+Shift+T / Ctrl+Alt+T are global chords (Live inserts tracks from anywhere).
   auto hasTracks = [ed] { return !ed->selection().tracks.empty(); };
   edit("track.newMidi", [ed] { (void)ed->newTrack(doc::TrackKind::Midi); }, {});
@@ -1530,6 +1549,61 @@ ArrangementView& installArrangement(Shell& shell) {
     }
   };
   return view;
+}
+
+// --- TF.1: the transform menu over the selected MIDI clips -----------------------------------------------------------
+
+namespace {
+
+TransformHost arrangementHost(ArrangementView& v, ViewContext& ctx, arrangement::Editor& ed, ui::Vec2 at,
+                              const std::shared_ptr<char>& life) {
+  TransformHost h;
+  ui::IRect around{};
+  for (const doc::ClipRef& r : ed.selection().clips) {
+    const doc::NoteClip* c = noteClipOf(*ctx.doc(), r);
+    if (!c) continue;
+    // Arrangement grid lines at content tick + (start − content start).
+    h.targets.push_back({r, {}, c->start - c->contentStart});
+    const ui::IRect cr = v.clipRect(r);
+    if (cr.empty()) continue;
+    if (around.empty()) {
+      around = cr;
+    } else {
+      const int32_t x0 = std::min(around.x, cr.x), y0 = std::min(around.y, cr.y);
+      around = {x0, y0, std::max(around.right(), cr.right()) - x0, std::max(around.bottom(), cr.bottom()) - y0};
+    }
+  }
+  if (around.empty()) around = {static_cast<int32_t>(std::lround(at.x)) - 1, static_cast<int32_t>(std::lround(at.y)) - 1, 2, 2};
+  h.around = around;
+  h.what = h.targets.size() == 1 ? std::string("1 clip") : std::to_string(h.targets.size()) + " clips";
+  const std::weak_ptr<char> w = life;
+  arrangement::Editor* const e = &ed;
+  h.alive = [w] { return !w.expired(); };
+  h.grid = [w, e]() -> std::optional<Grid> { return w.expired() ? std::nullopt : std::optional<Grid>(e->grid()); };
+  return h;
+}
+
+}  // namespace
+
+ui::RadialMenu* ArrangementView::openTransform(std::optional<ui::Vec2> at) {
+  UiTree* t = tree();
+  if (!t) return nullptr;
+  ui::Vec2 p = at ? *at : t->pointerPos();
+  if (!at) {
+    const IRect r = rect();
+    if (!(p.x >= static_cast<float>(r.x) && p.x < static_cast<float>(r.right()) && p.y >= static_cast<float>(r.y) &&
+          p.y < static_cast<float>(r.bottom())))
+      p = {static_cast<float>(r.x) + 0.5f * static_cast<float>(r.w), static_cast<float>(r.y) + 0.5f * static_cast<float>(r.h)};
+  }
+  TransformHost h = arrangementHost(*this, ctx_, *editor_, p, transformLife_);
+  if (h.targets.empty()) return nullptr;
+  return openTransformMenu(ctx_, *this, p, std::move(h));
+}
+
+bool ArrangementView::repeatTransform() {
+  const ui::Vec2 p = tree() ? tree()->pointerPos() : ui::Vec2{0, 0};
+  TransformHost h = arrangementHost(*this, ctx_, *editor_, p, transformLife_);
+  return !h.targets.empty() && views::repeatTransform(ctx_, h);
 }
 
 }  // namespace pq::views

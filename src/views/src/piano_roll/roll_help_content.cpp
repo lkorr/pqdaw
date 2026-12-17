@@ -94,6 +94,13 @@ constexpr HelpEntry kNotes[] = {
     {"{pianoroll.quantize}",
      "Quantize",
      "Pulls the starts of the selected notes onto the grid; with nothing selected, every note of the clip."},
+    {"{pianoroll.transform}\n{pianoroll.transformRepeat}",
+     "Transform notes",
+     "Opens a ring of note transformations at the pointer (also the Transform button in the clip box): Arpeggiate, "
+     "Strum, Ornament, Connect, Recombine, Invert, Reverse, Time, Quantize, Span, Humanize, Velocity. Pick one and it "
+     "shows on the notes at once, with its settings in a small popover beside them; Enter or Apply keeps it as one undo "
+     "step, Esc or a click elsewhere puts the notes back. Pitch moves are steps of the clip's tuning, and notes of a JI "
+     "group keep their ratios. The second key repeats the last transformation with the same settings."},
     {"wheel \xC2\xB7" " [Shift] + wheel\n[Ctrl] + wheel\n[Ctrl] + [Alt] + wheel",
      "Scroll and zoom",
      "The wheel scrolls up and down through the pitches, with Shift along the time. Ctrl + wheel zooms the time, "

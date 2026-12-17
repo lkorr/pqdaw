@@ -143,6 +143,21 @@ void dropRepitchedWritten(Batch& b, const ClipRef& clip, const NoteClip& before)
 // Builds a sequence from notes known to be valid with unique ids.
 NoteSeq seqOf(std::vector<Note> notes);
 
+// Applies commands to a working snapshot one by one, keeping them for the edit (builders that read their own results).
+struct Scratch {
+  Snapshot snap;
+  std::vector<Command> done;
+  explicit Scratch(const Project& p) : snap(Snapshot{}, &p) {}  // non-owning: p outlives the builder
+  Status push(Command c) {
+    ChangeSet cs;
+    Result<Snapshot> next = apply(snap, c, cs);
+    if (!next) return std::move(next).error();
+    snap = std::move(*next);
+    done.push_back(std::move(c));
+    return ok();
+  }
+};
+
 // T5.3: a copy of a clip of either kind with fresh ids (an audio clip: a fresh clip id; a note clip: cloneClip).
 ClipSlot cloneSlot(const ClipSlot& c, IdSource& ids, bool onlyPlaying);
 

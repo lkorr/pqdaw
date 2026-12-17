@@ -1,0 +1,402 @@
+// TF.1: the note transform menu and popover — see pq/views/transform_menu.h.
+
+#include "pq/views/transform_menu.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <type_traits>
+#include <utility>
+
+namespace pq::views {
+
+using doc::ops::TransformKind;
+using doc::ops::TransformParams;
+using ui::RadialBinding;
+using ui::RadialChoice;
+using ui::RadialItem;
+using ui::RadialPlace;
+
+TransformMemory& transformMemory(ViewContext& ctx) {
+  std::shared_ptr<TransformMemory>& slot = ctx.transformMemorySlot();
+  if (!slot) slot = std::make_shared<TransformMemory>();
+  return *slot;
+}
+
+std::string transformKey(TransformKind k) {
+  std::string s(doc::ops::transformName(k));
+  for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  return s;
+}
+
+namespace {
+
+constexpr TransformKind kMenuOrder[] = {
+    TransformKind::Arpeggiate, TransformKind::Strum,    TransformKind::Ornament, TransformKind::Connect,
+    TransformKind::Recombine,  TransformKind::Invert,   TransformKind::Reverse,  TransformKind::Time,
+    TransformKind::Quantize,   TransformKind::Span,     TransformKind::Humanize, TransformKind::Velocity};
+static_assert(std::size(kMenuOrder) == doc::ops::kTransformCount);
+
+std::vector<doc::ops::TransformTarget> targetsOf(const TransformHost& h) {
+  std::vector<doc::ops::TransformTarget> t;
+  t.reserve(h.targets.size());
+  for (const TransformScope& s : h.targets) t.push_back({s.clip, s.notes, s.gridOrigin});
+  return t;
+}
+
+// One popover: its transform, the store gesture its previews run in, the snapshot they are built from.
+struct Session {
+  Session(ViewContext& c, TransformHost h, TransformKind k) : ctx(c), host(std::move(h)), kind(k) {}
+  ViewContext& ctx;
+  TransformHost host;
+  TransformKind kind;
+  doc::Snapshot base;
+  bool gesture = false;
+  bool finished = false;
+
+  TransformParams& params() { return transformMemory(ctx).params; }
+  std::string name() const { return std::string(doc::ops::transformName(kind)); }
+
+  void preview() {
+    if (finished) return;
+    doc::DocumentStore& st = ctx.store();
+    if (!gesture) {
+      if (st.inGesture()) {  // another gesture holds the store: nothing previews (Apply then edits once)
+        ctx.setStatus(name() + ": the document is busy");
+        return;
+      }
+      base = st.current();
+      if (const Status s = st.beginGesture(name()); !s) {
+        ctx.setStatus(name() + ": " + s.error().message);
+        return;
+      }
+      gesture = true;
+    }
+    TransformParams t = params();
+    t.kind = kind;
+    const std::optional<Grid> g = host.grid ? host.grid() : std::nullopt;
+    const std::vector<doc::ops::TransformTarget> targets = targetsOf(host);
+    const doc::ops::EditResult e = doc::ops::transformClips(*base, st.ids(), targets, t, g ? &*g : nullptr);
+    if (!e) {
+      ctx.setStatus(name() + ": " + e.error().message);
+      (void)st.dispatchReplacing(doc::Batch{name(), {}});  // the notes as they were
+      return;
+    }
+    if (const Status s = st.dispatchReplacing(e->command); !s) {
+      ctx.setStatus(name() + ": " + s.error().message);
+      return;
+    }
+    if (host.adopt) host.adopt(*e);
+  }
+
+  void apply() {
+    if (finished) return;
+    finished = true;
+    if (gesture && ctx.store().inGesture()) (void)ctx.store().commitGesture();
+    transformMemory(ctx).last = kind;
+  }
+
+  void cancel() {
+    if (finished) return;
+    finished = true;
+    if (gesture && ctx.store().inGesture()) (void)ctx.store().cancelGesture();
+    if (host.restore) host.restore();
+  }
+};
+using SPtr = std::shared_ptr<Session>;
+
+// A control's value is an integer field of the remembered settings; a change re-previews.
+using Field = int32_t& (*)(TransformParams&);
+
+ui::ValueSpec spec(double lo, double hi, double def, std::string unit = {}) {
+  ui::ValueSpec s;
+  s.min = lo;
+  s.max = hi;
+  s.def = def;
+  s.step = 1.0;
+  s.keyStep = 1.0;
+  s.decimals = 0;
+  s.dragPixels = std::clamp((hi - lo) * 2.0, 120.0, 320.0);
+  s.unit = std::move(unit);
+  return s;
+}
+
+RadialBinding bind(const SPtr& s, Field f) {
+  RadialBinding b;
+  b.get = [s, f] { return static_cast<double>(f(s->params())); };
+  b.set = [s, f](double v) {
+    const int32_t n = static_cast<int32_t>(std::lround(v));
+    int32_t& field = f(s->params());
+    if (field == n) return;
+    field = n;
+    s->preview();
+  };
+  return b;
+}
+
+RadialItem knob(const SPtr& s, std::string key, std::string label, ui::ValueSpec sp, Field f, int8_t row,
+                std::function<bool()> enabled = {}) {
+  RadialBinding b = bind(s, f);
+  b.enabled = std::move(enabled);
+  return RadialItem::knob(std::move(key), std::move(label), std::move(sp), std::move(b), RadialPlace::below(row));
+}
+
+RadialItem chips(const SPtr& s, std::string key, std::vector<RadialChoice> choices, Field f, int8_t row) {
+  return RadialItem::chips(std::move(key), std::move(choices), bind(s, f), RadialPlace::below(row));
+}
+
+// Chips choosing an enum field (`f`: P& → E&; a chip's value is the enumerator's).
+template <class F>
+RadialItem enumChips(const SPtr& s, std::string key, std::vector<RadialChoice> choices, F f, int8_t row) {
+  using E = std::remove_reference_t<decltype(f(std::declval<TransformParams&>()))>;
+  RadialBinding b;
+  b.get = [s, f] { return static_cast<double>(static_cast<int32_t>(f(s->params()))); };
+  b.set = [s, f](double v) {
+    const E e = static_cast<E>(static_cast<int32_t>(std::lround(v)));
+    E& field = f(s->params());
+    if (field == e) return;
+    field = e;
+    s->preview();
+  };
+  return RadialItem::chips(std::move(key), std::move(choices), std::move(b), RadialPlace::below(row));
+}
+
+// A seed (the knob shows it) and Re-roll (a new seed: the next of a fixed sequence, so re-rolls replay alike).
+void seedItems(std::vector<RadialItem>& items, const SPtr& s, uint32_t& (*seed)(TransformParams&), int8_t row,
+               std::function<bool()> enabled = {}) {
+  RadialBinding k;
+  k.get = [s, seed] { return static_cast<double>(seed(s->params())); };
+  k.set = [s, seed](double v) {
+    const uint32_t n = static_cast<uint32_t>(std::clamp<long>(std::lround(v), 1, 9999));
+    if (seed(s->params()) == n) return;
+    seed(s->params()) = n;
+    s->preview();
+  };
+  k.enabled = enabled;
+  items.push_back(RadialItem::knob("seed", "Seed", spec(1, 9999, 1), std::move(k), RadialPlace::below(row)));
+  RadialBinding r;
+  r.get = [] { return 0.0; };
+  r.set = [s, seed](double v) {
+    if (v == 0.0) return;
+    uint32_t& x = seed(s->params());
+    x = static_cast<uint32_t>((uint64_t{x} * 48271u) % 9973u) + 1u;
+    s->preview();
+  };
+  r.enabled = std::move(enabled);
+  items.push_back(RadialItem::toggle("reroll", "Re-roll", std::move(r), RadialPlace::below(row)));
+}
+
+std::vector<RadialChoice> rateChoices(bool grid = true) {
+  std::vector<RadialChoice> c;
+  if (grid) c.push_back({"Grid", 0, {}});
+  c.push_back({"1/8", 2, {}});
+  c.push_back({"1/8T", 3, {}});
+  c.push_back({"1/16", 4, {}});
+  c.push_back({"1/16T", 6, {}});
+  c.push_back({"1/32", 8, {}});
+  return c;
+}
+
+using P = TransformParams;
+std::vector<RadialItem> controlsOf(const SPtr& s) {
+  std::vector<RadialItem> it;
+  switch (s->kind) {
+    case TransformKind::Arpeggiate: {
+      it.push_back(enumChips(s, "style", {{"Up", 0, {}}, {"Down", 1, {}}, {"Up-Down", 2, {}}, {"Random", 3, {}}},
+                         [](P& p) -> auto& { return p.arpeggiate.style; }, 0));
+      it.push_back(chips(s, "rate", rateChoices(), [](P& p) -> int32_t& { return p.arpeggiate.rate; }, 1));
+      it.push_back(knob(s, "gate", "Gate", spec(5, 100, 100, "%"), [](P& p) -> int32_t& { return p.arpeggiate.gate; }, 2));
+      it.push_back(knob(s, "distance", "Distance", spec(-24, 24, 0, "st"), [](P& p) -> int32_t& { return p.arpeggiate.distance; }, 2));
+      seedItems(it, s, [](P& p) -> uint32_t& { return p.arpeggiate.seed; }, 2,
+                [s] { return s->params().arpeggiate.style == doc::ops::ArpeggiateParams::Style::Random; });
+      break;
+    }
+    case TransformKind::Strum:
+      it.push_back(knob(s, "amount", "Strum", spec(-400, 400, 50, "%"), [](P& p) -> int32_t& { return p.strum.amount; }, 0));
+      it.push_back(knob(s, "tension", "Tension", spec(-100, 100, 0), [](P& p) -> int32_t& { return p.strum.tension; }, 0));
+      break;
+    case TransformKind::Ornament: {
+      std::vector<RadialItem> grace;
+      grace.push_back(knob(s, "count", "Notes", spec(1, 4, 1), [](P& p) -> int32_t& { return p.ornament.count; }, 0));
+      grace.push_back(knob(s, "pitch", "From", spec(-12, 12, 1, "st"), [](P& p) -> int32_t& { return p.ornament.pitch; }, 0));
+      it.push_back(enumChips(s, "mode", {{"Flam", 0, {}}, {"Grace", 1, std::move(grace)}},
+                         [](P& p) -> auto& { return p.ornament.mode; }, 0));
+      it.push_back(knob(s, "position", "Before", spec(5, 200, 50, "%"), [](P& p) -> int32_t& { return p.ornament.position; }, 1));
+      it.push_back(knob(s, "velocity", "Velocity", spec(1, 200, 70, "%"), [](P& p) -> int32_t& { return p.ornament.velocity; }, 1));
+      it.push_back(knob(s, "chance", "Chance", spec(0, 100, 100, "%"), [](P& p) -> int32_t& { return p.ornament.chance; }, 1));
+      seedItems(it, s, [](P& p) -> uint32_t& { return p.ornament.seed; }, 2);
+      break;
+    }
+    case TransformKind::Recombine: {
+      it.push_back(enumChips(s, "dim", {{"Pitch", 0, {}}, {"Rhythm", 1, {}}, {"Length", 2, {}}, {"Velocity", 3, {}}},
+                         [](P& p) -> auto& { return p.recombine.dim; }, 0));
+      std::vector<RadialItem> rot;
+      rot.push_back(knob(s, "rotate", "Places", spec(-16, 16, 1), [](P& p) -> int32_t& { return p.recombine.rotate; }, 0));
+      std::vector<RadialItem> shuf;
+      seedItems(shuf, s, [](P& p) -> uint32_t& { return p.recombine.seed; }, 0);
+      it.push_back(enumChips(s, "mode", {{"Rotate", 0, std::move(rot)}, {"Shuffle", 1, std::move(shuf)}, {"Mirror", 2, {}}},
+                         [](P& p) -> auto& { return p.recombine.mode; }, 1));
+      break;
+    }
+    case TransformKind::Quantize: {
+      std::vector<RadialChoice> g = rateChoices();
+      g.insert(g.begin() + 1, RadialChoice{"1/4", 1, {}});
+      it.push_back(chips(s, "grid", std::move(g), [](P& p) -> int32_t& { return p.quantize.grid; }, 0));
+      it.push_back(knob(s, "amount", "Amount", spec(0, 100, 100, "%"), [](P& p) -> int32_t& { return p.quantize.amount; }, 1));
+      RadialBinding ends;
+      ends.get = [s] { return s->params().quantize.ends ? 1.0 : 0.0; };
+      ends.set = [s](double v) {
+        if (s->params().quantize.ends == (v != 0.0)) return;
+        s->params().quantize.ends = v != 0.0;
+        s->preview();
+      };
+      it.push_back(RadialItem::toggle("ends", "Ends", std::move(ends), RadialPlace::below(1)));
+      break;
+    }
+    case TransformKind::Span: {
+      std::vector<RadialItem> legato, stacc, fixed, scale;
+      legato.push_back(knob(s, "gap", "Gap", spec(0, 90, 0, "%"), [](P& p) -> int32_t& { return p.span.gap; }, 0));
+      stacc.push_back(knob(s, "staccato", "Length", spec(5, 100, 50, "%"), [](P& p) -> int32_t& { return p.span.staccato; }, 0));
+      fixed.push_back(knob(s, "fixed", "16ths", spec(1, 64, 2), [](P& p) -> int32_t& { return p.span.fixed; }, 0));
+      scale.push_back(knob(s, "scale", "Scale", spec(10, 400, 100, "%"), [](P& p) -> int32_t& { return p.span.scale; }, 0));
+      it.push_back(enumChips(s, "mode",
+                         {{"Legato", 0, std::move(legato)}, {"Staccato", 1, std::move(stacc)}, {"Fixed", 2, std::move(fixed)},
+                          {"Scale", 3, std::move(scale)}},
+                         [](P& p) -> auto& { return p.span.mode; }, 0));
+      break;
+    }
+    case TransformKind::Connect:
+      it.push_back(chips(s, "rate", rateChoices(), [](P& p) -> int32_t& { return p.connect.rate; }, 0));
+      it.push_back(knob(s, "density", "Density", spec(0, 100, 100, "%"), [](P& p) -> int32_t& { return p.connect.density; }, 1));
+      seedItems(it, s, [](P& p) -> uint32_t& { return p.connect.seed; }, 1);
+      break;
+    case TransformKind::Velocity: {
+      std::vector<RadialItem> ramp, random, comp;
+      ramp.push_back(knob(s, "from", "From", spec(1, 127, 40), [](P& p) -> int32_t& { return p.velocity.from; }, 0));
+      ramp.push_back(knob(s, "to", "To", spec(1, 127, 120), [](P& p) -> int32_t& { return p.velocity.to; }, 0));
+      ramp.push_back(knob(s, "curve", "Curve", spec(-100, 100, 0), [](P& p) -> int32_t& { return p.velocity.curve; }, 0));
+      random.push_back(knob(s, "range", "Range", spec(0, 127, 20), [](P& p) -> int32_t& { return p.velocity.range; }, 0));
+      seedItems(random, s, [](P& p) -> uint32_t& { return p.velocity.seed; }, 0);
+      comp.push_back(knob(s, "amount", "Amount", spec(-100, 100, 50, "%"), [](P& p) -> int32_t& { return p.velocity.amount; }, 0));
+      it.push_back(enumChips(s, "mode", {{"Ramp", 0, std::move(ramp)}, {"Random", 1, std::move(random)}, {"Compress", 2, std::move(comp)}},
+                         [](P& p) -> auto& { return p.velocity.mode; }, 0));
+      break;
+    }
+    case TransformKind::Humanize:
+      it.push_back(knob(s, "timing", "Timing", spec(0, 100, 20, "%"), [](P& p) -> int32_t& { return p.humanize.timing; }, 0));
+      it.push_back(knob(s, "velocity", "Velocity", spec(0, 127, 10), [](P& p) -> int32_t& { return p.humanize.velocity; }, 0));
+      it.push_back(knob(s, "length", "Length", spec(0, 100, 10, "%"), [](P& p) -> int32_t& { return p.humanize.length; }, 0));
+      seedItems(it, s, [](P& p) -> uint32_t& { return p.humanize.seed; }, 1);
+      break;
+    case TransformKind::Reverse: break;
+    case TransformKind::Invert:
+      it.push_back(enumChips(s, "axis", {{"Middle", 0, {}}, {"Lowest", 1, {}}, {"Highest", 2, {}}},
+                         [](P& p) -> auto& { return p.invert.axis; }, 0));
+      break;
+    case TransformKind::Time: {
+      // The factor as one chip value: ÷2, ×2, ×3/2, ×2/3.
+      static constexpr int32_t kNum[] = {1, 2, 3, 2}, kDen[] = {2, 1, 2, 3};
+      RadialBinding b;
+      b.get = [s] {
+        const doc::ops::TimeParams& t = s->params().time;
+        for (int32_t i = 0; i < 4; ++i)
+          if (t.num == kNum[i] && t.den == kDen[i]) return static_cast<double>(i);
+        return 1.0;
+      };
+      b.set = [s](double v) {
+        const int32_t i = std::clamp(static_cast<int32_t>(std::lround(v)), 0, 3);
+        doc::ops::TimeParams& t = s->params().time;
+        if (t.num == kNum[i] && t.den == kDen[i]) return;
+        t = {kNum[i], kDen[i]};
+        s->preview();
+      };
+      it.push_back(RadialItem::chips("factor",
+                                     {{"\xC3\xB7" "2", 0, {}}, {"\xC3\x97" "2", 1, {}}, {"\xC3\x97" "3/2", 2, {}}, {"\xC3\x97" "2/3", 3, {}}},
+                                     std::move(b), RadialPlace::below(0)));
+      break;
+    }
+  }
+  return it;
+}
+
+}  // namespace
+
+ui::RadialMenu* openTransformPopover(ViewContext& ctx, ui::Widget& from, TransformKind kind, float atX, TransformHost host) {
+  if (host.targets.empty()) return nullptr;
+  const ui::IRect around = host.around;
+  auto s = std::make_shared<Session>(ctx, std::move(host), kind);
+  std::vector<RadialItem> items = controlsOf(s);
+  int8_t last = 0;
+  for (const RadialItem& i : items) last = std::max<int8_t>(last, static_cast<int8_t>(i.place.row + 1));
+  items.push_back(RadialItem::leaf("apply", "Apply " + s->name()));
+  items.back().place = RadialPlace::below(last);
+  items.push_back(RadialItem::leaf("cancel", "Cancel"));
+  items.back().place = RadialPlace::below(last);
+  ui::RadialMenuOptions o;
+  o.layout = ui::RadialLayout::Bands;
+  o.bandX = atX;
+  o.enterKey = "apply";
+  auto menu = std::make_shared<ui::RadialMenu*>(nullptr);
+  o.onClosed = [s, menu] {
+    if (*menu && (*menu)->pickedKey() == "apply") s->apply();
+    else s->cancel();
+  };
+  ui::RadialMenu* m = ui::openRadialMenu(from, around, std::move(items), std::move(o));
+  *menu = m;
+  if (!m) return nullptr;
+  s->preview();  // the transform shows at once
+  m->refresh();
+  return m;
+}
+
+ui::RadialMenu* openTransformMenu(ViewContext& ctx, ui::Widget& from, ui::Vec2 at, TransformHost host) {
+  if (host.targets.empty()) return nullptr;
+  std::vector<RadialItem> items;
+  items.reserve(std::size(kMenuOrder));
+  for (const TransformKind k : kMenuOrder) {
+    std::string label(doc::ops::transformName(k));
+    if (k == TransformKind::Time) label = "Time \xC3\x97\xC3\xB7";
+    items.push_back(RadialItem::leaf(transformKey(k), std::move(label)));
+  }
+  ui::RadialMenuOptions o;
+  if (const std::optional<TransformKind> last = transformMemory(ctx).last) o.current = transformKey(*last);
+  const std::string centre = "Transform\n" + host.what;
+  o.centreText = [centre] { return centre; };
+  // Picking opens the popover from the same opener (it is alive while its menu picks: host.alive guards a later one).
+  auto shared = std::make_shared<TransformHost>(std::move(host));
+  o.onPick = [&ctx, w = &from, shared, at](std::string_view key) {
+    if (shared->alive && !shared->alive()) return;  // the opener went
+    for (const TransformKind k : kMenuOrder)
+      if (transformKey(k) == key) (void)openTransformPopover(ctx, *w, k, at.x, std::move(*shared));
+  };
+  return ui::openRadialMenu(from, ui::IRect{static_cast<int32_t>(std::lround(at.x)) - 1, static_cast<int32_t>(std::lround(at.y)) - 1, 2, 2},
+                            std::move(items), std::move(o));
+}
+
+bool repeatTransform(ViewContext& ctx, const TransformHost& host) {
+  const TransformMemory& mem = transformMemory(ctx);
+  if (!mem.last) {
+    ctx.setStatus("Transform: none applied yet (Ctrl+Q opens the transforms)");
+    return false;
+  }
+  if (host.targets.empty()) return false;
+  TransformParams t = mem.params;
+  t.kind = *mem.last;
+  const std::optional<Grid> g = host.grid ? host.grid() : std::nullopt;
+  const std::vector<doc::ops::TransformTarget> targets = targetsOf(host);
+  const std::string name(doc::ops::transformName(t.kind));
+  const doc::ops::EditResult e = doc::ops::transformClips(*ctx.doc(), ctx.store().ids(), targets, t, g ? &*g : nullptr);
+  if (!e) {
+    ctx.setStatus(name + ": " + e.error().message);
+    return false;
+  }
+  if (e->empty()) return true;
+  if (const Status s = ctx.store().dispatch(e->command); !s) {
+    ctx.setStatus(name + ": " + s.error().message);
+    return false;
+  }
+  if (host.adopt) host.adopt(*e);
+  return true;
+}
+
+}  // namespace pq::views

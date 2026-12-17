@@ -1359,7 +1359,7 @@ ClipBoxPanel::ClipBoxPanel(RollState& s) : Widget("clip-box"), s_(s) {
   ops_->setLayout(LayoutKind::Column);
   ops_->setGap(2);
   ops_->setPadding({0, 0, 0, 4});
-  ops_->setHeight(Length::fixed(18 + 2 + 18 + 4));
+  ops_->setHeight(Length::fixed(18 + 2 + 18 + 2 + 18 + 4));
   auto opsRow = [this](const char* name) -> Widget& {
     Widget& w = ops_->add<Widget>(name);
     w.setLayout(LayoutKind::Row);
@@ -1415,6 +1415,18 @@ ClipBoxPanel::ClipBoxPanel(RollState& s) : Widget("clip-box"), s_(s) {
   arpStep_->onChange = [this](int32_t i) {
     s_.setArpDivision(RollState::kArpDivisions[static_cast<size_t>(std::clamp<int32_t>(i, 0, std::size(RollState::kArpDivisions) - 1))]);
     s_.focusNotes();
+  };
+  // TF.1: the transform menu for those who do not use Ctrl+Q (it opens on the button; the popover beside the notes).
+  Widget& transformRow = opsRow("transform-ops");
+  Button& transform = opButton(transformRow, "transform", "Transform\xE2\x80\xA6", 134);
+  transform.setInfo("Transform", "Opens the note transformations (Ctrl+Q): Arpeggiate, Strum, Ornament, Connect, Recombine, "
+                                 "Invert, Reverse, Time, Quantize, Span, Humanize, Velocity. Pick one to see it on the "
+                                 "notes at once and tune it in a small popover; Enter or Apply keeps it (one undo step), "
+                                 "Esc puts the notes back. The selected notes, or the whole clip. Ctrl+Shift+Q repeats "
+                                 "the last one.");
+  transform.onClick = [this, &transform] {
+    const IRect r = transform.rect();
+    (void)s_.openTransform(Vec2{static_cast<float>(r.x) + 0.5f * static_cast<float>(r.w), static_cast<float>(r.y) + 0.5f * static_cast<float>(r.h)});
   };
   loop_ = &add<Toggle>("loop", "Loop", ToggleStyle::Accent);
   loop_->setSize(Length::fixed(56), Length::fixed(18));

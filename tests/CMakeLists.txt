@@ -289,6 +289,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_piano_roll_groups.cpp  # T7.14: JI groups (Tune to JI switch + chooser, frames, warps, walk, proportion tool, Add Note at Ratio; real dispatch), goldens
     views/test_curve_render.cpp  # bug-curve-render: moving notes drawn cleanly at every zoom (roll paths in device px, vibrato bands, AA clip previews), goldens
     views/test_piano_roll_note_ops.cpp  # BR.AK: the clip box's Legato / x2 / /2 / Arp [step] buttons (real dispatch)
+    views/test_transform_menu.cpp  # TF.1: the transform menu (Ctrl+Q radial, popover preview / Enter / Esc / outside, Ctrl+Shift+Q, the button, the arrangement; real dispatch)
     views/test_piano_roll_keyed.cpp  # VP.2: the keyed 128-key roll of a MIDI clip (Hz | MIDI switch, draw / move / detune by keys, undo; real dispatch), golden
     views/test_piano_roll_vibrato.cpp  # T7.14: vibrato by dragging (the ~ grip, the envelope's corners; real dispatch), the path cache, golden
     views/test_piano_roll_groove.cpp  # GR.7: the Groove lane (V / C / G selector, the track's section under the clip: draft, node drag, swing, Reset, note drag; real dispatch), golden
@@ -693,6 +694,7 @@ pq_add_test(pq_tests_document PERF  # FD.8: a chip's op + dispatch at 16 lanes (
     document/test_serialize_errors.cpp
     document/test_project_io.cpp
     document/test_edit_ops.cpp
+    document/test_edit_transform.cpp  # TF.1: the note transformations (each op, seeds, tuning steps, JI members)
     document/test_edit_pitch.cpp
     document/test_edit_time.cpp
     document/test_audibility.cpp

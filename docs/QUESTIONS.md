@@ -5336,3 +5336,16 @@ animates (a song playing with meters only); (c) keep 30 by default.
 Choice: (a). (b) is the follow-up if the meters-only case matters (≈ half the frames while a song plays with no face
 open). Note: the user's settings.json holds "readoutHz": 30 (every save writes the value), so the new default reaches
 them only after picking 60 Hz once in Preferences → Display (no settings migration).
+
+## Q?-TF.1-a · Transforms: what a pitch "step" is for non-degree notes; Invert per identity kind
+Context: TF.1's tuning-aware transforms move pitch in STEPS (Ornament's grace notes, Connect's passing notes,
+Arpeggiate's Distance). A step is what Up / Down moves the note by (`ops::stepPitch`): a degree for a Degree note, the
+next degree line for a Cents note, the next harmonic for a reference Ratio (a JI member: the next harmonic of its
+group), a key in a MIDI clip. So a grace note above 5/4 is 6/4, not "one degree up" as cents. Invert mirrors each kind
+in its own terms: degrees, keys, cents, and reference Ratios exactly (r → lo · hi / r: 4:5:6 → 10:12:15); JI members
+keep their ratio to their anchor (the anchor mirrors, the group follows unchanged).
+Options: (a) as built (exact identities, harmonics for ratios); (b) every kind in tuning degrees, ratio notes re-snapped
+to the simplest ratio near the stepped degree.
+Choice: (a): it keeps every identity exact and matches the arrow keys; (b) is a contained change in edit_transform.cpp.
+The popover previews the transform at once when it opens (Live shows nothing until you press Transform); Esc puts the
+notes back.

@@ -75,6 +75,7 @@ class VoiceTapReader;    // pq/views/meta/meta_face.h
 class GroupResponses;    // pq/views/panel/group_responses.h (EQ.4)
 class LiveModulation;    // pq/views/live_modulation.h (bug-mod-ghost)
 class TonePort;          // pq/views/tone_port.h (VZ.3)
+struct TransformMemory;  // pq/views/transform_menu.h (TF.1)
 namespace devices {
 class AnalysisHub;  // pq/views/devices/analysis.h (TX.spectrum)
 class SpectrumFeed;
@@ -493,6 +494,8 @@ public:
   // KB.help2: the piano roll's help window, per session (RollHelpView).
   RollHelpView& rollHelpView() noexcept { return rollHelp_; }
   const RollHelpView& rollHelpView() const noexcept { return rollHelp_; }
+  // TF.1: the transform menu's settings and last transform, per session (pq/views/transform_menu.h transformMemory).
+  std::shared_ptr<TransformMemory>& transformMemorySlot() noexcept { return transformMemory_; }
   // T4.7: where the modulated knobs' live rings read their sweeps (the playback link; null: no rings move). Must
   // outlive its use. Notifies kModulation.
   void setModulationSource(ModulationSource* source);
@@ -1055,7 +1058,9 @@ public:
       // AP.7: Flatten to Clip (Ctrl+Alt+F)
       "pianoroll.flattenArp",
       // BR.AK: the clip box's Legato / ×2 / ÷2 / Arp buttons (no default keys)
-      "pianoroll.legato", "pianoroll.doubleTime", "pianoroll.halveTime", "pianoroll.arpeggiate"};
+      "pianoroll.legato", "pianoroll.doubleTime", "pianoroll.halveTime", "pianoroll.arpeggiate",
+      // TF.1: the transform menu (Ctrl+Q) and the last transform again (Ctrl+Shift+Q)
+      "pianoroll.transform", "pianoroll.transformRepeat"};
   // View actions of the MOS wheel (T3.14): installMosWheel sets the handler (Ctrl+Shift+W, Q15).
   static constexpr std::string_view kMosWheelActions[] = {"tuning.openMosWheel"};
   // T3.10: the mixer view's toggle (Ctrl+Alt+M), forwarded the same way (installMixer sets the handler).
@@ -1147,6 +1152,7 @@ private:
   const doc::DeviceLibrary* devices_ = nullptr;
   doc::BlockSet blockClipboard_;  // GU.2
   RollHelpView rollHelp_;         // KB.help2
+  std::shared_ptr<TransformMemory> transformMemory_;  // TF.1
   ModulationSource* modulation_ = nullptr;
   std::unique_ptr<devices::AnalysisHub> analysis_;  // TX.spectrum
   double sampleRate_ = 48000.0;                       // EQ.4

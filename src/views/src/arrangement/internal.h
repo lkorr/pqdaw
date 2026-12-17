@@ -792,6 +792,10 @@ public:
   // GR.13: the box of a clip as drawn (an audio clip under a groove: where the groove plays it).
   ui::IRect playedClipBox(const EditSurface& s, int32_t row, const doc::ClipSlot& c) const;
   ui::IRect playedClipBox(int32_t row, const doc::ClipSlot& c) const { return playedClipBox(geo(), row, c); }
+  // The snap grid: GL.6 — inside a groove section of the grid track (the track under the pointer's last press / drag,
+  // else the first selected track) the section's metric grid (trackGridSections: its beats and sub-beats), the shared
+  // grid elsewhere. (Public for TF.1: the transform menu's "Grid" rate.)
+  Grid grid() const noexcept;
 
 private:
   struct Drag {
@@ -841,10 +845,6 @@ private:
   void adoptRangeClips();  // BR.E: the time range's clips after an edit cut them at its edges
   std::vector<doc::ClipRef> clipsMeeting(int32_t r0, int32_t r1, bool selectedTracksOnly, Ticks s, Ticks e,
                                          std::vector<doc::ClipRef> base) const;
-  // The snap grid: GL.6 — inside a groove section of the grid track (the track under the pointer's last press / drag,
-  // else the first selected track) the section's metric grid (trackGridSections: its beats and sub-beats), the shared
-  // grid elsewhere.
-  Grid grid() const noexcept;
   doc::TrackId gridTrack() const noexcept;
   Ticks snapTick(Ticks t) const noexcept;
   Ticks tickAt(int32_t row, float x) const noexcept;  // on that row's time axis
