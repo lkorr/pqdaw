@@ -142,7 +142,8 @@ public:
   virtual void releaseAuditions() = 0;
   // DR.1: preview one note of MIDI key `key` (NoteEvent::key: what a drum pad answers; its pitch that key's 12-TET
   // Hz) on the track holding block `deviceId` (a document id) — a drum pad clicked on the Drum Sampler's face.
-  // Velocity in (0, 127], released after durationMs or by releaseAuditions(). Fire and forget, as auditionHz.
+  // Velocity in (0, 127], released after durationMs or by releaseAuditions(). Fire and forget, as auditionHz. BR.AP: it
+  // reaches the kit directly, past the track's note devices (a Drum Sequencer in front of it plays nothing for it).
   virtual void auditionKey(uint32_t deviceId, int32_t key, float velocity, float durationMs) {
     (void)deviceId, (void)key, (void)velocity, (void)durationMs;
   }

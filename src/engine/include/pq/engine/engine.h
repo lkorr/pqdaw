@@ -182,7 +182,10 @@ public:
   uint32_t paramRingCapacity() const noexcept;
   // A note on instrument slot `slot` for durationFrames frames (velocity 0..127).
   // DR.1: `key` is the note's NoteEvent::key (voice.key: a drum pad's key; −1: unknown).
-  bool audition(uint32_t slot, float hz, float velocity, uint32_t durationFrames, int16_t key = -1) noexcept;
+  // BR.AP: `direct` — the note goes to the slot's instrument past its note stages (a drum pad's click is the pad's own
+  // key, not a note for the Drum Sequencer or an arpeggiator in front of the kit); otherwise it enters the stages as a
+  // drawn note does (the piano roll's preview: what the clip would play).
+  bool audition(uint32_t slot, float hz, float velocity, uint32_t durationFrames, int16_t key = -1, bool direct = false) noexcept;
   // AU.voices: every audition requested so far is released now (the piano roll's pointer let go), or at its own end
   // when that comes first; a note always sounds for kAuditionMinMs at least (a click is still heard). In order with
   // audition(): one requested before this call is released by it.
@@ -291,6 +294,7 @@ private:
     int64_t onTime;   // engine sample time of the note-on (AU.voices: the earliest release is kAuditionMinMs after it)
     bool ended;       // MT.6: its note-off went out (its slot's task); removed after the block, in order
     int16_t key = -1; // DR.1: NoteEvent::key of its note-on
+    bool direct = false;  // BR.AP: past the slot's note stages (audition())
   };
   static constexpr uint32_t kReleaseAuditions = 0xFFFFFFFFu;  // AuditionRequest::slot of a releaseAuditions()
   struct AuditionRequest {
@@ -298,6 +302,7 @@ private:
     float hz, velocity;
     uint32_t frames;
     int16_t key = -1;
+    bool direct = false;
   };
   struct SlotSource {
     Engine* engine;
