@@ -35,7 +35,8 @@ constexpr TransformKind kMenuOrder[] = {
     TransformKind::Arpeggiate, TransformKind::Strum,    TransformKind::Ornament, TransformKind::Connect,
     TransformKind::Recombine,  TransformKind::Invert,   TransformKind::Reverse,  TransformKind::Time,
     TransformKind::Quantize,   TransformKind::Span,     TransformKind::Humanize, TransformKind::Velocity};
-static_assert(std::size(kMenuOrder) == doc::ops::kTransformCount);
+constexpr TransformKind kGenerators[] = {TransformKind::Rhythm, TransformKind::Seed, TransformKind::Stacks};  // TF.2
+static_assert(std::size(kMenuOrder) + std::size(kGenerators) == doc::ops::kTransformCount);
 
 std::vector<doc::ops::TransformTarget> targetsOf(const TransformHost& h) {
   std::vector<doc::ops::TransformTarget> t;
@@ -186,6 +187,19 @@ void seedItems(std::vector<RadialItem>& items, const SPtr& s, uint32_t& (*seed)(
   items.push_back(RadialItem::toggle("reroll", "Re-roll", std::move(r), RadialPlace::below(row)));
 }
 
+// A switch on a bool of the settings.
+RadialItem boolToggle(const SPtr& s, std::string key, std::string label, bool& (*f)(TransformParams&), int8_t row) {
+  RadialBinding b;
+  b.get = [s, f] { return f(s->params()) ? 1.0 : 0.0; };
+  b.set = [s, f](double v) {
+    bool& x = f(s->params());
+    if (x == (v != 0.0)) return;
+    x = v != 0.0;
+    s->preview();
+  };
+  return RadialItem::toggle(std::move(key), std::move(label), std::move(b), RadialPlace::below(row));
+}
+
 std::vector<RadialChoice> rateChoices(bool grid = true) {
   std::vector<RadialChoice> c;
   if (grid) c.push_back({"Grid", 0, {}});
@@ -315,6 +329,45 @@ std::vector<RadialItem> controlsOf(const SPtr& s) {
                                      std::move(b), RadialPlace::below(0)));
       break;
     }
+    // TF.2: the generators (their range: the selected notes' span, else the loop brace; Replace off: added).
+    case TransformKind::Rhythm:
+      it.push_back(chips(s, "rate", rateChoices(), [](P& p) -> int32_t& { return p.rhythm.rate; }, 0));
+      it.push_back(knob(s, "steps", "Steps", spec(1, 32, 16), [](P& p) -> int32_t& { return p.rhythm.steps; }, 1));
+      it.push_back(knob(s, "pulses", "Pulses", spec(0, 32, 5), [](P& p) -> int32_t& { return p.rhythm.pulses; }, 1));
+      it.push_back(knob(s, "rotation", "Rotate", spec(-32, 32, 0), [](P& p) -> int32_t& { return p.rhythm.rotation; }, 1));
+      it.push_back(knob(s, "length", "Length", spec(5, 400, 50, "%"), [](P& p) -> int32_t& { return p.rhythm.length; }, 2));
+      it.push_back(knob(s, "velocity", "Velocity", spec(1, 127, 90), [](P& p) -> int32_t& { return p.rhythm.velocity; }, 2));
+      it.push_back(knob(s, "accent", "Accent", spec(0, 127, 20), [](P& p) -> int32_t& { return p.rhythm.accent; }, 2));
+      it.push_back(boolToggle(s, "replace", "Replace", [](P& p) -> bool& { return p.generateReplace; }, 2));
+      break;
+    case TransformKind::Seed:
+      it.push_back(chips(s, "rate", rateChoices(), [](P& p) -> int32_t& { return p.seed.rate; }, 0));
+      it.push_back(knob(s, "density", "Density", spec(0, 100, 50, "%"), [](P& p) -> int32_t& { return p.seed.density; }, 1));
+      it.push_back(knob(s, "low", "Low", spec(-48, 48, 0, "st"), [](P& p) -> int32_t& { return p.seed.low; }, 1));
+      it.push_back(knob(s, "high", "High", spec(-48, 48, 7, "st"), [](P& p) -> int32_t& { return p.seed.high; }, 1));
+      it.push_back(knob(s, "minLength", "Shortest", spec(1, 64, 1), [](P& p) -> int32_t& { return p.seed.minLength; }, 2));
+      it.push_back(knob(s, "maxLength", "Longest", spec(1, 64, 2), [](P& p) -> int32_t& { return p.seed.maxLength; }, 2));
+      it.push_back(knob(s, "minVelocity", "Softest", spec(1, 127, 60), [](P& p) -> int32_t& { return p.seed.minVelocity; }, 2));
+      it.push_back(knob(s, "maxVelocity", "Loudest", spec(1, 127, 110), [](P& p) -> int32_t& { return p.seed.maxVelocity; }, 2));
+      seedItems(it, s, [](P& p) -> uint32_t& { return p.seed.seed; }, 3);
+      it.push_back(boolToggle(s, "replace", "Replace", [](P& p) -> bool& { return p.generateReplace; }, 3));
+      break;
+    case TransformKind::Stacks: {
+      std::vector<RadialItem> custom;
+      custom.push_back(knob(s, "a", "+A", spec(-24, 24, 2, "st"), [](P& p) -> int32_t& { return p.stacks.a; }, 0));
+      custom.push_back(knob(s, "b", "+B", spec(-24, 24, 4, "st"), [](P& p) -> int32_t& { return p.stacks.b; }, 0));
+      custom.push_back(knob(s, "c", "+C", spec(-24, 24, 0, "st"), [](P& p) -> int32_t& { return p.stacks.c; }, 0));
+      it.push_back(enumChips(s, "stack", {{"Triad", 0, {}}, {"Seventh", 1, {}}, {"Custom", 2, std::move(custom)}},
+                             [](P& p) -> auto& { return p.stacks.stack; }, 0));
+      it.push_back(chips(s, "rate", rateChoices(), [](P& p) -> int32_t& { return p.stacks.rate; }, 1));
+      it.push_back(knob(s, "walk", "Walk", spec(-12, 12, 0, "st"), [](P& p) -> int32_t& { return p.stacks.walk; }, 2));
+      it.push_back(knob(s, "inversion", "Inversion", spec(0, 3, 0), [](P& p) -> int32_t& { return p.stacks.inversion; }, 2));
+      it.push_back(knob(s, "gate", "Gate", spec(5, 100, 100, "%"), [](P& p) -> int32_t& { return p.stacks.gate; }, 2));
+      it.push_back(knob(s, "velocity", "Velocity", spec(1, 127, 90), [](P& p) -> int32_t& { return p.stacks.velocity; }, 2));
+      it.push_back(boolToggle(s, "spread", "Spread", [](P& p) -> bool& { return p.stacks.spread; }, 3));
+      it.push_back(boolToggle(s, "replace", "Replace", [](P& p) -> bool& { return p.generateReplace; }, 3));
+      break;
+    }
   }
   return it;
 }
@@ -352,11 +405,17 @@ ui::RadialMenu* openTransformPopover(ViewContext& ctx, ui::Widget& from, Transfo
 ui::RadialMenu* openTransformMenu(ViewContext& ctx, ui::Widget& from, ui::Vec2 at, TransformHost host) {
   if (host.targets.empty()) return nullptr;
   std::vector<RadialItem> items;
-  items.reserve(std::size(kMenuOrder));
+  items.reserve(std::size(kMenuOrder) + 1);
   for (const TransformKind k : kMenuOrder) {
     std::string label(doc::ops::transformName(k));
     if (k == TransformKind::Time) label = "Time \xC3\x97\xC3\xB7";
     items.push_back(RadialItem::leaf(transformKey(k), std::move(label)));
+  }
+  // TF.2: the generators, one category (its ring opens on hover / click).
+  {
+    std::vector<RadialItem> gen;
+    for (const TransformKind k : kGenerators) gen.push_back(RadialItem::leaf(transformKey(k), std::string(doc::ops::transformName(k))));
+    items.push_back(RadialItem::category("Generate", std::move(gen)));
   }
   ui::RadialMenuOptions o;
   if (const std::optional<TransformKind> last = transformMemory(ctx).last) o.current = transformKey(*last);
@@ -367,6 +426,8 @@ ui::RadialMenu* openTransformMenu(ViewContext& ctx, ui::Widget& from, ui::Vec2 a
   o.onPick = [&ctx, w = &from, shared, at](std::string_view key) {
     if (shared->alive && !shared->alive()) return;  // the opener went
     for (const TransformKind k : kMenuOrder)
+      if (transformKey(k) == key) (void)openTransformPopover(ctx, *w, k, at.x, std::move(*shared));
+    for (const TransformKind k : kGenerators)
       if (transformKey(k) == key) (void)openTransformPopover(ctx, *w, k, at.x, std::move(*shared));
   };
   return ui::openRadialMenu(from, ui::IRect{static_cast<int32_t>(std::lround(at.x)) - 1, static_cast<int32_t>(std::lround(at.y)) - 1, 2, 2},

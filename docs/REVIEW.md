@@ -4232,3 +4232,14 @@ Per display (how it was drawn → what was wrong → what changed):
   triad (minor), Connect two notes a fifth apart, Strum with Tension.
 - Judge: the ring's size (12 labelled bubbles), whether the popover sits where your eye is, the chip labels.
 - Goldens: the 38 roll-showing ones (pianoroll-*, arrangement-selection, mos-wheel-popover*) for the clip box's new Transform… row; the pianoroll-help* ones also for the new help entry.
+
+## 2026-12-17 · TF.2 👁 · Generators in the transform ring (task/TF.2-generators)
+- What: the Ctrl+Q ring has a Generate category: Rhythm (Euclidean steps / pulses / rotate, length, velocity, accent),
+  Seed (random notes: density, low / high degree, shortest / longest, softest / loudest, seed + Re-roll) and Stacks
+  (Triad / Seventh / Custom chords of the tuning's own degrees, rate, walk, inversion, spread). They write over the
+  selected notes' span (from the lowest selected note's degree), else the clip's loop brace, replacing what starts
+  there (Replace switch off: added). Same popover: shown at once, Enter keeps (one undo step), Esc reverts. Ctrl+Q /
+  Ctrl+Shift+Q now also work on a clip selected in the Project Patch's lane windows.
+- Try: select one long note, Ctrl+Q > Generate > Rhythm, drag Pulses / Rotate; Stacks in a 19-EDO clip vs a 5L2s clip.
+- Judge: the Generate sub-ring's placement, the Seed popover's width (four knobs a row).
+- Goldens: pianoroll-help-scrolled, pianoroll-help-moved (the longer help entry moves the scrollbar thumb).

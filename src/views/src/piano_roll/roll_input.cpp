@@ -1420,7 +1420,7 @@ ClipBoxPanel::ClipBoxPanel(RollState& s) : Widget("clip-box"), s_(s) {
   Widget& transformRow = opsRow("transform-ops");
   Button& transform = opButton(transformRow, "transform", "Transform\xE2\x80\xA6", 134);
   transform.setInfo("Transform", "Opens the note transformations (Ctrl+Q): Arpeggiate, Strum, Ornament, Connect, Recombine, "
-                                 "Invert, Reverse, Time, Quantize, Span, Humanize, Velocity. Pick one to see it on the "
+                                 "Invert, Reverse, Time, Quantize, Span, Humanize, Velocity; Generate: Rhythm, Seed, Stacks. Pick one to see it on the "
                                  "notes at once and tune it in a small popover; Enter or Apply keeps it (one undo step), "
                                  "Esc puts the notes back. The selected notes, or the whole clip. Ctrl+Shift+Q repeats "
                                  "the last one.");
