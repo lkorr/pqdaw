@@ -2934,3 +2934,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: after rebase onto LK.1: pq_tests_views default 1526/1526; pq_tests_playback s1 159/159 (pianoroll-arp-preview re-recorded for TF.1's Transform row + LK.1's bar); document default 1/1; test_meta_wavetable swap check failed once, passed on re-run (known load flake, TS.1).
 - Perf / CPU-efficiency check: wired LFO at par with before when the display is absent; the display tap adds ~60–75 ns / 64-frame block and keeps an unwired LFO computing → LF.2.
 - Notes/blockers: ~22 goldens (LFO panel / cables); merge first conflicted with LK.1's goldens → rebased + re-recorded; Q?-LF.1-a.
+
+## 2026-12-17 · SP.2 👁 · task/SP.2-tab-sample-picker
+- Did: Tab picker: click auditions (also with Preview off), second click stops; double-click / Enter / drag onto a lane places (popup-layer drop hit test looks through outside the popup); right / bottom edge resize saved as samplePickerWidth/Height; names keep priority, middle-ellipsis + full name in tooltip/info; the browser's preview strip shared (one preview interface + waveform loader for browser and picker): waveform, playhead, scrub, Prev/Sync, volume; default 580 × 520.
+- Verified: pq_tests_views + pq_tests_ui default tiers pass; real-dispatch tests (click/stop/scrub, edge resize remembered, long-name tooltip, drag-to-lane = one clip one undo); the "click places" test now checks double-click (D2); picker + browser tests 30/30 after rebase; live check (worker pqdaw): opens over the real library, names in full; clicks/edge drags not driven live (no sound / settings writes).
+- Perf / CPU-efficiency check: one background waveform worker, newest request wins; playhead redraw 30 Hz only while playing; middle-ellipsis measures only clipped visible rows.
+- Notes/blockers: arrangement-sample-picker golden re-recorded; Q?-SP.2-a (no places / tag chips: the browser's chips are tied to its panel).
