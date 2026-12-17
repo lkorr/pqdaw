@@ -2880,3 +2880,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: mapping document tests + 4 playback-link end-to-end tests; pq_tests_views 1546/1550 before rebase (3 load-timing, midi-map golden: re-recorded by the orchestrator after review, expected change). Not run: -Affected -Slow.
 - Perf / CPU-efficiency check: live-input route image extended to new targets; no per-sample cost without mappings.
 - Notes/blockers: wrapped up early at the user's request. Missing: control-bar MIDI button (built, pulled: 167 shell goldens), Esc cancels a one-shot learn, tuning/groove tints in map mode; untested: right-click learn on tuning/groove, relative detection outside map mode; not checked live.
+
+## 2026-12-17 · MM.2 👁 · task/MM.2-midi-map-finish
+- Did: control-bar MIDI switch beside MACRO (tuning chip 132→120, CPU 84→76, grid 96→84, keyboard 52→48 to fit 1280); map mode tint / "CC n" / click-to-pick on the Tuning hardness slider (Generator), tunings rows, groove Hardness / Swing / Mode; one paintMidiMapMark helper; Esc (mapping.cancel) cancels a learn, else ends map mode. Right-click learn already worked end to end.
+- Verified: tests/app/test_midi_map.cpp (real dispatch, CC through live input moves the visible value; relative encoder outside map mode) 11/11; views test_midi_map_ui 5/5; -Affected -Slow 32/32 after re-recording. 174 goldens (172 views, 2 playback): changed-pixel boxes all inside the control-bar rows; crops checked at 1280 and 1600.
+- Perf / CPU-efficiency check: UI thread only.
+- Notes/blockers: wheel mode rotation / generator steps not mappable (no ParamKind); not checked live.
