@@ -598,9 +598,10 @@ Panel enginePanel(ModuleKind k, DeviceId engine) {
       }
       break;
     }
-    case ModuleKind::Envelope: {  // 208 × 146 (views envelope_face.cpp; TD.2: + the Mode chips under the shape)
+    case ModuleKind::Envelope: {  // 208 × 208 (views envelope_face.cpp; TD.2: + the Mode chips under the shape; EV.1:
+                                  // + the A · D · S · R knobs)
       p.width = 208.0f;
-      p.height = 146.0f;
+      p.height = 208.0f;
       p.elements.push_back(plate(p.width, p.height, 12.0));
       p.elements.push_back(rich(2, "envelope", 6, 6, 178, 116));
       PanelElement amt = plainControl(3, "slider", 184, 12, 16, 104, engine, "amount");
@@ -610,6 +611,13 @@ Panel enginePanel(ModuleKind k, DeviceId engine) {
       PanelElement mode = element(4, "tabs", 6, 124, 178, 16, settingBinding(engine, "mode"));
       mode.setField(styleText("items", "Gate|Trigger"));
       p.elements.push_back(std::move(mode));
+      // EV.1: Attack · Decay · Sustain · Release as knobs under the chips, each with its value underneath (the knob
+      // element's name and readout: fine drags, typed values, a cable dropped on one wires that param, its ring and
+      // depth arcs as every knob's). They are the params the shape's breakpoints move: either moves both.
+      constexpr const char* kStages[4] = {"attack", "decay", "sustain", "release"};
+      for (uint32_t i = 0; i < 4; ++i)
+        p.elements.push_back(element(5 + i, "knob", 6.0f + 49.0f * static_cast<float>(i), 144.0f, 49.0f, 58.0f,
+                                     controlBinding(engine, kStages[i])));
       break;
     }
     case ModuleKind::Oscilloscope:

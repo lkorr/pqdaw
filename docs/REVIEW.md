@@ -4172,3 +4172,13 @@ Per display (how it was drawn → what was wrong → what changed):
 - **To try**: open a track's groove block, click through the tiles, drag the mode slider, and step ÷ with + and −.
   Then move the hardness left of centre and watch the tile labels flip.
 - **Not checked**: live (goldens project-patch-groove-one / -two / -playing only).
+
+## 2026-12-16 · EV.1 👁 · Envelope: A · D · S · R knobs (task/EV.1-envelope-knobs)
+- Look at: a new MIDI track's Basic Synth, its Envelope (golden module-envelope-panel; the Operator's envelope in
+  stock-operator-panel). Under the Gate | Trigger chips a row of four knobs, Attack · Decay · Sustain · Release, each
+  with its name above and its value underneath (5.0 ms · 400 ms · 0.60 · 250 ms). The panel is now 208 × 208.
+- Try: drag a knob (Shift: fine), double-click it (default), and watch the curve's breakpoint follow (same param).
+  Drag a cable from any output onto a knob: it wires that param and the knob shows its ring like the oscillator's.
+- Judge: the readout under the knobs near the panel's bottom edge (6 units); Sustain reads as the param's own value
+  (0.60), not dB or %; at small zooms the knobs scale with the panel like the other modules' knobs. Envelopes saved in
+  older projects keep their old panel (no migration); a new Envelope has the knobs.

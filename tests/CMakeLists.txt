@@ -368,6 +368,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_depth_arcs_everywhere.cpp  # MD.2: depth arcs / bands on every control type by real dispatch at three zooms (slider, a native face's control, the VCA dial, an arc control); goldens depth-band-slider / depth-arcs-vca / depth-band-envelope
     views/test_depth_rings_everywhere.cpp  # MD.4: every built-in module's automatable controls: an LFO cable dropped on each by real dispatch, its range ring at zoom 1 / 2 (ring drag = depth, Alt+click = polarity); goldens depth-ring-delay-time / -discrete / -eq-node
     views/test_depth_ranges_live.cpp  # MD.3: the user's flow by real dispatch (a cable dragged onto Basic Synth's Fold; ring with no selection, ring drag = depth, knob drag = base, Alt+click, a cable click inside the capsule)
+    views/test_envelope_knobs.cpp  # EV.1: the Envelope's A · D · S · R knobs by real dispatch (drags, a cable onto Decay)
     views/test_mod_ghost.cpp  # bug-mod-ghost: modulation ghosts on any param-bound element (a kind with no ghost code), polling, meta faces, goldens
     views/test_transfer_display.cpp  # DY.3: the transfer curve display and the reduction meter (curve = GroupTransfer, eval counts, goldens)
     views/test_reset_default.cpp  # TX.reset-default: a reset goes to a value block's default (Delete, double-click, macros); VCA / EQ Q detents

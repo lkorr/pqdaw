@@ -134,12 +134,16 @@
           "name": "Envelope",
           "group": 6,
           "panel": {
-            "size": [208.0, 146.0],
+            "size": [208.0, 208.0],
             "elements": [
-              {"id": 1, "kind": "shape", "rect": [0.0, 0.0, 208.0, 146.0], "style": {"fill": "none", "plate": 1.0, "radius": 12.0, "stroke": "none"}},
+              {"id": 1, "kind": "shape", "rect": [0.0, 0.0, 208.0, 208.0], "style": {"fill": "none", "plate": 1.0, "radius": 12.0, "stroke": "none"}},
               {"id": 2, "kind": "envelope", "rect": [6.0, 6.0, 178.0, 116.0], "bind": [{"kind": "data", "device": 38}]},
               {"id": 3, "kind": "slider", "rect": [184.0, 12.0, 16.0, 104.0], "bind": [{"kind": "control", "device": 38, "name": "amount"}], "style": {"label": "-", "orientation": "vertical", "readout": "none"}},
-              {"id": 4, "kind": "tabs", "rect": [6.0, 124.0, 178.0, 16.0], "bind": [{"kind": "setting", "device": 38, "name": "mode"}], "style": {"items": "Gate|Trigger"}}
+              {"id": 4, "kind": "tabs", "rect": [6.0, 124.0, 178.0, 16.0], "bind": [{"kind": "setting", "device": 38, "name": "mode"}], "style": {"items": "Gate|Trigger"}},
+              {"id": 5, "kind": "knob", "rect": [6.0, 144.0, 49.0, 58.0], "bind": [{"kind": "control", "device": 38, "name": "attack"}]},
+              {"id": 6, "kind": "knob", "rect": [55.0, 144.0, 49.0, 58.0], "bind": [{"kind": "control", "device": 38, "name": "decay"}]},
+              {"id": 7, "kind": "knob", "rect": [104.0, 144.0, 49.0, 58.0], "bind": [{"kind": "control", "device": 38, "name": "sustain"}]},
+              {"id": 8, "kind": "knob", "rect": [153.0, 144.0, 49.0, 58.0], "bind": [{"kind": "control", "device": 38, "name": "release"}]}
             ]
           },
           "module": "envelope"
@@ -260,12 +264,16 @@
           "name": "Envelope",
           "group": 48,
           "panel": {
-            "size": [208.0, 146.0],
+            "size": [208.0, 208.0],
             "elements": [
-              {"id": 1, "kind": "shape", "rect": [0.0, 0.0, 208.0, 146.0], "style": {"fill": "none", "plate": 1.0, "radius": 12.0, "stroke": "none"}},
+              {"id": 1, "kind": "shape", "rect": [0.0, 0.0, 208.0, 208.0], "style": {"fill": "none", "plate": 1.0, "radius": 12.0, "stroke": "none"}},
               {"id": 2, "kind": "envelope", "rect": [6.0, 6.0, 178.0, 116.0], "bind": [{"kind": "data", "device": 80}]},
               {"id": 3, "kind": "slider", "rect": [184.0, 12.0, 16.0, 104.0], "bind": [{"kind": "control", "device": 80, "name": "amount"}], "style": {"label": "-", "orientation": "vertical", "readout": "none"}},
-              {"id": 4, "kind": "tabs", "rect": [6.0, 124.0, 178.0, 16.0], "bind": [{"kind": "setting", "device": 80, "name": "mode"}], "style": {"items": "Gate|Trigger"}}
+              {"id": 4, "kind": "tabs", "rect": [6.0, 124.0, 178.0, 16.0], "bind": [{"kind": "setting", "device": 80, "name": "mode"}], "style": {"items": "Gate|Trigger"}},
+              {"id": 5, "kind": "knob", "rect": [6.0, 144.0, 49.0, 58.0], "bind": [{"kind": "control", "device": 80, "name": "attack"}]},
+              {"id": 6, "kind": "knob", "rect": [55.0, 144.0, 49.0, 58.0], "bind": [{"kind": "control", "device": 80, "name": "decay"}]},
+              {"id": 7, "kind": "knob", "rect": [104.0, 144.0, 49.0, 58.0], "bind": [{"kind": "control", "device": 80, "name": "sustain"}]},
+              {"id": 8, "kind": "knob", "rect": [153.0, 144.0, 49.0, 58.0], "bind": [{"kind": "control", "device": 80, "name": "release"}]}
             ]
           },
           "module": "envelope"
@@ -397,12 +405,16 @@
               "name": "Envelope",
               "group": 90,
               "panel": {
-                "size": [208.0, 146.0],
+                "size": [208.0, 208.0],
                 "elements": [
-                  {"id": 1, "kind": "shape", "rect": [0.0, 0.0, 208.0, 146.0], "style": {"fill": "none", "plate": 1.0, "radius": 12.0, "stroke": "none"}},
+                  {"id": 1, "kind": "shape", "rect": [0.0, 0.0, 208.0, 208.0], "style": {"fill": "none", "plate": 1.0, "radius": 12.0, "stroke": "none"}},
                   {"id": 2, "kind": "envelope", "rect": [6.0, 6.0, 178.0, 116.0], "bind": [{"kind": "data", "device": 122}]},
                   {"id": 3, "kind": "slider", "rect": [184.0, 12.0, 16.0, 104.0], "bind": [{"kind": "control", "device": 122, "name": "amount"}], "style": {"label": "-", "orientation": "vertical", "readout": "none"}},
-                  {"id": 4, "kind": "tabs", "rect": [6.0, 124.0, 178.0, 16.0], "bind": [{"kind": "setting", "device": 122, "name": "mode"}], "style": {"items": "Gate|Trigger"}}
+                  {"id": 4, "kind": "tabs", "rect": [6.0, 124.0, 178.0, 16.0], "bind": [{"kind": "setting", "device": 122, "name": "mode"}], "style": {"items": "Gate|Trigger"}},
+                  {"id": 5, "kind": "knob", "rect": [6.0, 144.0, 49.0, 58.0], "bind": [{"kind": "control", "device": 122, "name": "attack"}]},
+                  {"id": 6, "kind": "knob", "rect": [55.0, 144.0, 49.0, 58.0], "bind": [{"kind": "control", "device": 122, "name": "decay"}]},
+                  {"id": 7, "kind": "knob", "rect": [104.0, 144.0, 49.0, 58.0], "bind": [{"kind": "control", "device": 122, "name": "sustain"}]},
+                  {"id": 8, "kind": "knob", "rect": [153.0, 144.0, 49.0, 58.0], "bind": [{"kind": "control", "device": 122, "name": "release"}]}
                 ]
               },
               "module": "envelope"
@@ -527,12 +539,16 @@
               "name": "Envelope",
               "group": 132,
               "panel": {
-                "size": [208.0, 146.0],
+                "size": [208.0, 208.0],
                 "elements": [
-                  {"id": 1, "kind": "shape", "rect": [0.0, 0.0, 208.0, 146.0], "style": {"fill": "none", "plate": 1.0, "radius": 12.0, "stroke": "none"}},
+                  {"id": 1, "kind": "shape", "rect": [0.0, 0.0, 208.0, 208.0], "style": {"fill": "none", "plate": 1.0, "radius": 12.0, "stroke": "none"}},
                   {"id": 2, "kind": "envelope", "rect": [6.0, 6.0, 178.0, 116.0], "bind": [{"kind": "data", "device": 164}]},
                   {"id": 3, "kind": "slider", "rect": [184.0, 12.0, 16.0, 104.0], "bind": [{"kind": "control", "device": 164, "name": "amount"}], "style": {"label": "-", "orientation": "vertical", "readout": "none"}},
-                  {"id": 4, "kind": "tabs", "rect": [6.0, 124.0, 178.0, 16.0], "bind": [{"kind": "setting", "device": 164, "name": "mode"}], "style": {"items": "Gate|Trigger"}}
+                  {"id": 4, "kind": "tabs", "rect": [6.0, 124.0, 178.0, 16.0], "bind": [{"kind": "setting", "device": 164, "name": "mode"}], "style": {"items": "Gate|Trigger"}},
+                  {"id": 5, "kind": "knob", "rect": [6.0, 144.0, 49.0, 58.0], "bind": [{"kind": "control", "device": 164, "name": "attack"}]},
+                  {"id": 6, "kind": "knob", "rect": [55.0, 144.0, 49.0, 58.0], "bind": [{"kind": "control", "device": 164, "name": "decay"}]},
+                  {"id": 7, "kind": "knob", "rect": [104.0, 144.0, 49.0, 58.0], "bind": [{"kind": "control", "device": 164, "name": "sustain"}]},
+                  {"id": 8, "kind": "knob", "rect": [153.0, 144.0, 49.0, 58.0], "bind": [{"kind": "control", "device": 164, "name": "release"}]}
                 ]
               },
               "module": "envelope"
@@ -650,12 +666,16 @@
           "name": "Envelope",
           "group": 174,
           "panel": {
-            "size": [208.0, 146.0],
+            "size": [208.0, 208.0],
             "elements": [
-              {"id": 1, "kind": "shape", "rect": [0.0, 0.0, 208.0, 146.0], "style": {"fill": "none", "plate": 1.0, "radius": 12.0, "stroke": "none"}},
+              {"id": 1, "kind": "shape", "rect": [0.0, 0.0, 208.0, 208.0], "style": {"fill": "none", "plate": 1.0, "radius": 12.0, "stroke": "none"}},
               {"id": 2, "kind": "envelope", "rect": [6.0, 6.0, 178.0, 116.0], "bind": [{"kind": "data", "device": 206}]},
               {"id": 3, "kind": "slider", "rect": [184.0, 12.0, 16.0, 104.0], "bind": [{"kind": "control", "device": 206, "name": "amount"}], "style": {"label": "-", "orientation": "vertical", "readout": "none"}},
-              {"id": 4, "kind": "tabs", "rect": [6.0, 124.0, 178.0, 16.0], "bind": [{"kind": "setting", "device": 206, "name": "mode"}], "style": {"items": "Gate|Trigger"}}
+              {"id": 4, "kind": "tabs", "rect": [6.0, 124.0, 178.0, 16.0], "bind": [{"kind": "setting", "device": 206, "name": "mode"}], "style": {"items": "Gate|Trigger"}},
+              {"id": 5, "kind": "knob", "rect": [6.0, 144.0, 49.0, 58.0], "bind": [{"kind": "control", "device": 206, "name": "attack"}]},
+              {"id": 6, "kind": "knob", "rect": [55.0, 144.0, 49.0, 58.0], "bind": [{"kind": "control", "device": 206, "name": "decay"}]},
+              {"id": 7, "kind": "knob", "rect": [104.0, 144.0, 49.0, 58.0], "bind": [{"kind": "control", "device": 206, "name": "sustain"}]},
+              {"id": 8, "kind": "knob", "rect": [153.0, 144.0, 49.0, 58.0], "bind": [{"kind": "control", "device": 206, "name": "release"}]}
             ]
           },
           "module": "envelope"
