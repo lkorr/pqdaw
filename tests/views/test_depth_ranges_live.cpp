@@ -56,18 +56,6 @@ struct Live {
     if (!u.view().groupOpen(synth)) u.view().setGroupOpen(synth, true);  // (as the app shows a new track's instrument)
     settle(u);
     zoom(1.0);
-    // EV.1: the Envelope (208 units tall since its knobs) has its in and out jacks at the Fold knob's height, so the
-    // cable to Fold would run on top of the Wavetable -> Envelope cable between the blocks, with no point of its own to
-    // click (onCable). The user's first move: the Envelope dragged down by its top margin, 60 units (one step).
-    {
-      const Node& n = u.node(env);
-      const float y0 = n.y;
-      const Vec2 grab = u.view().canvas().toDevice({n.x + n.w * 0.5f, n.y + 2.0f});
-      const Vec2 to = u.view().canvas().toDevice({n.x + n.w * 0.5f, n.y + 62.0f});
-      u.d.drag(grab, to, 8);
-      settle(u);
-      REQUIRE(u.node(env).y > y0 + 30.0f);
-    }
     // The user's cable: a drag from the Envelope's output onto the Wavetable's Fold knob.
     const size_t h0 = u.history();
     const uint32_t n = u.pp().nodeOf(env);
@@ -172,7 +160,9 @@ struct Live {
     const Vec2 a = u.view().canvas().toDevice(e.points.front()), b = u.view().canvas().toDevice(e.points.back());
     float x0 = e.points.front().x, x1 = x0, y0 = e.points.front().y, y1 = y0;
     for (const graph::Point2& q : e.points) x0 = std::min(x0, q.x), x1 = std::max(x1, q.x), y0 = std::min(y0, q.y), y1 = std::max(y1, q.y);
-    for (float y = y1 + 20.0f; y >= y0 - 20.0f; y -= 1.0f)
+    // (EV.1: a hanging cable sags below its ends; with the taller Envelope this one crosses the gap between the
+    // Wavetable and the Envelope ≈ 30 units below its ends' box — the default layout, as a user sees it.)
+    for (float y = y1 + 80.0f; y >= y0 - 20.0f; y -= 1.0f)
       for (float x = x0; x <= x1; x += 1.0f) {
         const Vec2 m = u.view().canvas().toDevice({x, y});
         if (std::hypot(m.x - a.x, m.y - a.y) > 25.0f && std::hypot(m.x - b.x, m.y - b.y) > 25.0f &&
