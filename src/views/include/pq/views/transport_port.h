@@ -71,6 +71,7 @@
 #include <limits>
 #include <optional>
 #include <span>
+#include <string>
 #include <vector>
 
 #include "pq/core/time.h"
@@ -159,6 +160,9 @@ public:
     (void)insertMarker;
     return false;
   }
+  // BR.AN: what the last successful captureMidi did beyond the plain case, for the status line ("" nothing to say:
+  // "3 loop passes as one 12-bar clip at bar 131 (after the track's clips)").
+  virtual std::string captureNote() const { return {}; }
   virtual void panic() {}
   virtual bool resetDeviceState(uint32_t deviceId) {  // MX.19
     (void)deviceId;

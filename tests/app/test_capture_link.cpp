@@ -521,3 +521,60 @@ TEST_CASE("VP.13b capture (VP review L17): notes older than the ring's kept move
     CHECK(plan.curvesLost == lost);  // seq 0 and 1 lie below it
   }
 }
+
+// BR.AN (ticket 2026-12-16_17-05-46): improvising over a looping clip for several passes, then Capture: one clip as long
+// as what was played, the passes one after another (they were stacked onto the loop), the looping clip's notes copied
+// into it per pass (the chords under the improvisation), a note still held cut at the capture point; the take goes
+// after the track's last clip, and the status line says so (TransportPort::captureNote).
+TEST_CASE("BR.AN capture over a loop: two passes give one two-loop clip, both passes in order, the playing clip's notes "
+          "per pass, after the track's clips") {
+  Rig r;
+  const TrackId t = midiTrack(r.store, World::Edo31, NoteInputMode::Keys);
+  // The chord clip under the loop: one bar (the loop), a note at its start, half a bar long.
+  {
+    IdSource& ids = r.store.ids();
+    REQUIRE(r.store.dispatch(AddClip{t, playback_fixture::clip(ids, 0, kTicksPerWhole,
+                                                               {playback_fixture::note(ids, 0, kTicksPerWhole / 2, 5)}, "Chords")})
+                .ok());
+  }
+  r.start();
+  r.link->setLoop(views::TransportLoop{0, kTicksPerWhole, true});
+  r.run(10);
+  r.link->play(0);
+  r.run(4);
+  REQUIRE(r.link->playhead().playing);
+  const int64_t loopFrames = r.sampleAt(kTicksPerWhole);
+  // Pass 0: a note a quarter in (held 0.2 s). Pass 1: a note a quarter in, still held at the capture.
+  r.runTo(r.time + r.sampleAt(kTicksPerWhole / 4) - r.song());
+  r.push(midi(0x90, 60, 100));
+  const int64_t on0 = r.song();
+  r.run(150);
+  r.push(midi(0x80, 60, 64));
+  r.runTo(r.time + loopFrames + r.sampleAt(kTicksPerWhole / 4) - r.song());  // the loop wrapped: pass 1, a quarter in
+  r.push(midi(0x90, 64, 90));
+  const int64_t on1 = r.song();
+  r.run(100);
+  CHECK(on1 < loopFrames);  // the song sample folded back into the loop
+  const size_t undo0 = r.store.history().cursor();
+  REQUIRE(r.link->captureMidi(0));
+  CHECK(r.store.history().cursor() == undo0 + 1);
+  CHECK(r.link->captureNote().find("2 loop passes as one 2-bar clip at bar 2") != std::string::npos);
+  const Track& tr = r.track(t);
+  REQUIRE(tr.clips.size() == 2);
+  const ClipSlot& take = tr.clips[1];
+  CHECK(take.clip->start == kTicksPerWhole);  // after the chord clip (it ends at bar 2)
+  CHECK(take.clip->length == 2 * kTicksPerWhole);
+  CHECK_FALSE(take.clip->loop.enabled);
+  const std::vector<Note> notes = r.notesOf(take);
+  REQUIRE(notes.size() == 4);  // the two played notes, the chord note in each pass
+  // In time order: the chord (pass 0), the first played note, the chord (pass 1), the second played note.
+  CHECK(notes[0].start == 0);
+  CHECK(notes[0].length == kTicksPerWhole / 2);
+  CHECK(notes[2].start == kTicksPerWhole);
+  CHECK(notes[2].length == kTicksPerWhole / 2);
+  const TempoMap& tm = r.store.current()->timeline->tempoMap;
+  auto sampleOf = [&](Ticks tick) { return tm.ticksToSamples(tick, kRate); };
+  CHECK(std::llabs(sampleOf(notes[1].start) - on0) <= 48);                  // pass 0, where it was played
+  CHECK(std::llabs(sampleOf(notes[3].start) - (on1 + loopFrames)) <= 48);  // pass 1, one loop later
+  CHECK(notes[3].start + notes[3].length <= 2 * kTicksPerWhole);           // held: cut at the capture point
+}

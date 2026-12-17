@@ -560,6 +560,7 @@ bool ProjectLink::captureMidi(Ticks insertMarker) {  // UI thread
     return false;
   }
   for (const Read& r : reads) capture_[r.id].mark = r.written;  // "since the last capture"
+  captureNote_ = plan.note;  // BR.AN
   if (plan.curvesLost != 0)  // VP.13b (L17): the clip is there; say what it may lack
     setError("capture: " + std::to_string(plan.curvesLost) +
              " older notes may lack their bends / pressure / timbre (the capture's movement history was full)");

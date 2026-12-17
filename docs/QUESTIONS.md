@@ -5286,3 +5286,15 @@ Options: range (a) a pitch: cents from middle C, ±5 octaves (C−2 … C8) = ±
 Choice: range (a) (middle C is the knob; 50 % = 10 % of the travel per octave), default (a). Raw keeps exact Hz
 keytracking into a Hz knob from the cable menu. The In into a knob reads the note's Hz per voice (as an atom block's
 input does). Not done: a nested group's In that carries the Hz on is still ±1 for a Depth cable (wire_depth.h).
+
+## Q?-BR.AN-a · Capture over a loop: where the long take goes, what it copies
+Context: ticket 2026-12-16_17-05-46 — capturing an improvisation over many loop passes stacked every pass onto the
+loop (334 notes in one loop-length clip). The take is now unfolded (pass after pass, one long clip), but arrangement time
+folds inside the loop, so it cannot lie where it was played.
+Options: placement (a) after the track's last clip, on a bar; (b) on a new track at the loop start; (c) at the loop
+start, overwriting the playing clip. Copied notes: (a) the track's Hz-mode clips under the loop, per pass; (b) none;
+(c) every track's.
+Choice: placement (a) — nothing is overwritten and the status line names the bar ("Captured MIDI: 3 loop passes as one
+12-bar clip at bar 131 (after the track's clips)"). Copied (a): the chords under the improvisation, as heard, cut at
+their pass ends and the take's end. MIDI-mode clips are not copied (their notes cannot sit in an Hz clip); their curves
+are not copied either. A one-pass capture is unchanged (on the song where it was played).
