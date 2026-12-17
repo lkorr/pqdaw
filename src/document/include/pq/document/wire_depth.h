@@ -3,7 +3,9 @@
 // cable adds depth · n(source) to its knob's position, where n maps the source's DECLARED RANGE to 0 … 1 (unipolar) or
 // −1 … 1 (bipolar). Every output declares its natural range where it can:
 //   a meta module's output     meta::OutputSpec lo / hi (the Envelope 0 … 1, the Sampler's gate 0 … 1; waves and audio ±1)
-//   a note source's output     gate, velocity 0 … 1; Hz is a physical unit (`units`: a new cable from it starts Raw)
+//   a note source's output     gate, velocity 0 … 1; Hz a PITCH (below)
+//   an instrument group's In   BR.AL: the note's Hz (lower.h "Modulation wires": into a knob it reads the note's Hz),
+//                              a PITCH. (A nested group's In that carries the Hz on is not followed: ±1.)
 //   a value block              its curve's range (a macro: 0 … 1)
 //   a group's main output / Out what reaches its Out terminal, when exactly one cable does (followed through nested groups)
 //   an atom block              MD.5: where the atom bounds its output — phasor, frac, gate_to_real, TD.1 transient
@@ -18,6 +20,12 @@
 // signal, and a cable from it into a knob is then normalised as 0 … 1 (accepted, MD.5 #18: whether `in` carries
 // anything is decided by the lowering, not here).
 // A range below 0 is naturally bipolar: a new cable takes that polarity.
+// BR.AL: a PITCH source (a frequency: the notes' Hz) is normalised by its pitch, not its Hz — n is linear in cents
+// across kPitchOctaves below and above middle C (lo … hi in Hz: C−1 … C9 at 12-EDO's middle C = 261.6 Hz, outside
+// clamped by the knob's own clamp), naturally bipolar (middle C = the knob). The lowering takes the cents first
+// (hz_to_cents(max(hz, kPitchFloorHz), kPitchCentreHz): one op per sample where the source is per sample), then the
+// same muladd as any Depth cable: depth · (scale · cents + offset). So a bipolar depth d moves the knob d / 5 of its
+// travel per octave — keytracking on any knob (a release, a cutoff on its log curve, a drive).
 
 #include <cstdint>
 
@@ -25,18 +33,24 @@
 
 namespace pq::doc {
 
+inline constexpr double kPitchCentreHz = 261.6255653005986;  // middle C (12-EDO, A = 440)
+inline constexpr double kPitchOctaves = 5.0;                  // each side of it
+inline constexpr double kPitchFloorHz = 1.0;                  // below: read as 1 Hz (no note: 0 Hz has no pitch)
+
 struct SourceRange {
   double lo = -1.0, hi = 1.0;
-  bool units = false;  // a physical unit (Hz): no natural 0 … 1; a new cable adds Raw
-  bool bipolar() const noexcept { return lo < 0.0; }
+  bool pitch = false;  // BR.AL: a frequency (lo … hi in Hz), normalised by its pitch (above)
+  bool bipolar() const noexcept { return pitch || lo < 0.0; }
   friend bool operator==(const SourceRange&, const SourceRange&) = default;
 };
+// The pitch range: middle C ± kPitchOctaves, in Hz.
+SourceRange pitchRange() noexcept;
 
 // The declared range of what wire `w` carries (its source end; `w`'s target is not read).
 SourceRange declaredRange(const Project& p, const Wire& w);
 
 // n(s) = scale · s + offset for one unit of depth: unipolar maps [lo, hi] to [0, 1], bipolar to [−1, 1]. A degenerate
-// range (hi ≤ lo, or not finite) is treated as ±1.
+// range (hi ≤ lo, or not finite) is treated as ±1. A pitch range: s is the source in CENTS from kPitchCentreHz.
 struct DepthMap {
   double scale = 1.0, offset = 0.0;
 };
@@ -48,8 +62,7 @@ DepthMap depthMap(const SourceRange& r, bool bipolar) noexcept;
 bool knobTarget(const Project& p, const Wire& w);
 
 // The law, polarity and depth a NEW cable `w` takes (ops::connect and the other wire builders): Depth with depth
-// kDefaultWireAmount and its source's natural polarity into a knobTarget, else Raw (and Raw from a source declared in
-// units: keytracking Hz).
+// kDefaultWireAmount and its source's natural polarity into a knobTarget, else Raw.
 void defaultLaw(const Project& p, Wire& w);
 
 }  // namespace pq::doc

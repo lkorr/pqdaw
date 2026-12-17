@@ -5,6 +5,7 @@
 #include <optional>
 #include <string_view>
 
+#include "pq/document/instrument_groups.h"
 #include "pq/meta/registry.h"
 #include "pq/meta/type.h"
 
@@ -108,7 +109,8 @@ std::optional<SourceRange> Follow::output(DeviceId id, std::string_view port, ui
     return SourceRange{0.0, 1.0};
   }
   if (isGroupDevice(*d)) {
-    if (port == kGroupInPort) return std::nullopt;  // its In terminal: whatever reaches the group
+    // Its In terminal: whatever reaches the group — BR.AL: an instrument group's is the note (a knob reads its Hz).
+    if (port == kGroupInPort) return depth == 0 && isInstrumentGroup(p, id) ? std::optional(pitchRange()) : std::nullopt;
     // Its main output is what reaches its Out terminal: followed when exactly one cable does.
     const Wire* only = nullptr;
     for (const Wire& w : wiresOf(p)) {
@@ -145,14 +147,23 @@ SourceRange declaredRange(const Project& p, const Wire& w) {
   if (w.fromNoteSource()) {
     const NoteOutput* o = w.port.empty() ? nullptr : findNoteOutput(w.port);
     if (o == nullptr) return {};
-    SourceRange r{0.0, 1.0};
-    r.units = o->units;
-    return r;
+    return o->pitch ? pitchRange() : SourceRange{0.0, 1.0};
   }
   return deviceOutput(p, w.from, w.port);
 }
 
+SourceRange pitchRange() noexcept {
+  SourceRange r{kPitchCentreHz * std::exp2(-kPitchOctaves), kPitchCentreHz * std::exp2(kPitchOctaves)};
+  r.pitch = true;
+  return r;
+}
+
 DepthMap depthMap(const SourceRange& r, bool bipolar) noexcept {
+  if (r.pitch) {  // BR.AL: in cents from middle C, the range ±1200 · kPitchOctaves
+    const double span = 1200.0 * kPitchOctaves;
+    if (!bipolar) return {0.5 / span, 0.5};  // [−span, span] → [0, 1]
+    return {1.0 / span, 0.0};                // → [−1, 1]
+  }
   double lo = r.lo, hi = r.hi;
   if (!(std::isfinite(lo) && std::isfinite(hi) && hi > lo)) lo = -1.0, hi = 1.0;
   const double k = 1.0 / (hi - lo);
@@ -176,7 +187,6 @@ void defaultLaw(const Project& p, Wire& w) {
   w.bipolar = false;
   if (!knobTarget(p, w)) return;
   const SourceRange r = declaredRange(p, w);
-  if (r.units) return;
   w.law = WireLaw::Depth;
   w.amount = kDefaultWireAmount;
   w.bipolar = r.bipolar();

@@ -5274,3 +5274,15 @@ Options: side: (a) keep the side that sounds now (the tile labels show it), (b) 
 Overflow: (a) the first nine tiles ascending plus "More" holding the rest, (b) the families nearest a = b first.
 Choice: side (a): a pick sounds as its tile reads. 4L 4s always picks h > 0 (swing, not its mirror). Overflow (a).
 Stored grooves with nL > nS stay valid, and there are no groove presets to convert.
+
+## Q?-BR.AL-a · A note's Hz into a knob: per voice, normalised as a pitch, Depth by default
+Context: ticket 2026-12-16_16-26-17 — a cable from the Basic Synth's In (the note) onto its Envelope's Release did
+nothing: an instrument group's In gave a param nothing (Inactive), and a Depth cable from any Hz source was normalised
+as ±1 (220 Hz pinned the knob at an end). A cable from the track's note output "hz" started Raw (Hz added to seconds:
+pinned too).
+Options: range (a) a pitch: cents from middle C, ±5 octaves (C−2 … C8) = ±depth; (b) MIDI keys 0 … 127 unipolar;
+(c) a per-cable "per octave" amount. Default law from Hz into a knob: (a) Depth bipolar 50 % like every other source
+(SPEC 2026-12-05: sources are auto-normalised; Raw is the opt-in); (b) keep Raw.
+Choice: range (a) (middle C is the knob; 50 % = 10 % of the travel per octave), default (a). Raw keeps exact Hz
+keytracking into a Hz knob from the cable menu. The In into a knob reads the note's Hz per voice (as an atom block's
+input does). Not done: a nested group's In that carries the Hz on is still ±1 for a Depth cable (wire_depth.h).

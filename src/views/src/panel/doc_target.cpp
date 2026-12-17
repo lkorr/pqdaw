@@ -51,6 +51,7 @@
 #include "pq/views/panel/group_panel_face.h"
 #include "pq/views/panel/group_responses.h"
 #include "pq/views/browser/sample_picker.h"
+#include "pq/views/depth_arcs.h"
 #include "pq/views/sample_drop.h"
 #include "pq/views/view_context.h"
 
@@ -58,29 +59,8 @@ namespace pq::views::panel {
 
 namespace {
 
-std::string fmt(const char* f, double v) {
-  char b[64];
-  std::snprintf(b, sizeof b, f, v);
-  return b;
-}
-
 // A value in a curve's units as text (for bindings without a patch ParamInfo: meta params, settings).
-std::string formatUnits(const dsp::Curve& c, double v) {
-  auto at = [](double x, double t) { return x >= t * (1.0 - 1e-9); };
-  switch (c.unit) {
-    case dsp::CurveUnit::Hz:
-      if (at(v, 10000.0)) return fmt("%.1f kHz", v / 1000.0);
-      if (at(v, 1000.0)) return fmt("%.2f kHz", v / 1000.0);
-      return fmt(at(v, 100.0) ? "%.0f Hz" : "%.1f Hz", v);
-    case dsp::CurveUnit::Db: return fmt("%.1f dB", v);
-    case dsp::CurveUnit::Percent: return fmt("%.0f %%", v * 100.0);
-    case dsp::CurveUnit::Seconds: return at(v, 1.0) ? fmt("%.2f s", v) : fmt("%.0f ms", v * 1000.0);
-    case dsp::CurveUnit::Cents: return fmt("%.0f c", v);
-    case dsp::CurveUnit::None: break;
-  }
-  if (c.step >= 1.0) return fmt("%.0f", v);
-  return fmt(std::fabs(v) >= 10.0 ? "%.1f" : "%.2f", v);
-}
+std::string formatUnits(const dsp::Curve& c, double v) { return formatCurveUnits(c, v); }
 
 // AP.6: a note device's structural setting `name` as its type declares it (range, step, a switch); null: not one.
 const doc::NoteParamSpec* noteSetting(const doc::Device& d, std::string_view name) {
