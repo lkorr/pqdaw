@@ -12,6 +12,12 @@
 //   each note lands on the song tick it was played against — exactly where Record would put it: the record tap's law
 //   (engine time − live latency − output latency, mapped to the song, minus the PDC total; pq/app/project_link.h
 //   "Recording"), a loop wrap unwound. The clip spans the phrase's bars, not looped.
+//   BR.AN: a phrase played over several passes of the arrangement loop is UNFOLDED — each loop wrap between two notes
+//   (the song sample jumping back while the engine time runs on) puts what follows one loop length later — so the
+//   passes lie one after another in ONE long clip (they were stacked onto the loop). The track's Hz-mode clips are copied
+//   in as they played under each pass (cut at their pass ends and the take's end): the take is the music that was
+//   heard. Arrangement time folds inside the loop, so such a take goes after the track's last clip, on a bar
+//   (CapturePlan::note says where). A note still held ends at `now` (the capture point).
 //   Stopped: the tempo is inferred from the phrase's onsets (every track's) by media::estimateTempo (the IOI core of
 //   tempo detection; velocities weight the onsets); it becomes the song tempo only when the project has no clips, else
 //   the song tempo stays and the notes keep their real time at it. The first note-on (of all tracks) is the clip's first
@@ -25,6 +31,7 @@
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <string>
 #include <vector>
 
 #include "pq/core/time.h"
@@ -58,6 +65,7 @@ struct CapturePlan {
   std::optional<double> bpm;                  // the song tempo to set first (stopped, a project without clips)
   double inferredBpm = 0.0;                   // stopped: what the onsets said (0: too few)
   uint32_t curvesLost = 0;                    // VP.13b (L17): captured notes whose movements the ring overwrote (some)
+  std::string note;                           // BR.AN: where an unfolded loop take went, for the status line ("" none)
 };
 
 // Not RT code (UI thread).

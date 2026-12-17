@@ -1004,6 +1004,7 @@ void ViewContext::record() {  // T6.6; T6.7: while playing it records from the p
 
 void ViewContext::captureMidi() {  // T6.9
   if (!transport_.captureMidi(startMarker_)) setStatus("Capture MIDI: nothing was played on an armed or monitored track");
+  else if (const std::string n = transport_.captureNote(); !n.empty()) setStatus("Captured MIDI: " + n);  // BR.AN
   else setStatus("Captured MIDI");
 }
 

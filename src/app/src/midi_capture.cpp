@@ -6,6 +6,7 @@
 #include <limits>
 
 #include "pq/app/recording.h"
+#include "pq/document/clip_time.h"
 #include "pq/media/tempo_detect.h"
 
 namespace pq::app {
@@ -111,24 +112,39 @@ CapturePlan planCapture(const doc::Project& p, std::span<const CaptureTrack> tra
       stopped.push_back({&ct, std::move(phrase)});
       continue;
     }
-    // On the song ticks it was played against (Record's law; see the file comment).
+    // On the song ticks it was played against (Record's law; see the file comment). BR.AN: over a loop, the passes
+    // UNFOLDED — a note k wraps after the phrase's first lands k loop lengths later (the song sample jumps back by one
+    // loop per wrap while the engine time runs on), so the passes lie one after another instead of stacked.
+    const bool looping = t.loop && loopS1 > loopS0 && t.loopEnd > t.loopStart;
+    const int64_t loopFrames = loopS1 - loopS0;
+    const Ticks loopTicks = t.loopEnd - t.loopStart;
+    std::vector<int64_t> wraps(phrase.size(), 0);
+    for (size_t i = 1; looping && i < phrase.size(); ++i) {
+      const int64_t back = (phrase[i]->engineTime - phrase[i - 1]->engineTime) - (phrase[i]->songSample - phrase[i - 1]->songSample);
+      wraps[i] = wraps[i - 1] + std::max<int64_t>(0, std::llround(static_cast<double>(back) / static_cast<double>(loopFrames)));
+    }
+    const int64_t passes = phrase.empty() ? 0 : wraps.back();  // wraps inside the phrase (0: one pass, as before)
     std::vector<doc::Note> notes;
     std::vector<doc::NoteCurves> curves;  // VP.10b
     const std::vector<engine::CapturedPoint> pts = byNote(ct.points);
     Ticks lo = std::numeric_limits<Ticks>::max(), hi = 0;
-    for (const CapturedNote* n : phrase) {
+    for (size_t i = 0; i < phrase.size(); ++i) {
+      const CapturedNote* n = phrase[i];
       int64_t song = n->songSample - t.noteBack;
-      if (t.loop && loopS1 > loopS0 && n->songSample >= loopS0 && n->songSample < loopS1 && song < loopS0)
-        song += loopS1 - loopS0;  // heard before the wrap the note played after
+      // Heard before the wrap the note played after: one pass, at the loop's end; unfolded, the previous pass's end
+      // (the unfolding below adds the loop already).
+      if (passes == 0 && looping && n->songSample >= loopS0 && n->songSample < loopS1 && song < loopS0) song += loopFrames;
       song -= t.pdc;
       const int64_t endSong = song + (endOf(*n, t.now) - n->engineTime);
-      const auto s = std::max<Ticks>(0, static_cast<Ticks>(std::llround(tm.samplesToTicks(song, sr))));
-      const auto e = std::max<Ticks>(s + 1, static_cast<Ticks>(std::llround(tm.samplesToTicks(endSong, sr))));
+      const Ticks unfold = static_cast<Ticks>(wraps[i]) * loopTicks;
+      const auto s0 = static_cast<Ticks>(std::llround(tm.samplesToTicks(song, sr)));
+      const auto s = std::max<Ticks>(0, s0 + unfold);
+      const auto e = std::max<Ticks>(s + 1, static_cast<Ticks>(std::llround(tm.samplesToTicks(endSong, sr))) - s0 + s);
       notes.push_back(noteOf(*n, s, e - s));
       doc::NoteCurves nc;
       const int64_t shift = song - n->engineTime;  // engine time → song sample for this note
       if (curvesOf(*n, pts, t.now, t.rampFrames, sr, s,
-                   [&](int64_t te) { return static_cast<Ticks>(std::llround(tm.samplesToTicks(te + shift, sr))); }, nc)) {
+                   [&](int64_t te) { return static_cast<Ticks>(std::llround(tm.samplesToTicks(te + shift, sr))) - s0 + s; }, nc)) {
         nc.note = doc::NoteId{static_cast<uint32_t>(notes.size())};
         curves.push_back(std::move(nc));
       }
@@ -139,7 +155,42 @@ CapturePlan planCapture(const doc::Project& p, std::span<const CaptureTrack> tra
     c.track = ct.track;
     c.start = barFloor(sm, lo);
     c.length = std::max(barCeil(sm, hi), c.start + ticksPerBar(sm.signatureAt(c.start))) - c.start;
-    for (doc::Note& n : notes) n.start -= c.start;
+    const doc::Track* track = passes > 0 ? doc::findTrackPtr(p, ct.track) : nullptr;
+    if (track != nullptr) {
+      // BR.AN: the track's own clips as they played under the take — each pass of the loop the notes of the (Hz-mode)
+      // clips in it, cut at a clip pass's end and at the take's end — so the take is the music that was heard.
+      const Ticks takeEnd = c.start + c.length;
+      for (const doc::ClipSlot& slot : track->clips) {
+        if (!slot.clip || slot.clip->mode != doc::NoteClipMode::Hz) continue;
+        doc::forEachClipSegment(*slot.clip, t.loopStart, t.loopEnd, [&](const ClipSegment& seg) {
+          for (const doc::Note& n : slot.clip->notes) {
+            if (n.start < seg.contentFrom || n.start >= seg.contentTo) continue;
+            const Ticks at = seg.at + (n.start - seg.contentFrom);
+            const Ticks len = std::min(n.length, seg.contentTo - n.start);
+            for (int64_t k = 0; k <= passes; ++k) {
+              const Ticks u = at + static_cast<Ticks>(k) * loopTicks;
+              if (u < c.start || u >= takeEnd) continue;
+              doc::Note copy = n;
+              copy.start = u;
+              copy.length = std::max<Ticks>(1, std::min(len, takeEnd - u));
+              notes.push_back(copy);
+            }
+          }
+        });
+      }
+      // Arrangement time folds inside the loop, so the take cannot lie where it was played: it goes after the track's
+      // last clip, on a bar (QUESTIONS Q?-BR.AN-a).
+      Ticks lastEnd = 0;
+      for (const doc::ClipSlot& slot : track->clips)
+        lastEnd = std::max(lastEnd, slot.clip ? doc::clipEnd(*slot.clip) : slot.audio ? slot.audio->start + slot.audio->length : 0);
+      const Ticks played = c.start;
+      c.start = std::max(c.start, barCeil(sm, lastEnd));
+      for (doc::Note& n : notes) n.start -= played;
+      plan.note = std::to_string(passes + 1) + " loop passes as one " + std::to_string(c.length / ticksPerBar(sm.signatureAt(played))) +
+                  "-bar clip at bar " + std::to_string(sm.ticksToBarBeat(c.start).bar + 1) + " (after the track's clips)";
+    } else {
+      for (doc::Note& n : notes) n.start -= c.start;
+    }
     c.notes = std::move(notes);
     c.curves = std::move(curves);
     plan.clips.push_back(std::move(c));

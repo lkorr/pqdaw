@@ -721,6 +721,7 @@ public:
   void setAutoArm(uint32_t trackId) override;
   uint32_t autoArm() const noexcept { return autoArm_; }
   bool captureMidi(Ticks insertMarker) override;  // T6.9: see "Capture MIDI" in the file comment
+  std::string captureNote() const override { return captureNote_; }  // BR.AN
   void listenMidiNotes(bool on) override;          // TU.2b: see "Live input" in the file comment
   std::span<const views::LiveMidiNote> liveMidiNotes() override { return midiHeld_; }
   void panic() override;                          // M6 review L16: engine::Engine::panic
@@ -1273,6 +1274,7 @@ private:
     uint64_t mark = 0;
   };
   std::unordered_map<uint32_t, CaptureState> capture_;  // track id (UI thread)
+  std::string captureNote_;  // BR.AN: CapturePlan::note of the last capture (UI thread)
   std::vector<uint64_t> liveRouteKey_;                      // what the published image routes (UI thread)
   const void* liveEngine_ = nullptr;                        // the engine it was published to
   uint32_t liveTracks_ = 0;
