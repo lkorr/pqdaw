@@ -51,7 +51,7 @@ private:
 // and the free-tag chips (a click toggles the tag in the filter). One row; chips that do not fit are not shown.
 class FilterChips : public ui::Control {
 public:
-  explicit FilterChips(BrowserPanel& panel);
+  explicit FilterChips(FilterSource& source);  // SP.3: the browser panel or the Tab sample picker
   void paint(ui::PaintContext& ctx) override;
   bool onPointer(const ui::PointerEvent& e) override;
   void arrange(ui::LayoutPass& pass) override;
@@ -63,7 +63,7 @@ public:
 
 private:
   void layoutChips() const;
-  BrowserPanel& panel_;
+  FilterSource& panel_;
   mutable std::vector<ui::IRect> rects_;  // laid out for the tags the panel had then (relaid when they change)
 };
 

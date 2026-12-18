@@ -24,6 +24,9 @@
 #include "pq/ui/gpu.h"
 #include "pq/ui/image.h"
 #include "pq/ui/test_driver.h"
+#include "pq/ui/overlay.h"
+#include "pq/library/tags.h"
+#include "../../src/views/src/browser/browser_parts.h"
 #include "pq/views/arrangement/arrangement.h"
 #include "pq/views/browser/library.h"
 #include "pq/views/browser/preview_port.h"
@@ -779,4 +782,83 @@ TEST_CASE("sample picker (SP.2, real dispatch): the right / bottom edges resize 
   CHECK(f.history() == h0 + 1);
   REQUIRE(f.track(f.drums).clips.size() == 1);
   CHECK(f.track(f.drums).clips[0].audio != nullptr);
+}
+
+// ---- SP.3: the places switch and the filter chips -------------------------------------------------------------------
+
+namespace {
+Vec2 mid(const IRect& r) { return {static_cast<float>(r.x) + 0.5f * static_cast<float>(r.w), static_cast<float>(r.y) + 0.5f * static_cast<float>(r.h)}; }
+}  // namespace
+
+TEST_CASE("sample picker (SP.3, real dispatch): the browser's filter chips narrow the list — duration steps by clicks, a "
+          "right-click back to Any, a tag chip; the most used list (no text) filtered alike") {
+  Fixture f("chips");
+  // Snare tagged "crisp" (the browser's tag store), and the kicks used once (so the no-text list starts with them).
+  f.ctx.library().tags().addTag(library::tagKeyOf(*f.index, f.entry("Snare.wav")), "crisp");
+  f.ctx.library().tagsChanged();
+  f.focusArrangement(f.other, 0);
+  SamplePicker* m = f.openAndType(f.at(f.other, 3 * kBar), "");
+  REQUIRE(m->rows().size() == 4);
+  auto& chips = static_cast<browser::FilterChips&>(m->filterChips());
+  f.d.tree().layoutNow();
+  REQUIRE(m->allTags() == std::vector<std::string>{"crisp"});
+  const IRect dur = chips.chipRect(0);
+  REQUIRE_FALSE(dur.empty());
+  CHECK(dur.y >= m->rect().y);
+  CHECK(dur.bottom() <= m->listRectForTests().y);  // above the list, under the header
+  auto names = [&] {
+    std::vector<std::string> v = f.names();
+    std::sort(v.begin(), v.end());
+    return v;
+  };
+  f.d.click(mid(dur));  // < 1 s: the long Break goes
+  REQUIRE(f.pumpUntil([&] { return m->rows().size() == 3; }));
+  CHECK(m->filters().duration == 1);
+  f.d.click(mid(chips.chipRect(0)));  // 1–10 s: only the Break
+  REQUIRE(f.pumpUntil([&] { return m->rows().size() == 1; }));
+  CHECK(names() == std::vector<std::string>{"Break.wav"});
+  f.d.click(mid(chips.chipRect(0)), mod::kNone, PointerButton::Right);  // back to Any
+  REQUIRE(f.pumpUntil([&] { return m->rows().size() == 4; }));
+  CHECK(m->filters().duration == 0);
+  // The tag chip: only the tagged Snare.
+  const IRect tag = chips.chipRect(4);
+  REQUIRE_FALSE(tag.empty());
+  f.d.click(mid(tag));
+  REQUIRE(f.pumpUntil([&] { return m->rows().size() == 1; }));
+  CHECK(names() == std::vector<std::string>{"Snare.wav"});
+  CHECK(f.picker() == m);  // the chips never close the picker
+}
+
+TEST_CASE("sample picker (SP.3, real dispatch): the places switch shows one place's samples (its menu by clicks)") {
+  Fixture f("places");
+  {  // Two places: the Drums and the Loops folders.
+    library::ScanRequest req;
+    req.places = {{u8(f.dir / "lib" / "Drums"), library::PlaceKind::Folder, "Drums"},
+                  {u8(f.dir / "lib" / "Loops"), library::PlaceKind::Folder, "Loops"}};
+    library::DiskSource disk;
+    f.index = library::rebuild(nullptr, req, disk, {}).index;
+    f.ctx.library().setIndex(f.index);
+  }
+  f.focusArrangement(f.other, 0);
+  SamplePicker* m = f.openAndType(f.at(f.other, 3 * kBar), "");
+  REQUIRE(m->rows().size() == 4);
+  f.d.tree().layoutNow();
+  CHECK(m->placeSwitch().items() == std::vector<std::string>{"All places", "Drums", "Loops"});
+  f.d.click(mid(m->placeSwitch().rect()));
+  f.d.step();
+  auto* menu = dynamic_cast<Menu*>(f.shell->overlay().top());
+  REQUIRE(menu != nullptr);
+  int32_t loops = -1;
+  for (int32_t i = 0; i < static_cast<int32_t>(menu->items().size()); ++i)
+    if (menu->items()[static_cast<size_t>(i)].label == "Loops") loops = i;
+  REQUIRE(loops >= 0);
+  f.d.click(mid(menu->itemRect(loops)));
+  f.d.step();
+  REQUIRE(f.picker() == m);  // the menu closed, the picker stays
+  CHECK(m->place() == 1);
+  REQUIRE(f.pumpUntil([&] { return m->rows().size() == 1; }));
+  CHECK(f.names() == std::vector<std::string>{"Break.wav"});
+  // Typing searches within it.
+  REQUIRE(f.d.type("kick"));
+  REQUIRE(f.pumpUntil([&] { return m->query() == "kick" && m->rows().empty(); }));
 }

@@ -5383,3 +5383,4 @@ state, and making them a shared part is a refactor of its own.
 Options: (a) a follow-up that factors the browser's filter bar over an interface (as the preview strip now is) and puts
 it in the picker header; (b) leave the picker search-only (the search already matches folder names and tags).
 Choice: (b) for now, (a) as a follow-up task if wanted.
+Resolved by SP.3: the filter chips are shared (FilterSource) and the picker has them plus a places switch.

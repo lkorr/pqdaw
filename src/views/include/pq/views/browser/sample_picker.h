@@ -28,6 +28,10 @@
 //                `where` (the lane under the pointer when the picker opened, snapped like a drop there) or on the
 //                selected track at the insert marker. One undo step. A row dragged out of the picker travels as the
 //                browser's drag (a BrowserItems payload: dropped on a lane it places there). Esc closes without placing.
+//   filters      SP.3: under the header, the places switch (All places, or one place of the index) and the browser's
+//                filter chips (duration, BPM, rate, channels, the library's tags: browser_parts.h FilterChips over this
+//                picker as its FilterSource; chips that do not fit are not shown). They narrow the search (with no
+//                text: the most used and the rest alike). Session state: a new picker starts unfiltered.
 //   size         SP.2: the right and bottom edges (and their corner) drag the picker wider / taller (ViewPrefs
 //                samplePickerWidth / Height: the app saves them). A name too long for its row is shortened in the
 //                middle ("Long kick ... room.wav") and shown whole in the tooltip and the info view; the row's
@@ -50,6 +54,7 @@
 #include "pq/library/search.h"
 #include "pq/ui/controls.h"
 #include "pq/ui/overlay.h"
+#include "pq/views/browser/browser_panel.h"  // BrowserFilters, FilterSource (SP.3)
 #include "pq/views/browser/preview_source.h"
 #include "pq/views/sample_drop.h"
 #include "pq/views/view_context.h"
@@ -58,6 +63,7 @@ namespace pq::views {
 
 namespace browser {
 class PreviewStrip;
+class FilterChips;
 }
 
 struct SamplePickerOptions {
@@ -69,7 +75,7 @@ struct SamplePickerOptions {
   std::string chooseText;  // BR.X: with onChoose, what Enter does, for the help text (e.g. "Set Convolution IR")
 };
 
-class SamplePicker : public ui::Control, public PreviewSource {
+class SamplePicker : public ui::Control, public PreviewSource, public FilterSource {
 public:
   SamplePicker(ViewContext& ctx, SamplePickerOptions options);
   ~SamplePicker() override;
@@ -101,6 +107,11 @@ public:
   float logicalWidth() const noexcept { return w_; }
   float logicalHeight() const noexcept { return h_; }
   bool nameCut(int32_t row) const noexcept;  // the row's name was shortened in the last paint
+  // SP.3: the places switch (item 0 "All places", then the index's places) and the filter chips.
+  ui::Dropdown& placeSwitch() const noexcept { return *places_; }
+  ui::Widget& filterChips() const noexcept;
+  int32_t place() const noexcept { return place_; }  // −1: all
+  void setPlace(int32_t place);
   ui::IRect listRectForTests() const noexcept { return listRect(); }
   // Blocks until the search in flight has delivered and applies it (tests and scenes: without a UI poster results are
   // applied only here).
@@ -115,6 +126,8 @@ public:
   static constexpr float kMinWidth = 380.0f, kMinHeight = 300.0f, kMaxSize = 4000.0f;
   static constexpr float kStripHeight = 64.0f;  // SP.2: the preview strip
   static constexpr float kEdge = 6.0f;          // SP.2: the resize grip along the right and bottom edges
+  static constexpr float kFilterRow = 26.0f;    // SP.3: the places switch and the chips
+  static constexpr float kPlacesWidth = 120.0f;
   static constexpr float kPointerGap = 12.0f;                // as the node menu's
   static constexpr float kHoverSlop = 4.0f;                  // BR.X: logical px the pointer moves before hover takes over
   void finishOpening() noexcept;        // shown at once (scenes, goldens)
@@ -147,6 +160,11 @@ public:
   void setSync(bool on) override;
   std::string_view previewHint() const noexcept override { return "Click a sample to hear it"; }
 
+  // ---- FilterSource (the chips) ----
+  const BrowserFilters& filters() const noexcept override { return filters_; }
+  const std::vector<std::string>& allTags() const noexcept override { return allTags_; }
+  void setFilters(BrowserFilters f) override;
+
 private:
   struct Metrics {
     int32_t pad, header, titleW, rowH, sortW, sortH;
@@ -166,6 +184,8 @@ private:
   void stopAudition();
   void savedSize();                           // SP.2: the size into ViewPrefs (the end of a resize drag)
   uint8_t edgeAt(ui::Vec2 p) const noexcept;  // SP.2: 1 right, 2 bottom, 3 the corner, 0 none
+  void libraryLists();                        // SP.3: the places switch's items and the tags, from the index searched
+  bool filtering() const noexcept { return place_ >= 0 || filters_.any(); }
   void close();
   void paintMenu(ui::PaintContext& ctx);
 
@@ -205,6 +225,12 @@ private:
   int32_t hoverRow_ = -1;
   std::vector<uint8_t> cut_;  // per row: its name was shortened in the last paint
   std::string tip_;           // the hovered row's whole name when it was shortened
+  // SP.3
+  ui::Dropdown* places_ = nullptr;
+  browser::FilterChips* chips_ = nullptr;
+  BrowserFilters filters_;
+  std::vector<std::string> allTags_;
+  int32_t place_ = -1;
 };
 
 // Opens the picker in `from`'s tree's overlay layer, focused, beside device point `at` exactly as openNodeMenu places

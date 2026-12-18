@@ -325,30 +325,33 @@ int32_t BrowserPanel::rowOf(std::string_view path) const {
   return -1;
 }
 
+void applyFilters(const BrowserFilters& f, library::SearchFilter& out) {
+  static constexpr double kDur[5][2] = {{0, 0}, {0, 1}, {1, 10}, {10, 60}, {60, 1e300}};
+  if (f.duration) {
+    out.minSeconds = std::max(1e-9, kDur[f.duration][0]);
+    out.maxSeconds = kDur[f.duration][1];
+  }
+  static constexpr float kBpm[4][2] = {{0, 0}, {1, 99.999f}, {100, 130}, {130.001f, 1e30f}};
+  if (f.bpm) {
+    out.minBpm = kBpm[f.bpm][0];
+    out.maxBpm = kBpm[f.bpm][1];
+  }
+  switch (f.rate) {
+    case 1: out.rates = {44100}; break;
+    case 2: out.rates = {48000}; break;
+    case 3: out.rates = {88200, 96000}; break;
+    case 4: out.rates = {176400, 192000, 352800, 384000}; break;
+    default: break;
+  }
+  out.channels = f.channels;
+  out.tags = f.tags;
+}
+
 library::SearchQuery BrowserPanel::currentQuery() const {
   library::SearchQuery q;
   q.text = query_;
   q.filter.collections = collections_;
-  // T5.11: the filter chips.
-  static constexpr double kDur[5][2] = {{0, 0}, {0, 1}, {1, 10}, {10, 60}, {60, 1e300}};
-  if (filters_.duration) {
-    q.filter.minSeconds = std::max(1e-9, kDur[filters_.duration][0]);
-    q.filter.maxSeconds = kDur[filters_.duration][1];
-  }
-  static constexpr float kBpm[4][2] = {{0, 0}, {1, 99.999f}, {100, 130}, {130.001f, 1e30f}};
-  if (filters_.bpm) {
-    q.filter.minBpm = kBpm[filters_.bpm][0];
-    q.filter.maxBpm = kBpm[filters_.bpm][1];
-  }
-  switch (filters_.rate) {
-    case 1: q.filter.rates = {44100}; break;
-    case 2: q.filter.rates = {48000}; break;
-    case 3: q.filter.rates = {88200, 96000}; break;
-    case 4: q.filter.rates = {176400, 192000, 352800, 384000}; break;
-    default: break;
-  }
-  q.filter.channels = filters_.channels;
-  q.filter.tags = filters_.tags;
+  applyFilters(filters_, q.filter);  // T5.11: the filter chips (SP.3: shared with the sample picker)
   switch (source_.kind) {
     case BrowserSource::Kind::Place: q.filter.places = source_.index < 64 ? (1ull << source_.index) : ~0ull; break;
     case BrowserSource::Kind::Category: q.filter.categories = 1u << source_.index; break;

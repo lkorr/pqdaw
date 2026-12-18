@@ -4293,3 +4293,10 @@ Per display (how it was drawn → what was wrong → what changed):
   unlocked, closed and lit while locked; tooltip and info "Lock envelopes"). The grid readout is back to its full 84 px
   (the right group's gaps went from 6 to 4 px to make room).
 - Goldens: the same 172 control-bar rows as LK.1, re-recorded (only the bar's right group moved / changed).
+
+## 2026-12-17 · SP.3 👁 · Places and filter chips in the Tab sample picker (task/SP.3-picker-filters)
+- What: a row under the picker's search: a places switch (All places, or one place of the library) and the browser's
+  own filter chips (duration, BPM, rate, channels: a click steps, a right-click back to Any; the library's tags: a
+  click filters by the tag). They narrow the list (with no text too). The chips are now one shared part of the browser
+  and the picker.
+- Goldens: arrangement-sample-picker (the filter row).
