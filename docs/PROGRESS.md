@@ -3036,3 +3036,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified (worker): -Affected -Slow once before the rebase (3 goldens + Linear-imager test fixed, exes re-run pass); after the rebase BR17.G + SI.1 cases 12/12; loop-length fixture br17g_imager_loop: 1551 vs 2574 samples per pass (Δ = 1023).
 - Perf / CPU-efficiency check: defaults only; no kernel change.
 - Notes/blockers: goldens stereo-imager-face, transient-detector-panel / -ticks; the tag is not in a golden and not checked live (REVIEW).
+
+## 2026-12-18 20:00 · FX.2 · task/FX.2-chorus-phaser-eq3 (merged 0d840d02)
+- Did: Chorus-Ensemble (Classic 1 tap / Ensemble 3 taps / Vibrato; Amount, Delay, Feedback + Invert, Width, High-pass, Warmth, Dry/Wet, embedded stereo LFO), Phaser-Flanger (Phaser 1–12 notches around Center, LFO + Env Follower; Flanger swept delay + Feedback / Invert; Doubler; Spread, Safe Bass, Warmth), EQ Three (−70 … +6 dB with kills, two crossovers via Multiband Split's crossover, 12 / 24 dB; no 48 dB).
+- Verified (worker): tests/app/test_fx2.cpp on the chaos pool: N notches for N = 2 / 4 / 8 within 10 % of Center; flanger notches 500 / 1500 / 2500 Hz within 2 %; EQ Three flat within 2e-7 dB, Low kill −64 dB at 40 Hz; chorus dry passes exactly, Vibrato delay 336 samples; -Affected: 3 load-timing checks failed, pass on re-run; depth rings 21 / 27 / 9 controls; goldens chorus-panel, phaser-panel, eq-three-panel.
+- Perf / CPU-efficiency check: unused mode paths not compiled, Feedback / Warmth free at 0; Phaser feedback runs per-sample (CP.3-like cost), not measured.
+- Notes/blockers: Notches shows "4.00"; no 48 dB slope; not checked live.
