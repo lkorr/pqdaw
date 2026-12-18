@@ -5394,3 +5394,11 @@ Options: (a) as built; (b) two bands (L / R), their controls kept equal by the m
 cables cannot drive them, so the module would need a "linked block" mechanism); (c) a Morph type as three bands
 crossfaded.
 Choice: (a); (b) / (c) are follow-ups if wanted.
+FX.1b: stereo is built without a linked-block mechanism — the band filters the left channel, a second svf the right
+one, reading the band's own Type / Stages / Q / Gain blocks and its Frequency moved by the right LFO channel's difference
+(one more svf per Auto Filter); Auto Pan's Panning takes each side's gain from its own LFO channel (Stereo Phase 1/2 =
+the classic pan). Morph is still out: the svf's mode is a const (one mode per instance), so Morph is three svfs per
+channel crossfaded (6 instead of 2 while it is on; switched off it would compile nothing), and the copied band display
+would keep drawing the band's own Type, not the morphed curve — it needs a display of the whole group's response first.
+Options: (a) no Morph; (b) Morph with a wrong curve; (c) Morph + a group-response display (≈ half a day).
+Choice: (a) until asked.

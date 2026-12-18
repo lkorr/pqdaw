@@ -4322,3 +4322,11 @@ Per display (how it was drawn → what was wrong → what changed):
   its tracks after yours. The status line says what came in; its Report button lists what did not (Session clips,
   devices — those come with AL.2 —, missing samples, other automation).
 - Try: import one of your own sets; check the Report.
+
+## 2026-12-17 · FX.1b 👁 · Stereo Auto Filter, Auto Pan's Phase (task/FX.1b-stereo-filter-pan)
+- What: Auto Filter's LFO is stereo now: Stereo Phase and Spin knobs beside LFO Amount; the left and right cutoffs
+  move apart by them (Stereo Phase 0: together). Auto Pan's Pan mode uses Stereo Phase too: at 0.50 (the default) it is
+  the classic left-right pan, at 0 both sides dip together.
+- Try: Auto Filter on a pad, LFO Amount up, turn Stereo Phase; Auto Pan in Pan mode, Stereo Phase 0.5 → 0.25 → 0.
+- Judge: where the two new knobs sit on Auto Filter's panel. The filter curve shows the left channel only.
+- Goldens: auto-filter-panel (two more knobs).
