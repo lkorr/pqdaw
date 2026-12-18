@@ -4422,3 +4422,9 @@ Per display (how it was drawn → what was wrong → what changed):
 - Judge: the look (big grey name, amber when off, green when in tune); whether the reference line is useful; the
   history strip's speed.
 - Goldens: tuner-panel (new).
+
+## 2026-12-18 · BR17.G 👁 · No hidden latency; latency tags on cables (task/BR17.G-no-hidden-latency)
+- What: a module that adds latency (a Limiter, a Stereo Imager set to Lin, a lookahead you chose) shows a small
+  "3.0 ms" tag on the cables leaving it, a quarter of the way along, in the z⁻¹ tag's colours.
+- Defaults: Stereo Imager Min (zero latency), Transient Detector Lookahead 0 ms.
+- Judge: the tag's place and size; whether "ms" or samples reads better.

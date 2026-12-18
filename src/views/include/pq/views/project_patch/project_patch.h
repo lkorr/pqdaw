@@ -171,6 +171,9 @@ struct Port {
 
 struct Node {
   NodeKind kind = NodeKind::Device;
+  // BR17.G: the latency the block reports (doc::reportedLatencySeconds, ms; a group: the largest inside it); > 0: the
+  // cables leaving it carry a latency tag (canvas). Not the 1-sample delay of a loop (Edge::delayed: its z⁻¹ tag).
+  float latencyMs = 0.0f;
   uint32_t band = kNone;
   doc::DeviceId device;        // Device
   std::string title;           // device display name, "Notes" / "Audio" (a lane), "Σ", "Mixer", "Out"

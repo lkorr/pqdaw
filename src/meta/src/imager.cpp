@@ -16,7 +16,7 @@ constexpr std::array<InputSpec, 2> kInputs = {{{"in", "In", InputDefault::Zero, 
 // Width INFERRED, not "stereo": a meta module with a fixed-width output is handed the MID of a wider cable (the
 // document lowering's takesMid rule) — this one must get both channels. (The body's pack is two channels either way.)
 constexpr std::array<OutputSpec, 1> kOutputs = {{{"out", graph::kWidthInfer}}};
-constexpr std::array<SettingSpec, 1> kSettings = {{{"mode", "Phase", 0.0, 0.0, 1.0, 2}}};
+constexpr std::array<SettingSpec, 1> kSettings = {{{"mode", "Phase", 1.0, 0.0, 1.0, 2}}};  // BR17.G: Minimum (zero latency) by default
 
 // The face's Boost switch (a data knob: a change re-designs the filters once per gesture).
 constexpr DataFieldSpec kDataFields[] = {
@@ -143,7 +143,7 @@ DataPtr imagerWithNodes(const DataValue* data, std::vector<dsp::ImagerNode> node
 }
 
 dsp::ImagerMode imagerMode(std::span<const double> settings) noexcept {
-  return !settings.empty() && settings[0] >= 0.5 ? dsp::ImagerMode::Minimum : dsp::ImagerMode::Linear;
+  return settings.empty() || settings[0] >= 0.5 ? dsp::ImagerMode::Minimum : dsp::ImagerMode::Linear;  // (BR17.G: Minimum the default)
 }
 
 std::vector<float> imagerPrepVector(const dsp::ImagerCurve& curve) {

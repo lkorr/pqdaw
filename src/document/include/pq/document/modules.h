@@ -494,6 +494,12 @@ std::optional<EqInfo> eqInfo(const Project& p, DeviceId eq);
 std::optional<std::pair<EqInfo, uint32_t>> eqOfBand(const Project& p, DeviceId band);
 // A value block's value in its curve's units (dB for a gain).
 double valueBlockUnits(const Device& valueBlock) noexcept;
+// BR17.G: the latency device `d` (a block, a module, any group) REPORTS, in seconds — the largest of its `latency` /
+// `lead` atoms (frames at 48 kHz + time: a cabled value block's units, else the atom's param) and its Imager EQ
+// engines in Linear mode (dsp::kImagerLatencySeconds), at any depth. The largest, not a sum: a module's lookaheads sit
+// on parallel paths (the Limiter's audio and detector). 0: none. What the circuit's cable tag shows (display only; the
+// compiler's graph::pathLatency is the truth for plugin-delay compensation).
+double reportedLatencySeconds(const Project& p, DeviceId d);
 
 struct EqBandOptions {
   DeviceId id;       // the group's (invalid: a fresh one)
@@ -676,7 +682,8 @@ BlockSet envelopeFollowerBlocks(IdSource& ids, const StockModuleOptions& o = {})
 //             modsource (drag onto a knob: a Depth cable) and its Amount jack (a plain cable from the atom's output).
 //   controls  Threshold 0 … 1 (default kTransientThreshold 0.5, tuned on the fixtures), Retrigger 5 … 500 ms (30 ms),
 //             Focus 250 Hz … 4 kHz (1 kHz: the prefilter's centre; coefficients per block), Lookahead 0 / 1 / 2 / 5 /
-//             10 ms (2 ms; a stepped curve feeding the leads' const `time`: a change recompiles)
+//             10 ms (BR17.G: 0 ms by default — no latency unless chosen; a stepped curve feeding the leads' const `time`: a
+//             change recompiles)
 //   lookahead the `lead`s REPORT Lookahead as latency on both outputs (they follow the leads), so the cables that meet
 //             them at a top-level block are aligned (lower.h "Aligned cables"; the track reports it, PDC): the bang fires
 //             at, or up to Lookahead before, the transient's first sample in the aligned audio (its detection delay is
@@ -1528,7 +1535,7 @@ struct StereoImagerOptions {
   DeviceId inGroup;      // the group it sits in, or none
   std::string name;      // "" = "Stereo Imager"
   ImagerPreset preset = ImagerPreset::Init;
-  dsp::ImagerMode mode = dsp::ImagerMode::Linear;
+  dsp::ImagerMode mode = dsp::ImagerMode::Minimum;  // BR17.G: zero latency by default
   double wide = 0.0, pan = 0.0;  // −2 … 2, −1 … 1
   double scale = 1.0;            // BR.AA: −2 … 2
   bool swap = false;
@@ -1541,7 +1548,7 @@ struct StereoImagerInfo {
   StereoImagerRoles roles;
   bool complete = false;
   dsp::ImagerCurve curve;                          // the engine's data
-  dsp::ImagerMode mode = dsp::ImagerMode::Linear;  // its setting
+  dsp::ImagerMode mode = dsp::ImagerMode::Minimum;  // its setting (BR17.G: absent = Minimum)
 };
 std::optional<StereoImagerInfo> stereoImagerInfo(const Project& p, DeviceId group);
 

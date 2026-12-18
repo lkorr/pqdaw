@@ -3,7 +3,7 @@
 // beat 1 to beat 1.25 (right silent) into a Math module on its path, equation A + B; the source is also cabled into the
 // detector (off the path), the detector's Bang into the gate of an Envelope (Mode Trigger, off the path), the
 // Envelope's output into the Math's B. So the right channel is the envelope alone and left − right the aligned audio.
-//   lookahead  Lookahead 2 ms (the default): 96 frames reported, the audio delayed by them at the Math (aligned
+//   lookahead  Lookahead 2 ms (set; BR17.G's default is 0): 96 frames reported, the audio delayed by them at the Math (aligned
 //              cables), and the envelope starts at or before the burst's first sample (never more than the Lookahead
 //              before it); Lookahead 0: no latency, the envelope starts after the burst by the detection delay only;
 //              10 ms: 480 frames. Interpreter == JIT
@@ -103,7 +103,8 @@ Played play(const Rig& r, bool jit = false) {
 
 TEST_CASE("TD.1 module: Bang → Envelope (Trigger) → the track's aligned audio; the envelope starts at or before the hit") {
   Rig r;
-  // Lookahead 2 ms (the default): the audio is delayed by 96 frames at the Math; the envelope leads it.
+  // Lookahead 2 ms (BR17.G: chosen; the default is 0): the audio is delayed by 96 frames at the Math; the envelope leads it.
+  setValue(r.store, r.td, "Lookahead", 0.002);
   {
     const Played a = play(r);
     CHECK(a.latency == 96);
@@ -187,5 +188,5 @@ TEST_CASE("TD.1 module: Out is the Bang (a Bool); the Amount element and jack ca
   CHECK(valueBlockUnits(*findDevice(p, test_blocks::member(p, td, "Threshold")).device) == doctest::Approx(dsp::kTransientThreshold));
   CHECK(valueBlockUnits(*findDevice(p, test_blocks::member(p, td, "Retrigger")).device) == doctest::Approx(0.03));
   CHECK(valueBlockUnits(*findDevice(p, test_blocks::member(p, td, "Focus")).device) == doctest::Approx(1000.0));
-  CHECK(valueBlockUnits(*findDevice(p, test_blocks::member(p, td, "Lookahead")).device) == doctest::Approx(0.002));
+  CHECK(valueBlockUnits(*findDevice(p, test_blocks::member(p, td, "Lookahead")).device) == doctest::Approx(0.0));  // (BR17.G: no latency by default)
 }

@@ -753,6 +753,25 @@ void ProjectCanvas::paintNodeOverlay(ui::PaintContext& ctx) {
         paint::box(dl, box, 3.0f * us, th.circuit.costBg, th.circuit.cost);
         paint::text(ctx, ctx.res.uiFonts->small, box, "z\xE2\x81\xBB\xC2\xB9", th.circuit.cost, ui::TextAlign::Center);
       }
+    // BR17.G: a latency tag on each cable leaving a block that reports latency (Node::latencyMs: a lookahead, a Linear
+    // Imager EQ; a group, the largest inside it) — "3.0 ms", a quarter of the way along it from its source, where it is
+    // added. Not on a loop's 1-sample delay (its z⁻¹ tag above), nor where nothing reports any.
+    if (text && !liftPass)
+      for (uint32_t k = 0; k < pp.edges.size(); ++k) {
+        const Edge& e = pp.edges[k];
+        if (e.from >= pp.nodes.size() || e.points.size() < 2) continue;
+        const Node& src = pp.nodes[e.from];
+        if (!(src.latencyMs > 0.0f) || !mine(src) || !shownNode(src)) continue;
+        const graph::Point2 p0 = e.points[0], p1 = e.points[1];
+        const Vec2 c = toDevice({p0.x + (p1.x - p0.x) * 0.25f, p0.y + (p1.y - p0.y) * 0.25f});
+        char label[24];
+        std::snprintf(label, sizeof label, src.latencyMs < 10.0f ? "%.1f ms" : "%.0f ms", static_cast<double>(src.latencyMs));
+        const ui::IRect box{static_cast<int32_t>(c.x) - static_cast<int32_t>(20.0f * us), static_cast<int32_t>(c.y) - static_cast<int32_t>(7.0f * us),
+                            static_cast<int32_t>(40.0f * us), static_cast<int32_t>(14.0f * us)};
+        if (!overlaps(box.toRect(), clip)) continue;
+        paint::box(dl, box, 3.0f * us, th.circuit.costBg, th.circuit.cost);
+        paint::text(ctx, ctx.res.uiFonts->small, box, label, th.circuit.cost, ui::TextAlign::Center);
+      }
     // BR.K: a tiny "!" beside a group's port where audio stops (Port::deadEnd, from the model): above the pin, on the
     // side its cables would leave (inputs left of it, outputs right).
     if (text)

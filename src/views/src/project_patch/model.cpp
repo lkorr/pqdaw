@@ -15,6 +15,7 @@
 #include "pq/document/main_path.h"
 #include "pq/document/meta.h"
 #include "pq/document/modules.h"
+#include "pq/meta/imager.h"
 #include "pq/document/note_devices.h"
 #include "pq/document/plugin_devices.h"
 #include "pq/document/racks.h"
@@ -132,6 +133,9 @@ struct DocDerived {
     bool audioIn = false, inRead = false, outFed = false, outRead = false;
   };
   std::optional<std::unordered_map<uint32_t, DeadEndFlags>> deadEnds;
+  // BR17.G: each device that reports latency (doc::reportedLatencySeconds: its lookaheads, a Linear Imager EQ) and every
+  // group around it, by device id, in ms (markLatencies); made once.
+  std::optional<std::unordered_map<uint32_t, float>> latencies;
   bool structureKept = false;  // SW-A-04 (carryDerived): only the pointer tables are made by prepare
   std::optional<doc::MainLinks> mainLinks;      // made once (one pass over the wires)
   std::optional<doc::VoiceContexts> contexts;  // GU.2: made at the first nested group (is it an instrument group?)
@@ -3025,11 +3029,41 @@ void markDeadEnds(ProjectPatch& pp, const doc::Project& project, DocDerived& der
 
 }  // namespace
 
+// BR17.G: Node::latencyMs — what each block reports as latency (a lookahead, a Linear Imager EQ), a group the largest
+// of its insides'. One pass over the devices for the few that report any, then their groups up; then one over the nodes.
+void markLatencies(ProjectPatch& pp, const doc::Project& project, DocDerived& derived) {
+  if (!derived.latencies) {
+    auto& map = derived.latencies.emplace();
+    const std::string imager = std::string(doc::kMetaDevicePrefix) + std::string(meta::kImagerType);
+    doc::forEachTrack(project, [&](const doc::Track& t, const doc::Track*) {
+      std::unordered_map<uint32_t, const doc::Device*> byId;
+      for (const doc::DevicePtr& d : t.devices) byId.emplace(d->id.value, d.get());
+      for (const doc::DevicePtr& d : t.devices) {
+        if (d->patch != "atom:latency" && d->patch != "atom:lead" && d->patch != imager) continue;
+        const float ms = static_cast<float>(doc::reportedLatencySeconds(project, d->id) * 1000.0);
+        if (!(ms > 0.0f)) continue;
+        for (const doc::Device* at = d.get(); at != nullptr;) {
+          float& v = map[at->id.value];
+          v = std::max(v, ms);
+          const auto it = byId.find(at->group.value);
+          at = at->group.valid() && it != byId.end() ? it->second : nullptr;
+        }
+      }
+    });
+  }
+  const auto& map = *derived.latencies;
+  if (map.empty()) return;
+  for (Node& n : pp.nodes)
+    if (n.kind == NodeKind::Device)
+      if (const auto it = map.find(n.device.value); it != map.end()) n.latencyMs = it->second;
+}
+
 ProjectPatch buildProjectPatch(const doc::Project& project, const doc::LoweredProject& lowered,
                                const doc::DeviceLibrary* devices, const LayoutOptions& options) {
   Builder b{project, lowered, devices, options};
   b.run();
   markDeadEnds(b.out, project, *b.derived);
+  markLatencies(b.out, project, *b.derived);
   return std::move(b.out);
 }
 
