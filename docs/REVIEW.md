@@ -4392,3 +4392,10 @@ Per display (how it was drawn → what was wrong → what changed):
 - Judge: the drag feel (the letter follows the pointer, a line marks where it lands); whether the name is a good handle.
 - Goldens: math-area-sketch (z1/z2/z3, 1x/2x) — the biquad's module starts as X, so its rows (and the left jacks'
   cables) are in a different order.
+
+## 2026-12-18 · BR17.K 👁 · Send / Return nodes (task/BR17.K-send-return-nodes)
+- What: two new blocks in Tab (type "send" / "return"): **Send** adds its input into a return track's bus (exactly as
+  a track's send knob at 0 dB does) and passes it on; **Return** plays that bus (everything sent to the return, before
+  its effects). Right-click › Bus picks the return. The mixers' send knobs and the return lanes are unchanged. A loop
+  through them (a Return whose track sends back into the same bus) is closed with a one-sample delay.
+- Judge: the names "Send A-Reverb" / "Return A-Reverb" on the blocks; whether a level knob on the Send is wanted.

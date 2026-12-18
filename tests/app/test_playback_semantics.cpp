@@ -553,3 +553,102 @@ TEST_CASE("probe_edges: --render refuses a default length of hours (L5)") {
   CHECK_FALSE(fs::exists(dir / "out.wav"));
   fs::remove_all(dir);
 }
+
+// ---- BR17.K: bus nodes (model.h "Bus nodes") ------------------------------------------------------------------------
+
+namespace {
+// A bus node at the end of track t's chain (series-wired by Proj::done), naming return `bus` (invalid: none).
+DeviceId busNode(Proj& p, TrackId t, bool send, TrackId bus) {
+  Device d;
+  d.id = p.store.ids().device();
+  d.patch = std::string(send ? kBusSendDevice : kBusReturnDevice);
+  d.kind = DeviceKind::AudioEffect;
+  if (bus.valid()) d.settings.push_back({std::string(kBusSetting), static_cast<double>(bus.value)});
+  const DeviceId id = d.id;
+  p.cmd(AddDevice{t, std::make_shared<const Device>(std::move(d)), kAppend});
+  return id;
+}
+uint32_t countAtoms(const Snapshot& s, const char* atom) {
+  auto lib = app::loadDeviceLibrary();
+  REQUIRE(lib.ok());
+  LowerOptions lo;
+  lo.library = &(*lib)->library();
+  uint32_t slot = 0;
+  lo.slotOf = [&](TrackId) { return slot++; };
+  auto low = lower(*s, lo);
+  REQUIRE_MESSAGE(low.ok(), (low.ok() ? std::string() : low.error().message));
+  uint32_t n = 0;
+  for (const auto& lp : low.value().patches)
+    for (graph::NodeIndex k = 0; k < lp->patch.nodeCount(); ++k)
+      n += lp->patch.node(k).kind == graph::NodeKind::Atom && lp->patch.node(k).atom == graph::atomId(atom);
+  return n;
+}
+}  // namespace
+
+TEST_CASE("bus nodes (BR17.K): a Send node adds into a return's bus as a 0 dB send of its input does (one sum with the "
+          "mixers' sends); a Return node reads the bus; a loop through them gets the one-sample feedback delay") {
+  // 1. A Send node at the end of a silent track's chain (fader at the bottom): the return plays what the node received
+  //    (the instrument before the track's pan law: the reference amplitude; the return's balance at centre: x 1).
+  {
+    Proj p;
+    const TrackId r = p.add(TrackKind::Return, "bus A");
+    const TrackId a = p.tone(0);
+    p.cmd(SetTrackVolume{a, -70.0f});
+    (void)busNode(p, a, true, r);
+    checkGain(render(p.done(), 3.0), 0, {1.0, 1.0});
+  }
+  // The same bus also summing a mixer send (post, 0 dB) from another track: both arrive (one sum).
+  {
+    Proj p;
+    const TrackId r = p.add(TrackKind::Return, "bus A");
+    const TrackId a = p.tone(0), b = p.tone(7);
+    p.cmd(SetTrackVolume{a, -70.0f});
+    (void)busNode(p, a, true, r);
+    p.cmd(SetSendLevel{b, r, 0.0f});  // b plays itself and its post send: its level at the master doubles
+    const Channels x = render(p.done(), 3.0);
+    checkGain(x, 0, {1.0, 1.0});
+    const auto t = cp(0);
+    checkGain(x, 7, {2.0 * t.first, 2.0 * t.second});
+  }
+  // 2. A Return node on another track's path: that track plays the bus (its own instrument is not heard).
+  {
+    Proj p;
+    const TrackId r = p.add(TrackKind::Return, "bus A");
+    const TrackId a = p.tone(0), b = p.tone(4);
+    p.cmd(SetSendLevel{a, r, 0.0f});
+    (void)busNode(p, b, false, r);
+    const Channels x = render(p.done(), 3.0);
+    const auto t = cp(0);
+    // a itself, the return (a's post send), and b (the bus, through b's pan law): a*t + a*t + a*t*t per channel.
+    checkGain(x, 0, {2.0 * t.first + t.first * t.first, 2.0 * t.second + t.second * t.second});
+    checkGain(x, 4, {0.0, 0.0});
+  }
+  // 3. A loop: b's Return node reads the bus, b's mixer sends back into it at -12 dB. Closed by a one-sample delay; the
+  //    signal decays (-12 dB per pass, b's pan law on top), finite.
+  {
+    Proj p;
+    const TrackId r = p.add(TrackKind::Return, "bus A");
+    const TrackId a = p.tone(0), b = p.add(TrackKind::Audio, "reader");
+    p.cmd(SetSendLevel{a, r, 0.0f});
+    (void)busNode(p, b, false, r);
+    p.cmd(SetSendLevel{b, r, -12.0f});
+    const Snapshot s = p.done();
+    CHECK(countAtoms(s, "z1") >= 1);
+    const Channels x = render(s, 3.0);
+    float peak = 0.0f;
+    for (const auto& ch : x)
+      for (float v : ch) {
+        REQUIRE(std::isfinite(v));
+        peak = std::max(peak, std::fabs(v));
+      }
+    CHECK(peak > 0.01f);
+    CHECK(peak < 4.0f);
+  }
+  // A Send node naming no return: a pass-through, nothing more.
+  {
+    Proj p;
+    const TrackId a = p.tone(0);
+    (void)busNode(p, a, true, TrackId{});
+    checkGain(render(p.done(), 3.0), 0, cp(0));
+  }
+}

@@ -1110,6 +1110,27 @@ inline constexpr std::string_view kValueOffAtZeroSetting = "offAtZero";
 bool offAtZeroNow(const Device& d) noexcept;
 std::string_view valuePatchText() noexcept;  // the patch every value block plays (devices.h valuePatch)
 
+// ---- Bus nodes (BR17.K; docs/plans/LX.md "BR17.K") ----------------------------------------------------------------
+// A BUS is a return track's input: the sum every mixer's send to it adds into (Mixer::sends; lower.h "Sends"). Two
+// blocks tap it from anywhere in any track's circuit, the return track named by their setting kBusSetting (its id;
+// 0 / no such return: no bus, the block only passes its input on):
+//   SEND X   (patch kBusSendDevice)    adds its input into bus X — summed at the return's input exactly as a mixer send
+//            at 0 dB is (one sum: the return's), and passes the input on (it may sit on a main path).
+//   RETURN X (patch kBusReturnDevice)  outputs bus X's sum: the return's own signal, before its effects (what a cable
+//            from the return's source carries), wired into its input kBusReturnInput — its main input is not read.
+// The mixers' sends and the return lanes stay as they are. A tap that closes a loop (a Return whose output reaches a
+// Send into the same bus, a track reading a bus it sends to) gets the lowering's one-sample feedback delay where the
+// loop closes, as every cross-track loop does. Kind AudioEffect; no params, the one setting.
+inline constexpr std::string_view kBusSendDevice = "BusSend";
+inline constexpr std::string_view kBusReturnDevice = "BusReturn";
+inline constexpr std::string_view kBusSetting = "bus";
+inline constexpr std::string_view kBusReturnInput = "from";  // the Return's input the lowering wires the bus into
+bool isBusSendDevice(const Device& d) noexcept;
+bool isBusReturnDevice(const Device& d) noexcept;
+bool isBusDevice(const Device& d) noexcept;  // either
+TrackId busOf(const Device& d) noexcept;     // the return it names (invalid: none)
+std::string_view busPatchText(bool send) noexcept;
+
 // ---- Instrument groups (IG.1-2; SPEC §15 2026-11-04 "instrument groups", 2026-11-06 "single-signal cables";
 // docs/plans/IG.md; pq/document/instrument_groups.h finds them) ------------------------------------------------------
 // A group whose main input is fed NOTES (it heads a MIDI track's main path, or a notes cable from a MIDI track's source
@@ -1292,6 +1313,9 @@ struct Wire {
   // (normalOverridden below is the document's side of the same rule). Raw, between two blocks (checkWire). The Math
   // module's typed A / B values are their jacks' normals (modules.h "the Math module").
   bool normal = false;
+  // BR17.K: lowering-internal, never stored: a cable the lowering makes for a Send node (model.h "Bus nodes") — its
+  // target `mixer` is the return's INPUT (its bus sum), not its mixer.
+  bool bus = false;
   // TL.1 (SPEC §15 2026-11-08 "track lanes in the circuit view"): a SOURCE wire's cable leaves its track's lane (the
   // project patch view's band lane) at this x: world units from the band's left edge (band-local, so it travels with the
   // band). None: TL.7 the lane's left end. View only — never lowered, a Meta change (SetWireTap).

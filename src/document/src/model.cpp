@@ -330,6 +330,34 @@ std::string_view valuePatchText() noexcept {
          "}\n";
 }
 
+// BR17.K: the bus nodes (model.h "Bus nodes").
+bool isBusSendDevice(const Device& d) noexcept { return d.patch == kBusSendDevice; }
+bool isBusReturnDevice(const Device& d) noexcept { return d.patch == kBusReturnDevice; }
+bool isBusDevice(const Device& d) noexcept { return isBusSendDevice(d) || isBusReturnDevice(d); }
+TrackId busOf(const Device& d) noexcept {
+  if (!isBusDevice(d)) return {};
+  const DeviceValue* s = d.setting(kBusSetting);
+  if (s == nullptr || !(s->value >= 1.0) || s->value > 4294967295.0) return {};
+  return TrackId{static_cast<uint32_t>(s->value)};
+}
+std::string_view busPatchText(bool send) noexcept {
+  // The Send passes its input on; the Return outputs `from`, which the lowering wires from the bus (its main input `x`,
+  // what a chain would feed it, is not read).
+  return send ? "patch BusSend {\n"
+                "  in    x   : audio global\n"
+                "  in    bus : real const = 0\n"
+                "  out   y   : audio global\n"
+                "  y = x\n"
+                "}\n"
+              : "patch BusReturn {\n"
+                "  in    x    : audio global\n"
+                "  in    from : audio global\n"
+                "  in    bus  : real const = 0\n"
+                "  out   y    : audio global\n"
+                "  y = from\n"
+                "}\n";
+}
+
 std::string_view groupPatchText() noexcept {
   // TX.groups: the In terminal is an output (`input` = x), the Out terminal an input (`output` → y). FD.2: no port
   // declares a width — a lane cable (any N) passes a group as a stereo or mono signal does; the chain after a group

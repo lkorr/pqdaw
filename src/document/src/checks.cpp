@@ -620,7 +620,7 @@ Status checkListDevice(ListKind k, const Device& dev, const DeviceIndex& index) 
     return invalid("'" + dev.patch + "' names a rack spawn, not a device patch (a rack is a group: ops::addRack)");
   const NoteDeviceType* note = noteDeviceTypeOf(dev);
   if (!isGroupDevice(dev) && !isValueDevice(dev) && !isMetaDevice(dev) && note == nullptr && !isPluginDevice(dev) &&
-      !(isAtomDevice(dev) && atomBlockPatch(atomDeviceName(dev)) != nullptr))
+      !isBusDevice(dev) /* BR17.K */ && !(isAtomDevice(dev) && atomBlockPatch(atomDeviceName(dev)) != nullptr))
     return invalid("'" + dev.patch + "' is not a block (a group, an atom block, a value block, a native engine, a "
                    "note device or a plugin)");
   if (dev.plugin && !isPluginDevice(dev)) return invalid("only a plugin device has a plugin description");
@@ -687,6 +687,13 @@ Status checkListDevice(ListKind k, const Device& dev, const DeviceIndex& index) 
           return invalid("a spread's shape is 0 … 2 and its seed a whole number 0 … " + std::to_string(kSpreadMaxSeed));
       }
     }
+  }
+  if (isBusDevice(dev)) {  // BR17.K (model.h "Bus nodes")
+    if (dev.kind != DeviceKind::AudioEffect) return invalid("a bus node is an audio effect");
+    if (dev.meta || !dev.params.empty()) return invalid("a bus node has no params and no meta modules");
+    for (const DeviceValue& v : dev.settings)
+      if (v.name != kBusSetting || !(v.value >= 0.0) || std::floor(v.value) != v.value)
+        return invalid("a bus node's one setting is 'bus': its return track's id (0: none)");
   }
   if (dev.editorW != 0.0f || dev.editorH != 0.0f) {  // PB.5 (model.h Device::editorW / editorH)
     if (!isPluginDevice(dev)) return invalid("only a plugin device has an editor size");
