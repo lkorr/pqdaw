@@ -4352,3 +4352,9 @@ Per display (how it was drawn → what was wrong → what changed):
   Notes picked by clicking go their span later, rounded to the grid (a bar's worth of notes lands a bar later). In the
   arrangement, duplicating a time range also copies the automation of the whole range.
 - Judge: the range's highlight in the piano roll.
+
+## 2026-12-18 · BR17.C 👁 · Clicking clips, Ctrl+L (task/BR17.C-selection-loop)
+- What: a click in a clip highlights the whole clip (its length is the selection), the playhead still goes where you
+  clicked (a thin line inside the highlight); Ctrl+L loops the clip, Ctrl+L again turns the loop off. A click on the
+  loop brace selects the looped section. In the piano roll Ctrl+L loops the highlighted range or the selected notes.
+- Judge: the click line inside the highlighted clip.

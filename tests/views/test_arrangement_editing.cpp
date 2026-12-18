@@ -162,10 +162,12 @@ TEST_CASE("arrangement editing: click selects and shows the clip; Shift adds, Ct
   CHECK(f.arr->selection().tracks == std::vector<doc::TrackId>{f.track("Strings").id});
   CHECK_FALSE(f.arr->timeSelection().has_value());  // a marker is not a range (Z fits the song)
 
-  // A click in a clip's body selects it and puts the marker there.
+  // A click in a clip's body selects it and puts the marker there. BR17.C (ticket 2026-12-17_18-33-33): the time
+  // selection is the clip's span (it was the marker: an empty selection); the marker is Selection::insert.
   f.d.click(f.body(bassB, kBar + 200));
   CHECK(f.selected(bassB));
-  CHECK(*f.arr->selection().time == TickRange{5 * kBar, 5 * kBar});
+  CHECK(*f.arr->selection().time == TickRange{f.get(bassB).start, f.get(bassB).start + f.get(bassB).length});
+  CHECK(f.arr->selection().insert == std::optional<Ticks>{5 * kBar});
 
   // Ctrl+A: every clip (the folded group's too).
   CHECK(f.d.press("Ctrl+A") == KeyResult::Action);
@@ -581,7 +583,7 @@ TEST_CASE("arrangement editing: split, duplicate, consolidate, Ctrl+Shift+D (one
   // Split at the insert marker (a click in the body at bar 3).
   size_t h = f.history();
   f.d.click(f.body(bassA, 2 * kBar + 300));
-  CHECK(*f.arr->selection().time == TickRange{2 * kBar, 2 * kBar});
+  CHECK(f.arr->selection().insert == std::optional<Ticks>{2 * kBar});  // BR17.C: the marker inside the clicked clip
   CHECK(f.d.press("Ctrl+E") == KeyResult::Action);
   CHECK(f.history() == h + 1);
   CHECK(f.starts("Bass") == std::vector<Ticks>{0, 2 * kBar, 4 * kBar, 8 * kBar, 12 * kBar});
@@ -1281,4 +1283,66 @@ TEST_CASE("arrangement editing (LK.1, real dispatch): automation follows a nudge
   CHECK(f.history() == h + 1);
   CHECK(vol(16 * kBar + kBar) == doctest::Approx(was(kBar)).epsilon(1e-4));
   CHECK(vol(16 * kBar + 3 * kBar) == doctest::Approx(was(3 * kBar)).epsilon(1e-4));
+}
+
+// BR17.C (ticket 2026-12-17_18-33-33: "clicking on a sample should highlight it, and ctrl l should loop around the
+// length of that sample").
+TEST_CASE("arrangement (BR17.C, real dispatch): a click in a clip's body selects it with its span as the time selection "
+          "(Play still starts at the click); Ctrl+L loops the clip, again: off; Ctrl+E and a paste use the click; a click "
+          "on the loop brace selects its span") {
+  Fixture f;
+  const doc::ClipRef bassA = f.clip("Bass", 0);
+  const Ticks a0 = f.get(bassA).start, a1 = a0 + f.get(bassA).length;
+  f.d.click(f.body(bassA, kBar + 200));
+  f.d.step();
+  {
+    const auto& sel = f.arr->selection();
+    REQUIRE(sel.clips.size() == 1);
+    CHECK(sel.clips[0].clip == bassA.clip);
+    REQUIRE(sel.time.has_value());
+    CHECK(*sel.time == TickRange{a0, a1});  // highlighted: the clip's span
+    CHECK_FALSE(sel.range);
+    REQUIRE(sel.insert.has_value());
+    CHECK(*sel.insert == f.ctx.startMarker());  // the click is where Play starts
+    CHECK(*sel.insert > a0);
+    CHECK(*sel.insert < a1);
+  }
+  // Ctrl+L: the loop is the clip.
+  size_t h = f.history();
+  CHECK(f.d.press("Ctrl+L") == KeyResult::Action);
+  CHECK(f.history() == h + 1);
+  CHECK(f.ctx.doc()->loop == doc::LoopRegion{a0, a1, true});
+  CHECK(f.d.press("Ctrl+L") == KeyResult::Action);  // again: off, the brace stays
+  CHECK(f.history() == h + 2);
+  CHECK(f.ctx.doc()->loop == doc::LoopRegion{a0, a1, false});
+  CHECK(f.d.press("Ctrl+L") == KeyResult::Action);
+  CHECK(f.ctx.doc()->loop == doc::LoopRegion{a0, a1, true});
+
+  // A click on the loop brace selects the loop's span over every row.
+  namespace am = arrangement_metrics;
+  const IRect ruler = f.d.rect(std::string(kArr) + "/ruler");
+  const float yLoop = static_cast<float>(ruler.y) + am::kRulerNumberRow + am::kRulerLoopRow * 0.5f;
+  f.d.click(f.lane("Strings", 6 * kBar));  // somewhere else first
+  f.d.step();
+  h = f.history();
+  f.d.click({f.arr->xOfTick(static_cast<double>(a0 + (a1 - a0) / 2)), yLoop});
+  f.d.step();
+  CHECK(f.history() == h);
+  {
+    const auto& sel = f.arr->selection();
+    REQUIRE(sel.time.has_value());
+    CHECK(*sel.time == TickRange{a0, a1});
+    CHECK(sel.range);
+    CHECK(sel.tracks.size() == f.arr->rows().size());
+    CHECK(std::any_of(sel.clips.begin(), sel.clips.end(), [&](const doc::ClipRef& c) { return c.clip == bassA.clip; }));
+  }
+
+  // Ctrl+E after a click in the body cuts the clip at the click.
+  f.d.click(f.body(bassA, kBar + 200));
+  f.d.step();
+  const Ticks at = *f.arr->selection().insert;
+  const size_t n0 = f.track("Bass").clips.size();
+  CHECK(f.d.press("Ctrl+E") == KeyResult::Action);
+  REQUIRE(f.track("Bass").clips.size() == n0 + 1);
+  CHECK(f.track("Bass").clips[1].start() == at);
 }

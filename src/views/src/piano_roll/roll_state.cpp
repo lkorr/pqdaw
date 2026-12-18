@@ -1534,6 +1534,38 @@ Ticks RollState::duplicateSpan() const {
   return hi - lo;
 }
 
+void RollState::loopSelection() {
+  if (!clip_) return;
+  TickRange r{0, 0};
+  if (timeRange_) {
+    r = *timeRange_;
+  } else {
+    Ticks lo = INT64_MAX, hi = INT64_MIN;
+    for (const doc::Note& n : clip_->notes)
+      if (selected(n.id)) lo = std::min(lo, n.start), hi = std::max(hi, n.start + n.length);
+    if (lo > hi) {
+      ctx.setStatus("Loop Selection: select notes or drag a time range first");
+      return;
+    }
+    const Grid g = grid();
+    if (g.enabled()) {
+      lo = g.lineAtOrBefore(lo);
+      hi = std::max(g.lineAtOrAfter(hi), lo + 1);
+    }
+    r = TickRange{lo, hi};
+  }
+  const doc::ClipLoop& l = clip_->loop;
+  const std::vector<uint32_t> keep = sel_;
+  const std::optional<TickRange> range = timeRange_;
+  keepTimeRange_ = true;
+  const bool same = l.enabled && l.start == r.start && l.end == r.end;
+  const bool done = same ? apply(doc::ops::setClipLoop(*ctx.doc(), ref_, doc::ClipLoop{false, l.start, l.end}), "Loop Off")
+                         : apply(doc::ops::loopClipToSelection(*ctx.doc(), ref_, r.start, r.end), "Loop Selection");
+  if (done) select(keep);  // (an edit's result selects its notes: this one has none)
+  keepTimeRange_ = false;
+  if (done && range) setTimeRange(range);
+}
+
 void RollState::select(std::vector<uint32_t> ids) {
   std::sort(ids.begin(), ids.end());
   ids.erase(std::unique(ids.begin(), ids.end()), ids.end());

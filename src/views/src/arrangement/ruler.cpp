@@ -53,6 +53,7 @@ public:
   void zoomAt(float x, double factor) override { v_.zoomAt(x, factor); }
   void scrollByPx(double px) override { v_.scrollByPx(px); }
   void locateAt(Ticks t, bool snap) override { v_.locateAt(t, snap); }
+  void selectTime(Ticks start, Ticks end) override { v_.editor().selectTime(start, end); }
   std::optional<Ticks> playhead() const override { return v_.playhead(); }
   ui::Widget* focusTarget() override { return &v_; }
 
@@ -629,7 +630,9 @@ bool Ruler::pointerImpl(const PointerEvent& e) {
       pressed_ = dragging_ = scrubbing_ = false;
       grab_ = {};
       // A click on a locator jumps there (Live); elsewhere it plays from the pointer (playing: jumps there).
+      // BR17.C: a click on the loop brace selects the loop's span (Live): Ctrl+D / Delete / Ctrl+L then act on it.
       if (click && g.grab == Grab::Locator) ax_->locateAt((*p.locators)[g.locator].tick, false);
+      else if (click && g.grab == Grab::Loop) ax_->selectTime(p.loop.start, p.loop.end);
       else if (click) scrubAt(pressTick_, pressMods_ | e.mods);
       return true;
     }

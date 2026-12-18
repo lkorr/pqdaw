@@ -61,6 +61,7 @@ ClipView::ClipView(ViewContext& ctx) : Widget("clip-view"), ctx_(ctx), state_(st
   bind("pianoroll.cut", [](ClipView& v) { v.cutSelection(); });
   bind("pianoroll.paste", [](ClipView& v) { v.paste(); });
   bind("pianoroll.duplicate", [](ClipView& v) { v.duplicateSelection(); });
+  bind("pianoroll.loopSelection", [](ClipView& v) { v.state().loopSelection(); });  // BR17.C
   bind("pianoroll.delete", [](ClipView& v) { v.deleteSelection(); });
   bind("pianoroll.quantize", [](ClipView& v) { v.quantizeSelection(); });
   // BR.AK: Legato, ×2, ÷2, Arpeggiate (the clip box's buttons; the selection, or the whole clip).

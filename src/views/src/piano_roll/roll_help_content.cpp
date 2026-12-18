@@ -82,6 +82,10 @@ constexpr HelpEntry kNotes[] = {
      "Puts a copy of the selected notes one section later, with their bends and pitch curves, and selects the copy, so "
      "pressing it again tiles. The section is the highlighted time range a drag over empty space leaves; for notes "
      "picked by clicking it is their span from the first start to the last end on the grid."},
+    {"{pianoroll.loopSelection}",
+     "Loop the selection",
+     "Sets the clip's loop to the highlighted time range (or the selected notes' span on the grid) and turns it on. "
+     "Pressing it again on the same range turns the loop off."},
     {"{pianoroll.copy} / {pianoroll.cut} / {pianoroll.paste}",
      "Copy, cut, paste",
      "The selected notes, with their bends and pitch curves, to and from the clipboard. A paste goes where you "

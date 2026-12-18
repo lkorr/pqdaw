@@ -746,6 +746,7 @@ public:
   bool toggleActive();
   bool reverseSelection();  // BR.E: R
   void selectAll();
+  void selectTime(Ticks start, Ticks end);  // BR17.C
   bool hasClipboard() const noexcept { return !clipboard_.clips.empty(); }
   ui::Menu* openContextMenu(ui::Vec2 at);
   // SX.6: the clip popup (pq/views/audio_clip/clip_menu.h, a modeless ui::RadialMenu): open while the selection is
@@ -1090,6 +1091,8 @@ public:
   virtual void zoomAt(float deviceX, double factor) = 0;
   virtual void scrollByPx(double devicePx) = 0;
   virtual void locateAt(Ticks tick, bool snapToGrid = true) = 0;
+  // BR17.C: a click on the loop brace selects its span (Live). The default (rulers without a time selection): nothing.
+  virtual void selectTime(Ticks /*start*/, Ticks /*end*/) {}
   virtual std::optional<Ticks> playhead() const = 0;
   virtual ui::Widget* focusTarget() = 0;
 };

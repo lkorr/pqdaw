@@ -119,7 +119,7 @@ TEST_CASE("roll Ctrl+D (DU.1 / BR17.A, real dispatch): the copies go right after
 
 // BR17.B (ticket 2026-12-17_18-13-52): Ctrl+D copies the TIME SELECTION, as Live does.
 TEST_CASE("roll Ctrl+D (BR17.B, real dispatch): clicked notes go one grid-rounded span later; a rubber band leaves a time "
-          "range and Ctrl+D tiles by it, the range and the selection moving to the copy") {
+          "range and Ctrl+D tiles by it, the range and the selection moving to the copy; Ctrl+L loops it, again: off") {
   Roll r;
   r.focusNotes();
   GridSpec g;
@@ -164,4 +164,18 @@ TEST_CASE("roll Ctrl+D (BR17.B, real dispatch): clicked notes go one grid-rounde
   CHECK(*r.view->state().timeRange() == TickRange{8 * kQ, 12 * kQ});
   CHECK(r.history() == h0 + 2);
 
+  // BR17.C: Ctrl+L loops the clip over the range (one step); again on the same range: loop off. The range stays.
+  CHECK(r.d.press("Ctrl+L") == KeyResult::Action);
+  CHECK(r.history() == h0 + 3);
+  CHECK(r.clip().loop == doc::ClipLoop{true, 8 * kQ, 12 * kQ});
+  CHECK(*r.view->state().timeRange() == TickRange{8 * kQ, 12 * kQ});
+  CHECK(r.view->selection().size() == 2);
+  CHECK(r.d.press("Ctrl+L") == KeyResult::Action);
+  CHECK(r.history() == h0 + 4);
+  CHECK(r.clip().loop == doc::ClipLoop{false, 8 * kQ, 12 * kQ});
+  // Without a range: the selected notes' span on the grid.
+  r.select({ids[0]});
+  CHECK_FALSE(r.view->state().timeRange().has_value());  // another selection drops the range
+  CHECK(r.d.press("Ctrl+L") == KeyResult::Action);
+  CHECK(r.clip().loop == doc::ClipLoop{true, 0, kQ});
 }

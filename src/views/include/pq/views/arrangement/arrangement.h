@@ -444,6 +444,9 @@ public:
     std::optional<TickRange> time;     // the time selection; start == end is the insert marker
     bool range = false;                // made by a drag over time (or Shift-extended): edits act on the time range
                                        // of `tracks`, not on whole clips
+    // BR17.C: the insert marker INSIDE a whole-clip selection: a click in a clip's body selects the clip (time = its
+    // span) and leaves the marker where it was clicked — a paste, a split (Ctrl+E) and the arrow keys start there.
+    std::optional<Ticks> insert;
     bool empty() const noexcept { return clips.empty() && tracks.empty() && !time; }
   };
   const Selection& selection() const noexcept;

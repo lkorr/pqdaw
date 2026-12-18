@@ -1192,11 +1192,13 @@ TEST_CASE("clip view (BR.D / BR17.A): copy then paste lands on the copied notes,
   CHECK(r.noteCount() == 4);
   CHECK(count(kQ + kQ / 2, kQ / 2, 0) == 1);
   CHECK(count(kQ + kQ / 2, kQ, 4) == 1);
-  // Ctrl+D duplicates the selection (the last paste) after it.
+  // Ctrl+D duplicates the selection (the last paste) one span later — BR17.B: the span rounded out to the grid.
   REQUIRE(r.view->selection().size() == 1);
+  const Ticks span = r.view->state().duplicateSpan();
+  CHECK(span >= kQ / 2);
   CHECK(r.d.press("Ctrl+D") == KeyResult::Action);
   r.d.step();
-  CHECK(count(2 * kQ, kQ / 2, 0) == 1);
+  CHECK(count(kQ + kQ / 2 + span, kQ / 2, 0) == 1);
   REQUIRE(r.ctx.store().undo());
   REQUIRE(r.ctx.store().undo());
   REQUIRE(r.ctx.store().undo());

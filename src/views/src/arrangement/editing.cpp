@@ -567,7 +567,7 @@ void Editor::selectTrack(doc::TrackId id, Mods mods) {
 }
 
 void Editor::nudgeMarker(int32_t cells) {
-  const Ticks from = sel_.time ? sel_.time->start : ctx_.startMarker();
+  const Ticks from = sel_.insert ? *sel_.insert : sel_.time ? sel_.time->start : ctx_.startMarker();
   const Ticks t = std::max<Ticks>(0, drag::stepByCells(grid(), from, cells));
   Selection s;
   s.tracks = sel_.tracks;
@@ -863,10 +863,13 @@ void Editor::press(const PointerEvent& e) {
         setSelection(selectionOfClips(std::move(clips)), true);
       }
     } else if (h.zone == 2) {
-      // The body: select the clip and put the insert marker there; a drag makes a time selection (Live).
+      // The body: select the clip and put the insert marker (where Play starts) there; a drag makes a time selection
+      // (Live). BR17.C (ticket 2026-12-17_18-33-33): the click leaves the CLIP'S SPAN as the time selection — the clip
+      // is highlighted and Ctrl+L / Ctrl+D act on its length — as a click on its title strip does (before, the body
+      // click left an empty time selection: no highlight, Ctrl+L disabled).
       Selection s = selectionOfClips({h.ref});
       const Ticks m = std::max<Ticks>(0, snapTick(tickAt(h.row, e.pos.x)));
-      s.time = TickRange{m, m};
+      s.insert = m;  // where a paste / a split go (Selection::insert)
       setSelection(std::move(s), true);
       drag_.kind = DragKind::Range;
       drag_.origin = m;
@@ -1587,7 +1590,9 @@ bool Editor::paste() {
     return false;
   }
   // Pasting again right after a paste goes after it (the pasted clips are still selected), like the clip view.
-  const Ticks at = (lastPaste_ && sel_.time == lastPaste_ && !sel_.range) ? sel_.time->end : sel_.time->start;
+  const Ticks at = (lastPaste_ && sel_.time == lastPaste_ && !sel_.range) ? sel_.time->end
+                   : sel_.insert && !sel_.range                              ? *sel_.insert  // BR17.C: the click in the clip
+                                                                             : sel_.time->start;
   if (!pasteAt(clipboard_, at, first, "Paste", false)) return false;
   lastPaste_ = sel_.time;
   return true;
@@ -1647,6 +1652,7 @@ bool Editor::splitSelection() {
   std::vector<Ticks> at;
   if (sel_.range && sel_.time->end > sel_.time->start) at = {sel_.time->start, sel_.time->end};
   else if (sel_.time->end == sel_.time->start) at = {sel_.time->start};
+  else if (sel_.insert) at = {*sel_.insert};  // BR17.C: a click in a clip's body: cut there
   else return false;  // whole clips selected: nothing to cut at (Live)
   const doc::Project& p = *ctx_.doc();
   std::vector<doc::ClipRef> clips;
@@ -1798,7 +1804,28 @@ bool Editor::deleteTime() {
 
 bool Editor::loopSelection() {
   if (!needRange("Loop Selection")) return false;
+  // BR17.C: Ctrl+L again on the same selection switches the loop off (Live toggles); the brace stays where it is.
+  const doc::LoopRegion& l = ctx_.doc()->loop;
+  if (l.enabled && l.start == sel_.time->start && l.end == sel_.time->end) {
+    if (const Status s = ctx_.store().dispatch(doc::Batch{"Loop Off", {doc::SetLoop{doc::LoopRegion{l.start, l.end, false}}}}); !s) {
+      ctx_.setStatus("Loop Selection: " + s.error().message);
+      return false;
+    }
+    return true;
+  }
   return apply(doc::ops::loopArrangementToSelection(*ctx_.doc(), sel_.time->start, sel_.time->end), "Loop Selection", false);
+}
+
+// BR17.C: the time range [start, end) over every row with the clips wholly inside it (a click on the loop brace).
+void Editor::selectTime(Ticks start, Ticks end) {
+  const auto rows = geo().rows();
+  if (rows.empty() || end <= start) return;
+  Selection s;
+  s.time = TickRange{start, end};
+  s.range = true;
+  for (const ArrangementRow& r : rows) s.tracks.push_back(r.id);
+  s.clips = clipsMeeting(0, static_cast<int32_t>(rows.size()) - 1, false, start, end, {});
+  setSelection(std::move(s), false);
 }
 
 // `0` (Q15): the selected clips are deactivated if any is active, else reactivated; with no clip selected, the

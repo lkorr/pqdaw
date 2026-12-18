@@ -611,6 +611,9 @@ public:
   // The length Ctrl+D shifts by: the time range's, else the selected notes' span from the first start's grid line to
   // the last end's (the span itself with the grid off). 0: nothing selected.
   Ticks duplicateSpan() const;
+  // BR17.C: Ctrl+L: the clip's loop brace = the time range (else the selected notes' span on the grid), loop on; the
+  // same range again while it loops: loop off (Live toggles). One undo step.
+  void loopSelection();
   // The clip's virtual fundamental as a denominator D (fundamental = reference / D; 0 = none), see the rule at its
   // definition (Q40). Ratio Up/Down and vertical drags step on its harmonics; the note area draws it (SPEC §4.3).
   std::optional<tuning::Rational> virtualFundamental() const;
