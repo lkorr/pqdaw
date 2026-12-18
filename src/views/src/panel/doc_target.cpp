@@ -407,6 +407,23 @@ public:
     // MD.5: a stepped control's arcs on the steps it switches over, for every drawer (MD.4 snapped only the panel's
     // generic rings: a stepped knob's own arcs ran between its steps).
     if (!arcs_.empty()) snapDepthArcs(arcs_, info(b).steps);
+    // FX.1c: the panel's own module modulating its control (a cable from inside this group: the Auto Filter's LFO / Env
+    // sum into its Frequency) keeps its arc innermost, whatever was touched last — the cables plugged in from outside
+    // stay where they are drawn, so a drag on one ring never moves another under the pointer.
+    if (arcs_.size() > 1) {
+      auto inside = [&](const DepthArc& a) {
+        const doc::Wire* w = doc::findWire(*s, a.wire);
+        if (w == nullptr) return false;
+        for (doc::DeviceId at = w->from; at.valid();) {
+          if (at == group_) return true;
+          const doc::Device* d = device(at);
+          if (d == nullptr) return false;
+          at = d->group;
+        }
+        return false;
+      };
+      std::stable_partition(arcs_.begin(), arcs_.end(), inside);
+    }
     return arcs_;
   }
   void beginDepth(doc::WireId) override { depth_.begin(); }
