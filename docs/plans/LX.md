@@ -170,3 +170,89 @@ checks only in a pqdaw you launched (by its PID), never the user's window. Verif
 cover the change plus the ones you add (`-Affected` only for document / lowering / shared headers; `-Slow` only for
 JIT / kernel / engine changes). Questions go in `docs/QUESTIONS.md` as `## Q?-<task>-a`; take the most reversible
 choice and continue. 👁 tasks: a short `docs/REVIEW.md` entry.
+
+# BR17 · the user's tickets on the first LX build (2026-12-17 evening)
+Each task: read the ticket's `report.md` (user text + the shot metadata) and its shots in `bug_reports/<stamp>/`
+(the main checkout: `C:\Users\Luke\Desktop\programming\pqdaw\bug_reports\`, git-ignored, not in your worktree); the
+ticket's `project*.pqd` reproduces it. Append `## Progress` to the report when done (never edit the user's text).
+Rules as "Rules for every task" above. Live parity is loose: where the user says "like Ableton", match Live's
+behaviour for that gesture, decide sensibly for the rest, don't file questions about it.
+
+## BR17.A · Transform menu round 2 (ticket 2026-12-17_18-17-11; w1)
+- **Inner ring** (closer to the centre) of one-shot actions that have no controls: Time ×2, Time ÷2, Legato, Reverse,
+  Invert (and any other control-less transform). A click applies at once (one undo each), **the menu stays open** so it
+  can be clicked again and again; no popover, no confirm. The outer ring keeps the transforms with controls + Generate.
+- **Hover descriptions** for every entry of the Ctrl+Q menu (both rings, the Generate sub-ring): what it does, in the
+  ring's centre or the Info panel, whichever the radial menu already supports for other menus; add it generally to
+  `RadialMenu` if missing.
+- **Q** while the popover is open = its Apply button (as Enter).
+- **Arpeggiate**: more styles, at least Live's Arpeggiator set (Up, Down, UpDown, DownUp, Up & Down, Down & Up,
+  Converge, Diverge, Con & Diverge, Pinky Up, Pinky UpDown, Thumb Up, Thumb UpDown, Play Order, Chord Trigger, Random,
+  Random Other, Random Once) + Steps / Distance (tuning degrees) / Rate / Gate; reuse the Arpeggiator module's style
+  code if it has one (one implementation).
+- **Chords need not start together** (shot 3: overlapping, staggered notes): Arpeggiate, Strum and the other
+  chord-wise transforms group notes by **overlap in time** (a chord = a maximal run of notes whose spans overlap),
+  never "same start tick only". Check every transform for the same silent no-op and fix it; a transform that cannot
+  act on the selection says why in the popover.
+- **Strum** moves note starts later / earlier by pitch order **without squeezing lengths to a minimum**: the default
+  keeps each note's length (the note shifts); a "Keep end" toggle gives Live's behaviour (end fixed, note shortens),
+  clamped so it never collapses notes to slivers. Shots 2 / 4 show what went wrong.
+- **Paste (Ctrl+V) must not delete the notes it lands on**: pasted notes stay selected on top, so they can be dragged
+  off leaving the originals. Same for Ctrl+D (DU.1 made both overwrite; undo that part). What happens to an exact
+  duplicate left stacked follows what dropping a moved note onto another does today.
+- Verify: `pq_tests_document` for the transforms, `pq_tests_views` default tier; gestures through real dispatch.
+
+## BR17.B · Duplicate like Live, everywhere (ticket 2026-12-17_18-13-52; w1)
+Live's rule: Ctrl+D copies **the time selection** (not the note / clip extent) and puts the copy right after it,
+then moves the selection to the copy, so repeated Ctrl+D tiles.
+- Piano roll: a rubber-band / ruler drag leaves a **time range** (grid-snapped, drawn as the highlighted section);
+  Ctrl+D shifts by that range's length. Notes picked by clicking (no range): the span from the first start to the
+  last end, rounded up to the grid. The selection (and the range) move to the copy.
+- Arrangement: a time selection across the selected lanes duplicates the range (clips cut at its edges, automation
+  with it per lock envelopes); whole clips selected: by the clips' span. Audio clips keep warp / fades / offsets.
+- Audit every other place Ctrl+D exists (automation points, drum sequencer, groove lane, device chain, canvases) and
+  make the timing ones follow the same rule. List what you checked in PROGRESS.
+
+## BR17.C · Arrangement selection / loop like Live (ticket 2026-12-17_18-33-33; w1)
+Clicking a clip selects it **and sets the time selection to its span** (highlight); Ctrl+L sets the loop brace to the
+selection (clip length) and turns loop on, again toggles it off as Live does. Go through Live's arrangement rules for
+click = insert marker, drag = time selection, clip click, Shift-extend, loop-brace click selecting its span, Ctrl+L,
+and fix the gaps you find (list them). Same in the piano roll where it applies.
+
+## BR17.D · Tab sample picker = a real browser (ticket 2026-12-17_18-34-22; w1)
+- A **left column** (places: User Library, Samples, added folders; collections) instead of the places dropdown, like
+  the Ctrl+Alt+B browser's sidebar; share that widget / model, don't fork it.
+- The list shows the **folder tree** of the chosen place (expandable folders, as the browser does), not a flat dump
+  with paths on the right; the flat ranked list appears only while there is search text.
+- **Tab closes** the picker when it is open (with or without search text).
+- Keeps: click audition, resize, preview strip, chips.
+
+## BR17.E · Padlock (ticket 2026-12-17_18-32-01; w1, small)
+Redraw the lock-envelopes padlock so the open state looks good and stays inside its box (shackle swung open within
+the bounds); move it to the **left of the piano-roll (MIDI keyboard) button** in the control bar. Many control-bar
+goldens move: expected; do it in the same branch as another w1 task so they are re-recorded once.
+
+## BR17.F · Math: `y=` in the Tab menu, x default, renamed inputs (ticket 2026-12-17_19-08-54; w2)
+- Typing `y=<expr>` (also `y = ...`) in the Tab node-menu search offers "Math: <expr>" as the top hit; Enter spawns a
+  Math module set to it (inputs created from its variables), on a cable too.
+- A new Math module's default variable is **x** (not A); keep the sequence after x sensible; update presets /
+  goldens that show A.
+- Renaming a variable in the expression while a cable is plugged into the old one: the cable **moves to the new
+  variable** when exactly one input was renamed (A to X), otherwise it is disconnected cleanly. No dangling port in a
+  broken state. Reproduce from the ticket first.
+
+## BR17.G · No hidden latency; latency shown on cables (ticket 2026-12-17_18-42-38; w2)
+- Stereo Imager inside a feedback loop lengthens the loop. Find where its latency comes from (lookahead / block
+  processing / the feedback edge's own block delay) and remove it: the default mode must be zero-latency; if a mode
+  genuinely needs lookahead (linear phase), only that mode reports latency. Check the feedback loop's implicit delay
+  too: as short as the engine allows, and subtracted from the Delay module's time where that is the loop's delay.
+- Audit every stock module / atom for reported or unreported latency; list them; remove what is avoidable.
+- Where latency remains, the **cable leaving that module shows a marker** (a small tag with ms / samples, like the
+  existing cable tags) so the user sees where it is added.
+- Verify: impulse-through-module tests (latency = 0 samples for each fixed module), a loop-length test for the ticket
+  patch, `-Affected -Slow`.
+
+## BR17.H · Return lane: the sum node sits at the lane start (ticket 2026-12-17_18-36-53; w2, small)
+The return (and master) lane's input sum node is placed at the left end of the lane so the whole cable after it takes
+inserts. The ticket's second idea (free Send X / Return X node pairs as wireless links) is **not** in this task: it
+changes what a bus is; the orchestrator asks the user.
