@@ -94,7 +94,7 @@ TEST_CASE("transform menu (real dispatch): Ctrl+Q at the pointer, a pick preview
                                           doc::ops::TransformKind::Humanize, doc::ops::TransformKind::Velocity})
     CHECK(ring.find(transformKey(k)) >= 0);
   // BR17.A: the one-shots sit on the inner ring, nearer the centre than the outer ring's transforms.
-  for (const char* q : {"time-double", "time-half", "legato", "reverse", "invert"}) {
+  for (const char* q : {"time-double", "time-half", "legato", "reverse", "invert-once"}) {
     const int32_t i = ring.find(q);
     REQUIRE_MESSAGE(i >= 0, q);
     CHECK(ring.innerOf(i));
@@ -103,7 +103,13 @@ TEST_CASE("transform menu (real dispatch): Ctrl+Q at the pointer, a pick preview
     CHECK(std::hypot(c.x - ring.centre().x, c.y - ring.centre().y) + ring.radiusOf(i) <
           std::hypot(o.x - ring.centre().x, o.y - ring.centre().y) - ring.radiusOf(ring.find("arpeggiate")));
   }
-  CHECK(ring.find("time") < 0);  // (Time, Reverse, Invert have no popover in the menu any more)
+  // Time and Invert keep their popovers on the outer ring (×3/2, ×2/3; the lowest / highest note as the axis).
+  for (const char* k : {"time", "invert"}) {
+    REQUIRE(ring.find(k) >= 0);
+    CHECK_FALSE(ring.innerOf(ring.find(k)));
+  }
+  CHECK(ring.find("reverse") >= 0);
+  CHECK(ring.innerOf(ring.find("reverse")));  // (Reverse has no settings: the inner ring only)
   REQUIRE(ring.find("Generate") >= 0);  // TF.2: the generators' category (its ring opens on hover)
   CHECK(ring.find("rhythm") >= 0);
   CHECK_FALSE(ring.shown(ring.find("rhythm")));
@@ -238,7 +244,7 @@ TEST_CASE("transform menu (real dispatch): the clip box's Transform button opens
   settle(r);
   RadialMenu& ring = radial(r);
   CHECK(ring.centreText() == "Transform\nwhole clip");
-  CHECK(ring.itemCount() == 9 + 1 + 3 + 5);  // the outer ring, Generate and its three, the inner ring's actions
+  CHECK(ring.itemCount() == 11 + 1 + 3 + 5);  // the outer ring, Generate and its three, the inner ring's actions
   clickItem(r, "velocity");
   settle(r);
   for (const doc::Note& n : r.clip().notes) CHECK(n.velocity == doctest::Approx(n.start == 0 ? 40.0f : 120.0f));  // the ramp
@@ -356,7 +362,7 @@ TEST_CASE("transform menu (BR17.A, real dispatch): the inner ring's actions appl
   CHECK(r.history() == h0 + 4);
   CHECK(starts(r) == std::vector<Ticks>{0, kQ / 2, kQ});
   // Reverse and Invert: no popover, no confirm.
-  clickItem(r, "invert");
+  clickItem(r, "invert-once");
   CHECK(r.history() == h0 + 5);
   {
     std::vector<int32_t> d;
@@ -373,8 +379,8 @@ TEST_CASE("transform menu (BR17.A, real dispatch): the inner ring's actions appl
   // Descriptions: the highlighted entry's text is the menu's info (what the Info view shows), on both rings and in
   // the Generate sub-ring.
   RadialMenu& ring = radial(r);
-  for (const char* key : {"arpeggiate", "strum", "ornament", "connect", "recombine", "quantize", "span", "humanize", "velocity",
-                          "time-double", "time-half", "legato", "reverse", "invert"}) {
+  for (const char* key : {"arpeggiate", "strum", "ornament", "connect", "recombine", "invert", "time", "quantize", "span", "humanize",
+                          "velocity", "time-double", "time-half", "legato", "reverse", "invert-once"}) {
     r.d.move(itemAt(r, key));
     r.d.step();
     CHECK_MESSAGE(!ring.info().body.empty(), key);
@@ -407,6 +413,27 @@ TEST_CASE("transform menu (BR17.A, real dispatch): the inner ring's actions appl
   CHECK_FALSE(r.ctx.store().inGesture());
   CHECK(r.history() == h1 + 1);
   CHECK(transformMemory(r.ctx).last == doc::ops::TransformKind::Humanize);
+
+  // The outer ring's Time and Invert popovers: x3/2, and the lowest note as the axis.
+  REQUIRE(r.ctx.store().undo());  // the humanize
+  r.d.step();
+  const std::vector<Ticks> s0 = starts(r);
+  r.select(ids);
+  openPopover(r, over, "time");
+  clickItem(r, "factor/\xC3\x97" "3/2");
+  CHECK(r.d.press("Q") != KeyResult::Unhandled);
+  r.d.step();
+  CHECK(starts(r) == std::vector<Ticks>{s0[0], s0[0] + (s0[1] - s0[0]) * 3 / 2, s0[0] + (s0[2] - s0[0]) * 3 / 2});
+  r.select(ids);
+  int32_t low = 1 << 20;
+  for (const doc::Note& n : r.clip().notes) low = std::min(low, n.pitch.equave() * 12 + n.pitch.degree());
+  openPopover(r, over, "invert");
+  clickItem(r, "axis/Lowest");
+  CHECK(r.d.press("Enter") != KeyResult::Unhandled);
+  r.d.step();
+  int32_t high = -(1 << 20);
+  for (const doc::Note& n : r.clip().notes) high = std::max(high, n.pitch.equave() * 12 + n.pitch.degree());
+  CHECK(high == low);  // mirrored below the lowest note: it is the highest now
 }
 
 TEST_CASE("transform menu (BR17.A, real dispatch): a staggered chord (shot 3) is arpeggiated and strummed from the popover; "

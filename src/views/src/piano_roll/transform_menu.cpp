@@ -32,9 +32,12 @@ std::string transformKey(TransformKind k) {
 namespace {
 
 // The outer ring: the transforms with controls (each opens its popover).
+// (Time and Invert are here for their other settings — ×3/2, ×2/3; the lowest / highest note as the axis — beside
+// their one-click forms on the inner ring.)
 constexpr TransformKind kMenuOrder[] = {TransformKind::Arpeggiate, TransformKind::Strum,    TransformKind::Ornament,
-                                        TransformKind::Connect,    TransformKind::Recombine, TransformKind::Quantize,
-                                        TransformKind::Span,       TransformKind::Humanize,  TransformKind::Velocity};
+                                        TransformKind::Connect,    TransformKind::Recombine, TransformKind::Invert,
+                                        TransformKind::Time,       TransformKind::Quantize,  TransformKind::Span,
+                                        TransformKind::Humanize,   TransformKind::Velocity};
 constexpr TransformKind kGenerators[] = {TransformKind::Rhythm, TransformKind::Seed, TransformKind::Stacks};  // TF.2
 
 // BR17.A: the inner ring: one-shot actions (no controls, no popover; a click applies, the menu stays open).
@@ -53,7 +56,7 @@ constexpr QuickAction kQuick[] = {
     {"legato", "Legato", "Every note lasts until the next note starts (the notes of a chord end together).", TransformKind::Span, 0, 0},
     {"reverse", "Reverse", "Plays the notes backwards in time: the last note first. Pitches, lengths and velocities stay.",
      TransformKind::Reverse, 0, 0},
-    {"invert", "Invert", "Turns the pitches upside down around the middle of the lowest and highest note, in steps of the tuning.",
+    {"invert-once", "Invert", "Turns the pitches upside down around the middle of the lowest and highest note, in steps of the tuning.",
      TransformKind::Invert, 0, 0},
 };
 
@@ -72,8 +75,9 @@ const char* infoOf(TransformKind k) {
     case TransformKind::Humanize: return "Small seeded random changes of timing, velocity and length.";
     case TransformKind::Velocity: return "A velocity ramp over time, a random spread, or velocities pulled towards their average.";
     case TransformKind::Reverse: return "Plays the notes backwards in time.";
-    case TransformKind::Invert: return "Turns the pitches upside down, in steps of the tuning.";
-    case TransformKind::Time: return "Stretches or squeezes the notes in time.";
+    case TransformKind::Invert:
+      return "Turns the pitches upside down, in steps of the tuning: around the middle, the lowest or the highest note.";
+    case TransformKind::Time: return "Stretches or squeezes the notes in time: \xC3\xB7" "2, \xC3\x97" "2, \xC3\x97" "3/2, \xC3\x97" "2/3.";
     case TransformKind::Rhythm: return "Makes a Euclidean rhythm on one pitch over the selected range (or the loop).";
     case TransformKind::Seed: return "Makes random notes in a range of tuning degrees over the selected range (or the loop).";
     case TransformKind::Stacks: return "Makes chords stacked from the tuning's own degrees over the selected range (or the loop).";
@@ -522,8 +526,11 @@ ui::RadialMenu* openTransformMenu(ViewContext& ctx, ui::Widget& from, ui::Vec2 a
   if (host.targets.empty()) return nullptr;
   std::vector<RadialItem> items;
   items.reserve(std::size(kMenuOrder) + std::size(kQuick) + 1);
-  for (const TransformKind k : kMenuOrder)
-    items.push_back(RadialItem::leaf(transformKey(k), std::string(doc::ops::transformName(k))).withInfo(infoOf(k)));
+  for (const TransformKind k : kMenuOrder) {
+    std::string label(doc::ops::transformName(k));
+    if (k == TransformKind::Time || k == TransformKind::Invert) label += "\xE2\x80\xA6";  // (its one-click form: the inner ring)
+    items.push_back(RadialItem::leaf(transformKey(k), std::move(label)).withInfo(infoOf(k)));
+  }
   // TF.2: the generators, one category (its ring opens on hover / click).
   {
     std::vector<RadialItem> gen;
@@ -551,8 +558,9 @@ ui::RadialMenu* openTransformMenu(ViewContext& ctx, ui::Widget& from, ui::Vec2 a
     if (shared->alive && !shared->alive()) return;
     for (const QuickAction& q : kQuick) {
       if (key != q.key) continue;
-      TransformParams t = transformMemory(ctx).params;  // (Invert: the remembered axis)
+      TransformParams t = transformMemory(ctx).params;
       t.kind = q.kind;
+      if (q.kind == TransformKind::Invert) t.invert.axis = doc::ops::InvertParams::Axis::Middle;
       if (q.kind == TransformKind::Time) t.time = {q.num, q.den};
       if (q.kind == TransformKind::Span) {
         t.span.mode = doc::ops::SpanParams::Mode::Legato;

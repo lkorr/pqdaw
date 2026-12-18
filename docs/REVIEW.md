@@ -4342,6 +4342,6 @@ Per display (how it was drawn → what was wrong → what changed):
   drag them off and the originals stay.
 - What (padlock): redrawn (open = the shackle lifted with one leg free, inside its box) and moved to the left of the
   computer-keyboard button.
-- Judge: the inner ring's size and spacing; the open padlock at 1× and 2×; whether Time ×3/2, ×2/3 and Invert around
-  the lowest / highest note (no longer in the menu) are missed.
+- Judge: the inner ring's size and spacing; the open padlock at 1× and 2×. (Time… and Invert… on the outer ring keep
+  ×3/2, ×2/3 and the lowest / highest axis.)
 - Goldens: the control-bar rows (the padlock moved and changed).
