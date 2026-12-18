@@ -155,6 +155,9 @@ struct alignas(32) WavetableLiveState {
   uint32_t ringPos;
   float sampleRate;
   uint64_t fromGen;
+  uint32_t stepVariant;  // CP.4: the per-frame pair's warp mode / corrections as `prepare` read them + 1 (0: none yet)
+  uint32_t stepOs;       // CP.4: `prepare`'s oversampling factor (liveFactor) for table generation stepOsGen
+  uint64_t stepOsGen;
 };
 
 // wavetable_shape (TMM.8): per lane the previous input position u (unclamped), the held |Δu| that picks the level,
@@ -472,7 +475,7 @@ static_assert(sizeof(FollowState) == 64 && sizeof(WindowState) == 256);
 static_assert(sizeof(TruePeakState) == 352);
 static_assert(sizeof(WavetablePosState) == 192);
 static_assert(sizeof(VoiceTapState) == 64);
-static_assert(sizeof(WavetableLiveState) == 864);  // (CP.3: + Bend's kept c)
+static_assert(sizeof(WavetableLiveState) == 896);  // (CP.3: + Bend's kept c; CP.4: + the per-frame pair's variant)
 static_assert(sizeof(WavetableShapeState) == 160);
 static_assert(sizeof(SampleReadState) == 160);
 static_assert(sizeof(SampleScrubState) == 32);

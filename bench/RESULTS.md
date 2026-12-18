@@ -1970,3 +1970,27 @@ calls are made. Options, none taken: (a) a per-frame call path for heavy kernels
 call): ≈ −20 %; (b) the loop's region at ×8 or ×4 (the user's quality trade; ×8 aliasing measured −89 dBFS vs −105);
 (c) the Frequency value's curve hoisted out of the loop (it is linear in its cable for Exp curves only through exp,
 not hoistable in general).
+
+## CP.4 (ticket 2026-12-17_23-52-58): per-frame kernel pairs in per-sample loops (pq_bench_patch_cpu, ship)
+CP.3 left the ticket's loop (Wavetable → VCA → its own pd + the Phase Accumulator's Frequency, inside the ×16 region,
+one inner frame a call) at ~15 % for one key: liveRun 41 % of it, the live kernel's layers around one frame
+(wavetableLiveK, liveSmall, liveSpan) 17 %, the Frequency value's curve 15 % (its exp is the work), JIT 11 %.
+Fix (general, pq/dsp/atoms.h "KernelFramePair"): a kernel may register an optional `prepare` (each block, at the loop's
+first frame) and `step` (frames 1, the kernel's exact result); the JIT calls them in per-sample Loop regions in the
+kernel's place (the interpreter calls the kernel). wavetable_live's step runs liveRun on the state in place (the 1-lane
+form for a lone voice on lane 0, the 8-lane form for more) without the layers and with the warp mode and the
+oversampling factor from prepare; curve's step is the one-frame call with its count fixed. Also the live kernel's
+"is this control 0" checks (8 a frame) are one AVX compare. Bit-exact (tests/dsp/test_wave_live.cpp,
+test_curve.cpp, tests/jit/test_jit_wave_live.cpp, tests/app/test_loop_frame_pair.cpp).
+A/B in one ship build, alternating runs (PQ_JIT_FRAME_PAIRS=0: the kernels' own calls; the shared allZero change in
+both), i7-11700F, another worker building (noisy: medians); armed copy of the ticket project, 1024-frame blocks.
+
+| Date | Commit | Row | before → after | Notes |
+|---|---|---|---|---|
+| 2026-12-18 | CP.4 | ticket project, 1 key held, ship, pairs off → on | 14.1 → 12.5 % (6 pairs: −10 … −15 % each) | main before CP.4: ~14.6 % (same session, pairs off without the allZero change) |
+| 2026-12-18 | CP.4 | ticket project, 3 keys held, ship, pairs off → on | 15.4 → 14.4 % (5 pairs, ±1 % noise) | the 8-lane step saves less: its liveRun<S8> is most of the frame |
+
+What stands between this and 1 %: the frame's own work at ×16 — liveRun alone is ~40 % of what is left (≈ 5 % of a
+core per voice group), the value curve's exp ≈ 7 %, the converters ≈ 4 %. Further steps would be the loop's region at
+a lower rate (the user's quality trade) or the live Wavetable's frame generated as IR in the loop body (its table reads
+and level choice inlined; a large port).

@@ -12,7 +12,9 @@
 #include <doctest/doctest.h>
 
 #include <array>
+#include <cstddef>
 #include <cstdio>
+#include <cstring>
 #include <functional>
 #include <string>
 #include <tuple>
@@ -358,6 +360,73 @@ TEST_CASE("wavetable_live (CP.3): calls of 1 … 7 frames equal one long call bi
     CHECK(same);
     CHECK(silent);
   }
+}
+
+// CP.4 (atoms.h "KernelFramePair"): the per-frame pair — prepare at a block's first frame, then step a frame a call —
+// gives what the kernel's own one-frame calls give, bit for bit (outputs and the whole state), in every warp mode with
+// and without corrections: a lone voice on lane 0 (in place), three voices (the 8-lane form, free lanes cleared), the
+// lone voice on lane 2 (the step's fallback to the kernel), a 1-lane op; no allocation.
+TEST_CASE("wavetable_live (CP.4): the per-frame pair equals one-frame kernel calls bit for bit") {
+  REQUIRE(pq::alloc_trap::installed());
+  const TablePtr t = build({ftfix::basic(BasicCycle::Saw), ftfix::basic(BasicCycle::Square)}, kSr);
+  FrameTableSlot slot(t);
+  constexpr uint32_t F = 900, kBlock = 64;
+  std::vector<float> src[6];
+  for (auto& v : src) v.resize(F * 8);
+  for (uint32_t i = 0; i < F; ++i)
+    for (uint32_t l = 0; l < 8; ++l) {
+      src[0][i * 8 + l] = static_cast<float>(std::fmod((0.003 + 0.0041 * l) * i, 1.0));
+      src[1][i * 8 + l] = static_cast<float>(0.5 + 0.5 * std::sin(0.01 * i + l));
+      src[3][i * 8 + l] = static_cast<float>(0.2 + 0.2 * std::sin(0.013 * i + l));
+      src[4][i * 8 + l] = static_cast<float>(0.3 + 0.3 * std::sin(0.017 * i + 2 * l));
+      src[5][i * 8 + l] = static_cast<float>(0.8 * std::sin(0.006 * i + 3 * l));
+    }
+  alignas(32) float warpP[8], modeV[8], corrV[8];
+  for (uint32_t l = 0; l < 8; ++l) warpP[l] = 0.1f * static_cast<float>(l) - 0.3f;
+  alignas(32) static const float zero8[8] = {};
+  const uint32_t mask = (1u << 2) | (1u << 6) | (1u << 7) | (1u << 8) | (1u << 9);
+  for (const uint32_t lanes : {8u, 1u})
+    for (const uint32_t mode : {0u, 1u, 2u})
+      for (const float corr : {0.0f, 1.0f}) {
+        CAPTURE(lanes);
+        CAPTURE(mode);
+        CAPTURE(corr);
+        std::fill(modeV, modeV + 8, static_cast<float>(mode));
+        std::fill(corrV, corrV + 8, corr);
+        const KernelFn fn = findKernel(Atom::WavetableLive, lanes, mask);
+        const KernelFramePair pair = findKernelFramePair(Atom::WavetableLive, lanes, mask);
+        REQUIRE(fn != nullptr);
+        REQUIRE(pair.step != nullptr);
+        REQUIRE(pair.prepare != nullptr);
+        const uint32_t W = lanes;
+        // Frame f with lane mask `m`, through `k`.
+        auto frame = [&](KernelFn k, State& st, std::vector<float>& out, uint32_t f, uint32_t m) {
+          const float* ins[10] = {src[0].data() + f * W, src[1].data() + f * W, warpP, src[3].data() + f * W,
+                                  src[4].data() + f * W, src[5].data() + f * W, zero8, zero8, modeV, corrV};
+          float* outs[1] = {out.data() + f * W};
+          KernelArgs a{ins, outs, st.mem.data(), &slot, 1, 10, 1, mask};
+          a.laneMask = m;
+          k(a);
+        };
+        const uint32_t masks[3] = {0x01u, 0x49u, 0x04u};
+        State kernel(Atom::WavetableLive, lanes, kSr), paired(Atom::WavetableLive, lanes, kSr);
+        std::vector<float> yk(F * W), yp(F * W, 1.0f);
+        for (uint32_t f = 0; f < F; ++f) frame(fn, kernel, yk, f, masks[f / 300]);
+        const uint64_t violations = pq::alloc_trap::countRtViolations([&] {
+          for (uint32_t f = 0; f < F; ++f) {
+            if (f % kBlock == 0) frame(pair.prepare, paired, yp, f, masks[f / 300]);  // (writes nothing it outputs)
+            frame(pair.step, paired, yp, f, masks[f / 300]);
+          }
+        });
+        CHECK(violations == 0);
+        CHECK(std::memcmp(yk.data(), yp.data(), yk.size() * sizeof(float)) == 0);
+        // The state: every byte but the pair's own word.
+        constexpr size_t kVar = offsetof(WavetableLiveState, stepVariant);
+        CHECK(std::memcmp(kernel.mem.data(), paired.mem.data(), kVar) == 0);
+        double peak = 0;
+        for (const float v : yk) peak = std::max(peak, std::fabs(static_cast<double>(v)));
+        CHECK(peak > 0.1);
+      }
 }
 
 TEST_CASE("wavetable_live: static controls agree with the baked table below 20 kHz (in-band tables)") {

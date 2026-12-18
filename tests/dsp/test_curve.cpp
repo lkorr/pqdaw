@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <numbers>
 #include <random>
 #include <string>
@@ -472,4 +473,36 @@ TEST_CASE("curve detents (TX.detent): flagged points; a drag holds there and rel
   CHECK(std::fabs(evalCurve(v, d[2])) < 1e-11);
   close(evalCurve(v, d[3]), 1.0, 1e-11);
   close(evalCurve(v, d[4]), 2.0, 1e-11);
+}
+
+// CP.4 (atoms.h "KernelFramePair"): the curve's per-frame step (no prepare: it keeps no state) gives the kernel's
+// one-frame call bit for bit, 1 and 8 lanes, a pattern or a block position.
+TEST_CASE("curve (CP.4): the per-frame step equals the kernel's one-frame call bit for bit") {
+  Curve shapes[3] = {curvePreset(CurvePreset::Octave, 20.0, 20000.0),
+                          curvePreset(CurvePreset::Logarithmic, 0.0, 1.0),
+                          curvePreset(CurvePreset::Linear, -1.0, 1.0)};
+  for (const Curve& c : shapes)
+    for (const uint32_t lanes : {8u, 1u})
+      for (const uint32_t spl : {0u, 1u}) {
+        CAPTURE(lanes);
+        CAPTURE(spl);
+        CurveSlot slot(compileCurve(c));
+        const KernelFn fn = findKernel(Atom::Curve, lanes, spl);
+        const KernelFramePair pair = findKernelFramePair(Atom::Curve, lanes, spl);
+        REQUIRE(fn != nullptr);
+        REQUIRE(pair.step != nullptr);
+        CHECK(pair.prepare == nullptr);
+        alignas(32) float x[8], convert[8] = {}, a[8], b[8];
+        for (uint32_t i = 0; i < 400; ++i) {
+          for (uint32_t l = 0; l < 8; ++l) x[l] = static_cast<float>(std::fmod(0.0137 * i + 0.11 * l, 1.2) - 0.1);
+          const float* ins[2] = {x, convert};
+          float* oa[1] = {a};
+          float* ob[1] = {b};
+          KernelArgs ka{ins, oa, nullptr, &slot, 1, 2, 1, spl};
+          KernelArgs kb{ins, ob, nullptr, &slot, 1, 2, 1, spl};
+          fn(ka);
+          pair.step(kb);
+          REQUIRE(std::memcmp(a, b, lanes * sizeof(float)) == 0);
+        }
+      }
 }

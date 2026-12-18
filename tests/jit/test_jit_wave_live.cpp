@@ -172,3 +172,80 @@ TEST_CASE("wavetable_live / wavetable_shape in oversample regions: interpreter =
     CHECK(peak > 0.2);
   }
 }
+
+// CP.4 (pq/dsp/atoms.h "KernelFramePair"): a feedback loop through wavetable_live inside its oversample region — its own
+// output, a sample late, into its phase distortion (the ticket 2026-12-17_23-52-58's loop shape: BR.B runs it one inner
+// frame a call). The JIT calls the kernel's per-frame pair there (prepare at the block's first frame, step per frame);
+// the interpreter calls the kernel: bit-identical, Mirror with corrections and Bend without, through a table swap and
+// its crossfade (the step's fallback to the kernel), at odd block sizes; nothing allocates.
+TEST_CASE("wavetable_live in a per-sample feedback loop: the JIT's per-frame pair == the interpreter's kernel (CP.4)") {
+  for (const char* modes : {"1, 1", "0, 0"}) {
+    CAPTURE(std::string(modes));
+    const std::string text = std::string(R"(
+patch L {
+  in ph : audio
+  param pos = 0.3 [0..1]
+  out y : audio
+  oversample(4, phase: ph) {
+    w = wavetable_live(ph, pos, 0.25, 0, 0, z1(w) * 0.6, 0, 0, )") + modes + R"(, 1)
+    y = w
+  }
+}
+)";
+    const Compiled c = compileText(text.c_str());
+    jit::CompileStats st;
+    {
+      Rig rig;
+      jit::CompileOptions o;
+      o.maxBlockFrames = 64;
+      o.maxVoiceGroups = 1;
+      o.resources = &rig.res;
+      REQUIRE(compiler().compile(c.sched, o, &st).ok());
+    }
+    CHECK(st.framePairs >= 1);
+    constexpr uint32_t kBlock = 37, kN = 37 * 80;
+    std::vector<float> phase(kN);
+    double acc = 0.0;
+    for (uint32_t n = 0; n < kN; ++n) {
+      phase[n] = static_cast<float>(acc);
+      acc += 330.0 / 48000.0;
+      acc -= std::floor(acc);
+    }
+    std::vector<float> outs[2];
+    uint64_t violations = 0;
+    for (int backend = 0; backend < 2; ++backend) {
+      CAPTURE(backend);
+      Rig rig;
+      auto img = buildImage(backend, c.sched, rig.res);
+      REQUIRE_MESSAGE(img.ok(), (img.ok() ? "" : img.error().message));
+      std::vector<float> in(64), out(64);
+      const float* inP[1] = {in.data()};
+      float* outP[1] = {out.data()};
+      for (uint32_t t0 = 0, blk = 0; t0 < kN; t0 += kBlock, ++blk) {
+        if (blk == 40) rig.swap(true);
+        std::copy_n(phase.begin() + t0, kBlock, in.begin());
+        eng::ProcessContext ctx;
+        ctx.frames = kBlock;
+        ctx.sampleRate = 48000.0;
+        ctx.sampleTime = t0;
+        ctx.in = inP;
+        ctx.numIn = 1;
+        ctx.out = outP;
+        ctx.numOut = 1;
+        violations += pq::alloc_trap::countRtViolations([&] {
+          pq::DenormalGuard dg;
+          (*img)->process(ctx);
+        });
+        rig.rec.quiescent(rig.reader);
+        outs[backend].insert(outs[backend].end(), out.begin(), out.begin() + kBlock);
+      }
+    }
+    CHECK(violations == 0);
+    REQUIRE(outs[0].size() == outs[1].size());
+    CHECK(std::memcmp(outs[0].data(), outs[1].data(), outs[0].size() * sizeof(float)) == 0);
+    double peak = 0;
+    for (const float v : outs[0]) peak = std::max(peak, std::fabs(static_cast<double>(v)));
+    CHECK(peak > 0.2);
+    CHECK(std::isfinite(peak));
+  }
+}

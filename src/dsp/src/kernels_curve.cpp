@@ -162,7 +162,29 @@ void curveKernel(const KernelArgs& a) noexcept {  // RT-safe
   else runShape<kSpl, false>(a, count, *D, convert);
 }
 
+// CP.4: the per-frame pair's step (atoms.h "KernelFramePair"): one frame of L lanes — what curveKernel does for
+// frames 1, its count a constant (8 lanes: one vector, no remainder loop; 1 lane: the scalar form), the same evalOne,
+// so the same bits. No prepare: the kernel keeps no state to hold one in.
+template <uint32_t L, bool kSpl>
+void curveStep(const KernelArgs& a) noexcept {  // RT-safe
+  if (a.frames != 1) return curveKernel<L, kSpl>(a);
+  const auto* slot = static_cast<const CurveSlot*>(a.resource);
+  const CurveData* D = slot != nullptr ? slot->acquire() : nullptr;
+  if (D == nullptr) return curveKernel<L, kSpl>(a);
+  const bool convert = a.in[1][0] != 0.0f;
+  if (D->segments > 1) runShape<kSpl, true>(a, L, *D, convert);
+  else runShape<kSpl, false>(a, L, *D, convert);
+}
+
 }  // namespace
+
+KernelFramePair findCurveFramePair(Atom a, uint32_t lanes, uint32_t specMask) noexcept {
+  if (a != Atom::Curve || specMask > 3u) return {};
+  const bool spl = (specMask & 1u) != 0;
+  if (lanes == 1) return {nullptr, spl ? &curveStep<1, true> : &curveStep<1, false>};
+  if (lanes == kGroupLanes) return {nullptr, spl ? &curveStep<kGroupLanes, true> : &curveStep<kGroupLanes, false>};
+  return {};
+}
 
 KernelFn findCurveKernel(Atom a, uint32_t lanes, uint32_t specMask) noexcept {
   if (a != Atom::Curve || specMask > 3u) return nullptr;
