@@ -302,7 +302,7 @@ TEST_CASE("wavetable_live (CP.3): calls of 1 … 7 frames equal one long call bi
   REQUIRE(pq::alloc_trap::installed());
   const TablePtr t = build({ftfix::basic(BasicCycle::Saw), ftfix::basic(BasicCycle::Square)}, kSr);
   FrameTableSlot slot(t);
-  constexpr uint32_t F = 900;
+  constexpr uint32_t F = 1200;
   std::vector<float> src[6];
   for (auto& v : src) v.resize(F * 8);
   for (uint32_t i = 0; i < F; ++i)
@@ -332,13 +332,14 @@ TEST_CASE("wavetable_live (CP.3): calls of 1 … 7 frames equal one long call bi
       a.laneMask = lanes;
       fn(a);
     };
-    const uint32_t masks[3] = {0xFFu, 0x49u, 0x04u};  // (8 lanes; 3: the 8-lane form; 1, free before: liveSmall, fresh)
+    // (8 lanes; 3: the 8-lane form; lane 2 alone, free before: liveSmall's copy, fresh; lane 0 alone: in place, fresh)
+    const uint32_t masks[4] = {0xFFu, 0x49u, 0x04u, 0x01u};
     State longCalls(Atom::WavetableLive, 8, kSr), shortCalls(Atom::WavetableLive, 8, kSr);
     std::vector<float> yl(F * 8), ys(F * 8, 1.0f);
-    for (uint32_t c = 0; c < 3; ++c) call(longCalls, yl, c * 300, 300, masks[c]);
+    for (uint32_t c = 0; c < 4; ++c) call(longCalls, yl, c * 300, 300, masks[c]);
     const uint64_t violations = pq::alloc_trap::countRtViolations([&] {
       uint32_t n = 1;
-      for (uint32_t c = 0; c < 3; ++c)
+      for (uint32_t c = 0; c < 4; ++c)
         for (uint32_t f = c * 300; f < (c + 1) * 300;) {
           const uint32_t m = std::min(n, (c + 1) * 300 - f);
           call(shortCalls, ys, f, m, masks[c]);

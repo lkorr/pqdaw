@@ -1262,20 +1262,26 @@ void liveSmall(const FrameTableSlot::Entry& e, WavetableLiveState& s, const Live
   alignas(32) float o1[8];
   for (uint32_t mk = active; mk != 0 && count < kLiveSparseLanes; mk &= mk - 1, ++count) {
     const uint32_t l = static_cast<uint32_t>(std::countr_zero(mk));
-    std::memcpy(reinterpret_cast<char*>(&ls) + kWords, reinterpret_cast<const char*>(&s) + kWords, sizeof(WavetableLiveState) - kWords);
-    for (uint32_t r = 0; r < kLaneRows; ++r) lr[r][0] = sr[r][l];
+    // Lane 0 of a single-lane call runs on the state in place (the 1-lane run reads and writes lane 0 of each row and
+    // the group words, nothing else); another lane through the scratch copy.
+    const bool inPlace = l == 0 && count == 0 && (active & (active - 1)) == 0;
+    if (!inPlace) {
+      std::memcpy(reinterpret_cast<char*>(&ls) + kWords, reinterpret_cast<const char*>(&s) + kWords, sizeof(WavetableLiveState) - kWords);
+      for (uint32_t r = 0; r < kLaneRows; ++r) lr[r][0] = sr[r][l];
+    }
     LiveArgs a = a0;
     for (uint32_t i = 0; i < kLiveInputs; ++i) {
       if (isConstInput(i)) continue;
-      if (splBit(a.spl, i)) {
-        a.in[i] = a0.in[i] + l;  // a pattern: the lane's value
+      if (splBit(a.spl, i) || n == 1) {
+        a.in[i] = a0.in[i] + l;  // a pattern, or the one frame: the lane's value in place
         continue;
       }
       for (uint32_t f = 0; f < n; ++f) buf[i][f] = a0.in[i][static_cast<size_t>(f) * 8 + l];
       a.in[i] = buf[i];
     }
-    liveDispatch<S1>(e, ls, a, n, o1, variant);
+    liveDispatch<S1>(e, inPlace ? s : ls, a, n, o1, variant);
     for (uint32_t f = 0; f < n; ++f) out[static_cast<size_t>(f) * 8 + l] = o1[f];
+    if (inPlace) return;
     for (uint32_t r = 0; r < kLaneRows; ++r) sr[r][l] = lr[r][0];
   }
   if (count == 0) return;
