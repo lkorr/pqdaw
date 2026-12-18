@@ -698,6 +698,7 @@ pq_add_test(pq_tests_document PERF  # FD.8: a chip's op + dispatch at 16 lanes (
     document/test_project_io.cpp
     document/test_edit_ops.cpp
     document/test_edit_transform.cpp  # TF.1: the note transformations (each op, seeds, tuning steps, JI members)
+    document/test_als_import.cpp  # AL.1: Ableton Live Sets (parse plain / gzip'd, import replacing / appended, the report)
     document/test_edit_pitch.cpp
     document/test_edit_time.cpp
     document/test_audibility.cpp
@@ -754,7 +755,7 @@ pq_add_test(pq_tests_document PERF  # FD.8: a chip's op + dispatch at 16 lanes (
     document/test_drum_kit.cpp  # DR.1: the Drum Sampler preset (16 pads), kits, roles / choke groups / keys, the name guess, drumRoleKeys
     document/test_flatten.cpp  # FZ.4: Flatten / Bounce to New Track / Consolidate audio ops (one undo step, clip placement, SetTrackKind, round trip)
     document/test_note_devices.cpp  # AP.2: note devices (the arpeggiator): the engine's table, notes-link edits, chainStages, the dissolve, note chains
-  DEPS pq_doc pq_engine)
+  DEPS pq_doc pq_engine zlibstatic)  # zlib: AL.1's test gzips its fixture as Live does
 
 # library (T5.9): index builds and revalidation on synthetic trees in %TEMP% (2k files; 200k in `slow`), the index
 # file + journal, the change watcher (latency in `perf`), search vs a brute-force reference scorer (200k-entry

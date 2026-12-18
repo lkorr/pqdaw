@@ -23,6 +23,7 @@
 #include "pq/document/pitch_resolve.h"
 #include "pq/graph/types.h"
 #include "pq/document/serialize.h"
+#include "pq/views/als_import.h"
 #include "pq/views/arrangement/automation.h"
 #include "pq/views/browser/library.h"
 #include "pq/views/devices/analysis.h"
@@ -918,9 +919,40 @@ void ViewContext::requestOpen() {
   guardUnsaved([this] {
     dialogs_->chooseProjectToOpen([this](std::string picked) {
       if (picked.empty()) return;
+      if (isAlsPath(picked)) {  // AL.1: a Live Set opens as a new project holding it
+        (void)importAbletonSetFile(picked, true);
+        return;
+      }
       (void)openProject(projectDirFromPickedPath(picked));
     });
   });
+}
+
+void ViewContext::requestImportAls() {
+  if (!dialogs_) {
+    setStatus("Import Ableton Set: no file dialog available");
+    return;
+  }
+  guardUnsaved([this] {
+    dialogs_->chooseAbletonSet([this](std::string picked) {
+      if (!picked.empty()) (void)importAbletonSetFile(picked, true);
+    });
+  });
+}
+
+bool ViewContext::importAbletonSetFile(const std::string& pathUtf8, bool asNewProject, doc::TrackId after) {
+  auto r = importAbletonSet(*this, pathUtf8, asNewProject, after);
+  if (!r) {
+    setStatus("Import Ableton Set: " + r.error().message);
+    return false;
+  }
+  lastImportReport_ = std::move(r->report);
+  setStatus(std::move(r->status), StatusAction{"Report", [this] {
+                std::string text;
+                for (const std::string& l : lastImportReport_) text += l + "\n";
+                if (dialogs_) dialogs_->showReport("Ableton Set import", text);
+              }});
+  return true;
 }
 
 void ViewContext::requestSave(std::function<void()> then) {
@@ -1891,6 +1923,7 @@ void ViewContext::registerGlobalActions() {
   add("mapping.toggleMidiMap", [this] { setMidiMapMode(!midiMapMode_); });  // VP.9
   // MM.2: Esc cancels a pending MIDI Learn, else ends MIDI Map mode (as Live's); with neither it is not this (falls through).
   add("mapping.cancel", [this] { (void)cancelMidiMapping(); }, [this] { return learnOnce_ || midiMapMode_; });
+  add("file.importAls", [this] { requestImportAls(); }, [this] { return dialogs_ != nullptr; });  // AL.1
   add("file.exportScala", [this] { exportScalaTuning(*this, TuningTarget::forProject()); },
       [this] { return dialogs_ != nullptr; });  // VP.8
   add("file.relinkSamples",

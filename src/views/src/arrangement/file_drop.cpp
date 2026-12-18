@@ -4,6 +4,8 @@
 // surface's (EditSurface::dropSpotAt, axis, dropInsert).
 // MF.2: MIDI files in the same drop are imported at the drop spot (pq/views/midi_import.h): onto the row's MIDI track,
 // else new MIDI tracks after the row (below the tracks: at the end); with audio files, both join one undo step.
+// AL.1: Ableton Live Sets (.als) in a drop are imported after the project's tracks (pq/views/als_import.h), each one
+// undo step, before the drop's audio / MIDI files.
 
 #include <algorithm>
 #include <cmath>
@@ -11,6 +13,7 @@
 
 #include "internal.h"
 #include "lane_paint.h"
+#include "pq/views/als_import.h"
 #include "pq/views/browser/library.h"
 #include "pq/views/browser/library_load.h"
 #include "pq/views/file_probes.h"
@@ -53,6 +56,7 @@ void FileDrop::classify(const DragPayload& p) {
   audio_.clear();
   folders_.clear();
   midi_.clear();
+  als_.clear();
   presets_ = others_ = 0;
   FileProbes& probes = view_.context().fileProbes();
   probes.clear();  // a new session: files may have changed since the last one
@@ -63,15 +67,18 @@ void FileDrop::classify(const DragPayload& p) {
       case ProbedFile::Kind::Folder: folders_.push_back(f.path); break;
       case ProbedFile::Kind::Midi: midi_.push_back(f.path); break;
       case ProbedFile::Kind::Preset: ++presets_; break;
-      default: ++others_; break;
+      default:
+        if (isAlsPath(f.path)) als_.push_back(f.path);
+        else ++others_;
+        break;
     }
   }
   probes.setListener([this] { probesArrived(); });
   // What cannot be dropped here says so in the status line (once per session).
   std::string why;
   if (presets_) why = plural(presets_, "preset or device file", "preset or device files") + " skipped: drop presets onto a device chain";
-  else if (others_ && audio_.empty() && midi_.empty() && folders_.empty())
-    why = "Only audio files, MIDI files and folders can be dropped here";
+  else if (others_ && audio_.empty() && midi_.empty() && folders_.empty() && als_.empty())
+    why = "Only audio files, MIDI files, Live Sets and folders can be dropped here";
   if (!why.empty()) view_.context().setStatus(why);
 }
 
@@ -183,6 +190,7 @@ DropFeedback FileDrop::over(EditSurface& s, const DragPayload& p, Vec2 pos, Mods
     plan_ = {};
     damageGhosts();
     // MIDI files import here (not onto returns / the master); folders become browser places.
+    if (!als_.empty()) return {DropEffect::Copy, Cursor::Arrow};  // AL.1: anywhere on the lanes (after the tracks)
     if (!midi_.empty())
       return target_.kind == SampleDropTarget::Kind::Refused ? DropFeedback{DropEffect::None, Cursor::NotAllowed}
                                                              : DropFeedback{DropEffect::Copy, Cursor::Arrow};
@@ -246,6 +254,16 @@ DropEffect FileDrop::drop(EditSurface& s, const DragPayload& p, Vec2 pos, Mods m
   if (fb.effect == DropEffect::None) {
     ctx.fileProbes().setListener(nullptr);
     return DropEffect::None;
+  }
+  if (!als_.empty()) {  // AL.1: each set's tracks after the project's last top-level track
+    for (const std::string& f : als_) {
+      const doc::Project& pr = *ctx.doc();
+      (void)ctx.importAbletonSetFile(f, false, pr.tracks.empty() ? doc::TrackId{} : pr.tracks.back()->id);
+    }
+    if (audio_.empty() && midi_.empty()) {
+      ctx.fileProbes().setListener(nullptr);
+      return DropEffect::Copy;
+    }
   }
   if (!folders_.empty()) {  // folders offered to the browser as places
     uint32_t added = 0;

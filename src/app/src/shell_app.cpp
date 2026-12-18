@@ -74,7 +74,9 @@ struct Ticket {
   uint32_t request;
 };
 
-const SDL_DialogFileFilter kProjectFilter[] = {{"pqdaw project (project.pqd)", "pqd"}};
+// AL.1: Open also takes an Ableton Live Set (imported as a new project).
+const SDL_DialogFileFilter kProjectFilter[] = {{"pqdaw project (project.pqd)", "pqd"}, {"Ableton Live Set (*.als)", "als"}};
+const SDL_DialogFileFilter kAlsFilter[] = {{"Ableton Live Set (*.als)", "als"}};
 const SDL_DialogFileFilter kScalaFilter[] = {{"Scala scale (*.scl)", "scl"}};
 const SDL_DialogFileFilter kMidiFilter[] = {{"MIDI file (*.mid)", "mid;midi"}};
 const SDL_DialogFileFilter kPatchFilter[] = {{"pqdaw patch (*.pqp)", "pqp"}};  // T4.2: View > Open Patch in Circuit View
@@ -113,8 +115,17 @@ public:
 
   void chooseProjectToOpen(PathCallback done) override {
     pending_ = std::move(done);
-    SDL_ShowOpenFileDialog(&SdlFileDialogs::onResult, new Ticket{eventType_, ++request_}, window_, kProjectFilter, 1, nullptr,
+    SDL_ShowOpenFileDialog(&SdlFileDialogs::onResult, new Ticket{eventType_, ++request_}, window_, kProjectFilter, 2, nullptr,
                            false);
+  }
+  void chooseAbletonSet(PathCallback done) override {  // AL.1: File > Import Ableton Set
+    pending_ = std::move(done);
+    SDL_ShowOpenFileDialog(&SdlFileDialogs::onResult, new Ticket{eventType_, ++request_}, window_, kAlsFilter, 1, nullptr,
+                           false);
+  }
+  void showReport(std::string_view title, std::string_view text) override {  // AL.1: the import report
+    const std::string t(title), m(text);
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, t.c_str(), m.c_str(), window_);
   }
   void chooseProjectToSave(std::string_view suggestedName, PathCallback done) override {
     pending_ = std::move(done);
