@@ -2940,3 +2940,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_views + pq_tests_ui default tiers pass; real-dispatch tests (click/stop/scrub, edge resize remembered, long-name tooltip, drag-to-lane = one clip one undo); the "click places" test now checks double-click (D2); picker + browser tests 30/30 after rebase; live check (worker pqdaw): opens over the real library, names in full; clicks/edge drags not driven live (no sound / settings writes).
 - Perf / CPU-efficiency check: one background waveform worker, newest request wins; playhead redraw 30 Hz only while playing; middle-ellipsis measures only clipped visible rows.
 - Notes/blockers: arrangement-sample-picker golden re-recorded; Q?-SP.2-a (no places / tag chips: the browser's chips are tied to its panel).
+
+## 2026-12-17 · LK.1b + SP.3 👁 · task/LK.1b-lock-icon, task/SP.3-picker-filters
+- Did: LK.1b: Lock Envelopes as an 18 px padlock (open / closed + lit) at the bar's right end, grid readout back to 84 px (four gaps 6 → 4 px), removed a waveform cache SP.2's live run had committed into tests/views/fixtures/audio. SP.3: the browser's filter chips decoupled from BrowserPanel (FilterSource + shared applyFilters); the Tab picker gets a places dropdown + chips (duration, BPM, rate, channels, tags) narrowing search and the most-used list.
+- Verified: pq_tests_views default (both); playback test_note_stage_render.cpp (pianoroll-arp-preview); picker + browser files 32 cases, real dispatch (chip steps / right-click reset, tag chip, place via menu + search).
+- Perf / CPU-efficiency check: UI-only; filters reuse the existing index query, no per-frame work.
+- Notes/blockers: control-bar goldens re-recorded twice (LK.1, LK.1b) + arrangement-sample-picker; SP.3 not checked live; several builds OOM-killed and retried at 2–4 threads.
