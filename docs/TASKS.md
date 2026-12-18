@@ -1299,6 +1299,7 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [ ] **AL.2 .als import: devices** (plan LX §AL.2; w1, after FX.2)
 - [x] **LF.1 👁 LFO like Live's: waveform display, Hz / ♪, Jitter, Smooth, Random, Wander, Hold, Retrigger** (plan LX §LF.1; w2) *(merged; atoms only: 7 shapes (Random = noise_step per wrap, Wander glides), 23 synced values, Jitter / Smooth offAtZero knobs (recompile only at the 0 crossing), Hold, Retrigger via Trig jack, generic `plot` element; ~22 goldens; idle LFO +70 ns/block from the display tap → LF.2; Q?-LF.1-a)*
 - [ ] **LF.2 An LFO wired to nothing costs nothing (its display tap stops keeping it computing when no face shows it)** (follow-up of LF.1, not scheduled in a lane yet)
-- [ ] **FX.1 👁 Auto Pan + Auto Filter (embedded LFO), panel editor improvements** (plan LX §FX.1; w2)
+- [x] **FX.1 👁 Auto Pan + Auto Filter (embedded LFO), panel editor improvements** (plan LX §FX.1; w2) *(merged; Auto Pan (stereo LFO, Panning / Tremolo), Auto Filter (Drive → EQ Band → Dry/Wet, LFO + Env Follower on cutoff), panels from embedded / copied pieces; editor: cross-panel copy/paste, Add menu, Embed Panel, multi-select inspector; missing: Auto Filter stereo / Spin + Morph, Panning ignores Stereo Phase → FX.1b; Q?-FX.1-a; no CPU A/B)*
+- [ ] **FX.1b 👁 Auto Filter: second linked band (LFO Stereo Phase / Spin per channel) + Morph; Auto Pan Panning uses Stereo Phase like Live** (w2, before FX.2)
 - [ ] **FX.2 👁 Chorus-Ensemble, Phaser-Flanger, EQ Three** (plan LX §FX.2; w2)
 - [ ] **FX.3 👁 Tuner (tuning-aware, analysis off the audio thread)** (plan LX §FX.3; w2)
