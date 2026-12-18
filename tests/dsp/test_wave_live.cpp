@@ -332,7 +332,7 @@ TEST_CASE("wavetable_live (CP.3): calls of 1 … 7 frames equal one long call bi
       a.laneMask = lanes;
       fn(a);
     };
-    const uint32_t masks[3] = {0xFFu, 0x49u, 0x0Du};
+    const uint32_t masks[3] = {0xFFu, 0x49u, 0x04u};  // (8 lanes; 3: the 8-lane form; 1, free before: liveSmall, fresh)
     State longCalls(Atom::WavetableLive, 8, kSr), shortCalls(Atom::WavetableLive, 8, kSr);
     std::vector<float> yl(F * 8), ys(F * 8, 1.0f);
     for (uint32_t c = 0; c < 3; ++c) call(longCalls, yl, c * 300, 300, masks[c]);

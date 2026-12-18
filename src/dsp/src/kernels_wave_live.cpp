@@ -1282,6 +1282,22 @@ void liveSmall(const FrameTableSlot::Entry& e, WavetableLiveState& s, const Live
   std::memcpy(reinterpret_cast<char*>(&s) + kWords, reinterpret_cast<const char*>(&ls) + kWords, sizeof(WavetableLiveState) - kWords);
 }
 
+// CP.3: after an 8-lane run of a sparse group (calls of < 8 frames, 2+ lanes): the free lanes as liveSparse leaves
+// them — output 0, per-lane rows zeros (Bend's kept c aside: a cache, the same c whatever it holds). RT-safe.
+void clearFreeLanes(WavetableLiveState& s, float* out, uint32_t n, uint32_t active) noexcept {
+  alignas(32) uint32_t keep[8];
+  for (uint32_t l = 0; l < 8; ++l) keep[l] = ((active >> l) & 1u) != 0 ? 0xFFFFFFFFu : 0u;
+  const __m256 m = _mm256_load_ps(reinterpret_cast<const float*>(keep));
+  float(*sr)[8] = reinterpret_cast<float(*)[8]>(&s);
+  constexpr uint32_t kBendRow = static_cast<uint32_t>(offsetof(WavetableLiveState, bendW) / (8 * sizeof(float)));
+  for (uint32_t r = 0; r < kLaneRows; ++r)
+    if (r != kBendRow && r != kBendRow + 1) _mm256_store_ps(sr[r], _mm256_and_ps(_mm256_load_ps(sr[r]), m));
+  for (uint32_t f = 0; f < n; ++f) {
+    float* o = out + static_cast<size_t>(f) * 8;
+    _mm256_storeu_ps(o, _mm256_and_ps(_mm256_loadu_ps(o), m));
+  }
+}
+
 bool allZero(const float* p, uint32_t n) noexcept {
   for (uint32_t i = 0; i < n; ++i)
     if (p[i] != 0.0f) return false;
@@ -1315,13 +1331,22 @@ void wavetableLiveK(const KernelArgs& k) noexcept {  // RT-safe
   const bool corr = k.in[9][0] != 0.0f;
   const uint32_t variant = mode * 2 + (corr ? 1u : 0u);
   // CP.3 (ticket 2026-12-17_23-52-58): a call of fewer than 8 frames (a feedback loop run inside the region: one frame
-  // a call) runs each occupied lane by the 1-lane run on a lane-sized copy (liveSmall) — the sparse form's per-call
-  // work (the whole state copied per lane, the inputs de-interleaved by chunk) is most of what such a call costs.
+  // a call) has no 8 frames to run a lane by: one occupied lane runs by the 1-lane form on a lane-sized copy
+  // (liveSmall: the sparse form's per-call copies were most of such a call); two or more by the 8-lane form (a frame of
+  // 8 lanes costs about one lane's), its free lanes then cleared as the sparse form leaves them.
   bool sparse = false;
-  if constexpr (L == 8) sparse = std::popcount(k.laneMask & 0xFFu) <= kLiveSparseLanes;
-  if (sparse && k.frames < 8) liveSmall(e, s, a, k.frames, k.out[0], k.laneMask & 0xFFu, variant);
-  else if (sparse) liveSparse(e, s, a, k.frames, k.out[0], k.laneMask & 0xFFu, variant);
-  else liveDispatch<S>(e, s, a, k.frames, k.out[0], variant);
+  uint32_t occupied = 8;
+  if constexpr (L == 8) {
+    occupied = static_cast<uint32_t>(std::popcount(k.laneMask & 0xFFu));
+    sparse = occupied <= kLiveSparseLanes;
+  }
+  if (sparse && k.frames < 8 && occupied <= 1) liveSmall(e, s, a, k.frames, k.out[0], k.laneMask & 0xFFu, variant);
+  else if (sparse && k.frames >= 8) liveSparse(e, s, a, k.frames, k.out[0], k.laneMask & 0xFFu, variant);
+  else {
+    liveDispatch<S>(e, s, a, k.frames, k.out[0], variant);
+    if constexpr (L == 8)
+      if (sparse) clearFreeLanes(s, k.out[0], k.frames, k.laneMask & 0xFFu);
+  }
   VoiceTap* tap = slot.tap();
   if (!tap->wanted()) return;
   // The tap samples at the base rate: inside an oversample(n) region, every n-th frame.
