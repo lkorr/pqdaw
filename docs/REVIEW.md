@@ -4410,3 +4410,15 @@ Per display (how it was drawn → what was wrong → what changed):
   how the display looks with Jitter on at slow rates (it fills in as the dot passes).
 - Goldens: the LFO panel (right column moved down for the button) and every panel embedding it; a few project / device
   views where an LFO face or a ring colour shows.
+
+## 2026-12-18 · FX.3 👁 · Tuner (task/FX.3-tuner)
+- What: a new **Tuner** module (Tab › "tuner", or the browser's analysers). Put it on a track (or anywhere in a circuit):
+  it names the pitch passing through as the nearest note of the **track's tuning** (12-EDO names like "A3"; other
+  tunings as the piano roll labels them, e.g. "5/4" or a degree number), the cents off it (green within 3 cents), the
+  Hz, the tuning's reference, a needle and a few seconds of pitch history. The needle's ends are where the next note of
+  the tuning would be nearer (±50 c in 12-EDO, ±19.4 c in 31-EDO).
+- It uses the Oscilloscope's pitch detection; it only runs while its face is on screen. SET: detector range, clarity
+  floor, history length.
+- Judge: the look (big grey name, amber when off, green when in tune); whether the reference line is useful; the
+  history strip's speed.
+- Goldens: tuner-panel (new).

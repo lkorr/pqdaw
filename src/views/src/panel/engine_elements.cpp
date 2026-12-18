@@ -157,6 +157,7 @@ constexpr Section kSections[] = {
     {"waveform", "Waveform", "waveform", {0.0f, 0.0f, 300.0f, 160.0f}, true},                     // VZ.6
     {"waterfall", "Waterfall", "waterfall", {0.0f, 0.0f, 320.0f, 190.0f}, true},                    // VZ.7
     {"stereospectrogram", "Stereo Spectrogram", "stereo_spectrogram", {0.0f, 0.0f, 300.0f, 200.0f}, true},  // VZ.7
+    {"tuner", "Tuner", "tuner", {0.0f, 0.0f, 240.0f, 150.0f}, true},                              // FX.3
 };
 // SI.4: `compact` (off / on): the face's compact variant (MetaFace::setCompact; the Phase Scope's strip).
 constexpr std::array<std::string_view, 2> kOffOn = {"off", "on"};
@@ -621,13 +622,13 @@ bool showMeter(Element& e, float a, float b) {
 
 void registerEngineElements(void (*reg)(std::string_view, std::string_view, std::span<const StyleSpec>, std::span<const std::string_view>,
                                         float, float, ElementFactory)) {
-  static_assert(std::size(kSections) == 27);
+  static_assert(std::size(kSections) == 28);
   constexpr ElementFactory kMake[] = {&makeSection<0>, &makeSection<1>, &makeSection<2>, &makeSection<3>, &makeSection<4>,
                                       &makeSection<5>, &makeSection<6>, &makeSection<7>, &makeSection<8>, &makeSection<9>,
                                       &makeSection<10>, &makeSection<11>, &makeSection<12>, &makeSection<13>,
                                       &makeSection<14>, &makeSection<15>, &makeSection<16>, &makeSection<17>, &makeSection<18>,
                                       &makeSection<19>, &makeSection<20>, &makeSection<21>,
-                                      &makeSection<22>, &makeSection<23>, &makeSection<24>, &makeSection<25>, &makeSection<26>};
+                                      &makeSection<22>, &makeSection<23>, &makeSection<24>, &makeSection<25>, &makeSection<26>, &makeSection<27>};
   for (size_t i = 0; i < std::size(kSections); ++i) {
     const Section& s = kSections[i];
     const bool scope = s.kind == "scope";  // MX.3: its trace slots and style (a trace scope's)

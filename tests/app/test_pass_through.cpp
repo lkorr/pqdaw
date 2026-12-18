@@ -40,7 +40,7 @@ constexpr double kRate = 48000.0;
 constexpr uint32_t kFrames = 72000;
 constexpr const char* kAnalysers[] = {"oscilloscope", "spectrum", "spectrogram", "level_meter", "lufs_meter", "loudness_history",
                                        "stereo_field", "stereo_image", "phase_scope", "band_levels", "waveform",
-                                       "waterfall", "stereo_spectrogram"};
+                                       "waterfall", "stereo_spectrogram", "tuner"};  // (FX.3)
 
 const DeviceLibrary& library() {
   static auto lib = app::loadDeviceLibrary();

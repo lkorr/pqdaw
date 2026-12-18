@@ -15,6 +15,7 @@
 #include "pq/meta/spectrogram.h"
 #include "pq/meta/spectrum.h"
 #include "pq/meta/stereo.h"
+#include "pq/meta/tuner.h"
 #include "pq/meta/view3d.h"
 #include "pq/meta/wavetable.h"
 
@@ -54,6 +55,7 @@ struct Registry {
     types.push_back(&samplerType());            // SM.2
     types.push_back(&convolverType());          // CV.1
     types.push_back(&imagerType());             // SI.1
+    types.push_back(&tunerType());              // FX.3
   }
 };
 
