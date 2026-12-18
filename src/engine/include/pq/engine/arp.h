@@ -44,7 +44,7 @@
 // by (seed, grid step index): the same steps on every run.
 // Base patterns for n held notes, indices into the ordered set (n = 4 in brackets, see tests):
 //   Up 0…n−1 [0123]  Down [3210]  UpDown [012321]  DownUp [321012]  Up & Down [01233210]  Down & Up [32100123]
-//   Converge (outer → inner) [0312]  Diverge (reverse) [2130]  Con & Diverge [031213]  Pinky Up [030313]
+//   Converge (outer → inner) [0312]  Diverge (reverse) [2130]  Con & Diverge [031213]  Pinky Up [031323]
 //   Pinky UpDown [03132313]  Thumb Up [010203]  Thumb UpDown [01020302]  Play Order (arrival)  Chord Trigger (all
 //   notes every step)  Random / Random Other / Random Once (P = n).
 // Harmonic Walk (AP.3): the elements are not the held notes but, for each held note taken as harmonic h of its
@@ -241,6 +241,103 @@ enum class ArpStyle : uint8_t {
   ThumbUpDown, PlayOrder, ChordTrigger, Random, RandomOther, RandomOnce, HarmonicWalk,
   Count
 };
+// The style's base pattern over n held notes (arp.h "Pattern": indices into the ordered set) written to `pattern`
+// (room for kArpMaxPattern; n ≤ kArpMaxHeld); returns its length (≥ 1). Chord Trigger, the Random styles and Harmonic
+// Walk have no table: 0 … n − 1. One implementation for the Arpeggiator stage and the piano roll's Arpeggiate transform
+// (pq/document/edit_transform.h, BR17.A).
+// RT-safe
+inline uint32_t arpBasePattern(ArpStyle style, uint32_t n, uint8_t* pattern) noexcept {
+  uint32_t L = 0;
+  auto put = [&](int i) { pattern[L++] = static_cast<uint8_t>(i); };
+  const int N = static_cast<int>(n);
+  auto upDown = [&](int lo, int hi, bool pinkyTop, bool thumbLow) {  // lo … hi, then hi − 1 … lo + 1
+    auto one = [&](int i) {
+      if (thumbLow) put(0);
+      put(i);
+      if (pinkyTop) put(N - 1);
+    };
+    for (int i = lo; i <= hi; ++i) one(i);
+    for (int i = hi - 1; i > lo; --i) one(i);
+  };
+  auto converge = [&](uint8_t* dst) {
+    uint32_t m = 0;
+    for (int lo = 0, hi = N - 1; lo <= hi; ++lo, --hi) {
+      dst[m++] = static_cast<uint8_t>(lo);
+      if (hi != lo) dst[m++] = static_cast<uint8_t>(hi);
+    }
+  };
+  auto reverse = [&](uint32_t count) {
+    for (uint32_t i = 0, j = count; i + 1 < j; ++i) {
+      --j;
+      const uint8_t t = pattern[i];
+      pattern[i] = pattern[j];
+      pattern[j] = t;
+    }
+  };
+  switch (style) {
+    case ArpStyle::Up:
+    case ArpStyle::PlayOrder:
+      for (int i = 0; i < N; ++i) put(i);
+      break;
+    case ArpStyle::Down:
+      for (int i = N - 1; i >= 0; --i) put(i);
+      break;
+    case ArpStyle::UpDown: upDown(0, N - 1, false, false); break;
+    case ArpStyle::DownUp:
+      for (int i = N - 1; i >= 0; --i) put(i);
+      for (int i = 1; i < N - 1; ++i) put(i);
+      break;
+    case ArpStyle::UpAndDown:
+      for (int i = 0; i < N; ++i) put(i);
+      for (int i = N - 1; i >= 0; --i) put(i);
+      break;
+    case ArpStyle::DownAndUp:
+      for (int i = N - 1; i >= 0; --i) put(i);
+      for (int i = 0; i < N; ++i) put(i);
+      break;
+    case ArpStyle::Converge:
+      converge(pattern);
+      L = n;
+      break;
+    case ArpStyle::Diverge:
+      converge(pattern);
+      reverse(n);
+      L = n;
+      break;
+    case ArpStyle::ConAndDiverge:
+      converge(pattern);
+      L = n;
+      for (int i = N - 2; i >= 1; --i) pattern[L++] = pattern[static_cast<uint32_t>(i)];  // diverge, ends once
+      break;
+    case ArpStyle::PinkyUp:
+      if (N == 1) put(0);
+      for (int i = 0; i < N - 1; ++i) {
+        put(i);
+        put(N - 1);
+      }
+      break;
+    case ArpStyle::PinkyUpDown:
+      if (N == 1) put(0);
+      else upDown(0, N - 2, true, false);
+      break;
+    case ArpStyle::ThumbUp:
+      if (N == 1) put(0);
+      for (int i = 1; i < N; ++i) {
+        put(0);
+        put(i);
+      }
+      break;
+    case ArpStyle::ThumbUpDown:
+      if (N == 1) put(0);
+      else upDown(1, N - 1, false, true);
+      break;
+    default:  // Chord Trigger, Random*: no table
+      L = n;
+      for (int i = 0; i < N; ++i) pattern[static_cast<uint32_t>(i)] = static_cast<uint8_t>(i);
+      break;
+  }
+  return L > 1u ? L : 1u;
+}
 enum class ArpRetrigger : uint8_t { Off, Note, Beat };
 enum class ArpUnit : uint8_t { Degrees, Ratio, Harmonics };
 enum class ArpWalkOrder : uint8_t { Up, Down, UpDown, Random };

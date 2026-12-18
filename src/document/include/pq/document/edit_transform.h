@@ -55,16 +55,27 @@ std::string_view transformName(TransformKind k) noexcept;  // "Arpeggiate", …
 inline constexpr int32_t kMaxPerBeat = 64;
 
 struct ArpeggiateParams {
-  enum class Style : uint8_t { Up, Down, UpDown, Random };
+  // BR17.A: the Arpeggiator module's styles, in its order (pq/engine/arp.h ArpStyle without Harmonic Walk; the base
+  // patterns are its arpBasePattern: one implementation). Play Order: the chord's notes by start (then pitch).
+  enum class Style : uint8_t {
+    Up, Down, UpDown, DownUp, UpAndDown, DownAndUp, Converge, Diverge, ConAndDiverge, PinkyUp, PinkyUpDown, ThumbUp,
+    ThumbUpDown, PlayOrder, ChordTrigger, Random, RandomOther, RandomOnce
+  };
+  static constexpr int32_t kStyleCount = 18;
   Style style = Style::Up;
   int32_t rate = 4;      // per beat (0: the grid)
   int32_t gate = 100;    // % of a slot each note lasts (5 … 100)
-  int32_t distance = 0;  // steps each pass through the chord moves (−24 … 24)
-  uint32_t seed = 1;     // Random
+  int32_t distance = 0;  // tuning steps each pass through the pattern moves from the last (−24 … 24)
+  int32_t steps = 0;     // transposed passes before the pattern starts over untransposed (1 … 8); 0: every pass further
+  uint32_t seed = 1;     // the Random styles
 };
+std::string_view arpeggiateStyleName(ArpeggiateParams::Style s) noexcept;  // the module's names ("Con & Diverge")
 struct StrumParams {
   int32_t amount = 50;   // % of a 16th between neighbouring notes (−400 … 400; < 0: from the highest note down)
   int32_t tension = 0;   // −100 … 100: > 0 the gaps grow towards the last note, < 0 they shrink
+  // BR17.A: false (default): a note MOVES later (its length stays). true (Live's): its end stays and it gets shorter,
+  // never below a quarter of its length (the strum is cut short for that note instead).
+  bool keepEnd = false;
 };
 struct OrnamentParams {
   enum class Mode : uint8_t { Flam, Grace };
@@ -188,12 +199,15 @@ EditResult transformNotes(const Project& p, IdSource& ids, ClipRef clip, std::sp
                           const TransformParams& t, const TransformContext& c = {});
 
 // The transforms one by one (transformNotes dispatches to them). Each acts on `notes` (empty: the whole clip).
-//   arpeggiate  every chord (≥ 2 notes with one start) becomes one voice over [start, latest end): slots every rate,
-//               its notes in pitch order by style (Up-Down turns without repeating the ends), each pass `distance`
-//               steps further, each note gate % of its slot. A chord note's first slot moves it, later slots copy it,
-//               a note without a slot (Random) is deleted. Single notes stay.
-//   strum       every chord's notes start one after another in pitch order (amount > 0 low to high), the gaps shaped
-//               by tension; each note keeps its end (≥ 1 tick long).
+// A CHORD (BR17.A) is a maximal run of notes whose spans overlap in time (each starts before the latest end so far):
+// its notes need not start together. A note overlapping nothing is single.
+//   arpeggiate  every chord becomes one voice over [its earliest start, its latest end): slots every rate, its notes
+//               in pitch order walked by the style's pattern (Chord Trigger: all of them on every slot), each pass
+//               through the pattern `distance` steps from the last (`steps`), each note gate % of its slot. A chord
+//               note's first slot moves it, later slots copy it, a note without a slot is deleted. Single notes stay
+//               (no chord in the set: an empty edit).
+//   strum       every chord's notes are delayed one after another in pitch order (amount > 0 low to high) from where
+//               each starts, the gaps shaped by tension; the note moves (keepEnd: its end stays).
 //   ornament    Flam: a copy `position` before each note (as long, velocity %); Grace: `count` notes before it, each
 //               `position` long, the first `pitch` steps away and the others approaching (steps rounded).
 //   recombine   the notes in time order (then pitch) exchange one property: Rotate by `rotate` places, Shuffle

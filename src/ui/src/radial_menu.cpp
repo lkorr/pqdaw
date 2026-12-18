@@ -116,6 +116,16 @@ RadialItem RadialItem::leaf(std::string key, std::string label, std::string glyp
   return it;
 }
 
+RadialItem RadialItem::action(std::string key, std::string label, std::string info, RadialPlace place) {
+  RadialItem it;
+  it.key = std::move(key);
+  it.label = std::move(label);
+  it.info = std::move(info);
+  it.place = place;
+  it.stays = true;
+  return it;
+}
+
 RadialItem RadialItem::category(std::string label, std::vector<RadialItem> children) {
   RadialItem it;
   it.label = std::move(label);
@@ -263,6 +273,8 @@ void RadialMenu::flatten(std::vector<RadialItem>& items) {
     n.key = std::move(it.key);
     n.label = std::move(it.label);
     n.glyph = std::move(it.glyph);
+    n.info = std::move(it.info);
+    n.stays = it.stays && it.children.empty() && it.kind == RadialKind::Item;
     n.keyL = lower(n.key);
     n.labelL = lower(n.label);
     n.glyphL = lower(n.glyph);
@@ -287,7 +299,10 @@ void RadialMenu::flatten(std::vector<RadialItem>& items) {
       expand(it.children);
       n.first = static_cast<int32_t>(src.size());
       n.count = static_cast<int32_t>(it.children.size());
-      for (RadialItem& c : it.children) src.push_back(&c);
+      for (RadialItem& c : it.children) {
+        if (c.place.isInner()) c.place = {};  // the inner ring is ring 0's
+        src.push_back(&c);
+      }
       const int32_t parent = static_cast<int32_t>(i), depth = n.depth + 1;
       nodes_.resize(src.size());  // n is invalid from here
       for (int32_t k = 0; k < nodes_[i].count; ++k) {
@@ -415,6 +430,12 @@ void RadialMenu::measure() {
   };
   for (int32_t d = 0; d < kMaxDepth; ++d) ringR_[d] = s.exact(d == 0 ? kMinTopR : kMinLeafR);
   resultR_ = s.exact(kMinLeafR);
+  innerR_ = 0.0f;
+  innerCount_ = 0;
+  if (!bands_)
+    for (int32_t i = 0; i < rootCount_; ++i)
+      if (nodes_[static_cast<size_t>(i)].place.isInner()) ++innerCount_;
+  if (innerCount_ > 0) innerR_ = s.exact(kMinLeafR);
   for (Node& n : nodes_) {
     n.capsule = false;
     if (n.kind == RadialKind::Knob || n.kind == RadialKind::Slider) {
@@ -450,12 +471,18 @@ void RadialMenu::measure() {
       need = 0.5f * static_cast<float>(n.labelW) + pad;
     }
     need = std::min(need, maxR);
+    if (!bands_ && n.depth == 0 && n.place.isInner()) {  // BR17.A: the inner ring's own, smaller bubbles
+      innerR_ = std::max({innerR_, s.exact(kMinLeafR), std::ceil(need)});
+      if (n.count == 0 && n.kind == RadialKind::Item) resultR_ = std::max(resultR_, std::ceil(need));
+      continue;
+    }
     if (n.depth < kMaxDepth) ringR_[n.depth] = std::max(ringR_[n.depth], std::ceil(need));
     if (n.count == 0 && n.kind == RadialKind::Item) resultR_ = std::max(resultR_, std::ceil(need));
   }
   for (Node& n : nodes_) {
     const float ring = ringR_[std::min(n.depth, kMaxDepth - 1)];
     if (n.kind == RadialKind::Knob) n.hw = n.hh = std::max(n.hw, std::ceil(1.25f * ring));  // always the larger disc
+    else if (!bands_ && n.depth == 0 && n.place.isInner() && n.kind != RadialKind::Slider) n.hw = n.hh = innerR_;
     else if (n.kind != RadialKind::Slider) n.hw = n.hh = ring;
   }
   if (bands_) {
@@ -578,11 +605,23 @@ void RadialMenu::placeArc(int32_t ring, int32_t node0, int32_t n, float baseAngl
 void RadialMenu::layoutRing0() {
   // Slots: one item, or a run of neighbours that are chips of one group or pinned to the same place.
   slots_.clear();
+  // BR17.A: the inner ring first: evenly round the centre disc; ring 0 then clears it as it clears the disc.
+  innerRadius_ = 0.0f;
+  float core = centreR_;  // what ring 0 surrounds
+  if (innerCount_ > 0) {
+    innerRadius_ = std::max(centreR_ + gap_ + innerR_, static_cast<float>(innerCount_) * (2.0f * innerR_ + gap_) / (2.0f * kPi));
+    core = innerRadius_ + innerR_;
+  }
   for (int32_t i = 0; i < rootCount_;) {
     const Node& a = nodes_[static_cast<size_t>(i)];
+    if (a.place.isInner()) {
+      ++i;
+      continue;
+    }
     int32_t j = i + 1;
     while (j < rootCount_) {
       const Node& b = nodes_[static_cast<size_t>(j)];
+      if (b.place.isInner()) break;
       const bool sameGroup = a.group >= 0 && b.group == a.group;
       const bool samePin = a.place.pinned() && samePlace(a.place, b.place);
       if (!sameGroup && !samePin) break;
@@ -594,6 +633,11 @@ void RadialMenu::layoutRing0() {
     i = j;
   }
   const int32_t ns = static_cast<int32_t>(slots_.size());
+  if (ns == 0) {  // inner items only
+    ringRadius_[0] = core;
+    ringExt_[0] = 0.0f;
+    return;
+  }
   bool anyPinned = false;
   for (const Slot& s : slots_) anyPinned = anyPinned || s.pinned;
   auto measureSlot = [&](Slot& s) {
@@ -615,7 +659,7 @@ void RadialMenu::layoutRing0() {
       rx = std::max(rx, s.rx);
       total += s.tw;
     }
-    return std::max(centreR_ + gap_ + rx, total / (2.0f * kPi));
+    return std::max(core + gap_ + rx, total / (2.0f * kPi));
   };
   float R = minR();
   if (!anyPinned) {
@@ -768,6 +812,17 @@ void RadialMenu::layoutBands() {
     bh[r.band] += r.h + (nr[r.band] > 0 ? gap_ : 0.0f);
     ++nr[r.band];
   }
+  // BR17.A: the note, a line of small text at the lower band's outer edge.
+  float noteH = 0.0f;
+  if (!note_.empty() && nr[1] > 0) {
+    const PaintResources* res = tree()->resources();
+    const FontId small = res && res->uiFonts ? res->uiFonts->small : kNoFont;
+    const float w = res && res->text && small != kNoFont ? static_cast<float>(res->text->measure(small, note_))
+                                                           : static_cast<float>(note_.size()) * s.exact(6.0f);
+    noteH = s.exact(16.0f);
+    bw[1] = std::max(bw[1], std::min(w + s.exact(4.0f), static_cast<float>(vp.w) - 2.0f * edge - 2.0f * pad));
+    bh[1] += noteH + gapIn;
+  }
   for (int32_t b = 0; b < 2; ++b)
     if (nr[b] > 0) {
       bw[b] += 2.0f * pad;
@@ -817,6 +872,12 @@ void RadialMenu::layoutBands() {
                     static_cast<int32_t>(std::ceil(bh[b]))};
   }
 
+  noteRect_ = {};
+  if (noteH > 0.0f) {  // beyond the rows: under them, or over them when the band went above
+    const float ny = above[1] ? y0[1] + pad : y0[1] + bh[1] - pad - noteH;
+    noteRect_ = {static_cast<int32_t>(x0[1] + pad), static_cast<int32_t>(std::lround(ny)), static_cast<int32_t>(bw[1] - 2.0f * pad),
+                 static_cast<int32_t>(noteH)};
+  }
   // Rows outward from the rectangle's side (row 0 nearest), each centred in its band.
   float cursor[2] = {above[0] ? y0[0] + bh[0] - pad : y0[0] + pad, above[1] ? y0[1] + bh[1] - pad : y0[1] + pad};
   for (const Row& r : rows_) {
@@ -881,6 +942,14 @@ void RadialMenu::relayout() {
       }
     }
 
+    for (int32_t i = 0, k = 0; i < rootCount_; ++i) {  // BR17.A: the inner ring, from the top, clockwise
+      const Node& n = nodes_[static_cast<size_t>(i)];
+      if (!n.place.isInner()) continue;
+      const float ai = -0.5f * kPi + 2.0f * kPi * static_cast<float>(k++) / static_cast<float>(std::max(innerCount_, 1));
+      bubbleOf_[static_cast<size_t>(i)] = static_cast<int32_t>(bubbles_.size());
+      bubbles_.push_back({{centre_.x + innerRadius_ * std::cos(ai), centre_.y + innerRadius_ * std::sin(ai)}, n.hh, i, 0, n.hw});
+    }
+
     auto angleOf = [&](int32_t node) {
       const Vec2 p = bubbles_[static_cast<size_t>(bubbleOf_[static_cast<size_t>(node)])].c;
       return std::atan2(p.y - centre_.y, p.x - centre_.x);
@@ -935,7 +1004,8 @@ void RadialMenu::relayout() {
     const bool cut = static_cast<float>(n.labelW) > 2.0f * (b.r - s.exact(kPad));
     const bool bubbleKind = n.kind == RadialKind::Item || n.kind == RadialKind::Chip || n.kind == RadialKind::Toggle;
     const bool leafLike = n.kind == RadialKind::Item ? n.count == 0 : bubbleKind;
-    if (leafLike && !n.label.empty() && ((!n.glyph.empty() && n.label != n.glyph) || (n.glyph.empty() && cut))) {
+    if (leafLike && !n.label.empty() && !(n.depth == 0 && n.place.isInner() && !bands_) &&
+        ((!n.glyph.empty() && n.label != n.glyph) || (n.glyph.empty() && cut))) {
       const float w = static_cast<float>(n.labelW) + 2.0f * s.exact(kPad), th = s.exact(kTagH);
       float dx = b.c.x - centre_.x, dy = b.c.y - centre_.y;
       const float len = std::sqrt(dx * dx + dy * dy);
@@ -960,6 +1030,18 @@ void RadialMenu::relayout() {
   box = {box.x - 2, box.y - 2, box.w + 4, box.h + 4};
   bbox_ = intersect(box, vp);
   damage(unite(old, bbox_));
+  if (h != infoNode_) {  // BR17.A: the Info view follows the highlight
+    infoNode_ = h;
+    infoChanged();
+  }
+}
+
+InfoText RadialMenu::info() const {
+  const int32_t h = highlighted();
+  if (closed_ || h < 0) return {};
+  const Node& n = nodes_[static_cast<size_t>(h)];
+  if (n.info.empty()) return {};
+  return {n.label, n.info};
 }
 
 void RadialMenu::damage(const IRect& r) noexcept {
@@ -1077,6 +1159,13 @@ void RadialMenu::close() {
 
 void RadialMenu::pick(int32_t item) {
   if (item < 0 || item >= itemCount() || nodes_[static_cast<size_t>(item)].count > 0 || isControl(item)) return;
+  if (nodes_[static_cast<size_t>(item)].stays) {  // BR17.A: an action: the menu stays (the handler may close it)
+    const std::string key = nodes_[static_cast<size_t>(item)].key;
+    const std::function<void(std::string_view)> cb = options_.onAction;  // a copy: it may close (and retire) the menu
+    if (cb) cb(key);
+    if (!closed_) refresh();
+    return;
+  }
   // Copy what runs: closing retires the menu (alive until the next frame), and the handler may rebuild its opener,
   // open another menu or close every popup. Nothing of the menu is touched after it.
   const std::string key = nodes_[static_cast<size_t>(item)].key;
@@ -1119,6 +1208,13 @@ void RadialMenu::readValues() {
     if (t != centreText_) {
       centreText_ = std::move(t);
       if (scaleAt_ > 0.0f) measureCentre();
+    }
+  }
+  if (options_.note) {
+    std::string t = options_.note();
+    if (t != note_) {
+      note_ = std::move(t);
+      rowsChanged = true;
     }
   }
   if (rowsChanged && tree() && !laidOutFor_.empty()) relayout();
@@ -1658,7 +1754,10 @@ bool RadialMenu::onKey(const KeyEvent& e) {
         return true;
       }
       case key::kEscape: close(); return true;
-      default: return true;
+      default:
+        if (options_.enterAlso != 0 && e.key == options_.enterAlso && !e.repeat && (e.mods & (mod::kAlt | mod::kSuper)) == 0)
+          if (const int32_t enter = options_.enterKey.empty() ? -1 : find(options_.enterKey); enter >= 0) pick(enter);
+        return true;
     }
   }
   if (!filter_.empty()) {
@@ -1968,6 +2067,9 @@ void RadialMenu::paint(PaintContext& ctx) {
     const bool g = !n.glyph.empty();
     text(g ? n.glyphFont : n.labelFont, c, b.hw, g ? std::string_view(n.glyph) : std::string_view(n.label), mulAlpha(ink, ca));
   }
+
+  if (bands_ && !noteRect_.empty() && f && a > 0.0f)
+    detail::drawText(ctx, f->small, noteRect_, note_, mulAlpha(th->text.secondary, a), TextAlign::Center, 0, 0);
 
   // The highlighted leaf's name.
   if (tagNode_ >= 0 && f && a > 0.0f) {

@@ -64,6 +64,19 @@
 // the shown items in layout order, Enter acts (types a knob / slider value, chooses a chip, flips a toggle, picks a
 // leaf, opens a category), Esc closes; typing does not filter. A press on a band's panel between items is consumed.
 //
+// BR17.A: an INNER RING (rings layout): ring-0 items placed RadialPlace::inner() sit on their own small ring between
+// the centre disc and ring 0 (evenly spaced from the top, clockwise; ring 0 moves out to clear them), in smaller
+// bubbles sized to their own labels: the quick actions next to the pointer. They are ring-0 items in every other way
+// (the arrows walk them after the outer ones).
+// An ACTION (RadialItem::action) is a leaf that does not close the menu: a click (or Enter, or picking it from the
+// filter's results) runs RadialMenuOptions::onAction(key) and the menu stays as it is, so it can be clicked again and
+// again; the values and the centre text are re-read after it.
+// Info: an item's `info` is its description; the menu's Widget::info() is the highlighted item's (its label as the
+// title), so the app's Info view shows what the item under the pointer / the arrows does (infoChanged on every change
+// of the highlight).
+// Bands: RadialMenuOptions::note is a line of small text under the lower band's rows (read with the values; empty:
+// none; the band grows to hold it) — why a popover's action cannot act right now.
+//
 // Look: theme tokens only (menu, surface, selection, accent, control, text); glyphs in SceneFonts::symbol (18 SemiBold)
 // when they fit the bubble, else the theme's title font; a leaf's name shows in a tag outside its bubble while it is
 // highlighted. A 120 ms open animation (rings grow from 70 %, fade in); there is no reduced-motion setting yet
@@ -84,6 +97,7 @@
 #include <vector>
 
 #include "pq/ui/controls.h"
+#include "pq/ui/input.h"
 #include "pq/ui/text.h"
 #include "pq/ui/widget.h"
 
@@ -94,7 +108,7 @@ enum class RadialKind : uint8_t { Item, Knob, Slider, Chip, Toggle };
 
 // Where a ring-0 item sits (sub-rings ignore it).
 struct RadialPlace {
-  enum class Side : uint8_t { Auto, Top, Right, Bottom, Left, Angle };
+  enum class Side : uint8_t { Auto, Top, Right, Bottom, Left, Angle, Inner };
   Side side = Side::Auto;
   float degrees = 0.0f;  // Side::Angle: clockwise from the top
   int8_t row = 0;        // SX.5 bands: the row within its band (0 nearest the `around` rect); rings ignore it
@@ -106,7 +120,10 @@ struct RadialPlace {
   // SX.5: top / bottom with a band row (rings: pinned top / bottom).
   static RadialPlace above(int8_t row = 0) noexcept { return {Side::Top, 0.0f, row}; }
   static RadialPlace below(int8_t row = 0) noexcept { return {Side::Bottom, 0.0f, row}; }
-  bool pinned() const noexcept { return side != Side::Auto; }
+  // BR17.A: the inner ring (rings layout; bands: as Auto).
+  static RadialPlace inner() noexcept { return {Side::Inner, 0.0f}; }
+  bool isInner() const noexcept { return side == Side::Inner; }
+  bool pinned() const noexcept { return side != Side::Auto && side != Side::Inner; }
   float degreesFromTop() const noexcept;  // Top 0, Right 90, Bottom 180, Left 270, Angle: degrees
 };
 
@@ -140,6 +157,8 @@ struct RadialItem {
   std::string label;     // its name ("greater than", "Compare")
   std::string glyph;     // optional symbol drawn in the bubble (">"); empty: the label is drawn
   std::string keywords;  // optional extra search terms, space separated (">=", "arctangent")
+  std::string info;      // BR17.A: optional description (the Info view's body while the item is highlighted)
+  bool stays = false;    // BR17.A: a leaf that runs onAction and leaves the menu open (action())
   std::vector<RadialItem> children;  // non-empty: an item that opens a ring (a category; a chip that opens one)
 
   // SX.1 controls (set by the factories below).
@@ -153,7 +172,13 @@ struct RadialItem {
   int32_t groupId_ = -1;           // internal: the group a chip came from
 
   static RadialItem leaf(std::string key, std::string label, std::string glyph = {}, std::string keywords = {});
+  // BR17.A: a leaf that stays: picking it runs RadialMenuOptions::onAction(key), the menu stays open.
+  static RadialItem action(std::string key, std::string label, std::string info = {}, RadialPlace place = {});
   static RadialItem category(std::string label, std::vector<RadialItem> children);
+  RadialItem&& withInfo(std::string text) && {
+    info = std::move(text);
+    return std::move(*this);
+  }
   static RadialItem knob(std::string key, std::string label, ValueSpec spec, RadialBinding binding, RadialPlace place = {});
   static RadialItem slider(std::string key, std::string label, ValueSpec spec, RadialBinding binding, RadialPlace place = {});
   static RadialItem toggle(std::string key, std::string label, RadialBinding binding, RadialPlace place = {});
@@ -193,6 +218,12 @@ struct RadialMenuOptions {
   // it onto an item since the pointer last moved (Enter then acts on that item as above) or a typed entry is open (Enter
   // commits it). A key-focused knob / slider's Enter picks it too (Ctrl+click still types a value). "" : none.
   std::string enterKey;
+  // BR17.A: bands: a second key that picks `enterKey`'s leaf exactly as Enter does (0: none; a popover's Apply on Q).
+  Key enterAlso = 0;
+  // BR17.A: an action leaf was picked (the menu stays open; it may close the menu itself).
+  std::function<void(std::string_view key)> onAction;
+  // BR17.A: bands: a line under the lower band (read with the values; "" none).
+  std::function<std::string()> note;
 };
 
 class RadialMenu : public Widget {
@@ -246,6 +277,10 @@ public:
   int32_t keyFocus() const noexcept { return keyNode_; }  // BR.Q: the knob / slider the arrows nudge (-1 none)
   const TextBuffer& typeInBuffer() const noexcept { return typeIn_; }
   const std::string& centreText() const noexcept { return centreText_; }
+  const std::string& note() const noexcept { return note_; }                    // BR17.A (bands)
+  const std::string& infoOf(int32_t item) const noexcept { return nodes_[static_cast<size_t>(item)].info; }
+  bool innerOf(int32_t item) const noexcept { return nodes_[static_cast<size_t>(item)].place.isInner(); }
+  InfoText info() const override;  // the highlighted item's label and description
   // A slider's bar ends (device px, from the last layout): a press there sets min / max.
   Vec2 sliderStart(int32_t item) const noexcept;
   Vec2 sliderEnd(int32_t item) const noexcept;
@@ -279,7 +314,8 @@ public:
 
 private:
   struct Node {
-    std::string key, label, glyph;
+    std::string key, label, glyph, info;
+    bool stays = false;
     std::string keyL, labelL, glyphL, keywordsL;  // lower-cased (ASCII) for matching
     int32_t parent = -1, first = -1, count = 0;
     int32_t depth = 0;
@@ -387,6 +423,12 @@ private:
   Vec2 dragLast_{0, 0};
   TextBuffer typeIn_;
   std::string centreText_;
+  std::string note_;       // BR17.A: bands
+  IRect noteRect_{};       // where it is drawn (device px; empty: none)
+  int32_t infoNode_ = -1;  // the item info() last reported (infoChanged when the highlight moves)
+  float innerR_ = 0.0f;    // BR17.A: the inner ring's bubble radius (0: no inner items)
+  float innerRadius_ = 0.0f;  // its distance from the centre
+  int32_t innerCount_ = 0;
   bool closed_ = false;
   std::string pickedKey_;  // TF.1
   Widget* restoreFocus_ = nullptr;  // modeless: what had the focus before a typed entry took it

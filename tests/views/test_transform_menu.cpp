@@ -8,6 +8,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -89,9 +90,20 @@ TEST_CASE("transform menu (real dispatch): Ctrl+Q at the pointer, a pick preview
   CHECK_FALSE(ring.bands());
   CHECK(ring.centreText() == "Transform\n3 notes");
   CHECK(ring.centre().x == doctest::Approx(over.x).epsilon(0.02));  // at the pointer (it may shift to stay on screen)
-  for (const doc::ops::TransformKind k : {doc::ops::TransformKind::Arpeggiate, doc::ops::TransformKind::Invert,
-                                          doc::ops::TransformKind::Humanize, doc::ops::TransformKind::Time})
+  for (const doc::ops::TransformKind k : {doc::ops::TransformKind::Arpeggiate, doc::ops::TransformKind::Strum,
+                                          doc::ops::TransformKind::Humanize, doc::ops::TransformKind::Velocity})
     CHECK(ring.find(transformKey(k)) >= 0);
+  // BR17.A: the one-shots sit on the inner ring, nearer the centre than the outer ring's transforms.
+  for (const char* q : {"time-double", "time-half", "legato", "reverse", "invert"}) {
+    const int32_t i = ring.find(q);
+    REQUIRE_MESSAGE(i >= 0, q);
+    CHECK(ring.innerOf(i));
+    CHECK(ring.shown(i));
+    const Vec2 c = ring.centreOf(i), o = ring.centreOf(ring.find("arpeggiate"));
+    CHECK(std::hypot(c.x - ring.centre().x, c.y - ring.centre().y) + ring.radiusOf(i) <
+          std::hypot(o.x - ring.centre().x, o.y - ring.centre().y) - ring.radiusOf(ring.find("arpeggiate")));
+  }
+  CHECK(ring.find("time") < 0);  // (Time, Reverse, Invert have no popover in the menu any more)
   REQUIRE(ring.find("Generate") >= 0);  // TF.2: the generators' category (its ring opens on hover)
   CHECK(ring.find("rhythm") >= 0);
   CHECK_FALSE(ring.shown(ring.find("rhythm")));
@@ -122,7 +134,7 @@ TEST_CASE("transform menu (real dispatch): Ctrl+Q at the pointer, a pick preview
   }
 
   // Up-Down at 1/32: a click on each chip re-previews.
-  clickItem(r, "style/Up-Down");
+  clickItem(r, "style/UpDown");  // BR17.A: the Arpeggiator module's style names
   clickItem(r, "rate/1/32");
   CHECK(r.noteCount() == 8);
   CHECK(r.history() == h0);
@@ -162,7 +174,9 @@ TEST_CASE("transform menu (real dispatch): Ctrl+Q at the pointer, a pick preview
   r.select(chord);
   openPopover(r, over, "arpeggiate");
   RadialMenu& again = radial(r);
-  CHECK(again.litOf(again.find("style/Up-Down")));
+  CHECK(again.litOf(again.find("style/UpDown")));
+  CHECK(again.find("style/Thumb UpDown") >= 0);
+  CHECK(again.find("style/Random Once") >= 0);
   CHECK(again.valueOf(again.find("gate")) == doctest::Approx(gate));
   CHECK(r.d.press("Escape") != KeyResult::Unhandled);
   r.d.step();
@@ -190,17 +204,13 @@ TEST_CASE("transform menu (real dispatch): Esc, Cancel and a press outside put t
   r.d.step();
   unchanged();
 
-  openPopover(r, over, "reverse");
+  openPopover(r, over, "ornament");
+  CHECK(r.noteCount() == 6);  // a flam before each note, previewed
   clickItem(r, "cancel");
   unchanged();
 
-  openPopover(r, over, "invert");
-  {
-    std::vector<int32_t> d;
-    for (const doc::Note& n : r.clip().notes) d.push_back(n.pitch.degree());
-    std::sort(d.begin(), d.end());
-    CHECK(d == std::vector<int32_t>{0, 3, 7});  // a minor triad, previewed
-  }
+  openPopover(r, over, "humanize");
+  CHECK(r.ctx.store().inGesture());
   // A press far from the popover (the window's corner) closes it.
   r.d.click({4.0f, 4.0f});
   r.d.step();
@@ -208,11 +218,11 @@ TEST_CASE("transform menu (real dispatch): Esc, Cancel and a press outside put t
 
   // Apply by its button, with nothing selected: the whole clip, the selection stays empty.
   r.select({});
-  openPopover(r, over, "time");
+  openPopover(r, over, "velocity");
   CHECK(radial(r).centreText().empty());  // (bands have no centre)
   clickItem(r, "apply");
   CHECK(r.history() == h0 + 1);
-  CHECK(starts(r) == std::vector<Ticks>{2 * kQ, 2 * kQ, 2 * kQ});  // ×2 from the loop / content start 0
+  for (const doc::Note& n : r.clip().notes) CHECK(n.velocity == doctest::Approx(40.0f));  // the ramp's start (one chord)
   CHECK(r.view->selection().empty());
 }
 
@@ -228,7 +238,7 @@ TEST_CASE("transform menu (real dispatch): the clip box's Transform button opens
   settle(r);
   RadialMenu& ring = radial(r);
   CHECK(ring.centreText() == "Transform\nwhole clip");
-  CHECK(ring.itemCount() == doc::ops::kTransformCount + 1);  // + the Generate category
+  CHECK(ring.itemCount() == 9 + 1 + 3 + 5);  // the outer ring, Generate and its three, the inner ring's actions
   clickItem(r, "velocity");
   settle(r);
   for (const doc::Note& n : r.clip().notes) CHECK(n.velocity == doctest::Approx(n.start == 0 ? 40.0f : 120.0f));  // the ramp
@@ -250,14 +260,19 @@ TEST_CASE("transform menu (real dispatch): the clip box's Transform button opens
   CHECK(r.d.press("Ctrl+Q") == KeyResult::Action);
   settle(r);
   CHECK(radial(r).centreText() == "Transform\n1 clip");
+  // BR17.A: Reverse is an action of the inner ring: applied at once (one step), the menu stays open.
   clickItem(r, "reverse");
-  settle(r);
-  CHECK(r.ctx.store().inGesture());
-  CHECK(r.d.press("Enter") != KeyResult::Unhandled);
-  r.d.step();
+  CHECK_FALSE(r.ctx.store().inGesture());
   CHECK(r.history() == h0 + 1);
   CHECK(starts(r) == std::vector<Ticks>{0, 2 * kQ, 2 * kQ, 2 * kQ});  // reversed in [0, 3 beats)
   CHECK(transformMemory(r.ctx).last == doc::ops::TransformKind::Reverse);
+  REQUIRE(topRadial(r) != nullptr);
+  clickItem(r, "reverse");  // again: back
+  CHECK(r.history() == h0 + 2);
+  CHECK(starts(r) == std::vector<Ticks>{0, 0, 0, 2 * kQ});
+  CHECK(r.d.press("Escape") != KeyResult::Unhandled);
+  r.d.step();
+  CHECK(topRadial(r) == nullptr);
 }
 
 TEST_CASE("generate (TF.2, real dispatch): Generate > Rhythm previews a pattern over the selection's span, Replace off adds, "
@@ -309,4 +324,133 @@ TEST_CASE("generate (TF.2, real dispatch): Generate > Rhythm previews a pattern 
   CHECK(r.history() == h0);
   CHECK(r.ctx.store().current() == before);
   CHECK(r.view->selection().size() == 1);
+}
+
+// BR17.A (ticket 2026-12-17_18-17-11).
+TEST_CASE("transform menu (BR17.A, real dispatch): the inner ring's actions apply at once and again and again (one undo "
+          "step each, the menu stays open); every entry describes itself in the Info view; Q applies a popover") {
+  Roll r;
+  r.focusNotes();
+  // Staccato 16ths on the 8ths.
+  const std::vector<doc::NoteId> ids = r.addNotes({Roll::plain(0, kQ / 4, 0), Roll::plain(kQ / 2, kQ / 4, 4), Roll::plain(kQ, kQ / 4, 7)});
+  r.select(ids);
+  const size_t h0 = r.history();
+  const Vec2 over = r.at(static_cast<double>(kQ) * 2.0, 12);
+  r.d.move(over);
+  CHECK(r.d.press("Ctrl+Q") == KeyResult::Action);
+  settle(r);
+
+  // x2, twice: each click one step, the notes stay selected, the menu stays.
+  clickItem(r, "time-double");
+  CHECK(r.history() == h0 + 1);
+  CHECK(starts(r) == std::vector<Ticks>{0, kQ, 2 * kQ});
+  CHECK(lengths(r) == std::vector<Ticks>(3, kQ / 2));
+  REQUIRE(topRadial(r) != nullptr);
+  CHECK_FALSE(radial(r).bands());
+  clickItem(r, "time-double");
+  CHECK(r.history() == h0 + 2);
+  CHECK(starts(r) == std::vector<Ticks>{0, 2 * kQ, 4 * kQ});
+  CHECK(r.view->selection().size() == 3);
+  clickItem(r, "time-half");
+  clickItem(r, "time-half");
+  CHECK(r.history() == h0 + 4);
+  CHECK(starts(r) == std::vector<Ticks>{0, kQ / 2, kQ});
+  // Reverse and Invert: no popover, no confirm.
+  clickItem(r, "invert");
+  CHECK(r.history() == h0 + 5);
+  {
+    std::vector<int32_t> d;
+    for (const doc::Note& n : r.clip().notes) d.push_back(n.pitch.degree());
+    CHECK(d == std::vector<int32_t>{7, 3, 0});  // 0 4 7 mirrored around its middle
+  }
+  REQUIRE(topRadial(r) != nullptr);
+  // Legato: each note to the next start.
+  clickItem(r, "legato");
+  CHECK(r.history() == h0 + 6);
+  CHECK(lengths(r) == std::vector<Ticks>{kQ / 2, kQ / 2, kQ / 4});
+  const size_t h1 = r.history();
+
+  // Descriptions: the highlighted entry's text is the menu's info (what the Info view shows), on both rings and in
+  // the Generate sub-ring.
+  RadialMenu& ring = radial(r);
+  for (const char* key : {"arpeggiate", "strum", "ornament", "connect", "recombine", "quantize", "span", "humanize", "velocity",
+                          "time-double", "time-half", "legato", "reverse", "invert"}) {
+    r.d.move(itemAt(r, key));
+    r.d.step();
+    CHECK_MESSAGE(!ring.info().body.empty(), key);
+    CHECK(ring.info().title == ring.labelOf(ring.find(key)));
+    CHECK(infoFor(r.d.tree().hovered()).body == ring.info().body);
+  }
+  r.d.move(itemAt(r, "Generate"));
+  r.d.step();
+  CHECK_FALSE(ring.info().body.empty());
+  for (const char* key : {"rhythm", "seed", "stacks"}) {
+    r.d.move(itemAt(r, key));
+    r.d.step();
+    CHECK_MESSAGE(!ring.info().body.empty(), key);
+  }
+  CHECK(r.history() == h1);
+  for (int k = 0; k < 4 && topRadial(r) != nullptr; ++k) {  // Esc leaves the sub-ring, then closes
+    CHECK(r.d.press("Escape") != KeyResult::Unhandled);
+    r.d.step();
+  }
+  CHECK(topRadial(r) == nullptr);
+  CHECK(transformMemory(r.ctx).last == doc::ops::TransformKind::Span);  // (what Ctrl+Shift+Q repeats: Legato)
+
+  // Q in a popover = Apply.
+  r.select(ids);
+  openPopover(r, over, "humanize");
+  CHECK(r.ctx.store().inGesture());
+  CHECK(r.d.press("Q") != KeyResult::Unhandled);
+  r.d.step();
+  CHECK(topRadial(r) == nullptr);
+  CHECK_FALSE(r.ctx.store().inGesture());
+  CHECK(r.history() == h1 + 1);
+  CHECK(transformMemory(r.ctx).last == doc::ops::TransformKind::Humanize);
+}
+
+TEST_CASE("transform menu (BR17.A, real dispatch): a staggered chord (shot 3) is arpeggiated and strummed from the popover; "
+          "a melody's popover says why nothing happens; Strum moves notes (Keep end: shortens them)") {
+  Roll r;
+  r.focusNotes();
+  // Overlapping, staggered: C at 0, E a 16th later, G another 16th later, all ending at beat 2.
+  const std::vector<doc::NoteId> ids =
+      r.addNotes({Roll::plain(0, 2 * kQ, 0), Roll::plain(kQ / 4, 2 * kQ - kQ / 4, 4), Roll::plain(kQ / 2, 2 * kQ - kQ / 2, 7)});
+  r.select(ids);
+  const Vec2 over = r.at(static_cast<double>(kQ), 12);
+  openPopover(r, over, "arpeggiate");
+  CHECK(radial(r).note().empty());
+  CHECK(r.noteCount() == 8);  // 16ths over the chord's two beats
+  CHECK(starts(r)[1] == kQ / 4);
+  clickItem(r, "style/Pinky Up");
+  CHECK(transformMemory(r.ctx).params.arpeggiate.style == doc::ops::ArpeggiateParams::Style::PinkyUp);
+  CHECK(r.d.press("Escape") != KeyResult::Unhandled);
+  r.d.step();
+  REQUIRE(r.noteCount() == 3);
+
+  r.select(ids);
+  openPopover(r, over, "strum");
+  CHECK(radial(r).note().empty());
+  // Half a 16th between neighbours, from where each starts; the lengths stay (the notes move).
+  CHECK(starts(r) == std::vector<Ticks>{0, kQ / 4 + kQ / 8, kQ / 2 + kQ / 4});
+  CHECK(lengths(r) == std::vector<Ticks>{2 * kQ, 2 * kQ - kQ / 4, 2 * kQ - kQ / 2});
+  clickItem(r, "keepEnd");  // Live's: the ends stay
+  CHECK(starts(r) == std::vector<Ticks>{0, kQ / 4 + kQ / 8, kQ / 2 + kQ / 4});
+  for (const doc::Note& n : r.clip().notes) CHECK(n.start + n.length == 2 * kQ);
+  clickItem(r, "keepEnd");
+  CHECK(r.d.press("Escape") != KeyResult::Unhandled);
+  r.d.step();
+
+  // A melody: nothing overlaps. The popover opens, changes nothing and says why.
+  Roll m;
+  m.focusNotes();
+  const std::vector<doc::NoteId> line = m.addNotes({Roll::plain(0, kQ, 0), Roll::plain(kQ, kQ, 4), Roll::plain(2 * kQ, kQ, 7)});
+  m.select(line);
+  const doc::Snapshot before = m.ctx.store().current();
+  openPopover(m, m.at(static_cast<double>(kQ), 12), "arpeggiate");
+  CHECK(radial(m).note().find("overlap") != std::string::npos);
+  CHECK(m.noteCount() == 3);
+  CHECK(m.d.press("Escape") != KeyResult::Unhandled);
+  m.d.step();
+  CHECK(m.ctx.store().current() == before);
 }

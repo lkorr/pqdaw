@@ -1145,9 +1145,12 @@ TEST_CASE("render: pianoroll-bends (a melody gliding between its notes, a straig
 // BR.D (bug report 2026-11-19_20-02-29: "pasting notes seems to just duplicate it ahead of the copied note ... it should
 // be placed on the same location ala Ableton"): Ctrl+V goes to the insert marker, which Ctrl+C puts at the copied
 // notes' start; a click elsewhere moves it; a second paste goes after the first; Ctrl+D still places after the
-// selection. Orchestrator on Q?-BR.D-a: a paste overwrites the notes of its pitch under it (the first uncovered part
-// of each stays, nothing left: removed), so a paste in place leaves exactly one copy.
-TEST_CASE("clip view (BR.D): copy then paste lands on the copied notes and replaces them; a shifted paste trims the notes of its pitch it covers; paste again goes after; Ctrl+D after the selection") {
+// selection.
+// BR17.A (ticket 2026-12-17_18-17-11: "ctrl v ... should paste the notes over the existing notes, but those notes should
+// be selected allowing you to move them off of them and leaving the previous notes behind"): the user reversed BR.D's
+// overwrite rule (this test asserted it), so a paste removes and trims NOTHING: the pasted notes sit on top, selected.
+TEST_CASE("clip view (BR.D / BR17.A): copy then paste lands on the copied notes, on top of them and selected — nothing "
+          "under a paste is removed or trimmed; the pasted notes drag off leaving the originals; paste again goes after") {
   Pen r;
   r.focusNotes();
   const std::vector<doc::NoteId> ids = r.addNotes({Pen::plain(kQ, kQ / 2, 0), Pen::plain(kQ + kQ / 2, kQ, 4)});
@@ -1157,7 +1160,7 @@ TEST_CASE("clip view (BR.D): copy then paste lands on the copied notes and repla
       if (x.start == start && x.length == length && x.pitch == PitchId::fromDegree(degree, 0)) ++n;
     return n;
   };
-  // Click the first note (selects it), copy, paste: the copy replaces the original exactly, one undo step.
+  // Click the first note (selects it), copy, paste: a second note exactly on it, selected; the original stays.
   r.d.click(r.at(static_cast<double>(kQ + kQ / 4), 0));
   r.d.step();
   REQUIRE(r.view->selection().size() == 1);
@@ -1167,16 +1170,26 @@ TEST_CASE("clip view (BR.D): copy then paste lands on the copied notes and repla
   CHECK(r.d.press("Ctrl+V") == KeyResult::Action);
   r.d.step();
   CHECK(r.history() == h + 1);
-  CHECK(r.noteCount() == 2);
-  CHECK(count(kQ, kQ / 2, 0) == 1);
-  CHECK(r.clip().notes.findById(ids[0]) == nullptr);  // (the original: overwritten by its copy)
+  CHECK(r.noteCount() == 3);
+  CHECK(count(kQ, kQ / 2, 0) == 2);
+  CHECK(r.clip().notes.findById(ids[0]) != nullptr);  // the original is still there
   REQUIRE(r.view->selection().size() == 1);
   const doc::NoteId copy{r.view->selection()[0]};
-  // Again: right after the pasted copy (the marker moved past it); the note a third up there is another pitch: kept.
-  CHECK(r.d.press("Ctrl+V") == KeyResult::Action);
+  CHECK(copy != ids[0]);
+  // Drag the pasted note (it is on top: the press takes it) seven rows up: the original stays behind.
+  r.d.drag(r.at(static_cast<double>(kQ + kQ / 4), 0), r.at(static_cast<double>(kQ + kQ / 4), 7), 6);
   r.d.step();
   CHECK(r.noteCount() == 3);
   CHECK(count(kQ, kQ / 2, 0) == 1);
+  CHECK(count(kQ, kQ / 2, 7) == 1);
+  CHECK(r.note(copy).pitch == PitchId::fromDegree(7, 0));
+  CHECK(r.note(ids[0]).pitch == PitchId::fromDegree(0, 0));
+  REQUIRE(r.ctx.store().undo());  // the drag
+  r.d.step();
+  // Paste again: right after the pasted copy (the marker moved past it), over the note a third up there: kept.
+  CHECK(r.d.press("Ctrl+V") == KeyResult::Action);
+  r.d.step();
+  CHECK(r.noteCount() == 4);
   CHECK(count(kQ + kQ / 2, kQ / 2, 0) == 1);
   CHECK(count(kQ + kQ / 2, kQ, 4) == 1);
   // Ctrl+D duplicates the selection (the last paste) after it.
@@ -1186,31 +1199,18 @@ TEST_CASE("clip view (BR.D): copy then paste lands on the copied notes and repla
   CHECK(count(2 * kQ, kQ / 2, 0) == 1);
   REQUIRE(r.ctx.store().undo());
   REQUIRE(r.ctx.store().undo());
+  REQUIRE(r.ctx.store().undo());
   r.d.step();
   REQUIRE(r.noteCount() == 2);
 
-  // Both notes copied together and pasted: still two notes, on the originals.
-  const doc::NoteId both[] = {copy, ids[1]};
-  r.view->select(std::span<const doc::NoteId>(both, 2));
-  CHECK(r.d.press("Ctrl+C") == KeyResult::Action);
-  CHECK(r.d.press("Ctrl+V") == KeyResult::Action);
-  r.d.step();
-  CHECK(r.noteCount() == 2);
-  CHECK(count(kQ, kQ / 2, 0) == 1);
-  CHECK(count(kQ + kQ / 2, kQ, 4) == 1);
-
-  // A 16th grid; copy the low note (kQ … 1.5 kQ), click on empty space (another row) a 16th in — half the note —
-  // and paste: the original keeps its first, uncovered 16th; the paste follows it.
+  // A paste half over a note of its pitch (a 16th grid, the marker a 16th into the low note): the note under it keeps
+  // its whole length.
   GridSpec g;
   g.mode = GridMode::Fixed;
   g.fixedExp = 4;  // 1/16
   r.ctx.setGrid(g);
   r.d.step();
-  doc::NoteId low{};
-  for (const doc::Note& x : r.clip().notes)
-    if (x.pitch == PitchId::fromDegree(0, 0)) low = x.id;
-  REQUIRE(low.valid());
-  r.view->select(std::span<const doc::NoteId>(&low, 1));
+  r.view->select(std::span<const doc::NoteId>(&ids[0], 1));
   CHECK(r.d.press("Ctrl+C") == KeyResult::Action);
   r.d.click(r.at(static_cast<double>(kQ + kQ / 4) + 1.0, 9));
   r.d.step();
@@ -1219,21 +1219,7 @@ TEST_CASE("clip view (BR.D): copy then paste lands on the copied notes and repla
   r.d.step();
   CHECK(r.history() == h + 1);
   CHECK(r.noteCount() == 3);
-  CHECK(count(kQ, kQ / 4, 0) == 1);           // trimmed: its end where the paste starts
+  CHECK(count(kQ, kQ / 2, 0) == 1);           // untouched
   CHECK(count(kQ + kQ / 4, kQ / 2, 0) == 1);  // the paste
-  CHECK(count(kQ + kQ / 2, kQ, 4) == 1);      // another pitch: untouched
-  REQUIRE(r.ctx.store().undo());
-  r.d.step();
-  CHECK(r.noteCount() == 2);
-  CHECK(count(kQ, kQ / 2, 0) == 1);
-  // Half a note earlier: the original keeps its uncovered end (its start moves to where the paste ends).
-  r.view->select(std::span<const doc::NoteId>(&low, 1));
-  CHECK(r.d.press("Ctrl+C") == KeyResult::Action);
-  r.d.click(r.at(static_cast<double>(kQ - kQ / 4) + 1.0, 9));
-  r.d.step();
-  CHECK(r.d.press("Ctrl+V") == KeyResult::Action);
-  r.d.step();
-  CHECK(r.noteCount() == 3);
-  CHECK(count(kQ - kQ / 4, kQ / 2, 0) == 1);  // the paste
-  CHECK(count(kQ + kQ / 4, kQ / 4, 0) == 1);  // the original's last 16th
+  CHECK(count(kQ + kQ / 2, kQ, 4) == 1);
 }

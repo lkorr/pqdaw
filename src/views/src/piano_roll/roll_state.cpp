@@ -1609,31 +1609,14 @@ void RollState::duplicateSelection() {
   if (!clip_) return;
   const std::vector<doc::NoteKey> keys = selectionKeys();
   if (keys.empty()) return;
-  // DU.1: the copies go right after the selection's span (each press steps on, the copies selected) and, like a paste,
-  // replace the notes of their pitch they land on (overwriteCommands), in the same undo step — before, a copy over a
-  // note of its pitch left two notes stacked there.
+  // DU.1: the copies go right after the selection's span (each press steps on, the copies selected). BR17.A: they never
+  // remove what they land on (the user, ticket 2026-12-17_18-17-11): the copies sit on top, selected, and can be
+  // dragged off leaving the notes under them — as a note dropped on another stays with it.
   Ticks lo = INT64_MAX, hi = INT64_MIN;
   for (const doc::NoteKey& k : keys)
     if (const doc::Note* n = clip_->notes.locate(k)) lo = std::min(lo, n->start), hi = std::max(hi, n->start + n->length);
   if (lo > hi) return;
-  const Ticks offset = hi - lo;
-  std::vector<NoteCover> covers;
-  covers.reserve(keys.size());
-  for (const doc::NoteKey& k : keys)
-    if (const doc::Note* n = clip_->notes.locate(k))
-      covers.push_back({n->start + offset, n->start + n->length + offset, centsOf(n->pitch).value_or(std::nan(""))});
-  doc::ops::EditResult e = doc::ops::duplicateNotes(*ctx.doc(), ctx.store().ids(), ref_, keys, offset);
-  std::vector<doc::Command> under;
-  if (e && !overwriteCommands(covers, under)) e = Error{ErrorCode::InvalidArgument, "the notes under the copies", {}};
-  if (e && !under.empty()) {
-    if (doc::Batch* b = std::get_if<doc::Batch>(&e->command.v)) {
-      b->commands.insert(b->commands.begin(), std::make_move_iterator(under.begin()), std::make_move_iterator(under.end()));
-    } else {
-      under.push_back(std::move(e->command));
-      e->command = doc::Command{doc::Batch{"Duplicate Notes", std::move(under)}};
-    }
-  }
-  (void)apply(e, "Duplicate Notes");
+  (void)apply(doc::ops::duplicateNotes(*ctx.doc(), ctx.store().ids(), ref_, keys, hi - lo), "Duplicate Notes");
 }
 
 void RollState::quantizeSelection() {
@@ -1930,7 +1913,6 @@ void RollState::lengthenSelection(int32_t cells) {
 
 void RollState::copySelection() {
   clipboard_.clear();
-  clipboardCents_.clear();
   clipboardCurves_.clear();
   clipboardGroups_.clear();
   clipboardWritten_.clear();
@@ -1939,7 +1921,6 @@ void RollState::copySelection() {
   for (const doc::Note& n : clip_->notes)
     if (selected(n.id)) {
       clipboard_.push_back(n);
-      clipboardCents_.push_back(centsOf(n.pitch).value_or(std::numeric_limits<double>::quiet_NaN()));  // (NaN: overwrites nothing)
       first = std::min(first, n.start);
       // T7.13: a member copied with its anchor stays a member (the paste makes them a group of their own); one
       // copied without it is copied as the pitch it has (Cents), so a paste never depends on a note the target
@@ -1951,7 +1932,6 @@ void RollState::copySelection() {
           clipboard_.back().pitch = tuning::PitchId::fromCents(*cents);
         } else {
           clipboard_.pop_back();
-          clipboardCents_.pop_back();
           continue;
         }
       }
@@ -1961,8 +1941,8 @@ void RollState::copySelection() {
     if (selected(g.anchor)) clipboardGroups_.push_back(g);
   for (doc::Note& n : clipboard_) n.start -= first;
   if (!clipboard_.empty()) {
-    // BR.D: the insert marker goes to the copied notes' start (Live): a paste lands on the originals unless the user
-    // clicks elsewhere first. (Ctrl+D duplicates after the selection.)
+    // BR.D: the insert marker goes to the copied notes' start (Live): a paste lands on the originals (BR17.A: on top of
+    // them, selected; nothing is removed) unless the user clicks elsewhere first. (Ctrl+D duplicates after the selection.)
     insertTick_ = first;
     ctx.setStatus(std::to_string(clipboard_.size()) + (clipboard_.size() == 1 ? " note copied" : " notes copied"));
   }
@@ -1978,27 +1958,14 @@ void RollState::paste() {
   const Ticks at = insertTick_.value_or(0);
   std::vector<doc::Note> notes = clipboard_;
   Ticks span = 0;
-  std::vector<NoteCover> covers;
-  covers.reserve(notes.size());
-  for (size_t i = 0; i < notes.size(); ++i) {
-    doc::Note& n = notes[i];
+  for (doc::Note& n : notes) {
     span = std::max(span, n.start + n.length);
     n.start += at;
-    covers.push_back({n.start, n.start + n.length, clipboardCents_[i]});
   }
-  doc::ops::EditResult e = doc::ops::addNotes(*ctx.doc(), ctx.store().ids(), ref_, notes, clipboardCurves_,
-                                              doc::ops::JiSource{clipboardGroups_, clipboardWritten_});
-  // BR.D: the pasted notes overwrite the notes of their pitch under them (overwriteCommands), in the same undo step.
-  std::vector<doc::Command> under;
-  if (e && !overwriteCommands(covers, under)) e = Error{ErrorCode::InvalidArgument, "the notes under the paste", {}};
-  if (e && !under.empty()) {
-    if (doc::Batch* b = std::get_if<doc::Batch>(&e->command.v)) {
-      b->commands.insert(b->commands.begin(), std::make_move_iterator(under.begin()), std::make_move_iterator(under.end()));
-    } else {
-      under.push_back(std::move(e->command));
-      e->command = doc::Command{doc::Batch{"Paste Notes", std::move(under)}};
-    }
-  }
+  // BR17.A (the user, ticket 2026-12-17_18-17-11; it replaces BR.D's overwrite): the pasted notes go ON TOP of what is
+  // there and are selected; nothing under them is trimmed or removed, so they can be dragged off leaving the originals.
+  const doc::ops::EditResult e = doc::ops::addNotes(*ctx.doc(), ctx.store().ids(), ref_, notes, clipboardCurves_,
+                                                    doc::ops::JiSource{clipboardGroups_, clipboardWritten_});
   if (apply(e, "Paste Notes")) insertTick_ = at + span;
 }
 

@@ -160,7 +160,7 @@ private:
   ui::Label* grid_ = nullptr;
   CpuMeter* cpu_ = nullptr;
   ui::Toggle* masterGroove_ = nullptr;  // GL.5: the Master groove's on / off
-  TransportButton* lockEnvelopes_ = nullptr;  // LK.1 / LK.1b: Project::lockEnvelopes, a padlock at the right end
+  TransportButton* lockEnvelopes_ = nullptr;  // LK.1 / LK.1b: Project::lockEnvelopes, a padlock left of the keyboard switch (BR17.E)
   ui::Toggle* midiMap_ = nullptr;       // MM.2: MIDI Map mode's switch ("MIDI", lit while on)
   ui::Widget* tuningChip_ = nullptr;  // TuningChip (mos_wheel.h) of the selected track, else the project default
   const void* timeline_ = nullptr;  // the timeline node the controls were last read from
