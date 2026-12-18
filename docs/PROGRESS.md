@@ -3030,3 +3030,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified (worker): -Affected 52/52; pq_tests_views default tier; FX.3 cases (12 / 31-EDO, JI within 0.01 ¢, no tuning, history, panel); new golden tuner-panel.
 - Perf / CPU-efficiency check: no audio-thread DSP of its own; analysis only while painted, ≤ 1 per frame; tuning degrees cached.
 - Notes/blockers: not checked live.
+
+## 2026-12-18 17:00 · BR17.G · task/BR17.G-no-hidden-latency (merged b13561cf)
+- Did: Stereo Imager defaults to Minimum (zero latency; the ticket's Linear added 1023 samples per loop pass); Transient Detector Lookahead default 2 → 0 ms; impulse audit of every stock effect (tests/app/test_module_latency.cpp): each delays exactly what it reports; only Limiter (150 by default), Imager Linear, and chosen lookaheads report latency. Cable leaving a latency-reporting block shows a "3.0 ms" tag (largest lookahead inside; display only). Bus loops keep only the z^-1 tag.
+- Verified (worker): -Affected -Slow once before the rebase (3 goldens + Linear-imager test fixed, exes re-run pass); after the rebase BR17.G + SI.1 cases 12/12; loop-length fixture br17g_imager_loop: 1551 vs 2574 samples per pass (Δ = 1023).
+- Perf / CPU-efficiency check: defaults only; no kernel change.
+- Notes/blockers: goldens stereo-imager-face, transient-detector-panel / -ticks; the tag is not in a golden and not checked live (REVIEW).
