@@ -26,7 +26,8 @@ TransformHost hostOf(RollState& s, ui::Vec2 at) {
   std::vector<doc::NoteKey> keys = s.selectionKeys();  // empty: the whole clip
   const bool whole = keys.empty();
   h.what = whole ? std::string("whole clip") : std::to_string(keys.size()) + (keys.size() == 1 ? " note" : " notes");
-  // The popover hugs the selected notes (on screen); with none, or more than most of the area, a point at the pointer.
+  // The popover hugs the selected notes (on screen) and the ring keeps clear of them (BR17.A2: also when they fill most
+  // of the area — the menus then go beside them or cover the least); with none, a point at the pointer.
   ui::IRect around{};
   for (const doc::NoteKey& k : keys)
     if (const doc::Note* n = s.findNote(k.id)) {
@@ -34,7 +35,7 @@ TransformHost hostOf(RollState& s, ui::Vec2 at) {
       around = unite(around, r);
     }
   around = ui::intersect(around, s.area());
-  if (around.empty() || around.h > s.area().h * 3 / 5)
+  if (around.empty())
     around = {static_cast<int32_t>(std::lround(at.x)) - 1, static_cast<int32_t>(std::lround(at.y)) - 1, 2, 2};
   h.around = around;
   h.targets.push_back({s.clipRef(), std::move(keys), 0});

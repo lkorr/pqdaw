@@ -631,3 +631,37 @@ TEST_CASE("radial menu (BR17.A): inner-ring items sit between the centre and rin
   CHECK(u.picks == std::vector<std::string>{"gamma"});
   CHECK(u.menu() == nullptr);
 }
+
+// BR17.A2: rings keep clear of RadialMenuOptions::avoid; the key hook takes its keys and their text.
+TEST_CASE("radial menu (BR17.A2): the rings are placed clear of `avoid` (above, else below / beside); the key hook's key "
+          "and its text never reach the menu") {
+  Ui u(900, 700);
+  int hooked = 0;
+  RadialMenuOptions o;
+  o.animate = false;
+  o.avoid = {300, 300, 200, 120};  // device px of the opener's tree (scale 1: the overlay's)
+  o.keyHook = [&](const KeyEvent& e) {
+    if (e.key != key::kSpace) return false;
+    ++hooked;
+    return true;
+  };
+  RadialMenu* m = openRadialMenu(*u.opener, u.opener->rect(), mathItems(), std::move(o));
+  REQUIRE(m != nullptr);
+  u.d.step();
+  const IRect A{300, 300, 200, 120};
+  for (int32_t i = 0; i < m->itemCount(); ++i) {
+    if (!m->shown(i)) continue;
+    const Vec2 c = m->centreOf(i);
+    const float r = m->radiusOf(i);
+    CHECK((c.x + r <= A.x || c.x - r >= A.right() || c.y + r <= A.y || c.y - r >= A.bottom()));
+  }
+  CHECK(m->centre().y < static_cast<float>(A.y));  // above it (there is room)
+  CHECK(m->centre().x == doctest::Approx(400.0f));
+  u.d.press("Space");
+  u.d.type(" ");
+  u.d.step();
+  CHECK(hooked == 1);
+  CHECK(m->filter().empty());
+  u.d.type("a");  // other text still filters
+  CHECK(m->filter() == "a");
+}

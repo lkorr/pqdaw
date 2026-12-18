@@ -96,6 +96,16 @@ std::string whyNothing(TransformKind k) {
   }
 }
 
+// BR17.A2 (ticket 2026-12-17_22-03-02): Space / Shift+Space play and stop while the ring or a popover is open (the
+// preview is applied: it is what plays).
+std::function<bool(const ui::KeyEvent&)> transportKeys(ViewContext& ctx) {
+  return [&ctx](const ui::KeyEvent& e) {
+    if (e.key != ui::key::kSpace || e.repeat || (e.mods & (ui::mod::kCtrl | ui::mod::kAlt | ui::mod::kSuper)) != 0) return false;
+    const ui::ActionIndex a = ctx.actions().find((e.mods & ui::mod::kShift) ? "transport.continue" : "transport.playStop");
+    return a != ui::kNoAction && ctx.actions().invoke(a);
+  };
+}
+
 std::vector<doc::ops::TransformTarget> targetsOf(const TransformHost& h) {
   std::vector<doc::ops::TransformTarget> t;
   t.reserve(h.targets.size());
@@ -474,11 +484,18 @@ ui::RadialMenu* openTransformPopover(ViewContext& ctx, ui::Widget& from, Transfo
   items.back().place = RadialPlace::below(last);
   items.push_back(RadialItem::leaf("cancel", "Cancel"));
   items.back().place = RadialPlace::below(last);
+  // BR17.A2 (ticket 2026-12-17_22-04-50): the popover sits ABOVE the notes it acts on (below when there is no room
+  // above, beside them when neither fits: ui::RadialMenu bands), row 0 nearest the notes.
+  for (RadialItem& i : items) {
+    i.place.side = RadialPlace::Side::Top;
+    for (RadialItem& c : i.chips_) c.place.side = RadialPlace::Side::Top;
+  }
   ui::RadialMenuOptions o;
   o.layout = ui::RadialLayout::Bands;
   o.bandX = atX;
   o.enterKey = "apply";
   o.enterAlso = 'q';  // BR17.A: Q applies, as Enter
+  o.keyHook = transportKeys(ctx);
   o.note = [s] { return s->note; };
   auto menu = std::make_shared<ui::RadialMenu*>(nullptr);
   o.onClosed = [s, menu] {
@@ -545,6 +562,9 @@ ui::RadialMenu* openTransformMenu(ViewContext& ctx, ui::Widget& from, ui::Vec2 a
   if (const std::optional<TransformKind> last = transformMemory(ctx).last) o.current = transformKey(*last);
   const std::string centre = "Transform\n" + host.what;
   o.centreText = [centre] { return centre; };
+  // BR17.A2: the ring keeps clear of the notes (above them, else below / beside); Space plays while it is open.
+  if (host.around.w > 2 || host.around.h > 2) o.avoid = host.around;
+  o.keyHook = transportKeys(ctx);
   // Picking opens the popover from the same opener (it is alive while its menu picks: host.alive guards a later one).
   auto shared = std::make_shared<TransformHost>(std::move(host));
   o.onPick = [&ctx, w = &from, shared, at](std::string_view key) {

@@ -14,6 +14,9 @@
 //   (so sounding notes follow). A transform that cannot act on the notes (Arpeggiate / Strum without a chord — notes that
 //   overlap in time) says why on a line under the controls. Apply / Enter / Q commits that gesture: ONE undo step named after the transform. Esc, Cancel
 //   or a press outside the popover cancels it: the document exactly as before, the editor's selection restored.
+//   BR17.A2: neither the ring nor a popover covers the notes they act on (TransformHost::around): the ring is centred
+//   above them (else below / beside), the popover's rows sit above them (else below / beside). Space / Shift+Space play
+//   and stop while either is open (ui::RadialMenuOptions::keyHook), so the preview can be heard.
 //   Every transform's settings are remembered for the session (ViewContext::transformMemorySlot), and Ctrl+Shift+Q
 //   (pianoroll.transformRepeat / arrangement.transformRepeat) applies the last transform again with them (one undo step).
 //

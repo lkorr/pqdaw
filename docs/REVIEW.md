@@ -4358,3 +4358,10 @@ Per display (how it was drawn → what was wrong → what changed):
   clicked (a thin line inside the highlight); Ctrl+L loops the clip, Ctrl+L again turns the loop off. A click on the
   loop brace selects the looped section. In the piano roll Ctrl+L loops the highlighted range or the selected notes.
 - Judge: the click line inside the highlighted clip.
+
+## 2026-12-18 · BR17.A2 👁 · Transform menus clear of the notes, Space plays (task/BR17.A2-transform-placement)
+- What: the Ctrl+Q ring opens above the selected notes (below or beside them when there is no room), not on the
+  pointer; a transform's popover sits above the notes too, beside them when the selection is too tall. Space plays /
+  stops while the ring or a popover is open, so the previewed result can be heard.
+- Judge: where the ring lands for a selection near the top of the roll.
+- Goldens: pianoroll-transform-ring (the ring moved above the notes).
