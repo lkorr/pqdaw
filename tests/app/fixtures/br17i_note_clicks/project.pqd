@@ -1,0 +1,288 @@
+{
+  "schemaVersion": 23,
+  "timeline": {
+    "tempo": [
+      {"tick": 0, "bpm": 120.0, "curve": "step"}
+    ],
+    "signatures": [
+      {"bar": 0, "numerator": 4, "denominator": 4}
+    ]
+  },
+  "loop": {"start": 0, "end": 2661120, "enabled": true},
+  "locators": [],
+  "tunings": [
+    {
+      "id": 1,
+      "name": "Tuning A",
+      "colour": "#5E9BD6",
+      "def": {
+        "kind": "edo",
+        "n": 12,
+        "equave": "2/1",
+        "referenceHz": 261.626
+      }
+    }
+  ],
+  "tracks": [
+    {
+      "id": 4,
+      "kind": "midi",
+      "name": "1 MIDI",
+      "colour": "#90A815",
+      "active": true,
+      "tuning": "inherit",
+      "mixer": {"volumeDb": 0.0, "pan": 0.0, "mute": false, "solo": false, "arm": false, "sends": [], "output": "default"},
+      "lanes": [],
+      "devices": [
+        {
+          "id": 6,
+          "patch": "Group",
+          "kind": "audioEffect",
+          "name": "Phase Accumulator",
+          "group": 5,
+          "panel": {
+            "size": [120.0, 120.0],
+            "elements": [
+              {"id": 1, "kind": "shape", "rect": [12.0, 16.0, 96.0, 96.0], "style": {"fill": "body", "shape": "circle", "stroke": "frame", "thickness": 1.25}},
+              {"id": 2, "kind": "arc", "rect": [0.0, 0.0, 120.0, 120.0], "bind": [{"kind": "control", "device": 7, "name": "value"}], "style": {"drag": "vertical", "hitFrom": 140.0, "hitTo": 246.0, "start": 150.0, "sweep": 90.0, "ticks": "100|1000|10000"}},
+              {"id": 3, "kind": "arc", "rect": [0.0, 0.0, 120.0, 120.0], "bind": [{"kind": "control", "device": 9, "name": "value"}], "style": {"drag": "diagonal", "hitFrom": 246.0, "hitTo": 299.0, "start": 252.0, "sweep": 40.0, "ticks": "1|2|3"}},
+              {"id": 4, "kind": "arc", "rect": [0.0, 0.0, 120.0, 120.0], "bind": [{"kind": "control", "device": 10, "name": "value"}], "style": {"drag": "vertical", "dragPx": 300.0, "hitFrom": 315.0, "hitTo": 43.0, "minor": "-1100|-1000|-900|-800|-700|-600|-500|-400|-300|-200|-100|100|200|300|400|500|600|700|800|900|1000|1100", "origin": 0.5, "readout": "corner", "start": 36.0, "sweep": -72.0, "ticks": "-7200|-4800|-2400|-1200|0|1200|2400|4800|7200"}},
+              {"id": 5, "kind": "arc", "rect": [0.0, 0.0, 120.0, 120.0], "bind": [{"kind": "control", "device": 8, "name": "value"}], "style": {"drag": "horizontal", "hitFrom": 43.0, "hitTo": 140.0, "start": 130.0, "sweep": -80.0, "ticks": "0.25|0.5|0.75"}},
+              {"id": 6, "kind": "orbit", "rect": [0.0, 0.0, 120.0, 120.0], "bind": [{"kind": "signal", "device": 17, "name": "out"}, {"kind": "control", "device": 9, "name": "value"}]}
+            ]
+          },
+          "module": "phase_acc"
+        },
+        {"id": 7, "patch": "Value", "kind": "audioEffect", "name": "Frequency", "group": 6, "params": {"value": 0.0}, "default": 0.0, "curves": {
+            "value": {"min": 0.0, "max": 20000.0, "unit": "hz", "mode": "signed", "preset": "exp0", "presetArg": 14.0, "points": [[0.0, 0.0], [1.0, 1.0]], "shapes": [["exp", 9.704060527839234]]}
+          }},
+        {"id": 8, "patch": "Value", "kind": "audioEffect", "name": "Phase", "group": 6, "params": {"value": 0.0}, "default": 0.0, "curves": {
+            "value": {"min": 0.0, "max": 1.0, "mode": "wrap", "preset": "linear", "points": [[0.0, 0.0], [1.0, 1.0]], "shapes": [["linear", 0.0]]}
+          }},
+        {"id": 9, "patch": "Value", "kind": "audioEffect", "name": "Amplitude", "group": 6, "params": {"value": 0.5}, "default": 0.5, "curves": {
+            "value": {"min": 0.0, "max": 4.0, "preset": "custom", "points": [[0.0, 0.0], [0.5, 0.25], [1.0, 1.0]], "shapes": [["linear", 0.0], ["linear", 0.0]], "detents": [1]}
+          }},
+        {"id": 10, "patch": "Value", "kind": "audioEffect", "name": "Pitch", "group": 6, "params": {"value": 0.5}, "default": 0.5, "curves": {
+            "value": {"min": -9600.0, "max": 9600.0, "unit": "cents", "preset": "custom", "points": [[0.0, 0.0], [0.25, 0.4375], [0.5, 0.5], [0.75, 0.5625], [1.0, 1.0]], "shapes": [["linear", 0.0], ["linear", 0.0], ["linear", 0.0], ["linear", 0.0]], "detents": [2]}
+          }},
+        {"id": 11, "patch": "Value", "kind": "audioEffect", "name": "1", "group": 6, "params": {"value": 1.0}, "default": 1.0, "curves": {
+            "value": {"min": 1.0, "max": 1.0, "preset": "linear", "points": [[0.0, 0.0], [1.0, 1.0]], "shapes": [["linear", 0.0]]}
+          }},
+        {"id": 12, "patch": "atom:add", "kind": "audioEffect", "name": "hz + freq", "group": 6},
+        {"id": 13, "patch": "atom:cents_to_hz", "kind": "audioEffect", "name": "2^(pitch/1200)", "group": 6},
+        {"id": 14, "patch": "atom:mul", "kind": "audioEffect", "name": "× ratio", "group": 6},
+        {"id": 15, "patch": "atom:phasor", "kind": "audioEffect", "name": "phasor", "group": 6},
+        {"id": 16, "patch": "atom:add", "kind": "audioEffect", "name": "+ phase", "group": 6},
+        {"id": 17, "patch": "atom:frac", "kind": "audioEffect", "name": "frac", "group": 6},
+        {"id": 18, "patch": "atom:mul", "kind": "audioEffect", "name": "× amp", "group": 6},
+        {
+          "id": 32,
+          "patch": "Group",
+          "kind": "audioEffect",
+          "name": "Wavetable",
+          "group": 5,
+          "panel": {
+            "size": [204.0, 286.0],
+            "elements": [
+              {"id": 1, "kind": "shape", "rect": [0.0, 0.0, 204.0, 286.0], "style": {"fill": "none", "plate": 1.0, "radius": 12.0, "stroke": "none"}},
+              {"id": 2, "kind": "drawtools", "rect": [8.0, 13.0, 188.0, 21.0], "bind": [{"kind": "data", "device": 33}]},
+              {"id": 3, "kind": "harmonics", "rect": [10.0, 34.0, 184.0, 42.0], "bind": [{"kind": "data", "device": 33}]},
+              {"id": 4, "kind": "wavetable", "rect": [8.0, 76.0, 192.0, 100.0], "bind": [{"kind": "data", "device": 33}]},
+              {"id": 5, "kind": "slider", "rect": [12.0, 176.0, 154.0, 12.0], "bind": [{"kind": "control", "device": 33, "name": "phase"}], "style": {"label": "-", "orientation": "horizontal", "readout": "none"}},
+              {"id": 6, "kind": "knob", "rect": [20.25, 194.25, 35.5, 35.5], "bind": [{"kind": "control", "device": 33, "name": "fold"}], "style": {"label": "-", "readout": "none", "track": 3.5}},
+              {"id": 7, "kind": "knob", "rect": [71.25, 194.25, 35.5, 35.5], "bind": [{"kind": "control", "device": 33, "name": "warp"}], "style": {"label": "-", "readout": "none", "track": 3.5}},
+              {"id": 8, "kind": "knob", "rect": [122.25, 194.25, 35.5, 35.5], "bind": [{"kind": "control", "device": 33, "name": "sync"}], "style": {"label": "-", "readout": "none", "track": 3.5}},
+              {"id": 9, "kind": "warpmode", "rect": [20.0, 225.0, 136.0, 16.0], "bind": [{"kind": "data", "device": 33}]},
+              {"id": 10, "kind": "wtbuttons", "rect": [158.0, 194.0, 44.0, 33.0], "bind": [{"kind": "data", "device": 33}]},
+              {"id": 11, "kind": "knob", "rect": [20.25, 238.25, 35.5, 35.5], "bind": [{"kind": "control", "device": 33, "name": "pd"}], "style": {"label": "-", "readout": "none", "track": 3.5}},
+              {"id": 14, "kind": "label", "rect": [18.0, 271.5, 40.0, 10.0], "style": {"text": "pd"}},
+              {"id": 12, "kind": "knob", "rect": [71.25, 238.25, 35.5, 35.5], "bind": [{"kind": "control", "device": 33, "name": "drive"}], "style": {"label": "-", "readout": "none", "track": 3.5}},
+              {"id": 15, "kind": "label", "rect": [69.0, 271.5, 40.0, 10.0], "style": {"text": "drive"}},
+              {"id": 13, "kind": "knob", "rect": [122.25, 238.25, 35.5, 35.5], "bind": [{"kind": "control", "device": 33, "name": "bias"}], "style": {"label": "-", "readout": "none", "track": 3.5}},
+              {"id": 16, "kind": "label", "rect": [120.0, 271.5, 40.0, 10.0], "style": {"text": "bias"}}
+            ]
+          },
+          "module": "wavetable"
+        },
+        {"id": 33, "patch": "meta:wavetable", "kind": "audioEffect", "name": "Wavetable", "group": 32, "params": {"fold": 0.085}},
+        {
+          "id": 36,
+          "patch": "Group",
+          "kind": "audioEffect",
+          "name": "Envelope",
+          "group": 5,
+          "panel": {
+            "size": [208.0, 208.0],
+            "elements": [
+              {"id": 1, "kind": "shape", "rect": [0.0, 0.0, 208.0, 208.0], "style": {"fill": "none", "plate": 1.0, "radius": 12.0, "stroke": "none"}},
+              {"id": 2, "kind": "envelope", "rect": [6.0, 6.0, 178.0, 116.0], "bind": [{"kind": "data", "device": 37}]},
+              {"id": 3, "kind": "slider", "rect": [184.0, 12.0, 16.0, 104.0], "bind": [{"kind": "control", "device": 37, "name": "amount"}], "style": {"label": "-", "orientation": "vertical", "readout": "none"}},
+              {"id": 4, "kind": "tabs", "rect": [6.0, 124.0, 178.0, 16.0], "bind": [{"kind": "setting", "device": 37, "name": "mode"}], "style": {"items": "Gate|Trigger"}},
+              {"id": 5, "kind": "knob", "rect": [6.0, 144.0, 49.0, 58.0], "bind": [{"kind": "control", "device": 37, "name": "attack"}]},
+              {"id": 6, "kind": "knob", "rect": [55.0, 144.0, 49.0, 58.0], "bind": [{"kind": "control", "device": 37, "name": "decay"}]},
+              {"id": 7, "kind": "knob", "rect": [104.0, 144.0, 49.0, 58.0], "bind": [{"kind": "control", "device": 37, "name": "sustain"}]},
+              {"id": 8, "kind": "knob", "rect": [153.0, 144.0, 49.0, 58.0], "bind": [{"kind": "control", "device": 37, "name": "release"}]}
+            ]
+          },
+          "module": "envelope"
+        },
+        {"id": 37, "patch": "meta:envelope", "kind": "audioEffect", "name": "Envelope", "group": 36, "params": {"amount": 0.0, "attack": 0.17785588940717456, "release": 0.5918559396385936}},
+        {"id": 5, "patch": "Group", "kind": "audioEffect", "name": "Basic Synth", "settings": {"glide": 0.0, "steal": 0.0, "voices": 16.0}, "module": "basic_synth"}
+      ],
+      "clips": [
+        {
+          "id": 46,
+          "name": "",
+          "colour": "#90A815",
+          "start": 0,
+          "length": 2661120,
+          "contentStart": 0,
+          "loop": {"enabled": true, "start": 0, "end": 2661120},
+          "signature": {"numerator": 4, "denominator": 4},
+          "tuning": "inherit",
+          "active": true,
+          "notes": [
+            {"id": 416, "start": 403, "length": 59596, "pitch": {"degree": 8, "equave": -1}, "velocity": 87.0},
+            {"id": 418, "start": 57725, "length": 59167, "pitch": {"degree": 3, "equave": 0}, "velocity": 127.0},
+            {"id": 415, "start": 113721, "length": 60100, "pitch": {"degree": 5, "equave": -1}, "velocity": 74.0},
+            {"id": 417, "start": 166694, "length": 54988, "pitch": {"degree": 0, "equave": 0}, "velocity": 127.0},
+            {"id": 507, "start": 221072, "length": 54465, "pitch": {"degree": 0, "equave": 0}, "velocity": 69.0},
+            {"id": 508, "start": 275948, "length": 57966, "pitch": {"degree": 8, "equave": -1}, "velocity": 116.0},
+            {"id": 509, "start": 335422, "length": 55499, "pitch": {"degree": 5, "equave": -1}, "velocity": 107.0},
+            {"id": 510, "start": 384666, "length": 55638, "pitch": {"degree": 3, "equave": 0}, "velocity": 81.0},
+            {"id": 511, "start": 447162, "length": 53419, "pitch": {"degree": 0, "equave": 0}, "velocity": 70.0},
+            {"id": 512, "start": 495756, "length": 57954, "pitch": {"degree": 5, "equave": -1}, "velocity": 85.0},
+            {"id": 513, "start": 549472, "length": 60909, "pitch": {"degree": 8, "equave": -1}, "velocity": 102.0},
+            {"id": 514, "start": 610141, "length": 57662, "pitch": {"degree": 3, "equave": 0}, "velocity": 123.0},
+            {"id": 515, "start": 668890, "length": 52527, "pitch": {"degree": 0, "equave": 0}, "velocity": 79.0},
+            {"id": 516, "start": 722786, "length": 51232, "pitch": {"degree": 5, "equave": -1}, "velocity": 127.0},
+            {"id": 517, "start": 779120, "length": 58599, "pitch": {"degree": 8, "equave": -1}, "velocity": 124.0},
+            {"id": 518, "start": 827651, "length": 57727, "pitch": {"degree": 3, "equave": 0}, "velocity": 91.0},
+            {"id": 519, "start": 884054, "length": 58430, "pitch": {"degree": 5, "equave": -1}, "velocity": 127.0},
+            {"id": 520, "start": 938370, "length": 53719, "pitch": {"degree": 3, "equave": 0}, "velocity": 127.0},
+            {"id": 521, "start": 1002714, "length": 60092, "pitch": {"degree": 8, "equave": -1}, "velocity": 99.0},
+            {"id": 522, "start": 1052966, "length": 55929, "pitch": {"degree": 0, "equave": 0}, "velocity": 71.0},
+            {"id": 523, "start": 1108796, "length": 53769, "pitch": {"degree": 0, "equave": 0}, "velocity": 105.0},
+            {"id": 524, "start": 1159416, "length": 59197, "pitch": {"degree": 3, "equave": 0}, "velocity": 71.0},
+            {"id": 525, "start": 1216448, "length": 53933, "pitch": {"degree": 5, "equave": -1}, "velocity": 123.0},
+            {"id": 526, "start": 1271678, "length": 55434, "pitch": {"degree": 8, "equave": -1}, "velocity": 125.0},
+            {"id": 527, "start": 1330732, "length": 51582, "pitch": {"degree": 3, "equave": 0}, "velocity": 77.0},
+            {"id": 528, "start": 1385873, "length": 52123, "pitch": {"degree": 8, "equave": -1}, "velocity": 72.0},
+            {"id": 529, "start": 1440597, "length": 55696, "pitch": {"degree": 0, "equave": 0}, "velocity": 107.0},
+            {"id": 530, "start": 1501426, "length": 59606, "pitch": {"degree": 5, "equave": -1}, "velocity": 115.0},
+            {"id": 531, "start": 1548007, "length": 59575, "pitch": {"degree": 0, "equave": 0}, "velocity": 85.0},
+            {"id": 532, "start": 1604358, "length": 59328, "pitch": {"degree": 8, "equave": -1}, "velocity": 96.0},
+            {"id": 533, "start": 1659877, "length": 56471, "pitch": {"degree": 5, "equave": -1}, "velocity": 111.0},
+            {"id": 534, "start": 1721290, "length": 59340, "pitch": {"degree": 3, "equave": 0}, "velocity": 66.0},
+            {"id": 535, "start": 1771957, "length": 57419, "pitch": {"degree": 5, "equave": -1}, "velocity": 126.0},
+            {"id": 536, "start": 1827266, "length": 59097, "pitch": {"degree": 8, "equave": -1}, "velocity": 111.0},
+            {"id": 537, "start": 1887388, "length": 54972, "pitch": {"degree": 0, "equave": 0}, "velocity": 94.0},
+            {"id": 538, "start": 1944301, "length": 51631, "pitch": {"degree": 3, "equave": 0}, "velocity": 118.0},
+            {"id": 539, "start": 1997685, "length": 59151, "pitch": {"degree": 5, "equave": -1}, "velocity": 105.0},
+            {"id": 540, "start": 2047630, "length": 58019, "pitch": {"degree": 8, "equave": -1}, "velocity": 88.0},
+            {"id": 541, "start": 2104604, "length": 55090, "pitch": {"degree": 0, "equave": 0}, "velocity": 69.0},
+            {"id": 542, "start": 2167106, "length": 51425, "pitch": {"degree": 3, "equave": 0}, "velocity": 85.0},
+            {"id": 543, "start": 2215045, "length": 55212, "pitch": {"degree": 3, "equave": 0}, "velocity": 111.0},
+            {"id": 544, "start": 2271530, "length": 52049, "pitch": {"degree": 5, "equave": -1}, "velocity": 112.0},
+            {"id": 545, "start": 2327402, "length": 57596, "pitch": {"degree": 8, "equave": -1}, "velocity": 93.0},
+            {"id": 546, "start": 2385986, "length": 59986, "pitch": {"degree": 0, "equave": 0}, "velocity": 109.0},
+            {"id": 547, "start": 2436032, "length": 54328, "pitch": {"degree": 0, "equave": 0}, "velocity": 72.0},
+            {"id": 548, "start": 2494089, "length": 52062, "pitch": {"degree": 5, "equave": -1}, "velocity": 110.0},
+            {"id": 549, "start": 2555025, "length": 54428, "pitch": {"degree": 8, "equave": -1}, "velocity": 122.0},
+            {"id": 550, "start": 2603832, "length": 52975, "pitch": {"degree": 3, "equave": 0}, "velocity": 110.0},
+            {"id": 551, "start": 2657769, "length": 57464, "pitch": {"degree": 8, "equave": -1}, "velocity": 94.0},
+            {"id": 552, "start": 2717606, "length": 54271, "pitch": {"degree": 5, "equave": -1}, "velocity": 127.0},
+            {"id": 553, "start": 2769980, "length": 56410, "pitch": {"degree": 0, "equave": 0}, "velocity": 127.0},
+            {"id": 554, "start": 2829002, "length": 57565, "pitch": {"degree": 3, "equave": 0}, "velocity": 119.0},
+            {"id": 555, "start": 2878012, "length": 53616, "pitch": {"degree": 5, "equave": -1}, "velocity": 75.0},
+            {"id": 556, "start": 2939352, "length": 53069, "pitch": {"degree": 3, "equave": 0}, "velocity": 112.0},
+            {"id": 557, "start": 2995983, "length": 57509, "pitch": {"degree": 8, "equave": -1}, "velocity": 92.0},
+            {"id": 558, "start": 3047065, "length": 59225, "pitch": {"degree": 0, "equave": 0}, "velocity": 108.0},
+            {"id": 559, "start": 3100628, "length": 58069, "pitch": {"degree": 3, "equave": 0}, "velocity": 68.0},
+            {"id": 560, "start": 3160899, "length": 54085, "pitch": {"degree": 8, "equave": -1}, "velocity": 78.0},
+            {"id": 561, "start": 3213905, "length": 60834, "pitch": {"degree": 0, "equave": 0}, "velocity": 98.0},
+            {"id": 562, "start": 3271571, "length": 57079, "pitch": {"degree": 5, "equave": -1}, "velocity": 79.0},
+            {"id": 563, "start": 3323623, "length": 58020, "pitch": {"degree": 5, "equave": -1}, "velocity": 105.0},
+            {"id": 564, "start": 3383302, "length": 51167, "pitch": {"degree": 3, "equave": 0}, "velocity": 92.0},
+            {"id": 565, "start": 3433838, "length": 51627, "pitch": {"degree": 8, "equave": -1}, "velocity": 70.0},
+            {"id": 566, "start": 3491766, "length": 51705, "pitch": {"degree": 0, "equave": 0}, "velocity": 108.0},
+            {"id": 567, "start": 3543340, "length": 52068, "pitch": {"degree": 0, "equave": 0}, "velocity": 127.0},
+            {"id": 568, "start": 3598854, "length": 54745, "pitch": {"degree": 8, "equave": -1}, "velocity": 127.0},
+            {"id": 569, "start": 3659606, "length": 53350, "pitch": {"degree": 5, "equave": -1}, "velocity": 75.0},
+            {"id": 570, "start": 3715974, "length": 53078, "pitch": {"degree": 3, "equave": 0}, "velocity": 116.0},
+            {"id": 571, "start": 3766922, "length": 59803, "pitch": {"degree": 0, "equave": 0}, "velocity": 121.0},
+            {"id": 572, "start": 3828037, "length": 60069, "pitch": {"degree": 5, "equave": -1}, "velocity": 77.0},
+            {"id": 573, "start": 3880524, "length": 59528, "pitch": {"degree": 8, "equave": -1}, "velocity": 77.0},
+            {"id": 574, "start": 3931581, "length": 56331, "pitch": {"degree": 3, "equave": 0}, "velocity": 106.0},
+            {"id": 575, "start": 3993206, "length": 52264, "pitch": {"degree": 3, "equave": 0}, "velocity": 70.0},
+            {"id": 576, "start": 4049390, "length": 54952, "pitch": {"degree": 8, "equave": -1}, "velocity": 112.0},
+            {"id": 577, "start": 4107208, "length": 49955, "pitch": {"degree": 0, "equave": 0}, "velocity": 126.0},
+            {"id": 578, "start": 4155045, "length": 53595, "pitch": {"degree": 5, "equave": -1}, "velocity": 73.0},
+            {"id": 579, "start": 4212269, "length": 55375, "pitch": {"degree": 3, "equave": 0}, "velocity": 92.0},
+            {"id": 580, "start": 4270907, "length": 54630, "pitch": {"degree": 0, "equave": 0}, "velocity": 127.0},
+            {"id": 581, "start": 4323214, "length": 50857, "pitch": {"degree": 5, "equave": -1}, "velocity": 127.0},
+            {"id": 582, "start": 4378107, "length": 60489, "pitch": {"degree": 8, "equave": -1}, "velocity": 60.0},
+            {"id": 583, "start": 4432896, "length": 52594, "pitch": {"degree": 8, "equave": -1}, "velocity": 120.0},
+            {"id": 584, "start": 4493379, "length": 54714, "pitch": {"degree": 0, "equave": 0}, "velocity": 127.0},
+            {"id": 585, "start": 4550138, "length": 58938, "pitch": {"degree": 3, "equave": 0}, "velocity": 103.0},
+            {"id": 586, "start": 4605834, "length": 54895, "pitch": {"degree": 5, "equave": -1}, "velocity": 127.0},
+            {"id": 587, "start": 4656643, "length": 53576, "pitch": {"degree": 3, "equave": 0}, "velocity": 73.0},
+            {"id": 588, "start": 4715789, "length": 57413, "pitch": {"degree": 8, "equave": -1}, "velocity": 127.0},
+            {"id": 589, "start": 4765317, "length": 55490, "pitch": {"degree": 0, "equave": 0}, "velocity": 119.0},
+            {"id": 590, "start": 4827415, "length": 57412, "pitch": {"degree": 5, "equave": -1}, "velocity": 65.0},
+            {"id": 591, "start": 4879664, "length": 50514, "pitch": {"degree": 3, "equave": 0}, "velocity": 73.0},
+            {"id": 592, "start": 4934899, "length": 56152, "pitch": {"degree": 5, "equave": -1}, "velocity": 117.0},
+            {"id": 593, "start": 4987744, "length": 60575, "pitch": {"degree": 0, "equave": 0}, "velocity": 127.0},
+            {"id": 594, "start": 5043573, "length": 50352, "pitch": {"degree": 8, "equave": -1}, "velocity": 64.0}
+          ]
+        }
+      ]
+    }
+  ],
+  "returns": [],
+  "master": {
+    "id": 2,
+    "kind": "master",
+    "name": "Master",
+    "colour": "#808080",
+    "active": true,
+    "tuning": "inherit",
+    "mixer": {"volumeDb": 0.0, "pan": 0.0, "mute": false, "solo": false, "arm": false, "sends": [], "output": "default"},
+    "lanes": [],
+    "devices": []
+  },
+  "wires": [
+    {"id": 3, "notes": 2, "port": "", "mixer": 2, "param": ""},
+    {"id": 19, "from": 6, "port": "input", "to": 12, "param": "a"},
+    {"id": 20, "from": 7, "port": "y", "to": 12, "param": "b"},
+    {"id": 21, "from": 10, "port": "y", "to": 13, "param": "cents"},
+    {"id": 22, "from": 11, "port": "y", "to": 13, "param": "ref"},
+    {"id": 23, "from": 12, "port": "out", "to": 14, "param": "a"},
+    {"id": 24, "from": 13, "port": "out", "to": 14, "param": "b"},
+    {"id": 25, "from": 14, "port": "out", "to": 15, "param": "hz"},
+    {"id": 26, "from": 15, "port": "out", "to": 16, "param": "a"},
+    {"id": 27, "from": 8, "port": "y", "to": 16, "param": "b"},
+    {"id": 28, "from": 16, "port": "out", "to": 17, "param": "x"},
+    {"id": 29, "from": 9, "port": "y", "to": 18, "param": "a"},
+    {"id": 30, "from": 17, "port": "out", "to": 18, "param": "b"},
+    {"id": 31, "from": 18, "port": "out", "to": 6, "param": "output"},
+    {"id": 34, "from": 32, "port": "input", "to": 33, "param": "x"},
+    {"id": 35, "from": 33, "port": "out", "to": 32, "param": "output"},
+    {"id": 38, "from": 36, "port": "input", "to": 37, "param": "in"},
+    {"id": 39, "from": 37, "port": "out", "to": 36, "param": "output"},
+    {"id": 40, "from": 5, "port": "input", "to": 6, "param": ""},
+    {"id": 41, "from": 6, "port": "", "to": 32, "param": ""},
+    {"id": 42, "from": 32, "port": "", "to": 36, "param": ""},
+    {"id": 43, "from": 36, "port": "", "to": 5, "param": "output"},
+    {"id": 44, "notes": 4, "port": "", "to": 5, "param": ""},
+    {"id": 45, "from": 5, "port": "", "mixer": 4, "param": ""},
+    {"id": 595, "notes": 4, "port": "velocity", "to": 37, "param": "amount", "law": "depth", "amount": 0.5, "tap": 141.0}
+  ],
+  "view": {
+    "tracks": [],
+    "lanes": [],
+    "patch": [
+      {"id": 4, "dx": 0.0, "dy": 0.0, "laneH": 212.0}
+    ]
+  }
+}

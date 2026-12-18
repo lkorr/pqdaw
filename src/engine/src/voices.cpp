@@ -490,6 +490,8 @@ Status VoiceEngine::prepareLanes(const ImageInterface& io, const VoiceConfig& co
   groupCount_.assign(groups_, 0);
   laneMask_.assign(groups_, 0);
   startMask_.assign(groups_, 0);
+  retrigRampFrames_.assign(groups_, 0);
+  retrigRampLanes_.assign(groups_, 0);
   activeList_.assign(groups_, 0);
   mixOut_.assign(groups_, nullptr);
   mixGain_.assign(groups_, nullptr);
@@ -697,6 +699,9 @@ void VoiceEngine::onNoteOn(const NoteEvent& e, uint32_t frame) noexcept {  // RT
       const uint32_t l = match;
       if (releaseTime_[l] == t) floor_[l] = frame + 1;  // gate low at `frame`, rise at frame + 1
       addOp(frame, l, OpKind::Retrigger, e);
+      // BR17.I: the group runs its ramps from this block for a ramp's length (the lane's values move while it sounds).
+      retrigRampFrames_[l >> 3] = static_cast<uint32_t>(std::ceil(dsp::kParamRampSeconds * sampleRate_)) + 1u;
+      retrigRampLanes_[l >> 3] |= 1u << (l & 7u);
       resetExpr(l);  // VP.10b: a new note
       setStatus(l, LaneStatus::Held);
       noteId_[l] = e.noteId;
@@ -1859,11 +1864,13 @@ void VoiceEngine::process(ProcessContext& ctx, ProcessContext* fadeCtx) noexcept
     } else if (groupDirty_[g] || validFrames_[g] < frames) {
       renderGroup(g, frames);
     }
+    // (BR17.I: a group still gliding after a retrigger runs its ramps as a group that started a note does.)
+    const uint32_t ramps = startMask_[g] | (retrigRampFrames_[g] != 0 ? retrigRampLanes_[g] : 0u);
     b_->gio[g].laneMask = laneMask_[g];
-    b_->gio[g].startMask = startMask_[g];
+    b_->gio[g].startMask = ramps;
     if (fade != nullptr) {
       fade->gio[g].laneMask = laneMask_[g];
-      fade->gio[g].startMask = startMask_[g];
+      fade->gio[g].startMask = ramps;
     }
     if (laneMask_[g] != 0) {
       numGroups = g + 1;
@@ -1902,6 +1909,11 @@ void VoiceEngine::process(ProcessContext& ctx, ProcessContext* fadeCtx) noexcept
     mixOutputs(*fade, frames);
   }
   std::fill(startMask_.begin(), startMask_.end(), 0u);  // TX.smooth-fix1: the images ran their ramps for them
+  for (uint32_t g = 0; g < groups_; ++g)  // BR17.I
+    if (retrigRampFrames_[g] != 0) {
+      retrigRampFrames_[g] = retrigRampFrames_[g] > frames ? retrigRampFrames_[g] - frames : 0u;
+      if (retrigRampFrames_[g] == 0) retrigRampLanes_[g] = 0;
+    }
   measure(frames);
   endVoices(frames);
   moveUsed_ = 0;
