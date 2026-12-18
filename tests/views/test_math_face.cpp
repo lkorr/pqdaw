@@ -2909,7 +2909,7 @@ TEST_CASE("MX.24 insert Math (real dispatch: Tab, the node menu, Return): the id
   const std::vector<doc::DeviceId> made = otherMath(*u.ctx.doc(), u.g);
   REQUIRE(made.size() == 1);
   const doc::DeviceId g = made[0];
-  CHECK(equationOf(*u.ctx.doc(), g) == "A");
+  CHECK(equationOf(*u.ctx.doc(), g) == "X");  // (BR17.F: the default letter)
   const uint32_t node = u.view().patch().nodeOf(g);
   REQUIRE(node != kNone);
   CHECK_FALSE(u.view().patch().nodes[node].mathOp);  // the full face, never the round `×`
@@ -2918,7 +2918,7 @@ TEST_CASE("MX.24 insert Math (real dispatch: Tab, the node menu, Return): the id
   {
     const panel::test::EquationState s = *panel::test::equationState(f->element(static_cast<size_t>(f->indexOf(2))));
     REQUIRE(s.typing);
-    CHECK(s.text == "A");
+    CHECK(s.text == "X");
     CHECK(std::min(s.caret, s.anchor) == 0);
     CHECK(std::max(s.caret, s.anchor) == 1);  // all of it selected
   }
