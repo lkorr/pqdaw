@@ -2952,3 +2952,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: render tests on the chaos pool (exact pan law; tremolo 0.2…0.5 with L+R constant ±1e-7 at phase 1/2; filter 250 Hz 0 dB / 4 kHz −48 dB, LFO 100 % → −0.02 dB; Env −100 % 500 Hz −3.9 → −63 dB); panel-editor real-dispatch 141/141; document 554/554; views default 1532/1532 after rebase; playback s0–s3; LF.1 16/16.
 - Perf / CPU-efficiency check: each switch compiles only its atoms (one svf; no clip at Drive 0; no mux in Auto Pan modes); no A/B vs hand-cabled.
 - Notes/blockers: missing Auto Filter stereo / Spin + Morph and Auto Pan Panning × Stereo Phase → FX.1b (Q?-FX.1-a); arrangement-audio-rendered re-recorded (LK.1 had missed it); pq_tests_app test_plugin_editors pixel readbacks fail in the worker env (not compared on main; likely the locked desktop) — check at -Full.
+
+## 2026-12-17 20:10 · AL.1 · task/AL.1-als-import (merged 1daa61d9)
+- Did: `.als` reader (gzip or plain, Live 9–12; pugixml 1.14 private to pq_doc) → one-undo import: tempo + automation, signatures, locators, loop, MIDI / Audio / Group / Return / Master tracks with mixer, sends, vol/pan automation, MIDI clips (velocity, probability, loop), audio clips (sample lookup, warp markers / mode, gain, fades, reverse). File → Import Ableton Set…, Open, drop on the arrangement; import report (status line + Report button).
+- Verified: pqdaw builds; pq_tests_document, pq_tests_views, pq_tests_app default tiers pass (worker); 3 document + 2 views tests; 9 real sets parsed read-only.
+- Perf / CPU-efficiency check: import-time only; XML parsed in place, one linear pass, one dispatch.
+- Notes/blockers: devices listed not imported (AL.2); unwarped clip start / fade units assumed seconds, unconfirmed; sample probing on the UI thread (≤ 10 s per file); no live check.
