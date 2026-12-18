@@ -2958,3 +2958,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pqdaw builds; pq_tests_document, pq_tests_views, pq_tests_app default tiers pass (worker); 3 document + 2 views tests; 9 real sets parsed read-only.
 - Perf / CPU-efficiency check: import-time only; XML parsed in place, one linear pass, one dispatch.
 - Notes/blockers: devices listed not imported (AL.2); unwarped clip start / fade units assumed seconds, unconfirmed; sample probing on the UI thread (≤ 10 s per file); no live check.
+
+## 2026-12-17 21:10 · FX.1b · task/FX.1b-stereo-filter-pan (merged 1fb0c45e)
+- Did: Auto Filter LFO is stereo (Stereo Phase, Spin on the panel); the EQ Band filters left, a second filter reads the same Type / Stages / Q / Gain for right with the cutoff offset by the R − L LFO difference. Auto Pan Panning takes each side from its own LFO channel (Stereo Phase 1/2 = classic pan). Morph not built.
+- Verified (worker): FX render tests 6/6 on the chaos pool (4 kHz tone, held LFO, phase 1/2: L −0.02 dB, R −147 dB; phase 0: equal); pq_tests_views default tier 1534/1534.
+- Perf / CPU-efficiency check: two filters compiled instead of one (asserted exactly two); no timing.
+- Notes/blockers: goldens auto-filter-panel, project-node-menu; Q?-FX.1-a holds the Morph options; panel curve shows the left channel only.
