@@ -276,7 +276,7 @@ bool WidthHandle::onPointer(const PointerEvent& e) {
 
 // --- Sidebar ---------------------------------------------------------------------------------------------------------
 
-Sidebar::Sidebar(BrowserPanel& panel) : Control("sidebar"), panel_(panel) {
+Sidebar::Sidebar(SourceHost& host) : Control("sidebar"), panel_(host) {
   setInfo("Browser Sidebar", "Collections (your colour labels), Categories (every place's files by kind) and Places "
                              "(the User Library, this project's folder, folders you added: drop a folder here, or "
                              "right-click Places for Add Folder\xE2\x80\xA6). A click shows it in the list.");
@@ -286,15 +286,17 @@ Sidebar::Sidebar(BrowserPanel& panel) : Control("sidebar"), panel_(panel) {
 void Sidebar::rebuild() {
   std::vector<Item> v;
   v.push_back({"COLLECTIONS", true, {}, 0});
-  Library& lib = panel_.context().library();
+  Library& lib = panel_.hostContext().library();
   const auto& names = lib.tags().collectionNames();
   for (uint32_t c = 0; c < library::kCollectionCount; ++c)
     v.push_back({names[c], false, {BrowserSource::Kind::Collection, c}, collectionColour(c)});
-  v.push_back({"CATEGORIES", true, {}, 0});
-  for (const library::Category c : library::kCategoryOrder)  // TMM.10: Meta Modules after Audio Effects
-    v.push_back({std::string(library::categoryName(c)), false, {BrowserSource::Kind::Category, static_cast<uint32_t>(c)}, 0});
+  if (panel_.listsCategories()) {
+    v.push_back({"CATEGORIES", true, {}, 0});
+    for (const library::Category c : library::kCategoryOrder)  // TMM.10: Meta Modules after Audio Effects
+      v.push_back({std::string(library::categoryName(c)), false, {BrowserSource::Kind::Category, static_cast<uint32_t>(c)}, 0});
+  }
   v.push_back({"PLACES", true, {}, 0});
-  const library::Index* ix = panel_.index();
+  const library::Index* ix = panel_.hostIndex();
   const auto& places = ix ? ix->places : lib.places();
   for (uint32_t p = 0; p < places.size(); ++p) v.push_back({places[p].name, false, {BrowserSource::Kind::Place, p}, 0});
   items_ = std::move(v);
@@ -326,7 +328,7 @@ void Sidebar::paint(PaintContext& ctx) {
       paint::text(ctx, f->small, ir, it.label, th->text.disabled, TextAlign::Left, pad / 2, pad / 2);
       continue;
     }
-    const bool sel = panel_.source() == it.source;
+    const bool sel = panel_.hostSource() == it.source;
     if (sel) ctx.dl.addRectFilled(ir.toRect(), th->selection.fill);
     int32_t x = pad;
     if (it.swatch) {
@@ -340,7 +342,7 @@ void Sidebar::paint(PaintContext& ctx) {
 
 bool Sidebar::onPointer(const PointerEvent& e) {
   if (e.type != PointerType::Down) return false;
-  ViewContext& ctx = panel_.context();
+  ViewContext& ctx = panel_.hostContext();
   // "Add Folder…" (the Places header's and every place's context menu): the folder picker, then Library::addPlace.
   const auto addFolder = [&ctx] {
     return MenuItem::item("Add Folder\xE2\x80\xA6", [&ctx] {
@@ -356,11 +358,11 @@ bool Sidebar::onPointer(const PointerEvent& e) {
       if (e.button == PointerButton::Right && items_[i].label == "PLACES") (void)ui::openContextMenu(*this, e.pos, {addFolder()});
       return true;
     }
-    panel_.setSource(items_[i].source);
+    panel_.chooseSource(items_[i].source);
     if (e.button == PointerButton::Right && items_[i].source.kind == BrowserSource::Kind::Place) {
       Library& lib = ctx.library();
       const uint32_t p = items_[i].source.index;
-      const library::Index* ix = panel_.index();
+      const library::Index* ix = panel_.hostIndex();
       const auto& places = ix ? ix->places : lib.places();
       std::vector<MenuItem> menu{addFolder()};
       // An added folder (not the Samples folder's place: Preferences → Library sets that one).

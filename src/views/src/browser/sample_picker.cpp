@@ -94,12 +94,10 @@ SamplePicker::SamplePicker(ViewContext& ctx, SamplePickerOptions options)
   if (const ViewPrefs& vp = ctx_.viewPrefs(); vp.samplePickerWidth > 0.0f) w_ = std::clamp(vp.samplePickerWidth, kMinWidth, kMaxSize);
   if (const ViewPrefs& vp = ctx_.viewPrefs(); vp.samplePickerHeight > 0.0f) h_ = std::clamp(vp.samplePickerHeight, kMinHeight, kMaxSize);
   strip_ = &add<browser::PreviewStrip>(*this);
-  // SP.3: the places switch and the browser's filter chips (over this picker).
-  places_ = &add<ui::Dropdown>("places", std::vector<std::string>{"All places"}, 0);
-  places_->setFocusable(false);  // the search field keeps the keys
-  places_->setInfo("Places", "Shows the samples of one place of the library (or all of them).");
-  places_->onChange = [this](int32_t i) { setPlace(i - 1); };
+  // SP.3: the browser's filter chips (over this picker). BR17.D: the browser's sidebar (over this picker).
   chips_ = &add<browser::FilterChips>(*this);
+  side_ = &add<browser::Sidebar>(*this);
+  side_->setFocusable(false);  // the search field keeps the keys
   strip_->waveform().setInfo("Preview", "The sample you clicked. Click in it to play from there (scrub); the line follows the "
                                         "preview.");
   searcher_ = std::make_unique<library::Searcher>();
@@ -159,23 +157,25 @@ void SamplePicker::submit() {
   q.text = buf_.text();
   q.filter.kinds = 1u << static_cast<uint32_t>(library::ItemKind::Sample);
   applyFilters(filters_, q.filter);  // SP.3: the chips, as the browser's
-  if (place_ >= 0) q.filter.places = place_ < 64 ? (1ull << place_) : ~0ull;
+  // BR17.D: the sidebar's place or collection.
+  if (source_.kind == BrowserSource::Kind::Place) q.filter.places = source_.index < 64 ? (1ull << source_.index) : ~0ull;
+  else if (source_.kind == BrowserSource::Kind::Collection) q.filter.collections = static_cast<uint8_t>(1u << source_.index);
   ticket_ = searcher_->submit(searchIndex_, searchTags_, std::move(q));
 }
 
 void SamplePicker::libraryLists() {
-  // The places switch: All places, then the index's places (the chosen one kept by name).
-  std::vector<std::string> items{"All places"};
-  if (searchIndex_)
-    for (const library::PlaceSpec& pl : searchIndex_->places) items.push_back(pl.name);
-  if (items != places_->items()) {
-    const std::string was = place_ >= 0 && place_ + 1 < static_cast<int32_t>(places_->items().size())
-                                ? places_->items()[static_cast<size_t>(place_ + 1)] : std::string();
-    place_ = -1;
-    for (size_t i = 1; i < items.size() && !was.empty(); ++i)
-      if (items[i] == was) place_ = static_cast<int32_t>(i) - 1;
-    places_->setItems(std::move(items), place_ + 1);
+  // BR17.D: the sidebar's places (a chosen place still there; by default the Samples folder's, else the first).
+  if (searchIndex_ && source_.kind == BrowserSource::Kind::Place) {
+    const auto& places = searchIndex_->places;
+    if (!sourceChosen_ || source_.index >= places.size()) {
+      uint32_t pick = 0;
+      const std::string samples = ctx_.library().samplesFolder();
+      for (uint32_t p = 0; p < places.size(); ++p)
+        if (!samples.empty() && placeKey(places[p].root) == placeKey(samples)) pick = p;
+      source_.index = pick;
+    }
   }
+  side_->rebuild();
   // The tags (sorted as the browser's); a tag no longer in the library leaves the filter.
   std::vector<std::string> all = ctx_.library().tags().allTags();
   std::sort(all.begin(), all.end(), [](const std::string& a, const std::string& b) { return library::compareFolded(a, b) < 0; });
@@ -193,16 +193,44 @@ void SamplePicker::setFilters(BrowserFilters f) {
   submit();
 }
 
-void SamplePicker::setPlace(int32_t place) {
-  const int32_t n = searchIndex_ ? static_cast<int32_t>(searchIndex_->places.size()) : 0;
-  place = place >= 0 && place < n ? place : -1;
-  if (place == place_) return;
-  place_ = place;
-  places_->setIndex(place_ + 1);
+void SamplePicker::setSource(BrowserSource s) {
+  if (s.kind == BrowserSource::Kind::Category) return;  // (samples only: no categories here)
+  sourceChosen_ = true;
+  if (s == source_) return;
+  source_ = s;
+  side_->markDirty();
   submit();
 }
 
 ui::Widget& SamplePicker::filterChips() const noexcept { return *chips_; }
+ui::Widget& SamplePicker::sidebar() const noexcept { return *side_; }
+
+bool SamplePicker::treeShown() const noexcept { return source_.kind == BrowserSource::Kind::Place && blank(buf_.text()); }
+
+std::string SamplePicker::rowPath(int32_t row) const {
+  if (row < 0 || row >= static_cast<int32_t>(rows_.size()) || !index_) return {};
+  const Row& r = rows_[static_cast<size_t>(row)];
+  return r.dir ? index_->dirPath(r.entry) : index_->path(r.entry);
+}
+
+bool SamplePicker::folderOpen(int32_t row) const noexcept {
+  if (row < 0 || row >= static_cast<int32_t>(rows_.size()) || !rows_[static_cast<size_t>(row)].dir || !index_) return false;
+  return std::binary_search(openDirs_.begin(), openDirs_.end(), index_->dirPath(rows_[static_cast<size_t>(row)].entry));
+}
+
+void SamplePicker::setFolderOpen(int32_t row, bool open) {
+  if (row < 0 || row >= static_cast<int32_t>(rows_.size()) || !rows_[static_cast<size_t>(row)].dir || !index_) return;
+  const std::string path = index_->dirPath(rows_[static_cast<size_t>(row)].entry);
+  const auto it = std::lower_bound(openDirs_.begin(), openDirs_.end(), path);
+  const bool is = it != openDirs_.end() && *it == path;
+  if (is == open) return;
+  if (open) openDirs_.insert(it, path);
+  else openDirs_.erase(it);
+  hi_ = row;  // the folder stays highlighted where it is
+  rebuildRows(&path);
+}
+
+void SamplePicker::toggleFolder(int32_t row) { setFolderOpen(row, !folderOpen(row)); }
 
 void SamplePicker::waitForSearch() {
   if (ticket_ == 0) return;
@@ -214,7 +242,7 @@ void SamplePicker::apply(std::shared_ptr<const library::SearchResult> r) {
   // The same text over a new index (the indexer published): keep the highlighted sample and the scroll.
   const bool keep = result_ != nullptr && index_ != nullptr && index_ != searchIndex_ && result_->query.text == r->query.text;
   std::string kept;
-  if (keep && hi_ >= 0 && hi_ < static_cast<int32_t>(rows_.size())) kept = index_->path(rows_[static_cast<size_t>(hi_)].entry);
+  if (keep && hi_ >= 0 && hi_ < static_cast<int32_t>(rows_.size())) kept = rowPath(hi_);
   index_ = searchIndex_;
   result_ = std::move(r);
   rebuildRows(keep ? &kept : nullptr);
@@ -226,7 +254,22 @@ void SamplePicker::rebuildRows(const std::string* keepPath) {
   if (result_ && index_) {
     const library::Index& ix = *index_;
     Library& lib = ctx_.library();
-    if (blank(result_->query.text)) {
+    if (blank(result_->query.text) && source_.kind == BrowserSource::Kind::Place) {
+      // BR17.D: the place's folder tree, pruned to the folders that hold samples passing the chips (the search's
+      // matches: every sample of the place that passes them).
+      const std::vector<uint32_t>& pass = result_->matches;  // (index order: sorted)
+      std::vector<BrowserRow> tree;
+      buildPlaceTree(
+          ix, source_.index,
+          [&](uint32_t d) { return std::binary_search(openDirs_.begin(), openDirs_.end(), ix.dirPath(d)); },
+          [&](uint32_t e) { return std::binary_search(pass.begin(), pass.end(), e); }, nullptr, true, tree);
+      const library::UsageStore& usage = lib.usage();
+      rows_.reserve(std::min<size_t>(tree.size(), kMaxRows));
+      for (const BrowserRow& br : tree) {
+        if (rows_.size() >= kMaxRows) break;
+        rows_.push_back({br.id, br.dir || usage.empty() ? 0u : usage.countOf(ix, br.id), br.dir, br.depth});
+      }
+    } else if (blank(result_->query.text)) {
       // No text: the most-used samples, then the rest in the index's order (the browser's).
       std::vector<uint32_t> listed;
       std::vector<uint32_t> passing;  // SP.3: with a place or a chip on, the most used only where they pass
@@ -260,7 +303,7 @@ void SamplePicker::rebuildRows(const std::string* keepPath) {
     int32_t row = std::min(keptRow, static_cast<int32_t>(rows_.size()) - 1);
     if (!keepPath->empty())
       for (size_t i = 0; i < rows_.size(); ++i)
-        if (index_->path(rows_[i].entry) == *keepPath) {
+        if (rowPath(static_cast<int32_t>(i)) == *keepPath) {
           row = static_cast<int32_t>(i);
           break;
         }
@@ -274,19 +317,24 @@ void SamplePicker::rebuildRows(const std::string* keepPath) {
 
 std::string SamplePicker::rowName(int32_t row) const {
   if (row < 0 || row >= static_cast<int32_t>(rows_.size()) || !index_) return {};
-  return std::string(index_->name(rows_[static_cast<size_t>(row)].entry));
+  const Row& r = rows_[static_cast<size_t>(row)];
+  return std::string(r.dir ? index_->dirName(r.entry) : index_->name(r.entry));
 }
 
 std::string SamplePicker::rowDetail(int32_t row) const {
   if (row < 0 || row >= static_cast<int32_t>(rows_.size()) || !index_) return {};
   const library::Index& ix = *index_;
   const Row& r = rows_[static_cast<size_t>(row)];
+  if (r.dir) return {};  // BR17.D: a folder of the tree
   const uint32_t d = ix.entries.dir[r.entry];
-  // Its folder: the place, then the path below it.
-  std::string s = ix.places[ix.dirs.place[d]].name;
-  if (std::string rel = ix.dirRelPath(d); !rel.empty()) {
-    std::replace(rel.begin(), rel.end(), '\\', '/');
-    s += (s.empty() ? "" : " / ") + rel;
+  // Its folder: the place, then the path below it (BR17.D: not in the tree, which shows it).
+  std::string s;
+  if (!treeShown()) {
+    s = ix.places[ix.dirs.place[d]].name;
+    if (std::string rel = ix.dirRelPath(d); !rel.empty()) {
+      std::replace(rel.begin(), rel.end(), '\\', '/');
+      s += (s.empty() ? "" : " / ") + rel;
+    }
   }
   auto add = [&](const std::string& part) {
     if (!part.empty()) s += (s.empty() ? "" : "  \xC2\xB7  ") + part;
@@ -318,14 +366,14 @@ IRect SamplePicker::stripRect() const noexcept {
 
 void SamplePicker::arrange(ui::LayoutPass& pass) {
   pass.place(*strip_, stripRect());
-  // SP.3: the filter row under the header: the places switch, then the chips (those that fit).
+  // SP.3: the filter row under the header: the chips (those that fit). BR17.D: the sidebar down the left, beside the list.
   const Metrics m = metrics();
   const IRect r = rect();
   const int32_t y = r.y + m.header + pass.px(3), h = pass.px(20), x0 = r.x + m.pad + pass.px(8);
-  const int32_t pw = std::min(pass.px(kPlacesWidth), std::max(0, r.w / 3));
-  pass.place(*places_, {x0, y, pw, h});
-  const int32_t cx = x0 + pw + pass.px(8);
-  pass.place(*chips_, {cx, y, std::max(0, r.right() - m.pad - pass.px(kEdge) - cx), h});
+  pass.place(*chips_, {x0, y, std::max(0, r.right() - m.pad - pass.px(kEdge) - x0), h});
+  const IRect st = stripRect();
+  const int32_t top = r.y + m.header + pass.px(kFilterRow);
+  pass.place(*side_, {r.x + 1, top, std::min(pass.px(kSideWidth), std::max(0, r.w / 3)), std::max(0, st.y - top)});
 }
 
 ui::Widget& SamplePicker::strip() const noexcept { return *strip_; }
@@ -366,7 +414,9 @@ IRect SamplePicker::listRect() const noexcept {
   const IRect r = rect();
   const IRect st = stripRect();  // SP.2: the list ends above the preview strip
   const int32_t top = r.y + m.header + (tree() ? tree()->uiScale().px(kFilterRow) : static_cast<int32_t>(kFilterRow));  // SP.3
-  return {r.x + 1, top, std::max(0, r.w - 2), std::max(0, st.y - top)};
+  // BR17.D: right of the sidebar.
+  const int32_t side = std::min(tree() ? tree()->uiScale().px(kSideWidth) : static_cast<int32_t>(kSideWidth), std::max(0, r.w / 3));
+  return {r.x + 1 + side, top, std::max(0, r.w - 2 - side), std::max(0, st.y - top)};
 }
 
 IRect SamplePicker::sortRect(SampleSort s) const noexcept {
@@ -420,7 +470,7 @@ void SamplePicker::setHighlighted(int32_t row, bool play) {
 // As the browser's selection does: the head loads now; with the preview on (or `play`: a click) it plays. SP.2: the
 // strip shows its waveform.
 void SamplePicker::audition(int32_t row, bool play) {
-  if (row < 0 || row >= static_cast<int32_t>(rows_.size()) || !index_) return;
+  if (row < 0 || row >= static_cast<int32_t>(rows_.size()) || !index_ || rows_[static_cast<size_t>(row)].dir) return;
   Library& lib = ctx_.library();
   const uint32_t e = rows_[static_cast<size_t>(row)].entry;
   const std::string path = index_->path(e);
@@ -448,12 +498,17 @@ void SamplePicker::stopAudition() {
 int32_t SamplePicker::auditioned() const noexcept {
   if (!auditionIndex_ || auditionIndex_ != index_) return -1;
   for (size_t i = 0; i < rows_.size(); ++i)
-    if (rows_[i].entry == auditionEntry_) return static_cast<int32_t>(i);
+    if (!rows_[i].dir && rows_[i].entry == auditionEntry_) return static_cast<int32_t>(i);
   return -1;
 }
 
 void SamplePicker::clickAudition(int32_t row) {
   if (row < 0 || row >= static_cast<int32_t>(rows_.size())) return;
+  if (rows_[static_cast<size_t>(row)].dir) {  // BR17.D: a folder opens / closes
+    setHighlighted(row, false);
+    toggleFolder(row);
+    return;
+  }
   PreviewPort* port = ctx_.library().preview();
   if (row == auditioned() && port && port->playing()) {  // the playing row again: stop
     setHighlighted(row, false);
@@ -518,6 +573,10 @@ void SamplePicker::savedSize() {
 
 bool SamplePicker::choose() {
   if (hi_ < 0 || hi_ >= static_cast<int32_t>(rows_.size()) || closing_ || !index_) return false;
+  if (rows_[static_cast<size_t>(hi_)].dir) {  // BR17.D: Enter on a folder opens / closes it
+    toggleFolder(hi_);
+    return false;
+  }
   const std::string path = index_->path(rows_[static_cast<size_t>(hi_)].entry);
   // Copies: closing may destroy this picker before the callbacks return.
   ViewContext& ctx = ctx_;
@@ -554,7 +613,8 @@ bool SamplePicker::onPointer(const ui::PointerEvent& e) {
         markDirty();
         return true;
       }
-      if (pressRow_ >= 0 && !dragStarted_ && tree() && index_ && pressRow_ < static_cast<int32_t>(rows_.size())) {
+      if (pressRow_ >= 0 && !dragStarted_ && tree() && index_ && pressRow_ < static_cast<int32_t>(rows_.size()) &&
+          !rows_[static_cast<size_t>(pressRow_)].dir) {
         // SP.2: a row dragged out travels as the browser's drag (a lane takes it as a placement).
         const float d = std::fabs(e.pos.x - pressAt_.x) + std::fabs(e.pos.y - pressAt_.y);
         if (d > 5.0f * tree()->scale()) {
@@ -603,6 +663,7 @@ bool SamplePicker::onPointer(const ui::PointerEvent& e) {
           return true;
         }
       if (const int32_t r = rowAt(e.pos); r >= 0) {
+        if (e.clickCount >= 2 && rows_[static_cast<size_t>(r)].dir) return true;  // (the first click toggled it)
         if (e.clickCount >= 2) {  // SP.2 (D2): a double-click places
           setHighlighted(r);
           (void)choose();
@@ -665,9 +726,26 @@ bool SamplePicker::onKey(const ui::KeyEvent& e) {
     case ui::key::kDown: move(hi_ + 1); return true;
     case ui::key::kPageUp: move(hi_ - page); return true;
     case ui::key::kPageDown: move(hi_ + page); return true;
-    case ui::key::kTab:  // the node menu's Tab cycles its tabs; here the two orders (not on auto-repeat: holding the Tab
-                         // that opened the picker must not flip it; not with no text: BR.X)
-      if (!e.repeat && !sortInert()) setSort(sort() == SampleSort::Relevance ? SampleSort::MostUsed : SampleSort::Relevance);
+    case ui::key::kTab:  // BR17.D: Tab closes it again (not on auto-repeat: the Tab that opened it, held, must not)
+      if (!e.repeat && (m & (ui::mod::kCtrl | ui::mod::kAlt | ui::mod::kSuper)) == 0) close();
+      return true;
+    case ui::key::kRight:
+    case ui::key::kLeft:
+      // BR17.D: in the tree (no text: nothing for a caret to do) Right opens the highlighted folder, Left closes it or
+      // goes to the folder a row is in.
+      if (!treeShown() || hi_ < 0 || hi_ >= n) break;
+      if (e.key == ui::key::kRight) {
+        if (rows_[static_cast<size_t>(hi_)].dir) setFolderOpen(hi_, true);
+      } else if (rows_[static_cast<size_t>(hi_)].dir && folderOpen(hi_)) {
+        setFolderOpen(hi_, false);
+      } else {
+        const uint16_t depth = rows_[static_cast<size_t>(hi_)].depth;
+        for (int32_t i = hi_ - 1; i >= 0 && depth > 0; --i)
+          if (rows_[static_cast<size_t>(i)].dir && rows_[static_cast<size_t>(i)].depth + 1 == depth) {
+            move(i);
+            break;
+          }
+      }
       return true;
     default: break;
   }
@@ -700,9 +778,10 @@ ui::InfoText SamplePicker::info() const {
                       : opt_.where  ? std::string("Enter places it on the lane under the pointer")
                                     : std::string("Enter places it on the selected track at the insert marker");
   infoBody_ = (tip_.empty() ? std::string() : tip_ + "\n\n") +
-              "Type to search the library's samples. A click plays a sample (again: stops it), Up / Down choose and "
-              "play, " + enter + " (a double-click too, or drag it onto a lane), Tab switches Relevance / Most used "
-              "(with search text), Esc closes. Drag the right or bottom edge to make the picker wider or taller.";
+              "The left column chooses a place (its folders) or a collection. Type to search it. A click plays a sample "
+              "(again: stops it) or opens a folder, Up / Down choose and play, Right / Left open and close folders, " +
+              enter + " (a double-click too, or drag it onto a lane). Tab or Esc closes. Drag the right or bottom edge "
+              "to make the picker wider or taller.";
   return {"Sample picker", infoBody_};
 }
 
@@ -783,9 +862,21 @@ void SamplePicker::paintMenu(ui::PaintContext& ctx) {
     const Rgba ink = hi ? ui::lerp(th->text.primary, F.signal, 0.25f) : th->text.primary;
     // SP.2: the name first. The secondary text (folder, length, tempo, key, uses: quiet, right-aligned) takes what the
     // name leaves (cut, or gone below 48 px); a name wider than the row is shortened in the middle (tooltip: whole).
-    const int32_t padL = m.pad + ctx.scale.px(10), padR = m.pad + ctx.scale.px(10), gapW = ctx.scale.px(12);
+    const Row& row = rows_[static_cast<size_t>(i)];
+    // BR17.D: the tree's indent; a folder's triangle (open: down) before its name.
+    const int32_t indent = static_cast<int32_t>(row.depth) * ctx.scale.px(kIndent) + (treeShown() ? ctx.scale.px(12) : 0);
+    const int32_t padL = m.pad + ctx.scale.px(10) + indent, padR = m.pad + ctx.scale.px(10), gapW = ctx.scale.px(12);
     const int32_t avail = rr.w - padL - padR;
-    const std::string_view name = index_->stem(rows_[static_cast<size_t>(i)].entry);
+    if (row.dir) {
+      const float cx = static_cast<float>(rr.x + padL - ctx.scale.px(8)), cy = static_cast<float>(rr.y) + static_cast<float>(rr.h) * 0.5f;
+      const float a = static_cast<float>(ctx.scale.px(3));
+      if (folderOpen(i)) ctx.dl.addTriangleFilled({cx - a, cy - a * 0.6f}, {cx + a, cy - a * 0.6f}, {cx, cy + a * 0.8f}, F.ink);
+      else ctx.dl.addTriangleFilled({cx - a * 0.6f, cy - a}, {cx + a * 0.8f, cy}, {cx - a * 0.6f, cy + a}, F.ink);
+      (void)paint::text(ctx, f->body, IRect{rr.x + padL, rr.y, std::max(0, avail), rr.h}, index_->dirName(row.entry), ink,
+                        ui::TextAlign::Left, 0, 0);
+      continue;
+    }
+    const std::string_view name = index_->stem(row.entry);
     const int32_t nameW = ts.measure(f->body, name);
     const std::string detail = rowDetail(i);
     int32_t detailW = detail.empty() ? 0 : std::min(ts.measure(f->small, detail), std::max(0, avail - nameW - gapW));

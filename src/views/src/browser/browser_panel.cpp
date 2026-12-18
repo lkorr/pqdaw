@@ -452,10 +452,10 @@ void BrowserPanel::sortFiles(std::vector<BrowserRow>& v) const {
   else std::stable_sort(v.begin(), v.end(), key);
 }
 
-void BrowserPanel::buildTree() {
-  rows_.clear();
-  const library::Index& ix = *index_;
-  const uint32_t place = source_.index;
+void buildPlaceTree(const library::Index& ix, uint32_t place, const std::function<bool(uint32_t)>& open,
+                    const std::function<bool(uint32_t)>& keepFile, const std::function<void(std::vector<BrowserRow>&)>& sortFiles,
+                    bool prune, std::vector<BrowserRow>& out) {
+  out.clear();
   // Children of every directory of the place (dirs are depth-first, each one's children in name order).
   uint32_t root = library::Index::kNone;
   std::vector<std::vector<uint32_t>> kids(ix.dirCount());
@@ -467,30 +467,47 @@ void BrowserPanel::buildTree() {
       kids[ix.dirs.parent[d]].push_back(d);
     }
   }
-  if (root == library::Index::kNone) {
-    selected_ = -1;
-    list_->rowsChanged();
-    list_->markDirty();
-    return;
+  if (root == library::Index::kNone) return;
+  // With `prune`: which folders hold a kept file somewhere below (children come after their parent: one backward pass).
+  std::vector<uint8_t> holds;
+  if (prune) {
+    holds.assign(ix.dirCount(), 0);
+    for (uint32_t d = ix.dirCount(); d-- > 0;) {
+      if (ix.dirs.place[d] != place) continue;
+      const uint32_t f0 = ix.dirs.firstEntry[d], n = ix.dirs.entryCount[d];
+      for (uint32_t e = f0; e < f0 + n && !holds[d]; ++e)
+        if (!keepFile || keepFile(e)) holds[d] = 1;
+      if (holds[d] && ix.dirs.parent[d] != library::Index::kNone) holds[ix.dirs.parent[d]] = 1;
+    }
   }
+  std::vector<BrowserRow> files;
+  auto emit = [&](auto&& self, uint32_t d, uint16_t depth) -> void {
+    for (uint32_t c : kids[d]) {
+      if (prune && !holds[c]) continue;
+      out.push_back({c, depth, true});
+      if (open(c)) self(self, c, static_cast<uint16_t>(depth + 1));
+    }
+    const uint32_t f0 = ix.dirs.firstEntry[d], n = ix.dirs.entryCount[d];
+    files.clear();
+    for (uint32_t e = f0; e < f0 + n; ++e)
+      if (!keepFile || keepFile(e)) files.push_back({e, depth, false});
+    if (sortFiles) sortFiles(files);  // folders first (by name), then the folder's files in the chosen order
+    out.insert(out.end(), files.begin(), files.end());
+  };
+  emit(emit, root, 0);
+}
+
+void BrowserPanel::buildTree() {
+  rows_.clear();
+  const library::Index& ix = *index_;
+  const uint32_t place = source_.index;
   const std::string placeRoot = place < ix.places.size() ? ix.places[place].root : std::string();
   if (openFor_ != placeRoot) {
     openDirs_.clear();
     openFor_ = placeRoot;
   }
-  std::vector<BrowserRow> files;
-  auto emit = [&](auto&& self, uint32_t d, uint16_t depth) -> void {
-    for (uint32_t c : kids[d]) {
-      rows_.push_back({c, depth, true});
-      if (folderOpen(c)) self(self, c, static_cast<uint16_t>(depth + 1));
-    }
-    const uint32_t f0 = ix.dirs.firstEntry[d], n = ix.dirs.entryCount[d];
-    files.clear();
-    for (uint32_t e = f0; e < f0 + n; ++e) files.push_back({e, depth, false});
-    sortFiles(files);  // folders first (by name), then the folder's files in the chosen order
-    rows_.insert(rows_.end(), files.begin(), files.end());
-  };
-  emit(emit, root, 0);
+  buildPlaceTree(ix, place, [this](uint32_t d) { return folderOpen(d); }, nullptr,
+                 [this](std::vector<BrowserRow>& v) { sortFiles(v); }, false, rows_);
   ++stats_.rebuilds;
   selected_ = -1;
   if (!selectedKey_.empty())

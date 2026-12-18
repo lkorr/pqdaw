@@ -8,12 +8,17 @@
 //                samples, on its worker thread: a keystroke submits and returns; the rows shown are the last finished
 //                result's until the new one arrives (through the context's UI poster).
 //   sort         Relevance (the search's order) | Most used (use count descending, then the search's order), in the
-//                header (a click, or Tab / Shift+Tab; a key's auto-repeat does not toggle it); the choice is
-//                ViewPrefs::samplePickerSort (the app saves it). With no text the list is the most-used samples first
-//                (Library::usedSamples), then the rest in index order: there is nothing to be relevant to, so the pill
-//                shows Most used, quiet, and neither a click nor Tab changes it (BR.X).
-//   list         one row per sample: its name, and quiet secondary text — its folder, length, tempo and root key when
-//                the probe knows them, and how often it was used. Up / Down / PageUp / PageDown / Ctrl+Home / Ctrl+End
+//                header (a click); the choice is ViewPrefs::samplePickerSort (the app saves it). It orders the flat
+//                lists; with no text it is inert (quiet: BR.X).
+//   sidebar      BR17.D: a left column — the browser's own sidebar (browser_parts.h Sidebar over this picker as its
+//                SourceHost): Collections and Places (no Categories). A click chooses what the list shows. It starts on
+//                the place of the library's Samples folder (else the first place).
+//   list         BR17.D: with no text and a place chosen, that place's FOLDER TREE (the browser's buildPlaceTree): its
+//                folders, pruned to those that hold samples, foldable (a click, Enter, Right / Left), and their samples;
+//                a collection, or any search text, gives the flat list — with no text the most-used samples first, then
+//                the rest; with text the search's ranking within the place / collection. A sample row: its name, and
+//                quiet secondary text — its folder (flat lists only), length, tempo and root key when the probe knows
+//                them, and how often it was used. Up / Down / PageUp / PageDown / Ctrl+Home / Ctrl+End
 //                move the highlight, hovering moves it too (once the pointer has moved a few px since the keys moved
 //                it: a nudge of the mouse does not take the highlight back), the wheel scrolls. A new index from the
 //                indexer (a background scan) re-runs the search and keeps the highlighted sample and the scroll.
@@ -28,10 +33,10 @@
 //                `where` (the lane under the pointer when the picker opened, snapped like a drop there) or on the
 //                selected track at the insert marker. One undo step. A row dragged out of the picker travels as the
 //                browser's drag (a BrowserItems payload: dropped on a lane it places there). Esc closes without placing.
-//   filters      SP.3: under the header, the places switch (All places, or one place of the index) and the browser's
-//                filter chips (duration, BPM, rate, channels, the library's tags: browser_parts.h FilterChips over this
-//                picker as its FilterSource; chips that do not fit are not shown). They narrow the search (with no
-//                text: the most used and the rest alike). Session state: a new picker starts unfiltered.
+//   filters      SP.3: under the header, the browser's filter chips (duration, BPM, rate, channels, the library's tags:
+//                browser_parts.h FilterChips over this picker as its FilterSource; chips that do not fit are not
+//                shown). They narrow the search and the tree alike. Session state: a new picker starts unfiltered.
+//   Tab          BR17.D: closes the picker (as Esc; its auto-repeat — the Tab that opened it, held — does not).
 //   size         SP.2: the right and bottom edges (and their corner) drag the picker wider / taller (ViewPrefs
 //                samplePickerWidth / Height: the app saves them). A name too long for its row is shortened in the
 //                middle ("Long kick ... room.wav") and shown whole in the tooltip and the info view; the row's
@@ -64,6 +69,7 @@ namespace pq::views {
 namespace browser {
 class PreviewStrip;
 class FilterChips;
+class Sidebar;
 }
 
 struct SamplePickerOptions {
@@ -75,7 +81,7 @@ struct SamplePickerOptions {
   std::string chooseText;  // BR.X: with onChoose, what Enter does, for the help text (e.g. "Set Convolution IR")
 };
 
-class SamplePicker : public ui::Control, public PreviewSource, public FilterSource {
+class SamplePicker : public ui::Control, public PreviewSource, public FilterSource, public SourceHost {
 public:
   SamplePicker(ViewContext& ctx, SamplePickerOptions options);
   ~SamplePicker() override;
@@ -86,8 +92,10 @@ public:
   SampleSort sort() const noexcept;
   void setSort(SampleSort s);  // also ViewPrefs::samplePickerSort
   struct Row {
-    uint32_t entry = 0;  // of index()
+    uint32_t entry = 0;  // of index(): a sample, or (dir) a folder of the tree
     uint32_t uses = 0;
+    bool dir = false;    // BR17.D
+    uint16_t depth = 0;  // BR17.D: the tree's indent
   };
   const std::vector<Row>& rows() const noexcept { return rows_; }
   const std::shared_ptr<const library::Index>& index() const noexcept { return index_; }
@@ -107,11 +115,14 @@ public:
   float logicalWidth() const noexcept { return w_; }
   float logicalHeight() const noexcept { return h_; }
   bool nameCut(int32_t row) const noexcept;  // the row's name was shortened in the last paint
-  // SP.3: the places switch (item 0 "All places", then the index's places) and the filter chips.
-  ui::Dropdown& placeSwitch() const noexcept { return *places_; }
+  // SP.3: the filter chips. BR17.D: the sidebar (Collections, Places) and what it chose.
   ui::Widget& filterChips() const noexcept;
-  int32_t place() const noexcept { return place_; }  // −1: all
-  void setPlace(int32_t place);
+  ui::Widget& sidebar() const noexcept;
+  BrowserSource source() const noexcept { return source_; }
+  void setSource(BrowserSource s);
+  bool treeShown() const noexcept;               // the folder tree (no text, a place chosen)
+  bool folderOpen(int32_t row) const noexcept;   // a folder row's state
+  void setFolderOpen(int32_t row, bool open);    // a folder row (keeps it highlighted)
   ui::IRect listRectForTests() const noexcept { return listRect(); }
   // Blocks until the search in flight has delivered and applies it (tests and scenes: without a UI poster results are
   // applied only here).
@@ -127,7 +138,8 @@ public:
   static constexpr float kStripHeight = 64.0f;  // SP.2: the preview strip
   static constexpr float kEdge = 6.0f;          // SP.2: the resize grip along the right and bottom edges
   static constexpr float kFilterRow = 26.0f;    // SP.3: the places switch and the chips
-  static constexpr float kPlacesWidth = 120.0f;
+  static constexpr float kSideWidth = 132.0f;  // BR17.D: the sidebar column
+  static constexpr float kIndent = 14.0f;      // BR17.D: a tree level
   static constexpr float kPointerGap = 12.0f;                // as the node menu's
   static constexpr float kHoverSlop = 4.0f;                  // BR.X: logical px the pointer moves before hover takes over
   void finishOpening() noexcept;        // shown at once (scenes, goldens)
@@ -165,6 +177,13 @@ public:
   const std::vector<std::string>& allTags() const noexcept override { return allTags_; }
   void setFilters(BrowserFilters f) override;
 
+  // ---- SourceHost (the sidebar; BR17.D) ----
+  ViewContext& hostContext() const noexcept override { return ctx_; }
+  const library::Index* hostIndex() const noexcept override { return searchIndex_.get(); }
+  BrowserSource hostSource() const noexcept override { return source_; }
+  void chooseSource(BrowserSource s) override { setSource(s); }
+  bool listsCategories() const noexcept override { return false; }
+
 private:
   struct Metrics {
     int32_t pad, header, titleW, rowH, sortW, sortH;
@@ -184,8 +203,10 @@ private:
   void stopAudition();
   void savedSize();                           // SP.2: the size into ViewPrefs (the end of a resize drag)
   uint8_t edgeAt(ui::Vec2 p) const noexcept;  // SP.2: 1 right, 2 bottom, 3 the corner, 0 none
-  void libraryLists();                        // SP.3: the places switch's items and the tags, from the index searched
-  bool filtering() const noexcept { return place_ >= 0 || filters_.any(); }
+  void libraryLists();                        // SP.3: the sidebar's items and the tags, from the index searched
+  bool filtering() const noexcept { return filters_.any(); }
+  std::string rowPath(int32_t row) const;     // a sample's path, a folder's path ("" none)
+  void toggleFolder(int32_t row);
   void close();
   void paintMenu(ui::PaintContext& ctx);
 
@@ -226,11 +247,14 @@ private:
   std::vector<uint8_t> cut_;  // per row: its name was shortened in the last paint
   std::string tip_;           // the hovered row's whole name when it was shortened
   // SP.3
-  ui::Dropdown* places_ = nullptr;
   browser::FilterChips* chips_ = nullptr;
   BrowserFilters filters_;
   std::vector<std::string> allTags_;
-  int32_t place_ = -1;
+  // BR17.D
+  browser::Sidebar* side_ = nullptr;
+  BrowserSource source_{BrowserSource::Kind::Place, 0};
+  bool sourceChosen_ = false;           // false: the default (the Samples folder's place) once an index is known
+  std::vector<std::string> openDirs_;   // the open folders, by path (sorted)
 };
 
 // Opens the picker in `from`'s tree's overlay layer, focused, beside device point `at` exactly as openNodeMenu places

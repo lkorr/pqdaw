@@ -35,6 +35,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -133,6 +134,26 @@ public:
   virtual void setFilters(BrowserFilters f) = 0;
 };
 
+// BR17.D: what the browser's sidebar (browser_parts.h Sidebar) lists and drives — the browser panel, the Tab sample
+// picker (which shows its Collections and Places, no Categories).
+class SourceHost {
+public:
+  virtual ~SourceHost() = default;
+  virtual ViewContext& hostContext() const noexcept = 0;
+  virtual const library::Index* hostIndex() const noexcept = 0;
+  virtual BrowserSource hostSource() const noexcept = 0;
+  virtual void chooseSource(BrowserSource s) = 0;
+  virtual bool listsCategories() const noexcept { return true; }
+};
+
+// BR17.D: the rows of a place's folder tree (what the browser's list and the sample picker show with no search text):
+// depth-first, each folder's subfolders (by name) and then its files (sortFiles orders them; null: the index's order);
+// a folder's contents only when open(dir). keepFile (null: all) picks the files listed; with `prune` a folder is listed
+// only when a kept file lies somewhere below it.
+void buildPlaceTree(const library::Index& ix, uint32_t place, const std::function<bool(uint32_t dir)>& open,
+                    const std::function<bool(uint32_t entry)>& keepFile, const std::function<void(std::vector<BrowserRow>&)>& sortFiles,
+                    bool prune, std::vector<BrowserRow>& out);
+
 namespace browser {
 class Sidebar;
 class List;
@@ -143,7 +164,7 @@ class HotSwapBar;
 class IndexStatus;
 }  // namespace browser
 
-class BrowserPanel : public ui::Widget, public PreviewSource, public FilterSource {  // SP.2: its preview strip reads it as a PreviewSource
+class BrowserPanel : public ui::Widget, public PreviewSource, public FilterSource, public SourceHost {  // SP.2: its preview strip reads it as a PreviewSource
 public:
   explicit BrowserPanel(Shell& shell);
   ~BrowserPanel() override;
@@ -254,6 +275,11 @@ public:
 
   // --- helpers the parts share ---
   ViewContext& context() const noexcept { return ctx_; }
+  // ---- SourceHost (the sidebar; BR17.D) ----
+  ViewContext& hostContext() const noexcept override { return ctx_; }
+  const library::Index* hostIndex() const noexcept override { return index_.get(); }
+  BrowserSource hostSource() const noexcept override { return source_; }
+  void chooseSource(BrowserSource s) override { setSource(s); }
   // The text of a column for a row ("" when it has none).
   std::string cellText(const BrowserRow& r, BrowserColumn c) const;
   void openContextMenu(int32_t row, ui::Vec2 at);

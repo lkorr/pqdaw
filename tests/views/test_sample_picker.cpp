@@ -179,6 +179,32 @@ struct Fixture {
       for (int32_t i = 0; i < static_cast<int32_t>(p->rows().size()); ++i) v.push_back(p->rowName(i));
     return v;
   }
+  // BR17.D: the sample rows only (the tree's folders left out).
+  std::vector<std::string> samples() const {
+    std::vector<std::string> v;
+    if (const SamplePicker* p = picker())
+      for (int32_t i = 0; i < static_cast<int32_t>(p->rows().size()); ++i)
+        if (!p->rows()[static_cast<size_t>(i)].dir) v.push_back(p->rowName(i));
+    return v;
+  }
+  int32_t rowNamed(std::string_view n) const {
+    if (const SamplePicker* p = picker())
+      for (int32_t i = 0; i < static_cast<int32_t>(p->rows().size()); ++i)
+        if (p->rowName(i) == n) return i;
+    return -1;
+  }
+  // BR17.D: a real click on a folder row of the tree (it opens / closes).
+  void clickFolder(std::string_view n) {
+    SamplePicker* p = picker();
+    REQUIRE(p != nullptr);
+    d.tree().layoutNow();
+    const int32_t r = rowNamed(n);
+    REQUIRE_MESSAGE(r >= 0, n);
+    REQUIRE(p->rows()[static_cast<size_t>(r)].dir);
+    const IRect rr = p->rowRect(r);
+    d.click({static_cast<float>(rr.x + rr.w / 3), static_cast<float>(rr.y + rr.h / 2)});
+    d.step();
+  }
   // A real click in a lane: the arrangement has the keyboard (and the insert marker moves there).
   void focusArrangement(doc::TrackId id, Ticks t) {
     d.click(at(id, t));
@@ -237,15 +263,16 @@ TEST_CASE("sample picker: Tab over a lane, type, arrow (audition), Enter — the
   CHECK((std::abs(static_cast<float>(r.x) - (p.x + g)) <= 1.0f || std::abs(static_cast<float>(r.right()) - (p.x - g)) <= 1.0f));
   CHECK((std::abs(static_cast<float>(r.y) - (p.y + g)) <= 1.0f || r.bottom() == 800));
   CHECK(r.right() <= 1280);
-  // No text: every sample of the library (nothing used yet: the index's order), delivered by the worker through the
-  // poster — the submit itself returned at once.
-  REQUIRE(f.pumpUntil([&] { return m->rows().size() == 4; }));
-  CHECK(f.names() == std::vector<std::string>{"Kick Deep.wav", "Kick Tight.wav", "Snare.wav", "Break.wav"});
+  // BR17.D: no text: the place's folder tree (closed folders), delivered by the worker through the poster — the
+  // submit itself returned at once.
+  REQUIRE(f.pumpUntil([&] { return m->rows().size() == 2; }));
+  CHECK(f.names() == std::vector<std::string>{"Drums", "Loops"});
+  CHECK(m->treeShown());
   // Typing goes straight in (no click on the field); the rows are the kicks.
   REQUIRE(f.d.type("kick"));
   CHECK(m->query() == "kick");
-  REQUIRE(f.pumpUntil([&] { return m->rows().size() == 2; }));
-  CHECK(f.names() == std::vector<std::string>{"Kick Deep.wav", "Kick Tight.wav"});
+  REQUIRE(f.pumpUntil([&] { return f.names() == std::vector<std::string>{"Kick Deep.wav", "Kick Tight.wav"}; }));
+  CHECK_FALSE(m->treeShown());
   CHECK(m->highlighted() == 0);
   CHECK(m->rowDetail(0).find("Lib / Drums") == 0);
   CHECK(f.preview.played.empty());  // a result arriving is not an audition
@@ -306,17 +333,19 @@ TEST_CASE("sample picker: a double-click on a row places it (SP.2: a click audit
   f.d.press("Backspace");
   f.d.press("Backspace");
   f.d.press("Backspace");
-  REQUIRE(f.pumpUntil([&] { return m->rows().size() == 4; }));
+  REQUIRE(f.pumpUntil([&] { return m->rows().size() == 2; }));  // BR17.D: the tree (Drums, Loops)
+  f.clickFolder("Drums");
+  REQUIRE(f.names() == std::vector<std::string>{"Drums", "Kick Deep.wav", "Kick Tight.wav", "Snare.wav", "Loops"});
   f.d.tree().layoutNow();
-  const IRect r2 = m->rowRect(2);
+  const IRect r2 = m->rowRect(3);
   REQUIRE_FALSE(r2.empty());
   const size_t played0 = f.preview.played.size();
   f.d.move({static_cast<float>(r2.x + r2.w / 3), static_cast<float>(r2.y + r2.h / 2)});
-  CHECK(m->highlighted() == 2);
+  CHECK(m->highlighted() == 3);
   CHECK(f.preview.played.size() == played0);
   f.d.press("Up");
   f.d.press("Down");
-  CHECK(m->highlighted() == 2);
+  CHECK(m->highlighted() == 3);
   REQUIRE(f.preview.played.size() == played0 + 2);
   CHECK(f.preview.played.back().path == f.index->path(f.entry("Snare.wav")));
   CHECK(f.preview.isPlaying);
@@ -430,21 +459,21 @@ TEST_CASE("sample picker: Most used puts the sample placed twice before an equal
   CHECK(f.ctx.viewPrefs().samplePickerSort == SampleSort::MostUsed);
   REQUIRE(saved.size() == 1);  // the app saves it (user settings)
   CHECK(saved[0].samplePickerSort == SampleSort::MostUsed);
-  // Tab in the picker switches the order back and forth.
-  CHECK(f.d.press("Tab") == KeyResult::Widget);
+  // A click on Relevance switches back (BR17.D: Tab closes the picker now; the order is the pill's).
+  const IRect rr = m->sortRect(SampleSort::Relevance);
+  f.d.click({static_cast<float>(rr.x + rr.w / 2), static_cast<float>(rr.y + rr.h / 2)});
   CHECK(m->sort() == SampleSort::Relevance);
   CHECK(f.names() == std::vector<std::string>{"Kick Deep.wav", "Kick Tight.wav"});
-  CHECK(f.d.press("Tab") == KeyResult::Widget);
+  f.d.click({static_cast<float>(sr.x + sr.w / 2), static_cast<float>(sr.y + sr.h / 2)});
   CHECK(m->sort() == SampleSort::MostUsed);
   f.d.press("Escape");
   f.d.step();
-  // The next picker opens in the chosen order; with no text the most used come first whatever the order: Kick Tight,
-  // then the rest in index order.
+  // The next picker opens in the chosen order. With no text it is the tree (BR17.D), the use count on its row.
   m = f.openAndType(f.at(f.drums, 6 * kBar), "");
-  REQUIRE(f.pumpUntil([&] { return m->rows().size() == 4; }));
   CHECK(m->sort() == SampleSort::MostUsed);
-  CHECK(f.names() == std::vector<std::string>{"Kick Tight.wav", "Kick Deep.wav", "Snare.wav", "Break.wav"});
-  CHECK(m->rows()[0].uses == 2);
+  f.clickFolder("Drums");
+  REQUIRE(f.rowNamed("Kick Tight.wav") >= 0);
+  CHECK(m->rows()[static_cast<size_t>(f.rowNamed("Kick Tight.wav"))].uses == 2);
   REQUIRE(f.d.type("kick"));
   REQUIRE(f.pumpUntil([&] { return m->rows().size() == 2; }));
   CHECK(f.names() == std::vector<std::string>{"Kick Tight.wav", "Kick Deep.wav"});
@@ -488,11 +517,16 @@ TEST_CASE("sample picker: use counts are counted by every placement route and wr
   CHECK(loaded.countOf(*f.index, f.entry("Snare.wav")) == 2);
   CHECK(loaded.countOf(*f.index, f.entry("Break.wav")) == 1);
   CHECK(loaded.items().size() == 2);
-  // A new session's library (the file loaded): the picker lists the most used first.
+  // A new session's library (the file loaded): the picker's rows carry the counts (BR17.D: the tree, both folders open).
   REQUIRE(f.ctx.library().setUsageFile(file).ok());
   SamplePicker* m = f.openAndType(f.at(f.drums, 10 * kBar), "");
-  REQUIRE(f.pumpUntil([&] { return m->rows().size() == 4; }));
-  CHECK(f.names() == std::vector<std::string>{"Snare.wav", "Break.wav", "Kick Deep.wav", "Kick Tight.wav"});
+  f.clickFolder("Drums");
+  f.clickFolder("Loops");
+  REQUIRE(f.rowNamed("Snare.wav") >= 0);
+  REQUIRE(f.rowNamed("Break.wav") >= 0);
+  CHECK(m->rows()[static_cast<size_t>(f.rowNamed("Snare.wav"))].uses == 2);
+  CHECK(m->rows()[static_cast<size_t>(f.rowNamed("Break.wav"))].uses == 1);
+  CHECK(m->rows()[static_cast<size_t>(f.rowNamed("Kick Deep.wav"))].uses == 0);
   f.d.press("Escape");
   f.d.step();
 }
@@ -522,7 +556,7 @@ TEST_CASE("sample picker: opening it and a keystroke never search on the UI thre
   f.d.step();
 }
 
-TEST_CASE("render: arrangement-sample-picker (Tab in the arrangement: the most used first) matches the golden image") {
+TEST_CASE("render: arrangement-sample-picker (Tab in the arrangement: BR17.D, the sidebar and the place's folder tree) matches the golden image") {
   const char* name = "arrangement-sample-picker";
   uint32_t w = 0, h = 0;
   viewSceneDefaultSize(name, w, h);
@@ -543,18 +577,19 @@ TEST_CASE("BR.X sample picker: hover never auditions; after the arrows a nudge o
   Fixture f("hover");
   f.focusArrangement(f.other, 0);
   SamplePicker* m = f.openAndType(f.at(f.other, 3 * kBar), "");
-  REQUIRE(m->rows().size() == 4);
+  f.clickFolder("Drums");  // BR17.D: Drums, Kick Deep, Kick Tight, Snare, Loops
+  REQUIRE(m->rows().size() == 5);
   f.d.tree().layoutNow();
   const IRect r1 = m->rowRect(1), r3 = m->rowRect(3);
   const size_t played0 = f.preview.played.size();
   // A sweep across every row: highlighted on the way, nothing played.
-  for (int32_t i = 0; i < 4; ++i) {
+  for (int32_t i = 0; i < 5; ++i) {
     const IRect r = m->rowRect(i);
     f.d.move({static_cast<float>(r.x + r.w / 3), static_cast<float>(r.y + r.h / 2)});
     CHECK(m->highlighted() == i);
   }
   CHECK(f.preview.played.size() == played0);
-  // The pointer rests on row 1; the arrows go to row 3 and play it.
+  // The pointer rests on row 1 (a sample); the arrows go to row 3 and play each sample on the way.
   const Vec2 rest{static_cast<float>(r1.x + r1.w / 3), static_cast<float>(r1.y + r1.h / 2)};
   f.d.move(rest);
   REQUIRE(m->highlighted() == 1);
@@ -574,7 +609,8 @@ TEST_CASE("BR.X sample picker: hover never auditions; after the arrows a nudge o
   f.d.press("Escape");
 }
 
-TEST_CASE("BR.X sample picker: the panic chord and the F-keys pass through; held Tab does not flip the sort; the pill with no text") {
+TEST_CASE("BR.X sample picker: the panic chord and the F-keys pass through; the pill with no text; BR17.D: Tab closes it, "
+          "held Tab does not") {
   Fixture f("keys");
   f.focusArrangement(f.other, 0);
   SamplePicker* m = f.openAndType(f.at(f.other, 3 * kBar), "");
@@ -586,26 +622,32 @@ TEST_CASE("BR.X sample picker: the panic chord and the F-keys pass through; held
     CHECK(f.picker() == m);
   }
   CHECK(f.d.press("Ctrl+A") == KeyResult::Widget);  // (the field's own: kept)
-  // No text: the list is the most used first, so the pill shows Most used and neither Tab nor a click changes it.
+  // No text: the pill is inert (quiet: the tree has no order to choose); a click does not change it.
   f.ctx.setViewPrefs([&] { ViewPrefs p = f.ctx.viewPrefs(); p.samplePickerSort = SampleSort::Relevance; return p; }());
   CHECK(m->shownSort() == SampleSort::MostUsed);
-  f.d.press("Tab");
-  CHECK(m->sort() == SampleSort::Relevance);
   f.d.tree().layoutNow();
   const IRect sr = m->sortRect(SampleSort::MostUsed);
   f.d.click({static_cast<float>(sr.x + sr.w / 2), static_cast<float>(sr.y + sr.h / 2)});
   CHECK(m->sort() == SampleSort::Relevance);
   CHECK(f.picker() == m);
-  // With text: Tab switches; its auto-repeat (Tab held) does not.
+  // With text: a click switches.
   REQUIRE(f.d.type("k"));
   REQUIRE(f.pumpUntil([&] { return Fixture::delivered(*m, "k") && m->query() == "k"; }));
   CHECK(m->shownSort() == SampleSort::Relevance);
-  f.d.press("Tab");
+  f.d.click({static_cast<float>(sr.x + sr.w / 2), static_cast<float>(sr.y + sr.h / 2)});
   CHECK(m->sort() == SampleSort::MostUsed);
+  // BR17.D (ticket 2026-12-17_18-34-22): Tab closes the picker, with or without text — but not its auto-repeat (the
+  // Tab that opened it, held).
   for (int i = 0; i < 5; ++i) (void)f.d.keyDown(key::kTab, mod::kNone, true);
-  CHECK(m->sort() == SampleSort::MostUsed);
-  CHECK(m->shownSort() == SampleSort::MostUsed);
-  f.d.press("Escape");
+  CHECK(f.picker() == m);
+  CHECK(f.d.press("Tab") == KeyResult::Widget);
+  f.d.step();
+  CHECK(f.picker() == nullptr);
+  f.d.tree().setFocus(f.arr);
+  (void)f.openAndType(f.at(f.other, 3 * kBar), "");
+  CHECK(f.d.press("Tab") == KeyResult::Widget);
+  f.d.step();
+  CHECK(f.picker() == nullptr);
 }
 
 TEST_CASE("BR.X sample picker: a new index from the indexer keeps the highlighted sample and the scroll") {
@@ -671,7 +713,8 @@ TEST_CASE("sample picker (SP.2, real dispatch): a click plays a row whatever the
   Fixture f("audition");
   f.focusArrangement(f.other, 0);
   SamplePicker* m = f.openAndType(f.at(f.other, 3 * kBar), "");
-  REQUIRE(m->rows().size() == 4);
+  f.clickFolder("Drums");  // BR17.D: Drums, Kick Deep, Kick Tight, Snare, Loops
+  REQUIRE(m->rows().size() == 5);
   f.ctx.library().setPreviewOn(false);  // the switch off: the keys only load, a click still plays
   const size_t h0 = f.history(), played0 = f.preview.played.size();
   f.d.tree().layoutNow();
@@ -798,7 +841,9 @@ TEST_CASE("sample picker (SP.3, real dispatch): the browser's filter chips narro
   f.ctx.library().tagsChanged();
   f.focusArrangement(f.other, 0);
   SamplePicker* m = f.openAndType(f.at(f.other, 3 * kBar), "");
-  REQUIRE(m->rows().size() == 4);
+  f.clickFolder("Drums");  // BR17.D: the tree, both folders open
+  f.clickFolder("Loops");
+  REQUIRE(f.samples().size() == 4);
   auto& chips = static_cast<browser::FilterChips&>(m->filterChips());
   f.d.tree().layoutNow();
   REQUIRE(m->allTags() == std::vector<std::string>{"crisp"});
@@ -807,58 +852,92 @@ TEST_CASE("sample picker (SP.3, real dispatch): the browser's filter chips narro
   CHECK(dur.y >= m->rect().y);
   CHECK(dur.bottom() <= m->listRectForTests().y);  // above the list, under the header
   auto names = [&] {
-    std::vector<std::string> v = f.names();
+    std::vector<std::string> v = f.samples();
     std::sort(v.begin(), v.end());
     return v;
   };
-  f.d.click(mid(dur));  // < 1 s: the long Break goes
-  REQUIRE(f.pumpUntil([&] { return m->rows().size() == 3; }));
+  // (BR17.D: a folder with no sample passing the chips leaves the tree.)
+  f.d.click(mid(dur));  // < 1 s: the long Break goes, and its Loops folder
+  REQUIRE(f.pumpUntil([&] { return f.samples().size() == 3; }));
   CHECK(m->filters().duration == 1);
+  CHECK(f.rowNamed("Loops") < 0);
   f.d.click(mid(chips.chipRect(0)));  // 1–10 s: only the Break
-  REQUIRE(f.pumpUntil([&] { return m->rows().size() == 1; }));
+  REQUIRE(f.pumpUntil([&] { return f.samples().size() == 1; }));
   CHECK(names() == std::vector<std::string>{"Break.wav"});
+  CHECK(f.rowNamed("Drums") < 0);
   f.d.click(mid(chips.chipRect(0)), mod::kNone, PointerButton::Right);  // back to Any
-  REQUIRE(f.pumpUntil([&] { return m->rows().size() == 4; }));
+  REQUIRE(f.pumpUntil([&] { return f.samples().size() == 4; }));
   CHECK(m->filters().duration == 0);
   // The tag chip: only the tagged Snare.
   const IRect tag = chips.chipRect(4);
   REQUIRE_FALSE(tag.empty());
   f.d.click(mid(tag));
-  REQUIRE(f.pumpUntil([&] { return m->rows().size() == 1; }));
+  REQUIRE(f.pumpUntil([&] { return f.samples().size() == 1; }));
   CHECK(names() == std::vector<std::string>{"Snare.wav"});
   CHECK(f.picker() == m);  // the chips never close the picker
 }
 
-TEST_CASE("sample picker (SP.3, real dispatch): the places switch shows one place's samples (its menu by clicks)") {
+// BR17.D (ticket 2026-12-17_18-34-22): the places dropdown became the browser's sidebar.
+TEST_CASE("sample picker (BR17.D, real dispatch): the sidebar (the browser's: Collections, Places, no Categories) chooses "
+          "the place; the list is its folder tree (Right / Left, Enter fold; folders without samples left out); text: the "
+          "flat ranked list within it") {
   Fixture f("places");
-  {  // Two places: the Drums and the Loops folders.
+  makeWav(f.dir / "lib" / "Drums" / "Toms" / "Tom Low.wav", 0.3);
+  std::error_code ec;
+  fs::create_directories(f.dir / "lib" / "Empty" / "Nothing", ec);  // a folder with no sample: not listed
+  {  // Two places: the library (Drums, Loops, Empty) and the Loops folder on its own.
     library::ScanRequest req;
-    req.places = {{u8(f.dir / "lib" / "Drums"), library::PlaceKind::Folder, "Drums"},
-                  {u8(f.dir / "lib" / "Loops"), library::PlaceKind::Folder, "Loops"}};
+    req.places = {{u8(f.dir / "lib"), library::PlaceKind::Folder, "Lib"},
+                  {u8(f.dir / "lib" / "Loops"), library::PlaceKind::Folder, "Loops Only"}};
     library::DiskSource disk;
     f.index = library::rebuild(nullptr, req, disk, {}).index;
     f.ctx.library().setIndex(f.index);
   }
   f.focusArrangement(f.other, 0);
   SamplePicker* m = f.openAndType(f.at(f.other, 3 * kBar), "");
-  REQUIRE(m->rows().size() == 4);
   f.d.tree().layoutNow();
-  CHECK(m->placeSwitch().items() == std::vector<std::string>{"All places", "Drums", "Loops"});
-  f.d.click(mid(m->placeSwitch().rect()));
+  // The sidebar: the browser's (its widget), left of the list, Collections and Places, no Categories.
+  auto& side = static_cast<browser::Sidebar&>(m->sidebar());
+  CHECK(side.rect().right() <= m->listRectForTests().x);
+  std::vector<std::string> labels;
+  for (const browser::Sidebar::Item& it : side.items()) labels.push_back(it.label);
+  CHECK(std::find(labels.begin(), labels.end(), "PLACES") != labels.end());
+  CHECK(std::find(labels.begin(), labels.end(), "COLLECTIONS") != labels.end());
+  CHECK(std::find(labels.begin(), labels.end(), "CATEGORIES") == labels.end());
+  CHECK(m->source() == BrowserSource{BrowserSource::Kind::Place, 0});
+  // The tree of Lib: its folders that hold samples (Empty is left out), closed.
+  CHECK(f.names() == std::vector<std::string>{"Drums", "Loops"});
+  // Right opens the highlighted folder; the subfolder first, then its samples; Left closes it again.
+  CHECK(m->highlighted() == 0);
+  CHECK(f.d.press("Right") == KeyResult::Widget);
+  CHECK(f.names() == std::vector<std::string>{"Drums", "Toms", "Kick Deep.wav", "Kick Tight.wav", "Snare.wav", "Loops"});
+  CHECK(m->rows()[1].depth == 1);
+  CHECK(f.d.press("Down") == KeyResult::Widget);  // Toms
+  CHECK(f.d.press("Return") == KeyResult::Widget);  // Enter on a folder opens it (no placement)
+  CHECK(f.picker() == m);
+  CHECK(f.names() == std::vector<std::string>{"Drums", "Toms", "Tom Low.wav", "Kick Deep.wav", "Kick Tight.wav", "Snare.wav", "Loops"});
+  CHECK(f.d.press("Down") == KeyResult::Widget);  // Tom Low
+  CHECK(f.d.press("Left") == KeyResult::Widget);  // a sample: to its folder
+  CHECK(m->rowName(m->highlighted()) == "Toms");
+  CHECK(f.d.press("Left") == KeyResult::Widget);  // the open folder: closed
+  CHECK(f.names() == std::vector<std::string>{"Drums", "Toms", "Kick Deep.wav", "Kick Tight.wav", "Snare.wav", "Loops"});
+  // A click on the other place in the sidebar: its tree (its samples at its root).
+  int32_t loopsItem = -1;
+  for (size_t i = 0; i < side.items().size(); ++i)
+    if (side.items()[i].label == "Loops Only") loopsItem = static_cast<int32_t>(i);
+  REQUIRE(loopsItem >= 0);
+  f.d.click(mid(side.itemRect(static_cast<size_t>(loopsItem))));
   f.d.step();
-  auto* menu = dynamic_cast<Menu*>(f.shell->overlay().top());
-  REQUIRE(menu != nullptr);
-  int32_t loops = -1;
-  for (int32_t i = 0; i < static_cast<int32_t>(menu->items().size()); ++i)
-    if (menu->items()[static_cast<size_t>(i)].label == "Loops") loops = i;
-  REQUIRE(loops >= 0);
-  f.d.click(mid(menu->itemRect(loops)));
-  f.d.step();
-  REQUIRE(f.picker() == m);  // the menu closed, the picker stays
-  CHECK(m->place() == 1);
-  REQUIRE(f.pumpUntil([&] { return m->rows().size() == 1; }));
-  CHECK(f.names() == std::vector<std::string>{"Break.wav"});
-  // Typing searches within it.
+  REQUIRE(f.picker() == m);
+  CHECK(f.d.tree().focus() == m);  // the search keeps the keys
+  CHECK(m->source() == BrowserSource{BrowserSource::Kind::Place, 1});
+  REQUIRE(f.pumpUntil([&] { return f.names() == std::vector<std::string>{"Break.wav"}; }));
+  // Typing searches within it: the flat list (no kick here).
   REQUIRE(f.d.type("kick"));
   REQUIRE(f.pumpUntil([&] { return m->query() == "kick" && m->rows().empty(); }));
+  CHECK_FALSE(m->treeShown());
+  // Back in Lib, the flat ranked list with the folder in the detail.
+  f.d.click(mid(side.itemRect(static_cast<size_t>(loopsItem - 1))));
+  REQUIRE(f.pumpUntil([&] { return f.names() == std::vector<std::string>{"Kick Deep.wav", "Kick Tight.wav"}; }));
+  CHECK(m->rowDetail(0).find("Lib / Drums") == 0);
 }

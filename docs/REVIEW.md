@@ -4365,3 +4365,10 @@ Per display (how it was drawn → what was wrong → what changed):
   stops while the ring or a popover is open, so the previewed result can be heard.
 - Judge: where the ring lands for a selection near the top of the roll.
 - Goldens: pianoroll-transform-ring (the ring moved above the notes).
+
+## 2026-12-18 · BR17.D 👁 · The Tab sample picker as a small browser (task/BR17.D-picker-browser)
+- What: the picker has the browser's left column (Collections, Places) instead of the places dropdown; with nothing
+  typed it shows the chosen place's folders (only those holding samples) to open and close — click, Enter, Right /
+  Left — and their samples; typing gives the ranked list within that place. Tab closes the picker.
+- Judge: the left column's width at the picker's default size; the folder triangles.
+- Goldens: arrangement-sample-picker.

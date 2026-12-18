@@ -107,7 +107,7 @@ private:
 
 class Sidebar : public ui::Control {
 public:
-  explicit Sidebar(BrowserPanel& panel);
+  explicit Sidebar(SourceHost& host);  // BR17.D: the browser panel, or the Tab sample picker
   void paint(ui::PaintContext& ctx) override;
   bool onPointer(const ui::PointerEvent& e) override;
   // The items in display order (headers have header = true).
@@ -122,7 +122,7 @@ public:
   ui::IRect itemRect(size_t i) const noexcept;
 
 private:
-  BrowserPanel& panel_;
+  SourceHost& panel_;
   std::vector<Item> items_;
 };
 
