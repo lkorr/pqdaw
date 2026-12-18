@@ -197,9 +197,11 @@ TEST_CASE("MX.6 Math group: sides by letter, the stored equation, the panel's on
       CHECK(found);
     }
   }
-  // BR17.F: X is the chain input: the one wire from the group's In goes into X's side.
+  // BR17.F (modules.h "ORDER"): a fresh module's letters in letter order — C, Q, X — so C is the first port: the one
+  // wire from the group's In goes into C's side.
+  CHECK(mathLetterOrder(r) == std::vector<uint32_t>{2u, 'Q' - 'A', 'X' - 'A'});
   for (const Wire& w : set.wires)
-    if (w.from == r.group && w.port == kGroupInPort) CHECK(w.to == r.sides[23].in);
+    if (w.from == r.group && w.port == kGroupInPort) CHECK(w.to == r.sides[2].in);
   CHECK(std::count_if(set.wires.begin(), set.wires.end(), [&](const Wire& w) { return w.from == r.group && w.port == kGroupInPort; }) == 1);
   o.equation = "A +";  // one that does not parse: the default (MX.24 / BR17.F: `X`)
   const BlockSet def = mathBlocks(ids, o, &r);
@@ -410,8 +412,8 @@ TEST_CASE("MX.6 letters: a new letter adds its side; a letter no longer used los
   CHECK(valueBlockUnits(d.dev(b.value)) == doctest::Approx(0.25).epsilon(1e-6));
   REQUIRE(d.store.redo());
 
-  // − A (BR17.F): C, the letter left, is the chain input (the group's In into its side, its jack the main input); + A
-  // again: a fresh side, and the chain input is A's (the one wire from In moves there).
+  // − A (BR17.F): C, the letter left, is the first port (the group's In into its side, its jack the main input); + A
+  // again: a fresh side, appended — C stays first (the wire from In stays on C's side).
   d.step(ops::setMathEquation(d.doc(), d.store.ids(), g, "C * 2"));
   CHECK_FALSE(d.info(g).roles.sides[0].valid());
   CHECK(std::count_if(wiresOf(d.doc()).begin(), wiresOf(d.doc()).end(), [&](const Wire& w) { return w.from == g && w.port == kGroupInPort; }) == 1);
@@ -421,7 +423,8 @@ TEST_CASE("MX.6 letters: a new letter adds its side; a letter no longer used los
   const MathSide a2 = d.info(g).roles.sides[0];
   REQUIRE(a2.valid());
   CHECK(a2.in != a.in);
-  CHECK(std::count_if(wiresOf(d.doc()).begin(), wiresOf(d.doc()).end(), [&](const Wire& w) { return w.from == g && w.port == kGroupInPort && w.to == a2.in; }) == 1);
+  CHECK(std::count_if(wiresOf(d.doc()).begin(), wiresOf(d.doc()).end(), [&](const Wire& w) { return w.from == g && w.port == kGroupInPort && w.to == c.in; }) == 1);
+  CHECK(mathLetterOrder(d.info(g).roles) == std::vector<uint32_t>{2u, 0u});
   CHECK(std::count_if(wiresOf(d.doc()).begin(), wiresOf(d.doc()).end(), [&](const Wire& w) { return w.from == g && w.port == kGroupInPort; }) == 1);
   CHECK(d.info(g).roles.sides[2].in == c.in);
 
@@ -539,10 +542,11 @@ TEST_CASE("MX.11 the circuit area: a face of several operations has one (slot 0 
   }
 }
 
-// BR17.F (ticket 2026-12-17_19-08-54): the default letter is X; the chain input is X, else A, else the first letter; a
-// renamed letter keeps its side, its typed value and its cables.
-TEST_CASE("BR17.F Math: a new module is X (the chain input); one letter renamed keeps its cables and value; the chain "
-          "input's cables follow; undo restores") {
+// BR17.F (ticket 2026-12-17_19-08-54 + the user's amendment 2026-12-18): the default letter is X; the letters are a
+// user-ordered list whose first is the module's first port; a renamed letter keeps its place, typed value and cables; a
+// new letter goes last; setMathOrder reorders (the cables follow their letters).
+TEST_CASE("BR17.F Math: a new module is X; letters keep their order (renamed in place, new ones last); reordering moves "
+          "the first port and the cables follow their letters; undo restores") {
   constexpr uint32_t kX = 'X' - 'A';
   auto into = [](const Project& p, DeviceId to, std::string_view param) {
     std::vector<DeviceId> from;
@@ -557,14 +561,14 @@ TEST_CASE("BR17.F Math: a new module is X (the chain input); one letter renamed 
   CHECK(mathChainLetter(d.info(g).roles) == kX);
   const DeviceId xIn = d.info(g).roles.sides[kX].in, xValue = d.info(g).roles.sides[kX].value;
   CHECK(into(d.doc(), xIn, kMainPort) == std::vector<DeviceId>{g});  // the group's In
-  // A cable into the module's main input (the X jack), X typed 0.5.
+  // A cable into the module's first port (the X jack), X typed 0.5.
   const DeviceId src = d.edit(ops::addDevice(d.doc(), d.store.ids(), d.track, std::string(kValueDevice), DeviceKind::AudioEffect, ops::kOffPath)).devices.at(0);
   const WireId cable = d.edit(ops::connectWire(d.doc(), d.store.ids(), src, std::string(kValueOutput), g, std::string(kMainPort))).wires.at(0);
   const pq::dsp::Curve& curve = *d.dev(xValue).curve(kValueParam);
   d.edit(ops::setDeviceParam(d.doc(), xValue, std::string(kValueParam), pq::dsp::curvePosition(curve, pq::dsp::curveOutput(curve, 0.5), 0.5)));
   const double typed = d.dev(xValue).param(kValueParam)->value;
 
-  // X → B: the same side under the new letter; B alone is the chain input, the cable still feeds it.
+  // X → B: the same side under the new letter, in its place (first); the cable still feeds it.
   d.step(ops::setMathEquation(d.doc(), d.store.ids(), g, "tanh(B)"));
   {
     const MathInfo m = d.info(g);
@@ -581,9 +585,10 @@ TEST_CASE("BR17.F Math: a new module is X (the chain input); one letter renamed 
     CHECK(into(d.doc(), xIn, kMainPort) == std::vector<DeviceId>{g});
     CHECK(bindingsProblem(findTrackPtr(d.doc(), d.track)->devices, g, *d.dev(g).panel) == "");
   }
-  // A second letter with its own jack cable: B * C; then C → X: X takes the chain input over — the cable that was in
-  // C's jack is in the main input now, and the one that fed B through the main input is in B's jack.
+  // A second letter (last) with its own jack cable: B * C; then C → X: renamed in its place (second) — B stays first,
+  // each cable stays with its letter.
   d.step(ops::setMathEquation(d.doc(), d.store.ids(), g, "B * C"));
+  CHECK(mathLetterOrder(d.info(g).roles) == std::vector<uint32_t>{1u, 2u});
   const DeviceId cIn = d.info(g).roles.sides[2].in;
   const DeviceId src2 = d.edit(ops::addDevice(d.doc(), d.store.ids(), d.track, std::string(kValueDevice), DeviceKind::AudioEffect, ops::kOffPath)).devices.at(0);
   d.edit(ops::connectWire(d.doc(), d.store.ids(), src2, std::string(kValueOutput), cIn, std::string(kMainPort)));
@@ -592,10 +597,24 @@ TEST_CASE("BR17.F Math: a new module is X (the chain input); one letter renamed 
     const MathInfo m = d.info(g);
     CHECK(m.equation == "B * X");
     CHECK(m.roles.sides[kX].in == cIn);  // renamed, not rebuilt
+    CHECK(mathLetterOrder(m.roles) == std::vector<uint32_t>{1u, kX});
+    CHECK(into(d.doc(), g, kMainPort) == std::vector<DeviceId>{src});    // B's cable: the first port
+    CHECK(into(d.doc(), cIn, kMainPort) == std::vector<DeviceId>{src2});  // X's cable: X's jack
+  }
+  // Reordered (the face's drag): X first — its cable is in the first port now, B's in B's jack; the face's rows follow.
+  {
+    const std::vector<uint32_t> xb{kX, 1u};
+    d.step(ops::setMathOrder(d.doc(), d.store.ids(), g, xb));
+    const MathInfo m = d.info(g);
+    CHECK(mathLetterOrder(m.roles) == xb);
     CHECK(mathChainLetter(m.roles) == kX);
-    CHECK(into(d.doc(), g, kMainPort) == std::vector<DeviceId>{src2});          // X's cable: the main input
-    CHECK(into(d.doc(), cIn, kMainPort) == std::vector<DeviceId>{g});           // the In wire, nothing else
-    CHECK(into(d.doc(), xIn, kMainPort) == std::vector<DeviceId>{src});         // B's cable: B's jack
+    CHECK(into(d.doc(), g, kMainPort) == std::vector<DeviceId>{src2});
+    CHECK(into(d.doc(), cIn, kMainPort) == std::vector<DeviceId>{g});    // the In wire, nothing else
+    CHECK(into(d.doc(), xIn, kMainPort) == std::vector<DeviceId>{src});  // B's cable: B's jack
+    CHECK(bindingsProblem(findTrackPtr(d.doc(), d.track)->devices, g, *d.dev(g).panel) == "");
+    CHECK(ops::setMathOrder(d.doc(), d.store.ids(), g, xb)->empty());  // the same order: nothing
+    const std::vector<uint32_t> wrong{kX, 2u};
+    CHECK_FALSE(ops::setMathOrder(d.doc(), d.store.ids(), g, wrong).ok());
   }
   // Two letters changed at once is no rename: the old sides go with their cables, nothing dangles.
   d.step(ops::setMathEquation(d.doc(), d.store.ids(), g, "C + D"));
@@ -608,14 +627,22 @@ TEST_CASE("BR17.F Math: a new module is X (the chain input); one letter renamed 
       CHECK(w.to != cIn);
       CHECK(w.to != xIn);
     }
-    // (the cable left in the main input now feeds C, the module's first letter)
+    // (the cable left in the first port now feeds C, the module's first letter)
     CHECK(into(d.doc(), g, kMainPort) == std::vector<DeviceId>{src2});
     CHECK(into(d.doc(), m.roles.sides[2].in, kMainPort) == std::vector<DeviceId>{g});
   }
-  // A new input by cable never takes the chain input over: in an X module the next letters are Y, Z.
+  // The user's example: X with A added — A goes last; X removed — A is first; X added again — appended, A stays first.
+  d.edit(ops::setMathEquation(d.doc(), d.store.ids(), g, "X"));
+  d.edit(ops::setMathEquation(d.doc(), d.store.ids(), g, "X * A"));
+  CHECK(mathLetterOrder(d.info(g).roles) == std::vector<uint32_t>{kX, 0u});
+  d.edit(ops::setMathEquation(d.doc(), d.store.ids(), g, "A"));
+  CHECK(mathChainLetter(d.info(g).roles) == 0u);
+  d.edit(ops::setMathEquation(d.doc(), d.store.ids(), g, "A + X"));
+  CHECK(mathLetterOrder(d.info(g).roles) == std::vector<uint32_t>{0u, kX});
+  // A new input by cable: in an X module the next letters are Y, Z; it goes last.
   d.edit(ops::setMathEquation(d.doc(), d.store.ids(), g, "X"));
   CHECK(ops::mathFreeLetter(d.doc(), g) == kX + 1);
   d.edit(ops::setMathEquation(d.doc(), d.store.ids(), g, "C + D"));
-  CHECK(ops::mathFreeLetter(d.doc(), g) == 5u);  // F (E is the constant; A, B and X would take C's place)
+  CHECK(ops::mathFreeLetter(d.doc(), g) == 0u);
 }
 

@@ -4380,3 +4380,15 @@ Per display (how it was drawn → what was wrong → what changed):
   while the Spread tool is on); the Info view said it already.
 - Judge: whether the click target under the chevron feels right.
 - Goldens: lane-values-number-range (new).
+
+## 2026-12-18 · BR17.F 👁 · Math: `y=` in Tab, X default, ordered variables, loops print (task/BR17.F-math-y-equals)
+- What (Tab menu): type `y=tanh(x)` — the first row is "Math: tanh(X)"; Enter places a Math module set to it (over a
+  cable: into the cable). A new Math module is `X`.
+- What (variables): an ordered list; the first one is the module's first port. Drag a variable's NAME (the letter on
+  the face) up or down to reorder; the rows and jacks move, one undo step. A renamed letter keeps its place, value and
+  cables; a new letter goes last.
+- What (ticket 23-30-27): a loop patched by hand inside a Math module with no delay now shows its equation, with the
+  engine's automatic one-sample delay as `[-1]`, instead of "?".
+- Judge: the drag feel (the letter follows the pointer, a line marks where it lands); whether the name is a good handle.
+- Goldens: math-area-sketch (z1/z2/z3, 1x/2x) — the biquad's module starts as X, so its rows (and the left jacks'
+  cables) are in a different order.

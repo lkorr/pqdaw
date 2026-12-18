@@ -1492,6 +1492,16 @@ int32_t mathExprAddCopy(MathExpr& dst, const MathExpr& src, const std::array<int
   return src.root < 0 ? -1 : copyTree(dst, src, src.root, &letters);
 }
 
+int32_t mathExprAddDelay(MathExpr& dst, int32_t x, uint32_t samples) {
+  const MathNode& in = dst.nodes[static_cast<size_t>(x)];
+  MathNode c;
+  c.op = MathOp::Delay;
+  c.number = static_cast<double>(samples) + (in.op == MathOp::Delay ? in.number : 0.0);
+  c.args = {in.op == MathOp::Delay ? in.args[0] : x};
+  dst.nodes.push_back(std::move(c));
+  return static_cast<int32_t>(dst.nodes.size() - 1);
+}
+
 int32_t mathExprAddOutput(MathExpr& dst) {
   MathNode n;
   n.op = MathOp::Output;

@@ -96,6 +96,15 @@ struct Doc {
     probe(g);
     return g;
   }
+  // BR17.F (modules.h "ORDER"): module `g`'s letters in the order `letters` (ops::setMathOrder) — the first is its first
+  // port, where a cable into the module goes. (A module starts as X and keeps X first when its equation is typed.)
+  void order(DeviceId g, std::string_view letters) {
+    std::vector<uint32_t> l;
+    for (const char c : letters) l.push_back(static_cast<uint32_t>(c - 'A'));
+    edit(ops::setMathOrder(doc(), store.ids(), g, l));
+    probe(g);
+    REQUIRE(mathLetterOrder(info(g).roles) == l);
+  }
   // Value block `value` typed `units`.
   void type(DeviceId value, double units) {
     const pq::dsp::Curve& c = *findDevice(doc(), value).device->curve(kValueParam);
@@ -796,6 +805,9 @@ TEST_CASE("BR.Y Math (bug 2026-12-08_20-35-18): the hand-built RBJ band-pass wit
     const DeviceId gA = d.math(aEq);
     d.wire(gAlpha, std::string(kMainPort), gA, std::string(kMainPort));
     const DeviceId gF = d.math(filterEq);
+    // BR17.F: A first in gF (it keeps the X it started with first otherwise): the cable into its main input is A's.
+    d.order(gF, "ABX");
+    for (const DeviceId m : {gB, gA}) CHECK(mathChainLetter(d.info(m).roles) == 0u);  // (X went: A, W in letter order)
     d.wire(gA, std::string(kMainPort), gF, std::string(kMainPort));
     d.wire(gB, std::string(kMainPort), side(gF, 'B').in, std::string(kMainPort));
     d.wire(sine, "out", side(gF, 'X').in, std::string(kMainPort));
@@ -955,6 +967,7 @@ TEST_CASE("MX.16 (bug 2026-12-08_20-51-34): the hand-built band-pass of the repo
   // stepping through the band every 64 samples, Q 2, a 440 Hz sine.
   const MathInfo gi = d.info(g);
   for (const uint32_t l : {0u, 1u, static_cast<uint32_t>('X' - 'A')}) REQUIRE(gi.roles.sides[l].valid());
+  REQUIRE(mathLetterOrder(gi.roles) == std::vector<uint32_t>{0u, 1u, 'X' - 'A'});  // BR17.F: A (the cutoff) is the first port
   {
     std::vector<WireId> gone;
     for (const Wire& w : wiresOf(d.doc())) {
@@ -982,6 +995,7 @@ TEST_CASE("MX.16 (bug 2026-12-08_20-51-34): the hand-built band-pass of the repo
   // The program typed into a fresh module.
   const DeviceId typed = d.math(*printed);
   CHECK(d.info(typed).equation == *printed);
+  d.order(typed, "ABX");  // BR17.F: as the hand-built module's (A, the cutoff, its first port; trace slots A, B, X)
   feed(typed);
   constexpr uint32_t kBlocks = 64;
   const uint32_t n = kBlocks * kBlock;
@@ -1035,6 +1049,7 @@ TEST_CASE("MX.16 programs: the state-variable filter (lines reading each other d
     const DeviceId sine = d.atom("sine_hz");
     d.wire(d.constant(440.0), std::string(kValueOutput), sine, "hz");
     const DeviceId g = d.math(svf);
+    d.order(g, "AQX");  // BR17.F: A (the cutoff) the first port, the trace slots A, Q, X
     const MathInfo gi = d.info(g);
     d.wire(cutoff.first, cutoff.second, g, std::string(kMainPort));
     d.type(gi.roles.sides['Q' - 'A'].value, 4.0);

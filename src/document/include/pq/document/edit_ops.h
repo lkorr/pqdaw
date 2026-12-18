@@ -1265,6 +1265,10 @@ EditResult setBandSolo(const Project& p, DeviceId band, bool solo);
 // module, the texts of the modules around follow in the same step (apply.cpp finishMath). Refused where the children
 // would nest past kMaxGroupDepth. MX.10: delays (X[-n], z^-n) become delay modules, y a cable back (modules.h).
 EditResult setMathEquation(const Project& p, IdSource& ids, DeviceId math, std::string_view text);
+// BR17.F (modules.h "ORDER"): the letters of Math module `math` in the order `letters` (a permutation of its letters):
+// their places set, the first port (the group's In) moved to the new first letter with the cables following their
+// letters, the face's rows and ports rebuilt in that order — one undo step. The same order: an empty edit.
+EditResult setMathOrder(const Project& p, IdSource& ids, DeviceId math, std::span<const uint32_t> letters);
 // MX.24 (modules.h MathFace): a single operation's FULL face on or off — the group's `mathOpen` and, while the text is one
 // operation, its blocks built again: opened, the operation is ONE CHILD Math module inside (round; the circuit area draws
 // it — a leaf's atom blocks are not drawn inside an area, only modules' faces are), closed, its atoms again. One undo
@@ -1273,8 +1277,8 @@ EditResult setMathOpen(const Project& p, IdSource& ids, DeviceId math, bool open
 
 // MX.17 (docs/plans/MX.md "MX.17"; bug 2026-12-08_20-57-19): programming inside a Math module by cables — a NEW INPUT
 // of Math module `math`, cabled into input (`to`, `param`) of a block inside it (an inner module's jack). The letter is
-// mathFreeLetter: the first of A, B, C, D, F … Z (never E: the constant; BR17.F: Y, Z first in a module with X, and never
-// a letter that would take the chain input over) that is no input of the module yet and no
+// mathFreeLetter: the first of A, B, C, D, F … Z (never E: the constant; BR17.F: Y, Z first in a module with X; the new
+// input goes last in the letters' order) that is no input of the module yet and no
 // single-letter name of a module inside it (a line's variable). The edit adds that letter's side (its jack and typed
 // value, 0; letter A also the module's chain input) and the cable; the module's text and face follow in the same undo
 // step (finishMath: the letter appears in the line that reads it; a row on the face). `letter` (optional): the letter

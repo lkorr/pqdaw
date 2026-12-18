@@ -2302,6 +2302,7 @@ void registerGeneric() {
     registerPanCurveElement(reg);  // SI.2
     registerCrossoverElements(reg);  // MB.2
     registerResetElement(reg);  // MX.19
+    registerMathLetterElement(reg);  // BR17.F
     registerDrumElements(reg);  // DR.1
     registerDrumSeqElements(reg);  // DR.4
   });

@@ -743,9 +743,13 @@ BlockSet multibandSplitBlocks(IdSource& ids, const StockModuleOptions& o = {});
 //            knob, out to ±20000; 0 unless MathOptions::values says) wired as the NORMAL of that input (model.h Wire::normal): the side reads
 //            its typed value — and whatever modulates it — only while no cable reaches its jack; a cable REPLACES it.
 //            Depth cables into the value add in units (lower.h depthInUnits).
-//            THE CHAIN INPUT (BR17.F) is one of the letters (mathChainLetter: X when the module has it, else A, else its
-//            first letter): the Math group's In terminal is wired into that side's jack, and the face's jack for it is
-//            the group's main input. The other letters are jacks only; a module without letters leaves In unread.
+//            ORDER (BR17.F, user 2026-12-18: "there is no main input"): the letters are a USER-ORDERED LIST — each side's
+//            child group holds its place (kMathOrderSetting); mathLetterOrder lists them. The module's FIRST PORT is the
+//            first letter in that list (mathChainLetter): the Math group's In terminal is wired into that side's jack,
+//            and the face's jack for it is the group's main input; the others are jacks only (a module without letters
+//            leaves In unread). A typed equation's new letters go after the ones there (in letter order); a fresh
+//            module's in letter order; a renamed letter keeps its place; ops::setMathOrder reorders (the face's rows
+//            and ports follow).
 //   Tolerance a value block (role kMathToleranceRole; 0 … 1 on an Exp0 curve, default 1e-3) read by == and != only.
 //            MX.9: while the equation has == or != the Tolerance has a JACK like a letter's — a pass-through child group
 //            of the same role (MathRoles::toleranceIn) whose normal the value block is; the equation reads the jack. A
@@ -774,7 +778,8 @@ BlockSet multibandSplitBlocks(IdSource& ids, const StockModuleOptions& o = {});
 //            cables or typed values inside a Math group, the equation is printed again from the circuit
 //            (mathCircuitEquation) and stored, in the same undo step, for that group and every Math group around it
 //            (apply.cpp finishMath: the one place; no edit knows about it). MX.10: a circuit that is momentarily no
-//            expression (a cable off Out, a half-wired module, a foreign block in the way, a loop without a delay)
+//            expression (a cable off Out, a half-wired module, a foreign block in the way; BR17.F: a loop without a
+//            delay of its own prints with the automatic z⁻¹ lowering gives the cable that closes it, as [-1])
 //            leaves the module a Math module in the NO-EQUATION STATE: the equation element's text is "" and its
 //            kMathReasonField says why (a short sentence for the face, e.g. "nothing reaches Out"); MathInfo::equation
 //            is "" and MathInfo::reason that sentence. Sides, Tolerance, face and everything inside stay. As soon as a
@@ -840,6 +845,7 @@ inline constexpr uint32_t kMathResetId = 98;
 inline constexpr size_t kMathPlotValueSlot = 2;  // the first letter's value block
 inline constexpr double kSoftClipBound = 2.0;  // FD.4: |soft clip| stays below it
 inline constexpr std::string_view kMathRoleSetting = "mathRole";
+inline constexpr std::string_view kMathOrderSetting = "mathOrder";  // BR17.F: a side's place in the letters' list
 inline constexpr std::string_view kMathDefaultEquation = "X";  // MX.24 / BR17.F: a new Math module passes its input (full face)
 inline constexpr std::string_view kMathEquationKind = "equation", kMathEquationField = "text";  // the panel element, its field
 // MX.10: the equation element's field saying why a Math module has no equation (its text ""), absent otherwise; and
@@ -857,6 +863,7 @@ struct MathSide {
 struct MathRoles {
   DeviceId group;
   std::array<MathSide, kMathLetters> sides;  // by letter; invalid: not used
+  std::array<double, kMathLetters> order{};  // BR17.F: each side's place (kMathOrderSetting; lower first)
   DeviceId tolerance;    // the Tolerance value block
   DeviceId toleranceIn;  // MX.9: its jack (a child group; what == / != read), invalid while the equation has neither
   // The equation's blocks: a leaf's atoms and constants; else the child Math modules (MX.9: every direct member
@@ -864,8 +871,9 @@ struct MathRoles {
   std::vector<DeviceId> op;
   bool children = false;  // MX.10: `op` holds a group (a circuit of modules: the face's area shows it, whatever it prints)
 };
-// BR17.F: the letter whose side is the chain input (modules.h "THE CHAIN INPUT"): X, else A, else the first letter with a
-// side; none: the module has no letters. A pure function of which sides there are.
+// BR17.F (modules.h "ORDER"): the letters with a side in their order (by place, then letter), and the first of them
+// (the module's first port; none: no letters).
+std::vector<uint32_t> mathLetterOrder(const MathRoles& r);
 std::optional<uint32_t> mathChainLetter(const MathRoles& r) noexcept;
 struct MathOptions {
   DeviceId id;       // the group's (invalid: a fresh one)
@@ -898,7 +906,8 @@ BlockSet mathBlocks(IdSource& ids, const MathOptions& o, const MathScript& s, Ma
 // One side of Math group `group`: letter's child group, its value block (typed `value`, in units), the normal between
 // them and, for A, the wire from the group's In terminal.
 // (BR17.F: the chain input's wire from the group's In is not part of it: mathChainWire, made by who places the sides.)
-BlockSet mathSideBlocks(IdSource& ids, DeviceId group, uint32_t letter, double value, MathSide& side);
+// `order`: the side's place (kMathOrderSetting).
+BlockSet mathSideBlocks(IdSource& ids, DeviceId group, uint32_t letter, double value, MathSide& side, double order);
 Wire mathChainWire(IdSource& ids, DeviceId group, const MathSide& side);
 // MX.9: the Tolerance jack of Math group `group` (a pass-through child group, `tolerance` — the value block — its
 // normal); its id in `jack`.

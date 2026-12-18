@@ -693,7 +693,7 @@ TEST_CASE("MX.9 inner edits: a child's equation (also into a nest), a cable take
   CHECK(d.info(g).roles.op.size() == 5);  // + `A * B`, and `A + B` twice: C + B (letters in operand order) and the sum
 }
 
-TEST_CASE("MX.10 no equation: a non-Math block on the way to Out, nothing into Out, a loop, a switched-off child, an "
+TEST_CASE("MX.10 no equation: a non-Math block on the way to Out, nothing into Out, a switched-off child, an "
           "edited leaf — the module stays a Math module with no text and a reason, everything else stays; the text "
           "comes back when the inside is an expression again; undo / redo through both") {
   Doc d;
@@ -810,20 +810,27 @@ TEST_CASE("MX.10 no equation: a non-Math block on the way to Out, nothing into O
     noEquation([&] { d.edit(ops::deleteDevices(d.doc(), gone)); }, "nothing reaches Out");
     REQUIRE(d.store.undo());
   }
-  // A loop that does not run through Out: the sum back into `1 - A`, which it reads through the product. MX.10: the sum
-  // IS what Out reads, so this is y without a delay.
+  // The sum back into `1 - A`, which it reads through the product: the sum IS what Out reads, so this is y — without a
+  // delay of its own; lowering delays the cable by a sample and (BR17.F, ticket 2026-12-17_23-30-27) the text says so.
   {
     WireId loop;
-    noEquation([&] { loop = d.wire(sum, kMainPort, one, kMainPort); }, "without a delay");
+    d.step([&] { loop = d.wire(sum, kMainPort, one, kMainPort); });
+    CHECK(d.text(g) == "A * (1 - (B + y[-1])) + sin(C)");
     const WireId gone[] = {loop};
     back([&] { d.edit(ops::deleteWires(d.doc(), gone)); }, text);
   }
-  // … and one between two modules Out reads through: `sin(A)` into `1 - A` and `1 - A` into `sin(A)`.
+  // … and one between two modules Out reads through: `sin(A)` into `1 - A` and `1 - A` into `sin(A)` — a loop that
+  // does not run through Out: BR17.F, a program whose two lines read each other, the later cable a sample late.
   {
     WireId loop;
     d.step([&] { loop = d.wire(one, kMainPort, sine, kMainPort); });
     CHECK(d.text(g) == "A * (1 - B) + sin(C + (1 - B))");
-    noEquation([&] { d.wire(sine, kMainPort, one, kMainPort); }, "loop that does not run through Out");
+    d.step([&] { d.wire(sine, kMainPort, one, kMainPort); });
+    const std::string printed = d.text(g);
+    MESSAGE(printed);
+    CHECK(d.info(g).reason.empty());
+    CHECK(parseMathScript(printed).has_value());
+    CHECK(printed.find("[-1]") != std::string::npos);
     REQUIRE(d.store.undo());
     REQUIRE(d.store.undo());
     CHECK(d.text(g) == text);
@@ -1241,7 +1248,8 @@ TEST_CASE("MX.10 delays round trip: typed with delays and y, stored canonical, p
   for (const auto& [g, want] : made) CHECK(mathCircuitEquation(*back->project, g) == std::optional<std::string>(want));
 }
 
-TEST_CASE("MX.10 delays by hand: a delay module wired into a loop prints y[-1]; a delay-free loop has no equation; "
+TEST_CASE("MX.10 delays by hand: a delay module wired into a loop prints y[-1]; a delay-free loop prints the engine's "
+          "automatic delay (BR17.F); "
           "taking the delay out and putting it back") {
   Doc d;
   IdSource& ids = d.store.ids();
@@ -1284,22 +1292,67 @@ TEST_CASE("MX.10 delays by hand: a delay module wired into a loop prints y[-1]; 
     REQUIRE(d.store.undo());
     CHECK(*d.store.current() == *before);
   }
-  // The delay switched off (or its cable taken): a loop without a delay — no equation, and lowering delays a wire.
+  // The delay's cable taken: a loop without a delay of its own — lowering delays the wire that closes it by one sample,
+  // and (BR17.F, ticket 2026-12-17_23-30-27) the face prints what plays: that cable read as y[-1].
   {
     const WireId gone[] = {in};
     d.step([&] { d.edit(ops::deleteWires(d.doc(), gone)); });
     CHECK(d.text(g) == "A + sin(0)");
-    d.step([&] { d.wire(sum, kMainPort, sine, kMainPort); });  // the sum straight back: delay-free
+    WireId back;
+    d.step([&] { back = d.wire(sum, kMainPort, sine, kMainPort); });  // the sum straight back: delay-free
     CHECK(d.math(g).has_value());
-    CHECK(d.text(g).empty());
-    CHECK(d.info(g).reason.find("without a delay") != std::string::npos);
+    CHECK(d.text(g) == "A + sin(y[-1])");
+    CHECK(d.info(g).reason.empty());
     size_t delayed = 0;
-    for (const WireState& s : wireStates(d.doc(), library())) delayed += s.status == WireStatus::Delayed ? 1 : 0;
+    for (const WireState& s : wireStates(d.doc(), library())) {
+      delayed += s.status == WireStatus::Delayed ? 1 : 0;
+      if (s.status == WireStatus::Delayed) CHECK(s.id == back);  // (the cable the face prints as y[-1])
+    }
     CHECK(delayed == 1);  // (the engine's rule for a delay-free loop: one automatic z1)
     d.lowered();
     REQUIRE(d.store.undo());
     CHECK(d.text(g) == "A + sin(0)");
   }
+}
+
+// BR17.F (ticket 2026-12-17_23-30-27): a loop patched by hand between two modules inside — not through what Out reads,
+// with no delay of its own — played (lowering delays the cable that closes it by one sample) but the face showed "?"
+// ("a loop that does not run through Out"). It prints as a program now: the modules on the loop are lines, the delayed
+// cable read [-1]; typing that text back builds the same loop with the delay explicit (no automatic one left).
+TEST_CASE("BR17.F Math: a delay-free loop between modules inside prints as a program with the engine's automatic delay; "
+          "typed back it plays the same loop with an explicit delay") {
+  Doc d;
+  IdSource& ids = d.store.ids();
+  const DeviceId g = d.module("A * cos(X + C)");
+  const DeviceId add = d.child(g, "A + B");
+  CHECK(d.text(g) == "A * cos(X + C)");
+  // A module moved in, fed by the sum, feeding the sum back (the ticket's 5152: A + B, its B the outer A).
+  const DeviceId k = d.module("A + B");
+  d.edit(ops::setDeviceGroup(d.doc(), ids, &library(), k, g));
+  d.wire(add, kMainPort, k, kMainPort);
+  d.wire(d.info(g).roles.sides[0].in, kMainPort, d.info(k).roles.sides[1].in, kMainPort);
+  WireId back;
+  d.step([&] { back = d.wire(k, kMainPort, add, kMainPort); });
+  size_t delayed = 0;
+  for (const WireState& st : wireStates(d.doc(), library()))
+    if (st.status == WireStatus::Delayed) {
+      ++delayed;
+      CHECK(st.id == back);
+    }
+  CHECK(delayed == 1);
+  const std::string printed = d.text(g);
+  MESSAGE("the loop prints as:\n" << printed);
+  CHECK(d.info(g).reason.empty());
+  REQUIRE_FALSE(printed.empty());
+  MathExprError err;
+  const std::optional<MathScript> program = parseMathScript(printed, &err);
+  REQUIRE_MESSAGE(program.has_value(), err.message);
+  CHECK(program->lines.size() >= 2);
+  CHECK(printed.find("[-1]") != std::string::npos);
+  // Typed back: the same text, the delay a module of its own, no automatic one.
+  d.edit(ops::setMathEquation(d.doc(), ids, g, printed));
+  CHECK(d.text(g) == printed);
+  for (const WireState& st : wireStates(d.doc(), library())) CHECK(st.status != WireStatus::Delayed);
 }
 
 TEST_CASE("MX.10 scheduled atoms: a delay module costs exactly one z1 / delay_whole (MX.15; PF.9: n z1 for a delay of n ≤ "
@@ -1408,12 +1461,12 @@ TEST_CASE("MX.16 programs: a text of several lines is a container of one child M
   CHECK(from(b1) == alpha);                                                // alpha is b1's A
   CHECK(from(d.info(b1).roles.sides['W' - 'A'].in) == w);
   CHECK(from(a2) == alpha);
-  // (BR17.F: a module with X takes its chain input there: X through ap's and out's main inputs, A through its jack)
-  CHECK(from(d.info(ap).roles.sides[0].in) == a2);
+  // (BR17.F: a line's letters in letter order — A first: A through ap's and out's main inputs, X through its jack)
+  CHECK(from(ap) == a2);
   CHECK(from(d.info(ap).roles.sides[1].in) == b1);
-  CHECK(from(ap) == gi.roles.sides['X' - 'A'].in);
-  CHECK(from(d.info(out).roles.sides[0].in) == ap);
-  CHECK(from(out) == gi.roles.sides['X' - 'A'].in);
+  CHECK(from(d.info(ap).roles.sides['X' - 'A'].in) == gi.roles.sides['X' - 'A'].in);
+  CHECK(from(out) == ap);
+  CHECK(from(d.info(out).roles.sides['X' - 'A'].in) == gi.roles.sides['X' - 'A'].in);
   {
     const std::vector<Wire> o = d.cablesInto(g, kGroupOutPort);
     REQUIRE(o.size() == 1);

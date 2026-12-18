@@ -3048,7 +3048,7 @@ uint32_t mathRole(const Device& d) noexcept {
   return static_cast<uint32_t>(v->value);
 }
 
-BlockSet mathSideBlocks(IdSource& ids, DeviceId group, uint32_t letter, double value, MathSide& side) {
+BlockSet mathSideBlocks(IdSource& ids, DeviceId group, uint32_t letter, double value, MathSide& side, double order) {
   Kit k(ids, group);
   // (MX.5) A child group that passes its In to its Out; the typed value (a value block of the Math group on the VCA's
   // curve) is the NORMAL of the child group's main input (model.h Wire::normal): what the side reads while no cable
@@ -3057,6 +3057,7 @@ BlockSet mathSideBlocks(IdSource& ids, DeviceId group, uint32_t letter, double v
   const double role = static_cast<double>(1 + letter);
   side.in = childGroup(k, ids, name, [&](DeviceId) { k.out(k.in()); });
   k.setting(side.in, std::string(kMathRoleSetting), role);
+  k.setting(side.in, std::string(kMathOrderSetting), order);  // BR17.F
   const Sig v = k.val(name, vcaCurve(), value);
   side.value = v.dev;
   k.setting(v.dev, std::string(kMathRoleSetting), role);
@@ -3065,12 +3066,19 @@ BlockSet mathSideBlocks(IdSource& ids, DeviceId group, uint32_t letter, double v
   return taken(k);
 }
 
-std::optional<uint32_t> mathChainLetter(const MathRoles& r) noexcept {
-  constexpr uint32_t kX = 'X' - 'A';
-  if (r.sides[kX].valid()) return kX;
+std::vector<uint32_t> mathLetterOrder(const MathRoles& r) {
+  std::vector<uint32_t> out;
   for (uint32_t l = 0; l < kMathLetters; ++l)
-    if (r.sides[l].valid()) return l;
-  return std::nullopt;
+    if (r.sides[l].valid()) out.push_back(l);
+  std::stable_sort(out.begin(), out.end(), [&](uint32_t a, uint32_t b) { return r.order[a] < r.order[b]; });
+  return out;
+}
+
+std::optional<uint32_t> mathChainLetter(const MathRoles& r) noexcept {
+  std::optional<uint32_t> best;
+  for (uint32_t l = 0; l < kMathLetters; ++l)
+    if (r.sides[l].valid() && (!best || r.order[l] < r.order[*best])) best = l;
+  return best;
 }
 
 Wire mathChainWire(IdSource& ids, DeviceId group, const MathSide& side) {
@@ -3273,9 +3281,12 @@ Panel mathPanelOf(const MathExpr& e, const MathRoles& r, bool compact, std::stri
   // letter, typed value, a strip scope of that letter's signal —; the Out scope on the right; Tolerance / Oversample /
   // the Out jack below. Width fixed; the height follows the number of letters.
   constexpr float kRow = kMathRowPitch, kTop = kMathRowTop;
-  std::vector<uint32_t> letters;
-  for (uint32_t l = 0; l < kMathLetters; ++l)
-    if (r.sides[l].valid()) letters.push_back(l);
+  const std::vector<uint32_t> letters = mathLetterOrder(r);
+  auto mathLetter = [&](uint32_t id, float x, float y, const char* name, size_t row) {
+    return styled(element(id, kMathLetterKind.data(), x, y, 12, 12, dataBinding(r.group)),
+                  {styleText("text", name), styleNumber("row", static_cast<double>(row)),
+                   styleNumber("rows", static_cast<double>(letters.size())), styleNumber("pitch", kRow)});
+  };  // (BR17.F: the rows, ports and trace slots in their order)
   // MX.11 (panel.h kCircuitKind): the circuit area of a module of more than one operation — the group's interior, every
   // member but the letters' sides and typed values and the Tolerance (they are on the face already).
   // MX.10 (Q?-MX.11-c): the area follows the circuit — child modules inside (an edit may leave one whose text reads as a
@@ -3354,7 +3365,7 @@ Panel mathPanelOf(const MathExpr& e, const MathRoles& r, bool compact, std::stri
       const float y = kTop + static_cast<float>(i) * kRow;
       const char name[2] = {static_cast<char>('A' + l), 0};
       p.elements.push_back(element(id, "jack", 8, y + 6, 10, 10, inputBinding(mathChainLetter(r) == l ? r.group : r.sides[l].in)));
-      p.elements.push_back(caption(id + 1, 22, y + 5, 12, 12, name));
+      p.elements.push_back(mathLetter(id + 1, 22, y + 5, name, i));  // (BR17.F: dragged, reorders the rows)
       p.elements.push_back(control(id + 2, "number", 36, y + 2, 60, 18, Sig{r.sides[l].value, std::string(kValueOutput)}));
     }
     // (MX.18: a delay module `X[-n]` is a single operation — the round face above, z with −n raised; its n is typed
@@ -3428,7 +3439,7 @@ Panel mathPanelOf(const MathExpr& e, const MathRoles& r, bool compact, std::stri
     const float y = kTop + static_cast<float>(i) * kRow;
     const char name[2] = {static_cast<char>('A' + l), 0};
     p.elements.push_back(jack(id, 8, y + 6, inputBinding(mathChainLetter(r) == l ? r.group : r.sides[l].in)));
-    p.elements.push_back(caption(id + 1, 22, y + 5, 12, 12, name));
+    p.elements.push_back(mathLetter(id + 1, 22, y + 5, name, i));  // (BR17.F: dragged, reorders the rows)
     // MX.21: the value box also names the face's trace tap (bindings 2 …, slot 1 unbound) and its letter's slot in it:
     // while a cable replaces the typed value it shows the cable's live value (elements.cpp Number), read from the
     // window the scopes share — no tap of its own.
@@ -3472,12 +3483,15 @@ BlockSet mathBlocks(IdSource& ids, const MathOptions& o, const MathScript& e, Ma
     }
     for (Wire& w : set.wires) k.b.set.wires.push_back(std::move(w));
   };
+  double place = 0.0;  // (BR17.F: a fresh module's letters in letter order)
   for (uint32_t l = 0; l < kMathLetters; ++l) {
     if (!e.uses(l)) continue;
     double value = 0.0;
     for (const auto& [letter, v] : o.values)
       if (letter == static_cast<char>('A' + l) || letter == static_cast<char>('a' + l)) value = v;
-    append(mathSideBlocks(ids, r.group, l, value, r.sides[l]));
+    r.order[l] = place;
+    append(mathSideBlocks(ids, r.group, l, value, r.sides[l], place));
+    place += 1.0;
   }
   if (const std::optional<uint32_t> chain = mathChainLetter(r)) k.b.set.wires.push_back(mathChainWire(ids, r.group, r.sides[*chain]));
   const Sig tol = k.val("Tolerance", dsp::curvePreset(dsp::CurvePreset::Exp0, 0.0, 1.0, 10.0), o.tolerance);
@@ -3508,7 +3522,11 @@ std::optional<MathInfo> mathInfoOf(const std::vector<DevicePtr>& list, const Dev
     if (d->group != g.id) continue;
     const uint32_t role = mathRole(*d);
     if (role >= 1 && role <= kMathLetters) {
-      if (isGroupDevice(*d)) info.roles.sides[role - 1].in = d->id;
+      if (isGroupDevice(*d)) {
+        info.roles.sides[role - 1].in = d->id;
+        const DeviceValue* o = d->setting(kMathOrderSetting);  // BR17.F (none: after the ordered ones, by letter)
+        info.roles.order[role - 1] = o != nullptr ? o->value : 1.0e6 + static_cast<double>(role);
+      }
       else if (isValueDevice(*d)) info.roles.sides[role - 1].value = d->id;  // MX.5: the side's normal
     } else if (role == kMathToleranceRole) {
       if (isValueDevice(*d)) info.roles.tolerance = d->id;
@@ -3607,6 +3625,9 @@ struct MathCircuits::Impl {
     std::vector<uint32_t> open;                  // the children being printed (meeting one again: a loop)
     DeviceId root;                               // MX.10: the one child Out reads (met again inside: y), or none
     std::string why;                             // the first reason it is not printable
+    // BR17.F (ticket 2026-12-17_23-30-27; loops()): the cables lowering delays by one sample (read as [-1]), and the
+    // modules on a loop that does not run through what Out reads (each a line of the program).
+    std::unordered_set<uint32_t> late, cyclic;
   };
   // (The reasons the face shows for a module with no equation: modules.h kMathReasonField.)
   static int32_t no(Walk& w, std::string_view why) {
@@ -3698,7 +3719,9 @@ struct MathCircuits::Impl {
     if (to == nullptr || !isGroupDevice(*to)) return std::nullopt;
     const uint32_t role = mathRole(*to);
     if (role >= 1 && role <= kMathLetters) return std::pair{to->group, role - 1};
-    if (role == 0 && to->group == w.info.roles.group && mathInfoOf(w.track.devices, *to)) return std::pair{to->id, 0u};  // its In: A
+    if (role == 0 && to->group == w.info.roles.group)
+      if (const std::optional<MathInfo> c = mathInfoOf(w.track.devices, *to))
+        if (const std::optional<uint32_t> first = mathChainLetter(c->roles)) return std::pair{to->id, *first};  // its In: its first letter
     return std::nullopt;
   }
   // MX.16 (modules.h mathBlocks "Printed back"): whether inner module `d` (equation `e`) is a line of the program —
@@ -3706,6 +3729,7 @@ struct MathCircuits::Impl {
   bool lineChild(Walk& w, const Device& d, const MathInfo& c, const MathExpr& e) {
     if (d.name != "Math") return true;
     if (e.feedback) return true;
+    if (w.cyclic.contains(d.id.value)) return true;  // BR17.F: on a loop that does not run through Out
     if (!c.roles.children) return false;
     uint32_t reads = 0;
     for (const Wire* x : wiresFrom(d.id)) {
@@ -3722,8 +3746,153 @@ struct MathCircuits::Impl {
     return reads > 1;
   }
 
-  // The value cable `x` carries as a node of w.cur->e, or −1.
+  // BR17.F (ticket 2026-12-17_23-30-27: a loop patched by hand between modules inside showed no equation, though it
+  // played): the IMPLICIT DELAYS of group `g`'s circuit. Lowering takes the wires in id order and gives the one that
+  // closes a delay-free loop an automatic z⁻¹ (lower.h "Delayed"); the same rule over the group's members — a member's
+  // inputs reach its output once its own wires are in (at its newest wire), a Math module's only through the letters its
+  // equation reads undelayed, a z1 atom's never — names the cables lowering delays (w.late: printed as [-1]). Members on
+  // a loop that does not run through `w.root` go in w.cyclic (each a line, read by name). The approximation: a module's
+  // inside counts as one step at its newest wire; when a loop's delay falls inside a module (a module on the loop retyped
+  // after the cable that closes it) there is no faithful text and the reason says so.
+  bool loops(Walk& w, DeviceId g) {
+    std::unordered_map<uint32_t, uint32_t> at;  // member → its index
+    std::vector<const Device*> members;
+    for (const DevicePtr& d : w.track.devices)
+      if (d->group == g) {
+        at.emplace(d->id.value, static_cast<uint32_t>(members.size()));
+        members.push_back(d.get());
+      }
+    auto memberOf = [&](DeviceId id) -> int32_t {  // the member holding device `id` (−1: g itself, or outside)
+      for (int depth = 0; id.valid() && depth < 64; ++depth) {
+        if (const auto it = at.find(id.value); it != at.end()) return static_cast<int32_t>(it->second);
+        const Device* d = w.index.find(id);
+        if (d == nullptr) return -1;
+        id = d->group;
+      }
+      return -1;
+    };
+    constexpr uint32_t kAny = kMathLetters, kOut = kMathLetters + 1, kPer = kMathLetters + 2;  // nodes per member
+    const size_t n = members.size();
+    std::vector<uint32_t> newest(n, 0);
+    struct Cable {
+      uint32_t id, from, to;
+    };
+    std::vector<Cable> cables;
+    std::vector<std::vector<uint32_t>> next(n);  // the member graph (every cable; for w.cyclic)
+    for (const Wire& x : wiresOf(p)) {
+      if (x.fromNoteSource() || x.toMixer() || x.fromMixerOut()) continue;
+      const int32_t a = memberOf(x.from), b = memberOf(x.to);
+      if (a < 0 || b < 0) continue;
+      if (a == b) {
+        newest[static_cast<size_t>(a)] = std::max(newest[static_cast<size_t>(a)], x.id.value);
+        continue;
+      }
+      // Into which input: a Math module's letter (its main input: its first letter), anything else's one input.
+      uint32_t input = kAny;
+      const Device& to = *members[static_cast<size_t>(b)];
+      if (const std::optional<MathInfo> c = isGroupDevice(to) ? mathInfoOf(w.track.devices, to) : std::nullopt) {
+        if (x.to == to.id) {
+          if (const std::optional<uint32_t> first = mathChainLetter(c->roles)) input = *first;
+        } else if (const Device* side = w.index.find(x.to); side != nullptr && side->group == to.id) {
+          const uint32_t role = mathRole(*side);
+          if (role >= 1 && role <= kMathLetters) input = role - 1;
+        }
+      }
+      cables.push_back({x.id.value, static_cast<uint32_t>(a) * kPer + kOut, static_cast<uint32_t>(b) * kPer + input});
+      next[static_cast<size_t>(a)].push_back(static_cast<uint32_t>(b));
+    }
+    // A member's inputs to its output: (input node, member) pairs, made live at the member's newest wire.
+    struct Step {
+      uint32_t id;
+      bool cable;
+      uint32_t index;  // into cables, or the member
+    };
+    std::vector<Step> steps;
+    for (uint32_t i = 0; i < cables.size(); ++i) steps.push_back({cables[i].id, true, i});
+    for (uint32_t m = 0; m < n; ++m) steps.push_back({newest[m], false, m});
+    std::sort(steps.begin(), steps.end(), [](const Step& a, const Step& b) { return a.id != b.id ? a.id < b.id : a.cable < b.cable; });
+    std::vector<std::vector<uint32_t>> live(n * kPer);
+    std::vector<uint32_t> seen(n * kPer, 0);
+    uint32_t mark = 0;
+    auto reaches = [&](uint32_t from, uint32_t to) {
+      ++mark;
+      std::vector<uint32_t> stack{from};
+      seen[from] = mark;
+      while (!stack.empty()) {
+        const uint32_t v = stack.back();
+        stack.pop_back();
+        if (v == to) return true;
+        for (const uint32_t u : live[v])
+          if (seen[u] != mark) {
+            seen[u] = mark;
+            stack.push_back(u);
+          }
+      }
+      return false;
+    };
+    bool inside = false;  // a loop closes inside a member
+    for (const Step& s : steps) {
+      if (s.cable) {
+        const Cable& c = cables[s.index];
+        if (reaches(c.to, c.from)) w.late.insert(c.id);
+        else live[c.from].push_back(c.to);
+        continue;
+      }
+      const Device& d = *members[s.index];
+      const uint32_t base = s.index * kPer;
+      std::array<bool, kMathLetters + 1> through{};  // which inputs reach the output undelayed
+      if (const std::optional<MathInfo> c = isGroupDevice(d) ? mathInfoOf(w.track.devices, d) : std::nullopt) {
+        const Done& r = result(d.id);
+        if (r.e && r.e->root >= 0) {  // the letters read outside a delay
+          std::vector<char> on(r.e->nodes.size(), 0);
+          on[static_cast<size_t>(r.e->root)] = 1;
+          for (size_t i = static_cast<size_t>(r.e->root) + 1; i-- > 0;) {
+            if (on[i] == 0) continue;
+            const MathNode& node = r.e->nodes[i];
+            if (node.op == MathOp::Delay) continue;
+            if (node.op == MathOp::Variable) through[node.letter] = true;
+            for (const int32_t a : node.args) on[static_cast<size_t>(a)] = 1;
+          }
+        } else {
+          through.fill(true);  // (no single expression: as if every input passes)
+        }
+        through[kAny] = true;  // (a cable deeper inside it)
+      } else if (d.patch != "atom:z1") {
+        through[kAny] = true;
+      }
+      for (uint32_t l = 0; l <= kMathLetters; ++l) {
+        if (!through[l]) continue;
+        if (reaches(base + kOut, base + l)) inside = true;
+        else live[base + l].push_back(base + kOut);
+      }
+    }
+    // The members on a loop that does not run through what Out reads.
+    const int32_t root = memberOf(w.root);
+    for (uint32_t m = 0; m < n; ++m) {
+      if (static_cast<int32_t>(m) == root) continue;
+      std::vector<char> been(n, 0);
+      std::vector<uint32_t> stack(next[m].begin(), next[m].end());
+      bool loop = false;
+      while (!stack.empty() && !loop) {
+        const uint32_t v = stack.back();
+        stack.pop_back();
+        if (v == m) loop = true;
+        if (been[v] != 0 || static_cast<int32_t>(v) == root) continue;
+        been[v] = 1;
+        stack.insert(stack.end(), next[v].begin(), next[v].end());
+      }
+      if (loop) w.cyclic.insert(members[m]->id.value);
+    }
+    return !inside;
+  }
+
+  // The value cable `x` carries as a node of w.cur->e, or −1 — BR17.F: a cable lowering delays (loops()) is read a
+  // sample late.
   int32_t source(Walk& w, const Wire& x) {
+    const int32_t v = sourceNow(w, x);
+    return v >= 0 && w.late.contains(x.id.value) ? mathExprAddDelay(w.cur->e, v, 1) : v;
+  }
+  int32_t sourceNow(Walk& w, const Wire& x) {
     static constexpr std::string_view kForeign = "a block that is no Math module is on the way to Out";
     if (x.fromNoteSource() || x.fromMixerOut() || !x.from.valid() || !x.raw()) return no(w, "a cable from outside the module");
     const Device* d = w.index.find(x.from);
@@ -3902,6 +4071,7 @@ struct MathCircuits::Impl {
       if (x->param == kGroupOutPort) outs.push_back(x);
     if (outs.empty()) return {std::nullopt, "nothing reaches Out", {}, false};
     if (outs.size() == 1) w.root = outs[0]->from;
+    if (!loops(w, g)) return {std::nullopt, "a loop the engine delays inside a module (retype it to place the delay)", {}, false};
     const int32_t root = sum(w, outs);
     if (root < 0) return {std::nullopt, w.why.empty() ? std::string("not an equation") : w.why, {}, false};
     Walk::Builder& top = w.builders[0];

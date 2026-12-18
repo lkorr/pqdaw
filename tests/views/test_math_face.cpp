@@ -345,8 +345,8 @@ struct FaceRig {
     g = buildMath(ctx.store(), equation);
     const std::optional<doc::MathScript> expr = doc::parseMathScript(equation);  // (MX.16: one line or a program)
     REQUIRE(expr.has_value());
-    for (uint32_t l = 0; l < doc::kMathLetters; ++l)
-      if (expr->uses(l)) letters.push_back(l);
+    letters = doc::mathLetterOrder(doc::mathInfo(*ctx.doc(), g)->roles);  // (BR17.F: the face's order — its trace slots)
+    for (uint32_t l = 0; l < doc::kMathLetters; ++l) CHECK(expr->uses(l) == (std::find(letters.begin(), letters.end(), l) != letters.end()));
     const doc::Panel* p = doc::findDevice(*ctx.doc(), g).device->panel.get();
     REQUIRE(p != nullptr);
     const std::vector<doc::PanelTap> taps = doc::panelTaps(*p);
@@ -719,6 +719,44 @@ TEST_CASE("math face: a value typed into the A box is one undo step, a param wri
   CHECK(dev2.param(doc::kValueParam)->value != def);
   CHECK(dsp::evalCurveUnits(*dev2.curve(doc::kValueParam), dev2.param(doc::kValueParam)->value) !=
         doctest::Approx(0.5).epsilon(1e-3));
+}
+
+// BR17.F (user 2026-12-18): the variables are an ordered list; dragging a variable's name on the face moves it — the
+// rows and ports follow and the first row is the module's first port (where the group's In goes). One undo step.
+TEST_CASE("BR17.F math face (real dispatch): B's name dragged above A — B is the first row and the first port; one undo "
+          "step; Ctrl+Z puts A back first") {
+  MathUi u(false, false, kTwoOps);
+  auto order = [&] { return doc::mathLetterOrder(doc::mathInfo(*u.ctx.doc(), u.g)->roles); };
+  auto inFeeds = [&] {  // the side the group's In feeds
+    for (const doc::Wire& w : doc::wiresOf(*u.ctx.doc()))
+      if (w.from == u.g && w.port == doc::kGroupInPort) return w.to;
+    return doc::DeviceId{};
+  };
+  const doc::MathRoles before = doc::mathInfo(*u.ctx.doc(), u.g)->roles;
+  REQUIRE(order() == std::vector<uint32_t>{0u, 1u});
+  CHECK(inFeeds() == before.sides[0].in);
+  constexpr uint32_t kNameB = 10 + 3 * 1 + 1;  // (modules.cpp mathPanel: a row's ids 10 + 3·letter …, its name + 1)
+  const doc::PanelElement* name = doc::findDevice(*u.ctx.doc(), u.g).device->panel->find(kNameB);
+  REQUIRE(name != nullptr);
+  CHECK(name->kind == doc::kMathLetterKind);
+  const size_t h0 = u.history();
+  const Vec2 from = u.centre(kNameB);
+  u.d.drag(u.at(from), u.at({from.x, from.y - doc::kMathRowPitch}), 6);
+  u.d.step();
+  CHECK(u.history() == h0 + 1);
+  CHECK(order() == std::vector<uint32_t>{1u, 0u});
+  CHECK(inFeeds() == before.sides[1].in);
+  // The face: B's row on top now (its name and jack at the first row's place).
+  CHECK(u.centre(kNameB).y == doctest::Approx(from.y - doc::kMathRowPitch));
+  // A short drag (less than half a row) changes nothing.
+  const Vec2 b = u.centre(kNameB);
+  u.d.drag(u.at(b), u.at({b.x, b.y + 0.3f * doc::kMathRowPitch}), 4);
+  u.d.step();
+  CHECK(u.history() == h0 + 1);
+  u.d.press("Ctrl+Z");
+  u.d.step();
+  CHECK(order() == std::vector<uint32_t>{0u, 1u});
+  CHECK(inFeeds() == before.sides[0].in);
 }
 
 TEST_CASE("math face: Tolerance only while the equation has == or !=; the Out scope on a 0 / 1 scale while it gives a "

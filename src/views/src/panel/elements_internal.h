@@ -208,6 +208,8 @@ void registerCircuitElement(void (*reg)(std::string_view kind, std::string_view 
 // FD.2: the lane modules' N chip (lane_element.cpp, kind "lanecount").
 void registerResetElement(void (*reg)(std::string_view kind, std::string_view label, std::span<const StyleSpec> style,
                                       std::span<const std::string_view> slots, float w, float h, ElementFactory f));  // MX.19
+void registerMathLetterElement(void (*reg)(std::string_view kind, std::string_view label, std::span<const StyleSpec> style,
+                                           std::span<const std::string_view> slots, float w, float h, ElementFactory f));  // BR17.F
 void registerLaneElement(void (*reg)(std::string_view kind, std::string_view label, std::span<const StyleSpec> style,
                                      std::span<const std::string_view> slots, float w, float h, ElementFactory f));
 // FD.3: the Spread module's line and shape cells (spread_element.cpp, kinds "spread", "spreadshape").
