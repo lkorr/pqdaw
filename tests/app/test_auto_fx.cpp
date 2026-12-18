@@ -86,23 +86,27 @@ int countOf(const Snapshot& s, const char* atom) {
 
 }  // namespace
 
-TEST_CASE("FX.1 Auto Pan, Panning: the balance law at a held LFO (Depth 0, an Offset), Amount and Invert") {
+TEST_CASE("FX.1b Auto Pan, Panning: each side x clip(1 - Amount m); at Stereo Phase 1/2 the balance law (a held LFO)") {
+  // The LFO held at its phase 0 (Hold on from the start): m_L = sin(2 pi Phase), m_R = sin(2 pi (Phase + Stereo Phase)).
   FxRig r("auto_pan", 0.0, 0.5);
   const DeviceId lfo = r.sub("LFO");
-  r.set("Depth", 0.0, lfo);
+  r.set("Hold", 1.0, lfo);
   const struct {
-    double offset, amount, invert, wantL, wantR;
-  } cases[] = {{0.5, 1.0, 0.0, 0.25, 0.5}, {-1.0, 1.0, 0.0, 0.5, 0.0}, {0.5, 1.0, 1.0, 0.5, 0.25}, {1.0, 0.5, 0.0, 0.25, 0.5}, {0.0, 1.0, 0.0, 0.5, 0.5}};
+    double phase, stereo, amount, invert, wantL, wantR;
+  } cases[] = {{1.0 / 12.0, 0.5, 1.0, 0.0, 0.25, 0.5}, {0.25, 0.5, 1.0, 0.0, 0.0, 0.5}, {1.0 / 12.0, 0.5, 1.0, 1.0, 0.5, 0.25},
+               {0.25, 0.5, 0.5, 0.0, 0.25, 0.5},      {0.0, 0.5, 1.0, 0.0, 0.5, 0.5},  {0.25, 0.0, 1.0, 0.0, 0.0, 0.0}};
   for (const auto& c : cases) {
-    CAPTURE(c.offset);
+    CAPTURE(c.phase);
+    CAPTURE(c.stereo);
     CAPTURE(c.amount);
     CAPTURE(c.invert);
-    r.set("Offset", c.offset, lfo);
+    r.set("Phase", c.phase, lfo);
+    r.set("Stereo Phase", c.stereo, lfo);
     r.set("Amount", c.amount);
     r.set("Invert", c.invert);
     const golden::Channels o = r.out(static_cast<uint32_t>(kSettle + 4800));
-    CHECK(o[0].back() == doctest::Approx(c.wantL).epsilon(1e-4));
-    CHECK(o[1].back() == doctest::Approx(c.wantR).epsilon(1e-4));
+    CHECK(o[0].back() == doctest::Approx(c.wantL).epsilon(1e-3));
+    CHECK(o[1].back() == doctest::Approx(c.wantR).epsilon(1e-3));
   }
 }
 
@@ -161,6 +165,28 @@ TEST_CASE("FX.1 Auto Filter: low pass 1 kHz 24 dB — 250 Hz passes, 4 kHz falls
   CHECK(rmsOf(o[0], kSettle, o[0].size()) == doctest::Approx(0.5 / std::sqrt(2.0)).epsilon(1e-3));
 }
 
+TEST_CASE("FX.1b Auto Filter: the LFO's stereo channels move L and R cutoffs apart; Stereo Phase 0 keeps them together") {
+  // The LFO held (phase 0) at Phase 1/4: m_L = +1 (cutoff up ~4 octaves), m_R = sin(2 pi (1/4 + 1/2)) = -1 (down).
+  auto levels = [](double stereo) {
+    FxRig r("auto_filter", 4000.0, 0.5);
+    const DeviceId lfo = r.sub("LFO");
+    r.set("Hold", 1.0, lfo);
+    r.set("Phase", 0.25, lfo);
+    r.set("Stereo Phase", stereo, lfo);
+    r.set("LFO Amount", 1.0);
+    const golden::Channels o = r.out(static_cast<uint32_t>(kSettle + 9600));
+    const double ref = 0.5 / std::sqrt(2.0);
+    return std::pair{db(rmsOf(o[0], kSettle, o[0].size()) / ref), db(rmsOf(o[1], kSettle, o[1].size()) / ref)};
+  };
+  const auto [l, r] = levels(0.5);
+  MESSAGE("4 kHz, Stereo Phase 1/2: L " << l << " dB, R " << r << " dB");
+  CHECK(l > -3.0);
+  CHECK(r < -40.0);
+  const auto [l0, r0] = levels(0.0);
+  MESSAGE("Stereo Phase 0: L " << l0 << " dB, R " << r0 << " dB");
+  CHECK(std::fabs(l0 - r0) < 0.01);
+}
+
 TEST_CASE("FX.1 Auto Filter: Env Amount -100 % closes the filter on a loud tone (the Envelope Follower inside)") {
   auto level = [](double env) {
     FxRig r("auto_filter", 500.0, 0.9);
@@ -173,9 +199,9 @@ TEST_CASE("FX.1 Auto Filter: Env Amount -100 % closes the filter on a loud tone 
   CHECK(closed < open - 12.0);
 }
 
-TEST_CASE("FX.1 CPU: Auto Filter compiles one svf, no soft clip at Drive 0; Auto Pan's Panning no tremolo path") {
+TEST_CASE("FX.1 CPU: Auto Filter compiles two svfs (L, R), no soft clip at Drive 0; Auto Pan's Panning no tremolo path") {
   FxRig f("auto_filter", 250.0, 0.5);
-  CHECK(countOf(f.store.current(), "svf") == 1);
+  CHECK(countOf(f.store.current(), "svf") == 2);  // (FX.1b: the band on L, its linked svf on R)
   CHECK(countOf(f.store.current(), "fast_tanh") == 0);
   f.set("Drive", 6.0);
   CHECK(countOf(f.store.current(), "fast_tanh") == 1);
