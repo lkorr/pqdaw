@@ -70,7 +70,8 @@ enum class ModuleKind : uint8_t {
   MultibandSplit,                           // MB.1
   DrumSampler,                              // DR.1
   DrumMachine,                              // DR.4: a Drum Sampler with roles on its pads + a Drum Sequencer before it
-  AutoPan, AutoFilter                       // FX.1
+  AutoPan, AutoFilter,                      // FX.1
+  Tuner                                     // FX.3
 };
 struct ModuleInfo {
   ModuleKind kind;

@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <memory>
+#include <span>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -33,6 +35,22 @@ std::unique_ptr<MetaFace> makeWaveformFace(const meta::Type& t);         // VZ.6
 std::unique_ptr<MetaFace> makeWaterfallFace(const meta::Type& t);          // VZ.7
 std::unique_ptr<MetaFace> makeStereoSpectrogramFace(const meta::Type& t);  // VZ.7
 std::unique_ptr<MetaFace> makeSamplerFace(const meta::Type& t);            // SM.10
+std::unique_ptr<MetaFace> makeTunerFace(const meta::Type& t);              // FX.3
+// FX.3 (tests): what the Tuner face shows now (as its last poll / paint left it). False: not a Tuner face.
+struct TunerShown {
+  bool acquired = false, pitched = false, tuning = false;  // tuning: the track's tuning is known (else 12-EDO, A 440)
+  float hz = 0.0f, clarity = 0.0f;
+  double cents = 0.0;     // off the nearest degree
+  double halfStep = 0.0;  // the needle's span either side (half the larger gap to a neighbouring degree)
+  double referenceHz = 0.0;
+  int32_t degree = 0, equave = 0;
+  std::string name;  // the degree's name in the tuning (the piano roll's)
+  size_t history = 0;  // pitched points in the history strip
+};
+bool tunerShown(const MetaFace& f, TunerShown& out);
+// FX.3 (tests, goldens): shows a reading as if detected (hz <= 0: none), and fills the history with `trail` (cents off
+// the nearest degree, oldest first; NaN: unpitched). False: not a Tuner face.
+bool tunerTestReading(MetaFace& f, float hz, float clarity, std::span<const float> trail);
 // SM.10 (tests): the playheads a Sampler face shows now (0: none, or not a Sampler face).
 size_t samplerFacePlayheads(const MetaFace& f);
 // SM.13 (tests): the grain dots it shows now (0: none, or not a Sampler face).

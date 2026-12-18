@@ -14,6 +14,7 @@ pq_add_module(pq_meta
     src/table_builder.cpp
     src/spectrum.cpp
     src/oscilloscope.cpp
+    src/tuner.cpp           # FX.3: the Tuner (the Oscilloscope's tap; the face names the pitch in the track's tuning)
     src/spectrogram.cpp
     src/analysers.cpp       # VZ.4 / VZ.5: the L / R pass-through analysers (loudness, stereo)
     src/band_wave.cpp       # VZ.6: Band Levels, Waveform

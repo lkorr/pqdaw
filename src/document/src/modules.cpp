@@ -36,7 +36,7 @@ namespace pq::doc {
 
 namespace {
 
-constexpr std::array<ModuleInfo, 46> kModules = {{
+constexpr std::array<ModuleInfo, 47> kModules = {{
     {ModuleKind::PhaseAccumulator, "phase_acc", "Phase Accumulator",
      "A phase ramp 0 … 1 at its frequency (plus the note's Hz in an instrument group), transposed by its pitch, offset by "
      "its phase, scaled by its amplitude: hz + freq → × 2^(pitch/1200) → phasor → + phase → frac → × amp. Feed it into a "
@@ -213,6 +213,9 @@ constexpr std::array<ModuleInfo, 46> kModules = {{
      "A filter (an EQ Band: low / high / band pass, notch, shelves, its curve) swept by an LFO and an envelope of the input "
      "(or a sidechain from another track), with drive and dry/wet. The LFO's and the Envelope Follower's own controls are "
      "on its panel."},
+    {ModuleKind::Tuner, "tuner", "Tuner",
+     "Names the pitch passing through it as the nearest note of the track's tuning, with the cents off it, the Hz and "
+     "a short pitch history; changes nothing."},
 }};
 
 struct Builder {
@@ -504,6 +507,7 @@ std::string_view moduleEngineType(ModuleKind k) noexcept {
     case ModuleKind::Waveform: return "waveform";
     case ModuleKind::Waterfall: return "waterfall";
     case ModuleKind::StereoSpectrogram: return "stereo_spectrogram";
+    case ModuleKind::Tuner: return "tuner";  // FX.3
     case ModuleKind::PhaseAccumulator:
     case ModuleKind::Vca:
     case ModuleKind::WavetableSynth:
@@ -715,6 +719,13 @@ Panel enginePanel(ModuleKind k, DeviceId engine) {
       p.height = 160.0f;
       p.elements.push_back(plate(p.width, p.height, 10.0));
       p.elements.push_back(rich(2, k == ModuleKind::BandLevels ? "bandlevels" : "waveform", 0, 0, p.width, p.height));
+      break;
+    }
+    case ModuleKind::Tuner: {  // FX.3: the display fills the panel (240 x 150)
+      p.width = 240.0f;
+      p.height = 150.0f;
+      p.elements.push_back(plate(p.width, p.height, 10.0));
+      p.elements.push_back(rich(2, "tuner", 0, 0, p.width, p.height));
       break;
     }
     case ModuleKind::Waterfall:
