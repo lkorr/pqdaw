@@ -3024,3 +3024,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified (worker): -Affected -Slow 38/41 before the last rebase (views = expected goldens; views_slow MD.4 Auto Filter ring = main's, fixed by FX.1c; playback_s1 Hold structural → fixed); after: playback default 4/4 (automation_record flake re-run), views default tier with goldens re-recorded.
 - Perf / CPU-efficiency check: module composition + a views plot; no kernels / JIT changed (no ship link).
 - Notes/blockers: the < 1 ms cable-refresh perf check already fails on main; no live check.
+
+## 2026-12-18 14:30 · FX.3 · task/FX.3-tuner (merged 51443c9a)
+- Did: Tuner module (meta `tuner` = Oscilloscope tap; face on dsp::ScopeTracker, nearest degree of the track's tuning (12-EDO A 440 fallback), cents / needle / Hz / reference / history strip).
+- Verified (worker): -Affected 52/52; pq_tests_views default tier; FX.3 cases (12 / 31-EDO, JI within 0.01 ¢, no tuning, history, panel); new golden tuner-panel.
+- Perf / CPU-efficiency check: no audio-thread DSP of its own; analysis only while painted, ≤ 1 per frame; tuning degrees cached.
+- Notes/blockers: not checked live.
