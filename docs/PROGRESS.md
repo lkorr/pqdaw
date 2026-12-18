@@ -2964,3 +2964,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified (worker): FX render tests 6/6 on the chaos pool (4 kHz tone, held LFO, phase 1/2: L −0.02 dB, R −147 dB; phase 0: equal); pq_tests_views default tier 1534/1534.
 - Perf / CPU-efficiency check: two filters compiled instead of one (asserted exactly two); no timing.
 - Notes/blockers: goldens auto-filter-panel, project-node-menu; Q?-FX.1-a holds the Morph options; panel curve shows the left channel only.
+
+## 2026-12-17 23:00 · BR17.A + BR17.E · task/BR17.A-transform-round2 (merged 3b2d1846)
+- Did: Ctrl+Q inner ring of one-click actions (×2, ÷2, Legato, Reverse, Invert; menu stays open), descriptions in the Info view, Q = apply, Arpeggiate with the Arpeggiator module's 18 styles (shared `arpBasePattern` in arp.h) + Steps / Distance, chords = notes overlapping in time, Strum keeps note length (Keep end switch), paste / Ctrl+D no longer remove the notes they land on. Padlock redrawn and moved left of the keyboard button. RadialMenu: inner ring, stay-open items, descriptions, second apply key.
+- Verified (worker): pq_tests_views default tier passes after the rebase; playback golden cases 2/2; before the rebase pq_tests_document transforms 18/18, pq_tests_ui radial 29/29, pq_tests_note_stage.
+- Perf / CPU-efficiency check: nothing on the audio thread changes; menu work per open / click.
+- Notes/blockers: 171 control-bar goldens + 2 new; tests for BR.D paste, DU.1 Ctrl+D, Strum default changed on the ticket; not checked live.
