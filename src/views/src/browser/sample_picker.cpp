@@ -11,6 +11,7 @@
 #include "../common/paint.h"
 #include "browser_parts.h"
 #include "pq/library/index.h"
+#include "pq/library/tags.h"
 #include "pq/library/usage.h"
 #include "pq/ui/drag.h"
 #include "pq/ui/text.h"
@@ -93,6 +94,12 @@ SamplePicker::SamplePicker(ViewContext& ctx, SamplePickerOptions options)
   if (const ViewPrefs& vp = ctx_.viewPrefs(); vp.samplePickerWidth > 0.0f) w_ = std::clamp(vp.samplePickerWidth, kMinWidth, kMaxSize);
   if (const ViewPrefs& vp = ctx_.viewPrefs(); vp.samplePickerHeight > 0.0f) h_ = std::clamp(vp.samplePickerHeight, kMinHeight, kMaxSize);
   strip_ = &add<browser::PreviewStrip>(*this);
+  // SP.3: the places switch and the browser's filter chips (over this picker).
+  places_ = &add<ui::Dropdown>("places", std::vector<std::string>{"All places"}, 0);
+  places_->setFocusable(false);  // the search field keeps the keys
+  places_->setInfo("Places", "Shows the samples of one place of the library (or all of them).");
+  places_->onChange = [this](int32_t i) { setPlace(i - 1); };
+  chips_ = &add<browser::FilterChips>(*this);
   strip_->waveform().setInfo("Preview", "The sample you clicked. Click in it to play from there (scrub); the line follows the "
                                         "preview.");
   searcher_ = std::make_unique<library::Searcher>();
@@ -105,7 +112,9 @@ SamplePicker::SamplePicker(ViewContext& ctx, SamplePickerOptions options)
     });
   });
   libSub_ = ctx_.observe([this](uint32_t bits) {
-    if ((bits & view_change::kLibrary) && ctx_.library().index() != searchIndex_) submit();  // the indexer published
+    if (!(bits & view_change::kLibrary)) return;
+    if (ctx_.library().index() != searchIndex_) submit();  // the indexer published
+    else libraryLists();  // SP.3: a tag edit (the chips follow)
   });
   submit();
 }
@@ -135,6 +144,7 @@ void SamplePicker::submit() {
   if (const std::shared_ptr<const library::Index> idx = lib.index(); idx != searchIndex_) {
     searchIndex_ = idx;
     searchTags_ = lib.entryTags(idx);
+    libraryLists();  // SP.3
   }
   if (!searchIndex_) {
     index_.reset();
@@ -148,8 +158,51 @@ void SamplePicker::submit() {
   library::SearchQuery q;
   q.text = buf_.text();
   q.filter.kinds = 1u << static_cast<uint32_t>(library::ItemKind::Sample);
+  applyFilters(filters_, q.filter);  // SP.3: the chips, as the browser's
+  if (place_ >= 0) q.filter.places = place_ < 64 ? (1ull << place_) : ~0ull;
   ticket_ = searcher_->submit(searchIndex_, searchTags_, std::move(q));
 }
+
+void SamplePicker::libraryLists() {
+  // The places switch: All places, then the index's places (the chosen one kept by name).
+  std::vector<std::string> items{"All places"};
+  if (searchIndex_)
+    for (const library::PlaceSpec& pl : searchIndex_->places) items.push_back(pl.name);
+  if (items != places_->items()) {
+    const std::string was = place_ >= 0 && place_ + 1 < static_cast<int32_t>(places_->items().size())
+                                ? places_->items()[static_cast<size_t>(place_ + 1)] : std::string();
+    place_ = -1;
+    for (size_t i = 1; i < items.size() && !was.empty(); ++i)
+      if (items[i] == was) place_ = static_cast<int32_t>(i) - 1;
+    places_->setItems(std::move(items), place_ + 1);
+  }
+  // The tags (sorted as the browser's); a tag no longer in the library leaves the filter.
+  std::vector<std::string> all = ctx_.library().tags().allTags();
+  std::sort(all.begin(), all.end(), [](const std::string& a, const std::string& b) { return library::compareFolded(a, b) < 0; });
+  if (all != allTags_) {
+    allTags_ = std::move(all);
+    std::erase_if(filters_.tags, [&](const std::string& t) { return std::find(allTags_.begin(), allTags_.end(), t) == allTags_.end(); });
+    chips_->invalidateChips();
+  }
+}
+
+void SamplePicker::setFilters(BrowserFilters f) {
+  if (f == filters_) return;
+  filters_ = std::move(f);
+  chips_->invalidateChips();
+  submit();
+}
+
+void SamplePicker::setPlace(int32_t place) {
+  const int32_t n = searchIndex_ ? static_cast<int32_t>(searchIndex_->places.size()) : 0;
+  place = place >= 0 && place < n ? place : -1;
+  if (place == place_) return;
+  place_ = place;
+  places_->setIndex(place_ + 1);
+  submit();
+}
+
+ui::Widget& SamplePicker::filterChips() const noexcept { return *chips_; }
 
 void SamplePicker::waitForSearch() {
   if (ticket_ == 0) return;
@@ -176,9 +229,15 @@ void SamplePicker::rebuildRows(const std::string* keepPath) {
     if (blank(result_->query.text)) {
       // No text: the most-used samples, then the rest in the index's order (the browser's).
       std::vector<uint32_t> listed;
+      std::vector<uint32_t> passing;  // SP.3: with a place or a chip on, the most used only where they pass
+      if (filtering()) {
+        passing.assign(result_->matches.begin(), result_->matches.end());
+        std::sort(passing.begin(), passing.end());
+      }
       for (const library::UsageStore::Used& u : lib.usedSamples(index_)) {
         if (rows_.size() >= kMaxRows) break;
         if (ix.kind(u.entry) != library::ItemKind::Sample) continue;
+        if (filtering() && !std::binary_search(passing.begin(), passing.end(), u.entry)) continue;
         rows_.push_back({u.entry, u.count});
         listed.push_back(u.entry);
       }
@@ -257,7 +316,17 @@ IRect SamplePicker::stripRect() const noexcept {
   return {r.x + 1, r.bottom() - e - h, std::max(0, r.w - 1 - e), h};
 }
 
-void SamplePicker::arrange(ui::LayoutPass& pass) { pass.place(*strip_, stripRect()); }
+void SamplePicker::arrange(ui::LayoutPass& pass) {
+  pass.place(*strip_, stripRect());
+  // SP.3: the filter row under the header: the places switch, then the chips (those that fit).
+  const Metrics m = metrics();
+  const IRect r = rect();
+  const int32_t y = r.y + m.header + pass.px(3), h = pass.px(20), x0 = r.x + m.pad + pass.px(8);
+  const int32_t pw = std::min(pass.px(kPlacesWidth), std::max(0, r.w / 3));
+  pass.place(*places_, {x0, y, pw, h});
+  const int32_t cx = x0 + pw + pass.px(8);
+  pass.place(*chips_, {cx, y, std::max(0, r.right() - m.pad - pass.px(kEdge) - cx), h});
+}
 
 ui::Widget& SamplePicker::strip() const noexcept { return *strip_; }
 
@@ -296,7 +365,8 @@ IRect SamplePicker::listRect() const noexcept {
   const Metrics m = metrics();
   const IRect r = rect();
   const IRect st = stripRect();  // SP.2: the list ends above the preview strip
-  return {r.x + 1, r.y + m.header, std::max(0, r.w - 2), std::max(0, st.y - (r.y + m.header))};
+  const int32_t top = r.y + m.header + (tree() ? tree()->uiScale().px(kFilterRow) : static_cast<int32_t>(kFilterRow));  // SP.3
+  return {r.x + 1, top, std::max(0, r.w - 2), std::max(0, st.y - top)};
 }
 
 IRect SamplePicker::sortRect(SampleSort s) const noexcept {

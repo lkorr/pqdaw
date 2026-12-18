@@ -71,7 +71,7 @@ bool Chips::onPointer(const PointerEvent& e) {
 
 // --- FilterChips (T5.11) ----------------------------------------------------------------------------------------------
 
-FilterChips::FilterChips(BrowserPanel& panel) : Control("filters"), panel_(panel) {
+FilterChips::FilterChips(FilterSource& source) : Control("filters"), panel_(source) {
   setInfo("Filters and Tags", "Duration, BPM, sample rate and channels: a click steps to the next range, a right-click "
                               "back to Any. Tags: a click shows only files with that tag (several: all of them). Give "
                               "a file tags from its right-click menu.");

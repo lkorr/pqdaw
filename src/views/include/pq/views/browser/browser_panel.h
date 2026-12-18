@@ -120,6 +120,18 @@ struct BrowserFilters {
 inline constexpr uint8_t kFilterSteps[4] = {5, 4, 5, 3};  // states per chip (duration, BPM, rate, channels)
 // "Dur: 1–10 s", "BPM: Any", … (chip 0 … 3 at state s).
 std::string filterChipLabel(uint32_t chip, uint8_t state);
+// SP.3: the chips' ranges and tags as a search filter (what the browser and the Tab sample picker search with).
+void applyFilters(const BrowserFilters& f, library::SearchFilter& out);
+
+// SP.3: what the filter chips (views/src/browser/browser_parts.h FilterChips) read and edit — the browser panel, the
+// Tab sample picker.
+class FilterSource {
+public:
+  virtual ~FilterSource() = default;
+  virtual const BrowserFilters& filters() const noexcept = 0;
+  virtual const std::vector<std::string>& allTags() const noexcept = 0;  // the library's free tags, sorted
+  virtual void setFilters(BrowserFilters f) = 0;
+};
 
 namespace browser {
 class Sidebar;
@@ -131,7 +143,7 @@ class HotSwapBar;
 class IndexStatus;
 }  // namespace browser
 
-class BrowserPanel : public ui::Widget, public PreviewSource {  // SP.2: its preview strip reads it as a PreviewSource
+class BrowserPanel : public ui::Widget, public PreviewSource, public FilterSource {  // SP.2: its preview strip reads it as a PreviewSource
 public:
   explicit BrowserPanel(Shell& shell);
   ~BrowserPanel() override;
@@ -180,10 +192,10 @@ public:
   void setHotSwap(HotSwapTarget t);
   const HotSwapTarget& hotSwap() const noexcept { return hotSwap_; }
   // Filter chips (duration, BPM, rate, channels, free tags).
-  void setFilters(BrowserFilters f);
-  const BrowserFilters& filters() const noexcept { return filters_; }
+  void setFilters(BrowserFilters f) override;
+  const BrowserFilters& filters() const noexcept override { return filters_; }
   // The free tags of the library (the tag chips), sorted.
-  const std::vector<std::string>& allTags() const noexcept { return allTags_; }
+  const std::vector<std::string>& allTags() const noexcept override { return allTags_; }
   // Selection (−1: none). Selecting a sample loads its head; with preview on it plays.
   int32_t selected() const noexcept { return selected_; }
   void select(int32_t row, bool preview = true);
