@@ -269,6 +269,8 @@ int32_t mathExprAddVariable(MathExpr& dst, uint32_t letter);
 int32_t mathExprAddSum(MathExpr& dst, int32_t a, int32_t b);
 int32_t mathExprAddCopy(MathExpr& dst, const MathExpr& src, const std::array<int32_t, kMathLetters>& letters);
 int32_t mathExprAddOutput(MathExpr& dst);
+// BR17.F: node `x` `samples` ago (a delay of a delay: one delay of the sum).
+int32_t mathExprAddDelay(MathExpr& dst, int32_t x, uint32_t samples);
 void mathExprSetRoot(MathExpr& e, int32_t root);
 
 // ---- MX.16 / MX.23: programs (docs/plans/MX.md "MX.16", "MX.23") ---------------------------------------------------------

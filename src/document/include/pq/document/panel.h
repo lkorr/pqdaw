@@ -225,6 +225,9 @@ inline constexpr std::string_view kCircuitKind = "circuit";
 // names — the block and everything inside it — to what a fresh compile starts with (no document change: pq/views
 // transport_port.h resetDeviceState). The Math module's full face has one in its foot (modules.h kMathResetId).
 inline constexpr std::string_view kResetKind = "reset";
+// BR17.F (modules.h "ORDER"): a Math module's variable name on its face, the handle that reorders the variables (slot 0:
+// a Data binding on the Math group; style "text" the letter, "row" / "rows" / "pitch" its row among the rows).
+inline constexpr std::string_view kMathLetterKind = "mathletter";
 // ---- GU.6: embedded child panels ---------------------------------------------------------------------------------
 // A child group left whole on its parent's panel is an element of kind kEmbedKind bound (slot 0) to the child by a Panel
 // binding: the child's panel drawn live inside the element's rect (its own elements, the same controls). The child's

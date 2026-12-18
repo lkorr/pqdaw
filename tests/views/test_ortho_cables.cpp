@@ -1158,3 +1158,84 @@ TEST_CASE("node menu (CB.2, real dispatch): Tab over a cable, z5, Enter — the 
   CHECK(u.wired(zl, merge));
   CHECK_FALSE(u.wired(fan, merge));
 }
+
+// BR17.F (ticket 2026-12-17_19-08-54): `y=<expr>` in the node menu is a Math module set to it.
+TEST_CASE("node menu (BR17.F): y=<expr> names a Math module's equation; other queries none") {
+  CHECK(ProjectPatchView::mathQuery("y=tanh(x)") == "tanh(X)");
+  CHECK(ProjectPatchView::mathQuery("y = a * (1 - b)") == "A * (1 - B)");
+  CHECK(ProjectPatchView::mathQuery("  y=2x") == "2 * X");
+  CHECK(ProjectPatchView::mathQuery("y=") == "");
+  CHECK(ProjectPatchView::mathQuery("y=tanh(") == "");
+  CHECK(ProjectPatchView::mathQuery("y") == "");
+  CHECK(ProjectPatchView::mathQuery("y == x") == "");
+  CHECK(ProjectPatchView::mathQuery("tanh(x)") == "");
+  CHECK(ProjectPatchView::mathQuery("yes") == "");
+  CHECK(ProjectPatchView::mathChoice("tanh(X)").equation == "tanh(X)");
+}
+
+TEST_CASE("node menu (BR17.F, real dispatch): Tab, y=tanh(x), Enter spawns a Math module set to tanh(X); over a cable it "
+          "goes into the cable through X; one undo step each") {
+  Ui u;
+  const doc::DeviceId a = u.place(u.spot(0, 0), "vca", "VCA"), b = u.place(u.spot(1.8f, 1), "vca", "VCA");
+  const doc::WireId ab = u.cable(a, b);
+  auto onCable = [&](doc::WireId id) {
+    const OrthoPath& p = u.path(id);
+    Point2 best = p.p[0];
+    float len = -1.0f;
+    for (uint32_t i = 0; i + 1 < p.n; ++i)
+      if (const float l = std::fabs(p.p[i + 1].x - p.p[i].x) + std::fabs(p.p[i + 1].y - p.p[i].y); l > len)
+        len = l, best = {0.5f * (p.p[i].x + p.p[i + 1].x), 0.5f * (p.p[i].y + p.p[i + 1].y)};
+    return best;
+  };
+  // Free: at an empty place.
+  size_t h0 = u.history();
+  u.d.move(u.dev(u.spot(0.9f, 1.9f)));
+  REQUIRE(u.d.press("Tab") == KeyResult::Widget);
+  u.d.step();
+  REQUIRE(u.menu() != nullptr);
+  u.d.type("y=");
+  CHECK(u.menu()->typedOffer() == nullptr);  // nothing to place yet
+  u.d.type("tanh(x)");
+  REQUIRE(u.menu()->typedOffer() != nullptr);
+  CHECK(u.menu()->typedOffer()->label == "Math: tanh(X)");
+  REQUIRE(u.menu()->highlighted() == 0);
+  CHECK(u.menu()->rows()[0].kind == circuit::NodeMenu::Row::Kind::Typed);
+  u.d.press("Return");
+  u.d.step();
+  u.view().sync();
+  CHECK(u.menu() == nullptr);
+  CHECK(u.history() == h0 + 1);
+  u.settle();
+  const doc::DeviceId free = u.newest();
+  {
+    const std::optional<doc::MathInfo> m = doc::mathInfo(*u.ctx.doc(), free);
+    REQUIRE(m.has_value());
+    CHECK(m->equation == "tanh(X)");
+    CHECK(m->roles.sides['X' - 'A'].valid());
+  }
+  CHECK(u.wired(a, b));
+  // Over the cable: into it.
+  h0 = u.history();
+  u.d.move(u.dev(onCable(ab)));
+  REQUIRE(u.d.press("Tab") == KeyResult::Widget);
+  u.d.step();
+  REQUIRE(u.menu() != nullptr);
+  u.d.type("y = x * 2");
+  REQUIRE(u.menu()->typedOffer() != nullptr);
+  CHECK(u.menu()->typedOffer()->label == "Math: X * 2");
+  u.d.press("Return");
+  u.d.step();
+  u.view().sync();
+  CHECK(u.history() == h0 + 1);
+  u.settle();
+  const doc::DeviceId m = u.newest();
+  REQUIRE(m != free);
+  CHECK(doc::mathInfo(*u.ctx.doc(), m)->equation == "X * 2");
+  CHECK(u.wired(a, m));
+  CHECK(u.wired(m, b));
+  CHECK_FALSE(u.wired(a, b));
+  REQUIRE(u.ctx.undo());
+  u.settle(true);
+  CHECK(u.wired(a, b));
+}
+
