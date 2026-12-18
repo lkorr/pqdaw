@@ -3006,3 +3006,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified (worker): pq_tests_views default tier (final run before moving on to LF.3); test_project_patch assertions for the new position.
 - Perf / CPU-efficiency check: layout only.
 - Notes/blockers: 44 project-patch goldens re-recorded; no live check.
+
+## 2026-12-18 09:00 · CP.3 step 1 · task/CP.3-twenty-percent (merged 54e855ee)
+- Did: profiled the ticket patch: a Wavetable → VCA → own pd / Phase Accumulator frequency loop inside the ×16 region runs one inner frame per call (768k calls/s per voice group; BR.B joinLoopsToRegions). Short calls (< 8 frames) to the live Wavetable kernel now skip the sparse wrapper (1-lane form in place / lane copy; ≥ 2 voices share one 8-lane run); Bend's c kept in kernel state. Bit-exact with long calls.
+- Verified (worker): pq_tests_dsp live-Wavetable 30/30 (new short-call test, zero allocations); ship pq_bench_dsp links; -Affected -Slow once: 1 failure pq_tests_views_slow test_depth_rings_everywhere (Auto Filter Frequency ring, from FX.1 / FX.1b, not this branch) → w2 next.
+- Perf / CPU-efficiency check (ship): ticket 1 key 19.2–30.3 → ~14.8 %; 3 keys 39.5–58.9 → ~15 %; bench live kernel 1 inner frame/call 2833 → 1963 ns per base frame. bench/RESULTS.md.
+- Notes/blockers: remaining ~10 % per voice group = the loop's own work at the ×16 inner rate; options: per-frame call path for heavy kernels (~20 %), lower oversampling inside loops (quality trade, user).
