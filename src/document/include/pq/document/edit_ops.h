@@ -1252,8 +1252,10 @@ EditResult setBandSolo(const Project& p, DeviceId band, bool solo);
 // parser's message and offset, nothing changed): the equation's blocks (its direct atoms, unroled value blocks and —
 // MX.9 — child groups with all inside them) removed, every cable into its Out with them, and mathEquationBlocks placed
 // (a leaf's atoms; else one child Math module per operation, hand-placed positions not kept); a letter the new equation
-// adds gets its side (child group, value 0, normal; A also the wire from the group's In), a letter it no longer uses
-// loses its side and every cable into it; surviving letters keep child group, value block and cables (ids unchanged),
+// adds gets its side (child group, value 0, normal), a letter it no longer uses
+// loses its side and every cable into it — BR17.F: unless exactly one letter went and one came, a RENAME: the side stays
+// under the new letter with its value and cables; the chain input (modules.h mathChainLetter) keeps the In wire on its
+// side, the cables following their letters —; surviving letters keep child group, value block and cables (ids unchanged),
 // Tolerance and the wires from the group's Out stay; the Tolerance jack comes with == / != and goes without (MX.9:
 // inside a Math module it is cabled from the enclosing one's, made there too where missing, up through every Math
 // module around); the panel is rebuilt (mathPanel: the canonical text on its equation element; the compact face
@@ -1271,7 +1273,8 @@ EditResult setMathOpen(const Project& p, IdSource& ids, DeviceId math, bool open
 
 // MX.17 (docs/plans/MX.md "MX.17"; bug 2026-12-08_20-57-19): programming inside a Math module by cables — a NEW INPUT
 // of Math module `math`, cabled into input (`to`, `param`) of a block inside it (an inner module's jack). The letter is
-// mathFreeLetter: the first of A, B, C, D, F … Z (never E: the constant) that is no input of the module yet and no
+// mathFreeLetter: the first of A, B, C, D, F … Z (never E: the constant; BR17.F: Y, Z first in a module with X, and never
+// a letter that would take the chain input over) that is no input of the module yet and no
 // single-letter name of a module inside it (a line's variable). The edit adds that letter's side (its jack and typed
 // value, 0; letter A also the module's chain input) and the cable; the module's text and face follow in the same undo
 // step (finishMath: the letter appears in the line that reads it; a row on the face). `letter` (optional): the letter

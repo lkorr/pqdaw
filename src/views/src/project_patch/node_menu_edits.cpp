@@ -181,11 +181,38 @@ ProjectPatchView::NodeChoice ProjectPatchView::delayChoice(uint32_t samples) {
   return c;
 }
 
+std::string ProjectPatchView::mathQuery(std::string_view q) {
+  size_t i = 0;
+  while (i < q.size() && q[i] == ' ') ++i;
+  if (i >= q.size() || q[i] != 'y') return {};
+  size_t j = i + 1;
+  while (j < q.size() && q[j] == ' ') ++j;
+  if (j >= q.size() || q[j] != '=' || (j + 1 < q.size() && q[j + 1] == '=')) return {};  // (`y == …` is a comparison)
+  const std::optional<doc::MathScript> s = doc::parseMathScript(q.substr(i));
+  return s ? doc::mathScriptText(*s) : std::string();
+}
+
+ProjectPatchView::NodeChoice ProjectPatchView::mathChoice(std::string equation) {
+  NodeChoice c;
+  c.item = circuit::NodeItem::Module;
+  c.id = "math";
+  c.name = "Math: " + equation;
+  c.equation = std::move(equation);
+  return c;
+}
+
 namespace {
 // CB.2: the node menu's typed offer for a delay query, and what choosing it places (`place`: the menu's own way —
-// spawned at the pointer, or inserted into the cable it was opened over).
+// spawned at the pointer, or inserted into the cable it was opened over). BR17.F: and for `y=<expr>`, a Math module.
 void offerDelay(circuit::NodeMenuOptions& o, std::function<void(const ProjectPatchView::NodeChoice&)> place) {
   o.typed = [](const std::string& q) -> std::optional<circuit::NodeMenuOptions::TypedOffer> {
+    if (const std::string eq = ProjectPatchView::mathQuery(q); !eq.empty()) {
+      circuit::NodeMenuOptions::TypedOffer t;
+      t.label = "Math: " + eq;
+      t.chip = "MATH";
+      t.description = "A Math module set to " + eq + ": every letter it uses is an input. Over a cable it goes into that cable.";
+      return t;
+    }
     const uint32_t n = ProjectPatchView::delayQuery(q);
     if (n == 0) return std::nullopt;
     circuit::NodeMenuOptions::TypedOffer t;
@@ -196,6 +223,10 @@ void offerDelay(circuit::NodeMenuOptions& o, std::function<void(const ProjectPat
     return t;
   };
   o.onTyped = [place = std::move(place)](const std::string& q) {
+    if (std::string eq = ProjectPatchView::mathQuery(q); !eq.empty()) {
+      place(ProjectPatchView::mathChoice(std::move(eq)));
+      return;
+    }
     if (const uint32_t n = ProjectPatchView::delayQuery(q); n != 0) place(ProjectPatchView::delayChoice(n));
   };
 }

@@ -1088,6 +1088,11 @@ public:
   // equation lowers to today: z1 for 1, a fixed delay line beyond), placed or inserted as any module is.
   static uint32_t delayQuery(std::string_view query) noexcept;
   static NodeChoice delayChoice(uint32_t samples);
+  // BR17.F (ticket 2026-12-17_19-08-54): a node-menu query `y=<expr>` (also `y = …`) names a Math module set to that
+  // equation: mathQuery gives its canonical text ("" : not such a query, or the equation does not parse), mathChoice
+  // the module placed (spawned at the pointer, or into the cable the menu was opened over).
+  static std::string mathQuery(std::string_view query);
+  static NodeChoice mathChoice(std::string equation);
   // How a spawned node arrives wired: from an output (a device's port, or a MIDI track's note output) into its main
   // input, or its main output into a param (or input) of a device.
   struct SpawnLink {

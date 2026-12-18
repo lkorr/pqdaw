@@ -133,8 +133,8 @@ constexpr std::array<ModuleInfo, 46> kModules = {{
      "kick."},
     // MX.2 (docs/plans/MX.md).
     {ModuleKind::Math, "math", "Math",
-     "One typed equation of up to 26 inputs: every letter A–Z it uses is an input jack with a typed value (A is the "
-     "chain input). A * (1 - B) ducks A by an envelope in B; comparisons and logic give a 0 / 1 gate. Functions: sin "
+     "One typed equation of up to 26 inputs: every letter A–Z it uses is an input jack with a typed value (X, else A, is "
+     "the chain input). A * (1 - B) ducks A by an envelope in B; comparisons and logic give a 0 / 1 gate. Functions: sin "
      "cos tan tanh exp log sqrt abs sign floor ceil round frac min max mod pow atan2 hypot avg absdiff clip wrap fold "
      "softclip lerp if db todb. The scope shows the output."},
     // SM.3 (docs/plans/SM.md).
@@ -3062,8 +3062,26 @@ BlockSet mathSideBlocks(IdSource& ids, DeviceId group, uint32_t letter, double v
   k.setting(v.dev, std::string(kMathRoleSetting), role);
   k.b.wire(v.dev, v.port, side.in, kMainPort);
   k.b.set.wires.back().normal = true;
-  if (letter == 0) k.b.wire(group, kGroupInPort, side.in, kMainPort);  // A is the chain input
   return taken(k);
+}
+
+std::optional<uint32_t> mathChainLetter(const MathRoles& r) noexcept {
+  constexpr uint32_t kX = 'X' - 'A';
+  if (r.sides[kX].valid()) return kX;
+  for (uint32_t l = 0; l < kMathLetters; ++l)
+    if (r.sides[l].valid()) return l;
+  return std::nullopt;
+}
+
+Wire mathChainWire(IdSource& ids, DeviceId group, const MathSide& side) {
+  Wire w;
+  w.id = ids.wire();
+  w.from = group;
+  w.port = std::string(kGroupInPort);
+  w.to = side.in;
+  w.param = std::string(kMainPort);
+  w.law = WireLaw::Raw;
+  return w;
 }
 
 BlockSet mathToleranceBlocks(IdSource& ids, DeviceId group, DeviceId tolerance, DeviceId& jack) {
@@ -3142,8 +3160,8 @@ BlockSet mathEquationBlocks(IdSource& ids, const MathExpr& e, const MathRoles& r
       const MathOperand& in = m.inputs[n];
       const uint32_t letter = mathOperandLetter(static_cast<uint32_t>(n));
       const DeviceId from = in.output ? child.back() : in.module ? child[in.index] : roles.sides[in.index].in;
-      // (A is the child's chain input: through its main input, as its face's A jack is.)
-      k.b.wire(from, kMainPort, letter == 0 ? cr.group : cr.sides[letter].in, kMainPort);
+      // (The child's chain input: through its main input, as its face's jack for it is.)
+      k.b.wire(from, kMainPort, mathChainLetter(cr) == letter ? cr.group : cr.sides[letter].in, kMainPort);
     }
     if (m.equation.tolerance) k.b.wire(roles.toleranceIn, kMainPort, cr.toleranceIn, kMainPort);
   }
@@ -3174,7 +3192,7 @@ BlockSet mathEquationBlocks(IdSource& ids, const MathScript& s, const MathRoles&
     for (uint32_t l = 0; l < kMathLetters; ++l) {
       if (!line.expr.uses(l)) continue;
       const DeviceId from = line.reads[l] < 0 ? roles.sides[l].in : child[static_cast<size_t>(line.reads[l])];
-      k.b.wire(from, kMainPort, l == 0 ? cr.group : cr.sides[l].in, kMainPort);
+      k.b.wire(from, kMainPort, mathChainLetter(cr) == l ? cr.group : cr.sides[l].in, kMainPort);
     }
     if (line.expr.tolerance) k.b.wire(roles.toleranceIn, kMainPort, cr.toleranceIn, kMainPort);
   }
@@ -3311,7 +3329,7 @@ Panel mathPanelOf(const MathExpr& e, const MathRoles& r, bool compact, std::stri
       const uint32_t l = letters[i], id = 10 + 3 * l;
       const float y = cy + (static_cast<float>(i) - (n - 1.0f) * 0.5f) * kMathOpPitch;
       const float x = cx - std::sqrt(std::max(0.0f, rad * rad - (y - cy) * (y - cy)));
-      p.elements.push_back(element(id, "jack", x - 5.0f, y - 5.0f, 10, 10, inputBinding(l == 0 ? r.group : r.sides[l].in)));
+      p.elements.push_back(element(id, "jack", x - 5.0f, y - 5.0f, 10, 10, inputBinding(mathChainLetter(r) == l ? r.group : r.sides[l].in)));
     }
     return p;
   }
@@ -3335,7 +3353,7 @@ Panel mathPanelOf(const MathExpr& e, const MathRoles& r, bool compact, std::stri
       const uint32_t l = letters[i], id = 10 + 3 * l;
       const float y = kTop + static_cast<float>(i) * kRow;
       const char name[2] = {static_cast<char>('A' + l), 0};
-      p.elements.push_back(element(id, "jack", 8, y + 6, 10, 10, inputBinding(l == 0 ? r.group : r.sides[l].in)));
+      p.elements.push_back(element(id, "jack", 8, y + 6, 10, 10, inputBinding(mathChainLetter(r) == l ? r.group : r.sides[l].in)));
       p.elements.push_back(caption(id + 1, 22, y + 5, 12, 12, name));
       p.elements.push_back(control(id + 2, "number", 36, y + 2, 60, 18, Sig{r.sides[l].value, std::string(kValueOutput)}));
     }
@@ -3409,7 +3427,7 @@ Panel mathPanelOf(const MathExpr& e, const MathRoles& r, bool compact, std::stri
     const uint32_t l = letters[i], id = 10 + 3 * l;
     const float y = kTop + static_cast<float>(i) * kRow;
     const char name[2] = {static_cast<char>('A' + l), 0};
-    p.elements.push_back(jack(id, 8, y + 6, inputBinding(l == 0 ? r.group : r.sides[l].in)));
+    p.elements.push_back(jack(id, 8, y + 6, inputBinding(mathChainLetter(r) == l ? r.group : r.sides[l].in)));
     p.elements.push_back(caption(id + 1, 22, y + 5, 12, 12, name));
     // MX.21: the value box also names the face's trace tap (bindings 2 …, slot 1 unbound) and its letter's slot in it:
     // while a cable replaces the typed value it shows the cable's live value (elements.cpp Number), read from the
@@ -3461,6 +3479,7 @@ BlockSet mathBlocks(IdSource& ids, const MathOptions& o, const MathScript& e, Ma
       if (letter == static_cast<char>('A' + l) || letter == static_cast<char>('a' + l)) value = v;
     append(mathSideBlocks(ids, r.group, l, value, r.sides[l]));
   }
+  if (const std::optional<uint32_t> chain = mathChainLetter(r)) k.b.set.wires.push_back(mathChainWire(ids, r.group, r.sides[*chain]));
   const Sig tol = k.val("Tolerance", dsp::curvePreset(dsp::CurvePreset::Exp0, 0.0, 1.0, 10.0), o.tolerance);
   r.tolerance = tol.dev;
   k.setting(r.tolerance, std::string(kMathRoleSetting), static_cast<double>(kMathToleranceRole));

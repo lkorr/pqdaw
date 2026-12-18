@@ -393,7 +393,7 @@ TEST_CASE("MX.9 round trip: every equation of the MX.6 set is stored canonical a
           "leaf holds atoms, anything larger child Math modules (leaves, compact, no trace tap); every wire lowers") {
   Doc d;
   const DeviceId g = test_blocks::addModule(d.store, d.track, "math", 0);
-  CHECK(mathCircuitEquation(d.doc(), g) == std::optional<std::string>("A"));  // (as spawned: MX.24, the identity)
+  CHECK(mathCircuitEquation(d.doc(), g) == std::optional<std::string>("X"));  // (as spawned: MX.24 / BR17.F, the identity)
   size_t leaves = 0, nested = 0;
   for (const std::string& text : equationSet()) {
     CAPTURE(text);
@@ -930,7 +930,7 @@ TEST_CASE("MX.10 face follows context: a Math module directly inside a Math modu
   // operations there: the full face, with its trace tap.
   const DeviceId fresh = test_blocks::addModule(d.store, d.track, "math", ops::kOffPath);
   CHECK_FALSE(mathPanelOp(*d.dev(fresh).panel));
-  CHECK(d.text(fresh) == "A");
+  CHECK(d.text(fresh) == "X");
   d.step([&] { d.edit(ops::setMathEquation(d.doc(), ids, fresh, "A * B")); });
   CHECK(mathPanelOp(*d.dev(fresh).panel));
   CHECK(panelTaps(*d.dev(fresh).panel).empty());
@@ -1404,15 +1404,16 @@ TEST_CASE("MX.16 programs: a text of several lines is a container of one child M
   };
   CHECK(from(w) == gi.roles.sides[0].in);                                  // A: the cutoff
   CHECK(from(d.info(alpha).roles.sides['W' - 'A'].in) == w);
-  CHECK(from(d.info(alpha).roles.sides['Q' - 'A'].in) == gi.roles.sides['Q' - 'A'].in);
+  CHECK(from(alpha) == gi.roles.sides['Q' - 'A'].in);  // (BR17.F: Q, alpha's first letter, is its chain input)
   CHECK(from(b1) == alpha);                                                // alpha is b1's A
   CHECK(from(d.info(b1).roles.sides['W' - 'A'].in) == w);
   CHECK(from(a2) == alpha);
-  CHECK(from(ap) == a2);
+  // (BR17.F: a module with X takes its chain input there: X through ap's and out's main inputs, A through its jack)
+  CHECK(from(d.info(ap).roles.sides[0].in) == a2);
   CHECK(from(d.info(ap).roles.sides[1].in) == b1);
-  CHECK(from(d.info(ap).roles.sides['X' - 'A'].in) == gi.roles.sides['X' - 'A'].in);
-  CHECK(from(out) == ap);
-  CHECK(from(d.info(out).roles.sides['X' - 'A'].in) == gi.roles.sides['X' - 'A'].in);
+  CHECK(from(ap) == gi.roles.sides['X' - 'A'].in);
+  CHECK(from(d.info(out).roles.sides[0].in) == ap);
+  CHECK(from(out) == gi.roles.sides['X' - 'A'].in);
   {
     const std::vector<Wire> o = d.cablesInto(g, kGroupOutPort);
     REQUIRE(o.size() == 1);
