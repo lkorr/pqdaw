@@ -2982,3 +2982,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified (worker): pq_tests_ui radial 30/30; pq_tests_views default tier 1540/1541, the 1 = pianoroll-transform-ring golden, re-recorded (not re-run after); one NVIDIA driver-thread crash on the first run (known flake).
 - Perf / CPU-efficiency check: placement per open only.
 - Notes/blockers: "ring at the pointer" assertion now checks no bubble covers the notes; no live check.
+
+## 2026-12-18 03:20 · BR17.D + BR17.J · task/BR17.J-vca-smear (merged cb83e272, D = e231bd1e)
+- Did: D: Tab picker gets the browser's sidebar (Collections + Places) instead of the dropdown, a folder tree of the place (folders with samples only; shared `buildPlaceTree`), flat ranked list only for search text / a collection, Tab closes. J: a click in the disc under a dial's chevron opens its Range / Curve menu (VCA ticket); a number box spread over lanes shows its range in units on hover / drag / Spread tool.
+- Verified (worker): pq_tests_views default tier 1541/1541 on D, 1543/1543 on J (two NVIDIA driver-thread flakes re-run; one fixture crash of its own fixed).
+- Perf / CPU-efficiency check: UI-only; tree built per place change.
+- Notes/blockers: goldens arrangement-sample-picker, lane-values-number-range (new); picker dropdown test replaced; VCA "menu" reading asked in the ticket; no live check.
