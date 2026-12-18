@@ -2994,3 +2994,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified (worker): one -Affected run, default tier: all pass except pqdaw_idle_shell idle CPU (0.1135 % vs < 0.1 %, other builds running) and pq_tests_timeline preview timing, both pass on re-run.
 - Perf / CPU-efficiency check: UI / document only; no audio-path change.
 - Notes/blockers: math-area-sketch goldens ×6; MX.10 tests updated (loop through Out now prints y[-1]); 3 test_math_module cases set A-first explicitly; gap: retyping a module on such a loop shows a reason, not the equation; no live check.
+
+## 2026-12-18 06:40 · BR17.K · task/BR17.K-send-return-nodes (merged c064a953)
+- Did: Send / Return nodes whose bus is an existing return track: a Send adds into the return's bus sum (the same accumulator as mixer sends; one implementation), a Return outputs that sum; mixer sends unchanged; feedback through a bus uses the engine's one-sample z^-1; Tab menu Send / Return, block-menu Bus submenu (one undo).
+- Verified (worker): playback render "bus nodes (BR17.K)" (send heard on return, node + mixer send add, Return = bus sum, loop stable, busless send silent); views "node menu (BR17.K)" through real events; -Affected 25/27 before the rebase onto BR17.F (2 timing tests pass on re-run); after the rebase views default tier + the bus-nodes case.
+- Perf / CPU-efficiency check: one extra add into an existing sum per Send node; nodes are pass-throughs.
+- Notes/blockers: BR17.G cable marker hook pending G; no live check.
