@@ -1608,15 +1608,35 @@ bool Editor::duplicateSelection() {
           break;
         }
     }
-    const Ticks end = sel_.time->end;
+    const Ticks start = sel_.time->start, end = sel_.time->end;
+    // BR17.B: one undo step for the clips and — envelopes unlocked — the WHOLE range's automation on the selected
+    // tracks (also where no clip lies: Live duplicates the time selection, not the clips in it).
+    std::vector<doc::TrackId> lanes = sel_.tracks;
+    for (doc::TrackId t : clipTracks())
+      if (std::find(lanes.begin(), lanes.end(), t) == lanes.end()) lanes.push_back(t);
+    doc::DocumentStore& st = ctx_.store();
+    const bool own = !st.inGesture() && st.beginGesture("Duplicate").ok();
+    bool any = false;
     if (cb.clips.empty()) {
       Selection s = sel_;
       s.time = TickRange{end, end + cb.length};
       s.clips.clear();
       setSelection(std::move(s), false);
-      return false;
+    } else {
+      any = pasteAt(cb, end, first, "Duplicate", true);
     }
-    return pasteAt(cb, end, first, "Duplicate", true);
+    if (!ctx_.doc()->lockEnvelopes) {
+      const doc::ops::AutomationCopy one[1] = {{start, end, end - start}};
+      for (doc::TrackId t : lanes) {
+        const doc::ops::EditResult a = doc::ops::copyTrackAutomation(*ctx_.doc(), st.ids(), t, one);
+        if (a && !a->empty() && st.dispatch(a->command).ok()) any = true;
+      }
+    }
+    if (own) {
+      if (any) (void)st.commitGesture();
+      else (void)st.cancelGesture();
+    }
+    return any;
   }
   if (sel_.clips.empty()) return false;
   return apply(doc::ops::duplicateClips(*ctx_.doc(), ctx_.store().ids(), sel_.clips, !ctx_.doc()->lockEnvelopes), "Duplicate", true);

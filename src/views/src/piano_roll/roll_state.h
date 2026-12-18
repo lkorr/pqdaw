@@ -603,6 +603,14 @@ public:
   void cutSelection();
   void paste();
   void setInsertTick(std::optional<Ticks> t) noexcept { insertTick_ = t; }
+  // BR17.B: the TIME RANGE a rubber band left (content ticks, on the grid: the cells the band touched), drawn as a
+  // highlighted section. Ctrl+D shifts the selected notes by its length and moves it (and the selection) to the copy,
+  // so repeated presses tile (Live's time selection). Any other change of the selection drops it.
+  const std::optional<TickRange>& timeRange() const noexcept { return timeRange_; }
+  void setTimeRange(std::optional<TickRange> r);
+  // The length Ctrl+D shifts by: the time range's, else the selected notes' span from the first start's grid line to
+  // the last end's (the span itself with the grid off). 0: nothing selected.
+  Ticks duplicateSpan() const;
   // The clip's virtual fundamental as a denominator D (fundamental = reference / D; 0 = none), see the rule at its
   // definition (Q40). Ratio Up/Down and vertical drags step on its harmonics; the note area draws it (SPEC §4.3).
   std::optional<tuning::Rational> virtualFundamental() const;
@@ -1272,6 +1280,8 @@ private:
   std::vector<uint64_t> selBits_;  // bitmap of sel_ from selMin_ (empty: binary search)
   uint32_t selMin_ = 0;
   std::optional<Ticks> insertTick_;
+  std::optional<TickRange> timeRange_;  // BR17.B
+  bool keepTimeRange_ = false;          // a select() that must not drop it (the duplicate's own)
   // T3.12
   RowLayout scaleLayout_ = RowLayout::Proportional;
   bool keepCentredRow_ = false;

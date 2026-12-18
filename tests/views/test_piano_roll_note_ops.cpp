@@ -9,6 +9,8 @@
 
 #include "piano_roll_fix.h"
 
+#include "../../src/views/src/piano_roll/roll_state.h"
+
 using namespace roll_fix;
 
 namespace {
@@ -113,4 +115,53 @@ TEST_CASE("roll Ctrl+D (DU.1 / BR17.A, real dispatch): the copies go right after
   REQUIRE(r.ctx.store().undo());
   r.d.step();
   CHECK(r.noteCount() == 3);
+}
+
+// BR17.B (ticket 2026-12-17_18-13-52): Ctrl+D copies the TIME SELECTION, as Live does.
+TEST_CASE("roll Ctrl+D (BR17.B, real dispatch): clicked notes go one grid-rounded span later; a rubber band leaves a time "
+          "range and Ctrl+D tiles by it, the range and the selection moving to the copy") {
+  Roll r;
+  r.focusNotes();
+  GridSpec g;
+  g.mode = GridMode::Fixed;
+  g.fixedExp = 2;  // 1/4
+  r.ctx.setGrid(g);
+  r.d.step();
+  // A (beat 0, an 8th) and B (beat 1, a 16th): their span ends at 1.25 beats, two beats on the grid.
+  const std::vector<doc::NoteId> ids = r.addNotes({Roll::plain(0, kQ / 2, 0), Roll::plain(kQ, kQ / 4, 4)});
+  auto starts = [&] {
+    std::vector<Ticks> v;
+    for (const doc::Note& n : r.clip().notes) v.push_back(n.start);
+    return v;
+  };
+  r.select(ids);
+  CHECK_FALSE(r.view->state().timeRange().has_value());
+  const size_t h0 = r.history();
+  CHECK(r.d.press("Ctrl+D") == KeyResult::Action);
+  CHECK(r.history() == h0 + 1);
+  CHECK(starts() == std::vector<Ticks>{0, kQ, 2 * kQ, 3 * kQ});
+  CHECK(r.view->selection().size() == 2);
+  CHECK(r.d.press("Ctrl+D") == KeyResult::Action);
+  CHECK(starts() == std::vector<Ticks>{0, kQ, 2 * kQ, 3 * kQ, 4 * kQ, 5 * kQ});
+  REQUIRE(r.ctx.store().undo());
+  REQUIRE(r.ctx.store().undo());
+  r.d.step();
+
+  // A rubber band from a little into beat 0 to the middle of beat 3, over both rows: the range is the four cells it
+  // touched (one bar), whatever the notes' lengths.
+  r.d.drag(r.at(static_cast<double>(kQ) * 0.1, 9), r.at(static_cast<double>(kQ) * 3.5, -3), 6);
+  r.d.step();
+  REQUIRE(r.view->selection().size() == 2);
+  REQUIRE(r.view->state().timeRange().has_value());
+  CHECK(*r.view->state().timeRange() == TickRange{0, 4 * kQ});
+  CHECK(r.d.press("Ctrl+D") == KeyResult::Action);
+  CHECK(starts() == std::vector<Ticks>{0, kQ, 4 * kQ, 5 * kQ});
+  CHECK(*r.view->state().timeRange() == TickRange{4 * kQ, 8 * kQ});
+  CHECK(r.view->selection().size() == 2);
+  for (const uint32_t id : r.view->selection()) CHECK(r.note(doc::NoteId{id}).start >= 4 * kQ);
+  CHECK(r.d.press("Ctrl+D") == KeyResult::Action);
+  CHECK(starts() == std::vector<Ticks>{0, kQ, 4 * kQ, 5 * kQ, 8 * kQ, 9 * kQ});
+  CHECK(*r.view->state().timeRange() == TickRange{8 * kQ, 12 * kQ});
+  CHECK(r.history() == h0 + 2);
+
 }

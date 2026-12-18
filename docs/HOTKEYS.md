@@ -93,7 +93,7 @@ The "Live 12 manual section" column names the subsection of the Live Reference M
 | `pianoroll.copy` | `Ctrl+C` | pianoroll | Editing | implemented (T3.11) |
 | `pianoroll.cut` | `Ctrl+X` | pianoroll | Editing | implemented (T3.11) |
 | `pianoroll.paste` | `Ctrl+V` | pianoroll | Editing | implemented (T3.11) |
-| `pianoroll.duplicate` | `Ctrl+D` | pianoroll | Editing | implemented (T3.11) |
+| `pianoroll.duplicate` | `Ctrl+D` | pianoroll | Editing | implemented (T3.11; BR17.B: by the time range a rubber band left, else the notes' span on the grid; the selection and the range move to the copy) |
 | `pianoroll.delete` | `Delete` | pianoroll | Editing | implemented (T3.11) |
 | `pianoroll.quantize` | `Ctrl+U` | pianoroll | MIDI Note Editor | implemented (T3.11) |
 | `pianoroll.quantizeSettings` | `Ctrl+Shift+U` | pianoroll | MIDI Note Editor | M10 (quantize settings) |

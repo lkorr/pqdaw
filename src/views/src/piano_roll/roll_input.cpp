@@ -168,6 +168,7 @@ void NoteAreaWidget::pressEmpty(const PointerEvent& e) {
     return;
   }
   s_.setInsertTick(g.snapping() ? g.snap(t) : t);
+  s_.setTimeRange(std::nullopt);  // BR17.B: a press on empty space starts over
   d.kind = DragKind::Rubber;
   d.pressSelection = s_.selection();
   d.additive = (e.mods & (mod::kShift | mod::kCtrl)) != 0;
@@ -529,7 +530,20 @@ bool NoteAreaWidget::onPointer(const PointerEvent& e) {
         s_.hoverPartAt(e.pos);
         return true;
       }
+      // BR17.B: a rubber band leaves its time range: the grid cells it touched (the grid off: its exact ticks).
+      std::optional<TickRange> range;
+      if (d.kind == DragKind::Rubber && d.moved) {
+        const Grid g = s_.grid();
+        Ticks t0 = std::max<Ticks>(roundTicks(s_.tickAtX(static_cast<float>(d.rubber.x))), 0);
+        Ticks t1 = std::max<Ticks>(roundTicks(s_.tickAtX(static_cast<float>(d.rubber.right()))), t0);
+        if (g.enabled()) {
+          t0 = g.lineAtOrBefore(t0);
+          t1 = g.lineAtOrAfter(std::max(t1, t0 + 1));
+        }
+        if (t1 > t0) range = TickRange{t0, t1};
+      }
       s_.commitDrag();
+      if (range) s_.setTimeRange(range);
       s_.hoverPartAt(e.pos);  // where the gesture left the notes (the edit repaints the area)
       return true;
     }

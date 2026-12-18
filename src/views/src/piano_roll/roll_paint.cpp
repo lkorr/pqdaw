@@ -604,6 +604,16 @@ void NoteAreaWidget::paint(PaintContext& ctx) {
   if (rx1 < static_cast<float>(vis.right()))
     dl.addRectFilled(frect(std::max(rx1, static_cast<float>(vis.x)), vy0, static_cast<float>(vis.right()), vy1), th->roll.outside);
 
+  // BR17.B: the time range a rubber band left: the highlighted section Ctrl+D repeats.
+  if (const std::optional<TickRange>& tr = s_.timeRange()) {
+    const float tx0 = std::round(s_.xOfTick(static_cast<double>(tr->start))), tx1 = std::round(s_.xOfTick(static_cast<double>(tr->end)));
+    const float a = std::max(tx0, static_cast<float>(vis.x)), b = std::min(tx1, static_cast<float>(vis.right()));
+    if (b > a) {
+      dl.addRectFilled(frect(a, vy0, b, vy1), withAlpha(th->selection.fill, 36));
+      if (tx0 >= static_cast<float>(vis.x)) dl.addRectFilled(frect(tx0, vy0, tx0 + 1.0f, vy1), withAlpha(th->selection.fill, 150));
+      if (tx1 <= static_cast<float>(vis.right())) dl.addRectFilled(frect(tx1 - 1.0f, vy0, tx1, vy1), withAlpha(th->selection.fill, 150));
+    }
+  }
   if (dr.kind == DragKind::Rubber && dr.moved) {
     const Rect band = dr.rubber.toRect();
     dl.addRectFilled(band, withAlpha(th->selection.fill, 70));

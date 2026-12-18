@@ -1512,9 +1512,32 @@ bool RollState::selected(doc::NoteId id) const noexcept {
   return std::binary_search(sel_.begin(), sel_.end(), id.value);
 }
 
+void RollState::setTimeRange(std::optional<TickRange> r) {
+  if (r && r->end <= r->start) r.reset();
+  if (r.has_value() == timeRange_.has_value() && (!r || (r->start == timeRange_->start && r->end == timeRange_->end))) return;
+  timeRange_ = r;
+  markNotesDirty();
+}
+
+Ticks RollState::duplicateSpan() const {
+  if (timeRange_) return timeRange_->end - timeRange_->start;
+  if (!clip_ || sel_.empty()) return 0;
+  Ticks lo = INT64_MAX, hi = INT64_MIN;
+  for (const doc::Note& n : clip_->notes)
+    if (selected(n.id)) lo = std::min(lo, n.start), hi = std::max(hi, n.start + n.length);
+  if (lo > hi) return 0;
+  const Grid g = grid();
+  if (g.enabled()) {
+    lo = g.lineAtOrBefore(lo);
+    hi = std::max(g.lineAtOrAfter(hi), lo + 1);
+  }
+  return hi - lo;
+}
+
 void RollState::select(std::vector<uint32_t> ids) {
   std::sort(ids.begin(), ids.end());
   ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+  if (!keepTimeRange_) setTimeRange(std::nullopt);  // BR17.B: the range belongs to the rubber band's selection
   if (ids == sel_) return;
   sel_ = std::move(ids);
   activeGroupValid_ = false;  // T7.13: the active JI group follows the selection
@@ -1609,14 +1632,17 @@ void RollState::duplicateSelection() {
   if (!clip_) return;
   const std::vector<doc::NoteKey> keys = selectionKeys();
   if (keys.empty()) return;
-  // DU.1: the copies go right after the selection's span (each press steps on, the copies selected). BR17.A: they never
-  // remove what they land on (the user, ticket 2026-12-17_18-17-11): the copies sit on top, selected, and can be
-  // dragged off leaving the notes under them — as a note dropped on another stays with it.
-  Ticks lo = INT64_MAX, hi = INT64_MIN;
-  for (const doc::NoteKey& k : keys)
-    if (const doc::Note* n = clip_->notes.locate(k)) lo = std::min(lo, n->start), hi = std::max(hi, n->start + n->length);
-  if (lo > hi) return;
-  (void)apply(doc::ops::duplicateNotes(*ctx.doc(), ctx.store().ids(), ref_, keys, hi - lo), "Duplicate Notes");
+  // BR17.B (ticket 2026-12-17_18-13-52, Live's rule): the copies go one TIME SELECTION later — the range a rubber band
+  // left (duplicateSpan), else the notes' span on the grid — and the selection and the range move to the copies, so
+  // repeated presses tile whole cells (a bar's worth of notes lands a bar later, whatever the last note's length).
+  // BR17.A: nothing under the copies is removed.
+  const Ticks offset = duplicateSpan();
+  if (offset <= 0) return;
+  const std::optional<TickRange> range = timeRange_;
+  keepTimeRange_ = true;
+  const bool done = apply(doc::ops::duplicateNotes(*ctx.doc(), ctx.store().ids(), ref_, keys, offset), "Duplicate Notes");
+  keepTimeRange_ = false;
+  if (done && range) setTimeRange(TickRange{range->start + offset, range->end + offset});
 }
 
 void RollState::quantizeSelection() {
