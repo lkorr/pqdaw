@@ -3012,3 +3012,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified (worker): pq_tests_dsp live-Wavetable 30/30 (new short-call test, zero allocations); ship pq_bench_dsp links; -Affected -Slow once: 1 failure pq_tests_views_slow test_depth_rings_everywhere (Auto Filter Frequency ring, from FX.1 / FX.1b, not this branch) → w2 next.
 - Perf / CPU-efficiency check (ship): ticket 1 key 19.2–30.3 → ~14.8 %; 3 keys 39.5–58.9 → ~15 %; bench live kernel 1 inner frame/call 2833 → 1963 ns per base frame. bench/RESULTS.md.
 - Notes/blockers: remaining ~10 % per voice group = the loop's own work at the ×16 inner rate; options: per-frame call path for heavy kernels (~20 %), lower oversampling inside loops (quality trade, user).
+
+## 2026-12-18 10:30 · FX.1c + BR17.I · task/FX.1c-autofilter-ring (ce91e5c5), task/BR17.I-note-clicks (2d4a1b1a)
+- Did: FX.1c: on a module's face, rings of cables from inside the module (Auto Filter's own LFO / Env sum) stay innermost so the user's ring stays under the pointer and Alt+click flips the user's cable (doc_target.cpp). BR17.I: a same-pitch note retriggering a releasing voice switched velocity-driven params at the block start, ms before the note, while audible → the voice group runs its 20 ms parameter smoothing after a retrigger (voices.h / .cpp; ARCHITECTURE).
+- Verified (worker): FX.1c: rings-everywhere slow case (235 controls), pq_tests_views default tier. BR17.I: render test of the ticket project (tests/app/test_note_clicks.cpp): clicks 13–20× surroundings before, max 7.4× at onsets after (= no velocity cable); -Affected -Slow once, only failure = the ring case FX.1c fixes.
+- Perf / CPU-efficiency check: smoothing reuses the existing 20 ms per-group ramp, only on retrigger.
+- Notes/blockers: no live check.
