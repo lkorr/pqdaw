@@ -2021,21 +2021,24 @@ struct Builder {
       if (out.bands[i].depth == 0 && (out.bands[i].kind == doc::TrackKind::Midi || out.bands[i].kind == doc::TrackKind::Audio ||
                                       out.bands[i].kind == doc::TrackKind::Group))
         mainEnd = std::max(mainEnd, placeMain(i));
+    // BR17.H (ticket 2026-12-17_18-36-53): with lanes, a return's / the master's Σ sits at the band's start, just right of
+    // its input socket (where its buses end: inputEdges), as an audio track's first block does — the whole cable after it
+    // takes inserts. The band still reaches as far right as when its chain started past what feeds it (`fed`): the lanes'
+    // common width (placeLanes) and the mixers' place at its end (alignMixers) stay as they were. Without lanes (no
+    // socket) the buses run into the Σ itself: it stays right of what feeds it.
     const float busRoom = 8.0f * static_cast<float>(p.returns.size());
+    auto placeSumming = [&](uint32_t bi, float fed) {
+      Band& b = out.bands[bi];
+      b.x0 = m::kLeft;
+      const float start = lanes() && b.input != kNone ? std::min(fed, b.x0 + 8.0f + m::kInputRoom) : fed;
+      const float end = placeChain(bi, start);
+      b.x1 = end + (fed - start) + 12.0f;
+      return end + (fed - start);
+    };
     float retEnd = mainEnd;
     for (uint32_t i = 0; i < out.bands.size(); ++i)
-      if (out.bands[i].kind == doc::TrackKind::Return) {
-        out.bands[i].x0 = m::kLeft;
-        const float end = placeChain(i, mainEnd + m::kBusGap + busRoom);
-        out.bands[i].x1 = end + 12.0f;
-        retEnd = std::max(retEnd, end);
-      }
-    if (out.master != kNone) {
-      Band& b = out.bands[out.master];
-      b.x0 = m::kLeft;
-      const float end = placeChain(out.master, retEnd + m::kBusGap + 8.0f);
-      b.x1 = end + 12.0f;
-    }
+      if (out.bands[i].kind == doc::TrackKind::Return) retEnd = std::max(retEnd, placeSumming(i, mainEnd + m::kBusGap + busRoom));
+    if (out.master != kNone) placeSumming(out.master, retEnd + m::kBusGap + 8.0f);
     // y: lane order; every node's main pin on the band's spine (TX.resize: low enough for the lowest main pin of a
     // scaled block, whose top then meets the title strip).
     float y = 0.0f;

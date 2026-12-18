@@ -664,9 +664,12 @@ TEST_CASE("project patch: the layout mirrors the arrangement (lane order, groups
       }
     }
   }
-  CHECK(retStart > mainEnd);  // the returns' Σs right of every main track (their sends arrive by buses)
+  // BR17.H: the returns' and the master's Σs at their bands' start (their buses end on the input socket left of them),
+  // no longer right of every main track.
+  CHECK(retStart < mainEnd);
+  CHECK(retEnd > 0.0f);
   REQUIRE(pp.master != kNone);
-  CHECK(pp.nodes[pp.bands[pp.master].source].x > retEnd);  // the master on the right
+  CHECK(pp.nodes[pp.bands[pp.master].source].x == doctest::Approx(retStart));
   for (const Edge& e : pp.edges) CHECK(routedAsDrawn(e));
 }
 
@@ -4090,27 +4093,34 @@ TEST_CASE("project patch (BR.ui): a cable drags out of the mixer's drawn out soc
   const uint32_t pin = sn.firstPin + static_cast<uint32_t>(n.inputs.size()) + static_cast<uint32_t>(k);
   REQUIRE(pin < sn.firstPin + sn.pinCount);
   const graph::Point2 sock{sn.x + (face->worldSize().x - inset) * n.scale, c.scene()->pins[pin].y};
-  // Zoomed in on the mixer (the socket well inside the 8 px pin reach of the block's edge), the Σ on the canvas too.
+  // Zoomed in on the mixer (the socket well inside the 8 px pin reach of the block's edge) for the press; then (BR17.H:
+  // the return's Σ is at its band's far left now) the view zoomed out mid-drag, as a wheel would, so the Σ is on the
+  // canvas for the drop.
   const Node& sum = u.pp().nodes[u.pp().bands[u.pp().bandOf(space)].source];
   const graph::Point2 to{sum.x + sum.w * 0.5f, sum.y + sum.h * 0.5f};
   const IRect cr = c.rect();
   const double us = static_cast<double>(u.d.tree().scale());
-  circuit::CircuitCanvas::View cv;
-  cv.zoom = std::min(1.4, 0.9 * std::min(static_cast<double>(cr.w) / us / std::max(1.0, std::fabs(static_cast<double>(to.x - sock.x))),
-                                         static_cast<double>(cr.h) / us / std::max(1.0, std::fabs(static_cast<double>(to.y - sock.y)))));
-  REQUIRE(inset * n.scale * cv.zoom * us > 9.0);  // drawn more than the pin reach in from the edge
-  cv.x = 0.5 * static_cast<double>(sock.x + to.x) - 0.5 * static_cast<double>(cr.w) / (cv.zoom * us);
-  cv.y = 0.5 * static_cast<double>(sock.y + to.y) - 0.5 * static_cast<double>(cr.h) / (cv.zoom * us);
-  c.setView(cv);
-  u.d.tree().layoutNow();
+  auto look = [&](graph::Point2 a, graph::Point2 b, double zoom) {
+    circuit::CircuitCanvas::View cv;
+    cv.zoom = zoom;
+    cv.x = 0.5 * static_cast<double>(a.x + b.x) - 0.5 * static_cast<double>(cr.w) / (cv.zoom * us);
+    cv.y = 0.5 * static_cast<double>(a.y + b.y) - 0.5 * static_cast<double>(cr.h) / (cv.zoom * us);
+    c.setView(cv);
+    u.d.tree().layoutNow();
+  };
+  const double zoomIn = 1.4;
+  REQUIRE(inset * n.scale * zoomIn * us > 9.0);  // drawn more than the pin reach in from the edge
+  look(sock, sock, zoomIn);
   const Vec2 from = c.toDevice({sock.x, sock.y});
-  const Vec2 drop = c.toDevice({to.x, to.y});
   REQUIRE(cr.contains(from));
-  REQUIRE(cr.contains(drop));
   u.d.move(from);
   u.d.down(from);
   u.d.move({from.x + 12.0f, from.y + 6.0f});
   CHECK(c.drag() == ProjectCanvas::Drag::Wire);
+  look(sock, to, 0.9 * std::min(static_cast<double>(cr.w) / us / std::max(1.0, std::fabs(static_cast<double>(to.x - sock.x))),
+                                static_cast<double>(cr.h) / us / std::max(1.0, std::fabs(static_cast<double>(to.y - sock.y)))));
+  const Vec2 drop = c.toDevice({to.x, to.y});
+  REQUIRE(cr.contains(drop));
   u.d.move(drop);
   u.d.up(drop);
   u.d.step();
@@ -5344,4 +5354,41 @@ TEST_CASE("idle sweep (BR.V): the arrangement, the mixer and the Device view —
   (void)arr;
   mixer->setMeterSource(nullptr);
   MetaFace::setClock(nullptr);
+}
+
+TEST_CASE("project patch (BR17.H): a return's and the master's Σ sit at the band's start, just right of its input socket; "
+          "the cable after it runs on to its blocks and mixer") {
+  doc::DocumentStore store;
+  REQUIRE(buildSketchProject(store).ok());
+  const doc::Project& p = *store.current();
+  const doc::LoweredProject low = lowerOf(p);
+  const ProjectPatch pp = buildProjectPatch(p, low, &library());
+  CHECK(checkAgainstGraph(pp, p, low) == "");
+  float firstMixer = 1e30f;  // the main tracks' mixers (before BR17.H a return's Σ stood right of all of them)
+  for (const Band& b : pp.bands)
+    if ((b.kind == doc::TrackKind::Midi || b.kind == doc::TrackKind::Audio) && b.mixer != kNone)
+      firstMixer = std::min(firstMixer, pp.nodes[b.mixer].x);
+  uint32_t summing = 0;
+  for (const Band& b : pp.bands) {
+    if (b.kind != doc::TrackKind::Return && b.kind != doc::TrackKind::Master) continue;
+    CAPTURE(b.name);
+    ++summing;
+    REQUIRE(b.source != kNone);
+    REQUIRE(b.input != kNone);
+    const Node& s = pp.nodes[b.source];
+    const Node& in = pp.nodes[b.input];
+    CHECK(s.kind == NodeKind::Sum);
+    CHECK(in.x < s.x);
+    CHECK(s.x == doctest::Approx(b.x0 + 8.0f + metrics::kInputRoom));  // where an audio track's first block starts
+    CHECK(s.x + s.w < firstMixer);
+    // The socket's one cable into it, and the chain on from it (the cable an insert lands on).
+    uint32_t into = 0, onFrom = 0;
+    for (const Edge& e : pp.edges) {
+      into += e.from == b.input && e.to == b.source ? 1u : 0u;
+      onFrom += e.from == b.source && e.kind == EdgeKind::Chain ? 1u : 0u;
+    }
+    CHECK(into == 1);
+    CHECK(onFrom >= 1);
+  }
+  CHECK(summing >= 2);  // the sketch's return(s) and the master
 }
