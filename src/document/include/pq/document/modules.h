@@ -71,7 +71,8 @@ enum class ModuleKind : uint8_t {
   DrumSampler,                              // DR.1
   DrumMachine,                              // DR.4: a Drum Sampler with roles on its pads + a Drum Sequencer before it
   AutoPan, AutoFilter,                      // FX.1
-  Tuner                                     // FX.3
+  Tuner,                                    // FX.3
+  ChorusEnsemble, PhaserFlanger, EqThree    // FX.2
 };
 struct ModuleInfo {
   ModuleKind kind;
@@ -428,6 +429,23 @@ struct AutoFilterRoles {
   LfoRoles lfo;
 };
 BlockSet autoFilterBlocks(IdSource& ids, const StockModuleOptions& o = {}, AutoFilterRoles* roles = nullptr);
+// ---- FX.2: Chorus-Ensemble, Phaser-Flanger, EQ Three (docs/plans/LX.md "FX.2") ------------------------------------------
+// Chorus-Ensemble: per channel a `delay_cubic` line read at Delay + Amount · 5 ms · (1 + m) / 2 (m the embedded stereo
+//   LFO's channel); Mode (a uniform branch: the other modes are not computed) Classic = that tap, Ensemble = the mean of
+//   three taps at m, −m and the other channel's m (three phases), Vibrato = the tap alone (Dry/Wet forced to 1);
+//   Feedback (off at zero: no loop compiled) feeds the first tap back into its line (Invert: its sign); Width scales the
+//   wet's side; a one-stage high pass and Warmth (off at zero: a soft clip and a low pass 20 → 2.5 kHz) on the wet;
+//   Dry/Wet a smoothed gain_add. Panel: the LFO's panel embedded, the controls beside it (as Auto Pan).
+// Phaser-Flanger: m = clip(LFO Amount · LFO + Env Amount · Env, −1, 1) per channel (the embedded stereo LFO, an
+//   Envelope Follower on the input with its sidechain section); Mode Phaser = (x + allpass chain) / 2, the chain one `svf`
+//   of Notches allpass sections (one notch each) at Center · 2^(2m), Q = Spread, Feedback (off at zero) round it through
+//   a z⁻¹; Flanger = (x + delay) / 2, the line read at Time · 2^m with Feedback through it; Doubler = the same at 12 ms +
+//   Time · (1 + m / 5), no feedback. Safe Bass (a high pass) and Warmth on the wet; Dry/Wet.
+// EQ Three: the Multiband Split's `crossover` (three bands at FreqLow / FreqHigh, 12 | 24 dB/oct: LR2 | LR4; they sum to
+//   an allpass, so all at 0 dB is flat) and Low / Mid / High gains (−70 … +6 dB) with kill switches (gain 0).
+BlockSet chorusEnsembleBlocks(IdSource& ids, const StockModuleOptions& o = {});
+BlockSet phaserFlangerBlocks(IdSource& ids, const StockModuleOptions& o = {});
+BlockSet eqThreeBlocks(IdSource& ids, const StockModuleOptions& o = {});
 Panel lfoPanel(const LfoRoles& r);
 BlockSet operatorBlocks(IdSource& ids, const StockModuleOptions& o = {});
 // The default instrument (an instrument group, its polyphony written out, and its blocks; the group first).
