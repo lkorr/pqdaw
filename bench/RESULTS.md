@@ -1942,3 +1942,31 @@ Where the held key goes now (release, 1 key, sampled): wavetable_live 42 % (live
 re-interleave of the ×16 region's 8-lane buffers 9), JIT code 29 % (the per-sample Matrix ↔ Delay Tap loop and the
 voice), the ×16 converters 14 %, SVML exp 5 %. Next: liveSparse's gathers (128 KB per input per 256-frame block at ×16
 in the 8-lane layout), and the loop's 5 s reach (the Delay Tap's capacity, not its current read time).
+
+## CP.3 (ticket 2026-12-17_23-52-58): a feedback loop through the Wavetable's ×16 region (pq_bench_patch_cpu, pq_bench_dsp)
+The ticket's Basic Synth feeds the Wavetable's output through a VCA back into its own pd and the Phase Accumulator's
+Frequency. BR.B (graph/infer.cpp joinLoopsToRegions) runs that whole loop inside the ×16 region, one inner sample a
+step (the loop's z⁻¹ = one inner sample), so every op of it — wavetable_live, the Frequency value's exp curve, the
+phase accumulator — is called once per INNER frame (768 k calls/s per voice group). The same patch with the loop
+cut: 1.6 % (ship, 1 key). Profile before (1 key): wavetable_live 70 % (its per-call wrapper — the sparse form's state
+copies and de-interleave — about 28 of it), the exp curve 14 %, JIT 7 %, ×16 converters 3.5 %.
+Fix (general: any heavy kernel in a loop through a region pays this): wavetable_live calls of < 8 frames skip the
+sparse form — one occupied lane by the 1-lane run (on the state in place for lane 0, else a lane-sized copy), 2+ lanes
+by one 8-lane run (a frame of 8 lanes costs about one lane's); Bend's c = 2^(−2w) kept in the state across calls.
+Bit for bit what long calls give (tests/dsp/test_wave_live.cpp CP.3). i7-11700F, others building; before = a827905d.
+
+| Date | Commit | Row | before → after | Notes |
+|---|---|---|---|---|
+| 2026-12-18 | CP.3 | ticket project (armed copy), 1 key held, 1024 frames, unpaced, **ship** | 19.2 – 30.3 % → 14.4 – 19.0 % (typ. 19 → 14.8) | paced: 18.9 → 14.6 % |
+| 2026-12-18 | CP.3 | ticket project, 3 keys held, ship | 39.5 – 58.9 % → 14.8 – 15.2 % | the 8-lane run serves all three |
+| 2026-12-18 | CP.3 | wavelive/region os 16 (ticket CP.2, 1 of 8, per region frame), ship | 2833 → 1963 ns per base frame | the live kernel one inner frame a call |
+| 2026-12-18 | CP.3 | wavelive/region os 16 (ticket CP.2, 1 of 8, per frame), ship | 403 → 369 | the region entered once per base frame |
+| 2026-12-18 | CP.3 | wavelive/region os 16 (ticket CP.2, 1 / 3 / 8 of 8), ship | 264 / 715 / 1463 → 237 / 628 / 1394 | block calls (unchanged path, within noise + Bend's c kept) |
+
+What stands between this and 1 %: the loop's own per-inner-sample work. One wavetable_live frame on one lane is
+≈ 90 ns of dependent work (level choice, table reads, pd's and fold's sines, the corrections), its call ≈ 30 ns
+more, and the Frequency value's exp curve ≈ 20 ns — × 16 × 48 kHz ≈ 10 % of a core per voice group however the
+calls are made. Options, none taken: (a) a per-frame call path for heavy kernels inside Loop regions (no KernelArgs per
+call): ≈ −20 %; (b) the loop's region at ×8 or ×4 (the user's quality trade; ×8 aliasing measured −89 dBFS vs −105);
+(c) the Frequency value's curve hoisted out of the loop (it is linear in its cable for Exp curves only through exp,
+not hoistable in general).
