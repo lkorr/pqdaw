@@ -1317,4 +1317,4 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [ ] **BR17.J 👁 VCA menu click; Math constant smear shows its range** (tickets 12-17_23-28-00, 23-31-59; w1)
 - [ ] **LF.3 👁 LFO curve draws the real output (Jitter, Smooth...); LFO / Audio range up to 20 kHz** (ticket 12-17_19-19-46; w2)
 - [ ] **CP.3 The 20 % patch → < 1 % by general JIT / engine improvements** (ticket 12-17_23-52-58; w2, first)
-- [ ] **BR17.K Send X / Return X link nodes (named buses)** (ticket 12-17_18-36-53; awaiting the user's yes on the design)
+- [ ] **BR17.K Send X / Return X link nodes (named buses)** (ticket 12-17_18-36-53; approved 12-18: mixer sends to return lanes unchanged, nodes tap the same buses; w1 after J)
