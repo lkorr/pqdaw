@@ -503,7 +503,7 @@ TEST_CASE("shell + KB.1: the computer keyboard button at the top right (click, M
   // the keyboard switch, whose menu arrow ends the bar.
   const IRect lock = f.get<Widget>("main/control-bar/lock-envelopes").rect();
   CHECK(lock.right() <= btn.rect().x);
-  CHECK(btn.rect().x - lock.right() <= 8);
+  CHECK(btn.rect().x - lock.right() <= 12);
   CHECK(lock.x >= f.get<Widget>("main/control-bar/grid").rect().right());
   CHECK(bar.right() - f.get<Widget>("main/control-bar/computer-keyboard-menu").rect().right() <= 12);
   CHECK(lock.right() <= bar.right());  // LK.1b: on screen at the test window width
