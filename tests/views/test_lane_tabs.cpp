@@ -1207,3 +1207,19 @@ TEST_CASE("render: lane-values-slider — an EQ on 8 lanes, Band 1's Gain (a str
   r.spread(freq.block, -0.1, 0.1, doc::SpreadShape::Random, 5);
   renderLaneRig(r, "lane-values-slider", 1.75, {gain.r.x0 - 60.0f, gain.r.y0});
 }
+
+// BR17.J (ticket 2026-12-17_23-31-59: "no idea what this range is"): a number box with a spread shows the range its
+// lanes span, in units, while the pointer is on it (the hover info says it too).
+TEST_CASE("render: lane-values-number-range — an EQ on 8 lanes, Band 1's Frequency (a number box) with an Even spread, "
+          "hovered: the range in units in the box") {
+  LaneRig r("eq", "EQ", 6);
+  const StripControl freq = stripControl(r.u, r.mod, "number");
+  r.spread(freq.block, -0.15, 0.15);
+  r.zoom(1.75, {freq.r.x0 - 60.0f, freq.r.y0});
+  r.u.d.move(r.u.at(r.mod, {(freq.r.x0 + freq.r.x1) * 0.5f, (freq.r.y0 + freq.r.y1) * 0.5f}));
+  settle(r.u);
+  const ui::InfoText info = ui::infoFor(r.u.d.tree().hovered());
+  CHECK(std::string(info.body).find("Spread ") != std::string::npos);
+  REQUIRE(r.u.d.enableGpu().ok());
+  checkImage("lane-values-number-range", r.shot());
+}

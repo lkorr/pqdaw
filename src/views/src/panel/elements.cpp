@@ -1253,6 +1253,10 @@ public:
       text_.paint(p, th, {r.x0, c.y - h, r.x1, c.y + h}, {.px = px, .ink = th.face.ink});
     }
     else if (live) p.text(c, liveText(t, *live), px, accent);
+    else if (const std::string range = rangeText(t, env.hovered || drag_); !range.empty())
+      // BR17.J (ticket 2026-12-17_23-31-59): a spread number, hovered or dragged (or the spread tool on): the range its
+      // lanes span, in units, in place of the value — as large as fits the box.
+      p.text(c, range, std::max(4.5f, std::min(px, px * (r.x1 - r.x0 - 6.0f) / std::max(1.0f, p.textWidth(range, px)))), accent);
     else if (binding() != nullptr) p.text(c, shownText(t, pos(t)), px, accent);
     const std::string& label = labelText(t);
     if (!label.empty() && r.y0 > 6.0f) p.textAligned({r.x0, 4.5f}, label, kLabelPx, th.face.ink, 0.0f);
@@ -1373,6 +1377,15 @@ private:
     const Rect r = box();
     const float y = r.y1 - 3.5f;
     return Track{{r.x0 + 4.0f, y}, {r.x1 - 4.0f, y}, 1.0f, {0.0f, 1.0f}};
+  }
+  // BR17.J: "lo … hi" of the spread across the lanes (units), shown while `active` (hovered / dragged) or the spread
+  // tool is on; "" when there is no spread.
+  std::string rangeText(PanelTarget& t, bool active) const {
+    const doc::Binding* b = binding();
+    if (b == nullptr) return {};
+    const std::optional<PanelTarget::SpreadBand> sb = t.spreadBand(*b);
+    if (!sb || !(active || t.spreadTool(*b))) return {};
+    return t.format(*b, std::clamp(sb->lo, 0.0, 1.0)) + " \xE2\x80\xA6 " + t.format(*b, std::clamp(sb->hi, 0.0, 1.0));
   }
   bool paintStrip(ui::FacePainter& p, PanelTarget& t, Rgba accent, Rgba ink) const {
     const doc::Binding* b = binding();

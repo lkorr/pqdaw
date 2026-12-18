@@ -92,6 +92,10 @@ ModuleDoc buildModules(doc::DocumentStore& st) {
     doc::VcaRoles l;
     const doc::ops::Edit e = run(doc::ops::pasteBlocks(*st.current(), st.ids(), m.track, doc::vcaBlocks(local, {}, &l)));
     m.vca = doc::VcaRoles{e.devices.at(l.group.value - 1), e.devices.at(l.value.value - 1), e.devices.at(l.mul.value - 1)};
+    // BR17.J: the DC block too (its toggle is on the face): a member of the group, by its name.
+    if (const doc::Track* t = doc::findTrackPtr(*st.current(), m.track))
+      for (const doc::Device* d : doc::groupMembers(t->devices, m.vca.group))
+        if (d->name == doc::kVcaDcName) m.vca.dc = d->id;
   }
   return m;
 }
@@ -429,6 +433,36 @@ TEST_CASE("module faces: the VCA's markers are its curve's points — a tick dra
   CHECK((now == nullptr || *now == dsp::curvePreset(dsp::CurvePreset::Linear, 0.0, 1.0)));
   CHECK_FALSE(u.curve(value) == before);
   CHECK(u.history() == h1 + 1);
+}
+
+// BR17.J (ticket 2026-12-17_23-28-00: "cant click on vca open up menu here", the pointer under the VCA's "⌄ DC"): the
+// dial's disc below its chevron opens the chevron's menu; the DC toggle there stays a toggle.
+TEST_CASE("module faces (BR17.J): a click under the VCA's chevron (beside / below its DC toggle) opens the Range and Curve "
+          "menu; the DC toggle still toggles — real dispatch") {
+  ModuleUi u(true);
+  const doc::DeviceId g = u.m.vca.group;
+  // Left of the DC toggle (x 49 … 71, y 90 … 101), inside the dial's disc under the chevron.
+  const size_t h0 = u.history();
+  u.d.move(u.at(g, {44.0f, 96.0f}));
+  u.d.step();
+  u.d.click(u.at(g, {44.0f, 96.0f}));
+  u.d.step();
+  CHECK(u.history() == h0);  // a menu, no edit
+  // The popup is open: its "0 -> 1" chip sets that curve (as the chevron's own click does).
+  const dsp::Curve before = u.curve(u.m.vca.value);
+  u.d.click(u.at(g, {33.0f, 126.0f + 68.0f}));
+  u.d.step();
+  CHECK_FALSE(u.curve(u.m.vca.value) == before);
+  CHECK(u.history() == h0 + 1);
+  REQUIRE(u.ctx.undo());
+  u.d.press("Escape");
+  u.d.step();
+  // The DC toggle itself: a click switches the DC block on (one undo step), no menu.
+  REQUIRE(u.m.vca.dc.valid());
+  const bool dc0 = u.dev(u.m.vca.dc).active;
+  u.d.click(u.at(g, {60.0f, 95.5f}));
+  u.d.step();
+  CHECK(u.dev(u.m.vca.dc).active != dc0);
 }
 
 TEST_CASE("module faces: the Phase Accumulator's frequency arc dragged up — one undo step, no recompile — real dispatch") {

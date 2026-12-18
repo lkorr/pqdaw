@@ -4372,3 +4372,11 @@ Per display (how it was drawn → what was wrong → what changed):
   Left — and their samples; typing gives the ranked list within that place. Tab closes the picker.
 - Judge: the left column's width at the picker's default size; the folder triangles.
 - Goldens: arrangement-sample-picker.
+
+## 2026-12-18 · BR17.J 👁 · VCA menu, spread range on number boxes (task/BR17.J-vca-smear)
+- What: on the VCA (and every dial) a click anywhere under its "⌄" — beside or below the DC button — opens the dial's
+  Range and Curve menu (the DC button still switches DC). A number box with a spread over lanes (a Math constant
+  smeared by a matrix) shows the range in units ("25.2 Hz … 334 Hz") while the pointer is on it or it is dragged (and
+  while the Spread tool is on); the Info view said it already.
+- Judge: whether the click target under the chevron feels right.
+- Goldens: lane-values-number-range (new).

@@ -742,6 +742,10 @@ private:
     if (inside(rectAt(kChevRect), l, std::min(slack, 2.0f * s))) return kChevron;
     if (inside(rectAt(kReadout), l, std::min(slack, 2.0f * s))) return kValueText;
     const float r = std::sqrt(dx * dx + dy * dy) / s;
+    // BR17.J (ticket 2026-12-17_23-28-00): the dial's disc below its chevron (down to the ring) is the chevron's — the
+    // menu the "⌄" promises opens wherever under it the pointer lands (a toggle placed there, the VCA's DC, is an
+    // element over the dial: its own rect still wins).
+    if (dy >= (kChevRect.y0 - kC.y) * s && r <= kDialR) return kChevron;
     if (r >= kTickHitR0 && r <= kTickHitR1 + slack * 0.5f / s) {
       int32_t best = kNoPart;
       float bestD = kMarkHit + slack * 0.5f / s;
