@@ -2988,3 +2988,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified (worker): pq_tests_views default tier 1541/1541 on D, 1543/1543 on J (two NVIDIA driver-thread flakes re-run; one fixture crash of its own fixed).
 - Perf / CPU-efficiency check: UI-only; tree built per place change.
 - Notes/blockers: goldens arrangement-sample-picker, lane-values-number-range (new); picker dropdown test replaced; VCA "menu" reading asked in the ticket; no live check.
+
+## 2026-12-18 05:10 · BR17.F · task/BR17.F-math-y-equals (merged f8b8f804)
+- Did: `y=<expr>` in the Tab node menu places a Math module set to it; new Math = `x`; no main input: variables are a user-ordered list (stored as `mathOrder` on each variable's side group, `ops::setMathOrder` one undo, drag the letter on the face), rename keeps place / value / cables, new variables go last. Ticket 23-30-27: the module played; the equation printer refused a delay-free loop the engine closes with its automatic one-sample delay — it now prints that cable as `[-1]` (loop modules as named lines); typing it back rebuilds the loop with an explicit delay.
+- Verified (worker): one -Affected run, default tier: all pass except pqdaw_idle_shell idle CPU (0.1135 % vs < 0.1 %, other builds running) and pq_tests_timeline preview timing, both pass on re-run.
+- Perf / CPU-efficiency check: UI / document only; no audio-path change.
+- Notes/blockers: math-area-sketch goldens ×6; MX.10 tests updated (loop through Out now prints y[-1]); 3 test_math_module cases set A-first explicitly; gap: retyping a module on such a loop shows a reason, not the equation; no live check.
