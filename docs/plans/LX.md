@@ -22,7 +22,7 @@ Orchestrator decisions (user away, "no further questions"; each one reversible, 
   candidates; ` is awkward on many layouts and B is Live's draw mode.)
 - **D2 Sample picker: single click auditions, double-click / Enter / drag places.** Hover stays silent.
 - **D3 Lock envelopes defaults to off (automation follows clips),** like Live. Stored per project.
-- **D4 Tuner = a visualiser-style module:** pitch detection (YIN / MPM) runs on the UI side from a tap, like the
+- **D4 Tuner = a visualiser-style module** reusing the Oscilloscope face's pitch tracker (`dsp::ScopeSettings`, clarity, note + cents; user 2026-12-17): it runs on the UI side from a tap, like the
   Spectrum face; no new audio-thread DSP. It names the nearest degree of the track's tuning, plus cents and Hz.
 - **D5 .als import uses pugixml** (MIT; pinned and recorded in `docs/DEPENDENCIES.md`); gzip through the zlib we
   already have. Session-view clips are skipped (we have no Session View) and counted in the import report.
