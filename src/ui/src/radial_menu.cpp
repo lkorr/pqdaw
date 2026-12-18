@@ -355,6 +355,7 @@ RadialMenu* openRadialMenu(Widget& from, const IRect& anchor, std::vector<Radial
   o.takeFocus = !options.modeless;
   o.onClosed = std::move(options.onClosed);
   options.onClosed = nullptr;
+  if (!options.avoid.empty()) options.avoid = OverlayLayer::anchorRect(from, options.avoid);  // BR17.A2
   if (options.layout == RadialLayout::Bands) {  // SX.5: the bands hug the anchor, centred on bandX (mapped like it)
     options.around = a;
     options.bandX = mapBandX(from, anchor, options.bandX);
@@ -866,6 +867,19 @@ void RadialMenu::layoutBands() {
     if (nr[b] == 0) continue;
     y0[b] = clampAxis(y0[b], static_cast<float>(vp.y) + edge, static_cast<float>(vp.bottom()) - edge - bh[b]);
     x0[b] = clampAxis(X - 0.5f * bw[b], static_cast<float>(vp.x) + edge, static_cast<float>(vp.right()) - edge - bw[b]);
+    // BR17.A2: clamped over the rectangle (it fits neither above nor below): beside it, right else left.
+    if (!A.empty() && y0[b] < static_cast<float>(A.bottom()) && y0[b] + bh[b] > static_cast<float>(A.y) &&
+        x0[b] < static_cast<float>(A.right()) && x0[b] + bw[b] > static_cast<float>(A.x)) {
+      const float right = static_cast<float>(A.right()) + gap_, left = static_cast<float>(A.x) - gap_ - bw[b];
+      float bx = -1.0f;
+      if (right + bw[b] <= static_cast<float>(vp.right()) - edge) bx = right;
+      else if (left >= static_cast<float>(vp.x) + edge) bx = left;
+      if (bx >= 0.0f) {
+        x0[b] = bx;
+        y0[b] = clampAxis(static_cast<float>(A.y) + 0.5f * static_cast<float>(A.h) - 0.5f * bh[b], static_cast<float>(vp.y) + edge,
+                          static_cast<float>(vp.bottom()) - edge - bh[b]);
+      }
+    }
     y0[b] = std::round(y0[b]);
     x0[b] = std::round(x0[b]);
     bandRect_[b] = {static_cast<int32_t>(x0[b]), static_cast<int32_t>(y0[b]), static_cast<int32_t>(std::ceil(bw[b])),
@@ -927,8 +941,29 @@ void RadialMenu::relayout() {
     layoutRing0();
     const float R0 = ringRadius_[0];
     const float m = R0 + ringExt_[0] + s.exact(kEdge);
-    centre_ = {clampAxis(anchor_.x, static_cast<float>(vp.x) + m, static_cast<float>(vp.right()) - m),
-               clampAxis(anchor_.y, static_cast<float>(vp.y) + m, static_cast<float>(vp.bottom()) - m)};
+    auto clampC = [&](Vec2 c) {
+      return Vec2{clampAxis(c.x, static_cast<float>(vp.x) + m, static_cast<float>(vp.right()) - m),
+                  clampAxis(c.y, static_cast<float>(vp.y) + m, static_cast<float>(vp.bottom()) - m)};
+    };
+    centre_ = clampC(anchor_);
+    if (const IRect& A = options_.avoid; !A.empty()) {
+      // BR17.A2: above the rectangle, else below, right, left — the first clear of it; else the one covering least.
+      const float halo = R0 + ringExt_[0] + gap_;
+      const float cx = static_cast<float>(A.x) + 0.5f * static_cast<float>(A.w), cy = static_cast<float>(A.y) + 0.5f * static_cast<float>(A.h);
+      const Vec2 cand[4] = {{cx, static_cast<float>(A.y) - halo}, {cx, static_cast<float>(A.bottom()) + halo},
+                            {static_cast<float>(A.right()) + halo, cy}, {static_cast<float>(A.x) - halo, cy}};
+      int64_t best = -1;
+      for (const Vec2& w : cand) {
+        const Vec2 c = clampC(w);
+        const IRect o = intersect(discRect(c, halo - gap_), A);
+        const int64_t cover = o.empty() ? 0 : int64_t{o.w} * o.h;
+        if (best < 0 || cover < best) {
+          best = cover;
+          centre_ = c;
+        }
+        if (cover == 0) break;
+      }
+    }
     for (const Slot& sl : slots_) {
       float a = sl.angle - 0.5f * sl.tw / R0;  // a run's items side by side, clockwise
       for (int32_t k = 0; k < sl.count; ++k) {
@@ -1696,6 +1731,10 @@ bool RadialMenu::onKey(const KeyEvent& e) {
   if (!e.down) return !(options_.modeless && typing_ < 0);
   ensureLayout();
   if (closed_) return true;
+  if (typing_ < 0 && options_.keyHook && options_.keyHook(e)) {  // BR17.A2: the opener's key (Space: play / stop)
+    dropText_ = true;
+    return true;
+  }
   if (keyNode_ >= 0 && typing_ < 0) {  // BR.Q: the key-focused control's keys; any other key drops the key focus
     if (isModifierKey(e.key)) return !options_.modeless;
     // (During a drag the pointer holds the control: its keys are not the key focus's — Esc ends the drag as before.)
@@ -1838,6 +1877,10 @@ bool RadialMenu::onText(const TextEvent& e) {
   if (options_.modeless && typing_ < 0) return false;
   if (closed_) return true;
   const std::string_view t = e.text();
+  if (dropText_) {  // BR17.A2: the text of a key the opener took
+    dropText_ = false;
+    if (t == " ") return true;
+  }
   for (const char c : t)
     if (static_cast<unsigned char>(c) < 0x20) return true;
   if (t.empty()) return true;

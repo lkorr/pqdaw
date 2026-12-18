@@ -77,6 +77,13 @@
 // Bands: RadialMenuOptions::note is a line of small text under the lower band's rows (read with the values; empty:
 // none; the band grows to hold it) — why a popover's action cannot act right now.
 //
+// BR17.A2: RadialMenuOptions::avoid (rings): a rectangle the rings must not cover (the notes a menu acts on). The rings
+// are centred above it, else below, else right, else left of it — the first place where ring 0 and its halo fit the
+// window clear of it; when none does, the one covering least of it. Bands: a band that fits neither side goes BESIDE
+// `around` (right, else left), vertically centred on it, before it would be clamped over it.
+// RadialMenuOptions::keyHook: keys the opener takes before the menu (the transport's Space while a menu is open): true
+// = used (the text the key types is dropped, so the filter does not get it).
+//
 // Look: theme tokens only (menu, surface, selection, accent, control, text); glyphs in SceneFonts::symbol (18 SemiBold)
 // when they fit the bubble, else the theme's title font; a leaf's name shows in a tag outside its bubble while it is
 // highlighted. A 120 ms open animation (rings grow from 70 %, fade in); there is no reduced-motion setting yet
@@ -224,6 +231,11 @@ struct RadialMenuOptions {
   std::function<void(std::string_view key)> onAction;
   // BR17.A: bands: a line under the lower band (read with the values; "" none).
   std::function<std::string()> note;
+  // BR17.A2: rings: what the rings keep clear of (see the header; device px in the overlay layer's tree — openRadialMenu
+  // maps it from the opener's tree). Empty: centred on the anchor.
+  IRect avoid{};
+  // BR17.A2: keys the opener takes first (true: used).
+  std::function<bool(const KeyEvent&)> keyHook;
 };
 
 class RadialMenu : public Widget {
@@ -424,6 +436,7 @@ private:
   TextBuffer typeIn_;
   std::string centreText_;
   std::string note_;       // BR17.A: bands
+  bool dropText_ = false;  // BR17.A2: the key hook used a key: its text event is dropped
   IRect noteRect_{};       // where it is drawn (device px; empty: none)
   int32_t infoNode_ = -1;  // the item info() last reported (infoChanged when the highlight moves)
   float innerR_ = 0.0f;    // BR17.A: the inner ring's bubble radius (0: no inner items)

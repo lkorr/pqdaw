@@ -89,7 +89,23 @@ TEST_CASE("transform menu (real dispatch): Ctrl+Q at the pointer, a pick preview
   RadialMenu& ring = radial(r);
   CHECK_FALSE(ring.bands());
   CHECK(ring.centreText() == "Transform\n3 notes");
-  CHECK(ring.centre().x == doctest::Approx(over.x).epsilon(0.02));  // at the pointer (it may shift to stay on screen)
+  // BR17.A2: not on the pointer any more — the ring keeps clear of the notes (it was centred at the pointer, over them).
+  {
+    IRect notes{};
+    for (const doc::Note& n : r.clip().notes) {
+      const IRect nr = r.view->noteRect(n.id);
+      notes = notes.empty() ? nr : IRect{std::min(notes.x, nr.x), std::min(notes.y, nr.y),
+                                         std::max(notes.right(), nr.right()) - std::min(notes.x, nr.x),
+                                         std::max(notes.bottom(), nr.bottom()) - std::min(notes.y, nr.y)};
+    }
+    for (int32_t i = 0; i < ring.itemCount(); ++i) {
+      if (!ring.shown(i)) continue;
+      const Vec2 c = ring.centreOf(i);
+      const float rr = ring.radiusOf(i);
+      CHECK_MESSAGE((c.x + rr <= notes.x || c.x - rr >= notes.right() || c.y + rr <= notes.y || c.y - rr >= notes.bottom()),
+                    ring.keyOf(i));
+    }
+  }
   for (const doc::ops::TransformKind k : {doc::ops::TransformKind::Arpeggiate, doc::ops::TransformKind::Strum,
                                           doc::ops::TransformKind::Humanize, doc::ops::TransformKind::Velocity})
     CHECK(ring.find(transformKey(k)) >= 0);
@@ -489,4 +505,58 @@ TEST_CASE("render: pianoroll-transform-ring (BR17.A: the Ctrl+Q menu — the tra
 TEST_CASE("render: pianoroll-transform-arpeggiate (BR17.A: the Arpeggiate popover — the module's styles, Steps, Distance — "
           "previewing on a staggered chord) matches the golden image") {
   checkGolden("pianoroll-transform-arpeggiate");
+}
+
+// BR17.A2 (tickets 2026-12-17_22-03-02, 22-04-50).
+TEST_CASE("transform menu (BR17.A2, real dispatch): Space plays and stops while the ring or a popover is open (the ring's "
+          "filter does not get it); a tall selection: the popover's bands do not cover the notes") {
+  Roll r;
+  r.focusNotes();
+  // A tall chord: two octaves and more, most of the visible rows.
+  const std::vector<doc::NoteId> chord = r.chord({-12, -5, 0, 4, 7, 12, 16, 19}, kQ, 2 * kQ);
+  r.select(chord);
+  const Vec2 over = r.at(static_cast<double>(kQ) * 1.5, 4);
+  r.d.move(over);
+  CHECK(r.d.press("Ctrl+Q") == KeyResult::Action);
+  settle(r);
+  RadialMenu& ring = radial(r);
+  CHECK_FALSE(r.ctx.playing());
+  CHECK(r.d.press("Space") != KeyResult::Unhandled);
+  r.d.type(" ");
+  r.d.step();
+  CHECK(r.ctx.playing());
+  CHECK(ring.filter().empty());  // the space typed nothing
+  CHECK(topRadial(r) == &ring);
+  CHECK(r.d.press("Space") != KeyResult::Unhandled);
+  r.d.step();
+  CHECK_FALSE(r.ctx.playing());
+
+  clickItem(r, "arpeggiate");
+  settle(r);
+  RadialMenu& pop = radial(r);
+  REQUIRE(pop.bands());
+  CHECK(r.ctx.store().inGesture());
+  CHECK(r.d.press("Space") != KeyResult::Unhandled);
+  r.d.step();
+  CHECK(r.ctx.playing());  // the previewed arpeggio is what plays
+  CHECK(topRadial(r) == &pop);
+  CHECK(r.ctx.store().inGesture());
+  CHECK(r.d.press("Space") != KeyResult::Unhandled);
+  r.d.step();
+  CHECK_FALSE(r.ctx.playing());
+  // The bands clear of the notes (beside them when neither above nor below has room).
+  IRect notes{};
+  for (const doc::Note& n : r.clip().notes) {
+    const IRect nr = r.view->noteRect(n.id);
+    notes = notes.empty() ? nr : IRect{std::min(notes.x, nr.x), std::min(notes.y, nr.y),
+                                       std::max(notes.right(), nr.right()) - std::min(notes.x, nr.x),
+                                       std::max(notes.bottom(), nr.bottom()) - std::min(notes.y, nr.y)};
+  }
+  for (int32_t b = 0; b < 2; ++b) {
+    const IRect band = pop.bandRect(b);
+    if (band.empty()) continue;
+    CHECK((band.bottom() <= notes.y || band.y >= notes.bottom() || band.right() <= notes.x || band.x >= notes.right()));
+  }
+  CHECK(r.d.press("Escape") != KeyResult::Unhandled);
+  r.d.step();
 }
