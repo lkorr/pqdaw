@@ -237,7 +237,9 @@ std::string formatValue(const ParamInfo& p, double v) {
     case DisplayUnit::Seconds:  // Live: "12.0 ms", "450 ms", "1.20 s"
       return atLeast(d, 1000.0) ? fmt("%.2f s", d / 1000.0) : fmt(atLeast(d, 100.0) ? "%.0f ms" : "%.1f ms", d);
     default:
-      if (p.steps > 1) return fmt("%.0f", v);
+      // (whole-number values — a stepped param, or a curve stepping by whole numbers: Notches, stage counts — read as
+      // integers, as formatCurveUnits does)
+      if (p.steps > 1 || (p.curve.step >= 1.0 && std::floor(p.curve.step) == p.curve.step)) return fmt("%.0f", v);
       return fmt(atLeast(std::fabs(v), 10.0) ? "%.1f" : "%.2f", v);
   }
 }
