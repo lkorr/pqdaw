@@ -9,9 +9,11 @@
 
 namespace pq::views::panel::test {
 
-// Shows (x, y) as the plot's live dot (and, without a static curve, sweeps it). False: not a plot.
+// Shows (x, y) as the plot's live dot and sweeps it (as an output frame of the tap: off the curve, the plot draws the
+// sweep). False: not a plot.
 bool showPlotDot(Element& e, double x, double y);
-// The y the plot's static curve draws at `x` (as of its last paint); nullopt: not a plot, or no curve.
+// The y the plot draws at `x` (as of its last paint): its static curve, or (no curve, or LF.3: the output departs from
+// it) the swept output there, else the curve; nullopt: not a plot, or nothing drawn there.
 std::optional<double> plotDrawn(const Element& e, double x);
 
 }  // namespace pq::views::panel::test

@@ -1283,6 +1283,9 @@ BlockSet lfoBlocks(IdSource& ids, const StockModuleOptions& o, LfoRoles* roles, 
   const Sig shape = k.val("Shape", stepped(static_cast<double>(kLfoShapeCount)), 0.0);
   const Sig sync = k.val("Sync", stepped(2), 0.0);
   const Sig rate = k.val("Rate", octave(0.01, 40.0, dsp::CurveUnit::Hz), 1.0);
+  // LF.3: the Hz range — LFO (Rate, 0.01 … 40 Hz) or Audio (Audio Rate, 1 Hz … 20 kHz: an oscillator); a structural switch.
+  const Sig range = k.val("Range", stepped(2), 0.0);
+  const Sig audioRate = k.val("Audio Rate", octave(1.0, 20000.0, dsp::CurveUnit::Hz), 110.0);
   const Sig division = k.val("Sync Rate", stepped(static_cast<double>(kLfoSyncRateCount)), static_cast<double>(kLfoSyncRateDefault));
   const Sig depth = k.val("Depth", linear(0.0, 1.0, dsp::CurveUnit::Percent), 1.0);
   const Sig offset = k.val("Offset", detent(linear(-1.0, 1.0), 0.0), 0.0);
@@ -1294,6 +1297,7 @@ BlockSet lfoBlocks(IdSource& ids, const StockModuleOptions& o, LfoRoles* roles, 
   r.shape = shape.dev, r.sync = sync.dev, r.rate = rate.dev, r.syncRate = division.dev, r.depth = depth.dev;
   r.offset = offset.dev, r.phase = phase.dev, r.jitter = jitter.dev, r.smooth = smooth.dev, r.hold = hold.dev;
   r.retrigger = retrig.dev;
+  r.range = range.dev, r.audioRate = audioRate.dev;
   // (Hold reaches no choice's index: a runtime switch, so the phasor and the latch keep their state through it.)
   const Sig running = k.op("sub", "1 - hold", {{"a", k.k(1.0)}, {"b", hold}});
   std::vector<Sig> invBeats;
@@ -1302,7 +1306,8 @@ BlockSet lfoBlocks(IdSource& ids, const StockModuleOptions& o, LfoRoles* roles, 
   // The cycle's rate in Hz (param rate; 0 while held): the jitter's steps and the smoothing's time follow it.
   const Sig bps = k.op("mul", "bpm / 60", {{"a", k.op("transport.bpm", "bpm", {})}, {"b", k.k(1.0 / 60.0)}});
   const Sig syncHz = k.op("mul", "bpm / 60 / beats", {{"a", bps}, {"b", perBeat}});
-  const Sig cycleHz = k.op("mul", "cycle Hz", {{"a", k.choose(sync, std::array<Sig, 2>{rate, syncHz}, "Hz?")}, {"b", running}});
+  const Sig freeHz = k.choose(range, std::array<Sig, 2>{rate, audioRate}, "range");
+  const Sig cycleHz = k.op("mul", "cycle Hz", {{"a", k.choose(sync, std::array<Sig, 2>{freeHz, syncHz}, "Hz?")}, {"b", running}});
   // Retrigger: Off / Note / Bar.
   const Sig never = k.op("lt", "false", {{"a", k.k(1.0)}, {"b", k.k(0.0)}});
   // Note: a voice's start in a voice context (an LFO inside an instrument), and the rising edge of what is cabled into
@@ -1314,7 +1319,7 @@ BlockSet lfoBlocks(IdSource& ids, const StockModuleOptions& o, LfoRoles* roles, 
   const Sig bar = k.op("rise", "bar starts", {{"x", barWrap}});
   const Sig trig = k.choose(retrig, std::array<Sig, 3>{never, note, bar}, "retrigger");
   // Free: the phasor, reset by the trigger.
-  const Sig free = k.op("phasor", "free phase", {{"hz", k.op("mul", "rate x running", {{"a", rate}, {"b", running}})}, {"reset", trig}});
+  const Sig free = k.op("phasor", "free phase", {{"hz", k.op("mul", "rate x running", {{"a", freeHz}, {"b", running}})}, {"reset", trig}});
   // Sync: the song's beat (counted from the last trigger) in cycles, held by a latch while Hold is on.
   const Sig beat = k.op("transport.beat", "beat", {});
   const Sig sinceNote = k.op("sub", "since note", {{"a", beat}, {"b", k.op("samplehold", "note beat", {{"x", beat}, {"trig", note}})}});
@@ -1325,7 +1330,8 @@ BlockSet lfoBlocks(IdSource& ids, const StockModuleOptions& o, LfoRoles* roles, 
   const Sig ph = k.choose(sync, std::array<Sig, 2>{free, held}, "sync?");
   // One channel's wave from a phase: the Wave group (In = the phase, Out = Offset + Depth · shape(phase + Phase)), Random
   // / Wander after it, then Jitter and Smooth. FX.1: a stereo LFO runs it twice (the right channel's phase offset).
-  auto channel = [&](const Sig& chPh, const std::string& suffix, DeviceId& waveOutGroup) -> Sig {
+  const Sig sr = k.op("sr", "sr", {});  // (LF.3: the band-limiting's phase step)
+  auto channel = [&](const Sig& chPh, const Sig& chHz, const std::string& suffix, DeviceId& waveOutGroup) -> Sig {
     const DeviceId wave = ids.device();
     {
       auto g = std::make_shared<Device>(*makeGroup(wave));
@@ -1368,7 +1374,36 @@ BlockSet lfoBlocks(IdSource& ids, const StockModuleOptions& o, LfoRoles* roles, 
     const Sig wander = k.op("noise_step", "Wander" + suffix, {{"rate", k.k(0.0)}, {"trig", wrapped}, {"smooth", k.k(1.0)}});
     const Sig drawn = k.op("select", "random?", {{"cond", k.op("lt", "shape < 6", {{"a", shape}, {"b", k.k(5.5)}})}, {"a", random}, {"b", wander}});
     const Sig randomOut = k.op("muladd", "offset + depth x random", {{"a", depth}, {"b", drawn}, {"c", offset}});
-    const Sig waveOut = k.op("select", "periodic?", {{"cond", k.op("lt", "shape < 5", {{"a", shape}, {"b", k.k(4.5)}})}, {"a", Sig{wave, std::string(kMainPort)}}, {"b", randomOut}});
+    const Sig naive = k.op("select", "periodic?", {{"cond", k.op("lt", "shape < 5", {{"a", shape}, {"b", k.k(4.5)}})}, {"a", Sig{wave, std::string(kMainPort)}}, {"b", randomOut}});
+    // LF.3: at the Audio range the Saw and Square jumps are band-limited by a polyBLEP (the two-sample polynomial residual
+    // of a band-limited step) at each jump of the naive wave: with x the signed distance to the jump in phase steps
+    // dt = Hz / sr, the residual is −sgn(x) · max(0, 1 − |x|)² (−(1 − x)² just after, (1 + x)² just before). The Sine
+    // needs none; the Triangle's corners (harmonics falling 12 dB / octave) stay naive. Outside the Wave group, so the
+    // drawn curve is the ideal shape; lowered only at the Audio range (the choice below is structural). (Atoms, not a
+    // kernel of its own: ~38 blocks a channel in the document, none of them lowered at the LFO range.)
+    const Sig dt = k.op("max", "dt" + suffix, {{"a", k.op("div", "Hz / sr" + suffix, {{"a", chHz}, {"b", sr}})}, {"b", k.k(1e-9)}});
+    auto blep = [&](const Sig& from, const std::string& n) {  // from: the phase measured from half a cycle before the jump
+      const Sig x = k.op("div", n + " x", {{"a", k.op("sub", n + " - 1/2", {{"a", from}, {"b", k.k(0.5)}})}, {"b", dt}});
+      const Sig w = k.op("max", n + " window", {{"a", k.op("sub", n + " 1 - |x|", {{"a", k.k(1.0)}, {"b", k.op("abs", n + " |x|", {{"x", x}})}})}, {"b", k.k(0.0)}});
+      const Sig w2 = k.op("mul", n + " w^2", {{"a", w}, {"b", w}});
+      // (the sign arithmetically, not a select: a runtime signal into a choice would make Hold, upstream of dt, structural)
+      const Sig before = k.op("gate_to_real", n + " before?", {{"gate", k.op("lt", n + " x < 0", {{"a", x}, {"b", k.k(0.0)}})}});
+      return k.op("mul", n, {{"a", w2}, {"b", k.op("muladd", n + " +-1", {{"a", before}, {"b", k.k(2.0)}, {"c", k.k(-1.0)}})}});
+    };
+    const Sig u0 = k.op("frac", "jump 0" + suffix, {{"x", k.op("add", "+ phase (jumps)" + suffix, {{"a", chPh}, {"b", phase}})}});
+    const Sig u5 = k.op("frac", "jump 1/2" + suffix, {{"x", k.op("add", "+ 1/2" + suffix, {{"a", u0}, {"b", k.k(0.5)}})}});
+    const Sig b0 = blep(u5, "blep 0" + suffix), b5 = blep(u0, "blep 1/2" + suffix);
+    // (per shape: Sine, Triangle none; Saw Up falls at 1/2 past its jump point, Saw Down rises there; Square rises at 0
+    // and falls at 1/2)
+    const std::array<Sig, 5> fixes = {k.k(0.0), k.k(0.0), k.op("neg", "saw up fix" + suffix, {{"x", b5}}), b5,
+                                      k.op("sub", "square fix" + suffix, {{"a", b0}, {"b", b5}})};
+    Sig fix = k.k(0.0);  // (Random, Wander: none)
+    for (size_t i = fixes.size(); i-- > 0;) {
+      const Sig below = k.op("lt", "fix shape < " + std::to_string(i + 1) + suffix, {{"a", shape}, {"b", k.k(static_cast<double>(i) + 0.5)}});
+      fix = k.op("select", "fix " + std::to_string(i) + suffix, {{"cond", below}, {"a", fixes[i]}, {"b", fix}});
+    }
+    const Sig limited = k.op("muladd", "band-limited" + suffix, {{"a", depth}, {"b", fix}, {"c", naive}});
+    const Sig waveOut = k.choose(range, std::array<Sig, 2>{naive, limited}, "audio?" + suffix);
     // Jitter and Smooth, each switched in by its control above 0 (a structural choice).
     const Sig noise = k.op("noise_step", "jitter noise" + suffix, {{"rate", k.op("mul", "16 per cycle", {{"a", cycleHz}, {"b", k.k(16.0)}})}, {"smooth", k.k(1.0)}});
     const Sig jittered = k.op("muladd", "+ jitter", {{"a", k.op("mul", "jitter x depth", {{"a", jitter}, {"b", depth}})}, {"b", noise}, {"c", waveOut}});
@@ -1378,7 +1413,7 @@ BlockSet lfoBlocks(IdSource& ids, const StockModuleOptions& o, LfoRoles* roles, 
     const Sig smoothed = k.op("follow", "smoothed" + suffix, {{"x", j}, {"attack", time}, {"release", time}});
     return k.op("select", "smooth?", {{"cond", k.op("gt", "smooth > 0", {{"a", smooth}, {"b", k.k(0.0)}})}, {"a", smoothed}, {"b", j}});
   };
-  const Sig lfo = channel(ph, "", r.wave);
+  const Sig lfo = channel(ph, cycleHz, "", r.wave);
   k.out(lfo);
   if (stereo) {
     // FX.1: the right channel's phase: the left's, or (Spin above 0: off at zero) its own at the rate · (1 + Spin),
@@ -1387,14 +1422,14 @@ BlockSet lfoBlocks(IdSource& ids, const StockModuleOptions& o, LfoRoles* roles, 
     const Sig spin = offAtZero(k, "Spin");
     r.stereoPhase = stereoPhase.dev, r.spin = spin.dev;
     const Sig faster = k.op("add", "1 + spin", {{"a", k.k(1.0)}, {"b", spin}});
-    const Sig hzR = k.op("mul", "rate x running x spin", {{"a", k.op("mul", "rate x running R", {{"a", rate}, {"b", running}})}, {"b", faster}});
+    const Sig hzR = k.op("mul", "rate x running x spin", {{"a", k.op("mul", "rate x running R", {{"a", freeHz}, {"b", running}})}, {"b", faster}});
     const Sig freeR = k.op("phasor", "free phase R", {{"hz", hzR}, {"reset", trig}});
     const Sig songR = k.op("frac", "song phase R", {{"x", k.op("mul", "x spin", {{"a", k.op("mul", "beats x rate R", {{"a", fromTrig}, {"b", perBeat}})}, {"b", faster}})}});
     const Sig heldR = k.op("latch", "hold R", {{"x", songR}, {"enable", k.op("lt", "not held R", {{"a", hold}, {"b", k.k(0.5)}})}});
     const Sig spun = k.choose(sync, std::array<Sig, 2>{freeR, heldR}, "sync R?");
     const Sig base = k.op("select", "spin?", {{"cond", k.op("gt", "spin > 0", {{"a", spin}, {"b", k.k(0.0)}})}, {"a", spun}, {"b", ph}});
     const Sig phR = k.op("frac", "right phase", {{"x", k.op("add", "+ stereo phase", {{"a", base}, {"b", stereoPhase}})}});
-    const Sig right = channel(phR, " R", r.waveR);
+    const Sig right = channel(phR, k.op("mul", "cycle Hz R", {{"a", cycleHz}, {"b", faster}}), " R", r.waveR);
     r.outR = right.dev;
     r.outRPort = right.port;
   }
@@ -1431,7 +1466,14 @@ Panel lfoPanel(const LfoRoles& r) {
   mode.setField(styleText("items", "Hz|note"));
   mode.setField(styleText("look", "icons"));
   p.elements.push_back(std::move(mode));
-  p.elements.push_back(shownWhen(ctl(5, "knob", 296, 8, 52, 58, r.rate), 4, {0.0}));
+  // LF.3: Hz shows Rate at the LFO range, Audio Rate at the Audio range (element 18, the Audio toggle).
+  PanelElement hzRate = ctl(5, "knob", 296, 8, 52, 58, r.rate);
+  hzRate.when = Visibility{4, {0.0}, {VisibilityTerm{18, {0.0}}}, true};
+  p.elements.push_back(std::move(hzRate));
+  PanelElement audio = ctl(19, "knob", 296, 8, 52, 58, r.audioRate);
+  audio.setField(styleText("label", "Rate"));
+  audio.when = Visibility{4, {0.0}, {VisibilityTerm{18, {1.0}}}, true};
+  p.elements.push_back(std::move(audio));
   PanelElement synced = ctl(6, "knob", 296, 8, 52, 58, r.syncRate);
   synced.setField(styleText("items", rates));
   synced.setField(styleText("label", "Rate"));
@@ -1441,12 +1483,14 @@ Panel lfoPanel(const LfoRoles& r) {
   p.elements.push_back(ctl(9, "knob", 184, 86, 52, 58, r.phase));
   p.elements.push_back(ctl(10, "knob", 240, 86, 52, 58, r.jitter));
   p.elements.push_back(ctl(11, "knob", 296, 86, 52, 58, r.smooth));
-  p.elements.push_back(button(ctl(12, "toggle", 356, 10, 52, 18, r.hold), "Hold"));
-  p.elements.push_back(caption(13, 356, 34, 52, 12, "Retrigger"));
-  p.elements.push_back(menu(ctl(14, "menu", 356, 46, 52, 18, r.retrigger), "Off|Note|Bar"));
-  p.elements.push_back(caption(16, 356, 70, 30, 12, "Trig"));  // the note gate's way in (Retrigger Note)
-  p.elements.push_back(element(17, "jack", 392, 71, 10, 10, inputBinding(r.trigger, "b")));
-  p.elements.push_back(element(15, "modsource", 370, 100, 24, 36, signalBinding(r.out, r.outPort)));
+  p.elements.push_back(button(ctl(12, "toggle", 356, 8, 52, 16, r.hold), "Hold"));
+  // LF.3: the Hz range: Audio takes Rate to 20 kHz (an oscillator); only in Hz (a synced rate has no range).
+  p.elements.push_back(shownWhen(button(ctl(18, "toggle", 356, 28, 52, 16, r.range), "Audio"), 4, {0.0}));
+  p.elements.push_back(caption(13, 356, 48, 52, 12, "Retrigger"));
+  p.elements.push_back(menu(ctl(14, "menu", 356, 60, 52, 18, r.retrigger), "Off|Note|Bar"));
+  p.elements.push_back(caption(16, 356, 84, 30, 12, "Trig"));  // the note gate's way in (Retrigger Note)
+  p.elements.push_back(element(17, "jack", 392, 85, 10, 10, inputBinding(r.trigger, "b")));
+  p.elements.push_back(element(15, "modsource", 370, 106, 24, 36, signalBinding(r.out, r.outPort)));
   return p;
 }
 

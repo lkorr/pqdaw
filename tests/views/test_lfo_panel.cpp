@@ -157,6 +157,54 @@ TEST_CASE("LF.1 LFO panel: the plot draws Wave's curve (Depth, Offset, Phase); a
   CHECK(panel::test::showPlotDot(random, 0.3, 0.4));
 }
 
+TEST_CASE("LF.3 LFO panel: the plot draws the output as it leaves (off the curve: what the dot swept); Audio sets the "
+          "Hz range and swaps the Rate knob") {
+  Scene s;
+  s.set("Shape", 1.0);  // Triangle
+  s.set("Smooth", 0.5);
+  s.show();
+  panel::Element& plot = s.element(doc::kLfoPlotId);
+  auto tri = [](double x) { return 4.0 * std::fabs(frac(x + 0.75) - 0.5) - 1.0; };
+  auto drawn = [&](double x) {
+    const std::optional<double> y = panel::test::plotDrawn(plot, x);
+    REQUIRE(y.has_value());
+    return *y;
+  };
+  constexpr double kStep = 1.0 / 512.0;
+  // An output on the curve: the curve.
+  for (double x = 0.0; x < 1.0; x += kStep) REQUIRE(panel::test::showPlotDot(plot, x, tri(x)));
+  CHECK(drawn(0.3) == doctest::Approx(tri(0.3)).epsilon(1e-2));
+  // A smoothed output (lower, later) over half a cycle: drawn where the dot passed, the rest as it was.
+  const auto smooth = [&](double x) { return 0.8 * tri(x - 0.05); };
+  for (double x = 0.0; x < 0.5; x += kStep) panel::test::showPlotDot(plot, x, smooth(x));
+  CHECK(std::fabs(drawn(0.2) - smooth(0.2)) < 0.03);
+  CHECK(std::fabs(drawn(0.2) - tri(0.2)) > 0.1);  // (0.48 against 0.8)
+  CHECK(std::fabs(drawn(0.75) - tri(0.75)) < 0.03);
+  // A whole cycle back on the curve: the curve again.
+  for (double x = 0.0; x < 1.0; x += kStep) panel::test::showPlotDot(plot, x, tri(x));
+  CHECK(drawn(0.3) == doctest::Approx(tri(0.3)).epsilon(1e-2));
+  // Audio (clicked through the window): the Range switch, the Rate knob swapped for Audio Rate; hidden when synced.
+  panel::GroupPanelFace& f = *s.host->panelFace();
+  const int32_t audio = f.indexOf(18), rate = f.indexOf(5), audioRate = f.indexOf(19);
+  REQUIRE(audio >= 0);
+  REQUIRE(rate >= 0);
+  REQUIRE(audioRate >= 0);
+  CHECK(f.shown(static_cast<size_t>(rate)));
+  CHECK_FALSE(f.shown(static_cast<size_t>(audioRate)));
+  const doc::PanelElement& b = f.element(static_cast<size_t>(audio)).desc();
+  s.d->click({(b.x + 0.5f * b.w) * kScale, (b.y + 0.5f * b.h) * kScale});
+  CHECK(s.units("Range") == doctest::Approx(1.0));
+  s.repaint();
+  panel::GroupPanelFace& g = *s.host->panelFace();
+  CHECK_FALSE(g.shown(static_cast<size_t>(g.indexOf(5))));
+  CHECK(g.shown(static_cast<size_t>(g.indexOf(19))));
+  s.set("Sync", 1.0);
+  s.repaint();
+  panel::GroupPanelFace& h = *s.host->panelFace();
+  CHECK_FALSE(h.shown(static_cast<size_t>(h.indexOf(18))));
+  CHECK_FALSE(h.shown(static_cast<size_t>(h.indexOf(19))));
+}
+
 TEST_CASE("render: lfo-panel-live (LF.1, 2x): Triangle, synced 1/4D, Depth 80 %, Phase 1/4, Jitter 20 %, the dot at 0.3") {
   Scene s;
   s.set("Shape", 1.0);

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <unordered_map>
 #include <unordered_set>
 
 #include "../common/paint.h"
@@ -627,9 +628,16 @@ bool CableLayer::refresh() {
   // TX.all-free: the shown track's main path is drawn above (chainLinks): its links are not drawn again.
   // The shown track's blocks: a main link touching none of them (nor its source or mixer) is never drawn here, and is
   // skipped before any lookup (a project has one per block).
-  std::unordered_set<uint32_t> shownBlocks;
+  // LF.3: each with its place (the wires of the shown track's blocks are looked up here, not by a walk of the project per
+  // end: a module's inner wires — dozens per LFO — made the refresh devices × wires).
+  std::unordered_map<uint32_t, doc::DeviceLoc> shownBlocks;
   if (shownTrack != nullptr)
-    for (const doc::DevicePtr& d : shownTrack->devices) shownBlocks.insert(d->id.value);
+    for (uint32_t i = 0; i < shownTrack->devices.size(); ++i)
+      shownBlocks.emplace(shownTrack->devices[i]->id.value, doc::DeviceLoc{shownTrack, shownTrack->devices[i].get(), i});
+  auto locOf = [&](doc::DeviceId id) {
+    const auto it = shownBlocks.find(id.value);
+    return it != shownBlocks.end() ? it->second : doc::findDevice(p, id);
+  };
   // PF.2: a cable has an end here only on the shown chain (its blocks, its note source): every other wire is skipped
   // before any lookup — this runs on every layout pass (an S-drag step in the project patch view: 8.5k wires).
   static const doc::WireList noWires;
@@ -645,11 +653,8 @@ bool CableLayer::refresh() {
     if (w.mainLink() && !(w.fromNoteSource() ? w.noteSource == shown : shownBlocks.count(w.from.value) != 0) &&
         !(w.toMixer() ? w.mixer == shown : shownBlocks.count(w.to.value) != 0))
       continue;
-    const doc::DeviceLoc from = w.fromNoteSource() ? doc::DeviceLoc{} : doc::findDevice(p, w.from), to = doc::findDevice(p, w.to);
+    const doc::DeviceLoc from = w.fromNoteSource() ? doc::DeviceLoc{} : locOf(w.from), to = locOf(w.to);
     if ((!w.fromNoteSource() && from.device == nullptr) || to.device == nullptr) continue;  // (into a mixer: the circuit's)
-    // TX.all-free: a main port by name (kMainPort: its first output, its main input).
-    const std::string port = w.port.empty() && from.device != nullptr ? doc::mainPortsOf(*from.device, ctx_.deviceLibrary()).out : w.port;
-    const std::string param = w.param.empty() ? doc::mainPortsOf(*to.device, ctx_.deviceLibrary()).in : w.param;
     // TX.groups: a wire inside a group (between its members and terminals) is drawn by the group's panel.
     if (from.device != nullptr) {
       // GU.9: a group end is its group by its terminals (In / Out); by its main ports it is a member of its parent.
@@ -659,6 +664,9 @@ bool CableLayer::refresh() {
       // TX.free-rack: between two devices of the free-device rack: drawn by the rack's canvas.
       if (chain != nullptr && chain->inFreeRack(w.from) && chain->inFreeRack(w.to)) continue;
     }
+    // TX.all-free: a main port by name (kMainPort: its first output, its main input).
+    const std::string port = w.port.empty() && from.device != nullptr ? doc::mainPortsOf(*from.device, ctx_.deviceLibrary()).out : w.port;
+    const std::string param = w.param.empty() ? doc::mainPortsOf(*to.device, ctx_.deviceLibrary()).in : w.param;
     Cable c;
     c.wire = w.id;
     c.key = w.id.value;

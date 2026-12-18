@@ -9,6 +9,7 @@
 //   hold       Hold (automated on at beat 1) freezes the output where it was, free and synced
 //   retrigger  Bar restarts the phase at the bar (free and synced); Note at each note-on
 //   CPU        what each control costs: the atoms of the optimised program (structural switches compile nothing)
+//   audio      LF.3: Range Audio — a 1 kHz sine's period; 5 kHz Saw / Square aliases > 10 dB under a naive wave's
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -361,4 +362,71 @@ TEST_CASE("LF.1 interpreter == JIT (Wander, Jitter, Smooth, synced, retriggered 
   for (size_t n = 0; n < interp.size(); ++n) most = std::max(most, std::fabs(static_cast<double>(interp[n]) - jit[n]));
   MESSAGE("|interpreter - JIT| ≤ " << most);
   CHECK(most < 1e-5);
+}
+
+namespace {
+
+// |DFT of x at f Hz|² over x's frames (f a whole number of cycles over them: an exact bin).
+double powerAt(const std::vector<double>& x, double f) {
+  double re = 0.0, im = 0.0;
+  for (size_t n = 0; n < x.size(); ++n) {
+    const double a = kTwoPi * f * static_cast<double>(n) / kRate;
+    re += x[n] * std::cos(a);
+    im -= x[n] * std::sin(a);
+  }
+  return re * re + im * im;
+}
+// The power of a 5 kHz wave's aliases (harmonics 5 … 14 folded about 24 kHz) relative to its fundamental, in dB.
+double aliasDb(const std::vector<double>& x) {
+  double alias = 0.0;
+  for (int h = 5; h <= 14; ++h) {
+    double f = std::fmod(5000.0 * h, kRate);
+    if (f > kRate / 2) f = kRate - f;
+    alias += powerAt(x, f);
+  }
+  return 10.0 * std::log10(alias / powerAt(x, 5000.0));
+}
+
+}  // namespace
+
+TEST_CASE("LF.3 Range Audio: Rate up to 20 kHz (an oscillator); Saw and Square band-limited; at LFO none of it compiled") {
+  Rig r;
+  const int atoms0 = [&] {
+    int n = 0;
+    for (const auto& [name, c] : atomsOf(r.store.current())) n += c;
+    return n;
+  }();
+  r.set("Range", 1.0);
+  r.set("Audio Rate", 1000.0);
+  int atoms1 = 0;
+  for (const auto& [name, c] : atomsOf(r.store.current())) atoms1 += c;
+  MESSAGE("atoms: LFO range " << atoms0 << ", Audio range " << atoms1);
+  CHECK(atoms1 > atoms0);  // the band-limiting, only at the Audio range
+  // A 1 kHz sine: 1000 rising zero crossings a second.
+  {
+    const std::vector<float> out = r.out(static_cast<uint32_t>(kSettle + kRate));
+    int rises = 0;
+    for (size_t n = kSettle + 1; n < out.size(); ++n) rises += out[n - 1] < 0.0f && out[n] >= 0.0f ? 1 : 0;
+    MESSAGE("1 kHz sine: " << rises << " rising zero crossings in 1 s");
+    CHECK(std::abs(rises - 1000) <= 1);
+  }
+  // A 5 kHz Saw Up and Square: their aliases (relative to the fundamental) well under a naive wave's.
+  r.set("Audio Rate", 5000.0);
+  const size_t frames = 9600;  // 1000 cycles: every frequency below an exact bin
+  for (const int shape : {2, 3, 4}) {
+    CAPTURE(shape);
+    r.set("Shape", shape);
+    const std::vector<float> out = r.out(static_cast<uint32_t>(kSettle + frames));
+    std::vector<double> x(out.begin() + static_cast<std::ptrdiff_t>(kSettle), out.end()), naive(frames);
+    for (size_t n = 0; n < frames; ++n) naive[n] = shapeAt(shape, 5000.0 * static_cast<double>(n) / kRate + 0.1);
+    const double limited = aliasDb(x), plain = aliasDb(naive);
+    MESSAGE("shape " << shape << ": aliases " << limited << " dB under the fundamental (naive " << plain << " dB)");
+    CHECK(limited < plain - 10.0);
+    CHECK(powerAt(x, 5000.0) > 0.5 * powerAt(naive, 5000.0));  // (the fundamental kept: within 3 dB)
+  }
+  r.set("Range", 0.0);
+  r.set("Shape", 0.0);  // (as atoms0 was counted: the shape is a literal the optimiser folds)
+  int atoms2 = 0;
+  for (const auto& [name, c] : atomsOf(r.store.current())) atoms2 += c;
+  CHECK(atoms2 == atoms0);
 }
