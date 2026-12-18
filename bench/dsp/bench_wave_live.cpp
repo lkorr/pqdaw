@@ -10,6 +10,10 @@
 //   wavelive/region os 16 (ticket CP.2, k of 8) CP.2: the 12-16_16-37-20 Basic Synth's Wavetable (Bend 0.88 and bias 0.41
 //                                            held, pd and fold per sample, corrections on, its auto ×16) with k of the
 //                                            group's 8 lanes occupied (KernelArgs::laneMask: k ≤ 6 runs per lane)
+//   wavelive/region os 16 (ticket CP.2, 1 of 8, per frame) CP.3 (ticket 2026-12-17_23-52-58): the same region entered
+//                                            once per BASE frame (os frames a call), as a feedback loop through the
+//                                            region runs it — the per-call cost of the three kernels; "per region
+//                                            frame": the live kernel one ×16 frame a call (a loop run inside the region)
 //   wavelive/shape region os 2 (ADAA)        Shape mode's region at ×2: oversample_up, wavetable_shape, oversample_down
 //   wavelive/shape atom (ADAA)               wavetable_shape alone at the base rate
 //   wavelive/shaper atom (plain, no ADAA)    the plain `shaper` atom at the base rate (a 1025-point curve), for scale
@@ -74,8 +78,8 @@ void addWaveLiveBenches(pq::bench::Runner& runner) {
       }
     return ph;
   };
-  auto region = [phases](uint32_t os, int what, uint32_t laneMask = 0xFFu) {
-    return [os, what, laneMask, phases](pq::bench::Context& c) {
+  auto region = [phases](uint32_t os, int what, uint32_t laneMask = 0xFFu, bool perFrame = false, bool oneByOne = false) {
+    return [os, what, laneMask, phases, perFrame, oneByOne](pq::bench::Context& c) {
       const std::vector<float> ph = phases();
       const uint32_t m = kFrames * os;
       // Controls at the oversampled rate (per sample, per voice).
@@ -112,9 +116,41 @@ void addWaveLiveBenches(pq::bench::Runner& runner) {
       Kernel live(Atom::WavetableLive, mask, kRate * os);
       const bool full = what == 0 || what == 5;
       uint32_t blk = 0;
+      // CP.3: one base frame per call (the region's inputs and outputs at that frame's offset).
+      auto frame = [&](const float* p, uint32_t at) {
+        const size_t o = static_cast<size_t>(at) * os * 8;
+        const float* ui[2] = {p + static_cast<size_t>(at) * 8, factor};
+        float* uo[1] = {up.data() + o};
+        phUp.fn(pq::dsp::KernelArgs{ui, uo, phUp.state.data(), nullptr, os, 2, 1, 2u});
+        const float* li[10] = {up.data() + o, pos, warpT, f.data() + o, zero, pd.data() + o, zero, biasT, modeV, corrV};
+        float* lo[1] = {y.data() + o};
+        if (oneByOne) {  // the live kernel one region frame a call (a loop run at the region's rate)
+          for (uint32_t k = 0; k < os; ++k) {
+            const size_t q = o + static_cast<size_t>(k) * 8;
+            const float* lk[10] = {up.data() + q, pos, warpT, f.data() + q, zero, pd.data() + q, zero, biasT, modeV, corrV};
+            float* lok[1] = {y.data() + q};
+            pq::dsp::KernelArgs lk1{lk, lok, live.state.data(), phaseSlot, 1, 10, 1, mask};
+            lk1.laneMask = laneMask;
+            live.fn(lk1);
+          }
+        } else {
+          pq::dsp::KernelArgs la{li, lo, live.state.data(), phaseSlot, os, 10, 1, mask};
+          la.laneMask = laneMask;
+          live.fn(la);
+        }
+        const float* di[2] = {y.data() + o, factor};
+        float* dout[1] = {out.data() + static_cast<size_t>(at) * 8};
+        down.fn(pq::dsp::KernelArgs{di, dout, down.state.data(), nullptr, os, 2, 1, 2u});
+      };
       c.measure(
           [&] {
             const float* p = ph.data() + static_cast<size_t>(blk) * kFrames * 8;
+            if (perFrame) {
+              for (uint32_t fr = 0; fr < kFrames; ++fr) frame(p, fr);
+              blk = (blk + 1) % kBlocks;
+              pq::bench::doNotOptimize(out[0]);
+              return;
+            }
             {
               const float* ui[2] = {p, factor};
               float* uo[1] = {up.data()};
@@ -150,6 +186,8 @@ void addWaveLiveBenches(pq::bench::Runner& runner) {
   runner.add("wavelive/region os 16 (ticket CP.2, 8 of 8)", region(16, 5));
   runner.add("wavelive/region os 16 (ticket CP.2, 3 of 8)", region(16, 5, 0x25u));
   runner.add("wavelive/region os 16 (ticket CP.2, 1 of 8)", region(16, 5, 0x01u));
+  runner.add("wavelive/region os 16 (ticket CP.2, 1 of 8, per frame)", region(16, 5, 0x01u, true));
+  runner.add("wavelive/region os 16 (ticket CP.2, 1 of 8, per region frame)", region(16, 5, 0x01u, true, true));
 
   auto shape = [](int what) {
     return [what](pq::bench::Context& c) {
