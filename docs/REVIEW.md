@@ -4313,3 +4313,12 @@ Per display (how it was drawn → what was wrong → what changed):
   group's panel window, copy a knob from the LFO's window into it.
 - Judge: Auto Filter's layout (the empty band left of the LFO under the filter controls), the embedded LFO's frame.
 - Goldens: auto-pan-panel, auto-filter-panel (new).
+
+## 2026-12-17 · AL.1 · Ableton Live Set import (task/AL.1-als-import)
+- What: File → Import Ableton Set… (and an .als picked in Open) makes a new project from a Live Set: tracks with
+  names, colours, groups, returns, volume / pan / mute / solo / sends, tempo (and its automation), time signatures,
+  locators, loop, arrangement MIDI clips with Live's note properties, audio clips (samples found beside the set,
+  warp markers and mode, gain, transpose, fades), volume / pan automation. Dropping an .als on the arrangement adds
+  its tracks after yours. The status line says what came in; its Report button lists what did not (Session clips,
+  devices — those come with AL.2 —, missing samples, other automation).
+- Try: import one of your own sets; check the Report.

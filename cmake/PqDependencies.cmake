@@ -139,6 +139,16 @@ pq_fetch_declare(nlohmann_json
 set(JSON_BuildTests OFF CACHE INTERNAL "")
 set(JSON_Install OFF CACHE INTERNAL "")
 FetchContent_MakeAvailable(nlohmann_json)
+
+# --- pugixml (MIT): AL.1 — Ableton Live Sets (.als: gzip'd XML, inflated with our zlib) read by pq_doc ----------
+pq_fetch_declare(pugixml
+  URL      https://github.com/zeux/pugixml/releases/download/v1.14/pugixml-1.14.tar.gz
+  URL_HASH SHA256=2f10e276870c64b1db6809050a75e11a897a8d7456c4be5c6b2e35a11168a015
+  DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+set(PUGIXML_BUILD_TESTS OFF CACHE INTERNAL "")
+set(PUGIXML_INSTALL OFF CACHE INTERNAL "")
+set(PUGIXML_NO_EXCEPTIONS ON CACHE INTERNAL "")
+FetchContent_MakeAvailable(pugixml)
 # --- zlib include dirs for direct use (ui PNG encode/decode) ----------------------------------
 # zlib 1.3.1's CMake sets directory-scoped include dirs only; zconf.h is generated in its binary dir.
 target_include_directories(zlibstatic SYSTEM INTERFACE ${zlib_SOURCE_DIR} ${zlib_BINARY_DIR})

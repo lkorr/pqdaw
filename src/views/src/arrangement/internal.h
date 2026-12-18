@@ -1020,6 +1020,7 @@ private:
   std::vector<std::string> audio_;   // its audio files, in order
   std::vector<std::string> folders_;
   std::vector<std::string> midi_;    // its MIDI files (MF.2), in order
+  std::vector<std::string> als_;     // its Ableton Live Sets (AL.1): their tracks after the project's
   uint32_t presets_ = 0, others_ = 0;
   std::vector<ProbedFile> probed_;   // of audio_, refreshed on every move / probe arrival
   SampleDropTarget target_;

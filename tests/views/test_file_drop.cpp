@@ -575,3 +575,96 @@ TEST_CASE("file drop: a .mid onto a MIDI track imports there (the rest on new tr
   CHECK(end[end.size() - 2] == "Bass");
   CHECK(end.back() == "Lead");
 }
+
+namespace {
+
+// AL.1: the hand-written Live Set (tests/document/fixtures/als) as an .als (plain XML: parseAls reads both), its sample
+// beside it in Samples/Imported.
+std::string makeAls(const fs::path& dir) {
+  const fs::path src = fs::path(std::string(PQ_TEST_DATA_DIR)) / "document" / "fixtures" / "als" / "small_set.xml";
+  fs::create_directories(dir / "Set" / "Samples" / "Imported");
+  const fs::path dst = dir / "Set" / "Small.als";
+  fs::copy_file(src, dst, fs::copy_options::overwrite_existing);
+  makeWav(dir / "Set" / "Samples" / "Imported", "tone.wav", 1.0);
+  return u8(dst);
+}
+
+struct AlsDialogs final : FileDialogs {
+  std::string pick;
+  std::string reportTitle, reportText;
+  void chooseProjectToOpen(PathCallback done) override { done(pick); }
+  void chooseProjectToSave(std::string_view, PathCallback done) override { done({}); }
+  SaveChoice askSaveChanges(std::string_view) override { return SaveChoice::Discard; }
+  void chooseAbletonSet(PathCallback done) override { done(pick); }
+  void showReport(std::string_view title, std::string_view text) override {
+    reportTitle = title;
+    reportText = text;
+  }
+};
+
+}  // namespace
+
+TEST_CASE("file drop: an .als on the lanes adds the set's tracks after the project's (its timing only into a project "
+          "without clips, as MF.2), one undo step, the report on the status line") {
+  Fixture f("als");
+  const std::string als = makeAls(f.dir);
+  const size_t h0 = f.history();
+  const size_t returns0 = f.ctx.doc()->returns.size();
+  CHECK(f.dropFiles({als}, f.at(f.audio, kBar)) == DropEffect::Copy);
+  CHECK(f.history() == h0 + 1);
+  const std::vector<std::string> order = f.names();
+  REQUIRE(order.size() >= 3);
+  CHECK(order[order.size() - 3] == "Band");  // after the project's tracks, the group holding Keys
+  CHECK(order[order.size() - 2] == "Keys");
+  CHECK(order.back() == "Tone Track");
+  CHECK(f.ctx.doc()->returns.size() == returns0 + 1);
+  CHECK(f.byName("Tone Track").clips.size() == 1);  // its sample found beside the set
+  CHECK(f.ctx.status().find("Imported Small: 3 tracks, 2 clips") == 0);
+  const auto& rep = f.ctx.lastImportReport();
+  CHECK(std::any_of(rep.begin(), rep.end(), [](const std::string& l) { return l.find("Session View") != std::string::npos; }));
+  CHECK(std::any_of(rep.begin(), rep.end(), [](const std::string& l) { return l.find("gone.wav") != std::string::npos; }));
+  REQUIRE(f.ctx.undo());
+  CHECK(f.history() == h0);
+  CHECK(f.ctx.doc()->returns.size() == returns0);
+}
+
+TEST_CASE("als: File > Import Ableton Set and an .als picked in Open make a new project holding the set; the status "
+          "line's Report action shows the report; a broken set changes nothing") {
+  Fixture f("als_menu");
+  const std::string als = makeAls(f.dir);
+  AlsDialogs dlg;
+  dlg.pick = als;
+  f.ctx.setFileDialogs(&dlg);
+  const ui::ActionIndex imp = f.ctx.actions().find("file.importAls");
+  REQUIRE(f.ctx.actions().enabled(imp));
+  REQUIRE(f.ctx.actions().invoke(imp));
+  {
+    const doc::Project& p = *f.ctx.doc();
+    REQUIRE(p.tracks.size() == 2);  // the project's own tracks gone: Band (holding Keys), Tone Track
+    CHECK(p.tracks[0]->name == "Band");
+    CHECK(p.tracks[1]->name == "Tone Track");
+    REQUIRE(p.returns.size() == 1);
+    CHECK(p.returns[0]->name == "A-Verb");
+    CHECK(p.timeline->tempo.front().bpm == doctest::Approx(128.0));
+  }
+  CHECK(f.ctx.store().history().canUndo());
+  REQUIRE(f.ctx.statusAction());
+  CHECK(f.ctx.statusAction().label == "Report");
+  f.ctx.statusAction().run();
+  CHECK(dlg.reportTitle == "Ableton Set import");
+  CHECK(dlg.reportText.find("Session View") != std::string::npos);
+  // Open with an .als: the same.
+  REQUIRE(f.ctx.actions().invoke(f.ctx.actions().find("file.open")));
+  CHECK(f.ctx.doc()->tracks.size() == 2);
+  CHECK(f.ctx.doc()->tracks[0]->name == "Band");
+  // A file that is no Live Set: nothing changes, the status line says why.
+  const fs::path bad = f.dir / "bad.als";
+  { std::ofstream(bad) << "not xml"; }
+  dlg.pick = u8(bad);
+  const size_t h = f.history();
+  REQUIRE(f.ctx.actions().invoke(imp));
+  CHECK(f.ctx.status().find("Import Ableton Set: ") == 0);
+  CHECK(f.history() == h);
+  CHECK(f.ctx.doc()->tracks.size() == 2);
+  f.ctx.setFileDialogs(nullptr);
+}

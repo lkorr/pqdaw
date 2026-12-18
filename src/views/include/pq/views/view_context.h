@@ -188,6 +188,10 @@ public:
   virtual void chooseProjectToSave(std::string_view suggestedName, PathCallback done) = 0;
   // Unsaved changes in `projectName`: save them first, discard them, or cancel the operation. Synchronous.
   virtual SaveChoice askSaveChanges(std::string_view projectName) = 0;
+  // AL.1: an Ableton Live Set (.als) to import as a new project. The default implementation cancels (no dialogs).
+  virtual void chooseAbletonSet(PathCallback done) { done(std::string()); }
+  // AL.1: a read-only text report (the import's skipped items). The default does nothing (tests, scenes).
+  virtual void showReport(std::string_view /*title*/, std::string_view /*text*/) {}
   // A Scala scale file (.scl) to import as a tuning (T3.14). The default implementation cancels (no dialogs).
   virtual void chooseScalaFile(PathCallback done) { done(std::string()); }
   // VP.8: where to save a Scala export (the .scl; the .kbm goes beside it; `suggestedName` e.g. "Main.scl"). The default
@@ -672,7 +676,14 @@ public:
   // What file.new / file.open / file.save / file.saveAs do: ask about unsaved changes, pick a path, then call the
   // explicit-path functions above. `then` runs after a successful operation (e.g. quit after "save and quit").
   void requestNew();
-  void requestOpen();
+  void requestOpen();  // AL.1: an .als picked here is imported as a new project (importAbletonSetFile)
+  // AL.1: File → Import Ableton Set…: asks about unsaved changes, then a new project holding the picked set.
+  void requestImportAls();
+  // AL.1: the set at `pathUtf8` imported (pq/views/als_import.h): as a new project, or its tracks after `after`. The
+  // status line says what came in and offers the report (FileDialogs::showReport); lastImportReport() keeps it. false:
+  // not a readable set (the status line says why; nothing changed).
+  bool importAbletonSetFile(const std::string& pathUtf8, bool asNewProject, doc::TrackId after = {});
+  const std::vector<std::string>& lastImportReport() const noexcept { return lastImportReport_; }
   void requestSave(std::function<void()> then = {});
   void requestSaveAs(std::function<void()> then = {});
   // Before quitting: true = go ahead (saved, discarded or nothing to save). With unsaved changes in an untitled
@@ -1125,6 +1136,7 @@ private:
   doc::DocumentStore store_;
   doc::Snapshot saved_;  // the snapshot last saved or loaded (dirty() compares pointers)
   std::string projectDir_;
+  std::vector<std::string> lastImportReport_;  // AL.1: the last Ableton import's report lines
   PluginStateSaver pluginStateSaver_;  // VP.4
   PluginStatePruner pluginStatePruner_;  // AU.2
   PluginStateCapture pluginStateCapture_;  // VP.4b

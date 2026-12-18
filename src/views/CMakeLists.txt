@@ -49,6 +49,7 @@ set(PQ_VIEWS_SOURCES
   src/browser/sample_picker.cpp  # SP.1: Tab in the arrangement
   src/browser/preview_source.cpp  # SP.2: the overview loader the browser and the picker share
   src/midi_import.cpp  # MF.2: MIDI files into the project (drops, the browser)
+  src/als_import.cpp  # AL.1: Ableton Live Sets (File menu, the Open dialog, drops on the arrangement)
   src/midi_export.cpp  # MF.3: note clips → .mid files (the clip menu's Export MIDI, the app's drag-out)
   src/shell/shell.cpp
   src/shell/control_bar.cpp
