@@ -1362,6 +1362,16 @@ void LaneCanvas::paint(PaintContext& ctx) {
         if (ed.trackSelected(it->id))
           dl.addRectFilled({x0, static_cast<float>(r.y + it->y), x1, static_cast<float>(r.y + it->y + it->h - 1)}, col);
   }
+  // BR17.C: the insert marker inside a clicked clip (Selection::insert): a line on the selected rows.
+  if (const auto& im = ed.selection().insert; im && ed.showTimeSelection()) {
+    const float mx = std::floor(lp.X(static_cast<double>(*im)));
+    const float x1 = mx + static_cast<float>(std::max(1, ctx.scale.px(1.0f)));
+    if (mx >= cx0 && x1 <= cx1)
+      for (auto it = first; it != last; ++it)
+        if (ed.trackSelected(it->id))
+          dl.addRectFilled({mx, static_cast<float>(r.y + it->y), x1, static_cast<float>(r.y + it->y + it->h - 1)},
+                           withAlpha(th.clip.selectedBorder, 200));
+  }
   // TX.lane-edit: previews of a drag on another surface (a lane window) are drawn there.
   for (const DragClip& dc : ed.dragSurface() == &view_.surfaces().own() ? std::span<const DragClip>(ed.dragClips()) : std::span<const DragClip>{}) {
     int32_t ri = 0;

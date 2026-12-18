@@ -83,6 +83,7 @@
     {"scope": "pianoroll", "keys": "Ctrl+X", "action": "pianoroll.cut", "status": "implemented", "task": "T3.11"},
     {"scope": "pianoroll", "keys": "Ctrl+V", "action": "pianoroll.paste", "status": "implemented", "task": "T3.11"},
     {"scope": "pianoroll", "keys": "Ctrl+D", "action": "pianoroll.duplicate", "status": "implemented", "task": "T3.11"},
+    {"scope": "pianoroll", "keys": "Ctrl+L", "action": "pianoroll.loopSelection", "status": "implemented", "task": "BR17.C"},
     {"scope": "pianoroll", "keys": "Delete", "action": "pianoroll.delete", "status": "implemented", "task": "T3.11"},
     {"scope": "pianoroll", "keys": "Ctrl+U", "action": "pianoroll.quantize", "status": "implemented", "task": "T3.11"},
     {"scope": "pianoroll", "keys": "Ctrl+Shift+U", "action": "pianoroll.quantizeSettings", "status": "deferred:M10"},

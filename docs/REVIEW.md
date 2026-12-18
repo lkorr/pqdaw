@@ -4345,3 +4345,16 @@ Per display (how it was drawn → what was wrong → what changed):
 - Judge: the inner ring's size and spacing; the open padlock at 1× and 2×. (Time… and Invert… on the outer ring keep
   ×3/2, ×2/3 and the lowest / highest axis.)
 - Goldens: the control-bar rows (the padlock moved and changed).
+
+## 2026-12-18 · BR17.B 👁 · Duplicate like Live (task/BR17.B-duplicate-like-live)
+- What: in the piano roll a drag over empty space now leaves a highlighted time range (the grid cells it covered);
+  Ctrl+D copies the notes one range later and moves the range and the selection to the copy, so pressing again tiles.
+  Notes picked by clicking go their span later, rounded to the grid (a bar's worth of notes lands a bar later). In the
+  arrangement, duplicating a time range also copies the automation of the whole range.
+- Judge: the range's highlight in the piano roll.
+
+## 2026-12-18 · BR17.C 👁 · Clicking clips, Ctrl+L (task/BR17.C-selection-loop)
+- What: a click in a clip highlights the whole clip (its length is the selection), the playhead still goes where you
+  clicked (a thin line inside the highlight); Ctrl+L loops the clip, Ctrl+L again turns the loop off. A click on the
+  loop brace selects the looped section. In the piano roll Ctrl+L loops the highlighted range or the selected notes.
+- Judge: the click line inside the highlighted clip.

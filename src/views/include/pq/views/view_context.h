@@ -1058,7 +1058,7 @@ public:
   void clearViewAction(std::string_view id);
   static constexpr std::string_view kPianoRollActions[] = {
       "pianoroll.selectAll", "pianoroll.copy",      "pianoroll.cut",       "pianoroll.paste",
-      "pianoroll.duplicate", "pianoroll.delete",    "pianoroll.quantize",  "pianoroll.stepUp",
+      "pianoroll.duplicate", "pianoroll.delete",    "pianoroll.quantize",  "pianoroll.stepUp", "pianoroll.loopSelection",
       "pianoroll.stepDown",  "pianoroll.equaveUp",  "pianoroll.equaveDown", "pianoroll.toggleActive",
       "pianoroll.fold",      "pianoroll.toggleScale", "pianoroll.nudgeLeft", "pianoroll.nudgeRight",
       // T4.16b

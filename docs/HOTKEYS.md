@@ -83,7 +83,7 @@ The "Live 12 manual section" column names the subsection of the Live Reference M
 | `arrangement.delete` | `Delete` | arrangement | Editing | implemented (T3.9) |
 | `arrangement.split` | `Ctrl+E` | arrangement | Arrangement View Commands | implemented (T3.9) |
 | `arrangement.consolidate` | `Ctrl+J` | arrangement | Arrangement View Commands | implemented (T3.9) |
-| `arrangement.loopSelection` | `Ctrl+L` | arrangement | Loop Brace and Start/End Markers | implemented (T3.9) |
+| `arrangement.loopSelection` | `Ctrl+L` | arrangement | Loop Brace and Start/End Markers | implemented (T3.9; BR17.C: a clicked clip's span counts as the selection; again on the same selection: loop off) |
 | `arrangement.insertMidiClip` | `Ctrl+Shift+M` | arrangement | Arrangement View Commands | implemented (T3.9) |
 | `arrangement.insertTime` | `Ctrl+I` | arrangement | Arrangement View Commands | implemented (T3.9) |
 | `arrangement.duplicateTime` | `Ctrl+Shift+D` | arrangement | Arrangement View Commands | implemented (T3.9) |
@@ -93,7 +93,8 @@ The "Live 12 manual section" column names the subsection of the Live Reference M
 | `pianoroll.copy` | `Ctrl+C` | pianoroll | Editing | implemented (T3.11) |
 | `pianoroll.cut` | `Ctrl+X` | pianoroll | Editing | implemented (T3.11) |
 | `pianoroll.paste` | `Ctrl+V` | pianoroll | Editing | implemented (T3.11) |
-| `pianoroll.duplicate` | `Ctrl+D` | pianoroll | Editing | implemented (T3.11) |
+| `pianoroll.duplicate` | `Ctrl+D` | pianoroll | Editing | implemented (T3.11; BR17.B: by the time range a rubber band left, else the notes' span on the grid; the selection and the range move to the copy) |
+| `pianoroll.loopSelection` | `Ctrl+L` | pianoroll | Loop Brace and Start/End Markers | implemented (BR17.C: the clip's loop brace = the time range, else the selected notes' span on the grid, loop on; again: loop off) |
 | `pianoroll.delete` | `Delete` | pianoroll | Editing | implemented (T3.11) |
 | `pianoroll.quantize` | `Ctrl+U` | pianoroll | MIDI Note Editor | implemented (T3.11) |
 | `pianoroll.quantizeSettings` | `Ctrl+Shift+U` | pianoroll | MIDI Note Editor | M10 (quantize settings) |

@@ -79,12 +79,18 @@ constexpr HelpEntry kNotes[] = {
      "Moves the selected notes by one equave: the interval at which the tuning repeats, an octave in most tunings."},
     {"{pianoroll.duplicate}",
      "Duplicate",
-     "Puts a copy of the selected notes right after them, with their bends and pitch curves."},
+     "Puts a copy of the selected notes one section later, with their bends and pitch curves, and selects the copy, so "
+     "pressing it again tiles. The section is the highlighted time range a drag over empty space leaves; for notes "
+     "picked by clicking it is their span from the first start to the last end on the grid."},
+    {"{pianoroll.loopSelection}",
+     "Loop the selection",
+     "Sets the clip's loop to the highlighted time range (or the selected notes' span on the grid) and turns it on. "
+     "Pressing it again on the same range turns the loop off."},
     {"{pianoroll.copy} / {pianoroll.cut} / {pianoroll.paste}",
      "Copy, cut, paste",
      "The selected notes, with their bends and pitch curves, to and from the clipboard. A paste goes where you "
      "last clicked; right after a copy that is where the copied notes start (a paste lands on them). Pasted "
-     "notes replace the notes of the same pitch they cover (a note partly covered keeps the rest)."},
+     "notes sit on top of what is there, selected: drag them off and the notes under them stay."},
     {"{pianoroll.delete}",
      "Delete",
      "Removes the selected notes."},
