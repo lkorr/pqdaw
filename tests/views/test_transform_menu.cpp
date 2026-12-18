@@ -454,3 +454,12 @@ TEST_CASE("transform menu (BR17.A, real dispatch): a staggered chord (shot 3) is
   m.d.step();
   CHECK(m.ctx.store().current() == before);
 }
+
+TEST_CASE("render: pianoroll-transform-ring (BR17.A: the Ctrl+Q menu — the transforms and Generate around the inner ring "
+          "of one-shot actions) matches the golden image") {
+  checkGolden("pianoroll-transform-ring");
+}
+TEST_CASE("render: pianoroll-transform-arpeggiate (BR17.A: the Arpeggiate popover — the module's styles, Steps, Distance — "
+          "previewing on a staggered chord) matches the golden image") {
+  checkGolden("pianoroll-transform-arpeggiate");
+}
