@@ -2597,10 +2597,15 @@ BlockSet autoPanBlocks(IdSource& ids, const StockModuleOptions& o, AutoPanRoles*
   const Sig sign = k.op("muladd", "1 - 2 invert", {{"a", invert}, {"b", k.k(-2.0)}, {"c", k.k(1.0)}});
   const Sig mL = k.op("mul", "left x sign", {{"a", Sig{r.lfo.out, r.lfo.outPort}}, {"b", sign}});
   const Sig mR = k.op("mul", "right x sign", {{"a", Sig{r.lfo.outR, r.lfo.outRPort}}, {"b", sign}});
-  // Panning: p = Amount · left (−1 … 1); each side keeps 1 and loses what the other gains (the balance law).
-  const Sig p = k.op("clip", "pan", {{"x", k.op("mul", "amount x left", {{"a", amount}, {"b", mL}})}, {"lo", k.k(-1.0)}, {"hi", k.k(1.0)}});
-  const Sig panL = k.op("clip", "pan L", {{"x", k.op("sub", "1 - p", {{"a", k.k(1.0)}, {"b", p}})}, {"lo", k.k(0.0)}, {"hi", k.k(1.0)}});
-  const Sig panR = k.op("clip", "pan R", {{"x", k.op("add", "1 + p", {{"a", k.k(1.0)}, {"b", p}})}, {"lo", k.k(0.0)}, {"hi", k.k(1.0)}});
+  // FX.1b: Panning: each channel × clip(1 − Amount · m, 0, 1) from its own LFO channel — with the right channel half a
+  // cycle on (Stereo Phase 1/2, the default) m_R = −m_L: the balance law, a classic pan (the far side keeps 1, the near
+  // side loses |p|); other phases move the two sides apart as Live's Phase does.
+  auto pan = [&](const Sig& m, const char* n) {
+    return k.op("clip", std::string("pan ") + n,
+                {{"x", k.op("sub", std::string("1 - amount m ") + n, {{"a", k.k(1.0)}, {"b", k.op("mul", std::string("amount x m ") + n, {{"a", amount}, {"b", m}})}})},
+                 {"lo", k.k(0.0)}, {"hi", k.k(1.0)}});
+  };
+  const Sig panL = pan(mL, "L"), panR = pan(mR, "R");
   // Tremolo: each channel's gain 1 − Amount · (1 − m) / 2 from its own LFO channel (1 at the top, 1 − Amount at the foot).
   auto trem = [&](const Sig& m, const char* n) {
     const Sig dip = k.op("mul", std::string("dip ") + n, {{"a", amount}, {"b", k.op("muladd", std::string("(1 - m) / 2 ") + n, {{"a", m}, {"b", k.k(-0.5)}, {"c", k.k(0.5)}})}});
@@ -2659,9 +2664,15 @@ BlockSet autoFilterBlocks(IdSource& ids, const StockModuleOptions& o, AutoFilter
   BlockSet band = eqBandBlocks(ids, bo);
   r.filter = band.devices.front()->id;
   r.frequency = memberNamed(band, "Frequency");
+  const DeviceId bandQ = memberNamed(band, "Q"), bandGain = memberNamed(band, "Gain"), bandType = memberNamed(band, "Type"),
+                 bandStages = memberNamed(band, "Stages");
   const Panel bandFace = panelOf(band);
   takeInto(k, std::move(band));
-  k.b.wire(driven.dev, driven.port, r.filter, kMainPort);
+  // FX.1b: the band filters the LEFT channel; the right channel's svf (below) reads the band's own controls.
+  const DeviceId inL = k.block("channel", "driven L", {{"x", driven}}), inR = k.block("channel", "driven R", {{"x", driven}});
+  k.setting(inL, "index", 0.0);
+  k.setting(inR, "index", 1.0);
+  k.b.wire(inL, "out", r.filter, kMainPort);
   // The envelope: an Envelope Follower module on the input (its sidechain section: another track instead).
   StockModuleOptions eo;
   eo.inGroup = group;
@@ -2670,19 +2681,34 @@ BlockSet autoFilterBlocks(IdSource& ids, const StockModuleOptions& o, AutoFilter
   const Panel efFace = panelOf(ef);
   takeInto(k, std::move(ef));
   k.b.wire(k.in().dev, k.in().port, r.envelope, kMainPort);
-  // The LFO (stereo: its right channel is not used here — the filter is one band).
+  // The LFO (stereo: L moves the band, R the right channel's svf).
   StockModuleOptions lo;
   lo.inGroup = group;
-  BlockSet lfoSet = lfoBlocks(ids, lo, &r.lfo);
+  BlockSet lfoSet = lfoBlocks(ids, lo, &r.lfo, true);  // FX.1b: stereo (each channel's cutoff its own)
   const Panel lfoFace = panelOf(lfoSet);
   takeInto(k, std::move(lfoSet));
   // The cutoff's modulation, −1 … 1 of 36 % of the Frequency knob's travel (≈ ±4 octaves): LFO Amount · LFO + Env Amount
   // · Env, each off at zero (nothing of it compiled), into the band's Frequency by a bipolar Depth cable.
-  const Sig lfoMod = k.op("select", "lfo?", {{"cond", k.op("gt", "lfo amount > 0", {{"a", lfoAmount}, {"b", k.k(0.0)}})},
-                                            {"a", k.op("mul", "amount x lfo", {{"a", lfoAmount}, {"b", Sig{r.lfo.out, r.lfo.outPort}}})}, {"b", k.k(0.0)}});
+  // FX.1b: per channel (L from the LFO's left, R from its right: Stereo Phase / Spin). The cable carries L's; R's svf runs
+  // at the band's (L-modulated) frequency moved by the difference, in the Frequency curve's own terms (f = 10 · (2001^t −
+  // 1): a step Δt of the knob multiplies f + 10 by 2001^Δt), so R sits exactly where the knob would put it.
   const Sig envMod = k.op("select", "env?", {{"cond", k.op("ne", "env amount != 0", {{"a", envAmount}, {"b", k.k(0.0)}})},
                                             {"a", k.op("mul", "amount x env", {{"a", envAmount}, {"b", Sig{r.envelope, std::string(kMainPort)}}})}, {"b", k.k(0.0)}});
-  const Sig mod = k.op("clip", "modulation", {{"x", k.op("add", "lfo + env", {{"a", lfoMod}, {"b", envMod}})}, {"lo", k.k(-1.0)}, {"hi", k.k(1.0)}});
+  auto channelMod = [&](const Sig& lfo, const std::string& n) {
+    const Sig lfoMod = k.op("select", "lfo? " + n, {{"cond", k.op("gt", "lfo amount > 0 " + n, {{"a", lfoAmount}, {"b", k.k(0.0)}})},
+                                                  {"a", k.op("mul", "amount x lfo " + n, {{"a", lfoAmount}, {"b", lfo}})}, {"b", k.k(0.0)}});
+    return k.op("clip", "modulation " + n, {{"x", k.op("add", "lfo + env " + n, {{"a", lfoMod}, {"b", envMod}})}, {"lo", k.k(-1.0)}, {"hi", k.k(1.0)}});
+  };
+  const Sig mod = channelMod(Sig{r.lfo.out, r.lfo.outPort}, "L");
+  const Sig modR = channelMod(Sig{r.lfo.outR, r.lfo.outRPort}, "R");
+  const double bend = std::log(1.0 + kBandMaxHz / kBandAxisHz);
+  const Sig shift = k.op("fast_exp", "2001^(travel (R - L))",
+                         {{"x", k.op("mul", "x bend travel", {{"a", k.op("sub", "R - L", {{"a", modR}, {"b", mod}})}, {"b", k.k(bend * kAutoFilterModTravel)}})}});
+  const Sig fL{r.frequency, std::string(kValueOutput)};
+  const Sig fR = k.op("max", "cutoff R", {{"a", k.op("muladd", "(f + 10) shift - 10", {{"a", k.op("add", "f + 10", {{"a", fL}, {"b", k.k(kBandAxisHz)}})}, {"b", shift}, {"c", k.k(-kBandAxisHz)}})}, {"b", k.k(1.0)}});
+  const DeviceId svfR = k.block("svf", "Filter R", {{"x", Sig{inR, "out"}}, {"cutoff", fR}, {"q", Sig{bandQ, std::string(kValueOutput)}},
+                                                    {"gain", Sig{bandGain, std::string(kValueOutput)}}, {"mode", Sig{bandType, std::string(kValueOutput)}},
+                                                    {"stages", Sig{bandStages, std::string(kValueOutput)}}});
   {
     Wire w;
     w.id = ids.wire();
@@ -2696,7 +2722,7 @@ BlockSet autoFilterBlocks(IdSource& ids, const StockModuleOptions& o, AutoFilter
     k.b.set.wires.push_back(std::move(w));
   }
   // Dry / Wet: x + dryWet · (filtered − x), a smoothed gain_add.
-  const Sig filtered{r.filter, std::string(kMainPort)};
+  const Sig filtered = k.op("pack", "filtered L, R", {{"in0", Sig{r.filter, std::string(kMainPort)}}, {"in1", Sig{svfR, "out"}}});
   const DeviceId mix = k.block("gain_add", "dry/wet", {{"acc", k.in()}, {"x", k.op("sub", "wet - x", {{"a", filtered}, {"b", k.in()}})}, {"g", dryWet}});
   k.setting(mix, "start", 1.0);
   k.out(Sig{mix, "out"});
@@ -2712,6 +2738,10 @@ BlockSet autoFilterBlocks(IdSource& ids, const StockModuleOptions& o, AutoFilter
                       0.0f, 0.0f);
   appendPanelElements(pn, pick(efFace, {5, 6}), kX - 62.0f, 144.0f - 78.0f);  // Attack, Release (EF: x 62, 116; y 78)
   appendPanelElements(pn, pick(efFace, {14, 15, 16}), kX + 116.0f - 306.0f, 0.0f);  // "Sidechain", On, Source (EF: x 306)
+  appendPanelElements(pn, std::vector<PanelElement>{  // FX.1b: the stereo LFO's right channel
+                              element(1, "knob", kX + 116.0f, 76, 52, 58, controlBinding(r.lfo.stereoPhase, std::string(kValueParam))),
+                              element(2, "knob", kX + 172.0f, 76, 52, 58, controlBinding(r.lfo.spin, std::string(kValueParam)))},
+                      0.0f, 0.0f);
   const float lfoY = std::max(bandFace.height, 212.0f) + 4.0f;
   appendPanelElements(pn, std::vector<PanelElement>{embedAt(1, 8, lfoY, r.lfo.group, lfoFace)}, 0.0f, 0.0f);
   pn.width = std::max(pn.width, 8.0f + lfoFace.width + 8.0f);

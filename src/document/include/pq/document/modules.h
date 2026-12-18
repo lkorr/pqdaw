@@ -393,18 +393,22 @@ BlockSet lfoBlocks(IdSource& ids, const StockModuleOptions& o = {}, LfoRoles* ro
 // Both are groups of existing modules and atoms, their panels composed the way the panel editor composes one (Embed
 // Panel, Copy / Paste from the pieces' own panels: doc::appendPanelElements; Add for their own controls).
 // AUTO PAN: a stereo LFO module inside (lfoBlocks' `stereo`: Stereo Phase default 1/2, Spin off at zero); In stereo;
-//   Mode (structural) Panning: p = clip(Amount · L), gains (clip(1 − p, 0, 1), clip(1 + p, 0, 1)) — the balance law, the
-//   centre at unity; Tremolo: each channel × (1 − Amount · (1 − m) / 2) from its own LFO channel m (1 at the top,
+//   Mode (structural) Panning (FX.1b): each channel × clip(1 − Amount · m, 0, 1) from its own LFO channel m — at Stereo
+//   Phase 1/2 (the default) m_R = −m_L: the balance law, a classic pan; Tremolo: each channel × (1 − Amount · (1 − m) / 2) (1 at the top,
 //   1 − Amount at the foot). Invert (runtime) flips the LFO's sign. Panel: the LFO's panel embedded, Mode tabs, Amount,
 //   Invert, Stereo Phase, Spin. Cost: the LFO's two channels and a handful of element-wise ops per sample.
 // AUTO FILTER: In (stereo) → Drive (0 … 24 dB, off at zero: a soft clip of the input pushed by it) → an EQ Band module
 //   "Filter" (low pass, 1 kHz, Q 0.707, 2 stages; its Type / Frequency / Q / Stages, its curve) → Dry/Wet (a smoothed
 //   gain_add). The cutoff moves by a bipolar Depth cable of depth kAutoFilterModTravel (≈ ±4 octaves of the Frequency
-//   knob's travel) from clip(LFO Amount · LFO + Env Amount · Env, −1, 1): an LFO module inside (mono: one band) and an
+//   knob's travel) from clip(LFO Amount · LFO + Env Amount · Env, −1, 1) PER CHANNEL (FX.1b: a stereo LFO module inside, L
+//   from its left channel, R from its right — Stereo Phase / Spin on the panel): the band filters the left channel, a
+//   second svf the right one, reading the band's Type, Stages, Q and Gain and its Frequency moved by R − L in the curve's
+//   terms ((f + 10) · 2001^(travel · (R − L)) − 10: where the knob would put it) — its own cost: one svf) and an
 //   Envelope Follower module on In (its Attack / Release, its sidechain picker); LFO Amount (0 … 100 %) and Env Amount
 //   (−100 … 100 %) are off at zero — at 0 their path is not compiled. Panel: the band's curve, type, frequency, Q and
 //   stages (copied from its panel), Drive, Dry/Wet, LFO Amount, Env Amount, the follower's Attack, Release and
-//   sidechain (copied), the LFO's panel embedded under them. Stereo Phase / Spin / Morph: not here (one band: Q?-FX.1-a).
+//   sidechain (copied), Stereo Phase, Spin, the LFO's panel embedded under them. No Morph type: the svf's mode is a
+//   const (one mode per instance), so a morph is three bands crossfaded (3× the filter) — Q?-FX.1-a.
 inline constexpr double kAutoFilterModTravel = 0.36;
 struct AutoPanRoles {
   DeviceId group, mode, amount, invert;
