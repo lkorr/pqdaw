@@ -2970,3 +2970,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified (worker): pq_tests_views default tier passes after the rebase; playback golden cases 2/2; before the rebase pq_tests_document transforms 18/18, pq_tests_ui radial 29/29, pq_tests_note_stage.
 - Perf / CPU-efficiency check: nothing on the audio thread changes; menu work per open / click.
 - Notes/blockers: 171 control-bar goldens + 2 new; tests for BR.D paste, DU.1 Ctrl+D, Strum default changed on the ticket; not checked live.
+
+## 2026-12-18 01:00 · BR17.B + BR17.C · task/BR17.C-selection-loop (merged b91cbbcd, B = e7729b77)
+- Did: piano roll: rubber band leaves a grid-snapped time range; Ctrl+D copies by the range (or the clicked notes' span rounded to the grid) and moves range + selection to the copy. Arrangement: range duplicate carries its automation in one undo. Clip-body click selects the clip and sets its span as the time selection (click point stays the insert marker); Ctrl+L toggles loop off on the same selection; loop-brace click selects its span; piano-roll Ctrl+L.
+- Verified (worker, on C incl. B): pq_tests_views default tier pass (6 failures fixed; 25/25 re-run), pq_tests_document pass.
+- Perf / CPU-efficiency check: UI-only, per gesture.
+- Notes/blockers: 2 arrangement assertions + BR.D paste test updated to the ticket's behaviour; pianoroll-help goldens (scrollbar only); other Ctrl+D sites audited (spatial / by name, unchanged); no live check.

@@ -1305,8 +1305,8 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [ ] **FX.3 👁 Tuner (tuning-aware, analysis off the audio thread)** (plan LX §FX.3; w2)
 - **BR17 · tickets on the first LX build (user 2026-12-17 evening; plan LX "BR17")**
 - [x] **BR17.A 👁 Transform menu round 2: inner ring of one-shots, hover descriptions, Q = apply, arpeggiate styles, staggered chords, strum, paste keeps notes** (ticket 12-17_18-17-11; w1) *(merged 3b2d1846; inner ring ×2 ÷2 Legato Reverse Invert (stay-open), descriptions in Info, Q applies, 18 arpeggiator styles via arpBasePattern, chords = overlapping notes, Strum keeps length (+ Keep end), paste / Ctrl+D stack on top selected; no live check)*
-- [ ] **BR17.B Duplicate like Live everywhere: by the time selection, selection moves to the copy** (ticket 12-17_18-13-52; w1)
-- [ ] **BR17.C Arrangement selection / Ctrl+L like Live: clip click sets the time selection, loop to selection** (ticket 12-17_18-33-33; w1)
+- [x] **BR17.B Duplicate like Live everywhere: by the time selection, selection moves to the copy** (ticket 12-17_18-13-52; w1) *(merged e7729b77; piano-roll rubber band leaves a time range, Ctrl+D by range or grid-rounded span, selection moves to the copy; arrangement range duplicate carries automation; other duplicates spatial, unchanged; no live check)*
+- [x] **BR17.C Arrangement selection / Ctrl+L like Live: clip click sets the time selection, loop to selection** (ticket 12-17_18-33-33; w1) *(merged b91cbbcd; clip click = select + span as time selection (click point kept as insert marker), Ctrl+L toggles off on the same selection, loop-brace click selects its span, piano-roll Ctrl+L; no live check)*
 - [ ] **BR17.D 👁 Tab sample picker: places column, folder tree, Tab closes** (ticket 12-17_18-34-22; w1)
 - [x] **BR17.E 👁 Padlock redraw + left of the keyboard button** (ticket 12-17_18-32-01; w1) *(merged with BR17.A; 171 control-bar goldens)*
 - [ ] **BR17.F Math: `y=` in the Tab menu, default variable x, renamed input keeps its cable** (ticket 12-17_19-08-54; w2)
