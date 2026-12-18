@@ -2976,3 +2976,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified (worker, on C incl. B): pq_tests_views default tier pass (6 failures fixed; 25/25 re-run), pq_tests_document pass.
 - Perf / CPU-efficiency check: UI-only, per gesture.
 - Notes/blockers: 2 arrangement assertions + BR.D paste test updated to the ticket's behaviour; pianoroll-help goldens (scrollbar only); other Ctrl+D sites audited (spatial / by name, unchanged); no live check.
+
+## 2026-12-18 01:50 · BR17.A2 · task/BR17.A2-transform-placement (merged d0a88df6)
+- Did: Ctrl+Q ring centred above the selection (else below / right / left / least cover); popovers above, below or beside the notes; Space / Shift+Space play and stop while the ring or a popover is open. Generic RadialMenu options `avoid`, `keyHook`, side bands.
+- Verified (worker): pq_tests_ui radial 30/30; pq_tests_views default tier 1540/1541, the 1 = pianoroll-transform-ring golden, re-recorded (not re-run after); one NVIDIA driver-thread crash on the first run (known flake).
+- Perf / CPU-efficiency check: placement per open only.
+- Notes/blockers: "ring at the pointer" assertion now checks no bubble covers the notes; no live check.
