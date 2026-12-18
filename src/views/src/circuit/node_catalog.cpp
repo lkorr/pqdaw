@@ -189,6 +189,27 @@ void addAtoms(NodeCatalog& c) {
     finish(e);
     atoms.push_back(std::move(e));
   }
+  // BR17.K (model.h "Bus nodes"): Send / Return — taps on a return track's bus, from anywhere.
+  if (c.scope == NodeCatalog::Scope::Project)
+    for (const bool send : {true, false}) {
+      NodeEntry e;
+      e.item = NodeItem::Device;
+      e.category = NodeCategory::Atoms;
+      e.id = std::string(send ? doc::kBusSendDevice : doc::kBusReturnDevice);
+      e.key = "device:" + e.id;
+      e.name = send ? "Send" : "Return";
+      e.aliases = send ? "send bus aux return track effect" : "return bus aux receive send track";
+      e.description = send ? "Adds its input into a return track's bus (as that track's send knobs do) and passes it on. "
+                             "Its menu chooses the return."
+                           : "Plays a return track's bus: everything sent to that return, before its effects. Its menu "
+                             "chooses the return.";
+      e.chip = "BUS";
+      e.inputs = {"x"};
+      e.outputs = {"y"};
+      e.hasIn = e.hasOut = true;
+      finish(e);
+      atoms.push_back(std::move(e));
+    }
   for (NodeEntry& e : atoms) c.entries.push_back(std::move(e));
 }
 

@@ -223,8 +223,50 @@ std::optional<Project> withoutAudioIns(const Project& p) {
   return q;
 }
 
-std::shared_ptr<const Cables> cablesOf(const Project& p0, const graph::PatchLibrary* lib, const DeviceLibrary* devices) {
+// BR17.K (model.h "Bus nodes"; lower.h "Bus nodes"): `p` with the cables its bus nodes stand for, or none when it has
+// none. A Send X node: a cable from its main output into return X's INPUT (Wire::bus: a mixer cable whose target is the
+// return's source, summed with the mixers' sends: buildPatch). A Return X node: a cable from return X's own signal (its
+// bus sum) into its main input. Each takes the node's id as its wire id (one cable per node; wire and device ids come
+// from one IdSource, so no stored wire has it).
+std::optional<Project> withBusCables(const Project& p) {
+  std::unordered_set<uint32_t> returns;
+  for (const TrackPtr& r : p.returns)
+    if (r->active) returns.insert(r->id.value);
+  if (returns.empty()) return std::nullopt;
+  WireList made;
+  forEachTrack(p, [&](const Track& t, const Track*) {
+    for (const DevicePtr& d : t.devices) {
+      if (!d->active || !isBusDevice(*d)) continue;
+      const TrackId bus = busOf(*d);
+      if (!bus.valid() || !returns.count(bus.value)) continue;
+      Wire w;
+      w.id = WireId{d->id.value};
+      if (isBusSendDevice(*d)) {
+        w.from = d->id;
+        w.mixer = bus;
+        w.param = std::string(kMainPort);
+        w.bus = true;
+      } else {
+        w.noteSource = bus;
+        w.to = d->id;
+        w.param = std::string(kBusReturnInput);
+      }
+      made.push_back(std::move(w));
+    }
+  });
+  if (made.empty()) return std::nullopt;
+  Project q = p;
+  WireList all = wiresOf(p);
+  all.insert(all.end(), made.begin(), made.end());
+  std::sort(all.begin(), all.end(), [](const Wire& a, const Wire& b) { return a.id < b.id; });
+  q.wires = std::make_shared<const WireList>(std::move(all));
+  return q;
+}
+
+std::shared_ptr<const Cables> cablesOf(const Project& p00, const graph::PatchLibrary* lib, const DeviceLibrary* devices) {
   auto c = std::make_shared<Cables>();
+  const std::optional<Project> bussed = withBusCables(p00);  // BR17.K
+  const Project& p0 = bussed ? *bussed : p00;
   std::optional<Project> plain = withoutAudioIns(p0);  // RT.2: kept apart below (a copy only when it has one)
   const Project& p = plain ? *plain : p0;
   c->notes = dissolveNoteDevices(p);
@@ -440,6 +482,7 @@ struct Callees {
       return atomBlockPatch(atomDeviceName(d));
     }
     if (isValueDevice(d)) return &valuePatch();
+    if (isBusDevice(d)) return busPatch(isBusSendDevice(d));  // BR17.K
     return nullptr;  // GU.11: not a block
   }
 };
@@ -1906,6 +1949,7 @@ struct LWire {
   // mixer input (toDev / toPin unused; `input` is set: the mixer reads the path's end plus these wires).
   bool fromTrack = false;
   bool toMixer = false;
+  bool toBus = false;  // BR17.K: a Send node's cable: summed into the return's input (its bus), not its mixer
   // DY.2 (SPEC §8 sidechain, §15): the target is a SIGNAL input of its callee (the signalInput branch: not a param, not
   // a `<param>_add` input, not a mixer). Across tracks such a wire is a sidechain (graph::WireKind::Sidechain:
   // latency-compensated, every channel); into a param it stays modulation (never delayed).
@@ -2563,6 +2607,14 @@ WirePlan planWires(const Project& p, const Plan& pl, const std::vector<TrackDevs
       lw.toNode = t->second;
       lw.toDev = graph::kNone;
       lw.toMixer = lw.input = true;
+      // BR17.K: a Send node's cable into its bus: a return's input (its source), from another track only (a return
+      // feeding its own input is a loop inside one patch: refused).
+      lw.toBus = w.bus;
+      if (lw.toBus && (pl.nodes[lw.toNode].kind != Kind::Return || lw.fromNode == lw.toNode)) {
+        if (pl.nodes[lw.toNode].kind != Kind::Return) inactive();
+        else refuse(st);
+        continue;
+      }
       uint32_t sourcePort = 0;
       if (!lw.fromTrack) {
         const LDev& sd = devs[lw.fromNode][lw.fromDev];
@@ -2577,7 +2629,7 @@ WirePlan planWires(const Project& p, const Plan& pl, const std::vector<TrackDevs
       lw.fromPort = static_cast<uint16_t>(sourcePort);
       lw.reduce = voiceSourceAt(lw.fromPort);
       const uint32_t from = lw.fromTrack ? nodeBase[lw.fromNode] : devOut(lw.fromNode, lw.fromDev, lw.fromPort);
-      const uint32_t to = nodeBase[lw.toNode] + 1;
+      const uint32_t to = nodeBase[lw.toNode] + (lw.toBus ? 0 : 1);  // BR17.K: a bus cable: the return's source
       if (lw.fromNode != lw.toNode) {
         // TX.all-free-fix1 / TX.cross-track: into ANOTHER track's mixer, a send-like route; one that closes a cycle
         // between tracks is planned like every cross-track wire (z⁻¹ per sample, refused through two instruments).
@@ -4413,6 +4465,16 @@ Result<graph::Patch> buildPatch(const Plan& pl, uint32_t index, const LowerOptio
                                 id(kSGain));
       acc = ir.atom("gain_add", {acc, src, g, time}, id(kSAdd));
     }
+    // BR17.K (model.h "Bus nodes"): the Send nodes' cables into this bus, at 0 dB, in the same sum (a loop's through z1).
+    for (const uint32_t wi : wp.wiresInto(index)) {
+      const LWire& w = wp.wires[wi];
+      if (!w.toBus) continue;
+      auto wid = [&](uint32_t k) { return nodeIdFor(NodeRole::Wire, w.wire->id.value, k); };
+      constexpr graph::PortType kRoute = graph::portType(graph::Kind::Infer, graph::Rate::Audio, graph::Poly::Global, graph::kWidthInfer);
+      PortRef src = ir.input("m" + std::to_string(w.wire->id.value), c0, wid(kWIn), kRoute);
+      if (w.delayed) src = ir.atom("z1", {src}, wid(kWDelay));
+      acc = acc.node == c0.node ? src : ir.atom("add", {acc, src}, wid(kWSum));
+    }
     x = acc;
   } else {
     x = ir.input("in", ir.konst(0.0, kC0), kIn);
@@ -4470,7 +4532,7 @@ Result<graph::Patch> buildPatch(const Plan& pl, uint32_t index, const LowerOptio
     auto sumWires = [&](int own) {
       for (const uint32_t wi : wp.wiresInto(index)) {
         const LWire& w = wp.wires[wi];
-        if (!w.toMixer || (own == 1 && w.fromNode != index) || (own == 2 && w.fromNode == index)) continue;
+        if (!w.toMixer || w.toBus || (own == 1 && w.fromNode != index) || (own == 2 && w.fromNode == index)) continue;
         auto wid = [&](uint32_t k) { return nodeIdFor(NodeRole::Wire, w.wire->id.value, k); };
         PortRef src;
         if (w.fromNode != index) {  // TX.all-free-fix1: from another track (a send-like route): every channel, summed voices

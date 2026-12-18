@@ -3204,6 +3204,31 @@ ui::Menu* ProjectPatchView::openNodeMenu(uint32_t node, Vec2 at) {
         items.push_back(std::move(*curve));
         items.push_back(ui::MenuItem::sep());
       }
+    // BR17.K (model.h "Bus nodes"): a Send / Return node's bus — one item per return track (checked: its own), one undo
+    // step (the setting and the name).
+    if (pdev != nullptr && doc::isBusDevice(*pdev) && ctx_.doc() != nullptr) {
+      const bool send = doc::isBusSendDevice(*pdev);
+      const doc::TrackId now = doc::busOf(*pdev);
+      std::vector<ui::MenuItem> buses;
+      for (const doc::TrackPtr& r : ctx_.doc()->returns) {
+        const doc::TrackId rid = r->id;
+        const std::string name = std::string(send ? "Send " : "Return ") + r->name;
+        ui::MenuItem it = ui::MenuItem::item(r->name, [this, d, rid, name] {
+          doc::Batch b{"Set Bus", {}};
+          b.commands.push_back(doc::SetDeviceSetting{d, std::string(doc::kBusSetting), static_cast<double>(rid.value)});
+          b.commands.push_back(doc::RenameDevice{d, name});
+          (void)ctx_.store().dispatch(b);
+        });
+        it.checked = rid == now;
+        buses.push_back(std::move(it));
+      }
+      if (buses.empty()) {
+        buses.push_back(ui::MenuItem::item("No return tracks"));
+        buses.back().enabled = false;
+      }
+      items.push_back(ui::MenuItem::sub("Bus", std::move(buses)));
+      items.push_back(ui::MenuItem::sep());
+    }
     // MX.22b (Q?-MX.18b-a): a Math module's ready-made equations (the radial the equation box's right-click opens; the
     // round face's right-click is this menu), centred where the menu was asked for; a pick is one undo step.
     if (n.group && ctx_.doc() != nullptr)

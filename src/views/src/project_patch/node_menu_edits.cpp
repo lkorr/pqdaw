@@ -52,6 +52,17 @@ doc::ops::EditResult addChoice(ViewContext& ctx, const doc::Project& p, doc::IdS
   switch (c.item) {
     case circuit::NodeItem::Meta: return meta(c.id);
     case circuit::NodeItem::Device: {  // the value block
+      // BR17.K: a bus node starts on the first return track (its menu's Bus chooses another), named after it.
+      if (c.id == doc::kBusSendDevice || c.id == doc::kBusReturnDevice) {
+        auto d = std::make_shared<doc::Device>();
+        d->patch = c.id;
+        d->kind = doc::DeviceKind::AudioEffect;
+        if (!p.returns.empty()) {
+          d->settings.push_back({std::string(doc::kBusSetting), static_cast<double>(p.returns.front()->id.value)});
+          d->name = std::string(c.id == doc::kBusSendDevice ? "Send " : "Return ") + p.returns.front()->name;
+        }
+        return paste(d);
+      }
       if (!plain)
         if (doc::DevicePtr def = ctx.library().defaultPreset(deviceDisplayName(ctx, c.id), c.id); def && def->patch == c.id) return paste(def);
       return doc::ops::addDevice(p, ids, track, c.id, doc::DeviceKind::AudioEffect, index);

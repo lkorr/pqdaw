@@ -126,6 +126,9 @@ const graph::Patch* voicelessAtomPatch(std::string_view atomName);  // its descr
 // The patch every value block plays (model.h valuePatchText, parsed once) and its description (one param `value`).
 const graph::Patch& valuePatch();
 const DeviceInfo& valueDeviceInfo();
+// BR17.K (model.h "Bus nodes"): the Send / Return nodes' fixed patches and descriptions (null: not parsed).
+const graph::Patch* busPatch(bool send);
+const DeviceInfo* busDeviceInfo(bool send);
 // AP.2 (pq/document/note_devices.h): a note device type's fixed patch (`in notes`, its runtime params, its settings as
 // `real const` inputs, `out out = notes`: for the views, the panels and the edit builders; never lowered) and its
 // description (an audio effect named after the type). Null: no such type.

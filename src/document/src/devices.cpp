@@ -204,6 +204,8 @@ Result<std::unique_ptr<DeviceLibrary>> loadDeviceLibrary(std::string_view stdlib
   lib->library_.add(stereoOnlyPatch());
   // GU.2: the value block and every atom block (built once per process; a lowering then needs no library of its own).
   lib->library_.add(valuePatch());
+  for (const bool send : {false, true})  // BR17.K
+    if (const graph::Patch* bp = busPatch(send)) lib->library_.add(*bp);
   for (const graph::AtomSignature& s : graph::AtomRegistry::builtin().all())
     if (atomBlockAllowed(s)) {
       if (const graph::Patch* ap = atomBlockPatch(s.name)) lib->library_.add(*ap);
@@ -518,6 +520,35 @@ const DeviceInfo* atomBlockInfo(std::string_view atomName) {
   const AtomBlock* b = atomBlock(atomName);
   return b != nullptr ? &b->info : nullptr;
 }
+// BR17.K: the bus nodes' fixed patches (model.h "Bus nodes") and descriptions.
+const ValueBlock& busBlock(bool send) {
+  static const ValueBlock blocks[2] = {[] {
+                                         ValueBlock x;
+                                         Result<graph::PatchFile> f = graph::parse(busPatchText(false), "bus");
+                                         if (!f.ok()) return x;
+                                         x.file = std::move(f.value());
+                                         x.patch = x.file.find(kBusReturnDevice);
+                                         x.info.patch = std::string(kBusReturnDevice);
+                                         x.info.name = "Return";
+                                         x.info.kind = DeviceKind::AudioEffect;
+                                         return x;
+                                       }(),
+                                       [] {
+                                         ValueBlock x;
+                                         Result<graph::PatchFile> f = graph::parse(busPatchText(true), "bus");
+                                         if (!f.ok()) return x;
+                                         x.file = std::move(f.value());
+                                         x.patch = x.file.find(kBusSendDevice);
+                                         x.info.patch = std::string(kBusSendDevice);
+                                         x.info.name = "Send";
+                                         x.info.kind = DeviceKind::AudioEffect;
+                                         return x;
+                                       }()};
+  return blocks[send ? 1 : 0];
+}
+const graph::Patch* busPatch(bool send) { return busBlock(send).patch; }
+const DeviceInfo* busDeviceInfo(bool send) { return busBlock(send).patch != nullptr ? &busBlock(send).info : nullptr; }
+
 const graph::Patch& valuePatch() {
   const ValueBlock& v = valueBlock();
   if (v.patch == nullptr) std::abort();  // the fixed text always parses (tests/document test_blocks)
@@ -531,6 +562,7 @@ const graph::Patch* builtinBlockPatch(const Device& d) {
   if (isGroupDevice(d)) return &groupPatch();
   if (isAtomDevice(d)) return atomBlockPatch(atomDeviceName(d));
   if (isValueDevice(d)) return &valuePatch();
+  if (isBusDevice(d)) return busPatch(isBusSendDevice(d));  // BR17.K
   if (const NoteDeviceType* t = noteDeviceTypeOf(d)) return noteDeviceBlockPatch(t->id);  // AP.2
   return nullptr;
 }
@@ -570,6 +602,7 @@ const graph::Patch* DeviceLibrary::patchOf(const Device& d) const {
   if (isGroupDevice(d)) return &groupPatch();  // TX.groups
   if (isAtomDevice(d)) return atomBlockPatch(atomDeviceName(d));  // GU.2
   if (isValueDevice(d)) return &valuePatch();                     // GU.2
+  if (isBusDevice(d)) return busPatch(isBusSendDevice(d));          // BR17.K
   if (const NoteDeviceType* t = noteDeviceTypeOf(d)) return noteDeviceBlockPatch(t->id);  // AP.2
   if (isMetaDevice(d)) {  // TMM.3
     const meta::Prelude::Entry* e = prelude_->find(metaDeviceType(d));
@@ -589,6 +622,7 @@ const DeviceInfo* DeviceLibrary::infoOf(const Device& d) const {
   if (isGroupDevice(d)) return &groupDeviceInfo();  // TX.groups
   if (isAtomDevice(d)) return atomBlockInfo(atomDeviceName(d));  // GU.2
   if (isValueDevice(d)) return &valueDeviceInfo();               // GU.2
+  if (isBusDevice(d)) return busDeviceInfo(isBusSendDevice(d));    // BR17.K
   if (const NoteDeviceType* t = noteDeviceTypeOf(d)) return noteDeviceInfo(t->id);  // AP.2
   if (isMetaDevice(d)) {  // TMM.3
     for (size_t i = 0; i < prelude_->entries.size(); ++i)

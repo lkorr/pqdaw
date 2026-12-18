@@ -3236,3 +3236,58 @@ TEST_CASE("node menu: deleting a cable moves no block — off the path or back o
   CHECK(offPath >= 3);  // (deletes that took blocks off the path were among them)
   CHECK(clicked >= 3);  // (and real clicks + Delete)
 }
+
+TEST_CASE("node menu (BR17.K): Tab places a Send / Return node on the first return track; its block menu's Bus moves it "
+          "to another return — one undo step") {
+  Ui u;
+  doc::DocumentStore& st = u.ctx.store();
+  auto ret = [&](const char* name) {
+    const doc::ops::EditResult e = doc::ops::createTrack(*st.current(), st.ids(), doc::TrackKind::Return, {}, name);
+    REQUIRE(e.ok());
+    REQUIRE(st.dispatch(e->command).ok());
+    return e->tracks.at(0);
+  };
+  const doc::TrackId echo = ret("Echo");
+  const doc::TrackId hall = ret("Hall");
+  u.fit();
+  for (const bool send : {true, false}) {
+    CAPTURE(send);
+    u.d.move(u.dev(u.emptyWorld()));
+    REQUIRE(u.d.press("Tab") == KeyResult::Widget);
+    u.d.step();
+    u.pick(send ? "Send" : "Return", send ? "Send" : "Return");
+    const doc::DeviceId d = u.newest();
+    const doc::Device* dv = u.device(d);
+    REQUIRE(dv != nullptr);
+    CHECK(dv->patch == (send ? doc::kBusSendDevice : doc::kBusReturnDevice));
+    CHECK(doc::busOf(*dv) == echo);
+    CHECK(dv->name == std::string(send ? "Send Echo" : "Return Echo"));
+    u.fit();
+    // Right-click the node: Bus lists both returns, Echo checked; Hall moves it (setting + name, one step).
+    u.d.click(u.centre(d), mod::kNone, PointerButton::Right);
+    u.d.step();
+    ui::Menu* m = nullptr;
+    for (size_t i = u.shell->overlay().childCount(); i-- > 0 && m == nullptr;)
+      m = dynamic_cast<ui::Menu*>(&u.shell->overlay().child(i));
+    REQUIRE(m != nullptr);
+    int32_t bus = -1;
+    for (int32_t i = 0; i < static_cast<int32_t>(m->items().size()); ++i)
+      if (m->items()[static_cast<size_t>(i)].label == "Bus") bus = i;
+    REQUIRE(bus >= 0);
+    m->setHighlighted(bus);
+    ui::Menu* s = m->openSubmenu();
+    REQUIRE(s != nullptr);
+    REQUIRE(s->items().size() == 2);
+    CHECK(s->items()[0].label == "Echo");
+    CHECK(s->items()[0].checked);
+    CHECK_FALSE(s->items()[1].checked);
+    const size_t h0 = u.history();
+    s->choose(1);
+    u.d.step();
+    CHECK(u.history() == h0 + 1);
+    CHECK(doc::busOf(*u.device(d)) == hall);
+    CHECK(u.device(d)->name == std::string(send ? "Send Hall" : "Return Hall"));
+    REQUIRE(u.ctx.undo());
+    CHECK(doc::busOf(*u.device(d)) == echo);
+  }
+}

@@ -153,8 +153,15 @@
 //                 three stages.
 //   Return        x = the sum of its sends: for each track k that sends to it, `in s<k>` (that track's post or pre
 //                 export) → gain_add(acc, s<k>, sg_k), sg_k = send<k> ≤ −70 ? 0 : 10^(send<k>/20). A send at −∞
-//                 costs nothing (gain_add passes the accumulator through, in place). Then its audio effects, its pan
-//                 law → out / post / pre as a group.
+//                 costs nothing (gain_add passes the accumulator through, in place). BR17.K: then every Send node's
+//                 cable into this bus (`in m<wire>`, through z1 when it closes a loop) added at 0 dB — the one bus sum.
+//                 Then its audio effects, its pan law → out / post / pre as a group.
+//   Bus nodes (BR17.K; model.h "Bus nodes"): cablesOf makes a cable per node (withBusCables; the node's id as the wire
+//   id): a Send X node's main output → return X's input (Wire::bus: a mixer cable, LWire::toBus, whose target is the
+//   return's source, not its mixer: planned as every cross-track mixer cable — a graph Audio wire `m<wire>`, a loop
+//   closed by z1 — and summed in the return's patch above); a Return X node's input `from` ← return X's own signal
+//   (its bus sum: the DY.2 cable from a track's source into another track's block). So a Return node's track runs after
+//   the return, and a node loop is closed by the one-sample feedback delay like every cross-track loop.
 //   Master        x = `in` → its audio effects → its pan law → out = gain(x, (pl·vg, pr·vg)) (the device output).
 //   gain / gain_add (pq/dsp/atoms.h) apply a param gain at block rate and smooth it per sample (one-pole,
 //   smoothingMs) only while it moves, so a mixer move, a mute or a solo is click-free and a settled mixer costs one
