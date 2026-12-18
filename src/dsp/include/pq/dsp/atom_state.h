@@ -148,6 +148,7 @@ struct alignas(32) WavetableLiveState {
   float prevW[8], prevS[8];        // the previous sample's warp and sync ratio (their per-sample change)
   float prevP[8];                  // WT.3: the previous sample's phase distortion
   float prevSpA[8], prevSpB[8];    // the previous sample's level speeds (the left side of an event)
+  float bendW[8], bendC[8];        // CP.3: Bend's c = 2^(−2·warp) for the warp it was last computed at (c 0: none yet)
   uint64_t generation;
   uint32_t fadeLeft;
   uint32_t group;
@@ -471,7 +472,7 @@ static_assert(sizeof(FollowState) == 64 && sizeof(WindowState) == 256);
 static_assert(sizeof(TruePeakState) == 352);
 static_assert(sizeof(WavetablePosState) == 192);
 static_assert(sizeof(VoiceTapState) == 64);
-static_assert(sizeof(WavetableLiveState) == 800);
+static_assert(sizeof(WavetableLiveState) == 864);  // (CP.3: + Bend's kept c)
 static_assert(sizeof(WavetableShapeState) == 160);
 static_assert(sizeof(SampleReadState) == 160);
 static_assert(sizeof(SampleScrubState) == 32);

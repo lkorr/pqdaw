@@ -295,6 +295,70 @@ TEST_CASE("wavetable_live (CP.2): a few occupied lanes run per lane, bit for bit
   }
 }
 
+// CP.3 (ticket 2026-12-17_23-52-58): a feedback loop through the Wavetable's region runs it one region frame a call.
+// Calls of 1 … 7 frames (liveSmall for a few occupied lanes; the 8-lane form for more) give what calls of 300 give,
+// bit for bit — Bend's c kept across calls included —, free lanes 0 and a lane taken again fresh; no allocation.
+TEST_CASE("wavetable_live (CP.3): calls of 1 … 7 frames equal one long call bit for bit, per lane and 8 lanes") {
+  REQUIRE(pq::alloc_trap::installed());
+  const TablePtr t = build({ftfix::basic(BasicCycle::Saw), ftfix::basic(BasicCycle::Square)}, kSr);
+  FrameTableSlot slot(t);
+  constexpr uint32_t F = 900;
+  std::vector<float> src[6];
+  for (auto& v : src) v.resize(F * 8);
+  for (uint32_t i = 0; i < F; ++i)
+    for (uint32_t l = 0; l < 8; ++l) {
+      src[0][i * 8 + l] = static_cast<float>(std::fmod((0.003 + 0.0041 * l) * i, 1.0));
+      src[1][i * 8 + l] = static_cast<float>(0.5 + 0.5 * std::sin(0.01 * i + l));
+      src[3][i * 8 + l] = static_cast<float>(0.2 + 0.2 * std::sin(0.013 * i + l));
+      src[4][i * 8 + l] = static_cast<float>(0.3 + 0.3 * std::sin(0.017 * i + 2 * l));
+      src[5][i * 8 + l] = static_cast<float>(0.8 * std::sin(0.006 * i + 3 * l));
+    }
+  alignas(32) float warpP[8], modeV[8], corrV[8];
+  for (uint32_t l = 0; l < 8; ++l) warpP[l] = 0.1f * static_cast<float>(l) - 0.3f;
+  std::fill(corrV, corrV + 8, 1.0f);
+  alignas(32) static const float zero8[8] = {};
+  const uint32_t mask = (1u << 2) | (1u << 6) | (1u << 7) | (1u << 8) | (1u << 9);
+  for (const uint32_t mode : {0u, 1u, 2u}) {
+    CAPTURE(mode);
+    std::fill(modeV, modeV + 8, static_cast<float>(mode));
+    const KernelFn fn = findKernel(Atom::WavetableLive, 8, mask);
+    REQUIRE(fn != nullptr);
+    // One call of `n` frames from frame f0 with lane mask `lanes`.
+    auto call = [&](State& st, std::vector<float>& out, uint32_t f0, uint32_t n, uint32_t lanes) {
+      const float* ins[10] = {src[0].data() + f0 * 8, src[1].data() + f0 * 8, warpP, src[3].data() + f0 * 8,
+                              src[4].data() + f0 * 8, src[5].data() + f0 * 8, zero8, zero8, modeV, corrV};
+      float* outs[1] = {out.data() + f0 * 8};
+      KernelArgs a{ins, outs, st.mem.data(), &slot, n, 10, 1, mask};
+      a.laneMask = lanes;
+      fn(a);
+    };
+    const uint32_t masks[3] = {0xFFu, 0x49u, 0x0Du};
+    State longCalls(Atom::WavetableLive, 8, kSr), shortCalls(Atom::WavetableLive, 8, kSr);
+    std::vector<float> yl(F * 8), ys(F * 8, 1.0f);
+    for (uint32_t c = 0; c < 3; ++c) call(longCalls, yl, c * 300, 300, masks[c]);
+    const uint64_t violations = pq::alloc_trap::countRtViolations([&] {
+      uint32_t n = 1;
+      for (uint32_t c = 0; c < 3; ++c)
+        for (uint32_t f = c * 300; f < (c + 1) * 300;) {
+          const uint32_t m = std::min(n, (c + 1) * 300 - f);
+          call(shortCalls, ys, f, m, masks[c]);
+          f += m;
+          n = n % 7 + 1;
+        }
+    });
+    CHECK(violations == 0);
+    bool same = true, silent = true;
+    for (uint32_t i = 0; i < F; ++i)
+      for (uint32_t l = 0; l < 8; ++l) {
+        const bool on = ((masks[i / 300] >> l) & 1u) != 0;
+        if (on) same &= std::memcmp(&yl[i * 8 + l], &ys[i * 8 + l], 4) == 0;
+        else silent &= ys[i * 8 + l] == 0.0f;
+      }
+    CHECK(same);
+    CHECK(silent);
+  }
+}
+
 TEST_CASE("wavetable_live: static controls agree with the baked table below 20 kHz (in-band tables)") {
   // Tables whose harmonics the region's read keeps at every speed the controls reach (a saw cut where the fastest read
   // of its top harmonic, times the band headroom and the fold's spread, stays inside the os-4 level rule): the live and
