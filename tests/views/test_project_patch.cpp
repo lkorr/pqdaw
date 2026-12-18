@@ -21,6 +21,7 @@
 #include "pq/document/main_path.h"
 #include "pq/document/meta.h"
 #include "pq/document/modules.h"
+#include "pq/meta/imager.h"
 #include "pq/document/serialize.h"
 #include "pq/meta/envelope.h"
 #include "pq/meta/envelope.h"
@@ -5391,4 +5392,40 @@ TEST_CASE("project patch (BR17.H): a return's and the master's Σ sit at the ban
     CHECK(onFrom >= 1);
   }
   CHECK(summing >= 2);  // the sketch's return(s) and the master
+}
+
+// BR17.G (ticket 2026-12-17_18-42-38): a block that reports latency says so on the cables leaving it — the model's
+// Node::latencyMs (doc::reportedLatencySeconds), the canvas's tag. A Limiter (its 3 ms lookahead) has one; a Stereo
+// Imager in its default Minimum mode none, in Linear its EQ's 21.3 ms; a Utility none.
+TEST_CASE("BR17.G project patch: Node::latencyMs is the latency a block reports (Limiter 3 ms; Stereo Imager Minimum 0, "
+          "Linear 21.3 ms; Utility 0)") {
+  doc::DocumentStore store;
+  auto t = doc::ops::createTrack(*store.current(), store.ids(), doc::TrackKind::Audio, {}, "A");
+  REQUIRE(t.ok());
+  REQUIRE(store.dispatch(t->command).ok());
+  const doc::TrackId track = t->tracks.at(0);
+  auto add = [&](const char* key) {
+    auto d = doc::ops::addDevice(*store.current(), store.ids(), track, std::string("module:") + key, doc::DeviceKind::AudioEffect);
+    REQUIRE(d.ok());
+    REQUIRE(store.dispatch(d->command).ok());
+    return d->devices.at(0);
+  };
+  const doc::DeviceId limiter = add("limiter"), imager = add("stereo_imager"), utility = add("utility");
+  auto latencyOf = [&](doc::DeviceId dev) {
+    const doc::Project& p = *store.current();
+    const doc::LoweredProject low = lowerOf(p);
+    const ProjectPatch pp = buildProjectPatch(p, low, &library());
+    for (const Node& n : pp.nodes)
+      if (n.kind == NodeKind::Device && n.device == dev) return n.latencyMs;
+    FAIL("no node for the device");
+    return -1.0f;
+  };
+  CHECK(latencyOf(limiter) == doctest::Approx(3.0f).epsilon(1e-3));
+  CHECK(latencyOf(imager) == 0.0f);
+  CHECK(latencyOf(utility) == 0.0f);
+  const std::optional<doc::StereoImagerInfo> si = doc::stereoImagerInfo(*store.current(), imager);
+  REQUIRE(si.has_value());
+  CHECK(si->mode == dsp::ImagerMode::Minimum);  // (the default: zero latency)
+  REQUIRE(store.dispatch(doc::SetDeviceSetting{si->roles.eq, std::string(meta::kImagerModeSetting), 0.0}).ok());
+  CHECK(latencyOf(imager) == doctest::Approx(static_cast<float>(dsp::kImagerLatencySeconds * 1000.0)).epsilon(1e-4));
 }

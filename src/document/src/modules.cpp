@@ -2818,7 +2818,8 @@ BlockSet transientDetectorBlocks(IdSource& ids, const StockModuleOptions& o) {
                               dsp::kTransientRetrigger);
   const Sig focus = k.val("Focus", octave(dsp::kTransientFocusMin, dsp::kTransientFocusMax, dsp::CurveUnit::Hz), dsp::kTransientFocusHz);
   constexpr std::array<double, 5> kLookaheads = {0.0, 0.001, 0.002, 0.005, 0.010};
-  const Sig lookahead = k.val("Lookahead", choiceCurve(kLookaheads, 0.001, dsp::CurveUnit::Seconds), 0.002);
+  // BR17.G: 0 ms by default (no latency unless asked for: the bang may then come up to ~54 samples after the transient).
+  const Sig lookahead = k.val("Lookahead", choiceCurve(kLookaheads, 0.001, dsp::CurveUnit::Seconds), 0.0);
   // The detector hears In or the sidechain; each channel through a `lead` of Lookahead (the atom's outputs follow them,
   // so both report it as latency: lower.h "Aligned cables").
   const SidechainSection sc = sidechainSection(k, ids, false);
@@ -3611,6 +3612,31 @@ bool mainOutName(std::string_view port) noexcept { return port == kMainPort || p
 bool mainInName(std::string_view param) noexcept { return param == kMainPort || param == "x"; }
 
 }  // namespace
+
+double reportedLatencySeconds(const Project& p, DeviceId d) {
+  const DeviceLoc loc = findDevice(p, d);
+  if (loc.device == nullptr) return 0.0;
+  std::vector<const Device*> all = isGroupDevice(*loc.device) ? groupMembersDeep(loc.track->devices, d) : std::vector<const Device*>{};
+  all.push_back(loc.device);
+  double worst = 0.0;
+  auto input = [&](const Device& atom, std::string_view port) {
+    for (const Wire& w : wiresOf(p))
+      if (w.to == atom.id && w.param == port && !w.normal)
+        if (const Device* src = findDevice(p, w.from).device; src != nullptr && isValueDevice(*src)) return valueBlockUnits(*src);
+    const DeviceValue* v = atom.param(port);
+    return v != nullptr ? v->value : 0.0;
+  };
+  for (const Device* x : all) {
+    if (!x->active) continue;
+    if (x->patch == "atom:latency" || x->patch == "atom:lead")
+      worst = std::max(worst, input(*x, "frames") / 48000.0 + input(*x, "time"));
+    else if (x->patch == std::string(kMetaDevicePrefix) + std::string(meta::kImagerType)) {
+      const DeviceValue* mode = x->setting(meta::kImagerModeSetting);
+      if (mode != nullptr && mode->value < 0.5) worst = std::max(worst, dsp::kImagerLatencySeconds);
+    }
+  }
+  return worst;
+}
 
 std::optional<MathInfo> mathInfo(const Project& p, DeviceId group) {
   const DeviceLoc loc = findDevice(p, group);
@@ -6175,13 +6201,13 @@ BlockSet stereoImagerBlocks(IdSource& ids, const StereoImagerOptions& o, StereoI
 
   // The L / R EQ: the Imager EQ engine (its data the curve, its setting the phase mode).
   r.eq = k.b.add(std::string(kMetaDevicePrefix) + std::string(meta::kImagerType), "L/R EQ");
-  if (o.preset != ImagerPreset::Init || o.mode != dsp::ImagerMode::Linear)
+  if (o.preset != ImagerPreset::Init || o.mode != dsp::ImagerMode::Minimum)
     if (const meta::Type* t = meta::findType(meta::kImagerType)) {
       auto e = std::make_shared<Device>(*k.b.set.devices.back());
       MetaInstance in = defaultMetaInstance(*t);
       in.data = meta::imagerData(imagerPresetCurve(o.preset));
       // (a chain meta device keeps its settings as the device's own: model.h)
-      if (o.mode == dsp::ImagerMode::Minimum) e->settings = {DeviceValue{std::string(meta::kImagerModeSetting), 1.0}};
+      if (o.mode == dsp::ImagerMode::Linear) e->settings = {DeviceValue{std::string(meta::kImagerModeSetting), 0.0}};  // (BR17.G: Minimum the default)
       e->meta = std::make_shared<const MetaMap>(MetaMap{MetaEntry{"", std::move(in)}});
       k.b.set.devices.back() = std::move(e);
     }
@@ -6244,8 +6270,8 @@ std::optional<StereoImagerInfo> stereoImagerInfo(const Project& p, DeviceId grou
   if (!r.eq.valid()) return std::nullopt;
   if (const Device* e = findDevice(p, r.eq).device) {
     if (const MetaInstance* m = e->metaAt("")) info.curve = meta::imagerCurve(m->data.get());
-    if (const DeviceValue* mode = e->setting(meta::kImagerModeSetting); mode != nullptr && mode->value >= 0.5)
-      info.mode = dsp::ImagerMode::Minimum;
+    if (const DeviceValue* mode = e->setting(meta::kImagerModeSetting); mode != nullptr && mode->value < 0.5)
+      info.mode = dsp::ImagerMode::Linear;  // (BR17.G: absent = Minimum, the type's default)
   }
   info.complete = r.swap.valid() && r.wide.valid() && r.pan.valid() && r.scale.valid() && r.image.valid() && r.scope.valid();
   return info;

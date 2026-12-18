@@ -14,7 +14,8 @@
 //                  fixed-width output the mid (l + r) / 2 of a stereo cable (lower.cpp takesMid)
 //   setting  mode  0 Linear (linear phase: L and R stay phase-aligned; the output is delayed by
 //                  dsp::imagerLatencyFrames, which the expansion REPORTS through a `lead` atom, so plugin-delay
-//                  compensation follows), 1 Minimum (minimum phase, zero latency). Structural: a change recompiles
+//                  compensation follows), 1 Minimum (minimum phase, zero latency) — BR17.G: the default (no module
+//                  adds latency unless the user picks a mode that needs it). Structural: a change recompiles
 //                  (the reported latency is the compiler's), as the Limiter's Lookahead does
 //   data     THE RECORD THE FACE EDITS (SI.2) — one record, every field optional:
 //              nodes  a list of records {freq, pan}: freq in Hz (20 … 20000), pan −1 (left) … +1 (right); at most
@@ -49,7 +50,7 @@ dsp::ImagerCurve imagerCurve(const DataValue* data);
 DataPtr imagerData(dsp::ImagerCurve curve);
 // A copy of `data` (null: the default) with its nodes replaced (sanitised).
 DataPtr imagerWithNodes(const DataValue* data, std::vector<dsp::ImagerNode> nodes);
-// The mode of resolved settings (empty: Linear, the default).
+// The mode of resolved settings (empty: Minimum, the default — BR17.G: zero latency unless Linear is chosen).
 dsp::ImagerMode imagerMode(std::span<const double> settings) noexcept;
 // SampleBinding::prep of an imager (boost, then freq, pan per node) and back.
 std::vector<float> imagerPrepVector(const dsp::ImagerCurve& curve);
