@@ -17,13 +17,21 @@
 //               moves and resizes snap their edges and centres to the other elements' and the panel's within 4 px at zoom
 //               1 (guides drawn; Alt: no snap); Delete removes, arrows nudge (Shift: 10), Ctrl+D duplicates, Ctrl+A selects
 //               all, Ctrl+Shift+G breaks an embedded child panel apart (GU.6), the right-click menu aligns /
-//               distributes / reorders; the panel's corner handle sizes the panel. Every
+//               distributes / reorders; the panel's corner handle sizes the panel. FX.1: Ctrl+C copies the selected
+//               elements (one clipboard for every panel window), Ctrl+V pastes them — into this panel or ANOTHER group's
+//               (doc::appendPanelElements: fresh ids, conditions among the copies kept; a binding the target group may
+//               not hold is cleared, the element kept unbound) at the pointer, or 12 units on in the panel they came
+//               from; the right-click menu's ADD submenu (the palette) places any registered element kind at the
+//               click (unbound, its registry size), and EMBED PANEL places the whole panel of a group inside this one
+//               (doc::kEmbedKind, the child's own size: Live-style composition from existing pieces). Every
 //               gesture is ONE undo step (a drag previews in the window and commits one SetGroupPanel at the release).
 //               The INSPECTOR column on the right is generated: the element's kind, its binding (a menu of the group's
 //               controls, settings and outputs), its visibility condition (shown while a tabs / menu / toggle element has a
 //               value), its place and size, its style fields (from the kind's registry schema: numbers, choices, theme
 //               tokens, text) and, for a control, its curve (a curve editor element bound to the same control). Each edit
-//               is one undo step (a number dragged: one step at its release).
+//               is one undo step (a number dragged: one step at its release). FX.1: with SEVERAL selected it edits them
+//               all at once — the align buttons, their visibility condition, their width and height, and the style fields
+//               every selected kind has (a field one kind lacks is not shown).
 //
 // CPU: nothing runs while idle (no timers; the panel repaints when the document changes or the pointer acts on it). A
 // drag in the editor rebuilds the window's elements from the preview panel per move (a few dozen small objects) and
@@ -124,6 +132,18 @@ public:
   void setSelection(std::vector<uint32_t> ids);
   bool removeSelected();
   bool duplicateSelected();
+  // FX.1: the panel clipboard (every window's): copy the selection, paste it here (one undo step; the pasted elements
+  // selected). `at`: the top-left of the pasted elements' bounds in panel units (none: 12 units on from where they
+  // were, in the panel they came from; the same place in another). False: nothing copied / pasted.
+  bool copySelected();
+  bool paste(std::optional<ui::Vec2> at = std::nullopt);
+  static bool canPaste() noexcept;
+  // FX.1: the palette: a new element of `kind` (unbound, its registry size) centred at `at` (panel units), selected.
+  bool addElement(std::string_view kind, ui::Vec2 at);
+  // FX.1: group `child` (inside this one, with a panel) embedded whole at `at` (top-left, panel units), selected.
+  bool embedPanel(doc::DeviceId child, ui::Vec2 at);
+  // The groups inside this one that have a panel (what Embed Panel offers), in list order.
+  std::vector<doc::DeviceId> embeddableGroups() const;
   // GU.6: the selected embedded child panels replaced by copies of their elements (ops::breakApartPanelElements; one
   // undo step), the copies selected. False: no embed selected.
   bool breakApartSelected();

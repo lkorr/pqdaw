@@ -189,3 +189,11 @@ TEST_CASE("EQ.3 doc target: run() dispatches an op as one undo step (a refusal i
   // The panel binds only blocks of the EQ.
   CHECK(doc::bindingsProblem(doc::findTrackPtr(*ctx.doc(), t)->devices, eq, *doc::findDevice(*ctx.doc(), eq).device->panel) == "");
 }
+
+// FX.1: Auto Pan and Auto Filter on an audio track: the LFO's panel embedded in each, Auto Pan's Mode / Amount / Invert /
+// Stereo Phase / Spin beside it; Auto Filter's band curve, type, frequency, Q, stages (from the EQ Band's panel), Drive,
+// Dry/Wet, LFO and Env amounts, the Envelope Follower's Attack / Release / sidechain picker, the LFO under them.
+TEST_CASE("render: auto-pan-panel, auto-filter-panel (FX.1, 2x)") {
+  checkImage("auto-pan-panel", presetPanelImage(doc::ModuleKind::AutoPan, true));
+  checkImage("auto-filter-panel", presetPanelImage(doc::ModuleKind::AutoFilter, true));
+}

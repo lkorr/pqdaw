@@ -204,6 +204,13 @@ class DeviceIndex;  // model.h (FD.8): the same with `list`'s index, for callers
 PanelPtr prunePanel(const PanelPtr& panel, const DeviceIndex& index, DeviceId group);
 // A copy with every binding's device mapped through `map` (old → new; an id not in it is kept as it is).
 Panel remapPanel(const Panel& p, std::span<const std::pair<DeviceId, DeviceId>> map);
+// FX.1: COPIES of `elements` (of any panel) appended to `p` — what the panel editor's Paste and a stock module's panel
+// made of other modules' pieces both do: each a fresh id (Panel::nextId), moved by (dx, dy), its visibility condition
+// remapped to the copies (a term naming an element not copied dropped; none left: always shown); `p` grows to hold them
+// (+ `margin`). Bindings are kept as they are: a caller pasting into another group clears the ones that group may not
+// hold (bindingAllowed). Returns the copies' ids in order.
+std::vector<uint32_t> appendPanelElements(Panel& p, std::span<const PanelElement> elements, float dx, float dy,
+                                          float margin = 8.0f);
 // ---- MX.11: the circuit area ---------------------------------------------------------------------------------------
 // An element of kind kCircuitKind is a framed region of the face that IS its group's interior (docs/plans/MX.md
 // "MX.11"): the project patch draws the group's members inside it as real blocks (their own faces, their cables), fitted

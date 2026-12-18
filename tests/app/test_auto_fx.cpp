@@ -1,0 +1,193 @@
+// FX.1: Auto Pan and Auto Filter (pq/document/modules.h "FX.1") through the real lowering and the link, every block under
+// RtScope (dynamics_fixture.h render; the chaos pool of the test main). An audio track: a tone source group, then the
+// module on the path. Measured:
+//   pan law      Auto Pan, Panning, the LFO held (Depth 0) at an Offset: the balance law (the far side keeps 1, the near
+//                side 1 − |p|), Amount and Invert
+//   tremolo      Tremolo, Amount 60 %, a 2 Hz sine LFO: each channel swings 1 … 0.4; Stereo Phase 1/2: L + R constant,
+//                Stereo Phase 0: L = R
+//   response     Auto Filter: low pass 1 kHz, 24 dB — 250 Hz passes, 4 kHz is ≥ 40 dB down; the LFO held at +1 with LFO
+//                Amount 100 % opens the cutoff ≈ 4 octaves (4 kHz passes); Dry/Wet 0 is the input
+//   envelope     Env Amount −100 % on a loud 500 Hz tone closes the filter on it (≥ 12 dB quieter than at 0)
+//   CPU          what is compiled: one svf, no soft clip at Drive 0, no LFO path at LFO Amount 0
+#include <doctest/doctest.h>
+
+#include <algorithm>
+#include <cmath>
+#include <map>
+#include <string>
+#include <vector>
+
+#include "../golden/golden_audio.h"
+#include "../support/blocks.h"
+#include "dynamics_fixture.h"
+#include "playback_fixture.h"
+#include "pq/document/edit_ops.h"
+#include "pq/document/modules.h"
+#include "pq/document/store.h"
+
+using namespace pq;
+using namespace pq::doc;
+using namespace dynamics_fixture;
+
+namespace {
+
+ops::Edit run(DocumentStore& s, const ops::EditResult& e) {
+  REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+  REQUIRE(s.dispatch(e->command).ok());
+  return *e;
+}
+
+// Both channels: a·sin(2π hz t), or DC a (hz 0).
+BlockSet toneBlocks(IdSource& ids, double hz, double a) {
+  SourceKit k(ids);
+  const SourceKit::Ref x = hz > 0.0 ? k.mul(k.op("sine", {{"phase", k.op("phasor", {{"hz", k.V(hz)}})}}), k.V(a)) : k.V(a);
+  return k.finish(x, x);
+}
+
+struct FxRig {
+  DocumentStore store;
+  TrackId track;
+  DeviceId mod;
+  FxRig(const char* key, double hz, double a) {
+    store.setDeviceLibrary(&library());
+    track = run(store, ops::createTrack(*store.current(), store.ids(), TrackKind::Audio, {}, "A")).tracks.at(0);
+    const DeviceId src = run(store, ops::pasteBlocks(*store.current(), store.ids(), track, toneBlocks(store.ids(), hz, a))).devices.at(0);
+    run(store, ops::insertOnPath(*store.current(), store.ids(), src, 0));
+    mod = test_blocks::addModule(store, track, key);
+  }
+  DeviceId sub(std::string_view name) const {
+    const DeviceId g = test_blocks::member(*store.current(), mod, name);
+    REQUIRE_MESSAGE(g.valid(), std::string(name));
+    return g;
+  }
+  // Value block `name` of group `in` (the module by default) to `value` in its curve's units.
+  void set(std::string_view name, double value, DeviceId in = {}) {
+    const DeviceId v = test_blocks::member(*store.current(), in.valid() ? in : mod, name);
+    REQUIRE_MESSAGE(v.valid(), std::string(name));
+    const dsp::Curve& c = *findDevice(*store.current(), v).device->curve(kValueParam);
+    REQUIRE(store.dispatch(SetDeviceParam{v, std::string(kValueParam), dsp::curvePosition(c, dsp::curveOutput(c, value), 0.0)}).ok());
+  }
+  golden::Channels out(uint32_t frames) { return render(store.current(), frames); }
+};
+
+constexpr size_t kSettle = 9600;  // (the track's fade-in, the smoothers)
+
+double rmsOf(const std::vector<float>& x, size_t from, size_t to) {
+  double s = 0.0;
+  for (size_t i = from; i < to; ++i) s += static_cast<double>(x[i]) * x[i];
+  return std::sqrt(s / static_cast<double>(to - from));
+}
+
+int countOf(const Snapshot& s, const char* atom) {
+  const std::map<std::string, int> m = atomsOf(s);
+  const auto it = m.find(atom);
+  return it == m.end() ? 0 : it->second;
+}
+
+}  // namespace
+
+TEST_CASE("FX.1 Auto Pan, Panning: the balance law at a held LFO (Depth 0, an Offset), Amount and Invert") {
+  FxRig r("auto_pan", 0.0, 0.5);
+  const DeviceId lfo = r.sub("LFO");
+  r.set("Depth", 0.0, lfo);
+  const struct {
+    double offset, amount, invert, wantL, wantR;
+  } cases[] = {{0.5, 1.0, 0.0, 0.25, 0.5}, {-1.0, 1.0, 0.0, 0.5, 0.0}, {0.5, 1.0, 1.0, 0.5, 0.25}, {1.0, 0.5, 0.0, 0.25, 0.5}, {0.0, 1.0, 0.0, 0.5, 0.5}};
+  for (const auto& c : cases) {
+    CAPTURE(c.offset);
+    CAPTURE(c.amount);
+    CAPTURE(c.invert);
+    r.set("Offset", c.offset, lfo);
+    r.set("Amount", c.amount);
+    r.set("Invert", c.invert);
+    const golden::Channels o = r.out(static_cast<uint32_t>(kSettle + 4800));
+    CHECK(o[0].back() == doctest::Approx(c.wantL).epsilon(1e-4));
+    CHECK(o[1].back() == doctest::Approx(c.wantR).epsilon(1e-4));
+  }
+}
+
+TEST_CASE("FX.1 Auto Pan, Tremolo: each channel swings 1 ... 1 - Amount; Stereo Phase 1/2 opposes the channels, 0 locks them") {
+  FxRig r("auto_pan", 0.0, 0.5);
+  const DeviceId lfo = r.sub("LFO");
+  r.set("Mode", 1.0);
+  r.set("Amount", 0.6);
+  r.set("Rate", 2.0, lfo);
+  const golden::Channels o = r.out(static_cast<uint32_t>(kSettle + 48000));
+  const auto [lo, hi] = std::minmax_element(o[0].begin() + kSettle, o[0].end());
+  MESSAGE("Tremolo L: " << *lo << " ... " << *hi << " (want 0.2 ... 0.5)");
+  CHECK(*hi == doctest::Approx(0.5).epsilon(2e-3));
+  CHECK(*lo == doctest::Approx(0.2).epsilon(2e-3));
+  double sumDev = 0.0;
+  for (size_t i = kSettle; i < o[0].size(); ++i) sumDev = std::max(sumDev, std::fabs(static_cast<double>(o[0][i]) + o[1][i] - 0.7));
+  MESSAGE("Stereo Phase 1/2: |L + R - 0.7| <= " << sumDev);
+  CHECK(sumDev < 2e-3);
+  r.set("Stereo Phase", 0.0, lfo);
+  const golden::Channels same = r.out(static_cast<uint32_t>(kSettle + 24000));
+  double diff = 0.0;
+  for (size_t i = kSettle; i < same[0].size(); ++i) diff = std::max(diff, std::fabs(static_cast<double>(same[0][i]) - same[1][i]));
+  CHECK(diff < 1e-6);
+}
+
+TEST_CASE("FX.1 Auto Filter: low pass 1 kHz 24 dB — 250 Hz passes, 4 kHz falls; the LFO held at +1 opens it; Dry/Wet 0 is the input") {
+  auto level = [](double hz, auto&& setup) {
+    FxRig r("auto_filter", hz, 0.5);
+    setup(r);
+    const golden::Channels o = r.out(static_cast<uint32_t>(kSettle + 9600));
+    return db(rmsOf(o[0], kSettle, o[0].size()) / (0.5 / std::sqrt(2.0)));
+  };
+  const double low = level(250.0, [](FxRig&) {});
+  const double high = level(4000.0, [](FxRig&) {});
+  MESSAGE("250 Hz: " << low << " dB, 4 kHz: " << high << " dB");
+  CHECK(std::fabs(low) < 0.6);
+  CHECK(high < -40.0);
+  const double opened = level(4000.0, [](FxRig& r) {
+    const DeviceId lfo = r.sub("LFO");
+    r.set("Depth", 0.0, lfo);
+    r.set("Offset", 1.0, lfo);
+    r.set("LFO Amount", 1.0);
+  });
+  MESSAGE("4 kHz with the LFO held at +1, LFO Amount 100 %: " << opened << " dB");
+  CHECK(opened > -3.0);
+  FxRig dry("auto_filter", 4000.0, 0.5);
+  dry.set("Dry/Wet", 0.0);
+  const golden::Channels o = dry.out(static_cast<uint32_t>(kSettle + 4800));
+  FxRig ref("auto_filter", 4000.0, 0.5);
+  ref.set("Dry/Wet", 0.0);
+  ref.set("Frequency", 15000.0, ref.sub("Filter"));
+  const golden::Channels o2 = ref.out(static_cast<uint32_t>(kSettle + 4800));
+  double d = 0.0;
+  for (size_t i = kSettle; i < o[0].size(); ++i) d = std::max(d, std::fabs(static_cast<double>(o[0][i]) - o2[0][i]));
+  CHECK(d < 1e-6);  // dry: the filter's setting does not matter
+  CHECK(rmsOf(o[0], kSettle, o[0].size()) == doctest::Approx(0.5 / std::sqrt(2.0)).epsilon(1e-3));
+}
+
+TEST_CASE("FX.1 Auto Filter: Env Amount -100 % closes the filter on a loud tone (the Envelope Follower inside)") {
+  auto level = [](double env) {
+    FxRig r("auto_filter", 500.0, 0.9);
+    r.set("Env Amount", env);
+    const golden::Channels o = r.out(static_cast<uint32_t>(kSettle + 9600));
+    return db(rmsOf(o[0], kSettle, o[0].size()));
+  };
+  const double open = level(0.0), closed = level(-1.0);
+  MESSAGE("500 Hz at 0.9: Env Amount 0: " << open << " dB, -100 %: " << closed << " dB");
+  CHECK(closed < open - 12.0);
+}
+
+TEST_CASE("FX.1 CPU: Auto Filter compiles one svf, no soft clip at Drive 0; Auto Pan's Panning no tremolo path") {
+  FxRig f("auto_filter", 250.0, 0.5);
+  CHECK(countOf(f.store.current(), "svf") == 1);
+  CHECK(countOf(f.store.current(), "fast_tanh") == 0);
+  f.set("Drive", 6.0);
+  CHECK(countOf(f.store.current(), "fast_tanh") == 1);
+  FxRig p("auto_pan", 0.0, 0.5);
+  const std::map<std::string, int> pan = atomsOf(p.store.current());
+  p.set("Mode", 1.0);
+  const std::map<std::string, int> trem = atomsOf(p.store.current());
+  auto n = [](const std::map<std::string, int>& m, const char* a) {
+    const auto it = m.find(a);
+    return it == m.end() ? 0 : it->second;
+  };
+  MESSAGE("Auto Pan clips: Panning " << n(pan, "clip") << ", Tremolo " << n(trem, "clip"));
+  CHECK(n(pan, "mux") == 0);
+  CHECK(n(trem, "mux") == 0);
+}

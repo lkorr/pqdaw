@@ -18,9 +18,11 @@
 #include <string>
 #include <vector>
 
+#include "../support/blocks.h"
 #include "../ui/golden_check.h"
 #include "pq/document/devices.h"
 #include "pq/document/edit_ops.h"
+#include "pq/document/modules.h"
 #include "pq/document/serialize.h"
 #include "pq/ui/controls.h"
 #include "pq/ui/image.h"
@@ -860,4 +862,145 @@ TEST_CASE("panel window: style schemas (GU.8) — the selected knob's style save
   }
   CHECK(u.structural == 0);
   panel::StyleSchemas::shared().clearUser();
+}
+
+// FX.1 (panel_window.h "edit mode", "INSPECTOR"): the editor's basic improvements, every gesture through real dispatch.
+TEST_CASE("FX.1 panel editor: Ctrl+C / Ctrl+V in a panel and into another group's (a binding it may not hold cleared), the "
+          "right-click Add palette and Embed Panel, several selected edited at once (width, visibility, a shared style)") {
+  WinUi u;
+  const uint32_t a = u.sendLevel();
+  u.d.click(u.centre(u.ids.cutoff));
+  u.d.step();
+  u.view().sendSelectionToPanel();
+  u.d.step();
+  const uint32_t b = u.panel()->elements.back().id;
+  panel::PanelWindow& w = u.open(1000.0f, 30.0f, 760.0f, 600.0f);
+  REQUIRE(w.editMode());
+  {  // room on the right of the two knobs
+    doc::Panel p = *u.panel();
+    p.elements[static_cast<size_t>(p.indexOf(a))].x = 8, p.elements[static_cast<size_t>(p.indexOf(a))].y = 8;
+    p.elements[static_cast<size_t>(p.indexOf(b))].x = 64, p.elements[static_cast<size_t>(p.indexOf(b))].y = 8;
+    p.width = 320, p.height = 180;
+    auto e = doc::ops::setGroupPanel(*u.ctx.doc(), u.ids.group, std::make_shared<doc::Panel>(p));
+    REQUIRE(e.ok());
+    REQUIRE(u.ctx.store().dispatch(e->command).ok());
+    u.d.step();
+    u.d.tree().layoutNow();
+  }
+  const auto toDevice = [&](float x, float y) { return w.panelTransform().map({x, y}); };
+  // Copy a, paste at the pointer (an empty place): one step, the copy bound to Level, selected.
+  u.d.click(u.atId(a));
+  u.d.step();
+  CHECK(u.d.press("Ctrl+C") != KeyResult::Unhandled);
+  u.d.move(toDevice(200.0f, 100.0f));
+  u.d.step();
+  size_t h0 = u.history();
+  CHECK(u.d.press("Ctrl+V") != KeyResult::Unhandled);
+  u.d.step();
+  CHECK(u.history() == h0 + 1);
+  REQUIRE(w.selection().size() == 1);
+  const doc::PanelElement* pasted = u.panel()->find(w.selection().front());
+  REQUIRE(pasted != nullptr);
+  CHECK(pasted->id != a);
+  REQUIRE(pasted->binding() != nullptr);
+  CHECK(pasted->binding()->device == u.ids.level);
+  CHECK(pasted->x == doctest::Approx(200.0f).epsilon(0.02));
+  CHECK(pasted->y == doctest::Approx(100.0f).epsilon(0.02));
+  // The palette: right-click an empty place → Add → Toggle: an unbound toggle centred there, selected, one step.
+  h0 = u.history();
+  u.d.click(toDevice(240.0f, 150.0f), mod::kNone, PointerButton::Right);
+  u.d.step();
+  u.choose("Add");
+  u.choose("Toggle");
+  CHECK(u.history() == h0 + 1);
+  REQUIRE(w.selection().size() == 1);
+  const doc::PanelElement* added = u.panel()->find(w.selection().front());
+  REQUIRE(added != nullptr);
+  CHECK(added->kind == "toggle");
+  CHECK(added->binding() == nullptr);
+  CHECK(added->x + added->w * 0.5f == doctest::Approx(240.0f).epsilon(0.02));
+  // Several selected (a and b: Shift+click): one width for both, one step; a style field both kinds have.
+  u.d.click(u.atId(a));
+  u.d.step();
+  u.d.click(u.atId(b), mod::kShift);
+  u.d.step();
+  u.d.step();
+  REQUIRE(w.selection().size() == 2);
+  h0 = u.history();
+  const Vec2 wbox = mid(u.inspectorRow("row:w", "w")->rect());
+  u.d.drag(wbox, {wbox.x, wbox.y - 30.0f}, 5);
+  u.d.step();
+  CHECK(u.history() == h0 + 1);
+  CHECK(u.panel()->find(a)->w == u.panel()->find(b)->w);
+  CHECK(u.panel()->find(a)->w > 48.0f);
+  // a and the pasted toggle: different kinds — the inspector offers the style fields both have (colour), not the knob's
+  // own (pointer).
+  u.d.click(u.atId(a));
+  u.d.step();
+  u.d.click(u.atId(added->id), mod::kShift);
+  u.d.step();
+  u.d.step();
+  REQUIRE(w.selection().size() == 2);
+  CHECK(w.find("inspector-scroll/inspector/row:style:colour/style:colour") != nullptr);
+  CHECK(w.find("inspector-scroll/inspector/row:style:pointer/style:pointer") == nullptr);
+  CHECK(w.find("inspector-scroll/inspector/row:when/when") != nullptr);
+
+  // Another group: an LFO on the track. Its Depth knob copied in ITS window and pasted here: not inside this group, so
+  // the copy comes unbound; once the LFO is moved into the group, Embed Panel offers it and the paste keeps the binding.
+  const doc::DeviceId lfo = test_blocks::addModule(u.ctx.store(), u.ids.keys, "lfo", doc::ops::kOffPath);
+  u.d.step();
+  REQUIRE(u.view().setPanelWindowOpen(lfo, true));
+  u.d.tree().layoutNow();
+  u.d.step();
+  panel::PanelWindow* lw = u.view().panelWindow(lfo);
+  REQUIRE(lw != nullptr);
+  {
+    doc::PanelWindowView s = lw->state();
+    s.x = 20.0f, s.y = 400.0f, s.w = 520.0f, s.h = 260.0f, s.edit = true;
+    lw->setState(s);
+    u.view().invalidateArrange();
+    u.d.tree().layoutNow();
+    u.d.step();
+  }
+  REQUIRE(lw->editMode());
+  const doc::DeviceId depth = test_blocks::member(*u.ctx.doc(), lfo, "Depth");
+  const doc::PanelElement* depthKnob = byBinding(doc::findDevice(*u.ctx.doc(), lfo).device->panel.get(),
+                                                 doc::controlBinding(depth, std::string(doc::kValueParam)));
+  REQUIRE(depthKnob != nullptr);
+  u.d.click(lw->panelTransform().map({depthKnob->x + depthKnob->w * 0.5f, depthKnob->y + 4.0f}));
+  u.d.step();
+  REQUIRE(lw->selection() == std::vector<uint32_t>{depthKnob->id});
+  CHECK(u.d.press("Ctrl+C") != KeyResult::Unhandled);
+  u.d.move(toDevice(150.0f, 120.0f));
+  u.d.click(toDevice(150.0f, 120.0f));  // (focus the Synth window's editor; an empty place: nothing selected)
+  u.d.step();
+  h0 = u.history();
+  CHECK(u.d.press("Ctrl+V") != KeyResult::Unhandled);
+  u.d.step();
+  CHECK(u.history() == h0 + 1);
+  REQUIRE(w.selection().size() == 1);
+  CHECK(u.panel()->find(w.selection().front())->kind == "knob");
+  CHECK(u.panel()->find(w.selection().front())->binding() == nullptr);  // Depth is not inside Synth
+  REQUIRE(u.ctx.store().dispatch(doc::SetDeviceGroup{lfo, u.ids.group}).ok());
+  u.d.step();
+  REQUIRE(w.embeddableGroups() == std::vector<doc::DeviceId>{lfo});
+  h0 = u.history();
+  u.d.click(toDevice(10.0f, 170.0f), mod::kNone, PointerButton::Right);
+  u.d.step();
+  u.choose("Embed Panel");
+  u.choose("LFO");
+  CHECK(u.history() == h0 + 1);
+  REQUIRE(w.selection().size() == 1);
+  const doc::PanelElement* emb = u.panel()->find(w.selection().front());
+  REQUIRE(emb != nullptr);
+  CHECK(emb->kind == doc::kEmbedKind);
+  CHECK(doc::embeddedGroup(*emb) == lfo);
+  CHECK(emb->w == doctest::Approx(doc::kLfoPanelW));
+  u.d.move(toDevice(150.0f, 20.0f));
+  u.d.step();
+  CHECK(u.d.press("Ctrl+V") != KeyResult::Unhandled);
+  u.d.step();
+  REQUIRE(u.panel()->find(w.selection().front())->binding() != nullptr);
+  CHECK(u.panel()->find(w.selection().front())->binding()->device == depth);
+  CHECK(doc::bindingsProblem(doc::findTrackPtr(*u.ctx.doc(), u.ids.keys)->devices, u.ids.group, *u.panel()) == "");
 }

@@ -5384,3 +5384,13 @@ Options: (a) a follow-up that factors the browser's filter bar over an interface
 it in the picker header; (b) leave the picker search-only (the search already matches folder names and tags).
 Choice: (b) for now, (a) as a follow-up task if wanted.
 Resolved by SP.3: the filter chips are shared (FilterSource) and the picker has them plus a places switch.
+
+## Q?-FX.1-a · Auto Filter: one band (no stereo LFO phase, no Morph); Auto Pan's Panning ignores Stereo Phase
+Context: Auto Filter's filter is the EQ Band module (its curve, its controls); its cutoff moves by a Depth cable into the
+band's Frequency, so the modulation is one signal: the LFO's left channel. Live's Auto Filter has an LFO stereo phase /
+spin and a Morph filter type. Auto Pan's Panning mode pans by the left channel (the balance law); Stereo Phase acts in
+Tremolo mode.
+Options: (a) as built; (b) two bands (L / R), their controls kept equal by the module (Type and Stages are structural:
+cables cannot drive them, so the module would need a "linked block" mechanism); (c) a Morph type as three bands
+crossfaded.
+Choice: (a); (b) / (c) are follow-ups if wanted.

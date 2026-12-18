@@ -69,7 +69,8 @@ enum class ModuleKind : uint8_t {
   TransientDetector,                        // TD.1
   MultibandSplit,                           // MB.1
   DrumSampler,                              // DR.1
-  DrumMachine                               // DR.4: a Drum Sampler with roles on its pads + a Drum Sequencer before it
+  DrumMachine,                              // DR.4: a Drum Sampler with roles on its pads + a Drum Sequencer before it
+  AutoPan, AutoFilter                       // FX.1
 };
 struct ModuleInfo {
   ModuleKind kind;
@@ -379,8 +380,44 @@ struct LfoRoles {
   DeviceId trigger;        // a `max` block: what is cabled into its `b` retriggers it (Retrigger Note; the Trig jack)
   DeviceId phaseOut, out;  // the phase (Wave's In) and the LFO's output (what feeds Out: the jack's signal)
   std::string phasePort, outPort;
+  // FX.1: a STEREO LFO (lfoBlocks' `stereo`) also has a right channel: its phase the left's + Stereo Phase (0 … 1, default
+  // 1/2), or with Spin above 0 (off at zero: model.h kValueOffAtZeroSetting) its own phasor at Rate · (1 + Spin); the
+  // same shape, Depth, Offset, Jitter and Smooth (its own random draws) in a second group "Wave R". Out stays the left
+  // channel; outR is read by the module that embeds it (Auto Pan, Auto Filter).
+  DeviceId stereoPhase, spin, waveR, outR;
+  std::string outRPort;
 };
-BlockSet lfoBlocks(IdSource& ids, const StockModuleOptions& o = {}, LfoRoles* roles = nullptr);
+BlockSet lfoBlocks(IdSource& ids, const StockModuleOptions& o = {}, LfoRoles* roles = nullptr, bool stereo = false);
+
+// ---- FX.1: Auto Pan and Auto Filter (docs/plans/LX.md "FX.1"; Live 12's) ----------------------------------------------
+// Both are groups of existing modules and atoms, their panels composed the way the panel editor composes one (Embed
+// Panel, Copy / Paste from the pieces' own panels: doc::appendPanelElements; Add for their own controls).
+// AUTO PAN: a stereo LFO module inside (lfoBlocks' `stereo`: Stereo Phase default 1/2, Spin off at zero); In stereo;
+//   Mode (structural) Panning: p = clip(Amount · L), gains (clip(1 − p, 0, 1), clip(1 + p, 0, 1)) — the balance law, the
+//   centre at unity; Tremolo: each channel × (1 − Amount · (1 − m) / 2) from its own LFO channel m (1 at the top,
+//   1 − Amount at the foot). Invert (runtime) flips the LFO's sign. Panel: the LFO's panel embedded, Mode tabs, Amount,
+//   Invert, Stereo Phase, Spin. Cost: the LFO's two channels and a handful of element-wise ops per sample.
+// AUTO FILTER: In (stereo) → Drive (0 … 24 dB, off at zero: a soft clip of the input pushed by it) → an EQ Band module
+//   "Filter" (low pass, 1 kHz, Q 0.707, 2 stages; its Type / Frequency / Q / Stages, its curve) → Dry/Wet (a smoothed
+//   gain_add). The cutoff moves by a bipolar Depth cable of depth kAutoFilterModTravel (≈ ±4 octaves of the Frequency
+//   knob's travel) from clip(LFO Amount · LFO + Env Amount · Env, −1, 1): an LFO module inside (mono: one band) and an
+//   Envelope Follower module on In (its Attack / Release, its sidechain picker); LFO Amount (0 … 100 %) and Env Amount
+//   (−100 … 100 %) are off at zero — at 0 their path is not compiled. Panel: the band's curve, type, frequency, Q and
+//   stages (copied from its panel), Drive, Dry/Wet, LFO Amount, Env Amount, the follower's Attack, Release and
+//   sidechain (copied), the LFO's panel embedded under them. Stereo Phase / Spin / Morph: not here (one band: Q?-FX.1-a).
+inline constexpr double kAutoFilterModTravel = 0.36;
+struct AutoPanRoles {
+  DeviceId group, mode, amount, invert;
+  LfoRoles lfo;
+};
+BlockSet autoPanBlocks(IdSource& ids, const StockModuleOptions& o = {}, AutoPanRoles* roles = nullptr);
+struct AutoFilterRoles {
+  DeviceId group, drive, lfoAmount, envAmount, dryWet;
+  DeviceId filter, frequency;  // the EQ Band module, its Frequency
+  DeviceId envelope;           // the Envelope Follower module
+  LfoRoles lfo;
+};
+BlockSet autoFilterBlocks(IdSource& ids, const StockModuleOptions& o = {}, AutoFilterRoles* roles = nullptr);
 Panel lfoPanel(const LfoRoles& r);
 BlockSet operatorBlocks(IdSource& ids, const StockModuleOptions& o = {});
 // The default instrument (an instrument group, its polyphony written out, and its blocks; the group first).

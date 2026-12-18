@@ -189,6 +189,7 @@ pq_add_test(pq_tests_playback PERF SHARDS 4  # T5.12: the 60-s clip render (perf
     app/test_compressor_module.cpp  # DY.4: the Compressor (static curve vs the formula, attack / release, lookahead latency, a sidechain ducking a pad; interp == JIT)
     app/test_multiband_split_module.cpp  # MB.1: the Multiband Split (flat sum at every count / slope, interp == JIT, Solo / Mute / Gain, band jacks' crossover points, setMultibandBands keeps named bands and their cables, undo)
     app/test_transient_detector_module.cpp  # TD.1: the Transient Detector (Bang → Envelope Trigger on the aligned audio with Lookahead 0 / 2 / 1 / 5 / 10 ms, latency, interp == JIT, Out = Bang, Amount 0 … 1, defaults)
+    app/test_auto_fx.cpp  # FX.1: Auto Pan (balance law, tremolo depth, stereo phase) and Auto Filter (response vs cutoff, LFO opening it, dry, envelope closing it, what compiles)
     app/test_lfo_module.cpp  # LF.1: the LFO (shapes vs formulas, Random / Wander, synced note values, Jitter, Smooth, Hold, Retrigger Bar / Note, structural cost, interp == JIT)
     app/test_envelope_follower_module.cpp  # EF.1: the Envelope Follower (attack / release, Peak / RMS / dB, Env declared 0 … 1, a sidechain ducking a pad ahead of the burst with Lookahead, latency, literals, sleep; interp == JIT)
     app/test_math_module.cpp  # MX.2: every Math op vs its reference through the trace tap (interp + JIT), oversample region, (perf) off-screen cost

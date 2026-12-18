@@ -4300,3 +4300,16 @@ Per display (how it was drawn → what was wrong → what changed):
   click filters by the tag). They narrow the list (with no text too). The chips are now one shared part of the browser
   and the picker.
 - Goldens: arrangement-sample-picker (the filter row).
+
+## 2026-12-17 · FX.1 👁 · Auto Pan, Auto Filter, panel editor basics (task/FX.1-autopan-autofilter)
+- What: two new modules with the LFO built in. Auto Pan: the whole LFO panel plus Pan / Tremolo, Amount, Invert,
+  Stereo Phase and Spin. Auto Filter: an EQ Band's curve, type, frequency, Q and slope, Drive, Dry/Wet, LFO Amount, Env
+  Amount, an Envelope Follower's Attack / Release / sidechain picker, and the LFO panel underneath. Both panels are
+  made of the existing modules' own panel pieces. The panel editor (a group's panel window, Edit) can now copy / paste
+  elements between panels (Ctrl+C / Ctrl+V; a control the other group does not contain comes over unbound), add any
+  element kind from the right-click Add menu, embed a group's whole panel (right-click > Embed Panel), and edit the
+  width, visibility and shared style of several selected elements at once.
+- Try: drop Auto Pan on a track with a pad, Tremolo and Pan; drop Auto Filter, turn LFO Amount and Env Amount. Open a
+  group's panel window, copy a knob from the LFO's window into it.
+- Judge: Auto Filter's layout (the empty band left of the LFO under the filter controls), the embedded LFO's frame.
+- Goldens: auto-pan-panel, auto-filter-panel (new).
