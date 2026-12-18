@@ -116,6 +116,13 @@ StereoImagerOptions minimum(ImagerPreset preset = ImagerPreset::Init) {
   o.preset = preset;
   return o;
 }
+// (BR17.G: Minimum is the default; a Linear case says so.)
+StereoImagerOptions linear(ImagerPreset preset = ImagerPreset::Init) {
+  StereoImagerOptions o;
+  o.mode = dsp::ImagerMode::Linear;
+  o.preset = preset;
+  return o;
+}
 
 struct Rendered {
   std::vector<float> L, R;
@@ -213,7 +220,7 @@ TEST_CASE("SI.1 stereo imager: the module is in the catalogue; silence in, exact
 }
 
 TEST_CASE("SI.1 stereo imager: a flat curve — Minimum is bit-transparent, Linear the input delayed by the reported latency") {
-  Song plain(Source::Noise, std::nullopt), min(Source::Noise, minimum()), lin(Source::Noise);
+  Song plain(Source::Noise, std::nullopt), min(Source::Noise, minimum()), lin(Source::Noise, linear());
   const Rendered a = render(plain, 0.3), b = render(min, 0.3), c = render(lin, 0.3);
   REQUIRE(peak(a.L) > 0.1);
   CHECK(a.latency == 0);
