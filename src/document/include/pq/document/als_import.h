@@ -18,14 +18,20 @@
 //                 `replaceProject`: the project's own tracks and returns are removed in the same step and the timing
 //                 always replaced (File → Import Ableton Set, an .als opened). Otherwise the set's tracks follow the
 //                 project's (a drop on the arrangement) and its timing is taken only when the project has no clip.
-//   The report counts what was imported and names what was not: session clips, devices (AL.2 maps them), missing
-//   samples, automation of other parameters.
+//   AL.2: each track's DEVICES onto its path in order, Live's stock effects as our modules with their parameters in
+//   our units (importAls's table: Utility, EQ Eight → EQ, EQ Three, Compressor and Glue Compressor → Compressor, Limiter,
+//   Saturator, Auto Filter, Auto Pan, Chorus-Ensemble, the legacy Flanger → Phaser-Flanger, Reverb); a device switched
+//   off comes in switched off. Instruments, racks, plug-ins and everything else are listed in the report, not imported.
+//   The report counts what was imported and names what was not: session clips, devices, missing samples, automation
+//   of other parameters.
 //
 // Cost: linear in the XML (pugixml's in-place parse) and the notes. Not RT code (UI thread).
 
 #include <cstdint>
 #include <span>
+#include <map>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "pq/core/result.h"
@@ -67,6 +73,15 @@ struct AlsClip {
   double fadeIn = 0.0, fadeOut = 0.0;      // beats (warped) or seconds
   bool reversed = false;
 };
+// AL.2: a device of a track's chain: its element name ("Eq8", "Compressor2", "PluginDevice" …), its On switch and every
+// parameter Live stores as <Name><Manual Value="…"/>, by path below the device ("Gain", "Lfo/Frequency",
+// "Bands.0/ParameterA/Freq"; booleans 1 / 0), four levels deep at most.
+struct AlsDevice {
+  std::string name;
+  bool on = true;
+  std::map<std::string, double> params;
+  double param(std::string_view path, double fallback) const;
+};
 struct AlsTrack {
   enum class Kind : uint8_t { Midi, Audio, Group, Return, Master };
   Kind kind = Kind::Midi;
@@ -80,7 +95,7 @@ struct AlsTrack {
   std::vector<AlsPoint> volumeEnv, panEnv;
   uint32_t otherEnvelopes = 0;
   uint32_t sessionClips = 0;
-  std::vector<std::string> devices;  // their element names ("Operator", "Eq8", "PluginDevice" …)
+  std::vector<AlsDevice> devices;  // the chain's devices in order
 };
 struct AlsSet {
   std::string creator;  // "Ableton Live 12.1"
@@ -121,7 +136,8 @@ struct AlsImportReport {
   bool timingImported = false;
   uint32_t automationLanes = 0, skippedAutomation = 0;
   std::vector<std::string> missingSamples;     // as the set names them
-  std::vector<std::string> skippedDevices;     // "Operator ×2", …
+  uint32_t devices = 0;                        // AL.2: devices mapped onto ours
+  std::vector<std::string> skippedDevices;     // "Operator ×2", … (no counterpart: not imported)
   std::vector<std::string> notes_;             // anything else (a time signature we cannot hold …)
   // One line per item, for the import report dialog / the log.
   std::vector<std::string> lines() const;
