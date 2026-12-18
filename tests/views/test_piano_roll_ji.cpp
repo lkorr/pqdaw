@@ -426,7 +426,7 @@ TEST_CASE("roll JI: copy / paste carries a note's pitch curve; an anchor pastes 
 
   r.view->select(std::span<const doc::NoteId>(&bentNote, 1));
   CHECK(r.d.press("Ctrl+C") == KeyResult::Action);
-  // (BR.D: a paste in place overwrites the original; these pastes go after it, where nothing is.)
+  // (These pastes go after the original, where nothing is.)
   auto pasteAfter = [&](Ticks t) { r.view->state().setInsertTick(t); };
   pasteAfter(2 * kQ);
   size_t h = r.history();

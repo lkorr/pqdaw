@@ -1286,6 +1286,41 @@ Status setupPianoRollNoteLines(Shell& shell) {
   return Ok{};
 }
 
+// BR17.A: the Ctrl+Q transform menu over a staggered chord (the outer ring's transforms and Generate, the inner ring's
+// one-shot actions), and — `popover` — the Arpeggiate popover picked from it (the module's styles, Steps, Distance),
+// previewing on the chord.
+Status setupPianoRollTransform(Shell& shell, bool popover) {
+  const std::optional<JiScene> sc = buildJiScene(shell, "Transform", 16, 5);
+  if (!sc) return Error{ErrorCode::Unknown, "pianoroll-transform: building the clip failed", {}};
+  doc::DocumentStore& store = shell.context().store();
+  using tuning::PitchId;
+  const Ticks q = kPpq;
+  const std::vector<doc::Note> notes = {scnNote(0, 4 * q, PitchId::fromDegree(0, 0)), scnNote(q / 4, 4 * q - q / 4, PitchId::fromDegree(4, 0)),
+                                        scnNote(q / 2, 4 * q - q / 2, PitchId::fromDegree(7, 0)),
+                                        scnNote(3 * q / 4, 4 * q - 3 * q / 4, PitchId::fromDegree(11, 0))};
+  if (!runEdit(store, doc::ops::addNotes(*store.current(), store.ids(), sc->clip, notes)))
+    return Error{ErrorCode::Unknown, "pianoroll-transform: addNotes", {}};
+  shell.tree().layoutNow();
+  sc->view->state().selectAll();
+  auto settled = [&]() -> ui::RadialMenu* {  // the top popup, its open animation done
+    auto* m = shell.overlay().openCount() ? dynamic_cast<ui::RadialMenu*>(shell.overlay().top()) : nullptr;
+    if (m) {
+      m->onFrame(0.0);
+      m->onFrame(1.0);
+    }
+    return m;
+  };
+  if (sc->view->state().openTransform() == nullptr) return Error{ErrorCode::NotFound, "pianoroll-transform: no menu", {}};
+  ui::RadialMenu* m = settled();
+  if (!m) return Error{ErrorCode::NotFound, "pianoroll-transform: no menu", {}};
+  if (popover) {
+    m->pick(m->find("arpeggiate"));
+    if (!settled()) return Error{ErrorCode::NotFound, "pianoroll-transform: no popover", {}};
+  }
+  shell.tree().layoutNow();
+  return Ok{};
+}
+
 // Vibrato by dragging (T7.14): a long note whose vibrato fades in over two beats from a beat in and fades out before
 // its end (selected: the wave, its envelope, the four corner grips under it and the ~ grip above its end), a note that
 // scoops in from the one before it and then swings 60 ¢ at 4 Hz, a plain note under them.
@@ -5091,6 +5126,8 @@ constexpr SceneEntry kScenes[] = {
     {"pianoroll-fundamental-lock", 1280, 800, setupPianoRollFundamentalLock},
     {"pianoroll-bends", 1280, 800, setupPianoRollBends},
     {"pianoroll-note-lines", 1280, 800, setupPianoRollNoteLines},  // T7.12
+    {"pianoroll-transform-ring", 1280, 800, [](Shell& sh) { return setupPianoRollTransform(sh, false); }},      // BR17.A
+    {"pianoroll-transform-arpeggiate", 1280, 800, [](Shell& sh) { return setupPianoRollTransform(sh, true); }},  // BR17.A
     {"pianoroll-vibrato", 1280, 800, setupPianoRollVibrato},
     {"pianoroll-curves-far", 1280, 800, [](Shell& s) { return setupPianoRollCurves(s, 32.0); }},  // bug-curve-render
     {"pianoroll-curves-mid", 1280, 800, [](Shell& s) { return setupPianoRollCurves(s, 8.0); }},

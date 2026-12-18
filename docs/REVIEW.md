@@ -4330,3 +4330,18 @@ Per display (how it was drawn → what was wrong → what changed):
 - Try: Auto Filter on a pad, LFO Amount up, turn Stereo Phase; Auto Pan in Pan mode, Stereo Phase 0.5 → 0.25 → 0.
 - Judge: where the two new knobs sit on Auto Filter's panel. The filter curve shows the left channel only.
 - Goldens: auto-filter-panel (two more knobs).
+
+## 2026-12-17 · BR17.A + BR17.E 👁 · Transform menu round 2, the padlock (task/BR17.A-transform-round2)
+- What (Ctrl+Q): an inner ring next to the centre with ×2, ÷2, Legato, Reverse, Invert — a click applies at once, the
+  menu stays open, click again to apply again (one undo step each). Every entry shows what it does in the Info view
+  while the pointer is on it. Q applies an open popover (as Enter). Arpeggiate has the Arpeggiator module's 18 styles
+  plus Steps and Distance. Arpeggiate and Strum now treat notes that overlap in time as a chord (they need not start
+  together); with no chord the popover says so. Strum moves the notes later and keeps their length; "Keep end" gives
+  the old behaviour, never shorter than a quarter of the note.
+- What (paste / Ctrl+D in the piano roll): the new notes land on top, selected, and nothing under them is removed —
+  drag them off and the originals stay.
+- What (padlock): redrawn (open = the shackle lifted with one leg free, inside its box) and moved to the left of the
+  computer-keyboard button.
+- Judge: the inner ring's size and spacing; the open padlock at 1× and 2×. (Time… and Invert… on the outer ring keep
+  ×3/2, ×2/3 and the lowest / highest axis.)
+- Goldens: the control-bar rows (the padlock moved and changed).

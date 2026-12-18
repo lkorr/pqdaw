@@ -5,6 +5,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <string>
 #include <vector>
 
 #include "note_fix.h"
@@ -122,7 +123,10 @@ TEST_CASE("transform: Arpeggiate — styles, rate, gate, distance in tuning step
   CHECK(f.starts() == std::vector<Ticks>{0, kPpq / 2});
 }
 
-TEST_CASE("transform: Strum — low to high (or high to low) a 16th apart, ends kept, tension shapes the gaps") {
+// BR17.A (ticket 2026-12-17_18-17-11): by default a strummed note MOVES (its length stays); the ends stay only with
+// Keep end. (TF.1's test asserted "ends kept" for the default: the default changed on the user's report.)
+TEST_CASE("transform: Strum — low to high (or high to low) a 16th apart, lengths kept (Keep end: ends kept, never a "
+          "sliver), tension shapes the gaps") {
   TFix f;
   f.chord({4, 0, 7}, kPpq, kPpq);
   ops::TransformParams t = of(ops::TransformKind::Strum);
@@ -131,9 +135,27 @@ TEST_CASE("transform: Strum — low to high (or high to low) a 16th apart, ends 
   for (const Note& n : f.clip().notes) {
     const int32_t d = n.pitch.degree();
     CHECK(n.start == kPpq + (d == 0 ? 0 : d == 4 ? k16 : 2 * k16));
+    CHECK(n.length == kPpq);
+  }
+  REQUIRE(f.store.undo());
+  t.strum.keepEnd = true;
+  f.run(t);
+  for (const Note& n : f.clip().notes) {
+    const int32_t d = n.pitch.degree();
+    CHECK(n.start == kPpq + (d == 0 ? 0 : d == 4 ? k16 : 2 * k16));
     CHECK(n.start + n.length == 2 * kPpq);
   }
   REQUIRE(f.store.undo());
+  // Keep end with a strum longer than the notes: each keeps at least a quarter of its length (the user's "minimum").
+  t.strum.amount = 400;  // a whole beat between neighbours
+  f.run(t);
+  for (const Note& n : f.clip().notes) {
+    CHECK(n.start + n.length == 2 * kPpq);
+    CHECK(n.length >= kPpq / 4);
+  }
+  REQUIRE(f.store.undo());
+  t.strum.amount = 100;
+  t.strum.keepEnd = false;
   t.strum.amount = -100;
   f.run(t);
   for (const Note& n : f.clip().notes) CHECK(n.start == kPpq + (n.pitch.degree() == 7 ? 0 : n.pitch.degree() == 4 ? k16 : 2 * k16));
@@ -529,4 +551,125 @@ TEST_CASE("generate: Stacks — 4:5:6 chords in 12-EDO, walk, seventh, inversion
     if (x.start == 0) m.push_back(x.pitch.degree());
   std::sort(m.begin(), m.end());
   CHECK(m == std::vector<int32_t>{0, 2, 4});
+}
+
+// BR17.A (ticket 2026-12-17_18-17-11, shot 3): a chord is notes that OVERLAP in time; they need not start together.
+TEST_CASE("transform: a staggered chord (overlapping notes, different starts) is arpeggiated and strummed; notes one "
+          "after another are not a chord (an empty edit)") {
+  TFix f;
+  // C at 0, E an 8th later, G another 8th later, all held to beat 2.
+  f.add(0, PitchId::fromDegree(0), 2 * kPpq);
+  f.add(kPpq / 2, PitchId::fromDegree(4), 3 * kPpq / 2);
+  f.add(kPpq, PitchId::fromDegree(7), kPpq);
+  ops::TransformParams t = of(ops::TransformKind::Arpeggiate);
+  t.arpeggiate.rate = 2;  // 8ths over [0, 2 beats): 4 slots
+  f.run(t);
+  CHECK(f.starts() == std::vector<Ticks>{0, kPpq / 2, kPpq, 3 * kPpq / 2});
+  CHECK(f.degrees() == std::vector<int32_t>{0, 4, 7, 0});
+  REQUIRE(f.store.undo());
+
+  ops::TransformParams st = of(ops::TransformKind::Strum);
+  st.strum.amount = 100;  // each a 16th after the one below, from where it starts
+  f.run(st);
+  CHECK(f.starts() == std::vector<Ticks>{0, kPpq / 2 + k16, kPpq + 2 * k16});
+  CHECK(f.lengths() == std::vector<Ticks>{2 * kPpq, 3 * kPpq / 2, kPpq});
+  REQUIRE(f.store.undo());
+
+  // A melody (each note ends where the next starts): no chord, nothing changes, and the edit says so by being empty.
+  TFix m;
+  m.add(0, PitchId::fromDegree(0), kPpq);
+  m.add(kPpq, PitchId::fromDegree(4), kPpq);
+  auto e = ops::transformNotes(m.doc(), m.store.ids(), m.ref, {}, t);
+  REQUIRE(e.ok());
+  CHECK(e->empty());
+  e = ops::transformNotes(m.doc(), m.store.ids(), m.ref, {}, st);
+  REQUIRE(e.ok());
+  CHECK(e->empty());
+}
+
+// BR17.A: the Arpeggiator module's styles (one pattern implementation: engine::arpBasePattern) on a 4-note chord —
+// the module's documented patterns for n = 4 (pq/engine/arp.h "Pattern").
+TEST_CASE("transform: Arpeggiate styles are the Arpeggiator module's — patterns, names, Play Order, Chord Trigger, the "
+          "random shuffles, Steps") {
+  using S = ops::ArpeggiateParams::Style;
+  const std::vector<int32_t> deg{0, 3, 7, 10};  // indices 0 1 2 3 of the ordered set
+  auto run = [&](S style, int32_t slots) {
+    TFix f;
+    f.chord({7, 0, 10, 3}, 0, slots * k16);
+    ops::TransformParams t = of(ops::TransformKind::Arpeggiate);
+    t.arpeggiate.style = style;
+    t.arpeggiate.rate = 4;
+    f.run(t);
+    std::string out;
+    for (const Note& n : f.clip().notes)  // (one note per slot: clip order is slot order)
+      out += static_cast<char>('0' + (std::find(deg.begin(), deg.end(), n.pitch.degree()) - deg.begin()));
+    return out;
+  };
+  CHECK(run(S::Up, 4) == "0123");
+  CHECK(run(S::Down, 4) == "3210");
+  CHECK(run(S::UpDown, 6) == "012321");
+  CHECK(run(S::DownUp, 6) == "321012");
+  CHECK(run(S::UpAndDown, 8) == "01233210");
+  CHECK(run(S::DownAndUp, 8) == "32100123");
+  CHECK(run(S::Converge, 4) == "0312");
+  CHECK(run(S::Diverge, 4) == "2130");
+  CHECK(run(S::ConAndDiverge, 6) == "031213");
+  CHECK(run(S::PinkyUp, 6) == "031323");
+  CHECK(run(S::PinkyUpDown, 8) == "03132313");
+  CHECK(run(S::ThumbUp, 6) == "010203");
+  CHECK(run(S::ThumbUpDown, 8) == "01020302");
+  CHECK(ops::arpeggiateStyleName(S::Up) == "Up");
+  CHECK(ops::arpeggiateStyleName(S::ConAndDiverge) == "Con & Diverge");
+  CHECK(ops::arpeggiateStyleName(S::RandomOnce) == "Random Once");
+
+  // Random Other: every 4 slots each note once; Random Once: the same shuffle every pass.
+  for (const S st : {S::RandomOther, S::RandomOnce}) {
+    const std::string r = run(st, 8);
+    REQUIRE(r.size() == 8);
+    for (int pass = 0; pass < 2; ++pass) {
+      std::string part = r.substr(static_cast<size_t>(pass) * 4, 4);
+      std::sort(part.begin(), part.end());
+      CHECK(part == "0123");
+    }
+    if (st == S::RandomOnce) CHECK(r.substr(0, 4) == r.substr(4, 4));
+  }
+
+  // Play Order: as the notes start (a staggered chord), whatever their pitch.
+  {
+    TFix f;
+    f.add(0, PitchId::fromDegree(7), 4 * k16);
+    f.add(k16 / 2, PitchId::fromDegree(0), 4 * k16 - k16 / 2);
+    f.add(k16, PitchId::fromDegree(4), 3 * k16);
+    ops::TransformParams t = of(ops::TransformKind::Arpeggiate);
+    t.arpeggiate.style = S::PlayOrder;
+    f.run(t);
+    CHECK(f.degrees() == std::vector<int32_t>{7, 0, 4, 7});
+  }
+  // Chord Trigger: the whole chord on every slot; Steps 1 + Distance 12: every other slot an octave up.
+  {
+    TFix f;
+    f.chord({0, 4, 7}, 0, 4 * k16);
+    ops::TransformParams t = of(ops::TransformKind::Arpeggiate);
+    t.arpeggiate.style = S::ChordTrigger;
+    t.arpeggiate.steps = 1;
+    t.arpeggiate.distance = 12;
+    f.run(t);
+    CHECK(f.starts() == std::vector<Ticks>{0, 0, 0, k16, k16, k16, 2 * k16, 2 * k16, 2 * k16, 3 * k16, 3 * k16, 3 * k16});
+    std::vector<int32_t> d = f.degrees();
+    for (size_t slot = 0; slot < 4; ++slot) {
+      std::vector<int32_t> part(d.begin() + static_cast<std::ptrdiff_t>(slot * 3), d.begin() + static_cast<std::ptrdiff_t>(slot * 3 + 3));
+      std::sort(part.begin(), part.end());
+      CHECK(part == (slot % 2 == 0 ? std::vector<int32_t>{0, 4, 7} : std::vector<int32_t>{12, 16, 19}));
+    }
+  }
+  // Steps 2: the pattern, then one and two octaves up, then from the start again (Steps 0 climbs on: the first test).
+  {
+    TFix f;
+    f.chord({0, 7}, 0, 8 * k16);
+    ops::TransformParams t = of(ops::TransformKind::Arpeggiate);
+    t.arpeggiate.steps = 2;
+    t.arpeggiate.distance = 12;
+    f.run(t);
+    CHECK(f.degrees() == std::vector<int32_t>{0, 7, 12, 19, 24, 31, 0, 7});
+  }
 }

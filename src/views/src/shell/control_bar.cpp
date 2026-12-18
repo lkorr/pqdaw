@@ -224,19 +224,21 @@ void TransportButton::paint(PaintContext& ctx) {
       for (int k = 1; k < 3; ++k) ctx.dl.addCircleFilled(p[k], d, ink);
       break;
     }
-    case Icon::Lock: {  // LK.1b: a padlock — a body and its shackle, closed while on (locked), opened up and aside off
+    case Icon::Lock: {
+      // LK.1b / BR17.E: a padlock — a body and its shackle over it. Closed (on): both legs in the body. Open (off): the
+      // shackle lifted straight up, its right leg still in the body, the left one ending short above it. Both states
+      // stay inside the icon box (the arch's top at most 0.9 s above the centre; nothing moves sideways).
       constexpr float kPi = 3.14159265f;
       const float t = std::max(1.0f, std::round(ctx.scale.exact(1.25f)));
-      const float bw = std::round(s * 0.62f), bh = std::round(s * 0.5f);
-      const float bx0 = std::round(cx - bw), by0 = std::round(cy - bh * 0.25f);
-      ctx.dl.addRectFilled({bx0, by0, bx0 + 2.0f * bw, by0 + 2.0f * bh * 0.75f + 1.0f}, ink);
-      const float sr = std::round(bw * 0.62f);  // the shackle: an arch over the body (its legs down into it)
-      const float lift = on_ ? 0.0f : std::round(s * 0.28f), shift = on_ ? 0.0f : std::round(sr * 0.9f);
-      const float ax = cx + shift, ay = by0 - std::round(s * 0.18f) - lift;
+      const float bw = std::round(s * 0.62f), bh = std::round(s * 0.75f);
+      const float bx0 = std::round(cx - bw), by0 = std::round(cy);
+      ctx.dl.addRectFilled({bx0, by0, bx0 + 2.0f * bw, by0 + bh}, ink);
+      const float sr = std::round(bw * 0.6f), leg = std::round(s * 0.25f);
+      const float lift = on_ ? 0.0f : std::round(s * 0.25f);
+      const float ax = bx0 + bw, ay = by0 - leg - lift;
       ctx.dl.addArcStroke({ax, ay}, sr, -kPi, 0.0f, ink, t);
-      ctx.dl.addVLine(ax + sr, ay, by0, ink, t);  // the right leg (into the body even when open)
-      if (on_) ctx.dl.addVLine(ax - sr, ay, by0, ink, t);  // closed: both legs in
-      else ctx.dl.addVLine(ax - sr, ay, ay + std::round(s * 0.18f), ink, t);  // open: the free leg short, out of the body
+      ctx.dl.addVLine(ax + sr, ay, by0, ink, t);                       // the right leg: always into the body
+      ctx.dl.addVLine(ax - sr, ay, on_ ? by0 : ay + leg * 0.5f, ink, t);  // the left leg: in (closed), or short (open)
       break;
     }
     case Icon::Menu: {  // T6.6: a small down arrow
@@ -652,19 +654,8 @@ ControlBar::ControlBar(ViewContext& ctx) : Widget("control-bar"), ctx_(ctx) {
   keyboardReadout_ = &sized(add<Label>("keyboard-readout", "", FontRoleId::Small, TextTone::Secondary, TextAlign::Right), 48);
   keyboardReadout_->setHittable(false);
   gap(*this, 4);
-  keyboard_ = &sized(add<TransportButton>("computer-keyboard", TransportButton::Icon::Keyboard), 24);
-  keyboard_->onPress = [this] {
-    ComputerKeyboard& k = ctx_.computerKeyboard();
-    k.setActive(!k.active());
-  };
-  keyboard_->onContext = [this] { openKeyboardMenu(); };
-  keyboardMenu_ = &sized(add<TransportButton>("computer-keyboard-menu", TransportButton::Icon::Menu), 12);
-  keyboardMenu_->setInfo("Computer MIDI Keyboard Options", "The layout for tunings that are not 12 degrees per equave "
-                                                           "(1Row or Continuous), the equave offset and the velocity.");
-  keyboardMenu_->onPress = [this] { openKeyboardMenu(); };
-  // LK.1 (Live's Lock Envelopes, at the right end): off (the default), automation follows the clips it lies under.
-  // LK.1b: a padlock (closed and lit while locked), as compact as the keyboard's switch.
-  gap(*this, 2);
+  // LK.1 (Live's Lock Envelopes): off (the default), automation follows the clips it lies under.
+  // LK.1b: a padlock (closed and lit while locked), as compact as the keyboard's switch. BR17.E: left of that switch.
   lockEnvelopes_ = &sized(add<TransportButton>("lock-envelopes", TransportButton::Icon::Lock), 18);
   lockEnvelopes_->setTooltip("Lock envelopes: automation stays put when clips move");
   lockEnvelopes_->setInfo("Lock Envelopes", "Off (the default): moving, nudging, copying, duplicating (Ctrl+D) or pasting a "
@@ -675,7 +666,17 @@ ControlBar::ControlBar(ViewContext& ctx) : Widget("control-bar"), ctx_(ctx) {
     (void)ctx_.store().dispatch(doc::SetLockEnvelopes{!ctx_.doc()->lockEnvelopes});
     refreshDocument();
   };
-
+  gap(*this, 2);
+  keyboard_ = &sized(add<TransportButton>("computer-keyboard", TransportButton::Icon::Keyboard), 24);
+  keyboard_->onPress = [this] {
+    ComputerKeyboard& k = ctx_.computerKeyboard();
+    k.setActive(!k.active());
+  };
+  keyboard_->onContext = [this] { openKeyboardMenu(); };
+  keyboardMenu_ = &sized(add<TransportButton>("computer-keyboard-menu", TransportButton::Icon::Menu), 12);
+  keyboardMenu_->setInfo("Computer MIDI Keyboard Options", "The layout for tunings that are not 12 degrees per equave "
+                                                           "(1Row or Continuous), the equave offset and the velocity.");
+  keyboardMenu_->onPress = [this] { openKeyboardMenu(); };
   docSub_ = ctx_.subscribe([this](const doc::StoreEvent&) {
     refreshDocument();
     refreshKeyboard();  // KB.1: the keyboard track's tuning may have changed size

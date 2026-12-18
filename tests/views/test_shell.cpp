@@ -499,10 +499,13 @@ TEST_CASE("shell + KB.1: the computer keyboard button at the top right (click, M
   // At the right end of the bar (right of the grid readout).
   const IRect bar = f.get<Widget>("main/control-bar").rect();
   CHECK(btn.rect().right() > f.get<Widget>("main/control-bar/grid").rect().right());
-  // LK.1: then only the Lock Envelopes switch, at the very end.
+  // BR17.E (ticket 2026-12-17_18-32-01; LK.1 had it at the very end): the Lock Envelopes padlock sits directly left of
+  // the keyboard switch, whose menu arrow ends the bar.
   const IRect lock = f.get<Widget>("main/control-bar/lock-envelopes").rect();
-  CHECK(f.get<Widget>("main/control-bar/computer-keyboard-menu").rect().right() <= lock.x);
-  CHECK(bar.right() - lock.right() <= 12);
+  CHECK(lock.right() <= btn.rect().x);
+  CHECK(btn.rect().x - lock.right() <= 12);
+  CHECK(lock.x >= f.get<Widget>("main/control-bar/grid").rect().right());
+  CHECK(bar.right() - f.get<Widget>("main/control-bar/computer-keyboard-menu").rect().right() <= 12);
   CHECK(lock.right() <= bar.right());  // LK.1b: on screen at the test window width
   CHECK(lock.w <= 24);                 // a compact padlock
   CHECK(f.get<Widget>("main/control-bar/grid").rect().w >= 84);  // the grid readout keeps its width ("4 Bars 3:2")

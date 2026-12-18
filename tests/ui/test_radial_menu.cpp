@@ -552,3 +552,82 @@ TEST_CASE("render: radial menu goldens (closed, level 1, level 2, filtered) at 1
     checkRadialGolden("radial-filtered", s, "m", "ge", true, nullptr);
   }
 }
+
+// BR17.A: the inner ring, actions that leave the menu open, and item descriptions (Widget::info).
+TEST_CASE("radial menu (BR17.A): inner-ring items sit between the centre and ring 0; an action runs and the menu stays "
+          "(click, Enter, a filter result); the highlighted item's description is the menu's info") {
+  Ui u;
+  using R = RadialItem;
+  std::vector<RadialItem> items;
+  for (const char* k : {"alpha", "beta", "gamma", "delta", "epsilon", "zeta"})
+    items.push_back(R::leaf(k, k).withInfo(std::string("what ") + k + " does"));
+  items.push_back(R::category("More", {R::leaf("eta", "eta").withInfo("in a sub-ring")}));
+  items.push_back(R::action("double", "x2", "twice as long", RadialPlace::inner()));
+  items.push_back(R::action("half", "/2", "half as long", RadialPlace::inner()));
+  items.push_back(R::action("flip", "Flip", "upside down", RadialPlace::inner()));
+  std::vector<std::string> actions;
+  RadialMenuOptions o;
+  o.animate = false;
+  o.onAction = [&](std::string_view k) { actions.emplace_back(k); };
+  o.onPick = [&](std::string_view k) { u.picks.emplace_back(k); };
+  RadialMenu* m = openRadialMenu(*u.opener, u.opener->rect(), std::move(items), std::move(o));
+  REQUIRE(m != nullptr);
+  u.d.step();
+  const Vec2 c = m->centre();
+  auto dist = [&](std::string_view k) {
+    const Vec2 p = u.bubble(k);
+    return std::hypot(p.x - c.x, p.y - c.y);
+  };
+  // The inner ring: one distance, inside ring 0 with a gap, the first item at the top; smaller bubbles.
+  const float Rin = dist("double"), Rout = dist("alpha");
+  CHECK(dist("half") == doctest::Approx(Rin).epsilon(0.001));
+  CHECK(dist("flip") == doctest::Approx(Rin).epsilon(0.001));
+  CHECK(dist("zeta") == doctest::Approx(Rout).epsilon(0.001));
+  CHECK(Rin + m->radiusOf(m->find("double")) < Rout - m->radiusOf(m->find("alpha")));
+  CHECK(u.bubble("double").y < c.y);
+  CHECK(m->innerOf(m->find("double")));
+  CHECK_FALSE(m->innerOf(m->find("alpha")));
+  CHECK(m->radiusOf(m->find("double")) < m->radiusOf(m->find("alpha")));
+  // No two bubbles overlap.
+  for (int32_t i = 0; i < m->itemCount(); ++i)
+    for (int32_t j = i + 1; j < m->itemCount(); ++j) {
+      if (!m->shown(i) || !m->shown(j)) continue;
+      const Vec2 a = m->centreOf(i), b = m->centreOf(j);
+      CHECK(std::hypot(a.x - b.x, a.y - b.y) >= m->radiusOf(i) + m->radiusOf(j));
+    }
+
+  // A click runs the action; the menu stays open and takes the next click.
+  u.d.click(u.bubble("double"));
+  u.d.click(u.bubble("double"));
+  u.d.click(u.bubble("half"));
+  CHECK(actions == std::vector<std::string>{"double", "double", "half"});
+  CHECK(u.menu() == m);
+  CHECK(u.picks.empty());
+  // Info: the highlighted item's label and description.
+  u.d.move(u.bubble("flip"));
+  u.d.step();
+  CHECK(m->info().title == "Flip");
+  CHECK(m->info().body == "upside down");
+  CHECK(infoFor(u.d.tree().hovered()).body == "upside down");
+  u.d.move(u.bubble("beta"));
+  u.d.step();
+  CHECK(m->info().body == "what beta does");
+  u.d.move(u.bubble("More"));
+  u.d.step();
+  u.d.move(u.bubble("eta"));
+  u.d.step();
+  CHECK(m->info().body == "in a sub-ring");
+  // Typing finds an action; Enter runs it and the menu is still there.
+  u.d.type("flip");
+  u.d.step();
+  REQUIRE(m->resultCount() == 1);
+  u.d.press("Enter");
+  CHECK(actions.back() == "flip");
+  CHECK(u.menu() == m);
+  // A leaf still picks and closes.
+  u.d.press("Escape");  // the filter
+  u.d.step();
+  u.d.click(u.bubble("gamma"));
+  CHECK(u.picks == std::vector<std::string>{"gamma"});
+  CHECK(u.menu() == nullptr);
+}

@@ -16,6 +16,7 @@
 #include <string>
 
 #include "edit_common.h"
+#include "pq/engine/arp.h"
 #include "pq/document/pitch_resolve.h"
 
 namespace pq::doc::ops {
@@ -140,6 +141,22 @@ std::vector<Run> runsOf(const std::vector<Note>& v) {
   for (size_t i = 0; i < v.size();) {
     size_t j = i + 1;
     while (j < v.size() && v[j].start == v[i].start) ++j;
+    out.push_back({i, j - i});
+    i = j;
+  }
+  return out;
+}
+
+// BR17.A: the chords: maximal runs of notes whose spans overlap (v is in start order, so they are contiguous).
+std::vector<Run> chordsOf(const std::vector<Note>& v) {
+  std::vector<Run> out;
+  for (size_t i = 0; i < v.size();) {
+    Ticks end = v[i].start + v[i].length;
+    size_t j = i + 1;
+    while (j < v.size() && v[j].start < end) {
+      end = std::max(end, v[j].start + v[j].length);
+      ++j;
+    }
     out.push_back({i, j - i});
     i = j;
   }
@@ -339,6 +356,29 @@ std::string_view transformName(TransformKind k) noexcept {
   return "Transform";
 }
 
+namespace {
+using AStyle = ArpeggiateParams::Style;
+// The transform's styles are the module's, value for value.
+static_assert(static_cast<int>(AStyle::Up) == static_cast<int>(engine::ArpStyle::Up));
+static_assert(static_cast<int>(AStyle::ThumbUpDown) == static_cast<int>(engine::ArpStyle::ThumbUpDown));
+static_assert(static_cast<int>(AStyle::RandomOnce) == static_cast<int>(engine::ArpStyle::RandomOnce));
+static_assert(ArpeggiateParams::kStyleCount == static_cast<int>(engine::ArpStyle::HarmonicWalk));
+}  // namespace
+
+std::string_view arpeggiateStyleName(ArpeggiateParams::Style st) noexcept {
+  // The module's own choice list ("Up|Down|…").
+  std::string_view all;
+  for (const engine::ArpParamInfo& i : engine::kArpParamInfo)
+    if (i.id == engine::ArpParamId::Style) all = i.choices;
+  for (int32_t k = static_cast<int32_t>(st); !all.empty(); --k) {
+    const size_t bar = all.find('|');
+    if (k == 0) return all.substr(0, bar);
+    if (bar == std::string_view::npos) break;
+    all.remove_prefix(bar + 1);
+  }
+  return "Up";
+}
+
 EditResult arpeggiateTransform(const Project& p, IdSource& ids, ClipRef clip, std::span<const NoteKey> notes,
                                const ArpeggiateParams& a, const TransformContext& c) {
   Result<Rate> rate = rateOf(a.rate, c);
@@ -348,21 +388,32 @@ EditResult arpeggiateTransform(const Project& p, IdSource& ids, ClipRef clip, st
   const std::vector<Note>& v = set->v;
   const Pitches pp = pitchesOf(p, *set);
   const int32_t gate = std::clamp(a.gate, 5, 100), distance = std::clamp(a.distance, -24, 24);
+  const int64_t cycle = a.steps > 0 ? std::min(a.steps, 8) + 1 : 0;  // passes per transposition cycle (0: unbounded)
+  const AStyle style = static_cast<int32_t>(a.style) < ArpeggiateParams::kStyleCount ? a.style : AStyle::Up;
   Rng rng(a.seed);
   std::vector<Out> outs;
   std::vector<Ticks> slots;
-  std::vector<uint8_t> used;
-  for (const Run& r : runsOf(v)) {
+  std::vector<uint8_t> used, pattern(engine::kArpMaxPattern);
+  std::vector<uint32_t> perm;
+  for (const Run& r : chordsOf(v)) {
     if (r.count < 2) {
       outs.push_back(keep(v, r.first));
       continue;
     }
-    const std::vector<size_t> order = byPitch(r, v, pp.cents, a.style == ArpeggiateParams::Style::Down);
+    if (r.count > engine::kArpMaxHeld) return invalid("a chord of more than 128 notes cannot be arpeggiated");
+    // The ordered set: by pitch; Play Order: as the notes start (v's order), ties by pitch.
+    std::vector<size_t> order = byPitch(r, v, pp.cents);
+    if (style == AStyle::PlayOrder)
+      std::stable_sort(order.begin(), order.end(), [&](size_t x, size_t y) { return v[x].start < v[y].start; });
     const size_t m = order.size();
-    Ticks end = 0;
-    for (size_t i : order) end = std::max(end, v[i].start + v[i].length);
+    const size_t period = engine::arpBasePattern(static_cast<engine::ArpStyle>(style), static_cast<uint32_t>(m), pattern.data());
+    Ticks start = kMaxTicks, end = 0;
+    for (size_t i : order) {
+      start = std::min(start, v[i].start);
+      end = std::max(end, v[i].start + v[i].length);
+    }
     slots.clear();
-    for (Ticks t = v[r.first].start; t < end;) {
+    for (Ticks t = start; t < end;) {
       slots.push_back(t);
       if (outs.size() + slots.size() > kMaxArpNotes) return invalid("the arpeggio would make too many notes");
       const Ticks nt = rate->after(t);
@@ -371,24 +422,46 @@ EditResult arpeggiateTransform(const Project& p, IdSource& ids, ClipRef clip, st
     }
     slots.push_back(end);
     used.assign(m, 0);
-    const size_t period = a.style == ArpeggiateParams::Style::UpDown ? 2 * m - 2 : m;
+    perm.resize(m);
+    std::iota(perm.begin(), perm.end(), 0u);
+    auto shuffle = [&] {
+      for (size_t i = m; i > 1; --i) std::swap(perm[i - 1], perm[rng.below(static_cast<uint32_t>(i))]);
+    };
+    if (style == AStyle::RandomOnce) shuffle();
     size_t last = m;  // Random: the previous pick (no immediate repeat)
-    for (size_t k = 0; k + 1 < slots.size(); ++k) {
-      size_t idx = k % period;
-      if (a.style == ArpeggiateParams::Style::UpDown && idx >= m) idx = period - idx;
-      if (a.style == ArpeggiateParams::Style::Random) {
-        idx = rng.below(static_cast<uint32_t>(m));
-        if (idx == last) idx = (idx + 1 + rng.below(static_cast<uint32_t>(m - 1))) % m;
-        last = idx;
-      }
+    auto place = [&](size_t idx, size_t k, int64_t pass) -> Status {
       const size_t src = order[idx];
-      const int64_t pass = static_cast<int64_t>(k / period);
+      const int64_t turn = cycle > 0 ? pass % cycle : pass;
       const Ticks len = std::max<Ticks>((slots[k + 1] - slots[k]) * gate / 100, 1);
       Out o = copyOf(v, src, slots[k], len);
       o.copy = used[idx] != 0;
       used[idx] = 1;
-      o.pitch = pp.stepped(v[src].pitch, static_cast<int32_t>(std::clamp<int64_t>(pass * distance, -1024, 1024)));
+      o.pitch = pp.stepped(v[src].pitch, static_cast<int32_t>(std::clamp<int64_t>(turn * distance, -1024, 1024)));
       outs.push_back(o);
+      if (outs.size() > kMaxArpNotes) return invalid("the arpeggio would make too many notes");
+      return ok();
+    };
+    for (size_t k = 0; k + 1 < slots.size(); ++k) {
+      if (style == AStyle::ChordTrigger) {  // every note on every slot; a slot is a pass
+        for (size_t idx = 0; idx < m; ++idx) PQ_DOC_TRY(place(idx, k, static_cast<int64_t>(k)));
+        continue;
+      }
+      const size_t pos = k % period;
+      size_t idx = pattern[pos];
+      switch (style) {
+        case AStyle::Random:
+          idx = rng.below(static_cast<uint32_t>(m));
+          if (idx == last) idx = (idx + 1 + rng.below(static_cast<uint32_t>(m - 1))) % m;
+          last = idx;
+          break;
+        case AStyle::RandomOther:
+          if (pos == 0) shuffle();
+          idx = perm[pos];
+          break;
+        case AStyle::RandomOnce: idx = perm[pos]; break;
+        default: break;
+      }
+      PQ_DOC_TRY(place(idx, k, static_cast<int64_t>(k / period)));
     }
   }
   // (A chord note never picked has no Out: it is deleted.)
@@ -404,16 +477,18 @@ EditResult strumTransform(const Project& p, IdSource& ids, ClipRef clip, std::sp
   const double e = std::exp2(std::clamp(s.tension, -100, 100) / 50.0);
   const double gap = std::abs(amount) * static_cast<double>(k16th) / 100.0;
   std::vector<Out> outs = keepAll(v);
-  for (const Run& r : runsOf(v)) {
+  for (const Run& r : chordsOf(v)) {
     if (r.count < 2) continue;
     const std::vector<size_t> order = byPitch(r, v, pp.cents, amount < 0);
     const double n1 = static_cast<double>(order.size() - 1), total = gap * n1;
     for (size_t k = 0; k < order.size(); ++k) {
       Out& o = outs[order[k]];
-      const Ticks off = static_cast<Ticks>(std::llround(total * std::pow(static_cast<double>(k) / n1, e)));
-      const Ticks end = o.start + o.length;
+      Ticks off = static_cast<Ticks>(std::llround(total * std::pow(static_cast<double>(k) / n1, e)));
+      if (s.keepEnd) {  // the end stays: never shorter than a quarter of the note
+        off = std::min(off, o.length - std::max<Ticks>((o.length + 3) / 4, 1));
+        o.length -= off;
+      }
       o.start += off;
-      o.length = std::max<Ticks>(end - o.start, 1);
     }
   }
   return applyPlan(p, ids, clip, *set, outs, "Strum");

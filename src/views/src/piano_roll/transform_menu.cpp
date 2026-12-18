@@ -31,12 +31,70 @@ std::string transformKey(TransformKind k) {
 
 namespace {
 
-constexpr TransformKind kMenuOrder[] = {
-    TransformKind::Arpeggiate, TransformKind::Strum,    TransformKind::Ornament, TransformKind::Connect,
-    TransformKind::Recombine,  TransformKind::Invert,   TransformKind::Reverse,  TransformKind::Time,
-    TransformKind::Quantize,   TransformKind::Span,     TransformKind::Humanize, TransformKind::Velocity};
+// The outer ring: the transforms with controls (each opens its popover).
+// (Time and Invert are here for their other settings — ×3/2, ×2/3; the lowest / highest note as the axis — beside
+// their one-click forms on the inner ring.)
+constexpr TransformKind kMenuOrder[] = {TransformKind::Arpeggiate, TransformKind::Strum,    TransformKind::Ornament,
+                                        TransformKind::Connect,    TransformKind::Recombine, TransformKind::Invert,
+                                        TransformKind::Time,       TransformKind::Quantize,  TransformKind::Span,
+                                        TransformKind::Humanize,   TransformKind::Velocity};
 constexpr TransformKind kGenerators[] = {TransformKind::Rhythm, TransformKind::Seed, TransformKind::Stacks};  // TF.2
-static_assert(std::size(kMenuOrder) + std::size(kGenerators) == doc::ops::kTransformCount);
+
+// BR17.A: the inner ring: one-shot actions (no controls, no popover; a click applies, the menu stays open).
+struct QuickAction {
+  const char* key;
+  const char* label;
+  const char* info;
+  TransformKind kind;
+  int32_t num, den;  // Time
+};
+constexpr QuickAction kQuick[] = {
+    {"time-double", "\xC3\x97" "2", "Twice as slow: every start and length doubled, from the first note. Click again to double again.",
+     TransformKind::Time, 2, 1},
+    {"time-half", "\xC3\xB7" "2", "Twice as fast: every start and length halved, from the first note. Click again to halve again.",
+     TransformKind::Time, 1, 2},
+    {"legato", "Legato", "Every note lasts until the next note starts (the notes of a chord end together).", TransformKind::Span, 0, 0},
+    {"reverse", "Reverse", "Plays the notes backwards in time: the last note first. Pitches, lengths and velocities stay.",
+     TransformKind::Reverse, 0, 0},
+    {"invert-once", "Invert", "Turns the pitches upside down around the middle of the lowest and highest note, in steps of the tuning.",
+     TransformKind::Invert, 0, 0},
+};
+
+// What each transform does (the Info view while its bubble is highlighted).
+const char* infoOf(TransformKind k) {
+  switch (k) {
+    case TransformKind::Arpeggiate:
+      return "Plays each chord (notes that overlap in time) as a run of single notes: a style, a rate, a gate, and passes that "
+             "climb by tuning steps.";
+    case TransformKind::Strum: return "Delays each chord's notes one after another, lowest first (or highest first), like a strummed guitar.";
+    case TransformKind::Ornament: return "Adds a flam (a quiet copy just before) or grace notes before each note.";
+    case TransformKind::Connect: return "Fills the gaps of a melody with passing notes that walk from each note to the next in tuning steps.";
+    case TransformKind::Recombine: return "Rotates, shuffles or mirrors the pitches, rhythm, lengths or velocities between the notes.";
+    case TransformKind::Quantize: return "Moves note starts (and ends) to a grid, fully or by a percentage.";
+    case TransformKind::Span: return "Changes note lengths: legato, staccato, one fixed length, or scaled.";
+    case TransformKind::Humanize: return "Small seeded random changes of timing, velocity and length.";
+    case TransformKind::Velocity: return "A velocity ramp over time, a random spread, or velocities pulled towards their average.";
+    case TransformKind::Reverse: return "Plays the notes backwards in time.";
+    case TransformKind::Invert:
+      return "Turns the pitches upside down, in steps of the tuning: around the middle, the lowest or the highest note.";
+    case TransformKind::Time: return "Stretches or squeezes the notes in time: \xC3\xB7" "2, \xC3\x97" "2, \xC3\x97" "3/2, \xC3\x97" "2/3.";
+    case TransformKind::Rhythm: return "Makes a Euclidean rhythm on one pitch over the selected range (or the loop).";
+    case TransformKind::Seed: return "Makes random notes in a range of tuning degrees over the selected range (or the loop).";
+    case TransformKind::Stacks: return "Makes chords stacked from the tuning's own degrees over the selected range (or the loop).";
+  }
+  return "";
+}
+
+// Why a transform changed nothing (the popover's note line, the status line).
+std::string whyNothing(TransformKind k) {
+  switch (k) {
+    case TransformKind::Arpeggiate:
+    case TransformKind::Strum: return "No chord here: this needs notes that overlap in time";
+    case TransformKind::Connect: return "Nothing to connect: this needs notes of different pitch one after another";
+    case TransformKind::Recombine: return "Nothing to exchange: this needs at least two notes";
+    default: return "Nothing to change with these settings";
+  }
+}
 
 std::vector<doc::ops::TransformTarget> targetsOf(const TransformHost& h) {
   std::vector<doc::ops::TransformTarget> t;
@@ -54,6 +112,7 @@ struct Session {
   doc::Snapshot base;
   bool gesture = false;
   bool finished = false;
+  std::string note;  // BR17.A: why the transform does nothing right now (the popover's note line; "" when it acts)
 
   TransformParams& params() { return transformMemory(ctx).params; }
   std::string name() const { return std::string(doc::ops::transformName(kind)); }
@@ -79,14 +138,17 @@ struct Session {
     const std::vector<doc::ops::TransformTarget> targets = targetsOf(host);
     const doc::ops::EditResult e = doc::ops::transformClips(*base, st.ids(), targets, t, g ? &*g : nullptr);
     if (!e) {
-      ctx.setStatus(name() + ": " + e.error().message);
+      note = e.error().message;
+      ctx.setStatus(name() + ": " + note);
       (void)st.dispatchReplacing(doc::Batch{name(), {}});  // the notes as they were
       return;
     }
     if (const Status s = st.dispatchReplacing(e->command); !s) {
-      ctx.setStatus(name() + ": " + s.error().message);
+      note = s.error().message;
+      ctx.setStatus(name() + ": " + note);
       return;
     }
+    note = e->empty() ? whyNothing(kind) : std::string();
     if (host.adopt) host.adopt(*e);
   }
 
@@ -216,18 +278,45 @@ std::vector<RadialItem> controlsOf(const SPtr& s) {
   std::vector<RadialItem> it;
   switch (s->kind) {
     case TransformKind::Arpeggiate: {
-      it.push_back(enumChips(s, "style", {{"Up", 0, {}}, {"Down", 1, {}}, {"Up-Down", 2, {}}, {"Random", 3, {}}},
-                         [](P& p) -> auto& { return p.arpeggiate.style; }, 0));
-      it.push_back(chips(s, "rate", rateChoices(), [](P& p) -> int32_t& { return p.arpeggiate.rate; }, 1));
-      it.push_back(knob(s, "gate", "Gate", spec(5, 100, 100, "%"), [](P& p) -> int32_t& { return p.arpeggiate.gate; }, 2));
-      it.push_back(knob(s, "distance", "Distance", spec(-24, 24, 0, "st"), [](P& p) -> int32_t& { return p.arpeggiate.distance; }, 2));
-      seedItems(it, s, [](P& p) -> uint32_t& { return p.arpeggiate.seed; }, 2,
-                [s] { return s->params().arpeggiate.style == doc::ops::ArpeggiateParams::Style::Random; });
+      // BR17.A: the Arpeggiator module's styles (its names), three rows of chips on one binding.
+      using A = doc::ops::ArpeggiateParams;
+      RadialBinding sb;
+      sb.get = [s] { return static_cast<double>(static_cast<int32_t>(s->params().arpeggiate.style)); };
+      sb.set = [s](double v) {
+        const A::Style st = static_cast<A::Style>(std::clamp(static_cast<int32_t>(std::lround(v)), 0, A::kStyleCount - 1));
+        if (s->params().arpeggiate.style == st) return;
+        s->params().arpeggiate.style = st;
+        s->preview();
+      };
+      const auto shared = std::make_shared<const RadialBinding>(std::move(sb));
+      constexpr int32_t kPerRow = 6;
+      for (int32_t row = 0; row * kPerRow < A::kStyleCount; ++row) {
+        std::vector<RadialChoice> c;
+        for (int32_t i = row * kPerRow; i < std::min((row + 1) * kPerRow, A::kStyleCount); ++i)
+          c.push_back({std::string(doc::ops::arpeggiateStyleName(static_cast<A::Style>(i))), i, {}});
+        it.push_back(RadialItem::chips("style", std::move(c), shared, RadialPlace::below(static_cast<int8_t>(row))));
+      }
+      it.push_back(chips(s, "rate", rateChoices(), [](P& p) -> int32_t& { return p.arpeggiate.rate; }, 3));
+      it.push_back(knob(s, "gate", "Gate", spec(5, 100, 100, "%"), [](P& p) -> int32_t& { return p.arpeggiate.gate; }, 4));
+      {
+        RadialItem steps = knob(s, "steps", "Steps", spec(0, 8, 0), [](P& p) -> int32_t& { return p.arpeggiate.steps; }, 4);
+        auto b = std::make_shared<RadialBinding>(*steps.binding);
+        b->format = [](double v) { return v < 0.5 ? std::string("\xE2\x88\x9E") : std::to_string(static_cast<int32_t>(std::lround(v))); };
+        steps.binding = std::move(b);
+        it.push_back(std::move(steps));
+      }
+      it.push_back(knob(s, "distance", "Distance", spec(-24, 24, 0, "st"), [](P& p) -> int32_t& { return p.arpeggiate.distance; }, 4));
+      seedItems(it, s, [](P& p) -> uint32_t& { return p.arpeggiate.seed; }, 4, [s] {
+        const A::Style st = s->params().arpeggiate.style;
+        return st == A::Style::Random || st == A::Style::RandomOther || st == A::Style::RandomOnce;
+      });
       break;
     }
     case TransformKind::Strum:
       it.push_back(knob(s, "amount", "Strum", spec(-400, 400, 50, "%"), [](P& p) -> int32_t& { return p.strum.amount; }, 0));
       it.push_back(knob(s, "tension", "Tension", spec(-100, 100, 0), [](P& p) -> int32_t& { return p.strum.tension; }, 0));
+      // BR17.A: off (default): the notes move later and keep their length; on (Live's): their ends stay.
+      it.push_back(boolToggle(s, "keepEnd", "Keep end", [](P& p) -> bool& { return p.strum.keepEnd; }, 0));
       break;
     case TransformKind::Ornament: {
       std::vector<RadialItem> grace;
@@ -389,6 +478,8 @@ ui::RadialMenu* openTransformPopover(ViewContext& ctx, ui::Widget& from, Transfo
   o.layout = ui::RadialLayout::Bands;
   o.bandX = atX;
   o.enterKey = "apply";
+  o.enterAlso = 'q';  // BR17.A: Q applies, as Enter
+  o.note = [s] { return s->note; };
   auto menu = std::make_shared<ui::RadialMenu*>(nullptr);
   o.onClosed = [s, menu] {
     if (*menu && (*menu)->pickedKey() == "apply") s->apply();
@@ -402,21 +493,54 @@ ui::RadialMenu* openTransformPopover(ViewContext& ctx, ui::Widget& from, Transfo
   return m;
 }
 
+namespace {
+
+// One transform applied at once to the host's notes (one undo step): the inner ring's actions and Ctrl+Shift+Q. The
+// notes the edit leaves selected become the host's notes (their keys change with their starts), so it can run again.
+bool applyNow(ViewContext& ctx, TransformHost& host, const TransformParams& t) {
+  if (host.targets.empty()) return false;
+  const std::optional<Grid> g = host.grid ? host.grid() : std::nullopt;
+  const std::vector<doc::ops::TransformTarget> targets = targetsOf(host);
+  const std::string name(doc::ops::transformName(t.kind));
+  const doc::ops::EditResult e = doc::ops::transformClips(*ctx.doc(), ctx.store().ids(), targets, t, g ? &*g : nullptr);
+  if (!e) {
+    ctx.setStatus(name + ": " + e.error().message);
+    return false;
+  }
+  if (e->empty()) {
+    ctx.setStatus(name + ": " + whyNothing(t.kind));
+    return true;
+  }
+  if (const Status s = ctx.store().dispatch(e->command); !s) {
+    ctx.setStatus(name + ": " + s.error().message);
+    return false;
+  }
+  if (!host.targets.front().notes.empty() && e->noteClip.track == host.targets.front().clip.track && e->noteClip.clip == host.targets.front().clip.clip) host.targets.front().notes = e->notes;
+  if (host.adopt) host.adopt(*e);
+  return true;
+}
+
+}  // namespace
+
 ui::RadialMenu* openTransformMenu(ViewContext& ctx, ui::Widget& from, ui::Vec2 at, TransformHost host) {
   if (host.targets.empty()) return nullptr;
   std::vector<RadialItem> items;
-  items.reserve(std::size(kMenuOrder) + 1);
+  items.reserve(std::size(kMenuOrder) + std::size(kQuick) + 1);
   for (const TransformKind k : kMenuOrder) {
     std::string label(doc::ops::transformName(k));
-    if (k == TransformKind::Time) label = "Time \xC3\x97\xC3\xB7";
-    items.push_back(RadialItem::leaf(transformKey(k), std::move(label)));
+    if (k == TransformKind::Time || k == TransformKind::Invert) label += "\xE2\x80\xA6";  // (its one-click form: the inner ring)
+    items.push_back(RadialItem::leaf(transformKey(k), std::move(label)).withInfo(infoOf(k)));
   }
   // TF.2: the generators, one category (its ring opens on hover / click).
   {
     std::vector<RadialItem> gen;
-    for (const TransformKind k : kGenerators) gen.push_back(RadialItem::leaf(transformKey(k), std::string(doc::ops::transformName(k))));
-    items.push_back(RadialItem::category("Generate", std::move(gen)));
+    for (const TransformKind k : kGenerators)
+      gen.push_back(RadialItem::leaf(transformKey(k), std::string(doc::ops::transformName(k))).withInfo(infoOf(k)));
+    items.push_back(RadialItem::category("Generate", std::move(gen))
+                        .withInfo("Makes new notes over the selected notes' range, or the clip's loop: a rhythm, random notes, chords."));
   }
+  // BR17.A: the one-shot actions on the inner ring.
+  for (const QuickAction& q : kQuick) items.push_back(RadialItem::action(q.key, q.label, q.info, RadialPlace::inner()));
   ui::RadialMenuOptions o;
   if (const std::optional<TransformKind> last = transformMemory(ctx).last) o.current = transformKey(*last);
   const std::string centre = "Transform\n" + host.what;
@@ -429,6 +553,24 @@ ui::RadialMenu* openTransformMenu(ViewContext& ctx, ui::Widget& from, ui::Vec2 a
       if (transformKey(k) == key) (void)openTransformPopover(ctx, *w, k, at.x, std::move(*shared));
     for (const TransformKind k : kGenerators)
       if (transformKey(k) == key) (void)openTransformPopover(ctx, *w, k, at.x, std::move(*shared));
+  };
+  o.onAction = [&ctx, shared](std::string_view key) {
+    if (shared->alive && !shared->alive()) return;
+    for (const QuickAction& q : kQuick) {
+      if (key != q.key) continue;
+      TransformParams t = transformMemory(ctx).params;
+      t.kind = q.kind;
+      if (q.kind == TransformKind::Invert) t.invert.axis = doc::ops::InvertParams::Axis::Middle;
+      if (q.kind == TransformKind::Time) t.time = {q.num, q.den};
+      if (q.kind == TransformKind::Span) {
+        t.span.mode = doc::ops::SpanParams::Mode::Legato;
+        t.span.gap = 0;
+      }
+      if (!applyNow(ctx, *shared, t)) return;
+      TransformMemory& mem = transformMemory(ctx);  // Ctrl+Shift+Q repeats it
+      mem.params = t;
+      mem.last = q.kind;
+    }
   };
   return ui::openRadialMenu(from, ui::IRect{static_cast<int32_t>(std::lround(at.x)) - 1, static_cast<int32_t>(std::lround(at.y)) - 1, 2, 2},
                             std::move(items), std::move(o));
@@ -443,21 +585,8 @@ bool repeatTransform(ViewContext& ctx, const TransformHost& host) {
   if (host.targets.empty()) return false;
   TransformParams t = mem.params;
   t.kind = *mem.last;
-  const std::optional<Grid> g = host.grid ? host.grid() : std::nullopt;
-  const std::vector<doc::ops::TransformTarget> targets = targetsOf(host);
-  const std::string name(doc::ops::transformName(t.kind));
-  const doc::ops::EditResult e = doc::ops::transformClips(*ctx.doc(), ctx.store().ids(), targets, t, g ? &*g : nullptr);
-  if (!e) {
-    ctx.setStatus(name + ": " + e.error().message);
-    return false;
-  }
-  if (e->empty()) return true;
-  if (const Status s = ctx.store().dispatch(e->command); !s) {
-    ctx.setStatus(name + ": " + s.error().message);
-    return false;
-  }
-  if (host.adopt) host.adopt(*e);
-  return true;
+  TransformHost h = host;
+  return applyNow(ctx, h, t);
 }
 
 }  // namespace pq::views
