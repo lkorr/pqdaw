@@ -4434,4 +4434,4 @@ Per display (how it was drawn → what was wrong → what changed):
   Auto Filter); Phaser-Flanger also has the Envelope Follower's Attack / Release / sidechain.
 - EQ Three: High / Mid / Low knobs with kill buttons under them, the two crossover frequencies and 12 | 24 dB chips.
   (Live's 48 dB slope is not offered: the crossover atom stops at 24 dB/oct.)
-- Judge: the panel layouts (built in code, no golden yet beyond what the stock-panel tests render).
+- Judge: the panel layouts (goldens chorus-panel, phaser-panel, eq-three-panel). The Notches knob reads "4.00" (a stepped knob shows decimals).
