@@ -3018,3 +3018,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified (worker): FX.1c: rings-everywhere slow case (235 controls), pq_tests_views default tier. BR17.I: render test of the ticket project (tests/app/test_note_clicks.cpp): clicks 13–20× surroundings before, max 7.4× at onsets after (= no velocity cable); -Affected -Slow once, only failure = the ring case FX.1c fixes.
 - Perf / CPU-efficiency check: smoothing reuses the existing 20 ms per-group ramp, only on retrigger.
 - Notes/blockers: no live check.
+
+## 2026-12-18 12:00 · LF.3 · task/LF.3-lfo-real-curve (merged f97401ce)
+- Did: the LFO face's curve draws the shape as output (Jitter, Smooth, Phase, Offset, Depth, Random / Wander), agreeing with the running dot; an LFO / Audio range switch takes Rate to 20 kHz (band-limited; the sign by arithmetic so Hold stays non-structural). wiring.cpp lookup fix: free-rack cable refresh 4.6 → 2.8 ms.
+- Verified (worker): -Affected -Slow 38/41 before the last rebase (views = expected goldens; views_slow MD.4 Auto Filter ring = main's, fixed by FX.1c; playback_s1 Hold structural → fixed); after: playback default 4/4 (automation_record flake re-run), views default tier with goldens re-recorded.
+- Perf / CPU-efficiency check: module composition + a views plot; no kernels / JIT changed (no ship link).
+- Notes/blockers: the < 1 ms cable-refresh perf check already fails on main; no live check.
