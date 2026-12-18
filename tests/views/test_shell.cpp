@@ -503,6 +503,9 @@ TEST_CASE("shell + KB.1: the computer keyboard button at the top right (click, M
   const IRect lock = f.get<Widget>("main/control-bar/lock-envelopes").rect();
   CHECK(f.get<Widget>("main/control-bar/computer-keyboard-menu").rect().right() <= lock.x);
   CHECK(bar.right() - lock.right() <= 12);
+  CHECK(lock.right() <= bar.right());  // LK.1b: on screen at the test window width
+  CHECK(lock.w <= 24);                 // a compact padlock
+  CHECK(f.get<Widget>("main/control-bar/grid").rect().w >= 84);  // the grid readout keeps its width ("4 Bars 3:2")
   // KB.help: M is not bound any more: the key leaves the keyboard off (and, once on, on).
   CHECK(f.d.press("M") == KeyResult::Unhandled);
   CHECK_FALSE(kb.active());

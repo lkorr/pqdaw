@@ -25,6 +25,7 @@
 #include "pq/views/mixer/mixer.h"
 #include "pq/views/shell/shell.h"
 #include "pq/views/view_scenes.h"
+#include "../../src/views/src/shell/shell_widgets.h"
 #include "../ui/golden_check.h"
 #include "views_test_util.h"
 
@@ -1223,7 +1224,7 @@ TEST_CASE("arrangement editing (LK.1, real dispatch): automation follows a nudge
     return 0.0;
   };
   auto was = [&](Ticks t) { return doc::automationValueAt(before.points, t); };
-  auto* lock = dynamic_cast<Toggle*>(f.d.find("main/control-bar/lock-envelopes"));
+  auto* lock = dynamic_cast<shell::TransportButton*>(f.d.find("main/control-bar/lock-envelopes"));  // LK.1b: a padlock
   REQUIRE(lock != nullptr);
   CHECK_FALSE(lock->on());
   CHECK_FALSE(f.ctx.doc()->lockEnvelopes);

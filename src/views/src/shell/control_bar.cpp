@@ -224,6 +224,21 @@ void TransportButton::paint(PaintContext& ctx) {
       for (int k = 1; k < 3; ++k) ctx.dl.addCircleFilled(p[k], d, ink);
       break;
     }
+    case Icon::Lock: {  // LK.1b: a padlock — a body and its shackle, closed while on (locked), opened up and aside off
+      constexpr float kPi = 3.14159265f;
+      const float t = std::max(1.0f, std::round(ctx.scale.exact(1.25f)));
+      const float bw = std::round(s * 0.62f), bh = std::round(s * 0.5f);
+      const float bx0 = std::round(cx - bw), by0 = std::round(cy - bh * 0.25f);
+      ctx.dl.addRectFilled({bx0, by0, bx0 + 2.0f * bw, by0 + 2.0f * bh * 0.75f + 1.0f}, ink);
+      const float sr = std::round(bw * 0.62f);  // the shackle: an arch over the body (its legs down into it)
+      const float lift = on_ ? 0.0f : std::round(s * 0.28f), shift = on_ ? 0.0f : std::round(sr * 0.9f);
+      const float ax = cx + shift, ay = by0 - std::round(s * 0.18f) - lift;
+      ctx.dl.addArcStroke({ax, ay}, sr, -kPi, 0.0f, ink, t);
+      ctx.dl.addVLine(ax + sr, ay, by0, ink, t);  // the right leg (into the body even when open)
+      if (on_) ctx.dl.addVLine(ax - sr, ay, by0, ink, t);  // closed: both legs in
+      else ctx.dl.addVLine(ax - sr, ay, ay + std::round(s * 0.18f), ink, t);  // open: the free leg short, out of the body
+      break;
+    }
     case Icon::Menu: {  // T6.6: a small down arrow
       const float a = std::max(2.0f, std::floor(static_cast<float>(r.h) * 0.17f));  // the button is narrow: by its height
       ctx.dl.addTriangleFilled({cx - a, cy - a * 0.5f}, {cx + a, cy - a * 0.5f}, {cx, cy + a * 0.6f}, ink);
@@ -624,16 +639,16 @@ ControlBar::ControlBar(ViewContext& ctx) : Widget("control-bar"), ctx_(ctx) {
                                                "choose the track's tuning, or the project's default (Project Default).");
   chip.setOffersProjectDefault(true);  // TU.3
   tuningChip_ = &chip;
-  gap(*this, 6);
+  gap(*this, 4);
   cpu_ = &sized(add<CpuMeter>(ctx_), 76, 17);
-  gap(*this, 6);
-  grid_ = &sized(add<Label>("grid", "", FontRoleId::Small, TextTone::Secondary, TextAlign::Right), 52);  // LK.1: 84 → 52 (room for the lock)
+  gap(*this, 4);  // (LK.1b: the right group's gaps 6 → 4 make room for the padlock)
+  grid_ = &sized(add<Label>("grid", "", FontRoleId::Small, TextTone::Secondary, TextAlign::Right), 84);
   grid_->setInfo("Grid", "The editing grid of the arrangement and the clip view. Ctrl+1 / Ctrl+2 make it narrower / "
                          "wider, Ctrl+3 triplet, Ctrl+4 snap, Ctrl+5 fixed or adaptive; right-click an editor for "
                          "the grid menu.");
   // KB.1: the computer MIDI keyboard (Live keeps its switch at the top right): a click toggles it (action keyboard.toggleComputerMidi; no default key since KB.help);
   // the arrow or a right click opens its menu; while on, the readout beside it shows the equave offset and velocity.
-  gap(*this, 6);
+  gap(*this, 4);
   keyboardReadout_ = &sized(add<Label>("keyboard-readout", "", FontRoleId::Small, TextTone::Secondary, TextAlign::Right), 48);
   keyboardReadout_->setHittable(false);
   gap(*this, 4);
@@ -648,16 +663,16 @@ ControlBar::ControlBar(ViewContext& ctx) : Widget("control-bar"), ctx_(ctx) {
                                                            "(1Row or Continuous), the equave offset and the velocity.");
   keyboardMenu_->onPress = [this] { openKeyboardMenu(); };
   // LK.1 (Live's Lock Envelopes, at the right end): off (the default), automation follows the clips it lies under.
-  gap(*this, 4);
-  lockEnvelopes_ = &sized(add<Toggle>("lock-envelopes", "Lock", ToggleStyle::Accent, false), 30, 17);
-  lockEnvelopes_->setFocusable(false);
-  lockEnvelopes_->setTooltip("Lock Envelopes: automation stays put when clips move");
+  // LK.1b: a padlock (closed and lit while locked), as compact as the keyboard's switch.
+  gap(*this, 2);
+  lockEnvelopes_ = &sized(add<TransportButton>("lock-envelopes", TransportButton::Icon::Lock), 18);
+  lockEnvelopes_->setTooltip("Lock envelopes: automation stays put when clips move");
   lockEnvelopes_->setInfo("Lock Envelopes", "Off (the default): moving, nudging, copying, duplicating (Ctrl+D) or pasting a "
                                             "clip takes the automation of its time range on its track along with it. On: "
                                             "the automation stays where it is in time while clips move. Saved with the "
                                             "project; one undo step.");
-  lockEnvelopes_->onToggle = [this](bool on) {
-    (void)ctx_.store().dispatch(doc::SetLockEnvelopes{on});
+  lockEnvelopes_->onPress = [this] {
+    (void)ctx_.store().dispatch(doc::SetLockEnvelopes{!ctx_.doc()->lockEnvelopes});
     refreshDocument();
   };
 

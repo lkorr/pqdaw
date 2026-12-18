@@ -4287,3 +4287,9 @@ Per display (how it was drawn → what was wrong → what changed):
 - Try: Tab over a lane, click a few samples, drag the right edge wider, drag a sample onto another lane.
 - Judge: the strip's height (64 px), the default size (580 × 520), the grip's look.
 - Goldens: arrangement-sample-picker (the strip, taller default).
+
+## 2026-12-17 · LK.1b 👁 · Lock Envelopes as a padlock (task/LK.1b-lock-icon)
+- What: the control bar's "Lock" text switch is now a small padlock icon at the right end (open and plain while
+  unlocked, closed and lit while locked; tooltip and info "Lock envelopes"). The grid readout is back to its full 84 px
+  (the right group's gaps went from 6 to 4 px to make room).
+- Goldens: the same 172 control-bar rows as LK.1, re-recorded (only the bar's right group moved / changed).

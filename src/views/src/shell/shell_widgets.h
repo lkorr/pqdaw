@@ -28,7 +28,7 @@ class TransportButton : public ui::Control {
 public:
   // Metronome, Menu (▾): T6.6; Capture: T6.9; Keyboard: KB.1 (the computer MIDI keyboard)
   // Automation: AR.1 (Automation Arm)
-  enum class Icon : uint8_t { Play, Stop, Record, Capture, Loop, Metronome, Menu, Keyboard, Automation };
+  enum class Icon : uint8_t { Play, Stop, Record, Capture, Loop, Metronome, Menu, Keyboard, Automation, Lock };
   TransportButton(std::string name, Icon icon);
   std::function<void()> onPress;
   std::function<void()> onContext;  // T6.6: a right press (null: ignored)
@@ -160,7 +160,7 @@ private:
   ui::Label* grid_ = nullptr;
   CpuMeter* cpu_ = nullptr;
   ui::Toggle* masterGroove_ = nullptr;  // GL.5: the Master groove's on / off
-  ui::Toggle* lockEnvelopes_ = nullptr;  // LK.1: Project::lockEnvelopes (the right end)
+  TransportButton* lockEnvelopes_ = nullptr;  // LK.1 / LK.1b: Project::lockEnvelopes, a padlock at the right end
   ui::Toggle* midiMap_ = nullptr;       // MM.2: MIDI Map mode's switch ("MIDI", lit while on)
   ui::Widget* tuningChip_ = nullptr;  // TuningChip (mos_wheel.h) of the selected track, else the project default
   const void* timeline_ = nullptr;  // the timeline node the controls were last read from
