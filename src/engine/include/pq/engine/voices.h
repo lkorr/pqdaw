@@ -74,7 +74,9 @@
 // (VoiceStats::deferredStarts). StealPolicy::None drops notes beyond maxVoices.
 // Same-note retrigger (retriggerSameNote): a note-on whose Hz equals (bit for bit) a RELEASED voice's Hz takes over
 // that voice when the voice started before this block: no state reset, trigger pulse and gate rise at k (a visible
-// edge for rise(voice.gate)), new velocity. The gate is low for ≥ 1 frame first: a note-on at the frame of the
+// edge for rise(voice.gate)), new velocity. BR17.I: the voice still sounds, so its group runs its param ramps for
+// kParamRampSeconds from that block (VoiceGroupIO::startMask): what the new velocity (and the other param-rate
+// voice values) moves glides there instead of stepping at the block's frame 0 (a click). The gate is low for ≥ 1 frame first: a note-on at the frame of the
 // same pitch's note-off (abutting notes) re-attacks at k + 1 (the next block's frame 0 when k is the last frame).
 // A held voice is never taken over: two simultaneous notes at one pitch (unison, SPEC §5) are two voices.
 // Note lookup: NoteOff takes the newest held voice with the note id; Pitch the newest held one, else the newest
@@ -369,6 +371,10 @@ private:
   std::vector<uint16_t> groupCount_;  // per group: non-free lanes
   std::vector<uint32_t> laneMask_;    // per group: bit l = lane l is not free
   std::vector<uint32_t> startMask_;   // TX.smooth-fix1: per group, lanes reset for the next image run (startMask)
+  // BR17.I: per group, the frames its ramps still run after a same-note retrigger (the retaken lane's param-rate
+  // values — velocity, release, note Hz … — change while it sounds: its ramps glide them, kParamRampSeconds), and the
+  // lanes that asked.
+  std::vector<uint32_t> retrigRampFrames_, retrigRampLanes_;
   std::vector<uint32_t> activeList_;  // scratch: occupied groups of the block
   std::vector<const float*> mixOut_, mixGain_;  // scratch: per occupied group, the mixed slot and its gain
 
