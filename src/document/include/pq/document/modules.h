@@ -350,6 +350,10 @@ BlockSet saturatorBlocks(IdSource& ids, const StockModuleOptions& o = {});
 //                (the same, gliding over the cycle by a smoothstep).
 //   Sync S       Hz (Rate: a free phasor, 0.01 … 40 Hz) or ♪ (Sync Rate S: a note value of kLfoSyncRates, 1/64 … 16/1
 //                with triplets and dotted: frac(beats since the last trigger / its length), locked to the song).
+//   Range S      (LF.3) Hz's range: LFO (Rate) or Audio (Audio Rate, 1 Hz … 20 kHz: an oscillator). At Audio the Saw and
+//                Square jumps are band-limited by a polyBLEP of width Hz / sr (after the Wave group: the drawn curve is
+//                the ideal shape); the Sine needs none, the Triangle stays naive (its harmonics fall 12 dB / octave). At
+//                LFO none of it is lowered.
 //   Depth, Offset, Phase   out = Offset + Depth · shape(phase + Phase), in the Wave group (In: the phase 0 … 1).
 //   Jitter       (off at zero: model.h kValueOffAtZeroSetting — structural only at 0, where it compiles nothing; a
 //                runtime param above it) + Jitter · Depth · a gliding random value stepping 16 times per cycle.
@@ -377,6 +381,7 @@ double lfoSyncRateBeats(size_t index) noexcept;
 struct LfoRoles {
   DeviceId group, wave;  // the module, its Wave group
   DeviceId shape, sync, rate, syncRate, depth, offset, phase, jitter, smooth, hold, retrigger;  // value blocks
+  DeviceId range, audioRate;  // LF.3: the Hz range (LFO / Audio) and the Audio range's rate
   DeviceId trigger;        // a `max` block: what is cabled into its `b` retriggers it (Retrigger Note; the Trig jack)
   DeviceId phaseOut, out;  // the phase (Wave's In) and the LFO's output (what feeds Out: the jack's signal)
   std::string phasePort, outPort;

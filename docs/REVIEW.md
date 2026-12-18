@@ -4399,3 +4399,14 @@ Per display (how it was drawn → what was wrong → what changed):
   its effects). Right-click › Bus picks the return. The mixers' send knobs and the return lanes are unchanged. A loop
   through them (a Return whose track sends back into the same bus) is closed with a one-sample delay.
 - Judge: the names "Send A-Reverb" / "Return A-Reverb" on the blocks; whether a level knob on the Send is wanted.
+
+## 2026-12-18 · LF.3 👁 · LFO draws its real output; Audio range (task/LF.3-lfo-real-curve)
+- What: the LFO's display now draws what the LFO actually outputs. With Jitter or Smooth on, the line follows the dot
+  (what came out over the last cycle) instead of the ideal shape; with both at 0 it is the ideal shape as before.
+- What: a new **Audio** button under Hold (only in Hz mode) switches Rate to 1 Hz … 20 kHz, so the LFO can be used as
+  an oscillator. At those rates the Saw and Square edges are smoothed against aliasing (aliases about 13 dB lower than
+  a raw saw at 5 kHz); Sine is clean, Triangle is left as is.
+- Judge: whether "Audio" is the right word on the button (the ticket said "FO"); the 1 Hz floor of the Audio range;
+  how the display looks with Jitter on at slow rates (it fills in as the dot passes).
+- Goldens: the LFO panel (right column moved down for the button) and every panel embedding it; a few project / device
+  views where an LFO face or a ring colour shows.

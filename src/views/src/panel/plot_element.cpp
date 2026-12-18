@@ -11,6 +11,10 @@
 //   no curve   a group with state between In and Out (the LFO's Random and Wander: noise_step) has no static curve:
 //              the plot then draws what the dot swept — per x column the last y seen there — so a random shape shows
 //              its last cycle.
+//   departs    (LF.3) with a curve, an output off it (Jitter, Smooth, a band-limited jump: more than 1 % of the y range
+//              outside the curve around x) makes the plot draw what the output was over the last cycle (per column the
+//              last y; the curve in columns the dot has not passed since the curve last changed), until a whole sweep of
+//              x lies on the curve again: the curve always agrees with the dot.
 //   dot        (1 / 0) the newest (x, y) of the tap. The feed is acquired while the plot paints (let go when it is not
 //              painted for 0.5 s): an LFO whose panel is not shown pays the tap's relaxed load per block, nothing more.
 //
@@ -92,10 +96,22 @@ public:
     dl.pushClip({ft.origin.x + r.x0 * ft.scale, ft.origin.y + r.y0 * ft.scale, ft.origin.x + r.x1 * ft.scale,
                  ft.origin.y + r.y1 * ft.scale});
     const Rgba c = th.device.curve;
-    if (curveValid_) {
+    if (curveValid_ && !departs_) {
       p.series(pts_, 5.0f, ui::mulAlpha(c, 0.07f));
       p.series(pts_, 2.8f, ui::mulAlpha(c, 0.16f));
       p.series(pts_, 1.4f, c);
+    } else if (curveValid_) {
+      // LF.3: the output departs from the curve (Jitter, Smooth, a band-limited jump): what it was over the last cycle,
+      // the curve where the dot has not passed since the curve last changed.
+      sweepPts_.clear();
+      for (uint32_t b = 0; b < kBins; ++b) {
+        const double bx = xmin() + (xmax() - xmin()) * (static_cast<double>(b) + 0.5) / kBins;
+        const double y = std::isfinite(bins_[b]) ? bins_[b] : curveAt(bx);
+        sweepPts_.push_back({xOf(bx), yOf(std::clamp(y, ymin() - (ymax() - ymin()), ymax() + (ymax() - ymin())))});
+      }
+      p.series(sweepPts_, 5.0f, ui::mulAlpha(c, 0.07f));
+      p.series(sweepPts_, 2.8f, ui::mulAlpha(c, 0.16f));
+      p.series(sweepPts_, 1.4f, c);
     } else {
       // The sweep: the columns the dot has passed, joined where they are neighbours.
       sweepPts_.clear();
@@ -154,21 +170,25 @@ public:
   uint64_t liveKey(const PanelTarget& /*t*/) const override { return kAnyChange; }
   void describe(const PanelTarget& /*t*/, std::string& title, std::string& body) const override {
     title = "Shape";
-    body = curveValid_ ? "The shape over one cycle; the dot is the output now."
-                       : "What the output was over the last cycle (a random shape has no fixed curve); the dot is now.";
+    body = curveValid_ && !departs_ ? "The shape over one cycle; the dot is the output now."
+           : curveValid_ ? "What the output was over the last cycle (Jitter, Smooth: it departs from the shape); the dot is now."
+                         : "What the output was over the last cycle (a random shape has no fixed curve); the dot is now.";
   }
 
   // ---- tests (pq/views/panel/plot_display.h) ----
   void showDot(double x, double y) noexcept {
     liveX_ = x;
     liveY_ = y;
-    if (!curveValid_) sweep(x, y);
+    observe(x, y);
   }
   std::optional<double> drawnAt(double x) const {
-    if (!curveValid_ || ys_.size() != kPoints) return std::nullopt;
-    const double u = std::clamp((x - xmin()) / (xmax() - xmin()) * (kPoints - 1), 0.0, static_cast<double>(kPoints - 1));
-    const uint32_t k = std::min<uint32_t>(static_cast<uint32_t>(u), kPoints - 2);
-    return ys_[k] + (ys_[k + 1] - ys_[k]) * (u - k);
+    const bool curve = curveValid_ && ys_.size() == kPoints;
+    if (curve && !departs_) return curveAt(x);
+    if (x >= xmin() && x <= xmax()) {
+      const auto b = static_cast<uint32_t>(std::min((x - xmin()) / (xmax() - xmin()) * kBins, kBins - 1.0));
+      if (std::isfinite(bins_[b])) return bins_[b];
+    }
+    return curve ? std::optional<double>(curveAt(x)) : std::nullopt;
   }
   bool curveValid() const noexcept { return curveValid_; }
 
@@ -198,8 +218,45 @@ private:
   // ---- the curve ----
   void refresh(PanelTarget& t) {
     const bool was = curveValid_;
+    const uint64_t before = version_;
     curveValid_ = derive(t, version_, pts_, finite_, &ys_);
-    if (was && !curveValid_) bins_.fill(std::numeric_limits<double>::quiet_NaN());  // (a new sweep)
+    // (a new sweep: the curve went or changed — while the output departs from it, the new curve shows until the dot passes
+    // again)
+    if ((was && !curveValid_) || version_ != before) clearSweep();
+  }
+  void clearSweep() noexcept {
+    bins_.fill(std::numeric_limits<double>::quiet_NaN());
+    clean_.fill(false);
+    cleanLeft_ = kBins;
+  }
+  // The curve's y at x (its points, linearly between them).
+  double curveAt(double x) const noexcept {
+    if (ys_.size() != kPoints) return std::numeric_limits<double>::quiet_NaN();
+    const double u = std::clamp((x - xmin()) / (xmax() - xmin()) * (kPoints - 1), 0.0, static_cast<double>(kPoints - 1));
+    const uint32_t k = std::min<uint32_t>(static_cast<uint32_t>(u), kPoints - 2);
+    return ys_[k] + (ys_[k + 1] - ys_[k]) * (u - k);
+  }
+  // LF.3 (ticket 2026-12-17_19-19-46): one (x, y) of the output. It is swept; with a curve, an output off it (outside the
+  // span of the curve's two points around x, by more than 1 % of the y range) makes the plot draw what the output was
+  // (departs_) until a whole sweep of x passes on the curve again.
+  void observe(double x, double y) noexcept {
+    sweep(x, y);
+    if (!curveValid_ || ys_.size() != kPoints || !std::isfinite(x) || !std::isfinite(y) || x < xmin() || x > xmax()) return;
+    const double u = std::clamp((x - xmin()) / (xmax() - xmin()) * (kPoints - 1), 0.0, static_cast<double>(kPoints - 1));
+    const uint32_t k = std::min<uint32_t>(static_cast<uint32_t>(u), kPoints - 2);
+    const double tol = 0.01 * (ymax() - ymin());
+    if (y < std::min(ys_[k], ys_[k + 1]) - tol || y > std::max(ys_[k], ys_[k + 1]) + tol) {
+      departs_ = true;
+      clean_.fill(false);
+      cleanLeft_ = kBins;
+      return;
+    }
+    if (!departs_) return;
+    const auto b = static_cast<uint32_t>(std::min((x - xmin()) / (xmax() - xmin()) * kBins, kBins - 1.0));
+    if (!clean_[b]) {
+      clean_[b] = true;
+      if (--cleanLeft_ == 0) departs_ = false;
+    }
   }
   bool derive(PanelTarget& t, uint64_t& version, std::vector<Vec2>& pts, bool& finite, std::vector<double>* ys = nullptr) {
     GroupResponses* r = t.responses();
@@ -279,8 +336,7 @@ private:
     out[2] = y_.data();
     const uint32_t got = std::min(feed_->scopeRead(end - n, n, out), n);
     if (got == 0) return false;
-    if (!curveValid_)
-      for (uint32_t i = n - got; i < n; ++i) sweep(x_[i], y_[i]);
+    for (uint32_t i = n - got; i < n; ++i) observe(x_[i], y_[i]);
     liveX_ = x_[n - 1];
     liveY_ = y_[n - 1];
     return true;
@@ -304,6 +360,9 @@ private:
     a.fill(std::numeric_limits<double>::quiet_NaN());
     return a;
   }();
+  std::array<bool, kBins> clean_{};  // LF.3: the columns passed on the curve since the output last departed from it
+  uint32_t cleanLeft_ = kBins;
+  bool departs_ = false;
   std::vector<Vec2> sweepPts_;
   std::vector<float> xs_;
   uint64_t gridFor_ = 0;
