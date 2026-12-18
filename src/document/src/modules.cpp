@@ -1386,7 +1386,9 @@ BlockSet lfoBlocks(IdSource& ids, const StockModuleOptions& o, LfoRoles* roles, 
       const Sig x = k.op("div", n + " x", {{"a", k.op("sub", n + " - 1/2", {{"a", from}, {"b", k.k(0.5)}})}, {"b", dt}});
       const Sig w = k.op("max", n + " window", {{"a", k.op("sub", n + " 1 - |x|", {{"a", k.k(1.0)}, {"b", k.op("abs", n + " |x|", {{"x", x}})}})}, {"b", k.k(0.0)}});
       const Sig w2 = k.op("mul", n + " w^2", {{"a", w}, {"b", w}});
-      return k.op("select", n, {{"cond", k.op("lt", n + " before?", {{"a", x}, {"b", k.k(0.0)}})}, {"a", w2}, {"b", k.op("neg", n + " -w^2", {{"x", w2}})}});
+      // (the sign arithmetically, not a select: a runtime signal into a choice would make Hold, upstream of dt, structural)
+      const Sig before = k.op("gate_to_real", n + " before?", {{"gate", k.op("lt", n + " x < 0", {{"a", x}, {"b", k.k(0.0)}})}});
+      return k.op("mul", n, {{"a", w2}, {"b", k.op("muladd", n + " +-1", {{"a", before}, {"b", k.k(2.0)}, {"c", k.k(-1.0)}})}});
     };
     const Sig u0 = k.op("frac", "jump 0" + suffix, {{"x", k.op("add", "+ phase (jumps)" + suffix, {{"a", chPh}, {"b", phase}})}});
     const Sig u5 = k.op("frac", "jump 1/2" + suffix, {{"x", k.op("add", "+ 1/2" + suffix, {{"a", u0}, {"b", k.k(0.5)}})}});
