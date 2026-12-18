@@ -303,3 +303,10 @@ A named bus: any number of **Send X** nodes (anywhere in any circuit) add into b
 Today's return tracks become a Return node on bus A / B ...; the mixer send knobs become Send nodes. A Return that is
 scheduled before one of its Sends (it feeds back into itself) gets the engine's one-block loop delay, shown with the
 BR17.G latency marker.
+**BR17.K approved by the user 2026-12-18, with this constraint:** keep the Live-like structure: every track mixer keeps
+its send knobs feeding the dedicated return lanes, unchanged for the user. A return lane's input is bus X's sum; the
+new Send X / Return X nodes are extra taps on the same buses (a Send X node anywhere adds into the bus the mixer's send
+X feeds; a Return X node anywhere reads that bus's sum). Only add a new bus kind if a free-standing name is needed
+(no return lane); decide the smallest model that gives both. One implementation of the bus sum (no second path).
+Verify `-Affected` (document / lowering) + a render test (send node and mixer send sum on one bus; Return node in a
+loop gets the one-block delay and the BR17.G marker if G is merged). w1, after BR17.J.
