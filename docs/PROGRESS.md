@@ -3000,3 +3000,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified (worker): playback render "bus nodes (BR17.K)" (send heard on return, node + mixer send add, Return = bus sum, loop stable, busless send silent); views "node menu (BR17.K)" through real events; -Affected 25/27 before the rebase onto BR17.F (2 timing tests pass on re-run); after the rebase views default tier + the bus-nodes case.
 - Perf / CPU-efficiency check: one extra add into an existing sum per Send node; nodes are pass-throughs.
 - Notes/blockers: BR17.G cable marker hook pending G; no live check.
+
+## 2026-12-18 07:30 · BR17.H · task/BR17.H-return-sigma (merged 5ccdc51e)
+- Did: a return's and the master's sum node sits at the band's start, right of its input socket, so the whole cable after it takes inserts; the band keeps its reach (lane widths, mixers unchanged).
+- Verified (worker): pq_tests_views default tier (final run before moving on to LF.3); test_project_patch assertions for the new position.
+- Perf / CPU-efficiency check: layout only.
+- Notes/blockers: 44 project-patch goldens re-recorded; no live check.
