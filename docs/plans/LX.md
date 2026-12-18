@@ -256,3 +256,50 @@ goldens move: expected; do it in the same branch as another w1 task so they are 
 The return (and master) lane's input sum node is placed at the left end of the lane so the whole cable after it takes
 inserts. The ticket's second idea (free Send X / Return X node pairs as wireless links) is **not** in this task: it
 changes what a bus is; the orchestrator asks the user.
+
+## BR17.F amendment (user 2026-12-18)
+There is **no "main" input** on a Math module. The inputs are the equation's variables in a **user-ordered list**; the
+module's first port is whichever variable is first in that list. A new Math module is `x`. Renaming a variable keeps
+its place, value and cables. Removing X leaves A first; adding X later appends it (A stays first). The user can
+**reorder** the variables (drag a variable row / its port up or down on the face), which reorders the ports. Update the
+three failing `tests/app/test_math_module.cpp` cases to state the order they rely on, not the old A-first rule.
+Also in BR17.F: ticket 2026-12-17_23-30-27 (a Math module that neither compiles nor shows its equation; reproduce from
+its project.pqd and fix the cause).
+
+## BR17.A2 · Transform menu placement + transport (tickets 2026-12-17_22-03-02, 22-04-50; w1)
+- Space plays / stops while the Ctrl+Q ring or a transform popover is open (the preview is already applied, so the
+  user hears it). Other transport keys the same where they do not clash with the menu's own keys.
+- Neither the ring nor the popover covers the selected notes: place them above the selection's bounding box (in
+  screen space), else below, else beside, clamped to the window; the ring is centred there, not on the pointer.
+
+## BR17.I · Clicks on some notes (ticket 2026-12-17_22-06-36; w2)
+The ticket's patch clicks on some notes, perhaps velocity-related. Reproduce offline from its project.pqd (render,
+find discontinuities), find the cause (envelope retrigger, velocity smoothing, voice steal, a parameter jump), fix it
+generally. Verify with a render test that fails before the fix.
+
+## BR17.J · Small Math / patch UI tickets (tickets 2026-12-17_23-28-00, 23-31-59; w1)
+- 23-28-00: clicking the VCA in that patch does not open its menu; reproduce and fix through real dispatch.
+- 23-31-59: matrix smear (a modulation cable spread across a Math module's constant) shows tick marks but no values;
+  show the range in units (min ... max, like other modulated value boxes do) while hovering / dragging, and in the
+  Info view.
+
+## LF.3 · LFO display draws the real output + FO range (ticket 2026-12-17_19-19-46; w2)
+- The curve shows the shape **as it is output**: Jitter, Smooth, Phase, Offset, Depth, Random / Wander applied (the
+  running dot already follows the real output; the curve must agree with it). Computed off the audio thread from the
+  same atoms' math, or from the tap history; no audio-thread cost.
+- A range switch (LFO / Audio) taking Rate to 0 ... 20 kHz so it works as an oscillator; at audio rate it must stay
+  alias-sane (the shapes already band-limited elsewhere are reused; say what you chose).
+
+## CP.3 · The 20 % patch (ticket 2026-12-17_23-52-58; w2, high priority)
+The ticket's project plays at ~20 % CPU (one MIDI track: wavetable synth, envelopes, a few modules, groove, 7L 5s
+tuning). Target from the user: < 1 %, by **general** improvements (JIT / engine / modules) that help other patches
+too, no special-casing this patch. Profile first (release build, the project offline and through the engine; per unit
+/ per atom costs), write down where the 20 % goes, then fix the biggest items in turn and re-measure after each.
+Report numbers before / after, and say honestly what stands between the result and 1 % if it is not reached.
+Verify `-Affected -Slow`, ship link of pq_bench_dsp, numbers in bench/RESULTS.md from `ship`.
+
+## BR17.K · Send / Return link nodes (ticket 2026-12-17_18-36-53 part 2; not scheduled until the user confirms)
+A named bus: any number of **Send X** nodes (anywhere in any circuit) add into bus X; **Return X** nodes read its sum.
+Today's return tracks become a Return node on bus A / B ...; the mixer send knobs become Send nodes. A Return that is
+scheduled before one of its Sends (it feeds back into itself) gets the engine's one-block loop delay, shown with the
+BR17.G latency marker.
