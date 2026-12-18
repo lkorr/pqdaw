@@ -225,6 +225,7 @@ pq_add_test(pq_tests_playback PERF SHARDS 4  # T5.12: the 60-s clip render (perf
     app/test_scope_link.cpp  # TX.scope: the Oscilloscope through the link (its tap: beat, note, signal; pass-through)
     app/test_spectrogram_link.cpp  # TX.spectrogram: the Spectrogram through the link (its tap, RtScope, a feed's columns, pass-through)
     app/test_module_latency.cpp  # BR17.G: an impulse through every stock effect module: no hidden latency
+    app/test_fx2.cpp  # FX.2: Chorus-Ensemble, Phaser-Flanger, EQ Three (notches, comb, flatness, kills)
     app/test_note_clicks.cpp  # BR17.I: the ticket's velocity-scaled envelope plays without clicks
     app/test_au_fold.cpp  # AU.fold: the Wavetable fold in the default instrument (static, dragged, automated, cabled): no clicks, no aliasing
     app/test_meta_wavetable.cpp  # TMM.5: the Wavetable through the link (off-thread tables, click-free, alias suite, golden; taps → face dots)

@@ -4428,3 +4428,10 @@ Per display (how it was drawn → what was wrong → what changed):
   "3.0 ms" tag on the cables leaving it, a quarter of the way along, in the z⁻¹ tag's colours.
 - Defaults: Stereo Imager Min (zero latency), Transient Detector Lookahead 0 ms.
 - Judge: the tag's place and size; whether "ms" or samples reads better.
+
+## 2026-12-18 · FX.2 👁 · Chorus-Ensemble, Phaser-Flanger, EQ Three (task/FX.2-chorus-phaser-eq3)
+- What: three new modules in the Tab menu. Chorus-Ensemble and Phaser-Flanger embed the LFO's panel (as Auto Pan /
+  Auto Filter); Phaser-Flanger also has the Envelope Follower's Attack / Release / sidechain.
+- EQ Three: High / Mid / Low knobs with kill buttons under them, the two crossover frequencies and 12 | 24 dB chips.
+  (Live's 48 dB slope is not offered: the crossover atom stops at 24 dB/oct.)
+- Judge: the panel layouts (goldens chorus-panel, phaser-panel, eq-three-panel). The Notches knob reads "4.00" (a stepped knob shows decimals).

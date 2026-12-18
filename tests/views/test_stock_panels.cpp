@@ -197,3 +197,11 @@ TEST_CASE("render: auto-pan-panel, auto-filter-panel (FX.1, 2x)") {
   checkImage("auto-pan-panel", presetPanelImage(doc::ModuleKind::AutoPan, true));
   checkImage("auto-filter-panel", presetPanelImage(doc::ModuleKind::AutoFilter, true));
 }
+
+// FX.2: Chorus-Ensemble and Phaser-Flanger (the LFO's panel embedded; the Phaser-Flanger also the Envelope Follower's
+// Attack / Release / sidechain) and EQ Three (three gains with kill buttons, the crossover frequencies, the slope chips).
+TEST_CASE("render: chorus-panel, phaser-panel, eq-three-panel (FX.2, 2x)") {
+  checkImage("chorus-panel", presetPanelImage(doc::ModuleKind::ChorusEnsemble, true));
+  checkImage("phaser-panel", presetPanelImage(doc::ModuleKind::PhaserFlanger, true));
+  checkImage("eq-three-panel", presetPanelImage(doc::ModuleKind::EqThree, true));
+}

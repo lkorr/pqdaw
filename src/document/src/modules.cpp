@@ -36,7 +36,7 @@ namespace pq::doc {
 
 namespace {
 
-constexpr std::array<ModuleInfo, 47> kModules = {{
+constexpr std::array<ModuleInfo, 50> kModules = {{
     {ModuleKind::PhaseAccumulator, "phase_acc", "Phase Accumulator",
      "A phase ramp 0 … 1 at its frequency (plus the note's Hz in an instrument group), transposed by its pitch, offset by "
      "its phase, scaled by its amplitude: hz + freq → × 2^(pitch/1200) → phasor → + phase → frac → × amp. Feed it into a "
@@ -213,6 +213,16 @@ constexpr std::array<ModuleInfo, 47> kModules = {{
      "A filter (an EQ Band: low / high / band pass, notch, shelves, its curve) swept by an LFO and an envelope of the input "
      "(or a sidechain from another track), with drive and dry/wet. The LFO's and the Envelope Follower's own controls are "
      "on its panel."},
+    // FX.2 (docs/plans/LX.md "FX.2"): Live's Chorus-Ensemble, Phaser-Flanger and EQ Three.
+    {ModuleKind::ChorusEnsemble, "chorus", "Chorus-Ensemble",
+     "Chorus (Classic), a three-voice Ensemble or Vibrato from modulated short delays, the LFO inside: Amount, Delay, "
+     "Feedback (and Invert), Width, a high pass and Warmth on the wet, Dry/Wet."},
+    {ModuleKind::PhaserFlanger, "phaser", "Phaser-Flanger",
+     "A phaser (1 … 12 notches swept round Center), a flanger or a doubler (a swept short delay), moved by the LFO inside "
+     "and an envelope of the input: Spread, Time, Feedback (and Invert), Safe Bass, Warmth, Dry/Wet."},
+    {ModuleKind::EqThree, "eq_three", "EQ Three",
+     "A DJ-style three-band EQ: Low, Mid and High from -70 to +6 dB, each with a kill switch, the two crossover "
+     "frequencies and a 12 or 24 dB/oct slope. Flat at 0 dB."},
     {ModuleKind::Tuner, "tuner", "Tuner",
      "Names the pitch passing through it as the nearest note of the track's tuning, with the cents off it, the Hz and "
      "a short pitch history; changes nothing."},
@@ -537,7 +547,10 @@ std::string_view moduleEngineType(ModuleKind k) noexcept {
     case ModuleKind::DrumSampler:
     case ModuleKind::DrumMachine:
     case ModuleKind::AutoPan:
-    case ModuleKind::AutoFilter: break;
+    case ModuleKind::AutoFilter:
+    case ModuleKind::ChorusEnsemble:
+    case ModuleKind::PhaserFlanger:
+    case ModuleKind::EqThree: break;
   }
   return {};
 }
@@ -766,7 +779,10 @@ Panel enginePanel(ModuleKind k, DeviceId engine) {
     case ModuleKind::DrumSampler:
     case ModuleKind::DrumMachine:
     case ModuleKind::AutoPan:
-    case ModuleKind::AutoFilter: break;
+    case ModuleKind::AutoFilter:
+    case ModuleKind::ChorusEnsemble:
+    case ModuleKind::PhaserFlanger:
+    case ModuleKind::EqThree: break;
   }
   return p;
 }
@@ -952,6 +968,9 @@ BlockSet moduleBlocks(ModuleKind k) {
   if (k == ModuleKind::DrumSampler) return drumSamplerBlocks(ids);
   if (k == ModuleKind::AutoPan) return autoPanBlocks(ids);        // FX.1
   if (k == ModuleKind::AutoFilter) return autoFilterBlocks(ids);  // FX.1
+  if (k == ModuleKind::ChorusEnsemble) return chorusEnsembleBlocks(ids);  // FX.2
+  if (k == ModuleKind::PhaserFlanger) return phaserFlangerBlocks(ids);    // FX.2
+  if (k == ModuleKind::EqThree) return eqThreeBlocks(ids);                // FX.2
   if (k == ModuleKind::DrumMachine) {
     DrumSamplerOptions o;
     o.machine = true;
@@ -2805,6 +2824,262 @@ BlockSet autoFilterBlocks(IdSource& ids, const StockModuleOptions& o, AutoFilter
   if (roles != nullptr) *roles = r;
   return stamped(k.finish(stereoInput(groupDevice(group, o.inGroup, o.name.empty() ? std::string("Auto Filter") : o.name, o.active, std::move(pn)))),
                  ModuleKind::AutoFilter);
+}
+
+// ---- FX.2: Chorus-Ensemble, Phaser-Flanger, EQ Three (modules.h "Chorus-Ensemble", "Phaser-Flanger", "EQ Three") ----------
+
+namespace {
+
+// A mode's branch: select(mode == i, a, b) — a uniform branch (pq/graph/schedule.h "Uniform branches"): the side the
+// mode does not pick is not computed.
+Sig byMode(Kit& k, const Sig& mode, double i, const Sig& a, const Sig& b, const std::string& name) {
+  return k.op("select", name, {{"cond", k.op("eq", name + " ?", {{"a", mode}, {"b", k.k(i)}})}, {"a", a}, {"b", b}});
+}
+// `x` when the off-at-zero control `v` is 0 (nothing of `on` compiled), else `on`.
+Sig whenOn(Kit& k, const Sig& v, const Sig& on, const Sig& x, const std::string& name) {
+  return k.op("select", name, {{"cond", k.op("gt", name + " ?", {{"a", v}, {"b", k.k(0.0)}})}, {"a", on}, {"b", x}});
+}
+// Warmth (off at zero): a soft clip pushed by it, then a low pass falling from 20 kHz (w 0) to 2.5 kHz (w 1).
+Sig warmth(Kit& k, const Sig& w, const Sig& x, const std::string& n) {
+  const Sig pushed = k.op("fast_tanh", "warm clip " + n, {{"x", k.op("mul", "warm push " + n, {{"a", x}, {"b", k.op("muladd", "1 + 2w " + n, {{"a", w}, {"b", k.k(2.0)}, {"c", k.k(1.0)}})}})}});
+  const Sig cutoff = k.op("mul", "warm cutoff " + n, {{"a", k.k(20000.0)}, {"b", k.op("fast_exp", "2^-3w " + n, {{"x", k.op("mul", "-3 ln2 w " + n, {{"a", w}, {"b", k.k(-3.0 * std::numbers::ln2)}})}})}});
+  const Sig lp = k.op("svf", "warm LP " + n, {{"x", pushed}, {"cutoff", cutoff}, {"q", k.k(0.70710678118654752)}, {"gain", k.k(1.0)}, {"mode", k.k(0.0)}, {"stages", k.k(1.0)}});
+  return whenOn(k, w, lp, x, "warmth " + n);
+}
+// A high pass of one stage at `hz`.
+Sig highPass(Kit& k, const Sig& hz, const Sig& x, const std::string& n) {
+  return k.op("svf", "high pass " + n, {{"x", x}, {"cutoff", hz}, {"q", k.k(0.70710678118654752)}, {"gain", k.k(1.0)}, {"mode", k.k(1.0)}, {"stages", k.k(1.0)}});
+}
+// One channel of the input.
+Sig channelOf(Kit& k, double index, const char* name) {
+  const DeviceId c = k.block("channel", name, {{"x", k.in()}});
+  k.setting(c, "index", index);
+  return {c, "out"};
+}
+// A modulated read of a delay line of `x` (time in seconds), the line sized for `maxSeconds`.
+Sig delayTap(Kit& k, const Sig& x, const Sig& time, double maxSeconds, const std::string& name) {
+  const DeviceId d = k.block("delay_cubic", name, {{"x", x}, {"time", time}});
+  k.setting(d, "max", maxSeconds);
+  return {d, "out"};
+}
+
+}  // namespace
+
+BlockSet chorusEnsembleBlocks(IdSource& ids, const StockModuleOptions& o) {
+  const DeviceId group = o.id.valid() ? o.id : ids.device();
+  Kit k(ids, group);
+  const Sig mode = k.val("Mode", stepped(3), 0.0);  // Classic | Ensemble | Vibrato
+  const Sig amount = k.val("Amount", linear(0.0, 1.0, dsp::CurveUnit::Percent), 0.5);
+  const Sig delay = k.val("Delay", linear(0.001, 0.02, dsp::CurveUnit::Seconds), 0.007);
+  const Sig feedback = offAtZero(k, "Feedback");
+  const Sig invert = k.val("Invert", stepped(2), 0.0);
+  const Sig width = k.val("Width", linear(0.0, 1.0, dsp::CurveUnit::Percent), 1.0);
+  const Sig hp = k.val("High-pass", octave(20.0, 2000.0, dsp::CurveUnit::Hz), 20.0);
+  const Sig warm = offAtZero(k, "Warmth");
+  const Sig dryWet = k.val("Dry/Wet", linear(0.0, 1.0, dsp::CurveUnit::Percent), 0.5);
+  StockModuleOptions lo;
+  lo.inGroup = group;
+  LfoRoles lfo;
+  BlockSet lfoSet = lfoBlocks(ids, lo, &lfo, true);
+  const Panel lfoFace = panelOf(lfoSet);
+  takeInto(k, std::move(lfoSet));
+  const Sig lfoL{lfo.out, lfo.outPort}, lfoR{lfo.outR, lfo.outRPort};
+  // A tap's time: Delay + Amount · 5 ms · (1 + m) / 2 (m the LFO, −1 … 1): the swing above the Delay.
+  auto tapTime = [&](const Sig& m, const std::string& n) {
+    return k.op("muladd", "time " + n, {{"a", k.op("mul", "amount swing " + n, {{"a", amount}, {"b", k.op("muladd", "(1 + m) / 2 " + n, {{"a", m}, {"b", k.k(0.0025)}, {"c", k.k(0.0025)}})}})}, {"b", k.k(2.0)}, {"c", delay}});
+  };
+  const Sig fbSigned = k.op("mul", "feedback x sign", {{"a", feedback}, {"b", k.op("muladd", "1 - 2 invert", {{"a", invert}, {"b", k.k(-2.0)}, {"c", k.k(1.0)}})}});
+  auto channel = [&](const Sig& x, const Sig& m, const Sig& other, const std::string& n) {
+    // The first tap's line hears the input plus Feedback · its own read (off at zero: no loop compiled).
+    const DeviceId line = k.b.atom("delay_cubic", "chorus " + n);
+    k.setting(line, "max", 0.05);
+    const Sig tap1{line, "out"};
+    const Sig fed = whenOn(k, feedback, k.op("muladd", "x + fb tap " + n, {{"a", tap1}, {"b", fbSigned}, {"c", x}}), x, "feedback " + n);
+    k.b.wire(fed.dev, fed.port, line, "x");
+    k.b.wire(tapTime(m, n + " 1").dev, "out", line, "time");
+    // Ensemble: two more taps, at the inverted and the other channel's LFO (three phases), averaged.
+    const Sig tap2 = delayTap(k, fed, tapTime(k.op("neg", "-m " + n, {{"x", m}}), n + " 2"), 0.05, "ensemble " + n + " 2");
+    const Sig tap3 = delayTap(k, fed, tapTime(other, n + " 3"), 0.05, "ensemble " + n + " 3");
+    const Sig ensemble = k.op("mul", "ensemble " + n, {{"a", k.op("add", "taps " + n, {{"a", k.op("add", "taps 12 " + n, {{"a", tap1}, {"b", tap2}})}, {"b", tap3}})}, {"b", k.k(1.0 / 3.0)}});
+    return byMode(k, mode, 1.0, ensemble, tap1, "wet " + n);
+  };
+  const Sig xL = channelOf(k, 0.0, "L"), xR = channelOf(k, 1.0, "R");
+  const Sig wL = channel(xL, lfoL, lfoR, "L"), wR = channel(xR, lfoR, lfoL, "R");
+  // Width: the wet side signal scaled (M + w·S, M − w·S).
+  const Sig mid = k.op("mul", "wet mid", {{"a", k.op("add", "wet L + R", {{"a", wL}, {"b", wR}})}, {"b", k.k(0.5)}});
+  const Sig side = k.op("mul", "wet side x width", {{"a", k.op("mul", "wet side", {{"a", k.op("sub", "wet L - R", {{"a", wL}, {"b", wR}})}, {"b", k.k(0.5)}})}, {"b", width}});
+  auto post = [&](const Sig& w, const std::string& n) { return warmth(k, warm, highPass(k, hp, w, n), n); };
+  const Sig wet = k.op("pack", "wet L, R", {{"in0", post(k.op("add", "M + S", {{"a", mid}, {"b", side}}), "L")}, {"in1", post(k.op("sub", "M - S", {{"a", mid}, {"b", side}}), "R")}});
+  // Dry / Wet (Vibrato: the wet alone, a pitch wobble).
+  const Sig mixAmount = byMode(k, mode, 2.0, k.k(1.0), dryWet, "dry/wet by mode");
+  const DeviceId mix = k.block("gain_add", "dry/wet", {{"acc", k.in()}, {"x", k.op("sub", "wet - x", {{"a", wet}, {"b", k.in()}})}, {"g", mixAmount}});
+  k.setting(mix, "start", 1.0);
+  k.out(Sig{mix, "out"});
+  // The panel: the LFO's whole panel embedded and the module's own controls beside it (as Auto Pan).
+  Panel pn;
+  const float x = 8.0f + lfoFace.width + 8.0f;
+  pn.width = x + 3 * 56.0f + 4.0f;
+  pn.height = std::max(8.0f + lfoFace.height + 8.0f, 30.0f + 3 * 62.0f + 8.0f);
+  pn.elements.push_back(plate(pn.width, pn.height, 6.0));
+  pn.elements.push_back(embedAt(2, 8, 8, lfo.group, lfoFace));
+  PanelElement modeTabs = control(3, "tabs", x, 8, 164, 16, mode);
+  modeTabs.setField(styleText("items", "Classic|Ensemble|Vibrato"));
+  pn.elements.push_back(std::move(modeTabs));
+  pn.elements.push_back(control(4, "knob", x, 30, 52, 58, amount));
+  pn.elements.push_back(control(5, "knob", x + 56, 30, 52, 58, delay));
+  pn.elements.push_back(control(6, "knob", x + 112, 30, 52, 58, dryWet));
+  pn.elements.push_back(control(7, "knob", x, 92, 52, 58, feedback));
+  pn.elements.push_back(button(control(8, "toggle", x + 56, 112, 52, 18, invert), "Invert"));
+  pn.elements.push_back(control(9, "knob", x + 112, 92, 52, 58, width));
+  pn.elements.push_back(control(10, "knob", x, 154, 52, 58, hp));
+  pn.elements.push_back(control(11, "knob", x + 56, 154, 52, 58, warm));
+  pn.elements.push_back(element(12, "knob", x + 112, 154, 52, 58, controlBinding(lfo.stereoPhase, std::string(kValueParam))));
+  return stamped(k.finish(stereoInput(groupDevice(group, o.inGroup, o.name.empty() ? std::string("Chorus-Ensemble") : o.name, o.active, std::move(pn)))),
+                 ModuleKind::ChorusEnsemble);
+}
+
+BlockSet phaserFlangerBlocks(IdSource& ids, const StockModuleOptions& o) {
+  const DeviceId group = o.id.valid() ? o.id : ids.device();
+  Kit k(ids, group);
+  const Sig mode = k.val("Mode", stepped(3), 0.0);  // Phaser | Flanger | Doubler
+  dsp::Curve notchCurve = linear(1.0, 12.0);
+  notchCurve.step = 1.0;
+  const Sig notches = k.val("Notches", notchCurve, 4.0);
+  const Sig center = k.val("Center", octave(50.0, 10000.0, dsp::CurveUnit::Hz), 800.0);
+  const Sig spread = k.val("Spread", octave(0.1, 4.0), 0.5);  // the allpass sections' Q (low: wide notches)
+  const Sig time = k.val("Time", octave(0.0002, 0.02, dsp::CurveUnit::Seconds), 0.0025);
+  const Sig feedback = offAtZero(k, "Feedback");
+  const Sig invert = k.val("Invert", stepped(2), 0.0);
+  const Sig lfoAmount = k.val("LFO Amount", linear(0.0, 1.0, dsp::CurveUnit::Percent), 0.5);
+  const Sig envAmount = k.val("Env Amount", detent(linear(-1.0, 1.0, dsp::CurveUnit::Percent), 0.0), 0.0);
+  k.setting(envAmount.dev, std::string(kValueOffAtZeroSetting), 1.0);
+  const Sig safeBass = k.val("Safe Bass", octave(5.0, 3000.0, dsp::CurveUnit::Hz), 5.0);
+  const Sig warm = offAtZero(k, "Warmth");
+  const Sig dryWet = k.val("Dry/Wet", linear(0.0, 1.0, dsp::CurveUnit::Percent), 1.0);
+  StockModuleOptions lo;
+  lo.inGroup = group;
+  LfoRoles lfo;
+  BlockSet lfoSet = lfoBlocks(ids, lo, &lfo, true);
+  const Panel lfoFace = panelOf(lfoSet);
+  takeInto(k, std::move(lfoSet));
+  StockModuleOptions eo;
+  eo.inGroup = group;
+  BlockSet ef = envelopeFollowerBlocks(ids, eo);
+  const DeviceId envelope = ef.devices.front()->id;
+  const Panel efFace = panelOf(ef);
+  takeInto(k, std::move(ef));
+  k.b.wire(k.in().dev, k.in().port, envelope, kMainPort);
+  const Sig envMod = whenOn(k, k.op("abs", "|env amount|", {{"x", envAmount}}),
+                            k.op("mul", "amount x env", {{"a", envAmount}, {"b", Sig{envelope, std::string(kMainPort)}}}), k.k(0.0), "env?");
+  const Sig fbSigned = k.op("mul", "feedback x sign", {{"a", feedback}, {"b", k.op("muladd", "1 - 2 invert", {{"a", invert}, {"b", k.k(-2.0)}, {"c", k.k(1.0)}})}});
+  // m: −1 … 1 from the LFO (× LFO Amount) and the envelope (× Env Amount).
+  auto modOf = [&](const Sig& lfoCh, const std::string& n) {
+    return k.op("clip", "mod " + n, {{"x", k.op("muladd", "lfo amount x lfo + env " + n, {{"a", lfoCh}, {"b", lfoAmount}, {"c", envMod}})}, {"lo", k.k(-1.0)}, {"hi", k.k(1.0)}});
+  };
+  auto channel = [&](const Sig& x, const Sig& m, const std::string& n) {
+    // Phaser: Notches second-order allpass sections at Center · 2^(2m) (±2 octaves), Q = Spread; half the input plus half
+    // the chain: a notch where the chain turns the phase by an odd multiple of 180° — one per section.
+    const Sig cutoff = k.op("clip", "phaser cutoff " + n, {{"x", k.op("mul", "center x 2^2m " + n, {{"a", center}, {"b", k.op("fast_exp", "2^2m " + n, {{"x", k.op("mul", "2 ln2 m " + n, {{"a", m}, {"b", k.k(2.0 * std::numbers::ln2)}})}})}})},
+                                                            {"lo", k.k(20.0)}, {"hi", k.k(20000.0)}});
+    const DeviceId chain = k.b.atom("svf", "allpass chain " + n);
+    const Sig ap{chain, "out"};
+    const Sig apIn = whenOn(k, feedback, k.op("muladd", "x + fb ap " + n, {{"a", k.op("z1", "ap[-1] " + n, {{"x", ap}})}, {"b", fbSigned}, {"c", x}}), x, "phaser feedback " + n);
+    k.b.wire(apIn.dev, apIn.port, chain, "x");
+    k.b.wire(cutoff.dev, cutoff.port, chain, "cutoff");
+    k.b.wire(spread.dev, spread.port, chain, "q");
+    k.b.wire(k.k(1.0).dev, std::string(kValueOutput), chain, "gain");
+    k.b.wire(k.k(7.0).dev, std::string(kValueOutput), chain, "mode");  // allpass
+    k.b.wire(notches.dev, notches.port, chain, "stages");
+    const Sig phaser = k.op("mul", "phaser " + n, {{"a", k.op("add", "x + ap " + n, {{"a", x}, {"b", ap}})}, {"b", k.k(0.5)}});
+    // Flanger / Doubler: half the input plus half a delayed copy, Time swept by m (Flanger: Time · 2^m; Doubler: 12 ms
+    // more, ± a fifth of Time), with Feedback (off at zero) through the line.
+    auto comb = [&](const Sig& t, double maxSeconds, bool fb, const std::string& name) {
+      const DeviceId line = k.b.atom("delay_cubic", name + " " + n);
+      k.setting(line, "max", maxSeconds);
+      const Sig y{line, "out"};
+      const Sig in = fb ? whenOn(k, feedback, k.op("muladd", name + " x + fb y " + n, {{"a", y}, {"b", fbSigned}, {"c", x}}), x, name + " feedback " + n) : x;
+      k.b.wire(in.dev, in.port, line, "x");
+      k.b.wire(t.dev, t.port, line, "time");
+      return k.op("mul", name + " out " + n, {{"a", k.op("add", name + " x + y " + n, {{"a", x}, {"b", y}})}, {"b", k.k(0.5)}});
+    };
+    const Sig flangeTime = k.op("mul", "flanger time " + n, {{"a", time}, {"b", k.op("fast_exp", "2^m " + n, {{"x", k.op("mul", "ln2 m " + n, {{"a", m}, {"b", k.k(std::numbers::ln2)}})}})}});
+    const Sig doubleTime = k.op("add", "doubler time " + n, {{"a", k.k(0.012)}, {"b", k.op("muladd", "time + time m / 5 " + n, {{"a", time}, {"b", k.op("muladd", "1 + m / 5 " + n, {{"a", m}, {"b", k.k(0.2)}, {"c", k.k(1.0)}})}, {"c", k.k(0.0)}})}});
+    const Sig flanger = comb(flangeTime, 0.05, true, "flanger");
+    const Sig doubler = comb(doubleTime, 0.05, false, "doubler");
+    const Sig wet = byMode(k, mode, 0.0, phaser, byMode(k, mode, 1.0, flanger, doubler, "flanger or doubler " + n), "wet " + n);
+    return warmth(k, warm, highPass(k, safeBass, wet, n), n);
+  };
+  const Sig xL = channelOf(k, 0.0, "L"), xR = channelOf(k, 1.0, "R");
+  const Sig wet = k.op("pack", "wet L, R", {{"in0", channel(xL, modOf(Sig{lfo.out, lfo.outPort}, "L"), "L")}, {"in1", channel(xR, modOf(Sig{lfo.outR, lfo.outRPort}, "R"), "R")}});
+  const DeviceId mix = k.block("gain_add", "dry/wet", {{"acc", k.in()}, {"x", k.op("sub", "wet - x", {{"a", wet}, {"b", k.in()}})}, {"g", dryWet}});
+  k.setting(mix, "start", 1.0);
+  k.out(Sig{mix, "out"});
+  // The panel: Mode, the knobs in three rows, the Envelope Follower's Attack / Release and sidechain (Copy / Paste from
+  // its panel), the LFO's whole panel embedded under them.
+  Panel pn;
+  pn.elements.push_back(plate(1.0f, 1.0f, 6.0));
+  PanelElement modeTabs = control(1, "tabs", 8, 8, 220, 16, mode);
+  modeTabs.setField(styleText("items", "Phaser|Flanger|Doubler"));
+  appendPanelElements(pn, std::vector<PanelElement>{modeTabs,
+                                                    control(2, "knob", 8, 30, 52, 58, notches), control(3, "knob", 64, 30, 52, 58, center),
+                                                    control(4, "knob", 120, 30, 52, 58, spread), control(5, "knob", 176, 30, 52, 58, time),
+                                                    control(6, "knob", 8, 92, 52, 58, feedback), button(control(7, "toggle", 64, 112, 52, 18, invert), "Invert"),
+                                                    control(8, "knob", 120, 92, 52, 58, lfoAmount), control(9, "knob", 176, 92, 52, 58, envAmount),
+                                                    control(10, "knob", 8, 154, 52, 58, safeBass), control(11, "knob", 64, 154, 52, 58, warm),
+                                                    control(12, "knob", 120, 154, 52, 58, dryWet),
+                                                    element(13, "knob", 176, 154, 52, 58, controlBinding(lfo.stereoPhase, std::string(kValueParam)))},
+                      0.0f, 0.0f);
+  appendPanelElements(pn, pick(efFace, {5, 6}), 236.0f - 62.0f, 30.0f - 78.0f);  // Attack, Release (EF: x 62, 116; y 78)
+  appendPanelElements(pn, pick(efFace, {14, 15, 16}), 236.0f - 306.0f, 92.0f);   // "Sidechain", On, Source (EF: x 306)
+  appendPanelElements(pn, std::vector<PanelElement>{embedAt(1, 8, 220, lfo.group, lfoFace)}, 0.0f, 0.0f);
+  pn.width = std::max(pn.width, 8.0f + lfoFace.width + 8.0f);
+  pn.elements.front().w = pn.width;
+  pn.elements.front().h = pn.height;
+  return stamped(k.finish(stereoInput(groupDevice(group, o.inGroup, o.name.empty() ? std::string("Phaser-Flanger") : o.name, o.active, std::move(pn)))),
+                 ModuleKind::PhaserFlanger);
+}
+
+BlockSet eqThreeBlocks(IdSource& ids, const StockModuleOptions& o) {
+  const DeviceId group = o.id.valid() ? o.id : ids.device();
+  Kit k(ids, group);
+  const dsp::Curve gain = detent(gainDb(-70.0, 6.0), 0.0);
+  const Sig low = k.val("Low", gain, 0.0), mid = k.val("Mid", gain, 0.0), high = k.val("High", gain, 0.0);
+  const Sig killLow = k.val("Kill Low", stepped(2), 0.0), killMid = k.val("Kill Mid", stepped(2), 0.0), killHigh = k.val("Kill High", stepped(2), 0.0);
+  const Sig freqLow = k.val("FreqLow", octave(30.0, 3000.0, dsp::CurveUnit::Hz), 250.0);
+  const Sig freqHigh = k.val("FreqHigh", octave(300.0, 18000.0, dsp::CurveUnit::Hz), 2500.0);
+  dsp::Curve slopeCurve = linear(12.0, 24.0);
+  slopeCurve.step = 12.0;
+  const Sig slope = k.val("Slope", slopeCurve, 24.0);  // 12 | 24 dB/oct (the crossover's LR2 | LR4; structural)
+  // The bands: the Multiband Split's crossover (three bands: they sum to an allpass of the input — flat at 0 dB).
+  const DeviceId xo = k.block("crossover", "crossover", {{"x", channelOf(k, 0.0, "L")}, {"xr", channelOf(k, 1.0, "R")}, {"slope", slope}, {"f1", freqLow}, {"f2", freqHigh}});
+  k.setting(xo, "bands", 3.0);
+  auto g = [&](const Sig& v, const Sig& kill, const char* n) {
+    return k.op("select", std::string("gain ") + n, {{"cond", k.op("gt", std::string("kill ") + n, {{"a", kill}, {"b", k.k(0.0)}})}, {"a", k.k(0.0)}, {"b", v}});
+  };
+  const Sig gl = g(low, killLow, "low"), gm = g(mid, killMid, "mid"), gh = g(high, killHigh, "high");
+  auto sum = [&](const char* b1, const char* b2, const char* b3, const char* n) {
+    const Sig s = k.op("mul", std::string("low x g ") + n, {{"a", Sig{xo, b1}}, {"b", gl}});
+    const Sig s2 = k.op("muladd", std::string("+ mid x g ") + n, {{"a", Sig{xo, b2}}, {"b", gm}, {"c", s}});
+    return k.op("muladd", std::string("+ high x g ") + n, {{"a", Sig{xo, b3}}, {"b", gh}, {"c", s2}});
+  };
+  k.out(k.op("pack", "L, R", {{"in0", sum("b1", "b2", "b3", "L")}, {"in1", sum("b1r", "b2r", "b3r", "R")}}));
+  Panel pn;
+  pn.width = 8.0f + 3 * 56.0f + 4.0f;
+  pn.height = 8.0f + 62.0f + 22.0f + 62.0f + 24.0f;
+  pn.elements.push_back(plate(pn.width, pn.height, 6.0));
+  pn.elements.push_back(control(2, "knob", 8, 8, 52, 58, high));
+  pn.elements.push_back(control(3, "knob", 64, 8, 52, 58, mid));
+  pn.elements.push_back(control(4, "knob", 120, 8, 52, 58, low));
+  pn.elements.push_back(button(control(5, "toggle", 8, 70, 52, 16, killHigh), "H"));
+  pn.elements.push_back(button(control(6, "toggle", 64, 70, 52, 16, killMid), "M"));
+  pn.elements.push_back(button(control(7, "toggle", 120, 70, 52, 16, killLow), "L"));
+  pn.elements.push_back(control(8, "knob", 8, 92, 52, 58, freqHigh));
+  pn.elements.push_back(control(9, "knob", 64, 92, 52, 58, freqLow));
+  PanelElement slopeTabs = control(10, "tabs", 120, 112, 52, 16, slope);
+  slopeTabs.setField(styleText("items", "12|24"));
+  pn.elements.push_back(std::move(slopeTabs));
+  return stamped(k.finish(stereoInput(groupDevice(group, o.inGroup, o.name.empty() ? std::string("EQ Three") : o.name, o.active, std::move(pn)))),
+                 ModuleKind::EqThree);
 }
 
 // ---- TD.1: the Transient Detector (modules.h "the Transient Detector") -------------------------------------------------
