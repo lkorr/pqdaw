@@ -349,6 +349,135 @@ void downRunPacked(const KernelArgs& a, uint32_t base) noexcept {  // RT-safe
   storePacked<S>(ch, st, std::make_integer_sequence<uint32_t, S>{});
 }
 
+// ---- SW.J3: the 1-lane form packed (a global region: one voice, one lane) --------------------------------------
+// As CP.3's Packed, with A0 in lane 0 and A1 in lane 1 of one SSE register: a stage costs ⌈size/2⌉ allpass pairs per
+// sample instead of `size` scalar allpasses (×16 up: 25 instead of 45 per base frame), and up stores a stage's two
+// outputs with one 64-bit store. Each path runs exactly the scalar form's operations (bit for bit,
+// tests/dsp/test_oversample.cpp); lanes 2 … 3 carry zeros.
+template <uint32_t S>
+struct Packed1Chains {
+  static constexpr uint32_t kPairs = S == 0 ? 1 : os::kStageFirst[S - 1] + os::kStageSize[S - 1];  // (indexed by A0's slot)
+  __m128 y1[kPairs];
+  __m128 xin[S == 0 ? 1 : S];
+};
+template <uint32_t S, uint32_t Sg, uint32_t... K>
+PQ_OS_INLINE void loadStage1(Packed1Chains<S>& c, const OversampleState& st, Seq<K...>) noexcept {
+  ((c.y1[os::kStageFirst[Sg] + 2 * K] =
+        _mm_setr_ps(st.y1[os::kStageFirst[Sg] + 2 * K][0],
+                    hasA1(os::kStageFirst[Sg] + 2 * K, Sg) ? st.y1[os::kStageFirst[Sg] + 2 * K + 1][0] : 0.0f, 0.0f, 0.0f)),
+   ...);
+  c.xin[Sg] = _mm_setr_ps(st.xin[2 * Sg][0], st.xin[2 * Sg + 1][0], 0.0f, 0.0f);
+}
+template <uint32_t S, uint32_t Sg, uint32_t... K>
+PQ_OS_INLINE void storeStage1(const Packed1Chains<S>& c, OversampleState& st, Seq<K...>) noexcept {
+  // AU.1 (storeChains): a NaN / inf does not latch the recursions.
+  auto put = [&](uint32_t slot, bool a1, __m128 v) {
+    _mm_store_ss(st.y1[slot], Lane1::sane(v));
+    if (a1) _mm_store_ss(st.y1[slot + 1], Lane1::sane(_mm_shuffle_ps(v, v, 0x55)));
+  };
+  (put(os::kStageFirst[Sg] + 2 * K, hasA1(os::kStageFirst[Sg] + 2 * K, Sg), c.y1[os::kStageFirst[Sg] + 2 * K]), ...);
+  _mm_store_ss(st.xin[2 * Sg], Lane1::sane(c.xin[Sg]));
+  _mm_store_ss(st.xin[2 * Sg + 1], Lane1::sane(_mm_shuffle_ps(c.xin[Sg], c.xin[Sg], 0x55)));
+}
+template <uint32_t S, uint32_t... Sg>
+PQ_OS_INLINE void loadPacked1(Packed1Chains<S>& c, const OversampleState& st, Seq<Sg...>) noexcept {
+  (loadStage1<S, Sg>(c, st, std::make_integer_sequence<uint32_t, (os::kStageSize[Sg] + 1) / 2>{}), ...);
+}
+template <uint32_t S, uint32_t... Sg>
+PQ_OS_INLINE void storePacked1(const Packed1Chains<S>& c, OversampleState& st, Seq<Sg...>) noexcept {
+  (storeStage1<S, Sg>(c, st, std::make_integer_sequence<uint32_t, (os::kStageSize[Sg] + 1) / 2>{}), ...);
+}
+template <uint32_t Slot, uint32_t Sg, uint32_t S>
+PQ_OS_INLINE __m128 allpassPair1(Packed1Chains<S>& c, __m128 x, __m128& prevIn) noexcept {
+  constexpr float c0 = static_cast<float>(os::kCoefs[Slot]);
+  constexpr float c1 = hasA1(Slot, Sg) ? static_cast<float>(os::kCoefs[Slot + 1]) : 0.0f;
+  const __m128 cf = _mm_setr_ps(c0, c1, 0.0f, 0.0f);
+  const __m128 y = _mm_fnmadd_ps(cf, c.y1[Slot], _mm_fmadd_ps(cf, x, prevIn));
+  prevIn = c.y1[Slot];
+  c.y1[Slot] = y;
+  if constexpr (!hasA1(Slot, Sg)) return _mm_blend_ps(y, x, 0x2);  // A1 has no allpass here: it keeps its input
+  else return y;
+}
+template <uint32_t Sg, uint32_t S, uint32_t... K>
+PQ_OS_INLINE __m128 paths1K(Packed1Chains<S>& c, __m128 x, Seq<K...>) noexcept {
+  __m128 prevIn = c.xin[Sg];
+  c.xin[Sg] = x;
+  ((x = allpassPair1<os::kStageFirst[Sg] + 2 * K, Sg>(c, x, prevIn)), ...);
+  return x;
+}
+template <uint32_t Sg, uint32_t S>
+PQ_OS_INLINE __m128 paths1(Packed1Chains<S>& c, __m128 x) noexcept {
+  return paths1K<Sg>(c, x, std::make_integer_sequence<uint32_t, (os::kStageSize[Sg] + 1) / 2>{});
+}
+// up: stage Sg takes buf[0 … 2^Sg) (each sample in lanes 0 and 1) to 2^(Sg+1) samples; the last stage stores them.
+template <uint32_t Sg, uint32_t S, uint32_t... J>
+PQ_OS_INLINE void upStageP1(Packed1Chains<S>& c, __m128* buf, float* o, Seq<J...>) noexcept {
+  __m128 r[sizeof...(J)];
+  ((r[J] = paths1<Sg>(c, buf[J])), ...);
+  if constexpr (Sg + 1 == S) {
+    (_mm_storel_pi(reinterpret_cast<__m64*>(o + 2 * J), r[J]), ...);
+  } else {
+    ((buf[2 * J] = _mm_shuffle_ps(r[J], r[J], 0x00), buf[2 * J + 1] = _mm_shuffle_ps(r[J], r[J], 0x55)), ...);
+  }
+}
+template <uint32_t S, uint32_t... Sg>
+PQ_OS_INLINE void upAllP1(Packed1Chains<S>& c, __m128* buf, float* o, Seq<Sg...>) noexcept {
+  (upStageP1<Sg>(c, buf, o, std::make_integer_sequence<uint32_t, (1u << Sg)>{}), ...);
+}
+template <uint32_t N>
+void upRunPacked1(const KernelArgs& a, uint32_t base) noexcept {  // RT-safe
+  constexpr uint32_t S = factorStages(N);
+  auto& st = *static_cast<OversampleState*>(a.state);
+  Packed1Chains<S> ch;
+  loadPacked1<S>(ch, st, std::make_integer_sequence<uint32_t, S>{});
+  const float* x = a.in[0];
+  float* out = a.out[0];
+  for (uint32_t k = 0; k < base; ++k) {
+    __m128 buf[N];
+    buf[0] = _mm_set1_ps(x[k]);
+    upAllP1<S>(ch, buf, out + static_cast<size_t>(k) * N, std::make_integer_sequence<uint32_t, S>{});
+  }
+  storePacked1<S>(ch, st, std::make_integer_sequence<uint32_t, S>{});
+}
+// down: stage Sg takes 2^Sg packed pairs (o | e) to 2^(Sg−1) pairs for the next stage (or, at stage 0, one output);
+// each pair's result is ½·(A0(o) + A1(e)), as downStage.
+template <uint32_t Sg, uint32_t S, uint32_t... J>
+PQ_OS_INLINE void downStageP1(Packed1Chains<S>& c, __m128* buf, __m128 half, float* o, Seq<J...>) noexcept {
+  constexpr uint32_t n = sizeof...(J);  // pairs in
+  __m128 b[n];
+  ((b[J] = paths1<Sg>(c, buf[J])), ...);
+  for (uint32_t j = 0; j < n; ++j) b[j] = _mm_mul_ps(_mm_add_ps(b[j], _mm_shuffle_ps(b[j], b[j], 0x55)), half);
+  if constexpr (Sg == 0) {
+    _mm_store_ss(o, b[0]);
+  } else {
+    for (uint32_t q = 0; q < n / 2; ++q) buf[q] = _mm_unpacklo_ps(b[2 * q + 1], b[2 * q]);  // (b[2q + 1] | b[2q])
+  }
+}
+template <uint32_t S, uint32_t... R>
+PQ_OS_INLINE void downAllP1(Packed1Chains<S>& c, __m128* buf, __m128 half, float* o, Seq<R...>) noexcept {
+  (downStageP1<S - 1 - R>(c, buf, half, o, std::make_integer_sequence<uint32_t, (1u << (S - 1 - R))>{}), ...);
+}
+template <uint32_t N>
+void downRunPacked1(const KernelArgs& a, uint32_t base) noexcept {  // RT-safe
+  constexpr uint32_t S = factorStages(N);
+  auto& st = *static_cast<OversampleState*>(a.state);
+  Packed1Chains<S> ch;
+  loadPacked1<S>(ch, st, std::make_integer_sequence<uint32_t, S>{});
+  const float* x = a.in[0];
+  float* out = a.out[0];
+  const __m128 half = _mm_set1_ps(0.5f);
+  for (uint32_t k = 0; k < base; ++k) {
+    __m128 buf[N / 2];
+    const float* in = x + static_cast<size_t>(k) * N;
+    for (uint32_t j = 0; j < N / 2; ++j) {  // (o | e) = (in[2j + 1] | in[2j])
+      const __m128 v = _mm_castpd_ps(_mm_load_sd(reinterpret_cast<const double*>(in + 2 * j)));
+      buf[j] = _mm_shuffle_ps(v, v, 0xE1);
+    }
+    downAllP1<S>(ch, buf, half, out + k, std::make_integer_sequence<uint32_t, S>{});
+  }
+  storePacked1<S>(ch, st, std::make_integer_sequence<uint32_t, S>{});
+}
+
 template <class L, bool kUp>
 void halfBandKernel(const KernelArgs& a) noexcept {  // RT-safe
   const uint32_t n = os::sanitizeFactor(a.in[1][0]);
@@ -373,16 +502,29 @@ void halfBandKernel(const KernelArgs& a) noexcept {  // RT-safe
       return;
     }
   }
-  switch (n) {
-    case 2: kUp ? upRun<L, 2>(a, base) : downRun<L, 2>(a, base); break;
-    case 4: kUp ? upRun<L, 4>(a, base) : downRun<L, 4>(a, base); break;
-    case 8: kUp ? upRun<L, 8>(a, base) : downRun<L, 8>(a, base); break;
-    default: kUp ? upRun<L, 16>(a, base) : downRun<L, 16>(a, base); break;
-  }
-  if constexpr (kUp) {
-    // A frame count that is not a multiple of n (never from the scheduler): the rest is silence.
-    const uint32_t done = base * n;
-    if (done < a.frames) std::memset(a.out[0] + static_cast<size_t>(done) * W, 0, sizeof(float) * (a.frames - done) * W);
+  if constexpr (W == 1) {  // SW.J3: the two polyphase paths in one SSE register
+    switch (n) {
+      case 2: kUp ? upRunPacked1<2>(a, base) : downRunPacked1<2>(a, base); break;
+      case 4: kUp ? upRunPacked1<4>(a, base) : downRunPacked1<4>(a, base); break;
+      case 8: kUp ? upRunPacked1<8>(a, base) : downRunPacked1<8>(a, base); break;
+      default: kUp ? upRunPacked1<16>(a, base) : downRunPacked1<16>(a, base); break;
+    }
+    if constexpr (kUp) {
+      const uint32_t done = base * n;
+      if (done < a.frames) std::memset(a.out[0] + done, 0, sizeof(float) * (a.frames - done));
+    }
+  } else {
+    switch (n) {
+      case 2: kUp ? upRun<L, 2>(a, base) : downRun<L, 2>(a, base); break;
+      case 4: kUp ? upRun<L, 4>(a, base) : downRun<L, 4>(a, base); break;
+      case 8: kUp ? upRun<L, 8>(a, base) : downRun<L, 8>(a, base); break;
+      default: kUp ? upRun<L, 16>(a, base) : downRun<L, 16>(a, base); break;
+    }
+    if constexpr (kUp) {
+      // A frame count that is not a multiple of n (never from the scheduler): the rest is silence.
+      const uint32_t done = base * n;
+      if (done < a.frames) std::memset(a.out[0] + static_cast<size_t>(done) * W, 0, sizeof(float) * (a.frames - done) * W);
+    }
   }
 }
 
