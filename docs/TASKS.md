@@ -1327,4 +1327,8 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [x] **TH.1 👁 Theme presets (colours): Slate, Oxblood, Amber Scope, Verdigris, Plum Orb, Night Etch, Cream Board; runtime switch in Preferences** *(merged; Q?-TH.1-a)*
 - [x] **TH.2 👁 Style flags: cable / group frame / knob / background styles; Night Etch, Cream Board, Ribbon & Silicon, Mandala Tiles** *(merged; mock extras not done: hazard stripes, chip devices, medallions, LED digits; Q?-TH.2-a)*
 - [ ] **SW · rotating sweeps (JIT CPU, bugs, UI, app performance) after the above**
+- [x] **SW.J1 JIT CPU sweep round 1: inline loop curves, accurate expm1, store-forwarding stalls, lone-voice liveSparse** *(merged; ticket patch 11.6 → 9.2 % ship)*
+- [ ] **SW.J2 Wavetable frame as JIT IR inside feedback-loop bodies; per-block frame-pick / fold-norm cache** (from SW.J1's profile: −35–50 % est. on the ticket patch)
+- [ ] **SW.P1 App performance round 1: cable refresh < 1 ms, idle CPU, frame time, load time** (w6)
+- [ ] **SW.B1 Project 12-14_23-45-05 no longer loads; 12-08_20-53-17 renders silent offline** (seen in SW.J1)
 - [ ] **AL.3 .als: Simpler / Sampler, Drum Rack, racks + macros, VST3 by class id, device-parameter automation, PhaserNew, Delay** (follow-up of AL.2; sweep queue)
