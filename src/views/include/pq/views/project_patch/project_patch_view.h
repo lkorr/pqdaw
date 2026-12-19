@@ -1436,6 +1436,12 @@ public:
   const Stats& stats() const noexcept { return stats_; }
   // PF.2: what a build keeps for the next (the opened groups' layouts: hits / misses, tests).
   const ModelCache& layoutCache() const noexcept { return layoutCache_; }
+  // SW.P3 (tests: the oracle of what a build keeps): the model and scene built again from nothing kept (no ModelCache:
+  // no group layouts, no document-derived tables), the lowering and the view state as they are.
+  void rebuildFresh() {
+    layoutCache_ = ModelCache{};
+    relayout();
+  }
 
   // ---- widget ---------------------------------------------------------------------------------------------------
   void arrange(ui::LayoutPass& pass) override;

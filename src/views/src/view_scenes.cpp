@@ -2841,6 +2841,21 @@ Status setupProjectPatch(Shell& shell, bool band) {
   return Ok{};
 }
 Status setupProjectPatchOverview(Shell& shell) { return setupProjectPatch(shell, false); }
+// SW.P3: the 64-track wide project fitted — its closed modules a few px each, drawn as tiles (GroupPanelFace::kTilePx:
+// plate, frame, title bar, their largest elements' mean colours).
+Status setupProjectPatchFar(Shell& shell) {
+  ViewContext& ctx = shell.context();
+  if (ctx.deviceLibrary() == nullptr) return Error{ErrorCode::NotFound, "project-patch-far: no device library", {}};
+  if (Status s = project_patch::buildWideProject(ctx.store(), 64); !s) return s;
+  project_patch::ProjectPatchView* v = findProjectPatch(shell);
+  if (v == nullptr) return Error{ErrorCode::NotFound, "project-patch-far: the view is not installed", {}};
+  shell.tree().layoutNow();
+  v->setShown(true, false);
+  shell.tree().layoutNow();
+  v->fitAll(false);
+  shell.tree().layoutNow();
+  return Ok{};
+}
 Status setupProjectPatchBand(Shell& shell) { return setupProjectPatch(shell, true); }
 // TX.mixer-look (bug report 2026-11-03): a mixer as its face, close up — the sketch project's Keys mixer at the top right
 // of its band, expanded (its send's level), panned 25L at −4.5 dB, its send to Space at −12 dB, soloed.
@@ -5260,6 +5275,7 @@ constexpr SceneEntry kScenes[] = {
     {"project-meta-chain", 1280, 800, setupProjectMetaChain},          // TMM.10
     {"project-patch-notes", 1280, 800, setupProjectPatchNotes},        // TMM.10-fix2
     {"project-patch-free", 1280, 800, setupProjectPatchFree},          // TX.patching
+    {"project-patch-far", 1280, 800, setupProjectPatchFar},            // SW.P3: far-zoom panel tiles
     {"project-node-menu", 1280, 800, setupProjectNodeMenu},          // TX.node-menu
     {"project-node-menu-midi", 1280, 800, setupProjectNodeMenuMidi}, // AR.1
     {"project-node-menu-plugins", 1280, 800, setupProjectNodeMenuPlugins},  // PB.2

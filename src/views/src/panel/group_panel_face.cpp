@@ -177,6 +177,7 @@ bool GroupPanelFace::syncFolds() {
   const bool first = !foldsLaid_;
   foldsLaid_ = true;
   foldOpen_ = now;
+  ++layoutGen_;  // SW.P3: the tile's marks follow
   const auto place = [&] {  // the elements where the layout shows them (a growing embed at its grown width)
     if (!folds_.folds) return;
     for (size_t i = 0; i < elements_.size() && i < folds_.y.size(); ++i) {
@@ -264,6 +265,7 @@ bool GroupPanelFace::changedRects(std::vector<Rect>& out, bool elsewhere) {
 
 void GroupPanelFace::rebuild(const doc::PanelPtr& p) {
   liveKeys_.clear();
+  ++layoutGen_;  // SW.P3
   // Unbound tabs keep their selection (by element id) across the rebuild.
   std::vector<std::pair<uint32_t, double>> keep;
   for (const std::unique_ptr<Element>& e : elements_)
@@ -538,7 +540,7 @@ bool GroupPanelFace::pollVoices() {
   return changed;
 }
 
-bool GroupPanelFace::frameTick() { return tickElements(); }
+bool GroupPanelFace::frameTick() { return !tiled_ && tickElements(); }  // SW.P3: a tile shows no values
 
 bool GroupPanelFace::update(double now) {
   bool changed = false;
@@ -557,6 +559,7 @@ double GroupPanelFace::nextWake() const noexcept {
 }
 
 bool GroupPanelFace::ticking() const noexcept {
+  if (tiled_) return false;  // SW.P3
   for (const std::unique_ptr<Element>& e : elements_)
     if (e->ticking()) return true;
   return false;
@@ -580,9 +583,10 @@ bool GroupPanelFace::modulatedControls() const {
   return modulated_ || displayGhost_;
 }
 
-bool GroupPanelFace::ghostsLive() const { return modulatedControls() && target_->modulationLive(); }
+bool GroupPanelFace::ghostsLive() const { return !tiled_ && modulatedControls() && target_->modulationLive(); }
 
 bool GroupPanelFace::pollGhosts() {
+  if (tiled_) return false;  // SW.P3
   if (!modulatedControls()) return false;
   const uint64_t s = target_->modulationSerial();
   if (s == ghostSerial_) return false;
@@ -738,19 +742,23 @@ ui::TileAtlas* GroupPanelFace::atlas() const noexcept {
   return t != nullptr && t->resources() != nullptr ? t->resources()->tiles : nullptr;
 }
 
-// PF.2: element `e`'s live layer at `scale`, averaged over its rect: each triangle's area times its mean vertex colour
-// (premultiplied), summed over the element's device area (coverage clamped to 1). Remade only when the element, its
-// live key (a value moved; an element that cannot tell keeps its swatch until the scale changes) or the scale by more
-// than a quarter changes: at this size its look is a pixel or two.
-ui::Rgba GroupPanelFace::swatchOf(Element& e, const ElementEnv& env, float scale, Swatch& sw) {
-  const uint64_t key = e.liveKey(*target_);
-  const bool scaleOk = sw.scale > 0.0f && std::fabs(scale / sw.scale - 1.0f) <= 0.25f;
-  if (sw.of == &e && scaleOk && (key == sw.key || key == Element::kAnyChange)) return sw.colour;
-  if (!swatchList_) swatchList_ = std::make_unique<ui::DrawList>();
-  ui::DrawList& dl = *swatchList_;
+// SW.P3: element `e` as painted (its static layers in their colours, then its live layer) at one px per unit, averaged
+// over its rect: each triangle's area times its mean vertex colour, summed (coverage clamped to 1). Once per tile
+// layout, not per frame.
+ui::Rgba GroupPanelFace::meanColour(Element& e, const ElementEnv& env) {
+  if (!markList_) markList_ = std::make_unique<ui::DrawList>();
+  ui::DrawList& dl = *markList_;
   dl.reset(4096, 4096);
-  ui::FacePainter q(dl, {{0.0f, 0.0f}, scale});
-  e.paintLive(q, env);
+  const Rect rr = e.rect();
+  ui::FacePainter q(dl, {{0.0f, 0.0f}, 1.0f});
+  for (uint32_t layer = 0; layer < e.staticLayerCount(); ++layer) {
+    const Rgba col = e.staticLayerColour(*env.theme, layer);
+    if (ui::alphaOf(col) == 0) continue;
+    q.setTint(col);
+    e.paintStatic(q, layer);
+  }
+  q.setTint(0xFFFFFFFFu);
+  e.paintLive(q, env);  // (its value now: the mark keeps it while the panel is a tile)
   const std::span<const ui::Vertex> v = dl.vertices();
   const std::span<const uint32_t> ix = dl.indices();
   double r = 0.0, g = 0.0, b = 0.0, a = 0.0;
@@ -765,22 +773,93 @@ ui::Rgba GroupPanelFace::swatchOf(Element& e, const ElementEnv& env, float scale
       r += w * ui::redOf(q3->col), g += w * ui::greenOf(q3->col), b += w * ui::blueOf(q3->col), a += w;
     }
   }
-  const Rect rr = e.rect();
-  const double cell = std::max(1e-6, static_cast<double>(rr.x1 - rr.x0) * (rr.y1 - rr.y0) * scale * scale);
-  ui::Rgba col = 0;
-  if (a > 0.0) {
-    const auto ch = [&](double c) { return static_cast<uint32_t>(std::clamp(std::lround(c / a), 0l, 255l)); };
-    col = ui::rgba(ch(r), ch(g), ch(b), static_cast<uint32_t>(std::lround(std::min(1.0, a / cell) * 255.0)));
+  const double cell = std::max(1e-6, static_cast<double>(rr.x1 - rr.x0) * (rr.y1 - rr.y0));
+  if (!(a > 0.0)) return 0;
+  const auto ch = [&](double c) { return static_cast<uint32_t>(std::clamp(std::lround(c / a), 0l, 255l)); };
+  return ui::rgba(ch(r), ch(g), ch(b), static_cast<uint32_t>(std::lround(std::min(1.0, a / cell) * 255.0)));
+}
+
+bool GroupPanelFace::tileAt(float pxPerUnit) const noexcept {
+  const Vec2 ws = worldSize();
+  return std::max(ws.x, ws.y) * pxPerUnit < kTilePx;
+}
+
+void GroupPanelFace::paintTile(ui::FacePainter& p, const FaceEnv& env) {
+  const ui::Theme& th = *env.theme;
+  const Vec2 ws = worldSize();
+  if (tileLayout_ != layoutGen_ || tileTheme_ != &th) {  // the marks: the largest shown elements, by area
+    tileLayout_ = layoutGen_;
+    tileTheme_ = &th;
+    marks_.clear();
+    std::vector<int8_t>& memo = freshMemo();
+    std::vector<std::pair<float, size_t>> big;
+    for (size_t i = 0; i < elements_.size(); ++i) {
+      if (!shownNow(i, memo)) continue;
+      const Rect r = elements_[i]->rect();
+      const float area = (r.x1 - r.x0) * (r.y1 - r.y0);
+      // (the bottom element of a round panel is its plate; an element as large as the panel is a background)
+      if (!(area > 0.0f) || (round_ && i == 0) || area >= 0.9f * ws.x * ws.y) continue;
+      big.emplace_back(area, i);
+    }
+    const size_t n = std::min(big.size(), kTileMarks);
+    std::partial_sort(big.begin(), big.begin() + static_cast<std::ptrdiff_t>(n), big.end(),
+                      [](const auto& x, const auto& y) { return x.first > y.first || (x.first == y.first && x.second < y.second); });
+    ElementEnv ee;
+    ee.theme = &th;
+    ee.target = target_.get();
+    ee.uiScale = env.uiScale;
+    for (size_t k = 0; k < n; ++k) {
+      Element& e = *elements_[big[k].second];
+      if (const Rgba c = meanColour(e, ee); ui::alphaOf(c) != 0) marks_.push_back({e.rect(), c});
+    }
   }
-  sw = {&e, scale, key, col};
-  return col;
+  // Device px, whole pixels, plain quads (a tile is a few px: no corners or anti-aliasing to see): the frame (the rim's
+  // colour when selected or hovered), the plate inside it one px in, a title bar along the top, the marks.
+  ui::DrawList& dl = p.drawList();
+  const float sc = p.transform().scale;
+  const Vec2 o = p.transform().origin;
+  auto dev = [&](const Rect& r) {
+    return Rect{std::round(o.x + r.x0 * sc), std::round(o.y + r.y0 * sc), std::round(o.x + r.x1 * sc), std::round(o.y + r.y1 * sc)};
+  };
+  const Rgba rim = env.selected ? th.circuit.selected : (env.hovered && hovered_ == kFrame ? th.circuit.hover : th.face.frame);
+  if (round_) {  // (an oval: its rounded box)
+    const float rx = roundShape_.radius, ry = roundShape_.ry > 0.0f ? roundShape_.radiusY() : rx;
+    const Rect b = dev({roundShape_.centre.x - rx, roundShape_.centre.y - ry, roundShape_.centre.x + rx, roundShape_.centre.y + ry});
+    const float rr = 0.5f * std::min(b.x1 - b.x0, b.y1 - b.y0);
+    dl.addRoundedRectFilled(b, rr, rim);
+    if (b.x1 - b.x0 > 2.0f && b.y1 - b.y0 > 2.0f) dl.addRoundedRectFilled({b.x0 + 1.0f, b.y0 + 1.0f, b.x1 - 1.0f, b.y1 - 1.0f}, rr - 1.0f, th.face.body);
+  } else {
+    const Rect b = dev({0.0f, 0.0f, ws.x, ws.y});
+    dl.addRectFilled(b, rim);
+    if (b.x1 - b.x0 > 2.0f && b.y1 - b.y0 > 2.0f) {
+      dl.addRectFilled({b.x0 + 1.0f, b.y0 + 1.0f, b.x1 - 1.0f, b.y1 - 1.0f}, th.face.body);
+      const float bar = std::max(1.0f, std::round(std::min(ws.y * 0.2f, 16.0f) * sc));
+      dl.addRectFilled({b.x0 + 1.0f, b.y0 + 1.0f, b.x1 - 1.0f, std::min(b.y1 - 1.0f, b.y0 + 1.0f + bar)}, th.face.frame);
+    }
+  }
+  for (const Mark& m : marks_) {
+    const Rect d = dev(m.r);
+    // (a mark under a px still shows as one: its colour is what the element averages to)
+    dl.addRectFilled({d.x0, d.y0, std::max(d.x1, d.x0 + 1.0f), std::max(d.y1, d.y0 + 1.0f)}, m.colour);
+  }
+}
+
+void GroupPanelFace::paintJacks(ui::FacePainter& p, const FaceEnv& env) const {
+  if (tileAt(p.transform().scale) && cable_ < 0 && !popupRect()) return;
+  Face::paintJacks(p, env);
 }
 
 void GroupPanelFace::paintLive(ui::FacePainter& p, const FaceEnv& env) {
   (void)sync();
+  stats_ = {};
+  tiled_ = tileAt(p.transform().scale) && cable_ < 0 && !popupRect();  // SW.P3 (a gesture on it: drawn in full)
+  if (tiled_) {
+    drawn_.clear();  // (no rings to hit)
+    paintTile(p, env);
+    return;
+  }
   const ui::Theme& th = *env.theme;
   const Vec2 ws = worldSize();
-  stats_ = {};
   // The plate: the meta faces' body and frame (GU.5b: a round panel's bottom element is its plate).
   if (!round_) {
     p.roundedRect({0.0f, 0.0f, ws.x, ws.y}, corner_, th.face.body);
@@ -790,10 +869,6 @@ void GroupPanelFace::paintLive(ui::FacePainter& p, const FaceEnv& env) {
   ElementTiles& cache = elementTiles();
   const float sc = p.transform().scale;
   const Vec2 o0 = p.transform().origin;
-  // PF.2: a panel only a few device px across (the project patch zoomed out to a whole project: hundreds of panels
-  // ~4 px wide) is its plate and its elements' static layers (a tile quad each); the live layers (values, text, dots:
-  // ~2k vertices a panel) are below a pixel there.
-  const bool standIn = std::max(ws.x, ws.y) * sc < kStandInPx;
   tilesWanted_ = 0.0f;
   std::vector<int8_t>& memo = freshMemo();
   ElementEnv ee;
@@ -802,7 +877,7 @@ void GroupPanelFace::paintLive(ui::FacePainter& p, const FaceEnv& env) {
   ee.uiScale = env.uiScale;
   // bug-mod-ghost: the ghost pass's target (made at the first ghost) and the responses whose reads tell a display's ghost.
   std::optional<GhostTarget> ghost;
-  GroupResponses* responses = standIn ? nullptr : target_->responses();
+  GroupResponses* responses = target_->responses();
   // SW.P2: a partial repaint (the damage of the few controls a ghost or a voice moved) paints only the elements that
   // reach its clip. An element draws inside its rect, a unit past it (a driven ring) and its own depth rings one step
   // each further (what changedRects damages for it); the panel's rings of it (below) are made for every element
@@ -855,16 +930,7 @@ void GroupPanelFace::paintLive(ui::FacePainter& p, const FaceEnv& env) {
         ++stats_.direct;
       }
     }
-    if (skip && standIn) continue;
     if (!skip) ++stats_.drawn;
-    if (standIn) {  // PF.2: its live layer as one swatch of its mean colour
-      if (swatches_.size() != elements_.size()) swatches_.assign(elements_.size(), {});
-      ee.hovered = ee.focused = false;
-      const ui::Rgba col = swatchOf(e, ee, sc, swatches_[i]);
-      if (ui::alphaOf(col) != 0)
-        p.drawList().addRoundedRectFilled({o.x, o.y, o.x + (r.x1 - r.x0) * sc, o.y + (r.y1 - r.y0) * sc}, 0.0f, col);
-      continue;
-    }
     ui::FacePainter q = p.at({o, sc});
     ee.hovered = hovered_ == static_cast<int32_t>(i);
     ee.focused = focus_ == static_cast<int32_t>(i);
@@ -1054,6 +1120,7 @@ void GroupPanelFace::liveRects(std::vector<Rect>& out) const {
 }
 
 bool GroupPanelFace::needsPrepare(float pxPerUnit) const noexcept {
+  if (tileAt(pxPerUnit)) return false;  // SW.P3: a tile uses no element tiles
   if (tilesWanted_ > 0.0f && tilesWanted_ == pxPerUnit && atlas() != nullptr) return true;
   for (const std::unique_ptr<Element>& e : elements_)
     if (e->needsPrepare(pxPerUnit)) return true;  // GU.6: an embedded panel's own tiles
@@ -1061,11 +1128,15 @@ bool GroupPanelFace::needsPrepare(float pxPerUnit) const noexcept {
 }
 
 void GroupPanelFace::attach(FaceHost* host) {
+  // SW.P3: a host's new scene that keeps this face attaches it again: its elements are bound to it already (a rebuilt
+  // element is bound as it is made), no rebinding (an engine section's face looked up by a made key) per re-layout.
+  if (host == host_ && host != nullptr) return;
   host_ = host;
   for (const std::unique_ptr<Element>& e : elements_) e->bind(*target_, host_);
 }
 
 bool GroupPanelFace::prepare(float pxPerUnit) {
+  if (tileAt(pxPerUnit)) return false;  // SW.P3
   ui::TileAtlas* at = atlas();
   if (at == nullptr) return false;
   tilesWanted_ = 0.0f;
