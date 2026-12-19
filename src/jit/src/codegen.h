@@ -156,6 +156,7 @@ struct GenResult {
   uint32_t steadyLoops = 0;  // DQ.1c: frame loops emitted with the steady-frames check (emitSteady)
   uint32_t framePairs = 0;   // CP.4: per-frame kernel calls emitted through a pair (emitFrameOp)
   uint32_t curvesInline = 0;  // SW.J1: curve ops generated inline in per-sample loops (emitCurveInline)
+  uint32_t wavetablesInline = 0;  // SW.J2: live Wavetable frames generated inline in per-sample loops
 };
 
 Result<GenResult> generate(const graph::Schedule& s, const HostLayout& layout, PtrTable& tab, llvm::Module& m,

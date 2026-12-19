@@ -109,6 +109,20 @@ inline constexpr uint32_t kFrameLevelBucketsPerOctave = 128;
 inline constexpr uint32_t kFrameLevelBuckets = 24 * kFrameLevelBucketsPerOctave;
 inline constexpr int32_t kFrameLevelBucketBase = (127 - 24) * 128;  // (float bits of 2^−24) >> 16
 
+// The readers' 6-point interpolator (frame_table_ops.h; tools/fit/frame_interp_coeffs.py), the packed level info's
+// offset width (offset in bits 0–16, length above) and the frame weight's snap (2^−20): public so that generated code
+// (pq/jit, SW.J2) reads with the same numbers.
+inline constexpr float kFrameInterp[3][6] = {
+    {0.5476760268211365f, -0.7570295929908752f, -0.36000126600265503f, 0.6779742240905762f, 0.051712311804294586f,
+     -0.08091908693313599f},
+    {-0.03819325938820839f, -0.14660607278347015f, 0.4151029586791992f, -0.2548755705356598f, -0.07813157886266708f,
+     0.040023323148489f},
+    {-0.009482664056122303f, 0.03937431424856186f, -0.055108692497015f, 0.017304278910160065f, 0.026457421481609344f,
+     -0.007806187495589256f},
+};
+inline constexpr uint32_t kFrameInfoOffsetBits = 17;
+inline constexpr float kFramePositionSnap = 9.5367431640625e-07f;  // 2^-20
+
 // sampleRate in [8 kHz, 768 kHz]. Not RT-safe.
 Result<FrameTableLayout> frameTableLayout(double sampleRate);
 

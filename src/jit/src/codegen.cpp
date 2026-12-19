@@ -22,6 +22,7 @@
 #include <iterator>
 #include <limits>
 #include <map>
+#include <numbers>
 #include <set>
 #include <tuple>
 #include <unordered_map>
@@ -31,6 +32,11 @@
 #include "pq/dsp/atom_state.h"
 #include "pq/dsp/atoms.h"
 #include "pq/dsp/curve.h"
+#include "pq/dsp/frame_table.h"
+#include "pq/dsp/frame_table_slot.h"
+#include "pq/dsp/wave_live.h"
+#include "pq/dsp/wave_live_ir.h"
+#include "pq/dsp/wave_warp.h"
 #include "pq/engine/newton.h"
 #include "runtime.h"
 
@@ -1269,6 +1275,7 @@ private:
       outArr_ = eb.CreateAlloca(llvm::ArrayType::get(ptr_, maxOperands));
       slot_ = eb.CreateAlloca(llvm::ArrayType::get(f32_, 16));
       slot_->setAlignment(llvm::Align(32));
+      evBuf_ = nullptr;  // (evBuf: on first use)
     }
     return F_;
   }
@@ -2606,6 +2613,10 @@ private:
       emitCurveInline(i, fr);
       return;
     }
+    if (waveLiveInline(i, fr)) {
+      emitWaveLiveInline(i, fr);
+      return;
+    }
     if (const dsp::KernelFramePair fp = framePairOf(i); fp.step != nullptr) {
       if (fp.prepare != nullptr) {  // at the block's first frame (the loop's frames start there: not a bounded one)
         llvm::BasicBlock* prep = llvm::BasicBlock::Create(C_, "frame_prepare", F_);
@@ -2761,6 +2772,614 @@ private:
     y->addIncoming(ySlow, slowEnd);
     ++res_.curvesInline;
     write(i, 0, y, fr);
+  }
+
+  // SW.J2 (pq/dsp/wave_live_ir.h): the live Wavetable called a frame at a time in a per-sample Loop region (a feedback
+  // loop through it inside its oversample region: the ticket 12-17_23-52-58 patch, one call per inner frame) runs its
+  // frame as generated code: liveRun's arithmetic for one frame (kernels_wave_live.cpp, kN = 1) with the kernel's
+  // operations in its order (the same clamps, fmas, fastSinPi through the shared template, SVML exp / tanh through
+  // rt::Exact; so the same bits as the step), the table read through the view the pair's `prepare` leaves in the
+  // state, the corrections' rare per-lane events through wavetableLiveIrEvents. Per frame it checks what the step
+  // checks (the slot still holds the view's entry: no publish, no crossfade since prepare; no tap wanted; the voices'
+  // lanes as the step runs them in place) and calls the step otherwise. A sparse group (≤ kWaveLiveSparseLanes voices)
+  // computes all 8 lanes and keeps only the occupied ones (masked stores; the free lanes' rows stay zeros, as the step's
+  // clearing leaves them). A ramped input (TX.smooth) is what the call would get: while any of the op's ramps moves, every
+  // ramped input is a block (audio rate: no ramp from the previous value), else its pattern. Not in a pair function
+  // (vw 16) or the scalar-lane baseline;
+  // the warp mode and corrections must be constants. PQ_JIT_INLINE_WAVETABLE=0 calls the step instead (an A/B switch).
+  bool waveLiveInline(uint32_t i, const Frame& fr) const {
+    const g::Op& op = s_.ops[i];
+    if (!waveLiveInlineOn_ || op.kind != g::OpKind::Kernel || op.kernel != Atom::WavetableLive) return false;
+    if (op.state == g::kNone || L_.opInfo[i] == g::kNone || op.numIn != 10 || op.numOut != 1 || fr.mask != nullptr) return false;
+    const dsp::KernelFramePair fp = framePairOf(i);
+    if (fp.step == nullptr || fp.prepare == nullptr) return false;
+    const auto ins = s_.inputs(op);
+    if (ins[8].kind != g::Operand::Kind::Const || ins[9].kind != g::Operand::Kind::Const) return false;
+    if (voice_) return vw_ == 8 && fr.w == 8 && op.lanes == 8 && !o_.scalarLanes;
+    return op.lanes == 1 && fr.w == 1;
+  }
+
+  // `then` when c (an i1; a constant folds the branch away), else `other`: their values merged.
+  template <class A, class B>
+  std::vector<Value*> when(Value* c, A&& then, B&& other) {
+    if (auto* k = llvm::dyn_cast<llvm::ConstantInt>(c)) return k->isOne() ? then() : other();
+    llvm::BasicBlock* tb = llvm::BasicBlock::Create(C_, "wl_then", F_);
+    llvm::BasicBlock* eb = llvm::BasicBlock::Create(C_, "wl_else", F_);
+    llvm::BasicBlock* jb = llvm::BasicBlock::Create(C_, "wl_join", F_);
+    B_.CreateCondBr(c, tb, eb);
+    B_.SetInsertPoint(tb);
+    std::vector<Value*> a = then();
+    llvm::BasicBlock* tEnd = B_.GetInsertBlock();
+    B_.CreateBr(jb);
+    B_.SetInsertPoint(eb);
+    std::vector<Value*> b = other();
+    llvm::BasicBlock* eEnd = B_.GetInsertBlock();
+    B_.CreateBr(jb);
+    B_.SetInsertPoint(jb);
+    std::vector<Value*> r(a.size());
+    for (size_t k = 0; k < a.size(); ++k) {
+      llvm::PHINode* p = B_.CreatePHI(a[k]->getType(), 2);
+      p->addIncoming(a[k], tEnd);
+      p->addIncoming(b[k], eEnd);
+      r[k] = p;
+    }
+    return r;
+  }
+
+  void emitWaveLiveInline(uint32_t i, const Frame& fr) {
+    const g::Op& op = s_.ops[i];
+    const auto ins = s_.inputs(op);
+    llvm::Type* i8 = llvm::Type::getInt8Ty(C_);
+    llvm::MDBuilder md(C_);
+    llvm::IRBuilderBase::FastMathFlagGuard fmg(B_);
+    B_.clearFastMathFlags();  // the kernel's roundings, operation by operation
+    Value* in[8];
+    for (uint32_t k = 0; k < 8; ++k) in[k] = read(ins[k], fr);  // before the branches: both paths' frames see them
+    // emitCallHalfBody's opActive: while one of the op's ramps moves, the call reads its ramped inputs as blocks.
+    wlRamped_ = 0;
+    wlOpActive_ = nullptr;
+    for (uint32_t k = 0; k < 8 && !steady_; ++k) {  // (steady_: every ramp rests, the inputs are patterns)
+      const uint32_t r = rampIndexOf(ins[k]);
+      if (r == g::kNone) continue;
+      wlRamped_ |= 1u << k;
+      Value* a = rampActive(r, 0);
+      wlOpActive_ = wlOpActive_ ? B_.CreateOr(wlOpActive_, a) : a;
+      // The value the call reads: a moving ramp's block (outside a ramp-mode copy read() gives the pattern; a resting
+      // ramp's block, when another one moves, holds its pattern's value).
+      if (!rampMode_) in[k] = B_.CreateSelect(a, read(s_.ramps[r].out, fr), in[k]);
+    }
+    {  // the pair's prepare at the block's first frame (it writes the view)
+      llvm::BasicBlock* prep = llvm::BasicBlock::Create(C_, "wl_prepare", F_);
+      llvm::BasicBlock* go = llvm::BasicBlock::Create(C_, "wl_frame", F_);
+      B_.CreateCondBr(B_.CreateICmpEQ(fr.t, llvm::ConstantInt::get(fr.t->getType(), 0)), prep, go, md.createBranchWeights(1, 63));
+      B_.SetInsertPoint(prep);
+      callWhich_ = 1;
+      emitCall(i, fr.t, c32(1));
+      callWhich_ = 0;
+      B_.CreateBr(go);
+      B_.SetInsertPoint(go);
+    }
+    using St = dsp::WavetableLiveState;
+    Value* sp = statePtr(op.state);
+    auto at = [&](size_t off) { return B_.CreateConstInBoundsGEP1_64(i8, sp, off); };
+    auto ldPtr = [&](size_t off) { return B_.CreateAlignedLoad(ptr_, at(off), llvm::Align(8)); };
+    llvm::BasicBlock* chk = llvm::BasicBlock::Create(C_, "wl_check", F_);
+    llvm::BasicBlock* fast = llvm::BasicBlock::Create(C_, "wl_inline", F_);
+    llvm::BasicBlock* slow = llvm::BasicBlock::Create(C_, "wl_step", F_);
+    llvm::BasicBlock* done = llvm::BasicBlock::Create(C_, "wl_done", F_);
+    // The slot's entry (FrameTableSlot::acquire) is the one the view describes.
+    llvm::LoadInst* entry = B_.CreateAlignedLoad(
+        ptr_, B_.CreateConstInBoundsGEP1_64(i8, tabSlot(L_.opInfo[i]), dsp::FrameTableSlot::entryOffset()), llvm::Align(8));
+    entry->setAtomic(llvm::AtomicOrdering::Acquire);
+    B_.CreateCondBr(B_.CreateICmpEQ(entry, ldPtr(offsetof(St, irEntry))), chk, slow, md.createBranchWeights(63, 1));
+    B_.SetInsertPoint(chk);
+    llvm::LoadInst* readers = B_.CreateAlignedLoad(i32_, ldPtr(offsetof(St, irTapReaders)), llvm::Align(4));
+    readers->setAtomic(llvm::AtomicOrdering::Monotonic);
+    Value* ok = B_.CreateICmpSLE(readers, c32(0));
+    Value* keep = nullptr;  // <8 x i1>: the lanes whose rows and output the frame keeps (null: all)
+    Value* lone = nullptr;  // i1: one voice, on lane 0
+    if (voice_) {
+      // The step's lane rule (kernels_wave_live.cpp wavetableLiveStep): a group with no voice, or a sparse one with a
+      // lane that ran and is free now (the kernel clears it), calls it.
+      Value* lanes = B_.CreateAnd(B_.CreateAlignedLoad(i32_, tabSlot(L_.runSlot), llvm::Align(4)), c32(0xFFu));
+      llvm::Type* v8i = llvm::FixedVectorType::get(i32_, 8);
+      Value* primedI = B_.CreateAlignedLoad(v8i, at(offsetof(St, primed)), llvm::Align(32));
+      Value* ran = B_.CreateZExt(B_.CreateBitCast(B_.CreateICmpSLT(primedI, llvm::Constant::getNullValue(v8i)), llvm::Type::getInt8Ty(C_)), i32_);
+      Value* occupied = B_.CreateUnaryIntrinsic(llvm::Intrinsic::ctpop, lanes);
+      Value* sparse = B_.CreateICmpULE(occupied, c32(dsp::kWaveLiveSparseLanes));
+      Value* stale = B_.CreateICmpNE(B_.CreateAnd(ran, B_.CreateXor(lanes, c32(0xFFu))), c32(0));
+      ok = B_.CreateAnd(ok, B_.CreateAnd(B_.CreateICmpNE(lanes, c32(0)), B_.CreateNot(B_.CreateAnd(sparse, stale))));
+      lone = B_.CreateICmpEQ(lanes, c32(1));
+      Value* bits = B_.CreateSelect(sparse, lanes, c32(0xFFu));
+      llvm::SmallVector<llvm::Constant*, 8> one;
+      for (uint32_t l = 0; l < 8; ++l) one.push_back(llvm::ConstantInt::get(i32_, uint64_t{1} << l));
+      keep = B_.CreateICmpNE(B_.CreateAnd(B_.CreateVectorSplat(8, bits), llvm::ConstantVector::get(one)),
+                             llvm::Constant::getNullValue(v8i));
+    }
+    B_.CreateCondBr(ok, fast, slow, md.createBranchWeights(63, 1));
+    B_.SetInsertPoint(fast);
+    Value* yFast = nullptr;
+    if (lone != nullptr) {  // a lone voice on lane 0: the 1-lane form on lane 0 (as the step), else the 8-lane form
+      yFast = when(lone, [&] { return std::vector<Value*>{waveLiveFrame(op, sp, in, nullptr, 1)}; },
+                   [&] { return std::vector<Value*>{waveLiveFrame(op, sp, in, keep, 8)}; })[0];
+    } else {
+      yFast = waveLiveFrame(op, sp, in, keep, fr.w);
+    }
+    llvm::BasicBlock* fastEnd = B_.GetInsertBlock();
+    B_.CreateBr(done);
+    B_.SetInsertPoint(slow);
+    callWhich_ = 2;
+    emitCall(i, fr.t, c32(1));
+    callWhich_ = 0;
+    const Frame plain{fr.t, fr.w, nullptr, fr.hoist, fr.mask};
+    Value* ySlow = loadBlk(s_.outputsOf(op)[0], plain);
+    llvm::BasicBlock* slowEnd = B_.GetInsertBlock();
+    B_.CreateBr(done);
+    B_.SetInsertPoint(done);
+    llvm::PHINode* y = B_.CreatePHI(ySlow->getType(), 2);
+    y->addIncoming(yFast, fastEnd);
+    y->addIncoming(ySlow, slowEnd);
+    ++res_.wavetablesInline;
+    write(i, 0, y, fr);
+  }
+
+  // One frame of liveRun<S, M, kCorr, 1> at width W (8: the group's lanes, S8; 1: lane 0, S1) on the state at sp, the
+  // inputs in[0..8) at this frame; keep: the lanes to keep (W = 8; null: all). Returns the output.
+  Value* waveLiveFrame(const g::Op& op, Value* sp, Value* const* in, Value* keep, unsigned W) {
+    using St = dsp::WavetableLiveState;
+    namespace fm = pq::detail::fm;
+    llvm::Type* i8 = llvm::Type::getInt8Ty(C_);
+    Vx v(B_, W);
+    IrScope scope(v);
+    const auto ins = s_.inputs(op);
+    const uint32_t spl = op.splMask;
+    // Input k read as a pattern (i1): its Spl bit, unless a ramp of the op moves (then a ramped input is a block).
+    auto splOf = [&](uint32_t k) -> Value* {
+      if (((spl >> k) & 1u) == 0) return B_.getFalse();
+      if (((wlRamped_ >> k) & 1u) == 0) return B_.getTrue();
+      return B_.CreateNot(wlOpActive_);
+    };
+    const float modeF = s_.constants[ins[8].index].value;
+    const uint32_t mode = modeF >= 1.5f ? 2u : modeF >= 0.5f ? 1u : 0u;  // (kernels_wave_live.cpp liveVariant)
+    const bool corr = s_.constants[ins[9].index].value != 0.0f;
+    const bool bend = mode == 0, mirror = mode == 1;  // (else Pulse width)
+    const unsigned al = W == 8 ? 32u : 4u;
+    auto at = [&](size_t off) { return B_.CreateConstInBoundsGEP1_64(i8, sp, off); };
+    auto row = [&](size_t off) { return B_.CreateAlignedLoad(v.fT(), at(off), llvm::Align(al)); };
+    auto rowAt = [&](Value* p) { return B_.CreateAlignedLoad(v.fT(), p, llvm::Align(al)); };
+    auto ldPtr = [&](size_t off) { return B_.CreateAlignedLoad(ptr_, at(off), llvm::Align(8)); };
+    // A row's store: the kept lanes only.
+    auto putAt = [&](Value* p, Value* x) {
+      if (keep != nullptr) x = B_.CreateSelect(keep, x, rowAt(p));
+      B_.CreateAlignedStore(x, p, llvm::Align(al));
+    };
+    auto put = [&](size_t off, Value* x) { putAt(at(off), x); };
+    auto any = [&](Value* m) -> Value* {
+      if (W == 1) return v.pred(m);
+      return B_.CreateOrReduce(v.pred(m));
+    };
+    auto splatS = [&](Value* s) { return W == 1 ? s : B_.CreateVectorSplat(W, s); };
+    // An 8-lane input's value at this width (W = 1: lane 0).
+    auto lane = [&](Value* x) { return W == 1 && x->getType()->isVectorTy() ? B_.CreateExtractElement(x, uint64_t{0}) : x; };
+    // S1 / S8 exactExp / exactTanh: SVML's 8-wide function (S1: on lane 0 of a wide register).
+    auto exact8 = [&](rt::Exact e, Value* x) -> Value* {
+      if (W == 8) return exact(e, x, nullptr, 8);
+      Value* r = exact(e, B_.CreateVectorSplat(8, x), nullptr, 8);
+      return B_.CreateExtractElement(r, uint64_t{0});
+    };
+    auto gatherF = [&](Value* base, Value* idx) -> Value* {
+      if (W == 1) return B_.CreateAlignedLoad(f32_, B_.CreateInBoundsGEP(f32_, base, B_.CreateSExt(idx, i64_)), llvm::Align(4));
+      llvm::Function* g = llvm::Intrinsic::getOrInsertDeclaration(&M_, llvm::Intrinsic::x86_avx2_gather_d_ps_256);
+      return B_.CreateCall(g, {llvm::Constant::getNullValue(v.fT()), base, idx, v.ones(), B_.getInt8(4)});
+    };
+    auto gatherU = [&](Value* base, Value* idx) { return v.asI(gatherF(base, idx)); };
+
+    Value* phi = lane(in[0]);
+    Value* pos = lane(in[1]);
+    Value* ctlIn[6];  // warp, fold, sync, pd, drive, bias (WavetableLiveState::prevCtl order; inputs 2..7)
+    for (uint32_t c = 0; c < 6; ++c) ctlIn[c] = lane(in[2 + c]);
+    enum : uint32_t { kWarp, kFold, kSync, kPd, kDrive, kBias };
+    auto prevCtlOff = [](uint32_t c) { return offsetof(St, prevCtl) + c * 32; };
+
+    // The shapers' flags (wavetableLiveStep): a param that is 0 now and was 0 before is off — over the op's 8 lanes
+    // (a voice op) or lane 0, before this frame changes anything; an audio-rate input is on.
+    auto flagOf = [&](uint32_t c) -> Value* {
+      Value* isSpl = splOf(2 + c);
+      if (auto* k = llvm::dyn_cast<llvm::ConstantInt>(isSpl); k && k->isZero()) return B_.getTrue();
+      const unsigned L = op.lanes == 8 ? 8u : 1u;
+      Vx vl(B_, L);
+      Value* x = in[2 + c];
+      Value* p = B_.CreateAlignedLoad(vl.fT(), at(prevCtlOff(c)), llvm::Align(L == 8 ? 32 : 4));
+      Value* nz = B_.CreateOr(B_.CreateFCmpUNE(x, llvm::Constant::getNullValue(vl.fT())),
+                              B_.CreateFCmpUNE(p, llvm::Constant::getNullValue(vl.fT())));
+      if (L == 8) nz = B_.CreateOrReduce(nz);
+      return B_.CreateOr(B_.CreateNot(isSpl), nz);
+    };
+    Value* foldOn = flagOf(kFold);
+    Value* pdOn = flagOf(kPd);
+    Value* driveOn = flagOf(kDrive);
+    Value* biasOn = flagOf(kBias);
+
+    Value* data = ldPtr(offsetof(St, irData));
+    Value* bTop = ldPtr(offsetof(St, irBucketTop));
+    Value* bInv = ldPtr(offsetof(St, irBucketInv));
+    Value* bInfo = ldPtr(offsetof(St, irBucketInfo));
+    Value* bRich = ldPtr(offsetof(St, irBucketRich));
+    Value* osF = splatS(B_.CreateAlignedLoad(f32_, at(offsetof(St, irOs)), llvm::Align(4)));
+
+    // ---- frame_table_ops.h / frame_table_simd.h ----
+    auto levelBucket = [&](Value* x) {
+      x = v.max(x, v.zero());
+      Value* key = v.subi(v.srai(v.asI(x), 16), v.ci(static_cast<int32_t>(dsp::kFrameLevelBucketBase)));
+      return v.mini(v.maxi(key, v.ci(0)), v.ci(static_cast<int32_t>(dsp::kFrameLevelBuckets) - 1));
+    };
+    struct Lv { Value *info, *rich, *w; };
+    auto levelsFor = [&](Value* speed) {
+      Value* b = levelBucket(speed);
+      Value* s = v.max(speed, v.zero());
+      Value* top = gatherF(bTop, b);
+      Value* inv = gatherF(bInv, b);
+      Value* w = v.min(v.max(v.mul(v.sub(top, s), inv), v.zero()), v.cf(1.0f));
+      return Lv{gatherU(bInfo, b), gatherU(bRich, b), w};
+    };
+    struct Pick { Value *off, *step, *w, *blend; };
+    auto pickFrames = [&](Value* u) {
+      Value* uu = v.min(v.max(u, v.zero()), v.cf(1.0f));
+      Value* fm1 = splatS(B_.CreateAlignedLoad(f32_, at(offsetof(St, irFramesMinus1)), llvm::Align(4)));
+      Value* fp = v.mul(uu, fm1);
+      Value* err = v.fma(uu, fm1, v.neg(fp));
+      Value* kf = v.floor(fp);
+      Value* wf = v.add(v.sub(fp, kf), err);
+      Value* hi = v.ge(wf, v.cf(1.0f - dsp::kFramePositionSnap));
+      kf = v.select(hi, v.add(kf, v.cf(1.0f)), kf);
+      wf = v.band(v.bnot(v.bor(hi, v.le(wf, v.cf(dsp::kFramePositionSnap)))), wf);
+      Value* k = v.truncToInt(kf);
+      Value* stride = splatS(B_.CreateAlignedLoad(i32_, at(offsetof(St, irFrameStride)), llvm::Align(4)));
+      Value* moving = v.ne(wf, v.zero());
+      return Pick{v.muli(k, stride), v.andi(v.asI(moving), stride), wf, any(moving)};
+    };
+    // Rows y_{−2} … y_3 at data + idx (frame_table_simd.h rows6: the same values, loaded the same way).
+    auto rows6 = [&](Value* idx, Value* (&r)[6]) {
+      if (W == 1) {
+        Value* p = B_.CreateInBoundsGEP(f32_, data, B_.CreateSExt(idx, i64_));
+        for (int q = 0; q < 6; ++q)
+          r[q] = B_.CreateAlignedLoad(f32_, B_.CreateConstInBoundsGEP1_64(f32_, p, static_cast<uint64_t>(q)), llvm::Align(4));
+        return;
+      }
+      llvm::Type* v4 = llvm::FixedVectorType::get(f32_, 4);
+      Value* a[4];
+      Value* b[4];
+      for (int m = 0; m < 4; ++m) {
+        Value* lo = B_.CreateInBoundsGEP(f32_, data, B_.CreateSExt(B_.CreateExtractElement(idx, static_cast<uint64_t>(m)), i64_));
+        Value* hi = B_.CreateInBoundsGEP(f32_, data, B_.CreateSExt(B_.CreateExtractElement(idx, static_cast<uint64_t>(m + 4)), i64_));
+        auto l4 = [&](Value* p, uint64_t o) { return B_.CreateAlignedLoad(v4, B_.CreateConstInBoundsGEP1_64(f32_, p, o), llvm::Align(4)); };
+        a[m] = B_.CreateShuffleVector(l4(lo, 0), l4(hi, 0), {0, 1, 2, 3, 4, 5, 6, 7});
+        b[m] = B_.CreateShuffleVector(l4(lo, 4), l4(hi, 4), {0, 1, 2, 3, 4, 5, 6, 7});
+      }
+      auto unpLo = [&](Value* x, Value* y) { return B_.CreateShuffleVector(x, y, {0, 8, 1, 9, 4, 12, 5, 13}); };
+      auto unpHi = [&](Value* x, Value* y) { return B_.CreateShuffleVector(x, y, {2, 10, 3, 11, 6, 14, 7, 15}); };
+      auto shLo = [&](Value* x, Value* y) { return B_.CreateShuffleVector(x, y, {0, 1, 8, 9, 4, 5, 12, 13}); };
+      auto shHi = [&](Value* x, Value* y) { return B_.CreateShuffleVector(x, y, {2, 3, 10, 11, 6, 7, 14, 15}); };
+      Value* t0 = unpLo(a[0], a[1]);
+      Value* t1 = unpLo(a[2], a[3]);
+      Value* t2 = unpHi(a[0], a[1]);
+      Value* t3 = unpHi(a[2], a[3]);
+      r[0] = shLo(t0, t1);
+      r[1] = shHi(t0, t1);
+      r[2] = shLo(t2, t3);
+      r[3] = shHi(t2, t3);
+      Value* u0 = unpLo(b[0], b[1]);
+      Value* u1 = unpLo(b[2], b[3]);
+      r[4] = shLo(u0, u1);
+      r[5] = shHi(u0, u1);
+    };
+    auto poly6 = [&](Value* const (&r)[6], Value* x) {
+      Value* e0 = v.add(r[2], r[3]);
+      Value* o0 = v.sub(r[2], r[3]);
+      Value* e1 = v.add(r[1], r[4]);
+      Value* o1 = v.sub(r[1], r[4]);
+      Value* e2 = v.add(r[0], r[5]);
+      Value* o2 = v.sub(r[0], r[5]);
+      Value* z = v.sub(x, v.cf(0.5f));
+      auto coef = [&](int n, Value* a0, Value* a1, Value* a2) {
+        return v.fma(v.cf(dsp::kFrameInterp[2][n]), a2, v.fma(v.cf(dsp::kFrameInterp[1][n]), a1, v.mul(v.cf(dsp::kFrameInterp[0][n]), a0)));
+      };
+      Value* acc = coef(5, o0, o1, o2);
+      acc = v.fma(acc, z, coef(4, e0, e1, e2));
+      acc = v.fma(acc, z, coef(3, o0, o1, o2));
+      acc = v.fma(acc, z, coef(2, e0, e1, e2));
+      acc = v.fma(acc, z, coef(1, o0, o1, o2));
+      return v.fma(acc, z, coef(0, e0, e1, e2));
+    };
+    // readAt: splitPhase, the rows (blended between frames when the pick blends), the polynomial.
+    auto readAt = [&](Value* info, Value* p, const Pick& pk) {
+      Value* off = v.andi(info, v.ci(static_cast<int32_t>((1u << dsp::kFrameInfoOffsetBits) - 1)));
+      Value* len = v.toFloat(v.srli(info, static_cast<int>(dsp::kFrameInfoOffsetBits)));
+      Value* f = v.max(v.sub(p, v.floor(p)), v.zero());
+      Value* ps = v.mul(f, len);
+      Value* err = v.fma(f, len, v.neg(ps));
+      Value* fi = v.truncToInt(ps);
+      Value* x = v.add(v.sub(ps, v.toFloat(fi)), err);
+      Value* idx = v.addi(v.addi(off, pk.off), v.subi(fi, v.ci(2)));
+      Value* r[6];
+      rows6(idx, r);
+      std::vector<Value*> rr(r, r + 6);
+      rr = when(pk.blend, [&] {
+        Value* q[6];
+        rows6(v.addi(idx, pk.step), q);
+        std::vector<Value*> o(6);
+        for (int k = 0; k < 6; ++k) o[k] = v.fma(pk.w, v.sub(q[k], r[k]), r[k]);
+        return o;
+      }, [&] { return rr; });
+      Value* const rs[6] = {rr[0], rr[1], rr[2], rr[3], rr[4], rr[5]};
+      return poly6(rs, x);
+    };
+    auto readPair = [&](const Lv& lv, Value* p, const Pick& pk) {
+      Value* r0 = readAt(lv.info, p, pk);
+      return when(any(v.gt(lv.w, v.zero())), [&] {
+        Value* vr = readAt(lv.rich, p, pk);
+        return std::vector<Value*>{v.fma(lv.w, v.sub(vr, r0), r0)};
+      }, [&] { return std::vector<Value*>{r0}; })[0];
+    };
+    // ---- kernels_wave_live.cpp ----
+    const float invPi = static_cast<float>(1.0 / std::numbers::pi);
+    auto valueCore = [&](Value* u, Value* theta, Value* g) {
+      u = when(foldOn, [&] {
+        Value* soft = v.lt(theta, v.cf(static_cast<float>(0.5 * std::numbers::pi)));
+        Value* norm = v.select(soft, v.div(v.cf(1.0f), fm::sinPi<IrS>(v.mul(theta, v.cf(invPi)))), v.cf(1.0f));
+        return std::vector<Value*>{v.select(v.eq(theta, v.zero()), u, v.mul(fm::sinPi<IrS>(v.mul(v.mul(theta, u), v.cf(invPi))), norm))};
+      }, [&] { return std::vector<Value*>{u}; })[0];
+      u = when(driveOn, [&] {
+        Value* off = v.eq(g, v.zero());
+        Value* gs = v.select(off, v.cf(1.0f), g);
+        Value* gn = v.div(v.sqrt(v.fma(v.mul(gs, gs), v.cf(0.5f), v.cf(1.0f))), gs);
+        return std::vector<Value*>{v.select(off, u, v.mul(exact8(rt::Exact::Tanh, v.mul(g, u)), gn))};
+      }, [&] { return std::vector<Value*>{u}; })[0];
+      return u;
+    };
+    auto pdTap = [&](Value* a, Value* pd, Value** slope, Value** dadp) {
+      constexpr float k2Pi = static_cast<float>(2.0 * std::numbers::pi);
+      Value* h = v.add(a, a);
+      Value* sn = fm::sinPi<IrS>(h);
+      Value* cs = fm::sinPi<IrS>(v.add(h, v.cf(0.5f)));
+      *slope = v.fma(pd, cs, v.cf(1.0f));
+      Value* d = v.mul(sn, v.cf(1.0f / k2Pi));
+      if (dadp != nullptr) *dadp = d;
+      return v.fma(pd, d, a);
+    };
+    auto control = [&](uint32_t c, Value* primed, float lo, float hi) {
+      Value* x = ctlIn[c];
+      Value* isSpl = splOf(2 + c);
+      if (auto* k = llvm::dyn_cast<llvm::ConstantInt>(isSpl); !(k && k->isZero())) {
+        // liveRun's prologue (the ramp's start: a lane without a previous sample starts from its value), then the ramp
+        // at rampT = (f0 + f + 1) / total = 1.
+        Value* pv = v.select(primed, row(prevCtlOff(c)), x);
+        Value* r = v.select(primed, v.fma(v.sub(x, pv), v.cf(1.0f), pv), x);
+        x = B_.CreateSelect(isSpl, r, x);
+      }
+      return v.min(v.max(x, v.cf(lo)), v.cf(hi));
+    };
+
+    Value* primed = row(offsetof(St, primed));
+    Value* bendC = nullptr;
+    Value* bendWarp = nullptr;
+    if (bend) {
+      bendC = row(offsetof(St, bendC));
+      bendWarp = v.select(v.ne(bendC, v.zero()), row(offsetof(St, bendW)), v.cbits(0x7FC00000u));
+    }
+    Pick pk = pickFrames(pos);  // (Spl or not: this frame's position)
+    Value* half = v.cf(0.5f);
+    Value* prevPhi = row(offsetof(St, prevPhase));
+    Value* warp = control(kWarp, primed, -1.0f, 1.0f);
+    Value* sync = control(kSync, primed, 0.0f, 1.0f);
+    Value* dl0 = v.sub(phi, prevPhi);
+    Value* dl = v.max(v.abs(v.sub(dl0, v.round(dl0))), v.zero());
+    Value* inc = v.min(dl, row(offsetof(St, prevDelta)));
+    put(offsetof(St, prevDelta), dl);
+    Value* d0 = v.sub(phi, prevPhi);
+    Value* dir = v.select(v.lt(v.sub(d0, v.round(d0)), v.zero()), v.cf(-1.0f), v.cf(1.0f));
+    Value* incDir = v.mul(inc, dir);
+    Value* s = v.fma(sync, v.cf(static_cast<float>(dsp::kSyncMaxRatio - 1.0)), v.cf(1.0f));
+    Value* prod = v.mul(phi, s);
+    Value* perr = v.fma(phi, s, v.neg(prod));
+    Value* sub = v.floor(prod);
+    Value* psi = v.add(v.sub(prod, sub), perr);
+    Value* fl = v.floor(psi);
+    sub = v.add(sub, fl);
+    psi = v.sub(psi, fl);
+    Value* ta = psi;
+    Value* tb = psi;
+    Value* mix = v.zero();
+    Value* slopeA = v.cf(1.0f);
+    Value* dadw = v.zero();
+    const float kPwSlope = static_cast<float>(-(0.5 - dsp::kPulseMinWidth));
+    if (bend) {
+      std::vector<Value*> bc = when(any(v.ne(warp, bendWarp)), [&] {
+        return std::vector<Value*>{warp, exact8(rt::Exact::Exp, v.mul(warp, v.cf(static_cast<float>(-2.0 * std::numbers::ln2))))};
+      }, [&] { return std::vector<Value*>{bendWarp, bendC}; });
+      bendWarp = bc[0];
+      bendC = bc[1];
+      Value* c = bendC;
+      Value* den = v.fma(v.sub(v.cf(1.0f), c), psi, c);
+      ta = v.div(psi, den);
+      slopeA = v.div(c, v.mul(den, den));
+      dadw = v.mul(v.mul(v.cf(static_cast<float>(2.0 * std::numbers::ln2)), slopeA), v.mul(psi, v.sub(v.cf(1.0f), psi)));
+    } else if (mirror) {
+      Value* lo = v.lt(psi, half);
+      Value* fwd = v.bnot(v.bxor(lo, v.gt(warp, v.zero())));
+      tb = v.select(fwd, psi, v.sub(v.cf(1.0f), psi));
+      mix = v.abs(warp);
+    } else {
+      Value* pw = v.fma(warp, v.cf(kPwSlope), half);
+      Value* lo = v.lt(psi, pw);
+      slopeA = v.select(lo, v.div(half, pw), v.div(half, v.sub(v.cf(1.0f), pw)));
+      ta = v.select(lo, v.mul(psi, slopeA), v.fma(v.sub(psi, pw), slopeA, half));
+      Value* dadpw = v.select(lo, v.neg(v.mul(v.mul(psi, slopeA), v.mul(slopeA, v.cf(2.0f)))),
+                              v.mul(v.sub(psi, v.cf(1.0f)), v.mul(v.mul(slopeA, slopeA), v.cf(2.0f))));
+      dadw = v.mul(dadpw, v.cf(kPwSlope));
+    }
+    // Phase distortion (pdOn): pd, the taps, their slopes, ∂a/∂pd and Δpd; prevP ← pd (0 while off).
+    std::vector<Value*> pdv = when(pdOn, [&] {
+      Value* pd = control(kPd, primed, -1.0f, 1.0f);
+      Value* g = nullptr;
+      Value* dadp = nullptr;
+      Value* sB = v.cf(1.0f);
+      Value* ta2 = pdTap(ta, pd, &g, &dadp);
+      Value* tb2 = tb;
+      if (mirror) tb2 = pdTap(tb, pd, &sB, nullptr);
+      Value* dP = v.select(primed, v.sub(pd, row(offsetof(St, prevP))), v.zero());
+      put(offsetof(St, prevP), pd);
+      return std::vector<Value*>{pd, ta2, v.mul(slopeA, g), v.mul(dadw, g), tb2, sB, dadp, dP};
+    }, [&] {
+      put(offsetof(St, prevP), v.zero());
+      return std::vector<Value*>{v.zero(), ta, slopeA, dadw, tb, v.cf(1.0f), v.zero(), v.zero()};
+    });
+    Value* pd = pdv[0];
+    ta = pdv[1];
+    slopeA = pdv[2];
+    dadw = pdv[3];
+    tb = pdv[4];
+    Value* slopeB = pdv[5];
+    Value* dadp = pdv[6];
+    Value* dP = pdv[7];
+    Value* dS = v.select(primed, v.sub(s, row(offsetof(St, prevS))), v.zero());
+    Value* dW = v.select(primed, v.sub(warp, row(offsetof(St, prevW))), v.zero());
+    put(offsetof(St, prevS), s);
+    put(offsetof(St, prevW), warp);
+    Value* rate = v.fma(phi, dS, v.mul(incDir, s));
+    Value* fold = v.zero();
+    Value* theta = v.zero();
+    Value* drive = v.zero();
+    Value* gain = v.zero();
+    Value* bias = v.zero();
+    Value* lvScale = v.cf(static_cast<float>(dsp::kLiveBandScale));
+    {
+      std::vector<Value*> f = when(foldOn, [&] {
+        Value* x = control(kFold, primed, 0.0f, 1.0f);
+        return std::vector<Value*>{x, v.mul(x, v.cf(static_cast<float>(dsp::kFoldMaxTheta)))};
+      }, [&] { return std::vector<Value*>{v.zero(), v.zero()}; });
+      fold = f[0];
+      theta = f[1];
+      std::vector<Value*> d = when(driveOn, [&] {
+        Value* x = control(kDrive, primed, 0.0f, 1.0f);
+        return std::vector<Value*>{x, v.mul(x, v.cf(static_cast<float>(dsp::kDriveMaxGain)))};
+      }, [&] { return std::vector<Value*>{v.zero(), v.zero()}; });
+      drive = d[0];
+      gain = d[1];
+      bias = when(biasOn, [&] { return std::vector<Value*>{control(kBias, primed, -1.0f, 1.0f)}; },
+                  [&] { return std::vector<Value*>{v.zero()}; })[0];
+      Value* anyOn = B_.CreateOr(foldOn, B_.CreateOr(driveOn, biasOn));
+      lvScale = when(anyOn, [&] {
+        Value* b1 = v.add(v.cf(1.0f), v.abs(bias));
+        return std::vector<Value*>{v.mul(lvScale, v.mul(v.mul(v.fma(theta, b1, v.cf(1.0f)), v.add(v.cf(1.0f), gain)), b1))};
+      }, [&] { return std::vector<Value*>{lvScale}; })[0];
+    }
+    Value* incRep = gatherF(bTop, levelBucket(v.mul(inc, osF)));
+    Value* rateRep = v.fma(v.mul(phi, dS), osF, v.mul(v.mul(incRep, dir), s));
+    Value* speedA = v.mul(v.abs(v.fma(v.fma(dadw, dW, v.mul(dadp, dP)), osF, v.mul(rateRep, slopeA))), lvScale);
+    const Lv lvA = levelsFor(speedA);
+    Value* val = readPair(lvA, ta, pk);
+    Value* speedB = v.zero();
+    if (mirror) {
+      speedB = v.mul(v.abs(v.mul(rateRep, slopeB)), lvScale);
+      val = when(any(v.ne(mix, v.zero())), [&] {
+        Value* vb = readPair(levelsFor(speedB), tb, pk);
+        return std::vector<Value*>{v.fma(mix, v.sub(vb, val), val)};
+      }, [&] { return std::vector<Value*>{val}; })[0];
+    }
+    // The value stage (valueStageS with the flags).
+    Value* y = when(biasOn, [&] {
+      Value* norm = v.div(v.cf(1.0f), v.fma(v.abs(bias), v.cf(0.5f), v.cf(1.0f)));
+      Value* w = v.mul(v.fma(bias, v.fma(val, val, v.cf(-0.5f)), val), norm);
+      return when(B_.CreateOr(foldOn, driveOn), [&] {
+        return std::vector<Value*>{v.sub(valueCore(v.add(w, bias), theta, gain), valueCore(bias, theta, gain))};
+      }, [&] { return std::vector<Value*>{w}; });
+    }, [&] { return std::vector<Value*>{valueCore(val, theta, gain)}; })[0];
+    Value* out = y;
+    if (corr) {
+      Value* ringPosP = at(offsetof(St, ringPos));
+      Value* ringPos = B_.CreateAlignedLoad(i32_, ringPosP, llvm::Align(4));
+      auto ringRow = [&](Value* slot) {
+        return B_.CreateInBoundsGEP(i8, at(offsetof(St, ring)), B_.CreateMul(B_.CreateZExt(slot, i64_), c64(32)));
+      };
+      Value* slotP = ringRow(ringPos);
+      putAt(slotP, v.add(rowAt(slotP), y));
+      Value* wrapped = v.band(primed, v.gt(v.abs(d0), half));
+      Value* ev = v.bor(wrapped, v.band(primed, v.ne(sub, row(offsetof(St, prevSub)))));
+      if (!bend) {
+        Value* prevPsi = row(offsetof(St, prevPsi));
+        Value* k = mirror ? half : v.fma(warp, v.cf(kPwSlope), half);
+        Value* on = mirror ? v.ne(mix, v.zero()) : v.ne(warp, v.zero());
+        ev = v.bor(ev, v.band(v.band(primed, on), v.bor(v.band(v.lt(prevPsi, k), v.ge(psi, k)), v.band(v.ge(prevPsi, k), v.lt(psi, k)))));
+        if (mirror) ev = v.bor(ev, v.band(primed, v.bxor(v.gt(warp, v.zero()), v.gt(v.sub(warp, dW), v.zero()))));
+      }
+      if (keep != nullptr) ev = v.band(ev, v.asF(B_.CreateSExt(keep, v.iT())));  // (a free lane's events: none)
+      llvm::BasicBlock* evB = llvm::BasicBlock::Create(C_, "wl_events", F_);
+      llvm::BasicBlock* evDone = llvm::BasicBlock::Create(C_, "wl_events_done", F_);
+      llvm::MDBuilder md(C_);
+      B_.CreateCondBr(any(ev), evB, evDone, md.createBranchWeights(1, 63));
+      B_.SetInsertPoint(evB);
+      {
+        Value* buf = evBuf();
+        auto putEv = [&](uint32_t r, Value* x) {
+          B_.CreateAlignedStore(x, B_.CreateConstInBoundsGEP1_64(i8, buf, r * 32u), llvm::Align(W == 8 ? 32 : 4));
+        };
+        putEv(dsp::kEvPhi, phi);
+        putEv(dsp::kEvPrevPhi, prevPhi);
+        putEv(dsp::kEvPsi, psi);
+        putEv(dsp::kEvPrevPsi, row(offsetof(St, prevPsi)));
+        putEv(dsp::kEvWrapped, wrapped);
+        putEv(dsp::kEvS, s);
+        putEv(dsp::kEvWarp, warp);
+        putEv(dsp::kEvFold, fold);
+        putEv(dsp::kEvInc, inc);
+        putEv(dsp::kEvPos, pos);
+        putEv(dsp::kEvRate, rate);
+        putEv(dsp::kEvSpeedA, speedA);
+        putEv(dsp::kEvSpeedB, speedB);
+        putEv(dsp::kEvPrevSpeedA, row(offsetof(St, prevSpA)));
+        putEv(dsp::kEvPrevSpeedB, row(offsetof(St, prevSpB)));
+        putEv(dsp::kEvDw, dW);
+        putEv(dsp::kEvPsiRate0, v.mul(incDir, s));
+        putEv(dsp::kEvPd, pd);
+        putEv(dsp::kEvDrive, drive);
+        putEv(dsp::kEvBias, bias);
+        Value* bits = W == 1 ? c32(1)
+                             : B_.CreateZExt(B_.CreateBitCast(v.pred(ev), llvm::Type::getInt8Ty(C_)), i32_);
+        llvm::FunctionType* ty = llvm::FunctionType::get(void_, {ptr_, ptr_, i32_, i32_}, false);
+        callPtr(ty, tabLoad(reinterpret_cast<const void*>(&dsp::wavetableLiveIrEvents)), {sp, buf, bits, c32(mode)});
+      }
+      B_.CreateBr(evDone);
+      B_.SetInsertPoint(evDone);
+      Value* outP = ringRow(B_.CreateAnd(B_.CreateAdd(ringPos, c32(dsp::kLiveCorrHalf)), c32(7)));
+      out = rowAt(outP);
+      putAt(outP, v.zero());
+      B_.CreateAlignedStore(B_.CreateAnd(B_.CreateAdd(ringPos, c32(1)), c32(7)), ringPosP, llvm::Align(4));
+      put(offsetof(St, prevSub), sub);
+      put(offsetof(St, prevSpA), speedA);
+      put(offsetof(St, prevSpB), speedB);
+    }
+    put(offsetof(St, prevPsi), psi);
+    put(offsetof(St, prevPhase), phi);
+    put(offsetof(St, primed), v.ones());
+    if (bend) {  // (a cache: every lane's, as the 8-lane run keeps it)
+      B_.CreateAlignedStore(bendWarp, at(offsetof(St, bendW)), llvm::Align(al));
+      B_.CreateAlignedStore(bendC, at(offsetof(St, bendC)), llvm::Align(al));
+    }
+    // a.last: the controls' values become the previous ones (this frame's inputs).
+    for (uint32_t c = 0; c < 6; ++c) put(prevCtlOff(c), ctlIn[c]);
+    if (keep != nullptr) out = B_.CreateSelect(keep, out, v.zero());
+    if (W == 1 && voice_) out = B_.CreateInsertElement(llvm::Constant::getNullValue(llvm::FixedVectorType::get(f32_, 8)), out, uint64_t{0});
+    return out;
+  }
+  // The event rows of a generated Wavetable frame (SW.J2): one per function, in its entry block.
+  Value* evBuf() {
+    if (evBuf_ == nullptr) {
+      llvm::IRBuilder<> eb(entryTerm_);
+      evBuf_ = eb.CreateAlloca(llvm::ArrayType::get(f32_, 8 * dsp::kEvRows));
+      evBuf_->setAlignment(llvm::Align(32));
+    }
+    return evBuf_;
   }
 
   // The pair's prepare / step (callWhich_ 1 / 2) for Spl mask `mask`.
@@ -4123,6 +4742,9 @@ private:
   std::map<uint32_t, Value*> framesF_;  // TMM.6: regionFrames(), per oversample factor
   Value* meterOn_ = nullptr;  // i1: this block is metered (T4.5)
   llvm::AllocaInst *kargs_ = nullptr, *inArr_ = nullptr, *outArr_ = nullptr, *slot_ = nullptr;
+  llvm::AllocaInst* evBuf_ = nullptr;  // SW.J2
+  uint32_t wlRamped_ = 0;              // SW.J2: emitWaveLiveInline's ramped inputs and their opActive
+  Value* wlOpActive_ = nullptr;
   llvm::AllocaInst *chainArgs_ = nullptr, *chainIn_ = nullptr, *chainOut_ = nullptr, *chainList_ = nullptr;  // SW.2
   std::unordered_map<uint32_t, Value*> bufBase_, extPtr_, tabLoad_, statePtr_;
   Value* sideBase_[3] = {nullptr, nullptr, nullptr};  // TX.smooth-fix1: the ramp side table (global, half 0, half 1)
@@ -4136,6 +4758,11 @@ private:
   // SW.J1: PQ_JIT_INLINE_CURVES=0 calls the curve kernel in loops instead (a benchmark's A/B; read once per compile).
   const bool curvesInlineOn_ = [] {
     const char* e = std::getenv("PQ_JIT_INLINE_CURVES");
+    return e == nullptr || *e != '0';
+  }();
+  // SW.J2: PQ_JIT_INLINE_WAVETABLE=0 calls the live Wavetable's step in loops instead (an A/B switch; read once per compile).
+  const bool waveLiveInlineOn_ = [] {
+    const char* e = std::getenv("PQ_JIT_INLINE_WAVETABLE");
     return e == nullptr || *e != '0';
   }();
   std::map<std::tuple<int, uint32_t, unsigned>, Value*> inv_;
