@@ -100,6 +100,7 @@ struct CompileStats {
   uint32_t calledOps = 0;       // schedule ops that call a dsp kernel or a runtime helper
   uint32_t chainedOps = 0;      // inline ops that run in a chain: one loop over frames for several regions (OP.5)
   uint32_t steadyLoops = 0;     // DQ.1c: frame loops with a steady-frames check (codegen.cpp emitSteady); fresh compiles only
+  uint32_t framePairs = 0;      // CP.4: per-frame kernel calls made through a pair (dsp::KernelFramePair); fresh compiles only
   uint32_t pairedStages = 0;    // voice stages that got a two-group function (VoiceCode::Pairs*, T1b.2)
   uint64_t objectBytes = 0;     // size of the machine-code object(s) linked
   uint32_t objects = 0;         // machine-code objects linked: PX.5, one per distinct stage code

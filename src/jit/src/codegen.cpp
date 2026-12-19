@@ -3,6 +3,7 @@
 #include "codegen.h"
 
 #include <llvm/ADT/FloatingPointMode.h>
+#include <cstdlib>
 #include <llvm/IR/Attributes.h>
 #include <llvm/IR/BasicBlock.h>
 #include <llvm/IR/Constants.h>
@@ -1873,7 +1874,8 @@ private:
     switch (op.kind) {
       case g::OpKind::Kernel: {
         const bool control = s_.regions[regionOf(i)].kind == g::RegionKind::Control;
-        fn = reinterpret_cast<const void*>(dsp::findKernel(op.kernel, control ? 8u : op.lanes, op.splMask));
+        fn = callWhich_ != 0 ? pairFn(op, op.splMask)
+                             : reinterpret_cast<const void*>(dsp::findKernel(op.kernel, control ? 8u : op.lanes, op.splMask));
         if (op.state != g::kNone) state = op.kernel == Atom::ParamRamp ? statePtrHere(op.state, h) : statePtr(op.state, h);
         if (L_.opInfo[i] != g::kNone) resource = tabSlot(L_.opInfo[i]);
         break;
@@ -1956,7 +1958,8 @@ private:
     }
     Value* fnV = tabLoad(fn);
     if (ramped != 0) {
-      const void* fnRamp = reinterpret_cast<const void*>(dsp::findKernel(op.kernel, op.lanes, op.splMask & ~ramped));
+      const void* fnRamp = callWhich_ != 0 ? pairFn(op, op.splMask & ~ramped)
+                                           : reinterpret_cast<const void*>(dsp::findKernel(op.kernel, op.lanes, op.splMask & ~ramped));
       fnV = B_.CreateSelect(opActive, tabLoad(fnRamp), fnV);
     }
     if (op.kind == g::OpKind::Kernel && dsp::kernelInfo(op.kernel).readsLanes) {
@@ -2598,10 +2601,55 @@ private:
       emitWavetableSine(i, fr);
       return;
     }
-    emitCall(i, fr.t, c32(1));
+    if (const dsp::KernelFramePair fp = framePairOf(i); fp.step != nullptr) {
+      if (fp.prepare != nullptr) {  // at the block's first frame (the loop's frames start there: not a bounded one)
+        llvm::BasicBlock* prep = llvm::BasicBlock::Create(C_, "frame_prepare", F_);
+        llvm::BasicBlock* go = llvm::BasicBlock::Create(C_, "frame_step", F_);
+        llvm::MDBuilder md(C_);
+        B_.CreateCondBr(B_.CreateICmpEQ(fr.t, llvm::ConstantInt::get(fr.t->getType(), 0)), prep, go, md.createBranchWeights(1, 63));
+        B_.SetInsertPoint(prep);
+        callWhich_ = 1;
+        emitCall(i, fr.t, c32(1));
+        B_.CreateBr(go);
+        B_.SetInsertPoint(go);
+      }
+      callWhich_ = 2;
+      emitCall(i, fr.t, c32(1));
+      callWhich_ = 0;
+      ++res_.framePairs;
+    } else {
+      emitCall(i, fr.t, c32(1));
+    }
     const g::Op& op = s_.ops[i];
     if (fr.map)
       for (const g::Operand& o : s_.outputsOf(op)) fr.map->erase(o.index);
+  }
+  // CP.4 (pq/dsp/atoms.h "KernelFramePair"): a kernel with a per-frame pair, called a frame at a time in a per-sample
+  // Loop region — not a run-time bounded one (its per-frame stretches do not start at the block's first frame), not a
+  // solve body, not a pass op: `prepare` at the block's first frame, then `step` each frame, in the kernel's place (the
+  // same KernelArgs; an op reading moving ramps selects its ramp form's pair as it selects the kernel's, so both forms
+  // must have a step and agree on having a prepare). The interpreter calls the kernel.
+  dsp::KernelFramePair framePairOf(uint32_t i) const {
+    const g::Op& op = s_.ops[i];
+    if (!framePairsOn_ || op.kind != g::OpKind::Kernel || body_[i]) return {};
+    const g::Region& reg = s_.regions[regionOf(i)];
+    if (reg.kind != g::RegionKind::Loop || bounded(reg) || !perFrame(reg) || isPassOp(i)) return {};
+    const dsp::KernelFramePair p = dsp::findKernelFramePair(op.kernel, op.lanes, op.splMask);
+    if (p.step == nullptr) return {};
+    uint32_t ramped = 0;
+    const auto ins = s_.inputs(op);
+    for (uint32_t j = 0; j < ins.size() && j < 32; ++j)
+      if (rampIndexOf(ins[j]) != g::kNone) ramped |= 1u << j;
+    if (ramped != 0) {
+      const dsp::KernelFramePair r = dsp::findKernelFramePair(op.kernel, op.lanes, op.splMask & ~ramped);
+      if (r.step == nullptr || (r.prepare == nullptr) != (p.prepare == nullptr)) return {};
+    }
+    return p;
+  }
+  // The pair's prepare / step (callWhich_ 1 / 2) for Spl mask `mask`.
+  const void* pairFn(const g::Op& op, uint32_t mask) const {
+    const dsp::KernelFramePair p = dsp::findKernelFramePair(op.kernel, op.lanes, mask);
+    return reinterpret_cast<const void*>(callWhich_ == 1 ? p.prepare : p.step);
   }
 
   // TMM.12-fix1: wavetable_pos in a per-sample loop (a feedback loop through a Wavetable: the Meta Operator's
@@ -3962,6 +4010,12 @@ private:
   std::unordered_map<uint32_t, Value*> bufBase_, extPtr_, tabLoad_, statePtr_;
   Value* sideBase_[3] = {nullptr, nullptr, nullptr};  // TX.smooth-fix1: the ramp side table (global, half 0, half 1)
   llvm::Instruction* hoistIP_ = nullptr;
+  uint8_t callWhich_ = 0;  // CP.4: 1 / 2: a per-frame pair's prepare / step in the kernel's place (emitFrameOp)
+  // CP.4: PQ_JIT_FRAME_PAIRS=0 compiles the kernels' own calls instead (a benchmark's A/B; read once per compile).
+  const bool framePairsOn_ = [] {
+    const char* e = std::getenv("PQ_JIT_FRAME_PAIRS");
+    return e == nullptr || *e != '0';
+  }();
   std::map<std::tuple<int, uint32_t, unsigned>, Value*> inv_;
 };
 

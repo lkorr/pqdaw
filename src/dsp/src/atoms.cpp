@@ -256,6 +256,14 @@ KernelFn findKernel(Atom a, uint32_t lanes, uint32_t splMask) noexcept {
   return findTableKernel(a, lanes, spec);
 }
 
+KernelFramePair findKernelFramePair(Atom a, uint32_t lanes, uint32_t splMask) noexcept {  // RT-safe
+  if (findKernel(a, lanes, splMask) == nullptr) return {};  // (the same combinations as the kernel)
+  const uint32_t spec = splMask & kernelInfo(a).splSpecMask;
+  using namespace detail;
+  if (const KernelFramePair p = findWaveLiveFramePair(a, lanes); p.step != nullptr) return p;
+  return findCurveFramePair(a, lanes, spec);
+}
+
 LaneStateInfo laneStateInfo(Atom a) noexcept {  // RT-safe
   // Every stateful atom is listed: a new one gets no default (tests/dsp/test_lane_state.cpp fails until it is added).
   switch (a) {

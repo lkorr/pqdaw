@@ -982,6 +982,7 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
   st.calledOps = gen->calledOps;
   st.chainedOps = gen->chainedOps;
   st.steadyLoops = gen->steadyLoops;
+  st.framePairs = gen->framePairs;
   Key irHash;
   if (cc.verify) {
     std::string text;

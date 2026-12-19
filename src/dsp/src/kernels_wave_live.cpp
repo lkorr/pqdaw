@@ -1305,6 +1305,8 @@ void clearFreeLanes(WavetableLiveState& s, float* out, uint32_t n, uint32_t acti
 }
 
 bool allZero(const float* p, uint32_t n) noexcept {
+  if (n == 8)  // CP.4: one compare (a per-frame call asks this eight times a frame): != 0 as below, NaN included
+    return _mm256_movemask_ps(_mm256_cmp_ps(_mm256_loadu_ps(p), _mm256_setzero_ps(), _CMP_NEQ_UQ)) == 0;
   for (uint32_t i = 0; i < n; ++i)
     if (p[i] != 0.0f) return false;
   return true;
@@ -1364,6 +1366,92 @@ void wavetableLiveK(const KernelArgs& k) noexcept {  // RT-safe
   for (uint32_t l = 0; l < L; ++l) inc[l] = s.prevDelta[l] * static_cast<float>(os);
   const bool phSpl = splBit(k.splMask, 0);
   tap->write(s.group, L, k.in[0], phSpl ? 0u : L * os, phSpl ? k.frames : k.frames / os, true, position, inc);
+}
+
+// ---- CP.4: the per-frame pair (atoms.h "KernelFramePair") ------------------------------------------------------
+// A feedback loop through the live Wavetable inside its ×16 region calls it one inner frame a call (BR.B); per call
+// wavetableLiveK then pays its layers (liveSmall's per-lane copies and zero fills, liveDispatch, liveSpan's fade
+// bookkeeping and argument copies) around one frame of liveRun. The pair runs that frame with the layers flattened:
+// `prepare` (each block, before the loop's first frame) reads the warp mode and the corrections (const inputs) into
+// the state; `step` runs liveRun directly on the state in place — the 1-lane form for a lone voice on lane 0 (what
+// liveSmall does then), the group form otherwise (2 + voices: liveDispatch<S8> and the sparse form's free-lane
+// clearing; a 1-lane op) — and falls back to wavetableLiveK where a frame needs more: a table crossfade or a new
+// table (frameTableFade would act), a watched tap, the lone voice on another lane, a lane that ran before and is free
+// now. The same operations on the same values as the kernel's frames == 1 call, so the same bits
+// (tests/dsp/test_wave_live.cpp CP.4).
+uint32_t liveVariant(const KernelArgs& k) noexcept {
+  const float modeF = k.in[8][0];
+  const uint32_t mode = modeF >= 1.5f ? 2u : modeF >= 0.5f ? 1u : 0u;
+  return mode * 2 + (k.in[9][0] != 0.0f ? 1u : 0u);
+}
+
+template <uint32_t L>
+void wavetableLivePrepare(const KernelArgs& k) noexcept {  // RT-safe (no allocation; any block)
+  auto& s = *static_cast<WavetableLiveState*>(k.state);
+  s.stepVariant = liveVariant(k) + 1;
+  // The oversampling factor the table and the state's rate give, for the table generation it was worked out for.
+  const FrameTableSlot::Entry& e = *static_cast<const FrameTableSlot*>(k.resource)->acquire();
+  s.stepOs = liveFactor(s.sampleRate, e.view);
+  s.stepOsGen = e.generation;
+}
+
+template <class S, WarpMode M, bool kCorr>
+void liveRunVariant(const FrameTableView& t, WavetableLiveState& s, const LiveArgs& a, float* out) noexcept {  // RT-safe
+  liveRun<S, M, kCorr>(t, s, a, 1, out);
+}
+template <class S>
+void liveRunOne(uint32_t variant, const FrameTableView& t, WavetableLiveState& s, const LiveArgs& a, float* out) noexcept {
+  switch (variant) {
+    case 0: return liveRunVariant<S, WarpMode::Bend, false>(t, s, a, out);
+    case 1: return liveRunVariant<S, WarpMode::Bend, true>(t, s, a, out);
+    case 2: return liveRunVariant<S, WarpMode::Mirror, false>(t, s, a, out);
+    case 3: return liveRunVariant<S, WarpMode::Mirror, true>(t, s, a, out);
+    case 4: return liveRunVariant<S, WarpMode::PulseWidth, false>(t, s, a, out);
+    default: return liveRunVariant<S, WarpMode::PulseWidth, true>(t, s, a, out);
+  }
+}
+
+template <uint32_t L>
+void wavetableLiveStep(const KernelArgs& k) noexcept {  // RT-safe; frames == 1
+  auto& s = *static_cast<WavetableLiveState*>(k.state);
+  const auto& slot = *static_cast<const FrameTableSlot*>(k.resource);
+  const FrameTableSlot::Entry& e = *slot.acquire();
+  const uint32_t active = L == 8 ? k.laneMask & 0xFFu : 1u;
+  const uint32_t occupied = static_cast<uint32_t>(std::popcount(active));
+  const bool sparse = L == 8 && occupied <= kLiveSparseLanes;
+  const uint32_t ran = L == 8 ? static_cast<uint32_t>(_mm256_movemask_ps(_mm256_load_ps(s.primed))) : 0u;
+  // (frameTableFade would act; the tap; liveSmall's scratch lane or its clearing: the kernel's own call)
+  if (k.frames != 1 || s.fadeLeft != 0 || s.generation != e.generation || slot.tap()->wanted() ||
+      (sparse && occupied == 1 && (active != 1u || (ran & ~active & 0xFFu) != 0)) || (L == 8 && occupied == 0)) {
+    wavetableLiveK<L>(k);
+    return;
+  }
+  LiveArgs a;
+  for (uint32_t i = 0; i < kLiveInputs; ++i) a.in[i] = k.in[i];
+  a.spl = k.splMask;
+  a.f0 = 0;
+  a.total = 1;
+  a.last = true;
+  a.foldOn = !(splBit(k.splMask, 3) && allZero(k.in[3], L) && allZero(s.prevCtl[kCtlFold], L));
+  a.pdOn = !(splBit(k.splMask, 5) && allZero(k.in[5], L) && allZero(s.prevCtl[kCtlPd], L));
+  a.driveOn = !(splBit(k.splMask, 6) && allZero(k.in[6], L) && allZero(s.prevCtl[kCtlDrive], L));
+  a.biasOn = !(splBit(k.splMask, 7) && allZero(k.in[7], L) && allZero(s.prevCtl[kCtlBias], L));
+  a.os = static_cast<float>(s.stepVariant != 0 && s.stepOsGen == e.generation ? s.stepOs : liveFactor(s.sampleRate, e.view));
+  const uint32_t variant = s.stepVariant != 0 ? s.stepVariant - 1 : liveVariant(k);
+  if constexpr (L == 8) {
+    if (sparse && occupied == 1) {  // liveSmall's in-place lane 0: the 1-lane run, the other lanes' outputs 0
+      float* out = k.out[0];
+      _mm256_storeu_ps(out, _mm256_setzero_ps());
+      alignas(32) float o1[8];
+      liveRunOne<S1>(variant, e.view, s, a, o1);
+      out[0] = o1[0];
+      return;
+    }
+    liveRunOne<S8>(variant, e.view, s, a, k.out[0]);
+    if (sparse) clearFreeLanes(s, k.out[0], 1, active);
+  } else {
+    liveRunOne<S1>(variant, e.view, s, a, k.out[0]);
+  }
 }
 
 // ---- wavetable_shape --------------------------------------------------------------------------------------------
@@ -1694,6 +1782,12 @@ KernelFn findWaveLiveKernel(Atom a, uint32_t lanes, uint32_t) noexcept {
     case Atom::WavetableShape: return lanes == 1 ? &wavetableShapeK<1> : &wavetableShapeK<8>;
     default: return nullptr;
   }
+}
+
+KernelFramePair findWaveLiveFramePair(Atom a, uint32_t lanes) noexcept {  // CP.4
+  if (a != Atom::WavetableLive || (lanes != 1 && lanes != 8)) return {};
+  return lanes == 1 ? KernelFramePair{&wavetableLivePrepare<1>, &wavetableLiveStep<1>}
+                    : KernelFramePair{&wavetableLivePrepare<8>, &wavetableLiveStep<8>};
 }
 
 }  // namespace detail

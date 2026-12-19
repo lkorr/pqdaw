@@ -537,6 +537,20 @@ InlineForm inlineForm(Atom a) noexcept;  // RT-safe
 // nullptr for an unsupported combination. RT-safe (table lookup), though callers normally do it off-thread.
 KernelFn findKernel(Atom a, uint32_t lanes, uint32_t splMask) noexcept;
 
+// CP.4 (ticket 2026-12-17_23-52-58): an optional PER-FRAME PAIR for a heavy kernel that a per-sample Loop region (a
+// feedback loop through it, BR.B) calls one frame at a time. The generated code (pq/jit codegen "Per-frame pairs") calls
+// `prepare` at the loop's first frame of each block, then `step` for every frame (that first one too), each with the
+// KernelArgs the kernel's own call would get (frames 1). `prepare` may keep in the op's state what the block's frames
+// share — read only from const inputs, the resource and the lane mask — must not allocate and is safe to call every
+// block (or not at all: `step` then works it out itself); `step` gives exactly what the kernel gives for that frame (the
+// same bits, the same state after it), falling back to the kernel itself where its own path is needed. The interpreter
+// calls the kernel. Either may be null; no `step`: no pair. RT-safe (table lookup), the same arguments as findKernel.
+struct KernelFramePair {
+  KernelFn prepare = nullptr;
+  KernelFn step = nullptr;
+};
+KernelFramePair findKernelFramePair(Atom a, uint32_t lanes, uint32_t splMask) noexcept;
+
 // SW.2 (SW-B-04): `n` consecutive 1-lane calls of one slice (calls[k] the KernelArgs its kernel would get, the same
 // frames): `svf` calls, and `signal_tap` sinks where bit k of `sinks` is set, with exactly their results. Where every
 // svf call is param rate (cutoff, q and gain Spl) with one float section, they run in one frame loop in their order,
