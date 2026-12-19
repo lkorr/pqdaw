@@ -140,6 +140,38 @@ TEST_CASE("CV.1 convolve: white noise against a double-precision direct convolut
     }
 }
 
+TEST_CASE("SW.J4 convolve: bursts between exact silences (skipped windows, multiply-adds, inverse transforms) against a double direct convolution") {
+  // Bursts of noise (one channel at a time too) separated by silences shorter and longer than every level's window,
+  // so that some periods have no term, some only old ones, and windows straddle a burst's edges.
+  for (uint32_t len : {300u, 7000u, 60000u}) {
+    const ConvIr ir = noiseIr(len, 2, 13 * len);
+    auto e = ConvEngine::build(ir);
+    const size_t n = 90000;
+    std::vector<std::vector<float>> in(2, std::vector<float>(n, 0.0f));
+    std::mt19937 rng(9);
+    std::uniform_real_distribution<float> u(-1.0f, 1.0f);
+    const size_t bursts[][3] = {{0, 500, 3}, {700, 900, 1}, {5000, 5100, 2}, {30000, 31000, 3}, {31064, 31070, 3},
+                                {70000, 70001, 1}};
+    for (const auto& b : bursts)
+      for (size_t i = b[0]; i < b[1]; ++i)
+        for (uint32_t c = 0; c < 2; ++c)
+          if ((b[2] >> c) & 1u) in[c][i] = u(rng);
+    const auto out = render(*e, in, 0, {128, 77, 512, 1});
+    for (uint32_t c = 0; c < 2; ++c) {
+      const std::vector<float>& h = ir.ch[c];
+      double err = 0.0, peak = 0.0;
+      for (size_t i = 0; i < n; i += 5) {
+        double ref = 0.0;
+        for (size_t k = 0; k < h.size() && k <= i; ++k) ref += static_cast<double>(h[k]) * in[c][i - k];
+        err = std::max(err, std::fabs(out[c][i] - ref));
+        peak = std::max(peak, std::fabs(ref));
+      }
+      INFO("IR " << len << ", channel " << c << ": " << 20.0 * std::log10(err / peak) << " dB");
+      CHECK(err / peak <= 1e-5);
+    }
+  }
+}
+
 TEST_CASE("CV.1 convolve: zero latency — a one-tap IR passes the input bit for bit; an impulse's first output is h[0]") {
   ConvIr one;
   one.channels = 1;
