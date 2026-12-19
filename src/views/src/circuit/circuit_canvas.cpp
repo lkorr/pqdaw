@@ -3704,7 +3704,8 @@ void CircuitCanvas::paint(ui::PaintContext& ctx) {
       if (!free) continue;
       placed.push_back(box);
       dl.addRoundedRectFilled(box, ctx.scale.exact(2.0f), ui::withAlpha(theme->surface.sunken, 225));
-      ui::TextSystem::drawRun(dl, run, {x0 + pillPad, std::round(y0 + lh - std::round(ctx.scale.exact(3.5f)))}, dimIf(lb.node, C.symbolText));
+      // (SW.U2: the chrome's text on the chrome's sunken pill: Cream Board's pill is light)
+      ui::TextSystem::drawRun(dl, run, {x0 + pillPad, std::round(y0 + lh - std::round(ctx.scale.exact(3.5f)))}, dimIf(lb.node, theme->text.primary));
       ++st.labelsPainted;
     }
   }

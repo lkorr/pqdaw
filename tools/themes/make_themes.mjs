@@ -58,6 +58,23 @@ function fromLch({L, C, h}, a = 255) {
   }
 }
 const clamp01 = (v) => Math.max(0, Math.min(1, v));
+// WCAG 2.x contrast (as pq::ui::contrastRatio).
+const relLum = ({r, g, b}) => 0.2126 * lin(r / 255) + 0.7152 * lin(g / 255) + 0.0722 * lin(b / 255);
+const contrast = (x, y) => {
+  const a = relLum(x), b = relLum(y);
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+};
+// SW.U2: `hex` darkened in OKLCH (hue kept) until it reads at `min`:1 on `bgHex` (a data colour drawn as text on a
+// light ground: the MOS views' interval and mode labels on Cream Board).
+function darkenTo(hex, bgHex, min) {
+  const c = parse(hex), bg = parse(bgHex);
+  const lch = toLch(c);
+  for (let L = lch.L; L > 0.05; L -= 0.01) {
+    const d = fromLch({L, C: lch.C, h: lch.h}, c.a);
+    if (contrast(d, bg) >= min) return fmt(d);
+  }
+  return fmt({r: 0, g: 0, b: 0, a: c.a});
+}
 
 // --- token classes --------------------------------------------------------------------------------------------------
 // Device panels and faces: their normal form unless a recipe restyles devices.
@@ -181,6 +198,11 @@ function make(r) {
     colors['clip.selectedBorder'] = '#1C1414';
     colors['arrangement.playhead'] = '#1C1414';
     colors['arrangement.loopEdge'] = '#3A2E2A';
+    // SW.U2: the MOS views' data colours are also their label text: darkened until they read on the cream chart.
+    for (const k of ['altUp', 'altDown', 'ji', 'modmos', 'info', 'modeName', 'parent', 'child', 'tonic'])
+      colors['mosCircle.' + k] = darkenTo(colors['mosCircle.' + k], colors['mosCircle.background'], 4.5);
+    for (const k of ['edoText', 'edoHardness'])
+      colors['mosChart.' + k] = darkenTo(colors['mosChart.' + k], colors['mosChart.background'], 4.5);
   }
   return out;
 }

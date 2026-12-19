@@ -290,6 +290,7 @@ void LiveBox::paint(PaintContext& ctx) {
   frame(ctx.dl, r, v.hover || v.pressed ? paint::hoverOf(m.field) : m.field, v.focus ? th->field.borderFocus : m.boxBorder);
   const IRect in = paint::inset(r, 1);
   const double n = normalized();
+  IRect bar{};  // SW.U2: the value bar the digits may sit on (volume, sends)
   if (!in.empty()) {
     if (kind_ == Kind::Delay) {
       // T6.6: no bar (a delay is not a level)
@@ -304,26 +305,49 @@ void LiveBox::paint(PaintContext& ctx) {
       if (b > a) ctx.dl.addRectFilled(IRect{a, by, b - a, bh}.toRect(), m.panFill);  // centred: no bar ("C" says it)
     } else {
       const int32_t w = static_cast<int32_t>(std::lround(n * static_cast<double>(in.w)));
-      if (w > 0) ctx.dl.addRectFilled(IRect{in.x, in.y, w, in.h}.toRect(), kind_ == Kind::Volume ? m.volumeFill : m.sendFill);
+      if (w > 0) {
+        bar = IRect{in.x, in.y, w, in.h};
+        ctx.dl.addRectFilled(bar.toRect(), kind_ == Kind::Volume ? m.volumeFill : m.sendFill);
+      }
     }
   }
   const ThemeFonts* f = ctx.res.uiFonts;
   if (!f) return;
-  const Rgba ink = v.pressed ? th->accent.primary : m.fieldText;
+  // SW.U2: the digits over the bar must read on it too (Cream Board's teal volume bar took its dark digits at 3.3:1):
+  // where the field's ink does not reach 4.5:1 on the bar, the part over the bar takes ui::textOn's ink — two clipped
+  // passes over the same text.
+  const Rgba barFill = kind_ == Kind::Volume ? m.volumeFill : m.sendFill;
+  if (bar.empty() || ui::contrastRatio(m.fieldText, barFill) >= 4.5)
+    return paintText(ctx, v.pressed ? th->accent.primary : m.fieldText, m.fieldText);
+  const Rgba onBar = ui::textOn(*th, barFill);
+  ctx.dl.pushClip(bar.toRect());
+  paintText(ctx, onBar, onBar);
+  ctx.dl.popClip();
+  const IRect rest{bar.right(), r.y, r.right() - bar.right(), r.h};
+  if (rest.w > 0) {
+    ctx.dl.pushClip(rest.toRect());
+    paintText(ctx, v.pressed ? th->accent.primary : m.fieldText, m.fieldText);
+    ctx.dl.popClip();
+  }
+}
+
+void LiveBox::paintText(ui::PaintContext& ctx, Rgba ink, Rgba label) const {
+  const ThemeFonts* f = ctx.res.uiFonts;
+  const IRect r = rect();
   if (!letter_.empty()) {
     const int32_t lw = ctx.scale.px(11.0f);
-    paint::text(ctx, f->numeric, {r.x, r.y, lw + ctx.scale.px(2.0f), r.h}, letter_, withAlpha(m.fieldText, 200), TextAlign::Center,
+    paint::text(ctx, f->numeric, {r.x, r.y, lw + ctx.scale.px(2.0f), r.h}, letter_, withAlpha(label, 200), TextAlign::Center,
                 ctx.scale.px(2.0f), 0);
     paint::text(ctx, f->numeric, {r.x + lw, r.y, r.w - lw, r.h}, valueText(), ink, TextAlign::Center, 0, ctx.scale.px(2.0f));
     return;
   }
   if (kind_ == Kind::Delay && ctx.res.text) {  // M6 review L21: named in the field ("Delay   0.0 ms") where it fits
     std::string val = valueText();
-    const int32_t pad = ctx.scale.px(3.0f), label = ctx.res.text->measure(f->small, "Delay");
+    const int32_t pad = ctx.scale.px(3.0f), labelW = ctx.res.text->measure(f->small, "Delay");
     // In a narrow strip the unit goes first ("Delay -12.5"; the info text says milliseconds).
-    if (label + ctx.res.text->measure(f->numeric, val) + 3 * pad > r.w && val.ends_with(" ms")) val.resize(val.size() - 3);
-    if (label + ctx.res.text->measure(f->numeric, val) + 3 * pad <= r.w) {
-      paint::text(ctx, f->small, r, "Delay", withAlpha(m.fieldText, 170), TextAlign::Left, pad, 0);
+    if (labelW + ctx.res.text->measure(f->numeric, val) + 3 * pad > r.w && val.ends_with(" ms")) val.resize(val.size() - 3);
+    if (labelW + ctx.res.text->measure(f->numeric, val) + 3 * pad <= r.w) {
+      paint::text(ctx, f->small, r, "Delay", withAlpha(label, 170), TextAlign::Left, pad, 0);
       paint::text(ctx, f->numeric, r, val, ink, TextAlign::Right, 0, pad);
       return;
     }

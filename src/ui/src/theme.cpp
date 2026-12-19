@@ -394,8 +394,11 @@ double contrastRatio(Rgba fg, Rgba bg) noexcept {
   return (std::max(a, b) + 0.05) / (std::min(a, b) + 0.05);
 }
 
-Rgba clipTextFor(const Theme& t, Rgba fill) noexcept {
-  return contrastRatio(t.clip.text, fill) >= contrastRatio(t.clip.textLight, fill) ? t.clip.text : t.clip.textLight;
+Rgba textOn(const Theme& t, Rgba fill) noexcept {
+  const double dark = contrastRatio(t.clip.text, fill), light = contrastRatio(t.clip.textLight, fill);
+  if (std::max(dark, light) >= 4.5) return dark >= light ? t.clip.text : t.clip.textLight;
+  constexpr Rgba kBlack = rgba(0, 0, 0), kWhite = rgba(255, 255, 255);
+  return contrastRatio(kBlack, fill) >= contrastRatio(kWhite, fill) ? kBlack : kWhite;
 }
 
 // --- fonts ----------------------------------------------------------------------------------------------

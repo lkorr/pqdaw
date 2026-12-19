@@ -40,6 +40,7 @@ pq_add_module(pq_doc
     src/edit_groups.cpp
     src/edit_blocks.cpp
     src/modules.cpp
+    src/module_help.cpp
     src/edit_panels.cpp
     src/panel.cpp
     src/edit_paths.cpp

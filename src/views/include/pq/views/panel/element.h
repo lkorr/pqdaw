@@ -73,6 +73,9 @@ struct BoundInfo {
   bool isSwitch = false;  // a bool param / a 0 … 1 step-1 setting
   int32_t steps = 0;      // discrete positions (≥ 2), 0: continuous
   bool curveSwitched = false;  // GU.13: a control switched off its declared curve (Knob Curve): the knob shows its glyph
+  // SW.U2: what the control does, in a line (doc::controlHelp of its module and name; static text), for the info view;
+  // "": none known (the element's own "help" style field may still give one).
+  std::string_view help;
   // Changes whenever the target resolved the binding again (its block changed): what an element caches from it (its
   // label, a readout's text) is keyed on it.
   uint64_t generation = 0;

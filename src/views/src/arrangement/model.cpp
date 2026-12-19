@@ -478,7 +478,7 @@ ui::Rgba Model::clipTextColour(const ui::Theme& th, ui::Rgba fill) {
   for (const TextColour& t : textColours_)
     if (t.theme == &th && t.fill == fill) return t.text;
   TextColour& slot = textColours_[textNext_++ % std::size(textColours_)];
-  slot = {fill, ui::clipTextFor(th, fill), &th};
+  slot = {fill, ui::textOn(th, fill), &th};
   return slot.text;
 }
 

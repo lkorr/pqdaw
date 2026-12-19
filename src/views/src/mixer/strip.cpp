@@ -817,7 +817,7 @@ void MixerStrip::paint(PaintContext& ctx) {
   const Rgba col = hex(colour_);
   dl.addRectFilled(title.toRect(), col);
   if (const ThemeFonts* f = ctx.res.uiFonts)
-    paint::text(ctx, f->bodyStrong, title, title_, clipTextFor(*th, col), TextAlign::Left, ctx.scale.px(5.0f), ctx.scale.px(3.0f));
+    paint::text(ctx, f->bodyStrong, title, title_, textOn(*th, col), TextAlign::Left, ctx.scale.px(5.0f), ctx.scale.px(3.0f));
   if (meter_ && meter_->visible()) dl.addRectFilled(meter_->rect().toRect(), m.meterWell);
 }
 

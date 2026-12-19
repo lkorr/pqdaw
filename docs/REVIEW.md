@@ -4499,3 +4499,15 @@ Per display (how it was drawn → what was wrong → what changed):
   each, every frame. Selected / hovered: the frame takes the selection / hover colour.
 - Judge: golden project-patch-far (64 tracks fitted). Zoom out from one band towards the whole project: the switch to
   tiles happens where the controls are a couple of px; check it does not pop visibly. Not checked in the live app.
+
+## 2026-12-19 · SW.U2 · UI round 2 (task/SW.U2-ui-round2)
+- What: every control of every built-in module's panel now says what it does in the info view ("<what it does>. Now:
+  <value>. Range <min> to <max>." — the range for continuous controls, a switch as Off / On, a menu / tabs by its item
+  name instead of a bare index). The mixer's volume / send boxes: the digits over the value bar take light or dark ink
+  by contrast where the field's ink does not reach 4.5:1 on the bar (Cream Board's dark digits on teal; Slate's cream
+  digits on teal were 4.2:1, now white there). Any text on a track / clip colour that reaches neither the dark nor the
+  light clip ink at 4.5:1 falls back to black / white (ui::textOn). Cream Board: the circuit's port / band name pills
+  drew light text on its light pill (now the chrome's text); the MOS circle and chart's interval / mode labels darkened
+  until they read on the cream chart.
+- Judge: hover knobs of a few modules (Compressor, Sampler in Granular, the LFO) and read the Info view; the mixer in
+  Cream Board and Slate; the MOS circle in Cream Board. Not checked in the live app.

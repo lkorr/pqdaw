@@ -907,6 +907,7 @@ BlockSet wavetableSynthBlocks(IdSource& ids, DeviceId inGroup, WavetableSynthRol
   PanelElement tabs = element(r.tabs, "tabs", 8, 8, 232, 18, {});
   tabs.bindings.clear();
   tabs.setField(styleText("items", kSynthTabs));
+  tabs.setField(styleText("help", "Which part of the synth the panel shows: the oscillator, the envelope or one of the two LFOs"));  // SW.U2
   panel.elements.push_back(std::move(tabs));
   const std::string vp(kValueParam);
   r.pitchKnob = 3;
@@ -1662,6 +1663,7 @@ BlockSet operatorBlocks(IdSource& ids, const StockModuleOptions& o) {
   PanelElement t = element(tabs, "tabs", 204, 8, 258, 16, {});
   t.bindings.clear();
   t.setField(styleText("items", "A|B|C|D"));
+  t.setField(styleText("help", "Which operator's envelope is shown under the tabs (A … D)"));  // SW.U2
   p.elements.push_back(std::move(t));
   for (size_t i = 0; i < 4; ++i)
     p.elements.push_back(shownWhen(element(id++, "panel", 204, 30, 258, 136, panelBinding(roles[i].envelopeGroup)), tabs,

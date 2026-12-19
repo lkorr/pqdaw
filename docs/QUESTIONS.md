@@ -5506,3 +5506,14 @@ Choice: (b) — no index remapping, nothing kept across a document change, and a
 of 16 edits (scales, mixer size, group open / close, nudge, structural edit, renames, undo) and compares the model field
 for field. S-drag step now 4.3–4.7 ms quiet / 6.2–7.1 ms with the sibling busy (was 5.5 / 8.9); allocations per step
 ~15.4k → ~7.9k. (a) stays open if a larger project needs it.
+
+## Q?-SW.U2-a · Hover help for menu entries and ports: no mechanism yet
+Context: SW.U2's audit covers every interactive element of every built-in module's panels (3,979 elements, 251 named
+controls given a help line; tests/views/test_help_audit.cpp fails on a new one without). Menu entries have no info
+text at all: `ui::MenuItem` carries no description and the menu popup reports none to the info view; ports show their
+name (circuit symbols carry `help`, project-patch pins their names) but were not audited.
+Options: (a) `MenuItem::info` + the menu's `info()` = the highlighted item's (as the radial menu does), texts written
+per menu; (b) a description per action in the ActionRegistry, which every menu item bound to an action inherits (one
+text for the menu, the keymap list and the help window); (c) leave menus to their labels.
+Choice: none made — (b) reaches most entries with the least text and stays in one place; it is its own task (a few
+hundred lines of text). Nothing changed for menus or ports in SW.U2.

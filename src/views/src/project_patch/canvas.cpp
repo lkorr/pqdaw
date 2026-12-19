@@ -725,8 +725,9 @@ void ProjectCanvas::paintNodeOverlay(ui::PaintContext& ctx) {
         const Rect box{br.x0 + bar + 1.0f, br.y0 + 1.0f, br.x0 + bar + 1.0f + static_cast<float>(run.advance) + 2.0f * pad, br.y0 + 1.0f + lh};
         placed.push_back(box);
         dl.addRoundedRectFilled(box, 2.0f * us, ui::withAlpha(th.surface.sunken, 235));
+        // (SW.U2: the chrome's text on the chrome's sunken pill: Cream Board's pill is light)
         ui::TextSystem::drawRun(dl, run, {box.x0 + pad, static_cast<float>(paint::capCentredBaseline(static_cast<int32_t>(box.y0), static_cast<int32_t>(lh), static_cast<uint32_t>(px)))},
-                                th.circuit.symbolText);
+                                th.text.primary);
       }
       for (uint32_t i = 0; i < pp.nodes.size(); ++i) {
         const Node& n = pp.nodes[i];
@@ -759,7 +760,7 @@ void ProjectCanvas::paintNodeOverlay(ui::PaintContext& ctx) {
         placed.push_back(box);
         dl.addRoundedRectFilled(box, 2.0f * us, ui::withAlpha(th.surface.sunken, 225));
         ui::TextSystem::drawRun(dl, run, {box.x0 + pad, static_cast<float>(paint::capCentredBaseline(static_cast<int32_t>(box.y0), static_cast<int32_t>(lh), static_cast<uint32_t>(px)))},
-                                th.circuit.symbolText);
+                                th.text.primary);  // (SW.U2: as the band pills)
       }
     }
   }

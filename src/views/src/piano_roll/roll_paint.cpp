@@ -944,7 +944,7 @@ void KeysWidget::paintScaleKeys(PaintContext& ctx, const IRect& r, const IRect& 
                                                                : th->roll.keyLarge;
     // Text over the key when it is tall enough, else over the gutter background beside it: pick the readable tone.
     const bool onKey = row.height() >= lineH - 2;
-    const Rgba textCol = onKey ? clipTextFor(*th, keyCol) : th->text.secondary;
+    const Rgba textCol = onKey ? textOn(*th, keyCol) : th->text.secondary;
     const IRect box{r.x, yc - lineH / 2, r.w, lineH};
     paint::text(ctx, fonts->small, box, label, textCol, TextAlign::Right, pad, pad + (s_.overlay() ? ctx.scale.px(6) : 0));
     if (const std::string& eq = rows.equaveLabel(i); !eq.empty()) {
@@ -1150,7 +1150,7 @@ void ClipBoxPanel::paint(PaintContext& ctx) {
   const IRect title{r.x, r.y, r.w, ctx.scale.px(20)};
   dl.addRectFilled(title.toRect(), clipCol);
   paint::text(ctx, f->bodyStrong, title, c->name.empty() ? std::string_view("MIDI Clip") : std::string_view(c->name),
-              clipTextFor(*th, clipCol), TextAlign::Left, pad, ctx.scale.px(kHelpButton + 4.0f));  // KB.help: the ? button
+              textOn(*th, clipCol), TextAlign::Left, pad, ctx.scale.px(kHelpButton + 4.0f));  // KB.help: the ? button
   // The first rows are widgets: the tuning chip (T3.14), then for scale tunings layout / EDO grid / generator (T3.12).
   int32_t y = title.bottom() + ctx.scale.px(4) + lh;
   for (size_t i = 0; i < childCount(); ++i) {

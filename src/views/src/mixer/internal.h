@@ -119,6 +119,8 @@ public:
   void paint(ui::PaintContext& ctx) override;
 
 private:
+  // The letter / label and the value in `ink` (`label`: the letter's and the Delay label's base colour).
+  void paintText(ui::PaintContext& ctx, ui::Rgba ink, ui::Rgba label) const;
   Kind kind_;
   std::string letter_;  // a send's return letter, drawn at the left
 };

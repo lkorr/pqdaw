@@ -1977,7 +1977,7 @@ void AudioClipView::paint(PaintContext& ctx) {
   const IRect strip{b.x, b.y, b.w, ctx.scale.px(20.0f)};
   ctx.dl.addRectFilled(strip.toRect(), colour);
   if (const ThemeFonts* f = ctx.res.uiFonts)
-    paint::text(ctx, f->bodyStrong, strip, clip_->name, clipTextFor(*th, colour), TextAlign::Left, ctx.scale.px(6.0f), ctx.scale.px(6.0f));
+    paint::text(ctx, f->bodyStrong, strip, clip_->name, textOn(*th, colour), TextAlign::Left, ctx.scale.px(6.0f), ctx.scale.px(6.0f));
 }
 
 void AudioClipView::arrange(LayoutPass& pass) {
