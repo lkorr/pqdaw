@@ -267,7 +267,44 @@ void readFrameTableReferenceMany(const FrameTableView& t, const double* phase, u
   }
   double len = 0.0, w = 0.0;
   const float* row = referenceRow(t, position, level, len, w);
-  for (uint32_t i = 0; i < n; ++i) out[i] = referenceRead(t, row, len, w, phase[i]);
+  // SW.P4: four reads per AVX2 vector, each the scalar read's operations in its order (separate multiply and add, no
+  // contraction), so the values are referenceRead's. The face's thumbnails under a modulated control read ~67k
+  // phases a step; the scalar loop was ~60 % of that step.
+  uint32_t i = 0;
+  const __m256d lenV = _mm256_set1_pd(len), wV = _mm256_set1_pd(w), half = _mm256_set1_pd(0.5), zero = _mm256_setzero_pd();
+  const bool blend = w != 0.0;
+  const float* rowB = row + t.frameStride;
+  for (; i + 4 <= n; i += 4) {
+    const __m256d p = _mm256_loadu_pd(phase + i);
+    __m256d ph = _mm256_sub_pd(p, _mm256_floor_pd(p));
+    ph = _mm256_and_pd(ph, _mm256_cmp_pd(ph, zero, _CMP_GE_OQ));  // ±inf, NaN → 0 (as the readers)
+    const __m256d pos = _mm256_mul_pd(ph, lenV);
+    const __m256d fi = _mm256_floor_pd(pos);
+    const __m256d x = _mm256_sub_pd(pos, fi);
+    const __m128i idx = _mm256_cvttpd_epi32(fi);
+    __m256d y[6];
+    for (int q = 0; q < 6; ++q) {
+      const __m256d va = _mm256_cvtps_pd(_mm_i32gather_ps(row + (q - 2), idx, 4));
+      if (blend) {
+        const __m256d vb = _mm256_cvtps_pd(_mm_i32gather_ps(rowB + (q - 2), idx, 4));
+        y[q] = _mm256_add_pd(va, _mm256_mul_pd(wV, _mm256_sub_pd(vb, va)));
+      } else {
+        y[q] = va;
+      }
+    }
+    const __m256d e[3] = {_mm256_add_pd(y[2], y[3]), _mm256_add_pd(y[1], y[4]), _mm256_add_pd(y[0], y[5])};
+    const __m256d o[3] = {_mm256_sub_pd(y[2], y[3]), _mm256_sub_pd(y[1], y[4]), _mm256_sub_pd(y[0], y[5])};
+    const __m256d z = _mm256_sub_pd(x, half);
+    __m256d r = zero;
+    for (int k = 5; k >= 0; --k) {
+      __m256d c = zero;
+      for (int d = 0; d < 3; ++d)
+        c = _mm256_add_pd(c, _mm256_mul_pd(_mm256_set1_pd(static_cast<double>(detail::ft::kInterp[d][k])), k % 2 ? o[d] : e[d]));
+      r = _mm256_add_pd(_mm256_mul_pd(r, z), c);
+    }
+    _mm256_storeu_pd(out + i, r);
+  }
+  for (; i < n; ++i) out[i] = referenceRead(t, row, len, w, phase[i]);
 }
 
 void readFrameTableReferenceBlock(const FrameTableView& t, FrameReadState& st, const float* phase,

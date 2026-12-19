@@ -30,6 +30,10 @@ public:
   void forward(const float* x, float* re, float* im) noexcept;
   // |X[k]|² for k = 0 … n/2 (n/2 + 1 values).
   void power(const float* x, float* out) noexcept;
+  // SW.P4: the inverse of a Hermitian spectrum given as forward() returns it (re[k], im[k], k = 0 … n/2; im[0] and
+  // im[n/2] ignored) into n real samples, unnormalised (x_i = Σ_k X_k e^(2πiki/n): n × the original). Off-thread
+  // callers only when n >= 32 (PFFFT's scratch); RT-safe otherwise as forward().
+  void inverse(const float* re, const float* im, float* x) noexcept;
 
 private:
   // The transform of x into buf_ (PFFFT's ordered layout: [X0, X(n/2), re 1, im 1, re 2, im 2, …]).

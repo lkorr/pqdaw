@@ -255,6 +255,7 @@ pq_add_test(pq_tests_audio PERF  # T5.10: the cold preview start (perf)
 # views (T3.7): ViewContext (project I/O, undo, transport routing), the shell (layout, hotkeys, control bar), goldens.
 pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock checks (64 tracks: paint, morph)
   SOURCES
+    ui/thread_cpu.cpp  # (SW.P4: perf checks on the UI thread's own CPU time)
     views/test_view_context.cpp
     views/test_note_preview.cpp  # AP.7: the roll preview (ghosts off the UI thread, debounced, Ghosts switch), Flatten (Ctrl+Alt+F), golden
     views/test_note_device_drop.cpp  # AP.2: the Arpeggiator dragged from the browser onto a notes cable (real dispatch)

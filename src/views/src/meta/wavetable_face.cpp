@@ -90,6 +90,7 @@
 #include "pq/dsp/wave_live.h"
 #include "pq/meta/wavetable.h"
 #include "pq/meta/wavetable_factory.h"
+#include "pq/ui/lines.h"
 #include "pq/ui/overlay.h"
 #include "pq/views/browser/library.h"
 #include "pq/views/face_type_in.h"
@@ -947,14 +948,18 @@ private:
     // depth between the first and the last frame by sin φ (A = 29 / cos 30°, D = 30 / sin 30°: the old look at tilt 0),
     // fitted to the display's height (2a + oy = 88).
     constexpr float ox = 26.0f, kA = 33.486315f, kD = 60.0f, kFit = 88.0f;
-    const float phi = deg(30.0f + tilt_);
-    float a = kA * std::cos(phi), oy = kD * std::sin(phi);
-    const float fit = kFit / (2.0f * a + oy);
-    a *= fit;
-    oy *= fit;
+    if (geomTilt_ != tilt_) {  // SW.P4: once per tilt (a voice's glow asks per sampled phase: ~800 a paint)
+      const float phi = deg(30.0f + tilt_);
+      float a = kA * std::cos(phi), oy = kD * std::sin(phi);
+      const float fit = kFit / (2.0f * a + oy);
+      geomA_ = a * fit;
+      geomOy_ = oy * fit;
+      geomTilt_ = tilt_;
+    }
     const float s = std::clamp(u, 0.0f, 1.0f);
-    return {kDisp.x0 + 2.0f + ox * s, kDisp.x1 - kDisp.x0 - ox - 4.0f, kDisp.y1 - 3.0f - a - oy * s, a};
+    return {kDisp.x0 + 2.0f + ox * s, kDisp.x1 - kDisp.x0 - ox - 4.0f, kDisp.y1 - 3.0f - geomA_ - geomOy_ * s, geomA_};
   }
+  mutable float geomTilt_ = -1.0f, geomA_ = 0.0f, geomOy_ = 0.0f;  // geom's projection for tilt geomTilt_
   // bug-wavetable-look: a periodic cycle of n samples (val(i), i in [0, n)) traced into out for a curve `widthPx`
   // device px wide, through at(x in 0 … 1, value): resampled for the scale it is drawn at from the full-resolution
   // cycle (never a decimated one), so a dense wave keeps its shape at any zoom:
@@ -1590,7 +1595,12 @@ private:
       if (std::fabs(vu - hiU) <= frameStep) continue;
       dispBlended(vu, blend_);
       place(blend_, vu, p.transform().scale);
-      p.polyline(curve_, 1.0f, ui::mulAlpha(th.face.signal, 0.28f * a));
+      // SW.P4: the points a faint line does not need dropped (ui::PxPolyline: within 0.2 device px of the chord; the
+      // traced frame is a point per device px): ~3x fewer ribbon vertices, the biggest share of a face's paint.
+      ui::PxPolyline line(faint_, ui::kPathPxTolerance / std::max(p.transform().scale, 1e-3f));
+      for (const Vec2& q : curve_) line.add(q);
+      line.finish();
+      p.polyline(faint_, 1.0f, ui::mulAlpha(th.face.signal, 0.28f * a));
     }
     p.beginGlow();
     // The glow density: every phase sampled during the last displayed frame, faint (where the reads landed). Each
@@ -1612,7 +1622,13 @@ private:
       const float a = alphaOf(s, now);
       const float vu = onCurve(s);
       const Rgba gc = ui::withAlpha(th.face.glow, static_cast<uint32_t>(48.0f * density * a));
-      for (uint32_t k = 0; k < s.v.sampleCount; ++k) p.glow(pointAt(vu, s.v.samples[k]), 3.5f, gc);
+      // (pointAt per sample with the frame's geometry and gain once per voice)
+      const FrameGeom g = geom(vu);
+      const float k = g.a * dispGain();
+      for (uint32_t i = 0; i < s.v.sampleCount; ++i) {
+        const float ph = shapeAxis_ ? std::clamp(s.v.samples[i], 0.0f, 1.0f) : s.v.samples[i] - std::floor(s.v.samples[i]);
+        p.glow({g.x0 + g.w * ph, g.cy - k * dispSoundAt(vu, ph)}, 3.5f, gc);
+      }
     }
     for (const Shown& s : shown_) {
       const float a = alphaOf(s, now);
@@ -2036,6 +2052,7 @@ private:
   mutable std::vector<float> targetCycle_;
   mutable wt::Spectrum1 targetSpec_;
   mutable std::vector<Vec2> curve_;
+  std::vector<Vec2> faint_;  // SW.P4: a voice's faint frame, simplified (paintVoices)
   std::vector<Vec2> soundCurve_;  // WF.2: the sounding frame's drawn points and what they were traced from
   uint64_t soundCurveKey_ = 0;
   float soundCurveU_ = -1.0f, soundCurveW_ = 0.0f, soundCurveGain_ = 0.0f, soundCurveTilt_ = 0.0f;

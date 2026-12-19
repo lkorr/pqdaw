@@ -69,6 +69,10 @@ TEST_CASE("fft: matches a direct DFT") {
       CHECK(pw[k] == doctest::Approx(std::norm(s)).epsilon(1e-3).scale(1.0));
     }
     CHECK(maxErr < 1e-4 * n);
+    // SW.P4: the inverse of the forward transform is n x the input (the odd offset: an unaligned destination).
+    std::vector<float> back(n + 1);
+    fft.inverse(re.data(), im.data(), back.data() + 1);
+    for (uint32_t i = 0; i < n; ++i) CHECK(back[i + 1] == doctest::Approx(n * x[i]).epsilon(1e-4).scale(n));
   }
 }
 

@@ -98,4 +98,30 @@ void RealFft::power(const float* x, float* out) noexcept {
   for (uint32_t k = 1; k < h; ++k) out[k] = b[2 * k] * b[2 * k] + b[2 * k + 1] * b[2 * k + 1];
 }
 
+void RealFft::inverse(const float* re, const float* im, float* x) noexcept {
+  float* b = buf_.get();
+  const uint32_t h = n_ / 2;
+  if (setup_) {
+    b[0] = re[0];
+    b[1] = re[h];
+    for (uint32_t k = 1; k < h; ++k) {
+      b[2 * k] = re[k];
+      b[2 * k + 1] = im[k];
+    }
+    float* dst = (reinterpret_cast<uintptr_t>(x) & 15u) != 0 ? in_.get() : x;
+    pffft_transform_ordered(setup_.get(), b, dst, work_.get(), PFFFT_BACKWARD);
+    if (dst != x) std::memcpy(x, dst, sizeof(float) * n_);
+    return;
+  }
+  // n = 8 / 16: the sum directly (cos_ / sin_ hold e^(−2πij/n); the inverse's sine is the negated one).
+  for (uint32_t i = 0; i < n_; ++i) {
+    float s = re[0] + ((i & 1u) ? -re[h] : re[h]);
+    for (uint32_t k = 1; k < h; ++k) {
+      const uint32_t j = (k * i) & (n_ - 1);
+      s += 2.0f * (re[k] * cos_[j] + im[k] * sin_[j]);
+    }
+    x[i] = s;
+  }
+}
+
 }  // namespace pq::dsp

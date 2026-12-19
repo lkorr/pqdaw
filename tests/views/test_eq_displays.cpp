@@ -32,6 +32,7 @@
 
 #include "../support/blocks.h"
 #include "../ui/golden_check.h"
+#include "../ui/thread_cpu.h"
 #include "pq/document/devices.h"
 #include "pq/dsp/svf_design.h"
 #include "pq/document/edit_ops.h"
@@ -1278,9 +1279,9 @@ TEST_CASE("EQ.4 perf: a drag on a 32-band EQ re-evaluates and draws the curve wi
   for (int i = 0; i < n; ++i) {
     t.setPosition(fb, 0.3 + 0.01 * i);  // one drag step: a param write …
     dl.reset(4096, 4096);
-    const auto s = Clock::now();
+    const double s = pq::test::threadCpuUs();  // SW.P4: CPU time (not time preempted)
     r.paintLive(p, env);  // … then the display's frame: the curves re-read, re-evaluated, drawn
-    const double ms = std::chrono::duration<double, std::milli>(Clock::now() - s).count();
+    const double ms = (pq::test::threadCpuUs() - s) / 1000.0;
     worst = std::max(worst, ms);
     sum += ms;
   }
@@ -1293,9 +1294,9 @@ TEST_CASE("EQ.4 perf: a drag on a 32-band EQ re-evaluates and draws the curve wi
   for (int i = 0; i < n; ++i) {
     t.setPosition(fb, 0.3 + 0.01 * i);
     dl.reset(4096, 4096);
-    const auto s = Clock::now();
+    const double s = pq::test::threadCpuUs();
     r.paintLive(p, env);
-    const double ms = std::chrono::duration<double, std::milli>(Clock::now() - s).count();
+    const double ms = (pq::test::threadCpuUs() - s) / 1000.0;
     worstAll = std::max(worstAll, ms);
     sumAll += ms;
   }
@@ -1343,6 +1344,8 @@ TEST_CASE("EQ.4 perf: a drag on a 32-band EQ re-evaluates and draws the curve wi
           << "; the frame after addBand: before (lowered on the UI thread) " << beforeMs << " ms, after (the app's compile) "
           << afterMs << " ms, the frame its lowering arrives in " << arrivalMs << " ms (the lowering, off the UI thread: " << lowerMs << " ms)");
 #if defined(PQ_OPTIMIZED)
+  // SW.P4: 2.0 … 3.2 ms means (wall) on a shared machine, ~half of it the 32 stereo bands' matrix product; diagonal
+  // members (independent channels) now multiply only their diagonals: 0.7 … 1.2 ms of CPU.
   CHECK(sum / n < 2.0);
   CHECK(sumAll / n < 2.0);
 #endif

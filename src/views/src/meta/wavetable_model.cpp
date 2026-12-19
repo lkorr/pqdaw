@@ -62,8 +62,8 @@ void smoothFrame(std::span<const double> x, uint32_t top, std::span<float> out, 
 
 // BR.AM: smoothFrame with the forward transform in float (PFFFT's real transform, `fft` of x.size() points): the
 // stack's 64 thumbnails and the sounding frame are smoothed again at every step of a modulated control.
-void smoothFrameFast(std::span<const double> x, uint32_t top, std::span<float> out, dsp::RealFft& fft, std::vector<float>& xf,
-                     std::vector<float>& fre, std::vector<float>& fim, std::vector<double>& re, std::vector<double>& im) {
+void smoothFrameFast(std::span<const double> x, uint32_t top, std::span<float> out, dsp::RealFft& fft, dsp::RealFft& inv,
+                     std::vector<float>& xf, std::vector<float>& fre, std::vector<float>& fim, std::vector<float>& sigma) {
   const auto n = static_cast<uint32_t>(x.size());
   const auto m = static_cast<uint32_t>(out.size() - 1);
   xf.resize(n);
@@ -72,19 +72,28 @@ void smoothFrameFast(std::span<const double> x, uint32_t top, std::span<float> o
   for (uint32_t i = 0; i < n; ++i) xf[i] = static_cast<float>(x[i]);
   fft.forward(xf.data(), fre.data(), fim.data());
   const uint32_t k = std::min({top, m / 2 - 1, n / 2 - 1});
-  re.assign(m, 0.0);
-  im.assign(m, 0.0);
-  re[0] = fre[0] / n;
-  for (uint32_t h = 1; h <= k; ++h) {
-    const double a = kPi * h / (k + 1);
-    const double s = std::sin(a) / a / n;  // Lanczos σ, as smoothFrame
-    re[h] = fre[h] * s;
-    im[h] = fim[h] * s;
-    re[m - h] = re[h];
-    im[m - h] = -im[h];
+  // SW.P4: the σ factors (1 / n folded in) kept per (k, n) in the caller's vector (its last two entries: k and n);
+  // the inverse in float on the caller's m-point transform (was a double complex FFT with its twiddles' sin / cos
+  // computed per call: ~30 % of a thumbnail).
+  if (sigma.size() != k + 3 || sigma[k + 1] != static_cast<float>(k) || sigma[k + 2] != static_cast<float>(n)) {
+    sigma.assign(k + 3, 0.0f);
+    sigma[0] = 1.0f / static_cast<float>(n);
+    for (uint32_t h = 1; h <= k; ++h) {
+      const double a = kPi * h / (k + 1);
+      sigma[h] = static_cast<float>(std::sin(a) / a / n);  // Lanczos σ, as smoothFrame
+    }
+    sigma[k + 1] = static_cast<float>(k);
+    sigma[k + 2] = static_cast<float>(n);
   }
-  dsp::fftInPlace(re, im, true);
-  for (uint32_t i = 0; i < m; ++i) out[i] = static_cast<float>(re[i]);
+  // In place: fre / fim become the m-point spectrum (m / 2 + 1 bins; harmonics above k zero).
+  fre.resize(std::max(n / 2, m / 2) + 1);
+  fim.resize(fre.size());
+  for (uint32_t h = 0; h <= k; ++h) {
+    fre[h] *= sigma[h];
+    fim[h] *= sigma[h];
+  }
+  for (uint32_t h = k + 1; h <= m / 2; ++h) fre[h] = fim[h] = 0.0f;
+  inv.inverse(fre.data(), fim.data(), out.data());
   out[m] = out[0];
 }
 
@@ -521,8 +530,10 @@ const Heard::TapGrid& Heard::tapGrid(uint32_t n) const {
 
 void Heard::reads(double u, std::span<double> out) const {
   const auto n = static_cast<uint32_t>(out.size());
-  if (!liveActive()) {
-    for (uint32_t i = 0; i < n; ++i) out[i] = readAt(u, static_cast<double>(i) / n, level_);
+  if (!liveActive()) {  // SW.P4: the plain phases i / n, read in one batch (readAt's values)
+    re_.resize(n);
+    for (uint32_t i = 0; i < n; ++i) re_[i] = static_cast<double>(i) / n;
+    dsp::readFrameTableReferenceMany(table_->view(), re_.data(), n, u, level_, out.data());
     return;
   }
   // BR.AM: the taps from the grid, the value stage in float (the shared formula; a picture: ~1e-6 of full scale).
@@ -596,9 +607,13 @@ void Heard::curveAt(double u, std::span<float> out) const {
 
 void Heard::smooth(std::span<const double> x, std::span<float> out) const {
   const auto n = static_cast<uint32_t>(x.size());
-  std::unique_ptr<dsp::RealFft>& fft = fft_[n == kCycle ? 1 : 0];
+  const uint32_t m = static_cast<uint32_t>(out.size() - 1);
+  const int s = n == kCycle ? 1 : 0;
+  std::unique_ptr<dsp::RealFft>& fft = fft_[s];
   if (!fft || fft->size() != n) fft = std::make_unique<dsp::RealFft>(n);
-  smoothFrameFast(x, table_->layout().top[level_], out, *fft, xf_, fre_, fim_, re_, im_);
+  std::unique_ptr<dsp::RealFft>& inv = inv_[s];
+  if (!inv || inv->size() != m) inv = std::make_unique<dsp::RealFft>(m);
+  smoothFrameFast(x, table_->layout().top[level_], out, *fft, *inv, xf_, fre_, fim_, sigma_[s]);
 }
 
 std::span<const float> Heard::sharp(uint32_t frame) {
