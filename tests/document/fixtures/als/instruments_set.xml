@@ -1,0 +1,394 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- AL.3: a hand-written Live Set (no user content) of instruments, racks, plug-ins and device automation, element and
+     parameter names as Live 12 writes them (checked against Live 12's own presets). tests/document/test_als_import.cpp. -->
+<Ableton MajorVersion="5" MinorVersion="12.0_12203" Creator="Ableton Live 12.2">
+  <LiveSet>
+    <Tracks>
+      <!-- 1. A Simpler: sample, root, region, transpose (automated), filter, envelope, one voice + glide. -->
+      <MidiTrack Id="1">
+        <Name><EffectiveName Value="Keys" /><UserName Value="Keys" /></Name>
+        <AutomationEnvelopes>
+          <Envelopes>
+            <AutomationEnvelope Id="0">
+              <EnvelopeTarget><PointeeId Value="101" /></EnvelopeTarget>
+              <Automation><Events>
+                <FloatEvent Id="1" Time="-63072000" Value="3" />
+                <FloatEvent Id="2" Time="0" Value="0" />
+                <FloatEvent Id="3" Time="4" Value="12" />
+              </Events></Automation>
+            </AutomationEnvelope>
+          </Envelopes>
+        </AutomationEnvelopes>
+        <DeviceChain>
+          <Mixer><Volume><Manual Value="1" /></Volume></Mixer>
+          <DeviceChain>
+            <Devices>
+              <OriginalSimpler Id="0">
+                <On><Manual Value="true" /></On>
+                <UserName Value="" />
+                <Player>
+                  <MultiSampleMap>
+                    <SampleParts>
+                      <MultiSamplePart Id="0">
+                        <Name Value="tone" />
+                        <KeyRange><Min Value="0" /><Max Value="127" /><CrossfadeMin Value="0" /><CrossfadeMax Value="127" /></KeyRange>
+                        <RootKey Value="62" />
+                        <Detune Value="0" />
+                        <Volume Value="1" />
+                        <SampleStart Value="12000" />
+                        <SampleEnd Value="36000" />
+                        <SustainLoop><Start Value="0" /><End Value="48000" /><Mode Value="0" /></SustainLoop>
+                        <SampleRef>
+                          <FileRef><RelativePath Value="Samples/Imported/tone.wav" /><Path Value="Z:/nowhere/tone.wav" /></FileRef>
+                          <DefaultDuration Value="48000" />
+                          <DefaultSampleRate Value="48000" />
+                        </SampleRef>
+                        <SampleWarpProperties><WarpMode Value="0" /><IsWarped Value="false" /></SampleWarpProperties>
+                      </MultiSamplePart>
+                    </SampleParts>
+                  </MultiSampleMap>
+                  <LoopModulators>
+                    <SampleStart><Manual Value="0" /></SampleStart>
+                    <SampleLength><Manual Value="0.5" /></SampleLength>
+                    <LoopOn><Manual Value="true" /></LoopOn>
+                    <LoopLength><Manual Value="0.25" /></LoopLength>
+                  </LoopModulators>
+                </Player>
+                <Pitch>
+                  <TransposeKey><Manual Value="3" /><AutomationTarget Id="101" /></TransposeKey>
+                  <TransposeFine><Manual Value="-10" /></TransposeFine>
+                </Pitch>
+                <Filter>
+                  <IsOn><Manual Value="true" /></IsOn>
+                  <Slot><Value><SimplerFilter Id="0">
+                    <Type><Manual Value="1" /></Type>
+                    <Slope><Manual Value="true" /></Slope>
+                    <Freq><Manual Value="800" /></Freq>
+                    <Res><Manual Value="0" /></Res>
+                  </SimplerFilter></Value></Slot>
+                </Filter>
+                <VolumeAndPan>
+                  <Volume><Manual Value="-6" /></Volume>
+                  <Envelope>
+                    <AttackTime><Manual Value="10" /></AttackTime>
+                    <DecayTime><Manual Value="300" /></DecayTime>
+                    <SustainLevel><Manual Value="0.5" /></SustainLevel>
+                    <ReleaseTime><Manual Value="200" /></ReleaseTime>
+                  </Envelope>
+                </VolumeAndPan>
+                <Globals>
+                  <NumVoices Value="0" />
+                  <PortamentoMode><Manual Value="1" /></PortamentoMode>
+                  <PortamentoTime><Manual Value="100" /></PortamentoTime>
+                  <PlaybackMode Value="0" />
+                </Globals>
+              </OriginalSimpler>
+            </Devices>
+          </DeviceChain>
+        </DeviceChain>
+      </MidiTrack>
+      <!-- 2. A Drum Rack: a kick pad (Simpler) and a hat pad (a rack of one chain: Simpler, Saturator) in choke group 1;
+           macro 1 "Tune" → the kick's transpose over −12 … 12. -->
+      <MidiTrack Id="2">
+        <Name><EffectiveName Value="Drums" /><UserName Value="" /></Name>
+        <DeviceChain>
+          <DeviceChain>
+            <Devices>
+              <DrumGroupDevice Id="0">
+                <On><Manual Value="true" /></On>
+                <Branches>
+                  <DrumBranch Id="0">
+                    <Name><EffectiveName Value="Kick" /><UserName Value="" /></Name>
+                    <DeviceChain><MidiToAudioDeviceChain><Devices>
+                      <OriginalSimpler Id="0">
+                        <On><Manual Value="true" /></On>
+                        <Player><MultiSampleMap><SampleParts><MultiSamplePart Id="0">
+                          <RootKey Value="60" /><SampleStart Value="0" /><SampleEnd Value="48000" />
+                          <SampleRef><FileRef><RelativePath Value="Samples/Imported/kick.wav" /></FileRef></SampleRef>
+                        </MultiSamplePart></SampleParts></MultiSampleMap></Player>
+                        <Pitch>
+                          <TransposeKey>
+                            <KeyMidi><IsNote Value="false" /><Channel Value="16" /><NoteOrController Value="0" /></KeyMidi>
+                            <Manual Value="0" />
+                            <MidiControllerRange><Min Value="-12" /><Max Value="12" /></MidiControllerRange>
+                          </TransposeKey>
+                        </Pitch>
+                        <Globals><PlaybackMode Value="1" /></Globals>
+                      </OriginalSimpler>
+                    </Devices></MidiToAudioDeviceChain></DeviceChain>
+                    <MixerDevice>
+                      <Speaker><Manual Value="true" /></Speaker>
+                      <Volume><Manual Value="0.5" /></Volume>
+                      <Panorama><Manual Value="-0.25" /></Panorama>
+                    </MixerDevice>
+                    <BranchInfo><ReceivingNote Value="92" /><SendingNote Value="60" /><ChokeGroup Value="0" /></BranchInfo>
+                  </DrumBranch>
+                  <DrumBranch Id="1">
+                    <Name><EffectiveName Value="Closed Hat" /><UserName Value="" /></Name>
+                    <DeviceChain><MidiToAudioDeviceChain><Devices>
+                      <InstrumentGroupDevice Id="0">
+                        <On><Manual Value="true" /></On>
+                        <Branches>
+                          <InstrumentBranch Id="0">
+                            <Name><EffectiveName Value="Hat" /><UserName Value="" /></Name>
+                            <DeviceChain><MidiToAudioDeviceChain><Devices>
+                              <OriginalSimpler Id="0">
+                                <On><Manual Value="true" /></On>
+                                <Player><MultiSampleMap><SampleParts><MultiSamplePart Id="0">
+                                  <RootKey Value="60" /><SampleStart Value="0" /><SampleEnd Value="48000" />
+                                  <SampleRef><FileRef><RelativePath Value="Samples/Imported/hat.wav" /></FileRef></SampleRef>
+                                </MultiSamplePart></SampleParts></MultiSampleMap></Player>
+                                <Globals><PlaybackMode Value="1" /></Globals>
+                              </OriginalSimpler>
+                              <Saturator Id="1">
+                                <On><Manual Value="true" /></On>
+                                <PreDrive><Manual Value="4" /></PreDrive>
+                              </Saturator>
+                            </Devices></MidiToAudioDeviceChain></DeviceChain>
+                          </InstrumentBranch>
+                        </Branches>
+                      </InstrumentGroupDevice>
+                    </Devices></MidiToAudioDeviceChain></DeviceChain>
+                    <MixerDevice><Speaker><Manual Value="true" /></Speaker><Volume><Manual Value="1" /></Volume></MixerDevice>
+                    <BranchInfo><ReceivingNote Value="86" /><SendingNote Value="60" /><ChokeGroup Value="1" /></BranchInfo>
+                  </DrumBranch>
+                </Branches>
+                <MacroControls.0><Manual Value="96" /></MacroControls.0>
+                <MacroDisplayNames.0 Value="Tune" />
+                <MacroDisplayNames.1 Value="Macro 2" />
+              </DrumGroupDevice>
+            </Devices>
+          </DeviceChain>
+        </DeviceChain>
+      </MidiTrack>
+      <!-- 3. An Instrument Rack of two chains on key zones (Low below C3, High from it, switched off, at −6 dB); macro 2
+           "Bright" → Low's filter frequency over 200 … 5000 Hz, the macro automated. -->
+      <MidiTrack Id="3">
+        <Name><EffectiveName Value="Layers" /><UserName Value="" /></Name>
+        <AutomationEnvelopes>
+          <Envelopes>
+            <AutomationEnvelope Id="0">
+              <EnvelopeTarget><PointeeId Value="301" /></EnvelopeTarget>
+              <Automation><Events>
+                <FloatEvent Id="1" Time="0" Value="0" />
+                <FloatEvent Id="2" Time="8" Value="127" />
+              </Events></Automation>
+            </AutomationEnvelope>
+          </Envelopes>
+        </AutomationEnvelopes>
+        <DeviceChain>
+          <DeviceChain>
+            <Devices>
+              <InstrumentGroupDevice Id="0">
+                <On><Manual Value="true" /></On>
+                <Branches>
+                  <InstrumentBranch Id="0">
+                    <Name><EffectiveName Value="Low" /><UserName Value="" /></Name>
+                    <DeviceChain><MidiToAudioDeviceChain><Devices>
+                      <OriginalSimpler Id="0">
+                        <On><Manual Value="true" /></On>
+                        <Player><MultiSampleMap><SampleParts><MultiSamplePart Id="0">
+                          <RootKey Value="48" /><SampleStart Value="0" /><SampleEnd Value="48000" />
+                          <SampleRef><FileRef><RelativePath Value="Samples/Imported/tone.wav" /></FileRef></SampleRef>
+                        </MultiSamplePart></SampleParts></MultiSampleMap></Player>
+                        <Filter>
+                          <IsOn><Manual Value="true" /></IsOn>
+                          <Slot><Value><SimplerFilter Id="0">
+                            <Freq>
+                              <KeyMidi><IsNote Value="false" /><Channel Value="16" /><NoteOrController Value="1" /></KeyMidi>
+                              <Manual Value="1000" />
+                              <MidiControllerRange><Min Value="200" /><Max Value="5000" /></MidiControllerRange>
+                            </Freq>
+                          </SimplerFilter></Value></Slot>
+                        </Filter>
+                      </OriginalSimpler>
+                    </Devices></MidiToAudioDeviceChain></DeviceChain>
+                    <MixerDevice><Speaker><Manual Value="true" /></Speaker><Volume><Manual Value="1" /></Volume></MixerDevice>
+                    <ZoneSettings>
+                      <KeyRange><Min Value="0" /><Max Value="59" /><CrossfadeMin Value="0" /><CrossfadeMax Value="59" /></KeyRange>
+                      <VelocityRange><Min Value="1" /><Max Value="127" /><CrossfadeMin Value="1" /><CrossfadeMax Value="127" /></VelocityRange>
+                    </ZoneSettings>
+                  </InstrumentBranch>
+                  <InstrumentBranch Id="1">
+                    <Name><EffectiveName Value="High" /><UserName Value="" /></Name>
+                    <DeviceChain><MidiToAudioDeviceChain><Devices>
+                      <OriginalSimpler Id="0">
+                        <On><Manual Value="true" /></On>
+                        <Player><MultiSampleMap><SampleParts><MultiSamplePart Id="0">
+                          <RootKey Value="72" /><SampleStart Value="0" /><SampleEnd Value="48000" />
+                          <SampleRef><FileRef><RelativePath Value="Samples/Imported/tone.wav" /></FileRef></SampleRef>
+                        </MultiSamplePart></SampleParts></MultiSampleMap></Player>
+                      </OriginalSimpler>
+                    </Devices></MidiToAudioDeviceChain></DeviceChain>
+                    <MixerDevice><Speaker><Manual Value="false" /></Speaker><Volume><Manual Value="0.5" /></Volume></MixerDevice>
+                    <ZoneSettings>
+                      <KeyRange><Min Value="60" /><Max Value="127" /><CrossfadeMin Value="60" /><CrossfadeMax Value="127" /></KeyRange>
+                    </ZoneSettings>
+                  </InstrumentBranch>
+                </Branches>
+                <MacroControls.1><Manual Value="64" /><AutomationTarget Id="301" /></MacroControls.1>
+                <MacroDisplayNames.0 Value="Macro 1" />
+                <MacroDisplayNames.1 Value="Bright" />
+              </InstrumentGroupDevice>
+            </Devices>
+          </DeviceChain>
+        </DeviceChain>
+      </MidiTrack>
+      <!-- 4. A Sampler of two zones (low keys; high keys at velocity 64 and up, looped). -->
+      <MidiTrack Id="4">
+        <Name><EffectiveName Value="Multi" /><UserName Value="" /></Name>
+        <DeviceChain>
+          <DeviceChain>
+            <Devices>
+              <MultiSampler Id="0">
+                <On><Manual Value="true" /></On>
+                <Player><MultiSampleMap><SampleParts>
+                  <MultiSamplePart Id="0">
+                    <Name Value="Low Zone" />
+                    <KeyRange><Min Value="0" /><Max Value="59" /><CrossfadeMin Value="0" /><CrossfadeMax Value="59" /></KeyRange>
+                    <RootKey Value="48" /><SampleStart Value="0" /><SampleEnd Value="48000" />
+                    <SampleRef><FileRef><RelativePath Value="Samples/Imported/tone.wav" /></FileRef></SampleRef>
+                  </MultiSamplePart>
+                  <MultiSamplePart Id="1">
+                    <Name Value="High Zone" />
+                    <KeyRange><Min Value="60" /><Max Value="127" /><CrossfadeMin Value="60" /><CrossfadeMax Value="127" /></KeyRange>
+                    <VelocityRange><Min Value="64" /><Max Value="127" /><CrossfadeMin Value="64" /><CrossfadeMax Value="127" /></VelocityRange>
+                    <RootKey Value="72" /><SampleStart Value="0" /><SampleEnd Value="48000" />
+                    <SustainLoop><Start Value="12000" /><End Value="24000" /><Mode Value="1" /></SustainLoop>
+                    <SampleRef><FileRef><RelativePath Value="Samples/Imported/tone.wav" /></FileRef></SampleRef>
+                  </MultiSamplePart>
+                </SampleParts></MultiSampleMap></Player>
+              </MultiSampler>
+            </Devices>
+          </DeviceChain>
+        </DeviceChain>
+      </MidiTrack>
+      <!-- 5. Effects: an Audio Effect Rack (Saturator | Delay), Phaser-Flanger (its Dry/Wet automated), a Delay switched
+           off, a VST3 plug-in installed (with its state and a parameter's automation), one not installed, a VST2. -->
+      <AudioTrack Id="5">
+        <Name><EffectiveName Value="FX" /><UserName Value="" /></Name>
+        <AutomationEnvelopes>
+          <Envelopes>
+            <AutomationEnvelope Id="0">
+              <EnvelopeTarget><PointeeId Value="501" /></EnvelopeTarget>
+              <Automation><Events>
+                <FloatEvent Id="1" Time="0" Value="0.2" />
+                <FloatEvent Id="2" Time="4" Value="0.9" />
+              </Events></Automation>
+            </AutomationEnvelope>
+            <AutomationEnvelope Id="1">
+              <EnvelopeTarget><PointeeId Value="601" /></EnvelopeTarget>
+              <Automation><Events>
+                <FloatEvent Id="1" Time="0" Value="0.25" />
+                <FloatEvent Id="2" Time="2" Value="0.75" />
+              </Events></Automation>
+            </AutomationEnvelope>
+          </Envelopes>
+        </AutomationEnvelopes>
+        <DeviceChain>
+          <DeviceChain>
+            <Devices>
+              <AudioEffectGroupDevice Id="0">
+                <On><Manual Value="true" /></On>
+                <Branches>
+                  <AudioEffectBranch Id="0">
+                    <Name><EffectiveName Value="Dirt" /><UserName Value="" /></Name>
+                    <DeviceChain><AudioToAudioDeviceChain><Devices>
+                      <Saturator Id="0"><On><Manual Value="true" /></On><PreDrive><Manual Value="6" /></PreDrive></Saturator>
+                    </Devices></AudioToAudioDeviceChain></DeviceChain>
+                    <MixerDevice><Speaker><Manual Value="true" /></Speaker><Volume><Manual Value="1" /></Volume><Panorama><Manual Value="0.5" /></Panorama></MixerDevice>
+                  </AudioEffectBranch>
+                  <AudioEffectBranch Id="1">
+                    <Name><EffectiveName Value="Echo" /><UserName Value="" /></Name>
+                    <DeviceChain><AudioToAudioDeviceChain><Devices>
+                      <Delay Id="0">
+                        <On><Manual Value="true" /></On>
+                        <DelayLine_SyncL><Manual Value="false" /></DelayLine_SyncL>
+                        <DelayLine_TimeL><Manual Value="0.25" /></DelayLine_TimeL>
+                        <Feedback><Manual Value="0" /></Feedback>
+                        <Filter_On><Manual Value="false" /></Filter_On>
+                        <DryWet><Manual Value="1" /></DryWet>
+                      </Delay>
+                    </Devices></AudioToAudioDeviceChain></DeviceChain>
+                    <MixerDevice><Speaker><Manual Value="true" /></Speaker><Volume><Manual Value="1" /></Volume></MixerDevice>
+                  </AudioEffectBranch>
+                </Branches>
+              </AudioEffectGroupDevice>
+              <PhaserNew Id="1">
+                <On><Manual Value="true" /></On>
+                <Mode><Manual Value="1" /></Mode>
+                <Notches><Manual Value="6" /></Notches>
+                <CenterFrequency><Manual Value="2000" /></CenterFrequency>
+                <Spread><Manual Value="0.5" /></Spread>
+                <FlangerDelayTime><Manual Value="0.004" /></FlangerDelayTime>
+                <Feedback><Manual Value="-0.5" /></Feedback>
+                <Warmth><Manual Value="0.3" /></Warmth>
+                <SafeBassFrequency><Manual Value="100" /></SafeBassFrequency>
+                <DryWet><Manual Value="0.7" /><AutomationTarget Id="501" /></DryWet>
+                <Modulation_Amount><Manual Value="0.8" /></Modulation_Amount>
+                <Modulation_Sync><Manual Value="false" /></Modulation_Sync>
+                <Modulation_Frequency><Manual Value="0.5" /></Modulation_Frequency>
+                <Modulation_EnvelopeEnabled><Manual Value="false" /></Modulation_EnvelopeEnabled>
+              </PhaserNew>
+              <Delay Id="2">
+                <On><Manual Value="false" /></On>
+                <DelayLine_SyncL><Manual Value="true" /></DelayLine_SyncL>
+                <DelayLine_SyncedSixteenthL><Manual Value="3" /></DelayLine_SyncedSixteenthL>
+                <Feedback><Manual Value="0.4" /></Feedback>
+                <Filter_On><Manual Value="true" /></Filter_On>
+                <Filter_Frequency><Manual Value="1500" /></Filter_Frequency>
+                <Filter_Bandwidth><Manual Value="2" /></Filter_Bandwidth>
+                <DryWet><Manual Value="0.3" /></DryWet>
+              </Delay>
+              <PluginDevice Id="3">
+                <On><Manual Value="true" /></On>
+                <PluginDesc>
+                  <Vst3PluginInfo Id="0">
+                    <Preset><Vst3Preset Id="1">
+                      <Uid><Fields.0 Value="-1412567295" /><Fields.1 Value="-1853687061" /><Fields.2 Value="287454020" /><Fields.3 Value="1432778632" /></Uid>
+                      <ProcessorState>0A0B
+                        0C0D</ProcessorState>
+                      <ControllerState>FF</ControllerState>
+                    </Vst3Preset></Preset>
+                    <Name Value="Panner" />
+                    <Uid><Fields.0 Value="-1412567295" /><Fields.1 Value="-1853687061" /><Fields.2 Value="287454020" /><Fields.3 Value="1432778632" /></Uid>
+                    <DeviceType Value="2" />
+                  </Vst3PluginInfo>
+                </PluginDesc>
+                <ParameterList>
+                  <PluginFloatParameter Id="0">
+                    <ParameterName Value="Azimuth" />
+                    <ParameterId Value="7" />
+                    <ParameterValue><Manual Value="0.5" /><AutomationTarget Id="601" /></ParameterValue>
+                  </PluginFloatParameter>
+                </ParameterList>
+              </PluginDevice>
+              <PluginDevice Id="4">
+                <On><Manual Value="true" /></On>
+                <PluginDesc>
+                  <Vst3PluginInfo Id="0">
+                    <Name Value="Gone Verb" />
+                    <Uid><Fields.0 Value="1" /><Fields.1 Value="2" /><Fields.2 Value="3" /><Fields.3 Value="4" /></Uid>
+                    <DeviceType Value="2" />
+                  </Vst3PluginInfo>
+                </PluginDesc>
+              </PluginDevice>
+              <PluginDevice Id="5">
+                <On><Manual Value="true" /></On>
+                <PluginDesc><VstPluginInfo Id="0"><PlugName Value="Old Two" /></VstPluginInfo></PluginDesc>
+              </PluginDevice>
+            </Devices>
+          </DeviceChain>
+        </DeviceChain>
+      </AudioTrack>
+    </Tracks>
+    <MainTrack>
+      <DeviceChain>
+        <Mixer>
+          <Tempo><Manual Value="120" /></Tempo>
+          <TimeSignature><Manual Value="201" /></TimeSignature>
+        </Mixer>
+      </DeviceChain>
+    </MainTrack>
+  </LiveSet>
+</Ableton>

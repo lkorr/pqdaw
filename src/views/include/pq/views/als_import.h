@@ -4,9 +4,10 @@
 //   File → Import Ableton Set… (file.importAls) and an .als picked in the Open dialog: a new project holding the set
 //     (ViewContext::newProject, then the import replacing its default tracks: one undo step);
 //   an .als dropped on the arrangement: its tracks after the project's (the project's tempo kept when it has clips).
-// Samples are probed through the context's FileProbes (synchronously, ≤ 10 s each). The import report (what was
-// skipped: Session clips, devices until AL.2, missing samples, automation of other parameters) is logged (stderr) and
-// offered on the status line ("Report": FileDialogs::showReport).
+// Samples are probed through the context's FileProbes (synchronously, ≤ 10 s each). AL.3: VST3 plug-ins are looked up
+// by class id in the context's plug-in catalog, and their stored states seeded into the new instances. The import
+// report (what was skipped: Session clips, devices without a counterpart, missing samples and plug-ins, automation of
+// other parameters) is logged (stderr) and offered on the status line ("Report": FileDialogs::showReport).
 //
 // UI thread only.
 
