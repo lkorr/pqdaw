@@ -113,14 +113,40 @@ const devices::ParamInfo* DeviceChainView::Impl::paramInfo(doc::DeviceId device,
   return &paramScratch;
 }
 
+const DeviceChainView::Impl::DevIx* DeviceChainView::Impl::devIx(doc::DeviceId id) const {
+  const doc::Track* t = track();
+  if (t == nullptr) return nullptr;
+  if (ixFrom != view.ctx_.doc() || ixTrack != t->id) {
+    ixFrom = view.ctx_.doc();
+    ixTrack = t->id;
+    ix.clear();
+    ix.reserve(t->devices.size());
+    for (const doc::DevicePtr& d : t->devices) ix.emplace(d->id.value, DevIx{d.get(), {}});
+    for (auto& [key, e] : ix) {  // as doc::outermostGroup (a group outside the list ends the walk)
+      const doc::Device* at = e.device;
+      for (uint32_t step = 0; at != nullptr && at->group.valid() && step < doc::kMaxGroupDepth; ++step) {
+        e.outer = at->group;
+        const auto g = ix.find(at->group.value);
+        at = g != ix.end() ? g->second.device : nullptr;
+      }
+    }
+  }
+  const auto it = ix.find(id.value);
+  return it != ix.end() ? &it->second : nullptr;
+}
+
 FrameBase* DeviceChainView::Impl::frameFor(doc::DeviceId device) const {
   if (FrameBase* f = frameOf(device)) return f;
   // A member: the nearest group around it that has a frame of its own (not a rack: its chains' blocks have theirs).
   const doc::Project& p = doc();
-  const doc::Device* d = doc::findDevice(p, device).device;
+  auto find = [&](doc::DeviceId id) {  // SW.P1: the shown track's by its index (a project walk per level otherwise)
+    const DevIx* e = devIx(id);
+    return e != nullptr ? e->device : doc::findDevice(p, id).device;
+  };
+  const doc::Device* d = find(device);
   for (uint32_t depth = 0; d != nullptr && d->group.valid() && depth < 64; ++depth) {
     if (FrameBase* f = frameOf(d->group)) return f->isRack() ? nullptr : f;
-    d = doc::findDevice(p, d->group).device;
+    d = find(d->group);
   }
   return nullptr;
 }
@@ -1915,17 +1941,15 @@ ui::Vec2 socketAt(const ui::IRect& r, const ui::IRect& vp, bool right, size_t ro
 }  // namespace
 
 bool DeviceChainView::heldByRack(doc::DeviceId device) const { return impl_->rackHeld.count(device.value) != 0; }
+const doc::Snapshot& DeviceChainView::syncedFrom() const noexcept { return impl_->shownFrom; }
 
 bool DeviceChainView::inFreeRack(doc::DeviceId device) const {
-  const doc::Track* t = impl_->track();
-  if (t == nullptr || impl_->freeRack == nullptr || !impl_->freeRack->visible()) return false;
-  const int32_t i = t->deviceIndex(device);
-  if (i < 0) return false;
-  const doc::Device& d = *t->devices[static_cast<size_t>(i)];
+  if (impl_->freeRack == nullptr || !impl_->freeRack->visible()) return false;
+  const Impl::DevIx* e = impl_->devIx(device);
+  if (e == nullptr) return false;
   // TX.all-free: off the main path; a member is in the rack with its group when the group is off the path.
   // (GU.2: a member at any depth is shown with its outermost group.)
-  const doc::DeviceId outer = doc::outermostGroup(t->devices, d.id);
-  const doc::DeviceId shownAs = outer.valid() ? outer : d.id;
+  const doc::DeviceId shownAs = e->outer.valid() ? e->outer : device;
   // GU.9: a rack's other chains, its macros and its selector are the rack frame's (not the free rack's).
   return !impl_->mainPath.contains(shownAs) && impl_->rackHeld.count(shownAs.value) == 0;
 }
@@ -1944,8 +1968,7 @@ ui::Vec2 DeviceChainView::tabPoint(doc::DeviceId device) const {
 }
 
 std::optional<DeviceChainView::CableEnd> DeviceChainView::sourceEnd(doc::DeviceId device, std::string_view port) const {
-  const doc::DeviceLoc l = doc::findDevice(*ctx_.doc(), device);
-  if (l.device == nullptr) return std::nullopt;
+  if (impl_->devIx(device) == nullptr && doc::findDevice(*ctx_.doc(), device).device == nullptr) return std::nullopt;
   const float us = tree() ? tree()->scale() : 1.0f;
   // A free device of the shown track: its pin in the rack (collapsed: the rack's tab).
   if (inFreeRack(device)) {
@@ -1978,8 +2001,7 @@ std::optional<DeviceChainView::CableEnd> DeviceChainView::sourceEnd(doc::DeviceI
 }
 
 std::optional<DeviceChainView::CableEnd> DeviceChainView::targetEnd(doc::DeviceId device, std::string_view port) const {
-  const doc::DeviceLoc l = doc::findDevice(*ctx_.doc(), device);
-  if (l.device == nullptr) return std::nullopt;
+  if (impl_->devIx(device) == nullptr && doc::findDevice(*ctx_.doc(), device).device == nullptr) return std::nullopt;
   const float us = tree() ? tree()->scale() : 1.0f;
   if (inFreeRack(device)) {
     if (impl_->freeRack->open()) {
@@ -2016,7 +2038,13 @@ std::vector<DeviceChainView::ChainLink> DeviceChainView::chainLinks() const {
   std::vector<ChainLink> out;
   const doc::Track* t = impl_->track();
   if (t == nullptr) return out;
-  const std::vector<doc::ChainStage> stages = doc::trackStages(*ctx_.doc(), *t);  // TX.all-free: along the main path
+  // TX.all-free: along the main path (SW.P1: once per document and track; the stages point into the kept snapshot).
+  if (impl_->stagesFrom != ctx_.doc() || impl_->stagesTrack != t->id) {
+    impl_->stagesFrom = ctx_.doc();
+    impl_->stagesTrack = t->id;
+    impl_->stages = doc::trackStages(*impl_->stagesFrom, *t);
+  }
+  const std::vector<doc::ChainStage>& stages = impl_->stages;
   const doc::Device* prev = nullptr;
   bool fromSource = t->kind == doc::TrackKind::Midi || t->kind == doc::TrackKind::Audio;  // the clips reach the first one
   for (const doc::ChainStage& s : stages) {
@@ -2124,10 +2152,17 @@ std::vector<DeviceChainView::ParamControl> DeviceChainView::paramControls() cons
 // TX.groups: a group member has no frame of its own: its cables end on its group's panel (the title bar's left end for
 // an output, its right end for a param), not docked.
 std::optional<ui::Vec2> DeviceChainView::groupPoint(doc::DeviceId device, bool output, bool* docked) const {
-  const doc::DeviceLoc l = doc::findDevice(*ctx_.doc(), device);
-  if (l.device == nullptr || !l.device->group.valid() || l.track == nullptr) return std::nullopt;
+  doc::DeviceId outer;
+  if (const Impl::DevIx* e = impl_->devIx(device)) {  // SW.P1: the shown track's (indexed)
+    if (!e->device->group.valid()) return std::nullopt;
+    outer = e->outer;
+  } else {
+    const doc::DeviceLoc l = doc::findDevice(*ctx_.doc(), device);
+    if (l.device == nullptr || !l.device->group.valid() || l.track == nullptr) return std::nullopt;
+    outer = doc::outermostGroup(l.track->devices, device);
+  }
   // GU.2: a member at any depth: its outermost group's frame (nested groups have no frame of their own).
-  const device_chain::FrameBase* f = impl_->frameOf(doc::outermostGroup(l.track->devices, device));
+  const device_chain::FrameBase* f = impl_->frameOf(outer);
   if (f == nullptr) return std::nullopt;
   const ui::IRect r = f->rect();
   const ui::Vec2 p{output ? static_cast<float>(r.x) + 8.0f : static_cast<float>(r.right()) - 6.0f, static_cast<float>(r.y) + 10.0f};

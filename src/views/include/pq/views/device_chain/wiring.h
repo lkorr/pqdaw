@@ -197,6 +197,7 @@ private:
   void onLayout() override;  // TreeObserver
   void onStore(const doc::StoreEvent& e);
   void rebuildStatus();
+  void plan(const DeviceChainView& chain);  // SW.P1: Impl::plan for the current document (kept while it is unchanged)
   void endDrag(bool commit, ui::Vec2 pos);
   void updateDragCursor();
 
