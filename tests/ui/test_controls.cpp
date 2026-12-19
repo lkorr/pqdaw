@@ -208,9 +208,12 @@ TEST_CASE("theme: a missing, unknown or malformed token fails with its name") {
 
 // M0 review M10: contrast targets computed from the theme file. Panel steps ≥ 1.15:1, small text ≥ 4.5:1,
 // disabled text ≥ 3:1.
+// TH.1: every preset (Cream Board, the light one, included).
 TEST_CASE("theme: contrast ratios meet the M10 targets") {
-  auto th = loadTheme(defaultThemePath());
-  REQUIRE(th.ok());
+  for (const ThemePreset& preset : themePresets()) {
+  CAPTURE(preset.id);
+  auto th = loadTheme(themePresetPath(preset.id));
+  REQUIRE_MESSAGE(th.ok(), (th.ok() ? "" : th.error().message));
   const Theme& t = *th;
   struct Pair {
     const char* what;
@@ -271,9 +274,25 @@ TEST_CASE("theme: contrast ratios meet the M10 targets") {
   std::snprintf(line, sizeof line, "  clip name on its palette colour (worst: #%u)                %6.2f:1 (min 4.50; %u of %u take light text)\n",
                 worstAt, worst, light, kClipPaletteSize);
   table += line;
-  MESSAGE("contrast ratios:\n" << table);
+  MESSAGE(preset.id << " contrast ratios:\n" << table);
   CHECK(worst >= 4.5);
   CHECK(light == kClipPaletteColumns);  // the dark row
+  }
+}
+
+// TH.1: the presets are complete theme files (strict loader), the first is the default file, ids are unique, and an
+// unknown id falls back to the default.
+TEST_CASE("theme: every preset loads; unknown ids fall back to the default") {
+  REQUIRE(themePresets().size() == 7);
+  CHECK(themePresetPath(themePresets()[0].id) == defaultThemePath());
+  for (const ThemePreset& p : themePresets()) {
+    CAPTURE(p.id);
+    auto t = loadTheme(themePresetPath(p.id));
+    REQUIRE_MESSAGE(t.ok(), (t.ok() ? "" : t.error().message));
+    if (&p != &themePresets()[0]) CHECK(t->name == p.name);
+    CHECK(&themePreset(p.id) == &p);
+  }
+  CHECK(themePreset("no-such-theme").id == themePresets()[0].id);
 }
 
 TEST_CASE("theme: contrast helpers match WCAG reference values") {

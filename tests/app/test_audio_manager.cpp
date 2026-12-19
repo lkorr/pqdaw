@@ -366,6 +366,7 @@ TEST_CASE("settings: the view prefs section (T4.15) round-trips next to the audi
   v.clipWindowX = 120.0f, v.clipWindowY = 300.0f, v.clipWindowW = 880.0f, v.clipWindowH = 410.0f;
   v.floatingCircuit = true;  // CW.1
   v.circuitWindowX = 400.0f, v.circuitWindowY = 90.0f, v.circuitWindowW = 760.0f, v.circuitWindowH = 520.0f;
+  v.theme = "cream-board";  // TH.1: Preferences → Display → Theme
   REQUIRE(saveViewPrefs(path, v).ok());
   CHECK(loadViewPrefs(path) == v);
   REQUIRE(loadAudioSettings(path).ok());

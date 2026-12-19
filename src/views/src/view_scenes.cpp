@@ -5368,7 +5368,8 @@ Result<std::unique_ptr<Shell>> buildViewScene(std::string_view scene, ui::UiTree
 }
 
 Result<ui::Image> renderViewScene(std::string_view scene, std::string_view projectDir, uint32_t width, uint32_t height,
-                                  ui::UiScale scale, const ui::GpuOptions& options, const doc::DeviceLibrary* devices) {
+                                  ui::UiScale scale, const ui::GpuOptions& options, const doc::DeviceLibrary* devices,
+                                  SceneTheme theme) {
   if (!isViewScene(scene)) return Error{ErrorCode::NotFound, "unknown view scene '" + std::string(scene) + "'", {}};
   if (width == 0 || height == 0) return Error{ErrorCode::InvalidArgument, "renderViewScene: zero size", {}};
   FakeTransport transport;
@@ -5390,11 +5391,33 @@ Result<ui::Image> renderViewScene(std::string_view scene, std::string_view proje
   if (!target) return std::move(target).error();
   auto textures = ui::createSceneTextures(**renderer, scale);
   if (!textures) return std::move(textures).error();
-  const ui::PaintResources res = ui::paintResources(*textures);
+  ui::PaintResources res = ui::paintResources(*textures);
 
   ui::UiTree tree;
   tree.setViewport(dw, dh, scale);
   tree.setResources(&res);
+  // TH.1: the theme switch as the app does it (the app's applier in pq/app commands.cpp).
+  Status themed = Ok{};
+  ctx.setThemeApplier([&](std::string_view id) {
+    auto t = ui::loadTheme(ui::themePresetPath(id));
+    if (!t) {
+      themed = std::move(t).error();
+      return;
+    }
+    if (Status s = ui::setSceneTheme(*textures, std::make_shared<const ui::Theme>(std::move(*t))); !s) {
+      themed = std::move(s);
+      return;
+    }
+    res = ui::paintResources(*textures);
+    tree.invalidateAll();
+    tree.damage().addAll();
+  });
+  auto chooseTheme = [&] {
+    ViewPrefs p = ctx.viewPrefs();
+    p.theme = std::string(theme.id);
+    ctx.setViewPrefs(p);
+  };
+  if (!theme.id.empty() && theme.themeFirst) chooseTheme();
   auto shell = buildViewScene(scene, tree, ctx, patchScene ? projectDir : std::string_view{});
   if (!shell) return std::move(shell).error();
   // Settle before the screenshot: run the frames and timers that change what is drawn (progressive work such as the
@@ -5402,6 +5425,14 @@ Result<ui::Image> renderViewScene(std::string_view scene, std::string_view proje
   double now = 0.0;
   tree.update(now);
   ui::DrawList dl;
+  if (!theme.id.empty() && !theme.themeFirst) {  // one frame in the default theme, then the switch
+    dl.reset(dw, dh);
+    textures->text->beginFrame();
+    tree.paint(dl, res, now);
+    chooseTheme();
+    tree.update(now);
+  }
+  if (!themed) return std::move(themed).error();
   for (int i = 0; i < 256 && (tree.needsFrame() || tree.nextWakeTime() <= now + 1.0); ++i) {
     dl.reset(dw, dh);
     textures->text->beginFrame();

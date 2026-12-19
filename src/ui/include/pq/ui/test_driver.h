@@ -24,6 +24,7 @@
 #include "pq/core/result.h"
 #include "pq/ui/draw_list.h"
 #include "pq/ui/image.h"
+#include "pq/ui/theme.h"
 #include "pq/ui/widget.h"
 
 namespace pq::ui {
@@ -87,6 +88,9 @@ public:
   // GPU context + renderer + the scene fonts/textures (pq/ui/scene_textures.h). Idempotent.
   Status enableGpu();
   const PaintResources& resources() const noexcept { return res_; }
+  // TH.1: replaces the chrome theme as the app's Preferences switch does (font roles re-resolved, the whole tree laid
+  // out and repainted). Enables the GPU first.
+  Status setTheme(std::shared_ptr<const Theme> theme);
   // Paints the tree and reads it back through OffscreenTarget (creates the GPU on first use).
   Result<Image> render();
 

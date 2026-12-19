@@ -1,6 +1,7 @@
 // User settings (T3.18): pq/app/user_settings.h describes the file.
 #include "pq/core/file_io.h"
 #include "pq/app/user_settings.h"
+#include "pq/ui/theme.h"  // TH.1 (before windows.h: rpcndr.h defines `small`)
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -257,6 +258,8 @@ views::ViewPrefs loadViewPrefs(const std::string& path) {
     for (size_t i = 0; i < 4; ++i) ok = ok && (*f)[i].is_number() && ((g[i] = std::clamp((*f)[i].get<float>(), 0.0f, 16000.0f)), true);
     if (ok) prefs.circuitWindowX = g[0], prefs.circuitWindowY = g[1], prefs.circuitWindowW = g[2], prefs.circuitWindowH = g[3];
   }
+  if (const auto f = it->find("theme"); f != it->end() && f->is_string())  // TH.1 (an unknown id: the default)
+    prefs.theme = std::string(ui::themePreset(f->get<std::string>()).id);
   if (const auto f = it->find("export"); f != it->end() && f->is_object()) prefs.exportAudio = exportPrefsOf(*f);  // EX.2
   if (const auto f = it->find("samplePickerSort"); f != it->end() && f->is_string()) {  // SP.1
     const std::string m = f->get<std::string>();
@@ -297,6 +300,7 @@ Status saveViewPrefs(const std::string& path, const views::ViewPrefs& prefs) {
   v["macroPreset"] = prefs.macroPreset;  // T8.1
   v["readoutHz"] = prefs.readoutHz;      // OP.2
   v["clipEditor"] = prefs.floatingClipEditor ? "floating" : "docked";  // PR.1
+  v["theme"] = prefs.theme;  // TH.1
   if (prefs.clipWindowW > 0.0f && prefs.clipWindowH > 0.0f)
     v["clipWindow"] = json::array({prefs.clipWindowX, prefs.clipWindowY, prefs.clipWindowW, prefs.clipWindowH});
   v["circuit"] = prefs.floatingCircuit ? "floating" : "inPlace";  // CW.1

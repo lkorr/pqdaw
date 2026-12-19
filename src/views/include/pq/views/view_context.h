@@ -270,6 +270,9 @@ struct ViewPrefs {
   // default) or Floating in a window beside the arrangement (pq/views/project_patch/circuit_window.h), and its place.
   bool floatingCircuit = false;
   float circuitWindowX = 0.0f, circuitWindowY = 0.0f, circuitWindowW = 0.0f, circuitWindowH = 0.0f;
+  // TH.1 (Preferences → Display → Look → Theme): the chrome theme's preset id (pq/ui/theme.h themePresets; "slate" is
+  // the default file). A change reaches the host through ViewContext::setThemeApplier.
+  std::string theme = "slate";
   bool operator==(const ViewPrefs&) const = default;
 };
 
@@ -703,6 +706,10 @@ public:
   const ViewPrefs& viewPrefs() const noexcept { return viewPrefs_; }
   void setViewPrefs(const ViewPrefs& p);  // T8.1: a new macroPreset is loaded (an error: the status line, the old keys stay)
   void setViewPrefsListener(std::function<void(const ViewPrefs&)> fn) { viewPrefsListener_ = std::move(fn); }
+  // TH.1: the host that owns the scene textures switches the chrome theme (loads the preset, swaps PaintResources::theme,
+  // invalidates the tree). setViewPrefs calls it when ViewPrefs::theme changes; setThemeApplier itself does not.
+  using ThemeApplier = std::function<void(std::string_view presetId)>;
+  void setThemeApplier(ThemeApplier fn) { themeApplier_ = std::move(fn); }
   // What file.new / file.open / file.save / file.saveAs do: ask about unsaved changes, pick a path, then call the
   // explicit-path functions above. `then` runs after a successful operation (e.g. quit after "save and quit").
   void requestNew();
@@ -1228,6 +1235,7 @@ private:
   CircuitOpener circuitOpener_;
   ViewPrefs viewPrefs_;
   std::function<void(const ViewPrefs&)> viewPrefsListener_;
+  ThemeApplier themeApplier_;  // TH.1
   Ticks startMarker_ = 0;
   bool follow_ = true;   // bug-roll-playhead (was the arrangement's)
   TimeWindow window_{};  // TL.1

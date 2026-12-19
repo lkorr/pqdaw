@@ -17,6 +17,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -203,6 +204,19 @@ std::vector<std::string_view> themeTokenNames();
 
 // The default theme's path: assetsDir()/themes/ableton-dark.json.
 std::string defaultThemePath();
+
+// --- presets (TH.1) -------------------------------------------------------------------------------------------
+// The themes Preferences → Display → Theme offers, in menu order: files next to the default one in assets/themes
+// (tools/themes/make_themes.mjs derives them from the default). `id` is what the app settings store; the first
+// preset ("slate", the default file) is the default.
+struct ThemePreset {
+  std::string_view id, name, file;
+};
+std::span<const ThemePreset> themePresets() noexcept;
+// The preset with `id`, or the default one when no preset has it (a settings file from another build).
+const ThemePreset& themePreset(std::string_view id) noexcept;
+// assetsDir()/themes/<file> of themePreset(id).
+std::string themePresetPath(std::string_view id);
 
 // --- contrast (WCAG 2.x) --------------------------------------------------------------------------------
 // fg composited over bg when fg is translucent (bg's own alpha is ignored).

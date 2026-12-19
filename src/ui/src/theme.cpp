@@ -316,6 +316,25 @@ std::string serializeTheme(const Theme& theme) {
 
 std::string defaultThemePath() { return assetsDir() + "/themes/ableton-dark.json"; }
 
+namespace {
+constexpr ThemePreset kPresets[] = {
+    {"slate", "Slate", "ableton-dark.json"},    {"oxblood", "Oxblood", "oxblood.json"},
+    {"amber-scope", "Amber Scope", "amber-scope.json"}, {"verdigris", "Verdigris", "verdigris.json"},
+    {"plum-orb", "Plum Orb", "plum-orb.json"},  {"night-etch", "Night Etch", "night-etch.json"},
+    {"cream-board", "Cream Board", "cream-board.json"},
+};
+}  // namespace
+
+std::span<const ThemePreset> themePresets() noexcept { return kPresets; }
+
+const ThemePreset& themePreset(std::string_view id) noexcept {
+  for (const ThemePreset& p : kPresets)
+    if (p.id == id) return p;
+  return kPresets[0];
+}
+
+std::string themePresetPath(std::string_view id) { return assetsDir() + "/themes/" + std::string(themePreset(id).file); }
+
 // --- contrast -------------------------------------------------------------------------------------------
 
 Rgba compositeOver(Rgba fg, Rgba bg) noexcept {

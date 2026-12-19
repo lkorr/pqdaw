@@ -499,6 +499,25 @@ struct WindowApp {
     }
   }
 
+  // TH.1: Preferences → Display → Theme (ViewContext::setThemeApplier): loads the preset, swaps it in (font roles
+  // re-resolved), relayouts and repaints everything; the dev hot reload follows the preset's file.
+  void applyThemePreset(std::string_view id) {
+    const std::string path = themePresetPath(id);
+    auto t = loadTheme(path);
+    if (!t) {
+      std::fprintf(stderr, "pqdaw: theme not loaded: %s\n", t.error().message.c_str());
+      return;
+    }
+    if (Status s = setSceneTheme(textures, std::make_shared<const Theme>(std::move(*t))); !s) {
+      std::fprintf(stderr, "pqdaw: theme not applied: %s\n", s.error().message.c_str());
+      return;
+    }
+    res = paintResources(textures);
+    if (ui) ui->invalidateAll();
+    damage.addAll();
+    if (themeWatch && themeWatch->path() != path) themeWatch = std::make_unique<ThemeFileWatcher>(path);
+  }
+
   void handle(const SDL_Event& e) {
     if (themeNotify && e.type == themeNotify->eventType()) {
       themeNotify->acknowledge();
@@ -668,6 +687,10 @@ Result<std::unique_ptr<WindowApp>> openWindowApp(const CliOptions& o, bool hidde
     auto shell = ShellApp::create(*app->ui, app->window->sdl(), o);
     if (!shell) return std::move(shell).error();
     app->shell = std::move(*shell);
+    // TH.1: the saved theme (the default file is already loaded), and later switches from Preferences.
+    views::ViewContext& vc = app->shell->context();
+    if (themePreset(vc.viewPrefs().theme).id != themePresets()[0].id) app->applyThemePreset(vc.viewPrefs().theme);
+    vc.setThemeApplier([a = app.get()](std::string_view id) { a->applyThemePreset(id); });
     markStartupPhase("shell app ready");
   }
 
@@ -703,7 +726,7 @@ Result<std::unique_ptr<WindowApp>> openWindowApp(const CliOptions& o, bool hidde
   markStartupPhase("scene textures");
 #ifndef NDEBUG
   if (!hidden) {
-    app->themeWatch = std::make_unique<ThemeFileWatcher>(defaultThemePath());
+    app->themeWatch = std::make_unique<ThemeFileWatcher>(app->shell ? themePresetPath(app->shell->context().viewPrefs().theme) : defaultThemePath());
     app->themeNotify = FileChangeNotifier::create(defaultThemePath(), SDL_RegisterEvents(1));
     if (!app->themeNotify) std::fprintf(stderr, "pqdaw: no change notifications for the theme file; hot reload off\n");
   }

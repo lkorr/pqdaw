@@ -47,8 +47,15 @@ Result<std::unique_ptr<Shell>> buildViewScene(std::string_view scene, ui::UiTree
 // line is cleared after loading so goldens do not depend on its wording. For a patch scene `projectDir` is the .pqp
 // file to show (no project is loaded).
 // `devices` (T4.1, optional): the device library the scene's context uses (the device view's catalog).
+// TH.1: `theme` (a pq/ui/theme.h preset id; empty: the default) is chosen through ViewPrefs::theme, as Preferences does:
+// before the scene is built (themeFirst), or after it was built and painted once in the default theme (the user's
+// path: a switch must reach everything already on screen).
+struct SceneTheme {
+  std::string_view id;
+  bool themeFirst = false;
+};
 Result<ui::Image> renderViewScene(std::string_view scene, std::string_view projectDir, uint32_t width, uint32_t height,
                                   ui::UiScale scale = {}, const ui::GpuOptions& options = {},
-                                  const doc::DeviceLibrary* devices = nullptr);
+                                  const doc::DeviceLibrary* devices = nullptr, SceneTheme theme = {});
 
 }  // namespace pq::views
