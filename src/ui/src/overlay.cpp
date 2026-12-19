@@ -698,10 +698,15 @@ bool Menu::onKey(const KeyEvent& e) {
     case key::kHome: setHighlighted(step(-1, +1)); return true;
     case key::kEnd: setHighlighted(step(-1, -1)); return true;
     case key::kRight:
-      if (Menu* sub = openSubmenu(); sub && tree()) tree()->setFocus(sub, true);
+      if (Menu* sub = openSubmenu()) {
+        if (tree()) tree()->setFocus(sub, true);
+      } else if (const auto side = root()->sideStep_) {  // (a copy: the step closes this menu chain)
+        side(+1);
+      }
       return true;
     case key::kLeft:
       if (parent_ && layer) layer->close(*this);  // back to the parent (it gets focus back)
+      else if (const auto side = sideStep_) side(-1);
       return true;
     case key::kEscape:
       if (layer) layer->close(*this);

@@ -83,7 +83,7 @@ inline void searchField(ui::PaintContext& ctx, const ui::IRect& field, const ui:
     const float a = static_cast<float>(tx + run.caretX(buf.selBegin())), b = static_cast<float>(tx + run.caretX(buf.selEnd()));
     ctx.dl.addRectFilled({a, y0, b, y1}, ui::setAlpha(F.glow, 0.35f));
   }
-  ui::TextSystem::drawRunClipped(ctx.dl, run, {static_cast<float>(tx), static_cast<float>(base)}, th->text.primary, paint::textClip(ctx, textBox));
+  ui::TextSystem::drawRunClipped(ctx.dl, run, {static_cast<float>(tx), static_cast<float>(base)}, F.text, paint::textClip(ctx, textBox));
   const float x = static_cast<float>(tx + run.caretX(buf.caret()));
   ctx.dl.addRectFilled({x, y0, x + std::max(1.0f, std::round(us)), y1}, F.signal);
   const float uy = static_cast<float>(field.bottom()) - hair;

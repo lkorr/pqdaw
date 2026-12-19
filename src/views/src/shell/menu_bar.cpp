@@ -36,11 +36,18 @@ EditScope editScope(const UiTree* tree) {
 MenuBar::MenuBar(ViewContext& ctx) : Widget("menu-bar"), ctx_(ctx), alive_(std::make_shared<MenuBar*>(this)) {
   setHeight(Length::fixed(20));
   setFocusable(false);  // the focused editor keeps the focus, so Edit knows what it acts on
+  std::shared_ptr<MenuBar*> alive = alive_;
+  ctx_.setViewAction("view.menuBar", [alive] {  // SW.U1: F10
+    if (MenuBar* bar = *alive) (void)bar->openFromKeyboard(bar->open_ >= 0 ? bar->open_ : 0);
+  });
 }
 
 // The open menu's callbacks reach the bar through alive_ (null from here on). The menu is not closed here: during the
 // tree's teardown the overlay layer may already be half destroyed, and it closes (and forgets) its popups itself.
-MenuBar::~MenuBar() { *alive_ = nullptr; }
+MenuBar::~MenuBar() {
+  *alive_ = nullptr;
+  ctx_.clearViewAction("view.menuBar");
+}
 
 IRect MenuBar::titleRect(int32_t i) const {
   if (i < 0 || i >= kMenus) return {};
@@ -155,12 +162,21 @@ Menu* MenuBar::open(int32_t i) {
     MenuBar* bar = *alive;
     return bar && bar->outside(ev);
   };
+  menu->setOnSideStep([alive, i](int32_t dir) {  // SW.U1: Left / Right to the neighbouring menu
+    if (MenuBar* bar = *alive) (void)bar->openFromKeyboard((i + dir + kMenus) % kMenus);
+  });
   open_ = i;
   menu_ = raw;
   layer->open(std::move(menu), std::move(o));
   raw->setHighlighted(-1);
   markDirty();
   return raw;
+}
+
+Menu* MenuBar::openFromKeyboard(int32_t i) {
+  Menu* m = open(i);
+  if (m != nullptr) m->highlightFirst();
+  return m;
 }
 
 void MenuBar::close() {

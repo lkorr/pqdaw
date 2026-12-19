@@ -159,7 +159,7 @@ public:
         const bool live = static_cast<bool>(frame_.onPresetClick);
         paint::box(ctx.dl, p, 0.0f, hoverPreset_ && live ? th->surface.raised : th->field.fill, th->device.border);
         const std::string& name = frame_.presetName();
-        paint::text(ctx, f->small, p, name.empty() ? std::string("Default") : name, live ? th->device.titleText : th->text.disabled,
+        paint::text(ctx, f->small, p, name.empty() ? std::string("Default") : name, live ? th->text.primary : th->text.disabled,  // SW.U1: on field.fill (chrome)
                     ui::TextAlign::Left, ctx.scale.px(4), ctx.scale.px(4));
       }
     }

@@ -500,7 +500,7 @@ void NodeMenu::paintMenu(ui::PaintContext& ctx) {
     const Vec2 gc{static_cast<float>(inner.x) + ctx.scale.exact(15.0f), static_cast<float>(inner.y + inner.h / 2)};
     if (on) softGlow(ctx.dl, gc, ctx.scale.exact(14.0f), ui::setAlpha(F.glow, 0.35f));
     glyph(ctx.dl, nt, gc, glyphSz, on ? F.signal : F.ink, lw);
-    paint::text(ctx, f->body, inner, tabName(nt), on ? th->text.primary : ui::lerp(F.ink, th->text.secondary, 0.5f), ui::TextAlign::Left,
+    paint::text(ctx, f->body, inner, tabName(nt), on ? F.text : ui::lerp(F.ink, F.textDim, 0.5f), ui::TextAlign::Left,
                 ctx.scale.px(28), ctx.scale.px(4));
   }
 
@@ -525,7 +525,7 @@ void NodeMenu::paintMenu(ui::PaintContext& ctx) {
     }
     const bool hi = i == hi_;
     if (hi) menu_parts::rowHighlight(ctx, menu_parts::rowCell(ctx, rr));
-    const Rgba ink = hi ? ui::lerp(th->text.primary, F.signal, 0.25f) : row.compatible ? th->text.primary : th->text.disabled;
+    const Rgba ink = hi ? ui::lerp(F.text, F.signal, 0.25f) : row.compatible ? F.text : F.textOff;
     if (row.kind == Row::Kind::Typed && typed_) {  // CB.2
       paint::text(ctx, f->body, rr, typed_->label, ink, ui::TextAlign::Left, m.pad + ctx.scale.px(10), m.pad);
       paint::text(ctx, f->small, rr, typed_->chip, hi ? F.signal : F.ink, ui::TextAlign::Right, m.pad, m.pad + ctx.scale.px(10));
@@ -584,23 +584,23 @@ void NodeMenu::paintPreview(ui::PaintContext& ctx, const IRect& pv) {
   int32_t y = in.y;
   const int32_t line = ctx.scale.px(17);
   if (hi_ >= 0 && rows_[static_cast<size_t>(hi_)].kind == Row::Kind::Typed && typed_) {  // CB.2
-    paint::text(ctx, f.title, IRect{in.x, y, in.w, ctx.scale.px(22)}, typed_->label, th.text.primary, ui::TextAlign::Left);
+    paint::text(ctx, f.title, IRect{in.x, y, in.w, ctx.scale.px(22)}, typed_->label, th.face.text, ui::TextAlign::Left);
     y += ctx.scale.px(30);
     for (const std::string& ln : wrap(ts, f.body, typed_->description, in.w)) {
-      paint::text(ctx, f.body, IRect{in.x, y, in.w, line}, ln, th.text.secondary, ui::TextAlign::Left);
+      paint::text(ctx, f.body, IRect{in.x, y, in.w, line}, ln, th.face.textDim, ui::TextAlign::Left);
       y += line;
     }
     ctx.dl.popClip();
     return;
   }
   if (hi_ >= 0 && rows_[static_cast<size_t>(hi_)].kind == Row::Kind::Spec) {
-    paint::text(ctx, f.title, IRect{in.x, y, in.w, ctx.scale.px(22)}, buf_.text(), th.text.primary, ui::TextAlign::Left);
+    paint::text(ctx, f.title, IRect{in.x, y, in.w, ctx.scale.px(22)}, buf_.text(), th.face.text, ui::TextAlign::Left);
     y += ctx.scale.px(30);
     const std::string desc = opt_.catalog->scope == NodeCatalog::Scope::Project
                                  ? "A typed node: placed as a free device made of this one node (its inputs and outputs as the device's ports)."
                                  : "A typed node, placed as the circuit editor's add field would place it.";
     for (const std::string& ln : wrap(ts, f.body, desc, in.w)) {
-      paint::text(ctx, f.body, IRect{in.x, y, in.w, line}, ln, th.text.secondary, ui::TextAlign::Left);
+      paint::text(ctx, f.body, IRect{in.x, y, in.w, line}, ln, th.face.textDim, ui::TextAlign::Left);
       y += line;
     }
     ctx.dl.popClip();
@@ -612,7 +612,7 @@ void NodeMenu::paintPreview(ui::PaintContext& ctx, const IRect& pv) {
     return;
   }
   // Name, then the kind chip (an outlined pill in the category's tint, its glyph) and "N params, M in".
-  paint::text(ctx, f.title, IRect{in.x, y, in.w, ctx.scale.px(22)}, e->name, th.text.primary, ui::TextAlign::Left);
+  paint::text(ctx, f.title, IRect{in.x, y, in.w, ctx.scale.px(22)}, e->name, th.face.text, ui::TextAlign::Left);
   y += ctx.scale.px(28);
   {
     const Rgba tint = e->category == NodeCategory::Atoms         ? th.circuit.wireAudio
@@ -636,7 +636,7 @@ void NodeMenu::paintPreview(ui::PaintContext& ctx, const IRect& pv) {
   // Description.
   for (const std::string& ln : wrap(ts, f.body, e->description, in.w)) {
     if (y + line > in.bottom()) break;
-    paint::text(ctx, f.body, IRect{in.x, y, in.w, line}, ln, th.text.secondary, ui::TextAlign::Left);
+    paint::text(ctx, f.body, IRect{in.x, y, in.w, line}, ln, th.face.textDim, ui::TextAlign::Left);
     y += line;
   }
   y += ctx.scale.px(12);
@@ -669,7 +669,7 @@ void NodeMenu::paintPreview(ui::PaintContext& ctx, const IRect& pv) {
                                          left ? col : ui::withAlpha(col, 0), left ? ui::withAlpha(col, 0) : col);
           jack(ctx.dl, {px, py}, jr, col);
           const IRect lab{left ? blk.x + ctx.scale.px(10) : blk.x + blk.w / 2, static_cast<int32_t>(py) - pitch / 2, blk.w / 2 - ctx.scale.px(12), pitch};
-          paint::text(ctx, f.small, lab, ports[k], th.text.secondary, left ? ui::TextAlign::Left : ui::TextAlign::Right);
+          paint::text(ctx, f.small, lab, ports[k], th.face.textDim, left ? ui::TextAlign::Left : ui::TextAlign::Right);
         }
       };
       side(e->inputs, true);
@@ -691,7 +691,7 @@ void NodeMenu::paintPreview(ui::PaintContext& ctx, const IRect& pv) {
       if (ry + rowH > in.bottom()) continue;
       const IRect cell{in.x + col * (colW + ctx.scale.px(16)), ry, colW, rowH};
       const int32_t vw = std::min(colW / 2, ts.measure(f.numeric, e->params[k].value) + ctx.scale.px(2));
-      paint::text(ctx, f.small, cell, e->params[k].name, th.text.secondary, ui::TextAlign::Left, 0, vw + ctx.scale.px(6));
+      paint::text(ctx, f.small, cell, e->params[k].name, th.face.textDim, ui::TextAlign::Left, 0, vw + ctx.scale.px(6));
       paint::text(ctx, f.numeric, cell, e->params[k].value, F.value, ui::TextAlign::Right);
     }
   }

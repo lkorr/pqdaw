@@ -842,7 +842,7 @@ void SamplePicker::paintMenu(ui::PaintContext& ctx) {
         ctx.dl.addRoundedRectFilled(in.toRect(), static_cast<float>(in.h) * 0.5f, ui::setAlpha(F.glow, 0.16f * quiet));
         ctx.dl.addRoundedRectStroke(in.toRect(), static_cast<float>(in.h) * 0.5f, ui::setAlpha(F.signal, 0.28f * quiet), pm.hair);
       }
-      const Rgba ink = on ? ui::lerp(th->text.primary, F.signal, 0.25f) : F.ink;
+      const Rgba ink = on ? ui::lerp(F.text, F.signal, 0.25f) : F.ink;
       paint::text(ctx, f->small, sr, kSortNames[static_cast<size_t>(s)], sortInert() ? ui::mulAlpha(ink, 0.55f) : ink,
                   ui::TextAlign::Center);
     }
@@ -859,7 +859,7 @@ void SamplePicker::paintMenu(ui::PaintContext& ctx) {
     if (rr.y > l.bottom()) break;
     const bool hi = i == hi_;
     if (hi) menu_parts::rowHighlight(ctx, menu_parts::rowCell(ctx, rr));
-    const Rgba ink = hi ? ui::lerp(th->text.primary, F.signal, 0.25f) : th->text.primary;
+    const Rgba ink = hi ? ui::lerp(F.text, F.signal, 0.25f) : F.text;
     // SP.2: the name first. The secondary text (folder, length, tempo, key, uses: quiet, right-aligned) takes what the
     // name leaves (cut, or gone below 48 px); a name wider than the row is shortened in the middle (tooltip: whole).
     const Row& row = rows_[static_cast<size_t>(i)];

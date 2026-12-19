@@ -172,6 +172,11 @@ public:
   std::string_view typed() const noexcept { return typed_; }  // the type-to-jump buffer (lower case)
   // At least this wide (device px), e.g. a dropdown's width.
   void setMinWidthPx(int32_t w);
+  // SW.U1 (keyboard parity): what Left does in this top menu and Right on an item without a submenu (in it or in any of
+  // its submenus): dir -1 / +1. A menu bar opens the neighbouring menu; unset, the keys do nothing there.
+  void setOnSideStep(std::function<void(int32_t dir)> fn) { sideStep_ = std::move(fn); }
+  // SW.U1: highlights the first selectable item (what Home does).
+  void highlightFirst() { setHighlighted(step(-1, +1)); }
 
   ISize contentExtent(ISize viewport) const override;
   void paint(PaintContext& ctx) override;
@@ -212,6 +217,7 @@ private:
   uint32_t openTimer_ = 0;
   int32_t pendingOpen_ = -1;
   int32_t minWidth_ = 0;
+  std::function<void(int32_t)> sideStep_;  // SW.U1
 };
 
 // Opens a context menu at device position `at` in `from`'s overlay layer (nullptr when there is none).

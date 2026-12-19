@@ -4480,3 +4480,14 @@ Per display (how it was drawn → what was wrong → what changed):
 - Judge: goldens theme-night-etch, theme-cream-board, theme-ribbon-silicon, theme-mandala-tiles (the mocks' project).
   Not done from the mocks: hazard stripes, chip-shaped devices, the medallion for collapsed groups, the robot-head
   master meter, LED digits; mixer faces keep their own knobs. Not checked in the live app.
+
+## 2026-12-19 · SW.U1 👁 · UI consistency round 1 (task/SW.U1-ui-consistency)
+- What: every views/ui golden was rendered under Cream Board and Night Etch (a local, uncommitted switch) and looked
+  over. Broken in Cream Board: the Tab / node menu and the sample picker drew the chrome's dark ink on their black panel
+  (names, the selected category, descriptions, port and parameter names nearly invisible); now new face.text /
+  textDim / textOff tokens (same values as before in the dark presets). A device's preset box drew light title text on
+  the chrome field (light in Cream): now the chrome's text (Slate: the "Default" label a shade less bright). Keyboard:
+  F10 opens the menu bar's File menu; Left / Right walk the menus.
+- Judge: in Cream Board, Tab in a circuit (node menu) and a device with a preset box. Goldens moved: the preset row of
+  device-meta-{bandwave,chain,loudness,scope,spectrogram,spectrum,stereo}, midi-map, plugin-panel. Not done: hover
+  help audit, the track volume box's dark digits on teal in Cream Board (3.3:1). Not checked in the live app.
