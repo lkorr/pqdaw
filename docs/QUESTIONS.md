@@ -5410,3 +5410,11 @@ docked view follows the selection the same way); (2) audio clips stay in the doc
 docked ClipView (the one in the unpinned / first window), not extra pinned windows; (5) the window's place is an app
 setting, pinned windows open 28 px offset from it.
 Options: change any of these. Choice: as listed (most reversible).
+
+## Q?-CW.1-a · Floating circuit: what the window frames and when
+Context: CW.1. Choices: (1) a track selected in the arrangement frames its band at once (focusBand, no animation), every
+time; (2) the tether goes to the selected track's lane only (not every track the window shows); (3) one circuit window
+(no pin, unlike the clip editor); (4) switching the setting to In place closes the window and leaves the circuit
+hidden (its toggle shows it in place).
+Options: animate the framing / only frame a band that is off the window; tether to every visible band's lane.
+Choice: as listed (most reversible).

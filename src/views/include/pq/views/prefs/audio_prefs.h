@@ -82,8 +82,10 @@
 //   │         │   Meter & Visualiser Rate   [30 Hz][60 Hz]                       │
 //   │         │ Windows                                                          │
 //   │         │   Clip Editor               [Docked][Floating]                   │
+//   │         │   Circuit                   [In place][Floating]                 │
 //
-// PR.1: Windows → Clip Editor is ViewPrefs::floatingClipEditor (pq/views/piano_roll/clip_window.h).
+// PR.1: Windows → Clip Editor is ViewPrefs::floatingClipEditor (pq/views/piano_roll/clip_window.h); CW.1: Circuit is
+// ViewPrefs::floatingCircuit (pq/views/project_patch/circuit_window.h).
 //
 // VP.7: a Plugins tab (with a ViewContext holding a PluginScanPort; pq/views/prefs/plugin_prefs.h): the scan's
 // folders (Add Folder… / Remove), Rescan with its progress, the failed files with their reason and Retry, and each
@@ -453,6 +455,8 @@ public:
   ui::Toggle* readoutRateCell(size_t i) const noexcept { return i < 2 ? readoutRate_[i] : nullptr; }
   // PR.1: the Display tab's Clip Editor cells: 0 Docked, 1 Floating (null without a context).
   ui::Toggle* clipEditorCell(size_t i) const noexcept { return i < 2 ? clipEditor_[i] : nullptr; }
+  // CW.1: the Circuit cells: 0 In place, 1 Floating (null without a context).
+  ui::Toggle* circuitCell(size_t i) const noexcept { return i < 2 ? circuit_[i] : nullptr; }
   ui::Dropdown* macroPresetChooser() const noexcept { return macroPreset_; }  // T8.1 (the MIDI tab)
   // VP.11 (the MIDI tab): the MTS-ESP master switch (greyed while LibMTS is missing), Reinitialise (shown after a
   // refusal it can fix), the status line, and (with a context) the project's source chooser: "Default tuning", then
@@ -536,6 +540,7 @@ private:
   ui::Widget* displayPage_ = nullptr;
   ui::Toggle* readoutRate_[2] = {nullptr, nullptr};
   ui::Toggle* clipEditor_[2] = {nullptr, nullptr};  // PR.1
+  ui::Toggle* circuit_[2] = {nullptr, nullptr};     // CW.1
   ui::Dropdown* macroPreset_ = nullptr;      // T8.1: macro mode's key preset (ViewPrefs::macroPreset)
   std::vector<std::string> macroPresets_;    // the ids in assets/macro, as listed
   ui::Label* pluginsTab_ = nullptr;          // VP.7

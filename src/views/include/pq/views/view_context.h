@@ -266,6 +266,10 @@ struct ViewPrefs {
   // detail view shows the device chain. Its place and size (logical px from the window's top-left; w 0: not placed yet).
   bool floatingClipEditor = false;
   float clipWindowX = 0.0f, clipWindowY = 0.0f, clipWindowW = 0.0f, clipWindowH = 0.0f;
+  // CW.1 (Preferences → Display → Windows → Circuit): the project patch view In place (over the track area, the
+  // default) or Floating in a window beside the arrangement (pq/views/project_patch/circuit_window.h), and its place.
+  bool floatingCircuit = false;
+  float circuitWindowX = 0.0f, circuitWindowY = 0.0f, circuitWindowW = 0.0f, circuitWindowH = 0.0f;
   bool operator==(const ViewPrefs&) const = default;
 };
 

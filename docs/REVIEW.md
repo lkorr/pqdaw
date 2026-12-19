@@ -4444,3 +4444,22 @@ Per display (how it was drawn → what was wrong → what changed):
 - The window holds the same ClipView as the docked editor (moved in and back), so every key and gesture is the same.
 - Judge: where it first opens (bottom of the panels, 960 × 440), the Pin button's look, whether a single click should
   open it (now: yes, as the docked view follows the selection). Not checked in the live app.
+
+## 2026-12-19 · PR.2 👁 · Tethers from the floating clip editor (task/PR.2-tethers)
+- What: a faint dotted cable (notes-cable amber, 30 %) from the floating clip window's nearest edge to its clip's box in
+  the arrangement or in its project-patch lane; a dot where it lands; scrolled off screen, it ends at the lanes' edge
+  with a small arrow. It follows window drags, scrolls, zooms and canvas pans; nothing redraws while idle.
+- Goldens: clip-window, clip-window-offscreen, clip-window-patch (new).
+- Judge: visibility (30 % may be too faint on the patch canvas), the arrow's size, whether the tether should stop at the
+  window's edge or come from its title bar.
+
+## 2026-12-19 · CW.1 👁 · Floating circuit window (task/CW.1-floating-circuit)
+- What: Preferences → Display → Windows → Circuit: In place (as before, the default) | Floating. Floating, Ctrl+Alt+P
+  (or Open in Circuit View / Ctrl+Alt+C) opens the project circuit in a movable window over the right part of the
+  screen; the arrangement stays visible beside it. Clicking a track header frames its band in the window; clicking a
+  block selects its track in the arrangement. A faint tether runs to the selected track's lane.
+- Goldens: circuit-window (new); display-prefs (the Circuit row); plugin-param-strip and project-patch-lane-edit lose a
+  stray cable badge: the Device view's cable layer drew ends on the hidden device chain (stale jack places); it now
+  draws nothing while that view is hidden.
+- Judge: where it first opens (62 % × 75 % of the panels, bottom right), whether framing the band on every track click
+  is too jumpy (it zooms), the tether to the lane (vs. the header). Not checked in the live app.

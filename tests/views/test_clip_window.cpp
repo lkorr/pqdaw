@@ -9,17 +9,25 @@
 
 #include <doctest/doctest.h>
 
+#include <cmath>
 #include <memory>
 #include <string>
 #include <vector>
 
 #include "pq/document/commands.h"
+#include "pq/document/devices.h"
+#include "pq/ui/gpu.h"
+#include "pq/ui/image.h"
 #include "pq/ui/overlay.h"
 #include "pq/ui/test_driver.h"
 #include "pq/views/arrangement/arrangement.h"
 #include "pq/views/fake_transport.h"
 #include "pq/views/piano_roll/clip_view.h"
 #include "pq/views/piano_roll/clip_window.h"
+#include "pq/views/project_patch/project_patch_view.h"
+#include "pq/views/shell/tethers.h"
+#include "pq/views/view_scenes.h"
+#include "../ui/golden_check.h"
 #include "pq/views/shell/shell.h"
 #include "views_test_util.h"
 
@@ -35,6 +43,15 @@ constexpr const char* kDocked = "main/body/bottom/detail/clip/clip-view";
 constexpr const char* kClipSlot = "main/body/bottom/detail/clip";
 constexpr const char* kDeviceSlot = "main/body/bottom/detail/device";
 
+const doc::DeviceLibrary& library() {
+  static std::unique_ptr<doc::DeviceLibrary> lib = [] {
+    auto r = doc::loadDeviceLibrary(std::string(PQ_TEST_DATA_DIR) + "/../stdlib");
+    REQUIRE_MESSAGE(r.ok(), (r.ok() ? std::string() : r.error().message));
+    return std::move(*r);
+  }();
+  return *lib;
+}
+
 Vec2 centreOf(const IRect& r) { return {static_cast<float>(r.x) + 0.5f * static_cast<float>(r.w), static_cast<float>(r.y) + 0.5f * static_cast<float>(r.h)}; }
 
 // The shell over the empty project with one MIDI track holding two empty one-bar clips (bars 1 and 3).
@@ -48,6 +65,7 @@ struct Fx {
   doc::ClipRef a{}, b{};
 
   Fx() {
+    ctx.setDeviceLibrary(&library());  // (the project patch view: PR.2's tethers to its lanes)
     REQUIRE(ctx.openProject(views::test::fixtureDir("empty")).ok());
     auto s = Shell::create(d.tree(), ctx);
     REQUIRE_MESSAGE(s.ok(), (s.ok() ? "" : s.error().message));
@@ -279,4 +297,149 @@ TEST_CASE("clip window: Esc on its title closes it; switching back to Docked clo
   f.d.step();
   CHECK(f.windows().windows().empty());
   CHECK(f.d.find(kDocked) == f.docked);
+}
+
+// ---- PR.2: tethers ---------------------------------------------------------------------------------------------------
+
+namespace {
+
+bool onBorder(Vec2 p, const IRect& r) {
+  const float x0 = static_cast<float>(r.x), y0 = static_cast<float>(r.y), x1 = static_cast<float>(r.right()), y1 = static_cast<float>(r.bottom());
+  const bool inX = p.x >= x0 - 1.0f && p.x <= x1 + 1.0f, inY = p.y >= y0 - 1.0f && p.y <= y1 + 1.0f;
+  return inX && inY && (std::abs(p.x - x0) <= 1.0f || std::abs(p.x - x1) <= 1.0f || std::abs(p.y - y0) <= 1.0f || std::abs(p.y - y1) <= 1.0f);
+}
+bool within(Vec2 p, const Rect& r) { return p.x >= r.x0 - 1.0f && p.x <= r.x1 + 1.0f && p.y >= r.y0 - 1.0f && p.y <= r.y1 + 1.0f; }
+
+void checkGolden(const char* scene) {
+  uint32_t w = 0, h = 0;
+  viewSceneDefaultSize(scene, w, h);
+  GpuOptions o;
+  o.validation = true;
+  auto img = renderViewScene(scene, views::test::fixtureDir("empty"), w, h, {}, o, &library());
+  REQUIRE_MESSAGE(img.ok(), (img.ok() ? "" : img.error().message));
+  const std::string path = std::string(PQ_TEST_DATA_DIR) + "/views/golden/" + scene + ".png";
+  auto ref = readPng(path);
+  if (!ref) (void)writePng(std::string(scene) + ".actual.png", *img);
+  REQUIRE_MESSAGE(ref.ok(), (ref.ok() ? "" : ref.error().message));
+  ImageDiff diff;
+  CHECK(pq::ui::test::matchesGolden(scene, *img, *ref, true, &diff));
+  MESSAGE(std::string(scene) << ": " << pq::ui::test::describe(diff));
+}
+
+}  // namespace
+
+TEST_CASE("tethers (PR.2): tetherPath runs from the window's border to the target, an arrow when it is off screen") {
+  const Rect win{500, 400, 900, 700};
+  // On screen: from the window's top-left corner to the clip's nearest corner.
+  auto p = tetherPath(win, {100, 100, 200, 130}, {0, 50, 1000, 380});
+  REQUIRE(p.has_value());
+  CHECK(p->a.x == 500.0f);
+  CHECK(p->a.y == 400.0f);
+  CHECK(p->b.x == 200.0f);
+  CHECK(p->b.y == 130.0f);
+  CHECK_FALSE(p->arrow);
+  // Off screen to the left: ends at the visible area's left edge, the arrow pointing left.
+  p = tetherPath(win, {-300, 100, -200, 130}, {0, 50, 1000, 380});
+  REQUIRE(p.has_value());
+  CHECK(p->arrow);
+  CHECK(p->b.x == 0.0f);
+  CHECK(p->dir.x < -0.99f);
+  // Under the window: none.
+  CHECK_FALSE(tetherPath(win, {600, 500, 700, 530}, {}).has_value());
+  // Partly under it (a lane across the window): to the part beside it (here the left one, the bigger).
+  p = tetherPath(win, {0, 500, 1000, 540}, {});
+  REQUIRE(p.has_value());
+  CHECK(p->a.x == 500.0f);
+  CHECK(p->b.x == 250.0f);
+  CHECK(p->b.y == 520.0f);
+}
+
+TEST_CASE("tethers (PR.2): a floating clip window is tethered to its clip; follows moves and scrolls; idle costs nothing") {
+  Fx f;
+  TetherLayer& layer = tetherLayer(*f.shell);
+  CHECK(layer.paths().empty());
+  // Docked: no tethers.
+  f.clickClip(f.a);
+  CHECK(layer.paths().empty());
+  f.setFloating(true);
+  f.clickClip(f.a);
+  REQUIRE(f.windows().windows().size() == 1);
+  ClipWindow& w = *f.windows().windows()[0];
+  f.d.step();
+  REQUIRE(layer.paths().size() == 1);
+  CHECK(onBorder(layer.paths()[0].a, w.rect()));
+  CHECK(within(layer.paths()[0].b, f.arr->clipRect(f.a).toRect()));
+  CHECK_FALSE(layer.paths()[0].arrow);
+
+  // Idle: nothing changes, no frame is drawn.
+  f.d.advance(0.5);
+  const uint64_t changes = layer.changes();
+  const uint64_t frames = f.d.framesDrawn();
+  f.d.advance(1.0);
+  CHECK(layer.changes() == changes);
+  CHECK(f.d.framesDrawn() == frames);
+
+  // The window dragged by its title: the tether follows.
+  const TetherPath before = layer.paths()[0];
+  f.d.drag(Fx::titlePoint(w), {Fx::titlePoint(w).x + 150.0f, Fx::titlePoint(w).y + 40.0f}, 5);
+  f.d.step();
+  REQUIRE(layer.paths().size() == 1);
+  CHECK_FALSE(layer.paths()[0] == before);
+  CHECK(onBorder(layer.paths()[0].a, w.rect()));
+  CHECK(layer.changes() > changes);
+
+  // Another clip: the tether goes to it.
+  f.clickClip(f.b);
+  f.d.step();
+  REQUIRE(layer.paths().size() == 1);
+  CHECK(within(layer.paths()[0].b, f.arr->clipRect(f.b).toRect()));
+
+  // The arrangement scrolled past the clip: the tether ends at the lanes' left edge with an arrow.
+  f.arr->setTimeView(static_cast<double>(8 * kTicksPerWhole), f.arr->pxPerTick());
+  f.d.step();
+  REQUIRE(layer.paths().size() == 1);
+  CHECK(layer.paths()[0].arrow);
+  CHECK(std::abs(layer.paths()[0].b.x - static_cast<float>(f.arr->lanesViewport().x)) <= 1.0f);
+  f.arr->setTimeView(0.0, f.arr->pxPerTick());
+  f.d.step();
+  REQUIRE(layer.paths().size() == 1);
+  CHECK_FALSE(layer.paths()[0].arrow);
+
+  // The project patch view shown: the tether goes to the clip in its lane (the window small at the top right, off it).
+  w.setGeometry({860.0f, 40.0f, 420.0f, 220.0f});
+  project_patch::ProjectPatchView* patch = findProjectPatch(*f.shell);
+  REQUIRE(patch != nullptr);
+  patch->setShown(true, false);
+  f.d.step();
+  patch->focusBand(f.b.track, false);
+  f.d.step();
+  const Rect lane = patch->clipLaneRect(f.b);
+  REQUIRE(lane.x1 > lane.x0);
+  REQUIRE(layer.paths().size() == 1);
+  CHECK((within(layer.paths()[0].b, lane) || layer.paths()[0].arrow));
+  // Panning the canvas (a middle drag) moves it.
+  const TetherPath onPatch = layer.paths()[0];
+  const IRect cv = patch->canvas().rect();
+  const Vec2 from{static_cast<float>(cv.x) + 40.0f, static_cast<float>(cv.y) + 40.0f};
+  f.d.drag(from, {from.x + 30.0f, from.y + 50.0f}, 4, mod::kNone, PointerButton::Middle);
+  f.d.step();
+  REQUIRE(layer.paths().size() == 1);
+  CHECK_FALSE(layer.paths()[0] == onPatch);
+  patch->setShown(false, false);
+  f.d.step();
+
+  // Closed: no tethers.
+  f.d.click(centreOf(w.closeButton().rect()));
+  f.d.step();
+  CHECK(layer.paths().empty());
+}
+
+TEST_CASE("render: clip-window (the floating clip editor over the arrangement, tethered to its clip) matches the golden image") {
+  checkGolden("clip-window");
+}
+TEST_CASE("render: clip-window-offscreen (the clip scrolled left of the lanes: the tether's arrow) matches the golden image") {
+  checkGolden("clip-window-offscreen");
+}
+TEST_CASE("render: clip-window-patch (tethered to the clip's lane in the project patch view) matches the golden image") {
+  checkGolden("clip-window-patch");
 }

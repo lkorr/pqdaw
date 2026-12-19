@@ -490,4 +490,15 @@ TEST_CASE("prefs (PR.1): the Display tab's Clip Editor cells switch Docked / Flo
   CHECK_FALSE(p.ctx.viewPrefs().floatingClipEditor);
   CHECK_FALSE(heard);
   CHECK(w.clipEditorCell(0)->on());
+  // CW.1: the Circuit cells, the same way.
+  REQUIRE(w.circuitCell(0) != nullptr);
+  REQUIRE(w.circuitCell(1) != nullptr);
+  CHECK(w.circuitCell(0)->on());
+  const IRect r = w.circuitCell(1)->rect();
+  REQUIRE_FALSE(r.empty());
+  p.d.click({static_cast<float>(r.x + r.w / 2), static_cast<float>(r.y + r.h / 2)});
+  p.d.step();
+  CHECK(p.ctx.viewPrefs().floatingCircuit);
+  CHECK(w.circuitCell(1)->on());
+  CHECK_FALSE(w.circuitCell(0)->on());
 }

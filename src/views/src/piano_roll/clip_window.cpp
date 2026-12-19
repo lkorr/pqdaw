@@ -5,7 +5,10 @@
 #include <algorithm>
 #include <cmath>
 
+#include "pq/views/arrangement/arrangement.h"
 #include "pq/views/piano_roll/clip_view.h"
+#include "pq/views/project_patch/project_patch_view.h"
+#include "pq/views/shell/tethers.h"
 #include "pq/views/shell/shell.h"
 
 namespace pq::views {
@@ -164,6 +167,7 @@ ClipWindow* ClipWindows::show(const doc::ClipRef& clip, bool focus) {
     tree_.layoutNow();
     if (Widget* notes = w->view().find("notes")) tree_.setFocus(notes);
   }
+  if (onChanged) onChanged();
   return w;
 }
 
@@ -187,6 +191,7 @@ void ClipWindows::onClosed(ClipWindow* w) {
   if (next == nullptr && !open_.empty()) next = open_.back();
   ctx_.setFloatingClip(next ? next->clip() : doc::ClipRef{});
   if (next != nullptr && own != nullptr) ctx_.setActiveClipView(&next->view());
+  if (onChanged) onChanged();
 }
 
 void ClipWindows::pinChanged(ClipWindow& w) {
@@ -254,9 +259,54 @@ ClipWindows* clipWindows(const Shell& shell) {
   return h ? h->windows.get() : nullptr;
 }
 
+namespace {
+
+bool shownInTree(const Widget& w) noexcept {
+  if (w.tree() == nullptr) return false;
+  for (const Widget* p = &w; p != nullptr; p = p->parent())
+    if (!p->visible()) return false;
+  return true;
+}
+
+// PR.2: the tethers of the clip windows: to the clip's box in the arrangement, or in its project-patch lane.
+void tetherClipWindows(Shell& shell, ClipWindows& windows) {
+  TetherLayer& layer = tetherLayer(shell);
+  windows.onChanged = [&layer] { layer.update(); };
+  Widget* trackArea = &shell.slot(ShellSlot::TrackArea);
+  Widget* patchSlot = &shell.slot(ShellSlot::Patch);
+  struct Views {
+    ArrangementView* arr = nullptr;
+    project_patch::ProjectPatchView* patch = nullptr;
+  };
+  auto views = std::make_shared<Views>();
+  layer.addSource([life = windows.life(), w = &windows, trackArea, patchSlot, views, &layer](std::vector<TetherLayer::Spec>& out) {
+    const auto alive = life.lock();
+    if (!alive || !*alive) return;
+    const std::vector<ClipWindow*> open = w->windows();
+    if (open.empty()) return;
+    // (The views are installed after the clip view: found at the first use.)
+    if (views->arr == nullptr) views->arr = dynamic_cast<ArrangementView*>(trackArea->find("arrangement"));
+    if (views->patch == nullptr && (views->patch = dynamic_cast<project_patch::ProjectPatchView*>(patchSlot->find("project-patch"))))
+      views->patch->onLanesMoved = [&layer] { layer.update(); };
+    const bool arrShown = views->arr != nullptr && shownInTree(*views->arr);
+    const bool patchShown = views->patch != nullptr && views->patch->shown() && !views->patch->floating() && shownInTree(*views->patch);
+    for (const ClipWindow* cw : open) {
+      const doc::ClipRef ref = cw->clip();
+      const Rect win = cw->rect().toRect();
+      if (arrShown)
+        if (const IRect r = views->arr->clipRect(ref); r.w > 0 && r.h > 0) out.push_back({win, r.toRect(), views->arr->lanesViewport().toRect()});
+      if (patchShown)
+        if (const Rect r = views->patch->clipLaneRect(ref); r.x1 > r.x0) out.push_back({win, r, views->patch->visibleRect()});
+    }
+  });
+}
+
+}  // namespace
+
 ClipView& installClipView(Shell& shell) {
   ClipView& view = shell.slot(ShellSlot::ClipDetail).add<ClipView>(shell.context());
-  shell.slot(ShellSlot::ClipDetail).add<ClipWindowsHost>(shell, view);
+  auto& host = shell.slot(ShellSlot::ClipDetail).add<ClipWindowsHost>(shell, view);
+  tetherClipWindows(shell, *host.windows);
   return view;
 }
 

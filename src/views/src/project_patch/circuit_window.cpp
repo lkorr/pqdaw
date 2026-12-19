@@ -1,0 +1,210 @@
+// CW.1: the floating circuit window (pq/views/project_patch/circuit_window.h).
+
+#include "pq/views/project_patch/circuit_window.h"
+
+#include <algorithm>
+
+#include "pq/views/arrangement/arrangement.h"
+#include "pq/views/project_patch/project_patch_view.h"
+#include "pq/views/shell/shell.h"
+#include "pq/views/shell/tethers.h"
+
+namespace pq::views {
+
+using namespace pq::ui;
+using project_patch::ProjectPatchView;
+
+namespace {
+
+// Holds the shell's CircuitWindows in the patch slot (invisible).
+class CircuitWindowsHost : public Widget {
+public:
+  CircuitWindowsHost(Shell& shell, ProjectPatchView& view) : Widget("circuit-windows"), windows(std::make_unique<CircuitWindows>(shell, view)) {
+    setVisible(false);
+    setHittable(false);
+  }
+  std::unique_ptr<CircuitWindows> windows;
+};
+
+bool shownInTree(const Widget& w) noexcept {
+  if (w.tree() == nullptr) return false;
+  for (const Widget* p = &w; p != nullptr; p = p->parent())
+    if (!p->visible()) return false;
+  return true;
+}
+
+int32_t rowOf(const ArrangementView& arr, doc::TrackId t) noexcept {
+  const auto rows = arr.rows();
+  for (size_t i = 0; i < rows.size(); ++i)
+    if (rows[i].id == t) return static_cast<int32_t>(i);
+  return -1;
+}
+
+}  // namespace
+
+// --- CircuitWindow ---------------------------------------------------------------------------------------------------
+
+CircuitWindow::CircuitWindow(ProjectPatchView& view) : FloatingWindow("circuit-window", "Circuit", kMinW, kMinH), view_(view) {
+  closeButton().setTooltip("Close the circuit window (the circuit view's toggle closes it too)");
+}
+
+// Esc in the canvas is the canvas's; with the focus on the window itself it closes it.
+bool CircuitWindow::onKey(const KeyEvent& e) {
+  if (e.down && e.key == key::kEscape && tree() && tree()->focus() && (tree()->focus() == &view_ || view_.isAncestorOf(*tree()->focus())))
+    return false;
+  return FloatingWindow::onKey(e);
+}
+
+InfoText CircuitWindow::info() const {
+  return {"Circuit Window", "The project's circuit in a window beside the arrangement (Preferences \xE2\x86\x92 Display \xE2\x86\x92 "
+                            "Circuit: Floating); it works as the circuit view in place. Selecting a track in the "
+                            "arrangement frames its band here, selecting a block here selects its track there. Drag the "
+                            "title to move it, an edge or corner to resize it; \xC3\x97 closes it."};
+}
+
+void CircuitWindow::arrangeBody(LayoutPass& pass, const IRect& body) {
+  const int32_t e = pass.px(kEdge);
+  if (view_.parent() == this) pass.place(view_, {body.x + e, body.y, std::max(0, body.w - 2 * e), std::max(0, body.h - e)});
+}
+
+// --- CircuitWindows --------------------------------------------------------------------------------------------------
+
+CircuitWindows::CircuitWindows(Shell& shell, ProjectPatchView& view)
+    : tree_(shell.tree()), overlay_(shell.overlay()), ctx_(shell.context()), view_(view), trackArea_(shell.slot(ShellSlot::TrackArea)) {
+  floating_ = ctx_.viewPrefs().floatingCircuit;
+  view_.setHome(&shell.slot(ShellSlot::Patch));
+  view_.floats = [c = &ctx_] { return c->viewPrefs().floatingCircuit; };
+  view_.placeFloating = [this](bool on) { place(on); };
+  // Shared selection: a block selected in the window selects its track in the arrangement (after what the view does).
+  auto prev = std::move(view_.canvas().onSelectionChanged);
+  view_.canvas().onSelectionChanged = [this, prev = std::move(prev)] {
+    if (prev) prev();
+    selectionChanged();
+  };
+  viewSub_ = ctx_.observe([this](uint32_t bits) { onView(bits); });
+  // The tether: from the window to the selected track's lane in the arrangement.
+  TetherLayer& layer = tetherLayer(shell);
+  layer.addSource([this, life = std::weak_ptr<bool>(alive_)](std::vector<TetherLayer::Spec>& out) {
+    const auto a = life.lock();
+    if (!a || !*a || window_ == nullptr) return;
+    ArrangementView* arr = arrangement();
+    if (arr == nullptr || !shownInTree(*arr)) return;
+    const int32_t row = rowOf(*arr, ctx_.selectedTrack());
+    if (row < 0) return;
+    const IRect r = arr->rowLaneRect(row);
+    if (r.w <= 0 || r.h <= 0) return;
+    out.push_back({window_->rect().toRect(), r.toRect(), arr->lanesViewport().toRect()});
+  });
+}
+
+CircuitWindows::~CircuitWindows() {
+  *alive_ = false;
+  view_.floats = nullptr;
+  view_.placeFloating = nullptr;
+}
+
+ArrangementView* CircuitWindows::arrangement() const { return dynamic_cast<ArrangementView*>(trackArea_.find("arrangement")); }
+
+FloatingWindow::Geometry CircuitWindows::firstGeometry() const {
+  // Over the right part of the panels, the arrangement's start and its headers' side... the lanes' left part visible.
+  const float sc = tree_.scale();
+  const Widget* bodyW = tree_.find("main/body");
+  const IRect body = bodyW ? bodyW->rect() : overlay_.rect();
+  const float margin = 12.0f;
+  const float bx = static_cast<float>(body.x) / sc, by = static_cast<float>(body.y) / sc;
+  const float bw = static_cast<float>(body.w) / sc, bh = static_cast<float>(body.h) / sc;
+  FloatingWindow::Geometry g;
+  g.w = std::max(CircuitWindow::kMinW, std::min(CircuitWindow::kWidth, bw * 0.62f));
+  g.h = std::max(CircuitWindow::kMinH, std::min(CircuitWindow::kHeight, bh * 0.75f));
+  g.x = std::max(bx, bx + bw - g.w - margin);
+  g.y = std::max(by, by + bh - g.h - margin);
+  return g;
+}
+
+void CircuitWindows::place(bool on) {
+  if (!on) {
+    if (window_ != nullptr) overlay_.close(*window_);  // onClosed moves the view home
+    return;
+  }
+  if (window_ != nullptr) return;
+  Widget* home = view_.home();
+  if (home == nullptr || view_.parent() != home) return;
+  auto win = std::make_unique<CircuitWindow>(view_);
+  CircuitWindow* w = win.get();
+  const ViewPrefs& p = ctx_.viewPrefs();
+  FloatingWindow::Geometry g{p.circuitWindowX, p.circuitWindowY, p.circuitWindowW, p.circuitWindowH};
+  if (g.w <= 0.0f || g.h <= 0.0f) g = firstGeometry();
+  w->setGeometry(g);
+  w->addChild(home->removeChild(view_));  // the same view, alive throughout
+  w->onGeometry = [this](FloatingWindow& fw) {
+    ViewPrefs q = ctx_.viewPrefs();
+    const FloatingWindow::Geometry& now = fw.geometry();
+    q.circuitWindowX = now.x, q.circuitWindowY = now.y, q.circuitWindowW = now.w, q.circuitWindowH = now.h;
+    ctx_.setViewPrefs(q);
+  };
+  OverlayOptions o = FloatingWindow::floatingOptions(g, tree_.scale());
+  o.onClosed = [this, life = std::weak_ptr<bool>(alive_)] {
+    if (const auto a = life.lock(); a && *a) onClosed();
+  };
+  overlay_.open(std::move(win), std::move(o));
+  window_ = w;
+  tree_.layoutNow();  // the canvas's rect in the window (setShown frames the project in it next)
+}
+
+void CircuitWindows::onClosed() {
+  CircuitWindow* w = window_;
+  window_ = nullptr;
+  if (w == nullptr) return;
+  if (view_.parent() == w)
+    if (Widget* home = view_.home()) home->addChild(w->removeChild(view_));  // home (its slot stays hidden)
+  view_.floatingClosed();
+}
+
+void CircuitWindows::onView(uint32_t bits) {
+  if (bits & view_change::kPrefs) {
+    const bool f = ctx_.viewPrefs().floatingCircuit;
+    if (f != floating_) {
+      floating_ = f;
+      if (!f && window_ != nullptr) {
+        overlay_.close(*window_);  // In place: the window goes (the circuit hidden; its toggle shows it in place)
+      } else if (f && view_.shown() && !view_.floating()) {
+        view_.setShown(false, false);  // Floating while shown in place: into its window
+        view_.setShown(true, false);
+      }
+    }
+  }
+  // Shared selection: a track selected in the arrangement frames its band in the window.
+  if ((bits & view_change::kSelection) && window_ != nullptr && !syncing_ && ctx_.selectedTrack().valid()) {
+    syncing_ = true;
+    view_.focusBand(ctx_.selectedTrack(), false);
+    syncing_ = false;
+  }
+}
+
+void CircuitWindows::selectionChanged() {
+  if (window_ == nullptr || syncing_) return;
+  const auto& sel = view_.canvas().selection();
+  if (sel.nodes.empty()) return;
+  const project_patch::ProjectPatch& pp = view_.patch();
+  const uint32_t n = sel.nodes.front();
+  if (n >= pp.nodes.size() || pp.nodes[n].band >= pp.bands.size()) return;
+  const doc::TrackId t = pp.bands[pp.nodes[n].band].track;
+  if (!t.valid() || t == ctx_.selectedTrack()) return;
+  syncing_ = true;
+  if (ArrangementView* arr = arrangement()) {
+    arr->selectTrack(t);
+    if (const int32_t row = rowOf(*arr, t); row >= 0) arr->revealRow(row);
+  } else {
+    ctx_.setSelectedTrack(t);
+  }
+  syncing_ = false;
+}
+
+CircuitWindows* circuitWindows(const Shell& shell) {
+  auto* h = dynamic_cast<CircuitWindowsHost*>(shell.slot(ShellSlot::Patch).find("circuit-windows"));
+  return h ? h->windows.get() : nullptr;
+}
+
+void installCircuitWindows(Shell& shell, ProjectPatchView& view) { shell.slot(ShellSlot::Patch).add<CircuitWindowsHost>(shell, view); }
+
+}  // namespace pq::views

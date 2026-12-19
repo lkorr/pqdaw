@@ -249,6 +249,14 @@ views::ViewPrefs loadViewPrefs(const std::string& path) {
     for (size_t i = 0; i < 4; ++i) ok = ok && (*f)[i].is_number() && ((g[i] = std::clamp((*f)[i].get<float>(), 0.0f, 16000.0f)), true);
     if (ok) prefs.clipWindowX = g[0], prefs.clipWindowY = g[1], prefs.clipWindowW = g[2], prefs.clipWindowH = g[3];
   }
+  // CW.1: Preferences → Display → Circuit, and the floating window's place.
+  if (const auto f = it->find("circuit"); f != it->end() && f->is_string()) prefs.floatingCircuit = f->get<std::string>() == "floating";
+  if (const auto f = it->find("circuitWindow"); f != it->end() && f->is_array() && f->size() == 4) {
+    float g[4] = {};
+    bool ok = true;
+    for (size_t i = 0; i < 4; ++i) ok = ok && (*f)[i].is_number() && ((g[i] = std::clamp((*f)[i].get<float>(), 0.0f, 16000.0f)), true);
+    if (ok) prefs.circuitWindowX = g[0], prefs.circuitWindowY = g[1], prefs.circuitWindowW = g[2], prefs.circuitWindowH = g[3];
+  }
   if (const auto f = it->find("export"); f != it->end() && f->is_object()) prefs.exportAudio = exportPrefsOf(*f);  // EX.2
   if (const auto f = it->find("samplePickerSort"); f != it->end() && f->is_string()) {  // SP.1
     const std::string m = f->get<std::string>();
@@ -291,6 +299,9 @@ Status saveViewPrefs(const std::string& path, const views::ViewPrefs& prefs) {
   v["clipEditor"] = prefs.floatingClipEditor ? "floating" : "docked";  // PR.1
   if (prefs.clipWindowW > 0.0f && prefs.clipWindowH > 0.0f)
     v["clipWindow"] = json::array({prefs.clipWindowX, prefs.clipWindowY, prefs.clipWindowW, prefs.clipWindowH});
+  v["circuit"] = prefs.floatingCircuit ? "floating" : "inPlace";  // CW.1
+  if (prefs.circuitWindowW > 0.0f && prefs.circuitWindowH > 0.0f)
+    v["circuitWindow"] = json::array({prefs.circuitWindowX, prefs.circuitWindowY, prefs.circuitWindowW, prefs.circuitWindowH});
   return saveSection(path, "views", std::move(v));
 }
 

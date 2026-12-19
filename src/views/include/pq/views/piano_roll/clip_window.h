@@ -17,10 +17,14 @@
 // is deleted closes. Place and size of the following window are app settings (ViewPrefs::clipWindow*); pinned windows
 // open offset from it.
 //
+// PR.2: each window is tethered (pq/views/shell/tethers.h) to its clip's box where it is drawn: the arrangement's lane,
+// or the clip's project-patch lane while the patch view is shown.
+//
 // CPU: nothing runs while idle; the windows react to clip opens, document changes (one lookup per open window) and
 // presses (one hit test).
 // UI thread only.
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -85,6 +89,9 @@ public:
   void close(ClipWindow& w);
   void closeAll();
   ClipView& docked() const noexcept { return docked_; }
+  // PR.2: runs after a window opened, retargeted or closed (the tethers follow); a token that dies with this object.
+  std::function<void()> onChanged;
+  std::weak_ptr<bool> life() const noexcept { return alive_; }
 
 private:
   friend class ClipWindow;
