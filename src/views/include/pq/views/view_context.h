@@ -301,6 +301,10 @@ public:
   doc::DocumentStore& store() noexcept { return store_; }
   const doc::DocumentStore& store() const noexcept { return store_; }
   const doc::Snapshot& doc() const noexcept { return store_.current(); }
+  // SW.P1: doc::findDevice(*doc(), id), the same answer. A view rebuild asks it thousands of times (a panel element's
+  // face, a cable end), each a walk of every device of the project: after a few lookups on one document the context
+  // indexes it (one walk; kept until the document changes).
+  doc::DeviceLoc findDevice(doc::DeviceId id) const;
 
   // Document change notifications (StoreEvent: Dispatch / Undo / Redo / Gesture* / Reset). The context's own
   // listener runs first, so dirty() and the transport loop are current when views are called.
@@ -1171,6 +1175,10 @@ private:
   std::unique_ptr<MacroMode> macro_;                // T8.1
   Audition lastAudition_;                           // TU.2
   doc::DocumentStore store_;
+  // SW.P1 (findDevice): the document indexed (held: its pointers stay valid), the lookups made on it before indexing.
+  mutable std::weak_ptr<const doc::Project> deviceIndexOf_;
+  mutable uint32_t deviceLookups_ = 0;
+  mutable std::vector<std::pair<uint32_t, doc::DeviceLoc>> deviceIndex_;  // sorted by id (the first of an id)
   doc::Snapshot saved_;  // the snapshot last saved or loaded (dirty() compares pointers)
   std::string projectDir_;
   std::vector<std::string> lastImportReport_;  // AL.1: the last Ableton import's report lines

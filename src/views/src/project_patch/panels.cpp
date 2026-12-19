@@ -60,7 +60,7 @@ std::unique_ptr<Face> ProjectPatchView::makePanel(const circuit::SceneFace& f) {
   // AP.9: a device drawn as the panel its type supplies (the Arpeggiator's), bound to the device as the Device view's is.
   if (std::string_view(f.path).starts_with(kTypePanelFacePrefix)) {
     const doc::DeviceId id{f.owner};
-    const doc::Device* d = ctx_.doc() != nullptr ? doc::findDevice(*ctx_.doc(), id).device : nullptr;
+    const doc::Device* d = ctx_.doc() != nullptr ? ctx_.findDevice(id).device : nullptr;
     doc::PanelPtr p = d != nullptr ? typePanelOf(*d) : nullptr;
     if (p == nullptr) return nullptr;
     auto face = std::make_unique<panel::GroupPanelFace>([p] { return p; },

@@ -111,7 +111,7 @@ public:
   }
   void paramsChanged(const doc::Device&, std::span<const doc::ParamRef>) override {}  // the canvas follows the document
   bool rackChain(const doc::Device& d) const {
-    const doc::DeviceLoc l = doc::findDevice(*ctx_.doc(), d.id);
+    const doc::DeviceLoc l = ctx_.findDevice(d.id);
     return l.track != nullptr && doc::rackOfChain(*ctx_.doc(), *l.track, d.id).has_value();
   }
 
@@ -160,7 +160,7 @@ public:
 
   // BR.A: every group's oversampling from its title bar's menu (the inspector shows it only where there is one).
   void contextItems(ui::Vec2 /*p*/, std::vector<ui::MenuItem>& items) override {
-    const doc::DeviceLoc l = doc::findDevice(*ctx_.doc(), id_);
+    const doc::DeviceLoc l = ctx_.findDevice(id_);
     if (l.device == nullptr) return;
     const doc::SettingSpec& spec = doc::groupOversampleSetting();
     const uint32_t factor = doc::groupOversampleFactor(*l.device);
@@ -244,7 +244,7 @@ private:
   }
 
   uint32_t countMembers() const {
-    const doc::DeviceLoc l = doc::findDevice(*ctx_.doc(), id_);
+    const doc::DeviceLoc l = ctx_.findDevice(id_);
     if (l.track == nullptr) return 0u;
     uint32_t n = 0;
     for (const doc::Device* m : doc::groupMembers(l.track->devices, id_)) n += doc::isAtomDevice(*m) || doc::isValueDevice(*m) ? 0u : 1u;

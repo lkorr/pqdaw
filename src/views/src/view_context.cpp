@@ -39,6 +39,30 @@
 
 namespace pq::views {
 
+doc::DeviceLoc ViewContext::findDevice(doc::DeviceId id) const {
+  const doc::Snapshot& s = doc();
+  if (!s || !id.valid()) return {};
+  if (deviceIndexOf_.lock() != s) {
+    deviceIndexOf_ = s;
+    deviceLookups_ = 0;
+    deviceIndex_.clear();
+  }
+  // A few lookups walk (a knob step asks one or two: no index per document then); more build the index once.
+  constexpr uint32_t kWalks = 8;
+  if (deviceIndex_.empty()) {
+    if (++deviceLookups_ <= kWalks) return doc::findDevice(*s, id);
+    doc::forEachTrack(*s, [&](const doc::Track& t, const doc::Track*) {
+      for (uint32_t i = 0; i < t.devices.size(); ++i) deviceIndex_.push_back({t.devices[i]->id.value, doc::DeviceLoc{&t, t.devices[i].get(), i}});
+    });
+    // findDevice answers the first in walk order: a stable sort keeps it first among equal ids.
+    std::stable_sort(deviceIndex_.begin(), deviceIndex_.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    if (deviceIndex_.empty()) return {};
+  }
+  const auto it = std::lower_bound(deviceIndex_.begin(), deviceIndex_.end(), id.value,
+                                   [](const auto& e, uint32_t v) { return e.first < v; });
+  return it != deviceIndex_.end() && it->first == id.value ? it->second : doc::DeviceLoc{};
+}
+
 namespace {
 
 bool isSep(char c) noexcept { return c == '/' || c == '\\'; }

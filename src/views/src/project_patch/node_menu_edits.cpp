@@ -244,7 +244,7 @@ void offerDelay(circuit::NodeMenuOptions& o, std::function<void(const ProjectPat
 }  // namespace
 
 circuit::MainPorts ProjectPatchView::mainPorts(doc::DeviceId device) const {
-  const doc::Device* d = doc::findDevice(*ctx_.doc(), device).device;
+  const doc::Device* d = ctx_.findDevice(device).device;
   return d != nullptr ? doc::mainPortsOf(*d, ctx_.deviceLibrary()) : circuit::MainPorts{};
 }
 

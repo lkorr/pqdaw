@@ -428,6 +428,18 @@ struct CableLayer::Impl {
   uint64_t statesFreeze = 0;                 // FZ.3: the ViewContext::freezeSerial they were made at
   doc::Snapshot statesFrom;
   const doc::DeviceLibrary* statesLib = nullptr;  // the library they were planned with
+  // SW.P1: made only when a cable needs them (plan: wires drawn on the shown chain): doc::wireStates plans the whole
+  // project, and ran on every structural edit even with no cable shown (most of a 64-track edit's model + scene time).
+  bool statesStale = true;
+  void ensureStates(const ViewContext& ctx) {
+    if (!statesStale) return;
+    statesStale = false;
+    // FZ.3: as the playback link lowers them — a frozen track playing its render has its own cables (and those of its
+    // blocks that are not lowered) Inactive.
+    if (statesLib == nullptr || statesFrom == nullptr) states.clear();
+    else if (const auto slotOf = ctx.frozenSlotOf()) states = doc::wireStates(*statesFrom, *statesLib, slotOf);
+    else states = doc::wireStates(*statesFrom, *statesLib);
+  }
   // SW.P1: what refresh() needs of the document, kept until it changes (a refresh runs on every layout pass; the shown
   // track of 8 LFO modules has ~2.2k devices and ~3.3k wires: walking them per pass was most of its cost). The wires
   // with an end on the shown chain that no document-only rule hides, resolved; refresh() places them.
@@ -532,11 +544,7 @@ void CableLayer::rebuildStatus() {
   impl_->plan.valid = false;  // (its statuses)
   impl_->statesLib = ctx_.deviceLibrary();
   impl_->statesFreeze = ctx_.freezeSerial();
-  // FZ.3: as the playback link lowers them — a frozen track playing its render has its own cables (and those of its
-  // blocks that are not lowered) Inactive.
-  if (ctx_.deviceLibrary() == nullptr) impl_->states.clear();
-  else if (const auto slotOf = ctx_.frozenSlotOf()) impl_->states = doc::wireStates(*s, *ctx_.deviceLibrary(), slotOf);
-  else impl_->states = doc::wireStates(*s, *ctx_.deviceLibrary());
+  impl_->statesStale = true;  // (made by plan, when a cable needs them)
 }
 
 void CableLayer::onStore(const doc::StoreEvent& e) {
@@ -628,10 +636,13 @@ void CableLayer::plan(const DeviceChainView& chain) {
     pw.port = w.port.empty() && from.device != nullptr ? doc::mainPortsOf(*from.device, ctx_.deviceLibrary()).out : w.port;
     pw.param = w.param.empty() ? doc::mainPortsOf(*to.device, ctx_.deviceLibrary()).in : w.param;
     pw.rate = from.device != nullptr ? exportRate(*from.device, ctx_.deviceLibrary(), pw.port) : 2;
-    for (const doc::WireState& st : impl_->states)
-      if (st.id == w.id) pw.status = st.status;
     pl.wires.push_back(std::move(pw));
   }
+  if (pl.wires.empty()) return;
+  impl_->ensureStates(ctx_);
+  for (Impl::PlanWire& pw : pl.wires)
+    for (const doc::WireState& st : impl_->states)
+      if (st.id == pw.w->id) pw.status = st.status;
 }
 
 bool CableLayer::refresh() {

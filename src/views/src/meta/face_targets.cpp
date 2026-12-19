@@ -23,7 +23,7 @@
 namespace pq::views {
 
 const meta::Type* metaTypeAt(const ViewContext& ctx, doc::DeviceId device, std::string_view path) {
-  const doc::Device* d = doc::findDevice(*ctx.doc(), device).device;
+  const doc::Device* d = ctx.findDevice(device).device;
   if (d == nullptr) return nullptr;
   if (path.empty()) return meta::findType(doc::metaDeviceType(*d));
   // GU.11: a native engine is the only meta instance (path ""); a stored nested state names its type.
@@ -39,7 +39,7 @@ const doc::Device* DocTarget::dev() const {
   const doc::Snapshot& now = ctx_.doc();
   if (now != seen_) {
     seen_ = now;
-    seenDevice_ = now ? doc::findDevice(*now, device_).device : nullptr;
+    seenDevice_ = now ? ctx_.findDevice(device_).device : nullptr;
   }
   return seenDevice_;
 }

@@ -68,7 +68,7 @@ std::vector<float> slicesOf(const SampleAnalysisResult& a) {
 void applyAnalysis(ViewContext& ctx, doc::DeviceId sampler, doc::DeviceId engine, const meta::DataValue* data,
                    doc::SampleId sample, uint64_t key, const SampleAnalysisResult* a) {
   if (a == nullptr) return;  // unreadable: the drop's 261.63 Hz stays
-  const doc::Device* e = doc::findDevice(*ctx.doc(), engine).device;
+  const doc::Device* e = ctx.findDevice(engine).device;
   const doc::MetaInstance* m = e != nullptr ? e->metaAt("") : nullptr;
   if (m == nullptr || m->data.get() != data || meta::samplerSample(data) != sample.value) return;
   const double root = a->pitch.pitched ? static_cast<double>(a->pitch.hz) : meta::kSamplerDefaultRoot;
@@ -83,7 +83,7 @@ void applyAnalysis(ViewContext& ctx, doc::DeviceId sampler, doc::DeviceId engine
 }  // namespace
 
 doc::DeviceId ProjectPatchView::samplerOf(doc::DeviceId device) const {
-  const doc::DeviceLoc l = doc::findDevice(*ctx_.doc(), device);
+  const doc::DeviceLoc l = ctx_.findDevice(device);
   if (l.device == nullptr) return {};
   if (isSamplerEngine(*l.device)) return l.device->group.valid() ? l.device->group : device;
   if (!doc::isGroupDevice(*l.device)) return {};
@@ -199,7 +199,7 @@ doc::DeviceId ProjectPatchView::sampleSlotAt(Vec2 pos) const {
 SamplePicker* ProjectPatchView::openSamplePickerAt(Vec2 pos) {
   const doc::DeviceId slot = sampleSlotAt(pos);
   if (!slot.valid()) return nullptr;
-  const doc::DeviceLoc loc = doc::findDevice(*ctx_.doc(), slot);
+  const doc::DeviceLoc loc = ctx_.findDevice(slot);
   if (loc.track == nullptr || loc.device == nullptr) return nullptr;
   SamplePickerOptions o;
   o.chooseText = "Load it into " + (loc.device->name.empty() ? std::string("the Sampler") : loc.device->name);
@@ -374,11 +374,11 @@ std::vector<doc::DeviceId> ProjectPatchView::dropSamplers(std::span<const Probed
   for (const Made& m : made) {
     out.push_back(m.sampler);
     doc::DeviceId engine;
-    if (const doc::DeviceLoc l = doc::findDevice(*ctx.doc(), m.sampler); l.track != nullptr)
+    if (const doc::DeviceLoc l = ctx.findDevice(m.sampler); l.track != nullptr)
       doc::forEachDeviceIn(l.track->devices, [&](const doc::Device& d) {
         if (!engine.valid() && d.group == m.sampler && isSamplerEngine(d)) engine = d.id;
       });
-    const doc::Device* e = engine.valid() ? doc::findDevice(*ctx.doc(), engine).device : nullptr;
+    const doc::Device* e = engine.valid() ? ctx.findDevice(engine).device : nullptr;
     const doc::MetaInstance* mi = e != nullptr ? e->metaAt("") : nullptr;
     if (mi == nullptr) continue;
     const meta::DataPtr data = mi->data;  // kept alive by the callback: identity, compared on arrival

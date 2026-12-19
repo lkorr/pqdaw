@@ -62,7 +62,7 @@ void appendMidiLearnItems(std::vector<ui::MenuItem>& items, ViewContext& ctx, co
 }
 
 std::optional<ui::MenuItem> knobCurveMenu(ViewContext& ctx, doc::DeviceId device, const std::string& param) {
-  const doc::DeviceLoc loc = doc::findDevice(*ctx.doc(), device);
+  const doc::DeviceLoc loc = ctx.findDevice(device);
   const doc::DeviceLibrary* lib = ctx.deviceLibrary();
   if (loc.device == nullptr || lib == nullptr || param.empty()) return std::nullopt;
   const graph::Patch* patch = lib->patchOf(*loc.device);

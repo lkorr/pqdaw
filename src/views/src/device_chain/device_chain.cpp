@@ -508,7 +508,7 @@ private:
 
   static std::vector<uint32_t> exposedOf(const ViewContext& ctx, const doc::Device& d) {
     if (!doc::isPluginDevice(d) || ctx.doc() == nullptr) return {};
-    const doc::DeviceLoc loc = doc::findDevice(*ctx.doc(), d.id);
+    const doc::DeviceLoc loc = ctx.findDevice(d.id);
     return loc.track != nullptr ? doc::exposedPluginParams(*ctx.doc(), *loc.track, d) : std::vector<uint32_t>{};
   }
   void paintOver(ui::PaintContext& ctx) override {
@@ -836,7 +836,7 @@ ui::Cursor FrameBase::cursorAt(ui::Vec2 p) const {
 static ui::IRect editorButtonRect(const FrameBase& f, const ViewContext& ctx, doc::DeviceId id) {
   panel::BlockFrame* b = f.panel();
   if (b == nullptr || ctx.pluginEditors() == nullptr) return {};
-  const doc::Device* d = ctx.doc() != nullptr ? doc::findDevice(*ctx.doc(), id).device : nullptr;
+  const doc::Device* d = ctx.doc() != nullptr ? ctx.findDevice(id).device : nullptr;
   if (d == nullptr || !doc::isPluginDevice(*d)) return {};
   const ui::IRect t = b->titleRect(), p = b->presetSlotRect();
   const float us = f.tree() ? f.tree()->scale() : 1.0f;
@@ -850,7 +850,7 @@ static ui::IRect editorButtonRect(const FrameBase& f, const ViewContext& ctx, do
 static ui::IRect exposeButtonRect(const FrameBase& f, const ViewContext& ctx, doc::DeviceId id) {
   panel::BlockFrame* b = f.panel();
   if (b == nullptr || b->folded()) return {};
-  const doc::Device* d = ctx.doc() != nullptr ? doc::findDevice(*ctx.doc(), id).device : nullptr;
+  const doc::Device* d = ctx.doc() != nullptr ? ctx.findDevice(id).device : nullptr;
   if (d == nullptr || !doc::isPluginDevice(*d) || !d->plugin) return {};
   const ui::IRect t = b->titleRect(), p = b->presetSlotRect(), eb = editorButtonRect(f, ctx, id);
   const float us = f.tree() ? f.tree()->scale() : 1.0f;
@@ -884,7 +884,7 @@ bool FrameBase::onPointer(const ui::PointerEvent& e) {
         view.select(one);
       }
       DeviceChainView* v = &view;
-      const doc::DeviceLoc loc = doc::findDevice(*ctx_.doc(), id_);
+      const doc::DeviceLoc loc = ctx_.findDevice(id_);
       const bool on = loc.device != nullptr && loc.device->active;
       std::vector<ui::MenuItem> items;
       // T4.4-fix1 (SPEC §15 2026-10-26): the circuit editor on this device; a user device back to the stock patch.
@@ -897,7 +897,7 @@ bool FrameBase::onPointer(const ui::PointerEvent& e) {
       if (const std::optional<std::pair<doc::DeviceId, std::string>> ctl = controlAt(e.pos)) {
         const doc::DeviceId cd = ctl->first;
         const std::string param = ctl->second;
-        const doc::DeviceLoc cl = doc::findDevice(*ctx_.doc(), cd);
+        const doc::DeviceLoc cl = ctx_.findDevice(cd);
         appendControlDepthItems(items, ctx_, cd, param);  // MD.5: its Depth cables' items (a submenu per cable)
         bool any = false;
         if (cl.track != nullptr && (!macroMappingOf(*ctx_.doc(), cd, param) ||
@@ -1312,7 +1312,7 @@ bool DeviceChainView::selectNeighbour(int32_t dir, bool extend) {
   const doc::DeviceId lead = selection_.empty() ? doc::DeviceId{} : selection_.back();
   if (extend && lead.valid()) {
     // Shift: grow (or shrink back) the selection along the lead device's own list — the devices Ctrl+G can group.
-    const doc::DeviceLoc l = doc::findDevice(*ctx_.doc(), lead);
+    const doc::DeviceLoc l = ctx_.findDevice(lead);
     if (l.device == nullptr) return false;
     const auto& list = l.list();
     const int64_t at = static_cast<int64_t>(l.index) + dir;
@@ -1369,7 +1369,7 @@ bool DeviceChainView::moveSelected(int32_t dir) {
     return false;
   }
   const doc::DeviceId id = selection_.front();
-  const doc::DeviceLoc l = doc::findDevice(*ctx_.doc(), id);
+  const doc::DeviceLoc l = ctx_.findDevice(id);
   if (l.device == nullptr) return false;
   // A rack chain is a series; the track's list is its main path (TX.all-free: the move rewires either).
   const ChainPlace at0 = chainPlaceOf(*ctx_.doc(), id);
@@ -1477,7 +1477,7 @@ bool DeviceChainView::savePreset(doc::DeviceId device, bool asDefault) {
 }
 
 bool DeviceChainView::hotSwap(doc::DeviceId device) {
-  const doc::Device* d = doc::findDevice(*ctx_.doc(), device).device;
+  const doc::Device* d = ctx_.findDevice(device).device;
   if (d == nullptr) return false;
   HotSwapTarget t;
   t.kind = HotSwapTarget::Kind::Device;
@@ -1578,7 +1578,7 @@ bool DeviceChainView::copySelected() {
   // In display order (whatever order they were selected in).
   for (const doc::DeviceId id : shownOrder()) {
     if (std::find(selection_.begin(), selection_.end(), id) == selection_.end()) continue;
-    const doc::DeviceLoc loc = doc::findDevice(*ctx_.doc(), id);
+    const doc::DeviceLoc loc = ctx_.findDevice(id);
     if (loc.device != nullptr) clipboard_.push_back(loc.list()[loc.index]);
   }
   return !clipboard_.empty();
@@ -1968,7 +1968,7 @@ ui::Vec2 DeviceChainView::tabPoint(doc::DeviceId device) const {
 }
 
 std::optional<DeviceChainView::CableEnd> DeviceChainView::sourceEnd(doc::DeviceId device, std::string_view port) const {
-  if (impl_->devIx(device) == nullptr && doc::findDevice(*ctx_.doc(), device).device == nullptr) return std::nullopt;
+  if (impl_->devIx(device) == nullptr && ctx_.findDevice(device).device == nullptr) return std::nullopt;
   const float us = tree() ? tree()->scale() : 1.0f;
   // A free device of the shown track: its pin in the rack (collapsed: the rack's tab).
   if (inFreeRack(device)) {
@@ -2001,7 +2001,7 @@ std::optional<DeviceChainView::CableEnd> DeviceChainView::sourceEnd(doc::DeviceI
 }
 
 std::optional<DeviceChainView::CableEnd> DeviceChainView::targetEnd(doc::DeviceId device, std::string_view port) const {
-  if (impl_->devIx(device) == nullptr && doc::findDevice(*ctx_.doc(), device).device == nullptr) return std::nullopt;
+  if (impl_->devIx(device) == nullptr && ctx_.findDevice(device).device == nullptr) return std::nullopt;
   const float us = tree() ? tree()->scale() : 1.0f;
   if (inFreeRack(device)) {
     if (impl_->freeRack->open()) {
@@ -2157,7 +2157,7 @@ std::optional<ui::Vec2> DeviceChainView::groupPoint(doc::DeviceId device, bool o
     if (!e->device->group.valid()) return std::nullopt;
     outer = e->outer;
   } else {
-    const doc::DeviceLoc l = doc::findDevice(*ctx_.doc(), device);
+    const doc::DeviceLoc l = ctx_.findDevice(device);
     if (l.device == nullptr || !l.device->group.valid() || l.track == nullptr) return std::nullopt;
     outer = doc::outermostGroup(l.track->devices, device);
   }
@@ -2441,7 +2441,7 @@ void DeviceChainView::refreshAutomation() {
     const doc::DeviceId owner{a.param.owner};
     // GU.9: a chain's volume / pan lane is its Mixer value block's (no frame of its own: the rack's rows show it).
     if (m.frameOf(owner) == nullptr)
-      if (const doc::Device* vb = doc::findDevice(*ctx_.doc(), owner).device; vb != nullptr && doc::isValueDevice(*vb))
+      if (const doc::Device* vb = ctx_.findDevice(owner).device; vb != nullptr && doc::isValueDevice(*vb))
         m.chainAuto = true;
     FrameBase* f = m.frameFor(owner);  // GU.13: a group member's control is on its group's panel
     if (f == nullptr) continue;
@@ -2476,7 +2476,7 @@ void DeviceChainView::applyAutomation() {
     live = true;
     // The envelope at the playhead (Live: an automated knob follows its automation, moving while it plays). GU.1: a
     // device param's lane holds knob positions.
-    const doc::Device* d = doc::findDevice(*ctx_.doc(), device).device;
+    const doc::Device* d = ctx_.findDevice(device).device;
     const devices::ParamInfo* info = m.paramInfo(device, a.name);
     const double own = d != nullptr && info != nullptr ? devices::storedPosition(*info, *d) : t.position(b);
     const double pos = AutomationFollow::valueAt(a, static_cast<double>(ph.tick), own);
