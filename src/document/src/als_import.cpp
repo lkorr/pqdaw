@@ -10,6 +10,7 @@
 #include <limits>
 #include <map>
 #include <optional>
+#include <set>
 #include <unordered_map>
 
 #include <pugixml.hpp>
@@ -798,6 +799,7 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
   // modules, racks as racks, plug-ins by class id; parameters in our units with their automation and macro mappings.
   {
     std::map<std::string, uint32_t> skipped;
+    std::set<const std::vector<AlsPoint>*> envelopeUsed;  // Live's envelopes made into lanes
     // Where a device goes: a track's main path (chain invalid) or the end of a rack chain's series.
     struct Target {
       TrackId track;
@@ -856,7 +858,8 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
       if (l.points.empty()) return ok();
       ++rep.automationLanes;
       ++rep.deviceAutomation;
-      if (rep.skippedAutomation > 0) --rep.skippedAutomation;  // it was counted as another parameter's when read
+      // (Read, it was counted as another parameter's envelope: once, however many of our values it drives.)
+      if (envelopeUsed.insert(&pts).second && rep.skippedAutomation > 0) --rep.skippedAutomation;
       return take(AddAutomationLane{track, std::make_shared<const AutomationLane>(std::move(l))});
     };
     // Macro `mm.macro` of `rack` mapped onto `dev`.`param` over [minPos, maxPos] (knob positions). A mapping refused
