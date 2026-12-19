@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <limits>
 #include <numbers>
@@ -581,6 +582,11 @@ uint64_t curveHash(const Curve& c) noexcept {
   mix(&c.min, sizeof c.min);
   mix(&c.max, sizeof c.max);
   return h | 1u;
+}
+
+std::size_t CurveSlot::pointerOffset() noexcept {
+  static_assert(sizeof(std::atomic<const CurveData*>) == sizeof(const CurveData*), "a plain pointer load");
+  return offsetof(CurveSlot, data_);
 }
 
 CurveSlot::CurveSlot(const CurveData& initial) { data_.store(new CurveData(initial), std::memory_order_release); }

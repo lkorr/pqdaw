@@ -67,6 +67,7 @@
 
 #include <array>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <mutex>
 #include <optional>
@@ -227,6 +228,8 @@ public:
   // Non-RT: a copy of the current data.
   CurveData data() const;
   const CurveData* acquire() const noexcept { return data_.load(std::memory_order_acquire); }  // RT-safe
+  // SW.J1: the byte offset of the atomic pointer acquire() loads (the JIT's inline curve loads it itself).
+  static std::size_t pointerOffset() noexcept;
 
 private:
   std::atomic<const CurveData*> data_{nullptr};

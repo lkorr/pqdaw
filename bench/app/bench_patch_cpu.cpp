@@ -2,7 +2,8 @@
 // armed track, transport stopped), headless: the engine's own work on this thread (parallel units off unless
 // --parallel), no device. Prints % of one core (wall time of the blocks / their audio time) per phase:
 //   idle          no notes
-//   held N        N keys held (degrees 0, 7, 4, 5, 2, 9, 11, 12, … of equave 0)
+//   held N        N keys held (degrees 0, 7, 4, 5, 2, 9, 11, 12, … of equave 0); SW.J1: also this thread's own CPU
+//                 time (QueryThreadCycleTime: not inflated by waits for a core on a busy machine)
 //   release +k s  the seconds after the keys are let go (how long the voices and tails keep running); CP.4: with the
 //                 voices still live, the unit blocks the idle-unit scan skipped and the output's peak in that second
 // CP.4: the images and engine blocks are the app's for a device buffer of --block frames (PX.8: 256-frame images and
@@ -36,6 +37,7 @@
 #include "pq/document/serialize.h"
 #include "pq_bench_sampler.h"  // (windows.h)
 
+#include <intrin.h>   // SW.J1: __rdtsc
 #include <timeapi.h>  // DQ.1b: --paced
 
 using namespace pq;
@@ -110,9 +112,20 @@ int main(int argc, char** argv) {
     }
   };
   float peak = 0.0f;  // CP.4: the output's peak over the last runFor (what a release tail still plays)
+  // SW.J1: this thread's own CPU time over the last runFor, % of its audio time (QueryThreadCycleTime: the time-stamp
+  // counter's ticks while the thread ran, over the counter's rate measured across the run): on a busy machine the
+  // wall-clock figure includes the time the thread waited for a core; this one does not.
+  double threadPct = 0.0;
+  auto threadCycles = [] {
+    ULONG64 t = 0;
+    QueryThreadCycleTime(GetCurrentThread(), &t);
+    return t;
+  };
   auto runFor = [&](double seconds) {
     peak = 0.0f;
     const uint64_t blocks = std::max<uint64_t>(1, static_cast<uint64_t>(seconds * c.sampleRate / block));
+    const ULONG64 cyc0 = threadCycles();
+    const uint64_t tsc0 = __rdtsc();
     const auto a = std::chrono::steady_clock::now();
     for (uint64_t i = 0; i < blocks; ++i) {
       float* ch[2] = {l.data(), r.data()};
@@ -121,6 +134,8 @@ int main(int argc, char** argv) {
       for (uint32_t k = 0; k < block; ++k) peak = std::max(peak, std::max(std::fabs(l[k]), std::fabs(r[k])));
     }
     const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - a).count();
+    const double tscHz = static_cast<double>(__rdtsc() - tsc0) / std::max(wall, 1e-9);
+    threadPct = 100.0 * static_cast<double>(threadCycles() - cyc0) / tscHz / (static_cast<double>(blocks * block) / c.sampleRate);
     return 100.0 * wall / (static_cast<double>(blocks * block) / c.sampleRate);
   };
   (void)runFor(2.0);
@@ -194,7 +209,10 @@ int main(int argc, char** argv) {
   constexpr int kMaxNotes = static_cast<int>(std::size(kSteps));
   for (int i = 0; i < notes && i < kMaxNotes; ++i) link->liveKey(0, kSteps[i], 100.0f, true);
   (void)runFor(0.5);
-  std::printf("held %d: %.2f %% of one core\n", std::min(notes, kMaxNotes), runFor(hold));
+  {
+    const double pct = runFor(hold);
+    std::printf("held %d: %.2f %% of one core (thread CPU time %.2f %%)\n", std::min(notes, kMaxNotes), pct, threadPct);
+  }
   if (const char* out = std::getenv("PQ_BENCH_SAMPLE"); out != nullptr && *out != '\0') {
     bench::Sampler sampler;
     (void)runFor(hold);

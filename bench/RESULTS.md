@@ -1994,3 +1994,45 @@ What stands between this and 1 %: the frame's own work at ×16 — liveRun alone
 core per voice group), the value curve's exp ≈ 7 %, the converters ≈ 4 %. Further steps would be the loop's region at
 a lower rate (the user's quality trade) or the live Wavetable's frame generated as IR in the loop body (its table reads
 and level choice inlined; a large port).
+
+## SW.J1: JIT CPU sweep round 1 — curves inline in per-sample loops, accurateExpm1, per-frame store stalls (pq_bench_patch_cpu, pq_bench_dsp)
+Profiled (release, PQ_BENCH_SAMPLE + PQ_JIT_MAP + PQ_JIT_DUMP, tools/bench/annotate_jit.py, dumpbin per instruction)
+the user's projects that load and sound with a key held (armed copies of bug_reports/**/project.pqd: 12-17_23-52-58
+the ticket, 12-16_16-37-20, 12-16_17-05-46, 12-05_19-39-37, 12-17_19-08-54, 12-17_23-31-59, 12-15_17-40-21,
+12-07_16-53-42, 11-28_17-34-48; 12-14_23-45-05 no longer loads, 12-08_20-53-17 is silent). Where the time went:
+the live Wavetable everywhere (liveRun / liveRunT 20 – 55 %, its liveSparse wrapper 5 – 9 %), the ×16 converters
+(5 – 14 %), and in the ticket's ×16 loop the two driven-control curves (Exp + a Wrap Linear: 26 % — calls of ~1 ns of
+arithmetic and SVML expm1 at 13 ns), a store-forwarding stall after every wavetable step (18 % of the loop's own code),
+and a 32-byte struct copy through the stack at every liveRun call. Projects 12-17_19-08 (convolution, Imager) and the
+small ones are dominated by code this round did not touch.
+Fixes (all general): (1) the JIT generates a `curve` called a frame at a time in a per-sample Loop region inline
+(one segment Linear / Exp / pure exp, any mode and step, no dB conversion; the slot read each frame; other forms call
+the kernel's step); (2) the curve atom's expm1 is `pq::accurateExpm1` (pq/core/fast_math.h, ≤ 2.5e-7 relative, the
+same template inline in the JIT) instead of SVML; (3) the wavetable step writes a lone voice's frame as one 32-byte
+store; liveRun builds its frame Pick in place; a kN = 1 liveRun for the step; (4) liveSparse: a lone voice's output as
+one vector store a frame (no zero fill), its inputs de-interleaved by gathers. Bits: interpreter == JIT everywhere;
+Exp curves moved ≤ 1 ulp (GU.4 pa_signed reference re-recorded). New: `held N` also prints the thread's own CPU time
+(QueryThreadCycleTime: what a busy machine's waits do not inflate) — the figures below.
+**ship**, i7-11700F with other workers building, base = de8368e2 and SW.J1 built from one tree, alternating runs,
+medians of 3, 1024-frame blocks, thread CPU %.
+
+| Date | Commit | Row | before → after | Notes |
+|---|---|---|---|---|
+| 2026-12-19 | SW.J1 | ticket 12-17_23-52-58, 1 key held | 11.6 → 9.2 % of a core | release, same session: 18.2 → 13.0 (busier machine) |
+| 2026-12-19 | SW.J1 | ticket, 3 keys held | 14.3 → 11.2 % | |
+| 2026-12-19 | SW.J1 | 12-16_17-05-46, 1 / 3 keys | 2.04 → 1.83 / 3.65 → 3.53 % | |
+| 2026-12-19 | SW.J1 | 12-16_16-37-20, 1 / 3 keys | 1.97 → 1.98 / 3.67 → 3.56 % | within noise |
+| 2026-12-19 | SW.J1 | 12-05_19-39-37 (st4b.clap, Wider.vst3), 1 / 3 keys | 2.37 → 2.32 / 3.85 → 3.76 % | |
+| 2026-12-19 | SW.J1 | 12-17_23-31-59, 1 / 3 keys | 0.91 → 0.88 / 1.60 → 1.51 % | |
+| 2026-12-19 | SW.J1 | 12-17_19-08-54, 12-15, 12-07, 11-28 | 1.56 / 0.63 / 0.34 / 0.40 → within ±noise | untouched code (convolution, delays); 12-17_19-08 noisy (memory-bound) |
+| 2026-12-19 | SW.J1 | curve/exp 16 seg (bench_curve.cpp), L1 / L8 | 3.33 → 1.92 ns/sample / 21.1 → 14.5 ns/frame | pq_bench_dsp --filter ^curve/ --repeats 15 |
+| 2026-12-19 | SW.J1 | curve/mixed 16 seg, L1 / L8 | 10.0 → 8.9 / 68.7 → 62.2 | exp 1 seg (pure exp) and dB unchanged |
+
+What stands between the ticket and < 1 %: its loop runs every op once per INNER sample at ×16 (768 k frames/s per
+voice group) and now spends ~55 % in liveRun (the live Wavetable's frame: level choice, two levels of 6-tap reads,
+pd's and fold's sines, the corrections — ≈ 60 ns of dependent work), ~25 % in the loop's own JIT code (the inline
+curves, the phase accumulator, the call's KernelArgs and spills), ~9 % in the step wrapper, ~6 % in the converters.
+No call-overhead trimming reaches 1 %: ≈ 9 % of a core per voice group is the frame's work itself. The levers left are
+(a) the loop's region at a lower rate (the user's open quality question; not done), (b) the live Wavetable frame as JIT
+IR in the loop body (removes the call, the wrapper and lets the core overlap frames' independent work; a large port,
+estimated −30 … −40 %), (c) caching the frame pick and the fold norm per block in the state (≈ −5 – 10 %).
