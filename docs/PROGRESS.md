@@ -3054,3 +3054,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified (worker): pq_tests_document als* 4/4 (every mapping); -Affected after rebase 27/27; views default tier (only the expected goldens moved: 14 re-recorded).
 - Perf / CPU-efficiency check: import-time only.
 - Notes/blockers: param names checked against the user's real sets; not done → AL.3 (instruments, racks, VST3, device automation, PhaserNew, Delay); FilterEQ3 names from docs, no real set seen.
+
+## 2026-12-19 · LF.2 · task/LF.2-idle-lfo-free
+- Did: a stateful op (phasor, noise, smoother) read only by a face's display tap is now "watched": its state pauses while no face shows it and resumes where it stopped (before only stateless ops paused, so an unwired LFO kept computing). Heard paths always run. Rule documented in schedule.h "Watched taps".
+- Verified: -Affected -Slow whole suite; only the indexer wakeup timing check failed, passed on re-run. JIT + interpreter tests (tapped phasor pauses, heard one runs, same output); tests/app/test_lfo_idle.cpp (unwired LFO's phasors all paused; wired into Utility Gain, none).
+- Perf / CPU-efficiency check: release bench lfo/idle ~1755 ns/block both ways: the bench never builds the display tap, so it cannot show the saving; the project-level test is the evidence the work stops.
+- Notes/blockers: a display fed by stateful ops (envelope follower behind a scope) resumes from where it paused when the face reopens; display only, nothing audible. Not checked live.
