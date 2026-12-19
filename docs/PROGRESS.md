@@ -3078,3 +3078,15 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: views default tier (after re-recording below); settings test; pqdaw builds; real-dispatch tests (in place unchanged, open, move, resize, both selection directions, tether, toggle, × / Esc, setting switch, mixer). Goldens: new circuit-window; display-prefs, plugin-param-strip, project-patch-lane-edit re-recorded (the last two had the stray cable mark).
 - Perf / CPU-efficiency check: same view moved between hosts; tethers reuse PR.2's on-change drawing.
 - Notes/blockers: Q?-CW.1-a (instant framing on track click, tether to selected track only, one window no pin, In place hides the circuit). Not checked live.
+
+## 2026-12-19 · TH.1 · task/TH.1-theme-presets
+- Did: Preferences → Display → Look → Theme: Slate (today), Oxblood, Amber Scope, Verdigris, Plum Orb, Night Etch, Cream Board (light); switch re-reads the preset and relays out at once; saved as ViewPrefs::theme. Presets generated from the default by tools/themes/make_themes.mjs. Canvas band / capsule titles now use chrome text tokens (same values in Slate).
+- Verified: views + ui default tiers; settings round-trip; "switched == built in that theme" for project view and arrangement; real-dispatch pick of Cream Board (pixel turns light, setting saved, chooser shows it); contrast checks pass for every preset. display-prefs re-recorded; 9 new theme-*.png goldens.
+- Perf / CPU-efficiency check: switch = one file reload + repaint; painters already read the live theme (no per-frame cost).
+- Notes/blockers: Q?-TH.1-a (F-style palettes leave devices in Slate colours; track colours still tint lanes; chooser under Display → Look). Not checked live.
+
+## 2026-12-19 · TH.2 · task/TH.2-style-flags
+- Did: theme `style` section: cables plain / glow (static halo) / ribbon / bundle; group frames rounded / toothed / ornate tile; panel knobs arc / orb / hex rosette / LED bar; canvas background none / etched / line field. Night Etch + Cream Board styled; Ribbon & Silicon and Mandala Tiles added (9 presets). Style picked once per paint.
+- Verified: views + ui default tiers; switched == built for styled presets; unknown style names rejected on load. Goldens: night-etch, cream-board re-recorded; ribbon-silicon, mandala-tiles new; nothing else moved.
+- Perf / CPU-efficiency check: 64-track frame time unresolvable in build noise (0.66–1.96 ms all themes incl. unchanged Slate); vertex counts Slate 56,036, Cream +4 %, Mandala +16 %, Night Etch +18 %, Ribbon +19 %.
+- Notes/blockers: not done from the mocks: hazard stripes, chip-shaped devices, medallion collapsed groups, robot-head master meter, LED digits; mixer faces keep their knobs. Q?-TH.2-a. Not checked live.

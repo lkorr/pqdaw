@@ -1324,7 +1324,7 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [x] **PR.1 👁 Floating piano roll: setting Docked / Floating, the ClipView in a FloatingWindow, retarget / pin, geometry kept** *(merged; Q?-PR.1-a)*
 - [x] **PR.2 👁 Tethers: faint dotted cables from a floating editor to what it shows, off-screen arrows** *(merged)*
 - [x] **CW.1 👁 Floating circuit window: setting In place / Floating, ProjectPatchView in a FloatingWindow beside the lanes, tethers, shared selection** *(merged; Q?-CW.1-a)*
-- [ ] **TH.1 👁 Theme presets (colours): Slate, Oxblood, Amber Scope, Verdigris, Plum Orb, Night Etch, Cream Board; runtime switch in Preferences**
-- [ ] **TH.2 👁 Style flags: cable / group frame / knob / background styles; Night Etch, Cream Board, Ribbon & Silicon, Mandala Tiles**
+- [x] **TH.1 👁 Theme presets (colours): Slate, Oxblood, Amber Scope, Verdigris, Plum Orb, Night Etch, Cream Board; runtime switch in Preferences** *(merged; Q?-TH.1-a)*
+- [x] **TH.2 👁 Style flags: cable / group frame / knob / background styles; Night Etch, Cream Board, Ribbon & Silicon, Mandala Tiles** *(merged; mock extras not done: hazard stripes, chip devices, medallions, LED digits; Q?-TH.2-a)*
 - [ ] **SW · rotating sweeps (JIT CPU, bugs, UI, app performance) after the above**
 - [ ] **AL.3 .als: Simpler / Sampler, Drum Rack, racks + macros, VST3 by class id, device-parameter automation, PhaserNew, Delay** (follow-up of AL.2; sweep queue)
