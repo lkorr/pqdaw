@@ -2085,3 +2085,31 @@ What is left: the live Wavetable's frame at ×8 / ×16 is ≈ 45 cycles of depen
 384 – 768 k frames/s per voice; no restructuring of the kernel found more than ~10 %. The large levers are the rate the
 live region runs at (the user's open question) and, for 11-28_18-14-29, a lane-wavefront 1-lane svf cascade (sections
 in SIMD lanes, a frame skew per section; needs the y = A·x + B·ic1 + C·ic2 form: not bit for bit; not done).
+
+## SW.J4: 1-lane svf cascades as a SIMD wavefront, convolution multiply-adds / head FIR / silent windows (pq_bench_dsp, pq_bench_patch_cpu)
+From SW.J3's profile. 11-28_18-14-29's 46 % was a 29-stage allpass (1 lane, param rate, 32-frame calls, about six
+instances): passes of two sections, ≈ 7 cycles per section and frame. Now (kernels_svf.cpp "Wavefront") its sections
+run in the lanes of AVX2 vectors (up to 32 per pass), lane i one iteration behind lane i − 1, the pipeline filled and
+drained within the call (masked state updates, groups with no lane in their frames skipped): no latency, the same bits
+(tests: 1 lane == 8 lanes, calls of 1 … 97 frames). It runs where a cost model from the measured step costs says it wins
+(64-frame calls: from 5 sections). The convolution projects (12-17_18-42-38, 19-08-54: the Stereo Imager's 2047-tap
+EQ) spent their time in pffft_zconvolve_accumulate, the FFTs and the head FIR: a tick's multiply-adds are now one AVX2
+pass per channel (Σ X·H and Σ X·swap(H) in registers over the partitions, combined once; a family's blend one such pass
+per entry), the head FIR runs 64 outputs per pass (a tap broadcast once per 64 outputs: the loads were the bound), and a
+window of exact zeros is neither transformed nor multiplied, a period without a term skips its inverse FFT (exactly
+the same sum: tests SW.J4 bursts between silences vs a double direct convolution ≤ −100 dB). Measured as SW.J3 (pinned
+core, sibling held, min of 3, thread CPU, 3 keys held); base = dc5b70d1 built from one tree.
+
+| Date | Commit | Row | before → after | Notes |
+|---|---|---|---|---|
+| 2026-12-19 | SW.J4 | svf/allpass s64 L1 (64-frame calls) | 97.0 → 27.7 ns/sample | ship, pinned; release 97.6 → 28.1 |
+| 2026-12-19 | SW.J4 | svf/lowpass s8 L1, allpass s8 L1 | 12.6 → 7.1, 12.6 → 7.1 | ship; s1 / s2 / s64 lowpass (double) unchanged (s1 +3 %, within the spread); s29 allpass 17.2 (release 45.4 → 13.6) |
+| 2026-12-19 | SW.J4 | svf/lowpass s3 / s4 / s5 / s6 L1 (new rows) | 6.0 / 7.2 / 6.9 / 6.7 | ship; s3, s4 stay passes of two (the wavefront was +24 / +5 % there) |
+| 2026-12-19 | SW.J4 | imager/eq linear / minimum [mean] | 3954 / 3792 → 3437 / 3397 ns per 128-frame stereo block | ship; scale 90 % (a blend) 4928 → 4555, scale lfo 4930 → 4484 |
+| 2026-12-19 | SW.J4 | convolve/1 s, 3 s stereo [mean] | 8793 / 10434 → 8353 / 9939 | ship; the big levels are FFT / memory bound |
+| 2026-12-19 | SW.J4 | projects, release (the app's preset), 3 keys | 11-28_18-14-29 2.89 → 1.83, 12-17_18-42-38 1.27 → 0.59, 12-17_19-08-54 2.17 → 1.92 % | −37 / −54 / −12 %; 16-37-20, 23-52-58 (wavetable, ticket) within ±1 % |
+
+What is left: in 11-28_18-14-29 the wavefront is still 36 % (32-frame calls: the fill and drain are as long as the
+call; a longer call would halve it); the imager's FFTs (PFFFT 128 / 512) and the head FIR are now most of its cost.
+Per-unit per-block overhead across the 12 profiles is spread thin (reduceKernel is the voice sum itself; decideSleep,
+copyGlobalOut, runUnit each < 0.5 % on average): nothing found worth a change.
