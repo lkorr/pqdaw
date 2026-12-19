@@ -260,11 +260,12 @@
 // that bring a per-voice signal to the tap's global stage (a Math module inside an instrument: three voice_sums per
 // module, each a pass over the block per voice group), which made an unwatched module's face cost more than its DSP.
 // So such ops are WATCHED (Schedule::watches, watchOf): a tap op with a resource is watch w (mask bit w); an op of a
-// Block region that is a voice reducer or a stateless kernel without a resource or side effect is watched by the
-// union of its readers' masks when every value it writes is read only by watched ops — not by an output, probe, ramp,
-// solve, a later frame (after-use) or an op of a Loop / Control region (a value shown by several faces runs while
-// any of them is watched). Ops with state always run (their state advances as before), and so
-// does everything shared with what is heard. How a backend runs it (optional: running every op is the same output):
+// Block region that is a voice reducer or a kernel without a resource or side effect is watched by the union of its
+// readers' masks when every value it writes is read only by watched ops — not by an output, probe, ramp, solve, a
+// later frame (after-use) or an op of a Loop / Control region (a value shown by several faces runs while any of them
+// is watched). LF.2: a STATEFUL kernel too (an LFO wired to nothing: its phasor, noise, smoothers feed only its face's
+// tap): its state PAUSES while unwatched and resumes where it stopped — what only a display reads costs nothing; a
+// display's history restarts from there, nothing heard changes. Everything shared with what is heard always runs. How a backend runs it (optional: running every op is the same output):
 // once per block the host takes each watch's TapRing::wanted() into a mask (ImageHost::watchMask); a watched op runs
 // only when it shares a bit with that mask — the tap op too, so the tap never writes a block its feeders skipped. A skipped op
 // writes nothing, and nothing but skipped ops reads what it would have written. At most kMaxWatches watches (64:

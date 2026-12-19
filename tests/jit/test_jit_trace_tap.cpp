@@ -230,6 +230,43 @@ TEST_CASE("JF.1 watched taps: the ops that only feed a tap are watched; a tap re
   }
 }
 
+// LF.2: a stateful op that only a display reads (an LFO wired to nothing: its phasor) is watched too — it PAUSES while
+// nobody watches and resumes where it stopped; one that is also heard always runs. Both backends alike.
+TEST_CASE("LF.2 watched taps: a phasor read only by a tap pauses while unwatched (its state resumes); a heard one runs") {
+  const Compiled c = compileText(
+      R"(patch T {
+  in c : audio
+  out y : audio
+  y = c + phasor(375)
+  t = trace_tap(1, c, phasor(750) * 2)
+}
+)");
+  REQUIRE(c.sched.watches.size() == 1);
+  REQUIRE(c.sched.watchOf.size() == c.sched.ops.size());
+  uint32_t watchedState = 0, heardState = 0;
+  for (uint32_t i = 0; i < c.sched.ops.size(); ++i) {
+    if (c.sched.ops[i].state == pq::graph::kNone || c.sched.ops[i].kind != pq::graph::OpKind::Kernel) continue;
+    (c.sched.watchOf[i] != 0 ? watchedState : heardState) += 1;
+  }
+  CHECK(watchedState >= 1);  // the tapped phasor
+  CHECK(heardState >= 1);    // the heard one
+  // Unwatched for 5 blocks, then read: the tapped phasor starts where it stopped (its first steps), not 5 blocks on.
+  constexpr uint32_t kBlock = 64, kFrames = 64 * 12, kFrom = 64 * 5;
+  Run runs[2], fresh[2];
+  for (int backend = 0; backend < 2; ++backend) {
+    CAPTURE(backend);
+    runs[backend] = render(backend, c, 0, 2, kBlock, kFrames, true, kFrom);
+    fresh[backend] = render(backend, c, 0, 2, kBlock, kFrames - kFrom, true);
+    REQUIRE(runs[backend].written == kFrames - kFrom);
+    REQUIRE(fresh[backend].written == kFrames - kFrom);
+    CHECK(runs[backend].violations == 0);
+    uint32_t wrong = 0;
+    for (uint32_t k = 0; k < kFrames - kFrom; ++k) wrong += runs[backend].ch[1][k] != fresh[backend].ch[1][k];
+    CHECK(wrong == 0);  // the paused phasor: as if it had started when the face opened
+  }
+  for (uint32_t k = 0; k < kFrames - kFrom; ++k) REQUIRE(runs[0].ch[1][k] == doctest::Approx(runs[1].ch[1][k]).epsilon(1e-6));
+}
+
 TEST_CASE("JF.1 watched taps: a voice signal's reducer into a tap is watched; one that is also heard is not") {
   const Compiled c = compileText(
       R"(patch T {
