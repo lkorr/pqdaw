@@ -145,6 +145,18 @@ void GroupResponses::holdDriven(doc::GroupEvaluator& e) noexcept {
   }
 }
 
+namespace {
+bool isDiagonal(const GroupResponses::Curve& c) noexcept {
+  if (c.in != c.out) return false;
+  const size_t w = c.in, ww = w * w, n = c.h.size() / ww;
+  for (size_t k = 0; k < n; ++k)
+    for (size_t i = 0; i < w; ++i)
+      for (size_t j = 0; j < w; ++j)
+        if (i != j && c.h[k * ww + i * w + j] != std::complex<double>(0.0)) return false;
+  return true;
+}
+}  // namespace
+
 const GroupResponses::Curve* GroupResponses::curve(doc::DeviceId group, std::span<const double> hz, uint64_t key) {
   doc::GroupResponse* r = get(group);
   if (r == nullptr) return nullptr;
@@ -168,6 +180,7 @@ const GroupResponses::Curve* GroupResponses::curve(doc::DeviceId group, std::spa
   out.out = std::max<uint16_t>(1, r->outChannels());
   out.h.resize(hz.size() * out.in * out.out);
   out.kind = r->evaluate(hz, rate, out.h);
+  out.diagonal = isDiagonal(out);
   ++evaluations_;
   out.version = ++versions_;
   c->stamp = r->stamp();
@@ -213,6 +226,7 @@ const GroupResponses::Curve* GroupResponses::series(doc::DeviceId name, std::spa
   s->versions = vs;
   out.in = cs.empty() ? 1 : cs.front()->in;
   out.out = cs.empty() ? 1 : cs.back()->out;
+  out.diagonal = false;
   out.kind = graph::ResponseKind::Exact;
   for (const Curve* c : cs)
     if (c->kind == graph::ResponseKind::Unavailable) out.kind = graph::ResponseKind::Unavailable;
@@ -226,11 +240,20 @@ const GroupResponses::Curve* GroupResponses::series(doc::DeviceId name, std::spa
     // The usual chain: every member W × W (W = 1: mono, 2: stereo). In place, member after member, points inner.
     const size_t w = out.in, ww = w * w;
     std::copy(cs.front()->h.begin(), cs.front()->h.begin() + static_cast<std::ptrdiff_t>(n * ww), out.h.begin());
+    // SW.P4: every member diagonal (independent channels): the product is the diagonals' (w multiplies a point, not
+    // w³ multiply-adds; a stereo chain's product was ~half of a 32-band EQ's drag frame).
+    const bool diagonal = std::all_of(cs.begin(), cs.end(), [](const Curve* c) { return c->diagonal; });
+    out.diagonal = diagonal;
     for (size_t m = 1; m < cs.size(); ++m) {
       const Cx* hm = cs[m]->h.data();
       Cx* acc = out.h.data();
       if (w == 1) {
         for (size_t k = 0; k < n; ++k) acc[k] *= hm[k];
+        continue;
+      }
+      if (diagonal) {
+        for (size_t k = 0; k < n; ++k, acc += ww, hm += ww)
+          for (size_t i = 0; i < ww; i += w + 1) acc[i] *= hm[i];
         continue;
       }
       for (size_t k = 0; k < n; ++k, acc += ww, hm += ww)

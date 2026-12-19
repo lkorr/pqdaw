@@ -70,6 +70,9 @@ public:
     uint16_t in = 1, out = 1;
     std::vector<std::complex<double>> h;
     uint64_t version = 0;
+    // SW.P4: square (in == out) with every off-diagonal entry exactly 0 at every point (independent channels: the
+    // usual stereo band); a series of such members multiplies only the diagonals.
+    bool diagonal = false;
     // H at point k from In channel i to Out channel j.
     std::complex<double> at(size_t k, uint16_t i = 0, uint16_t j = 0) const noexcept { return h[(k * in + i) * out + j]; }
   };

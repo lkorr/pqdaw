@@ -43,9 +43,10 @@ namespace pq::views::wt {
 // Gibbs ringing in the picture: a band-limited edge shows as an edge, not as ripples), the rest dropped.
 void smoothFrame(std::span<const double> x, uint32_t top, std::span<float> out, std::vector<double>& re,
                  std::vector<double>& im);
-// BR.AM: the same with the forward transform in float (dsp::RealFft of x.size() points); the scratch is the caller's.
-void smoothFrameFast(std::span<const double> x, uint32_t top, std::span<float> out, dsp::RealFft& fft, std::vector<float>& xf,
-                     std::vector<float>& fre, std::vector<float>& fim, std::vector<double>& re, std::vector<double>& im);
+// BR.AM: the same with the transforms in float (fft: dsp::RealFft of x.size() points, inv: of out.size() − 1 points);
+// the scratch is the caller's (sigma: the σ factors, kept while the harmonic count and x.size() stay).
+void smoothFrameFast(std::span<const double> x, uint32_t top, std::span<float> out, dsp::RealFft& fft, dsp::RealFft& inv,
+                     std::vector<float>& xf, std::vector<float>& fre, std::vector<float>& fim, std::vector<float>& sigma);
 
 inline constexpr uint32_t kHarmonics = 1024;        // c_0 … c_1023 of a 2048-sample cycle (the builder's)
 inline constexpr uint32_t kDisplayHarmonics = 192;  // drawn harmonics (σ-smoothed)
@@ -191,7 +192,8 @@ private:
   mutable std::vector<uint8_t> rawDone_;
   mutable TapGrid grids_[2];                // the thumbnails' reads, a full cycle's
   mutable std::unique_ptr<dsp::RealFft> fft_[2];  // their transforms (made when first needed)
-  mutable std::vector<float> xf_, fre_, fim_;
+  mutable std::unique_ptr<dsp::RealFft> inv_[2];  // SW.P4: the inverse transforms (thumbnail / full-frame points)
+  mutable std::vector<float> xf_, fre_, fim_, sigma_[2];
   void smooth(std::span<const double> x, std::span<float> out) const;
   uint32_t rawN_ = 0;
   float liveU_ = -1.0f;                     // live controls: the curve at one position (the controls act on the

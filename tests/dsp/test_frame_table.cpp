@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <complex>
+#include <limits>
 #include <cstdio>
 #include <numbers>
 #include <random>
@@ -220,6 +221,26 @@ TEST_CASE("frame table builder: a sine keyframe is a sine at every level, throug
       const double ph = i / 97.0 + 0.0031;
       CHECK(std::fabs(readFrameTableReference(t.view(), ph, 0.0, j) - std::sin(2.0 * kPi * ph)) < 2e-6);
     }
+}
+
+TEST_CASE("frame table reference: the batched reads (SW.P4, 4 per AVX2 vector) are the single reads") {
+  FrameTableBuilder b;
+  ftfix::SpecHolder s({ftfix::basic(BasicCycle::Saw), ftfix::basic(BasicCycle::Square)}, 48000, 16);
+  FrameTable t = buildOrFail(b, s.spec);
+  std::mt19937 rng(7);
+  std::uniform_real_distribution<double> d(-3.0, 3.0);
+  std::vector<double> ph(103), got(103);
+  for (double& p : ph) p = d(rng);
+  ph[0] = 0.0, ph[1] = 1.0, ph[2] = -0.0, ph[3] = std::numeric_limits<double>::infinity(), ph[4] = std::nan("");
+  ph[5] = 1.0 - 1e-17, ph[6] = -1e-300, ph[7] = 0.999999999999;
+  for (const double pos : {0.0, 0.25, 0.4, 1.0 / 15.0, 1.0})  // on a frame (w = 0) and between two
+    for (const uint32_t level : {0u, 3u, t.view().levels - 1})
+      for (const uint32_t n : {103u, 4u, 3u}) {
+        CAPTURE(pos);
+        CAPTURE(level);
+        readFrameTableReferenceMany(t.view(), ph.data(), n, pos, level, got.data());
+        for (uint32_t i = 0; i < n; ++i) CHECK(got[i] == doctest::Approx(readFrameTableReference(t.view(), ph[i], pos, level)).epsilon(1e-13).scale(1.0));
+      }
 }
 
 TEST_CASE("frame table builder: spectral morph interpolates magnitude and phase (shorter arc); crossfade is linear") {
