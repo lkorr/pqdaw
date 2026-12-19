@@ -3048,3 +3048,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified (worker): -Affected -Slow 100/100; ship pq_bench_dsp links; bit-exact pair vs kernel tests, JIT vs interpreter loop, chaos-pool app render |interp − JIT| = 0.
 - Perf / CPU-efficiency check (ship, ticket project): 1 key 14.6 → 12.5 %, 3 keys 15.4 → 14.4 % (medians, another build running); bench/RESULTS.md.
 - Notes/blockers: below the 25–30 % estimate; remaining cost is liveRun's per-inner-frame work at ×16 + the curve's exp: next levers = lower loop-region rate (user's quality trade) or the live Wavetable frame as JIT IR.
+
+## 2026-12-19 · AL.2 + integer display · task/AL.2-als-devices (merged 8f5fad1e)
+- Did: whole-number values (Notches, Coarse, stage counts) display as integers via devices::formatValue (curve step whole). .als devices parsed (name, On, Manual params by path) and mapped in chain order with unit conversion: StereoGain → Utility, Eq8 → EQ, FilterEQ3 → EQ Three, Compressor2 / GlueCompressor → Compressor, Limiter, Saturator, AutoFilter, AutoPan, Chorus2 → Chorus-Ensemble, legacy Flanger → Phaser-Flanger, Reverb; off devices come in off; others in the report.
+- Verified (worker): pq_tests_document als* 4/4 (every mapping); -Affected after rebase 27/27; views default tier (only the expected goldens moved: 14 re-recorded).
+- Perf / CPU-efficiency check: import-time only.
+- Notes/blockers: param names checked against the user's real sets; not done → AL.3 (instruments, racks, VST3, device automation, PhaserNew, Delay); FilterEQ3 names from docs, no real set seen.
