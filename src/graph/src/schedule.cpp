@@ -2664,8 +2664,10 @@ private:
     for (uint32_t i = numOps; i-- > 0;) {
       const Op& op = s.ops[i];
       if (watch[i] != 0 || !inBlock(i) || op.numOut == 0) continue;
+      // LF.2: a stateful kernel too (an LFO's phasor, its smoothers): what only a display reads PAUSES while nobody
+      // watches it — its state resumes where it stopped when the face opens again (a display's history, nothing heard).
       const bool pure = op.kind == OpKind::Reduce ||
-                        (op.kind == OpKind::Kernel && op.state == kNone && op.resource == kNone &&
+                        (op.kind == OpKind::Kernel && op.resource == kNone &&
                          (op.atom == 0xFFFF || (atomSignature(op.atom).flags & atom_flags::kSideEffect) == 0));
       if (!pure) continue;
       uint64_t w = 0;
