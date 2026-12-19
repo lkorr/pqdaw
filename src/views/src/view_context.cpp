@@ -2030,4 +2030,12 @@ doc::LaneShape ViewContext::laneShapeOn(doc::DeviceId module) const {
   return owners_->widths.onShape(module);
 }
 
+const doc::LaneWidths& ViewContext::laneWidths() const {
+  static const doc::LaneWidths kNone;
+  const doc::Snapshot s = doc();
+  if (s == nullptr) return kNone;
+  if (owners_ == nullptr || owners_->of != s) owners_ = std::make_shared<LaneOwners>(LaneOwners{s, doc::laneWidths(*s)});
+  return owners_->widths;
+}
+
 }  // namespace pq::views

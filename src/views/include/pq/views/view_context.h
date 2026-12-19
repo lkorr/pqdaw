@@ -622,6 +622,9 @@ public:
   // SL.2: the shape of the lane cable module `module` is on (doc::LaneWidths::onShape, the same estimate: its lane count
   // N and whether the lanes are stereo — lane k's channels are shape.of(k)); {0, false}: not on a lane cable.
   doc::LaneShape laneShapeOn(doc::DeviceId module) const;
+  // SW.P1: doc::laneWidths of the current document, the same estimate made once per document (a project patch re-layout
+  // reads it at every S-drag step).
+  const doc::LaneWidths& laneWidths() const;
   VoiceTapReader* faceVoices(doc::DeviceId device, std::string_view path) const { return faceVoices_ ? faceVoices_(device, path) : nullptr; }
   // EQ.4: the sample rate the analysis source runs at (48 kHz until one is set): the response displays evaluate at it.
   double sampleRate() const noexcept { return sampleRate_; }

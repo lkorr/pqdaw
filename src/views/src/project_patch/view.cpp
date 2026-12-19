@@ -674,7 +674,7 @@ void ProjectPatchView::rebuild() {
   // A group gone from the document keeps its open / closed state here (closedGroups_): ids are never
   // reused, and an undo brings it back with the same id, as the user left it (not opened: it is not new to seenGroups_).
   if (!sameDoc) {
-    if (focus_.valid() && doc::findDevice(*snap, focus_).device == nullptr) focus_ = {};
+    if (focus_.valid() && ctx_.findDevice(focus_).device == nullptr) focus_ = {};
   }
   // MX.18: a level of the root path whose group or area is gone (a delete, an undo): the nearest that is still there.
   dropLostRoots(*snap);
@@ -689,7 +689,7 @@ void ProjectPatchView::rebuild() {
   opt.nudges = &ctx_.store().view().patchNudges;
   opt.panelViews = &ctx_.store().view().panelWindows;  // SM.9
   // AP.9: a device whose type supplies its panel is drawn as it (as a closed group is: typePanelOf).
-  if (!sameDoc) std::erase_if(typePanels_, [&](const auto& e) { return doc::findDevice(*snap, doc::DeviceId{e.first}).device == nullptr; });
+  if (!sameDoc) std::erase_if(typePanels_, [&](const auto& e) { return ctx_.findDevice(doc::DeviceId{e.first}).device == nullptr; });
   opt.typePanel = [this](const doc::Device& d) { return typePanelOf(d); };
   // VP.6: plugin devices in Node mode are their editors (the editor host knows the size once the editor is open, and
   // says when it changes: lay out again).
@@ -722,7 +722,7 @@ void ProjectPatchView::rebuild() {
   opt.closedGroups = closedGroups_;  // TX.groups
   opt.scope = scope_;
   if (freeRack_) opt.freeTrack = rackTrack_.valid() ? rackTrack_ : doc::TrackId{0xFFFFFFFFu};  // TX.free-rack (none: empty)
-  if (selectedGroup_.valid() && doc::findDevice(*snap, selectedGroup_).device == nullptr) selectedGroup_ = {};
+  if (selectedGroup_.valid() && ctx_.findDevice(selectedGroup_).device == nullptr) selectedGroup_ = {};
   // TX.mod-all: wires into a face's or panel's params end on their controls (no made-up pins).
   if (canvas_->facesShown())
     opt.controlAnchor = [this](const doc::Device& d, std::string_view param) { return controlAnchorOf(d, param); };
@@ -839,7 +839,7 @@ void ProjectPatchView::rebuild() {
         if (e.to < patch_.nodes.size() && e.toPort < patch_.nodes[e.to].inputs.size()) patch_.nodes[e.to].inputs[e.toPort].refused = true;
       }
   // FD.2: the lane cables (the document's estimate: nothing without a pack block).
-  if (const doc::LaneWidths lanes = doc::laneWidths(*snap); !lanes.empty()) {
+  if (const doc::LaneWidths& lanes = ctx_.laneWidths(); !lanes.empty()) {  // (of snap: the current document)
     for (Edge& e : patch_.edges)
       if (e.wire.valid()) {  // (SL.1: lanes, not channels; SL.2: and their kind)
         const doc::LaneShape shape = lanes.shapeOf(e.wire);
@@ -852,7 +852,7 @@ void ProjectPatchView::rebuild() {
         if (n.kind != NodeKind::Device || !n.device.valid()) continue;
         const uint16_t count = lanes.onOf(n.device);
         if (count == 0) continue;
-        const doc::Device* d = doc::findDevice(*snap, n.device).device;
+        const doc::Device* d = ctx_.findDevice(n.device).device;
         n.maskLanes = static_cast<uint8_t>(std::min<uint16_t>(count, 255));
         n.lanesOff = d != nullptr ? doc::laneMaskOn(doc::laneMaskOff(*d), count) : 0u;
         n.laneOffsets = doc::laneMaskOn(doc::moduleLaneOffsets(*snap, n.device), count);  // FD.10
