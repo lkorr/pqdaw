@@ -84,6 +84,8 @@ public:
 
   // RT-safe: the current entry (valid until the caller's next quiescent state).
   const Entry* acquire() const noexcept { return entry_.load(std::memory_order_acquire); }
+  // SW.J2: the byte offset of the current-entry pointer in a slot (generated code makes acquire()'s load itself).
+  static std::size_t entryOffset() noexcept;
   // RT-safe: the entry of `generation` on the chain from `newest` (an acquired entry), or null (gone, or 0). Valid
   // until the caller's next quiescent state.
   static const Entry* find(const Entry* newest, uint64_t generation) noexcept {

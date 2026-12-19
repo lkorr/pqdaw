@@ -28,6 +28,7 @@
 #include "pq/dsp/frame_table.h"
 #include "pq/dsp/frame_table_slot.h"
 #include "pq/dsp/wave_live.h"
+#include "pq/dsp/wave_live_ir.h"
 
 namespace pq::dsp {
 
@@ -1203,7 +1204,7 @@ void liveDispatch(const FrameTableSlot::Entry& e, WavetableLiveState& s, const L
 // instead of the 8-lane form, whose cost is 8 lanes' at any occupancy. An occupied lane's output and state are what the
 // 8-lane call gives it, bit for bit. A free lane outputs 0 and its state returns to the initial one (zeros: no
 // previous sample, an empty correction ring), so the voice that next takes it starts as on a fresh state.
-constexpr uint32_t kLiveSparseLanes = 6;  // (measured: 0.9 % of a core per lane vs 8.5 % for the 8-lane form)
+constexpr uint32_t kLiveSparseLanes = kWaveLiveSparseLanes;  // (measured: 0.9 % of a core per lane vs 8.5 % for the 8-lane form)
 constexpr uint32_t kSparseChunk = kTimeChunk;  // frames per de-interleaved chunk (the region's n·block frames in pieces)
 constexpr uint32_t kLaneRows = static_cast<uint32_t>(offsetof(WavetableLiveState, generation) / (8 * sizeof(float)));
 static_assert(offsetof(WavetableLiveState, generation) == kLaneRows * 8 * sizeof(float), "the per-lane part is [8] rows");
@@ -1433,6 +1434,34 @@ void wavetableLivePrepare(const KernelArgs& k) noexcept {  // RT-safe (no alloca
   const FrameTableSlot::Entry& e = *static_cast<const FrameTableSlot*>(k.resource)->acquire();
   s.stepOs = liveFactor(s.sampleRate, e.view);
   s.stepOsGen = e.generation;
+  // SW.J2 (pq/dsp/wave_live_ir.h): the view the generated frame reads (the same entry's arrays the step would read) —
+  // none while the kernel's own call is due (a crossfade runs or the state has not seen this table: frameTableFade
+  // would act; only kernel calls change either, and a publish after this changes the slot's entry).
+  s.irEntry = s.fadeLeft == 0 && s.generation == e.generation ? &e : nullptr;
+  s.irData = e.view.data;
+  s.irBucketTop = e.view.bucketTop;
+  s.irBucketInv = e.view.bucketInvSpan;
+  s.irBucketInfo = e.view.bucketInfo;
+  s.irBucketRich = e.view.bucketRich;
+  s.irTapReaders = static_cast<const FrameTableSlot*>(k.resource)->tap()->readersWord();
+  s.irFramesMinus1 = e.view.frames <= 1 ? 0.0f : e.view.framesMinus1;  // (≤ 1 frame: no pick, liveRun's pickFrames)
+  s.irFrameStride = static_cast<int32_t>(e.view.frameStride);
+  s.irFrames = e.view.frames;
+  s.irOs = static_cast<float>(s.stepOs);
+}
+
+// SW.J2: the event pass of a generated frame (wave_live_ir.h): liveRun's, from the stored rows.
+void liveIrEvents(WavetableLiveState& st, const float* r, uint32_t lanes, uint32_t mode) noexcept {  // RT-safe
+  const FrameTableView& t = static_cast<const FrameTableSlot::Entry*>(st.irEntry)->view;
+  const WarpMode m = mode == 0 ? WarpMode::Bend : mode == 1 ? WarpMode::Mirror : WarpMode::PulseWidth;
+  auto at = [&](uint32_t row, uint32_t l) { return r[row * 8 + l]; };
+  for (uint32_t mk = lanes & 0xFFu; mk != 0; mk &= mk - 1) {
+    const uint32_t l = static_cast<uint32_t>(std::countr_zero(mk));
+    laneEvents(t, RingSink{st, l}, m, at(kEvPhi, l), at(kEvPrevPhi, l), at(kEvPsi, l), at(kEvPrevPsi, l),
+               std::bit_cast<uint32_t>(at(kEvWrapped, l)) != 0, at(kEvS, l), at(kEvWarp, l), at(kEvFold, l), at(kEvInc, l),
+               at(kEvPos, l), at(kEvRate, l), at(kEvSpeedA, l), at(kEvSpeedB, l), at(kEvPrevSpeedA, l),
+               at(kEvPrevSpeedB, l), at(kEvDw, l), at(kEvPsiRate0, l), at(kEvPd, l), at(kEvDrive, l), at(kEvBias, l));
+  }
 }
 
 template <class S, WarpMode M, bool kCorr>
@@ -1832,4 +1861,9 @@ KernelFramePair findWaveLiveFramePair(Atom a, uint32_t lanes) noexcept {  // CP.
 }
 
 }  // namespace detail
+
+void wavetableLiveIrEvents(WavetableLiveState& st, const float* rows, uint32_t lanes, uint32_t mode) noexcept {
+  detail::liveIrEvents(st, rows, lanes, mode);
+}
+
 }  // namespace pq::dsp

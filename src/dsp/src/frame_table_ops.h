@@ -12,14 +12,7 @@ namespace pq::dsp::detail::ft {
 // The interpolator (tools/fit/frame_interp_coeffs.py): on |t| ∈ [d, d + 1) the impulse response is
 // Σ_n kInterp[d][n]·z^n, z = |t| − (d + ½). Read at x ∈ [0, 1) between y0 and y1, z = x − ½:
 //   e_d = y_{−d} + y_{d+1}, o_d = y_{−d} − y_{d+1},  c_n = Σ_d kInterp[d][n]·(n even ? e_d : o_d),  out = Σ c_n z^n.
-inline constexpr float kInterp[3][6] = {
-    {0.5476760268211365f, -0.7570295929908752f, -0.36000126600265503f, 0.6779742240905762f, 0.051712311804294586f,
-     -0.08091908693313599f},
-    {-0.03819325938820839f, -0.14660607278347015f, 0.4151029586791992f, -0.2548755705356598f, -0.07813157886266708f,
-     0.040023323148489f},
-    {-0.009482664056122303f, 0.03937431424856186f, -0.055108692497015f, 0.017304278910160065f, 0.026457421481609344f,
-     -0.007806187495589256f},
-};
+inline constexpr const auto& kInterp = kFrameInterp;  // (frame_table.h)
 
 // |p − prev| in cycles, wrapped to [0, ½]; NaN → 0 (max returns its second operand for NaN). As the wavetable atom.
 template <class S>
@@ -50,7 +43,7 @@ __forceinline void framePosition(const FrameTableView& t, typename S::F u, typen
   const auto err = S::fma(uu, fm1, S::neg(fp));  // uu·fm1 − fp, exact
   auto kf = S::floor(fp);
   auto wf = S::add(S::sub(fp, kf), err);
-  constexpr float kSnap = 9.5367431640625e-07f;  // 2^-20
+  constexpr float kSnap = kFramePositionSnap;  // 2^-20
   const auto hi = S::ge(wf, S::set(1.0f - kSnap));
   kf = S::select(hi, S::add(kf, S::set(1.0f)), kf);
   wf = S::band(S::bnot(S::bor(hi, S::le(wf, S::set(kSnap)))), wf);

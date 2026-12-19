@@ -158,6 +158,20 @@ struct alignas(32) WavetableLiveState {
   uint32_t stepVariant;  // CP.4: the per-frame pair's warp mode / corrections as `prepare` read them + 1 (0: none yet)
   uint32_t stepOs;       // CP.4: `prepare`'s oversampling factor (liveFactor) for table generation stepOsGen
   uint64_t stepOsGen;
+  // SW.J2: what generated code reads to run the per-frame step inline (pq/jit codegen "Wavetable frame inline";
+  // pq/dsp/wave_live_ir.h), written by the pair's `prepare`: the slot entry it describes (null: none yet), that
+  // entry's table arrays, the slot tap's reader count (> 0: a tap is wanted) and the oversampling factor.
+  const void* irEntry;
+  const float* irData;
+  const float* irBucketTop;
+  const float* irBucketInv;
+  const uint32_t* irBucketInfo;
+  const uint32_t* irBucketRich;
+  const int32_t* irTapReaders;
+  float irFramesMinus1;
+  int32_t irFrameStride;
+  uint32_t irFrames;
+  float irOs;
 };
 
 // wavetable_shape (TMM.8): per lane the previous input position u (unclamped), the held |Δu| that picks the level,
@@ -475,7 +489,7 @@ static_assert(sizeof(FollowState) == 64 && sizeof(WindowState) == 256);
 static_assert(sizeof(TruePeakState) == 352);
 static_assert(sizeof(WavetablePosState) == 192);
 static_assert(sizeof(VoiceTapState) == 64);
-static_assert(sizeof(WavetableLiveState) == 896);  // (CP.3: + Bend's kept c; CP.4: + the per-frame pair's variant)
+static_assert(sizeof(WavetableLiveState) == 960);  // (CP.3: + Bend's kept c; CP.4: + the per-frame pair's variant; SW.J2: + the inline view)
 static_assert(sizeof(WavetableShapeState) == 160);
 static_assert(sizeof(SampleReadState) == 160);
 static_assert(sizeof(SampleScrubState) == 32);

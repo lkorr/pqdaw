@@ -15,7 +15,7 @@
 
 namespace pq::dsp::detail::ft {
 
-inline constexpr uint32_t kInfoOffsetMask = (1u << 17) - 1;  // packed level info: offset (bits 0–16) | len << 17
+inline constexpr uint32_t kInfoOffsetMask = (1u << kFrameInfoOffsetBits) - 1;  // packed level info: offset (bits 0–16) | len << 17
 
 // Rows y_{−2} … y_3 (r[0..5]) of the 8 lanes whose sample i − 2 sits at d + idx[l].
 __forceinline void rows6(const float* d, __m256i idx, __m256 (&r)[6]) noexcept {  // RT-safe
@@ -89,7 +89,7 @@ template <class S>
 __forceinline void splitPhase(typename S::I info, typename S::F p, typename S::I frameOff, typename S::I& idx,
                               typename S::F& x) noexcept {  // RT-safe
   const auto off = S::andi(info, S::seti(static_cast<int32_t>(kInfoOffsetMask)));
-  const auto len = S::toFloat(S::template srli<17>(info));
+  const auto len = S::toFloat(S::template srli<kFrameInfoOffsetBits>(info));
   const auto f = S::max(S::sub(p, S::floor(p)), S::zero());
   const auto pos = S::mul(f, len);
   const auto err = S::fma(f, len, S::neg(pos));  // f·len − pos, exact

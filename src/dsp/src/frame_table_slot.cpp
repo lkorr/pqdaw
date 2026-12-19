@@ -5,6 +5,11 @@
 
 namespace pq::dsp {
 
+std::size_t FrameTableSlot::entryOffset() noexcept {
+  static_assert(sizeof(std::atomic<const Entry*>) == sizeof(void*));
+  return offsetof(FrameTableSlot, entry_);
+}
+
 FrameTableSlot::FrameTableSlot(std::shared_ptr<const FrameTable> initial, const VoiceTapConfig& tap)
     : tap_(std::make_shared<VoiceTap>(tap)) {
   assert(initial != nullptr);

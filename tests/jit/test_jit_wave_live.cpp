@@ -17,7 +17,9 @@
 #include "pq/dsp/frame_table_build.h"
 #include "pq/dsp/frame_table_slot.h"
 #include "pq/engine/interpreter.h"
+#include "pq/engine/note_events.h"
 #include "pq/engine/program_host.h"
+#include "pq/engine/voices.h"
 #include "pq/jit/compiler.h"
 
 using namespace interp_test;
@@ -179,7 +181,7 @@ TEST_CASE("wavetable_live / wavetable_shape in oversample regions: interpreter =
 // the interpreter calls the kernel: bit-identical, Mirror with corrections and Bend without, through a table swap and
 // its crossfade (the step's fallback to the kernel), at odd block sizes; nothing allocates.
 TEST_CASE("wavetable_live in a per-sample feedback loop: the JIT's per-frame pair == the interpreter's kernel (CP.4)") {
-  for (const char* modes : {"1, 1", "0, 0"}) {
+  for (const char* modes : {"1, 1", "0, 0", "2, 1", "0, 1"}) {
     CAPTURE(std::string(modes));
     const std::string text = std::string(R"(
 patch L {
@@ -202,7 +204,7 @@ patch L {
       o.resources = &rig.res;
       REQUIRE(compiler().compile(c.sched, o, &st).ok());
     }
-    CHECK(st.framePairs >= 1);
+    CHECK(st.framePairs + st.wavetablesInline >= 1);  // (SW.J2: the frame generated inline, its prepare the pair's)
     constexpr uint32_t kBlock = 37, kN = 37 * 80;
     std::vector<float> phase(kN);
     double acc = 0.0;
@@ -248,4 +250,92 @@ patch L {
     CHECK(peak > 0.2);
     CHECK(std::isfinite(peak));
   }
+}
+
+// SW.J2 (pq/dsp/wave_live_ir.h): the generated frame of the live Wavetable in a per-sample voice loop — warp and fold
+// per sample from the loop, a param drive (0: off at run time) and bias (on), position / drive / bias moving (ramps), every warp mode with and without
+// corrections — through 1 voice (lane 0), 3 (a sparse group: masked lanes), 8 (all lanes), voices ending (a lane that
+// ran and is free: the step clears it) and a table swap with its crossfade (the step's fallback): interpreter == JIT bit
+// for bit, nothing allocates, and with PQ_JIT_INLINE_WAVETABLE unset the frame is generated.
+TEST_CASE("wavetable_live in a per-sample voice loop: the generated frame == the interpreter's kernel (SW.J2)") {
+  for (const char* modes : {"0, 0", "0, 1", "1, 0", "1, 1", "2, 0", "2, 1"})
+    for (const char* drive : {"0", "0.4"}) {
+      CAPTURE(std::string(modes));
+      CAPTURE(std::string(drive));
+      const std::string text = std::string(R"(
+patch VL {
+  param pos = 0.3 [0..1]
+  param dr = )") + drive + R"( [0..1]
+  param bi = 0.25 [-1..1]
+  out y : audio voice
+  ph = phasor(voice.hz)
+  oversample(4, phase: ph) {
+    w = wavetable_live(ph, pos, 0.2 + z1(w) * 0.3, z1(w) * 0.2 + 0.2, 0.1, z1(w) * 0.6, dr, bi, )" + modes + R"()
+    y = w * gate_to_real(voice.gate)
+  }
+}
+)";
+      const Compiled c = compileText(text.c_str());
+      jit::CompileStats st;
+      {
+        Rig rig;
+        jit::CompileOptions o;
+        o.maxBlockFrames = 64;
+        o.maxVoiceGroups = 1;
+        o.resources = &rig.res;
+        REQUIRE(compiler().compile(c.sched, o, &st).ok());
+      }
+      CHECK(st.wavetablesInline >= 1);
+      constexpr uint32_t kBlock = 64, kBlocks = 60;
+      std::vector<float> mix[2];
+      uint64_t violations = 0;
+      for (int backend = 0; backend < 2; ++backend) {
+        CAPTURE(backend);
+        Rig rig;
+        auto img = buildImage(backend, c.sched, rig.res);
+        REQUIRE_MESSAGE(img.ok(), (img.ok() ? "" : img.error().message));
+        eng::VoiceEngine ve;
+        eng::VoiceConfig cfg;
+        cfg.maxVoices = 8;
+        REQUIRE(ve.prepare(img->get(), cfg).ok());
+        eng::EventBuffer buf(64);
+        for (uint32_t b = 0; b < kBlocks; ++b) {
+          if (b == 40) rig.swap(true);
+          buf.clear();
+          if (b == 0) buf.push(eng::noteOn(0, 1, 110.0f, 0.7f));  // one voice
+          if (b == 10)
+            for (uint32_t v = 2; v <= 3; ++v) buf.push(eng::noteOn(7, v, 110.0f + 71.0f * v, 0.6f));  // three
+          if (b == 20)
+            for (uint32_t v = 4; v <= 8; ++v) buf.push(eng::noteOn(3, v, 90.0f + 53.0f * v, 0.5f));  // eight
+          if (b == 30)
+            for (uint32_t v = 3; v <= 8; ++v) buf.push(eng::noteOff(5, v));  // two left
+          eng::ProcessContext ctx;
+          ctx.frames = kBlock;
+          ctx.sampleRate = 48000.0;
+          ctx.sampleTime = static_cast<int64_t>(b) * kBlock;
+          ctx.events = &buf.list();
+          // pos, dr, bi: moved now and then (the params' ramps move: every ramped input a block for that block)
+          const float d0 = std::stof(drive);
+          const float params[3] = {b < 15 ? 0.3f : 0.55f, b >= 25 && b < 35 ? 0.3f - d0 * 0.5f : d0, b < 45 ? 0.25f : -0.4f};
+          ctx.params = params;
+          violations += pq::alloc_trap::countRtViolations([&] {
+            pq::DenormalGuard dg;
+            ve.process(ctx);
+          });
+          rig.rec.quiescent(rig.reader);
+          mix[backend].insert(mix[backend].end(), ve.mix(0), ve.mix(0) + kBlock);
+        }
+      }
+      CHECK(violations == 0);
+      REQUIRE(mix[0].size() == mix[1].size());
+      size_t firstDiff = mix[0].size();
+      for (size_t n = 0; n < mix[0].size() && firstDiff == mix[0].size(); ++n)
+        if (std::memcmp(&mix[0][n], &mix[1][n], sizeof(float)) != 0) firstDiff = n;
+      CAPTURE(firstDiff);
+      CHECK(firstDiff == mix[0].size());
+      double peak = 0;
+      for (const float v : mix[1]) peak = std::max(peak, std::fabs(static_cast<double>(v)));
+      CHECK(peak > 0.05);
+      CHECK(std::isfinite(peak));
+    }
 }

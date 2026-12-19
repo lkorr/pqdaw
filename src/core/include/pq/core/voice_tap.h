@@ -75,6 +75,11 @@ public:
   void addReader() noexcept { readers_.fetch_add(1, std::memory_order_relaxed); }
   void removeReader() noexcept { readers_.fetch_sub(1, std::memory_order_relaxed); }
   bool wanted() const noexcept { return readers_.load(std::memory_order_relaxed) > 0; }  // RT-safe
+  // SW.J2: the reader count wanted() loads (generated code loads it itself: > 0 is wanted).
+  const int32_t* readersWord() const noexcept {
+    static_assert(sizeof(std::atomic<int32_t>) == sizeof(int32_t) && std::atomic<int32_t>::is_always_lock_free);
+    return reinterpret_cast<const int32_t*>(&readers_);
+  }
 
   // ---- writer (audio thread) ----
   // The occupied lanes of voice group `group` for the coming block (the image host, before its stages). RT-safe.
