@@ -3156,3 +3156,10 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: -Perf 13/13 after rebase; -Affected 51/52 → meta-wavetable-poly-z2-1x / -2x goldens re-recorded (faint lines < 1 px, intended); new tests: batched == single reads (inf, NaN, ±0), RealFft inverse(forward) == n × input, σ cache rebuild.
 - Perf / CPU-efficiency check: pinned-core numbers above; app gets the same halving for modulated wavetable faces, EQ drags, faint voice frames.
 - Notes/blockers: main sounding wavetable curve (~720 pts at 2x) not simplified (would move most wavetable goldens). Ship pq_bench_dsp not linked (UI-side reader + FFT method only).
+
+## 2026-12-19 · SW.U2 · task/SW.U2-ui-round2 (e262e855)
+- Did: hover help for every built-in module control incl. nested groups (`doc::controlHelp`, 251 entries; info view shows what / Now / Range, switch and menu item names); `tests/views/test_help_audit.cpp` (3,979 controls). `ui::textOn` (replaces `clipTextFor`): dark/light ink on a fill with AA 4.5:1 fallback; mixer box digits over the value bar, grey clip titles. Cream Board circuit name pills + MOS labels readable.
+- Verified: views + ui default tiers 100 %, pq_tests_document 100 %, pqdaw builds (after rebase).
+- Goldens: 105 re-recorded (value-bar digits / info line / grey clip titles, script-checked), incl. 3 theme-cream-board-*.
+- Perf / CPU-efficiency check: help resolved once per binding, not per frame; digits drawn twice only where they cross the bar.
+- Notes/blockers: menu entries have no hover-help mechanism, ports not audited (Q?-SW.U2-a). 9-theme review: Cream/Night/Ribbon/Mandala looked at closely, others spot-checked; Mandala render run hung on test_shell control-bar-keyboard (killed, 48 scenes unrendered, cause not checked).

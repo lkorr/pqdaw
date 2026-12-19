@@ -1338,6 +1338,6 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [x] **SW.P4 Perf suite triage: -Perf runs 13 exes and 10 fail (wavetable 16-faces 2.77 vs 1.5 ms on main, EQ.4 drag frames, 9 others): sort real slowness from load sensitivity, fix the real ones, make the rest measure robustly (work counts, min of N)** *(merged; -Perf 13/13)*
 - [x] **SW.B1 Project 12-14_23-45-05 no longer loads; 12-08_20-53-17 renders silent offline** *(merged; 12-14 loader bug fixed, 12-08 silent = expected)*
 - [x] **SW.U1 UI consistency sweep round 1: faces / panels / menus (spacing, clipped text, hover help, keyboard parity), across the 9 themes (Cream Board contrast)** *(merged; Cream Board menu text, F10 menu bar; open: hover-help audit, volume box contrast)*
-- [ ] **SW.U2 UI round 2: hover-help audit (every control / menu entry / port has help), Cream Board track volume box contrast, the rest of the 296 golden scenes per theme reviewed**
+- [x] **SW.U2 UI round 2: hover-help audit (every control / menu entry / port has help), Cream Board track volume box contrast, the rest of the 296 golden scenes per theme reviewed**
 - [ ] **TH.3 👁 Mock extras: hazard stripes, chip-shaped devices with LED readouts, medallion collapsed groups, LED digits (Ribbon & Silicon / Mandala Tiles / Cream Board styles)**
 - [x] **AL.3 .als: Simpler / Sampler, Drum Rack, racks + macros, VST3 by class id, device-parameter automation, PhaserNew, Delay** *(merged; Delay as Dry | Wet rack; Operator, VST2 / AU, M4L reported; Q?-AL.3-a)*
