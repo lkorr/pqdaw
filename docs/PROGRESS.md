@@ -3066,3 +3066,15 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: by w3 on its branch (views default tier, test_clip_window.cpp through real dispatch: open, move, resize, edit, retarget, pin, close, docked unchanged; display-prefs golden re-recorded). Final suite check runs with PR.2.
 - Perf / CPU-efficiency check: one widget moved between hosts, no copy; nothing painted while the window is closed.
 - Notes/blockers: Q?-PR.1-a (single click opens, audio clips stay docked, no bring-to-front, macro mode follows the first window). Not checked live.
+
+## 2026-12-19 · PR.2 · task/PR.2-tethers
+- Did: TetherLayer (pq/views/shell/tethers.h) in the cable layer under the windows: faint dotted amber lines (30 %) from a floating window's nearest edge to its clip (arrangement or project-patch lane); off-screen clip → arrow at the lanes' edge. Paths recomputed on layout / time-window / canvas / document / window changes; only moved paths redraw. ProjectPatchView gained clipLaneRect, visibleRect, onLanesMoved.
+- Verified: views default tier; real-dispatch test (follow on drag, retarget, off-screen arrow, patch view, pan, close); idle: 0 frames drawn, 0 recomputes over 1 s. New goldens clip-window, clip-window-offscreen, clip-window-patch.
+- Perf / CPU-efficiency check: no idle cost (measured above); recompute only on change.
+- Notes/blockers: not checked live.
+
+## 2026-12-19 · CW.1 · task/CW.1-floating-circuit
+- Did: Windows → Circuit: In place (default) | Floating. Floating: Ctrl+Alt+P / Open in Circuit View / Ctrl+Alt+C open the same ProjectPatchView in a CircuitWindow beside the arrangement; selection shared both ways (track header click frames its band; block click selects + scrolls to its track); tether to the selected track's lane; switching the setting moves an open circuit across. Fixed: the Device view's cable layer drew stale cable ends on the hidden device chain.
+- Verified: views default tier (after re-recording below); settings test; pqdaw builds; real-dispatch tests (in place unchanged, open, move, resize, both selection directions, tether, toggle, × / Esc, setting switch, mixer). Goldens: new circuit-window; display-prefs, plugin-param-strip, project-patch-lane-edit re-recorded (the last two had the stray cable mark).
+- Perf / CPU-efficiency check: same view moved between hosts; tethers reuse PR.2's on-change drawing.
+- Notes/blockers: Q?-CW.1-a (instant framing on track click, tether to selected track only, one window no pin, In place hides the circuit). Not checked live.
