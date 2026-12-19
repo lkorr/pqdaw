@@ -1319,3 +1319,11 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [ ] **CP.3 The 20 % patch → < 1 % by general JIT / engine improvements** (ticket 12-17_23-52-58; w2, first) *(step 1 merged 54e855ee: short calls to the live Wavetable kernel skip the sparse wrapper, bend c kept in state; ticket project 1 key ~19 → 14.8 %, 3 keys 40–59 → 15 %; the rest is the loop at ×16 inner rate (~10 % per voice group); open: per-frame call path for heavy kernels in loops, or lower oversampling inside loops (user)*
 - [x] **BR17.K Send X / Return X link nodes (named buses)** (ticket 12-17_18-36-53; approved 12-18: mixer sends to return lanes unchanged, nodes tap the same buses; w1 after J) *(merged c064a953; Send / Return nodes name a return track, Send adds into the same bus sum as mixer sends, Return outputs it; loops via the engine one-sample z^-1; Tab menu entries + block-menu Bus submenu; G marker hook pending; no live check)*
 - [x] **CP.4 Heavy kernels inside a per-sample feedback loop: a per-frame call path (JIT / engine), no quality change** (follow-up of CP.3: the remaining ~10 % per voice group of the ticket patch; w1; lower oversampling inside loops = the user's call, not this task) *(merged 33e63be7; optional per-kernel prepare / step pair used by the JIT in per-sample Loop regions; wavetable_live + curve; ticket 1 key 14.6 → 12.5 %, 3 keys 15.4 → 14.4 %; rest = liveRun at ×16 (lower loop rate = user, or live Wavetable frame in JIT IR))*
+
+## UX · Floating editors, themes, sweeps (user 2026-12-19; plan docs/plans/UX.md; decisions D1–D5 by the orchestrator, user away)
+- [ ] **PR.1 👁 Floating piano roll: setting Docked / Floating, the ClipView in a FloatingWindow, retarget / pin, geometry kept**
+- [ ] **PR.2 👁 Tethers: faint dotted cables from a floating editor to what it shows, off-screen arrows**
+- [ ] **CW.1 👁 Floating circuit window: setting In place / Floating, ProjectPatchView in a FloatingWindow beside the lanes, tethers, shared selection**
+- [ ] **TH.1 👁 Theme presets (colours): Slate, Oxblood, Amber Scope, Verdigris, Plum Orb, Night Etch, Cream Board; runtime switch in Preferences**
+- [ ] **TH.2 👁 Style flags: cable / group frame / knob / background styles; Night Etch, Cream Board, Ribbon & Silicon, Mandala Tiles**
+- [ ] **SW · rotating sweeps (JIT CPU, bugs, UI, app performance) after the above**
