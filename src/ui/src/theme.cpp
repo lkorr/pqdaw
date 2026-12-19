@@ -10,6 +10,7 @@
 #include <fstream>
 #include <iterator>
 #include <set>
+#include <span>
 #include <sstream>
 
 #include <nlohmann/json.hpp>
@@ -126,7 +127,23 @@ const MetricToken kMetrics[] = {
 };
 #undef PQ_METRIC
 
-constexpr std::string_view kSections[] = {"name", "colors", "fonts", "metrics", "clipPalette"};
+// TH.2: the style flags, each one of its names (the enum's order).
+struct StyleToken {
+  std::string_view name;
+  std::span<const std::string_view> choices;
+  uint8_t& (*get)(Theme&);
+};
+constexpr std::string_view kCableStyles[] = {"plain", "glow", "ribbon", "bundle"};
+constexpr std::string_view kFrameStyles[] = {"rounded", "toothed", "ornate"};
+constexpr std::string_view kKnobStyles[] = {"arc", "orb", "rosette", "led"};
+constexpr std::string_view kBackgrounds[] = {"none", "etched", "lines"};
+#define PQ_STYLE(field, choices) \
+  StyleToken { #field, choices, [](Theme& t) -> uint8_t& { return reinterpret_cast<uint8_t&>(t.style.field); } }
+const StyleToken kStyles[] = {PQ_STYLE(cable, kCableStyles), PQ_STYLE(frame, kFrameStyles), PQ_STYLE(knob, kKnobStyles),
+                              PQ_STYLE(background, kBackgrounds)};
+#undef PQ_STYLE
+
+constexpr std::string_view kSections[] = {"name", "colors", "fonts", "metrics", "style", "clipPalette"};
 
 Error themeError(std::string msg) { return Error{ErrorCode::Parse, "theme: " + std::move(msg), {}}; }
 
@@ -187,6 +204,7 @@ std::vector<std::string_view> themeTokenNames() {
     for (const auto& c : kColors) n.push_back("colors." + std::string(c.name));
     for (const auto& f : kFonts) n.push_back("fonts." + std::string(f.name));
     for (const auto& m : kMetrics) n.push_back("metrics." + std::string(m.name));
+    for (const auto& st : kStyles) n.push_back("style." + std::string(st.name));
     n.emplace_back("clipPalette");
     return n;
   }();
@@ -266,6 +284,19 @@ Result<Theme> parseTheme(std::string_view text) {
     m.get(t) = v.get<float>();
   }
 
+  const Json& style = j["style"];
+  if (Status s = checkKeys(style, kStyles, "style"); !s) return std::move(s).error();
+  for (const auto& st : kStyles) {
+    const Json& v = style[std::string(st.name)];
+    const auto at = v.is_string() ? std::find(st.choices.begin(), st.choices.end(), v.get<std::string>()) : st.choices.end();
+    if (at == st.choices.end()) {
+      std::string list;
+      for (const auto c : st.choices) list += (list.empty() ? "\"" : ", \"") + std::string(c) + "\"";
+      return themeError("token \"style." + std::string(st.name) + "\" must be one of " + list);
+    }
+    st.get(t) = static_cast<uint8_t>(at - st.choices.begin());
+  }
+
   const Json& pal = j["clipPalette"];
   if (!pal.is_array() || pal.size() != kClipPaletteSize)
     return themeError("token \"clipPalette\" must be an array of " + std::to_string(kClipPaletteSize) + " colours");
@@ -304,6 +335,10 @@ std::string serializeTheme(const Theme& theme) {
   for (size_t i = 0; i < std::size(kMetrics); ++i)
     o += "    \"" + std::string(kMetrics[i].name) + "\": " + formatNumber(kMetrics[i].get(t)) +
          (i + 1 < std::size(kMetrics) ? ",\n" : "\n");
+  o += "  },\n  \"style\": {\n";
+  for (size_t i = 0; i < std::size(kStyles); ++i)
+    o += "    \"" + std::string(kStyles[i].name) + "\": \"" + std::string(kStyles[i].choices[kStyles[i].get(t)]) + "\"" +
+         (i + 1 < std::size(kStyles) ? ",\n" : "\n");
   o += "  },\n  \"clipPalette\": [\n";
   for (size_t i = 0; i < t.clipPalette.size(); ++i) {
     if (i % kClipPaletteColumns == 0) o += "    ";
@@ -315,6 +350,26 @@ std::string serializeTheme(const Theme& theme) {
 }
 
 std::string defaultThemePath() { return assetsDir() + "/themes/ableton-dark.json"; }
+
+namespace {
+constexpr ThemePreset kPresets[] = {
+    {"slate", "Slate", "ableton-dark.json"},    {"oxblood", "Oxblood", "oxblood.json"},
+    {"amber-scope", "Amber Scope", "amber-scope.json"}, {"verdigris", "Verdigris", "verdigris.json"},
+    {"plum-orb", "Plum Orb", "plum-orb.json"},  {"night-etch", "Night Etch", "night-etch.json"},
+    {"cream-board", "Cream Board", "cream-board.json"}, {"ribbon-silicon", "Ribbon & Silicon", "ribbon-silicon.json"},
+    {"mandala-tiles", "Mandala Tiles", "mandala-tiles.json"},
+};
+}  // namespace
+
+std::span<const ThemePreset> themePresets() noexcept { return kPresets; }
+
+const ThemePreset& themePreset(std::string_view id) noexcept {
+  for (const ThemePreset& p : kPresets)
+    if (p.id == id) return p;
+  return kPresets[0];
+}
+
+std::string themePresetPath(std::string_view id) { return assetsDir() + "/themes/" + std::string(themePreset(id).file); }
 
 // --- contrast -------------------------------------------------------------------------------------------
 

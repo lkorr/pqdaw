@@ -4463,3 +4463,20 @@ Per display (how it was drawn → what was wrong → what changed):
   draws nothing while that view is hidden.
 - Judge: where it first opens (62 % × 75 % of the panels, bottom right), whether framing the band on every track click
   is too jumpy (it zooms), the tether to the lane (vs. the header). Not checked in the live app.
+## 2026-12-19 · TH.1 👁 · Theme presets (task/TH.1-theme-presets)
+- What: Preferences → Display → Look → Theme: Slate (today's), Oxblood, Amber Scope, Verdigris, Plum Orb, Night Etch,
+  Cream Board (light). The switch repaints at once and is kept in the app settings.
+- Colours only (the cable / frame / knob / background styles of the mocks are TH.2). The four colour presets leave the
+  devices in their normal form (the F mocks); Night Etch and Cream Board turn them into dark chips with red values.
+- Judge: goldens theme-<preset>.png (the mocks' project), theme-cream-board-{arrangement-basic, pianoroll-velocity,
+  display-prefs}.png (the light theme's text / grid / selection contrast). Palettes are recipes in
+  tools/themes/make_themes.mjs (hue, darkness, cable colours): tweak and rerun. Not checked in the live app.
+
+## 2026-12-19 · TH.2 👁 · Style flags (task/TH.2-style-flags)
+- What: a theme now also says how cables, group frames, knobs and the canvas background are drawn. Night Etch: glowing
+  cables, glossy orb knobs, faint etched squares behind the circuit. Cream Board: cables as three thin traces, toothed
+  group frames. New presets: Ribbon & Silicon (striped ribbon cables, knobs as LED bars on dark plates) and Mandala
+  Tiles (red line field, cream ornate tiles for groups, hex-rosette knobs, trace cables).
+- Judge: goldens theme-night-etch, theme-cream-board, theme-ribbon-silicon, theme-mandala-tiles (the mocks' project).
+  Not done from the mocks: hazard stripes, chip-shaped devices, the medallion for collapsed groups, the robot-head
+  master meter, LED digits; mixer faces keep their own knobs. Not checked in the live app.

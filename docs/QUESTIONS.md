@@ -5418,3 +5418,24 @@ time; (2) the tether goes to the selected track's lane only (not every track the
 hidden (its toggle shows it in place).
 Options: animate the framing / only frame a band that is off the window; tether to every visible band's lane.
 Choice: as listed (most reversible).
+## Q?-TH.1-a · Theme presets: choices taken while the user was away
+Context: TH.1 (docs/plans/UX.md TH, mocks tests/views/fixtures/themes/ref). Choices: (1) Oxblood / Amber Scope /
+Verdigris / Plum Orb follow the F mocks ("devices in their normal form, theme around them"): device panels, faces and
+knobs keep Slate's colours, everything around them (window, rulers, lanes, menus, fields, cables) takes the preset's
+hue; Night Etch and Cream Board recolour the devices too (near-black chips, the gold values in the preset's red).
+(2) The presets are generated from the default file by tools/themes/make_themes.mjs (OKLCH retint of the chrome
+neutrals, named accents swapped), so a new token added to the default reaches every preset by rerunning it.
+(3) Track colours still tint the lanes (the mocks show neutral strips); record / solo / arm, the clip palette, syntax
+and MOS data colours stay semantic in every preset. (4) The chooser is Preferences → Display → Look → Theme (the plan
+said "Preferences → Look"); Slate is still the file ableton-dark.json. (5) Signal displays (scopes, spectra, meters)
+keep PQ Meter's palette in every theme.
+Options: change any of these (e.g. retint devices in the F presets too: one flag in the recipe). Choice: as listed.
+
+## Q?-TH.2-a · Style flags: what each style draws, and what was left out
+Context: TH.2 (docs/plans/UX.md D5). Choices: (1) styles apply to the circuit canvas (cables, background art), the
+project canvas's group capsules and the panel knobs drawn with the arc pointer; the mixer faces, the circuit editor's
+symbols and the arrangement are unchanged. (2) Glow is a standing halo (no animation: the moving light stays for lit,
+playing cables only, so idle repaints nothing). (3) Ribbon & Silicon's groups keep the rounded frame (its mock's
+square "socket" with hazard stripes is not a listed frame style); Cream Board's background stays plain (its mock only
+stripes the edges). (4) The background art is in world space (it pans and zooms with the canvas), under the lanes.
+Options: add more styles per element (hazard stripes, chip devices, medallions) as follow-ups. Choice: as listed.

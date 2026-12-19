@@ -78,7 +78,9 @@
 // OP.2: a Display tab (with a ViewContext): ViewPrefs::readoutHz, how often meters and visualisers are redrawn (two
 // cells, one lit; applied at once: the Shell sets its tree's readout rate):
 //
-//   │ Display │ Animation                                                        │
+//   │ Display │ Look                                                             │
+//   │         │   Theme                     [Slate ▾]                            │
+//   │         │ Animation                                                        │
 //   │         │   Meter & Visualiser Rate   [30 Hz][60 Hz]                       │
 //   │         │ Windows                                                          │
 //   │         │   Clip Editor               [Docked][Floating]                   │
@@ -86,6 +88,7 @@
 //
 // PR.1: Windows → Clip Editor is ViewPrefs::floatingClipEditor (pq/views/piano_roll/clip_window.h); CW.1: Circuit is
 // ViewPrefs::floatingCircuit (pq/views/project_patch/circuit_window.h).
+// TH.1: Look → Theme is ViewPrefs::theme (a pq/ui/theme.h preset id); the host applies it (ViewContext::setThemeApplier).
 //
 // VP.7: a Plugins tab (with a ViewContext holding a PluginScanPort; pq/views/prefs/plugin_prefs.h): the scan's
 // folders (Add Folder… / Remove), Rescan with its progress, the failed files with their reason and Retry, and each
@@ -457,6 +460,8 @@ public:
   ui::Toggle* clipEditorCell(size_t i) const noexcept { return i < 2 ? clipEditor_[i] : nullptr; }
   // CW.1: the Circuit cells: 0 In place, 1 Floating (null without a context).
   ui::Toggle* circuitCell(size_t i) const noexcept { return i < 2 ? circuit_[i] : nullptr; }
+  // TH.1: the Display tab's Theme chooser (themePresets order; null without a context).
+  ui::Dropdown* themeChooser() const noexcept { return theme_; }
   ui::Dropdown* macroPresetChooser() const noexcept { return macroPreset_; }  // T8.1 (the MIDI tab)
   // VP.11 (the MIDI tab): the MTS-ESP master switch (greyed while LibMTS is missing), Reinitialise (shown after a
   // refusal it can fix), the status line, and (with a context) the project's source chooser: "Default tuning", then
@@ -541,6 +546,7 @@ private:
   ui::Toggle* readoutRate_[2] = {nullptr, nullptr};
   ui::Toggle* clipEditor_[2] = {nullptr, nullptr};  // PR.1
   ui::Toggle* circuit_[2] = {nullptr, nullptr};     // CW.1
+  ui::Dropdown* theme_ = nullptr;  // TH.1
   ui::Dropdown* macroPreset_ = nullptr;      // T8.1: macro mode's key preset (ViewPrefs::macroPreset)
   std::vector<std::string> macroPresets_;    // the ids in assets/macro, as listed
   ui::Label* pluginsTab_ = nullptr;          // VP.7

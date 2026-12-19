@@ -765,6 +765,8 @@ public:
       // A filled wedge from the start to the value: an arc as thick as the radius (one primitive, no seams).
       if (f1 > f0 + 1e-4f) p.arc(g.c, g.r * 0.5f, f0, f1, g.r, ui::mulAlpha(accent, 0.9f));
       p.line(g.c, polar(g.c, g.r, a), 1.5f, th.face.handle);
+    } else if (ptr == "arc" && !env.ghost && th.style.knob != ui::Theme::KnobStyle::Arc) {
+      paintStyledKnob(p, th, g, a, f0, f1, static_cast<float>(v), accent, hot);  // TH.2
     } else if (ptr == "arc") {
       if (f1 > f0 + 1e-4f) p.arc(g.c, g.r, f0, f1, track(), accent, ui::LineCap::Round);
       // (bug-mod-ghost: a ghost is its arc and needle; its body would dim the solid needle under it)
@@ -884,6 +886,51 @@ private:
   };
   std::string_view pointer() const noexcept { return txt("pointer", "arc"); }
   float track() const noexcept { return static_cast<float>(std::clamp(num("track", 3.0), 0.5, 12.0)); }
+  // TH.2 (Theme::Style::knob, an arc knob): the body drawn over the static track in the theme's style. Orb: a glossy
+  // sphere with a lit dot at the value; Rosette: a hexagon with six petals turned to the value, the value's petal lit,
+  // the arc kept outside; Led: a dark plate with a bar of ten segments lit up to the value.
+  void paintStyledKnob(ui::FacePainter& p, const ui::Theme& th, const G& g, float a, float f0, float f1, float v, Rgba accent,
+                       bool hot) const {
+    const float outer = g.r + track() * 0.5f + 1.0f;
+    switch (th.style.knob) {
+      case ui::Theme::KnobStyle::Orb: {
+        p.disc(g.c, outer, ui::lerp(th.face.body, ui::rgba(0, 0, 0), 0.45f));
+        p.disc(g.c, outer * 0.86f, ui::lerp(th.face.body, accent, 0.16f));
+        p.disc({g.c.x - outer * 0.28f, g.c.y - outer * 0.32f}, outer * 0.34f, ui::rgba(255, 255, 255, 34));  // the gloss
+        p.disc({g.c.x - outer * 0.34f, g.c.y - outer * 0.38f}, outer * 0.14f, ui::rgba(255, 255, 255, 70));
+        p.disc(polar(g.c, outer * 0.6f, a), std::max(1.2f, outer * 0.15f), accent);
+        if (hot) p.ring(g.c, outer, 1.0f, th.face.hover);
+        return;
+      }
+      case ui::Theme::KnobStyle::Rosette: {
+        if (f1 > f0 + 1e-4f) p.arc(g.c, g.r, f0, f1, track(), accent, ui::LineCap::Round);
+        const float hr = std::max(1.0f, g.r - track() - 1.0f);
+        p.disc(g.c, hr, th.face.body);
+        Vec2 hex[6];
+        for (int k = 0; k < 6; ++k) hex[k] = polar(g.c, hr, a + static_cast<float>(k) * kPi / 3.0f);
+        for (int k = 0; k < 6; ++k) p.line(hex[k], hex[(k + 1) % 6], 1.0f, th.face.ink);
+        for (int k = 0; k < 6; ++k)
+          p.disc(polar(g.c, hr * 0.5f, a + static_cast<float>(k) * kPi / 3.0f), hr * 0.2f, k == 0 ? accent : th.face.track);
+        p.disc(g.c, hr * 0.16f, th.face.handle);
+        return;
+      }
+      case ui::Theme::KnobStyle::Led: {
+        const Rect plate{g.c.x - outer, g.c.y - outer, g.c.x + outer, g.c.y + outer};
+        p.roundedRect(plate, 2.0f, ui::lerp(th.face.body, ui::rgba(0, 0, 0), 0.55f));
+        outlineRect(p, plate, 2.0f, 1.0f, hot ? th.face.hover : th.face.frame);
+        constexpr int kSegs = 10;
+        const float gap = std::max(0.6f, outer * 0.04f), sw = (2.0f * outer - 4.0f - gap * (kSegs - 1)) / kSegs;
+        const float y0 = g.c.y + outer * 0.3f, y1 = g.c.y + outer * 0.75f;
+        const int lit = static_cast<int>(std::lround(std::clamp(v, 0.0f, 1.0f) * kSegs));
+        for (int k = 0; k < kSegs; ++k) {
+          const float x = plate.x0 + 2.0f + static_cast<float>(k) * (sw + gap);
+          p.roundedRect({x, y0, x + sw, y1}, 0.5f, k < lit ? accent : ui::lerp(th.face.track, accent, 0.18f));
+        }
+        return;
+      }
+      case ui::Theme::KnobStyle::Arc: return;
+    }
+  }
   G geom() const noexcept {
     const std::string_view ro = txt("readout", "below");
     const bool label = txt("label", "") != "-";

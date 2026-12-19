@@ -738,6 +738,25 @@ void PreferencesWindow::buildDisplayTab(Widget& body) {
   page.setLayout(LayoutKind::Column);
   page.setGap(5);
   page.setVisible(false);
+  // TH.1: the chrome theme (pq/ui/theme.h themePresets); the host swaps it at once (ViewContext::setThemeApplier).
+  section(page, "look-section", "Look");
+  {
+    auto& tr = row(page, "theme", "Theme");
+    std::vector<std::string> names;
+    for (const ui::ThemePreset& t : ui::themePresets()) names.emplace_back(t.name);
+    theme_ = &tr.add<Dropdown>("chooser", std::move(names), 0);
+    theme_->setWidth(Length::fixed(140));
+    theme_->setInfo("Theme",
+                    "The colours of the whole window. Slate is the default; Cream Board is a light theme. The change "
+                    "shows at once and is kept for the next start.");
+    theme_->onChange = [this](int32_t i) {
+      const auto presets = ui::themePresets();
+      if (i < 0 || static_cast<size_t>(i) >= presets.size()) return;
+      ViewPrefs p = ctx_->viewPrefs();
+      p.theme = std::string(presets[static_cast<size_t>(i)].id);
+      ctx_->setViewPrefs(p);
+    };
+  }
   section(page, "animation-section", "Animation");
   auto& r = row(page, "readout-rate", "Meter & Visualiser Rate");
   r.setGap(0);
@@ -805,6 +824,11 @@ void PreferencesWindow::updateDisplay() {
     for (size_t i = 0; i < 2; ++i) clipEditor_[i]->setOn(ctx_->viewPrefs().floatingClipEditor == (i == 1));
   if (circuit_[0])
     for (size_t i = 0; i < 2; ++i) circuit_[i]->setOn(ctx_->viewPrefs().floatingCircuit == (i == 1));
+  if (theme_) {
+    const auto presets = ui::themePresets();
+    for (size_t i = 0; i < presets.size(); ++i)
+      if (presets[i].id == ui::themePreset(ctx_->viewPrefs().theme).id) theme_->setIndex(static_cast<int32_t>(i));
+  }
 }
 
 // ---- T6.4: the MIDI tab ----------------------------------------------------------------------------------------------

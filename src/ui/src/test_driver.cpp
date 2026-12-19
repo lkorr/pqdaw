@@ -231,6 +231,15 @@ Status TestDriver::enableGpu() {
   return Ok{};
 }
 
+Status TestDriver::setTheme(std::shared_ptr<const Theme> theme) {
+  if (Status s = enableGpu(); !s) return s;
+  if (Status s = setSceneTheme(gpu_->textures, std::move(theme)); !s) return s;
+  res_ = paintResources(gpu_->textures);
+  tree_.invalidateAll();
+  tree_.damage().addAll();
+  return Ok{};
+}
+
 Result<Image> TestDriver::render() {
   if (Status s = enableGpu(); !s) return std::move(s).error();
   tree_.update(now_);

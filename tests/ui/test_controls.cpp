@@ -111,7 +111,7 @@ TEST_CASE("theme: the default file loads with every token and the full clip pale
   CHECK(t->fonts.title.px == 12);
   CHECK(t->size.gutter == 6.0f);
   CHECK(alphaOf(t->surface.panel) == 255);
-  CHECK(themeTokenNames().size() == 1 + 57 + 16 + 19 + 7 + 20 + 25 + 17 + 17 + 29 + 18 + 24 + 5 + 15 + 4 + 1 + 14 + 2 + 1 - 1 - 3);  // − 3: roll.offGrid, roll.noteLineHead / HeadWidth went with the note head (bug-ji-melody-bends)  // − 1: roll.jiRide went with the ride curve (T7.14)  // + 4 metrics roll.noteLine* (T7.12)  // + 7 roll.ji* (T7.4)  // + 1 track.frozen (FZ.3)  // + 2 device.response / responseGrid (EQ.4); + 13 face.* (TMM.4), + face.ink and circuit.wireMod / wireNotes (TMM.13-fix2); metrics: + size.gutter (T3.x-fix-look)  // + arrangement.* (T3.8), roll.* (T3.11 + 7 T3.12), mosChart.* (T3.13), mosCircle.* (T3.14), mixer.* (T3.10), automation.* (T3.15), circuit.* (T4.2; + 6 probe / cost tokens T4.5), code.* (T4.4), device.* (T4.6)
+  CHECK(themeTokenNames().size() == 1 + 57 + 16 + 19 + 7 + 20 + 25 + 17 + 17 + 29 + 18 + 24 + 5 + 15 + 4 + 1 + 14 + 2 + 1 - 1 - 3 + 4);  // + 4: style.* (TH.2)  // − 3: roll.offGrid, roll.noteLineHead / HeadWidth went with the note head (bug-ji-melody-bends)  // − 1: roll.jiRide went with the ride curve (T7.14)  // + 4 metrics roll.noteLine* (T7.12)  // + 7 roll.ji* (T7.4)  // + 1 track.frozen (FZ.3)  // + 2 device.response / responseGrid (EQ.4); + 13 face.* (TMM.4), + face.ink and circuit.wireMod / wireNotes (TMM.13-fix2); metrics: + size.gutter (T3.x-fix-look)  // + arrangement.* (T3.8), roll.* (T3.11 + 7 T3.12), mosChart.* (T3.13), mosCircle.* (T3.14), mixer.* (T3.10), automation.* (T3.15), circuit.* (T4.2; + 6 probe / cost tokens T4.5), code.* (T4.4), device.* (T4.6)
 }
 
 TEST_CASE("theme: the file round-trips (struct and bytes)") {
@@ -159,7 +159,7 @@ TEST_CASE("theme: a missing, unknown or malformed token fails with its name") {
     CHECK_MESSAGE(r.error().message.find("missing token \"" + name + "\"") != std::string::npos, r.error().message);
     ++checked;
   }
-  CHECK(checked == 57 + 16 + 19 + 7 + 20 + 25 + 17 + 17 + 29 + 18 + 24 + 5 + 15 + 4 + 14 + 2 + 1 - 1 - 3);  // − 3: roll.offGrid, roll.noteLineHead* (bug-ji-melody-bends)  // − 1: roll.jiRide (T7.14)  // + 4 metrics roll.noteLine* (T7.12)  // + 7 roll.ji* (T7.4)  // + 1 track.frozen (FZ.3)  // + 2 device.* (EQ.4)  // + 13 face.* (TMM.4), + 3 (TMM.13-fix2: face.ink, circuit.wireMod, circuit.wireNotes), + size.gutter (T3.x-fix-look), + 16 arrangement.* (T3.8), 19 roll.* (T3.11, T3.12), 20 mosChart.* (T3.13), 25 mosCircle.* (T3.14), 17 mixer.* (T3.10), 17 automation.* (T3.15), 27 circuit.* (T4.2, T4.5), 18 code.* (T4.4), 24 device.* (T4.6)
+  CHECK(checked == 57 + 16 + 19 + 7 + 20 + 25 + 17 + 17 + 29 + 18 + 24 + 5 + 15 + 4 + 14 + 2 + 1 - 1 - 3 + 4);  // + 4 style.* (TH.2)  // − 3: roll.offGrid, roll.noteLineHead* (bug-ji-melody-bends)  // − 1: roll.jiRide (T7.14)  // + 4 metrics roll.noteLine* (T7.12)  // + 7 roll.ji* (T7.4)  // + 1 track.frozen (FZ.3)  // + 2 device.* (EQ.4)  // + 13 face.* (TMM.4), + 3 (TMM.13-fix2: face.ink, circuit.wireMod, circuit.wireNotes), + size.gutter (T3.x-fix-look), + 16 arrangement.* (T3.8), 19 roll.* (T3.11, T3.12), 20 mosChart.* (T3.13), 25 mosCircle.* (T3.14), 17 mixer.* (T3.10), 17 automation.* (T3.15), 27 circuit.* (T4.2, T4.5), 18 code.* (T4.4), 24 device.* (T4.6)
   {
     auto r = parseTheme(removeLine("\"name\":"));
     REQUIRE_FALSE(r.ok());
@@ -208,9 +208,12 @@ TEST_CASE("theme: a missing, unknown or malformed token fails with its name") {
 
 // M0 review M10: contrast targets computed from the theme file. Panel steps ≥ 1.15:1, small text ≥ 4.5:1,
 // disabled text ≥ 3:1.
+// TH.1: every preset (Cream Board, the light one, included).
 TEST_CASE("theme: contrast ratios meet the M10 targets") {
-  auto th = loadTheme(defaultThemePath());
-  REQUIRE(th.ok());
+  for (const ThemePreset& preset : themePresets()) {
+  CAPTURE(preset.id);
+  auto th = loadTheme(themePresetPath(preset.id));
+  REQUIRE_MESSAGE(th.ok(), (th.ok() ? "" : th.error().message));
   const Theme& t = *th;
   struct Pair {
     const char* what;
@@ -271,9 +274,50 @@ TEST_CASE("theme: contrast ratios meet the M10 targets") {
   std::snprintf(line, sizeof line, "  clip name on its palette colour (worst: #%u)                %6.2f:1 (min 4.50; %u of %u take light text)\n",
                 worstAt, worst, light, kClipPaletteSize);
   table += line;
-  MESSAGE("contrast ratios:\n" << table);
+  MESSAGE(preset.id << " contrast ratios:\n" << table);
   CHECK(worst >= 4.5);
   CHECK(light == kClipPaletteColumns);  // the dark row
+  }
+}
+
+// TH.1: the presets are complete theme files (strict loader), the first is the default file, ids are unique, and an
+// unknown id falls back to the default.
+TEST_CASE("theme: every preset loads; unknown ids fall back to the default") {
+  REQUIRE(themePresets().size() == 9);
+  CHECK(themePresetPath(themePresets()[0].id) == defaultThemePath());
+  for (const ThemePreset& p : themePresets()) {
+    CAPTURE(p.id);
+    auto t = loadTheme(themePresetPath(p.id));
+    REQUIRE_MESSAGE(t.ok(), (t.ok() ? "" : t.error().message));
+    if (&p != &themePresets()[0]) CHECK(t->name == p.name);
+    CHECK(&themePreset(p.id) == &p);
+  }
+  CHECK(themePreset("no-such-theme").id == themePresets()[0].id);
+}
+
+// TH.2: the style flags parse by name (the default all plain), round-trip, and an unknown value fails naming the
+// choices.
+TEST_CASE("theme: style flags parse, round-trip and reject unknown values") {
+  auto slate = loadTheme(defaultThemePath());
+  REQUIRE(slate.ok());
+  CHECK(slate->style == Theme::Style{});
+  auto mandala = loadTheme(themePresetPath("mandala-tiles"));
+  REQUIRE(mandala.ok());
+  CHECK(mandala->style.cable == Theme::CableStyle::Bundle);
+  CHECK(mandala->style.frame == Theme::FrameStyle::Ornate);
+  CHECK(mandala->style.knob == Theme::KnobStyle::Rosette);
+  CHECK(mandala->style.background == Theme::BackgroundArt::Lines);
+  auto again = parseTheme(serializeTheme(*mandala));
+  REQUIRE(again.ok());
+  CHECK(*again == *mandala);
+  std::string text = serializeTheme(*slate);
+  const size_t at = text.find("\"knob\": \"arc\"");
+  REQUIRE(at != std::string::npos);
+  text.replace(at, 13, "\"knob\": \"dial\"");
+  auto bad = parseTheme(text);
+  REQUIRE_FALSE(bad.ok());
+  CHECK(bad.error().message.find("style.knob") != std::string::npos);
+  CHECK(bad.error().message.find("rosette") != std::string::npos);
 }
 
 TEST_CASE("theme: contrast helpers match WCAG reference values") {

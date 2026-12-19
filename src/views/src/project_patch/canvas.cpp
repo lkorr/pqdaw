@@ -328,7 +328,35 @@ bool ProjectCanvas::portSlide(Vec2 pos) {
 
 // ---- painting -------------------------------------------------------------------------------------------------------
 
+// TH.2 (Theme::Style::frame): a capsule's ornament over its frame. Toothed (Cream Board): an inner line and a row of
+// teeth hanging under the title strip. Ornate (Mandala Tiles): a tile border — an inner line, teeth along the top and
+// bottom inside it, a square stud in each corner. One triangle per tooth (≈ width / 12 units of them).
+static void paintFrameOrnament(ui::DrawList& dl, const Rect& r, float rad, float stripH, float s, float sw, ui::Rgba accent,
+                               bool active, ui::Theme::FrameStyle style) {
+  const ui::Rgba ink = ui::mulAlpha(accent, active ? 0.9f : 0.4f);
+  const float in = std::round(5.0f * s);
+  const Rect inner{r.x0 + in, r.y0 + in, r.x1 - in, r.y1 - in};
+  if (inner.x1 - inner.x0 < 4.0f * in || inner.y1 - inner.y0 < 4.0f * in) return;
+  dl.addRoundedRectStroke(inner, std::max(0.0f, rad - in), ink, sw);
+  const float pitch = 12.0f * s, tooth = 5.0f * s;
+  auto row = [&](float y, float dir) {  // teeth along y, pointing down (dir 1) or up (-1)
+    const float x0 = inner.x0 + std::max(rad, in), x1 = inner.x1 - std::max(rad, in);
+    for (float x = x0; x + pitch <= x1 + 0.5f; x += pitch)
+      dl.addTriangleFilled({x + 0.15f * pitch, y}, {x + 0.85f * pitch, y}, {x + 0.5f * pitch, y + dir * tooth}, ink);
+  };
+  if (style == ui::Theme::FrameStyle::Toothed) {
+    row(std::min(r.y1 - in, r.y0 + std::max(stripH, in)), 1.0f);
+    return;
+  }
+  row(inner.y0 + std::max(stripH - in, 0.0f), 1.0f);
+  row(inner.y1, -1.0f);
+  const float stud = std::round(4.0f * s);
+  for (const ui::Vec2 c : {ui::Vec2{inner.x0, inner.y0}, ui::Vec2{inner.x1, inner.y0}, ui::Vec2{inner.x0, inner.y1}, ui::Vec2{inner.x1, inner.y1}})
+    dl.addRectFilled({c.x - stud, c.y - stud, c.x + stud, c.y + stud}, ink);
+}
+
 void ProjectCanvas::paintUnderlay(ui::PaintContext& ctx) {
+  // TH.1: the band strips and capsules sit on the theme's ground: their text takes the chrome text tokens.
   const ui::Theme& th = *ctx.res.theme;
   const ProjectPatch& pp = view_.patch();
   ui::DrawList& dl = ctx.dl;
@@ -387,7 +415,7 @@ void ProjectCanvas::paintUnderlay(ui::PaintContext& ctx) {
                             static_cast<int32_t>(std::min(r.x1 - r.x0 - bar - 10.0f - fold, 360.0f * us)), static_cast<int32_t>(h)};
         std::string label = b.name;
         if (!b.active) label += "  (deactivated)";
-        paint::text(ctx, font, box, label, dim ? th.circuit.pinText : th.circuit.symbolText, ui::TextAlign::Left);
+        paint::text(ctx, font, box, label, dim ? th.text.disabled : th.text.primary, ui::TextAlign::Left);
       }
     }
     // TL.1: the fold triangle (down: the circuit shown; right: folded to the title strip and the lane).
@@ -396,7 +424,7 @@ void ProjectCanvas::paintUnderlay(ui::PaintContext& ctx) {
       const float dyb = br.y0 - b.y;
       const Rect f = deviceRect(fr.x0, fr.y0 + dyb, fr.x1 - fr.x0, fr.y1 - fr.y0);
       const float cx = (f.x0 + f.x1) * 0.5f, cy = (f.y0 + f.y1) * 0.5f, hr = (f.x1 - f.x0) * 0.3f;
-      const Rgba ink = dim ? th.circuit.pinText : th.circuit.symbolText;
+      const Rgba ink = dim ? th.text.disabled : th.text.primary;
       if (b.folded) dl.addTriangleFilled({cx - hr * 0.6f, cy - hr}, {cx + hr * 0.8f, cy}, {cx - hr * 0.6f, cy + hr}, ink);
       else dl.addTriangleFilled({cx - hr, cy - hr * 0.6f}, {cx + hr, cy - hr * 0.6f}, {cx, cy + hr * 0.8f}, ink);
       // TL.2: the automation toggle — a small envelope (a ramp with a breakpoint); lit while the sub-lanes show.
@@ -446,11 +474,11 @@ void ProjectCanvas::paintUnderlay(ui::PaintContext& ctx) {
         const ui::IRect box{static_cast<int32_t>(r.x0 + bar + 6.0f), static_cast<int32_t>(r.y0), static_cast<int32_t>(r.x1 - r.x0 - bar - 12.0f),
                             static_cast<int32_t>(stripH)};
         // T5.x-one-circuit: the kind after the name (as the Track-level view's boundaries had it).
-        const int32_t adv = paint::text(ctx, font, box, n.title, th.circuit.symbolText, ui::TextAlign::Left);
+        const int32_t adv = paint::text(ctx, font, box, n.title, th.text.primary, ui::TextAlign::Left);
         const int32_t gap = static_cast<int32_t>(std::round(10.0f * us));
         if (adv > 0 && adv + gap + 12 < box.w) {
           const char* kind = n.instrument ? "Instrument" : "Audio Effect";
-          paint::text(ctx, font, {box.x + adv + gap, box.y, box.w - adv - gap, box.h}, kind, th.circuit.pinText, ui::TextAlign::Left);
+          paint::text(ctx, font, {box.x + adv + gap, box.y, box.w - adv - gap, box.h}, kind, th.text.disabled, ui::TextAlign::Left);
         }
       } else if (r.x1 - r.x0 >= 28.0f * us) {  // zoomed out: the name in a pill at the frame's corner
         const float pad = std::round(3.0f * us), lh = std::round(px + 4.0f * us);
@@ -459,7 +487,7 @@ void ProjectCanvas::paintUnderlay(ui::PaintContext& ctx) {
         const Rect pb{x0, r.y0 + 1.0f, x0 + static_cast<float>(run.advance) + 2.0f * pad, r.y0 + 1.0f + lh};
         dl.addRoundedRectFilled(pb, 2.0f * us, ui::withAlpha(th.surface.sunken, 230));
         ui::TextSystem::drawRun(dl, run, {pb.x0 + pad, static_cast<float>(paint::capCentredBaseline(static_cast<int32_t>(pb.y0), static_cast<int32_t>(lh), static_cast<uint32_t>(px)))},
-                                th.circuit.symbolText);
+                                th.text.primary);
       }
     }
   }
@@ -468,6 +496,7 @@ void ProjectCanvas::paintUnderlay(ui::PaintContext& ctx) {
   // group (the outermost group fed notes) is drawn as an instrument: the instruments' accent, a heavier frame, and its
   // kind and polyphony in the title strip ("Instrument · 16 voices") where a plain group shows its device count.
   const bool laneStacks = lod() != Lod::Far;
+  const ui::Theme::FrameStyle frameStyle = th.style.frame;  // TH.2
   for (const Node& n : pp.nodes) {
     if (!n.group || !n.groupOpen || n.folded) continue;
     if (liftLayerOf(static_cast<uint32_t>(&n - pp.nodes.data())) != layer) continue;
@@ -477,20 +506,25 @@ void ProjectCanvas::paintUnderlay(ui::PaintContext& ctx) {
     const Rgba accent = n.instrument ? th.accent.primary : th.circuit.wireAudio;
     // TMM.13-fix2 (MM review "UI and aesthetic" 9: "a grouped capsule", the user's word): pill-round ends — a short
     // capsule is a true stadium, a tall one keeps a 28-unit radius so its contents stay inside the curve.
-    const float rad = std::min(std::round(28.0f * s), (r.y1 - r.y0) * 0.5f);
+    // TH.2: a toothed board or an ornate tile has square-ish corners (Theme::Style::frame, read once above the loop).
+    const float rad = frameStyle == ui::Theme::FrameStyle::Rounded ? std::min(std::round(28.0f * s), (r.y1 - r.y0) * 0.5f)
+                      : frameStyle == ui::Theme::FrameStyle::Toothed ? std::min(std::round(8.0f * s), (r.y1 - r.y0) * 0.5f)
+                                                                     : 0.0f;
     const float stripH = std::round(metrics::kCapsuleTitle * s);
     const float sw = std::max(1.0f, std::round(circuit::strokeWidth(s)));
     const bool sel = view_.selectedGroup() == n.device;
     // A nested capsule's body a step lighter than its parent's, so the levels read apart.
     uint32_t depth = 0;
     for (uint32_t c = n.capsule; c != kNone && c < pp.nodes.size() && depth < 16; c = pp.nodes[c].capsule) ++depth;
-    const float body = std::min(0.6f + 0.12f * static_cast<float>(depth), 0.95f);
+    // (TH.2: an ornate tile is the tile colour itself, not a tint of the ground.)
+    const float body = frameStyle == ui::Theme::FrameStyle::Ornate ? 0.95f : std::min(0.6f + 0.12f * static_cast<float>(depth), 0.95f);
     dl.addRoundedRectFilled(r, rad, ui::lerp(th.circuit.background, th.circuit.subcircuitFill, n.active ? body : 0.3f));
     if (stripH >= 3.0f)
       dl.addRoundedRectFilled({r.x0, r.y0, r.x1, std::min(r.y1, r.y0 + std::max(stripH, rad))}, rad,
                               ui::lerp(th.circuit.background, accent, n.active ? (n.instrument ? 0.26f : 0.18f) : 0.08f));
     const float frame = n.instrument ? 1.5f * sw : sw;
     dl.addRoundedRectStroke(r, rad, sel ? th.circuit.selected : ui::mulAlpha(accent, n.active ? 0.9f : 0.4f), sel ? 2.0f * sw : frame);
+    if (frameStyle != ui::Theme::FrameStyle::Rounded && s * 8.0f >= 3.0f) paintFrameOrnament(dl, r, rad, stripH, s, sw, accent, n.active, frameStyle);
     // GU.5: the panel-window button at the title strip's right end (a small window glyph; lit while its window is open).
     if (stripH >= 12.0f && !view_.embedded()) {
       const LaneRect br = ProjectPatchView::panelButtonRect(n);
@@ -501,7 +535,7 @@ void ProjectCanvas::paintUnderlay(ui::PaintContext& ctx) {
         const float bw = std::max(1.0f, std::round(us));
         const float inset = std::round((b.y1 - b.y0) * 0.2f);
         const Rect g{b.x0 + inset, b.y0 + inset, b.x1 - inset, b.y1 - inset};
-        const ui::Rgba ink = on ? th.circuit.selected : ui::mulAlpha(th.circuit.symbolText, 0.85f);
+        const ui::Rgba ink = on ? th.circuit.selected : ui::mulAlpha(th.text.primary, 0.85f);
         if (on) dl.addRoundedRectFilled(b, 3.0f * us, ui::mulAlpha(th.circuit.selected, 0.35f));
         dl.addRectStroke(g, ink, bw);
         dl.addRectFilled({g.x0, g.y0, g.x1, g.y0 + std::max(bw, std::round((g.y1 - g.y0) * 0.28f))}, ink);
@@ -511,16 +545,18 @@ void ProjectCanvas::paintUnderlay(ui::PaintContext& ctx) {
       const ui::FontId font = ctx.res.uiFonts->small;
       const auto px = static_cast<float>(ctx.res.text->metrics(font).pixelSize);
       if (stripH >= px + 2.0f) {
-        const ui::IRect box{static_cast<int32_t>(r.x0 + rad), static_cast<int32_t>(r.y0), static_cast<int32_t>(r.x1 - r.x0 - 2.0f * rad),
+        // (TH.2: a square-cornered frame keeps the title clear of its inner line.)
+        const float tin = frameStyle == ui::Theme::FrameStyle::Rounded ? rad : std::max(rad, std::round(14.0f * s));
+        const ui::IRect box{static_cast<int32_t>(r.x0 + tin), static_cast<int32_t>(r.y0), static_cast<int32_t>(r.x1 - r.x0 - 2.0f * tin),
                             static_cast<int32_t>(stripH)};
-        const int32_t adv = paint::text(ctx, font, box, n.title, th.circuit.symbolText, ui::TextAlign::Left);
+        const int32_t adv = paint::text(ctx, font, box, n.title, th.text.primary, ui::TextAlign::Left);
         const int32_t gap = static_cast<int32_t>(std::round(10.0f * us));
         const std::string count =
             n.instrument ? std::string("Instrument") + (n.voices == 1 ? " \xC2\xB7 mono" : n.voices > 1 ? " \xC2\xB7 " + std::to_string(n.voices) + " voices" : "")
                          : std::to_string(n.members.size()) + (n.members.size() == 1 ? " device" : " devices");
         if (adv > 0 && adv + gap + 12 < box.w)
           paint::text(ctx, font, {box.x + adv + gap, box.y, box.w - adv - gap, box.h}, count,
-                      ui::lerp(th.circuit.pinText, th.circuit.symbolText, 0.85f), ui::TextAlign::Left);  // TMM.13-fix2: was 2.79:1
+                      ui::lerp(th.text.disabled, th.text.primary, 0.85f), ui::TextAlign::Left);  // TMM.13-fix2: was 2.79:1
       }
     }
     // FD.13: the lane stacks of the modules in it, over its body (clipped under its title strip: laneClip).
