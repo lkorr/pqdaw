@@ -1043,6 +1043,22 @@ __forceinline float lastOf(__m256 v) noexcept {
   return _mm256_cvtss_f32(_mm256_permutevar8x32_ps(v, _mm256_set1_epi32(7)));
 }
 
+// liveRunT's control at frames f … f + 7 (SW.J3: a function forced inline — as a lambda MSVC's link-time inliner
+// left it a call once the run grew, and each call spilled the loop's live vectors).
+__forceinline __m256 controlT(const LiveArgs& a, const WavetableLiveState& st, uint32_t c, __m256 primed, uint32_t f,
+                              __m256 rampT, float lo, float hi) noexcept {
+  const uint32_t i = kCtlIn[c];
+  __m256 v;
+  if (splBit(a.spl, i)) {
+    const __m256 tgt = S8::set(a.in[i][0]);
+    const __m256 pv = S8::set(st.prevCtl[c][0]);
+    v = S8::select(primed, S8::fma(S8::sub(tgt, pv), rampT, pv), tgt);
+  } else {
+    v = _mm256_loadu_ps(a.in[i] + f);
+  }
+  return S8::min(S8::max(v, S8::set(lo)), S8::set(hi));
+}
+
 template <WarpMode M, bool kCorr>
 void liveRunT(const FrameTableView& t, WavetableLiveState& st, const LiveArgs& a, uint32_t n, float* out) noexcept {
   using S = S8;
@@ -1056,18 +1072,6 @@ void liveRunT(const FrameTableView& t, WavetableLiveState& st, const LiveArgs& a
   if (std::bit_cast<uint32_t>(st.primed[0]) == 0)
     for (uint32_t c = 0; c < kCtlCount; ++c)
       if (splBit(a.spl, kCtlIn[c])) st.prevCtl[c][0] = a.in[kCtlIn[c]][0];
-  auto control = [&](uint32_t c, F primed, uint32_t f, F rampT, float lo, float hi) noexcept {
-    const uint32_t i = kCtlIn[c];
-    F v;
-    if (splBit(a.spl, i)) {
-      const F tgt = S::set(a.in[i][0]);
-      const F pv = S::set(st.prevCtl[c][0]);
-      v = S::select(primed, S::fma(S::sub(tgt, pv), rampT, pv), tgt);
-    } else {
-      v = _mm256_loadu_ps(a.in[i] + f);
-    }
-    return S::min(S::max(v, S::set(lo)), S::set(hi));
-  };
   alignas(32) float lin[kTimeChunk + kRing];
   if constexpr (kCorr) {
     for (uint32_t j = 0; j < kRing; ++j) lin[j] = st.ring[(st.ringPos + kD + j) & (kRing - 1)][0];
@@ -1087,8 +1091,8 @@ void liveRunT(const FrameTableView& t, WavetableLiveState& st, const LiveArgs& a
     const F prevPhi = shiftIn(phi, cPhi);
     // (liveRun's float(f0 + f + 1) / float(total): the integers are exact in float)
     const F rampT = S::div(S::add(S::set(static_cast<float>(a.f0 + f)), iota), totalF);
-    const F warp = control(kCtlWarp, primed, f, rampT, -1.0f, 1.0f);
-    const F sync = control(kCtlSync, primed, f, rampT, 0.0f, 1.0f);
+    const F warp = controlT(a, st, kCtlWarp, primed, f, rampT, -1.0f, 1.0f);
+    const F sync = controlT(a, st, kCtlSync, primed, f, rampT, 0.0f, 1.0f);
     const F dl = detail::ft::phaseDelta<S>(phi, prevPhi);
     const F inc = S::min(dl, shiftIn(dl, cDelta));
     const F d0 = S::sub(phi, prevPhi);
@@ -1130,7 +1134,7 @@ void liveRunT(const FrameTableView& t, WavetableLiveState& st, const LiveArgs& a
     }
     F pd = S::zero(), dadp = S::zero(), slopeB = S::set(1.0f), dP = S::zero();
     if (a.pdOn) {
-      pd = control(kCtlPd, primed, f, rampT, -1.0f, 1.0f);
+      pd = controlT(a, st, kCtlPd, primed, f, rampT, -1.0f, 1.0f);
       F g = S::zero();
       ta = pdTapS<S>(ta, pd, &g, &dadp);
       slopeA = S::mul(slopeA, g);
@@ -1144,14 +1148,14 @@ void liveRunT(const FrameTableView& t, WavetableLiveState& st, const LiveArgs& a
     F fold = S::zero(), theta = S::zero(), drive = S::zero(), gain = S::zero(), bias = S::zero();
     F lvScale = S::set(static_cast<float>(kLiveBandScale));
     if (a.foldOn) {
-      fold = control(kCtlFold, primed, f, rampT, 0.0f, 1.0f);
+      fold = controlT(a, st, kCtlFold, primed, f, rampT, 0.0f, 1.0f);
       theta = S::mul(fold, S::set(static_cast<float>(kFoldMaxTheta)));
     }
     if (a.driveOn) {
-      drive = control(kCtlDrive, primed, f, rampT, 0.0f, 1.0f);
+      drive = controlT(a, st, kCtlDrive, primed, f, rampT, 0.0f, 1.0f);
       gain = S::mul(drive, S::set(static_cast<float>(kDriveMaxGain)));
     }
-    if (a.biasOn) bias = control(kCtlBias, primed, f, rampT, -1.0f, 1.0f);
+    if (a.biasOn) bias = controlT(a, st, kCtlBias, primed, f, rampT, -1.0f, 1.0f);
     if (a.foldOn || a.driveOn || a.biasOn) lvScale = S::mul(lvScale, valueSpreadS<S>(theta, gain, bias));
     const F osF = S::set(a.os);
     const F incRep = bucketTopT(t, S::mul(inc, osF));
