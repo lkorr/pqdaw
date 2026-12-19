@@ -304,7 +304,7 @@ private:
       // two groups' latency-bound recursions side by side (the ticket 12-17_23-52-58 loop: 9–16 voices cost two
       // groups one after the other).
       for (uint32_t i = reg.firstOp; i < reg.firstOp + reg.numOps; ++i)
-        if ((!inline_[i] && !sineInline(i, true, 16) && !curveInlineOp(i, true) && !waveLiveInlineOp(i, true)) ||
+        if ((!inline_[i] && !sineInline(i, true, 16) && !(pairFramesOn_ && (curveInlineOp(i, true) || waveLiveInlineOp(i, true)))) ||
             exactOf(s_.ops[i].kernel) >= 0)
           return true;
       for (uint32_t k = reg.firstSolve; k < reg.firstSolve + reg.numSolves; ++k)
@@ -4972,6 +4972,12 @@ private:
   // SW.J1: PQ_JIT_INLINE_CURVES=0 calls the curve kernel in loops instead (a benchmark's A/B; read once per compile).
   const bool curvesInlineOn_ = [] {
     const char* e = std::getenv("PQ_JIT_INLINE_CURVES");
+    return e == nullptr || *e != '0';
+  }();
+  // SW.J5: PQ_JIT_PAIR_FRAMES=0 keeps a voice stage with inline curves / Wavetable frames in a per-sample loop from its
+  // pair function, as before SW.J5 (an A/B switch; read once per compile).
+  const bool pairFramesOn_ = [] {
+    const char* e = std::getenv("PQ_JIT_PAIR_FRAMES");
     return e == nullptr || *e != '0';
   }();
   // SW.J2: PQ_JIT_INLINE_WAVETABLE=0 calls the live Wavetable's step in loops instead (an A/B switch; read once per compile).
