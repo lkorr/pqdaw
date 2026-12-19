@@ -1228,6 +1228,28 @@ std::vector<ProjectPatchView::LaneClip> ProjectPatchView::laneClips(uint32_t ban
   return out;
 }
 
+Rect ProjectPatchView::clipLaneRect(const doc::ClipRef& clip) const {
+  const ViewContext::TimeWindow tw = ctx_.timeWindow();
+  if (embedded() || !shown() || !(tw.span > 0.0)) return {};
+  for (uint32_t b = 0; b < patch_.bands.size(); ++b) {
+    const Band& band = patch_.bands[b];
+    if (!hasClipRow(band) || band.laneH <= 0.0f) continue;
+    const doc::Track* t = bandTrack(b);
+    if (t == nullptr || t->id != clip.track) continue;
+    const int32_t i = doc::findClipIndex(*t, clip.clip);
+    if (i < 0) return {};
+    const doc::ClipSlot& c = t->clips[static_cast<size_t>(i)];
+    const LaneRect r = laneBody(patch_, band);
+    const double k = static_cast<double>(r.x1 - r.x0) / tw.span;
+    const auto x0 = r.x0 + static_cast<float>((static_cast<double>(c.start()) - tw.start) * k);
+    const auto x1 = r.x0 + static_cast<float>((static_cast<double>(c.end()) - tw.start) * k);
+    return canvas_->deviceRect(x0, r.y0, x1 - x0, r.y1 - r.y0);
+  }
+  return {};
+}
+
+Rect ProjectPatchView::visibleRect() const { return shown() ? canvas_->rect().toRect() : Rect{}; }
+
 uint32_t ProjectPatchView::laneAt(Vec2 device) const {
   if (embedded()) return kNone;
   for (uint32_t i = 0; i < patch_.bands.size(); ++i) {

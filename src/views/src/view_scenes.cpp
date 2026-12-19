@@ -518,6 +518,58 @@ Status setupMosCircleLit(Shell& shell) {
   return Ok{};
 }
 
+// PR.1 / PR.2: the floating clip editor. A MIDI track "Lead" with a one-bar melody at bar 2, the setting Floating and the
+// window placed at the bottom right; the clip opened (the window, its tether to the clip's box). `patch`: the project
+// patch view shown instead of the arrangement (the tether to the clip in its lane); `offscreen`: the arrangement
+// scrolled so the clip is left of the lanes (the tether ends at their edge with an arrow).
+Status setupClipWindow(Shell& shell, bool patch, bool offscreen) {
+  ViewContext& ctx = shell.context();
+  doc::DocumentStore& store = ctx.store();
+  auto run = [&](const doc::ops::EditResult& e) -> std::optional<doc::ops::Edit> {
+    if (!e.ok() || !store.dispatch(e->command).ok()) return std::nullopt;
+    return *e;
+  };
+  const auto t = run(doc::ops::createTrack(*store.current(), store.ids(), doc::TrackKind::Midi, {}, "Lead"));
+  if (!t) return Error{ErrorCode::Unknown, "clip-window: createTrack failed", {}};
+  const auto c = run(doc::ops::insertEmptyClip(*store.current(), store.ids(), t->tracks[0], kTicksPerWhole, 2 * kTicksPerWhole, "Melody"));
+  if (!c) return Error{ErrorCode::Unknown, "clip-window: insertEmptyClip failed", {}};
+  std::vector<doc::Note> notes;
+  const int32_t degrees[] = {0, 4, 7, 12, 7, 4, 2, 0};
+  for (size_t i = 0; i < std::size(degrees); ++i) {
+    doc::Note n;
+    n.start = static_cast<Ticks>(i) * (kTicksPerWhole / 8);
+    n.length = kTicksPerWhole / 8;
+    n.pitch = tuning::PitchId::fromDegree(degrees[i] % 12, degrees[i] / 12);
+    n.velocity = 100.0f;
+    notes.push_back(n);
+  }
+  if (!run(doc::ops::addNotes(*store.current(), store.ids(), c->clips[0], notes))) return Error{ErrorCode::Unknown, "clip-window: addNotes failed", {}};
+  ViewPrefs p = ctx.viewPrefs();
+  p.floatingClipEditor = true;
+  p.clipWindowX = 520.0f, p.clipWindowY = 380.0f, p.clipWindowW = 700.0f, p.clipWindowH = 360.0f;
+  ctx.setViewPrefs(p);
+  shell.tree().layoutNow();
+  if (patch) {
+    project_patch::ProjectPatchView* v = findProjectPatch(shell);
+    if (v == nullptr) return Error{ErrorCode::NotFound, "clip-window-patch: the view is not installed", {}};
+    v->setShown(true, false);
+    closeModules(*v);
+    shell.tree().layoutNow();
+    v->focusBand(t->tracks[0], false);
+    shell.tree().layoutNow();
+  } else if (offscreen) {
+    ArrangementView* a = arrangementOf(shell);
+    if (a == nullptr) return Error{ErrorCode::NotFound, "clip-window: no arrangement", {}};
+    a->setTimeView(static_cast<double>(4 * kTicksPerWhole), a->pxPerTick());
+  }
+  ctx.setDetailClip(c->clips[0]);
+  shell.tree().layoutNow();
+  return Ok{};
+}
+Status setupClipWindowArrangement(Shell& shell) { return setupClipWindow(shell, false, false); }
+Status setupClipWindowOffscreen(Shell& shell) { return setupClipWindow(shell, false, true); }
+Status setupClipWindowPatch(Shell& shell) { return setupClipWindow(shell, true, false); }
+
 // T3.14: a MIDI track with a 12-EDO melody in the clip view and the MOS wheel open for that clip (from the clip box's
 // tuning chip target), 5L 2s at 18\31 chosen: the roll behind shows the live preview (7 rows per octave).
 Status setupMosWheelPopover(Shell& shell) {
@@ -5230,6 +5282,9 @@ constexpr SceneEntry kScenes[] = {
     {"arrangement-hover", 1280, 800, setupArrangementHover},  // T4.16b
     {"pianoroll-hover", 1280, 800, setupPianoRollHover},      // T4.16b: --project tests/views/fixtures/pianoroll-12edo
     {"arrangement-audio", 1280, 800, setupArrangementAudio},  // T5.6: --project tests/views/fixtures/audio
+    {"clip-window", 1280, 800, setupClipWindowArrangement},            // PR.1 / PR.2: the floating clip editor, tethered
+    {"clip-window-offscreen", 1280, 800, setupClipWindowOffscreen},    // PR.2: the clip left of the lanes (an arrow)
+    {"clip-window-patch", 1280, 800, setupClipWindowPatch},            // PR.2: tethered to the clip's project-patch lane
     {"clip-view-audio", 1280, 800, setupClipViewAudio},        // T5.6: the same --project
     {"arrangement-audio-warp", 1280, 800, setupArrangementAudioWarp},  // SX.3: the same --project
     {"clip-menu-off", 1280, 800, [](Shell& s) { return setupClipMenu(s, false); }},  // SX.2: the same --project

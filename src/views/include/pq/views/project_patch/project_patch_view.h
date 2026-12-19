@@ -756,6 +756,12 @@ public:
   // While morphing: where band `band` is drawn now (device px), between its arrangement lane (progress 0) and its
   // place on the canvas (progress 1). Empty when not morphing.
   ui::Rect morphBandRect(uint32_t band) const noexcept;
+  // PR.2 (tethers, pq/views/shell/tethers.h): where `clip` is drawn in its track's lane (device px; it may reach outside
+  // the canvas when the lane is scrolled away in time; empty: not drawn — the view hidden or embedded, the track without
+  // a clip lane), and the canvas's visible rect. onLanesMoved runs whenever the canvas pans or zooms.
+  ui::Rect clipLaneRect(const doc::ClipRef& clip) const;
+  ui::Rect visibleRect() const;
+  std::function<void()> onLanesMoved;
 
   // ---- the model ----------------------------------------------------------------------------------------------
   // The patch, its lowering and its scene as last built (sync() rebuilds them when the document changed).
