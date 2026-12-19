@@ -3042,3 +3042,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified (worker): tests/app/test_fx2.cpp on the chaos pool: N notches for N = 2 / 4 / 8 within 10 % of Center; flanger notches 500 / 1500 / 2500 Hz within 2 %; EQ Three flat within 2e-7 dB, Low kill −64 dB at 40 Hz; chorus dry passes exactly, Vibrato delay 336 samples; -Affected: 3 load-timing checks failed, pass on re-run; depth rings 21 / 27 / 9 controls; goldens chorus-panel, phaser-panel, eq-three-panel.
 - Perf / CPU-efficiency check: unused mode paths not compiled, Feedback / Warmth free at 0; Phaser feedback runs per-sample (CP.3-like cost), not measured.
 - Notes/blockers: Notches shows "4.00"; no 48 dB slope; not checked live.
+
+## 2026-12-19 · CP.4 · task/CP.4-loop-call-path (merged 33e63be7)
+- Did: general optional prepare / step pair per kernel (dsp::KernelFramePair): the JIT calls prepare at a per-sample Loop region's first frame per block, step per frame; interpreter unchanged. wavetable_live (prepare caches warp mode / corrections / factor; step = liveRun in place, falls back on fades / new table / taps / odd lanes) and curve (step only). Live kernel's 8 per-frame zero checks → one AVX compare (helps the normal path too). PQ_JIT_FRAME_PAIRS=0 A/B switch; ARCHITECTURE "Per-frame pairs".
+- Verified (worker): -Affected -Slow 100/100; ship pq_bench_dsp links; bit-exact pair vs kernel tests, JIT vs interpreter loop, chaos-pool app render |interp − JIT| = 0.
+- Perf / CPU-efficiency check (ship, ticket project): 1 key 14.6 → 12.5 %, 3 keys 15.4 → 14.4 % (medians, another build running); bench/RESULTS.md.
+- Notes/blockers: below the 25–30 % estimate; remaining cost is liveRun's per-inner-frame work at ×16 + the curve's exp: next levers = lower loop-region rate (user's quality trade) or the live Wavetable frame as JIT IR.
