@@ -2036,3 +2036,21 @@ No call-overhead trimming reaches 1 %: ≈ 9 % of a core per voice group is the 
 (a) the loop's region at a lower rate (the user's open quality question; not done), (b) the live Wavetable frame as JIT
 IR in the loop body (removes the call, the wrapper and lets the core overlap frames' independent work; a large port,
 estimated −30 … −40 %), (c) caching the frame pick and the fold norm per block in the state (≈ −5 – 10 %).
+
+## SW.J2: the live Wavetable frame as JIT IR inside per-sample loops (pq_bench_patch_cpu)
+The JIT generates wavetable_live's per-frame step in a feedback loop's body (codegen.cpp `waveLiveFrame`: liveRun's
+operations for one frame, the shapers' flags and any() decisions as branches, a lone voice at width 1, groups at width
+8 with masked free lanes, the corrections' event pass native); bit-identical to the interpreter (tests/jit
+test_jit_wave_live.cpp, every warp mode × corrections, 1 / 3 / 8 voices, moving params, a table swap).
+**ship**, i7-11700F with other workers building, base = 286681db and SW.J2 built from one tree, interleaved runs,
+medians of 5 (3 for the other projects), 1024-frame blocks, thread CPU %.
+
+| Date | Commit | Row | before → after | Notes |
+|---|---|---|---|---|
+| 2026-12-19 | SW.J2 | ticket 12-17_23-52-58, 1 key held | 12.2 → 8.5 % of a core | same exe, PQ_JIT_INLINE_WAVETABLE=0 / 1: 11.6 → 8.5 (base reads higher than SW.J1's 9.2 on today's busier machine) |
+| 2026-12-19 | SW.J2 | ticket, 3 keys held | 11.6 → 8.2 % (env A/B 14.5 → 9.7) | |
+| 2026-12-19 | SW.J2 | 12-16_17-05-46 / 12-16_16-37-20 / 12-05_19-39-37 / 12-17_23-31-59, 1 / 3 keys | within noise (no live Wavetable in a per-sample loop) | |
+Profile after (ship, 1 key): the loop's own generated code 86 % (flat: no instruction > 3 %), ×16 converters 7 %. The
+frame pick and fold norm of param-rate inputs are loop-invariant in the generated frame (LLVM hoists them); in the
+kernel a param position's pick is once per call already. What is left is the frame's dependent chain at ×16
+(768 k frames/s per voice group); < 1 % needs the loop's region at a lower rate (the user's open question).
