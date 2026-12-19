@@ -36,6 +36,7 @@
 #include "pq/views/panel/group_panel_face.h"
 #include "pq/views/panel/response_display.h"
 #include "pq/views/project_patch/project_patch_view.h"
+#include "pq/views/shell/shell.h"
 #include "pq/views/view_context.h"
 #include "views_test_util.h"
 
@@ -493,4 +494,98 @@ TEST_CASE("BR.A: a driven band's curve follows the position its control SHOWS (a
   CHECK(gf.target().showPosition(freq, std::nullopt));  // the stored one again
   CHECK(peak() == doctest::Approx(400.0).epsilon(0.03));
   drv.tree().setRoot(std::make_unique<Widget>());
+}
+
+// SW.P2: on a closed group's panel in the circuit, a ghost that moves damages only the controls it moved (the panel's
+// live keys hold the ghost positions; it was every element's live rect), and that repaint paints only the elements its
+// damage reaches.
+TEST_CASE("bug-mod-ghost in the circuit (SW.P2): a moved ghost damages and repaints only its controls on the panel") {
+  registerProbe();
+  probeLog() = {};
+  MetaFace::setClock(&testNow);
+  FakeTransport port;
+  ViewContext ctx{port};
+  ctx.setDeviceLibrary(&devLib());
+  TestDriver d{1600, 900};
+  doc::DocumentStore& st = ctx.store();
+  project_patch::PanelProjectIds ids;
+  REQUIRE(project_patch::buildPanelProject(st, &ids).ok());
+  const std::string vp{doc::kValueParam};
+  const doc::DeviceId lfo = test_blocks::addModule(st, ids.keys, "lfo", doc::ops::kOffPath);
+  for (const doc::DeviceId t : {ids.level, ids.cutoff, ids.drive, ids.mix})
+    run(st, doc::ops::connectWire(*st.current(), st.ids(), lfo, "y", t, vp));
+  {  // the probe, bound to Level (it logs where it painted the ghost)
+    const doc::Device* g = doc::findDevice(*st.current(), ids.group).device;
+    REQUIRE(g != nullptr);
+    auto p = std::make_shared<doc::Panel>(*g->panel);
+    doc::PanelElement e;
+    e.kind = "test-ghost-probe";
+    e.x = 250.0f, e.y = 196.0f, e.w = 100.0f, e.h = 18.0f;
+    e.bindings.push_back(doc::controlBinding(ids.level, vp));
+    e.id = 0;
+    for (const doc::PanelElement& x : p->elements) e.id = std::max(e.id, x.id + 1);
+    p->elements.push_back(std::move(e));
+    run(st, doc::ops::setGroupPanel(*st.current(), ids.group, p));
+  }
+  FixedModulationSource src;
+  ctx.setModulationSource(&src);
+  {
+    auto shell = Shell::create(d.tree(), ctx);
+    REQUIRE(shell.ok());
+    d.tree().layoutNow();
+    project_patch::ProjectPatchView& v = *findProjectPatch(**shell);
+    v.setPushAnimated(false);
+    v.setShown(true, false);
+    d.tree().layoutNow();
+    v.setGroupOpen(ids.group, false);
+    d.tree().layoutNow();
+    const uint32_t mn = v.patch().nodeOf(ids.group);
+    REQUIRE(mn != project_patch::kNone);
+    const project_patch::Node n = v.patch().nodes[mn];
+    circuit::CircuitCanvas::View cv;
+    cv.zoom = 1.0;
+    cv.x = n.x - 40.0;
+    cv.y = n.y - 40.0;
+    v.canvas().setView(cv);
+    REQUIRE(d.enableGpu().ok());
+    d.step();
+    auto* face = dynamic_cast<panel::GroupPanelFace*>(v.canvas().panelOn(v.scene().sceneNode[mn]));
+    REQUIRE(face != nullptr);
+    auto sweep = [](float delta) { return ModSweep{true, std::max(delta, 0.0f), std::max(-delta, 0.0f), delta}; };
+    for (const doc::DeviceId t : {ids.level, ids.cutoff, ids.drive, ids.mix}) src.set(t, vp, sweep(0.1f));
+    src.setLive(true);
+    for (int i = 0; i < 4; ++i) {  // the ghosts shown, the panel's live keys known
+      gNow += 0.05;
+      v.canvas().wakeFaces();
+      d.advance(0.05);
+    }
+    REQUIRE(face->stats().ghosts > 0);
+    const size_t elements = face->elementCount();
+    const int64_t panelArea = static_cast<int64_t>(n.w * cv.zoom) * static_cast<int64_t>(n.h * cv.zoom);
+    // Level's ghost alone moves.
+    const double level = face->target().position(doc::controlBinding(ids.level, vp));
+    src.set(ids.level, vp, sweep(0.3f));
+    gNow += 0.05;
+    d.tree().damage().clear();
+    v.canvas().wakeFaces();
+    const Damage& dm = d.tree().damage();
+    REQUIRE_FALSE(dm.full());
+    REQUIRE_FALSE(dm.rects().empty());
+    int64_t area = 0;
+    for (const ClipRect& r : dm.rects()) area += static_cast<int64_t>(r.x1 - r.x0) * (r.y1 - r.y0);
+    MESSAGE("damaged " << area << " px² of the panel's " << panelArea << " (" << dm.rects().size() << " rects)");
+    CHECK(area * 3 < panelArea);
+    probeLog() = {};
+    d.step();
+    REQUIRE_FALSE(probeLog().ghost.empty());
+    CHECK(probeLog().ghost.back() == doctest::Approx(std::min(1.0, level + 0.3)).epsilon(1e-5));
+    CHECK(face->stats().drawn < elements);  // the elements the damage does not reach are not painted
+    // A full repaint paints every element again, with the ghosts.
+    v.canvas().markDirty();
+    d.step();
+    CHECK(face->stats().ghosts > 0);
+    d.tree().setRoot(std::make_unique<Widget>());
+  }
+  ctx.setModulationSource(nullptr);
+  MetaFace::setClock(nullptr);
 }

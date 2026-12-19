@@ -5449,3 +5449,20 @@ fitted frame (< 2 ms), S-drag step (< 8.3 ms), rename + frame (< 16.7 ms, border
 of the full view rebuild (allocation, lane estimate, main links, voice contexts): an incremental rebuild is its own task.
 Options: key on the structural serial; an incremental project patch rebuild (SW-P round 2). Choice: per snapshot (safe);
 the rebuild left for round 2.
+
+## Q?-SW.P2-a · App perf round 2: no general incremental rebuild; what still misses its limit
+Context: SW.P2 (rename + frame, 64-track fitted frame, S-drag step). Profiles (in-process sampler) showed: the rename's
+cost was the whole model + scene rebuild; the fitted frame is ~90 % the 286 closed-group panels drawn as stand-ins
+(< 6 px: each element's live key every frame: binding resolution, curve reads, wire lookups); the S-drag step is the
+whole re-layout (heap allocation ~15 %, the group layout key's wire walk, junctions, Node copies), spread thinly.
+Done: a track rename / colour is checked to differ from the shown model's snapshot ONLY in tracks' names and colours
+(deep compare of everything else, pointer-equal parts at once) and written into the bands, no rebuild (else the old
+path); per-resolution caches in the panel target (meta param position of the immutable device, driven per wire-index
+generation, last-binding memo) and the meta face target's values per snapshot; junctions by sorting (was O(n²) per
+net); a group's box lookup one walk up the device's groups.
+Options: (a) a true per-band incremental model (node / edge indices are global today: every consumer re-indexed);
+(b) a panel-level stand-in stamp to skip per-element keys (the keys read ~15 sources: modulation rings, depth focus,
+lane tools, shown positions … — a missed source leaves a stale panel); (c) cut what is measurable now.
+Choice: (c). Rename + frame ~1.5–2.3 ms (limit 16.7, was 11–14). Fitted frame and S-drag improved but NOT reliably
+under their limits on this machine (another worker's builds kept it at 97–100 % CPU; quiet runs: fitted ~2.0 ms vs
+limit 2, S-drag ~6 ms vs 8.3; loaded: 4–5.7 and 9–17 ms). Either is an (a)/(b) task with its own design.

@@ -1431,6 +1431,7 @@ public:
     uint64_t playheadReads = 0;
     uint64_t lanesPainted = 0;
     uint64_t rescales = 0;  // TX.resize: block scale changes (each a re-layout)
+    uint64_t relabels = 0;  // SW.P2: track name / colour edits written into the shown model (no rebuild)
   };
   const Stats& stats() const noexcept { return stats_; }
   // PF.2: what a build keeps for the next (the opened groups' layouts: hits / misses, tests).
@@ -1497,6 +1498,10 @@ public:
 private:
   friend class LaneEditSurface;
   void onDocument(const doc::StoreEvent& e);
+  // SW.P2: `after` differs from `before` (the snapshot the shown model was built from) only in tracks' names and
+  // colours: they are written into the model's bands (nothing else of the model reads them) and true; else nothing
+  // changes and false (the caller rebuilds).
+  bool relabel(const doc::Project& before, const doc::Project& after);
   void rebuild();
   void relayout();  // model + scene again, the lowering kept (view state changed)
   void ensureTimeWindow();   // TL.1

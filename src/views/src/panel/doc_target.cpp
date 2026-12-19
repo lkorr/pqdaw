@@ -158,7 +158,9 @@ public:
         if (lane_ && lanes(b, d)) return doc::lanePosition(d, *lane_, devices::storedPosition(r.param, d), spreadLanes(d));
         if (const Mapped* m = mapped(b)) return std::clamp(m->min + (m->max - m->min) * played(*ctx_.doc(), m->block, 0), 0.0, 1.0);
         return devices::storedPosition(r.param, d);
-      case How::MetaParam: return doc::metaParamPosition(d, b.meta, *r.type, r.index);
+      case How::MetaParam:  // SW.P2: of the device object it was resolved from (immutable: a new value is a new object)
+        if (!r.metaPosValid) r.metaPos = doc::metaParamPosition(d, b.meta, *r.type, r.index), r.metaPosValid = true;
+        return r.metaPos;
       case How::Active: return d.active ? 1.0 : 0.0;
       case How::MetaData: {  // CV.2: a data knob: the record's field (absent: the field's default)
         // SL.5: on a lane's page the lane's own position (lanes.h "Lane data": All + its spread + its offset).
@@ -375,7 +377,10 @@ public:
     }
   }
 
-  void bindingsChanged() override { cache_.clear(); }  // (keyed by the elements' binding addresses)
+  void bindingsChanged() override {
+    cache_.clear();
+    lastKey_ = nullptr, lastEntry_ = nullptr;
+  }  // (keyed by the elements' binding addresses)
   bool replaced(const doc::Binding& b) const override {
     const doc::Snapshot& s = ctx_.doc();
     if (!s || b.kind != doc::BindingKind::Control || !b.meta.empty() || b.name != doc::kValueParam) return false;
@@ -561,6 +566,7 @@ public:
     if (wl != drivenOf_ || s != drivenSnap_) {
       if (wl != drivenOf_) {
         drivenOf_ = wl;
+        ++drivenGen_;  // SW.P2 (the resolutions' cached answers go)
         driven_.clear();
         for (const doc::Wire& w : *wl)
           if (!w.param.empty()) driven_.emplace_back(w.to.value, w.param);
@@ -568,7 +574,15 @@ public:
       }
       drivenSnap_ = s;
     }
-    return std::binary_search(driven_.begin(), driven_.end(), std::pair<uint32_t, std::string>(b.device.value, b.name));
+    // SW.P2: once per wire list for a resolved binding; compared in place (no key string copied per call).
+    const Resolved& r = resolved(b);
+    if (r.drivenGen == drivenGen_) return r.drivenNow;
+    r.drivenGen = drivenGen_;
+    const auto it = std::lower_bound(driven_.begin(), driven_.end(), b, [](const std::pair<uint32_t, std::string>& e, const doc::Binding& k) {
+      return e.first != k.device.value ? e.first < k.device.value : std::string_view(e.second) < std::string_view(k.name);
+    });
+    r.drivenNow = it != driven_.end() && it->first == b.device.value && it->second == b.name;
+    return r.drivenNow;
   }
 
   GroupResponses* responses() override {
@@ -718,6 +732,10 @@ private:
     std::string unit;
     std::string maxLabel;  // BR.X: a data knob's top word (meta::DataFieldSpec::maxLabel)
     doc::DevicePtr seenDevice, seenGroup;  // what it was resolved from (held: compared by identity)
+    mutable double metaPos = 0.0;  // SW.P2: How::MetaParam's position, read once per resolution (curves per read were a
+    mutable bool metaPosValid = false;  // fifth of a 64-track fitted frame)
+    mutable uint64_t drivenGen = 0;  // SW.P2: driven()'s answer for the target's wire index drivenGen_
+    mutable bool drivenNow = false;
   };
   struct Pending {
     doc::Binding b;
@@ -867,7 +885,10 @@ private:
 
   const Resolved& resolved(const doc::Binding& b) const {
     sync();
-    Resolved& r = cache_[&b];
+    // SW.P2: a key reads one binding several times in a row (info, position, driven, rings …): the last one's entry
+    // first (map nodes keep their address; cleared with the map).
+    Resolved& r = lastKey_ == &b ? *lastEntry_ : cache_[&b];
+    lastKey_ = &b, lastEntry_ = &r;
     if (r.rev == rev_ && r.b == b) return r;
     // A new snapshot in which neither the bound block nor the group changed (a persistent document: the same objects,
     // held here, so compared by identity): the resolution holds — a param write elsewhere re-resolves nothing.
@@ -1100,6 +1121,9 @@ private:
   mutable const std::vector<doc::DevicePtr>* list_ = nullptr;
   mutable std::unordered_map<const graph::Patch*, std::unique_ptr<devices::DeviceSignature>> sigs_;
   mutable std::unordered_map<const doc::Binding*, Resolved> cache_;
+  mutable uint64_t drivenGen_ = 0;  // SW.P2: bumped whenever driven_ is remade (from 1)
+  mutable const doc::Binding* lastKey_ = nullptr;  // SW.P2: resolved()'s last entry
+  mutable Resolved* lastEntry_ = nullptr;
   std::vector<Pending> pending_;
   bool inGesture_ = false, storeGesture_ = false;
   mutable const doc::WireList* drivenOf_ = nullptr;

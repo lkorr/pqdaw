@@ -241,6 +241,18 @@ struct Builder {
     }
     return false;
   }
+  // SW.P2: the member of group `g` that is or holds `d` (any depth; invalid: `d` is not inside `g`) — one walk up `d`'s
+  // groups where a box lookup asked within() of every member (a group's wires × its members × the depth, every build).
+  doc::DeviceId childOf(doc::DeviceId d, doc::DeviceId g) const {
+    uint32_t x = d.value;
+    for (uint32_t depth = 0; depth <= doc::kMaxGroupDepth; ++depth) {
+      const auto it = derived->groupOf.find(x);
+      if (it == derived->groupOf.end()) return {};
+      if (it->second == g.value) return doc::DeviceId{x};
+      x = it->second;
+    }
+    return {};
+  }
   const std::vector<const doc::Wire*>& wiresOn(const doc::Track& t) const {
     static const std::vector<const doc::Wire*> none;
     const auto it = derived->trackWires.find(t.id.value);
@@ -744,10 +756,11 @@ struct Builder {
         if (port != (source ? doc::kGroupInPort : doc::kGroupOutPort)) return -1;
         return source ? 0 : static_cast<int32_t>(n) - 1;
       }
-      if (!d.valid() || !within(d, g.id)) return -1;  // PF.2: most of the track's wires, at once
+      const doc::DeviceId c = d.valid() ? childOf(d, g.id) : doc::DeviceId{};
+      if (!c.valid()) return -1;  // PF.2: most of the track's wires, at once
       for (size_t i = 1; i + 1 < n; ++i) {
         const Node& k = out.nodes[kids[i]];
-        if (k.device == d || (k.group && within(d, k.device))) return static_cast<int32_t>(i);
+        if (k.device == d || (k.group && k.device == c)) return static_cast<int32_t>(i);
       }
       return -1;
     };
@@ -1208,9 +1221,10 @@ struct Builder {
         auto kidOf = [&](doc::DeviceId d, std::string_view port, bool source) -> int32_t {
           if (d == g.id)
             return port == (source ? doc::kGroupInPort : doc::kGroupOutPort) ? (source ? 0 : static_cast<int32_t>(kids.size()) - 1) : -1;
-          if (!d.valid() || !within(d, g.id)) return -1;  // PF.2
+          const doc::DeviceId holder = d.valid() ? childOf(d, g.id) : doc::DeviceId{};  // (SW.P2: as circuitLayout's)
+          if (!holder.valid()) return -1;  // PF.2
           for (size_t i = 1; i + 1 < kids.size(); ++i)
-            if (kids[i].device == d || (doc::isGroupDevice(*members[i - 1]) && within(d, kids[i].device)))
+            if (kids[i].device == d || (doc::isGroupDevice(*members[i - 1]) && kids[i].device == holder))
               return static_cast<int32_t>(i);
           return -1;
         };

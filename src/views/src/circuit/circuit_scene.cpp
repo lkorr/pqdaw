@@ -330,26 +330,47 @@ void indexScene(CircuitScene& sc, const float* include, uint32_t junctionNetsFro
     for (uint32_t s = 0; s < sc.segments.size(); ++s)
       if (const SceneWire& w = sc.wires[sc.segments[s].wire]; w.net >= junctionNetsFrom && !w.cable)  // TX.cables: no dots
         netSegs[w.net].push_back(s);
-    std::vector<Point2> cand;
+    // SW.P2: the ends' directions gathered by sorting (a bus net of 64 feeds was candidates × segments), a segment's
+    // inside looked up among the net's vertical segments at the candidate's x and horizontal ones at its y.
+    struct End {
+      Point2 p;
+      uint8_t dir;
+    };
+    struct Run {
+      float at, lo, hi;  // a vertical run: x, y range; a horizontal one: y, x range
+    };
+    auto byPoint = [](const Point2& a, const Point2& b) { return a.x < b.x || (a.x == b.x && a.y < b.y); };
+    std::vector<End> ends;
+    std::vector<Run> vert, horiz;
+    auto runsAt = [](const std::vector<Run>& runs, float at, float v) {
+      auto it = std::lower_bound(runs.begin(), runs.end(), at, [](const Run& r, float x) { return r.at < x; });
+      for (; it != runs.end() && it->at == at; ++it)
+        if (v > it->lo && v < it->hi) return true;
+      return false;
+    };
     for (const auto& segs : netSegs) {
       if (segs.size() < 3) continue;
-      cand.clear();
+      ends.clear();
+      vert.clear();
+      horiz.clear();
       for (const uint32_t s : segs) {
         const uint32_t i = sc.segments[s].point;
-        cand.push_back(sc.points[i]);
-        cand.push_back(sc.points[i + 1]);
+        const Point2 a = sc.points[i], b = sc.points[i + 1];
+        ends.push_back({a, dirMask(a, b)});
+        if (!(a == b)) ends.push_back({b, dirMask(b, a)});
+        if (a.x == b.x) vert.push_back({a.x, std::min(a.y, b.y), std::max(a.y, b.y)});
+        else if (a.y == b.y) horiz.push_back({a.y, std::min(a.x, b.x), std::max(a.x, b.x)});
       }
-      std::sort(cand.begin(), cand.end(), [](const Point2& a, const Point2& b) { return a.x < b.x || (a.x == b.x && a.y < b.y); });
-      cand.erase(std::unique(cand.begin(), cand.end()), cand.end());
-      for (const Point2& c : cand) {
+      std::sort(ends.begin(), ends.end(), [&](const End& a, const End& b) { return byPoint(a.p, b.p); });
+      auto byAt = [](const Run& a, const Run& b) { return a.at < b.at; };
+      std::sort(vert.begin(), vert.end(), byAt);
+      std::sort(horiz.begin(), horiz.end(), byAt);
+      for (size_t k = 0; k < ends.size();) {
+        const Point2 c = ends[k].p;
         uint8_t mask = 0;
-        for (const uint32_t s : segs) {
-          const Point2 a = sc.points[sc.segments[s].point], b = sc.points[sc.segments[s].point + 1];
-          if (a == c) mask |= dirMask(c, b);
-          else if (b == c) mask |= dirMask(c, a);
-          else if (a.x == b.x && a.x == c.x && c.y > std::min(a.y, b.y) && c.y < std::max(a.y, b.y)) mask |= 4 | 8;
-          else if (a.y == b.y && a.y == c.y && c.x > std::min(a.x, b.x) && c.x < std::max(a.x, b.x)) mask |= 1 | 2;
-        }
+        for (; k < ends.size() && ends[k].p == c; ++k) mask |= ends[k].dir;
+        if (runsAt(vert, c.x, c.y)) mask |= 4 | 8;
+        if (runsAt(horiz, c.y, c.x)) mask |= 1 | 2;
         const int dirs = ((mask & 1) != 0) + ((mask & 2) != 0) + ((mask & 4) != 0) + ((mask & 8) != 0);
         if (dirs >= 3) {
           sc.junctions.push_back(c);

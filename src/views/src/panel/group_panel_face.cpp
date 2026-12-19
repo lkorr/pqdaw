@@ -590,6 +590,14 @@ bool GroupPanelFace::pollGhosts() {
   return true;
 }
 
+bool GroupPanelFace::ghostRects(std::vector<Rect>& out) {
+  if (popupRect() || (source_ && source_() != panel_)) return false;
+  const size_t first = out.size();
+  if (changedRects(out)) return true;
+  out.resize(first);
+  return false;
+}
+
 bool GroupPanelFace::tickElements() {
   bool changed = false;
   for (size_t i = 0; i < elements_.size(); ++i)
@@ -795,6 +803,27 @@ void GroupPanelFace::paintLive(ui::FacePainter& p, const FaceEnv& env) {
   // bug-mod-ghost: the ghost pass's target (made at the first ghost) and the responses whose reads tell a display's ghost.
   std::optional<GhostTarget> ghost;
   GroupResponses* responses = standIn ? nullptr : target_->responses();
+  // SW.P2: a partial repaint (the damage of the few controls a ghost or a voice moved) paints only the elements that
+  // reach its clip. An element draws inside its rect, a unit past it (a driven ring) and its own depth rings one step
+  // each further (what changedRects damages for it); the panel's rings of it (below) are made for every element
+  // (drawn_ is hit-tested) and clipped by the list.
+  const ui::ClipRect clip = p.drawList().clip();
+  const auto reaches = [&](const Rect& r, float out) {
+    return o0.x + (r.x1 + out) * sc >= static_cast<float>(clip.x0) && o0.x + (r.x0 - out) * sc <= static_cast<float>(clip.x1) &&
+           o0.y + (r.y1 + out) * sc >= static_cast<float>(clip.y0) && o0.y + (r.y0 - out) * sc <= static_cast<float>(clip.y1);
+  };
+  const bool whole = o0.x >= static_cast<float>(clip.x0) && o0.y >= static_cast<float>(clip.y0) &&
+                     o0.x + ws.x * sc <= static_cast<float>(clip.x1) && o0.y + ws.y * sc <= static_cast<float>(clip.y1);
+  const float aa = 3.0f + 2.0f / std::max(sc, 1e-3f);  // (the driven ring, anti-aliasing)
+  auto outside = [&](const Element& e, const Rect& r) {
+    if (whole || reaches(r, aa)) return false;
+    uint32_t own = 0;
+    for (const doc::Binding& b : e.desc().bindings)
+      if (b.bound() && b.kind == doc::BindingKind::Control) own = std::max<uint32_t>(own, static_cast<uint32_t>(target_->depthArcs(b).size()));
+    return own == 0 || !reaches(r, aa + kDepthStep * static_cast<float>(own) + kDepthHandle);
+  };
+  bool culled = false;
+  const bool hadDisplayGhost = displayGhost_;
   displayGhost_ = false;
   drawn_.clear();  // MD.4: this paint's rings
   for (size_t i = 0; i < elements_.size(); ++i) {
@@ -802,7 +831,9 @@ void GroupPanelFace::paintLive(ui::FacePainter& p, const FaceEnv& env) {
     Element& e = *elements_[i];
     const Rect r = e.rect();
     const Vec2 o{std::round(o0.x + r.x0 * sc), std::round(o0.y + r.y0 * sc)};
-    for (uint32_t layer = 0; layer < e.staticLayerCount(); ++layer) {
+    const bool skip = outside(e, r);
+    culled = culled || skip;
+    for (uint32_t layer = 0; !skip && layer < e.staticLayerCount(); ++layer) {
       const Rgba col = e.staticLayerColour(th, layer);
       if (ui::alphaOf(col) == 0) continue;
       bool drawn = false;
@@ -824,7 +855,8 @@ void GroupPanelFace::paintLive(ui::FacePainter& p, const FaceEnv& env) {
         ++stats_.direct;
       }
     }
-    ++stats_.drawn;
+    if (skip && standIn) continue;
+    if (!skip) ++stats_.drawn;
     if (standIn) {  // PF.2: its live layer as one swatch of its mean colour
       if (swatches_.size() != elements_.size()) swatches_.assign(elements_.size(), {});
       ee.hovered = ee.focused = false;
@@ -837,11 +869,11 @@ void GroupPanelFace::paintLive(ui::FacePainter& p, const FaceEnv& env) {
     ee.hovered = hovered_ == static_cast<int32_t>(i);
     ee.focused = focus_ == static_cast<int32_t>(i);
     if (responses != nullptr) responses->clearSawGhost();
-    e.paintLive(q, ee);
+    if (!skip) e.paintLive(q, ee);
     // bug-mod-ghost: the element's ghost over it, where live modulation has its values (or its response) now.
-    const bool sawGhost = responses != nullptr && responses->sawGhost();
+    const bool sawGhost = !skip && responses != nullptr && responses->sawGhost();
     displayGhost_ = displayGhost_ || sawGhost;
-    if (sawGhost || e.ghosted(*target_)) {
+    if (!skip && (sawGhost || e.ghosted(*target_))) {
       if (!ghost) ghost.emplace(*target_);
       ui::FacePainter g = p.at({o, sc});
       g.setGhost(Element::kGhostOpacity);
@@ -868,6 +900,7 @@ void GroupPanelFace::paintLive(ui::FacePainter& p, const FaceEnv& env) {
       paintDepthArcs(p, g.track, ringArcs_, th.face.body, hot, live);
     }
   }
+  if (culled) displayGhost_ = displayGhost_ || hadDisplayGhost;  // SW.P2: a display not painted keeps what it said
   if (responses != nullptr) responses->usePositions(target_.get(), false);  // (the ghost target goes now)
   // GU.5: a mod source's cable on the pointer: a hanging curve from its handle, the control a release wires outlined.
   if (cable_ >= 0 && static_cast<size_t>(cable_) < elements_.size()) {

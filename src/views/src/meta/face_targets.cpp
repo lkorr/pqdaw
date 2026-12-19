@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 
 #include "pq/document/devices.h"
 #include "pq/document/edit_ops.h"
@@ -40,6 +41,7 @@ const doc::Device* DocTarget::dev() const {
   if (now != seen_) {
     seen_ = now;
     seenDevice_ = now ? ctx_.findDevice(device_).device : nullptr;
+    values_.clear();
   }
   return seenDevice_;
 }
@@ -50,7 +52,10 @@ double DocTarget::value(size_t param) const {
   if (d == nullptr) return type_.params[param].def;
   for (const auto& [k, pos] : shown_)  // TL.6: an automated param at the playhead (a position: through its curve)
     if (k == param) return dsp::evalCurve(doc::metaParamCurve(*d, path_, type_, param), pos);
-  return doc::metaParamValue(*d, path_, type_, param);
+  if (values_.size() != type_.params.size()) values_.assign(type_.params.size(), std::numeric_limits<double>::quiet_NaN());
+  double& v = values_[param];
+  if (std::isnan(v)) v = doc::metaParamValue(*d, path_, type_, param);
+  return v;
 }
 
 bool DocTarget::showPosition(size_t param, std::optional<double> position) {
