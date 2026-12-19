@@ -91,8 +91,15 @@
           <DeviceChain>
             <Devices>
               <Operator Id="0" />
-              <Eq8 Id="1" />
-              <Eq8 Id="2" />
+              <Eq8 Id="1">
+                <On><Manual Value="true" /></On>
+                <GlobalGain><Manual Value="-2" /></GlobalGain>
+                <Bands.0><ParameterA><IsOn><Manual Value="true" /></IsOn><Mode><Manual Value="1" /></Mode><Freq><Manual Value="80" /></Freq><Gain><Manual Value="0" /></Gain><Q><Manual Value="0.71" /></Q></ParameterA></Bands.0>
+                <Bands.1><ParameterA><IsOn><Manual Value="true" /></IsOn><Mode><Manual Value="3" /></Mode><Freq><Manual Value="500" /></Freq><Gain><Manual Value="3" /></Gain><Q><Manual Value="2" /></Q></ParameterA></Bands.1>
+                <Bands.2><ParameterA><IsOn><Manual Value="false" /></IsOn><Mode><Manual Value="3" /></Mode><Freq><Manual Value="2000" /></Freq><Gain><Manual Value="0" /></Gain><Q><Manual Value="1" /></Q></ParameterA></Bands.2>
+                <Bands.3><ParameterA><IsOn><Manual Value="true" /></IsOn><Mode><Manual Value="7" /></Mode><Freq><Manual Value="12000" /></Freq><Gain><Manual Value="0" /></Gain><Q><Manual Value="0.71" /></Q></ParameterA></Bands.3>
+              </Eq8>
+              <Eq8 Id="2"><On><Manual Value="false" /></On></Eq8>
             </Devices>
           </DeviceChain>
         </DeviceChain>
@@ -193,7 +200,7 @@
           <Tempo><Manual Value="128" /><AutomationTarget Id="8" /></Tempo>
           <TimeSignature><Manual Value="201" /><AutomationTarget Id="10" /></TimeSignature>
         </Mixer>
-        <DeviceChain><Devices><Limiter Id="0" /></Devices></DeviceChain>
+        <DeviceChain><Devices><Limiter Id="0"><Ceiling><Manual Value="-1" /></Ceiling><Lookahead><Manual Value="2" /></Lookahead><Release><Manual Value="100" /></Release></Limiter></Devices></DeviceChain>
       </DeviceChain>
     </MasterTrack>
     <Locators>

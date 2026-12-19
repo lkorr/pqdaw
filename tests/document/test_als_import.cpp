@@ -18,6 +18,7 @@
 #include "edit_helpers.h"
 #include "pq/core/file_io.h"
 #include "pq/document/als_import.h"
+#include "pq/document/modules.h"
 #include "pq/document/samples.h"
 
 using namespace pq::doc;
@@ -117,7 +118,15 @@ TEST_CASE("als: the set read plain and gzip'd alike — tracks, mixer, clips, no
   CHECK(keys.volumeEnv.size() == 2);  // Live's default event is not a point
   CHECK(keys.otherEnvelopes == 1);
   CHECK(keys.sessionClips == 1);
-  CHECK(keys.devices == std::vector<std::string>{"Operator", "Eq8", "Eq8"});
+  {
+    std::vector<std::string> names;
+    for (const AlsDevice& d : keys.devices) names.push_back(d.name);
+    CHECK(names == std::vector<std::string>{"Operator", "Eq8", "Eq8"});
+    CHECK(keys.devices[1].on);
+    CHECK_FALSE(keys.devices[2].on);
+    CHECK(keys.devices[1].param("Bands.1/ParameterA/Freq", 0.0) == 500.0);
+    CHECK(keys.devices[1].param("GlobalGain", 0.0) == -2.0);
+  }
   REQUIRE(keys.clips.size() == 1);
   CHECK(keys.clips[0].notes.size() == 3);
   CHECK(s.tracks[2].clips.size() == 2);
@@ -238,9 +247,140 @@ TEST_CASE("als: imported as the project (one undo step) — groups nest, mixer a
   CHECK(rep.skippedAutomation == 1);
   REQUIRE(rep.missingSamples.size() == 1);
   CHECK(rep.missingSamples[0].find("gone.wav") != std::string::npos);
-  CHECK(std::find(rep.skippedDevices.begin(), rep.skippedDevices.end(), "Eq8 \xC3\x97" "2") != rep.skippedDevices.end());
-  CHECK(std::find(rep.skippedDevices.begin(), rep.skippedDevices.end(), "Limiter") != rep.skippedDevices.end());
+  // AL.2: the two EQ Eights, the return's Reverb and the master's Limiter as ours; the Operator listed.
+  CHECK(rep.devices == 4);
+  CHECK(rep.skippedDevices == std::vector<std::string>{"Operator"});
   CHECK(rep.lines().size() >= 4);
+  // What the devices became — the modules on the tracks' paths in order, the parameters in our units.
+  std::vector<const Device*> eqs;
+  for (const DevicePtr& d : keys.devices)
+    if (!d->group.valid() && d->name == "EQ") eqs.push_back(d.get());
+  REQUIRE(eqs.size() == 2);
+  CHECK(eqs[0]->active);
+  CHECK_FALSE(eqs[1]->active);
+  // Three bands on (the third was off in Live): HP 12 dB at 80 Hz, a bell at 500 Hz +3 dB Q 2, LP 48 dB at 12 kHz.
+  std::vector<const Device*> bands;
+  for (const DevicePtr& d : keys.devices)
+    if (d->name.rfind("Band", 0) == 0 && isGroupDevice(*d) && groupContains(keys.devices, eqs[0]->id, d->id)) bands.push_back(d.get());
+  REQUIRE(bands.size() == 3);
+  auto units = [&](const std::vector<DevicePtr>& list, DeviceId in, std::string_view name) {
+    for (const DevicePtr& d : list)
+      if (d->name == name && groupContains(list, in, d->id)) return valueBlockUnits(*d);
+    FAIL_CHECK("no " << std::string(name));
+    return 0.0;
+  };
+  CHECK(units(keys.devices, bands[0]->id, "Type") == doctest::Approx(1.0));
+  CHECK(units(keys.devices, bands[0]->id, "Frequency") == doctest::Approx(80.0).epsilon(1e-3));
+  CHECK(units(keys.devices, bands[1]->id, "Type") == doctest::Approx(4.0));
+  CHECK(units(keys.devices, bands[1]->id, "Frequency") == doctest::Approx(500.0).epsilon(1e-3));
+  CHECK(units(keys.devices, bands[1]->id, "Gain") == doctest::Approx(3.0).epsilon(1e-3));
+  CHECK(units(keys.devices, bands[1]->id, "Q") == doctest::Approx(2.0).epsilon(1e-3));
+  CHECK(units(keys.devices, bands[2]->id, "Type") == doctest::Approx(0.0));
+  CHECK(units(keys.devices, bands[2]->id, "Stages") == doctest::Approx(4.0));
+  CHECK(units(keys.devices, eqs[0]->id, "Output") == doctest::Approx(-2.0).epsilon(1e-3));
+  // The master's Limiter.
+  REQUIRE(p.master != nullptr);
+  const Device* lim = nullptr;
+  for (const DevicePtr& d : p.master->devices)
+    if (!d->group.valid() && d->name == "Limiter") lim = d.get();
+  REQUIRE(lim != nullptr);
+  CHECK(units(p.master->devices, lim->id, "Ceiling") == doctest::Approx(-1.0).epsilon(1e-3));
+  CHECK(units(p.master->devices, lim->id, "Lookahead") == doctest::Approx(0.006).epsilon(1e-3));
+  CHECK(units(p.master->devices, lim->id, "Release") == doctest::Approx(0.1).epsilon(1e-3));
+}
+
+// AL.2: every mapped device lands as its module with the converted parameters (an audio track of one each, in order).
+TEST_CASE("als: devices — Utility, Compressor (linear threshold → dB), Glue (its enums), Saturator, Auto Filter (a pitch "
+          "cutoff → Hz), Auto Pan (its Lfo record), Chorus-Ensemble, the legacy Flanger, EQ Three, Reverb; Operator listed") {
+  Fixture f;
+  AlsSet set;
+  AlsTrack t;
+  t.kind = AlsTrack::Kind::Audio;
+  t.id = 1;
+  t.name = "FX";
+  auto dev = [](std::string name, std::map<std::string, double> params) {
+    AlsDevice d;
+    d.name = std::move(name);
+    d.params = std::move(params);
+    return d;
+  };
+  t.devices = {dev("StereoGain", {{"Gain", 0.5}, {"StereoWidth", 2.0}, {"Balance", -0.5}}),
+               dev("Compressor2", {{"Threshold", 0.1}, {"Ratio", 3.0}, {"Attack", 5.0}, {"Release", 120.0}, {"Gain", 2.0}}),
+               dev("GlueCompressor", {{"Threshold", -12.0}, {"Ratio", 1.0}, {"Attack", 3.0}, {"Release", 2.0}, {"Makeup", 1.5}}),
+               dev("Saturator", {{"PreDrive", 6.0}, {"PostDrive", -3.0}, {"DryWet", 0.8}}),
+               dev("AutoFilter", {{"FilterType", 1.0}, {"Cutoff", 69.0}, {"LfoAmount", 50.0}, {"Lfo/Frequency", 2.0}}),
+               dev("AutoPan", {{"Lfo/LfoAmount", 0.75}, {"Lfo/Frequency", 3.0}, {"Lfo/Phase", 90.0}}),
+               dev("Chorus2", {{"Mode", 1.0}, {"Amount", 0.3}, {"DryWet", 0.4}}),
+               dev("Flanger", {{"DelayTime", 4.0}, {"Feedback", 0.5}, {"DryWet", 0.6}}),
+               dev("FilterEQ3", {{"GainLo", 0.5}, {"HighOn", 0.0}, {"FreqLo", 300.0}}),
+               dev("Reverb", {{"DecayTime", 3000.0}, {"PreDelay", 20.0}}),
+               dev("Operator", {})};
+  set.tracks.push_back(t);
+  ops::AlsImportOptions opt;
+  opt.replaceProject = true;
+  ops::AlsImportReport rep;
+  auto e = ops::importAls(f.doc(), f.store.ids(), set, opt, &rep);
+  REQUIRE_MESSAGE(e.ok(), (e.ok() ? "" : e.error().message));
+  commit(f.store, e);
+  CHECK(rep.devices == 10);
+  CHECK(rep.skippedDevices == std::vector<std::string>{"Operator"});
+  const Track& fx = *named(f.doc(), "FX");
+  std::vector<const Device*> mods;
+  for (const DevicePtr& d : fx.devices)
+    if (!d->group.valid()) mods.push_back(d.get());
+  std::vector<std::string> names;
+  for (const Device* d : mods) names.push_back(d->name);
+  CHECK(names == std::vector<std::string>{"Utility", "Compressor", "Compressor", "Saturator", "Auto Filter", "Auto Pan",
+                                          "Chorus-Ensemble", "Phaser-Flanger", "EQ Three", "Reverb"});
+  REQUIRE(mods.size() == 10);
+  auto u = [&](size_t i, std::string_view name) {  // the shallowest value block `name` of module i
+    const DeviceId root = mods[i]->id;
+    std::vector<DeviceId> level{root};
+    for (int depth = 0; depth < 8 && !level.empty(); ++depth) {
+      std::vector<DeviceId> next;
+      for (const DevicePtr& d : fx.devices)
+        if (std::find(level.begin(), level.end(), d->group) != level.end()) {
+          if (d->name == name && isValueDevice(*d)) return valueBlockUnits(*d);
+          if (isGroupDevice(*d)) next.push_back(d->id);
+        }
+      level = std::move(next);
+    }
+    FAIL_CHECK("no " << std::string(name));
+    return 0.0;
+  };
+  CHECK(u(0, "Gain") == doctest::Approx(-6.0206).epsilon(1e-3));
+  CHECK(u(0, "Width") == doctest::Approx(2.0).epsilon(1e-3));
+  CHECK(u(0, "Balance") == doctest::Approx(-0.5).epsilon(1e-3));
+  CHECK(u(1, "Threshold") == doctest::Approx(-20.0).epsilon(1e-3));
+  CHECK(u(1, "Ratio") == doctest::Approx(3.0).epsilon(1e-3));
+  CHECK(u(1, "Attack") == doctest::Approx(0.005).epsilon(1e-3));
+  CHECK(u(1, "Release") == doctest::Approx(0.12).epsilon(1e-3));
+  CHECK(u(1, "Makeup") == doctest::Approx(2.0).epsilon(1e-3));
+  CHECK(u(2, "Threshold") == doctest::Approx(-12.0).epsilon(1e-3));
+  CHECK(u(2, "Ratio") == doctest::Approx(4.0).epsilon(1e-3));
+  CHECK(u(2, "Attack") == doctest::Approx(0.001).epsilon(1e-3));
+  CHECK(u(2, "Release") == doctest::Approx(0.4).epsilon(1e-3));
+  CHECK(u(3, "Drive") == doctest::Approx(6.0).epsilon(1e-3));
+  CHECK(u(3, "Output") == doctest::Approx(-3.0).epsilon(1e-3));
+  CHECK(u(3, "Dry/Wet") == doctest::Approx(0.8).epsilon(1e-3));
+  CHECK(u(4, "Type") == doctest::Approx(1.0));
+  CHECK(u(4, "Frequency") == doctest::Approx(440.0).epsilon(1e-3));
+  CHECK(u(4, "LFO Amount") == doctest::Approx(0.5).epsilon(1e-3));
+  CHECK(u(4, "Rate") == doctest::Approx(2.0).epsilon(1e-3));
+  CHECK(u(5, "Amount") == doctest::Approx(0.75).epsilon(1e-3));
+  CHECK(u(5, "Rate") == doctest::Approx(3.0).epsilon(1e-3));
+  CHECK(u(5, "Stereo Phase") == doctest::Approx(0.25).epsilon(1e-3));
+  CHECK(u(6, "Mode") == doctest::Approx(1.0));
+  CHECK(u(6, "Amount") == doctest::Approx(0.3).epsilon(1e-3));
+  CHECK(u(6, "Dry/Wet") == doctest::Approx(0.4).epsilon(1e-3));
+  CHECK(u(7, "Mode") == doctest::Approx(1.0));
+  CHECK(u(7, "Time") == doctest::Approx(0.004).epsilon(1e-3));
+  CHECK(u(7, "Feedback") == doctest::Approx(0.5).epsilon(1e-3));
+  CHECK(u(8, "Low") == doctest::Approx(-6.0206).epsilon(1e-3));
+  CHECK(u(8, "Kill High") == doctest::Approx(1.0));
+  CHECK(u(8, "FreqLow") == doctest::Approx(300.0).epsilon(1e-3));
+  CHECK(u(9, "Decay") == doctest::Approx(3.0).epsilon(1e-3));
+  CHECK(u(9, "Predelay") == doctest::Approx(0.02).epsilon(1e-3));
 }
 
 TEST_CASE("als: appended after the project's tracks (a drop) keeps the project's timing when it has clips") {

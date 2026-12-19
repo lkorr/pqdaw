@@ -16,6 +16,8 @@
 #include "edit_common.h"
 #include "pq/core/file_io.h"
 #include "pq/document/input_map.h"
+#include "pq/document/modules.h"
+#include "pq/dsp/curve.h"
 
 namespace pq::doc {
 
@@ -54,6 +56,29 @@ Result<std::string> inflateAls(std::span<const uint8_t> bytes) {
   inflateEnd(&z);
   if (r != Z_STREAM_END) return Error{ErrorCode::Io, "the set's gzip stream is cut short", {}};
   return out;
+}
+
+// AL.2: every <Name><Manual Value="…"/> under `n` (four levels deep at most), by path ("Lfo/Frequency").
+void readParams(pugi::xml_node n, const std::string& prefix, int depth, AlsDevice& d) {
+  for (pugi::xml_node c : n.children()) {
+    if (c.type() != pugi::node_element) continue;
+    const std::string path = prefix.empty() ? std::string(c.name()) : prefix + "/" + c.name();
+    if (const pugi::xml_node m = c.child("Manual")) {
+      if (const pugi::xml_attribute v = m.attribute("Value")) {
+        const std::string_view t = v.value();
+        d.params[path] = t == "true" ? 1.0 : t == "false" ? 0.0 : v.as_double();
+      }
+      continue;
+    }
+    if (depth < 3 && c.first_child()) readParams(c, path, depth + 1, d);
+  }
+}
+AlsDevice deviceOf(pugi::xml_node n) {
+  AlsDevice d;
+  d.name = n.name();
+  readParams(n, {}, 0, d);
+  d.on = d.param("On", 1.0) >= 0.5;
+  return d;
 }
 
 // <X Value="…"/> under `n`.
@@ -200,11 +225,16 @@ AlsTrack trackOf(pugi::xml_node t, AlsTrack::Kind kind) {
     a.clips.push_back(clipOf(c, true));
   for (pugi::xml_node slot : seq.child("ClipSlotList").children("ClipSlot"))
     if (pugi::xml_node v = slot.child("ClipSlot").child("Value"); v && v.first_child()) ++a.sessionClips;
-  for (pugi::xml_node d : chain.child("DeviceChain").child("Devices").children()) a.devices.emplace_back(d.name());
+  for (pugi::xml_node d : chain.child("DeviceChain").child("Devices").children()) a.devices.push_back(deviceOf(d));
   return a;
 }
 
 }  // namespace
+
+double AlsDevice::param(std::string_view path, double fallback) const {
+  const auto it = params.find(std::string(path));
+  return it != params.end() && std::isfinite(it->second) ? it->second : fallback;
+}
 
 Result<AlsSet> parseAls(std::span<const uint8_t> bytes) {
   Result<std::string> xml = inflateAls(bytes);
@@ -322,8 +352,9 @@ std::vector<std::string> AlsImportReport::lines() const {
                              : "The set's tempo, time signatures, locators and loop were not applied (the project has clips)");
   if (sessionClips)
     v.push_back("Skipped " + count(sessionClips, "Session View clip", "Session View clips") + " (pqdaw has no Session View)");
+  if (devices) v.push_back(count(devices, "device", "devices") + " imported (Live's stock effects as their pqdaw counterparts)");
   if (!skippedDevices.empty()) {
-    std::string s = "Devices not imported (yet): ";
+    std::string s = "Devices not imported (no counterpart): ";
     for (size_t i = 0; i < skippedDevices.size(); ++i) s += (i ? ", " : "") + skippedDevices[i];
     v.push_back(s);
   }
@@ -443,11 +474,8 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
     e.tracks.push_back(id);
     rep.sessionClips += t.sessionClips;
     rep.skippedAutomation += t.otherEnvelopes;
-    for (const std::string& d : t.devices) ++devices[d];
   }
-  for (const std::string& d : set.master.devices) ++devices[d];
   rep.skippedAutomation += set.master.otherEnvelopes;
-  for (const auto& [name, n] : devices) rep.skippedDevices.push_back(n > 1 ? name + " \xC3\x97" + std::to_string(n) : name);
 
   // 3. Mixer: volume, pan, mute, solo, sends; the master's volume and pan; volume / pan automation.
   auto mixer = [&](const AlsTrack& t, TrackId id, bool master) -> Status {
@@ -593,6 +621,206 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
       PQ_DOC_TRY(take(AddClip{id, nullptr, std::make_shared<const AudioClip>(std::move(a)), {}}));
       ++rep.audioClips;
     }
+  }
+  // 5. AL.2: the devices, onto each track's path in their order: Live's stock effects as our modules, parameters in our
+  // units; the others named in the report.
+  {
+    std::map<std::string, uint32_t> skipped;
+    auto member = [&](DeviceId root, std::string_view name) -> DeviceId {  // the shallowest member named so
+      const DeviceLoc loc = findDevice(*sc.snap, root);
+      if (loc.device == nullptr) return {};
+      std::vector<DeviceId> level{root};
+      for (int depth = 0; depth < 8 && !level.empty(); ++depth) {
+        std::vector<DeviceId> next;
+        for (const DevicePtr& d : loc.track->devices)
+          if (std::find(level.begin(), level.end(), d->group) != level.end()) {
+            if (d->name == name) return d->id;
+            if (isGroupDevice(*d)) next.push_back(d->id);
+          }
+        level = std::move(next);
+      }
+      return {};
+    };
+    // Value block `name` of `root` to `units` (its curve's units, clamped to its range); a value it has not: left alone.
+    auto setUnits = [&](DeviceId root, std::string_view name, double units) -> Status {
+      const DeviceId v = member(root, name);
+      const Device* dev = v.valid() ? findDevice(*sc.snap, v).device : nullptr;
+      const dsp::Curve* cv = dev != nullptr ? dev->curve(kValueParam) : nullptr;
+      if (cv == nullptr || !std::isfinite(units)) return ok();
+      const double u = std::clamp(units, std::min(cv->min, cv->max), std::max(cv->min, cv->max));
+      return take(SetDeviceParam{v, std::string(kValueParam), dsp::curvePosition(*cv, dsp::curveOutput(*cv, u), 0.0)});
+    };
+    auto dbOf = [](double linear) { return linear > 1e-9 ? 20.0 * std::log10(linear) : -200.0; };
+    auto pick = [](double v, std::initializer_list<double> table) {
+      const size_t i = static_cast<size_t>(std::clamp<long>(std::lround(v), 0, static_cast<long>(table.size()) - 1));
+      return *(table.begin() + i);
+    };
+    // Live's AutoFilter cutoff: a pitch (MIDI note) → Hz.
+    auto noteHz = [](double note) { return 440.0 * std::exp2((note - 69.0) / 12.0); };
+    auto add = [&](TrackId track, const char* key, DeviceId& m) -> Status {
+      EditResult a = addDevice(*sc.snap, ids, track, std::string(kModuleItemPrefix) + key, DeviceKind::AudioEffect, kAppend);
+      if (!a) return std::move(a).error();
+      m = a->devices.empty() ? DeviceId{} : a->devices.front();
+      return takeAll(a);
+    };
+    // The LFO inside Auto Pan / Auto Filter / Chorus-Ensemble from Live's Lfo record (Hz rates only; a synced one keeps
+    // ours).
+    auto lfo = [&](DeviceId m, const AlsDevice& d) -> Status {
+      if (d.param("Lfo/RateType", 0.0) < 0.5) PQ_DOC_TRY(setUnits(m, "Rate", d.param("Lfo/Frequency", 1.0)));
+      PQ_DOC_TRY(setUnits(m, "Stereo Phase", std::fmod(d.param("Lfo/Phase", 180.0), 360.0) / 360.0));
+      return ok();
+    };
+    auto place = [&](TrackId track, const AlsDevice& d) -> Result<bool> {
+      const std::string& n = d.name;
+      DeviceId m;
+      if (n == "StereoGain") {
+        PQ_DOC_TRY(add(track, "utility", m));
+        PQ_DOC_TRY(setUnits(m, "Gain", dbOf(d.param("Gain", 1.0))));
+        PQ_DOC_TRY(setUnits(m, "Width", d.param("StereoWidth", 1.0)));
+        PQ_DOC_TRY(setUnits(m, "Balance", d.param("Balance", 0.0)));
+        PQ_DOC_TRY(setUnits(m, "Mono", d.param("Mono", 0.0)));
+        PQ_DOC_TRY(setUnits(m, "Mute", d.param("Mute", 0.0)));
+        PQ_DOC_TRY(setUnits(m, "Phase L", d.param("PhaseInvertL", 0.0)));
+        PQ_DOC_TRY(setUnits(m, "Phase R", d.param("PhaseInvertR", 0.0)));
+      } else if (n == "Eq8") {
+        PQ_DOC_TRY(add(track, "eq", m));
+        // Our EQ's default bands go; each band Live has on comes as one of ours (its Mode: the type, a cut's slope the
+        // stages; ParameterA: the stereo / left setting).
+        std::vector<DeviceId> old;
+        for (const DevicePtr& x : findDevice(*sc.snap, m).track->devices)
+          if (x->name.rfind("Band ", 0) == 0 && groupContains(findDevice(*sc.snap, m).track->devices, m, x->id)) old.push_back(x->id);
+        for (const DeviceId b : old) {
+          EditResult rb = removeBand(*sc.snap, ids, b);
+          PQ_DOC_TRY(takeAll(rb));
+        }
+        struct Mode {
+          uint32_t type, stages;
+        };
+        constexpr Mode kModes[] = {{1, 4}, {1, 1}, {5, 1}, {4, 1}, {3, 1}, {6, 1}, {0, 1}, {0, 4}};
+        for (int i = 0; i < 8; ++i) {
+          const std::string b = "Bands." + std::to_string(i) + "/ParameterA/";
+          if (d.param(b + "IsOn", 0.0) < 0.5) continue;
+          const Mode md = kModes[std::clamp<long>(std::lround(d.param(b + "Mode", 3.0)), 0, 7)];
+          EditResult ab = addBand(*sc.snap, ids, m, 1, md.type, d.param(b + "Freq", 1000.0), d.param(b + "Gain", 0.0));
+          if (!ab) return std::move(ab).error();
+          const DeviceId band = ab->devices.empty() ? DeviceId{} : ab->devices.front();
+          PQ_DOC_TRY(takeAll(ab));
+          if (!band.valid()) continue;
+          PQ_DOC_TRY(setUnits(band, "Q", d.param(b + "Q", 0.7071)));
+          if (md.stages != 1) {
+            EditResult st = setBandStages(*sc.snap, band, md.stages);
+            PQ_DOC_TRY(takeAll(st));
+          }
+        }
+        PQ_DOC_TRY(setUnits(m, "Output", d.param("GlobalGain", 0.0)));
+      } else if (n == "FilterEQ3") {
+        // (Live's EQ Three, by its documented parameter names — no set of ours had one to check against.)
+        PQ_DOC_TRY(add(track, "eq_three", m));
+        PQ_DOC_TRY(setUnits(m, "Low", dbOf(d.param("GainLo", 1.0))));
+        PQ_DOC_TRY(setUnits(m, "Mid", dbOf(d.param("GainMid", 1.0))));
+        PQ_DOC_TRY(setUnits(m, "High", dbOf(d.param("GainHi", 1.0))));
+        PQ_DOC_TRY(setUnits(m, "Kill Low", d.param("LowOn", 1.0) >= 0.5 ? 0.0 : 1.0));
+        PQ_DOC_TRY(setUnits(m, "Kill Mid", d.param("MidOn", 1.0) >= 0.5 ? 0.0 : 1.0));
+        PQ_DOC_TRY(setUnits(m, "Kill High", d.param("HighOn", 1.0) >= 0.5 ? 0.0 : 1.0));
+        PQ_DOC_TRY(setUnits(m, "FreqLow", d.param("FreqLo", 250.0)));
+        PQ_DOC_TRY(setUnits(m, "FreqHigh", d.param("FreqHi", 2500.0)));
+      } else if (n == "Compressor2") {
+        PQ_DOC_TRY(add(track, "compressor", m));
+        PQ_DOC_TRY(setUnits(m, "Threshold", dbOf(d.param("Threshold", 0.1))));
+        PQ_DOC_TRY(setUnits(m, "Ratio", d.param("Ratio", 4.0)));
+        PQ_DOC_TRY(setUnits(m, "Attack", d.param("Attack", 2.0) / 1000.0));
+        PQ_DOC_TRY(setUnits(m, "Release", d.param("Release", 50.0) / 1000.0));
+        PQ_DOC_TRY(setUnits(m, "Auto", d.param("AutoReleaseControlOnOff", 0.0)));
+        PQ_DOC_TRY(setUnits(m, "Makeup", d.param("Gain", 0.0)));
+        PQ_DOC_TRY(setUnits(m, "Knee", d.param("Knee", 6.0)));
+        PQ_DOC_TRY(setUnits(m, "Dry/Wet", d.param("DryWet", 1.0)));
+        PQ_DOC_TRY(setUnits(m, "Lookahead", pick(d.param("LookAhead", 0.0), {0.0, 0.001, 0.010})));
+        const double model = d.param("Model", 0.0);  // Peak, RMS, Expand
+        PQ_DOC_TRY(setUnits(m, "Detector", model >= 0.5 && model < 1.5 ? 1.0 : 0.0));
+        PQ_DOC_TRY(setUnits(m, "Law", model >= 1.5 ? 1.0 : 0.0));
+      } else if (n == "GlueCompressor") {
+        PQ_DOC_TRY(add(track, "compressor", m));
+        PQ_DOC_TRY(setUnits(m, "Threshold", d.param("Threshold", 0.0)));
+        PQ_DOC_TRY(setUnits(m, "Ratio", pick(d.param("Ratio", 0.0), {2.0, 4.0, 10.0})));
+        PQ_DOC_TRY(setUnits(m, "Attack", pick(d.param("Attack", 0.0), {0.00001, 0.0001, 0.0003, 0.001, 0.003, 0.01, 0.03})));
+        const double rel = d.param("Release", 0.0);
+        if (rel >= 5.5) PQ_DOC_TRY(setUnits(m, "Auto", 1.0));
+        else PQ_DOC_TRY(setUnits(m, "Release", pick(rel, {0.1, 0.2, 0.4, 0.6, 0.8, 1.2})));
+        PQ_DOC_TRY(setUnits(m, "Makeup", d.param("Makeup", 0.0)));
+        PQ_DOC_TRY(setUnits(m, "Dry/Wet", d.param("DryWet", 1.0)));
+      } else if (n == "Limiter") {
+        PQ_DOC_TRY(add(track, "limiter", m));
+        PQ_DOC_TRY(setUnits(m, "Gain", d.param("Gain", 0.0)));
+        PQ_DOC_TRY(setUnits(m, "Ceiling", d.param("Ceiling", -0.3)));
+        PQ_DOC_TRY(setUnits(m, "Release", d.param("Release", 300.0) / 1000.0));
+        PQ_DOC_TRY(setUnits(m, "Auto", d.param("AutoRelease", 1.0)));
+        PQ_DOC_TRY(setUnits(m, "Lookahead", pick(d.param("Lookahead", 1.0), {0.0015, 0.003, 0.006})));
+      } else if (n == "Saturator") {
+        PQ_DOC_TRY(add(track, "saturator", m));
+        PQ_DOC_TRY(setUnits(m, "Drive", d.param("PreDrive", 0.0)));
+        PQ_DOC_TRY(setUnits(m, "Output", d.param("PostDrive", 0.0)));
+        PQ_DOC_TRY(setUnits(m, "Dry/Wet", d.param("DryWet", 1.0)));
+      } else if (n == "AutoFilter") {
+        PQ_DOC_TRY(add(track, "auto_filter", m));
+        // Type: lowpass, highpass, bandpass, notch (Morph keeps ours); Slope on: 24 dB (2 stages), off: 12.
+        const double type = d.param("FilterType", 0.0);
+        if (type < 3.5) PQ_DOC_TRY(setUnits(m, "Type", pick(type, {0.0, 1.0, 2.0, 3.0})));
+        PQ_DOC_TRY(setUnits(m, "Stages", d.param("Slope", 1.0) >= 0.5 ? 2.0 : 1.0));
+        PQ_DOC_TRY(setUnits(m, "Frequency", noteHz(d.param("Cutoff", 100.0))));
+        // Resonance 0 … 1.25 → Q 0.707 … ≈ 9 (an approximation: Live's resonance is its own scale).
+        PQ_DOC_TRY(setUnits(m, "Q", 0.7071 * std::exp2(3.0 * d.param("Resonance", 0.0))));
+        PQ_DOC_TRY(setUnits(m, "Drive", d.param("Drive", 0.0)));
+        PQ_DOC_TRY(setUnits(m, "Attack", d.param("Attack", 6.0) / 1000.0));
+        PQ_DOC_TRY(setUnits(m, "Release", d.param("Release", 200.0) / 1000.0));
+        PQ_DOC_TRY(setUnits(m, "LFO Amount", d.param("LfoAmount", 0.0) / 100.0));
+        PQ_DOC_TRY(lfo(m, d));
+      } else if (n == "AutoPan") {
+        PQ_DOC_TRY(add(track, "auto_pan", m));
+        PQ_DOC_TRY(setUnits(m, "Amount", d.param("Lfo/LfoAmount", 1.0)));
+        PQ_DOC_TRY(setUnits(m, "Invert", d.param("Lfo/LfoInvert", 0.0)));
+        PQ_DOC_TRY(lfo(m, d));
+      } else if (n == "Chorus2") {
+        PQ_DOC_TRY(add(track, "chorus", m));
+        PQ_DOC_TRY(setUnits(m, "Mode", d.param("Mode", 0.0)));
+        PQ_DOC_TRY(setUnits(m, "Rate", d.param("Rate", 1.0)));
+        PQ_DOC_TRY(setUnits(m, "Amount", d.param("Amount", 0.5)));
+        PQ_DOC_TRY(setUnits(m, "Feedback", d.param("Feedback", 0.0)));
+        PQ_DOC_TRY(setUnits(m, "Invert", d.param("InvertFeedback", 0.0)));
+        PQ_DOC_TRY(setUnits(m, "Width", d.param("Width", 1.0)));
+        PQ_DOC_TRY(setUnits(m, "High-pass", d.param("HighpassEnabled", 0.0) >= 0.5 ? d.param("HighpassFrequency", 20.0) : 20.0));
+        PQ_DOC_TRY(setUnits(m, "Warmth", d.param("Warmth", 0.0)));
+        PQ_DOC_TRY(setUnits(m, "Dry/Wet", d.param("DryWet", 0.5)));
+      } else if (n == "Flanger") {
+        PQ_DOC_TRY(add(track, "phaser", m));
+        PQ_DOC_TRY(setUnits(m, "Mode", 1.0));
+        PQ_DOC_TRY(setUnits(m, "Time", d.param("DelayTime", 2.5) / 1000.0));
+        PQ_DOC_TRY(setUnits(m, "Feedback", d.param("Feedback", 0.0)));
+        PQ_DOC_TRY(setUnits(m, "Invert", d.param("FeedbackSign", 0.0)));
+        PQ_DOC_TRY(setUnits(m, "LFO Amount", d.param("LfoAmount", 0.5)));
+        PQ_DOC_TRY(setUnits(m, "Safe Bass", d.param("Hipass", 5.0)));
+        PQ_DOC_TRY(setUnits(m, "Dry/Wet", d.param("DryWet", 1.0)));
+      } else if (n == "Reverb") {
+        PQ_DOC_TRY(add(track, "reverb", m));
+        PQ_DOC_TRY(setUnits(m, "Decay", d.param("DecayTime", 2000.0) / 1000.0));
+        PQ_DOC_TRY(setUnits(m, "Predelay", d.param("PreDelay", 2.5) / 1000.0));
+      } else {
+        return false;
+      }
+      if (!d.on) PQ_DOC_TRY(take(SetDeviceActive{m, false}));
+      return true;
+    };
+    auto chain = [&](const AlsTrack& t, TrackId id) -> Status {
+      for (const AlsDevice& d : t.devices) {
+        Result<bool> placed = place(id, d);
+        if (!placed) return std::move(placed).error();
+        if (*placed) ++rep.devices;
+        else ++skipped[d.name];
+      }
+      return ok();
+    };
+    for (const auto& [t, id] : made) PQ_DOC_TRY(chain(*t, id));
+    if (p.master) PQ_DOC_TRY(chain(set.master, p.master->id));
+    for (const auto& [name, n] : skipped) rep.skippedDevices.push_back(n > 1 ? name + " \xC3\x97" + std::to_string(n) : name);
   }
   batchOf(e).commands = std::move(sc.done);
   if (report != nullptr) *report = std::move(rep);
