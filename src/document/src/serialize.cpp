@@ -1863,8 +1863,13 @@ private:
     }
     // GU.5: the groups' panel windows, only when there are any (files without them are unchanged).
     std::vector<std::pair<uint32_t, PanelWindowView>> pw;
+    std::vector<uint32_t> deviceIds;  // SW.B1: exactly what the reader accepts (no track ids)
+    forEachTrack(p, [&](const Track& t, const Track*) {
+      for (const DevicePtr& d : t.devices) deviceIds.push_back(d->id.value);
+    });
+    std::sort(deviceIds.begin(), deviceIds.end());
     for (const auto& [id, win] : v.panelWindows)
-      if (live(entityIds, id) && !win.empty()) pw.emplace_back(id, win);
+      if (live(deviceIds, id) && !win.empty()) pw.emplace_back(id, win);
     std::sort(pw.begin(), pw.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
     if (!pw.empty()) {
       w_.key("panels");
@@ -4670,19 +4675,18 @@ private:
           json::fail(el, "duplicate view entry for this id", ErrorCode::InvalidArgument, e.pos);
       }
     }
-    if (!raw.windows.empty()) {  // GU.5: by group id
-      std::vector<uint32_t> groupIds;
+    if (!raw.windows.empty()) {  // GU.5: by device id (a group's window; SW.B1: any device face's folds, SM.9)
+      std::vector<uint32_t> deviceIds;
       forEachTrack(p, [&](const Track& t, const Track*) {
-        for (const DevicePtr& d : t.devices)
-          if (isGroupDevice(*d)) groupIds.push_back(d->id.value);
+        for (const DevicePtr& d : t.devices) deviceIds.push_back(d->id.value);
       });
-      std::sort(groupIds.begin(), groupIds.end());
+      std::sort(deviceIds.begin(), deviceIds.end());
       const PathSeg list(&at, "panels");
       for (size_t i = 0; i < raw.windows.size(); ++i) {
         const RawWindow& e = raw.windows[i];
         const PathSeg el(&list, i);
-        if (!std::binary_search(groupIds.begin(), groupIds.end(), e.id))
-          json::fail(PathSeg(&el, "id"), "no group has this id", ErrorCode::InvalidArgument, e.pos);
+        if (!std::binary_search(deviceIds.begin(), deviceIds.end(), e.id))
+          json::fail(PathSeg(&el, "id"), "no device has this id", ErrorCode::InvalidArgument, e.pos);
         if (!v.panelWindows.emplace(e.id, e.win).second)
           json::fail(el, "duplicate view entry for this id", ErrorCode::InvalidArgument, e.pos);
       }

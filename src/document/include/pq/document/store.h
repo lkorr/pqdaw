@@ -117,7 +117,7 @@ inline float patchPinQuantise(float radians) noexcept { return patchPinRadians(p
 // GU.5 (docs/plans/GU.md "Panels and the panel window"): a group's PANEL WINDOW in the project patch view — open or not,
 // minimised (its title bar only), in edit or play mode, and where it floats over the canvas: its top-left from the
 // canvas's top-left and its size, logical px (w, h 0: not placed yet, the view's default). View state like a nudge
-// (saved with the project as the view's optional "panels", not undoable). Key: the group's device id.
+// (saved with the project as the view's optional "panels", not undoable). Key: the device id (a group's window; any device face's folds).
 // SM.9: the entry also keeps the panel's FOLD sections the user opened or folded (pq/document/panel.h foldLayout), in
 // every host of the panel (its block, its window, the Device view): `folds` (fold element id, open), sorted by id. Saved
 // as the entry's optional "folds": [[id, 0 | 1], …].
