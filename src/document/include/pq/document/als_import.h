@@ -21,13 +21,25 @@
 //   AL.2: each track's DEVICES onto its path in order, Live's stock effects as our modules with their parameters in
 //   our units (importAls's table: Utility, EQ Eight → EQ, EQ Three, Compressor and Glue Compressor → Compressor, Limiter,
 //   Saturator, Auto Filter, Auto Pan, Chorus-Ensemble, the legacy Flanger → Phaser-Flanger, Reverb); a device switched
-//   off comes in switched off. Instruments, racks, plug-ins and everything else are listed in the report, not imported.
-//   The report counts what was imported and names what was not: session clips, devices, missing samples, automation
-//   of other parameters.
+//   off comes in switched off. Everything else is listed in the report, not imported.
+//   AL.3: and Simpler / Sampler → our Sampler (its sample found as an audio clip's; root and detune, start / end, loop,
+//   playback mode, warp, transpose, gain, filter, amp envelope, voices and glide; a Sampler of several zones → an
+//   Instrument Rack of one Sampler per zone with its key / velocity zone); Drum Rack → Drum Sampler (a pad per branch
+//   on its key, with its Simpler, name, volume / pan, choke group and the effects after it); Instrument / Audio Effect
+//   Racks → racks (racks.h: parallel chain groups) with the chains' devices, mixers, activators, solos, zones and the
+//   macros mapped onto the same parameters over the same ranges (converted to our units); PhaserNew → Phaser-Flanger;
+//   Delay → an Audio Effect Rack of a dry chain and a wet chain (Delay Tap, its filter as an EQ band, the feedback a
+//   Utility looped back into the Delay Tap); VST3 plug-ins by class id (installed: the scanner's description and the
+//   stored state, AlsImportReport::pluginStates; else a placeholder the host shows as missing); every mapped
+//   parameter's arrangement automation as a lane on our parameter (values converted; a plug-in's by parameter id).
+//   The report counts what was imported and names what was not: session clips, devices, missing samples, missing
+//   plug-ins, macro mappings and automation of other parameters.
 //
 // Cost: linear in the XML (pugixml's in-place parse) and the notes. Not RT code (UI thread).
 
 #include <cstdint>
+#include <functional>
+#include <optional>
 #include <span>
 #include <map>
 #include <string>
@@ -75,12 +87,70 @@ struct AlsClip {
 };
 // AL.2: a device of a track's chain: its element name ("Eq8", "Compressor2", "PluginDevice" …), its On switch and every
 // parameter Live stores as <Name><Manual Value="…"/>, by path below the device ("Gain", "Lfo/Frequency",
-// "Bands.0/ParameterA/Freq"; booleans 1 / 0), four levels deep at most.
+// "Bands.0/ParameterA/Freq", "Filter/Slot/Value/SimplerFilter/Freq"; booleans 1 / 0), seven levels deep at most (not
+// into a rack's branches, a sampler's sample map or a plug-in's description: those are read below).
+// AL.3: what more a device carries —
+//   macro maps   a parameter mapped to a macro of the rack holding the device: its <KeyMidi> on channel 16 names the
+//                macro (NoteOrController, 0 …), its <MidiControllerRange> the mapped range in the parameter's units
+//   automation   a parameter's arrangement envelope (its AutomationTarget id in the track's envelopes), in its units
+//   chains       a rack's (InstrumentGroupDevice, AudioEffectGroupDevice, DrumGroupDevice) branches; its macros are
+//                the params "MacroControls.<k>" (0 … 127), their names macroNames
+//   parts        a Simpler's / Sampler's samples (MultiSampleMap/SampleParts)
+//   plug-in      a PluginDevice's VST3 class id (Vst3PluginInfo/Uid: four int32 fields), name, kind and its stored
+//                processor / controller state; its parameters' automation by plug-in parameter id
+struct AlsMacroMap {
+  int32_t macro = 0;          // 0 … 15
+  double min = 0.0, max = 1.0;  // the parameter's units
+};
+struct AlsSamplePart {
+  std::string name, path, relativePath;  // FileRef, as for audio clips
+  int32_t keyMin = 0, keyMax = 127, keyFadeMin = 0, keyFadeMax = 127;
+  int32_t velMin = 1, velMax = 127, velFadeMin = 1, velFadeMax = 127;
+  int32_t rootKey = 60;
+  double detune = 0.0;              // cents
+  double volume = 1.0, pan = 0.0;   // linear, −1 … 1
+  double start = 0.0, end = 0.0;    // frames of the sample (SampleStart / SampleEnd)
+  double frames = 0.0, rate = 0.0;  // DefaultDuration / DefaultSampleRate (0: unknown)
+  int32_t loopMode = 0;             // SustainLoop Mode: 0 off, 1 forward, 2 back-and-forth (others: off)
+  double loopStart = 0.0, loopEnd = 0.0;  // frames
+  bool warped = false;
+  int32_t warpMode = 0;             // as AlsClip::warpMode
+  std::vector<double> slices;       // SlicePoints, seconds
+};
+struct AlsChain;
 struct AlsDevice {
   std::string name;
+  std::string userName;  // the device's own name in Live ("" = its default)
   bool on = true;
   std::map<std::string, double> params;
+  std::map<std::string, AlsMacroMap> macroMaps;
+  std::map<std::string, std::vector<AlsPoint>> automation;
+  // racks
+  std::vector<AlsChain> chains;
+  std::vector<std::string> macroNames;  // MacroDisplayNames.<k> ("" = Live's default)
+  uint32_t returnChains = 0;            // a rack's return chains (not imported)
+  // Simpler / Sampler
+  std::vector<AlsSamplePart> parts;
+  // PluginDevice
+  std::string pluginFormat;  // "vst3"; "vst2" / "au": a format we do not host
+  std::string pluginUid;     // VST3: the class id as 32 hex digits (pq/document/model.h PluginRef::uid)
+  std::string pluginName;
+  bool pluginInstrument = false;
+  std::vector<uint8_t> processorState, controllerState;
+  std::map<uint32_t, std::vector<AlsPoint>> pluginAutomation;  // by parameter id, values 0 … 1
   double param(std::string_view path, double fallback) const;
+};
+// AL.3: a rack's branch (chain).
+struct AlsChain {
+  std::string name;
+  std::vector<AlsDevice> devices;
+  double volume = 1.0, pan = 0.0;  // its mixer: linear gain, −1 … 1
+  bool on = true, solo = false;
+  int32_t key = -1;    // a drum pad's MIDI key (Live's ReceivingNote is 128 − key); −1: not a drum pad
+  int32_t choke = 0;   // a drum pad's choke group (0: none)
+  int32_t keyMin = 0, keyMax = 127, keyFadeMin = 0, keyFadeMax = 127;
+  int32_t velMin = 1, velMax = 127, velFadeMin = 1, velFadeMax = 127;
+  int32_t selMin = 0, selMax = 0, selFadeMin = 0, selFadeMax = 0;  // BranchSelectorRange
 };
 struct AlsTrack {
   enum class Kind : uint8_t { Midi, Audio, Group, Return, Master };
@@ -127,7 +197,16 @@ struct AlsImportOptions {
   std::string alsDir;           // the .als's folder (relative sample paths, its Samples folder)
   std::string projectDir;       // where sample paths are stored relative to (empty: absolute)
   SampleProbeFn probe;          // what a sample file is (frames, rate, channels); unset: audio clips are skipped
+  // AL.3: the installed plug-in of `format` with class id `uid` (the scanner's; nullopt: not installed — the device
+  // comes in as a placeholder of that id, which the host shows as missing and bypasses). Unset: none installed.
+  std::function<std::optional<PluginRef>(std::string_view format, std::string_view uid)> findPlugin;
 };
+
+// AL.3: a VST3 plug-in's state as the host's PluginInstance loads it (pq/plugins/instance.h saveState: "PQPS", the
+// length and text of "vst3:<uid>", then the VST3 part — "PQPS", the processor state's length and bytes, the controller
+// state's length and bytes).
+std::vector<uint8_t> vst3StateBlob(std::string_view uid, std::span<const uint8_t> processor,
+                                   std::span<const uint8_t> controller);
 
 struct AlsImportReport {
   uint32_t tracks = 0, returns = 0, groups = 0;
@@ -138,6 +217,11 @@ struct AlsImportReport {
   std::vector<std::string> missingSamples;     // as the set names them
   uint32_t devices = 0;                        // AL.2: devices mapped onto ours
   std::vector<std::string> skippedDevices;     // "Operator ×2", … (no counterpart: not imported)
+  uint32_t deviceAutomation = 0;               // AL.3: device-parameter envelopes imported as lanes
+  uint32_t macroMappings = 0, skippedMacroMappings = 0;  // AL.3: macro → parameter mappings made / not made
+  std::vector<std::string> missingPlugins;     // AL.3: VST3 plug-ins not installed (imported as placeholders)
+  // AL.3: the stored states of the imported VST3 plug-ins (vst3StateBlob), for the host to load into each instance.
+  std::vector<std::pair<DeviceId, std::vector<uint8_t>>> pluginStates;
   std::vector<std::string> notes_;             // anything else (a time signature we cannot hold …)
   // One line per item, for the import report dialog / the log.
   std::vector<std::string> lines() const;

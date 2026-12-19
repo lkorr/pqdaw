@@ -1,6 +1,7 @@
 // AL.1: Ableton Live Sets (pq/document/als_import.h) — the hand-written set tests/document/fixtures/als/small_set.xml,
 // read plain and gzip'd (as Live writes it), then imported into the document fixture: replacing the project (File →
-// Import Ableton Set) and appended after its tracks (a drop), each one undo step.
+// Import Ableton Set) and appended after its tracks (a drop), each one undo step. AL.3: instruments_set.xml — Simpler /
+// Sampler, Drum Rack, racks + macros, PhaserNew, Delay, VST3, device automation — one case per mapping.
 
 #include <doctest/doctest.h>
 
@@ -8,6 +9,8 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <memory>
+#include <optional>
 #include <random>
 #include <sstream>
 #include <string>
@@ -18,7 +21,15 @@
 #include "edit_helpers.h"
 #include "pq/core/file_io.h"
 #include "pq/document/als_import.h"
+#include "pq/document/devices.h"
+#include "pq/document/drum_kit.h"
+#include "pq/document/lower.h"
+#include "pq/document/meta.h"
 #include "pq/document/modules.h"
+#include "pq/document/plugin_devices.h"
+#include "pq/document/racks.h"
+#include "pq/meta/registry.h"
+#include "pq/meta/sampler.h"
 #include "pq/document/samples.h"
 
 using namespace pq::doc;
@@ -400,4 +411,411 @@ TEST_CASE("als: appended after the project's tracks (a drop) keeps the project's
   CHECK_FALSE(rep.timingImported);
   CHECK(rep.missingSamples.size() == 2);
   REQUIRE(named(f.doc(), "Lead") != nullptr);  // the project's own tracks stay
+}
+
+// ---- AL.3: instruments, racks, plug-ins, device automation (tests/document/fixtures/als/instruments_set.xml) --------
+
+namespace {
+
+constexpr std::string_view kPannerUid = "01EFCDAB8291EBFA1122334455667788";  // the fixture's installed VST3
+
+struct Imported {
+  Fixture f;
+  ops::AlsImportReport rep;
+  Imported() {
+    const fs::path dir = fs::temp_directory_path() / "pq_doc_als_instruments";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    for (const char* n : {"tone.wav", "kick.wav", "hat.wav"}) writeWav(dir / "Samples" / "Imported" / n, 48000, 48000);
+    auto set = parseAls(readBytes(fs::path(std::string(PQ_TEST_DATA_DIR)) / "document" / "fixtures" / "als" / "instruments_set.xml"));
+    REQUIRE_MESSAGE(set.ok(), (set.ok() ? "" : set.error().message));
+    ops::AlsImportOptions opt;
+    opt.replaceProject = true;
+    opt.alsDir = pq::utf8Of(dir);
+    opt.probe = probeWav;
+    opt.findPlugin = [](std::string_view format, std::string_view uid) -> std::optional<PluginRef> {
+      if (format != "vst3" || uid != kPannerUid) return std::nullopt;
+      PluginRef r;
+      r.format = "vst3";
+      r.uid = std::string(uid);
+      r.name = "Panner";
+      r.vendor = "Test";
+      r.mainIn = r.mainOut = 2;
+      return r;
+    };
+    auto e = ops::importAls(f.doc(), f.store.ids(), *set, opt, &rep);
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? "" : e.error().message));
+    commit(f.store, e);
+  }
+  const Project& doc() const { return f.doc(); }
+  const Track& track(std::string_view name) const {
+    const Track* t = ::named(doc(), name);
+    REQUIRE(t != nullptr);
+    return *t;
+  }
+  // The shallowest block of `t` inside `root` (invalid: the track's own) that `pick` takes.
+  template <class Pick>
+  const Device* find(const Track& t, DeviceId root, const Pick& pick) const {
+    std::vector<DeviceId> level{root};
+    for (int depth = 0; depth < 10 && !level.empty(); ++depth) {
+      std::vector<DeviceId> next;
+      for (const DevicePtr& d : t.devices)
+        if (std::find(level.begin(), level.end(), d->group) != level.end()) {
+          if (pick(*d)) return d.get();
+          if (isGroupDevice(*d)) next.push_back(d->id);
+        }
+      level = std::move(next);
+    }
+    return nullptr;
+  }
+  const Device* named(const Track& t, DeviceId root, std::string_view name) const {
+    return find(t, root, [&](const Device& d) { return d.name == name; });
+  }
+  double units(const Track& t, DeviceId root, std::string_view name) const {
+    const Device* d = find(t, root, [&](const Device& x) { return x.name == name && isValueDevice(x); });
+    if (d == nullptr) {
+      FAIL_CHECK("no value block " << std::string(name));
+      return 0.0;
+    }
+    return valueBlockUnits(*d);
+  }
+  // A native engine's param in its units.
+  static double meta(const Device& engine, std::string_view param) {
+    const pq::meta::Type* t = pq::meta::findType(metaDeviceType(engine));
+    REQUIRE(t != nullptr);
+    const int32_t i = t->paramIndex(param);
+    REQUIRE(i >= 0);
+    const auto k = static_cast<size_t>(i);
+    return pq::dsp::evalCurve(metaParamCurve(engine, "", *t, k), metaParamPosition(engine, "", *t, k));
+  }
+  static double setting(const Device& d, std::string_view name, double fallback) {
+    for (const DeviceValue& v : d.settings)
+      if (v.name == name) return v.value;
+    return fallback;
+  }
+  const AutomationLane* lane(const Track& t, DeviceId dev, std::string_view param) const {
+    for (const LanePtr& l : t.lanes)
+      if (l->param == ParamRef::device(dev, param)) return l.get();
+    return nullptr;
+  }
+  // The top-level blocks of a track in its list order.
+  static std::vector<const Device*> tops(const Track& t) {
+    std::vector<const Device*> v;
+    for (const DevicePtr& d : t.devices)
+      if (!d->group.valid()) v.push_back(d.get());
+    return v;
+  }
+};
+
+const Imported& imported() {
+  static const Imported* i = new Imported();  // read once for the cases below
+  return *i;
+}
+
+}  // namespace
+
+TEST_CASE("als: Simpler → Sampler — the sample, root, region and loop, transpose / detune / gain, filter, envelope, one "
+          "voice with glide") {
+  const Imported& im = imported();
+  const Track& t = im.track("Keys");
+  const Device* s = im.named(t, {}, "Sampler");
+  REQUIRE(s != nullptr);
+  CHECK(isGroupDevice(*s));
+  const DeviceId engineId = ops::samplerEngineOf(im.doc(), s->id);
+  REQUIRE(engineId.valid());
+  const Device& engine = *findDevice(im.doc(), engineId).device;
+  CHECK(pq::meta::samplerSample(engine.metaAt("")->data.get()) != 0);
+  CHECK(Imported::meta(engine, "root") == doctest::Approx(293.665).epsilon(1e-3));  // D4 (key 62)
+  // Region 12000 … 36000 of 48000 frames; Length 0.5 of it; the loop the last quarter of what plays.
+  CHECK(Imported::meta(engine, "start") == doctest::Approx(0.25).epsilon(1e-3));
+  CHECK(Imported::meta(engine, "end") == doctest::Approx(0.5).epsilon(1e-3));
+  CHECK(Imported::setting(engine, "loop", 1.0) == 1.0);  // Forward (the default when not written)
+  CHECK(Imported::meta(engine, "loopStart") == doctest::Approx(0.4375).epsilon(1e-3));
+  CHECK(Imported::meta(engine, "loopLength") == doctest::Approx(0.0625).epsilon(1e-3));
+  CHECK(Imported::meta(engine, "transpose") == doctest::Approx(3.0).epsilon(1e-3));
+  CHECK(Imported::meta(engine, "detune") == doctest::Approx(-10.0).epsilon(1e-3));
+  CHECK(Imported::meta(engine, "gain") == doctest::Approx(-6.0).epsilon(1e-3));
+  const Device* filter = im.named(t, s->id, "Filter");
+  REQUIRE(filter != nullptr);
+  CHECK(filter->active);
+  CHECK(im.units(t, filter->id, "Type") == doctest::Approx(1.0));
+  CHECK(im.units(t, filter->id, "Frequency") == doctest::Approx(800.0).epsilon(1e-3));
+  CHECK(im.units(t, filter->id, "Stages") == doctest::Approx(2.0));
+  const Device* envGroup = im.named(t, s->id, "Envelope");
+  REQUIRE(envGroup != nullptr);
+  const Device* env = im.find(t, envGroup->id, [](const Device& d) { return isMetaDevice(d) && metaDeviceType(d) == "envelope"; });
+  REQUIRE(env != nullptr);
+  CHECK(Imported::meta(*env, "attack") == doctest::Approx(0.01).epsilon(1e-3));
+  CHECK(Imported::meta(*env, "decay") == doctest::Approx(0.3).epsilon(1e-3));
+  CHECK(Imported::meta(*env, "sustain") == doctest::Approx(0.5).epsilon(1e-3));
+  CHECK(Imported::meta(*env, "release") == doctest::Approx(0.2).epsilon(1e-3));
+  CHECK(Imported::setting(*s, kGroupVoices, 0.0) == 1.0);
+  CHECK(Imported::setting(*s, kGroupMono, 0.0) == 1.0);
+  CHECK(Imported::setting(*s, kGroupGlide, 0.0) == doctest::Approx(0.1));
+}
+
+TEST_CASE("als: Sampler of two zones → an Instrument Rack of a Sampler per zone on its key / velocity zone") {
+  const Imported& im = imported();
+  const Track& t = im.track("Multi");
+  const auto racks = findRacks(im.doc(), t);
+  REQUIRE(racks.size() == 1);
+  CHECK(racks[0].instrument);
+  REQUIRE(racks[0].chains.size() == 2);
+  const RackChain& lo = racks[0].chains[0];
+  const RackChain& hi = racks[0].chains[1];
+  CHECK(lo.name == "Low Zone");
+  CHECK(hi.name == "High Zone");
+  CHECK(lo.key.hi == doctest::Approx(440.0 * std::exp2((59 - 69) / 12.0)).epsilon(1e-6));
+  CHECK(hi.key.lo == doctest::Approx(440.0 * std::exp2((60 - 69) / 12.0)).epsilon(1e-6));
+  CHECK(zoneOff(lo.velocity, ZoneKind::Velocity, KeyZoneUnit::Hz));
+  CHECK(hi.velocity.lo == 64.0);
+  const Device* s = im.named(t, hi.id, "Sampler");
+  REQUIRE(s != nullptr);
+  const Device& engine = *findDevice(im.doc(), ops::samplerEngineOf(im.doc(), s->id)).device;
+  CHECK(Imported::meta(engine, "root") == doctest::Approx(523.251).epsilon(1e-3));  // C5 (key 72)
+  CHECK(Imported::setting(engine, "loop", 1.0) == 1.0);  // Forward (the default when not written)
+  CHECK(Imported::meta(engine, "loopStart") == doctest::Approx(0.25).epsilon(1e-3));
+  CHECK(Imported::meta(engine, "loopLength") == doctest::Approx(0.25).epsilon(1e-3));
+}
+
+TEST_CASE("als: Drum Rack → Drum Sampler — pads on Live's keys with their samples, names, mixer, choke group, the "
+          "effect after the pad's Simpler; a macro onto a pad's Sampler") {
+  const Imported& im = imported();
+  const Track& t = im.track("Drums");
+  const std::vector<DrumKit> kits = drumKits(im.doc(), t);
+  REQUIRE(kits.size() == 1);
+  const DrumKit& kit = kits[0];
+  const DrumPad* kick = nullptr;
+  const DrumPad* hat = nullptr;
+  for (const DrumPad& p : kit.pads) {
+    if (p.name == "Kick") kick = &p;
+    if (p.name == "Closed Hat") hat = &p;
+  }
+  REQUIRE(kick != nullptr);
+  REQUIRE(hat != nullptr);
+  CHECK(kick->key == 36);  // Live's ReceivingNote 92
+  CHECK(hat->key == 42);
+  CHECK(kick->sample != 0);
+  CHECK(hat->sample != 0);
+  CHECK(kick->sample != hat->sample);
+  CHECK(kick->choke == 0);
+  CHECK(hat->choke == 1);
+  const std::optional<RackInfo> rack = rackOf(im.doc(), kit.rack);
+  REQUIRE(rack.has_value());
+  const RackChain* kc = rack->findChain(kick->chain);
+  REQUIRE(kc != nullptr);
+  CHECK(kc->volumeDb == doctest::Approx(-6.0206f).epsilon(1e-3));
+  CHECK(kc->pan == doctest::Approx(-0.25f));
+  const Device* sat = im.named(t, hat->chain, "Saturator");  // the effect after the pad's Simpler
+  REQUIRE(sat != nullptr);
+  CHECK(im.units(t, sat->id, "Drive") == doctest::Approx(4.0).epsilon(1e-3));
+  // Macro 1 "Tune" (96 of 127) → the kick's transpose over −12 … 12.
+  CHECK(rack->macroName(0) == "Tune");
+  CHECK(rack->macros[0].value == doctest::Approx(96.0).epsilon(1e-3));
+  REQUIRE(rack->mappings.size() == 1);
+  CHECK(rack->mappings[0].device == kick->engine);
+  CHECK(rack->mappings[0].param == "transpose");
+  const Device& engine = *findDevice(im.doc(), kick->engine).device;
+  const pq::meta::Type* st = pq::meta::findType("sampler");
+  const pq::dsp::Curve cv = metaParamCurve(engine, "", *st, static_cast<size_t>(st->paramIndex("transpose")));
+  CHECK(pq::dsp::evalCurve(cv, rack->mappings[0].min) == doctest::Approx(-12.0).epsilon(1e-3));
+  CHECK(pq::dsp::evalCurve(cv, rack->mappings[0].max) == doctest::Approx(12.0).epsilon(1e-3));
+  CHECK(Imported::setting(engine, "mode", -1.0) == 1.0);  // One-Shot
+}
+
+TEST_CASE("als: Instrument Rack → a rack — chains with their names, devices, mixers, activators and key zones; a macro "
+          "with its range, value, name and automation") {
+  const Imported& im = imported();
+  const Track& t = im.track("Layers");
+  const auto racks = findRacks(im.doc(), t);
+  REQUIRE(racks.size() == 1);
+  const RackInfo& r = racks[0];
+  CHECK(r.instrument);
+  REQUIRE(r.chains.size() == 2);
+  CHECK(r.chains[0].name == "Low");
+  CHECK(r.chains[1].name == "High");
+  CHECK(r.chains[0].active);
+  CHECK_FALSE(r.chains[1].active);
+  CHECK(r.chains[1].volumeDb == doctest::Approx(-6.0206f).epsilon(1e-3));
+  CHECK(r.chains[0].key.hi == doctest::Approx(440.0 * std::exp2((59 - 69) / 12.0)).epsilon(1e-6));
+  CHECK(r.chains[1].key.lo == doctest::Approx(440.0 * std::exp2((60 - 69) / 12.0)).epsilon(1e-6));
+  CHECK(im.named(t, r.chains[0].id, "Sampler") != nullptr);
+  CHECK(im.named(t, r.chains[1].id, "Sampler") != nullptr);
+  // Macro 2 "Bright" (64) → Low's filter frequency over 200 … 5000 Hz.
+  CHECK(r.macroName(1) == "Bright");
+  CHECK(r.macros[1].value == doctest::Approx(64.0).epsilon(1e-3));
+  REQUIRE(r.mappings.size() == 1);
+  const Device* filter = im.named(t, r.chains[0].id, "Filter");
+  REQUIRE(filter != nullptr);
+  const Device* freq = im.find(t, filter->id, [](const Device& d) { return d.name == "Frequency" && isValueDevice(d); });
+  REQUIRE(freq != nullptr);
+  CHECK(r.mappings[0].device == freq->id);
+  const pq::dsp::Curve cv = *freq->curve(kValueParam);
+  CHECK(pq::dsp::evalCurveUnits(cv, r.mappings[0].min) == doctest::Approx(200.0).epsilon(1e-3));
+  CHECK(pq::dsp::evalCurveUnits(cv, r.mappings[0].max) == doctest::Approx(5000.0).epsilon(1e-3));
+  // The macro's automation: 0 → 127 over two bars, as the macro block's 0 … 1.
+  const AutomationLane* l = im.lane(t, r.macros[1].block, kValueParam);
+  REQUIRE(l != nullptr);
+  REQUIRE(l->points.size() == 2);
+  CHECK(l->points[0].value == doctest::Approx(0.0f));
+  CHECK(l->points[1].value == doctest::Approx(1.0f));
+  CHECK(l->points[1].tick == 8 * kQ);
+}
+
+TEST_CASE("als: Audio Effect Rack → a rack of parallel chains (Saturator | Delay) with their mixers") {
+  const Imported& im = imported();
+  const Track& t = im.track("FX");
+  const auto racks = findRacks(im.doc(), t);
+  REQUIRE_FALSE(racks.empty());
+  const RackInfo& r = racks[0];
+  CHECK_FALSE(r.instrument);
+  REQUIRE(r.chains.size() == 2);
+  CHECK(r.chains[0].name == "Dirt");
+  CHECK(r.chains[0].pan == doctest::Approx(0.5f));
+  const Device* sat = im.named(t, r.chains[0].id, "Saturator");
+  REQUIRE(sat != nullptr);
+  CHECK(im.units(t, sat->id, "Drive") == doctest::Approx(6.0).epsilon(1e-3));
+  CHECK(r.chains[1].name == "Echo");
+  // Its Delay (full wet, no feedback): a rack of its own inside the chain, the Delay Tap at 250 ms, no feedback loop.
+  const Device* tap = im.named(t, r.chains[1].id, "Delay Tap");
+  REQUIRE(tap != nullptr);
+  CHECK(im.units(t, tap->id, "Time") == doctest::Approx(0.25).epsilon(1e-3));
+  CHECK(im.units(t, tap->id, "Mode") == 0.0);
+  CHECK(im.named(t, r.chains[1].id, "Feedback") == nullptr);
+}
+
+TEST_CASE("als: PhaserNew → Phaser-Flanger; Delay → Dry | Wet rack (Delay Tap synced, its filter, the feedback loop)") {
+  const Imported& im = imported();
+  const Track& t = im.track("FX");
+  const Device* ph = nullptr;
+  for (const Device* d : Imported::tops(t))
+    if (d->name == "Phaser-Flanger") ph = d;
+  REQUIRE(ph != nullptr);
+  CHECK(im.units(t, ph->id, "Mode") == 1.0);
+  CHECK(im.units(t, ph->id, "Notches") == doctest::Approx(6.0));
+  CHECK(im.units(t, ph->id, "Center") == doctest::Approx(2000.0).epsilon(1e-3));
+  CHECK(im.units(t, ph->id, "Time") == doctest::Approx(0.004).epsilon(1e-3));
+  CHECK(im.units(t, ph->id, "Feedback") == doctest::Approx(0.5).epsilon(1e-3));
+  CHECK(im.units(t, ph->id, "Invert") == 1.0);
+  CHECK(im.units(t, ph->id, "Safe Bass") == doctest::Approx(100.0).epsilon(1e-3));
+  CHECK(im.units(t, ph->id, "LFO Amount") == doctest::Approx(0.8).epsilon(1e-3));
+  CHECK(im.units(t, ph->id, "Rate") == doctest::Approx(0.5).epsilon(1e-3));
+  // The switched-off Delay: a rack of Dry at 0.7 and Wet at 0.3, both off.
+  const RackInfo* delay = nullptr;
+  const auto racks = findRacks(im.doc(), t);
+  for (const RackInfo& r : racks)
+    if (r.chains.size() == 2 && r.chains[0].name == "Dry" && !r.parent.valid()) delay = &r;
+  REQUIRE(delay != nullptr);
+  CHECK(delay->chains[0].volumeDb == doctest::Approx(20.0 * std::log10(0.7)).epsilon(1e-3));
+  CHECK(delay->chains[1].volumeDb == doctest::Approx(20.0 * std::log10(0.3)).epsilon(1e-3));
+  CHECK_FALSE(delay->chains[0].group->active);
+  CHECK_FALSE(delay->chains[1].group->active);
+  const DeviceId wet = delay->chains[1].id;
+  const Device* tap = im.named(t, wet, "Delay Tap");
+  REQUIRE(tap != nullptr);
+  CHECK(im.units(t, tap->id, "Mode") == 1.0);
+  CHECK(noteValues()[static_cast<size_t>(im.units(t, tap->id, "Sync"))].beats == doctest::Approx(1.0));  // 4 sixteenths
+  const Device* band = im.named(t, wet, "Filter");
+  REQUIRE(band != nullptr);
+  CHECK(im.units(t, band->id, "Type") == 2.0);
+  CHECK(im.units(t, band->id, "Frequency") == doctest::Approx(1500.0).epsilon(1e-3));
+  CHECK(im.units(t, band->id, "Q") == doctest::Approx(2.0 / 3.0).epsilon(1e-3));
+  const Device* fb = im.named(t, wet, "Feedback");
+  REQUIRE(fb != nullptr);
+  CHECK(im.units(t, fb->id, "Gain") == doctest::Approx(20.0 * std::log10(0.4)).epsilon(1e-3));
+  bool into = false, outOf = false;  // band → Feedback → Delay Tap
+  for (const Wire& w : wiresOf(im.doc())) {
+    into = into || (w.from == band->id && w.to == fb->id);
+    outOf = outOf || (w.from == fb->id && w.to == tap->id);
+  }
+  CHECK(into);
+  CHECK(outOf);
+}
+
+TEST_CASE("als: VST3 by class id — the installed one with its state, a missing one as a placeholder, a VST2 listed") {
+  const Imported& im = imported();
+  const Track& t = im.track("FX");
+  std::vector<const Device*> plugins;
+  for (const DevicePtr& d : t.devices)
+    if (isPluginDevice(*d)) plugins.push_back(d.get());
+  REQUIRE(plugins.size() == 2);
+  CHECK(plugins[0]->plugin->uid == kPannerUid);
+  CHECK(plugins[0]->plugin->vendor == "Test");  // the scanner's description
+  CHECK(plugins[1]->plugin->uid == "01000000000002000000000300000004");  // l1 LE, l2 as two LE halves, l3 / l4 BE
+  CHECK(plugins[1]->plugin->name == "Gone Verb");
+  CHECK(im.rep.missingPlugins == std::vector<std::string>{"Gone Verb"});
+  REQUIRE(im.rep.pluginStates.size() == 1);
+  CHECK(im.rep.pluginStates[0].first == plugins[0]->id);
+  const std::string id = "vst3:" + std::string(kPannerUid);
+  std::vector<uint8_t> want{'P', 'Q', 'P', 'S', static_cast<uint8_t>(id.size()), 0, 0, 0};
+  want.insert(want.end(), id.begin(), id.end());
+  for (const int b : std::initializer_list<int>{'P', 'Q', 'P', 'S', 4, 0, 0, 0, 0x0A, 0x0B, 0x0C, 0x0D, 1, 0, 0, 0, 0xFF}) want.push_back(static_cast<uint8_t>(b));
+  CHECK(im.rep.pluginStates[0].second == want);
+  const std::vector<std::string>& skipped = im.rep.skippedDevices;
+  CHECK(std::find(skipped.begin(), skipped.end(), "PluginDevice (Old Two)") != skipped.end());
+}
+
+TEST_CASE("als: device-parameter automation → lanes on the mapped parameters, values converted") {
+  const Imported& im = imported();
+  {  // the Simpler's transpose (semitones) → the Sampler engine's transpose, as knob positions
+    const Track& t = im.track("Keys");
+    const DeviceId engineId = ops::samplerEngineOf(im.doc(), im.named(t, {}, "Sampler")->id);
+    const AutomationLane* l = im.lane(t, engineId, "transpose");
+    REQUIRE(l != nullptr);
+    REQUIRE(l->points.size() == 2);
+    const Device& engine = *findDevice(im.doc(), engineId).device;
+    const pq::meta::Type* st = pq::meta::findType("sampler");
+    const pq::dsp::Curve cv = metaParamCurve(engine, "", *st, static_cast<size_t>(st->paramIndex("transpose")));
+    CHECK(pq::dsp::evalCurve(cv, l->points[0].value) == doctest::Approx(0.0).epsilon(1e-3));
+    CHECK(pq::dsp::evalCurve(cv, l->points[1].value) == doctest::Approx(12.0).epsilon(1e-3));
+    CHECK(l->points[1].tick == 4 * kQ);
+  }
+  const Track& t = im.track("FX");
+  {  // Phaser-Flanger's Dry/Wet
+    const Device* ph = nullptr;
+    for (const Device* d : Imported::tops(t))
+      if (d->name == "Phaser-Flanger") ph = d;
+    REQUIRE(ph != nullptr);
+    const Device* dw = im.find(t, ph->id, [](const Device& d) { return d.name == "Dry/Wet" && isValueDevice(d); });
+    REQUIRE(dw != nullptr);
+    const AutomationLane* l = im.lane(t, dw->id, kValueParam);
+    REQUIRE(l != nullptr);
+    REQUIRE(l->points.size() == 2);
+    const pq::dsp::Curve cv = *dw->curve(kValueParam);
+    CHECK(pq::dsp::evalCurveUnits(cv, l->points[0].value) == doctest::Approx(0.2).epsilon(1e-3));
+    CHECK(pq::dsp::evalCurveUnits(cv, l->points[1].value) == doctest::Approx(0.9).epsilon(1e-3));
+  }
+  {  // the plug-in's parameter 7 (normalised: as it is)
+    const Device* plug = nullptr;
+    for (const DevicePtr& d : t.devices)
+      if (isPluginDevice(*d) && d->plugin->uid == kPannerUid) plug = d.get();
+    REQUIRE(plug != nullptr);
+    const AutomationLane* l = im.lane(t, plug->id, pluginParamName(7));
+    REQUIRE(l != nullptr);
+    REQUIRE(l->points.size() == 2);
+    CHECK(l->points[0].value == doctest::Approx(0.25f));
+    CHECK(l->points[1].value == doctest::Approx(0.75f));
+  }
+  CHECK(im.rep.deviceAutomation == 4);  // + the Layers macro's
+  CHECK(im.rep.skippedAutomation == 0);
+  CHECK(im.rep.macroMappings == 2);
+  CHECK(im.rep.skippedMacroMappings == 0);
+  for (const std::string& n : im.rep.notes_) MESSAGE(n);
+  CHECK(im.rep.notes_.empty());
+}
+
+TEST_CASE("als: the imported instruments, racks and plug-ins lower") {
+  const Imported& im = imported();
+  static std::unique_ptr<DeviceLibrary> lib = [] {
+    auto r = loadDeviceLibrary(std::string(PQ_TEST_DATA_DIR) + "/../stdlib");
+    REQUIRE_MESSAGE(r.ok(), (r.ok() ? std::string() : r.error().message));
+    return std::move(*r);
+  }();
+  LowerOptions lo;
+  lo.library = &lib->library();
+  lo.devices = lib.get();
+  lo.slotOf = [](TrackId) { return 0u; };
+  lo.clipSlotOf = [](TrackId) { return 0u; };
+  auto low = lower(im.doc(), lo);
+  CHECK_MESSAGE(low.ok(), (low.ok() ? std::string() : low.error().message));
 }

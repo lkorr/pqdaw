@@ -56,9 +56,18 @@ Result<AlsImported> importAbletonSet(ViewContext& ctx, const std::string& path, 
     if (f.state != ProbedFile::State::Ready) return Error{ErrorCode::Io, f.error.empty() ? std::string("unreadable") : f.error, {}};
     return doc::SampleProbe{f.frames, f.rate, f.channels};
   };
+  // AL.3: plug-ins by class id among the scanned ones.
+  const std::vector<doc::PluginRef> catalog = ctx.pluginCatalog();
+  opt.findPlugin = [&catalog](std::string_view format, std::string_view uid) -> std::optional<doc::PluginRef> {
+    for (const doc::PluginRef& r : catalog)
+      if (r.format == format && r.uid == uid) return r;
+    return std::nullopt;
+  };
   doc::ops::AlsImportReport rep;
   auto e = doc::ops::importAls(*ctx.doc(), ctx.store().ids(), *set, opt, &rep);
   if (!e) return std::move(e).error();
+  // The plug-ins' stored states, handed to their instances before the edit creates them (as a device preset's).
+  for (auto& [device, blob] : rep.pluginStates) ctx.seedPluginState(device, std::move(blob));
   if (Status s = ctx.store().dispatch(e->command); !s) return std::move(s).error();
   AlsImported out;
   out.tracks = e->tracks;
@@ -69,7 +78,8 @@ Result<AlsImported> importAbletonSet(ViewContext& ctx, const std::string& path, 
   const uint32_t clips = rep.midiClips + rep.audioClips;
   out.status = "Imported " + name + ": " + std::to_string(rep.tracks) + (rep.tracks == 1 ? " track, " : " tracks, ") +
                std::to_string(clips) + (clips == 1 ? " clip" : " clips");
-  size_t skipped = rep.missingSamples.size() + rep.skippedDevices.size() + (rep.sessionClips ? 1 : 0) + (rep.skippedAutomation ? 1 : 0);
+  size_t skipped = rep.missingSamples.size() + rep.skippedDevices.size() + rep.missingPlugins.size() + rep.notes_.size() +
+                   (rep.sessionClips ? 1 : 0) + (rep.skippedAutomation ? 1 : 0) + (rep.skippedMacroMappings ? 1 : 0);
   if (skipped) out.status += " (some parts were not imported: see the report)";
   return out;
 }

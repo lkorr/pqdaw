@@ -5466,3 +5466,26 @@ lane tools, shown positions … — a missed source leaves a stale panel); (c) c
 Choice: (c). Rename + frame 1.0–2.9 ms (limit 16.7, was 11–14): passes. Fitted frame (sampler: −40 % samples per
 frame) and S-drag do NOT pass: after the rebase, fitted 2.5–5.1 ms (limit 2), S-drag 8.3–12 ms (limit 8.3) at 16–100 %
 CPU load from another worker's builds (no quiet window to measure in). Either needs (a) or (b), its own design.
+
+## Q?-AL.3-a · .als instruments, racks, Delay: the mapping choices made without the user
+Context: AL.3 maps Live's Simpler / Sampler, Drum Rack, racks + macros, Delay and Phaser-Flanger onto our modules
+(pq/document/als_import.h). Several of Live's controls have no exact counterpart; the user was away.
+Choices (each the most reversible, all in als_import.cpp's table):
+- Live's Delay → an Audio Effect Rack "Dry" | "Wet" (chain volumes = Live's dry / wet, linear), Wet = Delay Tap (the
+  LEFT time; synced → the note value when ours has it, else ms at the set's tempo) → Filter (EQ band, band pass, Q from
+  Live's bandwidth in octaves) with a Utility "Feedback" (gain = Live's feedback) wired from the wet end back into the
+  Delay Tap. Not ours: unlinked L / R times, ping-pong, Offset, modulation, freeze. Alternative: a Delay module of our own.
+- A Sampler of several zones → an Instrument Rack of one Sampler per zone on Hz key zones and velocity zones (inside a
+  rack chain: only its first zone, noted in the report).
+- A rack nested inside an Instrument Rack's chain: its first chain's devices go into that chain (ours does not nest an
+  Instrument Rack there; the note names it); an Audio Effect Rack nests (made on the path, then moved into the chain).
+- Simpler: Start / Length are fractions of the part's region; the loop is the last LoopLength of what plays; Detune
+  lowers the root; voices = Live's menu index (1, 2, 3, 4, 5, 6, 8, 10, 12, 14, 16, 20, 24, 32), one voice also mono;
+  glide only when Live's portamento mode is not Off. Pan, filter envelope / LFO, pitch envelope are not mapped.
+- Macro mappings go to the innermost rack (Live's KeyMidi channel 16, NoteOrController = the macro); the range is
+  Live's MidiControllerRange converted through the same conversion as the value.
+- PhaserNew: Spread 0 … 1 → our sections' Q 4 … 0.1 (log); synced LFO rates and the LFO waveform keep ours.
+- VST3 class id from Live's four Uid fields by the SDK's COM layout (checked against the scanner's id of an installed
+  plug-in); the state blob is PluginInstance's format, built in the document (vst3StateBlob) — keep the two in step.
+Also fixed: racks.cpp called an Audio Effect Rack fed by an AUDIO track's source an Instrument Rack (only a MIDI track's
+source carries notes).

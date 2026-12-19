@@ -185,7 +185,8 @@ RackInfo makeInfo(const Project& p, const TrackIndex& ix, const std::vector<cons
   for (const Device* c : set) r.id = std::min(r.id, c->id);
   {
     const Wire* feed = TrackIndex::of(ix.into, set.front()->id).front();
-    r.instrument = feed->fromNoteSource() || isInstrumentGroup(p, set.front()->id);
+    // (Only a MIDI track's source carries notes: an audio track's is its clips' audio.)
+    r.instrument = (feed->fromNoteSource() && ix.t.kind == TrackKind::Midi) || isInstrumentGroup(p, set.front()->id);
   }
   r.keyUnit = settingOr(*set.front(), kKeyUnitSetting, 0.0) >= 0.5 ? KeyZoneUnit::Degree : KeyZoneUnit::Hz;
   bool sawVoiceWire = false;
