@@ -3163,3 +3163,16 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Goldens: 105 re-recorded (value-bar digits / info line / grey clip titles, script-checked), incl. 3 theme-cream-board-*.
 - Perf / CPU-efficiency check: help resolved once per binding, not per frame; digits drawn twice only where they cross the bar.
 - Notes/blockers: menu entries have no hover-help mechanism, ports not audited (Q?-SW.U2-a). 9-theme review: Cream/Night/Ribbon/Mandala looked at closely, others spot-checked; Mandala render run hung on test_shell control-bar-keyboard (killed, 48 scenes unrendered, cause not checked).
+
+## 2026-12-19 · TH.3 · task/TH.3-mock-extras (555d4ee0)
+- Did: theme style flags `device` plate|chip, `readout` plain|led, `collapsed` miniature|medallion, `trim` none|hazard. Ribbon & Silicon: chip panels (pins, notch), LED readouts on knobs/number boxes, hazard block on group title strips. Mandala Tiles: medallion tiles for closed groups without a panel.
+- Verified: views + ui default tiers 100 % (two token-count asserts updated for the new keys), pqdaw builds.
+- Goldens: theme-ribbon-silicon re-recorded; new theme-ribbon-silicon-group, theme-mandala-tiles-group.
+- Perf / CPU-efficiency check: flags read once per paint; 64-track Ribbon 57,244 → 63,334 vertices (+10.6 %, pins as plain quads), frame 0.5–1.0 ms unchanged.
+- Notes/blockers: not done: hazard stripes on track headers / above master, robot-head master meter, chip outlines for engine faces in open groups (REVIEW.md). Not checked live.
+
+## 2026-12-19 · SW.J5 · task/SW.J5-jit-cpu (e0d5c3b0)
+- Did: polyphony sweep (9 user projects, 1/3/8/9/16 voices; wavetable projects ~0.85 %/voice). Pair function for the ticket patch's per-sample feedback loop: two voice groups' inline Wavetable frames run as one 16-lane frame (per-group bits kept; falls back on shaper-flag / moving-ramp mismatch; `PQ_JIT_PAIR_FRAMES=0`). Isolated structural edits debounce 20 ms (drags keep 50); `pq_bench_patch_cpu --edits`. Released-voice tails are the patches' own releases (rule unchanged). ARCHITECTURE updated.
+- Verified: pair test in test_jit_wave_live + 14-voice case in test_jit_curve (interp == JIT bitwise, no alloc; mutation caught); -Affected -Slow 53/54 (pq_tests_app plugin-editor GL frame count under load, passed alone); ship pq_bench_dsp links.
+- Perf / CPU-efficiency check: ticket patch ship 8/9/12/16 keys 9.59/17.50/18.72/18.96 → 9.56/14.87/14.81/15.15 %; 1/3 voices ±3 %. Edit → program published 61–85 → 31–47 ms; → JIT plays: cache hit 91–131 → 63–83 ms, fresh 146–214 → 104–197 ms. bench/RESULTS.md SW.J5.
+- Notes/blockers: compile itself not faster (key clone+bitcode+hash 20–35 ms even on a hit; machine code 110–140 ms; every stage of the unit recompiles); pair fn +10–15 ms fresh compile; 8-lane liveRun (83–88 % of wavetable projects) not started.
