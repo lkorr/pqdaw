@@ -18,8 +18,12 @@
 // cost (an FFT of N: N·log2(N) / 2 units, a multiply-add N), so every tick does about the same work: bounded and
 // deterministic, no spikes at big-partition boundaries. Each level's inverse transform adds its P valid samples into
 // an output ring the head's output reads (and clears) frame by frame.
-// FFT: PFFFT (pffft_transform's unordered layout and pffft_zconvolve*; 3.5 … 5× faster than pq/dsp/fft.h or
+// FFT: PFFFT (pffft_transform's unordered layout; 3.5 … 5× faster than pq/dsp/fft.h or
 // signalsmith-linear here: bench/RESULTS.md CV.1). Spectra are scaled by 1 / 2P at build (the inverse is unscaled).
+// SW.J4: the multiply-adds a tick runs back to back (level 0's 7 partitions, a slice of a larger level) are one AVX2
+// pass per channel on PFFFT's layout (blocks of [4 re | 4 im]): per block Σ X·H and Σ X·swap(H) accumulate in registers
+// over the partitions and are combined into re / im once, so the accumulated spectrum is read and written once per run
+// instead of once per partition (a family's blend: one such pass per entry, weighted).
 //
 // ---- Channels -----------------------------------------------------------------------------------------------------------
 // Always two signal channels. A mono IR convolves both with its one response; a stereo IR left with left, right with
@@ -47,13 +51,16 @@
 // is exact for the filter it names, and the history (input rings, input spectra) is the engine's, shared by every
 // entry: the position may move every tick with no warm-up. At a whole position one entry runs (one kernel's cost);
 // between two the head FIR runs on blended taps (made once per change) and each partition multiply-adds twice
-// (pffft_zconvolve_scale / _accumulate with the weights): about 1.6× the multiply-adds, the FFTs unchanged. A
+// (the SW.J4 pass once per entry, with the weights): about 1.6× the multiply-adds, the FFTs unchanged. A
 // partition's product is weighted when its tick runs, so a moving position is a filter that moves tick by tick. The
 // Stereo Imager's Scale (pq/dsp/imager.h "Scale") is the one user.
 //
 // ---- Silence --------------------------------------------------------------------------------------------------------------
 // tailFrames(): once the input has been exactly ±0 for that many frames the output is exactly 0 and stays so (every FFT
 // window, delay-line spectrum and output-ring entry that saw a non-zero input has been used up): the atom's sleep rule.
+// SW.J4: before that, while the tail still rings, the work shrinks with it: a forward window of exact zeros is not
+// transformed and its spectrum is marked zero, multiply-adds with zero spectra are skipped, and a period whose sum got no
+// term skips its inverse transform (each skipped step adds exactly 0).
 //
 // ---- One IR, several engines (SL.3) ----------------------------------------------------------------------------------------
 // What an engine reads of its IR — the head taps, every partition's spectrum, the FFT setups, the work lists — is a
@@ -137,7 +144,6 @@ private:
     uint8_t kind = 0;  // 0 forward FFT, 1 multiply-add (k), 2 inverse FFT + add to the output ring
     uint8_t ch = 0;
     uint16_t k = 0;
-    uint8_t first = 0;  // a multiply-add that starts the period's sum (writes instead of adding)
   };
   struct Level {
     uint32_t P = 0, S = 0, K = 0, T = 0;  // partition, first tap, partitions, ticks per period
@@ -231,12 +237,16 @@ private:
     AlignedBuffer<float> X;               // [k][2][2P] input spectra, a ring of K
     AlignedBuffer<float> Y;               // [2][2P] accumulated spectrum
     AlignedBuffer<float> Tm;              // [2][2P] inverse transform
+    AlignedBuffer<uint8_t> live;          // SW.J4: [k][2] 1 when that input spectrum is not all zero (its window was not)
+    uint8_t started[2] = {0, 0};          // SW.J4: this period's sum has a term (else Y is 0: no inverse transform)
     uint32_t slot = 0;                    // ring index of the newest spectrum
     uint32_t tick = 0;                    // ticks of the current period done (T: idle until the next boundary)
     uint64_t windowEnd = 0;               // the time the current period's window ends
   };
   void tick() noexcept;
-  void runItem(const ConvKernel::Level& K, size_t level, Level& L, const Item& it) noexcept;
+  void runItem(const ConvKernel::Level& K, Level& L, const Item& it) noexcept;
+  // SW.J4: a tick's run of `n` consecutive multiply-add items of one level (one entry: wb_ = 0) as one pass per channel.
+  void macRun(const ConvKernel::Level& K, size_t level, Level& L, const Item* items, uint32_t n) noexcept;
   void headFir(uint32_t c, uint64_t t0, float* out, uint32_t n) noexcept;
   void setBlend(float pos) noexcept;  // RT-safe: the entries and weight for `pos` (and the blended head taps)
 

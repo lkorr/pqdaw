@@ -25,6 +25,13 @@
 // Param rate: sections outer in passes of two (their states in registers over the block; the two recursions
 // interleave), frames inner. Audio rate: frames outer (each frame's coefficients first), sections inner. 8 lanes: one
 // AVX2 vector per section and frame for the whole voice group.
+// Wavefront (SW.J4): a 1-lane float cascade at param rate where waveWins() runs its sections in the lanes of AVX2
+// vectors (passes of up to 32: four vectors), lane i one iteration behind lane i − 1 (iteration T: section i at frame
+// T − i), so one vector step advances eight sections; each lane reads what the lane before it wrote the iteration
+// before (a lane rotation per step). The pipeline fills and drains within the call (lanes outside their frames keep
+// their states), so no latency and the call's state is the scalar one's: every lane runs step<S1>'s arithmetic on its
+// section's frames in order, the same bits (tests: SW.J4, 1 lane == 8 lanes). A pass shorter than 8·G sections puts
+// identities (y = x, zero states) in its first lanes. Measured: 8 sections 13.0 → 7.4 ns/sample, 64 allpasses 100 → 31.
 //
 // Precision: up to kDoubleFrom − 1 sections run in float. A deep cascade amplifies its float rounding noise by the gain
 // of the sections after it (a 64-section Butterworth lowpass: the float output is noise near the cutoff; svf_design.h
@@ -69,6 +76,13 @@ static_assert(kSvfStateSections == kSvfMaxStages);
 enum Field : uint32_t { kIc1, kIc1Hi, kIc2, kIc2Hi, kD1, kB1, kB2, kM0, kH1, kH2, kF1, kF2 = kF1 + 6, kFieldEnd = kF2 + 6 };
 static_assert(kFieldEnd == kSvfFields);
 constexpr uint32_t kDoubleFrom = 17;  // sections from which the cascade runs in double
+// SW.J4: whether the wavefront beats passes of two for n sections over `frames` (header "Wavefront"). Measured (release,
+// pinned, 64-frame calls): passes ≈ 1.7 ns per section and frame; a wavefront step ≈ 5.5 + 1.1·G ns for G vectors, and
+// a call takes frames + 8·G steps. At 64 frames: from 5 sections on (4: +5 %, 5: −19 %, 8: −42 %, 29: −67 %).
+constexpr bool waveWins(uint32_t n, uint32_t frames) noexcept {
+  const uint32_t g = (n < 32 ? n + 7 : 39) / 8;
+  return 17ull * n * frames > (frames + 8ull * g) * (55 + 11 * g);
+}
 
 // Ramp segments (header): the longest, the largest relative step of a designed quantity over one, and the relative
 // deviation from the predicted line an input may have (a param ramp's values are within a few ulp of their line).
@@ -407,6 +421,115 @@ Coefs<D> loadCoefsD(SvfState& st, uint32_t s, uint32_t lane0) noexcept {
           D::cvt(Ly::at(st, s, kM0, lane0)), D::cvt(Ly::at(st, s, kH1, lane0)), D::cvt(Ly::at(st, s, kH2, lane0))};
 }
 
+// ---- SW.J4: the 1-lane float cascade as a wavefront (header "Wavefront") ---------------------------------------------
+// The lanes of a pass, 8·G of them: lane i runs section s0 + i − i0 (i0 = 8·G − m: the first i0 lanes are identities,
+// y = x with zero coefficients and states), lane i at iteration T at frame T − i.
+struct alignas(32) WaveLanes {
+  float c[6][32];  // d1, b1, b2, m0, h1, h2
+  float ic1[32], ic2[32];
+  int32_t idx[32];
+};
+
+// Group K of G (lanes 8K … 8K + 7), a recursive struct of named members so that MSVC keeps each in a register (as
+// PairUnits below). advance(): one iteration; `carry`'s lane 0 is the input of this group's lane 0 (frame T's x for group
+// 0, else the previous group's lane 7 output of the iteration before); the rotated old outputs are the next group's
+// carry. kEdge: lanes outside their frames [0, frames) keep their states (their outputs only reach lanes that are
+// outside too).
+template <uint32_t K, uint32_t G>
+struct Wave {
+  __m256 ic1, ic2, y;
+  Coefs<S8> c;
+  __m256i idx;
+  Wave<K + 1, G> next;
+
+  __forceinline void load(const WaveLanes& w) noexcept {
+    constexpr uint32_t o = 8 * K;
+    ic1 = _mm256_load_ps(w.ic1 + o);
+    ic2 = _mm256_load_ps(w.ic2 + o);
+    c = {_mm256_load_ps(w.c[0] + o), _mm256_load_ps(w.c[1] + o), _mm256_load_ps(w.c[2] + o),
+         _mm256_load_ps(w.c[3] + o), _mm256_load_ps(w.c[4] + o), _mm256_load_ps(w.c[5] + o)};
+    idx = _mm256_load_si256(reinterpret_cast<const __m256i*>(w.idx + o));
+    y = _mm256_setzero_ps();
+    next.load(w);
+  }
+  __forceinline void save(WaveLanes& w) const noexcept {
+    _mm256_store_ps(w.ic1 + 8 * K, ic1);
+    _mm256_store_ps(w.ic2 + 8 * K, ic2);
+    next.save(w);
+  }
+  template <bool kEdge>
+  __forceinline void advance(__m256 carry, __m256i T, __m256i frames, float* out, ptrdiff_t t, uint32_t nf) noexcept {
+    const __m256 p = _mm256_permutevar8x32_ps(y, _mm256_setr_epi32(7, 0, 1, 2, 3, 4, 5, 6));
+    const __m256 in = _mm256_blend_ps(p, carry, 1);
+    next.template advance<kEdge>(p, T, frames, out, t, nf);
+    if constexpr (kEdge) {
+      // A group with no lane in its frames (filling: T < 8K; draining: T − (8K + 7) ≥ frames) is left as it is: its
+      // outputs reach only lanes outside their frames too.
+      const ptrdiff_t Ts = t + 8 * G;
+      if (Ts < ptrdiff_t(8 * K) || Ts - ptrdiff_t(8 * K + 7) >= ptrdiff_t(nf)) return;
+      __m256 n1 = ic1, n2 = ic2;
+      y = step<S8>(in, n1, n2, c);
+      const __m256i d = _mm256_sub_epi32(T, idx);
+      const __m256 on = _mm256_castsi256_ps(
+          _mm256_andnot_si256(_mm256_cmpgt_epi32(_mm256_setzero_si256(), d), _mm256_cmpgt_epi32(frames, d)));
+      ic1 = _mm256_blendv_ps(ic1, n1, on);
+      ic2 = _mm256_blendv_ps(ic2, n2, on);
+    } else {
+      y = step<S8>(in, ic1, ic2, c);
+    }
+  }
+};
+template <uint32_t G>
+struct Wave<G, G> {
+  __forceinline void load(const WaveLanes&) noexcept {}
+  __forceinline void save(WaveLanes&) const noexcept {}
+  // The last lane's output of the iteration before: frame t (none before the pipeline is full).
+  template <bool kEdge>
+  __forceinline void advance(__m256 carry, __m256i, __m256i, float* out, ptrdiff_t t, uint32_t) noexcept {
+    if (t >= 0) out[t] = _mm256_cvtss_f32(carry);
+  }
+};
+
+// Sections [s0, s0 + m) (m ≤ 8·G) over the call: src (x, or `out` in place for a later pass; a pattern when spl) → out.
+// Each lane runs step<S1>'s arithmetic on its section's frames in order: the bits of pass<S1>.
+template <uint32_t G>
+void wavePass(SvfState& st, uint32_t s0, uint32_t m, const float* src, bool spl, float* out, uint32_t frames,
+              uint32_t cs) noexcept {
+  using Ly = Layout<1>;
+  constexpr uint32_t W = 8 * G;
+  constexpr uint32_t kFld[6] = {kD1, kB1, kB2, kM0, kH1, kH2};
+  WaveLanes w;
+  const uint32_t i0 = W - m;
+  for (uint32_t i = 0; i < W; ++i) {
+    w.idx[i] = static_cast<int32_t>(i);
+    if (i < i0) {
+      for (uint32_t f = 0; f < 6; ++f) w.c[f][i] = f == 3 ? 1.0f : 0.0f;  // m0 = 1: y = x
+      w.ic1[i] = w.ic2[i] = 0.0f;
+    } else {
+      const uint32_t s = s0 + i - i0;
+      for (uint32_t f = 0; f < 6; ++f) w.c[f][i] = *Ly::at(st, s * cs, kFld[f], 0);
+      w.ic1[i] = *Ly::at(st, s, kIc1, 0);
+      w.ic2[i] = *Ly::at(st, s, kIc2, 0);
+    }
+  }
+  Wave<0, G> wv;
+  wv.load(w);
+  const __m256i fr = _mm256_set1_epi32(static_cast<int32_t>(frames));
+  // Iterations: frame f leaves the last lane at T = f + W − 1 and is written at the next; all lanes are in their frames
+  // for T in [W − 1, frames).
+  const uint32_t steps = frames + W, a = std::min(W - 1, steps), b = std::max(a, frames);
+  auto x = [&](uint32_t T) { return _mm256_set1_ps(spl ? src[0] : T < frames ? src[T] : 0.0f); };
+  uint32_t T = 0;
+  for (; T < a; ++T) wv.template advance<true>(x(T), _mm256_set1_epi32(static_cast<int32_t>(T)), fr, out, ptrdiff_t(T) - W, frames);
+  for (; T < b; ++T) wv.template advance<false>(x(T), _mm256_set1_epi32(static_cast<int32_t>(T)), fr, out, ptrdiff_t(T) - W, frames);
+  for (; T < steps; ++T) wv.template advance<true>(x(T), _mm256_set1_epi32(static_cast<int32_t>(T)), fr, out, ptrdiff_t(T) - W, frames);
+  wv.save(w);
+  for (uint32_t i = i0; i < W; ++i) {
+    *Ly::at(st, s0 + i - i0, kIc1, 0) = w.ic1[i];
+    *Ly::at(st, s0 + i - i0, kIc2, 0) = w.ic2[i];
+  }
+}
+
 struct Svf {
   static constexpr uint32_t kSpec = 4;  // x, cutoff, q, gain: Blk or Spl; mode, stages, prewarp: Spl (consts)
 
@@ -439,6 +562,22 @@ struct Svf {
 
   template <class S, bool kXSpl>
   static void cascade(SvfState& st, uint32_t n, const float* x, float* out, uint32_t frames, uint32_t cs) noexcept {
+    if constexpr (S::kW == 1) {
+      if (waveWins(n, frames)) {  // SW.J4: passes of up to 32 sections as a wavefront
+        for (uint32_t s = 0; s < n; s += 32) {
+          const uint32_t m = n - s < 32 ? n - s : 32;
+          const float* src = s == 0 ? x : out;
+          const bool spl = s == 0 && kXSpl;
+          switch ((m + 7) / 8) {
+            case 1: wavePass<1>(st, s, m, src, spl, out, frames, cs); break;
+            case 2: wavePass<2>(st, s, m, src, spl, out, frames, cs); break;
+            case 3: wavePass<3>(st, s, m, src, spl, out, frames, cs); break;
+            default: wavePass<4>(st, s, m, src, spl, out, frames, cs); break;
+          }
+        }
+        return;
+      }
+    }
     uint32_t s = 0;
     if (n >= 2) {
       pass<S, 2, true, kXSpl>(st, 0, x, out, frames, cs);

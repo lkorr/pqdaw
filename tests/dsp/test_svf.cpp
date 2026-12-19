@@ -413,6 +413,40 @@ TEST_CASE("svf: any split of the frames into calls gives the same bits (param an
     }
 }
 
+TEST_CASE("svf (SW.J4): a 1-lane float cascade at param rate (the wavefront) is the 8-lane kernel's lane bit for bit") {
+  pq::DenormalGuard dg;
+  // Allpasses stay float at any depth (uniform: section 0's coefficients); lowpasses up to 16 (non-uniform sections).
+  // Calls of 1 … 97 frames (shorter and longer than the pipeline), x a block, and x a pattern.
+  for (uint32_t mode : {7u, 0u})
+    for (uint32_t stages : {3u, 5u, 8u, 9u, 16u, 24u, 29u, 32u, 33u, 41u, 64u}) {
+      if (mode == 0 && stages > 16) continue;
+      for (bool xSpl : {false, true}) {
+        const Filt f = filt(mode, stages, 0, 700.0f + 13.0f * stages);
+        INFO(f.name() << (xSpl ? " x pattern" : " x block"));
+        Rig r1(1, 128), r8(8, 128);
+        r1.setPatterns({f});
+        r8.setPatterns({f});
+        std::mt19937 rng(stages * 7 + mode), split(stages);
+        std::uniform_real_distribution<float> u(-1.0f, 1.0f);
+        const uint32_t mask = kAllSpl | (xSpl ? 1u : 0u);
+        bool same = true;
+        for (uint32_t t0 = 0; t0 < 3000;) {
+          const uint32_t n = 1 + split() % 97;
+          for (uint32_t t = 0; t < (xSpl ? 1u : n); ++t) {
+            const float x = u(rng);
+            r1.in[0][t] = x;
+            for (uint32_t l = 0; l < 8; ++l) r8.in[0][t * 8 + l] = x;
+          }
+          r1.call(n, mask);
+          r8.call(n, mask);
+          for (uint32_t t = 0; t < n; ++t) same &= std::memcmp(&r1.out[t], &r8.out[t * 8], 4) == 0;
+          t0 += n;
+        }
+        CHECK(same);
+      }
+    }
+}
+
 TEST_CASE("svf: a NaN input sample does not poison the filter") {
   pq::DenormalGuard dg;
   Rig r(1, 64);

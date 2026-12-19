@@ -29,6 +29,64 @@ enum ItemKind : uint8_t { kFwd = 0, kMac = 1, kInv = 2 };
 double fftCost(uint32_t n) noexcept { return 0.5 * n * std::log2(static_cast<double>(n)); }
 double macCost(uint32_t n) noexcept { return static_cast<double>(n); }
 
+// SW.J4: every float of p[0, n) is ±0 (n a multiple of 8).
+bool allZero(const float* p, size_t n) noexcept {
+  const __m256i mag = _mm256_set1_epi32(0x7FFFFFFF);
+  __m256i acc = _mm256_setzero_si256();
+  for (size_t i = 0; i < n; i += 8)
+    acc = _mm256_or_si256(acc, _mm256_and_si256(_mm256_castps_si256(_mm256_loadu_ps(p + i)), mag));
+  return _mm256_testz_si256(acc, acc) != 0;
+}
+
+// SW.J4 (convolve.h "FFT"): Y = (first ? 0 : Y) + w·Σ_k X[k]·H[k], m spectra of N floats in PFFFT's real unordered layout:
+// blocks of 8 floats [4 re | 4 im], block 0's element 0 holding DC (re) and Nyquist (im), each real. Per block,
+// A = Σ x·h = [Σ xr·hr | Σ xi·hi] and C = Σ x·swap(h) = [Σ xr·hi | Σ xi·hr]; re = A.lo − A.hi, im = C.lo + C.hi; DC and
+// Nyquist are A.lo[0] and A.hi[0]. RT-safe.
+// Four blocks (32 floats; N is a multiple: N = 2P ≥ 128) per partition step: eight independent accumulators, the
+// partition's two pointers loaded once per 32 floats.
+void macFused(const float* const* X, const float* const* H, uint32_t m, float* Y, size_t N, bool first,
+              float w) noexcept {
+  const __m256 sign = _mm256_setr_ps(-w, -w, -w, -w, w, w, w, w), wv = _mm256_set1_ps(w);
+  // DC and Nyquist (element 0 of block 0's re and im halves): real products, patched in after the vector pass.
+  float dc = 0.0f, ny = 0.0f;
+  for (uint32_t k = 0; k < m; ++k) {
+    dc = std::fma(X[k][0], H[k][0], dc);
+    ny = std::fma(X[k][4], H[k][4], ny);
+  }
+  dc = first ? dc * w : std::fma(dc, w, Y[0]);
+  ny = first ? ny * w : std::fma(ny, w, Y[4]);
+  for (size_t o = 0; o < N; o += 32) {
+    __m256 a0 = _mm256_setzero_ps(), c0 = a0, a1 = a0, c1 = a0, a2 = a0, c2 = a0, a3 = a0, c3 = a0;
+    for (uint32_t k = 0; k < m; ++k) {
+      const float* x = X[k] + o;
+      const float* h = H[k] + o;
+      const __m256 x0 = _mm256_load_ps(x), x1 = _mm256_load_ps(x + 8), x2 = _mm256_load_ps(x + 16),
+                   x3 = _mm256_load_ps(x + 24);
+      const __m256 h0 = _mm256_load_ps(h), h1 = _mm256_load_ps(h + 8), h2 = _mm256_load_ps(h + 16),
+                   h3 = _mm256_load_ps(h + 24);
+      a0 = _mm256_fmadd_ps(x0, h0, a0);
+      a1 = _mm256_fmadd_ps(x1, h1, a1);
+      a2 = _mm256_fmadd_ps(x2, h2, a2);
+      a3 = _mm256_fmadd_ps(x3, h3, a3);
+      c0 = _mm256_fmadd_ps(x0, _mm256_permute2f128_ps(h0, h0, 0x01), c0);
+      c1 = _mm256_fmadd_ps(x1, _mm256_permute2f128_ps(h1, h1, 0x01), c1);
+      c2 = _mm256_fmadd_ps(x2, _mm256_permute2f128_ps(h2, h2, 0x01), c2);
+      c3 = _mm256_fmadd_ps(x3, _mm256_permute2f128_ps(h3, h3, 0x01), c3);
+    }
+    auto put = [&](float* y, __m256 a, __m256 c) noexcept {
+      const __m256 r = _mm256_fmadd_ps(_mm256_permute2f128_ps(a, c, 0x31), sign,
+                                       _mm256_mul_ps(_mm256_permute2f128_ps(a, c, 0x20), wv));
+      _mm256_store_ps(y, first ? r : _mm256_add_ps(_mm256_load_ps(y), r));
+    };
+    put(Y + o, a0, c0);
+    put(Y + o + 8, a1, c1);
+    put(Y + o + 16, a2, c2);
+    put(Y + o + 24, a3, c3);
+  }
+  Y[0] = dc;
+  Y[4] = ny;
+}
+
 }  // namespace
 
 // ---- IR preparation ----------------------------------------------------------------------------------------------------
@@ -153,10 +211,10 @@ std::shared_ptr<const ConvKernel> ConvKernel::build(const ConvIr& ir, uint32_t m
     // its own multiply-add, the inverse transforms: a level's FFTs land late in its period, away from the boundary
     // where every smaller level's period starts too.
     for (uint16_t k = 1; k < K; ++k)
-      for (uint8_t c = 0; c < 2; ++c) lv.items.push_back({kMac, c, k, k == 1});
-    for (uint8_t c = 0; c < 2; ++c) lv.items.push_back({kFwd, c, 0, 0});
-    for (uint8_t c = 0; c < 2; ++c) lv.items.push_back({kMac, c, 0, K == 1});
-    for (uint8_t c = 0; c < 2; ++c) lv.items.push_back({kInv, c, 0, 0});
+      for (uint8_t c = 0; c < 2; ++c) lv.items.push_back({kMac, c, k});
+    for (uint8_t c = 0; c < 2; ++c) lv.items.push_back({kFwd, c, 0});
+    for (uint8_t c = 0; c < 2; ++c) lv.items.push_back({kMac, c, 0});
+    for (uint8_t c = 0; c < 2; ++c) lv.items.push_back({kInv, c, 0});
     std::vector<double> cost;
     double total = 0.0;
     for (const Item& it : lv.items) {
@@ -275,6 +333,8 @@ std::unique_ptr<ConvEngine> ConvEngine::build(std::shared_ptr<const ConvKernel> 
     lv.X = AlignedBuffer<float>(static_cast<size_t>(kl.K) * 2 * N);
     lv.Y = AlignedBuffer<float>(2 * N);
     lv.Tm = AlignedBuffer<float>(2 * N);
+    lv.live = AlignedBuffer<uint8_t>(static_cast<size_t>(kl.K) * 2);
+    std::fill(lv.live.data(), lv.live.data() + lv.live.size(), uint8_t{0});
     lv.tick = kl.T;  // idle until its first boundary
   }
   e->R_ = k.R_;
@@ -300,8 +360,9 @@ ConvEngine::~ConvEngine() { delete prev_.load(std::memory_order_acquire); }
 
 size_t ConvEngine::historyBytes() const noexcept {
   size_t n = in_.size() + acc_.size() + work_.size() + fade_.size() + delayRing_.size() + headMix_.size();
-  for (const Level& L : levels_) n += L.X.size() + L.Y.size() + L.Tm.size();
-  return n * sizeof(float);
+  size_t bytes = 0;
+  for (const Level& L : levels_) n += L.X.size() + L.Y.size() + L.Tm.size(), bytes += L.live.size();
+  return n * sizeof(float) + bytes;
 }
 
 void ConvEngine::reset() noexcept {  // RT-safe
@@ -312,6 +373,8 @@ void ConvEngine::reset() noexcept {  // RT-safe
     Level& L = levels_[i];
     std::fill(L.X.data(), L.X.data() + L.X.size(), 0.0f);
     std::fill(L.Y.data(), L.Y.data() + L.Y.size(), 0.0f);
+    std::fill(L.live.data(), L.live.data() + L.live.size(), uint8_t{0});
+    L.started[0] = L.started[1] = 0;
     L.slot = 0;
     L.tick = k_->levels_[i].T;
     L.windowEnd = 0;
@@ -341,58 +404,64 @@ void ConvEngine::headFir(uint32_t c, uint64_t t0, float* out, uint32_t n) noexce
   const float* p = in_.data() + static_cast<size_t>(c) * 2 * R_ + ((t0 - (B - 1)) & (R_ - 1)) + (B - 1);
   const float* h = wb_ > 0.0f ? headMix_.data() + static_cast<size_t>(c) * B
                               : ka_->head_.data() + static_cast<size_t>(irChannels_ == 2 ? (swapA_ ? 1 - c : c) : 0) * B;
+  // SW.J4: each output one multiply-add chain over the taps in order (k = 0 … B − 1). 64 outputs at a time keep their
+  // eight vector sums in registers, so a tap is broadcast once per 64 outputs (the loads were the bound: a broadcast and
+  // a window load per multiply-add); the remainder, eight and then one at a time, the same chain: any split of the
+  // frames gives the same bits.
   uint32_t i = 0;
+  for (; i + 64 <= n; i += 64) {
+    const float* q = p + i;
+    __m256 a0 = _mm256_setzero_ps(), a1 = a0, a2 = a0, a3 = a0, a4 = a0, a5 = a0, a6 = a0, a7 = a0;
+    for (uint32_t k = 0; k < B; ++k) {
+      const __m256 hk = _mm256_broadcast_ss(h + k);
+      const float* r = q - k;
+      a0 = _mm256_fmadd_ps(hk, _mm256_loadu_ps(r), a0);
+      a1 = _mm256_fmadd_ps(hk, _mm256_loadu_ps(r + 8), a1);
+      a2 = _mm256_fmadd_ps(hk, _mm256_loadu_ps(r + 16), a2);
+      a3 = _mm256_fmadd_ps(hk, _mm256_loadu_ps(r + 24), a3);
+      a4 = _mm256_fmadd_ps(hk, _mm256_loadu_ps(r + 32), a4);
+      a5 = _mm256_fmadd_ps(hk, _mm256_loadu_ps(r + 40), a5);
+      a6 = _mm256_fmadd_ps(hk, _mm256_loadu_ps(r + 48), a6);
+      a7 = _mm256_fmadd_ps(hk, _mm256_loadu_ps(r + 56), a7);
+    }
+    _mm256_storeu_ps(out + i, a0);
+    _mm256_storeu_ps(out + i + 8, a1);
+    _mm256_storeu_ps(out + i + 16, a2);
+    _mm256_storeu_ps(out + i + 24, a3);
+    _mm256_storeu_ps(out + i + 32, a4);
+    _mm256_storeu_ps(out + i + 40, a5);
+    _mm256_storeu_ps(out + i + 48, a6);
+    _mm256_storeu_ps(out + i + 56, a7);
+  }
   for (; i + 8 <= n; i += 8) {
     const float* q = p + i;
-    __m256 a0 = _mm256_setzero_ps(), a1 = _mm256_setzero_ps(), a2 = _mm256_setzero_ps(), a3 = _mm256_setzero_ps();
-    for (uint32_t k = 0; k < B; k += 4) {
-      a0 = _mm256_fmadd_ps(_mm256_broadcast_ss(h + k), _mm256_loadu_ps(q - k), a0);
-      a1 = _mm256_fmadd_ps(_mm256_broadcast_ss(h + k + 1), _mm256_loadu_ps(q - k - 1), a1);
-      a2 = _mm256_fmadd_ps(_mm256_broadcast_ss(h + k + 2), _mm256_loadu_ps(q - k - 2), a2);
-      a3 = _mm256_fmadd_ps(_mm256_broadcast_ss(h + k + 3), _mm256_loadu_ps(q - k - 3), a3);
-    }
-    _mm256_storeu_ps(out + i, _mm256_add_ps(_mm256_add_ps(a0, a1), _mm256_add_ps(a2, a3)));
+    __m256 a = _mm256_setzero_ps();
+    for (uint32_t k = 0; k < B; ++k) a = _mm256_fmadd_ps(_mm256_broadcast_ss(h + k), _mm256_loadu_ps(q - k), a);
+    _mm256_storeu_ps(out + i, a);
   }
-  for (; i < n; ++i) {  // the vector path's arithmetic lane by lane: any split of the frames gives the same bits
+  for (; i < n; ++i) {
     const float* q = p + i;
-    float a[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    for (uint32_t k = 0; k < B; k += 4)
-      for (uint32_t j = 0; j < 4; ++j) a[j] = std::fma(h[k + j], *(q - k - j), a[j]);
-    out[i] = (a[0] + a[1]) + (a[2] + a[3]);
+    float a = 0.0f;
+    for (uint32_t k = 0; k < B; ++k) a = std::fma(h[k], *(q - k), a);
+    out[i] = a;
   }
 }
 
-void ConvEngine::runItem(const ConvKernel::Level& K, size_t level, Level& L, const Item& it) noexcept {  // RT-safe
+// A forward or inverse transform (the multiply-adds run as runs: macRun).
+void ConvEngine::runItem(const ConvKernel::Level& K, Level& L, const Item& it) noexcept {  // RT-safe
   const size_t N = 2 * static_cast<size_t>(K.P);
-  const uint32_t hch = std::max(irChannels_, 1u);
   float* Y = L.Y.data() + it.ch * N;
   switch (it.kind) {
     case kFwd: {
       const float* src = in_.data() + static_cast<size_t>(it.ch) * 2 * R_ + ((L.windowEnd - 2 * K.P) & (R_ - 1));
-      pffft_transform(K.setup, src, L.X.data() + (static_cast<size_t>(L.slot) * 2 + it.ch) * N, work_.data(), PFFFT_FORWARD);
-      break;
-    }
-    case kMac: {
-      const uint32_t xs = (L.slot + K.K - it.k) % K.K;
-      const float* X = L.X.data() + (static_cast<size_t>(xs) * 2 + it.ch) * N;
-      auto spectrum = [&](const ConvKernel* k, bool swap) {
-        const uint32_t c = hch == 2 ? (swap ? 1u - it.ch : it.ch) : 0u;
-        return k->levels_[level].H.data() + (static_cast<size_t>(it.k) * hch + c) * N;
-      };
-      const float* H = spectrum(ka_, swapA_);
-      if (wb_ > 0.0f) {  // BR.AA: between two entries, each weighted
-        const float wa = 1.0f - wb_;
-        if (it.first) pffft_zconvolve_scale(K.setup, X, H, Y, wa);
-        else pffft_zconvolve_accumulate(K.setup, X, H, Y, wa);
-        pffft_zconvolve_accumulate(K.setup, X, spectrum(kb_, swapB_), Y, wb_);
-      } else if (it.first) {
-        pffft_zconvolve(K.setup, X, H, Y);
-      } else {
-        pffft_zconvolve_accumulate(K.setup, X, H, Y, 1.0f);
-      }
+      // SW.J4: a window of exact zeros (±0) has the zero spectrum: no transform, and its multiply-adds add nothing.
+      const bool live = !allZero(src, N);
+      L.live[static_cast<size_t>(L.slot) * 2 + it.ch] = live ? 1 : 0;
+      if (live) pffft_transform(K.setup, src, L.X.data() + (static_cast<size_t>(L.slot) * 2 + it.ch) * N, work_.data(), PFFFT_FORWARD);
       break;
     }
     default: {
+      if (L.started[it.ch] == 0) break;  // SW.J4: no term this period: Y is 0, so is its transform
       float* T = L.Tm.data() + it.ch * N;
       pffft_transform(K.setup, Y, T, work_.data(), PFFFT_BACKWARD);
       // The valid half, for the times [windowEnd − P + S, windowEnd + S) (a multiple of P: no wrap in the ring).
@@ -401,6 +470,44 @@ void ConvEngine::runItem(const ConvKernel::Level& K, size_t level, Level& L, con
       for (uint32_t i = 0; i < K.P; i += 8)
         _mm256_storeu_ps(acc + i, _mm256_add_ps(_mm256_loadu_ps(acc + i), _mm256_load_ps(v + i)));
       break;
+    }
+  }
+}
+
+void ConvEngine::macRun(const ConvKernel::Level& K, size_t level, Level& L, const Item* items,
+                        uint32_t n) noexcept {  // RT-safe
+  const size_t N = 2 * static_cast<size_t>(K.P);
+  const uint32_t hch = std::max(irChannels_, 1u);
+  constexpr uint32_t kChunk = 16;  // spectra per pass (a non-spread level may run all of its partitions in one tick)
+  for (uint32_t ch = 0; ch < 2; ++ch) {
+    float* Y = L.Y.data() + ch * N;
+    // The entry's spectra for this channel's items (BR.AA: a blend runs entry a weighted 1 − wb_, then b weighted wb_).
+    auto pass = [&](const ConvKernel* kern, bool swap, float w) noexcept {
+      const float* X[kChunk];
+      const float* H[kChunk];
+      const ConvKernel::Level& KL = kern->levels_[level];
+      const uint32_t hc = hch == 2 ? (swap ? 1u - ch : ch) : 0u;
+      uint32_t m = 0;
+      auto flush = [&]() noexcept {
+        macFused(X, H, m, Y, N, L.started[ch] == 0, w);  // the period's first term writes Y
+        L.started[ch] = 1;
+        m = 0;
+      };
+      for (uint32_t i = 0; i < n; ++i) {
+        const Item& it = items[i];
+        const uint32_t xs = (L.slot + K.K - it.k) % K.K;
+        if (it.ch != ch || L.live[static_cast<size_t>(xs) * 2 + ch] == 0) continue;  // (a zero spectrum adds nothing)
+        X[m] = L.X.data() + (static_cast<size_t>(xs) * 2 + ch) * N;
+        H[m] = KL.H.data() + (static_cast<size_t>(it.k) * hch + hc) * N;
+        if (++m == kChunk) flush();
+      }
+      if (m != 0) flush();
+    };
+    if (wb_ > 0.0f) {
+      pass(ka_, swapA_, 1.0f - wb_);
+      pass(kb_, swapB_, wb_);
+    } else {
+      pass(ka_, swapA_, 1.0f);
     }
   }
 }
@@ -414,11 +521,22 @@ void ConvEngine::tick() noexcept {  // RT-safe
     if (t % K.P == 0) {  // a window ends: a new period
       L.windowEnd = t;
       L.slot = L.slot + 1 == K.K ? 0 : L.slot + 1;
+      L.started[0] = L.started[1] = 0;
       L.tick = 0;
     }
     if (L.tick >= K.T) continue;
     const uint32_t from = L.tick == 0 ? 0u : K.tickEnd[L.tick - 1], to = K.tickEnd[L.tick];
-    for (uint32_t i = from; i < to; ++i) runItem(K, l, L, K.items[i]);
+    for (uint32_t i = from; i < to;) {
+      if (K.items[i].kind == kMac) {  // SW.J4: the run of multiply-adds as one pass per channel
+        uint32_t j = i + 1;
+        while (j < to && K.items[j].kind == kMac) ++j;
+        macRun(K, l, L, K.items.data() + i, j - i);
+        i = j;
+      } else {
+        runItem(K, L, K.items[i]);
+        ++i;
+      }
+    }
     ++L.tick;
   }
 }
