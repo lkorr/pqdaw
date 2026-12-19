@@ -123,12 +123,14 @@ const recipes = [
   // TH.2: the mocks C and D.
   {id: 'ribbon-silicon', name: 'Ribbon & Silicon', hue: 30, chroma: 0.006, dark: 0.72, wireAudio: '#D8323A',
    wireMod: '#EDE2CE', accent: '#E0353D', devices: true, gold: '#E8454B',
-   style: {cable: 'ribbon', frame: 'rounded', knob: 'led', background: 'none'}},
+   style: {cable: 'ribbon', frame: 'rounded', knob: 'led', background: 'none', device: 'chip', readout: 'led',
+           trim: 'hazard'}},
   {id: 'mandala-tiles', name: 'Mandala Tiles', hue: 25, chroma: 0.11, dark: 0.92, wireAudio: '#F0E6D2',
    wireMod: '#1C1414', accent: '#F2D9A8', devices: true, gold: '#E8454B', creamGroups: '#F0E6D2',
-   style: {cable: 'bundle', frame: 'ornate', knob: 'rosette', background: 'lines'}},
+   style: {cable: 'bundle', frame: 'ornate', knob: 'rosette', background: 'lines', collapsed: 'medallion'}},
 ];
-const kDefaultStyle = {cable: 'plain', frame: 'rounded', knob: 'arc', background: 'none'};
+const kDefaultStyle = {cable: 'plain', frame: 'rounded', knob: 'arc', background: 'none', device: 'plate', readout: 'plain',
+  collapsed: 'miniature', trim: 'none'};
 
 function retintDark(c, r, scale) {
   const {L, C} = toLch(c);

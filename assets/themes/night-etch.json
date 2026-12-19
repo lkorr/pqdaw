@@ -299,7 +299,11 @@
     "cable": "glow",
     "frame": "rounded",
     "knob": "orb",
-    "background": "etched"
+    "background": "etched",
+    "device": "plate",
+    "readout": "plain",
+    "collapsed": "miniature",
+    "trim": "none"
   },
   "clipPalette": [
     "#EF7B7B", "#EB805F", "#E68632", "#CF921A", "#B39E16", "#90A815", "#4BB416", "#16B64C", "#16B293", "#18ADC4", "#46A5E8", "#8499F0", "#BB86F0", "#C4C4C4",

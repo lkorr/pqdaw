@@ -331,6 +331,56 @@ bool ProjectCanvas::portSlide(Vec2 pos) {
 // TH.2 (Theme::Style::frame): a capsule's ornament over its frame. Toothed (Cream Board): an inner line and a row of
 // teeth hanging under the title strip. Ornate (Mandala Tiles): a tile border — an inner line, teeth along the top and
 // bottom inside it, a square stud in each corner. One triangle per tooth (≈ width / 12 units of them).
+// TH.3 (Theme::Style::trim Hazard, the mock C): a block of diagonal hazard stripes, `ink` on a dark ground, clipped to
+// `r`. One ground quad and one parallelogram (two triangles) per stripe: ≈ width / (2 · stripe) of them.
+static void paintHazard(ui::DrawList& dl, const Rect& r, float stripe, ui::Rgba ink, ui::Rgba ground) {
+  const float h = r.y1 - r.y0;
+  if (r.x1 - r.x0 < 2.0f * stripe || h < 2.0f) return;
+  dl.addRectFilled(r, ground);
+  dl.pushClip(r);
+  for (float x = r.x0 - h; x < r.x1; x += 2.0f * stripe) {
+    const ui::Vec2 a{x, r.y1}, b{x + stripe, r.y1}, c{x + stripe + h, r.y0}, d{x + h, r.y0};
+    dl.addTriangleFilled(a, b, c, ink);
+    dl.addTriangleFilled(a, c, d, ink);
+  }
+  dl.popClip();
+}
+
+// TH.3 (Theme::Style::collapsed Medallion, the mock D): a closed group drawn as a medallion tile in its body instead of
+// its miniature — a square tile, teeth pointing in along its four sides, an inner frame and a hexagram rosette in the
+// middle. ≈ 4 · side / pitch teeth + 2 triangles + a few rings: a few hundred vertices, like the miniature it replaces.
+static void paintMedallion(ui::DrawList& dl, const Rect& body, float s, ui::Rgba tile, ui::Rgba ink, ui::Rgba accent) {
+  const float side = std::floor(std::min(body.x1 - body.x0, body.y1 - body.y0));
+  if (side < 16.0f) return;
+  const float cx = std::round((body.x0 + body.x1) * 0.5f), cy = std::round((body.y0 + body.y1) * 0.5f);
+  const Rect t{cx - side * 0.5f, cy - side * 0.5f, cx + side * 0.5f, cy + side * 0.5f};
+  dl.addRectFilled(t, tile);
+  const float lw = std::max(1.0f, std::round(s * 1.5f));
+  dl.addRectStroke(t, ink, lw);
+  const float in = std::round(side * 0.08f);
+  const Rect f{t.x0 + in, t.y0 + in, t.x1 - in, t.y1 - in};
+  const float pitch = std::max(4.0f, (f.x1 - f.x0) / std::max(3.0f, std::round((f.x1 - f.x0) / (8.0f * std::max(s, 0.5f))))), tooth = pitch * 0.5f;
+  for (float x = f.x0; x + pitch <= f.x1 + 0.5f; x += pitch) {  // teeth along the top and bottom, pointing in
+    dl.addTriangleFilled({x, f.y0}, {x + pitch, f.y0}, {x + pitch * 0.5f, f.y0 + tooth}, accent);
+    dl.addTriangleFilled({x, f.y1}, {x + pitch * 0.5f, f.y1 - tooth}, {x + pitch, f.y1}, accent);
+  }
+  for (float y = f.y0; y + pitch <= f.y1 + 0.5f; y += pitch) {  // and down the sides
+    dl.addTriangleFilled({f.x0, y}, {f.x0 + tooth, y + pitch * 0.5f}, {f.x0, y + pitch}, accent);
+    dl.addTriangleFilled({f.x1, y}, {f.x1, y + pitch}, {f.x1 - tooth, y + pitch * 0.5f}, accent);
+  }
+  const float in2 = in + tooth + std::round(side * 0.05f);
+  dl.addRectStroke({t.x0 + in2, t.y0 + in2, t.x1 - in2, t.y1 - in2}, ink, lw);
+  // The rosette: a hexagram (two triangles) over a disc, a hub.
+  const float R = (side * 0.5f - in2) * 0.78f;
+  constexpr float kPi = 3.14159265f;
+  auto at = [&](float a) { return ui::Vec2{cx + R * std::cos(a), cy + R * std::sin(a)}; };
+  dl.addCircleFilled({cx, cy}, R * 1.02f, ink);
+  dl.addTriangleFilled(at(-kPi / 2), at(-kPi / 2 + 2 * kPi / 3), at(-kPi / 2 + 4 * kPi / 3), accent);
+  dl.addTriangleFilled(at(kPi / 2), at(kPi / 2 + 2 * kPi / 3), at(kPi / 2 + 4 * kPi / 3), ui::lerp(accent, tile, 0.35f));
+  dl.addCircleFilled({cx, cy}, R * 0.22f, ink);
+  dl.addCircleFilled({cx, cy}, R * 0.1f, tile);
+}
+
 static void paintFrameOrnament(ui::DrawList& dl, const Rect& r, float rad, float stripH, float s, float sw, ui::Rgba accent,
                                bool active, ui::Theme::FrameStyle style) {
   const ui::Rgba ink = ui::mulAlpha(accent, active ? 0.9f : 0.4f);
@@ -497,6 +547,7 @@ void ProjectCanvas::paintUnderlay(ui::PaintContext& ctx) {
   // kind and polyphony in the title strip ("Instrument · 16 voices") where a plain group shows its device count.
   const bool laneStacks = lod() != Lod::Far;
   const ui::Theme::FrameStyle frameStyle = th.style.frame;  // TH.2
+  const bool hazard = th.style.trim == ui::Theme::TrimStyle::Hazard;  // TH.3
   for (const Node& n : pp.nodes) {
     if (!n.group || !n.groupOpen || n.folded) continue;
     if (liftLayerOf(static_cast<uint32_t>(&n - pp.nodes.data())) != layer) continue;
@@ -525,6 +576,13 @@ void ProjectCanvas::paintUnderlay(ui::PaintContext& ctx) {
     const float frame = n.instrument ? 1.5f * sw : sw;
     dl.addRoundedRectStroke(r, rad, sel ? th.circuit.selected : ui::mulAlpha(accent, n.active ? 0.9f : 0.4f), sel ? 2.0f * sw : frame);
     if (frameStyle != ui::Theme::FrameStyle::Rounded && s * 8.0f >= 3.0f) paintFrameOrnament(dl, r, rad, stripH, s, sw, accent, n.active, frameStyle);
+    // TH.3: a hazard block at the title strip's right end, left of the panel button (where the strip has room).
+    if (hazard && stripH >= 8.0f && r.x1 - r.x0 >= 260.0f * s) {
+      // (clear of the strip's right-end buttons: the panel button and the group's lamp left of it)
+      const float right = r.x1 - (std::max(10.0f, std::min(28.0f, n.h * 0.5f) * 0.6f) + 48.0f) * s, inset = std::round(stripH * 0.22f);
+      paintHazard(dl, snapRect({right - 60.0f * s, r.y0 + inset, right, r.y0 + stripH - inset}), std::max(2.0f, 5.0f * s),
+                  ui::mulAlpha(accent, n.active ? 1.0f : 0.45f), ui::lerp(th.circuit.background, ui::rgba(0, 0, 0), 0.5f));
+    }
     // GU.5: the panel-window button at the title strip's right end (a small window glyph; lit while its window is open).
     if (stripH >= 12.0f && !view_.embedded()) {
       const LaneRect br = ProjectPatchView::panelButtonRect(n);
@@ -593,10 +651,15 @@ void ProjectCanvas::paintNodeOverlay(ui::PaintContext& ctx) {
   // FD.12: the spread columns beside the front pages (over the cables that end on the module's left edge).
   if (level != Lod::Far) paintSpreadColumns(ctx);
   // TX.groups: a closed group's miniature of its contents (its boxes and wires in the block's body, under the title).
+  const bool medallion = th.style.collapsed == ui::Theme::CollapsedStyle::Medallion;  // TH.3 (read once)
   for (const Node& n : pp.nodes) {
     if (!n.group || n.groupOpen || n.mini.empty() || !mine(n) || n.folded) continue;
     const Rect r = deviceRect(n.x + 8.0f, n.y + 20.0f, n.w - 16.0f, n.h - 26.0f);
     if (!overlaps(r, clip) || r.x1 - r.x0 < 12.0f || r.y1 - r.y0 < 8.0f) continue;
+    if (medallion) {  // TH.3: a medallion tile instead of the miniature
+      paintMedallion(dl, r, s, th.circuit.subcircuitFill, th.circuit.symbolFill, th.face.value);
+      continue;
+    }
     // The miniature keeps its aspect, centred in the body.
     float mx0 = 1.0f, my0 = 1.0f, mx1 = 0.0f, my1 = 0.0f;
     for (const Node::MiniBox& b : n.mini) mx0 = std::min(mx0, b.x0), my0 = std::min(my0, b.y0), mx1 = std::max(mx1, b.x1), my1 = std::max(my1, b.y1);

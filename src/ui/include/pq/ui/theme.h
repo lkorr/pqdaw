@@ -196,11 +196,22 @@ struct Theme {
   enum class FrameStyle : uint8_t { Rounded, Toothed, Ornate };      // group capsules: stadium; teeth row; tile border
   enum class KnobStyle : uint8_t { Arc, Orb, Rosette, Led };         // panel knobs: arc; glossy orb; hex rosette; LED bar
   enum class BackgroundArt : uint8_t { None, Etched, Lines };        // the canvas: plain; faint etched traces; line field
+  // TH.3 (the mocks C and D): device panels as plates or chips (pins down the sides, a notch on top); numeric readouts
+  // plain or LED digits (accent digits in a dark window); a closed group without a panel as its miniature or a
+  // medallion tile; title strips plain or with a hazard-stripe block at their right end.
+  enum class DeviceStyle : uint8_t { Plate, Chip };
+  enum class ReadoutStyle : uint8_t { Plain, Led };
+  enum class CollapsedStyle : uint8_t { Miniature, Medallion };
+  enum class TrimStyle : uint8_t { None, Hazard };
   struct Style {
     CableStyle cable = CableStyle::Plain;
     FrameStyle frame = FrameStyle::Rounded;
     KnobStyle knob = KnobStyle::Arc;
     BackgroundArt background = BackgroundArt::None;
+    DeviceStyle device = DeviceStyle::Plate;
+    ReadoutStyle readout = ReadoutStyle::Plain;
+    CollapsedStyle collapsed = CollapsedStyle::Miniature;
+    TrimStyle trim = TrimStyle::None;
     bool operator==(const Style&) const = default;
   } style{};
 
