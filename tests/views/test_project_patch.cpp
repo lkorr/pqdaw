@@ -35,6 +35,7 @@
 #include "pq/ui/scene_textures.h"
 #include "pq/ui/overlay.h"
 #include "pq/ui/test_driver.h"
+#include "pq/ui/theme.h"
 #include "pq/views/arrangement/arrangement.h"
 #include "pq/views/circuit/circuit_editor.h"
 #include "pq/views/computer_keyboard.h"
@@ -2489,6 +2490,34 @@ TEST_CASE("lanes: 64 tracks — a time zoom repaints the lanes only (no re-layou
   }
   std::sort(pm.begin(), pm.end());
   MESSAGE("64 tracks, a band framed: median full frame " << pm[pm.size() / 2] << " ms");
+}
+
+// TH.2: the style flags' cost. 64 tracks, framed on Track 1 (Near: cables, knobs, group frames and the background art
+// all drawn), median full frame per theme: plain Slate against the styled presets.
+TEST_CASE("project patch (TH.2): 64 tracks — full frame per theme style" * doctest::test_suite("perf")) {
+  for (const char* id : {"slate", "night-etch", "cream-board", "ribbon-silicon", "mandala-tiles", "slate"}) {
+    Ui u(false);
+    REQUIRE(buildWideProject(u.ctx.store(), 64).ok());
+    REQUIRE(u.d.enableGpu().ok());
+    auto th = loadTheme(themePresetPath(id));
+    REQUIRE(th.ok());
+    REQUIRE(u.d.setTheme(std::make_shared<const Theme>(std::move(*th))).ok());
+    u.show();
+    ProjectPatchView& v = u.view();
+    v.fitAll(false);
+    u.zoomTo("Track 1");
+    u.d.advance(0.5);
+    std::vector<double> pm;
+    for (int i = 0; i < 40; ++i) {
+      v.canvas().markDirty();
+      const auto t0 = std::chrono::steady_clock::now();
+      u.d.step();
+      pm.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    }
+    std::sort(pm.begin(), pm.end());
+    MESSAGE(std::string(id) << ": 64 tracks, a band framed: median full frame " << pm[pm.size() / 2] << " ms, p90 " << pm[pm.size() * 9 / 10]
+               << " ms, " << u.d.drawList().vertices().size() << " vertices");
+  }
 }
 
 namespace {

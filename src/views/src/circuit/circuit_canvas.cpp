@@ -10,6 +10,7 @@
 #include <cstring>
 #include <limits>
 #include <optional>
+#include <span>
 #include <unordered_map>
 
 #include "../common/drag.h"
@@ -2505,6 +2506,53 @@ void leadProfile(Rgba col, float hw, float feather, float alpha, float* off, Rgb
   }
 }
 
+// TH.2 (Theme::Style::cable): the styled cross-sections, hard-edged bands across the cable (two lanes per band edge, a
+// feathered rim outside). Ribbon: a flat striped ribbon (light edges, the colour, a dark core); Bundle: three parallel
+// traces with the ground showing between them. Chosen once per paint (styledProfile), a plain function per style.
+constexpr uint32_t kStyledLanesMax = 16;
+struct CableBand {
+  float width;  // fraction of the cable's width
+  Rgba col;     // alpha 0: a gap (the ground shows)
+};
+uint32_t bandProfile(std::span<const CableBand> bands, float hw, float feather, float alpha, float* off, Rgba* cols) {
+  uint32_t n = 0;
+  float y = hw;
+  const float edge = std::min(0.35f, 0.1f * hw);  // the soft step between bands (px)
+  off[n] = y + feather;
+  cols[n++] = ui::withAlpha(bands.front().col, 0);
+  for (const CableBand& b : bands) {
+    const float h = 2.0f * hw * b.width;
+    const Rgba c = ui::mulAlpha(b.col, alpha);
+    off[n] = y - (n == 1 ? 0.0f : edge);
+    cols[n++] = c;
+    off[n] = y - h;
+    cols[n++] = c;
+    y -= h;
+  }
+  off[n] = y - feather;
+  cols[n++] = ui::withAlpha(bands.back().col, 0);
+  return n;
+}
+uint32_t ribbonProfile(Rgba col, float hw, float feather, float alpha, float* off, Rgba* cols) {
+  const Rgba light = ui::lerp(col, ui::rgba(255, 246, 228), 0.78f), dark = ui::scaleRgb(col, 0.32f);
+  const CableBand b[] = {{0.16f, light}, {0.2f, col}, {0.28f, dark}, {0.2f, col}, {0.16f, light}};
+  return bandProfile(b, hw, feather, alpha, off, cols);
+}
+uint32_t bundleProfile(Rgba col, float hw, float feather, float alpha, float* off, Rgba* cols) {
+  const Rgba gap = ui::withAlpha(col, 0);
+  const CableBand b[] = {{0.22f, col}, {0.17f, gap}, {0.22f, col}, {0.17f, gap}, {0.22f, col}};
+  return bandProfile(b, hw, feather, alpha, off, cols);
+}
+using CableProfile = uint32_t (*)(Rgba, float, float, float, float*, Rgba*);
+// Null: the plain tube / lead (an orthogonal cable's flat lead, a free one's lit tube), chosen per cable as before.
+CableProfile styledProfile(ui::Theme::CableStyle s) noexcept {
+  switch (s) {
+    case ui::Theme::CableStyle::Ribbon: return ribbonProfile;
+    case ui::Theme::CableStyle::Bundle: return bundleProfile;
+    default: return nullptr;
+  }
+}
+
 // A plug on a cable's end: a socket ring at the port and a sleeve with a coloured collar along the cable (device px; `dir`
 // from the port into the cable, unit).
 // `k` (≤ 1) shortens the plug on a short cable, so its rope still shows between the two.
@@ -2720,8 +2768,12 @@ void CircuitCanvas::Impl::paintCables(ui::PaintContext& ctx, Point2 w0, Point2 w
     }
   }
   const bool far = w < 3.0f;  // thin (mid zoom): no shadow, no glow layers beyond the core
-  float off[kTubeLanes];
-  Rgba cols[kTubeLanes];
+  float off[kStyledLanesMax];
+  Rgba cols[kStyledLanesMax];
+  // TH.2: the theme's cable style, once for the pass: a styled cross-section (null: plain), and Glow's standing halo.
+  const CableProfile styled = styledProfile(th.style.cable);
+  const float styledWidth = styled != nullptr ? 1.3f : 1.0f;  // stripes and traces need a little more width to read
+  const float standingGlow = th.style.cable == ui::Theme::CableStyle::Glow ? 0.5f : 0.0f;
   // 1. Soft drop shadows on what the cables cross, below and right of them.
   if (!far) {
     for (const CableDraw& d : cdraw) {
@@ -2737,11 +2789,11 @@ void CircuitCanvas::Impl::paintCables(ui::PaintContext& ctx, Point2 w0, Point2 w
   // 2. The glow around lit cables (additive light, under the tubes so they stay solid).
   const double now = self.tree() != nullptr ? self.tree()->now() : 0.0;
   bool anyGlow = false;
-  for (const CableDraw& d : cdraw) anyGlow = anyGlow || (d.glow > 0.0f && !d.plugsOnly);
+  for (const CableDraw& d : cdraw) anyGlow = anyGlow || ((d.glow > 0.0f || standingGlow > 0.0f) && !d.plugsOnly);
   if (anyGlow) {
     dl.setBlend(ui::BlendMode::Additive);
     for (const CableDraw& d : cdraw) {
-      const float g = d.glow * d.alpha;
+      const float g = std::max(d.glow, standingGlow) * d.alpha;
       if (g <= 0.0f || d.plugsOnly) continue;
       const float hw = 0.5f * d.w;
       const float o[5] = {4.5f * hw + 2.0f * us, 1.6f * hw, 0.0f, -1.6f * hw, -4.5f * hw - 2.0f * us};
@@ -2766,7 +2818,8 @@ void CircuitCanvas::Impl::paintCables(ui::PaintContext& ctx, Point2 w0, Point2 w
         // CB.2: an under-cable after the blocks — the stretch that runs over its own end block to a jack on its face
         // (none for a port on the block's edge), then its plugs, each along its end segment.
         const CableRef& c = cables[d.cable];
-        leadProfile(d.col, hw, feather, d.alpha, off, cols);
+        const uint32_t lanes = styled != nullptr ? styled(d.col, hw * styledWidth, feather, d.alpha, off, cols)
+                                                 : (leadProfile(d.col, hw, feather, d.alpha, off, cols), kTubeLanes);
         for (int end = 0; end < 2; ++end) {
           const uint32_t v = end == 0 ? c.fromNode : c.toNode;
           if (v >= sc.nodes.size() || !(end == 0 ? d.showA : d.showB)) continue;
@@ -2800,7 +2853,7 @@ void CircuitCanvas::Impl::paintCables(ui::PaintContext& ctx, Point2 w0, Point2 w
             else if (const float l = std::sqrt(nn.x * nn.x + nn.y * nn.y); l > 1e-4f) qn[k] = {nn.x / l, nn.y / l};
             else qn[k] = {0.0f, -1.0f};
           }
-          ribbon(dl, q, qn, m, off, cols, kTubeLanes);
+          ribbon(dl, q, qn, m, off, cols, lanes);
         }
         auto segDir = [&](bool atB) {
           for (uint32_t k = 1; k < d.count; ++k) {
@@ -2835,9 +2888,11 @@ void CircuitCanvas::Impl::paintCables(ui::PaintContext& ctx, Point2 w0, Point2 w
           }
         }
       }
-      if (d.ortho) leadProfile(d.col, hw, feather, d.alpha, off, cols);
+      uint32_t lanes = kTubeLanes;
+      if (styled != nullptr) lanes = styled(d.col, hw * styledWidth, feather, d.alpha, off, cols);
+      else if (d.ortho) leadProfile(d.col, hw, feather, d.alpha, off, cols);
       else tubeProfile(d.col, hw, feather, d.alpha, off, cols);
-      ribbon(dl, p, nr, d.count, off, cols, kTubeLanes);
+      ribbon(dl, p, nr, d.count, off, cols, lanes);
       if (d.poly && d.ref >= 3.0f) {  // per voice: a twin-lead (a dark groove along the middle)
         const Rgba gr = ui::mulAlpha(ui::scaleRgb(d.col, 0.3f), d.alpha);
         const float o[3] = {0.3f * hw, 0.0f, -0.3f * hw};
@@ -3096,6 +3151,41 @@ void CircuitCanvas::paint(ui::PaintContext& ctx) {
   const CircuitScene& sc = *m.scene;
   const float s = m.s(), us = ctx.scale.factor;
   const Lod lod = m.lod();
+
+  // TH.2: the theme's background art (Theme::Style::background), in world space so it moves with the canvas, only over
+  // the clip. Lines: a field of horizontal lines (at least 4 device px apart); Etched: faint nested squares and traces,
+  // one motif per 480-unit tile (≈ 10 primitives per visible tile).
+  if (theme->style.background != ui::Theme::BackgroundArt::None) {
+    const Point2 a0 = toWorld({static_cast<float>(clip.x), static_cast<float>(clip.y)});
+    const Point2 a1 = toWorld({static_cast<float>(clip.right()), static_cast<float>(clip.bottom())});
+    const float lw = std::max(1.0f, std::round(us));
+    if (theme->style.background == ui::Theme::BackgroundArt::Lines) {
+      const Rgba ink = ui::lerp(C.background, theme->accent.primary, 0.3f);
+      float step = 6.0f;
+      while (step * s < 4.0f * us) step *= 2.0f;
+      for (float wy = std::ceil(a0.y / step) * step; wy <= a1.y; wy += step)
+        dl.addHLine(static_cast<float>(clip.x), static_cast<float>(clip.right()), std::round(m.devY(wy)) + 0.5f * lw, ink, lw);
+    } else {
+      const Rgba ink = ui::lerp(C.background, C.wireAudio, 0.11f);
+      constexpr float kTile = 480.0f;
+      if (kTile * s >= 48.0f * us)
+        for (float ty = std::floor(a0.y / kTile) * kTile; ty <= a1.y; ty += kTile)
+          for (float tx = std::floor(a0.x / kTile) * kTile; tx <= a1.x; tx += kTile) {
+            // A fixed pseudo-random place and size per tile (the same every frame).
+            const auto h = static_cast<uint32_t>(static_cast<int32_t>(tx / kTile) * 73856093 ^ static_cast<int32_t>(ty / kTile) * 19349663);
+            const float cx = tx + 120.0f + static_cast<float>(h % 240u), cy = ty + 120.0f + static_cast<float>((h >> 8) % 240u);
+            const float big = 60.0f + static_cast<float>((h >> 16) % 50u);
+            for (int k = 0; k < 5; ++k) {
+              const float hr = (big - 12.0f * static_cast<float>(k)) * s;
+              const ui::Vec2 c{m.devX(cx), m.devY(cy)};
+              dl.addRoundedRectStroke({c.x - hr, c.y - hr, c.x + hr, c.y + hr}, 4.0f * s, ink, lw);
+            }
+            const float y0 = cy - big - 30.0f, x0 = tx + static_cast<float>((h >> 4) % 200u);
+            for (int k = 0; k < 4; ++k)  // a short bundle of traces above the motif
+              dl.addHLine(m.devX(x0), m.devX(x0 + 220.0f), std::round(m.devY(y0 + 7.0f * static_cast<float>(k))), ink, lw);
+          }
+    }
+  }
 
   // Grid dots (Near), at least 24 device px apart.
   if (lod == Lod::Near) {

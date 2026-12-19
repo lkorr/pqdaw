@@ -96,6 +96,13 @@ TEST_CASE("render (TH.1): a theme switch reaches everything already built") {
     ImageDiff d = compareImages(switched, slate, 2);
     CHECK(d.pixelsOverTolerance > static_cast<uint64_t>(switched.width) * switched.height / 2);  // it did change
   }
+  // TH.2: the style flags too (cached face layers, tiles): the styled presets switched == built, over the project view.
+  for (const char* id : {"night-etch", "ribbon-silicon", "mandala-tiles"}) {
+    CAPTURE(id);
+    const Image switched = render("project-patch-panels", {id, false});
+    const Image built = render("project-patch-panels", {id, true});
+    CHECK(pq::ui::test::matchesGolden(std::string("theme-switch-") + id, switched, built));
+  }
 }
 
 // Preferences → Display → Look → Theme through real dispatch: the chooser lists the presets, picking one switches the

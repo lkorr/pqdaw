@@ -328,6 +328,33 @@ bool ProjectCanvas::portSlide(Vec2 pos) {
 
 // ---- painting -------------------------------------------------------------------------------------------------------
 
+// TH.2 (Theme::Style::frame): a capsule's ornament over its frame. Toothed (Cream Board): an inner line and a row of
+// teeth hanging under the title strip. Ornate (Mandala Tiles): a tile border — an inner line, teeth along the top and
+// bottom inside it, a square stud in each corner. One triangle per tooth (≈ width / 12 units of them).
+static void paintFrameOrnament(ui::DrawList& dl, const Rect& r, float rad, float stripH, float s, float sw, ui::Rgba accent,
+                               bool active, ui::Theme::FrameStyle style) {
+  const ui::Rgba ink = ui::mulAlpha(accent, active ? 0.9f : 0.4f);
+  const float in = std::round(5.0f * s);
+  const Rect inner{r.x0 + in, r.y0 + in, r.x1 - in, r.y1 - in};
+  if (inner.x1 - inner.x0 < 4.0f * in || inner.y1 - inner.y0 < 4.0f * in) return;
+  dl.addRoundedRectStroke(inner, std::max(0.0f, rad - in), ink, sw);
+  const float pitch = 12.0f * s, tooth = 5.0f * s;
+  auto row = [&](float y, float dir) {  // teeth along y, pointing down (dir 1) or up (-1)
+    const float x0 = inner.x0 + std::max(rad, in), x1 = inner.x1 - std::max(rad, in);
+    for (float x = x0; x + pitch <= x1 + 0.5f; x += pitch)
+      dl.addTriangleFilled({x + 0.15f * pitch, y}, {x + 0.85f * pitch, y}, {x + 0.5f * pitch, y + dir * tooth}, ink);
+  };
+  if (style == ui::Theme::FrameStyle::Toothed) {
+    row(std::min(r.y1 - in, r.y0 + std::max(stripH, in)), 1.0f);
+    return;
+  }
+  row(inner.y0 + std::max(stripH - in, 0.0f), 1.0f);
+  row(inner.y1, -1.0f);
+  const float stud = std::round(4.0f * s);
+  for (const ui::Vec2 c : {ui::Vec2{inner.x0, inner.y0}, ui::Vec2{inner.x1, inner.y0}, ui::Vec2{inner.x0, inner.y1}, ui::Vec2{inner.x1, inner.y1}})
+    dl.addRectFilled({c.x - stud, c.y - stud, c.x + stud, c.y + stud}, ink);
+}
+
 void ProjectCanvas::paintUnderlay(ui::PaintContext& ctx) {
   // TH.1: the band strips and capsules sit on the theme's ground: their text takes the chrome text tokens.
   const ui::Theme& th = *ctx.res.theme;
@@ -469,6 +496,7 @@ void ProjectCanvas::paintUnderlay(ui::PaintContext& ctx) {
   // group (the outermost group fed notes) is drawn as an instrument: the instruments' accent, a heavier frame, and its
   // kind and polyphony in the title strip ("Instrument · 16 voices") where a plain group shows its device count.
   const bool laneStacks = lod() != Lod::Far;
+  const ui::Theme::FrameStyle frameStyle = th.style.frame;  // TH.2
   for (const Node& n : pp.nodes) {
     if (!n.group || !n.groupOpen || n.folded) continue;
     if (liftLayerOf(static_cast<uint32_t>(&n - pp.nodes.data())) != layer) continue;
@@ -478,20 +506,25 @@ void ProjectCanvas::paintUnderlay(ui::PaintContext& ctx) {
     const Rgba accent = n.instrument ? th.accent.primary : th.circuit.wireAudio;
     // TMM.13-fix2 (MM review "UI and aesthetic" 9: "a grouped capsule", the user's word): pill-round ends — a short
     // capsule is a true stadium, a tall one keeps a 28-unit radius so its contents stay inside the curve.
-    const float rad = std::min(std::round(28.0f * s), (r.y1 - r.y0) * 0.5f);
+    // TH.2: a toothed board or an ornate tile has square-ish corners (Theme::Style::frame, read once above the loop).
+    const float rad = frameStyle == ui::Theme::FrameStyle::Rounded ? std::min(std::round(28.0f * s), (r.y1 - r.y0) * 0.5f)
+                      : frameStyle == ui::Theme::FrameStyle::Toothed ? std::min(std::round(8.0f * s), (r.y1 - r.y0) * 0.5f)
+                                                                     : 0.0f;
     const float stripH = std::round(metrics::kCapsuleTitle * s);
     const float sw = std::max(1.0f, std::round(circuit::strokeWidth(s)));
     const bool sel = view_.selectedGroup() == n.device;
     // A nested capsule's body a step lighter than its parent's, so the levels read apart.
     uint32_t depth = 0;
     for (uint32_t c = n.capsule; c != kNone && c < pp.nodes.size() && depth < 16; c = pp.nodes[c].capsule) ++depth;
-    const float body = std::min(0.6f + 0.12f * static_cast<float>(depth), 0.95f);
+    // (TH.2: an ornate tile is the tile colour itself, not a tint of the ground.)
+    const float body = frameStyle == ui::Theme::FrameStyle::Ornate ? 0.95f : std::min(0.6f + 0.12f * static_cast<float>(depth), 0.95f);
     dl.addRoundedRectFilled(r, rad, ui::lerp(th.circuit.background, th.circuit.subcircuitFill, n.active ? body : 0.3f));
     if (stripH >= 3.0f)
       dl.addRoundedRectFilled({r.x0, r.y0, r.x1, std::min(r.y1, r.y0 + std::max(stripH, rad))}, rad,
                               ui::lerp(th.circuit.background, accent, n.active ? (n.instrument ? 0.26f : 0.18f) : 0.08f));
     const float frame = n.instrument ? 1.5f * sw : sw;
     dl.addRoundedRectStroke(r, rad, sel ? th.circuit.selected : ui::mulAlpha(accent, n.active ? 0.9f : 0.4f), sel ? 2.0f * sw : frame);
+    if (frameStyle != ui::Theme::FrameStyle::Rounded && s * 8.0f >= 3.0f) paintFrameOrnament(dl, r, rad, stripH, s, sw, accent, n.active, frameStyle);
     // GU.5: the panel-window button at the title strip's right end (a small window glyph; lit while its window is open).
     if (stripH >= 12.0f && !view_.embedded()) {
       const LaneRect br = ProjectPatchView::panelButtonRect(n);
@@ -512,7 +545,9 @@ void ProjectCanvas::paintUnderlay(ui::PaintContext& ctx) {
       const ui::FontId font = ctx.res.uiFonts->small;
       const auto px = static_cast<float>(ctx.res.text->metrics(font).pixelSize);
       if (stripH >= px + 2.0f) {
-        const ui::IRect box{static_cast<int32_t>(r.x0 + rad), static_cast<int32_t>(r.y0), static_cast<int32_t>(r.x1 - r.x0 - 2.0f * rad),
+        // (TH.2: a square-cornered frame keeps the title clear of its inner line.)
+        const float tin = frameStyle == ui::Theme::FrameStyle::Rounded ? rad : std::max(rad, std::round(14.0f * s));
+        const ui::IRect box{static_cast<int32_t>(r.x0 + tin), static_cast<int32_t>(r.y0), static_cast<int32_t>(r.x1 - r.x0 - 2.0f * tin),
                             static_cast<int32_t>(stripH)};
         const int32_t adv = paint::text(ctx, font, box, n.title, th.text.primary, ui::TextAlign::Left);
         const int32_t gap = static_cast<int32_t>(std::round(10.0f * us));

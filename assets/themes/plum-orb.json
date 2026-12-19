@@ -292,6 +292,12 @@
     "roll.noteLine": 5,
     "roll.noteLineBand": 40
   },
+  "style": {
+    "cable": "plain",
+    "frame": "rounded",
+    "knob": "arc",
+    "background": "none"
+  },
   "clipPalette": [
     "#EF7B7B", "#EB805F", "#E68632", "#CF921A", "#B39E16", "#90A815", "#4BB416", "#16B64C", "#16B293", "#18ADC4", "#46A5E8", "#8499F0", "#BB86F0", "#C4C4C4",
     "#F4C2C2", "#F2C4B7", "#EFC7A4", "#EBCB8B", "#E2D05B", "#BFDB33", "#8EE464", "#6FE697", "#62E3CA", "#84DCE9", "#ACD4F0", "#C3CDF4", "#DDC5F5", "#E7E7E7",

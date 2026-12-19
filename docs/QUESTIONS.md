@@ -5430,3 +5430,12 @@ and MOS data colours stay semantic in every preset. (4) The chooser is Preferenc
 said "Preferences → Look"); Slate is still the file ableton-dark.json. (5) Signal displays (scopes, spectra, meters)
 keep PQ Meter's palette in every theme.
 Options: change any of these (e.g. retint devices in the F presets too: one flag in the recipe). Choice: as listed.
+
+## Q?-TH.2-a · Style flags: what each style draws, and what was left out
+Context: TH.2 (docs/plans/UX.md D5). Choices: (1) styles apply to the circuit canvas (cables, background art), the
+project canvas's group capsules and the panel knobs drawn with the arc pointer; the mixer faces, the circuit editor's
+symbols and the arrangement are unchanged. (2) Glow is a standing halo (no animation: the moving light stays for lit,
+playing cables only, so idle repaints nothing). (3) Ribbon & Silicon's groups keep the rounded frame (its mock's
+square "socket" with hazard stripes is not a listed frame style); Cream Board's background stays plain (its mock only
+stripes the edges). (4) The background art is in world space (it pans and zooms with the canvas), under the lanes.
+Options: add more styles per element (hazard stripes, chip devices, medallions) as follow-ups. Choice: as listed.

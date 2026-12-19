@@ -98,10 +98,20 @@ const recipes = [
   {id: 'plum-orb', name: 'Plum Orb', hue: 335, chroma: 0.034, dark: 0.74, wireAudio: '#EE4F8A', wireMod: '#F25A6E',
    accent: '#F06A9A'},
   {id: 'night-etch', name: 'Night Etch', hue: 18, chroma: 0.026, dark: 0.6, wireAudio: '#E3343C', wireMod: '#F2E8DA',
-   accent: '#E8454B', devices: true, gold: '#E8454B'},
+   accent: '#E8454B', devices: true, gold: '#E8454B',
+   style: {cable: 'glow', frame: 'rounded', knob: 'orb', background: 'etched'}},
   {id: 'cream-board', name: 'Cream Board', hue: 80, chroma: 0.022, light: true, wireAudio: '#D3262E', wireMod: '#1C1414',
-   accent: '#C8232B', devices: true, gold: '#D3262E', deviceHue: 30},
+   accent: '#C8232B', devices: true, gold: '#D3262E', deviceHue: 30,
+   style: {cable: 'bundle', frame: 'toothed', knob: 'arc', background: 'none'}},
+  // TH.2: the mocks C and D.
+  {id: 'ribbon-silicon', name: 'Ribbon & Silicon', hue: 30, chroma: 0.006, dark: 0.72, wireAudio: '#D8323A',
+   wireMod: '#EDE2CE', accent: '#E0353D', devices: true, gold: '#E8454B',
+   style: {cable: 'ribbon', frame: 'rounded', knob: 'led', background: 'none'}},
+  {id: 'mandala-tiles', name: 'Mandala Tiles', hue: 25, chroma: 0.11, dark: 0.92, wireAudio: '#F0E6D2',
+   wireMod: '#1C1414', accent: '#F2D9A8', devices: true, gold: '#E8454B', creamGroups: '#F0E6D2',
+   style: {cable: 'bundle', frame: 'ornate', knob: 'rosette', background: 'lines'}},
 ];
+const kDefaultStyle = {cable: 'plain', frame: 'rounded', knob: 'arc', background: 'none'};
 
 function retintDark(c, r, scale) {
   const {L, C} = toLch(c);
@@ -122,6 +132,7 @@ function lightInvert(c, r, key) {
 function make(r) {
   const out = structuredClone(base);
   out.name = r.name;
+  out.style = {...kDefaultStyle, ...(r.style ?? {})};
   const colors = out.colors;
   for (const key of Object.keys(colors)) {
     const hex = colors[key];
@@ -156,6 +167,10 @@ function make(r) {
   colors['selection.fill'] = fmt(fromLch({L: r.light ? 0.55 : 0.45, C: acc.C * 0.6, h: acc.h}));
   colors['text.selection'] = fmt(fromLch({L: r.light ? 0.82 : 0.38, C: acc.C * 0.45, h: acc.h}));
   colors['code.selection'] = colors['text.selection'];
+  if (r.creamGroups) {  // Mandala Tiles: the group capsules are cream tiles on the red field
+    colors['circuit.subcircuitFill'] = r.creamGroups;
+    colors['circuit.subcircuitTitle'] = '#D8CBB2';
+  }
   if (r.light) {
     // Text on the cream ground: dark ink; light marks that sit on dark wells keep their light colour.
     colors['text.onAccent'] = '#FFF8EC';
@@ -184,6 +199,9 @@ function serialize(t) {
   o += '  },\n  "metrics": {\n';
   const mk = Object.keys(t.metrics);
   mk.forEach((k, i) => (o += `    "${k}": ${t.metrics[k]}` + (i + 1 < mk.length ? ',\n' : '\n')));
+  o += '  },\n  "style": {\n';
+  const sk = Object.keys(t.style);
+  sk.forEach((k, i) => (o += `    "${k}": "${t.style[k]}"` + (i + 1 < sk.length ? ',\n' : '\n')));
   o += '  },\n  "clipPalette": [\n';
   t.clipPalette.forEach((c, i) => {
     if (i % 14 === 0) o += '    ';

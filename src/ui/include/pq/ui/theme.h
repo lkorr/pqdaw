@@ -187,6 +187,20 @@ struct Theme {
 
   std::vector<Rgba> clipPalette;  // kClipPaletteSize colours, row-major (row 0 = the vivid row)
 
+  // TH.2 (docs/plans/UX.md D5): how a few things are drawn, beyond their colours. Painters read a flag once per paint
+  // and pick a shape for the whole pass (no per-element branching in hot loops).
+  enum class CableStyle : uint8_t { Plain, Glow, Ribbon, Bundle };  // tube; lit halo; striped flat ribbon; parallel traces
+  enum class FrameStyle : uint8_t { Rounded, Toothed, Ornate };      // group capsules: stadium; teeth row; tile border
+  enum class KnobStyle : uint8_t { Arc, Orb, Rosette, Led };         // panel knobs: arc; glossy orb; hex rosette; LED bar
+  enum class BackgroundArt : uint8_t { None, Etched, Lines };        // the canvas: plain; faint etched traces; line field
+  struct Style {
+    CableStyle cable = CableStyle::Plain;
+    FrameStyle frame = FrameStyle::Rounded;
+    KnobStyle knob = KnobStyle::Arc;
+    BackgroundArt background = BackgroundArt::None;
+    bool operator==(const Style&) const = default;
+  } style{};
+
   bool operator==(const Theme&) const = default;
 };
 
