@@ -489,6 +489,8 @@ std::vector<std::string_view> elementKinds();  // registered kinds, registration
 // ---- a small library of drawing helpers shared by elements (element-local units) ----
 // A rounded rect's outline (the painter fills rounded rects only).
 void outlineRect(ui::FacePainter& p, const ui::Rect& r, float radius, float thickness, ui::Rgba col);
+// TH.3: the dark window of an LED readout (Theme::Style::readout Led).
+void ledWindow(ui::FacePainter& p, const ui::Theme& th, const ui::Rect& r);
 // SM.9: an ellipse of radii rx × ry about c, filled / its outline (kEllipseSegments sides: smooth at any zoom a panel
 // is drawn at; the painter has circles only).
 inline constexpr uint32_t kEllipseSegments = 96;

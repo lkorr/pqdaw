@@ -393,6 +393,12 @@ void Element::describe(const PanelTarget& t, std::string& title, std::string& bo
   if (const std::string_view help = txt("help", ""); !help.empty()) body = std::string(help) + ". Now: " + body;
 }
 
+// TH.3 (Theme::Style::readout Led): the dark window LED digits sit in (one quad).
+void ledWindow(ui::FacePainter& p, const ui::Theme& th, const Rect& r) {
+  p.roundedRect(r, 1.5f, ui::lerp(th.face.body, ui::rgba(0, 0, 0), 0.7f));
+  outlineRect(p, r, 1.5f, 0.8f, ui::lerp(th.face.frame, th.face.value, 0.25f));
+}
+
 Rgba themeToken(const ui::Theme& th, std::string_view k, Rgba fallback) noexcept {
   const ui::Theme::Face& f = th.face;
   if (k == "value" || k == "accent") return f.value;
@@ -792,7 +798,15 @@ public:
       outlineRect(p, box, 2.0f, 1.0f, th.circuit.selected);
       text_.paint(p, th, box, {.px = kValuePx, .ink = th.face.ink});  // TI.1: caret, selection
     } else if (g.readoutY > 0.0f && binding() != nullptr) {
-      p.text({desc_.w * 0.5f, g.readoutY}, readoutText(t, v), g.inside ? kLabelPx : kValuePx, ok ? accent : th.face.ink);
+      const std::string& ro = readoutText(t, v);
+      const float px = g.inside ? kLabelPx : kValuePx;
+      if (th.style.readout == ui::Theme::ReadoutStyle::Led && !g.inside) {  // TH.3: LED digits in a dark window
+        const float hw = std::min(desc_.w * 0.5f, p.textWidth(ro, px) * 0.5f + 2.5f);
+        ledWindow(p, th, {desc_.w * 0.5f - hw, g.readoutY - px * 0.62f, desc_.w * 0.5f + hw, g.readoutY + px * 0.62f});
+        p.text({desc_.w * 0.5f, g.readoutY}, ro, px, ok ? th.face.value : th.face.ink);
+      } else {
+        p.text({desc_.w * 0.5f, g.readoutY}, ro, px, ok ? accent : th.face.ink);
+      }
     }
   }
   bool onPointer(const FacePointer& e, PanelTarget& t) override {
@@ -1290,6 +1304,8 @@ public:
     // MX.5: a normal a cable replaces (the Math module's B while In B is cabled): the value dimmed, it is not played.
     if (live) accent = th.face.signal;
     else if (binding() != nullptr && t.replaced(*binding())) accent = ui::mulAlpha(th.face.ink, 0.35f);
+    // TH.3: LED digits — the box a dark window (over its static fill), the digits in the value colour.
+    if (th.style.readout == ui::Theme::ReadoutStyle::Led) ledWindow(p, th, {r.x0 + 1.0f, r.y0 + 1.0f, r.x1 - 1.0f, r.y1 - 1.0f});
     if (env.hovered || drag_ || typing_) outlineRect(p, r, 3.0f, 1.25f, typing_ ? th.circuit.selected : th.face.hover);
     const float px = static_cast<float>(std::clamp(num("size", 8.5), 4.0, 32.0));
     Vec2 c{(r.x0 + r.x1) * 0.5f, (r.y0 + r.y1) * 0.5f};

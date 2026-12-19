@@ -83,6 +83,14 @@ TEST_CASE("render (TH.1): Cream Board over the arrangement, the piano roll and P
   }
 }
 
+// TH.3: the mocks' extras over a project with closed groups (their miniatures) and an open instrument group: Ribbon &
+// Silicon's chip plates, LED readouts and the capsule's hazard block; Mandala Tiles' medallion tiles for the closed
+// groups.
+TEST_CASE("render (TH.3): theme-ribbon-silicon-group, theme-mandala-tiles-group (project-patch-group)") {
+  golden("theme-ribbon-silicon-group", render("project-patch-group", {"ribbon-silicon", false}));
+  golden("theme-mandala-tiles-group", render("project-patch-group", {"mandala-tiles", false}));
+}
+
 // Every painter reads the live theme: a scene switched after it was built equals the scene built in that theme. Two
 // scenes (the project view; the arrangement) in the light preset, the one that differs most from the default.
 TEST_CASE("render (TH.1): a theme switch reaches everything already built") {

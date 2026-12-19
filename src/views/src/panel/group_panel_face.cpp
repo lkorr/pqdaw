@@ -10,6 +10,7 @@
 #include <optional>
 #include <span>
 #include <cmath>
+#include <numbers>
 #include <limits>
 #include <string>
 #include <unordered_map>
@@ -854,6 +855,37 @@ void GroupPanelFace::paintJacks(ui::FacePainter& p, const FaceEnv& env) const {
   Face::paintJacks(p, env);
 }
 
+namespace {
+// TH.3 (Theme::Style::device Chip, the mock C): a panel's plate as an IC — the body inset by the pin length, a row of
+// pins down each side (one every 9 units, kept off the corners), a notch half-disc at the top's centre and a pin-1 dot.
+// Paint cost: one body, two outlines, ~ height / 9 pin quads a side (≈ 40 for a 180-unit panel), one disc, one dot.
+void paintChipPlate(ui::FacePainter& p, const ui::Theme& th, Vec2 ws) {
+  constexpr float kPin = 3.0f, kPitch = 9.0f, kPinH = 3.0f, kEnd = 7.0f;
+  const Rect body{kPin, 0.0f, std::max(kPin + 1.0f, ws.x - kPin), ws.y};
+  const Rgba pin = ui::lerp(th.face.frame, th.face.handle, 0.5f);
+  auto quad = [&](float x0, float y0, float x1, float y1) {  // (a plain quad: 4 vertices)
+    const Vec2 q[4] = {{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}};
+    p.convex(q, pin);
+  };
+  for (float y = kEnd; y + kPinH <= ws.y - kEnd; y += kPitch) {
+    quad(0.0f, y, kPin + 0.5f, y + kPinH);
+    quad(ws.x - kPin - 0.5f, y, ws.x, y + kPinH);
+  }
+  p.roundedRect(body, 2.0f, th.face.body);
+  outlineRect(p, {body.x0 + 0.6f, 0.6f, body.x1 - 0.6f, ws.y - 0.6f}, 1.4f, 1.2f, th.face.frame);
+  const float notch = std::min(6.0f, (body.x1 - body.x0) * 0.08f);
+  if (notch >= 2.0f) {
+    Vec2 half[9];  // the notch: the lower half of a disc on the top edge (nothing drawn outside the panel)
+    for (int k = 0; k < 9; ++k) {
+      const float a = std::numbers::pi_v<float> * static_cast<float>(k) / 8.0f;
+      half[k] = {ws.x * 0.5f + notch * std::cos(a), notch * std::sin(a)};
+    }
+    p.convex(half, ui::lerp(th.face.body, ui::rgba(0, 0, 0), 0.6f));
+    p.disc({body.x0 + 6.0f, ws.y - 6.0f}, 1.6f, th.face.frame);  // pin 1
+  }
+}
+}  // namespace
+
 void GroupPanelFace::paintLive(ui::FacePainter& p, const FaceEnv& env) {
   (void)sync();
   stats_ = {};
@@ -866,7 +898,9 @@ void GroupPanelFace::paintLive(ui::FacePainter& p, const FaceEnv& env) {
   const ui::Theme& th = *env.theme;
   const Vec2 ws = worldSize();
   // The plate: the meta faces' body and frame (GU.5b: a round panel's bottom element is its plate).
-  if (!round_) {
+  if (!round_ && th.style.device == ui::Theme::DeviceStyle::Chip) {
+    paintChipPlate(p, th, ws);  // TH.3 (Ribbon & Silicon): the plate as a chip
+  } else if (!round_) {
     p.roundedRect({0.0f, 0.0f, ws.x, ws.y}, corner_, th.face.body);
     outlineRect(p, {0.6f, 0.6f, ws.x - 0.6f, ws.y - 0.6f}, std::max(0.0f, corner_ - 0.6f), 1.2f, th.face.frame);
   }

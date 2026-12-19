@@ -4499,3 +4499,14 @@ Per display (how it was drawn → what was wrong → what changed):
   each, every frame. Selected / hovered: the frame takes the selection / hover colour.
 - Judge: golden project-patch-far (64 tracks fitted). Zoom out from one band towards the whole project: the switch to
   tiles happens where the controls are a couple of px; check it does not pop visibly. Not checked in the live app.
+
+## 2026-12-19 · TH.3 👁 · Mock extras (task/TH.3-mock-extras)
+- What: four new theme style flags (chosen once per paint), set by the styled presets. Ribbon & Silicon (mock C):
+  device panels drawn as chips (a row of pins down each side, a notch on top, a pin-1 dot); numeric readouts as LED
+  digits (knob readouts and number boxes in a dark framed window, digits in the value colour); a hazard-stripe block at
+  the right end of a group capsule's title strip. Mandala Tiles (mock D): a closed group without a panel shows a
+  medallion tile (toothed inner frame, hexagram rosette) instead of its miniature.
+- Judge: goldens theme-ribbon-silicon (moved), theme-ribbon-silicon-group, theme-mandala-tiles-group (new) beside
+  tests/views/fixtures/themes/ref/C_ribbon_silicon.png and D_mandala_tiles.png. Not done from the mocks: hazard stripes
+  on track headers / the separator above the master, the robot-head master meter, chips for native-engine faces
+  (Wavetable, Envelope) when shown inside an open group. Not checked in the live app.

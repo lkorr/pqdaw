@@ -138,10 +138,16 @@ constexpr std::string_view kCableStyles[] = {"plain", "glow", "ribbon", "bundle"
 constexpr std::string_view kFrameStyles[] = {"rounded", "toothed", "ornate"};
 constexpr std::string_view kKnobStyles[] = {"arc", "orb", "rosette", "led"};
 constexpr std::string_view kBackgrounds[] = {"none", "etched", "lines"};
+constexpr std::string_view kDeviceStyles[] = {"plate", "chip"};            // TH.3
+constexpr std::string_view kReadoutStyles[] = {"plain", "led"};
+constexpr std::string_view kCollapsedStyles[] = {"miniature", "medallion"};
+constexpr std::string_view kTrimStyles[] = {"none", "hazard"};
 #define PQ_STYLE(field, choices) \
   StyleToken { #field, choices, [](Theme& t) -> uint8_t& { return reinterpret_cast<uint8_t&>(t.style.field); } }
-const StyleToken kStyles[] = {PQ_STYLE(cable, kCableStyles), PQ_STYLE(frame, kFrameStyles), PQ_STYLE(knob, kKnobStyles),
-                              PQ_STYLE(background, kBackgrounds)};
+const StyleToken kStyles[] = {PQ_STYLE(cable, kCableStyles),         PQ_STYLE(frame, kFrameStyles),
+                              PQ_STYLE(knob, kKnobStyles),           PQ_STYLE(background, kBackgrounds),
+                              PQ_STYLE(device, kDeviceStyles),       PQ_STYLE(readout, kReadoutStyles),
+                              PQ_STYLE(collapsed, kCollapsedStyles), PQ_STYLE(trim, kTrimStyles)};
 #undef PQ_STYLE
 
 constexpr std::string_view kSections[] = {"name", "colors", "fonts", "metrics", "style", "clipPalette"};
