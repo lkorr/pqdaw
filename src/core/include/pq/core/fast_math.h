@@ -239,8 +239,10 @@ inline typename S::F sin(typename S::F x) noexcept {  // RT-safe
 // the sign from m's lowest bit; sin(πt) = t·(π + t²·Q(t²)), Q = sin's P above with its coefficients scaled by π^(2i+3)
 // (max absolute error 1.44e-7 against sin(π·double(h)): 7 FP ops + 2 integer ops fewer than sin(2π·x) by the
 // radian route — one multiply, the radian round and two reduction FMAs, the float → int conversion).
+// SW.J3: forced inline (11 ops): as a call it is passed through memory and every live ymm value around it is
+// spilled (Windows x64 keeps no ymm upper half across a call); the wavetable's fold / pd paths call it per 8 frames.
 template <class S>
-inline typename S::F sinPi(typename S::F h) noexcept {  // RT-safe
+__forceinline typename S::F sinPi(typename S::F h) noexcept {  // RT-safe
   const auto m = S::add(h, S::set(12582912.0f));
   const auto t = S::sub(h, S::sub(m, S::set(12582912.0f)));
   const auto u = S::mul(t, t);
@@ -331,7 +333,7 @@ inline float fastExp2(float x) noexcept { return _mm_cvtss_f32(detail::fm::exp2<
 inline float accurateExpm1(float x) noexcept { return _mm_cvtss_f32(detail::fm::expm1<detail::fm::V4>(_mm_set_ss(x))); }
 inline float fastLog2(float x) noexcept { return _mm_cvtss_f32(detail::fm::log2<detail::fm::V4>(_mm_set_ss(x))); }
 inline float fastSin(float x) noexcept { return _mm_cvtss_f32(detail::fm::sin<detail::fm::V4>(_mm_set_ss(x))); }
-inline float fastSinPi(float h) noexcept { return _mm_cvtss_f32(detail::fm::sinPi<detail::fm::V4>(_mm_set_ss(h))); }
+__forceinline float fastSinPi(float h) noexcept { return _mm_cvtss_f32(detail::fm::sinPi<detail::fm::V4>(_mm_set_ss(h))); }
 inline float fastTan(float x) noexcept { return _mm_cvtss_f32(detail::fm::tan<detail::fm::V4>(_mm_set_ss(x))); }
 inline float fastTanh(float x) noexcept { return _mm_cvtss_f32(detail::fm::tanh<detail::fm::V4>(_mm_set_ss(x))); }
 inline float fastAtan2(float y, float x) noexcept {
@@ -344,7 +346,7 @@ inline __m256 fastExp2(__m256 x) noexcept { return detail::fm::exp2<detail::fm::
 inline __m256 accurateExpm1(__m256 x) noexcept { return detail::fm::expm1<detail::fm::V8>(x); }
 inline __m256 fastLog2(__m256 x) noexcept { return detail::fm::log2<detail::fm::V8>(x); }
 inline __m256 fastSin(__m256 x) noexcept { return detail::fm::sin<detail::fm::V8>(x); }
-inline __m256 fastSinPi(__m256 h) noexcept { return detail::fm::sinPi<detail::fm::V8>(h); }
+__forceinline __m256 fastSinPi(__m256 h) noexcept { return detail::fm::sinPi<detail::fm::V8>(h); }
 inline __m256 fastTan(__m256 x) noexcept { return detail::fm::tan<detail::fm::V8>(x); }
 inline __m256 fastTanh(__m256 x) noexcept { return detail::fm::tanh<detail::fm::V8>(x); }
 inline __m256 fastAtan2(__m256 y, __m256 x) noexcept { return detail::fm::atan2<detail::fm::V8>(y, x); }

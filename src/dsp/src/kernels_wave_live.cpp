@@ -120,6 +120,29 @@ __forceinline Lv<S> levelsFor(const FrameTableView& t, typename S::F speed) noex
   return {gatherU<S>(t.bucketInfo, b), gatherU<S>(t.bucketRich, b), w};
 }
 
+// SW.J3: the time-vectorised run (liveRunT: 8 consecutive frames of one voice) — the speed moves slowly, so its 8
+// frames almost always fall in one bucket: one compare, then 4 scalar loads broadcast instead of 4 gathers (a gather
+// costs ~12 cycles here, 22 % of the run's samples sat behind these). The same values either way (bit for bit).
+__forceinline bool sameBucket(__m256i b, int32_t& b0) noexcept {
+  b0 = _mm256_cvtsi256_si32(b);
+  return _mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpeq_epi32(b, _mm256_set1_epi32(b0)))) == 0xFF;
+}
+__forceinline Lv<S8> levelsForT(const FrameTableView& t, __m256 speed) noexcept {
+  const __m256i b = detail::ft::levelBucket<S8>(speed);
+  int32_t b0;
+  if (!sameBucket(b, b0)) return levelsFor<S8>(t, speed);
+  const __m256 sp = S8::max(speed, S8::zero());
+  const __m256 w = S8::min(S8::max(S8::mul(S8::sub(S8::set(t.bucketTop[b0]), sp), S8::set(t.bucketInvSpan[b0])), S8::zero()),
+                           S8::set(1.0f));
+  return {_mm256_set1_epi32(static_cast<int32_t>(t.bucketInfo[b0])), _mm256_set1_epi32(static_cast<int32_t>(t.bucketRich[b0])), w};
+}
+// bucketTop at the bucket of x (levelBucket), as S8::gather(t.bucketTop, levelBucket(x)).
+__forceinline __m256 bucketTopT(const FrameTableView& t, __m256 x) noexcept {
+  const __m256i b = detail::ft::levelBucket<S8>(x);
+  int32_t b0;
+  return sameBucket(b, b0) ? _mm256_set1_ps(t.bucketTop[b0]) : S8::gather(t.bucketTop, b);
+}
+
 template <class S>
 struct Pick {
   typename S::I off, step;
@@ -183,6 +206,93 @@ __forceinline typename S::F readPair(const float* data, const Lv<S>& lv, typenam
   if (!S::any(S::gt(lv.w, S::zero()))) return v;
   const auto vr = readAt<S>(data, lv.rich, phase, pk);
   return S::fma(lv.w, S::sub(vr, v), v);
+}
+
+// SW.J3: the time-vectorised run's reads (liveRunT). Its 8 lanes are 8 consecutive frames of one voice, so at the
+// rates a live region runs (an oversampled phase moves ~1 – 2 samples a frame in the level it reads) their 6-tap rows
+// almost always lie in one 16-float window of the level: two vector loads, and each row picked from them by a lane
+// permute (row q of lane j = window[d_j + q], d_j = idx_j − idx_0 ≤ 10), instead of 8 scattered pairs of loads and a
+// 4×4 transpose per row set. A frame blend with one weight for the 8 frames (a held position) blends the two frames'
+// windows once (the same per-element FMA the rows would get), so it costs 2 loads and 2 FMAs instead of a second row
+// set. Anything else (a wrap inside the 8 frames, lanes on different levels, a per-frame position) reads as readAt.
+// The same values bit for bit (tests/dsp/test_wave_live.cpp CP.2: the time-vectorised run == the 8-lane run).
+constexpr int32_t kWinSpread = 10;  // the largest d: d + 5 ≤ 15 (two vectors)
+constexpr int32_t kWinSpread1 = 2;  // d + 5 ≤ 7: one vector (the usual case at ×8 / ×16: d ≤ 1)
+__forceinline void rowsWin(__m256 w0, __m256 w1, __m256i d, __m256 (&r)[6]) noexcept {
+  for (int q = 0; q < 6; ++q) {
+    const __m256i dq = _mm256_add_epi32(d, _mm256_set1_epi32(q));
+    const __m256 lo = _mm256_permutevar8x32_ps(w0, dq), hi = _mm256_permutevar8x32_ps(w1, dq);
+    r[q] = _mm256_blendv_ps(lo, hi, _mm256_castsi256_ps(_mm256_slli_epi32(dq, 28)));  // bit 3 of dq: from w1
+  }
+}
+__forceinline void rowsWin1(__m256 w0, __m256i d, __m256 (&r)[6]) noexcept {
+  for (int q = 0; q < 6; ++q) r[q] = _mm256_permutevar8x32_ps(w0, _mm256_add_epi32(d, _mm256_set1_epi32(q)));
+}
+__forceinline bool allAtMost(__m256i d, int32_t m) noexcept {  // every lane in [0, m] (unsigned)
+  const __m256i mv = _mm256_set1_epi32(m);
+  return _mm256_movemask_epi8(_mm256_cmpeq_epi32(_mm256_max_epu32(d, mv), mv)) == -1;
+}
+__forceinline __m256 readAtT(const float* data, uint32_t limit, __m256i info, __m256 phase, const Pick<S8>& pk) noexcept {
+  __m256i idx;
+  __m256 x;
+  detail::ft::splitPhase<S8>(info, phase, pk.off, idx, x);
+  const int32_t b = _mm256_cvtsi256_si32(idx);
+  const __m256i d = _mm256_sub_epi32(idx, _mm256_set1_epi32(b));
+  bool win = allAtMost(d, kWinSpread);
+  int32_t step = 0;
+  if (win && pk.blend) {
+    step = _mm256_cvtsi256_si32(pk.step);
+    win = _mm256_movemask_epi8(_mm256_cmpeq_epi32(pk.step, _mm256_set1_epi32(step))) == -1;
+  }
+  if (!win || static_cast<uint32_t>(b) + static_cast<uint32_t>(step) + 16u > limit) {
+    typename S8::F r[6];
+    detail::ft::rows6(data, idx, r);
+    if (pk.blend) {
+      typename S8::F q[6];
+      detail::ft::rows6(data, S8::addi(idx, pk.step), q);
+      for (int i = 0; i < 6; ++i) r[i] = S8::fma(pk.w, S8::sub(q[i], r[i]), r[i]);
+    }
+    return detail::ft::poly6(r, x);
+  }
+  const float* p = data + b;
+  const bool one = allAtMost(d, kWinSpread1);
+  __m256 r[6];
+  __m256 w0 = _mm256_loadu_ps(p);
+  if (!pk.blend) {
+    if (one) rowsWin1(w0, d, r);
+    else rowsWin(w0, _mm256_loadu_ps(p + 8), d, r);
+    return detail::ft::poly6(r, x);
+  }
+  const float wl = _mm256_cvtss_f32(pk.w);
+  const bool oneW = _mm256_movemask_ps(_mm256_cmp_ps(pk.w, _mm256_set1_ps(wl), _CMP_EQ_OQ)) == 0xFF;
+  const __m256 q0 = _mm256_loadu_ps(p + step);
+  if (oneW) {  // one weight for the 8 frames: blend the windows (the same per-element FMA the rows would get)
+    const __m256 w = _mm256_set1_ps(wl);
+    w0 = _mm256_fmadd_ps(w, _mm256_sub_ps(q0, w0), w0);
+    if (one) {
+      rowsWin1(w0, d, r);
+    } else {
+      const __m256 w1 = _mm256_loadu_ps(p + 8);
+      rowsWin(w0, _mm256_fmadd_ps(w, _mm256_sub_ps(_mm256_loadu_ps(p + step + 8), w1), w1), d, r);
+    }
+    return detail::ft::poly6(r, x);
+  }
+  __m256 q[6];
+  if (one) {
+    rowsWin1(w0, d, r);
+    rowsWin1(q0, d, q);
+  } else {
+    rowsWin(w0, _mm256_loadu_ps(p + 8), d, r);
+    rowsWin(q0, _mm256_loadu_ps(p + step + 8), d, q);
+  }
+  for (int i = 0; i < 6; ++i) r[i] = S8::fma(pk.w, S8::sub(q[i], r[i]), r[i]);
+  return detail::ft::poly6(r, x);
+}
+__forceinline __m256 readPairT(const float* data, uint32_t limit, const Lv<S8>& lv, __m256 phase, const Pick<S8>& pk) noexcept {
+  const __m256 v = readAtT(data, limit, lv.info, phase, pk);
+  if (!S8::any(S8::gt(lv.w, S8::zero()))) return v;
+  const __m256 vr = readAtT(data, limit, lv.rich, phase, pk);
+  return S8::fma(lv.w, S8::sub(vr, v), v);
 }
 
 // A control's value at frame f: audio rate as it is; param rate ramped from the previous block's value (a fresh
@@ -451,23 +561,40 @@ namespace {
 
 // WT.3 (wave_warp.h): the value stage's core per lane — the fold (θ = 0: off) then the drive (g = 0: off). The norms:
 // 1/sin θ below θ = π/2 (the soft fold), 1/tanh g.
+// SW.J3: the norms depend on θ and g only: computed once per frame and shared by both core calls of a biased stage
+// (two half-turn sines, a division, a square root less per frame; the same values).
 template <class S>
-__forceinline typename S::F valueCoreS(typename S::F u, typename S::F theta, typename S::F g, bool foldOn,
-                                       bool driveOn) noexcept {
+struct CoreNorms {
+  typename S::F fold, drive;
+};
+template <class S>
+__forceinline CoreNorms<S> coreNormsS(typename S::F theta, typename S::F g, bool foldOn, bool driveOn) noexcept {
+  using F = typename S::F;
+  CoreNorms<S> n{S::zero(), S::zero()};
+  if (foldOn) {
+    const F invPi = S::set(static_cast<float>(1.0 / std::numbers::pi));
+    const F soft = S::lt(theta, S::set(static_cast<float>(0.5 * std::numbers::pi)));
+    n.fold = S::select(soft, S::div(S::set(1.0f), S::fastSinPi(S::mul(theta, invPi))), S::set(1.0f));
+  }
+  if (driveOn) {
+    const F gs = S::select(S::eq(g, S::zero()), S::set(1.0f), g);
+    n.drive = S::div(S::sqrt(S::fma(S::mul(gs, gs), S::set(0.5f), S::set(1.0f))), gs);
+  }
+  return n;
+}
+template <class S>
+__forceinline typename S::F valueCoreS(typename S::F u, typename S::F theta, typename S::F g, const CoreNorms<S>& nm,
+                                       bool foldOn, bool driveOn) noexcept {
   using F = typename S::F;
   if (foldOn) {
     // CP.2: the half-turn polynomial (fastSinPi of x/π: relative error ~1e-7 near 0, so sin(θu)/sin θ keeps its
     // precision at a small θ; 1.44e-7 absolute at most) instead of two SVML sines per sample.
     const F invPi = S::set(static_cast<float>(1.0 / std::numbers::pi));
-    const F soft = S::lt(theta, S::set(static_cast<float>(0.5 * std::numbers::pi)));
-    const F norm = S::select(soft, S::div(S::set(1.0f), S::fastSinPi(S::mul(theta, invPi))), S::set(1.0f));
-    u = S::select(S::eq(theta, S::zero()), u, S::mul(S::fastSinPi(S::mul(S::mul(theta, u), invPi)), norm));
+    u = S::select(S::eq(theta, S::zero()), u, S::mul(S::fastSinPi(S::mul(S::mul(theta, u), invPi)), nm.fold));
   }
   if (driveOn) {  // WT.6: k(g)·tanh(g·u), k(g) = √(1 + g²/2)/g (wave_warp.h driveNorm)
     const F off = S::eq(g, S::zero());
-    const F gs = S::select(off, S::set(1.0f), g);
-    const F gn = S::div(S::sqrt(S::fma(S::mul(gs, gs), S::set(0.5f), S::set(1.0f))), gs);
-    u = S::select(off, u, S::mul(S::exactTanh(S::mul(g, u)), gn));
+    u = S::select(off, u, S::mul(S::exactTanh(S::mul(g, u)), nm.drive));
   }
   return u;
 }
@@ -476,11 +603,12 @@ __forceinline typename S::F valueCoreS(typename S::F u, typename S::F theta, typ
 template <class S>
 __forceinline typename S::F valueStageS(typename S::F v, typename S::F theta, typename S::F g, typename S::F bias,
                                         bool foldOn, bool driveOn, bool biasOn) noexcept {
-  if (!biasOn) return valueCoreS<S>(v, theta, g, foldOn, driveOn);
+  const CoreNorms<S> nm = coreNormsS<S>(theta, g, foldOn, driveOn);
+  if (!biasOn) return valueCoreS<S>(v, theta, g, nm, foldOn, driveOn);
   const auto norm = S::div(S::set(1.0f), S::fma(S::abs(bias), S::set(0.5f), S::set(1.0f)));
   const auto w = S::mul(S::fma(bias, S::fma(v, v, S::set(-0.5f)), v), norm);
   if (!foldOn && !driveOn) return w;
-  return S::sub(valueCoreS<S>(S::add(w, bias), theta, g, foldOn, driveOn), valueCoreS<S>(bias, theta, g, foldOn, driveOn));
+  return S::sub(valueCoreS<S>(S::add(w, bias), theta, g, nm, foldOn, driveOn), valueCoreS<S>(bias, theta, g, nm, foldOn, driveOn));
 }
 // The value stage's band spread (wave_live.h liveSpeedScale without kLiveBandScale):
 // (1 + θ·(1 + |bias|))·(1 + g)·(1 + |bias|) (WT.6: the bias's quadratic).
@@ -923,6 +1051,7 @@ void liveRunT(const FrameTableView& t, WavetableLiveState& st, const LiveArgs& a
   const bool phSpl = splBit(a.spl, 0);
   const Pick<S> pkSpl = posSpl ? pickFrames<S>(t, S::set(a.in[1][0])) : Pick<S>{};
   const F half = S::set(0.5f);
+  const uint32_t limit = t.frames * t.frameStride + 8;  // SW.J3: the readable floats (frame_table.h)
   // A lane without a previous sample ramps from its first value (its previous-block values are not its own).
   if (std::bit_cast<uint32_t>(st.primed[0]) == 0)
     for (uint32_t c = 0; c < kCtlCount; ++c)
@@ -1025,19 +1154,19 @@ void liveRunT(const FrameTableView& t, WavetableLiveState& st, const LiveArgs& a
     if (a.biasOn) bias = control(kCtlBias, primed, f, rampT, -1.0f, 1.0f);
     if (a.foldOn || a.driveOn || a.biasOn) lvScale = S::mul(lvScale, valueSpreadS<S>(theta, gain, bias));
     const F osF = S::set(a.os);
-    const F incRep = S::gather(t.bucketTop, detail::ft::levelBucket<S>(S::mul(inc, osF)));
+    const F incRep = bucketTopT(t, S::mul(inc, osF));
     const F rateRep = S::fma(S::mul(phi, dS), osF, S::mul(S::mul(incRep, dir), s));
     const F speedA =
         S::mul(S::abs(S::fma(S::fma(dadw, dW, S::mul(dadp, dP)), osF, S::mul(rateRep, slopeA))), lvScale);
-    const Lv<S> lvA = levelsFor<S>(t, speedA);
+    const Lv<S> lvA = levelsForT(t, speedA);
     const F posV = posSpl ? S::set(a.in[1][0]) : _mm256_loadu_ps(a.in[1] + f);
     const Pick<S> pk = posSpl ? pkSpl : pickFrames<S>(t, posV);
-    F v = readPair<S>(t.data, lvA, ta, pk);
+    F v = readPairT(t.data, limit, lvA, ta, pk);
     F speedB = S::zero();
     if constexpr (M == WarpMode::Mirror) {
       speedB = S::mul(S::abs(S::mul(rateRep, slopeB)), lvScale);
       if (S::any(S::ne(mix, S::zero()))) {
-        const F vb = readPair<S>(t.data, levelsFor<S>(t, speedB), tb, pk);
+        const F vb = readPairT(t.data, limit, levelsForT(t, speedB), tb, pk);
         v = S::fma(mix, S::sub(vb, v), v);
       }
     }
