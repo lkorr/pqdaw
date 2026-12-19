@@ -1382,6 +1382,17 @@ public:
   void pollCosts();
   // Set by installProjectPatch: hides the other views of the track area (the mixer) when this one is shown.
   std::function<void()> hideOthers;
+  // CW.1 (pq/views/project_patch/circuit_window.h): the circuit in a floating window. The view's home is its slot over
+  // the track area (setHome; installProjectPatch). While `floats` returns true, setShown(true) calls placeFloating(true)
+  // — the window opens and this view moves into it, the arrangement stays where it is (no morph) — and setShown(false)
+  // placeFloating(false): the window closes, the view goes home (hidden) and floatingClosed() does what hiding does
+  // (× and Esc on the window end there too). shown() holds in the window as at home.
+  std::function<bool()> floats;
+  std::function<void(bool on)> placeFloating;
+  void floatingClosed();
+  void setHome(ui::Widget* slot) noexcept { home_ = slot; }
+  ui::Widget* home() const noexcept { return home_ != nullptr ? home_ : parent(); }
+  bool floating() const noexcept { return home_ != nullptr && parent() != nullptr && parent() != home_; }
   // T4.8 hook: racks are devices whose block will open to their chains; until then a rack is a block like any device.
 
   // TMM.4: the voice reader of a meta instance's face ((device, path); "" = a chain meta device), or null (no dots).
@@ -1543,6 +1554,7 @@ private:
   bool stale_ = true;
   PluginEditors* editorsListening_ = nullptr;  // VP.6: the editor host this view's layout listener is registered with
   bool fitted_ = false;
+  ui::Widget* home_ = nullptr;  // CW.1: the slot over the track area
   Ticks songEnd_ = 0;
   std::vector<doc::TrackId> expandedMixers_;
   doc::DeviceId focus_;           // T5.x-one-circuit: the device "Open in Circuit View" framed

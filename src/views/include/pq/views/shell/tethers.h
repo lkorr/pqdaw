@@ -8,7 +8,7 @@
 // cover the tethers' ends at their edges; it never takes the pointer). Sources (addSource) list what to tether: the
 // window's rect, the target's rect as drawn, and the visible area the target is drawn in. Each tether runs from the
 // window's border point nearest the target to the target's nearest point; a target scrolled out of its visible area
-// ends at that area's border in its direction with a small arrow; a target under the window gets none.
+// ends at that area's border in its direction with a small arrow; a target wholly under the window gets none.
 //
 // CPU: nothing runs while idle. update() recomputes the paths (a few rect lookups per window) on a layout pass (a window
 // moved or resized, a view scrolled vertically), a time-window change (horizontal scroll / zoom), a canvas move, a
@@ -42,7 +42,8 @@ struct TetherPath {
 };
 
 // The tether from `window` to `target` drawn inside `visible` (device px; an empty `visible`: the target as is).
-// nullopt: none (empty rects, the target under the window, the two touching).
+// A target partly under the window: the tether goes to its biggest part beside the window. nullopt: none (empty rects,
+// the target wholly under the window, the two touching).
 std::optional<TetherPath> tetherPath(const ui::Rect& window, const ui::Rect& target, const ui::Rect& visible);
 
 class TetherLayer : public ui::Widget, private ui::TreeObserver {

@@ -556,6 +556,9 @@ bool CableLayer::refresh() {
     rebuildStatus();
   const doc::Project& p = *ctx_.doc();
   DeviceChainView* chain = impl_->chain();
+  // CW.1: the Device view hidden (the detail view collapsed): no cable ends on it (its jacks' places are stale; seen
+  // once the arrangement stays shown beside a floating circuit: a cable from a hidden panel to a track's lane).
+  if (chain != nullptr && !shownNow(*chain)) chain = nullptr;
   ArrangementView* arr = impl_->arrangement();
   const float s = tree()->scale();
   // A track's anchor in the arrangement: its header's left edge (clamped to the visible rows).

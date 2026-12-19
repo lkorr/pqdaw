@@ -17,7 +17,7 @@ namespace {
 
 bool emptyRect(const Rect& r) noexcept { return !(r.x1 > r.x0) || !(r.y1 > r.y0); }
 Vec2 clampTo(Vec2 p, const Rect& r) noexcept { return {std::clamp(p.x, r.x0, r.x1), std::clamp(p.y, r.y0, r.y1)}; }
-bool inside(Vec2 p, const Rect& r) noexcept { return p.x > r.x0 && p.x < r.x1 && p.y > r.y0 && p.y < r.y1; }
+bool inside(Vec2 p, const Rect& r) noexcept { return p.x >= r.x0 && p.x <= r.x1 && p.y >= r.y0 && p.y <= r.y1; }
 
 }  // namespace
 
@@ -42,10 +42,22 @@ std::optional<TetherPath> tetherPath(const Rect& window, const Rect& target, con
       t = in;
     }
   }
-  const Vec2 tc{0.5f * (t.x0 + t.x1), 0.5f * (t.y0 + t.y1)};
-  if (inside(tc, window)) return std::nullopt;  // under the window
+  Vec2 tc{0.5f * (t.x0 + t.x1), 0.5f * (t.y0 + t.y1)};
+  bool partial = false;
+  if (inside(tc, window)) {
+    // Partly under the window (a track's whole lane): to the biggest part of it beside the window; wholly: none.
+    if (p.arrow) return std::nullopt;
+    const Rect parts[4] = {{t.x0, t.y0, std::min(t.x1, window.x0), t.y1}, {std::max(t.x0, window.x1), t.y0, t.x1, t.y1},
+                           {t.x0, t.y0, t.x1, std::min(t.y1, window.y0)}, {t.x0, std::max(t.y0, window.y1), t.x1, t.y1}};
+    float best = 0.0f;
+    for (const Rect& r : parts)
+      if (!emptyRect(r) && r.width() * r.height() > best) best = r.width() * r.height(), t = r;
+    if (!(best > 0.0f)) return std::nullopt;
+    tc = {0.5f * (t.x0 + t.x1), 0.5f * (t.y0 + t.y1)};
+    partial = true;  // (its nearest point touches the window: the tether lands in the part's middle)
+  }
   p.a = clampTo(tc, window);
-  p.b = clampTo(p.a, t);
+  p.b = partial ? tc : clampTo(p.a, t);
   const float dx = p.b.x - p.a.x, dy = p.b.y - p.a.y;
   if (dx * dx + dy * dy < 16.0f) return std::nullopt;
   // Whole device px: a path that did not move compares equal (no damage).

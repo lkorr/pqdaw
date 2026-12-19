@@ -34,6 +34,7 @@
 #include "pq/views/panel/math_equation.h"
 #include "pq/views/panel/panel_window.h"
 #include "pq/views/project_patch/project_patch_view.h"
+#include "pq/views/project_patch/circuit_window.h"
 #include "pq/views/shell/shell.h"
 
 namespace pq::views::project_patch {
@@ -43,8 +44,8 @@ using ui::Vec2;
 
 namespace {
 
-ArrangementView* arrangementNear(const ui::Widget& self) {
-  const ui::Widget* slot = self.parent();
+ArrangementView* arrangementNear(const ProjectPatchView& self) {
+  const ui::Widget* slot = self.home();  // CW.1: also while the view floats in its window
   const ui::Widget* area = slot ? slot->parent() : nullptr;
   return area ? dynamic_cast<ArrangementView*>(area->find("arrangement")) : nullptr;
 }
@@ -187,7 +188,7 @@ void ProjectPatchView::toggle() {
 }
 
 void ProjectPatchView::setShown(bool on, bool animate) {
-  Widget* slot = parent();
+  Widget* slot = home();
   if (slot == nullptr) return;
   if (!animate && morph_.active) {
     morph_.active = false;
@@ -195,9 +196,18 @@ void ProjectPatchView::setShown(bool on, bool animate) {
   }
   if (on == shown() && !morph_.active) return;
   ArrangementView* arr = arrangementNear(*this);
+  // CW.1: Floating: in its window beside the arrangement (which stays shown), no morph.
+  const bool canFloat = !embedded() && floats && placeFloating;
+  if (!on && canFloat && floating()) {
+    placeFloating(false);  // the window closes; floatingClosed() follows
+    return;
+  }
+  const bool fl = on && canFloat && floats();
+  if (fl) animate = false;
   if (on) {
-    if (hideOthers) hideOthers();
-    slot->setVisible(true);
+    if (!fl && hideOthers) hideOthers();
+    if (fl) placeFloating(true);
+    else slot->setVisible(true);
     ensureTimeWindow();  // TL.1: the lanes show the arrangement's time window (set by it once it was laid out)
     if (arr != nullptr) leaveRoots();  // MX.18: shown beside the arrangement at its rows (viewForArrangement)
     (void)laneEditReady();  // TX.lane-edit: the windows get the arrangement's selection damage from now on
@@ -209,7 +219,13 @@ void ProjectPatchView::setShown(bool on, bool animate) {
     }
     sync();
     refreshAutomation();  // TL.6: what changed while hidden (overrides, lanes)
-    if (arr != nullptr && tree() != nullptr) {
+    if (fl && tree() != nullptr) {
+      // CW.1: in its window, the selected track's band framed (none: the whole project).
+      tree()->layoutNow();
+      if (ctx_.selectedTrack().valid() && patch_.bandOf(ctx_.selectedTrack()) != kNone) focusBand(ctx_.selectedTrack(), false);
+      else fitAll(false);
+      fitted_ = true;
+    } else if (arr != nullptr && tree() != nullptr) {
       tree()->layoutNow();  // the arrangement's rows, the canvas's rect
       canvas_->setView(viewForArrangement());
       fitted_ = true;
@@ -220,7 +236,7 @@ void ProjectPatchView::setShown(bool on, bool animate) {
     } else {
       canvas_->setVisible(true);
     }
-    if (arr) arr->setVisible(false);
+    if (arr && !fl) arr->setVisible(false);
     if (tree()) tree()->setFocus(canvas_);
     if (costSource_ != nullptr && showCosts_) {  // the labels measure only while shown
       costSource_->setCostMetering(true);
@@ -242,6 +258,15 @@ void ProjectPatchView::setShown(bool on, bool animate) {
       if (tree()) tree()->setFocus(arr);
     }
   }
+  markDirty();
+}
+
+void ProjectPatchView::floatingClosed() {
+  canvas_->hideFaces();  // SM.10
+  if (costSource_ != nullptr && showCosts_) costSource_->setCostMetering(false);
+  refreshTransport();  // hidden: the playhead timer stops
+  if (ArrangementView* arr = arrangementNear(*this); arr != nullptr && tree() != nullptr && tree()->focus() == nullptr)
+    tree()->setFocus(arr);
   markDirty();
 }
 
@@ -273,7 +298,7 @@ void ProjectPatchView::finishMorph() {
   } else {
     morph_.t = 0.0f;
     canvas_->setVisible(true);
-    if (Widget* slot = parent()) slot->setVisible(false);
+    if (Widget* slot = home()) slot->setVisible(false);
     canvas_->hideFaces();  // SM.10
     if (costSource_ != nullptr && showCosts_) costSource_->setCostMetering(false);
     refreshTransport();
@@ -3783,14 +3808,17 @@ project_patch::ProjectPatchView& installProjectPatch(Shell& shell) {
   };
   if (mixer != nullptr)  // the mixer view takes the track area from the patch view too
     ctx.setViewAction("view.toggleMixer", [&view, mixer] {
-      if (view.shown()) view.setShown(false, false);
+      if (view.shown() && !view.floating()) view.setShown(false, false);  // (CW.1: a floating circuit stays)
       mixer->toggle();
     });
+  installCircuitWindows(shell, view);  // CW.1
   return view;
 }
 
 project_patch::ProjectPatchView* findProjectPatch(const Shell& shell) noexcept {
-  return dynamic_cast<project_patch::ProjectPatchView*>(shell.slot(ShellSlot::Patch).find("project-patch"));
+  if (auto* v = dynamic_cast<project_patch::ProjectPatchView*>(shell.slot(ShellSlot::Patch).find("project-patch"))) return v;
+  CircuitWindows* w = circuitWindows(shell);  // CW.1: in its floating window
+  return w != nullptr ? &w->view() : nullptr;
 }
 
 }  // namespace pq::views

@@ -289,7 +289,7 @@ void tetherClipWindows(Shell& shell, ClipWindows& windows) {
     if (views->patch == nullptr && (views->patch = dynamic_cast<project_patch::ProjectPatchView*>(patchSlot->find("project-patch"))))
       views->patch->onLanesMoved = [&layer] { layer.update(); };
     const bool arrShown = views->arr != nullptr && shownInTree(*views->arr);
-    const bool patchShown = views->patch != nullptr && views->patch->shown() && shownInTree(*views->patch);
+    const bool patchShown = views->patch != nullptr && views->patch->shown() && !views->patch->floating() && shownInTree(*views->patch);
     for (const ClipWindow* cw : open) {
       const doc::ClipRef ref = cw->clip();
       const Rect win = cw->rect().toRect();

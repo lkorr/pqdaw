@@ -777,6 +777,24 @@ void PreferencesWindow::buildDisplayTab(Widget& body) {
       updateDisplay();
     };
   }
+  // CW.1: the project's circuit over the track area or in a floating window beside the arrangement.
+  auto& cr = row(page, "circuit", "Circuit");
+  cr.setGap(0);
+  cr.child(0).setWidth(Length::fixed(form::kLabelWidth + 8.0f));
+  for (size_t i = 0; i < 2; ++i) {
+    circuit_[i] = &cr.add<Toggle>(i == 0 ? "in-place" : "floating", i == 0 ? "In place" : "Floating");
+    circuit_[i]->setWidth(Length::fixed(64));
+    circuit_[i]->setInfo("Circuit",
+                         "In place: the circuit view takes the track area (the arrangement morphs into it). Floating: it "
+                         "opens in a window you can move and resize beside the arrangement, so the circuit and the "
+                         "tracks are visible at once; selecting a track or a block selects it in both.");
+    circuit_[i]->onToggle = [this, i](bool) {
+      ViewPrefs p = ctx_->viewPrefs();
+      p.floatingCircuit = i == 1;
+      ctx_->setViewPrefs(p);
+      updateDisplay();
+    };
+  }
   updateDisplay();
 }
 
@@ -785,6 +803,8 @@ void PreferencesWindow::updateDisplay() {
   for (size_t i = 0; i < 2; ++i) readoutRate_[i]->setOn(ctx_->viewPrefs().readoutHz == ViewPrefs::kReadoutRates[i]);
   if (clipEditor_[0])
     for (size_t i = 0; i < 2; ++i) clipEditor_[i]->setOn(ctx_->viewPrefs().floatingClipEditor == (i == 1));
+  if (circuit_[0])
+    for (size_t i = 0; i < 2; ++i) circuit_[i]->setOn(ctx_->viewPrefs().floatingCircuit == (i == 1));
 }
 
 // ---- T6.4: the MIDI tab ----------------------------------------------------------------------------------------------

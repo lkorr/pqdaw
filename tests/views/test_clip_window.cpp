@@ -346,6 +346,12 @@ TEST_CASE("tethers (PR.2): tetherPath runs from the window's border to the targe
   CHECK(p->dir.x < -0.99f);
   // Under the window: none.
   CHECK_FALSE(tetherPath(win, {600, 500, 700, 530}, {}).has_value());
+  // Partly under it (a lane across the window): to the part beside it (here the left one, the bigger).
+  p = tetherPath(win, {0, 500, 1000, 540}, {});
+  REQUIRE(p.has_value());
+  CHECK(p->a.x == 500.0f);
+  CHECK(p->b.x == 250.0f);
+  CHECK(p->b.y == 520.0f);
 }
 
 TEST_CASE("tethers (PR.2): a floating clip window is tethered to its clip; follows moves and scrolls; idle costs nothing") {

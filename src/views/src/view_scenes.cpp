@@ -566,6 +566,29 @@ Status setupClipWindow(Shell& shell, bool patch, bool offscreen) {
   shell.tree().layoutNow();
   return Ok{};
 }
+// CW.1: the sketch project's circuit floating beside the arrangement (the setting Floating), the Keys track selected
+// (its band framed in the window, the tether to its lane).
+Status setupCircuitWindow(Shell& shell) {
+  ViewContext& ctx = shell.context();
+  if (ctx.deviceLibrary() == nullptr) return Error{ErrorCode::NotFound, "circuit-window: no device library", {}};
+  if (Status s = project_patch::buildSketchProject(ctx.store()); !s) return s;
+  ViewPrefs p = ctx.viewPrefs();
+  p.floatingCircuit = true;
+  p.circuitWindowX = 470.0f, p.circuitWindowY = 150.0f, p.circuitWindowW = 780.0f, p.circuitWindowH = 520.0f;
+  ctx.setViewPrefs(p);
+  project_patch::ProjectPatchView* v = findProjectPatch(shell);
+  ArrangementView* a = arrangementOf(shell);
+  const doc::Track* keys = namedTrack(*ctx.doc(), "Keys");
+  if (v == nullptr || a == nullptr || keys == nullptr) return Error{ErrorCode::NotFound, "circuit-window: no view / Keys", {}};
+  shell.tree().layoutNow();
+  v->setShown(true, false);
+  closeModules(*v);
+  shell.tree().layoutNow();
+  a->selectTrack(keys->id);
+  shell.tree().layoutNow();
+  return Ok{};
+}
+
 Status setupClipWindowArrangement(Shell& shell) { return setupClipWindow(shell, false, false); }
 Status setupClipWindowOffscreen(Shell& shell) { return setupClipWindow(shell, false, true); }
 Status setupClipWindowPatch(Shell& shell) { return setupClipWindow(shell, true, false); }
@@ -5282,6 +5305,7 @@ constexpr SceneEntry kScenes[] = {
     {"arrangement-hover", 1280, 800, setupArrangementHover},  // T4.16b
     {"pianoroll-hover", 1280, 800, setupPianoRollHover},      // T4.16b: --project tests/views/fixtures/pianoroll-12edo
     {"arrangement-audio", 1280, 800, setupArrangementAudio},  // T5.6: --project tests/views/fixtures/audio
+    {"circuit-window", 1280, 800, setupCircuitWindow},                 // CW.1: the circuit floating beside the arrangement
     {"clip-window", 1280, 800, setupClipWindowArrangement},            // PR.1 / PR.2: the floating clip editor, tethered
     {"clip-window-offscreen", 1280, 800, setupClipWindowOffscreen},    // PR.2: the clip left of the lanes (an arrow)
     {"clip-window-patch", 1280, 800, setupClipWindowPatch},            // PR.2: tethered to the clip's project-patch lane
