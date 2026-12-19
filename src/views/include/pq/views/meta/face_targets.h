@@ -88,6 +88,9 @@ private:
   bool gesture_ = false;
   mutable doc::Snapshot seen_;
   mutable const doc::Device* seenDevice_ = nullptr;
+  // SW.P2: value(i) of seen_ (its curve evaluated once per snapshot, not per read: a face reads each several times a
+  // paint); NaN: not read yet. Cleared with seen_.
+  mutable std::vector<double> values_;
   std::vector<std::pair<size_t, double>> shown_;  // TL.6: positions shown instead of the stored ones (by param)
   DepthEditor depth_{ctx_};                        // MD.2
   mutable std::vector<DepthArc> arcs_;             // MD.2: depthArcs' answer

@@ -396,6 +396,9 @@ public:
   // knob's). A group panel draws its elements' ghosts inside paintLive and does nothing here. Nothing is read while no
   // shown param is modulated or the engine sleeps.
   virtual bool pollGhosts() { return false; }
+  // SW.P2: after a pollGhosts that said a ghost moved, the face-local rects of only the controls whose ghost (or shown
+  // value) moved, appended; false: not known (the host damages liveRects). A group panel knows (its live keys).
+  virtual bool ghostRects(std::vector<ui::Rect>& /*out*/) { return false; }
   virtual bool ghostsLive() const { return false; }
   virtual void paintGhosts(ui::FacePainter& /*p*/, const FaceEnv& /*env*/) {}
   // TX.spectrum: where the face finds the analysis of its instance's signal (a Spectrum module's face: asked at every poll

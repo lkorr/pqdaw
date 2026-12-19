@@ -964,6 +964,14 @@ void ProjectPatchView::onDocument(const doc::StoreEvent& e) {
         if (ed.from == b.input && ed.silent != silent) rebuildNeeded = true;
     }
   }
+  // SW.P2: a rename or a colour of tracks (Meta) while the model shown is of the snapshot before it: its bands' labels,
+  // in place (a rebuild re-made the whole model and scene for them: ~10 ms at 64 tracks).
+  bool relabelled = false;
+  if (rebuildNeeded && !stale_ && c.metaOnly() && shown() && e.before && e.after && built_ == e.before && !canvas_->painting() &&
+      relabel(*e.before, *e.after)) {
+    rebuildNeeded = false;
+    relabelled = true;
+  }
   if (rebuildNeeded) stale_ = true;
   // MD.3: a cable came or went out of the selected block: the focus is what the selection gives now. MD.5: also while
   // this view is hidden (the Device view draws from the focus; the ids are the last shown scene's, the document's wires
@@ -977,6 +985,7 @@ void ProjectPatchView::onDocument(const doc::StoreEvent& e) {
     rebuild();
   } else {
     ++stats_.repaints;
+    if (relabelled) ++stats_.relabels;
     built_ = ctx_.doc();  // same graph; the overlay reads the values
     canvas_->markDirty();
     refreshAutomation();  // TL.6: a lane edited, an automated control set by hand
@@ -987,6 +996,52 @@ void ProjectPatchView::onDocument(const doc::StoreEvent& e) {
   }
   for (panel::PanelWindow* w : windows_)  // GU.5: the panels follow the document (values, elements)
     if (w->visible()) w->documentChanged();
+}
+
+bool ProjectPatchView::relabel(const doc::Project& before, const doc::Project& after) {
+  // All but the track trees the same (pointer-equal parts compare at once).
+  {
+    doc::Project rest = before;
+    rest.tracks = after.tracks;
+    rest.returns = after.returns;
+    rest.master = after.master;
+    if (!(rest == after)) return false;
+  }
+  struct Label {
+    doc::TrackId track;
+    const std::string* name;
+    uint32_t colour;
+  };
+  std::vector<Label> labels;
+  // Each pair of tracks the same but for its name and colour (a group's children compared pair by pair: a changed
+  // child makes its parent a new object too).
+  auto same = [&](auto& self, const doc::TrackPtr& a, const doc::TrackPtr& b) -> bool {
+    if (a == b) return true;
+    if (!a || !b || a->id != b->id || a->children.size() != b->children.size()) return false;
+    for (size_t i = 0; i < a->children.size(); ++i)
+      if (!self(self, a->children[i], b->children[i])) return false;
+    doc::Track t = *b;
+    t.name = a->name;
+    t.colour = a->colour;
+    t.children = a->children;
+    if (!(t == *a)) return false;
+    if (a->name != b->name || a->colour != b->colour) labels.push_back({b->id, &b->name, b->colour.rgb});
+    return true;
+  };
+  auto sameList = [&](const std::vector<doc::TrackPtr>& a, const std::vector<doc::TrackPtr>& b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i)
+      if (!same(same, a[i], b[i])) return false;
+    return true;
+  };
+  if (!sameList(before.tracks, after.tracks) || !sameList(before.returns, after.returns) || !same(same, before.master, after.master))
+    return false;
+  for (const Label& l : labels)
+    if (const uint32_t b = patch_.bandOf(l.track); b != kNone) {
+      patch_.bands[b].name = *l.name;
+      patch_.bands[b].colour = l.colour;
+    }
+  return true;
 }
 
 const doc::Track* ProjectPatchView::bandTrack(uint32_t b) const noexcept {

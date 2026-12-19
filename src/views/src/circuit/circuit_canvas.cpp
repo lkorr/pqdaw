@@ -610,8 +610,12 @@ struct CircuitCanvas::Impl final : FaceHost {
       if (built != facesBuilt) break;  // BR.B
       if ((ticked | polled) && tr != nullptr) {
         faceRects.clear();
-        // PX.4: a group panel's elements that moved (not the whole panel); a moved ghost repaints the live rects.
-        if (!h.face->movedRects(faceRects) || ghosts) {
+        // PX.4: a group panel's elements that moved (not the whole panel). SW.P2: a moved ghost repaints only the
+        // controls whose ghost moved (ghostRects; a face that cannot tell, its live rects). movedRects' false is "not
+        // known" only when something else moved (with only a ghost it has nothing marked).
+        bool known = h.face->movedRects(faceRects) || !(frame || polled);
+        if (known && ghosts) known = h.face->ghostRects(faceRects);
+        if (!known) {
           faceRects.clear();
           h.face->liveRects(faceRects);
         }

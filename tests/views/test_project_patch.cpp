@@ -1764,9 +1764,10 @@ TEST_CASE("project patch: a document change while hidden costs nothing; shown, a
   CHECK(checkAgainstGraph(v.patch(), *u.ctx.doc(), *v.lowered()) == "");
 }
 
-// SW-A-04: a rename, a colour (Meta: nothing a lowering reads) rebuilds the model on the lowering it has (no second
-// lowering on the UI thread); the names and colours shown are the new ones; the next structural edit lowers again, and the
-// model matches its graph after each.
+// SW-A-04: a rename, a colour (Meta: nothing a lowering reads) keeps the lowering the view has (no second lowering on the
+// UI thread); SW.P2: a track's name or colour is written into the shown model's band (no rebuild at all); a device's
+// name rebuilds the model on the lowering it has; the names and colours shown are the new ones; the next structural edit
+// lowers again, and the model matches its graph after each.
 TEST_CASE("project patch (SW-A-04): a rename or a colour keeps the view's lowering; a structural edit after them lowers") {
   Ui u;
   u.show();
@@ -1775,21 +1776,42 @@ TEST_CASE("project patch (SW-A-04): a rename or a colour keeps the view's loweri
   REQUIRE(low0 != nullptr);
   const doc::TrackId keys = u.track("Keys").id;
   const doc::DeviceId sat = u.onPath("Keys", 1);
-  const uint64_t r0 = v.stats().rebuilds;
+  const uint64_t r0 = v.stats().rebuilds, l0 = v.stats().relabels;
   REQUIRE(u.ctx.store().dispatch(doc::RenameTrack{keys, "Keys 2"}).ok());
   u.d.step();
-  CHECK(v.stats().rebuilds == r0 + 1);
+  CHECK(v.stats().rebuilds == r0);  // SW.P2: relabelled in place
+  CHECK(v.stats().relabels == l0 + 1);
   CHECK(v.lowered() == low0);
-  CHECK(v.stats().lastLowerMs == 0.0);
   CHECK(v.patch().bands[v.patch().bandOf(keys)].name == "Keys 2");
   REQUIRE(u.ctx.store().dispatch(doc::SetTrackColour{keys, doc::Colour{0x3366CCu}}).ok());
   u.d.step();
   CHECK(v.lowered() == low0);
   CHECK(v.patch().bands[v.patch().bandOf(keys)].colour == 0x3366CCu);
+  CHECK(v.stats().rebuilds == r0);
+  CHECK(v.stats().relabels == l0 + 2);
   CHECK(checkAgainstGraph(v.patch(), *u.ctx.doc(), *v.lowered()) == "");
-  // A device renamed (its block's title) — and undone: still the same lowering.
+  {  // SW.P2: the relabelled model is the one a build of this document makes (bands, nodes, edges)
+    const std::vector<Band> kept = v.patch().bands;
+    const size_t nodes = v.patch().nodes.size(), edges = v.patch().edges.size();
+    v.setBandFolded(keys, true);  // (two re-layouts: the second one a build of this document as it was shown)
+    v.setBandFolded(keys, false);
+    REQUIRE(v.stats().rebuilds == r0 + 2);
+    REQUIRE(v.patch().bands.size() == kept.size());
+    for (size_t i = 0; i < kept.size(); ++i) {
+      CHECK(v.patch().bands[i].track == kept[i].track);
+      CHECK(v.patch().bands[i].name == kept[i].name);
+      CHECK(v.patch().bands[i].colour == kept[i].colour);
+      CHECK(v.patch().bands[i].y == kept[i].y);
+    }
+    CHECK(v.patch().nodes.size() == nodes);
+    CHECK(v.patch().edges.size() == edges);
+  }
+  // A device renamed (its block's title) — and undone: still the same lowering (the model rebuilt: a title is more
+  // than a band's label).
+  const uint64_t r1 = v.stats().rebuilds;
   REQUIRE(u.ctx.store().dispatch(doc::RenameDevice{sat, "Grit"}).ok());
   u.d.step();
+  CHECK(v.stats().rebuilds == r1 + 1);
   CHECK(v.lowered() == low0);
   CHECK(v.patch().nodes[v.patch().nodeOf(sat)].title == "Grit");
   REQUIRE(u.ctx.undo());
@@ -3212,7 +3234,8 @@ TEST_CASE("project patch (TX.resize): 64 tracks — an S-drag step (re-layout + 
 }
 
 // SW-A-04: a rename or a colour change (Meta: nothing the lowering reads) keeps the view's lowering. 64 tracks, the view
-// shown: the edit + one frame, measured (108 ms in release before: half of it the lowering, re-done on the UI thread).
+// shown: the edit + one frame, measured (108 ms in release before: half of it the lowering, re-done on the UI thread;
+// SW.P2: 11–14 ms with the model rebuilt, ~1.5 ms written into its band).
 TEST_CASE("project patch (SW-A-04): 64 tracks — a rename / colour edit + frame keeps the lowering" * doctest::test_suite("perf")) {
   Ui u(false);
   REQUIRE(buildWideProject(u.ctx.store(), 64).ok());
@@ -3222,20 +3245,22 @@ TEST_CASE("project patch (SW-A-04): 64 tracks — a rename / colour edit + frame
   u.d.advance(1.0);
   ProjectPatchView& v = u.view();
   const doc::TrackId t = u.track("Track 9").id;
-  std::vector<double> wall, rebuild;
+  std::vector<double> wall;
+  const doc::LoweredProject* low0 = v.lowered();
+  const uint64_t rebuilds = v.stats().rebuilds, relabels = v.stats().relabels;
   for (int i = 0; i < 8; ++i) {
     const auto t0 = std::chrono::steady_clock::now();
     if (i % 2 == 0) REQUIRE(u.ctx.store().dispatch(doc::RenameTrack{t, "Track 9 " + std::to_string(i)}).ok());
     else REQUIRE(u.ctx.store().dispatch(doc::SetTrackColour{t, doc::Colour{0x204060u + static_cast<uint32_t>(i)}}).ok());
     u.d.step();
     wall.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
-    rebuild.push_back(v.stats().lastRebuildMs);
-    CHECK(v.stats().lastLowerMs == 0.0);
+    CHECK(v.lowered() == low0);
   }
+  // SW.P2: written into the shown model (its band's label), no rebuild.
+  CHECK(v.stats().rebuilds == rebuilds);
+  CHECK(v.stats().relabels == relabels + wall.size());
   std::sort(wall.begin(), wall.end());
-  std::sort(rebuild.begin(), rebuild.end());
-  MESSAGE("64 tracks: rename / colour + frame median " << wall[wall.size() / 2] << " ms (max " << wall.back()
-                                                       << "), view rebuild median " << rebuild[rebuild.size() / 2] << " ms");
+  MESSAGE("64 tracks: rename / colour + frame median " << wall[wall.size() / 2] << " ms (max " << wall.back() << ")");
   CHECK(wall[wall.size() / 2] < 1000.0 / 60.0);
 }
 

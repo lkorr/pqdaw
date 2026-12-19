@@ -102,6 +102,9 @@ public:
   // moved while the panel shows a modulated control (a wire drives one; a display read a ghost); ghostsLive: such a
   // control is shown and the modulation is live. paintGhosts: nothing (they are in paintLive).
   bool pollGhosts() override;
+  // SW.P2: the elements whose live key (it holds their ghost positions) changed: changedRects; false while a popup is
+  // open, the panel is stale (sync would rebuild it) or no keys are known yet.
+  bool ghostRects(std::vector<ui::Rect>& out) override;
   bool ghostsLive() const override;
   bool tickElements();  // DT.1: the elements' frameTick alone (frameTick is it)
 
