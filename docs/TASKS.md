@@ -1321,7 +1321,7 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [x] **CP.4 Heavy kernels inside a per-sample feedback loop: a per-frame call path (JIT / engine), no quality change** (follow-up of CP.3: the remaining ~10 % per voice group of the ticket patch; w1; lower oversampling inside loops = the user's call, not this task) *(merged 33e63be7; optional per-kernel prepare / step pair used by the JIT in per-sample Loop regions; wavetable_live + curve; ticket 1 key 14.6 → 12.5 %, 3 keys 15.4 → 14.4 %; rest = liveRun at ×16 (lower loop rate = user, or live Wavetable frame in JIT IR))*
 
 ## UX · Floating editors, themes, sweeps (user 2026-12-19; plan docs/plans/UX.md; decisions D1–D5 by the orchestrator, user away)
-- [ ] **PR.1 👁 Floating piano roll: setting Docked / Floating, the ClipView in a FloatingWindow, retarget / pin, geometry kept**
+- [x] **PR.1 👁 Floating piano roll: setting Docked / Floating, the ClipView in a FloatingWindow, retarget / pin, geometry kept** *(merged; Q?-PR.1-a)*
 - [ ] **PR.2 👁 Tethers: faint dotted cables from a floating editor to what it shows, off-screen arrows**
 - [ ] **CW.1 👁 Floating circuit window: setting In place / Floating, ProjectPatchView in a FloatingWindow beside the lanes, tethers, shared selection**
 - [ ] **TH.1 👁 Theme presets (colours): Slate, Oxblood, Amber Scope, Verdigris, Plum Orb, Night Etch, Cream Board; runtime switch in Preferences**

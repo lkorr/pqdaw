@@ -3060,3 +3060,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: -Affected -Slow whole suite; only the indexer wakeup timing check failed, passed on re-run. JIT + interpreter tests (tapped phasor pauses, heard one runs, same output); tests/app/test_lfo_idle.cpp (unwired LFO's phasors all paused; wired into Utility Gain, none).
 - Perf / CPU-efficiency check: release bench lfo/idle ~1755 ns/block both ways: the bench never builds the display tap, so it cannot show the saving; the project-level test is the evidence the work stops.
 - Notes/blockers: a display fed by stateful ops (envelope follower behind a scope) resumes from where it paused when the face reopens; display only, nothing audible. Not checked live.
+
+## 2026-12-19 · PR.1 · task/PR.1-floating-roll
+- Did: Preferences → Display → Windows → Clip Editor: Docked (default, unchanged) | Floating. Floating: clicking a MIDI clip (arrangement, project-patch lane, double-click, Shift+Tab) opens the same ClipView in a ui::FloatingWindow (title "Track · Clip", Pin, ×); another clip retargets it, a pinned one makes the next clip open a second window; geometry kept in app settings; the detail view shows the device chain.
+- Verified: by w3 on its branch (views default tier, test_clip_window.cpp through real dispatch: open, move, resize, edit, retarget, pin, close, docked unchanged; display-prefs golden re-recorded). Final suite check runs with PR.2.
+- Perf / CPU-efficiency check: one widget moved between hosts, no copy; nothing painted while the window is closed.
+- Notes/blockers: Q?-PR.1-a (single click opens, audio clips stay docked, no bring-to-front, macro mode follows the first window). Not checked live.
