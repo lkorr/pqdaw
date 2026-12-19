@@ -45,7 +45,9 @@
 // is the oversampled count (the region's frames · n): up / phase / hold read frames / n samples and write frames,
 // down / any read frames and write frames / n. Everything is RT-safe.
 // CP.3 (KernelInfo::readsLanes): an 8-lane up / down / phase whose group has every voice in lanes 0 … 3 runs packed
-// (kernels_oversample.cpp "Packed"): the same values for those lanes, 0 in lanes 4 … 7.
+// (kernels_oversample.cpp "Packed"): the same values for those lanes, 0 in lanes 4 … 7. SW.J3: the 1-lane up / down
+// (a global region) runs the same way in one SSE register (A0 in lane 0, A1 in lane 1): ⌈size/2⌉ allpass pairs per
+// stage and sample, the scalar form's values bit for bit (×2: −40 %, ×16: −22 % per base sample).
 
 #include <array>
 #include <complex>
