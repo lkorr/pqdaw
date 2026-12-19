@@ -404,24 +404,46 @@ void ConvEngine::headFir(uint32_t c, uint64_t t0, float* out, uint32_t n) noexce
   const float* p = in_.data() + static_cast<size_t>(c) * 2 * R_ + ((t0 - (B - 1)) & (R_ - 1)) + (B - 1);
   const float* h = wb_ > 0.0f ? headMix_.data() + static_cast<size_t>(c) * B
                               : ka_->head_.data() + static_cast<size_t>(irChannels_ == 2 ? (swapA_ ? 1 - c : c) : 0) * B;
+  // SW.J4: each output one multiply-add chain over the taps in order (k = 0 … B − 1). 64 outputs at a time keep their
+  // eight vector sums in registers, so a tap is broadcast once per 64 outputs (the loads were the bound: a broadcast and
+  // a window load per multiply-add); the remainder, eight and then one at a time, the same chain: any split of the
+  // frames gives the same bits.
   uint32_t i = 0;
+  for (; i + 64 <= n; i += 64) {
+    const float* q = p + i;
+    __m256 a0 = _mm256_setzero_ps(), a1 = a0, a2 = a0, a3 = a0, a4 = a0, a5 = a0, a6 = a0, a7 = a0;
+    for (uint32_t k = 0; k < B; ++k) {
+      const __m256 hk = _mm256_broadcast_ss(h + k);
+      const float* r = q - k;
+      a0 = _mm256_fmadd_ps(hk, _mm256_loadu_ps(r), a0);
+      a1 = _mm256_fmadd_ps(hk, _mm256_loadu_ps(r + 8), a1);
+      a2 = _mm256_fmadd_ps(hk, _mm256_loadu_ps(r + 16), a2);
+      a3 = _mm256_fmadd_ps(hk, _mm256_loadu_ps(r + 24), a3);
+      a4 = _mm256_fmadd_ps(hk, _mm256_loadu_ps(r + 32), a4);
+      a5 = _mm256_fmadd_ps(hk, _mm256_loadu_ps(r + 40), a5);
+      a6 = _mm256_fmadd_ps(hk, _mm256_loadu_ps(r + 48), a6);
+      a7 = _mm256_fmadd_ps(hk, _mm256_loadu_ps(r + 56), a7);
+    }
+    _mm256_storeu_ps(out + i, a0);
+    _mm256_storeu_ps(out + i + 8, a1);
+    _mm256_storeu_ps(out + i + 16, a2);
+    _mm256_storeu_ps(out + i + 24, a3);
+    _mm256_storeu_ps(out + i + 32, a4);
+    _mm256_storeu_ps(out + i + 40, a5);
+    _mm256_storeu_ps(out + i + 48, a6);
+    _mm256_storeu_ps(out + i + 56, a7);
+  }
   for (; i + 8 <= n; i += 8) {
     const float* q = p + i;
-    __m256 a0 = _mm256_setzero_ps(), a1 = _mm256_setzero_ps(), a2 = _mm256_setzero_ps(), a3 = _mm256_setzero_ps();
-    for (uint32_t k = 0; k < B; k += 4) {
-      a0 = _mm256_fmadd_ps(_mm256_broadcast_ss(h + k), _mm256_loadu_ps(q - k), a0);
-      a1 = _mm256_fmadd_ps(_mm256_broadcast_ss(h + k + 1), _mm256_loadu_ps(q - k - 1), a1);
-      a2 = _mm256_fmadd_ps(_mm256_broadcast_ss(h + k + 2), _mm256_loadu_ps(q - k - 2), a2);
-      a3 = _mm256_fmadd_ps(_mm256_broadcast_ss(h + k + 3), _mm256_loadu_ps(q - k - 3), a3);
-    }
-    _mm256_storeu_ps(out + i, _mm256_add_ps(_mm256_add_ps(a0, a1), _mm256_add_ps(a2, a3)));
+    __m256 a = _mm256_setzero_ps();
+    for (uint32_t k = 0; k < B; ++k) a = _mm256_fmadd_ps(_mm256_broadcast_ss(h + k), _mm256_loadu_ps(q - k), a);
+    _mm256_storeu_ps(out + i, a);
   }
-  for (; i < n; ++i) {  // the vector path's arithmetic lane by lane: any split of the frames gives the same bits
+  for (; i < n; ++i) {
     const float* q = p + i;
-    float a[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    for (uint32_t k = 0; k < B; k += 4)
-      for (uint32_t j = 0; j < 4; ++j) a[j] = std::fma(h[k + j], *(q - k - j), a[j]);
-    out[i] = (a[0] + a[1]) + (a[2] + a[3]);
+    float a = 0.0f;
+    for (uint32_t k = 0; k < B; ++k) a = std::fma(h[k], *(q - k), a);
+    out[i] = a;
   }
 }
 
