@@ -25,6 +25,13 @@
 // Param rate: sections outer in passes of two (their states in registers over the block; the two recursions
 // interleave), frames inner. Audio rate: frames outer (each frame's coefficients first), sections inner. 8 lanes: one
 // AVX2 vector per section and frame for the whole voice group.
+// Wavefront (SW.J4): a 1-lane float cascade at param rate where waveWins() runs its sections in the lanes of AVX2
+// vectors (passes of up to 32: four vectors), lane i one iteration behind lane i − 1 (iteration T: section i at frame
+// T − i), so one vector step advances eight sections; each lane reads what the lane before it wrote the iteration
+// before (a lane rotation per step). The pipeline fills and drains within the call (lanes outside their frames keep
+// their states), so no latency and the call's state is the scalar one's: every lane runs step<S1>'s arithmetic on its
+// section's frames in order, the same bits (tests: SW.J4, 1 lane == 8 lanes). A pass shorter than 8·G sections puts
+// identities (y = x, zero states) in its first lanes. Measured: 8 sections 13.0 → 7.4 ns/sample, 64 allpasses 100 → 31.
 //
 // Precision: up to kDoubleFrom − 1 sections run in float. A deep cascade amplifies its float rounding noise by the gain
 // of the sections after it (a 64-section Butterworth lowpass: the float output is noise near the cutoff; svf_design.h
@@ -69,7 +76,13 @@ static_assert(kSvfStateSections == kSvfMaxStages);
 enum Field : uint32_t { kIc1, kIc1Hi, kIc2, kIc2Hi, kD1, kB1, kB2, kM0, kH1, kH2, kF1, kF2 = kF1 + 6, kFieldEnd = kF2 + 6 };
 static_assert(kFieldEnd == kSvfFields);
 constexpr uint32_t kDoubleFrom = 17;  // sections from which the cascade runs in double
-constexpr uint32_t kWaveFrom = 3;     // SW.J4: sections from which a 1-lane float cascade at param rate runs as a wavefront
+// SW.J4: whether the wavefront beats passes of two for n sections over `frames` (header "Wavefront"). Measured (release,
+// pinned, 64-frame calls): passes ≈ 1.7 ns per section and frame; a wavefront step ≈ 5.5 + 1.1·G ns for G vectors, and
+// a call takes frames + 8·G steps. At 64 frames: from 5 sections on (4: +5 %, 5: −19 %, 8: −42 %, 29: −67 %).
+constexpr bool waveWins(uint32_t n, uint32_t frames) noexcept {
+  const uint32_t g = (n < 32 ? n + 7 : 39) / 8;
+  return 17ull * n * frames > (frames + 8ull * g) * (55 + 11 * g);
+}
 
 // Ramp segments (header): the longest, the largest relative step of a designed quantity over one, and the relative
 // deviation from the predicted line an input may have (a param ramp's values are within a few ulp of their line).
@@ -546,7 +559,7 @@ struct Svf {
   template <class S, bool kXSpl>
   static void cascade(SvfState& st, uint32_t n, const float* x, float* out, uint32_t frames, uint32_t cs) noexcept {
     if constexpr (S::kW == 1) {
-      if (n >= kWaveFrom) {  // SW.J4: passes of up to 32 sections as a wavefront
+      if (waveWins(n, frames)) {  // SW.J4: passes of up to 32 sections as a wavefront
         for (uint32_t s = 0; s < n; s += 32) {
           const uint32_t m = n - s < 32 ? n - s : 32;
           const float* src = s == 0 ? x : out;

@@ -150,7 +150,7 @@ void addSvfBenches(pq::bench::Runner& runner) {
     }
   benchSvf(runner, 0, 1, 1, Drive::Param);
   // SW.J4: the 1-lane wavefront's threshold and a user project's 29-stage allpass
-  for (uint32_t stages : {2u, 3u, 4u}) benchSvf(runner, 0, stages, 0, Drive::Param);
+  for (uint32_t stages : {2u, 3u, 4u, 5u, 6u}) benchSvf(runner, 0, stages, 0, Drive::Param);
   benchSvf(runner, 7, 29, 0, Drive::Param);
   for (uint32_t prewarp : {0u, 1u}) {
     benchSvf(runner, 0, 1, prewarp, Drive::Audio);
