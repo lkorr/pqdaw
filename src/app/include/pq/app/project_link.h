@@ -309,7 +309,8 @@ struct LinkConfig {
   uint32_t blockFrames = 64;
   uint32_t maxVoices = 24;        // polyphony per MIDI track (one more voice group of steal headroom)
   bool compileThread = true;      // false: structural compiles run in flush() on the caller's thread (tests)
-  double debounceMs = 50.0;       // structural changes: compile this long after the last one
+  double debounceMs = 50.0;       // structural changes: compile this long after the last one (SW.J5: 20 ms, at most this,
+                                  // for an edit after a quiet spell: a click compiles 30 ms sooner, a drag as before)
   float sleepAfterMs = 250.0f;    // the engine's idle gate (0: off)
   std::string stdlib;             // empty: stdlibDir()
   // T3.17-fix3 (M3 review M16): the chance / velocity-range seed (engine::SequenceBuildOptions). Each playback and
@@ -1562,6 +1563,8 @@ private:
   doc::Snapshot pendingSnap_;
   uint64_t pendingSerial_ = 0;  // EQ.4b: its ViewContext::docSerial()
   double pendingSince_ = 0.0;   // seconds (steady clock) of the last structural change
+  double pendingFirst_ = 0.0;   // SW.J5: ... and of the first one of the pending batch
+  double lastCompileEnd_ = -1e300;  // SW.J5: when the worker's last compile ended
   LinkStats stats_;
   mutable std::mutex errorMutex_;
   std::string lastError_;

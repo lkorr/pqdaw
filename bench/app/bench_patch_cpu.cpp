@@ -20,8 +20,15 @@
 //   --paced: each block waits for its audio time (as a device callback does: the thread sleeps between blocks, its
 //   caches go cold) and % is the blocks' own time / audio time: the control bar meter's figure (the callback mean /
 //   period); unpaced, the blocks run back to back (hot caches: the engine's work alone).
+// SW.J5: --edits N: what an edit costs until it plays, for the first N devices with params (in track order, nested
+// ones too): the project opened in a DocumentStore with the link subscribed (its compile thread, debounce and background
+// JIT, as the app), the engine running blocks back to back on this thread meanwhile. Per device: a knob edit
+// (SetDeviceParam on its first param: the structural compiles and JIT images it caused, which should be none), then the
+// device switched off and on again (SetDeviceActive: structural): ms from the dispatch until the compile published its
+// program, until its first JIT image was published (the edit plays: a unit on a JIT image keeps it until then, LinkConfig::
+// interpretBudget) and until the final (refined) one was, the JIT images built and their compile ms (a cache hit: none).
 // Usage: pq_bench_patch_cpu <project dir> [--notes N] [--block FRAMES] [--hold S] [--release S] [--parallel] [--play S]
-//        [--paced]
+//        [--paced] [--edits N]
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -34,13 +41,114 @@
 #include "pq/app/audio_output.h"
 #include "pq/app/project_link.h"
 #include "pq/core/denormal_guard.h"
+#include "pq/document/commands.h"
 #include "pq/document/serialize.h"
+#include "pq/document/store.h"
 #include "pq_bench_sampler.h"  // (windows.h)
 
 #include <intrin.h>   // SW.J1: __rdtsc
 #include <timeapi.h>  // DQ.1b: --paced
 
 using namespace pq;
+
+namespace {
+
+// SW.J5: --edits (the file comment).
+int runEdits(const std::string& dir, uint32_t block, int maxDevices) {
+  doc::DocumentStore store;
+  if (const Status s = doc::openProject(dir, store); !s.ok()) {
+    std::fprintf(stderr, "%s\n", s.error().message.c_str());
+    return 3;
+  }
+  app::LinkConfig c;
+  c.sleepAfterMs = 0.0f;
+  c.projectDir = dir;
+  c.blockFrames = app::deviceImageBlock(block);
+  const uint32_t engineBlock = app::deviceEngineBlock(block);
+  c.parallelMinMicros = 1000000000u;
+  auto made = app::ProjectLink::create(c, store.current());
+  if (!made.ok()) {
+    std::fprintf(stderr, "%s\n", made.error().message.c_str());
+    return 4;
+  }
+  auto link = std::move(made.value());
+  const doc::ListenerId sub = store.subscribe([&](const doc::StoreEvent& e) { link->onDocumentChange(e); });
+  (void)link->waitForMetaTables();
+  (void)link->waitForSamples(600.0);
+  (void)link->waitForJit(600.0);
+  DenormalGuard dg;
+  std::vector<float> l(engineBlock), r(engineBlock);
+  int64_t time = 0;
+  auto runBlock = [&] {
+    float* ch[2] = {l.data(), r.data()};
+    link->engine().process(engine::AudioBlock{nullptr, 0, ch, 2, engineBlock, time});
+    time += engineBlock;
+    link->collect();
+  };
+  auto jitSettled = [](const app::JitStats& js) {
+    return js.published + js.errors + js.stale >= js.wanted && js.refined + js.refineStale + js.refineErrors >= js.firstImages;
+  };
+  for (int i = 0; i < 200; ++i) runBlock();
+  struct Edit {
+    double compiledMs = -1.0, firstMs = -1.0, jitMs = -1.0;  // from the dispatch; -1: never (no compile / JIT image)
+    uint64_t compiles = 0, wanted = 0, built = 0;
+    double compileMs = 0.0;
+  };
+  // Runs blocks until the edit's compile and JIT images are done (or `settleS` passed without one), from the dispatch.
+  auto measure = [&](auto&& dispatch, double settleS) {
+    Edit e;
+    const uint64_t c0 = link->compilesPublished();
+    const app::JitStats j0 = link->jitStats();
+    const auto t0 = std::chrono::steady_clock::now();
+    if (!dispatch()) return e;
+    for (;;) {
+      runBlock();
+      const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+      const uint64_t cn = link->compilesPublished();
+      const app::JitStats js = link->jitStats();
+      if (cn > c0 && e.compiledMs < 0.0) e.compiledMs = ms;
+      if (js.published > j0.published && e.firstMs < 0.0) e.firstMs = ms;  // (the edit plays: its first JIT image)
+      if (js.wanted > j0.wanted && jitSettled(js) && e.jitMs < 0.0) e.jitMs = ms;
+      const bool done = (e.compiledMs >= 0.0 && (js.wanted == j0.wanted ? ms > 300.0 : e.jitMs >= 0.0)) || ms > settleS * 1e3;
+      if (done) {
+        e.compiles = cn - c0;
+        e.wanted = js.wanted - j0.wanted;
+        e.built = js.built - j0.built + (js.refined - j0.refined);
+        e.compileMs = js.totalCompileMs - j0.totalCompileMs;
+        return e;
+      }
+    }
+  };
+  std::vector<std::pair<doc::DeviceId, std::string>> devices;  // with their first param
+  std::vector<std::string> names;
+  doc::forEachDevice(*store.current(), [&](const doc::Device& d, const doc::Track& t) {
+    if (static_cast<int>(devices.size()) >= maxDevices || d.params.empty() || !d.active) return;
+    devices.emplace_back(d.id, d.params.front().name);
+    names.push_back(t.name + " / " + (d.name.empty() ? d.patch : d.name));
+  });
+  std::printf("edits: %zu devices\n", devices.size());
+  for (size_t i = 0; i < devices.size(); ++i) {
+    const auto [id, param] = devices[i];
+    const doc::Device* d = doc::findDevice(*store.current(), id).device;
+    double v = 0.5;
+    for (const doc::DeviceValue& dv : d->params)
+      if (dv.name == param) v = dv.value;
+    const double nv = v > 0.5 ? v - 0.1 : v + 0.1;
+    const Edit knob = measure([&] { return store.dispatch(doc::SetDeviceParam{id, param, nv}).ok(); }, 1.0);
+    (void)store.dispatch(doc::SetDeviceParam{id, param, v});
+    const Edit off = measure([&] { return store.dispatch(doc::SetDeviceActive{id, false}).ok(); }, 60.0);
+    const Edit on = measure([&] { return store.dispatch(doc::SetDeviceActive{id, true}).ok(); }, 60.0);
+    std::printf("%-36.36s knob: %llu compiles %llu JIT | off: compiled %6.1f, first JIT %6.1f, final %6.1f ms (%llu built, %6.1f ms) | "
+                "on: compiled %6.1f, first JIT %6.1f, final %6.1f ms (%llu built, %6.1f ms)\n",
+                names[i].c_str(), static_cast<unsigned long long>(knob.compiles), static_cast<unsigned long long>(knob.wanted),
+                off.compiledMs, off.firstMs, off.jitMs, static_cast<unsigned long long>(off.built), off.compileMs, on.compiledMs,
+                on.firstMs, on.jitMs, static_cast<unsigned long long>(on.built), on.compileMs);
+  }
+  store.unsubscribe(sub);
+  return 0;
+}
+
+}  // namespace
 
 int main(int argc, char** argv) {
   if (argc < 2) {
@@ -52,6 +160,7 @@ int main(int argc, char** argv) {
   uint32_t block = 1024;
   double hold = 4.0, releaseS = 30.0, play = 0.0;
   bool parallel = false, paced = false;
+  int edits = 0;
   for (int i = 2; i < argc; ++i) {
     const std::string a = argv[i];
     if (a == "--notes" && i + 1 < argc) notes = std::atoi(argv[++i]);
@@ -61,7 +170,9 @@ int main(int argc, char** argv) {
     else if (a == "--parallel") parallel = true;
     else if (a == "--play" && i + 1 < argc) play = std::atof(argv[++i]);
     else if (a == "--paced") paced = true;
+    else if (a == "--edits" && i + 1 < argc) edits = std::atoi(argv[++i]);
   }
+  if (edits > 0) return runEdits(dir, block, edits);
   auto loaded = doc::loadProject(dir);
   if (!loaded) {
     std::fprintf(stderr, "%s\n", loaded.error().message.c_str());

@@ -66,6 +66,9 @@ double nowSeconds() {
   return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
+// SW.J5: the debounce of a structural edit after a quiet spell (LinkConfig::debounceMs: the compile worker).
+constexpr double kQuietDebounceMs = 20.0;
+
 Error linkError(ErrorCode c, const std::string& m) { return Error{c, "playback: " + m, {}}; }
 
 // ---- Sequence lowering (doc → engine plain data, T3.16's descriptions) -------------------------------------------
@@ -1736,10 +1739,11 @@ void ProjectLink::onDocumentChange(const doc::StoreEvent& e) {
   if (compile) {
     {
       std::lock_guard lock(mutex_);
+      pendingSince_ = nowSeconds();
+      if (!pending_) pendingFirst_ = pendingSince_;
       pending_ = true;
       pendingSnap_ = current_;
       pendingSerial_ = ctx_ != nullptr ? ctx_->docSerial() : 0;
-      pendingSince_ = nowSeconds();
     }
     cv_.notify_all();
   }
@@ -1883,9 +1887,13 @@ void ProjectLink::workerMain() {
     cv_.wait(lock, [&] { return quit_ || pending_ || anyDeferred_.load(std::memory_order_acquire); });
     if (quit_) return;
     if (!pending_) continue;  // deferred work only: the branch above publishes it
-    // Debounce: compile once nothing structural happened for debounceMs (flush() skips the wait).
+    // Debounce: compile once nothing structural happened for debounceMs (flush() skips the wait). SW.J5: an edit after
+    // a quiet spell (its batch began debounceMs or more after the last compile: a click, not a drag's stream of edits)
+    // waits kQuietDebounceMs, enough for the edits one gesture dispatches together; the edits that follow it while it
+    // compiles wait debounceMs again.
     while (!quit_ && !flushNow_) {
-      const double due = pendingSince_ + cfg_.debounceMs * 1e-3;
+      const bool quiet = pendingFirst_ - lastCompileEnd_ >= cfg_.debounceMs * 1e-3;
+      const double due = pendingSince_ + (quiet ? std::min(cfg_.debounceMs, kQuietDebounceMs) : cfg_.debounceMs) * 1e-3;
       const double now = nowSeconds();
       if (now >= due) break;
       cv_.wait_for(lock, std::chrono::duration<double>(due - now));
@@ -1900,6 +1908,7 @@ void ProjectLink::workerMain() {
     (void)compileNow(s, serial);
     lock.lock();
     busy_ = false;
+    lastCompileEnd_ = nowSeconds();
     collects = 20;  // about 2 s of collects
     cv_.notify_all();
   }

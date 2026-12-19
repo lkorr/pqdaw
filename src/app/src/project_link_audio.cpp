@@ -1028,10 +1028,11 @@ void ProjectLink::requestCompile() {
   if (!current_) return;
   {
     std::lock_guard lock(mutex_);
+    pendingSince_ = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (!pending_) pendingFirst_ = pendingSince_;
     pending_ = true;
     pendingSnap_ = current_;
     pendingSerial_ = ctx_ != nullptr ? ctx_->docSerial() : 0;
-    pendingSince_ = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
   }
   cv_.notify_all();
 }
