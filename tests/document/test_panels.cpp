@@ -349,7 +349,7 @@ TEST_CASE("panels: an instrument group's polyphony is its settings — specs for
 }
 
 TEST_CASE("panels (GU.5): a group's panel window is view state — saved as the view's \"panels\" and read back exactly; "
-          "a window of a group that is gone is not written; the reader refuses one naming no group or a place out of "
+          "a window of a group that is gone is not written; the reader refuses one naming no device or a place out of "
           "range") {
   PanelDoc d;
   PanelWindowView w;
@@ -375,16 +375,29 @@ TEST_CASE("panels (GU.5): a group's panel window is view state — saved as the 
   auto plain = serializeProject(d.doc(), ViewState{});
   REQUIRE(plain.ok());
   CHECK(plain->find("\"panels\"") == std::string::npos);
-  // A window on a block that is no group, and a size out of range: refused.
+  // SW.B1: an entry on a device that is no group (its face's folds: every device face's DocPanelTarget keeps them) is
+  // written, so it must read back (ticket 12-14_23-45-05 failed to load on a Drum Sequencer's folds).
+  {
+    ViewState folds = view;
+    PanelWindowView f;
+    f.setFoldOpen(18, true);
+    folds.panelWindows[d.v.value] = f;
+    auto t2 = serializeProject(d.doc(), folds);
+    REQUIRE(t2.ok());
+    auto b2 = parseProject(*t2);
+    REQUIRE_MESSAGE(b2.ok(), (b2.ok() ? std::string() : b2.error().message));
+    CHECK(b2->view.panelWindows.at(d.v.value) == f);
+  }
+  // A window naming no device, and a size out of range: refused.
   {
     std::string bad = *text;
     const std::string key = "\"id\": " + std::to_string(d.g.value) + ", \"open\"";
     const size_t at = bad.find(key);
     REQUIRE(at != std::string::npos);
-    bad.replace(at, key.size(), "\"id\": " + std::to_string(d.v.value) + ", \"open\"");
+    bad.replace(at, key.size(), "\"id\": 999999, \"open\"");
     auto r = parseProject(bad);
     REQUIRE_FALSE(r.ok());
-    CHECK(r.error().message.find("no group has this id") != std::string::npos);
+    CHECK(r.error().message.find("no device has this id") != std::string::npos);
   }
   {
     std::string bad = *text;

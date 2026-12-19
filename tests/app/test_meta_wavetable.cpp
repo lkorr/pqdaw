@@ -258,10 +258,14 @@ TEST_CASE("meta wavetable: a keyframe edit is audible without a compile; the swa
   const auto t0 = std::chrono::steady_clock::now();
   s.data(wt, sawToSquare());
   CHECK(s.store.lastChanges().metaDataOnly());
+  // SW.B1: paced like a device (a block per 64 frames of wall time once the driver is ahead). Unpaced, the offline
+  // blocks ran out (48000 in ~1 s) before the table builder thread got its share of a loaded machine: a recurring flake.
+  // 48000 blocks paced is 64 s of wall time, a timeout, not a speed bound (the time is printed below).
   uint32_t blocks = 0;
   while (slot->generation() == gen && blocks < 48000) {
     d.run(1);
     ++blocks;
+    std::this_thread::sleep_until(t0 + std::chrono::microseconds(int64_t{blocks} * kBlock * 1000000 / 48000));
   }
   const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
   REQUIRE(slot->generation() == gen + 1);
