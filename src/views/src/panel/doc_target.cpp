@@ -903,8 +903,26 @@ private:
     r.seenDevice = std::move(d);
     r.seenGroup = std::move(g);
     resolve(b, r);
+    if (r.info.valid && r.device != nullptr) r.info.help = helpOf(b, *r.device);
     r.info.generation = ++generation_;
     return r;
+  }
+
+  // SW.U2: the control's help line — doc::controlHelp of what defines it and its name (a value block's or an activator's:
+  // the block's name; else the param / setting). Asked in turn: the bound block's group (its module key, or for a plain
+  // group its name: the shared "Sidechain" section), the panel's group, the block itself when it is a module.
+  std::string_view helpOf(const doc::Binding& b, const doc::Device& d) const {
+    const bool byBlock = (b.name == doc::kValueParam && doc::isValueDevice(d)) || b.name == doc::kActiveSetting;
+    const std::string_view key = byBlock ? std::string_view(d.name) : std::string_view(b.name);
+    if (key.empty()) return {};
+    const doc::Device* parent = d.group.valid() ? device(d.group) : nullptr;
+    const doc::Device* panel = device(group_);
+    const std::string_view parentKey = parent == nullptr ? std::string_view{} : !parent->module.empty() ? std::string_view(parent->module)
+                                                                                                      : std::string_view(parent->name);
+    for (const std::string_view m : {parentKey, panel != nullptr ? std::string_view(panel->module) : std::string_view{}, std::string_view(d.module)})
+      if (!m.empty())
+        if (const std::string_view h = doc::controlHelp(m, key); !h.empty()) return h;
+    return {};
   }
 
   void resolve(const doc::Binding& b, Resolved& r) const {

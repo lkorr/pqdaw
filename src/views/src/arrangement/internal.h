@@ -507,7 +507,7 @@ public:
   ui::DrawList overlay;
   ui::DrawList pathScratch;  // bug-curve-render: a tile's moving-note strokes before they are rasterised into it
 
-  // Clip-name colour per clip colour (clipTextFor is not for per-frame use).
+  // Clip-name colour per clip colour (textOn is not for per-frame use).
   ui::Rgba clipTextColour(const ui::Theme& th, ui::Rgba fill);
 
   // Paint scratch (kept across frames: painting does not allocate once warm).

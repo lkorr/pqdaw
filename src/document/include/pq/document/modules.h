@@ -88,6 +88,10 @@ struct ModuleInfo {
 inline constexpr std::string_view kModuleItemPrefix = "module:";
 std::span<const ModuleInfo> moduleInfos() noexcept;
 const ModuleInfo* findModule(std::string_view key) noexcept;  // by key or name
+// SW.U2: what control `control` of module `module` (a ModuleInfo::key, Device::module) does, in a line without a full
+// stop, for the info view (the views add the value, its units and range); "": none. `control` is a value block's name
+// (an activator's: the block's name), else the engine's param / setting name (module_help.cpp).
+std::string_view controlHelp(std::string_view module, std::string_view control) noexcept;
 
 // The value blocks' names (also their panel labels) and the atoms' (Device::name).
 inline constexpr std::string_view kPaFrequency = "Frequency", kPaPhase = "Phase", kPaAmplitude = "Amplitude",

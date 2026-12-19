@@ -240,9 +240,12 @@ std::string themePresetPath(std::string_view id);
 Rgba compositeOver(Rgba fg, Rgba bg) noexcept;
 double relativeLuminance(Rgba c) noexcept;
 double contrastRatio(Rgba fg, Rgba bg) noexcept;
-// The clip-name colour for a clip of colour `fill`: clip.text or clip.textLight, whichever contrasts more
-// (Live does the same with its clip palette). Views cache it per clip colour; it is not for per-frame use.
-Rgba clipTextFor(const Theme& t, Rgba fill) noexcept;
+// SW.U2: the ink for text on a coloured fill — a clip's or track's colour, a value bar (the mixer's volume box): clip.text
+// or clip.textLight, whichever contrasts more (Live does the same with its clip palette); when neither reaches 4.5:1
+// (WCAG AA), black or white, whichever does (one of them always does). Every text drawn on a track / clip colour or a
+// value fill takes its ink from here. Views cache it per colour where they paint many; a handful of calls per paint is
+// fine.
+Rgba textOn(const Theme& t, Rgba fill) noexcept;
 
 // --- font roles -----------------------------------------------------------------------------------------
 // The theme's font roles resolved at a UI scale (integer-px hinted fonts, see FontRole).

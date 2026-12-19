@@ -220,6 +220,8 @@ TEST_CASE("theme: contrast ratios meet the M10 targets") {
     Rgba fg, bg;
     double min;
   };
+  // SW.U2: the mixer box's digits over its value bar (views mixer LiveBox::paint's rule).
+  auto onBar = [&t](Rgba fill) { return contrastRatio(t.mixer.fieldText, fill) >= 4.5 ? t.mixer.fieldText : textOn(t, fill); };
   const Pair pairs[] = {
       {"surface: panel vs background", t.surface.panel, t.surface.background, 1.15},
       {"surface: raised vs panel", t.surface.raised, t.surface.panel, 1.15},
@@ -254,6 +256,11 @@ TEST_CASE("theme: contrast ratios meet the M10 targets") {
       {"face.text on face.hub", t.face.text, t.face.hub, 4.5},
       {"face.textDim on face.body", t.face.textDim, t.face.body, 4.5},
       {"face.textOff on face.body", t.face.textOff, t.face.body, 3.0},
+      // SW.U2: the mixer boxes' digits — on the field, and over their value bar in the ink textOn picks (Cream Board
+      // drew dark digits on its teal volume bar: 3.3:1).
+      {"mixer.fieldText on mixer.field", t.mixer.fieldText, t.mixer.field, 4.5},
+      {"digits on mixer.volumeFill (fieldText, else textOn)", onBar(t.mixer.volumeFill), t.mixer.volumeFill, 4.5},
+      {"digits on mixer.sendFill (fieldText, else textOn)", onBar(t.mixer.sendFill), t.mixer.sendFill, 4.5},
   };
   std::string table;
   for (const Pair& p : pairs) {
@@ -263,11 +270,11 @@ TEST_CASE("theme: contrast ratios meet the M10 targets") {
     table += line;
     CHECK_MESSAGE(r >= p.min, p.what << ": " << r);
   }
-  // A clip name must be readable on every palette colour, in the colour clipTextFor() picks for it.
+  // A clip name must be readable on every palette colour, in the colour textOn() picks for it.
   double worst = 99;
   uint32_t worstAt = 0, light = 0;
   for (uint32_t i = 0; i < kClipPaletteSize; ++i) {
-    const Rgba ink = clipTextFor(t, t.clipPalette[i]);
+    const Rgba ink = textOn(t, t.clipPalette[i]);
     light += ink == t.clip.textLight;
     const double r = contrastRatio(ink, t.clipPalette[i]);
     if (r < worst) {

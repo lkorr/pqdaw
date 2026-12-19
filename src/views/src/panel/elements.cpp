@@ -380,7 +380,8 @@ void Element::describe(const PanelTarget& t, std::string& title, std::string& bo
   if (title.empty()) title = std::string(desc_.kind);
   const doc::Binding* b = binding();
   if (b == nullptr) {
-    body.clear();
+    body = std::string(txt("help", ""));  // SW.U2: an unbound control (view tabs) says what it shows
+    if (!body.empty()) body += ".";
     return;
   }
   const BoundInfo& i = t.info(*b);
@@ -388,9 +389,19 @@ void Element::describe(const PanelTarget& t, std::string& title, std::string& bo
     body = "Bound to something the group no longer has.";
     return;
   }
-  body = t.format(*b, t.position(*b)) + (i.setting ? " (a setting: a change recompiles the group's track)." : ".");
-  // DR.4: the element's own help line (style field "help": what the control does, in plain words) comes first.
-  if (const std::string_view help = txt("help", ""); !help.empty()) body = std::string(help) + ". Now: " + body;
+  // SW.U2: the value as the element names it (a menu's / tabs' items; a switch Off / On), not a bare step index.
+  const double pos = t.position(*b);
+  std::string now = readoutText(t, pos);
+  if (i.isSwitch && i.choices.empty() && txt("items", "").empty()) now = pos >= 0.5 ? "On" : "Off";
+  body = now + (i.setting ? " (a setting: a change recompiles the group's track)." : ".");
+  // SW.U2: a continuous control says its range in its units.
+  if (b->kind == doc::BindingKind::Control && i.steps < 2 && !i.isSwitch && i.choices.empty() && txt("items", "").empty())
+    body += " Range " + t.format(*b, 0.0) + " to " + t.format(*b, 1.0) + ".";
+  // DR.4: the element's own help line (style field "help": what the control does, in plain words) comes first; else
+  // (SW.U2) the module's (doc::controlHelp, BoundInfo::help).
+  std::string_view help = txt("help", "");
+  if (help.empty()) help = i.help;
+  if (!help.empty()) body = std::string(help) + ". Now: " + body;
 }
 
 Rgba themeToken(const ui::Theme& th, std::string_view k, Rgba fallback) noexcept {
