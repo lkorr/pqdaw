@@ -5463,6 +5463,6 @@ net); a group's box lookup one walk up the device's groups.
 Options: (a) a true per-band incremental model (node / edge indices are global today: every consumer re-indexed);
 (b) a panel-level stand-in stamp to skip per-element keys (the keys read ~15 sources: modulation rings, depth focus,
 lane tools, shown positions … — a missed source leaves a stale panel); (c) cut what is measurable now.
-Choice: (c). Rename + frame ~1.5–2.3 ms (limit 16.7, was 11–14). Fitted frame and S-drag improved but NOT reliably
-under their limits on this machine (another worker's builds kept it at 97–100 % CPU; quiet runs: fitted ~2.0 ms vs
-limit 2, S-drag ~6 ms vs 8.3; loaded: 4–5.7 and 9–17 ms). Either is an (a)/(b) task with its own design.
+Choice: (c). Rename + frame 1.0–2.9 ms (limit 16.7, was 11–14): passes. Fitted frame (sampler: −40 % samples per
+frame) and S-drag do NOT pass: after the rebase, fitted 2.5–5.1 ms (limit 2), S-drag 8.3–12 ms (limit 8.3) at 16–100 %
+CPU load from another worker's builds (no quiet window to measure in). Either needs (a) or (b), its own design.
