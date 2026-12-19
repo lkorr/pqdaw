@@ -674,7 +674,7 @@ void ProjectPatchView::rebuild() {
   // A group gone from the document keeps its open / closed state here (closedGroups_): ids are never
   // reused, and an undo brings it back with the same id, as the user left it (not opened: it is not new to seenGroups_).
   if (!sameDoc) {
-    if (focus_.valid() && doc::findDevice(*snap, focus_).device == nullptr) focus_ = {};
+    if (focus_.valid() && ctx_.findDevice(focus_).device == nullptr) focus_ = {};
   }
   // MX.18: a level of the root path whose group or area is gone (a delete, an undo): the nearest that is still there.
   dropLostRoots(*snap);
@@ -689,7 +689,7 @@ void ProjectPatchView::rebuild() {
   opt.nudges = &ctx_.store().view().patchNudges;
   opt.panelViews = &ctx_.store().view().panelWindows;  // SM.9
   // AP.9: a device whose type supplies its panel is drawn as it (as a closed group is: typePanelOf).
-  if (!sameDoc) std::erase_if(typePanels_, [&](const auto& e) { return doc::findDevice(*snap, doc::DeviceId{e.first}).device == nullptr; });
+  if (!sameDoc) std::erase_if(typePanels_, [&](const auto& e) { return ctx_.findDevice(doc::DeviceId{e.first}).device == nullptr; });
   opt.typePanel = [this](const doc::Device& d) { return typePanelOf(d); };
   // VP.6: plugin devices in Node mode are their editors (the editor host knows the size once the editor is open, and
   // says when it changes: lay out again).
@@ -722,7 +722,7 @@ void ProjectPatchView::rebuild() {
   opt.closedGroups = closedGroups_;  // TX.groups
   opt.scope = scope_;
   if (freeRack_) opt.freeTrack = rackTrack_.valid() ? rackTrack_ : doc::TrackId{0xFFFFFFFFu};  // TX.free-rack (none: empty)
-  if (selectedGroup_.valid() && doc::findDevice(*snap, selectedGroup_).device == nullptr) selectedGroup_ = {};
+  if (selectedGroup_.valid() && ctx_.findDevice(selectedGroup_).device == nullptr) selectedGroup_ = {};
   // TX.mod-all: wires into a face's or panel's params end on their controls (no made-up pins).
   if (canvas_->facesShown())
     opt.controlAnchor = [this](const doc::Device& d, std::string_view param) { return controlAnchorOf(d, param); };
@@ -839,7 +839,7 @@ void ProjectPatchView::rebuild() {
         if (e.to < patch_.nodes.size() && e.toPort < patch_.nodes[e.to].inputs.size()) patch_.nodes[e.to].inputs[e.toPort].refused = true;
       }
   // FD.2: the lane cables (the document's estimate: nothing without a pack block).
-  if (const doc::LaneWidths lanes = doc::laneWidths(*snap); !lanes.empty()) {
+  if (const doc::LaneWidths& lanes = ctx_.laneWidths(); !lanes.empty()) {  // (of snap: the current document)
     for (Edge& e : patch_.edges)
       if (e.wire.valid()) {  // (SL.1: lanes, not channels; SL.2: and their kind)
         const doc::LaneShape shape = lanes.shapeOf(e.wire);
@@ -852,7 +852,7 @@ void ProjectPatchView::rebuild() {
         if (n.kind != NodeKind::Device || !n.device.valid()) continue;
         const uint16_t count = lanes.onOf(n.device);
         if (count == 0) continue;
-        const doc::Device* d = doc::findDevice(*snap, n.device).device;
+        const doc::Device* d = ctx_.findDevice(n.device).device;
         n.maskLanes = static_cast<uint8_t>(std::min<uint16_t>(count, 255));
         n.lanesOff = d != nullptr ? doc::laneMaskOn(doc::laneMaskOff(*d), count) : 0u;
         n.laneOffsets = doc::laneMaskOn(doc::moduleLaneOffsets(*snap, n.device), count);  // FD.10
@@ -1075,7 +1075,7 @@ void ProjectPatchView::focusBand(doc::TrackId track, bool animate) {
 void ProjectPatchView::setDeviceExpanded(doc::DeviceId device, bool on) {
   // GU.11 (docs/plans/GU.md "One hierarchy"): opening a block that has an inside is opening a group; a leaf (a native
   // engine, an atom or value block) has none.
-  const doc::Device* d = doc::findDevice(*ctx_.doc(), device).device;
+  const doc::Device* d = ctx_.findDevice(device).device;
   if (d == nullptr) return;
   if (!doc::isGroupDevice(*d)) {
     if (on) ctx_.setStatus("A block of its own: it has no inside (only a group opens).");
@@ -1098,7 +1098,7 @@ void ProjectPatchView::setDeviceExpanded(doc::DeviceId device, bool on) {
 }
 
 bool ProjectPatchView::deviceExpanded(doc::DeviceId device) const noexcept {
-  const doc::Device* d = doc::findDevice(*ctx_.doc(), device).device;
+  const doc::Device* d = ctx_.findDevice(device).device;
   return d != nullptr && doc::isGroupDevice(*d) && groupOpen(device);
 }
 
@@ -2125,7 +2125,7 @@ bool ProjectPatchView::moveToTrack(std::span<const doc::DeviceId> devices, doc::
   // (each step applied to the scratch snapshot the next one reads); one Batch, one undo step.
   std::vector<doc::DeviceId> moving;
   for (const doc::DeviceId d : devices) {
-    const doc::DeviceLoc l = doc::findDevice(*ctx_.doc(), d);
+    const doc::DeviceLoc l = ctx_.findDevice(d);
     if (l.device != nullptr && l.track->id != toTrack) moving.push_back(d);
   }
   if (moving.empty()) return false;
@@ -2355,7 +2355,7 @@ bool ProjectPatchView::ungroupSelection() {
 }
 
 bool ProjectPatchView::setDeviceGroup(doc::DeviceId device, doc::DeviceId group) {
-  const doc::DeviceLoc l = doc::findDevice(*ctx_.doc(), device);
+  const doc::DeviceLoc l = ctx_.findDevice(device);
   if (l.device == nullptr) return false;
   if (l.device->group == group) return false;
   return apply(doc::ops::setDeviceGroup(*ctx_.doc(), ctx_.store().ids(), ctx_.deviceLibrary(), device, group),
@@ -2551,7 +2551,7 @@ bool ProjectPatchView::pasteAt(graph::Point2 at) {
   settleHeld_ = false;
   (void)settleOverlaps();
   canvas_->clearSelection();
-  if (top.size() == 1 && doc::isGroupDevice(*doc::findDevice(*ctx_.doc(), top.front()).device)) selectGroup(top.front());
+  if (top.size() == 1 && doc::isGroupDevice(*ctx_.findDevice(top.front()).device)) selectGroup(top.front());
   ctx_.setStatus("Pasted " + std::to_string(e->devices.size()) + (e->devices.size() == 1 ? " block" : " blocks"));
   return true;
 }
@@ -2643,13 +2643,13 @@ bool ProjectPatchView::duplicateSelection() {
     if (n != kNone && n < scene_.sceneNode.size() && scene_.sceneNode[n] != kNone) nodes.push_back(scene_.sceneNode[n]);
   }
   if (!nodes.empty()) canvas_->select(nodes, {});
-  else if (top.size() == 1 && doc::isGroupDevice(*doc::findDevice(*ctx_.doc(), top.front()).device)) selectGroup(top.front());
+  else if (top.size() == 1 && doc::isGroupDevice(*ctx_.findDevice(top.front()).device)) selectGroup(top.front());
   ctx_.setStatus("Duplicated " + std::to_string(top.size()) + (top.size() == 1 ? " block" : " blocks"));
   return true;
 }
 
 bool ProjectPatchView::saveGroupPreset(doc::DeviceId group) {
-  const doc::DeviceLoc l = doc::findDevice(*ctx_.doc(), group);
+  const doc::DeviceLoc l = ctx_.findDevice(group);
   if (l.device == nullptr || !doc::isGroupDevice(*l.device)) {
     ctx_.setStatus("Save as Group Preset: not a group");
     return false;
@@ -3230,7 +3230,7 @@ ui::Menu* ProjectPatchView::openNodeMenu(uint32_t node, Vec2 at) {
   if (n.kind == NodeKind::Device) {
     const doc::DeviceId d = n.device;
     // TX.knob-curves: over a knob / slider of the block's face or panel, its curve first.
-    const doc::Device* pdev = ctx_.doc() != nullptr ? doc::findDevice(*ctx_.doc(), d).device : nullptr;
+    const doc::Device* pdev = ctx_.doc() != nullptr ? ctx_.findDevice(d).device : nullptr;
     // MD.5: over a control (or its modulation ring): its Depth cables' items first, a submenu per cable.
     if (const doc::Binding c = controlAt(at); c.device.valid()) {
       appendControlDepthItems(items, ctx_, c.device, c.name);
@@ -3304,7 +3304,7 @@ ui::Menu* ProjectPatchView::openNodeMenu(uint32_t node, Vec2 at) {
         items.push_back(ui::MenuItem::item(open ? "Close Group" : "Open Group", [this, grp, open] { setGroupOpen(grp, !open); }));
       }
       // FD.9: a module with an N on a plain stereo cable (its cable is refused): Lanes before, Merge after, one step.
-      if (const doc::Device* dev = doc::findDevice(*ctx_.doc(), d).device; dev != nullptr && dev->setting(doc::kLaneCountSetting) != nullptr)
+      if (const doc::Device* dev = ctx_.findDevice(d).device; dev != nullptr && dev->setting(doc::kLaneCountSetting) != nullptr)
         if (const doc::LaneCableEdges edges = doc::laneCableEdges(*ctx_.doc(), d); !edges.in.empty() || !edges.out.empty())
           items.push_back(ui::MenuItem::item("Wrap in Lanes / Merge", [this, d] {
             (void)apply(doc::ops::wrapInLanes(*ctx_.doc(), ctx_.store().ids(), d), "Wrap in Lanes / Merge");
@@ -3312,7 +3312,7 @@ ui::Menu* ProjectPatchView::openNodeMenu(uint32_t node, Vec2 at) {
       // SL.2: the kind of a lane module's cable (ops::setLaneStereo: the whole cable, one undo step) — on every module
       // with an N on a lane cable (Lanes, Merge, Unpack, Pack, Matrix, Spread; not the Reverb: its lanes are inside it),
       // so a cable without a Matrix can be switched, and the faces without room for the Stereo | Mono cells have it.
-      if (const doc::Device* dev = doc::findDevice(*ctx_.doc(), d).device;
+      if (const doc::Device* dev = ctx_.findDevice(d).device;
           dev != nullptr && dev->setting(doc::kLaneCountSetting) != nullptr && !doc::laneCableModules(*ctx_.doc(), d).empty()) {
         const bool stereo = doc::laneStereoOf(*dev);
         ui::MenuItem it = ui::MenuItem::item("Stereo Lanes", [this, d, stereo] {
@@ -3322,7 +3322,7 @@ ui::Menu* ProjectPatchView::openNodeMenu(uint32_t node, Vec2 at) {
         items.push_back(std::move(it));
       }
       if (n.capsule != kNone) {  // GU.2: out into the group around its capsule (or out of every group)
-        const doc::DeviceLoc l = doc::findDevice(*ctx_.doc(), patch_.nodes[n.capsule].device);
+        const doc::DeviceLoc l = ctx_.findDevice(patch_.nodes[n.capsule].device);
         const doc::DeviceId outer = l.device != nullptr ? l.device->group : doc::DeviceId{};
         items.push_back(ui::MenuItem::item("Take Out of Group", [this, d, outer] { (void)setDeviceGroup(d, outer); }));
       }
@@ -3355,7 +3355,7 @@ ui::Menu* ProjectPatchView::openNodeMenu(uint32_t node, Vec2 at) {
       }
     }
     // VP.6: a plugin's editor — off, in its own window, or projected into this block.
-    if (const doc::Device* pd = doc::findDevice(*ctx_.doc(), d).device; pd != nullptr && doc::isPluginDevice(*pd))
+    if (const doc::Device* pd = ctx_.findDevice(d).device; pd != nullptr && doc::isPluginDevice(*pd))
       items.push_back(pluginEditorMenu(ctx_, d));
     // RD.1: a module's values back to a freshly placed one's (ops::resetModule: cables kept, one undo step). Absent on
     // a group no module definition holds (a user's own group), a rack's parts, a plugin and every non-group block.

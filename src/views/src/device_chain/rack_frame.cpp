@@ -1815,7 +1815,7 @@ bool DeviceChainView::mapPicked(doc::DeviceId device, std::string_view param) {
 void DeviceChainView::showZones(doc::DeviceId rack, std::optional<doc::ZoneKind> tab) {
   impl_->zoneTab[rack.value] = tab ? static_cast<uint8_t>(*tab) : Impl::kZonesHidden;
   if (FrameBase* f = impl_->frameOf(rack)) {
-    if (const doc::DeviceLoc l = doc::findDevice(*ctx_.doc(), rack); l.device != nullptr) f->update(*l.device);
+    if (const doc::DeviceLoc l = ctx_.findDevice(rack); l.device != nullptr) f->update(*l.device);
   }
   impl_->reindex();
   refreshRings();

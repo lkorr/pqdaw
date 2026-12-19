@@ -207,6 +207,8 @@ public:
   bool takeIntoRack(doc::DeviceId device);
   // GU.9: one of the shown track's racks' chains, macros or selector (racks.h): their wires are the rack frame's.
   bool heldByRack(doc::DeviceId device) const;  // TX.all-free: a listed device off the main path (one undo step)
+  // The document the chain last synced to (heldByRack and the frames follow it; SW.P1: the cable layer's plan key).
+  const doc::Snapshot& syncedFrom() const noexcept;
   // A free device into the chain before the frame at `slot` (frames.size(): at the end; one undo step).
   bool putIntoChainAt(doc::DeviceId device, uint32_t slot);
   // The slot of the chain a device dropped at device point `pos` lands in (nullopt: not over the chain).

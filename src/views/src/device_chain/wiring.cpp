@@ -428,6 +428,38 @@ struct CableLayer::Impl {
   uint64_t statesFreeze = 0;                 // FZ.3: the ViewContext::freezeSerial they were made at
   doc::Snapshot statesFrom;
   const doc::DeviceLibrary* statesLib = nullptr;  // the library they were planned with
+  // SW.P1: made only when a cable needs them (plan: wires drawn on the shown chain): doc::wireStates plans the whole
+  // project, and ran on every structural edit even with no cable shown (most of a 64-track edit's model + scene time).
+  bool statesStale = true;
+  void ensureStates(const ViewContext& ctx) {
+    if (!statesStale) return;
+    statesStale = false;
+    // FZ.3: as the playback link lowers them — a frozen track playing its render has its own cables (and those of its
+    // blocks that are not lowered) Inactive.
+    if (statesLib == nullptr || statesFrom == nullptr) states.clear();
+    else if (const auto slotOf = ctx.frozenSlotOf()) states = doc::wireStates(*statesFrom, *statesLib, slotOf);
+    else states = doc::wireStates(*statesFrom, *statesLib);
+  }
+  // SW.P1: what refresh() needs of the document, kept until it changes (a refresh runs on every layout pass; the shown
+  // track of 8 LFO modules has ~2.2k devices and ~3.3k wires: walking them per pass was most of its cost). The wires
+  // with an end on the shown chain that no document-only rule hides, resolved; refresh() places them.
+  struct PlanWire {
+    const doc::Wire* w = nullptr;
+    doc::DeviceLoc from, to;  // from.device null: from the note source
+    std::string port, param;  // the main ports by name
+    uint8_t rate = 2;         // exportRate
+    doc::WireStatus status = doc::WireStatus::Lowered;
+  };
+  struct Plan {
+    doc::Snapshot doc;         // keeps the pointers below alive
+    doc::Snapshot chainSync;   // DeviceChainView::syncedFrom (heldByRack follows it)
+    doc::TrackId track;
+    const doc::DeviceLibrary* lib = nullptr;
+    const DeviceChainView* chain = nullptr;
+    bool valid = false;
+    doc::MainPath path;
+    std::vector<PlanWire> wires;
+  } plan;
   bool rackEnds = false;                     // BR.J: a drawn cable ends in the open free rack (rackPinsMoved follows it)
   ui::IRect dragBounds{};                    // what the dragged cable and the target outlines painted
   uint32_t lastHoverRow = 0xFFFFFFFFu;
@@ -509,13 +541,10 @@ void CableLayer::rebuildStatus() {
   const doc::Snapshot s = ctx_.doc();
   if (s == impl_->statesFrom && impl_->statesLib == ctx_.deviceLibrary() && impl_->statesFreeze == ctx_.freezeSerial()) return;
   impl_->statesFrom = s;
+  impl_->plan.valid = false;  // (its statuses)
   impl_->statesLib = ctx_.deviceLibrary();
   impl_->statesFreeze = ctx_.freezeSerial();
-  // FZ.3: as the playback link lowers them — a frozen track playing its render has its own cables (and those of its
-  // blocks that are not lowered) Inactive.
-  if (ctx_.deviceLibrary() == nullptr) impl_->states.clear();
-  else if (const auto slotOf = ctx_.frozenSlotOf()) impl_->states = doc::wireStates(*s, *ctx_.deviceLibrary(), slotOf);
-  else impl_->states = doc::wireStates(*s, *ctx_.deviceLibrary());
+  impl_->statesStale = true;  // (made by plan, when a cable needs them)
 }
 
 void CableLayer::onStore(const doc::StoreEvent& e) {
@@ -540,6 +569,80 @@ void CableLayer::onLayout() {
 void CableLayer::rackPinsMoved() {
   if (!impl_->rackEnds || !visible() || tree() == nullptr || tree()->inLayout()) return;
   refresh();
+}
+
+// SW.P1: the document-only part of refresh(), once per document (and shown track, library, chain sync): which wires can
+// have an end on the shown chain, their ends' devices, main ports, rates and statuses. refresh() then only places them.
+void CableLayer::plan(const DeviceChainView& chain) {
+  Impl::Plan& pl = impl_->plan;
+  const doc::Snapshot& doc = ctx_.doc();
+  const doc::TrackId shown = chain.track();
+  if (pl.valid && pl.doc == doc && pl.track == shown && pl.lib == ctx_.deviceLibrary() && pl.chain == &chain &&
+      pl.chainSync == chain.syncedFrom())
+    return;
+  pl.valid = true;
+  pl.doc = doc;
+  pl.track = shown;
+  pl.lib = ctx_.deviceLibrary();
+  pl.chain = &chain;
+  pl.chainSync = chain.syncedFrom();
+  pl.wires.clear();
+  const doc::Project& p = *doc;
+  const doc::Track* shownTrack = shown.valid() ? doc::findTrackPtr(p, shown) : nullptr;
+  pl.path = shownTrack != nullptr ? doc::mainPath(p, *shownTrack) : doc::MainPath{};
+  const doc::MainPath& path = pl.path;
+  // TX.all-free: the shown track's main path is drawn by chainLinks: its links are not drawn again.
+  // The shown track's blocks: a main link touching none of them (nor its source or mixer) is never drawn here, and is
+  // skipped before any lookup (a project has one per block).
+  // LF.3: each with its place (the wires of the shown track's blocks are looked up here, not by a walk of the project per
+  // end: a module's inner wires — dozens per LFO — made the refresh devices × wires).
+  std::unordered_map<uint32_t, doc::DeviceLoc> shownBlocks;
+  if (shownTrack != nullptr) {
+    shownBlocks.reserve(shownTrack->devices.size());
+    for (uint32_t i = 0; i < shownTrack->devices.size(); ++i)
+      shownBlocks.emplace(shownTrack->devices[i]->id.value, doc::DeviceLoc{shownTrack, shownTrack->devices[i].get(), i});
+  }
+  auto locOf = [&](doc::DeviceId id) {
+    const auto it = shownBlocks.find(id.value);
+    return it != shownBlocks.end() ? it->second : doc::findDevice(p, id);
+  };
+  // PF.2: a cable has an end here only on the shown chain (its blocks, its note source): every other wire is skipped
+  // before any lookup (an S-drag step in the project patch view: 8.5k wires).
+  for (const doc::Wire& w : doc::wiresOf(p)) {
+    if (!(w.fromNoteSource() ? w.noteSource == shown : shownBlocks.count(w.from.value) != 0) &&
+        !(!w.toMixer() && shownBlocks.count(w.to.value) != 0))
+      continue;
+    if (path.isLink(w.id)) continue;
+    // GU.9: a rack's own wiring — its chains' feeds and sums, its macros' mappings, its selector — is its frame's (the
+    // rows, the macro panel, Map mode), not a cable.
+    if ((!w.fromNoteSource() && chain.heldByRack(w.from)) || (!w.toMixer() && chain.heldByRack(w.to))) continue;
+    if (w.mainLink() && !(w.fromNoteSource() ? w.noteSource == shown : shownBlocks.count(w.from.value) != 0) &&
+        !(w.toMixer() ? w.mixer == shown : shownBlocks.count(w.to.value) != 0))
+      continue;
+    const doc::DeviceLoc from = w.fromNoteSource() ? doc::DeviceLoc{} : locOf(w.from), to = locOf(w.to);
+    if ((!w.fromNoteSource() && from.device == nullptr) || to.device == nullptr) continue;  // (into a mixer: the circuit's)
+    // TX.groups: a wire inside a group (between its members and terminals) is drawn by the group's panel.
+    if (from.device != nullptr) {
+      // GU.9: a group end is its group by its terminals (In / Out); by its main ports it is a member of its parent.
+      const doc::DeviceId ga = doc::isGroupDevice(*from.device) && w.port == doc::kGroupInPort ? from.device->id : from.device->group;
+      const doc::DeviceId gb = doc::isGroupDevice(*to.device) && w.param == doc::kGroupOutPort ? to.device->id : to.device->group;
+      if (ga.valid() && ga == gb) continue;
+    }
+    Impl::PlanWire pw;
+    pw.w = &w;
+    pw.from = from;
+    pw.to = to;
+    // TX.all-free: a main port by name (kMainPort: its first output, its main input).
+    pw.port = w.port.empty() && from.device != nullptr ? doc::mainPortsOf(*from.device, ctx_.deviceLibrary()).out : w.port;
+    pw.param = w.param.empty() ? doc::mainPortsOf(*to.device, ctx_.deviceLibrary()).in : w.param;
+    pw.rate = from.device != nullptr ? exportRate(*from.device, ctx_.deviceLibrary(), pw.port) : 2;
+    pl.wires.push_back(std::move(pw));
+  }
+  if (pl.wires.empty()) return;
+  impl_->ensureStates(ctx_);
+  for (Impl::PlanWire& pw : pl.wires)
+    for (const doc::WireState& st : impl_->states)
+      if (st.id == pw.w->id) pw.status = st.status;
 }
 
 bool CableLayer::refresh() {
@@ -581,11 +684,6 @@ bool CableLayer::refresh() {
       }
     return std::nullopt;
   };
-  auto statusOf = [&](doc::WireId id) {
-    for (const doc::WireState& st : impl_->states)
-      if (st.id == id) return st.status;
-    return doc::WireStatus::Lowered;
-  };
   std::vector<Cable> next;
   auto place = [&](Cable& c, float badge) {
     ui::Vec2 pts[kSamples];
@@ -599,8 +697,9 @@ bool CableLayer::refresh() {
   // TX.free-rack: the chain's own signal path first (series audio, the notes into the first device), under the wires.
   const doc::TrackId shown = chain != nullptr ? chain->track() : doc::TrackId{};
   // TX.all-free: the shown track's main path (its links are the chain's cables).
-  const doc::Track* shownTrack = shown.valid() ? doc::findTrackPtr(p, shown) : nullptr;
-  const doc::MainPath path = shownTrack != nullptr ? doc::mainPath(p, *shownTrack) : doc::MainPath{};
+  if (chain != nullptr) plan(*chain);
+  static const doc::MainPath noPath;
+  const doc::MainPath& path = chain != nullptr ? impl_->plan.path : noPath;
   if (chain != nullptr)
     for (const DeviceChainView::ChainLink& k : chain->chainLinks()) {
       Cable c;
@@ -628,48 +727,16 @@ bool CableLayer::refresh() {
       place(c, kLinkBadge);
       next.push_back(std::move(c));
     }
-  // TX.all-free: the shown track's main path is drawn above (chainLinks): its links are not drawn again.
-  // The shown track's blocks: a main link touching none of them (nor its source or mixer) is never drawn here, and is
-  // skipped before any lookup (a project has one per block).
-  // LF.3: each with its place (the wires of the shown track's blocks are looked up here, not by a walk of the project per
-  // end: a module's inner wires — dozens per LFO — made the refresh devices × wires).
-  std::unordered_map<uint32_t, doc::DeviceLoc> shownBlocks;
-  if (shownTrack != nullptr)
-    for (uint32_t i = 0; i < shownTrack->devices.size(); ++i)
-      shownBlocks.emplace(shownTrack->devices[i]->id.value, doc::DeviceLoc{shownTrack, shownTrack->devices[i].get(), i});
-  auto locOf = [&](doc::DeviceId id) {
-    const auto it = shownBlocks.find(id.value);
-    return it != shownBlocks.end() ? it->second : doc::findDevice(p, id);
-  };
-  // PF.2: a cable has an end here only on the shown chain (its blocks, its note source): every other wire is skipped
-  // before any lookup — this runs on every layout pass (an S-drag step in the project patch view: 8.5k wires).
-  static const doc::WireList noWires;
-  for (const doc::Wire& w : chain != nullptr ? doc::wiresOf(p) : noWires) {
-    if (!(w.fromNoteSource() ? w.noteSource == shown : shownBlocks.count(w.from.value) != 0) &&
-        !(!w.toMixer() && shownBlocks.count(w.to.value) != 0))
-      continue;
-    if (path.isLink(w.id)) continue;
-    // GU.9: a rack's own wiring — its chains' feeds and sums, its macros' mappings, its selector — is its frame's (the
-    // rows, the macro panel, Map mode), not a cable.
-    if (chain != nullptr && ((!w.fromNoteSource() && chain->heldByRack(w.from)) || (!w.toMixer() && chain->heldByRack(w.to))))
-      continue;
-    if (w.mainLink() && !(w.fromNoteSource() ? w.noteSource == shown : shownBlocks.count(w.from.value) != 0) &&
-        !(w.toMixer() ? w.mixer == shown : shownBlocks.count(w.to.value) != 0))
-      continue;
-    const doc::DeviceLoc from = w.fromNoteSource() ? doc::DeviceLoc{} : locOf(w.from), to = locOf(w.to);
-    if ((!w.fromNoteSource() && from.device == nullptr) || to.device == nullptr) continue;  // (into a mixer: the circuit's)
-    // TX.groups: a wire inside a group (between its members and terminals) is drawn by the group's panel.
-    if (from.device != nullptr) {
-      // GU.9: a group end is its group by its terminals (In / Out); by its main ports it is a member of its parent.
-      const doc::DeviceId ga = doc::isGroupDevice(*from.device) && w.port == doc::kGroupInPort ? from.device->id : from.device->group;
-      const doc::DeviceId gb = doc::isGroupDevice(*to.device) && w.param == doc::kGroupOutPort ? to.device->id : to.device->group;
-      if (ga.valid() && ga == gb) continue;
-      // TX.free-rack: between two devices of the free-device rack: drawn by the rack's canvas.
-      if (chain != nullptr && chain->inFreeRack(w.from) && chain->inFreeRack(w.to)) continue;
-    }
-    // TX.all-free: a main port by name (kMainPort: its first output, its main input).
-    const std::string port = w.port.empty() && from.device != nullptr ? doc::mainPortsOf(*from.device, ctx_.deviceLibrary()).out : w.port;
-    const std::string param = w.param.empty() ? doc::mainPortsOf(*to.device, ctx_.deviceLibrary()).in : w.param;
+  // The wires the plan kept (SW.P1: the document-only rules ran once per document): their ends on the chain now.
+  if (chain != nullptr)
+    for (const Impl::PlanWire& pw : impl_->plan.wires) {
+    const doc::Wire& w = *pw.w;
+    const doc::DeviceLoc& from = pw.from;
+    const doc::DeviceLoc& to = pw.to;
+    const std::string& port = pw.port;
+    const std::string& param = pw.param;
+    // TX.free-rack: between two devices of the free-device rack: drawn by the rack's canvas.
+    if (from.device != nullptr && chain->inFreeRack(w.from) && chain->inFreeRack(w.to)) continue;
     Cable c;
     c.wire = w.id;
     c.key = w.id.value;
@@ -695,12 +762,12 @@ bool CableLayer::refresh() {
     c.bDocked = eb && eb->docked;
     c.da = ea ? static_cast<uint8_t>(ea->dir) : 0;
     c.db = eb ? static_cast<uint8_t>(eb->dir) : 0;
-    c.status = statusOf(w.id);
+    c.status = pw.status;
     if (ctx_.wireError(w.id) != nullptr) {  // WI.2: cut from the compile
       c.status = doc::WireStatus::Refused;
       c.typeError = true;
     }
-    c.rate = from.device != nullptr ? exportRate(*from.device, ctx_.deviceLibrary(), port) : 2;
+    c.rate = pw.rate;
     if (c.input && c.rate == 0) c.rate = 1;  // TX.free-rack: into an input it is a signal path (heard as audio)
     c.role = w.fromNoteSource() ? 2 : (c.input ? 1 : 0);  // M10: notes amber, a signal path blue, modulation mint
     place(c, kBadge);

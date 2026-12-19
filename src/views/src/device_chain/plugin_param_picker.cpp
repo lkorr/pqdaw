@@ -21,7 +21,7 @@ namespace {
 constexpr uint32_t kHiddenOrReadOnly = 2u | 4u;  // plugins::ParamInfo::Hidden | ReadOnly
 
 const doc::Device* pluginDevice(const ViewContext& ctx, doc::DeviceId id) {
-  const doc::Device* d = ctx.doc() != nullptr ? doc::findDevice(*ctx.doc(), id).device : nullptr;
+  const doc::Device* d = ctx.doc() != nullptr ? ctx.findDevice(id).device : nullptr;
   return d != nullptr && doc::isPluginDevice(*d) && d->plugin ? d : nullptr;
 }
 

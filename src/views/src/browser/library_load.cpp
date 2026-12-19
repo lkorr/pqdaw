@@ -270,7 +270,7 @@ Status hotSwapDevice(ViewContext& ctx, doc::DeviceId target, std::string_view pa
   if (const std::string_view patch = catalogPatchOf(path); !patch.empty()) {
     if (patch.starts_with(doc::kModuleItemPrefix))  // GU.4: a module is a group of blocks, not one device
       return Error{ErrorCode::InvalidArgument, "a module cannot replace a device (drop it into the track instead)", {}};
-    const doc::Device* cur = doc::findDevice(*ctx.doc(), target).device;
+    const doc::Device* cur = ctx.findDevice(target).device;
     if (cur == nullptr) return Error{ErrorCode::NotFound, "the device is gone", {}};
     if (doc::isPluginDevicePatch(patch)) {  // VP.13a (review L9): a scanned plugin — its description, its default preset
       std::optional<doc::PluginRef> ref = catalogPlugin(ctx, patch);
@@ -411,7 +411,7 @@ Result<doc::ClipRef> loadClipItem(ViewContext& ctx, std::string_view path, doc::
 }
 
 Result<std::string> saveDevicePreset(ViewContext& ctx, doc::DeviceId device, bool asDefault) {
-  const doc::Device* d = doc::findDevice(*ctx.doc(), device).device;
+  const doc::Device* d = ctx.findDevice(device).device;
   if (d == nullptr) return Error{ErrorCode::NotFound, "the device is gone", {}};
   const std::string name = deviceDisplayName(ctx, *d);
   Library& lib = ctx.library();

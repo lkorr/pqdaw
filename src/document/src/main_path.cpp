@@ -80,6 +80,7 @@ struct PathLink {
 struct PathScratch {
   std::vector<const Device*> blocks, reaches, todo;
   std::vector<PathLink> links;
+  std::vector<uint32_t> ids;  // the track's device ids, sorted
 };
 
 template <class Range, class Get>
@@ -92,8 +93,17 @@ MainPath pathOver(const Track& t, const Range& wires, Get get) {
   // The blocks a link may enter: the track's own, group members apart (they are inside their group).
   std::vector<const Device*>& blocks = scratch.blocks;
   blocks.clear();
+  // SW.P1: a module's members are thousands of devices (an LFO module: ~270): their groups are looked up in a sorted id
+  // list, not by Track::deviceIndex per member (was O(devices²): 1.4 ms per call on 8 LFOs, every cable refresh).
+  std::vector<uint32_t>& ids = scratch.ids;
+  ids.clear();
+  if (std::any_of(t.devices.begin(), t.devices.end(), [](const DevicePtr& d) { return d->group.valid(); })) {
+    for (const DevicePtr& d : t.devices) ids.push_back(d->id.value);
+    std::sort(ids.begin(), ids.end());
+  }
+  const auto inTrack = [&](DeviceId id) { return std::binary_search(ids.begin(), ids.end(), id.value); };
   for (const DevicePtr& d : t.devices)
-    if (!d->group.valid() || t.deviceIndex(d->group) < 0) blocks.push_back(d.get());
+    if (!d->group.valid() || !inTrack(d->group)) blocks.push_back(d.get());
   auto blockOf = [&](DeviceId id) -> const Device* {
     for (const Device* d : blocks)
       if (d->id == id) return d;

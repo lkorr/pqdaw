@@ -20,6 +20,7 @@
 
 #include "../common/drag.h"
 #include "pq/document/main_path.h"
+#include "pq/document/meta.h"
 #include "pq/document/edit_ops.h"
 #include "pq/document/racks.h"
 #include "pq/views/arrangement/automation_follow.h"
@@ -92,6 +93,21 @@ struct DeviceChainView::Impl {
   std::vector<doc::DevicePtr> shown;                  // what each top-level frame shows (pointer-equal while unchanged)
   doc::Snapshot shownFrom;                            // keeps `shown` alive
   doc::MainPath mainPath;                             // TX.all-free: the shown track's main path (of `shownFrom`)
+  // SW.P1: doc::trackStages of the shown track, kept per document (chainLinks runs on every cable refresh, i.e. every
+  // layout pass; a track of modules has thousands of devices).
+  mutable doc::Snapshot stagesFrom;
+  mutable doc::TrackId stagesTrack;
+  mutable std::vector<doc::ChainStage> stages;
+  // SW.P1: the shown track's devices by id with their outermost group, per document (inFreeRack, the cable ends: a
+  // Track::deviceIndex + doc::outermostGroup walk per call was O(devices) each, many per cable per layout pass).
+  struct DevIx {
+    const doc::Device* device = nullptr;
+    doc::DeviceId outer;  // its outermost group (invalid: top level)
+  };
+  mutable doc::Snapshot ixFrom;
+  mutable doc::TrackId ixTrack;
+  mutable std::unordered_map<uint32_t, DevIx> ix;
+  const DevIx* devIx(doc::DeviceId id) const;
   std::map<uint32_t, device_chain::FrameBase*> all;   // T4.8: every frame shown (rack contents too), by device id
   // Reordering by dragging a title bar (T4.8: into and out of rack chains too).
   drag::Tracker drag;

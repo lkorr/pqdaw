@@ -5439,3 +5439,13 @@ playing cables only, so idle repaints nothing). (3) Ribbon & Silicon's groups ke
 square "socket" with hazard stripes is not a listed frame style); Cream Board's background stays plain (its mock only
 stripes the edges). (4) The background art is in world space (it pans and zooms with the canvas), under the lanes.
 Options: add more styles per element (hazard stripes, chip devices, medallions) as follow-ups. Choice: as listed.
+
+## Q?-SW.P1-a · App perf round 1: caches keyed per document, what is left failing
+Context: SW.P1 (docs/plans/UX.md SW-P). The new caches (cable plan, chain stages, ViewContext::findDevice index,
+laneWidths) are keyed on the document snapshot, so a rename or colour edit (not structural) still rebuilds them; keying
+on the structural serial would make those edits cheaper but risks a stale answer for any change the store does not mark
+structural. Three perf checks still fail on main and on this branch (improved, not fixed): project patch 64 tracks
+fitted frame (< 2 ms), S-drag step (< 8.3 ms), rename + frame (< 16.7 ms, borderline). What is left is a flat profile
+of the full view rebuild (allocation, lane estimate, main links, voice contexts): an incremental rebuild is its own task.
+Options: key on the structural serial; an incremental project patch rebuild (SW-P round 2). Choice: per snapshot (safe);
+the rebuild left for round 2.
