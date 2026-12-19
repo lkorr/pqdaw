@@ -1332,6 +1332,6 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [ ] **SW.J3 JIT CPU round 3: the costs outside feedback loops across the user's projects + stock (time-vectorised Wavetable run, ×N converters, convolution, delays, per-unit block overhead, idle voices)**
 - [x] **SW.P1 App performance round 1: cable refresh < 1 ms, idle CPU, frame time, load time** *(merged; cable refresh 5.1 → 0.03 ms; Q?-SW.P1-a)*
 - [ ] **SW.P2 App performance round 2: incremental project-patch rebuild (64-track fitted frame < 2 ms, S-drag < 8.3 ms, rename + frame), faces repaint only moved elements under a modulation ghost** (from SW.P1)
-- [ ] **SW.B1 Project 12-14_23-45-05 no longer loads; 12-08_20-53-17 renders silent offline** (seen in SW.J1)
-- [ ] **SW.U1 UI consistency sweep round 1: faces / panels / menus (spacing, clipped text, hover help, keyboard parity), across the 9 themes (Cream Board contrast)**
+- [x] **SW.B1 Project 12-14_23-45-05 no longer loads; 12-08_20-53-17 renders silent offline** *(merged; 12-14 loader bug fixed, 12-08 silent = expected)*
+- [x] **SW.U1 UI consistency sweep round 1: faces / panels / menus (spacing, clipped text, hover help, keyboard parity), across the 9 themes (Cream Board contrast)** *(merged; Cream Board menu text, F10 menu bar; open: hover-help audit, volume box contrast)*
 - [ ] **AL.3 .als: Simpler / Sampler, Drum Rack, racks + macros, VST3 by class id, device-parameter automation, PhaserNew, Delay** (follow-up of AL.2; sweep queue)

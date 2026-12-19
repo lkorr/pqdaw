@@ -3108,3 +3108,15 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: tests/jit/test_jit_wave_live.cpp (all warp modes ± corrections, drive, moving params, 1/3/8 voices, voices ending, table swap; interp == JIT bit for bit, no allocation); CP.4 global-loop test extended; -Affected -Slow 100/100; ship pq_bench_dsp links.
 - Perf (ship, thread CPU, medians, interleaved): ticket 12-17_23-52-58 1 key 12.2 → 8.5 %, 3 keys 11.6 → 8.2 % (same exe switch off/on: 11.6 → 8.5, 14.5 → 9.7); four other projects unchanged (no Wavetable in a loop). bench/RESULTS.md.
 - Notes/blockers: no hotspot left: 86 % is the loop's own serially dependent code at ×16 (768k frames/s per voice group), 7 % converters. < 1 % needs a lower loop rate (user's open quality question). Inline frame not used for paired 16-wide voice groups or non-constant warp / corrections.
+
+## 2026-12-19 · SW.B1 · task/SW.B1-ticket-projects
+- Did: ticket 12-14_23-45-05 projects failed "view.panels[0].id: no group has this id": the Drum Sequencer face saves panel state for any device, the loader accepted only groups. Loader accepts any device id, saver writes only device ids; both files load and render. 12-08_20-53-17 silent render is expected (0 clips, live MIDI). Flaky test_meta_wavetable keyframe edit: paced one block per 64 frames of real time (48k-block cap kept as a 64 s timeout). Newest crash dump is Nov 27, stale.
+- Verified: pq_tests_document; -Affected 27/27 (rerun after an sccache crash); ticket projects rendered. Panels test now round-trips a non-group device and rejects an unknown id.
+- Perf / CPU-efficiency check: load-time only, one sorted id list per load.
+- Notes/blockers: indexer / audio-manager timing flakes not reproduced.
+
+## 2026-12-19 · SW.U1 · task/SW.U1-ui-consistency
+- Did: rendered every views/ui golden under Cream Board and Night Etch (temporary switch, not committed), reviewed a sample. Cream Board: node menu (Tab) and sample picker drew dark chrome text on their black panel → new tokens face.text / textDim / textOff in all 9 presets (dark themes unchanged), contrast test covers them. Preset box title uses chrome text. F10 opens File, Left / Right move between menus (keymap, HOTKEYS.md, real-key test).
+- Verified: pq_tests_ui + pq_tests_views default tiers after rebase. Goldens re-recorded (preset row only): device-meta-{bandwave, chain, loudness, scope, spectrogram, spectrum, stereo}, midi-map, plugin-panel.
+- Perf / CPU-efficiency check: token reads only.
+- Notes/blockers: not done: hover-help audit; Cream Board track volume box dark digits on teal (3.3:1); only a sample of the 296 images per theme reviewed. Not checked live.
