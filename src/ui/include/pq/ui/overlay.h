@@ -48,6 +48,9 @@ struct OverlayOptions {
   // panel kept off the control bar and the status bar); on an axis where it doesn't, inside the whole layer. The
   // widget must outlive the popup (a shell region).
   const Widget* within = nullptr;
+  // PR.1: an independent popup (a floating window) is never closed along with a popup opened before it: several stay
+  // open and close one by one. Set by FloatingWindow::floatingOptions.
+  bool independent = false;
   std::function<void()> onClosed;   // called once when the popup closes, for any reason
   // Pointer moves and presses outside every popup while this one is open (T3.19: a menu bar switches menus as the
   // pointer moves over its titles, and a press on its own title closes the menu instead of reopening it). Return true
@@ -64,7 +67,7 @@ public:
   // Opens `popup` (size: popup->contentExtent(viewport), i.e. its Fixed lengths × scale unless it overrides
   // that, as Menu does). Returns the popup.
   Widget& open(std::unique_ptr<Widget> popup, OverlayOptions options);
-  // Closes `popup` and every popup opened after it. No-op if it is not open.
+  // Closes `popup` and every popup opened after it except the independent ones. No-op if it is not open.
   void close(Widget& popup);
   // Re-places an open popup (a movable panel dragged by its title, T3.x-fix-look). False when it is not open here.
   bool move(Widget& popup, const IRect& anchor, Placement placement);

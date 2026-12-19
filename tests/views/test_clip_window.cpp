@@ -1,0 +1,282 @@
+// PR.1: the floating clip editor (pq/views/piano_roll/clip_window.h), through the real pointer and key dispatch:
+//   Docked (the default): a click on a MIDI clip shows it in the detail view, no window (unchanged).
+//   Floating: a click on a MIDI clip opens it in a window holding the SAME ClipView (moved out of the detail view, which
+//   shows the device chain); notes are drawn and edited there with the roll's keys (Ctrl+D, Esc deselects and leaves
+//   the window open), the transport keys still work; the window moves by its title and resizes by its corner (its place
+//   is the setting); another clip retargets it; pinned, another clip opens a second window with its own view, and the
+//   keys act on the view last pressed in; × closes each, the docked view goes home; switching back to Docked closes
+//   them; a deleted clip's window closes.
+
+#include <doctest/doctest.h>
+
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "pq/document/commands.h"
+#include "pq/ui/overlay.h"
+#include "pq/ui/test_driver.h"
+#include "pq/views/arrangement/arrangement.h"
+#include "pq/views/fake_transport.h"
+#include "pq/views/piano_roll/clip_view.h"
+#include "pq/views/piano_roll/clip_window.h"
+#include "pq/views/shell/shell.h"
+#include "views_test_util.h"
+
+using namespace pq;
+using namespace pq::ui;
+using namespace pq::views;
+
+namespace {
+
+constexpr Ticks kQ = kPpq;
+constexpr const char* kArr = "main/body/top/track-area/arrangement";
+constexpr const char* kDocked = "main/body/bottom/detail/clip/clip-view";
+constexpr const char* kClipSlot = "main/body/bottom/detail/clip";
+constexpr const char* kDeviceSlot = "main/body/bottom/detail/device";
+
+Vec2 centreOf(const IRect& r) { return {static_cast<float>(r.x) + 0.5f * static_cast<float>(r.w), static_cast<float>(r.y) + 0.5f * static_cast<float>(r.h)}; }
+
+// The shell over the empty project with one MIDI track holding two empty one-bar clips (bars 1 and 3).
+struct Fx {
+  FakeTransport port;
+  ViewContext ctx{port};
+  TestDriver d{1280, 800};
+  std::unique_ptr<Shell> shell;
+  ArrangementView* arr = nullptr;
+  ClipView* docked = nullptr;
+  doc::ClipRef a{}, b{};
+
+  Fx() {
+    REQUIRE(ctx.openProject(views::test::fixtureDir("empty")).ok());
+    auto s = Shell::create(d.tree(), ctx);
+    REQUIRE_MESSAGE(s.ok(), (s.ok() ? "" : s.error().message));
+    shell = std::move(*s);
+    doc::DocumentStore& st = ctx.store();
+    auto t = doc::ops::createTrack(*ctx.doc(), st.ids(), doc::TrackKind::Midi, {}, "Keys", doc::Colour{0x5FA8D8});
+    REQUIRE(t.ok());
+    REQUIRE(st.dispatch(t->command).ok());
+    auto c1 = doc::ops::insertEmptyClip(*ctx.doc(), st.ids(), t->tracks.at(0), 0, kTicksPerWhole, "First");
+    REQUIRE(c1.ok());
+    REQUIRE(st.dispatch(c1->command).ok());
+    auto c2 = doc::ops::insertEmptyClip(*ctx.doc(), st.ids(), t->tracks.at(0), 2 * kTicksPerWhole, 3 * kTicksPerWhole, "Second");
+    REQUIRE(c2.ok());
+    REQUIRE(st.dispatch(c2->command).ok());
+    a = c1->clips.at(0);
+    b = c2->clips.at(0);
+    arr = dynamic_cast<ArrangementView*>(d.find(kArr));
+    REQUIRE(arr != nullptr);
+    docked = dynamic_cast<ClipView*>(d.find(kDocked));
+    REQUIRE(docked != nullptr);
+    d.tree().layoutNow();
+  }
+  ~Fx() { d.tree().setRoot(std::make_unique<Widget>()); }  // widgets before the context they observe
+
+  void setFloating(bool on, bool place = true) {
+    ViewPrefs p = ctx.viewPrefs();
+    p.floatingClipEditor = on;
+    if (place) p.clipWindowX = 260.0f, p.clipWindowY = 300.0f, p.clipWindowW = 900.0f, p.clipWindowH = 400.0f;  // clear of the clips
+    ctx.setViewPrefs(p);
+    d.step();
+  }
+  ClipWindows& windows() {
+    ClipWindows* w = clipWindows(*shell);
+    REQUIRE(w != nullptr);
+    return *w;
+  }
+  void clickClip(const doc::ClipRef& c) {
+    const IRect r = arr->clipRect(c);
+    REQUIRE_FALSE(r.empty());
+    d.click({static_cast<float>(r.x) + 0.5f * static_cast<float>(r.w), static_cast<float>(r.bottom()) - 4.0f});
+    d.step();
+  }
+  const doc::NoteClip& clip(const doc::ClipRef& c) const {
+    const doc::Track* t = doc::findTrackPtr(*ctx.doc(), c.track);
+    REQUIRE(t != nullptr);
+    const int32_t i = doc::findClipIndex(*t, c.clip);
+    REQUIRE(i >= 0);
+    return *t->clips[static_cast<size_t>(i)].clip;
+  }
+  static Vec2 titlePoint(const ClipWindow& w) { return {static_cast<float>(w.rect().x) + 60.0f, static_cast<float>(w.rect().y) + 0.5f * FloatingWindow::kTitleH}; }
+  // A double-click on an empty spot of the window's roll (a note there), the roll focused.
+  void drawNote(ClipWindow& w, float fx) {
+    Widget* notes = w.view().find("notes");
+    REQUIRE(notes != nullptr);
+    const IRect r = notes->rect();
+    REQUIRE_FALSE(r.empty());
+    d.doubleClick({static_cast<float>(r.x) + fx * static_cast<float>(r.w), static_cast<float>(r.y) + 0.5f * static_cast<float>(r.h)});
+    d.step();
+  }
+};
+
+}  // namespace
+
+TEST_CASE("clip window: Docked (the default) shows a clicked MIDI clip in the detail view and opens no window") {
+  Fx f;
+  CHECK_FALSE(f.ctx.viewPrefs().floatingClipEditor);
+  f.clickClip(f.a);
+  CHECK(f.windows().windows().empty());
+  CHECK(f.d.find(kDocked) == f.docked);
+  CHECK(f.docked->hasClip());
+  CHECK(f.docked->clip().clip == f.a.clip);
+  CHECK(f.ctx.detailVisible());
+  CHECK(f.d.find(kClipSlot)->visible());
+  f.clickClip(f.b);
+  CHECK(f.docked->clip().clip == f.b.clip);
+  CHECK(f.shell->overlay().openCount() == 0);
+}
+
+TEST_CASE("clip window: Floating opens the same ClipView in a window; edit, keys, move, resize, retarget, pin, close") {
+  Fx f;
+  f.setFloating(true);
+  f.clickClip(f.a);
+  std::vector<ClipWindow*> ws = f.windows().windows();
+  REQUIRE(ws.size() == 1);
+  ClipWindow& w = *ws[0];
+  // The same widget: the detail view's ClipView moved into the window.
+  CHECK(&w.view() == f.docked);
+  CHECK(w.holdsDocked());
+  CHECK(f.d.find(kDocked) == nullptr);
+  CHECK(f.docked->hasClip());
+  CHECK(f.docked->clip().clip == f.a.clip);
+  CHECK(w.title() == "Keys \xC2\xB7 First");
+  CHECK(f.ctx.liveEditedClip().clip == f.a.clip);
+  // The detail view shows the device chain.
+  CHECK_FALSE(f.d.find(kClipSlot)->visible());
+  CHECK(f.d.find(kDeviceSlot)->visible());
+
+  // Edit: a double-click draws a note, Ctrl+D duplicates it (the window's roll has the keys).
+  f.drawNote(w, 0.15f);
+  REQUIRE(f.clip(f.a).notes.size() == 1);
+  CHECK(f.d.tree().focus() == w.view().find("notes"));
+  f.docked->selectAll();
+  f.d.step();
+  CHECK(f.d.press("Ctrl+D") == KeyResult::Action);
+  f.d.step();
+  CHECK(f.clip(f.a).notes.size() == 2);
+  // Esc in the roll deselects; the window stays.
+  CHECK(f.d.press("Escape") == KeyResult::Action);
+  f.d.step();
+  CHECK(f.docked->selection().empty());
+  REQUIRE(f.windows().windows().size() == 1);
+  // Transport keys reach the app.
+  f.port.calls.clear();
+  (void)f.d.press("Space");
+  CHECK(f.port.count(FakeTransport::Call::Play) == 1);
+  (void)f.d.press("Space");
+
+  // Moved by its title: the place is the setting.
+  const IRect before = w.rect();
+  f.d.drag(Fx::titlePoint(w), {Fx::titlePoint(w).x - 120.0f, Fx::titlePoint(w).y - 50.0f}, 5);
+  f.d.step();
+  CHECK(w.rect().x == before.x - 120);
+  CHECK(w.rect().y == before.y - 50);
+  CHECK(f.ctx.viewPrefs().clipWindowX == doctest::Approx(w.geometry().x));
+  CHECK(f.ctx.viewPrefs().clipWindowY == doctest::Approx(w.geometry().y));
+  // Resized by its bottom-right corner; the roll follows.
+  const Vec2 corner{static_cast<float>(w.rect().right()) - 3.0f, static_cast<float>(w.rect().bottom()) - 3.0f};
+  f.d.drag(corner, {corner.x - 200.0f, corner.y - 60.0f}, 5);
+  f.d.step();
+  CHECK(w.rect().w == before.w - 200);
+  CHECK(w.rect().h == before.h - 60);
+  CHECK(f.ctx.viewPrefs().clipWindowW == doctest::Approx(w.geometry().w));
+  CHECK(w.view().rect().right() <= w.rect().right());
+  CHECK(w.view().rect().bottom() <= w.rect().bottom());
+
+  // Another clip retargets it.
+  f.clickClip(f.b);
+  REQUIRE(f.windows().windows().size() == 1);
+  CHECK(f.docked->clip().clip == f.b.clip);
+  CHECK(w.title() == "Keys \xC2\xB7 Second");
+
+  // Pinned, another clip opens a second window with a view of its own; the first keeps its clip.
+  f.d.click(centreOf(w.pinButton().rect()));
+  f.d.step();
+  CHECK(w.pinned());
+  f.clickClip(f.a);
+  ws = f.windows().windows();
+  REQUIRE(ws.size() == 2);
+  ClipWindow& w2 = *ws[1];
+  CHECK(&w2.view() != f.docked);
+  CHECK_FALSE(w2.holdsDocked());
+  CHECK(w2.view().clip().clip == f.a.clip);
+  CHECK(f.docked->clip().clip == f.b.clip);
+  CHECK(w2.name() != w.name());
+  // Clicking the same clip again keeps the two windows.
+  f.clickClip(f.a);
+  CHECK(f.windows().windows().size() == 2);
+  // The keys act on the view last pressed in: a note drawn in the first window's roll (clip B), Ctrl+A there selects
+  // B's notes only.
+  w2.setGeometry({720.0f, 10.0f, 540.0f, 260.0f});  // (top right, off the first one's roll)
+  f.d.step();
+  f.drawNote(w, 0.3f);
+  REQUIRE(f.clip(f.b).notes.size() == 1);
+  CHECK(f.ctx.activeClipView() == f.docked);
+  (void)f.d.press("Ctrl+A");
+  f.d.step();
+  CHECK(f.docked->selection().size() == 1);
+  CHECK(w2.view().selection().empty());
+  // And in the second one, Ctrl+D duplicates A's notes.
+  f.drawNote(w2, 0.25f);
+  CHECK(f.ctx.activeClipView() == &w2.view());
+  REQUIRE(f.clip(f.a).notes.size() == 3);
+  w2.view().selectAll();
+  CHECK(f.d.press("Ctrl+D") == KeyResult::Action);
+  CHECK(f.clip(f.a).notes.size() == 6);
+  CHECK(f.clip(f.b).notes.size() == 1);
+
+  // × closes each; the docked view goes home (following the detail clip again).
+  f.d.click(centreOf(w2.closeButton().rect()));
+  f.d.step();
+  REQUIRE(f.windows().windows().size() == 1);
+  CHECK(f.ctx.activeClipView() == f.docked);
+  f.d.click(centreOf(w.closeButton().rect()));
+  f.d.step();
+  CHECK(f.windows().windows().empty());
+  CHECK(f.d.find(kDocked) == f.docked);
+  CHECK_FALSE(f.docked->target().has_value());
+  CHECK(f.ctx.clipViews().size() == 1);
+  // A click on the clip shown last opens the window again.
+  f.clickClip(f.a);
+  CHECK(f.windows().windows().size() == 1);
+}
+
+TEST_CASE("clip window: Esc on its title closes it; switching back to Docked closes the windows; a deleted clip's window closes") {
+  Fx f;
+  f.setFloating(true);
+  f.clickClip(f.a);
+  REQUIRE(f.windows().windows().size() == 1);
+  ClipWindow* w = f.windows().windows()[0];
+  // A click on the title gives the window the keys; Esc closes it.
+  f.d.click(Fx::titlePoint(*w));
+  f.d.step();
+  CHECK(f.d.press("Escape") == KeyResult::Widget);
+  f.d.step();
+  CHECK(f.windows().windows().empty());
+  CHECK(f.d.find(kDocked) == f.docked);
+
+  // The setting back to Docked through the preferences window: the windows close, the detail view shows the clip.
+  f.clickClip(f.b);
+  REQUIRE(f.windows().windows().size() == 1);
+  f.windows().windows()[0]->setPinned(true);
+  f.clickClip(f.a);
+  REQUIRE(f.windows().windows().size() == 2);
+  f.setFloating(false, false);
+  CHECK(f.windows().windows().empty());
+  f.d.step();
+  CHECK(f.d.find(kDocked) == f.docked);
+  CHECK(f.ctx.clipViews().size() == 1);
+  f.clickClip(f.b);
+  CHECK(f.windows().windows().empty());
+  CHECK(f.d.find(kClipSlot)->visible());
+  CHECK(f.docked->clip().clip == f.b.clip);
+
+  // Floating again: the clip shown docked moves into a window at once; deleting the clip closes it.
+  f.setFloating(true, false);
+  REQUIRE(f.windows().windows().size() == 1);
+  CHECK(f.docked->clip().clip == f.b.clip);
+  REQUIRE(f.ctx.store().dispatch(doc::RemoveClip{f.b}).ok());
+  f.d.step();
+  CHECK(f.windows().windows().empty());
+  CHECK(f.d.find(kDocked) == f.docked);
+}

@@ -461,3 +461,33 @@ TEST_CASE("prefs (OP.2): the Display tab's rate cells set the readout rate of th
   p.ctx.setViewPrefs(v);
   CHECK(p.d.tree().readoutRate() == 30.0);
 }
+
+// PR.1: Preferences → Display → Windows → Clip Editor, through real dispatch: Docked (lit by default) / Floating set
+// ViewPrefs::floatingClipEditor (the app saves it); the clip window itself is tests/views/test_clip_window.cpp.
+TEST_CASE("prefs (PR.1): the Display tab's Clip Editor cells switch Docked / Floating") {
+  Prefs p;
+  bool heard = false;
+  p.ctx.setViewPrefsListener([&](const ViewPrefs& v) { heard = v.floatingClipEditor; });
+  PreferencesWindow& w = p.open();
+  w.showTab(PreferencesWindow::Tab::Display);
+  p.d.step();
+  REQUIRE(w.clipEditorCell(0) != nullptr);
+  REQUIRE(w.clipEditorCell(1) != nullptr);
+  CHECK(w.clipEditorCell(0)->on());
+  CHECK_FALSE(w.clipEditorCell(1)->on());
+  auto click = [&](size_t i) {
+    const IRect r = w.clipEditorCell(i)->rect();
+    REQUIRE_FALSE(r.empty());
+    p.d.click({static_cast<float>(r.x + r.w / 2), static_cast<float>(r.y + r.h / 2)});
+    p.d.step();
+  };
+  click(1);
+  CHECK(p.ctx.viewPrefs().floatingClipEditor);
+  CHECK(heard);
+  CHECK(w.clipEditorCell(1)->on());
+  CHECK_FALSE(w.clipEditorCell(0)->on());
+  click(0);
+  CHECK_FALSE(p.ctx.viewPrefs().floatingClipEditor);
+  CHECK_FALSE(heard);
+  CHECK(w.clipEditorCell(0)->on());
+}

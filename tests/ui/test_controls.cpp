@@ -1280,6 +1280,41 @@ TEST_CASE("dropdown: click opens a menu below it, keyboard chooses; Up/Down chan
 
 // --- popover / tooltip ----------------------------------------------------------------------------------
 
+// PR.1: floating windows are independent popups: closing one (×) leaves the other windows open, also those opened after
+// it, and takes along the menu opened after it; closeAll closes every one.
+TEST_CASE("floating windows (PR.1): closing one keeps the others open; its later menu goes with it; closeAll closes all") {
+  Fixture f(600, 400);
+  int closedA = 0, closedB = 0;
+  auto openWindow = [&](const char* name, float x, int& closed) {
+    auto w = std::make_unique<FloatingWindow>(name, name, 120.0f, 80.0f);
+    w->setGeometry({x, 20.0f, 160.0f, 120.0f});
+    OverlayOptions o = FloatingWindow::floatingOptions(w->geometry(), 1.0f);
+    o.onClosed = [&closed] { ++closed; };
+    return static_cast<FloatingWindow*>(&f.overlay->open(std::move(w), std::move(o)));
+  };
+  FloatingWindow* a = openWindow("a", 20.0f, closedA);
+  FloatingWindow* b = openWindow("b", 300.0f, closedB);
+  Menu* menu = openContextMenu(*f.content, {100.0f, 300.0f}, {MenuItem::item("One"), MenuItem::item("Two")});
+  REQUIRE(menu != nullptr);
+  f.d.step();
+  REQUIRE(f.overlay->openCount() == 3);
+  // × of the older window: it and the menu after it close, the newer window stays.
+  f.d.click(centre(a->closeButton().rect()));
+  f.d.step();
+  CHECK(closedA == 1);
+  CHECK(closedB == 0);
+  CHECK(f.overlay->isOpen(*b));
+  CHECK(f.overlay->openCount() == 1);
+  // closeAll: every one.
+  a = openWindow("a", 20.0f, closedA);
+  f.d.step();
+  REQUIRE(f.overlay->openCount() == 2);
+  f.overlay->closeAll();
+  CHECK(f.overlay->openCount() == 0);
+  CHECK(closedA == 2);
+  CHECK(closedB == 1);
+}
+
 TEST_CASE("popover: anchored below, presses inside keep it, a press outside or Esc dismisses it") {
   Fixture f;
   auto& anchor = f.add<Button>(80, 18, "anchor", "Tuning");

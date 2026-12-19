@@ -1262,8 +1262,10 @@ void ProjectPatchView::openClip(const doc::ClipRef& clip) {
   ctx_.setSelectedTrack(clip.track);
   if (ArrangementView* arr = arrangementNear(*this)) arr->selectClips(std::span<const doc::ClipRef>(&clip, 1), true);
   ctx_.setDetailClip(clip);
-  ctx_.setDetailVisible(true);
-  ctx_.setDetailMode(DetailMode::Clip);
+  if (!ctx_.clipFloats(clip)) {  // PR.1: a floating note clip is in its window (setDetailClip opened it)
+    ctx_.setDetailVisible(true);
+    ctx_.setDetailMode(DetailMode::Clip);
+  }
   if (onOpenClip) onOpenClip(clip);
 }
 
@@ -3748,6 +3750,7 @@ project_patch::ProjectPatchView& installProjectPatch(Shell& shell) {
   ctx.setViewAction("view.trackCircuit", [&ctx] { (void)ctx.openProjectCircuit(ctx.selectedTrack()); });
   // A clip opened from a band lane: its editor takes the keyboard (as a double-click in the arrangement does).
   view.onOpenClip = [&shell](const doc::ClipRef& ref) {
+    if (shell.context().openFloatingClip(ref, true)) return;  // PR.1: Floating: its window takes the keyboard
     const doc::ClipSlot* slot = nullptr;
     if (const doc::Track* t = doc::findTrackPtr(*shell.context().doc(), ref.track))
       for (const doc::ClipSlot& c : t->clips)
