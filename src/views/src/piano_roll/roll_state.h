@@ -365,6 +365,8 @@ public:
   GrooveLaneWidget* grooveView = nullptr;  // GR.7: in the lane slot while laneMode() is Groove
 
   // --- the clip ---
+  // PR.1: the clip this roll edits when set (a floating window's: ClipView::setTarget); unset: the detail clip.
+  std::optional<doc::ClipRef> target;
   // Re-resolves the detail clip in the current snapshot and refreshes every cache whose input changed. Returns
   // whether anything the widgets show changed.
   bool refresh();

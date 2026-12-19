@@ -241,6 +241,14 @@ views::ViewPrefs loadViewPrefs(const std::string& path) {
   if (const auto f = it->find("readoutHz"); f != it->end() && f->is_number_integer())
     for (const uint32_t hz : views::ViewPrefs::kReadoutRates)
       if (f->get<int64_t>() == static_cast<int64_t>(hz)) prefs.readoutHz = hz;
+  // PR.1: Preferences → Display → Clip Editor, and the floating window's place.
+  if (const auto f = it->find("clipEditor"); f != it->end() && f->is_string()) prefs.floatingClipEditor = f->get<std::string>() == "floating";
+  if (const auto f = it->find("clipWindow"); f != it->end() && f->is_array() && f->size() == 4) {
+    float g[4] = {};
+    bool ok = true;
+    for (size_t i = 0; i < 4; ++i) ok = ok && (*f)[i].is_number() && ((g[i] = std::clamp((*f)[i].get<float>(), 0.0f, 16000.0f)), true);
+    if (ok) prefs.clipWindowX = g[0], prefs.clipWindowY = g[1], prefs.clipWindowW = g[2], prefs.clipWindowH = g[3];
+  }
   if (const auto f = it->find("export"); f != it->end() && f->is_object()) prefs.exportAudio = exportPrefsOf(*f);  // EX.2
   if (const auto f = it->find("samplePickerSort"); f != it->end() && f->is_string()) {  // SP.1
     const std::string m = f->get<std::string>();
@@ -280,6 +288,9 @@ Status saveViewPrefs(const std::string& path, const views::ViewPrefs& prefs) {
   v["midiExportMode"] = std::string(doc::kMidiExportModeNames[static_cast<size_t>(prefs.midiExportMode)]);  // MF.3
   v["macroPreset"] = prefs.macroPreset;  // T8.1
   v["readoutHz"] = prefs.readoutHz;      // OP.2
+  v["clipEditor"] = prefs.floatingClipEditor ? "floating" : "docked";  // PR.1
+  if (prefs.clipWindowW > 0.0f && prefs.clipWindowH > 0.0f)
+    v["clipWindow"] = json::array({prefs.clipWindowX, prefs.clipWindowY, prefs.clipWindowW, prefs.clipWindowH});
   return saveSection(path, "views", std::move(v));
 }
 

@@ -302,6 +302,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_piano_roll_vibrato.cpp  # T7.14: vibrato by dragging (the ~ grip, the envelope's corners; real dispatch), the path cache, golden
     views/test_piano_roll_groove.cpp  # GR.7: the Groove lane (V / C / G selector, the track's section under the clip: draft, node drag, swing, Reset, note drag; real dispatch), golden
     views/test_piano_roll_playhead.cpp  # bug-roll-playhead: the transport's playhead in clip time, the ruler's scrub area, Follow (real dispatch), golden
+    views/test_clip_window.cpp  # PR.1: the floating clip editor (real dispatch: open, edit, move, resize, retarget, pin, close)
     views/test_piano_roll_help.cpp  # KB.help: the ? button and the help panel (real dispatch: open / close, keys, scroll, keys from the loaded keymap), goldens
     views/test_macro_mode.cpp  # T8.1: macro mode (real dispatch: toggle chord, layers, the just-from-a-JI-note rule, pointer anchor, lock, undo ring, presets, the trainer's BFS fixture), goldens
     views/test_mos_chart.cpp

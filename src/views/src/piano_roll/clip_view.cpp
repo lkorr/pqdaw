@@ -53,9 +53,15 @@ ClipView::ClipView(ViewContext& ctx) : Widget("clip-view"), ctx_(ctx), state_(st
     (void)toggleHelp();
   };
 
-  auto bind = [this](std::string_view id, auto fn) {
-    ctx_.setViewAction(id, [this, fn] { fn(*this); }, [this] { return hasClip(); });
+  // PR.1: the handlers act on the ACTIVE clip view (ViewContext::activeClipView: the one last pressed in, when a
+  // floating window's and the docked one both exist); every view installs the same forwarding handlers.
+  ViewContext* c = &ctx_;
+  ctx_.addClipView(this);
+  auto act = [c](std::string_view id, auto fn, auto en) {
+    c->setViewAction(id, [c, fn] { if (ClipView* v = c->activeClipView()) fn(*v); },
+                     [c, en] { ClipView* v = c->activeClipView(); return v != nullptr && en(*v); });
   };
+  auto bind = [&act](std::string_view id, auto fn) { act(id, fn, [](ClipView& v) { return v.hasClip(); }); };
   bind("pianoroll.selectAll", [](ClipView& v) { v.selectAll(); });
   bind("pianoroll.copy", [](ClipView& v) { v.copySelection(); });
   bind("pianoroll.cut", [](ClipView& v) { v.cutSelection(); });
@@ -65,13 +71,13 @@ ClipView::ClipView(ViewContext& ctx) : Widget("clip-view"), ctx_(ctx), state_(st
   bind("pianoroll.delete", [](ClipView& v) { v.deleteSelection(); });
   bind("pianoroll.quantize", [](ClipView& v) { v.quantizeSelection(); });
   // BR.AK: Legato, ×2, ÷2, Arpeggiate (the clip box's buttons; the selection, or the whole clip).
-  ctx_.setViewAction("pianoroll.legato", [this] { state_->legatoSelection(); }, [this] { return hasClip(); });
-  ctx_.setViewAction("pianoroll.doubleTime", [this] { state_->scaleSelectionTime(2, 1); }, [this] { return hasClip(); });
-  ctx_.setViewAction("pianoroll.halveTime", [this] { state_->scaleSelectionTime(1, 2); }, [this] { return hasClip(); });
-  ctx_.setViewAction("pianoroll.arpeggiate", [this] { state_->arpeggiateSelection(); }, [this] { return hasClip(); });
+  act("pianoroll.legato", [](ClipView& v) { v.state_->legatoSelection(); }, [](ClipView& v) { return v.hasClip(); });
+  act("pianoroll.doubleTime", [](ClipView& v) { v.state_->scaleSelectionTime(2, 1); }, [](ClipView& v) { return v.hasClip(); });
+  act("pianoroll.halveTime", [](ClipView& v) { v.state_->scaleSelectionTime(1, 2); }, [](ClipView& v) { return v.hasClip(); });
+  act("pianoroll.arpeggiate", [](ClipView& v) { v.state_->arpeggiateSelection(); }, [](ClipView& v) { return v.hasClip(); });
   // TF.1: Ctrl+Q the transform menu at the pointer; Ctrl+Shift+Q the last transform again.
-  ctx_.setViewAction("pianoroll.transform", [this] { (void)state_->openTransform(); }, [this] { return hasClip(); });
-  ctx_.setViewAction("pianoroll.transformRepeat", [this] { (void)state_->repeatTransform(); }, [this] { return hasClip(); });
+  act("pianoroll.transform", [](ClipView& v) { (void)v.state_->openTransform(); }, [](ClipView& v) { return v.hasClip(); });
+  act("pianoroll.transformRepeat", [](ClipView& v) { (void)v.state_->repeatTransform(); }, [](ClipView& v) { return v.hasClip(); });
   bind("pianoroll.stepUp", [](ClipView& v) { v.stepSelection(1, doc::ops::StepUnit::Grid); });
   bind("pianoroll.stepDown", [](ClipView& v) { v.stepSelection(-1, doc::ops::StepUnit::Grid); });
   bind("pianoroll.equaveUp", [](ClipView& v) { v.stepSelection(1, doc::ops::StepUnit::Equave); });
@@ -82,48 +88,48 @@ ClipView::ClipView(ViewContext& ctx) : Widget("clip-view"), ctx_(ctx), state_(st
   bind("pianoroll.nudgeLeft", [](ClipView& v) { v.nudgeSelection(-1); });  // T3.x-fix-look: arrow keys (Live)
   bind("pianoroll.nudgeRight", [](ClipView& v) { v.nudgeSelection(1); });
   // T4.16b (Live's MIDI editor keys): Alt+arrows nudge off the grid, Shift+arrows change the length, Esc deselects.
-  ctx_.setViewAction("pianoroll.nudgeFineLeft", [this] { state_->nudgeSelectionFine(-1); }, [this] { return hasClip(); });
-  ctx_.setViewAction("pianoroll.nudgeFineRight", [this] { state_->nudgeSelectionFine(1); }, [this] { return hasClip(); });
-  ctx_.setViewAction("pianoroll.shorten", [this] { state_->lengthenSelection(-1); }, [this] { return hasClip(); });
-  ctx_.setViewAction("pianoroll.lengthen", [this] { state_->lengthenSelection(1); }, [this] { return hasClip(); });
+  act("pianoroll.nudgeFineLeft", [](ClipView& v) { v.state_->nudgeSelectionFine(-1); }, [](ClipView& v) { return v.hasClip(); });
+  act("pianoroll.nudgeFineRight", [](ClipView& v) { v.state_->nudgeSelectionFine(1); }, [](ClipView& v) { return v.hasClip(); });
+  act("pianoroll.shorten", [](ClipView& v) { v.state_->lengthenSelection(-1); }, [](ClipView& v) { return v.hasClip(); });
+  act("pianoroll.lengthen", [](ClipView& v) { v.state_->lengthenSelection(1); }, [](ClipView& v) { return v.hasClip(); });
   // Only with a selection (or a selected warp marker / the armed proportion tool, T7.14): else Esc falls through (Q27).
-  ctx_.setViewAction("pianoroll.deselect",
-                     [this] {
-                       state_->armProportionTool(false);
-                       state_->selectWarp({});
-                       state_->clearSelection();
-                       state_->forgetActiveGroup();  // the guides go: the roll draws on the tuning's rows again
-                       state_->markAllDirty();       // (the clip box's JI switch too)
+  act("pianoroll.deselect",
+                     [](ClipView& v) {
+                       v.state_->armProportionTool(false);
+                       v.state_->selectWarp({});
+                       v.state_->clearSelection();
+                       v.state_->forgetActiveGroup();  // the guides go: the roll draws on the tuning's rows again
+                       v.state_->markAllDirty();       // (the clip box's JI switch too)
                      },
-                     [this] {
-                       return hasClip() && (!state_->selection().empty() || state_->selectedWarp().valid() || state_->proportionArmed() ||
-                                            state_->activeJiGroup() != nullptr);
+                     [](ClipView& v) {
+                       return v.hasClip() && (!v.state_->selection().empty() || v.state_->selectedWarp().valid() || v.state_->proportionArmed() ||
+                                            v.state_->activeJiGroup() != nullptr);
                      });
   // T7.6: Ctrl+G: each selected note glides out into the next selected one (two or more notes; else the chord falls
   // through).
-  ctx_.setViewAction("pianoroll.glide", [this] { (void)state_->glideSelection(); },
-                     [this] { return hasClip() && state_->selection().size() >= 2; });
+  act("pianoroll.glide", [](ClipView& v) { (void)v.state_->glideSelection(); },
+                     [](ClipView& v) { return v.hasClip() && v.state_->selection().size() >= 2; });
 
   // T7.14: Tune to JI and back (a selection), walk the active group (a note of a group selected), the proportion
   // tool (J arms it for one box; again disarms).
-  ctx_.setViewAction("pianoroll.tuneToJi", [this] { (void)state_->toggleTuneToJi(); },
-                     [this] { return hasClip() && !state_->selection().empty(); });
-  ctx_.setViewAction("pianoroll.walkUp", [this] { (void)state_->walkActiveGroup(1); },
-                     [this] { return hasClip() && state_->activeJiGroup() != nullptr; });
-  ctx_.setViewAction("pianoroll.walkDown", [this] { (void)state_->walkActiveGroup(-1); },
-                     [this] { return hasClip() && state_->activeJiGroup() != nullptr; });
+  act("pianoroll.tuneToJi", [](ClipView& v) { (void)v.state_->toggleTuneToJi(); },
+                     [](ClipView& v) { return v.hasClip() && !v.state_->selection().empty(); });
+  act("pianoroll.walkUp", [](ClipView& v) { (void)v.state_->walkActiveGroup(1); },
+                     [](ClipView& v) { return v.hasClip() && v.state_->activeJiGroup() != nullptr; });
+  act("pianoroll.walkDown", [](ClipView& v) { (void)v.state_->walkActiveGroup(-1); },
+                     [](ClipView& v) { return v.hasClip() && v.state_->activeJiGroup() != nullptr; });
   // AP.7: Flatten to Clip (the track's note devices written into its clips, the devices off; one undo step).
-  ctx_.setViewAction("pianoroll.flattenArp", [this] { (void)state_->flattenNoteDevices(); },
-                     [this] { return hasClip() && state_->hasNoteDevices(); });
-  ctx_.setViewAction("pianoroll.proportionTool", [this] { state_->armProportionTool(!state_->proportionArmed()); },
-                     [this] { return hasClip(); });
+  act("pianoroll.flattenArp", [](ClipView& v) { (void)v.state_->flattenNoteDevices(); },
+                     [](ClipView& v) { return v.hasClip() && v.state_->hasNoteDevices(); });
+  act("pianoroll.proportionTool", [](ClipView& v) { v.state_->armProportionTool(!v.state_->proportionArmed()); },
+                     [](ClipView& v) { return v.hasClip(); });
 
   docSub_ = ctx_.subscribe([this](const doc::StoreEvent&) { onDocument(); });
   viewSub_ = ctx_.observe([this](uint32_t bits) { onView(bits); });
   (void)s.refresh();
   setVisible(s.hasClip());
   s.markAllDirty();
-  ctx_.macro().attachRoll(state_.get());  // T8.1
+  if (ctx_.clipViews().front() == this) ctx_.macro().attachRoll(state_.get());  // T8.1 (PR.1: the docked view's)
   refreshMacro();
   refreshPlayhead();  // bug-roll-playhead: built while playing
 }
@@ -132,7 +138,9 @@ ClipView::~ClipView() {
   if (state_->liveOpen()) state_->abortDrag();  // bug-live-shape: a live drag's gesture goes with the view
   if (playheadTimer_) cancelTimer(playheadTimer_);
   ctx_.macro().detachRoll(state_.get());
-  for (std::string_view id : ViewContext::kPianoRollActions) ctx_.clearViewAction(id);
+  ctx_.removeClipView(this);
+  if (ctx_.clipViews().empty())
+    for (std::string_view id : ViewContext::kPianoRollActions) ctx_.clearViewAction(id);
 }
 
 void ClipView::onDocument() {
@@ -247,6 +255,23 @@ void ClipView::arrange(LayoutPass& pass) {
 // --- state ------------------------------------------------------------------------------------------------
 
 bool ClipView::hasClip() const noexcept { return state_->hasClip(); }
+
+void ClipView::setTarget(std::optional<doc::ClipRef> clip) {
+  RollState& s = *state_;
+  const auto same = [](const std::optional<doc::ClipRef>& a, const std::optional<doc::ClipRef>& b) {
+    return a.has_value() == b.has_value() && (!a || (a->track == b->track && a->clip == b->clip));
+  };
+  if (same(s.target, clip)) return;
+  s.target = std::move(clip);
+  if (s.refresh()) {
+    setVisible(s.hasClip());
+    invalidateArrange();  // fits the new clip once laid out
+    s.markAllDirty();
+    refreshPlayhead();
+  }
+}
+
+const std::optional<doc::ClipRef>& ClipView::target() const noexcept { return state_->target; }
 const doc::ClipRef& ClipView::clip() const noexcept { return state_->clipRef(); }
 const roll::RowModel& ClipView::rows() const noexcept { return state_->rows(); }
 std::span<const uint32_t> ClipView::selection() const noexcept { return state_->selection(); }
@@ -474,10 +499,6 @@ std::vector<doc::NoteId> ClipView::bendHighlights() const {
   if (state_->drag.bend)
     for (const auto& [id, other] : state_->drag.bendPicks) out.push_back(other);
   return out;
-}
-
-ClipView& installClipView(Shell& shell) {
-  return shell.slot(ShellSlot::ClipDetail).add<ClipView>(shell.context());
 }
 
 }  // namespace pq::views

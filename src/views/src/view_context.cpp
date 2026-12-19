@@ -1301,8 +1301,19 @@ bool ViewContext::removePickedMapping() {
 }
 
 void ViewContext::setDetailClip(const doc::ClipRef& clip) {
-  if (clip.track == detailClip_.track && clip.clip == detailClip_.clip) return;
+  // PR.1: in Floating mode a note clip goes to the floating editor (also the one already set: a click on it after its
+  // window was closed opens it again); the detail view keeps the device chain, and is not popped open for it.
+  const bool floats = clipFloats(clip);
+  if (clip.track == detailClip_.track && clip.clip == detailClip_.clip) {
+    if (floats) (void)openFloatingClip(clip, false);
+    return;
+  }
   detailClip_ = clip;
+  if (floats) {
+    notify(view_change::kDetailClip);
+    (void)openFloatingClip(clip, false);
+    return;
+  }
   if (detailAuto_ && clip.clip.valid() && !detailVisible_) {
     detailAuto_ = false;
     detailVisible_ = true;
@@ -1415,7 +1426,37 @@ ComputerKeyboard::Layout ViewContext::keyboardLayout() {
 }
 
 doc::ClipRef ViewContext::liveEditedClip() const noexcept {
+  if (viewPrefs_.floatingClipEditor && floatingClip_.clip.valid()) return floatingClip_;  // PR.1
   return detailVisible_ && detailMode_ == DetailMode::Clip ? detailClip_ : doc::ClipRef{};
+}
+
+// --- PR.1: the floating clip editor ---------------------------------------------------------------------------------
+
+bool ViewContext::clipFloats(const doc::ClipRef& clip) const {
+  if (!viewPrefs_.floatingClipEditor || !clip.clip.valid()) return false;
+  const doc::Track* t = doc::findTrackPtr(*doc(), clip.track);
+  const int32_t i = t ? doc::findClipIndex(*t, clip.clip) : -1;
+  return i >= 0 && !t->clips[static_cast<size_t>(i)].isAudio();
+}
+
+bool ViewContext::openFloatingClip(const doc::ClipRef& clip, bool focus) {
+  if (!clipEditorOpener_ || !clipFloats(clip)) return false;
+  return clipEditorOpener_(clip, focus);
+}
+
+void ViewContext::addClipView(ClipView* v) {
+  if (std::find(clipViews_.begin(), clipViews_.end(), v) != clipViews_.end()) return;
+  clipViews_.push_back(v);
+  if (activeClipView_ == nullptr) activeClipView_ = v;
+}
+
+void ViewContext::removeClipView(ClipView* v) {
+  std::erase(clipViews_, v);
+  if (activeClipView_ == v) activeClipView_ = clipViews_.empty() ? nullptr : clipViews_.front();
+}
+
+void ViewContext::setActiveClipView(ClipView* v) noexcept {
+  if (v == nullptr || std::find(clipViews_.begin(), clipViews_.end(), v) != clipViews_.end()) activeClipView_ = v;
 }
 
 void ViewContext::audition(float hz, float velocity, float durationMs, doc::ClipRef clip, std::optional<int64_t> degree) {

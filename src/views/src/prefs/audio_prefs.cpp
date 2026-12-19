@@ -757,12 +757,34 @@ void PreferencesWindow::buildDisplayTab(Widget& body) {
       updateDisplay();
     };
   }
+  // PR.1: the MIDI clip editor docked in the detail view or in a floating window (pq/views/piano_roll/clip_window.h).
+  section(page, "windows-section", "Windows");
+  auto& ce = row(page, "clip-editor", "Clip Editor");
+  ce.setGap(0);
+  ce.child(0).setWidth(Length::fixed(form::kLabelWidth + 8.0f));
+  for (size_t i = 0; i < 2; ++i) {
+    clipEditor_[i] = &ce.add<Toggle>(i == 0 ? "docked" : "floating", i == 0 ? "Docked" : "Floating");
+    clipEditor_[i]->setWidth(Length::fixed(64));
+    clipEditor_[i]->setInfo("Clip Editor",
+                            "Docked: a MIDI clip opens in the detail view at the bottom (as in Live). Floating: it opens "
+                            "in a window you can move and resize, which stays open while you work in the arrangement or "
+                            "the circuit; the detail view then shows the device chain. Pin a window to keep it on its "
+                            "clip.");
+    clipEditor_[i]->onToggle = [this, i](bool) {
+      ViewPrefs p = ctx_->viewPrefs();
+      p.floatingClipEditor = i == 1;
+      ctx_->setViewPrefs(p);
+      updateDisplay();
+    };
+  }
   updateDisplay();
 }
 
 void PreferencesWindow::updateDisplay() {
   if (!ctx_ || !readoutRate_[0]) return;
   for (size_t i = 0; i < 2; ++i) readoutRate_[i]->setOn(ctx_->viewPrefs().readoutHz == ViewPrefs::kReadoutRates[i]);
+  if (clipEditor_[0])
+    for (size_t i = 0; i < 2; ++i) clipEditor_[i]->setOn(ctx_->viewPrefs().floatingClipEditor == (i == 1));
 }
 
 // ---- T6.4: the MIDI tab ----------------------------------------------------------------------------------------------

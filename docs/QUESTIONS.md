@@ -5402,3 +5402,11 @@ channel crossfaded (6 instead of 2 while it is on; switched off it would compile
 would keep drawing the band's own Type, not the morphed curve — it needs a display of the whole group's response first.
 Options: (a) no Morph; (b) Morph with a wrong curve; (c) Morph + a group-response display (≈ half a day).
 Choice: (a) until asked.
+
+## Q?-PR.1-a · Floating clip editor: behaviour choices taken while the user was away
+Context: PR.1 (docs/plans/UX.md D1–D3). Choices: (1) a single click on a MIDI clip opens / retargets the window (the
+docked view follows the selection the same way); (2) audio clips stay in the docked detail view in Floating mode;
+(3) windows do not come to the front on click (newer windows draw over older ones); (4) macro mode follows only the
+docked ClipView (the one in the unpinned / first window), not extra pinned windows; (5) the window's place is an app
+setting, pinned windows open 28 px offset from it.
+Options: change any of these. Choice: as listed (most reversible).

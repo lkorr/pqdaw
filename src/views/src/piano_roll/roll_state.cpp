@@ -65,7 +65,7 @@ RollState::~RollState() { *self_ = nullptr; }
 
 bool RollState::refresh() {
   const doc::Snapshot& cur = ctx.doc();
-  const doc::ClipRef want = ctx.detailClip();
+  const doc::ClipRef want = target ? *target : ctx.detailClip();
   bool changed = false;
   // bug-live-shape: while a shape drag's live gesture runs, the roll keeps the press-time clip (its edit builders read
   // it; the preview shows what the gesture dispatched).

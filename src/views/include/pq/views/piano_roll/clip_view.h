@@ -59,6 +59,12 @@ public:
   bool panBegin(ui::Vec2 pos) override;
   void panBy(ui::Vec2 delta) override;
 
+  // --- the clip it edits (PR.1) ---
+  // Set: this clip, whatever the detail clip is (a floating window's view: pq/views/piano_roll/clip_window.h); unset
+  // (the default): ViewContext::detailClip(). A new clip resets the selection and fits it, as a new detail clip does.
+  void setTarget(std::optional<doc::ClipRef> clip);
+  const std::optional<doc::ClipRef>& target() const noexcept;
+
   // --- state (tests, scenes) ---
   bool hasClip() const noexcept;
   const doc::ClipRef& clip() const noexcept;
@@ -291,7 +297,7 @@ private:
 };
 
 // Adds the clip view to the shell's ClipDetail slot and installs its pianoroll actions (one line in
-// installDefaultContent).
+// installDefaultContent), and the floating clip editor (PR.1; pq/views/piano_roll/clip_window.h, in clip_window.cpp).
 ClipView& installClipView(Shell& shell);
 
 }  // namespace pq::views

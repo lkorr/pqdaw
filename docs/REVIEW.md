@@ -4435,3 +4435,12 @@ Per display (how it was drawn → what was wrong → what changed):
 - EQ Three: High / Mid / Low knobs with kill buttons under them, the two crossover frequencies and 12 | 24 dB chips.
   (Live's 48 dB slope is not offered: the crossover atom stops at 24 dB/oct.)
 - Judge: the panel layouts (goldens chorus-panel, phaser-panel, eq-three-panel). The Notches knob reads "4.00" (a stepped knob shows decimals).
+
+## 2026-12-19 · PR.1 👁 · Floating piano roll (task/PR.1-floating-roll)
+- What: Preferences → Display → Windows → Clip Editor: Docked (as before, the default) | Floating. Floating, clicking
+  a MIDI clip (arrangement, project-patch lane, double-click, Shift+Tab) opens it in a movable / resizable window over
+  the app ("Track · Clip" title, Pin and × in its title bar); the detail view shows the device chain. Another clip
+  retargets the window; pinned, the next clip opens a second window. Esc in the roll deselects; Esc on the title closes.
+- The window holds the same ClipView as the docked editor (moved in and back), so every key and gesture is the same.
+- Judge: where it first opens (bottom of the panels, 960 × 440), the Pin button's look, whether a single click should
+  open it (now: yes, as the docked view follows the selection). Not checked in the live app.

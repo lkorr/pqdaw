@@ -132,13 +132,14 @@ DetailView::DetailView(ViewContext& ctx) : Widget("detail"), ctx_(ctx) {
   clip_ = &add<SlotHost>("clip", SlotHost::Fill::Panel);
   device_ = &add<SlotHost>("device", SlotHost::Fill::Panel);
   sub_ = ctx_.observe([this](uint32_t what) {
-    if (what & view_change::kLayout) refresh();
+    if (what & (view_change::kLayout | view_change::kDetailClip | view_change::kPrefs)) refresh();
   });
   refresh();
 }
 
 void DetailView::refresh() {
-  const bool clipMode = ctx_.detailMode() == DetailMode::Clip;
+  // PR.1: a note clip in Floating mode is edited in its window; the detail view keeps the device chain.
+  const bool clipMode = ctx_.detailMode() == DetailMode::Clip && !ctx_.clipFloats(ctx_.detailClip());
   clip_->setVisible(clipMode);
   device_->setVisible(!clipMode);
 }

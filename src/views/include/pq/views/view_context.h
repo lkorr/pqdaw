@@ -75,6 +75,7 @@ class VoiceTapReader;    // pq/views/meta/meta_face.h
 class GroupResponses;    // pq/views/panel/group_responses.h (EQ.4)
 class LiveModulation;    // pq/views/live_modulation.h (bug-mod-ghost)
 class TonePort;          // pq/views/tone_port.h (VZ.3)
+class ClipView;          // pq/views/piano_roll/clip_view.h (PR.1: the clip views the pianoroll actions act on)
 struct TransformMemory;  // pq/views/transform_menu.h (TF.1)
 namespace devices {
 class AnalysisHub;  // pq/views/devices/analysis.h (TX.spectrum)
@@ -260,6 +261,11 @@ struct ViewPrefs {
   SampleSort samplePickerSort = SampleSort::Relevance;
   // SP.2: the picker's size, logical px (0: its default; the right / bottom edges drag it).
   float samplePickerWidth = 0.0f, samplePickerHeight = 0.0f;
+  // PR.1 (Preferences → Display → Windows; docs/plans/UX.md D1): the MIDI clip editor Docked in the detail view (Live's
+  // layout, the default) or Floating: a movable window over the app (pq/views/piano_roll/clip_window.h) while the
+  // detail view shows the device chain. Its place and size (logical px from the window's top-left; w 0: not placed yet).
+  bool floatingClipEditor = false;
+  float clipWindowX = 0.0f, clipWindowY = 0.0f, clipWindowW = 0.0f, clipWindowH = 0.0f;
   bool operator==(const ViewPrefs&) const = default;
 };
 
@@ -668,6 +674,26 @@ public:
   using CircuitOpener = std::function<bool(doc::TrackId track, doc::DeviceId device)>;
   void setCircuitOpener(CircuitOpener f) { circuitOpener_ = std::move(f); }
   bool openProjectCircuit(doc::TrackId track, doc::DeviceId device = {});
+  // PR.1: the floating clip editor (ViewPrefs::floatingClipEditor; pq/views/piano_roll/clip_window.h). installClipView
+  // sets the opener: it shows `clip` (a note clip) in the floating window — the unpinned one retargets, else a new one
+  // opens — and with `focus` gives its notes the keys. setDetailClip calls it (focus false) for every note clip set in
+  // Floating mode, also the one already shown (a click on it after × reopens it). openFloatingClip: false (nothing
+  // done) in Docked mode, for an audio clip or without an opener: the caller shows the clip in the detail view.
+  using ClipEditorOpener = std::function<bool(const doc::ClipRef& clip, bool focus)>;
+  void setClipEditorOpener(ClipEditorOpener f) { clipEditorOpener_ = std::move(f); }
+  bool openFloatingClip(const doc::ClipRef& clip, bool focus);
+  // Floating mode: whether `clip` is shown by the floating editor rather than the detail view (a valid note clip).
+  bool clipFloats(const doc::ClipRef& clip) const;
+  // The clip the active floating window edits (the live input's clip in Floating mode: liveEditedClip); set by it.
+  void setFloatingClip(const doc::ClipRef& clip) noexcept { floatingClip_ = clip; }
+  // PR.1: every clip view registers itself (the docked one first); the pianoroll actions act on the ACTIVE one — the
+  // one last pressed in (a floating window's, the docked one) — so keys and the clip box's buttons reach the editor
+  // the user works in. Null: none.
+  void addClipView(ClipView* v);
+  void removeClipView(ClipView* v);
+  ClipView* activeClipView() const noexcept { return activeClipView_; }
+  void setActiveClipView(ClipView* v) noexcept;
+  std::span<ClipView* const> clipViews() const noexcept { return clipViews_; }
   // T4.15: view preferences the app keeps in its user settings (the "views" section, pq/app/user_settings.h). A change
   // calls the listener (the app saves them); tests and scenes have none.
   const ViewPrefs& viewPrefs() const noexcept { return viewPrefs_; }
@@ -1166,6 +1192,10 @@ private:
   const doc::DeviceLibrary* devices_ = nullptr;
   doc::BlockSet blockClipboard_;  // GU.2
   RollHelpView rollHelp_;         // KB.help2
+  ClipEditorOpener clipEditorOpener_;    // PR.1
+  doc::ClipRef floatingClip_{};          // PR.1
+  std::vector<ClipView*> clipViews_;     // PR.1: the docked one first
+  ClipView* activeClipView_ = nullptr;   // PR.1
   std::shared_ptr<TransformMemory> transformMemory_;  // TF.1
   ModulationSource* modulation_ = nullptr;
   std::unique_ptr<devices::AnalysisHub> analysis_;  // TX.spectrum

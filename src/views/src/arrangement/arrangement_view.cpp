@@ -1537,6 +1537,7 @@ ArrangementView& installArrangement(Shell& shell) {
   // (R, 0, Ctrl+E… act on the clip); it used to focus the hidden piano roll, where every clip key did nothing.
   view.onOpenClip = [&shell] {
     ViewContext& ctx = shell.context();
+    if (ctx.openFloatingClip(ctx.detailClip(), true)) return;  // PR.1: Floating: its window takes the keyboard
     ctx.setDetailVisible(true);
     ctx.setDetailMode(DetailMode::Clip);
     const doc::ClipRef open = ctx.detailClip();

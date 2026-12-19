@@ -176,11 +176,13 @@ void OverlayLayer::close(Widget& popup) {
   auto it = std::find_if(entries_.begin(), entries_.end(), [&](const Entry& e) { return e.popup == &popup; });
   if (it == entries_.end()) return;
   const size_t from = static_cast<size_t>(it - entries_.begin());
+  // PR.1: the independent popups opened after it (floating windows) stay: only the dependent ones (menus) go along.
   std::vector<std::function<void()>> callbacks;
   UiTree* t = tree();
-  while (entries_.size() > from) {
-    Entry e = std::move(entries_.back());
-    entries_.pop_back();
+  for (size_t k = entries_.size(); k-- > from;) {
+    if (k >= entries_.size() || (k != from && entries_[k].options.independent)) continue;
+    Entry e = std::move(entries_[k]);
+    entries_.erase(entries_.begin() + static_cast<ptrdiff_t>(k));
     const bool hadFocus = t && inSubtree(*e.popup, t->focus());
     graveyard_.push_back(removeChild(*e.popup));  // destroyed at the next frame: callers may be inside it
     if (t && e.options.takeFocus && (hadFocus || !t->focus())) {
@@ -208,7 +210,7 @@ void OverlayLayer::close(Widget& popup) {
 }
 
 void OverlayLayer::closeAll() {
-  if (!entries_.empty()) close(*entries_.front().popup);
+  while (!entries_.empty()) close(*entries_.front().popup);  // (independent popups close one at a time)
 }
 
 bool OverlayLayer::move(Widget& popup, const IRect& anchor, Placement placement) {
@@ -861,6 +863,7 @@ OverlayOptions FloatingWindow::floatingOptions(const Geometry& g, float scale) {
   o.placement = Placement::Free;
   o.dismissOnOutsideClick = false;
   o.takeFocus = false;
+  o.independent = true;
   return o;
 }
 
