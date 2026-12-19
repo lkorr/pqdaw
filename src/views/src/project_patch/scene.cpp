@@ -82,6 +82,8 @@ SymbolSpec specOf(const Node& n) {
   // GU.3: a panel (a closed group's, AP.9 a device type's) draws its sockets on the edges; TX.mixer-look: so does the
   // mixer's face.
   if (n.groupPanel || n.kind == NodeKind::Mixer) inStub = outStub = 0.0f;
+  s.inputs.reserve(n.inputs.size());  // SW.P3
+  s.outputs.reserve(n.outputs.size());
   for (size_t i = 0; i < n.inputs.size(); ++i) {
     PinSpec p;
     p.y = pinYOf(n, i);
@@ -180,6 +182,11 @@ ProjectScene buildProjectScene(const ProjectPatch& pp, std::span<const InnerScen
   CircuitScene& sc = *out.scene;
   sc.patchName = "project";
   out.sceneNode.assign(pp.nodes.size(), kNone);
+  sc.nodes.reserve(pp.nodes.size());  // SW.P3: no regrowth (a re-layout per S-drag step)
+  sc.specs.reserve(pp.nodes.size());
+  out.modelNode.reserve(pp.nodes.size());
+  sc.wires.reserve(pp.edges.size());
+  out.modelEdge.reserve(pp.edges.size());
   auto addString = [&](std::string s) {
     sc.strings.push_back(std::move(s));
     return static_cast<uint32_t>(sc.strings.size() - 1);
@@ -302,8 +309,11 @@ ProjectScene buildProjectScene(const ProjectPatch& pp, std::span<const InnerScen
       f.node = v;
       f.owner = n.device.value;
       const std::string_view prefix = n.valueKnob ? kValueKnobFacePrefix : n.typePanel ? kTypePanelFacePrefix : kGroupPanelFacePrefix;
-      f.path = std::string(prefix) + std::to_string(std::lround(n.w)) + "x" +
-               std::to_string(std::lround(n.h));
+      // SW.P3: its own size (unscaled): an S-drag step keeps the face (the canvas redraws it at the new scale) where a
+      // scaled size made a new face, its elements built again, every step.
+      const float k = n.scale > 0.0f ? n.scale : 1.0f;
+      f.path.reserve(prefix.size() + 16);  // (one allocation)
+      f.path.append(prefix).append(std::to_string(std::lround(n.w / k))).append("x").append(std::to_string(std::lround(n.h / k)));
       f.panel = true;
       sc.faces.push_back(std::move(f));
     }
@@ -427,7 +437,7 @@ ProjectScene buildProjectScene(const ProjectPatch& pp, std::span<const InnerScen
 
   // Model edges.
   std::unordered_map<uint32_t, uint32_t> nets;  // model net → scene net
-  auto netOf = [&](uint32_t modelNet) { return nets.emplace(modelNet, static_cast<uint32_t>(nets.size())).first->second; };
+  auto netOf = [&](uint32_t modelNet) { return nets.try_emplace(modelNet, static_cast<uint32_t>(nets.size())).first->second; };  // (SW.P3: no node for a known net)
   auto addWire = [&](const std::vector<Point2>& pts, WireStyle style, uint32_t net, uint32_t modelEdge) {
     SceneWire sw;
     sw.firstPoint = static_cast<uint32_t>(sc.points.size());

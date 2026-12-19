@@ -4,6 +4,7 @@
 #include "pq/views/project_patch/project_patch.h"
 
 #include <algorithm>
+#include <charconv>
 #include <optional>
 #include <cmath>
 #include <string>
@@ -111,6 +112,20 @@ struct DocDerived {
   // instead of the whole project's.
   std::unordered_map<uint32_t, std::vector<const doc::Wire*>> trackWires;
   std::unordered_map<uint32_t, uint32_t> groupOf;  // a grouped device's group (device ids)
+  // SW.P3: doc::groupMembers of each group the build drew (by group id; pointers into this snapshot: not carried).
+  std::unordered_map<uint32_t, std::vector<const doc::Device*>> members;
+  // SW.P3: panelBlock's fold layout and outline of each block drawn as a panel (by device id), for the panel object and
+  // the view state's folds they were made for (a fold toggled: made again). The outline made its bottom element.
+  struct PanelGeo {
+    const doc::Panel* panel = nullptr;
+    std::vector<std::pair<uint32_t, bool>> folds;
+    doc::FoldLayout layout;
+    std::optional<FaceShape> shape;
+  };
+  std::unordered_map<uint32_t, PanelGeo> panelGeo;
+  // SW.P3: each group's wires among its contents (Builder::wiresWithin), by group id.
+  std::unordered_map<uint32_t, std::vector<const doc::Wire*>> wiresWithin;
+  size_t nodesHint = 0, edgesHint = 0;  // SW.P3: the last build's counts (reserved: a Node is large to move)
   struct PerTrack {
     bool made = false;
     const doc::Track* of = nullptr;        // the track it was made from (SW-A-04: kept while the snapshot shares it)
@@ -142,6 +157,14 @@ struct DocDerived {
 };
 
 struct Builder {
+  struct Piece {  // crossingEdges: one stretch of a wire between frames' sockets
+    uint32_t from;
+    int32_t fromPort;
+    uint32_t to;
+    int32_t toPort;
+  };
+  std::vector<uint32_t> crossUp, crossDown;
+  std::vector<Piece> crossPieces;
   Builder(const doc::Project& project, const doc::LoweredProject& lowered, const doc::DeviceLibrary* lib,
           const LayoutOptions& options)
       : p(project), low(lowered), devices(lib), opt(options), derived(pickDerived(options, project)), graphIndex(derived->graphIndex),
@@ -258,6 +281,18 @@ struct Builder {
     const auto it = derived->trackWires.find(t.id.value);
     return it == derived->trackWires.end() ? none : it->second;
   }
+  // SW.P3: track `t`'s wires (wiresOn order) whose both ends are group `g` or a device inside it, any depth — what the
+  // per-group passes (circuitLayout, a miniature) look at, of a whole track's wires, made once per snapshot. Any other
+  // wire has an end outside `g`: their kidOf answers −1 for it.
+  const std::vector<const doc::Wire*>& wiresWithin(doc::DeviceId g, const doc::Track& t) {
+    const auto [it, made] = derived->wiresWithin.try_emplace(g.value);
+    if (made) {
+      auto in = [&](doc::DeviceId d) { return d == g || (d.valid() && childOf(d, g).valid()); };
+      for (const doc::Wire* wp : wiresOn(t))
+        if (!wp->fromNoteSource() && in(wp->from) && in(wp->to)) it->second.push_back(wp);
+    }
+    return it->second;
+  }
   bool closedGroup(doc::DeviceId g) const noexcept {
     // BR.H: a group panel (scope) shows the groups inside its group as the circuit does (closed ones closed): one place
     // per block, the same sizes round it in every view (the scope group and those holding it stay opened).
@@ -341,6 +376,31 @@ struct Builder {
   // inside it "<port>@<device id>".
   static std::string portKey(const Node& node, doc::DeviceId device, const std::string& port) {
     return node.device == device ? port : port + "@" + std::to_string(device.value);
+  }
+  // SW.P3: the index of the port among `ports` that portKey(node, device, port) names (−1: none), without making the
+  // key (graphEdges looks up both ends of every wire, and each crossing of a frame: thousands of strings per build).
+  static int32_t keyedPort(const std::vector<Port>& ports, const Node& node, doc::DeviceId device, std::string_view port) noexcept {
+    if (node.device == device) {
+      for (size_t i = 0; i < ports.size(); ++i)
+        if (ports[i].name == port) return static_cast<int32_t>(i);
+      return -1;
+    }
+    char buf[16];
+    const auto r = std::to_chars(buf, buf + sizeof buf, device.value);
+    const std::string_view id(buf, static_cast<size_t>(r.ptr - buf));
+    const size_t len = port.size() + 1 + id.size();
+    for (size_t i = 0; i < ports.size(); ++i) {
+      const std::string& n = ports[i].name;
+      if (n.size() == len && n.compare(0, port.size(), port) == 0 && n[port.size()] == '@' && n.compare(port.size() + 1, id.size(), id) == 0)
+        return static_cast<int32_t>(i);
+    }
+    return -1;
+  }
+  static int32_t keyedOutput(const Node& node, doc::DeviceId device, std::string_view port) noexcept {
+    return keyedPort(node.outputs, node, device, port);
+  }
+  static int32_t keyedInput(const Node& node, doc::DeviceId device, std::string_view port) noexcept {
+    return keyedPort(node.inputs, node, device, port);
   }
 
   // ---- nodes ----------------------------------------------------------------------------------------------------
@@ -497,8 +557,17 @@ struct Builder {
     const doc::PanelWindowView* pv = nullptr;
     if (opt.panelViews != nullptr)
       if (const auto it = opt.panelViews->find(id.value); it != opt.panelViews->end()) pv = &it->second;
-    const doc::FoldLayout folds = panel::viewFoldLayout(pnl, pv, list);
-    if (const std::optional<FaceShape> ps = panel::panelShape(pnl, list, &folds); ps && ps->round) {
+    DocDerived::PanelGeo& geo = derived->panelGeo[id.value];
+    static const std::vector<std::pair<uint32_t, bool>> kNoFolds;
+    const std::vector<std::pair<uint32_t, bool>>& viewFolds = pv != nullptr ? pv->folds : kNoFolds;
+    if (geo.panel != &pnl || geo.folds != viewFolds) {
+      geo.panel = &pnl;
+      geo.folds = viewFolds;
+      geo.layout = panel::viewFoldLayout(pnl, pv, list);
+      geo.shape = panel::panelShape(pnl, list, &geo.layout);
+    }
+    const doc::FoldLayout& folds = geo.layout;
+    if (const std::optional<FaceShape>& ps = geo.shape; ps && ps->round) {
       c.panelRound = true;
       c.roundX = ps->centre.x;
       c.roundY = ps->centre.y;
@@ -728,6 +797,7 @@ struct Builder {
     auto inY = [&](const Node& k, uint32_t j) { return j < k.inputs.size() && k.inputs[j].anchored ? k.inputs[j].ay : pinOffset(k, j, true); };
     // PF.2: the layouter's inputs, serialised (the cache key): sizes, port names and rows, then the wires.
     std::string key;
+    key.reserve(256 + 64 * n);  // SW.P3: grown once, not per append
     auto put = [&](const void* data, size_t bytes) { key.append(static_cast<const char*>(data), bytes); };
     auto putU = [&](uint32_t u) { put(&u, sizeof u); };
     auto putF = [&](float f) { put(&f, sizeof f); };
@@ -768,7 +838,7 @@ struct Builder {
       uint32_t a, ap, b, bp;
     };
     std::vector<Link> links;
-    for (const doc::Wire* wp : wiresOn(t)) {
+    for (const doc::Wire* wp : asIn.empty() ? wiresWithin(g.id, t) : wiresOn(t)) {  // (SW.P3: the ones kidOf can take)
       const doc::Wire& w = *wp;
       if (w.fromNoteSource() || statusOf(w.id) == doc::WireStatus::Invalid) continue;
       const int32_t a = kidOf(w.from, w.port, true), b = kidOf(w.to, w.param, false);
@@ -777,8 +847,8 @@ struct Builder {
       const Node& ka = out.nodes[kids[ua]];
       const Node& kb = out.nodes[kids[ub]];
       // A closed group's block names a port of a block inside it "<port>@<id>" (portKey); an opened one: its chain pin.
-      int32_t ap = ua == 0 ? 0 : ka.output(portKey(ka, w.from, w.port));
-      int32_t bp = ub + 1 == n ? 0 : kb.input(portKey(kb, w.to, w.param));
+      int32_t ap = ua == 0 ? 0 : keyedOutput(ka, w.from, w.port);
+      int32_t bp = ub + 1 == n ? 0 : keyedInput(kb, w.to, w.param);
       if (w.port.empty() || ap < 0) ap = 0;
       if (w.param.empty()) bp = kb.mainIn > 0 ? kb.mainIn : 0;
       if (bp < 0) bp = kb.mainIn > 0 ? kb.mainIn : 0;
@@ -840,6 +910,7 @@ struct Builder {
     }
     const float ox = m::kCapsulePad - x0, oy = m::kCapsuleTitle + m::kCapsulePad - y0;
     rel.clear();
+    rel.reserve(n);
     for (size_t i = 0; i < n; ++i) rel.push_back({pos[i].x + ox, pos[i].y + oy});
     c.w = roundUp4(std::max(x1 - x0 + 2.0f * m::kCapsulePad, 96.0f));
     c.h = roundUp4(std::max(y1 - y0 + m::kCapsuleTitle + 2.0f * m::kCapsulePad, m::kCapsuleTitle + 48.0f));
@@ -1154,7 +1225,11 @@ struct Builder {
     if (c.lowered) c.call = tp->node(call).id;
     c.inputs.push_back({"x", ""});
     c.outputs.push_back({"y", ""});
-    const std::vector<const doc::Device*> members = doc::groupMembers(t.devices, g.id);
+    const std::vector<const doc::Device*>& members = [&]() -> const std::vector<const doc::Device*>& {
+      const auto [it, made] = derived->members.try_emplace(g.id.value);
+      if (made) it->second = doc::groupMembers(t.devices, g.id);
+      return it->second;
+    }();
     auto terminal = [&](bool in) {
       Node k;
       k.kind = NodeKind::Terminal;
@@ -1228,7 +1303,7 @@ struct Builder {
               return static_cast<int32_t>(i);
           return -1;
         };
-        for (const doc::Wire* wp : wiresOn(t)) {
+        for (const doc::Wire* wp : wiresWithin(g.id, t)) {  // (SW.P3: the ones kidOf can take)
           const doc::Wire& w = *wp;
           if (w.fromNoteSource() || statusOf(w.id) == doc::WireStatus::Invalid) continue;
           const int32_t a = kidOf(w.from, w.port, true), b = kidOf(w.to, w.param, false);
@@ -1330,6 +1405,8 @@ struct Builder {
     capsules.emplace_back();
     capsules[capIndex].node = ci;
     std::vector<uint32_t> kids;
+    kids.reserve(members.size() + 2);  // SW.P3
+    capsules[capIndex].rel.reserve(members.size() + 2);
     {
       Node in = terminal(true);
       for (size_t k = 1; k < c.inputs.size(); ++k) in.outputs.push_back({c.inputs[k].name, ""});
@@ -1346,6 +1423,7 @@ struct Builder {
     circuitLayout(g, t, kids, c, rel);  // GU.5b: a circuit, not a row
     out.nodes[ci] = std::move(c);
     Node& cn = out.nodes[ci];
+    cn.members.reserve(kids.size());
     for (size_t i = 0; i < kids.size(); ++i) {
       out.nodes[kids[i]].capsule = ci;
       capsules[capIndex].rel.push_back({kids[i], rel[i]});
@@ -1683,27 +1761,57 @@ struct Builder {
     // main output), a track's source (kMainPort: its own signal — notes, clips, its sum —, else a note output) into a
     // device's param or input (kMainPort: its main input) or a track's mixer.
     // The node of each device (ProjectPatch::nodeOf's answer, once: every wire looks up both its ends).
-    std::unordered_map<uint32_t, uint32_t> nodeOfDevice;
-    for (uint32_t i = 0; i < out.nodes.size(); ++i)
-      if (out.nodes[i].kind == NodeKind::Device) nodeOfDevice.try_emplace(out.nodes[i].device.value, i);
-    for (uint32_t i = 0; i < out.nodes.size(); ++i)
-      for (const doc::DeviceId d : out.nodes[i].inner) nodeOfDevice.try_emplace(d.value, i);
+    // SW.P3: sorted (id, index) tables, the first entry of an id winning (as try_emplace did): one allocation each
+    // where a hash map made one per entry (~2k devices with the expanded modules' members).
+    using IdIndex = std::pair<uint32_t, uint32_t>;
+    auto table = [](std::vector<IdIndex>& v) {
+      std::stable_sort(v.begin(), v.end(), [](const IdIndex& x, const IdIndex& y) { return x.first < y.first; });
+    };
+    auto lookup = [](const std::vector<IdIndex>& v, uint32_t id) {
+      const auto it = std::lower_bound(v.begin(), v.end(), id, [](const IdIndex& x, uint32_t k) { return x.first < k; });
+      return it != v.end() && it->first == id ? it->second : kNone;
+    };
+    // The devices' nodes, the first entry of an id winning: indexed by device id where the ids are dense enough (one
+    // table, a load per wire end — every document wire is looked up, most of them inside closed groups), else sorted.
+    std::vector<uint32_t> nodeOfDense;
+    std::vector<IdIndex> nodeOfSorted;
+    {
+      uint32_t maxId = 0;
+      size_t count = 0;
+      for (const Node& n : out.nodes) {
+        if (n.kind == NodeKind::Device) maxId = std::max(maxId, n.device.value), ++count;
+        for (const doc::DeviceId d : n.inner) maxId = std::max(maxId, d.value), ++count;
+      }
+      if (maxId <= 16 * count + 4096) {
+        nodeOfDense.assign(static_cast<size_t>(maxId) + 1, kNone);
+        for (uint32_t i = 0; i < out.nodes.size(); ++i)
+          if (out.nodes[i].kind == NodeKind::Device && nodeOfDense[out.nodes[i].device.value] == kNone)
+            nodeOfDense[out.nodes[i].device.value] = i;
+        for (uint32_t i = 0; i < out.nodes.size(); ++i)
+          for (const doc::DeviceId d : out.nodes[i].inner)
+            if (nodeOfDense[d.value] == kNone) nodeOfDense[d.value] = i;
+      } else {
+        nodeOfSorted.reserve(count);
+        for (uint32_t i = 0; i < out.nodes.size(); ++i)
+          if (out.nodes[i].kind == NodeKind::Device) nodeOfSorted.emplace_back(out.nodes[i].device.value, i);
+        for (uint32_t i = 0; i < out.nodes.size(); ++i)
+          for (const doc::DeviceId d : out.nodes[i].inner) nodeOfSorted.emplace_back(d.value, i);
+        table(nodeOfSorted);
+      }
+    }
     auto nodeOf = [&](doc::DeviceId d) {
-      const auto it = nodeOfDevice.find(d.value);
-      return it == nodeOfDevice.end() ? kNone : it->second;
+      if (!nodeOfDense.empty()) return d.value < nodeOfDense.size() ? nodeOfDense[d.value] : kNone;
+      return lookup(nodeOfSorted, d.value);
     };
-    std::unordered_map<uint32_t, uint32_t> bandOfTrack;
-    for (uint32_t i = 0; i < out.bands.size(); ++i) bandOfTrack.try_emplace(out.bands[i].track.value, i);
-    auto bandOf = [&](doc::TrackId t) {
-      const auto it = bandOfTrack.find(t.value);
-      return it == bandOfTrack.end() ? kNone : it->second;
-    };
+    std::vector<IdIndex> bandOfTrack;
+    bandOfTrack.reserve(out.bands.size());
+    for (uint32_t i = 0; i < out.bands.size(); ++i) bandOfTrack.emplace_back(out.bands[i].track.value, i);
+    table(bandOfTrack);
+    auto bandOf = [&](doc::TrackId t) { return lookup(bandOfTrack, t.value); };
     for (const doc::Wire& w : doc::wiresOf(p)) {
-      const doc::WireStatus st = statusOf(w.id);
-      if (st == doc::WireStatus::Invalid) continue;
       uint32_t a = kNone;
       int32_t fromPort = -1;
-      bool fromMidi = false;
+      bool fromMidi = false, fromDevice = false, toDevice = false;
       if (w.fromMixerOut()) {  // RT.3: a mixer's out onto an Audio In
         const uint32_t sb = bandOf(w.mixerOut);
         if (sb != kNone && out.bands[sb].mixer != kNone) {
@@ -1721,12 +1829,12 @@ struct Builder {
         a = nodeOf(w.from);
         // MX.11: from a member a circuit area leaves out into what it draws: out of its socket on the area's left edge.
         if (a != kNone && out.nodes[a].circuit && out.nodes[a].device != w.from && out.nodes[a].areaIn != kNone &&
-            out.nodes[out.nodes[a].areaIn].output(portKey(out.nodes[out.nodes[a].areaIn], w.from, w.port)) >= 0)
+            keyedOutput(out.nodes[out.nodes[a].areaIn], w.from, w.port) >= 0)
           a = out.nodes[a].areaIn;
         // TX.groups: the In terminal of an opened group.
         if (a != kNone && out.nodes[a].group && out.nodes[a].device == w.from && w.port == doc::kGroupInPort && out.nodes[a].groupOpen)
           a = out.nodes[a].groupIn;
-        if (a != kNone) fromPort = w.port.empty() && out.nodes[a].device == w.from ? 0 : out.nodes[a].output(portKey(out.nodes[a], w.from, w.port));
+        fromDevice = true;  // (its port below, once the wire is known to be drawn)
       }
       uint32_t b = kNone;
       int32_t toPort = -1;
@@ -1750,9 +1858,7 @@ struct Builder {
         else if (b != kNone && out.nodes[b].circuit && out.nodes[b].device == w.to && w.param == doc::kGroupOutPort &&
                  out.nodes[b].areaOut != kNone && a != b)
           b = out.nodes[b].areaOut;
-        if (b != kNone)
-          toPort = w.param.empty() && out.nodes[b].device == w.to ? out.nodes[b].mainIn
-                                                                  : out.nodes[b].input(portKey(out.nodes[b], w.to, w.param));
+        toDevice = true;
       }
       if (a == kNone || b == kNone) continue;
       // TX.groups: inside a closed group (its miniature draws it). BR.F: not a wire that leaves the group and comes back
@@ -1765,6 +1871,13 @@ struct Builder {
         const bool outTo = !w.toMixer() && w.to == g && w.param != doc::kGroupOutPort;
         if (!outFrom && !outTo) continue;
       }
+      // SW.P3: its status and the ports' lookups (a scan of a closed group's "<port>@<id>" ports) only for wires drawn;
+      // most of a large project's wires are inside closed groups (skipped above).
+      const doc::WireStatus st = statusOf(w.id);
+      if (st == doc::WireStatus::Invalid) continue;
+      if (fromDevice) fromPort = w.port.empty() && out.nodes[a].device == w.from ? 0 : keyedOutput(out.nodes[a], w.from, w.port);
+      if (toDevice)
+        toPort = w.param.empty() && out.nodes[b].device == w.to ? out.nodes[b].mainIn : keyedInput(out.nodes[b], w.to, w.param);
       Edge e;
       e.wire = w.id;
       e.status = st;
@@ -1829,32 +1942,29 @@ struct Builder {
            c = out.nodes[c].capsule)
         if (out.nodes[c].groupOpen) v.push_back(c);
     };
-    std::vector<uint32_t> up, down;  // innermost first
+    std::vector<uint32_t>& up = crossUp;  // innermost first (SW.P3: the build's scratch)
+    std::vector<uint32_t>& down = crossDown;
+    up.clear(), down.clear();
     chain(a, up);
     chain(b, down);
     while (!up.empty() && !down.empty() && up.back() == down.back()) up.pop_back(), down.pop_back();
-    struct Piece {
-      uint32_t from;
-      int32_t fromPort;
-      uint32_t to;
-      int32_t toPort;
-    };
-    std::vector<Piece> pieces;
+    std::vector<Piece>& pieces = crossPieces;
+    pieces.clear();
     uint32_t at = a;
     int32_t atPort = fromPort;
     bool ok = true;
     for (const uint32_t c : up) {
       const Node& cn = out.nodes[c];
-      const std::string key = portKey(cn, w.from, w.port);
-      const int32_t in = cn.groupOut != kNone ? out.nodes[cn.groupOut].input(key) : -1, on = cn.output(key);
+      const int32_t in = cn.groupOut != kNone ? keyedPort(out.nodes[cn.groupOut].inputs, cn, w.from, w.port) : -1,
+                    on = keyedOutput(cn, w.from, w.port);
       if (in <= 0 || on <= 0) ok = false;
       pieces.push_back({at, atPort, cn.groupOut, in});
       at = c, atPort = on;
     }
     for (auto it = down.rbegin(); it != down.rend(); ++it) {
       const Node& cn = out.nodes[*it];
-      const std::string key = portKey(cn, w.to, w.param);
-      const int32_t in = cn.input(key), on = cn.groupIn != kNone ? out.nodes[cn.groupIn].output(key) : -1;
+      const int32_t in = keyedInput(cn, w.to, w.param),
+                    on = cn.groupIn != kNone ? keyedPort(out.nodes[cn.groupIn].outputs, cn, w.to, w.param) : -1;
       if (in <= 0 || on <= 0) ok = false;
       pieces.push_back({at, atPort, *it, in});
       at = cn.groupIn, atPort = on;
@@ -2619,21 +2729,21 @@ struct Builder {
     }
   }
 
-  static void simplify(std::vector<graph::Point2>& pts) {
-    std::vector<graph::Point2> s;
-    for (const graph::Point2& q : pts) {
-      if (!s.empty() && s.back() == q) continue;
-      if (s.size() >= 2) {
-        const graph::Point2& a = s[s.size() - 2];
-        const graph::Point2& b = s.back();
+  static void simplify(std::vector<graph::Point2>& pts) {  // (SW.P3: in place — the kept points never pass the read)
+    size_t n = 0;
+    for (size_t i = 0; i < pts.size(); ++i) {
+      const graph::Point2 q = pts[i];
+      if (n > 0 && pts[n - 1] == q) continue;
+      if (n >= 2) {
+        const graph::Point2 a = pts[n - 2], b = pts[n - 1];
         if ((a.x == b.x && b.x == q.x) || (a.y == b.y && b.y == q.y)) {
-          s.back() = q;
+          pts[n - 1] = q;
           continue;
         }
       }
-      s.push_back(q);
+      pts[n++] = q;
     }
-    pts = std::move(s);
+    pts.resize(n);
   }
 
   void route() {
@@ -2687,6 +2797,7 @@ struct Builder {
       const graph::Point2 s = a.kind == NodeKind::Lane ? graph::Point2{e.tapX, a.y} : outPin(a, e.fromPort), t = inPin(b, e.toPort);
       std::vector<graph::Point2>& pts = e.points;
       pts.clear();
+      pts.reserve(8);  // SW.P3: one allocation (a bus's route is at most a handful of points)
       // BR.tuning-block: a MIDI lane's notes into its band's tuning block — BR.tuning-outside: a cable out of the lane's
       // left end at its clip row's middle, across the band's left edge, up into the block's bottom (outside the band).
       if (a.kind == NodeKind::Lane && e.drawnTo != kNone && out.nodes[e.drawnTo].kind == NodeKind::Tuning) {
@@ -2774,6 +2885,8 @@ struct Builder {
   void run() {
     ModelCache* mc = opt.layoutCache;
     if (mc != nullptr) ++mc->epoch;
+    out.nodes.reserve(derived->nodesHint);
+    out.edges.reserve(derived->edgesHint);
     prepare();
     for (const doc::TrackPtr& t : p.tracks) buildBand(*t, 0, -1, true);
     for (const doc::TrackPtr& r : p.returns) buildBand(*r, 0, -1, true);
@@ -2787,6 +2900,7 @@ struct Builder {
     orbit();  // TX.orbit-ports: the main ports' places (the routes start there)
     route();
     fold();   // TL.1
+    derived->nodesHint = out.nodes.size(), derived->edgesHint = out.edges.size();
     if (rootNode != kNone) pruneRoot();  // MX.18
     else if (opt.scope.valid()) prune();
     else if (opt.freeTrack.valid()) pruneFree();

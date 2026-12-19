@@ -6,7 +6,6 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <chrono>
 #include <cstring>
 #include <limits>
 #include <optional>
@@ -448,13 +447,30 @@ struct CircuitCanvas::Impl final : FaceHost {
       std::unique_ptr<Face> face;
       bool reused = false;
       float prevScale = 1.0f;
-      for (Hosted& o : old)
-        if (o.face && o.panel == f.panel && (f.panel || o.face->metaType() == f.type) && o.owner == f.owner && o.path == f.path) {
-          face = std::move(o.face);
-          reused = true;
-          prevScale = o.scale;
-          break;
-        }
+      std::vector<FaceJack> jacks;
+      std::string path;
+      auto same = [&](const Hosted& o) {
+        return o.face && o.panel == f.panel && (f.panel || o.face->metaType() == f.type) && o.owner == f.owner && o.path == f.path;
+      };
+      auto take = [&](Hosted& o) {
+        face = std::move(o.face);
+        reused = true;
+        prevScale = o.scale;
+        jacks = std::move(o.jacks);  // SW.P3: its buffers (refilled below)
+        path = std::move(o.path);
+      };
+      // SW.P3: a re-layout keeps the faces in their order: the old face at this one's place first (the scan was
+      // faces × old faces, string compares, every S-drag step), then any.
+      const size_t guess = faces.size();
+      if (guess < old.size() && same(old[guess])) {
+        take(old[guess]);
+      } else {
+        for (Hosted& o : old)
+          if (same(o)) {
+            take(o);
+            break;
+          }
+      }
       if (!face) {
         if (f.panel) face = self.panelMaker ? self.panelMaker(f) : nullptr;  // TX.panel-faces
         else face = makeFace(*f.type);
@@ -465,7 +481,10 @@ struct CircuitCanvas::Impl final : FaceHost {
       h.node = f.node;
       h.entry = e;
       h.owner = f.owner;
-      h.path = f.path;
+      h.path = reused ? std::move(path) : f.path;  // (reused: the same text)
+      h.jacks = std::move(jacks);
+      h.jacks.clear();
+      h.jacks.reserve(scene->nodes[f.node].pinCount);
       h.bound = reused;
       h.panel = f.panel;
       h.face = std::move(face);

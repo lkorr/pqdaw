@@ -5489,3 +5489,20 @@ Choices (each the most reversible, all in als_import.cpp's table):
   plug-in); the state blob is PluginInstance's format, built in the document (vst3StateBlob) — keep the two in step.
 Also fixed: racks.cpp called an Audio Effect Rack fed by an AUDIO track's source an Instrument Rack (only a MIDI track's
 source carries notes).
+
+## Q?-SW.P3-a · Project patch S-drag: kept tables instead of a per-band incremental model
+Context: SW.P3 asked for S-drag < 8.3 ms by a per-band incremental model (or a cheaper design that reaches it safely),
+and whether the SW.P2 drift (5.8–6 → 8.3–12 ms) was a regression. Drift: not a regression — the 609f1b54 build and
+HEAD both made 44.0k allocations / frees per S-drag step, and one binary measured 5.5 or 8.9 ms run to run, pinned to
+any core (bimodal: an SMT sibling busy with another worker). Profile (alloc-site histogram + sampler, /Z7 locally):
+~15k allocations per step from groupMembers copies, route's point vectors, per-wire "<port>@<id>" key strings, a
+closed panel's outline element made each build, faces re-matched faces × faces with string compares and re-bound
+(engine sections' key strings); CPU in graphEdges (every document wire looked up, most inside closed groups) and in
+each group's pass over its whole track's wires.
+Options: (a) per-band incremental model (indices per band / remapped; every consumer of node / edge indices touched);
+(b) keep in the per-snapshot ModelCache what only the document (and the view state it is keyed on) decides, and cut
+the per-build allocations and scans.
+Choice: (b) — no index remapping, nothing kept across a document change, and a test rebuilds from nothing after each
+of 16 edits (scales, mixer size, group open / close, nudge, structural edit, renames, undo) and compares the model field
+for field. S-drag step now 4.3–4.7 ms quiet / 6.2–7.1 ms with the sibling busy (was 5.5 / 8.9); allocations per step
+~15.4k → ~7.9k. (a) stays open if a larger project needs it.

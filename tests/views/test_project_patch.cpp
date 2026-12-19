@@ -1828,6 +1828,120 @@ TEST_CASE("project patch (SW-A-04): a rename or a colour keeps the view's loweri
   CHECK(checkAgainstGraph(v.patch(), *u.ctx.doc(), *v.lowered()) == "");
 }
 
+// SW.P3: what a build keeps for the next (ModelCache: the opened groups' layouts, the document-derived tables — the
+// groups' members and inner wires, the panels' fold layouts and outlines, the size hints) never shows a stale model: after
+// each of a sequence of edits (S-drag steps, a mixer's size, a group opened and closed, a nudge, a structural edit, a
+// rename, an undo) the model the view shows is the model a build from nothing kept makes (field for field), and the
+// next kept-from build after that fresh one agrees too.
+namespace {
+std::string modelPrint(const ProjectPatch& pp) {
+  std::string s;
+  auto num = [&](double x) { s += std::to_string(std::lround(x * 100.0)) + ","; };
+  auto ports = [&](const std::vector<Port>& v) {
+    for (const Port& q : v) {
+      s += q.name + "|" + q.label + "|" + q.anchorKey + (q.param ? "p" : "") + (q.anchored ? "a" : "") + (q.jack ? "j" : "") + (q.refused ? "r" : "");
+      num(q.ax), num(q.ay);
+    }
+    s += ";";
+  };
+  for (const Band& b : pp.bands) {
+    s += "B" + std::to_string(b.track.value) + b.name + std::to_string(b.colour) + (b.folded ? "f" : "");
+    num(b.x0), num(b.x1), num(b.y), num(b.h), num(b.laneY), num(b.laneH);
+    for (const uint32_t d : b.devices) s += std::to_string(d) + ".";
+    s += "\n";
+  }
+  for (const Node& n : pp.nodes) {
+    s += "N" + std::to_string(static_cast<int>(n.kind)) + ":" + std::to_string(n.device.value) + ":" + std::to_string(n.band) + ":" + n.title + ":";
+    num(n.x), num(n.y), num(n.w), num(n.h), num(n.scale), num(n.pinTop), num(n.frameScale), num(n.roundR), num(n.roundRY);
+    s += std::string(n.group ? "g" : "") + (n.groupOpen ? "o" : "") + (n.groupPanel ? "P" : "") + (n.panelRound ? "R" : "") + (n.circuit ? "c" : "");
+    s += std::to_string(n.capsule) + ":" + std::to_string(n.groupIn) + ":" + std::to_string(n.groupOut) + ":" + std::to_string(n.mainIn) + ":";
+    for (const uint32_t m : n.members) s += std::to_string(m) + ".";
+    for (const doc::DeviceId d : n.inner) s += std::to_string(d.value) + ",";
+    for (const Node::MiniBox& b : n.mini) num(b.x0), num(b.y0), num(b.x1), num(b.y1), s += b.name;
+    for (const graph::Point2& q : n.miniWires) num(q.x), num(q.y);
+    ports(n.inputs);
+    ports(n.outputs);
+    s += "\n";
+  }
+  for (const Edge& e : pp.edges) {
+    s += "E" + std::to_string(static_cast<int>(e.kind)) + ":" + std::to_string(e.from) + "." + std::to_string(e.fromPort) + ">" + std::to_string(e.to) + "." +
+         std::to_string(e.toPort) + ":" + std::to_string(e.wire.value) + ":" + std::to_string(e.net) + ":" + std::to_string(e.hop) + "/" +
+         std::to_string(e.hops) + (e.cable ? "c" : "") + (e.ortho ? "o" : "") + (e.silent ? "s" : "") + (e.voice ? "v" : "") + ":";
+    for (const graph::Point2& q : e.points) num(q.x), num(q.y);
+    s += "\n";
+  }
+  return s;
+}
+}  // namespace
+
+TEST_CASE("project patch (SW.P3): after every edit the model shown is the one a build from nothing kept makes") {
+  Ui u(false);
+  REQUIRE(buildWideProject(u.ctx.store(), 16).ok());
+  u.show();
+  ProjectPatchView& v = u.view();
+  v.fitAll(false);
+  u.d.step();
+  int checks = 0;
+  auto same = [&](const char* what) {
+    INFO(what);
+    const std::string kept = modelPrint(v.patch());
+    v.rebuildFresh();
+    const std::string fresh = modelPrint(v.patch());
+    CHECK(kept == fresh);
+    if (kept != fresh) {  // the first line that differs
+      size_t a = 0;
+      while (a < kept.size() && a < fresh.size() && kept[a] == fresh[a]) ++a;
+      const size_t l = kept.rfind('\n', a) == std::string::npos ? 0 : kept.rfind('\n', a) + 1;
+      MESSAGE("kept:  " << kept.substr(l, kept.find('\n', a) - l));
+      MESSAGE("fresh: " << fresh.substr(l, fresh.find('\n', a) - l));
+    }
+    ++checks;
+  };
+  same("as built");
+  const doc::DeviceId dev = u.onPath("Track 3", 1), other = u.onPath("Track 10", 1);
+  REQUIRE(dev.valid());
+  REQUIRE(other.valid());
+  for (const float k : {1.3f, 1.7f, 0.6f}) {  // S-drag steps (each a re-layout on what the last one kept)
+    REQUIRE(v.setBlockScale(dev, k));
+    same("a block scaled");
+  }
+  REQUIRE(v.setBlockScale(other, 1.4f));
+  REQUIRE(v.setBlockScale(dev, 1.0f));
+  same("two blocks scaled, one back");
+  REQUIRE(v.setMixerScale(u.track("Track 5").id, 2.6f));
+  same("a mixer scaled");
+  v.setGroupOpen(dev, true);
+  u.d.step();
+  same("a module opened");
+  REQUIRE(v.setBlockScale(other, 0.8f));  // (a re-layout with the opened group's layout kept)
+  same("another block scaled, the module open");
+  v.setGroupOpen(dev, false);
+  u.d.step();
+  same("closed again");
+  REQUIRE(v.holdFrame(other, {v.patch().nodes[v.patch().nodeOf(other)].x + 40.0f, v.patch().nodes[v.patch().nodeOf(other)].y}));
+  same("a block nudged");
+  auto off = doc::ops::setDevicesActive(*u.ctx.doc(), std::vector<doc::DeviceId>{other}, false);
+  REQUIRE(off.ok());
+  REQUIRE(u.ctx.store().dispatch(off->command).ok());
+  u.d.step();
+  same("a structural edit");
+  REQUIRE(v.setBlockScale(dev, 1.5f));
+  same("scaled after the edit (a new snapshot's tables)");
+  REQUIRE(u.ctx.store().dispatch(doc::RenameTrack{u.track("Track 4").id, "Renamed"}).ok());
+  u.d.step();
+  same("a rename (written into the shown model)");
+  REQUIRE(u.ctx.store().dispatch(doc::RenameDevice{other, "Grit"}).ok());
+  u.d.step();
+  same("a device renamed (metaOnly: tables carried)");
+  REQUIRE(v.setBlockScale(dev, 0.9f));
+  same("scaled after the carried tables");
+  REQUIRE(u.ctx.undo());
+  u.d.step();
+  same("undo");
+  CHECK(checks == 16);
+  CHECK(checkAgainstGraph(v.patch(), *u.ctx.doc(), *v.lowered()) == "");
+}
+
 // SW-A-10: a document change during the morph (Ctrl+Z within its 0.36 s) ends it at once: the morph's geometry was the
 // old model's; the view then shows the new one.
 TEST_CASE("project patch (SW-A-10): Ctrl+Z during the morph ends it; the new model is shown") {
@@ -2573,6 +2687,8 @@ TEST_CASE("render: project-patch-lanes matches the golden image") { golden("proj
 TEST_CASE("render: project-patch-notes matches the golden image") { golden("project-patch-notes"); }
 // TX.patching: free devices under the Lead chain, a wire onto a face control, an output into an audio input.
 TEST_CASE("render: project-patch-free matches the golden image") { golden("project-patch-free"); }
+// SW.P3: 64 tracks fitted: every closed module a tile (its plate, frame, title bar and largest elements' colours).
+TEST_CASE("render: project-patch-far matches the golden image") { golden("project-patch-far"); }
 // TX.panel-faces (GU.11: closed modules drawn as their group panels — a Saturator, a Utility — an LFO wired onto the
 // Utility's Gain).
 TEST_CASE("render: project-patch-panels matches the golden image") { golden("project-patch-panels"); }

@@ -67,13 +67,16 @@ public:
   FaceShape shape() const noexcept override;
   bool ownsPlate() const noexcept override { return !round_; }
   static constexpr float kCorner = 8.0f;
-  // PF.2: below this size (device px, the panel's longer side) paintLive draws a stand-in: the plate, the elements'
-  // static layers, and for each element's live layer one swatch of its mean colour over its rect (what a pixel or two
-  // of it averages to), remade when its live key or the scale (by a quarter) changes.
-  static constexpr float kStandInPx = 6.0f;
+  // SW.P3: below this size (device px, the panel's longer side) the panel is a TILE: its plate and frame, a title bar
+  // and a few summary marks (its largest elements, each a rect of its mean colour) — no per-element work at all (no
+  // live keys, static layers, rings, ghosts, ticks). A control is then a few px or less: unreadable. The marks are made
+  // once per layout of the panel (its elements, folds) and theme; values moving under modulation do not change them.
+  static constexpr float kTilePx = 16.0f;
+  bool tileAt(float pxPerUnit) const noexcept;
 
   // ---- painting ----
   void paintLive(ui::FacePainter& p, const FaceEnv& env) override;
+  void paintJacks(ui::FacePainter& p, const FaceEnv& env) const override;  // SW.P3: none on a tile (under a px each)
   void liveRects(std::vector<ui::Rect>& out) const override;
   // PX.4: the shown elements whose pollVoices / frameTick / update answered true since the last call (and every other
   // element showing the same engine face: Element::liveSource), each its Element::liveRects; false (nothing appended)
@@ -274,16 +277,21 @@ private:
   std::vector<EmbedGrowth> grown_;  // DS.1: the embeds that grew, as the layout placed them
   std::vector<uint8_t> foldScratch_;
   bool foldsLaid_ = false;
-  // PF.2: the stand-in's swatches (one per element, by index) and the draw list their live layers are averaged from.
-  struct Swatch {
-    const Element* of = nullptr;
-    float scale = 0.0f;
-    uint64_t key = 0;
+  // SW.P3: the tile (kTilePx): its marks (panel units), made for the layout `tileLayout_` (layoutGen_ counts the
+  // panel's re-layouts: a new panel, folds) and theme; tiled_: the last paint was a tile (its ticks and ghosts idle).
+  struct Mark {
+    ui::Rect r;
     ui::Rgba colour = 0;
   };
-  std::vector<Swatch> swatches_;
-  std::unique_ptr<ui::DrawList> swatchList_;
-  ui::Rgba swatchOf(Element& e, const ElementEnv& env, float scale, Swatch& sw);
+  static constexpr size_t kTileMarks = 6;
+  std::vector<Mark> marks_;
+  uint64_t layoutGen_ = 1, tileLayout_ = 0;
+  const ui::Theme* tileTheme_ = nullptr;
+  ui::Rgba tilePlate_ = 0;  // a round panel's plate: its bottom element's mean colour over the body
+  bool tiled_ = false;
+  std::unique_ptr<ui::DrawList> markList_;  // the elements painted into to average their colour
+  void paintTile(ui::FacePainter& p, const FaceEnv& env);
+  ui::Rgba meanColour(Element& e, const ElementEnv& env);
 };
 
 // GU.5b: the outline a panel takes from its bottom element (Element::outline, in panel units), nullopt: a rounded rect.

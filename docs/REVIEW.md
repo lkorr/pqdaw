@@ -4491,3 +4491,11 @@ Per display (how it was drawn → what was wrong → what changed):
 - Judge: in Cream Board, Tab in a circuit (node menu) and a device with a preset box. Goldens moved: the preset row of
   device-meta-{bandwave,chain,loudness,scope,spectrogram,spectrum,stereo}, midi-map, plugin-panel. Not done: hover
   help audit, the track volume box's dark digits on teal in Cream Board (3.3:1). Not checked in the live app.
+
+## 2026-12-19 · SW.P3 👁 · Far-zoom panel tiles (task/SW.P3-patch-incremental)
+- What: a closed module (group panel) under 16 device px on its longer side is now a flat tile: a 1-px frame, the
+  plate, a title bar along the top and its 6 largest controls as rects of their averaged colour (made once per layout,
+  not per frame); no jacks or live values. It was a 6-px threshold with every element's static layers and a live swatch
+  each, every frame. Selected / hovered: the frame takes the selection / hover colour.
+- Judge: golden project-patch-far (64 tracks fitted). Zoom out from one band towards the whole project: the switch to
+  tiles happens where the controls are a couple of px; check it does not pop visibly. Not checked in the live app.
