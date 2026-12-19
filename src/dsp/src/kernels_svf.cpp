@@ -458,11 +458,15 @@ struct Wave {
     next.save(w);
   }
   template <bool kEdge>
-  __forceinline void advance(__m256 carry, __m256i T, __m256i frames, float* out, ptrdiff_t t) noexcept {
+  __forceinline void advance(__m256 carry, __m256i T, __m256i frames, float* out, ptrdiff_t t, uint32_t nf) noexcept {
     const __m256 p = _mm256_permutevar8x32_ps(y, _mm256_setr_epi32(7, 0, 1, 2, 3, 4, 5, 6));
     const __m256 in = _mm256_blend_ps(p, carry, 1);
-    next.template advance<kEdge>(p, T, frames, out, t);
+    next.template advance<kEdge>(p, T, frames, out, t, nf);
     if constexpr (kEdge) {
+      // A group with no lane in its frames (filling: T < 8K; draining: T − (8K + 7) ≥ frames) is left as it is: its
+      // outputs reach only lanes outside their frames too.
+      const ptrdiff_t Ts = t + 8 * G;
+      if (Ts < ptrdiff_t(8 * K) || Ts - ptrdiff_t(8 * K + 7) >= ptrdiff_t(nf)) return;
       __m256 n1 = ic1, n2 = ic2;
       y = step<S8>(in, n1, n2, c);
       const __m256i d = _mm256_sub_epi32(T, idx);
@@ -481,7 +485,7 @@ struct Wave<G, G> {
   __forceinline void save(WaveLanes&) const noexcept {}
   // The last lane's output of the iteration before: frame t (none before the pipeline is full).
   template <bool kEdge>
-  __forceinline void advance(__m256 carry, __m256i, __m256i, float* out, ptrdiff_t t) noexcept {
+  __forceinline void advance(__m256 carry, __m256i, __m256i, float* out, ptrdiff_t t, uint32_t) noexcept {
     if (t >= 0) out[t] = _mm256_cvtss_f32(carry);
   }
 };
@@ -516,9 +520,9 @@ void wavePass(SvfState& st, uint32_t s0, uint32_t m, const float* src, bool spl,
   const uint32_t steps = frames + W, a = std::min(W - 1, steps), b = std::max(a, frames);
   auto x = [&](uint32_t T) { return _mm256_set1_ps(spl ? src[0] : T < frames ? src[T] : 0.0f); };
   uint32_t T = 0;
-  for (; T < a; ++T) wv.template advance<true>(x(T), _mm256_set1_epi32(static_cast<int32_t>(T)), fr, out, ptrdiff_t(T) - W);
-  for (; T < b; ++T) wv.template advance<false>(x(T), _mm256_set1_epi32(static_cast<int32_t>(T)), fr, out, ptrdiff_t(T) - W);
-  for (; T < steps; ++T) wv.template advance<true>(x(T), _mm256_set1_epi32(static_cast<int32_t>(T)), fr, out, ptrdiff_t(T) - W);
+  for (; T < a; ++T) wv.template advance<true>(x(T), _mm256_set1_epi32(static_cast<int32_t>(T)), fr, out, ptrdiff_t(T) - W, frames);
+  for (; T < b; ++T) wv.template advance<false>(x(T), _mm256_set1_epi32(static_cast<int32_t>(T)), fr, out, ptrdiff_t(T) - W, frames);
+  for (; T < steps; ++T) wv.template advance<true>(x(T), _mm256_set1_epi32(static_cast<int32_t>(T)), fr, out, ptrdiff_t(T) - W, frames);
   wv.save(w);
   for (uint32_t i = i0; i < W; ++i) {
     *Ly::at(st, s0 + i - i0, kIc1, 0) = w.ic1[i];
