@@ -217,6 +217,50 @@ TEST_CASE("menu bar: Live's six menus; items run actions with their chords; hove
   CHECK(std::none_of(rollEdit.begin(), rollEdit.end(), [](const MenuItem& m) { return m.action == "arrangement.copy"; }));
 }
 
+// SW.U1 keyboard parity: the menu bar without the pointer. F10 opens File (first item highlighted, the menu has the
+// key focus); Right / Left open the neighbouring menu, wrapping; Down / Enter run an item; Esc closes and gives the
+// focus back to the editor.
+TEST_CASE("menu bar (SW.U1): F10 opens File; Left / Right walk the menus, wrapping; Enter runs; Esc closes") {
+  Ui u;
+  shell::MenuBar& bar = u.bar();
+  auto* notesArea = u.d.find("main/body/bottom/detail/clip/clip-view/notes");
+  REQUIRE(notesArea != nullptr);
+  u.d.tree().setFocus(notesArea);
+  u.d.press("F10");
+  REQUIRE(bar.openIndex() == 0);
+  CHECK(u.d.tree().focus() == &u.openMenu());
+  CHECK(u.openMenu().highlighted() == u.itemIndex(u.openMenu(), "New Set"));
+  u.d.press("Right");
+  CHECK(bar.openIndex() == 1);
+  CHECK(u.d.tree().focus() == &u.openMenu());
+  CHECK(u.openMenu().highlighted() >= 0);
+  u.d.press("Left");
+  u.d.press("Left");
+  CHECK(bar.openIndex() == shell::MenuBar::kMenus - 1);  // File → Help (wraps)
+  CHECK(u.shell->overlay().openCount() == 1);
+  u.d.press("Right");
+  CHECK(bar.openIndex() == 0);
+  u.d.press("Escape");
+  u.d.step();
+  CHECK(bar.openIndex() == -1);
+  CHECK(u.shell->overlay().openCount() == 0);
+  CHECK(u.d.tree().focus() == notesArea);  // back to the editor
+  // Create > Insert MIDI Track from the keyboard: one undo step.
+  const size_t tracks = u.ctx.doc()->tracks.size();
+  u.d.press("F10");
+  u.d.press("Right");
+  u.d.press("Right");
+  REQUIRE(bar.openIndex() == 2);
+  Menu& create = u.openMenu();
+  const int32_t insert = u.itemIndex(create, "Insert MIDI Track");
+  for (int k = 0; k < 64 && create.highlighted() != insert; ++k) u.d.press("Down");
+  REQUIRE(create.highlighted() == insert);
+  u.d.press("Return");
+  u.d.step();
+  CHECK(u.ctx.doc()->tracks.size() == tracks + 1);
+  CHECK(bar.openIndex() == -1);
+}
+
 // ---- the scripted acceptance ----------------------------------------------------------------------------------------------
 
 TEST_CASE("T3.19 acceptance: Tuning B: 22edo, assign, automate, 5/4 -> Up -> 6/4 -> 7/4, Degree -> Ratio -> Degree; one undo step each") {

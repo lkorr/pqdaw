@@ -164,7 +164,10 @@ struct Theme {
   struct Face {  // meta-module faces (TMM.4, docs/plans/MM.md "UI"): label-free vector faces on the circuit canvas —
                  // a dark body, quiet tracks and frame, values in the accent, the signal (voice dots) in neon blue
     Rgba body, frame, track, tick, value, valueDriven, handle, hover, hub, signal, glow, jack, jackRing,
-        ink;  // TMM.13-fix2 (MM review contrast table): unselected glyphs and marks (>= 3:1 on the body; frame was 2.57:1)
+        ink,  // TMM.13-fix2 (MM review contrast table): unselected glyphs and marks (>= 3:1 on the body; frame was 2.57:1)
+        // SW.U1: text drawn ON a face body (the Tab menus' dark panels: node menu, sample picker): names, descriptions,
+        // unavailable rows. The chrome's text.* are for the chrome's surfaces, dark ink on a light theme.
+        text, textDim, textOff;
     bool operator==(const Face&) const = default;
   } face{};
 

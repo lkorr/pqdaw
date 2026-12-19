@@ -124,6 +124,7 @@ ViewContext::ViewContext(TransportPort& transport) : transport_(transport) {
   declareViewActions(kMosWheelActions);
   declareViewActions(kMixerActions);
   declareViewActions(kPrefsActions);
+  declareViewActions(kMenuBarActions);  // SW.U1
   declareViewActions(kExportActions);  // EX.2
   declareViewActions(kTuningsActions);
   declareViewActions(kCircuitActions);

@@ -1124,6 +1124,8 @@ public:
   static constexpr std::string_view kMixerActions[] = {"view.toggleMixer"};
   // T3.18: the preferences window (Ctrl+, as in Live), forwarded the same way (installPreferences sets the handler).
   static constexpr std::string_view kPrefsActions[] = {"app.preferences"};
+  // SW.U1: F10 opens the menu bar's File menu from the keyboard (the shell's MenuBar sets the handler).
+  static constexpr std::string_view kMenuBarActions[] = {"view.menuBar"};
   // EX.2: File > Export Audio… (Ctrl+Shift+R, as in Live), forwarded the same way (installExportAudio sets the handler).
   static constexpr std::string_view kExportActions[] = {"file.exportAudio"};
   // T3.19: Create > New Main Tuning (installTuningsPanel sets the handler: it shows the panel with the new tuning).

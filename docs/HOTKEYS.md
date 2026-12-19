@@ -41,6 +41,7 @@ The "Live 12 manual section" column names the subsection of the Live Reference M
 | `track.newAudio` | `Ctrl+T` | global | Commands for Tracks | implemented (T5.3; after the last selected track, empty chain; also in the track context menu and Create menu) |
 | `track.newReturn` | `Ctrl+Alt+T` | global | Commands for Tracks | implemented (T3.10) |
 | `tuning.openMosWheel` | `Ctrl+Shift+W` | global | — (pqdaw; Q15 provisional) | implemented (T3.14; the MOS wheel for the clip in the clip view, else the project's default tuning (TU.3: it edits the named tuning the clip resolves to); pressed again: closes it, keeping the change) |
+| `view.menuBar` | `F10` | global | Accessing Menus | implemented (SW.U1: opens File with its first item highlighted; in a menu Left / Right open the neighbouring menu, wrapping; Up / Down / Enter / Esc as in any menu) |
 | `app.preferences` | `Ctrl+,` | global | Accessing Menus (Options → Preferences) | implemented (T3.18; the preferences window: Audio tab, and the Library tab (T5.x-library-prefs); pressed again: closes it) |
 | `macro.toggle` | `Ctrl+CapsLock` | global | — (pqdaw; SPEC §6.2) | implemented (T8.1: macro mode, also the control bar's MACRO lamp; Caps Lock pressed with Ctrl / Alt / Super is a chord key, alone it is not) |
 | `mapping.toggleMidiMap` | `Ctrl+M` | global | Key/MIDI Map Commands | VP.9 (implemented) |

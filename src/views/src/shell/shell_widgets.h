@@ -190,7 +190,10 @@ public:
   ui::Cursor cursorAt(ui::Vec2 pos) const override;
 
   // Opens menu i (0 = File … 5 = Help) below its title, closing any other; returns it (nullptr without an overlay).
+  // SW.U1 keyboard parity: F10 (view.menuBar) opens File with its first item highlighted; in an open menu Left / Right
+  // (Right on an item without a submenu) open the neighbouring menu the same way, wrapping around.
   ui::Menu* open(int32_t i);
+  ui::Menu* openFromKeyboard(int32_t i);
   void close();
   int32_t openIndex() const noexcept { return open_; }
   ui::Menu* openMenu() const noexcept { return menu_; }

@@ -264,7 +264,10 @@
     "face.glow": "#3FA9FF",
     "face.jack": "#010000",
     "face.jackRing": "#8E9C98",
-    "face.ink": "#7A8C91"
+    "face.ink": "#7A8C91",
+    "face.text": "#D6CDA8",
+    "face.textDim": "#BCC0AE",
+    "face.textOff": "#82918F"
   },
   "fonts": {
     "small": {"face": "regular", "px": 11, "tabular": false},

@@ -100,6 +100,7 @@ const ColorToken kColors[] = {
     PQ_COLOR(face, body), PQ_COLOR(face, frame), PQ_COLOR(face, track), PQ_COLOR(face, tick), PQ_COLOR(face, value),
     PQ_COLOR(face, valueDriven), PQ_COLOR(face, handle), PQ_COLOR(face, hover), PQ_COLOR(face, hub), PQ_COLOR(face, signal),
     PQ_COLOR(face, glow), PQ_COLOR(face, jack), PQ_COLOR(face, jackRing), PQ_COLOR(face, ink),
+    PQ_COLOR(face, text), PQ_COLOR(face, textDim), PQ_COLOR(face, textOff),  // SW.U1
 };
 #undef PQ_COLOR
 
