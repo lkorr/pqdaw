@@ -267,7 +267,11 @@ patch V {
 // SW.J1: the JIT generates a curve inline inside a per-sample loop for one-segment Linear / Exp / pure-exp data in
 // every mode, with a step and a dB conversion's absence; anything else calls the kernel. A voice feedback loop through
 // two curves, the data published to each form in turn (every one of them while the loop runs): interpreter == JIT.
+// SW.J5: also with 14 voices in two groups, which run the stage's pair function (inline curves no longer keep a stage
+// from its pair: the curve at 16 lanes, its slow path a call per group).
 TEST_CASE("curve atom inline in a per-sample voice loop (SW.J1): every form the JIT inlines or calls, interpreter == JIT") {
+  for (const uint32_t voices : {3u, 14u}) {
+  CAPTURE(voices);
   const Compiled c = compileText(R"(
 patch VL {
   out y : audio voice
@@ -286,7 +290,18 @@ patch VL {
   };
   auto octave = [] { return dsp::curvePreset(dsp::CurvePreset::Octave, 20.0, 2000.0); };  // the pure exp
   const dsp::Curve forms[] = {exp0(), wrapStep(), octave(), mixed16(), gainDb(), dsp::curvePreset(dsp::CurvePreset::Linear, 0.0, 1.0)};
-  constexpr uint32_t kBlock = 64, kBlocks = 6 * 8, kGroups = 1;
+  constexpr uint32_t kBlock = 64, kBlocks = 6 * 8;
+  const uint32_t kGroups = voices > 8 ? 3 : 1;
+  if (voices > 8) {  // (the stage has its pair function)
+    Rig rig(wrapStep(), exp0());
+    jit::CompileOptions o;
+    o.maxBlockFrames = kBlock;
+    o.maxVoiceGroups = kGroups;
+    o.resources = &rig.res;
+    jit::CompileStats st;
+    REQUIRE(compiler().compile(c.sched, o, &st).ok());
+    CHECK(st.pairedStages >= 1);
+  }
   std::vector<float> mix[2];
   uint64_t violations = 0;
   for (int backend = 0; backend < 2; ++backend) {
@@ -296,7 +311,7 @@ patch VL {
     REQUIRE_MESSAGE(img.ok(), (img.ok() ? "" : img.error().message));
     eng::VoiceEngine ve;
     eng::VoiceConfig cfg;
-    cfg.maxVoices = 8;
+    cfg.maxVoices = voices > 8 ? 16 : 8;
     REQUIRE(ve.prepare(img->get(), cfg).ok());
     eng::EventBuffer buf(64);
     for (uint32_t b = 0; b < kBlocks; ++b) {
@@ -307,7 +322,7 @@ patch VL {
       }
       buf.clear();
       if (b == 0)
-        for (uint32_t v = 0; v < 3; ++v) buf.push(eng::noteOn(v, v + 1, 110.0f + 71.0f * v, 0.7f));
+        for (uint32_t v = 0; v < voices; ++v) buf.push(eng::noteOn(v, v + 1, 110.0f + 71.0f * v, 0.7f));
       eng::ProcessContext ctx;
       ctx.frames = kBlock;
       ctx.sampleRate = 48000.0;
@@ -326,6 +341,7 @@ patch VL {
   double energy = 0.0;
   for (const float v : mix[1]) energy += std::fabs(v);
   CHECK(energy > 0.0);
+  }
 }
 
 // PF.1: the cache key hashes whether an op has a resource, not its slot (code reaches the resource through its

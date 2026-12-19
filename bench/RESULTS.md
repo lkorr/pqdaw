@@ -2113,3 +2113,30 @@ What is left: in 11-28_18-14-29 the wavefront is still 36 % (32-frame calls: the
 call; a longer call would halve it); the imager's FFTs (PFFFT 128 / 512) and the head FIR are now most of its cost.
 Per-unit per-block overhead across the 12 profiles is spread thin (reduceKernel is the voice sum itself; decideSleep,
 copyGlobalOut, runUnit each < 0.5 % on average): nothing found worth a change.
+
+## SW.J5: polyphony scaling, voice pairs for per-sample loops, edit → playing latency (pq_bench_patch_cpu)
+Polyphony (release, pinned core with its HT sibling held, thread CPU %, min of 3, held 1 / 3 / 8 / 9 / 16 keys, base
+459febec): 16-37-20 2.25 / 4.10 / 7.92 / 9.84 / 15.67; 17-05-46 2.22 / 3.99 / 7.51 / 9.17 / 14.65; 16-26-17 1.31 / 2.01 /
+3.69 / 4.55 / 6.99; 23-31-59 1.08 / 1.81 / 3.47 / 4.09 / 6.46; 14-49-46 0.68 / 1.35 / 3.13 / 3.77 / 6.14; ticket 23-52-58
+8.15 / 9.27 / 9.40 / 17.20 / 18.59; 19-08-54, 11-28_18-14-29, 18-42-38 flat (no voice-heavy work). The wavetable projects
+scale linearly (≈ 0.8–0.9 % per voice: the 8-lane liveRun costs about 8 lanes' liveRunT, SW.J3), the second group adds
+only its voices (sparse lanes: no "two full groups for 9 voices"). The ticket's per-sample loop is latency-bound: 1 and 8
+voices cost the same, and a second group cost a whole second loop — its voice stage had no pair function because the
+inline Wavetable frames / curves counted as per-frame calls. Now a pair runs both groups' frames as one 16-lane frame
+(codegen.cpp waveLiveFrame W = 16; bit-identical per group: tests/jit SW.J5). Released voices: the tails measured are
+the patches' own long releases (16-37-20: −11 dBFS 8 s after release, ends at −90 dBFS after ~55 s); the end rule is
+tight (−90 dB for 20 ms after release), no change.
+Edit latency (release, `--edits`: SetDeviceActive off / on, the app's compile thread and background JIT): the compile
+published 60–85 → 31–48 ms (quiet-start debounce 20 ms instead of 50 for an isolated edit), the edit's JIT image
+(what plays: a unit on a JIT image keeps it until then) 90–130 → 63–83 ms for a cache hit, 145–215 → 104–197 ms for a
+compile (16-37-20; noisy, shared machine). Of a fresh JIT of the ticket unit (8 stage codes, 27k IR instructions): IR
+generation 9–14 ms, per-stage clone + bitcode + key 20–35 ms, IR passes 7–10 ms, machine code 110–140 ms (the largest
+stage's thread); every stage recompiles on any edit of the unit (state offsets move). A value block lowered as a literal
+recompiles on a knob edit by design (GU.f4).
+
+| Date | Commit | Row | before → after | Notes |
+|---|---|---|---|---|
+| 2026-12-19 | SW.J5 | ticket 12-17_23-52-58, 8 / 9 / 12 / 16 keys | 9.59 / 17.50 / 18.72 / 18.96 → 9.56 / 14.87 / 14.81 / 15.15 % | ship, pinned, same exe PQ_JIT_PAIR_FRAMES=0 / 1, min of 3 interleaved; −15 / −21 / −20 % |
+| 2026-12-19 | SW.J5 | ticket, 8 / 9 / 12 / 16 keys, release | 9.70 / 17.95 / 19.45 / 19.55 → 10.11 / 15.30 / 15.53 / 15.55 % | base 459febec vs SW.J5 exe, min of 3; 1 / 3 keys 8.28 / 9.38 → 8.47 / 9.68 (within ±3 %) |
+| 2026-12-19 | SW.J5 | edit → compile published (16-37-20, 10 edits) | 60.6 – 84.7 → 30.9 – 47.4 ms | release; quiet-start debounce |
+| 2026-12-19 | SW.J5 | edit → its JIT image plays, cache hit / compile | 91 – 131 / 146 – 214 → 63 – 83 / 104 – 197 ms | release, one outlier each side (426 / 578 ms: machine load) |

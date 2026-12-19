@@ -339,3 +339,111 @@ patch VL {
       CHECK(std::isfinite(peak));
     }
 }
+
+// SW.J5: the same loop with up to 24 voices — two occupied groups run through the stage's PAIR function, whose generated
+// frame is one 16-lane frame of both groups when they agree on the shapers' flags and moving ramps, else each group's
+// own frame or step. Voices: 9 (a group with a lone voice beside a full one), 16, releases (sparse groups with lanes
+// that ran and are free), velocities that switch the drive on in one group only (the per-group fallback), a param
+// ramp moving, a table swap; every warp mode with and without corrections; Pairs256 and Pairs512 (= Pairs256 without
+// AVX-512): interpreter == JIT bit for bit, nothing allocates, and the stage got its pair function.
+TEST_CASE("wavetable_live in a per-sample voice loop: a voice pair's generated frame == the interpreter's kernel (SW.J5)") {
+  for (const jit::VoiceCode vc : {jit::VoiceCode::Pairs256, jit::VoiceCode::Pairs512})
+    for (const char* modes : {"0, 0", "0, 1", "1, 1", "2, 0", "2, 1"}) {
+      CAPTURE(static_cast<int>(vc));
+      CAPTURE(std::string(modes));
+      const std::string text = std::string(R"(
+patch VP {
+  param pos = 0.3 [0..1]
+  param bi = 0.25 [-1..1]
+  out y : audio voice
+  ph = phasor(voice.hz)
+  oversample(4, phase: ph) {
+    w = wavetable_live(ph, pos, 0.2 + z1(w) * 0.3, z1(w) * 0.2 + 0.2, 0.1, z1(w) * 0.6, max(voice.velocity - 0.6, 0) * 2, bi, )") + modes + R"()
+    y = w * gate_to_real(voice.gate)
+  }
+}
+)";
+      const Compiled c = compileText(text.c_str());
+      constexpr uint32_t kGroups = 4;
+      auto image = [&](int backend, const eng::Resources& res) -> pq::Result<std::unique_ptr<eng::ProgramImage>> {
+        if (backend == 0) {
+          eng::InterpretOptions io;
+          io.maxBlockFrames = 64;
+          io.maxVoiceGroups = kGroups;
+          io.resources = &res;
+          return eng::buildInterpreted(c.sched, io);
+        }
+        jit::CompileOptions o;
+        o.maxBlockFrames = 64;
+        o.maxVoiceGroups = kGroups;
+        o.resources = &res;
+        o.voiceCode = vc;
+        return compiler().compile(c.sched, o);
+      };
+      jit::CompileStats st;
+      {
+        Rig rig;
+        jit::CompileOptions o;
+        o.maxBlockFrames = 64;
+        o.maxVoiceGroups = kGroups;
+        o.resources = &rig.res;
+        o.voiceCode = vc;
+        REQUIRE(compiler().compile(c.sched, o, &st).ok());
+      }
+      CHECK(st.pairedStages >= 1);
+      CHECK(st.wavetablesInline >= 2);  // (the group function's frame and the pair's)
+      constexpr uint32_t kBlock = 64, kBlocks = 70;
+      std::vector<float> mix[2];
+      uint64_t violations = 0;
+      for (int backend = 0; backend < 2; ++backend) {
+        CAPTURE(backend);
+        Rig rig;
+        auto img = image(backend, rig.res);
+        REQUIRE_MESSAGE(img.ok(), (img.ok() ? "" : img.error().message));
+        eng::VoiceEngine ve;
+        eng::VoiceConfig cfg;
+        cfg.maxVoices = 24;
+        REQUIRE(ve.prepare(img->get(), cfg).ok());
+        eng::EventBuffer buf(64);
+        for (uint32_t b = 0; b < kBlocks; ++b) {
+          if (b == 50) rig.swap(true);
+          buf.clear();
+          if (b == 0)
+            for (uint32_t v = 1; v <= 8; ++v) buf.push(eng::noteOn(0, v, 100.0f + 37.0f * v, 0.5f));  // a full group, drive off
+          if (b == 8) buf.push(eng::noteOn(5, 9, 523.0f, 0.5f));  // nine: a lone voice in the second group
+          if (b == 16)
+            for (uint32_t v = 10; v <= 16; ++v) buf.push(eng::noteOn(9, v, 80.0f + 61.0f * v, 0.5f));  // sixteen
+          if (b == 26)
+            for (uint32_t v = 2; v <= 14; v += 3) buf.push(eng::noteOff(3, v));  // sparse groups, lanes free
+          if (b == 34)
+            for (uint32_t v = 17; v <= 22; ++v) buf.push(eng::noteOn(11, v, 70.0f + 45.0f * v, 0.9f));  // drive on in some
+          if (b == 44)
+            for (uint32_t v = 1; v <= 22; v += 2) buf.push(eng::noteOff(7, v));
+          eng::ProcessContext ctx;
+          ctx.frames = kBlock;
+          ctx.sampleRate = 48000.0;
+          ctx.sampleTime = static_cast<int64_t>(b) * kBlock;
+          ctx.events = &buf.list();
+          const float params[2] = {b < 20 ? 0.3f : 0.55f, b < 40 ? 0.25f : -0.4f};  // (ramps move at 20 and 40)
+          ctx.params = params;
+          violations += pq::alloc_trap::countRtViolations([&] {
+            pq::DenormalGuard dg;
+            ve.process(ctx);
+          });
+          rig.rec.quiescent(rig.reader);
+          mix[backend].insert(mix[backend].end(), ve.mix(0), ve.mix(0) + kBlock);
+        }
+      }
+      CHECK(violations == 0);
+      REQUIRE(mix[0].size() == mix[1].size());
+      size_t firstDiff = mix[0].size();
+      for (size_t n = 0; n < mix[0].size() && firstDiff == mix[0].size(); ++n)
+        if (std::memcmp(&mix[0][n], &mix[1][n], sizeof(float)) != 0) firstDiff = n;
+      CAPTURE(firstDiff);
+      CHECK(firstDiff == mix[0].size());
+      double peak = 0;
+      for (const float v : mix[1]) peak = std::max(peak, std::fabs(static_cast<double>(v)));
+      CHECK(peak > 0.05);
+      CHECK(std::isfinite(peak));
+    }
+}

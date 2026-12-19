@@ -299,8 +299,14 @@ private:
     for (uint32_t r = st.firstRegion; r < st.firstRegion + st.numRegions; ++r) {
       const g::Region& reg = s_.regions[r];
       if (!perFrame(reg) || reg.kind == g::RegionKind::Control) continue;
+      // SW.J5: nor a driven control's curve or a live Wavetable generated inline (curveInline, waveLiveInline): their
+      // calls are the rare slow path (a curve form or a frame the inline code does not handle), and a pair runs the
+      // two groups' latency-bound recursions side by side (the ticket 12-17_23-52-58 loop: 9–16 voices cost two
+      // groups one after the other).
       for (uint32_t i = reg.firstOp; i < reg.firstOp + reg.numOps; ++i)
-        if ((!inline_[i] && !sineInline(i, true, 16)) || exactOf(s_.ops[i].kernel) >= 0) return true;
+        if ((!inline_[i] && !sineInline(i, true, 16) && !(pairFramesOn_ && (curveInlineOp(i, true) || waveLiveInlineOp(i, true)))) ||
+            exactOf(s_.ops[i].kernel) >= 0)
+          return true;
       for (uint32_t k = reg.firstSolve; k < reg.firstSolve + reg.numSolves; ++k)
         if (s_.solves[k].numUnknowns > 1) return true;
     }
@@ -2671,13 +2677,18 @@ private:
   // the kernel would see it); any other form calls the kernel's per-frame step. A call costs ~25 ns a frame (the
   // KernelArgs, the spills of every live vector around it) against ~1 ns of arithmetic for a Linear curve.
   bool curveInline(uint32_t i) const {
+    if (!curveInlineOp(i, voice_)) return false;
+    return !voice_ || vw_ == 8 || vw_ == 16;
+  }
+  // ... what of it does not depend on the function being generated (SW.J5: frameCalls asks before generating).
+  bool curveInlineOp(uint32_t i, bool voice) const {
     const g::Op& op = s_.ops[i];
     if (!curvesInlineOn_ || op.kind != g::OpKind::Kernel || op.kernel != Atom::Curve || body_[i] || L_.opInfo[i] == g::kNone) return false;
     if (op.numIn < 2 || s_.inputs(op)[1].kind != g::Operand::Kind::Const) return false;
     const g::Region& reg = s_.regions[regionOf(i)];
     if (reg.kind != g::RegionKind::Loop || !perFrame(reg)) return false;
-    if (voice_ && o_.scalarLanes) return false;
-    return voice_ ? (vw_ == 8 || vw_ == 16) && op.lanes == 8 : op.lanes == 1;
+    if (voice && o_.scalarLanes) return false;
+    return voice ? op.lanes == 8 : op.lanes == 1;
   }
   void emitCurveInline(uint32_t i, const Frame& fr) {
     const g::Op& op = s_.ops[i];
@@ -2788,15 +2799,22 @@ private:
   // (vw 16) or the scalar-lane baseline;
   // the warp mode and corrections must be constants. PQ_JIT_INLINE_WAVETABLE=0 calls the step instead (an A/B switch).
   bool waveLiveInline(uint32_t i, const Frame& fr) const {
+    if (fr.mask != nullptr || !waveLiveInlineOp(i, voice_)) return false;
+    // SW.J5: a pair (vw_ 16) runs the 8-lane frame once per group (emitWaveLiveInline).
+    if (voice_) return (vw_ == 8 || vw_ == 16) && fr.w == vw_;
+    return fr.w == 1;
+  }
+  // ... what of it does not depend on the function being generated (SW.J5: frameCalls asks before generating).
+  bool waveLiveInlineOp(uint32_t i, bool voice) const {
     const g::Op& op = s_.ops[i];
     if (!waveLiveInlineOn_ || op.kind != g::OpKind::Kernel || op.kernel != Atom::WavetableLive) return false;
-    if (op.state == g::kNone || L_.opInfo[i] == g::kNone || op.numIn != 10 || op.numOut != 1 || fr.mask != nullptr) return false;
+    if (op.state == g::kNone || L_.opInfo[i] == g::kNone || op.numIn != 10 || op.numOut != 1) return false;
     const dsp::KernelFramePair fp = framePairOf(i);
     if (fp.step == nullptr || fp.prepare == nullptr) return false;
     const auto ins = s_.inputs(op);
     if (ins[8].kind != g::Operand::Kind::Const || ins[9].kind != g::Operand::Kind::Const) return false;
-    if (voice_) return vw_ == 8 && fr.w == 8 && op.lanes == 8 && !o_.scalarLanes;
-    return op.lanes == 1 && fr.w == 1;
+    if (voice) return op.lanes == 8 && !o_.scalarLanes;
+    return op.lanes == 1;
   }
 
   // `then` when c (an i1; a constant folds the branch away), else `other`: their values merged.
@@ -2829,26 +2847,12 @@ private:
   void emitWaveLiveInline(uint32_t i, const Frame& fr) {
     const g::Op& op = s_.ops[i];
     const auto ins = s_.inputs(op);
-    llvm::Type* i8 = llvm::Type::getInt8Ty(C_);
     llvm::MDBuilder md(C_);
     llvm::IRBuilderBase::FastMathFlagGuard fmg(B_);
     B_.clearFastMathFlags();  // the kernel's roundings, operation by operation
     Value* in[8];
     for (uint32_t k = 0; k < 8; ++k) in[k] = read(ins[k], fr);  // before the branches: both paths' frames see them
-    // emitCallHalfBody's opActive: while one of the op's ramps moves, the call reads its ramped inputs as blocks.
-    wlRamped_ = 0;
-    wlOpActive_ = nullptr;
-    for (uint32_t k = 0; k < 8 && !steady_; ++k) {  // (steady_: every ramp rests, the inputs are patterns)
-      const uint32_t r = rampIndexOf(ins[k]);
-      if (r == g::kNone) continue;
-      wlRamped_ |= 1u << k;
-      Value* a = rampActive(r, 0);
-      wlOpActive_ = wlOpActive_ ? B_.CreateOr(wlOpActive_, a) : a;
-      // The value the call reads: a moving ramp's block (outside a ramp-mode copy read() gives the pattern; a resting
-      // ramp's block, when another one moves, holds its pattern's value).
-      if (!rampMode_) in[k] = B_.CreateSelect(a, read(s_.ramps[r].out, fr), in[k]);
-    }
-    {  // the pair's prepare at the block's first frame (it writes the view)
+    {  // the pair's prepare at the block's first frame (it writes the view; a voice pair: each group's)
       llvm::BasicBlock* prep = llvm::BasicBlock::Create(C_, "wl_prepare", F_);
       llvm::BasicBlock* go = llvm::BasicBlock::Create(C_, "wl_frame", F_);
       B_.CreateCondBr(B_.CreateICmpEQ(fr.t, llvm::ConstantInt::get(fr.t->getType(), 0)), prep, go, md.createBranchWeights(1, 63));
@@ -2859,60 +2863,204 @@ private:
       B_.CreateBr(go);
       B_.SetInsertPoint(go);
     }
+    if (!(voice_ && vw_ == 16)) {
+      const WlHalf a = waveLiveInputs(i, fr, in, 0);
+      const WlCheck c = waveLiveCheck(i, 0);
+      write(i, 0, waveLiveHalf(i, fr, a, c, 0), fr);
+      return;
+    }
+    // SW.J5: a voice pair. Both groups' frames as ONE 16-lane frame (each value one zmm register, or two ymm halves)
+    // when both pass the step's checks and agree on what the frame decides per group (the shapers' flags, whether a
+    // ramp moves): the two groups' recursions, each latency-bound, then run in the same instructions. Else each group
+    // by itself (its 8-lane frame or its step), as a voice group's function runs it.
+    Value* lo[8];
+    Value* hi[8];
+    for (uint32_t k = 0; k < 8; ++k) {
+      const bool wide = in[k]->getType()->isVectorTy() && llvm::cast<llvm::FixedVectorType>(in[k]->getType())->getNumElements() == 16;
+      lo[k] = wide ? half(in[k], 0) : in[k];
+      hi[k] = wide ? half(in[k], 1) : in[k];
+    }
+    const WlHalf a0 = waveLiveInputs(i, fr, lo, 0);
+    const WlHalf a1 = waveLiveInputs(i, fr, hi, 1);
+    const WlCheck c0 = waveLiveCheck(i, 0);
+    const WlCheck c1 = waveLiveCheck(i, 1);
+    Value* both = B_.CreateAnd(c0.ok, c1.ok);
+    if (a0.active != nullptr) both = B_.CreateAnd(both, B_.CreateICmpEQ(a0.active, a1.active));
+    Value* f0[4];
+    Value* f1[4];
+    waveLiveFlags(op, statePtr(op.state, 0), a0, f0);
+    waveLiveFlags(op, statePtr(op.state, 1), a1, f1);
+    for (uint32_t k = 0; k < 4; ++k) both = B_.CreateAnd(both, B_.CreateICmpEQ(f0[k], f1[k]));
+    llvm::BasicBlock* wide = llvm::BasicBlock::Create(C_, "wl_pair", F_);
+    llvm::BasicBlock* each = llvm::BasicBlock::Create(C_, "wl_each", F_);
+    llvm::BasicBlock* join = llvm::BasicBlock::Create(C_, "wl_pair_done", F_);
+    B_.CreateCondBr(both, wide, each, md.createBranchWeights(63, 1));
+    B_.SetInsertPoint(wide);
+    Value* in16[8];
+    for (uint32_t k = 0; k < 8; ++k) in16[k] = a0.in[k]->getType()->isVectorTy() ? concat(a0.in[k], a1.in[k]) : a0.in[k];
+    wlRamped_ = a0.ramped;
+    wlOpActive_ = a0.active;
+    Value* y16 = waveLiveFrame(op, statePtr(op.state, 0), in16, concat(c0.keep, c1.keep), 16, statePtr(op.state, 1), f0);
+    ++res_.wavetablesInline;
+    llvm::BasicBlock* wideEnd = B_.GetInsertBlock();
+    B_.CreateBr(join);
+    B_.SetInsertPoint(each);
+    Value* y0 = waveLiveHalf(i, fr, a0, c0, 0);
+    Value* y1 = waveLiveHalf(i, fr, a1, c1, 1);
+    Value* yEach = concat(y0, y1);
+    llvm::BasicBlock* eachEnd = B_.GetInsertBlock();
+    B_.CreateBr(join);
+    B_.SetInsertPoint(join);
+    llvm::PHINode* y = B_.CreatePHI(y16->getType(), 2);
+    y->addIncoming(y16, wideEnd);
+    y->addIncoming(yEach, eachEnd);
+    write(i, 0, y, fr);
+  }
+  // A group's inputs of a generated Wavetable frame (h: the pair's half; 0 for a group or the global op): the op's
+  // inputs at this group's width, a moving ramp's block in place of its pattern; the ramped inputs and whether one of the
+  // group's ramps moves (null: none can).
+  struct WlHalf {
+    Value* in[8] = {};
+    uint32_t ramped = 0;
+    Value* active = nullptr;
+  };
+  WlHalf waveLiveInputs(uint32_t i, const Frame& fr, Value* const* inArg, unsigned h) {
+    const g::Op& op = s_.ops[i];
+    const auto ins = s_.inputs(op);
+    const bool pair = voice_ && vw_ == 16;
+    WlHalf a;
+    for (uint32_t k = 0; k < 8; ++k) a.in[k] = inArg[k];
+    // emitCallHalfBody's opActive: while one of the op's ramps moves, the call reads its ramped inputs as blocks.
+    for (uint32_t k = 0; k < 8 && !steady_; ++k) {  // (steady_: every ramp rests, the inputs are patterns)
+      const uint32_t r = rampIndexOf(ins[k]);
+      if (r == g::kNone) continue;
+      a.ramped |= 1u << k;
+      Value* act = rampActive(r, h);
+      a.active = a.active ? B_.CreateOr(a.active, act) : act;
+      // The value the call reads: a moving ramp's block (outside a ramp-mode copy read() gives the pattern; a resting
+      // ramp's block, when another one moves, holds its pattern's value).
+      if (!rampMode_) a.in[k] = B_.CreateSelect(act, pair ? half(read(s_.ramps[r].out, fr), h) : read(s_.ramps[r].out, fr), a.in[k]);
+    }
+    return a;
+  }
+  // The step's checks for one group's frame (kernels_wave_live.cpp wavetableLiveStep): ok (i1) when the frame may run
+  // inline; keep (<8 x i1>: the lanes whose rows and output the frame keeps; null: all) and lone (i1: one voice, on
+  // lane 0; null: a global op).
+  struct WlCheck {
+    Value* ok = nullptr;
+    Value* keep = nullptr;
+    Value* lone = nullptr;
+  };
+  WlCheck waveLiveCheck(uint32_t i, unsigned h) {
     using St = dsp::WavetableLiveState;
-    Value* sp = statePtr(op.state);
+    const g::Op& op = s_.ops[i];
+    llvm::Type* i8 = llvm::Type::getInt8Ty(C_);
+    Value* sp = statePtr(op.state, h);
     auto at = [&](size_t off) { return B_.CreateConstInBoundsGEP1_64(i8, sp, off); };
     auto ldPtr = [&](size_t off) { return B_.CreateAlignedLoad(ptr_, at(off), llvm::Align(8)); };
+    WlCheck c;
+    // The slot's entry (FrameTableSlot::acquire) is the one the view describes, and no tap reads the voices.
     llvm::BasicBlock* chk = llvm::BasicBlock::Create(C_, "wl_check", F_);
-    llvm::BasicBlock* fast = llvm::BasicBlock::Create(C_, "wl_inline", F_);
-    llvm::BasicBlock* slow = llvm::BasicBlock::Create(C_, "wl_step", F_);
-    llvm::BasicBlock* done = llvm::BasicBlock::Create(C_, "wl_done", F_);
-    // The slot's entry (FrameTableSlot::acquire) is the one the view describes.
+    llvm::BasicBlock* after = llvm::BasicBlock::Create(C_, "wl_checked", F_);
     llvm::LoadInst* entry = B_.CreateAlignedLoad(
         ptr_, B_.CreateConstInBoundsGEP1_64(i8, tabSlot(L_.opInfo[i]), dsp::FrameTableSlot::entryOffset()), llvm::Align(8));
     entry->setAtomic(llvm::AtomicOrdering::Acquire);
-    B_.CreateCondBr(B_.CreateICmpEQ(entry, ldPtr(offsetof(St, irEntry))), chk, slow, md.createBranchWeights(63, 1));
-    B_.SetInsertPoint(chk);
+    Value* same = B_.CreateICmpEQ(entry, ldPtr(offsetof(St, irEntry)));
+    llvm::BasicBlock* from = B_.GetInsertBlock();
+    llvm::MDBuilder md(C_);
+    B_.CreateCondBr(same, chk, after, md.createBranchWeights(63, 1));
+    B_.SetInsertPoint(chk);  // (the readers' word through the view only while the view is current)
     llvm::LoadInst* readers = B_.CreateAlignedLoad(i32_, ldPtr(offsetof(St, irTapReaders)), llvm::Align(4));
     readers->setAtomic(llvm::AtomicOrdering::Monotonic);
-    Value* ok = B_.CreateICmpSLE(readers, c32(0));
-    Value* keep = nullptr;  // <8 x i1>: the lanes whose rows and output the frame keeps (null: all)
-    Value* lone = nullptr;  // i1: one voice, on lane 0
+    Value* untapped = B_.CreateICmpSLE(readers, c32(0));
+    llvm::BasicBlock* chkEnd = B_.GetInsertBlock();
+    B_.CreateBr(after);
+    B_.SetInsertPoint(after);
+    llvm::PHINode* ok = B_.CreatePHI(B_.getInt1Ty(), 2);
+    ok->addIncoming(B_.getFalse(), from);
+    ok->addIncoming(untapped, chkEnd);
+    c.ok = ok;
     if (voice_) {
-      // The step's lane rule (kernels_wave_live.cpp wavetableLiveStep): a group with no voice, or a sparse one with a
-      // lane that ran and is free now (the kernel clears it), calls it.
-      Value* lanes = B_.CreateAnd(B_.CreateAlignedLoad(i32_, tabSlot(L_.runSlot), llvm::Align(4)), c32(0xFFu));
+      // The step's lane rule: a group with no voice, or a sparse one with a lane that ran and is free now (the kernel
+      // clears it), calls it.
+      Value* lanes = B_.CreateAnd(B_.CreateAlignedLoad(i32_, tabSlot(h ? L_.runSlotB : L_.runSlot), llvm::Align(4)), c32(0xFFu));
       llvm::Type* v8i = llvm::FixedVectorType::get(i32_, 8);
       Value* primedI = B_.CreateAlignedLoad(v8i, at(offsetof(St, primed)), llvm::Align(32));
       Value* ran = B_.CreateZExt(B_.CreateBitCast(B_.CreateICmpSLT(primedI, llvm::Constant::getNullValue(v8i)), llvm::Type::getInt8Ty(C_)), i32_);
       Value* occupied = B_.CreateUnaryIntrinsic(llvm::Intrinsic::ctpop, lanes);
       Value* sparse = B_.CreateICmpULE(occupied, c32(dsp::kWaveLiveSparseLanes));
       Value* stale = B_.CreateICmpNE(B_.CreateAnd(ran, B_.CreateXor(lanes, c32(0xFFu))), c32(0));
-      ok = B_.CreateAnd(ok, B_.CreateAnd(B_.CreateICmpNE(lanes, c32(0)), B_.CreateNot(B_.CreateAnd(sparse, stale))));
-      lone = B_.CreateICmpEQ(lanes, c32(1));
+      c.ok = B_.CreateAnd(c.ok, B_.CreateAnd(B_.CreateICmpNE(lanes, c32(0)), B_.CreateNot(B_.CreateAnd(sparse, stale))));
+      c.lone = B_.CreateICmpEQ(lanes, c32(1));
       Value* bits = B_.CreateSelect(sparse, lanes, c32(0xFFu));
       llvm::SmallVector<llvm::Constant*, 8> one;
       for (uint32_t l = 0; l < 8; ++l) one.push_back(llvm::ConstantInt::get(i32_, uint64_t{1} << l));
-      keep = B_.CreateICmpNE(B_.CreateAnd(B_.CreateVectorSplat(8, bits), llvm::ConstantVector::get(one)),
-                             llvm::Constant::getNullValue(v8i));
+      c.keep = B_.CreateICmpNE(B_.CreateAnd(B_.CreateVectorSplat(8, bits), llvm::ConstantVector::get(one)),
+                               llvm::Constant::getNullValue(v8i));
     }
-    B_.CreateCondBr(ok, fast, slow, md.createBranchWeights(63, 1));
+    return c;
+  }
+  // The shapers' flags of one group's frame (wavetableLiveStep): a param that is 0 now and was 0 before is off — over
+  // the op's 8 lanes (a voice op) or lane 0, before this frame changes anything; an audio-rate input is on. Fold, pd,
+  // drive, bias (i1 each).
+  void waveLiveFlags(const g::Op& op, Value* sp, const WlHalf& a, Value* (&flags)[4]) {
+    using St = dsp::WavetableLiveState;
+    llvm::Type* i8 = llvm::Type::getInt8Ty(C_);
+    const uint32_t spl = op.splMask;
+    const uint32_t ctl[4] = {1, 3, 4, 5};  // fold, pd, drive, bias (prevCtl order: warp, fold, sync, pd, drive, bias)
+    for (uint32_t q = 0; q < 4; ++q) {
+      const uint32_t c = ctl[q], k = 2 + c;
+      Value* isSpl = ((spl >> k) & 1u) == 0         ? static_cast<Value*>(B_.getFalse())
+                     : ((a.ramped >> k) & 1u) == 0 ? static_cast<Value*>(B_.getTrue())
+                                                   : B_.CreateNot(a.active);
+      if (auto* kc = llvm::dyn_cast<llvm::ConstantInt>(isSpl); kc && kc->isZero()) {
+        flags[q] = B_.getTrue();
+        continue;
+      }
+      const unsigned L = op.lanes == 8 ? 8u : 1u;
+      Vx vl(B_, L);
+      Value* x = a.in[k];
+      Value* p = B_.CreateAlignedLoad(vl.fT(), B_.CreateConstInBoundsGEP1_64(i8, sp, offsetof(St, prevCtl) + c * 32),
+                                      llvm::Align(L == 8 ? 32 : 4));
+      Value* nz = B_.CreateOr(B_.CreateFCmpUNE(x, llvm::Constant::getNullValue(vl.fT())),
+                              B_.CreateFCmpUNE(p, llvm::Constant::getNullValue(vl.fT())));
+      if (L == 8) nz = B_.CreateOrReduce(nz);
+      flags[q] = B_.CreateOr(B_.CreateNot(isSpl), nz);
+    }
+  }
+  // One group's frame of emitWaveLiveInline: the inline frame when its checks pass, else the step (one call, this
+  // group's: h, the pair's half).
+  Value* waveLiveHalf(uint32_t i, const Frame& fr, const WlHalf& a, const WlCheck& c, unsigned h) {
+    const g::Op& op = s_.ops[i];
+    llvm::MDBuilder md(C_);
+    const bool pair = voice_ && vw_ == 16;
+    wlRamped_ = a.ramped;
+    wlOpActive_ = a.active;
+    Value* sp = statePtr(op.state, h);
+    llvm::BasicBlock* fast = llvm::BasicBlock::Create(C_, "wl_inline", F_);
+    llvm::BasicBlock* slow = llvm::BasicBlock::Create(C_, "wl_step", F_);
+    llvm::BasicBlock* done = llvm::BasicBlock::Create(C_, "wl_done", F_);
+    B_.CreateCondBr(c.ok, fast, slow, md.createBranchWeights(63, 1));
     B_.SetInsertPoint(fast);
+    Value* flags[4];
+    waveLiveFlags(op, sp, a, flags);
     Value* yFast = nullptr;
-    if (lone != nullptr) {  // a lone voice on lane 0: the 1-lane form on lane 0 (as the step), else the 8-lane form
-      yFast = when(lone, [&] { return std::vector<Value*>{waveLiveFrame(op, sp, in, nullptr, 1)}; },
-                   [&] { return std::vector<Value*>{waveLiveFrame(op, sp, in, keep, 8)}; })[0];
+    if (c.lone != nullptr) {  // a lone voice on lane 0: the 1-lane form on lane 0 (as the step), else the 8-lane form
+      yFast = when(c.lone, [&] { return std::vector<Value*>{waveLiveFrame(op, sp, a.in, nullptr, 1, nullptr, flags)}; },
+                   [&] { return std::vector<Value*>{waveLiveFrame(op, sp, a.in, c.keep, 8, nullptr, flags)}; })[0];
     } else {
-      yFast = waveLiveFrame(op, sp, in, keep, fr.w);
+      yFast = waveLiveFrame(op, sp, a.in, c.keep, fr.w, nullptr, flags);
     }
     llvm::BasicBlock* fastEnd = B_.GetInsertBlock();
     B_.CreateBr(done);
     B_.SetInsertPoint(slow);
     callWhich_ = 2;
-    emitCall(i, fr.t, c32(1));
+    if (pair) emitCallHalf(i, fr.t, c32(1), h);  // (this group's step; the other group's frame is its own)
+    else emitCall(i, fr.t, c32(1));
     callWhich_ = 0;
-    const Frame plain{fr.t, fr.w, nullptr, fr.hoist, fr.mask};
-    Value* ySlow = loadBlk(s_.outputsOf(op)[0], plain);
+    const g::Operand& o = s_.outputsOf(op)[0];
+    Value* ySlow = pair ? B_.CreateAlignedLoad(llvm::FixedVectorType::get(f32_, 8), voicePtr(o, fr.t, h, B_), voiceAlign(o))
+                        : loadBlk(o, Frame{fr.t, fr.w, nullptr, fr.hoist, fr.mask});
     llvm::BasicBlock* slowEnd = B_.GetInsertBlock();
     B_.CreateBr(done);
     B_.SetInsertPoint(done);
@@ -2920,17 +3068,26 @@ private:
     y->addIncoming(yFast, fastEnd);
     y->addIncoming(ySlow, slowEnd);
     ++res_.wavetablesInline;
-    write(i, 0, y, fr);
+    return y;
   }
 
   // One frame of liveRun<S, M, kCorr, 1> at width W (8: the group's lanes, S8; 1: lane 0, S1) on the state at sp, the
-  // inputs in[0..8) at this frame; keep: the lanes to keep (W = 8; null: all). Returns the output.
-  Value* waveLiveFrame(const g::Op& op, Value* sp, Value* const* in, Value* keep, unsigned W) {
+  // inputs in[0..8) at this frame; keep: the lanes to keep (W = 8; null: all); flagsIn: the shapers' flags
+  // (waveLiveFlags). Returns the output.
+  // SW.J5: W = 16 is a voice pair's two groups at once (sp: the first group's state, sp1: the second's; lanes 8–15 are
+  // the second group's): every row is the two groups' rows side by side, the view (the same slot entry, prepared alike)
+  // the first group's, and what the 8-lane frame decides over its lanes (a `when` on any lane) is decided per group —
+  // both groups run the branch when either needs it, and a group that would not have keeps its other values (a select
+  // per group), so each group's lanes get exactly the bits of its own 8-lane frame. The caller makes sure both groups
+  // agree on the flags and the moving ramps.
+  Value* waveLiveFrame(const g::Op& op, Value* sp, Value* const* in, Value* keep, unsigned W, Value* sp1, Value* const* flagsIn) {
     using St = dsp::WavetableLiveState;
     namespace fm = pq::detail::fm;
     llvm::Type* i8 = llvm::Type::getInt8Ty(C_);
     Vx v(B_, W);
     IrScope scope(v);
+    const bool two = W == 16;
+    llvm::Type* f8 = llvm::FixedVectorType::get(f32_, 8);
     const auto ins = s_.inputs(op);
     const uint32_t spl = op.splMask;
     // Input k read as a pattern (i1): its Spl bit, unless a ramp of the op moves (then a ramped input is a block).
@@ -2943,34 +3100,70 @@ private:
     const uint32_t mode = modeF >= 1.5f ? 2u : modeF >= 0.5f ? 1u : 0u;  // (kernels_wave_live.cpp liveVariant)
     const bool corr = s_.constants[ins[9].index].value != 0.0f;
     const bool bend = mode == 0, mirror = mode == 1;  // (else Pulse width)
-    const unsigned al = W == 8 ? 32u : 4u;
+    const unsigned al = W >= 8 ? 32u : 4u;
     auto at = [&](size_t off) { return B_.CreateConstInBoundsGEP1_64(i8, sp, off); };
-    auto row = [&](size_t off) { return B_.CreateAlignedLoad(v.fT(), at(off), llvm::Align(al)); };
-    auto rowAt = [&](Value* p) { return B_.CreateAlignedLoad(v.fT(), p, llvm::Align(al)); };
-    auto ldPtr = [&](size_t off) { return B_.CreateAlignedLoad(ptr_, at(off), llvm::Align(8)); };
-    // A row's store: the kept lanes only.
-    auto putAt = [&](Value* p, Value* x) {
-      if (keep != nullptr) x = B_.CreateSelect(keep, x, rowAt(p));
-      B_.CreateAlignedStore(x, p, llvm::Align(al));
+    auto at1 = [&](size_t off) { return B_.CreateConstInBoundsGEP1_64(i8, sp1, off); };
+    // A row (two: the groups' rows at p and p1).
+    auto rowAt2 = [&](Value* p, Value* p1) -> Value* {
+      if (!two) return B_.CreateAlignedLoad(v.fT(), p, llvm::Align(al));
+      return concat(B_.CreateAlignedLoad(f8, p, llvm::Align(32)), B_.CreateAlignedLoad(f8, p1, llvm::Align(32)));
     };
-    auto put = [&](size_t off, Value* x) { putAt(at(off), x); };
+    auto row = [&](size_t off) { return rowAt2(at(off), two ? at1(off) : nullptr); };
+    auto ldPtr = [&](size_t off) { return B_.CreateAlignedLoad(ptr_, at(off), llvm::Align(8)); };
+    auto store2 = [&](Value* x, Value* p, Value* p1) {
+      if (!two) {
+        B_.CreateAlignedStore(x, p, llvm::Align(al));
+        return;
+      }
+      B_.CreateAlignedStore(half(x, 0), p, llvm::Align(32));
+      B_.CreateAlignedStore(half(x, 1), p1, llvm::Align(32));
+    };
+    // A row's store: the kept lanes only.
+    auto putAt2 = [&](Value* p, Value* p1, Value* x) {
+      if (keep != nullptr) x = B_.CreateSelect(keep, x, rowAt2(p, p1));
+      store2(x, p, p1);
+    };
+    auto put = [&](size_t off, Value* x) { putAt2(at(off), two ? at1(off) : nullptr, x); };
     auto any = [&](Value* m) -> Value* {
       if (W == 1) return v.pred(m);
       return B_.CreateOrReduce(v.pred(m));
     };
+    // (W = 16) per group: <16 x i1>, each group's lanes all set when any of its lanes is.
+    auto anyEach = [&](Value* m) -> Value* {
+      Value* p = v.pred(m);
+      Value* g0 = B_.CreateOrReduce(half(p, 0));
+      Value* g1 = B_.CreateOrReduce(half(p, 1));
+      return concat(B_.CreateVectorSplat(8, g0), B_.CreateVectorSplat(8, g1));
+    };
+    // when(any(m), then, other) with values only (no stores in either): a pair's group that would not take `then`
+    // keeps `other`'s values.
+    auto whenAny = [&](Value* m, auto&& then, auto&& other) -> std::vector<Value*> {
+      if (!two) return when(any(m), then, other);
+      Value* each = anyEach(m);
+      return when(any(m), [&] {
+        std::vector<Value*> t = then();
+        std::vector<Value*> o = other();
+        for (size_t k = 0; k < t.size(); ++k) t[k] = B_.CreateSelect(each, t[k], o[k]);
+        return t;
+      }, other);
+    };
     auto splatS = [&](Value* s) { return W == 1 ? s : B_.CreateVectorSplat(W, s); };
     // An 8-lane input's value at this width (W = 1: lane 0).
     auto lane = [&](Value* x) { return W == 1 && x->getType()->isVectorTy() ? B_.CreateExtractElement(x, uint64_t{0}) : x; };
-    // S1 / S8 exactExp / exactTanh: SVML's 8-wide function (S1: on lane 0 of a wide register).
+    // S1 / S8 exactExp / exactTanh: SVML's 8-wide function (S1: on lane 0 of a wide register; a pair: per group).
     auto exact8 = [&](rt::Exact e, Value* x) -> Value* {
-      if (W == 8) return exact(e, x, nullptr, 8);
+      if (W >= 8) return exact(e, x, nullptr, W);
       Value* r = exact(e, B_.CreateVectorSplat(8, x), nullptr, 8);
       return B_.CreateExtractElement(r, uint64_t{0});
     };
+    auto gather8 = [&](Value* base, Value* idx) -> Value* {
+      llvm::Function* g = llvm::Intrinsic::getOrInsertDeclaration(&M_, llvm::Intrinsic::x86_avx2_gather_d_ps_256);
+      return B_.CreateCall(g, {llvm::Constant::getNullValue(f8), base, idx, Vx(B_, 8).ones(), B_.getInt8(4)});
+    };
     auto gatherF = [&](Value* base, Value* idx) -> Value* {
       if (W == 1) return B_.CreateAlignedLoad(f32_, B_.CreateInBoundsGEP(f32_, base, B_.CreateSExt(idx, i64_)), llvm::Align(4));
-      llvm::Function* g = llvm::Intrinsic::getOrInsertDeclaration(&M_, llvm::Intrinsic::x86_avx2_gather_d_ps_256);
-      return B_.CreateCall(g, {llvm::Constant::getNullValue(v.fT()), base, idx, v.ones(), B_.getInt8(4)});
+      if (two) return concat(gather8(base, half(idx, 0)), gather8(base, half(idx, 1)));
+      return gather8(base, idx);
     };
     auto gatherU = [&](Value* base, Value* idx) { return v.asI(gatherF(base, idx)); };
 
@@ -2981,24 +3174,11 @@ private:
     enum : uint32_t { kWarp, kFold, kSync, kPd, kDrive, kBias };
     auto prevCtlOff = [](uint32_t c) { return offsetof(St, prevCtl) + c * 32; };
 
-    // The shapers' flags (wavetableLiveStep): a param that is 0 now and was 0 before is off — over the op's 8 lanes
-    // (a voice op) or lane 0, before this frame changes anything; an audio-rate input is on.
-    auto flagOf = [&](uint32_t c) -> Value* {
-      Value* isSpl = splOf(2 + c);
-      if (auto* k = llvm::dyn_cast<llvm::ConstantInt>(isSpl); k && k->isZero()) return B_.getTrue();
-      const unsigned L = op.lanes == 8 ? 8u : 1u;
-      Vx vl(B_, L);
-      Value* x = in[2 + c];
-      Value* p = B_.CreateAlignedLoad(vl.fT(), at(prevCtlOff(c)), llvm::Align(L == 8 ? 32 : 4));
-      Value* nz = B_.CreateOr(B_.CreateFCmpUNE(x, llvm::Constant::getNullValue(vl.fT())),
-                              B_.CreateFCmpUNE(p, llvm::Constant::getNullValue(vl.fT())));
-      if (L == 8) nz = B_.CreateOrReduce(nz);
-      return B_.CreateOr(B_.CreateNot(isSpl), nz);
-    };
-    Value* foldOn = flagOf(kFold);
-    Value* pdOn = flagOf(kPd);
-    Value* driveOn = flagOf(kDrive);
-    Value* biasOn = flagOf(kBias);
+    // The shapers' flags (waveLiveFlags: computed before this frame changes anything).
+    Value* foldOn = flagsIn[0];
+    Value* pdOn = flagsIn[1];
+    Value* driveOn = flagsIn[2];
+    Value* biasOn = flagsIn[3];
 
     Value* data = ldPtr(offsetof(St, irData));
     Value* bTop = ldPtr(offsetof(St, irBucketTop));
@@ -3022,7 +3202,7 @@ private:
       Value* w = v.min(v.max(v.mul(v.sub(top, s), inv), v.zero()), v.cf(1.0f));
       return Lv{gatherU(bInfo, b), gatherU(bRich, b), w};
     };
-    struct Pick { Value *off, *step, *w, *blend; };
+    struct Pick { Value *off, *step, *w, *moving; };
     auto pickFrames = [&](Value* u) {
       Value* uu = v.min(v.max(u, v.zero()), v.cf(1.0f));
       Value* fm1 = splatS(B_.CreateAlignedLoad(f32_, at(offsetof(St, irFramesMinus1)), llvm::Align(4)));
@@ -3036,10 +3216,10 @@ private:
       Value* k = v.truncToInt(kf);
       Value* stride = splatS(B_.CreateAlignedLoad(i32_, at(offsetof(St, irFrameStride)), llvm::Align(4)));
       Value* moving = v.ne(wf, v.zero());
-      return Pick{v.muli(k, stride), v.andi(v.asI(moving), stride), wf, any(moving)};
+      return Pick{v.muli(k, stride), v.andi(v.asI(moving), stride), wf, moving};
     };
     // Rows y_{−2} … y_3 at data + idx (frame_table_simd.h rows6: the same values, loaded the same way).
-    auto rows6 = [&](Value* idx, Value* (&r)[6]) {
+    auto rows8 = [&](Value* idx, Value* (&r)[6]) {
       if (W == 1) {
         Value* p = B_.CreateInBoundsGEP(f32_, data, B_.CreateSExt(idx, i64_));
         for (int q = 0; q < 6; ++q)
@@ -3073,6 +3253,14 @@ private:
       r[4] = shLo(u0, u1);
       r[5] = shHi(u0, u1);
     };
+    auto rows6 = [&](Value* idx, Value* (&r)[6]) {
+      if (!two) return rows8(idx, r);
+      Value* a[6];  // (a pair: each group's 8 lanes' rows)
+      Value* b[6];
+      rows8(half(idx, 0), a);
+      rows8(half(idx, 1), b);
+      for (int q = 0; q < 6; ++q) r[q] = concat(a[q], b[q]);
+    };
     auto poly6 = [&](Value* const (&r)[6], Value* x) {
       Value* e0 = v.add(r[2], r[3]);
       Value* o0 = v.sub(r[2], r[3]);
@@ -3104,7 +3292,7 @@ private:
       Value* r[6];
       rows6(idx, r);
       std::vector<Value*> rr(r, r + 6);
-      rr = when(pk.blend, [&] {
+      rr = whenAny(pk.moving, [&] {
         Value* q[6];
         rows6(v.addi(idx, pk.step), q);
         std::vector<Value*> o(6);
@@ -3116,7 +3304,7 @@ private:
     };
     auto readPair = [&](const Lv& lv, Value* p, const Pick& pk) {
       Value* r0 = readAt(lv.info, p, pk);
-      return when(any(v.gt(lv.w, v.zero())), [&] {
+      return whenAny(v.gt(lv.w, v.zero()), [&] {
         Value* vr = readAt(lv.rich, p, pk);
         return std::vector<Value*>{v.fma(lv.w, v.sub(vr, r0), r0)};
       }, [&] { return std::vector<Value*>{r0}; })[0];
@@ -3194,7 +3382,7 @@ private:
     Value* dadw = v.zero();
     const float kPwSlope = static_cast<float>(-(0.5 - dsp::kPulseMinWidth));
     if (bend) {
-      std::vector<Value*> bc = when(any(v.ne(warp, bendWarp)), [&] {
+      std::vector<Value*> bc = whenAny(v.ne(warp, bendWarp), [&] {
         return std::vector<Value*>{warp, exact8(rt::Exact::Exp, v.mul(warp, v.cf(static_cast<float>(-2.0 * std::numbers::ln2))))};
       }, [&] { return std::vector<Value*>{bendWarp, bendC}; });
       bendWarp = bc[0];
@@ -3282,7 +3470,7 @@ private:
     Value* speedB = v.zero();
     if (mirror) {
       speedB = v.mul(v.abs(v.mul(rateRep, slopeB)), lvScale);
-      val = when(any(v.ne(mix, v.zero())), [&] {
+      val = whenAny(v.ne(mix, v.zero()), [&] {
         Value* vb = readPair(levelsFor(speedB), tb, pk);
         return std::vector<Value*>{v.fma(mix, v.sub(vb, val), val)};
       }, [&] { return std::vector<Value*>{val}; })[0];
@@ -3297,13 +3485,17 @@ private:
     }, [&] { return std::vector<Value*>{valueCore(val, theta, gain)}; })[0];
     Value* out = y;
     if (corr) {
+      // (a pair: each group's ring position, rows and events)
       Value* ringPosP = at(offsetof(St, ringPos));
       Value* ringPos = B_.CreateAlignedLoad(i32_, ringPosP, llvm::Align(4));
-      auto ringRow = [&](Value* slot) {
-        return B_.CreateInBoundsGEP(i8, at(offsetof(St, ring)), B_.CreateMul(B_.CreateZExt(slot, i64_), c64(32)));
+      Value* ringPosP1 = two ? at1(offsetof(St, ringPos)) : nullptr;
+      Value* ringPos1 = two ? B_.CreateAlignedLoad(i32_, ringPosP1, llvm::Align(4)) : nullptr;
+      auto ringRow = [&](Value* base, Value* slot) {
+        return B_.CreateInBoundsGEP(i8, base, B_.CreateMul(B_.CreateZExt(slot, i64_), c64(32)));
       };
-      Value* slotP = ringRow(ringPos);
-      putAt(slotP, v.add(rowAt(slotP), y));
+      Value* slotP = ringRow(at(offsetof(St, ring)), ringPos);
+      Value* slotP1 = two ? ringRow(at1(offsetof(St, ring)), ringPos1) : nullptr;
+      putAt2(slotP, slotP1, v.add(rowAt2(slotP, slotP1), y));
       Value* wrapped = v.band(primed, v.gt(v.abs(d0), half));
       Value* ev = v.bor(wrapped, v.band(primed, v.ne(sub, row(offsetof(St, prevSub)))));
       if (!bend) {
@@ -3319,15 +3511,28 @@ private:
       llvm::MDBuilder md(C_);
       B_.CreateCondBr(any(ev), evB, evDone, md.createBranchWeights(1, 63));
       B_.SetInsertPoint(evB);
-      {
+      Value* prevPsiEv = row(offsetof(St, prevPsi));
+      Value* prevSpAEv = row(offsetof(St, prevSpA));
+      Value* prevSpBEv = row(offsetof(St, prevSpB));
+      for (unsigned h = 0; h < (two ? 2u : 1u); ++h) {
+        llvm::BasicBlock* gB = nullptr;
+        llvm::BasicBlock* gDone = nullptr;
+        Value* evH = two ? this->half(v.pred(ev), h) : nullptr;
+        if (two) {  // this group's events, if it has any
+          gB = llvm::BasicBlock::Create(C_, "wl_group_events", F_);
+          gDone = llvm::BasicBlock::Create(C_, "wl_group_events_done", F_);
+          B_.CreateCondBr(B_.CreateOrReduce(evH), gB, gDone);
+          B_.SetInsertPoint(gB);
+        }
         Value* buf = evBuf();
         auto putEv = [&](uint32_t r, Value* x) {
-          B_.CreateAlignedStore(x, B_.CreateConstInBoundsGEP1_64(i8, buf, r * 32u), llvm::Align(W == 8 ? 32 : 4));
+          if (two) x = this->half(x, h);
+          B_.CreateAlignedStore(x, B_.CreateConstInBoundsGEP1_64(i8, buf, r * 32u), llvm::Align(W >= 8 ? 32 : 4));
         };
         putEv(dsp::kEvPhi, phi);
         putEv(dsp::kEvPrevPhi, prevPhi);
         putEv(dsp::kEvPsi, psi);
-        putEv(dsp::kEvPrevPsi, row(offsetof(St, prevPsi)));
+        putEv(dsp::kEvPrevPsi, prevPsiEv);
         putEv(dsp::kEvWrapped, wrapped);
         putEv(dsp::kEvS, s);
         putEv(dsp::kEvWarp, warp);
@@ -3337,24 +3542,33 @@ private:
         putEv(dsp::kEvRate, rate);
         putEv(dsp::kEvSpeedA, speedA);
         putEv(dsp::kEvSpeedB, speedB);
-        putEv(dsp::kEvPrevSpeedA, row(offsetof(St, prevSpA)));
-        putEv(dsp::kEvPrevSpeedB, row(offsetof(St, prevSpB)));
+        putEv(dsp::kEvPrevSpeedA, prevSpAEv);
+        putEv(dsp::kEvPrevSpeedB, prevSpBEv);
         putEv(dsp::kEvDw, dW);
         putEv(dsp::kEvPsiRate0, v.mul(incDir, s));
         putEv(dsp::kEvPd, pd);
         putEv(dsp::kEvDrive, drive);
         putEv(dsp::kEvBias, bias);
         Value* bits = W == 1 ? c32(1)
-                             : B_.CreateZExt(B_.CreateBitCast(v.pred(ev), llvm::Type::getInt8Ty(C_)), i32_);
+                             : B_.CreateZExt(B_.CreateBitCast(two ? evH : v.pred(ev), llvm::Type::getInt8Ty(C_)), i32_);
         llvm::FunctionType* ty = llvm::FunctionType::get(void_, {ptr_, ptr_, i32_, i32_}, false);
-        callPtr(ty, tabLoad(reinterpret_cast<const void*>(&dsp::wavetableLiveIrEvents)), {sp, buf, bits, c32(mode)});
+        callPtr(ty, tabLoad(reinterpret_cast<const void*>(&dsp::wavetableLiveIrEvents)), {h ? sp1 : sp, buf, bits, c32(mode)});
+        if (two) {
+          B_.CreateBr(gDone);
+          B_.SetInsertPoint(gDone);
+        }
       }
       B_.CreateBr(evDone);
       B_.SetInsertPoint(evDone);
-      Value* outP = ringRow(B_.CreateAnd(B_.CreateAdd(ringPos, c32(dsp::kLiveCorrHalf)), c32(7)));
-      out = rowAt(outP);
-      putAt(outP, v.zero());
+      auto outRow = [&](Value* base, Value* pos) {
+        return ringRow(base, B_.CreateAnd(B_.CreateAdd(pos, c32(dsp::kLiveCorrHalf)), c32(7)));
+      };
+      Value* outP = outRow(at(offsetof(St, ring)), ringPos);
+      Value* outP1 = two ? outRow(at1(offsetof(St, ring)), ringPos1) : nullptr;
+      out = rowAt2(outP, outP1);
+      putAt2(outP, outP1, v.zero());
       B_.CreateAlignedStore(B_.CreateAnd(B_.CreateAdd(ringPos, c32(1)), c32(7)), ringPosP, llvm::Align(4));
+      if (two) B_.CreateAlignedStore(B_.CreateAnd(B_.CreateAdd(ringPos1, c32(1)), c32(7)), ringPosP1, llvm::Align(4));
       put(offsetof(St, prevSub), sub);
       put(offsetof(St, prevSpA), speedA);
       put(offsetof(St, prevSpB), speedB);
@@ -3363,8 +3577,8 @@ private:
     put(offsetof(St, prevPhase), phi);
     put(offsetof(St, primed), v.ones());
     if (bend) {  // (a cache: every lane's, as the 8-lane run keeps it)
-      B_.CreateAlignedStore(bendWarp, at(offsetof(St, bendW)), llvm::Align(al));
-      B_.CreateAlignedStore(bendC, at(offsetof(St, bendC)), llvm::Align(al));
+      store2(bendWarp, at(offsetof(St, bendW)), two ? at1(offsetof(St, bendW)) : nullptr);
+      store2(bendC, at(offsetof(St, bendC)), two ? at1(offsetof(St, bendC)) : nullptr);
     }
     // a.last: the controls' values become the previous ones (this frame's inputs).
     for (uint32_t c = 0; c < 6; ++c) put(prevCtlOff(c), ctlIn[c]);
@@ -4758,6 +4972,12 @@ private:
   // SW.J1: PQ_JIT_INLINE_CURVES=0 calls the curve kernel in loops instead (a benchmark's A/B; read once per compile).
   const bool curvesInlineOn_ = [] {
     const char* e = std::getenv("PQ_JIT_INLINE_CURVES");
+    return e == nullptr || *e != '0';
+  }();
+  // SW.J5: PQ_JIT_PAIR_FRAMES=0 keeps a voice stage with inline curves / Wavetable frames in a per-sample loop from its
+  // pair function, as before SW.J5 (an A/B switch; read once per compile).
+  const bool pairFramesOn_ = [] {
+    const char* e = std::getenv("PQ_JIT_PAIR_FRAMES");
     return e == nullptr || *e != '0';
   }();
   // SW.J2: PQ_JIT_INLINE_WAVETABLE=0 calls the live Wavetable's step in loops instead (an A/B switch; read once per compile).
