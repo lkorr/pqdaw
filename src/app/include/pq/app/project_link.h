@@ -1359,6 +1359,12 @@ private:
   std::unordered_map<uint32_t, uint32_t> levelBus_;
   std::unordered_map<std::string, uint32_t> tapBus_;  // T4.7: "<device id>:<param>" → its tap bus (published layout)
   uint64_t layoutSerial_ = 0;                         // bumped with every new bus map (readLevels drops its pending)
+  // SW.P1: readModulationNow's last query resolved to buses (at modSerial_): the ghosts ask for the same targets every
+  // frame; a string key built and hashed per target per frame was a sixth of the UI thread's busy time while playing.
+  std::vector<views::ModTarget> modQuery_;
+  std::vector<uint32_t> modBuses_;
+  std::vector<engine::BusLevel> modLevels_;
+  uint64_t modSerial_ = ~0ull;
   uint32_t nextParam_ = 0, nextSlot_ = 0;
   uint32_t paramCapacity_ = 0;  // M4: the engine's param block (grows: reserveProjectParams)
   bool paramsExhausted_ = false;  // kMaxProjectParams reached (the status line says so once)

@@ -3494,13 +3494,26 @@ void ProjectLink::readModulation(std::span<const views::ModTarget> targets, std:
 // bug-mod-ghost: the taps' latest values only (ProjectProgram::readLatest: no reset, no accumulation), for the ghosts.
 void ProjectLink::readModulationNow(std::span<const views::ModTarget> targets, std::span<views::ModSweep> out) noexcept {
   const size_t n = std::min(targets.size(), out.size());
-  std::vector<uint32_t> buses(n, kNone);
-  std::vector<engine::BusLevel> levels(n);
+  std::vector<uint32_t>& buses = modBuses_;
+  std::vector<engine::BusLevel>& levels = modLevels_;
   {
     std::lock_guard lock(mutex_);  // (the map and the program's published layout change together)
-    for (size_t i = 0; i < n; ++i)
-      if (auto it = tapBus_.find(std::to_string(targets[i].device.value) + ":" + targets[i].param); it != tapBus_.end())
-        buses[i] = it->second;
+    // SW.P1: resolved again only for a new layout or another query (one compare per target otherwise).
+    bool same = modSerial_ == layoutSerial_ && modQuery_.size() == n;
+    for (size_t i = 0; same && i < n; ++i) same = modQuery_[i].device == targets[i].device && modQuery_[i].param == targets[i].param;
+    if (!same) {
+      modSerial_ = layoutSerial_;
+      modQuery_.assign(targets.begin(), targets.begin() + static_cast<std::ptrdiff_t>(n));
+      buses.assign(n, kNone);
+      std::string key;
+      for (size_t i = 0; i < n; ++i) {
+        key = std::to_string(targets[i].device.value);
+        key += ':';
+        key += targets[i].param;
+        if (auto it = tapBus_.find(key); it != tapBus_.end()) buses[i] = it->second;
+      }
+    }
+    levels.assign(n, engine::BusLevel{});
     if (engine::ProjectProgram* program = engine_->program(); program != nullptr) program->readLatest(buses, levels);
   }
   const bool asleep = engine_->asleep();
