@@ -287,6 +287,7 @@ private:
   std::vector<Mark> marks_;
   uint64_t layoutGen_ = 1, tileLayout_ = 0;
   const ui::Theme* tileTheme_ = nullptr;
+  ui::Rgba tilePlate_ = 0;  // a round panel's plate: its bottom element's mean colour over the body
   bool tiled_ = false;
   std::unique_ptr<ui::DrawList> markList_;  // the elements painted into to average their colour
   void paintTile(ui::FacePainter& p, const FaceEnv& env);

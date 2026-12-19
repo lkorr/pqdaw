@@ -812,6 +812,11 @@ void GroupPanelFace::paintTile(ui::FacePainter& p, const FaceEnv& env) {
       Element& e = *elements_[big[k].second];
       if (const Rgba c = meanColour(e, ee); ui::alphaOf(c) != 0) marks_.push_back({e.rect(), c});
     }
+    // A round panel's plate is its bottom element (a dial's face, its glyph): the plate takes that element's colour.
+    tilePlate_ = th.face.body;
+    if (round_ && !elements_.empty())
+      if (const Rgba c = meanColour(*elements_[0], ee); ui::alphaOf(c) != 0)
+        tilePlate_ = ui::lerp(th.face.body, c | 0xFF000000u, static_cast<float>(ui::alphaOf(c)) / 255.0f);
   }
   // Device px, whole pixels, plain quads (a tile is a few px: no corners or anti-aliasing to see): the frame (the rim's
   // colour when selected or hovered), the plate inside it one px in, a title bar along the top, the marks.
@@ -827,7 +832,7 @@ void GroupPanelFace::paintTile(ui::FacePainter& p, const FaceEnv& env) {
     const Rect b = dev({roundShape_.centre.x - rx, roundShape_.centre.y - ry, roundShape_.centre.x + rx, roundShape_.centre.y + ry});
     const float rr = 0.5f * std::min(b.x1 - b.x0, b.y1 - b.y0);
     dl.addRoundedRectFilled(b, rr, rim);
-    if (b.x1 - b.x0 > 2.0f && b.y1 - b.y0 > 2.0f) dl.addRoundedRectFilled({b.x0 + 1.0f, b.y0 + 1.0f, b.x1 - 1.0f, b.y1 - 1.0f}, rr - 1.0f, th.face.body);
+    if (b.x1 - b.x0 > 2.0f && b.y1 - b.y0 > 2.0f) dl.addRoundedRectFilled({b.x0 + 1.0f, b.y0 + 1.0f, b.x1 - 1.0f, b.y1 - 1.0f}, rr - 1.0f, tilePlate_);
   } else {
     const Rect b = dev({0.0f, 0.0f, ws.x, ws.y});
     dl.addRectFilled(b, rim);
