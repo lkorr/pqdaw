@@ -264,6 +264,70 @@ patch V {
   CHECK(energy > 1.0);
 }
 
+// SW.J1: the JIT generates a curve inline inside a per-sample loop for one-segment Linear / Exp / pure-exp data in
+// every mode, with a step and a dB conversion's absence; anything else calls the kernel. A voice feedback loop through
+// two curves, the data published to each form in turn (every one of them while the loop runs): interpreter == JIT.
+TEST_CASE("curve atom inline in a per-sample voice loop (SW.J1): every form the JIT inlines or calls, interpreter == JIT") {
+  const Compiled c = compileText(R"(
+patch VL {
+  out y : audio voice
+  s = z1(fb)
+  ph = phasor(voice.hz)
+  w = curve(s * 3.7 + ph * 0.5 - 0.4, 1, 1)
+  fb = curve(frac(w * 0.3 + ph * 0.25 + 0.013) * 2 - 1, 0, 2) * 0.0004
+  y = fb * gate_to_real(voice.gate)
+}
+)");
+  auto wrapStep = [] {
+    dsp::Curve k = dsp::curvePreset(dsp::CurvePreset::Linear, -0.5, 1.5);
+    k.mode = dsp::CurveMode::Wrap;
+    k.step = 0.05;
+    return k;
+  };
+  auto octave = [] { return dsp::curvePreset(dsp::CurvePreset::Octave, 20.0, 2000.0); };  // the pure exp
+  const dsp::Curve forms[] = {exp0(), wrapStep(), octave(), mixed16(), gainDb(), dsp::curvePreset(dsp::CurvePreset::Linear, 0.0, 1.0)};
+  constexpr uint32_t kBlock = 64, kBlocks = 6 * 8, kGroups = 1;
+  std::vector<float> mix[2];
+  uint64_t violations = 0;
+  for (int backend = 0; backend < 2; ++backend) {
+    CAPTURE(backend);
+    Rig rig(wrapStep(), exp0());
+    auto img = buildImage(backend, c.sched, rig.res, kBlock, kGroups);
+    REQUIRE_MESSAGE(img.ok(), (img.ok() ? "" : img.error().message));
+    eng::VoiceEngine ve;
+    eng::VoiceConfig cfg;
+    cfg.maxVoices = 8;
+    REQUIRE(ve.prepare(img->get(), cfg).ok());
+    eng::EventBuffer buf(64);
+    for (uint32_t b = 0; b < kBlocks; ++b) {
+      if (b % 8 == 4) {  // slot 1 and slot 2 each take the next form
+        rig.a->publish(dsp::compileCurve(forms[(b / 8) % 6]), rig.rec);
+        rig.b->publish(dsp::compileCurve(forms[(b / 8 + 3) % 6]), rig.rec);
+        rig.rec.collect();
+      }
+      buf.clear();
+      if (b == 0)
+        for (uint32_t v = 0; v < 3; ++v) buf.push(eng::noteOn(v, v + 1, 110.0f + 71.0f * v, 0.7f));
+      eng::ProcessContext ctx;
+      ctx.frames = kBlock;
+      ctx.sampleRate = 48000.0;
+      ctx.sampleTime = static_cast<int64_t>(b) * kBlock;
+      ctx.events = &buf.list();
+      violations += pq::alloc_trap::countRtViolations([&] {
+        pq::DenormalGuard dg;
+        ve.process(ctx);
+      });
+      rig.rec.quiescent(rig.reader);
+      mix[backend].insert(mix[backend].end(), ve.mix(0), ve.mix(0) + kBlock);
+    }
+  }
+  CHECK(violations == 0);
+  CHECK(sameBits(mix[0], mix[1]));
+  double energy = 0.0;
+  for (const float v : mix[1]) energy += std::fabs(v);
+  CHECK(energy > 0.0);
+}
+
 // PF.1: the cache key hashes whether an op has a resource, not its slot (code reaches the resource through its
 // pointer-table slot). Units that differ only in which curve slots they read share one compiled code, each image reads
 // its own curves, and the shared images compute exactly what separately compiled images (and the interpreter) compute.

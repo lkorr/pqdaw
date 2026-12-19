@@ -30,6 +30,7 @@
 #include "pq/core/fast_math.h"
 #include "pq/dsp/atom_state.h"
 #include "pq/dsp/atoms.h"
+#include "pq/dsp/curve.h"
 #include "pq/engine/newton.h"
 #include "runtime.h"
 
@@ -2601,6 +2602,10 @@ private:
       emitWavetableSine(i, fr);
       return;
     }
+    if (curveInline(i) && !(rampMode_ && opReadsRamps(i))) {
+      emitCurveInline(i, fr);
+      return;
+    }
     if (const dsp::KernelFramePair fp = framePairOf(i); fp.step != nullptr) {
       if (fp.prepare != nullptr) {  // at the block's first frame (the loop's frames start there: not a bounded one)
         llvm::BasicBlock* prep = llvm::BasicBlock::Create(C_, "frame_prepare", F_);
@@ -2646,6 +2651,118 @@ private:
     }
     return p;
   }
+  // SW.J1: a driven control's `curve` called a frame at a time in a per-sample Loop region (a feedback loop through a
+  // control's cable, run at an oversampled region's inner rate: the ticket 12-17_23-52-58 patch's Frequency) is
+  // generated inline for its common forms — one segment (Linear, Exp or the pure exp), any mode and step, no dB
+  // conversion — with the kernel's operations (kernels_curve.cpp evalOne: the same clamps, fmas, pq::accurateExpm1's
+  // template generated inline, the pure exp's SVML exp through rt::Exact; so the same bits). The slot's data is read
+  // each frame (a publish between frames is seen as
+  // the kernel would see it); any other form calls the kernel's per-frame step. A call costs ~25 ns a frame (the
+  // KernelArgs, the spills of every live vector around it) against ~1 ns of arithmetic for a Linear curve.
+  bool curveInline(uint32_t i) const {
+    const g::Op& op = s_.ops[i];
+    if (!curvesInlineOn_ || op.kind != g::OpKind::Kernel || op.kernel != Atom::Curve || body_[i] || L_.opInfo[i] == g::kNone) return false;
+    if (op.numIn < 2 || s_.inputs(op)[1].kind != g::Operand::Kind::Const) return false;
+    const g::Region& reg = s_.regions[regionOf(i)];
+    if (reg.kind != g::RegionKind::Loop || !perFrame(reg)) return false;
+    if (voice_ && o_.scalarLanes) return false;
+    return voice_ ? (vw_ == 8 || vw_ == 16) && op.lanes == 8 : op.lanes == 1;
+  }
+  void emitCurveInline(uint32_t i, const Frame& fr) {
+    const g::Op& op = s_.ops[i];
+    const auto ins = s_.inputs(op);
+    llvm::Type* i8 = llvm::Type::getInt8Ty(C_);
+    Vx v(B_, fr.w);
+    IrScope scope(v);
+    Value* x = read(ins[0], fr);  // before the branch: both paths' frames see it
+    const bool convert = s_.constants[ins[1].index].value != 0.0f;
+    // The data (CurveSlot::acquire: an acquire load, a plain load on x86).
+    llvm::LoadInst* dl = B_.CreateAlignedLoad(ptr_, B_.CreateConstInBoundsGEP1_64(i8, tabSlot(L_.opInfo[i]), dsp::CurveSlot::pointerOffset()), llvm::Align(8));
+    dl->setAtomic(llvm::AtomicOrdering::Acquire);
+    Value* D = dl;
+    auto u32At = [&](std::size_t off) { return B_.CreateAlignedLoad(i32_, B_.CreateConstInBoundsGEP1_64(i8, D, off), llvm::Align(4)); };
+    auto f32At = [&](std::size_t off) {
+      return splatScalar(B_.CreateAlignedLoad(f32_, B_.CreateConstInBoundsGEP1_64(i8, D, off), llvm::Align(4)), fr.w);
+    };
+    using CD = dsp::CurveData;
+    llvm::BasicBlock* check = llvm::BasicBlock::Create(C_, "curve_check", F_);
+    llvm::BasicBlock* lin = llvm::BasicBlock::Create(C_, "curve_lin", F_);
+    llvm::BasicBlock* ex = llvm::BasicBlock::Create(C_, "curve_exp", F_);
+    llvm::BasicBlock* pe = llvm::BasicBlock::Create(C_, "curve_pexp", F_);
+    llvm::BasicBlock* slow = llvm::BasicBlock::Create(C_, "curve_call", F_);
+    llvm::BasicBlock* join = llvm::BasicBlock::Create(C_, "curve_join", F_);
+    llvm::MDBuilder md(C_);
+    B_.CreateCondBr(B_.CreateICmpNE(D, llvm::ConstantPointerNull::get(llvm::cast<llvm::PointerType>(ptr_))), check, slow,
+                    md.createBranchWeights(63, 1));
+    // One segment and no conversion it would apply (the mode and the step are selects below).
+    B_.SetInsertPoint(check);
+    Value* ok = B_.CreateICmpEQ(u32At(offsetof(CD, segments)), c32(1));
+    if (convert)
+      ok = B_.CreateAnd(ok, B_.CreateICmpNE(u32At(offsetof(CD, output)), c32(static_cast<uint32_t>(dsp::CurveOutput::DbToGain))));
+    // (runShape: the pure exp first, then the shape every segment shares)
+    Value* shape = B_.CreateSelect(B_.CreateICmpNE(u32At(offsetof(CD, pureExp)), c32(0)), c32(0xFFu), u32At(offsetof(CD, single)));
+    shape = B_.CreateSelect(ok, shape, c32(0xFEu));
+    // evalOne's position and sign per mode (Wrap: frac below 1; Signed: |x| and its sign; Clip / other: the clamp;
+    // NaN → 0 in each), then its step: computed before the branch (the shapes share them).
+    Value* mode = u32At(offsetof(CD, mode));
+    Value* isWrap = B_.CreateICmpEQ(mode, c32(static_cast<uint32_t>(dsp::CurveMode::Wrap)));
+    Value* isSigned = B_.CreateICmpEQ(mode, c32(static_cast<uint32_t>(dsp::CurveMode::Signed)));
+    Value* one = v.cf(1.0f);
+    Value* pClip = v.min(v.max(x, v.zero()), one);
+    Value* pWrap = v.max(v.min(v.sub(x, v.floor(x)), v.cf(0.99999994f)), v.zero());
+    Value* pSigned = v.max(v.min(v.abs(x), one), v.zero());
+    Value* sign = v.select(v.gt(x, v.zero()), one, v.select(v.lt(x, v.zero()), v.cf(-1.0f), v.zero()));
+    Value* pos = B_.CreateSelect(isWrap, pWrap, B_.CreateSelect(isSigned, pSigned, pClip));
+    llvm::SwitchInst* sw = B_.CreateSwitch(shape, slow, 3);
+    sw->addCase(llvm::cast<llvm::ConstantInt>(c32(static_cast<uint32_t>(dsp::CurveShape::Linear))), lin);
+    sw->addCase(llvm::cast<llvm::ConstantInt>(c32(static_cast<uint32_t>(dsp::CurveShape::Exp))), ex);
+    sw->addCase(llvm::cast<llvm::ConstantInt>(c32(0xFFu)), pe);
+    B_.SetInsertPoint(lin);
+    Value* yLin = v.fma(f32At(offsetof(CD, b)), pos, f32At(offsetof(CD, a)));
+    llvm::BasicBlock* linEnd = B_.GetInsertBlock();
+    B_.CreateBr(join);
+    B_.SetInsertPoint(ex);
+    Value* yExp = v.fma(f32At(offsetof(CD, b)), pq::detail::fm::expm1<IrS>(v.mul(f32At(offsetof(CD, c)), pos)),
+                        f32At(offsetof(CD, a)));
+    llvm::BasicBlock* exEnd = B_.GetInsertBlock();
+    B_.CreateBr(join);
+    B_.SetInsertPoint(pe);
+    Value* yPe = v.mul(f32At(offsetof(CD, a)), exact(rt::Exact::Exp, v.mul(f32At(offsetof(CD, c)), pos), nullptr, fr.w));
+    llvm::BasicBlock* peEnd = B_.GetInsertBlock();
+    B_.CreateBr(join);
+    B_.SetInsertPoint(join);
+    llvm::PHINode* yShape = B_.CreatePHI(v.fT(), 3);
+    yShape->addIncoming(yLin, linEnd);
+    yShape->addIncoming(yExp, exEnd);
+    yShape->addIncoming(yPe, peEnd);
+    Value* yInl = B_.CreateSelect(isSigned, v.mul(yShape, sign), yShape);
+    Value* stepF = B_.CreateAlignedLoad(f32_, B_.CreateConstInBoundsGEP1_64(i8, D, offsetof(CD, step)), llvm::Align(4));
+    Value* stepped = v.mul(v.floor(v.fma(yInl, f32At(offsetof(CD, invStep)), v.cf(0.5f))), splatScalar(stepF, fr.w));
+    yInl = B_.CreateSelect(B_.CreateFCmpOGT(stepF, llvm::ConstantFP::get(f32_, 0.0)), stepped, yInl);
+    llvm::BasicBlock* inlEnd = B_.GetInsertBlock();
+    llvm::BasicBlock* done = llvm::BasicBlock::Create(C_, "curve_done", F_);
+    B_.CreateBr(done);
+    // Any other form: the kernel's per-frame step (it writes the output buffer).
+    B_.SetInsertPoint(slow);
+    if (const dsp::KernelFramePair fp = framePairOf(i); fp.step != nullptr) {
+      callWhich_ = 2;
+      emitCall(i, fr.t, c32(1));
+      callWhich_ = 0;
+    } else {
+      emitCall(i, fr.t, c32(1));
+    }
+    const Frame plain{fr.t, fr.w, nullptr, fr.hoist, fr.mask};
+    Value* ySlow = loadBlk(s_.outputsOf(op)[0], plain);
+    llvm::BasicBlock* slowEnd = B_.GetInsertBlock();
+    B_.CreateBr(done);
+    B_.SetInsertPoint(done);
+    llvm::PHINode* y = B_.CreatePHI(v.fT(), 2);
+    y->addIncoming(yInl, inlEnd);
+    y->addIncoming(ySlow, slowEnd);
+    ++res_.curvesInline;
+    write(i, 0, y, fr);
+  }
+
   // The pair's prepare / step (callWhich_ 1 / 2) for Spl mask `mask`.
   const void* pairFn(const g::Op& op, uint32_t mask) const {
     const dsp::KernelFramePair p = dsp::findKernelFramePair(op.kernel, op.lanes, mask);
@@ -4014,6 +4131,11 @@ private:
   // CP.4: PQ_JIT_FRAME_PAIRS=0 compiles the kernels' own calls instead (a benchmark's A/B; read once per compile).
   const bool framePairsOn_ = [] {
     const char* e = std::getenv("PQ_JIT_FRAME_PAIRS");
+    return e == nullptr || *e != '0';
+  }();
+  // SW.J1: PQ_JIT_INLINE_CURVES=0 calls the curve kernel in loops instead (a benchmark's A/B; read once per compile).
+  const bool curvesInlineOn_ = [] {
+    const char* e = std::getenv("PQ_JIT_INLINE_CURVES");
     return e == nullptr || *e != '0';
   }();
   std::map<std::tuple<int, uint32_t, unsigned>, Value*> inv_;

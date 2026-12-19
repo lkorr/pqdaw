@@ -137,7 +137,9 @@ struct S8 {
   static F exactExp(F x) noexcept { return _mm256_exp_ps(x); }
   static F exactLog(F x) noexcept { return _mm256_log_ps(x); }
   static F exactPow(F a, F b) noexcept { return _mm256_pow_ps(a, b); }
-  static F exactExpm1(F x) noexcept { return _mm256_expm1_ps(x); }  // GU.1: the curve atom
+  // GU.1: the curve atom. SW.J1: pq::accurateExpm1 (≤ 2.5e-7 relative, ~4× cheaper than SVML expm1 and the same
+  // template the JIT generates inline: pq/core/fast_math.h detail::fm::expm1).
+  static F exactExpm1(F x) noexcept { return accurateExpm1(x); }
   static F exactLog1p(F x) noexcept { return _mm256_log1p_ps(x); }
 
   // Unit conversions in double (correctly rounded to float in practice). f(d) maps __m256d → __m256d.

@@ -137,6 +137,40 @@ TEST_CASE("fast_math: fastExp2 special values") {
   CHECK(pq::fastExp2(-126.0f) == std::ldexp(1.0f, -126));
 }
 
+// SW.J1: the curve atom's expm1 (relative to the result everywhere: near 0, where e^x − 1 cancels, too).
+TEST_CASE("fast_math: accurateExpm1 relative error over [-87.5, 88.7]") {
+  std::vector<float> xs = linspace(-87.5f, 88.7f, 3'000'000);
+  append(xs, withNegatives(bitSweep(1e-30f, 1.0f, 997)));  // dense near 0
+  append(xs, linspace(-0.4f, 0.4f, 1'000'000));              // across the k = 0 / ±1 boundaries (±ln2/2)
+  const auto s = sweep(xs, [](float x) { return pq::accurateExpm1(x); }, [](__m256 x) { return pq::accurateExpm1(x); },
+                       [](float x, float y) { return absRel(y, std::expm1(static_cast<double>(x))); });
+  report("accurateExpm1", s);
+  CHECK(s.simdMismatches == 0);
+  CHECK(s.maxRel <= pq::kExpm1MaxRelErr);
+}
+
+TEST_CASE("fast_math: accurateExpm1 special values") {
+  CHECK(pq::accurateExpm1(0.0f) == 0.0f);
+  CHECK(pq::accurateExpm1(-kInf) == -1.0f);
+  CHECK(pq::accurateExpm1(-100.0f) == -1.0f);
+  CHECK(pq::accurateExpm1(-87.5f) == -1.0f);
+  CHECK(pq::accurateExpm1(kInf) == kInf);
+  CHECK(pq::accurateExpm1(89.0f) == kInf);
+  CHECK(std::isfinite(pq::accurateExpm1(88.7f)));
+  CHECK(std::isnan(pq::accurateExpm1(kNaN)));
+  CHECK(std::isnan(_mm256_cvtss_f32(pq::accurateExpm1(_mm256_set1_ps(kNaN)))));
+  CHECK(pq::accurateExpm1(1e-30f) == 1e-30f);
+  // Monotone across the reduction's seams (k changes at ±ln2/2 + k·ln2).
+  float prev = pq::accurateExpm1(-20.0f), firstDrop = 0.0f;
+  int drops = 0;
+  for (float x = -20.0f; x <= 20.0f; x += 1e-4f) {
+    const float y = pq::accurateExpm1(x);
+    if (y < prev && drops++ == 0) firstDrop = x;
+    prev = y;
+  }
+  CHECK_MESSAGE(drops == 0, "first drop at x " << firstDrop);
+}
+
 TEST_CASE("fast_math: fastLog2 absolute error over all positive normal floats" * doctest::test_suite("slow")) {
   std::vector<float> xs = bitSweep(std::numeric_limits<float>::min(), std::numeric_limits<float>::max(), 401);
   const auto s = sweep(xs, [](float x) { return pq::fastLog2(x); }, wLog2,

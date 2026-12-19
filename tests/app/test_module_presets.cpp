@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <memory>
 #include <string>
@@ -142,10 +143,14 @@ TEST_CASE("GU.4 modules: the presets render as the meta modules (PA diff 0, VCA 
       CHECK(devicesOf(*s, "meta:phase_acc").empty());
       CHECK(devicesOf(*s, "meta:vca").empty());
       CHECK_FALSE(devicesOf(*s, std::string(kGroupDevice)).empty());
-      auto ref = engine::readWav(caseDir(name) / "reference.wav");
-      REQUIRE(ref.ok());
       const golden::Channels a = render(s, false), b = render(s, true);
       CHECK(maxDiff(a, b) == 0.0);
+      // SW.J1: PQ_UPDATE_GOLDENS=1 re-records the PA references (rendered by the meta modules before GU.4; since
+      // SW.J1 the curve's Exp shape uses pq::accurateExpm1, 1 ulp from SVML's: pa_signed's Frequency moved 6e-8).
+      if (const char* up = std::getenv("PQ_UPDATE_GOLDENS"); pa && up != nullptr && *up != '\0' && *up != '0')
+        REQUIRE(engine::writeWav(caseDir(name) / "reference.wav", a, static_cast<uint32_t>(kRate)).ok());
+      auto ref = engine::readWav(caseDir(name) / "reference.wav");
+      REQUIRE(ref.ok());
       const double d = maxDiff(ref->channels, a), peak = peakOf(ref->channels);
       MESSAGE(name << ": peak " << peak << ", error vs the meta module's render " << d << " (" << db(d / std::max(1.0, peak))
                    << " dB of the peak)");

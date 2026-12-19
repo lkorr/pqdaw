@@ -136,6 +136,27 @@ __forceinline Pick<S> pickFrames(const FrameTableView& t, typename S::F u) noexc
   const auto moving = S::ne(w, S::zero());
   return {S::muli(k, stride), S::andi(S::asI(moving), stride), w, S::any(moving)};
 }
+// SW.J1: the same written member by member into `pk` (liveRun: MSVC copied a returned / selected Pick through the
+// stack as 16-byte stores read back by 32-byte loads, a store-forwarding stall on every call, per frame in a loop).
+template <class S>
+__forceinline void pickFramesInto(const FrameTableView& t, typename S::F u, Pick<S>& pk) noexcept {
+  if (t.frames <= 1) {
+    pk.off = S::seti(0);
+    pk.step = S::seti(0);
+    pk.w = S::zero();
+    pk.blend = false;
+    return;
+  }
+  typename S::I k;
+  typename S::F w;
+  detail::ft::framePosition<S>(t, u, k, w);
+  const auto stride = S::seti(static_cast<int32_t>(t.frameStride));
+  const auto moving = S::ne(w, S::zero());
+  pk.off = S::muli(k, stride);
+  pk.step = S::andi(S::asI(moving), stride);
+  pk.w = w;
+  pk.blend = S::any(moving);
+}
 
 // One read at one level (blended between frames when the pick blends). RT-safe.
 template <class S>
@@ -664,12 +685,17 @@ void laneEvents(const FrameTableView& t, const Sink& sink, WarpMode mode, float 
   }
 }
 
-template <class S, WarpMode M, bool kCorr>
-void liveRun(const FrameTableView& t, WavetableLiveState& st, const LiveArgs& a, uint32_t n, float* out) noexcept {
+// kN (SW.J1): a frame count known at compile time (1: the per-frame pair's step, a loop's one frame a call), else 0
+// (n at run time). With kN = 1 the frame loop and the controls' block-end copy fold to straight-line code.
+template <class S, WarpMode M, bool kCorr, uint32_t kN = 0>
+void liveRun(const FrameTableView& t, WavetableLiveState& st, const LiveArgs& a, uint32_t nRun, float* out) noexcept {
   using F = typename S::F;
   constexpr uint32_t W = S::kW;
+  const uint32_t n = kN != 0 ? kN : nRun;
   const bool posSpl = splBit(a.spl, 1);
-  const Pick<S> pkSpl = posSpl ? pickFrames<S>(t, S::load(a.in[1])) : Pick<S>{};
+  // (SW.J1: one Pick written in place: pickFramesInto)
+  Pick<S> pk;
+  if (posSpl) pickFramesInto<S>(t, S::load(a.in[1]), pk);
   const F half = S::set(0.5f);
   {
     // A lane without a previous sample ramps from its first value (its previous-block values are not its own).
@@ -780,7 +806,7 @@ void liveRun(const FrameTableView& t, WavetableLiveState& st, const LiveArgs& a,
     const F speedA =
         S::mul(S::abs(S::fma(S::fma(dadw, dW, S::mul(dadp, dP)), osF, S::mul(rateRep, slopeA))), lvScale);
     const Lv<S> lvA = levelsFor<S>(t, speedA);
-    const Pick<S> pk = posSpl ? pkSpl : pickFrames<S>(t, S::load(a.in[1] + o));
+    if (!posSpl) pickFramesInto<S>(t, S::load(a.in[1] + o), pk);
     F v = readPair<S>(t.data, lvA, ta, pk);
     F speedB = S::zero();
     if constexpr (M == WarpMode::Mirror) {
@@ -1203,10 +1229,14 @@ void liveSparse(const FrameTableSlot::Entry& e, WavetableLiveState& s, const Liv
   }
   alignas(32) float buf[kLiveInputs][kSparseChunk];
   alignas(32) float o1[kSparseChunk];
+  // SW.J1: a lone voice's frames are written as whole vectors (its value in its lane, 0 elsewhere: one store a frame,
+  // no zero fill to overwrite), its inputs read 8 frames a gather; 2+ voices: the zero fill and a store per lane.
+  const __m256i stride8 = _mm256_setr_epi32(0, 8, 16, 24, 32, 40, 48, 56);
   for (uint32_t f0 = 0; f0 < n; f0 += kSparseChunk) {
     const uint32_t c = n - f0 < kSparseChunk ? n - f0 : kSparseChunk;
     float* chunk = out + static_cast<size_t>(f0) * 8;
-    for (uint32_t f = 0; f < c; ++f) _mm256_storeu_ps(chunk + static_cast<size_t>(f) * 8, _mm256_setzero_ps());
+    if (count != 1)
+      for (uint32_t f = 0; f < c; ++f) _mm256_storeu_ps(chunk + static_cast<size_t>(f) * 8, _mm256_setzero_ps());
     for (uint32_t k = 0; k < count; ++k) {
       const uint32_t l = lanes[k];
       LiveArgs a = a0;
@@ -1219,11 +1249,21 @@ void liveSparse(const FrameTableSlot::Entry& e, WavetableLiveState& s, const Liv
           continue;
         }
         const float* src = a0.in[i] + static_cast<size_t>(f0) * 8 + l;
-        for (uint32_t f = 0; f < c; ++f) buf[i][f] = src[static_cast<size_t>(f) * 8];
+        uint32_t f = 0;
+        for (; f + 8 <= c; f += 8) _mm256_store_ps(buf[i] + f, _mm256_i32gather_ps(src + static_cast<size_t>(f) * 8, stride8, 4));
+        for (; f < c; ++f) buf[i][f] = src[static_cast<size_t>(f) * 8];
         a.in[i] = buf[i];
       }
       liveDispatch<S1, true>(e, ls[k], a, c, o1, variant);
-      for (uint32_t f = 0; f < c; ++f) chunk[static_cast<size_t>(f) * 8 + l] = o1[f];
+      if (count == 1) {
+        alignas(32) uint32_t keep[8] = {};
+        keep[l] = 0xFFFFFFFFu;
+        const __m256 m = _mm256_load_ps(reinterpret_cast<const float*>(keep));
+        for (uint32_t f = 0; f < c; ++f)
+          _mm256_storeu_ps(chunk + static_cast<size_t>(f) * 8, _mm256_and_ps(_mm256_broadcast_ss(o1 + f), m));
+      } else {
+        for (uint32_t f = 0; f < c; ++f) chunk[static_cast<size_t>(f) * 8 + l] = o1[f];
+      }
     }
   }
   if (count == 0) return;
@@ -1397,7 +1437,7 @@ void wavetableLivePrepare(const KernelArgs& k) noexcept {  // RT-safe (no alloca
 
 template <class S, WarpMode M, bool kCorr>
 void liveRunVariant(const FrameTableView& t, WavetableLiveState& s, const LiveArgs& a, float* out) noexcept {  // RT-safe
-  liveRun<S, M, kCorr>(t, s, a, 1, out);
+  liveRun<S, M, kCorr, 1>(t, s, a, 1, out);
 }
 template <class S>
 void liveRunOne(uint32_t variant, const FrameTableView& t, WavetableLiveState& s, const LiveArgs& a, float* out) noexcept {
@@ -1440,11 +1480,12 @@ void wavetableLiveStep(const KernelArgs& k) noexcept {  // RT-safe; frames == 1
   const uint32_t variant = s.stepVariant != 0 ? s.stepVariant - 1 : liveVariant(k);
   if constexpr (L == 8) {
     if (sparse && occupied == 1) {  // liveSmall's in-place lane 0: the 1-lane run, the other lanes' outputs 0
-      float* out = k.out[0];
-      _mm256_storeu_ps(out, _mm256_setzero_ps());
+      // SW.J1: the frame (lane 0's value, the other lanes 0) as ONE 32-byte store: the caller (a JIT loop) loads it
+      // as a vector right away, and a 32-byte store followed by a 4-byte one into it cannot be forwarded to that load
+      // (a ~15-cycle stall every frame, 18 % of the ticket loop's own code).
       alignas(32) float o1[8];
       liveRunOne<S1>(variant, e.view, s, a, o1);
-      out[0] = o1[0];
+      _mm256_storeu_ps(k.out[0], _mm256_zextps128_ps256(_mm_load_ss(o1)));
       return;
     }
     liveRunOne<S8>(variant, e.view, s, a, k.out[0]);

@@ -70,6 +70,12 @@ inline constexpr float kFastTanhMaxRelErr = 5.5e-7f;  // measured 4.4e-7
 //              finite: NaN in gives some value in [−π, π] (unspecified), never NaN (an audio signal must not blow up).
 //              One division.
 inline constexpr float kFastAtan2MaxAbsErr = 3.0e-6f;  // the polynomial 1.93e-6 plus the octant's float rounding
+//
+// accurateExpm1(x)  SW.J1: e^x − 1 to float accuracy (not a fast_ approximation: the `curve` atom's Exp shapes, which
+//              were SVML's expm1, ~13 ns per 8 lanes and a call the JIT could not inline in a loop): max relative
+//              error kExpm1MaxRelErr against expm1(double x) over all x with a finite result (relative to the result,
+//              including near 0, where e^x − 1 would cancel). x ≤ −87.5 → −1; x ≥ 88.73 → +inf; NaN → NaN.
+inline constexpr float kExpm1MaxRelErr = 2.5e-7f;  // ≈ 2 ulp
 
 namespace detail::fm {
 
@@ -156,6 +162,33 @@ inline typename S::F exp2(typename S::F x) noexcept {  // RT-safe
   // NaN: truncToInt gives INT_MIN, so scale is finite garbage, but f (and p) are NaN, so the product is NaN.
   const auto scale = S::asF(S::template shl<23>(S::addi(S::truncToInt(n), S::seti(127))));
   return S::mul(p, scale);
+}
+
+// e^x − 1 (SW.J1). k = round(x·log2 e), r = x − k·ln2 (Cody–Waite: ln2's high part has 9 bits, so k·hi is exact),
+// |r| ≤ ln2/2; e^r − 1 = r + r²·P(r), P the Taylor series to r⁶/8! (truncation < 2e-10 relative), then
+// e^x − 1 = 2^k·(e^r − 1) + (2^k − 1) = 2·(s·(e^r − 1) + (s − ½)) with s = 2^(k−1): one fma, exact for k = 0 (the
+// result is e^r − 1 itself: no cancellation near 0), and 2^(k−1) stays a normal float or 0 for k in [−126, 128].
+// x is clamped to [−87.5, 88.75] (constant first: NaN propagates): below, the result rounds to −1; above, it
+// overflows to +inf as the true value does. No branches, no tables, no division.
+template <class S>
+inline typename S::F expm1(typename S::F x) noexcept {  // RT-safe
+  x = S::max(S::set(-87.5f), x);
+  x = S::min(S::set(88.75f), x);
+  const auto k = S::roundNearest(S::mul(x, S::set(1.44269504088896341f)));
+  auto r = S::fnma(k, S::set(0.693359375f), x);
+  r = S::fnma(k, S::set(-2.12194440054690583e-4f), r);
+  auto q = S::set(1.0f / 40320.0f);
+  q = S::fma(q, r, S::set(1.0f / 5040.0f));
+  q = S::fma(q, r, S::set(1.0f / 720.0f));
+  q = S::fma(q, r, S::set(1.0f / 120.0f));
+  q = S::fma(q, r, S::set(1.0f / 24.0f));
+  q = S::fma(q, r, S::set(1.0f / 6.0f));
+  q = S::fma(q, r, S::set(0.5f));
+  const auto e = S::fma(S::mul(r, r), q, r);
+  // NaN: truncToInt gives INT_MIN (s finite garbage) but e is NaN, so the result is NaN.
+  const auto s = S::asF(S::template shl<23>(S::addi(S::truncToInt(k), S::seti(126))));
+  const auto y = S::fma(s, e, S::sub(s, S::set(0.5f)));
+  return S::add(y, y);
 }
 
 // log2(x). Split x = m·2^e with m in [√½, √2) using integer ops on the bit pattern; t = m − 1 (exact);
@@ -295,6 +328,7 @@ inline typename S::F atan2(typename S::F y, typename S::F x) noexcept {  // RT-s
 // ---- Scalar ----------------------------------------------------------------------------------------------------
 // RT-safe. Bit-identical to lane i of the __m256 overloads for the same input.
 inline float fastExp2(float x) noexcept { return _mm_cvtss_f32(detail::fm::exp2<detail::fm::V4>(_mm_set_ss(x))); }
+inline float accurateExpm1(float x) noexcept { return _mm_cvtss_f32(detail::fm::expm1<detail::fm::V4>(_mm_set_ss(x))); }
 inline float fastLog2(float x) noexcept { return _mm_cvtss_f32(detail::fm::log2<detail::fm::V4>(_mm_set_ss(x))); }
 inline float fastSin(float x) noexcept { return _mm_cvtss_f32(detail::fm::sin<detail::fm::V4>(_mm_set_ss(x))); }
 inline float fastSinPi(float h) noexcept { return _mm_cvtss_f32(detail::fm::sinPi<detail::fm::V4>(_mm_set_ss(h))); }
@@ -307,6 +341,7 @@ inline float fastAtan2(float y, float x) noexcept {
 // ---- AVX2 8-wide -------------------------------------------------------------------------------------------------
 // RT-safe. One voice (or sample) per lane.
 inline __m256 fastExp2(__m256 x) noexcept { return detail::fm::exp2<detail::fm::V8>(x); }
+inline __m256 accurateExpm1(__m256 x) noexcept { return detail::fm::expm1<detail::fm::V8>(x); }
 inline __m256 fastLog2(__m256 x) noexcept { return detail::fm::log2<detail::fm::V8>(x); }
 inline __m256 fastSin(__m256 x) noexcept { return detail::fm::sin<detail::fm::V8>(x); }
 inline __m256 fastSinPi(__m256 h) noexcept { return detail::fm::sinPi<detail::fm::V8>(h); }
