@@ -2054,3 +2054,34 @@ Profile after (ship, 1 key): the loop's own generated code 86 % (flat: no instru
 frame pick and fold norm of param-rate inputs are loop-invariant in the generated frame (LLVM hoists them); in the
 kernel a param position's pick is once per call already. What is left is the frame's dependent chain at ×16
 (768 k frames/s per voice group); < 1 % needs the loop's region at a lower rate (the user's open question).
+
+## SW.J3: costs outside feedback loops across the user's projects (pq_bench_patch_cpu, pq_bench_dsp)
+Swept all 89 bug_reports projects of 11-20 … 12-17 (MIDI tracks armed, copies in the scratchpad; 57 load, the rest are
+older schemas / retired keys), then profiled the 12 dearest (ship, PQ_BENCH_SAMPLE + PQ_JIT_MAP, held 3 keys). Top
+costs: the live Wavetable's time-vectorised run (liveRunT) 40 – 69 % in 8 of them (×8 / ×16 regions), its liveSparse
+wrapper 5 – 12 % (two thirds of it the stride-8 de-interleave gathers: memory/gather bound, no cheaper form found), the
+×8 / ×16 converters 6 – 9 %, a 1-lane svf cascade 46 % in 11-28_18-14-29, convolution (pffft) 30 – 45 % in the two small
+convolution projects, the ticket's per-sample loop 85 % (SW.J1/J2's). Tested and dropped: engine block 64 vs 256 (the
+×16 buffers spill L2; no measurable change: compute bound), emulated gathers (slower than vgatherdps here), a forced
+inline sinPi (MSVC's link-time inliner then left liveRunT's control a call: +12 % in ship).
+Kept: (1) liveRunT reads its 6-tap rows from one 8-float (d ≤ 2) or 16-float (d ≤ 10) window by lane permutes when the
+8 frames' indices allow (77 % of reads in the CP.2 ticket), a held position's frame blend on the window; (2) its level
+pick broadcast when the 8 frames share a bucket; (3) the fold / drive norms once per frame; (4) the 1-lane half-band
+up / down with A0 | A1 in one SSE register. All bit for bit (tests: CP.2 time-vectorised == 8-lane, oversample 1-lane ==
+8-lane lanes). Measured pinned to one core with its HT sibling held by a pause loop (the spread fell from ±15 % to ±2 %),
+base = 609f1b54 and SW.J3 built from one tree, min of 3 – 4 runs, thread CPU %, 3 keys held.
+
+| Date | Commit | Row | before → after | Notes |
+|---|---|---|---|---|
+| 2026-12-19 | SW.J3 | wavelive/region os 16 (ticket CP.2, 1 / 3 / 8 of 8) | 288 / 777 / 1716 → 270 / 734 / 1623 ns per base frame | ship, pinned; release (the user's exe) 360 / 927 → 316 / 828 |
+| 2026-12-19 | SW.J3 | wavelive/atom os 8 (pd + fold + drive + bias) | 1045 → 996 | |
+| 2026-12-19 | SW.J3 | oversample/up L1 ×2 / ×4 / ×8 / ×16 | 4.46 / 8.3 / 13.8 / 20.6 → 2.22 / 4.3 / 9.2 / 13.2 ns per base sample | ship, pinned; 8-lane rows unchanged |
+| 2026-12-19 | SW.J3 | oversample/down L1 ×2 / ×4 / ×8 / ×16 | 5.0 / 11.2 / 16.7 / 25.9 → 2.7 / 6.0 / 12.1 / 20.7 | |
+| 2026-12-19 | SW.J3 | projects, release (the app's preset), 3 keys | 16-37-20 4.90 → 4.58, 17-05-46 4.42 → 4.24, 16-26-17 2.48 → 2.33, 16-25-09 2.53 → 2.45, 23-31-59 2.07 → 1.92, 19-08-54 2.38 → 2.25, 14-49-46 1.77 → 1.58 % | −3 … −11 %; ticket 23-52-58 10.4 → 10.1, plugin / svf / convolution projects within ±2 % |
+| 2026-12-19 | SW.J3 | projects, ship, 3 keys | 16-37-20 4.69 → 4.60, 16-26-17 2.26 → 2.20, 16-25-09 2.24 → 2.15, 14-49-46 1.77 → 1.68 % | −2 … −5 %; the rest within ±2 % (LTCG inlines liveRunT differently: the kernel's ship gain is smaller) |
+
+What is left: the live Wavetable's frame at ×8 / ×16 is ≈ 45 cycles of dependent arithmetic per oversampled frame
+(phase, warp division, pd's and fold's sines, level choice, 6-tap reads, corrections) and the projects run it at
+384 – 768 k frames/s per voice; no restructuring of the kernel found more than ~10 %. The large levers are the rate the
+live region runs at (the user's open question) and, for 11-28_18-14-29, a lane-wavefront 1-lane svf cascade (sections
+in SIMD lanes, a frame skew per section; needs the y = A·x + B·ic1 + C·ic2 form: not bit for bit; not done).
