@@ -226,6 +226,37 @@ void DrawList::appendTransformed(const DrawList& src, Vec2 offset, float scale) 
   blend_ = keepBlend;
 }
 
+void DrawList::appendRecorded(std::span<const Vertex> vtx, std::span<const uint32_t> idx, std::span<const DrawCmd> cmds) {
+  assert(vtxWrite_ == vtx_.data() + vtx_.size() && idxWrite_ == idx_.data() + idx_.size() &&
+         "previous primReserve not fully written");
+  const uint32_t nv = static_cast<uint32_t>(vtx.size());
+  if (nv == 0 || cmds.empty()) return;
+  const uint32_t base = vtxCurrentIdx();
+  std::memcpy(vtx_.grow(nv), vtx.data(), sizeof(Vertex) * nv);
+  vtxWrite_ = vtx_.data() + vtx_.size();
+  const TextureId keepTex = texture_;
+  const BlendMode keepBlend = blend_;
+  const uint32_t keepDepth = clipDepth_;
+  const ClipRect cur = clipStack_[clipDepth_];
+  for (const DrawCmd& sc : cmds) {
+    if (sc.idxCount == 0) continue;
+    const ClipRect c{std::max(cur.x0, sc.clip.x0), std::max(cur.y0, sc.clip.y0), std::min(cur.x1, sc.clip.x1), std::min(cur.y1, sc.clip.y1)};
+    if (c.x1 <= c.x0 || c.y1 <= c.y0) continue;
+    clipStack_[keepDepth] = c;  // (beginCmd reads the top of the stack; restored below)
+    texture_ = sc.texture;
+    blend_ = sc.blend;
+    beginCmd();
+    cmd_.back().idxCount += sc.idxCount;
+    uint32_t* out = idx_.grow(sc.idxCount);
+    const uint32_t* in = idx.data() + sc.idxOffset;
+    for (uint32_t k = 0; k < sc.idxCount; ++k) out[k] = in[k] + base;
+    idxWrite_ = idx_.data() + idx_.size();
+  }
+  clipStack_[keepDepth] = cur;
+  texture_ = keepTex;
+  blend_ = keepBlend;
+}
+
 void DrawList::primReserve(uint32_t idxCount, uint32_t vtxCount) {
   assert(vtxWrite_ == vtx_.data() + vtx_.size() && idxWrite_ == idx_.data() + idx_.size() &&
          "previous primReserve not fully written");

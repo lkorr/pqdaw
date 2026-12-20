@@ -203,6 +203,9 @@ public:
   struct Stats {
     uint32_t drawn = 0, fromTiles = 0, direct = 0, tilesBuilt = 0;
     uint32_t ghosts = 0;  // bug-mod-ghost: elements whose ghost was painted
+    // SW.P7: of the elements drawn, those whose live layer (and ghost) was painted afresh (recorded) and those replayed
+    // from their recording.
+    uint32_t recorded = 0, replayed = 0;
   };
   const Stats& stats() const noexcept { return stats_; }
 
@@ -308,6 +311,44 @@ private:
   std::unique_ptr<ui::DrawList> markList_;  // the elements painted into to average their colour
   void paintTile(ui::FacePainter& p, const FaceEnv& env);
   ui::Rgba meanColour(Element& e, const ElementEnv& env);
+  // ---- SW.P7: each element's RECORDED live layer ----
+  // An element's live layer and its ghost, as its last paint drew them (device px, at that paint's transform), and what
+  // they were drawn from. A paint replays the recording (ui::DrawList::appendRecorded: the same vertices) unless the
+  // element may draw differently: its poll / tick / clock said it moved (dirty_), its live key, hover or focus changed,
+  // the transform moved, the paint's clip reaches past the one it was drawn under (a kind may leave out what its clip
+  // hides: ui::clipSeries; re-drawn under the union of the two, so one frame's damage rects share it), or the panel's generation recGen_ moved — a rebuild, a re-layout, the target's revision (a
+  // document edit, a lane tab), any input to the face, the theme, the UI scale, the text system or an evicted glyph page.
+  // An element whose key is Element::kAnyChange (it may show what lands outside any signal: a background job's result),
+  // whose paint read a response (GroupResponses::uses) or a display's ghost, or whose recording samples tiles
+  // or images is recorded afresh once per host frame (FaceEnv::frame) and replayed for that frame's other damage rects.
+  struct LiveRec {
+    std::vector<ui::Vertex> vtx;
+    std::vector<uint32_t> idx;
+    std::vector<ui::DrawCmd> cmd;
+    uint64_t gen = 0;    // recGen_ it was made in (0: none)
+    uint64_t key = 0;    // the element's live key
+    uint64_t frame = 0;  // the host frame it was made or last checked in (0: unknown)
+    ui::Vec2 origin{0.0f, 0.0f};
+    float scale = 0.0f;
+    ui::ClipRect clip{0, 0, 0, 0};  // the clip it was drawn under (device px): replayed only inside it
+    uint32_t glyphPages = 0;  // the glyph atlas pages it samples (bit per page): touched when it is replayed
+    bool hovered = false, focused = false, ghost = false, sawGhost = false, perFrame = false;
+  };
+  std::vector<LiveRec> recs_;
+  std::vector<uint8_t> dirty_;  // per element: moved since its recording (markMoved)
+  std::unique_ptr<ui::DrawList> recList_;
+  uint64_t recGen_ = 1;
+  void invalidateRecordings() noexcept { ++recGen_; }
+  // What the recordings were made with (a change moves recGen_).
+  const ui::Theme* recTheme_ = nullptr;
+  ui::Theme::Face recFaceTokens_{};
+  ui::Theme::Device recDeviceTokens_{};
+  ui::Theme::Style recStyle_{};
+  ui::Theme::Fonts recFonts_{};
+  float recUiScale_ = 0.0f;
+  const void* recText_ = nullptr;
+  uint64_t recEvictions_ = 0, recRevision_ = ~0ull, recLayout_ = 0;
+  void checkRecordings(const ui::Theme& th, float uiScale, const ui::FacePainter& p);
 };
 
 // GU.5b: the outline a panel takes from its bottom element (Element::outline, in panel units), nullopt: a rounded rect.

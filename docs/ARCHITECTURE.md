@@ -942,7 +942,12 @@ elements take the device-panel gestures where the host allows them (`FacePointer
 the circuit canvas does not — its wheel pans), the Device view visits every frame's `PanelHost`s for its drop targets,
 automation LEDs, live modulation rings (`PanelTarget::setModulation`), the envelope at the playhead
 (`PanelTarget::showPosition`), map mode and the control menu (Show Automation, Knob Curve); a document change repaints
-only the elements whose `Element::liveKey` changed. `DevicePanel` / `PanelLayout` are deleted. In the circuit an atom is
+only the elements whose `Element::liveKey` changed. SW.P7: a panel keeps each element's live layer and ghost as
+recorded vertices (`GroupPanelFace::LiveRec`, replayed with `DrawList::appendRecorded`) and draws one afresh only when
+its poll / tick / clock said it moved, its live key, hover or focus changed, the paint's clip reaches past the
+recording's, or the panel's generation moved (rebuild, re-layout, target revision, any input, theme, UI scale, text
+system, an evicted glyph page); a `kAnyChange` element, one that read a response (`GroupResponses::uses`) or whose
+recording samples tiles / images is drawn afresh once per frame it is painted in. `DevicePanel` / `PanelLayout` are deleted. In the circuit an atom is
 its symbol, a value block a knob, an engine its face. Opening a block opens a group (a leaf has no inside). Retired code: `retired/`.
 **Older bullets below**: wherever one still names stock devices, user devices (`Device::source`), panel descriptions
 (`.panel.json`), `Device::chainInput`, the device preview or the project-device circuit editor, that part is gone

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <vector>
 
 #include "pq/ui/atlas.h"
 #include "pq/ui/draw_list.h"
@@ -299,6 +300,52 @@ TEST_CASE("draw list: the shared sprites merge with any glyph atlas page, never 
   CHECK(isAtlasPageTexture(atlasPageTexture(kMaxAtlasPages - 1)));
   CHECK_FALSE(isAtlasPageTexture(kAtlasTexture));
   CHECK_FALSE(isAtlasPageTexture(kFirstUserTexture));
+}
+
+// SW.P7: a recording (another list's output copied out) appended as it is draws what painting it here draws: the same
+// vertices and indices (rebased), each command's clip cut to the current clip.
+TEST_CASE("draw list: appendRecorded replays a recording as painting it directly") {
+  const auto paint = [](DrawList& dl) {
+    dl.addRectFilled({10, 20, 30, 40}, rgba(255, 0, 0));
+    dl.pushClip({0, 0, 50, 45});
+    dl.addCircleFilled({40, 30}, 6.0f, rgba(0, 255, 0));
+    dl.popClip();
+    dl.setBlend(BlendMode::Additive);
+    dl.addBlob({70, 10}, 5.0f, rgba(0, 0, 255));
+    dl.setBlend(BlendMode::Alpha);
+  };
+  DrawList rec;
+  rec.reset(100, 50);
+  paint(rec);
+  const std::vector<Vertex> v(rec.vertices().begin(), rec.vertices().end());
+  const std::vector<uint32_t> idx(rec.indices().begin(), rec.indices().end());
+  const std::vector<DrawCmd> cmds(rec.commands().begin(), rec.commands().end());
+  DrawList direct, replayed;
+  for (DrawList* dl : {&direct, &replayed}) {
+    dl->reset(100, 50);
+    dl->addRectFilled({0, 0, 5, 5}, rgba(9, 9, 9));  // something before it (the indices rebase)
+    dl->pushClip({0, 0, 60, 50});                    // a damage pass's clip
+  }
+  paint(direct);
+  replayed.appendRecorded(v, idx, cmds);
+  CHECK(replayed.clip() == direct.clip());  // (the current clip and state are kept)
+  CHECK(replayed.blend() == BlendMode::Alpha);
+  REQUIRE(replayed.vertices().size() == direct.vertices().size());
+  for (size_t i = 0; i < direct.vertices().size(); ++i) {
+    CHECK(replayed.vertices()[i].pos.x == direct.vertices()[i].pos.x);
+    CHECK(replayed.vertices()[i].pos.y == direct.vertices()[i].pos.y);
+    CHECK(replayed.vertices()[i].col == direct.vertices()[i].col);
+  }
+  // Command by command: the recorded clips (the whole target, the circle's own) cut to the pass's as painting here does.
+  REQUIRE(replayed.commands().size() == direct.commands().size());
+  for (size_t c = 0; c < replayed.commands().size(); ++c) {
+    const DrawCmd& a = replayed.commands()[c];
+    const DrawCmd& b = direct.commands()[c];
+    CHECK(a.clip == b.clip);
+    CHECK(a.blend == b.blend);
+    CHECK(a.idxCount == b.idxCount);
+    for (uint32_t k = 0; k < a.idxCount; ++k) CHECK(replayed.indices()[a.idxOffset + k] == direct.indices()[b.idxOffset + k]);
+  }
 }
 
 TEST_CASE("atlas: white block and blob sprite") {

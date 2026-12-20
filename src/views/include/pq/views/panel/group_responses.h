@@ -117,6 +117,10 @@ public:
   bool ghostMode() const noexcept { return ghost_; }
   bool sawGhost() const noexcept { return sawGhost_; }
   void clearSawGhost() noexcept { sawGhost_ = false; }
+  // SW.P7: counts every read of a response or transfer (get, transfer and what goes through them): a group panel's
+  // element that read one shows what may arrive or change outside its live key (a lowering, an evaluation), so the
+  // panel draws it afresh each frame instead of replaying its recording.
+  uint64_t uses() const noexcept { return uses_; }
 
   // The current document (null: none) and the rate the displays evaluate at.
   const doc::Snapshot& doc() const;
