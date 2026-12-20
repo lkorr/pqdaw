@@ -10,6 +10,7 @@
 #include <llvm/ExecutionEngine/Orc/ThreadSafeModule.h>
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/Module.h>
+#include <llvm/Object/COFF.h>
 #include <llvm/Object/ObjectFile.h>
 #include <llvm/Passes/PassBuilder.h>
 #include <llvm/Transforms/Scalar/EarlyCSE.h>
@@ -38,6 +39,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <cstring>
 #include <cstdlib>
 #include <list>
 #include <mutex>
@@ -102,17 +104,17 @@ void initialiseLlvmOnce() {
 constexpr llvm::CodeGenOptLevel kCodeGenLevels[] = {llvm::CodeGenOptLevel::None, llvm::CodeGenOptLevel::Less,
                                                      llvm::CodeGenOptLevel::Default, llvm::CodeGenOptLevel::Aggressive};
 
-// SW.J7: tiered compile (CompileOptions::quickFirst; off unless CompilerConfig::tierInstructions / PQ_JIT_TIERED say).
-// When the stage codes an image must compile (its misses) hold at least tierInstructions IR instructions, they are
-// compiled at kQuickCodeGenLevel (None: FastISel and the fast register allocator) for a first image, and the final image
-// (the session's level) is compiled after it (CompileStats::refine). Every level computes the same bits (tests/jit
-// "every optimisation level"), so the swap to the final image is sample-exact. Measured (bench/RESULTS.md SW.J7): the
-// machine code of a ticket edit 150 – 175 -> 45 – 60 ms (Less costs what Aggressive does; FastISel above None gains
-// nothing: vector code falls back to SelectionDAG), but the fast allocator's frames pass 4 KiB on most large codes of
-// the measured projects, and a frame over 4 KiB needs stack probes (__chkstk: guard-page faults on the audio thread,
-// which no stage function may have, M1 review L4). Such a quick code is compiled at the session's level instead, which
-// on those projects leaves nothing to gain: hence off by default (QUESTIONS Q?-SW.J7-a). tierProbes keeps the probes
-// (the A/B of that question).
+// SW.J7: tiered compile (CompileOptions::quickFirst; CompilerConfig::tierInstructions, on by default since SW.J8;
+// PQ_JIT_TIERED). When the stage codes an image must compile (its misses) hold at least tierInstructions IR
+// instructions, they are compiled at kQuickCodeGenLevel (None: FastISel and the fast register allocator) for a first
+// image, and the final image (the session's level) is compiled after it (CompileStats::refine). Every level computes the
+// same bits (tests/jit "every optimisation level"), so the swap to the final image is sample-exact. Measured
+// (bench/RESULTS.md SW.J7): the machine code of a ticket edit 150 – 175 -> 45 – 60 ms (Less costs what Aggressive does;
+// FastISel above None gains nothing: vector code falls back to SelectionDAG). The fast allocator's frames pass 4 KiB on
+// most large codes (stack probes, __chkstk); SW.J8 allows them (the audio threads' stacks are pre-faulted,
+// pq/core/audio_stack.h; a code's stack is bounded instead, kMaxStackBytes), so the quick codes keep them (tierProbes;
+// without it, PQ_JIT_TIERED=1, such a code is compiled at the session's level: the SW.J7 A/B). Edit -> first plays
+// (SW.J8, median of 18): ticket 208 -> 137 ms, 16-37-20 101 -> 72 ms.
 constexpr uint32_t kQuickCodeGenLevel = 0;
 
 // optLevel 1 (the default): the few IR passes generated code needs, since codegen.h already emits SSA values,
@@ -164,6 +166,8 @@ struct StageCode {
   std::vector<uint8_t> object;  // the COFF object (for the unit's disk entry)
   uint32_t irInstructions = 0;  // after optimisation
   bool stackProbes = false;
+  uint32_t frameBytes = 0;  // SW.J8: its own functions' frames, summed (objectFrameBytes)
+  uint32_t stackBytes = 0;  // … plus the deepest of the codes it calls (deps): one call's stack, <= kMaxStackBytes
   bool quick = false;  // SW.J7: compiled at the quick tier (kQuickCodeGenLevel): shared while live, never retained or stored
   std::vector<std::shared_ptr<StageCode>> deps;  // the stage codes of the functions it calls (its JITDylib links them)
   // (a stage code of ramp-mode functions: `fn` is its first; its stage function finds the others by symbol)
@@ -193,6 +197,7 @@ struct SharedCode {
   uint64_t objectBytes = 0;
   uint32_t objects = 0;
   bool stackProbes = false;
+  uint32_t stackBytes = 0;  // SW.J8: the deepest of its parts' (StageCode::stackBytes)
   uint32_t irInstructions = 0, inlinedOps = 0, calledOps = 0, chainedOps = 0;
   SharedCode() = default;
   SharedCode(const SharedCode&) = delete;
@@ -541,8 +546,10 @@ Result<std::unique_ptr<Compiler>> Compiler::create(const CompilerConfig& config)
   if (const char* e = std::getenv("PQ_JIT_TIERED"); e != nullptr && *e != '\0') {
     const std::string_view v(e);
     if (v == "0") session->tierInstructions = CompilerConfig::kTierOff;
-    else if (session->tierInstructions == CompilerConfig::kTierOff) session->tierInstructions = CompilerConfig::kDefaultTierInstructions;
-    if (v == "probes") session->tierProbes = true;
+    else {
+      if (session->tierInstructions == CompilerConfig::kTierOff) session->tierInstructions = CompilerConfig::kDefaultTierInstructions;
+      session->tierProbes = v == "probes";  // SW.J8: "1" is the SW.J7 probe fallback (A/B)
+    }
   }
   session->baseline = config.target == Target::Baseline;
   session->cache = config.cache;
@@ -635,6 +642,95 @@ bool objectCallsChkstk(const std::vector<uint8_t>& object) {
     if (*name == "__chkstk" || *name == "__chkstk_ms" || *name == "___chkstk_ms") return true;
   }
   return false;
+}
+
+// SW.J8: the stack the functions of a COFF object use, from their unwind info (.pdata → .xdata: pushes, allocations,
+// saves are inside those), summed over the functions (a stage code's functions may call each other: a ramp-mode
+// stage function calls its others), each + 8 (the return address) + 64 (stack realignment for 32 / 64-byte vector
+// spills, not in the unwind codes), + 64 for the leaf functions without unwind info. UINT32_MAX if the object or an
+// unwind record does not parse (never linked: kMaxStackBytes).
+uint32_t objectFrameBytes(const llvm::object::ObjectFile& file) {
+  const auto* coff = llvm::dyn_cast<llvm::object::COFFObjectFile>(&file);
+  if (coff == nullptr) return UINT32_MAX;
+  constexpr uint32_t kBad = UINT32_MAX;
+  llvm::StringRef pdata, xdata;
+  llvm::object::SectionRef pdataSec;
+  uint64_t xdataIndex = UINT64_MAX;
+  for (const llvm::object::SectionRef& sec : coff->sections()) {
+    auto name = sec.getName();
+    if (!name) {
+      llvm::consumeError(name.takeError());
+      return kBad;
+    }
+    if (*name != ".pdata" && *name != ".xdata") continue;
+    auto contents = sec.getContents();
+    if (!contents) {
+      llvm::consumeError(contents.takeError());
+      return kBad;
+    }
+    if (*name == ".pdata") pdata = *contents, pdataSec = sec;
+    else xdata = *contents, xdataIndex = sec.getIndex();
+  }
+  uint64_t total = 64;
+  if (pdata.empty()) return static_cast<uint32_t>(total);
+  if (xdata.empty() || pdata.size() % 12 != 0) return kBad;
+  auto u16 = [&](size_t at) { return static_cast<uint32_t>(static_cast<uint8_t>(xdata[at]) | static_cast<uint8_t>(xdata[at + 1]) << 8); };
+  uint32_t records = 0;
+  for (const llvm::object::RelocationRef& rel : pdataSec.relocations()) {
+    const uint64_t at = rel.getOffset();
+    if (at % 12 != 8 || at + 4 > pdata.size()) continue;  // the unwind-info field of a RUNTIME_FUNCTION
+    const llvm::object::symbol_iterator sym = rel.getSymbol();
+    if (sym == coff->symbol_end()) return kBad;
+    auto symSec = sym->getSection();
+    auto symValue = sym->getValue();
+    if (!symSec || !symValue) {
+      if (!symSec) llvm::consumeError(symSec.takeError());
+      if (!symValue) llvm::consumeError(symValue.takeError());
+      return kBad;
+    }
+    if (*symSec == coff->section_end() || (*symSec)->getIndex() != xdataIndex) return kBad;
+    uint32_t addend = 0;
+    std::memcpy(&addend, pdata.data() + at, 4);  // (COFF: the addend is in place)
+    const uint64_t info = *symValue + addend;
+    if (info + 4 > xdata.size()) return kBad;
+    const auto version = static_cast<uint8_t>(xdata[info]) & 7u;
+    const uint32_t codes = static_cast<uint8_t>(xdata[info + 2]);
+    if ((version != 1 && version != 2) || info + 4 + 2ull * codes > xdata.size()) return kBad;
+    uint64_t frame = 8 + 64;
+    for (uint32_t k = 0; k < codes;) {
+      const uint32_t code = u16(info + 4 + 2ull * k);
+      const uint32_t op = (code >> 8) & 15u, opInfo = code >> 12;
+      auto slot = [&](uint32_t i) { return k + i < codes ? u16(info + 4 + 2ull * (k + i)) : 0u; };
+      switch (op) {
+        case 0: frame += 8, k += 1; break;                    // UWOP_PUSH_NONVOL
+        case 1:                                               // UWOP_ALLOC_LARGE
+          if (opInfo == 0) frame += 8ull * slot(1), k += 2;
+          else frame += slot(1) | static_cast<uint64_t>(slot(2)) << 16, k += 3;
+          break;
+        case 2: frame += 8ull * opInfo + 8, k += 1; break;   // UWOP_ALLOC_SMALL
+        case 3: k += 1; break;                                // UWOP_SET_FPREG
+        case 4: case 8: k += 2; break;                        // UWOP_SAVE_NONVOL, UWOP_SAVE_XMM128 (inside an allocation)
+        case 5: case 9: k += 3; break;                        // …_FAR
+        case 6: k += version == 2 ? 1 : 2; break;             // UWOP_EPILOG (version 2) / SAVE_XMM (version 1)
+        case 10: frame += opInfo == 0 ? 40 : 48, k += 1; break;  // UWOP_PUSH_MACHFRAME
+        default: return kBad;
+      }
+    }
+    total += frame;
+    ++records;
+  }
+  if (records != pdata.size() / 12) return kBad;  // a RUNTIME_FUNCTION without a relocated unwind-info field
+  return total > kBad - 1 ? kBad : static_cast<uint32_t>(total);
+}
+
+uint32_t objectFrameBytes(const std::vector<uint8_t>& object) {
+  const llvm::StringRef bytes(reinterpret_cast<const char*>(object.data()), object.size());
+  auto file = llvm::object::ObjectFile::createObjectFile(llvm::MemoryBufferRef(bytes, "pq_stage"));
+  if (!file) {
+    llvm::consumeError(file.takeError());
+    return UINT32_MAX;
+  }
+  return objectFrameBytes(**file);
 }
 
 // PX.5: the symbol of function `index` of a stage code in its object (0: the stage function).
@@ -764,6 +860,7 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
   // PX.7: a new code's function is looked up later, with every other new code of this image, by linkPending (one lookup:
   // ORC links their objects together, measured: one lookup per object was most of a warm open's time).
   std::vector<std::shared_ptr<StageCode>> pending;
+  uint64_t tooDeep = 0;  // SW.J8: the deepest stack of a code linkStage refused (kMaxStackBytes; UINT32_MAX: no unwind)
   auto linkStage = [&](const Key& stageKey, const std::vector<uint8_t>& object, uint32_t irInstructions,
                        const std::vector<std::shared_ptr<StageCode>>& deps, bool quick) -> std::shared_ptr<StageCode> {
     {
@@ -791,6 +888,16 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
       }
       if (*name == "__chkstk" || *name == "__chkstk_ms" || *name == "___chkstk_ms") c->stackProbes = true;
     }
+    // SW.J8: one call's stack (its frames + the deepest callee's) within what the audio threads pre-fault.
+    c->frameBytes = objectFrameBytes(**file);
+    uint64_t deepest = 0;
+    for (const std::shared_ptr<StageCode>& d : deps) deepest = std::max<uint64_t>(deepest, d->stackBytes);
+    const uint64_t stack = static_cast<uint64_t>(c->frameBytes) + deepest;
+    if (stack > kMaxStackBytes) {
+      tooDeep = std::max<uint64_t>(tooDeep, stack);
+      return nullptr;
+    }
+    c->stackBytes = static_cast<uint32_t>(stack);
     auto jd = s.jit->createJITDylib("pq_code" + std::to_string(s.nextId.fetch_add(1)));
     if (!jd) {
       llvm::consumeError(jd.takeError());
@@ -880,6 +987,7 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
     st.objectBytes = code->objectBytes;
     st.objects = code->objects;
     st.stackProbes = code->stackProbes;
+    st.stackBytes = code->stackBytes;
     st.irInstructions = code->irInstructions;
     st.inlinedOps = code->inlinedOps;
     st.calledOps = code->calledOps;
@@ -894,6 +1002,7 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
                      kSource[static_cast<int>(source)], st.totalMs, st.hostMs, st.codegenMs, st.keyMs, st.optimiseMs,
                      st.machineCodeMs, st.cacheMs, st.stagesCompiled, st.stagesShared, image->layout_.solveOff / 256u, st.keyFallbacks,
                      st.quickTier ? " quick tier" : "", st.stackProbes ? " stack probes" : "");
+        std::fprintf(f, "  stack %u B (bound %u)\n", st.stackBytes, kMaxStackBytes);
         if (st.quickProbeFallbacks > 0) std::fprintf(f, "  (%u quick codes compiled at the final level: stack probes)\n", st.quickProbeFallbacks);
         std::fclose(f);
       }
@@ -1022,7 +1131,10 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
         if (writable) std::filesystem::remove(detail::entryPath(dir, k), fsError);
         return nullptr;  // its new stage codes are released with it
       }
-      for (const auto& part : code->parts) code->stackProbes = code->stackProbes || part->stackProbes;
+      for (const auto& part : code->parts) {
+        code->stackProbes = code->stackProbes || part->stackProbes;
+        code->stackBytes = std::max(code->stackBytes, part->stackBytes);
+      }
       code->objectBytes = e.objectBytes;
       code->objects = static_cast<uint32_t>(e.objects.size());
       code->irInstructions = e.irInstructions;
@@ -1377,6 +1489,11 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
         }
         for (uint32_t i = 0; i < gr.fns.size(); ++i)  // "f_<i>" → what its callers declare
           if (llvm::Function* f = (*m)->getFunction("f_" + std::to_string(i))) f->setName(stageSymbol(gr.key, i));
+        // SW.J8: unwind info (.pdata / .xdata) for every function: what objectFrameBytes reads each code's stack from
+        // (also lets a debugger or a crash dump walk through JIT frames). Tables only: run time measured equal (ticket
+        // 8 keys pinned min of 5 10.47 vs 10.40 %, 16-37-20 6.88 vs 6.85 %).
+        for (llvm::Function& f : **m)
+          if (!f.isDeclaration()) f.setUWTableKind(llvm::UWTableKind::Async);
         auto t = clock::now();
         optimise(**m, tm);
         w.optimiseMs += msSince(t);
@@ -1412,7 +1529,8 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
         // SW.J7: the fast register allocator spills more; a quick code whose frame passes 4 KiB (stack probes, which the
         // session's level does not need for most codes: tests/jit) is compiled at the session's level instead (it keeps
         // its quick key: its callers name it so; still a first-tier code, never stored).
-        if (gr.quick && !s.tierProbes && objectCallsChkstk(gr.object)) {
+        // SW.J8: so is a quick code whose own frames pass kMaxStackBytes (its callees' are added at linking).
+        if (gr.quick && ((!s.tierProbes && objectCallsChkstk(gr.object)) || objectFrameBytes(gr.object) > kMaxStackBytes)) {
           if (!finalMachine) {
             auto l = s.leaseTm(s.codeGenLevel);
             if (!l) {
@@ -1480,6 +1598,11 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
     std::vector<std::shared_ptr<StageCode>> deps;
     for (const uint32_t c : gr.callees) deps.push_back(groups[origin(c)].code);
     gr.code = linkStage(gr.key, gr.object, gr.irInstructions, deps, gr.quick);
+    if (!gr.code && tooDeep != 0)
+      return Error{ErrorCode::Unsupported,
+                   "jit: a stage function would use " + std::to_string(tooDeep) + " bytes of stack, more than the " +
+                       std::to_string(kMaxStackBytes) + " the audio threads keep for it (too many values live at once in "
+                       "one stage: split the patch)", {}};
     if (!gr.code) return Error{ErrorCode::Unknown, "jit: linking a stage object failed", {}};
   }
   if (!linkPending()) return Error{ErrorCode::Unknown, "jit: linking a stage object failed", {}};
@@ -1498,6 +1621,7 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
       code->parts.push_back(gr.code);
       code->objectBytes += gr.code->object.size();
       code->stackProbes = code->stackProbes || gr.code->stackProbes;
+      code->stackBytes = std::max(code->stackBytes, gr.code->stackBytes);
       st.irInstructions += gr.code->irInstructions;
     }
   code->objects = static_cast<uint32_t>(code->parts.size());
@@ -1512,6 +1636,7 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
   st.machineCodeMs += msSince(t1);
   st.objectBytes = code->objectBytes;
   st.stackProbes = code->stackProbes;
+  st.stackBytes = code->stackBytes;
   code->irInstructions = st.irInstructions;
   code->inlinedOps = st.inlinedOps;
   code->calledOps = st.calledOps;

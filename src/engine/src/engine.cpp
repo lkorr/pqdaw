@@ -9,6 +9,7 @@
 #include <cstring>
 
 #include "pq/core/aligned_buffer.h"
+#include "pq/core/audio_stack.h"
 #include "pq/core/denormal_guard.h"
 #include "pq/core/rt_scope.h"
 #include "pq/engine/block_adapter.h"
@@ -399,6 +400,9 @@ struct Engine::CaptureRun {
 };
 
 void Engine::process(const AudioBlock& device) noexcept {  // RT-safe
+  // SW.J8: the calling thread's stack pre-faulted on its first block (a driver's thread is not ours); after that a TLS
+  // load and a branch (pq/core/audio_stack.h).
+  ensureAudioStack();
   ++stats_.blocks;
   if (device.frames <= kEngineSubBlockFrames || program_ == nullptr ||
       !(timeline_->subBlocksAhead(device.frames) || program_->publishesBusValues())) {
