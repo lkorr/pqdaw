@@ -7,8 +7,6 @@
 #include <llvm/ExecutionEngine/Orc/JITTargetMachineBuilder.h>
 #include <llvm/ExecutionEngine/Orc/LLJIT.h>
 #include <llvm/ExecutionEngine/Orc/ObjectTransformLayer.h>
-#include <llvm/ExecutionEngine/Orc/RTDyldObjectLinkingLayer.h>
-#include <llvm/ExecutionEngine/SectionMemoryManager.h>
 #include <llvm/ExecutionEngine/Orc/ThreadSafeModule.h>
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/Module.h>
@@ -222,7 +220,6 @@ struct Compiler::Session {
   uint32_t tierInstructions = CompilerConfig::kTierOff;
   bool tierProbes = false;
   bool baseline = false;
-  bool largeCode = false;  // SW.J9: PQ_JIT_CODE_MODEL=large (A/B), else the small code model (Compiler::create)
   void (*beforeCompile)(void*) = nullptr;  // CompilerConfig's test hook
   void* beforeCompileUser = nullptr;
 
@@ -538,17 +535,6 @@ Result<std::unique_ptr<Compiler>> Compiler::create(const CompilerConfig& config)
     jtmb->getFeatures() = features;
   }
   jtmb->setCodeGenOptLevel(kCodeGenLevels[config.codeGenLevel]);
-  // SW.J9: the small code model. LLJIT links COFF objects with RuntimeDyld, which on its own places an object's sections
-  // anywhere (hence LLVM's JIT default, the large code model: every constant-pool load a movabs of its address + the
-  // load, ~9 % of the ticket 12-17_23-52-58 patch's per-sample loop). Each object's memory manager reserves one block
-  // for all its sections (SectionMemoryManager's ReserveAlloc), so its code reaches its constants RIP-relative within
-  // ±2 GiB; calls to other objects' functions (a stage code's callees, __chkstk) are external symbols, which
-  // RuntimeDyld's COFF x86-64 linker reaches through stubs of its own (an absolute jump in the same block). Kernels and
-  // helpers are called through the pointer table either way. PQ_JIT_CODE_MODEL=large: as before (an A/B switch; the
-  // cache key holds it).
-  const char* cm = std::getenv("PQ_JIT_CODE_MODEL");
-  const bool largeCode = cm != nullptr && std::string_view(cm) == "large";
-  jtmb->setCodeModel(largeCode ? llvm::CodeModel::Large : llvm::CodeModel::Small);
   auto session = std::make_shared<Session>();
   session->cpu = jtmb->getCPU();
   session->features = jtmb->getFeatures().getString();
@@ -566,22 +552,11 @@ Result<std::unique_ptr<Compiler>> Compiler::create(const CompilerConfig& config)
     }
   }
   session->baseline = config.target == Target::Baseline;
-  session->largeCode = largeCode;
   session->cache = config.cache;
   session->beforeCompile = config.beforeCompile;
   session->beforeCompileUser = config.beforeCompileUser;
   llvm::orc::LLJITBuilder builder;
   builder.setJITTargetMachineBuilder(std::move(*jtmb)).setSupportConcurrentCompilation(true);
-  // LLJIT's own COFF linking layer (RuntimeDyld, a SectionMemoryManager per object, the COFF responsibility flags), but
-  // with each object's sections in one reserved block (SW.J9 above).
-  builder.setObjectLinkingLayerCreator(
-      [](llvm::orc::ExecutionSession& es, llvm::jitlink::JITLinkMemoryManager&) -> llvm::Expected<std::unique_ptr<llvm::orc::ObjectLayer>> {
-        auto layer = std::make_unique<llvm::orc::RTDyldObjectLinkingLayer>(
-            es, [](const llvm::MemoryBuffer&) { return std::make_unique<llvm::SectionMemoryManager>(nullptr, true); });
-        layer->setOverrideObjectFlagsWithResponsibilityFlags(true);
-        layer->setAutoClaimResponsibilityForObjectSymbols(true);
-        return std::unique_ptr<llvm::orc::ObjectLayer>(std::move(layer));
-      });
   if (auto err = builder.prepareForConstruction()) return llvmError("configuring LLJIT", std::move(err));
   session->jtmb = *builder.JTMB;  // as LLJIT has it (prepareForConstruction may adjust it)
   auto jit = builder.create();
@@ -873,7 +848,7 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
   auto tc = clock::now();
   const detail::BinaryIdentity& bin = detail::binaryIdentity();
   const Key digest = detail::codegenDigest(schedule, image->layout_, hostSlots);
-  detail::KeyOptions ko{s.cpu, s.features, s.codeGenLevel, options.optLevel, options.contract, static_cast<uint8_t>(vc), s.largeCode};
+  detail::KeyOptions ko{s.cpu, s.features, s.codeGenLevel, options.optLevel, options.contract, static_cast<uint8_t>(vc)};
   const Key key = detail::cacheKey(digest, ko, bin.hash);
   const uint64_t id = s.nextId.fetch_add(1);  // the image's number in this process (PQ_JIT_DUMP)
   auto count = [&](uint64_t CacheCounters::*field) {

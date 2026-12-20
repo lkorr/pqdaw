@@ -853,30 +853,6 @@ TEST_CASE("jit: tiered compile: a quick-tier first image, then the final one (st
   }
 }
 
-// SW.J9: stage codes compile for the small code model (each object's sections in one reserved block: constants
-// RIP-relative, calls to other objects through RuntimeDyld's stubs); PQ_JIT_CODE_MODEL=large is the old code model (an
-// A/B switch). Both play what the interpreter plays, and the code model is part of the cache key: an entry stored by
-// one is not loaded by the other.
-TEST_CASE("jit: SW.J9 small code model; PQ_JIT_CODE_MODEL=large plays the same and keys its own cache entries") {
-  TempDir dir("codemodel");
-  const Compiled g = compileText("patch C { in x : audio\n out y : audio\n y = tanh(x * 3.25 + z1(x) * 0.375) + sin(x * 1.5) * 0.125 }");
-  auto compileWith = [&](const char* model, jit::CompileStats::Source want) {
-    REQUIRE(_putenv_s("PQ_JIT_CODE_MODEL", model) == 0);
-    jit::CompilerConfig cfg;
-    cfg.cache = cacheIn(dir.path);
-    auto made = jit::Compiler::create(cfg);
-    REQUIRE(_putenv_s("PQ_JIT_CODE_MODEL", "") == 0);
-    REQUIRE(made.ok());
-    jit::CompileStats st;
-    checkAgainstInterpreter(g, *made.value(), &st, optionsFor(g));
-    CHECK(st.source == want);
-  };
-  compileWith("large", jit::CompileStats::Source::Compiled);
-  compileWith("", jit::CompileStats::Source::Compiled);  // not the large model's entry
-  compileWith("", jit::CompileStats::Source::Disk);
-  compileWith("large", jit::CompileStats::Source::Disk);
-}
-
 // TMM.13-fix1 L10: LLVM running out of memory ("Buffer allocation failed") ended the process (0xC0000409 in the
 // review's fuzz renders under memory pressure): the DAW with unsaved work. Now that compile fails, the images built
 // before keep playing, and the compiler refuses further compiles (LLVM's state is not trusted after the unwind).

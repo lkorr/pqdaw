@@ -2218,13 +2218,15 @@ kernel-call spills) not attempted in this task.
 | 2026-12-19 | SW.J8 | 16-37-20, edit → first JIT image plays (off edits, median of 18) | off 101.1 → probes 71.7 ms (fallback 95.5) | final image 101.1 / 138.6 / 160.6 ms |
 | 2026-12-19 | SW.J8 | audio, 8 keys, JIT unwind tables off → on (ticket / 16-37-20) | 10.40 → 10.47 % / 6.85 → 6.88 % | pinned, min of 5: noise |
 
-## SW.J9: the JIT's small code model, the quick-tier benchmark trap, the voice loop's calls (pq_bench_patch_cpu)
-(1) Code model: stage objects compile for the small code model, each object's sections in one reserved block
-(SectionMemoryManager ReserveAlloc), so the ticket 12-17_23-52-58 voice loop's ~200 `movabs` + load constant fetches are
-single RIP-relative loads (mostly folded `{1to8}` operands); PQ_JIT_CODE_MODEL=large is the old model (A/B, in the cache
-key). Ship, pinned to one core pair, interleaved, same exe: ticket 8 keys, 3 sets (7 / 7 / 9 runs; the machine shared
-with another worker's build in the first): min 9.18 / 7.66 / 7.67 (large) vs 8.13 / 7.95 / 7.55 % (small), medians
-9.76 / 8.04 / 8.17 vs 9.64 / 9.09 / 7.90: within run-to-run noise, at best −1 – 3 %; 16-37-20 (kernel-bound) 6.87 vs 6.87.
+## SW.J9: the quick-tier benchmark trap, the JIT's small code model (not shipped), the voice loop's calls (pq_bench_patch_cpu)
+(1) Code model, tried and NOT shipped: stage objects compiled for the small code model with each object's sections in
+one reserved block (SectionMemoryManager ReserveAlloc), so the ticket 12-17_23-52-58 voice loop's ~200 `movabs` + load
+constant fetches became single RIP-relative loads. Ship, pinned, interleaved, same exe (PQ_JIT_CODE_MODEL A/B): ticket
+8 keys, 3 sets (7 / 7 / 9 runs): min 9.18 / 7.66 / 7.67 (large) vs 8.13 / 7.95 / 7.55 % (small), medians 9.76 / 8.04 /
+8.17 vs 9.64 / 9.09 / 7.90: noise-level, at best −1.4 % (min of 23); 16-37-20 6.87 vs 6.87. And pq_tests_jit crashed
+(SEH inside compile(), corpus stage codes: the stack-bound test, the slow disk-cache corpus test) with the small model
+only (large + the same memory manager passes): RuntimeDyld's COFF linking of rel32 calls to other objects' functions
+and __chkstk is not safe without JIT memory placed near the executable. Reverted (QUESTIONS Q?-SW.J9-a).
 (2) Before SW.J9 pq_bench_patch_cpu measured the QUICK tier whenever tiering made a first image (SW.J8: on by default):
 its link has no compile thread, so the final image, delivered while no block ran, stayed parked (refined 0 of 1 first
 images; the app's worker drains every 20 ms and is not affected). Ticket 8 keys, release: 14.6 – 19.2 % (quick tier,
@@ -2241,6 +2243,6 @@ throughput / ~6.3 ns latency vs 0.86 / 6.1 ns emulated: the gathers are not miti
 
 | Date | Commit | Row | before → after | Notes |
 |---|---|---|---|---|
-| 2026-12-19 | SW.J9 | ticket 23-52-58, 8 keys, large → small code model | 7.66 → 7.55 % (min of 23) | ship, pinned, interleaved, same exe; set mins 9.18/7.66/7.67 vs 8.13/7.95/7.55: noise-level |
-| 2026-12-19 | SW.J9 | 16-37-20, 8 keys, large → small | 6.87 → 6.87 % | ship, min of 7 |
+| 2026-12-19 | SW.J9 | ticket 23-52-58, 8 keys, large → small code model (not shipped) | 7.66 → 7.55 % (min of 23) | ship, pinned, interleaved, same exe; set mins 9.18/7.66/7.67 vs 8.13/7.95/7.55: noise-level; small model crashed the JIT corpus tests |
+| 2026-12-19 | SW.J9 | 16-37-20, 8 keys, large → small (not shipped) | 6.87 → 6.87 % | ship, min of 7 |
 | 2026-12-19 | SW.J9 | ticket 8 keys, bench before / after the refinement wait | 14.6 – 19.2 → 8.6 – 11.8 % | release; the old figure was the quick tier |

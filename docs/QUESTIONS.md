@@ -5552,3 +5552,14 @@ the final level; final → compile error; cache entry → rejected). Probes are 
 `probes` (PQ_JIT_TIERED=0 off, =1 the old fallback). Measured: max stack per call corpus 7.5 KB final / 13.4 KB quick,
 ticket 29 KB quick; edit → first plays (median of 18) ticket 208 → 137 ms, 16-37-20 101 → 72 ms. Tested: a probing code +
 a 128 KiB frame on a pre-faulted thread and on an audio worker, 0 page faults (a fresh thread: ~31).
+
+## Q?-SW.J9-a · The JIT's small code model: not shipped (noise-level gain, needs JIT memory near the executable)
+Context: SW.J9 goal 1. The large code model (LLVM's JIT default with RuntimeDyld on COFF) loads each constant through a
+`movabs` of its address; the small model with one reserved block per object (SectionMemoryManager ReserveAlloc) makes
+them RIP-relative. Measured (ship, pinned, interleaved, min of 23): ticket 12-17_23-52-58 8 keys 7.66 → 7.55 % (sets
+disagree; noise-level), 16-37-20 unchanged. pq_tests_jit then crashed inside compile() on corpus stage codes (small model
+only): rel32 calls to other objects' functions / __chkstk are not safe under RuntimeDyld's placement.
+Options: (a) drop it (≤ 1.5 %); (b) a SectionMemoryManager MemoryMapper that places all JIT memory within ±1 GB of the
+executable (VirtualAlloc at free addresses found by VirtualQuery), so every rel32 reaches; then re-measure; (c) JITLink
+for COFF (ObjectLinkingLayer, small model + PIC as on ELF/MachO), a bigger change of the linking path and the cache.
+Choice: (a), reverted; (b) only if a later profile shows constant loads mattering more than here.

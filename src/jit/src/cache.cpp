@@ -52,11 +52,10 @@ namespace g = pq::graph;
 
 // Entry format: bump kFormat whenever the payload layout or the meaning of a key field changes.
 constexpr char kMagic[8] = {'P', 'Q', 'J', 'I', 'T', 'C', 'C', 'H'};
-constexpr uint32_t kFormat = 10;  // 2: pair functions (T1b.2); 3: no ramp-mode functions (PF.3); 4: objects (PF.4);
+constexpr uint32_t kFormat = 9;  // 2: pair functions (T1b.2); 3: no ramp-mode functions (PF.3); 4: objects (PF.4);
                                  // 5: KernelArgs::laneMask (SM.14); 6: chainedOps (OP.5); 7: params by kind only (SW.3);
                                  // 8: one object per stage code, with its stage key and the codes it calls (PX.5);
-                                 // 9: relocation records, host slots in the functions' ranges (SW.J6);
-                                 // 10: small code model (SW.J9)
+                                 // 9: relocation records, host slots in the functions' ranges (SW.J6)
 constexpr uint32_t kHeaderBytes = 64;
 constexpr uint64_t kMaxPayload = uint64_t{256} << 20;
 constexpr const wchar_t* kExt = L".pqjit";
@@ -317,7 +316,7 @@ Key cacheKey(const Key& digest, const KeyOptions& o, const Key& binary) {
   h.put(binary.lo), h.put(binary.hi);
   h.putStr(o.cpu);
   h.putStr(o.features);
-  h.put(o.codeGenLevel), h.put(o.optLevel), h.put(o.contract), h.put(o.voiceCode), h.put(o.largeCode);
+  h.put(o.codeGenLevel), h.put(o.optLevel), h.put(o.contract), h.put(o.voiceCode);
   h.put(digest.lo), h.put(digest.hi);
   return hashBytes(h.bytes().data(), h.bytes().size());
 }

@@ -599,7 +599,7 @@ namespace pq::jit {
 // a clipPlayer's slot, so audio tracks share one code; PF.1: an op's resource slot only as "has a resource" — codegen
 // reaches a resource through its pointer-table slot, L.opInfo, which is keyed — so tracks of one instrument share one
 // code; the HostLayout incl. T1b.2's pair layout; compile options incl. the resolved VoiceCode) + target
-// CPU/features + machine-code level + code model (SW.J9) + LLVM version + entry format + a hash of the executable's file (generated code
+// CPU/features + machine-code level + LLVM version + entry format + a hash of the executable's file (generated code
 // reaches kernels through the pointer table, stored as offsets into this binary; codegen itself is in it; PF.1: hashed
 // once per process on a background thread started by Compiler::create / compile::setJitCache, jit::startBinaryIdentity).
 // PF.1: the machine-code pipeline runs without Loop Strength Reduction (-disable-lsr, set once in compiler.cpp); the
@@ -660,13 +660,7 @@ namespace pq::jit {
 // JIT threads (PF.4, survey #5/#7): compiles run concurrently on one Compiler. Shared: the LLJIT (ORC's session and
 // linking layer are thread-safe; each code object has its own JITDylib) and the session state (live codes, counters,
 // cache config: short locks). Per compile: an LLVMContext and module, and a TargetMachine leased from a pool (the IR
-// pipeline's target info and instruction selection: orc::SimpleCompiler → object → addObjectFile, as a disk hit).
-// SW.J9: the small code model. LLJIT links COFF with RuntimeDyld; its linking layer is LLJIT's own (a SectionMemoryManager
-// per object, the COFF responsibility flags) but each object's memory manager reserves one block for all its sections
-// (ReserveAlloc), so code reaches its constant pool RIP-relative (the large model, LLVM's JIT default, loaded every
-// constant through a movabs of its address: ~200 per iteration of the ticket 12-17_23-52-58 voice loop); calls to another
-// object's functions (callees, __chkstk) go through RuntimeDyld's own stubs. PQ_JIT_CODE_MODEL=large: the old model (A/B;
-// in the cache key). A
+// pipeline's target info and instruction selection: orc::SimpleCompiler → object → addObjectFile, as a disk hit). A
 // compile of a key another compile is running waits for it and shares its code (in-flight set), so 64 tracks of one
 // instrument still compile once. Code is released only while no compile runs (a shared/exclusive gate: compiles hold it
 // shared; a release that finds a compile running parks the code for the last one out, never waits: M1 review L6).
