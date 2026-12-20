@@ -60,6 +60,7 @@
 
 #include "cache.h"
 #include "codegen.h"
+#include "ir_key.h"
 #include "jit_image.h"
 
 namespace pq::jit {
@@ -225,6 +226,9 @@ struct Compiler::Session {
   std::unordered_map<detail::Key, std::weak_ptr<SharedCode>, detail::KeyHash> codes;
   // PX.5: live stage codes by stage key (weak: a stage code lives as long as a unit code that links it, or `retained`).
   std::unordered_map<detail::Key, std::weak_ptr<StageCode>, detail::KeyHash> stageCodes;
+  // SW.J6 (CacheConfig::verify): per IR key (ir_key.h), the hash of its code's bitcode with every value name cleared;
+  // one key seen with two bitcodes is a verify mismatch (the walk missed something the code depends on).
+  std::unordered_map<detail::Key, detail::Key, detail::KeyHash> irKeyBitcode;
 
   // PX.5: the stage codes images used most recently, kept alive after their images are gone up to kRetainedStageBytes
   // of objects (least recently used out). An edit replaces the unit's JIT image with an interpreted one before the new
@@ -1123,7 +1127,9 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
   std::unordered_map<Key, uint32_t, detail::KeyHash> firstOf;
   std::vector<uint32_t> misses;
   uint64_t missInstructions = 0;
-  for (uint32_t g = 0; g < groups.size(); ++g) {
+  // The group's module (its functions defined, the functions they call in other codes declared under those codes'
+  // symbols) as bitcode: what a miss compiles, in a context of its own. `clearNames` (verify): every value name cleared.
+  auto bitcodeOf = [&](uint32_t g, bool clearNames, llvm::SmallVector<char, 0>& out) {
     Group& gr = groups[g];
     const std::unordered_set<const llvm::GlobalValue*> in(gr.fns.begin(), gr.fns.end());
     llvm::ValueToValueMapTy vmap;
@@ -1151,11 +1157,51 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
       fs.back()->setLinkage(llvm::GlobalValue::ExternalLinkage);  // (ramp-mode functions: called from another object)
     }
     for (uint32_t i = 0; i < fs.size(); ++i) fs[i]->setName("f_" + std::to_string(i));
-    {
-      llvm::raw_svector_ostream os(gr.bitcode);
-      llvm::WriteBitcodeToFile(*one, os);
+    if (clearNames)
+      for (llvm::Function* f : fs) {
+        for (llvm::Argument& a : f->args()) a.setName("");
+        for (llvm::BasicBlock& bb : *f) {
+          bb.setName("");
+          for (llvm::Instruction& i : bb) i.setName("");
+        }
+      }
+    llvm::raw_svector_ostream os(out);
+    llvm::WriteBitcodeToFile(*one, os);
+  };
+  // SW.J6: a group's key is its IR's (ir_key.h: one walk, no clone, no bitcode); the bitcode is written for misses only.
+  // A function a group calls in another group is that group's key and the function's index in it.
+  std::vector<uint8_t> keyScratch;
+  const std::function<bool(const llvm::Function*, Key&, uint32_t&)> calleeKey = [&](const llvm::Function* f, Key& k, uint32_t& index) {
+    const auto it = placeOf.find(f);
+    if (it == placeOf.end()) return false;
+    k = groups[it->second.first].key;
+    index = it->second.second;
+    return true;
+  };
+  for (uint32_t g = 0; g < groups.size(); ++g) {
+    Group& gr = groups[g];
+    const std::optional<Key> ir = detail::irKey(gr.fns, calleeKey, keyScratch);
+    if (ir) {
+      gr.key = detail::cacheKey(*ir, ko, bin.hash);
+      if (cc.verify) {  // the walk must tell apart every two codes whose bitcode differs (names aside)
+        llvm::SmallVector<char, 0> bc;
+        bitcodeOf(g, true, bc);
+        const Key bk = detail::hashBytes(bc.data(), bc.size());
+        bool same = true;
+        {
+          std::lock_guard lock(s.mutex);
+          const auto [it, fresh] = s.irKeyBitcode.emplace(gr.key, bk);
+          same = fresh || it->second == bk;
+        }
+        if (!same) {
+          count(&CacheCounters::verifyMismatches);
+          return Error{ErrorCode::Unknown, "jit: two stage codes of different IR got one key (ir_key.cpp)", {}};
+        }
+      }
+    } else {
+      bitcodeOf(g, false, gr.bitcode);
+      gr.key = detail::cacheKey(detail::hashBytes(gr.bitcode.data(), gr.bitcode.size()), ko, bin.hash);
     }
-    gr.key = detail::cacheKey(detail::hashBytes(gr.bitcode.data(), gr.bitcode.size()), ko, bin.hash);
     if (const auto [it, fresh] = firstOf.emplace(gr.key, g); !fresh) {
       gr.sameAs = static_cast<int32_t>(it->second);
       gr.bitcode = {};
@@ -1169,6 +1215,7 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
       gr.bitcode = {};
       continue;
     }
+    if (gr.bitcode.empty()) bitcodeOf(g, false, gr.bitcode);
     misses.push_back(g);  // (its functions get their symbols, stageSymbol, when its bitcode is read to compile it)
     missInstructions += gr.instructions;
   }
