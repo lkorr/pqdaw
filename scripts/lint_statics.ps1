@@ -14,6 +14,14 @@
       // lint-static-ok: <reason>
   e.g. a lazily built table filled off the audio thread before first use.
 
+  SW.B5: the same directories plus src/core (RT primitives, include/ and src/) and the audio-output path
+  (src/app/src/audio_output.cpp) are also scanned for function-local statics that are not constexpr, constinit or
+  thread_local, const or not: their initialisation may be dynamic, and a dynamically initialised local static
+  (MSVC "magic statics") takes a lock on the first pass on each new thread (the SW.B4 trap found two). Make them
+  constexpr / constinit (the compiler then proves constant initialisation), hoist them to namespace scope (dynamic
+  init before main), or build them off-thread; the marker comment is for locals provably never reached from an audio
+  thread. In src/core and the audio-output path only this check runs (not the mutable-state one).
+
   A text scan (comments and literals stripped, braces tracked), not a parser: it can miss exotic declarations
   (direct-initialised globals `T x(1);`, a function type inside a static member's template arguments), never
   flags a function. Exit code 0: clean; 1: findings (printed as file:line: text).
@@ -47,30 +55,54 @@ struct T { int a, b; };
 inline constexpr T kTable[] = {{1, 2}, {3, 4}};
 int Cache::f() {
   static int calls = 0;                             // BAD 6
-  static const int kLocal = 3;
+  static const int kLocal = 3;                      // BAD (SW.B5: const, not constexpr)
   static_cast<void>(kLocal);
   auto l = [] { static double memo[4]; return memo[0]; };  // BAD 7
+  static const float kZ[2] = {};                    // BAD (brace initializer)
+  static const float kL = [] { constexpr int n = 2; float s = 0; for (int i = 0; i < n; ++i) s += 1; return s; }();  // BAD (lambda)
+  static int gBrace{0};                             // BAD (brace, mutable)
   for (int i = 0; i < 2; ++i) { if (i) { static int nested; ++nested; } }  // BAD 8
-  return calls + static_cast<int>(l());
+  static const double kDyn = std::sqrt(2.0);          // BAD 9 (const, but dynamic init)
+  static constexpr int kC = 2;
+  constinit static std::atomic<int> cOk{0};
+  static thread_local int tLocal = 0;
+  static const int kMarked = 1;  // lint-static-ok: test
+  return calls + static_cast<int>(l()) + kC + tLocal + kMarked;
 }
 void declared(int x);
 }  // namespace pq
 '@ | Set-Content -Encoding utf8 (Join-Path $dir 'src/dsp/fixture.cpp')
+  New-Item -ItemType Directory -Force (Join-Path $dir 'src/core/src') | Out-Null
+  @'
+namespace pq {
+int gCoreState = 0;                                 // not flagged: src/core gets the local-init check only
+double hz() noexcept {
+  static const double h = calibrate();              // BAD 10
+  static double scratch[4];                         // BAD 11
+  constinit static int ok = 0;
+  return h + scratch[0] + ok;
+}
+}  // namespace pq
+'@ | Set-Content -Encoding utf8 (Join-Path $dir 'src/core/src/fixture.cpp')
   $out = & pwsh -NoProfile -File $PSCommandPath -Root $dir 2>&1 | Out-String
   Remove-Item -Recurse -Force $dir
   $bad = ([regex]::Matches($out, 'fixture\.cpp:\d+:')).Count
-  if ($bad -ne 8) { Write-Host $out; Write-Host "lint_statics self-test: expected 8 findings, got $bad"; exit 1 }
-  Write-Host 'lint_statics self-test: 8 of 8 findings, no false ones'
+  if ($bad -ne 15) { Write-Host $out; Write-Host "lint_statics self-test: expected 15 findings, got $bad"; exit 1 }
+  Write-Host 'lint_statics self-test: 15 of 15 findings, no false ones'
   exit 0
 }
 
 $files = @()
-foreach ($d in 'src/dsp', 'src/engine') {
+foreach ($d in 'src/dsp', 'src/engine', 'src/core') {
   $p = Join-Path $Root $d
   if (Test-Path $p) { $files += Get-ChildItem -Path $p -Recurse -File -Include *.cpp, *.h }
 }
 $jit = Join-Path $Root 'src/jit/src'
 if (Test-Path $jit) { $files += Get-ChildItem -Path $jit -File -Filter 'runtime.*' }
+$audioOut = Join-Path $Root 'src/app/src/audio_output.cpp'
+if (Test-Path $audioOut) { $files += Get-Item $audioOut }
+# Files that get only the local-init check (SW.B5): src/core, the audio-output path.
+$localOnly = '^src/(core/|app/src/audio_output\.cpp$)'
 
 $allowed = '\b(constexpr|constinit\s+const|thread_local)\b|\bstd::atomic\b|\batomic<|\bstd::atomic_flag\b|\bstd::once_flag\b'
 $skipStmt = '^(using|typedef|template\s*<[^>]*>\s*(class|struct|using|concept)|friend|namespace|static_assert|class|struct|union|enum|extern|return|public|private|protected|case|default|goto|break|continue|delete|throw|co_return|operator)\b'
@@ -96,6 +128,7 @@ $findings = [Collections.Generic.List[string]]::new()
 foreach ($f in $files) {
   $raw = [IO.File]::ReadAllText($f.FullName)
   $rel = [IO.Path]::GetRelativePath($Root, $f.FullName) -replace '\\', '/'
+  $mutableCheck = $rel -notmatch $localOnly
   $lines = $raw -split "`n"
   $okLines = [Collections.Generic.HashSet[int]]::new()
   for ($i = 0; $i -lt $lines.Count; ++$i) {
@@ -143,7 +176,8 @@ foreach ($f in $files) {
     $top = $stack[$stack.Count - 1]
     if ($ch -eq '{') {
       $h = $buf.ToString().Trim()
-      if ($top -eq 'func') { $kind = 'func' }
+      if ($top -eq 'func' -and $h -match '^(\[\[[^\]]*\]\]\s*)*(inline\s+)?static\s') { $kind = 'init' }  # a local static's brace / lambda initializer
+      elseif ($top -eq 'func') { $kind = 'func' }
       elseif ($top -eq 'init') { $kind = 'init' }
       elseif ($h -match '\bnamespace\b' -or $h -match '^extern\s*""$') { $kind = 'ns' }
       elseif ($h -match '\benum\b') { $kind = 'enum' }
@@ -180,6 +214,12 @@ foreach ($f in $files) {
       $s = $stmt -replace '^(\[\[[^\]]*\]\]\s*)+', ''
       $isStatic = $s -match '^(inline\s+)?static\s' -or $s -match '^static\s+inline\s'
       $flag = $false
+      $declHead = ($s -split '[={(]', 2)[0]  # the specifiers and declarator (not an initializer lambda's body)
+      if ($top -eq 'func' -and $isStatic -and $declHead -notmatch '\b(constexpr|constinit|thread_local)\b' -and -not $okLines.Contains($at)) {
+        $body = $s -replace '^(inline\s+)?static\s+(inline\s+)?', ''
+        if ($body -notmatch $skipStmt -and (Test-Variable $body)) { $findings.Add("${rel}:${at}: [local static, not constexpr/constinit] $stmt"); continue }
+      }
+      if (-not $mutableCheck) { continue }
       if ($top -eq 'ns') {
         $body = $s -replace '^(static|inline)\s+', '' -replace '^(static|inline)\s+', ''
         if ($body -notmatch $skipStmt -and (Test-Variable $body)) { $flag = $true }
@@ -189,7 +229,7 @@ foreach ($f in $files) {
           if ($body -notmatch $skipStmt -and (Test-Variable $body)) { $flag = $true }
         }
       }
-      if ($flag -and $s -notmatch $allowed -and -not (Test-ConstObject ($s -replace '^(inline\s+)?static\s+(inline\s+)?', '')) -and -not $okLines.Contains($at)) {
+      if ($flag -and $declHead -notmatch $allowed -and -not (Test-ConstObject ($s -replace '^(inline\s+)?static\s+(inline\s+)?', '')) -and -not $okLines.Contains($at)) {
         $findings.Add("${rel}:${at}: $stmt")
       }
       continue
@@ -199,10 +239,12 @@ foreach ($f in $files) {
 }
 
 if ($findings.Count -gt 0) {
-  Write-Host "lint_statics: $($findings.Count) mutable static(s) in audio-task code (ARCHITECTURE '2. Threads', contract 2):"
+  Write-Host "lint_statics: $($findings.Count) mutable or dynamically initialised static(s) in audio-task code (ARCHITECTURE '2. Threads', contract 2):"
   $findings | ForEach-Object { Write-Host "  $_" }
-  Write-Host "Make it constexpr / const / thread_local / std::atomic, move it into the unit's state, or mark the line with"
-  Write-Host "  // lint-static-ok: <why no audio task writes it while units run>"
+  Write-Host "Mutable: make it constexpr / const / thread_local / std::atomic or move it into the unit's state."
+  Write-Host "[local static]: make it constexpr / constinit (the first pass through a dynamic local static locks), hoist it"
+  Write-Host "to namespace scope or build it off-thread. Or mark the line with"
+  Write-Host "  // lint-static-ok: <why no audio task writes it while units run / why no audio thread reaches it>"
   exit 1
 }
 Write-Host "lint_statics: $($files.Count) files clean"

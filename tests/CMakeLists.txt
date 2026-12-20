@@ -228,6 +228,7 @@ pq_add_test(pq_tests_playback PERF SHARDS 4  # T5.12: the 60-s clip render (perf
     app/test_scope_link.cpp  # TX.scope: the Oscilloscope through the link (its tap: beat, note, signal; pass-through)
     app/test_spectrogram_link.cpp  # TX.spectrogram: the Spectrogram through the link (its tap, RtScope, a feed's columns, pass-through)
     app/test_module_latency.cpp  # BR17.G: an impulse through every stock effect module: no hidden latency
+    app/test_rt_audit_modules.cpp  # SW.B5: every stock module + preset on the chaos pool under RtScope + the SW.B4 trap: no violations, finite
     app/test_fx2.cpp  # FX.2: Chorus-Ensemble, Phaser-Flanger, EQ Three (notches, comb, flatness, kills)
     app/test_lfo_idle.cpp  # LF.2: an unwired LFO's ops are watched (cost nothing unseen)
     app/test_note_clicks.cpp  # BR17.I: the ticket's velocity-scaled envelope plays without clicks
@@ -805,8 +806,9 @@ add_test(NAME pqdaw_window_selftest_perf COMMAND pqdaw --window-selftest --scene
 set_tests_properties(pqdaw_window_selftest_perf PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120 LABELS perf RUN_SERIAL TRUE
   ENVIRONMENT PQ_PERF_CHECKS=1)
 
-# MT.5 (docs/reviews/MT.md M6): no mutable static state in the code audio tasks run (src/dsp, src/engine, the JIT
-# runtime): scripts/lint_statics.ps1, its self-test first. scripts/affected.ps1 runs it for changes there.
+# MT.5 (docs/reviews/MT.md M6) + SW.B5: no mutable static state / no dynamically initialised local statics in the code
+# audio tasks run (src/dsp, src/engine, the JIT; locals also in src/core and the audio-output path)
+# runtime: scripts/lint_statics.ps1, its self-test first. scripts/affected.ps1 runs it for changes there.
 find_program(PQ_PWSH NAMES pwsh powershell REQUIRED)
 add_test(NAME pq_lint_statics_selftest COMMAND ${PQ_PWSH} -NoProfile -File ${PROJECT_SOURCE_DIR}/scripts/lint_statics.ps1 -SelfTest)
 add_test(NAME pq_lint_statics COMMAND ${PQ_PWSH} -NoProfile -File ${PROJECT_SOURCE_DIR}/scripts/lint_statics.ps1 -Root ${PROJECT_SOURCE_DIR})

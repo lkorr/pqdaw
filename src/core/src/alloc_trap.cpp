@@ -99,7 +99,7 @@ namespace {
 int symbolise(void* addr, char* buf, std::size_t n) noexcept {
   const auto a = reinterpret_cast<DWORD64>(addr);
   AcquireSRWLockExclusive(&gSymLock);
-  static bool symsReady = false;
+  constinit static bool symsReady = false;
   HANDLE process = GetCurrentProcess();
   if (!symsReady) {
     SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS | SYMOPT_LOAD_LINES);
@@ -173,6 +173,7 @@ void reportViolation(const Violation& v) noexcept {
       gFirstCallReady.store(true, std::memory_order_release);
     }
     // PQ_SYS_TRAP=verbose: every call violation on stderr, also the ones an ExpectViolations counts (diagnosis).
+    // lint-static-ok: the violation-report path (test builds), trap suspended above; a lock here is harmless
     static const bool verbose = [] {
       char flag[16] = {};
       return GetEnvironmentVariableA("PQ_SYS_TRAP", flag, sizeof flag) != 0 && std::strcmp(flag, "verbose") == 0;

@@ -285,10 +285,9 @@ struct Decimator {
   }
 };
 
-const Decimator& decimator() {
-  static const Decimator d;
-  return d;
-}
+// SW.B5: namespace scope (built before main), not a magic static whose first pass on each thread locks.
+const Decimator gDecimator;
+const Decimator& decimator() noexcept { return gDecimator; }
 
 }  // namespace
 

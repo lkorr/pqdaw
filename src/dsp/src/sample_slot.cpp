@@ -16,7 +16,7 @@ namespace {
 
 // Zeros a silent entry reads (every tap of a length-0 read lies in [−3, 2]).
 const float* silentZeros() noexcept {
-  static const float z[2 * 16] = {};
+  static constexpr float z[2 * 16] = {};
   return z + 16;
 }
 

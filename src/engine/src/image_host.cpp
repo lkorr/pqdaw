@@ -103,7 +103,9 @@ inline float reduceFrame(const ReduceInfo& ri, const float* x, float acc, uint32
 }
 
 // Built-in default tables: a 2048-point sine wavetable, the identity shaper on [−1, 1], a silent one-frame sample.
+// They are reached through resourceFor, which runs when an image is bound, off the audio thread (SW.B5 lint).
 const dsp::WavetableView& defaultWavetable() {
+  // lint-static-ok: resourceFor runs off the audio thread (above)
   static const dsp::Wavetable table = [] {
     const AlignedBuffer<float> cycle = dsp::Wavetable::basicCycle(dsp::BasicShape::Sine, 2048);
     auto t = dsp::Wavetable::build(cycle.span());
@@ -112,6 +114,7 @@ const dsp::WavetableView& defaultWavetable() {
   return table.view();
 }
 const dsp::ShaperView& defaultShaper() {
+  // lint-static-ok: as defaultWavetable
   static const dsp::ShaperTable table = [] {
     const float pts[2] = {-1.0f, 1.0f};
     auto t = dsp::ShaperTable::build(pts, -1.0f, 1.0f);
@@ -120,7 +123,7 @@ const dsp::ShaperView& defaultShaper() {
   return table.view();
 }
 const dsp::SampleSlot& defaultSample() {  // SM.2: a slot that stays silent (nothing ever publishes into it)
-  static const dsp::SampleSlot slot;
+  static const dsp::SampleSlot slot;  // lint-static-ok: as defaultWavetable
   return slot;
 }
 

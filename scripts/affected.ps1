@@ -19,8 +19,8 @@
                                                              (grep), plus the pqdaw app tests
     assets/...                                               everything that links pq_ui
     bench/<dir>/...                                          build that dir's benches; bench/support: all benches
-    src/dsp, src/engine, src/jit/src/runtime.*,              + the static-state lint (pq_lint_statics*, MT.5)
-      scripts/lint_statics.ps1
+    src/dsp, src/engine, src/core, src/jit/src/runtime.*,    + the static-state lint (pq_lint_statics*, MT.5, SW.B5)
+      src/app/src/audio_output.cpp, scripts/lint_statics.ps1
 
   Judgment (compartmentalisation): the DSP kernels (src/dsp/src/kernels_*, tables, simd.h) only run through the
   engine's interpreter, the JIT and graph constant folding. Changes there run the tests of executables that link
@@ -102,7 +102,7 @@ $lint = $false  # MT.5: the static-state lint (scripts/lint_statics.ps1) over th
 foreach ($f in $Files) {
   $why = ''
   $lower = $f.ToLowerInvariant()
-  if ($lower -match '^(src/(dsp|engine)/|src/jit/src/runtime\.|scripts/lint_statics\.ps1$)') { $lint = $true }
+  if ($lower -match '^(src/(dsp|engine|core)/|src/jit/src/runtime\.|src/app/src/audio_output\.cpp$|scripts/lint_statics\.ps1$)') { $lint = $true }
   if ($lower -eq 'scripts/lint_statics.ps1') { Say "  $f -> the static-state lint"; continue }
   if ($lower -match '\.md$' -or $lower -match '^(docs|reference|\.claude)/' -or $lower -match '^(license|\.gitignore|\.gitattributes)' -or
       $lower -match '^scripts/(get-sccache|clean-sccache)\.ps1$' -or $lower -match '^tools/(fixtures|fit|size|theme)/') {

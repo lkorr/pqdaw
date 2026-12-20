@@ -65,7 +65,8 @@ std::vector<float> buildTables() {
 }
 
 const std::vector<float>& sharedTables() {
-  static const std::vector<float> t = buildTables();  // thread-safe static initialisation
+  // lint-static-ok: TonePreview is constructed with the AudioOutput, off the audio thread
+  static const std::vector<float> t = buildTables();
   return t;
 }
 
