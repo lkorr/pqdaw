@@ -5667,3 +5667,12 @@ Choice: (a) for now (most reversible; the total CPU is what the rule asks about 
   cable's readout, and the status line names it when it appears.
 - Choice: (b): visible and explained, never silent, without calling a deliberate grouping link an error. Switching to
   (a) is the reason → colour mapping in canvas.cpp only.
+
+## Q?-BR20.B-a · A cable carrying a note's Hz (not declared a pitch) starts at depth 0
+- Context: a note's Hz through a Matrix / Lanes / Math is normalised as ±1 by the Depth law (its range isn't declared a
+  pitch), so the default 50 % bipolar depth throws a Hz knob to 20 kHz (ticket 13-16-44).
+- Options: (a) depth 0 for such a cable (the knob stays where it is until the user sets it); (b) declare those outputs a
+  pitch (follow the Hz through every module: the keytracking law, d / 5 of the travel per octave) — wrong where the
+  module changes the signal (the Matrix's mix and ±1 guard); (c) only on Hz-unit knobs.
+- Choice: (a), on any knob (the ±1 normalisation of a Hz signal is wrong for every knob, not only Hz ones). A cable
+  straight from the In (a declared pitch) keeps BR.AL's keytracking law. Reversible: wire_depth.cpp defaultLaw only.

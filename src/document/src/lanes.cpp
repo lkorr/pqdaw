@@ -894,6 +894,34 @@ LaneWidths solve(const Project& p, DeviceId aheadTo, std::string_view aheadParam
       if (shape.stereo) result.stereoOn.push_back(d.id);
     }
   }
+  // BR20.B (ticket 2026-12-20_13-16-44): a group whose main input carries no lane cable but whose inside a lane cable
+  // from OUTSIDE reaches — onto a control (a Matrix's lanes onto a Phase Accumulator's Frequency) or any block inside —
+  // and whose Out carries that cable's width is on it too: its controls get the lane tabs, the Spread column and the
+  // mask like any per-lane module. Not a lane module (its inside is its own: Spread, Pack make their lanes inside).
+  {
+    auto inside = [&](uint32_t dev, uint32_t g) {
+      for (uint32_t k = dev, step = 0; k != graph::kNone && step < 64; k = devs[k].parent, ++step)
+        if (k == g) return true;
+      return false;
+    };
+    for (uint32_t i = 0; i < nw; ++i) {
+      if (to[i] == graph::kNone || wires[i].toMixer()) continue;
+      const uint16_t w = arriving(i, devs[to[i]]);
+      if (w <= graph::kWidthStereo) continue;
+      for (uint32_t g = devs[to[i]].parent, step = 0; g != graph::kNone && step < 64; g = devs[g].parent, ++step) {
+        if (from[i] != graph::kNone && inside(from[i], g)) break;  // a cable inside g: not one reaching it
+        const Dev& d = devs[g];
+        if (d.rule != Rule::Group || !d.active || d.module || d.in > graph::kWidthStereo || d.out != w ||
+            result.boundOf(d.id) != 0)
+          continue;
+        const auto dup = std::find_if(result.on.begin(), result.on.end(), [&](const auto& e) { return e.first == d.id; });
+        if (dup != result.on.end()) continue;
+        const LaneShape shape = LaneShape::ofWidth(d.out, d.kindOut == kStereoLanes);
+        result.on.emplace_back(d.id, shape.lanes);
+        if (shape.stereo) result.stereoOn.push_back(d.id);
+      }
+    }
+  }
   std::sort(result.on.begin(), result.on.end());
   std::sort(result.stereoOn.begin(), result.stereoOn.end());
   return result;

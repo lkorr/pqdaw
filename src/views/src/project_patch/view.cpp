@@ -21,6 +21,7 @@
 #include "pq/views/browser/library_load.h"
 #include "pq/document/edit_ops.h"
 #include "pq/document/lanes.h"
+#include "pq/document/wire_depth.h"
 #include "pq/document/modules.h"
 #include "pq/views/browser/library.h"
 #include "pq/ui/overlay.h"
@@ -1892,7 +1893,17 @@ bool ProjectPatchView::connectEnds(doc::Wire ends) {
     ctx_.setStatus(std::string(doc::wireClashText(c)));
     return false;
   }
-  return apply(doc::ops::connect(*ctx_.doc(), ctx_.store().ids(), w), "Wire");
+  // BR20.B: what the status says after the cable is made — a note's Hz into a Matrix (not a splitter: Lanes is), or a
+  // note's Hz onto a knob, which starts at depth 0 (wire_depth.h defaultLaw).
+  const doc::Snapshot before = ctx_.doc();
+  const bool pitch = !w.toMixer() && doc::carriesNoteHz(*before, w);
+  const doc::Device* target = pitch ? doc::findDevice(*before, w.to).device : nullptr;
+  if (!apply(doc::ops::connect(*before, ctx_.store().ids(), w), "Wire")) return false;
+  if (target != nullptr && target->module == "matrix" && (w.param == doc::kMainPort || w.param == "x"))
+    ctx_.setStatus(std::string(doc::kMatrixPitchHint));
+  else if (pitch && !doc::declaredRange(*before, w).pitch && doc::knobTarget(*before, w))
+    ctx_.setStatus("The cable carries a note's Hz: its depth starts at 0 (drag its ring to set how far it moves the knob)");
+  return true;
 }
 
 bool ProjectPatchView::connect(doc::DeviceId from, const std::string& port, doc::DeviceId to, const std::string& param) {

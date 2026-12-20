@@ -23,6 +23,7 @@
 #include <memory>
 #include <numbers>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "pq/app/project_link.h"
@@ -31,6 +32,7 @@
 #include "pq/core/rt_scope.h"
 #include "pq/core/tap_ring.h"
 #include "pq/document/edit_ops.h"
+#include "pq/document/lanes.h"
 #include "pq/document/lower.h"
 #include "pq/document/math_expr.h"
 #include "pq/document/modules.h"
@@ -1254,5 +1256,74 @@ TEST_CASE("BR20.A: a Math `y = X` between the instrument's In and the Phase Accu
     CHECK_MESSAGE(worst < 1e-4 * peak, "equave " << equave << ": differs by " << worst << " (peak " << peak << ")");
     const double hz = kBr20RefHz * (equave == 0 ? 1.0 : 2.0);
     CHECK(powerAt(a, hz) > 50.0 * powerAt(a, hz * 1.06));
+  }
+}
+
+// BR20.B (ticket 2026-12-20_13-16-44): unison set up the intended way — Synth In → Lanes (8) → Phase Accumulator In, an
+// Even spread on its Pitch (0 … +1200 cents): every lane plays the note's Hz × 2^(cents / 1200), keytracked.
+TEST_CASE("BR20.B: unison — Lanes into the Phase Accumulator and a Spread on its Pitch play each lane at its own cents, "
+          "keytracked") {
+  constexpr DeviceId kPitch{10};
+  Br20 d(loadBr20());
+  d.must(RemoveWire{WireId{4834}});
+  d.must(RemoveWire{WireId{4887}});
+  {
+    LaneModuleOptions o;
+    o.inGroup = kBr20Synth;
+    o.lanes = 8;
+    LaneModuleRoles r;
+    BlockSet set = laneModuleBlocks(d.store.ids(), LaneModule::Lanes, o, &r);
+    Batch b;
+    b.label = "Lanes";
+    const TrackId track = d.doc().tracks.at(0)->id;
+    for (DevicePtr& x : set.devices) b.commands.push_back(AddDevice{track, std::move(x)});
+    for (Wire& x : set.wires) b.commands.push_back(AddWire{std::move(x)});
+    for (const auto& [from, port, to] : {std::tuple{kBr20Synth, std::string(kGroupInPort), r.group},
+                                         std::tuple{r.group, std::string(kMainPort), kBr20PhaseAcc}}) {
+      Wire w;
+      w.id = d.store.ids().wire();
+      w.from = from;
+      w.port = port;
+      w.to = to;
+      b.commands.push_back(AddWire{w});
+    }
+    d.must(b);
+  }
+  // The Phase Accumulator is on the 8 lanes: its Pitch has lane tabs.
+  {
+    const LaneWidths widths = laneWidths(d.doc());
+    CHECK(widths.onOf(kBr20PhaseAcc) == 8);
+  }
+  {
+    ops::LaneSpreadChange c;
+    c.lo = 0.0;
+    c.hi = 0.25;  // knob position: 0.5 (0 cents) … 0.75 (+1200 cents) on the Pitch curve
+    auto e = ops::setLaneSpread(d.doc(), kPitch, c);
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+    d.must(e->command);
+  }
+  const Device& pitch = *findDevice(d.doc(), kPitch).device;
+  const dsp::Curve& curve = *pitch.curve(kValueParam);
+  const double all = pitch.param(kValueParam)->value;
+  auto cents = [&](double lane) {  // (a fractional lane: between two lanes' cents)
+    const uint32_t k = static_cast<uint32_t>(lane);
+    const double c0 = dsp::evalCurveUnits(curve, lanePosition(pitch, k, all, 8));
+    if (lane == static_cast<double>(k)) return c0;
+    const double c1 = dsp::evalCurveUnits(curve, lanePosition(pitch, k + 1, all, 8));
+    return c0 + (c1 - c0) * (lane - static_cast<double>(k));
+  };
+  REQUIRE(cents(0) == doctest::Approx(0.0).epsilon(1e-6));
+  REQUIRE(cents(7) == doctest::Approx(1200.0).epsilon(1e-6));
+  for (const int32_t equave : {0, 1}) {
+    const double hz = kBr20RefHz * (equave == 0 ? 1.0 : 2.0);
+    const std::vector<float> out = renderBr20Note(d.store.current(), equave);
+    float peak = 0.0f;
+    for (const float v : out) peak = std::max(peak, std::fabs(v));
+    REQUIRE_MESSAGE(peak > 0.01f, "equave " << equave << ": silent");
+    for (const double lane : {0.0, 2.0, 5.0}) {
+      const double on = powerAt(out, hz * std::exp2(cents(lane) / 1200.0));
+      const double between = powerAt(out, hz * std::exp2(cents(lane + 0.5) / 1200.0));
+      CHECK_MESSAGE(on > 50.0 * between, "equave " << equave << ", lane " << lane << ": " << on << " vs " << between);
+    }
   }
 }

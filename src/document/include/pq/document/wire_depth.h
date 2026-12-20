@@ -61,8 +61,15 @@ DepthMap depthMap(const SourceRange& r, bool bipolar) noexcept;
 // or an Audio In. (A user patch's input is not told apart here: a Depth cable into it adds raw in the lowering.)
 bool knobTarget(const Project& p, const Wire& w);
 
+// BR20.B: whether wire `w` carries a note's Hz as far as the document can tell: a pitch note output, an instrument
+// group's In, or what groups (main input → In → … → Out → main output) and atom blocks pass on of one, followed
+// upstream (a Matrix, Lanes or a Math module fed by the In). Not through knobs, engines or plugins.
+bool carriesNoteHz(const Project& p, const Wire& w);
+
 // The law, polarity and depth a NEW cable `w` takes (ops::connect and the other wire builders): Depth with depth
-// kDefaultWireAmount and its source's natural polarity into a knobTarget, else Raw.
+// kDefaultWireAmount and its source's natural polarity into a knobTarget, else Raw. BR20.B: a cable that carriesNoteHz
+// but whose source is not declared a pitch starts at depth 0, bipolar (normalised as ±1, any depth would throw the knob
+// to its end); a declared pitch keeps the keytracking law above.
 void defaultLaw(const Project& p, Wire& w);
 
 }  // namespace pq::doc

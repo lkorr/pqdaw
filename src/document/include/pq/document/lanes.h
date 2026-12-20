@@ -178,7 +178,9 @@ struct LaneWidths {
   // group whose main input and Out terminal both carry the same lane cable (wider than stereo), and a switched-on atom
   // block (not pack / channel) whose output does. These are the modules a lane mask applies to and the views draw the
   // dots on. SL.1: N counts LANES (a stereo-lane cable of 16 channels: 8); `stereoOn` (sorted) are those of them on a
-  // stereo-lane cable; onShape gives both.
+  // stereo-lane cable; onShape gives both. BR20.B: also a switched-on group (not a lane module) whose main input carries
+  // mono or stereo while a lane cable from OUTSIDE it reaches a block inside it (a control: a Matrix's lanes onto a
+  // Phase Accumulator's Frequency) and its Out terminal carries that cable's width.
   std::vector<std::pair<DeviceId, uint16_t>> on;
   std::vector<DeviceId> stereoOn;
   uint16_t onOf(DeviceId module) const noexcept;  // N lanes, or 0: not on a lane cable
@@ -402,5 +404,9 @@ LaneRefusalCable laneRefusalCable(const Project& p, const LaneWidths& widths, Wi
 // SL.1: the reason on a cable of LaneWidths::conflicts.
 inline constexpr std::string_view kLaneKindRefusal =
     "Mono lanes meet stereo lanes here: give the whole lane cable one kind (Stereo | Mono on a Matrix)";
+// BR20.B: the status when a cable carrying a note's Hz (wire_depth.h carriesNoteHz) goes into a Matrix.
+inline constexpr std::string_view kMatrixPitchHint =
+    "A Matrix mixes lanes (an orthogonal mix with a \xC2\xB1" "1 guard): it does not split a note's pitch. For unison use Lanes "
+    "into the Phase Accumulator and a Spread on its Pitch";
 
 }  // namespace pq::doc

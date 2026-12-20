@@ -4561,3 +4561,14 @@ Per display (how it was drawn → what was wrong → what changed):
 
 ## 2026-12-20 · OS.1 · Preferences → Project tab
 - New tab "Project" (settings saved with the song): Feedback-Loop Oversampling Off / ×2 / ×4 / ×8 (default) / ×16, with hover help. Golden: project-prefs; the other prefs goldens gain the tab label. Check: wording of the help, whether the tab belongs in Preferences at all (it is the first per-project setting there besides the MTS-ESP source).
+
+## 2026-12-20 · BR20.A / BR20.B · Note Hz through Math, lane UI on a Phase Accumulator, a note-less In cable marked
+- What: a lane cable onto any control inside a module (the Matrix → Phase Accumulator Frequency of ticket 13-16-44) now
+  gives that module the lane UI: lane tabs, the Spread column and the lane dots, as a lane cable into its main input
+  did. A new cable that carries a note's Hz through a Matrix / Lanes / Math onto a knob starts at depth 0 (it used to
+  throw the knob to its end); the status line says so. A note's Hz into a Matrix: the status line says it is not a
+  splitter and points to Lanes + a Spread on Pitch (and the Matrix's hover help says so too). BR20.A: a cable from an
+  instrument's In that carries nothing shows a small warning "!" at its input, explained on hover and in the readout.
+- Judge: the ticket projects (tests/app/fixtures/br20a_math_hz, br20b_lane_knob); unison as Lanes (8) → Phase
+  Accumulator In + Spread on Pitch. The warning "!" uses BR.K's dead-end mark (Q?-BR20.A-a). No goldens changed. Not
+  checked in the live app.
