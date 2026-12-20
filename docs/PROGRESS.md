@@ -3259,3 +3259,10 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: after rebase pq_tests_views + pq_tests_ui default tiers pass, goldens unchanged; new tests (one-element redraw through real paint, theme switch redraws all, edit redraws no value-keyed element, appendRecorded == direct). bug-mod-ghost probe check adapted (repaint replays the recording).
 - Perf / CPU-efficiency check (release, 3 user projects playing): ~37 of ~42 elements replayed per frame; element paint 0.45→0.20, 0.24–1.0→0.11, 0.49→0.31 ms. UI thread 3.7–6.4 %.
 - Notes/blockers: floor is the frame (build 0.3, update 0.1–0.45, submit/present ~0.25 ms) — Q?-SW.P7-a; Scope analysis 0.28 ms/frame on the drum project (queued). Arrangement playing has no hot spot in our code.
+
+## 2026-12-20 · TT.1 · task/TT.1-loose-tethers (40c96d66)
+- Did: tethers are hanging cables reusing the circuit's code: a CableSim rope per tether painted by the shared pq/views/circuit/cable_paint.h (split out of circuit_canvas.cpp unchanged; the canvas uses it too). 3 px, 60 % opacity, notes-cable colour, slack 1.035 (sag ≈ 11 % of span, `TetherLayer::kSlack`), plugs; off-screen → runs to the lanes' edge with an arrow. Window drag swings the rope; frames only while moving; damage = moving ropes' padded bounds. ARCHITECTURE PR.2 updated.
+- Verified: pq_tests_views default tier passed; real-dispatch title-drag test (sag, swing, 33 frames each < 50 % damage, 0 frames after settle, animation off = no swing).
+- Goldens: clip-window, clip-window-offscreen, clip-window-patch, circuit-window re-recorded (tether only); new circuit-window-ribbon-silicon.
+- Perf / CPU-efficiency check: idle 0 frames; rest shape re-solved only when an end moves; paint culled by rope bounds.
+- Notes/blockers: not checked live; long tethers hang deep (~110 px at 1000 px).
