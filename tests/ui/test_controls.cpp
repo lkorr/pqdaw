@@ -1369,8 +1369,18 @@ TEST_CASE("floating windows (PR.1): closing one keeps the others open; its later
   REQUIRE(menu != nullptr);
   f.d.step();
   REQUIRE(f.overlay->openCount() == 3);
-  // × of the older window: it and the menu after it close, the newer window stays.
-  f.d.click(centre(a->closeButton().rect()));
+  // BR20.C: while the menu is open a press on a window under it is outside the menu: it closes the menu only.
+  f.d.click(centre(b->closeButton().rect()));
+  f.d.step();
+  CHECK(closedB == 0);
+  CHECK_FALSE(f.overlay->isOpen(*menu));
+  REQUIRE(f.overlay->openCount() == 2);
+  menu = openContextMenu(*f.content, {100.0f, 300.0f}, {MenuItem::item("One"), MenuItem::item("Two")});
+  REQUIRE(menu != nullptr);
+  f.d.step();
+  REQUIRE(f.overlay->openCount() == 3);
+  // The older window closed (what its × does): it and the menu after it close, the newer window stays.
+  f.overlay->close(*a);
   f.d.step();
   CHECK(closedA == 1);
   CHECK(closedB == 0);

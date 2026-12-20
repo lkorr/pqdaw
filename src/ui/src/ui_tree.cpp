@@ -499,7 +499,7 @@ void UiTree::detachSubtree(Widget& w) noexcept {
 // --- input ----------------------------------------------------------------------------------------------
 
 Widget* UiTree::hitRec(Widget& w, Vec2 p, const Widget* skip) const noexcept {
-  if (&w == skip || !w.visible() || !w.rect_.contains(p)) return nullptr;
+  if (&w == skip || !w.visible() || w.hitBlocked() || !w.rect_.contains(p)) return nullptr;
   for (size_t i = w.children_.size(); i-- > 0;)  // last child is on top
     if (Widget* h = hitRec(*w.children_[i], p, skip)) return h;
   return w.hittable() && w.hitsAt(p) ? &w : nullptr;

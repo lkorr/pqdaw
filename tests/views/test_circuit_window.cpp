@@ -263,3 +263,65 @@ TEST_CASE("render: circuit-window (the circuit floating beside the arrangement, 
 TEST_CASE("render: circuit-window-ribbon-silicon (the circuit window's tether in a styled theme) matches the golden image") {
   checkGolden("circuit-window", {"ribbon-silicon", true}, "circuit-window-ribbon-silicon");
 }
+
+TEST_CASE("BR20.C (bug 2026-12-20_13-20-41, real dispatch): one context menu at a time on the circuit canvas, floating "
+          "and in place — a right-click elsewhere replaces it, a left press outside closes it and reaches nothing under it") {
+  for (const bool floating : {true, false}) {
+    CAPTURE(floating);
+    Fx f;
+    if (floating) f.setFloating(true);
+    CHECK(f.d.press("Ctrl+Alt+P") == KeyResult::Action);
+    f.d.advance(1.0);
+    CHECK((f.window() != nullptr) == floating);
+    OverlayLayer* o = OverlayLayer::of(f.view->canvas());
+    REQUIRE(o != nullptr);
+    const auto menus = [&] {
+      std::vector<Menu*> m;
+      for (size_t i = 0; i < o->childCount(); ++i)
+        if (auto* mm = dynamic_cast<Menu*>(&o->child(i))) m.push_back(mm);
+      return m;
+    };
+    uint32_t node = 0;
+    const std::optional<Vec2> p = f.blockPoint(node);
+    REQUIRE(p.has_value());
+    REQUIRE(f.d.tree().hitTest(*p) == &f.view->canvas());  // (the window is not in the way: it holds the canvas)
+    f.d.click(*p, mod::kNone, PointerButton::Right);
+    f.d.step();
+    REQUIRE(menus().size() == 1);
+    const IRect firstRect = menus()[0]->rect();
+    // Another point of the same block's title strip, outside the first menu (the selection may have framed the block's
+    // band: the block is found again where it is now).
+    std::optional<Vec2> p2;
+    {
+      const Node& n = f.view->patch().nodes[node];
+      for (float t = 0.05f; t < 1.0f && !p2; t += 0.05f) {
+        const Vec2 q = f.view->canvas().toDevice({n.x + n.w * t, n.y + 3.0f});
+        if (!firstRect.contains(q) && f.view->canvas().rect().contains(q) && f.view->canvas().nodeAt(q) == node) p2 = q;
+      }
+    }
+    REQUIRE(p2.has_value());
+    CHECK(f.d.tree().hitTest(*p2) == o);  // under the open menu, the window's canvas is outside it: the layer's
+    f.d.click(*p2, mod::kNone, PointerButton::Right);
+    f.d.step();
+    REQUIRE(menus().size() == 1);  // replaced, not stacked
+    const IRect secondRect = menus()[0]->rect();
+    CHECK(secondRect != firstRect);  // the new menu, at the new point
+    // A left press outside it (on the canvas): the menu closes, the press goes no further (no capture, no selection).
+    const std::vector<uint32_t> selBefore = f.view->canvas().selection().nodes;
+    const IRect cv = f.view->canvas().rect();
+    Vec2 out{static_cast<float>(cv.x) + 40.0f, static_cast<float>(cv.bottom()) - 40.0f};
+    if (secondRect.contains(out)) out.x = static_cast<float>(cv.right()) - 40.0f;
+    REQUIRE_FALSE(secondRect.contains(out));
+    CHECK(f.d.down(out));
+    CHECK(menus().empty());
+    CHECK(f.d.tree().captured() != &f.view->canvas());
+    f.d.up(out);
+    f.d.step();
+    CHECK(menus().empty());
+    CHECK(f.view->canvas().selection().nodes == selBefore);
+    // The next right-click opens one again.
+    f.d.click(*p2, mod::kNone, PointerButton::Right);
+    f.d.step();
+    CHECK(menus().size() == 1);
+  }
+}

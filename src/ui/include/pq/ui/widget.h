@@ -283,6 +283,11 @@ public:
   // a widget with see-through parts (a modeless popup's gaps) returns false there and the pointer reaches what is
   // below it. Called by hit testing: must not allocate.
   virtual bool hitsAt(Vec2 /*p*/) const noexcept { return true; }
+  // BR20.C: a hit-blocked widget and its whole subtree are skipped by hit testing (still painted): the pointer reaches
+  // what is under it. The overlay layer blocks the popups opened before an open menu (a floating window under a
+  // context menu), so a press on them is a press outside the menu, as anywhere else in the app.
+  bool hitBlocked() const noexcept { return has(kHitBlocked); }
+  void setHitBlocked(bool b) noexcept { set(kHitBlocked, b); }
   bool clipsChildren() const noexcept { return has(kClipChildren); }
   void setClipChildren(bool c) noexcept { set(kClipChildren, c); }
   // A text-entry widget: while it has focus it receives TextEvents and swallows printable keys (they never
@@ -402,6 +407,7 @@ protected:
     kFrameRequested = 1u << 11,
     kFrozen = 1u << 12,          // layout scratch (flex clamping)
     kKeepsFocus = 1u << 13,      // a press on it leaves the focus where it is (SX.6)
+    kHitBlocked = 1u << 14,      // hit testing skips it and its subtree (BR20.C)
   };
   bool has(uint32_t f) const noexcept { return (flags_ & f) != 0; }
   void set(uint32_t f, bool on) noexcept { flags_ = on ? (flags_ | f) : (flags_ & ~f); }
