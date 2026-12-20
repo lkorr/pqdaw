@@ -430,8 +430,8 @@ public:
 
   // T5.x-library-prefs: the tabs (0 Audio, 1 Library, 2 MIDI: T6.4) and the Library tab's controls (null without a
   // context).
-  // Warp: T6.8, Record: T6.7b, Display: OP.2 (with a context)
-  enum class Tab : uint8_t { Audio, Library, Midi, Warp, Record, Display, Plugins };
+  // Warp: T6.8, Record: T6.7b, Display: OP.2, Project: OS.1 (with a context)
+  enum class Tab : uint8_t { Audio, Library, Midi, Warp, Record, Display, Plugins, Project };
   void showTab(Tab t);
   Tab tab() const noexcept { return tab_; }
   ui::Button* browseUserLibrary() const noexcept { return browse_; }
@@ -462,6 +462,9 @@ public:
   ui::Toggle* circuitCell(size_t i) const noexcept { return i < 2 ? circuit_[i] : nullptr; }
   // TH.1: the Display tab's Theme chooser (themePresets order; null without a context).
   ui::Dropdown* themeChooser() const noexcept { return theme_; }
+  // OS.1: the Project tab's Feedback-Loop Oversampling chooser (doc::kLoopOversampleChoices order: Off, ×2 … ×16;
+  // null without a context). It shows the open project's setting and dispatches doc::SetLoopOversample.
+  ui::Dropdown* loopOversampleChooser() const noexcept { return loopOversample_; }
   ui::Dropdown* macroPresetChooser() const noexcept { return macroPreset_; }  // T8.1 (the MIDI tab)
   // VP.11 (the MIDI tab): the MTS-ESP master switch (greyed while LibMTS is missing), Reinitialise (shown after a
   // refusal it can fix), the status line, and (with a context) the project's source chooser: "Default tuning", then
@@ -507,6 +510,8 @@ private:
   void updateRecord();
   void buildDisplayTab(ui::Widget& body);  // OP.2
   void updateDisplay();
+  void buildProjectTab(ui::Widget& body);  // OS.1
+  void updateProject();
 
   AudioPrefsPort& port_;
   AudioSettings shown_;
@@ -547,6 +552,9 @@ private:
   ui::Toggle* clipEditor_[2] = {nullptr, nullptr};  // PR.1
   ui::Toggle* circuit_[2] = {nullptr, nullptr};     // CW.1
   ui::Dropdown* theme_ = nullptr;  // TH.1
+  ui::Label* projectTab_ = nullptr;  // OS.1
+  ui::Widget* projectPage_ = nullptr;
+  ui::Dropdown* loopOversample_ = nullptr;
   ui::Dropdown* macroPreset_ = nullptr;      // T8.1: macro mode's key preset (ViewPrefs::macroPreset)
   std::vector<std::string> macroPresets_;    // the ids in assets/macro, as listed
   ui::Label* pluginsTab_ = nullptr;          // VP.7

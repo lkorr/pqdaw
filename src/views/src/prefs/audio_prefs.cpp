@@ -9,6 +9,7 @@
 
 #include "../common/paint.h"
 #include "form.h"
+#include "pq/document/commands.h"
 #include "pq/ui/theme.h"
 #include "pq/views/audio_clip/audio_clip_view.h"  // T6.8: kWarpModeNames
 #include "pq/views/browser/library.h"
@@ -276,6 +277,11 @@ PreferencesWindow::PreferencesWindow(AudioPrefsPort& port, ViewContext* ctx)
                                  "editors always open in a window.");
       plugTab.onSelect = [this] { showTab(Tab::Plugins); };
     }
+    auto& projTab = tabs.add<TabLabel>("project", "Project");  // OS.1
+    projectTab_ = &projTab;
+    projTab.setInfo("Project", "Settings saved with the open song (undoable): how feedback loops through "
+                               "oversampled modules run.");
+    projTab.onSelect = [this] { showTab(Tab::Project); };
   }
   tabs.selected = &audioTab;
 
@@ -477,6 +483,7 @@ PreferencesWindow::PreferencesWindow(AudioPrefsPort& port, ViewContext* ctx)
   if (ctx_) buildRecordTab(body);  // T6.7b
   if (ctx_) buildDisplayTab(body);  // OP.2
   if (ctx_ && ctx_->pluginScanPort()) buildPluginsTab(body);  // VP.7
+  if (ctx_) buildProjectTab(body);  // OS.1
 
   port_.setListener([alive = alive_, this] {
     if (*alive) refresh();
@@ -607,6 +614,7 @@ void PreferencesWindow::showTab(Tab t) {
   if (t == Tab::Record && !recordPage_) return;
   if (t == Tab::Display && !displayPage_) return;
   if (t == Tab::Plugins && !pluginsPage_) return;
+  if (t == Tab::Project && !projectPage_) return;
   tab_ = t;
   audioPage_->setVisible(t == Tab::Audio);
   if (libraryPage_) libraryPage_->setVisible(t == Tab::Library);
@@ -615,6 +623,8 @@ void PreferencesWindow::showTab(Tab t) {
   if (recordPage_) recordPage_->setVisible(t == Tab::Record);
   if (displayPage_) displayPage_->setVisible(t == Tab::Display);
   if (pluginsPage_) pluginsPage_->setVisible(t == Tab::Plugins);
+  if (projectPage_) projectPage_->setVisible(t == Tab::Project);
+  if (t == Tab::Project) updateProject();
   if (t == Tab::Plugins) updatePlugins(true);
   if (t == Tab::Display) updateDisplay();
   if (t == Tab::Midi) updateMidi();
@@ -625,6 +635,7 @@ void PreferencesWindow::showTab(Tab t) {
                    : t == Tab::Record  ? static_cast<const Widget*>(recordTab_)
                    : t == Tab::Display ? static_cast<const Widget*>(displayTab_)
                    : t == Tab::Plugins ? static_cast<const Widget*>(pluginsTab_)
+                   : t == Tab::Project ? static_cast<const Widget*>(projectTab_)
                                        : static_cast<const Widget*>(midiTab_);
   tabs->markDirty();
 }
@@ -727,6 +738,49 @@ void PreferencesWindow::updateRecord() {
   if (!ctx_ || !recordOffset_) return;
   if (!recordOffset_->inGesture()) recordOffset_->setValue(ctx_->viewPrefs().recordOffsetMs);
   if (autosave_) autosave_->setOn(ctx_->viewPrefs().autosave);
+}
+
+// ---- OS.1: the Project tab -------------------------------------------------------------------------------------------
+// doc::Project::loopOversample: one chooser, Off / ×" "2 / ×4 / ×8 / ×" "16 (doc::kLoopOversampleChoices).
+
+void PreferencesWindow::buildProjectTab(Widget& body) {
+  auto& page = body.add<Widget>("project");
+  projectPage_ = &page;
+  page.setLayout(LayoutKind::Column);
+  page.setGap(5);
+  page.setVisible(false);
+  section(page, "engine-section", "Engine (saved with this project)");
+  auto& r = row(page, "loop-oversample", "Feedback-Loop Oversampling");
+  std::vector<std::string> items;
+  for (const uint8_t f : doc::kLoopOversampleChoices) {
+    std::string s = f == 1 ? std::string("Off") : "\xC3\x97" + std::to_string(f);
+    if (f == doc::kDefaultLoopOversample) s += " (default)";
+    items.push_back(std::move(s));
+  }
+  loopOversample_ = &r.add<Dropdown>("chooser", std::move(items), 0);
+  loopOversample_->setWidth(Length::fixed(156));
+  loopOversample_->setInfo(
+      "Feedback-Loop Oversampling",
+      "The most a module's automatic oversampling runs at when a feedback loop runs through it (a Wavetable on Auto "
+      "whose output reaches its own warp, sync or pd, or the oscillator driving it): the whole loop then runs at that "
+      "rate, one inner sample per step, so this sets its CPU. Higher = less aliasing and a shorter loop delay, more "
+      "CPU (each step up costs the loop about 1.7x). Off runs the loop at the sample rate. Oversampling you chose "
+      "(an oversampled group, a Math module's, a Wavetable's own setting) is not changed. "
+      "Changing it recompiles the project.");
+  loopOversample_->onChange = [this](int32_t i) {
+    if (i < 0 || static_cast<size_t>(i) >= std::size(doc::kLoopOversampleChoices)) return;
+    (void)ctx_->store().dispatch(doc::SetLoopOversample{doc::kLoopOversampleChoices[static_cast<size_t>(i)]});
+    updateProject();
+  };
+  updateProject();
+}
+
+void PreferencesWindow::updateProject() {
+  if (!ctx_ || !loopOversample_ || !ctx_->doc()) return;
+  const uint8_t f = ctx_->doc()->loopOversample;
+  for (size_t i = 0; i < std::size(doc::kLoopOversampleChoices); ++i)
+    if (doc::kLoopOversampleChoices[i] == f && loopOversample_->index() != static_cast<int32_t>(i))
+      loopOversample_->setIndex(static_cast<int32_t>(i));
 }
 
 // ---- OP.2: the Display tab -------------------------------------------------------------------------------------------
@@ -1095,6 +1149,7 @@ void PreferencesWindow::onTimer(uint32_t id) {
   timer_ = 0;
   updateReadouts(false);
   if (pluginsPage_ && tab_ == Tab::Plugins) updatePlugins();  // VP.7: the scan's progress
+  if (projectPage_ && tab_ == Tab::Project) updateProject();  // OS.1: an undo, another project opened
   startPolling();
 }
 

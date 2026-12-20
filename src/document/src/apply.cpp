@@ -2129,6 +2129,15 @@ Res apply_(const Snapshot& s, const SetLockEnvelopes& c, ChangeSet& cs) {  // LK
   return Snapshot(std::move(np));
 }
 
+Res apply_(const Snapshot& s, const SetLoopOversample& c, ChangeSet& cs) {  // OS.1
+  if (!validLoopOversample(c.factor)) return invalid("the feedback-loop oversampling is 1, 2, 4, 8 or 16");
+  if (s->loopOversample == c.factor) return s;
+  auto np = copyOf(s);
+  np->loopOversample = c.factor;
+  cs.mark(kChangeStructural);  // every automatic oversample region's loop factor (lower.cpp expandInstance)
+  return Snapshot(std::move(np));
+}
+
 // ---- Devices (T4.1) -----------------------------------------------------------------------------
 
 // ---- Device lists: edits of a FRESH copy of a track's list (Track::devices of a mutableTrack) ------------------------
@@ -3122,7 +3131,7 @@ constexpr std::array<std::string_view, std::variant_size_v<CommandVariant>> kLab
     "Add Automation Lane", "Delete Automation Lane", "Add Breakpoints", "Delete Breakpoints", "Edit Breakpoints",
     "Tempo", "Time Signature", "Loop", "Add Locator", "Delete Locator", "Edit Locator", "Add Groove", "Delete Groove", "Edit Groove", "Track Groove",
     "Add Tuning", "Delete Tuning", "Rename Tuning", "Tuning Colour", "Edit Tuning", "Tuning Parameter",
-    "Default Tuning", "MTS-ESP Source", "Lock Envelopes",
+    "Default Tuning", "MTS-ESP Source", "Lock Envelopes", "Feedback-Loop Oversampling",
     "Add Device", "Delete Device", "Move Device", "Activate Device", "Device Parameter", "Device Setting",
     "Rename Device", "Resize Editor", "Configure Plugin Param", "Device Group", "Knob Curve", "Edit Panel",
     "Add Wire", "Delete Wire", "Wire Amount", "Modulation Polarity", "Modulation Law", "Wire Reducer", "Cable Signal",

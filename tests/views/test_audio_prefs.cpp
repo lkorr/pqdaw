@@ -418,6 +418,32 @@ TEST_CASE("render: record-prefs (the Record tab at its defaults) matches the gol
 
 TEST_CASE("render: display-prefs (OP.2: the Display tab at its defaults) matches the golden image") { checkGolden("display-prefs"); }
 
+TEST_CASE("render: project-prefs (OS.1: the Project tab at its defaults) matches the golden image") { checkGolden("project-prefs"); }
+
+// OS.1: Preferences -> Project -> Feedback-Loop Oversampling, through real dispatch: the chooser shows the project's
+// setting (the default marked), a pick dispatches SetLoopOversample (one undo step), an undo shows again.
+TEST_CASE("prefs (OS.1): the Project tab's Feedback-Loop Oversampling sets the project's setting, undoably") {
+  Prefs p;
+  PreferencesWindow& w = p.open();
+  w.showTab(PreferencesWindow::Tab::Project);
+  CHECK(w.tab() == PreferencesWindow::Tab::Project);
+  p.d.step();
+  Dropdown* dd = w.loopOversampleChooser();
+  REQUIRE(dd != nullptr);
+  REQUIRE(dd->items().size() == std::size(doc::kLoopOversampleChoices));
+  CHECK(dd->items().front() == "Off");
+  CHECK(dd->items()[static_cast<size_t>(dd->index())].find("(default)") != std::string::npos);
+  CHECK(doc::kLoopOversampleChoices[static_cast<size_t>(dd->index())] == doc::kDefaultLoopOversample);
+  p.pick(dd, 4);  // x16
+  CHECK(p.ctx.doc()->loopOversample == 16);
+  p.pick(dd, 0);  // Off
+  CHECK(p.ctx.doc()->loopOversample == 1);
+  REQUIRE(p.ctx.undo());
+  CHECK(p.ctx.doc()->loopOversample == 16);
+  w.showTab(PreferencesWindow::Tab::Project);  // (re-reads the project; the poll does too while the tab shows)
+  CHECK(dd->index() == 4);
+}
+
 // OP.2: Preferences → Display → Meter & Visualiser Rate, through real dispatch: two cells, one lit; a click sets
 // ViewPrefs::readoutHz and the tree's readout rate at once (no restart); the lit cell stays lit when clicked.
 TEST_CASE("prefs (OP.2): the Display tab's rate cells set the readout rate of the tree at once") {

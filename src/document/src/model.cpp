@@ -1043,6 +1043,12 @@ bool operator==(const Timeline& a, const Timeline& b) noexcept {
   return true;  // the maps are functions of the points
 }
 
+bool validLoopOversample(uint32_t factor) noexcept {  // OS.1
+  for (const uint8_t f : kLoopOversampleChoices)
+    if (factor == f) return true;
+  return false;
+}
+
 bool operator==(const Project& a, const Project& b) noexcept {
   if (&a == &b) return true;
   return deepEq(a.timeline, b.timeline) && deepEq(a.locators, b.locators) && a.loop == b.loop &&
@@ -1053,6 +1059,7 @@ bool operator==(const Project& a, const Project& b) noexcept {
          deepEqList(a.tracks, b.tracks) && deepEqList(a.returns, b.returns) && deepEq(a.master, b.master) &&
          (a.wires == b.wires || wiresOf(a) == wiresOf(b)) && (a.samples == b.samples || samplesOf(a) == samplesOf(b)) &&
          a.punch == b.punch && a.record == b.record && a.mtsEspSource == b.mtsEspSource && a.lockEnvelopes == b.lockEnvelopes &&
+         a.loopOversample == b.loopOversample &&
          (a.controlMappings == b.controlMappings || controlMappingsOf(a) == controlMappingsOf(b));
 }
 

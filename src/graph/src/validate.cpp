@@ -28,7 +28,7 @@
 // Solve blocks
 //  - 1..kMaxSolveIterations iterations, at least one unknown, as many equations as unknowns.
 // Oversample regions (TMM.6)
-//  - factor 1, 2, 4, 8 or 16; phase entries are "name" or "name.output" of a named node outside the region.
+//  - factor 1, 2, 4, 8 or 16 (OS.1: loop 0 or one of those); phase entries are "name" or "name.output" of a named node outside the region.
 //  - Node::region names an existing region; only atoms, constants and calls are inside one (no declarations).
 
 #include <algorithm>
@@ -77,6 +77,8 @@ private:
       const std::string what = "oversample region #" + std::to_string(r + 1);
       if (reg.factor != 1 && reg.factor != 2 && reg.factor != 4 && reg.factor != 8 && reg.factor != 16)
         fail(ErrorCode::InvalidArgument, what + ": factor " + std::to_string(reg.factor) + " is not 1, 2, 4, 8 or 16");
+      if (reg.loop != 0 && reg.loop != 1 && reg.loop != 2 && reg.loop != 4 && reg.loop != 8 && reg.loop != 16)  // OS.1
+        fail(ErrorCode::InvalidArgument, what + ": loop factor " + std::to_string(reg.loop) + " is not 1, 2, 4, 8 or 16");
       if (!reg.factorFrom.empty()) {  // TMM.12: a setting names the factor
         const std::optional<NodeIndex> n = p_.findByName(reg.factorFrom);
         if (!n || p_.node(*n).kind != NodeKind::Input || p_.outputType(*n, 0).rate != Rate::Const)

@@ -100,6 +100,7 @@ struct SolveSyn {
 struct RegionSyn {
   uint32_t factor = 2;
   uint32_t factorTok = kNone;                         // TMM.12: `oversample(hq)`: the setting naming the factor
+  uint32_t loop = 0;                                  // OS.1: `oversample(16, loop: 4)` (0: none)
   uint32_t tok = 0;                                   // 'oversample'
   std::vector<std::pair<uint32_t, uint32_t>> phase;  // name token, field token (kNone: none)
 };
@@ -364,7 +365,7 @@ private:
     }
   }
 
-  // TMM.6 (PATCH_LANGUAGE §2.3): oversample "(" ( Int | name ) [ "," "phase" ":" ref { "," ref } ] ")" "{" { binding }
+  // TMM.6 (PATCH_LANGUAGE §2.3): oversample "(" ( Int | name ) [ "," "loop" ":" Int ] [ "," "phase" ":" ref { "," ref } ] ")" "{" { binding }
   // "}". TMM.12: a name is a `real const` input of the patch (a setting) whose value is the factor, per instance.
   void parseRegion(PatchSyn& p) {
     RegionSyn r;
@@ -383,7 +384,21 @@ private:
         fail(n, "the oversampling factor must be 1, 2, 4, 8 or 16 (found " + std::string(text(n)) + ")");
       r.factor = static_cast<uint32_t>(f);
     }
-    if (accept(Tok::Comma)) {
+    bool more = accept(Tok::Comma);
+    if (more && isWord(0, "loop")) {  // OS.1
+      advance();
+      expect(Tok::Colon, "after 'loop'");
+      const uint32_t l = pos_;
+      if (kind() != Tok::Number || !peek().integer() || toks_[l].unit != Unit::None)
+        fail(pos_, "expected the feedback-loop factor (1, 2, 4, 8 or 16), found " + describe(pos_));
+      advance();
+      const double f = toks_[l].number;
+      if (f != 1 && f != 2 && f != 4 && f != 8 && f != 16)
+        fail(l, "the feedback-loop factor must be 1, 2, 4, 8 or 16 (found " + std::string(text(l)) + ")");
+      r.loop = static_cast<uint32_t>(f);
+      more = accept(Tok::Comma);
+    }
+    if (more) {
       expectWord("phase", "after the factor (oversample(4, phase: p) { … })");
       expect(Tok::Colon, "after 'phase'");
       do {
@@ -1212,7 +1227,7 @@ public:
 
     for (const SolveSyn& s : syn.solves) p_->addSolve(s.iterations);
     for (const RegionSyn& r : syn.regions)  // phase: step 6b; a factor input: step 6c
-      p_->addRegion(OversampleRegion{r.factor, {}, r.factorTok == kNone ? std::string() : std::string(text(r.factorTok))});
+      p_->addRegion(OversampleRegion{r.factor, {}, r.factorTok == kNone ? std::string() : std::string(text(r.factorTok)), r.loop});
     curRegion_ = 0;
 
     // 1. Declarations.

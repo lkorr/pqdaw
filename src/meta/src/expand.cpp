@@ -172,9 +172,10 @@ void Builder::bind(PortRef value, std::string_view name) {
   p_.setNodeName(value.node, std::string(name));
 }
 
-uint16_t Builder::region(uint32_t factor, std::initializer_list<std::string_view> phase) {
+uint16_t Builder::region(uint32_t factor, std::initializer_list<std::string_view> phase, bool automatic) {
   graph::OversampleRegion r;
   r.factor = factor;
+  if (automatic && ctx_->loopOversample != 0) r.loop = ctx_->loopOversample;  // OS.1
   for (const std::string_view n : phase) r.phase.emplace_back(n);
   return p_.addRegion(std::move(r));
 }
@@ -361,6 +362,7 @@ uint64_t expansionKey(const Type& type, const ExpandContext& ctx) noexcept {
   }
   mix(ctx.slots.size());
   for (const uint32_t s : ctx.slots) mix(s);
+  if (ctx.loopOversample != 0) mix(0x300000000ull + ctx.loopOversample);  // OS.1 (none: the earlier key)
   return h;
 }
 

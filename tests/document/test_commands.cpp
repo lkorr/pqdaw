@@ -159,6 +159,16 @@ std::vector<Case> cases() {
                  REQUIRE(text.ok());
                  CHECK(text->find("\"lockEnvelopes\": true") != std::string::npos);  // saved
                }});
+  c.push_back({"SetLoopOversample (OS.1, Structural)", [](Fixture&) -> Command { return SetLoopOversample{16}; }, S,
+               [](Fixture& f, const ChangeSet&) {
+                 CHECK(f.doc().loopOversample == 16);
+                 const auto text = serializeProject(f.doc());
+                 REQUIRE(text.ok());
+                 CHECK(text->find("\"loopOversample\": 16") != std::string::npos);  // saved
+                 const auto back = parseProject(*text);
+                 REQUIRE(back.ok());
+                 CHECK(back->project->loopOversample == 16);  // loaded
+               }});
   c.push_back({"SetMtsEspSource (VP.11, Meta)", [](Fixture& f) -> Command { return SetMtsEspSource{f.bass}; }, M,
                [](Fixture& f, const ChangeSet&) {
                  CHECK(f.doc().mtsEspSource == f.bass);
@@ -1088,6 +1098,7 @@ TEST_CASE("commands: no-op commands keep the snapshot and record nothing") {
       SetRecordSettings{RecordSettings{}},
       SetMtsEspSource{TrackId{}},  // VP.11: the default tuning
       SetLockEnvelopes{false},     // LK.1: unlocked by default
+      SetLoopOversample{kDefaultLoopOversample},  // OS.1
   };
   for (const Command& c : noops) {
     CAPTURE(std::string(label(c)));

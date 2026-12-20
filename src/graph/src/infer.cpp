@@ -130,6 +130,7 @@ struct Inst {
 // TMM.6: a flattened oversample region.
 struct FlatRegion {
   uint32_t factor = 2;
+  uint32_t loop = 0;  // OS.1: OversampleRegion::loop (0: none)
   uint64_t key = 0;
   std::vector<std::pair<uint32_t, uint16_t>> phase;  // phase inputs: (global node id, output)
   std::vector<PortRef> phaseFlat;                     // … resolved in the flat patch (emit)
@@ -381,6 +382,7 @@ private:
       if (factor <= 1) continue;
       FlatRegion fr;
       fr.factor = factor;
+      fr.loop = P.regions()[r].loop;
       fr.key = hashMix(insts_[ii].key, 0x05A3D1E000ull + r);
       regions_.push_back(std::move(fr));
       localRegion[r + 1] = static_cast<uint16_t>(regions_.size());
@@ -1309,6 +1311,10 @@ private:
   // a delay line) runs at the region's rate: one inner sample. A loop through a node that must stay at the base rate
   // (an engine node: a voice reducer, a send, a clip player; nothing else can close a loop) is left as it is — the
   // scheduler refuses it and the playback link cuts its closing wire ("Cut wires"). O(nodes + wires), once per infer.
+  // OS.1: first, every region with a loop factor (OversampleRegion::loop: a module's automatic factor) that a loop
+  // runs through (a node of it in a component of 2+ nodes) runs at min(factor, loop) — the WHOLE region, so a module
+  // runs at one rate —; a region capped to 1 is dissolved (its nodes run at the base rate; no converters). The join
+  // below then sees the capped factors.
   void joinLoopsToRegions(TypedPatch& tp) {
     const Patch& p = tp.patch;
     const uint32_t N = p.nodeCount();
@@ -1361,26 +1367,49 @@ private:
         } while (m != n);
         ++comps;
         if (members.size() < 2) continue;
-        const uint16_t r0 = tp.origin[members.front()].region;
-        bool mixed = false;
-        for (const NodeIndex x : members) mixed = mixed || tp.origin[x].region != r0;
-        if (mixed) loops.push_back(std::move(members));
+        bool inRegion = false;
+        for (const NodeIndex x : members) inRegion = inRegion || tp.origin[x].region != 0;
+        if (inRegion) loops.push_back(std::move(members));
       }
     }
-    for (const std::vector<NodeIndex>& loop : loops) {
-      bool movable = true;
-      uint16_t target = 0;
+    // A loop that runs (the scheduler cuts one through an engine node: no per-sample loop, so no loop factor either).
+    auto movable = [&](const std::vector<NodeIndex>& loop) {
       for (const NodeIndex x : loop) {
         const Node& nd = p.node(x);
-        const bool ok = (nd.kind == NodeKind::Atom && kernelMapping(nd.atom).lowering != Lowering::Engine) ||
-                        nd.kind == NodeKind::Const || nd.kind == NodeKind::Unknown || nd.kind == NodeKind::Equation;
-        movable = movable && ok;
+        if (!((nd.kind == NodeKind::Atom && kernelMapping(nd.atom).lowering != Lowering::Engine) ||
+              nd.kind == NodeKind::Const || nd.kind == NodeKind::Unknown || nd.kind == NodeKind::Equation))
+          return false;
+      }
+      return true;
+    };
+    std::erase_if(loops, [&](const std::vector<NodeIndex>& loop) { return !movable(loop); });
+    // OS.1: the loop factors.
+    std::vector<uint8_t> capped(regions_.size(), 0);
+    for (const std::vector<NodeIndex>& loop : loops)
+      for (const NodeIndex x : loop)
+        if (const uint16_t r = tp.origin[x].region; r != 0 && regions_[r - 1u].loop != 0) capped[r - 1u] = 1;
+    bool dissolved = false;
+    for (size_t r = 0; r < regions_.size(); ++r) {
+      if (capped[r] == 0) continue;
+      regions_[r].factor = std::min(regions_[r].factor, regions_[r].loop);
+      dissolved = dissolved || regions_[r].factor <= 1;
+    }
+    if (dissolved)
+      for (NodeIndex x = 0; x < N; ++x)
+        if (const uint16_t r = tp.origin[x].region; r != 0 && regions_[r - 1u].factor <= 1) tp.origin[x].region = 0;
+    for (const std::vector<NodeIndex>& loop : loops) {
+      const uint16_t r0 = tp.origin[loop.front()].region;
+      bool mixed = false;
+      for (const NodeIndex x : loop) mixed = mixed || tp.origin[x].region != r0;
+      if (!mixed) continue;
+      uint16_t target = 0;
+      for (const NodeIndex x : loop) {
         const uint16_t r = tp.origin[x].region;
         if (r != 0 && (target == 0 || regions_[r - 1u].factor > regions_[target - 1u].factor ||
                        (regions_[r - 1u].factor == regions_[target - 1u].factor && r < target)))
           target = r;
       }
-      if (!movable || target == 0) continue;
+      if (target == 0) continue;
       for (const NodeIndex x : loop) tp.origin[x].region = target;
     }
   }
@@ -1389,7 +1418,6 @@ private:
   // any) at the region's factor; into one: up (a listed phase input: phase; bool: hold). One converter per value
   // and region, shared by every consumer there.
   void insertConverters(TypedPatch& tp) {
-    for (const FlatRegion& fr : regions_) tp.oversample.push_back(OversampleInfo{fr.factor, fr.key});
     if (regions_.empty()) return;
     Patch& out = tp.patch;
     for (FlatRegion& fr : regions_) {
@@ -1402,6 +1430,8 @@ private:
       }
     }
     joinLoopsToRegions(tp);
+    // OS.1: after the loop factors (a dissolved region stays listed, factor 1, with no node in it).
+    for (const FlatRegion& fr : regions_) tp.oversample.push_back(OversampleInfo{fr.factor, fr.key});
     auto regionOfNode = [&](NodeIndex n) -> uint16_t { return n < tp.origin.size() ? tp.origin[n].region : 0; };
     std::vector<WireIndex> crossing;
     for (WireIndex w = 0; w < out.wireCount(); ++w) {

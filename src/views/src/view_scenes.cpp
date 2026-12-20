@@ -743,6 +743,7 @@ Status setupPrefsTab(Shell& shell, PreferencesWindow::Tab tab, const char* scene
 Status setupWarpPrefs(Shell& shell) { return setupPrefsTab(shell, PreferencesWindow::Tab::Warp, "warp-prefs"); }
 Status setupRecordPrefs(Shell& shell) { return setupPrefsTab(shell, PreferencesWindow::Tab::Record, "record-prefs"); }
 Status setupDisplayPrefs(Shell& shell) { return setupPrefsTab(shell, PreferencesWindow::Tab::Display, "display-prefs"); }  // OP.2
+Status setupProjectPrefs(Shell& shell) { return setupPrefsTab(shell, PreferencesWindow::Tab::Project, "project-prefs"); }  // OS.1
 
 // VP.7: the Plugins tab over a scripted scan: a standard folder and the user's, a crashed and a hung file with their
 // reasons, three plugins (the synth's editor always in a window), a Rescan running at 3 / 7.
@@ -5205,6 +5206,7 @@ constexpr SceneEntry kScenes[] = {
     {"warp-prefs", 1280, 800, setupWarpPrefs},
     {"record-prefs", 1280, 800, setupRecordPrefs},
     {"display-prefs", 1280, 800, setupDisplayPrefs},
+    {"project-prefs", 1280, 800, setupProjectPrefs},  // OS.1
     {"export-audio", 1280, 800, setupExportAudio},
     {"menu-bar", 1280, 800, setupMenuBar},
     {"tunings-panel", 1280, 800, setupTuningsPanel},

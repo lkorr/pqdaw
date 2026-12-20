@@ -622,6 +622,7 @@ private:
                                      const std::vector<uint8_t>& modulated) {
     c.settings = settings;
     c.modulated = modulated;
+    c.loopOversample = p_.loopOversample;  // OS.1
     // The slots of the resources these settings read (the link owns them; LowerOptions::metaSlotOf).
     std::vector<double> resolved = settings;
     for (size_t i = 0; i < type.settings.size(); ++i)
@@ -4937,6 +4938,7 @@ uint64_t patchHash(const graph::Patch& p) noexcept {
   for (const graph::OversampleRegion& r : p.regions()) {  // TX.group-oversample: the oversampled groups
     h(r.factor);
     h.str(r.factorFrom);
+    if (r.loop != 0) h(r.loop);  // OS.1
     for (const std::string& ph : r.phase) h.str(ph);
   }
   for (const graph::Wire& w : p.wires()) {
