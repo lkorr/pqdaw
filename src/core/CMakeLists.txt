@@ -11,6 +11,7 @@ pq_add_module(pq_core
     src/grain_tap.cpp  # SM.6: the granulator's grain dots (lossy seqlock records per voice group)
     src/rt_heap.cpp
     src/file_io.cpp  # AU.2: the durable atomic file write
+    src/audio_stack.cpp  # SW.J8: audio-thread stacks pre-faulted (pq/core/audio_stack.h)
     src/parallel_test.cpp  # MT.5: the test builds' parallel default (pq/core/parallel_test.h)
 )
 # DbgHelp: symbolised stack traces when the allocation trap aborts (system library).

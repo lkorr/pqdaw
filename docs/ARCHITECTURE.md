@@ -171,6 +171,22 @@ Arrows point at dependencies. A module may only include headers from modules bel
   gets within 5 % of back-to-back). Rejected: a timed pre-wake (high-resolution waitable timers fire 0.2–0.7 ms late
   here, about a 64-frame period, so it spins the gap away: +48 % of a core per worker), MMCSS workers (Q316).
 
+### Audio-thread stacks (SW.J8; `pq/core/audio_stack.h`)
+- Every audio thread has `kAudioStackBytes` (256 KiB) of stack below its engine entry committed **and resident** before
+  its first block, so nothing the engine runs page-faults on the stack (a thread's stack otherwise grows a page at a time
+  through its guard page: the first block that goes a page deeper takes a fault on the audio thread).
+- Audio workers are created with `_beginthreadex` and a committed stack of `kAudioThreadStackCommit` (320 KiB) and call
+  `prefaultStack()` before their first task. Threads that are not ours (the ASIO driver's callback thread; the WASAPI,
+  null-device and offline-render threads enter the same way) call `ensureAudioStack()` at the top of `Engine::process`:
+  the first call on a thread writes one byte per page top-down (the one-time cost of its first block), later calls are a
+  TLS load and a branch. The pqdaw executable reserves 8 MiB per thread (`/STACK`, pq_plugins); the touch is clamped to
+  the reserve less 64 KiB.
+- Half of it is the JIT's (`jit::kMaxStackBytes`, 128 KiB per stage function call, JIT section above), the other half the
+  engine's frames above the call and the dsp kernels' below it. tests/jit "SW.J8: audio threads pre-fault …" checks a
+  probing stage code + a frame at the bound on a pre-faulted driver thread and on an audio worker: 0 page faults
+  (process counter), and that a fresh thread without it faults (≈ 32 for 128 KiB).
+- Not covered: the OS trimming the working set under memory pressure (any page may then fault again).
+
 ### The integration contract (MT.1; every future feature relies on it)
 1. A task touches only memory it owns — its unit's packets, state arena, VoiceEngine, delay lines, event buffer, the
    buses it produces and their meters / silence flags; MT.6: a clip task, its slot's voices, output and activity —
@@ -653,12 +669,18 @@ namespace pq::jit {
 // (largest first). An object depends on its stage code only, so the code is the same bytes whatever the thread count
 // (tested on the disk entries). Rejected: FastISel for quick first images (survey #8): bit-identical,
 // −16 % on the largest unit's quick image, but Operator, EQ Eight and Saturator then need stack probes (frames > 4 KiB).
-// SW.J7 tiered compile (off by default, CompilerConfig::tierInstructions / PQ_JIT_TIERED=1|probes): with quickFirst, a
-// first image whose new stage codes hold >= tierInstructions (8000) IR instructions compiles them at CodeGenOptLevel None
-// under quick-tier keys (target machines leased per level), never stored nor retained, not registered as the image key's
-// code; the final image is the refinement (Q111 C path, Instant swap, bit-identical). A quick code that calls __chkstk
-// is compiled at the session's level instead (CompileStats::quickProbeFallbacks) unless tierProbes; on the measured
-// projects that is most large codes, hence off (QUESTIONS Q?-SW.J7-a, bench/RESULTS.md SW.J7).
+// SW.J7 tiered compile (SW.J8: on by default, CompilerConfig::tierInstructions; PQ_JIT_TIERED=0|1|probes): with
+// quickFirst, a first image whose new stage codes hold >= tierInstructions (8000) IR instructions compiles them at
+// CodeGenOptLevel None under quick-tier keys (target machines leased per level), never stored nor retained, not
+// registered as the image key's code; the final image is the refinement (Q111 C path, Instant swap, bit-identical).
+// SW.J8 stack bound (QUESTIONS Q?-SW.J7-a (b)): stack probes (__chkstk, frames > 4 KiB) are allowed, at every tier, since
+// every audio thread has pq::kAudioStackBytes (256 KiB) pre-faulted below its engine entry ("2. Threads" → "Audio-thread
+// stacks"). What is bounded is one stage function call's stack: jit::kMaxStackBytes (128 KiB) = its stage code's frames
+// (summed over the code's functions, from the object's .pdata/.xdata unwind info: every JIT function gets a uwtable)
+// + the deepest callee code's (StageCode::stackBytes, CompileStats::stackBytes). A quick code over it is compiled at the
+// session's level instead (quickProbeFallbacks; also every probe-calling quick code with tierProbes off,
+// PQ_JIT_TIERED=1); a final one fails the compile; a cache entry with one does not link (rejected). Measured: corpus
+// final <= 7.5 KB, quick <= 13.4 KB; ticket quick <= 29 KB, final 12 KB.
 namespace pq::jit {
   struct CacheConfig { path dir; vector<path> readOnly; uint64_t maxBytes = 512 MiB; bool verify = false; };
   struct CacheCounters { compiles, memoryHits, diskHits, aotHits, stores, storeErrors, rejected, uncacheable, evicted…,

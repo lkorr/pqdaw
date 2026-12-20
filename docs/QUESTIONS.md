@@ -5543,3 +5543,12 @@ None: `-optimize-regalloc`, fewer probes but ~75 – 80 % of the full compile ti
 Choice: (a), the most reversible: `CompilerConfig::tierInstructions` defaults to off; `PQ_JIT_TIERED=1` (with the probe
 fallback) and `=probes` for A/B. (b) looks best and also fixes the ticket's existing probes; it is an engine change for
 the user to approve.
+Answer (SW.J8, option (b) as decided): audio workers are created with a committed 320 KiB stack and pre-fault 256 KiB
+at start; every other thread that enters the engine (ASIO driver thread, WASAPI / null / offline render threads)
+pre-faults 256 KiB on its first `Engine::process` (thread_local flag; later a TLS load + branch;
+pq/core/audio_stack.h). The JIT now reads each code's stack from its unwind info (every JIT function gets a uwtable:
+run time measured equal) and refuses a stage function call over jit::kMaxStackBytes = 128 KiB (quick code → compiled at
+the final level; final → compile error; cache entry → rejected). Probes are allowed; tiering is on by default with
+`probes` (PQ_JIT_TIERED=0 off, =1 the old fallback). Measured: max stack per call corpus 7.5 KB final / 13.4 KB quick,
+ticket 29 KB quick; edit → first plays (median of 18) ticket 208 → 137 ms, 16-37-20 101 → 72 ms. Tested: a probing code +
+a 128 KiB frame on a pre-faulted thread and on an audio worker, 0 page faults (a fresh thread: ~31).

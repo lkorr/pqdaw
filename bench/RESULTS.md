@@ -2202,3 +2202,18 @@ rest spread flat (no instruction above 5 %); oversampling kernels downRun / upRu
 | 2026-12-19 | SW.J7 | 16-37-20, edit → first JIT image plays (off edits, median of 18) | 108.5 → off 114.5 / tier 122.3 / probes 97.2 ms | final: 108.5 → 114.5 / 187.9 / 179.9 ms |
 | 2026-12-19 | SW.J7 | ticket, machine code of an edit's compile, Aggressive → None | 150 – 175 → 45 – 60 ms | PQ_JIT_STATS; None codes need stack probes |
 | 2026-12-19 | SW.J7 | run time, every code at None, 8 keys (ticket / 16-37-20) | 9.4 – 11.7 → 11.6 – 16.5 % / 7.9 – 9.1 → 6.9 – 9.4 % | release, 3 runs each |
+
+## SW.J8: audio-thread stacks pre-faulted, stack probes allowed, tiered compile on by default
+Release, `pq_bench_patch_cpu --edits 6` (off edits), median of 18 per configuration, 3 rounds interleaved, this exe with
+PQ_JIT_TIERED=0 (no tiering) / probes (the new default) / 1 (SW.J7's probe fallback). Stack per stage function call
+(CompileStats::stackBytes, from the objects' unwind info; bound jit::kMaxStackBytes = 128 KiB): corpus final <= 7.5 KB
+(no probes), quick tier <= 13.4 KB; ticket quick 29 KB, final 12 KB. Unwind tables on every JIT function (needed to read
+the frames): audio run time A/B, pinned to 2 cores, min of 5, 8 keys held (armed scratch copies of the tickets): ticket
+10.47 vs 10.40 % without, 16-37-20 6.88 vs 6.85 % (noise). Goal 3 (the ticket loop's large-code-model constant loads,
+kernel-call spills) not attempted in this task.
+
+| Date | Commit | Row | before → after | Notes |
+|---|---|---|---|---|
+| 2026-12-19 | SW.J8 | ticket 23-52-58, edit → first JIT image plays (off edits, median of 18) | off 208.3 → probes 137.1 ms (fallback 280.2) | final image 208.3 / 338.7 / 461.2 ms |
+| 2026-12-19 | SW.J8 | 16-37-20, edit → first JIT image plays (off edits, median of 18) | off 101.1 → probes 71.7 ms (fallback 95.5) | final image 101.1 / 138.6 / 160.6 ms |
+| 2026-12-19 | SW.J8 | audio, 8 keys, JIT unwind tables off → on (ticket / 16-37-20) | 10.40 → 10.47 % / 6.85 → 6.88 % | pinned, min of 5: noise |

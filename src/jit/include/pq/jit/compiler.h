@@ -50,6 +50,7 @@
 #include <memory>
 #include <string>
 
+#include "pq/core/audio_stack.h"
 #include "pq/core/result.h"
 #include "pq/engine/interpreter.h"
 #include "pq/engine/program_image.h"
@@ -57,6 +58,14 @@
 #include "pq/jit/cache.h"
 
 namespace pq::jit {
+
+// SW.J8 (QUESTIONS Q?-SW.J7-a (b)): the most stack one stage function call may use: its stage code's frames plus
+// those of every stage code it calls, from the objects' unwind info (CompileStats::stackBytes). Half of what every
+// audio thread has pre-faulted below its engine entry (pq/core/audio_stack.h); the other half is the engine's frames
+// above the call and the dsp kernels' below it. Stack probes (__chkstk: frames over 4 KiB) are allowed: within the
+// pre-faulted region a probe is a load per page, never a fault. A code over the bound is never linked: a quick-tier one
+// is compiled at the session's level instead, a final one fails the compile (and a cache entry with one is rejected).
+inline constexpr uint32_t kMaxStackBytes = static_cast<uint32_t>(pq::kAudioStackBytes / 2);
 
 // How voice stages are generated (T1b.2, src/jit/src/codegen.h). Every choice computes the same bits.
 enum class VoiceCode : uint8_t {
@@ -84,7 +93,7 @@ struct CompileOptions {
   // A cache hit, or options without pairs to add, give the final image at once (refine = false). Not in the key.
   // SW-B-08: so does a unit whose paired voice stages hold at most half of its ops (pairedOpShare ≤ ½: a small
   // instrument before a big global effect), where the first image would cost about as much as the final one.
-  // SW.J7: with CompilerConfig::tierInstructions set (off by default), a first image also compiles big new stage codes
+  // SW.J7: with CompilerConfig::tierInstructions set (SW.J8: the default), a first image also compiles big new stage codes
   // at the quick tier (CodeGenOptLevel None; CompileStats::quickTier, refine), never stored.
   bool quickFirst = false;
 };
@@ -114,11 +123,12 @@ struct CompileStats {
   uint32_t stagesCompiled = 0;  // PX.5 (fresh compiles): stage codes (a stage or pair function, a stage's ramp-mode
                                 // functions) compiled by LLVM …
   uint32_t stagesShared = 0;    // … and taken from live code (an edit's unchanged stages, equal stages of other units)
-  bool stackProbes = false;     // the object calls __chkstk: some stage function has a frame > 4 KiB, whose guard-page
-                                // probes may fault on the audio thread the first time (must stay false; tests/jit)
+  bool stackProbes = false;     // some object calls __chkstk (a frame > 4 KiB; allowed since SW.J8, kMaxStackBytes)
+  uint32_t stackBytes = 0;      // SW.J8: the deepest stack one stage function call uses (<= kMaxStackBytes)
   bool refine = false;          // CompileOptions::quickFirst gave a first image: compile without it for the final one
   bool quickTier = false;       // SW.J7: … whose new stage codes were compiled at the quick tier (CompileOptions::quickFirst),
-  uint32_t quickProbeFallbacks = 0;  // … except these, compiled at the session's level (the quick code needed stack probes)
+  uint32_t quickProbeFallbacks = 0;  // … except these, compiled at the session's level (stack probes without
+                                     // tierProbes, or SW.J8 a frame chain over kMaxStackBytes)
 };
 
 // What the machine code is compiled for.
@@ -139,14 +149,13 @@ struct CompilerConfig {
   Target target = Target::Host;
   CacheConfig cache;  // default: code shared in memory, no disk cache
   // SW.J7: CompileOptions::quickFirst compiles an image's new stage codes at the quick tier (CodeGenOptLevel None) for a
-  // first image when they hold at least this many IR instructions (compiler.cpp "tiered compile"; 0: always). Off by
-  // default (kTierOff): on the measured projects the quick codes' frames need stack probes, and such a code is compiled
-  // at this compiler's level instead (QUESTIONS Q?-SW.J7-a). PQ_JIT_TIERED=1 turns it on at kDefaultTierInstructions,
-  // =0 off, =probes on with tierProbes.
-  uint32_t tierInstructions = kTierOff;
+  // first image when they hold at least this many IR instructions (compiler.cpp "tiered compile"; 0: always; kTierOff:
+  // never). SW.J8: on by default, with stack probes allowed (tierProbes; audio-thread stacks are pre-faulted,
+  // kMaxStackBytes). PQ_JIT_TIERED=0 off, =1 on without tierProbes (the SW.J7 probe fallback, A/B), =probes on.
+  uint32_t tierInstructions = kDefaultTierInstructions;
   static constexpr uint32_t kTierOff = UINT32_MAX;
   static constexpr uint32_t kDefaultTierInstructions = 8000;
-  bool tierProbes = false;  // a quick code may keep stack probes (__chkstk) instead of being compiled at this level
+  bool tierProbes = true;  // a quick code may keep stack probes (__chkstk) instead of being compiled at this level
   // Test hook: called by compile() on its thread right before an LLVM compile (cache misses only), while that compile
   // counts as running (code released meanwhile waits for it); may block (a simulated slow compile).
   void (*beforeCompile)(void* user) = nullptr;

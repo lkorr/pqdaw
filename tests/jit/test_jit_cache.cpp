@@ -786,7 +786,8 @@ TEST_CASE("jit: quickFirst compiles voice groups first, the final pair image lat
 // SW.J7: tiered compile. With quickFirst, new stage codes of at least CompilerConfig::tierInstructions IR instructions
 // compile at the quick tier for a first image (bit-identical to the interpreter, never stored, not the key's code), the
 // final compile compiles them again at the session's level and stores it; quickFirst then gets the final image at once.
-// Off (the default), below the threshold, or with PQ_JIT_TIERED=0, quickFirst compiles the final image directly.
+// Off (kTierOff), below the threshold (SW.J8: the default, 8000), or with PQ_JIT_TIERED=0, quickFirst compiles the
+// final image directly.
 TEST_CASE("jit: tiered compile: a quick-tier first image, then the final one (stored); threshold and PQ_JIT_TIERED=0") {
   TempDir dir("tier");
   const Compiled g = compileText("patch G { in x : audio\n out y : audio\n y = tanh(x * 3 + z1(x) * 0.5) }");
@@ -826,7 +827,7 @@ TEST_CASE("jit: tiered compile: a quick-tier first image, then the final one (st
   checkAgainstInterpreter(g, c, &hit, quick);  // the final image is cached: no first image any more
   CHECK_FALSE(hit.refine);
   CHECK(hit.source == jit::CompileStats::Source::Disk);
-  // Off by default (QUESTIONS Q?-SW.J7-a), and below the threshold (8000 instructions): the final image directly.
+  // Off, and below the threshold (the default, 8000 instructions): the final image directly.
   for (const uint32_t threshold : {jit::CompilerConfig::kTierOff, jit::CompilerConfig::kDefaultTierInstructions}) {
     jit::CompilerConfig dc;
     dc.tierInstructions = threshold;

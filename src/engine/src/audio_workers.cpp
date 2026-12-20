@@ -3,13 +3,16 @@
 
 #include <algorithm>
 #include <bit>
+#include <cerrno>
 #include <string>
 
 #include <immintrin.h>
+#include <process.h>
 
 #include <windows.h>
 #include <avrt.h>
 
+#include "pq/core/audio_stack.h"
 #include "pq/core/denormal_guard.h"
 #include "pq/core/parallel_test.h"
 #include "pq/core/rt_scope.h"
@@ -126,20 +129,34 @@ AudioWorkers::AudioWorkers(const Config& config) : cfg_(config) {
 
 Result<std::unique_ptr<AudioWorkers>> AudioWorkers::create(const Config& config) {
   std::unique_ptr<AudioWorkers> p(new AudioWorkers(config));
-  try {
-    for (uint32_t w = 1; w < p->threads_; ++w) p->pool_.emplace_back([q = p.get(), w] { q->workerMain(w); });
-  } catch (const std::exception& e) {
-    return Error{ErrorCode::Unknown, std::string("audio workers: a thread did not start: ") + e.what(), {}};
+  p->starts_ = std::make_unique<Start[]>(p->threads_);
+  p->pool_.reserve(p->threads_);
+  for (uint32_t w = 1; w < p->threads_; ++w) {
+    p->starts_[w] = {p.get(), w};
+    // SW.J8: the stack's commit up front (dwStackSize without STACK_SIZE_PARAM_IS_A_RESERVATION is the commit; the
+    // reserve is the executable's default or more); workerMain then makes it resident (prefaultStack).
+    const uintptr_t h = _beginthreadex(nullptr, static_cast<unsigned>(kAudioThreadStackCommit), &AudioWorkers::threadStart,
+                                       &p->starts_[w], 0, nullptr);
+    if (h == 0) return Error{ErrorCode::Unknown, "audio workers: a thread did not start (error " + std::to_string(errno) + ")", {}};
+    p->pool_.push_back(reinterpret_cast<void*>(h));
   }
   return p;
+}
+
+unsigned __stdcall AudioWorkers::threadStart(void* start) {
+  const Start& s = *static_cast<const Start*>(start);
+  s.self->workerMain(s.w);
+  return 0;
 }
 
 AudioWorkers::~AudioWorkers() {
   stop_.store(true, std::memory_order_seq_cst);
   blockSeq_.fetch_add(1, std::memory_order_seq_cst);
   WakeByAddressAll(&blockSeq_);
-  for (std::thread& t : pool_)
-    if (t.joinable()) t.join();
+  for (void* t : pool_) {
+    WaitForSingleObject(t, INFINITE);
+    CloseHandle(t);
+  }
 }
 
 AudioWorkers::Stats AudioWorkers::stats() const noexcept {
@@ -154,9 +171,9 @@ AudioWorkers::Stats AudioWorkers::stats() const noexcept {
 
 uint64_t AudioWorkers::cpuNanos() const {  // non-RT: QueryThreadCycleTime (exact, unlike the 15.6 ms thread times)
   uint64_t cycles = 0;
-  for (const std::thread& t : pool_) {
+  for (void* t : pool_) {
     ULONG64 c = 0;
-    if (QueryThreadCycleTime(const_cast<std::thread&>(t).native_handle(), &c)) cycles += c;
+    if (QueryThreadCycleTime(t, &c)) cycles += c;
   }
   return static_cast<uint64_t>(static_cast<double>(cycles) * 1e9 / tscFrequencyHz());
 }
@@ -328,6 +345,7 @@ void AudioWorkers::workerMain(uint32_t w) noexcept {
   throttling.StateMask = 0;
   if (!SetThreadInformation(GetCurrentThread(), ThreadPowerThrottling, &throttling, sizeof throttling))
     logs_[w]->log(1, "audio worker {}: power throttling not opted out (error {})", w, static_cast<uint32_t>(GetLastError()));
+  prefaultStack(kAudioStackBytes);  // SW.J8: resident before the first task (pq/core/audio_stack.h)
   {
     DenormalGuard denormals;
     RtScope rt;  // everything a task does here is realtime: the allocation trap watches it

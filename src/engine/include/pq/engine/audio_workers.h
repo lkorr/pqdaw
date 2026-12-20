@@ -29,10 +29,11 @@
 //   per block (the integration contract, ARCHITECTURE "2. Threads"); only the order of independent tasks varies.
 //
 // ---- Threads and idle cost ------------------------------------------------------------------------------------
-// - N − 1 std::threads made by create() (off the audio thread; nothing is allocated after it returns). Each runs under
+// - N − 1 threads made by create() (off the audio thread; nothing is allocated after it returns). Each runs under
 //   an RtScope for its whole life (the allocation trap covers every task it runs), with FTZ / DAZ set, its own RtLog,
 //   and (Config::realtime) THREAD_PRIORITY_TIME_CRITICAL (MT.0 §5, Q316: not MMCSS, which stalled a worker 2 ms beside
-//   a busy process); offline pools run at normal priority (below normal, a helper preempted while it holds a task
+//   a busy process), and (SW.J8, pq/core/audio_stack.h) a stack created with kAudioThreadStackCommit committed and its
+//   kAudioStackBytes pre-faulted before its first block (no stack page faults inside a task); offline pools run at normal priority (below normal, a helper preempted while it holds a task
 //   stalls the render thread: seconds under a parallel build), above the background compiler's below-normal threads.
 // - After a block a worker spins for at most Config::spinMicros (_mm_pause), and only while the caller's device
 //   callback has more engine blocks to come (run()'s `more`) or the next run() is expected within that window (the
@@ -180,7 +181,15 @@ private:
   Config cfg_;
   uint32_t threads_ = 1;
   uint32_t maxTasks_ = 0;
-  std::vector<std::thread> pool_;
+  // SW.J8: the pool threads (HANDLEs from _beginthreadex: a std::thread cannot commit its stack up front) and what
+  // each was started with.
+  struct Start {
+    AudioWorkers* self = nullptr;
+    uint32_t w = 0;
+  };
+  std::vector<void*> pool_;
+  std::unique_ptr<Start[]> starts_;
+  static unsigned __stdcall threadStart(void* start);
   std::vector<std::unique_ptr<RtLog>> logs_;
   uint64_t ticksPerMicro_ = 1;
   // Block state (written by the caller of run() before it publishes the block's tag; read by the workers after).

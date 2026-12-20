@@ -14,7 +14,12 @@
 #include <cstring>
 #include <immintrin.h>
 #include <string>
+#include <thread>
 #include <vector>
+
+#include <malloc.h>
+#include <windows.h>
+#include <psapi.h>
 
 #include "../engine/interp_harness.h"
 #include "../engine/kernel_probes.h"
@@ -23,7 +28,9 @@
 #include "../engine/newton_probes.h"
 #include "../engine/project_fixture.h"
 #include "pq/core/alloc_trap.h"
+#include "pq/core/audio_stack.h"
 #include "pq/core/denormal_guard.h"
+#include "pq/engine/audio_workers.h"
 #include "pq/engine/block_adapter.h"
 #include "pq/engine/image_runner.h"
 #include "pq/engine/interpreter.h"
@@ -458,7 +465,7 @@ static void voiceCodeCorpus(jit::VoiceCode vc, const uint32_t* blocks, size_t nu
         continue;
       }
       if (!img) FAIL(c.file << ":" << c.name << ": " << img.error().message);
-      CHECK_FALSE(st.stackProbes);
+      CHECK(st.stackBytes <= jit::kMaxStackBytes);  // SW.J8 (probes allowed within the pre-faulted stack)
       paired += st.pairedStages > 0;
       ++patches;
       for (int ps = 0; ps < paramSets; ++ps) checkPatch(c, 19, ps, jo, cs, true, blocks, numBlocks);
@@ -1250,34 +1257,41 @@ TEST_CASE("jit: a stage's ramp-mode code covers only the units that read a ramp 
   CHECK(b.irInstructions <= a.irInstructions + a.irInstructions / 4);
 }
 
-TEST_CASE("jit: no stage function needs stack probes (the 1200-input mux, the corpus)") {
-  // A frame over 4 KiB makes the function call __chkstk, which touches the guard pages below the stack on the audio
-  // thread (M1 review L4: the mux's 1201-operand call arrays were 2 × 9.6 KB in every stage, and one 9600-value
-  // fused run spilled far more).
+TEST_CASE("jit: stack bound: every stage function call stays within kMaxStackBytes (the 1200-input mux, the corpus, the quick tier)") {
+  // SW.J8 (QUESTIONS Q?-SW.J7-a): stack probes (__chkstk, frames over 4 KiB) are allowed, since every audio thread has
+  // pq::kAudioStackBytes pre-faulted below its engine entry (pq/core/audio_stack.h); what must hold is that one stage
+  // function call (its frames and its callees') stays within jit::kMaxStackBytes, half of it. CompileStats::stackBytes
+  // comes from the objects' unwind info. (M1 review L4: the mux's 1201-operand call arrays were 2 x 9.6 KB in every
+  // stage; that one stays probe-free.)
   const Compiled mux = compileText(bigMux(1200));
   jit::CompileStats st;
   REQUIRE(compiler().compile(mux.sched, {}, &st).ok());
-  MESSAGE("1200-input mux: " << st.objectBytes << " B of code, " << st.totalMs << " ms");
+  MESSAGE("1200-input mux: " << st.objectBytes << " B of code, " << st.totalMs << " ms, stack " << st.stackBytes << " B");
   CHECK(st.objectBytes > 0);
   CHECK_FALSE(st.stackProbes);
+  CHECK(st.stackBytes > 0);
+  CHECK(st.stackBytes <= jit::kMaxStackBytes);
   std::vector<std::string> skipped;
-  uint32_t compiled = 0;
+  uint32_t compiled = 0, finalMax = 0, finalProbes = 0;
   for (const fs::path& path : allPatchFiles())
     for (const Compiled& c : compileFile(path, 48000.0, skipped)) {
       INFO(c.file << ":" << c.name);
       jit::CompileStats cs;
       REQUIRE(compiler().compile(c.sched, {}, &cs).ok());
-      CHECK_FALSE(cs.stackProbes);
+      if (cs.objects > 0) CHECK(cs.stackBytes > 0);  // (the unwind info was read)
+      CHECK(cs.stackBytes <= jit::kMaxStackBytes);
+      finalMax = std::max(finalMax, cs.stackBytes);
+      finalProbes += cs.stackProbes ? 1u : 0u;
       ++compiled;
     }
   CHECK(compiled >= 30);
-  // SW.J7: nor a quick-tier first image (CodeGenOptLevel None spills more: a code that would need probes is compiled at
-  // the session's level instead, CompileStats::quickProbeFallbacks).
+  // The quick tier (CodeGenOptLevel None spills more: most large codes get probes) keeps its probes (tierProbes, the
+  // default) and stays within the bound too.
   jit::CompilerConfig tierAll;
   tierAll.tierInstructions = 0;
   auto tiered = jit::Compiler::create(tierAll);
   REQUIRE(tiered.ok());
-  uint32_t quick = 0, fallbacks = 0;
+  uint32_t quick = 0, quickMax = 0, quickProbes = 0, fallbacks = 0;
   for (const fs::path& path : allPatchFiles())
     for (const Compiled& c : compileFile(path, 48000.0, skipped)) {
       INFO(c.file << ":" << c.name);
@@ -1285,12 +1299,133 @@ TEST_CASE("jit: no stage function needs stack probes (the 1200-input mux, the co
       o.quickFirst = true;
       jit::CompileStats cs;
       REQUIRE(tiered.value()->compile(c.sched, o, &cs).ok());
-      CHECK_FALSE(cs.stackProbes);
+      CHECK(cs.stackBytes <= jit::kMaxStackBytes);
       quick += cs.quickTier ? 1u : 0u;
+      quickMax = std::max(quickMax, cs.stackBytes);
+      quickProbes += cs.stackProbes ? 1u : 0u;
       fallbacks += cs.quickProbeFallbacks;
     }
-  MESSAGE("quick tier: " << quick << " images, " << fallbacks << " codes compiled at the final level (stack probes)");
+  MESSAGE("stack per call: final images max " << finalMax << " B (" << finalProbes << " with probes), quick tier max "
+                                              << quickMax << " B (" << quickProbes << " with probes, " << fallbacks
+                                              << " codes compiled at the final level), bound " << jit::kMaxStackBytes);
   CHECK(quick >= 30);
+  CHECK(fallbacks == 0);
+}
+
+namespace {
+uint64_t processPageFaults() {
+  PROCESS_MEMORY_COUNTERS pmc{};
+  pmc.cb = sizeof pmc;
+  return GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof pmc) ? pmc.PageFaultCount : 0;
+}
+// A frame of `bytes` (a stage function at the bound): _alloca probes it page by page (__chkstk, as the JIT's probes
+// do) and every page is written once.
+__declspec(noinline) uint32_t deepFrame(size_t bytes) noexcept {  // RT-safe on a pre-faulted thread
+  auto* p = static_cast<volatile char*>(_alloca(bytes));
+  for (size_t off = 0; off < bytes; off += pq::kStackPageBytes) p[off] = static_cast<char>(off);
+  return static_cast<uint32_t>(p[bytes / 2]);
+}
+}  // namespace
+
+TEST_CASE("SW.J8: audio threads pre-fault their stack: a stage code with stack probes and a frame at the bound run without a page fault") {
+  // The quick-tier image of the corpus patch (global stages: the runner runs them without voices) with the deepest
+  // stack per call; it has probes (CodeGenOptLevel None).
+  jit::CompilerConfig tierAll;
+  tierAll.tierInstructions = 0;
+  auto tiered = jit::Compiler::create(tierAll);
+  REQUIRE(tiered.ok());
+  std::vector<std::string> skipped;
+  std::unique_ptr<eng::ProgramImage> img;
+  jit::CompileStats best;
+  for (const fs::path& path : allPatchFiles())
+    for (const Compiled& c : compileFile(path, 48000.0, skipped)) {
+      if (voicesFor(c) != 0) continue;
+      jit::CompileOptions o;
+      o.quickFirst = true;
+      o.maxBlockFrames = 64;
+      jit::CompileStats cs;
+      auto r = tiered.value()->compile(c.sched, o, &cs);
+      REQUIRE(r.ok());
+      if (cs.stackBytes > best.stackBytes) best = cs, img = std::move(r.value());
+    }
+  REQUIRE(img != nullptr);
+  MESSAGE("deepest quick-tier global image: " << best.stackBytes << " B per call, probes " << best.stackProbes);
+  CHECK(best.stackProbes);
+  CHECK(best.stackBytes > pq::kStackPageBytes);
+  eng::ImageRunner runner;
+  REQUIRE(runner.prepare(img.get(), 0, 2));
+  std::vector<float> l(64), r(64);
+  float* outs[2] = {l.data(), r.data()};
+  int64_t t = 0;
+  auto block = [&] {
+    const eng::AudioBlock blk{nullptr, 0, outs, 2, 64, t};
+    t += 64;
+    runner.process(blk);
+  };
+  for (int b = 0; b < 8; ++b) block();  // warm: the image's state, code and the runner's buffers are resident
+
+  // A thread that is not ours (a driver's callback thread): its first engine entry pre-faults (ensureAudioStack);
+  // after it, the image's blocks and a frame at the bound fault nothing. Process-wide counter: the best of 5 threads.
+  auto driverThread = [&](bool prefault) {
+    uint64_t delta = 0, violations = 0;
+    std::thread th([&] {
+      pq::DenormalGuard dg;
+      bool touched = false;
+      if (prefault) CHECK(pq::alloc_trap::countRtViolations([&] { touched = pq::ensureAudioStack(); }) == 0);
+      if (prefault) CHECK(touched);
+      const uint64_t before = processPageFaults();
+      violations = pq::alloc_trap::countRtViolations([&] {
+        for (int b = 0; b < 4; ++b) block();
+        (void)deepFrame(jit::kMaxStackBytes);
+      });
+      delta = processPageFaults() - before;
+      if (prefault) CHECK_FALSE(pq::ensureAudioStack());  // once per thread
+    });
+    th.join();
+    CHECK(violations == 0);
+    return delta;
+  };
+  uint64_t best0 = UINT64_MAX, control = UINT64_MAX;
+  for (int i = 0; i < 5 && best0 != 0; ++i) best0 = std::min(best0, driverThread(true));
+  for (int i = 0; i < 3; ++i) control = std::min(control, driverThread(false));
+  MESSAGE("page faults across 4 blocks + a " << jit::kMaxStackBytes << "-byte frame: pre-faulted " << best0
+                                            << ", fresh thread without it " << control);
+  CHECK(best0 == 0);
+  CHECK(control >= jit::kMaxStackBytes / pq::kStackPageBytes / 2);  // the measurement sees stack growth
+
+  // An audio worker (created with its stack committed, pre-faulted at start): tasks at the bound fault nothing.
+  eng::AudioWorkers::Config wc;
+  wc.threads = 2;
+  wc.realtime = false;
+  auto workers = eng::AudioWorkers::create(wc);
+  REQUIRE(workers.ok());
+  eng::AudioWorkers& pool = *workers.value();
+  for (int spin = 0; spin < 2000 && pool.stats().parks == 0; ++spin) Sleep(1);  // started and parked
+  REQUIRE(pool.stats().parks > 0);
+  pq::resetAudioStackForTests();
+  pq::ensureAudioStack();  // the caller (worker 0) is a device thread: its first entry
+  const eng::TaskGraph g = eng::TaskGraph::build(64, {});
+  struct Ctx {
+    std::atomic<uint32_t> poolTasks{0};
+  } ctx;
+  const eng::TaskRunner tr{[](void* user, uint32_t, uint32_t worker) noexcept {
+                             const uint64_t until = __rdtsc() + 200000;  // ~50 µs: the helper takes some
+                             (void)deepFrame(jit::kMaxStackBytes);
+                             while (__rdtsc() < until) _mm_pause();
+                             if (worker != 0) static_cast<Ctx*>(user)->poolTasks.fetch_add(1);
+                           },
+                           &ctx};
+  uint64_t poolBest = UINT64_MAX;
+  for (int i = 0; i < 5 && (poolBest != 0 || ctx.poolTasks.load() == 0); ++i) {
+    const uint64_t before = processPageFaults();
+    const uint64_t v = pq::alloc_trap::countRtViolations([&] { pool.run(g, tr); });
+    poolBest = std::min(poolBest, processPageFaults() - before);
+    CHECK(v == 0);
+  }
+  MESSAGE("audio worker: page faults across a block of 64 tasks at the bound " << poolBest << ", tasks on the pool thread "
+                                                                               << ctx.poolTasks.load());
+  CHECK(ctx.poolTasks.load() > 0);
+  CHECK(poolBest == 0);
 }
 
 TEST_CASE("jit: non-mask bool inputs (1.0f) mean the same in the inline code and the dsp kernels") {
