@@ -3183,3 +3183,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Goldens: theme-ribbon-silicon, theme-ribbon-silicon-group, project-cable-drag (info line).
 - Perf / CPU-efficiency check: help looked up on highlight/hover change only; flags read once per paint; pins ~h/9 quads per side under Chip themes only.
 - Notes/blockers: Mandala Tiles test_shell hang did not reproduce (3 ways, whole views tier under Mandala; sizes identical to Slate) → bounded regression test, Q?-SW.U3-a. Menu audit covers opened menus only; long name lists inherit a generic line; user crossing ports have no help. Not checked live.
+
+## 2026-12-19 · SW.J6 · task/SW.J6-jit-compile (8708437d)
+- Did: stage-code key = a walk over the IR (src/jit/src/ir_key.cpp) instead of clone + bitcode + hash (bitcode only on a miss; CacheConfig::verify cross-checks; CompileStats::keyFallbacks 0). Relocated addressing in every JIT function (StageFn arg `rec`, disk entry format 9, kHostSlotTag) so unchanged stages reuse their code; scheduler shares buffers within a stage only; pair chain caps −10 % when relocating (OP.5 stack frame). PQ_JIT_STATS, A/B PQ_JIT_RELOCATE, PQ_STAGE_BUFFERS. ARCHITECTURE updated.
+- Verified: pq_tests_jit default + slow 12/12; -Affected -Slow 73/75 (schedule-dump expectation updated; 2 playback goldens failed from SW.U2's textOn — re-recorded on main after this merge); ship pq_bench_dsp links.
+- Perf / CPU-efficiency check: device-off edits now recompile 1–5 of 6–8 stage codes (was all). JIT compile per edit 16-37-20 91 → 62 ms; ticket ~180 ms unchanged (voice stage changes on every voice-chain edit). Undone edit 22 → 15 / 47 → 30 ms. Audio within noise (ticket 8 keys 8.15/8.19 %); buffers +0–0.5 %.
+- Notes/blockers: 8-lane liveRun (80 % of 16-37-20 at 8 keys): level-lookup caching and per-lane sparse runs tried, no win, dropped. Key walk ~10 ms on the 27k-instruction ticket unit.
