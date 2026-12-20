@@ -437,7 +437,8 @@ private:
 // --- text edit ------------------------------------------------------------------------------------------
 // Single-line text field: click / drag to place the caret and select, double-click selects a word, Shift
 // extends, a triple-click selects all (TextBuffer::click); keys as TextBuffer (undo / redo included); Enter commits
-// (onCommit), Esc reverts to the last committed text (onCancel); focus loss commits. Takes printable keys while focused
+// (onCommit), Esc reverts to the last committed text (onCancel) — with nothing to revert and no onCancel it is not
+// handled (SW.B2: it reaches the popover or view holding the field, which closes); focus loss commits. Takes printable keys while focused
 // (they never reach keymaps). The caret blinks with a kCaretBlinkSeconds timer while focused (no per-frame work).
 class TextEdit : public Control {
 public:

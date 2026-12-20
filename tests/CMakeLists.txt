@@ -282,6 +282,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_rendered_waves.cpp  # SX.4: rendered clip waveforms (key, sync, thread: debounce / cancel / stale / swap, budget, shutdown)
     views/test_waveforms.cpp  # T5.5: the views' waveform overviews (sync / worker + poster, caches, windows)
     views/test_shell.cpp
+    views/test_fuzz_gestures.cpp  # SW.B2: seeded gesture fuzz through real dispatch (no crash / assert / popup left after Escape; save / load + undo / redo invariants)
     views/test_shell_affordances.cpp  # T4.16a: cursors of the shell, headers, mixer, tunings, prefs, MOS wheel; wheel; typed tempo
     views/test_arrangement.cpp
     views/test_arrangement_editing.cpp
@@ -753,6 +754,7 @@ pq_add_test(pq_tests_document PERF  # FD.8: a chip's op + dispatch at 16 lanes (
     document/test_eq_modules.cpp  # EQ.3: the band and EQ modules (roles, const inputs), their ops (one undo step, save / load), the EQ's response matrix
     document/test_panels.cpp  # GU.3: group panels (rules, SetGroupPanel + builders, final pass on delete / move out, save / load, paste remap, presets)
     document/test_cut_wires.cpp  # WI.2: a cut wire lowers as the project without it (Refused / Type), a cut main link breaks the path, wire ends
+    document/test_fuzz_roundtrip.cpp  # SW.B2: seeded fuzz of edit -> undo -> redo -> save -> load (empty project; the user projects, slow, skipped when absent)
     document/test_lower_incremental.cpp  # PF.6: the lowering given the previous one equals a fresh one after each edit; untouched tracks keep their patches
     document/test_audio_in.cpp  # RT.1: Audio In (record from a track): AudioFrom kinds round-trip, one-step replace, loop / kind refusals; RT.2: its lowering
     document/test_sidechain.cpp  # DY.2: cross-track cables into signal inputs are Sidechain (params Modulation); cable sources, one-step picks

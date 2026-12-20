@@ -73,6 +73,12 @@ public:
   bool move(Widget& popup, const IRect& anchor, Placement placement);
   void closeAll();
   bool isOpen(const Widget& popup) const noexcept;
+  // SW.B2: closes the newest open popup that a press outside would dismiss (a menu or popover, not a floating window or a
+  // modeless panel); false when there is none. UiTree runs it for an Esc nothing else took (the focus had left the
+  // popup: a view toggle or a click in a panel the popup lets through took it).
+  bool dismissTop();
+  // SW.B2: the options `popup` was opened with (null: not open here).
+  const OverlayOptions* optionsOf(const Widget& popup) const noexcept;
   size_t openCount() const noexcept { return entries_.size(); }
   Widget* top() const noexcept { return entries_.empty() ? nullptr : entries_.back().popup; }
 
