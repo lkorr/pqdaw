@@ -684,6 +684,11 @@ public:
   void pushModalScope(ScopeId s) noexcept;
   void removeModalScope(ScopeId s) noexcept;
   const ActionRegistry* actions() const noexcept { return actions_; }
+  // SW.U3: the menus' hover help for an item without its own (MenuItem::info): a line for its label ("": none). The
+  // views set it (views::menuHelp, a table of the stock labels); null: only the items' own lines.
+  using MenuHelp = std::string_view (*)(std::string_view label) noexcept;
+  void setMenuHelp(MenuHelp fn) noexcept { menuHelp_ = fn; }
+  MenuHelp menuHelp() const noexcept { return menuHelp_; }
 
   // --- services for widgets ---
   // What the tree is painted with (the frame loop / TestDriver sets it; must outlive the tree or be reset).
@@ -790,6 +795,7 @@ private:
     ActionIndex action;
   };
   const ActionRegistry* actions_ = nullptr;
+  MenuHelp menuHelp_ = nullptr;  // SW.U3
   std::vector<Bound> bindings_;
   std::vector<ScopeRules> scopeRules_;
   static constexpr uint32_t kMaxModalScopes = 8;

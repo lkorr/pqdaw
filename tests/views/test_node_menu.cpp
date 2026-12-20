@@ -43,6 +43,7 @@
 #include "pq/views/shell/shell.h"
 #include "pq/views/view_scenes.h"
 #include "../ui/golden_check.h"
+#include "../../src/views/src/shell/shell_widgets.h"
 
 using namespace pq;
 using namespace pq::ui;
@@ -3290,4 +3291,36 @@ TEST_CASE("node menu (BR17.K): Tab places a Send / Return node on the first retu
     REQUIRE(u.ctx.undo());
     CHECK(doc::busOf(*u.device(d)) == echo);
   }
+}
+
+// SW.U3: the Tab menu's hover help — the pointer on a row shows that entry's name and description in the info view; the
+// arrow keys (real dispatch) move the highlight and the info view follows while the pointer stays on the menu.
+TEST_CASE("node menu (SW.U3): the highlighted entry's description is the info view's text") {
+  Ui u;
+  u.d.move(u.dev(u.emptyWorld()));
+  REQUIRE(u.d.press("Tab") == KeyResult::Widget);
+  u.d.step();
+  NodeMenu* m = u.menu();
+  REQUIRE(m != nullptr);
+  m->finishOpening();
+  auto* info = dynamic_cast<shell::InfoView*>(u.d.find("main/body/bottom/info"));
+  REQUIRE(info != nullptr);
+  int32_t row = -1;
+  for (int32_t i = 0; i < static_cast<int32_t>(m->rows().size()) && row < 0; ++i)
+    if (m->rows()[static_cast<size_t>(i)].kind == NodeMenu::Row::Kind::Entry && !m->rowRect(i).empty()) row = i;
+  REQUIRE(row >= 0);
+  const ui::IRect rr = m->rowRect(row);
+  u.d.move({rr.x + rr.w * 0.5f, rr.y + rr.h * 0.5f});
+  u.d.step();
+  const NodeEntry* e = m->highlightedEntry();
+  REQUIRE(e != nullptr);
+  CHECK(info->title() == e->name);
+  CHECK(info->body() == e->description);
+  u.d.press("Down");
+  u.d.step();
+  const NodeEntry* e2 = m->highlightedEntry();
+  REQUIRE(e2 != nullptr);
+  CHECK(e2 != e);
+  CHECK(info->title() == e2->name);
+  CHECK(info->body() == e2->description);
 }

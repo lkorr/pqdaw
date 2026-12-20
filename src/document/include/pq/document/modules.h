@@ -92,6 +92,14 @@ const ModuleInfo* findModule(std::string_view key) noexcept;  // by key or name
 // stop, for the info view (the views add the value, its units and range); "": none. `control` is a value block's name
 // (an activator's: the block's name), else the engine's param / setting name (module_help.cpp).
 std::string_view controlHelp(std::string_view module, std::string_view control) noexcept;
+// SW.U3: what port `port` of module `module` carries, in a line without a full stop, for the info view (the project
+// patch's pins); "": none. `port` is "In" / "Out" for the module's main input and output, else the key jackHelp makes.
+std::string_view portHelp(std::string_view module, std::string_view port) noexcept;
+// SW.U3: the key of jack `b` (an Input or Signal binding) on group `g`'s panel: "In" / "Out" for the group's own main
+// ports, the port's name for another of its own, else the bound block's name ("Low", "B"; unnamed: the port's name).
+std::string jackKey(const Project& p, const Device& g, const Binding& b);
+// SW.U3: portHelp of g's module (else of the bound block's group's module) for jackKey; "": none.
+std::string_view jackHelp(const Project& p, const Device& g, const Binding& b);
 
 // The value blocks' names (also their panel labels) and the atoms' (Device::name).
 inline constexpr std::string_view kPaFrequency = "Frequency", kPaPhase = "Phase", kPaAmplitude = "Amplitude",

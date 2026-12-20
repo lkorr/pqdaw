@@ -27,6 +27,7 @@
 # which is included below once it exists.
 set(PQ_VIEWS_SOURCES
   src/view_context.cpp
+  src/common/menu_help.cpp  # SW.U3: the stock menu entries' hover help (pq/views/menu_help.h)
   src/common/groove_editor.cpp  # GR.7: the groove editor (the roll's Groove lane, GR.8's arrangement strip)
   src/common/groove_controls.cpp  # GM.2: the shared groove header controls (divisions, MOS, hardness, rotation, swing, amount, Reset)
   src/common/groove_circle.cpp  # GL.2: the groove circle (a section as a rhythm circle in the MOS circle's look)

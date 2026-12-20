@@ -4522,3 +4522,15 @@ Per display (how it was drawn → what was wrong → what changed):
   tests/views/fixtures/themes/ref/C_ribbon_silicon.png and D_mandala_tiles.png. Not done from the mocks: hazard stripes
   on track headers / the separator above the master, the robot-head master meter, chips for native-engine faces
   (Wavetable, Envelope) when shown inside an open group. Not checked in the live app.
+
+## 2026-12-19 · SW.U3 👁 · UI round 3 (task/SW.U3-ui-round3)
+- What: hover help for menu entries and ports. Highlighting an entry of any stock menu (menu bar, track header, clip,
+  lane, the project patch's block / band / mixer menus and their submenus) puts its label and a one-line "what it does"
+  in the info view (with its shortcut); the Tab menu shows the highlighted node's description there. Hovering a module's
+  main pin or a jack on its panel in the project patch says what the port carries ("Utility · output Out — The input
+  after the channel matrix, gain and mute."). TH.3 leftovers in Ribbon & Silicon: a hazard block after each band's name
+  (in its title strip, or beside its name pill zoomed out), a hazard strip across the gap above the master, and engine
+  faces (Wavetable, Envelope …) drawn as chips (pins down both sides, frame, pin-1 dot), in open groups and elsewhere.
+- Judge: goldens theme-ribbon-silicon, theme-ribbon-silicon-group (moved: hazards, chip pins), project-cable-drag (its
+  info line now the port's text). Hover a few menu entries and module pins in the app and read the info view; the help
+  lines are first drafts (menu_help.cpp, module_help.cpp kPorts) worth a read. Not checked in the live app.

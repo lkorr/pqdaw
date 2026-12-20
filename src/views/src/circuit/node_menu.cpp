@@ -146,6 +146,7 @@ void NodeMenu::refresh() {
   scroll_ = 0;
   hi_ = step(-1, 1);
   markDirty();
+  infoChanged();  // SW.U3
 }
 
 int32_t NodeMenu::step(int32_t from, int32_t dir) const noexcept {
@@ -162,6 +163,7 @@ void NodeMenu::setHighlighted(int32_t row) {
   hi_ = row;
   ensureVisible(row);
   markDirty();
+  infoChanged();  // SW.U3: the info view shows the highlighted entry
 }
 
 const NodeEntry* NodeMenu::highlightedEntry() const noexcept {
@@ -306,6 +308,10 @@ bool NodeMenu::onText(const ui::TextEvent& e) {
 }
 
 ui::InfoText NodeMenu::info() const {
+  // SW.U3: the highlighted entry says what it is (its catalog description; a typed offer its own), as the preview does.
+  if (const NodeEntry* e = highlightedEntry(); e != nullptr && !e->description.empty()) return {e->name, e->description};
+  if (hi_ >= 0 && hi_ < static_cast<int32_t>(rows_.size()) && rows_[static_cast<size_t>(hi_)].kind == Row::Kind::Typed && typed_)
+    return {typed_->label, typed_->description};
   return {"Node menu",
           "Type to search (names, aliases, descriptions) or type a node (tanh, 0.5, 440Hz, * 2, param cutoff = 1kHz). "
           "Up / Down choose, Enter places it at the pointer, Tab / Shift+Tab switch the category, Esc closes."};

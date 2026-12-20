@@ -687,6 +687,19 @@ struct CircuitCanvas::Impl final : FaceHost {
       }
       Face& f = *h.face;
       const Vec2 o{std::round(x0), std::round(y0)};
+      // SW.U3 (TH.3 leftover, Theme::Style::device Chip): an engine face (Wavetable, Envelope …; a group panel paints
+      // its own chip plate) is a chip too — a row of pins down each side just outside its plate (one every 9 units, off
+      // the corners) and the chip's frame over its edge (after its live layer, below). ≈ height / 9 quads a side.
+      const bool chip = !h.panel && th.style.device == ui::Theme::DeviceStyle::Chip && sc * 3.0f >= 1.5f;
+      if (chip) {
+        const Rgba pin = ui::lerp(th.face.frame, th.face.handle, 0.5f);
+        const float pw = std::round(3.0f * sc), ph = std::max(1.0f, std::round(3.0f * sc)), pitch = 9.0f * sc;
+        for (float y = y0 + 7.0f * sc; y + ph <= y1 - 7.0f * sc; y += pitch) {
+          const float py = std::round(y);
+          ctx.dl.addRectFilled({o.x - pw, py, o.x, py + ph}, pin);
+          ctx.dl.addRectFilled({std::round(x1), py, std::round(x1) + pw, py + ph}, pin);
+        }
+      }
       if (f.needsPrepare(sc)) missing = true;  // TX.panel-faces: a panel's layout at this scale (built in onFrame)
       const uint32_t layers = f.staticAt(sc) ? f.staticLayerCount() : 0;  // TX.panel-faces: a panel's only far out
       for (uint32_t layer = 0; layer < layers; ++layer) {
@@ -736,6 +749,11 @@ struct CircuitCanvas::Impl final : FaceHost {
       if (built != facesBuilt) {  // BR.B: the face's paint rebuilt the faces (h is gone with them): this paint stops
         facesRebuiltInPaint = true;
         return;
+      }
+      if (chip) {  // SW.U3: the chip's frame (with a pin-1 dot at its top-left)
+        const float fw = std::max(1.0f, std::round(1.2f * sc));
+        ctx.dl.addRectStroke({o.x, o.y, std::round(x1), std::round(y1)}, th.face.frame, fw);
+        ctx.dl.addCircleFilled({o.x + 4.0f * sc, o.y + 4.0f * sc}, std::max(1.0f, 1.4f * sc), th.face.frame);
       }
       if (h.panel) {
         ++stats.panelsPainted;  // TX.panel-faces
