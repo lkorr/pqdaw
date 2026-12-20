@@ -5,10 +5,13 @@
 //
 // Anything that changes what is on screen reports the area it touched; the frame loop draws only when
 // something is damaged or an animation is running, and otherwise blocks in the OS event wait. Reported rects
-// are rounded outwards to whole pixels and kept as a small set of *disjoint* rects (overlapping or exactly
-// tiling rects merge into their bounding box; past kMaxRects the pair whose merge adds the least area is
-// merged). The frame then clears and redraws only those rects of the persistent colour target
-// (pq/ui/renderer.h FrameDesc), each pixel exactly once, so the result equals a full redraw.
+// are rounded outwards to whole pixels and kept as a small set of *disjoint* rects: exactly tiling rects merge into
+// their bounding box, and so do overlapping ones unless the box would paint more than kCutWaste px that neither
+// covers (SW.P6: the runs of a diagonal cable's glow, two crossing strips) — then the newer is cut into its parts
+// outside the older. Past kMaxRects the pair whose merge adds the least area is merged. The frame then clears and
+// redraws only those rects of the persistent colour target (pq/ui/renderer.h FrameDesc), each pixel exactly once, so
+// the result equals a full redraw. (SW.P6 measured: merging near but disjoint rects, or cutting every overlap, cost
+// more UI time — more of the faces between them painted, more paint passes — than the pixels they saved.)
 
 #include <algorithm>
 #include <cmath>
@@ -21,7 +24,9 @@ namespace pq::ui {
 
 class Damage {
 public:
-  static constexpr uint32_t kMaxRects = 8;
+  static constexpr uint32_t kMaxRects = 16;
+  // Overlapping rects merge while their bounding box adds at most this many px that neither covers.
+  static constexpr int64_t kCutWaste = 128 * 128;
 
   // Rounded outwards to whole pixels (floor of the low edges, ceil of the high edges).
   void add(const Rect& r) noexcept {
@@ -34,40 +39,57 @@ public:
     if (r.x1 <= r.x0 || r.y1 <= r.y0) return;
     any_ = true;
     if (full_) return;
-    // Absorb every rect r overlaps (or tiles with exactly); the grown r may now touch others: repeat.
-    for (uint32_t i = 0; i < count_;) {
-      if (mergeable(rects_[i], r)) {
-        r = unite(rects_[i], r);
-        rects_[i] = rects_[--count_];
-        i = 0;
-        continue;
-      }
-      ++i;
-    }
-    while (count_ == kMaxRects) {
-      // Full: fold r into the rect whose bounding box with it grows the damaged area least, and absorb again.
-      uint32_t best = 0;
-      int64_t bestGrowth = INT64_MAX;
-      for (uint32_t i = 0; i < count_; ++i) {
-        const int64_t g = area(unite(rects_[i], r)) - area(rects_[i]) - area(r);
-        if (g < bestGrowth) {
-          bestGrowth = g;
-          best = i;
-        }
-      }
-      r = unite(rects_[best], r);
-      rects_[best] = rects_[--count_];
+    // SW.P6: pieces of r still to place (r, or what is left of it beside a rect it overlaps but does not merge with).
+    ClipRect pending[kMaxPending];
+    uint32_t np = 0;
+    pending[np++] = r;
+    // A merge can grow a piece over a rect it was cut from, and cutting it again could loop (merges and cuts trading
+    // area): a bounded number of cuts, then overlaps merge (each merge shrinks the set, so it ends).
+    uint32_t cuts = kMaxCuts;
+    while (np != 0) {
+      ClipRect q = pending[--np];
+      bool placed = false;
       for (uint32_t i = 0; i < count_;) {
-        if (mergeable(rects_[i], r)) {
-          r = unite(rects_[i], r);
+        const ClipRect& e = rects_[i];
+        if (contains(e, q)) {  // already damaged
+          placed = true;
+          break;
+        }
+        if (contains(q, e)) {  // q covers it: q takes its place
+          rects_[i] = rects_[--count_];
+          continue;
+        }
+        const bool overlap = overlaps(e, q);
+        if (mergeable(e, q, overlap) && !reachesOthers(unite(e, q), q, i)) {
+          // A tiling, or an overlap whose box adds little: one rect (one paint pass). The grown q may now reach
+          // others: scan again.
+          q = unite(e, q);
+          rects_[i] = rects_[--count_];
+          i = 0;
+          continue;
+        }
+        if (overlap && cuts != 0 && np + 4 <= kMaxPending) {
+          --cuts;
+          // The box would paint much more than both (two crossing strips, two runs of a diagonal cable): keep e,
+          // place the up to 4 parts of q outside it instead (disjoint again: each pixel is painted once).
+          if (q.y0 < e.y0) pending[np++] = {q.x0, q.y0, q.x1, e.y0};
+          if (q.y1 > e.y1) pending[np++] = {q.x0, e.y1, q.x1, q.y1};
+          const int32_t y0 = std::max(q.y0, e.y0), y1 = std::min(q.y1, e.y1);
+          if (q.x0 < e.x0) pending[np++] = {q.x0, y0, e.x0, y1};
+          if (q.x1 > e.x1) pending[np++] = {e.x1, y0, q.x1, y1};
+          placed = true;
+          break;
+        }
+        if (overlap) {  // (no cuts left or no room for the parts: merge)
+          q = unite(e, q);
           rects_[i] = rects_[--count_];
           i = 0;
           continue;
         }
         ++i;
       }
+      if (!placed) insert(q);
     }
-    rects_[count_++] = r;
   }
   // Whole-target damage (resize, expose, theme change).
   void addAll() noexcept {
@@ -109,12 +131,59 @@ public:
   static ClipRect unite(const ClipRect& a, const ClipRect& b) noexcept {
     return {std::min(a.x0, b.x0), std::min(a.y0, b.y0), std::max(a.x1, b.x1), std::max(a.y1, b.y1)};
   }
+  static bool overlaps(const ClipRect& a, const ClipRect& b) noexcept {
+    return a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
+  }
+  static bool contains(const ClipRect& outer, const ClipRect& in) noexcept {
+    return outer.x0 <= in.x0 && outer.y0 <= in.y0 && outer.x1 >= in.x1 && outer.y1 >= in.y1;
+  }
 
 private:
-  // Overlapping, or edge-adjacent with a common side span (their union is exactly a rect).
-  static bool mergeable(const ClipRect& a, const ClipRect& b) noexcept {
-    if (a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1) return true;
-    return area(unite(a, b)) == area(a) + area(b);
+  static constexpr uint32_t kMaxPending = 4 * kMaxRects + 4;
+  static constexpr uint32_t kMaxCuts = 2 * kMaxRects;
+  // Disjoint: exactly tiling (their union is a rect). Overlapping: the box adds at most kCutWaste px.
+  static bool mergeable(const ClipRect& a, const ClipRect& b, bool overlap) noexcept {
+    int64_t covered = area(a) + area(b);
+    if (overlap) {
+      const ClipRect o{std::max(a.x0, b.x0), std::max(a.y0, b.y0), std::min(a.x1, b.x1), std::min(a.y1, b.y1)};
+      covered -= area(o);
+    }
+    const int64_t waste = area(unite(a, b)) - covered;
+    return overlap ? waste <= kCutWaste : waste == 0;
+  }
+  // A merge whose box would newly overlap another rect is not made (that rect could cut it again: merges and cuts
+  // trading the same pixels).
+  bool reachesOthers(const ClipRect& u, const ClipRect& q, uint32_t except) const noexcept {
+    for (uint32_t j = 0; j < count_; ++j)
+      if (j != except && overlaps(u, rects_[j]) && !overlaps(q, rects_[j])) return true;
+    return false;
+  }
+  // q is disjoint from every rect: appended; past kMaxRects folded into the rect whose bounding box with it grows the
+  // damaged area least, absorbing every rect that then overlaps (count shrinks each fold: it ends).
+  void insert(ClipRect q) noexcept {
+    while (count_ == kMaxRects) {
+      uint32_t best = 0;
+      int64_t bestGrowth = INT64_MAX;
+      for (uint32_t i = 0; i < count_; ++i) {
+        const int64_t g = area(unite(rects_[i], q)) - area(rects_[i]) - area(q);
+        if (g < bestGrowth) {
+          bestGrowth = g;
+          best = i;
+        }
+      }
+      q = unite(rects_[best], q);
+      rects_[best] = rects_[--count_];
+      for (uint32_t i = 0; i < count_;) {
+        if (overlaps(rects_[i], q) || area(unite(rects_[i], q)) == area(rects_[i]) + area(q)) {
+          q = unite(rects_[i], q);
+          rects_[i] = rects_[--count_];
+          i = 0;
+          continue;
+        }
+        ++i;
+      }
+    }
+    rects_[count_++] = q;
   }
 
   ClipRect rects_[kMaxRects] = {};

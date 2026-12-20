@@ -134,6 +134,7 @@ private:
   bool recValid_ = false;
   bool recTiles_ = false;
   uint64_t recEvictions_ = 0;
+  uint64_t recFrame_ = 0;               // SW.P6: the host paint (FaceEnv::frame) it was recorded in
   bool quiet_ = false;                  // inside our own update / paint: the tree's notifications are ours
   bool pressed_ = false;                // a press went to the tree and it holds the pointer
   ui::Vec2 downPanel_{0.0f, 0.0f}, downDevice_{0.0f, 0.0f};

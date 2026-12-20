@@ -235,6 +235,8 @@ struct FaceEnv {
   // bug-mod-ghost: this paint is the face's GHOST pass (Face::paintGhosts: its target reads the modulated values, the
   // painter is translucent and draws no text). A face may leave out what is not a value (its voice dots).
   bool ghost = false;
+  // SW.P6: the host's paint serial (ui::PaintContext::frame: one value for every damage rect of one frame; 0: unknown).
+  uint64_t frame = 0;
 };
 
 struct FacePointer {

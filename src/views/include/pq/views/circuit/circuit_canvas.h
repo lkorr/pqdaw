@@ -44,6 +44,8 @@
 // shapes in the cached chunks, thin and in one colour, no motion, no glow. Glow: the host's cableLevels (0 … 1 per cable)
 // polled on the readout grid (OP.2: ui::Widget::requestReadoutTimer) only while cableSignalLive() (and once after) and only for visible cables; a glowing
 // cable is lit around (additive) with light flowing along it from source to target. Silent: no polls, no repaints.
+// SW.P6: a poll damages a few rects along a lit rope (not its bounding box), every poll while its light flows (3 px
+// and wider), a thinner one only when its halo's level moved a visible step.
 //
 // UI thread only.
 

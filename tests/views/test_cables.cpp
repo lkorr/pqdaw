@@ -792,6 +792,18 @@ TEST_CASE("cables: a playing source lights its cable (≤ 30 Hz while live); sil
   const uint32_t w = u.wireOf(edge);
   REQUIRE(w != kNone);
   u.view().focusBand(track, false);
+  // At 1 px per unit: a cable 4.5 px wide, its light flowing (SW.P6: thinner, only the halo's level repaints; below).
+  circuit::CircuitCanvas::View cv = u.canvas().view();
+  const std::span<const Point2> rope = u.canvas().cablePoints(w);
+  REQUIRE_FALSE(rope.empty());
+  const Point2 mid = rope[rope.size() / 2];
+  auto centreAt = [&](double zoom) {  // the cable's middle at the canvas's centre
+    cv.zoom = zoom;
+    cv.x = mid.x - 0.5 * u.canvas().rect().w / zoom;
+    cv.y = mid.y - 0.5 * u.canvas().rect().h / zoom;
+    u.canvas().setView(cv);
+  };
+  centreAt(1.0);
   u.d.advance(0.5);
   // Silent and stopped: nothing polls, nothing glows, no frames.
   u.canvas().wakeCables();
@@ -819,6 +831,22 @@ TEST_CASE("cables: a playing source lights its cable (≤ 30 Hz while live); sil
   CHECK(frames >= 20);
   CHECK(frames <= 31);
   CHECK(u.canvas().stats().cablesGlowing >= 1);
+  // SW.P6: zoomed out to thin cables (no flowing light) a steady level repaints nothing; a level that moves a visible
+  // step repaints once.
+  centreAt(0.5);
+  u.d.advance(0.5);  // (the zoom settles: its repaint at the settled scale and the tiles built for it)
+  REQUIRE(u.canvas().deviceScale() * 4.5f < 3.0f);
+  f0 = u.d.framesDrawn();
+  u.d.advance(1.0);
+  CHECK(u.d.framesDrawn() == f0);
+  CHECK(u.canvas().cableGlow(w) > 0.5f);
+  l.peakDb[0] = l.peakDb[1] = -12.0f;  // 0.875 → 0.75 (released over ~ 50 ms)
+  meters.set(track, l);
+  f0 = u.d.framesDrawn();
+  u.d.advance(1.0);
+  CHECK(u.d.framesDrawn() - f0 >= 1);
+  CHECK(u.d.framesDrawn() - f0 <= 12);
+  CHECK(std::fabs(u.canvas().cableGlow(w) - 0.75f) < 0.03f);
   // Live but silent (a quiet passage): the glow fades out, then it is polled, not repainted.
   l.peakDb[0] = l.peakDb[1] = -200.0f;
   meters.set(track, l);
@@ -866,6 +894,109 @@ TEST_CASE("cables: a playing source lights its cable (≤ 30 Hz while live); sil
   CHECK(m.canvas().cableGlow(mw) == 0.0f);
   CHECK_FALSE(m.canvas().cableGlowPolling());
   m.ctx.setModulationSource(nullptr);
+}
+
+// SW.P6 (Q?-SW.P5-b): a lit cable's glow poll repaints a band along the rope, not its bounding box: a sagging cable's
+// box is mostly the faces and cables under it, all of which a box repainted. Through the window loop's path (the
+// tree's damage rects, one paint per rect) and checked against two full renders: every pixel the poll changed is in
+// the damage.
+TEST_CASE("cables (SW.P6): a glow poll damages a band along the lit cable, not its bounding box") {
+  Ui u;
+  REQUIRE(u.d.enableGpu().ok());
+  FixedMeterSource meters;
+  u.view().setMeterSource(&meters);
+  const ProjectPatch& pp = u.pp();
+  const ProjectScene& ps = u.view().scene();
+  const circuit::CircuitScene& sc = u.scene();
+  // The audio / note cable that sags the most for its length (its box against its rope), small enough for the canvas.
+  uint32_t w = kNone;
+  float bestRatio = 0.0f;
+  for (uint32_t cw = 0; cw < sc.wires.size(); ++cw) {
+    if (!sc.wires[cw].cable || cw >= ps.modelEdge.size() || ps.modelEdge[cw] >= pp.edges.size()) continue;
+    if (pp.edges[ps.modelEdge[cw]].kind == EdgeKind::Modulation) continue;
+    const std::span<const Point2> P = u.canvas().cablePoints(cw);
+    if (P.size() < 2) continue;
+    float x0 = P[0].x, y0 = P[0].y, x1 = x0, y1 = y0, len = 0.0f;
+    for (size_t k = 1; k < P.size(); ++k) {
+      x0 = std::min(x0, P[k].x), y0 = std::min(y0, P[k].y), x1 = std::max(x1, P[k].x), y1 = std::max(y1, P[k].y);
+      len += dist(P[k - 1], P[k]);
+    }
+    if (x1 - x0 > 520.0f || y1 - y0 > 280.0f || len < 100.0f) continue;
+    const float ratio = (x1 - x0 + 40.0f) * (y1 - y0 + 40.0f) / (len * 40.0f);
+    if (ratio > bestRatio) bestRatio = ratio, w = cw;
+  }
+  REQUIRE(w != kNone);
+  const Edge& e = pp.edges[ps.modelEdge[w]];
+  const doc::TrackId track = pp.bands[pp.nodes[e.from].band].track;
+  // At 2 px per unit (the light flows along a cable this wide), the cable in view.
+  std::span<const Point2> P = u.canvas().cablePoints(w);
+  float wx0 = P[0].x, wy0 = P[0].y;
+  for (const Point2 q : P) wx0 = std::min(wx0, q.x), wy0 = std::min(wy0, q.y);
+  circuit::CircuitCanvas::View cv;
+  cv.zoom = 2.0;
+  cv.x = wx0 - 40.0;
+  cv.y = wy0 - 40.0;
+  u.canvas().setView(cv);
+  u.settle();
+  ui::MeterLevels l;
+  l.peakDb[0] = l.peakDb[1] = -6.0f;
+  meters.set(track, l);
+  meters.setLive(true);
+  u.canvas().wakeCables();
+  u.d.advance(0.3);  // lit (fast attack), the faces' first polls done
+  REQUIRE(u.canvas().cableGlow(w) > 0.5f);
+  // The cable's box in device px, padded as its whole-box damage was (4.5 tube widths + 6 px).
+  P = u.canvas().cablePoints(w);
+  ui::Rect box{1e9f, 1e9f, -1e9f, -1e9f};
+  for (const Point2 q : P) {
+    const Vec2 dp = u.dev(q);
+    box = {std::min(box.x0, dp.x), std::min(box.y0, dp.y), std::max(box.x1, dp.x), std::max(box.y1, dp.y)};
+  }
+  const float pad = 4.5f * 9.0f + 6.0f;  // (a 9 px tube at zoom 2)
+  const ClipRect cbox{static_cast<int32_t>(box.x0 - pad), static_cast<int32_t>(box.y0 - pad), static_cast<int32_t>(box.x1 + pad),
+                      static_cast<int32_t>(box.y1 + pad)};
+  int64_t inBox = 0;
+  uint32_t glowFrames = 0;
+  constexpr double kTick = 1.0 / 144.0;  // the driver's frame period
+  for (int frame = 0; frame < 8; ++frame) {
+    // Up to the frame before the next readout tick (the glow's poll), then that frame's update by hand: its damage,
+    // then the driver's frame at the same time paints it.
+    while (u.d.tree().nextReadoutTick() > u.d.now() + kTick) u.d.advance(kTick);
+    auto before = u.d.render();
+    REQUIRE(before.ok());
+    const uint64_t polls = u.canvas().stats().cableGlowPolls;
+    u.d.tree().update(u.d.now() + kTick);
+    REQUIRE(u.canvas().stats().cableGlowPolls != polls);
+    const Damage& dm = u.d.tree().damage();
+    REQUIRE_FALSE(dm.full());
+    std::vector<ClipRect> rects(dm.rects().begin(), dm.rects().end());
+    u.d.advance(kTick);
+    auto after = u.d.render();
+    REQUIRE(after.ok());
+    // Every changed pixel is in a damage rect.
+    uint64_t outside = 0;
+    for (uint32_t y = 0; y < after->height; ++y)
+      for (uint32_t x = 0; x < after->width; ++x) {
+        const uint8_t *a = before->pixel(x, y), *b = after->pixel(x, y);
+        if (a[0] == b[0] && a[1] == b[1] && a[2] == b[2]) continue;
+        bool in = false;
+        for (const ClipRect& r : rects) in = in || (static_cast<int32_t>(x) >= r.x0 && static_cast<int32_t>(x) < r.x1 &&
+                                                   static_cast<int32_t>(y) >= r.y0 && static_cast<int32_t>(y) < r.y1);
+        outside += in ? 0 : 1;
+      }
+    CHECK(outside == 0);
+    for (const ClipRect& r : rects) {
+      const ClipRect o{std::max(r.x0, cbox.x0), std::max(r.y0, cbox.y0), std::min(r.x1, cbox.x1), std::min(r.y1, cbox.y1)};
+      if (o.x1 > o.x0 && o.y1 > o.y0) inBox += Damage::area(o);
+    }
+    ++glowFrames;
+  }
+  const int64_t boxArea = Damage::area(cbox);
+  const double perFrame = static_cast<double>(inBox) / glowFrames;
+  MESSAGE("glow damage inside the cable's box: " << perFrame << " px per poll of its " << boxArea << " (box / rope band "
+                                                  << bestRatio << ")");
+  CHECK(perFrame < 0.5 * static_cast<double>(boxArea));
+  u.view().setMeterSource(nullptr);
 }
 
 TEST_CASE("cables: far out they are the rest shapes in the chunks: no motion, no glow") {

@@ -711,21 +711,29 @@ TEST_CASE("render (BR.AD): a playhead strip drawing a clip approximately repaint
   REQUIRE(st.tilesStale > 0);
   const Ticks t0 = static_cast<Ticks>(arr.tickAtX(static_cast<float>(lv.x) + 0.5f * static_cast<float>(lv.w)));
   rig.ctx.playFrom(t0);
+  // The frames from the playhead's start on (it moves on in the second): a frame painting only its strips (1–3 px
+  // columns) over clips whose tiles are stale, then one repainting those clips whole. Which frame that is depends on
+  // how the frames' damage merged (SW.P6: Damage cuts a rect overlapping another instead of growing both into a box
+  // much larger than they cover).
+  auto lanesWidest = [&] {
+    int32_t widest = 0;
+    for (const ClipRect& r : rig.tree.damage().rects())
+      if (r.y1 > lv.y && r.y0 < lv.bottom()) widest = std::max(widest, r.x1 - r.x0);  // (over the lanes: not the readouts)
+    return widest;
+  };
   rig.port.setPlayheadTick(t0);
-  rig.frame();
-  const uint64_t partial0 = rig.partialFrames;
-  rig.port.setPlayheadTick(t0 + kPpq / 7);
-  for (int i = 0; i < 8 && rig.partialFrames == partial0; ++i) rig.frame();  // the strips (the playhead is polled)
-  REQUIRE(rig.partialFrames == partial0 + 1);
-  REQUIRE(arr.zooming());
-  rig.now += 1.0 / 144.0;
-  rig.tree.update(rig.now);
-  int32_t widest = 0;
-  for (const ClipRect& r : rig.tree.damage().rects())
-    if (r.y0 >= lv.y && r.y1 <= lv.bottom()) widest = std::max(widest, r.x1 - r.x0);  // (in the lanes: not the readouts)
-  CHECK(widest > 20);  // whole clips, not the playhead's 1–3 px columns
-  rig.now -= 1.0 / 144.0;
-  rig.frame();
+  int strips = -1, whole = -1;
+  for (int i = 0; i < 12 && whole < 0; ++i) {
+    if (i == 1) rig.port.setPlayheadTick(t0 + kPpq / 7);
+    rig.tree.update(rig.now + 1.0 / 144.0);  // (the frame's update ahead: its damage; frame() updates at that time again)
+    const int32_t widest = lanesWidest();
+    if (widest > 0 && widest <= 8 && strips < 0) strips = i;
+    if (widest > 20 && strips >= 0) whole = i;  // whole clips, not the playhead's columns
+    REQUIRE(arr.zooming());
+    rig.frame();
+  }
+  CHECK(strips >= 0);
+  CHECK(whole > strips);
   rig.comparePartial("br-ad-stale");
   rig.settle();
   rig.comparePartial("br-ad-stale-settled");

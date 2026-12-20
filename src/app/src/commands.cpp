@@ -316,6 +316,7 @@ struct WindowApp {
     }();
     double updateMs = 0, lastPresent = -1, windowStart = -1;
     std::vector<double> gaps, builds, updates;
+    double damagedPx = 0, damageRects = 0;  // SW.P6: summed over the window's frames (a full frame: W × H, 1 rect)
   } frameStats;
   void noteFrameStats() {
     FrameStats& fs = frameStats;
@@ -345,8 +346,10 @@ struct WindowApp {
     stat(fs.builds, bm, bp, bx);
     stat(fs.updates, um, up, ux);
     std::printf("frame stats: %zu frames in %.2f s (period %.2f ms); gap mean %.2f p95 %.2f max %.2f ms, %zu over 1.5 periods; "
-                "build mean %.3f p95 %.3f max %.3f ms; update mean %.3f p95 %.3f max %.3f ms\n",
-                n, t - fs.windowStart, period, gm, gp, gx, skips, bm, bp, bx, um, up, ux);
+                "build mean %.3f p95 %.3f max %.3f ms; update mean %.3f p95 %.3f max %.3f ms; damaged %.0f px in %.1f rects per frame\n",
+                n, t - fs.windowStart, period, gm, gp, gx, skips, bm, bp, bx, um, up, ux, fs.damagedPx / std::max(1.0, static_cast<double>(n)),
+                fs.damageRects / std::max(1.0, static_cast<double>(n)));
+    fs.damagedPx = fs.damageRects = 0;
     std::fflush(stdout);
     fs.gaps.clear();
     fs.builds.clear();
@@ -456,7 +459,11 @@ struct WindowApp {
         ++(full ? fullFrames : partialFrames);
         if (!full) lastPartialArea = static_cast<double>(area) / (static_cast<double>(W) * H);
         if (shell) shell->onFramePresented();
-        if (frameStats.on) noteFrameStats();
+        if (frameStats.on) {
+          frameStats.damagedPx += full ? static_cast<double>(W) * H : static_cast<double>(area);
+          frameStats.damageRects += full ? 1.0 : static_cast<double>(nRects);
+          noteFrameStats();
+        }
         lastFrameScale = textures.scale;
         lastOverlay = overlay;
       }
