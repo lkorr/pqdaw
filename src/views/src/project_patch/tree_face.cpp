@@ -270,12 +270,17 @@ void TreeFace::paintOpen(ui::FacePainter& p, const FaceEnv& env) {
   lastScale_ = sc;
   if (layScale_ == 0.0f) return;
   const ui::Atlas* glyphs = res_.text != nullptr && res_.text->atlas() ? res_.text->atlas().get() : nullptr;
-  // Re-record only when the panel changed (or what the recording samples may have moved: an evicted glyph page).
-  if (!recValid_ || tree_.needsPaint() || tree_.framesRequested() || recTiles_ || (glyphs != nullptr && glyphs->evictions() != recEvictions_)) {
+  // Re-record only when the panel changed (or what the recording samples may have moved: an evicted glyph page). SW.P6:
+  // an animating panel (frames requested) or one sampling tiles re-records once per host frame, not once per damage
+  // rect of it (nothing of the tree runs between the rects).
+  const bool sameFrame = env.frame != 0 && env.frame == recFrame_;
+  if (!recValid_ || tree_.needsPaint() || (!sameFrame && (tree_.framesRequested() || recTiles_)) ||
+      (glyphs != nullptr && glyphs->evictions() != recEvictions_)) {
     quiet_ = true;
     tree_.layoutNow();
     quiet_ = false;
     record();
+    recFrame_ = env.frame;
   }
   ui::DrawList& dl = p.drawList();
   dl.appendTransformed(rec_, lastOrigin_, sc / layScale_);

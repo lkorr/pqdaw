@@ -5589,3 +5589,17 @@ Answer (SW.B4): (c)'s status word added, without muting. ProjectLink::reportNonF
 when Engine::nonFiniteBlocks() rises, the status line names the tracks whose meter bus went non-finite (BusLevel::nonFinite:
 one compare of the block's float sum of squares per metered channel, ~free) in project order, the master last, says the
 device got silence and that Reset State on the block that blew up clears it. Tested in MX.19's reset case.
+
+## Q?-SW.P6-a · Project patch view playing: the UI thread is spent on faces, not on damaged pixels
+Context: SW.P6 measured three loadable user projects playing in the patch view (check build, null audio device, 1280×800
+and 2400×1300, PQ_FRAME_STATS + --idle-check, A/B in one binary). Halving the damaged pixels (cable glow runs instead of
+boxes: 1.10 M → 0.54 M px / frame on the drum project) cut GPU time 0.90 → 0.74 ms / frame (fragments −36 %) but left
+the UI thread where it was (build ~0.3–0.5 ms, update ~0.1–0.5 ms per frame at the 60 Hz readout grid; UI thread 5–10 %,
+noise ±2 % on the shared machine). Merging near disjoint rects or cutting every overlap made it worse (more face
+elements painted, more passes). Profiled (temporary scopes, not committed): ≈ 90 % of a canvas pass is faces — a
+GroupPanelFace's paintLive draws ≈ 8 elements per pass even for a meter-sized rect (≈ 50 element paints, ~0.4 ms per
+frame), pollFaces ~0.1–0.18 ms, TreeFace re-records of animating panels (Tuning / Groove) ~0.1 ms.
+Options: (a) a group panel keeps each element's live geometry between polls and re-records only the elements whose
+values changed (append the rest); (b) the patch view's readouts at 30 Hz while playing (BR.AQ chose 60); (c) accept.
+Choice: none made here (UI-only, reversible either way); < 1 % UI thread playing is not reachable by damage tightening —
+(a) is the next step if the target stands.

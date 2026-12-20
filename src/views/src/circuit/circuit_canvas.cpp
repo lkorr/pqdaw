@@ -36,6 +36,12 @@ constexpr uint32_t kTileBuildTexelsPerFrame = 1u << 20;
 uint32_t wireEnd(const CircuitScene& sc, const SceneWire& sw, bool to) noexcept { return wireEndNode(sc, sw, to); }
 
 constexpr float kInactiveAlpha = 0.3f;  // T4.15: inactive parts shown with Show Inactive
+// FD.2: a lane cable's tube against an ordinary cable's (WireStyle::lanes).
+constexpr float kLaneCableWidth = 1.7f;
+// SW.P6: a thin cable's halo (no flowing light) repaints when its glow moved this much (0.65 × 0.03 of its colour's
+// alpha at the core: ~ 5 / 255); a glow damage run's padded box may cover this many times the band along its rope.
+constexpr float kGlowStep = 0.03f;
+constexpr float kGlowRunWaste = 1.6f;
 
 // One body's two coverage tiles at one scale.
 struct BodyTile {
@@ -740,6 +746,7 @@ struct CircuitCanvas::Impl final : FaceHost {
       env.selected = h.node < nodeSel.size() && nodeSel[h.node] != 0;
       env.hovered = hover.kind == CanvasHit::Kind::Node && hover.index == h.node;
       env.jacks = h.jacks;
+      env.frame = ctx.frame;
       ui::FacePainter p(ctx.dl, {o, sc});
       p.setText(ctx.res.text);
       p.setImages(ctx.res.images);  // TX.spectrogram: a face with its own texture
@@ -877,6 +884,7 @@ struct CircuitCanvas::Impl final : FaceHost {
     uint32_t fromNode = UINT32_MAX, toNode = UINT32_MAX;  // the scene nodes of its ends (drag offsets, faces)
     Point2 restA, restB;  // the scene's ends (a control's centre at build time for a cable onto a control)
     float glow = 0.0f;    // 0 … 1, smoothed
+    float glowShown = 0.0f;  // SW.P6: the glow it is painted with (thin cables, no flowing light: follows in steps)
     bool ortho = false;   // CB.1: an orthogonal cable (SceneWire::ortho)
     uint8_t level = 0;    // CB.2: the deeper of its ends' SceneNode::level
   };
@@ -1537,7 +1545,7 @@ struct CircuitCanvas::Impl final : FaceHost {
       sp.key = sw.cableKey != 0 ? sw.cableKey : (0xC0FFEEull << 32 | w);
       sp.slack = sw.cableSlack;
       for (const auto& [k, g] : glowOf)
-        if (k == sp.key) c.glow = g;
+        if (k == sp.key) c.glow = c.glowShown = g;
       cableOf[w] = static_cast<int32_t>(cables.size());
       cableEnds(c, sp.a, sp.b);
       sp.around = aroundOf(c);  // CB.3
@@ -1678,6 +1686,48 @@ struct CircuitCanvas::Impl final : FaceHost {
     const CableSim::Box &a = sim.previousBounds(i), &b = sim.bounds(i);
     damageCableBox({std::min(a.x0, b.x0), std::min(a.y0, b.y0), std::max(a.x1, b.x1), std::max(a.y1, b.y1)});
   }
+  // SW.P6: what a glow change repaints — the halo and the flowing light along the rope, nothing else of the cable — as a
+  // few rects along it instead of its bounding box (a diagonal or sagging cable's box is mostly other things). Its
+  // points in runs, each run's padded box at most kGlowRunWaste × the band it covers; Damage keeps them apart where
+  // their union would cover much more. A cable in motion: its boxes (stepCables damages them as well).
+  void damageGlow(uint32_t i) {
+    ui::UiTree* tr = self.tree();
+    if (tr == nullptr) return;
+    if (sim.awake(i)) {
+      damageCable(i);
+      return;
+    }
+    // The halo's half width: 4.5 half-tubes + 2 px (paintCables) of the widest tube (a lane ribbon, kLaneCableWidth),
+    // the spline's overshoot between points and anti-aliasing.
+    const float us = uiScale();
+    const float pad = 2.25f * kLaneCableWidth * std::max(cableWidth(), std::min(1.0f, us)) + 2.0f * us + 3.0f;
+    const std::span<const Point2> P = sim.points(i);
+    if (P.empty()) return;
+    const ui::IRect cr = self.rect();
+    auto flush = [&](float x0, float y0, float x1, float y1) {
+      const ui::Rect d{std::max(x0 - pad, static_cast<float>(cr.x)), std::max(y0 - pad, static_cast<float>(cr.y)),
+                       std::min(x1 + pad, static_cast<float>(cr.right())), std::min(y1 + pad, static_cast<float>(cr.bottom()))};
+      if (d.x1 > d.x0 && d.y1 > d.y0) tr->damage().add(d);
+    };
+    float x0 = devX(P[0].x), y0 = devY(P[0].y), x1 = x0, y1 = y0, len = 0.0f;
+    float px = x0, py = y0;
+    for (size_t k = 1; k < P.size(); ++k) {
+      const float x = devX(P[k].x), y = devY(P[k].y);
+      const float seg = std::hypot(x - px, y - py);
+      const float nx0 = std::min(x0, x), ny0 = std::min(y0, y), nx1 = std::max(x1, x), ny1 = std::max(y1, y);
+      const float box = (nx1 - nx0 + 2.0f * pad) * (ny1 - ny0 + 2.0f * pad), band = (len + seg + 2.0f * pad) * 2.0f * pad;
+      if (len > 0.0f && box > kGlowRunWaste * band) {  // this point starts the next run (which begins at the last one)
+        flush(x0, y0, x1, y1);
+        x0 = std::min(px, x), y0 = std::min(py, y), x1 = std::max(px, x), y1 = std::max(py, y);
+        len = seg;
+      } else {
+        x0 = nx0, y0 = ny0, x1 = nx1, y1 = ny1;
+        len += seg;
+      }
+      px = x, py = y;
+    }
+    flush(x0, y0, x1, y1);
+  }
 
   // Moves the ends of the cables whose ends changed (a drag offset, an anchor); damages and wakes them. `animate`
   // false: onto their new rest shapes at once.
@@ -1751,14 +1801,19 @@ struct CircuitCanvas::Impl final : FaceHost {
     if (!glowWires.empty() && (live || glowWasLive)) self.cableLevels(glowWires, glowLevels);
     bool glowing = false;
     size_t k = 0;
+    // A lit cable with flowing light (paintCables: 3 px and wider) repaints at every poll; a thinner one only shows its
+    // halo's level, repainted when that moved a visible step (SW.P6: kGlowStep) or went out.
+    const bool flows = cableWidth() >= 3.0f;
     for (uint32_t i = 0; i < cables.size(); ++i) {
       CableRef& c = cables[i];
       float target = 0.0f;
       if (k < glowWires.size() && glowWires[k] == c.wire) target = std::clamp(glowLevels[k++], 0.0f, 1.0f);
-      const float before = c.glow;
       c.glow = target >= c.glow ? target : c.glow * release;  // fast attack, ≈ 130 ms release
       if (c.glow < 0.01f) c.glow = 0.0f;
-      if (c.glow > 0.0f || before > 0.0f) damageCable(i);  // (a lit cable at every poll: its light flows along it)
+      if ((c.glow > 0.0f || c.glowShown > 0.0f) && (flows || c.glow == 0.0f || std::fabs(c.glow - c.glowShown) >= kGlowStep)) {
+        c.glowShown = c.glow;
+        damageGlow(i);
+      }
       glowing = glowing || c.glow > 0.0f;
     }
     const bool again = visible && (live || glowing);
@@ -2440,8 +2495,6 @@ void crispSegment(ui::DrawList& dl, Vec2 a, Vec2 b, Rgba col, float t) {
 }
 
 // BR.wires: a flow arrowhead centred on `at`, pointing along `dir` (unit), `hw` px to each side of the wire.
-// FD.2: a lane cable's tube against an ordinary cable's (WireStyle::lanes).
-constexpr float kLaneCableWidth = 1.7f;
 // CB.2 (user 2026-12-09: "make the orthogonal cables a bit thinner"): an orthogonal cable's tube against a rope's
 // (its glow, shadow, halo and grooves are all in units of its width; the hit width stays the rope's: cableReach).
 constexpr float kOrthoTube = 0.7f;
@@ -2759,7 +2812,7 @@ void CircuitCanvas::Impl::paintCables(ui::PaintContext& ctx, Point2 w0, Point2 w
     d.sel = c.wire < wireSel.size() && wireSel[c.wire] != 0;
     d.hov = hover.kind == CanvasHit::Kind::Wire && hover.index == c.wire;
     d.col = colourOf(ws, c.wire < wireLit.size() && wireLit[c.wire]);
-    d.glow = c.glow;
+    d.glow = c.glowShown;
     d.poly = ws.poly;
     d.lanes = ws.lanes;
     d.lanesStereo = ws.lanesStereo;
@@ -4599,7 +4652,7 @@ void CircuitCanvas::wakeCables() {
 float CircuitCanvas::cableGlow(uint32_t wire) const noexcept {
   const Impl& m = *impl_;
   if (wire >= m.cableOf.size() || m.cableOf[wire] < 0) return 0.0f;
-  return m.cables[static_cast<size_t>(m.cableOf[wire])].glow;
+  return m.cables[static_cast<size_t>(m.cableOf[wire])].glowShown;
 }
 bool CircuitCanvas::cableGlowPolling() const noexcept { return impl_->glowTimer != 0; }
 

@@ -98,9 +98,19 @@ TEST_CASE("damage: overlapping and exactly tiling rects merge; separate ones sta
   d.add(Rect{200, 0, 202, 100});  // far away: its own rect (not the 192 px bounding box)
   CHECK(d.rects().size() == 2);
   CHECK(d.area() == 4 * 100 + 2 * 100);
-  d.add(Rect{0.5f, 50.25f, 300.5f, 50.75f});  // a thin row through both: everything merges
-  REQUIRE(d.rects().size() == 1);
-  CHECK(d.rects()[0] == ClipRect{0, 0, 301, 100});
+  // A thin row through both (SW.P6): merging would paint 30 100 px for 897 (more than Damage::kCutWaste for nothing)
+  // — the row is cut round them, each pixel still in exactly one rect.
+  d.add(Rect{0.5f, 50.25f, 300.5f, 50.75f});
+  CHECK(disjoint(d.rects()));
+  CHECK(d.area() == 4 * 100 + 2 * 100 + 301 - 4 - 2);
+  for (int x = 0; x < 301; ++x) CHECK(covers(d.rects(), x, 50));
+  {  // An overlap whose box adds little merges (one rect, one paint pass).
+    Damage o;
+    o.add(Rect{10, 0, 14, 100});
+    o.add(Rect{12, 0, 16, 110});
+    REQUIRE(o.rects().size() == 1);
+    CHECK(o.rects()[0] == ClipRect{10, 0, 16, 110});
+  }
   d.addAll();
   CHECK(d.full());
   CHECK(d.rects().empty());

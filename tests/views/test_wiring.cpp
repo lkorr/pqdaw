@@ -372,9 +372,14 @@ TEST_CASE("wiring: cables follow scrolling in the same frame and damage only the
   int64_t area = 0;
   const uint32_t n = u.d.tree().damageRects(rects, area);
   REQUIRE(n >= 1);
-  bool covers = false;
-  for (uint32_t i = 0; i < n; ++i) covers = covers || ui::intersect(rects[i], after->bounds) == after->bounds;
-  CHECK(covers);
+  // Every pixel of the cable's new bounds is damaged (SW.P6: possibly over several rects — Damage cuts a rect that
+  // overlaps another into its parts outside it instead of merging the two when their box would cover much more).
+  int64_t covered = 0;
+  for (uint32_t i = 0; i < n; ++i) {
+    const IRect o = ui::intersect(rects[i], after->bounds);
+    covered += o.empty() ? 0 : int64_t{o.w} * o.h;  // (the rects are disjoint)
+  }
+  CHECK(covered == int64_t{after->bounds.w} * after->bounds.h);
   // A scroll frame (the chain's layout + the cables' ends + their damage), indicative (dev build, shared machine).
   {
     const auto t0 = std::chrono::steady_clock::now();
