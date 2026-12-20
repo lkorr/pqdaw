@@ -231,10 +231,16 @@ public:
   void hideFaces();
   // TX.block-drag: a face on a node scaled below this (SceneNode::scale: a block shrunk to a miniature) is drawn but has
   // no controls — presses, hover and wire drops there are the block's (select, move, open), so a tiny block can be
-  // grabbed. Zoom never changes it (a face far out keeps its controls, as before). MX.11: a node with SceneNode::minZoom
-  // (inside a circuit area) goes by that instead — its controls from that zoom on; SceneNode::boxZoom: below it the
-  // node is drawn as its box outline only (face, cables, sockets, labels left out; not laid out, no tiles, no polls).
+  // grabbed. Zooming out never takes a face's controls (a face far out keeps them, as before); BR20.D: zooming in gives
+  // a miniature its controls once it is drawn at least kFaceMiniatureScale of its own size (scale × zoom: a block placed
+  // at zoom 16 is scaled to 1/16 to look its usual size there, and its controls work). MX.11: a node with
+  // SceneNode::minZoom (inside a circuit area) goes by that instead — its controls from that zoom on; SceneNode::boxZoom:
+  // below it the node is drawn as its box outline only (face, cables, sockets, labels left out; not laid out, no tiles,
+  // no polls).
   static constexpr float kFaceMiniatureScale = 0.25f;
+  static constexpr bool miniatureFace(float scale, double zoom) noexcept {
+    return scale < kFaceMiniatureScale && static_cast<double>(scale) * zoom < static_cast<double>(kFaceMiniatureScale);
+  }
 
   // ---- TX.cables ----
   static constexpr float kCableFade = 0.3f;

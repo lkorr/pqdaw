@@ -70,6 +70,7 @@
 #include "pq/views/panel/math_program_editor.h"
 #include "pq/views/panel/response_display.h"
 #include "pq/views/panel/trace_scope.h"
+#include "pq/views/project_patch/circuit_window.h"
 #include "pq/views/project_patch/project_patch_view.h"
 #include "pq/views/shell/shell.h"
 #include "views_test_util.h"
@@ -156,8 +157,14 @@ struct MathUi {
   doc::DeviceId vca;  // MX.4: a VCA off the path (withVca); MX.5: or an Envelope Follower (withEf)
 
   // `equation`: the module's (the fresh A * B: the round face; kTwoOps: the full one).
-  explicit MathUi(bool withVca = false, bool withEf = false, std::string_view equation = kFresh) {
+  // `floating` (BR20.D): the circuit in the floating Circuit window (CW.1), not in place.
+  explicit MathUi(bool withVca = false, bool withEf = false, std::string_view equation = kFresh, bool floating = false) {
     ctx.setDeviceLibrary(&devLib());
+    if (floating) {
+      ViewPrefs p = ctx.viewPrefs();
+      p.floatingCircuit = true;
+      ctx.setViewPrefs(p);
+    }
     g = buildMath(ctx.store(), equation);
     if (withVca || withEf)
       vca = test_blocks::addModule(ctx.store(), doc::findDevice(*ctx.doc(), g).track->id, withEf ? "envelope_follower" : "vca",
@@ -2965,6 +2972,83 @@ TEST_CASE("MX.24 insert Math (real dispatch: Tab, the node menu, Return): the id
   u.d.step();
   CHECK(equationOf(*u.ctx.doc(), g) == "A + B");
   CHECK(u.history() == h + 2);
+}
+
+// BR20.D (bug 2026-12-20_13-22-02): the ticket's steps in the FLOATING Circuit window — Math placed with Tab (its box opens
+// typing), a click elsewhere on its face and on the canvas, the window moved by its title, then a click on the box.
+TEST_CASE("BR20.D (bug 2026-12-20_13-22-02, real dispatch): a Math module placed at zoom 16 in the floating Circuit "
+          "window (and in place) — its equation box types after clicks elsewhere and a window move: click, type, Enter") {
+  // The ticket's canvas was at zoom 16: a block placed there is scaled to 1/16 (its usual size on screen) — it was a
+  // miniature (CircuitCanvas::kFaceMiniatureScale) with no controls. In place the same.
+  for (const auto& [floating, zoom] : {std::pair{true, 1.0}, std::pair{true, 16.0}, std::pair{false, 16.0}}) {
+  CAPTURE(floating);
+  CAPTURE(zoom);
+  MathUi u(false, false, kTwoOps, floating);
+  REQUIRE(u.view().floating() == floating);
+  const Node& n0 = u.node();
+  {
+    circuit::CircuitCanvas::View v;
+    v.zoom = zoom;
+    const IRect cr = u.view().canvas().rect();
+    const float s = u.d.tree().scale();
+    v.x = n0.x + n0.w + 160.0 - 0.5 * cr.w / (s * zoom);
+    v.y = n0.y + 60.0 - 0.5 * cr.h / (s * zoom);
+    u.view().canvas().setView(v);
+    u.d.tree().layoutNow();
+    u.d.step();
+  }
+  u.d.move(u.view().canvas().toDevice({n0.x + n0.w + 160.0f, n0.y + 60.0f}));
+  REQUIRE(u.d.press("Tab") == KeyResult::Widget);
+  u.d.step();
+  circuit::NodeMenu* m = nullptr;
+  for (size_t i = u.shell->overlay().childCount(); i-- > 0 && m == nullptr;) m = dynamic_cast<circuit::NodeMenu*>(&u.shell->overlay().child(i));
+  REQUIRE(m != nullptr);
+  u.d.type("math");
+  REQUIRE(u.d.press("Return") == KeyResult::Widget);
+  u.d.step();
+  const std::vector<doc::DeviceId> made = otherMath(*u.ctx.doc(), u.g);
+  REQUIRE(made.size() == 1);
+  const doc::DeviceId g = made[0];
+  const auto at = [&](Vec2 l) {
+    const uint32_t n = u.view().patch().nodeOf(g);
+    REQUIRE(n != kNone);
+    const Node& nd = u.view().patch().nodes[n];
+    return u.view().canvas().toDevice({nd.x + l.x * nd.scale, nd.y + l.y * nd.scale});
+  };
+  const auto typing = [&] {
+    panel::GroupPanelFace* f = faceOn(u, g);
+    REQUIRE(f != nullptr);
+    return panel::test::equationState(f->element(static_cast<size_t>(f->indexOf(2))))->typing;
+  };
+  CHECK(typing());  // MX.24: the new module's box takes the keys
+  u.d.click(at({150.0f, 150.0f}));  // its face, off the box (the plot)
+  u.d.step();
+  CHECK_FALSE(typing());
+  const IRect cv = u.view().canvas().rect();
+  u.d.click({static_cast<float>(cv.x) + 30.0f, static_cast<float>(cv.bottom()) - 30.0f});  // the canvas
+  u.d.step();
+  if (floating) {
+    CircuitWindow* w = circuitWindows(*u.shell)->window();
+    REQUIRE(w != nullptr);
+    const Vec2 title{static_cast<float>(w->rect().x) + 80.0f, static_cast<float>(w->rect().y) + 0.5f * FloatingWindow::kTitleH};
+    u.d.drag(title, {title.x - 120.0f, title.y - 60.0f});
+    u.d.step();
+  }
+  const size_t h0 = u.history();
+  const Vec2 box = at(kEquation);
+  REQUIRE(u.d.tree().hitTest(box) == &u.view().canvas());
+  u.d.click(box);
+  u.d.step();
+  CHECK(typing());
+  REQUIRE(u.d.tree().focus() != nullptr);
+  CHECK(u.d.tree().focus()->acceptsTextInput());  // (the app turns the OS's text input on for it)
+  u.d.press("Ctrl+A");
+  u.d.type("x * 2");
+  u.d.press("Return");
+  u.d.step();
+  CHECK(equationOf(*u.ctx.doc(), g) == "X * 2");
+  CHECK(u.history() == h0 + 1);
+  }
 }
 
 TEST_CASE("MX.24 the round face's label (real dispatch): the equation over the circle, a text cursor while hovered; a "
