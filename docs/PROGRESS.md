@@ -3227,3 +3227,10 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: SW.B3 + MX.19 cases 7/7; -Affected -Slow after rebase 102/102.
 - Perf / CPU-efficiency check: output guard one branch-free compare per output sample, finite output bit-identical; reorder check O(tracks + buses) per structural compile.
 - Notes/blockers: locks on audio threads not instrumented; denormal-storm CPU not measured; click bound checked ~0–20 times per seed.
+
+## 2026-12-20 · SW.B4 · task/SW.B4-rt-traps (90dfda25)
+- Did: test-only lock / wait / syscall / raw-heap trap (src/core/trap/sys_trap_hooks.cpp, linked by pq_add_test): IAT patch of 38 Win32 calls; inside an RtScope each is reported (API + caller); callViolationCount / firstCallViolation; PQ_SYS_TRAP=verbose|0; WakeByAddressSingle not hooked, parked workers' WaitOnAddress under RtTrapSuspend. Denormal-storm test (test_parallel). Status-line notice from Engine::nonFiniteBlocks() naming tracks (BusLevel::nonFinite) + Reset State, ≤ 1 per 5 s; Q?-SW.B3-a answered.
+- Violations fixed: (1) qpcNow100ns function-local static took an SRW lock on each new device callback thread's first block; (2) AudioOutput test-tone sineTable() same; (3) offline renders' SamplePool::waitFilled wait → RtTrapSuspend (offline by design); (4) analysis workers' mutex (not audio threads) → countRtAllocations. test_parallel sameMeters memcmp over padding → field by field.
+- Verified: -Affected -Slow after rebase 101/102 (own MX.19 addition, fixed, re-run 2/2); pq_tests_core incl. test_sys_trap.
+- Perf / CPU-efficiency check: hooks test-only; meter attribution one compare per channel per block; storm with FTZ 3.9 µs/block flat (no FTZ 12.9 → 16.2).
+- Notes/blockers: calls inside other DLLs / via GetProcAddress not trapped; function-local dynamic statics on untested RT paths may remain (→ lint, SW.B5).
