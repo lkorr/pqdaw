@@ -653,6 +653,12 @@ namespace pq::jit {
 // (largest first). An object depends on its stage code only, so the code is the same bytes whatever the thread count
 // (tested on the disk entries). Rejected: FastISel for quick first images (survey #8): bit-identical,
 // −16 % on the largest unit's quick image, but Operator, EQ Eight and Saturator then need stack probes (frames > 4 KiB).
+// SW.J7 tiered compile (off by default, CompilerConfig::tierInstructions / PQ_JIT_TIERED=1|probes): with quickFirst, a
+// first image whose new stage codes hold >= tierInstructions (8000) IR instructions compiles them at CodeGenOptLevel None
+// under quick-tier keys (target machines leased per level), never stored nor retained, not registered as the image key's
+// code; the final image is the refinement (Q111 C path, Instant swap, bit-identical). A quick code that calls __chkstk
+// is compiled at the session's level instead (CompileStats::quickProbeFallbacks) unless tierProbes; on the measured
+// projects that is most large codes, hence off (QUESTIONS Q?-SW.J7-a, bench/RESULTS.md SW.J7).
 namespace pq::jit {
   struct CacheConfig { path dir; vector<path> readOnly; uint64_t maxBytes = 512 MiB; bool verify = false; };
   struct CacheCounters { compiles, memoryHits, diskHits, aotHits, stores, storeErrors, rejected, uncacheable, evicted…,

@@ -44,6 +44,7 @@
 #include <new>
 #include <optional>
 #include <shared_mutex>
+#include <string_view>
 #include <unordered_map>
 #include <system_error>
 #include <thread>
@@ -98,6 +99,22 @@ void initialiseLlvmOnce() {
   });
 }
 
+constexpr llvm::CodeGenOptLevel kCodeGenLevels[] = {llvm::CodeGenOptLevel::None, llvm::CodeGenOptLevel::Less,
+                                                     llvm::CodeGenOptLevel::Default, llvm::CodeGenOptLevel::Aggressive};
+
+// SW.J7: tiered compile (CompileOptions::quickFirst; off unless CompilerConfig::tierInstructions / PQ_JIT_TIERED say).
+// When the stage codes an image must compile (its misses) hold at least tierInstructions IR instructions, they are
+// compiled at kQuickCodeGenLevel (None: FastISel and the fast register allocator) for a first image, and the final image
+// (the session's level) is compiled after it (CompileStats::refine). Every level computes the same bits (tests/jit
+// "every optimisation level"), so the swap to the final image is sample-exact. Measured (bench/RESULTS.md SW.J7): the
+// machine code of a ticket edit 150 – 175 -> 45 – 60 ms (Less costs what Aggressive does; FastISel above None gains
+// nothing: vector code falls back to SelectionDAG), but the fast allocator's frames pass 4 KiB on most large codes of
+// the measured projects, and a frame over 4 KiB needs stack probes (__chkstk: guard-page faults on the audio thread,
+// which no stage function may have, M1 review L4). Such a quick code is compiled at the session's level instead, which
+// on those projects leaves nothing to gain: hence off by default (QUESTIONS Q?-SW.J7-a). tierProbes keeps the probes
+// (the A/B of that question).
+constexpr uint32_t kQuickCodeGenLevel = 0;
+
 // optLevel 1 (the default): the few IR passes generated code needs, since codegen.h already emits SSA values,
 // explicit vectors and hoisted invariants: SROA (the Newton unknowns' allocas), CSE, and LICM after loop rotation,
 // which keeps per-sample state (z1, phasor …) in registers across a loop. Measured against LLVM's O2/O3 pipelines
@@ -147,6 +164,7 @@ struct StageCode {
   std::vector<uint8_t> object;  // the COFF object (for the unit's disk entry)
   uint32_t irInstructions = 0;  // after optimisation
   bool stackProbes = false;
+  bool quick = false;  // SW.J7: compiled at the quick tier (kQuickCodeGenLevel): shared while live, never retained or stored
   std::vector<std::shared_ptr<StageCode>> deps;  // the stage codes of the functions it calls (its JITDylib links them)
   // (a stage code of ramp-mode functions: `fn` is its first; its stage function finds the others by symbol)
   StageCode() = default;
@@ -194,13 +212,16 @@ struct Compiler::Session {
   std::optional<llvm::orc::JITTargetMachineBuilder> jtmb;  // what LLJIT targets: makes the leased TargetMachines
   std::string cpu, features;
   uint32_t codeGenLevel = CompilerConfig::kDefaultCodeGenLevel;
+  uint32_t tierInstructions = CompilerConfig::kTierOff;
+  bool tierProbes = false;
   bool baseline = false;
   void (*beforeCompile)(void*) = nullptr;  // CompilerConfig's test hook
   void* beforeCompileUser = nullptr;
 
-  // Idle TargetMachines (one is leased per compile in flight; made on demand, kept for the next compile).
+  // Idle TargetMachines per CodeGenOptLevel (one is leased per compile thread in flight; made on demand, kept for the
+  // next compile). SW.J7: the quick tier leases kQuickCodeGenLevel ones.
   std::mutex tmMutex;
-  std::vector<std::unique_ptr<llvm::TargetMachine>> tms;
+  std::vector<std::unique_ptr<llvm::TargetMachine>> tms[4];
 
   // `llvmGate`: every compile holds it SHARED while it runs (lookups, loads, LLVM); releasing machine code takes it
   // EXCLUSIVE, so code is removed only while no compile runs (TMM.13-fix1 L10: after an LLVM out-of-memory unwind
@@ -245,6 +266,7 @@ struct Compiler::Session {
     {
       std::lock_guard lock(retainMutex);
       for (const std::shared_ptr<StageCode>& p : parts) {
+        if (p->quick) continue;  // SW.J7: a first-tier code goes with its image (the final image replaces it)
         if (const auto it = retainedAt.find(p.get()); it != retainedAt.end()) {
           retained.splice(retained.end(), retained, it->second);
           continue;
@@ -252,7 +274,7 @@ struct Compiler::Session {
         retainedAt[p.get()] = retained.insert(retained.end(), p);
         retainedBytes += p->object.size();
       }
-      while (retainedBytes > kRetainedStageBytes && retained.size() > parts.size()) {
+      while (retainedBytes > kRetainedStageBytes && retained.size() > parts.size()) {  // (quick parts counted: a bound)
         retainedBytes -= retained.front()->object.size();
         retainedAt.erase(retained.front().get());
         out.push_back(std::move(retained.front()));
@@ -359,28 +381,33 @@ struct Compiler::Session {
   // A TargetMachine for one compile, back to the pool when the lease ends.
   struct TmLease {
     Session* s = nullptr;
+    uint32_t level = 0;
     std::unique_ptr<llvm::TargetMachine> tm;
     TmLease() = default;
-    TmLease(TmLease&& o) noexcept : s(o.s), tm(std::move(o.tm)) {}
+    TmLease(TmLease&& o) noexcept : s(o.s), level(o.level), tm(std::move(o.tm)) {}
     TmLease& operator=(TmLease&&) = delete;
     ~TmLease() {
       if (s == nullptr || tm == nullptr) return;
       std::lock_guard lock(s->tmMutex);
-      s->tms.push_back(std::move(tm));
+      s->tms[level].push_back(std::move(tm));
     }
     llvm::TargetMachine* operator->() const noexcept { return tm.get(); }
     llvm::TargetMachine& operator*() const noexcept { return *tm; }
   };
-  Result<TmLease> leaseTm() {
+  Result<TmLease> leaseTm() { return leaseTm(codeGenLevel); }
+  Result<TmLease> leaseTm(uint32_t level) {
     TmLease l;
     l.s = this;
+    l.level = level;
     std::lock_guard lock(tmMutex);
-    if (!tms.empty()) {
-      l.tm = std::move(tms.back());
-      tms.pop_back();
+    if (!tms[level].empty()) {
+      l.tm = std::move(tms[level].back());
+      tms[level].pop_back();
       return l;
     }
-    auto tm = jtmb->createTargetMachine();
+    llvm::orc::JITTargetMachineBuilder b = *jtmb;
+    b.setCodeGenOptLevel(kCodeGenLevels[level]);
+    auto tm = b.createTargetMachine();
     if (!tm) return llvmError("creating a target machine", tm.takeError());
     l.tm = std::move(*tm);
     return l;
@@ -402,7 +429,8 @@ struct Compiler::Session {
     }
     if (poisoned.load()) {  // L10: LLJIT's state is not trusted (its locks may be held): leaked, not destroyed
       (void)jit.release();
-      for (auto& tm : tms) (void)tm.release();
+      for (auto& pool : tms)
+        for (auto& tm : pool) (void)tm.release();
     }
   }
 };
@@ -501,13 +529,21 @@ Result<std::unique_ptr<Compiler>> Compiler::create(const CompilerConfig& config)
     for (const auto& f : llvm::sys::getHostCPUFeatures()) features.AddFeature(f.first(), f.second);
     jtmb->getFeatures() = features;
   }
-  static constexpr llvm::CodeGenOptLevel kLevels[] = {llvm::CodeGenOptLevel::None, llvm::CodeGenOptLevel::Less,
-                                                      llvm::CodeGenOptLevel::Default, llvm::CodeGenOptLevel::Aggressive};
-  jtmb->setCodeGenOptLevel(kLevels[config.codeGenLevel]);
+  jtmb->setCodeGenOptLevel(kCodeGenLevels[config.codeGenLevel]);
   auto session = std::make_shared<Session>();
   session->cpu = jtmb->getCPU();
   session->features = jtmb->getFeatures().getString();
   session->codeGenLevel = config.codeGenLevel;
+  session->tierInstructions = config.tierInstructions;
+  session->tierProbes = config.tierProbes;
+  // SW.J7 A/B: PQ_JIT_TIERED=0 never tiers; 1 tiers at the default threshold (unless the config sets one); "probes" also
+  // lets quick codes keep stack probes.
+  if (const char* e = std::getenv("PQ_JIT_TIERED"); e != nullptr && *e != '\0') {
+    const std::string_view v(e);
+    if (v == "0") session->tierInstructions = CompilerConfig::kTierOff;
+    else if (session->tierInstructions == CompilerConfig::kTierOff) session->tierInstructions = CompilerConfig::kDefaultTierInstructions;
+    if (v == "probes") session->tierProbes = true;
+  }
   session->baseline = config.target == Target::Baseline;
   session->cache = config.cache;
   session->beforeCompile = config.beforeCompile;
@@ -581,6 +617,26 @@ constexpr uint64_t kParallelInstructions = 3000;
 // PX.7: helper threads of one compile (with this one: 4 threads; a split global stage is 4 – 8 parts).
 constexpr size_t kCompileHelpers = 3;
 
+// The COFF object calls __chkstk (a stage function with a frame over 4 KiB: CompileStats::stackProbes). False if the
+// object does not parse (linking it fails later).
+bool objectCallsChkstk(const std::vector<uint8_t>& object) {
+  const llvm::StringRef bytes(reinterpret_cast<const char*>(object.data()), object.size());
+  auto file = llvm::object::ObjectFile::createObjectFile(llvm::MemoryBufferRef(bytes, "pq_stage"));
+  if (!file) {
+    llvm::consumeError(file.takeError());
+    return false;
+  }
+  for (const llvm::object::SymbolRef& sym : (*file)->symbols()) {
+    auto name = sym.getName();
+    if (!name) {
+      llvm::consumeError(name.takeError());
+      return false;
+    }
+    if (*name == "__chkstk" || *name == "__chkstk_ms" || *name == "___chkstk_ms") return true;
+  }
+  return false;
+}
+
 // PX.5: the symbol of function `index` of a stage code in its object (0: the stage function).
 std::string stageSymbol(const detail::Key& key, uint32_t index) { return "pqs_" + key.hex() + "_" + std::to_string(index); }
 
@@ -626,20 +682,23 @@ void simulateLlvmOutOfMemory() { llvm::report_bad_alloc_error("simulated (tests)
 
 Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileGuarded(const graph::Schedule& schedule,
                                                                        const CompileOptions& options, CompileStats* stats) {
-  if (!options.quickFirst) return compileImpl(schedule, options, stats, false, true);
+  if (!options.quickFirst) return compileImpl(schedule, options, stats, false, true, false);
   CompileOptions o = options;
   o.quickFirst = false;
+  // SW.J7: a first image may compile its new stage codes at the quick tier (kQuickCodeGenLevel; compileImpl decides by
+  // their size and sets CompileStats::refine).
+  const bool tier = session_->tierInstructions != CompilerConfig::kTierOff && session_->codeGenLevel > kQuickCodeGenLevel;
   const VoiceCode vc = resolveVoiceCode(o.voiceCode, session_->features.find("+avx512f") != std::string::npos);
-  if (vc != VoiceCode::Pairs256 && vc != VoiceCode::Pairs512) return compileImpl(schedule, o, stats, false, true);
+  if (vc != VoiceCode::Pairs256 && vc != VoiceCode::Pairs512) return compileImpl(schedule, o, stats, false, true, tier);
   // Q111 C: the final image if the cache has it (memory, disk, AOT seed: about a millisecond) …
-  auto cached = compileImpl(schedule, o, stats, true, true);
+  auto cached = compileImpl(schedule, o, stats, true, true, false);
   if (cached.ok() || cached.error().code != ErrorCode::NotFound) return cached;
   // … else voice groups only, when the paired stages are most of the unit (SW-B-08: else the first image costs about
   // what the final one does, and the final one would come twice as late: a small instrument before a big Reverb).
-  if (pairedOpShare(schedule, o) <= 0.5) return compileImpl(schedule, o, stats, false, true);
+  if (pairedOpShare(schedule, o) <= 0.5) return compileImpl(schedule, o, stats, false, true, tier);
   CompileOptions q = o;
   q.voiceCode = VoiceCode::Groups;
-  auto first = compileImpl(schedule, q, stats, false, false);
+  auto first = compileImpl(schedule, q, stats, false, false, tier);
   if (first.ok() && stats != nullptr) stats->refine = true;
   return first;
 }
@@ -663,7 +722,8 @@ double Compiler::pairedOpShare(const graph::Schedule& schedule, const CompileOpt
 }
 
 Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph::Schedule& schedule, const CompileOptions& options,
-                                                                    CompileStats* stats, bool cacheOnly, bool storeEntry) {
+                                                                    CompileStats* stats, bool cacheOnly, bool storeEntry,
+                                                                    bool tier) {
   using clock = std::chrono::steady_clock;
   using Source = CompileStats::Source;
   const auto t0 = clock::now();
@@ -705,7 +765,7 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
   // ORC links their objects together, measured: one lookup per object was most of a warm open's time).
   std::vector<std::shared_ptr<StageCode>> pending;
   auto linkStage = [&](const Key& stageKey, const std::vector<uint8_t>& object, uint32_t irInstructions,
-                       const std::vector<std::shared_ptr<StageCode>>& deps) -> std::shared_ptr<StageCode> {
+                       const std::vector<std::shared_ptr<StageCode>>& deps, bool quick) -> std::shared_ptr<StageCode> {
     {
       std::lock_guard lock(s.mutex);
       if (auto it = s.stageCodes.find(stageKey); it != s.stageCodes.end())
@@ -716,6 +776,7 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
     c->sym = stageSymbol(stageKey, 0);
     c->object = object;
     c->irInstructions = irInstructions;
+    c->quick = quick;
     const llvm::StringRef bytes(reinterpret_cast<const char*>(object.data()), object.size());
     auto file = llvm::object::ObjectFile::createObjectFile(llvm::MemoryBufferRef(bytes, "pq_stage"));
     if (!file) {
@@ -829,9 +890,11 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
     if (const char* log = std::getenv("PQ_JIT_STATS"); log != nullptr && *log != '\0')  // SW.J6 (compiler.h)
       if (FILE* f = std::fopen(log, "a")) {
         static constexpr const char* kSource[] = {"compiled", "memory", "disk", "aot"};
-        std::fprintf(f, "%s total %.1f host %.1f codegen %.1f key %.1f optimise %.1f machine %.1f cache %.1f stages %u compiled %u shared buffers %u KB key fallbacks %u\n",
+        std::fprintf(f, "%s total %.1f host %.1f codegen %.1f key %.1f optimise %.1f machine %.1f cache %.1f stages %u compiled %u shared buffers %u KB key fallbacks %u%s%s\n",
                      kSource[static_cast<int>(source)], st.totalMs, st.hostMs, st.codegenMs, st.keyMs, st.optimiseMs,
-                     st.machineCodeMs, st.cacheMs, st.stagesCompiled, st.stagesShared, image->layout_.solveOff / 256u, st.keyFallbacks);
+                     st.machineCodeMs, st.cacheMs, st.stagesCompiled, st.stagesShared, image->layout_.solveOff / 256u, st.keyFallbacks,
+                     st.quickTier ? " quick tier" : "", st.stackProbes ? " stack probes" : "");
+        if (st.quickProbeFallbacks > 0) std::fprintf(f, "  (%u quick codes compiled at the final level: stack probes)\n", st.quickProbeFallbacks);
         std::fclose(f);
       }
     if (stats) *stats = st;
@@ -931,7 +994,7 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
       for (size_t i = 0; linked && i < e.objects.size(); ++i) {
         std::vector<std::shared_ptr<StageCode>> deps;
         for (const uint32_t d : e.objectDeps[i]) deps.push_back(code->parts[d]);  // (validated: d < i)
-        auto part = linkStage(e.objectKeys[i], e.objects[i], e.objectInstructions[i], deps);
+        auto part = linkStage(e.objectKeys[i], e.objects[i], e.objectInstructions[i], deps, false);
         linked = part != nullptr;
         if (!linked) break;
         code->parts.push_back(std::move(part));
@@ -1064,6 +1127,8 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
     std::vector<llvm::Function*> fns;  // [0] the stage function (a ramp-mode group: its functions)
     std::vector<uint32_t> callees;     // groups whose functions these call (earlier in `groups`)
     Key key;
+    Key ir;               // its IR's key (detail::irKey, or its bitcode's hash): what `key` is made of
+    bool quick = false;   // SW.J7: a miss compiled at the quick tier (`key` is then the quick tier's)
     int32_t sameAs = -1;  // an earlier group of this module with the same key
     std::shared_ptr<StageCode> code;
     uint32_t instructions = 0;
@@ -1208,6 +1273,7 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
     uint32_t failLine = 0;
     const std::optional<Key> ir = detail::irKey(gr.fns, calleeKey, keyScratch, &failLine);
     if (ir) {
+      gr.ir = *ir;
       gr.key = detail::cacheKey(*ir, ko, bin.hash);
       if (cc.verify) {  // the walk must tell apart every two codes whose bitcode differs (names aside)
         llvm::SmallVector<char, 0> bc;
@@ -1232,7 +1298,8 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
           std::fclose(f);
         }
       bitcodeOf(g, false, gr.bitcode);
-      gr.key = detail::cacheKey(detail::hashBytes(gr.bitcode.data(), gr.bitcode.size()), ko, bin.hash);
+      gr.ir = detail::hashBytes(gr.bitcode.data(), gr.bitcode.size());
+      gr.key = detail::cacheKey(gr.ir, ko, bin.hash);
     }
     if (const auto [it, fresh] = firstOf.emplace(gr.key, g); !fresh) {
       gr.sameAs = static_cast<int32_t>(it->second);
@@ -1247,10 +1314,37 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
       gr.bitcode = {};
       continue;
     }
-    if (gr.bitcode.empty()) bitcodeOf(g, false, gr.bitcode);
     misses.push_back(g);  // (its functions get their symbols, stageSymbol, when its bitcode is read to compile it)
     missInstructions += gr.instructions;
   }
+  // SW.J7: a first image whose misses are big compiles them at the quick tier, under keys of that tier (a quick code
+  // a live image has is shared; callers' keys hold their callees' final keys, and a miss's callers are misses too: a
+  // live code keeps the codes it calls alive). The final image compiles them again at the session's level.
+  const bool tiered = tier && missInstructions >= s.tierInstructions;
+  if (tiered) {
+    detail::KeyOptions kq = ko;
+    kq.codeGenLevel = kQuickCodeGenLevel;
+    std::vector<uint32_t> quickMisses;
+    missInstructions = 0;
+    for (const uint32_t g : misses) {  // (in group order: callees first)
+      Group& gr = groups[g];
+      gr.key = detail::cacheKey(gr.ir, kq, bin.hash);
+      gr.quick = true;
+      {
+        std::lock_guard lock(s.mutex);
+        if (auto it = s.stageCodes.find(gr.key); it != s.stageCodes.end()) gr.code = it->second.lock();
+      }
+      if (gr.code) continue;
+      gr.bitcode = {};  // (a key fallback's names its callees by their final keys)
+      quickMisses.push_back(g);
+      missInstructions += gr.instructions;
+    }
+    misses = std::move(quickMisses);
+    for (Group& gr : groups)  // the same codes later in the module
+      if (gr.sameAs >= 0 && groups[static_cast<uint32_t>(gr.sameAs)].quick) gr.key = groups[static_cast<uint32_t>(gr.sameAs)].key;
+  }
+  for (const uint32_t g : misses)  // the misses' modules (their callees' keys are final now)
+    if (groups[g].bitcode.empty()) bitcodeOf(g, false, groups[g].bitcode);
   mod.reset();  // the IR and its context go before the compiles
   ctx.reset();
   st.keyMs = msSince(t1);
@@ -1260,29 +1354,31 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
 
   struct Worker {
     double optimiseMs = 0, machineCodeMs = 0;
+    uint32_t probeFallbacks = 0;  // SW.J7
     std::string error;
     std::exception_ptr thrown;
   };
   std::atomic<size_t> nextMiss{0};
   auto work = [&](Worker& w) {
     try {
-      auto machine = s.leaseTm();
+      auto machine = s.leaseTm(tiered ? kQuickCodeGenLevel : s.codeGenLevel);
       if (!machine) {
         w.error = machine.error().message;
         return;
       }
-      for (size_t q; (q = nextMiss.fetch_add(1)) < misses.size();) {
-        Group& gr = groups[misses[q]];
+      std::optional<Session::TmLease> finalMachine;  // SW.J7: a quick code with stack probes, compiled again
+      // The group's bitcode → its object on `tm` (false: w.error says why).
+      auto compileOne = [&](Group& gr, llvm::TargetMachine& tm) -> bool {
         llvm::LLVMContext c;
         auto m = llvm::parseBitcodeFile(llvm::MemoryBufferRef(llvm::StringRef(gr.bitcode.data(), gr.bitcode.size()), "pq_stage"), c);
         if (!m) {
           w.error = llvm::toString(m.takeError());
-          return;
+          return false;
         }
         for (uint32_t i = 0; i < gr.fns.size(); ++i)  // "f_<i>" → what its callers declare
           if (llvm::Function* f = (*m)->getFunction("f_" + std::to_string(i))) f->setName(stageSymbol(gr.key, i));
         auto t = clock::now();
-        optimise(**m, **machine);
+        optimise(**m, tm);
         w.optimiseMs += msSince(t);
         // Developer aid (compiler.h): PQ_JIT_DUMP=<path prefix> writes each compiled group's optimised IR and assembly.
         if (const char* dump = std::getenv("PQ_JIT_DUMP"); dump != nullptr && *dump != '\0') {
@@ -1294,19 +1390,40 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
           if (!ec) {
             llvm::legacy::PassManager pm;
             auto clone = llvm::CloneModule(**m);
-            if (!(*machine)->addPassesToEmitFile(pm, as, nullptr, llvm::CodeGenFileType::AssemblyFile)) pm.run(*clone);
+            if (!tm.addPassesToEmitFile(pm, as, nullptr, llvm::CodeGenFileType::AssemblyFile)) pm.run(*clone);
           }
         }
+        gr.irInstructions = 0;
         for (const llvm::Function& f : **m) gr.irInstructions += static_cast<uint32_t>(f.getInstructionCount());
         t = clock::now();
-        auto obj = llvm::orc::SimpleCompiler(**machine)(**m);
+        auto obj = llvm::orc::SimpleCompiler(tm)(**m);
         if (!obj) {
           w.error = llvm::toString(obj.takeError());
-          return;
+          return false;
         }
         const auto* b = reinterpret_cast<const uint8_t*>((*obj)->getBufferStart());
         gr.object.assign(b, b + (*obj)->getBufferSize());
         w.machineCodeMs += msSince(t);
+        return true;
+      };
+      for (size_t q; (q = nextMiss.fetch_add(1)) < misses.size();) {
+        Group& gr = groups[misses[q]];
+        if (!compileOne(gr, **machine)) return;
+        // SW.J7: the fast register allocator spills more; a quick code whose frame passes 4 KiB (stack probes, which the
+        // session's level does not need for most codes: tests/jit) is compiled at the session's level instead (it keeps
+        // its quick key: its callers name it so; still a first-tier code, never stored).
+        if (gr.quick && !s.tierProbes && objectCallsChkstk(gr.object)) {
+          if (!finalMachine) {
+            auto l = s.leaseTm(s.codeGenLevel);
+            if (!l) {
+              w.error = l.error().message;
+              return;
+            }
+            finalMachine.emplace(std::move(*l));
+          }
+          if (!compileOne(gr, **finalMachine)) return;
+          ++w.probeFallbacks;
+        }
       }
     } catch (...) {
       w.thrown = std::current_exception();
@@ -1335,6 +1452,7 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
     if (!w.error.empty()) return Error{ErrorCode::Unknown, "jit: compiling a stage function: " + w.error, {}};
     st.optimiseMs = std::max(st.optimiseMs, w.optimiseMs);  // (the longest thread's)
     st.machineCodeMs = std::max(st.machineCodeMs, w.machineCodeMs);
+    st.quickProbeFallbacks += w.probeFallbacks;
   }
 
   // The code may be shared and stored only if every pointer-table slot it added is inside the executable (functions,
@@ -1352,7 +1470,7 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
   bool cacheable = bin.ok;
   for (const void* p : code->fnSlots) cacheable = cacheable && (auxSlot(p) || insideBinary(p, bin));
   if (!cacheable) count(&CacheCounters::uncacheable);
-  const bool store = cacheable && !cc.dir.empty() && storeEntry;
+  const bool store = cacheable && !cc.dir.empty() && storeEntry && !tiered;  // SW.J7: the final tier only
 
   // Link each compiled group into a JITDylib of its own (stage functions looked up now, not on the audio thread).
   t1 = clock::now();
@@ -1361,7 +1479,7 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
     if (gr.code || gr.sameAs >= 0) continue;
     std::vector<std::shared_ptr<StageCode>> deps;
     for (const uint32_t c : gr.callees) deps.push_back(groups[origin(c)].code);
-    gr.code = linkStage(gr.key, gr.object, gr.irInstructions, deps);
+    gr.code = linkStage(gr.key, gr.object, gr.irInstructions, deps, gr.quick);
     if (!gr.code) return Error{ErrorCode::Unknown, "jit: linking a stage object failed", {}};
   }
   if (!linkPending()) return Error{ErrorCode::Unknown, "jit: linking a stage object failed", {}};
@@ -1453,10 +1571,12 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
       count(&CacheCounters::storeErrors);
     }
   }
-  if (cacheable && !liveUnverified) {  // (a verify mismatch leaves the live one registered)
-    std::lock_guard lock(s.mutex);
+  if (cacheable && !liveUnverified && !tiered) {  // (a verify mismatch leaves the live one registered; SW.J7: a first
+    std::lock_guard lock(s.mutex);                // tier's image is not the key's code: its stage codes are shared)
     s.codes[key] = code;
   }
+  st.quickTier = tiered;
+  st.refine = tiered;
   st.cacheMs += msSince(tc);
   return attach(code, Source::Compiled);
 }

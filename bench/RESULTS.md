@@ -2170,3 +2170,35 @@ and dropped: (a) keeping the level lookups (4 gathers + the increment's 1) while
 | 2026-12-19 | SW.J6 | ticket 23-52-58, JIT compile off / back (median of 6) | 175.8 / 46.6 → 184.0 / 30.1 ms | key on a hit 24.4 → 10.2 ms; the voice stage recompiles either way |
 | 2026-12-19 | SW.J6 | ticket, edit → plays, off / on (median of 6) | 222 / 88 → 228 / 78 ms | loaded machine |
 | 2026-12-19 | SW.J6 | audio: ticket 8 keys / 16-37-20 8 keys | 7.63 → 7.58 / 6.58 → 6.62 % | pinned, min of 5; final exe, ticket, min of 7 (loaded machine): PQ_JIT_RELOCATE 0 / 1 8.15 / 8.19, PQ_STAGE_BUFFERS 0 / 1 8.00 / 8.08 % |
+
+## SW.J7: tiered compile for edits (quick-tier first image), the ticket patch's per-sample loop
+Release, `pq_bench_patch_cpu --edits 6` (SetDeviceActive off / on of the first 6 devices), median of 18 edits per
+configuration (3 rounds interleaved: base 8708437d exe, this exe with PQ_JIT_TIERED=0 / 1 / probes); the machine was
+shared with another worker's build part of the time. Quick tier = the misses of a first image compiled at
+CodeGenOptLevel None (FastISel + fast register allocator); the final image follows as a refinement (Q111 C path,
+Instant swap, bit-identical: tests/jit "every optimisation level", "SW.J7: quick-tier first JIT images …").
+Machine code of a ticket edit: Aggressive 150 – 175 ms → None 45 – 60 ms (PQ_JIT_STATS; llc on the dumped voice-stage
+IR: O3 95 – 114, O1 102 – 125, O3 + FastISel 117, O0 55 – 74 ms incl. parsing: Less and FastISel above None gain
+nothing, vector code falls back to SelectionDAG; ISel 39 % and greedy RA 32 % of an O3 compile). But the fast allocator
+spills every value to its own slot: on both projects nearly every large quick code has a frame over 4 KiB and needs
+stack probes (ticket: 3 – 5 of 3 – 8 codes per edit, 16-37-20: 2 of 2 – 4; the corpus: 4 codes). A stage function may
+not have probes (M1 review L4), so such a code is compiled again at the session's level (`tier`): that is slower than
+no tiering. With the probes kept (`probes`, the A/B of QUESTIONS Q?-SW.J7-a) the first image plays 75 ms sooner on the
+ticket. Default: off. Run time of the quick tier (every code at None, 8 keys held, 3 runs): ticket 11.6 – 16.5 vs
+9.4 – 11.7 % (+25 – 50 %), 16-37-20 6.9 – 9.4 vs 7.9 – 9.1 % (its cost is in dsp kernels). Pipelining the misses'
+bitcode with their compiles (the largest starts as soon as its bitcode is written) was tried: no measurable change
+(off vs base +5 %, within noise), dropped. Pre-existing: the ticket's FINAL image already has 2 stage codes with stack
+probes (frames > 4 KiB at Aggressive), which tests/jit forbids for the corpus (Q?-SW.J7-a).
+Goal 2, the ticket patch at 8 keys (release, PQ_BENCH_SAMPLE + annotate_jit): 83 % of the thread in one voice-stage
+function, its per-sample loop 1845 instructions / iteration with 13 indirect kernel calls (vzeroupper + every live ymm
+spilled around each: 391 stack operands, 18 %), 199 `movabs` + broadcast constant loads (9 %: the JIT's large code
+model; a small code model needs every section of an object within ±2 GB and RuntimeDyld does not promise it), the
+rest spread flat (no instruction above 5 %); oversampling kernels downRun / upRun 7.5 %. No clear win that keeps the
+×16 loop's oversampling (not changed: open user question): nothing changed, so no ship A/B.
+
+| Date | Commit | Row | before → after | Notes |
+|---|---|---|---|---|
+| 2026-12-19 | SW.J7 | ticket 23-52-58, edit → first JIT image plays (off edits, median of 18) | 232 → off 249 / tier 284 / probes 157 ms | final image: 232 → 249 / 466 / 350 ms; off, tier, probes measured with the dropped bitcode pipelining (off = base within noise) |
+| 2026-12-19 | SW.J7 | 16-37-20, edit → first JIT image plays (off edits, median of 18) | 108.5 → off 114.5 / tier 122.3 / probes 97.2 ms | final: 108.5 → 114.5 / 187.9 / 179.9 ms |
+| 2026-12-19 | SW.J7 | ticket, machine code of an edit's compile, Aggressive → None | 150 – 175 → 45 – 60 ms | PQ_JIT_STATS; None codes need stack probes |
+| 2026-12-19 | SW.J7 | run time, every code at None, 8 keys (ticket / 16-37-20) | 9.4 – 11.7 → 11.6 – 16.5 % / 7.9 – 9.1 → 6.9 – 9.4 % | release, 3 runs each |

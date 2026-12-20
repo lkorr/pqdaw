@@ -1271,6 +1271,26 @@ TEST_CASE("jit: no stage function needs stack probes (the 1200-input mux, the co
       ++compiled;
     }
   CHECK(compiled >= 30);
+  // SW.J7: nor a quick-tier first image (CodeGenOptLevel None spills more: a code that would need probes is compiled at
+  // the session's level instead, CompileStats::quickProbeFallbacks).
+  jit::CompilerConfig tierAll;
+  tierAll.tierInstructions = 0;
+  auto tiered = jit::Compiler::create(tierAll);
+  REQUIRE(tiered.ok());
+  uint32_t quick = 0, fallbacks = 0;
+  for (const fs::path& path : allPatchFiles())
+    for (const Compiled& c : compileFile(path, 48000.0, skipped)) {
+      INFO(c.file << ":" << c.name);
+      jit::CompileOptions o;
+      o.quickFirst = true;
+      jit::CompileStats cs;
+      REQUIRE(tiered.value()->compile(c.sched, o, &cs).ok());
+      CHECK_FALSE(cs.stackProbes);
+      quick += cs.quickTier ? 1u : 0u;
+      fallbacks += cs.quickProbeFallbacks;
+    }
+  MESSAGE("quick tier: " << quick << " images, " << fallbacks << " codes compiled at the final level (stack probes)");
+  CHECK(quick >= 30);
 }
 
 TEST_CASE("jit: non-mask bool inputs (1.0f) mean the same in the inline code and the dsp kernels") {
