@@ -34,6 +34,7 @@ struct KeyOptions {
   uint32_t codeGenLevel = 3, optLevel = 1;
   bool contract = false;
   uint8_t voiceCode = 0;  // the resolved VoiceCode (T1b.2: groups, 256- or 512-bit pairs, scalar lanes)
+  bool largeCode = false;  // SW.J9: the large code model (PQ_JIT_CODE_MODEL=large), else small
 };
 // The cache key: codegenDigest + the options + the target + LLVM version + entry format + the executable's identity.
 Key cacheKey(const Key& digest, const KeyOptions& o, const Key& binary);
