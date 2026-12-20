@@ -2246,3 +2246,33 @@ throughput / ~6.3 ns latency vs 0.86 / 6.1 ns emulated: the gathers are not miti
 | 2026-12-19 | SW.J9 | ticket 23-52-58, 8 keys, large → small code model (not shipped) | 7.66 → 7.55 % (min of 23) | ship, pinned, interleaved, same exe; set mins 9.18/7.66/7.67 vs 8.13/7.95/7.55: noise-level; small model crashed the JIT corpus tests |
 | 2026-12-19 | SW.J9 | 16-37-20, 8 keys, large → small (not shipped) | 6.87 → 6.87 % | ship, min of 7 |
 | 2026-12-19 | SW.J9 | ticket 8 keys, bench before / after the refinement wait | 14.6 – 19.2 → 8.6 – 11.8 % | release; the old figure was the quick tier |
+
+## OS.1: the feedback-loop oversampling as a project setting (pq_bench_patch_cpu --loop-os, ship)
+A feedback loop through a module's AUTOMATIC oversample region (the Wavetable on os = auto: ×16 with a live warp / sync /
+pd) runs whole at that rate, one inner sample a step (BR.B). OS.1 caps such a region at the project's Feedback-Loop
+Oversampling (Preferences → Project; doc::Project::loopOversample; graph::OversampleRegion::loop) when a loop runs
+through it. CPU: armed scratch copies of the tickets, 8 keys held, 1024 frames, unpaced, ship, pinned to 2 logical CPUs,
+7 rounds interleaved over the factors (min / median). 16-37-20's Wavetable is not in a loop: unchanged at every factor.
+Quality (the default's choice): the ticket's loop is not periodic at ANY factor (its held note has inharmonic energy
+−9 … −16 dB re the fundamental even at ×16; the factors change the loop's delay and so its timbre), so aliasing cannot be
+separated there by spectrum. Measured instead on a loop that is exactly periodic: the default instrument's Wavetable fed
+back into its own pd (the CP.4 rig, held C4 … C7), strongest inharmonic bin below 20 kHz re the fundamental's peak
+(65536 samples, Blackman-Harris, harmonics ±6 bins; floor ≈ −93 dB), worst over C4 / C5 / C6 / C7:
+
+| factor | depth 0.6 | depth 1.0 |
+|---|---|---|
+| Off | −50.2 dB | −41.6 dB |
+| ×2 | −57.7 | −53.4 |
+| ×4 | −70.5 | −39.8 (C4; −55.3 at C5) |
+| ×8 | −93.6 | −66.0 (C6) |
+| ×16 | −93.6 | −69.7 (C6) |
+
+Bound −60 dB re the fundamental: ×8 is the lowest factor that passes at every pitch and depth → the default
+(doc::kDefaultLoopOversample = 8; tests/app/test_loop_frame_pair.cpp "OS.1" checks it at C4 … C7, depth 1.0). No stock
+module or preset wires a Wavetable back into its own controls (no stock loop through an automatic region); explicit
+oversampling (groups, Math, a Wavetable's chosen os) is never changed.
+
+| Date | Commit | Row | before → after | Notes |
+|---|---|---|---|---|
+| 2026-12-20 | OS.1 | ticket 23-52-58, 8 keys: ×16 / ×8 / ×4 / ×2 / Off | 7.62 / 4.14 / 2.36 / 1.42 / 0.93 % (min of 7) | medians 7.94 / 4.26 / 2.45 / 1.46 / 0.95; default ×16 → ×8: −46 % |
+| 2026-12-20 | OS.1 | 16-37-20, 8 keys: ×16 … Off | 6.63 / 6.59 / 6.59 / 6.61 / 6.61 % | no loop through its Wavetable: unchanged (noise) |

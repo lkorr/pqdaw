@@ -19,6 +19,8 @@
 //   settings mode      0 Phase, 1 Shape (TMM.8)
 //            warpMode  0 Bend, 1 Mirror, 2 Pulse width (dsp::WarpMode)
 //            os        TMM.8: the live path's / Shape mode's oversampling: 0 auto, 1 … 4 = ×2 / ×4 / ×8 / ×16
+//                      (OS.1: auto inside a per-sample feedback loop runs at most at the project's loop
+//                      oversampling, ExpandContext::loopOversample; a chosen factor is kept)
 //   output   Phase mode, static controls: out = wavetable_pos(frac(x + phase), clip(position + pos, 0, 1), table:
 //            <its slot>).
 //            TMM.8, the LIVE PATH (any of fold / warp / sync modulated): ph = frac(x + phase);

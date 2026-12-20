@@ -160,6 +160,7 @@ public:
       const OversampleRegion& reg = p_.regions()[g - 1];
       out_ += "  oversample(";
       out_ += reg.factorFrom.empty() ? std::to_string(reg.factor) : reg.factorFrom;
+      if (reg.loop != 0) out_ += ", loop: " + std::to_string(reg.loop);  // OS.1
       for (size_t k = 0; k < reg.phase.size(); ++k) {
         out_ += k == 0 ? ", phase: " : ", ";
         out_ += reg.phase[k];

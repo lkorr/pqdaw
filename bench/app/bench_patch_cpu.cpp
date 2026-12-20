@@ -27,13 +27,18 @@
 // device switched off and on again (SetDeviceActive: structural): ms from the dispatch until the compile published its
 // program, until its first JIT image was published (the edit plays: a unit on a JIT image keeps it until then, LinkConfig::
 // interpretBudget) and until the final (refined) one was, the JIT images built and their compile ms (a cache hit: none).
+// OS.1: --loop-os N plays the project with Project::loopOversample = N (1, 2, 4, 8, 16: the A/B of the feedback-loop
+// oversampling without editing the file); --steps "a b c" holds those degrees instead of the default order;
+// PQ_BENCH_WAV=<file> records another `hold` seconds of the held keys (outside the timing) as a 32-bit float stereo WAV.
 // Usage: pq_bench_patch_cpu <project dir> [--notes N] [--block FRAMES] [--hold S] [--release S] [--parallel] [--play S]
-//        [--paced] [--edits N]
+//        [--paced] [--edits N] [--loop-os N] [--steps "a b …"]
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -161,6 +166,8 @@ int main(int argc, char** argv) {
   double hold = 4.0, releaseS = 30.0, play = 0.0;
   bool parallel = false, paced = false;
   int edits = 0;
+  int loopOs = 0;           // OS.1 (0: the project's)
+  std::vector<int> steps;  // OS.1 (empty: kSteps)
   for (int i = 2; i < argc; ++i) {
     const std::string a = argv[i];
     if (a == "--notes" && i + 1 < argc) notes = std::atoi(argv[++i]);
@@ -171,6 +178,11 @@ int main(int argc, char** argv) {
     else if (a == "--play" && i + 1 < argc) play = std::atof(argv[++i]);
     else if (a == "--paced") paced = true;
     else if (a == "--edits" && i + 1 < argc) edits = std::atoi(argv[++i]);
+    else if (a == "--loop-os" && i + 1 < argc) loopOs = std::atoi(argv[++i]);
+    else if (a == "--steps" && i + 1 < argc) {
+      std::istringstream in(argv[++i]);
+      for (int s; in >> s;) steps.push_back(s);
+    }
   }
   if (edits > 0) return runEdits(dir, block, edits);
   auto loaded = doc::loadProject(dir);
@@ -178,6 +190,16 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "%s\n", loaded.error().message.c_str());
     return 3;
   }
+  if (loopOs != 0) {  // OS.1
+    if (!doc::validLoopOversample(static_cast<uint32_t>(loopOs))) {
+      std::fprintf(stderr, "--loop-os is 1, 2, 4, 8 or 16\n");
+      return 2;
+    }
+    auto p = std::make_shared<doc::Project>(*loaded->project);
+    p->loopOversample = static_cast<uint8_t>(loopOs);
+    loaded->project = std::move(p);
+  }
+  std::printf("feedback-loop oversampling: x%u\n", static_cast<unsigned>(loaded->project->loopOversample));
   app::LinkConfig c;
   c.compileThread = false;
   c.sleepAfterMs = 0.0f;
@@ -332,8 +354,9 @@ int main(int argc, char** argv) {
     if (paced) timeEndPeriod(1);
     return 0;
   }
-  constexpr int kSteps[] = {0, 7, 4, 5, 2, 9, 11, 12, 14, 16, 17, 19, 21, 23, 24, 26, 28, 29, 31, 33, 35};
-  constexpr int kMaxNotes = static_cast<int>(std::size(kSteps));
+  if (steps.empty()) steps = {0, 7, 4, 5, 2, 9, 11, 12, 14, 16, 17, 19, 21, 23, 24, 26, 28, 29, 31, 33, 35};
+  const int kMaxNotes = static_cast<int>(steps.size());
+  const std::vector<int>& kSteps = steps;
   for (int i = 0; i < notes && i < kMaxNotes; ++i) link->liveKey(0, kSteps[i], 100.0f, true);
   (void)runFor(0.5);
   {
@@ -344,6 +367,38 @@ int main(int argc, char** argv) {
     bench::Sampler sampler;
     (void)runFor(hold);
     sampler.write(out, "held " + std::to_string(std::min(notes, kMaxNotes)));
+  }
+  if (const char* wav = std::getenv("PQ_BENCH_WAV"); wav != nullptr && *wav != '\0') {  // OS.1
+    const uint64_t blocks = std::max<uint64_t>(1, static_cast<uint64_t>(hold * c.sampleRate / block));
+    std::vector<float> inter;
+    inter.reserve(blocks * block * 2);
+    for (uint64_t i = 0; i < blocks; ++i) {
+      float* ch[2] = {l.data(), r.data()};
+      processDevice(ch);
+      link->collect();
+      for (uint32_t k = 0; k < block; ++k) {
+        inter.push_back(l[k]);
+        inter.push_back(r[k]);
+      }
+    }
+    std::ofstream f(wav, std::ios::binary);
+    auto u32 = [&](uint32_t v) { f.write(reinterpret_cast<const char*>(&v), 4); };
+    auto u16 = [&](uint16_t v) { f.write(reinterpret_cast<const char*>(&v), 2); };
+    const auto bytes = static_cast<uint32_t>(inter.size() * sizeof(float));
+    f.write("RIFF", 4);
+    u32(36 + bytes);
+    f.write("WAVEfmt ", 8);
+    u32(16);
+    u16(3);  // IEEE float
+    u16(2);
+    u32(static_cast<uint32_t>(c.sampleRate));
+    u32(static_cast<uint32_t>(c.sampleRate) * 8);
+    u16(8);
+    u16(32);
+    f.write("data", 4);
+    u32(bytes);
+    f.write(reinterpret_cast<const char*>(inter.data()), bytes);
+    std::printf("wrote %s (%.1f s)\n", wav, static_cast<double>(inter.size() / 2) / c.sampleRate);
   }
   for (int i = 0; i < notes && i < kMaxNotes; ++i) link->liveKey(0, kSteps[i], 0.0f, false);
   // CP.4: with each release second the live voices (every unit) and the units the idle-unit scan skipped in it (what

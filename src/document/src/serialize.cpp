@@ -268,6 +268,10 @@ public:
       w_.key("lockEnvelopes");
       w_.boolean(true);
     }
+    if (p.loopOversample != kDefaultLoopOversample) {  // OS.1 (absent: the default)
+      w_.key("loopOversample");
+      w_.integer(p.loopOversample);
+    }
     viewState(p, view);
     w_.endObject();
     out_ += "\n";
@@ -2000,9 +2004,10 @@ public:
     static constexpr std::string_view K[] = {"schemaVersion", "timeline", "loop",   "locators", "tunings",
                                              "tracks",        "returns",  "master", "view",     "wires",
                                              "samples",       "punch",    "record", "defaultTuning",
-                                             "controlMappings", "mtsEspSource", "grooves", "lockEnvelopes"};
+                                             "controlMappings", "mtsEspSource", "grooves", "lockEnvelopes",
+                                             "loopOversample"};
     enum { kVer, kTimeline, kLoop, kLocators, kTunings, kTracks, kReturns, kMaster, kView, kWires, kSamples, kPunch,
-           kRecord, kDefaultTuning, kControlMappings, kMtsEspSource, kGrooves, kLockEnvelopes };
+           kRecord, kDefaultTuning, kControlMappings, kMtsEspSource, kGrooves, kLockEnvelopes, kLoopOversample };
     auto np = std::make_shared<Project>();
     LoadedProject out;
     Members m(r_, root, K);
@@ -2033,6 +2038,13 @@ public:
         case kMtsEspSource: np->mtsEspSource = TrackId{ref(at)}; break;   // VP.11
         case kGrooves: np->grooves = grooveSlots(at); break;  // GL.5
         case kLockEnvelopes: np->lockEnvelopes = r_.readBool(at); break;  // LK.1
+        case kLoopOversample: {  // OS.1
+          const int64_t v = r_.readInt(at);
+          if (v < 0 || v > 16 || !validLoopOversample(static_cast<uint32_t>(v)))
+            r_.failValue(at, "loopOversample is 1, 2, 4, 8 or 16 (found " + std::to_string(v) + ")");
+          np->loopOversample = static_cast<uint8_t>(v);
+          break;
+        }
       }
     }
     m.require({kVer, kTimeline, kLoop, kLocators, kTunings, kTracks, kReturns, kMaster});

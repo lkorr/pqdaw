@@ -502,3 +502,102 @@ patch Forward {
   CHECK(inferErrors("patch P {\n  in x : audio\n  in hq : real const = 3\n  out y : audio\n  oversample(hq) {\n    y = x\n  }\n}\n")
             .find("must be a literal 1, 2, 4, 8 or 16") != std::string::npos);
 }
+
+// OS.1: a region with a loop factor (`loop: n`, a module's automatic oversampling: the lowering writes the project's
+// feedback-loop oversampling there) runs at min(factor, n) when a feedback loop runs through it — the whole region —,
+// n = 1 dissolves it (the loop at the base rate, no converters); without a loop through it, or without `loop:`, the
+// factor is kept; the text form round-trips.
+TEST_CASE("oversample (OS.1): the loop factor caps a region a feedback loop runs through") {
+  auto loopSrc = [](const std::string& head) {
+    return std::string(R"(
+patch L {
+  in x : audio
+  out y : audio
+  out s : audio
+  fb = z1(v) * 0.5
+  )") + head + R"( {
+    v = tanh(x + fb)
+    s = tanh(x * 2)
+  }
+  y = v
+}
+)";
+  };
+  auto factors = [](const TypedPatch& tp, std::string_view atom) {
+    std::vector<uint32_t> out;
+    for (NodeIndex n = 0; n < tp.patch.nodeCount(); ++n) {
+      const Node& nd = tp.patch.node(n);
+      if (nd.kind != NodeKind::Atom) continue;
+      const std::string_view name = atomSignature(nd.atom).name;
+      // "*": every atom but the converters (the optimiser may rewrite tanh into another atom)
+      if (atom == "*" ? !name.starts_with("oversample_") : name == atom) out.push_back(tp.factorOf(tp.origin[n].region));
+    }
+    return out;
+  };
+  {  // round trip
+    const ParseResult first = parseOk(loopSrc("oversample(16, loop: 4)"));
+    REQUIRE(first.file.patches[0].regions().size() == 1);
+    CHECK(first.file.patches[0].regions()[0].loop == 4);
+    const std::string printed = print(first.file);
+    CAPTURE(printed);
+    CHECK(printed.find("  oversample(16, loop: 4) {\n") != std::string::npos);
+    CHECK(parseOk(printed).file.patches[0] == first.file.patches[0]);
+    CHECK(parseErrors(loopSrc("oversample(16, loop: 3)")).find("the feedback-loop factor must be 1, 2, 4, 8 or 16") != std::string::npos);
+  }
+  for (const uint32_t n : {16u, 8u, 4u, 2u}) {  // capped: the loop's nodes and the region's other node at min(16, n)
+    CAPTURE(n);
+    Front f;
+    front(f, loopSrc("oversample(16, loop: " + std::to_string(n) + ")"));
+    CHECK(factors(f.typed, "z1") == std::vector<uint32_t>{n});
+    for (const uint32_t g : factors(f.typed, "*")) CHECK(g == n);
+    CHECK(atomCounts(f.typed)["oversample_up"] == 1);  // x, shared by both tanh
+    CHECK(scheduleDetailed(f.typed, ScheduleOptions{}).ok());
+  }
+  {  // loop: 1 — no region: the loop at the base rate, no converters
+    Front f;
+    front(f, loopSrc("oversample(16, loop: 1)"));
+    CHECK(factors(f.typed, "z1") == std::vector<uint32_t>{1});
+    for (const uint32_t g : factors(f.typed, "*")) CHECK(g == 1);
+    auto m = atomCounts(f.typed);
+    CHECK(m["oversample_up"] == 0);
+    CHECK(m["oversample_down"] == 0);
+    CHECK(scheduleDetailed(f.typed, ScheduleOptions{}).ok());
+  }
+  {  // no `loop:` (a factor the user chose): BR.B's join at the region's own factor
+    Front f;
+    front(f, loopSrc("oversample(16)"));
+    CHECK(factors(f.typed, "z1") == std::vector<uint32_t>{16});
+  }
+  {  // no loop through the region: its factor is kept
+    Front f;
+    front(f, R"(
+patch N {
+  in x : audio
+  out y : audio
+  oversample(16, loop: 2) {
+    y = tanh(x)
+  }
+}
+)");
+    CHECK_FALSE(factors(f.typed, "*").empty());
+    for (const uint32_t g : factors(f.typed, "*")) CHECK(g == 16);
+  }
+  {  // a loop through a capped region and a chosen one: the chosen factor stays; the loop joins the faster region
+    Front f;
+    front(f, R"(
+patch T {
+  in x : audio
+  out y : audio
+  oversample(16, loop: 1) {
+    u = tanh(x + w * 0.5)
+  }
+  oversample(4) {
+    w = z1(u) * 0.9
+  }
+  y = u
+}
+)");
+    CHECK(factors(f.typed, "z1") == std::vector<uint32_t>{4});
+    for (const uint32_t g : factors(f.typed, "*")) CHECK(g == 4);
+  }
+}

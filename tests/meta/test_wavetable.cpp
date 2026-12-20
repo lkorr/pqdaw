@@ -293,6 +293,33 @@ TEST_CASE("wavetable: expansion — x unwired is phase 0 (no implicit note); ref
     auto m = expand(t, c, "wt");
     REQUIRE(m.ok());
     CHECK(regionFactor(m->patch) == 4);
+    // OS.1: a chosen factor gets no loop factor, whatever the project's feedback-loop oversampling.
+    c.loopOversample = 2;
+    auto chosen = expand(t, c, "wt");
+    REQUIRE(chosen.ok());
+    CHECK(chosen->patch.regions()[0].loop == 0);
+    c.loopOversample = 0;
+  }
+  // OS.1: an automatic factor carries the context's loop oversampling as its loop factor (none: 0); it is in the key.
+  {
+    std::vector<uint8_t> mod(t.params.size(), 0);
+    mod[kWtWarp] = 1;
+    c.modulated = mod;
+    c.settings = {};
+    auto none = expand(t, c, "wt");
+    REQUIRE(none.ok());
+    CHECK(none->patch.regions()[0].loop == 0);
+    c.loopOversample = 4;
+    auto four = expand(t, c, "wt");
+    REQUIRE(four.ok());
+    CHECK(regionFactor(four->patch) == 16);
+    CHECK(four->patch.regions()[0].loop == 4);
+    CHECK(four->key != none->key);
+    c.settings = shape;  // Shape mode's automatic region too
+    auto sh = expand(t, c, "wt");
+    REQUIRE(sh.ok());
+    CHECK(sh->patch.regions()[0].loop == 4);
+    c.loopOversample = 0;
   }
   c.settings = {};
   // Modulated phase / position are fine (runtime params).

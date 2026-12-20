@@ -1584,6 +1584,11 @@ using TuningList = std::vector<TuningSlotPtr>;
 using GrooveList = std::vector<GrooveSlotPtr>;
 using LocatorList = std::vector<Locator>;
 
+// OS.1: Project::loopOversample's default and its choices (factors).
+inline constexpr uint8_t kDefaultLoopOversample = 8;
+inline constexpr uint8_t kLoopOversampleChoices[] = {1, 2, 4, 8, 16};
+bool validLoopOversample(uint32_t factor) noexcept;  // one of kLoopOversampleChoices
+
 struct Project {
   std::shared_ptr<const Timeline> timeline;
   std::shared_ptr<const TuningList> tunings;    // never empty
@@ -1607,6 +1612,12 @@ struct Project {
   // LK.1 (Live's Lock Envelopes; SPEC §9.6): false (the default) = a clip moved, nudged, copied, duplicated or pasted
   // on its track takes the automation of its range with it; true = the envelopes stay where they are in time.
   bool lockEnvelopes = false;
+  // OS.1 (ARCHITECTURE "Oversampling" → "Feedback loops"): the most a module's AUTOMATIC oversampling (the Wavetable's
+  // os = auto: ×16 with a live warp / sync) runs at when a per-sample feedback loop runs through it — the whole loop
+  // runs at that rate, so it sets the loop's CPU. 1 (Off: the base rate), 2, 4, 8 or 16 (the module's own factor).
+  // Oversampling a user chose (an oversampled group, a Math module's, a Wavetable's os ×n) is never changed. Saved
+  // with the song (it changes the sound; renders reproduce it); a change recompiles.
+  uint8_t loopOversample = kDefaultLoopOversample;
 };
 // Deep equality (pointer-equal subtrees are not descended into).
 bool operator==(const Project& a, const Project& b) noexcept;

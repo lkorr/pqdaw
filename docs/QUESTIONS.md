@@ -5644,3 +5644,15 @@ per scope per frame off the UI thread, a cross-thread handover and two code path
 (c) a cheaper unpitched path (skip the 2048 retry after N frames with no pitch at the full window: −15 µs, changes how
 fast a strongly modulated note is first caught).
 Choice: (a) for now (most reversible; the total CPU is what the rule asks about and (b) does not reduce it).
+
+## Q?-OS.1-a · Feedback-loop oversampling: a cap, default ×8 (not lower)
+- Context: OS.1's project setting (Preferences → Project → Feedback-Loop Oversampling) applies to the automatic factor
+  of a region a feedback loop runs through (today only the Wavetable on os = auto). On the ticket 12-17_23-52-58 (8 keys,
+  ship) the loop costs 7.62 / 4.14 / 2.36 / 1.42 / 0.93 % at ×16 / ×8 / ×4 / ×2 / Off. On a periodic self-pd loop at full
+  depth ×4 leaves alias products at −39.8 dB (C4) and ×2 / Off −53 / −42 dB re the fundamental; ×8 is the lowest that
+  stays below −60 dB everywhere (bench/RESULTS.md OS.1).
+- Options: (a) a cap — min(module's automatic factor, setting) — default ×8; (b) the setting REPLACES the automatic
+  factor (would raise Shape mode's ×2 to the setting inside a loop); (c) default ×4 (ticket 2.36 %, fails the −60 dB bound
+  at full pd depth).
+- Choice: (a): ×16 reproduces the old sound exactly, and the user can pick ×4 / ×2 / Off per song where the loop's
+  character allows (the ticket's loop is aperiodic at every factor: its aliasing cannot be told from its timbre).

@@ -192,6 +192,10 @@ struct ExpandContext {
   // under ChainNotes reads the note's signal PLUS that `in` (a wire adds to what the chain gives it). Empty: none.
   std::span<const uint8_t> wired;
   std::span<const uint32_t> slots;     // per resource request index; missing: 0
+  // OS.1: the project's feedback-loop oversampling (doc::Project::loopOversample: 1, 2, 4, 8 or 16) — what a region of
+  // an AUTOMATIC factor (the Wavetable's os = auto) is capped to when a feedback loop runs through it
+  // (graph::OversampleRegion::loop). 0: no cap (the module's own factor in a loop too).
+  uint32_t loopOversample = 0;
 };
 
 class Builder;
@@ -228,6 +232,9 @@ struct Type {
   // path for it. false: such params are baked only, and the document refuses to modulate them
   // (doc::metaParamBakedOnly). TMM.8: the Wavetable's are live (TX.mod-all: in either mode).
   bool liveBakeable = true;
+  // OS.1: the body may choose an oversampling factor itself (Builder::region(…, automatic = true)): only then does the
+  // context's loopOversample reach the expansion (and its key). The Wavetable's os = auto.
+  bool automaticOversample = false;
   // TMM.8 (optional): with these (resolved) settings, why bakeable param `param` cannot be modulated ("" = it can):
   // a type whose live path depends on a setting (TX.mod-all: no type has one now: a wire into a param makes it live
   // at audio rate, one rule).
@@ -294,7 +301,9 @@ public:
   void bind(PortRef value, std::string_view name);
   // TMM.8: a new `oversample(factor, phase: …)` region (its id) — `phase` names outer values bound with bind() — and
   // a body node computed inside one (PATCH_LANGUAGE §2.3).
-  uint16_t region(uint32_t factor, std::initializer_list<std::string_view> phase);
+  // OS.1: `automatic` — the module chose the factor itself (not a user's setting): the region gets the context's
+  // loopOversample as its loop factor (graph::OversampleRegion::loop).
+  uint16_t region(uint32_t factor, std::initializer_list<std::string_view> phase, bool automatic = false);
   void inRegion(PortRef node, uint16_t region);
   void output(size_t i, PortRef value);
   // TMM.11: the voice's end (a Bool; Type::voiceEnd types only, required for them).

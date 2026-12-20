@@ -4558,3 +4558,6 @@ Per display (how it was drawn → what was wrong → what changed):
 - Judge: open a clip in a floating window and drag it around; Circuit → Floating and select tracks; scroll the clip off
   screen; try a styled theme. Goldens: clip-window, clip-window-offscreen, clip-window-patch, circuit-window,
   circuit-window-ribbon-silicon (new). Not checked in the live app.
+
+## 2026-12-20 · OS.1 · Preferences → Project tab
+- New tab "Project" (settings saved with the song): Feedback-Loop Oversampling Off / ×2 / ×4 / ×8 (default) / ×16, with hover help. Golden: project-prefs; the other prefs goldens gain the tab label. Check: wording of the help, whether the tab belongs in Preferences at all (it is the first per-project setting there besides the MTS-ESP source).

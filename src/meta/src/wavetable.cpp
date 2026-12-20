@@ -97,6 +97,9 @@ Status body(Builder& b) {
   std::vector<double> settings(kSettings.size());
   for (size_t i = 0; i < settings.size(); ++i) settings[i] = b.setting(i);
   const uint32_t os = wavetableOversampling(settings, modulated);
+  // OS.1: an automatic factor (os = auto) is capped inside a feedback loop by the project's loop oversampling.
+  const bool autoOs = !(kWtOversampling < settings.size() && std::isfinite(settings[kWtOversampling]) &&
+                        std::round(settings[kWtOversampling]) >= 1.0);
   const auto lo = b.konst(0.0, kLo), hi = b.konst(1.0, kHi);
   const auto pos = b.atom("clip", {b.atom("add", {b.param(kWtPosition), b.input(kWtInPos)}, kAddPos), lo, hi}, kClip);
   // TX.mod-all ("a wire into a param makes it live at audio rate": one rule, pq/document/lower.h "Modulation wires"):
@@ -117,7 +120,7 @@ Status body(Builder& b) {
   if (shape) {
     // Shape mode: x (plus the phase slider as a bias) through the table as a curve, ADAA, in its own region.
     const auto x = b.atom("add", {b.input(kWtInX), b.param(kWtPhase)}, kAddX);
-    const uint16_t region = b.region(os, {});
+    const uint16_t region = b.region(os, {}, autoOs);
     if (!live.any()) {
       const auto y = b.atom("wavetable_shape", {x, pos, b.slot(0)}, kShape);
       b.inRegion(y, region);
@@ -146,7 +149,7 @@ Status body(Builder& b) {
   // The live path: an oversample region around one wavetable_live read; the phase enters by interpolation.
   b.bind(ph, "ph");
   const auto y = liveRead(ph);
-  b.inRegion(y, b.region(os, {"ph"}));
+  b.inRegion(y, b.region(os, {"ph"}, autoOs));
   b.output(0, y);
   return Ok{};
 }
@@ -327,6 +330,7 @@ Type makeType() {
   t.dataProblem = &dataProblemHook;
   t.frameTable = &frameTable;
   t.liveBakeable = true;  // TMM.8: the live path
+  t.automaticOversample = true;  // OS.1: os = auto
   // TX.mod-all: no bakedOnly hook: every mode applies a modulated fold / warp / sync live (Type::bakedOnly stays for types
   // whose live path depends on a setting).
   t.tableVariant = &tableVariant;

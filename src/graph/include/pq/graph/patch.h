@@ -100,6 +100,11 @@ struct OversampleRegion {
   // setting), resolved per instance by infer() from the constant its call passes (else the input's literal default);
   // `factor` is then 1 and unused. A value of 1 is no region.
   std::string factorFrom;
+  // OS.1: `oversample(16, loop: 4) { … }` — the most the region may run at when a per-sample feedback loop runs
+  // through it (a module's AUTOMATIC factor: the Wavetable's os = auto; the lowering writes the project's
+  // doc::Project::loopOversample here). infer() runs such a region at min(factor, loop) (1: the base rate, no region)
+  // before it joins a loop's nodes into one region (infer.cpp joinLoopsToRegions). 0: none (a factor the user chose).
+  uint32_t loop = 0;
   friend bool operator==(const OversampleRegion&, const OversampleRegion&) = default;
 };
 
