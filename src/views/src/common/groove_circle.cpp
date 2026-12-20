@@ -33,7 +33,6 @@ constexpr float kBottom = 12.0f;
 constexpr float kSide = 22.0f;
 constexpr float kInnerFrac = 0.56f;     // the beat ring's radius in the bar ring's
 constexpr float kRingHitPx = 12.0f;     // a press this close to the edited ring drags through the modes
-constexpr double kStoppedPoll = 0.2;    // s: while stopped, how often the transport is looked at
 // Glow: an onset lights when the hand reaches it and fades over this share of its step.
 constexpr double kGlowSteps = 0.9;
 constexpr size_t kMaxRingSteps = 256;   // GL.6: a nested beat ring with more steps than this is drawn as one beat
@@ -350,7 +349,21 @@ void GrooveCircle::kick() {
       requestFrame();
     }
   } else {
-    (void)requestTimer(kStoppedPoll);
+    showStopped();
+  }
+}
+
+void GrooveCircle::transportChanged() {
+  if (tree() == nullptr) return;
+  if (!animating_) kick();  // playing: its frames take over (and see the stop); stopped: a located position repaints
+}
+
+// SW.P5: the dim hands where the transport rests, repainted only when that moved (a locate). No poll: a transport
+// change reaches the circle through transportChanged (its host observes view_change::kTransport).
+void GrooveCircle::showStopped() {
+  if (const std::optional<Ticks> at = stoppedAt ? std::optional<Ticks>(stoppedAt()) : std::nullopt; at != shownStop_) {
+    shownStop_ = at;
+    markDirty();
   }
 }
 
@@ -378,24 +391,7 @@ void GrooveCircle::onFrame(double now) {
   } else {  // the frame after the stop: the hands dim where it stopped
     animating_ = false;
     shownStop_ = stoppedAt ? std::optional<Ticks>(stoppedAt()) : std::nullopt;
-    (void)requestTimer(kStoppedPoll);
   }
-}
-
-void GrooveCircle::onTimer(uint32_t /*id*/) {
-  // Stopped: look at the transport now and then (it may start, or the stopped position move: the dim hand follows).
-  if (playhead && playhead()) {
-    animating_ = true;
-    requestFrame();
-    return;
-  }
-  // DQ.1b: repaints only when the stopped position moved (a locate): an idle circle (and the open block around it, which
-  // re-records with it) costs a compare per poll.
-  if (const std::optional<Ticks> at = stoppedAt ? std::optional<Ticks>(stoppedAt()) : std::nullopt; at != shownStop_) {
-    shownStop_ = at;
-    markDirty();
-  }
-  (void)requestTimer(kStoppedPoll);
 }
 
 // ---- input ----------------------------------------------------------------------------------------------------------

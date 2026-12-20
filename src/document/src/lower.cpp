@@ -182,16 +182,25 @@ Project withGroupsOff(const Project& p) {
     for (const DevicePtr& d : t.devices)
       if (isGroupDevice(*d) && !d->active) off.push_back(d->id);
     if (off.empty()) return tp;
+    // SW.P5: one indexed walk up each device's groups. A walk of the list per level and per switched-off group was
+    // quadratic: ~40 ms per call on a 2k-block project, and cablesOf (which calls this) runs twice on the UI thread
+    // per load / structural edit (params, wire states) and three times in the compile worker's lowering.
+    std::sort(off.begin(), off.end());
+    const DeviceIndex index(t.devices);
+    auto inOffGroup = [&](const Device& d) {
+      const Device* at = &d;
+      for (uint32_t step = 0; at != nullptr && at->group.valid() && step < kMaxGroupDepth; ++step) {
+        if (std::binary_search(off.begin(), off.end(), at->group)) return true;
+        at = index.find(at->group);
+      }
+      return false;
+    };
     auto nt = std::make_shared<Track>(t);
     for (DevicePtr& d : nt->devices) {
-      if (!d->active || !d->group.valid()) continue;
-      for (const DeviceId g : off)
-        if (groupContains(t.devices, g, d->id)) {
-          auto x = std::make_shared<Device>(*d);
-          x->active = false;
-          d = std::move(x);
-          break;
-        }
+      if (!d->active || !d->group.valid() || !inOffGroup(*d)) continue;
+      auto x = std::make_shared<Device>(*d);
+      x->active = false;
+      d = std::move(x);
     }
     return nt;
   };

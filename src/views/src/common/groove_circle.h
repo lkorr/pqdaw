@@ -23,7 +23,8 @@
 // Playhead: a hand from the centre sweeping CLOCKWISE (one turn per cycle of its ring), the downbeat at 12 o'clock; each
 // onset's dot glows as the hand passes it and fades (the TU.2 glow look). It reads the transport (`playhead`) at the
 // display rate — frames only while the transport plays (and once more after it stops) — and damages only itself; stopped,
-// a slow poll repaints only when the stopped position moved.
+// nothing runs (SW.P5: no poll): its host calls transportChanged on view_change::kTransport (play, locate), which starts
+// the frames or repaints the dim hands where the transport now rests.
 //
 // Modes (GL.2: doc::GrooveMos::rotation = the mode, brightest first in generator order): a drag on the edited ring
 // turns through them — one mode per 1 / (mode count) of a turn, clockwise darker, wrapping — as one gesture (onMode
@@ -92,10 +93,12 @@ public:
   void onCaptureLost() override;
   void onInteractionCancelled() override;
   void onFrame(double now) override;
-  void onTimer(uint32_t id) override;
   ui::InfoText info() const override;
-  // Starts its clock (frames while the transport plays, a slow poll while stopped): once it is in a tree.
+  // Starts its clock (frames while the transport plays): once it is in a tree.
   void start() { kick(); }
+  // The transport was started, stopped or located (view_change::kTransport): frames while it plays, else the dim hands
+  // repaint where it rests if that moved.
+  void transportChanged();
   // Reads the playhead now (what a frame does: the hands and glows), and repaints (tests, scenes).
   void samplePlayhead() {
     sample(0.0);
@@ -115,6 +118,7 @@ private:
   const Ring& editedRing() const noexcept { return ring(edited_); }
   bool onRing(ui::Vec2 p) const;
   void kick();
+  void showStopped();
   void sample(double now);  // the playhead now: hand angles and glows
 
   doc::GrooveLayers layers_;

@@ -177,6 +177,19 @@ bool TreeFace::update(double now) {
   return dirty;
 }
 
+bool TreeFace::movedRects(std::vector<ui::Rect>& out) {
+  if (!open_ || layScale_ <= 0.0f || tree_.damage().full()) return false;
+  ui::IRect rs[ui::Damage::kMaxRects];
+  int64_t area = 0;
+  const uint32_t n = tree_.damageRects(rs, area);
+  if (n == 0) return false;
+  const float k = 1.0f / layScale_;  // panel px -> world units
+  for (uint32_t i = 0; i < n; ++i)
+    out.push_back({static_cast<float>(rs[i].x) * k, static_cast<float>(rs[i].y) * k, static_cast<float>(rs[i].right()) * k,
+                   static_cast<float>(rs[i].bottom()) * k});
+  return true;
+}
+
 double TreeFace::nextWake() const noexcept {
   if (!open_ || parked_) return std::numeric_limits<double>::infinity();
   if (tree_.framesRequested()) return -std::numeric_limits<double>::infinity();

@@ -49,6 +49,9 @@ public:
   void paintJacks(ui::FacePainter& p, const FaceEnv& env) const override;
   void paintLive(ui::FacePainter& p, const FaceEnv& env) override;
   void liveRects(std::vector<ui::Rect>& out) const override { out.push_back({0.0f, 0.0f, size_.x, size_.y}); }
+  // SW.P5: what the tree damaged since its last paint (in world units): a moving playhead hand repaints its widget on
+  // the canvas, not the whole block. False (the whole block) when closed, not laid out or the tree is damaged whole.
+  bool movedRects(std::vector<ui::Rect>& out) override;
   int32_t hitTest(ui::Vec2 local, float pxPerUnit) const noexcept override;
   bool onPointer(const FacePointer& e) override;
   bool dragging() const noexcept override { return pressed_ && tree_.captured() != nullptr; }
