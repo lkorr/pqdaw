@@ -190,15 +190,14 @@ Result<ComPtr<IMMDeviceEnumerator>> makeEnumerator() {
 
 }  // namespace
 
-uint64_t qpcNow100ns() noexcept {
-  static const int64_t freq = [] {
-    LARGE_INTEGER f{};
-    QueryPerformanceFrequency(&f);
-    return f.QuadPart;
-  }();
-  LARGE_INTEGER c{};
+uint64_t qpcNow100ns() noexcept {  // RT-safe
+  // SW.B4: no function-local static: its thread-safe initialisation guard took an SRW lock on the first call of each
+  // new thread (every device callback thread's first block; the sys trap caught it). The frequency is fixed at boot and
+  // QueryPerformanceFrequency reads it from user-shared memory (no kernel transition).
+  LARGE_INTEGER f{}, c{};
+  QueryPerformanceFrequency(&f);
   QueryPerformanceCounter(&c);
-  return static_cast<uint64_t>(static_cast<double>(c.QuadPart) * (1e7 / static_cast<double>(freq)));
+  return static_cast<uint64_t>(static_cast<double>(c.QuadPart) * (1e7 / static_cast<double>(f.QuadPart)));
 }
 
 // ---------------------------------------------------------------------------------------------------------------

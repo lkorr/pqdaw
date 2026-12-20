@@ -260,6 +260,7 @@ struct ProjectProgram::BusStore {
   std::atomic<float> pubPeak[2] = {0.0f, 0.0f};
   std::atomic<float> pubMs[2] = {0.0f, 0.0f};
   std::atomic<float> pubLast[2] = {0.0f, 0.0f};  // bug-mod-ghost: the latest block's last sample (one store per block)
+  std::atomic<uint32_t> pubNonFinite{0};          // SW.B4: BusLevel::nonFinite (the audio thread is its one writer)
   float* channel(uint16_t c) noexcept { return data.data() + static_cast<size_t>(c) * stride; }
   bool silent = false;  // audio thread: its producer is idle and zeroed it (idle units)
   // OP.4, audio thread: the bus was silent in every block of the current meter window so far and zeros are what the
@@ -363,7 +364,9 @@ size_t storePos(const Index& ix, const float* ch) {
 
 
 // Peak |x| and Σ x² of n samples (AVX2). RT-safe.
-void levelOf(const float* x, uint32_t n, float& peak, double& sumSq) noexcept {
+// Returns false when the block held a NaN / ±inf (its float sum of squares is then non-finite: NaN and inf propagate
+// through the fmadd lanes, unlike through max; SW.B4).
+bool levelOf(const float* x, uint32_t n, float& peak, double& sumSq) noexcept {
   const __m256 absMask = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
   __m256 m = _mm256_setzero_ps(), sq = _mm256_setzero_ps();
   uint32_t f = 0;
@@ -387,6 +390,7 @@ void levelOf(const float* x, uint32_t n, float& peak, double& sumSq) noexcept {
   }
   peak = std::max(peak, p);
   sumSq += s;
+  return s - s == 0.0;
 }
 
 Status validateLayout(const ProjectConfig& config, const ProjectLayout& layout) {
@@ -996,6 +1000,7 @@ void ProjectProgram::readMeters(std::span<const uint32_t> buses, std::span<BusLe
         l.meanSquare[c] = s.pubMs[c].load(std::memory_order_relaxed);
         l.last[c] = s.pubLast[c].load(std::memory_order_relaxed);
       }
+      l.nonFinite = s.pubNonFinite.load(std::memory_order_relaxed);
     }
     out[i] = l;
   }
@@ -1011,6 +1016,7 @@ void ProjectProgram::readLatest(std::span<const uint32_t> buses, std::span<BusLe
       const BusStore& s = *stores_[b];
       l.channels = static_cast<uint8_t>(std::min<uint16_t>(s.width, 2));
       for (uint32_t c = 0; c < l.channels; ++c) l.last[c] = s.pubLast[c].load(std::memory_order_relaxed);
+      l.nonFinite = s.pubNonFinite.load(std::memory_order_relaxed);
     }
     out[i] = l;
   }
@@ -2352,7 +2358,10 @@ void ProjectProgram::meter(BusStore& b, uint32_t n) noexcept {  // RT-safe
   if (b.silent) {
     if (b.zeroPublished) return;
   } else {
-    for (uint16_t c = 0; c < ch; ++c) levelOf(b.channel(c), n, b.accPeak[c], b.accSq[c]);
+    bool finite = true;
+    for (uint16_t c = 0; c < ch; ++c) finite &= levelOf(b.channel(c), n, b.accPeak[c], b.accSq[c]);
+    if (!finite) [[unlikely]]  // SW.B4: which track went non-finite (the app's status line names it)
+      b.pubNonFinite.store(b.pubNonFinite.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
     b.zeroPublished = false;
   }
   const double inv = 1.0 / static_cast<double>(b.accN);

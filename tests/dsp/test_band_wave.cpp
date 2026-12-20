@@ -148,7 +148,7 @@ TEST_CASE("band levels: push never allocates (the worker, RtScope)") {
   c.crossovers[3] = 8000;
   BandLevels b(c);
   const auto x = sine(440.0, 0.5, 8192);
-  CHECK(pq::alloc_trap::countRtViolations([&] { b.push(x.data(), x.data(), 8192); }) == 0);
+  CHECK(pq::alloc_trap::countRtAllocations([&] { b.push(x.data(), x.data(), 8192); }) == 0);
 }
 
 TEST_CASE("band levels: the worker's cost per second of audio (5 bands)" * doctest::test_suite("perf")) {
@@ -268,7 +268,7 @@ TEST_CASE("waveform capture: push never allocates (the worker, RtScope)") {
   const auto x = sine(440.0, 0.5, 8192);
   std::vector<float> beat(8192);
   for (size_t i = 0; i < beat.size(); ++i) beat[i] = static_cast<float>(i) * 2.0f / 48000.0f;
-  CHECK(pq::alloc_trap::countRtViolations([&] {
+  CHECK(pq::alloc_trap::countRtAllocations([&] {
           w.push(beat.data(), x.data(), x.data(), 8192);
           w.pushSilence(4096);
         }) == 0);

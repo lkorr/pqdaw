@@ -21,6 +21,13 @@ namespace {
 std::atomic<bool> gInstalled{false};
 std::atomic<uint64_t> gViolations{0};
 std::atomic<Handler> gHandler{nullptr};
+// SW.B4: Op::Call bookkeeping.
+std::atomic<uint32_t> gCallsTrapped{0};
+std::atomic<uint64_t> gCallViolations{0};
+std::atomic<bool> gFirstCallTaken{false};
+std::atomic<bool> gFirstCallReady{false};
+Violation gFirstCall{};
+SRWLOCK gSymLock = SRWLOCK_INIT;  // DbgHelp is single-threaded (failure paths only)
 // Innermost ExpectViolations on this thread (constant-initialised: safe inside operator new).
 thread_local ExpectViolations* tExpect = nullptr;
 
@@ -77,8 +84,71 @@ Handler setHandler(Handler h) noexcept { return gHandler.exchange(h, std::memory
 
 uint64_t violationCount() noexcept { return gViolations.load(std::memory_order_relaxed); }
 
+uint64_t callViolationCount() noexcept { return gCallViolations.load(std::memory_order_relaxed); }
+
+bool firstCallViolation(Violation& out) noexcept {
+  if (!gFirstCallReady.load(std::memory_order_acquire)) return false;
+  out = gFirstCall;
+  return true;
+}
+
+bool callsTrapped() noexcept { return gCallsTrapped.load(std::memory_order_acquire) != 0; }
+
+namespace {
+// "name+0xoff (file:line)" or "module+0xoff" for one address. Failure path only (DbgHelp, a lock).
+int symbolise(void* addr, char* buf, std::size_t n) noexcept {
+  const auto a = reinterpret_cast<DWORD64>(addr);
+  AcquireSRWLockExclusive(&gSymLock);
+  static bool symsReady = false;
+  HANDLE process = GetCurrentProcess();
+  if (!symsReady) {
+    SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS | SYMOPT_LOAD_LINES);
+    symsReady = SymInitialize(process, nullptr, TRUE) != FALSE;
+  }
+  int w = 0;
+  alignas(SYMBOL_INFO) char symBuf[sizeof(SYMBOL_INFO) + 256];
+  auto* sym = reinterpret_cast<SYMBOL_INFO*>(symBuf);
+  sym->SizeOfStruct = sizeof(SYMBOL_INFO);
+  sym->MaxNameLen = 255;
+  DWORD64 disp = 0;
+  if (symsReady && SymFromAddr(process, a, &disp, sym)) {
+    IMAGEHLP_LINE64 line{};
+    line.SizeOfStruct = sizeof(line);
+    DWORD lineDisp = 0;
+    if (SymGetLineFromAddr64(process, a, &lineDisp, &line)) {
+      const char* file = std::strrchr(line.FileName, '\\');
+      w = std::snprintf(buf, n, "%s+0x%llx (%s:%lu)", sym->Name, static_cast<unsigned long long>(disp),
+                        file != nullptr ? file + 1 : line.FileName, line.LineNumber);
+    } else {
+      w = std::snprintf(buf, n, "%s+0x%llx", sym->Name, static_cast<unsigned long long>(disp));
+    }
+  } else {
+    HMODULE mod = nullptr;
+    char name[MAX_PATH] = "?";
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           static_cast<LPCSTR>(addr), &mod))
+      GetModuleFileNameA(mod, name, MAX_PATH);
+    const char* base = std::strrchr(name, '\\');
+    w = std::snprintf(buf, n, "%s+0x%llx", base != nullptr ? base + 1 : name,
+                      static_cast<unsigned long long>(a - reinterpret_cast<DWORD64>(mod)));
+  }
+  ReleaseSRWLockExclusive(&gSymLock);
+  return w < 0 ? 0 : w;
+}
+}  // namespace
+
 void describe(const Violation& v, char* buf, std::size_t n) noexcept {
   if (n == 0) return;
+  if (v.op == Op::Call) {
+    int w = std::snprintf(buf, n, "call to %s inside RtScope on thread %u, from ", v.api != nullptr ? v.api : "?",
+                          v.threadId);
+    for (int i = 0; i < Violation::kFrames && v.frames[i] != nullptr && w >= 0 && static_cast<std::size_t>(w) + 8 < n;
+         ++i) {
+      if (i != 0) w += std::snprintf(buf + w, n - static_cast<std::size_t>(w), " <- ");
+      w += symbolise(v.frames[i], buf + w, n - static_cast<std::size_t>(w));
+    }
+    return;
+  }
   if (v.op == Op::New)
     std::snprintf(buf, n, "heap allocation of %zu bytes (align %zu) inside RtScope on thread %u", v.size,
                   v.align, v.threadId);
@@ -96,8 +166,26 @@ void reportViolation(const Violation& v) noexcept {
   const uint32_t depth = pq::detail::tRtDepth;
   pq::detail::tRtDepth = 0;
   gViolations.fetch_add(1, std::memory_order_relaxed);
+  if (v.op == Op::Call) {
+    gCallViolations.fetch_add(1, std::memory_order_relaxed);
+    if (!gFirstCallTaken.exchange(true, std::memory_order_acq_rel)) {
+      gFirstCall = v;
+      gFirstCallReady.store(true, std::memory_order_release);
+    }
+    // PQ_SYS_TRAP=verbose: every call violation on stderr, also the ones an ExpectViolations counts (diagnosis).
+    static const bool verbose = [] {
+      char flag[16] = {};
+      return GetEnvironmentVariableA("PQ_SYS_TRAP", flag, sizeof flag) != 0 && std::strcmp(flag, "verbose") == 0;
+    }();
+    if (verbose) {
+      char msg[1024];
+      describe(v, msg, sizeof msg);
+      std::fprintf(stderr, "pq sys trap: %s\n", msg);
+    }
+  }
   if (ExpectViolations* e = tExpect) {
     ++e->count_;
+    if (v.op != Op::Call) ++e->allocations_;
     e->last_ = v;
   } else {
     const Handler h = gHandler.load(std::memory_order_acquire);
@@ -140,6 +228,7 @@ uint64_t PoisonFrees::poisoned() noexcept { return gPoisoned.load(std::memory_or
 
 namespace detail {
 void markInstalled() noexcept { gInstalled.store(true, std::memory_order_release); }
+void markCallsTrapped(uint32_t patched) noexcept { gCallsTrapped.store(patched, std::memory_order_release); }
 
 bool poisonFree(void* p, std::size_t size, std::size_t align) noexcept {
   if (!gPoison.load(std::memory_order_acquire)) return false;

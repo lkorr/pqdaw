@@ -569,7 +569,7 @@ void Engine::processBlock(const AudioBlock& device) noexcept {  // RT-safe
       }
     }
     if (bad) [[unlikely]]
-      ++stats_.nonFiniteBlocks;
+      nonFinitePub_.store(++stats_.nonFiniteBlocks, std::memory_order_relaxed);
   }
   if (sleepFrames_ == 0) return;
   bool quiet = !activity && numAuditions_ == 0 && live_->idle() && !stagesBusy_ && !timeline_->playing() && !timeline_->countingIn() &&

@@ -11,10 +11,21 @@
 
 #include "pq/core/automation_curve.h"
 #include "pq/core/clip_envelope.h"
+#include "pq/core/rt_scope.h"
 #include "pq/dsp/resample.h"
 #include "pq/dsp/warp.h"
 
 namespace pq::engine {
+
+namespace {
+// SW.B4: an offline render's blocking stream fill (StreamFill: SamplePool::waitFilled waits on the disk thread's events)
+// is a wait by design: renders must not depend on disk speed. Only offline renders install one (a device's engine never
+// does), so it runs with the RtScope trap suspended; everything around it stays trapped.
+void offlineFill(StreamFill fill, void* user, media::StreamId id, int64_t frames) noexcept {
+  RtTrapSuspend offline;
+  fill(user, id, frames);
+}
+}  // namespace
 
 namespace {
 
@@ -1368,7 +1379,7 @@ bool ClipPlayer::ensure(Voice& v, Reader& r, const media::SampleView& view, int6
       const auto k = static_cast<uint32_t>(std::min<int64_t>(last - r.hi, media::kMaxSpanFrames));
       if (fill_ != nullptr && r.cursor.streaming()) {
         const int64_t needF = r.hi + k - std::max(r.hi, view.residentFrames);
-        if (needF > 0) fill_(fillUser_, r.cursor.stream(), needF);
+        if (needF > 0) offlineFill(fill_, fillUser_, r.cursor.stream(), needF);
       }
       float* dst[2] = {b[0] + r.off + (r.hi - r.lo), b[1] + r.off + (r.hi - r.lo)};
       put(r.cursor.next(k), dst);
@@ -1397,7 +1408,7 @@ bool ClipPlayer::ensure(Voice& v, Reader& r, const media::SampleView& view, int6
       const auto k = static_cast<uint32_t>(std::min<int64_t>(r.lo - first, media::kMaxSpanFrames));
       if (fill_ != nullptr && r.cursor.streaming() && r.lo > view.residentFrames) {
         const int64_t needF = r.lo - std::max(r.lo - k, view.residentFrames);
-        if (needF > 0) fill_(fillUser_, r.cursor.stream(), needF);
+        if (needF > 0) offlineFill(fill_, fillUser_, r.cursor.stream(), needF);
       }
       float* dst[2] = {b[0] + r.off - k, b[1] + r.off - k};
       put(r.cursor.next(k), dst);

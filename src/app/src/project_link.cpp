@@ -1998,6 +1998,7 @@ void ProjectLink::collectIdle() {
         break;
       }
   reportDisk();
+  (void)reportNonFinite();  // SW.B4
 }
 
 Status ProjectLink::drainDeferred(bool& drained) {

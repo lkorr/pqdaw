@@ -50,6 +50,7 @@ std::pmr::memory_resource* rtHeap() noexcept {
 
 void* rtHeapAllocate(std::size_t bytes, std::size_t align) {
   trap(alloc_trap::Op::New, bytes, align, nullptr);
+  RtTrapSuspend quiet;  // SW.B4: reported once above; the lock and HeapAlloc below are part of it
   Heap& H = heap();
   const std::size_t extra = align > kHeapAlign ? align : 0;
   AcquireSRWLockExclusive(&H.lock);
@@ -66,6 +67,7 @@ void* rtHeapAllocate(std::size_t bytes, std::size_t align) {
 void rtHeapFree(void* p, std::size_t align) noexcept {
   if (p == nullptr) return;
   trap(alloc_trap::Op::Delete, 0, align, p);
+  RtTrapSuspend quiet;  // (as rtHeapAllocate)
   if (align > kHeapAlign) p = reinterpret_cast<void**>(p)[-1];
   Heap& H = heap();
   AcquireSRWLockExclusive(&H.lock);

@@ -251,6 +251,8 @@ public:
   void process(const AudioBlock& block) noexcept;  // RT-safe
   AudioCallback callback() noexcept { return {&Engine::onBlock, this}; }
   const EngineStats& stats() const noexcept { return stats_; }
+  // SW.B4: EngineStats::nonFiniteBlocks for any thread (the app's status line polls it). RT-safe.
+  uint64_t nonFiniteBlocks() const noexcept { return nonFinitePub_.load(std::memory_order_relaxed); }
   // The device stopped calling process() (lets collect() free while nothing runs; sounding auditions end with the
   // next block: T3.17-fix1) / starts calling it again. Called by the device's owner while the audio thread does not
   // run process(); AU.stream: audioOnline may also come from the audio thread itself just before its first process()
@@ -393,6 +395,7 @@ private:
   uint64_t sleepFrames_ = 0;
   int64_t nextTime_ = 0;  // engine time of the next block (its own count of frames: monotonic)
   EngineStats stats_;
+  std::atomic<uint64_t> nonFinitePub_{0};  // SW.B4: stats_.nonFiniteBlocks, published (audio thread writes)
 };
 
 }  // namespace pq::engine

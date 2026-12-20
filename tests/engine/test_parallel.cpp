@@ -603,7 +603,12 @@ bool sameBits(const std::vector<float>& a, const std::vector<float>& b) {
 bool sameMeters(const std::vector<eng::BusLevel>& a, const std::vector<eng::BusLevel>& b) {
   if (a.size() != b.size()) return false;
   for (size_t i = 0; i < a.size(); ++i)
-    if (std::memcmp(&a[i], &b[i], sizeof(eng::BusLevel)) != 0) return false;
+    // SW.B4: field by field, bits of each float (memcmp also compared BusLevel's padding bytes after `channels`).
+    if (a[i].channels != b[i].channels || a[i].nonFinite != b[i].nonFinite ||
+        std::memcmp(a[i].peak, b[i].peak, sizeof a[i].peak) != 0 ||
+        std::memcmp(a[i].meanSquare, b[i].meanSquare, sizeof a[i].meanSquare) != 0 ||
+        std::memcmp(a[i].last, b[i].last, sizeof a[i].last) != 0)
+      return false;
   return true;
 }
 
@@ -2167,6 +2172,122 @@ Result mathLongDelayScenario(eng::AudioWorkers* w) {
 TEST_CASE("MX.15 oracle: long delays (delay_whole of a constant time, max 0: combs in feedback, a 3000-sample tap) on "
           "three tracks, on the pool") {
   oracle(mathLongDelayScenario);
+}
+
+// SW.B4: a denormal storm. Four tracks of feedback combs whose state sits 37 decades down (x · 1e−37 in, y · 1e37 out:
+// loud at the output, so nothing sleeps while the state is non-zero); after 300 blocks of noise the input stops and the
+// state decays through the subnormal range (g = 0.99: ~60 k samples there without FTZ). `ftz`: the blocks as the engine
+// runs them (FTZ / DAZ on the caller and on every worker: the state flushes to 0 at the bottom of the normal range); else
+// the control, on this thread with FTZ / DAZ cleared and no pool. Returns each block's wall time (µs).
+struct StormRun {
+  std::vector<double> us;
+  uint32_t loudAfterStop = 0;  // blocks after the input stopped whose output was still non-zero
+};
+
+StormRun denormalStorm(eng::AudioWorkers* w, bool ftz) {
+  std::string text;
+  for (int k = 0; k < 4; ++k) {
+    text += "patch S" + std::to_string(k) + " {\n  param a = 0.3 [0..1]\n  out out : audio global stereo\n";
+    text += "  x = noise(seed: " + std::to_string(90 + k) + ") * a * 1e-37\n";
+    const int len[4] = {37, 41, 43, 47};
+    for (int c = 0; c < 4; ++c)
+      text += "  y" + std::to_string(c) + " = x + 0.99 * delay_whole(y" + std::to_string(c) + ", " +
+              std::to_string(len[c] + 4 * k) + "smp, 0)\n";
+    text += "  out = pack((y0 + y1) * 1e37, (y2 + y3) * 1e37)\n}\n";
+  }
+  text += "patch M {\n  in in : audio global stereo\n  out out : audio global stereo\n  out = in\n}\n";
+  auto pr = graph::parseDetailed(text, "denormal_storm.pqp");
+  REQUIRE_MESSAGE(pr.ok(), (pr.diagnostics.empty() ? std::string() : pr.diagnostics.front().message));
+  std::vector<std::unique_ptr<graph::Patch>> patches;
+  for (graph::Patch& p : pr.file.patches) patches.push_back(std::make_unique<graph::Patch>(std::move(p)));
+  graph::PatchLibrary lib;
+  graph::ProjectGraph g;
+  g.library = &lib;
+  for (uint32_t k = 0; k < 4; ++k)
+    g.tracks.push_back({k + 1, "S" + std::to_string(k), patches[k].get(), graph::TrackRole::Instrument, graph::kNone});
+  g.tracks.push_back({5, "M", patches[4].get(), graph::TrackRole::Master, graph::kNone});
+  for (uint32_t k = 0; k < 4; ++k) g.wires.push_back({{k, "out"}, {4, "in"}, graph::WireKind::Audio});
+  g.output = {4, "out"};
+  eng::ProjectCompiler compiler(compileOptions());
+  auto b = compiler.build(g);
+  REQUIRE_MESSAGE(b.ok(), (b.ok() ? "" : b.error().message));
+  eng::ProjectConfig pc;
+  pc.sampleRate = kSr;
+  pc.maxBlockFrames = kBlock;
+  pc.numOut = 2;
+  pc.parallelMinMicros = 0;
+  auto prog = eng::ProjectProgram::create(pc, b.value().layout);
+  REQUIRE(prog.ok());
+  eng::ProjectProgram& program = **prog;
+  program.setWorkers(w);
+  for (uint32_t u = 0; u < b.value().images.size(); ++u) REQUIRE(program.publish(u, std::move(b.value().images[u])).ok());
+  std::vector<float> l(kBlock), r(kBlock);
+  float* outs[2] = {l.data(), r.data()};
+  constexpr uint32_t kOn = 300, kBlocks = 1500;
+  StormRun out;
+  out.us.reserve(kBlocks);
+  const unsigned saved = _mm_getcsr();
+  if (!ftz) _mm_setcsr(saved & ~(pq::DenormalGuard::kFtz | pq::DenormalGuard::kDaz));
+  for (uint32_t k = 0; k < kBlocks; ++k) {
+    if (k == kOn)
+      for (uint32_t u = 0; u < 4; ++u) program.params(compiler.partition().unitOf[u])[0] = 0.0f;
+    eng::AudioBlock ab;
+    ab.out = outs;
+    ab.numOut = 2;
+    ab.frames = kBlock;
+    ab.frameTime = int64_t(k) * kBlock;
+    const auto t0 = std::chrono::steady_clock::now();
+    if (ftz) {
+      pq::RtScope rt;
+      pq::DenormalGuard dg;
+      program.process(ab);
+    } else {
+      program.process(ab);
+    }
+    out.us.push_back(std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count());
+    if (k >= kOn) {
+      bool loud = false;
+      for (uint32_t i = 0; i < kBlock; ++i) loud |= l[i] != 0.0f || r[i] != 0.0f;
+      out.loudAfterStop += loud ? 1 : 0;
+    }
+  }
+  _mm_setcsr(saved);
+  program.collect();
+  return out;
+}
+
+// The median of v; the largest median of any 32-block window of us from `from` on.
+double medianOf(std::vector<double> v) {
+  std::nth_element(v.begin(), v.begin() + static_cast<std::ptrdiff_t>(v.size() / 2), v.end());
+  return v[v.size() / 2];
+}
+double worstWindow(const std::vector<double>& us, size_t from) {
+  double worst = 0.0;
+  for (size_t i = from; i + 32 <= us.size(); i += 8)
+    worst = std::max(worst, medianOf(std::vector<double>(us.begin() + static_cast<std::ptrdiff_t>(i),
+                                                         us.begin() + static_cast<std::ptrdiff_t>(i + 32))));
+  return worst;
+}
+
+TEST_CASE("SW.B4 denormal storm: a feedback decay through the subnormal range costs no more per block on the pool "
+          "(FTZ / DAZ on the caller and every worker); without FTZ the same decay is measurably slower") {
+  auto w = pool(2);
+  const StormRun on = denormalStorm(w.get(), true);
+  const StormRun off = denormalStorm(nullptr, false);
+  const double onNormal = medianOf(std::vector<double>(on.us.begin() + 100, on.us.begin() + 300));
+  const double onWorst = worstWindow(on.us, 300);
+  const double offNormal = medianOf(std::vector<double>(off.us.begin() + 100, off.us.begin() + 300));
+  const double offWorst = worstWindow(off.us, 300);
+  MESSAGE("block µs, normal → worst 32-block window after the input stops: pool + FTZ " << onNormal << " → " << onWorst
+          << " (output non-zero for " << on.loudAfterStop << " blocks); control without FTZ " << offNormal << " → "
+          << offWorst << " (" << off.loudAfterStop << " blocks)");
+  // FTZ: the state reaches 0 at the bottom of the normal range; the control carries it through the subnormals longer.
+  CHECK(on.loudAfterStop < off.loudAfterStop);
+  // The storm does not show on the pool: no 32-block window's median above 2× the normal block's (+ 5 µs of noise).
+  CHECK(onWorst <= 2.0 * onNormal + 5.0);
+  // The patch is a storm at all on this CPU (measured 2026-12-20: 3.9 µs with FTZ, 12.9 → 16.2 µs without). A warning
+  // only: a CPU without subnormal assists would make it vacuous, not wrong.
+  WARN(offWorst > 1.5 * onWorst);
 }
 
 // MX.19 (ProjectProgram "State reset"): a feedback loop that blows up and its reset, on the pool. Track A: y = x + g ·

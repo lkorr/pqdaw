@@ -34,3 +34,9 @@ pq_target_baseline_defaults(pq_cpu_check)
 add_library(pq_alloc_trap OBJECT trap/alloc_trap_operators.cpp)
 target_link_libraries(pq_alloc_trap PUBLIC pq_core)
 pq_target_defaults(pq_alloc_trap)
+
+# Lock / wait / syscall / raw-heap trap (SW.B4): patches the test executable's import table so those Win32 calls inside
+# an RtScope report violations (pq/core/alloc_trap.h). Linked by pq_add_test only, never into an app.
+add_library(pq_sys_trap OBJECT trap/sys_trap_hooks.cpp)
+target_link_libraries(pq_sys_trap PUBLIC pq_core Synchronization)
+pq_target_defaults(pq_sys_trap)

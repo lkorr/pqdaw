@@ -243,6 +243,22 @@ TEST_CASE("MX.19 Reset: a Math feedback loop blew up (inf latched in it, in the 
     // SW.B3: the device never gets the inf: the engine writes 0 where the master is non-finite and counts the block.
     CHECK(finite(r.outL, r.outL.size() - kBlock));
     CHECK(r.link->engine().stats().nonFiniteBlocks > 0);
+    CHECK(r.link->engine().nonFiniteBlocks() == r.link->engine().stats().nonFiniteBlocks);
+    // SW.B4: the status line names the track (its meter bus went non-finite) before the master it reached, and Reset
+    // State; once per 5 s at most.
+    {
+      const std::string note = r.link->reportNonFinite();
+      MESSAGE(note);
+      const size_t atTrack = note.find("from '"), atMaster = note.find("the master"), reset = note.find("Reset State");
+      CHECK(atTrack != std::string::npos);
+      CHECK(atMaster != std::string::npos);
+      CHECK(atTrack < atMaster);
+      CHECK(reset != std::string::npos);
+      CHECK(r.link->lastError() == note);
+      r.run(1);
+      ref.run(1);  // (the two links stay block for block together: the sibling comb is compared below)
+      CHECK(r.link->reportNonFinite().empty());  // (rate-limited)
+    }
     // B back to 0.5 (a param write): the loop stays at inf — the state holds it.
     d.type(d.info(s.m1).roles.sides[1].value, 0.5);
     r.link->flush();

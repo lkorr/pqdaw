@@ -1122,6 +1122,52 @@ void ProjectLink::reportDisk() {
   if (ctx_ != nullptr) ctx_->setStatus(m);
 }
 
+std::string ProjectLink::reportNonFinite() {
+  const uint64_t n = engine_->nonFiniteBlocks();
+  if (n < nonFiniteSeen_) nonFiniteSeen_ = 0;  // another engine (a restart): its count starts at 0
+  if (n == nonFiniteSeen_) return {};
+  const uint64_t burst = n - nonFiniteSeen_;
+  nonFiniteSeen_ = n;
+  // Which tracks: every metered track bus whose non-finite count rose since the last look (a new layout's buses start
+  // at 0, so a count below the one seen is taken as it is).
+  std::vector<std::pair<uint32_t, uint32_t>> rose;  // (track id, bus)
+  {
+    std::vector<uint32_t> ids, buses;
+    std::vector<engine::BusLevel> levels;
+    std::lock_guard lock(mutex_);  // the map and the program's published layout change together (compileNow)
+    for (const auto& [id, b] : levelBus_) {
+      ids.push_back(id);
+      buses.push_back(b);
+    }
+    levels.resize(buses.size());
+    if (engine::ProjectProgram* program = engine_->program(); program != nullptr) program->readLatest(buses, levels);
+    for (size_t i = 0; i < ids.size(); ++i) {
+      uint32_t& seen = nonFiniteByTrack_[ids[i]];
+      if (levels[i].nonFinite > seen) rose.emplace_back(ids[i], buses[i]);
+      seen = levels[i].nonFinite;
+    }
+  }
+  const double now = nowSeconds();
+  if (now - nonFiniteReported_ < 5.0) return {};
+  nonFiniteReported_ = now;
+  // In project order (groups, returns, the master last: what blew up upstream reaches them too).
+  std::vector<std::string> names;
+  if (current_)
+    doc::forEachTrack(*current_, [&](const doc::Track& t, const doc::Track*) {
+      for (const auto& [id, b] : rose)
+        if (id == t.id.value)
+          names.push_back(current_->master && t.id == current_->master->id ? std::string("the master") : "'" + t.name + "'");
+    });
+  std::string who = names.empty() ? std::string("a track") : names.front();
+  if (names.size() == 2) who += " and " + names[1];
+  if (names.size() > 2) who += " (and " + std::to_string(names.size() - 1) + " more)";
+  const std::string m = "Non-finite audio (NaN / inf) from " + who + ": played as silence (" + std::to_string(burst) +
+                        " block(s)). Its state stays blown up until Reset State on the block that blew up (right-click it)";
+  setError(m);
+  if (ctx_ != nullptr) ctx_->setStatus(m);
+  return m;
+}
+
 Result<std::vector<std::vector<float>>> ProjectLink::renderClip(const doc::Project& p, doc::ClipRef ref, const ClipRenderOptions& o) {
   if (pool_ == nullptr) return Error{ErrorCode::Unsupported, "renderClip: no sample pool", {}};
   const doc::Track* t = doc::findTrackPtr(p, ref.track);
