@@ -3284,3 +3284,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_views + pq_tests_ui default tiers pass; new real-dispatch BR20.C test; PR.1 floating-windows test updated (× while a menu is open now closes the menu first).
 - Perf / CPU-efficiency check: one flag check per hit-test node; flags set only on popup open / close.
 - Notes/blockers: not checked live.
+
+## 2026-12-20 · BR20.D · task/BR20.D-floating-text-input (952dcc6c)
+- Did: the ticket's canvas was at zoom 16, so the spawned Math block got scale 0.06 < kFaceMiniatureScale and its face lost its controls (miniature). A face is a miniature only while it is drawn that small (scale × zoom < 0.25; CircuitCanvas::miniatureFace): every control of such a face works, floating or in place.
+- Verified: pq_tests_views default tier after rebase; new real-dispatch BR20.D test (Tab-place Math, type the equation, Enter, one undo step) floating at zoom 1 / 16 and in place at 16; it failed before the fix.
+- Perf / CPU-efficiency check: one multiply per face in faceUnder.
+- Notes/blockers: not checked live.
