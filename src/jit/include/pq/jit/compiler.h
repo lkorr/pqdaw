@@ -24,7 +24,8 @@
 //
 // Developer aid: with the environment variable PQ_JIT_DUMP=<path prefix>, compile() writes every image's optimised
 // IR and assembly per stage code it compiles (<prefix><n>_<stage key>.ll / .s), n = the image's number in
-// this process (T1b.2; PX.5: per group).
+// this process (T1b.2; PX.5: per group). SW.J6: PQ_JIT_STATS=<file> appends one line of CompileStats per compile
+// (source, ms per phase, stage codes compiled / shared): what an edit's compile cost.
 //
 // Compile cache (T1b.4, pq/jit/cache.h): compile() first looks the machine code up in memory (a live image with the
 // same key shares it), then on disk (CacheConfig), and runs LLVM only on a miss. A cached image is bit-identical in
@@ -91,7 +92,8 @@ struct CompileStats {
   Source source = Source::Compiled;
   double cacheMs = 0;         // key + lookups + (hits) loading and linking the object, (compiles) writing the entry
   double hostMs = 0;          // schedule checks, memory layout, state init
-  double codegenMs = 0;       // Schedule → LLVM IR
+  double codegenMs = 0;       // Schedule → LLVM IR (the stage codes' keys included)
+  double keyMs = 0;           // SW.J6: of codegenMs, the stage codes' keys (and the misses' bitcode)
   double optimiseMs = 0;      // LLVM IR pipeline
   double machineCodeMs = 0;   // instruction selection, register allocation, linking (ORC)
   double totalMs = 0;

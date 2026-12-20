@@ -808,6 +808,14 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
     st.pairedStages = code->pairedStages;
     if (source != Source::Compiled) st.cacheMs = msSince(tc);
     st.totalMs = msSince(t0);
+    if (const char* log = std::getenv("PQ_JIT_STATS"); log != nullptr && *log != '\0')  // SW.J6 (compiler.h)
+      if (FILE* f = std::fopen(log, "a")) {
+        static constexpr const char* kSource[] = {"compiled", "memory", "disk", "aot"};
+        std::fprintf(f, "%s total %.1f host %.1f codegen %.1f key %.1f optimise %.1f machine %.1f cache %.1f stages %u compiled %u shared\n",
+                     kSource[static_cast<int>(source)], st.totalMs, st.hostMs, st.codegenMs, st.keyMs, st.optimiseMs,
+                     st.machineCodeMs, st.cacheMs, st.stagesCompiled, st.stagesShared);
+        std::fclose(f);
+      }
     if (stats) *stats = st;
     return std::unique_ptr<engine::ProgramImage>(std::move(image));
   };
@@ -1166,7 +1174,8 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
   }
   mod.reset();  // the IR and its context go before the compiles
   ctx.reset();
-  st.codegenMs += msSince(t1);
+  st.keyMs = msSince(t1);
+  st.codegenMs += st.keyMs;
   // Largest first: with two threads the last group to start is a small one.
   std::stable_sort(misses.begin(), misses.end(), [&](uint32_t a, uint32_t b) { return groups[a].instructions > groups[b].instructions; });
 
