@@ -84,6 +84,8 @@ struct CompileOptions {
   // A cache hit, or options without pairs to add, give the final image at once (refine = false). Not in the key.
   // SW-B-08: so does a unit whose paired voice stages hold at most half of its ops (pairedOpShare ≤ ½: a small
   // instrument before a big global effect), where the first image would cost about as much as the final one.
+  // SW.J7: with CompilerConfig::tierInstructions set (off by default), a first image also compiles big new stage codes
+  // at the quick tier (CodeGenOptLevel None; CompileStats::quickTier, refine), never stored.
   bool quickFirst = false;
 };
 
@@ -115,6 +117,8 @@ struct CompileStats {
   bool stackProbes = false;     // the object calls __chkstk: some stage function has a frame > 4 KiB, whose guard-page
                                 // probes may fault on the audio thread the first time (must stay false; tests/jit)
   bool refine = false;          // CompileOptions::quickFirst gave a first image: compile without it for the final one
+  bool quickTier = false;       // SW.J7: … whose new stage codes were compiled at the quick tier (CompileOptions::quickFirst),
+  uint32_t quickProbeFallbacks = 0;  // … except these, compiled at the session's level (the quick code needed stack probes)
 };
 
 // What the machine code is compiled for.
@@ -134,6 +138,15 @@ struct CompilerConfig {
   static constexpr uint32_t kDefaultCodeGenLevel = 3;  // Aggressive, as in T1b.1: levels 1–3 measured equal (Q99)
   Target target = Target::Host;
   CacheConfig cache;  // default: code shared in memory, no disk cache
+  // SW.J7: CompileOptions::quickFirst compiles an image's new stage codes at the quick tier (CodeGenOptLevel None) for a
+  // first image when they hold at least this many IR instructions (compiler.cpp "tiered compile"; 0: always). Off by
+  // default (kTierOff): on the measured projects the quick codes' frames need stack probes, and such a code is compiled
+  // at this compiler's level instead (QUESTIONS Q?-SW.J7-a). PQ_JIT_TIERED=1 turns it on at kDefaultTierInstructions,
+  // =0 off, =probes on with tierProbes.
+  uint32_t tierInstructions = kTierOff;
+  static constexpr uint32_t kTierOff = UINT32_MAX;
+  static constexpr uint32_t kDefaultTierInstructions = 8000;
+  bool tierProbes = false;  // a quick code may keep stack probes (__chkstk) instead of being compiled at this level
   // Test hook: called by compile() on its thread right before an LLVM compile (cache misses only), while that compile
   // counts as running (code released meanwhile waits for it); may block (a simulated slow compile).
   void (*beforeCompile)(void* user) = nullptr;
@@ -175,9 +188,10 @@ private:
   Result<std::unique_ptr<engine::ProgramImage>> compileGuarded(const graph::Schedule& schedule, const CompileOptions& options,
                                                                CompileStats* stats);
   // compile() without quickFirst. cacheOnly: ErrorCode::NotFound instead of an LLVM compile on a cache miss; store:
-  // false keeps a compiled image off the disk cache.
+  // false keeps a compiled image off the disk cache; tier (SW.J7): big new stage codes may compile at the quick tier
+  // (a first image: CompileStats::refine, never stored).
   Result<std::unique_ptr<engine::ProgramImage>> compileImpl(const graph::Schedule& schedule, const CompileOptions& options,
-                                                            CompileStats* stats, bool cacheOnly, bool store);
+                                                            CompileStats* stats, bool cacheOnly, bool store, bool tier);
   std::shared_ptr<Session> session_;
 };
 

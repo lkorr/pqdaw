@@ -8,11 +8,13 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <condition_variable>
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <thread>
 #include <vector>
 
 #include "../engine/project_fixture.h"
@@ -23,6 +25,7 @@
 #include "pq/engine/note_list.h"
 #include "pq/engine/project_compile.h"
 #include "pq/engine/project_program.h"
+#include "pq/jit/compiler.h"
 
 namespace eng = pq::engine;
 namespace g = pq::graph;
@@ -259,6 +262,68 @@ TEST_CASE("T1b.x-perf: quick first JIT images (voice groups), then the pair imag
   for (size_t i = 0; i < a.size() && firstDiff == a.size(); ++i)
     if (std::memcmp(&a[i], &b[i], sizeof(float)) != 0) firstDiff = i;
   CHECK_MESSAGE(firstDiff == a.size(), "first difference at sample " << firstDiff / 2);
+  CHECK(live.rtViolations == 0);
+  live.program->collect();
+}
+
+// SW.J7: tiered compile through the real path (UnitBackend::quick, BackgroundCompiler, bind + publish Instant). With a
+// threshold of one instruction every unit gets a quick-tier first image (CodeGenOptLevel None) and its final image after
+// it. The refinements are held until the first images have played for a while, so both swaps fall inside held notes (and
+// the return's tail): the output must stay the interpreted project's sample for sample (the swap carries every state
+// word: voices, filters, delay lines), with no allocation on the audio thread.
+TEST_CASE("SW.J7: quick-tier first JIT images, then the final images: Instant, state carried, sample-exact, RT-safe") {
+  pq::jit::CompilerConfig cfg;
+  cfg.tierInstructions = 1;
+  auto made = pq::jit::Compiler::create(cfg);
+  REQUIRE(made.ok());
+  Rig live, ref;
+  Gate gate;  // holds the refinements only
+  Live ctx;
+  ctx.rig = &live;
+  ctx.gate = &gate;
+  eng::BackgroundCompilerConfig bc;
+  bc.backend = pq::compile::jitUnitBackend(made.value().get(), true);
+  bc.deliver = &Live::deliver;
+  bc.beforeBuild = [](void* self, const eng::BackgroundJob& job) {
+    if (job.refine) Live::before(self, job);
+  };
+  bc.user = &ctx;
+  eng::BackgroundCompiler jit(bc);
+  const auto units = static_cast<int>(live.compiler->numUnits());
+  jit.want(live.jobs());
+  std::vector<float> a, b;
+  live.render(20, a);  // interpreted
+  ref.render(20, b);
+  for (int k = 0; k < 12000 && ctx.firsts < units; ++k) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  REQUIRE(ctx.firsts == units);  // every unit: a quick-tier first image (published: swapped in at the next block)
+  live.render(100, a);  // the first images play
+  ref.render(100, b);
+  CHECK(live.allJit());
+  const int64_t swapAt = live.time;
+  CHECK(swapAt < 30000);  // inside the first held notes
+  {
+    std::lock_guard lock(gate.m);
+    gate.open = true;
+  }
+  gate.cv.notify_all();
+  REQUIRE(jit.waitIdle(120.0));
+  live.render(600, a);
+  ref.render(600, b);
+  CHECK(ctx.failed == 0);
+  CHECK(ctx.stale == 0);
+  CHECK(ctx.published == 2 * units);
+  CHECK(jit.stats().refinements == static_cast<uint64_t>(units));
+  CHECK(live.allJit());
+  for (uint32_t u = 0; u < live.program->numUnits(); ++u) CHECK(live.program->unitStats(u).swaps >= 3);
+  REQUIRE(a.size() == b.size());
+  size_t firstDiff = a.size();
+  for (size_t i = 0; i < a.size() && firstDiff == a.size(); ++i)
+    if (std::memcmp(&a[i], &b[i], sizeof(float)) != 0) firstDiff = i;
+  CHECK_MESSAGE(firstDiff == a.size(), "first difference at sample " << firstDiff / 2);
+  float peak = 0.0f;
+  for (size_t i = static_cast<size_t>(swapAt) * 2; i < std::min(a.size(), static_cast<size_t>(swapAt + 4096) * 2); ++i)
+    peak = std::max(peak, std::fabs(a[i]));
+  CHECK(peak > 0.01f);  // sounding across the final swap
   CHECK(live.rtViolations == 0);
   live.program->collect();
 }

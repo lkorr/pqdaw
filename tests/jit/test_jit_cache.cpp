@@ -783,6 +783,75 @@ TEST_CASE("jit: quickFirst compiles voice groups first, the final pair image lat
   CHECK(b->counters().compiles == 0);
 }
 
+// SW.J7: tiered compile. With quickFirst, new stage codes of at least CompilerConfig::tierInstructions IR instructions
+// compile at the quick tier for a first image (bit-identical to the interpreter, never stored, not the key's code), the
+// final compile compiles them again at the session's level and stores it; quickFirst then gets the final image at once.
+// Off (the default), below the threshold, or with PQ_JIT_TIERED=0, quickFirst compiles the final image directly.
+TEST_CASE("jit: tiered compile: a quick-tier first image, then the final one (stored); threshold and PQ_JIT_TIERED=0") {
+  TempDir dir("tier");
+  const Compiled g = compileText("patch G { in x : audio\n out y : audio\n y = tanh(x * 3 + z1(x) * 0.5) }");
+  jit::CompileOptions quick = optionsFor(g);
+  quick.quickFirst = true;
+  jit::CompilerConfig cfg;
+  cfg.cache = cacheIn(dir.path);
+  cfg.tierInstructions = 1;  // every new stage code is "big"
+  auto made = jit::Compiler::create(cfg);
+  REQUIRE(made.ok());
+  jit::Compiler& c = *made.value();
+  jit::CompileStats first;
+  checkAgainstInterpreter(g, c, &first, quick);  // the quick tier plays exactly what the interpreter plays
+  CHECK(first.quickTier);
+  CHECK(first.refine);
+  CHECK(first.stagesCompiled > 0);
+  CHECK(c.counters().stores == 0);  // a first tier is never stored
+  const uint64_t stageCompiles = c.counters().stageCompiles;
+  {  // the same schedule's first image twice (two tracks): the second shares the live quick codes
+    jit::CompileStats a, b;
+    auto ia = c.compile(g.sched, quick, &a);
+    auto ib = c.compile(g.sched, quick, &b);
+    REQUIRE(ia.ok());
+    REQUIRE(ib.ok());
+    CHECK(a.quickTier);
+    CHECK(b.quickTier);
+    CHECK(b.stagesCompiled == 0);
+  }
+  jit::CompileStats fin;
+  checkAgainstInterpreter(g, c, &fin, optionsFor(g));  // the refinement: the session's level, compiled again
+  CHECK_FALSE(fin.quickTier);
+  CHECK_FALSE(fin.refine);
+  CHECK(fin.source == jit::CompileStats::Source::Compiled);
+  CHECK(c.counters().stageCompiles > stageCompiles);
+  CHECK(c.counters().stores == 1);
+  jit::CompileStats hit;
+  checkAgainstInterpreter(g, c, &hit, quick);  // the final image is cached: no first image any more
+  CHECK_FALSE(hit.refine);
+  CHECK(hit.source == jit::CompileStats::Source::Disk);
+  // Off by default (QUESTIONS Q?-SW.J7-a), and below the threshold (8000 instructions): the final image directly.
+  for (const uint32_t threshold : {jit::CompilerConfig::kTierOff, jit::CompilerConfig::kDefaultTierInstructions}) {
+    jit::CompilerConfig dc;
+    dc.tierInstructions = threshold;
+    auto d = jit::Compiler::create(dc);
+    REQUIRE(d.ok());
+    jit::CompileStats st;
+    checkAgainstInterpreter(g, *d.value(), &st, quick);
+    CHECK_FALSE(st.quickTier);
+    CHECK_FALSE(st.refine);
+  }
+  // PQ_JIT_TIERED=0: never tiered.
+  {
+    REQUIRE(_putenv_s("PQ_JIT_TIERED", "0") == 0);
+    jit::CompilerConfig off;
+    off.tierInstructions = 1;
+    auto d = jit::Compiler::create(off);
+    REQUIRE(d.ok());
+    jit::CompileStats st;
+    checkAgainstInterpreter(g, *d.value(), &st, quick);
+    REQUIRE(_putenv_s("PQ_JIT_TIERED", "") == 0);
+    CHECK_FALSE(st.quickTier);
+    CHECK_FALSE(st.refine);
+  }
+}
+
 // TMM.13-fix1 L10: LLVM running out of memory ("Buffer allocation failed") ended the process (0xC0000409 in the
 // review's fuzz renders under memory pressure): the DAW with unsaved work. Now that compile fails, the images built
 // before keep playing, and the compiler refuses further compiles (LLVM's state is not trusted after the unwind).

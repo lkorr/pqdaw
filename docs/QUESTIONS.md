@@ -5526,3 +5526,20 @@ Options: (a) treat as fixed / environmental (GPU driver or an intermediate SW.U2
 Choice: (a), with a bounded regression test (test_shell "the control bar's keyboard scenario renders under Mandala
 Tiles, built in it or switched to it", doctest timeout 60 s, 20 s check). Reopen if a run hangs again: note the exe,
 shard and the last test printed (--duration=true).
+## Q?-SW.J7-a · Tiered JIT compile: the quick tier's frames need stack probes
+Context: SW.J7 compiles an edit's new stage codes at CodeGenOptLevel None for a first image (machine code of a ticket
+edit 150 – 175 → 45 – 60 ms) and swaps the final image in after it (bit-identical, Instant, state carried; tested). The
+fast register allocator gives nearly every large code of the ticket and 16-37-20 a frame over 4 KiB, so it calls
+`__chkstk` (stack probes), which no stage function may (M1 review L4: a guard-page fault on the audio thread the first
+time a thread's stack goes that deep). Compiling those codes again at the final level leaves tiering slower than none.
+With the probes kept, edit → first JIT image on the ticket 232 → 157 ms (16-37-20 108 → 97 ms); the first image runs
++25 – 50 % CPU on the ticket until the final one arrives (~120 ms later). Note: the ticket's FINAL image already has 2
+stage codes with probes (frames > 4 KiB at Aggressive): the rule is broken on main for that patch today.
+Options: (a) keep tiering off (now); (b) pre-commit the audio threads' stacks (touch e.g. 256 KiB at AudioWorkers start
+and on the device callback's first block), after which a probe is a few loads per page, never a fault — then allow
+probes (PQ_JIT_TIERED=probes becomes the default, and the ticket's existing probes stop mattering); (c) allow probes in
+first-tier images only, accepting one fault per new stack page per thread; (d) a middle tier (greedy allocator at
+None: `-optimize-regalloc`, fewer probes but ~75 – 80 % of the full compile time).
+Choice: (a), the most reversible: `CompilerConfig::tierInstructions` defaults to off; `PQ_JIT_TIERED=1` (with the probe
+fallback) and `=probes` for A/B. (b) looks best and also fixes the ticket's existing probes; it is an engine change for
+the user to approve.
