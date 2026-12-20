@@ -419,6 +419,15 @@ add_test(NAME pqdaw_idle_shell
 # T6.4: no MIDI ports either (PQ_NO_MIDI: the user's controller is not opened by a test).
 set_tests_properties(pqdaw_idle_shell PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120 FIXTURES_REQUIRED pqdaw_idle_audio
   ENVIRONMENT "PQ_SETTINGS_DIR=${CMAKE_CURRENT_BINARY_DIR}/settings_idle_shell;PQ_NO_MIDI=1")
+# SW.P5: the same idling with the project patch view shown (Ctrl+Alt+P through the real key path, PQ_BUGREPORT_SCRIPT):
+# its canvas, faces and cables keep no poll while nothing changes. Its own copy of the fixture (the waveform cache).
+add_test(NAME pqdaw_idle_shell_patch_fixture
+  COMMAND ${CMAKE_COMMAND} -E copy_directory ${PQ_SOURCE_DIR}/tests/views/fixtures/audio ${CMAKE_CURRENT_BINARY_DIR}/idle_shell_patch_audio)
+set_tests_properties(pqdaw_idle_shell_patch_fixture PROPERTIES FIXTURES_SETUP pqdaw_idle_patch_audio)
+add_test(NAME pqdaw_idle_shell_patch
+  COMMAND pqdaw --project ${CMAKE_CURRENT_BINARY_DIR}/idle_shell_patch_audio --idle-check 10)
+set_tests_properties(pqdaw_idle_shell_patch PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120 FIXTURES_REQUIRED pqdaw_idle_patch_audio
+  ENVIRONMENT "PQ_SETTINGS_DIR=${CMAKE_CURRENT_BINARY_DIR}/settings_idle_shell_patch;PQ_NO_MIDI=1;PQ_BUGREPORT_SCRIPT=key:ctrl+alt+p")
 # SW.8: 40 starts up to the first frame, none may crash or hang (a race at startup crashed about 1 in 40). Slow tier.
 add_test(NAME pqdaw_startup_repeat COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:pqdaw>
   -DPROJECT=${PQ_SOURCE_DIR}/tests/views/fixtures/empty -DSETTINGS=${CMAKE_CURRENT_BINARY_DIR}/settings_startup_repeat -DN=40

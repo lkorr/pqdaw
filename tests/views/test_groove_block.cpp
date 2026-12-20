@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <numbers>
 #include <optional>
@@ -679,12 +680,41 @@ TEST_CASE("groove block: the hand sweeps clockwise from 12 o'clock as the transp
   // Stopped at bar 1: the (dim) hand at 12 o'clock.
   REQUIRE(c.handAngle(doc::GrooveLayer::Bar).has_value());
   CHECK(*c.handAngle(doc::GrooveLayer::Bar) == doctest::Approx(0.0));
-  // Playing from a quarter of bar 2: a quarter turn clockwise; the onset just passed glows, the next ones do not.
-  u.port.play(kTicksPerWhole + kTicksPerWhole / 4);
+  // SW.P5: stopped, the circle keeps no timer (no poll): the tree sleeps until an event.
+  u.d.advance(0.5);
+  CHECK_FALSE(c.animating());
+  CHECK(u.d.tree().nextWakeTime() == std::numeric_limits<double>::infinity());
+  // A locate while stopped (view_change::kTransport) moves the dim hand: half a bar on, half a turn.
+  u.ctx.jumpTo(kTicksPerWhole / 2);
+  u.d.advance(0.1);
+  CHECK(*c.handAngle(doc::GrooveLayer::Bar) == doctest::Approx(kTwoPi / 2.0).epsilon(1e-6));
+  // Playing from a quarter of bar 2 (Play through the context, as the app does: view_change::kTransport starts the
+  // circle's frames): a quarter turn clockwise; the onset just passed glows, the next ones do not.
+  u.ctx.playFrom(kTicksPerWhole + kTicksPerWhole / 4);
   u.d.advance(0.3);
   REQUIRE(c.handAngle(doc::GrooveLayer::Bar).has_value());
   CHECK(*c.handAngle(doc::GrooveLayer::Bar) == doctest::Approx(kTwoPi / 4.0).epsilon(1e-6));
   CHECK(c.animating());
+  // SW.P5: a moving hand repaints the circle on the canvas, not the whole block (TreeFace::movedRects: the inner tree's
+  // damage in world units, inside the block and well under its area).
+  {
+    Face* f = u.face("Keys");
+    REQUIRE(f != nullptr);
+    c.samplePlayhead();
+    std::vector<Rect> moved;
+    REQUIRE(f->movedRects(moved));
+    REQUIRE_FALSE(moved.empty());
+    const Vec2 ws = f->worldSize();
+    float area = 0.0f;
+    for (const Rect& r : moved) {
+      CHECK(r.x0 >= -0.5f);
+      CHECK(r.y0 >= -0.5f);
+      CHECK(r.x1 <= ws.x + 0.5f);
+      CHECK(r.y1 <= ws.y + 0.5f);
+      area += (r.x1 - r.x0) * (r.y1 - r.y0);
+    }
+    CHECK(area < 0.7f * ws.x * ws.y);
+  }
   // 3L 5s at 2:1: onsets at 0, 2, 3, 5, 6, 7, 9, 10 elevenths; a quarter (2.75 / 11) has just passed the one at 2 / 11.
   CHECK(c.glowOf(doc::GrooveLayer::Bar, 1) > 0.3f);
   CHECK(c.glowOf(doc::GrooveLayer::Bar, 3) == doctest::Approx(0.0f));
@@ -697,6 +727,7 @@ TEST_CASE("groove block: the hand sweeps clockwise from 12 o'clock as the transp
   u.d.advance(0.5);
   CHECK_FALSE(c.animating());
   CHECK(c.glowOf(doc::GrooveLayer::Bar, 1) == doctest::Approx(0.0f));
+  CHECK(u.d.tree().nextWakeTime() == std::numeric_limits<double>::infinity());
 }
 
 namespace {

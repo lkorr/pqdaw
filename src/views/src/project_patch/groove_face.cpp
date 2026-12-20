@@ -123,6 +123,7 @@ public:
     // GL.4: the edited layer is the track's, shared with the arrangement and the roll: a switch there shows here.
     viewSub_ = ctx_.observe([this](uint32_t bits) {
       if ((bits & view_change::kGrid) && ctx_.grooveLayerSerial() != layerSerial_) refresh();
+      if (bits & view_change::kTransport) circle_->transportChanged();  // SW.P5: instead of a stopped poll
     });
     refresh();
   }
