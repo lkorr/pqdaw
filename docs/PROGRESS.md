@@ -3241,3 +3241,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: SW.B5 cases 2/2; -Affected -Slow after rebase 102/102; ship pq_bench_dsp links.
 - Perf / CPU-efficiency check: rt_heap one acquire load instead of a magic-static guard; no hot-path change.
 - Notes/blockers: lint is a text scan; hosted plugins and non-stock graphs not covered.
+
+## 2026-12-20 · SW.P6 · task/SW.P6-glow-damage (13ec0ef8)
+- Did: glow poll damages runs along the cable, not its bounding box; thin cables (< 3 px, no flowing light) repaint only on a visible level step (0.03). Damage merges tilings / overlaps unless the merged box wastes > 128² px, then cuts the newer rect around the older (cut budget, cap 8 → 16; 200k-sequence fuzz: disjoint, covering, terminates). TreeFace re-records once per frame, not per rect. PQ_FRAME_STATS prints damaged px / rects. Test: a glow poll's damage covers every changed pixel (two full renders) and < half the cable box. 4 tests adapted to the new merge rules (partial_redraw, wiring, cables, arrangement_tiles BR.AD).
+- Verified: after rebase pq_tests_ui + pq_tests_views default tiers pass; pqdaw compiles.
+- Perf / CPU-efficiency check: drum project damaged px 1.10 M → 0.54 M / frame, GPU 0.90 → 0.74 ms; mid-zoom 0.93 → 0.70 ms. UI thread unchanged (faces dominate).
+- Notes/blockers: patch view playing still 5–10 % UI (check build): ~90 % of paint is group-panel faces redrawing ~8 elements per small rect (Q?-SW.P6-a → SW.P7 option a). Arrangement playing 2.1 %, mixer 0.9 %.
