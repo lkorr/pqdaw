@@ -232,6 +232,9 @@ struct Type {
   // path for it. false: such params are baked only, and the document refuses to modulate them
   // (doc::metaParamBakedOnly). TMM.8: the Wavetable's are live (TX.mod-all: in either mode).
   bool liveBakeable = true;
+  // OS.1: the body may choose an oversampling factor itself (Builder::region(…, automatic = true)): only then does the
+  // context's loopOversample reach the expansion (and its key). The Wavetable's os = auto.
+  bool automaticOversample = false;
   // TMM.8 (optional): with these (resolved) settings, why bakeable param `param` cannot be modulated ("" = it can):
   // a type whose live path depends on a setting (TX.mod-all: no type has one now: a wire into a param makes it live
   // at audio rate, one rule).

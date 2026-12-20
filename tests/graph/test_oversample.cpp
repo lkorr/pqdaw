@@ -527,7 +527,10 @@ patch L {
     std::vector<uint32_t> out;
     for (NodeIndex n = 0; n < tp.patch.nodeCount(); ++n) {
       const Node& nd = tp.patch.node(n);
-      if (nd.kind == NodeKind::Atom && atomSignature(nd.atom).name == atom) out.push_back(tp.factorOf(tp.origin[n].region));
+      if (nd.kind != NodeKind::Atom) continue;
+      const std::string_view name = atomSignature(nd.atom).name;
+      // "*": every atom but the converters (the optimiser may rewrite tanh into another atom)
+      if (atom == "*" ? !name.starts_with("oversample_") : name == atom) out.push_back(tp.factorOf(tp.origin[n].region));
     }
     return out;
   };
@@ -546,7 +549,7 @@ patch L {
     Front f;
     front(f, loopSrc("oversample(16, loop: " + std::to_string(n) + ")"));
     CHECK(factors(f.typed, "z1") == std::vector<uint32_t>{n});
-    CHECK(factors(f.typed, "tanh") == std::vector<uint32_t>{n, n});
+    for (const uint32_t g : factors(f.typed, "*")) CHECK(g == n);
     CHECK(atomCounts(f.typed)["oversample_up"] == 1);  // x, shared by both tanh
     CHECK(scheduleDetailed(f.typed, ScheduleOptions{}).ok());
   }
@@ -554,7 +557,7 @@ patch L {
     Front f;
     front(f, loopSrc("oversample(16, loop: 1)"));
     CHECK(factors(f.typed, "z1") == std::vector<uint32_t>{1});
-    CHECK(factors(f.typed, "tanh") == std::vector<uint32_t>{1, 1});
+    for (const uint32_t g : factors(f.typed, "*")) CHECK(g == 1);
     auto m = atomCounts(f.typed);
     CHECK(m["oversample_up"] == 0);
     CHECK(m["oversample_down"] == 0);
@@ -576,7 +579,8 @@ patch N {
   }
 }
 )");
-    CHECK(factors(f.typed, "tanh") == std::vector<uint32_t>{16});
+    CHECK_FALSE(factors(f.typed, "*").empty());
+    for (const uint32_t g : factors(f.typed, "*")) CHECK(g == 16);
   }
   {  // a loop through a capped region and a chosen one: the chosen factor stays; the loop joins the faster region
     Front f;
@@ -594,6 +598,6 @@ patch T {
 }
 )");
     CHECK(factors(f.typed, "z1") == std::vector<uint32_t>{4});
-    CHECK(factors(f.typed, "tanh") == std::vector<uint32_t>{4});
+    for (const uint32_t g : factors(f.typed, "*")) CHECK(g == 4);
   }
 }

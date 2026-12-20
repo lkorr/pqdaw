@@ -330,6 +330,7 @@ Type makeType() {
   t.dataProblem = &dataProblemHook;
   t.frameTable = &frameTable;
   t.liveBakeable = true;  // TMM.8: the live path
+  t.automaticOversample = true;  // OS.1: os = auto
   // TX.mod-all: no bakedOnly hook: every mode applies a modulated fold / warp / sync live (Type::bakedOnly stays for types
   // whose live path depends on a setting).
   t.tableVariant = &tableVariant;
