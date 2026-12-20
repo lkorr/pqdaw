@@ -1607,6 +1607,7 @@ std::vector<int32_t> GroupPanelFace::focusOrder() const {
 }
 
 bool GroupPanelFace::focusControl(bool backwards, bool wrap) {
+  invalidateRecordings();  // SW.P7: what an element shows may change with any input
   (void)sync();
   focusWrap_ = wrap;
   const std::vector<int32_t> order = focusOrder();

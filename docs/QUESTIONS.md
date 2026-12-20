@@ -5614,3 +5614,18 @@ Choice: none made here (UI-only, reversible either way); < 1 % UI thread playing
 - Options: (a) leave those pointer-only (listed by the audit); (b) add per-kind keys (curve nodes: select with Left /
   Right, move with arrows; a cable by keyboard: pick source, Tab to target, Enter).
 - Choice: (a) for now; (b) when asked.
+
+## Q?-SW.P7-a · Playing: the UI thread's floor is the frame itself, not the panels (< 1–2 % not reachable at 60 Hz)
+Context: SW.P7 (release, null audio device, 2400×1300, --idle-check, temporary scopes not committed; machine shared with
+builds, ±2 % noise) measured the project patch view playing on 12-17_23-31-59, 12-15_17-40-21, 12-17_19-08-54. Group
+panels now replay ~85–90 % of the elements they draw (≈ 37 of 42 per frame); element paint per frame 0.45 → 0.20 ms,
+0.24–1.0 → 0.11 ms, 0.49 → 0.31 ms. What remains per 60 Hz frame: draw-list build 0.3 ms (canvas paint 0.27: cables,
+other faces, the ~4 elements that really moved — meters / traces at ~30 µs each), tree update 0.1–0.45 ms, endFrame
+0.2–0.3 ms CPU (record 0.06, vkQueueSubmit2 0.06, vkQueuePresentKHR 0.13). UI thread 3.7–6.4 % in the quieter runs. The
+drum project's update is mostly one Scope's analysis (pollVoices → ScopeTracker::frame, McLeod NSDF: 0.28 ms per frame).
+Arrangement playing (2.1–2.9 %): build 0.03 + update 0.045 ms; ~60 % is endFrame (driver submit / present) — there is
+no app-side hot spot left there.
+Options: (a) readouts at 30 Hz while only readouts move (BR.AQ chose 60): halves every per-frame cost, the only way
+under ~2 %; (b) a follow-up task: ScopeTracker's per-frame pitch search incremental / FFT (drum project −0.28 ms/frame);
+(c) accept.
+Choice: none taken here (UI-only, reversible); (b) is a clear CPU follow-up regardless of (a).
