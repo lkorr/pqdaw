@@ -357,10 +357,13 @@ TEST_CASE("PX.7: a split global stage: an effect edit compiles only its part; an
   CHECK(moved.stats.source == jit::CompileStats::Source::Compiled);
   CHECK(moved.stats.stagesShared >= 3);
   CHECK(moved.stats.stagesCompiled * 2 < moved.stats.stagesCompiled + moved.stats.stagesShared);
-  // (An effect added to the chain moves buffers before every part: the scheduler puts its LFO and param patterns in the
-  // stage before the voices, so every part changes; only the voice code may stay.)
+  // An effect added to the chain moves the buffers and params before every part (the scheduler puts its LFO and param
+  // patterns in the stage before the voices). SW.J6: every function addresses them relative to its record (a stage's
+  // buffers are its own, its params and other stages' buffers through fields of their own), so the voice code and the
+  // parts before the new effect keep their keys (before SW.J6: 8 of 8 compiled).
   const UnitImage added = unitImage(*c, fo, kTrack, project_fixture::trackText(kTrack, fo.effects + 1));
   CHECK(added.stats.source == jit::CompileStats::Source::Compiled);
+  CHECK(added.stats.stagesShared >= 3);
   MESSAGE("parts: " << codes << " stage codes; effect constant: " << edited.stats.stagesCompiled << " compiled, "
                     << edited.stats.stagesShared << " shared; equation at the end: " << moved.stats.stagesCompiled
                     << " compiled, " << moved.stats.stagesShared << " shared; effect added: " << added.stats.stagesCompiled

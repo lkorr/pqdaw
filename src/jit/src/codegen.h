@@ -106,8 +106,8 @@
 //
 // Parts (PX.7): a global stage whose units (after its Control regions, ramp check and ramp prologue) cost more than
 // GenOptions::partCost (≈ IR instructions) is cut, from its start with a fixed threshold, into part functions of about
-// that cost, which the stage function calls in order (`ramp` = the block's ramp mode, `vstate` = a relocation record
-// on its stack). Units hand values on through memory only, so a cut changes no value (bit-identical). Each part is a
+// that cost, which the stage function calls in order (`ramp` = the block's ramp mode, `rec` = its relocation record
+// in the image). Units hand values on through memory only, so a cut changes no value (bit-identical). Each part is a
 // stage code of its own (compiler.cpp; its ramp-mode copies in the same code): the parts compile in parallel on an
 // edit, and an edit recompiles only the parts it changed. A part addresses what moves when the layout changes past it
 // relative to the record (sleep flags, meter flag and words, buf's tail scratch, the ramp buffers, its own table slots

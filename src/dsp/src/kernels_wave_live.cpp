@@ -18,7 +18,6 @@
 #include <cstring>
 #include <limits>
 #include <numbers>
-#include <cstdlib>
 #include <type_traits>
 
 #include "frame_table_ops.h"
@@ -120,51 +119,6 @@ __forceinline Lv<S> levelsFor(const FrameTableView& t, typename S::F speed) noex
   const auto w = S::min(S::max(S::mul(S::sub(top, sp), inv), S::zero()), S::set(1.0f));
   return {gatherU<S>(t.bucketInfo, b), gatherU<S>(t.bucketRich, b), w};
 }
-
-// SW.J6: the level lookups of liveRun's frames, kept while every lane's bucket stays what it was: a voice's speed moves
-// slowly (its pitch, and at ×8 / ×16 oversampling a cycle is hundreds of frames), so most frames of an 8-voice group
-// find all 8 buckets unchanged — one compare instead of the 4 gathers (and the increment's 1). The same values (bit for
-// bit). PQ_WAVE_LEVEL_CACHE=0 gathers every frame (an A/B switch; read once per process).
-inline const bool kLevelCacheOn = [] {  // lint-static-ok: read once, never written after
-  const char* e = std::getenv("PQ_WAVE_LEVEL_CACHE");
-  return e == nullptr || *e != '0';
-}();
-template <class S>
-__forceinline bool sameBuckets(typename S::I a, typename S::I b) noexcept {
-  if constexpr (std::is_same_v<S, S8>) return _mm256_movemask_ps(S::asF(S::eqi(a, b))) == 0xFF;
-  else return (_mm_movemask_ps(S::asF(S::eqi(a, b))) & 1) != 0;
-}
-template <class S>
-struct LevelCache {
-  typename S::I b = S::seti(-1);  // (no bucket is −1: the first frame gathers)
-  typename S::F top = S::zero(), inv = S::zero();
-  typename S::I info = S::seti(0), rich = S::seti(0);
-  typename S::I incB = S::seti(-1);
-  typename S::F incTop = S::zero();
-  // bucketTop at x's bucket (levelBucket), as S::gather(t.bucketTop, levelBucket(x)).
-  __forceinline typename S::F incTopAt(const FrameTableView& t, typename S::F x) noexcept {
-    const auto bi = detail::ft::levelBucket<S>(x);
-    if (!kLevelCacheOn || !sameBuckets<S>(bi, incB)) {
-      incB = bi;
-      incTop = S::gather(t.bucketTop, bi);
-    }
-    return incTop;
-  }
-  // levelsFor(t, speed).
-  __forceinline Lv<S> levels(const FrameTableView& t, typename S::F speed) noexcept {
-    const auto bs = detail::ft::levelBucket<S>(speed);
-    if (!kLevelCacheOn || !sameBuckets<S>(bs, b)) {
-      b = bs;
-      top = S::gather(t.bucketTop, bs);
-      inv = S::gather(t.bucketInvSpan, bs);
-      info = gatherU<S>(t.bucketInfo, bs);
-      rich = gatherU<S>(t.bucketRich, bs);
-    }
-    const auto sp = S::max(speed, S::zero());
-    const auto w = S::min(S::max(S::mul(S::sub(top, sp), inv), S::zero()), S::set(1.0f));
-    return {info, rich, w};
-  }
-};
 
 // SW.J3: the time-vectorised run (liveRunT: 8 consecutive frames of one voice) — the speed moves slowly, so its 8
 // frames almost always fall in one bucket: one compare, then 4 scalar loads broadcast instead of 4 gathers (a gather
@@ -883,7 +837,6 @@ void liveRun(const FrameTableView& t, WavetableLiveState& st, const LiveArgs& a,
   // none is kept yet (exactExp is elementwise: the same c whether computed now or kept).
   [[maybe_unused]] F bendC = S::load(st.bendC);
   [[maybe_unused]] F bendWarp = S::select(S::ne(bendC, S::zero()), S::load(st.bendW), S::set(std::numeric_limits<float>::quiet_NaN()));
-  LevelCache<S> lc;  // SW.J6
   for (uint32_t f = 0; f < n; ++f) {
     const size_t o = static_cast<size_t>(f) * W;
     const F primed = S::load(st.primed);
@@ -975,13 +928,13 @@ void liveRun(const FrameTableView& t, WavetableLiveState& st, const LiveArgs& a,
     if (a.biasOn) bias = control<S>(a.in[7], splBit(a.spl, 7), st.prevCtl[kCtlBias], primed, f, rampT, -1.0f, 1.0f);
     if (a.foldOn || a.driveOn || a.biasOn) lvScale = S::mul(lvScale, valueSpreadS<S>(theta, gain, bias));
     const F osF = S::set(a.os);
-    const F incRep = lc.incTopAt(t, S::mul(inc, osF));
+    const F incRep = S::gather(t.bucketTop, detail::ft::levelBucket<S>(S::mul(inc, osF)));
     const F rateRep = S::fma(S::mul(phi, dS), osF, S::mul(S::mul(incRep, dir), s));  // base-rate ψ per sample (signed)
     // A tap's level speed: |a′·ψ′ + ∂a/∂w·Δw| (analytic: smooth except where a′ jumps, which the corrections
     // handle), scaled by the band headroom and the fold's spread.
     const F speedA =
         S::mul(S::abs(S::fma(S::fma(dadw, dW, S::mul(dadp, dP)), osF, S::mul(rateRep, slopeA))), lvScale);
-    const Lv<S> lvA = lc.levels(t, speedA);
+    const Lv<S> lvA = levelsFor<S>(t, speedA);
     if (!posSpl) pickFramesInto<S>(t, S::load(a.in[1] + o), pk);
     F v = readPair<S>(t.data, lvA, ta, pk);
     F speedB = S::zero();

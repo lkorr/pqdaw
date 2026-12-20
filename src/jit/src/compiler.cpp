@@ -1049,12 +1049,15 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
   };
   // PX.5: the module as stage codes. A stage (or pair) function is one; the ramp-mode functions it calls are another,
   // together (so a big stage's ramp-mode copies compile beside it, not after it, and small ones share one object).
-  // Each is keyed by its own IR: its functions cloned into a module of their own, named "f_<i>", the functions they call
-  // in another stage code declared under that code's symbols ("pqs_<key>_<i>": callees are keyed first), written as
-  // bitcode (attributes and metadata included; bitcode round-trips the IR, so different IR never gets one key) + the
-  // options, target, LLVM version, format and executable (detail::cacheKey). A stage code some live (or recently used)
-  // image has already is shared: an edit recompiles only the stages it changed, equal stages of different units compile
-  // once. The others are compiled each to its own object, functions named "pqs_<key>_<i>", linked into a JITDylib of its
+  // Each is keyed by its own IR: SW.J6, one walk over its functions (ir_key.h: types, opcodes, operands, flags,
+  // attributes, metadata; the functions they call in another stage code by that code's key, callees keyed first; no
+  // clone, no bitcode: 20–35 ms an edit of the ticket unit before) + the options, target, LLVM version, format and
+  // executable (detail::cacheKey). A miss is then cloned into a module of its own, functions named "f_<i>", those it
+  // calls in another code declared under that code's symbols ("pqs_<key>_<i>"), and written as bitcode for its compile.
+  // CacheConfig::verify checks the walk against that bitcode (one key with two bitcodes is a mismatch). A stage code
+  // some live (or recently used) image has already is shared: an edit recompiles only the stages it changed (SW.J6:
+  // relocated addressing keeps a stage's IR when only what it addresses moved, codegen.cpp "Relocation record"), equal
+  // stages of different units compile once. The others are compiled each to its own object, functions named "pqs_<key>_<i>", linked into a JITDylib of its
   // own that links the JITDylibs of the codes it calls; on up to four threads while no other compile runs (PX.7: a split
   // global stage's parts are codes of their own, each with its ramp-mode functions).
   struct Group {

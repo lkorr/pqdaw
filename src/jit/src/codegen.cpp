@@ -909,7 +909,7 @@ private:
     rampSpans_.clear();
     if (rampOn) emitRampCall(name + "_ramp0", rampOn);  // the prologue: param_ramp ops, holds
     // PX.7: a big global stage's units run in part functions (planParts), called in order with the block's ramp mode as
-    // their `ramp` argument and the relocation record (relocation(), "Parts" below) as their `vstate`.
+    // their `ramp` argument (SW.J6: and their relocation records, through this function's: emitFnCall).
     const std::vector<std::pair<uint32_t, uint32_t>> parts = vw == 0 ? planParts(split, end) : std::vector<std::pair<uint32_t, uint32_t>>{};
     steady_ = !stageRamps.empty();  // the units' code for blocks in which no ramp moves: no ramp handling
     if (parts.empty()) {
@@ -1123,7 +1123,7 @@ private:
   // to the one before it when below half of that; none (the stage stays one function) when that gives one run. Cuts are
   // made from the start with a fixed threshold, so a change past a part (a device added at the end of the chain) leaves
   // the parts before it as they were. Each part is a function of its own (stage function signature; `ramp` the block's
-  // ramp mode, `vstate` the relocation record), called in order by the stage function: units hand values on through
+  // ramp mode; its relocation record `rec`), called in order by the stage function: units hand values on through
   // memory only (store elimination stores what a later unit reads), so a cut between two units changes no value.
   std::vector<std::pair<uint32_t, uint32_t>> planParts(uint32_t from, uint32_t to) const {
     std::vector<std::pair<uint32_t, uint32_t>> parts;
@@ -1170,16 +1170,18 @@ private:
   // first address of that kind the function uses (relDelta), every other one an offset from it in the IR. So a shift of
   // all of a function's addresses of one kind (the usual edit: everything after the edited device moves by its size)
   // keeps the IR; addresses of one kind moving apart change it (a recompile: never wrong). The kinds: the sleep flags,
-  // the cone flags, the meter flag and words, the solve / call / memo scratch, the alias slots, buffers, the ramp buffers
-  // (allocated after every other buffer), a pair's second-group copies, params, external blocks, and the function's own
-  // pointer-table slots (a range of its own, numbered from 0; host slots as kHostSlotTag entries, resolved per image).
-  // A constant's pattern is one of those slots (an aux pointer, kAuxSlotTag). Fields after kRelFields: per function it
-  // calls, the distance (uint32s, signed) from this record to the callee's. State is addressed absolutely: unchanged
+  // the cone flags, the meter flag and words, the solve / call / memo scratch, the alias slots, the stage's own buffers
+  // (graph schedule.cpp shares a buffer within one stage only), the ramp buffers (allocated after every other buffer), a
+  // pair's second-group copies, external blocks, and the function's own pointer-table slots (a range of its own,
+  // numbered from 0; host slots as kHostSlotTag entries, resolved per image). A constant's pattern is one of those slots
+  // (an aux pointer, kAuxSlotTag). Fields after kRelFields (dynOff, first-use order): a param, or a buffer another stage
+  // uses too, with a field of its own (they move apart from the rest when a device between them goes), and per function
+  // it calls the distance (uint32s, signed) from this record to the callee's. State is addressed absolutely: unchanged
   // nodes keep their state offsets (graph/schedule.h "State layout"). PQ_JIT_RELOCATE=0 (A/B): absolute addresses
   // except in parts (as before SW.J6).
   static constexpr uint32_t kRelSleep = 0, kRelMeterFlag = 1, kRelMeter = 2, kRelSolve = 3, kRelCall = 4, kRelMemo = 5,
-                            kRelRampBuf = 6, kRelSlots = 7, kRelBuf = 8, kRelParam = 9, kRelAlt = 10, kRelAlias = 11,
-                            kRelCone = 12, kRelExt = 13, kRelFields = 14;
+                            kRelRampBuf = 6, kRelSlots = 7, kRelBuf = 8, kRelAlt = 9, kRelAlias = 10, kRelCone = 11,
+                            kRelExt = 12, kRelFields = 13;
   static constexpr unsigned kRecArg = 12;  // StageFn `rec`
   // One function's record while it is generated: its fields' bases (relDelta) and the functions it calls.
   struct FnRec {
