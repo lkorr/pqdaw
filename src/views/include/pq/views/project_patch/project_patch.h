@@ -167,6 +167,9 @@ struct Port {
   // colour beside the pin from the middle zoom level up, the reason on hover of the pin and of the block. Any block,
   // any refusal: nothing here knows what a lane is.
   bool refused = false;
+  // BR20.A: an input a cable from an instrument's In reaches that reads no note signal (Edge::notesRefused): drawn as
+  // the small "!" in the warning colour beside the pin, doc::kNotesRefusal on hover.
+  bool notesRefused = false;
 };
 
 struct Node {
@@ -373,6 +376,9 @@ struct Edge {
   // WI.2: the playback link cut the wire from its compile (ViewContext::wireError; status Refused): drawn in the error
   // colour, the message in its readout. Any kind with a wire (a cut main-path link is a Chain edge).
   bool typeError = false;
+  // BR20.A: Inactive because it runs from an instrument's In into something that reads no note signal
+  // (doc::WireRefusal::Notes): its readout says why, its input carries the "!" (Port::notesRefused).
+  bool notesRefused = false;
   // FD.2 (pq/document/lanes.h): the wire is a lane cable of this many lanes (> 2: the document's estimate); 0: not one.
   // Drawn as a ribbon with its count (circuit::WireStyle::lanes), said in its readout.
   // SL.2: `lanesStereo`: they are stereo lanes (doc::LaneWidths::shapeOf: `lanes` pairs on 2 · lanes channels).

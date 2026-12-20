@@ -897,7 +897,8 @@ void ProjectCanvas::paintNodeOverlay(ui::PaintContext& ctx) {
         paint::text(ctx, ctx.res.uiFonts->small, box, label, th.circuit.cost, ui::TextAlign::Center);
       }
     // BR.K: a tiny "!" beside a group's port where audio stops (Port::deadEnd, from the model): above the pin, on the
-    // side its cables would leave (inputs left of it, outputs right).
+    // side its cables would leave (inputs left of it, outputs right). BR20.A: the same beside an input that a cable from
+    // an instrument's In reaches but that reads no note signal (Port::notesRefused).
     if (text)
       for (uint32_t i = 0; i < pp.nodes.size(); ++i) {
         const Node& n = pp.nodes[i];
@@ -906,7 +907,7 @@ void ProjectCanvas::paintNodeOverlay(ui::PaintContext& ctx) {
         for (uint32_t side = 0; side < 2; ++side) {
           const std::vector<Port>& ports = side == 0 ? n.inputs : n.outputs;
           for (uint32_t k = 0; k < ports.size(); ++k) {
-            if (!ports[k].deadEnd) continue;
+            if (!ports[k].deadEnd && !(side == 0 && ports[k].notesRefused)) continue;  // BR20.A: or a note-less In cable
             const Vec2 c = toDevice(portWorld(i, k, side == 0));
             const int32_t bw = static_cast<int32_t>(std::round(10.0f * us)), bh = static_cast<int32_t>(std::round(12.0f * us));
             const int32_t gap = static_cast<int32_t>(std::round(3.0f * us));
@@ -4611,6 +4612,8 @@ ui::InfoText ProjectCanvas::info() const {
     const std::vector<Port>& ports = p.input ? n.inputs : n.outputs;
     if (p.port < ports.size() && ports[p.port].deadEnd)
       return {"Dead end", (n.kind == NodeKind::Terminal ? !p.input : p.input) ? kDeadEndInputText : kDeadEndOutputText};
+    if (p.input && p.port < ports.size() && ports[p.port].notesRefused)  // BR20.A
+      return {"No note signal", doc::kNotesRefusal};
   }
   if (ui::InfoText t = refusal(); !t.empty()) return t;
   // PB.4: a plugin block (its pins; the whole block where faces are not drawn) says what it is, not "Subcircuit".

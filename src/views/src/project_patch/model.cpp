@@ -103,7 +103,7 @@ struct DocDerived {
   std::unordered_map<uint32_t, uint32_t> graphIndex;
   std::unordered_map<uint32_t, size_t> returnIndex;
   std::unordered_map<uint32_t, std::vector<std::string>> modulatedParams;
-  std::unordered_map<uint32_t, doc::WireStatus> wireStatus;
+  std::unordered_map<uint32_t, doc::WireState> wireStatus;  // (BR20.A: with its reason)
   std::unordered_map<uint32_t, uint32_t> modGraphWire;
   std::unordered_map<uint32_t, const doc::Track*> trackById;
   std::unordered_map<const graph::Patch*, std::unordered_set<std::string_view>> paramsOf;  // (patches of the lowering)
@@ -224,7 +224,7 @@ struct Builder {
   std::unordered_map<uint32_t, uint32_t>& graphIndex;   // track id → graph track
   std::unordered_map<uint32_t, size_t>& returnIndex;    // return track id → its index among the returns
   std::unordered_map<uint32_t, std::vector<std::string>>& modulatedParams;  // device id → params wires drive
-  std::unordered_map<uint32_t, doc::WireStatus>& wireStatus;
+  std::unordered_map<uint32_t, doc::WireState>& wireStatus;
   std::unordered_map<uint32_t, uint32_t>& modGraphWire;  // doc wire id → graph wire index (cross-track)
   std::unordered_map<uint32_t, const doc::Track*>& trackById;
   std::unordered_map<const graph::Patch*, std::unordered_set<std::string_view>>& paramsOf;
@@ -325,7 +325,7 @@ struct Builder {
       for (size_t i = 0; i < low.trackIds.size() && i < ownTracksOf(low); ++i)  // (RT.2: not a shadow)
         graphIndex[low.trackIds[i].value] = static_cast<uint32_t>(i);
       for (size_t i = 0; i < p.returns.size(); ++i) returnIndex[p.returns[i]->id.value] = i;
-      for (const doc::WireState& s : low.wires) wireStatus[s.id.value] = s.status;
+      for (const doc::WireState& s : low.wires) wireStatus[s.id.value] = s;
     }
     {
       auto& trackWires = derived->trackWires;
@@ -369,7 +369,12 @@ struct Builder {
 
   doc::WireStatus statusOf(doc::WireId id) const {
     const auto it = wireStatus.find(id.value);
-    return it == wireStatus.end() ? doc::WireStatus::Inactive : it->second;
+    return it == wireStatus.end() ? doc::WireStatus::Inactive : it->second.status;
+  }
+  // BR20.A: a cable from an instrument's In that carries no note signal (doc::WireRefusal::Notes).
+  bool notesRefused(doc::WireId id) const {
+    const auto it = wireStatus.find(id.value);
+    return it != wireStatus.end() && it->second.reason == doc::WireRefusal::Notes;
   }
 
   // T4.8: the port of `node` a wire end on `device`.`port` uses: the port itself, or on a rack's block for a device
@@ -1887,6 +1892,12 @@ struct Builder {
         e.tapX = *w.tap;
       }
       e.delayed = st == doc::WireStatus::Delayed;
+      // BR20.A: a cable from an instrument's In that carries no note signal: its input says so (Port::notesRefused).
+      if (st == doc::WireStatus::Inactive && notesRefused(w.id)) {
+        e.notesRefused = true;
+        if (toPort >= 0 && static_cast<size_t>(toPort) < out.nodes[b].inputs.size())
+          out.nodes[b].inputs[static_cast<size_t>(toPort)].notesRefused = true;
+      }
       e.voice = (w.fromNoteSource() && fromMidi) || out.nodes[a].instrument || out.nodes[a].notesOut;
       if (const auto it = modGraphWire.find(w.id.value); it != modGraphWire.end()) e.graphWire = it->second;
       e.input = toPort >= 0 && (out.nodes[b].kind != NodeKind::Device || !out.nodes[b].inputs[static_cast<size_t>(toPort)].param);
