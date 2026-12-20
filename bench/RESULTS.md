@@ -2169,4 +2169,4 @@ and dropped: (a) keeping the level lookups (4 gathers + the increment's 1) while
 | 2026-12-19 | SW.J6 | 16-37-20, edit → its JIT image plays, off / on (median of 10) | 135 / 68 → 107 / 61 quiet, 127 / 63 loaded ms | includes the 30 – 45 ms structural compile + debounce |
 | 2026-12-19 | SW.J6 | ticket 23-52-58, JIT compile off / back (median of 6) | 175.8 / 46.6 → 184.0 / 30.1 ms | key on a hit 24.4 → 10.2 ms; the voice stage recompiles either way |
 | 2026-12-19 | SW.J6 | ticket, edit → plays, off / on (median of 6) | 222 / 88 → 228 / 78 ms | loaded machine |
-| 2026-12-19 | SW.J6 | audio: ticket 8 keys / 16-37-20 8 keys | 7.63 → 7.58 / 6.58 → 6.62 % | pinned, min of 5; relocation costs nothing measurable |
+| 2026-12-19 | SW.J6 | audio: ticket 8 keys / 16-37-20 8 keys | 7.63 → 7.58 / 6.58 → 6.62 % | pinned, min of 5; final exe, ticket, min of 7 (loaded machine): PQ_JIT_RELOCATE 0 / 1 8.15 / 8.19, PQ_STAGE_BUFFERS 0 / 1 8.00 / 8.08 % |
