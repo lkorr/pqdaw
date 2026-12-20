@@ -378,7 +378,10 @@ namespace pq::graph {
   // the `pqc dump-schedule` text. Liveness counts reads after an op (solver lhs/rhs/unknown reads after a body,
   // engine voice-output reads at a stage end, a loop's next iteration) as keeping the value past that op;
   // ScheduleOptions::shareBuffers = false gives each value its own buffer (the replay checker, sched_replay.h, compares
-  // the two). Loop sub-block bounds are evaluated in float32 like the runtime.
+  // the two). SW.J6: a buffer is shared within its stage only (a stage starts with no free buffers; a value never takes
+  // a buffer another stage allocated), so each stage's buffers are its own and an edit of one stage moves the others'
+  // together (the JIT keeps their code); +0 – 0.5 % buffer memory on the user's projects. Loop sub-block bounds are
+  // evaluated in float32 like the runtime.
   // OP.5 (schedule.h "Order"; `dsp::inlineForm` in pq/dsp/atoms.h is the one list of what generated code runs inline,
   // read by the scheduler and by codegen): among the ready items of one (stage, class, factor) the order stays with the
   // form of the last item taken (inline, frame by frame / a kernel call), and a stage starts with its ready calls. A
@@ -592,12 +595,15 @@ namespace pq::jit {
 // `dir` is bounded (maxBytes, least recently used out to 3/4). CacheConfig::verify (tests): every hit regenerates the
 // IR and compares its hash. Static asserts on the Schedule structs' sizes make a new field fail to compile in
 // src/jit/src/cache.cpp until the key covers it. PF.4: an entry holds one object per part (format 4); PX.5: one per
-// stage code, with its stage key and the codes it calls (format 8).
+// stage code, with its stage key and the codes it calls (format 8); SW.J6: + the functions' relocation records (format 9).
 // PX.5 stage codes: on a miss the module is cut into stage codes — each stage (or pair) function, and the ramp-mode
-// functions one calls as a second code (so a big stage's ramp copies compile beside it) — each cloned into a module of
-// its own, its functions named "f_<i>", the functions it calls in another code declared under that code's symbols
-// ("pqs_<key>_<i>", callees keyed first), written as bitcode; the stage key = xxh3 of that bitcode + the image key's
-// options / target / LLVM / format / executable (detail::cacheKey), so any IR difference misses. A code whose key a
+// functions one calls as a second code (so a big stage's ramp copies compile beside it). SW.J6: the stage key = a walk
+// over the code's IR (src/jit/src/ir_key.h: types, opcodes, operands, flags, attributes, metadata; a function it calls in
+// another code by that code's key and index, callees keyed first; not value names) + the image key's options / target /
+// LLVM / format / executable (detail::cacheKey), so any IR difference misses; no clone or bitcode on a hit (before: clone
+// + bitcode + hash, 20–35 ms an edit of the ticket unit). A miss is cloned into a module of its own, its functions named
+// "f_<i>", the functions it calls in another code declared under that code's symbols ("pqs_<key>_<i>"), and written as
+// bitcode; CacheConfig::verify checks the walk against it (one key with two bitcodes: a verify mismatch). A code whose key a
 // live StageCode has (Session::stageCodes, weak) is shared; Session::retained keeps the most recently used ones alive up
 // to 32 MiB of objects after their images are gone (an edit swaps the unit to an interpreted image before its JIT
 // compile starts). The rest compile from their bitcode (functions renamed "pqs_<key>_<i>" on reading; largest first,
@@ -607,20 +613,33 @@ namespace pq::jit {
 // across the 30-track fixture's units ≈ 1 % (offsets and constants differ), so a cold open gains nothing; an edit
 // changes the stages that hold what it changed: a constant in the voice code 77 → 37 ms, a device knob (a param) whose
 // image key changed 77 → 9.5 ms, a value edited back 80 → 10 ms; an edit that moves the memory layout (add / remove a
-// device, an equation) changes every stage: as before (+ 1 – 3 %).
+// device, an equation) changed every stage until SW.J6 (below).
 // PX.7 parts: a global stage whose units cost more than GenOptions::partCost (1200 ≈ IR instructions) is cut from its
 // start, with that fixed threshold, into part functions (codegen.h "Parts"; the 30-track fixture's effect chain: 4 of
 // ≈ 1300 – 1700 IR instructions); the stage function keeps the Control regions, the ramp check and prologue, and calls
-// the parts in order (`ramp` = the block's ramp mode, `vstate` = a relocation record on its stack). Each part (with its
+// the parts in order (`ramp` = the block's ramp mode; SW.J6: its record `rec` through the caller's). Each part (with its
 // ramp-mode copies) is a stage code of its own (LSR off: "pq-no-lsr"). A part addresses what moves with the layout past
 // it relative to the record: sleep flags, meter flag / words, buf's tail scratch (solve, call, memo), the ramp buffers
 // (allocated last) and its own pointer-table slots numbered from 0; every function reaches constants' patterns through
 // table slots (kAuxSlotTag: an aux offset, resolved per image in attach; constants are now last in aux), loaded where a
 // call passes them, since constant indices follow the node order. So an effect constant compiles its part + the stage
 // function, and an op added at the end of the chain keeps the parts before it; a device added to the chain still moves
-// every part's buffers (the scheduler puts its LFO and param patterns in the stage before the voices: a stable buffer
-// allocation would be the next step). A new image's objects are linked by one lookup (linkPending). Measured
-// (bench/RESULTS.md, PX.7).
+// every part's buffers (the scheduler puts its LFO and param patterns in the stage before the voices) — SW.J6 below.
+// A new image's objects are linked by one lookup (linkPending). Measured (bench/RESULTS.md, PX.7).
+// SW.J6 relocated addressing (codegen.cpp "Relocation record"): every generated function (stage, pair, ramp-mode, part)
+// takes a 13th StageFn argument `rec`, its relocation record in the image (JitImage::recs_; per stage stageRec_ /
+// pairRec_; a callee's record found through a field of its caller's; GenResult::records, kept in SharedCode and the
+// disk entry). Per kind of address one field holding the function's first address of that kind, the others offsets
+// from it in the IR: its stage's buffers (the scheduler shares buffers within a stage only, so a stage's buffers move
+// together), ramp buffers, a pair's second-group copies, sleep / cone / meter flags and words, solve / call / memo
+// scratch, alias slots, external blocks; fields of their own for each param and each buffer another stage also uses
+// (they move apart when a device between them goes); its own pointer-table range, host slots (records, resources) copied
+// into it per image (kHostSlotTag). State stays absolute (unchanged nodes keep their offsets). So an edit that only moves
+// what a stage addresses (a device switched off or added before or after it) keeps its key; measured on 16-37-20's ten
+// device-off edits: 7 of 10 recompiled all 6 stage codes before, 0 of 10 after (1 – 4 compiled). Cost: none measured
+// (ticket 8 keys, 16-37-20 8 keys: within noise); a pair function holds one more base in its loops (its second-group
+// copies), so the pair chain caps are a tenth lower when relocating (frames stay within 4 KiB). PQ_JIT_RELOCATE=0 /
+// PQ_STAGE_BUFFERS=0: the old addressing / cross-stage buffer sharing (A/B switches).
 //
 // JIT threads (PF.4, survey #5/#7): compiles run concurrently on one Compiler. Shared: the LLJIT (ORC's session and
 // linking layer are thread-safe; each code object has its own JITDylib) and the session state (live codes, counters,
@@ -1510,7 +1529,7 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
 
 ## 4. Data and file formats
 - **Project**: a directory: `project.pqd` (JSON, UTF-8, `"schemaVersion"` first, currently 7 (3 = device chains (T4.1: every track's `"devices"`; 2 → 3 gives every MIDI track the default instrument with new ids); 4 = modulation wires (T4.7); 5 = user devices (T4.4-fix1: a device's own patch text, `"source"`); 6 = racks (T4.8: a device's `"rack"`); 7 = audio (T5.3: `"kind": "audio"` tracks, audio clips tagged `"kind": "audio"`, the top-level `"samples"` table; golden `tests/document/fixtures/audio/project.pqd`)) and ticks at PPQ 221,760, only the current schema loads (AU.2); layout in `pq/document/serialize.h` and the golden `tests/document/fixtures/full/project.pqd`: ticks and ids as integers, rationals as `"n/d"`, floating point as shortest round-trip numbers, embedded tuning definitions), `patches/*.pqp`, `samples/` (T5.8: samples are referenced where they are; Collect All and Save copies the used ones into `samples/imported/`), `cache/`.
-- **JIT cache entries** (T1b.4, `src/jit/src/cache.cpp`): `<32 hex digits of the key>.pqjit` in the user cache or the AOT seed: a 64-byte header (magic `PQJITCCH`, format version, key, payload size, xxh3-128 of the payload), then the stage function names, the pointer-table description (host slots, kernel offsets into the executable), the IR hash (verify), statistics and the COFF objects (PX.5, format 8: one per stage code, each with its stage key, IR instruction count and the objects of the codes it calls). Valid only for the executable that wrote it (its file hash is part of the key). Deletable at any time.
+- **JIT cache entries** (T1b.4, `src/jit/src/cache.cpp`): `<32 hex digits of the key>.pqjit` in the user cache or the AOT seed: a 64-byte header (magic `PQJITCCH`, format version, key, payload size, xxh3-128 of the payload), then the stage function names, the pointer-table description (host slots, kernel offsets into the executable), the IR hash (verify), statistics and the COFF objects (PX.5, format 8: one per stage code, each with its stage key, IR instruction count and the objects of the codes it calls; SW.J6, format 9: + the functions' relocation records and where each stage's start; host slots in the functions' table ranges). Valid only for the executable that wrote it (its file hash is part of the key). Deletable at any time.
 - **Browser index** (T5.9, `pq/library/index_file.h`): `%LOCALAPPDATA%\pqdaw\library\index.pqi` (64-byte header: magic `PQLIBIDX`, version, snapshot sequence, counts, payload size and hash; then the places and every column of the index as raw 8-byte-aligned arrays and the string pool; written atomically at most every 5 s after changes) and `index.pqj` (the journal since that snapshot: `PQLIBJNL` header with the snapshot's sequence, then hashed records of relisted directories; a torn tail is dropped). Both are a cache: deletable, rebuilt by the next scan. `tags.json` next to them is user data (colour collections and free tags keyed by volume serial + NTFS file ID, path + size as the fallback).
 - **User library files** (T5.11, `pq/document/library_files.h`): one JSON format per kind, written and read by the project serializer's own device / clip / sample / tuning code (same strict reader, same `"schemaVersion"`; library files start at 7), each `{"format": "<kind>", "schemaVersion", "name", …}`: `.pqpreset` (`"devices"`: one device — a stock device's values, a user device with its `"source"`, or a rack with its nested chains, mappings, macro names and variations; the device object comes right after the name, so `"kind"` / `"rack"` sit in the first 4 KiB the indexer sniffs, Q153), `.pqdevice` (a user device: `"kind"`, `"patch"` (the stock patch it was forked from), `"origin"` (that stock file relative to `stdlib/`, so its imports resolve), `"source"` lines, optional `"panel"` lines), `.pqtuning` (`"colour"`, `"def"`: EDO / MOS / Scala exactly as a project embeds a main tuning), `.pqwavetable` (WT.7: `"table"`: a Wavetable instance's data value, checked by `meta::wavetableDataProblem`; `doc::WavetableFile`), `.pqclip` (`"clip"`: a note or audio clip; an audio clip carries its one `"samples"` entry, its path relative to the .pqclip's folder when the file lies below it). A clip assigned to a main tuning is written with that tuning as a private one. Ids in a file are the saved entity's; loading gives fresh ids (`ops::cloneDevice`, `ops::placeClip`). The User Library (`Documents\pqdaw\User Library`) holds `Presets/<Device>/`, `Defaults/<Device>.pqpreset`, `Racks/`, `Devices/`, `Tunings/`, `Clips/` (+ `Clips/Samples/`), `Samples/`, `Wavetables/` (WT.7: the Wavetable face's User tables, `views::Library::userWavetables` / `saveWavetable` / `deleteWavetable`); `<Device>` is the device's display name, which also names a preset's device without reading the file (`views::Library::presetPatch`).
 - **Drag-out files** (T5.12; MF.3: MIDI clips as `<clip name>.mid` in the last Export MIDI mode): audio clips dragged to Explorer are rendered to `%TEMP%\pqdaw\dragout\<clip name>.wav` (32-bit float, or 24-bit PCM with the `views.dragOut24Bit` preference; `PQ_DRAGOUT_DIR` overrides the folder for tests), emptied at start and at exit.

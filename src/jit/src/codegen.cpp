@@ -198,6 +198,35 @@ public:
                            {}};
       }
     res_.pairFunctions.assign(s_.stages.size(), {});
+    // SW.J6: which buffers one stage's ops use alone (stageLocal).
+    bufOwner_.assign(s_.buffers.size(), g::kNone);
+    {
+      constexpr uint32_t kMany = g::kNone - 1;
+      auto mark = [&](const g::Operand& o, uint32_t k) {
+        if (o.kind != g::Operand::Kind::Buffer || o.index >= bufOwner_.size()) return;
+        uint32_t& w = bufOwner_[o.index];
+        w = w == g::kNone || w == k ? k : kMany;
+      };
+      for (uint32_t k = 0; k < s_.stages.size(); ++k) {
+        const g::Stage& st = s_.stages[k];
+        for (uint32_t i = st.firstOp; i < st.firstOp + st.numOps && i < s_.ops.size(); ++i) {
+          for (const g::Operand& o : s_.inputs(s_.ops[i])) mark(o, k);
+          for (const g::Operand& o : s_.outputsOf(s_.ops[i])) mark(o, k);
+        }
+        for (uint32_t r = st.firstRegion; r < st.firstRegion + st.numRegions; ++r)
+          for (uint32_t q = s_.regions[r].firstSolve; q < s_.regions[r].firstSolve + s_.regions[r].numSolves; ++q) {
+            const g::SolveBlock& sb = s_.solves[q];
+            for (uint32_t u = sb.firstUnknown; u < sb.firstUnknown + sb.numUnknowns; ++u) {
+              mark(s_.unknowns[u].value, k);
+              mark(s_.unknowns[u].init, k);
+            }
+            for (uint32_t e = sb.firstEquation; e < sb.firstEquation + sb.numEquations; ++e) {
+              mark(s_.equations[e].lhs, k);
+              mark(s_.equations[e].rhs, k);
+            }
+          }
+      }
+    }
     for (uint32_t k = 0; k < s_.stages.size(); ++k) {
       const g::Stage& st = s_.stages[k];
       const bool voice = st.poly == g::Poly::Voice;
@@ -208,6 +237,29 @@ public:
         stageFunction(name + "_pair", k, 16);
         res_.pairFunctions[k] = name + "_pair";
       }
+    }
+    // SW.J6: the records, one after another in the order the functions were generated (a callee's after its caller's).
+    std::unordered_map<std::string, uint32_t> recAt;
+    for (const FnRec& r : recs_) {
+      const auto at = static_cast<uint32_t>(res_.records.size());
+      recAt.emplace(r.name, at);
+      for (uint32_t f = 0; f < kRelFields; ++f) res_.records.push_back(static_cast<uint32_t>(r.base[f]));
+      for (const auto& [v, callee] : r.dyn) res_.records.push_back(static_cast<uint32_t>(v));
+    }
+    for (const FnRec& r : recs_) {
+      const uint32_t at = recAt.at(r.name);
+      for (size_t q = 0; q < r.dyn.size(); ++q) {
+        if (r.dyn[q].second.empty()) continue;
+        const auto it = recAt.find(r.dyn[q].second);
+        if (it == recAt.end()) return Error{ErrorCode::Unknown, "jit: a called function was never generated: " + r.dyn[q].second, {}};
+        res_.records[at + kRelFields + q] = static_cast<uint32_t>(static_cast<int32_t>(it->second) - static_cast<int32_t>(at));
+      }
+    }
+    res_.stageRecords.assign(s_.stages.size(), 0);
+    res_.pairRecords.assign(s_.stages.size(), 0);
+    for (uint32_t k = 0; k < s_.stages.size(); ++k) {
+      res_.stageRecords[k] = recAt.at(res_.stageFunctions[k]);
+      if (!res_.pairFunctions[k].empty()) res_.pairRecords[k] = recAt.at(res_.pairFunctions[k]);
     }
     for (uint32_t i = 0; i < s_.ops.size(); ++i) (inline_[i] ? res_.inlinedOps : res_.calledOps) += 1;
     for (uint32_t r = 0; r < s_.regions.size(); ++r)
@@ -260,7 +312,10 @@ private:
            !frameCalls(st);
   }
   uint32_t pairChainCap(const g::Stage& st) const noexcept {
-    return stageChecksRamps(st) && !pairCanBail(st) ? kMaxPairChainCostWithRamps : kMaxPairChainCost;
+    const uint32_t cap = stageChecksRamps(st) && !pairCanBail(st) ? kMaxPairChainCostWithRamps : kMaxPairChainCost;
+    // SW.J6: relocated, a pair function holds one base more in its loops (its second-group copies move apart from its
+    // buffers): a tenth less per chain keeps its frame within 4 KiB (the OP.5 chain test: 4088 → 4168 bytes at 320).
+    return relocOn_ ? cap - cap / 10 : cap;
   }
   // TX.smooth: a pair function of a stage with checked ramps (TX.smooth-fix1: non-static sources) hands a block in
   // which one moves back to the host (which then runs the two groups one by one) when everything before its ramp check
@@ -753,6 +808,7 @@ private:
   // vw: the voice width of a voice stage's function (1 scalar lanes, 8 a group, 16 a pair); 0 for a global stage.
   void stageFunction(const std::string& name, uint32_t k, unsigned vw) {
     const g::Stage& st = s_.stages[k];
+    curStage_ = k;
     // The kernel-call pointer arrays are sized for this stage's calls only (an inline op never uses them): the
     // M1 review's 1200-input mux sized them at 2 × 9.6 KB for every stage, a frame that needs __chkstk probes.
     uint32_t maxOperands = 1;
@@ -822,11 +878,16 @@ private:
     const bool dispatch = !bail && !checked.empty();
     beginFunction(name, llvm::Function::ExternalLinkage, maxOperands);
     // CX.3: every pass output's slot points at its own buffer until its op hands on its input (emitCallHalfBody).
+    // SW.J6: the pass outputs of this stage's ops (another stage's pass op sets its own slot whenever it runs; this
+    // stage's code then depends on its own ops only).
     if (voice_)
-      for (uint32_t b = 0; b < L_.aliasSlot.size(); ++b)
-        if (L_.aliasSlot[b] != g::kNone)
-          for (unsigned h = 0; h < (vw == 16 ? 2u : 1u); ++h)
-            B_.CreateAlignedStore(B_.CreateConstInBoundsGEP1_64(f32_, buf_, bufOffset(b, h)), aliasSlotPtr(b, h), llvm::Align(8));
+      for (const uint32_t i : s_.passOps) {
+        if (i < st.firstOp || i >= st.firstOp + st.numOps) continue;
+        for (const g::Operand& o : s_.outputsOf(s_.ops[i]))
+          if (o.kind == g::Operand::Kind::Buffer && aliased(o.index))
+            for (unsigned h = 0; h < (vw == 16 ? 2u : 1u); ++h)
+              B_.CreateAlignedStore(bufHalfPtr(o.index, h, B_), aliasSlotPtr(o.index, h), llvm::Align(8));
+      }
     if (vw == 16 && !lateStage) stagePairState(true);
     emitRegions(st.firstRegion, ctrlEnd);
     // DQ.1a: the stage's voice cones, decided by the host for this group once its Control region has run.
@@ -848,28 +909,14 @@ private:
     rampSpans_.clear();
     if (rampOn) emitRampCall(name + "_ramp0", rampOn);  // the prologue: param_ramp ops, holds
     // PX.7: a big global stage's units run in part functions (planParts), called in order with the block's ramp mode as
-    // their `ramp` argument and the relocation record (relocation(), "Parts" below) as their `vstate`.
+    // their `ramp` argument (SW.J6: and their relocation records, through this function's: emitFnCall).
     const std::vector<std::pair<uint32_t, uint32_t>> parts = vw == 0 ? planParts(split, end) : std::vector<std::pair<uint32_t, uint32_t>>{};
     steady_ = !stageRamps.empty();  // the units' code for blocks in which no ramp moves: no ramp handling
-    std::vector<llvm::StoreInst*> slotStores;  // per part: its first pointer-table slot (known once it is generated)
     if (parts.empty()) {
       emitUnits(name, split, end, rampOn);
     } else {
       Value* rampMode = rampOn ? B_.CreateZExt(rampOn, i32_) : static_cast<Value*>(c32(0));
-      llvm::AllocaInst* rec;
-      {
-        llvm::IRBuilder<> eb(entryTerm_);
-        rec = eb.CreateAlloca(llvm::ArrayType::get(i32_, kRelFields));
-        rec->setAlignment(llvm::Align(16));
-        for (uint32_t f = 0; f < kRelFields; ++f)
-          if (f != kRelSlots)
-            eb.CreateAlignedStore(c32(relAbs(f)), eb.CreateConstInBoundsGEP2_32(rec->getAllocatedType(), rec, 0, f), llvm::Align(4));
-      }
-      for (size_t q = 0; q < parts.size(); ++q) {
-        slotStores.push_back(B_.CreateAlignedStore(c32(0), B_.CreateConstInBoundsGEP2_32(rec->getAllocatedType(), rec, 0, kRelSlots),
-                                                   llvm::Align(4)));
-        emitFnCall(name + "_part" + std::to_string(q), rampMode, rec);
-      }
+      for (size_t q = 0; q < parts.size(); ++q) emitFnCall(name + "_part" + std::to_string(q), rampMode);
     }
     steady_ = false;
     if (vw == 16) stagePairState(false);
@@ -905,13 +952,10 @@ private:
       }
     };
     rampFunctions(0);
-    // PX.7 parts: each with its ramp-mode copies right after it, so its pointer-table slots are one range (kRelSlots).
+    // PX.7 parts: each with its ramp-mode copies right after it (relocated addressing even when PQ_JIT_RELOCATE=0).
     for (size_t q = 0; q < parts.size(); ++q) {
       const size_t spans0 = rampSpans_.size();
-      rel_ = true;
-      partSlots_.clear();
-      partSlotBase_ = static_cast<uint32_t>(tab_.ptrs().size());
-      slotStores[q]->setOperand(0, c32(partSlotBase_));
+      part_ = true;
       const std::string part = name + "_part" + std::to_string(q);
       beginFunction(part, llvm::Function::InternalLinkage, maxOperands);
       gainTarget_.clear();
@@ -923,7 +967,7 @@ private:
       B_.CreateRetVoid();
       for (const uint32_t r : heldRamps) unitHeld_[r] = 1;
       rampFunctions(spans0);
-      rel_ = false;
+      part_ = false;
       res_.partFunctions.push_back(part);
     }
     unitHeld_.assign(s_.ramps.size(), 0);
@@ -995,18 +1039,25 @@ private:
   // captures(none) (it keeps no copy past its return: only kernel argument blocks on its stack): a call that captured
   // the stage's noalias arguments would weaken alias analysis in the whole stage function, ramp-free path included
   // (measured: fm_osc x8's loop spilled more and ran 25 % slower).
-  void emitRampFnCall(const std::string& fn) { emitFnCall(fn, nullptr, nullptr); }
-  // PX.7: ... or of a part function `fn`, with `ramp` (i32) as its ramp argument and the relocation record `rec` as its
-  // vstate (null: this function's own).
-  void emitFnCall(const std::string& fn, Value* ramp, Value* rec) {
+  void emitRampFnCall(const std::string& fn) { emitFnCall(fn, nullptr); }
+  // PX.7: ... or of a part function `fn`, with `ramp` (i32) as its ramp argument. SW.J6: the callee's relocation record
+  // is found through this function's (a field holding the distance between the two, filled in by run()).
+  void emitFnCall(const std::string& fn, Value* ramp) {
     llvm::Function* f = llvm::Function::Create(F_->getFunctionType(), llvm::Function::ExternalLinkage, fn, M_);
     std::vector<Value*> args;
     for (llvm::Argument& a : F_->args()) args.push_back(&a);
-    if (rec) args[3] = rec;
     if (ramp) args[11] = ramp;
+    {
+      std::vector<std::pair<uint64_t, std::string>>& dyn = recs_[curRec_].dyn;
+      const auto q = static_cast<uint32_t>(dyn.size());
+      dyn.emplace_back(0, fn);
+      Value* d = B_.CreateAlignedLoad(i32_, B_.CreateConstInBoundsGEP1_64(i32_, rec_, kRelFields + q), llvm::Align(4));
+      llvm::cast<llvm::LoadInst>(d)->setMetadata(llvm::LLVMContext::MD_invariant_load, llvm::MDNode::get(C_, {}));
+      args[kRecArg] = B_.CreateInBoundsGEP(i32_, rec_, B_.CreateSExt(d, i64_));
+    }
     llvm::CallInst* c = B_.CreateCall(f, args);
     c->setDoesNotThrow();
-    for (unsigned a = 0; a < 7; ++a) {
+    for (unsigned a : {0u, 1u, 2u, 3u, 4u, 5u, 6u, kRecArg}) {
       f->addParamAttr(a, llvm::Attribute::getWithCaptureInfo(C_, llvm::CaptureInfo::none()));
       c->addParamAttr(a, llvm::Attribute::getWithCaptureInfo(C_, llvm::CaptureInfo::none()));
     }
@@ -1072,7 +1123,7 @@ private:
   // to the one before it when below half of that; none (the stage stays one function) when that gives one run. Cuts are
   // made from the start with a fixed threshold, so a change past a part (a device added at the end of the chain) leaves
   // the parts before it as they were. Each part is a function of its own (stage function signature; `ramp` the block's
-  // ramp mode, `vstate` the relocation record), called in order by the stage function: units hand values on through
+  // ramp mode; its relocation record `rec`), called in order by the stage function: units hand values on through
   // memory only (store elimination stores what a later unit reads), so a cut between two units changes no value.
   std::vector<std::pair<uint32_t, uint32_t>> planParts(uint32_t from, uint32_t to) const {
     std::vector<std::pair<uint32_t, uint32_t>> parts;
@@ -1112,40 +1163,84 @@ private:
     return c;
   }
 
-  // Relocation record (PX.7): what a part function addresses relative to values its stage function passes, so the
-  // part's IR does not change when the layout moves past it: the sleep flags, meter flag and words, the
-  // buffer tail (solve / call / memo scratch), the ramp buffers (allocated after every other buffer) and the part's own
-  // pointer-table slots (a range of its own, numbered from 0). A constant's pattern is one of those slots (an aux
-  // pointer, kAuxSlotTag): the constants' indices follow the patch's node order, so a constant added anywhere moves the
-  // later ones. Buffers before the ramps, state, params and host slots are addressed as before (a change past the part
-  // leaves them where they were).
+  // Relocation record (PX.7 parts; SW.J6 every function): what a function addresses relative to a base its record holds
+  // (StageFn `rec`, the image's per function), so its IR does not change when the layout moves around it: an edit
+  // elsewhere in the unit (a device switched off, a param or buffer fewer before this stage) leaves the function's code
+  // as it was, and the compiler shares it (compiler.cpp, by IR key). Per kind of address one field; its base is the
+  // first address of that kind the function uses (relDelta), every other one an offset from it in the IR. So a shift of
+  // all of a function's addresses of one kind (the usual edit: everything after the edited device moves by its size)
+  // keeps the IR; addresses of one kind moving apart change it (a recompile: never wrong). The kinds: the sleep flags,
+  // the cone flags, the meter flag and words, the solve / call / memo scratch, the alias slots, the stage's own buffers
+  // (graph schedule.cpp shares a buffer within one stage only), the ramp buffers (allocated after every other buffer), a
+  // pair's second-group copies, external blocks, and the function's own pointer-table slots (a range of its own,
+  // numbered from 0; host slots as kHostSlotTag entries, resolved per image). A constant's pattern is one of those slots
+  // (an aux pointer, kAuxSlotTag). Fields after kRelFields (dynOff, first-use order): a param, or a buffer another stage
+  // uses too, with a field of its own (they move apart from the rest when a device between them goes), and per function
+  // it calls the distance (uint32s, signed) from this record to the callee's. State is addressed absolutely: unchanged
+  // nodes keep their state offsets (graph/schedule.h "State layout"). PQ_JIT_RELOCATE=0 (A/B): absolute addresses
+  // except in parts (as before SW.J6).
   static constexpr uint32_t kRelSleep = 0, kRelMeterFlag = 1, kRelMeter = 2, kRelSolve = 3, kRelCall = 4, kRelMemo = 5,
-                            kRelRampBuf = 6, kRelSlots = 7, kRelFields = 8;
-  uint64_t relAbs(uint32_t f) const noexcept {
-    switch (f) {
-      case kRelSleep: return L_.sleepOff;
-      case kRelMeterFlag: return L_.meterFlagOff;
-      case kRelMeter: return L_.meterOff;
-      case kRelSolve: return L_.solveOff;
-      case kRelCall: return L_.callOff;
-      case kRelMemo: return L_.memoOff;
-      case kRelRampBuf: return rampZone_ < L_.bufOff.size() ? L_.bufOff[rampZone_] : 0;
-      default: return partSlotBase_;
+                            kRelRampBuf = 6, kRelSlots = 7, kRelBuf = 8, kRelAlt = 9, kRelAlias = 10, kRelCone = 11,
+                            kRelExt = 12, kRelFields = 13;
+  static constexpr unsigned kRecArg = 12;  // StageFn `rec`
+  // One function's record while it is generated: its fields' bases (relDelta) and the functions it calls.
+  struct FnRec {
+    std::string name;
+    uint64_t base[kRelFields] = {};
+    // Fields after kRelFields, in first-use order: an address of its own (a param, a buffer another stage also uses),
+    // or (a name) the distance to a callee's record.
+    std::vector<std::pair<uint64_t, std::string>> dyn;
+  };
+  // i64: a field after kRelFields that holds the address `abs` itself (`key`: what it addresses; loaded here, so LICM
+  // hoists it with what reads through it), for addresses that do not move together with others of their kind: a param
+  // (a device's params are removed with it, so the params of the devices around it move apart) and a buffer other
+  // stages use too (the stages' buffers move apart when one stage changes, graph schedule.cpp "SW.J6").
+  Value* dynOff(uint64_t key, uint64_t abs, llvm::IRBuilderBase& b) {
+    std::vector<std::pair<uint64_t, std::string>>& dyn = recs_[curRec_].dyn;
+    const auto [it, fresh] = dynAt_.try_emplace(key, kRelFields + static_cast<uint32_t>(dyn.size()));
+    if (fresh) dyn.emplace_back(abs, std::string());
+    auto* v = b.CreateAlignedLoad(i32_, b.CreateConstInBoundsGEP1_64(i32_, rec_, it->second), llvm::Align(4));
+    v->setMetadata(llvm::LLVMContext::MD_invariant_load, llvm::MDNode::get(C_, {}));
+    return b.CreateZExt(v, i64_);
+  }
+  static constexpr uint64_t kDynParam = uint64_t{1} << 40, kDynBuf = uint64_t{2} << 40;
+  // Buffer b is used by ops of the current stage only (its address moves with the stage's other buffers).
+  bool stageLocal(uint32_t b) const noexcept { return b < bufOwner_.size() && bufOwner_[b] == curStage_; }
+  // abs − field f's base (set by the function's first use of f).
+  int64_t relDelta(uint32_t f, uint64_t abs) {
+    if (!relSet_[f]) {
+      relSet_[f] = true;
+      recs_[curRec_].base[f] = abs;
     }
+    return static_cast<int64_t>(abs) - static_cast<int64_t>(recs_[curRec_].base[f]);
   }
-  // i64: field f of the relocation record (a part function; loaded once, in the entry block).
-  Value* relOff(uint32_t f) {
-    if (relVal_[f]) return relVal_[f];
-    llvm::IRBuilder<> eb(entryTerm_);
-    Value* v = eb.CreateAlignedLoad(i32_, eb.CreateConstInBoundsGEP1_64(i32_, vstate_, f), llvm::Align(4));
-    llvm::cast<llvm::LoadInst>(v)->setMetadata(llvm::LLVMContext::MD_invariant_load, llvm::MDNode::get(C_, {}));
-    relVal_[f] = eb.CreateZExt(v, i64_);
-    return relVal_[f];
+  // i64: field f of the relocation record, loaded at `b`'s insert point (invariant: CSE joins the loads and LICM hoists
+  // them with what they address; loaded once in the entry block, every field used was a value live across the whole
+  // function, spilled: the OP.5 chain test's pair frame went past 4 KiB). kRelSlots: once, in the entry block (the
+  // table loads it feeds are there).
+  Value* relOff(uint32_t f, llvm::IRBuilderBase& b) {
+    if (f == kRelSlots) {
+      if (relVal_[f]) return relVal_[f];
+      llvm::IRBuilder<> eb(entryTerm_);
+      return relVal_[f] = loadField(f, eb);
+    }
+    return loadField(f, b);
   }
-  // base (buf or aux) + relocated field f + delta floats.
-  Value* relPtr(Value* base, uint32_t f, uint64_t delta, llvm::IRBuilderBase& b) {
-    if (!rel_) return b.CreateConstInBoundsGEP1_64(f32_, base, relAbs(f) + delta);
-    return b.CreateConstInBoundsGEP1_64(f32_, b.CreateInBoundsGEP(f32_, base, relOff(f)), delta);
+  Value* loadField(uint32_t f, llvm::IRBuilderBase& b) {
+    auto* v = b.CreateAlignedLoad(i32_, b.CreateConstInBoundsGEP1_64(i32_, rec_, f), llvm::Align(4));
+    v->setMetadata(llvm::LLVMContext::MD_invariant_load, llvm::MDNode::get(C_, {}));
+    return b.CreateZExt(v, i64_);
+  }
+  // `root` (buf, aux, ext) + the address `abs` (elements of `elem`), of kind f.
+  Value* relGep(llvm::Type* elem, Value* root, uint32_t f, uint64_t abs, llvm::IRBuilderBase& b) {
+    if (!rel_) return b.CreateConstInBoundsGEP1_64(elem, root, abs);
+    const int64_t d = relDelta(f, abs);
+    return b.CreateInBoundsGEP(elem, b.CreateInBoundsGEP(elem, root, relOff(f, b)), llvm::ConstantInt::getSigned(i64_, d));
+  }
+  Value* relPtr(Value* root, uint32_t f, uint64_t abs, llvm::IRBuilderBase& b) { return relGep(f32_, root, f, abs, b); }
+  // idx + delta (an offset from a relocated base may be negative: no unsigned-wrap promise then).
+  Value* addOff(Value* idx, int64_t d, llvm::IRBuilderBase& b) {
+    return b.CreateAdd(idx, llvm::ConstantInt::getSigned(i64_, d), "", d >= 0, true);
   }
   // PX.7: a constant's pattern (aux) through a pointer-table slot (kAuxSlotTag), loaded where it is used: the constants'
   // indices follow the patch's node order (graph schedule constOperand), so a constant added anywhere moves the later
@@ -1156,10 +1251,8 @@ private:
     Value* base = tabArg_;
     uint32_t slot;
     if (rel_) {
-      const auto [it, fresh] = partSlots_.try_emplace(p, static_cast<uint32_t>(tab_.ptrs().size()) - partSlotBase_);
-      if (fresh) tab_.ptrs().push_back(p);
-      slot = it->second;
-      base = b.CreateInBoundsGEP(ptr_, tabArg_, relOff(kRelSlots));
+      slot = ownSlot(p);
+      base = b.CreateInBoundsGEP(ptr_, tabArg_, relOff(kRelSlots, b));
     } else {
       slot = tab_.slot(p);
     }
@@ -1167,11 +1260,31 @@ private:
     ld->setMetadata(llvm::LLVMContext::MD_invariant_load, llvm::MDNode::get(C_, {}));
     return ld;
   }
-  // A buffer that is not per group: where its offsets count from (buf, or in a part the ramp buffers' base), and its
-  // offset from there.
-  std::pair<Value*, uint64_t> bufRoot(uint32_t b, uint64_t off, llvm::IRBuilderBase& bld) {
-    if (!rel_ || b < rampZone_) return {buf_, off};
-    return {bld.CreateInBoundsGEP(f32_, buf_, relOff(kRelRampBuf)), off - L_.bufOff[rampZone_]};
+  // A buffer that is not per group (its half h: a pair's second-group copy, HostLayout::altOff): where its address counts
+  // from (buf, or relocated: the buffers', ramp buffers' or second copies' base) and its offset from there.
+  std::pair<Value*, int64_t> bufRoot(uint32_t b, unsigned h, llvm::IRBuilderBase& bld) {
+    const uint64_t off = bufOffset(b, h);
+    if (!rel_) return {buf_, static_cast<int64_t>(off)};
+    if (!stageLocal(b))
+      return {bld.CreateInBoundsGEP(f32_, buf_, dynOff(kDynBuf | uint64_t{b} << 1 | h, off, bld)), 0};
+    const uint32_t f = off != L_.bufOff[b] ? kRelAlt : b >= rampZone_ ? kRelRampBuf : kRelBuf;
+    const int64_t d = relDelta(f, off);
+    return {bld.CreateInBoundsGEP(f32_, buf_, relOff(f, bld)), d};
+  }
+  // Its address (frame 0).
+  Value* bufHalfPtr(uint32_t b, unsigned h, llvm::IRBuilderBase& bld) {
+    const auto [root, d] = bufRoot(b, h, bld);
+    return bld.CreateInBoundsGEP(f32_, root, llvm::ConstantInt::getSigned(i64_, d));
+  }
+  // A pointer-table slot of this function's own range (relocated: kRelSlots), its number in the range.
+  uint32_t ownSlot(const void* p) {
+    const auto [it, fresh] = fnSlots_.try_emplace(p, static_cast<uint32_t>(tab_.ptrs().size()) - fnSlotBase_);
+    if (fresh) tab_.ptrs().push_back(p);
+    if (!relSet_[kRelSlots]) {
+      relSet_[kRelSlots] = true;
+      recs_[curRec_].base[kRelSlots] = fnSlotBase_;
+    }
+    return it->second;
   }
 
   // Regions [from, to) of the current stage: memo regions, chains, sleeping segments, the cost meter.
@@ -1203,7 +1316,7 @@ private:
 
   llvm::Function* beginFunction(const std::string& name, llvm::Function::LinkageTypes linkage, uint32_t maxOperands) {
     llvm::FunctionType* ty = llvm::FunctionType::get(
-        void_, {ptr_, ptr_, ptr_, ptr_, ptr_, ptr_, ptr_, i32_, i32_, i32_, i32_, i32_}, false);
+        void_, {ptr_, ptr_, ptr_, ptr_, ptr_, ptr_, ptr_, i32_, i32_, i32_, i32_, i32_, ptr_}, false);
     F_ = M_.getFunction(name);  // declared by a call (emitUnits, emitRampCall), or new
     if (F_ && F_->isDeclaration()) {
       F_->setLinkage(linkage);
@@ -1211,11 +1324,19 @@ private:
     } else {
       F_ = llvm::Function::Create(ty, linkage, name, M_);
     }
-    for (unsigned a = 0; a < 7; ++a) F_->addParamAttr(a, llvm::Attribute::NoAlias);
-    for (unsigned a : {1u, 5u, 6u}) F_->addParamAttr(a, llvm::Attribute::ReadOnly);
+    for (unsigned a : {0u, 1u, 2u, 3u, 4u, 5u, 6u, kRecArg}) F_->addParamAttr(a, llvm::Attribute::NoAlias);
+    for (unsigned a : {1u, 5u, 6u, kRecArg}) F_->addParamAttr(a, llvm::Attribute::ReadOnly);
     F_->addFnAttr(llvm::Attribute::NoUnwind);
     F_->addFnAttr("no-builtins");  // no memset/memcpy calls the JIT would have to resolve
-    if (rel_) F_->addFnAttr("pq-no-lsr");  // PX.7: a part of a long global stage (compiler.cpp SmallFunctionLsr)
+    if (part_) F_->addFnAttr("pq-no-lsr");  // PX.7: a part of a long global stage (compiler.cpp SmallFunctionLsr)
+    // SW.J6: its relocation record and pointer-table range (relocated addressing: every function unless switched off).
+    rel_ = part_ || relocOn_;
+    curRec_ = static_cast<uint32_t>(recs_.size());
+    recs_.push_back(FnRec{name, {}, {}});
+    std::fill(std::begin(relSet_), std::end(relSet_), false);
+    dynAt_.clear();
+    fnSlots_.clear();
+    fnSlotBase_ = static_cast<uint32_t>(tab_.ptrs().size());
     if (!o_.cpu.empty()) F_->addFnAttr("target-cpu", o_.cpu);
     if (!o_.features.empty()) F_->addFnAttr("target-features", o_.features);
     Vx::kMasks() = o_.features.find("+avx512vl") != std::string::npos;  // comparisons as k-register predicates
@@ -1247,7 +1368,8 @@ private:
     group32_ = &*arg++;
     Value* group1_32 = &*arg++;
     Value* lane32 = &*arg++;
-    rampArg_ = &*arg;
+    rampArg_ = &*arg++;
+    rec_ = &*arg;
     llvm::BasicBlock* entry = llvm::BasicBlock::Create(C_, "entry", F_);
     llvm::BasicBlock* start = llvm::BasicBlock::Create(C_, "start", F_);
     B_.SetInsertPoint(entry);
@@ -1272,7 +1394,7 @@ private:
       group64_ = eb.CreateZExt(group32_, i64_);
       group1_64_ = eb.CreateZExt(group1_32, i64_);
       lane64_ = eb.CreateZExt(lane32, i64_);
-      meterOn_ = eb.CreateICmpNE(eb.CreateAlignedLoad(i32_, relPtr(aux_, kRelMeterFlag, 0, eb),
+      meterOn_ = eb.CreateICmpNE(eb.CreateAlignedLoad(i32_, relPtr(aux_, kRelMeterFlag, L_.meterFlagOff, eb),
                                                       llvm::Align(4)),
                                  c32(0));
       kargs_ = eb.CreateAlloca(kargsTy_);
@@ -1308,7 +1430,7 @@ private:
     B_.CreateCondBr(meterOn_, on, cont);
     B_.SetInsertPoint(on);
     Value* t1 = B_.CreateIntrinsic(i64_, llvm::Intrinsic::readcyclecounter, llvm::ArrayRef<Value*>{});
-    Value* p = B_.CreateConstInBoundsGEP1_64(i64_, relPtr(buf_, kRelMeter, 0, B_), 2 * uint64_t{region});
+    Value* p = relPtr(buf_, kRelMeter, L_.meterOff + 4 * uint64_t{region}, B_);  // (two uint64 per region)
     Value* old = B_.CreateAlignedLoad(i64_, p, llvm::Align(8));
     B_.CreateAlignedStore(B_.CreateAdd(old, B_.CreateSub(t1, t0)), p, llvm::Align(8));
     Value* q = B_.CreateConstInBoundsGEP1_64(i64_, p, 1);  // how often it was timed (the meter subtracts the TSC reads)
@@ -1330,13 +1452,13 @@ private:
     if (!s_.buffers[b].perGroup) {
       llvm::IRBuilderBase& bld = at ? *at : B_;
       if (aliased(b)) return aliasBase(b, h, bld);
-      const auto [root, off] = bufRoot(b, bufOffset(b, h), bld);
-      return bld.CreateConstInBoundsGEP1_64(f32_, root, off);
+      return bufHalfPtr(b, h, bld);
     }
     auto it = bufBase_.find(b * 2 + h);
     if (it != bufBase_.end()) return it->second;
     llvm::IRBuilder<> eb(entryTerm_);
-    Value* p = eb.CreateConstInBoundsGEP1_64(f32_, buf_, L_.bufOff[b]);
+    Value* p = !rel_ || stageLocal(b) ? relPtr(buf_, kRelBuf, L_.bufOff[b], eb)
+                                      : eb.CreateInBoundsGEP(f32_, buf_, dynOff(kDynBuf | uint64_t{b} << 1, L_.bufOff[b], eb));
     p = eb.CreateInBoundsGEP(f32_, p, eb.CreateMul(h ? group1_64_ : group64_, c64(L_.bufSize[b])));
     bufBase_.emplace(b * 2 + h, p);
     return p;
@@ -1349,10 +1471,10 @@ private:
   // own buffer, or in a block in which the op only copied an input, that input's block.
   bool aliased(uint32_t b) const noexcept { return b < L_.aliasSlot.size() && L_.aliasSlot[b] != g::kNone; }
   Value* aliasSlotPtr(uint32_t b, unsigned h) {
-    return B_.CreateConstInBoundsGEP1_64(f32_, buf_, L_.aliasOff + 4ull * L_.aliasSlot[b] + 2ull * h);
+    return relPtr(buf_, kRelAlias, L_.aliasOff + 4ull * L_.aliasSlot[b] + 2ull * h, B_);
   }
   Value* aliasBase(uint32_t b, unsigned h, llvm::IRBuilderBase& bld) {
-    Value* slot = bld.CreateConstInBoundsGEP1_64(f32_, buf_, L_.aliasOff + 4ull * L_.aliasSlot[b] + 2ull * h);
+    Value* slot = relPtr(buf_, kRelAlias, L_.aliasOff + 4ull * L_.aliasSlot[b] + 2ull * h, bld);
     return bld.CreateAlignedLoad(ptr_, slot, llvm::Align(8));
   }
   Value* extBase(uint32_t e, unsigned h = 0) {
@@ -1361,28 +1483,30 @@ private:
     auto it = extPtr_.find(e * 2 + h);
     if (it != extPtr_.end()) return it->second;
     llvm::IRBuilder<> eb(entryTerm_);
-    Value* idx = c64(static_cast<uint64_t>(e) * L_.groups);
-    if (perGroup) idx = eb.CreateAdd(idx, h ? group1_64_ : group64_);
-    Value* p = eb.CreateLoad(ptr_, eb.CreateInBoundsGEP(ptr_, ext_, idx));
+    Value* p = relGep(ptr_, ext_, kRelExt, static_cast<uint64_t>(e) * L_.groups, eb);
+    if (perGroup) p = eb.CreateInBoundsGEP(ptr_, p, h ? group1_64_ : group64_);
+    p = eb.CreateLoad(ptr_, p);
     extPtr_.emplace(e * 2 + h, p);
     return p;
   }
   Value* tabLoad(const void* p) {
-    if (rel_) {  // PX.7: a part's own slots, numbered from the record's kRelSlots
-      const auto [it, fresh] = partSlots_.try_emplace(p, static_cast<uint32_t>(tab_.ptrs().size()) - partSlotBase_);
-      if (fresh) tab_.ptrs().push_back(p);
-      const uint32_t key = 0x80000000u | it->second;
+    if (rel_) {  // PX.7 / SW.J6: the function's own slots, numbered from the record's kRelSlots
+      const uint32_t own = ownSlot(p);
+      const uint32_t key = 0x80000000u | own;
       if (auto c = tabLoad_.find(key); c != tabLoad_.end()) return c->second;
       llvm::IRBuilder<> eb(entryTerm_);
-      Value* base = eb.CreateInBoundsGEP(ptr_, tabArg_, relOff(kRelSlots));
-      Value* v = eb.CreateLoad(ptr_, eb.CreateConstInBoundsGEP1_64(ptr_, base, it->second));
+      Value* base = eb.CreateInBoundsGEP(ptr_, tabArg_, relOff(kRelSlots, eb));
+      Value* v = eb.CreateLoad(ptr_, eb.CreateConstInBoundsGEP1_64(ptr_, base, own));
       tabLoad_.emplace(key, v);
       return v;
     }
     const uint32_t slot = tab_.slot(p);
     return tabSlot(slot);
   }
+  // A host slot (buildHost's: a record or resource of this image). SW.J6: relocated, a slot of the function's own range
+  // that the image fills with the host slot's pointer (kHostSlotTag).
   Value* tabSlot(uint32_t slot) {
+    if (rel_) return tabLoad(reinterpret_cast<const void*>(kHostSlotTag | slot));
     auto it = tabLoad_.find(slot);
     if (it != tabLoad_.end()) return it->second;
     llvm::IRBuilder<> eb(entryTerm_);
@@ -1408,7 +1532,7 @@ private:
     const unsigned key = voice ? 1u + h : 0u;
     if (sideBase_[key]) return sideBase_[key];
     llvm::IRBuilder<> eb(entryTerm_);
-    Value* p = eb.CreateLoad(ptr_, eb.CreateConstInBoundsGEP1_64(ptr_, tabArg_, voice ? L_.sideSlotVoice : L_.sideSlotGlobal));
+    Value* p = tabSlot(voice ? L_.sideSlotVoice : L_.sideSlotGlobal);
     if (voice) p = eb.CreateInBoundsGEP(llvm::Type::getInt8Ty(C_), p, eb.CreateMul(h ? group1_64_ : group64_, c64(L_.sideVoiceStride)));
     sideBase_[key] = p;
     return p;
@@ -1435,9 +1559,9 @@ private:
       return idx ? b.CreateInBoundsGEP(f32_, base, idx) : base;
     }
     if (o.kind == g::Operand::Kind::Buffer && !s_.buffers[o.index].perGroup) {
-      const uint64_t off = bufOffset(o.index, h);
-      if (!idx) return b.CreateConstInBoundsGEP1_64(f32_, buf_, off);
-      return b.CreateInBoundsGEP(f32_, buf_, b.CreateAdd(idx, c64(off), "", true, true));  // see framePtr
+      if (!idx) return bufHalfPtr(o.index, h, b);
+      const auto [root, d] = bufRoot(o.index, h, b);
+      return b.CreateInBoundsGEP(f32_, root, addOff(idx, d, b));  // see framePtr
     }
     Value* base = o.kind == g::Operand::Kind::Buffer     ? bufBase(o.index, &b, h)
                   : o.kind == g::Operand::Kind::External ? extBase(o.index, h)
@@ -1574,7 +1698,11 @@ private:
     llvm::IRBuilderBase& b = at ? *at : B_;
     switch (o.kind) {
       case g::Operand::Kind::Buffer: return bufBase(o.index, at);
-      case g::Operand::Kind::Param: return b.CreateConstInBoundsGEP1_64(f32_, aux_, L_.paramOff + static_cast<uint64_t>(o.index) * 8);
+      case g::Operand::Kind::Param: {
+        const uint64_t abs = L_.paramOff + static_cast<uint64_t>(o.index) * 8;
+        if (!rel_) return b.CreateConstInBoundsGEP1_64(f32_, aux_, abs);
+        return b.CreateInBoundsGEP(f32_, aux_, dynOff(kDynParam | o.index, abs, b));
+      }
       case g::Operand::Kind::Const: return constPtr(o.index, b);
       case g::Operand::Kind::External: return extBase(o.index);
       default: return llvm::ConstantPointerNull::get(llvm::cast<llvm::PointerType>(ptr_));
@@ -1587,8 +1715,8 @@ private:
     // A buffer's frame t as buf + (t·lanes + offset): one loop-variant address, so LICM cannot hoist a base pointer
     // per buffer out of the loop (hundreds of them live across a long fused run spill; codegen.h).
     if (o.kind == g::Operand::Kind::Buffer && !s_.buffers[o.index].perGroup && !aliased(o.index)) {
-      const auto [root, off] = bufRoot(o.index, L_.bufOff[o.index], B_);
-      return B_.CreateInBoundsGEP(f32_, root, B_.CreateAdd(idx, c64(off), "", true, true));
+      const auto [root, d] = bufRoot(o.index, 0, B_);
+      return B_.CreateInBoundsGEP(f32_, root, addOff(idx, d, B_));
     }
     return B_.CreateInBoundsGEP(f32_, basePtr(o), idx);
   }
@@ -1676,7 +1804,7 @@ private:
     llvm::MDBuilder md(C_);
     B_.CreateCondBr(any, moving, steady, md.createBranchWeights(1, 63));
     B_.SetInsertPoint(moving);
-    B_.CreateAlignedStore(c32(1), relPtr(buf_, kRelMemo, 1, B_), llvm::Align(4));
+    B_.CreateAlignedStore(c32(1), relPtr(buf_, kRelMemo, L_.memoOff + 1, B_), llvm::Align(4));
     B_.CreateRetVoid();
     B_.SetInsertPoint(steady);
   }
@@ -1791,7 +1919,7 @@ private:
     llvm::BasicBlock* after = nullptr;
     if (w != 0) {
       llvm::Type* i64 = llvm::Type::getInt64Ty(C_);
-      Value* mask = B_.CreateAlignedLoad(i64, relPtr(buf_, kRelMemo, 4, B_), llvm::Align(8));
+      Value* mask = B_.CreateAlignedLoad(i64, relPtr(buf_, kRelMemo, L_.memoOff + 4, B_), llvm::Align(8));
       Value* on = B_.CreateICmpNE(B_.CreateAnd(mask, llvm::ConstantInt::get(i64, w)), llvm::ConstantInt::get(i64, 0));
       llvm::BasicBlock* body = llvm::BasicBlock::Create(C_, "watched_call", F_);
       after = llvm::BasicBlock::Create(C_, "watched_after", F_);
@@ -1943,7 +2071,7 @@ private:
     Value* inArr = inArr_;
     Value* outArr = outArr_;
     if (wideCall(op)) {
-      inArr = relPtr(buf_, kRelCall, 0, B_);
+      inArr = relPtr(buf_, kRelCall, L_.callOff, B_);
       outArr = B_.CreateConstInBoundsGEP1_64(ptr_, inArr, ins.size());
     }
     if (at) inArr = at->in, outArr = at->out;
@@ -3964,7 +4092,7 @@ private:
   template <class Body>
   void emitSleeping(uint32_t r0, uint32_t r1, Body&& body) {
     const g::RegionSleep& rs = s_.sleep.regions[r0];
-    Value* flag = B_.CreateAlignedLoad(i32_, relPtr(aux_, kRelSleep, rs.segment, B_),
+    Value* flag = B_.CreateAlignedLoad(i32_, relPtr(aux_, kRelSleep, L_.sleepOff + rs.segment, B_),
                                        llvm::Align(4));
     llvm::BasicBlock* asleep = llvm::BasicBlock::Create(C_, "asleep", F_);
     llvm::BasicBlock* awake = llvm::BasicBlock::Create(C_, "awake", F_);
@@ -3980,8 +4108,8 @@ private:
                                                       : B_.CreateMul(frames64_, c64(uint64_t{buf.lanes} * buf.factor), "", true, true);
       n = B_.CreateAnd(B_.CreateAdd(n, c64(7)), c64(~uint64_t{7}));
       forLoop(c64(0), n, 8, [&](Value* i) {
-        const auto [root, off] = bufRoot(b, L_.bufOff[b], B_);
-        Value* p = B_.CreateInBoundsGEP(f32_, root, B_.CreateAdd(i, c64(off), "", true, true));
+        const auto [root, d] = bufRoot(b, 0, B_);
+        Value* p = B_.CreateInBoundsGEP(f32_, root, addOff(i, d, B_));
         B_.CreateAlignedStore(zero8, p, llvm::Align(32));
       });
     }
@@ -3998,7 +4126,7 @@ private:
   template <class Body>
   void emitConeAsleep(uint32_t r0, uint32_t r1, Body&& body) {
     const uint32_t cone = s_.cones.regions[r0].cone;
-    Value* flag = B_.CreateAlignedLoad(i32_, B_.CreateConstInBoundsGEP1_64(f32_, aux_, L_.coneOff + cone), llvm::Align(4));
+    Value* flag = B_.CreateAlignedLoad(i32_, relPtr(aux_, kRelCone, L_.coneOff + cone, B_), llvm::Align(4));
     llvm::BasicBlock* asleep = llvm::BasicBlock::Create(C_, "cone_asleep", F_);
     llvm::BasicBlock* awake = llvm::BasicBlock::Create(C_, "cone_awake", F_);
     llvm::BasicBlock* done = llvm::BasicBlock::Create(C_, "cone_after", F_);
@@ -4015,8 +4143,8 @@ private:
                                                         : B_.CreateMul(frames64_, c64(uint64_t{buf.lanes} * buf.factor), "", true, true);
         n = B_.CreateAnd(B_.CreateAdd(n, c64(7)), c64(~uint64_t{7}));
         forLoop(c64(0), n, 8, [&](Value* i) {
-          const auto [root, off] = bufRoot(b, L_.bufOff[b], B_);
-          Value* p = B_.CreateInBoundsGEP(f32_, root, B_.CreateAdd(i, c64(off), "", true, true));
+          const auto [root, d] = bufRoot(b, 0, B_);
+          Value* p = B_.CreateInBoundsGEP(f32_, root, addOff(i, d, B_));
           B_.CreateAlignedStore(zero8, p, llvm::Align(32));
         });
       }
@@ -4032,7 +4160,7 @@ private:
   // block's (the flag word JitImage::process writes); otherwise its buffers still hold this block's values. One
   // branch per block: a settled mixer's dB / pan math (exact transcendentals) costs nothing, as in the interpreter.
   void emitMemo(uint32_t r) {
-    Value* flag = B_.CreateAlignedLoad(i32_, relPtr(buf_, kRelMemo, 0, B_), llvm::Align(4));
+    Value* flag = B_.CreateAlignedLoad(i32_, relPtr(buf_, kRelMemo, L_.memoOff, B_), llvm::Align(4));
     llvm::BasicBlock* run = llvm::BasicBlock::Create(C_, "memo_run", F_);
     llvm::BasicBlock* done = llvm::BasicBlock::Create(C_, "memo_after", F_);
     B_.CreateCondBr(B_.CreateICmpEQ(flag, c32(0)), run, done);
@@ -4050,7 +4178,7 @@ private:
   void emitMaskedRegion(uint32_t r) {
     const g::Region& reg = s_.regions[r];
     llvm::Type* i64 = llvm::Type::getInt64Ty(C_);
-    Value* changed = B_.CreateAlignedLoad(i64, relPtr(buf_, kRelMemo, 2, B_), llvm::Align(8));
+    Value* changed = B_.CreateAlignedLoad(i64, relPtr(buf_, kRelMemo, L_.memoOff + 2, B_), llvm::Align(8));
     const uint32_t end = reg.firstOp + reg.numOps;
     for (uint32_t i = reg.firstOp; i < end;) {
       const uint64_t m = s_.memoMask[i];
@@ -4855,10 +4983,10 @@ private:
       } else {
         // Per lane: Gaussian elimination in double with partial pivoting (newton::linearUpdate, shared with the interpreter).
         const uint32_t N8 = L_.maxSolveN * 8;
-        Value* uS = relPtr(buf_, kRelSolve, 0, B_);
-        Value* rS = relPtr(buf_, kRelSolve, N8, B_);
-        Value* jS = relPtr(buf_, kRelSolve, 2 * N8, B_);
-        Value* mS = relPtr(buf_, kRelSolve, 2 * N8 + L_.maxSolveN * N8, B_);
+        Value* uS = relPtr(buf_, kRelSolve, L_.solveOff, B_);
+        Value* rS = relPtr(buf_, kRelSolve, L_.solveOff + N8, B_);
+        Value* jS = relPtr(buf_, kRelSolve, L_.solveOff + 2 * N8, B_);
+        Value* mS = relPtr(buf_, kRelSolve, L_.solveOff + 2 * N8 + L_.maxSolveN * N8, B_);
         // A pair solves its halves one after the other in the same scratch (8 lanes each).
         const unsigned halves = lanes == 16 ? 2u : 1u;
         const unsigned hl = lanes == 16 ? 8u : lanes;
@@ -4945,11 +5073,23 @@ private:
   Value *buf_ = nullptr, *aux_ = nullptr, *gstate_ = nullptr, *vstate_ = nullptr, *vstate1_ = nullptr, *ext_ = nullptr,
         *tabArg_ = nullptr;
   Value* rampArg_ = nullptr;  // i32 argument: the host runs this block in ramp mode (StageFn `ramp`)
-  // PX.7 parts: emitting a part function (or its ramp-mode copies): relocated addressing (relPtr, bufRoot, tabLoad)
-  bool rel_ = false;
+  Value* rec_ = nullptr;      // SW.J6: ptr argument: the function's relocation record (StageFn `rec`)
+  // PX.7 parts / SW.J6: the function being emitted: relocated addressing (relPtr, bufRoot, tabLoad); a part's code
+  bool rel_ = false, part_ = false;
   Value* relVal_[kRelFields] = {};                         // its relocation record's fields (relOff)
-  uint32_t partSlotBase_ = 0;                              // its first pointer-table slot
-  std::unordered_map<const void*, uint32_t> partSlots_;    // its pointers → slot − partSlotBase_
+  bool relSet_[kRelFields] = {};                           // … which have their base (relDelta)
+  std::vector<FnRec> recs_;                                // every function's record, in the order generated
+  std::unordered_map<uint64_t, uint32_t> dynAt_;          // the function's fields after kRelFields, by what they hold
+  uint32_t curStage_ = 0;                                  // the stage being emitted
+  std::vector<uint32_t> bufOwner_;                         // per buffer: the one stage whose ops use it, else kNone
+  uint32_t curRec_ = 0;                                    // the function being emitted
+  uint32_t fnSlotBase_ = 0;                                // its first pointer-table slot
+  std::unordered_map<const void*, uint32_t> fnSlots_;      // its pointers → slot − fnSlotBase_
+  // SW.J6: PQ_JIT_RELOCATE=0 addresses absolutely outside parts, as before SW.J6 (an A/B switch; read once per compile).
+  const bool relocOn_ = [] {
+    const char* e = std::getenv("PQ_JIT_RELOCATE");
+    return e == nullptr || *e != '0';
+  }();
   uint32_t rampZone_ = 0;  // the first ramp buffer when the ramp buffers are the last ones (else the buffer count)
   Value *group32_ = nullptr, *frames64_ = nullptr, *group64_ = nullptr, *group1_64_ = nullptr, *lane64_ = nullptr;
   Value* runT0_ = nullptr;  // MO.2c: the first frame of the fused run being emitted (ring ops address frames from it)

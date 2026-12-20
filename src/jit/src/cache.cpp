@@ -52,9 +52,10 @@ namespace g = pq::graph;
 
 // Entry format: bump kFormat whenever the payload layout or the meaning of a key field changes.
 constexpr char kMagic[8] = {'P', 'Q', 'J', 'I', 'T', 'C', 'C', 'H'};
-constexpr uint32_t kFormat = 8;  // 2: pair functions (T1b.2); 3: no ramp-mode functions (PF.3); 4: objects (PF.4);
+constexpr uint32_t kFormat = 9;  // 2: pair functions (T1b.2); 3: no ramp-mode functions (PF.3); 4: objects (PF.4);
                                  // 5: KernelArgs::laneMask (SM.14); 6: chainedOps (OP.5); 7: params by kind only (SW.3);
-                                 // 8: one object per stage code, with its stage key and the codes it calls (PX.5)
+                                 // 8: one object per stage code, with its stage key and the codes it calls (PX.5);
+                                 // 9: relocation records, host slots in the functions' ranges (SW.J6)
 constexpr uint32_t kHeaderBytes = 64;
 constexpr uint64_t kMaxPayload = uint64_t{256} << 20;
 constexpr const wchar_t* kExt = L".pqjit";
@@ -485,6 +486,16 @@ bool parsePayload(const uint8_t* p, size_t n, Entry& e) {
   e.fnOffsets.assign(fns, 0);
   for (uint64_t& off : e.fnOffsets)
     if (!r.get(off)) return false;
+  uint32_t recs = 0;
+  if (!r.get(recs) || recs > (1u << 24)) return false;
+  e.records.assign(recs, 0);
+  for (uint32_t& v : e.records)
+    if (!r.get(v)) return false;
+  e.stageRecords.assign(stages, 0);
+  e.pairRecords.assign(stages, 0);
+  for (std::vector<uint32_t>* at : {&e.stageRecords, &e.pairRecords})
+    for (uint32_t& v : *at)
+      if (!r.get(v) || (v >= recs && recs > 0)) return false;
   uint8_t probes = 0;
   if (!r.get(e.irHash.lo) || !r.get(e.irHash.hi) || !r.get(e.objectBytes) || !r.get(e.irInstructions) ||
       !r.get(e.inlinedOps) || !r.get(e.calledOps) || !r.get(e.chainedOps) || !r.get(probes) || probes > 1)
@@ -533,6 +544,10 @@ std::vector<uint8_t> payloadOf(const Entry& e) {
   s.put(e.hostSlots);
   s.put(static_cast<uint32_t>(e.fnOffsets.size()));
   for (uint64_t off : e.fnOffsets) s.put(off);
+  s.put(static_cast<uint32_t>(e.records.size()));
+  for (uint32_t v : e.records) s.put(v);
+  for (size_t k = 0; k < e.stageFunctions.size(); ++k) s.put(k < e.stageRecords.size() ? e.stageRecords[k] : 0u);
+  for (size_t k = 0; k < e.stageFunctions.size(); ++k) s.put(k < e.pairRecords.size() ? e.pairRecords[k] : 0u);
   s.put(e.irHash.lo), s.put(e.irHash.hi), s.put(e.objectBytes), s.put(e.irInstructions), s.put(e.inlinedOps);
   s.put(e.calledOps), s.put(e.chainedOps), s.put(static_cast<uint8_t>(e.stackProbes));
   s.put(static_cast<uint32_t>(e.objects.size()));

@@ -19,6 +19,7 @@
 #include <bit>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <limits>
 #include <optional>
 #include <functional>
@@ -2924,6 +2925,20 @@ private:
       const int f = v.factor >= 16 ? 4 : v.factor >= 8 ? 3 : v.factor >= 4 ? 2 : v.factor >= 2 ? 1 : 0;
       return 1 + (v.lanes == 8 ? 1 : 0) + 2 * f;
     };
+    // SW.J6: buffers are shared within a stage only (a buffer freed in one stage is not taken by a value of another),
+    // so a stage's buffers are its own, numbered in its op order: an edit of one stage leaves every other stage's
+    // buffers as they were, shifted together (the JIT then keeps their machine code, jit/codegen.cpp "Relocation
+    // record"). Stages run one after another, so this costs memory only where two stages each had dead buffers of one
+    // class, not cache traffic within a stage. PQ_STAGE_BUFFERS=0: shared across stages, as before (an A/B switch).
+    // Op position → its stage (in Schedule::stages); the positions after the last op: the last stage.
+    std::vector<uint32_t> stageAt(numOps + 2, s.stages.empty() ? 0u : static_cast<uint32_t>(s.stages.size() - 1));
+    if (const char* e = std::getenv("PQ_STAGE_BUFFERS"); e == nullptr || *e != '0')
+      for (uint32_t k = 0; k < s.stages.size(); ++k)
+        for (uint32_t q = s.stages[k].firstOp; q < s.stages[k].firstOp + s.stages[k].numOps && q < numOps; ++q) stageAt[q] = k;
+    else
+      std::fill(stageAt.begin(), stageAt.end(), 0u);
+    std::vector<uint32_t> bufStage;  // per buffer: the stage that allocated it
+    uint32_t curStage = 0;
     auto fresh = [&](const Val& v) {
       Buffer b;
       b.cls = v.pattern ? Buffer::Class::Pattern : Buffer::Class::Block;
@@ -2931,6 +2946,7 @@ private:
       b.perGroup = v.perGroup;
       b.factor = v.pattern ? uint8_t{1} : v.factor;
       s.buffers.push_back(b);
+      bufStage.push_back(curStage);
       return static_cast<uint32_t>(s.buffers.size() - 1);
     };
     // TX.smooth-fix1: two passes. The first allocates every value but the param ramps' outputs, so those buffers are
@@ -2940,7 +2956,12 @@ private:
     for (int pass = 0; pass < 2; ++pass) {
     for (auto& fl : freeList) fl.clear();
     const bool rampPass = pass == 1;
+    curStage = 0;
     for (uint32_t p = 0; p <= numOps + 1; ++p) {
+      if (stageAt[p] != curStage) {  // SW.J6: a new stage starts with no free buffers
+        curStage = stageAt[p];
+        for (auto& fl : freeList) fl.clear();
+      }
       // In place: output 0 of an element-wise kernel takes the buffer of an input that dies here.
       if (p < numOps && !rampPass) {
         const Op& op = s.ops[p];
@@ -2956,7 +2977,8 @@ private:
               // Only an input whose last read is BY this op (live = 2·p). One read after it (live = 2·p + 1: a
               // loop's next iteration, the solver after a body, the engine after a voice stage) keeps its buffer
               // (T1.7: a broadcast at a voice stage's end; M1 review C1/C2: solve operands and voice outputs).
-              if (iv.live != 2 * p || iv.perGroup || iv.buffer == kNone || handed[in.index] || cls(iv) != cls(o))
+              if (iv.live != 2 * p || iv.perGroup || iv.buffer == kNone || handed[in.index] || cls(iv) != cls(o) ||
+                  bufStage[iv.buffer] != curStage)
                 continue;
               o.buffer = iv.buffer;
               handed[in.index] = 1;
@@ -2983,7 +3005,8 @@ private:
       for (uint32_t k = lastBegin[p]; k < lastBegin[p + 1]; ++k) {
         const uint32_t vi = byLast[k];
         Val& v = vals_[vi];
-        if (v.perGroup || v.own || handed[vi] || v.buffer == kNone || v.ramp != rampPass) continue;
+        if (v.perGroup || v.own || handed[vi] || v.buffer == kNone || v.ramp != rampPass || bufStage[v.buffer] != curStage)
+          continue;
         freeList[cls(v)].push_back(v.buffer);
       }
     }

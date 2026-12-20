@@ -560,11 +560,12 @@ state voice (64 B per group):
 )");
   // v is read again after the reducer (stage 3): it needs one buffer per voice group; the reduced sum is
   // broadcast in the global stage between. The broadcast copy b0 is read by every voice group of stage 3, so the
-  // mul cannot write over it in place (T1.7: it did, and voice group 1 read group 0's product).
-  CHECK(dumpOf(kPerGroup) == R"(schedule 'G': 3 stages, 3 regions, 5 ops; buffers: 4 block, 0 pattern; state: 0 B global, 64 B per voice group
+  // mul cannot write over it in place (T1.7: it did, and voice group 1 read group 0's product). SW.J6: a buffer is
+  // shared within its stage only, so the broadcast copy takes a buffer of stage 2's own (b3), not stage 1's dead phase (b0).
+  CHECK(dumpOf(kPerGroup) == R"(schedule 'G': 3 stages, 3 regions, 5 ops; buffers: 5 block, 0 pattern; state: 0 B global, 64 B per voice group
 externals:
   e0 voice.hz ch0 audio voice
-buffers: b0=blk8 b1=blk1 b2=blk8/group b3=blk8
+buffers: b0=blk8 b1=blk1 b2=blk8/group b3=blk8 b4=blk8
 stage 1 voice
   region 0 block
     #0 phasor/8 (e0, ~false) -> b0 [s0]  phasor#3
@@ -572,12 +573,12 @@ stage 1 voice
     #2 voice_sum/8 (b2) -> b1  's'
 stage 2 global
   region 1 block
-    #3 broadcast/8 (b1) -> b0  's'
+    #3 broadcast/8 (b1) -> b3  's'
 stage 3 voice
   region 2 block
-    #4 mul/8 (b2, b0) -> b3  mul#5
+    #4 mul/8 (b2, b3) -> b4  mul#5
 outputs:
-  out 'y' ch0 <- b3 (voice, end of stage 3)
+  out 'y' ch0 <- b4 (voice, end of stage 3)
 state voice (64 B per group):
   s0 @0 +64 phasor/8 phasor#3 ch0
 )");

@@ -38,9 +38,10 @@ using engine::host::lanesOfOperand;
 // The generated function of one stage. RT-safe (generated code: no allocation, locks, syscalls or exceptions).
 // vstate1 / group1: a pair function's second group (null / 0 otherwise); lane: the scalar baseline's voice lane;
 // ramp: non-zero runs the block in the stage's ramp mode (TX.smooth-fix1, ImageHost::run; 0 for pair functions).
+// rec (SW.J6): the function's relocation record in the image's records (codegen.cpp "Relocation record").
 using StageFn = void (*)(float* buf, const float* aux, std::byte* gstate, std::byte* vstate, std::byte* vstate1,
                          float* const* ext, const void* const* tab, uint32_t frames, uint32_t group, uint32_t group1,
-                         uint32_t lane, uint32_t ramp) noexcept;
+                         uint32_t lane, uint32_t ramp, const uint32_t* rec) noexcept;
 
 // Kernel calls with at most this many inputs and outputs keep their KernelArgs pointer arrays on the stage
 // function's stack; wider ones (a mux over many inputs) use HostLayout::callOff, so no frame needs stack probes.
@@ -93,6 +94,9 @@ std::vector<uint8_t> stageLocalBuffers(const graph::Schedule& s, uint32_t stage)
 // floats into the image's aux block (a part function's constant patterns): image-independent in the code's slot list
 // and disk entry, resolved for each image (Compiler: attach).
 inline constexpr uint64_t kAuxSlotTag = uint64_t{1} << 63;
+// SW.J6: ... or, with this bit (and not kAuxSlotTag), the index of a host slot (buildHost's: this image's records and
+// resources), copied into the function's own slot range for each image (Compiler: attach).
+inline constexpr uint64_t kHostSlotTag = uint64_t{1} << 62;
 
 // Pointer table under construction: one slot per distinct pointer.
 class PtrTable {
@@ -137,6 +141,9 @@ public:
   RtTable<StageFn> pairFns_{rtHeap()};  // per stage: the two-group function, or null (T1b.2)
   bool scalarLanes_ = false;            // the scalar baseline: voice stages run once per lane
   RtTable<const void*> tab_{rtHeap()};
+  // SW.J6: the functions' relocation records (codegen.cpp), and per stage where its function's / pair function's starts.
+  RtTable<uint32_t> recs_{rtHeap()};
+  RtTable<uint32_t> stageRec_{rtHeap()}, pairRec_{rtHeap()};
   // Releases the machine code (set by the Compiler; runs in the destructor, off the audio thread).
   std::shared_ptr<void> codeOwner_;
 };

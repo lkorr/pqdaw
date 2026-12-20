@@ -4,7 +4,7 @@
 //
 //   void @<prefix>_stage<k>[_pair](ptr noalias buf, ptr noalias readonly aux, ptr noalias gstate, ptr noalias vstate,
 //                                  ptr noalias vstate1, ptr noalias readonly ext, ptr noalias readonly tab,
-//                                  i32 frames, i32 group, i32 group1, i32 lane)
+//                                  i32 frames, i32 group, i32 group1, i32 lane, i32 ramp, ptr noalias readonly rec)
 //
 // called by JitImage::process once per block (global stage) or once per voice group (voice stage). The function
 // does everything the interpreter's records do for that stage, with every op either GENERATED INLINE or CALLED.
@@ -106,14 +106,16 @@
 //
 // Parts (PX.7): a global stage whose units (after its Control regions, ramp check and ramp prologue) cost more than
 // GenOptions::partCost (≈ IR instructions) is cut, from its start with a fixed threshold, into part functions of about
-// that cost, which the stage function calls in order (`ramp` = the block's ramp mode, `vstate` = a relocation record
-// on its stack). Units hand values on through memory only, so a cut changes no value (bit-identical). Each part is a
+// that cost, which the stage function calls in order (`ramp` = the block's ramp mode, `rec` = its relocation record
+// in the image). Units hand values on through memory only, so a cut changes no value (bit-identical). Each part is a
 // stage code of its own (compiler.cpp; its ramp-mode copies in the same code): the parts compile in parallel on an
 // edit, and an edit recompiles only the parts it changed. A part addresses what moves when the layout changes past it
 // relative to the record (sleep flags, meter flag and words, buf's tail scratch, the ramp buffers, its own table slots
-// numbered from 0), so a change past a part (an op added at the end of the chain) keeps its code. Not covered: the
-// buffers before the ramps, state, params and host slots are absolute; a device added to the chain moves them (the
-// scheduler places its LFOs and param patterns in the stage before the voices), so every part changes then.
+// numbered from 0), so a change past a part (an op added at the end of the chain) keeps its code. SW.J6: every
+// function addresses so (its relocation record `rec`: buffers, params, flags, scratch, external blocks and its own
+// table slots relative to bases the record holds; codegen.cpp "Relocation record"), so an edit that only moves what a
+// stage addresses (a device switched off before it: one param and one buffer fewer) keeps its code; state stays
+// absolute (an unchanged node's state keeps its offset).
 
 #include <llvm/IR/Module.h>
 
@@ -157,6 +159,10 @@ struct GenResult {
   uint32_t framePairs = 0;   // CP.4: per-frame kernel calls emitted through a pair (emitFrameOp)
   uint32_t curvesInline = 0;  // SW.J1: curve ops generated inline in per-sample loops (emitCurveInline)
   uint32_t wavetablesInline = 0;  // SW.J2: live Wavetable frames generated inline in per-sample loops
+  // SW.J6: the generated functions' relocation records (uint32 fields, one record after another) and per stage where
+  // its stage function's / pair function's record starts (0 when it has none).
+  std::vector<uint32_t> records;
+  std::vector<uint32_t> stageRecords, pairRecords;
 };
 
 Result<GenResult> generate(const graph::Schedule& s, const HostLayout& layout, PtrTable& tab, llvm::Module& m,

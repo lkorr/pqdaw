@@ -3,6 +3,7 @@ pq_add_module(pq_jit
     src/cache.cpp
     src/codegen.cpp
     src/compiler.cpp
+    src/ir_key.cpp
     src/jit_image.cpp
     src/runtime.cpp
   DEPS pq_core pq_dsp pq_graph pq_engine

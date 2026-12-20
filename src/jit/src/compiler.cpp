@@ -60,6 +60,7 @@
 
 #include "cache.h"
 #include "codegen.h"
+#include "ir_key.h"
 #include "jit_image.h"
 
 namespace pq::jit {
@@ -167,6 +168,7 @@ struct SharedCode {
   uint32_t pairedStages = 0;
   std::vector<const void*> fnSlots;  // pointer-table slots hostSlots…: functions (and data) inside the executable
   uint32_t hostSlots = 0;
+  std::vector<uint32_t> records, stageRecords, pairRecords;  // SW.J6: the functions' relocation records (codegen.h)
   detail::Key irHash;                // recorded when compiled with CacheConfig::verify (else zero) …
   detail::Key irKey;                 // … from IR whose functions are named after this key
   bool baselineIr = false;           // … for Target::Baseline
@@ -225,6 +227,9 @@ struct Compiler::Session {
   std::unordered_map<detail::Key, std::weak_ptr<SharedCode>, detail::KeyHash> codes;
   // PX.5: live stage codes by stage key (weak: a stage code lives as long as a unit code that links it, or `retained`).
   std::unordered_map<detail::Key, std::weak_ptr<StageCode>, detail::KeyHash> stageCodes;
+  // SW.J6 (CacheConfig::verify): per IR key (ir_key.h), the hash of its code's bitcode with every value name cleared;
+  // one key seen with two bitcodes is a verify mismatch (the walk missed something the code depends on).
+  std::unordered_map<detail::Key, detail::Key, detail::KeyHash> irKeyBitcode;
 
   // PX.5: the stage codes images used most recently, kept alive after their images are gone up to kRetainedStageBytes
   // of objects (least recently used out). An edit replaces the unit's JIT image with an interpreted one before the new
@@ -580,8 +585,11 @@ constexpr size_t kCompileHelpers = 3;
 std::string stageSymbol(const detail::Key& key, uint32_t index) { return "pqs_" + key.hex() + "_" + std::to_string(index); }
 
 
-// PX.7: a code slot that holds an aux offset (detail::kAuxSlotTag), not a pointer.
-bool auxSlot(const void* p) noexcept { return (reinterpret_cast<uintptr_t>(p) & detail::kAuxSlotTag) != 0; }
+// PX.7: a code slot that holds an aux offset (detail::kAuxSlotTag) or (SW.J6) a host slot's index (kHostSlotTag), not a
+// pointer: the same in every image of the key, resolved per image (attach).
+bool auxSlot(const void* p) noexcept {
+  return (reinterpret_cast<uintptr_t>(p) & (detail::kAuxSlotTag | detail::kHostSlotTag)) != 0;
+}
 
 bool insideBinary(const void* p, const detail::BinaryIdentity& bin) noexcept {
   const auto a = reinterpret_cast<uintptr_t>(p);
@@ -787,8 +795,18 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
   auto attach = [&](const std::shared_ptr<SharedCode>& code, Source source) -> Result<std::unique_ptr<engine::ProgramImage>> {
     std::vector<const void*>& t = tab.ptrs();
     t.resize(hostSlots);  // (a compile left its own slots here: the code's, unresolved)
-    for (const void* p : code->fnSlots)  // (PX.7: an aux slot resolved to this image's aux block)
-      t.push_back(auxSlot(p) ? image->host_.aux() + (reinterpret_cast<uintptr_t>(p) & ~detail::kAuxSlotTag) : p);
+    for (const void* p : code->fnSlots) {  // (PX.7: an aux slot resolved to this image's aux block; SW.J6: a host slot)
+      const auto v = reinterpret_cast<uintptr_t>(p);
+      if ((v & detail::kAuxSlotTag) != 0) t.push_back(image->host_.aux() + (v & ~detail::kAuxSlotTag));
+      else if ((v & detail::kHostSlotTag) != 0) {
+        const void* host = t[v & ~detail::kHostSlotTag];  // (< hostSlots: validated)
+        t.push_back(host);
+      }
+      else t.push_back(p);
+    }
+    image->recs_.assign(code->records.begin(), code->records.end());
+    image->stageRec_.assign(code->stageRecords.begin(), code->stageRecords.end());
+    image->pairRec_.assign(code->pairRecords.begin(), code->pairRecords.end());
     image->fns_.assign(code->fns.begin(), code->fns.end());
     image->pairFns_.assign(code->pairFns.begin(), code->pairFns.end());
     image->scalarLanes_ = go.scalarLanes;
@@ -808,6 +826,14 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
     st.pairedStages = code->pairedStages;
     if (source != Source::Compiled) st.cacheMs = msSince(tc);
     st.totalMs = msSince(t0);
+    if (const char* log = std::getenv("PQ_JIT_STATS"); log != nullptr && *log != '\0')  // SW.J6 (compiler.h)
+      if (FILE* f = std::fopen(log, "a")) {
+        static constexpr const char* kSource[] = {"compiled", "memory", "disk", "aot"};
+        std::fprintf(f, "%s total %.1f host %.1f codegen %.1f key %.1f optimise %.1f machine %.1f cache %.1f stages %u compiled %u shared buffers %u KB key fallbacks %u\n",
+                     kSource[static_cast<int>(source)], st.totalMs, st.hostMs, st.codegenMs, st.keyMs, st.optimiseMs,
+                     st.machineCodeMs, st.cacheMs, st.stagesCompiled, st.stagesShared, image->layout_.solveOff / 256u, st.keyFallbacks);
+        std::fclose(f);
+      }
     if (stats) *stats = st;
     return std::unique_ptr<engine::ProgramImage>(std::move(image));
   };
@@ -876,7 +902,11 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
       if (r == detail::ReadResult::Miss) return nullptr;
       bool ok = r == detail::ReadResult::Hit && e.hostSlots == hostSlots && e.stageFunctions.size() == schedule.stages.size() &&
                 e.pairFunctions.size() == schedule.stages.size();
-      for (uint64_t off : e.fnOffsets) ok = ok && ((off & detail::kAuxSlotTag) != 0 || off < bin.size);
+      for (uint64_t off : e.fnOffsets) {
+        const bool aux = (off & detail::kAuxSlotTag) != 0, host = !aux && (off & detail::kHostSlotTag) != 0;
+        ok = ok && (aux || (host ? (off & ~detail::kHostSlotTag) < hostSlots : off < bin.size));
+      }
+      ok = ok && e.stageRecords.size() == schedule.stages.size() && e.pairRecords.size() == schedule.stages.size();
       if (!ok) {  // did not validate, or validated but does not describe this schedule (never expected)
         count(&CacheCounters::rejected);
         if (writable && r == detail::ReadResult::Hit) std::filesystem::remove(detail::entryPath(dir, k), fsError);
@@ -886,7 +916,11 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
       code->key = key;
       code->hostSlots = hostSlots;
       for (uint64_t off : e.fnOffsets)
-        code->fnSlots.push_back(reinterpret_cast<const void*>((off & detail::kAuxSlotTag) != 0 ? off : bin.base + off));
+        code->fnSlots.push_back(reinterpret_cast<const void*>(
+            (off & (detail::kAuxSlotTag | detail::kHostSlotTag)) != 0 ? off : bin.base + off));
+      code->records = e.records;
+      code->stageRecords = e.stageRecords;
+      code->pairRecords = e.pairRecords;
       code->irHash = e.irHash;
       code->irKey = k;
       code->baselineIr = k != key || s.baseline;
@@ -1015,12 +1049,15 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
   };
   // PX.5: the module as stage codes. A stage (or pair) function is one; the ramp-mode functions it calls are another,
   // together (so a big stage's ramp-mode copies compile beside it, not after it, and small ones share one object).
-  // Each is keyed by its own IR: its functions cloned into a module of their own, named "f_<i>", the functions they call
-  // in another stage code declared under that code's symbols ("pqs_<key>_<i>": callees are keyed first), written as
-  // bitcode (attributes and metadata included; bitcode round-trips the IR, so different IR never gets one key) + the
-  // options, target, LLVM version, format and executable (detail::cacheKey). A stage code some live (or recently used)
-  // image has already is shared: an edit recompiles only the stages it changed, equal stages of different units compile
-  // once. The others are compiled each to its own object, functions named "pqs_<key>_<i>", linked into a JITDylib of its
+  // Each is keyed by its own IR: SW.J6, one walk over its functions (ir_key.h: types, opcodes, operands, flags,
+  // attributes, metadata; the functions they call in another stage code by that code's key, callees keyed first; no
+  // clone, no bitcode: 20–35 ms an edit of the ticket unit before) + the options, target, LLVM version, format and
+  // executable (detail::cacheKey). A miss is then cloned into a module of its own, functions named "f_<i>", those it
+  // calls in another code declared under that code's symbols ("pqs_<key>_<i>"), and written as bitcode for its compile.
+  // CacheConfig::verify checks the walk against that bitcode (one key with two bitcodes is a mismatch). A stage code
+  // some live (or recently used) image has already is shared: an edit recompiles only the stages it changed (SW.J6:
+  // relocated addressing keeps a stage's IR when only what it addresses moved, codegen.cpp "Relocation record"), equal
+  // stages of different units compile once. The others are compiled each to its own object, functions named "pqs_<key>_<i>", linked into a JITDylib of its
   // own that links the JITDylibs of the codes it calls; on up to four threads while no other compile runs (PX.7: a split
   // global stage's parts are codes of their own, each with its ramp-mode functions).
   struct Group {
@@ -1115,7 +1152,9 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
   std::unordered_map<Key, uint32_t, detail::KeyHash> firstOf;
   std::vector<uint32_t> misses;
   uint64_t missInstructions = 0;
-  for (uint32_t g = 0; g < groups.size(); ++g) {
+  // The group's module (its functions defined, the functions they call in other codes declared under those codes'
+  // symbols) as bitcode: what a miss compiles, in a context of its own. `clearNames` (verify): every value name cleared.
+  auto bitcodeOf = [&](uint32_t g, bool clearNames, llvm::SmallVector<char, 0>& out) {
     Group& gr = groups[g];
     const std::unordered_set<const llvm::GlobalValue*> in(gr.fns.begin(), gr.fns.end());
     llvm::ValueToValueMapTy vmap;
@@ -1143,11 +1182,58 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
       fs.back()->setLinkage(llvm::GlobalValue::ExternalLinkage);  // (ramp-mode functions: called from another object)
     }
     for (uint32_t i = 0; i < fs.size(); ++i) fs[i]->setName("f_" + std::to_string(i));
-    {
-      llvm::raw_svector_ostream os(gr.bitcode);
-      llvm::WriteBitcodeToFile(*one, os);
+    if (clearNames)
+      for (llvm::Function* f : fs) {
+        for (llvm::Argument& a : f->args()) a.setName("");
+        for (llvm::BasicBlock& bb : *f) {
+          bb.setName("");
+          for (llvm::Instruction& i : bb) i.setName("");
+        }
+      }
+    llvm::raw_svector_ostream os(out);
+    llvm::WriteBitcodeToFile(*one, os);
+  };
+  // SW.J6: a group's key is its IR's (ir_key.h: one walk, no clone, no bitcode); the bitcode is written for misses only.
+  // A function a group calls in another group is that group's key and the function's index in it.
+  std::vector<uint8_t> keyScratch;
+  const std::function<bool(const llvm::Function*, Key&, uint32_t&)> calleeKey = [&](const llvm::Function* f, Key& k, uint32_t& index) {
+    const auto it = placeOf.find(f);
+    if (it == placeOf.end()) return false;
+    k = groups[it->second.first].key;
+    index = it->second.second;
+    return true;
+  };
+  for (uint32_t g = 0; g < groups.size(); ++g) {
+    Group& gr = groups[g];
+    uint32_t failLine = 0;
+    const std::optional<Key> ir = detail::irKey(gr.fns, calleeKey, keyScratch, &failLine);
+    if (ir) {
+      gr.key = detail::cacheKey(*ir, ko, bin.hash);
+      if (cc.verify) {  // the walk must tell apart every two codes whose bitcode differs (names aside)
+        llvm::SmallVector<char, 0> bc;
+        bitcodeOf(g, true, bc);
+        const Key bk = detail::hashBytes(bc.data(), bc.size());
+        bool same = true;
+        {
+          std::lock_guard lock(s.mutex);
+          const auto [it, fresh] = s.irKeyBitcode.emplace(gr.key, bk);
+          same = fresh || it->second == bk;
+        }
+        if (!same) {
+          count(&CacheCounters::verifyMismatches);
+          return Error{ErrorCode::Unknown, "jit: two stage codes of different IR got one key (ir_key.cpp)", {}};
+        }
+      }
+    } else {
+      ++st.keyFallbacks;
+      if (const char* log = std::getenv("PQ_JIT_STATS"); log != nullptr && *log != '\0')  // (what to teach ir_key.cpp)
+        if (FILE* f = std::fopen(log, "a")) {
+          std::fprintf(f, "key fallback: ir_key.cpp line %u\n", failLine);
+          std::fclose(f);
+        }
+      bitcodeOf(g, false, gr.bitcode);
+      gr.key = detail::cacheKey(detail::hashBytes(gr.bitcode.data(), gr.bitcode.size()), ko, bin.hash);
     }
-    gr.key = detail::cacheKey(detail::hashBytes(gr.bitcode.data(), gr.bitcode.size()), ko, bin.hash);
     if (const auto [it, fresh] = firstOf.emplace(gr.key, g); !fresh) {
       gr.sameAs = static_cast<int32_t>(it->second);
       gr.bitcode = {};
@@ -1161,12 +1247,14 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
       gr.bitcode = {};
       continue;
     }
+    if (gr.bitcode.empty()) bitcodeOf(g, false, gr.bitcode);
     misses.push_back(g);  // (its functions get their symbols, stageSymbol, when its bitcode is read to compile it)
     missInstructions += gr.instructions;
   }
   mod.reset();  // the IR and its context go before the compiles
   ctx.reset();
-  st.codegenMs += msSince(t1);
+  st.keyMs = msSince(t1);
+  st.codegenMs += st.keyMs;
   // Largest first: with two threads the last group to start is a small one.
   std::stable_sort(misses.begin(), misses.end(), [&](uint32_t a, uint32_t b) { return groups[a].instructions > groups[b].instructions; });
 
@@ -1255,6 +1343,9 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
   code->key = key;
   code->hostSlots = hostSlots;
   code->fnSlots.assign(tab.ptrs().begin() + hostSlots, tab.ptrs().end());
+  code->records = gen->records;
+  code->stageRecords = gen->stageRecords;
+  code->pairRecords = gen->pairRecords;
   code->irHash = irHash;
   code->irKey = key;
   code->baselineIr = s.baseline;
@@ -1318,6 +1409,9 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
     e.hostSlots = hostSlots;
     for (const void* p : code->fnSlots)
       e.fnOffsets.push_back(auxSlot(p) ? reinterpret_cast<uintptr_t>(p) : reinterpret_cast<uintptr_t>(p) - bin.base);
+    e.records = code->records;
+    e.stageRecords = code->stageRecords;
+    e.pairRecords = code->pairRecords;
     e.irHash = irHash;
     e.objectBytes = code->objectBytes;
     e.irInstructions = code->irInstructions;

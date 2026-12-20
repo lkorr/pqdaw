@@ -35,27 +35,30 @@ void JitImage::process(e::ProcessContext& ctx) noexcept {  // RT-safe
   std::byte* vstate = host_.voiceState(0);
   float* const* ext = host_.extTable();
   const void* const* tab = tab_.data();
+  const uint32_t* recs = recs_.data();
+  const uint32_t* stageRec = stageRec_.data();
+  const uint32_t* pairRec = pairRec_.data();
   const uint32_t frames = ctx.frames;
   const size_t stride = host_.layout().voiceStride;
   // TX.smooth-fix1: `ramp` (ImageHost::run) runs the stage in its ramp mode; at rest its ramp-free code runs.
   auto global = [&](uint32_t k, bool ramp) noexcept {
-    fns_[k](buf, aux, gstate, vstate, nullptr, ext, tab, frames, 0, 0, 0, ramp ? 1u : 0u);
+    fns_[k](buf, aux, gstate, vstate, nullptr, ext, tab, frames, 0, 0, 0, ramp ? 1u : 0u, recs + stageRec[k]);
   };
   if (scalarLanes_) {  // the benchmark baseline: one call per voice lane
     host_.run(ctx, global, [&](uint32_t k, uint32_t gi, bool ramp) noexcept {
       const StageFn f = fns_[k];
       for (uint32_t lane = 0; lane < 8; ++lane)
-        f(buf, aux, gstate, vstate + gi * stride, nullptr, ext, tab, frames, gi, 0, lane, ramp ? 1u : 0u);
+        f(buf, aux, gstate, vstate + gi * stride, nullptr, ext, tab, frames, gi, 0, lane, ramp ? 1u : 0u, recs + stageRec[k]);
     });
     return;
   }
   host_.run(
       ctx, global,
       [&](uint32_t k, uint32_t gi, bool ramp) noexcept {
-        fns_[k](buf, aux, gstate, vstate + gi * stride, nullptr, ext, tab, frames, gi, 0, 0, ramp ? 1u : 0u);
+        fns_[k](buf, aux, gstate, vstate + gi * stride, nullptr, ext, tab, frames, gi, 0, 0, ramp ? 1u : 0u, recs + stageRec[k]);
       },
       [&](uint32_t k, uint32_t a, uint32_t b) noexcept {
-        pairFns_[k](buf, aux, gstate, vstate + a * stride, vstate + b * stride, ext, tab, frames, a, b, 0, 0);
+        pairFns_[k](buf, aux, gstate, vstate + a * stride, vstate + b * stride, ext, tab, frames, a, b, 0, 0, recs + pairRec[k]);
         // TX.smooth: a param ramp moves in this block and the pair handed it back (codegen.cpp emitRampBail).
         uint32_t& bail = *reinterpret_cast<uint32_t*>(buf + layout_.memoOff + 1);
         if (bail == 0) return true;

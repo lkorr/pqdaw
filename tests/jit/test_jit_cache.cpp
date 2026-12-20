@@ -165,6 +165,7 @@ void roundTrip(const std::vector<Compiled>& patches) {
     CHECK(ca.stores == ca.compiles);
     CHECK(ca.uncacheable == 0);
     CHECK(ca.storeErrors == 0);
+    // (SW.J6: with verify, also every stage code's IR key against its bitcode: one key, two bitcodes is a mismatch.)
     CHECK(ca.verifyMismatches == 0);
     CHECK(dir.entries().size() <= ca.stores);  // patches with equal code share an entry
   }
