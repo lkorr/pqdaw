@@ -21,7 +21,7 @@
 namespace {
 
 void failRunningTest(const pq::alloc_trap::Violation& v) noexcept {
-  char msg[256];
+  char msg[1024];
   pq::alloc_trap::describe(v, msg, sizeof msg);
   FAIL_CHECK(msg);
 }
@@ -67,6 +67,7 @@ std::filesystem::path isolateTempDir() {
 
 TEST_CASE("alloc trap is linked into this test executable") {
   CHECK(pq::alloc_trap::installed());
+  CHECK(pq::alloc_trap::callsTrapped());  // SW.B4: the lock / wait / syscall hooks (pq_sys_trap)
 }
 
 int main(int argc, char** argv) {

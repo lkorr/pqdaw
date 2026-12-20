@@ -40,15 +40,16 @@ constexpr uint32_t kToneTableBits = 11;
 constexpr uint32_t kToneTableSize = 1u << kToneTableBits;
 constexpr uint32_t kToneFracBits = 32 - kToneTableBits;
 
-const std::array<float, kToneTableSize + 1>& sineTable() {
-  static const std::array<float, kToneTableSize + 1> t = [] {
-    std::array<float, kToneTableSize + 1> a{};
-    for (uint32_t i = 0; i <= kToneTableSize; ++i)
-      a[i] = static_cast<float>(std::sin(6.283185307179586 * static_cast<double>(i) / kToneTableSize));
-    return a;
-  }();
-  return t;
-}
+// SW.B4: built at static initialisation, not as a function-local static: a local static's thread-safe guard took an SRW
+// lock on the first read by each new thread (the device's audio thread after a restart; the sys trap caught it).
+const std::array<float, kToneTableSize + 1> kSineTable = [] {
+  std::array<float, kToneTableSize + 1> a{};
+  for (uint32_t i = 0; i <= kToneTableSize; ++i)
+    a[i] = static_cast<float>(std::sin(6.283185307179586 * static_cast<double>(i) / kToneTableSize));
+  return a;
+}();
+
+const std::array<float, kToneTableSize + 1>& sineTable() { return kSineTable; }
 
 uint32_t toneIncrement(float hz, uint32_t rate) {
   if (rate == 0) return 0;
@@ -71,7 +72,6 @@ AudioOutput::AudioOutput(engine::Engine& engine, OutputConfig config, DeviceFact
       factory_(std::move(factory)),
       resident_(factory_.workingSet != nullptr ? *factory_.workingSet : osWorkingSet()),
       config_(config) {
-  (void)sineTable();  // built here, never on the audio thread
   ticksPerUs_ = engine::tscFrequencyHz() / 1e6;  // calibrated by then (PX.2: started in main()); never on the audio thread
   traceCursor_ = engine::streamTrace().head();
   traceT0_ = engine::readTsc();

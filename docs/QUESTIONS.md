@@ -5585,3 +5585,7 @@ is counted (EngineStats::nonFiniteBlocks), the latched state stays for Reset Sta
 for a while, or telling the user (a status-line word from nonFiniteBlocks).
 Choice: (b): one compare per output sample, branch-free, bit-identical for finite output. (c)'s status word is a small
 follow-up if wanted. MX.19's test now checks the guard (output finite, blocks counted) instead of inf at the device.
+Answer (SW.B4): (c)'s status word added, without muting. ProjectLink::reportNonFinite (the idle poll, ≤ once per 5 s):
+when Engine::nonFiniteBlocks() rises, the status line names the tracks whose meter bus went non-finite (BusLevel::nonFinite:
+one compare of the block's float sum of squares per metered channel, ~free) in project order, the master last, says the
+device got silence and that Reset State on the block that blew up clears it. Tested in MX.19's reset case.

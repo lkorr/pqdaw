@@ -900,6 +900,11 @@ public:
   uint64_t mtsPublishes() const noexcept { return mtsPublishes_; }
   // What the device's line says about plugin `d` in MtsEsp mode ("" nothing).
   std::string mtsProblem(doc::DeviceId d);
+  // SW.B4 (UI thread; the idle poll calls it, tests may): when engine::Engine::nonFiniteBlocks() rose, the status line
+  // names the tracks whose output went non-finite (their meter buses' BusLevel::nonFinite rose; a track before the
+  // master) and that the device got silence there, and that Reset State on the block that blew up clears it. At most
+  // once per 5 s. Returns the message ("" none this call).
+  std::string reportNonFinite();
 
 private:
   struct TuningTableEntry {
@@ -1192,6 +1197,9 @@ private:
   Ticks prefetchedAt_ = INT64_MIN;  // the tick the current prefetches are for
   uint64_t diskSeen_ = 0;
   double diskReported_ = -1e9;
+  uint64_t nonFiniteSeen_ = 0;                                // SW.B4: Engine::nonFiniteBlocks() last seen
+  double nonFiniteReported_ = -1e9;
+  std::unordered_map<uint32_t, uint32_t> nonFiniteByTrack_;  // SW.B4: track id → BusLevel::nonFinite last seen
   std::unique_ptr<doc::DeviceLibrary> devices_;
   std::vector<doc::DeviceId> missingReported_;   // UI thread: devices the status line named as missing
   // T6.4: live input (declared before engine_: every engine the link makes consumes these rings).

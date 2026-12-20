@@ -36,14 +36,24 @@ inline void rawFree(void* p, std::size_t align) noexcept {
 }
 
 // [new.delete.single]: loop calling the new_handler until it succeeds or there is none, then throw.
-void* allocOrThrow(std::size_t size, std::size_t align) {
-  check(Op::New, size, align, nullptr);
+void* allocLoop(std::size_t size, std::size_t align) {
   for (;;) {
     if (void* p = rawAlloc(size, align)) return p;
     std::new_handler h = std::get_new_handler();
     if (!h) throw std::bad_alloc();
     h();
   }
+}
+
+// SW.B4: once reported, the allocation itself runs with the trap suspended, so the raw heap call under it (HeapAlloc,
+// hooked by pq_sys_trap) is not reported a second time.
+void* allocOrThrow(std::size_t size, std::size_t align) {
+  if (pq::detail::tRtDepth != 0) [[unlikely]] {
+    check(Op::New, size, align, nullptr);
+    pq::RtTrapSuspend quiet;
+    return allocLoop(size, align);
+  }
+  return allocLoop(size, align);
 }
 
 void* allocNoThrow(std::size_t size, std::size_t align) noexcept {
@@ -54,9 +64,18 @@ void* allocNoThrow(std::size_t size, std::size_t align) noexcept {
   }
 }
 
-inline void freeChecked(void* p, std::size_t size, std::size_t align) noexcept {
-  check(Op::Delete, size, align, p);
+inline void freeUnchecked(void* p, std::size_t size, std::size_t align) noexcept {
   if (p && !pq::alloc_trap::detail::poisonFree(p, size, align)) rawFree(p, align);
+}
+
+inline void freeChecked(void* p, std::size_t size, std::size_t align) noexcept {
+  if (pq::detail::tRtDepth != 0) [[unlikely]] {
+    check(Op::Delete, size, align, p);
+    pq::RtTrapSuspend quiet;  // (as allocOrThrow)
+    freeUnchecked(p, size, align);
+    return;
+  }
+  freeUnchecked(p, size, align);
 }
 
 inline std::size_t al(std::align_val_t a) noexcept { return static_cast<std::size_t>(a); }

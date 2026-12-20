@@ -10,6 +10,7 @@ pq_add_test(pq_tests_core
   SOURCES
     core/test_result.cpp
     core/test_alloc_trap.cpp
+    core/test_sys_trap.cpp  # SW.B4
     core/test_aligned_buffer.cpp
     core/test_rt_heap.cpp  # PF.4b
     core/test_spsc_ring.cpp

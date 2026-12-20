@@ -257,6 +257,7 @@ void AudioWorkers::work(uint32_t w, uint32_t tag, bool caller, uint64_t& rng) no
     if (chaos) chaosDelay(rng);
     if (!caller && !stalled && cfg_.stallWorker == w && cfg_.stallMicros != 0) {  // tests: a preempted worker
       stalled = true;
+      RtTrapSuspend preempted;  // SW.B4: the simulated preemption is the test's, not the task's
       Sleep(std::max(1u, cfg_.stallMicros / 1000));
     }
     runner_.fn(runner_.user, t, w);
@@ -381,8 +382,10 @@ void AudioWorkers::workerMain(uint32_t w) noexcept {
       }
       parked_.fetch_add(1, std::memory_order_seq_cst);
       parks_.fetch_add(1, std::memory_order_relaxed);
-      if (blockSeq_.load(std::memory_order_seq_cst) == seen && !stop_.load(std::memory_order_seq_cst))
+      if (blockSeq_.load(std::memory_order_seq_cst) == seen && !stop_.load(std::memory_order_seq_cst)) {
+        RtTrapSuspend parked;  // SW.B4: parking between blocks is this loop's design, not a task's wait
         WaitOnAddress(&blockSeq_, &seen, sizeof(seen), INFINITE);
+      }
       parked_.fetch_sub(1, std::memory_order_seq_cst);
       // MT.5 (review L1): a parked thread that finds a new block fans the wake out, whether a wake call woke it, it
       // never slept (the block came between parked_++ and WaitOnAddress: a wake call may have been spent on it), or
