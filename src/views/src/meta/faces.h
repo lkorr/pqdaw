@@ -226,6 +226,8 @@ struct ScopeShown {
   uint32_t trails = 0, timebase = 0, channel = 0;
   double beatPhase = -1.0;
   std::vector<float> samples;  // the shown samples (one more either side of the span)
+  uint64_t framesRead = 0;     // SW.P8: history frames read from the feed so far (the traced timebases)
+  uint64_t analysed = 0;       // SW.P8: tracker frames run so far
 };
 bool scopeShown(const MetaFace& f, ScopeShown& out);
 // Sets one display option by its data key ("tb", "ch", "pers", …), or "freeze" / "sheet" (view state).

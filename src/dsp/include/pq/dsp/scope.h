@@ -12,8 +12,8 @@
 //             (ScopeInput::noteHz > 0 and PitchSource::Auto: the module runs per voice and a voice sounds — the exact
 //             pitch pqdaw plays, no estimate; the lowest sounding voice when several do), else from the detector:
 //               detector   McLeod's normalised square difference over a window of the newest samples, its mean removed
-//                          (two real FFTs: the autocorrelation as the transform of the power spectrum, the normalisation
-//                          from an energy prefix sum); only peaks past its first fall below 0 count (McLeod's key maxima:
+//                          (the autocorrelation as the inverse transform of the power spectrum, RealFft::autocorrelate on
+//                          the shortest PFFFT length that keeps it linear; the normalisation from an energy prefix sum); only peaks past its first fall below 0 count (McLeod's key maxima:
 //                          a slow or constant signal has none), the first ≥ 0.9 × the tallest of them (the fundamental,
 //                          not a harmonic), walked down
 //                          while the halved lag is still such a peak (no octave-low reading of a pure tone), parabolic
@@ -88,7 +88,11 @@ public:
   size_t need(double sampleRate) const noexcept;
   // One displayed frame over x[0 … n) (oldest first, the newest last), at `sampleRate`. noteHz > 0: the note's pitch.
   // frozen: nothing moves (the period, the reference and the span stay; the frame is placed as before).
-  ScopeFrame frame(std::span<const float> x, double sampleRate, float noteHz, bool frozen);
+  // place false (SW.P8: a tuner): the pitch only — start / span stay 0, no shape search or trigger; x need hold only
+  // needPitch samples.
+  ScopeFrame frame(std::span<const float> x, double sampleRate, float noteHz, bool frozen, bool place = true);
+  // How many of the newest samples a frame without placement wants.
+  size_t needPitch(double sampleRate) const noexcept { return analysisLen(sampleRate); }
 
   // ---- the parts (tests drive them directly) ----
   struct Pitch {
@@ -124,11 +128,12 @@ private:
   double stableSpanPeriod_ = 0.0, pendingSpanPeriod_ = 0.0;
   int spanSettleFrames_ = 0, stableSpanCycles_ = -1;
   std::vector<float> shapeRef_, shape_, cand_;
+  std::vector<float> alW_, alA_, alB_, alX_, alX2_, alXX_;  // SW.P8: the shape search's weights and samples
   bool shapeValid_ = false;
   size_t lastStart_ = 0, lastSpan_ = 0;  // frozen frames repeat these
   // The detector's scratch.
-  std::array<std::unique_ptr<RealFft>, 17> fft_;  // by log2 of the size (8 … 65536): made when first used, kept
-  std::vector<float> pad_, re_, im_, nsdf_;
+  std::vector<std::unique_ptr<RealFft>> fft_;  // one per length used (RealFft::goodSize): made when first used, kept
+  std::vector<float> pad_, nsdf_;
   std::vector<double> cum_;
 };
 

@@ -5629,3 +5629,18 @@ Options: (a) readouts at 30 Hz while only readouts move (BR.AQ chose 60): halves
 under ~2 %; (b) a follow-up task: ScopeTracker's per-frame pitch search incremental / FFT (drum project −0.28 ms/frame);
 (c) accept.
 Choice: none taken here (UI-only, reversible); (b) is a clear CPU follow-up regardless of (a).
+
+## Q?-SW.P8-a · The scope tracker stays on the UI thread (not moved to the analysis worker)
+Context: SW.P8 made `dsp::ScopeTracker::frame` 2.3–5× cheaper (bench, 48 kHz, a frame per 800 samples: pitched 148 →
+27 µs, unpitched 138 → 60 µs) and every reader incremental (only new frames read; nothing on settled silence; no tracker
+on a constant window). It still runs on the UI thread, once per displayed frame per Oscilloscope / Tuner / trace window
+(the drum project 12-17_19-08-54: ~0.1 ms per frame for its Math trace window + embedded Oscilloscope, both unpitched —
+the cold NSDF over 6000 samples plus the retry at 2048 is now the whole cost). Its signals keep sounding when the
+transport stops, so the analysis rightly continues there.
+Options: (a) keep it on the UI thread (the tracker is tied to the face's frame: freeze and its held copy, zoom, per-face
+settings, the shown samples); (b) move it to the feed worker: per-consumer trackers keyed by face, settings handed over
+like setLoudness, the frame (absolute start, span, pitch) published with the history — the same total CPU, ~0.05–0.1 ms
+per scope per frame off the UI thread, a cross-thread handover and two code paths (frozen frames stay UI-side);
+(c) a cheaper unpitched path (skip the 2048 retry after N frames with no pitch at the full window: −15 µs, changes how
+fast a strongly modulated note is first caught).
+Choice: (a) for now (most reversible; the total CPU is what the rule asks about and (b) does not reduce it).

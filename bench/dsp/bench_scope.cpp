@@ -5,6 +5,7 @@
 //   scope/frame noise    nothing pitched (noise; a chord or drums read the same): the detector runs on its whole
 //                        window and again on a third of it, two padded lengths per frame. Each used to rebuild the
 //                        tracker's single cached FFT (its sin / cos tables); it keeps one per length now.
+//   scope/frame detect … / align tone   SW.P8: the detector alone (its window) and the shape search alone
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -45,6 +46,23 @@ void addScopeBenches(pq::bench::Runner& runner) {
         end += kHop;
         if (end > kLen) end = kLen / 2;
       }, 1, "ns/frame", noise ? "noise" : "tone");
+      // SW.P8: the parts — one detector run over the frame's window (noise: the cold search's 6000 samples, a lag
+      // range to 2400; tone: 6 periods of 110 Hz) and the shape search of the tone's period.
+      const size_t n = noise ? 6000 : 2616;
+      ctx.measure([&] {
+        const auto p = t.detectPitch(std::span<const float>(x.data() + end - n, n), n, kSr);
+        pq::bench::doNotOptimize(p.period);
+        end += kHop;
+        if (end > kLen) end = kLen / 2;
+      }, 1, "ns/run", noise ? "detect noise" : "detect tone");
+      if (!noise) {
+        ctx.measure([&] {
+          const size_t s = t.alignToShape(std::span<const float>(x.data(), end), end - 2505, kSr / 110.0);
+          pq::bench::doNotOptimize(s);
+          end += kHop;
+          if (end > kLen) end = kLen / 2;
+        }, 1, "ns/run", "align tone");
+      }
     }
   });
 }

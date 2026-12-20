@@ -240,3 +240,93 @@ TEST_CASE("MX.7a trace scopes: 8 scopes bound to the same 8 signals, style slot 
   CHECK(feed.consumers() == 0);
   MetaFace::setClock(nullptr);
 }
+
+// SW.P8: a trace window runs its tracker only when its window can have changed: every update while a signal moves,
+// none while every slot has held one value for the whole window (a knob's value, a held gate) and the tracker is at
+// rest; a moving signal again analyses at once. (The window reads only the new frames: the trace still matches.)
+TEST_CASE("SW.P8 trace scopes: no tracker frames while the traced signals hold a constant; at once when they move") {
+  MetaFace::setClock(+[]() -> double { return Clock::now(); });
+  FakeTransport port;
+  ViewContext ctx{port};
+  ctx.setDeviceLibrary(&devLib());
+  doc::DocumentStore& st = ctx.store();
+  auto run = [&](const pq::Result<doc::ops::Edit>& e) {
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+    REQUIRE(st.dispatch(e->command).ok());
+    return *e;
+  };
+  const doc::TrackId track = run(doc::ops::createTrack(*ctx.doc(), st.ids(), doc::TrackKind::Audio, {}, "Audio")).tracks.at(0);
+  const doc::DeviceId group =
+      run(doc::ops::addDevice(*ctx.doc(), st.ids(), track, std::string(doc::kGroupDevice), doc::DeviceKind::AudioEffect)).devices.at(0);
+  std::vector<doc::DeviceId> signals;
+  for (uint32_t i = 0; i < 2; ++i) {
+    const doc::DeviceId b = run(doc::ops::addDevice(*ctx.doc(), st.ids(), track, std::string(doc::kValueDevice),
+                                                    doc::DeviceKind::AudioEffect, doc::ops::kOffPath)).devices.at(0);
+    REQUIRE(st.dispatch(doc::SetDeviceGroup{b, group}).ok());
+    signals.push_back(b);
+  }
+  doc::Panel p;
+  p.width = 160.0f;
+  p.height = 60.0f;
+  doc::PanelElement e;
+  e.id = 1;
+  e.kind = "scope";
+  e.w = 160.0f;
+  e.h = 60.0f;
+  for (const doc::DeviceId s : signals) e.bindings.push_back(doc::signalBinding(s, std::string(doc::kValueOutput)));
+  e.setField(doc::styleText("trace", "all"));
+  p.elements.push_back(std::move(e));
+  REQUIRE(st.dispatch(doc::SetGroupPanel{group, std::make_shared<const doc::Panel>(std::move(p))}).ok());
+  const doc::Panel& panel = *doc::findDevice(*ctx.doc(), group).device->panel;
+  REQUIRE(doc::panelTaps(panel).size() == 1);
+
+  TapRing tap(3, 1u << 16, 4096);
+  devices::SpectrumFeed feed(tap, devices::AnalysisHub::config(kSr), devices::SpectrumFeed::Manual{});
+  TestDriver d(160, 60, 1.0f);
+  panel::PanelHost* host = nullptr;
+  auto f = std::make_unique<panel::GroupPanelFace>(
+      panel::docPanelSource(ctx, group),
+      std::make_unique<FeedTarget>(panel::makeDocPanelTarget(ctx, group, [&host]() -> Widget* { return host; }), &feed));
+  panel::GroupPanelFace* face = f.get();
+  host = &d.setRoot<panel::PanelHost>("panel", std::move(f));
+  d.tree().layoutNow();
+  REQUIRE(d.enableGpu().ok());
+  d.advance(0.05);
+  REQUIRE(d.render().ok());
+  REQUIRE(feed.consumers() == 1);
+  const panel::Element* scope = nullptr;
+  for (size_t i = 0; i < face->elementCount(); ++i)
+    if (panel::test::traceRange(face->element(i))) scope = &face->element(i);
+  REQUIRE(scope != nullptr);
+  constexpr uint32_t kStep = 800;  // a 60 Hz frame
+  std::vector<std::vector<float>> x(3, std::vector<float>(kStep));
+  const float* ch[3] = {x[0].data(), x[1].data(), x[2].data()};
+  uint64_t at = 0;
+  double clock = 1.0;
+  // `frames` displayed frames of the signals (constant: both hold 0.5 and −0.25); the tracker frames run over them.
+  auto play = [&](int frames, bool constant) {
+    const uint64_t before = *panel::test::traceFramesAnalysed(*scope);
+    for (int k = 0; k < frames; ++k) {
+      for (uint32_t j = 0; j < kStep; ++j) {
+        x[0][j] = static_cast<float>(static_cast<double>(at + j) / kSr * 2.0);
+        x[1][j] = constant ? 0.5f : signalAt(0, at + j);
+        x[2][j] = constant ? -0.25f : signalAt(1, at + j);
+      }
+      tap.write(ch, 3, kStep);
+      at += kStep;
+      (void)feed.step(clock += 1.0 / 60.0);
+      Clock::now() += 1.0 / 60.0;
+      (void)face->pollVoices();
+      d.advance(1.0 / 60.0);
+      if (k % 8 == 0) REQUIRE(d.render().ok());  // painted: held
+    }
+    return *panel::test::traceFramesAnalysed(*scope) - before;
+  };
+  CHECK(play(30, false) >= 29);  // moving: every frame
+  CHECK(play(60, true) > 0);     // the window fills with the constant; the pitch hold runs out
+  CHECK(play(60, true) == 0);    // constant over the whole window, at rest: none
+  CHECK(feed.consumers() == 1);
+  CHECK(play(1, false) == 1);    // moving again: at once
+  d.tree().setRoot(std::make_unique<Widget>());
+  MetaFace::setClock(nullptr);
+}

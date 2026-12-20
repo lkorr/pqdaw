@@ -37,6 +37,7 @@
 
 #include "faces.h"
 #include "option_sheet.h"
+#include "scope_mirror.h"
 #include "pq/dsp/scope.h"
 #include "pq/ui/lines.h"
 #include "pq/views/devices/analysis.h"
@@ -571,6 +572,8 @@ public:
     out.timebase = static_cast<uint32_t>(opts_.timebase());
     out.channel = static_cast<uint32_t>(opts_.channel());
     out.beatPhase = beat_.phase();
+    out.framesRead = mirror_.framesRead();
+    out.analysed = framesAnalysed_;
     out.samples = shownA_;
   }
   void setOptionForTest(std::string_view key, double v) {
@@ -665,6 +668,7 @@ private:
       feed_ = f;
       lastEnd_ = 0;
       hasFrame_ = false;
+      mirror_.reset();
       tracker_.reset();
       beat_.clear();
       peakBins_.fill(0.0f);
@@ -747,8 +751,16 @@ private:
     if (feed_ == nullptr && !held) return false;
     bool settled = false;
     const uint64_t end = held ? held_.end : feed_->scopeEnd(settled);
+    const bool wasSettled = settled_;
     if (!held) settled_ = settled;
     if (end == lastEnd_ && hasFrame_) return false;
+    // SW.P8: settled (the history silent for longer than the longest window) and drawn settled already: the frames
+    // still arriving are silence (a stopped transport, a silent input) and the trace is already flat — nothing to
+    // analyse until sound comes back (the beat slots go on: their playhead still sweeps).
+    if (!held && settled && wasSettled && hasFrame_ && opts_.timebase() != Tb::Beat) {
+      lastEnd_ = end;
+      return false;
+    }
     const double sr = held ? held_.rate : feed_->config().sampleRate;
     rate_ = sr;
     const uint32_t nch = held ? held_.channels : feed_->scopeChannels();
@@ -779,42 +791,53 @@ private:
       return true;
     }
     const size_t need = std::min<size_t>(tracker_.need(sr), devices::SpectrumFeed::kScopeFrames);
-    const uint64_t from = end > need ? end - need : 0;
-    const auto n = static_cast<uint32_t>(end - from);
-    bufL_.resize(n);
-    bufR_.resize(n);
-    bufNote_.resize(1);
-    float* outs[4] = {nullptr, nullptr, nullptr, nullptr};
-    outs[cL] = bufL_.data();
-    if (cR != cL) outs[cR] = bufR_.data();
-    scopeRead(from, n, outs);
-    if (cR == cL) bufR_ = bufL_;
+    // SW.P8: only the frames new since the last poll are read and mixed (ScopeMirror); the window is the mirror's.
+    const uint64_t key = (held ? 1u : 0u) | (static_cast<uint64_t>(ch) << 1) | (static_cast<uint64_t>(nch) << 8);
+    (void)mirror_.sync(end, need, key,
+                       [&](uint64_t f, uint32_t k, float* l, float* r) {
+                         float* outs[4] = {nullptr, nullptr, nullptr, nullptr};
+                         outs[cL] = l;
+                         if (cR != cL) outs[cR] = r;
+                         scopeRead(f, k, outs);
+                         if (cR == cL) std::memcpy(r, l, sizeof(float) * k);
+                       },
+                       [ch](const float* l, const float* r, float* a, size_t k) {
+                         switch (ch) {
+                           case Ch::Left:
+                           case Ch::Stereo: std::memcpy(a, l, sizeof(float) * k); break;
+                           case Ch::Right: std::memcpy(a, r, sizeof(float) * k); break;
+                           case Ch::Side:
+                             for (size_t i = 0; i < k; ++i) a[i] = 0.5f * (l[i] - r[i]);
+                             break;
+                           default:
+                             for (size_t i = 0; i < k; ++i) a[i] = 0.5f * (l[i] + r[i]);
+                         }
+                       });
+    const auto n = static_cast<uint32_t>(std::min<size_t>(need, mirror_.held()));
+    const uint64_t from = end - n;
+    const std::span<const float> bufA = mirror_.a(n), bufR = mirror_.r(n);
     float noteHz = 0.0f;
     if (four && end > 0) {
+      bufNote_.resize(1);
       float* o2[4] = {nullptr, bufNote_.data(), nullptr, nullptr};
       scopeRead(end - 1, 1, o2);
       noteHz = std::isfinite(bufNote_[0]) && bufNote_[0] > 0.0f ? bufNote_[0] : 0.0f;
     }
-    // The traced signal (and the second lane's).
-    bufA_.resize(n);
-    for (uint32_t i = 0; i < n; ++i) {
-      const float l = bufL_[i], r = bufR_[i];
-      bufA_[i] = ch == Ch::Left || ch == Ch::Stereo ? l : ch == Ch::Right ? r : ch == Ch::Side ? 0.5f * (l - r) : 0.5f * (l + r);
-    }
-    frame_ = tracker_.frame(bufA_, sr, noteHz, false);
+    frame_ = tracker_.frame(bufA, sr, noteHz, false);
+    ++framesAnalysed_;
     frameAbs_ = from + frame_.start;
     // What is shown: the frame's samples plus one either side (the cubic reads its neighbours).
     const size_t s0 = frame_.start > 0 ? frame_.start - 1 : 0;
-    const size_t s1 = std::min<size_t>(bufA_.size(), frame_.start + frame_.span + 2);
+    const size_t s1 = std::min<size_t>(bufA.size(), frame_.start + frame_.span + 2);
     lead_ = static_cast<uint32_t>(frame_.start - s0);
-    shownA_.assign(bufA_.begin() + static_cast<std::ptrdiff_t>(s0), bufA_.begin() + static_cast<std::ptrdiff_t>(s1));
-    if (ch == Ch::Stereo) shownB_.assign(bufR_.begin() + static_cast<std::ptrdiff_t>(s0), bufR_.begin() + static_cast<std::ptrdiff_t>(s1));
+    shownA_.assign(bufA.begin() + static_cast<std::ptrdiff_t>(s0), bufA.begin() + static_cast<std::ptrdiff_t>(s1));
+    if (ch == Ch::Stereo) shownB_.assign(bufR.begin() + static_cast<std::ptrdiff_t>(s0), bufR.begin() + static_cast<std::ptrdiff_t>(s1));
     else shownB_.clear();
     // The samples new since the last poll into the auto gain's peak memory (the whole read the first time; kept with
     // auto gain off too, so turning it on finds the recent past: ≈ 800 compares a frame).
     if (const uint64_t fresh = std::max(lastEnd_, from); fresh < end) {
       const auto i0 = static_cast<size_t>(fresh - from);
-      notePeaks(fresh, bufA_.data() + i0, ch == Ch::Stereo ? bufR_.data() + i0 : nullptr, n - i0, sr);
+      notePeaks(fresh, bufA.data() + i0, ch == Ch::Stereo ? bufR.data() + i0 : nullptr, n - i0, sr);
     }
     lastEnd_ = end;
     const bool first = !hasFrame_;
@@ -1304,7 +1327,9 @@ private:
   std::array<float, kPeakBins> peakBins_{};  // auto gain's peak memory (notePeaks)
   uint64_t peakBin_ = 0, peakBinLen_ = 0;
   bool hasPeakBin_ = false;
-  std::vector<float> bufL_, bufR_, bufA_, bufBeat_, bufNote_, shownA_, shownB_;
+  std::vector<float> bufL_, bufR_, bufBeat_, bufNote_, shownA_, shownB_;
+  ScopeMirror mirror_;          // SW.P8: the traced window, read incrementally
+  uint64_t framesAnalysed_ = 0;  // SW.P8: tracker frames run (tests)
   std::vector<std::vector<Vec2>> trailsA_, trailsB_;
 
   double zoomStart_ = 0.0, zoomSpan_ = 1.0, pressZoom_ = 0.0;

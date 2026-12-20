@@ -39,6 +39,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <limits>
 #include <memory>
@@ -141,7 +142,7 @@ public:
     return s;
   }
   explicit TraceWindow(devices::SpectrumFeed& f)
-      : feed_(&f), serial_(f.serial()), ch_(std::max<uint32_t>(f.scopeChannels(), 2u) - 1u) {}
+      : feed_(&f), serial_(f.serial()), ch_(std::max<uint32_t>(f.scopeChannels(), 2u) - 1u), fresh_(ch_.size()) {}
   ~TraceWindow() {
     if (users_ > 0) feed_->release(devices::kWantScope);
   }
@@ -156,12 +157,14 @@ public:
     if ((wanted_ | want) != wanted_) {
       wanted_ |= want;
       end_ = 0;  // (the next update reads the new slot's frames too)
+      have_ = 0;
     }
   }
   void release() {
     if (users_ > 0 && --users_ == 0) {
       feed_->release(devices::kWantScope);
       end_ = 0;
+      have_ = 0;
       wanted_ = 1u;
     }
   }
@@ -176,41 +179,83 @@ public:
   void unsettle() noexcept { settled_ = false; }  // the feed woke (sound again)
   devices::SpectrumFeed& feed() const noexcept { return *feed_; }
   // Reads the newest frames when the feed moved and places the frame; true: a new frame (version() moved).
+  // SW.P8: only the frames new since the last update are read (each slot a mirrored ring: the newest n frames are one
+  // contiguous span, as src/views/src/meta/scope_mirror.h); nothing on silence the worker has settled on (drawn flat
+  // already), and no tracker while every slot has held one value for the whole window (a constant: a knob's value, a
+  // held gate) with the tracker at rest — its frame would be the last one again.
   bool update() {
     if (users_ == 0) return false;
     bool settled = true;
     const uint64_t end = feed_->scopeEnd(settled);
+    const bool wasSettled = settledRead_;
+    settledRead_ = settled;
     settled_ = settled && end == end_;  // (new frames: not settled yet, whatever the worker last said)
     if (end == end_ && version_ != 0) return false;
-    end_ = end;
+    if (settled && wasSettled && version_ != 0 && have_ > 0) return false;  // (silence, already drawn flat)
     const double sr = feed_->config().sampleRate;
-    const uint32_t n = static_cast<uint32_t>(std::min<uint64_t>({end, kMaxFrames, tracker_.need(sr)}));
-    float* out[devices::SpectrumFeed::kMaxScopeChannels] = {};
-    for (size_t k = 0; k < ch_.size(); ++k) {
-      const bool read = k >= 32 || ((wanted_ >> k) & 1u) != 0;
-      ch_[k].resize(read ? n : 0);
-      out[k + 1] = read ? ch_[k].data() : nullptr;
+    const auto need = static_cast<uint32_t>(std::min<uint64_t>(kMaxFrames, tracker_.need(sr)));
+    if (need > cap_) {
+      cap_ = std::bit_ceil(std::max<uint32_t>(need, 4096));
+      have_ = 0;
     }
-    const uint32_t got = n > 0 ? feed_->scopeRead(end - n, n, out) : 0;
-    (void)got;
-    for (auto& c : ch_)  // (frames not held read NaN in a 4-channel tap's channel 1: no signal there)
-      for (float& v : c)
-        if (!std::isfinite(v)) v = 0.0f;
-    frame_ = n >= 2 ? tracker_.frame(ch_[0], sr, 0.0f, false) : dsp::ScopeFrame{};
-    if (frame_.start + frame_.span > n) frame_ = dsp::ScopeFrame{};
+    const auto want = static_cast<uint32_t>(std::min<uint64_t>(end, need));
+    const bool full = have_ == 0 || end < end_ || end - end_ >= cap_ || have_ + (end - end_) < want;
+    const uint64_t from = full ? end - want : end_;
+    const auto k = static_cast<uint32_t>(end - from);
+    if (full) {
+      have_ = 0;
+      constant_ = 0;
+    }
+    float* out[devices::SpectrumFeed::kMaxScopeChannels] = {};
+    for (size_t c = 0; c < ch_.size(); ++c) {
+      const bool read = c >= 32 || ((wanted_ >> c) & 1u) != 0;
+      if (!read) {
+        ch_[c].clear();
+        continue;
+      }
+      if (ch_[c].size() != 2 * size_t{cap_}) ch_[c].assign(2 * size_t{cap_}, 0.0f);
+      fresh_[c].resize(k);
+      out[c + 1] = fresh_[c].data();
+    }
+    if (k > 0) (void)feed_->scopeRead(from, k, out);
+    // (frames not held read NaN in a 4-channel tap's channel 1: no signal there.) The constant run: how many of the
+    // newest frames all slots held their newest value for.
+    bool same = have_ > 0;
+    for (size_t c = 0; c < ch_.size(); ++c) {
+      if (ch_[c].empty()) continue;
+      float* f = fresh_[c].data();
+      for (uint32_t i = 0; i < k; ++i)
+        if (!std::isfinite(f[i])) f[i] = 0.0f;
+      const float last = have_ > 0 ? ch_[c][static_cast<size_t>((end_ - 1) & (cap_ - 1))] : 0.0f;
+      for (uint32_t i = 0; i < k && same; ++i) same = f[i] == last;
+      put(ch_[c], f, from, k);
+    }
+    constant_ = same ? constant_ + k : 0;
+    end_ = end;
+    have_ = std::min<size_t>(cap_, have_ + k);
+    n_ = std::min<size_t>(want, have_);
+    // Still (every slot constant over the whole window, the tracker at rest): the frame would be the last one again —
+    // no tracker; the tail still moved (a scroll scope scrolls on).
+    const bool still = same && constant_ >= n_ && version_ != 0 && tracker_.smoothedPeriod() <= 0.0;
+    if (!still) {
+      frame_ = n_ >= 2 ? tracker_.frame(window(0), sr, 0.0f, false) : dsp::ScopeFrame{};
+      if (frame_.start + frame_.span > n_) frame_ = dsp::ScopeFrame{};
+      ++framesAnalysed_;
+    }
     ++version_;
     return true;
   }
   uint64_t version() const noexcept { return version_; }
   // MX.12: slot k's newest sample (NaN: none read).
   float newest(size_t k) const noexcept {
-    return k < ch_.size() && !ch_[k].empty() ? ch_[k].back() : std::numeric_limits<float>::quiet_NaN();
+    return n_ > 0 && k < ch_.size() && !ch_[k].empty() ? window(k).back() : std::numeric_limits<float>::quiet_NaN();
   }
   // MX.20: slot k's mean and RMS over its newest `frames` (fewer when fewer are read). False: none read.
   bool level(size_t k, uint32_t frames, double& mean, double& rms) const noexcept {
-    if (k >= ch_.size() || ch_[k].empty()) return false;
-    const size_t n = std::min<size_t>(frames, ch_[k].size());
-    const float* x = ch_[k].data() + (ch_[k].size() - n);
+    if (k >= ch_.size() || ch_[k].empty() || n_ == 0) return false;
+    const std::span<const float> w = window(k);
+    const size_t n = std::min<size_t>(frames, w.size());
+    const float* x = w.data() + (w.size() - n);
     double s = 0.0, s2 = 0.0;
     for (size_t i = 0; i < n; ++i) s += x[i], s2 += static_cast<double>(x[i]) * x[i];
     mean = s / static_cast<double>(n);
@@ -220,12 +265,14 @@ public:
   // TD.2: the frame after the newest read (free-running, as SpectrumFeed::scopeEnd) and slot k's newest frames read
   // (its last sample is frame end() − 1; empty: not read).
   uint64_t end() const noexcept { return end_; }
-  std::span<const float> tail(size_t k) const noexcept { return k < ch_.size() ? std::span<const float>(ch_[k]) : std::span<const float>{}; }
+  std::span<const float> tail(size_t k) const noexcept { return k < ch_.size() ? window(k) : std::span<const float>{}; }
+  uint64_t framesAnalysed() const noexcept { return framesAnalysed_; }  // SW.P8 (tests)
   double sampleRate() const noexcept { return feed_->config().sampleRate; }
   // Slot k's samples of the frame shown (empty: none).
   std::span<const float> shown(size_t k) const noexcept {
-    if (frame_.span < 2 || k >= ch_.size() || ch_[k].size() < static_cast<size_t>(frame_.start) + frame_.span) return {};
-    return std::span<const float>(ch_[k]).subspan(frame_.start, frame_.span);
+    const std::span<const float> w = k < ch_.size() ? window(k) : std::span<const float>{};
+    if (frame_.span < 2 || w.size() < static_cast<size_t>(frame_.start) + frame_.span) return {};
+    return w.subspan(frame_.start, frame_.span);
   }
 
 private:
@@ -234,8 +281,29 @@ private:
   int users_ = 0;
   uint64_t end_ = 0, version_ = 0;
   bool settled_ = false;
+  // Slot k's newest n_ frames (empty: not read).
+  std::span<const float> window(size_t k) const noexcept {
+    if (ch_[k].empty() || n_ == 0) return {};
+    return {ch_[k].data() + static_cast<size_t>((end_ - n_) & (cap_ - 1)), n_};
+  }
+  // Frames [from, from + n) (n ≤ cap_) into both halves of slot ring m.
+  void put(std::vector<float>& m, const float* src, uint64_t from, size_t n) noexcept {
+    const auto p = static_cast<size_t>(from & (cap_ - 1));
+    const size_t first = std::min<size_t>(n, cap_ - p);
+    std::copy_n(src, first, m.data() + p);
+    std::copy_n(src, first, m.data() + p + cap_);
+    std::copy_n(src + first, n - first, m.data());
+    std::copy_n(src + first, n - first, m.data() + cap_);
+  }
+
   uint32_t wanted_ = 1u;  // bit k: slot k is read (slot 0 always: the trigger runs on it)
-  std::vector<std::vector<float>> ch_;  // per slot (the tap's channel 1 + k)
+  // SW.P8: per slot (the tap's channel 1 + k) a mirrored ring of 2 · cap_ (frame i at i mod cap_ and cap_ above it);
+  // have_ frames held, the window the newest n_ of them; fresh_: one update's new frames per slot.
+  std::vector<std::vector<float>> ch_, fresh_;
+  uint32_t cap_ = 0;
+  size_t have_ = 0, n_ = 0;
+  uint64_t constant_ = 0, framesAnalysed_ = 0;
+  bool settledRead_ = false;
   dsp::ScopeTracker tracker_;
   dsp::ScopeFrame frame_;
 };
@@ -462,6 +530,7 @@ public:
     return e.kind == K::Move;  // (hover over the line: the cursor)
   }
   std::pair<float, float> range() const noexcept { return {range_.lo(), range_.hi()}; }  // (tests)
+  uint64_t analysed() const noexcept { return window_ ? window_->framesAnalysed() : 0; }  // (tests, SW.P8)
   bool ghosted(const PanelTarget& /*t*/) const override { return false; }
   void paintGhost(ui::FacePainter&, const ElementEnv&) override {}
   void bind(PanelTarget& /*t*/, FaceHost* host) override { host_ = host; }  // MX.5: woken through it
@@ -810,6 +879,11 @@ std::optional<std::pair<float, float>> traceRange(const Element& e) {
   const auto* t = dynamic_cast<const TraceScope*>(&e);
   if (t == nullptr) return std::nullopt;
   return t->range();
+}
+std::optional<uint64_t> traceFramesAnalysed(const Element& e) {
+  const auto* t = dynamic_cast<const TraceScope*>(&e);
+  if (t == nullptr) return std::nullopt;
+  return t->analysed();
 }
 }  // namespace test
 
