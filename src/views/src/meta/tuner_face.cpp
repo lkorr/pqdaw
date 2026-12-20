@@ -20,12 +20,14 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <span>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
 #include "analyser_face.h"
+#include "scope_mirror.h"
 #include "pq/dsp/scope.h"
 
 namespace pq::views {
@@ -94,6 +96,8 @@ protected:
   bool hasClear() const noexcept override { return false; }
   void feedChanged() override {
     lastEnd_ = 0;
+    mirror_.reset();
+    settledRead_ = false;
     tracker_.reset();
     history_.clear();
     hz_ = 0.0f;
@@ -108,30 +112,38 @@ protected:
   }
 
   bool readFeed(devices::SpectrumFeed& f, bool& settled) override {
+    const bool wasSettled = settledRead_;
     const uint64_t end = f.scopeEnd(settled);
+    settledRead_ = settled;
     if (end == lastEnd_) return false;
     lastEnd_ = end;
+    // SW.P8: settled and read settled already: silence still arriving (a stopped transport) — the reading is "no
+    // pitch" already; nothing to analyse until sound comes back.
+    if (settled && wasSettled && analysed_ > 0) return false;
     trackerSettings();
     const double sr = f.config().sampleRate;
-    const size_t need = std::min<size_t>(tracker_.need(sr), devices::SpectrumFeed::kScopeFrames);
-    const uint64_t from = end > need ? end - need : 0;
-    const auto n = static_cast<uint32_t>(end - from);
+    // SW.P8: the detector's window only (a tuner places no trace: no span, shape search or trigger window to read),
+    // and of it only the frames new since the last poll (ScopeMirror).
+    const size_t need = std::min<size_t>(tracker_.needPitch(sr), devices::SpectrumFeed::kScopeFrames);
     const uint32_t nch = f.scopeChannels();
     const bool four = nch >= 4;
     const uint32_t cL = four ? 2u : 0u, cR = four ? 3u : (nch > 1 ? 1u : 0u);
-    bufL_.resize(n);
-    bufR_.resize(n);
-    float* outs[4] = {nullptr, nullptr, nullptr, nullptr};
-    outs[cL] = bufL_.data();
-    if (cR != cL) outs[cR] = bufR_.data();
-    (void)f.scopeRead(from, n, outs);
-    mono_.resize(n);
-    for (uint32_t i = 0; i < n; ++i) {
-      const float l = bufL_[i], r = cR != cL ? bufR_[i] : l;
-      const float v = 0.5f * (l + r);
-      mono_[i] = std::isfinite(v) ? v : 0.0f;
-    }
-    const dsp::ScopeFrame fr = tracker_.frame(mono_, sr, 0.0f, false);
+    (void)mirror_.sync(end, need, nch,
+                       [&](uint64_t from, uint32_t k, float* l, float* r) {
+                         float* outs[4] = {nullptr, nullptr, nullptr, nullptr};
+                         outs[cL] = l;
+                         if (cR != cL) outs[cR] = r;
+                         (void)f.scopeRead(from, k, outs);
+                         if (cR == cL) std::memcpy(r, l, sizeof(float) * k);
+                       },
+                       [](const float* l, const float* r, float* a, size_t k) {
+                         for (size_t i = 0; i < k; ++i) {
+                           const float v = 0.5f * (l[i] + r[i]);
+                           a[i] = std::isfinite(v) ? v : 0.0f;
+                         }
+                       });
+    const dsp::ScopeFrame fr = tracker_.frame(mirror_.a(std::min(need, mirror_.held())), sr, 0.0f, false, /*place=*/false);
+    ++analysed_;
     setReading(fr.pitchHz, fr.clarity, clockNow(), true);
     return true;
   }
@@ -303,8 +315,10 @@ private:
   }
 
   dsp::ScopeTracker tracker_;
+  ScopeMirror mirror_;  // SW.P8: the detector's window, read incrementally
+  bool settledRead_ = false;
+  uint64_t analysed_ = 0;  // SW.P8: tracker frames run
   uint64_t lastEnd_ = 0;
-  std::vector<float> bufL_, bufR_, mono_;
   // The tuning.
   bool guidesValid_ = false, tuningKnown_ = false;
   uint64_t guidesKey_ = 0;

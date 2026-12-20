@@ -3,6 +3,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <complex>
@@ -73,6 +74,49 @@ TEST_CASE("fft: matches a direct DFT") {
     std::vector<float> back(n + 1);
     fft.inverse(re.data(), im.data(), back.data() + 1);
     for (uint32_t i = 0; i < n; ++i) CHECK(back[i + 1] == doctest::Approx(n * x[i]).epsilon(1e-4).scale(n));
+  }
+}
+
+// SW.P8: PFFFT's composite lengths (2^a 3^b 5^c, multiples of 32) and the autocorrelation in its internal order.
+TEST_CASE("fft (SW.P8): composite lengths; goodSize; autocorrelate is the zero-padded circular autocorrelation") {
+  CHECK(RealFft::validSize(8));
+  CHECK(RealFft::validSize(16));
+  CHECK_FALSE(RealFft::validSize(24));
+  CHECK(RealFft::validSize(96));
+  CHECK(RealFft::validSize(8640));
+  CHECK_FALSE(RealFft::validSize(8400));  // 8400 = 2^4 · 3 · 5^2 · 7
+  CHECK_FALSE(RealFft::validSize(65536 * 2));
+  CHECK(RealFft::goodSize(5) == 8);
+  CHECK(RealFft::goodSize(20) == 32);
+  CHECK(RealFft::goodSize(8401) == 8640);
+  CHECK(RealFft::goodSize(3074) == 3200);
+  CHECK(RealFft::goodSize(65536) == 65536);
+  for (uint32_t n = 33; n <= 65536; n += 97) {
+    const uint32_t g = RealFft::goodSize(n);
+    CHECK(g >= n);
+    CHECK(RealFft::validSize(g));
+    CHECK(g <= std::bit_ceil(n));
+  }
+  for (const uint32_t n : {64u, 96u, 160u, 480u, 2048u, 3200u}) {
+    CAPTURE(n);
+    std::mt19937 rng(n);
+    std::uniform_real_distribution<float> d(-1.0f, 1.0f);
+    const uint32_t len = n * 2 / 3;
+    std::vector<float> x(len);
+    for (float& v : x) v = d(rng);
+    RealFft fft(n);
+    // The ordered transforms on a composite length: the inverse of the forward is n × the input.
+    std::vector<float> pad(n, 0.0f), re(n / 2 + 1), im(n / 2 + 1), back(n);
+    std::copy(x.begin(), x.end(), pad.begin());
+    fft.forward(pad.data(), re.data(), im.data());
+    fft.inverse(re.data(), im.data(), back.data());
+    for (uint32_t i = 0; i < n; ++i) CHECK(back[i] == doctest::Approx(n * pad[i]).epsilon(1e-4).scale(n));
+    const float* ac = fft.autocorrelate(x.data(), len);
+    for (uint32_t lag = 0; lag < n; ++lag) {
+      double s = 0.0;
+      for (uint32_t i = 0; i < n; ++i) s += static_cast<double>(pad[i]) * pad[(i + lag) % n];
+      CHECK(ac[lag] == doctest::Approx(n * s).epsilon(1e-4).scale(n * 4.0));
+    }
   }
 }
 

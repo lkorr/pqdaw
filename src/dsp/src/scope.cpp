@@ -8,6 +8,8 @@
 #include <bit>
 #include <cmath>
 
+#include <immintrin.h>
+
 namespace pq::dsp {
 
 namespace {
@@ -82,10 +84,11 @@ size_t ScopeTracker::need(double sr) const noexcept {
 // smoothed period, and a third of it for the retry of a frame without a pitch), so it moves between powers of two
 // while a note plays; a single cached transform was rebuilt (its sin / cos tables) at each of those flips, up to twice
 // per frame.
+// SW.P8: any of PFFFT's lengths (RealFft::goodSize), so a handful of sizes, found by a short scan.
 RealFft& ScopeTracker::fftOf(uint32_t n) {
-  std::unique_ptr<RealFft>& f = fft_[static_cast<size_t>(std::countr_zero(n))];
-  if (!f) f = std::make_unique<RealFft>(n);
-  return *f;
+  for (const std::unique_ptr<RealFft>& f : fft_)
+    if (f->size() == n) return *f;
+  return *fft_.emplace_back(std::make_unique<RealFft>(n));
 }
 
 // McLeod's normalised square difference: autocorrelation normalised by the energy of the two overlapping parts, so
@@ -101,14 +104,17 @@ ScopeTracker::Pitch ScopeTracker::detectPitch(std::span<const float> src, size_t
   // constant has none), and peaks only past the NSDF's first fall below 0 (McLeod's key maxima): before it the curve
   // is the lag-0 lobe, which a slow or near-constant signal stretches over every lag (float ripple on it read as a
   // 6 – 8 kHz pitch for a 0.5 Hz sine or a slowly moving level, and the shape lock then jittered the trace).
-  double mean = 0.0;
-  for (size_t i = 0; i < n; ++i) mean += x[i];
-  mean /= static_cast<double>(n);
-  uint32_t L = 8;
-  while (L < n + static_cast<size_t>(maxLag) + 1) L <<= 1;
-  L = std::min<uint32_t>(L, 65536);
-  if (n + static_cast<size_t>(maxLag) + 1 > L) return out;
-  pad_.assign(L, 0.0f);
+  double m4[4] = {0.0, 0.0, 0.0, 0.0};  // (four chains: the sum is not one serial dependency of n adds)
+  size_t i4 = 0;
+  for (; i4 + 4 <= n; i4 += 4)
+    for (size_t j = 0; j < 4; ++j) m4[j] += x[i4 + j];
+  for (; i4 < n; ++i4) m4[0] += x[i4];
+  const double mean = ((m4[0] + m4[1]) + (m4[2] + m4[3])) / static_cast<double>(n);
+  // SW.P8: the shortest PFFFT length that keeps the correlation linear up to maxLag (not the next power of two: the
+  // cold search's 6000 + 2400 samples took 16384, now 8640).
+  if (n + static_cast<size_t>(maxLag) + 1 > 65536) return out;
+  const uint32_t L = RealFft::goodSize(static_cast<uint32_t>(n + static_cast<size_t>(maxLag) + 1));
+  pad_.resize(n);
   cum_.resize(n + 1);
   cum_[0] = 0.0;
   for (size_t i = 0; i < n; ++i) {
@@ -118,21 +124,14 @@ ScopeTracker::Pitch ScopeTracker::detectPitch(std::span<const float> src, size_t
   }
   if (cum_[n] / static_cast<double>(n) < 1e-6) return out;  // below −60 dBFS RMS (about its mean): no pitch, no FFTs
 
-  // ac(lag) = ifft(|X|²)(lag), linear when the padding covers n + maxLag. |X|² is real and even, so its inverse is its
-  // forward transform's real part over L: two forward transforms of L.
-  RealFft& fft = fftOf(L);
-  re_.resize(L / 2 + 1);
-  im_.resize(L / 2 + 1);
-  fft.forward(pad_.data(), re_.data(), im_.data());
-  for (uint32_t k = 0; k <= L / 2; ++k) pad_[k] = re_[k] * re_[k] + im_[k] * im_[k];
-  for (uint32_t k = 1; k < L / 2; ++k) pad_[L - k] = pad_[k];
-  fft.forward(pad_.data(), re_.data(), im_.data());  // re_[lag] = L · ac(lag)
+  // ac(lag) = ifft(|X|²)(lag), linear when the padding covers n + maxLag (RealFft::autocorrelate: L · ac(lag)).
+  const float* acL = fftOf(L).autocorrelate(pad_.data(), static_cast<uint32_t>(n));
 
   nsdf_.assign(static_cast<size_t>(maxLag) + 1, 0.0f);
   const double scale = 1.0 / static_cast<double>(L);
   int cross = -1;  // the first lag where the NSDF is below 0
   for (int lag = 1; lag <= maxLag; ++lag) {
-    const double ac = static_cast<double>(re_[static_cast<size_t>(lag)]) * scale;
+    const double ac = static_cast<double>(acL[static_cast<size_t>(lag)]) * scale;
     const double sq = cum_[n - static_cast<size_t>(lag)] + (cum_[n] - cum_[static_cast<size_t>(lag)]);
     const float v = sq > 1e-12 ? static_cast<float>(2.0 * ac / sq) : 0.0f;
     nsdf_[static_cast<size_t>(lag)] = v;
@@ -240,13 +239,73 @@ size_t ScopeTracker::alignToShape(std::span<const float> src, size_t base, doubl
   if (!shapeValid_ || shapeRef_.size() != kShapePoints || period < 4.0) return base;
   const auto per = static_cast<size_t>(std::llround(period));
   if (base < per || per < 4) return base;
-  const auto score = [&](size_t start) {
-    sampleShape(src, start, period, cand_);
-    double dot = 0.0;
-    for (size_t i = 0; i < kShapePoints; ++i) dot += static_cast<double>(cand_[i]) * shapeRef_[i];
-    return dot;
-  };
+  // The candidate's score: its one-period shape (sampleShape: 256 points linearly interpolated, unit RMS) dotted with
+  // the reference, Σ v_i·ref_i / rms(v). SW.P8: the 256 points sit at the same offsets (j_i = ⌊i·step⌋, f_i) from every
+  // integer start s, so both sums are fixed weightings of the samples from s on —
+  //   Σ v_i ref_i = Σ_j w_j x[s+j]                    w_j: ref_i (1 − f_i) and ref_(i) f_i gathered at j_i, j_i + 1
+  //   Σ v_i²      = Σ_j a_j x[s+j]² + b_j x[s+j]x[s+j+1]  a_j: (1 − f_i)², f_i² gathered; b_j: 2 f_i (1 − f_i)
+  // — three contiguous dot products of K ≈ period + 2 per candidate (8-lane AVX2), not 256 interpolations each
+  // (~80 candidates a frame: 64 coarse steps and the fine walk). The same scores up to float rounding (the argmax,
+  // not the last bits, is what matters). A period beyond kDenseMax (a note below ~12 Hz) or a window too short for
+  // it scores through sampleShape as before.
+  constexpr size_t kDenseMax = 8192;
+  const double step = period / static_cast<double>(kShapePoints);
+  const size_t K = static_cast<size_t>(step * static_cast<double>(kShapePoints - 1)) + 2;  // samples a candidate reads
   const size_t lo = base - per;
+  const size_t Kp = (K + 7) & ~size_t{7};
+  const bool dense = K <= kDenseMax && base + K <= src.size();
+  if (dense) {
+    alW_.assign(Kp, 0.0f);
+    alA_.assign(Kp, 0.0f);
+    alB_.assign(Kp, 0.0f);
+    for (size_t i = 0; i < kShapePoints; ++i) {
+      const double pos = step * static_cast<double>(i);
+      const auto j = static_cast<size_t>(pos);
+      const auto f = static_cast<float>(pos - static_cast<double>(j));
+      const float r = shapeRef_[i], g = 1.0f - f;
+      alW_[j] += r * g;
+      alW_[j + 1] += r * f;
+      alA_[j] += g * g;
+      alA_[j + 1] += f * f;
+      alB_[j] += 2.0f * f * g;
+    }
+    // The samples the candidates read, their squares and neighbour products, zero-padded to whole vectors.
+    const size_t len = per + Kp;
+    alX_.assign(len, 0.0f);
+    alX2_.assign(len, 0.0f);
+    alXX_.assign(len, 0.0f);
+    const size_t have = std::min(len + 1, src.size() - lo);
+    std::copy_n(src.data() + lo, std::min(have, len), alX_.data());
+    for (size_t t = 0; t < len; ++t) {
+      const float v = alX_[t], nx = t + 1 < have ? src[lo + t + 1] : 0.0f;
+      alX2_[t] = v * v;
+      alXX_[t] = v * nx;
+    }
+  }
+  const auto score = [&](size_t start) {
+    if (!dense) {
+      sampleShape(src, start, period, cand_);  // (unit RMS already)
+      double d = 0.0;
+      for (size_t i = 0; i < kShapePoints; ++i) d += static_cast<double>(cand_[i]) * shapeRef_[i];
+      return d;
+    }
+    const size_t o = start - lo;
+    const float *x = alX_.data() + o, *x2 = alX2_.data() + o, *xx = alXX_.data() + o;
+    const float *w = alW_.data(), *a = alA_.data(), *b = alB_.data();
+    __m256 dv = _mm256_setzero_ps(), ev = _mm256_setzero_ps();
+    for (size_t j = 0; j < Kp; j += 8) {
+      dv = _mm256_fmadd_ps(_mm256_loadu_ps(w + j), _mm256_loadu_ps(x + j), dv);
+      ev = _mm256_fmadd_ps(_mm256_loadu_ps(a + j), _mm256_loadu_ps(x2 + j), ev);
+      ev = _mm256_fmadd_ps(_mm256_loadu_ps(b + j), _mm256_loadu_ps(xx + j), ev);
+    }
+    alignas(32) float dl[8], el[8];
+    _mm256_store_ps(dl, dv);
+    _mm256_store_ps(el, ev);
+    const double d = static_cast<double>(((dl[0] + dl[1]) + (dl[2] + dl[3])) + ((dl[4] + dl[5]) + (dl[6] + dl[7])));
+    const double e = static_cast<double>(((el[0] + el[1]) + (el[2] + el[3])) + ((el[4] + el[5]) + (el[6] + el[7])));
+    const double rms = std::sqrt(std::max(0.0, e) / static_cast<double>(kShapePoints));
+    return rms > 1e-9 ? d / rms : d;
+  };
   size_t bestStart = base;
   double bestScore = -1e30;
   for (int s = 0; s < kCoarseSteps; ++s) {
@@ -301,7 +360,7 @@ size_t ScopeTracker::triggerStart(std::span<const float> x, size_t winLen) const
   return edge;
 }
 
-ScopeFrame ScopeTracker::frame(std::span<const float> x, double sr, float noteHz, bool frozen) {
+ScopeFrame ScopeTracker::frame(std::span<const float> x, double sr, float noteHz, bool frozen, bool place) {
   ScopeFrame f;
   const bool pitchMode = s_.timebase == ScopeSettings::Timebase::Pitch;
   size_t winLen = windowLen(sr);
@@ -360,7 +419,8 @@ ScopeFrame ScopeTracker::frame(std::span<const float> x, double sr, float noteHz
     }
     noteLast_ = note;
   }
-  if (frozen && lastSpan_ > 0 && lastStart_ + lastSpan_ <= x.size()) {
+  if (!place) {  // SW.P8: the pitch only (a tuner): no span, no shape search, no trigger
+  } else if (frozen && lastSpan_ > 0 && lastStart_ + lastSpan_ <= x.size()) {
     f.start = lastStart_;
     f.span = lastSpan_;
   } else {

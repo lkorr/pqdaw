@@ -4,6 +4,7 @@
 
 #include <pffft/pffft.h>
 
+#include <algorithm>
 #include <bit>
 #include <cassert>
 #include <cmath>
@@ -17,11 +18,30 @@ constexpr uint32_t kPffftMin = 32;  // pffft_min_fft_size(PFFFT_REAL)
 float* alignedFloats(uint32_t n) { return static_cast<float*>(pffft_aligned_malloc(sizeof(float) * n)); }
 }  // namespace
 
+bool RealFft::validSize(uint32_t n) noexcept {
+  if (n < 8 || n > 65536) return false;
+  if (n < kPffftMin) return std::has_single_bit(n);
+  if (n % kPffftMin != 0) return false;
+  for (const uint32_t f : {2u, 3u, 5u})
+    while (n % f == 0) n /= f;
+  return n == 1;
+}
+
+uint32_t RealFft::goodSize(uint32_t n) noexcept {
+  if (n <= 8) return 8;
+  if (n <= kPffftMin) return std::bit_ceil(n);
+  // Multiples of 32 up to the next power of two: at most a few hundred candidates, each a handful of divisions.
+  const uint32_t top = std::min<uint32_t>(std::bit_ceil(n), 65536);
+  for (uint32_t m = (n + kPffftMin - 1) / kPffftMin * kPffftMin; m < top; m += kPffftMin)
+    if (validSize(m)) return m;
+  return top;
+}
+
 void RealFft::AlignedFree::operator()(float* p) const noexcept { pffft_aligned_free(p); }
 void RealFft::SetupFree::operator()(PFFFT_Setup* s) const noexcept { pffft_destroy_setup(s); }
 
 RealFft::RealFft(uint32_t n) : n_(n) {
-  assert(std::has_single_bit(n) && n >= 8 && n <= 65536);
+  assert(validSize(n));
   buf_.reset(alignedFloats(n));
   if (n >= kPffftMin) {
     setup_.reset(pffft_new_setup(static_cast<int>(n), PFFFT_REAL));
@@ -122,6 +142,31 @@ void RealFft::inverse(const float* re, const float* im, float* x) noexcept {
     }
     x[i] = s;
   }
+}
+
+const float* RealFft::autocorrelate(const float* x, uint32_t len) noexcept {
+  assert(setup_ && len <= n_);
+  float* in = in_.get();
+  std::memcpy(in, x, sizeof(float) * len);
+  std::memset(in + len, 0, sizeof(float) * (n_ - len));
+  float* z = buf_.get();
+  pffft_transform(setup_.get(), in, z, work_.get(), PFFFT_FORWARD);
+  // PFFFT's internal order for a real transform: blocks of 2·S floats (S = its SIMD width, 4 with SSE), S real parts
+  // then their S imaginary parts; the first block's lane 0 holds X(0) (real slot) and X(n/2) (imaginary slot), both
+  // real (as pffft_zconvolve_accumulate reads them). |X|² in place.
+  const auto S = static_cast<uint32_t>(pffft_simd_size());
+  const float dc = z[0], ny = z[S];
+  for (uint32_t b = 0; b < n_; b += 2 * S) {
+    for (uint32_t j = 0; j < S; ++j) {
+      const float re = z[b + j], im = z[b + S + j];
+      z[b + j] = re * re + im * im;
+      z[b + S + j] = 0.0f;
+    }
+  }
+  z[0] = dc * dc;
+  z[S] = ny * ny;
+  pffft_transform(setup_.get(), z, in, work_.get(), PFFFT_BACKWARD);
+  return in;
 }
 
 }  // namespace pq::dsp

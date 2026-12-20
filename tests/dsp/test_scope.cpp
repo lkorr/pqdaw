@@ -374,3 +374,30 @@ TEST_CASE("scope: beat slots — phase from the clock, tempo, a pass overwrites,
   b.columns(ScopeBeat::kL, 400, mn, mx, ok);
   CHECK(std::none_of(ok.begin(), ok.end(), [](uint8_t v) { return v != 0; }));
 }
+
+// SW.P8: a frame without placement (a tuner) reads the same pitch from the detector's window alone, and a frame's
+// detector result is unchanged by the composite transform lengths (the bright tone keeps its pitch to 0.2 %).
+TEST_CASE("scope (SW.P8): pitch-only frames read what placed frames read, from needPitch samples") {
+  ScopeTracker placed, alone;
+  placed.setSettings(pitchSettings());
+  alone.setSettings(pitchSettings());
+  CHECK(alone.needPitch(kSr) < placed.need(kSr));
+  const auto x = [](size_t i) { return static_cast<float>(bright(147.0 * static_cast<double>(i) / kSr)); };
+  std::vector<float> win;
+  for (int k = 0; k < 30; ++k) {
+    const size_t end = 96000 + static_cast<size_t>(k) * kHop;
+    size_t n = placed.need(kSr);
+    win.resize(n);
+    for (size_t i = 0; i < n; ++i) win[i] = x(end - n + i);
+    const ScopeFrame a = placed.frame(win, kSr, 0.0f, false);
+    n = alone.needPitch(kSr);
+    win.resize(n);
+    for (size_t i = 0; i < n; ++i) win[i] = x(end - n + i);
+    const ScopeFrame b = alone.frame(win, kSr, 0.0f, false, false);
+    CHECK(b.span == 0);
+    CHECK(b.pitchHz == a.pitchHz);
+    CHECK(b.clarity == a.clarity);
+  }
+  CHECK(alone.smoothedPeriod() > 0.0);
+  CHECK(kSr / alone.smoothedPeriod() == doctest::Approx(147.0).epsilon(0.002));
+}

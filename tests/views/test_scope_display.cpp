@@ -255,6 +255,44 @@ TEST_CASE("scope face: held while painted, a still trace from the detected pitch
   CHECK_FALSE(rig.tap.wanted());
 }
 
+// SW.P8: the regression check of the face's per-frame work — a poll reads (and mixes) only the history frames new since
+// the last one, not the tracker's whole window; once the feed has settled on silence and the flat trace is drawn, the
+// silence still arriving (a stopped transport) is not analysed at all; sound analyses again at once. Results as before:
+// the pitch holds through the incremental reads, and a channel change re-reads the window once.
+TEST_CASE("scope face (SW.P8): work per frame follows the new frames; nothing analysed while settled on silence") {
+  FaceRig rig;
+  rig.paint();
+  ScopeShown s = rig.play(0.5);
+  const uint64_t first = s.framesRead;
+  CHECK(first > 4000);  // the whole window, once
+  for (int k = 0; k < 30; ++k) {
+    const uint64_t read = s.framesRead, at = rig.at;
+    s = rig.play(1.0 / 60.0);
+    CHECK(s.framesRead - read == rig.at - at);  // ≈ 800: what arrived, nothing else
+  }
+  CHECK(s.pitchHz == doctest::Approx(220.0).epsilon(0.002));
+  // A channel change: one re-read of the window, then incremental again.
+  REQUIRE(scopeTestControl(*rig.face, "ch", 1.0));
+  uint64_t read = s.framesRead;
+  s = rig.play(1.0 / 60.0);
+  CHECK(s.framesRead - read > 4000);
+  read = s.framesRead;
+  uint64_t at = rig.at;
+  s = rig.play(1.0 / 60.0);
+  CHECK(s.framesRead - read == rig.at - at);
+  // Silence until the feed settles (2.2 s of quiet), then more silence: no frame analysed, nothing read.
+  for (int k = 0; k < 160; ++k) s = rig.play(1.0 / 60.0, 0.0f, silence);
+  const uint64_t analysed = s.analysed;
+  read = s.framesRead;
+  for (int k = 0; k < 30; ++k) s = rig.play(1.0 / 60.0, 0.0f, silence);
+  CHECK(s.analysed == analysed);
+  CHECK(s.framesRead == read);
+  CHECK(s.hasFrame);
+  // Sound again: analysed on the next poll.
+  s = rig.play(1.0 / 60.0);
+  CHECK(s.analysed == analysed + 1);
+}
+
 TEST_CASE("scope face: channels, freeze, persistence, beat slots") {
   FaceRig rig;
   rig.paint();
@@ -407,6 +445,7 @@ TEST_CASE("scope displays: the UI frame of 4 scopes (poll + paint)" * doctest::t
   DrawList dl;
   auto theme = loadTheme(defaultThemePath());
   REQUIRE(theme.ok());
+  double pollMs = 0.0;
   auto frame = [&] {
     for (auto& r : rigs) {
       writeScope(r->tap, 1.0 / 60.0, 0.0f, bright220, r->at);
@@ -416,7 +455,9 @@ TEST_CASE("scope displays: the UI frame of 4 scopes (poll + paint)" * doctest::t
     const auto t0 = std::chrono::steady_clock::now();
     dl.reset(2560, 1440);
     for (size_t i = 0; i < rigs.size(); ++i) {
+      const auto p0 = std::chrono::steady_clock::now();
       (void)rigs[i]->face->pollVoices();
+      pollMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - p0).count();
       FaceEnv env;
       env.theme = &*theme;
       env.uiScale = 1.0f;
@@ -426,11 +467,13 @@ TEST_CASE("scope displays: the UI frame of 4 scopes (poll + paint)" * doctest::t
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
   };
   for (int i = 0; i < 20; ++i) frame();
+  pollMs = 0.0;
   std::vector<double> ms;
   for (int i = 0; i < 200; ++i) ms.push_back(frame());
   std::sort(ms.begin(), ms.end());
   MESSAGE("4 scopes (pitch, L/R lanes, persistence, 500 ms envelope), poll + paint: median " << ms[100] << " ms, p99 " << ms[198]
-                                                                                            << " ms");
+                                                                                            << " ms; the polls (SW.P8) mean "
+                                                                                            << pollMs / 200.0 << " ms");
 #ifdef PQ_OPTIMIZED
   CHECK(ms[100] < 4.0);
 #endif
