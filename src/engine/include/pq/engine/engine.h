@@ -128,6 +128,7 @@ struct EngineStats {
   uint64_t auditionOffs = 0;    // audition note-offs sent
   uint64_t panics = 0;          // M6 review L16: panic() requests taken
   uint64_t subBlockSplits = 0;  // PX.8: blocks run as kEngineSubBlockFrames sub-blocks (Timeline::subBlocksAhead)
+  uint64_t nonFiniteBlocks = 0; // SW.B3: blocks whose output had a NaN / ±inf sample (written as 0 instead)
 };
 
 class Engine {

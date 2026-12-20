@@ -465,6 +465,9 @@ public:
   // audio thread (or the caller driving the engine) makes: with a stopped engine and a full queue it times out.
   bool waitForJit(double timeoutSeconds = 60.0);
   JitStats jitStats() const;
+  // SW.B3: units whose current schedule plays a quick first JIT image (Q111 C / SW.J7's quick tier) whose final image
+  // is not published yet; 0 once every refinement is in. Any thread but the audio thread (takes the compile lock).
+  uint32_t quickTierUnits();
 
   // T3.18: another sample rate (the audio preferences, a driver that changed its clock). Every compiled image has
   // the rate folded in (`sr` constants, durations in samples, the timeline's tick ↔ sample map, the smoothing
@@ -519,6 +522,10 @@ public:
   // EX.1: the bus of track `id`'s post-fader output ("<id>:out") in the last published layout (engine::kNoBus: none),
   // and a bus's compensated latency L(b) in frames (T6.2's plan; 0 without one). Any thread but the audio thread.
   uint32_t trackOutBus(doc::TrackId id) const;
+  // SW.B3 (tests): the raw level of track `id`'s meter bus (what its meter reads) since the previous read, from
+  // engine::ProjectProgram::readMeters (channels 0: no such bus). Like every meter read it restarts the accumulation of
+  // every bus: never beside a MeterSource reader (a window). Any thread but the audio thread.
+  engine::BusLevel readTrackLevel(doc::TrackId id);
   double busLatency(uint32_t bus) const;
 
   // T5.12: one audio clip rendered as it plays alone — gain, fades, transpose, reverse, warp, the edge declicks; no

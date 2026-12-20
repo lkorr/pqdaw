@@ -3261,6 +3261,14 @@ bool ProjectLink::waitForJit(double timeoutSeconds) {
   return idle;
 }
 
+uint32_t ProjectLink::quickTierUnits() {
+  std::lock_guard lock(compileMutex_);
+  uint32_t n = 0;
+  for (uint32_t u = 0; u < compiler_->numUnits(); ++u)
+    n += std::find(jitFirst_.begin(), jitFirst_.end(), compiler_->unit(u).schedule) != jitFirst_.end() ? 1u : 0u;
+  return n;
+}
+
 JitStats ProjectLink::jitStats() const {
   std::lock_guard lock(jitStatsMutex_);
   JitStats st = jitStats_;
@@ -3472,6 +3480,16 @@ void ProjectLink::readLevels(int who, std::span<const uint32_t> buses, std::span
     }
     out[i] = l;
   }
+}
+
+engine::BusLevel ProjectLink::readTrackLevel(doc::TrackId id) {
+  engine::BusLevel l;
+  engine::ProjectProgram* program = engine_->program();
+  std::lock_guard lock(mutex_);  // the map and the program's published layout change together (compileNow)
+  const auto it = levelBus_.find(id.value);
+  if (program != nullptr && it != levelBus_.end())
+    program->readMeters(std::span<const uint32_t>(&it->second, 1), std::span<engine::BusLevel>(&l, 1));
+  return l;
 }
 
 bool ProjectLink::modulationLive() const noexcept { return signalLive(false); }

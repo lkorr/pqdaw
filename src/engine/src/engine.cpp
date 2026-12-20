@@ -554,6 +554,23 @@ void Engine::processBlock(const AudioBlock& device) noexcept {  // RT-safe
     numAuditions_ = kept;
   }
   if (clickPair_ || metronome_->pending()) mixClicks(block);  // T6.6
+  // SW.B3: no NaN / ±inf reaches the device or an export. Math that blows up (a cable loop with gain above 1, 0 / 0 in a
+  // Math circuit: plain float semantics, atoms.h, Q?-MX.2-c) plays 0 where it is non-finite; the state that latched it
+  // stays (Reset State clears it, MX.19). One compare per sample, branch-free (v − v is 0 exactly when v is finite).
+  {
+    bool bad = false;
+    for (uint32_t c = 0; c < block.numOut; ++c) {
+      float* x = block.out[c];
+      for (uint32_t f = 0; f < block.frames; ++f) {
+        const float v = x[f];
+        const bool finite = v - v == 0.0f;
+        bad |= !finite;
+        x[f] = finite ? v : 0.0f;
+      }
+    }
+    if (bad) [[unlikely]]
+      ++stats_.nonFiniteBlocks;
+  }
   if (sleepFrames_ == 0) return;
   bool quiet = !activity && numAuditions_ == 0 && live_->idle() && !stagesBusy_ && !timeline_->playing() && !timeline_->countingIn() &&
                !metronome_->pending() && !recorder_->monitoring() && program_->quiet();  // T6.7: a monitored input

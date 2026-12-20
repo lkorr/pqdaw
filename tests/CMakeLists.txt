@@ -138,6 +138,7 @@ pq_add_test(pq_tests_playback PERF SHARDS 4  # T5.12: the 60-s clip render (perf
     app/test_ji_playback.cpp  # T7.3 / T7.13: note curves, bends and JI groups (warps) play (lowering), chase
     app/test_groove_regions.cpp  # GR.6 / GR.12: track grooves through the link (own sections only, re-lowers nothing, automation owners)
     app/test_live_jit.cpp
+    app/test_engine_fuzz.cpp  # SW.B3: seeded edits / transport-engine-device storms while playing (interp + tiered JIT), the app's refine path
     app/test_tuning_coverage.cpp
     app/test_jit_aot.cpp
     app/test_pan_laws.cpp  # TX.pan-laws: every pan law through the lowered mixer; a law change compiles its track only
