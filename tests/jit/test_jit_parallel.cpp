@@ -78,7 +78,7 @@ std::unique_ptr<jit::Compiler> compilerWith(const fs::path& dir) {
 struct Backend {
   jit::Compiler* compiler = nullptr;
   std::mutex m;
-  uint32_t images = 0, split = 0, probes = 0, stagesCompiled = 0, stagesShared = 0;
+  uint32_t images = 0, split = 0, probes = 0, stagesCompiled = 0, stagesShared = 0, keyFallbacks = 0;
   std::vector<jit::CompileStats::Source> sources;
   static pq::Result<std::unique_ptr<eng::ProgramImage>> build(void* self, const g::Schedule& s, uint32_t maxBlock,
                                                               uint32_t groups, const eng::Resources* res) {
@@ -95,6 +95,7 @@ struct Backend {
     b.probes += st.stackProbes ? 1u : 0u;
     b.stagesCompiled += st.stagesCompiled;
     b.stagesShared += st.stagesShared;
+    b.keyFallbacks += st.keyFallbacks;
     b.sources.push_back(st.source);
     return img;
   }
@@ -291,6 +292,7 @@ TEST_CASE("PX.5: an edit compiles only the stage functions it changed; the edite
   CHECK(compiledNow * 4 < be.stagesCompiled);
   CHECK(edited.stagesShared >= be.stagesCompiled - compiledNow);
   CHECK(edited.probes == 0);
+  CHECK(be.keyFallbacks + edited.keyFallbacks == 0);  // SW.J6: every stage code keyed by its IR walk (ir_key.h), none by bitcode
   MESSAGE("edit: " << compiledNow << " stage groups compiled, " << edited.stagesShared << " shared (the unedited project compiled "
                    << be.stagesCompiled << ")");
 }
