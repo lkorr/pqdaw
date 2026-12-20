@@ -1356,3 +1356,10 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [x] **SW.B4 RT-safety instrumentation: RtScope also traps locks / waits / syscalls on audio threads in tests (SRW / critical section / WaitFor* / file + heap APIs, test-only hooks), run over the engine fuzz + RT entry tests; a denormal-storm CPU check; status-line notice when EngineStats::nonFiniteBlocks rises (which track / Reset State); fix what it finds** *(merged; 2 first-block SRW locks on device threads fixed; nonFinite notice)*
 - [x] **SW.B5 RT audit by lint + coverage: extend pq_lint_statics to function-local statics with dynamic init in src/dsp, src/engine, the JIT runtime and the device / audio-output paths (constant-init or hoisted instead); run the SW.B4 trap over every stock module's RT entry (render each stock module + preset under RtScope on the chaos pool); fix what it finds** *(merged; 4 lint fixes, coverage clean)*
 - [x] **AL.3 .als: Simpler / Sampler, Drum Rack, racks + macros, VST3 by class id, device-parameter automation, PhaserNew, Delay** *(merged; Delay as Dry | Wet rack; Operator, VST2 / AU, M4L reported; Q?-AL.3-a)*
+
+## BR20 · Bug batch 2026-12-20 (plan docs/plans/BR20.md; lanes w1 A → B, w2 C → D → E)
+- [ ] **BR20.A Math between an instrument's In and a Phase Accumulator passes the note's Hz through, per voice (groupReads follows an In → Out pass-through); a refused notes cable shows "!"** (tickets 13-23-44, 13-29-22)
+- [ ] **BR20.B Lane cable onto a Phase Accumulator: lane UI (tabs, Spread column) on any group module a lane cable reaches; a Hz cable onto a Hz knob defaults sanely; Matrix ≠ splitter hint** 👁 (ticket 13-16-44)
+- [ ] **BR20.C One context menu at a time; a click outside closes it (floating Circuit window)** (ticket 13-20-41)
+- [ ] **BR20.D Text fields (Math equation) editable in the floating Circuit window** (ticket 13-22-02)
+- [ ] **BR20.E 👁 Theme parts independently selectable: Palette, Knobs, Cables, Group frames, Background, Extras; preset sets all, Custom after an edit** (ticket 13-13-39)
