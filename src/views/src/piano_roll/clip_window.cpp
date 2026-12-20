@@ -293,10 +293,12 @@ void tetherClipWindows(Shell& shell, ClipWindows& windows) {
     for (const ClipWindow* cw : open) {
       const doc::ClipRef ref = cw->clip();
       const Rect win = cw->rect().toRect();
+      const uint64_t key = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(cw)) * 2;  // TT.1: its rope's identity
       if (arrShown)
-        if (const IRect r = views->arr->clipRect(ref); r.w > 0 && r.h > 0) out.push_back({win, r.toRect(), views->arr->lanesViewport().toRect()});
+        if (const IRect r = views->arr->clipRect(ref); r.w > 0 && r.h > 0)
+          out.push_back({win, r.toRect(), views->arr->lanesViewport().toRect(), key});
       if (patchShown)
-        if (const Rect r = views->patch->clipLaneRect(ref); r.x1 > r.x0) out.push_back({win, r, views->patch->visibleRect()});
+        if (const Rect r = views->patch->clipLaneRect(ref); r.x1 > r.x0) out.push_back({win, r, views->patch->visibleRect(), key + 1});
     }
   });
 }

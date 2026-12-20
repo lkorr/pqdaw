@@ -99,20 +99,22 @@ struct Fx {
   }
 };
 
-void checkGolden(const char* scene) {
+// `name`: the golden's name when it is not the scene's (a themed render).
+void checkGolden(const char* scene, SceneTheme theme = {}, const char* name = nullptr) {
+  if (name == nullptr) name = scene;
   uint32_t w = 0, h = 0;
   viewSceneDefaultSize(scene, w, h);
   GpuOptions o;
   o.validation = true;
-  auto img = renderViewScene(scene, {}, w, h, {}, o, &library());
+  auto img = renderViewScene(scene, {}, w, h, {}, o, &library(), theme);
   REQUIRE_MESSAGE(img.ok(), (img.ok() ? "" : img.error().message));
-  const std::string path = std::string(PQ_TEST_DATA_DIR) + "/views/golden/" + scene + ".png";
+  const std::string path = std::string(PQ_TEST_DATA_DIR) + "/views/golden/" + name + ".png";
   auto ref = readPng(path);
-  if (!ref) (void)writePng(std::string(scene) + ".actual.png", *img);
+  if (!ref) (void)writePng(std::string(name) + ".actual.png", *img);
   REQUIRE_MESSAGE(ref.ok(), (ref.ok() ? "" : ref.error().message));
   ImageDiff diff;
-  CHECK(pq::ui::test::matchesGolden(scene, *img, *ref, true, &diff));
-  MESSAGE(std::string(scene) << ": " << pq::ui::test::describe(diff));
+  CHECK(pq::ui::test::matchesGolden(name, *img, *ref, true, &diff));
+  MESSAGE(std::string(name) << ": " << pq::ui::test::describe(diff));
 }
 
 }  // namespace
@@ -256,4 +258,8 @@ TEST_CASE("circuit window: switching the setting moves an open circuit across; t
 
 TEST_CASE("render: circuit-window (the circuit floating beside the arrangement, tethered to the selected track) matches the golden image") {
   checkGolden("circuit-window");
+}
+// TT.1: the tether is a cable in the theme's cable style (Ribbon & Silicon: the striped ribbon).
+TEST_CASE("render: circuit-window-ribbon-silicon (the circuit window's tether in a styled theme) matches the golden image") {
+  checkGolden("circuit-window", {"ribbon-silicon", true}, "circuit-window-ribbon-silicon");
 }

@@ -1,4 +1,4 @@
-// PR.2: tethers from floating windows to what they show (pq/views/shell/tethers.h).
+// PR.2 / TT.1: tethers from floating windows to what they show, as loose cables (pq/views/shell/tethers.h).
 
 #include "pq/views/shell/tethers.h"
 
@@ -7,6 +7,7 @@
 
 #include "pq/ui/color.h"
 #include "pq/ui/theme.h"
+#include "pq/views/circuit/cable_paint.h"
 #include "pq/views/shell/shell.h"
 
 namespace pq::views {
@@ -91,11 +92,12 @@ void TetherLayer::addSource(Source s) {
   update();
 }
 
-void TetherLayer::damage(const TetherPath& p) {
+void TetherLayer::damageBox(const circuit::CableSim::Box& b) {
   UiTree* t = tree();
-  if (t == nullptr) return;
-  const float m = std::ceil(t->scale() * (kArrow + kDotRadius)) + 2.0f;
-  t->damage().add({std::min(p.a.x, p.b.x) - m, std::min(p.a.y, p.b.y) - m, std::max(p.a.x, p.b.x) + m, std::max(p.a.y, p.b.y) + m});
+  if (t == nullptr || !(b.x1 >= b.x0)) return;
+  const float sc = scale_ > 0.0f ? scale_ : t->scale();
+  const float m = std::ceil(circuit::hangingCablePad(std::max(1.0f, kTube * sc), sc) + kArrow * sc) + 2.0f;
+  t->damage().add({b.x0 * sc - m, b.y0 * sc - m, b.x1 * sc + m, b.y1 * sc + m});
 }
 
 void TetherLayer::update() {
@@ -103,47 +105,107 @@ void TetherLayer::update() {
   specs_.clear();
   for (const Source& s : sources_) s(specs_);
   next_.clear();
-  for (const Spec& s : specs_)
-    if (const std::optional<TetherPath> p = tetherPath(s.window, s.target, s.visible)) next_.push_back(*p);
-  if (next_ == paths_) return;
+  for (size_t i = 0; i < specs_.size(); ++i)
+    if (std::optional<TetherPath> p = tetherPath(specs_[i].window, specs_[i].target, specs_[i].visible)) {
+      p->key = specs_[i].key != 0 ? specs_[i].key : static_cast<uint64_t>(i) + 1;
+      next_.push_back(*p);
+    }
+  const float sc = tree() != nullptr ? tree()->scale() : 1.0f;
+  if (next_ == paths_ && sc == scale_) return;
   ++changes_;
-  for (const TetherPath& p : paths_) damage(p);
+  // The ropes in logical px (the circuit's world units at zoom 1: the same sag and swing). A new scale: placed afresh.
+  if (sc != scale_) {
+    for (uint32_t i = 0; i < sim_.size(); ++i) damageBox(sim_.bounds(i));
+    const bool animated = sim_.animated();
+    sim_ = circuit::CableSim{};
+    sim_.setAnimated(animated);
+    paths_.clear();
+    scale_ = sc;
+  }
+  const float inv = 1.0f / scale_;
+  bool sameKeys = next_.size() == paths_.size();
+  for (size_t i = 0; sameKeys && i < next_.size(); ++i) sameKeys = next_[i].key == paths_[i].key;
+  if (sameKeys) {
+    // The same tethers: only the moved ones change (their ends move; animated, the rope swings).
+    for (uint32_t i = 0; i < next_.size(); ++i) {
+      if (next_[i] == paths_[i]) continue;
+      const circuit::CableSim::Box before = sim_.bounds(i);
+      sim_.setEnds(i, {next_[i].a.x * inv, next_[i].a.y * inv}, {next_[i].b.x * inv, next_[i].b.y * inv});
+      damageBox(before);
+      damageBox(sim_.bounds(i));
+    }
+  } else {
+    // Tethers came or went: the set again (a kept key keeps its rope and swings to its new ends).
+    oldBoxes_.clear();
+    for (uint32_t i = 0; i < sim_.size(); ++i) oldBoxes_.push_back(sim_.bounds(i));
+    simSpecs_.clear();
+    for (const TetherPath& p : next_) {
+      circuit::CableSim::Spec s;
+      s.key = p.key;
+      s.slack = kSlack;  // sag ∝ span (cableRestSolved: placed when an end moves)
+      s.a = {p.a.x * inv, p.a.y * inv};
+      s.b = {p.b.x * inv, p.b.y * inv};
+      simSpecs_.push_back(s);
+    }
+    sim_.sync(simSpecs_);
+    for (const circuit::CableSim::Box& b : oldBoxes_) damageBox(b);
+    for (uint32_t i = 0; i < sim_.size(); ++i) damageBox(sim_.bounds(i));
+  }
   paths_.swap(next_);
-  for (const TetherPath& p : paths_) damage(p);
+  if (sim_.awake()) requestFrame();
+}
+
+void TetherLayer::onFrame(double now) {
+  if (!sim_.awake()) {
+    simLast_ = -1.0;
+    return;
+  }
+  const double dt = simLast_ < 0.0 ? circuit::kCableStep : now - simLast_;
+  simLast_ = now;
+  awake_.clear();
+  for (uint32_t i = 0; i < sim_.size(); ++i)
+    if (sim_.awake(i)) awake_.push_back(i);
+  if (sim_.advance(dt))
+    for (const uint32_t i : awake_) {
+      const circuit::CableSim::Box &a = sim_.previousBounds(i), &b = sim_.bounds(i);
+      damageBox({std::min(a.x0, b.x0), std::min(a.y0, b.y0), std::max(a.x1, b.x1), std::max(a.y1, b.y1)});
+    }
+  if (sim_.awake()) requestFrame();
+  else simLast_ = -1.0;
 }
 
 void TetherLayer::paint(PaintContext& ctx) {
-  if (paths_.empty()) return;
+  if (paths_.empty() || sim_.size() != paths_.size()) return;
   const Theme* th = ctx.res.theme;
   if (th == nullptr) return;
-  const float sc = ctx.scale.factor;
-  const float step = std::max(2.0f, std::round(kDotStep * sc)), rad = std::max(0.75f, kDotRadius * sc), arrow = kArrow * sc;
-  const Rgba dot = mulAlpha(th->circuit.wireNotes, kAlpha);
-  const Rgba head = mulAlpha(th->circuit.wireNotes, std::min(1.0f, 2.0f * kAlpha));
+  const float sc = scale_ > 0.0f ? scale_ : ctx.scale.factor;
+  const float w = std::max(1.0f, kTube * sc), arrow = kArrow * sc;
+  const float pad = circuit::hangingCablePad(w, sc) + arrow;
+  const Rgba col = th->circuit.wireNotes;
   const Rect clip = ctx.clip.toRect();
-  for (const TetherPath& p : paths_) {
-    const float m = arrow + rad;
-    if (std::max(p.a.x, p.b.x) + m < clip.x0 || std::min(p.a.x, p.b.x) - m > clip.x1 || std::max(p.a.y, p.b.y) + m < clip.y0 ||
-        std::min(p.a.y, p.b.y) - m > clip.y1)
-      continue;
-    const float dx = p.b.x - p.a.x, dy = p.b.y - p.a.y, len = std::sqrt(dx * dx + dy * dy);
-    if (!(len > 0.0f)) continue;
-    const float ux = dx / len, uy = dy / len;
-    // Dots from the target end back (the window's end is under the window's edge), only those inside the clip.
-    const auto n = static_cast<int32_t>(len / step);
-    for (int32_t i = 0; i <= n; ++i) {
-      const Vec2 c{p.b.x - ux * step * static_cast<float>(i), p.b.y - uy * step * static_cast<float>(i)};
-      if (c.x + rad < clip.x0 || c.x - rad > clip.x1 || c.y + rad < clip.y0 || c.y - rad > clip.y1) continue;
-      ctx.dl.addCircleFilled(c, rad, dot);
-    }
+  for (uint32_t i = 0; i < paths_.size(); ++i) {
+    const TetherPath& p = paths_[i];
+    const circuit::CableSim::Box& bx = sim_.bounds(i);
+    if (bx.x1 * sc + pad < clip.x0 || bx.x0 * sc - pad > clip.x1 || bx.y1 * sc + pad < clip.y0 || bx.y0 * sc - pad > clip.y1) continue;
+    const std::span<const graph::Point2> P = sim_.points(i);
+    dev_.clear();
+    for (const graph::Point2 q : P) dev_.push_back({q.x * sc, q.y * sc});
+    line_.clear();
+    circuit::cableSpline(dev_.data(), static_cast<uint32_t>(dev_.size()), line_);
+    circuit::HangingCableLook look;
+    look.col = col;
+    look.w = w;
+    look.alpha = kAlpha;
+    look.us = sc;
+    look.plugB = !p.arrow;  // off screen: an arrow at the border instead
+    circuit::paintHangingCable(ctx.dl, *th, line_, nrm_, look);
     if (p.arrow) {
-      // A small arrowhead at the border, pointing to where the target is.
-      const Vec2 tip{p.b.x, p.b.y};
-      const Vec2 base{tip.x - p.dir.x * arrow, tip.y - p.dir.y * arrow};
-      const Vec2 nrm{-p.dir.y * arrow * 0.5f, p.dir.x * arrow * 0.5f};
-      ctx.dl.addTriangleFilled(tip, {base.x + nrm.x, base.y + nrm.y}, {base.x - nrm.x, base.y - nrm.y}, head);
-    } else {
-      ctx.dl.addCircleFilled(p.b, 2.0f * rad, head);  // where it lands on the clip
+      // The arrowhead at the border, pointing to where the target is.
+      const Vec2 tip{p.b.x + p.dir.x * 0.5f * arrow, p.b.y + p.dir.y * 0.5f * arrow};
+      const Vec2 base{tip.x - p.dir.x * arrow * 1.2f, tip.y - p.dir.y * arrow * 1.2f};
+      const Vec2 nrm{-p.dir.y * arrow * 0.6f, p.dir.x * arrow * 0.6f};
+      ctx.dl.addTriangleFilled(tip, {base.x + nrm.x, base.y + nrm.y}, {base.x - nrm.x, base.y - nrm.y},
+                               mulAlpha(col, std::min(1.0f, 1.4f * kAlpha)));
     }
   }
 }

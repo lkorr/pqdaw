@@ -434,6 +434,77 @@ TEST_CASE("tethers (PR.2): a floating clip window is tethered to its clip; follo
   CHECK(layer.paths().empty());
 }
 
+// TT.1: the tether is a loose cable (the circuit's rope): it hangs below its chord; dragging the window by its title
+// (real dispatch) swings it, the frames while it swings damage only the cable (not the whole window), and once it has
+// settled the UI is idle again (no frames).
+TEST_CASE("tethers (TT.1): a loose hanging cable; a window drag swings it with tight damage; idle once settled") {
+  Fx f;
+  TetherLayer& layer = tetherLayer(*f.shell);
+  f.setFloating(true);
+  f.clickClip(f.a);
+  REQUIRE(f.windows().windows().size() == 1);
+  ClipWindow& w = *f.windows().windows()[0];
+  f.d.advance(0.5);
+  REQUIRE(layer.paths().size() == 1);
+  CHECK_FALSE(layer.moving());
+  // The rope hangs: its middle lies below the straight chord between its ends (logical px; y grows down).
+  auto sagOf = [&] {
+    REQUIRE(layer.paths().size() == 1);
+    const auto P = layer.cablePoints(0);
+    REQUIRE(P.size() >= 3);
+    const graph::Point2 a = P.front(), b = P.back(), m = P[P.size() / 2];
+    return m.y - 0.5f * (a.y + b.y);
+  };
+  const float sag = sagOf();
+  CHECK(sag > 2.0f);
+  {  // its ends are the path's (device px / scale)
+    const float sc = f.d.tree().scale();
+    const auto P = layer.cablePoints(0);
+    CHECK(std::abs(P.front().x * sc - layer.paths()[0].a.x) < 0.5f);
+    CHECK(std::abs(P.back().y * sc - layer.paths()[0].b.y) < 0.5f);
+  }
+
+  // A drag by the title: the rope swings after it.
+  const uint64_t frames0 = f.d.framesDrawn();
+  const Vec2 from = Fx::titlePoint(w);
+  f.d.drag(from, {from.x + 120.0f, from.y + 60.0f}, 6);
+  f.d.step();
+  REQUIRE(layer.paths().size() == 1);
+  CHECK(layer.moving());
+  // Frames run while it swings; each repaints the cable's neighbourhood, not the whole window.
+  const float full = static_cast<float>(f.d.tree().width()) * static_cast<float>(f.d.tree().height());
+  int swingFrames = 0;
+  for (int i = 0; i < 40 && layer.moving(); ++i) {
+    // The frame's update (the rope steps, damaging what moved), its damage read, then the frame drawn.
+    f.d.tree().update(f.d.now() + 1.0 / 144.0);
+    IRect rects[Damage::kMaxRects];
+    int64_t area = 0;
+    if (f.d.tree().damageRects(rects, area) > 0) {
+      CHECK_FALSE(f.d.tree().damage().full());
+      CHECK(static_cast<float>(area) < 0.5f * full);
+      ++swingFrames;
+    }
+    f.d.advance(1.0 / 144.0);
+  }
+  CHECK(swingFrames > 0);
+  CHECK(f.d.framesDrawn() > frames0);
+  // It settles within the cable's limit, back on its rest shape (as loose as before for a similar span), and the UI
+  // is idle again.
+  f.d.advance(2.5);
+  CHECK_FALSE(layer.moving());
+  CHECK(sagOf() > 2.0f);
+  const uint64_t frames1 = f.d.framesDrawn();
+  f.d.advance(1.0);
+  CHECK(f.d.framesDrawn() == frames1);
+  MESSAGE("swing frames checked: " << swingFrames);
+
+  // Not animated (tests / goldens): a move lands on the rest shape at once, no frames.
+  layer.setAnimated(false);
+  w.setGeometry({700.0f, 420.0f, 420.0f, 220.0f});
+  f.d.step();
+  CHECK_FALSE(layer.moving());
+}
+
 TEST_CASE("render: clip-window (the floating clip editor over the arrangement, tethered to its clip) matches the golden image") {
   checkGolden("clip-window");
 }

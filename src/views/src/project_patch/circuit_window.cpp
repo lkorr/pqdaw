@@ -93,7 +93,7 @@ CircuitWindows::CircuitWindows(Shell& shell, ProjectPatchView& view)
     if (row < 0) return;
     const IRect r = arr->rowLaneRect(row);
     if (r.w <= 0 || r.h <= 0) return;
-    out.push_back({window_->rect().toRect(), r.toRect(), arr->lanesViewport().toRect()});
+    out.push_back({window_->rect().toRect(), r.toRect(), arr->lanesViewport().toRect(), reinterpret_cast<uintptr_t>(window_)});
   });
 }
 
