@@ -556,6 +556,26 @@ void Menu::setHighlighted(int32_t i) {
   reveal(i);
   if (child_) closeSubmenu();
   markDirty();
+  infoChanged();  // SW.U3: the info view shows the highlighted item
+}
+
+std::string_view Menu::helpFor(int32_t i) const noexcept {
+  if (i < 0 || static_cast<size_t>(i) >= items_.size()) return {};
+  const MenuItem& it = items_[static_cast<size_t>(i)];
+  if (it.separator) return {};
+  if (!it.info.empty()) return it.info;
+  if (const UiTree* t = tree(); t != nullptr && t->menuHelp() != nullptr)
+    if (const std::string_view h = t->menuHelp()(it.label); !h.empty()) return h;
+  return parent_ != nullptr ? parent_->helpFor(parent_->hi_) : std::string_view{};
+}
+
+InfoText Menu::info() const {
+  if (hi_ < 0 || static_cast<size_t>(hi_) >= items_.size() || items_[static_cast<size_t>(hi_)].separator) return Control::info();
+  const MenuItem& it = items_[static_cast<size_t>(hi_)];
+  infoBody_ = std::string(helpFor(hi_));
+  if (!it.shortcut.empty()) infoBody_ += (infoBody_.empty() ? "" : "  \xC2\xB7  ") + it.shortcut;
+  if (!it.enabled) infoBody_ += infoBody_.empty() ? "(Not available here now.)" : " (Not available here now.)";
+  return {it.label, infoBody_};
 }
 
 Menu* Menu::root() noexcept {

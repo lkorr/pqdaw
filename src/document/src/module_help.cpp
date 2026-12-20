@@ -3,6 +3,7 @@
 // describe), so a line here never repeats a number that could drift from the code. Keyed by the module's definition key
 // (Device::module) and the control's name: a value block's name, else the engine's param / setting name.
 #include <algorithm>
+#include <string>
 #include <string_view>
 
 #include "pq/document/modules.h"
@@ -259,6 +260,95 @@ constexpr Help kHelp[] = {
     {"drum_machine", "choke", "The pad's choke group: a note on any pad of the group cuts the others (0: none)"},
 };
 
+
+// SW.U3: the modules' ports (portHelp): "In" / "Out" for every module's main input and output (the project patch's
+// pins on its block), else a jack's key (jackKey: "Low", "Amount", "B" ...; a trailing '*' matches a prefix). Shared
+// texts for the families whose ports mean the same.
+constexpr std::string_view kMeterIn = "The signal it shows (measured, not changed)";
+constexpr std::string_view kMeterOut = "Its input, unchanged: a meter can sit anywhere in a chain";
+constexpr std::string_view kFxIn = "The audio it processes";
+constexpr std::string_view kNotesIn = "The track's notes (or a note cable): each note plays a voice";
+constexpr std::string_view kInstrumentOut = "The instrument's audio, every voice summed";
+constexpr std::string_view kLaneIn = "A lane cable: every lane is processed";
+
+constexpr Help kPorts[] = {
+    {"phase_acc", "In", "A frequency in Hz added to Frequency (a note's pitch from a notes cable)"},
+    {"phase_acc", "Out", "The phase: a ramp from 0 to Amplitude once per cycle, to read a Wavetable with"},
+    {"vca", "In", "The signal multiplied by Value (with DC on and nothing cabled: a constant 1)"},
+    {"vca", "Out", "The input times the gain"},
+    {"wavetable", "In", "The phase to read the wave at (0 to 1 is one cycle): a Phase Accumulator's output"},
+    {"wavetable", "Out", "The wave at that phase"},
+    {"envelope", "In", "The gate: a note's start opens it (attack), its end closes it (release)"},
+    {"envelope", "Out", "The envelope, 0 to 1: cable it into a VCA's Value or onto any control"},
+    {"oscilloscope", "In", kMeterIn},          {"oscilloscope", "Out", kMeterOut},
+    {"spectrum", "In", kMeterIn},              {"spectrum", "Out", kMeterOut},
+    {"spectrogram", "In", kMeterIn},           {"spectrogram", "Out", kMeterOut},
+    {"level_meter", "In", kMeterIn},           {"level_meter", "Out", kMeterOut},
+    {"lufs_meter", "In", kMeterIn},            {"lufs_meter", "Out", kMeterOut},
+    {"loudness_history", "In", kMeterIn},      {"loudness_history", "Out", kMeterOut},
+    {"stereo_field", "In", kMeterIn},          {"stereo_field", "Out", kMeterOut},
+    {"stereo_image", "In", kMeterIn},          {"stereo_image", "Out", kMeterOut},
+    {"phase_scope", "In", kMeterIn},           {"phase_scope", "Out", kMeterOut},
+    {"band_levels", "In", kMeterIn},           {"band_levels", "Out", kMeterOut},
+    {"waveform", "In", kMeterIn},              {"waveform", "Out", kMeterOut},
+    {"waterfall", "In", kMeterIn},             {"waterfall", "Out", kMeterOut},
+    {"stereo_spectrogram", "In", kMeterIn},    {"stereo_spectrogram", "Out", kMeterOut},
+    {"tuner", "In", "The signal whose pitch it names (passed on unchanged)"},
+    {"tuner", "Out", kMeterOut},
+    {"wavetable_synth", "In", kNotesIn},       {"wavetable_synth", "Out", kInstrumentOut},
+    {"operator", "In", kNotesIn},              {"operator", "Out", kInstrumentOut},
+    {"sampler", "In", kNotesIn},               {"sampler", "Out", kInstrumentOut},
+    {"drum_sampler", "In", "The notes: each key from C1 up plays its pad"},
+    {"drum_sampler", "Out", "Every pad's audio, summed"},
+    {"drum_machine", "In", "The notes: a held note runs the sequencer"},
+    {"drum_machine", "Out", "The kit's audio"},
+    {"utility", "In", kFxIn},                  {"utility", "Out", "The input after the channel matrix, gain and mute"},
+    {"saturator", "In", kFxIn},                {"saturator", "Out", "The driven, shaped signal mixed with the dry one"},
+    {"eq_band", "In", kFxIn},                  {"eq_band", "Out", "The filtered signal"},
+    {"eq", "In", kFxIn},                       {"eq", "Out", "The equalised signal"},
+    {"eq_three", "In", kFxIn},                 {"eq_three", "Out", "The equalised signal"},
+    {"delay_tap", "In", "The signal to delay (feed the output back here through a VCA for echoes)"},
+    {"delay_tap", "Out", "The input, delayed by Time: nothing else"},
+    {"compressor", "In", kFxIn},               {"compressor", "Out", "The compressed signal (with makeup and dry/wet)"},
+    {"limiter", "In", kFxIn},                  {"limiter", "Out", "The limited signal: no sample above the ceiling"},
+    {"reverb", "In", kFxIn},                   {"reverb", "Out", "The dry signal and the reverb's tail, mixed"},
+    {"convolution", "In", kFxIn},              {"convolution", "Out", "The dry signal and the convolved one, mixed"},
+    {"stereo_imager", "In", kFxIn},            {"stereo_imager", "Out", "The signal with its new stereo image"},
+    {"auto_pan", "In", kFxIn},                 {"auto_pan", "Out", "The panned (or tremolo) signal"},
+    {"auto_filter", "In", kFxIn},              {"auto_filter", "Out", "The swept filter's output mixed with the dry signal"},
+    {"chorus", "In", kFxIn},                   {"chorus", "Out", "The chorused signal mixed with the dry one"},
+    {"phaser", "In", kFxIn},                   {"phaser", "Out", "The phased (or flanged) signal mixed with the dry one"},
+    {"lfo", "In", "The LFO's main input (the wave does not depend on it)"},
+    {"lfo", "Out", "The LFO's wave: cable it (or drag from its jack) onto any control"},
+    {"noise", "In", "A clock: with the rate on In, each rising edge here draws a new value"},
+    {"noise", "Out", "The noise, or the random value of each step"},
+    {"envelope_follower", "In", "The audio it follows (unless the sidechain is on), passed on (delayed by Lookahead)"},
+    {"envelope_follower", "Out", "Env: the followed level, 0 to 1, a modulation source for any control"},
+    {"transient_detector", "In", "The audio it listens to (unless the sidechain is on), passed on (delayed by Lookahead)"},
+    {"transient_detector", "Out", "Bang: a one-sample 1 at each transient"},
+    {"transient_detector", "Detector", "Amount: how strongly the signal is attacking, 0 to 1, a modulation source"},
+    {"lfo", "Trigger", "The note gate that restarts the wave (with Retrigger on Note)"},
+    {"multiband_split", "*", "This band's audio, a stereo output of its own: cable it into any chain"},
+    {"unpack", "*", "One lane of the cable, as a mono signal"},
+    {"lane_pack", "*", "The signal that becomes this lane of the cable"},
+    {"math", "In", "The chain input: the letter X (else A) of the equation"},
+    {"math", "Out", "The equation's result"},
+    {"multiband_split", "In", "The audio to split into bands"},
+    {"multiband_split", "Out", "The bands summed back (the input with its band gains and mutes)"},
+    {"lanes", "In", "The stereo (or mono) signal to fan out to the lanes"},
+    {"lanes", "Out", "The lane cable: N lanes, left on the even ones, right on the odd ones"},
+    {"merge", "In", kLaneIn},
+    {"merge", "Out", "Stereo: the even lanes to the left, the odd ones to the right"},
+    {"unpack", "In", "The lane cable to split into its lanes"},
+    {"unpack", "Out", "The lane cable, passed on"},
+    {"lane_pack", "In", "The first lane's input"},
+    {"lane_pack", "Out", "The lane cable made of the inputs"},
+    {"spread", "In", "Not used: Spread is a source"},
+    {"spread", "Out", "A lane cable with a value per lane, between Min and Max"},
+    {"matrix", "In", kLaneIn},
+    {"matrix", "Out", "The lanes mixed into each other (their energy kept)"},
+};
+
 }  // namespace
 
 std::string_view controlHelp(std::string_view module, std::string_view control) noexcept {
@@ -267,6 +357,30 @@ std::string_view controlHelp(std::string_view module, std::string_view control) 
     return "This letter's value in the equation while no cable reaches its jack (a cable replaces it; Depth cables add to it)";
   const auto it = std::find_if(std::begin(kHelp), std::end(kHelp), [&](const Help& h) { return h.module == module && h.control == control; });
   return it != std::end(kHelp) ? it->text : std::string_view{};
+}
+
+std::string_view portHelp(std::string_view module, std::string_view port) noexcept {
+  for (const Help& h : kPorts)
+    if (h.module == module && h.control == port) return h.text;
+  for (const Help& h : kPorts)  // ("Lane *")
+    if (h.module == module && h.control.ends_with('*') && port.starts_with(h.control.substr(0, h.control.size() - 1))) return h.text;
+  return {};
+}
+
+std::string jackKey(const Project& p, const Device& g, const Binding& b) {
+  const bool input = b.kind == BindingKind::Input;
+  // (a group's main ports: its input "" and its output "y", the project patch's x / y pins)
+  if (b.device == g.id) return b.name.empty() || (!input && b.name == "y") ? std::string(input ? "In" : "Out") : b.name;
+  const Device* d = findDevice(p, b.device).device;
+  return d != nullptr && !d->name.empty() ? d->name : b.name;
+}
+
+std::string_view jackHelp(const Project& p, const Device& g, const Binding& b) {
+  const std::string key = jackKey(p, g, b);
+  if (const std::string_view h = portHelp(g.module, key); !h.empty()) return h;
+  const Device* d = findDevice(p, b.device).device;
+  const Device* holder = d != nullptr && d->group.valid() ? findDevice(p, d->group).device : nullptr;
+  return holder != nullptr && holder != &g ? portHelp(holder->module, key) : std::string_view{};
 }
 
 }  // namespace pq::doc

@@ -1,4 +1,5 @@
 #include "pq/views/shell/shell.h"
+#include "pq/views/menu_help.h"
 
 #include "pq/ui/theme.h"
 #include "pq/views/macro/macro_mode.h"
@@ -77,6 +78,7 @@ Shell::~Shell() {
 Result<std::unique_ptr<Shell>> Shell::create(UiTree& tree, ViewContext& ctx, const ShellOptions& options) {
   std::unique_ptr<Shell> s(new Shell(tree, ctx));
   Impl& m = *s->impl_;
+  tree.setMenuHelp(&menuHelp);  // SW.U3: the stock menu entries' hover help
 
   // T3.x-fix-look: the panels (browser, track area, info, detail) sit on the window colour with Live's gutters between
   // them (theme metric size.gutter, 6 px sampled from Live 12) instead of butting together; the splitter handles are the

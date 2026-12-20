@@ -5,6 +5,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <limits>
 #include <ostream>
@@ -13,6 +14,7 @@
 #include "pq/ui/controls.h"
 #include "pq/ui/image.h"
 #include "pq/ui/test_driver.h"
+#include "pq/ui/theme.h"
 #include "pq/views/arrangement/arrangement.h"
 #include "pq/views/fake_transport.h"
 #include "pq/views/prefs/audio_prefs.h"
@@ -36,7 +38,8 @@ struct Fixture {
   ViewContext ctx{port};
   TestDriver d;
   std::unique_ptr<Shell> shell;
-  explicit Fixture(uint32_t w = 1280, uint32_t h = 800, float scale = 1.0f) : d(w, h, scale) {
+  explicit Fixture(uint32_t w = 1280, uint32_t h = 800, float scale = 1.0f, std::shared_ptr<const Theme> theme = nullptr) : d(w, h, scale) {
+    if (theme) REQUIRE(d.setTheme(std::move(theme)).ok());  // SW.U3: the shell built in that theme
     auto s = Shell::create(d.tree(), ctx);
     REQUIRE_MESSAGE(s.ok(), (s.ok() ? "" : s.error().message));
     shell = std::move(*s);
@@ -593,5 +596,41 @@ TEST_CASE("render KB.1: the control bar's right end with the computer keyboard o
     ImageDiff d;
     CHECK(pq::ui::test::matchesGolden(name, part, *ref, true, &d));
     MESSAGE(name << ": " << pq::ui::test::describe(d));
+  }
+}
+
+// SW.U3 (SW.U2's report: this scenario hung while rendering under Mandala Tiles; not reproduced since, Q?-SW.U3-a): the
+// KB.1 control-bar scenario (the keyboard off and on, its menu through a click, the readout) rendered under Mandala
+// Tiles, the shell built in the theme and switched to it, finishing well inside a bound.
+TEST_CASE("shell (SW.U3): the control bar's keyboard scenario renders under Mandala Tiles, built in it or switched to it" *
+          doctest::timeout(60)) {
+  auto mandala = loadTheme(themePresetPath("mandala-tiles"));
+  REQUIRE(mandala.ok());
+  const auto theme = std::make_shared<const Theme>(std::move(*mandala));
+  for (const bool builtIn : {true, false}) {
+    CAPTURE(builtIn);
+    Fixture f(1280, 800, 1.0f, builtIn ? theme : nullptr);
+    REQUIRE(f.d.enableGpu().ok());
+    if (!builtIn) {
+      REQUIRE(f.d.render().ok());
+      REQUIRE(f.d.setTheme(theme).ok());
+    }
+    const auto start = std::chrono::steady_clock::now();
+    for (const bool on : {false, true}) {
+      f.ctx.computerKeyboard().setActive(on);
+      if (on) f.ctx.computerKeyboard().setEquave(1);
+      f.d.step();
+      auto img = f.d.render();
+      REQUIRE_MESSAGE(img.ok(), (img.ok() ? "" : img.error().message));
+    }
+    // Its menu (a click on the arrow) over the bar, rendered, then closed.
+    f.d.click(f.d.center("main/control-bar/computer-keyboard-menu"));
+    REQUIRE(dynamic_cast<Menu*>(f.shell->overlay().top()) != nullptr);
+    REQUIRE(f.d.render().ok());
+    f.d.press("Escape");
+    f.d.step();
+    REQUIRE(f.d.render().ok());
+    CHECK(f.get<Label>("main/control-bar/keyboard-readout").text() == "E+1 V100");
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(20));
   }
 }

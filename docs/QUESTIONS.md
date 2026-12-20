@@ -5517,3 +5517,12 @@ per menu; (b) a description per action in the ActionRegistry, which every menu i
 text for the menu, the keymap list and the help window); (c) leave menus to their labels.
 Choice: none made — (b) reaches most entries with the least text and stays in one place; it is its own task (a few
 hundred lines of text). Nothing changed for menus or ports in SW.U2.
+## Q?-SW.U3-a · The Mandala Tiles hang in test_shell's control-bar-keyboard test did not reproduce
+Context: SW.U2's worker saw pq_tests_views hang there under a temporary Mandala Tiles switch. On this branch (main
+5f8506fd + SW.U3): the scenario switched to Mandala after building, the default theme replaced by Mandala Tiles for the
+whole build (all of test_shell, then the whole default tier: 1583 cases, no hang), and Mandala metrics are identical to
+Slate's (only colours and style flags differ). No loop found that a theme could keep running.
+Options: (a) treat as fixed / environmental (GPU driver or an intermediate SW.U2 state); (b) keep hunting.
+Choice: (a), with a bounded regression test (test_shell "the control bar's keyboard scenario renders under Mandala
+Tiles, built in it or switched to it", doctest timeout 60 s, 20 s check). Reopen if a run hangs again: note the exe,
+shard and the last test printed (--duration=true).

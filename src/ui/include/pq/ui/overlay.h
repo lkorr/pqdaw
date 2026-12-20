@@ -134,6 +134,10 @@ struct MenuItem {
   // WT.7: what a RIGHT-click on the item offers (e.g. "Delete"): a child menu at the pointer, the menu staying open
   // under it; choosing one runs it and closes the whole chain. Empty: a right-click chooses the item, as a left one.
   std::vector<MenuItem> context;
+  // SW.U3: what the item does, in a line, for the info view while it is highlighted (Menu::info). Empty: the tree's
+  // MenuHelp for its label, else the help of the submenu item that opened its menu (a list of names under "Route to"
+  // says what choosing one does).
+  std::string info;
 
   static MenuItem item(std::string label, std::function<void()> onChoose = {}, std::string shortcut = {});
   static MenuItem sub(std::string label, std::vector<MenuItem> items);
@@ -154,6 +158,11 @@ public:
   const std::vector<MenuItem>& items() const noexcept { return items_; }
   int32_t highlighted() const noexcept { return hi_; }
   void setHighlighted(int32_t i);
+  // SW.U3: item i's help line (MenuItem::info, else the tree's MenuHelp for its label, else the help of the parent's
+  // item that opened this submenu); "" for a separator or none.
+  std::string_view helpFor(int32_t i) const noexcept;
+  // The highlighted item: its label and help line (with its shortcut); no item: the menu's own (Control::info).
+  InfoText info() const override;
   // Opens the highlighted item's submenu (when it has one) and moves focus there. Returns it.
   Menu* openSubmenu();
   // WT.7: item i's context items (MenuItem::context) as a child menu at device point `at` (null: it has none).
@@ -218,6 +227,7 @@ private:
   int32_t pendingOpen_ = -1;
   int32_t minWidth_ = 0;
   std::function<void(int32_t)> sideStep_;  // SW.U1
+  mutable std::string infoBody_;            // SW.U3: info()'s body (help + shortcut)
 };
 
 // Opens a context menu at device position `at` in `from`'s overlay layer (nullptr when there is none).

@@ -436,6 +436,7 @@ void ProjectCanvas::paintUnderlay(ui::PaintContext& ctx) {
   }
   const bool names = ctx.res.uiFonts != nullptr && ctx.res.text != nullptr;
   const bool autoToggle = !pp.scoped && !view_.embedded() && view_.laneSurface() != nullptr;
+  const bool hazardTrim = th.style.trim == ui::Theme::TrimStyle::Hazard;  // SW.U3 (read once per paint)
   for (const Band& b : pp.bands) {
     if (pp.scoped) break;
     if ((bandLifted(static_cast<uint32_t>(&b - pp.bands.data())) ? 1 : 0) != layer) continue;
@@ -465,8 +466,22 @@ void ProjectCanvas::paintUnderlay(ui::PaintContext& ctx) {
                             static_cast<int32_t>(std::min(r.x1 - r.x0 - bar - 10.0f - fold, 360.0f * us)), static_cast<int32_t>(h)};
         std::string label = b.name;
         if (!b.active) label += "  (deactivated)";
-        paint::text(ctx, font, box, label, dim ? th.text.disabled : th.text.primary, ui::TextAlign::Left);
+        const int32_t adv = paint::text(ctx, font, box, label, dim ? th.text.disabled : th.text.primary, ui::TextAlign::Left);
+        // SW.U3 (TH.3 leftover, trim Hazard: the mock C's band headers): a hazard block after the track's name.
+        if (hazardTrim && adv > 0 && stripH >= 8.0f) {
+          const float x0 = static_cast<float>(box.x + adv) + std::round(10.0f * us), w = std::round(56.0f * s);
+          const float inset = std::round(stripH * 0.22f);
+          if (x0 + w <= r.x1 - 4.0f * us)
+            paintHazard(dl, snapRect({x0, r.y0 + inset, x0 + w, r.y0 + stripH - inset}), std::max(2.0f, 5.0f * s),
+                        ui::mulAlpha(th.accent.primary, dim ? 0.45f : 1.0f), ui::lerp(th.circuit.background, ui::rgba(0, 0, 0), 0.5f));
+        }
       }
+    }
+    // SW.U3 (TH.3 leftover): the separator above the master as a hazard strip across the gap over its band.
+    if (hazardTrim && b.kind == doc::TrackKind::Master) {
+      const float gap = metrics::kBandGap * s;
+      paintHazard(dl, snapRect({r.x0, r.y0 - gap * 0.85f, r.x1, r.y0 - gap * 0.15f}), std::max(2.0f, 4.0f * s), th.accent.primary,
+                  ui::lerp(th.circuit.background, ui::rgba(0, 0, 0), 0.5f));
     }
     // TL.1: the fold triangle (down: the circuit shown; right: folded to the title strip and the lane).
     if (!pp.scoped && !view_.embedded() && stripH >= 8.0f) {
@@ -791,6 +806,15 @@ void ProjectCanvas::paintNodeOverlay(ui::PaintContext& ctx) {
         // (SW.U2: the chrome's text on the chrome's sunken pill: Cream Board's pill is light)
         ui::TextSystem::drawRun(dl, run, {box.x0 + pad, static_cast<float>(paint::capCentredBaseline(static_cast<int32_t>(box.y0), static_cast<int32_t>(lh), static_cast<uint32_t>(px)))},
                                 th.text.primary);
+        // SW.U3 (trim Hazard, as paintUnderlay's in the strip): the band header's hazard block after the pill.
+        if (th.style.trim == ui::Theme::TrimStyle::Hazard) {
+          const float x0 = box.x1 + std::round(4.0f * us), w = std::round(std::max(28.0f * us, 56.0f * deviceScale()));
+          if (x0 + w <= br.x1 - 4.0f * us) {
+            const Rect hz = snapRect({x0, box.y0 + 1.0f, x0 + w, box.y1 - 1.0f});
+            paintHazard(dl, hz, std::max(2.0f, std::round(3.0f * us)), th.accent.primary, ui::withAlpha(th.surface.sunken, 235));
+            placed.push_back(hz);
+          }
+        }
       }
       for (uint32_t i = 0; i < pp.nodes.size(); ++i) {
         const Node& n = pp.nodes[i];
@@ -4507,6 +4531,35 @@ ui::InfoText ProjectCanvas::info() const {
           }
     return {};
   };
+  // SW.U3: a module's port — its block's main pin, or a jack on its panel (the pin is the jack) — says what it carries
+  // (doc::portHelp / jackHelp), over the panel's own text. A dead-end or refused port keeps its own explanation (below).
+  if (const PinHit p = drag_ == Drag::None ? pinAt(pointer_) : PinHit{}; p.valid() && view_.context().doc() != nullptr) {
+    const ProjectPatch& pp = view_.patch();
+    const Node& n = pp.nodes[p.node];
+    const std::vector<Port>& ports = p.input ? n.inputs : n.outputs;
+    const doc::Device* g = n.kind == NodeKind::Device && n.group ? doc::findDevice(*view_.context().doc(), n.device).device : nullptr;
+    if (g != nullptr && !g->module.empty() && p.port < ports.size() && !ports[p.port].deadEnd && !ports[p.port].refused) {
+      const Port& q = ports[p.port];
+      std::string key;
+      std::string_view help;
+      if (q.jack && g->hasPanel()) {
+        for (const doc::PanelElement& e : g->panel->elements)
+          if (e.kind == "jack" && e.binding(0) != nullptr && std::fabs(e.x + e.w * 0.5f - q.jx) < 0.01f && std::fabs(e.y + e.h * 0.5f - q.jy) < 0.01f) {
+            key = doc::jackKey(*view_.context().doc(), *g, *e.binding(0));
+            help = doc::jackHelp(*view_.context().doc(), *g, *e.binding(0));
+            break;
+          }
+      } else if (p.input ? static_cast<int32_t>(p.port) == std::max(n.mainIn, 0) : p.port == 0) {
+        key = p.input ? "In" : "Out";
+        help = doc::portHelp(g->module, key);
+      }
+      if (!help.empty()) {
+        infoTitle_ = n.title + (p.input ? " \xC2\xB7 input " : " \xC2\xB7 output ") + key;
+        infoBody_ = std::string(help) + (p.input ? ". Drop a cable here to feed it." : ". Drag from it for a cable to an input or a control.");
+        return {infoTitle_, infoBody_};
+      }
+    }
+  }
   if (ui::InfoText t; faceInfo(t)) {  // TMM.4
     if (t.title == "Group panel")
       if (ui::InfoText r = refusal(); !r.empty()) return r;
