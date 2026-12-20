@@ -249,13 +249,14 @@ TEST_CASE("MX.19 Reset: a Math feedback loop blew up (inf latched in it, in the 
     {
       const std::string note = r.link->reportNonFinite();
       MESSAGE(note);
-      const size_t track = note.find("from '"), master = note.find("the master"), reset = note.find("Reset State");
-      CHECK(track != std::string::npos);
-      CHECK(master != std::string::npos);
-      CHECK(track < master);
+      const size_t atTrack = note.find("from '"), atMaster = note.find("the master"), reset = note.find("Reset State");
+      CHECK(atTrack != std::string::npos);
+      CHECK(atMaster != std::string::npos);
+      CHECK(atTrack < atMaster);
       CHECK(reset != std::string::npos);
       CHECK(r.link->lastError() == note);
       r.run(1);
+      ref.run(1);  // (the two links stay block for block together: the sibling comb is compared below)
       CHECK(r.link->reportNonFinite().empty());  // (rate-limited)
     }
     // B back to 0.5 (a param write): the loop stays at inf — the state holds it.
