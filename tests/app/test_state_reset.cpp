@@ -240,7 +240,9 @@ TEST_CASE("MX.19 Reset: a Math feedback loop blew up (inf latched in it, in the 
     CHECK(nonFiniteEntries(r.program(), track, keysOf(s.m2, track)) >= 1);
     CHECK(nonFiniteEntries(r.program(), master, keysOf(s.mm, master)) >= 1);
     CHECK(nonFiniteEntries(r.program(), track, keysOf(s.m3, track)) == 0);
-    CHECK_FALSE(finite(r.outL, r.outL.size() - kBlock));
+    // SW.B3: the device never gets the inf: the engine writes 0 where the master is non-finite and counts the block.
+    CHECK(finite(r.outL, r.outL.size() - kBlock));
+    CHECK(r.link->engine().stats().nonFiniteBlocks > 0);
     // B back to 0.5 (a param write): the loop stays at inf — the state holds it.
     d.type(d.info(s.m1).roles.sides[1].value, 0.5);
     r.link->flush();
@@ -253,6 +255,8 @@ TEST_CASE("MX.19 Reset: a Math feedback loop blew up (inf latched in it, in the 
     const uint64_t at = t1.ring->written(), at3 = t3.ring->written(), at3ref = t3ref.ring->written();
     CHECK(r.link->resetDeviceState(s.m1.value));
     constexpr uint32_t kAfter = 24;
+    const uint64_t badBefore = r.link->engine().stats().nonFiniteBlocks;
+    const uint64_t refBadBefore = ref.link->engine().stats().nonFiniteBlocks;
     r.run(kAfter);
     ref.run(kAfter);
     r.link->flush();
@@ -279,13 +283,15 @@ TEST_CASE("MX.19 Reset: a Math feedback loop blew up (inf latched in it, in the 
     CHECK(finite(t2.out(at, n)));
     CHECK(finite(tm.out(tm.ring->written() - n, n)));
     CHECK(finite(r.outL, r.outL.size() - n));
+    CHECK(r.link->engine().stats().nonFiniteBlocks == badBefore);  // (nothing was non-finite before the guard either)
     // The sibling comb: the same samples as in the link that was never reset (its tail kept through the reset).
     CHECK(t3.out(at3, n) == t3ref.out(at3ref, n));
     float tail = 0.0f;
     for (float x : t3.out(at3, n)) tail = std::max(tail, std::fabs(x));
     CHECK(tail > 1e-3f);  // (a decaying echo, 0.5^k, carried through the reset)
-    // The link that was never reset never recovers.
-    CHECK_FALSE(finite(ref.outL, ref.outL.size() - kBlock));
+    // The link that was never reset never recovers (every block non-finite at the master; the device gets 0).
+    CHECK(ref.link->engine().stats().nonFiniteBlocks - refBadBefore == kAfter);
+    CHECK(finite(ref.outL, ref.outL.size() - kBlock));
   }
 }
 

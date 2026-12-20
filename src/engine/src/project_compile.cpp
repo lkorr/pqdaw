@@ -845,6 +845,21 @@ Result<std::vector<UnitUpdate>> ProjectCompiler::update(const graph::ProjectGrap
   if (!part.ok()) return part.error();
   if (part.value().unitOf.size() != partition_.unitOf.size() || !sameUnits(part.value(), partition_))
     return compileError(ErrorCode::Unsupported, "the edit changed the project topology: rebuild");
+  // SW.B3: the same partition by index is not the same project when tracks moved (a reorder keeps every index list
+  // alike): each unit must hold the same tracks (ids) and each bus the same source, else a unit would be compiled from
+  // another track's patch into this unit's slot (its state, event slot and buses: wrong or silent output).
+  {
+    std::vector<uint32_t> ids;
+    for (uint32_t u = 0; u < partition_.units.size(); ++u) {
+      ids.clear();
+      for (uint32_t t : part.value().units[u].tracks) ids.push_back(g.tracks[t].id);
+      std::sort(ids.begin(), ids.end());
+      if (ids != units_[u].memberIds) return compileError(ErrorCode::Unsupported, "the edit moved tracks: rebuild");
+    }
+    for (uint32_t b = 0; b < partition_.buses.size(); ++b)
+      if (busKey(g, part.value().buses[b].source) != busKeys_[b])
+        return compileError(ErrorCode::Unsupported, "the edit moved tracks: rebuild");
+  }
   std::vector<uint32_t> dirty;
   for (uint32_t t : tracks) {
     if (t >= partition_.unitOf.size()) return compileError(ErrorCode::InvalidArgument, "update: no track " + std::to_string(t));

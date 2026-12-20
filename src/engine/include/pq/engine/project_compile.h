@@ -14,8 +14,9 @@
 //                         compile-cache key (graph::unitHash of the optimised unit + sample rate, block size, voice
 //                         groups, polyphony; the backend is not part of it: T1b.4's disk cache adds it) is unchanged is
 //                         reported `unchanged` without an image. If the edit changed the topology — a different
-//                         partition, a bus whose kind/width changed, or (T4.12-fix1) an instrument unit's polyphony —
-//                         it returns ErrorCode::Unsupported: rebuild the project (T3.17 does a project-level swap then).
+//                         partition, a bus whose kind/width changed, (T4.12-fix1) an instrument unit's polyphony, or
+//                         (SW.B3) moved tracks (a unit holding other track ids, a bus another source, though the index
+//                         lists match) — it returns ErrorCode::Unsupported: rebuild the project (T3.17 does a project-level swap then).
 //                         On any error (WI.1) every unit keeps its previous compile (none of the new images was
 //                         returned, so the program still runs the old ones).
 //   bind(unit, image)     binds another image of a unit's current schedule (the JIT image compiled in the background

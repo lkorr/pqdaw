@@ -5573,3 +5573,15 @@ Choice: (a), reverted; (b) only if a later profile shows constant loads matterin
 - Context: in the project patch view glowing cables damage each cable's bounding box (300–400k px / frame, 4–5 % UI thread); Damage merges overlapping rects, so chunking cables doesn't help.
 - Options: (a) Damage keeps overlapping rects separate up to its 8-rect limit (or cable-segment damage); (b) lower the glow repaint rate; (c) accept.
 - Choice: (a) queued as SW.P6 (UI-only, reversible).
+
+## Q?-SW.B3-a · Non-finite output: the engine writes 0 where the device / an export would get NaN or ±inf
+Context: SW.B3's engine fuzz sent NaN / inf to the device in two user projects: a cable from a Tuner's y back into its
+own input (a feedback loop that grows without bound), and an `atom:div` block computing 0 / 0 for its first samples. Both
+are plain float semantics by design (atoms.h "a / b"; Q?-MX.2-c: Math ops reach inf on huge inputs; MX.19: a blown-up
+loop's state stays until Reset State). Nothing between the master and the device caught it.
+Options: (a) leave it (the device / a WAV gets NaN; some drivers and players react badly, loudly); (b) a per-sample guard
+at the engine's output (Engine::processBlock, after the program and the click): a non-finite sample becomes 0, the block
+is counted (EngineStats::nonFiniteBlocks), the latched state stays for Reset State; (c) (b) plus muting the whole master
+for a while, or telling the user (a status-line word from nonFiniteBlocks).
+Choice: (b): one compare per output sample, branch-free, bit-identical for finite output. (c)'s status word is a small
+follow-up if wanted. MX.19's test now checks the guard (output finite, blocks counted) instead of inf at the device.
