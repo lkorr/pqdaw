@@ -4,6 +4,7 @@ set(PQ_VIEWS_CIRCUIT_SOURCES
   src/circuit/circuit_scene.cpp
   src/circuit/circuit_canvas.cpp
   src/circuit/cables.cpp  # TX.cables: hanging cables (rest shape, rope simulation)
+  src/circuit/cable_paint.cpp  # TX.cables / TT.1: the hanging cable painter (the canvas, the tethers)
   src/circuit/ortho.cpp  # CB.1: orthogonal signal cables (the path function, the bundle pass)
   src/circuit/orbit.cpp  # TX.orbit-ports: orbiting main ports (outline geometry, placement rule)
   src/circuit/circuit_viewer.cpp

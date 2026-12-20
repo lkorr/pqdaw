@@ -4547,3 +4547,14 @@ Per display (how it was drawn → what was wrong → what changed):
   quits: the window opens with the message).
 - Judge: open a module panel, press Tab a few times, arrows / Enter / Space; select a clip and press the Menu key; look at
   the focus ring colour in the four changed themes. Not checked in the live app.
+
+## 2026-12-20 · TT.1 👁 · tethers as loose cables (task/TT.1-loose-tethers)
+- What: the line from a floating clip editor / circuit window to its clip or track lane is now a hanging cable drawn by
+  the circuit view's own cable painter and rope (plugs at both ends, the theme's cable style: plain tube, Night Etch's
+  glow, Ribbon & Silicon's striped ribbon, Cream Board / Mandala's bundle), thinner and at 60 % opacity so it reads as a
+  tether. Its sag is ≈ 11 % of its span at any length (circuit cables tighten when long; a long tether would be almost
+  straight). Dragging the window swings the cable, which settles within ~1.75 s. Off-screen target: the cable runs to the
+  lanes' edge and ends in an arrow.
+- Judge: open a clip in a floating window and drag it around; Circuit → Floating and select tracks; scroll the clip off
+  screen; try a styled theme. Goldens: clip-window, clip-window-offscreen, clip-window-patch, circuit-window,
+  circuit-window-ribbon-silicon (new). Not checked in the live app.
