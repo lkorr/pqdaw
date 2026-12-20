@@ -124,7 +124,7 @@
 //              any move, drop, spawn, resize or layout change, overlapping blocks push each other apart (the one just
 //              dropped gives way most) and glide until each has its space with a small gap; bands and capsules grow to
 //              hold them; then no frames (see "Push-apart" below; the push is not previewed during the drag). A block
-//              shrunk below CircuitCanvas::kFaceMiniatureScale is a miniature (no controls: a press grabs it).
+//              shrunk below CircuitCanvas::kFaceMiniatureScale is a miniature (no controls: a press grabs it) while drawn that small.
 //   groups     (TX.groups; doc model.h "Groups") select devices (or meta modules, free devices) of one band and press
 //              Ctrl+G: they become a group — one capsule in the chain where they were, its contents placed freely inside
 //              between its In and Out terminals, the series kept as wires (so it sounds the same); Ctrl+Shift+G (or the

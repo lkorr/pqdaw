@@ -560,8 +560,9 @@ struct CircuitCanvas::Impl final : FaceHost {
         if ((lift == 1 ? k != 1 : lift == 2 ? k < kShiftLayer0 : k != 0)) continue;
         const SceneNode& n = scene->nodes[faces[i].node];
         // TX.block-drag: a miniature has no controls (it is the block); MX.11: a face in a circuit area has them from
-        // its zoom on (below it the press is the area's face's).
-        if (n.minZoom > 0.0f ? view.zoom < n.minZoom : faces[i].scale < kFaceMiniatureScale) continue;
+        // its zoom on (below it the press is the area's face's). BR20.D: a block scaled down is a miniature only while
+        // it is also drawn that small (a block placed at a deep zoom is scaled down to look its usual size there).
+        if (n.minZoom > 0.0f ? view.zoom < n.minZoom : miniatureFace(faces[i].scale, view.zoom)) continue;
         const Point2 o = shiftOf(faces[i].node);
         const float x = w.x - o.x, y = w.y - o.y;
         if (!n.hidden && x >= n.x && x <= n.x + n.w && y >= n.y && y <= n.y + n.h) return static_cast<int32_t>(i);
