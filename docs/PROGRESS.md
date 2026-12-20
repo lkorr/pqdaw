@@ -3247,3 +3247,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: after rebase pq_tests_ui + pq_tests_views default tiers pass; pqdaw compiles.
 - Perf / CPU-efficiency check: drum project damaged px 1.10 M → 0.54 M / frame, GPU 0.90 → 0.74 ms; mid-zoom 0.93 → 0.70 ms. UI thread unchanged (faces dominate).
 - Notes/blockers: patch view playing still 5–10 % UI (check build): ~90 % of paint is group-panel faces redrawing ~8 elements per small rect (Q?-SW.P6-a → SW.P7 option a). Arrangement playing 2.1 %, mixer 0.9 %.
+
+## 2026-12-20 · SW.U4 · task/SW.U4-ui-round4 (9441f9d1)
+- Did: keyboard parity: panel controls Tab / Shift+Tab in reading order with a focus ring (accent.focus, incl. embedded panels), arrows step, knob Enter types a value, Enter / Space press, Esc returns keys; display panels step their nodes; project patch arrows select blocks, Enter enters; Menu / Shift+F10 opens the selection's context menu; Ctrl+Tab / Ctrl+Shift+Tab move focus everywhere. Focus colour ≥ 3:1 in all themes (4 changed). 43 help lines rewritten (6 were wrong). Error states say what to do (Relink…, Audio Settings…, missing plugin / device, failed open by cause); `--project` with a bad folder opens the window. HOTKEYS.md updated.
+- Verified: pq_tests_views + pq_tests_ui default tiers pass; SW.U4* 7/7 incl. slow panel audit (1839 elements); test_shell_app + test_meta_link pass.
+- Perf / CPU-efficiency check: per key press only; ring drawn only while a control has keyboard focus.
+- Notes/blockers: 24 elements pointer-only (displays, mod-source handles, Sampler well, Imager pan curve, Wavetable draw tools) — Q?-SW.U4-a. Not checked live.
