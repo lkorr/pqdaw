@@ -3253,3 +3253,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_views + pq_tests_ui default tiers pass; SW.U4* 7/7 incl. slow panel audit (1839 elements); test_shell_app + test_meta_link pass.
 - Perf / CPU-efficiency check: per key press only; ring drawn only while a control has keyboard focus.
 - Notes/blockers: 24 elements pointer-only (displays, mod-source handles, Sampler well, Imager pan curve, Wavetable draw tools) — Q?-SW.U4-a. Not checked live.
+
+## 2026-12-20 · SW.P7 · task/SW.P7-panel-element-cache (476d70e7)
+- Did: group panels keep each element's live layer + ghost as recorded vertices and replay them; an element re-records only when its poll / tick / clock moved, its live key / hover / focus changed, or the paint clip exceeds the recording's. Whole panel on rebuild, re-layout, edit, lane tab, input, theme, UI scale, text system / glyph page eviction. kAnyChange elements, response readers and samplers redraw once per frame. DrawList::appendRecorded, FacePainter::on/text(); ARCHITECTURE updated.
+- Verified: after rebase pq_tests_views + pq_tests_ui default tiers pass, goldens unchanged; new tests (one-element redraw through real paint, theme switch redraws all, edit redraws no value-keyed element, appendRecorded == direct). bug-mod-ghost probe check adapted (repaint replays the recording).
+- Perf / CPU-efficiency check (release, 3 user projects playing): ~37 of ~42 elements replayed per frame; element paint 0.45→0.20, 0.24–1.0→0.11, 0.49→0.31 ms. UI thread 3.7–6.4 %.
+- Notes/blockers: floor is the frame (build 0.3, update 0.1–0.45, submit/present ~0.25 ms) — Q?-SW.P7-a; Scope analysis 0.28 ms/frame on the drum project (queued). Arrangement playing has no hot spot in our code.
