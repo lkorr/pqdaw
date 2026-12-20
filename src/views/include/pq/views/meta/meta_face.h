@@ -113,6 +113,8 @@ public:
   // or not built yet: the first ask requests it), and a counter that moves whenever an overview arrived or grew.
   virtual const media::WaveformOverview* sampleOverview(uint32_t /*sample*/) const { return nullptr; }
   virtual uint64_t overviewRevision() const { return 0; }
+  // SW.U4: project sample `sample` is set but its file is not found (ViewContext::missingSamples): the face says so.
+  virtual bool sampleMissing(uint32_t /*sample*/) const { return false; }
   // WF.1: frames [frame0, frame1) of that sample (clamped to the file) for a waveform drawn below the overview's
   // resolution (ui::waveformLevelFor < 0). Null: none, or not read yet — the ask requests the read and
   // overviewRevision moves when it arrives (the face draws the overview stretched meanwhile).
@@ -430,6 +432,13 @@ public:
   // MX.24: element `element` (a panel element's id; 0: the first that has a text to type) takes the keys with its text
   // selected (Element::focusText); the host then gives this face its key focus. False: no such field.
   virtual bool focusText(uint32_t /*element*/) { return false; }
+  // SW.U4: KEYBOARD FOCUS on the face's controls (a panel's elements; Tab / Shift+Tab while it shows): the control after
+  // (before) the one holding it takes it — none: the first (last) — with its focus ring drawn; it then takes the keys
+  // (arrows step it, Enter types or presses, Space presses, Esc gives the keys back). `wrap`: past the last comes the
+  // first; otherwise false there and the face lets the key focus go (its host's Tab moves on). False: no control.
+  virtual bool focusControl(bool /*backwards*/, bool /*wrap*/) { return false; }
+  // SW.U4: the part (hitTest's index) that holds the keyboard focus, its ring drawn; kNone: none.
+  virtual int32_t keyFocusPart() const noexcept { return -1; }
   virtual void cancelDrag() = 0;  // capture lost / Esc: the drag's edits are undone
   // GU.13: a run of wheel notches on a control ended (the host's timer after the last notch, or any press): one undo step.
   virtual void endWheel() {}

@@ -5603,3 +5603,14 @@ Options: (a) a group panel keeps each element's live geometry between polls and 
 values changed (append the rest); (b) the patch view's readouts at 30 Hz while playing (BR.AQ chose 60); (c) accept.
 Choice: none made here (UI-only, reversible either way); < 1 % UI thread playing is not reachable by damage tightening —
 (a) is the next step if the target stands.
+
+## Q?-SW.U4-a · Keyboard for drag-only editors and the project patch's plain Tab
+- Context: SW.U4's keyboard audit (tests/views/test_keyboard_audit.cpp) reaches every stock panel control with Tab and
+  operates every one that has a control (arrows step it; displays with handles — EQ / filter response nodes, crossovers —
+  step their node controls, Left / Right picking which). 24 interactive elements have no control for the keys and stay
+  pointer-only: analyser displays, the mod sources' cable handles (making a cable), the Sampler's well, the Stereo
+  Imager's pan curve nodes, the Wavetable's draw tools / buttons. Plain Tab stays the arrangement's sample picker and the
+  patch's node menu; Ctrl+Tab / Ctrl+Shift+Tab traverse the focus everywhere (Shift+Tab is the Clip / Device toggle).
+- Options: (a) leave those pointer-only (listed by the audit); (b) add per-kind keys (curve nodes: select with Left /
+  Right, move with arrows; a cable by keyboard: pick source, Tab to target, Enter).
+- Choice: (a) for now; (b) when asked.

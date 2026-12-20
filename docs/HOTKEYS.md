@@ -175,6 +175,10 @@ These keys belong to the focused control and never reach a keymap while it has f
 | Menu | `Up` / `Down` / `Home` / `End` move, `Right` / `Enter` open a submenu, `Left` / `Esc` close one level, `Enter` / `Space` choose | modal while open |
 | Popover | `Esc` | dismiss |
 | any | `Tab` / `Shift+Tab` | focus traversal (T3.1) when no binding takes the chord |
+| any | `Ctrl+Tab` / `Ctrl+Shift+Tab` | SW.U4: focus traversal everywhere, also where a view keeps plain `Tab` for itself (the arrangement's sample picker, the project patch's node menu) and `Shift+Tab` is the Clip / Device toggle |
+| any | `Menu` (the Apps key) / `Shift+F10` | SW.U4: the context menu, as a right-click where the focus says: the arrangement's first selected clip, else its first selected track's title; the project patch's selected block; elsewhere the focused widget's middle. The menu takes the keys at once (`Down` highlights its first entry) |
+| Module panel control (a panel on the project patch, in the Device view, a panel window) | `Tab` / `Shift+Tab` | SW.U4: KEYBOARD FOCUS through the panel's controls in reading order (rows top to bottom, each left to right; an embedded child panel's controls in its place), the focused one ringed in accent.focus. Tab into a Device-view panel lands on its first control (Shift+Tab: its last); past the last control Tab goes on to the next widget. On the project patch it wraps |
+| Keyboard-focused panel control | `Up` / `Down` (`Shift`: fine), `Enter` / a digit, `Delete`, `Space`, `Esc` | step it (a toggle on / off, a menu or tabs one item); type a value (knob, number box) — on a control without a type-in, `Enter` / `Space` press it as a click would (a button fires, a menu opens, a fold folds); reset to the default; press it; give the keys back (the next `Esc` is the view's) |
 | Code editor (the circuit editor's text pane, T4.4) | arrows (`Ctrl`: by word), `Home` / `End` (`Ctrl`: of the text), `Page Up` / `Page Down`, `Shift` selects; `Backspace` / `Delete` (`Ctrl`: word); `Enter` keeps the indent; `Tab` / `Shift+Tab` indent / outdent; `Ctrl+A` / `C` / `X` / `V` | editing; `Ctrl+Z` / `Ctrl+Y` go to the editor's one history |
 
 ## Pointer affordances: arrangement, piano roll, automation (T4.16b)
@@ -254,6 +258,8 @@ T4.4-fix1 (SPEC §15 2026-10-26): the editor works on the project's devices — 
 | Keys / gesture | Where | Effect |
 |---|---|---|
 | `F`, `Esc` (nothing selected), double-click outside the bands | canvas | zoom to the whole project (animated) |
+| `Left` / `Right` / `Up` / `Down` | canvas (no control holding the keys) | SW.U4: select the nearest block in that direction (nothing selected: the one nearest the view's middle), panned into view when it is not |
+| `Enter` | canvas, one block selected | SW.U4: its panel's first control takes the keys (ringed; `Tab` / `Shift+Tab` walk the panel, wrapping; `Esc` gives the keys back, the block stays selected). `Menu` / `Shift+F10`: the block's menu |
 | double-click a band (its empty space or name) | canvas | zoom onto the band (FD.9: it opens nothing — a group opens only from its menu's Open Group) |
 | double-click a device or rack block | canvas | open it to its atoms in place (a rack to its chains) |
 | double-click inside an opened device / on its title strip | canvas | edit its circuit (the circuit editor; in a rack: the device under the pointer) / close it (T5.x-one-circuit) |

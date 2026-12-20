@@ -32,6 +32,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <utility>
 #include <string>
 #include <vector>
 
@@ -120,6 +121,15 @@ public:
   bool wantsText() const noexcept override;
   void focusLost() override;
   bool focusText(uint32_t element) override;
+  // SW.U4 (Face): keyboard focus on the shown interactive elements in reading order (rows top to bottom, each left to
+  // right; an embedded panel's controls in its place). While an element holds it: Tab / Shift+Tab move it, the element's
+  // own keys first (arrows step a value, Enter / a digit type one), then Enter / Space press it (the click a pointer
+  // would give at its anchor: a toggle flips, a menu opens, a fold folds), Esc gives the keys back. A press with the
+  // pointer ends it (the ring goes).
+  bool focusControl(bool backwards, bool wrap) override;
+  int32_t keyFocusPart() const noexcept override { return keyFocusShown_ ? focus_ : kNone; }
+  // The elements Tab visits now, in order.
+  std::vector<int32_t> focusOrder() const;
   void cancelDrag() override;
   void endWheel() override;  // GU.13: every element's wheel run ends (one undo step each)
   ui::Cursor cursor(int32_t part) const noexcept override;
@@ -215,6 +225,12 @@ private:
   std::vector<uint32_t> whenFirst_;  // per element (+ one past the last): its first term in whenSource_
   FaceHost* host_ = nullptr;
   int32_t capture_ = -1, focus_ = -1;
+  bool keyFocusShown_ = false, focusWrap_ = true;  // SW.U4
+  ui::FaceTransform lastXf_;                       // SW.U4: the last paint's (a keyboard press's device point)
+  bool pressFocused();                             // SW.U4: Enter / Space: a click on the focused element
+  int32_t subControl_ = 0;                         // SW.U4: which of the focused element's controls the arrows step
+  std::vector<std::pair<doc::Binding, ui::Rect>> focusedControls() const;
+  bool stepSubControl(ui::Key k, bool fine);
   mutable std::vector<int8_t> memo_;
   float tilesWanted_ = 0.0f;  // the scale the last paint missed tiles at (0: none missing)
   Stats stats_;

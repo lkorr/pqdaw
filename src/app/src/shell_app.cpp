@@ -294,8 +294,15 @@ Result<std::unique_ptr<ShellApp>> ShellApp::create(ui::UiTree& tree, SDL_Window*
   if (const std::string dir = localCacheDir(); !dir.empty())
     app->ctx_->waveforms().setSharedCacheDir(std::filesystem::path(std::u8string(dir.begin(), dir.end())) / "waveforms");
   if (!o.project.empty()) {
-    if (Status s = app->ctx_->openProject(o.project); !s) return std::move(s).error();
-    markStartupPhase("project loaded");
+    // SW.U4: in the window a project that does not open leaves the app on its new empty set, the status line saying why
+    // and what to do next (ViewContext::openProject), instead of quitting before a window shows. A screenshot of
+    // something else would be a wrong picture: an error there.
+    if (Status s = app->ctx_->openProject(o.project); !s) {
+      if (o.mode != Mode::Window) return std::move(s).error();
+      std::fprintf(stderr, "pqdaw: %s\n", app->ctx_->status().c_str());
+    } else {
+      markStartupPhase("project loaded");
+    }
   }
   auto shell = views::Shell::create(tree, *app->ctx_);
   if (!shell) return std::move(shell).error();
@@ -762,6 +769,7 @@ bool ShellApp::handleEvent(const SDL_Event& e, bool /*consumedByTree*/) {
       case kAudioChanged:
         if (audio_) audio_->poll();
         syncPreviewRate();
+        ctx_->noteAudioStatus();  // SW.U4: no device / device lost on the status line
         break;
       case kIdleStart:
         // Settle: on a loaded machine the show/expose/focus events of a new window can arrive well after the first

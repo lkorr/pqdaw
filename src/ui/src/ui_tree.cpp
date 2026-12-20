@@ -787,12 +787,39 @@ KeyResult UiTree::dispatchKey(const KeyEvent& e) {
     if (w->keyScope_ != kNoScope && w->keyScope_ != kGlobalScope && runBinding(w->keyScope_, e, r)) return r;
   // 4. Global actions.
   if (runBinding(kGlobalScope, e, r)) return r;
-  // 5. Default focus traversal.
-  if (plainTab) {
+  // 5. Default focus traversal; SW.U4: Ctrl+Tab / Ctrl+Shift+Tab too (where a view takes plain Tab for itself — the
+  // arrangement's sample picker, the patch's node menu — and Shift+Tab is the Clip / Device toggle), and the
+  // context-menu key (Menu, Shift+F10).
+  const bool ctrlTab = e.key == key::kTab && (e.mods & (mod::kCtrl | mod::kAlt | mod::kSuper)) == mod::kCtrl;
+  if (plainTab || ctrlTab) {
     focusNext((e.mods & mod::kShift) != 0);
     return KeyResult::Focus;
   }
+  const Mods chord = static_cast<Mods>(e.mods & mod::kChordMask);
+  if (((e.key == key::kApplication && chord == mod::kNone) || (e.key == key::kF1 + 9 && chord == mod::kShift)) && openContextMenuByKey())
+    return KeyResult::Widget;
   return leftover();
+}
+
+bool UiTree::openContextMenuByKey() {
+  Widget* f = focus_;
+  if (f == nullptr || !f->visible()) return false;
+  std::optional<Vec2> at;
+  for (const Widget* w = f; w != nullptr && !at; w = w->parent_) at = w->contextMenuPoint();
+  if (!at) {
+    const IRect& r = f->rect();
+    at = Vec2{static_cast<float>(r.x) + static_cast<float>(r.w) * 0.5f, static_cast<float>(r.y) + static_cast<float>(r.h) * 0.5f};
+  }
+  PointerEvent p;
+  p.type = PointerType::Down;
+  p.button = PointerButton::Right;
+  p.clickCount = 1;
+  p.pos = *at;
+  p.mods = mod::kNone;
+  (void)dispatchPointer(p);
+  p.type = PointerType::Up;
+  (void)dispatchPointer(p);
+  return true;
 }
 
 void UiTree::setKeymap(const ActionRegistry* actions, const Keymap* keymap) {

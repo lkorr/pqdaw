@@ -768,7 +768,9 @@ void ProjectLink::attach(views::ViewContext& ctx) {
       if (m == d) {
         plugins::HostedPlugin* h = plugins_->find(d);
         const std::string path = h != nullptr ? h->descriptor().path : std::string();
-        return "Not installed or did not load" + (path.empty() ? std::string() : " (" + path + ")") + ": bypassed";
+        // SW.U4: with what to do next
+        return "Not installed or did not load" + (path.empty() ? std::string() : " (" + path + ")") +
+               ": bypassed. Install it, then Rescan in Preferences > Plugins";
       }
     return mtsProblem(d);  // VP.11: an MtsEsp plugin's line (master off, its channel table, notes off the table)
   });
@@ -1765,7 +1767,8 @@ void ProjectLink::reportMissingDevices(const doc::Project& p) {
   missingReported_ = std::move(missing);
   if (!missingReported_.empty() && ctx_ != nullptr)
     ctx_->setStatus(first +
-                    (missingReported_.size() > 1 ? " (and " + std::to_string(missingReported_.size() - 1) + " more)" : ""));
+                    (missingReported_.size() > 1 ? " (and " + std::to_string(missingReported_.size() - 1) + " more)" : "") +
+                    ". Its patch is not in the device library: put it back there, or replace the device");  // SW.U4
 }
 
 void ProjectLink::reportWires(const doc::Project& p) {

@@ -159,6 +159,9 @@ public:
     if (face_ != nullptr) face_->cancelDrag();
   }
   bool onKey(const ui::KeyEvent& e, PanelTarget& /*t*/) override { return face_ != nullptr && face_->onKey(e); }
+  // SW.U4: Tab walks into the child panel's controls (and out past its last: its face does not wrap).
+  bool enterFocus(bool backwards, PanelTarget& /*t*/) override { return face_ != nullptr && face_->focusControl(backwards, false); }
+  bool drawsOwnFocus() const noexcept override { return true; }
   bool onText(const ui::TextEvent& e, PanelTarget& /*t*/) override { return face_ != nullptr && face_->onText(e); }
   bool wantsText() const noexcept override { return face_ != nullptr && face_->wantsText(); }
   void focusLost(PanelTarget& /*t*/) override {

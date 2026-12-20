@@ -360,6 +360,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_delay_tap_face.cpp  # DT.1: the Delay Tap's tempo slider (gravity, magnet, ms / note switch, sync steps) by real dispatch, goldens
     views/test_stock_panels.cpp  # GU.10: the stock presets closed as their panels (goldens)
     views/test_help_audit.cpp  # SW.U2: every interactive element of every built-in module's panels has help (more than its readout)
+    views/test_keyboard_audit.cpp  # SW.U4: panels, menu bar, context menus and the project patch reached and operated by keys
     views/test_engine_elements.cpp  # GU.7: the engines' faces as rich elements, the modules' panels, harmonic / envelope drags
     views/test_panel_window.cpp  # GU.5: the panel window (open / move / resize / minimise), send to panel (button, P, drag), the editor and inspector, mod-source cables, link lines, goldens
     views/test_panel_embed.cpp  # GU.6: a child group embedded on its parent's panel (send, play, rename, move out), break apart, any depth, golden

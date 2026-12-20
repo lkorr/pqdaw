@@ -4100,7 +4100,88 @@ bool CircuitCanvas::onKey(const ui::KeyEvent& e) {
     clearSelection();
     return true;
   }
+  // SW.U4: the arrows walk the blocks, Enter gives the selected block's controls the keys.
+  if (mods == ui::mod::kNone && impl_->mode == Impl::DragMode::None) {
+    if (e.key == ui::key::kLeft) return selectNeighbour(-1, 0);
+    if (e.key == ui::key::kRight) return selectNeighbour(1, 0);
+    if (e.key == ui::key::kUp) return selectNeighbour(0, -1);
+    if (e.key == ui::key::kDown) return selectNeighbour(0, 1);
+    if (e.key == ui::key::kReturn && impl_->selection.nodes.size() == 1) return focusFaceControls(impl_->selection.nodes.front());
+  }
   return false;
+}
+
+bool CircuitCanvas::selectNeighbour(int dx, int dy) {
+  Impl& m = *impl_;
+  if (!m.scene) return false;
+  const CircuitScene& sc = *m.scene;
+  const double zoom = view().zoom;
+  auto usable = [&](uint32_t i) {
+    const SceneNode& n = sc.nodes[i];
+    return !n.hidden && n.w > 0.0f && n.h > 0.0f && (n.minZoom <= 0.0f || zoom >= n.minZoom);
+  };
+  auto centre = [&](uint32_t i) { return Point2{sc.nodes[i].x + sc.nodes[i].w * 0.5f, sc.nodes[i].y + sc.nodes[i].h * 0.5f}; };
+  const Vec2 mid{static_cast<float>(rect().x) + static_cast<float>(rect().w) * 0.5f, static_cast<float>(rect().y) + static_cast<float>(rect().h) * 0.5f};
+  uint32_t from = UINT32_MAX;
+  if (m.selection.nodes.size() == 1 && m.selection.nodes.front() < sc.nodes.size()) from = m.selection.nodes.front();
+  uint32_t best = UINT32_MAX;
+  double bestScore = std::numeric_limits<double>::infinity();
+  const Point2 o = from != UINT32_MAX ? centre(from) : toWorld(mid);
+  for (uint32_t i = 0; i < sc.nodes.size(); ++i) {
+    if (i == from || !usable(i)) continue;
+    const Point2 c = centre(i);
+    const double ax = c.x - o.x, ay = c.y - o.y;
+    double score = 0.0;
+    if (from == UINT32_MAX) {
+      score = std::hypot(ax, ay);  // nothing selected: the block nearest the view's centre
+    } else {
+      const double ahead = ax * dx + ay * dy, across = std::abs(ax * dy - ay * dx);
+      if (ahead <= 0.5) continue;
+      score = ahead + 2.0 * across;
+    }
+    if (score < bestScore) bestScore = score, best = i;
+  }
+  if (best == UINT32_MAX) return from != UINT32_MAX;  // (at the edge: the key is still the canvas's)
+  const uint32_t pick = best;
+  select(std::span<const uint32_t>(&pick, 1), {});
+  const SceneNode& n = sc.nodes[best];
+  const Vec2 a = toDevice({n.x, n.y}), b = toDevice({n.x + n.w, n.y + n.h});
+  const ui::IRect r = rect();
+  if (a.x < static_cast<float>(r.x) || a.y < static_cast<float>(r.y) || b.x > static_cast<float>(r.right()) || b.y > static_cast<float>(r.bottom())) {
+    const Point2 at = toWorld(mid), c = centre(best);
+    View v = view();
+    v.x += c.x - at.x;
+    v.y += c.y - at.y;
+    setView(v);
+  }
+  if (tree() != nullptr) tree()->setFocus(this, true);
+  markDirty();
+  return true;
+}
+
+bool CircuitCanvas::focusFaceControls(uint32_t node) {
+  Impl& m = *impl_;
+  if (!m.facesShown || node >= m.faceOf.size() || m.faceOf[node] < 0) return false;
+  const int32_t i = m.faceOf[node];
+  if (m.faceFocus >= 0 && m.faceFocus != i) {
+    const int32_t before = m.faceFocus;
+    m.faceFocus = -1;
+    m.blurFace(before);
+  }
+  if (!m.faces[static_cast<size_t>(i)].face->focusControl(false, true)) return false;
+  m.faceFocus = i;
+  if (tree() != nullptr) tree()->setFocus(this, true);
+  m.syncTextInput();
+  markDirty();
+  return true;
+}
+
+std::optional<Vec2> CircuitCanvas::contextMenuPoint() const {
+  const Impl& m = *impl_;
+  if (!m.scene || m.selection.nodes.size() != 1 || m.selection.nodes.front() >= m.scene->nodes.size()) return std::nullopt;
+  const SceneNode& n = m.scene->nodes[m.selection.nodes.front()];
+  const Vec2 p = toDevice({n.x + n.w * 0.5f, n.y + std::min(4.0f, n.h * 0.5f)});
+  return rect().contains(p) ? std::optional<Vec2>(p) : std::nullopt;
 }
 
 void CircuitCanvas::onCaptureLost() {

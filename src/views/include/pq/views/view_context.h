@@ -497,6 +497,10 @@ public:
     if (p != nullptr) notify(view_change::kSignal);
   }
   AudioPrefsPort* audioPrefs() const noexcept { return audioPrefs_; }
+  // SW.U4: the app calls it when the audio device's state may have changed (AudioPrefsPort::status): going to NoDevice
+  // (none could be opened, or the device was lost) puts it on the status line with what to do next and an "Audio
+  // Settings" button (Preferences); a device running again says so. Nothing while the state stays the same.
+  void noteAudioStatus();
   // EX.2: the app's export job, for the Export Audio window (Ctrl+Shift+R); null in tests and scenes without one.
   void setExportPort(ExportPort* p) noexcept { exportPort_ = p; }
   ExportPort* exportPort() const noexcept { return exportPort_; }
@@ -1080,6 +1084,8 @@ public:
   void setStatus(std::string text, StatusAction action);
   const std::string& status() const noexcept { return status_; }
   const StatusAction& statusAction() const noexcept { return statusAction_; }
+  // SW.U4: an action by id as a status-line button (runs it through the registry when pressed; nothing when unknown).
+  StatusAction actionButton(std::string label, std::string_view actionId);
   // Runs the offered action (the status line's button); the action is dropped first (it may set a new status).
   void runStatusAction();
 
@@ -1210,6 +1216,7 @@ private:
 
   FileDialogs* dialogs_ = nullptr;
   AudioPrefsPort* audioPrefs_ = nullptr;
+  int audioState_ = -1;  // SW.U4: the AudioStatus::State noteAudioStatus saw last (-1: none yet)
   PluginScanPort* pluginScan_ = nullptr;  // VP.7
   ExportPort* exportPort_ = nullptr;  // EX.2
   RenderEditPort* renderEdits_ = nullptr;  // FZ.4

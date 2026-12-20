@@ -358,6 +358,22 @@ public:
     (void)t.run([group, change](const doc::Project& p, doc::IdSource& ids) { return doc::ops::setSpread(p, ids, group, change); });
     return true;
   }
+  // SW.U4: the arrows choose the next / previous shape (Right / Down: next). (A new Random seed: a click on its cell.)
+  bool onKey(const ui::KeyEvent& e, PanelTarget& t) override {
+    if (!e.down || (e.mods & ui::mod::kChordMask) != 0) return false;
+    const int dir = e.key == ui::key::kRight || e.key == ui::key::kDown ? 1 : e.key == ui::key::kLeft || e.key == ui::key::kUp ? -1 : 0;
+    const doc::Binding* b = binding();
+    if (dir == 0 || b == nullptr) return false;
+    const SpreadState& s = cache_.of(t, b);
+    if (!s.valid) return false;
+    const int k = std::clamp(static_cast<int>(s.shape) + dir, 0, static_cast<int>(kShapes) - 1);
+    if (k == static_cast<int>(s.shape)) return true;
+    doc::ops::SpreadChange change;
+    change.shape = static_cast<doc::SpreadShape>(k);
+    const doc::DeviceId group = b->device;
+    (void)t.run([group, change](const doc::Project& p, doc::IdSource& ids) { return doc::ops::setSpread(p, ids, group, change); });
+    return true;
+  }
   ui::Cursor cursor() const noexcept override { return ui::Cursor::Pointer; }
   void describe(const PanelTarget& t, std::string& title, std::string& body) const override {
     const SpreadState& s = cache_.of(t, binding());
