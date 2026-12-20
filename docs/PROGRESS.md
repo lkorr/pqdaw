@@ -3234,3 +3234,10 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: -Affected -Slow after rebase 101/102 (own MX.19 addition, fixed, re-run 2/2); pq_tests_core incl. test_sys_trap.
 - Perf / CPU-efficiency check: hooks test-only; meter attribution one compare per channel per block; storm with FTZ 3.9 µs/block flat (no FTZ 12.9 → 16.2).
 - Notes/blockers: calls inside other DLLs / via GetProcAddress not trapped; function-local dynamic statics on untested RT paths may remain (→ lint, SW.B5).
+
+## 2026-12-20 · SW.B5 · task/SW.B5-rt-audit (57da4b1d)
+- Did: scripts/lint_statics.ps1 flags function-local statics that aren't constexpr / constinit / thread_local in src/dsp, src/engine, JIT runtime, src/core, audio_output.cpp (brace / lambda initialisers; self-test 15/15; affected.ps1 runs it). tests/app/test_rt_audit_modules.cpp (slow): all 53 stock modules + presets (63 interpreter renders) and every module under the JIT, 3 tracks, 2-thread chaos pool, SW.B4 trap on, self-check that the handler catches an allocation + lock, finite output, pool-worker tasks in every render.
+- Violations fixed (lint): rt_heap heap()/rtHeap() `new` in magic statics → constinit lock-free; resample decimator → namespace scope; sample_slot silentZeros → constexpr; alloc_trap symsReady → constinit. 7 marked off-audio-thread with reasons. Coverage test: 0 violations.
+- Verified: SW.B5 cases 2/2; -Affected -Slow after rebase 102/102; ship pq_bench_dsp links.
+- Perf / CPU-efficiency check: rt_heap one acquire load instead of a magic-static guard; no hot-path change.
+- Notes/blockers: lint is a text scan; hosted plugins and non-stock graphs not covered.
