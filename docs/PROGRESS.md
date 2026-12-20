@@ -3220,3 +3220,10 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: -Affected after rebase 53/54 (pqdaw_idle_shell_patch own-thread 0.117 % vs 0.1 % under load, passed alone).
 - Perf / CPU-efficiency check: patch view stopped 3.4 → 0.13 ms UI / 10 s (605 → 0 wakes); attach 81–109 → 19–27 ms; worker lower 60–103 → 13–28 ms (every structural edit ~75 ms less UI time); first frame ~260 → ~240 ms (Vulkan init). Playing patch view unchanged ~4–5 % UI (cable glow damage).
 - Notes/blockers: memory not trimmed (WS ~236 MB: engine event slots 26 MB for 512 tracks (Q?-SW.P5-a), Vulkan driver 100+ MB). Cable-glow damage merges into big rects (Q?-SW.P5-b → SW.P6).
+
+## 2026-12-20 · SW.B3 · task/SW.B3-engine-fuzz (000e68ee)
+- Did: tests/app/test_engine_fuzz.cpp (slow): seeded edits (generator moved to tests/document/fuzz_edits.h, protectable tracks) while the empty project + 59 user projects play through ProjectLink → compile worker → publish on the chaos pool, interpreter and tiered JIT (quick/final counts asserted). Per block: finite, no subnormals, RtScope, protected track's meter bit-equal to an unedited link; click bound at non-edit swaps; transport / loop / tempo / setEngine / device-restart storms; app path refines quick → final without flush.
+- Bugs fixed: (1) after a track reorder ProjectCompiler::update compiled the next edited track into the unit that used to run that index (wrong / silent output); update now compares member track ids + bus sources, mismatch → rebuild (regression test). (2) NaN/inf reached the device (Tuner self-feedback, atom:div 0/0): engine writes 0 for non-finite output samples, EngineStats::nonFiniteBlocks (Q?-SW.B3-a); MX.19 test_state_reset checks updated accordingly.
+- Verified: SW.B3 + MX.19 cases 7/7; -Affected -Slow after rebase 102/102.
+- Perf / CPU-efficiency check: output guard one branch-free compare per output sample, finite output bit-identical; reorder check O(tracks + buses) per structural compile.
+- Notes/blockers: locks on audio threads not instrumented; denormal-storm CPU not measured; click bound checked ~0–20 times per seed.
