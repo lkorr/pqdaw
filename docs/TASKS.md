@@ -1360,6 +1360,6 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 ## BR20 · Bug batch 2026-12-20 (plan docs/plans/BR20.md; lanes w1 A → B, w2 C → D → E)
 - [ ] **BR20.A Math between an instrument's In and a Phase Accumulator passes the note's Hz through, per voice (groupReads follows an In → Out pass-through); a refused notes cable shows "!"** (tickets 13-23-44, 13-29-22)
 - [ ] **BR20.B Lane cable onto a Phase Accumulator: lane UI (tabs, Spread column) on any group module a lane cable reaches; a Hz cable onto a Hz knob defaults sanely; Matrix ≠ splitter hint** 👁 (ticket 13-16-44)
-- [ ] **BR20.C One context menu at a time; a click outside closes it (floating Circuit window)** (ticket 13-20-41)
+- [x] **BR20.C One context menu at a time; a click outside closes it (floating Circuit window)** (ticket 13-20-41) *(merged d23d959b; earlier popups hit-blocked while a menu is open; right press outside replaces the menu)*
 - [ ] **BR20.D Text fields (Math equation) editable in the floating Circuit window** (ticket 13-22-02)
 - [ ] **BR20.E 👁 Theme parts independently selectable: Palette, Knobs, Cables, Group frames, Background, Extras; preset sets all, Custom after an edit** (ticket 13-13-39)

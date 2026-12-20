@@ -3278,3 +3278,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: worker pre-rebase -Affected -Slow 73/77 (expected prefs / meta goldens re-recorded, own graph test fixed, idle flake); CP.4 at all five factors interpreter == JIT (diff 0); OS.1 alias test at ×8 worst −66.9 dB. Orchestrator after merge: -Affected -Slow 102/102.
 - Perf / CPU-efficiency check (ship, 8 keys): ticket 7.62 / 4.14 / 2.36 / 1.42 / 0.93 % at ×16 / ×8 / ×4 / ×2 / Off (×8 default −46 %); 16-37-20 unchanged (not in a loop).
 - Notes/blockers: default ×8 because ×4 fails −60 dB at full feedback depth (−39.8 dB) on a periodic test loop (Wavetable → its own pd, C4–C7); ticket loop is inharmonic at any factor. Q?-OS.1-a. Goldens: 9 prefs re-recorded (tab label), new project-prefs; lower_meta_voice_run.txt name hash.
+
+## 2026-12-20 · BR20.C · task/BR20.C-context-menu (4f6288ab)
+- Did: the floating Circuit window is an overlay popup, so presses on it never reached the outside-press dismiss and menus stacked; while a dismissable popup is open, popups opened before it are hit-blocked (Widget::setHitBlocked). Left press outside closes it and goes no further; right press outside closes it and re-dispatches (the new menu replaces the old one). Every menu, floating or in place.
+- Verified: pq_tests_views + pq_tests_ui default tiers pass; new real-dispatch BR20.C test; PR.1 floating-windows test updated (× while a menu is open now closes the menu first).
+- Perf / CPU-efficiency check: one flag check per hit-test node; flags set only on popup open / close.
+- Notes/blockers: not checked live.
