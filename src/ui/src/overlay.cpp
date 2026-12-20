@@ -147,9 +147,15 @@ void OverlayLayer::observe() {
 }
 
 void OverlayLayer::updateHittable() noexcept {
-  bool h = false;
-  for (const Entry& e : entries_) h = h || e.options.dismissOnOutsideClick;
-  setHittable(h);
+  // BR20.C: the popups opened before the first one a press outside dismisses (a floating window under a context menu)
+  // are hit-blocked while it is open: a press on them is outside the menu (the layer's: it closes the menu and is
+  // consumed), and a later press can never open a second menu on top of the first.
+  size_t first = entries_.size();
+  for (size_t i = 0; i < entries_.size() && first == entries_.size(); ++i)
+    if (entries_[i].options.dismissOnOutsideClick) first = i;
+  const bool menu = first < entries_.size();
+  for (size_t i = 0; i < entries_.size(); ++i) entries_[i].popup->setHitBlocked(menu && i < first);
+  setHittable(menu);
 }
 
 Widget& OverlayLayer::open(std::unique_ptr<Widget> popup, OverlayOptions options) {
@@ -270,11 +276,17 @@ bool OverlayLayer::onPointer(const PointerEvent& e) {
     break;
   }
   if (e.type == PointerType::Down) {
+    bool closed = false;
     for (const Entry& en : entries_)
       if (en.options.dismissOnOutsideClick) {
         close(*en.popup);
+        closed = true;
         break;
       }
+    // BR20.C: a right press outside a menu closes it AND is a right press on what is under it (a context menu there
+    // replaces the closed one, as in the OS's menus); a left press only closes.
+    if (closed && e.button == PointerButton::Right)
+      if (UiTree* t = tree(); t != nullptr && t->hitTest(e.pos) != this) (void)t->dispatchPointer(e);
     return true;
   }
   return e.type == PointerType::Up && captured();
