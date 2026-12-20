@@ -20,6 +20,8 @@
 #include "pq/document/model.h"
 #include "pq/document/note_devices.h"
 #include "pq/meta/registry.h"
+#include "pq/ui/atlas.h"
+#include "pq/ui/text.h"
 #include "pq/ui/theme.h"
 #include "pq/views/panel/group_responses.h"
 #include "pq/views/view_context.h"
@@ -266,6 +268,8 @@ bool GroupPanelFace::changedRects(std::vector<Rect>& out, bool elsewhere) {
 
 void GroupPanelFace::rebuild(const doc::PanelPtr& p) {
   liveKeys_.clear();
+  recs_.clear();  // SW.P7 (and layoutGen_ moves below)
+  dirty_.clear();
   ++layoutGen_;  // SW.P3
   // Unbound tabs keep their selection (by element id) across the rebuild.
   std::vector<std::pair<uint32_t, double>> keep;
@@ -497,6 +501,7 @@ void GroupPanelFace::paintPopup(ui::FacePainter& p, const FaceEnv& env) {
 }
 
 void GroupPanelFace::setPopupOverFace(bool on) {
+  invalidateRecordings();  // SW.P7: what an element shows may change with any input
   for (const std::unique_ptr<Element>& e : elements_) e->setPopupOverFace(on);
 }
 
@@ -510,6 +515,7 @@ bool GroupPanelFace::AnyReader::live() const noexcept {
 }
 
 void GroupPanelFace::setShown(bool shown) {
+  invalidateRecordings();  // SW.P7: what an element shows may change with any input
   shown_ = shown ? 1 : 0;
   for (const std::unique_ptr<Element>& e : elements_) e->setShown(shown);
 }
@@ -616,6 +622,8 @@ bool GroupPanelFace::tickElements() {
 void GroupPanelFace::markMoved(size_t i) {
   if (moved_.size() != elements_.size()) moved_.assign(elements_.size(), 0);
   moved_[i] = 1;
+  if (dirty_.size() != elements_.size()) dirty_.assign(elements_.size(), 1);
+  dirty_[i] = 1;  // SW.P7: re-recorded at its next paint
 }
 
 bool GroupPanelFace::movedRects(std::vector<Rect>& out) {
@@ -937,6 +945,12 @@ void GroupPanelFace::paintLive(ui::FacePainter& p, const FaceEnv& env) {
       if (b.bound() && b.kind == doc::BindingKind::Control) own = std::max<uint32_t>(own, static_cast<uint32_t>(target_->depthArcs(b).size()));
     return own == 0 || !reaches(r, aa + kDepthStep * static_cast<float>(own) + kDepthHandle);
   };
+  // SW.P7: the recordings (what they were made with; one per element).
+  checkRecordings(th, env.uiScale, p);
+  if (recs_.size() != elements_.size()) recs_.resize(elements_.size());
+  if (dirty_.size() != elements_.size()) dirty_.assign(elements_.size(), 1);
+  ui::DrawList& dl = p.drawList();
+  ui::Atlas* glyphs = p.text() != nullptr ? p.text()->atlas().get() : nullptr;
   bool culled = false;
   const bool hadDisplayGhost = displayGhost_;
   displayGhost_ = false;
@@ -970,25 +984,80 @@ void GroupPanelFace::paintLive(ui::FacePainter& p, const FaceEnv& env) {
         ++stats_.direct;
       }
     }
-    if (!skip) ++stats_.drawn;
-    ui::FacePainter q = p.at({o, sc});
-    ee.hovered = hovered_ == static_cast<int32_t>(i);
-    ee.focused = focus_ == static_cast<int32_t>(i);
-    if (responses != nullptr) responses->clearSawGhost();
-    if (!skip) e.paintLive(q, ee);
-    // bug-mod-ghost: the element's ghost over it, where live modulation has its values (or its response) now.
-    const bool sawGhost = !skip && responses != nullptr && responses->sawGhost();
-    displayGhost_ = displayGhost_ || sawGhost;
-    if (!skip && (sawGhost || e.ghosted(*target_))) {
-      if (!ghost) ghost.emplace(*target_);
-      ui::FacePainter g = p.at({o, sc});
-      g.setGhost(Element::kGhostOpacity);
-      ElementEnv ge = ee;
-      ge.target = &*ghost;
-      ge.hovered = ge.focused = false;
-      ge.ghost = true;
-      e.paintGhost(g, ge);
-      ++stats_.ghosts;
+    if (!skip) {
+      ++stats_.drawn;
+      ee.hovered = hovered_ == static_cast<int32_t>(i);
+      ee.focused = focus_ == static_cast<int32_t>(i);
+      // SW.P7: its live layer and ghost from its recording, unless it may draw differently now (LiveRec).
+      LiveRec& rec = recs_[i];
+      const bool same = rec.gen == recGen_ && rec.origin.x == o.x && rec.origin.y == o.y && rec.scale == sc;
+      bool replay = same && dirty_[i] == 0 && rec.hovered == ee.hovered && rec.focused == ee.focused && clip.x0 >= rec.clip.x0 &&
+                    clip.y0 >= rec.clip.y0 && clip.x1 <= rec.clip.x1 && clip.y1 <= rec.clip.y1;
+      if (replay && !(env.frame != 0 && rec.frame == env.frame)) {  // (within one frame nothing it shows moves)
+        replay = !rec.perFrame && e.liveKey(*target_) == rec.key;
+        if (replay) rec.frame = env.frame;
+      }
+      if (!replay) {
+        if (!recList_) recList_ = std::make_unique<ui::DrawList>();
+        ui::DrawList& rl = *recList_;
+        rl.reset(dl.targetWidth(), dl.targetHeight());
+        // Drawn under this pass's clip (a kind may leave out what it cannot reach: ui::clipSeries), grown to the last
+        // recording's when only the clip moved — the damage rects of a frame reaching it — so it serves them all.
+        rec.clip = same ? ui::ClipRect{std::min(clip.x0, rec.clip.x0), std::min(clip.y0, rec.clip.y0), std::max(clip.x1, rec.clip.x1),
+                                       std::max(clip.y1, rec.clip.y1)}
+                        : clip;
+        rl.pushClip({static_cast<float>(rec.clip.x0), static_cast<float>(rec.clip.y0), static_cast<float>(rec.clip.x1),
+                     static_cast<float>(rec.clip.y1)});
+        ui::FacePainter q = p.on(rl, {o, sc});
+        const uint64_t uses = responses != nullptr ? responses->uses() : 0;
+        if (responses != nullptr) responses->clearSawGhost();
+        e.paintLive(q, ee);
+        // bug-mod-ghost: the element's ghost over it, where live modulation has its values (or its response) now.
+        rec.sawGhost = responses != nullptr && responses->sawGhost();
+        rec.ghost = rec.sawGhost || e.ghosted(*target_);
+        if (rec.ghost) {
+          if (!ghost) ghost.emplace(*target_);
+          ui::FacePainter g = p.on(rl, {o, sc});
+          g.setGhost(Element::kGhostOpacity);
+          ElementEnv ge = ee;
+          ge.target = &*ghost;
+          ge.hovered = ge.focused = false;
+          ge.ghost = true;
+          e.paintGhost(g, ge);
+        }
+        rl.popClip();
+        rec.key = e.liveKey(*target_);  // (after the paint: a kind may read what it shows lazily)
+        const std::span<const ui::Vertex> v = rl.vertices();
+        const std::span<const uint32_t> x = rl.indices();
+        const std::span<const ui::DrawCmd> c = rl.commands();
+        rec.vtx.assign(v.begin(), v.end());
+        rec.idx.assign(x.begin(), x.end());
+        rec.cmd.assign(c.begin(), c.end());
+        bool sampled = false;  // tiles or images: they may be rebuilt or evicted between frames
+        rec.glyphPages = 0;
+        for (const ui::DrawCmd& k : c) {
+          if (ui::isAtlasPageTexture(k.texture)) rec.glyphPages |= 1u << (k.texture - 1);
+          sampled = sampled || k.texture >= ui::kFirstUserTexture;
+        }
+        const bool response = responses != nullptr && responses->uses() != uses;  // (GroupResponses::uses)
+        // (an element that cannot tell what it shows — kAnyChange — may show what lands outside any signal: a background
+        // job's result picked up at its paint, the Math plot's poles)
+        rec.perFrame = rec.key == Element::kAnyChange || rec.sawGhost || sampled || response;
+        rec.gen = recGen_;
+        rec.frame = env.frame;
+        rec.origin = o;
+        rec.scale = sc;
+        rec.hovered = ee.hovered;
+        rec.focused = ee.focused;
+        dirty_[i] = 0;
+        ++stats_.recorded;
+      } else {
+        ++stats_.replayed;
+      }
+      dl.appendRecorded(rec.vtx, rec.idx, rec.cmd);
+      if (rec.glyphPages != 0 && glyphs != nullptr) glyphs->touchMask(rec.glyphPages);  // (resident while replayed)
+      displayGhost_ = displayGhost_ || rec.sawGhost;
+      if (rec.ghost) ++stats_.ghosts;
     }
     // MD.4: the ranges of its controls it does not draw itself, over it.
     const size_t first = drawn_.size();
@@ -1044,6 +1113,29 @@ void GroupPanelFace::paintLive(ui::FacePainter& p, const FaceEnv& env) {
     ellipseRing(p, roundShape_.centre, roundShape_.radius - 0.75f, roundShape_.radiusY() - 0.75f, env.selected ? 1.75f : 1.25f, rim);
   else if (round_) p.ring(roundShape_.centre, roundShape_.radius - 0.75f, env.selected ? 1.75f : 1.25f, rim);
   else outlineRect(p, {0.6f, 0.6f, ws.x - 0.6f, ws.y - 0.6f}, kCorner - 0.6f, env.selected ? 1.75f : 1.25f, rim);
+}
+
+// ---- SW.P7: recorded live layers -----------------------------------------------------------------------------------
+
+void GroupPanelFace::checkRecordings(const ui::Theme& th, float uiScale, const ui::FacePainter& p) {
+  ui::TextSystem* text = p.text();
+  const uint64_t evictions = text != nullptr && text->atlas() ? text->atlas()->evictions() : 0;
+  const uint64_t rev = target_->revision();
+  // (the tokens as well as the theme's address: a theme swapped in where an old one was freed)
+  if (&th == recTheme_ && th.face == recFaceTokens_ && th.device == recDeviceTokens_ && th.style == recStyle_ && th.fonts == recFonts_ &&
+      uiScale == recUiScale_ && text == recText_ && evictions == recEvictions_ && rev == recRevision_ && layoutGen_ == recLayout_)
+    return;
+  recTheme_ = &th;
+  recFaceTokens_ = th.face;
+  recDeviceTokens_ = th.device;
+  recStyle_ = th.style;
+  recFonts_ = th.fonts;
+  recUiScale_ = uiScale;
+  recText_ = text;
+  recEvictions_ = evictions;
+  recRevision_ = rev;
+  recLayout_ = layoutGen_;
+  invalidateRecordings();
 }
 
 // ---- MD.4: range rings ---------------------------------------------------------------------------------------------
@@ -1180,6 +1272,7 @@ bool GroupPanelFace::needsPrepare(float pxPerUnit) const noexcept {
 }
 
 void GroupPanelFace::attach(FaceHost* host) {
+  invalidateRecordings();  // SW.P7: what an element shows may change with any input
   // SW.P3: a host's new scene that keeps this face attaches it again: its elements are bound to it already (a rebuilt
   // element is bound as it is made), no rebinding (an engine section's face looked up by a made key) per re-layout.
   if (host == host_ && host != nullptr) return;
@@ -1241,6 +1334,7 @@ int32_t GroupPanelFace::hitTest(Vec2 l, float pxPerUnit) const noexcept {
 }
 
 bool GroupPanelFace::onPointer(const FacePointer& e) {
+  invalidateRecordings();  // SW.P7: what an element shows may change with any input
   const bool used = pointerImpl(e);
   if (used && e.kind == FacePointer::Kind::Down) wakeFocused();  // TI.1: a press opened (or clicked in) a type-in
   return used;
@@ -1349,6 +1443,7 @@ bool GroupPanelFace::pointerImpl(const FacePointer& e) {
 }
 
 void GroupPanelFace::endWheel() {
+  invalidateRecordings();  // SW.P7: what an element shows may change with any input
   for (const std::unique_ptr<Element>& e : elements_) e->endWheel(*target_);
 }
 
@@ -1389,6 +1484,7 @@ doc::DeviceId GroupPanelFace::sampleTargetAt(Vec2 local) const {
   return {};
 }
 bool GroupPanelFace::setSampleHover(std::optional<Vec2> local) {
+  invalidateRecordings();  // SW.P7: what an element shows may change with any input
   bool changed = false;
   const int32_t at = local ? elementAt(*local) : -1;
   for (size_t k = 0; k < elements_.size(); ++k) {
@@ -1414,6 +1510,7 @@ bool GroupPanelFace::altPress(Vec2 l, float pxPerUnit) const {
 }
 
 void GroupPanelFace::cancelDrag() {
+  invalidateRecordings();  // SW.P7: what an element shows may change with any input
   ringDrag_.cancel(*target_);  // MD.4
   if (capture_ >= 0 && static_cast<size_t>(capture_) < elements_.size()) elements_[static_cast<size_t>(capture_)]->cancelDrag(*target_);
   capture_ = -1;
@@ -1428,6 +1525,7 @@ void GroupPanelFace::wakeFocused() {
 }
 
 bool GroupPanelFace::onKey(const ui::KeyEvent& e) {
+  invalidateRecordings();  // SW.P7: what an element shows may change with any input
   const bool used =
       focus_ >= 0 && static_cast<size_t>(focus_) < elements_.size() && elements_[static_cast<size_t>(focus_)]->onKey(e, *target_);
   if (used) wakeFocused();
@@ -1509,6 +1607,7 @@ std::vector<int32_t> GroupPanelFace::focusOrder() const {
 }
 
 bool GroupPanelFace::focusControl(bool backwards, bool wrap) {
+  invalidateRecordings();  // SW.P7: what an element shows may change with any input
   (void)sync();
   focusWrap_ = wrap;
   const std::vector<int32_t> order = focusOrder();
@@ -1579,6 +1678,7 @@ bool GroupPanelFace::pressFocused() {
   return true;
 }
 bool GroupPanelFace::onText(const ui::TextEvent& e) {
+  invalidateRecordings();  // SW.P7: what an element shows may change with any input
   const bool used =
       focus_ >= 0 && static_cast<size_t>(focus_) < elements_.size() && elements_[static_cast<size_t>(focus_)]->onText(e, *target_);
   if (used) wakeFocused();
@@ -1588,6 +1688,7 @@ bool GroupPanelFace::wantsText() const noexcept {
   return focus_ >= 0 && static_cast<size_t>(focus_) < elements_.size() && elements_[static_cast<size_t>(focus_)]->wantsText();
 }
 bool GroupPanelFace::focusText(uint32_t element) {
+  invalidateRecordings();  // SW.P7: what an element shows may change with any input
   for (size_t i = 0; i < elements_.size(); ++i) {
     if ((element != 0 && elements_[i]->desc().id != element) || !elements_[i]->focusText(*target_)) continue;
     if (focus_ >= 0 && static_cast<size_t>(focus_) != i && static_cast<size_t>(focus_) < elements_.size())
@@ -1599,6 +1700,7 @@ bool GroupPanelFace::focusText(uint32_t element) {
   return false;
 }
 void GroupPanelFace::focusLost() {
+  invalidateRecordings();  // SW.P7: what an element shows may change with any input
   if (focus_ >= 0 && static_cast<size_t>(focus_) < elements_.size()) elements_[static_cast<size_t>(focus_)]->focusLost(*target_);
   focus_ = -1;
   keyFocusShown_ = false;
@@ -1646,6 +1748,7 @@ std::optional<Face::StretchRange> GroupPanelFace::stretchX() const {
 }
 
 bool GroupPanelFace::stretchTo(float width) {
+  invalidateRecordings();  // SW.P7: what an element shows may change with any input
   (void)sync();
   const std::optional<StretchRange> r = stretchX();
   if (!r || !owner_.valid() || !std::isfinite(width)) return false;
@@ -1927,6 +2030,7 @@ void PanelHost::paint(ui::PaintContext& ctx) {
   env.theme = ctx.res.theme;
   env.uiScale = ctx.scale.factor;
   env.hovered = hover_ != Face::kNone;
+  env.frame = ctx.frame;  // SW.P7: a panel's recordings, made once per frame
   ui::FacePainter p(ctx.dl, tr);
   p.setText(ctx.res.text);
   p.setImages(ctx.res.images);

@@ -79,10 +79,13 @@ public:
   // face that keeps its own image (the Spectrogram's scrolling picture).
   void setImages(TexturePool* images) noexcept { images_ = images; }
   TexturePool* images() const noexcept { return images_; }
+  TextSystem* text() const noexcept { return text_; }
   // GU.3: a painter for a part of this face at its own transform (a panel's element), with the same text system,
   // images and tint.
-  FacePainter at(FaceTransform t) const noexcept {
-    FacePainter p(dl_, t);
+  FacePainter at(FaceTransform t) const noexcept { return on(dl_, t); }
+  // SW.P7: the same painting into another list (a panel element's recording, replayed into this one later).
+  FacePainter on(DrawList& dl, FaceTransform t) const noexcept {
+    FacePainter p(dl, t);
     p.text_ = text_;
     p.face_ = face_;
     p.images_ = images_;

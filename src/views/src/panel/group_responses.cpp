@@ -117,6 +117,7 @@ void GroupResponses::want(std::span<const doc::DeviceId> groups) {
 }
 
 doc::GroupResponse* GroupResponses::get(doc::DeviceId group) {
+  ++uses_;  // SW.P7
   sync();
   Entry* e = find(group);
   if (e == nullptr) {
@@ -295,6 +296,7 @@ const GroupResponses::Curve* GroupResponses::series(doc::DeviceId name, std::spa
 }
 
 doc::GroupTransfer* GroupResponses::transfer(doc::DeviceId group) {
+  ++uses_;  // SW.P7
   sync();
   TransferEntry* e = nullptr;
   for (TransferEntry& x : transfers_)

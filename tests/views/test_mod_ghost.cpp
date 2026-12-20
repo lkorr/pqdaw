@@ -202,8 +202,8 @@ TEST_CASE("bug-mod-ghost: an element kind that knows nothing of ghosts gets its 
           "sliders too; the stopped source clears them") {
   Ghosts g;
   const double level = g.knob(g.ids.level);
-  // Idle (the source asleep): no ghost, no read of the source.
-  probeLog() = {};
+  // Idle (the source asleep): no ghost, no read of the source. (SW.P7: the repaint replays the probe's recording from
+  // the first paint, made at the same values: the log holds that paint's.)
   g.repaint();
   CHECK(g.face().stats().ghosts == 0);
   CHECK(probeLog().ghost.empty());
@@ -584,6 +584,141 @@ TEST_CASE("bug-mod-ghost in the circuit (SW.P2): a moved ghost damages and repai
     v.canvas().markDirty();
     d.step();
     CHECK(face->stats().ghosts > 0);
+    d.tree().setRoot(std::make_unique<Widget>());
+  }
+  ctx.setModulationSource(nullptr);
+  MetaFace::setClock(nullptr);
+}
+
+// SW.P7: a group panel keeps each element's recorded live layer (and ghost) between polls. Through the real paint path
+// (the project patch canvas in a window, its readout poll, a damaged or whole repaint): a poll that moves one control's
+// ghost re-records only the elements showing that control — even when the whole panel is repainted — and replays the
+// rest; the replay draws what a fresh paint draws (the probe's ghost where it was); a theme switch re-records every one.
+TEST_CASE("group panel recordings (SW.P7): a poll that moves one control re-records only its elements; a theme switch "
+          "re-records all") {
+  registerProbe();
+  probeLog() = {};
+  MetaFace::setClock(&testNow);
+  FakeTransport port;
+  ViewContext ctx{port};
+  ctx.setDeviceLibrary(&devLib());
+  TestDriver d{1600, 900};
+  doc::DocumentStore& st = ctx.store();
+  project_patch::PanelProjectIds ids;
+  REQUIRE(project_patch::buildPanelProject(st, &ids).ok());
+  const std::string vp{doc::kValueParam};
+  const doc::DeviceId lfo = test_blocks::addModule(st, ids.keys, "lfo", doc::ops::kOffPath);
+  for (const doc::DeviceId t : {ids.level, ids.cutoff, ids.drive, ids.mix})
+    run(st, doc::ops::connectWire(*st.current(), st.ids(), lfo, "y", t, vp));
+  {  // the probe, bound to Level (it logs where it painted the ghost)
+    const doc::Device* g = doc::findDevice(*st.current(), ids.group).device;
+    REQUIRE(g != nullptr);
+    auto p = std::make_shared<doc::Panel>(*g->panel);
+    doc::PanelElement e;
+    e.kind = "test-ghost-probe";
+    e.x = 250.0f, e.y = 196.0f, e.w = 100.0f, e.h = 18.0f;
+    e.bindings.push_back(doc::controlBinding(ids.level, vp));
+    e.id = 0;
+    for (const doc::PanelElement& x : p->elements) e.id = std::max(e.id, x.id + 1);
+    p->elements.push_back(std::move(e));
+    run(st, doc::ops::setGroupPanel(*st.current(), ids.group, p));
+  }
+  FixedModulationSource src;
+  ctx.setModulationSource(&src);
+  {
+    auto shell = Shell::create(d.tree(), ctx);
+    REQUIRE(shell.ok());
+    d.tree().layoutNow();
+    project_patch::ProjectPatchView& v = *findProjectPatch(**shell);
+    v.setPushAnimated(false);
+    v.setShown(true, false);
+    d.tree().layoutNow();
+    v.setGroupOpen(ids.group, false);
+    d.tree().layoutNow();
+    const uint32_t mn = v.patch().nodeOf(ids.group);
+    REQUIRE(mn != project_patch::kNone);
+    const project_patch::Node n = v.patch().nodes[mn];
+    circuit::CircuitCanvas::View cv;
+    cv.zoom = 1.0;
+    cv.x = n.x - 40.0;
+    cv.y = n.y - 40.0;
+    v.canvas().setView(cv);
+    REQUIRE(d.enableGpu().ok());
+    d.step();
+    auto* face = dynamic_cast<panel::GroupPanelFace*>(v.canvas().panelOn(v.scene().sceneNode[mn]));
+    REQUIRE(face != nullptr);
+    auto sweep = [](float delta) { return ModSweep{true, std::max(delta, 0.0f), std::max(-delta, 0.0f), delta}; };
+    for (const doc::DeviceId t : {ids.level, ids.cutoff, ids.drive, ids.mix}) src.set(t, vp, sweep(0.1f));
+    src.setLive(true);
+    for (int i = 0; i < 4; ++i) {  // the ghosts shown, every element recorded
+      gNow += 0.05;
+      v.canvas().wakeFaces();
+      d.advance(0.05);
+    }
+    REQUIRE(face->stats().ghosts > 0);
+    // The elements that show Level (its knob and the probe).
+    uint32_t showLevel = 0;
+    for (size_t i = 0; i < face->elementCount(); ++i)
+      for (const doc::Binding& b : face->element(i).desc().bindings)
+        if (b.bound() && b.device == ids.level && b.kind == doc::BindingKind::Control) {
+          ++showLevel;
+          break;
+        }
+    REQUIRE(showLevel >= 2);
+    // A whole repaint with nothing moved: every element drawn, none of the value-keyed ones recorded again (only those
+    // that cannot tell what they show — kAnyChange — are drawn afresh, once per frame).
+    v.canvas().markDirty();
+    d.step();
+    const panel::GroupPanelFace::Stats idle = face->stats();
+    MESSAGE("whole repaint, nothing moved: " << idle.drawn << " drawn, " << idle.recorded << " recorded, " << idle.replayed
+                                             << " replayed");
+    REQUIRE(idle.drawn >= 8u);
+    CHECK(idle.recorded + idle.replayed == idle.drawn);
+    CHECK(idle.replayed >= idle.drawn - 2u);
+    // Level's ghost alone moves (a modulation poll): the damaged repaint records only Level's elements.
+    const double level = face->target().position(doc::controlBinding(ids.level, vp));
+    src.set(ids.level, vp, sweep(0.3f));
+    gNow += 0.05;
+    v.canvas().wakeFaces();
+    probeLog() = {};
+    d.step();
+    CHECK(face->stats().recorded <= idle.recorded + showLevel);
+    CHECK(face->stats().recorded >= showLevel);
+    REQUIRE_FALSE(probeLog().ghost.empty());  // the probe painted afresh, its ghost at the new position
+    CHECK(probeLog().ghost.back() == doctest::Approx(std::min(1.0, level + 0.3)).epsilon(1e-5));
+    // Again, then the whole panel repainted: still only Level's elements recorded; the others replayed (the probe's
+    // ghost stays where the last paint put it: it is not painted again when nothing moved).
+    src.set(ids.level, vp, sweep(-0.3f));
+    gNow += 0.05;
+    v.canvas().wakeFaces();
+    v.canvas().markDirty();
+    probeLog() = {};
+    d.step();
+    CHECK(face->stats().drawn == idle.drawn);
+    CHECK(face->stats().recorded >= showLevel);  // (an element that cannot tell may show Level too)
+    CHECK(face->stats().recorded <= idle.recorded + showLevel);
+    CHECK(face->stats().ghosts == idle.ghosts);
+    REQUIRE_FALSE(probeLog().ghost.empty());
+    CHECK(probeLog().ghost.back() == doctest::Approx(std::max(0.0, level - 0.3)).epsilon(1e-5));
+    v.canvas().markDirty();
+    probeLog() = {};
+    d.step();
+    CHECK(face->stats().recorded == idle.recorded);
+    CHECK(probeLog().ghost.empty());
+    // A theme switch (new tokens): every element drawn afresh.
+    auto th = std::make_shared<Theme>(*d.resources().theme);
+    th->face.value = ui::rgba(250, 120, 40);
+    REQUIRE(d.setTheme(th).ok());
+    d.step();
+    CHECK(face->stats().drawn == idle.drawn);
+    CHECK(face->stats().recorded == face->stats().drawn);
+    CHECK(face->stats().replayed == 0u);
+    // A document edit (another control's value): every element drawn afresh once, then replayed.
+    run(st, doc::ops::setDeviceParam(*st.current(), ids.drive, vp, 0.25));
+    d.step();
+    v.canvas().markDirty();
+    d.step();
+    CHECK(face->stats().recorded == idle.recorded);
     d.tree().setRoot(std::make_unique<Widget>());
   }
   ctx.setModulationSource(nullptr);

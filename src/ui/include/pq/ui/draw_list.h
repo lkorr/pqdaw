@@ -236,6 +236,10 @@ public:
   // A tree painted into a list of its own (a device panel laid out at one scale) is drawn where a host shows it: with
   // scale 1 and a whole-pixel offset the pixels are the same as painting it here directly. `src` must not be this list.
   void appendTransformed(const DrawList& src, Vec2 offset, float scale);
+  // SW.P7: appends a recording kept from another list's output (its vertices(), indices() and commands(), copied
+  // out) unchanged: vertices copied as they are, each command's clip intersected with the current clip. The pixels
+  // are those of painting it here directly (a recording made at this list's transform).
+  void appendRecorded(std::span<const Vertex> vtx, std::span<const uint32_t> idx, std::span<const DrawCmd> cmds);
 
   // TX.node-menu-fix1: every vertex written since vertex `first` (vtxCurrentIdx() before them): its alpha times
   // `alpha` (0 … 1) and its position scaled by `scale` about `origin` — a group of primitives faded and grown together
