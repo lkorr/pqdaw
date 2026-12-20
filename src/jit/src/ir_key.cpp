@@ -27,18 +27,25 @@ public:
 
   // False: something the walk does not describe (the caller keys the code by its bitcode instead).
   bool functions(llvm::ArrayRef<llvm::Function*> fns) {
-    if (fns.empty()) return false;
+    if (fns.empty()) return fail(__LINE__);
     const llvm::Module* m = fns[0]->getParent();
     str(m->getDataLayoutStr());
     str(m->getTargetTriple().str());
     for (uint32_t i = 0; i < fns.size(); ++i) own_[fns[i]] = i;
     put<uint32_t>(static_cast<uint32_t>(fns.size()));
     for (llvm::Function* f : fns)
-      if (!function(*f)) return false;
+      if (!function(*f)) return fail(__LINE__);
     return ok_;
   }
 
+  uint32_t failLine = 0;  // the first construct the walk does not describe (its line here)
+
 private:
+  bool fail(uint32_t line) {
+    if (ok_) failLine = line;
+    ok_ = false;
+    return false;
+  }
   template <class T>
   void put(T v) {
     static_assert(std::is_trivially_copyable_v<T>);
@@ -105,7 +112,7 @@ private:
           break;
         }
         case llvm::Type::TargetExtTyID:
-        case llvm::Type::TypedPointerTyID: ok_ = false; break;
+        case llvm::Type::TypedPointerTyID: fail(__LINE__); break;
         default: break;  // the scalar float types, void, label, metadata, token, x86_amx: the id says it all
       }
     });
@@ -157,14 +164,14 @@ private:
         else if (ce->getOpcode() != llvm::Instruction::BitCast && ce->getOpcode() != llvm::Instruction::IntToPtr &&
                  ce->getOpcode() != llvm::Instruction::PtrToInt && ce->getOpcode() != llvm::Instruction::AddrSpaceCast &&
                  !llvm::Instruction::isBinaryOp(ce->getOpcode()))
-          ok_ = false;  // (not generated: a shuffle / compare expression would need its extra data)
+          fail(__LINE__);  // (not generated: a shuffle / compare expression would need its extra data)
         put<uint32_t>(ce->getNumOperands());
         for (const llvm::Use& u : ce->operands()) value(u.get());
       } else if (llvm::isa<llvm::UndefValue>(c) || llvm::isa<llvm::ConstantPointerNull>(c) ||
                  llvm::isa<llvm::ConstantAggregateZero>(c) || llvm::isa<llvm::ConstantTokenNone>(c)) {
         // the value id and type say it all (undef / poison / null / zeroinitializer)
       } else {
-        ok_ = false;  // global variables, block addresses, ptrauth, …: not generated
+        fail(__LINE__);  // global variables, block addresses, ptrauth, …: not generated
       }
     });
     consts_.try_emplace(c, k);
@@ -186,7 +193,7 @@ private:
       return;
     }
     if (!f->isDeclaration()) {  // defined in no stage code we know of (never expected)
-      ok_ = false;
+      fail(__LINE__);
       return;
     }
     put<uint8_t>('d');
@@ -204,7 +211,7 @@ private:
     if (auto* lam = llvm::dyn_cast<llvm::LocalAsMetadata>(md)) return value(lam->getValue());
     auto* n = llvm::dyn_cast<llvm::MDNode>(md);
     if (n == nullptr || !llvm::isa<llvm::MDTuple>(n)) {  // (DI nodes, argument lists: not generated)
-      ok_ = false;
+      fail(__LINE__);
       return;
     }
     if (auto it = mdNum_.find(n); it != mdNum_.end()) {  // seen (a loop id refers to itself)
@@ -233,13 +240,13 @@ private:
       put<uint8_t>('m');
       return metadata(mav->getMetadata());
     }
-    ok_ = false;  // inline asm, a value of another function: not generated
+    fail(__LINE__);  // inline asm, a value of another function: not generated
   }
 
   bool function(llvm::Function& f) {
     if (f.isDeclaration() || f.hasGC() || f.hasPersonalityFn() || f.hasPrefixData() || f.hasPrologueData() ||
         f.hasSection() || f.getVisibility() != llvm::GlobalValue::DefaultVisibility)
-      return false;
+      return fail(__LINE__);
     type(f.getFunctionType());
     put<uint32_t>(f.getCallingConv());
     put<uint64_t>(f.getAlign() ? f.getAlign()->value() : 0);
@@ -248,7 +255,7 @@ private:
     attributes(f.getAttributes());
     llvm::SmallVector<std::pair<unsigned, llvm::MDNode*>, 4> fmd;
     f.getAllMetadata(fmd);
-    if (!fmd.empty()) return false;
+    if (!fmd.empty()) return fail(__LINE__);
     local_.clear();
     mdNum_.clear();
     uint32_t n = 0;
@@ -264,20 +271,29 @@ private:
     for (llvm::BasicBlock& bb : f) {
       put<uint8_t>('B');
       for (llvm::Instruction& in : bb) {
-        if (!instruction(in)) return false;
+        if (!instruction(in)) return fail(__LINE__);
         md.clear();
         in.getAllMetadataOtherThanDebugLoc(md);
         put<uint32_t>(static_cast<uint32_t>(md.size()));
         for (const auto& [kind, node] : md) {
-          if (kind >= kinds.size()) return false;
+          if (kind >= kinds.size()) return fail(__LINE__);
           str(kinds[kind]);
           metadata(node);
         }
-        if (in.getDebugLoc()) return false;
-        if (!ok_) return false;
+        if (in.getDebugLoc()) return fail(__LINE__);
+        if (!ok_) return fail(__LINE__);
       }
     }
     return ok_;
+  }
+
+  // An access's ordering and scope (the predefined scopes only: a named one's number is the context's).
+  bool atomic(llvm::AtomicOrdering o, llvm::SyncScope::ID scope) {
+    put<uint8_t>(static_cast<uint8_t>(o));
+    if (o == llvm::AtomicOrdering::NotAtomic) return true;
+    if (scope != llvm::SyncScope::System && scope != llvm::SyncScope::SingleThread) return fail(__LINE__);
+    put<uint8_t>(static_cast<uint8_t>(scope));
+    return true;
   }
 
   bool instruction(llvm::Instruction& in) {
@@ -307,17 +323,15 @@ private:
       case I::GetElementPtr: type(llvm::cast<llvm::GetElementPtrInst>(in).getSourceElementType()); return true;
       case I::Load: {
         auto& l = llvm::cast<llvm::LoadInst>(in);
-        if (l.isAtomic()) return false;
         put<uint64_t>(l.getAlign().value());
         put<uint8_t>(l.isVolatile() ? 1 : 0);
-        return true;
+        return atomic(l.getOrdering(), l.getSyncScopeID());  // (the curve / wavetable slots' acquire loads)
       }
       case I::Store: {
         auto& s = llvm::cast<llvm::StoreInst>(in);
-        if (s.isAtomic()) return false;
         put<uint64_t>(s.getAlign().value());
         put<uint8_t>(s.isVolatile() ? 1 : 0);
-        return true;
+        return atomic(s.getOrdering(), s.getSyncScopeID());
       }
       case I::Alloca: {
         auto& a = llvm::cast<llvm::AllocaInst>(in);
@@ -328,7 +342,7 @@ private:
       }
       case I::Call: {
         auto& c = llvm::cast<llvm::CallInst>(in);
-        if (c.hasOperandBundles() || c.isInlineAsm()) return false;
+        if (c.hasOperandBundles() || c.isInlineAsm()) return fail(__LINE__);
         type(c.getFunctionType());
         put<uint32_t>(c.getCallingConv());
         put<uint8_t>(static_cast<uint8_t>(c.getTailCallKind()));
@@ -350,7 +364,7 @@ private:
         bytes(idx.data(), idx.size() * sizeof(unsigned));
         return true;
       }
-      default: return false;  // (not generated: invoke, atomics, fences, landing pads, va_arg, …)
+      default: return fail(__LINE__);  // (not generated: invoke, atomics, fences, landing pads, va_arg, …)
     }
   }
 
@@ -368,12 +382,16 @@ private:
 }  // namespace
 
 std::optional<Key> irKey(llvm::ArrayRef<llvm::Function*> fns,
-                         const std::function<bool(const llvm::Function*, Key&, uint32_t&)>& callee, std::vector<uint8_t>& scratch) {
+                         const std::function<bool(const llvm::Function*, Key&, uint32_t&)>& callee, std::vector<uint8_t>& scratch,
+                         uint32_t* failLine) {
   scratch.clear();
   static constexpr char kTag[] = "pq-ir-key-1";
   scratch.insert(scratch.end(), kTag, kTag + sizeof kTag);
   Hasher h(scratch, callee);
-  if (!h.functions(fns)) return std::nullopt;
+  if (!h.functions(fns)) {
+    if (failLine != nullptr) *failLine = h.failLine;
+    return std::nullopt;
+  }
   return hashBytes(scratch.data(), scratch.size());
 }
 

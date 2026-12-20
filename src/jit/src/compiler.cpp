@@ -829,9 +829,9 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
     if (const char* log = std::getenv("PQ_JIT_STATS"); log != nullptr && *log != '\0')  // SW.J6 (compiler.h)
       if (FILE* f = std::fopen(log, "a")) {
         static constexpr const char* kSource[] = {"compiled", "memory", "disk", "aot"};
-        std::fprintf(f, "%s total %.1f host %.1f codegen %.1f key %.1f optimise %.1f machine %.1f cache %.1f stages %u compiled %u shared buffers %u KB\n",
+        std::fprintf(f, "%s total %.1f host %.1f codegen %.1f key %.1f optimise %.1f machine %.1f cache %.1f stages %u compiled %u shared buffers %u KB key fallbacks %u\n",
                      kSource[static_cast<int>(source)], st.totalMs, st.hostMs, st.codegenMs, st.keyMs, st.optimiseMs,
-                     st.machineCodeMs, st.cacheMs, st.stagesCompiled, st.stagesShared, image->layout_.solveOff / 256u);
+                     st.machineCodeMs, st.cacheMs, st.stagesCompiled, st.stagesShared, image->layout_.solveOff / 256u, st.keyFallbacks);
         std::fclose(f);
       }
     if (stats) *stats = st;
@@ -1205,7 +1205,8 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
   };
   for (uint32_t g = 0; g < groups.size(); ++g) {
     Group& gr = groups[g];
-    const std::optional<Key> ir = detail::irKey(gr.fns, calleeKey, keyScratch);
+    uint32_t failLine = 0;
+    const std::optional<Key> ir = detail::irKey(gr.fns, calleeKey, keyScratch, &failLine);
     if (ir) {
       gr.key = detail::cacheKey(*ir, ko, bin.hash);
       if (cc.verify) {  // the walk must tell apart every two codes whose bitcode differs (names aside)
@@ -1224,6 +1225,12 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
         }
       }
     } else {
+      ++st.keyFallbacks;
+      if (const char* log = std::getenv("PQ_JIT_STATS"); log != nullptr && *log != '\0')  // (what to teach ir_key.cpp)
+        if (FILE* f = std::fopen(log, "a")) {
+          std::fprintf(f, "key fallback: ir_key.cpp line %u\n", failLine);
+          std::fclose(f);
+        }
       bitcodeOf(g, false, gr.bitcode);
       gr.key = detail::cacheKey(detail::hashBytes(gr.bitcode.data(), gr.bitcode.size()), ko, bin.hash);
     }

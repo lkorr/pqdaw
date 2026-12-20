@@ -94,6 +94,7 @@ struct CompileStats {
   double hostMs = 0;          // schedule checks, memory layout, state init
   double codegenMs = 0;       // Schedule → LLVM IR (the stage codes' keys included)
   double keyMs = 0;           // SW.J6: of codegenMs, the stage codes' keys (and the misses' bitcode)
+  uint32_t keyFallbacks = 0;  // SW.J6: stage codes keyed by their bitcode (IR the key's walk does not describe; 0 expected)
   double optimiseMs = 0;      // LLVM IR pipeline
   double machineCodeMs = 0;   // instruction selection, register allocation, linking (ORC)
   double totalMs = 0;

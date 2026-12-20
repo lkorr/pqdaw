@@ -24,8 +24,8 @@ namespace pq::jit::detail {
 // another stage code, that code's key and the function's index in it (true), else false (a declaration: hashed by name,
 // type and attributes). `scratch`: the byte stream, reused across calls. The result does not depend on the context the
 // functions live in (types and metadata hashed by content). Empty when the IR holds something the walk does not
-// describe (never generated today: the caller then keys the code by its bitcode).
+// describe (the caller then keys the code by its bitcode; `failLine`: where in ir_key.cpp the walk gave up).
 std::optional<Key> irKey(llvm::ArrayRef<llvm::Function*> fns, const std::function<bool(const llvm::Function*, Key&, uint32_t&)>& callee,
-          std::vector<uint8_t>& scratch);
+                         std::vector<uint8_t>& scratch, uint32_t* failLine = nullptr);
 
 }  // namespace pq::jit::detail
