@@ -2140,3 +2140,33 @@ recompiles on a knob edit by design (GU.f4).
 | 2026-12-19 | SW.J5 | ticket, 8 / 9 / 12 / 16 keys, release | 9.70 / 17.95 / 19.45 / 19.55 → 10.11 / 15.30 / 15.53 / 15.55 % | base 459febec vs SW.J5 exe, min of 3; 1 / 3 keys 8.28 / 9.38 → 8.47 / 9.68 (within ±3 %) |
 | 2026-12-19 | SW.J5 | edit → compile published (16-37-20, 10 edits) | 60.6 – 84.7 → 30.9 – 47.4 ms | release; quiet-start debounce |
 | 2026-12-19 | SW.J5 | edit → its JIT image plays, cache hit / compile | 91 – 131 / 146 – 214 → 63 – 83 / 104 – 197 ms | release, one outlier each side (426 / 578 ms: machine load) |
+
+## SW.J6: stage codes keyed by an IR walk, relocated addressing, stage-local buffers (pq_bench_patch_cpu --edits)
+Release, `--edits` (SetDeviceActive off / on of the first N devices, the app's compile thread and background JIT),
+PQ_JIT_STATS per compile; base = 5f8506fd + the stats log, same tree. The machine was shared with another worker's build:
+16-37-20 was measured twice (a quiet run while nothing else built, and a loaded one). (1) A stage code's key is a walk
+over its IR (src/jit/src/ir_key.cpp) instead of clone + bitcode + hash; bitcode is written for misses only; verify checks
+the walk against it (the whole corpus in the slow tier: 0 mismatches). The key of an all-shared compile: 16-37-20
+12.9 → 4.8 – 5.2 ms, ticket 24.4 → 10.2 ms (its curve / wavetable slots' atomic loads first fell back to bitcode:
+CompileStats::keyFallbacks, now 0). (2) Every generated function addresses through its relocation record (codegen.cpp
+"Relocation record"): a field per kind of address with first-use bases, a field each for params and for buffers other
+stages use too; the scheduler shares buffers within a stage only (buffer memory 1622 → 1622 KB on 16-37-20, 3293 →
+3311 KB on the ticket). Stage codes compiled per device-off edit: 16-37-20 6,3,3,6,1,6,6,6,6,6 (of 6) → 3,3,3,4,1,4,4,3,1,2;
+ticket 8,8,3,8,1,8 (of 8) → 5,4,3,4,1,5. The ticket's critical path is its per-sample voice stage (130 – 160 ms of
+machine code), which every edit in the voice chain changes: its fresh edit stays where it was. Audio cost of the
+relocated code: ticket 8 keys 7.63 vs 7.58 % (PQ_JIT_RELOCATE=0 / 1, pinned, min of 5); 16-37-20 8 keys 6.58 → 6.62 %
+(base vs SW.J6 exe, pinned, min of 5): within noise.
+Wavetable 8-lane liveRun (goal 2): re-profiled 16-37-20 at 8 keys (release, PQ_BENCH_SAMPLE): liveRun<S8, Bend,
+corrections> 80 % of the thread, its samples spread over the frame (level gathers ≈ 12 %, the reads, the events). Tried
+and dropped: (a) keeping the level lookups (4 gathers + the increment's 1) while every lane's bucket stays, bit-exact:
+8.01 → 8.38 % / 7.02 → 7.31 % (min of 5: no gain; the 8 lanes' buckets change too often, the branch costs);
+(b) sparse (per-lane, time-vectorised) up to 8 voices instead of 6: 6.59 → 7.62 % at 8 keys (worse). No clear win found.
+
+| Date | Commit | Row | before → after | Notes |
+|---|---|---|---|---|
+| 2026-12-19 | SW.J6 | 16-37-20, JIT compile of a device-off edit (median of 10) | 90.8 → 62.1 ms quiet / 83.8 loaded | PQ_JIT_STATS total; stage codes compiled above |
+| 2026-12-19 | SW.J6 | 16-37-20, JIT compile of the edit back (all shared, median of 10) | 21.8 → 14.8 quiet / 16.6 loaded ms | key 12.9 → 4.8 / 5.2 ms |
+| 2026-12-19 | SW.J6 | 16-37-20, edit → its JIT image plays, off / on (median of 10) | 135 / 68 → 107 / 61 quiet, 127 / 63 loaded ms | includes the 30 – 45 ms structural compile + debounce |
+| 2026-12-19 | SW.J6 | ticket 23-52-58, JIT compile off / back (median of 6) | 175.8 / 46.6 → 184.0 / 30.1 ms | key on a hit 24.4 → 10.2 ms; the voice stage recompiles either way |
+| 2026-12-19 | SW.J6 | ticket, edit → plays, off / on (median of 6) | 222 / 88 → 228 / 78 ms | loaded machine |
+| 2026-12-19 | SW.J6 | audio: ticket 8 keys / 16-37-20 8 keys | 7.63 → 7.58 / 6.58 → 6.62 % | pinned, min of 5; relocation costs nothing measurable |
