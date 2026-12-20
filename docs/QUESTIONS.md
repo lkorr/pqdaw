@@ -5563,3 +5563,13 @@ Options: (a) drop it (≤ 1.5 %); (b) a SectionMemoryManager MemoryMapper that p
 executable (VirtualAlloc at free addresses found by VirtualQuery), so every rel32 reaches; then re-measure; (c) JITLink
 for COFF (ObjectLinkingLayer, small model + PIC as on ELF/MachO), a bigger change of the linking path and the cache.
 Choice: (a), reverted; (b) only if a later profile shows constant loads mattering more than here.
+
+## Q?-SW.P5-a · Engine event-slot capacity
+- Context: the link gives the engine 512 event slots × 256 events plus a 512-track Timeline, ~26 MB resident (zero-filled for RT safety) whatever the project size.
+- Options: (a) keep; (b) start at 64 slots and grow by rebuilding the engine when they run out (RT handover change).
+- Choice: (a) for now (most reversible).
+
+## Q?-SW.P5-b · Cable-glow damage while playing
+- Context: in the project patch view glowing cables damage each cable's bounding box (300–400k px / frame, 4–5 % UI thread); Damage merges overlapping rects, so chunking cables doesn't help.
+- Options: (a) Damage keeps overlapping rects separate up to its 8-rect limit (or cable-segment damage); (b) lower the glow repaint rate; (c) accept.
+- Choice: (a) queued as SW.P6 (UI-only, reversible).

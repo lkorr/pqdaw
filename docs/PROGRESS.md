@@ -3214,3 +3214,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: final diff touches only the bench tool + docs; pq_bench_patch_cpu builds and reports "1 of 1 refined".
 - Perf / CPU-efficiency check: ticket 8 keys bench 14.6–19.2 % (quick tier) → 8.6–11.8 % (final). Small model 7.66 → 7.55 % (ship, min of 23, noise). vgatherdps 1.07 ns vs 0.86 ns emulated. bench/RESULTS.md SW.J9.
 - Notes/blockers: no CPU win this round (Q?-SW.J9-a: small model not shipped). Ticket loop 1894 instructions, gathers ~11 %, stack operands 6.6 %, flat. Earlier bench CPU figures with tiering on are suspect.
+
+## 2026-12-19 · SW.P5 · task/SW.P5-idle-load-mem (6f177b96)
+- Did: idle measured (--idle-check 30 s + scripted view switches, 3 biggest loadable user projects): arrangement / mixer / device view / track circuit already 0 frames. Project patch view polled at 5 Hz (GrooveCircle stopped poll) → event-driven via view_change::kTransport; a moving groove hand repaints the circle only. withGroupsOff was quadratic (40 ms per cablesOf, ×2 UI thread + ×3 worker per load / structural edit) → one indexed walk per device. New ctest pqdaw_idle_shell_patch (real loop, frames == 0).
+- Verified: -Affected after rebase 53/54 (pqdaw_idle_shell_patch own-thread 0.117 % vs 0.1 % under load, passed alone).
+- Perf / CPU-efficiency check: patch view stopped 3.4 → 0.13 ms UI / 10 s (605 → 0 wakes); attach 81–109 → 19–27 ms; worker lower 60–103 → 13–28 ms (every structural edit ~75 ms less UI time); first frame ~260 → ~240 ms (Vulkan init). Playing patch view unchanged ~4–5 % UI (cable glow damage).
+- Notes/blockers: memory not trimmed (WS ~236 MB: engine event slots 26 MB for 512 tracks (Q?-SW.P5-a), Vulkan driver 100+ MB). Cable-glow damage merges into big rects (Q?-SW.P5-b → SW.P6).
