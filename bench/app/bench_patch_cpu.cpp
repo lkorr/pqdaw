@@ -249,6 +249,22 @@ int main(int argc, char** argv) {
     threadPct = 100.0 * static_cast<double>(threadCycles() - cyc0) / tscHz / (static_cast<double>(blocks * block) / c.sampleRate);
     return 100.0 * wall / (static_cast<double>(blocks * block) / c.sampleRate);
   };
+  // SW.J9: a tiered compile (SW.J8: on by default) publishes a quick first image, then the final one. This link has no
+  // compile thread: a final image delivered while no block ran is parked until a drain, and before SW.J9 the phases
+  // below measured the quick tier (+40 % on the ticket 12-17_23-52-58). Blocks run and the link drains until every first
+  // image has its final one (or it went stale / failed).
+  for (int i = 0; i < 1000; ++i) {
+    const app::JitStats s = link->jitStats();
+    if (s.refined + s.refineStale + s.refineErrors >= s.firstImages) break;
+    (void)runFor(0.05);
+    (void)link->waitForJit(600.0);
+  }
+  {
+    const app::JitStats s = link->jitStats();
+    std::printf("final JIT images: %llu of %llu first images refined (stale %llu, errors %llu)\n",
+                static_cast<unsigned long long>(s.refined), static_cast<unsigned long long>(s.firstImages),
+                static_cast<unsigned long long>(s.refineStale), static_cast<unsigned long long>(s.refineErrors));
+  }
   (void)runFor(2.0);
   std::printf("idle: %.2f %% of one core\n", runFor(3.0));
   if (play > 0.0) {

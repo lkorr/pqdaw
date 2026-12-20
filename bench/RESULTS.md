@@ -2217,3 +2217,32 @@ kernel-call spills) not attempted in this task.
 | 2026-12-19 | SW.J8 | ticket 23-52-58, edit → first JIT image plays (off edits, median of 18) | off 208.3 → probes 137.1 ms (fallback 280.2) | final image 208.3 / 338.7 / 461.2 ms |
 | 2026-12-19 | SW.J8 | 16-37-20, edit → first JIT image plays (off edits, median of 18) | off 101.1 → probes 71.7 ms (fallback 95.5) | final image 101.1 / 138.6 / 160.6 ms |
 | 2026-12-19 | SW.J8 | audio, 8 keys, JIT unwind tables off → on (ticket / 16-37-20) | 10.40 → 10.47 % / 6.85 → 6.88 % | pinned, min of 5: noise |
+
+## SW.J9: the quick-tier benchmark trap, the JIT's small code model (not shipped), the voice loop's calls (pq_bench_patch_cpu)
+(1) Code model, tried and NOT shipped: stage objects compiled for the small code model with each object's sections in
+one reserved block (SectionMemoryManager ReserveAlloc), so the ticket 12-17_23-52-58 voice loop's ~200 `movabs` + load
+constant fetches became single RIP-relative loads. Ship, pinned, interleaved, same exe (PQ_JIT_CODE_MODEL A/B): ticket
+8 keys, 3 sets (7 / 7 / 9 runs): min 9.18 / 7.66 / 7.67 (large) vs 8.13 / 7.95 / 7.55 % (small), medians 9.76 / 8.04 /
+8.17 vs 9.64 / 9.09 / 7.90: noise-level, at best −1.4 % (min of 23); 16-37-20 6.87 vs 6.87. And pq_tests_jit crashed
+(SEH inside compile(), corpus stage codes: the stack-bound test, the slow disk-cache corpus test) with the small model
+only (large + the same memory manager passes): RuntimeDyld's COFF linking of rel32 calls to other objects' functions
+and __chkstk is not safe without JIT memory placed near the executable. Reverted (QUESTIONS Q?-SW.J9-a).
+(2) Before SW.J9 pq_bench_patch_cpu measured the QUICK tier whenever tiering made a first image (SW.J8: on by default):
+its link has no compile thread, so the final image, delivered while no block ran, stayed parked (refined 0 of 1 first
+images; the app's worker drains every 20 ms and is not affected). Ticket 8 keys, release: 14.6 – 19.2 % (quick tier,
+bimodal 11 / 15 % runs) vs 8.6 – 11.8 % with PQ_JIT_TIERED=0; the bench now runs blocks until every first image has its
+final one and prints it. SW.J7's "13 kernel calls per iteration, 18 % spills" matches the quick tier's code (16 calls,
+1293 stack operands, 19.6 % of samples). (3) The final code's voice loop (release, PQ_BENCH_SAMPLE + annotate_jit):
+1894 instructions, 12 kernel calls (8 keys; 16 keys: 42 in a 5476-instruction pair loop), every one on a cold path (no
+samples at any return address): nothing to inline or batch. Stack operands 6.6 % of samples, the level gathers ~11 %
+(4 + 1 per frame), the inline curve's exp chain and the Wavetable frame the rest, flat. (4) Across the user's projects
+(8 keys): 16-37-20, 17-05-46, 16-26-17, 23-31-59, 14-49-46 spend 72 – 88 % in the dsp liveRun<S8>. Tried: its 4 level
+gathers as one 16-byte record per bucket (8 loads + a 4×4 transpose, rows6's pattern) and the incRep gather as 8 scalar
+loads: 16-37-20 min 7.50 → 7.62 % (no gain; dropped). A microbenchmark here (i7-11700F): vgatherdps ymm 1.07 ns
+throughput / ~6.3 ns latency vs 0.86 / 6.1 ns emulated: the gathers are not mitigation-slowed on this CPU. No clear win.
+
+| Date | Commit | Row | before → after | Notes |
+|---|---|---|---|---|
+| 2026-12-19 | SW.J9 | ticket 23-52-58, 8 keys, large → small code model (not shipped) | 7.66 → 7.55 % (min of 23) | ship, pinned, interleaved, same exe; set mins 9.18/7.66/7.67 vs 8.13/7.95/7.55: noise-level; small model crashed the JIT corpus tests |
+| 2026-12-19 | SW.J9 | 16-37-20, 8 keys, large → small (not shipped) | 6.87 → 6.87 % | ship, min of 7 |
+| 2026-12-19 | SW.J9 | ticket 8 keys, bench before / after the refinement wait | 14.6 – 19.2 → 8.6 – 11.8 % | release; the old figure was the quick tier |
