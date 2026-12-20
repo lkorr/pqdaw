@@ -26,6 +26,8 @@ double calibrateTsc() {
 double tscFrequencyHz() {
   // A magic static: the first caller calibrates, concurrent callers wait for it (PX.2: startTscCalibration's thread is
   // normally that first caller, so later readers find the value ready).
+  // Every caller is off the audio thread (output / device start, worker pool construction, stats reset, cpuNanos).
+  // lint-static-ok: no audio-thread caller (above)
   static const double hz = calibrateTsc();
   return hz;
 }

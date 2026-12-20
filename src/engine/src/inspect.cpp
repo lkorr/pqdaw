@@ -23,6 +23,7 @@ CostMeter::CostMeter(uint32_t maxRegions)
 }
 
 const CostMeter::TimerCost& CostMeter::timerCost() {
+  // lint-static-ok: calibrated in the constructor; read by the off-thread reader (it resizes vectors), never per block
   static const TimerCost cost = [] {
     TimerCost c;
     // What an empty timed region reads: back-to-back TSC reads (the median of many).

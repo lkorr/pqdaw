@@ -55,6 +55,8 @@ CpuFeatures detect() {
 }  // namespace
 
 const CpuFeatures& cpuFeatures() {
+  // First called at startup (the baseline check); later callers (JIT target, kernel lookup) are off the audio thread.
+  // lint-static-ok: off the audio thread (above); function-local so other static initialisers may call it
   static const CpuFeatures features = detect();
   return features;
 }
