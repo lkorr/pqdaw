@@ -3208,3 +3208,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: -Affected 50/52 after rebase (project-patch-nested re-recorded for fix 1; PX.3 deadline load passed alone); fuzz cases incl. slow: document 4/4, views 6/6; 34 doc + 24 views hunting seeds clean.
 - Perf / CPU-efficiency check: no hot path; Esc check once per Escape; chain split only inside Ctrl+G.
 - Notes/blockers: 73 of 132 user projects don't load (older format, no-compat), 59 fuzzed. Views seeds share process-wide UI state (reproduce in run order). Clip popup stays open after Escape with focus elsewhere (closes on deselect; allowed).
+
+## 2026-12-19 · SW.J9 · task/SW.J9-jit-loop (0691e2a4)
+- Did: pq_bench_patch_cpu now waits until every first JIT image has its final one before measuring (since SW.J8 it measured the quick tier; the app drains every 20 ms, unaffected). Small code model (constants RIP-relative) built, measured, reverted (noise-level gain, crashed pq_tests_jit compile() in two slow tests). Kernel-call inlining: nothing to do — the 12 calls in the ticket loop are on cold paths (SW.J7's "13 calls, spills" described the quick tier). liveRun<S8> level gathers as a 16-byte record + transpose: no gain, dropped.
+- Verified: final diff touches only the bench tool + docs; pq_bench_patch_cpu builds and reports "1 of 1 refined".
+- Perf / CPU-efficiency check: ticket 8 keys bench 14.6–19.2 % (quick tier) → 8.6–11.8 % (final). Small model 7.66 → 7.55 % (ship, min of 23, noise). vgatherdps 1.07 ns vs 0.86 ns emulated. bench/RESULTS.md SW.J9.
+- Notes/blockers: no CPU win this round (Q?-SW.J9-a: small model not shipped). Ticket loop 1894 instructions, gathers ~11 %, stack operands 6.6 %, flat. Earlier bench CPU figures with tiering on are suspect.
