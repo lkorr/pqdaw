@@ -3266,3 +3266,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Goldens: clip-window, clip-window-offscreen, clip-window-patch, circuit-window re-recorded (tether only); new circuit-window-ribbon-silicon.
 - Perf / CPU-efficiency check: idle 0 frames; rest shape re-solved only when an end moves; paint culled by rope bounds.
 - Notes/blockers: not checked live; long tethers hang deep (~110 px at 1000 px).
+
+## 2026-12-20 · SW.P8 · task/SW.P8-analysis-faces (e28ae055)
+- Did: ScopeTracker (Oscilloscope, Tuner, Math trace scopes): NSDF via one RealFft::autocorrelate in PFFFT internal order on the shortest good size (RealFft::goodSize: 8401 → 8640, not 16384); shape search = three AVX2 dot products per candidate. Scope face / tuner / TraceWindow keep a mirrored ring, read only new frames, skip once settled on silence; trace window runs no tracker on a constant; Tuner pitch-only.
+- Verified: pq_tests_dsp + pq_tests_views default tiers pass; ship pq_bench_dsp links; new tests (composite FFT + autocorrelate vs direct, pitch-only == placed, new-frames-only, no tracker on constant).
+- Perf / CPU-efficiency check (release): tracker frame pitched 148 → 27 µs, unpitched 138 → 60 µs; 4 scopes poll+paint 0.91–1.02 → 0.65 ms/frame; drum project trace + scope 19.9 → 6–8.6 ms/s, UI update 0.84 → 0.32–0.53 ms/frame. Other analysers already worker-side + incremental (measured, unchanged).
+- Notes/blockers: tracker stays on the UI thread (Q?-SW.P8-a); unpitched path is now the whole scope cost.
