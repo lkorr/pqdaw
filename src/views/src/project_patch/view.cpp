@@ -291,10 +291,17 @@ void ProjectPatchView::beginMorph(bool in) {
 
 void ProjectPatchView::finishMorph() {
   morph_.active = false;
+  // SW.B2: the focus moves to the view now shown only while it is where the toggle left it (nowhere, this view or the
+  // arrangement): a menu opened during the morph (a right-click in the clip view) kept its focus (the morph's end took
+  // it, and no Esc reached the menu again).
+  ArrangementView* arrangement = arrangementNear(*this);
+  const ui::Widget* f = tree() ? tree()->focus() : nullptr;
+  const bool mayFocus = f == nullptr || f == this || isAncestorOf(*f) ||
+                        (arrangement != nullptr && (f == arrangement || arrangement->isAncestorOf(*f)));
   if (morph_.in) {
     morph_.t = 1.0f;
     canvas_->setVisible(true);
-    if (tree()) tree()->setFocus(canvas_);
+    if (tree() && mayFocus) tree()->setFocus(canvas_);
   } else {
     morph_.t = 0.0f;
     canvas_->setVisible(true);
@@ -302,9 +309,9 @@ void ProjectPatchView::finishMorph() {
     canvas_->hideFaces();  // SM.10
     if (costSource_ != nullptr && showCosts_) costSource_->setCostMetering(false);
     refreshTransport();
-    if (ArrangementView* arr = arrangementNear(*this)) {
-      arr->setVisible(true);
-      if (tree()) tree()->setFocus(arr);
+    if (arrangement != nullptr) {
+      arrangement->setVisible(true);
+      if (tree() && mayFocus) tree()->setFocus(arrangement);
     }
   }
   markDirty();

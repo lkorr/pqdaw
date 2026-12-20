@@ -172,6 +172,21 @@ bool OverlayLayer::isOpen(const Widget& popup) const noexcept {
   return std::any_of(entries_.begin(), entries_.end(), [&](const Entry& e) { return e.popup == &popup; });
 }
 
+bool OverlayLayer::dismissTop() {
+  for (size_t i = entries_.size(); i-- > 0;)
+    if (!entries_[i].options.independent && entries_[i].options.dismissOnOutsideClick) {
+      close(*entries_[i].popup);
+      return true;
+    }
+  return false;
+}
+
+const OverlayOptions* OverlayLayer::optionsOf(const Widget& popup) const noexcept {
+  for (const Entry& e : entries_)
+    if (e.popup == &popup) return &e.options;
+  return nullptr;
+}
+
 void OverlayLayer::close(Widget& popup) {
   auto it = std::find_if(entries_.begin(), entries_.end(), [&](const Entry& e) { return e.popup == &popup; });
   if (it == entries_.end()) return;

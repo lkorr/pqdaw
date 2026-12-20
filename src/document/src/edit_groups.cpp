@@ -130,6 +130,23 @@ Result<std::vector<WireState>> statesAfter(const Snapshot& p, const Edit& e, con
   return wireStates(**next, lib);
 }
 
+// SW.B2: a nested group's split / merged series links must not change the sound: every wire of `p` plays as it did
+// after `e`, and every new one plays (lowered). Else the edit's error, worded for `verb` ("Group" / "Ungroup").
+std::optional<Error> soundChanged(const Snapshot& p, const Edit& e, const DeviceLibrary& lib, std::string_view verb) {
+  const std::vector<WireState> before = wireStates(*p, lib);
+  Result<std::vector<WireState>> after = statesAfter(p, e, lib);
+  if (!after) return std::move(after).error();
+  for (const WireState& s : *after) {
+    const auto old = std::find_if(before.begin(), before.end(), [&](const WireState& x) { return x.id == s.id; });
+    if (old == before.end() ? s.status != WireStatus::Lowered : old->status != s.status)
+      return Error{ErrorCode::InvalidArgument,
+                   std::string(verb) + ": a feedback loop runs through these devices; it would move its 1-sample delay "
+                                       "(QUESTIONS Q?-TX.groups-a)",
+                   {}};
+  }
+  return std::nullopt;
+}
+
 // What the note source gives input `param` of `d` (a chain input at the note source; lower.h "Groups": the In
 // terminal of a group there gives the same): its meaning, Signal for anything that reads none.
 meta::Reads noteReads(const Device& d, std::string_view param) {
@@ -189,8 +206,50 @@ EditResult groupInCircuit(const Snapshot& snap, IdSource& ids, const DeviceLibra
     }
     b.commands.push_back(AddDevice{track->id, std::move(g), static_cast<uint32_t>(at)});
     for (const Device* d : picked) b.commands.push_back(SetDeviceGroup{d->id, gid});
+    // SW.B2: the capsule's own series (its chain links) may run through the selection. A chain link joins one group's
+    // terminals and members (checks.cpp chainLinkProblem), so a link that now crosses the new group's edge is split at
+    // it: into the group's main input and on from its In terminal (entering), into its Out terminal and on from its main
+    // output (leaving) — the group passes both straight through, as a nested group in its parent's series does. The
+    // outer half keeps the link's id. One entering and one leaving link at most (a group has one In and one Out).
+    auto isPicked = [&](DeviceId id) {
+      return std::any_of(picked.begin(), picked.end(), [&](const Device* d) { return d->id == id; });
+    };
+    const Wire* entering = nullptr;
+    const Wire* leaving = nullptr;
+    for (const Wire& w : wiresOf(p)) {
+      if (!w.chain || w.fromNoteSource() || w.toMixer()) continue;
+      const bool from = isPicked(w.from), to = isPicked(w.to);
+      if (from == to) continue;
+      // (only the capsule's own series: a picked group's own links run to its members, inside it)
+      const int32_t oi = track->deviceIndex(to ? w.from : w.to);
+      if (oi < 0) continue;
+      const Device& other = *list[static_cast<size_t>(oi)];
+      if (other.group != parent && other.id != parent) continue;
+      const Wire*& slot = to ? entering : leaving;
+      if (slot != nullptr)
+        return invalid(std::string("Group: the selection takes several links of its group's series ") +
+                       (to ? "into it" : "out of it") + "; a group has one In and one Out: select one stretch of the series");
+      slot = &w;
+    }
+    auto split = [&](const Wire& w, Link outer, Link inner, bool outerFirst) {
+      b.commands.push_back(RemoveWire{w.id});
+      Wire o = chainWire(ids, outer);
+      o.id = w.id;
+      Wire i = chainWire(ids, inner);
+      b.commands.push_back(AddWire{outerFirst ? o : i});
+      b.commands.push_back(AddWire{outerFirst ? i : o});
+      e.wires.push_back(i.id);
+    };
+    if (entering != nullptr)
+      split(*entering, Link{entering->from, entering->port, gid, std::string(kMainPort)},
+            Link{gid, std::string(kGroupInPort), entering->to, entering->param}, true);
+    if (leaving != nullptr)
+      split(*leaving, Link{gid, std::string(kMainPort), leaving->to, leaving->param},
+            Link{leaving->from, leaving->port, gid, std::string(kGroupOutPort)}, false);
     e.devices.push_back(gid);
     e.tracks.push_back(track->id);
+    if (entering != nullptr || leaving != nullptr)  // the sound must not change (as below)
+      if (std::optional<Error> why = soundChanged(snap, e, lib, "Group")) return std::move(*why);
     return e;
   }
   const bool midi = track->kind == TrackKind::Midi;
@@ -432,7 +491,21 @@ EditResult ungroupInCircuit(const Snapshot& snap, IdSource& ids, const DeviceLib
   };
   const WireList& wires = wiresOf(p);
   std::vector<const Wire*> intoOut, fromIn, links;
+  // SW.B2: a nested group in its parent's series (groupInCircuit inside a capsule split the parent's chain links at its
+  // edge): the parent's links into its main input and out of its main output join its In / Out links again.
+  const bool nested = l.device->group.valid();
+  std::vector<const Wire*> outerIn, outerOut;
   for (const Wire& w : wires) {
+    if (nested && w.chain && !w.fromNoteSource() && !w.toMixer() && !isMember(w.from) && !isMember(w.to)) {
+      if (w.to == group && w.param == kMainPort) {
+        outerIn.push_back(&w);
+        continue;
+      }
+      if (w.from == group && w.port == kMainPort) {
+        outerOut.push_back(&w);
+        continue;
+      }
+    }
     if (w.to == group && w.param == kGroupOutPort) intoOut.push_back(&w);
     if (w.from == group && w.port == kGroupInPort && !w.fromNoteSource()) fromIn.push_back(&w);
     // (TX.all-free: the group's own main links — its place on the path — go back to the series below.)
@@ -455,8 +528,15 @@ EditResult ungroupInCircuit(const Snapshot& snap, IdSource& ids, const DeviceLib
   const MainPath path = mainPath(p, track);
   const int32_t gi = path.indexOf(group);
   const bool onPath = gi >= 0;
-  if (!onPath && (!intoOut.empty() || !fromIn.empty()))
+  const bool inSeries = nested && !onPath && (!outerIn.empty() || !outerOut.empty());
+  if (inSeries) {
+    if (outerIn.size() > 1 || outerOut.size() > 1 || fromIn.size() > 1 || intoOut.size() > 1 ||
+        std::any_of(fromIn.begin(), fromIn.end(), [](const Wire* w) { return !w->chain; }) ||
+        std::any_of(intoOut.begin(), intoOut.end(), [](const Wire* w) { return !w->chain; }))
+      return invalid("Ungroup: the group's In / Out carry more than its place in its group's series; delete those wires first");
+  } else if (!onPath && (!intoOut.empty() || !fromIn.empty())) {
     return invalid("Ungroup: this group is off the main path: delete its In / Out wires first");
+  }
   std::vector<const Device*> series;
   std::vector<const Wire*> spine;
   if (onPath && !links.empty()) {
@@ -525,8 +605,19 @@ EditResult ungroupInCircuit(const Snapshot& snap, IdSource& ids, const DeviceLib
       b.commands.push_back(AddWire{w});
     }
   }
+  if (inSeries) {  // (after RemoveDevice: the joined links take the outer links' ids)
+    auto join = [&](const Wire& outer, const Wire& from, const Wire& to) {
+      Wire w = chainWire(ids, Link{from.from, from.port, to.to, to.param});
+      w.id = outer.id;
+      b.commands.push_back(AddWire{w});
+    };
+    if (outerIn.size() == 1 && fromIn.size() == 1) join(*outerIn.front(), *outerIn.front(), *fromIn.front());
+    if (outerOut.size() == 1 && intoOut.size() == 1) join(*outerOut.front(), *intoOut.front(), *outerOut.front());
+  }
   for (const Device* m : members) e.devices.push_back(m->id);
   e.tracks.push_back(track.id);
+  if (inSeries)
+    if (std::optional<Error> why = soundChanged(snap, e, lib, "Ungroup")) return std::move(*why);
   return e;
 }
 

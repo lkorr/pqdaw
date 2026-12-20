@@ -745,6 +745,11 @@ KeyResult UiTree::dispatchKey(const KeyEvent& e) {
   if (captured_ && e.down && e.key == key::kEscape && captured_->enabled() && captured_->onKey(e)) return KeyResult::Widget;
   // T6.4: a release the key listener claims (a key it holds down) goes to it first.
   if (keyListener_ && !e.down && keyListener_->onTreeKey(e)) return KeyResult::Widget;
+  // SW.B2: with the focus outside every popup (a view toggle or a press in a panel the popup lets through took it), Esc
+  // closes the newest menu / popover still open first — the view holding the focus would take it (deselect) and the
+  // popup stay open with no key reaching it.
+  if (e.down && e.key == key::kEscape && (e.mods & mod::kChordMask) == 0 && root_ && !focusInPopup())
+    if (OverlayLayer* layer = OverlayLayer::of(*root_); layer != nullptr && layer->dismissTop()) return KeyResult::Widget;
   Widget* f = focus_;
   // KB.1: a press goes to the key listener (the computer MIDI keyboard) before the focused widget, so a focused canvas
   // cannot eat its notes (F fit, S, P…); a focused text-entry widget keeps every key (it is asked after it, below).

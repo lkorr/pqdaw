@@ -369,6 +369,9 @@ bool TextEdit::onKey(const KeyEvent& e) {
   }
   if (e.key == key::kEscape && m == mod::kNone) {
     const bool changed = buf_.text() != committed_;
+    // SW.B2: nothing to revert and nobody listening: Escape goes on to the popover / view holding the field (the MOS
+    // wheel's temperament search held every Escape, so the wheel could not be closed from the keyboard).
+    if (!changed && !onCancel) return false;
     buf_.setText(committed_);
     buf_.selectAll();
     edited(changed);
