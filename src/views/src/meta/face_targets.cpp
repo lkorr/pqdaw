@@ -302,6 +302,10 @@ const media::WaveformOverview* DocTarget::sampleOverview(uint32_t sample) const 
   return sample != 0 ? ctx_.waveforms().overview(doc::SampleId{sample}) : nullptr;
 }
 uint64_t DocTarget::overviewRevision() const { return ctx_.waveforms().revision(); }
+bool DocTarget::sampleMissing(uint32_t sample) const {
+  const std::vector<doc::SampleId>& m = ctx_.missingSamples();
+  return sample != 0 && std::find(m.begin(), m.end(), doc::SampleId{sample}) != m.end();
+}
 const media::SampleWindow* DocTarget::sampleWindow(uint32_t sample, int64_t frame0, int64_t frame1) const {
   return sample != 0 ? ctx_.waveforms().window(doc::SampleId{sample}, frame0, frame1) : nullptr;
 }

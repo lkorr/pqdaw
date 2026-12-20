@@ -28,7 +28,8 @@ constexpr NamedKey kNamedKeys[] = {
     {"Insert", key::kInsert},     {"Home", key::kHome},          {"End", key::kEnd},
     {"PageUp", key::kPageUp},     {"PageDown", key::kPageDown},  {"Up", key::kUp},
     {"Down", key::kDown},         {"Left", key::kLeft},          {"Right", key::kRight},
-    {"CapsLock", key::kCapsLock}, {"Plus", '+'},
+    {"CapsLock", key::kCapsLock}, {"Plus", '+'},           {"Menu", key::kApplication},
+    {"Apps", key::kApplication},
 };
 
 }  // namespace

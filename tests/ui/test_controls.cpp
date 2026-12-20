@@ -251,6 +251,13 @@ TEST_CASE("theme: contrast ratios meet the M10 targets") {
       {"tooltip.text on tooltip.fill", t.tooltip.text, t.tooltip.fill, 4.5},
       {"accent.focus vs control.fill (focus ring, non-text 3:1)", t.accent.focus, t.control.fill, 3.0},
       {"accent.focus vs field.fill", t.accent.focus, t.field.fill, 3.0},
+      // SW.U4: the keyboard focus ring wherever it is drawn — on panels (face.body: a module panel's plate, on the
+      // canvas and in the Device view), the chrome's panels and raised surfaces, menus.
+      {"accent.focus vs face.body (panel control ring)", t.accent.focus, t.face.body, 3.0},
+      {"accent.focus vs surface.panel", t.accent.focus, t.surface.panel, 3.0},
+      {"accent.focus vs surface.raised", t.accent.focus, t.surface.raised, 3.0},
+      {"accent.focus vs surface.background", t.accent.focus, t.surface.background, 3.0},
+      {"accent.focus vs menu.fill", t.accent.focus, t.menu.fill, 3.0},
       // SW.U1: the Tab menus' text on their dark face panel (Cream Board drew the chrome's dark ink there).
       {"face.text on face.body", t.face.text, t.face.body, 4.5},
       {"face.text on face.hub", t.face.text, t.face.hub, 4.5},

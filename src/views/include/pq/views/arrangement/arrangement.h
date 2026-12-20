@@ -491,6 +491,9 @@ public:
   bool hasClipboard() const noexcept;
   // The right-click menu (edit commands, then the grid: Adaptive / Fixed / tuplets / Snap / Off) at device `at`.
   ui::Menu* openContextMenu(ui::Vec2 at);
+  // SW.U4: the context-menu key (Menu, Shift+F10) right-clicks the first selected clip, else the first selected track's
+  // title, else the lanes (ui::Widget::contextMenuPoint).
+  std::optional<ui::Vec2> contextMenuPoint() const override;
   // Device rect of a clip's lane box in window coordinates (empty when its track is not a row).
   ui::IRect clipRect(const doc::ClipRef& clip) const noexcept;
   // T5.6: an audio clip's handles (fade-in, fade-out, gain) as drawn and hit-tested, device px (empty: the clip is not

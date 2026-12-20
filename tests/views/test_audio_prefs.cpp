@@ -502,3 +502,29 @@ TEST_CASE("prefs (PR.1): the Display tab's Clip Editor cells switch Docked / Flo
   CHECK(w.circuitCell(1)->on());
   CHECK_FALSE(w.circuitCell(0)->on());
 }
+
+// SW.U4: no audio device (none opened, or the device lost) reaches the status line once, with what to do next and a
+// button that opens Preferences; the device back says so. The same state again says nothing.
+TEST_CASE("SW.U4: no audio device is on the status line with an Audio Settings button") {
+  FakeTransport transport;
+  ViewContext ctx{transport};
+  FakeAudioPrefsPort port = FakeAudioPrefsPort::studio();
+  port.running.state = AudioStatus::State::Running;
+  port.running.deviceName = "Focusrite USB ASIO";
+  ctx.setAudioPrefs(&port);
+  ctx.setStatus("before");
+  ctx.noteAudioStatus();
+  CHECK(ctx.status() == "before");  // (running from the start: nothing to say)
+  port.running.state = AudioStatus::State::NoDevice;
+  port.running.message = "Focusrite USB ASIO: not connected";
+  ctx.noteAudioStatus();
+  CHECK(ctx.status().starts_with("No audio device: the engine runs silently (Focusrite USB ASIO: not connected)"));
+  CHECK(ctx.status().find("Preferences > Audio") != std::string::npos);
+  CHECK(ctx.statusAction().label.starts_with("Audio Settings"));
+  ctx.setStatus("other");
+  ctx.noteAudioStatus();
+  CHECK(ctx.status() == "other");
+  port.running.state = AudioStatus::State::Running;
+  ctx.noteAudioStatus();
+  CHECK(ctx.status() == "Audio device running: Focusrite USB ASIO");
+}

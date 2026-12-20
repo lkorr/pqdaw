@@ -187,6 +187,15 @@ public:
   // MX.24: the face on scene node `node` takes the key focus with its element `element`'s text selected (Face::focusText;
   // the canvas takes the tree's focus). False: no face there, or no such field.
   bool focusFaceText(uint32_t node, uint32_t element);
+  // SW.U4: THE KEYBOARD on the canvas. selectNeighbour: the nearest shown block from the one selected in direction
+  // (dx, dy) (nothing selected: the one nearest the view's centre) becomes the selection, panned into view when it is
+  // not. focusFaceControls: the face on scene node `node` takes the key focus with its first control focused
+  // (Face::focusControl, wrapping: Tab / Shift+Tab walk its controls, Esc gives the keys back). onKey: the arrows and
+  // Enter (on the one selected block) run these. False: nothing to select / no face or no control there.
+  bool selectNeighbour(int dx, int dy);
+  bool focusFaceControls(uint32_t node);
+  // SW.U4: the context-menu key right-clicks the one selected block's title strip (else the canvas's centre).
+  std::optional<ui::Vec2> contextMenuPoint() const override;
   size_t faceCount() const noexcept;
   MetaFace& faceAt(size_t i) const noexcept;
   uint32_t faceNode(size_t i) const noexcept;

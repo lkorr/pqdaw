@@ -384,7 +384,7 @@ void addSamples(NodeCatalog& c, const library::Index& index) {
     e.detail = std::string(dir) + (placeName.empty() ? std::string() : std::string(" \xC2\xB7 ") + placeName);
     e.aliases = std::string(dir) + " " + placeName + " sample";
     e.chip = "SAMPLE";
-    e.description = "A sample: placed, a Sampler that plays it.";
+    e.description = "A sample: placing it adds a Sampler that plays it.";
     e.instrument = true;  // a Sampler takes the notes
     e.takesNotes = true;
     e.hasOut = true;

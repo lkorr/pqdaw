@@ -98,6 +98,7 @@ TEST_CASE("samples ui: missing samples on open, relink (not an undo step), the s
   CHECK(ctx.missingSamples() == std::vector<doc::SampleId>{id});
   CHECK_FALSE(ctx.sampleAvailable(id));
   CHECK(ctx.status().find("1 sample missing") == 0);
+  CHECK(ctx.statusAction().label.starts_with("Relink"));  // SW.U4: the next step as the status line's button
   FolderDialogs dlg;
   ctx.setFileDialogs(&dlg);
   const ui::ActionIndex relink = ctx.actions().find("file.relinkSamples");

@@ -23,6 +23,7 @@
 #include "pq/document/pitch_resolve.h"
 #include "pq/graph/types.h"
 #include "pq/document/serialize.h"
+#include "pq/views/prefs/audio_prefs.h"
 #include "pq/views/als_import.h"
 #include "pq/views/arrangement/automation.h"
 #include "pq/views/browser/library.h"
@@ -419,6 +420,18 @@ void ViewContext::newProject() {
   releaseRecovery(heldRecovery());  // H1: a recovered document replaced (the user chose not to keep it)
 }
 
+// SW.U4: what to do next after a failed open (the status line), by what failed. The open set is never touched.
+static std::string openFailureHint(const Error& e) {
+  std::string hint;
+  if (e.message.find("newer pqdaw") != std::string::npos) hint = "Update pqdaw to open it";
+  else if (e.message.find("too old") != std::string::npos) hint = "This build cannot read projects that old";
+  else if (e.code == ErrorCode::NotFound) hint = "Pick the folder that holds its " + std::string(doc::kProjectFileName) + " (File > Open)";
+  else if (e.code == ErrorCode::Io) hint = "Check that the folder can be read (permissions, a drive that is not connected)";
+  else if (e.code == ErrorCode::Parse || e.code == ErrorCode::Type) hint = "Its project file is damaged or not a pqdaw project";
+  else hint = "Try another project folder";
+  return hint + "; the open set is unchanged";
+}
+
 Status ViewContext::openProject(std::string_view dirUtf8) {
   const bool wasUntitled = projectDir_.empty();
   // VP.4: the new folder while the store's Reset is announced (the playback link loads plugin states from it).
@@ -427,7 +440,7 @@ Status ViewContext::openProject(std::string_view dirUtf8) {
   if (Status s = doc::openProject(dirUtf8, store_); !s) {
     projectDir_ = std::move(before);
     pluginStateFallback_ = std::move(beforeFallback);
-    setStatus("Could not open " + std::string(dirUtf8) + ": " + s.error().message);
+    setStatus("Could not open " + std::string(dirUtf8) + ": " + s.error().message + ". " + openFailureHint(s.error()));
     return s;
   }
   afterLoad();
@@ -818,9 +831,12 @@ void ViewContext::refreshSamples(bool relocate) {
   resolvedDir_ = projectDir_;
   const size_t before = missing_.size();
   missing_ = doc::missingSamples(*store_.current(), sampleRes_);
-  if (!missing_.empty())
+  if (!missing_.empty())  // SW.U4: the next step as the status line's button (File > Relink Missing Samples)
     setStatus(std::to_string(missing_.size()) + (missing_.size() == 1 ? " sample missing" : " samples missing") +
-              " \xE2\x80\x94 Relink\xE2\x80\xA6");
+                  ": their clips play silence. Relink finds them in a folder",
+              StatusAction{"Relink\xE2\x80\xA6", [this] {
+                             if (dialogs_) dialogs_->chooseFolder([this](std::string folder) { (void)relinkMissingSamples(folder); });
+                           }});
   else if (before != 0)
     setStatus("All samples found");
   waveforms_->samplesResolved();  // T5.5: overviews of files that changed are dropped
@@ -1578,6 +1594,26 @@ void ViewContext::setStatus(std::string text, StatusAction action) {
   if (text == status_ && !hadAction && !statusAction_) return;
   status_ = std::move(text);
   notify(view_change::kStatus);
+}
+
+StatusAction ViewContext::actionButton(std::string label, std::string_view actionId) {
+  return StatusAction{std::move(label), [this, id = std::string(actionId)] {
+                        if (const ui::ActionIndex a = actions_.find(id); a != ui::kNoAction) (void)actions_.invoke(a);
+                      }};
+}
+
+void ViewContext::noteAudioStatus() {
+  if (audioPrefs_ == nullptr) return;
+  const AudioStatus st = audioPrefs_->status();
+  const int state = static_cast<int>(st.state);
+  if (state == audioState_) return;
+  const int before = std::exchange(audioState_, state);
+  if (st.state == AudioStatus::State::NoDevice)
+    setStatus("No audio device: the engine runs silently" + (st.message.empty() ? std::string() : " (" + st.message + ")") +
+                  ". Choose a device in Preferences > Audio",
+              actionButton("Audio Settings\xE2\x80\xA6", "app.preferences"));
+  else if (st.state == AudioStatus::State::Running && before == static_cast<int>(AudioStatus::State::NoDevice))
+    setStatus("Audio device running: " + st.deviceName);
 }
 
 void ViewContext::runStatusAction() {

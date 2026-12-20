@@ -377,6 +377,13 @@ public:
   // MX.24: take the keys with its text selected, as a press that opens it for typing would (a new module's first field:
   // typing replaces it). False: it has no text to type.
   virtual bool focusText(PanelTarget& /*t*/) { return false; }
+  // SW.U4: KEYBOARD FOCUS (GroupPanelFace::focusControl: Tab / Shift+Tab). enterFocus: Tab reached it (`backwards`: from
+  // after it); true: it takes the focus (an embedded panel: its first / last control does; false when it has none).
+  // keyFocus: it holds the keyboard focus now (a value control then takes every device-panel key: Enter or a digit
+  // types a value, Delete resets). drawsOwnFocus: the ring is drawn inside it (an embedded panel's control), not round it.
+  virtual bool enterFocus(bool /*backwards*/, PanelTarget& /*t*/) { return true; }
+  virtual void keyFocus(PanelTarget& /*t*/) {}
+  virtual bool drawsOwnFocus() const noexcept { return false; }
   // MX.24: its hit area reaches past a round panel's plate (the round Math face's equation label over the circle): a
   // pointer there is still its own.
   virtual bool pastPlate() const noexcept { return false; }

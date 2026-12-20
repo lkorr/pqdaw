@@ -30,6 +30,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -363,6 +364,11 @@ public:
   virtual void arrange(LayoutPass& /*pass*/) {}
   // Info-view text for this widget (empty: ask the parent, see infoFor()).
   virtual InfoText info() const { return {}; }
+  // SW.U4: the keyboard's CONTEXT-MENU KEY (Menu / Apps, or Shift+F10, when no binding takes it) right-clicks where the
+  // focused widget says (device px), through the ordinary pointer dispatch: whatever a right press there opens (the
+  // selected clip's menu, the selected block's) opens, and its keys work like any menu's. nullopt: ask the parent; when
+  // no one answers, the focused widget's centre.
+  virtual std::optional<Vec2> contextMenuPoint() const { return std::nullopt; }
   // Tells the tree that info() changed in place (e.g. another item inside the widget is under the pointer); the
   // tree's observers re-read it when this widget or a child of it is hovered. Cheap when it is not.
   void infoChanged() noexcept;
@@ -635,6 +641,9 @@ public:
   Vec2 pointerPos() const noexcept { return pointer_; }
   // Moves focus to the next (or previous) visible, enabled, focusable widget in tree order, wrapping.
   bool focusNext(bool backwards = false);
+  // SW.U4: the context-menu key's right click (Widget::contextMenuPoint of the focus or an ancestor, else the focused
+  // widget's centre). False: nothing has the focus.
+  bool openContextMenuByKey();
   // SW-A-16: the focus is inside an overlay popup (a menu, a popover, the preferences window).
   bool focusInPopup() const noexcept;
   // SW-A-03: a wheel run (a store gesture held open until a short timer ends it) is open on `w`. The next pointer

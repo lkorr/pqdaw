@@ -67,6 +67,13 @@ public:
   void describe(const PanelTarget& t, std::string& title, std::string& body) const override;
   void endWheel(PanelTarget& t) override;
   bool altPress(ui::Vec2 l, const PanelTarget& t, float pxPerUnit = 0.0f) const override { return depthAt(l, t, pxPerUnit).has_value(); }  // MD.2
+  // SW.U4: keyboard focus: the device-panel keys (as after a press with valueGestures); the arrows step every kind that
+  // has no keys of its own (a toggle, a menu, tabs: one step / item each).
+  void keyFocus(PanelTarget& t) override {
+    keys_ = true;
+    endWheel(t);
+  }
+  bool onKey(const ui::KeyEvent& e, PanelTarget& t) override { return valueKey(e, t); }
   // MD.4: none for a slot whose arcs the kind draws itself (depthTrack), else the panel's generic ones.
   std::optional<DepthTrack> depthTrackFor(const doc::Binding& b, const ui::Rect& r) const override;
 

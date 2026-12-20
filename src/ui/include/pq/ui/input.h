@@ -57,6 +57,7 @@ enum class Scancode : uint16_t {
   F1 = 58, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12,  // 58..69
   Insert = 73, Home = 74, PageUp = 75, Delete = 76, End = 77, PageDown = 78,
   Right = 79, Left = 80, Down = 81, Up = 82,
+  Application = 101,  // SW.U4: the Menu / Apps key (opens the focused widget's context menu)
   // T8.1: the keypad (macro presets bind its keys by scancode: the key codes change with Num Lock).
   NumLock = 83, KpDivide = 84, KpMultiply = 85, KpMinus = 86, KpPlus = 87, KpEnter = 88,
   Kp1 = 89, Kp2, Kp3, Kp4, Kp5, Kp6, Kp7, Kp8, Kp9, Kp0 = 98, KpPeriod = 99,
@@ -86,6 +87,7 @@ inline constexpr Key kRight = keyFromScancode(Scancode::Right);
 inline constexpr Key kLeft = keyFromScancode(Scancode::Left);
 inline constexpr Key kDown = keyFromScancode(Scancode::Down);
 inline constexpr Key kUp = keyFromScancode(Scancode::Up);
+inline constexpr Key kApplication = keyFromScancode(Scancode::Application);  // SW.U4: the Menu key
 inline constexpr Key kLCtrl = keyFromScancode(Scancode::LCtrl);
 inline constexpr Key kLShift = keyFromScancode(Scancode::LShift);
 inline constexpr Key kLAlt = keyFromScancode(Scancode::LAlt);

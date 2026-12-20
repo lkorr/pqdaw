@@ -880,10 +880,10 @@ public:
       return true;  // nothing else while typing
     }
     if (keys_ && e.down && !e.repeat && (e.mods & ui::mod::kChordMask) == 0 && editable(t) && !drag_ &&
-        ((e.key >= '0' && e.key <= '9') || e.key == '.' || e.key == '-')) {
+        ((e.key >= '0' && e.key <= '9') || e.key == '.' || e.key == '-' || e.key == ui::key::kReturn)) {
       endWheel(t);
-      typing_ = true;
-      text_.start(std::string(1, static_cast<char>(e.key)));
+      typing_ = true;  // SW.U4: Enter opens the type-in empty, as the number box's
+      text_.start(e.key == ui::key::kReturn ? std::string() : std::string(1, static_cast<char>(e.key)));
       return true;
     }
     return valueKey(e, t);
@@ -1769,7 +1769,8 @@ public:
     (void)ui::openContextMenu(*host, e.device, std::move(menu));
     return true;
   }
-  bool onKey(const ui::KeyEvent& e, PanelTarget& t) override { return radial() && valueKey(e, t); }
+  // (SW.U4: a list menu steps by the arrows only with the device-panel keys: keyboard focus, a press in a PanelHost)
+  bool onKey(const ui::KeyEvent& e, PanelTarget& t) override { return (radial() || keys_) && valueKey(e, t); }
   std::optional<double> selection(const PanelTarget& t) const override {
     if (binding() == nullptr) return std::nullopt;
     const std::vector<std::string> items = choicesOf(*this, bound(t));
@@ -2180,6 +2181,22 @@ public:
     return std::min(local_, static_cast<double>(n - 1));
   }
   void setLocalSelection(double v) override { local_ = v; }
+  // SW.U4: the arrows move to the next / previous tab (Right / Down: next), bound or not; one undo step each.
+  bool onKey(const ui::KeyEvent& e, PanelTarget& t) override {
+    if (!e.down || (e.mods & ui::mod::kChordMask) != 0) return false;
+    const int dir = e.key == ui::key::kRight || e.key == ui::key::kDown ? 1 : e.key == ui::key::kLeft || e.key == ui::key::kUp ? -1 : 0;
+    if (dir == 0) return false;
+    const std::vector<std::string> it = items();
+    const int n = static_cast<int>(it.size());
+    const int k = std::clamp(static_cast<int>(selection(t).value_or(0.0)) + dir, 0, n - 1);
+    if (const doc::Binding* b = binding()) {
+      if (!editable(t)) return false;
+      t.setOnce(*b, itemPosition(bound(t), static_cast<size_t>(k), it.size()), "Panel Tab");
+    } else {
+      local_ = static_cast<double>(k);
+    }
+    return true;
+  }
 
 private:
   std::vector<std::string> items() const {

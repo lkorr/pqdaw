@@ -103,10 +103,31 @@ public:
     }
     if (e.kind != FacePointer::Kind::Down || e.button != ui::PointerButton::Left) return false;
     const int32_t k = cellAt(e.local);
+    if (k < 0) return false;
+    choose(static_cast<size_t>(k), t);
+    return true;
+  }
+  // SW.U4: the arrows choose the next / previous offered cell (Right / Down: next), as a click on it.
+  bool onKey(const ui::KeyEvent& e, PanelTarget& t) override {
+    if (!e.down || (e.mods & ui::mod::kChordMask) != 0 || binding() == nullptr) return false;
+    const int dir = e.key == ui::key::kRight || e.key == ui::key::kDown ? 1 : e.key == ui::key::kLeft || e.key == ui::key::kUp ? -1 : 0;
+    if (dir == 0) return false;
+    const uint32_t n = lanesOf(t);
+    int at = -1;
+    for (size_t k = 0; k < cells_; ++k)
+      if (count(k) == n) at = static_cast<int>(k);
+    for (int k = at + dir; k >= 0 && k < static_cast<int>(cells_); k += dir)
+      if (offered(t, static_cast<size_t>(k))) {
+        choose(static_cast<size_t>(k), t);
+        break;
+      }
+    return true;
+  }
+  void choose(size_t k, PanelTarget& t) {
     const doc::Binding* b = binding();
-    if (k < 0 || b == nullptr) return k >= 0;
-    const uint32_t n = count(static_cast<size_t>(k));
-    if (n == lanesOf(t) || !offered(t, static_cast<size_t>(k))) return true;
+    if (b == nullptr) return;
+    const uint32_t n = count(k);
+    if (n == lanesOf(t) || !offered(t, k)) return;
     const doc::DeviceId group = b->device;
     if (kind_) {
       (void)t.run([group, n](const doc::Project& p, doc::IdSource& ids) { return doc::ops::setLaneStereo(p, ids, group, n != 0); });
@@ -119,7 +140,6 @@ public:
     } else if (bands_) (void)t.run([group, n](const doc::Project& p, doc::IdSource& ids) { return doc::ops::setMultibandBands(p, ids, group, n); });
     else if (stages_) (void)t.run([group, n](const doc::Project& p, doc::IdSource& ids) { return doc::ops::setMatrixStages(p, ids, group, n); });
     else (void)t.run([group, n](const doc::Project& p, doc::IdSource& ids) { return doc::ops::setLaneCount(p, ids, group, n); });
-    return true;
   }
   ui::Cursor cursor() const noexcept override { return ui::Cursor::Pointer; }
   void describe(const PanelTarget& t, std::string& title, std::string& body) const override {

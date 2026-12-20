@@ -195,6 +195,9 @@ TEST_CASE("view context: opening stops playback, resets the start marker and rep
   CHECK_FALSE(bad.ok());
   CHECK(ctx.doc() == loaded);  // unchanged
   CHECK(ctx.status().rfind("Could not open", 0) == 0);
+  // SW.U4: and what to do next (no project file there: pick the folder that holds one), the open set kept
+  CHECK(ctx.status().find("Pick the folder that holds its project.pqd") != std::string::npos);
+  CHECK(ctx.status().find("the open set is unchanged") != std::string::npos);
 }
 
 TEST_CASE("view context: file actions use the dialogs; unsaved changes are asked about") {

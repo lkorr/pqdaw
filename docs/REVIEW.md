@@ -4534,3 +4534,16 @@ Per display (how it was drawn → what was wrong → what changed):
 - Judge: goldens theme-ribbon-silicon, theme-ribbon-silicon-group (moved: hazards, chip pins), project-cable-drag (its
   info line now the port's text). Hover a few menu entries and module pins in the app and read the info view; the help
   lines are first drafts (menu_help.cpp, module_help.cpp kPorts) worth a read. Not checked in the live app.
+
+## 2026-12-20 · SW.U4 👁 · UI round 4: keyboard, help text, error states (task/SW.U4-ui-round4)
+- What: the keyboard reaches what the pointer reaches. Module panels: Tab / Shift+Tab walk a panel's controls in reading
+  order with a focus ring (accent.focus), arrows step, Enter types or presses, Space presses, Esc gives the keys back
+  (Device view / panel window: Tab into the panel; project patch: arrows select blocks, Enter enters the selected
+  block's panel). The Menu key / Shift+F10 opens the context menu of the selection (clip, track, block). Focus colour
+  changed in Cream Board (#B01E25) and Mandala / Night Etch / Ribbon & Silicon (#FF7479): ≥ 3:1 on every surface.
+  Help lines: a pass over the SW.U2 / U3 drafts (43 rewritten, 6 were wrong). Error states say what to do next: missing
+  samples (status button Relink…, the Sampler well says "Sample file missing"), no audio device (status line + Audio
+  Settings… button), missing plugin / device, a project that does not open (and `--project` with a bad folder no longer
+  quits: the window opens with the message).
+- Judge: open a module panel, press Tab a few times, arrows / Enter / Space; select a clip and press the Menu key; look at
+  the focus ring colour in the four changed themes. Not checked in the live app.

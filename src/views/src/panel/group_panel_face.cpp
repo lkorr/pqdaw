@@ -897,6 +897,7 @@ void GroupPanelFace::paintLive(ui::FacePainter& p, const FaceEnv& env) {
   }
   const ui::Theme& th = *env.theme;
   const Vec2 ws = worldSize();
+  lastXf_ = p.transform();  // SW.U4
   // The plate: the meta faces' body and frame (GU.5b: a round panel's bottom element is its plate).
   if (!round_ && th.style.device == ui::Theme::DeviceStyle::Chip) {
     paintChipPlate(p, th, ws);  // TH.3 (Ribbon & Silicon): the plate as a chip
@@ -1024,6 +1025,18 @@ void GroupPanelFace::paintLive(ui::FacePainter& p, const FaceEnv& env) {
     }
     p.polyline(pts, 2.4f, ui::mulAlpha(th.face.signal, 0.95f));
     p.disc(b, 2.5f, th.face.signal);
+  }
+  // SW.U4: the keyboard focus's ring round its element (accent.focus, at least 2 device px, just outside it).
+  if (keyFocusShown_ && focus_ >= 0 && static_cast<size_t>(focus_) < elements_.size() && !elements_[static_cast<size_t>(focus_)]->drawsOwnFocus() &&
+      shown(static_cast<size_t>(focus_))) {
+    const Rect r = elements_[static_cast<size_t>(focus_)]->rect();
+    const float w = std::max(1.2f, 2.0f / std::max(sc, 1e-3f)), g = 1.0f + w * 0.5f;
+    outlineRect(p, {r.x0 - g, r.y0 - g, r.x1 + g, r.y1 + g}, 3.0f, w, th.accent.focus);
+    // (an element with several controls stepped by the arrows: the one they step, ringed thinner inside it)
+    if (const std::vector<std::pair<doc::Binding, Rect>> cs = focusedControls(); cs.size() > 1) {
+      const Rect c = cs[static_cast<size_t>(std::clamp(subControl_, 0, static_cast<int32_t>(cs.size()) - 1))].second;
+      outlineRect(p, {r.x0 + c.x0, r.y0 + c.y0, r.x0 + c.x1, r.y0 + c.y1}, 2.0f, w * 0.6f, th.accent.focus);
+    }
   }
   // The block's selection / hover rim.
   const Rgba rim = env.selected ? th.circuit.selected : (env.hovered && hovered_ == kFrame ? th.circuit.hover : 0u);
@@ -1298,6 +1311,7 @@ bool GroupPanelFace::pointerImpl(const FacePointer& e) {
       endWheel();  // GU.13: a press ends a wheel run (its undo step) before anything else
       if (focus_ >= 0 && focus_ != i && static_cast<size_t>(focus_) < elements_.size()) elements_[static_cast<size_t>(focus_)]->focusLost(*target_);
       focus_ = i;
+      keyFocusShown_ = false;  // SW.U4: a pointer press: no ring (pressFocused puts it back)
       int32_t trigger = -1;
       const int32_t fold = triggerFoldAt(e.local, &trigger);
       if (i < 0 && fold < 0) return false;
@@ -1417,7 +1431,152 @@ bool GroupPanelFace::onKey(const ui::KeyEvent& e) {
   const bool used =
       focus_ >= 0 && static_cast<size_t>(focus_) < elements_.size() && elements_[static_cast<size_t>(focus_)]->onKey(e, *target_);
   if (used) wakeFocused();
-  return used;
+  if (used || !keyFocusShown_ || !e.down) return used;
+  // SW.U4: the keyboard focus's own keys, after the element's.
+  const ui::Mods chord = e.mods & ui::mod::kChordMask;
+  if (e.key == ui::key::kTab && (chord & ~ui::mod::kShift) == 0) return focusControl((chord & ui::mod::kShift) != 0, focusWrap_);
+  if ((chord & ~ui::mod::kShift) == 0 && (e.key == ui::key::kUp || e.key == ui::key::kDown || e.key == ui::key::kLeft || e.key == ui::key::kRight))
+    if (stepSubControl(e.key, (chord & ui::mod::kShift) != 0)) return true;
+  if (chord != ui::mod::kNone || e.repeat) return false;
+  if (e.key == ui::key::kEscape) {
+    focusLost();
+    return true;
+  }
+  if (e.key == ui::key::kReturn || e.key == ui::key::kSpace) return pressFocused();
+  return false;
+}
+
+// SW.U4: the keyboard-focused element's editable controls (Element::visitControls), each once, in its order.
+std::vector<std::pair<doc::Binding, Rect>> GroupPanelFace::focusedControls() const {
+  std::vector<std::pair<doc::Binding, Rect>> out;
+  if (focus_ < 0 || static_cast<size_t>(focus_) >= elements_.size()) return out;
+  elements_[static_cast<size_t>(focus_)]->visitControls([&](const doc::Binding& b, const Rect& r) {
+    if (b.kind != doc::BindingKind::Control) return;
+    const BoundInfo& i = target_->info(b);
+    if (!i.valid || !i.editable) return;
+    for (const auto& [o, _] : out)
+      if (o == b) return;
+    out.emplace_back(b, r);
+  });
+  return out;
+}
+
+// SW.U4: the arrows on a keyboard-focused element that has no keys of its own (a display with handles: an envelope's,
+// a response's nodes; an engine face): Left / Right pick which of its controls (when it has several), Up / Down step
+// that one by its step (a stepped control: one step; else 1 % of its travel, Shift: 0.1 %). One undo step per press.
+bool GroupPanelFace::stepSubControl(ui::Key k, bool fine) {
+  const std::vector<std::pair<doc::Binding, Rect>> cs = focusedControls();
+  if (cs.empty()) return false;
+  const int32_t n = static_cast<int32_t>(cs.size());
+  subControl_ = std::clamp(subControl_, 0, n - 1);
+  const bool pick = n > 1 && (k == ui::key::kLeft || k == ui::key::kRight);
+  if (pick) {
+    subControl_ = (subControl_ + (k == ui::key::kRight ? 1 : n - 1)) % n;
+    return true;
+  }
+  const doc::Binding& b = cs[static_cast<size_t>(subControl_)].first;
+  const BoundInfo& i = target_->info(b);
+  const double step = i.steps >= 2 ? 1.0 / static_cast<double>(i.steps - 1) : (fine ? 0.001 : 0.01);
+  const bool up = k == ui::key::kUp || k == ui::key::kRight;
+  const double to = std::clamp(target_->position(b) + (up ? step : -step), 0.0, 1.0);
+  target_->setOnce(b, to, "Panel Key");
+  return true;
+}
+
+std::vector<int32_t> GroupPanelFace::focusOrder() const {
+  struct Stop {
+    int32_t i;
+    Rect r;
+  };
+  std::vector<Stop> stops;
+  std::vector<int8_t>& memo = freshMemo();
+  for (size_t k = 0; k < elements_.size(); ++k)
+    if (elements_[k]->interactive() && shownNow(k, memo)) stops.push_back({static_cast<int32_t>(k), elements_[k]->rect()});
+  // Rows: by top; an element whose top is above the middle of the row's first element joins that row; each row by x.
+  std::stable_sort(stops.begin(), stops.end(), [](const Stop& a, const Stop& b) { return a.r.y0 < b.r.y0; });
+  std::vector<int32_t> out;
+  out.reserve(stops.size());
+  for (size_t a = 0; a < stops.size();) {
+    const float mid = (stops[a].r.y0 + stops[a].r.y1) * 0.5f;
+    size_t b = a + 1;
+    while (b < stops.size() && stops[b].r.y0 < mid) ++b;
+    std::stable_sort(stops.begin() + static_cast<ptrdiff_t>(a), stops.begin() + static_cast<ptrdiff_t>(b),
+                     [](const Stop& x, const Stop& y) { return x.r.x0 < y.r.x0; });
+    for (size_t k = a; k < b; ++k) out.push_back(stops[k].i);
+    a = b;
+  }
+  return out;
+}
+
+bool GroupPanelFace::focusControl(bool backwards, bool wrap) {
+  (void)sync();
+  focusWrap_ = wrap;
+  const std::vector<int32_t> order = focusOrder();
+  const int32_t n = static_cast<int32_t>(order.size());
+  int32_t at = -1;
+  if (keyFocusShown_)
+    for (int32_t k = 0; k < n; ++k)
+      if (order[static_cast<size_t>(k)] == focus_) at = k;
+  for (int32_t step = 1; step <= n; ++step) {
+    int32_t k = at < 0 ? (backwards ? n - step : step - 1) : (backwards ? at - step : at + step);
+    if (k < 0 || k >= n) {
+      if (!wrap || at < 0) break;
+      k = (k + n) % n;
+    }
+    const int32_t i = order[static_cast<size_t>(k)];
+    Element& el = *elements_[static_cast<size_t>(i)];
+    if (focus_ >= 0 && static_cast<size_t>(focus_) < elements_.size()) elements_[static_cast<size_t>(focus_)]->focusLost(*target_);
+    focus_ = -1;
+    if (!el.enterFocus(backwards, *target_)) continue;
+    focus_ = i;
+    keyFocusShown_ = true;
+    subControl_ = 0;
+    el.keyFocus(*target_);
+    wakeFocused();
+    return true;
+  }
+  // past the last (first) without wrapping, or nothing to focus: the keys leave the panel
+  if (focus_ >= 0 && static_cast<size_t>(focus_) < elements_.size()) elements_[static_cast<size_t>(focus_)]->focusLost(*target_);
+  focus_ = -1;
+  keyFocusShown_ = false;
+  return false;
+}
+
+// SW.U4: Enter / Space on the keyboard-focused element that has no use for them: the press-and-release a pointer gives
+// at its anchor (or the point nearest its middle where it takes presses), through the face's own pointer path.
+bool GroupPanelFace::pressFocused() {
+  if (focus_ < 0 || static_cast<size_t>(focus_) >= elements_.size()) return false;
+  const int32_t i = focus_;
+  const Element& el = *elements_[static_cast<size_t>(i)];
+  const Rect r = el.rect();
+  std::optional<Vec2> at;
+  if (const std::optional<ControlAnchor> a = el.anchor(); a && el.hit(a->at) && elementAt({r.x0 + a->at.x, r.y0 + a->at.y}) == i)
+    at = Vec2{r.x0 + a->at.x, r.y0 + a->at.y};
+  for (int k = 0; k < 82 && !at; ++k) {  // the centre first, then a 9 x 9 grid
+    const int gx = k == 0 ? 4 : (k - 1) % 9, gy = k == 0 ? 4 : (k - 1) / 9;
+    const Vec2 l{(r.x1 - r.x0) * (static_cast<float>(gx) + 0.5f) / 9.0f, (r.y1 - r.y0) * (static_cast<float>(gy) + 0.5f) / 9.0f};
+    if (el.hit(l) && elementAt({r.x0 + l.x, r.y0 + l.y}) == i) at = Vec2{r.x0 + l.x, r.y0 + l.y};
+  }
+  if (!at) return false;
+  FacePointer p;
+  p.kind = FacePointer::Kind::Down;
+  p.local = *at;
+  p.device = lastXf_.map(*at);
+  p.pxPerUnit = lastXf_.scale;
+  p.button = ui::PointerButton::Left;
+  p.valueGestures = true;
+  if (host_ != nullptr)
+    if (ui::Widget* w = host_->hostWidget(); w != nullptr) {
+      const ui::IRect hr = w->rect();
+      p.room = {static_cast<float>(hr.x), static_cast<float>(hr.y), static_cast<float>(hr.right()), static_cast<float>(hr.bottom())};
+    }
+  (void)onPointer(p);
+  p.kind = FacePointer::Kind::Up;
+  (void)onPointer(p);
+  if (focus_ != i && focus_ >= 0 && static_cast<size_t>(focus_) < elements_.size()) elements_[static_cast<size_t>(focus_)]->focusLost(*target_);
+  focus_ = i;  // (the press keeps the keyboard focus where it was)
+  keyFocusShown_ = true;
+  return true;
 }
 bool GroupPanelFace::onText(const ui::TextEvent& e) {
   const bool used =
@@ -1442,6 +1601,7 @@ bool GroupPanelFace::focusText(uint32_t element) {
 void GroupPanelFace::focusLost() {
   if (focus_ >= 0 && static_cast<size_t>(focus_) < elements_.size()) elements_[static_cast<size_t>(focus_)]->focusLost(*target_);
   focus_ = -1;
+  keyFocusShown_ = false;
 }
 
 ui::Cursor GroupPanelFace::cursor(int32_t part) const noexcept {
@@ -1888,6 +2048,12 @@ void PanelHost::onCaptureLost() {
 }
 
 void PanelHost::onFocusChanged(bool focused) {
+  // SW.U4: Tab (Shift+Tab) into the panel: its first (last) control takes the keyboard focus; Tab past its last control
+  // goes on to the next widget (the face does not wrap here).
+  if (focused && tree() != nullptr && tree()->focusVisible()) {
+    if (face_->focusControl((tree()->mods() & ui::mod::kShift) != 0, false)) markDirty();
+    return;
+  }
   if (!focused) {
     face_->focusLost();
     setAcceptsTextInput(false);

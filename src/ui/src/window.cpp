@@ -79,6 +79,7 @@ static_assert(SDLK_A == 'a' && SDLK_0 == '0' && SDLK_GRAVE == '`' && SDLK_SPACE 
 static_assert(SDLK_RETURN == key::kReturn && SDLK_ESCAPE == key::kEscape && SDLK_BACKSPACE == key::kBackspace);
 static_assert(SDLK_TAB == key::kTab && SDLK_DELETE == key::kDelete && SDLK_CAPSLOCK == key::kCapsLock);
 static_assert(SDLK_F1 == key::kF1 && SDLK_F12 == key::kF1 + 11 && SDLK_UP == key::kUp && SDLK_PAGEDOWN == key::kPageDown);
+static_assert(SDLK_APPLICATION == key::kApplication && SDL_SCANCODE_APPLICATION == static_cast<int>(Scancode::Application));
 static_assert(SDLK_LCTRL == key::kLCtrl && SDLK_RGUI == key::kRSuper && SDLK_HOME == key::kHome);
 static_assert(SDL_SCANCODE_A == static_cast<int>(Scancode::A) && SDL_SCANCODE_0 == static_cast<int>(Scancode::Num0));
 static_assert(SDL_SCANCODE_F1 == static_cast<int>(Scancode::F1) && SDL_SCANCODE_UP == static_cast<int>(Scancode::Up));

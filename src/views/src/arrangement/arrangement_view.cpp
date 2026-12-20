@@ -316,6 +316,27 @@ void ArrangementView::selectAll() { editor_->selectAll(); }
 bool ArrangementView::hasClipboard() const noexcept { return editor_->hasClipboard(); }
 Menu* ArrangementView::openContextMenu(Vec2 at) { return editor_->openContextMenu(at); }
 
+std::optional<Vec2> ArrangementView::contextMenuPoint() const {
+  const IRect area = rect();
+  const Selection& s = selection();
+  if (!s.clips.empty()) {
+    const IRect r = clipRect(s.clips.front());
+    if (r.w > 0 && r.h > 0) {
+      const Vec2 p{static_cast<float>(r.x) + std::min(6.0f, static_cast<float>(r.w) * 0.5f),
+                   static_cast<float>(r.y) + std::min(7.0f, static_cast<float>(r.h) * 0.5f)};
+      if (area.contains(p)) return p;
+    }
+  }
+  for (const doc::TrackId t : s.tracks)
+    if (const TrackHeader* h = header(t); h != nullptr && h->visible()) {
+      const IRect r = h->titleRect();
+      const Vec2 p{static_cast<float>(r.x) + static_cast<float>(r.w) * 0.5f, static_cast<float>(r.y) + static_cast<float>(r.h) * 0.5f};
+      if (r.w > 0 && area.contains(p)) return p;
+      break;
+    }
+  return std::nullopt;
+}
+
 IRect ArrangementView::clipRect(const doc::ClipRef& ref) const noexcept {
   const int32_t row = [&] {
     for (size_t i = 0; i < model_->rows.size(); ++i)

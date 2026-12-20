@@ -243,8 +243,13 @@ public:
     const ui::Theme& th = *env.theme;
     const double now = clockNow();
     refresh();
-    if (smp_.sample == 0)
+    if (smp_.sample == 0) {
       p.text({(kWell.x0 + kWell.x1) * 0.5f, (kWell.y0 + kWell.y1) * 0.5f - 6.0f}, "Drop a sample here", 6.5f, ui::mulAlpha(th.face.ink, 0.8f));
+    } else if (target().sampleMissing(smp_.sample)) {  // SW.U4: what to do about it
+      const float cx = (kWell.x0 + kWell.x1) * 0.5f, cy = (kWell.y0 + kWell.y1) * 0.5f;
+      p.text({cx, cy - 9.0f}, "Sample file missing", 6.5f, th.face.text);
+      p.text({cx, cy + 1.0f}, "File > Relink Missing Samples", 5.5f, th.face.textDim);
+    }
     paintRegion(p, th);
     const bool gran = granular();
     if (gran) {  // SM.13: the grain region over the well, the grains in it
