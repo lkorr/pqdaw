@@ -3176,3 +3176,10 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pair test in test_jit_wave_live + 14-voice case in test_jit_curve (interp == JIT bitwise, no alloc; mutation caught); -Affected -Slow 53/54 (pq_tests_app plugin-editor GL frame count under load, passed alone); ship pq_bench_dsp links.
 - Perf / CPU-efficiency check: ticket patch ship 8/9/12/16 keys 9.59/17.50/18.72/18.96 → 9.56/14.87/14.81/15.15 %; 1/3 voices ±3 %. Edit → program published 61–85 → 31–47 ms; → JIT plays: cache hit 91–131 → 63–83 ms, fresh 146–214 → 104–197 ms. bench/RESULTS.md SW.J5.
 - Notes/blockers: compile itself not faster (key clone+bitcode+hash 20–35 ms even on a hit; machine code 110–140 ms; every stage of the unit recompiles); pair fn +10–15 ms fresh compile; 8-lane liveRun (83–88 % of wavetable projects) not started.
+
+## 2026-12-19 · SW.U3 · task/SW.U3-ui-round3 (4a4d0d99)
+- Did: menu hover help (`MenuItem::info`, stock-label table `views::menuHelp`, inherited from the opening submenu item; info view follows the highlight; Tab-menu descriptions). Port help (`doc::portHelp` / `jackKey` / `jackHelp`) on main pins and panel jacks. Audits in test_help_audit (295 menu entries, 166 ports, Tab descriptions). TH.3 leftovers: hazard block after band names, hazard strip above the master, chip pins/frame on engine faces in Chip themes. ARCHITECTURE updated.
+- Verified: pq_tests_views + pq_tests_ui default tiers pass; gestures via real dispatch (menu-bar hover, Tab menu pointer + Down, port hover).
+- Goldens: theme-ribbon-silicon, theme-ribbon-silicon-group, project-cable-drag (info line).
+- Perf / CPU-efficiency check: help looked up on highlight/hover change only; flags read once per paint; pins ~h/9 quads per side under Chip themes only.
+- Notes/blockers: Mandala Tiles test_shell hang did not reproduce (3 ways, whole views tier under Mandala; sizes identical to Slate) → bounded regression test, Q?-SW.U3-a. Menu audit covers opened menus only; long name lists inherit a generic line; user crossing ports have no help. Not checked live.
