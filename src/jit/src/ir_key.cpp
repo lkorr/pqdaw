@@ -10,6 +10,7 @@
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/Metadata.h>
 #include <llvm/IR/Module.h>
+#include <llvm/IR/Operator.h>
 #include <llvm/Support/xxhash.h>
 
 #include <cstring>
@@ -108,7 +109,7 @@ private:
         default: break;  // the scalar float types, void, label, metadata, token, x86_amx: the id says it all
       }
     });
-    types_.emplace(t, k);
+    types_.try_emplace(t, k);
     key(k);
   }
 
@@ -127,7 +128,7 @@ private:
         put<uint32_t>(0xFFFFFFFFu);
       }
     });
-    attrs_.emplace(raw, k);
+    attrs_.try_emplace(raw, k);
     key(k);
   }
 
@@ -166,7 +167,7 @@ private:
         ok_ = false;  // global variables, block addresses, ptrauth, …: not generated
       }
     });
-    consts_.emplace(c, k);
+    consts_.try_emplace(c, k);
     key(k);
   }
 
@@ -211,7 +212,7 @@ private:
       put<uint32_t>(it->second);
       return;
     }
-    mdNum_.emplace(n, static_cast<uint32_t>(mdNum_.size()));
+    mdNum_.try_emplace(n, static_cast<uint32_t>(mdNum_.size()));
     put<uint8_t>(n->isDistinct() ? 'D' : 'U');
     put<uint32_t>(n->getNumOperands());
     for (const llvm::MDOperand& o : n->operands()) metadata(o.get());
@@ -291,7 +292,8 @@ private:
     switch (op) {
       case I::Select:
       case I::Ret:
-      case I::Br:
+      case I::UncondBr:
+      case I::CondBr:
       case I::Switch:
       case I::Unreachable:
       case I::Freeze:

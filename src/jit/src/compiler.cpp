@@ -168,6 +168,7 @@ struct SharedCode {
   uint32_t pairedStages = 0;
   std::vector<const void*> fnSlots;  // pointer-table slots hostSlots…: functions (and data) inside the executable
   uint32_t hostSlots = 0;
+  std::vector<uint32_t> records, stageRecords, pairRecords;  // SW.J6: the functions' relocation records (codegen.h)
   detail::Key irHash;                // recorded when compiled with CacheConfig::verify (else zero) …
   detail::Key irKey;                 // … from IR whose functions are named after this key
   bool baselineIr = false;           // … for Target::Baseline
@@ -584,8 +585,11 @@ constexpr size_t kCompileHelpers = 3;
 std::string stageSymbol(const detail::Key& key, uint32_t index) { return "pqs_" + key.hex() + "_" + std::to_string(index); }
 
 
-// PX.7: a code slot that holds an aux offset (detail::kAuxSlotTag), not a pointer.
-bool auxSlot(const void* p) noexcept { return (reinterpret_cast<uintptr_t>(p) & detail::kAuxSlotTag) != 0; }
+// PX.7: a code slot that holds an aux offset (detail::kAuxSlotTag) or (SW.J6) a host slot's index (kHostSlotTag), not a
+// pointer: the same in every image of the key, resolved per image (attach).
+bool auxSlot(const void* p) noexcept {
+  return (reinterpret_cast<uintptr_t>(p) & (detail::kAuxSlotTag | detail::kHostSlotTag)) != 0;
+}
 
 bool insideBinary(const void* p, const detail::BinaryIdentity& bin) noexcept {
   const auto a = reinterpret_cast<uintptr_t>(p);
@@ -791,8 +795,18 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
   auto attach = [&](const std::shared_ptr<SharedCode>& code, Source source) -> Result<std::unique_ptr<engine::ProgramImage>> {
     std::vector<const void*>& t = tab.ptrs();
     t.resize(hostSlots);  // (a compile left its own slots here: the code's, unresolved)
-    for (const void* p : code->fnSlots)  // (PX.7: an aux slot resolved to this image's aux block)
-      t.push_back(auxSlot(p) ? image->host_.aux() + (reinterpret_cast<uintptr_t>(p) & ~detail::kAuxSlotTag) : p);
+    for (const void* p : code->fnSlots) {  // (PX.7: an aux slot resolved to this image's aux block; SW.J6: a host slot)
+      const auto v = reinterpret_cast<uintptr_t>(p);
+      if ((v & detail::kAuxSlotTag) != 0) t.push_back(image->host_.aux() + (v & ~detail::kAuxSlotTag));
+      else if ((v & detail::kHostSlotTag) != 0) {
+        const void* host = t[v & ~detail::kHostSlotTag];  // (< hostSlots: validated)
+        t.push_back(host);
+      }
+      else t.push_back(p);
+    }
+    image->recs_.assign(code->records.begin(), code->records.end());
+    image->stageRec_.assign(code->stageRecords.begin(), code->stageRecords.end());
+    image->pairRec_.assign(code->pairRecords.begin(), code->pairRecords.end());
     image->fns_.assign(code->fns.begin(), code->fns.end());
     image->pairFns_.assign(code->pairFns.begin(), code->pairFns.end());
     image->scalarLanes_ = go.scalarLanes;
@@ -815,9 +829,9 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
     if (const char* log = std::getenv("PQ_JIT_STATS"); log != nullptr && *log != '\0')  // SW.J6 (compiler.h)
       if (FILE* f = std::fopen(log, "a")) {
         static constexpr const char* kSource[] = {"compiled", "memory", "disk", "aot"};
-        std::fprintf(f, "%s total %.1f host %.1f codegen %.1f key %.1f optimise %.1f machine %.1f cache %.1f stages %u compiled %u shared\n",
+        std::fprintf(f, "%s total %.1f host %.1f codegen %.1f key %.1f optimise %.1f machine %.1f cache %.1f stages %u compiled %u shared buffers %u KB\n",
                      kSource[static_cast<int>(source)], st.totalMs, st.hostMs, st.codegenMs, st.keyMs, st.optimiseMs,
-                     st.machineCodeMs, st.cacheMs, st.stagesCompiled, st.stagesShared);
+                     st.machineCodeMs, st.cacheMs, st.stagesCompiled, st.stagesShared, image->layout_.solveOff / 256u);
         std::fclose(f);
       }
     if (stats) *stats = st;
@@ -888,7 +902,11 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
       if (r == detail::ReadResult::Miss) return nullptr;
       bool ok = r == detail::ReadResult::Hit && e.hostSlots == hostSlots && e.stageFunctions.size() == schedule.stages.size() &&
                 e.pairFunctions.size() == schedule.stages.size();
-      for (uint64_t off : e.fnOffsets) ok = ok && ((off & detail::kAuxSlotTag) != 0 || off < bin.size);
+      for (uint64_t off : e.fnOffsets) {
+        const bool aux = (off & detail::kAuxSlotTag) != 0, host = !aux && (off & detail::kHostSlotTag) != 0;
+        ok = ok && (aux || (host ? (off & ~detail::kHostSlotTag) < hostSlots : off < bin.size));
+      }
+      ok = ok && e.stageRecords.size() == schedule.stages.size() && e.pairRecords.size() == schedule.stages.size();
       if (!ok) {  // did not validate, or validated but does not describe this schedule (never expected)
         count(&CacheCounters::rejected);
         if (writable && r == detail::ReadResult::Hit) std::filesystem::remove(detail::entryPath(dir, k), fsError);
@@ -898,7 +916,11 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
       code->key = key;
       code->hostSlots = hostSlots;
       for (uint64_t off : e.fnOffsets)
-        code->fnSlots.push_back(reinterpret_cast<const void*>((off & detail::kAuxSlotTag) != 0 ? off : bin.base + off));
+        code->fnSlots.push_back(reinterpret_cast<const void*>(
+            (off & (detail::kAuxSlotTag | detail::kHostSlotTag)) != 0 ? off : bin.base + off));
+      code->records = e.records;
+      code->stageRecords = e.stageRecords;
+      code->pairRecords = e.pairRecords;
       code->irHash = e.irHash;
       code->irKey = k;
       code->baselineIr = k != key || s.baseline;
@@ -1311,6 +1333,9 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
   code->key = key;
   code->hostSlots = hostSlots;
   code->fnSlots.assign(tab.ptrs().begin() + hostSlots, tab.ptrs().end());
+  code->records = gen->records;
+  code->stageRecords = gen->stageRecords;
+  code->pairRecords = gen->pairRecords;
   code->irHash = irHash;
   code->irKey = key;
   code->baselineIr = s.baseline;
@@ -1374,6 +1399,9 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
     e.hostSlots = hostSlots;
     for (const void* p : code->fnSlots)
       e.fnOffsets.push_back(auxSlot(p) ? reinterpret_cast<uintptr_t>(p) : reinterpret_cast<uintptr_t>(p) - bin.base);
+    e.records = code->records;
+    e.stageRecords = code->stageRecords;
+    e.pairRecords = code->pairRecords;
     e.irHash = irHash;
     e.objectBytes = code->objectBytes;
     e.irInstructions = code->irInstructions;

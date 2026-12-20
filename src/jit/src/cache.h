@@ -53,7 +53,10 @@ struct Entry {
   std::vector<std::string> stageFunctions;
   std::vector<std::string> pairFunctions;  // per stage: the two-group function's name, or empty (T1b.2)
   uint32_t hostSlots = 0;
-  std::vector<uint64_t> fnOffsets;  // pointer-table slots hostSlots… as offsets from BinaryIdentity::base
+  std::vector<uint64_t> fnOffsets;  // pointer-table slots hostSlots… as offsets from BinaryIdentity::base (or tagged:
+                                    // kAuxSlotTag / kHostSlotTag, as they are)
+  std::vector<uint32_t> records;    // SW.J6: the functions' relocation records (codegen.h GenResult::records) …
+  std::vector<uint32_t> stageRecords, pairRecords;  // … and where each stage's (pair) function's starts
   Key irHash;                       // hash of the generated IR (zero: not recorded)
   uint64_t objectBytes = 0;
   uint32_t irInstructions = 0, inlinedOps = 0, calledOps = 0, chainedOps = 0;
