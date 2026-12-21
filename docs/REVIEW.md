@@ -4579,3 +4579,14 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - Judge: the ticket projects (tests/app/fixtures/br20a_math_hz, br20b_lane_knob); unison as Lanes (8) → Phase
   Accumulator In + Spread on Pitch. The warning "!" uses BR.K's dead-end mark (Q?-BR20.A-a). No goldens changed. Not
   checked in the live app.
+
+## 2026-12-21 · PU.1 👁 Phaser-Flanger panel: knobs per mode, folded Envelope, live knob icons
+- Look at: tests/views/golden/phaser-panel{,-flanger,-doubler,-open,-lit}.png and panel-glyphs.png. The mode tabs carry
+  a glyph + name (notch comb / swept comb / doubled wave); the first row shows only what the mode uses (Phaser: Notches,
+  Center, Spread, Feedback, Ø; Flanger: Time, Feedback, Ø; Doubler: Time), packed left; the common row (LFO Amount,
+  Stereo Phase, Safe Bass, Warmth, Dry/Wet); the LFO; then "Envelope" (Env Amount, Attack, Release, Sidechain On /
+  Source), folded by default: the panel is 332 high folded (380 before), 396 open. While folded, a lit dot beside
+  "Envelope" says Env Amount ≠ 0 or the sidechain is on.
+- Every knob has a small live glyph in the gap under its dial that follows its value (Warmth's soft clip bends harder,
+  Safe Bass's corner moves right, Feedback's loop thickens, …). Judge size / legibility at 1x in the app; they may want
+  to be brighter or larger. Not checked in the live app.

@@ -437,6 +437,10 @@ public:
   //   controlAt     the Control binding under `local` (default: its own binding): a wire dropped there, P.
   //   anchorFor     where control `want` sits in it (element-local; default: its own anchor when it is bound to `want`).
   virtual void bind(PanelTarget& /*t*/, FaceHost* /*host*/) {}
+  // PU.1: called by the face once every element of the panel is made (and again after each rebuild): `all` is the
+  // panel's elements in paint order, alive until the next call. An element that reads its PEERS keeps what it needs (a
+  // fold's "lit" field: the elements whose values light its header).
+  virtual void linkPeers(std::span<const std::unique_ptr<Element>> /*all*/) {}
   virtual bool needsPrepare(float /*pxPerUnit*/) const noexcept { return false; }
   virtual bool prepare(float /*pxPerUnit*/) { return false; }
   virtual const doc::Binding* controlAt(ui::Vec2 /*local*/) const { return binding(); }

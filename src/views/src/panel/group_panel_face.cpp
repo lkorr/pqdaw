@@ -300,6 +300,7 @@ void GroupPanelFace::rebuild(const doc::PanelPtr& p) {
       for (size_t t = 0; t < d.when->terms(); ++t) whenSource_.push_back(indexOf(d.when->termElement(t)));
   }
   whenFirst_.push_back(static_cast<uint32_t>(whenSource_.size()));
+  for (const std::unique_ptr<Element>& e : elements_) e->linkPeers(elements_);  // PU.1
   foldsLaid_ = false;
   foldOpen_.clear();
   grown_.clear();
