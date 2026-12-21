@@ -3363,3 +3363,8 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_document 582/582; views: help audit + transient + stock panels 25/25 after fixes (full tier not re-run); playback compressor/EF/sidechain 20/20 incl. new render (ducks 27.2 dB from an earlier tap); 11 panel goldens re-recorded (jack only).
 - Perf: own-chain lookup is one path walk on edits / picker open; audio thread untouched.
 - Notes: removing a hand-drawn sidechain cable leaves Sidechain On (silence); not checked live.
+
+## 2026-12-21 · BR21.G2 · task/BR21.G2-sidechain-off (merged)
+- Did: apply.cpp finishSidechains: after any wire-touching command, a Source picker's Sidechain switch follows whether a cable reaches its input (drawn / picked / deleted / source deleted), same undo step; BR21.G's connect hook removed; a hand Off with the cable kept survives unrelated edits.
+- Verified: pq_tests_document 583/583; pq_tests_views test_stock_panels 15/15 (real-dispatch Source picker → "This chain: Utility").
+- Notes: switch kept as state (deriving it purely from the wire would add a default sidechain path to every dynamics module).
