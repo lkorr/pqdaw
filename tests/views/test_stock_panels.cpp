@@ -195,9 +195,8 @@ TEST_CASE("EQ.3 doc target: run() dispatches an op as one undo step (a refusal i
 // FX.1: Auto Pan and Auto Filter on an audio track: the LFO's panel embedded in each, Auto Pan's Mode / Amount / Invert /
 // Stereo Phase / Spin beside it; Auto Filter's band curve, type, frequency, Q, stages (from the EQ Band's panel), Drive,
 // Dry/Wet, LFO and Env amounts, the Envelope Follower's Attack / Release / sidechain picker, the LFO under them.
-TEST_CASE("render: auto-pan-panel, auto-filter-panel (FX.1, 2x)") {
+TEST_CASE("render: auto-pan-panel (FX.1, 2x)") {
   checkImage("auto-pan-panel", presetPanelImage(doc::ModuleKind::AutoPan, true));
-  checkImage("auto-filter-panel", presetPanelImage(doc::ModuleKind::AutoFilter, true));
 }
 
 // FX.2: Chorus-Ensemble and Phaser-Flanger (the LFO's panel embedded; the Phaser-Flanger also the Envelope Follower's
@@ -216,13 +215,13 @@ namespace {
 constexpr uint32_t kPfTabs = 2, kPfNotches = 3, kPfCenter = 4, kPfFeedbackP = 6, kPfInvertP = 7, kPfTime = 8, kPfFeedbackF = 9,
                    kPfInvertF = 10, kPfFold = 17, kPfEnvAmount = 18;
 
-struct PhaserRig {
+struct ModuleRig {
   FakeTransport port;
   ViewContext ctx{port};
   std::unique_ptr<TestDriver> d;
   panel::PanelHost* host = nullptr;
   doc::DeviceId g;
-  PhaserRig() {
+  explicit ModuleRig(doc::ModuleKind kind = doc::ModuleKind::PhaserFlanger) {
     ctx.setDeviceLibrary(&devLib());
     doc::DocumentStore& st = ctx.store();
     auto run = [&](const doc::ops::EditResult& e) {
@@ -233,14 +232,14 @@ struct PhaserRig {
     const doc::TrackId t = run(doc::ops::createTrack(*st.current(), st.ids(), doc::TrackKind::Audio, {}, "Keys")).tracks.at(0);
     const doc::ModuleInfo* m = nullptr;
     for (const doc::ModuleInfo& i : doc::moduleInfos())
-      if (i.kind == doc::ModuleKind::PhaserFlanger) m = &i;
+      if (i.kind == kind) m = &i;
     REQUIRE(m != nullptr);
     g = run(doc::ops::addDevice(*st.current(), st.ids(), t, std::string(doc::kModuleItemPrefix) + std::string(m->key),
                                 doc::DeviceKind::AudioEffect)).devices.at(0);
     const doc::Device* gd = doc::findDevice(*ctx.doc(), g).device;
     REQUIRE(gd != nullptr);
     REQUIRE(gd->panel != nullptr);
-    CHECK(gd->panel->fit);
+    if (kind == doc::ModuleKind::PhaserFlanger || kind == doc::ModuleKind::AutoFilter) CHECK(gd->panel->fit);  // (PU.1 / PU.2: an Envelope fold)
     CHECK(doc::bindingsProblem(doc::findTrackPtr(*ctx.doc(), t)->devices, g, *gd->panel) == "");
     d = std::make_unique<TestDriver>(static_cast<uint32_t>(gd->panel->width * 2.0f), static_cast<uint32_t>(gd->panel->height * 2.0f), 2.0f);
     auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, g),
@@ -249,7 +248,7 @@ struct PhaserRig {
     d->tree().layoutNow();
     d->step();
   }
-  ~PhaserRig() { d->tree().setRoot(std::make_unique<Widget>()); }
+  ~ModuleRig() { d->tree().setRoot(std::make_unique<Widget>()); }
   panel::GroupPanelFace& face() const { return static_cast<panel::GroupPanelFace&>(host->face()); }
   size_t at(uint32_t id) const {
     const int32_t i = face().indexOf(id);
@@ -283,7 +282,7 @@ struct PhaserRig {
 
 TEST_CASE("PU.1 Phaser-Flanger panel (real dispatch): the mode tabs show only the mode's knobs; the Envelope fold opens "
           "(the panel grows, the sidechain shows) and its header lights while Env Amount is not 0") {
-  PhaserRig r;
+  ModuleRig r;
   const doc::DocumentStore& st = r.ctx.store();
   // Phaser: Notches, Center, Spread, Feedback, Ø; no Time.
   CHECK(r.mode() == 0);
@@ -378,7 +377,7 @@ TEST_CASE("render: panel-glyphs (PU.1: every live glyph at 0, 0.5, 1)") {
 // PU.1: the goldens — each mode folded, the Phaser open, and the header lit (Env Amount at +50 %, folded).
 TEST_CASE("render: phaser-panel (PU.1: phaser / flanger / doubler folded, phaser open, envelope lit; 2x)") {
   {
-    PhaserRig r;
+    ModuleRig r;
     checkImage("phaser-panel", r.render());
     r.clickMode(1);
     checkImage("phaser-panel-flanger", r.render());
@@ -386,15 +385,102 @@ TEST_CASE("render: phaser-panel (PU.1: phaser / flanger / doubler folded, phaser
     checkImage("phaser-panel-doubler", r.render());
   }
   {
-    PhaserRig r;
+    ModuleRig r;
     r.click(kPfFold, 0.1f, 0.5f);
     checkImage("phaser-panel-open", r.render());
   }
   {
-    PhaserRig r;
+    ModuleRig r;
     const doc::Binding* env = r.el(kPfEnvAmount).desc().binding();
     REQUIRE(env != nullptr);
     r.face().target().setOnce(*env, 0.75, "test");
     checkImage("phaser-panel-lit", r.render());
+  }
+}
+
+// PU.2 (docs/plans/PU.md "PU.2"): the modulation / space panels. Elements found by kind and a text field (or a knob by
+// its block's name), so the tests do not hang on the builders' ids.
+namespace {
+
+uint32_t idWhere(const ModuleRig& r, std::string_view kind, std::string_view field, std::string_view value) {
+  for (size_t i = 0; i < r.face().elementCount(); ++i) {
+    const doc::PanelElement& e = r.face().element(i).desc();
+    if (e.kind == kind && e.text(field, "") == value) return e.id;
+  }
+  FAIL("no " << kind << " with " << field << " = " << value);
+  return 0;
+}
+// The knob bound to the value block named `name`.
+uint32_t knobNamed(const ModuleRig& r, std::string_view name) {
+  for (size_t i = 0; i < r.face().elementCount(); ++i) {
+    const doc::PanelElement& e = r.face().element(i).desc();
+    if (e.kind != "knob" || e.binding() == nullptr) continue;
+    const doc::Device* d = doc::findDevice(*r.ctx.doc(), e.binding()->device).device;
+    if (d != nullptr && d->name == name) return e.id;
+  }
+  FAIL("no knob on " << name);
+  return 0;
+}
+
+}  // namespace
+
+TEST_CASE("PU.2 Auto Filter panel (real dispatch): the Envelope fold — folded by default (fit: shorter), a click opens "
+          "Env Amount / Attack / Release / the sidechain; Env Amount off 0 lights the folded header") {
+  ModuleRig r(doc::ModuleKind::AutoFilter);
+  const uint32_t fold = idWhere(r, "fold", "title", "Envelope");
+  const uint32_t env = knobNamed(r, "Env Amount");
+  size_t source = 0;
+  for (size_t i = 0; i < r.face().elementCount(); ++i)
+    if (r.face().element(i).desc().kind == "cablesource") source = i;
+  REQUIRE(source != 0);
+  r.face().sync();
+  const float folded = r.face().worldSize().y;
+  CHECK_FALSE(r.shown(env));
+  CHECK_FALSE(r.face().shown(source));
+  CHECK(r.shown(knobNamed(r, "Drive")));
+  const uint64_t unlit = r.el(fold).liveKey(r.face().target());
+  const size_t h0 = r.ctx.store().history().cursor();
+  r.click(fold, 0.1f, 0.5f);
+  r.face().sync();
+  CHECK(r.face().worldSize().y > folded + 50.0f);
+  CHECK(r.shown(env));
+  CHECK(r.face().shown(source));
+  CHECK(r.ctx.store().history().cursor() == h0);
+  const Rect k = r.el(env).rect();
+  const Vec2 c = r.host->transform().map({(k.x0 + k.x1) * 0.5f, (k.y0 + k.y1) * 0.5f});
+  r.d->drag(c, {c.x, c.y + 60.0f});  // down: a negative amount lights it too
+  r.d->step();
+  CHECK(r.ctx.store().history().cursor() == h0 + 1);
+  r.click(fold, 0.1f, 0.5f);
+  r.face().sync();
+  CHECK(r.face().worldSize().y == doctest::Approx(folded));
+  CHECK(r.el(fold).liveKey(r.face().target()) != unlit);
+}
+
+TEST_CASE("PU.2 Chorus-Ensemble panel (real dispatch): Vibrato (the wet alone) hides Dry/Wet; Classic shows it again") {
+  ModuleRig r(doc::ModuleKind::ChorusEnsemble);
+  const uint32_t tabs = idWhere(r, "tabs", "items", "Classic|Ensemble|Vibrato");
+  const uint32_t dryWet = knobNamed(r, "Dry/Wet");
+  CHECK(r.shown(dryWet));
+  r.click(tabs, 2.5f / 3.0f, 0.5f);
+  CHECK(r.el(tabs).selection(r.face().target()).value_or(-1.0) == 2.0);
+  CHECK_FALSE(r.shown(dryWet));
+  CHECK(r.shown(knobNamed(r, "Feedback")));
+  r.click(tabs, 0.5f / 3.0f, 0.5f);
+  CHECK(r.shown(dryWet));
+}
+
+// PU.2: the Auto Filter folded and open, the Chorus in Vibrato (the driver at the shown size, 2x).
+TEST_CASE("render: auto-filter-panel (PU.2: folded, open), chorus-panel-vibrato") {
+  {
+    ModuleRig r(doc::ModuleKind::AutoFilter);
+    checkImage("auto-filter-panel", r.render());
+    r.click(idWhere(r, "fold", "title", "Envelope"), 0.1f, 0.5f);
+    checkImage("auto-filter-panel-open", r.render());
+  }
+  {
+    ModuleRig r(doc::ModuleKind::ChorusEnsemble);
+    r.click(idWhere(r, "tabs", "items", "Classic|Ensemble|Vibrato"), 2.5f / 3.0f, 0.5f);
+    checkImage("chorus-panel-vibrato", r.render());
   }
 }
