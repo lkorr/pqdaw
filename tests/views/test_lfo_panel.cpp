@@ -5,10 +5,13 @@
 //   golden     (2x) lfo-panel-live: Triangle, synced at 1/4D, Depth 80 %, Phase 1/4, Jitter 20 %, a live dot
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
+#include <vector>
 
 #include "../support/blocks.h"
 #include "../ui/golden_check.h"
@@ -19,6 +22,7 @@
 #include "pq/ui/image.h"
 #include "pq/ui/test_driver.h"
 #include "pq/views/fake_transport.h"
+#include "pq/views/meta/meta_face.h"
 #include "pq/views/panel/group_panel_face.h"
 #include "pq/views/panel/plot_display.h"
 #include "pq/views/view_context.h"
@@ -203,6 +207,97 @@ TEST_CASE("LF.3 LFO panel: the plot draws the output as it leaves (off the curve
   panel::GroupPanelFace& h = *s.host->panelFace();
   CHECK_FALSE(h.shown(static_cast<size_t>(h.indexOf(18))));
   CHECK_FALSE(h.shown(static_cast<size_t>(h.indexOf(19))));
+}
+
+// BR21.D (ticket 2026-12-21_07-53-32): in an instrument the LFO's x and y run per voice; the plot reads their voice
+// taps (here a host's readers, as the app's FaceVoiceHub gives them) and draws one trace per voice — never their sum —
+// each inside ±1, the newest solid; a voice that ends takes its trace with it.
+namespace {
+struct FakeVoices final : VoiceTapReader {
+  std::vector<FaceVoice> voices;
+  uint64_t n = 0;
+  uint32_t read(std::span<FaceVoice> out) override {
+    const auto k = static_cast<uint32_t>(std::min(out.size(), voices.size()));
+    for (uint32_t i = 0; i < k; ++i) out[i] = voices[i];
+    for (FaceVoice& v : voices) v.sampleCount = 0;  // (the samples are news once)
+    return k;
+  }
+  uint64_t serial() const noexcept override { return n; }
+  bool live() const noexcept override { return !voices.empty(); }
+  void set(uint32_t slot, std::initializer_list<float> samples) {
+    FaceVoice* v = nullptr;
+    for (FaceVoice& w : voices)
+      if (w.slot == slot) v = &w;
+    if (v == nullptr) v = &voices.emplace_back();
+    v->slot = slot;
+    v->sampleCount = 0;
+    for (const float s : samples) v->samples[v->sampleCount++] = s;
+    v->phase = v->samples[v->sampleCount - 1];
+    ++n;
+  }
+  void drop(uint32_t slot) {
+    voices.erase(std::remove_if(voices.begin(), voices.end(), [&](const FaceVoice& v) { return v.slot == slot; }), voices.end());
+    ++n;
+  }
+};
+}  // namespace
+
+TEST_CASE("BR21.D LFO panel: per voice, one trace each (never the sum), inside the y range, the newest solid") {
+  FakeVoices xs, ys;  // (before the scene: they outlive its panel)
+  Scene s;
+  doc::Binding bx, by;
+  {
+    const doc::Panel* p = doc::findDevice(*s.ctx.doc(), s.lfo).device->panel.get();
+    for (const doc::PanelElement& e : p->elements)
+      if (e.id == doc::kLfoPlotId) bx = *e.binding(0), by = *e.binding(1);
+  }
+  REQUIRE(bx.device.valid());
+  REQUIRE(by.device.valid());
+  s.ctx.setFaceVoices([&](doc::DeviceId d, std::string_view path) -> VoiceTapReader* {
+    if (d == bx.device && path == doc::tapPath(doc::ElementTap::Voice, bx.name)) return &xs;
+    if (d == by.device && path == doc::tapPath(doc::ElementTap::Voice, by.name)) return &ys;
+    return nullptr;
+  });
+  s.show();
+  // Two voices at the top of the wave together: their sum (1.8) would leave the plot; each is drawn as it is.
+  xs.set(0, {0.20f, 0.22f, 0.24f, 0.26f});
+  ys.set(0, {0.90f, 0.92f, 0.94f, 0.95f});
+  s.d->advance(0.2);
+  xs.set(5, {0.60f, 0.62f, 0.64f});
+  ys.set(5, {-0.30f, -0.35f, -0.40f});
+  xs.set(0, {0.27f, 0.28f});
+  ys.set(0, {0.96f, 0.97f});
+  s.render();
+  s.d->advance(0.2);
+  const panel::Element& plot = s.element(doc::kLfoPlotId);
+  CHECK(panel::test::plotVoices(plot) == 2);
+  CHECK(panel::test::plotNewestVoice(plot) == 5);
+  REQUIRE(panel::test::plotVoiceDrawn(plot, 0, 0.24).has_value());
+  CHECK(*panel::test::plotVoiceDrawn(plot, 0, 0.24) == doctest::Approx(0.94).epsilon(1e-3));
+  CHECK(*panel::test::plotVoiceDrawn(plot, 0, 0.28) == doctest::Approx(0.97).epsilon(1e-3));
+  CHECK(*panel::test::plotVoiceDrawn(plot, 5, 0.62) == doctest::Approx(-0.35).epsilon(1e-3));
+  CHECK_FALSE(panel::test::plotVoiceDrawn(plot, 5, 0.24).has_value());  // a voice's trace is its own
+  for (const uint32_t slot : {0u, 5u})
+    for (double x = 0.0; x <= 1.0; x += 1.0 / 64.0)
+      if (const std::optional<double> y = panel::test::plotVoiceDrawn(plot, slot, x)) CHECK(std::fabs(*y) <= 1.0);
+  // A voice past the plot's range is held at its edge (the LFO's plot: ±1.15).
+  ys.set(0, {3.0f});
+  xs.set(0, {0.5f});
+  s.d->advance(0.2);
+  REQUIRE(panel::test::plotVoiceDrawn(s.element(doc::kLfoPlotId), 0, 0.5).has_value());
+  CHECK(*panel::test::plotVoiceDrawn(s.element(doc::kLfoPlotId), 0, 0.5) <= 1.15 + 1e-9);
+  // Voice 5 ends: its trace goes; voice 0 is the newest now.
+  xs.drop(5);
+  ys.drop(5);
+  s.d->advance(0.2);
+  CHECK(panel::test::plotVoices(s.element(doc::kLfoPlotId)) == 1);
+  CHECK(panel::test::plotNewestVoice(s.element(doc::kLfoPlotId)) == 0);
+  // No voice: the plot draws its curve again (a global LFO's plot: unchanged).
+  xs.drop(0);
+  ys.drop(0);
+  s.d->advance(0.2);
+  CHECK(panel::test::plotVoices(s.element(doc::kLfoPlotId)) == 0);
+  CHECK(panel::test::plotDrawn(s.element(doc::kLfoPlotId), 0.25).has_value());
 }
 
 TEST_CASE("render: lfo-panel-live (LF.1, 2x): Triangle, synced 1/4D, Depth 80 %, Phase 1/4, Jitter 20 %, the dot at 0.3") {

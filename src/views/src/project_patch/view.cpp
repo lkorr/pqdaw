@@ -2315,7 +2315,7 @@ void ProjectPatchView::syncModulationFocus() {
   ctx_.setModulationFocus(focusSet_);
 }
 
-bool ProjectPatchView::deleteSelection() {
+bool ProjectPatchView::deleteSelection(bool heal) {
   if (!canvas_->scene()) return false;
   const doc::Snapshot start = ctx_.doc();
   doc::Snapshot cur = start;
@@ -2333,7 +2333,9 @@ bool ProjectPatchView::deleteSelection() {
   };
   const std::vector<doc::DeviceId> devices = selectedDevices();
   if (!devices.empty()) {
-    auto e = doc::ops::deleteDevices(*cur, devices);
+    // BR21.D: Delete heals (each block's main sources joined to its main targets, as Dissolve did); Ctrl+Delete does not.
+    auto e = heal ? doc::ops::dissolveDevices(*cur, ctx_.store().ids(), ctx_.deviceLibrary(), devices)
+                  : doc::ops::deleteDevices(*cur, devices);
     if (!e) {
       ctx_.setStatus("Delete: " + e.error().message);
       return false;
@@ -3440,22 +3442,22 @@ ui::Menu* ProjectPatchView::openNodeMenu(uint32_t node, Vec2 at) {
     items.push_back(ui::MenuItem::item("Reset State", [this, d] {
       if (!ctx_.transport().resetDeviceState(d.value)) ctx_.setStatus("Reset State: nothing plays this block now.");
     }));
-    items.push_back(ui::MenuItem::item("Delete", [this, d] {
+    // BR21.D: Delete heals the path through the block (Dissolve's old job); Delete and Unwire leaves its neighbours apart.
+    items.push_back(ui::MenuItem::item("Delete", [this, d] { (void)dissolve(d); }, "Delete"));
+    items.push_back(ui::MenuItem::item("Delete and Unwire", [this, d] {
       const doc::DeviceId one[1] = {d};
       (void)apply(doc::ops::deleteDevices(*ctx_.doc(), one), "Delete Device");
-    }, "Delete"));
+    }, "Ctrl+Delete"));
     items.push_back(ui::MenuItem::item(n.active ? "Deactivate" : "Activate", [this, d] {
       const doc::DeviceId one[1] = {d};
       (void)toggleDevicesActive(one);
     }, "0"));
-    // TX.all-free: off the main path (its neighbours joined; it keeps its other cables), and dissolve (it goes, the path
-    // stays connected).
+    // TX.all-free: off the main path (its neighbours joined; it keeps its other cables).
     if (!n.offPath)
       items.push_back(ui::MenuItem::item("Take Off Path", [this, d] {
         const doc::DeviceId one[1] = {d};
         (void)takeOffPath(one);
       }));
-    items.push_back(ui::MenuItem::item("Dissolve", [this, d] { (void)dissolve(d); }, "Ctrl+Delete"));
     // T5.x-one-circuit: its band opened here, framed on this device (racks too).
     const doc::TrackId bandTrackId = patch_.bands[n.band].track;
     ui::MenuItem circuit = ui::MenuItem::item("Open in Circuit View", [this, d, bandTrackId] { (void)openCircuit(bandTrackId, d); });

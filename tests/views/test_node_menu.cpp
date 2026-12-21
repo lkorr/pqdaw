@@ -690,15 +690,15 @@ TEST_CASE("node menu: every gesture through real dispatch, animated, poisoned fr
   settle();
   CHECK(u.history() == ++h);
   const doc::DeviceId inserted = u.newest();
-  // Dissolve it (Ctrl+Delete), a frame between press and release.
+  // Dissolve it (BR21.D: Delete heals), a frame between press and release.
   {
     const uint32_t sn = u.view().scene().sceneNode[u.node(inserted)];
     const uint32_t one[1] = {sn};
     u.view().canvas().select(one, {});
     u.d.tree().setFocus(&u.view().canvas());
-    REQUIRE(u.d.keyDown(key::kDelete, mod::kCtrl) == KeyResult::Widget);
+    REQUIRE(u.d.keyDown(key::kDelete, mod::kNone) == KeyResult::Widget);
     frame();
-    u.d.keyUp(key::kDelete, mod::kCtrl);
+    u.d.keyUp(key::kDelete, mod::kNone);
     frame();
     settle();
   }
@@ -1465,7 +1465,8 @@ TEST_CASE("node menu: Z and Tab on a cable insert into the cable's group — not
   CHECK(u.device(newestVca())->group == u.lfo);
 }
 
-TEST_CASE("node menu: Shift-drag a block over a cable highlights it and splices the block in; Ctrl+Delete dissolves it") {
+TEST_CASE("node menu: Shift-drag a block over a cable highlights it and splices the block in; Delete dissolves it, "
+          "Ctrl+Delete deletes it plainly (BR21.D)") {
   Ui u;
   REQUIRE(u.view().addFreeDevice(u.keys, "module:saturator"));
   u.d.step();
@@ -1489,13 +1490,29 @@ TEST_CASE("node menu: Shift-drag a block over a cable highlights it and splices 
   CHECK(u.wired(s2, mp.out, u.util, "g"));
   CHECK(doc::findWire(*u.ctx.doc(), u.lfoWire) == nullptr);
   CHECK(checkAgainstGraph(u.pp(), *u.ctx.doc(), *u.view().lowered()) == "");
-  // Dissolve (Ctrl+Delete on the selected block): it goes; the LFO drives the gain again. One step.
+  // BR21.D: Ctrl+Delete on the selected block deletes it plainly: its cables go with it, the LFO drives nothing. One step.
   {
     const uint32_t sn = u.view().scene().sceneNode[u.node(s2)];
     const uint32_t one[1] = {sn};
     u.view().canvas().select(one, {});
     u.d.tree().setFocus(&u.view().canvas());
     u.d.press("Ctrl+Delete");
+    u.d.step();
+    u.view().sync();
+  }
+  CHECK(u.history() == h0 + 2);
+  CHECK(u.device(s2) == nullptr);
+  CHECK_FALSE(u.wired(u.lfo, "y", u.util, "g"));
+  REQUIRE(u.ctx.undo());
+  u.view().sync();
+  REQUIRE(u.device(s2) != nullptr);
+  // Dissolve (BR21.D: Delete on the selected block heals): it goes; the LFO drives the gain again. One step.
+  {
+    const uint32_t sn = u.view().scene().sceneNode[u.node(s2)];
+    const uint32_t one[1] = {sn};
+    u.view().canvas().select(one, {});
+    u.d.tree().setFocus(&u.view().canvas());
+    u.d.press("Delete");
     u.d.step();
     u.view().sync();
   }
@@ -1750,7 +1767,7 @@ struct DissolveShape {
 };
 }  // namespace
 
-// Dissolving the Arpeggiator through real dispatch (selected, Ctrl+Delete) removes it and joins the notes to the
+// Dissolving the Arpeggiator through real dispatch (selected, Delete: BR21.D) removes it and joins the notes to the
 // instrument; no other block, group member or band moves, nor on undo / redo.
 TEST_CASE("node menu: dissolve keeps every other block where it was — the path's slots shift, the blocks do not") {
   DissolveShape s;
@@ -1760,7 +1777,7 @@ TEST_CASE("node menu: dissolve keeps every other block where it was — the path
   const uint32_t one[1] = {sn};
   u.view().canvas().select(one, {});
   u.d.tree().setFocus(&u.view().canvas());
-  u.d.press("Ctrl+Delete");
+  u.d.press("Delete");
   u.d.step();
   u.view().sync();
   CHECK(u.history() == h0 + 1);

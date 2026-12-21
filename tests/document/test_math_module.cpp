@@ -492,6 +492,42 @@ TEST_CASE("MX.2 trace tap: the lowering gives the trace element one signal_tap u
   CHECK(sinks == 1);
 }
 
+// BR21.D (ticket 2026-12-21_07-53-32): the LFO's plot gets a VOICE tap of each of its two signals where they run per
+// voice (inside an instrument group), so it can draw one trace per voice instead of their sum; elsewhere none.
+TEST_CASE("BR21.D plot voice taps: an LFO in an instrument group gets a voice tap of its plot's x and y; off a voice "
+          "context, none") {
+  Doc d;
+  const PanelElement* plot = nullptr;
+  auto voiceTaps = [&](DeviceId lfo) {
+    plot = nullptr;
+    for (const PanelElement& e : d.dev(lfo).panel->elements)
+      if (e.kind == "plot") plot = &e;
+    REQUIRE(plot != nullptr);
+    REQUIRE(plot->binding(1) != nullptr);
+    std::vector<std::string> out;
+    for (const LoweredProject::MetaResource& r : d.lowered(true).metaResources)
+      if (r.request.kind == pq::meta::ResourceKind::VoiceTap) {
+        for (size_t slot = 0; slot < 2; ++slot)
+          if (r.device == plot->binding(slot)->device && r.path == tapPath(ElementTap::Voice, plot->binding(slot)->name))
+            out.push_back(r.path);
+      }
+    return out;
+  };
+  // Off any voice context (an audio track's block): the plot's trace tap only.
+  const DeviceId plain = test_blocks::addModule(d.store, d.track, "lfo", ops::kOffPath);
+  CHECK(voiceTaps(plain).empty());
+  // Inside a MIDI track's instrument group: one voice tap each for x (Wave's In) and y (the output).
+  const TrackId midi = d.edit(ops::createTrack(d.doc(), d.store.ids(), TrackKind::Midi, {}, "Keys")).tracks.at(0);
+  DeviceId group;
+  for (const DevicePtr& dv : findTrackPtr(d.doc(), midi)->devices)
+    if (isGroupDevice(*dv) && !dv->group.valid() && !group.valid()) group = dv->id;
+  REQUIRE(group.valid());
+  const DeviceId voiced = test_blocks::addModule(d.store, midi, "lfo", ops::kOffPath);
+  d.edit(ops::setDeviceGroup(d.doc(), d.store.ids(), &library(), voiced, group));
+  REQUIRE(findDevice(d.doc(), voiced).device->group == group);
+  CHECK(voiceTaps(voiced).size() == 2);
+}
+
 TEST_CASE("MX.11 the circuit area: a face of several operations has one (slot 0 the group, the letters' sides and values "
           "and Tolerance left out), on the full face and the compact one; one operation has none") {
   auto area = [](const Panel& p) -> const PanelElement* {

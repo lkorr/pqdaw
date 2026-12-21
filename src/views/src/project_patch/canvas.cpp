@@ -99,6 +99,29 @@ const Port* wireTarget(const Node& n, uint32_t i) noexcept {
   return &n.inputs[i];
 }
 
+// BR21.D: a warning's reason as tooltip lines of at most ~60 characters (broken at spaces; UTF-8 kept whole).
+std::string wrapTip(std::string_view text) {
+  constexpr size_t kLine = 60;
+  std::string out;
+  size_t col = 0;
+  for (size_t b = 0; b < text.size();) {
+    size_t e = text.find(' ', b);
+    if (e == std::string_view::npos) e = text.size();
+    const std::string_view word = text.substr(b, e - b);
+    if (col > 0 && col + 1 + word.size() > kLine) {
+      out += '\n';
+      col = 0;
+    } else if (col > 0) {
+      out += ' ';
+      ++col;
+    }
+    out += word;
+    col += word.size();
+    b = e + 1;
+  }
+  return out;
+}
+
 }  // namespace
 
 ProjectCanvas::ProjectCanvas(ProjectPatchView& view) : CircuitCanvas("patch-canvas"), view_(view) {
@@ -898,45 +921,27 @@ void ProjectCanvas::paintNodeOverlay(ui::PaintContext& ctx) {
       }
     // BR.K: a tiny "!" beside a group's port where audio stops (Port::deadEnd, from the model): above the pin, on the
     // side its cables would leave (inputs left of it, outputs right). BR20.A: the same beside an input that a cable from
-    // an instrument's In reaches but that reads no note signal (Port::notesRefused).
-    if (text)
-      for (uint32_t i = 0; i < pp.nodes.size(); ++i) {
-        const Node& n = pp.nodes[i];
-        // (An opened capsule's main ports are its terminals' sockets: drawn once, there.)
-        if (!mine(n) || !shownNode(n) || (n.group && n.groupOpen)) continue;
-        for (uint32_t side = 0; side < 2; ++side) {
-          const std::vector<Port>& ports = side == 0 ? n.inputs : n.outputs;
-          for (uint32_t k = 0; k < ports.size(); ++k) {
-            if (!ports[k].deadEnd && !(side == 0 && ports[k].notesRefused)) continue;  // BR20.A: or a note-less In cable
-            const Vec2 c = toDevice(portWorld(i, k, side == 0));
-            const int32_t bw = static_cast<int32_t>(std::round(10.0f * us)), bh = static_cast<int32_t>(std::round(12.0f * us));
-            const int32_t gap = static_cast<int32_t>(std::round(3.0f * us));
-            const int32_t x0 = side == 0 ? static_cast<int32_t>(c.x) - bw - gap : static_cast<int32_t>(c.x) + gap;
-            const ui::IRect box{x0, static_cast<int32_t>(c.y) - bh - gap, bw, bh};
-            if (!overlaps(box.toRect(), clip)) continue;
-            paint::box(dl, box, 2.0f * us, th.circuit.costBg, th.code.warning);
-            paint::text(ctx, ctx.res.uiFonts->small, box, "!", th.code.warning, ui::TextAlign::Center);
-          }
-        }
+    // an instrument's In reaches but that reads no note signal (Port::notesRefused). BR21.D: the boxes from warnMarks
+    // (the hover's too).
+    if (text) {
+      warnMarks(warnScratch_, us);
+      for (const WarnMark& m : warnScratch_) {
+        if (m.kind == WarnMark::Kind::Refused || !mine(pp.nodes[m.node]) || !overlaps(m.box.toRect(), clip)) continue;
+        paint::box(dl, m.box, 2.0f * us, th.circuit.costBg, th.code.warning);
+        paint::text(ctx, ctx.res.uiFonts->small, m.box, "!", th.code.warning, ui::TextAlign::Center);
       }
+    }
   }
   // FD.9: a "!" tag in the error colour at every input a cut cable ends on (Port::refused), from the middle level up:
   // the refusal shows on the module itself, closed or open.
-  if (level != Lod::Far && !liftPass && ctx.res.uiFonts != nullptr && ctx.res.text != nullptr && view_.context().anyWireErrors())
-    for (uint32_t i = 0; i < pp.nodes.size(); ++i) {
-      const Node& n = pp.nodes[i];
-      if (!mine(n) || !shownNode(n)) continue;
-      for (uint32_t k = 0; k < n.inputs.size(); ++k) {
-        if (!n.inputs[k].refused) continue;
-        const Vec2 c = toDevice(portWorld(i, k, true));
-        const int32_t bw = static_cast<int32_t>(std::round(14.0f * us)), bh = static_cast<int32_t>(std::round(16.0f * us));
-        const int32_t gap = static_cast<int32_t>(std::round(4.0f * us));
-        const ui::IRect box{static_cast<int32_t>(c.x) - bw - gap, static_cast<int32_t>(c.y) - bh - gap, bw, bh};
-        if (!overlaps(box.toRect(), clip)) continue;
-        paint::box(dl, box, 3.0f * us, th.code.error, th.code.error);
-        paint::text(ctx, ctx.res.uiFonts->small, box, "!", th.circuit.background, ui::TextAlign::Center);
-      }
+  if (level != Lod::Far && !liftPass && ctx.res.uiFonts != nullptr && ctx.res.text != nullptr && view_.context().anyWireErrors()) {
+    warnMarks(warnScratch_, us);
+    for (const WarnMark& m : warnScratch_) {
+      if (m.kind != WarnMark::Kind::Refused || !mine(pp.nodes[m.node]) || !overlaps(m.box.toRect(), clip)) continue;
+      paint::box(dl, m.box, 3.0f * us, th.code.error, th.code.error);
+      paint::text(ctx, ctx.res.uiFonts->small, m.box, "!", th.circuit.background, ui::TextAlign::Center);
     }
+  }
 
   // CPU cost labels (Show CPU Cost): ns per sample above each device block's right end.
   if (view_.showCosts() && level != Lod::Far && ctx.res.uiFonts != nullptr && ctx.res.text != nullptr) {
@@ -1690,6 +1695,7 @@ void ProjectCanvas::panBy(ui::Vec2 d) {
 }
 
 bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
+  hoverWarnMark(e);  // BR21.D: a warning mark's reason pops up above it
   if (e.type == ui::PointerType::Down && e.button == ui::PointerButton::Middle) return false;  // BR.AJ: the tree's pan
   ProjectPatchView& v = view_;
   const ProjectPatch& pp = v.patch();
@@ -3159,7 +3165,7 @@ bool ProjectCanvas::onKey(const ui::KeyEvent& e) {
   // TX.lane-edit: after a press in a window, the arrangement's edit chords act there (Ctrl+Shift+M, Delete, Ctrl+D …).
   if (laneFocus_ && view_.laneKey(e)) return true;
   // TX.node-menu: Esc drops a held cable; Tab opens the node menu at the pointer (over a cable: insert there); Z over a
-  // cable inserts a VCA at 1; Ctrl+Delete dissolves the selected block.
+  // cable inserts a VCA at 1.
   if (e.key == ui::key::kEscape && sticky_) {
     endMergeEdge();  // BR.AB
     sticky_ = false;
@@ -3226,25 +3232,20 @@ bool ProjectCanvas::onKey(const ui::KeyEvent& e) {
     else (void)view_.openSpawnMenu(at);
     return true;
   }
-  if (mods == ui::mod::kCtrl && (e.key == ui::key::kDelete || e.key == ui::key::kBackspace)) {
-    const std::vector<doc::DeviceId> d = view_.selectedDevices();
-    if (d.size() != 1) {
-      view_.context().setStatus("Dissolve: select one block (Ctrl+Delete)");
-      return !view_.embedded();
-    }
-    return view_.dissolve(d.front()) || !view_.embedded();
-  }
   // TMM.13-fix2 (MM review M5): an embedded canvas (a group's panel, the free rack) reports these handled only when
   // they did something, so the Device view around it still gets Delete, Ctrl+G and Ctrl+Shift+G. The main view keeps
   // them (a Delete there must never fall through to the arrangement's selection behind it).
   const bool swallow = !view_.embedded();
+  // BR21.D: Ctrl+Delete deletes the selection plainly (the blocks' cables go with them); Delete (below) heals.
+  if (mods == ui::mod::kCtrl && (e.key == ui::key::kDelete || e.key == ui::key::kBackspace))
+    return view_.deleteSelection(false) || swallow;
   // TX.orbit-ports (SPEC §15 2026-11-03): Delete with the pointer on a cable deletes that cable, selected or not (the
   // hover wins over the selection).
   if (mods == ui::mod::kNone && drag_ == Drag::None && (e.key == ui::key::kDelete || e.key == ui::key::kBackspace) &&
       hovered().kind == circuit::CanvasHit::Kind::Wire && rect().contains(pointer_))
     if (const uint32_t edge = edgeAt(pointer_); edge != kNone && view_.deleteCable(edge)) return true;
   if (mods == ui::mod::kNone && (e.key == ui::key::kDelete || e.key == ui::key::kBackspace)) {
-    if (view_.deleteSelection()) return true;
+    if (view_.deleteSelection(true)) return true;  // BR21.D: healed (each block's main sources joined to its targets)
     // MX.18: Backspace with nothing to delete: one container out (from inside a circuit area to the one around it).
     if (e.key == ui::key::kBackspace && drag_ == Drag::None && view_.leaveInterior()) return true;
     return swallow;
@@ -4434,6 +4435,110 @@ void ProjectCanvas::onFrame(double now) {
 void ProjectCanvas::onFocusChanged(bool focused) {
   CircuitCanvas::onFocusChanged(focused);
   if (!focused && drag_ == Drag::Cut) endCut(false);  // focus went elsewhere: as Esc (a gesture must not stay open)
+}
+
+// ---- BR21.D: the warning marks' tooltips --------------------------------------------------------------------------
+
+void ProjectCanvas::warnMarks(std::vector<WarnMark>& out, float us) const {
+  out.clear();
+  if (!scene()) return;
+  const ProjectPatch& pp = view_.patch();
+  const Lod level = lod();
+  const bool near = level == Lod::Near;
+  const bool errors = level != Lod::Far && view_.context().anyWireErrors();
+  if (!near && !errors) return;
+  const int32_t bw = static_cast<int32_t>(std::round(10.0f * us)), bh = static_cast<int32_t>(std::round(12.0f * us));
+  const int32_t gap = static_cast<int32_t>(std::round(3.0f * us));
+  const int32_t ew = static_cast<int32_t>(std::round(14.0f * us)), eh = static_cast<int32_t>(std::round(16.0f * us));
+  const int32_t egap = static_cast<int32_t>(std::round(4.0f * us));
+  for (uint32_t i = 0; i < pp.nodes.size(); ++i) {
+    const Node& n = pp.nodes[i];
+    if (!shownNode(n)) continue;
+    // (An opened capsule's main ports are its terminals' sockets: their marks are drawn once, there.)
+    if (near && !(n.group && n.groupOpen))
+      for (uint32_t side = 0; side < 2; ++side) {
+        const std::vector<Port>& ports = side == 0 ? n.inputs : n.outputs;
+        for (uint32_t k = 0; k < ports.size(); ++k) {
+          const bool notes = side == 0 && ports[k].notesRefused;  // BR20.A: a note-less In cable
+          if (!ports[k].deadEnd && !notes) continue;
+          const Vec2 c = toDevice(portWorld(i, k, side == 0));
+          const int32_t x0 = side == 0 ? static_cast<int32_t>(c.x) - bw - gap : static_cast<int32_t>(c.x) + gap;
+          out.push_back({ui::IRect{x0, static_cast<int32_t>(c.y) - bh - gap, bw, bh}, i, k, side == 0,
+                         ports[k].deadEnd ? WarnMark::Kind::DeadEnd : WarnMark::Kind::NotesRefused});
+        }
+      }
+    if (errors)
+      for (uint32_t k = 0; k < n.inputs.size(); ++k) {
+        if (!n.inputs[k].refused) continue;
+        const Vec2 c = toDevice(portWorld(i, k, true));
+        out.push_back({ui::IRect{static_cast<int32_t>(c.x) - ew - egap, static_cast<int32_t>(c.y) - eh - egap, ew, eh}, i, k, true,
+                       WarnMark::Kind::Refused});
+      }
+  }
+}
+
+std::string ProjectCanvas::warnTextAt(Vec2 pos, ui::IRect* box) const {
+  if (!scene() || !rect().contains(pos)) return {};
+  warnMarks(warnScratch_, tree() ? tree()->scale() : 1.0f);
+  const ProjectPatch& pp = view_.patch();
+  // (the newest drawn wins where two overlap; a few px of slack round the small box)
+  const int32_t slack = static_cast<int32_t>(std::round(2.0f * (tree() ? tree()->scale() : 1.0f)));
+  for (size_t j = warnScratch_.size(); j-- > 0;) {
+    const WarnMark& m = warnScratch_[j];
+    const ui::IRect r{m.box.x - slack, m.box.y - slack, m.box.w + 2 * slack, m.box.h + 2 * slack};
+    if (!r.contains(pos)) continue;
+    const Node& n = pp.nodes[m.node];
+    const std::vector<Port>& ports = m.input ? n.inputs : n.outputs;
+    const Port& q = ports[m.port];
+    const std::string port = q.label.empty() ? q.name : q.label;
+    std::string text;
+    switch (m.kind) {
+      case WarnMark::Kind::DeadEnd:
+        text = "Dead end";
+        if (!port.empty()) text += " (" + port + ")";
+        text += ": " + std::string((n.kind == NodeKind::Terminal ? !m.input : m.input) ? kDeadEndInputText : kDeadEndOutputText);
+        break;
+      case WarnMark::Kind::NotesRefused: text = "No note signal" + (port.empty() ? std::string() : " (" + port + ")") + ": " + std::string(doc::kNotesRefusal); break;
+      case WarnMark::Kind::Refused: {
+        for (const Edge& e : pp.edges)
+          if (e.to == m.node && e.toPort == m.port && e.typeError && e.wire.valid())
+            if (const std::string* why = view_.context().wireError(e.wire)) {
+              text = n.title + ": input not played \xE2\x80\x94 " + *why;
+              break;
+            }
+        if (text.empty()) text = n.title + ": input not played (its cable was refused)";
+        break;
+      }
+    }
+    if (box != nullptr) *box = m.box;
+    return wrapTip(text);
+  }
+  return {};
+}
+
+void ProjectCanvas::hideWarnTip() {
+  if (warnTip_.empty()) return;
+  ui::OverlayLayer* layer = ui::OverlayLayer::of(*this);
+  if (layer != nullptr && layer->tooltipVisible() && layer->tooltipText() == warnTip_) layer->hideTooltip();  // (only ours)
+  warnTip_.clear();
+}
+
+void ProjectCanvas::hoverWarnMark(const ui::PointerEvent& e) {
+  if (e.type == ui::PointerType::Leave || e.type == ui::PointerType::Down || e.type == ui::PointerType::Wheel || drag_ != Drag::None) {
+    hideWarnTip();
+    return;
+  }
+  if (e.type != ui::PointerType::Move) return;
+  ui::IRect box;
+  std::string text = warnTextAt(e.pos, &box);
+  ui::OverlayLayer* layer = ui::OverlayLayer::of(*this);
+  // (the overlay hides every tooltip on a press anywhere: ours is shown only while the overlay still shows it)
+  const bool shown = !warnTip_.empty() && layer != nullptr && layer->tooltipVisible() && layer->tooltipText() == warnTip_;
+  if (shown && text == warnTip_) return;
+  hideWarnTip();
+  if (text.empty() || layer == nullptr) return;
+  layer->showTooltipAbove(text, box);
+  warnTip_ = std::move(text);
 }
 
 ui::InfoText ProjectCanvas::info() const {

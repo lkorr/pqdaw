@@ -799,7 +799,7 @@ EditResult insertOnPath(const Project& p, IdSource& ids, DeviceId device, uint32
 // (invalid: its own) at `slot` (counted with it in its old place, as the list shows it). `lib` names the main ports of
 // wires drawn by name (null: kMainPort ends only).
 EditResult moveOnPath(const Project& p, IdSource& ids, const DeviceLibrary* lib, DeviceId device, TrackId track, uint32_t slot);
-// Dissolve (the circuit's Ctrl+Delete, the Device view's Delete): removes the devices, each first joining every wire into
+// Dissolve (the circuit's and the Device view's Delete: BR21.D): removes the devices, each first joining every wire into
 // its main input to every wire out of its main output (so a path through it stays connected; its other wires go with
 // it). A device without a main input or output simply goes.
 EditResult dissolveDevices(const Project& p, IdSource& ids, const DeviceLibrary* lib, std::span<const DeviceId> devices);

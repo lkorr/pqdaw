@@ -413,6 +413,11 @@ std::vector<PanelTap> panelTaps(const Panel& p) {
     const ElementTap k = elementTap(e.kind);
     // MX.2: a trace element (several signals on one time base) is one tap of them all.
     if (std::vector<std::pair<DeviceId, std::string>> traces = elementTraces(e); !traces.empty()) {
+      // BR21.D: a plot's x and y per voice too (PanelTap::perVoice: lowered only where they run per voice).
+      if (e.kind == "plot")
+        for (size_t slot = 0; slot < 2; ++slot)
+          if (const Binding* b = e.binding(slot); b != nullptr && b->kind == BindingKind::Signal && b->device.valid() && !b->name.empty())
+            out.push_back(PanelTap{b->device, b->name, ElementTap::Voice, {}, true});
       out.push_back(PanelTap{e.binding(0)->device, e.binding(0)->name, ElementTap::Signal, std::move(traces)});
       continue;
     }
@@ -427,7 +432,8 @@ std::vector<PanelTap> panelTaps(const Panel& p) {
     if (a.device != b.device) return a.device < b.device;
     if (a.kind != b.kind) return a.kind < b.kind;
     if (a.port != b.port) return a.port < b.port;
-    return a.traces < b.traces;
+    if (a.traces != b.traces) return a.traces < b.traces;
+    return a.perVoice < b.perVoice;
   });
   out.erase(std::unique(out.begin(), out.end()), out.end());
   return out;

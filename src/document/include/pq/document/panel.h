@@ -293,11 +293,16 @@ enum class ElementTap : uint8_t { None, Voice, Signal };
 ElementTap elementTap(std::string_view kind) noexcept;
 // The name path a tap is requested under: "#voice:<port>" / "#signal:<port>" (no meta path starts with '#').
 std::string tapPath(ElementTap kind, std::string_view port);
+// BR21.D: a "plot" also asks for a VOICE tap of each of its two signals (`perVoice`): lowered only where the signal runs
+// per voice (an instrument group's LFO), so the plot draws one trace per sounding voice from them (never the voices'
+// sum its trace tap carries there); elsewhere nothing is lowered for them. Requested under tapPath(Voice, port) like an
+// "orbit"'s (one voice tap per output, shared).
 struct PanelTap {
   DeviceId device;
   std::string port;
   ElementTap kind = ElementTap::None;
   std::vector<std::pair<DeviceId, std::string>> traces;  // MX.2: a trace tap's further signals (slot 1, 2); else empty
+  bool perVoice = false;  // BR21.D: a Voice tap lowered only in a voice context
   friend bool operator==(const PanelTap&, const PanelTap&) = default;
 };
 // MX.2: the further signals of a trace element (slots 1, 2 while slot 0 is a Signal too; empty: not a trace element),

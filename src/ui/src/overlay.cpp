@@ -261,8 +261,17 @@ void OverlayLayer::arrange(LayoutPass& pass) {
   }
   if (tooltip_) {
     const ISize sz = tooltip_->contentExtent({vp.w, vp.h});
-    const IRect a{static_cast<int32_t>(std::lround(tooltipPos_.x)), static_cast<int32_t>(std::lround(tooltipPos_.y)), 0, 0};
-    pass.place(*tooltip_, placeRect(vp, a, Placement::AtPoint, sz));
+    if (tooltipAbove_) {  // BR21.D: centred above the anchor, a few px clear of it; below it when there is no room
+      const IRect& a = *tooltipAbove_;
+      const int32_t gap = tree() ? tree()->uiScale().px(4) : 4;
+      int32_t y = a.y - gap - sz.h;
+      if (y < vp.y) y = a.bottom() + gap;
+      const int32_t x = a.x + a.w / 2 - sz.w / 2;
+      pass.place(*tooltip_, placeRect(vp, IRect{x, y, 0, 0}, Placement::Free, sz));
+    } else {
+      const IRect a{static_cast<int32_t>(std::lround(tooltipPos_.x)), static_cast<int32_t>(std::lround(tooltipPos_.y)), 0, 0};
+      pass.place(*tooltip_, placeRect(vp, a, Placement::AtPoint, sz));
+    }
   }
 }
 
@@ -333,8 +342,15 @@ void OverlayLayer::onTimer(uint32_t id) {
 void OverlayLayer::showTooltip(std::string_view text, Vec2 p) {
   hideTooltip();
   tooltipPos_ = p;
+  tooltipAbove_.reset();
+  tooltipText_ = text;
   tooltip_ = &addChild(std::make_unique<TooltipWidget>(std::string(text)));
   tooltip_->markDirty();
+}
+
+void OverlayLayer::showTooltipAbove(std::string_view text, IRect anchor) {
+  showTooltip(text, {static_cast<float>(anchor.x), static_cast<float>(anchor.y)});
+  tooltipAbove_ = anchor;
 }
 
 void OverlayLayer::hideTooltip() {

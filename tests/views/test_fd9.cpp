@@ -10,6 +10,8 @@
 //     on its band, Open in Circuit View leave every module closed; Open Group opens exactly that one
 #include <doctest/doctest.h>
 
+#include <algorithm>
+
 #include "lanes_face_fixture.h"
 #include "pq/document/commands.h"
 #include "pq/ui/overlay.h"
@@ -217,6 +219,33 @@ TEST_CASE("matrix on a stereo cable: fanned out (BR.Z2); a refused input shows o
   u.d.step();
   CHECK(std::string(u.view().canvas().info().title) == "Matrix: input not played");
   CHECK(std::string(u.view().canvas().info().body) == why);
+  {  // BR21.D: the "!" on its input, hovered through the window, pops the reason up above it
+    ProjectCanvas& cv = u.view().canvas();
+    std::vector<ProjectCanvas::WarnMark> list;
+    cv.warnMarks(list, u.d.tree().scale());
+    const ProjectCanvas::WarnMark* mark = nullptr;
+    for (const ProjectCanvas::WarnMark& m : list)
+      if (m.kind == ProjectCanvas::WarnMark::Kind::Refused) mark = &m;
+    REQUIRE(mark != nullptr);
+    const ui::IRect box = mark->box;
+    const Vec2 c{static_cast<float>(box.x) + 0.5f * static_cast<float>(box.w), static_cast<float>(box.y) + 0.5f * static_cast<float>(box.h)};
+    REQUIRE(cv.rect().contains(c));
+    u.d.move(c);
+    u.d.step();
+    ui::OverlayLayer* layer = ui::OverlayLayer::of(cv);
+    REQUIRE(layer != nullptr);
+    REQUIRE(layer->tooltipVisible());
+    std::string flat(layer->tooltipText());
+    std::replace(flat.begin(), flat.end(), '\n', ' ');
+    CHECK(flat.rfind("Matrix: input not played", 0) == 0);
+    CHECK(flat.find(why) != std::string::npos);
+    const ui::Widget* tip = layer->find("tooltip");
+    REQUIRE(tip != nullptr);
+    CHECK(tip->rect().bottom() <= box.y);
+    u.d.move(u.at(tap, {4.0f, 4.0f}));
+    u.d.step();
+    CHECK_FALSE(layer->tooltipVisible());
+  }
   // Its menu offers the wrap; the Delay Tap's (no N) does not.
   u.d.click(u.at(tap, {4.0f, 4.0f}), mod::kNone, PointerButton::Right);
   u.d.step();

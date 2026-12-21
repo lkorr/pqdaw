@@ -1964,6 +1964,16 @@ struct CircuitCanvas::Impl final : FaceHost {
     const Hosted& h = faces[static_cast<size_t>(i)];
     return h.face->hitTest(localOf(h, self.toWorld(d)), s() * h.scale) >= 0;
   }
+  // BR21.D: whether device point d is on a face's PARAM control (Face::paramAt: a knob, a slider, a value box — what a
+  // cable plugs into): a modulated control stays a control, so the plug of the cable driving it (drawn on it) yields to
+  // it there — a press turns the control, never picks the plug or drags the block (ticket 2026-12-21_08-09-44).
+  bool onFaceParam(Vec2 d) const {
+    if (!facesShown) return false;
+    const int32_t i = faceUnder(d);
+    if (i < 0 || lifted(faces[static_cast<size_t>(i)].node)) return false;
+    const Hosted& h = faces[static_cast<size_t>(i)];
+    return !h.face->paramAt(localOf(h, self.toWorld(d))).empty();
+  }
   // The hit radii (world units): the rope (4 px, or the tube's half width and a pixel), a plug.
   float cableReach() const noexcept { return std::max(4.0f * uiScale(), 0.5f * cableWidth() + uiScale()) / s(); }
   float plugReach() const noexcept { return std::max(6.0f * uiScale(), 1.3f * cableWidth()) / s(); }
@@ -2440,8 +2450,9 @@ CanvasHit CircuitCanvas::hitTest(Vec2 d) const noexcept {
     }
   if (best.kind != CanvasHit::Kind::None) return best;
   // TX.cables: drawn over the blocks, so before them: the simulated rope within 4 px (or the tube's half width); over a
-  // face's control only a cable's plug (a press there goes to the control).
-  if (!m.cables.empty()) {
+  // face's control only a cable's plug (a press there goes to the control); BR21.D: over a face's param control (what a
+  // cable drives) not even the plug — the control is hit.
+  if (!m.cables.empty() && !m.onFaceParam(d)) {
     const bool control = m.onFaceControl(d);
     float dist = 0.0f;
     if (const uint32_t cw = m.cableAt(w, control ? m.plugReach() : m.cableReach(), control, dist); cw != UINT32_MAX)
@@ -4630,9 +4641,12 @@ bool CircuitCanvas::facePointer(const ui::PointerEvent& e) {
         // TX.cables: a press on a cable's plug is the cable's, not the control's under it.
         // TX.orbit-ports: a floating panel is over the cables too.
         // MD.4: and a control's modulation ring (a thin band round the control the plug sits on: on a small control the
-        // plug covered all of it); the plug's middle, off the ring, still picks the cable up.
+        // plug covered all of it); the plug's middle, off the ring, still picks the cable up. BR21.D: but a left press on
+        // a param control (Face::paramAt) is the control's, plug or not: a modulated control stays a control (a plug on a
+        // slider's thumb took the press, and the block was dragged instead).
         if (const int32_t i = m.faceUnder(e.pos);
-            i >= 0 && (m.popupUnder(e.pos) >= 0 || m.cableEndAt(e.pos) == UINT32_MAX || faceDepthAt(e.pos))) {
+            i >= 0 && (m.popupUnder(e.pos) >= 0 || m.cableEndAt(e.pos) == UINT32_MAX || faceDepthAt(e.pos) ||
+                       (e.button == ui::PointerButton::Left && m.onFaceParam(e.pos)))) {
           Face& f = *m.faces[static_cast<size_t>(i)].face;
           const FacePointer fp = m.pointerOf(i, e, K::Down);
           if (before >= 0 && before != i) m.blurFace(before);

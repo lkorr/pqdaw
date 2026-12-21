@@ -92,8 +92,9 @@
 //                               one VCA takes them all and feeds the port (insertVcaAtPort); without cables, nothing.
 //                Shift-drag     a block with a main input and output dragged with Shift held over a cable highlights it;
 //                               releasing splices the block in (as an insert does; a chain block onto its own chain moves).
-//                Ctrl+Delete    dissolves the selected block (it needs a main input and output): it goes, and what fed its
+//                Delete         (BR21.D) deletes the selected blocks HEALED (dissolveDevices): each goes, and what fed its
 //                               main input is wired to what its main output fed (a chain device: the chain closes up).
+//                Ctrl+Delete    (BR21.D) deletes the selection plainly: the blocks' cables go with them.
 //                Ctrl-release   a cable released with Ctrl held connects and keeps a new cable from the same source on the
 //                               pointer (no button held): each click wires one more target (Ctrl+click keeps going, a plain
 //                               click ends, Esc drops it).
@@ -250,6 +251,23 @@ public:
   ui::Cursor cursorAt(ui::Vec2 pos) const override;
   // The status message a wire dropped at `pos` would be refused with (nullptr: it would be made, or nothing happens).
   const char* wireRefusal(ui::Vec2 pos) const;
+  // BR21.D: the WARNING MARKS — the "!" drawn beside a port: a group's dead end (Port::deadEnd) or an input a note-less
+  // In cable reaches (Port::notesRefused), in the warning colour at the near level; an input a refused cable ends on
+  // (Port::refused), in the error colour from the middle level up. Each says its reason in a tooltip popped ABOVE it
+  // while the pointer rests on it (no delay: OverlayLayer::showTooltipAbove), hidden when it leaves or on a press. The
+  // marks' boxes (device px) are worked out by one function for the paint and the hover.
+  struct WarnMark {
+    enum class Kind : uint8_t { DeadEnd, NotesRefused, Refused };
+    ui::IRect box;
+    uint32_t node = 0, port = 0;
+    bool input = true;
+    Kind kind = Kind::DeadEnd;
+  };
+  void warnMarks(std::vector<WarnMark>& out, float us) const;
+  // The reason of the mark under device point `pos` ("" none) and its box.
+  std::string warnTextAt(ui::Vec2 pos, ui::IRect* box = nullptr) const;
+  // (tests) the text of the warning tooltip shown now ("" none).
+  const std::string& warnTipShown() const noexcept { return warnTip_; }
   // WI.3: whether the cable being drawn from an output, dropped at `pos` onto an input pin, a face's / panel's control or
   // a mixer, joins ends whose DECLARED types clash (doc::declaredWireClash; wireRefusal then refuses with its text).
   doc::WireClash typeClashAt(ui::Vec2 pos) const;
@@ -545,6 +563,11 @@ private:
   uint32_t bypassAt(ui::Vec2 pos) const;
   bool bypassShown(uint32_t node, LaneRect& out) const;
   uint32_t bypassHover_ = kNone;
+  // BR21.D: the warning mark's tooltip (its text while shown) and the hover that keeps it.
+  std::string warnTip_;
+  mutable std::vector<WarnMark> warnScratch_;  // (warnMarks' list: reused, no allocation per paint / move)
+  void hoverWarnMark(const ui::PointerEvent& e);
+  void hideWarnTip();
   // FD.5 / FD.10 / FD.11: a press on a lane tab (select, on / off, its menu).
   bool laneTabPointer(const ui::PointerEvent& e);
   void paintLaneTabs(ui::PaintContext& ctx, uint32_t capsule);  // FD.13: the stacks of the modules in `capsule` (kNone: top level)
@@ -1018,7 +1041,9 @@ public:
   bool moveToTrack(std::span<const doc::DeviceId> devices, doc::TrackId toTrack, std::span<const graph::Point2> at);
   bool toggleDevicesActive(std::span<const doc::DeviceId> devices);
   // The canvas selection: devices removed, modulation wires removed, sends to −∞, routes to Sends Only; one step.
-  bool deleteSelection();
+  // BR21.D: `heal` (Delete) removes the devices as dissolve does — what fed a block's main input is wired to what its
+  // main output fed, so the path through it stays connected; without (Ctrl+Delete) their cables simply go with them.
+  bool deleteSelection(bool heal = true);
   bool toggleMute(doc::TrackId track);
   bool solo(doc::TrackId track, bool additive);
   // Value gestures (one store gesture each: begin … set* … end).
@@ -1182,7 +1207,7 @@ public:
   std::vector<doc::WireId> cablesInto(uint32_t node, uint32_t port) const;
   // Shift-splice: `device` (a main input and output) into the cable.
   bool spliceIntoEdge(doc::DeviceId device, uint32_t edge);
-  // Ctrl+Delete: `device` goes, its main input's sources wired to its main output's targets.
+  // Delete (BR21.D; the node menu's Delete): `device` goes, its main input's sources wired to its main output's targets.
   bool dissolve(doc::DeviceId device);
   // The menus: spawn at device point `at` (wired by `link`; its filter from the link), or insert on `edge`.
   circuit::NodeMenu* openSpawnMenu(ui::Vec2 at, const SpawnLink& link = {});
