@@ -229,6 +229,7 @@ pq_add_test(pq_tests_playback PERF SHARDS 4  # T5.12: the 60-s clip render (perf
     app/test_spectrogram_link.cpp  # TX.spectrogram: the Spectrogram through the link (its tap, RtScope, a feed's columns, pass-through)
     app/test_module_latency.cpp  # BR17.G: an impulse through every stock effect module: no hidden latency
     app/test_rt_audit_modules.cpp  # SW.B5: every stock module + preset on the chaos pool under RtScope + the SW.B4 trap: no violations, finite
+    app/test_br21b.cpp  # BR21.B: the strip (Mix + OS on every group: zero cost at defaults, the Mix law, aligned dry, every stock module, under folds)
     app/test_br21a.cpp  # BR21.A: audio / LFO tickets (late-play tone, Phaser at audio rate, saw sweep, rates to 0, synced LFO while stopped, delays from 0)
     app/test_fx2.cpp  # FX.2: Chorus-Ensemble, Phaser-Flanger, EQ Three (notches, comb, flatness, kills)
     app/test_lfo_idle.cpp  # LF.2: an unwired LFO's ops are watched (cost nothing unseen)

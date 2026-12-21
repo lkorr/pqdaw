@@ -526,17 +526,17 @@ TEST_CASE("PU.2 Auto Filter panel (real dispatch): the Envelope fold — folded 
   CHECK(r.el(fold).liveKey(r.face().target()) != unlit);
 }
 
-TEST_CASE("PU.2 Chorus-Ensemble panel (real dispatch): Vibrato (the wet alone) hides Dry/Wet; Classic shows it again") {
+TEST_CASE("PU.2 Chorus-Ensemble panel (real dispatch): Vibrato keeps Feedback; no Dry/Wet knob (BR21.B: the strip's Mix)") {
   ModuleRig r(doc::ModuleKind::ChorusEnsemble);
   const uint32_t tabs = idWhere(r, "tabs", "items", "Classic|Ensemble|Vibrato");
-  const uint32_t dryWet = knobNamed(r, "Dry/Wet");
-  CHECK(r.shown(dryWet));
+  for (size_t i = 0; i < r.face().elementCount(); ++i) {
+    const doc::PanelElement& e = r.face().element(i).desc();
+    const doc::Device* d = e.binding() != nullptr ? doc::findDevice(*r.ctx.doc(), e.binding()->device).device : nullptr;
+    CHECK_FALSE((e.kind == "knob" && d != nullptr && (d->name == "Dry/Wet" || doc::isGroupMixBlock(*d))));
+  }
   r.click(tabs, 2.5f / 3.0f, 0.5f);
   CHECK(r.el(tabs).selection(r.face().target()).value_or(-1.0) == 2.0);
-  CHECK_FALSE(r.shown(dryWet));
   CHECK(r.shown(knobNamed(r, "Feedback")));
-  r.click(tabs, 0.5f / 3.0f, 0.5f);
-  CHECK(r.shown(dryWet));
 }
 
 // PU.2: the Auto Filter folded and open, the Chorus in Vibrato (the driver at the shown size, 2x).

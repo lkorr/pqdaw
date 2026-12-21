@@ -5709,3 +5709,20 @@ Choice: (a) for now (most reversible; the total CPU is what the rule asks about 
 - Choice: (a) — texts typed in lower case keep working and keep their case; an assigned name always wins over the
   input of the same spelling (`f = …` hides nothing but itself: `F` still reads the input). E is never an input (an
   unassigned e / E is "not defined"); y and z stay the output and the delay operator.
+
+## Q?-BR21.B-a · What the universal strip leaves out (BR21.B)
+- Context: the strip (Mix + OS) is on every group face that has a panel. The Mix lowering is generic (lower.h "Group
+  Mix"). Which groups get a Mix block is decided per module, by the builder calling `Kit::mix`.
+- Left out, and why:
+  (1) The Wavetable's own `os` (Auto / 2× … 16×) stays. It is the engine's anti-aliasing region round its live read,
+  and a group region cannot contain it (lower.h "Oversampled groups"). Removing it would lose the Auto setting.
+  (2) Round faces (Phase Accumulator, a Math op's round face) get no strip. Their OS stays in the group's context menu.
+  (3) A user group without a panel gets no strip yet. It draws as a mini circuit, not a panel; Mix needs a Mix block
+  inside it, and no gesture creates one yet.
+  (4) Chorus Vibrato no longer forces Mix to 100 %. Its old default stays 50 %, so Vibrato now needs Mix at 100 %.
+  (5) The Convolution's dry / wet is now linear (it was equal power), like every other module.
+  (6) No Mix on the VCA (not built with Kit), the analysers (Envelope Follower, Transient Detector, Tuner), the lane
+  utilities or the sources.
+- Options: (a) as above; (b) a "make Mix" gesture on a panel-less user group's strip (it creates the block);
+  (c) fold the Wavetable's os into the strip (needs region nesting).
+- Choice: (a) for now; (b) is the natural next step.

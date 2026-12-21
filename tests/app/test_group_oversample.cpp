@@ -480,18 +480,22 @@ TEST_CASE("TX.group-oversample: a member with an oversample region of its own (t
   CHECK(std::isfinite(peakOf(r)));
 }
 
-TEST_CASE("TX.group-oversample: the EQ and the EQ Band panels carry an Oversample menu bound to their group's setting") {
+TEST_CASE("TX.group-oversample: the EQ and the EQ Band faces carry an Oversample menu bound to their group's setting "
+          "(BR21.B: the strip's OS, not their panels')") {
   for (const bool whole : {true, false}) {
     IdSource ids;
     const BlockSet set = whole ? eqBlocks(ids) : eqBandBlocks(ids);
     const Device& g = *set.devices.front();
     REQUIRE(g.panel != nullptr);
-    int found = 0;
     for (const PanelElement& e : g.panel->elements)
+      for (const Binding& b : e.bindings) CHECK_FALSE((b.kind == BindingKind::Setting && b.name == kGroupOversample));
+    const Panel face = withStrip(*g.panel, g.id, DeviceId{});
+    int found = 0;
+    for (const PanelElement& e : face.elements)
       for (const Binding& b : e.bindings)
         if (b.kind == BindingKind::Setting && b.device == g.id && b.name == kGroupOversample) {
           CHECK(e.kind == "menu");
-          CHECK(e.text("items", "") == kOversampleItems);
+          CHECK(e.text("items", "") == kStripOsItems);
           ++found;
         }
     CHECK(found == 1);

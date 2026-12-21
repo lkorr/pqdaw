@@ -112,8 +112,11 @@ FoldLayout foldLayout(const Panel& p, const std::function<bool(const PanelElemen
   out.height = p.height;
   out.width = p.width;
   std::vector<size_t> folds;
-  for (size_t i = 0; i < p.elements.size(); ++i)
+  float stripTop = p.height;  // BR21.B: the last section ends at the strip
+  for (size_t i = 0; i < p.elements.size(); ++i) {
     if (p.elements[i].kind == kFoldKind) folds.push_back(i);
+    if (p.elements[i].number(kStripField, 0.0) == 1.0) stripTop = std::min(stripTop, p.elements[i].y - kStripPad);
+  }
   if (folds.empty()) return out;
   out.folds = true;
   std::stable_sort(folds.begin(), folds.end(), [&](size_t a, size_t b) { return p.elements[a].y < p.elements[b].y; });
@@ -127,7 +130,7 @@ FoldLayout foldLayout(const Panel& p, const std::function<bool(const PanelElemen
   std::vector<Band> bands;
   for (size_t k = 0; k < folds.size(); ++k) {
     const PanelElement& f = p.elements[folds[k]];
-    const float end = k + 1 < folds.size() ? p.elements[folds[k + 1]].y : std::max(p.height, f.y + f.h);
+    const float end = k + 1 < folds.size() ? p.elements[folds[k + 1]].y : std::max(stripTop, f.y + f.h);
     bands.push_back({f.id, f.y, f.y + f.h, std::max(f.y + f.h, end), !open(f)});
   }
   const auto bandOf = [&](double id) -> int32_t {
@@ -171,6 +174,8 @@ FoldLayout foldLayout(const Panel& p, const std::function<bool(const PanelElemen
     const PanelElement& e = p.elements[i];
     if (e.kind == kFoldKind) {
       if (const int32_t k = bandOf(e.id); k >= 0) out.hidden[i] = bands[static_cast<size_t>(k)].gone ? 1 : 0;
+    } else if (e.number(kStripField, 0.0) == 1.0) {
+      // BR21.B: the strip is in no section (shown; moved up with the bottom)
     } else if (const int32_t own = bandOf(e.number(kFoldSectionField, 0.0)); own >= 0) {  // SM.11: owned by name
       const Band& b = bands[static_cast<size_t>(own)];
       out.hidden[i] = b.closed || b.gone ? 1 : 0;
@@ -190,6 +195,57 @@ FoldLayout foldLayout(const Panel& p, const std::function<bool(const PanelElemen
   // Fit: only what hidden elements alone reach is taken off the right (the panel's own margin kept).
   if (p.fit && right < all - 0.5f) out.width = std::clamp(p.width - (all - right), 1.0f, std::max(1.0f, p.width));
   return out;
+}
+
+Panel withStrip(const Panel& p, DeviceId group, DeviceId mixBlock) {
+  // A ROUND face (its first element a circle: the Phase Accumulator, a Math op's face) keeps its shape: no strip (its
+  // group's Oversample stays in the group's context menu).
+  if (!p.elements.empty() && p.elements.front().kind == "shape" && p.elements.front().text("shape", "") == "circle") return p;
+  Panel q = p;
+  const float top = p.height, width = std::max(p.width, kStripOsW + 16.0f);
+  q.width = width;
+  q.height = p.height + kStripH;
+  uint32_t id = 0;
+  for (PanelElement& e : q.elements) {
+    id = std::max(id, e.id);
+    // A background covering the panel (its plate) covers the strip too.
+    if (e.x <= 0.5f && e.y <= 0.5f && e.w >= p.width - 0.5f && e.h >= p.height - 0.5f && e.kind == "shape") {
+      e.w = std::max(e.w, width);
+      e.h += kStripH;
+    }
+  }
+  const float osX = width - 8.0f - kStripOsW;
+  PanelElement os;
+  os.id = id + 2;
+  os.kind = "menu";
+  os.x = osX;
+  os.y = top + kStripPad;
+  os.w = kStripOsW;
+  os.h = kStripH - 2.0f * kStripPad;
+  os.bindings.push_back(settingBinding(group, std::string(kGroupOversample)));
+  os.setField(styleText("items", std::string(kStripOsItems)));
+  os.setField(styleNumber(std::string(kStripField), 1.0));
+  if (mixBlock.valid()) {
+    PanelElement mix;
+    mix.id = id + 1;
+    mix.kind = "slider";
+    mix.x = 8.0f;
+    mix.y = top + kStripPad;
+    mix.w = std::max(8.0f, osX - 6.0f - 8.0f);
+    mix.h = kStripH - 2.0f * kStripPad;
+    mix.bindings.push_back(controlBinding(mixBlock, std::string(kValueParam)));
+    mix.setField(styleText("orientation", "horizontal"));
+    mix.setField(styleText("label", "Mix"));
+    mix.setField(styleNumber(std::string(kStripField), 1.0));
+    q.elements.push_back(std::move(mix));
+  }
+  q.elements.push_back(std::move(os));
+  return q;
+}
+
+Panel facePanel(const Track& t, const Device& g) {
+  const Device* mix = groupMixBlockOf(t, g.id);
+  return withStrip(g.panel ? *g.panel : Panel{}, g.id, mix != nullptr ? mix->id : DeviceId{});
 }
 
 Status checkPanel(const Panel& p) {

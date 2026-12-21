@@ -1129,7 +1129,7 @@ PanelWindow::PanelWindow(ViewContext& ctx, doc::DeviceId group, Hooks hooks) : W
   blank->height = kNewPanelH;
   empty_ = blank;
   // The panel: the document's (or the editor's preview, or the empty panel), bound to the document.
-  GroupPanelFace::Source docSource = docPanelSource(ctx, group);
+  GroupPanelFace::Source docSource = docPanelSource(ctx, group, false);  // (BR21.B: the editor edits the panel alone)
   PanelWindow* self = this;
   auto source = [self, docSource]() -> doc::PanelPtr {
     if (self->preview_) return self->preview_;

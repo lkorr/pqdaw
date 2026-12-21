@@ -8,27 +8,27 @@ patch Midi4 {
   out out : real audio global stereo
 
   _n0 = 0
-  d245 = GroupNotes(d49)
+  d246 = GroupNotes(d49)
   _n2 = voice.gate
   _n9 = !_n2
   _n11 = _n2 || !d46.done
   _n13 = 1
   _n14 = _n11 ? _n13 : max(z1(_n14) - 200 / sr, _n0)
-  d52 = Group(voice_sum(d245 * _n14), d123)
+  d52 = Group(voice_sum(d246 * _n14), d123)
   d46 = meta_envelope__d46__fdabef852246f95f()
   d49 = meta_wavetable__d49__5ee2e01df3755c0d(d46)
-  d53 = Value(_n141)
-  d54 = Value(_n141)
-  d55 = Value(_n141)
+  d53 = Value(_n142)
+  d54 = Value(_n142)
+  d55 = Value(_n142)
   d56 = Value()
-  d57 = Value(_n141)
+  d57 = Value(_n142)
   d58 = Value()
-  d59 = Value(_n141)
+  d59 = Value(_n142)
   d60 = Value()
   d61 = Value()
-  d62 = Value(_n141)
+  d62 = Value(_n142)
   d63 = Value(1)
-  d64 = Value(_n141)
+  d64 = Value(_n142)
   d65 = Value(0.5)
   d66 = Atom_mul(d53, d65)
   _n36 = -0
@@ -89,21 +89,22 @@ patch Midi4 {
   d121 = Atom_gain(d109, d120, start: 1)
   d122 = Atom_gain_add(d121, d110, d118, start: 1)
   d123 = Atom_pack(d116, d122)
-  _n103 = 0.002
-  _n107 = volume <= -70 ? _n0 : db_to_gain(volume)
-  _n109 = min(_n13, _n13 - pan)
-  _n111 = min(_n13, _n13 + pan)
-  _n116 = mute < 0.5
-  _n118 = _n116 ? sendGate : _n0
-  _n119 = _n107 * (_n116 ? gate : _n0)
-  _n125 = _n107 * _n118
-  _n141 = 0
+  d124 = Value()
+  _n104 = 0.002
+  _n108 = volume <= -70 ? _n0 : db_to_gain(volume)
+  _n110 = min(_n13, _n13 - pan)
+  _n112 = min(_n13, _n13 + pan)
+  _n117 = mute < 0.5
+  _n119 = _n117 ? sendGate : _n0
+  _n120 = _n108 * (_n117 ? gate : _n0)
+  _n126 = _n108 * _n119
+  _n142 = 0
   done = !_n11 && _n14 <= _n0
-  out = gain(d52, (_n109 * _n119, _n111 * _n119), _n103)
+  out = gain(d52, (_n110 * _n120, _n112 * _n120), _n104)
 
-  export post = gain(d52, (_n109 * _n125, _n111 * _n125), _n103)
-  export pre = gain(d52, (_n109 * _n118, _n111 * _n118), _n103)
-  export meter = gain(d52, (_n109 * _n107, _n111 * _n107), _n103)
+  export post = gain(d52, (_n110 * _n126, _n112 * _n126), _n104)
+  export pre = gain(d52, (_n110 * _n119, _n112 * _n119), _n104)
+  export meter = gain(d52, (_n110 * _n108, _n112 * _n108), _n104)
 
 }
 

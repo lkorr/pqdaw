@@ -225,14 +225,14 @@ TEST_CASE("FD.6 Reverb: the catalogue entry, the modules of every preset and N, 
       REQUIRE(phases.has_value());
       CHECK(phases->shape == SpreadShape::Random);
       CHECK(phases->seed == pv.phaseSeed);
-      // One delay line and one shelf on the lane cable, the predelay, the dry / wet.
+      // One delay line and one shelf on the lane cable, the predelay (BR21.B: the dry / wet is the strip's Mix: no gain_add).
       std::map<std::string, uint32_t> atoms;
       for (const Device* x : groupMembers(findDevice(d.doc(), g).track->devices, g))
         if (x->group == g && isAtomDevice(*x)) ++atoms[std::string(atomDeviceName(*x))];
       CHECK(atoms["delay_cubic"] == 1);
       CHECK(atoms["svf"] == 1);
       CHECK(atoms["delay_fade"] == 1);
-      CHECK(atoms["gain_add"] == 1);
+      CHECK(atoms["gain_add"] == 0);
       CHECK(atoms["phasor"] == 1);
       CHECK(atoms["sine"] == 1);
       CHECK(atoms["exp"] == 2);
@@ -254,7 +254,7 @@ TEST_CASE("FD.6 Reverb: the catalogue entry, the modules of every preset and N, 
         if (e.kind == "knob") ++knobs;
         if (e.kind == "reverbpreset" || e.kind == "lanecount") ++chips;
       }
-      CHECK(knobs == 6);
+      CHECK(knobs == 5);  // (BR21.B: Mix is the strip's)
       CHECK(chips == 2);
       // On the track's path every cable lowers, and no lane cable reaches the mixer.
       d.checkWiresLive();
