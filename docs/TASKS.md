@@ -1368,3 +1368,12 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [x] **PU.1 👁 Phaser-Flanger panel: knobs per mode, Envelope / sidechain fold, general live knob icons** (w1) *(merged; knobs per mode, Envelope fold with lit indicator, glyph table pq/views/panel/glyphs.h: knob / toggle / tab icons; not checked live)*
 - [x] **PU.2 👁 The same for modulation / space modules: Chorus, Auto Pan, Auto Filter, EQ Three, Delay, Reverb, Convolution, Imager, LFO** (w1, after PU.1) *(merged; Auto Filter Envelope fold (shared envelopeFold), Chorus Vibrato hides Dry/Wet, icons on Chorus / Auto Pan / Auto Filter / Convolution; EQ Three, Delay, Reverb, Imager, LFO: nothing applied; not checked live)*
 - [x] **PU.3 👁 The same for dynamics / drive modules: Compressor, Limiter, Envelope Follower, Saturator, Transient, Utility, Wavetable** (w2, after PU.1) *(merged; Sidechain fold (lit) on Compressor / Envelope Follower / Transient Detector, panels narrower; Utility Mono hides Width + M/S; icons on Compressor, Limiter, Saturator, Utility; Saturator / Limiter nothing to hide; Wavetable, Operator, EQ, Multiband skipped; not checked live)*
+
+## BR21 · Bug batch 2026-12-21 (plan docs/plans/BR21.md; lanes w1 A → B → E → G, w2 D → F → C)
+- [ ] **BR21.A Audio / LFO bugs: late-playback 20 Hz tone, Phaser explodes at audio-rate LFO, saw LFO sounds twice as fast, LFO rates reach 0 Hz, synced LFO runs while stopped, delay times from 0 ms** (tickets 00-39-42, 07-52-37, 07-55-54, 08-07-43, 08-22-05, 08-19-03, 08-24-47)
+- [ ] **BR21.B Universal Mix + OS strip on every module (zero cost at defaults); per-module dry/wet and os removed** (tickets 07-58-27, 08-02-07)
+- [ ] **BR21.C Math language: full identifiers, explicit `*`, no built-in pi / e, no auto-capitalising; impulse view traced waveform + zoom** (tickets 08-53-43, 08-44-01)
+- [ ] **BR21.D Delete heals (Ctrl+Delete plain), hover reason on every "!", Wavetable modulated slider drags, poly LFO display per voice within ±1** (tickets 08-27-21, 08-08-20, 08-09-44, 07-53-32)
+- [ ] **BR21.E 👁 Panels: Utility Width greyed + layout, Lowpass filter compact, Chorus Ensemble compact** (tickets 08-04-22, 08-14-48, 08-23-42)
+- [ ] **BR21.F Tuning menu as a floating, collapsible window with learnable / automatable continuous values; MIDI learn ±10 % range bug** (ticket 08-29-01)
+- [ ] **BR21.G Sidechain from earlier in the same chain; sidechain input is a cable port** (ticket 08-20-42)
