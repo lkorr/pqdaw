@@ -300,6 +300,17 @@ std::optional<ProjectLink::ControlTarget> ProjectLink::controlTarget(const doc::
 // Scale state and a remapped controller starts afresh.
 void ProjectLink::controlDescs(const doc::Project& p, std::vector<engine::LiveControlDesc>& out) {
   out.clear();
+  // BR21.F (ticket 2026-12-21_08-29-01): what each mapping's controller last wrote survives the rebuild. Every tuning
+  // param write republishes the routes (a region hint moved with the generator needs a new table), and a rebuilt entry
+  // that forgot it took the controller's own move for a move "elsewhere" (syncControlPositions): Pickup re-armed at a
+  // document position the audio thread had already passed — the knob locked after a few percent, near equalized at
+  // every crossing.
+  struct Followed {
+    float lastSeen, followed;
+    double value;
+  };
+  std::map<uint32_t, Followed> followed;
+  for (const ControlEntry& e : controls_) followed[e.tag] = {e.lastSeen, e.followed, e.followedValue};
   controls_.clear();
   std::map<std::string, std::pair<uint32_t, std::shared_ptr<engine::ControlState>>> states;
   for (const doc::ControlMapping& m : doc::controlMappingsOf(p)) {
@@ -342,6 +353,11 @@ void ProjectLink::controlDescs(const doc::Project& p, std::vector<engine::LiveCo
     e.slot = c.param;
     e.tag = c.tag;
     e.state = c.state;
+    if (const auto f = followed.find(e.tag); f != followed.end()) {  // BR21.F: the same mapping (its state kept)
+      e.lastSeen = f->second.lastSeen;
+      e.followed = f->second.followed;
+      e.followedValue = f->second.value;
+    }
     controls_.push_back(std::move(e));
     if (sources != 0) out.push_back(std::move(c));
   }
@@ -351,6 +367,7 @@ void ProjectLink::controlDescs(const doc::Project& p, std::vector<engine::LiveCo
 void ProjectLink::syncControlPositions(const doc::Project& p) {  // UI thread
   for (ControlEntry& e : controls_) {
     float pos = 0.0f;
+    double value = 0.0;
     if (e.target.kind == doc::ParamKind::DeviceParam) {
       const doc::Device* d = doc::findDevice(p, doc::DeviceId{e.target.owner}).device;
       const graph::Patch* callee = d != nullptr ? devices_->patchOf(*d) : nullptr;
@@ -359,17 +376,28 @@ void ProjectLink::syncControlPositions(const doc::Project& p) {  // UI thread
       while (v < callee->nodeCount() && (callee->node(v).kind != graph::NodeKind::Param || callee->nodeName(v) != e.param)) ++v;
       if (v == callee->nodeCount()) continue;
       pos = static_cast<float>(doc::paramPosition(*d, e.param, callee->paramDecl(v)));
+      value = pos;
     } else {  // MM.1: its position on its lane's law
       if (!doc::paramTargetExists(p, e.target)) continue;
-      pos = static_cast<float>(views::displayNorm(e.display, views::currentParamValue(p, e.target, devices_.get())));
+      value = views::currentParamValue(p, e.target, devices_.get());
+      pos = static_cast<float>(views::displayNorm(e.display, value));
     }
     if (pos == e.lastSeen) continue;
     e.lastSeen = pos;
     // Moved by something else than the controller: takeover starts again from there. (MM.1: a param the document
-    // keeps in units comes back through its law, so the controller's own move is compared within a hair.)
+    // keeps in units comes back through its law, so the controller's own move is compared within a hair. BR21.F: in
+    // value — the law may have moved with it — within a hair of its span.)
+    const double hair = e.target.kind == doc::ParamKind::DeviceParam
+                            ? 1e-4
+                            : 1e-4 * std::max(1e-9, std::fabs(views::displayValue(e.display, 1.0) - views::displayValue(e.display, 0.0)));
+    if (!std::isnan(e.followedValue) && std::fabs(value - e.followedValue) <= hair) {
+      e.followed = pos;  // the controller's own move, as the (possibly new) law shows it
+      continue;
+    }
     if (std::fabs(pos - e.followed) > 1e-4f || std::isnan(e.followed)) {
       e.state->external.store(pos, std::memory_order_relaxed);
       e.state->gen.fetch_add(1, std::memory_order_release);
+      ++controlRearms_;
     }
   }
 }
@@ -409,6 +437,7 @@ bool ProjectLink::pollControls() {  // UI thread
     // MM.1: a device param takes its knob position; any other param its value on its lane's law.
     const double value = e->target.kind == doc::ParamKind::DeviceParam ? static_cast<double>(f.position)
                                                                        : views::displayValue(e->display, f.position);
+    e->followedValue = value;  // BR21.F
     const std::optional<doc::Command> cmd = doc::ops::paramValueCommand(*store->current(), e->target, e->param, value);
     if (!cmd) continue;
     const Status st = store->dispatchCoalescing(*cmd, 0x5650390000000000ull | controlGesture_);

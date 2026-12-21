@@ -5,6 +5,7 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <memory>
 #include <string>
@@ -285,11 +286,13 @@ TEST_CASE("look: the MOS wheel moves by its title band and reopens where it was 
   f.d.tree().layoutNow();
   const IRect r0 = w->rect();
   const Vec2 grab{static_cast<float>(r0.x + r0.w / 2), static_cast<float>(r0.y + 8)};
-  f.d.drag(grab, {grab.x - 150.0f, grab.y + 60.0f}, 6);
+  // (BR21.F: kept inside the panels: a move down only as far as their bottom)
+  const int32_t dy = std::max(0, std::min(60, f.d.find("main/body")->rect().bottom() - r0.bottom()));
+  f.d.drag(grab, {grab.x - 150.0f, grab.y + static_cast<float>(dy)}, 6);
   f.d.tree().layoutNow();
   const IRect r1 = w->rect();
   CHECK(r1.x == r0.x - 150);
-  CHECK(r1.y == r0.y + 60);
+  CHECK(r1.y == r0.y + dy);
   REQUIRE(MosWheelPopover::rememberedPosition().has_value());
   w->cancel();
   f.d.step();

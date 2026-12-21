@@ -38,6 +38,8 @@
 #include "pq/ui/gpu.h"
 #include "pq/ui/image.h"
 #include "pq/ui/test_driver.h"
+#include "pq/views/arrangement/arrangement.h"
+#include "pq/views/arrangement/automation.h"
 #include "pq/views/fake_transport.h"
 #include "pq/views/mos_wheel/mos_chart.h"
 #include "pq/views/mos_wheel/mos_circle.h"
@@ -817,7 +819,8 @@ TEST_CASE("mos wheel (TU.3): a chip's menu picks a named tuning or a New Tuning;
   CHECK(w.tuningOf(w.a1)->edo()->n() == 19u);
 }
 
-TEST_CASE("mos wheel: Esc during a drag restores where it started; Revert; Esc, Enter and a press outside close") {
+TEST_CASE("mos wheel: Esc during a drag restores where it started; Revert; Esc, Enter and x close; a press outside "
+          "leaves it open (BR21.F)") {
   Wheel w;
   const doc::Snapshot before = w.ctx.doc();
   const size_t h0 = w.history();
@@ -859,9 +862,13 @@ TEST_CASE("mos wheel: Esc during a drag restores where it started; Revert; Esc, 
     CHECK(w.popover() == nullptr);
     CHECK(w.history() == h0 + 3);
     CHECK(w.tuningOf(w.a1)->edo()->n() == 31u);
-    // Opening and closing without a change records nothing; a press outside closes.
+    // Opening and closing without a change records nothing. BR21.F: a press outside leaves the floating window open
+    // (it reaches what is under it); its x closes it.
     (void)w.openFromChip();
     w.d.click({40.0f, 880.0f});
+    w.d.step();
+    REQUIRE(w.popover() != nullptr);
+    w.d.click(w.d.center("overlay/mos-wheel/close"));
     w.d.step();
     CHECK(w.popover() == nullptr);
     CHECK(w.history() == h0 + 3);
@@ -1246,3 +1253,85 @@ TEST_CASE("render: mos-circle-lit (5L 2s, four notes sounding in their frequency
 TEST_CASE("render: mos-wheel-popover (clip wheel over the roll preview) matches the golden image") { checkGolden("mos-wheel-popover"); }
 
 TEST_CASE("render: mos-wheel-popover at 150 % UI scale matches the golden image") { checkGolden("mos-wheel-popover", 1.5f, "-1.5x"); }
+
+// BR21.F (ticket 2026-12-21_08-29-01): the wheel is a floating window — the app under it keeps working (a press on the
+// clip view's chip area, a control-bar toggle), it folds to its circle and back from its title bar, it follows the
+// document while not dragged, and its hardness slider maps and automates as the tuning block's: in MIDI Map mode a
+// press picks the Generator (nothing moves), its right-click menu offers Show Automation and MIDI Learn. Real dispatch.
+TEST_CASE("mos wheel (BR21.F): a floating window — outside presses keep it; folds to the circle; follows the document; "
+          "the slider maps and automates") {
+  Wheel w;
+  MosWheelPopover::forgetPosition();
+  MosWheelPopover& p = w.openFromChip();
+  REQUIRE(p.chooseMos({5, 2}, 696.0));
+  w.d.step();
+  // A press on the app under it (the arrangement's empty area) reaches it and leaves the window open.
+  const IRect r0 = p.rect();
+  w.d.click({static_cast<float>(r0.right()) + 40.0f, static_cast<float>(r0.y) + 40.0f});
+  w.d.step();
+  REQUIRE(w.popover() == &p);
+  // Fold: the circle alone (no chart, header or footer), the window its size; unfold: as it was.
+  w.d.click(w.d.center("overlay/mos-wheel/collapse"));
+  w.d.tree().layoutNow();
+  CHECK(p.collapsed());
+  CHECK_FALSE(p.chart().visible());
+  CHECK_FALSE(w.d.find("overlay/mos-wheel/header")->visible());
+  CHECK_FALSE(w.d.find("overlay/mos-wheel/footer")->visible());
+  const float sc = w.d.tree().scale();
+  CHECK(p.rect().w == static_cast<int32_t>(std::lround(MosWheelPopover::kCompactWidth * sc)));
+  CHECK(p.rect().h == static_cast<int32_t>(std::lround(MosWheelPopover::kCompactHeight * sc)));
+  CHECK(p.circle().rect().w > 0);
+  CHECK(p.rect().contains({static_cast<float>(p.circle().rect().x + p.circle().rect().w / 2),
+                           static_cast<float>(p.circle().rect().y + p.circle().rect().h / 2)}));
+  w.d.click(w.d.center("overlay/mos-wheel/collapse"));
+  w.d.tree().layoutNow();
+  CHECK_FALSE(p.collapsed());
+  CHECK(p.chart().visible());
+  CHECK(p.rect().w == r0.w);
+  CHECK(p.rect().h == r0.h);
+  // It follows the document (a controller or a lane moving the Generator elsewhere): the circle shows it.
+  const std::optional<doc::ParamRef> gen = p.generatorRef();
+  REQUIRE(gen.has_value());
+  REQUIRE(w.ctx.store().dispatch(doc::SetTuningParam{doc::TuningId{gen->owner}, doc::ParamKind::MosGenerator, 705.0}).ok());
+  w.d.step();
+  REQUIRE(p.circle().selection().has_value());
+  CHECK(p.circle().selection()->generatorCents == doctest::Approx(705.0).epsilon(1e-6));
+  CHECK(p.draft().mos()->generator == doctest::Approx(705.0).epsilon(1e-6));
+  // MIDI Map mode: a press on the slider picks the Generator; nothing moves.
+  const size_t h0 = w.history();
+  w.ctx.setMidiMapMode(true);
+  w.d.step();
+  const IRect sl = p.circle().geometry().slider;
+  const Vec2 mid{static_cast<float>(sl.x) + 0.2f * static_cast<float>(sl.w), static_cast<float>(sl.y) + 0.5f * static_cast<float>(sl.h)};
+  w.d.click(mid);
+  w.d.step();
+  REQUIRE(w.ctx.midiMapTarget().has_value());
+  CHECK(w.ctx.midiMapTarget()->ref == *gen);
+  CHECK(w.history() == h0);
+  CHECK(p.draft().mos()->generator == doctest::Approx(705.0).epsilon(1e-6));
+  w.ctx.setMidiMapMode(false);
+  w.d.step();
+  // The slider's right-click: Show Automation and MIDI Learn.
+  w.d.click(mid, mod::kNone, PointerButton::Right);
+  w.d.step();
+  Menu* m = nullptr;
+  for (size_t i = w.shell->overlay().childCount(); i-- > 0 && m == nullptr;) m = dynamic_cast<Menu*>(&w.shell->overlay().child(i));
+  REQUIRE(m != nullptr);
+  bool automation = false, learn = false;
+  for (const MenuItem& it : m->items()) {
+    automation = automation || it.label == "Show Automation";
+    learn = learn || it.label.find("MIDI Learn") != std::string::npos;
+  }
+  CHECK(automation);
+  CHECK(learn);
+  views::test::clickMenuItem(w.d, w.shell->overlay(), "Show Automation");
+  w.d.step();
+  w.d.step();
+  auto* arr = dynamic_cast<ArrangementView*>(w.d.find("main/body/top/track-area/arrangement"));
+  REQUIRE(arr != nullptr);
+  const std::vector<doc::ParamRef> shown = arr->automation().shownLanes(w.trackA);  // the Generator's lane, to automate
+  CHECK(std::find(shown.begin(), shown.end(), *gen) != shown.end());
+  REQUIRE(w.popover() == &p);  // still open
+  p.cancel();
+  w.d.step();
+}

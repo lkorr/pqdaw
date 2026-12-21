@@ -5676,3 +5676,11 @@ Choice: (a) for now (most reversible; the total CPU is what the rule asks about 
   module changes the signal (the Matrix's mix and ±1 guard); (c) only on Hz-unit knobs.
 - Choice: (a), on any knob (the ±1 normalisation of a Hz signal is wrong for every knob, not only Hz ones). A cable
   straight from the In (a declared pitch) keeps BR.AL's keytracking law. Reversible: wire_depth.cpp defaultLaw only.
+
+## Q?-BR21.F-a · Default takeover for a new MIDI mapping
+- Context: ticket 2026-12-21_08-29-01 — after a fresh learn the knob "locked for a few seconds". That is Pickup (the
+  default since VP.9): nothing moves until the controller reaches the param's position. The re-arm bug that made it
+  lock again at every move is fixed (BR21.F); the first pickup remains.
+- Options: keep Pickup (Live's default, no jumps); default to Scale (Live's Value Scaling: moves at once, converges);
+  None (jumps).
+- Choice: kept Pickup (most reversible; the takeover menu / mapping list switch it per mapping).

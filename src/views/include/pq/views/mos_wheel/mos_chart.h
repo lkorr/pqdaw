@@ -313,6 +313,7 @@ private:
   std::string infoTitle_, infoBody_;
 
   mutable Stats stats_;  // mutable: layout runs lazily from const geometry queries
+  bool liveOpen_ = false;  // BR21.F: a Live step was sent and no Commit / Cancel since (a drag back to its start commits)
 };
 
 }  // namespace pq::views

@@ -279,6 +279,7 @@ void MosChart::clearSelection() {
 }
 
 void MosChart::emit(MosGesture g) {
+  liveOpen_ = g == MosGesture::Live;  // BR21.F: a drag that sent a Live step always ends with a Commit
   if (onChange_) onChange_(selection_, g);
 }
 
@@ -995,7 +996,7 @@ bool MosChart::onPointer(const PointerEvent& e) {
       const Drag d = drag_;
       drag_ = Drag::None;
       if (d == Drag::Pending) handleClick(e.pos);
-      if (d == Drag::Generator && selection_ != pressSelection_) emit(MosGesture::Commit);
+      if (d == Drag::Generator && (selection_ != pressSelection_ || liveOpen_)) emit(MosGesture::Commit);
       if (d == Drag::Scrollbar || d == Drag::Generator) markDirty();
       updateHover(e.pos, true);
       return d != Drag::None;
@@ -1031,7 +1032,7 @@ void MosChart::onCaptureLost() {
   // The capture ended without a release (window lost focus): a generator drag keeps its value, as on release.
   const Drag d = drag_;
   drag_ = Drag::None;
-  if (d == Drag::Generator && selection_ != pressSelection_) emit(MosGesture::Commit);
+  if (d == Drag::Generator && (selection_ != pressSelection_ || liveOpen_)) emit(MosGesture::Commit);
 }
 
 IRect MosChart::thumbRect() const noexcept {

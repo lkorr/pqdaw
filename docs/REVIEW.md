@@ -4624,3 +4624,15 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - LFO in an instrument (poly): the display draws one trace per sounding voice — the newest solid, the others dotted and
   faded, a dot each — never the voices' sum, always inside the plot. No golden shows it (needs a running engine).
 - Not checked in the live app.
+
+## 2026-12-21 · BR21.F 👁 Tuning wheel as a floating window; MIDI-learned generator full range
+- The MOS wheel (Ctrl+Shift+W, a tuning chip) is a floating window like Circuit / the piano roll: clicks on the app
+  under it work and leave it open; title bar moves it, edges resize; "–" in its title bar folds it to the MOS circle
+  alone, "+" unfolds. × / Done / Esc (while focused) / Ctrl+Shift+W close it. It follows the document (a controller or
+  lane moving the generator shows on its slider).
+- Its hardness slider (the Generator) is MIDI-mappable (MIDI Map mode: click the slider; or right-click → MIDI Learn) and
+  automatable (right-click → Show Automation), with the mapping mark as on the tuning block. Discrete choices stay clicks.
+- MIDI-learned generator now follows the knob over the whole collapsed – equalized – collapsed span (it re-armed Pickup
+  at every move and locked near where it was picked up). Pickup itself still waits until the knob reaches the slider's
+  position once — that is the "locked for a few seconds" at the start; set Takeover None/Scale if unwanted.
+- Goldens moved: mos-wheel-popover(.png, -1.5x): the window's title bar. Not checked in the live app.

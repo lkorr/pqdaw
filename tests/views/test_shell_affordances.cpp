@@ -260,7 +260,7 @@ TEST_CASE("shell affordances: tunings panel, colour palette and preferences") {
   CHECK(f.over(close) == Cursor::Pointer);
 }
 
-TEST_CASE("shell affordances: the MOS wheel popover's title band moves it; chart and circle parts") {
+TEST_CASE("shell affordances: the MOS wheel's title bar moves it, its edges resize it (BR21.F); chart and circle parts") {
   Fixture f;
   const doc::TuningId main = f.ctx.doc()->tunings->front()->id;
   MosWheelPopover* p = openMosWheel(f.shell->overlay(), f.ctx, TuningTarget::forMain(main));
@@ -268,12 +268,14 @@ TEST_CASE("shell affordances: the MOS wheel popover's title band moves it; chart
   REQUIRE(p->chooseMos({5, 2}, 696.0));
   f.d.tree().layoutNow();
   const IRect r = p->rect();
-  CHECK(f.at({static_cast<float>(r.x + 3), static_cast<float>(r.y + 3)}) == Cursor::Move);
-  CHECK(f.at({static_cast<float>(r.x + 3), static_cast<float>(r.bottom() - 3)}) == Cursor::Arrow);
+  // BR21.F: a floating window — its title bar moves it, its edges and corners resize it.
+  CHECK(f.at({static_cast<float>(r.x + 40), static_cast<float>(r.y + 13)}) == Cursor::Move);
+  CHECK(f.at({static_cast<float>(r.x + 2), static_cast<float>(r.bottom() - 2)}) == Cursor::ResizeNESW);
+  CHECK(f.at({static_cast<float>(r.x + 40), static_cast<float>(r.bottom() - 30)}) == Cursor::Arrow);
   // Moving keeps the cursor and moves the popover.
-  f.d.down({static_cast<float>(r.x + 3), static_cast<float>(r.y + 3)});
-  CHECK(f.at({static_cast<float>(r.x + 43), static_cast<float>(r.y + 23)}) == Cursor::Move);
-  f.d.up({static_cast<float>(r.x + 43), static_cast<float>(r.y + 23)});
+  f.d.down({static_cast<float>(r.x + 40), static_cast<float>(r.y + 13)});
+  CHECK(f.at({static_cast<float>(r.x + 80), static_cast<float>(r.y + 33)}) == Cursor::Move);
+  f.d.up({static_cast<float>(r.x + 80), static_cast<float>(r.y + 33)});
   f.d.tree().layoutNow();
   CHECK(p->rect().x == r.x + 40);
   MosWheelPopover::forgetPosition();
