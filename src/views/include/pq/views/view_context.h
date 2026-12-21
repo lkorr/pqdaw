@@ -44,6 +44,7 @@
 #include "pq/document/store.h"
 #include "pq/ui/actions.h"
 #include "pq/ui/keymap_file.h"
+#include "pq/ui/theme_parts.h"
 #include "pq/views/computer_keyboard.h"
 #include "pq/views/export/export_port.h"
 #include "pq/views/transport_port.h"
@@ -273,6 +274,9 @@ struct ViewPrefs {
   // TH.1 (Preferences → Display → Look → Theme): the chrome theme's preset id (pq/ui/theme.h themePresets; "slate" is
   // the default file). A change reaches the host through ViewContext::setThemeApplier.
   std::string theme = "slate";
+  // BR20.E (Look → Palette, Knobs, Cables, Group Frames, Background, Extras): parts chosen apart from the preset (none:
+  // the preset as it is). Choosing a preset clears them.
+  ui::ThemeParts themeParts;
   bool operator==(const ViewPrefs&) const = default;
 };
 
@@ -718,8 +722,9 @@ public:
   void setViewPrefs(const ViewPrefs& p);  // T8.1: a new macroPreset is loaded (an error: the status line, the old keys stay)
   void setViewPrefsListener(std::function<void(const ViewPrefs&)> fn) { viewPrefsListener_ = std::move(fn); }
   // TH.1: the host that owns the scene textures switches the chrome theme (loads the preset, swaps PaintResources::theme,
-  // invalidates the tree). setViewPrefs calls it when ViewPrefs::theme changes; setThemeApplier itself does not.
-  using ThemeApplier = std::function<void(std::string_view presetId)>;
+  // invalidates the tree). setViewPrefs calls it when ViewPrefs::theme or themeParts change (BR20.E: the preset with the
+  // parts over it, ui::loadThemeChoice); setThemeApplier itself does not.
+  using ThemeApplier = std::function<void(std::string_view presetId, const ui::ThemeParts& parts)>;
   void setThemeApplier(ThemeApplier fn) { themeApplier_ = std::move(fn); }
   // What file.new / file.open / file.save / file.saveAs do: ask about unsaved changes, pick a path, then call the
   // explicit-path functions above. `then` runs after a successful operation (e.g. quit after "save and quit").

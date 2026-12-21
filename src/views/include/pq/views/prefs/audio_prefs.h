@@ -80,6 +80,9 @@
 //
 //   │ Display │ Look                                                             │
 //   │         │   Theme                     [Slate ▾]                            │
+//   │         │   Palette                   [Slate ▾]                            │
+//   │         │   Knobs / Cables / Group Frames / Background   [Arc ▾] …         │
+//   │         │   Extras                    [Chips][LED Digits][Medallions][Hazard] │
 //   │         │ Animation                                                        │
 //   │         │   Meter & Visualiser Rate   [30 Hz][60 Hz]                       │
 //   │         │ Windows                                                          │
@@ -89,6 +92,11 @@
 // PR.1: Windows → Clip Editor is ViewPrefs::floatingClipEditor (pq/views/piano_roll/clip_window.h); CW.1: Circuit is
 // ViewPrefs::floatingCircuit (pq/views/project_patch/circuit_window.h).
 // TH.1: Look → Theme is ViewPrefs::theme (a pq/ui/theme.h preset id); the host applies it (ViewContext::setThemeApplier).
+// BR20.E: the rows under it choose the theme's parts on their own (ViewPrefs::themeParts, pq/ui/theme_parts.h): Palette
+// (the colours of a preset), Knobs, Cables, Group Frames, Background (TH.2 style flags) and Extras (TH.3: chip plates,
+// LED digits, medallions, hazard stripes, each on or off). Each shows what is drawn now (the preset's value unless
+// chosen). Picking a preset in Theme sets every part; a part changed afterwards keeps the others and Theme reads
+// "<preset> (modified)" (an extra last item). A part set back to the preset's value is no longer a change.
 //
 // VP.7: a Plugins tab (with a ViewContext holding a PluginScanPort; pq/views/prefs/plugin_prefs.h): the scan's
 // folders (Add Folder… / Remove), Rescan with its progress, the failed files with their reason and Retry, and each
@@ -108,6 +116,7 @@
 //
 // UI thread only (the port's methods are UI-thread calls; the app marshals device work to its own thread).
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -462,6 +471,12 @@ public:
   ui::Toggle* circuitCell(size_t i) const noexcept { return i < 2 ? circuit_[i] : nullptr; }
   // TH.1: the Display tab's Theme chooser (themePresets order; null without a context).
   ui::Dropdown* themeChooser() const noexcept { return theme_; }
+  // BR20.E: the parts: Palette (themePresets order), a style part's chooser (Knob, Cable, Frame, Background: its values
+  // in the enum's order; null for the Extras parts) and an Extras cell (Device, Readout, Collapsed, Trim; null for the
+  // others).
+  ui::Dropdown* paletteChooser() const noexcept { return palette_; }
+  ui::Dropdown* styleChooser(ui::ThemeStylePart p) const noexcept { return styleChooser_[static_cast<size_t>(p)]; }
+  ui::Toggle* extraCell(ui::ThemeStylePart p) const noexcept { return extraCell_[static_cast<size_t>(p)]; }
   // OS.1: the Project tab's Feedback-Loop Oversampling chooser (doc::kLoopOversampleChoices order: Off, ×2 … ×16;
   // null without a context). It shows the open project's setting and dispatches doc::SetLoopOversample.
   ui::Dropdown* loopOversampleChooser() const noexcept { return loopOversample_; }
@@ -552,6 +567,12 @@ private:
   ui::Toggle* clipEditor_[2] = {nullptr, nullptr};  // PR.1
   ui::Toggle* circuit_[2] = {nullptr, nullptr};     // CW.1
   ui::Dropdown* theme_ = nullptr;  // TH.1
+  ui::Dropdown* palette_ = nullptr;  // BR20.E
+  std::array<ui::Dropdown*, ui::kThemeStyleParts> styleChooser_{};
+  std::array<ui::Toggle*, ui::kThemeStyleParts> extraCell_{};
+  std::string presetStyleOf_;  // the preset whose style presetStyle_ holds (loaded once per preset)
+  std::array<uint8_t, ui::kThemeStyleParts> presetStyle_{};
+  void setStylePart(ui::ThemeStylePart part, uint8_t value);
   ui::Label* projectTab_ = nullptr;  // OS.1
   ui::Widget* projectPage_ = nullptr;
   ui::Dropdown* loopOversample_ = nullptr;

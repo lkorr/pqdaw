@@ -25,6 +25,7 @@
 #include "pq/core/result.h"
 #include "pq/ui/color.h"
 #include "pq/ui/text.h"
+#include "pq/ui/theme_parts.h"
 #include "pq/ui/ui_scale.h"
 
 namespace pq::ui {
@@ -245,6 +246,15 @@ std::span<const ThemePreset> themePresets() noexcept;
 const ThemePreset& themePreset(std::string_view id) noexcept;
 // assetsDir()/themes/<file> of themePreset(id).
 std::string themePresetPath(std::string_view id);
+
+// --- theme parts (BR20.E; ThemeParts: pq/ui/theme_parts.h) ------------------------------------------------------
+// A part's value in `s` (its enum as a number) / set it (out of range: unchanged).
+uint8_t themeStyleValue(const Theme::Style& s, ThemeStylePart part) noexcept;
+void setThemeStyleValue(Theme::Style& s, ThemeStylePart part, uint8_t value) noexcept;
+// `preset` with `parts` over it: the palette's everything but its style (null: the preset's own), then the overrides.
+Theme combineTheme(const Theme& preset, const Theme* palette, const ThemeParts& parts);
+// Loads preset `presetId` (and the palette's preset when the parts name another one) and combines them.
+Result<Theme> loadThemeChoice(std::string_view presetId, const ThemeParts& parts);
 
 // --- contrast (WCAG 2.x) --------------------------------------------------------------------------------
 // fg composited over bg when fg is translucent (bg's own alpha is ignored).

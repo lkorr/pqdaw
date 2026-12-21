@@ -805,11 +805,78 @@ void PreferencesWindow::buildDisplayTab(Widget& body) {
                     "shows at once and is kept for the next start.");
     theme_->onChange = [this](int32_t i) {
       const auto presets = ui::themePresets();
-      if (i < 0 || static_cast<size_t>(i) >= presets.size()) return;
+      if (i < 0 || static_cast<size_t>(i) >= presets.size()) return;  // ("… (modified)": what is shown)
       ViewPrefs p = ctx_->viewPrefs();
       p.theme = std::string(presets[static_cast<size_t>(i)].id);
+      p.themeParts = {};  // BR20.E: a preset sets every part
       ctx_->setViewPrefs(p);
+      updateDisplay();
     };
+  }
+  // BR20.E: the theme's parts, each on its own over the preset.
+  {
+    auto& pr = row(page, "palette", "Palette");
+    std::vector<std::string> names;
+    for (const ui::ThemePreset& t : ui::themePresets()) names.emplace_back(t.name);
+    palette_ = &pr.add<Dropdown>("chooser", std::move(names), 0);
+    palette_->setWidth(Length::fixed(140));
+    palette_->setInfo("Palette", "The colours of the window, from any theme, with the theme's other parts kept (knobs, "
+                                 "cables, frames, background, extras). Text stays legible: the colours come as a set.");
+    palette_->onChange = [this](int32_t i) {
+      const auto presets = ui::themePresets();
+      if (i < 0 || static_cast<size_t>(i) >= presets.size()) return;
+      ViewPrefs p = ctx_->viewPrefs();
+      const std::string_view id = presets[static_cast<size_t>(i)].id;
+      p.themeParts.palette = id == ui::themePreset(p.theme).id ? std::string() : std::string(id);
+      ctx_->setViewPrefs(p);
+      updateDisplay();
+    };
+  }
+  struct PartRow {
+    const char* name;
+    const char* label;
+    ui::ThemeStylePart part;
+    std::vector<std::string> values;  // shown names, the enum's order
+    const char* info;
+  };
+  const PartRow parts[] = {
+      {"knobs", "Knobs", ui::ThemeStylePart::Knob, {"Arc", "Orb", "Rosette", "LED"},
+       "How panel knobs are drawn: an arc, a glossy orb, a hex rosette, or an LED bar."},
+      {"cables", "Cables", ui::ThemeStylePart::Cable, {"Plain", "Glow", "Ribbon", "Bundle"},
+       "How cables are drawn: a plain tube, a lit glow, a striped ribbon, or a bundle of traces."},
+      {"frames", "Group Frames", ui::ThemeStylePart::Frame, {"Rounded", "Toothed", "Ornate"},
+       "How group capsules are framed: rounded, a row of teeth, or an ornate tile border."},
+      {"background", "Background", ui::ThemeStylePart::Background, {"None", "Etched", "Lines"},
+       "The circuit canvas's background art: none, faint etched traces, or a line field."},
+  };
+  for (const PartRow& pr : parts) {
+    auto& r = row(page, pr.name, pr.label);
+    const ui::ThemeStylePart part = pr.part;
+    Dropdown& dd = r.add<Dropdown>("chooser", pr.values, 0);
+    dd.setWidth(Length::fixed(140));
+    dd.setInfo(pr.label, pr.info);
+    dd.onChange = [this, part](int32_t i) {
+      if (i >= 0) setStylePart(part, static_cast<uint8_t>(i));
+    };
+    styleChooser_[static_cast<size_t>(part)] = &dd;
+  }
+  {
+    auto& er = row(page, "extras", "Extras");
+    er.setGap(0);
+    er.child(0).setWidth(Length::fixed(form::kLabelWidth + 8.0f));
+    const std::pair<ui::ThemeStylePart, const char*> extras[] = {{ui::ThemeStylePart::Device, "Chips"},
+                                                                 {ui::ThemeStylePart::Readout, "LED Digits"},
+                                                                 {ui::ThemeStylePart::Collapsed, "Medallions"},
+                                                                 {ui::ThemeStylePart::Trim, "Hazard"}};
+    for (const auto& [part, text] : extras) {
+      Toggle& t = er.add<Toggle>(std::string(ui::themeStyleChoices(part)[1]), text);
+      t.setWidth(Length::fixed(72));
+      t.setInfo("Extras", "Chips: device panels as chips with pins. LED Digits: number readouts in a dark window. "
+                          "Medallions: a closed group as a medallion tile. Hazard: a hazard-stripe block on title strips. "
+                          "Each one on or off, whatever the theme.");
+      t.onToggle = [this, part = part](bool on) { setStylePart(part, on ? 1 : 0); };
+      extraCell_[static_cast<size_t>(part)] = &t;
+    }
   }
   section(page, "animation-section", "Animation");
   auto& r = row(page, "readout-rate", "Meter & Visualiser Rate");
@@ -880,9 +947,49 @@ void PreferencesWindow::updateDisplay() {
     for (size_t i = 0; i < 2; ++i) circuit_[i]->setOn(ctx_->viewPrefs().floatingCircuit == (i == 1));
   if (theme_) {
     const auto presets = ui::themePresets();
+    const ViewPrefs& vp = ctx_->viewPrefs();
+    const std::string_view id = ui::themePreset(vp.theme).id;
+    int32_t at = 0;
     for (size_t i = 0; i < presets.size(); ++i)
-      if (presets[i].id == ui::themePreset(ctx_->viewPrefs().theme).id) theme_->setIndex(static_cast<int32_t>(i));
+      if (presets[i].id == id) at = static_cast<int32_t>(i);
+    // BR20.E: parts chosen apart from the preset: "<preset> (modified)", an extra last item.
+    std::vector<std::string> names;
+    for (const ui::ThemePreset& t : presets) names.emplace_back(t.name);
+    if (vp.themeParts.custom()) {
+      names.push_back(std::string(presets[static_cast<size_t>(at)].name) + " (modified)");
+      at = static_cast<int32_t>(names.size()) - 1;
+    }
+    if (names != theme_->items()) theme_->setItems(std::move(names), at);
+    else theme_->setIndex(at);
+    // The preset's own style (what a part not chosen shows), read once per preset.
+    if (presetStyleOf_ != id) {
+      presetStyleOf_ = std::string(id);
+      presetStyle_ = {};
+      if (auto t = ui::loadTheme(ui::themePresetPath(id)); t.ok())
+        for (size_t i = 0; i < ui::kThemeStyleParts; ++i) presetStyle_[i] = ui::themeStyleValue(t->style, static_cast<ui::ThemeStylePart>(i));
+    }
+    if (palette_) {
+      const std::string_view pal = vp.themeParts.palette.empty() ? id : ui::themePreset(vp.themeParts.palette).id;
+      for (size_t i = 0; i < presets.size(); ++i)
+        if (presets[i].id == pal) palette_->setIndex(static_cast<int32_t>(i));
+    }
+    for (size_t i = 0; i < ui::kThemeStyleParts; ++i) {
+      const int32_t v = vp.themeParts.style[i] >= 0 ? vp.themeParts.style[i] : presetStyle_[i];
+      if (styleChooser_[i] != nullptr) styleChooser_[i]->setIndex(v);
+      if (extraCell_[i] != nullptr) extraCell_[i]->setOn(v != 0);
+    }
   }
+}
+
+// BR20.E: one part set; the others kept. The preset's own value is no change (the part follows the preset again).
+void PreferencesWindow::setStylePart(ui::ThemeStylePart part, uint8_t value) {
+  if (!ctx_) return;
+  ViewPrefs p = ctx_->viewPrefs();
+  const size_t i = static_cast<size_t>(part);
+  const bool presetValue = presetStyleOf_ == ui::themePreset(p.theme).id && presetStyle_[i] == value;
+  p.themeParts.style[i] = presetValue ? int8_t{-1} : static_cast<int8_t>(value);
+  ctx_->setViewPrefs(p);
+  updateDisplay();
 }
 
 // ---- T6.4: the MIDI tab ----------------------------------------------------------------------------------------------

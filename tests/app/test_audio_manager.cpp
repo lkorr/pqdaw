@@ -367,6 +367,9 @@ TEST_CASE("settings: the view prefs section (T4.15) round-trips next to the audi
   v.floatingCircuit = true;  // CW.1
   v.circuitWindowX = 400.0f, v.circuitWindowY = 90.0f, v.circuitWindowW = 760.0f, v.circuitWindowH = 520.0f;
   v.theme = "cream-board";  // TH.1: Preferences → Display → Theme
+  v.themeParts.palette = "oxblood";  // BR20.E: parts chosen over the preset
+  v.themeParts.style[static_cast<size_t>(ui::ThemeStylePart::Knob)] = 1;  // orb
+  v.themeParts.style[static_cast<size_t>(ui::ThemeStylePart::Trim)] = 1;  // hazard
   REQUIRE(saveViewPrefs(path, v).ok());
   CHECK(loadViewPrefs(path) == v);
   REQUIRE(loadAudioSettings(path).ok());
@@ -377,6 +380,13 @@ TEST_CASE("settings: the view prefs section (T4.15) round-trips next to the audi
   CHECK_FALSE(loadViewPrefs(path).circuitShowInactive);  // the wrong type keeps the default
   { std::ofstream(path) << R"({"views": {"recordOffsetMs": 1000}})"; }
   CHECK(loadViewPrefs(path).recordOffsetMs == views::ViewPrefs::kMaxRecordOffsetMs);  // clamped
+  { std::ofstream(path) << R"({"views": {"themeParts": {"palette": "nope", "knob": "square", "cable": "glow"}}})"; }
+  {
+    const views::ViewPrefs q = loadViewPrefs(path);  // BR20.E: an unknown palette or value is the preset's
+    CHECK(q.themeParts.palette.empty());
+    CHECK(q.themeParts.style[static_cast<size_t>(ui::ThemeStylePart::Knob)] == -1);
+    CHECK(q.themeParts.style[static_cast<size_t>(ui::ThemeStylePart::Cable)] == 1);
+  }
   { std::ofstream(path) << "not json"; }
   CHECK_FALSE(loadViewPrefs(path).circuitShowInactive);
 }

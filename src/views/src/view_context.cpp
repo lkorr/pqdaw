@@ -1894,10 +1894,10 @@ std::optional<ViewContext::ShowAutomationRequest> ViewContext::takeShowAutomatio
 void ViewContext::setViewPrefs(const ViewPrefs& p) {
   if (p == viewPrefs_) return;
   const bool preset = p.macroPreset != viewPrefs_.macroPreset;
-  const bool theme = p.theme != viewPrefs_.theme;
+  const bool theme = p.theme != viewPrefs_.theme || p.themeParts != viewPrefs_.themeParts;
   viewPrefs_ = p;
   if (preset) (void)macro_->usePreset(viewPrefs_.macroPreset);  // T8.1
-  if (theme && themeApplier_) themeApplier_(viewPrefs_.theme);  // TH.1
+  if (theme && themeApplier_) themeApplier_(viewPrefs_.theme, viewPrefs_.themeParts);  // TH.1, BR20.E
   if (viewPrefsListener_) viewPrefsListener_(viewPrefs_);
   notify(view_change::kPrefs);  // OP.2
 }
