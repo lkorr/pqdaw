@@ -1161,9 +1161,9 @@ TEST_CASE("node menu (CB.2, real dispatch): Tab over a cable, z5, Enter — the 
 
 // BR17.F (ticket 2026-12-17_19-08-54): `y=<expr>` in the node menu is a Math module set to it.
 TEST_CASE("node menu (BR17.F): y=<expr> names a Math module's equation; other queries none") {
-  CHECK(ProjectPatchView::mathQuery("y=tanh(x)") == "tanh(X)");
-  CHECK(ProjectPatchView::mathQuery("y = a * (1 - b)") == "A * (1 - B)");
-  CHECK(ProjectPatchView::mathQuery("  y=2x") == "2 * X");
+  CHECK(ProjectPatchView::mathQuery("y=tanh(x)") == "tanh(x)");  // (BR21.C: as typed)
+  CHECK(ProjectPatchView::mathQuery("y = a * (1 - b)") == "a * (1 - b)");
+  CHECK(ProjectPatchView::mathQuery("  y=2x") == "2 * x");
   CHECK(ProjectPatchView::mathQuery("y=") == "");
   CHECK(ProjectPatchView::mathQuery("y=tanh(") == "");
   CHECK(ProjectPatchView::mathQuery("y") == "");
@@ -1197,7 +1197,7 @@ TEST_CASE("node menu (BR17.F, real dispatch): Tab, y=tanh(x), Enter spawns a Mat
   CHECK(u.menu()->typedOffer() == nullptr);  // nothing to place yet
   u.d.type("tanh(x)");
   REQUIRE(u.menu()->typedOffer() != nullptr);
-  CHECK(u.menu()->typedOffer()->label == "Math: tanh(X)");
+  CHECK(u.menu()->typedOffer()->label == "Math: tanh(x)");
   REQUIRE(u.menu()->highlighted() == 0);
   CHECK(u.menu()->rows()[0].kind == circuit::NodeMenu::Row::Kind::Typed);
   u.d.press("Return");
@@ -1210,7 +1210,7 @@ TEST_CASE("node menu (BR17.F, real dispatch): Tab, y=tanh(x), Enter spawns a Mat
   {
     const std::optional<doc::MathInfo> m = doc::mathInfo(*u.ctx.doc(), free);
     REQUIRE(m.has_value());
-    CHECK(m->equation == "tanh(X)");
+    CHECK(m->equation == "tanh(x)");
     CHECK(m->roles.sides['X' - 'A'].valid());
   }
   CHECK(u.wired(a, b));
@@ -1222,7 +1222,7 @@ TEST_CASE("node menu (BR17.F, real dispatch): Tab, y=tanh(x), Enter spawns a Mat
   REQUIRE(u.menu() != nullptr);
   u.d.type("y = x * 2");
   REQUIRE(u.menu()->typedOffer() != nullptr);
-  CHECK(u.menu()->typedOffer()->label == "Math: X * 2");
+  CHECK(u.menu()->typedOffer()->label == "Math: x * 2");
   u.d.press("Return");
   u.d.step();
   u.view().sync();
@@ -1230,7 +1230,7 @@ TEST_CASE("node menu (BR17.F, real dispatch): Tab, y=tanh(x), Enter spawns a Mat
   u.settle();
   const doc::DeviceId m = u.newest();
   REQUIRE(m != free);
-  CHECK(doc::mathInfo(*u.ctx.doc(), m)->equation == "X * 2");
+  CHECK(doc::mathInfo(*u.ctx.doc(), m)->equation == "x * 2");
   CHECK(u.wired(a, m));
   CHECK(u.wired(m, b));
   CHECK_FALSE(u.wired(a, b));

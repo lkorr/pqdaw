@@ -2361,7 +2361,7 @@ TEST_CASE("MX.16 program editor (real dispatch): the expand mark opens the bubbl
   u.d.press("Ctrl+Enter");
   u.d.step();
   CHECK(panel::mathProgramEditorOf(u.view().canvas()) == nullptr);
-  CHECK(u.equation() == "G = A * 2\nG + B[-1]");
+  CHECK(u.equation() == "g = A * 2\ng + B[-1]");
   CHECK(u.history() == history + 1);  // one undo step
   // The box: the last line after an ellipsis; its lines.
   u.d.advance(0.1);
@@ -2372,7 +2372,7 @@ TEST_CASE("MX.16 program editor (real dispatch): the expand mark opens the bubbl
     REQUIRE(u.d.render().ok());
     const panel::test::EquationState s = *panel::test::equationState(f->element(static_cast<size_t>(f->indexOf(2))));
     CHECK(s.lines == 2);
-    CHECK(s.drawn == "\xE2\x80\xA6 G + B[-1]");
+    CHECK(s.drawn == "\xE2\x80\xA6 g + B[-1]");
     CHECK_FALSE(s.typing);
   }
   // A click anywhere on a program's box: the bubble, with all of it.
@@ -2380,7 +2380,7 @@ TEST_CASE("MX.16 program editor (real dispatch): the expand mark opens the bubbl
   u.d.step();
   ed = panel::mathProgramEditorOf(u.view().canvas());
   REQUIRE(ed != nullptr);
-  CHECK(ed->text() == "G = A * 2\nG + B[-1]");
+  CHECK(ed->text() == "g = A * 2\ng + B[-1]");
   // Refused: the bubble stays, the reason at the offending place.
   u.d.press("Ctrl+A");
   u.d.type("g = A * 2");
@@ -2393,12 +2393,12 @@ TEST_CASE("MX.16 program editor (real dispatch): the expand mark opens the bubbl
   CHECK(ed->errorAt() == 10);
   REQUIRE(ed->marks().size() == 1);
   CHECK(ed->marks()[0].begin == 10);
-  CHECK(u.equation() == "G = A * 2\nG + B[-1]");
+  CHECK(u.equation() == "g = A * 2\ng + B[-1]");
   // Esc: gone, nothing changed.
   u.d.press("Escape");
   u.d.step();
   CHECK(panel::mathProgramEditorOf(u.view().canvas()) == nullptr);
-  CHECK(u.equation() == "G = A * 2\nG + B[-1]");
+  CHECK(u.equation() == "g = A * 2\ng + B[-1]");
   // Ctrl+Enter in the open one-line box goes on into the bubble with what was typed; a press outside commits.
   REQUIRE(u.ctx.store().undo());
   REQUIRE(u.equation() == kTwoOps);
@@ -2427,7 +2427,7 @@ TEST_CASE("MX.16 math face: a program's face — the box with the last line, the
     CHECK(ps.mode == panel::test::MathPlotState::Mode::Static);  // (Out over A; B's delay holds a held letter)
     CHECK(ps.curve);
     CHECK(r.box().lines == 2);
-    CHECK(r.box().drawn == "\xE2\x80\xA6 G + B[-1]");
+    CHECK(r.box().drawn == "\xE2\x80\xA6 g + B[-1]");
     checkImage("math-program-face" + sfx, r.render());
   }
 }
@@ -2971,7 +2971,7 @@ TEST_CASE("MX.24 insert Math (real dispatch: Tab, the node menu, Return): the id
   u.d.type("a + b");
   u.d.press("Return");
   u.d.step();
-  CHECK(equationOf(*u.ctx.doc(), g) == "A + B");
+  CHECK(equationOf(*u.ctx.doc(), g) == "a + b");  // (BR21.C: as typed)
   CHECK(u.history() == h + 2);
 }
 
@@ -3047,7 +3047,7 @@ TEST_CASE("BR20.D (bug 2026-12-20_13-22-02, real dispatch): a Math module placed
   u.d.type("x * 2");
   u.d.press("Return");
   u.d.step();
-  CHECK(equationOf(*u.ctx.doc(), g) == "X * 2");
+  CHECK(equationOf(*u.ctx.doc(), g) == "x * 2");  // (BR21.C: as typed)
   CHECK(u.history() == h0 + 1);
   }
 }
