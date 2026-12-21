@@ -3345,3 +3345,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_views default tier pass; pq_tests_playback test_midi_map + test_tuning_live 16/16; new CC 0…127 sweep tests (re-arm counter 15–18 → 0); goldens mos-wheel-popover(+1.5x) re-recorded (title bar only).
 - Perf: UI-thread only; no engine change.
 - Notes: Q?-BR21.F-a (Pickup default kept); not checked live.
+
+## 2026-12-21 · BR21.A · task/BR21.A-audio-lfo (merged)
+- Did: Phaser/Flanger/Chorus feedback = Feedback·2·tanh(y/2) (bounded at any LFO rate); saw "twice as fast" = Stereo Phase default 0.5 → default 0 in Phaser-Flanger + Auto Filter (lfoBlocks stereoPhaseDefault); LFO 0–40 Hz, audio rate 0–20 kHz, Reverb mod 0–8 Hz on exp-from-0 curves (0 freezes); synced LFO runs on while stopped at the tempo rate; Chorus / Flanger delays from 0 ms. 20 Hz tone not reproduced (late render = early render; 400 s held note stable; likely a held note) → Q?-BR21.A-a.
+- Verified: pq_tests_playback 4/4 shards, stdlib 4/4, document 573/574 (20 ms wall-clock check, passes alone), views 1618/1618 post-rebase; 29 goldens re-recorded (knob positions / id colours).
+- Perf: +2 ops/sample per feedback loop when Feedback > 0; synced LFO +~6 ops/sample only in Sync mode; no kernel/JIT change.
+- Notes: worst case (20 kHz, 100 % fb) bounded but peaks ~4.8; transport.beat float32 coarsens synced phase late in a song (Q option c); not checked live.
