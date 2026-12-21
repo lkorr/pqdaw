@@ -2309,30 +2309,53 @@ WirePlan planWires(const Project& p, const Plan& pl, const std::vector<TrackDevs
   // phase; anything else (an Envelope module's `in`, a VCA's signal) nothing, so that input keeps its default — the
   // Envelope module is its envelope (0 … 1), not the note's Hz times it. Nested groups are followed.
   // MD.5: memoised per group (it was a scan of every wire per call, per In wire and again from `meaningless`).
-  std::unordered_map<uint32_t, meta::Reads> readsMemo;
-  std::function<meta::Reads(DeviceId, uint32_t)> groupReads = [&](DeviceId g, uint32_t depth) -> meta::Reads {
-    if (const auto it = readsMemo.find(g.value); it != readsMemo.end()) return it->second;
-    bool phase = false, frequency = false;
-    for (const Wire& w : wires) {
-      if (w.toMixer() || w.fromNoteSource() || w.from != g || w.port != kGroupInPort) continue;
-      const auto at = where.find(w.to.value);
-      if (at == where.end()) continue;
-      const Device& t = *devs[at->second.first][at->second.second].device;
-      meta::Reads r = meta::Reads::Signal;
-      if (isAtomDevice(t)) {
-        r = meta::Reads::Frequency;
-      } else if (isGroupDevice(t)) {
-        if ((w.param == kMainPort || w.param == "x") && depth < kMaxGroupDepth) r = groupReads(w.to, depth + 1);
-      } else if (isMetaDevice(t)) {
-        if (const meta::Type* mt = meta::findType(metaDeviceType(t)))
-          if (const int32_t i = mt->inputIndex(w.param); i >= 0) r = mt->inputs[static_cast<size_t>(i)].reads;
-      }
-      frequency = frequency || r == meta::Reads::Frequency;
-      phase = phase || r == meta::Reads::Phase;
-      if (frequency) break;
+  // BR20.A (tickets 2026-12-20_13-23-44, 13-29-22): a cable from a group's In to its OWN Out (a pass-through: Math's X,
+  // `y = x`) means what the group's output reaches outside it (outReads: its out-wires, followed the same way — an atom
+  // block's input, a meta input's `reads`, a nested group's main input, or its parent's Out in turn), at any depth.
+  std::unordered_map<uint32_t, meta::Reads> readsMemo, outMemo;
+  std::function<meta::Reads(DeviceId, uint32_t)> groupReads, outReads;
+  // What the target of cable `w` (from a group's In, or from a pass-through group's output) makes of a note's signal.
+  auto reachedReads = [&](const Wire& w, uint32_t depth) -> meta::Reads {
+    if (w.toMixer()) return meta::Reads::Signal;
+    const auto at = where.find(w.to.value);
+    if (at == where.end()) return meta::Reads::Signal;
+    const Device& t = *devs[at->second.first][at->second.second].device;
+    if (isAtomDevice(t)) return meta::Reads::Frequency;
+    if (isGroupDevice(t)) {
+      if (depth >= kMaxGroupDepth) return meta::Reads::Signal;
+      if (w.param == kMainPort || w.param == "x") return groupReads(w.to, depth + 1);
+      if (w.param == kGroupOutPort) return outReads(w.to, depth + 1);  // BR20.A: into a group's Out terminal
+      return meta::Reads::Signal;
     }
-    const meta::Reads out = frequency ? meta::Reads::Frequency : phase ? meta::Reads::Phase : meta::Reads::Signal;
+    if (isMetaDevice(t))
+      if (const meta::Type* mt = meta::findType(metaDeviceType(t)))
+        if (const int32_t i = mt->inputIndex(w.param); i >= 0) return mt->inputs[static_cast<size_t>(i)].reads;
+    return meta::Reads::Signal;
+  };
+  // The strongest meaning among the cables `pick` selects: a frequency wins, then a phase.
+  auto strongest = [&](auto&& pick, uint32_t depth) {
+    bool phase = false;
+    for (const Wire& w : wires) {
+      if (w.fromNoteSource() || !pick(w)) continue;
+      const meta::Reads r = reachedReads(w, depth);
+      if (r == meta::Reads::Frequency) return meta::Reads::Frequency;
+      phase = phase || r == meta::Reads::Phase;
+    }
+    return phase ? meta::Reads::Phase : meta::Reads::Signal;
+  };
+  groupReads = [&](DeviceId g, uint32_t depth) -> meta::Reads {
+    if (const auto it = readsMemo.find(g.value); it != readsMemo.end()) return it->second;
+    const meta::Reads out = strongest([&](const Wire& w) { return w.from == g && w.port == kGroupInPort; }, depth);
     readsMemo.emplace(g.value, out);
+    return out;
+  };
+  // (planned wires name a group's main output by its patch's `y`; a document wire may still say kMainPort)
+  outReads = [&](DeviceId g, uint32_t depth) -> meta::Reads {
+    if (const auto it = outMemo.find(g.value); it != outMemo.end()) return it->second;
+    outMemo.emplace(g.value, meta::Reads::Signal);  // (a loop of pass-throughs means nothing)
+    const meta::Reads out =
+        strongest([&](const Wire& w) { return w.from == g && (w.port == kMainPort || w.port == "y"); }, depth);
+    outMemo[g.value] = out;
     return out;
   };
   // MD.5 (audit #10): what the In terminal of a NESTED group carries when notes feed it — the note's frequency or its
@@ -2718,7 +2741,8 @@ WirePlan planWires(const Project& p, const Plan& pl, const std::vector<TrackDevs
         // wire_depth.h).
         if (!dd.bypass && !lw.input && lw.paramNode != graph::kNone) reads = meta::Reads::Frequency;
         if (!dd.bypass && isGroupDevice(*dd.device) && lw.paramNode == graph::kNone)
-          reads = groupReads(dd.device->id, 0);  // MD.2: what its In reaches inside it means
+          reads = w.param == kGroupOutPort ? outReads(dd.device->id, 0)  // BR20.A: its own Out: what that reaches
+                                           : groupReads(dd.device->id, 0);  // MD.2: what its In reaches inside it means
         if (lw.input && !dd.bypass && isMetaDevice(*dd.device))
           if (const meta::Type* t = meta::findType(metaDeviceType(*dd.device)))
             if (const int32_t i = t->inputIndex(w.param); i >= 0) reads = t->inputs[static_cast<size_t>(i)].reads;
@@ -2727,6 +2751,7 @@ WirePlan planWires(const Project& p, const Plan& pl, const std::vector<TrackDevs
       if (const meta::Reads carried = sd.callee != &groupNotesPatch() && isGroupDevice(*sd.device) ? noteCarried(w.from, 0) : meta::Reads::Signal;
           carried != meta::Reads::Signal && targetReads() != carried) {
         st.status = WireStatus::Inactive;  // MD.5: the nested In carries the note's Hz (or phase) for another reader
+        st.reason = WireRefusal::Notes;    // BR20.A: marked, never silent
         wp.states.push_back(st);
         continue;
       }
@@ -2736,6 +2761,7 @@ WirePlan planWires(const Project& p, const Plan& pl, const std::vector<TrackDevs
           sourcePort = signalOutput(*sd.callee, "phase");
         } else if (reads != meta::Reads::Frequency) {
           st.status = WireStatus::Inactive;
+          st.reason = WireRefusal::Notes;  // BR20.A: marked, never silent
           wp.states.push_back(st);
           continue;
         }

@@ -519,6 +519,12 @@ uint32_t nodeIdFor(NodeRole role, uint32_t entity, uint32_t k) noexcept;
 //            An atom block's input has no meaning of its own: the note's Hz (GU.4). A nested group's main input means
 //            what the group's own In reaches inside it, followed through nested groups (MD.2: an Envelope module fed
 //            from In is its envelope, not the note's Hz times it; a Phase Accumulator preset's In → hz + freq: Hz).
+//            BR20.A: a cable from a group's In to its OWN Out (a pass-through: a Math module's X, `y = X`) means what
+//            that group's output reaches outside it, followed the same way at any depth (its out-wires: an atom, a meta
+//            input's meaning, a nested group's main input, or its parent's Out in turn) — Math `X * B` between In and
+//            a Phase Accumulator gets the note's Hz and gives Hz × B, per voice. Such a cable made Inactive by these
+//            rules (the input reads no note signal, or MD.5 below) is listed with WireRefusal::Notes, so the views
+//            mark it ("!" at its input, kNotesRefusal on hover) and the status line names it: never silent.
 // A voice run ending in a group ends as the device whose output alone reaches the group's Out (one lowered wire from a
 // device of the track, not delayed) would end it: by its `done` when its type decides its voices' end (the Envelope),
 // else 5 ms after note-off (the run's release ramp on the group's `y`); its width is that device's. So a grouped stretch
@@ -550,11 +556,17 @@ enum class WireStatus : uint8_t { Lowered, Delayed, Inactive, Invalid, Refused }
 // WI.2: Type is a wire LowerOptions::cutWires named (see "Cut wires" below).
 // SL.1: LaneKind is a cable on which mono lanes meet stereo lanes ("Lane cables" KINDS below; lanes.h
 // LaneWidths::conflicts), left out by the lowering itself.
-enum class WireRefusal : uint8_t { None, VoiceLoop, Type, LaneKind };  // why a Refused wire is (see above)
+// BR20.A: Notes is an INACTIVE cable from a group's In that carries no note signal to what it reaches (the In-terminal
+// rules: "Notes" above; MD.5): not refused, but marked, so it is never silent (kNotesRefusal).
+enum class WireRefusal : uint8_t { None, VoiceLoop, Type, LaneKind, Notes };  // why a Refused wire is (see above)
+inline constexpr std::string_view kNotesRefusal =
+    "An instrument's In gives the note's Hz (or phase) only to an input that reads a frequency or a phase (an "
+    "oscillator, a Phase Accumulator, a knob, or a Math or other module passing it on to one); this input reads "
+    "neither, so the cable carries nothing";
 struct WireState {
   WireId id;
   WireStatus status = WireStatus::Lowered;
-  WireRefusal reason = WireRefusal::None;  // Refused only
+  WireRefusal reason = WireRefusal::None;  // Refused; BR20.A: Notes on an Inactive cable
   friend bool operator==(const WireState&, const WireState&) = default;
 };
 // ---- Aligned cables (MX.5; docs/ARCHITECTURE.md "Aligned cables"; pq/graph/project.h AlignSet) ---------------------

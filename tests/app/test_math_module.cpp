@@ -21,6 +21,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <numbers>
 #include <string>
 #include <vector>
 
@@ -1107,5 +1108,151 @@ TEST_CASE("MX.16 programs: the state-variable filter (lines reading each other d
         CHECK(b.out.back() == doctest::Approx(4.0 / static_cast<double>(1u << e)).epsilon(1e-3));
       }
     }
+  }
+}
+
+// ---- BR20.A (tickets 2026-12-20_13-23-44, 13-29-22): the note's Hz through a Math module into a Phase Accumulator ----
+// The ticket's unison patch (tests/app/fixtures/br20a_math_hz): Basic Synth In → Math X, an 8-lane Spread → Math B,
+// Math `X * B` → Phase Accumulator In → Wavetable → Envelope → Merge → Out. Math's X is a nested group whose In is wired
+// straight to its own Out: the instrument's In saw only that Out terminal, made the cable Inactive and X fell back to its
+// knob (0 Hz: silence). Now a pass-through means what its output reaches (the `mul` atom: a frequency), so each voice's
+// Hz goes into Math and comes out as Hz × B, per lane, and keytracks into the Phase Accumulator.
+namespace {
+
+namespace fs = std::filesystem;
+
+constexpr DeviceId kBr20Synth{5}, kBr20PhaseAcc{6}, kBr20Math{4817}, kBr20SpreadMin{4750}, kBr20SpreadMax{4751};
+constexpr double kBr20RefHz = 261.626;  // the fixture's 12-EDO reference: degree 0
+
+struct Br20 {
+  DocumentStore store;
+  explicit Br20(Snapshot s) : store(std::move(s)) { store.setDeviceLibrary(&library()); }
+  const Project& doc() const { return *store.current(); }
+  void must(const Command& c) {
+    const Status st = store.dispatch(c);
+    REQUIRE_MESSAGE(st.ok(), (st.ok() ? std::string() : st.error().message));
+  }
+};
+
+Snapshot loadBr20() {
+  auto r = loadProject((fs::path(PQ_TEST_DATA_DIR) / "app" / "fixtures" / "br20a_math_hz").string());
+  REQUIRE_MESSAGE(r.ok(), (r.ok() ? std::string() : r.error().message));
+  return r->project;
+}
+
+// One note (degree 0 of equave `equave`, 2 beats from tick 0) on the fixture's MIDI track, rendered 1 s: L + R.
+std::vector<float> renderBr20Note(const Snapshot& base, int32_t equave) {
+  DocumentStore s(base);
+  s.setDeviceLibrary(&library());
+  const TrackId track = base->tracks.at(0)->id;
+  const std::vector<Note> ns = {playback_fixture::note(s.ids(), 0, 2 * kPpq, 0, equave)};
+  REQUIRE(s.dispatch(AddClip{track, playback_fixture::clip(s.ids(), 0, 4 * kPpq, ns, "n")}).ok());
+  auto link = makeLink(s.current(), false);
+  link->play(0);
+  std::vector<float> L(kBlock), R(kBlock), out;
+  int64_t t = 0;
+  for (uint32_t b = 0; b < static_cast<uint32_t>(kRate / kBlock); ++b) {
+    float* ch[2] = {L.data(), R.data()};
+    {
+      RtScope rt;
+      DenormalGuard dg;
+      link->engine().process(engine::AudioBlock{nullptr, 0, ch, 2, kBlock, t});
+    }
+    t += kBlock;
+    link->collect();
+    for (uint32_t i = 0; i < kBlock; ++i) out.push_back(L[i] + R[i]);
+  }
+  return out;
+}
+
+// The Hann-windowed power of `x` at `hz` over 0.25 … 0.95 s (past the attack, before the note-off at 1 s).
+double powerAt(const std::vector<float>& x, double hz) {
+  const size_t a = static_cast<size_t>(0.25 * kRate), n = static_cast<size_t>(0.7 * kRate);
+  double re = 0.0, im = 0.0;
+  for (size_t i = 0; i < n; ++i) {
+    const double w = 0.5 - 0.5 * std::cos(2.0 * std::numbers::pi * static_cast<double>(i) / static_cast<double>(n - 1));
+    const double ph = 2.0 * std::numbers::pi * hz * static_cast<double>(i) / kRate;
+    re += w * x[a + i] * std::cos(ph);
+    im -= w * x[a + i] * std::sin(ph);
+  }
+  return re * re + im * im;
+}
+
+}  // namespace
+
+TEST_CASE("BR20.A (ticket 2026-12-20_13-29-22): Synth In → Math X * B (B an 8-lane Spread) → Phase Accumulator plays each "
+          "voice's Hz × its lane's B, keytracked") {
+  Br20 d(loadBr20());
+  // The In cable into Math, Math's own In → X and X's In → its Out carry the note's Hz: none is Inactive.
+  const std::vector<WireState> states = wireStates(d.doc(), library());
+  for (const uint32_t w : {4834u, 4823u, 4821u}) {
+    const auto it = std::find_if(states.begin(), states.end(), [&](const WireState& s) { return s.id.value == w; });
+    REQUIRE(it != states.end());
+    CHECK_MESSAGE(it->status == WireStatus::Lowered, "wire " << w);
+  }
+  // A cable from the In into something that reads no note signal (the Envelope module's `in`) carries nothing, and says
+  // so: Inactive with the Notes reason (the views mark it, the status line names it).
+  {
+    Br20 e(loadBr20());
+    Wire w;
+    w.id = e.store.ids().wire();
+    w.from = kBr20Synth;
+    w.port = std::string(kGroupInPort);
+    w.to = DeviceId{36};  // the Envelope module
+    e.must(AddWire{w});
+    const std::vector<WireState> st = wireStates(e.doc(), library());
+    const auto it = std::find_if(st.begin(), st.end(), [&](const WireState& s) { return s.id == w.id; });
+    REQUIRE(it != st.end());
+    CHECK(it->status == WireStatus::Inactive);
+    CHECK(it->reason == WireRefusal::Notes);
+  }
+  // The lanes' B: 0.5 + k / 14 (Spread 0.5 … 1 over 8 lanes). 0.75 lies between two lanes (no lane plays it).
+  d.must(SetDeviceParam{kBr20SpreadMin, "value", 0.5});
+  d.must(SetDeviceParam{kBr20SpreadMax, "value", 1.0});
+  for (const int32_t equave : {0, 1}) {
+    const double hz = kBr20RefHz * (equave == 0 ? 1.0 : 2.0);
+    const std::vector<float> out = renderBr20Note(d.store.current(), equave);
+    float peak = 0.0f;
+    for (const float v : out) peak = std::max(peak, std::fabs(v));
+    REQUIRE_MESSAGE(peak > 0.01f, "equave " << equave << ": silent (the note's Hz did not reach the Phase Accumulator)");
+    const double off = powerAt(out, hz * 0.75);
+    for (const double b : {0.5, 0.5 + 1.0 / 14.0, 0.5 + 3.0 / 14.0, 1.0}) {
+      const double p = powerAt(out, hz * b);
+      CHECK_MESSAGE(p > 50.0 * off, "equave " << equave << ", lane B " << b << ": " << p << " vs between lanes " << off);
+    }
+  }
+}
+
+TEST_CASE("BR20.A: a Math `y = X` between the instrument's In and the Phase Accumulator plays as In wired straight in") {
+  Br20 viaMath(loadBr20());
+  {
+    auto e = ops::setMathEquation(viaMath.doc(), viaMath.store.ids(), kBr20Math, "X");
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+    viaMath.must(e->command);
+  }
+  Br20 direct(loadBr20());
+  direct.must(RemoveWire{WireId{4834}});
+  direct.must(RemoveWire{WireId{4887}});
+  {
+    Wire w;
+    w.id = direct.store.ids().wire();
+    w.from = kBr20Synth;
+    w.port = std::string(kGroupInPort);
+    w.to = kBr20PhaseAcc;
+    direct.must(AddWire{w});
+  }
+  for (const int32_t equave : {0, 1}) {
+    const std::vector<float> a = renderBr20Note(viaMath.store.current(), equave);
+    const std::vector<float> b = renderBr20Note(direct.store.current(), equave);
+    float peak = 0.0f;
+    double worst = 0.0;
+    for (size_t i = 0; i < a.size(); ++i) {
+      peak = std::max(peak, std::fabs(b[i]));
+      worst = std::max(worst, static_cast<double>(std::fabs(a[i] - b[i])));
+    }
+    REQUIRE(peak > 0.01f);
+    CHECK_MESSAGE(worst < 1e-4 * peak, "equave " << equave << ": differs by " << worst << " (peak " << peak << ")");
+    const double hz = kBr20RefHz * (equave == 0 ? 1.0 : 2.0);
+    CHECK(powerAt(a, hz) > 50.0 * powerAt(a, hz * 1.06));
   }
 }

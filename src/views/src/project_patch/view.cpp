@@ -3800,7 +3800,10 @@ void ProjectPatchView::pollReadout() {
       }
       if (e.lanes != 0) readout_.value += ", " + std::to_string(e.lanes) + (e.lanesStereo ? " stereo lanes" : " lanes");  // FD.2, SL.2
       if (e.delayed) readout_.value += ", z\xE2\x81\xBB\xC2\xB9";
-      if (e.status == doc::WireStatus::Inactive) readout_.value += ", inactive";
+      if (e.notesRefused)  // BR20.A
+        readout_.value += ", carries nothing: " + std::string(doc::kNotesRefusal);
+      else if (e.status == doc::WireStatus::Inactive)
+        readout_.value += ", inactive";
       if (const std::string* err = e.typeError ? ctx_.wireError(e.wire) : nullptr)  // WI.2: the compiler's message
         readout_.value += ", not played: " + *err;
       else if (e.status == doc::WireStatus::Refused)

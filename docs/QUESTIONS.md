@@ -5656,3 +5656,14 @@ Choice: (a) for now (most reversible; the total CPU is what the rule asks about 
   at full pd depth).
 - Choice: (a): ×16 reproduces the old sound exactly, and the user can pick ×4 / ×2 / Off per song where the loop's
   character allows (the ticket's loop is aperiodic at every factor: its aliasing cannot be told from its timbre).
+
+## Q?-BR20.A-a · A note-less In cable is marked as a warning, not refused
+- Context: BR20.A asks that an In-terminal cable the notes rule makes Inactive be "reported like other refused wires (the
+  red "!" and a status line)". Grouping a series that starts with an Envelope makes such a cable on purpose (its In
+  link into the Envelope's `in` carries nothing by design: edit_groups.cpp `inactiveIn`), and Refused status would
+  change what the grouping check and the stats count.
+- Options: (a) status Refused + the error-colour "!" like a cut cable; (b) status stays Inactive with
+  WireRefusal::Notes: a warning-colour "!" at its input (BR.K's dead-end mark), doc::kNotesRefusal on hover and in the
+  cable's readout, and the status line names it when it appears.
+- Choice: (b): visible and explained, never silent, without calling a deliberate grouping link an error. Switching to
+  (a) is the reason → colour mapping in canvas.cpp only.

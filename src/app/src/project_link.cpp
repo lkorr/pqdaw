@@ -1793,8 +1793,9 @@ void ProjectLink::reportWires(const doc::Project& p) {
     if (s.status == doc::WireStatus::Delayed) ++delayed;
     if (s.status == doc::WireStatus::Refused) ++refused;
     if (s.status == doc::WireStatus::Invalid) ++invalid;
+    // BR20.A: and a cable from an instrument's In that carries no note signal (Inactive / Notes)
     if (s.status != doc::WireStatus::Delayed && s.status != doc::WireStatus::Refused &&
-        s.status != doc::WireStatus::Invalid)
+        s.status != doc::WireStatus::Invalid && s.reason != doc::WireRefusal::Notes)
       continue;
     flagged.push_back(s.id);
     const bool fresh = std::find(wiresReported_.begin(), wiresReported_.end(), s.id) == wiresReported_.end();
@@ -1828,6 +1829,9 @@ void ProjectLink::reportWires(const doc::Project& p) {
     case doc::WireStatus::Invalid:  // T4.4-fix1: an edit removed (or renamed) a port the wire connects
       ctx_->setStatus("The wire " + what + " is not played: that port is not on the device any more (it plays again if "
                       "the port comes back; Delete removes the wire)");
+      break;
+    case doc::WireStatus::Inactive:  // BR20.A: WireRefusal::Notes (the only Inactive one flagged)
+      ctx_->setStatus("The wire " + what + " is not played. " + std::string(doc::kNotesRefusal));
       break;
     default:
       if (first->reason == doc::WireRefusal::VoiceLoop)  // TMM.13-fix1 H3

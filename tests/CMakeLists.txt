@@ -195,7 +195,7 @@ pq_add_test(pq_tests_playback PERF SHARDS 4  # T5.12: the 60-s clip render (perf
     app/test_loop_frame_pair.cpp  # CP.4: a feedback loop through the Wavetable's region: JIT (per-frame pairs) == interpreter, on the chaos pool
     app/test_lfo_module.cpp  # LF.1: the LFO (shapes vs formulas, Random / Wander, synced note values, Jitter, Smooth, Hold, Retrigger Bar / Note, structural cost, interp == JIT)
     app/test_envelope_follower_module.cpp  # EF.1: the Envelope Follower (attack / release, Peak / RMS / dB, Env declared 0 … 1, a sidechain ducking a pad ahead of the burst with Lookahead, latency, literals, sleep; interp == JIT)
-    app/test_math_module.cpp  # MX.2: every Math op vs its reference through the trace tap (interp + JIT), oversample region, (perf) off-screen cost
+    app/test_math_module.cpp  # MX.2: every Math op vs its reference through the trace tap (interp + JIT), oversample region, (perf) off-screen cost; BR20.A: the ticket's Synth In → Math X * B → Phase Accumulator plays Hz × B per lane, `y = X` == In straight in
     app/test_trace_tap.cpp  # MX.7a: panel scopes bound to 4 / 8 / 27 signals: one trace_tap, slots aligned through the link (interp + JIT)
     app/test_limiter_module.cpp  # DY.6: the Limiter (no sample over the ceiling at every lookahead, true peak, release law, L-R, latency L + 6; interp == JIT)
     app/test_project_patch_cost.cpp  # T4.13: per-device CPU cost through the link (meters per unit schedule, attribution)
