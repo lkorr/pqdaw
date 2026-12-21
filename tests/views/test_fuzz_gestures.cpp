@@ -306,8 +306,10 @@ TEST_CASE("SW.B2: Escape in the MOS wheel's temperament field reverts, then clos
 }
 
 // SW.B2 (found by the fuzz): a view toggle (Ctrl+Alt+M) while the MOS wheel is open moves the focus to the mixer; the
-// wheel stayed open and no Escape reached it. An Escape nothing takes now closes the newest menu / popover.
-TEST_CASE("SW.B2: Escape closes a popover whose focus a view toggle took") {
+// wheel stayed open and no Escape reached it. An Escape nothing takes now closes the newest menu / popover. BR21.F: the
+// wheel is a floating window now (as the circuit window): it stays open while the app under it works — an Escape
+// elsewhere leaves it, its hotkey (Ctrl+Shift+W) closes it.
+TEST_CASE("SW.B2: Escape closes a popover whose focus a view toggle took; the floating MOS wheel stays (BR21.F)") {
   Ui ui;
   REQUIRE(ui.d.press("Ctrl+Shift+W") == KeyResult::Action);
   ui.d.step();
@@ -321,6 +323,10 @@ TEST_CASE("SW.B2: Escape closes a popover whose focus a view toggle took") {
   for (; f != nullptr; f = f->parent()) inWheel = inWheel || f == wheel;
   REQUIRE_FALSE(inWheel);  // the mixer took the focus
   (void)ui.d.press("Escape");
+  ui.d.step();
+  ui.d.step();
+  CHECK(ui.shell->overlay().isOpen(*wheel));  // BR21.F: a floating window
+  REQUIRE(ui.d.press("Ctrl+Shift+W") == KeyResult::Action);
   ui.d.step();
   ui.d.step();
   CHECK(ui.shell->overlay().openCount() == 0);

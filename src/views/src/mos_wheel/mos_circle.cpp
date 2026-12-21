@@ -215,6 +215,7 @@ std::optional<tu::MosParams> MosCircle::params() const {
 }
 
 void MosCircle::emit(MosGesture g) {
+  liveOpen_ = g == MosGesture::Live;  // BR21.F: a drag that sent a Live step always ends with a Commit
   if (onChange_) onChange_(sel_, modmos_, g);
 }
 
@@ -990,10 +991,10 @@ bool MosCircle::onPointer(const PointerEvent& e) {
       if (e.button != PointerButton::Left) return drag_ != Drag::None;
       const Drag d = drag_;
       drag_ = Drag::None;
-      if (d == Drag::Slider && sel_ != pressSel_) emit(MosGesture::Commit);
+      if (d == Drag::Slider && (sel_ != pressSel_ || liveOpen_)) emit(MosGesture::Commit);
       if (d == Drag::Modmos) {
         invalidate();
-        if (modmos_ != pressModmos_) emit(MosGesture::Commit);
+        if (modmos_ != pressModmos_ || liveOpen_) emit(MosGesture::Commit);
       }
       return d != Drag::None;
     }
@@ -1025,10 +1026,10 @@ void MosCircle::onCaptureLost() {
   // As a release: the dragged value stays.
   const Drag d = drag_;
   drag_ = Drag::None;
-  if (d == Drag::Slider && sel_ != pressSel_) emit(MosGesture::Commit);
+  if (d == Drag::Slider && (sel_ != pressSel_ || liveOpen_)) emit(MosGesture::Commit);
   if (d == Drag::Modmos) {
     invalidate();
-    if (modmos_ != pressModmos_) emit(MosGesture::Commit);
+    if (modmos_ != pressModmos_ || liveOpen_) emit(MosGesture::Commit);
   }
 }
 

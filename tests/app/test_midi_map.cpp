@@ -674,3 +674,76 @@ TEST_CASE("MM.2 the groove block's controls: Ctrl+M + a click on Swing picks it 
   REQUIRE(slider != nullptr);
   CHECK(slider->value() == doctest::Approx(1.0));
 }
+
+// BR21.F (ticket 2026-12-21_08-29-01): a MIDI-learned MOS generator with the default takeover (Pickup) and an absolute
+// CC swept 0 … 127 and back, as a hand turns a knob (a few values per engine block, the UI draining every few blocks):
+// once picked up it follows the controller over the WHOLE span (600 … 720 cents for 5L 2s / 2L 5s), both ways — it
+// used to move a few percent and stall ("locked").
+TEST_CASE("BR21.F MIDI Map: a Pickup-mapped generator follows an absolute CC over its whole span, both ways") {
+  MapApp a;
+  const doc::TuningId tid = mosTuning(a);
+  double spanLo = 600.0, spanHi = 720.0;
+  SUBCASE("5L 2s at 696") {}
+  SUBCASE("the ticket's 7L 5s at 699.75, its region hint 4|7 to 7|12") {
+    tuning::MosParams m;
+    m.n = 12;
+    m.generator = 699.7525303704398;
+    m.rotation = 2;
+    m.region = tuning::RegionHint{12, 685.7142857142858, 700.0};
+    doc::TuningDef def;
+    def.system = m;
+    def.referenceHz = doc::findTuning(*a.ctx->doc(), tid)->def.referenceHz;
+    REQUIRE(a.ctx->store().dispatch(doc::SetTuningDef{tid, def}).ok());
+    a.frame();
+    spanLo = 1200.0 * 4.0 / 7.0;
+    spanHi = 720.0;
+  }
+  const doc::ParamRef gen = doc::ParamRef::tuning(doc::ParamKind::MosGenerator, tid);
+  a.ctx->setMidiMapMode(true);
+  a.ctx->setMidiMapTarget(views::ViewContext::MidiMapTarget{gen, {}});
+  a.learn(midi(0xB0, 21, 0));
+  REQUIRE(doc::findControlMapping(*a.ctx->doc(), gen) != nullptr);
+  CHECK(doc::findControlMapping(*a.ctx->doc(), gen)->takeover == doc::ControlTakeover::Pickup);
+  a.ctx->setMidiMapMode(false);
+  a.frame();
+  double lo = 1e9, hi = -1e9;
+  // A hand turning a knob fast: the controller skips values (3 apart).
+  auto sweep = [&](int from, int to) {
+    const int step = from < to ? 3 : -3;
+    int n = 0;
+    for (int v = from;; v += step) {
+      if ((step > 0 && v > to) || (step < 0 && v < to)) v = to;
+      a.send(midi(0xB0, 21, static_cast<uint8_t>(v)));
+      if (++n % 2 == 0) a.block();  // two values per block
+      if (n % 6 == 0) {             // the UI follows every third block …
+        a.link->drainMidiNotes();
+        lo = std::min(lo, generatorOf(a, tid));
+        hi = std::max(hi, generatorOf(a, tid));
+      }
+      if (n % 6 == 4) a.frame();  // … and its link publishes in between (a region hint that moved: a new table, a
+                                  // republished route), while the controller has moved on
+
+      if (v == to) break;
+    }
+    a.block();
+    a.link->drainMidiNotes();
+    a.frame();
+    lo = std::min(lo, generatorOf(a, tid));
+    hi = std::max(hi, generatorOf(a, tid));
+  };
+  const uint64_t rearms0 = a.link->controlRearms();
+  sweep(0, 127);  // picked up where the generator is, then to the top
+  CHECK(generatorOf(a, tid) == doctest::Approx(spanHi).epsilon(1e-4));
+  sweep(127, 0);  // down through equalized into the sister, to the bottom
+  CHECK(generatorOf(a, tid) == doctest::Approx(spanLo).epsilon(1e-4));
+  sweep(0, 64);
+  CHECK(generatorOf(a, tid) == doctest::Approx(spanLo + (spanHi - spanLo) * 64.0 / 127.0).epsilon(1e-4));
+  CHECK(lo == doctest::Approx(spanLo).epsilon(1e-4));
+  CHECK(hi == doctest::Approx(spanHi).epsilon(1e-4));
+  // The controller's own moves never re-armed its takeover (each tuning write republishes the routes: the cause of the
+  // ticket's lock); a move elsewhere (the slider dragged, here its command) does, once.
+  CHECK(a.link->controlRearms() == rearms0);
+  REQUIRE(a.ctx->store().dispatch(doc::SetTuningParam{tid, doc::ParamKind::MosGenerator, spanLo + 0.25 * (spanHi - spanLo)}).ok());
+  a.frame();
+  CHECK(a.link->controlRearms() == rearms0 + 1);
+}

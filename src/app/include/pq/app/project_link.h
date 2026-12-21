@@ -783,6 +783,8 @@ public:
   // follows a controller whose last message the engine had not processed yet when the feed was drained. Null: none.
   void setControlPollTimer(std::function<void(double)> fn) { controlTimer_ = std::move(fn); }
   uint32_t controlMappingsRouted() const noexcept { return static_cast<uint32_t>(controls_.size()); }  // tests
+  // BR21.F (tests): how often a mapping's takeover was re-armed because its param moved by something else.
+  uint64_t controlRearms() const noexcept { return controlRearms_; }
 
   // ---- views::MeterSource (UI thread) ----
   // True while the engine runs (it never sleeps while playing), and afterwards until every meter the views read has decayed
@@ -1272,6 +1274,9 @@ private:
     uint32_t tag = 0;
     float lastSeen = std::numeric_limits<float>::quiet_NaN();  // the document's position at the last sync
     float followed = std::numeric_limits<float>::quiet_NaN();  // the position the controller last put there
+    // BR21.F: the VALUE the controller last wrote (a device param: its position). A non-device param's lane law can
+    // move with the value (a MOS generator's span follows its region hint), so the document is compared in value.
+    double followedValue = std::numeric_limits<double>::quiet_NaN();
     std::shared_ptr<engine::ControlState> state;
     views::ParamDisplay display;  // MM.1: a non-device param's lane law (its position ↔ its value)
   };
@@ -1289,6 +1294,7 @@ private:
   std::vector<ControlEntry> controls_;
   std::vector<engine::LiveControlDesc> publishedControls_;  // what the image holds (compared for a republish)
   std::map<std::string, std::pair<uint32_t, std::shared_ptr<engine::ControlState>>> controlStates_;  // by mapping (L12)
+  uint64_t controlRearms_ = 0;  // BR21.F (tests)
   uint32_t nextControlTag_ = 1;
   std::atomic<bool> midiLearn_{false};
   std::atomic<bool> controlsMapped_{false};  // a mapping is routed: the feed wakes the UI for controller messages

@@ -26,6 +26,9 @@
 #include "pq/document/scala_export.h"
 #include "pq/document/pitch_resolve.h"
 #include "pq/views/tunings/tunings_panel.h"
+#include "pq/core/automation_curve.h"
+#include "pq/views/arrangement/automation.h"
+#include "pq/views/devices/knob_curve_menu.h"
 
 namespace pq::views {
 
@@ -352,10 +355,16 @@ void TuningEdit::finish() {
 // --- popover -------------------------------------------------------------------------------------------------------
 
 MosWheelPopover::MosWheelPopover(ViewContext& ctx, const TuningTarget& target)
-    : Popover("mos-wheel"), ctx_(ctx), target_(target), edit_(std::make_unique<TuningEdit>(ctx, target)) {
-  setSize(Length::fixed(kWidth), Length::fixed(kHeight));
-  setPadding({12, 8, 12, 10});
-  setGap(8);
+    : FloatingWindow("mos-wheel", "MOS Wheel", kCompactWidth, kCompactHeight), ctx_(ctx), target_(target),
+      edit_(std::make_unique<TuningEdit>(ctx, target)) {
+  setGeometry({0.0f, 0.0f, kWidth, kHeight});
+  closeButton().setTooltip("Close the MOS wheel (every change is already applied)");
+  // BR21.F: the title bar's fold button: the circle alone, or the whole wheel.
+  collapse_ = &add<Button>("collapse", "\xE2\x80\x93");  // –
+  collapse_->setFocusable(false);
+  collapse_->setTooltip("Fold to the MOS circle");
+  collapse_->setInfo("Fold", "Folds the wheel to its MOS circle alone (the chart, the header and the footer hidden); + opens it again.");
+  collapse_->onClick = [this] { setCollapsed(!collapsed_); };
   if (const doc::TuningDef* d = targetTuning(*ctx_.doc(), target_)) original_ = *d;
   draft_ = original_;
 
@@ -368,6 +377,7 @@ MosWheelPopover::MosWheelPopover(ViewContext& ctx, const TuningTarget& target)
 
   // Header: title, EDO entry, Scala, the temperament search.
   auto& header = add<Widget>("header");
+  header_ = &header;
   header.setLayout(LayoutKind::Row);
   header.setHeight(Length::fixed(24));
   header.setGap(6);
@@ -405,6 +415,7 @@ MosWheelPopover::MosWheelPopover(ViewContext& ctx, const TuningTarget& target)
 
   // Body: the chart and the circle.
   auto& body = add<Widget>("body");
+  body_ = &body;
   body.setLayout(LayoutKind::Row);
   body.setGap(8);
   body.setHeight(Length::flex(1));
@@ -418,9 +429,34 @@ MosWheelPopover::MosWheelPopover(ViewContext& ctx, const TuningTarget& target)
     ctx_.transport().auditionHz(static_cast<float>(hz), 100.0f, 400.0f);
     circle_->noteOn(CircleNotes::auditionId(0), 0, hz, 0.4);  // TU.2: the tonic lights as it sounds
   };
+  // BR21.F: the slider maps and automates (the Generator) as the tuning block's does: in MIDI Map mode a press picks it
+  // (no move); a right-click offers Show Automation and MIDI Learn.
+  circle_->onSliderMenu = [this](Vec2 pos) { return sliderMenu(pos); };
+  circle_->onSliderPress = [this](Vec2) {
+    if (!ctx_.midiMapMode()) return false;
+    if (const std::optional<doc::ParamRef> r = generatorRef()) ctx_.setMidiMapTarget(ViewContext::MidiMapTarget{*r, {}});
+    return true;
+  };
+  mapSub_ = ctx_.observe([this](uint32_t bits) {
+    if (bits & view_change::kMidiMap) markDirty();
+  });
+  // BR21.F: follows the document while nothing here is dragged (a controller, a lane's edit, another view).
+  docSub_ = ctx_.subscribe([this](const doc::StoreEvent& e) {
+    if (applying_ || done_ || circle_->dragging() || chart_->dragging()) return;
+    markDirty();  // (a mapping made or removed: the slider's mark)
+    if (!TuningChip::tuningMayChange(e)) {
+      if (automatedGenerator() != shownLaneGen_) showDraft();
+      return;
+    }
+    const doc::TuningDef* d = targetTuning(*ctx_.doc(), target_);
+    if (d == nullptr || *d == draft_) return;
+    draft_ = *d;
+    showDraft();
+  });
 
   // Footer: what the target plays now, Revert / Done.
   auto& footer = add<Widget>("footer");
+  footer_ = &footer;
   footer.setLayout(LayoutKind::Row);
   footer.setHeight(Length::fixed(22));
   footer.setGap(6);
@@ -447,6 +483,91 @@ void MosWheelPopover::opened() {
 
 void MosWheelPopover::onFrame(double now) {
   if (notes_) notes_->frame(now);
+  // BR21.F: an automated Generator moves the slider as it plays (frames run while the transport plays: CircleNotes).
+  if (!circle_->dragging() && !chart_->dragging() && automatedGenerator() != shownLaneGen_) showDraft();
+}
+
+std::optional<doc::ParamRef> MosWheelPopover::generatorRef() const {
+  if (draft_.mos() == nullptr || !ctx_.doc()) return std::nullopt;
+  const doc::TuningId id = targetTuningId(*ctx_.doc(), target_);
+  if (!id.valid()) return std::nullopt;
+  return doc::ParamRef::tuning(doc::ParamKind::MosGenerator, id);
+}
+
+std::optional<double> MosWheelPopover::automatedGenerator() const {
+  const std::optional<doc::ParamRef> r = generatorRef();
+  if (!r) return std::nullopt;
+  const LaneLookup l = findAutomationLane(*ctx_.doc(), *r);
+  if (l.lane == nullptr || l.lane->points.empty()) return std::nullopt;
+  return evalAutomation(std::span<const doc::Breakpoint>(l.lane->points), static_cast<double>(ctx_.transport().playhead().tick),
+                        draft_.mos()->generator);
+}
+
+bool MosWheelPopover::sliderMenu(Vec2 pos) {
+  const std::optional<doc::ParamRef> r = generatorRef();
+  if (!r) return false;
+  ViewContext* ctx = &ctx_;
+  // The lane goes under the target's track (a clip's or a track's), else the selected one.
+  const doc::TrackId track = target_.track.valid() ? target_.track : ctx_.selectedTrack();
+  const doc::ParamRef ref = *r;
+  std::vector<MenuItem> items;
+  if (track.valid()) items.push_back(MenuItem::item("Show Automation", [ctx, track, ref] { ctx->showAutomation(track, ref); }));
+  appendMidiLearnItems(items, ctx_, ref);
+  (void)openContextMenu(*circle_, pos, std::move(items));
+  return true;
+}
+
+void MosWheelPopover::setCollapsed(bool on) {
+  if (on == collapsed_) return;
+  collapsed_ = on;
+  Geometry g = geometry();
+  if (on) {
+    expanded_ = g;
+    g.w = kCompactWidth;
+    g.h = kCompactHeight;
+  } else {
+    g.w = expanded_.w > 0.0f ? expanded_.w : kWidth;
+    g.h = expanded_.h > 0.0f ? expanded_.h : kHeight;
+  }
+  header_->setVisible(!on);
+  footer_->setVisible(!on);
+  chart_->setVisible(!on);
+  collapse_->setText(on ? "+" : "\xE2\x80\x93");
+  collapse_->setTooltip(on ? "Open the whole MOS wheel" : "Fold to the MOS circle");
+  setGeometry(g);
+  invalidateArrange();
+  markDirty();
+}
+
+void MosWheelPopover::arrangeBody(LayoutPass& pass, const IRect& b) {
+  // The fold button left of ×, in the title bar.
+  const IRect r = rect();
+  const int32_t th = pass.px(kTitleH), bs = pass.px(18.0f);
+  pass.place(*collapse_, {closeButton().rect().x - pass.px(4.0f) - bs, r.y + (th - bs) / 2, bs, bs});
+  const int32_t l = pass.px(12.0f), t = pass.px(8.0f), rt = pass.px(12.0f), bt = pass.px(10.0f), gap = pass.px(8.0f);
+  const IRect in{b.x + l, b.y + t, std::max(0, b.w - l - rt), std::max(0, b.h - t - bt)};
+  if (collapsed_) {  // the circle alone
+    const int32_t cw = std::min(in.w, pass.px(kCircleWidth));
+    pass.place(*body_, {in.x + (in.w - cw) / 2, in.y, cw, in.h});
+    pass.place(*circle_, {in.x + (in.w - cw) / 2, in.y, cw, in.h});
+    return;
+  }
+  const int32_t hh = pass.px(24.0f), fh = pass.px(22.0f);
+  pass.place(*header_, {in.x, in.y, in.w, hh});
+  pass.place(*footer_, {in.x, in.bottom() - fh, in.w, fh});
+  pass.place(*body_, {in.x, in.y + hh + gap, in.w, std::max(0, in.h - hh - fh - 2 * gap)});
+}
+
+void MosWheelPopover::paintOver(PaintContext& ctx) {
+  FloatingWindow::paintOver(ctx);
+  // BR21.F: the slider's MIDI Map mark (pq/views/devices/knob_curve_menu.h paintMidiMapMark), as the tuning block's.
+  const std::optional<doc::ParamRef> r = generatorRef();
+  if (!r) return;
+  const bool mode = ctx_.midiMapMode();
+  const doc::ControlMapping* m = doc::findControlMapping(*ctx_.doc(), *r);
+  if (!mode && m == nullptr) return;
+  const std::optional<ViewContext::MidiMapTarget>& picked = ctx_.midiMapTarget();
+  paintMidiMapMark(ctx, circle_->geometry().slider, mode, m, picked && picked->ref == *r);
 }
 
 MosWheelPopover::~MosWheelPopover() {
@@ -457,7 +578,12 @@ MosWheelPopover::~MosWheelPopover() {
 
 // The chart, circle and fields showing the draft (no document change).
 void MosWheelPopover::showDraft() {
-  if (const tu::MosParams* m = draft_.mos()) {
+  // BR21.F: an automated Generator shows the lane's value at the playhead (the slider follows the automation).
+  doc::TuningDef shown = draft_;
+  shownLaneGen_ = automatedGenerator();
+  if (shownLaneGen_)
+    if (auto* sm = std::get_if<tu::MosParams>(&shown.system)) tu::setMosGenerator(*sm, *shownLaneGen_);
+  if (const tu::MosParams* m = shown.mos()) {
     // The region of n notes per period containing the generator (the stored region hint first).
     const tu::MosRegionSet& rs = chart_->regionSet();
     const tu::MosRegion* best = nullptr;
@@ -502,6 +628,11 @@ void focusChartSelection(MosChart& chart) {
 void MosWheelPopover::focusChart() { focusChartSelection(*chart_); }
 
 bool MosWheelPopover::setDraft(doc::TuningDef def, MosGesture g) {
+  applying_ = true;  // (its own edit: the document subscription does not re-show it)
+  struct Done {
+    bool& f;
+    ~Done() { f = false; }
+  } done{applying_};
   if (g == MosGesture::Cancel) {  // the drag's gesture is undone: show the document again
     edit_->cancel();
     if (const doc::TuningDef* d = targetTuning(*ctx_.doc(), target_)) draft_ = *d;
@@ -762,7 +893,10 @@ void MosWheelPopover::revert() {
     ctx_.setStatus("Tuning: the clip or track no longer exists");
     return;
   }
-  if (Status st = ctx_.store().dispatch(tuningCommand(*ctx_.doc(), target_, original_)); !st) {
+  applying_ = true;
+  const Status st = ctx_.store().dispatch(tuningCommand(*ctx_.doc(), target_, original_));
+  applying_ = false;
+  if (!st) {
     ctx_.setStatus("Tuning: " + st.error().message);
     return;
   }
@@ -805,8 +939,14 @@ InfoText MosWheelPopover::info() const {
   return {"MOS Wheel", "Choose a tuning for " + tuningTargetLabel(*ctx_.doc(), target_) +
                            ": a MOS in the chart and the circle, an EDO, a Scala file or a temperament. Every change "
                            "applies at once, so sounding notes retune while you drag (one undo step per drag); Revert "
-                           "puts back the tuning it had when the wheel opened."};
+                           "puts back the tuning it had when the wheel opened. A floating window: the app under it "
+                           "works; drag its title to move it, \xE2\x80\x93 folds it to the circle. Right-click the "
+                           "slider to automate or MIDI-learn the Generator."};
 }
+
+namespace {
+std::optional<Vec2> gWheelPos;  // logical px; UI thread only (the session's last wheel position)
+}  // namespace
 
 MosWheelPopover* openMosWheel(Widget& from, ViewContext& ctx, const TuningTarget& target, IRect anchor) {
   OverlayLayer* layer = OverlayLayer::of(from);
@@ -814,75 +954,43 @@ MosWheelPopover* openMosWheel(Widget& from, ViewContext& ctx, const TuningTarget
   if (MosWheelPopover* open = openMosWheelPopover(from)) open->apply();  // one wheel at a time
   auto pop = std::make_unique<MosWheelPopover>(ctx, target);
   MosWheelPopover* raw = pop.get();
-  OverlayOptions o;
-  if (const std::optional<Vec2> at = MosWheelPopover::rememberedPosition()) {  // where the user last moved it
-    const float sc = layer->tree() ? layer->tree()->scale() : 1.0f;
-    o.anchor = {static_cast<int32_t>(std::lround(at->x * sc)), static_cast<int32_t>(std::lround(at->y * sc)), 0, 0};
-    o.placement = Placement::AtPoint;
-  } else if (anchor.empty()) {
-    UiTree* tree = layer->tree();
-    const UiScale s(tree ? tree->scale() : 1.0f);
-    const int32_t W = tree ? static_cast<int32_t>(tree->width()) : 0, H = tree ? static_cast<int32_t>(tree->height()) : 0;
-    o.anchor = {std::max(0, (W - s.px(MosWheelPopover::kWidth)) / 2), std::max(0, (H - s.px(MosWheelPopover::kHeight)) / 2), 0, 0};
-    o.placement = Placement::AtPoint;
-  } else {
-    o.anchor = anchor;
-    o.placement = Placement::Below;
+  UiTree* tree = layer->tree();
+  const float sc = tree ? tree->scale() : 1.0f;
+  FloatingWindow::Geometry g{0.0f, 0.0f, MosWheelPopover::kWidth, MosWheelPopover::kHeight};
+  if (const std::optional<Vec2> at = MosWheelPopover::rememberedPosition()) {  // where the user last left it
+    g.x = at->x;
+    g.y = at->y;
+  } else if (anchor.empty()) {  // centred in the panels (below the control bar, above the status bar)
+    const Widget* main = tree ? tree->find("main/body") : nullptr;
+    const IRect area = main ? main->rect() : layer->rect();
+    g.x = std::max(0.0f, (static_cast<float>(area.x) + 0.5f * static_cast<float>(area.w)) / sc - 0.5f * g.w);
+    g.y = std::max(static_cast<float>(area.y) / sc, (static_cast<float>(area.y) + 0.5f * static_cast<float>(area.h)) / sc - 0.5f * g.h);
+  } else {  // under its chip
+    g.x = static_cast<float>(anchor.x) / sc;
+    g.y = static_cast<float>(anchor.bottom()) / sc;
   }
+  raw->setGeometry(g);
+  raw->onGeometry = [](FloatingWindow& w) { gWheelPos = Vec2{w.geometry().x, w.geometry().y}; };
+  OverlayOptions o = FloatingWindow::floatingOptions(g, sc);
   // L17: kept inside the panels (below the control bar, above the status bar) wherever it fits.
-  if (UiTree* tree = layer->tree()) o.within = tree->find("main/body");
+  if (tree) o.within = tree->find("main/body");
   o.onClosed = [raw] { raw->closed(); };
   layer->open(std::move(pop), std::move(o));
   raw->opened();
+  if (tree) tree->setFocus(raw);  // (Esc / Enter close it; a press elsewhere moves the focus and leaves it open)
   return raw;
 }
-
-namespace {
-std::optional<Vec2> gWheelPos;  // logical px; UI thread only (the session's last wheel position)
-}  // namespace
 
 std::optional<Vec2> MosWheelPopover::rememberedPosition() noexcept { return gWheelPos; }
 void MosWheelPopover::forgetPosition() noexcept { gWheelPos.reset(); }
 
-namespace {
-constexpr float kTitleBand = 30.0f;  // logical px at the top that move the popover
-}  // namespace
-
-Cursor MosWheelPopover::cursorAt(Vec2 pos) const {
-  const float sc = tree() ? tree()->scale() : 1.0f;
-  if (moving_ || pos.y < static_cast<float>(rect().y) + kTitleBand * sc) return Cursor::Move;
-  return Popover::cursorAt(pos);
-}
-
-bool MosWheelPopover::onPointer(const PointerEvent& e) {
-  UiTree* tree = this->tree();
-  const float sc = tree ? tree->scale() : 1.0f;
-  const IRect r = rect();
-  if (e.type == PointerType::Down && e.button == PointerButton::Left && e.pos.y < static_cast<float>(r.y) + kTitleBand * sc) {
-    moving_ = true;
-    moveGrab_ = {e.pos.x - static_cast<float>(r.x), e.pos.y - static_cast<float>(r.y)};
-    return true;
-  }
-  if (moving_ && e.type == PointerType::Move) {
-    OverlayLayer* layer = OverlayLayer::of(*this);
-    if (!layer || !tree) return true;
-    const int32_t W = static_cast<int32_t>(tree->width()), H = static_cast<int32_t>(tree->height());
-    const int32_t x = std::clamp(static_cast<int32_t>(std::lround(e.pos.x - moveGrab_.x)), 0, std::max(0, W - r.w));
-    const int32_t y = std::clamp(static_cast<int32_t>(std::lround(e.pos.y - moveGrab_.y)), 0, std::max(0, H - r.h));
-    (void)layer->move(*this, {x, y, 0, 0}, Placement::AtPoint);
-    gWheelPos = Vec2{static_cast<float>(x) / sc, static_cast<float>(y) / sc};
-    return true;
-  }
-  if (moving_ && e.type == PointerType::Up) {
-    moving_ = false;
-    return true;
-  }
-  return Popover::onPointer(e);
-}
-
 MosWheelPopover* openMosWheelPopover(const Widget& w) {
   OverlayLayer* layer = OverlayLayer::of(w);
-  return layer ? dynamic_cast<MosWheelPopover*>(layer->top()) : nullptr;
+  if (!layer) return nullptr;
+  // BR21.F: a floating window — menus and other popups may be open over it.
+  for (size_t i = layer->childCount(); i-- > 0;)
+    if (auto* p = dynamic_cast<MosWheelPopover*>(&layer->child(i)); p != nullptr && layer->isOpen(*p)) return p;
+  return nullptr;
 }
 
 namespace {

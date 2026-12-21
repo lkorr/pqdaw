@@ -14,8 +14,17 @@
 // TU.1: every change is applied to the DOCUMENT as it happens (TuningEdit below), so notes that are sounding retune
 // during a drag, not when the popover closes: a chart or circle drag is one store gesture (one undo step per drag, Esc
 // during it restores where it started), a click, a typed EDO, a Scala file or a temperament one command. Revert puts
-// back the tuning the target had when the popover opened (one more undo step); Done, Enter, Esc or a press outside
-// close it and keep what was set.
+// back the tuning the target had when the popover opened (one more undo step); Done, Enter, Esc or × close it and keep
+// what was set.
+//
+// BR21.F (ticket 2026-12-21_08-29-01): a FLOATING WINDOW (ui::FloatingWindow, as the Circuit and piano roll windows):
+// presses outside it reach the app under it and leave it open; its title bar moves it (the place is remembered for the
+// next wheel this session), its edges resize it; the title bar's "–" folds it to the MOS circle alone ("+" opens it
+// again: the chart, the header and the footer back). It follows the document (a controller, a lane, another view
+// moving the tuning) while nothing in it is dragged. Its continuous value — the hardness slider, the Generator — maps
+// and automates as the tuning block's does: in MIDI Map mode a press on the slider picks the Generator (no move), the
+// slider's right-click offers Show Automation and MIDI Learn, its mark shows the mapping; an automated Generator moves
+// the slider as it plays. The discrete choices (which MOS, the mode, an EDO) stay clicks.
 //
 // Commands (TU.3: the same for every target, on targetTuningId): SetTuningParam for a generator-only change (a param
 // write: the tuning node retunes every note that follows it with no recompile, automation included) and SetTuningDef
@@ -131,10 +140,12 @@ Result<std::string> writeScalaTuning(const doc::TuningDef& def, std::string_view
 // and writes it then (the tuning as it is when the dialog answers); the result on the status line.
 void exportScalaTuning(ViewContext& ctx, const TuningTarget& target);
 
-class MosWheelPopover : public ui::Popover {
+class MosWheelPopover : public ui::FloatingWindow {
 public:
-  static constexpr float kWidth = 920.0f, kHeight = 580.0f;  // logical px
+  static constexpr float kWidth = 920.0f, kHeight = 606.0f;  // logical px (title bar included)
   static constexpr float kCircleWidth = 380.0f;
+  // BR21.F: folded to the circle alone (logical px, title bar included).
+  static constexpr float kCompactWidth = kCircleWidth + 16.0f, kCompactHeight = kTitleH + 466.0f;
 
   MosWheelPopover(ViewContext& ctx, const TuningTarget& target);
   ~MosWheelPopover() override;
@@ -164,14 +175,17 @@ public:
   void cancel();  // closes too (kept for the shortcut handler; there is nothing left to discard)
 
   bool onKey(const ui::KeyEvent& e) override;
-  // Dragging the title band moves the popover (T3.x-fix-look, the M3 review's UI §7: at 920 × 580 it covered the very
-  // piano roll whose morph it shows). The position is remembered for the next wheel in this session.
-  bool onPointer(const ui::PointerEvent& e) override;
-  // T4.16a: the move cursor over the title band (what a press there does) and during the move.
-  ui::Cursor cursorAt(ui::Vec2 pos) const override;
   ui::InfoText info() const override;
+  void paintOver(ui::PaintContext& ctx) override;  // BR21.F: the slider's MIDI Map mark (and the window's grip)
+  // BR21.F: folded to the circle alone (the title bar's "–" / "+").
+  bool collapsed() const noexcept { return collapsed_; }
+  void setCollapsed(bool on);
+  ui::Button& collapseButton() const noexcept { return *collapse_; }
+  // BR21.F: the hardness slider's param (the target tuning's Generator); nullopt: not a MOS tuning.
+  std::optional<doc::ParamRef> generatorRef() const;
   void onFrame(double now) override;  // TU.2: follows the playhead for the circle's lit notes while playing
-  // Where the next wheel opens (logical px from the window's top-left; none: centred / under its chip).
+  // Where the next wheel opens (logical px from the window's top-left; none: centred / under its chip). Set when the
+  // window is moved or resized.
   static std::optional<ui::Vec2> rememberedPosition() noexcept;
   static void forgetPosition() noexcept;
 
@@ -182,8 +196,13 @@ public:
   // Called by the overlay when the popover closes for any reason (openMosWheel wires it): ends an open drag.
   void closed();
 
+protected:
+  void arrangeBody(ui::LayoutPass& pass, const ui::IRect& body) override;
+
 private:
   bool setDraft(doc::TuningDef def, MosGesture g);  // applies it to the document (false: refused)
+  std::optional<double> automatedGenerator() const;  // BR21.F: the Generator lane's value at the playhead
+  bool sliderMenu(ui::Vec2 pos);                      // BR21.F: Show Automation, MIDI Learn
   void onChart(const std::optional<MosSelection>& sel, MosGesture g);
   void onCircle(const std::optional<MosSelection>& sel, std::span<const double> modmos, MosGesture g);
   bool draftFromCircle(MosGesture g);
@@ -197,6 +216,9 @@ private:
   doc::TuningDef draft_;
   MosChart* chart_ = nullptr;
   MosCircle* circle_ = nullptr;
+  ui::Widget* header_ = nullptr;
+  ui::Widget* body_ = nullptr;
+  ui::Widget* footer_ = nullptr;
   ui::Label* title_ = nullptr;
   ui::Label* summary_ = nullptr;
   ui::TextEdit* edo_ = nullptr;
@@ -204,14 +226,20 @@ private:
   ui::Button* revert_ = nullptr;
   std::unique_ptr<TuningEdit> edit_;
   std::unique_ptr<CircleNotes> notes_;  // TU.2
-  bool moving_ = false;               // a title drag in progress
-  ui::Vec2 moveGrab_{};               // pointer − top-left at the press (device px)
+  ui::Button* collapse_ = nullptr;    // BR21.F: the title bar's fold button
+  bool collapsed_ = false;
+  Geometry expanded_{};               // the size to unfold to
+  bool applying_ = false;             // BR21.F: this window's own edit is being dispatched
+  std::optional<double> shownLaneGen_;  // BR21.F: the lane value the circle shows (nullopt: the document's)
+  ViewContext::Subscription docSub_;  // BR21.F: follows the document
+  ViewContext::Subscription mapSub_;  // BR21.F: view_change::kMidiMap
   bool done_ = false;                 // closed
   std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);  // false once destroyed (late dialog callbacks)
 };
 
-// Opens the wheel for `target` in `from`'s overlay layer, below `anchor` (device px), or centred in the window when
-// the anchor is empty. Returns the popover (nullptr without an overlay layer). The popover must not outlive `ctx`.
+// Opens the wheel for `target` in `from`'s overlay layer as a floating window: where it was last left, else below
+// `anchor` (device px), or centred in the window when the anchor is empty. It takes the keyboard focus. Returns the
+// window (nullptr without an overlay layer). It must not outlive `ctx`.
 MosWheelPopover* openMosWheel(ui::Widget& from, ViewContext& ctx, const TuningTarget& target, ui::IRect anchor = {});
 // The popover currently open in `w`'s tree, if any.
 MosWheelPopover* openMosWheelPopover(const ui::Widget& w);

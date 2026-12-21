@@ -318,6 +318,7 @@ private:
   bool animating_ = false;
   bool settling_ = false;  // SW.6: settled for one frame (the next one stops)
   double lastFrame_ = -1.0;
+  bool liveOpen_ = false;  // BR21.F: a Live step was sent and no Commit / Cancel since (a drag back to its start commits)
 };
 
 }  // namespace pq::views
