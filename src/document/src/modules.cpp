@@ -2344,7 +2344,11 @@ SidechainSection sidechainSection(Kit& k, IdSource& ids, bool listen = true) {
 // and Mix knobs, EQ and its frequency (shown while EQ is on), then a band closing the section (the folded panel keeps
 // its bottom margin). Starts at p.height (p.width set); sets p.height, the plate's height and p.fit. Element ids id0 …
 // id0 + 8: the fold id0, the band id0 + 1, On id0 + 2, Source id0 + 3 (what the Envelope Follower's hosts copy:
-// efSidechainAt), Gain, Mix, EQ, its frequency, Listen.
+// efSidechainAt), Gain, Mix, EQ, its frequency, Listen. BR21.G: and kSidechainJackId, the SIDECHAIN INPUT's jack (panel.h
+// "jack": the closed block's pin for the Sidechain group's input) at the right of the fold's header — always shown,
+// folded or not, so a cable can be dragged onto it from any earlier point of the chain or another track (the picker
+// shows what it brings).
+constexpr uint32_t kSidechainJackId = 90;  // (above every dynamics panel's own ids; efSidechainAt copies it)
 void sidechainPanel(Panel& p, const SidechainSection& s, uint32_t id0) {
   p.fit = true;
   const float fy = p.height, sy = fy + 18.0f;
@@ -2354,6 +2358,7 @@ void sidechainPanel(Panel& p, const SidechainSection& s, uint32_t id0) {
   fold.setField(styleNumber("open", 0.0));
   fold.setField(styleText("lit", std::to_string(id0 + 2) + (s.listen.dev.valid() ? "|" + std::to_string(id0 + 8) : std::string())));
   p.elements.push_back(std::move(fold));
+  p.elements.push_back(element(kSidechainJackId, "jack", p.width - 24.0f, fy + 2.0f, 10, 10, inputBinding(s.group)));  // BR21.G
   p.elements.push_back(button(control(id0 + 2, "toggle", 8, sy, 40, 18, s.on), "On"));
   if (s.listen.dev.valid()) p.elements.push_back(button(control(id0 + 8, "toggle", 52, sy, 72, 18, s.listen), "Listen"));
   PanelElement source = element(id0 + 3, "cablesource", 8, sy + 24, 116, 30, inputBinding(s.group));
@@ -2688,16 +2693,18 @@ std::vector<PanelElement> pick(const Panel& from, std::initializer_list<uint32_t
 // at (x + 2, y + 2), COPIES of the follower panel `ef`'s On (x + 72, y) and Source (x, y + 22) — appended to `p` (which
 // grows to hold them, + `margin`). Returns the ids of the caption, On and Source. (The follower's own panel keeps them
 // in its folded Sidechain section: sidechainPanel, id0 13.)
-std::array<uint32_t, 3> efSidechainAt(Panel& p, const Panel& ef, float x, float y, float margin) {
-  std::vector<PanelElement> els = pick(ef, {15, 16});
-  assert(els.size() == 2 && els[0].kind == "toggle" && els[1].kind == "cablesource");
+std::array<uint32_t, 4> efSidechainAt(Panel& p, const Panel& ef, float x, float y, float margin) {
+  std::vector<PanelElement> els = pick(ef, {15, 16, kSidechainJackId});
+  assert(els.size() == 3 && els[0].kind == "toggle" && els[1].kind == "cablesource" && els[2].kind == "jack");
   els.insert(els.begin(), caption(0, x + 2.0f, y + 2.0f, 64, 14, "Sidechain"));
   els[1].x = x + 72.0f;
   els[1].y = y;
   els[2].x = x;
   els[2].y = y + 22.0f;
+  els[3].x = x + 120.0f;  // BR21.G: the sidechain input's jack (the host moves it where it is always shown)
+  els[3].y = y + 32.0f;
   const std::vector<uint32_t> ids = appendPanelElements(p, els, 0.0f, 0.0f, margin);
-  return {ids[0], ids[1], ids[2]};
+  return {ids[0], ids[1], ids[2], ids[3]};
 }
 // Group `child`'s whole panel embedded at (x, y) at its own size (the editor's Embed Panel).
 PanelElement embedAt(uint32_t id, float x, float y, DeviceId child, const Panel& childPanel) {
@@ -2722,8 +2729,13 @@ void envelopeFold(Panel& pn, uint32_t foldId, uint32_t envId, float y, const Sig
   for (size_t i = 0; i < ar.size(); ++i)
     pn.elements[static_cast<size_t>(pn.indexOf(ar[i]))].setField(styleText("icon", i == 0 ? "attack" : "release"));
   // "Sidechain", On, Source: beside the knobs (PU.3: the follower's own are in its folded Sidechain section).
-  const std::array<uint32_t, 3> sc = efSidechainAt(pn, efFace, 8.0f + 3 * kPitch + 8.0f, secY, 0.0f);
+  const std::array<uint32_t, 4> sc = efSidechainAt(pn, efFace, 8.0f + 3 * kPitch + 8.0f, secY, 0.0f);
   pn.elements[static_cast<size_t>(pn.indexOf(foldId))].setField(styleText("lit", std::to_string(envId) + "|" + std::to_string(sc.at(1))));
+  {  // BR21.G: the sidechain input's jack on the Envelope fold's header (shown folded or not)
+    PanelElement& jack = pn.elements[static_cast<size_t>(pn.indexOf(sc.at(3)))];
+    jack.x = pn.width - 24.0f;
+    jack.y = y + 2.0f;
+  }
   PanelElement foot = element(pn.nextId(), std::string(kFoldKind).c_str(), 8, pn.height + 2.0f, 16, 1, {});
   foot.bindings.clear();
   foot.setField(styleText("look", "band"));

@@ -1103,24 +1103,32 @@ std::vector<WireId> wiresFrom(const Project& p, DeviceId device, std::string_vie
 //         track's own signal is its notes, so there the main output of its main path's first block (the instrument);
 //   Post  the block feeding the track's mixer (the last block of a complete main path, its main output), when that
 //         differs from Pre.
+// BR21.G (ticket 2026-12-21_08-20-42): with `target` (the input the cable goes into, on track `except`), first the
+// EARLIER POINTS OF ITS OWN CHAIN (`own`): that track's Pre (as above), then the main output of every block of its main
+// path before the one holding `target` (`block`) — a cable from there is an ordinary forward wire of the track (no
+// cross-track sidechain, no latency compensation needed: the block plays before). So a lone track can sidechain.
 // `ends` holds the source end only (noteSource, or from + port kMainPort).
 struct CableSource {
   TrackId track;
   bool post = false;
+  bool own = false;   // BR21.G: an earlier point of the target's own chain
+  DeviceId block;     // BR21.G: own, not Pre: the path block whose output it is
   Wire ends;
 };
-std::vector<CableSource> cableSources(const Project& p, TrackId except);
+std::vector<CableSource> cableSources(const Project& p, TrackId except, DeviceId target = {});
 // Whether two wires start at the same source end (device + port, or track source + port).
 bool sameSourceEnd(const Wire& a, const Wire& b) noexcept;
 // The track a wire's source end is on (null: none).
 const Track* sourceTrackOf(const Project& p, const Wire& w) noexcept;
-// The wires from another track into `input`.`param` (`param` as written or as its main port, kMainPort: canonicalWire
-// with `lib`), by id.
+// The CABLE SOURCES' wires into `input`.`param` (`param` as written or as its main port, kMainPort: canonicalWire
+// with `lib`), by id: every wire from another track, and (BR21.G) every wire from an earlier point of its own chain
+// (cableSources' own entries).
 std::vector<WireId> crossTrackWiresInto(const Project& p, const DeviceLibrary* lib, DeviceId input, std::string_view param);
-// ONE undo step ("Cable Source"): every wire from another track into `input`.`param` removed and, with a `source`,
+// ONE undo step ("Cable Source"): every cable source's wire into `input`.`param` removed and, with a `source`,
 // a wire from its source end into it connected (Add law, canonicalWire); with `on` (a control: a value block's
 // `value`, `onParam`) it set to 1 when a source is picked, 0 when none. Picking what is already the one source is an
-// empty edit. Refused: the source on `input`'s own track, an unknown device.
+// empty edit. Refused: a source on `input`'s own track that is not an earlier point of its chain (BR21.G), an unknown
+// device.
 EditResult setCableSource(const Project& p, IdSource& ids, const DeviceLibrary* lib, DeviceId input, std::string param,
                           const std::optional<Wire>& source, DeviceId on = {}, std::string onParam = {});
 

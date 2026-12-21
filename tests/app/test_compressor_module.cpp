@@ -254,6 +254,67 @@ TEST_CASE("DY.4 sidechain: a kick on another track ducks a pad through the cable
   CHECK(during < -10.0);
 }
 
+// BR21.G (ticket 2026-12-21_08-20-42): one track, no other — instrument → Utility (−45 dB) → Compressor, its sidechain
+// cabled from an EARLIER POINT of the same chain (the instrument's output, before the Utility, through the picker): the
+// quiet signal the Compressor gets is ducked by the loud tap (≥ 10 dB against the same render at Dry/Wet 0); without
+// the sidechain the quiet input stays under the threshold (no reduction). A forward wire of the track.
+TEST_CASE("BR21.G sidechain from earlier in the same chain: the Compressor ducks a quiet path from the loud tap before it") {
+  DocumentStore store;
+  store.setDeviceLibrary(&library());
+  auto edit = [&](const ops::EditResult& e) {
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+    REQUIRE(store.dispatch(e->command).ok());
+    return *e;
+  };
+  const TrackId lone = edit(ops::createTrack(*store.current(), store.ids(), TrackKind::Midi, {}, "Lone")).tracks.at(0);
+  {
+    std::vector<Note> notes;
+    for (const int32_t d : {0, 4, 7}) notes.push_back(playback_fixture::note(store.ids(), 0, 4 * kPpq, d));
+    REQUIRE(store.dispatch(AddClip{lone, playback_fixture::clip(store.ids(), 0, 4 * kPpq, notes, "Lone")}).ok());
+  }
+  auto setUnits = [&](DeviceId group, std::string_view name, double value) {
+    const DeviceId v = test_blocks::member(*store.current(), group, name);
+    REQUIRE(v.valid());
+    const dsp::Curve& c = *findDevice(*store.current(), v).device->curve(kValueParam);
+    REQUIRE(store.dispatch(SetDeviceParam{v, std::string(kValueParam), dsp::curvePosition(c, dsp::curveOutput(c, value), 0.0)}).ok());
+  };
+  const DeviceId util = test_blocks::addModule(store, lone, "utility");
+  setUnits(util, "Gain", -45.0);
+  const DeviceId comp = test_blocks::addModule(store, lone, "compressor");
+  setUnits(comp, "Threshold", -40.0);
+  setUnits(comp, "Ratio", 20.0);
+  setUnits(comp, "Attack", 0.001);
+  setUnits(comp, "Release", 0.030);
+  DeviceId on, scGroup;
+  for (const Device* d : groupMembers(findTrackPtr(*store.current(), lone)->devices, comp)) {
+    if (d->name == "Sidechain" && isValueDevice(*d)) on = d->id;
+    if (d->name == "Sidechain" && isGroupDevice(*d)) scGroup = d->id;
+  }
+  REQUIRE(on.valid());
+  REQUIRE(scGroup.valid());
+  const uint32_t frames = static_cast<uint32_t>(2 * kBeat);
+  const auto level = [&](const golden::Channels& a) {
+    return db(rmsOf(a[0], static_cast<size_t>(0.5 * kBeat), static_cast<size_t>(1.5 * kBeat)));
+  };
+  // Without the sidechain: the quiet path is under the threshold — no reduction.
+  const golden::Channels plain = render(store.current(), frames);
+  setUnits(comp, "Dry/Wet", 0.0);
+  const golden::Channels dry = render(store.current(), frames);
+  setUnits(comp, "Dry/Wet", 1.0);
+  // The pick: "This chain: Pre FX" (the instrument, before the Utility).
+  std::optional<Wire> pre;
+  for (const ops::CableSource& s : ops::cableSources(*store.current(), lone, scGroup))
+    if (s.own && !s.block.valid()) pre = s.ends;
+  REQUIRE(pre.has_value());
+  edit(ops::setCableSource(*store.current(), store.ids(), &library(), scGroup, std::string(kMainPort), pre, on, std::string(kValueParam)));
+  const golden::Channels ducked = render(store.current(), frames);
+  MESSAGE("quiet path " << level(dry) << " dB; no sidechain " << level(plain) - level(dry) << " dB; from the tap "
+                        << level(ducked) - level(dry) << " dB");
+  CHECK(level(dry) > -80.0);
+  CHECK(std::fabs(level(plain) - level(dry)) < 0.5);
+  CHECK(level(ducked) - level(dry) < -10.0);
+}
+
 TEST_CASE("DY.4 CPU: the switches lower as literals — only the chosen detector, envelope and paths are compiled") {
   Rig r(0.5, {}, false);
   auto count = [&](const char* atom) {

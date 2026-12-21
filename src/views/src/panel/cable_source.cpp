@@ -5,9 +5,11 @@
 //
 //   slots    0 "input"  an Input binding (doc::inputBinding: a block, "" its main input): where the cable lands
 //            1 "on"     optional: a Control binding (a value block's `value`) set to 1 when a source is picked, 0 at None
-//   menu     "None", then per other track (doc::ops::cableSources: not the master, not the input's own track, tree
-//            order) "<track>: Pre FX" (its own signal; a MIDI track's instrument output) and "<track>: Post FX" (the block
-//            feeding its mixer, when there is one past Pre). The current one is checked. A pick is ONE undo step through
+//   menu     "None", then (BR21.G) the earlier points of the input's own chain — "This chain: Pre FX" and "This chain:
+//            <block>" for each block of the path before the one holding the input (a forward wire of the track) —, then
+//            per other track (doc::ops::cableSources: not the master, tree order) "<track>: Pre FX" (its own signal; a
+//            MIDI track's instrument output) and "<track>: Post FX" (the block feeding its mixer, when there is one past
+//            Pre). A lone track can sidechain from its own chain. The current one is checked. A pick is ONE undo step through
 //            PanelTarget::run (doc::ops::setCableSource: the old cross-track wires into the input removed, the new one
 //            connected, "on" set).
 //   shows    the current source READ FROM THE WIRES (a cable drawn in the project patch view shows too): its menu label,
@@ -38,6 +40,10 @@ constexpr std::string_view kSlots[] = {"input", "on"};
 constexpr float kLabelPx = 7.5f, kValuePx = 8.0f;
 
 std::string sourceLabel(const doc::Project& p, const doc::ops::CableSource& s) {
+  if (s.own) {  // BR21.G: an earlier point of the input's own chain
+    const doc::Device* d = s.block.valid() ? doc::findDevice(p, s.block).device : nullptr;
+    return "This chain: " + (d == nullptr ? std::string("Pre FX") : d->name.empty() ? std::string("Block") : d->name);
+  }
   const doc::Track* t = doc::findTrackPtr(p, s.track);
   return (t != nullptr ? t->name : std::string("?")) + (s.post ? ": Post FX" : ": Pre FX");
 }
@@ -123,7 +129,7 @@ public:
     ui::MenuItem none = ui::MenuItem::item("None", pick(std::nullopt));
     none.checked = now.empty();
     menu.push_back(std::move(none));
-    const std::vector<doc::ops::CableSource> sources = doc::ops::cableSources(*p, loc.track->id);
+    const std::vector<doc::ops::CableSource> sources = doc::ops::cableSources(*p, loc.track->id, in->device);
     if (!sources.empty()) menu.push_back(ui::MenuItem::sep());
     for (const doc::ops::CableSource& s : sources) {
       ui::MenuItem m = ui::MenuItem::item(sourceLabel(*p, s), pick(s.ends));
@@ -137,7 +143,8 @@ public:
   void describe(const PanelTarget& t, std::string& title, std::string& body) const override {
     title = labelText(t);
     if (title.empty()) title = "Source";
-    body = shown(t).text + ". Click to pick another track's signal (Pre FX: its own; Post FX: after its devices).";
+    body = shown(t).text + ". Click to pick an earlier point of this chain or another track's signal (Pre FX: its own; Post "
+                           "FX: after its devices) — or drag a cable onto the sidechain jack.";
   }
 
 private:
@@ -165,8 +172,8 @@ private:
     if (from == nullptr) return shown_;
     shown_.any = true;
     shown_.swatch = swatchOf(*p, from->id);
-    for (const doc::ops::CableSource& s : doc::ops::cableSources(*p, loc.track->id))
-      if (s.track == from->id && doc::ops::sameSourceEnd(*w, s.ends)) shown_.text = sourceLabel(*p, s);
+    for (const doc::ops::CableSource& s : doc::ops::cableSources(*p, loc.track->id, in->device))
+      if (s.track == from->id && doc::ops::sameSourceEnd(*w, s.ends) && shown_.text == "None") shown_.text = sourceLabel(*p, s);
     if (shown_.text == "None") {  // a cable from another block of that track (drawn in the circuit)
       const doc::Device* d = w->fromNoteSource() ? nullptr : doc::findDevice(*p, w->from).device;
       shown_.text = from->name + (d != nullptr ? ": " + (d->name.empty() ? std::string("Block") : d->name) : std::string());

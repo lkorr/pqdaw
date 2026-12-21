@@ -20,6 +20,10 @@
 #include "pq/views/fake_transport.h"
 #include "pq/views/panel/group_panel_face.h"
 #include "pq/views/view_context.h"
+#include "pq/views/project_patch/project_patch_view.h"
+#include "pq/views/shell/shell.h"
+#include "../support/blocks.h"
+#include "pq/document/main_path.h"
 
 using namespace pq;
 using namespace pq::ui;
@@ -544,4 +548,75 @@ TEST_CASE("render: auto-filter-panel (PU.2: folded, open), chorus-panel-vibrato"
     r.click(idWhere(r, "tabs", "items", "Classic|Ensemble|Vibrato"), 2.5f / 3.0f, 0.5f);
     checkImage("chorus-panel-vibrato", r.render());
   }
+}
+
+// BR21.G (ticket 2026-12-21_08-20-42): one track — instrument → Utility → Compressor. In the circuit, the Compressor's
+// sidechain input is a jack on its (folded) Sidechain header: a cable dragged from the Utility's output onto it is one
+// undo step, a forward wire of the track, and switches Sidechain On; the picker then names it ("This chain: Utility")
+// and offers the chain's earlier points — real dispatch through the shell.
+TEST_CASE("BR21.G sidechain (real dispatch): a cable dragged onto the Compressor's sidechain jack from earlier in the "
+          "chain; the picker names it and lists the chain's earlier points") {
+  FakeTransport port;
+  ViewContext ctx{port};
+  ctx.setDeviceLibrary(&devLib());
+  doc::DocumentStore& st = ctx.store();
+  auto run = [&](const doc::ops::EditResult& e) {
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+    REQUIRE(st.dispatch(e->command).ok());
+    return *e;
+  };
+  const doc::TrackId t = run(doc::ops::createTrack(*st.current(), st.ids(), doc::TrackKind::Midi, {}, "Lone")).tracks.at(0);
+  const doc::DeviceId util = test_blocks::addModule(st, t, "utility");
+  const doc::DeviceId comp = test_blocks::addModule(st, t, "compressor");
+  doc::DeviceId scGroup, on;
+  for (const doc::Device* x : doc::groupMembers(doc::findTrackPtr(*ctx.doc(), t)->devices, comp)) {
+    if (x->name == "Sidechain" && doc::isGroupDevice(*x)) scGroup = x->id;
+    if (x->name == "Sidechain" && doc::isValueDevice(*x)) on = x->id;
+  }
+  REQUIRE(scGroup.valid());
+  TestDriver d{1600, 900};
+  auto s = Shell::create(d.tree(), ctx);
+  REQUIRE_MESSAGE(s.ok(), (s.ok() ? "" : s.error().message));
+  std::unique_ptr<Shell> shell = std::move(*s);
+  d.tree().layoutNow();
+  project_patch::ProjectPatchView* v = findProjectPatch(*shell);
+  REQUIRE(v != nullptr);
+  v->setPushAnimated(false);
+  v->setShown(true, false);
+  d.tree().layoutNow();
+  {  // framed at zoom 1 on the two blocks
+    const auto& pp = v->patch();
+    const project_patch::Node& n = pp.nodes[pp.nodeOf(util)];
+    circuit::CircuitCanvas::View cv;
+    cv.zoom = 1.0;
+    cv.x = n.x - 40.0;
+    cv.y = n.y - 200.0;
+    v->canvas().setView(cv);
+    d.tree().layoutNow();
+    d.step();
+  }
+  const std::optional<Vec2> out = v->outputPoint(util, "");
+  const std::optional<Vec2> jack = v->inputPoint(scGroup, "");
+  REQUIRE(out.has_value());
+  REQUIRE(jack.has_value());
+  const auto pin = v->canvas().pinAt(*jack);
+  REQUIRE(pin.valid());
+  CHECK(pin.input);
+  const size_t h0 = st.history().cursor();
+  d.drag(*out, *jack, 8);
+  d.step();
+  CHECK(st.history().cursor() == h0 + 1);
+  const std::vector<doc::WireId> now = doc::ops::crossTrackWiresInto(*ctx.doc(), &devLib(), scGroup, std::string(doc::kMainPort));
+  REQUIRE(now.size() == 1);
+  CHECK(doc::findWire(*ctx.doc(), now[0])->from == util);
+  REQUIRE(doc::findDevice(*ctx.doc(), on).device->param(doc::kValueParam) != nullptr);
+  CHECK(doc::findDevice(*ctx.doc(), on).device->param(doc::kValueParam)->value == 1.0);  // the Sidechain switch on
+  // The picker (the Compressor's panel window: Sidechain fold opened, Source clicked): it names the cable and lists
+  // "This chain: Pre FX" and "This chain: Utility".
+  const std::vector<doc::ops::CableSource> src = doc::ops::cableSources(*ctx.doc(), t, scGroup);
+  REQUIRE(src.size() >= 2);
+  CHECK(src[0].own);
+  CHECK(src[1].own);
+  CHECK(src[1].block == util);
+  d.tree().setRoot(std::make_unique<Widget>());
 }

@@ -4646,3 +4646,12 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - Impulse view: the wheel over it zooms out (×2 per notch) to 1024 samples and back in to 8; double-click = automatic
   length. Stems now carry a faint traced curve — the band-limited waveform through the samples.
 - No golden moved. Not checked in the live app.
+
+## 2026-12-21 · BR21.G 👁 Sidechain from your own chain; a jack to drag a cable onto
+- The Source picker of every sidechain (Compressor, Envelope Follower, Transient Detector, and the Envelope section of
+  Phaser / Auto Filter / … ) now lists "This chain: Pre FX" and "This chain: <block>" for each block before it, then
+  other tracks as before — a single track can sidechain from an earlier point of its own chain.
+- A small jack (ring) sits at the right of the Sidechain (or Envelope) fold header, visible folded or open: drag a
+  cable onto it from any earlier block's output; that also switches Sidechain On (one undo step).
+- Goldens moved for the jack only: compressor-panel(-open), envelope-follower-panel, phaser-panel(-flanger, -doubler,
+  -open, -lit), auto-filter-panel(-open). Not checked in the live app.
