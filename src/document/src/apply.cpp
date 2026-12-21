@@ -18,6 +18,7 @@
 #include "pq/document/audio_clip.h"
 #include "pq/document/audio_in.h"
 #include "pq/document/commands.h"
+#include "pq/document/edit_ops.h"
 #include "pq/document/lanes.h"
 #include "pq/document/lower.h"
 #include "pq/document/pitch_resolve.h"
@@ -3218,6 +3219,48 @@ Snapshot finishControlMappings(const Snapshot& s, ChangeSet& cs) {
   return Snapshot(std::move(np));
 }
 
+// BR21.G2: a CABLE-SOURCE picker's "on" control (panel element "cablesource": slot 0 the input, slot 1 a Control — the
+// dynamics' Sidechain switch) follows its cables: whenever a command changes which cable-source wires reach that input
+// (edit_ops.h crossTrackWiresInto: another track's, or an earlier point of its own chain) — a cable drawn onto its jack,
+// picked, deleted by hand, gone with its source block — "on" becomes 1 while one reaches it, 0 when none does, in the
+// same command (one undo step). A command that changes none of them leaves it alone (the switch may still be turned off
+// by hand while a cable is there). Only after a command that touched wires; a project without pickers costs a pass over
+// its blocks' panels.
+Res finishSidechains(const Snapshot& before, Snapshot cur, ChangeSet& cs) {
+  if (cs.wires.empty()) return cur;
+  struct Picker {
+    Binding in, on;
+  };
+  std::vector<Picker> pickers;
+  forEachTrack(*cur, [&](const Track& t, const Track*) {
+    for (const DevicePtr& d : t.devices)
+      if (d->panel)
+        for (const PanelElement& e : d->panel->elements) {
+          if (e.kind != "cablesource") continue;
+          const Binding* in = e.binding(0);
+          const Binding* on = e.binding(1);
+          if (in != nullptr && on != nullptr && in->kind == BindingKind::Input && on->kind == BindingKind::Control && on->device.valid())
+            pickers.push_back({*in, *on});
+        }
+  });
+  for (const Picker& k : pickers) {
+    const std::vector<WireId> was = findDevice(*before, k.in.device).device != nullptr
+                                        ? ops::crossTrackWiresInto(*before, nullptr, k.in.device, k.in.name)
+                                        : std::vector<WireId>{};
+    const std::vector<WireId> now = ops::crossTrackWiresInto(*cur, nullptr, k.in.device, k.in.name);
+    if (was == now) continue;
+    const Device* d = findDevice(*cur, k.on.device).device;
+    if (d == nullptr) continue;
+    const double want = now.empty() ? 0.0 : 1.0;
+    const DeviceValue* v = d->param(k.on.name);
+    if (v != nullptr ? v->value == want : want == 0.0) continue;
+    Res r = applyAny(cur, SetDeviceParam{k.on.device, k.on.name, want}, cs);
+    if (!r) return r;
+    cur = std::move(r).value();
+  }
+  return cur;
+}
+
 // GU.3 (pq/document/panel.h "Rules"): after a structural command, a group panel's elements whose bindings no longer
 // hold (their block deleted, moved to another track, taken out of the group) leave the panel in the same command, so
 // one undo step brings both back. Only the tracks the command touched are looked at; a track without panels costs one
@@ -3515,6 +3558,9 @@ Result<Snapshot> finishCommand(const Snapshot& s, Snapshot cur, ChangeSet& chang
     cur = finishDeviceLanes(cur, changes);
     cur = finishPanels(cur, changes);  // GU.3
     cur = finishControlMappings(cur, changes);  // VP.9
+    Res sc = finishSidechains(s, cur, changes);  // BR21.G2: a sidechain switch follows its cables
+    if (!sc) return sc;
+    cur = std::move(sc).value();
     changes.normalize();
   }
   if (cur != s && (changes.structural() || !changes.params.empty() || !changes.devices.empty())) {  // MX.9: a Math group's text follows its circuit

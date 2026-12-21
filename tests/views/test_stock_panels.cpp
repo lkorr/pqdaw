@@ -24,6 +24,10 @@
 #include "pq/views/shell/shell.h"
 #include "../support/blocks.h"
 #include "pq/document/main_path.h"
+#include "pq/ui/overlay.h"
+#include "views_test_util.h"
+#include <algorithm>
+#include <vector>
 
 using namespace pq;
 using namespace pq::ui;
@@ -611,12 +615,65 @@ TEST_CASE("BR21.G sidechain (real dispatch): a cable dragged onto the Compressor
   CHECK(doc::findWire(*ctx.doc(), now[0])->from == util);
   REQUIRE(doc::findDevice(*ctx.doc(), on).device->param(doc::kValueParam) != nullptr);
   CHECK(doc::findDevice(*ctx.doc(), on).device->param(doc::kValueParam)->value == 1.0);  // the Sidechain switch on
-  // The picker (the Compressor's panel window: Sidechain fold opened, Source clicked): it names the cable and lists
-  // "This chain: Pre FX" and "This chain: Utility".
   const std::vector<doc::ops::CableSource> src = doc::ops::cableSources(*ctx.doc(), t, scGroup);
   REQUIRE(src.size() >= 2);
   CHECK(src[0].own);
   CHECK(src[1].own);
   CHECK(src[1].block == util);
+  // BR21.G2: the cable deleted by hand: Sidechain off in the same step.
+  {
+    const size_t h1 = st.history().cursor();
+    uint32_t edge = UINT32_MAX;
+    for (uint32_t k = 0; k < v->patch().edges.size(); ++k)
+      if (v->patch().edges[k].wire == now[0]) edge = k;
+    REQUIRE(edge != UINT32_MAX);
+    REQUIRE(v->deleteCable(edge));  // (what Delete over the cable and its menu run)
+    d.step();
+    CHECK(st.history().cursor() == h1 + 1);
+    CHECK(doc::ops::crossTrackWiresInto(*ctx.doc(), &devLib(), scGroup, std::string(doc::kMainPort)).empty());
+    CHECK(doc::findDevice(*ctx.doc(), on).device->param(doc::kValueParam)->value == 0.0);
+  }
+  // BR21.G2: the picker through the canvas — the Compressor's Sidechain fold opened on its header, Source clicked: the
+  // menu offers this chain's earlier points; "This chain: Utility" picked is one step, the cable back, Sidechain on.
+  {
+    const auto& pp = v->patch();
+    const project_patch::Node& cn = pp.nodes[pp.nodeOf(comp)];
+    circuit::CircuitCanvas::View cv;
+    cv.zoom = 1.0;
+    cv.x = cn.x - 40.0;
+    cv.y = cn.y - 40.0;
+    v->canvas().setView(cv);
+    d.tree().layoutNow();
+    d.step();
+  }
+  auto at = [&](uint32_t id, float fx, float fy) {
+    const auto& pp = v->patch();
+    const project_patch::Node& cn = pp.nodes[pp.nodeOf(comp)];
+    const doc::PanelElement* e = doc::findDevice(*ctx.doc(), comp).device->panel->find(id);
+    REQUIRE(e != nullptr);
+    return v->canvas().toDevice({cn.x + (e->x + fx * e->w) * cn.scale, cn.y + (e->y + fy * e->h) * cn.scale});
+  };
+  d.click(at(kCompFold, 0.1f, 0.5f));
+  d.step();
+  d.tree().layoutNow();
+  d.step();
+  d.click(at(kCompSource, 0.5f, 0.7f));
+  d.step();
+  ui::Menu* menu = nullptr;
+  for (size_t i = shell->overlay().childCount(); i-- > 0 && menu == nullptr;) menu = dynamic_cast<ui::Menu*>(&shell->overlay().child(i));
+  REQUIRE(menu != nullptr);
+  std::vector<std::string> labels;
+  for (const ui::MenuItem& it : menu->items()) labels.push_back(it.label);
+  CAPTURE(labels.size());
+  CHECK(std::find(labels.begin(), labels.end(), "This chain: Pre FX") != labels.end());
+  CHECK(std::find(labels.begin(), labels.end(), "This chain: Utility") != labels.end());
+  const size_t h2 = st.history().cursor();
+  views::test::clickMenuItem(d, shell->overlay(), "This chain: Utility");
+  d.step();
+  CHECK(st.history().cursor() == h2 + 1);
+  const std::vector<doc::WireId> again = doc::ops::crossTrackWiresInto(*ctx.doc(), &devLib(), scGroup, std::string(doc::kMainPort));
+  REQUIRE(again.size() == 1);
+  CHECK(doc::findWire(*ctx.doc(), again[0])->from == util);
+  CHECK(doc::findDevice(*ctx.doc(), on).device->param(doc::kValueParam)->value == 1.0);
   d.tree().setRoot(std::make_unique<Widget>());
 }

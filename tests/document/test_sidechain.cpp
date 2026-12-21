@@ -284,3 +284,47 @@ TEST_CASE("BR21.G cable sources: the earlier points of the input's own chain; a 
   CHECK(store.history().cursor() == h0 + 1);
   CHECK(findDevice(*store.current(), on).device->param(kValueParam)->value == 1.0);
 }
+
+// BR21.G2: the Sidechain switch follows its cables — the last cable-source wire gone (deleted, or with its source block)
+// turns it off in the same command; one undo step brings both back; an edit touching none of them leaves it alone.
+TEST_CASE("BR21.G2 the sidechain switch follows its cables: off when the last goes (deleted, or its source block deleted)") {
+  DocumentStore store;
+  store.setDeviceLibrary(&library());
+  auto edit = [&](const Result<ops::Edit>& e) {
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+    REQUIRE(store.dispatch(e->command).ok());
+    return *e;
+  };
+  const TrackId t = edit(ops::createTrack(*store.current(), store.ids(), TrackKind::Midi, {}, "Lone")).tracks.at(0);
+  const DeviceId util = test_blocks::addModule(store, t, "utility");
+  const DeviceId comp = test_blocks::addModule(store, t, "compressor");
+  DeviceId scGroup, on;
+  for (const Device* x : groupMembers(findTrackPtr(*store.current(), t)->devices, comp)) {
+    if (x->name == "Sidechain" && isGroupDevice(*x)) scGroup = x->id;
+    if (x->name == "Sidechain" && isValueDevice(*x)) on = x->id;
+  }
+  auto onValue = [&] {
+    const DeviceValue* v = findDevice(*store.current(), on).device->param(kValueParam);
+    return v != nullptr ? v->value : 0.0;
+  };
+  const WireId w = edit(ops::connect(*store.current(), store.ids(), from(util, "", scGroup, ""))).wires.at(0);
+  CHECK(onValue() == 1.0);
+  // Deleted by hand: off, one step; undo: both back.
+  const size_t h0 = store.history().cursor();
+  edit(ops::deleteWires(*store.current(), std::vector<WireId>{w}));
+  CHECK(store.history().cursor() == h0 + 1);
+  CHECK(onValue() == 0.0);
+  REQUIRE(store.undo());
+  CHECK(findWire(*store.current(), w) != nullptr);
+  CHECK(onValue() == 1.0);
+  // Switched off by hand while the cable stays; an unrelated cable edit leaves it off.
+  REQUIRE(store.dispatch(SetDeviceParam{on, std::string(kValueParam), 0.0}).ok());
+  edit(ops::connect(*store.current(), store.ids(),
+                    from(util, "", test_blocks::member(*store.current(), comp, "Threshold"), std::string(kValueParam))));
+  CHECK(onValue() == 0.0);
+  REQUIRE(store.dispatch(SetDeviceParam{on, std::string(kValueParam), 1.0}).ok());
+  // The source block deleted: its wire goes, and the switch with it.
+  edit(ops::deleteDevices(*store.current(), std::vector<DeviceId>{util}));
+  CHECK(findWire(*store.current(), w) == nullptr);
+  CHECK(onValue() == 0.0);
+}
