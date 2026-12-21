@@ -5684,3 +5684,20 @@ Choice: (a) for now (most reversible; the total CPU is what the rule asks about 
 - Options: keep Pickup (Live's default, no jumps); default to Scale (Live's Value Scaling: moves at once, converges);
   None (jumps).
 - Choice: kept Pickup (most reversible; the takeover menu / mapping list switch it per mapping).
+
+## Q?-BR21.A-a · The 20 Hz tone at bar 322 (ticket 2026-12-21_00-39-42) is not position- or time-dependent
+- Context: renders of the ticket's patch with a note at bar 2 vs bar 322 are bit-identical (interpreter and JIT), and a
+  note held 400 s (past 2^24 frames) keeps pitch and level (tests/app/test_br21a.cpp). The ticket's trace peak 0.1500 is
+  exactly this patch's sustain peak: a voice was held, most likely a live note left on (the log shows Space + F pressed
+  together at Play; key-ups are not logged). No engine cause found; `transport.beat` is float32 (≈ 3 frames of
+  resolution at bar 322), which only coarsens synced LFO phases far into a song.
+- Options: (a) close as a held live note; (b) look for a stuck computer-keyboard / MIDI note path; (c) feed synced LFOs a
+  double-precision phase instead of float `transport.beat`.
+- Choice: (a) for now; (b)/(c) need a reproduction from the user (does the tone stop on Stop or with the keyboard off?).
+
+## Q?-BR21.A-b · Stereo Phase default in the sweep effects
+- Context: ticket 07-55-54's "two sweeps per cycle" was the Phaser's embedded stereo LFO at Stereo Phase 1/2: the right
+  channel swept half a cycle after the left (each channel's sweep was faithful to the shape).
+- Options: (a) default 0 in Phaser-Flanger and Auto Filter (sweeps), keep 1/2 in Auto Pan and Chorus (width is their
+  point); (b) 0 everywhere; (c) keep 1/2, explain.
+- Choice: (a). Reversible: the `stereoPhaseDefault` argument of lfoBlocks.

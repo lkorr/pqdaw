@@ -362,9 +362,12 @@ BlockSet saturatorBlocks(IdSource& ids, const StockModuleOptions& o = {});
 // Controls (value blocks; S = structural, a recompile when it changes, what it switches off is not lowered):
 //   Shape S      Sine, Triangle, Saw Up, Saw Down, Square, Random (a value drawn at each wrap, held: noise_step), Wander
 //                (the same, gliding over the cycle by a smoothstep).
-//   Sync S       Hz (Rate: a free phasor, 0.01 … 40 Hz) or ♪ (Sync Rate S: a note value of kLfoSyncRates, 1/64 … 16/1
-//                with triplets and dotted: frac(beats since the last trigger / its length), locked to the song).
-//   Range S      (LF.3) Hz's range: LFO (Rate) or Audio (Audio Rate, 1 Hz … 20 kHz: an oscillator). At Audio the Saw and
+//   Sync S       Hz (Rate: a free phasor, 0 … 40 Hz, BR21.A: 0 freezes the phase) or ♪ (Sync Rate S: a note value of
+//                kLfoSyncRates, 1/64 … 16/1 with triplets and dotted: frac(beats since the last trigger / its length),
+//                locked to the song). BR21.A: while the transport is stopped the synced phase runs on from where it
+//                stopped at the rate the note value implies at the tempo (a phasor from that phase; a trigger restarts it
+//                at 0); Play locks it to the song again.
+//   Range S      (LF.3) Hz's range: LFO (Rate) or Audio (Audio Rate, 0 … 20 kHz: an oscillator). At Audio the Saw and
 //                Square jumps are band-limited by a polyBLEP of width Hz / sr (after the Wave group: the drawn curve is
 //                the ideal shape); the Sine needs none, the Triangle stays naive (its harmonics fall 12 dB / octave). At
 //                LFO none of it is lowered.
@@ -406,7 +409,10 @@ struct LfoRoles {
   DeviceId stereoPhase, spin, waveR, outR;
   std::string outRPort;
 };
-BlockSet lfoBlocks(IdSource& ids, const StockModuleOptions& o = {}, LfoRoles* roles = nullptr, bool stereo = false);
+// `stereoPhaseDefault`: a stereo LFO's Stereo Phase default (BR21.A: 0 in the sweep effects, Phaser-Flanger and Auto
+// Filter; 1/2 in Auto Pan and Chorus-Ensemble).
+BlockSet lfoBlocks(IdSource& ids, const StockModuleOptions& o = {}, LfoRoles* roles = nullptr, bool stereo = false,
+                   double stereoPhaseDefault = 0.5);
 
 // ---- FX.1: Auto Pan and Auto Filter (docs/plans/LX.md "FX.1"; Live 12's) ----------------------------------------------
 // Both are groups of existing modules and atoms, their panels composed the way the panel editor composes one (Embed
@@ -452,7 +458,11 @@ BlockSet autoFilterBlocks(IdSource& ids, const StockModuleOptions& o = {}, AutoF
 //   Envelope Follower on the input with its sidechain section); Mode Phaser = (x + allpass chain) / 2, the chain one `svf`
 //   of Notches allpass sections (one notch each) at Center · 2^(2m), Q = Spread, Feedback (off at zero) round it through
 //   a z⁻¹; Flanger = (x + delay) / 2, the line read at Time · 2^m with Feedback through it; Doubler = the same at 12 ms +
-//   Time · (1 + m / 5), no feedback. Safe Bass (a high pass) and Warmth on the wet; Dry/Wet.
+//   Time · (1 + m / 5), no feedback. Safe Bass (a high pass) and Warmth on the wet; Dry/Wet. Its LFO's Stereo Phase is 0
+//   by default (BR21.A: one sweep per cycle, as drawn).
+// BR21.A: both modules' feedback adds Feedback · 2·tanh(y / 2) (bounded: a fast-swept allpass chain or delay read has a
+//   gain above 1, and the linear loop diverged at an audio-rate LFO); Delay (Chorus) and Time (Flanger / Doubler) start at
+//   0 ms (Exp0 curves; the line reads its newest frame there).
 // EQ Three: the Multiband Split's `crossover` (three bands at FreqLow / FreqHigh, 12 | 24 dB/oct: LR2 | LR4; they sum to
 //   an allpass, so all at 0 dB is flat) and Low / Mid / High gains (−70 … +6 dB) with kill switches (gain 0).
 BlockSet chorusEnsembleBlocks(IdSource& ids, const StockModuleOptions& o = {});

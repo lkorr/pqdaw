@@ -1085,6 +1085,14 @@ dsp::Curve stepped(double count) {  // 0 … count − 1, whole numbers (a menu,
 dsp::Curve octave(double min, double max, dsp::CurveUnit unit = dsp::CurveUnit::None) {
   return withUnit(dsp::curvePreset(dsp::CurvePreset::Octave, min, max), unit);
 }
+// BR21.A: a rate from exactly 0 Hz (0 freezes the phase) up to `max`, exponential above it (Exp0, bend k · ln 2: about k
+// octaves of fine travel, as the octave law it replaces). Every LFO-like rate uses it.
+dsp::Curve rateFromZero(double max, double k) { return withUnit(dsp::curvePreset(dsp::CurvePreset::Exp0, 0.0, max, k), dsp::CurveUnit::Hz); }
+// BR21.A: a delay time from exactly 0 s (the line reads its newest sample: delay_cubic clamps to one frame), exponential
+// above it. Every delay-time control starts at 0.
+dsp::Curve delayFromZero(double max, double k) {
+  return withUnit(dsp::curvePreset(dsp::CurvePreset::Exp0, 0.0, max, k), dsp::CurveUnit::Seconds);
+}
 // A gain in dB (the knob's units), the block giving the linear gain.
 dsp::Curve gainDb(double min, double max) {
   dsp::Curve c = linear(min, max, dsp::CurveUnit::Db);
@@ -1318,17 +1326,17 @@ std::string_view lfoSyncRateName(size_t index) noexcept { return kLfoSyncRates[s
 double lfoSyncRateBeats(size_t index) noexcept { return kLfoSyncRates[std::min(index, kLfoSyncRateCount - 1)].beats; }
 
 // LF.1 (modules.h "LFO"; docs/plans/LX.md "LF.1"): Live 12's LFO from atoms.
-BlockSet lfoBlocks(IdSource& ids, const StockModuleOptions& o, LfoRoles* roles, bool stereo) {
+BlockSet lfoBlocks(IdSource& ids, const StockModuleOptions& o, LfoRoles* roles, bool stereo, double stereoPhaseDefault) {
   const DeviceId group = o.id.valid() ? o.id : ids.device();
   Kit k(ids, group);
   LfoRoles r;
   r.group = group;
   const Sig shape = k.val("Shape", stepped(static_cast<double>(kLfoShapeCount)), 0.0);
   const Sig sync = k.val("Sync", stepped(2), 0.0);
-  const Sig rate = k.val("Rate", octave(0.01, 40.0, dsp::CurveUnit::Hz), 1.0);
-  // LF.3: the Hz range — LFO (Rate, 0.01 … 40 Hz) or Audio (Audio Rate, 1 Hz … 20 kHz: an oscillator); a structural switch.
+  const Sig rate = k.val("Rate", rateFromZero(40.0, 12.0), 1.0);  // BR21.A: 0 … 40 Hz
+  // LF.3: the Hz range — LFO (Rate, 0 … 40 Hz) or Audio (Audio Rate, 0 … 20 kHz: an oscillator); a structural switch.
   const Sig range = k.val("Range", stepped(2), 0.0);
-  const Sig audioRate = k.val("Audio Rate", octave(1.0, 20000.0, dsp::CurveUnit::Hz), 110.0);
+  const Sig audioRate = k.val("Audio Rate", rateFromZero(20000.0, 14.0), 110.0);
   const Sig division = k.val("Sync Rate", stepped(static_cast<double>(kLfoSyncRateCount)), static_cast<double>(kLfoSyncRateDefault));
   const Sig depth = k.val("Depth", linear(0.0, 1.0, dsp::CurveUnit::Percent), 1.0);
   const Sig offset = k.val("Offset", detent(linear(-1.0, 1.0), 0.0), 0.0);
@@ -1369,7 +1377,19 @@ BlockSet lfoBlocks(IdSource& ids, const StockModuleOptions& o, LfoRoles* roles, 
   const Sig sinceBar = k.op("sub", "since bar", {{"a", beat}, {"b", k.op("samplehold", "bar beat", {{"x", beat}, {"trig", bar}})}});
   const Sig fromTrig = k.choose(retrig, std::array<Sig, 3>{beat, sinceNote, sinceBar}, "beats from");
   const Sig song = k.op("frac", "song phase", {{"x", k.op("mul", "beats x rate", {{"a", fromTrig}, {"b", perBeat}})}});
-  const Sig held = k.op("latch", "hold", {{"x", song}, {"enable", k.op("lt", "not held", {{"a", hold}, {"b", k.k(0.5)}})}});
+  // BR21.A (ticket 2026-12-21_08-19-03): while the transport is stopped the synced phase runs on from where it stopped at
+  // the rate the sync implies (bpm / 60 / beats, 0 while held), so a stopped LFO plays what it will sound like; a
+  // trigger restarts it at 0; Play locks it to the song again. (Lowered only in the synced branch.)
+  const Sig playing = k.op("transport.playing", "playing", {});
+  const Sig stops = k.op("rise", "stops", {{"x", k.op("not", "stopped", {{"x", playing}})}});
+  const Sig restart = k.op("or", "stops or trigger", {{"a", stops}, {"b", trig}});
+  auto runOn = [&](const Sig& songPh, const Sig& hz, const std::string& n) {
+    const Sig from = k.op("samplehold", "stopped at" + n, {{"x", k.op("select", "song or 0" + n, {{"cond", stops}, {"a", songPh}, {"b", k.k(0.0)}})}, {"trig", restart}});
+    const Sig since = k.op("phasor", "since stop" + n, {{"hz", hz}, {"reset", restart}});
+    const Sig stoppedPh = k.op("frac", "stopped phase" + n, {{"x", k.op("add", "from + since" + n, {{"a", from}, {"b", since}})}});
+    return k.op("select", "playing?" + n, {{"cond", playing}, {"a", songPh}, {"b", stoppedPh}});
+  };
+  const Sig held = k.op("latch", "hold", {{"x", runOn(song, cycleHz, "")}, {"enable", k.op("lt", "not held", {{"a", hold}, {"b", k.k(0.5)}})}});
   const Sig ph = k.choose(sync, std::array<Sig, 2>{free, held}, "sync?");
   // One channel's wave from a phase: the Wave group (In = the phase, Out = Offset + Depth · shape(phase + Phase)), Random
   // / Wander after it, then Jitter and Smooth. FX.1: a stereo LFO runs it twice (the right channel's phase offset).
@@ -1461,14 +1481,15 @@ BlockSet lfoBlocks(IdSource& ids, const StockModuleOptions& o, LfoRoles* roles, 
   if (stereo) {
     // FX.1: the right channel's phase: the left's, or (Spin above 0: off at zero) its own at the rate · (1 + Spin),
     // then + Stereo Phase.
-    const Sig stereoPhase = k.val("Stereo Phase", linear(0.0, 1.0), 0.5);
+    const Sig stereoPhase = k.val("Stereo Phase", linear(0.0, 1.0), stereoPhaseDefault);
     const Sig spin = offAtZero(k, "Spin");
     r.stereoPhase = stereoPhase.dev, r.spin = spin.dev;
     const Sig faster = k.op("add", "1 + spin", {{"a", k.k(1.0)}, {"b", spin}});
     const Sig hzR = k.op("mul", "rate x running x spin", {{"a", k.op("mul", "rate x running R", {{"a", freeHz}, {"b", running}})}, {"b", faster}});
     const Sig freeR = k.op("phasor", "free phase R", {{"hz", hzR}, {"reset", trig}});
     const Sig songR = k.op("frac", "song phase R", {{"x", k.op("mul", "x spin", {{"a", k.op("mul", "beats x rate R", {{"a", fromTrig}, {"b", perBeat}})}, {"b", faster}})}});
-    const Sig heldR = k.op("latch", "hold R", {{"x", songR}, {"enable", k.op("lt", "not held R", {{"a", hold}, {"b", k.k(0.5)}})}});
+    const Sig hzSyncR = k.op("mul", "cycle Hz x spin", {{"a", cycleHz}, {"b", faster}});
+    const Sig heldR = k.op("latch", "hold R", {{"x", runOn(songR, hzSyncR, " R")}, {"enable", k.op("lt", "not held R", {{"a", hold}, {"b", k.k(0.5)}})}});
     const Sig spun = k.choose(sync, std::array<Sig, 2>{freeR, heldR}, "sync R?");
     const Sig base = k.op("select", "spin?", {{"cond", k.op("gt", "spin > 0", {{"a", spin}, {"b", k.k(0.0)}})}, {"a", spun}, {"b", ph}});
     const Sig phR = k.op("frac", "right phase", {{"x", k.op("add", "+ stereo phase", {{"a", base}, {"b", stereoPhase}})}});
@@ -2824,7 +2845,8 @@ BlockSet autoFilterBlocks(IdSource& ids, const StockModuleOptions& o, AutoFilter
   // The LFO (stereo: L moves the band, R the right channel's svf).
   StockModuleOptions lo;
   lo.inGroup = group;
-  BlockSet lfoSet = lfoBlocks(ids, lo, &r.lfo, true);  // FX.1b: stereo (each channel's cutoff its own)
+  // BR21.A: Stereo Phase 0 by default (a sweep: both channels follow the drawn shape, one sweep per cycle).
+  BlockSet lfoSet = lfoBlocks(ids, lo, &r.lfo, true, 0.0);  // FX.1b: stereo (each channel's cutoff its own)
   const Panel lfoFace = panelOf(lfoSet);
   takeInto(k, std::move(lfoSet));
   // The cutoff's modulation, −1 … 1 of 36 % of the Frequency knob's travel (≈ ±4 octaves): LFO Amount · LFO + Env Amount
@@ -2922,6 +2944,15 @@ Sig warmth(Kit& k, const Sig& w, const Sig& x, const std::string& n) {
 Sig highPass(Kit& k, const Sig& hz, const Sig& x, const std::string& n) {
   return k.op("svf", "high pass " + n, {{"x", x}, {"cutoff", hz}, {"q", k.k(0.70710678118654752)}, {"gain", k.k(1.0)}, {"mode", k.k(1.0)}, {"stages", k.k(1.0)}});
 }
+// BR21.A (ticket 2026-12-21_07-52-37): what a feedback loop of these modules adds to its input: Feedback · 2·tanh(y / 2)
+// (fb2 = 2 · Feedback, signed) — y near ±1 almost as is (8 % less at 1), never more than 2·|Feedback|. A swept allpass
+// chain or delay read has a gain above 1 while it moves fast (an audio-rate LFO: the TPT sections' states and a cubic
+// read both overshoot), so a linear loop at Feedback ~0.9 grew without bound (to 1e30); bounded here, the loop's input
+// stays within |x| + 2, so the module's output is bounded at any LFO rate up to Nyquist.
+Sig fedBack(Kit& k, const Sig& y, const Sig& fb2, const Sig& x, const std::string& n) {
+  const Sig soft = k.op("fast_tanh", n + " tanh(y/2)", {{"x", k.op("mul", n + " y/2", {{"a", y}, {"b", k.k(0.5)}})}});
+  return k.op("muladd", n + " x + fb y", {{"a", soft}, {"b", fb2}, {"c", x}});
+}
 // One channel of the input.
 Sig channelOf(Kit& k, double index, const char* name) {
   const DeviceId c = k.block("channel", name, {{"x", k.in()}});
@@ -2942,7 +2973,7 @@ BlockSet chorusEnsembleBlocks(IdSource& ids, const StockModuleOptions& o) {
   Kit k(ids, group);
   const Sig mode = k.val("Mode", stepped(3), 0.0);  // Classic | Ensemble | Vibrato
   const Sig amount = k.val("Amount", linear(0.0, 1.0, dsp::CurveUnit::Percent), 0.5);
-  const Sig delay = k.val("Delay", linear(0.001, 0.02, dsp::CurveUnit::Seconds), 0.007);
+  const Sig delay = k.val("Delay", delayFromZero(0.02, 5.0), 0.007);  // BR21.A: from 0 ms
   const Sig feedback = offAtZero(k, "Feedback");
   const Sig invert = k.val("Invert", stepped(2), 0.0);
   const Sig width = k.val("Width", linear(0.0, 1.0, dsp::CurveUnit::Percent), 1.0);
@@ -2960,13 +2991,13 @@ BlockSet chorusEnsembleBlocks(IdSource& ids, const StockModuleOptions& o) {
   auto tapTime = [&](const Sig& m, const std::string& n) {
     return k.op("muladd", "time " + n, {{"a", k.op("mul", "amount swing " + n, {{"a", amount}, {"b", k.op("muladd", "(1 + m) / 2 " + n, {{"a", m}, {"b", k.k(0.0025)}, {"c", k.k(0.0025)}})}})}, {"b", k.k(2.0)}, {"c", delay}});
   };
-  const Sig fbSigned = k.op("mul", "feedback x sign", {{"a", feedback}, {"b", k.op("muladd", "1 - 2 invert", {{"a", invert}, {"b", k.k(-2.0)}, {"c", k.k(1.0)}})}});
+  const Sig fbSigned = k.op("mul", "2 feedback x sign", {{"a", feedback}, {"b", k.op("muladd", "2 - 4 invert", {{"a", invert}, {"b", k.k(-4.0)}, {"c", k.k(2.0)}})}});
   auto channel = [&](const Sig& x, const Sig& m, const Sig& other, const std::string& n) {
     // The first tap's line hears the input plus Feedback · its own read (off at zero: no loop compiled).
     const DeviceId line = k.b.atom("delay_cubic", "chorus " + n);
     k.setting(line, "max", 0.05);
     const Sig tap1{line, "out"};
-    const Sig fed = whenOn(k, feedback, k.op("muladd", "x + fb tap " + n, {{"a", tap1}, {"b", fbSigned}, {"c", x}}), x, "feedback " + n);
+    const Sig fed = whenOn(k, feedback, fedBack(k, tap1, fbSigned, x, "tap " + n), x, "feedback " + n);
     k.b.wire(fed.dev, fed.port, line, "x");
     k.b.wire(tapTime(m, n + " 1").dev, "out", line, "time");
     // Ensemble: two more taps, at the inverted and the other channel's LFO (three phases), averaged.
@@ -3021,7 +3052,7 @@ BlockSet phaserFlangerBlocks(IdSource& ids, const StockModuleOptions& o) {
   const Sig notches = k.val("Notches", notchCurve, 4.0);
   const Sig center = k.val("Center", octave(50.0, 10000.0, dsp::CurveUnit::Hz), 800.0);
   const Sig spread = k.val("Spread", octave(0.1, 4.0), 0.5);  // the allpass sections' Q (low: wide notches)
-  const Sig time = k.val("Time", octave(0.0002, 0.02, dsp::CurveUnit::Seconds), 0.0025);
+  const Sig time = k.val("Time", delayFromZero(0.02, 6.6), 0.0025);  // BR21.A: from 0 ms
   const Sig feedback = offAtZero(k, "Feedback");
   const Sig invert = k.val("Invert", stepped(2), 0.0);
   const Sig lfoAmount = k.val("LFO Amount", linear(0.0, 1.0, dsp::CurveUnit::Percent), 0.5);
@@ -3033,7 +3064,9 @@ BlockSet phaserFlangerBlocks(IdSource& ids, const StockModuleOptions& o) {
   StockModuleOptions lo;
   lo.inGroup = group;
   LfoRoles lfo;
-  BlockSet lfoSet = lfoBlocks(ids, lo, &lfo, true);
+  // BR21.A (ticket 2026-12-21_07-55-54): Stereo Phase 0 by default. At 1/2 the right channel's sweep ran half a cycle after
+  // the left's, so a Saw (even a positive-only one) was heard as two sweeps per cycle; now one, as drawn.
+  BlockSet lfoSet = lfoBlocks(ids, lo, &lfo, true, 0.0);
   const Panel lfoFace = panelOf(lfoSet);
   takeInto(k, std::move(lfoSet));
   StockModuleOptions eo;
@@ -3045,7 +3078,7 @@ BlockSet phaserFlangerBlocks(IdSource& ids, const StockModuleOptions& o) {
   k.b.wire(k.in().dev, k.in().port, envelope, kMainPort);
   const Sig envMod = whenOn(k, k.op("abs", "|env amount|", {{"x", envAmount}}),
                             k.op("mul", "amount x env", {{"a", envAmount}, {"b", Sig{envelope, std::string(kMainPort)}}}), k.k(0.0), "env?");
-  const Sig fbSigned = k.op("mul", "feedback x sign", {{"a", feedback}, {"b", k.op("muladd", "1 - 2 invert", {{"a", invert}, {"b", k.k(-2.0)}, {"c", k.k(1.0)}})}});
+  const Sig fbSigned = k.op("mul", "2 feedback x sign", {{"a", feedback}, {"b", k.op("muladd", "2 - 4 invert", {{"a", invert}, {"b", k.k(-4.0)}, {"c", k.k(2.0)}})}});
   // m: −1 … 1 from the LFO (× LFO Amount) and the envelope (× Env Amount).
   auto modOf = [&](const Sig& lfoCh, const std::string& n) {
     return k.op("clip", "mod " + n, {{"x", k.op("muladd", "lfo amount x lfo + env " + n, {{"a", lfoCh}, {"b", lfoAmount}, {"c", envMod}})}, {"lo", k.k(-1.0)}, {"hi", k.k(1.0)}});
@@ -3057,7 +3090,7 @@ BlockSet phaserFlangerBlocks(IdSource& ids, const StockModuleOptions& o) {
                                                             {"lo", k.k(20.0)}, {"hi", k.k(20000.0)}});
     const DeviceId chain = k.b.atom("svf", "allpass chain " + n);
     const Sig ap{chain, "out"};
-    const Sig apIn = whenOn(k, feedback, k.op("muladd", "x + fb ap " + n, {{"a", k.op("z1", "ap[-1] " + n, {{"x", ap}})}, {"b", fbSigned}, {"c", x}}), x, "phaser feedback " + n);
+    const Sig apIn = whenOn(k, feedback, fedBack(k, k.op("z1", "ap[-1] " + n, {{"x", ap}}), fbSigned, x, "ap " + n), x, "phaser feedback " + n);
     k.b.wire(apIn.dev, apIn.port, chain, "x");
     k.b.wire(cutoff.dev, cutoff.port, chain, "cutoff");
     k.b.wire(spread.dev, spread.port, chain, "q");
@@ -3071,7 +3104,7 @@ BlockSet phaserFlangerBlocks(IdSource& ids, const StockModuleOptions& o) {
       const DeviceId line = k.b.atom("delay_cubic", name + " " + n);
       k.setting(line, "max", maxSeconds);
       const Sig y{line, "out"};
-      const Sig in = fb ? whenOn(k, feedback, k.op("muladd", name + " x + fb y " + n, {{"a", y}, {"b", fbSigned}, {"c", x}}), x, name + " feedback " + n) : x;
+      const Sig in = fb ? whenOn(k, feedback, fedBack(k, y, fbSigned, x, name + " " + n), x, name + " feedback " + n) : x;
       k.b.wire(in.dev, in.port, line, "x");
       k.b.wire(t.dev, t.port, line, "time");
       return k.op("mul", name + " out " + n, {{"a", k.op("add", name + " x + y " + n, {{"a", x}, {"b", y}})}, {"b", k.k(0.5)}});
@@ -6182,7 +6215,7 @@ BlockSet reverbBlocks(IdSource& ids, const ReverbOptions& o, ReverbRoles* roles)
   const Sig whole = k.op("div", "/ sr", {{"a", samples}, {"b", rate}});
 
   // Mod: one slow phasor, a phase per lane (the Phases Spread), a sine each; never below 8 ms (the loop's sub-block).
-  const Sig modRate = k.val("Mod Rate", octave(0.05, 8.0, dsp::CurveUnit::Hz), pv.modHz);
+  const Sig modRate = k.val("Mod Rate", rateFromZero(8.0, 7.0), pv.modHz);  // BR21.A: from 0 Hz
   SpreadOptions po;
   po.inGroup = r.group;
   po.name = "Phases";

@@ -409,13 +409,13 @@ TEST_CASE("GU.f4 LFO: only the chosen shape and phase path are compiled") {
   CHECK(b.literal("Jitter"));
   CHECK(b.count("noise_step") == 0);
   b.set("Shape", 4.0);  // Square: a floor on the phase (LF.1: no mux)
-  b.set("Sync", 1.0);   // synced: the song position, no phasor; Hold's latch
+  b.set("Sync", 1.0);   // synced: the song position; Hold's latch; BR21.A: one phasor (the run-on while stopped)
   CHECK(b.count("sine") == 0);
   CHECK(b.count("mux") == 0);
   CHECK(b.count("floor") == 1);
   CHECK(b.count("latch") == 1);
   CHECK(b.count("transport.beat") == 1);
-  CHECK(b.count("phasor") == 0);
+  CHECK(b.count("phasor") == 1);
 }
 
 TEST_CASE("GU.f4 a driven menu stays a runtime choice (a wire into it: every branch compiled)") {

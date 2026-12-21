@@ -340,11 +340,12 @@ TEST_CASE("LF.1 CPU: the default is a phasor (no noise, follow, latch, sample-ho
   CHECK(count(a, "samplehold") == 0);
   r.set("Sync", 1.0);
   const std::map<std::string, int> s = atomsOf(r.store.current());
-  CHECK(count(s, "phasor") == phasors - 1);  // the free phasor is gone
-  CHECK(count(s, "latch") == 1);             // Hold (a runtime switch)
-  CHECK(count(s, "samplehold") == 0);
+  // The free phasor is gone; BR21.A: the stopped run-on's phasor and its start phase's sample-hold come in.
+  CHECK(count(s, "phasor") == phasors);
+  CHECK(count(s, "latch") == 1);  // Hold (a runtime switch)
+  CHECK(count(s, "samplehold") == 1);
   r.set("Retrigger", 1.0);
-  CHECK(countOf(r.store.current(), "samplehold") == 1);
+  CHECK(countOf(r.store.current(), "samplehold") == 2);
   r.set("Shape", 6.0);
   CHECK(countOf(r.store.current(), "noise_step") == 1);
 }
