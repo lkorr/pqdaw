@@ -1363,3 +1363,8 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [x] **BR20.C One context menu at a time; a click outside closes it (floating Circuit window)** (ticket 13-20-41) *(merged d23d959b; earlier popups hit-blocked while a menu is open; right press outside replaces the menu)*
 - [x] **BR20.D Text fields (Math equation) editable in the floating Circuit window** (ticket 13-22-02) *(merged; real cause: a block spawned at deep zoom (scale 1/zoom < 0.25) counted as a control-less miniature; miniature now = drawn small (scale × zoom < 0.25))*
 - [x] **BR20.E 👁 Theme parts independently selectable: Palette, Knobs, Cables, Group frames, Background, Extras; preset sets all, Custom after an edit** (ticket 13-13-39) *(merged f3baa0a4; Theme reads "<theme> (modified)"; Palette carries colours + fonts + sizes)*
+
+## PU · Condensed module panels: mode-relevant controls, folded sidechains, live icons (user 2026-12-21; plan docs/plans/PU.md; decisions by the orchestrator, user away)
+- [ ] **PU.1 👁 Phaser-Flanger panel: knobs per mode, Envelope / sidechain fold, general live knob icons** (w1)
+- [ ] **PU.2 👁 The same for modulation / space modules: Chorus, Auto Pan, Auto Filter, EQ Three, Delay, Reverb, Convolution, Imager, LFO** (w1, after PU.1)
+- [ ] **PU.3 👁 The same for dynamics / drive modules: Compressor, Limiter, Envelope Follower, Saturator, Transient, Utility, Wavetable** (w2, after PU.1)
