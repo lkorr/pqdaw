@@ -3309,3 +3309,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_document 1/1, pq_tests_playback 4/4 shards (new "BR20.B: unison": In → Lanes 8 → Phase Accumulator + Spread on Pitch, per-lane Hz exact, under RtScope), pq_tests_views 1/1 (real-dispatch lane tabs) after rebase.
 - Perf / CPU-efficiency check: document / view only; one pass over wires, carriesNoteHz on wire creation only.
 - Notes/blockers: Q?-BR20.B-a (depth 0 on every knob, not just Hz knobs). Not checked live.
+
+## 2026-12-20 21:20 · BR20.F · main
+- Did: unplugging a MIDI controller aborted pqdaw (dump pqdaw.exe.30748: AudioDeviceManager::poll → MidiInputService::refresh → close → ~MidiInWinMM throws RtMidiError → terminate). RtMidi 6.0.0's WinMM closePort fails on a vanished device after freeing its sysex buffers and stays "connected"; RtMidiPort now leaks that half-closed object instead of destroying it (no double free, no throw out of a destructor).
+- Verified: pq_tests_playback "live input*": 10/10. Not reproducible in a test (needs a real WinMM device removal); checked by symbolising the user's dump with build/release/src/app/pqdaw.map.
+- Perf / CPU-efficiency check: off the audio path (UI thread, on device change only).
+- Notes/blockers: the user's Launchkey sent nothing until replugged (Windows MIDI Services); not a pqdaw issue.

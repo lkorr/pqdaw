@@ -34,7 +34,12 @@ public:
     try {
       in_->cancelCallback();
       in_->closePort();
-    } catch (...) {  // RtMidi reports by exception; a port that is already gone has nothing left to close
+    } catch (...) {
+      // RtMidi 6.0.0's WinMM closePort on an unplugged device: midiInUnprepareHeader fails after it has closed the
+      // handle and freed the sysex buffers, then it throws with the port still marked connected. Its destructor would
+      // close again — a double free, and a throw out of a noexcept destructor (std::terminate: pqdaw aborted when a
+      // controller was unplugged). Leak the half-closed object instead: a few hundred bytes, nothing left open.
+      (void)in_.release();
     }
   }
   // RtMidi's callback (its WinMM thread): one complete message.
