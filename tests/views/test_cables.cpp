@@ -687,15 +687,22 @@ TEST_CASE("cables: hit tests follow the hanging curve (within 4 px), not the cho
   m.view().focusBand(midi, false);
   m.d.advance(0.3);
   const circuit::CircuitScene& ms = m.scene();
-  uint32_t checkedControl = 0, checkedPlug = 0;
+  uint32_t checkedControl = 0, checkedPlug = 0, checkedPlugOnControl = 0;
   for (uint32_t cw = 0; cw < ms.wires.size(); ++cw) {
     if (!ms.wires[cw].cable) continue;
     const std::span<const Point2> r = m.canvas().cablePoints(cw);
-    // Its plug at the target: the cable's own.
+    // Its plug at the target: the cable's own — BR21.D: but on a param control (the one it drives), the control's (a
+    // modulated control stays a control).
     const Vec2 plug = m.dev(r.back());
     if (m.canvas().rect().contains(plug) && m.canvas().hitTest(plug).kind != circuit::CanvasHit::Kind::Pin) {
-      CHECK(m.canvas().hitTest(plug).index == cw);
-      ++checkedPlug;
+      if (m.canvas().faceParamAt(plug).param.empty()) {
+        CHECK(m.canvas().hitTest(plug).index == cw);
+        ++checkedPlug;
+      } else {
+        const circuit::CanvasHit h = m.canvas().hitTest(plug);
+        CHECK_FALSE((h.kind == circuit::CanvasHit::Kind::Wire && h.index == cw));
+        ++checkedPlugOnControl;
+      }
     }
     for (size_t i = 2; i + 2 < r.size(); ++i) {
       const Vec2 dp = m.dev(r[i]);
@@ -712,7 +719,7 @@ TEST_CASE("cables: hit tests follow the hanging curve (within 4 px), not the cho
       }
     }
   }
-  CHECK(checkedPlug >= 1);  // a plug on a pin is the pin's (a new wire); on a control, the cable's
+  CHECK(checkedPlug + checkedPlugOnControl >= 1);  // a plug on a pin is the pin's (a new wire); on a control, the control's
   CHECK(checkedControl >= 1);
   // CB.3: a feedback cable (a right-hand jack into something to its left: the Envelope into the Wavetable's position)
   // goes round its source block, never over its face, and is hit where it is drawn (under the block).
@@ -740,6 +747,71 @@ TEST_CASE("cables: hit tests follow the hanging curve (within 4 px), not the cho
     }
   }
   CHECK(feedback >= 1);
+}
+
+// BR21.D (ticket 2026-12-21_08-09-44): a cable plugged into a control is drawn with its plug ON the control (the
+// Wavetable's position slider: on its thumb). A click-drag there turns the control — through the window's events — and
+// never drags the block (the plug took the press, and the canvas moved the module).
+TEST_CASE("cables (BR21.D): a modulated control stays a control — a drag on the cable's plug over it turns it, the block stays") {
+  Ui m(fixture());
+  doc::DeviceId env, wt;
+  doc::forEachTrack(*m.ctx.doc(), [&](const doc::Track& t, const doc::Track*) {
+    for (const doc::DevicePtr& d : t.devices) {
+      if (d->patch == "meta:envelope") env = d->id;
+      if (d->patch == "meta:wavetable") wt = d->id;
+    }
+  });
+  REQUIRE(env.valid());
+  REQUIRE(wt.valid());
+  auto e = doc::ops::connectWire(*m.ctx.doc(), m.ctx.store().ids(), env, "out", wt, "position");
+  REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+  REQUIRE(m.ctx.store().dispatch(e->command).ok());
+  doc::WireId wire;
+  for (const doc::Wire& w : doc::wiresOf(*m.ctx.doc()))
+    if (w.to == wt && w.param == "position") wire = w.id;
+  REQUIRE(wire.valid());
+  m.view().rebindFaces();
+  doc::TrackId midi;
+  doc::forEachTrack(*m.ctx.doc(), [&](const doc::Track& t, const doc::Track*) {
+    if (!midi.valid() && t.kind == doc::TrackKind::Midi) midi = t.id;
+  });
+  m.view().focusBand(midi, false);
+  m.settle();
+  // The cable into the position control, its plug's point.
+  uint32_t cw = kNone;
+  const ProjectScene& ps = m.view().scene();
+  for (uint32_t w = 0; w < ps.modelEdge.size(); ++w)
+    if (ps.modelEdge[w] != kNone && m.pp().edges[ps.modelEdge[w]].wire == wire) cw = w;
+  REQUIRE(cw != kNone);
+  const std::span<const Point2> r = m.canvas().cablePoints(cw);
+  REQUIRE(r.size() >= 2);
+  const Vec2 plug = m.dev(r.back());
+  REQUIRE(m.canvas().rect().contains(plug));
+  REQUIRE(m.canvas().faceParamAt(plug).param == "position");
+  // Hover: the control, not the cable.
+  m.d.move(plug);
+  CHECK_FALSE((m.canvas().hovered().kind == circuit::CanvasHit::Kind::Wire && m.canvas().hovered().index == cw));
+  auto position = [&]() -> double {
+    for (const doc::DeviceValue& v : doc::findDevice(*m.ctx.doc(), wt).device->params)
+      if (v.name == "position") return v.value;
+    return -1.0;
+  };
+  auto at = [&] {
+    const auto& n = m.ctx.store().view().patchNudges;
+    const auto it = n.find(wt.value);
+    return it == n.end() ? std::pair<float, float>{0.0f, 0.0f} : std::pair<float, float>{it->second.dx, it->second.dy};
+  };
+  const double p0 = position();
+  const auto nudge0 = at();
+  const size_t h0 = m.ctx.store().history().cursor();
+  m.d.down(plug);
+  for (int k = 1; k <= 6; ++k) m.d.move({plug.x, plug.y - 6.0f * static_cast<float>(k)});
+  m.d.up({plug.x, plug.y - 36.0f});
+  m.settle();
+  CHECK(position() != doctest::Approx(p0));
+  CHECK(at() == nudge0);  // the block did not move
+  CHECK(m.ctx.store().history().cursor() == h0 + 1);
+  CHECK(doc::findWire(*m.ctx.doc(), wire) != nullptr);  // the cable stays plugged in
 }
 
 // KB.3: a live key while stopped (no transport change): the link's kSignal re-arms the cable glow's poll.

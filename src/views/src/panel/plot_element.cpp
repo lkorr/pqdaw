@@ -15,10 +15,19 @@
 //              outside the curve around x) makes the plot draw what the output was over the last cycle (per column the
 //              last y; the curve in columns the dot has not passed since the curve last changed), until a whole sweep of
 //              x lies on the curve again: the curve always agrees with the dot.
+//   voices     (BR21.D, ticket 2026-12-21_07-53-32) where x and y run per voice (an instrument group's LFO) the trace
+//              tap carries the voices' SUM (off the ±1 range with two notes): the plot then reads the lowering's
+//              per-voice taps of both signals (doc::PanelTap::perVoice, PanelTarget::voices) and draws ONE TRACE PER
+//              SOUNDING VOICE — per voice slot the last y seen in each x column, paired sample by sample (both taps
+//              sample the same frames) — the newest voice solid (its trace over the curve where it has not passed),
+//              the others dotted and faded, with one dot each; every y held inside the plot's y range. Nothing summed
+//              is drawn while a voice sounds. A voice that ends takes its trace with it.
 //   dot        (1 / 0) the newest (x, y) of the tap. The feed is acquired while the plot paints (let go when it is not
 //              painted for 0.5 s): an LFO whose panel is not shown pays the tap's relaxed load per block, nothing more.
 //
-// Cost: the curve is GroupResponses::transferCurve (re-evaluated only when its stamp moves: a control it reads, a
+// Cost: per voice one 128-column trace (at most kMaxVoices traces, kept between reads, no allocation per read); the
+// voice taps are read only while the plot paints (shown(): hidden, the taps have no reader). The curve is
+// GroupResponses::transferCurve (re-evaluated only when its stamp moves: a control it reads, a
 // structural revision), kPoints points; backdrop and grid are static layers; the curve, sweep and dot every paint.
 
 #include <algorithm>
@@ -48,6 +57,7 @@ constexpr uint32_t kPoints = 128;
 constexpr uint32_t kBins = 128;
 constexpr uint32_t kReadMax = 4096;  // frames read per poll (more than a frame's worth at any rate)
 constexpr float kPad = 3.0f;
+constexpr uint32_t kMaxVoices = 16;  // BR21.D: voice traces drawn at most (the newest kept)
 
 class PlotDisplay final : public Element {
 public:
@@ -96,6 +106,11 @@ public:
     dl.pushClip({ft.origin.x + r.x0 * ft.scale, ft.origin.y + r.y0 * ft.scale, ft.origin.x + r.x1 * ft.scale,
                  ft.origin.y + r.y1 * ft.scale});
     const Rgba c = th.device.curve;
+    if (!traces_.empty()) {
+      paintVoices(p, c, th.face.ink);
+      dl.popClip();
+      return;
+    }
     if (curveValid_ && !departs_) {
       p.series(pts_, 5.0f, ui::mulAlpha(c, 0.07f));
       p.series(pts_, 2.8f, ui::mulAlpha(c, 0.16f));
@@ -152,7 +167,7 @@ public:
   void bind(PanelTarget& /*t*/, FaceHost* host) override { host_ = host; }
   VoiceTapReader* voiceReader(PanelTarget& t) const override {
     reader_.self = this;
-    return held_ || t.traceFeed(desc_) != nullptr ? &reader_ : nullptr;
+    return held_ || t.traceFeed(desc_) != nullptr || voicesOf(t, 0) != nullptr ? &reader_ : nullptr;
   }
   bool pollVoices(PanelTarget& t) override {
     if (!held_) return false;
@@ -166,10 +181,14 @@ public:
     }
     return read();
   }
-  bool animating() const noexcept override { return held_ && !settled_; }
+  bool animating() const noexcept override { return held_ && (!settled_ || !traces_.empty()); }
   uint64_t liveKey(const PanelTarget& /*t*/) const override { return kAnyChange; }
   void describe(const PanelTarget& /*t*/, std::string& title, std::string& body) const override {
     title = "Shape";
+    if (!traces_.empty()) {  // BR21.D
+      body = "One trace per sounding voice: the newest solid, the others dotted; each dot is that voice's output now.";
+      return;
+    }
     body = curveValid_ && !departs_ ? "The shape over one cycle; the dot is the output now."
            : curveValid_ ? "What the output was over the last cycle (Jitter, Smooth: it departs from the shape); the dot is now."
                          : "What the output was over the last cycle (a random shape has no fixed curve); the dot is now.";
@@ -191,6 +210,21 @@ public:
     return curve ? std::optional<double>(curveAt(x)) : std::nullopt;
   }
   bool curveValid() const noexcept { return curveValid_; }
+  // BR21.D (tests): the voice traces: how many, the y one draws at x, the newest's slot.
+  uint32_t voiceCount() const noexcept { return static_cast<uint32_t>(traces_.size()); }
+  std::optional<double> voiceDrawn(uint32_t slot, double x) const {
+    for (const VoiceTrace& v : traces_)
+      if (v.slot == slot) {
+        const auto b = static_cast<uint32_t>(std::clamp((x - xmin()) / (xmax() - xmin()) * kBins, 0.0, kBins - 1.0));
+        if (std::isfinite(v.bins[b])) return std::clamp(v.bins[b], ymin(), ymax());
+        return std::nullopt;
+      }
+    return std::nullopt;
+  }
+  int64_t newestVoice() const noexcept {
+    const VoiceTrace* n = newest();
+    return n != nullptr ? static_cast<int64_t>(n->slot) : -1;
+  }
 
 private:
   struct Reader final : VoiceTapReader {
@@ -296,16 +330,31 @@ private:
   }
 
   // ---- the tap ----
+  // BR21.D: the voice reader of signal slot `slot` (x 0, y 1): the lowering's per-voice tap, or a host's (tests).
+  VoiceTapReader* voicesOf(PanelTarget& t, size_t slot) const {
+    const doc::Binding* b = binding(slot);
+    return b != nullptr && b->kind == doc::BindingKind::Signal && b->device.valid() ? t.voices(*b) : nullptr;
+  }
   void hold(PanelTarget& t) {
     if (held_) return;
     feed_ = t.traceFeed(desc_);
-    if (feed_ == nullptr) return;
-    feed_->acquire(devices::kWantScope);
-    feed_->addWaker(this, [this] {
-      settled_ = false;
-      if (host_ != nullptr)
-        if (ui::Widget* w = host_->hostWidget()) w->requestFrame();
-    });
+    // BR21.D: the per-voice taps of x and y (a reader for each; told the plot shows them, so they read while it paints).
+    vx_ = voicesOf(t, 0);
+    vy_ = voicesOf(t, 1);
+    if (vx_ == nullptr || vy_ == nullptr) vx_ = vy_ = nullptr;
+    if (feed_ == nullptr && vx_ == nullptr) return;
+    if (vx_ != nullptr) {
+      vx_->shown(this, true);
+      vy_->shown(this, true);
+    }
+    if (feed_ != nullptr) {
+      feed_->acquire(devices::kWantScope);
+      feed_->addWaker(this, [this] {
+        settled_ = false;
+        if (host_ != nullptr)
+          if (ui::Widget* w = host_->hostWidget()) w->requestFrame();
+      });
+    }
     held_ = true;
     settled_ = false;
     end_ = 0;
@@ -316,11 +365,62 @@ private:
       feed_->removeWaker(this);
       feed_->release(devices::kWantScope);
     }
+    if (held_ && vx_ != nullptr) {  // (hidden: the taps lose this plot's interest)
+      vx_->shown(this, false);
+      vy_->shown(this, false);
+    }
     held_ = false;
     feed_ = nullptr;
+    vx_ = vy_ = nullptr;
+    traces_.clear();
   }
   // The frames new since the last read: the newest (x, y), and the sweep when there is no curve. True: something new.
   bool read() {
+    const bool voices = readVoices();
+    return readTrace() || voices;
+  }
+  // BR21.D: the voices' x and y since the last read, paired per voice slot (the newest samples of each: both taps
+  // sample the same frames), into that voice's trace; voices that stopped sounding lose theirs.
+  bool readVoices() {
+    if (!held_ || vx_ == nullptr || vy_ == nullptr) return false;
+    if (fx_.size() != kMaxVoices) fx_.resize(kMaxVoices), fy_.resize(kMaxVoices);
+    const uint32_t nx = vx_->read(fx_), ny = vy_->read(fy_);
+    const size_t before = traces_.size();
+    bool changed = false;
+    for (VoiceTrace& v : traces_) v.live = false;
+    for (uint32_t i = 0; i < nx; ++i) {
+      const FaceVoice& a = fx_[i];
+      const FaceVoice* b = nullptr;
+      for (uint32_t j = 0; j < ny && b == nullptr; ++j)
+        if (fy_[j].slot == a.slot) b = &fy_[j];
+      if (b == nullptr) continue;
+      VoiceTrace* v = nullptr;
+      for (VoiceTrace& w : traces_)
+        if (w.slot == a.slot) v = &w;
+      if (v == nullptr) {
+        if (traces_.size() >= kMaxVoices)  // (the oldest gives way)
+          traces_.erase(std::min_element(traces_.begin(), traces_.end(),
+                                         [](const VoiceTrace& p, const VoiceTrace& q) { return p.order < q.order; }));
+        v = &traces_.emplace_back();
+        v->slot = a.slot;
+        v->order = ++voiceOrder_;
+        v->bins.fill(std::numeric_limits<double>::quiet_NaN());
+        changed = true;
+      }
+      v->live = true;
+      const uint32_t na = std::min<uint32_t>(a.sampleCount, FaceVoice::kMaxSamples);
+      const uint32_t nb = std::min<uint32_t>(b->sampleCount, FaceVoice::kMaxSamples);
+      const uint32_t n = std::min(na, nb);
+      for (uint32_t k = 0; k < n; ++k) sweepInto(*v, a.samples[na - n + k], b->samples[nb - n + k]);
+      sweepInto(*v, a.phase, b->phase);
+      changed = changed || n > 0 || v->x != a.phase || v->y != b->phase;
+      v->x = a.phase;
+      v->y = b->phase;
+    }
+    traces_.erase(std::remove_if(traces_.begin(), traces_.end(), [](const VoiceTrace& v) { return !v.live; }), traces_.end());
+    return changed || traces_.size() != before;
+  }
+  bool readTrace() {
     if (!held_ || feed_ == nullptr || feed_->scopeChannels() < 3) return false;
     bool settled = true;
     const uint64_t end = feed_->scopeEnd(settled);
@@ -341,6 +441,69 @@ private:
     liveY_ = y_[n - 1];
     return true;
   }
+  struct VoiceTrace {
+    uint32_t slot = 0;
+    uint64_t order = 0;  // when it began (the newest is drawn solid)
+    bool live = false;
+    double x = std::numeric_limits<double>::quiet_NaN(), y = std::numeric_limits<double>::quiet_NaN();
+    std::array<double, kBins> bins{};  // the last y seen per x column (NaN: not passed)
+  };
+  void sweepInto(VoiceTrace& v, double x, double y) const noexcept {
+    if (!std::isfinite(x) || !std::isfinite(y) || x < xmin() || x > xmax()) return;
+    const auto b = static_cast<uint32_t>(std::min((x - xmin()) / (xmax() - xmin()) * kBins, kBins - 1.0));
+    v.bins[b] = y;
+  }
+  const VoiceTrace* newest() const noexcept {
+    const VoiceTrace* n = nullptr;
+    for (const VoiceTrace& v : traces_)
+      if (n == nullptr || v.order > n->order) n = &v;
+    return n;
+  }
+  // BR21.D: the voices' traces — the others dotted and faded, then the newest solid (over the curve where it has not
+  // passed), each voice's dot; every y inside the plot's range.
+  void paintVoices(ui::FacePainter& p, Rgba c, Rgba ink) {
+    const Rect r = plot();
+    const VoiceTrace* top = newest();
+    auto yIn = [&](double y) { return yOf(std::clamp(y, ymin(), ymax())); };
+    auto colX = [&](uint32_t b) { return r.x0 + r.width() * (static_cast<float>(b) + 0.5f) / kBins; };
+    for (const VoiceTrace& v : traces_) {
+      if (&v == top) continue;
+      for (uint32_t b = 0; b < kBins; b += 2)
+        if (std::isfinite(v.bins[b])) p.disc({colX(b), yIn(v.bins[b])}, 0.75f, ui::mulAlpha(c, 0.45f));
+    }
+    sweepPts_.clear();
+    auto flush = [&] {
+      if (sweepPts_.size() >= 2) {
+        p.polyline(sweepPts_, 2.8f, ui::mulAlpha(c, 0.16f));
+        p.polyline(sweepPts_, 1.4f, c);
+      }
+      sweepPts_.clear();
+    };
+    for (uint32_t b = 0; b < kBins; ++b) {
+      const double bx = xmin() + (xmax() - xmin()) * (static_cast<double>(b) + 0.5) / kBins;
+      double y = top->bins[b];
+      if (!std::isfinite(y) && curveValid_) y = curveAt(bx);
+      if (!std::isfinite(y)) {
+        flush();
+        continue;
+      }
+      sweepPts_.push_back({colX(b), yIn(y)});
+    }
+    flush();
+    if (!dotOn()) return;
+    for (const VoiceTrace& v : traces_) {
+      if (&v == top || !std::isfinite(v.x) || !std::isfinite(v.y) || v.x < xmin() || v.x > xmax()) continue;
+      const Vec2 d{xOf(v.x), yIn(v.y)};
+      p.disc(d, 2.2f, ui::mulAlpha(ink, 0.6f));
+      p.ring(d, 2.2f, 0.8f, ui::mulAlpha(c, 0.6f));
+    }
+    if (std::isfinite(top->x) && std::isfinite(top->y) && top->x >= xmin() && top->x <= xmax()) {
+      const Vec2 d{xOf(top->x), yIn(top->y)};
+      p.glow(d, 8.0f, ui::mulAlpha(c, 0.45f));
+      p.disc(d, 3.0f, ink);
+      p.ring(d, 3.0f, 1.0f, c);
+    }
+  }
   void sweep(double x, double y) noexcept {
     if (!std::isfinite(x) || !std::isfinite(y) || x < xmin() || x > xmax()) return;
     const auto b = static_cast<uint32_t>(std::min((x - xmin()) / (xmax() - xmin()) * kBins, kBins - 1.0));
@@ -349,6 +512,11 @@ private:
 
   FaceHost* host_ = nullptr;
   devices::SpectrumFeed* feed_ = nullptr;
+  VoiceTapReader* vx_ = nullptr;  // BR21.D: the per-voice taps of x and y (both or none)
+  VoiceTapReader* vy_ = nullptr;
+  std::vector<FaceVoice> fx_, fy_;  // their reads (kMaxVoices each, allocated once)
+  std::vector<VoiceTrace> traces_;  // the sounding voices' traces
+  uint64_t voiceOrder_ = 0;
   mutable Reader reader_;
   bool held_ = false, settled_ = true;
   double painted_ = 0.0;
@@ -391,6 +559,21 @@ bool showPlotDot(Element& e, double x, double y) {
   if (p == nullptr) return false;
   p->showDot(x, y);
   return true;
+}
+
+uint32_t plotVoices(const Element& e) {
+  const auto* p = dynamic_cast<const PlotDisplay*>(&e);
+  return p != nullptr ? p->voiceCount() : 0u;
+}
+
+std::optional<double> plotVoiceDrawn(const Element& e, uint32_t slot, double x) {
+  const auto* p = dynamic_cast<const PlotDisplay*>(&e);
+  return p != nullptr ? p->voiceDrawn(slot, x) : std::nullopt;
+}
+
+int64_t plotNewestVoice(const Element& e) {
+  const auto* p = dynamic_cast<const PlotDisplay*>(&e);
+  return p != nullptr ? p->newestVoice() : -1;
 }
 
 std::optional<double> plotDrawn(const Element& e, double x) {

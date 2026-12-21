@@ -847,6 +847,48 @@ TEST_CASE("groups view (BR.K): a group's In / Out where the audio stops is marke
     CHECK(t.title == "Dead end");
     CHECK(t.body == kDeadEndInputText);
   }
+  {  // BR21.D: the "!" itself, hovered (through the window), pops its reason up ABOVE it; leaving it hides the popup
+    ProjectCanvas& cv = u.view().canvas();
+    {  // (the marks are drawn from the near level: zoomed 1:1 onto the In terminal's socket)
+      const Node& c = u.pp().nodes[u.node(g)];
+      const graph::Point2 w = cv.toWorld(u.outPin(c.groupIn));
+      circuit::CircuitCanvas::View v;
+      v.zoom = 1.0;
+      v.x = w.x - 0.5 * cv.rect().w;
+      v.y = w.y - 0.5 * cv.rect().h;
+      cv.setView(v);
+      u.d.advance(0.3);
+    }
+    std::vector<ProjectCanvas::WarnMark> list;
+    cv.warnMarks(list, u.d.tree().scale());
+    const ProjectCanvas::WarnMark* mark = nullptr;
+    for (const ProjectCanvas::WarnMark& m : list)
+      if (m.kind == ProjectCanvas::WarnMark::Kind::DeadEnd && cv.rect().contains(ui::Vec2{static_cast<float>(m.box.x + m.box.w / 2),
+                                                                                             static_cast<float>(m.box.y + m.box.h / 2)}))
+        mark = &m;
+    REQUIRE(mark != nullptr);
+    const ui::IRect box = mark->box;
+    const ui::Vec2 c{static_cast<float>(box.x) + 0.5f * static_cast<float>(box.w), static_cast<float>(box.y) + 0.5f * static_cast<float>(box.h)};
+    u.d.move(c);
+    u.d.step();
+    ui::OverlayLayer* layer = ui::OverlayLayer::of(cv);
+    REQUIRE(layer != nullptr);
+    CHECK(layer->tooltipVisible());
+    CHECK(cv.warnTipShown().rfind("Dead end", 0) == 0);
+    CHECK(layer->tooltipText() == cv.warnTipShown());
+    std::string flat(layer->tooltipText());
+    std::replace(flat.begin(), flat.end(), '\n', ' ');
+    CHECK(flat.find(std::string(kDeadEndInputText)) != std::string::npos);
+    const ui::Widget* tip = layer->find("tooltip");
+    REQUIRE(tip != nullptr);
+    CHECK(tip->rect().bottom() <= box.y);  // above the mark
+    CHECK(tip->rect().x < box.x + box.w);
+    CHECK(tip->rect().right() > box.x);    // over it
+    u.d.move({c.x + 60.0f, c.y + 60.0f});
+    u.d.step();
+    CHECK(cv.warnTipShown().empty());
+    CHECK_FALSE(layer->tooltipVisible());
+  }
   // Read again: the mark goes.
   REQUIRE(u.view().connect(g, std::string(doc::kGroupInPort), u.ids.sat, ""));
   u.d.step();

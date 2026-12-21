@@ -478,7 +478,7 @@ bool choose(PatchUi& u, ui::Menu& m, std::string_view label) {
 }
 }  // namespace
 
-TEST_CASE("all-free (project patch): the block menu's Take Off Path and Dissolve — one step each, the path joined") {
+TEST_CASE("all-free (project patch): the block menu's Take Off Path and Delete (BR21.D: healed) — one step each, the path joined") {
   PatchUi u;
   const size_t h0 = u.history();
   // Take Off Path on the Utility: it stays (with the LFO's wire into its gain), the synth joins the Saturator.
@@ -499,10 +499,10 @@ TEST_CASE("all-free (project patch): the block menu's Take Off Path and Dissolve
   u.d.press("Escape");
   REQUIRE(u.ctx.undo());
   CHECK(u.onPath() == Ids{u.synth, u.util, u.sat});
-  // Dissolve on the Saturator: it goes, the Utility runs into the mixer.
+  // Delete on the Saturator (BR21.D: it heals, as Dissolve did): it goes, the Utility runs into the mixer.
   m = blockMenu(u, u.sat);
   REQUIRE(m != nullptr);
-  REQUIRE(choose(u, *m, "Dissolve"));
+  REQUIRE(choose(u, *m, "Delete"));
   CHECK(u.history() == h0 + 1);
   CHECK(doc::findDevice(*u.ctx.doc(), u.sat).device == nullptr);
   CHECK(u.onPath() == Ids{u.synth, u.util});

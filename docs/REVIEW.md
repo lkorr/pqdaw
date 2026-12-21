@@ -4612,3 +4612,15 @@ stripes), and the Display tab golden with the new rows. Not checked live.
   Soft Clip, Dry/Wet; Utility Width / Balance. Utility: Mono hides Width / Mid/Side and the Mid/Side switch.
 - ~50 scene goldens with a Saturator / Utility in them moved for those icons only (checked several diffs).
 - Not checked in the live app.
+
+## 2026-12-21 · BR21.D 👁 Patch gestures: Delete heals, warning popups, modulated controls, LFO voices
+- Delete on a selected module now heals (what fed its main input is wired to what its main output fed); Ctrl+Delete and
+  the block menu's "Delete and Unwire" delete plainly. The menu's "Dissolve" item is gone (Delete does it).
+- Hover any "!" warning mark (a group's dead end, a note-less input, a refused cable's input): its reason pops up in a
+  tooltip right above the mark (no delay), gone when the pointer leaves.
+- A control with a cable plugged into it (the Wavetable's position slider with an Envelope on it) takes click-drags
+  again: the plug drawn on the control no longer grabs the press (it dragged the module). Over a control, the plug is not
+  hit for hover / select either: pick a modulation cable by its rope.
+- LFO in an instrument (poly): the display draws one trace per sounding voice — the newest solid, the others dotted and
+  faded, a dot each — never the voices' sum, always inside the plot. No golden shows it (needs a running engine).
+- Not checked in the live app.

@@ -4160,6 +4160,7 @@ void panelTapsOf(Build& b) {
     return l;
   };
   std::unordered_set<uint64_t> traced;  // the first signals of the trace taps made (one per first signal)
+  std::unordered_set<uint64_t> voiced;  // BR21.D: the outputs given a voice tap (device << 32 | port)
   auto record = [&](const PanelTap& t, const std::string& path, uint32_t slot, uint32_t channels = 0) {
     LoweredProject::MetaResource m;
     m.track = b.track != nullptr ? b.track->id : TrackId{};
@@ -4214,8 +4215,11 @@ void panelTapsOf(Build& b) {
     const uint32_t k = it->second;
     const LDev& d = b.td[k];
     if (d.remote || d.callee == nullptr || b.calls[k] == graph::kNone) continue;
+    if (t.perVoice && !d.voice) continue;  // BR21.D: a plot's per-voice taps only where its signals run per voice
     const uint32_t port = signalOutput(*d.callee, t.port);
     if (port == graph::kNone || (t.kind == ElementTap::Signal ? port >= 2 : port >= kEntityNodeSlots)) continue;
+    // (one voice tap per output: an orbit and a plot of the same output share it)
+    if (t.kind == ElementTap::Voice && !voiced.insert((static_cast<uint64_t>(t.device.value) << 32) | port).second) continue;
     const PortRef x = outOf(b, k, static_cast<uint16_t>(port));
     if (x.node == graph::kNone) continue;
     const std::string path = tapPath(t.kind, t.port);

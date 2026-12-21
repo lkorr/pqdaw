@@ -1148,7 +1148,7 @@ bool ProjectPatchView::dissolve(doc::DeviceId device) {
   // TX.all-free: doc::ops::dissolveDevices — it goes, what fed its main input is wired to what its main output fed (the
   // main path through it stays connected). One undo step.
   return apply(doc::ops::dissolveDevices(p, ctx_.store().ids(), ctx_.deviceLibrary(), std::span<const doc::DeviceId>(&device, 1)),
-               "Dissolve");
+               "Delete");
 }
 
 // ---- the menus -------------------------------------------------------------------------------------------------------

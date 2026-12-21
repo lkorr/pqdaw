@@ -146,7 +146,7 @@ constexpr Line kLines[] = {
     // ---- the project patch: block ----
     {"Activate", "Switches the block on again"},
     {"Deactivate", "Switches the block off: its input passes through, it costs nothing"},
-    {"Dissolve", "Removes the block and joins what was before it to what was after it"},
+    {"Delete and Unwire", "Removes the block and its cables: what was before it stays apart from what was after it"},
     {"Open Group", "Opens the group in place: its blocks and cables shown inside a capsule"},
     {"Open in Circuit View", "Opens the block's circuit in the circuit editor"},
     {"Panel Window", "Opens the group's panel in a window of its own"},

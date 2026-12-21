@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -98,7 +99,12 @@ public:
   // Shows a tooltip now: text at device position p (galleries, tests; T4.15: a widget that shows tooltips for parts
   // of itself, as the circuit canvas does for its nodes, after its own tooltipDelay() rest).
   void showTooltip(std::string_view text, Vec2 p);
+  // BR21.D: shows a tooltip now ABOVE `anchor` (device px), centred on it (below it where there is no room above): a
+  // warning mark's reason, popped over the mark.
+  void showTooltipAbove(std::string_view text, IRect anchor);
   void hideTooltip();
+  // The text of the tooltip shown now ("" when none; tests).
+  std::string_view tooltipText() const noexcept { return tooltip_ != nullptr ? std::string_view(tooltipText_) : std::string_view(); }
 
   void arrange(LayoutPass& pass) override;
   bool onPointer(const PointerEvent& e) override;
@@ -123,6 +129,8 @@ private:
   uint32_t tooltipTimer_ = 0;
   double tooltipDelay_ = 0.6;
   Vec2 tooltipPos_{0, 0};
+  std::optional<IRect> tooltipAbove_;  // BR21.D: placed above this rect (else at tooltipPos_)
+  std::string tooltipText_;
 };
 
 // --- menus ----------------------------------------------------------------------------------------------

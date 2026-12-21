@@ -597,7 +597,7 @@ TEST_CASE("MX.22b math face: a right-click on the ROUND face opens the block men
   REQUIRE(bm != nullptr);
   std::vector<std::string> labels;
   for (const MenuItem& it : bm->items()) labels.push_back(it.label);
-  for (const char* want : {"Equations\xE2\x80\xA6", "Copy", "Save as Group Preset", "Reset State", "Delete", "Dissolve"})
+  for (const char* want : {"Equations\xE2\x80\xA6", "Copy", "Save as Group Preset", "Reset State", "Delete", "Delete and Unwire"})
     CHECK_MESSAGE(std::find(labels.begin(), labels.end(), want) != labels.end(), want);
   u.chooseItem("Equations\xE2\x80\xA6");
   CHECK(u.blockMenu() == nullptr);
