@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <array>
 #include <bit>
+#include <cassert>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -1122,6 +1123,10 @@ PanelElement button(PanelElement e, const char* t) {
   e.setField(styleText("text", t));
   return e;
 }
+PanelElement styled(PanelElement e, std::initializer_list<StyleField> fields) {
+  for (const StyleField& f : fields) e.setField(f);
+  return e;
+}
 
 }  // namespace
 
@@ -1191,10 +1196,15 @@ BlockSet utilityBlocks(IdSource& ids, const StockModuleOptions& o) {
   p.elements.push_back(button(control(4, "toggle", 8, 48, 28, 18, invL), "\xC3\x98 L"));
   p.elements.push_back(button(control(5, "toggle", 40, 48, 28, 18, invR), "\xC3\x98 R"));
   p.elements.push_back(button(control(6, "toggle", 8, 74, 60, 18, mono), "Mono"));
-  p.elements.push_back(button(control(7, "toggle", 8, 96, 60, 18, msMode), "Mid/Side"));
-  p.elements.push_back(shownWhen(control(8, "knob", 72, 8, 56, 58, width), 7, {0.0}));
-  p.elements.push_back(shownWhen(control(9, "knob", 72, 8, 56, 58, ms), 7, {1.0}));
-  p.elements.push_back(control(10, "knob", 72, 92, 56, 58, balance));
+  // PU.3: Mono takes the mid alone (m 1, s 0), so Width, Mid/Side and its switch do nothing then: hidden.
+  p.elements.push_back(shownWhen(button(control(7, "toggle", 8, 96, 60, 18, msMode), "Mid/Side"), 6, {0.0}));
+  auto stereoOnly = [](PanelElement e, double msOn) {
+    e.when = Visibility{7, {msOn}, {VisibilityTerm{6, {0.0}}}, true};
+    return e;
+  };
+  p.elements.push_back(stereoOnly(styled(control(8, "knob", 72, 8, 56, 58, width), {styleText("icon", "width")}), 0.0));
+  p.elements.push_back(stereoOnly(control(9, "knob", 72, 8, 56, 58, ms), 1.0));
+  p.elements.push_back(styled(control(10, "knob", 72, 92, 56, 58, balance), {styleText("icon", "pan")}));
   p.elements.push_back(control(11, "knob", 132, 8, 56, 58, gain));
   p.elements.push_back(button(control(12, "toggle", 132, 92, 56, 18, mute), "Mute"));
   return stamped(k.finish(groupDevice(group, o.inGroup, o.name.empty() ? std::string("Utility") : o.name, o.active, std::move(p))), ModuleKind::Utility);
@@ -1267,13 +1277,14 @@ BlockSet saturatorBlocks(IdSource& ids, const StockModuleOptions& o) {
   p.width = 172.0f;
   p.height = 144.0f;
   p.elements.push_back(plate(p.width, p.height, 6.0));
-  p.elements.push_back(control(2, "knob", 8, 20, 60, 100, drive));
+  // PU.3: every curve reads all five controls (nothing to hide per Type); Drive, Soft Clip and Dry/Wet carry their glyphs.
+  p.elements.push_back(styled(control(2, "knob", 8, 20, 60, 100, drive), {styleText("icon", "saturate")}));
   p.elements.push_back(caption(3, 76, 8, 88, 14, "Type"));
   p.elements.push_back(menu(control(4, "menu", 76, 22, 88, 18, type),
                             "Analog Clip|Soft Sine|Bass Shaper|Medium Curve|Hard Curve|Sinoid Fold|Digital Clip"));
-  p.elements.push_back(button(control(5, "toggle", 76, 48, 88, 18, softClip), "Soft Clip"));
+  p.elements.push_back(styled(button(control(5, "toggle", 76, 48, 88, 18, softClip), "Soft Clip"), {styleText("icon", "clip")}));
   p.elements.push_back(control(6, "knob", 76, 76, 42, 60, output));
-  p.elements.push_back(control(7, "knob", 122, 76, 42, 60, dryWet));
+  p.elements.push_back(styled(control(7, "knob", 122, 76, 42, 60, dryWet), {styleText("icon", "mix")}));
   return stamped(k.finish(groupDevice(group, o.inGroup, o.name.empty() ? std::string("Saturator") : o.name, o.active, std::move(p))), ModuleKind::Saturator);
 }
 
@@ -2236,11 +2247,6 @@ DeviceId childGroup(Kit& k, IdSource& ids, const char* name, F&& body) {
   return g;
 }
 
-PanelElement styled(PanelElement e, std::initializer_list<StyleField> fields) {
-  for (const StyleField& f : fields) e.setField(f);
-  return e;
-}
-
 // The dynamics follower (DY.4; DY.6's Limiter too): follow(x, attack, release), or with Auto on max(follow(x, a, rel / 4),
 // follow(x, a, rel · 4) − 3 dB) — of reduction on a dB signal, × 10^(−3/20) on a linear level: a short transient
 // recovers at rel / 4, a long stretch of reduction lets go of its last 3 dB at rel · 4. A mux on the literal Auto: one
@@ -2312,27 +2318,38 @@ SidechainSection sidechainSection(Kit& k, IdSource& ids, bool listen = true) {
   return s;
 }
 
-// Its panel part: a backdrop 124 wide from x − 4 over the panel's height, the caption, On, the cablesource picker, the
-// Gain and Mix knobs, EQ + its frequency, Listen (needs a panel ≥ 178 high). Element ids id0 … id0 + 8.
-void sidechainPanel(Panel& p, const SidechainSection& s, float x, uint32_t id0) {
-  PanelElement back = element(id0, "shape", x - 4, 4, 124, p.height - 8, {});
-  back.bindings.clear();
-  back.setField(styleText("fill", "track"));
-  back.setField(styleText("stroke", "none"));
-  back.setField(styleNumber("opacity", 0.35));
-  back.setField(styleNumber("radius", 5.0));
-  p.elements.push_back(std::move(back));
-  p.elements.push_back(caption(id0 + 1, x + 2, 8, 64, 14, "Sidechain"));
-  p.elements.push_back(button(control(id0 + 2, "toggle", x + 72, 6, 40, 18, s.on), "On"));
-  PanelElement source = element(id0 + 3, "cablesource", x, 28, 116, 30, inputBinding(s.group));
+// Its panel part (PU.3, docs/plans/PU.md principle 2): a fold section "Sidechain" under what the panel holds so far,
+// folded by default, its header lit while Sidechain (or Listen) is on: On and Listen, the cablesource picker, the Gain
+// and Mix knobs, EQ and its frequency (shown while EQ is on), then a band closing the section (the folded panel keeps
+// its bottom margin). Starts at p.height (p.width set); sets p.height, the plate's height and p.fit. Element ids id0 …
+// id0 + 8: the fold id0, the band id0 + 1, On id0 + 2, Source id0 + 3 (what the Envelope Follower's hosts copy:
+// efSidechainAt), Gain, Mix, EQ, its frequency, Listen.
+void sidechainPanel(Panel& p, const SidechainSection& s, uint32_t id0) {
+  p.fit = true;
+  const float fy = p.height, sy = fy + 18.0f;
+  PanelElement fold = element(id0, std::string(kFoldKind).c_str(), 8, fy, p.width - 16.0f, 14, {});
+  fold.bindings.clear();
+  fold.setField(styleText("title", "Sidechain"));
+  fold.setField(styleNumber("open", 0.0));
+  fold.setField(styleText("lit", std::to_string(id0 + 2) + (s.listen.dev.valid() ? "|" + std::to_string(id0 + 8) : std::string())));
+  p.elements.push_back(std::move(fold));
+  p.elements.push_back(button(control(id0 + 2, "toggle", 8, sy, 40, 18, s.on), "On"));
+  if (s.listen.dev.valid()) p.elements.push_back(button(control(id0 + 8, "toggle", 52, sy, 72, 18, s.listen), "Listen"));
+  PanelElement source = element(id0 + 3, "cablesource", 8, sy + 24, 116, 30, inputBinding(s.group));
   source.bindings.push_back(controlBinding(s.on.dev, std::string(kValueParam)));
   source.setField(styleText("label", "Source"));
   p.elements.push_back(std::move(source));
-  p.elements.push_back(control(id0 + 4, "knob", x + 4, 62, 52, 58, s.gain));
-  p.elements.push_back(control(id0 + 5, "knob", x + 60, 62, 52, 58, s.mix));
-  p.elements.push_back(button(control(id0 + 6, "toggle", x, 128, 40, 18, s.eqOn), "EQ"));
-  p.elements.push_back(control(id0 + 7, "number", x + 44, 128, 72, 18, s.eqFreq));
-  if (s.listen.dev.valid()) p.elements.push_back(button(control(id0 + 8, "toggle", x, 152, 116, 18, s.listen), "Listen"));
+  p.elements.push_back(control(id0 + 4, "knob", 132, sy, 52, 58, s.gain));
+  p.elements.push_back(styled(control(id0 + 5, "knob", 186, sy, 52, 58, s.mix), {styleText("icon", "mix")}));
+  p.elements.push_back(styled(button(control(id0 + 6, "toggle", 242, sy + 4, 52, 18, s.eqOn), "EQ"), {styleText("icon", "highpass")}));
+  p.elements.push_back(shownWhen(control(id0 + 7, "number", 242, sy + 28, 52, 18, s.eqFreq), id0 + 6, {1.0}));
+  p.height = sy + 58.0f;
+  PanelElement foot = element(id0 + 1, std::string(kFoldKind).c_str(), 8, p.height + 2.0f, 16, 1, {});
+  foot.bindings.clear();
+  foot.setField(styleText("look", "band"));
+  p.elements.push_back(std::move(foot));
+  p.height += 8.0f;
+  p.elements.front().h = p.height;
 }
 
 // The linked level of the stereo signal `det` (the Compressor's and the Envelope Follower's detector): Peak
@@ -2420,9 +2437,10 @@ BlockSet compressorBlocks(IdSource& ids, const StockModuleOptions& o) {
   const Sig out = mux(listen, wet, det, "listen?");
   k.out(out);
   // The panel: the curve, the GR and Out meters (labelled, dB scales: AU.dsp RB-DY L13) and the GR jack; the knobs
-  // (Auto under Release, the Envelope chips under Knee); the Lookahead, Detector and Law chips; the sidechain section.
+  // (Auto under Release, the Envelope chips under Knee; PU.3: Ratio, Attack, Release and Dry/Wet with their live glyphs);
+  // the Lookahead, Detector and Law chips; the sidechain section folded under them (fit).
   Panel p;
-  p.width = 520.0f;
+  p.width = 394.0f;
   p.height = 182.0f;
   p.elements.push_back(plate(p.width, p.height, 6.0));
   p.elements.push_back(styled(element(2, "transfer", 8, 8, 124, 124, signalBinding(gc, std::string(kGroupInPort))),
@@ -2443,13 +2461,13 @@ BlockSet compressorBlocks(IdSource& ids, const StockModuleOptions& o) {
   p.elements.push_back(styled(element(4, "modsource", 142, 148, 20, 28, signalBinding(gr.dev, gr.port)), {styleText("label", "GR")}));
   constexpr float kCol = 54.0f, kX0 = 172.0f;
   p.elements.push_back(control(5, "knob", kX0, 8, 52, 58, threshold));
-  p.elements.push_back(control(6, "knob", kX0 + kCol, 8, 52, 58, ratio));
+  p.elements.push_back(styled(control(6, "knob", kX0 + kCol, 8, 52, 58, ratio), {styleText("icon", "compress")}));
   p.elements.push_back(control(7, "knob", kX0 + 2 * kCol, 8, 52, 58, knee));
   p.elements.push_back(control(8, "knob", kX0 + 3 * kCol, 8, 52, 58, makeup));
-  p.elements.push_back(control(9, "knob", kX0, 68, 52, 58, attack));
-  p.elements.push_back(control(10, "knob", kX0 + kCol, 68, 52, 58, release));
+  p.elements.push_back(styled(control(9, "knob", kX0, 68, 52, 58, attack), {styleText("icon", "attack")}));
+  p.elements.push_back(styled(control(10, "knob", kX0 + kCol, 68, 52, 58, release), {styleText("icon", "release")}));
   p.elements.push_back(button(control(11, "toggle", kX0 + kCol + 4, 126, 44, 15, autoRelease), "Auto"));
-  p.elements.push_back(control(12, "knob", kX0 + 3 * kCol, 68, 52, 58, dryWet));
+  p.elements.push_back(styled(control(12, "knob", kX0 + 3 * kCol, 68, 52, 58, dryWet), {styleText("icon", "mix")}));
   auto chips = [&](uint32_t id, float x, float yy, float w, const Sig& v, const char* label, const char* items) {
     PanelElement c = caption(id, x, yy, w, 10, label);
     c.setField(styleNumber("size", 7.5));
@@ -2462,7 +2480,7 @@ BlockSet compressorBlocks(IdSource& ids, const StockModuleOptions& o) {
   chips(17, kX0 + 2 * kCol, 84, 52, envelope, "Envelope", "Log|Lin");
   chips(15, kX0, 146, 100, detector, "Detector", "Peak|RMS");
   chips(29, kX0 + 106, 146, 106, law, "Law", "Compress|Expand");
-  sidechainPanel(p, sc, 392.0f, 19);
+  sidechainPanel(p, sc, 19);
   return stamped(k.finish(stereoInput(groupDevice(group, o.inGroup, o.name.empty() ? std::string("Compressor") : o.name, o.active, std::move(p)))), ModuleKind::Compressor);
 }
 
@@ -2545,8 +2563,8 @@ BlockSet limiterBlocks(IdSource& ids, const StockModuleOptions& o) {
   meterLabel(15, 36, "Out");
   constexpr float kCol = 54.0f, kX0 = 54.0f;
   p.elements.push_back(control(4, "knob", kX0, 8, 52, 58, gain));
-  p.elements.push_back(control(5, "knob", kX0 + kCol, 8, 52, 58, ceiling));
-  p.elements.push_back(control(6, "knob", kX0 + 2 * kCol, 8, 52, 58, release));
+  p.elements.push_back(styled(control(5, "knob", kX0 + kCol, 8, 52, 58, ceiling), {styleText("icon", "limit")}));  // PU.3
+  p.elements.push_back(styled(control(6, "knob", kX0 + 2 * kCol, 8, 52, 58, release), {styleText("icon", "release")}));
   p.elements.push_back(button(control(7, "toggle", kX0 + 2 * kCol + 4, 68, 44, 18, autoRelease), "Auto"));
   auto chips = [&](uint32_t id, float x0, float yy, float w, const Sig& v, const char* label, const char* items) {
     PanelElement cap = caption(id, x0, yy, w, 10, label);
@@ -2595,9 +2613,10 @@ BlockSet envelopeFollowerBlocks(IdSource& ids, const StockModuleOptions& o) {
   k.out(out);
   // The panel: the scope (the level and Env on one tap, 0 at the bottom, 1 at the top) with the Env source (drag onto a
   // knob: a Depth cable) and the Out jack (the output: a plain cable) beside it; the knobs; the Detector and Scale
-  // chips; the Lookahead chips; the sidechain section.
+  // chips; the Lookahead chips; the sidechain section folded under them (PU.3, fit). (Attack / Release carry no glyph:
+  // the Phaser-Flanger and the Auto Filter copy them and set their own.)
   Panel p;
-  p.width = 434.0f;
+  p.width = 302.0f;
   p.height = 182.0f;
   p.elements.push_back(plate(p.width, p.height, 6.0));
   PanelElement scope = element(2, "scope", 8, 8, 262, 64, signalBinding(level.dev, level.port));
@@ -2619,7 +2638,7 @@ BlockSet envelopeFollowerBlocks(IdSource& ids, const StockModuleOptions& o) {
   chips(7, 178, 78, 116, detector, "Detector", "Peak|RMS");
   chips(9, 178, 110, 116, scale, "Scale", "Lin|dB");
   chips(11, 8, 146, 286, lookahead, "Lookahead", "0 ms|1 ms|5 ms|10 ms|20 ms");
-  sidechainPanel(p, sc, 306.0f, 13);
+  sidechainPanel(p, sc, 13);
   // MX.5: the Out jack (panel.h "jack": the project patch puts the closed block's output pin on it) and its caption.
   p.elements.push_back(element(22, "jack", 279, 46, 10, 10, signalBinding(group, "y")));
   p.elements.push_back(styled(caption(23, 272, 57, 24, 10, "Out"), {styleText("align", "centre"), styleNumber("size", 7.5)}));
@@ -2644,13 +2663,28 @@ std::vector<PanelElement> pick(const Panel& from, std::initializer_list<uint32_t
     if (const PanelElement* e = from.find(id)) out.push_back(*e);
   return out;
 }
+// PU.3: the Envelope Follower's sidechain picker as its hosts show it beside their own controls — a "Sidechain" caption
+// at (x + 2, y + 2), COPIES of the follower panel `ef`'s On (x + 72, y) and Source (x, y + 22) — appended to `p` (which
+// grows to hold them, + `margin`). Returns the ids of the caption, On and Source. (The follower's own panel keeps them
+// in its folded Sidechain section: sidechainPanel, id0 13.)
+std::array<uint32_t, 3> efSidechainAt(Panel& p, const Panel& ef, float x, float y, float margin) {
+  std::vector<PanelElement> els = pick(ef, {15, 16});
+  assert(els.size() == 2 && els[0].kind == "toggle" && els[1].kind == "cablesource");
+  els.insert(els.begin(), caption(0, x + 2.0f, y + 2.0f, 64, 14, "Sidechain"));
+  els[1].x = x + 72.0f;
+  els[1].y = y;
+  els[2].x = x;
+  els[2].y = y + 22.0f;
+  const std::vector<uint32_t> ids = appendPanelElements(p, els, 0.0f, 0.0f, margin);
+  return {ids[0], ids[1], ids[2]};
+}
 // Group `child`'s whole panel embedded at (x, y) at its own size (the editor's Embed Panel).
 PanelElement embedAt(uint32_t id, float x, float y, DeviceId child, const Panel& childPanel) {
   return element(id, std::string(kEmbedKind).c_str(), x, y, childPanel.width, childPanel.height, panelBinding(child));
 }
 // PU.1 / PU.2 (docs/plans/PU.md "Secondary routing is folded"): the "Envelope" fold (element `foldId`) across the panel at
 // `y`, folded by default: Env Amount (element `envId`), the Envelope Follower's Attack / Release and its sidechain caption /
-// On / Source beside them (Copy / Paste from `efFace`: EF ids 5, 6 and 14 … 16); its header lit while Env Amount ≠ 0 or
+// On / Source beside them (Copy / Paste from `efFace`: EF ids 5, 6; efSidechainAt); its header lit while Env Amount ≠ 0 or
 // the sidechain is on; an open band closes the section (the folded panel keeps its margin under the header). The panel
 // is fit; its width is set before, its height grows to hold the section.
 void envelopeFold(Panel& pn, uint32_t foldId, uint32_t envId, float y, const Sig& envAmount, const Panel& efFace) {
@@ -2666,8 +2700,8 @@ void envelopeFold(Panel& pn, uint32_t foldId, uint32_t envId, float y, const Sig
   const std::vector<uint32_t> ar = appendPanelElements(pn, pick(efFace, {5, 6}), 8.0f + kPitch - 62.0f, secY - 78.0f, 0.0f);  // EF: x 62, 116; y 78
   for (size_t i = 0; i < ar.size(); ++i)
     pn.elements[static_cast<size_t>(pn.indexOf(ar[i]))].setField(styleText("icon", i == 0 ? "attack" : "release"));
-  // "Sidechain", On, Source (EF: x 306, the caption at y 8): beside the knobs.
-  const std::vector<uint32_t> sc = appendPanelElements(pn, pick(efFace, {14, 15, 16}), 8.0f + 3 * kPitch + 8.0f - 306.0f, secY + 2.0f - 8.0f, 0.0f);
+  // "Sidechain", On, Source: beside the knobs (PU.3: the follower's own are in its folded Sidechain section).
+  const std::array<uint32_t, 3> sc = efSidechainAt(pn, efFace, 8.0f + 3 * kPitch + 8.0f, secY, 0.0f);
   pn.elements[static_cast<size_t>(pn.indexOf(foldId))].setField(styleText("lit", std::to_string(envId) + "|" + std::to_string(sc.at(1))));
   PanelElement foot = element(pn.nextId(), std::string(kFoldKind).c_str(), 8, pn.height + 2.0f, 16, 1, {});
   foot.bindings.clear();
@@ -3179,9 +3213,9 @@ BlockSet transientDetectorBlocks(IdSource& ids, const StockModuleOptions& o) {
   const Sig level = k.op("max", "level", {{"a", k.op("abs", "|L|", {{"x", left}})}, {"b", k.op("abs", "|R|", {{"x", right}})}});
   // The face (TD.2): the scrolling scope — the level (grey), Amount (accent) and the bangs as ticks, the Threshold as a
   // line dragged on it —, the knobs, Amount (modsource + jack) and Bang (Out's jack), the Lookahead chips, the sidechain
-  // section.
+  // section folded under them (PU.3, fit).
   Panel p;
-  p.width = 434.0f;
+  p.width = 302.0f;
   p.height = 182.0f;
   p.elements.push_back(plate(p.width, p.height, 6.0));
   PanelElement scope = element(2, "scope", 8, 8, 286, 72, signalBinding(level.dev, level.port));
@@ -3209,7 +3243,7 @@ BlockSet transientDetectorBlocks(IdSource& ids, const StockModuleOptions& o) {
   PanelElement chips = control(8, "tabs", 8, 160, 286, 16, lookahead);
   chips.setField(styleText("items", "0 ms|1 ms|2 ms|5 ms|10 ms"));
   p.elements.push_back(std::move(chips));
-  sidechainPanel(p, sc, 306.0f, 13);
+  sidechainPanel(p, sc, 13);
   return stamped(k.finish(stereoInput(groupDevice(group, o.inGroup, o.name.empty() ? std::string("Transient Detector") : o.name, o.active, std::move(p)))), ModuleKind::TransientDetector);
 }
 

@@ -1,7 +1,7 @@
 // TD.2 (docs/plans/TD.md "TD.2"; pq/document/modules.h "the Transient Detector", views trace_element.cpp "scroll",
 // "ticks", "level"): the Transient Detector's face and the Envelope's Mode chips, through real window dispatch.
 //   goldens   transient-detector-panel (the default face: the empty scrolling scope with the Threshold line, the knobs,
-//             Amount / Bang, Lookahead 2 ms, the Sidechain section), transient-detector-ticks (2.5 s of bursts fed to
+//             Amount / Bang, Lookahead 2 ms, the Sidechain section folded: PU.3), transient-detector-ticks (2.5 s of bursts fed to
 //             its tap: the level in grey, Amount in the accent colour, a tick at each bang); the Envelope's own golden
 //             with its Mode chips (208 × 146 now) is test_engine_elements.cpp's module-envelope-panel (moved on purpose)
 //   scroll    the newest frames at the right edge, the oldest leave at the left; a bang between polls still ticks
@@ -118,6 +118,11 @@ struct Rig {
         std::make_unique<FeedTarget>(panel::makeDocPanelTarget(ctx, group, [&host]() -> Widget* { return host; }), feed));
     face = f.get();
     host = &d->setRoot<panel::PanelHost>("panel", std::move(f));
+    d->tree().layoutNow();
+    // PU.3: the shown size (fit: the folded Sidechain section taken out).
+    face->sync();
+    const Vec2 s = face->worldSize();
+    d->resize(static_cast<uint32_t>(std::lround(s.x * kScale)), static_cast<uint32_t>(std::lround(s.y * kScale)), kScale);
     d->tree().layoutNow();
     REQUIRE(d->enableGpu().ok());
     d->advance(0.1);
