@@ -3296,3 +3296,10 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified (worker, pre-rebase on cc159b31): document tests, playback exe 4/4 shards, pq_tests_views default tier; new tests/app/test_math_module.cpp BR20.A on the ticket topology (fixture br20a_math_hz: two notes an octave apart, per-lane Hz = note × B) and `y = x` == In straight in.
 - Perf / CPU-efficiency check: lowering only (memoised walk); no runtime cost.
 - Notes/blockers: not checked live.
+
+## 2026-12-20 · BR20.E · task/BR20.E-theme-parts (f3baa0a4)
+- Did: Preferences → Display → Look: under Theme, Palette / Knobs / Cables / Group Frames / Background rows + Extras cells (Chips, LED Digits, Medallions, Hazard). A theme sets every part; a part changed after keeps the rest and Theme reads "<theme> (modified)"; Palette carries colours, fonts and sizes (contrast rules travel with it). ui::ThemeParts (pq/ui/theme_parts.h), combineTheme / loadThemeChoice; saved in settings, restored at start, applied live.
+- Verified: pq_tests_views + pq_tests_ui default tiers pass (3 new BR20.E tests incl. real-dispatch prefs); pq_tests_audio settings round trip 1/1; pqdaw compiles.
+- Goldens: new theme-mixed-cream-ribbon(-group); re-recorded display-prefs, theme-cream-board-display-prefs (new rows only).
+- Perf / CPU-efficiency check: theme combined only when the choice changes; nothing per frame.
+- Notes/blockers: not checked live; the prefs golden scene shows "Slate" in the Cream render (pre-existing: scene switches theme after the window is built).
