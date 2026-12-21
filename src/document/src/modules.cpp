@@ -2648,6 +2648,34 @@ std::vector<PanelElement> pick(const Panel& from, std::initializer_list<uint32_t
 PanelElement embedAt(uint32_t id, float x, float y, DeviceId child, const Panel& childPanel) {
   return element(id, std::string(kEmbedKind).c_str(), x, y, childPanel.width, childPanel.height, panelBinding(child));
 }
+// PU.1 / PU.2 (docs/plans/PU.md "Secondary routing is folded"): the "Envelope" fold (element `foldId`) across the panel at
+// `y`, folded by default: Env Amount (element `envId`), the Envelope Follower's Attack / Release and its sidechain caption /
+// On / Source beside them (Copy / Paste from `efFace`: EF ids 5, 6 and 14 … 16); its header lit while Env Amount ≠ 0 or
+// the sidechain is on; an open band closes the section (the folded panel keeps its margin under the header). The panel
+// is fit; its width is set before, its height grows to hold the section.
+void envelopeFold(Panel& pn, uint32_t foldId, uint32_t envId, float y, const Sig& envAmount, const Panel& efFace) {
+  constexpr float kPitch = 56.0f;
+  const float secY = y + 18.0f;
+  PanelElement env = element(foldId, std::string(kFoldKind).c_str(), 8, y, pn.width - 16.0f, 14, {});
+  env.bindings.clear();
+  env.setField(styleText("title", "Envelope"));
+  env.setField(styleNumber("open", 0.0));
+  pn.elements.push_back(std::move(env));
+  pn.elements.push_back(styled(control(envId, "knob", 8, secY, 52, 58, envAmount), {styleText("icon", "env")}));
+  pn.height = secY;
+  const std::vector<uint32_t> ar = appendPanelElements(pn, pick(efFace, {5, 6}), 8.0f + kPitch - 62.0f, secY - 78.0f, 0.0f);  // EF: x 62, 116; y 78
+  for (size_t i = 0; i < ar.size(); ++i)
+    pn.elements[static_cast<size_t>(pn.indexOf(ar[i]))].setField(styleText("icon", i == 0 ? "attack" : "release"));
+  // "Sidechain", On, Source (EF: x 306, the caption at y 8): beside the knobs.
+  const std::vector<uint32_t> sc = appendPanelElements(pn, pick(efFace, {14, 15, 16}), 8.0f + 3 * kPitch + 8.0f - 306.0f, secY + 2.0f - 8.0f, 0.0f);
+  pn.elements[static_cast<size_t>(pn.indexOf(foldId))].setField(styleText("lit", std::to_string(envId) + "|" + std::to_string(sc.at(1))));
+  PanelElement foot = element(pn.nextId(), std::string(kFoldKind).c_str(), 8, pn.height + 2.0f, 16, 1, {});
+  foot.bindings.clear();
+  foot.setField(styleText("look", "band"));
+  pn.elements.push_back(std::move(foot));
+  pn.height += 8.0f;
+  pn.fit = true;
+}
 DeviceId memberNamed(const BlockSet& s, std::string_view name) {
   for (const DevicePtr& d : s.devices)
     if (d->name == name) return d->id;
@@ -2708,8 +2736,9 @@ BlockSet autoPanBlocks(IdSource& ids, const StockModuleOptions& o, AutoPanRoles*
   modeTabs.setField(styleText("items", "Pan|Tremolo"));
   pn.elements.push_back(std::move(modeTabs));
   pn.elements.push_back(control(4, "knob", x, 30, 52, 58, amount));
-  pn.elements.push_back(button(control(5, "toggle", x + 56, 50, 52, 18, invert), "Invert"));
-  pn.elements.push_back(element(6, "knob", x, 92, 52, 58, controlBinding(r.lfo.stereoPhase, std::string(kValueParam))));
+  pn.elements.push_back(styled(button(control(5, "toggle", x + 56 + 15, 50, 22, 18, invert), "-"), {styleText("icon", "invert")}));
+  pn.elements.push_back(styled(element(6, "knob", x, 92, 52, 58, controlBinding(r.lfo.stereoPhase, std::string(kValueParam))),
+                               {styleText("icon", "phase")}));
   pn.elements.push_back(element(7, "knob", x + 56, 92, 52, 58, controlBinding(r.lfo.spin, std::string(kValueParam))));
   if (roles != nullptr) *roles = r;
   return stamped(k.finish(stereoInput(groupDevice(group, o.inGroup, o.name.empty() ? std::string("Auto Pan") : o.name, o.active, std::move(pn)))),
@@ -2804,24 +2833,30 @@ BlockSet autoFilterBlocks(IdSource& ids, const StockModuleOptions& o, AutoFilter
   k.setting(mix, "start", 1.0);
   k.out(Sig{mix, "out"});
   // The panel, as the panel editor composes it from the pieces' own panels: the Filter's curve, type, frequency, Q and
-  // stages (Copy / Paste from the EQ Band's panel), the module's knobs (Add), the Envelope Follower's Attack / Release
-  // and its sidechain picker (Copy / Paste), and the LFO's whole panel (Embed Panel) under them.
+  // stages (Copy / Paste from the EQ Band's panel), the module's knobs (Add) beside it, the LFO's whole panel (Embed
+  // Panel) under them, then (PU.2) the folded Envelope section: Env Amount, the Envelope Follower's Attack / Release and
+  // its sidechain picker (Copy / Paste), its header lit while it acts.
   Panel pn;
   pn.elements.push_back(plate(1.0f, 1.0f, 6.0));
   appendPanelElements(pn, pick(bandFace, {7, 2, 3, 4, 6}), 0.0f, 0.0f);  // (the stages box keeps its condition on Type)
   constexpr float kX = 244.0f;
-  appendPanelElements(pn, std::vector<PanelElement>{control(1, "knob", kX, 8, 52, 58, drive), control(2, "knob", kX + 56, 8, 52, 58, dryWet),
-                                                    control(3, "knob", kX, 76, 52, 58, lfoAmount), control(4, "knob", kX + 56, 76, 52, 58, envAmount)},
+  auto knobAt = [&](uint32_t id, float x, float y, Binding b, const char* icon) {
+    PanelElement e = element(id, "knob", x, y, 52, 58, std::move(b));
+    if (icon != nullptr) e.setField(styleText("icon", icon));
+    return e;
+  };
+  const std::string v(kValueParam);
+  appendPanelElements(pn, std::vector<PanelElement>{knobAt(1, kX, 8, controlBinding(drive.dev, v), "saturate"),
+                                                    knobAt(2, kX + 56, 8, controlBinding(lfoAmount.dev, v), "depth"),
+                                                    knobAt(3, kX + 112, 8, controlBinding(dryWet.dev, v), "mix"),
+                                                    knobAt(4, kX, 76, controlBinding(r.lfo.stereoPhase, v), "phase"),  // FX.1b: the right channel
+                                                    knobAt(5, kX + 56, 76, controlBinding(r.lfo.spin, v), nullptr)},
                       0.0f, 0.0f);
-  appendPanelElements(pn, pick(efFace, {5, 6}), kX - 62.0f, 144.0f - 78.0f);  // Attack, Release (EF: x 62, 116; y 78)
-  appendPanelElements(pn, pick(efFace, {14, 15, 16}), kX + 116.0f - 306.0f, 0.0f);  // "Sidechain", On, Source (EF: x 306)
-  appendPanelElements(pn, std::vector<PanelElement>{  // FX.1b: the stereo LFO's right channel
-                              element(1, "knob", kX + 116.0f, 76, 52, 58, controlBinding(r.lfo.stereoPhase, std::string(kValueParam))),
-                              element(2, "knob", kX + 172.0f, 76, 52, 58, controlBinding(r.lfo.spin, std::string(kValueParam)))},
-                      0.0f, 0.0f);
-  const float lfoY = std::max(bandFace.height, 212.0f) + 4.0f;
+  const float lfoY = pn.height - 2.0f;  // (under the filter's controls and the knobs: their bottom + 8, less 2)
   appendPanelElements(pn, std::vector<PanelElement>{embedAt(1, 8, lfoY, r.lfo.group, lfoFace)}, 0.0f, 0.0f);
   pn.width = std::max(pn.width, 8.0f + lfoFace.width + 8.0f);
+  const uint32_t fold = pn.nextId();
+  envelopeFold(pn, fold, fold + 1, lfoY + lfoFace.height + 4.0f, envAmount, efFace);
   pn.elements.front().w = pn.width;
   pn.elements.front().h = pn.height;
   if (roles != nullptr) *roles = r;
@@ -2930,13 +2965,15 @@ BlockSet chorusEnsembleBlocks(IdSource& ids, const StockModuleOptions& o) {
   pn.elements.push_back(std::move(modeTabs));
   pn.elements.push_back(control(4, "knob", x, 30, 52, 58, amount));
   pn.elements.push_back(control(5, "knob", x + 56, 30, 52, 58, delay));
-  pn.elements.push_back(control(6, "knob", x + 112, 30, 52, 58, dryWet));
-  pn.elements.push_back(control(7, "knob", x, 92, 52, 58, feedback));
-  pn.elements.push_back(button(control(8, "toggle", x + 56, 112, 52, 18, invert), "Invert"));
-  pn.elements.push_back(control(9, "knob", x + 112, 92, 52, 58, width));
-  pn.elements.push_back(control(10, "knob", x, 154, 52, 58, hp));
-  pn.elements.push_back(control(11, "knob", x + 56, 154, 52, 58, warm));
-  pn.elements.push_back(element(12, "knob", x + 112, 154, 52, 58, controlBinding(lfo.stereoPhase, std::string(kValueParam))));
+  // PU.2: Dry/Wet only where it mixes (Vibrato is the wet alone); icons where they say what a knob does.
+  pn.elements.push_back(shownWhen(control(6, "knob", x + 112, 30, 52, 58, dryWet), 3, {0.0, 1.0}));
+  pn.elements.push_back(styled(control(7, "knob", x, 92, 52, 58, feedback), {styleText("icon", "feedback")}));
+  pn.elements.push_back(styled(button(control(8, "toggle", x + 56 + 15, 112, 22, 18, invert), "-"), {styleText("icon", "invert")}));
+  pn.elements.push_back(styled(control(9, "knob", x + 112, 92, 52, 58, width), {styleText("icon", "width")}));
+  pn.elements.push_back(styled(control(10, "knob", x, 154, 52, 58, hp), {styleText("icon", "highpass")}));
+  pn.elements.push_back(styled(control(11, "knob", x + 56, 154, 52, 58, warm), {styleText("icon", "saturate")}));
+  pn.elements.push_back(styled(element(12, "knob", x + 112, 154, 52, 58, controlBinding(lfo.stereoPhase, std::string(kValueParam))),
+                               {styleText("icon", "phase")}));
   return stamped(k.finish(stereoInput(groupDevice(group, o.inGroup, o.name.empty() ? std::string("Chorus-Ensemble") : o.name, o.active, std::move(pn)))),
                  ModuleKind::ChorusEnsemble);
 }
@@ -3057,28 +3094,9 @@ BlockSet phaserFlangerBlocks(IdSource& ids, const StockModuleOptions& o) {
   pn.elements.push_back(knob(15, 4, kRowC, dryWet, "mix"));
   const float lfoY = kRowC + 58.0f + 6.0f;
   pn.elements.push_back(embedAt(16, 8, lfoY, lfo.group, lfoFace));
-  const float foldY = lfoY + lfoFace.height + 4.0f, secY = foldY + 18.0f;
+  const float foldY = lfoY + lfoFace.height + 4.0f;
   pn.width = std::max(8.0f + 5 * kPitch + 4.0f, 8.0f + lfoFace.width + 8.0f);
-  PanelElement env = element(17, std::string(kFoldKind).c_str(), 8, foldY, pn.width - 16.0f, 14, {});
-  env.bindings.clear();
-  env.setField(styleText("title", "Envelope"));
-  env.setField(styleNumber("open", 0.0));
-  pn.elements.push_back(std::move(env));
-  pn.elements.push_back(knob(18, 0, secY, envAmount, "env"));
-  pn.height = secY;
-  const std::vector<uint32_t> ar = appendPanelElements(pn, pick(efFace, {5, 6}), 8.0f + kPitch - 62.0f, secY - 78.0f, 0.0f);  // EF: x 62, 116; y 78
-  for (size_t i = 0; i < ar.size(); ++i)
-    pn.elements[static_cast<size_t>(pn.indexOf(ar[i]))].setField(styleText("icon", i == 0 ? "attack" : "release"));
-  // "Sidechain", On, Source (EF: x 306, the caption at y 8): beside the knobs.
-  const std::vector<uint32_t> sc = appendPanelElements(pn, pick(efFace, {14, 15, 16}), 8.0f + 3 * kPitch + 8.0f - 306.0f, secY + 2.0f - 8.0f, 0.0f);
-  // The fold's indicator: Env Amount, the sidechain's On.
-  pn.elements[static_cast<size_t>(pn.indexOf(17))].setField(styleText("lit", "18|" + std::to_string(sc.at(1))));
-  // A band closing the section, always open: the folded panel keeps its bottom margin under the header.
-  PanelElement foot = element(pn.nextId(), std::string(kFoldKind).c_str(), 8, pn.height + 2.0f, 16, 1, {});
-  foot.bindings.clear();
-  foot.setField(styleText("look", "band"));
-  pn.elements.push_back(std::move(foot));
-  pn.height += 8.0f;
+  envelopeFold(pn, 17, 18, foldY, envAmount, efFace);
   pn.elements.front().w = pn.width;
   pn.elements.front().h = pn.height;
   return stamped(k.finish(stereoInput(groupDevice(group, o.inGroup, o.name.empty() ? std::string("Phaser-Flanger") : o.name, o.active, std::move(pn)))),
@@ -6274,8 +6292,11 @@ Panel convolutionPanel(const ConvolutionRoles& r) {
   // The live row.
   const std::string y(kValueOutput);
   const DeviceId knobs[] = {r.mix, r.predelay, r.lowCut, r.highCut, r.width, r.gain};
-  for (uint32_t i = 0; i < std::size(knobs); ++i)
+  const char* icons[] = {nullptr, nullptr, "highpass", "lowpass", "width", nullptr};  // PU.2: the filters and the width
+  for (uint32_t i = 0; i < std::size(knobs); ++i) {
     p.elements.push_back(control(10 + i, "knob", 10.0f + 52.0f * static_cast<float>(i), 158, 52, 58, Sig{knobs[i], y}));
+    if (icons[i] != nullptr) p.elements.back().setField(styleText("icon", icons[i]));
+  }
   return p;
 }
 

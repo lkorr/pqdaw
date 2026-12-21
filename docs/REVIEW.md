@@ -4590,3 +4590,14 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - Every knob has a small live glyph in the gap under its dial that follows its value (Warmth's soft clip bends harder,
   Safe Bass's corner moves right, Feedback's loop thickens, …). Judge size / legibility at 1x in the app; they may want
   to be brighter or larger. Not checked in the live app.
+
+## 2026-12-21 · PU.2 👁 Modulation / space panels: Auto Filter's Envelope folded, Chorus per mode, icons
+- Look at: tests/views/golden/auto-filter-panel{,-open}.png, chorus-panel{,-vibrato}.png, auto-pan-panel.png,
+  convolution-face.png. Auto Filter: Drive / LFO Amount / Dry/Wet and Stereo Phase / Spin beside the filter, the LFO
+  right under the filter's controls (the empty band gone), then the "Envelope" fold as the Phaser's (Env Amount, Attack,
+  Release, Sidechain), folded by default with its lit dot: 376 high folded (392 before, Envelope always shown), 440 open.
+  Chorus: Dry/Wet hidden in Vibrato (the wet alone); icons on Feedback, Width, High-pass, Warmth, Stereo Phase; Invert is
+  a Ø button. Auto Pan: Ø button, Stereo Phase icon (the mode tabs stay text: "Tremolo" with a glyph did not fit 54 px).
+  Convolution: Low Cut / High Cut / Width icons.
+- Left as they were (nothing hidden per mode, no set-once section): EQ Three, Delay, Reverb, Stereo Imager, LFO.
+  Not checked in the live app.
