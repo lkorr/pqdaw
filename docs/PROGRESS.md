@@ -3315,3 +3315,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_playback "live input*": 10/10. Not reproducible in a test (needs a real WinMM device removal); checked by symbolising the user's dump with build/release/src/app/pqdaw.map.
 - Perf / CPU-efficiency check: off the audio path (UI thread, on device change only).
 - Notes/blockers: the user's Launchkey sent nothing until replugged (Windows MIDI Services); not a pqdaw issue.
+
+## 2026-12-21 · PU.1 · task/PU.1-phaser-panel (06f5c3e2)
+- Did: Phaser-Flanger shows per mode only what it uses (Phaser: Notches/Center/Spread/Feedback/Ø; Flanger: Time/Feedback/Ø; Doubler: Time), common row, LFO, then a folded "Envelope" (Env Amount, Attack, Release, Sidechain On/Source; fit; lit dot while it acts). General: glyph table (pq/views/panel/glyphs.h), knob/toggle `icon`, tabs look `both` + `icons`, fold `lit`.
+- Verified: pq_tests_views PU.1 cases incl. real-dispatch (mode tabs, fold, lit); -Affected 114/115 (pqdaw_idle_shell load flake, passed alone).
+- Perf / CPU-efficiency check: no DSP change; glyphs few segments on repaint, no allocation; lit check 2 controls per frame.
+- Notes/blockers: goldens phaser-panel re-recorded, 5 new; not checked live.

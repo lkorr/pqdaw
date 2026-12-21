@@ -1365,6 +1365,6 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [x] **BR20.E 👁 Theme parts independently selectable: Palette, Knobs, Cables, Group frames, Background, Extras; preset sets all, Custom after an edit** (ticket 13-13-39) *(merged f3baa0a4; Theme reads "<theme> (modified)"; Palette carries colours + fonts + sizes)*
 
 ## PU · Condensed module panels: mode-relevant controls, folded sidechains, live icons (user 2026-12-21; plan docs/plans/PU.md; decisions by the orchestrator, user away)
-- [ ] **PU.1 👁 Phaser-Flanger panel: knobs per mode, Envelope / sidechain fold, general live knob icons** (w1)
+- [x] **PU.1 👁 Phaser-Flanger panel: knobs per mode, Envelope / sidechain fold, general live knob icons** (w1) *(merged; knobs per mode, Envelope fold with lit indicator, glyph table pq/views/panel/glyphs.h: knob / toggle / tab icons; not checked live)*
 - [ ] **PU.2 👁 The same for modulation / space modules: Chorus, Auto Pan, Auto Filter, EQ Three, Delay, Reverb, Convolution, Imager, LFO** (w1, after PU.1)
 - [ ] **PU.3 👁 The same for dynamics / drive modules: Compressor, Limiter, Envelope Follower, Saturator, Transient, Utility, Wavetable** (w2, after PU.1)
