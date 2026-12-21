@@ -3327,3 +3327,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: test_stock_panels + test_convolution_face 18/18 incl. real-dispatch Auto Filter fold/lit + Chorus Vibrato; -Affected all pass except pq_tests_audio "engine asleep" timing under load (passed solo).
 - Perf / CPU-efficiency check: panel data only.
 - Notes/blockers: goldens auto-filter-panel, auto-pan-panel, chorus-panel, convolution-face re-recorded; new auto-filter-panel-open, chorus-panel-vibrato. Not checked live.
+
+## 2026-12-21 · PU.3 · task/PU.3-dynamics-panels (cd15a793)
+- Did: sidechainPanel → folded "Sidechain" section (fit, lit by On / Listen; EQ frequency only while EQ on) on Compressor 520 → 394 wide, Envelope Follower + Transient Detector 434 → 302; efSidechainAt keeps Phaser / Auto Filter's envelopeFold unchanged. Utility: Mono hides Width, M/S knob + switch (shared slot). Icons: Compressor Ratio/Attack/Release/Dry-Wet, Limiter, Saturator, Utility. Saturator / Limiter: nothing mode-dependent. Wavetable, Operator, EQ, Multiband skipped.
+- Verified: worker pq_tests_views after rebase (real-dispatch Compressor fold/lit/EQ + Utility Mono/M-S); orchestrator -Affected on cd15a793: 29/29 (worker's own run was killed by low memory).
+- Perf / CPU-efficiency check: panel data only.
+- Notes/blockers: goldens: compressor/EF/transient/limiter/saturator/utility panels + ~49 scenes containing Saturator / Utility (icons only; theme-plum-orb Utility Mono hides Width). Not checked live.
