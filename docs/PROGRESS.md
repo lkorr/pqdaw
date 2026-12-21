@@ -3351,3 +3351,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_playback 4/4 shards, stdlib 4/4, document 573/574 (20 ms wall-clock check, passes alone), views 1618/1618 post-rebase; 29 goldens re-recorded (knob positions / id colours).
 - Perf: +2 ops/sample per feedback loop when Feedback > 0; synced LFO +~6 ops/sample only in Sync mode; no kernel/JIT change.
 - Notes: worst case (20 kHz, 100 % fb) bounded but peaks ~4.8; transport.beat float32 coarsens synced phase late in a song (Q option c); not checked live.
+
+## 2026-12-21 · BR21.C · task/BR21.C-math-names (merged)
+- Did: Math names are whole identifiers (`ab` one name, undefined → error); implicit multiply only after a number (`2x`, `3(a+b)`); pi/tau/e/phi removed (user defines; sr/nyquist remain); case-sensitive, printed as typed; impulse view wheel-zoom ×2 per notch 8…1024 samples (double-click = auto) with the band-limited trace through the stems; mx16_bandpass fixture + tests rewritten to define constants.
+- Verified: document math tests pass (exe run directly; build.ps1 run fails only test_meta_wavetable.cpp:117 20 ms save+load timing on the loaded machine, untouched code); views 1619/1620 then the failing case fixed (test_ortho_cables + test_math_face 81/81); playback math/trace 15/15; goldens math-program-face-1x/2x (G → g).
+- Perf: parser + trace UI-thread on change only; lowering/engine untouched.
+- Notes: Q?-BR21.C-a (unassigned single letters stay input jacks); not checked live.
