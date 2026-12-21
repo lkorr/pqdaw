@@ -12,6 +12,7 @@
 #include <set>
 #include <span>
 #include <sstream>
+#include <type_traits>
 
 #include <nlohmann/json.hpp>
 
@@ -377,6 +378,55 @@ const ThemePreset& themePreset(std::string_view id) noexcept {
 }
 
 std::string themePresetPath(std::string_view id) { return assetsDir() + "/themes/" + std::string(themePreset(id).file); }
+
+// --- theme parts (BR20.E) -----------------------------------------------------------------------------------------
+
+std::span<const std::string_view> themeStyleChoices(ThemeStylePart part) noexcept {
+  const size_t i = static_cast<size_t>(part);
+  return i < std::size(kStyles) ? kStyles[i].choices : std::span<const std::string_view>{};
+}
+
+namespace {
+// The style field of `part` (the enums are all uint8_t: one byte each).
+template <class S>
+auto& styleField(S& s, ThemeStylePart part) noexcept {
+  using B = std::conditional_t<std::is_const_v<S>, const uint8_t, uint8_t>;
+  switch (part) {
+    case ThemeStylePart::Cable: return reinterpret_cast<B&>(s.cable);
+    case ThemeStylePart::Frame: return reinterpret_cast<B&>(s.frame);
+    case ThemeStylePart::Knob: return reinterpret_cast<B&>(s.knob);
+    case ThemeStylePart::Background: return reinterpret_cast<B&>(s.background);
+    case ThemeStylePart::Device: return reinterpret_cast<B&>(s.device);
+    case ThemeStylePart::Readout: return reinterpret_cast<B&>(s.readout);
+    case ThemeStylePart::Collapsed: return reinterpret_cast<B&>(s.collapsed);
+    case ThemeStylePart::Trim: break;
+  }
+  return reinterpret_cast<B&>(s.trim);
+}
+}  // namespace
+
+uint8_t themeStyleValue(const Theme::Style& s, ThemeStylePart part) noexcept { return styleField(s, part); }
+
+void setThemeStyleValue(Theme::Style& s, ThemeStylePart part, uint8_t value) noexcept {
+  if (value < themeStyleChoices(part).size()) styleField(s, part) = value;
+}
+
+Theme combineTheme(const Theme& preset, const Theme* palette, const ThemeParts& parts) {
+  Theme t = palette != nullptr ? *palette : preset;
+  t.style = preset.style;
+  for (size_t i = 0; i < kThemeStyleParts; ++i)
+    if (parts.style[i] >= 0) setThemeStyleValue(t.style, static_cast<ThemeStylePart>(i), static_cast<uint8_t>(parts.style[i]));
+  return t;
+}
+
+Result<Theme> loadThemeChoice(std::string_view presetId, const ThemeParts& parts) {
+  auto preset = loadTheme(themePresetPath(presetId));
+  if (!preset) return std::move(preset).error();
+  if (parts.palette.empty() || themePreset(parts.palette).id == themePreset(presetId).id) return combineTheme(*preset, nullptr, parts);
+  auto palette = loadTheme(themePresetPath(parts.palette));
+  if (!palette) return std::move(palette).error();
+  return combineTheme(*preset, &*palette, parts);
+}
 
 // --- contrast -------------------------------------------------------------------------------------------
 

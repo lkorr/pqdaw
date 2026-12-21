@@ -4561,3 +4561,10 @@ Per display (how it was drawn → what was wrong → what changed):
 
 ## 2026-12-20 · OS.1 · Preferences → Project tab
 - New tab "Project" (settings saved with the song): Feedback-Loop Oversampling Off / ×2 / ×4 / ×8 (default) / ×16, with hover help. Golden: project-prefs; the other prefs goldens gain the tab label. Check: wording of the help, whether the tab belongs in Preferences at all (it is the first per-project setting there besides the MTS-ESP source).
+
+## 2026-12-20 · BR20.E · theme parts (task/BR20.E-theme-parts)
+Preferences → Display → Look: under Theme, Palette, Knobs, Cables, Group Frames, Background and Extras (Chips, LED
+Digits, Medallions, Hazard). Pick a theme, then change one part: the rest stays and Theme reads "<theme> (modified)";
+picking a theme again resets every part. Look at: tests/views/golden/theme-mixed-cream-ribbon.png and
+theme-mixed-cream-ribbon-group.png (Cream Board colours with Ribbon & Silicon's chips, LED digits, ribbon cables and hazard
+stripes), and the Display tab golden with the new rows. Not checked live.

@@ -5416,8 +5416,8 @@ Result<ui::Image> renderViewScene(std::string_view scene, std::string_view proje
   tree.setResources(&res);
   // TH.1: the theme switch as the app does it (the app's applier in pq/app commands.cpp).
   Status themed = Ok{};
-  ctx.setThemeApplier([&](std::string_view id) {
-    auto t = ui::loadTheme(ui::themePresetPath(id));
+  ctx.setThemeApplier([&](std::string_view id, const ui::ThemeParts& parts) {
+    auto t = ui::loadThemeChoice(id, parts);
     if (!t) {
       themed = std::move(t).error();
       return;
@@ -5433,6 +5433,7 @@ Result<ui::Image> renderViewScene(std::string_view scene, std::string_view proje
   auto chooseTheme = [&] {
     ViewPrefs p = ctx.viewPrefs();
     p.theme = std::string(theme.id);
+    p.themeParts = theme.parts;
     ctx.setViewPrefs(p);
   };
   if (!theme.id.empty() && theme.themeFirst) chooseTheme();

@@ -53,6 +53,7 @@ Result<std::unique_ptr<Shell>> buildViewScene(std::string_view scene, ui::UiTree
 struct SceneTheme {
   std::string_view id;
   bool themeFirst = false;
+  ui::ThemeParts parts{};  // BR20.E: parts chosen over the preset
 };
 Result<ui::Image> renderViewScene(std::string_view scene, std::string_view projectDir, uint32_t width, uint32_t height,
                                   ui::UiScale scale = {}, const ui::GpuOptions& options = {},

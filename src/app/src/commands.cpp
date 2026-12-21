@@ -492,6 +492,11 @@ struct WindowApp {
     std::string err;
     switch (themeWatch->poll(themeWatch->nextCheck(), t, err)) {  // always due: a notification asked for it
       case ThemeFileWatcher::Poll::Reloaded:
+        // BR20.E: the preset reloaded with the chosen parts over it (the palette's file is not watched).
+        if (shell != nullptr && shell->context().viewPrefs().themeParts.custom()) {
+          applyThemePreset(shell->context().viewPrefs().theme, shell->context().viewPrefs().themeParts);
+          break;
+        }
         if (Status s = setSceneTheme(textures, std::make_shared<const Theme>(std::move(t))); !s) {
           std::fprintf(stderr, "pqdaw: theme reload failed: %s\n", s.error().message.c_str());
           break;
@@ -508,9 +513,10 @@ struct WindowApp {
 
   // TH.1: Preferences → Display → Theme (ViewContext::setThemeApplier): loads the preset, swaps it in (font roles
   // re-resolved), relayouts and repaints everything; the dev hot reload follows the preset's file.
-  void applyThemePreset(std::string_view id) {
+  // BR20.E: with the parts chosen over the preset (ui::loadThemeChoice).
+  void applyThemePreset(std::string_view id, const ThemeParts& parts) {
     const std::string path = themePresetPath(id);
-    auto t = loadTheme(path);
+    auto t = loadThemeChoice(id, parts);
     if (!t) {
       std::fprintf(stderr, "pqdaw: theme not loaded: %s\n", t.error().message.c_str());
       return;
@@ -696,8 +702,9 @@ Result<std::unique_ptr<WindowApp>> openWindowApp(const CliOptions& o, bool hidde
     app->shell = std::move(*shell);
     // TH.1: the saved theme (the default file is already loaded), and later switches from Preferences.
     views::ViewContext& vc = app->shell->context();
-    if (themePreset(vc.viewPrefs().theme).id != themePresets()[0].id) app->applyThemePreset(vc.viewPrefs().theme);
-    vc.setThemeApplier([a = app.get()](std::string_view id) { a->applyThemePreset(id); });
+    if (themePreset(vc.viewPrefs().theme).id != themePresets()[0].id || vc.viewPrefs().themeParts.custom())
+      app->applyThemePreset(vc.viewPrefs().theme, vc.viewPrefs().themeParts);
+    vc.setThemeApplier([a = app.get()](std::string_view id, const ThemeParts& parts) { a->applyThemePreset(id, parts); });
     markStartupPhase("shell app ready");
   }
 

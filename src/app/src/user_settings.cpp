@@ -152,6 +152,9 @@ Status saveAudioSettings(const std::string& path, const views::AudioSettings& s)
 }
 
 namespace {
+// BR20.E: the themeParts keys, per ui::ThemeStylePart.
+constexpr std::string_view kThemePartKeys[] = {"cable", "frame", "knob", "background", "device", "readout", "collapsed", "trim"};
+static_assert(std::size(kThemePartKeys) == ui::kThemeStyleParts);
 // T6.8: the default warp mode in the settings file (the project file's names, serialize.cpp).
 constexpr const char* kWarpNames[] = {"off", "rePitch", "beats", "tones", "texture", "complex", "complexPro"};
 static_assert(std::size(kWarpNames) == static_cast<size_t>(doc::kLastAudioWarp) + 1);
@@ -260,6 +263,19 @@ views::ViewPrefs loadViewPrefs(const std::string& path) {
   }
   if (const auto f = it->find("theme"); f != it->end() && f->is_string())  // TH.1 (an unknown id: the default)
     prefs.theme = std::string(ui::themePreset(f->get<std::string>()).id);
+  // BR20.E: the parts chosen over the preset ({"palette": a preset id, "knob": "orb", ...}; a missing or unknown one: the
+  // preset's).
+  if (const auto f = it->find("themeParts"); f != it->end() && f->is_object()) {
+    if (const auto pal = f->find("palette"); pal != f->end() && pal->is_string() && ui::themePreset(pal->get<std::string>()).id == pal->get<std::string>())
+      prefs.themeParts.palette = pal->get<std::string>();
+    for (size_t i = 0; i < ui::kThemeStyleParts; ++i) {
+      const auto v = f->find(std::string(kThemePartKeys[i]));
+      if (v == f->end() || !v->is_string()) continue;
+      const auto choices = ui::themeStyleChoices(static_cast<ui::ThemeStylePart>(i));
+      for (size_t k = 0; k < choices.size(); ++k)
+        if (choices[k] == v->get<std::string>()) prefs.themeParts.style[i] = static_cast<int8_t>(k);
+    }
+  }
   if (const auto f = it->find("export"); f != it->end() && f->is_object()) prefs.exportAudio = exportPrefsOf(*f);  // EX.2
   if (const auto f = it->find("samplePickerSort"); f != it->end() && f->is_string()) {  // SP.1
     const std::string m = f->get<std::string>();
@@ -301,6 +317,16 @@ Status saveViewPrefs(const std::string& path, const views::ViewPrefs& prefs) {
   v["readoutHz"] = prefs.readoutHz;      // OP.2
   v["clipEditor"] = prefs.floatingClipEditor ? "floating" : "docked";  // PR.1
   v["theme"] = prefs.theme;  // TH.1
+  if (prefs.themeParts.custom()) {  // BR20.E
+    json parts = json::object();
+    if (!prefs.themeParts.palette.empty()) parts["palette"] = prefs.themeParts.palette;
+    for (size_t i = 0; i < ui::kThemeStyleParts; ++i) {
+      const int8_t s = prefs.themeParts.style[i];
+      const auto choices = ui::themeStyleChoices(static_cast<ui::ThemeStylePart>(i));
+      if (s >= 0 && static_cast<size_t>(s) < choices.size()) parts[std::string(kThemePartKeys[i])] = std::string(choices[static_cast<size_t>(s)]);
+    }
+    v["themeParts"] = std::move(parts);
+  }
   if (prefs.clipWindowW > 0.0f && prefs.clipWindowH > 0.0f)
     v["clipWindow"] = json::array({prefs.clipWindowX, prefs.clipWindowY, prefs.clipWindowW, prefs.clipWindowH});
   v["circuit"] = prefs.floatingCircuit ? "floating" : "inPlace";  // CW.1

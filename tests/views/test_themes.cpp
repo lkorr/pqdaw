@@ -124,7 +124,7 @@ TEST_CASE("prefs (TH.1): the Display tab's Theme chooser switches the theme at o
   TestDriver d{1280, 800};
   REQUIRE(d.enableGpu().ok());
   std::string applied, heard;
-  ctx.setThemeApplier([&](std::string_view id) {
+  ctx.setThemeApplier([&](std::string_view id, const ThemeParts&) {
     applied = std::string(id);
     auto t = loadTheme(themePresetPath(id));
     REQUIRE(t.ok());
@@ -192,4 +192,149 @@ TEST_CASE("prefs (TH.1): the Display tab's Theme chooser switches the theme at o
   REQUIRE(w->themeChooser() != nullptr);
   CHECK(w->themeChooser()->index() == cream);
   d.tree().setRoot(std::make_unique<Widget>());
+}
+
+// BR20.E: the parts combined: the palette's colours (and its legibility: every token but the style) under the preset's
+// style, a chosen flag over it.
+TEST_CASE("theme parts (BR20.E): combineTheme takes the palette's colours, the preset's style, the chosen flags") {
+  auto rs = loadTheme(themePresetPath("ribbon-silicon"));
+  auto cream = loadTheme(themePresetPath("cream-board"));
+  REQUIRE(rs.ok());
+  REQUIRE(cream.ok());
+  ThemeParts parts;
+  parts.palette = "cream-board";
+  parts.style[static_cast<size_t>(ThemeStylePart::Knob)] = static_cast<int8_t>(Theme::KnobStyle::Orb);
+  const Theme t = combineTheme(*rs, &*cream, parts);
+  CHECK(t.surface == cream->surface);
+  CHECK(t.text == cream->text);
+  CHECK(t.clipPalette == cream->clipPalette);
+  CHECK(t.style.cable == rs->style.cable);
+  CHECK(t.style.device == rs->style.device);
+  CHECK(t.style.knob == Theme::KnobStyle::Orb);
+  auto loaded = loadThemeChoice("ribbon-silicon", parts);
+  REQUIRE(loaded.ok());
+  CHECK(*loaded == t);
+  CHECK(*loadThemeChoice("ribbon-silicon", {}) == *rs);  // no parts: the preset as it is
+  CHECK_FALSE(ThemeParts{}.custom());
+  CHECK(parts.custom());
+}
+
+// Preferences → Display → Look through real dispatch: a preset sets every part; one part changed keeps the others and
+// Theme reads "… (modified)"; the palette from another preset; the part set back to the preset's value is no change;
+// a preset picked again clears the parts. Applied at once (the window's theme) and heard by the settings listener.
+TEST_CASE("prefs (BR20.E): Theme sets every part; Palette / Knobs / Extras change one part, the others kept, live") {
+  FakeTransport transport;
+  ViewContext ctx{transport};
+  FakeAudioPrefsPort port = FakeAudioPrefsPort::studio();
+  ctx.setAudioPrefs(&port);
+  TestDriver d{1280, 900};
+  REQUIRE(d.enableGpu().ok());
+  int applies = 0;
+  ctx.setThemeApplier([&](std::string_view id, const ThemeParts& parts) {
+    ++applies;
+    auto t = loadThemeChoice(id, parts);
+    REQUIRE(t.ok());
+    REQUIRE(d.setTheme(std::make_shared<const Theme>(std::move(*t))).ok());
+  });
+  ViewPrefs heard;
+  ctx.setViewPrefsListener([&](const ViewPrefs& v) { heard = v; });
+  auto shell = Shell::create(d.tree(), ctx);
+  REQUIRE(shell.ok());
+  d.tree().layoutNow();
+  d.press("Ctrl+,");
+  d.step();
+  PreferencesWindow* w = openPreferencesWindow((*shell)->overlay());
+  REQUIRE(w != nullptr);
+  w->showTab(PreferencesWindow::Tab::Display);
+  d.step();
+  // Opens dropdown `dd` with a click and picks item `i` (the user's way).
+  const auto pick = [&](Dropdown* dd, int32_t i) {
+    REQUIRE(dd != nullptr);
+    REQUIRE(i >= 0);
+    const IRect r = dd->rect();
+    d.click({static_cast<float>(r.x + r.w / 2), static_cast<float>(r.y + r.h / 2)});
+    d.step();
+    auto* menu = dynamic_cast<Menu*>((*shell)->overlay().top());
+    REQUIRE(menu != nullptr);
+    menu->choose(i);
+    d.step();
+  };
+  const auto indexOf = [](const Dropdown* dd, std::string_view name) {
+    for (size_t i = 0; i < dd->items().size(); ++i)
+      if (dd->items()[i] == name) return static_cast<int32_t>(i);
+    return -1;
+  };
+  const auto th = [&]() -> const Theme& { return *d.resources().theme; };
+  auto rs = loadTheme(themePresetPath("ribbon-silicon"));
+  auto cream = loadTheme(themePresetPath("cream-board"));
+  REQUIRE(rs.ok());
+  REQUIRE(cream.ok());
+
+  // A preset: every part its.
+  pick(w->themeChooser(), indexOf(w->themeChooser(), "Ribbon & Silicon"));
+  CHECK(ctx.viewPrefs().theme == "ribbon-silicon");
+  CHECK_FALSE(ctx.viewPrefs().themeParts.custom());
+  CHECK(th().style == rs->style);
+  Dropdown* knobs = w->styleChooser(ThemeStylePart::Knob);
+  REQUIRE(knobs != nullptr);
+  CHECK(knobs->index() == static_cast<int32_t>(rs->style.knob));  // the preset's value shown
+  CHECK(w->extraCell(ThemeStylePart::Device)->on() == (rs->style.device == Theme::DeviceStyle::Chip));
+  CHECK(w->paletteChooser()->items()[static_cast<size_t>(w->paletteChooser()->index())] == "Ribbon & Silicon");
+
+  // Knobs → Orb: that part alone; the theme reads modified; applied at once; saved.
+  pick(knobs, static_cast<int32_t>(Theme::KnobStyle::Orb));
+  CHECK(ctx.viewPrefs().theme == "ribbon-silicon");
+  CHECK(ctx.viewPrefs().themeParts.style[static_cast<size_t>(ThemeStylePart::Knob)] == static_cast<int8_t>(Theme::KnobStyle::Orb));
+  CHECK(th().style.knob == Theme::KnobStyle::Orb);
+  CHECK(th().style.cable == rs->style.cable);
+  CHECK(th().style.device == rs->style.device);
+  CHECK(heard == ctx.viewPrefs());
+  CHECK(w->themeChooser()->items().back() == "Ribbon & Silicon (modified)");
+  CHECK(w->themeChooser()->index() == static_cast<int32_t>(w->themeChooser()->items().size()) - 1);
+
+  // Palette → Cream Board: its colours, the style (with the Orb knobs) kept.
+  pick(w->paletteChooser(), indexOf(w->paletteChooser(), "Cream Board"));
+  CHECK(ctx.viewPrefs().themeParts.palette == "cream-board");
+  CHECK(th().surface == cream->surface);
+  CHECK(th().style.knob == Theme::KnobStyle::Orb);
+  CHECK(th().style.cable == rs->style.cable);
+
+  // An Extras cell clicked: Hazard off (Ribbon & Silicon has it on).
+  REQUIRE(rs->style.trim == Theme::TrimStyle::Hazard);
+  Toggle* hazard = w->extraCell(ThemeStylePart::Trim);
+  REQUIRE(hazard != nullptr);
+  CHECK(hazard->on());
+  d.click({static_cast<float>(hazard->rect().x + hazard->rect().w / 2), static_cast<float>(hazard->rect().y + hazard->rect().h / 2)});
+  d.step();
+  CHECK_FALSE(hazard->on());
+  CHECK(th().style.trim == Theme::TrimStyle::None);
+  CHECK(th().style.knob == Theme::KnobStyle::Orb);
+  CHECK(th().surface == cream->surface);
+
+  // Knobs back to the preset's: no longer a change of that part (the others stay).
+  pick(knobs, static_cast<int32_t>(rs->style.knob));
+  CHECK(ctx.viewPrefs().themeParts.style[static_cast<size_t>(ThemeStylePart::Knob)] == -1);
+  CHECK(ctx.viewPrefs().themeParts.custom());
+
+  // A preset again: every part its own.
+  const int before = applies;
+  pick(w->themeChooser(), indexOf(w->themeChooser(), "Slate"));
+  CHECK(applies == before + 1);
+  CHECK(ctx.viewPrefs().theme == "slate");
+  CHECK_FALSE(ctx.viewPrefs().themeParts.custom());
+  CHECK(w->themeChooser()->items().size() == themePresets().size());
+  auto slate = loadTheme(themePresetPath("slate"));
+  REQUIRE(slate.ok());
+  CHECK(th() == *slate);
+  d.tree().setRoot(std::make_unique<Widget>());
+}
+
+// Mixed parts render: Cream Board's palette under Ribbon & Silicon's style (chips, LED digits, ribbon cables, hazard) —
+// the light colours with the dark chips — over the project view and a project with groups.
+TEST_CASE("render (BR20.E): theme-mixed-cream-ribbon, theme-mixed-cream-ribbon-group (Cream Board palette, Ribbon & "
+          "Silicon parts)") {
+  SceneTheme t{"ribbon-silicon", false};
+  t.parts.palette = "cream-board";
+  golden("theme-mixed-cream-ribbon", render("project-patch-panels", t));
+  golden("theme-mixed-cream-ribbon-group", render("project-patch-group", t));
 }
