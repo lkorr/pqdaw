@@ -4636,3 +4636,13 @@ stripes), and the Display tab golden with the new rows. Not checked live.
   at every move and locked near where it was picked up). Pickup itself still waits until the knob reaches the slider's
   position once — that is the "locked for a few seconds" at the start; set Takeover None/Scale if unwanted.
 - Goldens moved: mos-wheel-popover(.png, -1.5x): the window's title bar. Not checked in the live app.
+
+## 2026-12-21 · BR21.C 👁 Math language: names, no built-in constants; impulse zoom + trace
+- Math text keeps your case: `b = 2*a` stays `b = 2 * a` (letters and names are never capitalised; `f` and `F` are two
+  names — the ticket's `T = 1/(pi*F/48000)` with a line `f = …` now works once `pi` is defined).
+- Names are whole words (`b1`, `gain`, `ab`); `ab` is one name, not a * b. Write `*` for every product; only a number
+  may stand before a name / bracket (`2x`, `3(a+b)`). pi, tau, e, phi are gone: define them (`pi = 3.14159265`); an
+  undefined name is the usual red error ("'pi' is not defined").
+- Impulse view: the wheel over it zooms out (×2 per notch) to 1024 samples and back in to 8; double-click = automatic
+  length. Stems now carry a faint traced curve — the band-limited waveform through the samples.
+- No golden moved. Not checked in the live app.

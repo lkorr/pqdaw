@@ -302,8 +302,9 @@ public:
       return;
     }
     title = "Equation";
-    body = "Click to type an equation: every letter is an input (A*(1-B), fold(A, B), if(A > B, C, 0)); pi, tau, e and phi are constants, sr and "
-           "nyquist the module's sample rate and half of it; == compares. Enter sets it, Esc cancels. Several lines (name = ..., y = ... the "
+    body = "Click to type an equation: a single letter is an input (A * (1 - B), fold(A, B), if(A > B, C, 0)); write * for every product "
+           "(only a number may stand before a name: 2A); names are whole words, as typed (b1, gain); define your own "
+           "constants (pi = 3.14159265); sr and nyquist are the module's sample rate and half of it; == compares. Enter sets it, Esc cancels. Several lines (name = ..., y = ... the "
            "output, else the last line): the bars at the right or Ctrl+Enter open the editor. Right-click: ready-made equations.";
     if (!typing_ && cut_) body = std::string(stored()) + "\n" + body;
     if (!typing_ && stored().empty()) {  // MX.10: why there is no equation now

@@ -536,7 +536,7 @@
             "elements": [
               {"id": 1, "kind": "shape", "rect": [0.0, 0.0, 180.0, 173.0], "style": {"fill": "none", "plate": 1.0, "radius": 10.0, "stroke": "none"}},
               {"id": 9, "kind": "circuit", "rect": [8.0, 71.0, 164.0, 96.0], "bind": [{"kind": "data", "device": 6595}, {"kind": "data", "device": 6605}, {"kind": "data", "device": 6606}, {"kind": "data", "device": 6607}]},
-              {"id": 2, "kind": "equation", "rect": [8.0, 8.0, 164.0, 35.0], "bind": [{"kind": "data", "device": 6595}], "style": {"text": "2 * pi * A / 48000"}},
+              {"id": 2, "kind": "equation", "rect": [8.0, 8.0, 164.0, 35.0], "bind": [{"kind": "data", "device": 6595}], "style": {"text": "6.283185307179586 * A / 48000"}},
               {"id": 6, "kind": "label", "rect": [128.0, 50.0, 30.0, 12.0], "style": {"align": "right", "text": "Out"}},
               {"id": 7, "kind": "jack", "rect": [162.0, 51.0, 10.0, 10.0], "bind": [{"kind": "signal", "device": 6595, "name": "y"}]},
               {"id": 10, "kind": "jack", "rect": [8.0, 51.0, 10.0, 10.0], "bind": [{"kind": "input", "device": 6595}]},
@@ -917,7 +917,7 @@
             "size": [180.0, 75.0],
             "elements": [
               {"id": 1, "kind": "shape", "rect": [0.0, 0.0, 180.0, 75.0], "style": {"fill": "none", "plate": 1.0, "radius": 10.0, "stroke": "none"}},
-              {"id": 2, "kind": "equation", "rect": [8.0, 8.0, 164.0, 35.0], "bind": [{"kind": "data", "device": 6686}], "style": {"text": "2 * pi * A"}},
+              {"id": 2, "kind": "equation", "rect": [8.0, 8.0, 164.0, 35.0], "bind": [{"kind": "data", "device": 6686}], "style": {"text": "6.283185307179586 * A"}},
               {"id": 6, "kind": "label", "rect": [128.0, 50.0, 30.0, 12.0], "style": {"align": "right", "text": "Out"}},
               {"id": 7, "kind": "jack", "rect": [162.0, 51.0, 10.0, 10.0], "bind": [{"kind": "signal", "device": 6686, "name": "y"}]},
               {"id": 10, "kind": "jack", "rect": [8.0, 51.0, 10.0, 10.0], "bind": [{"kind": "input", "device": 6686}]},
@@ -1785,7 +1785,7 @@
             "elements": [
               {"id": 1, "kind": "shape", "rect": [0.0, 0.0, 180.0, 173.0], "style": {"fill": "none", "plate": 1.0, "radius": 10.0, "stroke": "none"}},
               {"id": 9, "kind": "circuit", "rect": [8.0, 71.0, 164.0, 96.0], "bind": [{"kind": "data", "device": 7149}, {"kind": "data", "device": 7159}, {"kind": "data", "device": 7160}, {"kind": "data", "device": 7161}]},
-              {"id": 2, "kind": "equation", "rect": [8.0, 8.0, 164.0, 35.0], "bind": [{"kind": "data", "device": 7149}], "style": {"text": "2 * pi * A / 48000"}},
+              {"id": 2, "kind": "equation", "rect": [8.0, 8.0, 164.0, 35.0], "bind": [{"kind": "data", "device": 7149}], "style": {"text": "6.283185307179586 * A / 48000"}},
               {"id": 6, "kind": "label", "rect": [128.0, 50.0, 30.0, 12.0], "style": {"align": "right", "text": "Out"}},
               {"id": 7, "kind": "jack", "rect": [162.0, 51.0, 10.0, 10.0], "bind": [{"kind": "signal", "device": 7149, "name": "y"}]},
               {"id": 10, "kind": "jack", "rect": [8.0, 51.0, 10.0, 10.0], "bind": [{"kind": "input", "device": 7149}]},
@@ -2166,7 +2166,7 @@
             "size": [180.0, 75.0],
             "elements": [
               {"id": 1, "kind": "shape", "rect": [0.0, 0.0, 180.0, 75.0], "style": {"fill": "none", "plate": 1.0, "radius": 10.0, "stroke": "none"}},
-              {"id": 2, "kind": "equation", "rect": [8.0, 8.0, 164.0, 35.0], "bind": [{"kind": "data", "device": 7176}], "style": {"text": "2 * pi * A"}},
+              {"id": 2, "kind": "equation", "rect": [8.0, 8.0, 164.0, 35.0], "bind": [{"kind": "data", "device": 7176}], "style": {"text": "6.283185307179586 * A"}},
               {"id": 6, "kind": "label", "rect": [128.0, 50.0, 30.0, 12.0], "style": {"align": "right", "text": "Out"}},
               {"id": 7, "kind": "jack", "rect": [162.0, 51.0, 10.0, 10.0], "bind": [{"kind": "signal", "device": 7176, "name": "y"}]},
               {"id": 10, "kind": "jack", "rect": [8.0, 51.0, 10.0, 10.0], "bind": [{"kind": "input", "device": 7176}]},

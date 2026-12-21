@@ -4115,6 +4115,7 @@ struct MathCircuits::Impl {
     // BR17.F (ticket 2026-12-17_23-30-27; loops()): the cables lowering delays by one sample (read as [-1]), and the
     // modules on a loop that does not run through what Out reads (each a line of the program).
     std::unordered_set<uint32_t> late, cyclic;
+    uint32_t lower = 0;  // BR21.C: the inputs the group's text typed lower case (printed so)
   };
   // (The reasons the face shows for a module with no equation: modules.h kMathReasonField.)
   static int32_t no(Walk& w, std::string_view why) {
@@ -4544,6 +4545,10 @@ struct MathCircuits::Impl {
     const std::optional<MathInfo> info = mathInfoOf(loc.track->devices, *loc.device);
     if (!info) return {std::nullopt, "not a Math module"};
     const DeviceIndex& index = indexOf(*loc.track);
+    // BR21.C: the inputs its text typed lower case print so again (nothing is capitalised).
+    uint32_t lower = 0;
+    if (const std::optional<MathScript> typed = parseMathScript(info->equation.empty() ? info->last : info->equation))
+      lower = mathScriptLowerInputs(*typed);
     // (A leaf's atoms print as the text they are the blocks of: the stored one, or in the no-equation state the last.)
     if (std::optional<MathExpr> stored = parseMathExpr(info->equation.empty() ? info->last : info->equation);
         stored && !stored->feedback && mathExprModules(*stored).leaf() && leafMatches(*info, *stored, index)) {
@@ -4551,6 +4556,7 @@ struct MathCircuits::Impl {
       return {std::move(stored), {}, std::move(text), true};
     }
     Walk w{*info, *loc.track, index, {}, nullptr, {}, {}, {}, {}, {}};
+    w.lower = lower;
     w.builders.emplace_back();
     w.cur = &w.builders[0];
     std::vector<const Wire*> outs;
@@ -4570,6 +4576,7 @@ struct MathCircuits::Impl {
           return {std::nullopt, "delays in a row longer than 65536 samples", {}, false};
     if (w.builders.size() == 1) {  // one expression, as before MX.16
       if (!mathExprFeedbackDelayed(top.e)) return {std::nullopt, "a loop without a delay (y needs y[-1])", {}, false};
+      mathExprSetLowerLetters(top.e, lower);
       std::string text = mathExprText(top.e);
       return {std::move(top.e), {}, std::move(text), true};
     }
@@ -4595,14 +4602,15 @@ struct MathCircuits::Impl {
     std::sort(byId.begin(), byId.end(), [&](uint32_t x, uint32_t y) { return w.builders[x].child < w.builders[y].child; });
     std::vector<std::string> name(w.builders.size());
     auto taken = [&](const std::string& n) {
-      if (n.size() == 1 && n[0] >= 'A' && n[0] <= 'Z' && w.info.roles.sides[static_cast<size_t>(n[0] - 'A')].valid()) return true;
+      if (n.size() == 1 && std::isalpha(static_cast<unsigned char>(n[0])) &&
+          w.info.roles.sides[static_cast<size_t>(std::toupper(static_cast<unsigned char>(n[0])) - 'A')].valid())
+        return true;  // (an input's letter, either case: a name there would hide it)
       return std::find(name.begin(), name.end(), n) != name.end();
     };
     auto usable = [&](std::string n) -> std::string {
       if (n.empty() || !(std::isalpha(static_cast<unsigned char>(n[0])) || n[0] == '_')) return {};
       for (const char c : n)
         if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '_')) return {};
-      if (n.size() == 1) n[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(n[0])));
       // (what the parser would refuse as a name: a program with this line alone says)
       MathExprError err;
       if (!parseMathScript(n + " = 1\n" + n, &err)) return {};
@@ -4678,6 +4686,7 @@ struct MathCircuits::Impl {
       s = parseMathScript(textIn(finished), &err);
     }
     if (!s) return {std::nullopt, err.message, {}, false};
+    mathScriptSetLowerInputs(*s, w.lower);  // BR21.C
     std::string text = mathScriptText(*s);
     return {mathScriptFlatten(*s), {}, std::move(text), true};
   }

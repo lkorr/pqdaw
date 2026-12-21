@@ -486,7 +486,7 @@ TEST_CASE("math face: a click on the equation box types in it; Enter sets the eq
   u.d.type(" + c * 2");
   u.d.press("Enter");
   u.d.step();
-  CHECK(u.equation() == "A * (1 - B) + C * 2");
+  CHECK(u.equation() == "A * (1 - B) + c * 2");  // (BR21.C: as typed, never capitalised)
   CHECK(u.history() == h0 + 2);
   CHECK(rows() == "ABC");
   const doc::MathInfo after = *doc::mathInfo(*u.ctx.doc(), u.g);
@@ -542,9 +542,10 @@ TEST_CASE("math face: an equation that does not parse changes nothing and the bo
   u.d.step();
   CHECK(u.equation() == "A + B");
   CHECK(u.history() == h0 + 1);
-  // After Esc the keys are the canvas's again; typing the stored equation in another spelling is no edit.
+  // After Esc the keys are the canvas's again; typing the stored equation in another spelling is no edit (BR21.C: the
+  // same letters' case — a lower-case a is typed as such and would be an edit).
   u.openBox();
-  u.d.type("a+(b)");
+  u.d.type("A+(B)");
   u.d.press("Enter");
   u.d.step();
   CHECK(u.history() == h0 + 1);
@@ -771,7 +772,7 @@ TEST_CASE("math face: Tolerance only while the equation has == or !=; the Out sc
           "in order, then Out), each drawing its own slot") {
   std::vector<std::string> equations;
   for (const doc::MathTemplate& t : doc::mathTemplates()) equations.emplace_back(t.equation);
-  for (const char* e : {"A * (A == B)", "if(A != B, C, D)", "x + Y + Z", "1 + 1", "A + B * C - D / F", "2e * A + phi", "B"}) equations.emplace_back(e);
+  for (const char* e : {"A * (A == B)", "if(A != B, C, D)", "x + Y + Z", "1 + 1", "A + B * C - D / F", "2.718 * A + 1.618", "B"}) equations.emplace_back(e);
   size_t full = 0, rounds = 0;
   for (const std::string& text : equations) {
     CAPTURE(text);
@@ -2473,7 +2474,7 @@ TEST_CASE("MX.16 math face: a cabled coefficient moves the z-plane at DISPLAY ra
 // ---- MX.17: the plot of a program with a feedback line ---------------------------------------------------------------
 namespace {
 constexpr const char* kBandpassProgramText =
-    "W = 2 * pi * A / sr\n"
+    "W = 6.283185307179586 * A / sr\n"
     "alpha = sin(W) / (2 * Q)\n"
     "b1 = -2 * cos(W) / (1 + alpha)\n"
     "a2 = (1 - alpha) / (1 + alpha)\n"
@@ -3293,4 +3294,53 @@ TEST_CASE("render: math-face-opened-1x (MX.24: A * B opened by Shift+click on th
       std::copy(px, px + 4, out.pixel(x, y));
     }
   checkImage("math-face-opened-1x", out);
+}
+
+// BR21.C (ticket 2026-12-21_08-44-01): the Impulse view zooms out past its automatic length with the wheel (×2 per
+// notch, 8 … 1024 samples; a decayed response goes on as its zeros), back by a double-click; its stems carry the traced
+// waveform — the band-limited signal through those samples (exact at every sample, a curve between). Real dispatch.
+TEST_CASE("BR21.C math face: the Impulse view's wheel zoom (8 … 1024 samples) and the traced waveform through its stems") {
+  FaceRig r("A + y[-1] * B", 1.0f);
+  typeValue(r, 1, "0.5");
+  showView(r, kChipImpulse);
+  (void)r.render();
+  panel::test::MathPlotState s = plotOf(r);
+  REQUIRE(s.impulse);
+  REQUIRE(s.stems);
+  const size_t n0 = s.h.size();
+  CHECK(s.shown == n0);
+  REQUIRE(s.trace.size() == (n0 - 1) * 8 + 1);
+  double offLine = 0.0;
+  for (size_t k = 0; k < n0; ++k) CHECK(s.trace[k * 8] == doctest::Approx(s.h[k]).epsilon(1e-9).scale(1.0));
+  for (size_t k = 0; k + 1 < n0; ++k) offLine = std::max(offLine, std::fabs(s.trace[k * 8 + 4] - 0.5 * (s.h[k] + s.h[k + 1])));
+  CHECK(offLine > 1e-3);  // (a curve between the samples, not their straight lines)
+  for (const double y : s.trace) CHECK(std::isfinite(y));
+  // The wheel over the plot: out by 2 per notch; the response is the same, the window longer (zeros after it).
+  const Vec2 c = r.px(plotCentre(r));
+  CHECK(r.d->wheel(c, -1.0f));  // (the plot takes it)
+  r.d->step();
+  (void)r.render();
+  s = plotOf(r);
+  CHECK(s.h.size() == n0);
+  CHECK(s.shown == 2 * n0);
+  const std::string span = std::to_string(2 * n0) + " smp";
+  CHECK(std::any_of(s.labels.begin(), s.labels.end(), [&](const std::string& l) { return l.rfind(span, 0) == 0; }));
+  for (int i = 0; i < 12; ++i) r.d->wheel(c, -1.0f);
+  r.d->step();
+  (void)r.render();
+  s = plotOf(r);
+  CHECK(s.shown == 1024u);  // (at most)
+  CHECK_FALSE(s.stems);
+  CHECK(s.curve);
+  for (int i = 0; i < 12; ++i) r.d->wheel(c, 1.0f);
+  r.d->step();
+  (void)r.render();
+  CHECK(plotOf(r).shown == 8u);  // (at least)
+  // A double-click: the automatic length again.
+  r.d->doubleClick(c);
+  r.d->step();
+  (void)r.render();
+  s = plotOf(r);
+  CHECK(s.shown == n0);
+  CHECK(s.stems);
 }

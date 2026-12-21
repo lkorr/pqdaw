@@ -5701,3 +5701,11 @@ Choice: (a) for now (most reversible; the total CPU is what the rule asks about 
 - Options: (a) default 0 in Phaser-Flanger and Auto Filter (sweeps), keep 1/2 in Auto Pan and Chorus (width is their
   point); (b) 0 everywhere; (c) keep 1/2, explain.
 - Choice: (a). Reversible: the `stereoPhaseDefault` argument of lfoBlocks.
+## Q?-BR21.C-a · A single lower-case letter nobody assigns: an input, or undefined?
+- Context: BR21.C makes names case-sensitive and every undefined name an error. The module's inputs are the letters
+  A–Z (its jacks); the user's ticket reads `F` as an input and assigns `f` on another line.
+- Options: (a) an unassigned single letter is its input in either case (`a` reads A, printed `a`); (b) only upper case
+  is an input, `a` unassigned is "not defined".
+- Choice: (a) — texts typed in lower case keep working and keep their case; an assigned name always wins over the
+  input of the same spelling (`f = …` hides nothing but itself: `F` still reads the input). E is never an input (an
+  unassigned e / E is "not defined"); y and z stay the output and the delay operator.

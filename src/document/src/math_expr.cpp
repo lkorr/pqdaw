@@ -28,7 +28,8 @@ constexpr MathFunction kFunctions[] = {
     {"log2", 1, 1},  {"log10", 1, 1}, {"exp2", 1, 1},    {"trunc", 1, 1}, {"cbrt", 1, 1},
 };
 
-// MX.8: the named constants (math_expr.h "CONSTANTS"). The single letter e is Euler's number, so E is not a variable.
+// The named constants (math_expr.h "CONSTANTS"). BR21.C: only the rate — pi, tau, e and phi are no longer built in (a
+// program defines them: `pi = 3.14159265`).
 struct Constant {
   std::string_view name;
   double value;
@@ -36,10 +37,6 @@ struct Constant {
 // MX.16: sr and nyquist are the module's rate and half of it: `value` is what they read at 48 kHz (MathNode::number);
 // the reference reads MathExpr::rate, the engine its `sr` atom (rateScale).
 constexpr Constant kConstants[] = {
-    {"pi", std::numbers::pi},
-    {"tau", 2.0 * std::numbers::pi},
-    {"e", std::numbers::e},
-    {"phi", std::numbers::phi},
     {"sr", 48000.0},
     {"nyquist", 24000.0},
 };
@@ -131,6 +128,7 @@ struct Token {
   const MathFunction* fn = nullptr;
   std::string_view text;
   int32_t name = -1;  // MX.16: a Var that is a program's name (NameTable index); its letter is given after the scan
+  bool lower = false;  // BR21.C: a Var typed lower case (printed so)
 };
 // MX.16: the names a program's line may read (its lines' variables, and y on a line that is not the last).
 using NameTable = std::vector<std::string>;
@@ -140,13 +138,8 @@ bool isLetter(char c) noexcept { return (c >= 'a' && c <= 'z') || (c >= 'A' && c
 char lower(char c) noexcept { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; }
 
 bool isNameChar(char c) noexcept { return isLetter(c) || isDigit(c) || c == '_'; }
-// Whether identifier `id` as typed is name `name` (a single letter: either case, but y and z only as themselves).
-bool sameName(std::string_view id, std::string_view name) noexcept {
-  if (id == name) return true;
-  if (id.size() != 1 || name.size() != 1) return false;
-  if (id[0] == 'y' || id[0] == 'z' || name[0] == 'y' || name[0] == 'z') return false;
-  return lower(id[0]) == lower(name[0]);
-}
+// Whether identifier `id` as typed is name `name`. BR21.C: names are case-sensitive (`f` and `F` are two names).
+bool sameName(std::string_view id, std::string_view name) noexcept { return id == name; }
 
 bool tokenize(std::string_view s, std::vector<Token>& out, MathExprError& err, const NameTable* names = nullptr) {
   size_t i = 0;
@@ -204,31 +197,33 @@ bool tokenize(std::string_view s, std::vector<Token>& out, MathExprError& err, c
         out.back().name = found;
         continue;
       }
-      if (c == '_') return fail("unknown name '" + std::string(id) + "'", i);
     }
-    if (isLetter(c)) {
+    if (isLetter(c) || c == '_') {
+      // BR21.C: an identifier is a whole name — letters, digits and _ (`ab` is one name, never a * b; `b1` one name).
       size_t j = i;
-      std::string name;
-      while (j < s.size() && isLetter(s[j])) name.push_back(lower(s[j++]));
+      while (j < s.size() && isNameChar(s[j])) ++j;
       const size_t at = i;
-      if (name.size() > 1) {  // the names that end in digits: atan2, log2, log10, exp2
-        size_t k = j;
-        std::string digits;
-        while (k < s.size() && isDigit(s[k])) digits.push_back(s[k++]);
-        if (!digits.empty() && findFunction(name + digits) != nullptr) {
-          name += digits;
-          j = k;
-        }
-      }
-      if (const Constant* k = findConstant(name)) {
+      const std::string_view id = s.substr(at, j - at);
+      std::string name;
+      for (const char ch : id) name.push_back(lower(ch));
+      auto undefined = [&] {
+        if (names != nullptr)  // MX.16: in a program a name is what some line assigns
+          return fail("'" + std::string(id) + "' is not defined: a line " + std::string(id) + " = ... above gives it a value", at);
+        return fail("'" + std::string(id) + "' is not defined", at);
+      };
+      if (const Constant* k = id.size() > 1 ? findConstant(name) : nullptr) {
         push(T::Const, at, j - at);
         out.back().number = k->value;
         out.back().text = k->name;  // (the canonical spelling: a static string)
-      } else if (name.size() == 1 && (s[at] == 'z' || s[at] == 'y')) {  // MX.10: case-sensitive (Y, Z are letters)
-        push(s[at] == 'z' ? T::Z : T::Out, at, 1);
-      } else if (name.size() == 1) {
+      } else if (id.size() == 1 && (id[0] == 'z' || id[0] == 'y')) {  // MX.10: case-sensitive (Y, Z are letters)
+        push(id[0] == 'z' ? T::Z : T::Out, at, 1);
+      } else if (id.size() == 1 && (id[0] == 'e' || id[0] == 'E')) {
+        return undefined();  // BR21.C: e is no constant, and E is never an input (the module's letters skip it)
+      } else if (id.size() == 1 && isLetter(id[0])) {
+        // A single letter nobody assigns: the module's input of that letter (either case; printed as typed).
         push(T::Var, at, 1);
         out.back().letter = static_cast<uint8_t>(name[0] - 'a');
+        out.back().lower = id[0] >= 'a' && id[0] <= 'z';
       } else if (name == "and") {
         push(T::And, at, 3);
       } else if (name == "or") {
@@ -241,36 +236,11 @@ bool tokenize(std::string_view s, std::vector<Token>& out, MathExprError& err, c
         push(T::Fn, at, j - at);
         out.back().fn = f;
       } else {
-        std::string shown(s.substr(at, j - at));
-        if (name.size() == 2) {
-          // (MX.10: a lower-case y or z stays lower case — the output, the delay — as typed)
-          auto shownLetter = [&](size_t k) { return shown[k] == 'y' || shown[k] == 'z' ? shown[k] : static_cast<char>(name[k] - 'a' + 'A'); };
-          const char a = shownLetter(0), b = shownLetter(1);
-          return fail("'" + shown + "' is not a name: for a product write " + std::string(1, a) + "*" + std::string(1, b), at);
-        }
-        if (names != nullptr) {  // MX.16: in a program a longer name is a variable some line has to assign
-          size_t q = j;
-          while (q < s.size() && isNameChar(s[q])) ++q;
-          const std::string id(s.substr(at, q - at));
-          return fail("'" + id + "' is not defined: a line " + id + " = ... above gives it a value", at);
-        }
-        return fail("unknown name '" + shown + "'", at);
+        return undefined();
       }
       continue;
     }
     auto starts = [&](std::string_view p) { return s.substr(i, p.size()) == p; };
-    static constexpr std::pair<std::string_view, std::string_view> kGreek[] = {{"\xCF\x80", "pi"}, {"\xCF\x84", "tau"}, {"\xCF\x86", "phi"}};
-    bool greek = false;
-    for (const auto& [glyph, name] : kGreek)
-      if (starts(glyph)) {
-        const Constant* k = findConstant(name);
-        push(T::Const, i, glyph.size());
-        out.back().number = k->value;
-        out.back().text = k->name;
-        greek = true;
-        break;
-      }
-    if (greek) continue;
     struct Sym {
       std::string_view text;
       T kind;
@@ -476,17 +446,11 @@ struct Parser {
         } else if (k == T::Num || k == T::Var || k == T::Const || k == T::Fn || k == T::LP || k == T::Z || k == T::Out) {
           // Implicit multiply: only the pairs that read as a product (math_expr.h "IMPLICIT MULTIPLY"; y and z read as
           // letters, `]` as `)`).
-          const bool number = last == T::Num || last == T::Const;
+          // BR21.C: only a NUMBER before a name, a function or a bracket (2x, 2sin(x), 3(a + b)); everything else
+          // writes its * (a name before a bracket is no call: write a * (…)).
           const bool letter = k == T::Var || k == T::Out || k == T::Z;
-          const bool ok = (number && (letter || k == T::LP || k == T::Fn || k == T::Const)) ||
-                          ((last == T::Var || last == T::Out) && k == T::LP) || ((last == T::RP || last == T::RB) && (k == T::LP || letter));
-          if (!ok) {
-            if (last == T::Var && k == T::Var) {
-              const std::string a(1, static_cast<char>('A' + toks[pos - 1].letter)), b(1, static_cast<char>('A' + cur().letter));
-              return fail("two letters in a row: for a product write " + a + "*" + b, cur().offset);
-            }
-            return fail("an operator is missing before " + describe(cur()) + " (write * for a product)", cur().offset);
-          }
+          const bool ok = last == T::Num && (letter || k == T::LP || k == T::Fn || k == T::Const);
+          if (!ok) return fail("an operator is missing before " + describe(cur()) + " (write * for a product)", cur().offset);
         } else {
           break;
         }
@@ -548,6 +512,7 @@ struct Parser {
         advance();
         const int32_t n = node(MathOp::Variable, {});
         e.nodes[static_cast<size_t>(n)].letter = t.letter;
+        e.nodes[static_cast<size_t>(n)].lower = t.lower;  // BR21.C: printed as typed
         e.variables |= 1u << t.letter;
         return indexed(n);
       }
@@ -673,7 +638,7 @@ void print(const MathExpr& e, int32_t i, int minPrec, std::string& out, const Pr
     }
     case MathOp::Variable:
       if (names.letters != nullptr && !(*names.letters)[n.letter].empty()) out += (*names.letters)[n.letter];
-      else out.push_back(static_cast<char>('A' + n.letter));
+      else out.push_back(static_cast<char>((n.lower ? 'a' : 'A') + n.letter));  // BR21.C: as typed
       break;
     case MathOp::Constant: out += n.fn; break;
     case MathOp::Neg:
@@ -1813,8 +1778,7 @@ std::string reservedName(std::string_view name) {
   for (const char c : name) low.push_back(lower(c));
   if (name == "y") return "y is the module's output";
   if (name == "z") return "z is the delay operator";
-  if (low == "e") return "e is Euler's number";
-  if (findConstant(low) != nullptr) return "'" + std::string(name) + "' is a constant";
+  if (name.size() > 1 && findConstant(low) != nullptr) return "'" + std::string(name) + "' is the sample rate";
   if (findFunction(low) != nullptr) return "'" + std::string(name) + "' is a function";
   if (low == "and" || low == "or" || low == "xor" || low == "not") return "'" + std::string(name) + "' is an operator";
   return {};
@@ -1875,7 +1839,6 @@ std::optional<MathScript> parseMathScript(std::string_view text, MathExprError* 
       yLine = static_cast<int32_t>(i);
     } else {
       if (std::string why = reservedName(name); !why.empty()) return failed(why + ": pick another name", nameAt);
-      if (name.size() == 1) name[0] = static_cast<char>(lower(name[0]) - 'a' + 'A');
       for (size_t k = 0; k < i; ++k)
         if (raw[k].name == name) return failed("'" + name + "' has a line already", nameAt);
     }
@@ -1923,8 +1886,6 @@ std::optional<MathScript> parseMathScript(std::string_view text, MathExprError* 
     uint32_t taken = 0;
     for (const Token& t : toks)
       if (t.kind == T::Var && t.name < 0) taken |= 1u << t.letter;
-    for (const std::string& n : names)  // (a single-letter name's letter is its own on every line)
-      if (n.size() == 1 && n != "y") taken |= 1u << (n[0] - 'A');
     std::vector<int32_t> given(names.size(), -1);
     std::array<size_t, kMathLetters> firstAt{};
     for (const Token& t : toks) {
@@ -1932,10 +1893,9 @@ std::optional<MathScript> parseMathScript(std::string_view text, MathExprError* 
       const size_t k = static_cast<size_t>(t.name);
       if (lineOf[k] == static_cast<int32_t>(i) || given[k] >= 0) continue;
       const std::string& name = names[k];
+      // (BR21.C: every name, a single letter too, takes a free letter of the line — its own first letter when free)
       int32_t letter = -1;
-      if (name.size() == 1 && name != "y") {
-        letter = name[0] - 'A';
-      } else {
+      {
         const char c = lower(name[0]);
         if (c >= 'a' && c <= 'z' && c != 'e' && (taken >> (c - 'a') & 1u) == 0) letter = c - 'a';
         for (int32_t x = 0; letter < 0 && x < static_cast<int32_t>(kMathLetters); ++x)
@@ -1989,6 +1949,25 @@ std::optional<MathScript> parseMathScript(std::string_view text, MathExprError* 
   }
   s.gate = s.lines[lastLine].expr.gate;
   return s;
+}
+
+uint32_t mathScriptLowerInputs(const MathScript& s) noexcept {
+  uint32_t m = 0;
+  for (const MathScriptLine& line : s.lines)
+    for (const MathNode& n : line.expr.nodes)
+      if (n.op == MathOp::Variable && n.lower && line.reads[n.letter] < 0) m |= 1u << n.letter;
+  return m;
+}
+
+void mathScriptSetLowerInputs(MathScript& s, uint32_t mask) noexcept {
+  for (MathScriptLine& line : s.lines)
+    for (MathNode& n : line.expr.nodes)
+      if (n.op == MathOp::Variable && line.reads[n.letter] < 0) n.lower = (mask >> n.letter & 1u) != 0;
+}
+
+void mathExprSetLowerLetters(MathExpr& e, uint32_t mask) noexcept {
+  for (MathNode& n : e.nodes)
+    if (n.op == MathOp::Variable) n.lower = (mask >> n.letter & 1u) != 0;
 }
 
 std::string mathExprTextNamed(const MathExpr& e, const std::array<std::string, kMathLetters>& names, std::string_view output) {
@@ -2067,6 +2046,7 @@ std::optional<MathExpr> mathScriptFlatten(const MathScript& s) {
     rootOf[i] = mathExprAddCopy(out, line.expr, letters);
   }
   mathExprSetRoot(out, rootOf[s.out]);
+  mathExprSetLowerLetters(out, mathScriptLowerInputs(s));  // BR21.C: the inputs as typed
   return out;
 }
 

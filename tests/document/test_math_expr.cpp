@@ -133,45 +133,47 @@ size_t atoms(std::string_view text) { return mathExprCompile(parsed(text)).atomC
 }  // namespace
 
 TEST_CASE("MX.6 parser: precedence, associativity and the canonical text") {
-  CHECK(canon("a*b") == "A * B");
+  CHECK(canon("a*b") == "a * b");
   CHECK(canon("A*(1-B)") == "A * (1 - B)");
-  CHECK(canon("a+b*c") == "A + B * C");
-  CHECK(canon("(a+b)*c") == "(A + B) * C");
-  CHECK(canon("a-b-c") == "A - B - C");
-  CHECK(canon("a-(b-c)") == "A - (B - C)");
-  CHECK(canon("a/b/c") == "A / B / C");
-  CHECK(canon("a^b^c") == "A ^ B ^ C");  // right associative
-  CHECK(canon("(a^b)^c") == "(A ^ B) ^ C");
-  CHECK(canon("-a^2") == "-A ^ 2");  // −(A²)
-  CHECK(canon("(-a)^2") == "(-A) ^ 2");
-  CHECK(canon("2^-a") == "2 ^ -A");
-  CHECK(canon("a<b and c>d or f") == "A < B and C > D or F");
-  CHECK(canon("a or b and c") == "A or B and C");
-  CHECK(canon("(a or b) and c") == "(A or B) and C");
-  CHECK(canon("a xor b or c") == "A xor B or C");
-  CHECK(canon("not a > b") == "not A > B");  // (not A) > B
-  CHECK(canon("not (a > b)") == "not (A > B)");
-  CHECK(canon("!a") == "not A");
-  CHECK(canon("a+b<c*d") == "A + B < C * D");
-  CHECK(canon("a % b") == "A % B");
-  CHECK(canon("+a") == "A");
-  CHECK(canon("--a") == "--A");
-  CHECK(canon("  fold( a ,b )") == "fold(A, B)");
-  CHECK(canon("MIN(a,b,c)") == "min(A, B, C)");
-  CHECK(canon("if(a>b, c, 0)") == "if(A > B, C, 0)");
+  CHECK(canon("a+b*c") == "a + b * c");
+  CHECK(canon("(a+b)*c") == "(a + b) * c");
+  CHECK(canon("a-b-c") == "a - b - c");
+  CHECK(canon("a-(b-c)") == "a - (b - c)");
+  CHECK(canon("a/b/c") == "a / b / c");
+  CHECK(canon("a^b^c") == "a ^ b ^ c");  // right associative
+  CHECK(canon("(a^b)^c") == "(a ^ b) ^ c");
+  CHECK(canon("-a^2") == "-a ^ 2");  // −(A²)
+  CHECK(canon("(-a)^2") == "(-a) ^ 2");
+  CHECK(canon("2^-a") == "2 ^ -a");
+  CHECK(canon("a<b and c>d or f") == "a < b and c > d or f");
+  CHECK(canon("a or b and c") == "a or b and c");
+  CHECK(canon("(a or b) and c") == "(a or b) and c");
+  CHECK(canon("a xor b or c") == "a xor b or c");
+  CHECK(canon("not a > b") == "not a > b");  // (not A) > B
+  CHECK(canon("not (a > b)") == "not (a > b)");
+  CHECK(canon("!a") == "not a");
+  CHECK(canon("a+b<c*d") == "a + b < c * d");
+  CHECK(canon("a % b") == "a % b");
+  CHECK(canon("+a") == "a");
+  CHECK(canon("--a") == "--a");
+  CHECK(canon("  fold( a ,b )") == "fold(a, b)");
+  CHECK(canon("MIN(a,b,c)") == "min(a, b, c)");
+  CHECK(canon("if(a>b, c, 0)") == "if(a > b, c, 0)");
   CHECK(canon("1e-3 + .5 + 2.50 + 1E2") == "0.001 + 0.5 + 2.5 + 100");
-  CHECK(canon("pi*a") == "pi * A");
+  // BR21.C: letters print as typed, never capitalised; a mix keeps each as written.
+  CHECK(canon("a*B + A*b") == "a * B + A * b");
+  CHECK(parsed("a*B + A*b").variables == 0b11u);  // (either case reads the same input)
   // Every spelling of an operator.
   CHECK(errorOf("a=b").message == "use == to compare");  // MX.23: = assigns, only at a line's head
-  CHECK(canon("a==b") == "A == B");
-  CHECK(canon("a!=b") == "A != B");
-  CHECK(canon("a<>b") == "A != B");
-  CHECK(canon("a \xE2\x89\xA0 b") == "A != B");
-  CHECK(canon("a \xE2\x89\xA4 b") == "A <= B");
-  CHECK(canon("a \xE2\x89\xA5 b") == "A >= B");
-  CHECK(canon("a && b || c") == "A and B or C");
-  CHECK(canon("a \xC3\x97 b \xC3\xB7 c \xE2\x88\x92 d") == "A * B / C - D");
-  CHECK(canon("2\xCF\x80") == "2 * pi");
+  CHECK(canon("a==b") == "a == b");
+  CHECK(canon("a!=b") == "a != b");
+  CHECK(canon("a<>b") == "a != b");
+  CHECK(canon("a \xE2\x89\xA0 b") == "a != b");
+  CHECK(canon("a \xE2\x89\xA4 b") == "a <= b");
+  CHECK(canon("a \xE2\x89\xA5 b") == "a >= b");
+  CHECK(canon("a && b || c") == "a and b or c");
+  CHECK(canon("a \xC3\x97 b \xC3\xB7 c \xE2\x88\x92 d") == "a * b / c - d");
+  CHECK(errorOf("2\xCF\x80").message.find("unexpected") != std::string::npos);  // (BR21.C: no built-in pi)
   // Flags.
   CHECK(parsed("A*(1-B)").variables == 0b11u);
   CHECK(parsed("Z + c").variables == ((1u << 25) | (1u << 2)));  // (MX.10: lower-case z is the delay operator)
@@ -183,41 +185,47 @@ TEST_CASE("MX.6 parser: precedence, associativity and the canonical text") {
   for (const char* real : {"A * (B > 0.5)", "if(A > B, 1, 0)", "A", "-(A > B)", "min(A, B)"}) CHECK_FALSE(parsed(real).gate);
   // The canonical text parses to itself.
   for (const char* s : {"A*(1-B)", "-a^2", "2^-a", "(a^b)^c", "a-(b-c)", "not (a > b) and c", "a/(b*c)", "a*(b/c)", "-(a+b)", "(a<b)<c", "a<(b<c)",
-                        "clip(a, -1, 1) + lerp(a,b,.25)", "1e-9*a", "1e20 + a", "(a or b) xor c", "not not a", "-(-a)", "2(a+b)(c+d)"}) {
+                        "clip(a, -1, 1) + lerp(a,b,.25)", "1e-9*a", "1e20 + a", "(a or b) xor c", "not not a", "-(-a)", "2(a+b)*(c+d)"}) {
     const std::string once = canon(s);
     CHECK(canon(once) == once);
   }
   for (const MathTemplate& t : mathTemplates()) CHECK(canon(t.equation) == t.equation);
 }
 
-TEST_CASE("MX.6 parser: implicit multiply for the pairs that read as a product; the others are errors naming the fix") {
+TEST_CASE("MX.6 / BR21.C parser: implicit multiply only after a number (2x, 3(a + b), 2sin(x)); every other product "
+          "writes its * — a name before a bracket, a bracket before a bracket or a name, two names are errors") {
   CHECK(canon("2A") == "2 * A");
   CHECK(canon("2(A+1)") == "2 * (A + 1)");
-  CHECK(canon("A(1-B)") == "A * (1 - B)");
-  CHECK(canon("(A+1)(B+1)") == "(A + 1) * (B + 1)");
-  CHECK(canon("(A+1)B") == "(A + 1) * B");
+  CHECK(canon("3(a+b)") == "3 * (a + b)");
   CHECK(canon("2sin(A)") == "2 * sin(A)");
-  CHECK(canon("2pi") == "2 * pi");
-  CHECK(canon("2 pi A") == "2 * pi * A");
   CHECK(canon("1/2A") == "1 / 2 * A");  // the precedence of *
   CHECK(canon("2A^2") == "2 * A ^ 2");
   CHECK(canon("A^2B") == "A ^ 2 * B");
   CHECK(canon("-2A") == "-2 * A");
-  CHECK(canon("2e") == "2 * e");  // (no digits after the e: Euler's number, MX.8)
-  CHECK(canon("2e3") == "2000");
+  CHECK(canon("2e3") == "2000");  // (digits after the e: an exponent)
+  CHECK(canon("A*(1-B)") == "A * (1 - B)");
+  CHECK(canon("(A+1)*(B+1)") == "(A + 1) * (B + 1)");
+  // BR21.C: no implicit product but after a number.
+  for (const auto& [text, at] : std::initializer_list<std::pair<const char*, size_t>>{
+           {"A(1-B)", 1}, {"(A+1)(B+1)", 5}, {"(A+1)B", 5}, {"1 + a b", 6}, {"A 2", 2}, {"(A)2", 3}, {"A sin(B)", 2},
+           {"sin(A) sin(B)", 7}, {"2 3", 2}}) {
+    CAPTURE(text);
+    const MathExprError e = errorOf(text);
+    CHECK(e.offset == at);
+    CHECK(e.message.find("operator is missing") != std::string::npos);
+    CHECK(e.message.find("*") != std::string::npos);
+  }
+  // A run of letters is ONE name (`ab`, never a * b); not defined here (a one-line equation names no lines).
   MathExprError e = errorOf("AB");
   CHECK(e.offset == 0);
-  CHECK(e.message.find("A*B") != std::string::npos);
-  e = errorOf("1 + a b");
-  CHECK(e.offset == 6);
-  CHECK(e.message.find("A*B") != std::string::npos);
-  e = errorOf("A 2");
-  CHECK(e.offset == 2);
-  CHECK(e.message.find("*") != std::string::npos);
-  CHECK(errorOf("(A)2").offset == 3);
-  CHECK(errorOf("A sin(B)").offset == 2);
-  CHECK(errorOf("sin(A) sin(B)").offset == 7);
-  CHECK(errorOf("2 3").offset == 2);
+  CHECK(e.message == "'AB' is not defined");
+  CHECK(errorOf("1 + ab * 2").message == "'ab' is not defined");
+  CHECK(errorOf("1 + ab * 2").offset == 4);
+  CHECK(errorOf("b1 + 2").message == "'b1' is not defined");
+  // 2pi, 2e: a number before a name — and the name is undefined (no built-in constants).
+  CHECK(errorOf("2pi").message == "'pi' is not defined");
+  CHECK(errorOf("2pi").offset == 1);
+  CHECK(errorOf("2e").message == "'e' is not defined");
 }
 
 TEST_CASE("MX.6 parser: every error has a message and the offset of what is wrong") {
@@ -234,8 +242,8 @@ TEST_CASE("MX.6 parser: every error has a message and the offset of what is wron
       {"(A + B", 6, "')' expected"},
       {"A + B)", 5, "unexpected"},
       {"A $ B", 2, "unexpected '$'"},
-      {"foo(A)", 0, "unknown name 'foo'"},
-      {"Afoo(B)", 0, "unknown name"},
+      {"foo(A)", 0, "'foo' is not defined"},
+      {"Afoo(B)", 0, "'Afoo' is not defined"},
       {"sin A", 4, "'(' expected"},
       {"sin()", 0, "takes 1 value"},
       {"sin(A, B)", 0, "takes 1 value"},
@@ -275,7 +283,7 @@ TEST_CASE("MX.6 parser: every error has a message and the offset of what is wron
   CHECK(names.size() == 43);
 }
 
-TEST_CASE("MX.8 constants: pi, tau, e, phi — e is the constant, not a letter; the names with digits") {
+TEST_CASE("BR21.C constants: none built in (pi, tau, e, phi are undefined names); E is no input; the names with digits") {
   const std::array<double, kMathLetters> v{};
   auto value = [&](std::string_view text) {
     const std::optional<MathExpr> e = parseMathExpr(text);
@@ -283,35 +291,35 @@ TEST_CASE("MX.8 constants: pi, tau, e, phi — e is the constant, not a letter; 
     CHECK(e->variables == 0);
     return mathExprReference(*e, v, 0.0);
   };
-  CHECK(value("pi") == std::numbers::pi);
-  CHECK(value("tau") == 2.0 * std::numbers::pi);
-  CHECK(value("e") == std::numbers::e);
-  CHECK(value("E") == std::numbers::e);
-  CHECK(value("phi") == std::numbers::phi);
-  CHECK(value("\xCF\x84 - 2\xCF\x80") == 0.0);
-  CHECK(value("\xCF\x86 ^ 2 - \xCF\x86") == doctest::Approx(1.0));
-  CHECK(value("ln(e)") == doctest::Approx(1.0));
+  for (const char* name : {"pi", "tau", "e", "E", "phi", "PI", "Tau"}) {
+    CAPTURE(name);
+    const MathExprError err = errorOf(name);
+    CHECK(err.message == "'" + std::string(name) + "' is not defined");
+    CHECK(err.offset == 0);
+  }
+  for (const char* greek : {"\xCF\x80", "\xCF\x84", "\xCF\x86"}) CHECK(errorOf(greek).message.find("unexpected") != std::string::npos);
+  CHECK(errorOf("A * e").offset == 4);
   CHECK(value("log2(8) + log10(1000) + exp2(3)") == doctest::Approx(14.0));
   CHECK(value("2e3") == 2000.0);  // (digits after the e: an exponent)
-  CHECK(value("2e") == 2.0 * std::numbers::e);
-  CHECK(value("e(1 + 1)") == 2.0 * std::numbers::e);  // (a constant multiplies like a number)
-  CHECK(canon("E^a + TAU*b + Phi") == "e ^ A + tau * B + phi");
-  CHECK(canon("log2(a) + log10(b) + exp2(c) + atan2(a, b)") == "log2(A) + log10(B) + exp2(C) + atan2(A, B)");
+  CHECK(value("exp(1)") == doctest::Approx(std::numbers::e));  // (Euler's number: as a function of 1)
+  CHECK(canon("log2(a) + log10(b) + exp2(c) + atan2(a, b)") == "log2(a) + log10(b) + exp2(c) + atan2(a, b)");
   CHECK_FALSE(parseMathExpr("log 2").has_value());  // (a space: not log2 — and log needs its bracket)
-  // The letters: every one but E (upper case; MX.10: lower-case y and z are the output and the delay operator).
+  // The letters: every one but E (MX.10: lower-case y and z are the output and the delay operator).
   for (char c = 'A'; c <= 'Z'; ++c) {
     const std::optional<MathExpr> x = parseMathExpr(std::string(1, c));
-    REQUIRE(x.has_value());
-    CHECK((x->variables != 0) == (c != 'E'));
-    if (c != 'E') CHECK(x->uses(static_cast<uint32_t>(c - 'A')));
+    CHECK(x.has_value() == (c != 'E'));
+    if (c == 'E') continue;
+    CHECK(x->uses(static_cast<uint32_t>(c - 'A')));
+    CHECK(mathExprText(*x) == std::string(1, c));
     const char l = static_cast<char>(c - 'A' + 'a');
-    if (l != 'y' && l != 'z') CHECK(parseMathExpr(std::string(1, l))->variables == x->variables);
+    if (l == 'y' || l == 'z') continue;
+    const std::optional<MathExpr> lo = parseMathExpr(std::string(1, l));
+    REQUIRE(lo.has_value());
+    CHECK(lo->variables == x->variables);           // the same input …
+    CHECK(mathExprText(*lo) == std::string(1, l));  // … printed as typed
   }
   CHECK_FALSE(parseMathExpr("y").has_value());
   CHECK_FALSE(parseMathExpr("z").has_value());
-  const MathProgram p = mathExprCompile(*parseMathExpr("A * e"));
-  CHECK(p.atomCount() == 1);
-  CHECK(p.count("mul") == 1);
 }
 
 TEST_CASE("MX.8 functions: the values, the guards, the atom counts") {
@@ -411,7 +419,7 @@ TEST_CASE("MX.6 reference: the documented rules (no NaN / Inf out)") {
   CHECK(ref("avg(A, B)", 1.0, 2.0) == 1.5);
   CHECK(ref("hypot(A, B)", 3.0, 4.0) == 5.0);
   CHECK(ref("atan2(A, B)", 1.0, 0.0) == doctest::Approx(1.5707963267948966));
-  CHECK(ref("2pi") == doctest::Approx(6.283185307179586));
+  CHECK(ref("2 * 3.141592653589793") == doctest::Approx(6.283185307179586));
 }
 
 TEST_CASE("MX.6 compiler: the atoms compute the reference — every function, every template, mixed equations") {
@@ -429,8 +437,8 @@ TEST_CASE("MX.6 compiler: the atoms compute the reference — every function, ev
            "log(A * A + 1)", "log(abs(A))", "sqrt(A * A + B * B)", "sqrt(abs(A))", "sqrt(A - B)", "exp(A / 100)", "exp(A)", "db(A)", "todb(A - B)",
            "sinh(A)", "cosh(A)", "sinh(A) + cosh(A)", "sinh(A / 100) * B", "asin(A)", "acos(A)", "asin(A / 4)", "acos(A * B)", "atan(A)", "atan(A / B)",
            "ln(A)", "log2(A)", "log10(A)", "log2(abs(A) + 1)", "exp2(A)", "exp2(A * B)", "trunc(A)", "trunc(A / 3)", "cbrt(A)", "cbrt(A - B)",
-           "e ^ A", "A * e", "tau * A", "sin(tau * A)", "phi * A + e", "A ^ e", "2pi + e + phi + tau",
-           "sin(A) + cos(B)", "cos(A + pi / 2)", "tan(A / 10)", "tanh(A) * tanh(B)", "sin(2pi * A)",
+           "2.718281828459045 ^ A", "A * 2.718281828459045", "6.283185307179586 * A", "sin(6.283185307179586 * A)", "1.618 * A + 2.718", "A ^ 2.718", "2 * 3.14 + 2.718 + 1.618 + 6.28",
+           "sin(A) + cos(B)", "cos(A + 3.141592653589793 / 2)", "tan(A / 10)", "tanh(A) * tanh(B)", "sin(2 * 3.141592653589793 * A)",
            "A < B", "not (A < B)", "not (A <= B)", "not (A == B)", "not (A != B)", "not not A", "not A and not B", "A and B and C", "A or B or C", "(A > 0) and (B > 0)",
            "A > 0 or B < 0", "(A < B) xor (A > 0)", "A xor 1", "A xor 0", "A and 1", "A and 0", "A or 1", "A or 0", "nand(A, 1)", "nor(A, 0)", "xnor(A, 1)", "xnor(A, 0)",
            "A * (B > 0.5)", "(A > B) + (A < B)", "(A > B) * 2 - 1", "-(A > B)", "abs(A > B)", "(A == B) + 1", "A == 1", "A != B or C > 0",
@@ -514,7 +522,7 @@ TEST_CASE("MX.10 parser: X[-n], z^-n as a factor, y; the index form is canonical
   };
   const Same same[] = {
       {"A[-1]", "A[-1]"},
-      {"a[-1]", "A[-1]"},
+      {"a[-1]", "a[-1]"},  // (BR21.C: as typed)
       {"A[-1][-2]", "A[-3]"},
       {"(A[-1])[-1]", "A[-2]"},
       {"A*z^-1", "A[-1]"},
@@ -535,7 +543,6 @@ TEST_CASE("MX.10 parser: X[-n], z^-n as a factor, y; the index form is canonical
       {"(y + A)[-1]", "(y + A)[-1]"},
       {"y*z^-1", "y[-1]"},
       {"A*B + y[-1]*(1-B)", "A * B + y[-1] * (1 - B)"},
-      {"A*B + y[-1](1-B)", "A * B + y[-1] * (1 - B)"},
       {"0.2A + 0.3A[-1] + 0.2A[-2] + 0.5y[-1] - 0.25y[-2]", "0.2 * A + 0.3 * A[-1] + 0.2 * A[-2] + 0.5 * y[-1] - 0.25 * y[-2]"},
       {"A[-16]", "A[-16]"},
       {"A[-65536]", "A[-65536]"},             // (MX.15: the cap)
@@ -593,10 +600,10 @@ TEST_CASE("MX.10 parser: every delay error has a message and the offset of what 
       {"A[-65537]", 3, "at most 65536"},
       {"A[-60000][-5537]", 9, "at most 65536"},
       {"2[-1]", 1, "goes on a letter"},
-      {"pi[-1]", 2, "goes on a letter"},
+      {"sr[-1]", 2, "goes on a letter"},
       {"sin(A)[-1]", 6, "goes on a letter"},
       {"A]", 1, "unexpected"},
-      {"Ay", 0, "for a product write A*y"},
+      {"Ay", 0, "'Ay' is not defined"},
       {"A y", 2, "operator is missing"},
   };
   for (const Bad& b : bad) {
@@ -748,7 +755,7 @@ std::string scriptError(std::string_view text, size_t* at = nullptr) {
 }
 // The band-pass of bug 2026-12-08_20-51-34 as its user would type it.
 constexpr const char* kBandpass =
-    "W = 2 * pi * A / sr\n"
+    "W = 6.283185307179586 * A / sr\n"
     "alpha = sin(W) / (2 * Q)\n"
     "b1 = -2 * cos(W) / (1 + alpha)\n"
     "a2 = (1 - alpha) / (1 + alpha)\n"
@@ -758,8 +765,8 @@ constexpr const char* kBandpass =
 
 TEST_CASE("MX.16 constants: sr is the rate the module runs at and nyquist half of it — read from MathExpr::rate by the "
           "reference, an `sr` atom (nothing folded across it) in the compiled program; they print back") {
-  const MathExpr e = *parseMathExpr("2 * pi * A / sr");
-  CHECK(mathExprText(e) == "2 * pi * A / sr");
+  const MathExpr e = *parseMathExpr("6.283185307179586 * A / sr");
+  CHECK(mathExprText(e) == "6.283185307179586 * A / sr");
   CHECK(mathExprReference(e, lettersOf({{'A', 1000.0}}), 0.0) == doctest::Approx(2.0 * std::numbers::pi * 1000.0 / 48000.0));
   MathExpr at96 = e;
   at96.rate = 96000.0;
@@ -770,12 +777,12 @@ TEST_CASE("MX.16 constants: sr is the rate the module runs at and nyquist half o
   at96 = n;
   at96.rate = 96000.0;
   CHECK(mathExprReference(at96, lettersOf({{'A', 30000.0}}), 0.0) == 30000.0);
-  // Either case is the constant (as pi is); S * R is still the product of two inputs.
+  // Either case is the rate; S * R is still the product of two inputs.
   CHECK(mathExprText(*parseMathExpr("A / SR")) == "A / sr");
   CHECK(mathExprText(*parseMathExpr("S * R")) == "S * R");
   CHECK(parseMathExpr("S * R")->uses('S' - 'A'));
   CHECK_FALSE(parseMathExpr("A / sr")->uses('S' - 'A'));
-  // Compiled: one sr atom; 2 * pi folds, nothing folds with the rate; no guard on the division by it.
+  // Compiled: one sr atom; nothing folds with the rate; no guard on the division by it.
   const MathProgram p = mathExprCompile(e);
   CHECK(p.count("sr") == 1);
   CHECK(p.count("div") == 1);
@@ -789,10 +796,10 @@ TEST_CASE("MX.16 constants: sr is the rate the module runs at and nyquist half o
   // A ^ 2 is still the true power; A ^ sr the general one (the exponent is no constant of the text).
   CHECK(mathExprCompile(*parseMathExpr("A ^ 2")).count("pow") == 0);
   CHECK(mathExprCompile(*parseMathExpr("A ^ (sr / 24000)")).count("pow") == 1);
-  // One module per operation: the rate stays in its module's text, as pi does.
-  const MathModules m = mathExprModules(*parseMathExpr("sin(2 * pi * A / sr)"));
+  // One module per operation: the rate stays in its module's text, as a number does.
+  const MathModules m = mathExprModules(*parseMathExpr("sin(6.283185307179586 * A / sr)"));
   REQUIRE(m.nodes.size() == 3);
-  CHECK(mathExprText(m.nodes[0].equation) == "2 * pi * A");
+  CHECK(mathExprText(m.nodes[0].equation) == "6.283185307179586 * A");
   CHECK(mathExprText(m.nodes[1].equation) == "A / sr");
   CHECK(mathExprText(m.nodes[2].equation) == "sin(A)");
   // The simulator follows its rate.
@@ -831,7 +838,7 @@ TEST_CASE("MX.16 programs: a text of several lines — name = expression, the la
   CHECK(s.feedback);
   CHECK_FALSE(s.gate);
   // Each line is its child module's equation: its letters are that module's inputs.
-  CHECK(mathExprText(s.lines[0].expr) == "2 * pi * A / sr");
+  CHECK(mathExprText(s.lines[0].expr) == "6.283185307179586 * A / sr");
   CHECK(mathExprText(s.lines[1].expr) == "sin(W) / (2 * Q)");
   CHECK(s.lines[1].reads['W' - 'A'] == 0);
   CHECK(s.lines[1].reads['Q' - 'A'] == -1);
@@ -849,9 +856,9 @@ TEST_CASE("MX.16 programs: a text of several lines — name = expression, the la
   CHECK(mathScriptLineCount(text) == 6);
   CHECK(mathScriptOutputLine(text) == "X - ap");
   CHECK(mathScriptLineCount("A * B") == 1);
-  // Typed loosely: spaces, blank lines, lower-case single letters, a name taking a letter an input uses.
-  const MathScript loose = script("  w=2pi*a/sr \n\n gain_1 = g*w\r\ngain_1 + G[-1]");
-  CHECK(mathScriptText(loose) == "W = 2 * pi * A / sr\ngain_1 = G * W\ngain_1 + G[-1]");
+  // Typed loosely: spaces, blank lines, lower-case letters (BR21.C: kept as typed), a name taking a letter an input uses.
+  const MathScript loose = script("  w=6.28*a/sr \n\n gain_1 = g*w\r\ngain_1 + G[-1]");
+  CHECK(mathScriptText(loose) == "w = 6.28 * a / sr\ngain_1 = g * w\ngain_1 + G[-1]");
   CHECK(mathExprText(loose.lines[2].expr) == "A + G[-1]");  // gain_1 cannot be G here: A
   CHECK(loose.lines[2].reads[0] == 1);
   CHECK(loose.lines[2].reads['G' - 'A'] == -1);
@@ -864,16 +871,16 @@ TEST_CASE("MX.16 programs: what is refused, with the place") {
   CHECK(scriptError("A * 2\nB", &at) == "a line above the last needs a name: name = ...");
   CHECK(at == 0);
   CHECK(scriptError("sin = A\nsin + 1").find("is a function") != std::string::npos);
-  CHECK(scriptError("pi = A\nA").find("is a constant") != std::string::npos);
-  CHECK(scriptError("sr = A\nA").find("is a constant") != std::string::npos);
+  CHECK(scriptError("sr = A\nA").find("is the sample rate") != std::string::npos);
+  CHECK(scriptError("pi = A\nA") == "'pi' is never read: nothing reaches the output from it");  // (BR21.C: an ordinary name)
   CHECK(scriptError("y = A\nA") == "this line's value goes nowhere: y (line 1) is the output; name it: name = ...");
-  CHECK(scriptError("e = A\nA").find("Euler") != std::string::npos);
+  CHECK(scriptError("z = A\nz").find("delay operator") != std::string::npos);
   CHECK(mathScriptText(script("out = A\nout + 1")) == "out = A\nout + 1");  // (MX.23: out is an ordinary name)
-  CHECK(scriptError("g = A\ng = B\ng") == "'G' has a line already");
-  CHECK(scriptError("g = A\nB", &at) == "'G' is never read: nothing reaches the output from it");
+  CHECK(scriptError("g = A\ng = B\ng") == "'g' has a line already");
+  CHECK(scriptError("g = A\nB", &at) == "'g' is never read: nothing reaches the output from it");
   CHECK(at == 0);
-  CHECK(scriptError("g = A + g\ng") == "'G' in its own line needs a delay (G[-1])");
-  CHECK(scriptError("u = v + A\nv = u * 2\nv", &at).find("'V' gets its value on a later line") != std::string::npos);
+  CHECK(scriptError("g = A + g\ng") == "'g' in its own line needs a delay (g[-1])");
+  CHECK(scriptError("u = v + A\nv = u * 2\nv", &at).find("'v' gets its value on a later line") != std::string::npos);
   CHECK(at == 4);
   CHECK(scriptError("u = y + A\nu").find("'y' gets its value on a later line") != std::string::npos);
   CHECK(scriptError("g =\ng", &at) == "nothing after =");
@@ -923,7 +930,7 @@ TEST_CASE("MX.16 programs: the reference — the band-pass program is the recurr
 TEST_CASE("MX.16 programs: lines that read each other delayed (a loop across lines) — the trapezoidal state-variable "
           "filter, two states that feed each other, against the recurrence") {
   // Simper's SVF: v1 the band-pass, v2 the low-pass; s1, s2 the two integrator states.
-  const MathScript s = script("g = tan(pi * A / sr)\n"
+  const MathScript s = script("g = tan(3.141592653589793 * A / sr)\n"
                               "k = 1 / Q\n"
                               "d = 1 / (1 + g * (g + k))\n"
                               "v3 = X - s2[-1]\n"
@@ -975,9 +982,9 @@ TEST_CASE("MX.23 language: `name =` assigns on every line, the last included; `y
     CHECK(s.out == 1);
     CHECK(s.lines[1].name == "y");
     CHECK(s.variables == 1u);
-    CHECK(mathScriptText(s) == "G = A * 2\ny = G + S[-1]\nS = y * 0.5");
+    CHECK(mathScriptText(s) == "g = A * 2\ny = g + s[-1]\ns = y * 0.5");
     CHECK(mathScriptText(script(mathScriptText(s))) == mathScriptText(s));
-    CHECK(mathScriptOutputLine(mathScriptText(s)) == "y = G + S[-1]");
+    CHECK(mathScriptOutputLine(mathScriptText(s)) == "y = g + s[-1]");
     // The reference: y[n] = 2a + 0.5 y[n-1].
     MathScriptSimulator sim(s);
     double y = 0.0;
@@ -1007,30 +1014,36 @@ TEST_CASE("MX.23 language: `name =` assigns on every line, the last included; `y
   CHECK(scriptError("u = y + A\ny = u", &at).find("'y' gets its value on a later line") != std::string::npos);
 }
 
-TEST_CASE("MX.23 language: implicit multiply after a number or a constant; samplerate is sr") {
-  CHECK(canon("2pi") == "2 * pi");
+TEST_CASE("MX.23 / BR21.C language: implicit multiply after a number; samplerate is sr; constants are lines") {
   CHECK(canon("2A") == "2 * A");
   CHECK(canon("2(A + B)") == "2 * (A + B)");
   CHECK(canon("0.5sin(A)") == "0.5 * sin(A)");
-  CHECK(canon("pi(A / sr)") == "pi * (A / sr)");
-  CHECK(ref("pi(A / sr)", 4800.0) == doctest::Approx(std::numbers::pi * 0.1));
-  // The implied * binds as * does: e^2pi is e^2 · pi; e^(2pi) the other.
-  CHECK(canon("e^2pi") == "e ^ 2 * pi");
-  CHECK(ref("e^2pi") == doctest::Approx(std::exp(2.0) * std::numbers::pi));
-  CHECK(ref("e^(2pi)") == doctest::Approx(std::exp(2.0 * std::numbers::pi)));
-  CHECK(canon("2pi * A / samplerate") == "2 * pi * A / sr");
+  CHECK(canon("2sr") == "2 * sr");
+  CHECK(canon("2 * A / samplerate") == "2 * A / sr");
   CHECK(canon("SampleRate") == "sr");
-  // Not between two letters.
-  CHECK(errorOf("AB").message.find("A*B") != std::string::npos);
+  // Not between a name and a bracket, nor between two names.
+  CHECK(errorOf("sr(A)").message.find("operator is missing") != std::string::npos);
+  CHECK(errorOf("AB").message == "'AB' is not defined");
+  // BR21.C (ticket 2026-12-21_08-53-43): constants are what a program defines — pi, e, b1 … as names, case kept.
+  const MathScript k = script("pi = 3.141592653589793\ne = 2.718281828459045\nb1 = 2\nb1 * pi * A / sr + e ^ B");
+  CHECK(mathScriptText(k) == "pi = 3.141592653589793\ne = 2.718281828459045\nb1 = 2\nb1 * pi * A / sr + e ^ B");
+  CHECK(k.variables == 0b11u);  // A and B; pi, e and b1 are lines
+  CHECK(mathExprReference(*mathScriptFlatten(k), lettersOf({{'A', 4800.0}, {'B', 2.0}}), 0.0) ==
+        doctest::Approx(2.0 * std::numbers::pi * 0.1 + std::exp(2.0)).epsilon(1e-9));
+  // The ticket's program: f and F are two names (F an input, f a line); nothing is capitalised.
+  const MathScript t = script("pi = 3.14159\nT = 1 / (pi * F / 48000)\nf = 2 * T\nf * X");
+  CHECK(mathScriptText(t).find("f = 2 * T") != std::string::npos);
+  CHECK(t.uses('F' - 'A'));
+  CHECK(t.uses('X' - 'A'));
 }
 
 TEST_CASE("MX.23 language: the ticket's program — inputs A, B, X; the same samples as the hand-expanded line; no bigger "
           "when compiled") {
-  const MathScript s = script("w = 2pi * a / b\ny = (a*x + a*x[-1] + a*y[-1]) * w");
+  const MathScript s = script("w = 2 * 3.14159 * a / b\ny = (a*x + a*x[-1] + a*y[-1]) * w");
   CHECK(s.variables == ((1u << 0) | (1u << 1) | (1u << ('X' - 'A'))));
   CHECK(s.out == 1);
-  CHECK(mathScriptText(s) == "W = 2 * pi * A / B\n(A * X + A * X[-1] + A * y[-1]) * W");  // (y = as the last line: bare)
-  const MathExpr hand = parsed("(A * X + A * X[-1] + A * y[-1]) * (2 * pi * A / B)");
+  CHECK(mathScriptText(s) == "w = 2 * 3.14159 * a / b\n(a * x + a * x[-1] + a * y[-1]) * w");  // (y = as the last line: bare)
+  const MathExpr hand = parsed("(a * x + a * x[-1] + a * y[-1]) * (2 * 3.14159 * a / b)");
   const std::optional<MathExpr> flat = mathScriptFlatten(s);
   REQUIRE(flat.has_value());
   CHECK(mathExprText(*flat) == mathExprText(hand));
