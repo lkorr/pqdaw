@@ -629,7 +629,7 @@ std::complex<double> measured(const MathScript& s, uint32_t letter, std::array<d
   return sum;
 }
 constexpr const char* kBandpassText =
-    "W = 2 * pi * A / sr\n"
+    "W = 6.283185307179586 * A / sr\n"
     "alpha = sin(W) / (2 * Q)\n"
     "b1 = -2 * cos(W) / (1 + alpha)\n"
     "a2 = (1 - alpha) / (1 + alpha)\n"
@@ -722,7 +722,7 @@ TEST_CASE("MX.17 a program's H(z): the hand-built nested circuit of bug 2026-12-
 TEST_CASE("MX.17 a program's H(z): lines that read each other delayed (the state-variable filter: a linear system over "
           "the lines) — H equals the reference's impulse response summed; a nonlinear line in the signal's path is "
           "small-signal; a signal that never reaches Out gives H = 0; a one-expression program is its expression's") {
-  const MathScript svf = program("g = tan(pi * A / sr)\n"
+  const MathScript svf = program("g = tan(3.141592653589793 * A / sr)\n"
                                  "k = 1 / Q\n"
                                  "d = 1 / (1 + g * (g + k))\n"
                                  "v3 = X - s2[-1]\n"

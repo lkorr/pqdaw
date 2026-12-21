@@ -408,14 +408,14 @@ TEST_CASE("MX.6 Math: equations — every function, powers, guards, gates in ari
       "(A > B) * 2 - 1", "A / (1 + abs(B))", "1 / A", "A % 2", "A % -1.5",
       "A ^ 2", "A ^ 3", "A ^ 4", "A ^ 7", "A ^ 8", "A ^ 0", "A ^ -1", "A ^ -2", "A ^ 0.5", "A ^ B", "2 ^ A", "(A * A + 1) ^ B", "A ^ 9", "A ^ 10",
       "sin(A)", "cos(A)", "tan(A)", "tanh(A)", "exp(A)", "exp(100A)", "log(A)", "log(A * A + 1)", "sqrt(A)", "sqrt(A * A + B * B)", "abs(A)", "sign(A)",
-      "floor(A)", "ceil(A)", "round(A)", "frac(A)", "softclip(A * B)", "db(A)", "db(1000A)", "todb(A)", "todb(A - B)", "sin(2pi * A) * cos(B)",
+      "floor(A)", "ceil(A)", "round(A)", "frac(A)", "softclip(A * B)", "db(A)", "db(1000A)", "todb(A)", "todb(A - B)", "sin(2 * 3.141592653589793 * A) * cos(B)",
       "min(A, B, C)", "max(A, B, C, D)", "clip(A, -1, 1)", "clip(A, B, C)", "clip(A, 2)", "wrap(A, 1)", "fold(A, 0.5)", "wrap(A, 0)", "fold(2A, B)",
       "lerp(A, B, C)", "lerp(A, B, 0.25)", "if(A > B, A, -B)", "if(A, B, C)", "if(A == B, 1, -1)", "if(A and B, C, D)", "avg(A, 1)", "hypot(A, 1)", "atan2(A, 1)",
       "not (A < B)", "not A and not B", "A and B and C", "A or B or D", "(A > 0) and (B > 0)", "(A < B) xor (A > 0)", "A != B or C > 0", "(A > B) == (C > D)",
       "A * (1 - B) + B * C",
       // MX.8
       "sinh(A)", "cosh(A)", "sinh(4A)", "cosh(5A)", "sinh(100A)", "cosh(100A)", "asin(A)", "acos(A)", "asin(A / 4)", "acos(0.999A)", "atan(A)", "atan(A * B)", "ln(A)", "log2(A)",
-      "log10(A)", "exp2(A)", "exp2(100A)", "trunc(A)", "trunc(2.5A)", "cbrt(A)", "cbrt(A - B)", "e ^ A", "A * e", "sin(tau * A)", "phi * A + e",
+      "log10(A)", "exp2(A)", "exp2(100A)", "trunc(A)", "trunc(2.5A)", "cbrt(A)", "cbrt(A - B)", "2.718281828459045 ^ A", "A * 2.718281828459045", "sin(6.283185307179586 * A)", "1.618 * A + 2.718",
       // MX.9: circuits of several modules — shared ones, what the optimiser rewrites between two operations (a negation
       // into the next add / mul, a gate tested by the next operation, guards a known bound removes), nesting
       "A * (1 - B) + sin(C)", "(A + B) * (A + B) + (A + B)", "softclip(softclip(A) + B)", "sqrt(abs(A)) + log(A * A + 1)", "sqrt(A * A + B * B) / (1 + abs(B))",
@@ -746,7 +746,7 @@ TEST_CASE("MX.2 Math (perf): an off-screen Math module costs its arithmetic plus
 
 // BR.Y (bug 2026-12-08_20-35-18: "when I audio rate modulate the cutoff of the bandpass filter it explodes (only when it
 // goes really high) — mathematically correct behaviour or a bug?"). The user's circuit, module for module:
-//   W = 2 * pi * A / 48000        alpha = sin(W) / (2 * Q)        B = -2 * cos(W) / (1 + alpha)      A = (1 - alpha) / (1 + alpha)
+//   W = 6.283185307179586 * A / 48000        alpha = sin(W) / (2 * Q)        B = -2 * cos(W) / (1 + alpha)      A = (1 - alpha) / (1 + alpha)
 //   allpass = A * X + B * X[-1] + X[-2] - B * y[-1] - A * y[-2]   band-pass = X - allpass
 // The allpass's poles are inside the unit circle only while |A| < 1, i.e. alpha > 0, i.e. sin(W) > 0: a cutoff between 0
 // and Nyquist (24 kHz). Past Nyquist (or under 0 Hz) sin(W) < 0, alpha < 0, |A| > 1: the poles leave the circle and the
@@ -759,13 +759,13 @@ TEST_CASE("MX.2 Math (perf): an off-screen Math module costs its arithmetic plus
 //     stable while changing);
 //   - half the steps past Nyquist: the coefficient reaching the filter exceeds 1 on exactly those frames, the REFERENCE
 //     explodes, and the engine follows it (the maths, not a bug);
-//   - the same wild cutoff with W typed as 2 * pi * min(max(A, 20), 20000) / 48000 (the remedy): bounded again.
+//   - the same wild cutoff with W typed as 6.283185307179586 * min(max(A, 20), 20000) / 48000 (the remedy): bounded again.
 TEST_CASE("BR.Y Math (bug 2026-12-08_20-35-18): the hand-built RBJ band-pass with its cutoff stepped at audio rate — each "
           "module plays its equation's reference (interpreter and JIT); in range and stepped every 64 samples bounded; "
           "past Nyquist the reference itself explodes (|A| > 1 exactly while the cutoff is past it), and so it does in "
           "range when the cutoff jumps across the band every sample; the cutoff clamped in the equation: bounded") {
-  const char* wPlain = "2 * pi * A / 48000";
-  const char* wClamped = "2 * pi * min(max(A, 20), 20000) / 48000";
+  const char* wPlain = "6.283185307179586 * A / 48000";
+  const char* wClamped = "6.283185307179586 * min(max(A, 20), 20000) / 48000";
   const char* alphaEq = "sin(W) / (2 * Q)";
   const char* bEq = "-2 * cos(W) / (1 + A)";
   const char* aEq = "(1 - A) / (1 + A)";
@@ -960,7 +960,7 @@ TEST_CASE("MX.16 (bug 2026-12-08_20-51-34): the hand-built band-pass of the repo
   REQUIRE_MESSAGE(program.has_value(), err.message);
   CHECK(mathScriptText(*program) == *printed);
   REQUIRE(program->lines.size() == 6);
-  CHECK(*printed == "W = 2 * pi * A / 48000\n"
+  CHECK(*printed == "W = 6.283185307179586 * A / 48000\n"
                     "m2 = sin(W) / (2 * B)\n"
                     "m3 = (1 - m2) / (1 + m2)\n"
                     "m4 = -2 * cos(W) / (1 + m2)\n"
@@ -1036,7 +1036,7 @@ TEST_CASE("MX.16 (bug 2026-12-08_20-51-34): the hand-built band-pass of the repo
 // does not survive (bug 2026-12-08_20-35-18) — and sr at the module's Oversample setting.
 TEST_CASE("MX.16 programs: the state-variable filter (lines reading each other delayed) plays its reference — interpreter "
           "and JIT — and stays bounded under every-sample cutoff jumps; sr is the rate the module runs at (Oversample)") {
-  const char* svf = "g = tan(pi * A / sr)\n"
+  const char* svf = "g = tan(3.141592653589793 * A / sr)\n"
                     "k = 1 / Q\n"
                     "d = 1 / (1 + g * (g + k))\n"
                     "v3 = X - s2[-1]\n"

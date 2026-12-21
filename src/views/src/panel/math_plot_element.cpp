@@ -55,7 +55,10 @@
 //              reason there is none (unstable, no rest, does not settle, a step there). Its length is automatic (until
 //              under −60 dB of its peak, 65536 samples at most: "first N samples: not died away"); x in samples, the
 //              whole length in ms at the module's rate at the right; stems up to 64 samples, a curve (a min / max band
-//              past 512) above. A simulated one is re-run as the z-plane is re-linearised (the 3 % level rule) and, for a
+//              past 512) above. BR21.C: the wheel over it zooms the window out / in (×2 per notch; 8 … 1024 samples, a
+//              decayed response padded with its zeros; double-click: the automatic length again — view state
+//              "impulseLen"), and stems carry the TRACED waveform through them: the band-limited signal those samples
+//              are (Σ h[k] sinc(t − k)), 8 points per sample. A simulated one is re-run as the z-plane is re-linearised (the 3 % level rule) and, for a
 //              cabled coefficient, at most 15 times a second.
 //   cost       a curve is computed in the paint that first needs it — when the equation (a new element), a typed
 //              value, the Tolerance, the rate or the oversampling changed; a cabled letter's live value at EVERY poll
@@ -147,6 +150,9 @@ constexpr const char* kRunawayText = "no stable rest: unstable at this level";  
 // MX.22: the Impulse view — up to this many samples drawn as stems (a lollipop each), longer as a curve; past
 // 2 × kImpulseColumns samples each column holds the min and the max of its samples (a band, as the Response's comb).
 constexpr size_t kImpulseStems = 64, kImpulseColumns = 256;
+// BR21.C: the window the wheel zooms (samples), and the traced waveform's points per sample.
+constexpr int32_t kImpulseMinLen = 8, kImpulseMaxLen = 1024;
+constexpr int kTracePerSample = 8;
 bool inside(const Rect& r, Vec2 p) noexcept { return p.x >= r.x0 && p.x <= r.x1 && p.y >= r.y0 && p.y <= r.y1; }
 
 // An orthographic camera: azimuth about the height axis, elevation over the floor; `scale` world → element units.
@@ -236,6 +242,7 @@ public:
       for (const float y : phaseTicks_) p.line({r.x1 - 3.0f, y}, {r.x1, y}, 0.8f, th.device.response);
     }
     if (curve_ && stems_) {  // MX.22: a short impulse response, a stem per sample from the zero line
+      if (tracePts_.size() >= 2) p.polyline(tracePts_, 1.2f, ui::mulAlpha(c, 0.55f));  // BR21.C: the traced waveform
       for (const Vec2 q : pts_) {
         p.line({q.x, stemBase_}, q, 1.0f, c);
         p.disc(q, 1.4f, c);
@@ -278,7 +285,9 @@ public:
     if (!Element::hit(l)) return false;
     if (setup_.mode == doc::MathPlotMode::Static) return zoomChipAt(l) >= 0;
     if (setup_.mode != doc::MathPlotMode::Response) return false;
-    return view_ == kViewZ || inside(chip_[0], l) || inside(chip_[1], l) || inside(chip_[2], l);
+    // (BR21.C: the Impulse view's plot takes the wheel and a double-click: its zoom)
+    return view_ == kViewZ || (view_ == kViewImpulse && inside(plot(), l)) || inside(chip_[0], l) || inside(chip_[1], l) ||
+           inside(chip_[2], l);
   }
   ui::Cursor cursor() const noexcept override { return ui::Cursor::Pointer; }
   bool dragging() const noexcept override { return drag_; }
@@ -299,6 +308,18 @@ public:
       return true;
     }
     if (setup_.mode != doc::MathPlotMode::Response) return false;
+    // BR21.C: the wheel zooms the impulse window (×2 per notch, 8 … 1024 samples); a double-click: automatic again.
+    if (impulseShown() && e.kind == K::Wheel && e.wheel.y != 0.0f && inside(plot(), e.local)) {
+      const int32_t set = static_cast<int32_t>(std::lround(t.viewValue(id(), "impulseLen", 0.0)));  // (notches between paints add up)
+      const int32_t now = set > 0 ? set : static_cast<int32_t>(std::max<size_t>(imp_.h.size(), kImpulseMinLen));
+      const int32_t next = std::clamp(e.wheel.y < 0.0f ? now * 2 : now / 2, kImpulseMinLen, kImpulseMaxLen);
+      t.setViewValue(id(), "impulseLen", next);
+      return true;
+    }
+    if (impulseShown() && e.kind == K::Down && e.button == ui::PointerButton::Left && e.clicks >= 2 && inside(plot(), e.local)) {
+      t.setViewValue(id(), "impulseLen", 0);
+      return true;
+    }
     if (e.kind == K::Down) {
       if (e.button != ui::PointerButton::Left) return false;
       for (int c = 0; c < kViews; ++c)
@@ -440,6 +461,8 @@ public:
       s.h = imp_.h;
       s.decayed = imp_.decayed;
       s.stems = curve_ && stems_;
+      s.shown = shownH_.size();
+      s.trace = traceY_;
       s.steps = imp_.steps;
     }
     for (const Label& l : labels_) s.labels.push_back(l.text);
@@ -569,6 +592,7 @@ private:
     const double rate = t.sampleRate();
     // MX.14: the view and the camera (view state by element id: kept across the panel's rebuilds)
     const int view = std::clamp(static_cast<int>(std::lround(t.viewValue(id(), "view", kViewZ))), 0, kViews - 1);
+    const int32_t shownLen = static_cast<int32_t>(std::lround(t.viewValue(id(), "impulseLen", 0.0)));  // BR21.C
     if (!drag_) {
       az_ = static_cast<float>(t.viewValue(id(), "az", kAz0));
       el_ = static_cast<float>(t.viewValue(id(), "el", kEl0));
@@ -576,7 +600,9 @@ private:
     // MX.24: the static view's zoom (a field: the panel is rebuilt when the group's setting changes)
     const int32_t zoom = std::clamp(static_cast<int32_t>(std::lround(desc_.number(doc::kMathPlotZoomField, 0.0))), doc::kMathPlotZoomMin,
                                     doc::kMathPlotZoomMax);
-    bool typed = !evaluated_ || tol != tol_ || rate != rate_ || os != os_ || view != view_ || zoom != zoom_, moved = false;
+    bool typed = !evaluated_ || tol != tol_ || rate != rate_ || os != os_ || view != view_ || zoom != zoom_ || shownLen != shownLen_,
+         moved = false;
+    shownLen_ = shownLen;
     zoom_ = zoom;
     view_ = view;
     cabledLetter_ = live;
@@ -630,6 +656,7 @@ private:
     stems_ = false;
     bars_ = false;
     heavy_ = false;
+    tracePts_.clear();
     hOrder_ = 0;
     poleP_.clear();
     zeroP_.clear();
@@ -850,12 +877,16 @@ private:
       case K::Nonlinear: label_ = "a step at this level: no small-signal impulse response"; return;
       case K::Exact: case K::Local: case K::Unchecked: break;
     }
-    const std::vector<double>& v = imp_.h;
-    const size_t n = v.size();
-    if (n == 0) {
+    if (imp_.h.empty()) {
       label_ = "no impulse response";
       return;
     }
+    // BR21.C: the window shown — the automatic length, or the wheel's (the first samples; a decayed response goes on as
+    // its zeros past its length).
+    shownH_.assign(imp_.h.begin(), imp_.h.end());
+    if (shownLen_ > 0) shownH_.resize(imp_.decayed ? static_cast<size_t>(shownLen_) : std::min<size_t>(shownH_.size(), shownLen_), 0.0);
+    const std::vector<double>& v = shownH_;
+    const size_t n = v.size();
     const bool local = imp_.kind == K::Local;
     if (local) labels_.push_back({{r.x0 + 1.5f, r.y0 + 3.0f}, impulseText(imp_), 0.0f});
     if (imp_.kind == K::Unchecked) {  // MX.15's job decides (takeRoots: the curve goes when they say unstable)
@@ -865,14 +896,31 @@ private:
     } else if (!imp_.decayed) {
       rootLabels_.push_back({{r.x1 - 1.5f, r.y0 + 14.0f}, "first " + std::to_string(n) + " samples: not died away", 1.0f});
     }
+    stems_ = n <= kImpulseStems;
+    // BR21.C: the traced waveform through the stems — the band-limited signal of these samples, Σ h[k] sinc(t − k) (zero
+    // outside the window), kTracePerSample points per sample (on change only: n² · 8 ≤ 32768 terms).
+    traceY_.clear();
+    if (stems_ && n >= 2) {
+      const size_t m = (n - 1) * kTracePerSample + 1;
+      traceY_.resize(m);
+      for (size_t j = 0; j < m; ++j) {
+        const double tt = static_cast<double>(j) / kTracePerSample;
+        double y = 0.0;
+        for (size_t k = 0; k < n; ++k) {
+          const double d = tt - static_cast<double>(k);
+          y += v[k] * (std::fabs(d) < 1e-12 ? 1.0 : std::sin(std::numbers::pi * d) / (std::numbers::pi * d));
+        }
+        traceY_[j] = y;
+      }
+    }
     double lo = 0.0, hi = 0.0;
     for (const double x : v) lo = std::min(lo, x), hi = std::max(hi, x);
+    for (const double x : traceY_) lo = std::min(lo, x), hi = std::max(hi, x);
     if (hi - lo <= 1e-12) hi = 1.0, lo = -1.0;  // (H = 0: the zero line)
     const double range = hi - lo, pad = 0.08 * range;
     hi += pad + (local ? 0.12 * range : 0.0);  // (the operating-point label's row at the top)
     lo -= pad + 0.1 * range;                  // (the time axis's labels' row at the bottom, under the zero line)
     lo_ = lo, hi_ = hi;
-    stems_ = n <= kImpulseStems;
     // Sample n's x: stems centred in n equal cells, a curve from the left edge (0) to the right (n − 1).
     const double cells = stems_ ? static_cast<double>(n) : static_cast<double>(std::max<size_t>(n - 1, 1));
     auto xAt = [&](double i) { return r.x0 + static_cast<float>((stems_ ? i + 0.5 : i) / cells) * r.width(); };
@@ -889,6 +937,8 @@ private:
         pts_.push_back({x, std::max(y1, y0 + 0.6f)});  // (a flat column: a short dash, still seen)
       }
     }
+    for (size_t j = 0; j < traceY_.size(); ++j)
+      tracePts_.push_back({xAt(static_cast<double>(j) / kTracePerSample), yOf(traceY_[j])});
     curve_ = true;
     stemBase_ = yOf(0.0);
     yZero_ = stemBase_;
@@ -1296,6 +1346,10 @@ private:
   doc::MathImpulse imp_;
   bool stems_ = false, bars_ = false, heavy_ = false;
   float stemBase_ = 0.0f;
+  // BR21.C: the window the wheel set (0: automatic), what it shows, and the traced waveform through the stems.
+  int32_t shownLen_ = 0;
+  std::vector<double> shownH_, traceY_;
+  std::vector<Vec2> tracePts_;
   // MX.14: the z-plane — the view, the camera, the cached grid (sized once) and its projection.
   int view_ = kViewZ;  // MX.14 / MX.22: the view shown (kViewResponse, kViewZ, kViewImpulse)
   bool drag_ = false, surface_ = false, recolour_ = true;

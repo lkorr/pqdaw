@@ -287,8 +287,8 @@ std::vector<std::string> equationSet() {
            "log(A * A + 1)", "log(abs(A))", "sqrt(A * A + B * B)", "sqrt(abs(A))", "sqrt(A - B)", "exp(A / 100)", "exp(A)", "db(A)", "todb(A - B)",
            "sinh(A)", "cosh(A)", "sinh(A) + cosh(A)", "sinh(A / 100) * B", "asin(A)", "acos(A)", "asin(A / 4)", "acos(A * B)", "atan(A)", "atan(A / B)",
            "ln(A)", "log2(A)", "log10(A)", "log2(abs(A) + 1)", "exp2(A)", "exp2(A * B)", "trunc(A)", "trunc(A / 3)", "cbrt(A)", "cbrt(A - B)",
-           "e ^ A", "A * e", "tau * A", "sin(tau * A)", "phi * A + e", "A ^ e", "2pi + e + phi + tau",
-           "sin(A) + cos(B)", "cos(A + pi / 2)", "tan(A / 10)", "tanh(A) * tanh(B)", "sin(2pi * A)",
+           "2.718281828459045 ^ A", "A * 2.718281828459045", "6.283185307179586 * A", "sin(6.283185307179586 * A)", "1.618 * A + 2.718", "A ^ 2.718", "2 * 3.14 + 2.718 + 1.618 + 6.28",
+           "sin(A) + cos(B)", "cos(A + 3.141592653589793 / 2)", "tan(A / 10)", "tanh(A) * tanh(B)", "sin(2 * 3.141592653589793 * A)",
            "A < B", "not (A < B)", "not (A <= B)", "not (A == B)", "not (A != B)", "not not A", "not A and not B", "A and B and C", "A or B or C", "(A > 0) and (B > 0)",
            "A > 0 or B < 0", "(A < B) xor (A > 0)", "A xor 1", "A xor 0", "A and 1", "A and 0", "A or 1", "A or 0", "nand(A, 1)", "nor(A, 0)", "xnor(A, 1)", "xnor(A, 0)",
            "A * (B > 0.5)", "(A > B) + (A < B)", "(A > B) * 2 - 1", "-(A > B)", "abs(A > B)", "(A == B) + 1", "A == 1", "A != B or C > 0",
@@ -327,11 +327,11 @@ TEST_CASE("MX.9 modules: one per operation, letters in operand order, constants 
     CHECK_FALSE(m.leaf());
   }
   // A leaf: no operation, or one whose operands are letters and constants (a constant subtree is a constant).
-  for (const char* s : {"A", "7", "2 * 3 + 1", "pi"}) {
+  for (const char* s : {"A", "7", "2 * 3 + 1", "3.5 * 2"}) {
     CAPTURE(s);
     CHECK(mathExprModules(parsed(s)).nodes.empty());
   }
-  for (const char* s : {"A * B", "B * C", "A ^ 2", "clip(A, -1, 1)", "2pi * A", "A * (2 - 1)", "-A", "not A", "1 - A", "A == B", "1 == 1",
+  for (const char* s : {"A * B", "B * C", "A ^ 2", "clip(A, -1, 1)", "2 * 3.5 * A", "A * (2 - 1)", "-A", "not A", "1 - A", "A == B", "1 == 1",
                         "min(A, B, C, D)", "if(A, 1, -1)", "lerp(A, B, 0.5)", "A / (2 * 3)", "softclip(A)", "A * A"}) {
     CAPTURE(s);
     const MathModules m = mathExprModules(parsed(s));
@@ -355,7 +355,7 @@ TEST_CASE("MX.9 modules: one per operation, letters in operand order, constants 
     CHECK(s.nodes[3].inputs == Ops{mod(1), mod(2)});
   }
   // Constants stay as written, inside the operation that reads them.
-  CHECK(texts(mathExprModules(parsed("sin(2pi * A) + 2 ^ -B"))) == std::vector<std::string>{"2 * pi * A", "sin(A)", "-A", "2 ^ A", "A + B"});
+  CHECK(texts(mathExprModules(parsed("sin(2 * 3.5 * A) + 2 ^ -B"))) == std::vector<std::string>{"2 * 3.5 * A", "sin(A)", "-A", "2 ^ A", "A + B"});
   CHECK(texts(mathExprModules(parsed("clip(A * B, -1, 2 - 1)"))) == std::vector<std::string>{"A * B", "clip(A, -1, 2 - 1)"});
   // Operand letters skip E (the constant).
   {
@@ -599,7 +599,7 @@ TEST_CASE("MX.9 inner edits: a child's equation (also into a nest), a cable take
 
   // ---- A child's equation: the outer text follows, one step.
   d.step([&] { d.edit(ops::setMathEquation(d.doc(), ids, sine, "cos(a)")); });
-  CHECK(d.text(sine) == "cos(A)");
+  CHECK(d.text(sine) == "cos(a)");  // (BR21.C: as typed)
   CHECK(d.text(g) == "A * (1 - B) + cos(C)");
   CHECK(mathPanelCompact(*d.dev(sine).panel));  // (a module inside a module keeps the compact face)
   CHECK_FALSE(mathPanelCompact(*d.dev(g).panel));
@@ -1403,7 +1403,7 @@ TEST_CASE("MX.10 scheduled atoms: a delay module costs exactly one z1 / delay_wh
 namespace {
 // The band-pass of bug 2026-12-08_20-51-34 as a program.
 constexpr const char* kBandpassProgram =
-    "W = 2 * pi * A / sr\n"
+    "W = 6.283185307179586 * A / sr\n"
     "alpha = sin(W) / (2 * Q)\n"
     "b1 = -2 * cos(W) / (1 + alpha)\n"
     "a2 = (1 - alpha) / (1 + alpha)\n"
@@ -1443,7 +1443,7 @@ TEST_CASE("MX.16 programs: a text of several lines is a container of one child M
   CHECK(gi.roles.op.size() == 6);
   const DeviceId w = named(d, g, "W"), alpha = named(d, g, "alpha"), b1 = named(d, g, "b1"), a2 = named(d, g, "a2"),
                  ap = named(d, g, "ap"), out = named(d, g, "out");
-  CHECK(d.text(w) == "2 * pi * A / sr");
+  CHECK(d.text(w) == "6.283185307179586 * A / sr");
   CHECK(d.text(alpha) == "sin(W) / (2 * Q)");
   CHECK(d.text(b1) == "-2 * cos(W) / (1 + A)");
   CHECK(d.text(a2) == "(1 - A) / (1 + A)");
@@ -1501,7 +1501,7 @@ TEST_CASE("MX.16 programs printed from a circuit made by hand (bug 2026-12-08_20
   // As a user builds it: every inner module is just "Math".
   for (const DeviceId c : d.info(g).roles.op) d.edit(ops::renameDevice(d.doc(), c, "Math"));
   const std::string byHand =
-      "W = 2 * pi * A / sr\n"                                          // every reader has it as W, and W is no input
+      "W = 6.283185307179586 * A / sr\n"                                          // every reader has it as W, and W is no input
       "m2 = sin(W) / (2 * Q)\n"                                        // its readers have it as A, an input's letter
       "B = -2 * cos(W) / (1 + m2)\n"
       "m4 = (1 - m2) / (1 + m2)\n"
@@ -1535,12 +1535,12 @@ TEST_CASE("MX.16 programs: a feed-forward program plots as its one expression; l
   Doc d;
   IdSource& ids = d.store.ids();
   const DeviceId g = d.module("g = A * 2\ng + B[-1]", 0);
-  CHECK(d.text(g) == "G = A * 2\nG + B[-1]");
+  CHECK(d.text(g) == "g = A * 2\ng + B[-1]");  // (BR21.C: names as typed)
   REQUIRE(hasElement(d.dev(g), kMathPlotKind));
   for (const PanelElement& e : d.dev(g).panel->elements)
     if (e.kind == kMathPlotKind) CHECK(e.text("equation", "") == "A * 2 + B[-1]");
   const std::string svf =
-      "G = tan(pi * A / sr)\n"
+      "G = tan(3.141592653589793 * A / sr)\n"
       "K = 1 / Q\n"
       "D = 1 / (1 + G * (G + K))\n"
       "v3 = X - s2[-1]\n"
@@ -1643,17 +1643,17 @@ TEST_CASE("MX.18 mathSingleOp: one operation node whose operands are inputs or l
       {"A != 0", "!=", "", "0", 1},
       {"clip(A, -1, 1)", "clip", "", "-1, 1", 1},
       {"A * -1", "*", "", "-1", 1},
-      {"2 * pi * A", "*", "2 * pi", "", 1},
+      {"2 * 0.5 * A", "*", "2 * 0.5", "", 1},
       {"A[-1]", "z", "", "-1", 1},
       {"A[-4]", "z", "", "-4", 1},
       {"B[-1000]", "z", "", "-1000", 1},
       // Not one operation.
       {"A", nullptr},
       {"2", nullptr},
-      {"pi", nullptr},
+      {"2 * 0.5", nullptr},
       {"A * (1 - B)", nullptr},
       {"sin(2 * A)", nullptr},
-      {"2 * A * pi", nullptr},  // (2 * A) * pi: an operation under the operation
+      {"2 * A * 0.5", nullptr},  // (2 * A) * 0.5: an operation under the operation
       {"sin(A) + B", nullptr},
       {"A + B + C", nullptr},
       {"-sin(A)", nullptr},
@@ -1783,8 +1783,9 @@ TEST_CASE("MX.23 the ticket's program: `y =` on a middle line feeds Out, the lin
     return n;
   };
   const DeviceId g = test_blocks::addModule(d.store, d.track, "math", 0);
-  d.step([&] { d.edit(ops::setMathEquation(d.doc(), ids, g, "w = 2pi * a / b\ny = (a*x + a*x[-1] + a*y[-1]) * w")); });
-  const std::string typed = "W = 2 * pi * A / B\n(A * X + A * X[-1] + A * y[-1]) * W";  // (y = as the last line: bare)
+  d.step([&] { d.edit(ops::setMathEquation(d.doc(), ids, g, "w = 2 * 3.14159 * a / b\ny = (a*x + a*x[-1] + a*y[-1]) * w")); });
+  // (BR21.C: as typed — lower-case names and inputs stay so, also printed back from the circuit)
+  const std::string typed = "w = 2 * 3.14159 * a / b\n(a * x + a * x[-1] + a * y[-1]) * w";  // (y = as the last line: bare)
   CHECK(d.text(g) == typed);
   CHECK(mathCircuitEquation(d.doc(), g) == std::optional<std::string>(typed));
   const MathInfo gi = d.info(g);
@@ -1792,7 +1793,7 @@ TEST_CASE("MX.23 the ticket's program: `y =` on a middle line feeds Out, the lin
   const size_t program = atomsIn(g);
   (void)d.lowered();
   const DeviceId h = test_blocks::addModule(d.store, d.track, "math", 1);
-  d.step([&] { d.edit(ops::setMathEquation(d.doc(), ids, h, "(A * X + A * X[-1] + A * y[-1]) * (2 * pi * A / B)")); });
+  d.step([&] { d.edit(ops::setMathEquation(d.doc(), ids, h, "(A * X + A * X[-1] + A * y[-1]) * (2 * 3.14159 * A / B)")); });
   CHECK(program <= atomsIn(h));
   MESSAGE("ticket program atoms " << program << ", hand-expanded line " << atomsIn(h));
   // y above a line that reads it: Out is the y line's child; printed back in place.

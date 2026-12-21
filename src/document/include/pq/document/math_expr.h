@@ -3,7 +3,8 @@
 // MX.6 (docs/plans/MX.md "MX.6 / MX.7", "Grammar"): the Math module's typed equation — text → AST → atoms.
 //
 //   parseMathExpr      text → MathExpr (a small AST), or an error {message, byte offset}
-//   mathExprText       the canonical text (what the face shows and the module stores): upper-case letters, one space
+//   mathExprText       the canonical text (what the face shows and the module stores): letters as typed (BR21.C: never
+//                      capitalised), one space
 //                      around binary operators, `not X`, `-X`, functions lower case `fold(A, B)`, the fewest brackets
 //                      the precedence allows; parse(text(e)) is e again
 //   mathExprReference  the equation's value in double: the tests' oracle (the rules below)
@@ -17,7 +18,9 @@
 //   MX.23: comparison is `==` only. A single `=` is an assignment, and only right after a line's leading name
 //   (`name = expr`: below, "MX.16 / MX.23"); anywhere else it is the error "use == to compare".
 //   primary: a number (1, .5, 1e-3), a letter A–Z except E (a VARIABLE, an input jack of the module; a–x lower case
-//   are the same letters, but lower-case e, y and z are reserved: below), a constant, (expr), name(args), y.
+//   are the same letters, printed as typed; e / E is no input — a program may define it —, y and z are reserved:
+//   below), sr / nyquist, (expr), function(args), y. BR21.C: an identifier is a WHOLE name (letters, digits, _): `ab`
+//   and `b1` are names, never products; a name nobody defines is the error "'ab' is not defined".
 //   DELAYS (MX.10; docs/plans/MX.md "MX.10"): an equation with delays has STATE (it is a difference equation).
 //     X[-n]   postfix on a letter, y or (expr): that operand n samples ago (n a whole number 1 … kMathMaxDelay = 65536
 //             samples at the module's rate — an oversampled module's samples are shorter; 0 before the first n samples).
@@ -28,18 +31,17 @@
 //             error "y needs a delay (y[-1])". Upper-case Y and Z are ordinary input letters (so y and z, like e, are
 //             case-sensitive: e / E the constant, y the output, z the delay operator, Y / Z variables).
 //     The canonical text uses the index form: A * B + y[-1] * (1 - B), (C * A)[-1].
-//   CONSTANTS (MX.8): pi (π), tau (τ = 2π), e (Euler's number: the single letter e / E is the constant, never a
-//   variable — the 25 variables are A–D, F–Z; the canonical text prints it lower case), phi (φ, the golden ratio).
-//   MX.16: sr — the sample rate THE MODULE RUNS AT (its Oversample setting counted: 96000 in a 2× module at 48 kHz) —
+//   CONSTANTS: BR21.C — none built in but the rate (pi, tau, e and phi are gone: a program defines what it needs,
+//   `pi = 3.14159265`). The 25 input letters are A–D, F–Z. MX.16: sr — the sample rate THE MODULE RUNS AT (its Oversample setting counted: 96000 in a 2× module at 48 kHz) —
 //   and nyquist = sr / 2. They are no numbers of the text: the engine reads the rate where the module runs (the `sr`
 //   atom, a constant after specialisation: it follows a device rate change and the Oversample setting), the reference
 //   reads MathExpr::rate (48000 unless set). Nothing is folded across them (A ^ sr is the general power). MX.23:
 //   `samplerate` is another spelling of sr (the canonical text prints sr).
 //   PROGRAMS (MX.16; docs/plans/MX.md "MX.16"): a text of several lines is a MathScript — below, "MX.16".
-//   IMPLICIT MULTIPLY (the precedence of *): number·letter, number·(, letter·(, )·(, )·letter, number·function
-//   (2A, A(1-B), 2sin(A), (A+1)(B+1)); a constant counts as a number (2pi, 2e, pi(A / sr) = pi * (A / sr)). Two
-//   adjacent letters (AB) are an error naming the fix (A*B). The implied * binds as * does, so after ^ it ends the
-//   exponent: e^2pi is e^2 * pi (write e^(2pi)). The canonical text prints the explicit *.
+//   IMPLICIT MULTIPLY (the precedence of *): BR21.C — only a NUMBER before a name, a function or a bracket (2A, 2sin(A),
+//   3(A + B)); everything else writes its * (A * (1 - B), (A + 1) * (B + 1); `A(1 - B)` is the error "an operator is
+//   missing"). The implied * binds as * does, so after ^ it ends the exponent: A^2B is A^2 * B. The canonical text
+//   prints the explicit *.
 //   Functions: sin cos tan tanh exp log sqrt abs sign floor ceil round frac softclip not db todb, and MX.8: sinh cosh
 //   asin acos atan ln log2 log10 exp2 trunc cbrt (1 argument);
 //   min max (2 or more); mod pow atan2 hypot avg absdiff wrap fold nand nor xnor (2); clip (2: ±|b|; 3: lo, hi);
@@ -107,7 +109,8 @@ enum class MathOp : uint8_t {
 struct MathNode {
   MathOp op = MathOp::Number;
   double number = 0.0;      // Number; Constant: its value; Delay: how many samples back
-  uint8_t letter = 0;       // Variable: 0 … 25 (never 4: e is the constant)
+  uint8_t letter = 0;       // Variable: 0 … 25 (never 4: E is no input)
+  bool lower = false;       // BR21.C: Variable: typed lower case (the text prints it so; the same input either way)
   std::string_view fn;      // Call: the function's name; Constant: its name "pi", "tau", "e", "phi" (static strings)
   std::vector<int32_t> args;  // operand node indices
 };
@@ -284,15 +287,17 @@ void mathExprSetRoot(MathExpr& e, int32_t root);
 //             above them. When no line assigns y, the output line is the LAST line — a bare expression or the last
 //             assignment (so `A + B` alone is `y = A + B`). Every line but the output line is an assignment, and a bare
 //             line is only allowed last, when no line assigns y.
-//   names     a letter followed by letters, digits or `_` (case-sensitive; a single letter is the letter A–Z, either
-//             case, as everywhere). Not a function, a constant, and / or / xor / not, e or z (y only as the output). A
+//   names     a letter or _ followed by letters, digits or `_`, case-sensitive (BR21.C: `f` and `F` are two names, a
+//             single letter is a name like any other once a line assigns it). Not a function, sr / nyquist, and / or /
+//             xor / not, or z (y only as the output). A
 //             name is assigned once and must be read by another line (or itself), unless its line is the output line.
 //             Names stay INTERNAL: they lower to the line's child module, never to a jack.
 //   reading   a name read in an expression is that line's value. An assigned name may be read as it is only BELOW its
 //             line; delayed (`name[-n]`, or anywhere under a delay) it may be read from any line — its own (feedback
 //             on that line) or one above its definition (a loop across lines: every loop holds a delay). y follows the
 //             same rule (it names the output line). A single letter that no line assigns is an INPUT of the module (a
-//             jack and a typed value), as in a one-line equation; a longer name nobody assigns is an error naming it.
+//             jack and a typed value; either case reads it), as in a one-line equation; any other name nobody assigns —
+//             e, pi, b1 — is the error "'pi' is not defined".
 //   lowering  modules.h "the Math module", MX.16: every line is one CHILD Math module named by its variable ("out" for
 //             the output line when it is bare or y), holding that line's expression (MathScriptLine::expr: an ordinary
 //             MathExpr whose letters are that child's inputs — `reads` says which of them are other lines; its own name
@@ -328,6 +333,12 @@ std::optional<MathExpr> mathScriptFlatten(const MathScript& s);
 // One line's expression with its letters printed as the names they read (`names[l]` empty: the letter) and its `y` as
 // `output` (empty: y) — the circuit's printer builds lines from parts (modules.cpp).
 std::string mathExprTextNamed(const MathExpr& e, const std::array<std::string, kMathLetters>& names, std::string_view output);
+// BR21.C: the inputs a text typed lower case (bit l: letter 'A' + l read as a lower-case letter somewhere; a program's
+// inputs only, not its names), and that case put on a printed one (every input Variable of letter l, l in `mask`) — a
+// circuit printed back keeps the case its text was typed in (modules.cpp mathCircuitEquation).
+uint32_t mathScriptLowerInputs(const MathScript& s) noexcept;
+void mathScriptSetLowerInputs(MathScript& s, uint32_t mask) noexcept;
+void mathExprSetLowerLetters(MathExpr& e, uint32_t mask) noexcept;
 // The reference of a program, one sample per step (MathExprSimulator per line: the same rules; a line read above its
 // definition is read from its last samples).
 class MathScriptSimulator {

@@ -192,7 +192,7 @@ TEST_CASE("MX.6 Math group: sides by letter, the stored equation, the panel's on
       for (const PanelElement& e : x->panel->elements)
         if (e.kind == kMathEquationKind) {
           found = true;
-          CHECK(e.text(kMathEquationField, "") == "C * (1 - X) + Q");
+          CHECK(e.text(kMathEquationField, "") == "c * (1 - x) + q");  // (BR21.C: as typed)
         }
       CHECK(found);
     }
@@ -236,7 +236,7 @@ TEST_CASE("MX.6 setMathEquation: one undo step, save / load round trip; Toleranc
   const ops::Edit e = d.step(ops::setMathEquation(d.doc(), d.store.ids(), g, "hypot(a,b)"));
   CHECK(d.store.lastChanges().structural());
   MathInfo after = d.info(g);
-  CHECK(after.equation == "hypot(A, B)");
+  CHECK(after.equation == "hypot(a, b)");  // (BR21.C: as typed, never capitalised)
   CHECK(after.roles.sides[0].in == before.roles.sides[0].in);
   CHECK(after.roles.sides[1].in == before.roles.sides[1].in);
   CHECK(after.roles.sides[0].value == before.roles.sides[0].value);

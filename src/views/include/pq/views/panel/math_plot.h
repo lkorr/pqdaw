@@ -60,6 +60,10 @@ struct MathPlotState {
   std::vector<double> h;
   bool decayed = false, stems = false;
   uint32_t steps = 0;
+  // BR21.C: the samples the window shows (the wheel's zoom; the automatic length h.size() by default) and the traced
+  // waveform drawn through the stems (kTracePerSample = 8 points per sample from sample 0; empty without stems).
+  size_t shown = 0;
+  std::vector<double> trace;
   // MX.24: the static view's fixed range (±range on both axes) and its zoom chips (− + ±R; element units, at the first
   // paint).
   double range = 1.0;
