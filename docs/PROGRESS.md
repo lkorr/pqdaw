@@ -3321,3 +3321,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_views PU.1 cases incl. real-dispatch (mode tabs, fold, lit); -Affected 114/115 (pqdaw_idle_shell load flake, passed alone).
 - Perf / CPU-efficiency check: no DSP change; glyphs few segments on repaint, no allocation; lit check 2 controls per frame.
 - Notes/blockers: goldens phaser-panel re-recorded, 5 new; not checked live.
+
+## 2026-12-21 · PU.2 · task/PU.2-modulation-panels (3607dd48)
+- Did: envelopeFold helper shared by Phaser + Auto Filter (Envelope / sidechain folded, lit, fit; Auto Filter 392 → 376 folded, LFO moved up). Chorus: Vibrato hides Dry/Wet, Ø button, icons. Auto Pan: Ø, Stereo Phase icon. Convolution: Low/High Cut, Width icons. EQ Three, Delay, Reverb, Stereo Imager, LFO skipped (no mode-branched knobs, no set-once section).
+- Verified: test_stock_panels + test_convolution_face 18/18 incl. real-dispatch Auto Filter fold/lit + Chorus Vibrato; -Affected all pass except pq_tests_audio "engine asleep" timing under load (passed solo).
+- Perf / CPU-efficiency check: panel data only.
+- Notes/blockers: goldens auto-filter-panel, auto-pan-panel, chorus-panel, convolution-face re-recorded; new auto-filter-panel-open, chorus-panel-vibrato. Not checked live.

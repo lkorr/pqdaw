@@ -1366,5 +1366,5 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 
 ## PU · Condensed module panels: mode-relevant controls, folded sidechains, live icons (user 2026-12-21; plan docs/plans/PU.md; decisions by the orchestrator, user away)
 - [x] **PU.1 👁 Phaser-Flanger panel: knobs per mode, Envelope / sidechain fold, general live knob icons** (w1) *(merged; knobs per mode, Envelope fold with lit indicator, glyph table pq/views/panel/glyphs.h: knob / toggle / tab icons; not checked live)*
-- [ ] **PU.2 👁 The same for modulation / space modules: Chorus, Auto Pan, Auto Filter, EQ Three, Delay, Reverb, Convolution, Imager, LFO** (w1, after PU.1)
+- [x] **PU.2 👁 The same for modulation / space modules: Chorus, Auto Pan, Auto Filter, EQ Three, Delay, Reverb, Convolution, Imager, LFO** (w1, after PU.1) *(merged; Auto Filter Envelope fold (shared envelopeFold), Chorus Vibrato hides Dry/Wet, icons on Chorus / Auto Pan / Auto Filter / Convolution; EQ Three, Delay, Reverb, Imager, LFO: nothing applied; not checked live)*
 - [ ] **PU.3 👁 The same for dynamics / drive modules: Compressor, Limiter, Envelope Follower, Saturator, Transient, Utility, Wavetable** (w2, after PU.1)
