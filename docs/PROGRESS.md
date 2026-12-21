@@ -3357,3 +3357,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: document math tests pass (exe run directly; build.ps1 run fails only test_meta_wavetable.cpp:117 20 ms save+load timing on the loaded machine, untouched code); views 1619/1620 then the failing case fixed (test_ortho_cables + test_math_face 81/81); playback math/trace 15/15; goldens math-program-face-1x/2x (G → g).
 - Perf: parser + trace UI-thread on change only; lowering/engine untouched.
 - Notes: Q?-BR21.C-a (unassigned single letters stay input jacks); not checked live.
+
+## 2026-12-21 · BR21.G · task/BR21.G-sidechain-cable (merged)
+- Did: sidechain Source picker lists this chain's earlier points (Pre FX, each earlier block), later/off-path refused; same-chain sidechain is an ordinary forward wire; jack on every sidechain fold header (Compressor, Envelope Follower, Transient Detector, Phaser / Auto Filter Envelope), a dropped cable = one undo step + Sidechain On.
+- Verified: pq_tests_document 582/582; views: help audit + transient + stock panels 25/25 after fixes (full tier not re-run); playback compressor/EF/sidechain 20/20 incl. new render (ducks 27.2 dB from an earlier tap); 11 panel goldens re-recorded (jack only).
+- Perf: own-chain lookup is one path walk on edits / picker open; audio thread untouched.
+- Notes: removing a hand-drawn sidechain cable leaves Sidechain On (silence); not checked live.
