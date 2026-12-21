@@ -3339,3 +3339,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_views default tier pass (1618 cases), pq_tests_document pass; new tests via real dispatch.
 - Perf: voice taps only in voice contexts, one relaxed load/block unwatched; plot ≤ 16×128, no alloc per read.
 - Notes: summed trace tap still runs alongside; no focus-voice highlight; not checked live.
+
+## 2026-12-21 · BR21.F · task/BR21.F-tuning-window (merged)
+- Did: MOS wheel → ui::FloatingWindow (outside clicks keep it, move/resize, "–" folds to the circle); Generator slider MIDI-learnable / automatable (discrete choices click-only); MIDI-learn ±10 % fix in ProjectLink: route rebuild on every tuning write dropped each mapping's last-written value so Pickup re-armed behind the audio thread — kept across rebuilds, compared by value; open undo gesture on a no-move circle drag fixed.
+- Verified: pq_tests_views default tier pass; pq_tests_playback test_midi_map + test_tuning_live 16/16; new CC 0…127 sweep tests (re-arm counter 15–18 → 0); goldens mos-wheel-popover(+1.5x) re-recorded (title bar only).
+- Perf: UI-thread only; no engine change.
+- Notes: Q?-BR21.F-a (Pickup default kept); not checked live.
