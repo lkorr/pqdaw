@@ -16,6 +16,7 @@
 #include "pq/document/devices.h"
 #include "pq/document/edit_ops.h"
 #include "pq/document/instrument_groups.h"
+#include "pq/document/lanes.h"
 #include "pq/document/lower.h"
 #include "pq/document/main_path.h"
 #include "pq/document/meta.h"
@@ -486,4 +487,43 @@ TEST_CASE("wire laws (MD.5): the Phase Accumulator's Out is a 0 … 1 source —
   const DepthMap m = depthMap(declaredRange(d.doc(), *made), made->bipolar);
   CHECK(m.scale == 1.0);
   CHECK(m.offset == 0.0);
+}
+
+// BR20.B (ticket 2026-12-20_13-16-44, fixture tests/app/fixtures/br20b_lane_knob): Basic Synth In → a Matrix (8 lanes)
+// → the Phase Accumulator's Frequency knob. The Matrix passes the note's Hz on, but its output's range is not declared
+// a pitch: normalised as ±1, the default depth threw the knob to 20 kHz. A new such cable starts at depth 0; a declared
+// pitch (the In itself) keeps the keytracking law; a source that carries no Hz keeps the default depth. The Phase
+// Accumulator, reached by that lane cable on a control, is on the 8 lanes (its controls get lane tabs).
+TEST_CASE("BR20.B: a note's Hz passed on by a Matrix onto a knob starts at depth 0; the module it reaches on a control "
+          "is on the lane cable") {
+  auto r = loadProject(std::string(PQ_TEST_DATA_DIR) + "/app/fixtures/br20b_lane_knob");
+  REQUIRE_MESSAGE(r.ok(), (r.ok() ? std::string() : r.error().message));
+  const Project& p = *r->project;
+  constexpr DeviceId kSynth{5}, kPhaseAcc{6}, kFrequency{7}, kMatrix{46}, kAmplitude{9};
+  // The lane cable onto Frequency (wire 306) puts the Phase Accumulator on 8 lanes: Frequency has 8 lane tabs.
+  const LaneWidths widths = laneWidths(p);
+  CHECK(widths.onOf(kPhaseAcc) == 8);
+  const DeviceLoc f = findDevice(p, kFrequency);
+  REQUIRE(f.device != nullptr);
+  CHECK(laneTabsWidth(widths, f.list(), *f.device) == 8);
+  auto made = [&](DeviceId from, std::string port) {
+    Wire w;
+    w.from = from;
+    w.port = std::move(port);
+    w.to = kFrequency;
+    w.param = std::string(kValueParam);
+    defaultLaw(p, w);
+    return w;
+  };
+  const Wire viaMatrix = made(kMatrix, std::string(kMainPort));
+  CHECK(carriesNoteHz(p, viaMatrix));
+  CHECK(viaMatrix.law == WireLaw::Depth);
+  CHECK(viaMatrix.amount == 0.0);
+  CHECK(viaMatrix.bipolar);
+  const Wire fromIn = made(kSynth, std::string(kGroupInPort));  // BR.AL: a pitch, keytracking
+  CHECK(declaredRange(p, fromIn).pitch);
+  CHECK(fromIn.amount == kDefaultWireAmount);
+  const Wire knob = made(kAmplitude, std::string(kValueOutput));  // a value block: no Hz
+  CHECK_FALSE(carriesNoteHz(p, knob));
+  CHECK(knob.amount == kDefaultWireAmount);
 }

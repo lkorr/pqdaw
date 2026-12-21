@@ -3303,3 +3303,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Goldens: new theme-mixed-cream-ribbon(-group); re-recorded display-prefs, theme-cream-board-display-prefs (new rows only).
 - Perf / CPU-efficiency check: theme combined only when the choice changes; nothing per frame.
 - Notes/blockers: not checked live; the prefs golden scene shows "Slate" in the Cream render (pre-existing: scene switches theme after the window is built).
+
+## 2026-12-20 · BR20.B · task/BR20.B-lane-ui-phase-acc (a166977c)
+- Did: lanes.cpp LaneWidths::on: a group reached by a lane cable on a control inside it (mono / stereo main input, that width on its Out) is on the cable, so the Phase Accumulator gets lane tabs, Spread column and dots (no special case). wire_depth carriesNoteHz + defaultLaw: a note's Hz passed on (Matrix, Lanes, Math) onto a knob starts at depth 0; straight from In keeps BR.AL keytracking. Matrix hover help + kMatrixPitchHint status point to Lanes + a Spread on Pitch.
+- Verified: pq_tests_document 1/1, pq_tests_playback 4/4 shards (new "BR20.B: unison": In → Lanes 8 → Phase Accumulator + Spread on Pitch, per-lane Hz exact, under RtScope), pq_tests_views 1/1 (real-dispatch lane tabs) after rebase.
+- Perf / CPU-efficiency check: document / view only; one pass over wires, carriesNoteHz on wire creation only.
+- Notes/blockers: Q?-BR20.B-a (depth 0 on every knob, not just Hz knobs). Not checked live.

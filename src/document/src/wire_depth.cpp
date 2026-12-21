@@ -4,6 +4,7 @@
 #include <cmath>
 #include <optional>
 #include <string_view>
+#include <vector>
 
 #include "pq/document/instrument_groups.h"
 #include "pq/meta/registry.h"
@@ -181,6 +182,34 @@ bool knobTarget(const Project& p, const Wire& w) {
   return true;  // a patch's or a plugin's param (an input of a user patch: the lowering adds it raw)
 }
 
+bool carriesNoteHz(const Project& p, const Wire& w) {
+  if (w.fromNoteSource()) {
+    const NoteOutput* o = w.port.empty() ? nullptr : findNoteOutput(w.port);
+    return o != nullptr && o->pitch;
+  }
+  if (w.fromMixerOut()) return false;
+  // Upstream over signal paths, every block visited once (a Matrix holds ~100 blocks).
+  std::vector<uint64_t> seen;
+  auto hz = [&](auto&& self, DeviceId id, std::string_view port) -> bool {
+    const uint64_t key = (uint64_t{id.value} << 1) | (port == kGroupInPort ? 1u : 0u);
+    if (std::find(seen.begin(), seen.end(), key) != seen.end() || seen.size() > 1024) return false;
+    seen.push_back(key);
+    const Device* d = findDevice(p, id).device;
+    if (d == nullptr) return false;
+    const bool group = isGroupDevice(*d);
+    if (!group && !isAtomDevice(*d)) return false;  // a knob, an engine, a plugin: not the note's Hz passed on
+    if (group && port == kGroupInPort && isInstrumentGroup(p, id)) return true;
+    for (const Wire& x : wiresOf(p)) {
+      if (x.toMixer() || x.toRecordInput() || x.to != id || x.fromMixerOut()) continue;
+      // (a group's In: what reaches its main input; its output: what reaches its Out terminal)
+      if (group && x.param != (port == kGroupInPort ? kMainPort : kGroupOutPort)) continue;
+      if (x.fromNoteSource() ? carriesNoteHz(p, x) : self(self, x.from, x.port)) return true;
+    }
+    return false;
+  };
+  return hz(hz, w.from, w.port);
+}
+
 void defaultLaw(const Project& p, Wire& w) {
   w.law = WireLaw::Raw;
   w.amount = 1.0;
@@ -190,6 +219,13 @@ void defaultLaw(const Project& p, Wire& w) {
   w.law = WireLaw::Depth;
   w.amount = kDefaultWireAmount;
   w.bipolar = r.bipolar();
+  // BR20.B: the note's Hz passed on by blocks whose range is not declared a pitch (a Matrix, Lanes, a Math module) would
+  // be normalised as ±1 — 261 Hz is far outside it, so any depth throws the knob to its end. Such a cable starts at
+  // depth 0 (the knob stays where it is) until the user sets it (QUESTIONS Q?-BR20.B-a).
+  if (!r.pitch && carriesNoteHz(p, w)) {
+    w.amount = 0.0;
+    w.bipolar = true;
+  }
 }
 
 }  // namespace pq::doc

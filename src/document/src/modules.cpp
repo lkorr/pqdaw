@@ -163,7 +163,8 @@ constexpr std::array<ModuleInfo, 50> kModules = {{
      "Mixes the lanes of a lane cable into each other without changing their energy (an orthogonal matrix at every "
      "setting), so a feedback loop through it never gains: Mix 0 keeps the lanes apart, Mix 1 is the Hadamard matrix. "
      "Stages adds short per-lane delays between mixes (Smear): a dense diffuser. Guard is a soft clip that is exactly "
-     "linear up to ±1. Open it to see the stages and patch between them."},
+     "linear up to ±1. Open it to see the stages and patch between them. It is not a splitter: a note's pitch through it "
+     "is mixed and clipped, not copied — to play a note on N lanes (unison) use Lanes, then spread a control per lane."},
     // FD.6 (docs/plans/FD.md).
     {ModuleKind::Reverb, "reverb", "Reverb",
      "A reverb built from the lane modules: the input is smeared over 8 lanes (a Matrix), which circulate through "

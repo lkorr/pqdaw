@@ -1223,3 +1223,27 @@ TEST_CASE("render: lane-values-number-range — an EQ on 8 lanes, Band 1's Frequ
   REQUIRE(r.u.d.enableGpu().ok());
   checkImage("lane-values-number-range", r.shot());
 }
+
+TEST_CASE("BR20.B (ticket 2026-12-20_13-16-44): a lane cable onto a Phase Accumulator's Frequency knob gives the module "
+          "the lane UI (tabs on its controls); a lane tab click shows that lane's page") {
+  Ui u;
+  const doc::DeviceId sp = u.place(u.spot(0, 0), "spread", "Spread");
+  const doc::DeviceId pa = u.place(u.spot(1, 0), "phase accumulator", "Phase Accumulator");
+  const doc::DeviceId freq = test_blocks::member(*u.ctx.doc(), pa, "Frequency");
+  REQUIRE(freq.valid());
+  {
+    doc::Wire w;
+    w.id = u.ctx.store().ids().wire();
+    w.from = sp;
+    w.to = freq;
+    w.param = std::string(doc::kValueParam);
+    REQUIRE(u.ctx.store().dispatch(doc::AddWire{w}).ok());
+  }
+  settle(u);
+  CHECK(u.node(pa).maskLanes == 8);
+  Rect r{};
+  REQUIRE(u.view().canvas().laneTabRect(u.pp().nodeOf(pa), 3, r));
+  u.d.click(tabAt(u, pa, 3));
+  settle(u);
+  CHECK(tabOf(u, pa) == 3u);
+}
