@@ -3290,3 +3290,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_views default tier after rebase; new real-dispatch BR20.D test (Tab-place Math, type the equation, Enter, one undo step) floating at zoom 1 / 16 and in place at 16; it failed before the fix.
 - Perf / CPU-efficiency check: one multiply per face in faceUnder.
 - Notes/blockers: not checked live.
+
+## 2026-12-20 · BR20.A · task/BR20.A-math-note-hz (220935fc)
+- Did: lower.cpp groupReads + new outReads: a cable from a group's In to its own Out (Math X, `y = x`) means what the group's output reaches outside (atom → frequency, meta input → its reads, nested group / parent Out followed, bounded, memoised), so an instrument's In → Math → Phase Accumulator carries the note's Hz per voice unchanged. A note-less In cable keeps Inactive but gets WireRefusal::Notes: warning "!" + reason on hover / status (Q?-BR20.A-a).
+- Verified (worker, pre-rebase on cc159b31): document tests, playback exe 4/4 shards, pq_tests_views default tier; new tests/app/test_math_module.cpp BR20.A on the ticket topology (fixture br20a_math_hz: two notes an octave apart, per-lane Hz = note × B) and `y = x` == In straight in.
+- Perf / CPU-efficiency check: lowering only (memoised walk); no runtime cost.
+- Notes/blockers: not checked live.

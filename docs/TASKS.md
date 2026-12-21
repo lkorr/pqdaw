@@ -1358,7 +1358,7 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [x] **AL.3 .als: Simpler / Sampler, Drum Rack, racks + macros, VST3 by class id, device-parameter automation, PhaserNew, Delay** *(merged; Delay as Dry | Wet rack; Operator, VST2 / AU, M4L reported; Q?-AL.3-a)*
 
 ## BR20 · Bug batch 2026-12-20 (plan docs/plans/BR20.md; lanes w1 A → B, w2 C → D → E)
-- [ ] **BR20.A Math between an instrument's In and a Phase Accumulator passes the note's Hz through, per voice (groupReads follows an In → Out pass-through); a refused notes cable shows "!"** (tickets 13-23-44, 13-29-22)
+- [x] **BR20.A Math between an instrument's In and a Phase Accumulator passes the note's Hz through, per voice (groupReads follows an In → Out pass-through); a refused notes cable shows "!"** (tickets 13-23-44, 13-29-22) *(merged; outReads follows a group's In → own Out to what its output feeds; note-less In cables get a warning "!" + hover reason (Q?-BR20.A-a))*
 - [ ] **BR20.B Lane cable onto a Phase Accumulator: lane UI (tabs, Spread column) on any group module a lane cable reaches; a Hz cable onto a Hz knob defaults sanely; Matrix ≠ splitter hint** 👁 (ticket 13-16-44)
 - [x] **BR20.C One context menu at a time; a click outside closes it (floating Circuit window)** (ticket 13-20-41) *(merged d23d959b; earlier popups hit-blocked while a menu is open; right press outside replaces the menu)*
 - [x] **BR20.D Text fields (Math equation) editable in the floating Circuit window** (ticket 13-22-02) *(merged; real cause: a block spawned at deep zoom (scale 1/zoom < 0.25) counted as a control-less miniature; miniature now = drawn small (scale × zoom < 0.25))*
