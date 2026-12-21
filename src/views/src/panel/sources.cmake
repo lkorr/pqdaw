@@ -2,6 +2,7 @@
 # element tile cache, the group inspector's panel, the PanelHost widget), the document's panel target.
 set(PQ_VIEWS_PANEL_SOURCES
   src/panel/elements.cpp
+  src/panel/glyphs.cpp  # PU.1: the live glyphs (knob / toggle icons, tab icons)
   src/panel/curve_element.cpp
   src/panel/rich_elements.cpp  # GU.5b: dial, arc, orbit
   src/panel/embed_element.cpp  # GU.6: an embedded child panel

@@ -717,6 +717,7 @@ constexpr std::array<std::string_view, 4> kPointers = {"arc", "pie", "dot", "lin
 constexpr std::array<std::string_view, 4> kReadouts = {"below", "above", "inside", "none"};
 constexpr std::array<std::string_view, 3> kOrient = {"auto", "horizontal", "vertical"};
 constexpr std::array<std::string_view, 2> kHandles = {"bar", "dot"};
+constexpr std::array<std::string_view, 2> kIconPos = {"foot", "label"};  // PU.1 (knob)
 constexpr std::array<std::string_view, 2> kToggleLooks = {"switch", "button"};
 constexpr std::array<std::string_view, 2> kBeyond = {"last", "first"};  // SM.17 (tabs)
 constexpr std::array<std::string_view, 5> kShapes = {"rect", "round", "circle", "line", "ellipse"};  // SM.9: ellipse
@@ -738,6 +739,10 @@ public:
       {"readout", StyleSpec::Type::Choice, 0, "below", kReadouts},
       {"label", StyleSpec::Type::Text, 0, ""},
       {"items", StyleSpec::Type::Text, 0, ""},  // LF.1: the readout names the steps ("1/16|1/8|…")
+      // PU.1: a live glyph (paintGlyph) drawn at the knob's value: "foot" in the gap under the dial, "label" before the
+      // label.
+      {"icon", StyleSpec::Type::Choice, 0, "none", kGlyphNames},
+      {"iconpos", StyleSpec::Type::Choice, 0, "foot", kIconPos},
   };
 
   bool interactive() const noexcept override { return true; }
@@ -801,7 +806,23 @@ public:
     if (binding() != nullptr && g.r >= 8.0f && !env.ghost)
       if (const BoundInfo& bi = t.info(*binding()); bi.curveSwitched) paintCurveGlyph(p, g, bi.curve, th);
     const std::string& label = labelText(t);
-    if (!label.empty()) p.text({desc_.w * 0.5f, g.labelY}, label, kLabelPx, th.face.ink);
+    // PU.1: the live glyph at the value (in the dial's foot, or before the label).
+    const std::string_view icon = txt("icon", "none");
+    const bool iconLabel = icon != "none" && txt("iconpos", "foot") == "label" && g.labelY > 0.0f;
+    if (icon != "none" && !iconLabel && g.r >= 6.0f && !env.ghost) {
+      const float gw = g.r * 1.1f, gh = g.r * 0.5f, gy = g.c.y + g.r * 0.93f;
+      paintGlyph(p, icon, {g.c.x - gw * 0.5f, gy - gh * 0.5f, g.c.x + gw * 0.5f, gy + gh * 0.5f}, ui::mulAlpha(th.face.ink, 0.85f),
+                 static_cast<float>(v), 1.0f);
+    }
+    if (iconLabel) {
+      const float gh = 6.0f, gw = 11.0f, tw = label.empty() ? 0.0f : p.textWidth(label, kLabelPx);
+      const float x0 = std::max(0.5f, (desc_.w - gw - 2.0f - tw) * 0.5f);
+      if (!env.ghost)
+        paintGlyph(p, icon, {x0, g.labelY - gh * 0.5f, x0 + gw, g.labelY + gh * 0.5f}, ui::mulAlpha(th.face.ink, 0.85f), static_cast<float>(v), 1.0f);
+      if (!label.empty()) p.textAligned({x0 + gw + 2.0f, g.labelY}, label, kLabelPx, th.face.ink, 0.0f);
+    } else if (!label.empty()) {
+      p.text({desc_.w * 0.5f, g.labelY}, label, kLabelPx, th.face.ink);
+    }
     if (typing_) {  // GU.13: the type-in over the readout
       const float y = g.readoutY > 0.0f ? g.readoutY : g.c.y;
       const Rect box{1.0f, y - 5.5f, desc_.w - 1.0f, y + 5.5f};
@@ -1517,10 +1538,13 @@ public:
       {"look", StyleSpec::Type::Choice, 0, "switch", kToggleLooks},
       {"colour", StyleSpec::Type::Token, 0, "value"},
       {"text", StyleSpec::Type::Text, 0, ""},
+      // PU.1: a glyph (paintGlyph at 1 on / 0 off) before the text; a button whose text is "-" shows the glyph alone.
+      {"icon", StyleSpec::Type::Choice, 0, "none", kGlyphNames},
   };
   static constexpr StyleSpec kButtonStyle[] = {
       {"colour", StyleSpec::Type::Token, 0, "value"},
       {"text", StyleSpec::Type::Text, 0, ""},
+      {"icon", StyleSpec::Type::Choice, 0, "none", kGlyphNames},  // PU.1
   };
   // bug-mod-ghost: a ghost only while the modulation has it in the other state (on / off): the same state drawn again
   // would only dim its label.
@@ -1547,6 +1571,13 @@ public:
     const Rgba accent = ok ? colour(th, "colour", "value", th.face.value) : ui::lerp(th.face.track, th.face.value, 0.35f);
     std::string label(txt("text", ""));
     if (label.empty()) label = labelText(t);
+    const std::string_view icon = txt("icon", "none");
+    if (label == "-" && icon != "none") label.clear();
+    // PU.1: the glyph's box (h high, about 2:1) at x
+    auto glyphAt = [&](float x, float cy, Rgba ink) {
+      const float gh = std::clamp(desc_.h - 7.0f, 5.0f, 9.0f), gw = std::min(gh * 1.6f, desc_.w - 4.0f);
+      return paintGlyph(p, icon, {x, cy - gh * 0.5f, x + gw, cy + gh * 0.5f}, ink, on ? 1.0f : 0.0f) ? gw : 0.0f;
+    };
     if (switchLook()) {
       const Rect s = pill();
       const float rr = (s.y1 - s.y0) * 0.5f;
@@ -1554,7 +1585,18 @@ public:
       if (env.hovered) outlineRect(p, s, rr, 1.0f, th.face.hover);
       const float cx = on ? s.x1 - rr : s.x0 + rr;
       p.disc({cx, (s.y0 + s.y1) * 0.5f}, rr - 1.5f, th.face.handle);
-      if (!label.empty()) p.textAligned({s.x1 + 4.0f, (s.y0 + s.y1) * 0.5f}, label, kLabelPx, th.face.ink, 0.0f);
+      const float gw = icon != "none" && !env.ghost ? glyphAt(s.x1 + 4.0f, (s.y0 + s.y1) * 0.5f, th.face.ink) : 0.0f;
+      if (!label.empty()) p.textAligned({s.x1 + 4.0f + (gw > 0.0f ? gw + 3.0f : 0.0f), (s.y0 + s.y1) * 0.5f}, label, kLabelPx, th.face.ink, 0.0f);
+    } else if (icon != "none") {
+      const Rect r{0.5f, 0.5f, desc_.w - 0.5f, desc_.h - 0.5f};
+      if (on) p.roundedRect(r, 3.5f, accent);
+      if (env.hovered) outlineRect(p, r, 3.5f, 1.0f, th.face.hover);
+      const Rgba ink = on ? th.face.body : th.face.ink;
+      const float gh = std::clamp(desc_.h - 7.0f, 5.0f, 9.0f), gw = std::min(gh * 1.6f, desc_.w - 4.0f);
+      const float tw = label.empty() ? 0.0f : p.textWidth(label, kLabelPx) + 3.0f;
+      const float x0 = std::max(2.0f, (desc_.w - gw - tw) * 0.5f);
+      if (!env.ghost) glyphAt(x0, desc_.h * 0.5f, ink);
+      if (!label.empty()) p.textAligned({x0 + gw + 3.0f, desc_.h * 0.5f}, label, kLabelPx, ink, 0.0f);
     } else {
       const Rect r{0.5f, 0.5f, desc_.w - 0.5f, desc_.h - 0.5f};
       if (on) {
@@ -2010,7 +2052,30 @@ public:
       {"open", StyleSpec::Type::Number, 1.0, {}, {}, 0.0, 1.0},  // the default (until the user folds it)
       {"size", StyleSpec::Type::Number, 8.0, {}, {}, 3.0, 64.0},
       {"colour", StyleSpec::Type::Token, 0, "ink"},
+      // PU.1: the INDICATOR — element ids ("12|17") whose value, when not zero in its units (an amount off its detent, a
+      // switch on), lights a dot beside the title while the section is folded: nothing folded away changes the sound
+      // unseen.
+      {"lit", StyleSpec::Type::Text, 0, ""},
   };
+  void linkPeers(std::span<const std::unique_ptr<Element>> all) override {
+    peers_.clear();
+    for (const std::string& s : splitItems(txt("lit", ""))) {
+      uint32_t id = 0;
+      if (std::from_chars(s.data(), s.data() + s.size(), id).ec != std::errc{} || id == 0) continue;
+      for (const std::unique_ptr<Element>& e : all)
+        if (e->id() == id && e.get() != this) peers_.push_back(e.get());
+    }
+  }
+  // PU.1: whether a "lit" peer's value is not zero now.
+  bool lit(const PanelTarget& t) const {
+    for (const Element* e : peers_) {
+      const doc::Binding* b = e->binding();
+      if (b == nullptr) continue;
+      const BoundInfo& i = t.info(*b);
+      if (i.valid && std::fabs(dsp::evalCurve(i.curve, t.position(*b))) > 1e-6) return true;
+    }
+    return false;
+  }
   bool open(const PanelTarget& t) const { return t.foldOpen(desc_.id).value_or(doc::foldOpenByDefault(desc_)); }
   bool band() const noexcept { return txt("look", "header") == "band"; }
   bool interactive() const noexcept override { return !band(); }
@@ -2032,6 +2097,7 @@ public:
       if (env.hovered) p.roundedRect({0.5f, 0.5f, desc_.w - 0.5f, desc_.h - 0.5f}, 3.0f, ui::mulAlpha(th.face.hover, 0.45f));
       const Vec2 pts[3] = {{cx - s, cy - dy}, {cx, cy + dy}, {cx + s, cy - dy}};
       p.polyline(pts, 1.3f, ui::mulAlpha(ink, env.hovered ? 1.0f : 0.8f));
+      if (!o && lit(*env.target)) litDot(p, th, {cx + s + 3.5f, cy});  // PU.1
       return;
     }
     const float px = static_cast<float>(std::clamp(num("size", 8.0), 3.0, 64.0));
@@ -2040,9 +2106,14 @@ public:
     const Rgba ink = colour(th, "colour", "ink", th.face.ink);
     if (o) p.triangle({cx - s, cy - s * 0.55f}, {cx + s, cy - s * 0.55f}, {cx, cy + s * 0.65f}, ink);
     else p.triangle({cx - s * 0.55f, cy - s}, {cx + s * 0.65f, cy}, {cx - s * 0.55f, cy + s}, ink);
-    p.textAligned({cx + s + 4.0f, cy}, txt("title", "Section"), px, ink, 0.0f);
+    const std::string_view title = txt("title", "Section");
+    p.textAligned({cx + s + 4.0f, cy}, title, px, ink, 0.0f);
+    if (!o && lit(*env.target)) litDot(p, th, {cx + s + 4.0f + p.textWidth(title, px) + 5.0f, cy});  // PU.1
   }
-  uint64_t liveKey(const PanelTarget& t) const override { return mix(0x464F4C44ull, open(t) ? 1u : 2u); }
+  uint64_t liveKey(const PanelTarget& t) const override {
+    const bool o = open(t);
+    return mix(0x464F4C44ull, (o ? 1u : 2u) | (!o && lit(t) ? 4u : 0u));
+  }
   bool onPointer(const FacePointer& e, PanelTarget& t) override {
     if (e.kind != FacePointer::Kind::Down || e.button != ui::PointerButton::Left) return false;
     t.setFoldOpen(desc_.id, !open(t));
@@ -2057,56 +2128,32 @@ public:
     }
     title = std::string(txt("title", "Section"));
     body = open(t) ? "Click to fold the section." : "Click to unfold the section.";
+    if (!open(t) && lit(t)) body += " The lit dot: a control in it is on.";  // PU.1
   }
+
+private:
+  // PU.1: the indicator, a small glowing dot in the value colour.
+  static void litDot(ui::FacePainter& p, const ui::Theme& th, Vec2 c) {
+    p.disc(c, 3.2f, ui::mulAlpha(th.face.value, 0.3f));
+    p.disc(c, 2.0f, th.face.value);
+  }
+  std::vector<const Element*> peers_;  // PU.1: the "lit" elements (linkPeers)
 };
 
 // ---- tabs ---------------------------------------------------------------------------------------------------------
 
-constexpr std::array<std::string_view, 2> kTabLooks = {"text", "icons"};  // LF.1
+// LF.1: "icons" (the glyph alone; an item without one: its text); PU.1: "both" (the glyph, then the name).
+constexpr std::array<std::string_view, 3> kTabLooks = {"text", "icons", "both"};
 
-// LF.1: the glyph named `name` in cell `c` (the LFO's shapes as they come out at Phase 0: one cycle; "note": ♪). False:
-// no such glyph (the caller writes the text).
-bool tabGlyph(ui::FacePainter& p, std::string_view name, const Rect& c, Rgba ink) {
+// LF.1: the glyph named `name` in cell `c` (paintGlyph at kGlyphRest, about 2:1 and at most 8 high, centred). False:
+// no such glyph (the caller writes the text). PU.1: `left` puts it at the cell's left (look "both": the name follows).
+Rect tabGlyphBox(const Rect& c, bool left) noexcept {
   const float h = std::min(c.height() - 5.0f, 8.0f), w = std::min(c.width() - 6.0f, 2.2f * h);
-  const float x0 = (c.x0 + c.x1 - w) * 0.5f, cy = (c.y0 + c.y1) * 0.5f, a = h * 0.5f;
-  auto at = [&](float u, float v) { return Vec2{x0 + u * w, cy - v * a}; };
-  std::vector<Vec2> pts;
-  static constexpr float kRandom[] = {0.3f, -0.8f, 0.9f, -0.3f, 0.6f};
-  if (name == "sine") {
-    for (int i = 0; i <= 24; ++i) pts.push_back(at(i / 24.0f, std::sin(6.2831853f * i / 24.0f)));
-  } else if (name == "triangle") {
-    pts = {at(0, 0), at(0.25f, 1), at(0.75f, -1), at(1, 0)};
-  } else if (name == "saw up") {
-    pts = {at(0, 0), at(0.5f, 1), at(0.5f, -1), at(1, 0)};
-  } else if (name == "saw down") {
-    pts = {at(0, 0), at(0.5f, -1), at(0.5f, 1), at(1, 0)};
-  } else if (name == "square") {
-    pts = {at(0, 1), at(0.5f, 1), at(0.5f, -1), at(1, -1)};
-  } else if (name == "random") {
-    for (int i = 0; i < 5; ++i) {
-      pts.push_back(at(i / 5.0f, kRandom[i]));
-      pts.push_back(at((i + 1) / 5.0f, kRandom[i]));
-    }
-  } else if (name == "wander") {
-    for (int i = 0; i <= 20; ++i) {  // a smoothstep glide between the random values
-      const float u = i / 20.0f * 4.0f;
-      const int k = std::min(static_cast<int>(u), 3);
-      const float f = u - static_cast<float>(k), s = f * f * (3.0f - 2.0f * f);
-      pts.push_back(at(i / 20.0f, kRandom[k] + (kRandom[k + 1] - kRandom[k]) * s));
-    }
-  } else if (name == "note") {
-    const float r = h * 0.2f;
-    const Vec2 head{(c.x0 + c.x1) * 0.5f - r, cy + a - r};
-    p.disc(head, r, ink);
-    const Vec2 top{head.x + r - 0.4f, cy - a};
-    p.line({top.x, head.y}, top, 1.0f, ink);
-    p.line(top, {top.x + r * 1.6f, top.y + a * 0.6f}, 1.0f, ink);
-    return true;
-  } else {
-    return false;
-  }
-  p.polyline(pts, 1.1f, ink);
-  return true;
+  const float x0 = left ? c.x0 + 4.0f : (c.x0 + c.x1 - w) * 0.5f, cy = (c.y0 + c.y1) * 0.5f;
+  return {x0, cy - h * 0.5f, x0 + w, cy + h * 0.5f};
+}
+bool tabGlyph(ui::FacePainter& p, std::string_view name, const Rect& c, Rgba ink) {
+  return paintGlyph(p, name, tabGlyphBox(c, false), ink, kGlyphRest);
 }
 
 class Tabs final : public ValueElement {
@@ -2118,8 +2165,11 @@ public:
       {"default", StyleSpec::Type::Number, 0.0, {}, {}, 0.0, 64.0},
       // SM.17: what a stored value past the items shows as (items fewer than the binding's steps: see the menu).
       {"beyond", StyleSpec::Type::Choice, 0, "last", kBeyond},
-      // LF.1: "icons": an item naming a glyph (tabGlyph: the LFO's shapes, "note") is drawn as it, others as text.
+      // LF.1: "icons": an item naming a glyph (paintGlyph: the LFO's shapes, "note", …) is drawn as it, others as text.
+      // PU.1: "both": the glyph, the item's name beside it.
       {"look", StyleSpec::Type::Choice, 0, "text", kTabLooks},
+      // PU.1: the glyph of each item ("notches|comb|double"; "" or missing: the item's own name names it).
+      {"icons", StyleSpec::Type::Text, 0, ""},
   };
   explicit Tabs(doc::PanelElement d) : ValueElement(std::move(d)) { local_ = std::max(0.0, std::round(num("default", 0.0))); }
   // bug-mod-ghost: a ghost only while the modulation selects another tab.
@@ -2144,13 +2194,24 @@ public:
       if (k == sel) p.roundedRect(c, 3.0f, accent);
       else if (env.hovered && static_cast<int32_t>(k) == hoverCell_) outlineRect(p, c, 3.0f, 1.0f, th.face.hover);
       const Rgba ink = k == sel ? th.face.body : th.face.ink;
-      if (!icons() || !tabGlyph(p, it[k], c, ink)) p.text({(c.x0 + c.x1) * 0.5f, (c.y0 + c.y1) * 0.5f}, it[k], kLabelPx, ink);
+      const std::string_view g = glyphOf(it, k);
+      if (both()) {  // PU.1: the glyph, then the name (centred together)
+        const Rect box = tabGlyphBox(c, true);
+        const float tw = p.textWidth(it[k], kLabelPx), gw = box.width() + 3.0f;
+        const float x0 = std::max(c.x0 + 3.0f, (c.x0 + c.x1 - gw - tw) * 0.5f);
+        if (paintGlyph(p, g, {x0, box.y0, x0 + box.width(), box.y1}, ink, kGlyphRest))
+          p.textAligned({x0 + gw, (c.y0 + c.y1) * 0.5f}, it[k], kLabelPx, ink, 0.0f);
+        else
+          p.text({(c.x0 + c.x1) * 0.5f, (c.y0 + c.y1) * 0.5f}, it[k], kLabelPx, ink);
+      } else if (!icons() || !tabGlyph(p, g, c, ink)) {
+        p.text({(c.x0 + c.x1) * 0.5f, (c.y0 + c.y1) * 0.5f}, it[k], kLabelPx, ink);
+      }
     }
   }
   void describe(const PanelTarget& t, std::string& title, std::string& body) const override {
     ValueElement::describe(t, title, body);
     const std::vector<std::string> it = items();
-    if (icons() && hoverCell_ >= 0 && static_cast<size_t>(hoverCell_) < it.size()) {  // (an icon names itself)
+    if (icons() && !both() && hoverCell_ >= 0 && static_cast<size_t>(hoverCell_) < it.size()) {  // (an icon names itself)
       std::string name = it[static_cast<size_t>(hoverCell_)];
       for (size_t i = 0; i < name.size(); ++i)
         if (i == 0 || name[i - 1] == ' ') name[i] = static_cast<char>(std::toupper(static_cast<unsigned char>(name[i])));
@@ -2218,6 +2279,13 @@ private:
   }
   std::string hint() const override { return " Click a tab."; }
   bool icons() const noexcept { return txt("look", "text") == "icons"; }
+  bool both() const noexcept { return txt("look", "text") == "both"; }
+  // PU.1: item k's glyph: the "icons" field's k-th name, else the item's own.
+  std::string_view glyphOf(const std::vector<std::string>& it, size_t k) const {
+    glyphs_ = splitItems(txt("icons", ""));
+    return k < glyphs_.size() && !glyphs_[k].empty() ? std::string_view(glyphs_[k]) : std::string_view(it[k]);
+  }
+  mutable std::vector<std::string> glyphs_;
   double local_ = 0.0;
   double shownSel_ = 0.0;  // bug-mod-ghost: the tab the solid pass drew
   int32_t hoverCell_ = -1;

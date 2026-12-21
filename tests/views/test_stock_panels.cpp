@@ -4,6 +4,7 @@
 // Every element binds a block of its group (bindingsProblem says nothing).
 #include <doctest/doctest.h>
 
+#include <cmath>
 #include <memory>
 #include <string>
 
@@ -13,6 +14,7 @@
 #include "pq/document/modules.h"
 #include "pq/document/panel.h"
 #include "pq/views/panel/element.h"
+#include "pq/views/panel/glyphs.h"
 #include "pq/ui/image.h"
 #include "pq/ui/test_driver.h"
 #include "pq/views/fake_transport.h"
@@ -200,8 +202,199 @@ TEST_CASE("render: auto-pan-panel, auto-filter-panel (FX.1, 2x)") {
 
 // FX.2: Chorus-Ensemble and Phaser-Flanger (the LFO's panel embedded; the Phaser-Flanger also the Envelope Follower's
 // Attack / Release / sidechain) and EQ Three (three gains with kill buttons, the crossover frequencies, the slope chips).
-TEST_CASE("render: chorus-panel, phaser-panel, eq-three-panel (FX.2, 2x)") {
+TEST_CASE("render: chorus-panel, eq-three-panel (FX.2, 2x)") {
   checkImage("chorus-panel", presetPanelImage(doc::ModuleKind::ChorusEnsemble, true));
-  checkImage("phaser-panel", presetPanelImage(doc::ModuleKind::PhaserFlanger, true));
   checkImage("eq-three-panel", presetPanelImage(doc::ModuleKind::EqThree, true));
+}
+
+// PU.1 (docs/plans/PU.md): the Phaser-Flanger's condensed panel on an audio track, in a plain tree at 2x, the driver
+// following the panel's shown size (fit: the folded Envelope section taken out). Element ids are the builder's
+// (modules.cpp phaserFlangerBlocks): the mode tabs 2, Notches 3, Center 4, Spread 5, Feedback 6 / 9, Ø 7 / 10, Time 8,
+// the Envelope fold 17, Env Amount 18.
+namespace {
+
+constexpr uint32_t kPfTabs = 2, kPfNotches = 3, kPfCenter = 4, kPfFeedbackP = 6, kPfInvertP = 7, kPfTime = 8, kPfFeedbackF = 9,
+                   kPfInvertF = 10, kPfFold = 17, kPfEnvAmount = 18;
+
+struct PhaserRig {
+  FakeTransport port;
+  ViewContext ctx{port};
+  std::unique_ptr<TestDriver> d;
+  panel::PanelHost* host = nullptr;
+  doc::DeviceId g;
+  PhaserRig() {
+    ctx.setDeviceLibrary(&devLib());
+    doc::DocumentStore& st = ctx.store();
+    auto run = [&](const doc::ops::EditResult& e) {
+      REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+      REQUIRE(st.dispatch(e->command).ok());
+      return *e;
+    };
+    const doc::TrackId t = run(doc::ops::createTrack(*st.current(), st.ids(), doc::TrackKind::Audio, {}, "Keys")).tracks.at(0);
+    const doc::ModuleInfo* m = nullptr;
+    for (const doc::ModuleInfo& i : doc::moduleInfos())
+      if (i.kind == doc::ModuleKind::PhaserFlanger) m = &i;
+    REQUIRE(m != nullptr);
+    g = run(doc::ops::addDevice(*st.current(), st.ids(), t, std::string(doc::kModuleItemPrefix) + std::string(m->key),
+                                doc::DeviceKind::AudioEffect)).devices.at(0);
+    const doc::Device* gd = doc::findDevice(*ctx.doc(), g).device;
+    REQUIRE(gd != nullptr);
+    REQUIRE(gd->panel != nullptr);
+    CHECK(gd->panel->fit);
+    CHECK(doc::bindingsProblem(doc::findTrackPtr(*ctx.doc(), t)->devices, g, *gd->panel) == "");
+    d = std::make_unique<TestDriver>(static_cast<uint32_t>(gd->panel->width * 2.0f), static_cast<uint32_t>(gd->panel->height * 2.0f), 2.0f);
+    auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, g),
+                                                        panel::makeDocPanelTarget(ctx, g, [this]() -> Widget* { return host; }));
+    host = &d->setRoot<panel::PanelHost>("panel", std::move(face));
+    d->tree().layoutNow();
+    d->step();
+  }
+  ~PhaserRig() { d->tree().setRoot(std::make_unique<Widget>()); }
+  panel::GroupPanelFace& face() const { return static_cast<panel::GroupPanelFace&>(host->face()); }
+  size_t at(uint32_t id) const {
+    const int32_t i = face().indexOf(id);
+    REQUIRE(i >= 0);
+    return static_cast<size_t>(i);
+  }
+  bool shown(uint32_t id) const { return face().shown(at(id)); }
+  const panel::Element& el(uint32_t id) const { return face().element(at(id)); }
+  // A click at element-local point (fx, fy) of element `id` (fractions of its rect), through the host.
+  void click(uint32_t id, float fx, float fy) {
+    const Rect r = el(id).rect();
+    d->click(host->transform().map({r.x0 + fx * (r.x1 - r.x0), r.y0 + fy * (r.y1 - r.y0)}));
+    d->step();
+  }
+  void clickMode(int mode) { click(kPfTabs, (static_cast<float>(mode) + 0.5f) / 3.0f, 0.5f); }
+  int mode() const { return static_cast<int>(el(kPfTabs).selection(face().target()).value_or(-1.0)); }
+  Image render() {
+    face().sync();
+    const Vec2 s = face().worldSize();
+    d->resize(static_cast<uint32_t>(std::lround(s.x * 2.0f)), static_cast<uint32_t>(std::lround(s.y * 2.0f)), 2.0f);
+    d->tree().layoutNow();
+    REQUIRE(d->enableGpu().ok());
+    d->advance(0.1);
+    auto img = d->render();
+    REQUIRE_MESSAGE(img.ok(), (img.ok() ? "" : img.error().message));
+    return std::move(*img);
+  }
+};
+
+}  // namespace
+
+TEST_CASE("PU.1 Phaser-Flanger panel (real dispatch): the mode tabs show only the mode's knobs; the Envelope fold opens "
+          "(the panel grows, the sidechain shows) and its header lights while Env Amount is not 0") {
+  PhaserRig r;
+  const doc::DocumentStore& st = r.ctx.store();
+  // Phaser: Notches, Center, Spread, Feedback, Ø; no Time.
+  CHECK(r.mode() == 0);
+  for (const uint32_t id : {kPfNotches, kPfCenter, kPfFeedbackP, kPfInvertP}) CHECK(r.shown(id));
+  for (const uint32_t id : {kPfTime, kPfFeedbackF, kPfInvertF}) CHECK_FALSE(r.shown(id));
+  // Flanger: Time, Feedback, Ø packed left (Time in Notches' slot).
+  const size_t h0 = st.history().cursor();
+  r.clickMode(1);
+  CHECK(r.mode() == 1);
+  CHECK(st.history().cursor() == h0 + 1);
+  for (const uint32_t id : {kPfTime, kPfFeedbackF, kPfInvertF}) CHECK(r.shown(id));
+  for (const uint32_t id : {kPfNotches, kPfCenter, kPfFeedbackP, kPfInvertP}) CHECK_FALSE(r.shown(id));
+  CHECK(r.el(kPfTime).rect().x0 == doctest::Approx(r.el(kPfNotches).rect().x0));
+  // Doubler: Time alone (its comb has no feedback).
+  r.clickMode(2);
+  CHECK(r.mode() == 2);
+  CHECK(r.shown(kPfTime));
+  for (const uint32_t id : {kPfNotches, kPfFeedbackP, kPfFeedbackF, kPfInvertP, kPfInvertF}) CHECK_FALSE(r.shown(id));
+  // The Envelope section: folded by default (Env Amount and the sidechain hidden), fit takes it out.
+  r.face().sync();
+  const float folded = r.face().worldSize().y;
+  size_t source = 0;
+  for (size_t i = 0; i < r.face().elementCount(); ++i)
+    if (r.face().element(i).desc().kind == "cablesource") source = i;
+  REQUIRE(source != 0);
+  CHECK_FALSE(r.shown(kPfEnvAmount));
+  CHECK_FALSE(r.face().shown(source));
+  const uint64_t unlit = r.el(kPfFold).liveKey(r.face().target());
+  // A click on its header unfolds it (view state: no undo step); the panel grows by the section.
+  const size_t h1 = st.history().cursor();
+  r.click(kPfFold, 0.1f, 0.5f);
+  r.face().sync();
+  CHECK(r.face().worldSize().y > folded + 50.0f);
+  CHECK(r.shown(kPfEnvAmount));
+  CHECK(r.face().shown(source));
+  CHECK(st.history().cursor() == h1);
+  // Env Amount dragged up (one undo step), folded again: the header's indicator is lit (its live key moves).
+  const Rect k = r.el(kPfEnvAmount).rect();
+  const Vec2 c = r.host->transform().map({(k.x0 + k.x1) * 0.5f, (k.y0 + k.y1) * 0.5f});
+  r.d->drag(c, {c.x, c.y - 60.0f});
+  r.d->step();
+  CHECK(st.history().cursor() == h1 + 1);
+  r.click(kPfFold, 0.1f, 0.5f);
+  r.face().sync();
+  CHECK(r.face().worldSize().y == doctest::Approx(folded));
+  CHECK(r.el(kPfFold).liveKey(r.face().target()) != unlit);
+  // Back to 0 (a double-click resets the knob; open, reset, fold): unlit again.
+  r.click(kPfFold, 0.1f, 0.5f);
+  r.face().sync();
+  const Rect k2 = r.el(kPfEnvAmount).rect();
+  r.d->doubleClick(r.host->transform().map({(k2.x0 + k2.x1) * 0.5f, (k2.y0 + k2.y1) * 0.5f}));
+  r.d->step();
+  r.click(kPfFold, 0.1f, 0.5f);
+  r.face().sync();
+  CHECK(r.el(kPfFold).liveKey(r.face().target()) == unlit);
+}
+
+// PU.1: every live glyph (pq/views/panel/glyphs.h) at v 0, 0.5 and 1, one per row (scale 1, each glyph 44 × 18 px).
+namespace {
+class GlyphSheet final : public Widget {
+public:
+  GlyphSheet() : Widget("glyphs") {}
+  void paint(PaintContext& ctx) override {
+    const Rect r = rect().toRect();
+    ctx.dl.addRectFilled(r, rgba(22, 26, 30));
+    FacePainter p(ctx.dl, {{r.x0, r.y0}, 1.0f});
+    for (size_t i = 1; i < panel::kGlyphNames.size(); ++i) {
+      const float row = static_cast<float>((i - 1) % 17), col = static_cast<float>((i - 1) / 17);
+      for (int k = 0; k < 3; ++k) {
+        const float x = 8.0f + col * 180.0f + static_cast<float>(k) * 56.0f, y = 6.0f + row * 26.0f;
+        CHECK(panel::paintGlyph(p, panel::kGlyphNames[i], {x, y, x + 44.0f, y + 18.0f}, rgba(230, 232, 236), 0.5f * static_cast<float>(k), 1.3f));
+      }
+    }
+    CHECK_FALSE(panel::paintGlyph(p, "none", {0, 0, 10, 10}, rgba(255, 255, 255), 0.5f));
+    CHECK_FALSE(panel::paintGlyph(p, "no such glyph", {0, 0, 10, 10}, rgba(255, 255, 255), 0.5f));
+  }
+};
+}  // namespace
+
+TEST_CASE("render: panel-glyphs (PU.1: every live glyph at 0, 0.5, 1)") {
+  TestDriver d(364, 450, 1.0f);
+  d.setRoot<GlyphSheet>();
+  d.tree().layoutNow();
+  REQUIRE(d.enableGpu().ok());
+  d.advance(0.1);
+  auto img = d.render();
+  REQUIRE(img.ok());
+  checkImage("panel-glyphs", *img);
+  d.tree().setRoot(std::make_unique<Widget>());
+}
+
+// PU.1: the goldens — each mode folded, the Phaser open, and the header lit (Env Amount at +50 %, folded).
+TEST_CASE("render: phaser-panel (PU.1: phaser / flanger / doubler folded, phaser open, envelope lit; 2x)") {
+  {
+    PhaserRig r;
+    checkImage("phaser-panel", r.render());
+    r.clickMode(1);
+    checkImage("phaser-panel-flanger", r.render());
+    r.clickMode(2);
+    checkImage("phaser-panel-doubler", r.render());
+  }
+  {
+    PhaserRig r;
+    r.click(kPfFold, 0.1f, 0.5f);
+    checkImage("phaser-panel-open", r.render());
+  }
+  {
+    PhaserRig r;
+    const doc::Binding* env = r.el(kPfEnvAmount).desc().binding();
+    REQUIRE(env != nullptr);
+    r.face().target().setOnce(*env, 0.75, "test");
+    checkImage("phaser-panel-lit", r.render());
+  }
 }

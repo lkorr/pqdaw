@@ -2,6 +2,7 @@
 
 // GU.3: what the element kinds share (private to pq_views: elements.cpp, curve_element.cpp).
 
+#include <array>
 #include <bit>
 #include <memory>
 #include <span>
@@ -10,6 +11,7 @@
 #include <vector>
 
 #include "pq/views/panel/element.h"
+#include "pq/views/panel/glyphs.h"  // PU.1
 
 namespace pq::views::devices {
 class SpectrumFeed;
