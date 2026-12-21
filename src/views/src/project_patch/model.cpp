@@ -118,6 +118,10 @@ struct DocDerived {
   // the view state's folds they were made for (a fold toggled: made again). The outline made its bottom element.
   struct PanelGeo {
     const doc::Panel* panel = nullptr;
+    // BR21.B: a closed group's face panel (its panel with the strip), kept while its source panel and Mix block stay
+    doc::PanelPtr faceOf;  // (held: no address reused by another panel)
+    doc::DeviceId faceMix;
+    std::shared_ptr<const doc::Panel> face;
     std::vector<std::pair<uint32_t, bool>> folds;
     doc::FoldLayout layout;
     std::optional<FaceShape> shape;
@@ -1390,7 +1394,17 @@ struct Builder {
       if (g.hasPanel()) {  // GU.3: drawn as its panel (at the panel's size; its pins on the edges)
         c.mini.clear();
         c.miniWires.clear();
-        panelBlock(c, *g.panel, g.id, &t.devices);
+        // BR21.B: with the strip, as its face draws it (made once per panel / Mix block: panelBlock keys on its address)
+        DocDerived::PanelGeo& geo = derived->panelGeo[g.id.value];
+        const doc::Device* mix = doc::groupMixBlockOf(t, g.id);
+        const doc::DeviceId mixId = mix != nullptr ? mix->id : doc::DeviceId{};
+        if (!geo.face || geo.faceOf != g.panel || geo.faceMix != mixId) {
+          geo.face = std::make_shared<const doc::Panel>(doc::withStrip(*g.panel, g.id, mixId));
+          geo.faceOf = g.panel;
+          geo.faceMix = mixId;
+        }
+        const std::shared_ptr<const doc::Panel> face = geo.face;
+        panelBlock(c, *face, g.id, &t.devices);
       }
       c.circuit = area != nullptr;
       const uint32_t ci = addNode(scaled(std::move(c)));

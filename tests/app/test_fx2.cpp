@@ -148,10 +148,10 @@ TEST_CASE("FX.2 EQ Three: flat at 0 dB; a kill takes its band out; every kill: s
   }
 }
 
-TEST_CASE("FX.2 Chorus-Ensemble: Dry/Wet 0 is the input; Vibrato with Amount 0 is the input Delay late") {
+TEST_CASE("FX.2 Chorus-Ensemble: Mix 0 is the input; Vibrato with Amount 0 is the input Delay late") {
   {
     Rig r("chorus");
-    r.set("Dry/Wet", 0.0);
+    r.set("Mix", 0.0);  // (BR21.B: the strip's Mix)
     const std::vector<double> h = r.response();
     CHECK(h[0] == doctest::Approx(1.0).epsilon(1e-6));
     double rest = 0.0;
@@ -163,6 +163,7 @@ TEST_CASE("FX.2 Chorus-Ensemble: Dry/Wet 0 is the input; Vibrato with Amount 0 i
     r.set("Mode", 2.0);
     r.set("Amount", 0.0);
     r.set("Delay", 0.007);
+    r.set("Mix", 1.0);  // (BR21.B: Vibrato is the wet alone: the strip's Mix at 100 %)
     const std::vector<double> h = r.response();
     size_t at = 0;
     for (size_t i = 0; i < h.size(); ++i)

@@ -398,6 +398,7 @@ TEST_CASE("BR21.A (ticket 08-24-47): Chorus Delay and Flanger / Doubler Time sta
     r.set("Mode", 2.0);  // Vibrato: the tap alone
     r.set("Amount", 0.0);
     r.set("Delay", 0.0);
+    r.set("Mix", 1.0);  // (BR21.B: the wet alone)
     const golden::Channels out = dynamics_fixture::render(r.store.current(), 9600, false);
     size_t at = 0;
     for (size_t i = 0; i < out[0].size(); ++i)

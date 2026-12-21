@@ -378,7 +378,8 @@ bool growEmbeds(const doc::Panel& panel, doc::FoldLayout& f, const FoldState& fo
 doc::Panel valueKnobPanel(doc::DeviceId block, float w, float h);
 
 // The group's document panel: Device::panel of `group` in the current snapshot (null: none).
-GroupPanelFace::Source docPanelSource(ViewContext& ctx, doc::DeviceId group);
+// BR21.B: `strip` (every face but the panel editor's): the panel with the strip under it (doc::withStrip: Mix + OS).
+GroupPanelFace::Source docPanelSource(ViewContext& ctx, doc::DeviceId group, bool strip = true);
 // A PanelTarget on the document, for the panel of group `group`: bindings resolved through the context's device library
 // (a control: its param's label and curve — the device's own or the declared one —; a setting: the group's polyphony
 // specs, a patch's `real const`, a meta module's setting), edits through doc::ops in store gestures. `menuHost`: the

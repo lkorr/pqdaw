@@ -1108,6 +1108,15 @@ bool rangedValueBlock(const Device& d) noexcept;
 inline constexpr std::string_view kValueOffAtZeroSetting = "offAtZero";
 // Whether `d` is such a block whose knob now gives exactly 0 (its curve's output at its position).
 bool offAtZeroNow(const Device& d) noexcept;
+// BR21.B (lower.h "Group Mix"): a group's MIX — the dry / wet of the strip every group face shows (Mix bar + OS selector,
+// pq/document/panel.h "The strip") — is a value block DIRECTLY inside the group with the setting kGroupMixSetting = 1
+// (0 … 100 %, linear; a knob like any other: automatable, learnable, modulatable). At 100 % and undriven it lowers to
+// nothing; anywhere else the group's output is In (delayed to the group's latency) + Mix · (Out − In). A change that
+// crosses 100 % recompiles (structural, like an off-at-zero block at 0); any other is a param write. A group without one
+// (a source: no audio In) has no Mix (its strip shows OS only). makeGroupMixBlock builds one (groupMixCurve).
+inline constexpr std::string_view kGroupMixSetting = "groupMix";
+bool isGroupMixBlock(const Device& d) noexcept;
+bool groupMixFull(const Device& d) noexcept;  // a Mix block whose knob gives exactly 1 (100 %)
 std::string_view valuePatchText() noexcept;  // the patch every value block plays (devices.h valuePatch)
 
 // ---- Bus nodes (BR17.K; docs/plans/LX.md "BR17.K") ----------------------------------------------------------------
@@ -1386,6 +1395,8 @@ inline constexpr NoteOutput kNoteOutputs[] = {
 const NoteOutput* findNoteOutput(std::string_view port) noexcept;
 
 struct Track;
+// BR21.B ("kGroupMixSetting" above): group `group`'s Mix block in track `t` (active or not), or null.
+const Device* groupMixBlockOf(const Track& t, DeviceId group) noexcept;
 using TrackPtr = std::shared_ptr<const Track>;
 
 // ---- Note input (T6.1; docs/plans/M6.md "The two note worlds"; pq/document/input_map.h) -----------------------------

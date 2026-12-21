@@ -62,7 +62,9 @@ struct FxRig {
   }
   // Value block `name` of group `in` (the module by default) to `value` in its curve's units.
   void set(std::string_view name, double value, DeviceId in = {}) {
-    const DeviceId v = test_blocks::member(*store.current(), in.valid() ? in : mod, name);
+    // (BR21.B: "Mix" is the strip's — the module's Mix block —, not its Envelope Follower's sidechain Mix)
+    const Device* strip = name == "Mix" && !in.valid() ? groupMixBlockOf(*findDevice(*store.current(), mod).track, mod) : nullptr;
+    const DeviceId v = strip != nullptr ? strip->id : test_blocks::member(*store.current(), in.valid() ? in : mod, name);
     REQUIRE_MESSAGE(v.valid(), std::string(name));
     const dsp::Curve& c = *findDevice(*store.current(), v).device->curve(kValueParam);
     REQUIRE(store.dispatch(SetDeviceParam{v, std::string(kValueParam), dsp::curvePosition(c, dsp::curveOutput(c, value), 0.0)}).ok());
@@ -153,10 +155,10 @@ TEST_CASE("FX.1 Auto Filter: low pass 1 kHz 24 dB — 250 Hz passes, 4 kHz falls
   MESSAGE("4 kHz with the LFO held at +1, LFO Amount 100 %: " << opened << " dB");
   CHECK(opened > -3.0);
   FxRig dry("auto_filter", 4000.0, 0.5);
-  dry.set("Dry/Wet", 0.0);
+  dry.set("Mix", 0.0);  // (BR21.B: the strip's Mix)
   const golden::Channels o = dry.out(static_cast<uint32_t>(kSettle + 4800));
   FxRig ref("auto_filter", 4000.0, 0.5);
-  ref.set("Dry/Wet", 0.0);
+  ref.set("Mix", 0.0);
   ref.set("Frequency", 15000.0, ref.sub("Filter"));
   const golden::Channels o2 = ref.out(static_cast<uint32_t>(kSettle + 4800));
   double d = 0.0;

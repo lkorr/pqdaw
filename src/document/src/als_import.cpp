@@ -1257,7 +1257,7 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
         PQ_DOC_TRY(bind(m, "Auto", c, "AutoReleaseControlOnOff", 0.0, same));
         PQ_DOC_TRY(bind(m, "Makeup", c, "Gain", 0.0, same));
         PQ_DOC_TRY(bind(m, "Knee", c, "Knee", 6.0, same));
-        PQ_DOC_TRY(bind(m, "Dry/Wet", c, "DryWet", 1.0, same));
+        PQ_DOC_TRY(bind(m, "Mix", c, "DryWet", 1.0, same));
         PQ_DOC_TRY(bind(m, "Lookahead", c, "LookAhead", 0.0, [&](double x) { return pick(x, {0.0, 0.001, 0.010}); }));
         // Model: Peak, RMS, Expand.
         PQ_DOC_TRY(bind(m, "Detector", c, "Model", 0.0, [](double x) { return x >= 0.5 && x < 1.5 ? 1.0 : 0.0; }));
@@ -1271,7 +1271,7 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
         if (rel >= 5.5) PQ_DOC_TRY(setUnits(m, "Auto", 1.0));
         else PQ_DOC_TRY(bind(m, "Release", c, "Release", 0.0, [&](double x) { return pick(x, {0.1, 0.2, 0.4, 0.6, 0.8, 1.2}); }));
         PQ_DOC_TRY(bind(m, "Makeup", c, "Makeup", 0.0, same));
-        PQ_DOC_TRY(bind(m, "Dry/Wet", c, "DryWet", 1.0, same));
+        PQ_DOC_TRY(bind(m, "Mix", c, "DryWet", 1.0, same));
       } else if (n == "Limiter") {
         PQ_DOC_TRY(add(t, "limiter", m));
         PQ_DOC_TRY(bind(m, "Gain", c, "Gain", 0.0, same));
@@ -1283,7 +1283,7 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
         PQ_DOC_TRY(add(t, "saturator", m));
         PQ_DOC_TRY(bind(m, "Drive", c, "PreDrive", 0.0, same));
         PQ_DOC_TRY(bind(m, "Output", c, "PostDrive", 0.0, same));
-        PQ_DOC_TRY(bind(m, "Dry/Wet", c, "DryWet", 1.0, same));
+        PQ_DOC_TRY(bind(m, "Mix", c, "DryWet", 1.0, same));
       } else if (n == "AutoFilter") {
         PQ_DOC_TRY(add(t, "auto_filter", m));
         // Type: lowpass, highpass, bandpass, notch (Morph keeps ours); Slope on: 24 dB (2 stages), off: 12.
@@ -1312,7 +1312,7 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
         PQ_DOC_TRY(bind(m, "Width", c, "Width", 1.0, same));
         PQ_DOC_TRY(setUnits(m, "High-pass", d.param("HighpassEnabled", 0.0) >= 0.5 ? d.param("HighpassFrequency", 20.0) : 20.0));
         PQ_DOC_TRY(bind(m, "Warmth", c, "Warmth", 0.0, same));
-        PQ_DOC_TRY(bind(m, "Dry/Wet", c, "DryWet", 0.5, same));
+        PQ_DOC_TRY(bind(m, "Mix", c, "DryWet", 0.5, same));
       } else if (n == "Flanger") {
         PQ_DOC_TRY(add(t, "phaser", m));
         PQ_DOC_TRY(setUnits(m, "Mode", 1.0));
@@ -1321,7 +1321,7 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
         PQ_DOC_TRY(bind(m, "Invert", c, "FeedbackSign", 0.0, same));
         PQ_DOC_TRY(bind(m, "LFO Amount", c, "LfoAmount", 0.5, same));
         PQ_DOC_TRY(bind(m, "Safe Bass", c, "Hipass", 5.0, same));
-        PQ_DOC_TRY(bind(m, "Dry/Wet", c, "DryWet", 1.0, same));
+        PQ_DOC_TRY(bind(m, "Mix", c, "DryWet", 1.0, same));
       } else if (n == "Reverb") {
         PQ_DOC_TRY(add(t, "reverb", m));
         PQ_DOC_TRY(bind(m, "Decay", c, "DecayTime", 2000.0, ms));
@@ -1341,7 +1341,7 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
         PQ_DOC_TRY(bind(m, "Invert", c, "Feedback", 0.0, [](double x) { return x < 0.0 ? 1.0 : 0.0; }));
         PQ_DOC_TRY(bind(m, "Warmth", c, "Warmth", 0.0, same));
         PQ_DOC_TRY(bind(m, "Safe Bass", c, "SafeBassFrequency", 5.0, same));
-        PQ_DOC_TRY(bind(m, "Dry/Wet", c, "DryWet", 1.0, same));
+        PQ_DOC_TRY(bind(m, "Mix", c, "DryWet", 1.0, same));
         PQ_DOC_TRY(bind(m, "LFO Amount", c, "Modulation_Amount", 0.5, same));
         if (d.param("Modulation_EnvelopeEnabled", 0.0) >= 0.5) {
           PQ_DOC_TRY(bind(m, "Env Amount", c, "Modulation_EnvelopeAmount", 0.0, same));

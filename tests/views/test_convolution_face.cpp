@@ -329,10 +329,10 @@ TEST_CASE("CV.2 convolution face: Tab places it (the Hall); the IR menu's preset
     CHECK(s.rt60 == doctest::Approx(dsp::convBuiltinInfo(dsp::ConvBuiltin::Hall).rt60).epsilon(0.1));
     CHECK_FALSE(s.waiting);
   }
-  // Mix turned by hand: a preset keeps it.
+  // Mix turned by hand — BR21.B: the strip's Mix bar under the panel —: a preset keeps it.
   {
-    const Vec2 k = u.at(g, {36.0f, 187.0f});
-    u.d.drag(k, {k.x, k.y - 25.0f}, 8);
+    const Vec2 k = u.at(g, {80.0f, doc::kConvPanelH + doc::kStripH * 0.5f});
+    u.d.drag(k, {k.x - 40.0f, k.y}, 8);
     u.settle();
   }
   const double mix = u.units(r.mix);

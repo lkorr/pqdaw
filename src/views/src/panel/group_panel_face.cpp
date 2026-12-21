@@ -1788,19 +1788,23 @@ bool GroupPanelFace::stretchTo(float width) {
 
 // ---- sources --------------------------------------------------------------------------------------------------------
 
-GroupPanelFace::Source docPanelSource(ViewContext& ctx, doc::DeviceId group) {
+GroupPanelFace::Source docPanelSource(ViewContext& ctx, doc::DeviceId group, bool strip) {
   // The group's device, found once per snapshot (a paint reads the source; findDevice walks the project).
   struct Memo {
     doc::Snapshot seen;
     doc::PanelPtr panel;
   };
   auto memo = std::make_shared<Memo>();
-  return [&ctx, group, memo]() -> doc::PanelPtr {
+  return [&ctx, group, memo, strip]() -> doc::PanelPtr {
     const doc::Snapshot& s = ctx.doc();
     if (s != memo->seen) {
       memo->seen = s;
-      const doc::Device* d = s ? doc::findDevice(*s, group).device : nullptr;
+      const doc::DeviceLoc loc = s ? doc::findDevice(*s, group) : doc::DeviceLoc{};
+      const doc::Device* d = loc.device;
       memo->panel = d != nullptr && d->hasPanel() ? d->panel : nullptr;
+      if (memo->panel && strip && loc.track != nullptr) {  // BR21.B: the strip under every group's face
+        memo->panel = std::make_shared<const doc::Panel>(doc::facePanel(*loc.track, *d));
+      }
     }
     return memo->panel;
   };

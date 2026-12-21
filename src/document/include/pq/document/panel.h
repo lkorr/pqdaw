@@ -171,6 +171,9 @@ using PanelPtr = std::shared_ptr<const Panel>;
 //   - AR.4: a fold of look "band" draws nothing and takes no press: a layout band alone. With a condition, an element
 //     that SPANS its section shrinks by it while the condition fails (the arpeggiator's step lanes: a lane switched
 //     off is its name strip; the condition's source is the lane's own element, its selection the switch).
+// BR21.B: an element with the number field kStripField = 1 (the strip's, below) belongs to no section: it stays shown
+// at the bottom, under every fold (the last section ends at the strip's top).
+inline constexpr std::string_view kStripField = "strip";
 inline constexpr std::string_view kFoldKind = "fold";
 inline constexpr std::string_view kFoldParentField = "parent";
 inline constexpr std::string_view kFoldSectionField = "section";
@@ -186,6 +189,23 @@ struct FoldLayout {
 // `shown(e)` (optional): whether fold element e's visibility condition holds now (SM.11; none: every fold shows).
 FoldLayout foldLayout(const Panel& p, const std::function<bool(const PanelElement&)>& open,
                       const std::function<bool(const PanelElement&)>& shown = {});
+
+// ---- The strip (BR21.B; docs/plans/BR21.md "BR21.B") ------------------------------------------------------------------
+// Every group face (a closed group in the project patch, a group frame in the device chain — not the panel editor, not an
+// embedded panel) shows its panel with a STRIP under it, the same for every group: a horizontal Mix bar (a "slider"
+// bound to the group's Mix block, model.h kGroupMixSetting: 0 … 100 %, a knob like any — automation, MIDI learn, a
+// cable onto it) and an OS selector (a "menu" bound to the group's kGroupOversample setting: 1× / 2× / 4× / 8×). A group
+// without a Mix block (no audio In: a source, an LFO) shows OS alone. The elements carry kStripField (they sit under
+// every fold), ids above the panel's own. withStrip is the one place it is made (the views' docPanelSource); a round face
+// (its first element a circle shape: the Phase Accumulator, a Math op's round face) has none.
+inline constexpr float kStripH = 22.0f;
+inline constexpr float kStripPad = 3.0f;  // the strip's elements: kStripPad under its top
+inline constexpr float kStripOsW = 44.0f;
+inline constexpr std::string_view kStripOsItems = "1×|2×|4×|8×";
+Panel withStrip(const Panel& p, DeviceId group, DeviceId mixBlock);
+struct Track;
+// Group `g`'s (of track `t`; it has a panel) face panel: its panel with the strip (its Mix block found in `t`).
+Panel facePanel(const Track& t, const Device& g);
 
 // The panel's own rules: size in (0, kMaxPanelSize] when it has elements, at most kMaxPanelElements, ids ≥ 1 and unique,
 // a kind for each, finite rects with w, h > 0, style fields sorted / unique / named / finite, bindings well formed (a
