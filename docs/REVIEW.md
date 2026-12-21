@@ -4601,3 +4601,14 @@ stripes), and the Display tab golden with the new rows. Not checked live.
   Convolution: Low Cut / High Cut / Width icons.
 - Left as they were (nothing hidden per mode, no set-once section): EQ Three, Delay, Reverb, Stereo Imager, LFO.
   Not checked in the live app.
+
+## 2026-12-21 · PU.3 👁 Dynamics / drive panels: sidechains folded, Utility per mode, icons
+- Look at: tests/views/golden/compressor-panel{,-open}.png, envelope-follower-panel.png, transient-detector-panel.png,
+  limiter-panel.png, stock-saturator-panel.png, stock-utility-panel.png. The Compressor, Envelope Follower and Transient
+  Detector lose their right-hand Sidechain column (520 → 394, 434 → 302, 434 → 302 wide): the sidechain is a "Sidechain"
+  fold under the panel, folded by default, its dot lit while On (or the Compressor's Listen) is on; open: On, Listen,
+  Source, Gain, Mix, EQ (+ its frequency only while EQ is on).
+- Icons: Compressor Ratio / Attack / Release / Dry/Wet; Limiter Ceiling / Release; Saturator Drive (soft clip bending),
+  Soft Clip, Dry/Wet; Utility Width / Balance. Utility: Mono hides Width / Mid/Side and the Mid/Side switch.
+- ~50 scene goldens with a Saturator / Utility in them moved for those icons only (checked several diffs).
+- Not checked in the live app.

@@ -103,18 +103,8 @@ TEST_CASE("render: stock-utility-panel, stock-saturator-panel, stock-lfo-panel, 
   checkImage("stock-operator-panel", presetPanelImage(doc::ModuleKind::Operator));
 }
 
-// DY.4: the Compressor's panel on an audio track: the Gain Computer's curve (threshold −20 dB, 4:1, knee 6 dB) on the
-// transfer display, the reduction meter, the GR jack, the knobs, the Mode / Envelope / Lookahead chips and the sidechain
-// section (the cablesource at None).
-TEST_CASE("render: compressor-panel (DY.4, 2x)") {
-  checkImage("compressor-panel", presetPanelImage(doc::ModuleKind::Compressor, true));
-}
-
-// EF.1: the Envelope Follower's panel on an audio track: the scope (level and Env traces, 0 … 1) with the Env jack,
-// Gain / Attack / Release, the Detector (Peak), Scale (Lin) and Lookahead (0 ms) chips and the sidechain section.
-TEST_CASE("render: envelope-follower-panel (EF.1, 2x)") {
-  checkImage("envelope-follower-panel", presetPanelImage(doc::ModuleKind::EnvelopeFollower, true));
-}
+// DY.4 / EF.1: the Compressor's (the transfer curve, meters, GR jack, knobs, chips) and the Envelope Follower's (scope,
+// Env jack, knobs, chips) panels on an audio track: "render: compressor-panel, …" below (PU.3: the sidechain folded).
 
 // DY.6: the Limiter's panel on an audio track: the reduction and output meters, Gain / Ceiling / Release, Auto (on), the
 // Lookahead (3 ms), Link (Stereo) and True Peak (Off) chips.
@@ -239,7 +229,9 @@ struct ModuleRig {
     const doc::Device* gd = doc::findDevice(*ctx.doc(), g).device;
     REQUIRE(gd != nullptr);
     REQUIRE(gd->panel != nullptr);
-    if (kind == doc::ModuleKind::PhaserFlanger || kind == doc::ModuleKind::AutoFilter) CHECK(gd->panel->fit);  // (PU.1 / PU.2: an Envelope fold)
+    if (kind == doc::ModuleKind::PhaserFlanger || kind == doc::ModuleKind::AutoFilter || kind == doc::ModuleKind::Compressor ||
+        kind == doc::ModuleKind::EnvelopeFollower)
+      CHECK(gd->panel->fit);  // (PU.1 / PU.2: an Envelope fold; PU.3: a Sidechain fold)
     CHECK(doc::bindingsProblem(doc::findTrackPtr(*ctx.doc(), t)->devices, g, *gd->panel) == "");
     d = std::make_unique<TestDriver>(static_cast<uint32_t>(gd->panel->width * 2.0f), static_cast<uint32_t>(gd->panel->height * 2.0f), 2.0f);
     auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, g),
@@ -278,7 +270,76 @@ struct ModuleRig {
   }
 };
 
+// PU.3: the Compressor's ids (modules.cpp compressorBlocks; its sidechain section sidechainPanel, id0 19) and the
+// Utility's (utilityBlocks).
+constexpr uint32_t kCompFold = 19, kCompOn = 21, kCompSource = 22, kCompGain = 23, kCompEq = 25, kCompEqFreq = 26, kCompListen = 27,
+                   kCompThreshold = 5;
+constexpr uint32_t kUtMono = 6, kUtMidSide = 7, kUtWidth = 8, kUtMs = 9, kUtBalance = 10;
+
 }  // namespace
+
+TEST_CASE("PU.3 Compressor panel (real dispatch): the Sidechain section is folded (fit: shorter), opens on its header, "
+          "shows EQ's frequency only while EQ is on, and its header lights while Sidechain is on") {
+  ModuleRig r(doc::ModuleKind::Compressor);
+  const doc::DocumentStore& st = r.ctx.store();
+  r.face().sync();
+  const float folded = r.face().worldSize().y;
+  CHECK(r.shown(kCompThreshold));
+  for (const uint32_t id : {kCompOn, kCompSource, kCompGain, kCompEq, kCompEqFreq, kCompListen}) CHECK_FALSE(r.shown(id));
+  const uint64_t unlit = r.el(kCompFold).liveKey(r.face().target());
+  // Open (view state: no undo step): the section shows, the panel grows; EQ's frequency waits for EQ.
+  const size_t h0 = st.history().cursor();
+  r.click(kCompFold, 0.1f, 0.5f);
+  r.face().sync();
+  CHECK(r.face().worldSize().y > folded + 50.0f);
+  CHECK(st.history().cursor() == h0);
+  for (const uint32_t id : {kCompOn, kCompSource, kCompGain, kCompEq, kCompListen}) CHECK(r.shown(id));
+  CHECK_FALSE(r.shown(kCompEqFreq));
+  r.click(kCompEq, 0.5f, 0.5f);
+  CHECK(st.history().cursor() == h0 + 1);
+  CHECK(r.shown(kCompEqFreq));
+  // Sidechain On: folded again, the header is lit.
+  r.click(kCompOn, 0.5f, 0.5f);
+  CHECK(st.history().cursor() == h0 + 2);
+  r.click(kCompFold, 0.1f, 0.5f);
+  r.face().sync();
+  CHECK(r.face().worldSize().y == doctest::Approx(folded));
+  CHECK_FALSE(r.shown(kCompOn));
+  CHECK(r.el(kCompFold).liveKey(r.face().target()) != unlit);
+}
+
+TEST_CASE("PU.3 Utility panel (real dispatch): Mono hides Width / Mid/Side and its switch; Mid/Side swaps Width for "
+          "Mid/Side in one slot") {
+  ModuleRig r(doc::ModuleKind::Utility);
+  CHECK(r.shown(kUtWidth));
+  CHECK_FALSE(r.shown(kUtMs));
+  CHECK(r.shown(kUtMidSide));
+  r.click(kUtMidSide, 0.5f, 0.5f);
+  CHECK_FALSE(r.shown(kUtWidth));
+  CHECK(r.shown(kUtMs));
+  CHECK(r.el(kUtMs).rect().x0 == doctest::Approx(r.el(kUtWidth).rect().x0));
+  r.click(kUtMono, 0.5f, 0.5f);
+  for (const uint32_t id : {kUtWidth, kUtMs, kUtMidSide}) CHECK_FALSE(r.shown(id));
+  CHECK(r.shown(kUtBalance));
+  r.click(kUtMono, 0.5f, 0.5f);
+  CHECK(r.shown(kUtMs));
+  CHECK(r.shown(kUtMidSide));
+}
+
+// PU.3: the dynamics goldens through the rig (the shown size: fit), folded and the Compressor open.
+TEST_CASE("render: compressor-panel, compressor-panel-open, envelope-follower-panel (PU.3: sidechain folded; 2x)") {
+  {
+    ModuleRig r(doc::ModuleKind::Compressor);
+    checkImage("compressor-panel", r.render());
+    r.click(kCompFold, 0.1f, 0.5f);
+    r.click(kCompEq, 0.5f, 0.5f);
+    checkImage("compressor-panel-open", r.render());
+  }
+  {
+    ModuleRig r(doc::ModuleKind::EnvelopeFollower);
+    checkImage("envelope-follower-panel", r.render());
+  }
+}
 
 TEST_CASE("PU.1 Phaser-Flanger panel (real dispatch): the mode tabs show only the mode's knobs; the Envelope fold opens "
           "(the panel grows, the sidechain shows) and its header lights while Env Amount is not 0") {
