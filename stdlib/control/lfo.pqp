@@ -9,7 +9,7 @@
 // are computed. Any param may be modulated (rate at audio rate is FM).
 patch lfo {
   in    reset : bool = false
-  param rate  = 1Hz  [0.01Hz..40Hz] @unit(Hz) @curve(exp) @label("Rate")
+  param rate  = 1Hz  [0Hz..40Hz]    @unit(Hz) @curve(exp0, 12) @label("Rate")  // BR21.A: 0 Hz freezes the phase
   param sync  = false               @label("Sync")
   param beats = 1    [1/16..64]     @curve(exp) @label("Beats")
   param phase = 0    [0..1]         @label("Phase")

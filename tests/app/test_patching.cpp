@@ -589,17 +589,20 @@ double relDiff(const golden::Channels& a, const golden::Channels& b) {
 }  // namespace
 
 TEST_CASE("knob curves: the LFO's octave Rate + a wire of ±x = ±x of the range in octaves (interpreter == JIT)") {
+  // BR21.A: the LFO's own Rate now starts at 0 Hz (an Exp0 curve), so its Rate is given an octave curve 0.01 … 40 Hz here.
   // GU.11 (EQ Eight's octave cutoff retired): the LFO module's Rate (0.01 … 40 Hz, an octave curve) at 4 Hz: a constant
   // ±x through an Add wire plays the rate at 4 · (40 / 0.01)^±x — that part of the knob's travel up or down, in octaves
   // (the user: "on its octave curve, a wire carrying +1 adds +1 knob travel"). The same render as the knob set there by
   // hand (to float rounding: the wire's path computes the value per sample); far from the TX.patching law (4 ± x Hz).
   const double lo = 0.01, hi = 40.0;
+  dsp::Curve oct = dsp::curvePreset(dsp::CurvePreset::Octave, lo, hi);
+  oct.unit = dsp::CurveUnit::Hz;
   for (const double s : {0.5, -0.25}) {
     CAPTURE(s);
     const double expect = 4.0 * std::pow(hi / lo, s);
-    const Lowered wiredLow = constantInto(Kind::Lfo, "Rate", 4.0, s);
-    const Lowered byHand = constantInto(Kind::Lfo, "Rate", expect, std::nullopt);
-    const Lowered unitsLaw = constantInto(Kind::Lfo, "Rate", 4.0 + s, std::nullopt);
+    const Lowered wiredLow = constantInto(Kind::Lfo, "Rate", 4.0, s, oct);
+    const Lowered byHand = constantInto(Kind::Lfo, "Rate", expect, std::nullopt, oct);
+    const Lowered unitsLaw = constantInto(Kind::Lfo, "Rate", 4.0 + s, std::nullopt, oct);
     REQUIRE(wiredLow.low.taps.size() == 1);
     CHECK(wiredLow.low.taps[0].domain == ModulationTap::Domain::Position);  // the tap is in knob position
     const golden::Channels a = render(wiredLow, 9600);
@@ -612,7 +615,7 @@ TEST_CASE("knob curves: the LFO's octave Rate + a wire of ±x = ±x of the range
     CHECK(relDiff(a, u) > 0.05);
   }
   // The law itself, exactly: on the octave curve, +0.5 of the knob's travel from any knob is × √(hi / lo).
-  const dsp::Curve t = controlCurveOf(Kind::Lfo, "Rate");
+  const dsp::Curve t = oct;
   for (const double knob : {0.05, 0.2, 0.5})  // (+0.5 stays inside the range)
     CHECK(dsp::evalCurve(t, dsp::curvePosition(t, knob, 0.0) + 0.5) == doctest::Approx(knob * std::sqrt(hi / lo)).epsilon(1e-9));
 }
