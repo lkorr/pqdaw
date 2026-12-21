@@ -168,17 +168,21 @@ TEST_CASE("DY.2 cable sources: Pre / Post FX per other track (not the master, no
   // A cable drawn by hand from another track is a cross-track wire into the input too; None removes every one.
   d.wire(from(d.lat, "", d.sub, "b"));
   CHECK(ops::crossTrackWiresInto(d.doc(), lib, d.sub, "b").size() == 2);
-  const WireId keep = d.wire(from(d.instrument(d.bass), "", d.sub, "b"));  // (its own track: not a source)
+  // (its own track, off the chain: not a source — BR21.G: an earlier block of its chain, the instrument, would be)
+  const WireId keep = d.wire(from(d.val, "", d.sub, "b"));
   pick(std::nullopt);
   CHECK(ops::crossTrackWiresInto(d.doc(), lib, d.sub, "b").empty());
   CHECK(findWire(d.doc(), keep) != nullptr);
   CHECK(onValue() == doctest::Approx(0.0));
   REQUIRE(d.store.undo());
   CHECK(ops::crossTrackWiresInto(d.doc(), lib, d.sub, "b").size() == 2);
-  // Refused: a source on the input's own track.
+  // Refused: a source on the input's own track that is no earlier point of its chain (BR21.G: an off-path block); the
+  // instrument before it is one.
   Wire mine;
-  mine.from = d.instrument(d.bass);
+  mine.from = d.val;
   CHECK_FALSE(ops::setCableSource(d.doc(), d.store.ids(), lib, d.sub, "b", mine).ok());
+  mine.from = d.instrument(d.bass);
+  CHECK(ops::setCableSource(d.doc(), d.store.ids(), lib, d.sub, "b", mine).ok());
 
   // Save / load: the wires and a panel's Input binding round-trip.
   const DeviceId g = d.edit(ops::addDevice(d.doc(), d.store.ids(), d.bass, std::string(kGroupDevice), DeviceKind::AudioEffect, ops::kOffPath)).devices.at(0);
@@ -201,4 +205,82 @@ TEST_CASE("DY.2 cable sources: Pre / Post FX per other track (not the master, no
   REQUIRE(p != nullptr);
   REQUIRE(p->elements.size() == 1);
   CHECK(p->elements[0].bindings.at(0) == inputBinding(g));
+}
+
+// BR21.G (ticket 2026-12-21_08-20-42): a lone track sidechains from its own chain — the picker offers the chain's earlier
+// points (its Pre and every path block before the one holding the input), a pick is a forward wire of the track (lowered
+// like any in-track wire: no graph wire, no compensation); a block after it is refused; a cable drawn onto the
+// sidechain input (ops::connect: the circuit's drag onto its jack) switches the picker's On on in the same step.
+TEST_CASE("BR21.G cable sources: the earlier points of the input's own chain; a forward wire; a drawn cable switches On on") {
+  DocumentStore store;
+  store.setDeviceLibrary(&library());
+  auto edit = [&](const Result<ops::Edit>& e) {
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+    REQUIRE(store.dispatch(e->command).ok());
+    return *e;
+  };
+  const TrackId t = edit(ops::createTrack(*store.current(), store.ids(), TrackKind::Midi, {}, "Lone")).tracks.at(0);
+  const DeviceId util = test_blocks::addModule(store, t, "utility");
+  const DeviceId comp = test_blocks::addModule(store, t, "compressor");
+  const DeviceId after = test_blocks::addModule(store, t, "utility");
+  const Project& p0 = *store.current();
+  const MainPath path = mainPath(p0, *findTrackPtr(p0, t));
+  REQUIRE(path.blocks.size() == 4);  // instrument, Utility, Compressor, Utility
+  CHECK(path.blocks[1]->id == util);
+  CHECK(path.blocks[2]->id == comp);
+  DeviceId scGroup, on;
+  for (const Device* x : groupMembers(findTrackPtr(p0, t)->devices, comp)) {
+    if (x->name == "Sidechain" && isGroupDevice(*x)) scGroup = x->id;
+    if (x->name == "Sidechain" && isValueDevice(*x)) on = x->id;
+  }
+  REQUIRE(scGroup.valid());
+  REQUIRE(on.valid());
+  // The panel's sidechain jack: an Input binding on the Sidechain group, always shown (on the fold's header).
+  bool jack = false;
+  for (const PanelElement& e : findDevice(p0, comp).device->panel->elements)
+    if (e.kind == "jack" && e.binding(0) != nullptr && e.binding(0)->kind == BindingKind::Input && e.binding(0)->device == scGroup) jack = true;
+  CHECK(jack);
+  // Own-chain sources first: Pre (the instrument's output) and the Utility — not the Compressor, not the Utility after it.
+  const std::vector<ops::CableSource> src = ops::cableSources(*store.current(), t, scGroup);
+  std::vector<const ops::CableSource*> own;
+  for (const ops::CableSource& s : src)
+    if (s.own) own.push_back(&s);
+  REQUIRE(own.size() == 2);
+  CHECK(src[0].own);
+  CHECK_FALSE(own[0]->block.valid());
+  CHECK(own[0]->ends.from == path.blocks[0]->id);
+  CHECK(own[1]->block == util);
+  CHECK(ops::cableSources(*store.current(), t).empty());  // (without a target: other tracks only — there are none)
+  // Picking the Utility: one wire from it into the Sidechain group, On set; read back as the one source.
+  edit(ops::setCableSource(*store.current(), store.ids(), &library(), scGroup, std::string(kMainPort), own[1]->ends, on,
+                           std::string(kValueParam)));
+  const std::vector<WireId> now = ops::crossTrackWiresInto(*store.current(), &library(), scGroup, std::string(kMainPort));
+  REQUIRE(now.size() == 1);
+  CHECK(findWire(*store.current(), now[0])->from == util);
+  CHECK(findDevice(*store.current(), on).device->param(kValueParam)->value == 1.0);
+  // A forward wire of the track: lowered, no cross-track graph wire.
+  {
+    LowerOptions lo;
+    lo.library = &library().library();
+    lo.devices = &library();
+    lo.slotOf = [](TrackId) { return 0u; };
+    auto l = lower(*store.current(), lo);
+    REQUIRE(l.ok());
+    CHECK(statusOf(*l, now[0]) == WireStatus::Lowered);
+    CHECK_FALSE(kindOf(*l, now[0]).has_value());
+  }
+  // A block after the Compressor is no cable source of it.
+  CHECK_FALSE(ops::setCableSource(*store.current(), store.ids(), &library(), scGroup, std::string(kMainPort),
+                                  from(after, "", DeviceId{}, ""), on, std::string(kValueParam))
+                  .ok());
+  // None: the wire goes, On off.
+  edit(ops::setCableSource(*store.current(), store.ids(), &library(), scGroup, std::string(kMainPort), std::nullopt, on,
+                           std::string(kValueParam)));
+  CHECK(ops::crossTrackWiresInto(*store.current(), &library(), scGroup, std::string(kMainPort)).empty());
+  CHECK(findDevice(*store.current(), on).device->param(kValueParam)->value == 0.0);
+  // A cable drawn onto the sidechain input (the jack): On switches on in the same step.
+  const size_t h0 = store.history().cursor();
+  edit(ops::connect(*store.current(), store.ids(), from(util, "", scGroup, "")));
+  CHECK(store.history().cursor() == h0 + 1);
+  CHECK(findDevice(*store.current(), on).device->param(kValueParam)->value == 1.0);
 }

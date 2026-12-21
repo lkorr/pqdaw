@@ -652,6 +652,24 @@ EditResult connectNoteWire(const Project& p, IdSource& ids, TrackId track, std::
   return noteWire(p, ids, track, std::move(port), to, std::move(param), WireLaw::Raw, 1.0);
 }
 
+namespace {
+// BR21.G: the "on" control (slot 1) of a cable-source picker (panel element "cablesource") whose input (slot 0) is
+// `to`.`param` — on the panel of `to` or of any group around it (a host's copy of the picker too); none: no such picker.
+std::optional<Binding> cableSourceOn(const Project& p, DeviceId to, std::string_view param) {
+  for (const Device* d = findDevice(p, to).device; d != nullptr; d = d->group.valid() ? findDevice(p, d->group).device : nullptr) {
+    if (!d->hasPanel()) continue;
+    for (const PanelElement& e : d->panel->elements) {
+      if (e.kind != "cablesource") continue;
+      const Binding* in = e.binding(0);
+      const Binding* on = e.binding(1);
+      if (in == nullptr || on == nullptr || in->kind != BindingKind::Input || on->kind != BindingKind::Control) continue;
+      if (in->device == to && in->name == param) return *on;
+    }
+  }
+  return std::nullopt;
+}
+}  // namespace
+
 EditResult connect(const Project& p, IdSource& ids, Wire ends) {  // TX.all-free
   // RT.1 (audio_in.h): onto an Audio In, the cable REPLACES its source (one step, the same refusals as the menu).
   if (ends.toRecordInput()) return setAudioFrom(p, ids, ends.recordInput, AudioFrom::output(ends));
@@ -666,7 +684,16 @@ EditResult connect(const Project& p, IdSource& ids, Wire ends) {  // TX.all-free
   ends.chain = false;
   defaultLaw(p, ends);  // MD.1: a Depth cable into a knob, Raw elsewhere
   const double amount = ends.amount;
-  return addWire(p, ids, std::move(ends), amount);
+  const std::optional<Binding> on = ends.toMixer() ? std::nullopt : cableSourceOn(p, ends.to, ends.param);
+  EditResult e = addWire(p, ids, std::move(ends), amount);
+  // BR21.G: a cable drawn onto a sidechain input (the input a panel's cable-source picker feeds) switches that picker's
+  // "on" on in the same step, as picking the source does — the cable is heard (the Sidechain switch of the dynamics).
+  if (e && on && on->device.valid()) {
+    const Device* d = findDevice(p, on->device).device;
+    const DeviceValue* v = d != nullptr ? d->param(on->name) : nullptr;
+    if (v == nullptr || v->value != 1.0) batchOf(*e).commands.push_back(SetDeviceParam{on->device, on->name, 1.0});
+  }
+  return e;
 }
 
 EditResult connectDepthWire(const Project& p, IdSource& ids, DeviceId from, std::string port, DeviceId to,

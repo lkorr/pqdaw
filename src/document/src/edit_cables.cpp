@@ -30,9 +30,43 @@ std::string canonicalParam(const Project& p, const DeviceLibrary* lib, DeviceId 
 
 }  // namespace
 
-std::vector<CableSource> cableSources(const Project& p, TrackId except) {
+std::vector<CableSource> cableSources(const Project& p, TrackId except, DeviceId target) {
   std::vector<CableSource> out;
   const MainLinks links(p);
+  // BR21.G: the earlier points of the target's own chain first — its track's Pre, the path's blocks before the one that
+  // holds the target.
+  if (const DeviceLoc loc = target.valid() ? findDevice(p, target) : DeviceLoc{}; loc.track != nullptr && loc.track->id == except) {
+    const Track& t = *loc.track;
+    const MainPath path = mainPath(t, links);
+    size_t at = path.blocks.size();  // the path block holding the target (itself, or a group around it)
+    for (const Device* d = loc.device; d != nullptr && at == path.blocks.size();) {
+      for (size_t i = 0; i < path.blocks.size(); ++i)
+        if (path.blocks[i]->id == d->id) at = i;
+      d = d->group.valid() ? findDevice(p, d->group).device : nullptr;
+    }
+    if (at < path.blocks.size()) {
+      CableSource pre;
+      pre.track = t.id;
+      pre.own = true;
+      bool havePre = true;
+      if (t.kind == TrackKind::Midi) {
+        havePre = at > 0;  // (its own signal is the instrument's output: only when the target plays after it)
+        if (havePre) pre.ends = sourceEnd(path.blocks.front()->id);
+      } else {
+        pre.ends.noteSource = t.id;
+        pre.ends.port = std::string(kMainPort);
+      }
+      if (havePre && t.kind != TrackKind::Master) out.push_back(pre);
+      for (size_t i = t.kind == TrackKind::Midi ? 1 : 0; i < at; ++i) {
+        CableSource s;
+        s.track = t.id;
+        s.own = true;
+        s.block = path.blocks[i]->id;
+        s.ends = sourceEnd(path.blocks[i]->id);
+        out.push_back(std::move(s));
+      }
+    }
+  }
   forEachTrack(p, [&](const Track& t, const Track*) {
     if (t.id == except || t.kind == TrackKind::Master) return;
     const MainPath path = mainPath(t, links);
@@ -73,9 +107,18 @@ std::vector<WireId> crossTrackWiresInto(const Project& p, const DeviceLibrary* l
   const Track* own = findDevice(p, input).track;
   if (own == nullptr) return out;
   const std::string canon = canonicalParam(p, lib, input, param);
+  std::vector<CableSource> mine;  // BR21.G: the earlier points of its own chain (made only when a same-track wire is met)
+  bool listed = false;
   for (const Wire& w : wiresOf(p)) {
     if (w.toMixer() || w.to != input || (w.param != param && w.param != canon)) continue;
-    if (const Track* t = sourceTrackOf(p, w); t != nullptr && t != own) out.push_back(w.id);
+    const Track* t = sourceTrackOf(p, w);
+    if (t == nullptr) continue;
+    if (t != own) {
+      out.push_back(w.id);
+      continue;
+    }
+    if (!listed) mine = cableSources(p, own->id, input), listed = true;
+    if (std::any_of(mine.begin(), mine.end(), [&](const CableSource& s) { return s.own && sameSourceEnd(w, s.ends); })) out.push_back(w.id);
   }
   return out;
 }
@@ -95,7 +138,11 @@ EditResult setCableSource(const Project& p, IdSource& ids, const DeviceLibrary* 
     ends = canonicalWire(p, std::move(ends), lib);
     const Track* from = sourceTrackOf(p, ends);
     if (from == nullptr) return notFound("the cable source was not found");
-    if (from == target.track) return invalid("a cable source is another track");
+    if (from == target.track) {  // BR21.G: an earlier point of its own chain only
+      const std::vector<CableSource> mine = cableSources(p, target.track->id, input);
+      if (!std::any_of(mine.begin(), mine.end(), [&](const CableSource& s) { return s.own && sameSourceEnd(ends, s.ends); }))
+        return invalid("a cable source is another track or an earlier point of this chain");
+    }
     if (const WireClash c = notesWireClash(p, ends); c != WireClash::None) return invalid(std::string(wireClashText(c)));  // AR.1
     // Already the one source: nothing changes.
     if (old.size() == 1)

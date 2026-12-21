@@ -378,6 +378,10 @@ std::string jackKey(const Project& p, const Device& g, const Binding& b) {
 std::string_view jackHelp(const Project& p, const Device& g, const Binding& b) {
   const std::string key = jackKey(p, g, b);
   if (const std::string_view h = portHelp(g.module, key); !h.empty()) return h;
+  // BR21.G: every dynamics' sidechain input (modules.cpp sidechainPanel's jack, and its hosts' copies) says the same.
+  if (key == "Sidechain" && b.kind == BindingKind::Input)
+    return "The sidechain input: what the detector hears instead of In while Sidechain is on. Drag a cable here from an "
+           "earlier block of this chain or from another track (that switches Sidechain on), or pick it under Source";
   const Device* d = findDevice(p, b.device).device;
   const Device* holder = d != nullptr && d->group.valid() ? findDevice(p, d->group).device : nullptr;
   return holder != nullptr && holder != &g ? portHelp(holder->module, key) : std::string_view{};
