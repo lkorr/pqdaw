@@ -3333,3 +3333,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: worker pq_tests_views after rebase (real-dispatch Compressor fold/lit/EQ + Utility Mono/M-S); orchestrator -Affected on cd15a793: 29/29 (worker's own run was killed by low memory).
 - Perf / CPU-efficiency check: panel data only.
 - Notes/blockers: goldens: compressor/EF/transient/limiter/saturator/utility panels + ~49 scenes containing Saturator / Utility (icons only; theme-plum-orb Utility Mono hides Width). Not checked live.
+
+## 2026-12-21 · BR21.D · task/BR21.D-patch-gestures (merged)
+- Did: Delete heals (keeps in→out), Ctrl+Delete plain ("Delete and Unwire" replaces "Dissolve"); "!" marks show their reason in a tooltip above; a press on a cable-drivable control goes to the control even over its plug (plug select only via rope now); LFO plot in poly: per-voice taps, one trace per voice (newest solid, others dotted), never the sum.
+- Verified: pq_tests_views default tier pass (1618 cases), pq_tests_document pass; new tests via real dispatch.
+- Perf: voice taps only in voice contexts, one relaxed load/block unwatched; plot ≤ 16×128, no alloc per read.
+- Notes: summed trace tap still runs alongside; no focus-voice highlight; not checked live.
