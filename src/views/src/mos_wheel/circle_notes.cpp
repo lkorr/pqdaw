@@ -63,10 +63,7 @@ void CircleNotes::onView(uint32_t bits) {
     syncAudition();
     syncMidi();
   }
-  if ((bits & view_change::kTransport) && ctx_.playing() && !polling_) {
-    polling_ = true;
-    host_.requestFrame();
-  }
+  if ((bits & view_change::kTransport) && ctx_.playing() && poll_ == 0) poll_ = host_.requestReadoutTimer();
 }
 
 // --- the computer keyboard ---------------------------------------------------------------------------------------
@@ -216,25 +213,26 @@ void CircleNotes::stopPlayback() {
   lastSequence_ = ~uint64_t{0};
 }
 
-void CircleNotes::frame(double now) {
-  if (!polling_) return;
+bool CircleNotes::onTimer(uint32_t id, double now) {
+  if (id == 0 || id != poll_) return false;
+  poll_ = 0;
   const PlayheadSnapshot ph = ctx_.transport().playhead();
   if (!ph.playing) {
-    polling_ = false;
     stopPlayback();
-    return;
+    return true;
   }
-  host_.requestFrame();
-  if (ph.countingIn) return;
+  poll_ = host_.requestReadoutTimer();
+  if (ph.countingIn) return true;
   if (playDirty_ && (lastBuild_ < 0.0 || now - lastBuild_ >= kRebuildSeconds)) {
     playDirty_ = false;
     lastBuild_ = now;
     rebuildPlayback();
     lastSequence_ = ~uint64_t{0};
   }
-  if (ph.sequence == lastSequence_) return;
+  if (ph.sequence == lastSequence_) return true;
   lastSequence_ = ph.sequence;
   pollPlayback(ph.tick);
+  return true;
 }
 
 }  // namespace pq::views
