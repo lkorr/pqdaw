@@ -173,6 +173,7 @@ public:
   };
   struct PumpResult {
     bool relower = false;      // a latency changed: the link compiles again (a new PDC plan)
+    bool wake = false;         // BR22.M: an editor is open or a plugin asked to be processed: the engine must not sleep
     std::vector<Edit> edits;   // editor edits in order (Begin … Value … End per gesture; Output values)
     std::vector<doc::DeviceId> paramsChanged;  // VP.13a (review M4): their values changed in the plugin
     bool stateDirty = false;  // AU.2: a plugin's own state changed (VST3 setDirty, CLAP mark_dirty): the project is dirty

@@ -653,7 +653,14 @@ PluginPool::PumpResult PluginPool::pump(const doc::Project* current) {
       e.plugin->controllerHeard();  // its own values win over what the host sent before
     }
     // Review M5: CLAP request_process / params.request_flush while active: the next block calls it even when idle.
-    if ((flags & (rq::kProcess | rq::kParamFlush)) != 0) e.plugin->wake();
+    // BR22.M: and an open editor's plugin in every block: a click on its keys or a preview sounds while all is stopped.
+    const bool open = inst->editorOpen();
+    e.plugin->setEditorOpen(open);
+    if ((flags & (rq::kProcess | rq::kParamFlush)) != 0) {
+      e.plugin->wake();
+      r.wake = true;
+    }
+    r.wake = r.wake || open;
     plugins::ParamEdit pe;
     while (inst->requests().popEdit(pe)) {
       // Review M3: what the processor reported, told to the VST3 edit controller (its editor shows it).

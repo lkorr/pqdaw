@@ -1758,7 +1758,8 @@ void ImageHost::stateReset() noexcept {  // RT-safe
 
 void ImageHost::sleepReports(ProcessContext& ctx, bool anyVoice, bool outsSilent) noexcept {  // RT-safe
   // PX.3 (X8): the asleep count decideSleep keeps, not a walk of every segment.
-  const bool asleep = (sleepMode_ != SleepMode::Off || !planSegments_) && asleepSegs_ == segs_.size();  // Off: never done
+  bool asleep = (sleepMode_ != SleepMode::Off || !planSegments_) && asleepSegs_ == segs_.size();  // Off: never done
+  for (const PluginInfo& pi : pluginInfos_) asleep = asleep && (pi.slot == nullptr || !pi.slot->ringing());  // BR22.M
   ctx.tailsDone = asleep;
   bool dormant = asleep && outsSilent && !anyVoice && dormantCapable_ && sleepMode_ != SleepMode::Off;
   for (size_t k = 0; dormant && k < globalRampRem_.size(); ++k) dormant = *globalRampRem_[k] == 0.0f;
