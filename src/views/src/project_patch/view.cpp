@@ -1557,10 +1557,7 @@ void ProjectPatchView::showTrack(doc::TrackId track) {
   if (close) fold(before, true);
   if (open) fold(track, false);
   if (open || before != track) shownBand_ = open ? track : doc::TrackId{};
-  if (close || open) {
-    ctx_.viewStateChanged();
-    relayout();
-  }
+  if (close || open) relayout();  // BR22.L: looking at a track is no change to save (the folds go with the next save)
   focusBand(track, false);
 }
 
@@ -1577,7 +1574,7 @@ void ProjectPatchView::foldAllBut(doc::TrackId track) {
     changed = true;
   }
   if (!changed) return;
-  ctx_.viewStateChanged();
+  // BR22.L: opening the window is no change to save (as showTrack).
   relayout();
 }
 

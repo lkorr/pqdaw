@@ -135,6 +135,40 @@ TEST_CASE("circuit window: In place (the default) shows the circuit over the tra
   CHECK(f.arr->visible());
 }
 
+TEST_CASE("BR22.L circuit (real dispatch): opening it, in place or floating, and walking the tracks marks nothing as modified") {
+  for (const bool floating : {false, true}) {
+    CAPTURE(floating);
+    Fx f;
+    const std::string dir = views::test::tempDir(floating ? "circuit_clean_f" : "circuit_clean");
+    REQUIRE(f.ctx.saveProjectAs(dir).ok());
+    REQUIRE(f.ctx.openProject(dir).ok());
+    f.d.step();
+    REQUIRE_FALSE(f.ctx.dirty());
+    if (floating) f.setFloating(true);
+    const doc::Snapshot before = f.ctx.doc();
+    for (int k = 0; k < 2; ++k) {
+      CHECK(f.d.press("Ctrl+W") == KeyResult::Action);
+      f.d.advance(1.0);
+      CHECK(f.view->shown());
+      CHECK_FALSE(f.ctx.dirty());
+      std::vector<doc::TrackId> tracks;
+      doc::forEachTrack(*f.ctx.doc(), [&](const doc::Track& t, const doc::Track*) { tracks.push_back(t.id); });
+      for (const doc::TrackId t : tracks) {
+        f.ctx.setSelectedTrack(t);
+        f.d.advance(0.5);
+      }
+      CHECK_FALSE(f.ctx.dirty());
+      CHECK(f.d.press("Ctrl+W") == KeyResult::Action);
+      f.d.advance(1.0);
+      CHECK_FALSE(f.ctx.dirty());
+    }
+    CHECK(f.ctx.doc() == before);
+    // A band folded by hand is saved, so it is a change.
+    f.view->setBandFolded(f.view->patch().bands.front().track, !f.view->bandFolded(f.view->patch().bands.front().track));
+    CHECK(f.ctx.dirty());
+  }
+}
+
 // CI.2 (ticket 2026-12-21_20-23-15).
 TEST_CASE("circuit window: the mixer sits in the header column, kept at the right edge only when asked; a header click unfolds") {
   Fx f;
