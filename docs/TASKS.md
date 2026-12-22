@@ -1401,3 +1401,9 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [x] **GU2.1 👁 Highlight a section, press Groove: a window with the curve, the circle, the controls and an over-time curve; per-track copies; coloured marks on the rows / ruler; the strip, the header chip and the Master switch go**
 - [ ] **BR22.K Crash of 2026-12-20 21:03 (dump pqdaw.exe.30748): an uncaught C++ exception on the main thread, RtMidi `midiInUnprepareHeader` on the stack: closing a MIDI input must not end the app**
 - [ ] **BR22.L 👁 Groove circle: the note markers on the circle drag (ticket 2026-12-22_07-44-57). Left from the song: Tab "eq" / "delay" + Enter picks the module, not the atom; an invalid Math equation is kept when the field loses focus; the control bar fits at 960 px; opening the circuit does not mark the project modified; a project opens zoomed to its content; roll zoom keys and Shift+Up keep the notes in view; module inner parts out of the automation menu**
+
+## AF · Auto-flatten heavy tracks in the background (plan docs/plans/AF.md; user, 2026-12-22)
+- [ ] **AF.1 Cost per track; analyses: output depends on the song position only, who reads the track**
+- [ ] **AF.2 Sleep / wake with a crossfade; muted tracks**
+- [ ] **AF.3 👁 Policy (track cost, project load, disk limit), Preferences, meter tooltip**
+- [ ] **AF.4 👁 Live check on the user's songs, CPU before / after; then on by default**
