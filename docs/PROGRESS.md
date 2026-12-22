@@ -3386,3 +3386,15 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: check, on 84fdd785: every target builds and links; -Affected -Slow 97/102; both idle_shell checks missed under load (as a build without this change did) and pass alone; the other 3 fail on main too (Notes). fast: app, views, document, playback exes link; 131 views cases pass
 - Perf: one-file edit → pqdaw.exe 25.7 s (check) → 4.0–4.6 s (fast); test_node_menu.cpp → pq_tests_views 21.4 → 4.7–5.4 s (the check runs were on a busier machine). Tests run ~1.9× slower in fast. Audio thread untouched.
 - Notes: `fast` is never verification. Already failing on main, untouched here: math_corpus, meta_math (`pi`, BR21.C), playback_s3 TD.1 (3 jacks, 2 expected). The fast app was built, not clicked through.
+
+## 2026-12-21 · BR21.B · task/BR21.B-mix-os-strip
+- Did: Mix + OS strip under every group face with a panel (doc::withStrip); Mix = a value block in the group, lowered to dry + Mix·(wet − dry) with the dry latency-aligned; modules' own Dry/Wet and Oversample controls removed. Finishing pass: one round-face rule (doc::roundFace: a stray OS menu floated under the VCA), strip ids of their own (Math reserved them), Delay Tap shrinks again after a stretch, help for Mix / OS.
+- Verified: after the rebase, default tier: pq_tests_views 1630/1630, pq_tests_document 577/577, pq_tests_playback in the 11 files of the changed modules 91/91, pq_tests_meta_math 2/2, pq_tests_math_corpus. The whole playback default tier passed before the rebase except audio-track.pqp (re-recorded: an unread Mix block) and TD.1 (test updated for BR21.G's sidechain jack). NOT run: slow tier, other suites (user's call). ~190 goldens re-recorded, checked by samples of each kind.
+- Perf: at Mix 100 % / OS 1× a module lowers to exactly what it did (test_br21b.cpp); no bench run.
+- Notes: Q?-BR21.B-a (what the strip leaves out). The Math corpora now spell out pi (red since BR21.C). Not checked live.
+
+## 2026-12-21 · BR21.E · task/BR21.B-mix-os-strip
+- Did: Utility 136 × 176, Width greyed (not hidden) in Mono via the panel field greyBy; Auto Filter 240 × 328 folded (was 432 × 376), type icons, Q as a knob, one LFO amount; Chorus-Ensemble 240 wide (was 604); shared `lfoSection` (modules.cpp); 4 filter glyphs.
+- Verified: with BR21.B (same runs); new Auto Filter / Utility panel tests, golden utility-panel-mono.
+- Perf: panels only; the audio graph is unchanged.
+- Notes: not checked live.
