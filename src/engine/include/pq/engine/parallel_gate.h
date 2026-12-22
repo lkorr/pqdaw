@@ -1,7 +1,8 @@
 #pragma once
 
 // MT.1b / MT.5: whether a graph that passes the cost estimate (ProjectProgram, "Parallel units") runs on the worker
-// pool, decided from measured wall times. Plain integers, no clock of its own (the program passes TSC ticks), so
+// pool, decided from measured wall times. Plain integers, no clock of its own (the program passes TSC ticks per frame,
+// AF.0, so blocks of 64 and of 256 frames share one average; "ticks" below), so
 // tests drive it with synthetic times (tests/engine/test_parallel.cpp).
 //
 // - Trial (MT.1b): the first kTrialBlocks on the pool are judged against the serial path's EWMA: not ≥ 10 % faster

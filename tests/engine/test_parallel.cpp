@@ -2711,6 +2711,38 @@ TEST_CASE("PX.3 deadline load: the device's pool engages over the load level and
   CHECK(offline->program->stats().parallelBlocks >= eng::ParallelGate::kTrialBlocks);
 }
 
+// AF.0 (AF.md finding 4): the engine runs blocks of 64 frames (something moves, a live input) and of 256 (PX.8); the
+// costs were ticks per block, so the same graph read four times dearer in long blocks and the gate compared an average
+// over both with limits of the current block.
+TEST_CASE("AF.0 task costs: per frame, the same in 64- and 256-frame blocks and in a mix with short remainders") {
+  auto w = pool(2);
+  auto cost = [&](uint32_t device, uint32_t block) {  // the same song passage; the least of a few (a preemption only adds)
+    double best = 1e30;
+    for (int i = 0; i < 6; ++i) {
+      auto r = makeRig(Options{8, 3, -1, -1}, w.get(), false, -300.0f, 0, 1000000,  // (the gate stays closed: serial)
+                       eng::ProjectConfig::kDefaultParallelLoadPercent, false, eng::kEngineMaxBlockFrames);
+      r->block = block;
+      while (r->time < 19200) render(*r, device);
+      best = std::min(best, r->program->stats().graphTicksPerFrame);
+      float level = 0.0f;
+      for (const float x : r->res.out) level = std::max(level, std::fabs(x));
+      CHECK(level > 0.01f);
+      CHECK(r->res.violations == 0);
+    }
+    return best;
+  };
+  const double at256 = cost(256, 256), at64 = cost(256, 64), mixed = cost(480, 256), remainder = cost(264, 256);
+  CAPTURE(at256);
+  CAPTURE(at64);
+  CAPTURE(mixed);
+  CAPTURE(remainder);
+  REQUIRE(at256 > 0.0);
+  for (const double c : {at64, mixed, remainder}) {
+    CHECK(c < 2.0 * at256);
+    CHECK(c > 0.5 * at256);
+  }
+}
+
 TEST_CASE("MT.1b threshold: a graph that is slower on the pool goes back to the serial path after its trial" *
           doctest::test_suite("perf")) {
   auto w = pool(4, 5, 300);
