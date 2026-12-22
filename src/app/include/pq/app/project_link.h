@@ -1565,9 +1565,11 @@ private:
   // SM.5 (compile path, after syncMetaSlots): the stretchers of the Samplers that play Complex / Complex Pro (their
   // Sample request's `stretch`): a stretcher per voice lane of the instance's track (voiceGroupsFor(its polyphony) ·
   // 8), built before any image of the lowering is built, freed when no request asks; ensureStretch (also after a
-  // sample publish: the channel count follows the sample) builds, keeps or frees one slot's.
+  // sample publish, on the UI thread: the channel count follows the sample) builds, keeps or frees one slot's, one
+  // caller at a time (stretchMutex_: it reads the bank the other could replace and free).
   void syncMetaStretchers(const doc::LoweredProject& lp);
   void ensureStretch(dsp::SampleSlot& slot, uint32_t lanes);
+  std::mutex stretchMutex_;
   std::shared_ptr<const dsp::FrameTable> metaDefaultTable();                            // mutex_ held
   VoiceTapConfig metaTapConfig() const;
   // TMM.5: submits a build for every frame-table slot whose job key changed (metaDoc_; takes mutex_).

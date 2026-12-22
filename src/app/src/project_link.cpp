@@ -2199,6 +2199,7 @@ void ProjectLink::syncMetaStretchers(const doc::LoweredProject& lp) {
 }
 
 void ProjectLink::ensureStretch(dsp::SampleSlot& slot, uint32_t lanes) {
+  std::lock_guard lock(stretchMutex_);
   const dsp::SamplerStretch* cur = slot.stretchView();
   if (lanes == 0) {
     if (cur != nullptr) slot.setStretch(nullptr, sampleReclaimer_);
