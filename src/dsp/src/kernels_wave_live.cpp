@@ -1661,11 +1661,11 @@ bool allZero(const float* p, uint32_t n) noexcept {
 }
 
 
-// kLanesForm: the form of calls of < 8 frames at any length (wavetableLiveLanesForm, the tests' reference).
+// The kernel without its voice tap (frames ≥ 1): returns the oversampling factor. kLanesForm: the form of calls of < 8
+// frames at any length (wavetableLiveLanesForm, the tests' reference).
 template <uint32_t L, bool kLanesForm = false>
-void wavetableLiveK(const KernelArgs& k) noexcept {  // RT-safe
+uint32_t wavetableLiveRun(const KernelArgs& k) noexcept {  // RT-safe
   using S = std::conditional_t<L == 8, S8, S1>;
-  if (k.frames == 0) return;
   auto& s = *static_cast<WavetableLiveState*>(k.state);
   const auto& slot = *static_cast<const FrameTableSlot*>(k.resource);
   const FrameTableSlot::Entry& e = *slot.acquire();
@@ -1708,8 +1708,16 @@ void wavetableLiveK(const KernelArgs& k) noexcept {  // RT-safe
     if (k.frames >= 8) liveOne(e, s, a, k.frames, k.out[0], variant);
     else liveDispatch<S>(e, s, a, k.frames, k.out[0], variant);
   }
-  VoiceTap* tap = slot.tap();
+  return os;
+}
+
+template <uint32_t L, bool kLanesForm = false>
+void wavetableLiveK(const KernelArgs& k) noexcept {  // RT-safe
+  if (k.frames == 0) return;
+  const uint32_t os = wavetableLiveRun<L, kLanesForm>(k);
+  VoiceTap* tap = static_cast<const FrameTableSlot*>(k.resource)->tap();
   if (!tap->wanted()) return;
+  const auto& s = *static_cast<const WavetableLiveState*>(k.state);
   // The tap samples at the base rate: inside an oversample(n) region, every n-th frame.
   float position[8];
   const bool posSpl = splBit(k.splMask, 1);
@@ -1728,10 +1736,10 @@ void wavetableLiveK(const KernelArgs& k) noexcept {  // RT-safe
 // `prepare` (each block, before the loop's first frame) reads the warp mode and the corrections (const inputs) into
 // the state; `step` runs liveRun directly on the state in place — the 1-lane form for a lone voice on lane 0 (what
 // liveSmall does then), the group form otherwise (2 + voices: liveDispatch<S8> and the sparse form's free-lane
-// clearing; a 1-lane op) — and falls back to wavetableLiveK where a frame needs more: a table crossfade or a new
-// table (frameTableFade would act), a watched tap, the lone voice on another lane, a lane that ran before and is free
-// now. The same operations on the same values as the kernel's frames == 1 call, so the same bits
-// (tests/dsp/test_wave_live.cpp CP.4).
+// clearing; a 1-lane op) — and falls back to the kernel (wavetableLiveRun) where a frame needs more: a table crossfade
+// or a new table (frameTableFade would act), the lone voice on another lane, a lane that ran before and is free now. The
+// same operations on the same values as the kernel's frames == 1 call, so the same bits (tests/dsp/test_wave_live.cpp
+// CP.4). AQ.2: the voice tap is `prepare`'s alone.
 uint32_t liveVariant(const KernelArgs& k) noexcept {
   const float modeF = k.in[8][0];
   const uint32_t mode = modeF >= 1.5f ? 2u : modeF >= 0.5f ? 1u : 0u;
@@ -1755,11 +1763,18 @@ void wavetableLivePrepare(const KernelArgs& k) noexcept {  // RT-safe (no alloca
   s.irBucketInv = e.view.bucketInvSpan;
   s.irBucketInfo = e.view.bucketInfo;
   s.irBucketRich = e.view.bucketRich;
-  s.irTapReaders = static_cast<const FrameTableSlot*>(k.resource)->tap()->readersWord();
   s.irFramesMinus1 = e.view.frames <= 1 ? 0.0f : e.view.framesMinus1;  // (≤ 1 frame: no pick, liveRun's pickFrames)
   s.irFrameStride = static_cast<int32_t>(e.view.frameStride);
   s.irFrames = e.view.frames;
   s.irOs = static_cast<float>(s.stepOs);
+  // AQ.2: the loop's tap samples are taken here, this frame's phase and position for the kFramePairPrepareFrames frames
+  // to the next prepare. The step and the generated frame do not look at the tap, so a reader (a Wavetable face that was
+  // shown once keeps one) costs a feedback loop nothing per frame.
+  VoiceTap* tap = static_cast<const FrameTableSlot*>(k.resource)->tap();
+  if (!tap->wanted()) return;
+  float inc[8] = {};
+  for (uint32_t l = 0; l < L; ++l) inc[l] = s.prevDelta[l] * s.irOs;
+  tap->write(s.group, L, k.in[0], 0u, kFramePairPrepareFrames, true, k.in[1], inc);
 }
 
 // SW.J2: the event pass of a generated frame (wave_live_ir.h): liveRun's, from the stored rows.
@@ -1801,10 +1816,10 @@ void wavetableLiveStep(const KernelArgs& k) noexcept {  // RT-safe; frames == 1
   const uint32_t occupied = static_cast<uint32_t>(std::popcount(active));
   const bool sparse = L == 8 && occupied <= kLiveSparseLanes;
   const uint32_t ran = L == 8 ? static_cast<uint32_t>(_mm256_movemask_ps(_mm256_load_ps(s.primed))) : 0u;
-  // (frameTableFade would act; the tap; liveSmall's scratch lane or its clearing: the kernel's own call)
-  if (k.frames != 1 || s.fadeLeft != 0 || s.generation != e.generation || slot.tap()->wanted() ||
+  // (frameTableFade would act; liveSmall's scratch lane or its clearing: the kernel's own call)
+  if (k.frames != 1 || s.fadeLeft != 0 || s.generation != e.generation ||
       (sparse && occupied == 1 && (active != 1u || (ran & ~active & 0xFFu) != 0)) || (L == 8 && occupied == 0)) {
-    wavetableLiveK<L>(k);
+    (void)wavetableLiveRun<L>(k);
     return;
   }
   LiveArgs a;

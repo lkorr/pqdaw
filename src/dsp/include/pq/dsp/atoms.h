@@ -346,7 +346,7 @@
 //                                     is expanded in 64-frame chunks. Any split of a block into calls gives the same
 //                                     bits (AQ.18: per occupied lane of a voice group; a free one's output is not
 //                                     defined). TMM.12-fix1: a sine table reads as a sine (frame_table.h "Sine tables"); each
-//                                     call leaves WavetablePosState::sineOn for the JIT's inline frames.
+//                                     call leaves WavetablePosState::sineMask for the JIT's inline frames.
 //   voice_tap (x) → (nothing)         a sink: samples x into the VoiceTap resource (null: nothing) while a reader is
 //                                     registered; the record's increment is x's last difference, position 0.
 // The Wavetable's live path and Shape mode (TMM.8; kernels_wave_live.cpp; pq/dsp/wave_live.h has the formulas):
@@ -540,12 +540,14 @@ KernelFn findKernel(Atom a, uint32_t lanes, uint32_t splMask) noexcept;
 
 // CP.4 (ticket 2026-12-17_23-52-58): an optional PER-FRAME PAIR for a heavy kernel that a per-sample Loop region (a
 // feedback loop through it, BR.B) calls one frame at a time. The generated code (pq/jit codegen "Per-frame pairs") calls
-// `prepare` at the loop's first frame of each block, then `step` for every frame (that first one too), each with the
-// KernelArgs the kernel's own call would get (frames 1). `prepare` may keep in the op's state what the block's frames
-// share — read only from const inputs, the resource and the lane mask — must not allocate and is safe to call every
-// block (or not at all: `step` then works it out itself); `step` gives exactly what the kernel gives for that frame (the
+// `prepare` at the loop's first frame of each block and every kFramePairPrepareFrames base-rate frames from there, then
+// `step` for every frame (those too), each with the KernelArgs the kernel's own call would get (frames 1). `prepare`
+// may keep in the op's state what the block's frames share — read only from const inputs, the resource and the lane
+// mask —, writes the op's voice tap (AQ.2: `step` does not), must not allocate and is safe to call at any frame (or not
+// at all: `step` then works it out itself); `step` gives exactly what the kernel gives for that frame (the
 // same bits, the same state after it), falling back to the kernel itself where its own path is needed. The interpreter
 // calls the kernel. Either may be null; no `step`: no pair. RT-safe (table lookup), the same arguments as findKernel.
+inline constexpr uint32_t kFramePairPrepareFrames = 8;  // a power of two (the voice taps' sample distance)
 struct KernelFramePair {
   KernelFn prepare = nullptr;
   KernelFn step = nullptr;

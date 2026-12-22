@@ -115,17 +115,21 @@ struct alignas(32) WavetableState {
 // group (StateInit::voiceGroup) its tap record goes to; AU.fold: the generation it fades from (frame_table_slot.h
 // "Publication").
 // TMM.12-fix1: then the JIT's inline sine path (jit/src/codegen.cpp, a wavetable_pos in a per-sample loop): every
-// call leaves sineOn = 1 when the frames after it in this block may be computed inline as the readers' sine path
-// (frame_table.h "Sine tables": a sine table, no crossfade running, no tap reader, every lane on one frame), with the
-// lanes' coefficients; else 0. The generated code calls the kernel at a block's first frame and whenever sineOn = 0.
+// call leaves sineMask ≠ 0 when the frames after it in this block may be computed inline as the readers' sine path
+// (frame_table.h "Sine tables": a sine table, no crossfade running, every lane on one frame), with the lanes'
+// coefficients; else 0. The generated code calls the kernel at the frames t with (t & sineMask) = 0 and runs the others
+// inline: all bits set, only a block's first frame; AQ.2: kSineTapped while the slot's tap has a reader, every 8th, for
+// the kernel to sample the tap — it writes sineCall = 1 before each of its calls (the kernel takes it back), which then
+// stand for the 8 frames to the next one.
+inline constexpr uint32_t kSineTapped = 7;
 struct alignas(32) WavetablePosState {
   float prevPhase[8];
   float prevDelta[8];
   uint64_t generation;
   uint32_t fadeLeft;
   uint32_t group;
-  uint32_t sineOn;
-  uint32_t pad_;
+  uint32_t sineMask;
+  uint32_t sineCall;
   uint64_t fromGen;
   float sineDc[8];
   float sineAmp[8];
@@ -160,14 +164,13 @@ struct alignas(32) WavetableLiveState {
   uint64_t stepOsGen;
   // SW.J2: what generated code reads to run the per-frame step inline (pq/jit codegen "Wavetable frame inline";
   // pq/dsp/wave_live_ir.h), written by the pair's `prepare`: the slot entry it describes (null: none yet), that
-  // entry's table arrays, the slot tap's reader count (> 0: a tap is wanted) and the oversampling factor.
+  // entry's table arrays and the oversampling factor.
   const void* irEntry;
   const float* irData;
   const float* irBucketTop;
   const float* irBucketInv;
   const uint32_t* irBucketInfo;
   const uint32_t* irBucketRich;
-  const int32_t* irTapReaders;
   float irFramesMinus1;
   int32_t irFrameStride;
   uint32_t irFrames;

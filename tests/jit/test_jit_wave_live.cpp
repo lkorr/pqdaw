@@ -224,6 +224,7 @@ patch L {
       const float* inP[1] = {in.data()};
       float* outP[1] = {out.data()};
       for (uint32_t t0 = 0, blk = 0; t0 < kN; t0 += kBlock, ++blk) {
+        if (blk == 20) rig.s1->tap()->addReader();  // AQ.2: watched from here on
         if (blk == 40) rig.swap(true);
         std::copy_n(phase.begin() + t0, kBlock, in.begin());
         eng::ProcessContext ctx;
@@ -256,7 +257,8 @@ patch L {
 // per sample from the loop, a param drive (0: off at run time) and bias (on), position / drive / bias moving (ramps), every warp mode with and without
 // corrections — through 1 voice (lane 0), 3 (a sparse group: masked lanes), 8 (all lanes), voices ending (a lane that
 // ran and is free: the step clears it) and a table swap with its crossfade (the step's fallback): interpreter == JIT bit
-// for bit, nothing allocates, and with PQ_JIT_INLINE_WAVETABLE unset the frame is generated.
+// for bit, nothing allocates, and with PQ_JIT_INLINE_WAVETABLE unset the frame is generated. AQ.2: a reader on the tap
+// for 40 of the blocks (an open panel) changes no bit, and gets one sample per 8 base-rate frames from the JIT's loop.
 TEST_CASE("wavetable_live in a per-sample voice loop: the generated frame == the interpreter's kernel (SW.J2)") {
   for (const char* modes : {"0, 0", "0, 1", "1, 0", "1, 1", "2, 0", "2, 1"})
     for (const char* drive : {"0", "0.4"}) {
@@ -301,6 +303,8 @@ patch VL {
         eng::EventBuffer buf(64);
         for (uint32_t b = 0; b < kBlocks; ++b) {
           if (b == 40) rig.swap(true);
+          if (b == 12) rig.s1->tap()->addReader();
+          if (b == 52) rig.s1->tap()->removeReader();
           buf.clear();
           if (b == 0) buf.push(eng::noteOn(0, 1, 110.0f, 0.7f));  // one voice
           if (b == 10)
@@ -325,6 +329,7 @@ patch VL {
           rig.rec.quiescent(rig.reader);
           mix[backend].insert(mix[backend].end(), ve.mix(0), ve.mix(0) + kBlock);
         }
+        if (backend == 1) CHECK(rig.s1->tap()->written(0) == 40u);  // 64 / 8 samples a block: a record each
       }
       CHECK(violations == 0);
       REQUIRE(mix[0].size() == mix[1].size());
@@ -407,6 +412,8 @@ patch VP {
         eng::EventBuffer buf(64);
         for (uint32_t b = 0; b < kBlocks; ++b) {
           if (b == 50) rig.swap(true);
+          if (b == 12) rig.s1->tap()->addReader();  // AQ.2 (both groups of a pair sampled)
+          if (b == 62) rig.s1->tap()->removeReader();
           buf.clear();
           if (b == 0)
             for (uint32_t v = 1; v <= 8; ++v) buf.push(eng::noteOn(0, v, 100.0f + 37.0f * v, 0.5f));  // a full group, drive off

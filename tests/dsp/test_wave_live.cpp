@@ -604,12 +604,13 @@ TEST_CASE("wavetable_live (AQ.1): calls of 8+ frames equal the lanes form bit fo
 // CP.4 (atoms.h "KernelFramePair"): the per-frame pair — prepare at a block's first frame, then step a frame a call —
 // gives what the kernel's own one-frame calls give, bit for bit (outputs and the whole state), in every warp mode with
 // and without corrections: a lone voice on lane 0 (in place), three voices (the 8-lane form, free lanes cleared), the
-// lone voice on lane 2 (the step's fallback to the kernel), a 1-lane op; no allocation.
-TEST_CASE("wavetable_live (CP.4): the per-frame pair equals one-frame kernel calls bit for bit") {
+// lone voice on lane 2 (the step's fallback to the kernel), a 1-lane op; no allocation. AQ.2: the same with a reader on
+// the pair's tap, which `prepare` feeds: the phase and position of its frame, one sample a call.
+TEST_CASE("wavetable_live (CP.4): the per-frame pair equals one-frame kernel calls bit for bit, watched or not") {
   REQUIRE(pq::alloc_trap::installed());
   const TablePtr t = build({ftfix::basic(BasicCycle::Saw), ftfix::basic(BasicCycle::Square)}, kSr);
   FrameTableSlot slot(t);
-  constexpr uint32_t F = 900, kBlock = 64;
+  constexpr uint32_t F = 900;
   std::vector<float> src[6];
   for (auto& v : src) v.resize(F * 8);
   for (uint32_t i = 0; i < F; ++i)
@@ -626,10 +627,14 @@ TEST_CASE("wavetable_live (CP.4): the per-frame pair equals one-frame kernel cal
   const uint32_t mask = (1u << 2) | (1u << 6) | (1u << 7) | (1u << 8) | (1u << 9);
   for (const uint32_t lanes : {8u, 1u})
     for (const uint32_t mode : {0u, 1u, 2u})
-      for (const float corr : {0.0f, 1.0f}) {
+      for (const float corr : {0.0f, 1.0f})
+        for (const bool watched : {false, true}) {
         CAPTURE(lanes);
         CAPTURE(mode);
         CAPTURE(corr);
+        CAPTURE(watched);
+        FrameTableSlot seen(t);  // the pair's slot
+        if (watched) seen.tap()->addReader();
         std::fill(modeV, modeV + 8, static_cast<float>(mode));
         std::fill(corrV, corrV + 8, corr);
         const KernelFn fn = findKernel(Atom::WavetableLive, lanes, mask);
@@ -639,22 +644,22 @@ TEST_CASE("wavetable_live (CP.4): the per-frame pair equals one-frame kernel cal
         REQUIRE(pair.prepare != nullptr);
         const uint32_t W = lanes;
         // Frame f with lane mask `m`, through `k`.
-        auto frame = [&](KernelFn k, State& st, std::vector<float>& out, uint32_t f, uint32_t m) {
+        auto frame = [&](KernelFn k, State& st, const FrameTableSlot& sl, std::vector<float>& out, uint32_t f, uint32_t m) {
           const float* ins[10] = {src[0].data() + f * W, src[1].data() + f * W, warpP, src[3].data() + f * W,
                                   src[4].data() + f * W, src[5].data() + f * W, zero8, zero8, modeV, corrV};
           float* outs[1] = {out.data() + f * W};
-          KernelArgs a{ins, outs, st.mem.data(), &slot, 1, 10, 1, mask};
+          KernelArgs a{ins, outs, st.mem.data(), &sl, 1, 10, 1, mask};
           a.laneMask = m;
           k(a);
         };
         const uint32_t masks[3] = {0x01u, 0x49u, 0x04u};
         State kernel(Atom::WavetableLive, lanes, kSr), paired(Atom::WavetableLive, lanes, kSr);
         std::vector<float> yk(F * W), yp(F * W, 1.0f);
-        for (uint32_t f = 0; f < F; ++f) frame(fn, kernel, yk, f, masks[f / 300]);
+        for (uint32_t f = 0; f < F; ++f) frame(fn, kernel, slot, yk, f, masks[f / 300]);
         const uint64_t violations = pq::alloc_trap::countRtViolations([&] {
           for (uint32_t f = 0; f < F; ++f) {
-            if (f % kBlock == 0) frame(pair.prepare, paired, yp, f, masks[f / 300]);  // (writes nothing it outputs)
-            frame(pair.step, paired, yp, f, masks[f / 300]);
+            if (f % kFramePairPrepareFrames == 0) frame(pair.prepare, paired, seen, yp, f, masks[f / 300]);  // (outputs nothing)
+            frame(pair.step, paired, seen, yp, f, masks[f / 300]);
           }
         });
         CHECK(violations == 0);
@@ -662,6 +667,18 @@ TEST_CASE("wavetable_live (CP.4): the per-frame pair equals one-frame kernel cal
         // The state: every byte but the pair's own word.
         constexpr size_t kVar = offsetof(WavetableLiveState, stepVariant);
         CHECK(std::memcmp(kernel.mem.data(), paired.mem.data(), kVar) == 0);
+        // The tap: every full record, each sample the phase its frame read.
+        const uint64_t records = seen.tap()->written(0);
+        CHECK(records == (watched ? (F + kFramePairPrepareFrames - 1) / kFramePairPrepareFrames / pq::kVoiceTapSamples : 0u));
+        bool samples = true;
+        for (uint64_t r = 0; r < records; ++r) {
+          pq::VoiceTapRecord rec;
+          REQUIRE(seen.tap()->read(0, r, rec));
+          for (uint32_t q = 0; q < pq::kVoiceTapSamples; ++q)
+            for (uint32_t l = 0; l < W; ++l)
+              samples = samples && rec.sample[q][l] == src[0][(r * pq::kVoiceTapSamples + q) * kFramePairPrepareFrames * W + l];
+        }
+        CHECK(samples);
         double peak = 0;
         for (const float v : yk) peak = std::max(peak, std::fabs(static_cast<double>(v)));
         CHECK(peak > 0.1);

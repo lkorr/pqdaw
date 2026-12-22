@@ -88,16 +88,19 @@ void wavetablePosK(const KernelArgs& a) noexcept {  // RT-safe
   std::memcpy(&s, &rs, sizeof(rs));
   VoiceTap* tap = slot.tap();
   const bool watched = tap->wanted();
-  // TMM.12-fix1: whether the JIT may compute this block's next frames inline (atom_state.h WavetablePosState).
-  s.sineOn = !watched && s.fadeLeft == 0 && s.generation == e.generation &&
-             frameTableSineCoefs(e.view, kPosSpl ? pos : nullptr, L, s.sineDc, s.sineAmp, s.sineTh);
-  if (s.sineOn)  // PX.6: the inline frames take 2θ (half turns: fastSinPi's argument)
+  // TMM.12-fix1: which of this block's next frames the JIT may compute inline (atom_state.h WavetablePosState).
+  const bool sine = s.fadeLeft == 0 && s.generation == e.generation &&
+                    frameTableSineCoefs(e.view, kPosSpl ? pos : nullptr, L, s.sineDc, s.sineAmp, s.sineTh);
+  s.sineMask = !sine ? 0u : watched ? kSineTapped : 0xFFFFFFFFu;
+  if (sine)  // PX.6: the inline frames take 2θ (half turns: fastSinPi's argument)
     for (float& th : s.sineTh) th += th;
+  const bool every8 = s.sineCall != 0 && sine;  // (the generated loop's call: the next 7 frames are inline)
+  s.sineCall = 0;
   if (!watched) return;
   float position[8];
   const float* lastPos = kPosSpl ? pos : pos + static_cast<size_t>(a.frames - 1) * L;
   for (uint32_t l = 0; l < L; ++l) position[l] = lastPos[l];
-  tap->write(s.group, L, phase, kPhaseSpl ? 0u : L, a.frames, true, position, rs.prevDelta);
+  tap->write(s.group, L, phase, kPhaseSpl || every8 ? 0u : L, every8 ? kSineTapped + 1 : a.frames, true, position, rs.prevDelta);
 }
 
 template <uint32_t L, bool kSpl>
