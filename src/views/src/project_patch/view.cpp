@@ -791,16 +791,18 @@ void ProjectPatchView::rebuild() {
   const bool rootedBuild = patch_.rooted || opt.root.valid();
   if (!sameDoc && fitted_ && !rootedBuild) {
     held = heldPlaces(), heldCables = bandCables();
+    std::erase_if(held, [&](const Held& h) { return std::find(restored_.begin(), restored_.end(), h.device) != restored_.end(); });  // BR22.B
     for (const Band& b : patch_.bands)
       if (!b.folded) heldHeights[b.track.value] = b.h - laneBlock(b);
   }
+  restored_.clear();
   for (int pass = 0; pass < 2; ++pass) {
     layoutCache_.placed.clear();
     patch_ = buildProjectPatch(*snap, *lowered_, devlib, opt);
     pendingPlaces_.clear();
     auto& nudges = ctx_.store().view().patchNudges;
     for (const ModelCache::Placed& pl : layoutCache_.placed) {
-      if (pl.group != 0 || pl.pin) {
+      if (pl.group != 0 || pl.pin || pl.wall) {
         pendingPlaces_.push_back(pl);
         continue;
       }
@@ -833,9 +835,10 @@ void ProjectPatchView::rebuild() {
     };
     std::vector<uint32_t> resized;  // groups a block of which changed size
     for (const ModelCache::Placed& now : pendingPlaces_)
-      if (!now.pin)
+      if (!now.pin && !now.wall)
         if (const ModelCache::Placed* w = was(now); w != nullptr && (w->w != now.w || w->h != now.h)) resized.push_back(now.group);
     for (const ModelCache::Placed& now : pendingPlaces_) {
+      if (now.wall) continue;  // BR22.B: where the band's blocks are now (held: above)
       const ModelCache::Placed* w = was(now);
       if (w == nullptr || std::find(resized.begin(), resized.end(), now.group) != resized.end()) continue;
       doc::PatchNudge& nu = nudges[now.device];
@@ -948,6 +951,7 @@ void ProjectPatchView::rebuild() {
 }
 
 void ProjectPatchView::onDocument(const doc::StoreEvent& e) {
+  restorePlaces(e);  // BR22.B
   if (e.kind == doc::StoreEventKind::Reset) {
     expandedMixers_.clear();
     seenBlocks_.clear();  // BR.M (another project)
@@ -1938,7 +1942,23 @@ bool ProjectPatchView::dispatch(const doc::Command& c, const char* what) {
   return ctx.doc() != before;
 }
 
+doc::Binding ProjectPatchView::makeOfferedMix(doc::DeviceId group) {
+  const doc::ops::EditResult e = doc::ops::addGroupMix(*ctx_.doc(), ctx_.store().ids(), group, 1.0);
+  if (!e || e->devices.empty()) return {};
+  const doc::DeviceId mix = e->devices.front();
+  return ctx_.store().dispatch(e->command).ok() ? doc::controlBinding(mix, std::string(doc::kValueParam)) : doc::Binding{};
+}
+
 bool ProjectPatchView::connectEnds(doc::Wire ends) {
+  if (ends.to.valid() && ends.param == doc::kGroupMixSetting) {  // BR22.B: onto a group's offered Mix bar: its block, then the cable (one step)
+    const bool gesture = !ctx_.store().inGesture() && ctx_.store().beginGesture("Wire").ok();
+    const doc::Binding mix = makeOfferedMix(ends.to);
+    ends.to = mix.device;
+    ends.param = mix.name;
+    const bool made = mix.bound() && connectEnds(std::move(ends));
+    if (gesture) (void)(made ? ctx_.store().commitGesture() : ctx_.store().cancelGesture());
+    return made;
+  }
   // TX.all-free: a cable between two main ports is written with kMainPort ends (a link of the main path when it lies
   // on it: doc::canonicalWire).
   stampTap(ends);  // TL.1: a cable drawn up from a lane's edge leaves it there
@@ -2111,7 +2131,7 @@ ProjectPatchView::WireTarget ProjectPatchView::wireTargetAt(Vec2 pos) const {
   const circuit::CircuitCanvas::FaceParamHit fh = canvas_->faceParamAt(pos);
   if (!fh.param.empty() && fh.node < scene_.modelNode.size()) {
     const uint32_t mn = scene_.modelNode[fh.node];
-    if (mn < patch_.nodes.size() && patch_.nodes[mn].kind == NodeKind::Device) {
+    if (mn < patch_.nodes.size() && (patch_.nodes[mn].kind == NodeKind::Device || patch_.nodes[mn].kind == NodeKind::Strip)) {
       if (patch_.nodes[mn].groupPanel) {  // GU.5: a closed group's panel element: the control inside the group
         const doc::Binding b = panel::GroupPanelFace::controlOfKey(patch_.nodes[mn].device, fh.param);
         if (b.bound()) return {b.device, b.name};
@@ -2422,25 +2442,6 @@ bool ProjectPatchView::deleteSelection(bool heal) {
 }
 
 // ---- TX.groups ------------------------------------------------------------------------------------------------------
-
-bool ProjectPatchView::groupDevices(std::span<const doc::DeviceId> devices) {
-  const doc::DeviceLibrary* lib = ctx_.deviceLibrary();
-  if (lib == nullptr) {
-    ctx_.setStatus("Group: no device library");
-    return false;
-  }
-  doc::ops::EditResult e = doc::ops::groupInCircuit(ctx_.doc(), ctx_.store().ids(), *lib, devices);
-  if (!e) {
-    ctx_.setStatus(e.error().message);
-    return false;
-  }
-  const doc::DeviceId g = e->devices.empty() ? doc::DeviceId{} : e->devices.front();
-  if (!apply(e, "Group")) return false;
-  canvas_->clearSelection();
-  selectGroup(g);
-  ctx_.setStatus("Grouped: Ctrl+Shift+G ungroups");
-  return true;
-}
 
 bool ProjectPatchView::ungroup(doc::DeviceId group) {
   const doc::DeviceLibrary* lib = ctx_.deviceLibrary();
@@ -2884,6 +2885,11 @@ void ProjectPatchView::commitPlaces() {
       if (nu.pinTop == 0.0f) nu.pinTop = pl.x, nu.slotW = pl.w, nu.slotH = pl.h;
       continue;
     }
+    if (pl.wall) {  // BR22.B: the band's blocks held right of its left edge
+      if (nu.placeIn != 0) nu.placeIn = 0, nu.dx = nu.dy = 0.0f;
+      addPlace(nu, pl.x, 0.0f, 1.0f);
+      continue;
+    }
     if (nu.placeIn == pl.group) continue;  // (another view stored it first)
     nu.placeIn = pl.group;
     nu.dx = pl.x;
@@ -2923,7 +2929,18 @@ void ProjectPatchView::addPlace(doc::PatchNudge& n, float dx, float dy, float un
   n.dy = std::round((n.dy + dy / unit) * 100.0f) / 100.0f;
 }
 
+float ProjectPatchView::heldAtWall(std::span<const uint32_t> entities, float dx) const noexcept {
+  if (dx >= 0.0f || patch_.scoped) return dx;
+  for (const Node& n : patch_.nodes) {
+    if (n.kind != NodeKind::Device || n.capsule != kNone || n.band >= patch_.bands.size()) continue;
+    if (std::find(entities.begin(), entities.end(), n.device.value) == entities.end()) continue;
+    dx = std::max(dx, std::min(0.0f, bandWall(patch_.bands[n.band]) - n.x));
+  }
+  return dx;
+}
+
 void ProjectPatchView::nudge(std::span<const uint32_t> entities, float dx, float dy) {
+  dx = heldAtWall(entities, dx);  // BR22.B
   if ((dx == 0.0f && dy == 0.0f) || entities.empty()) return;
   commitPlaces();  // BR.H: a move is from where the blocks are shown
   for (const uint32_t entity : entities) {
@@ -2931,6 +2948,7 @@ void ProjectPatchView::nudge(std::span<const uint32_t> entities, float dx, float
     doc::PatchNudge& n = ctx_.store().view().patchNudges[entity];
     addPlace(n, dx, dy, unit);
     if (n.empty()) ctx_.store().view().patchNudges.erase(entity);  // TX.resize: a scaled block keeps its entry
+    movedByHand(entity);  // BR22.B
     moved_.push_back(entity);  // TX.block-drag: it gives way most if it now overlaps a block
   }
   ctx_.viewStateChanged();

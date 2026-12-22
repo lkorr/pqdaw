@@ -31,7 +31,7 @@ namespace pq::views::project_patch {
 class TreeFace : public Face, protected ui::TreeHost {
 public:
   static constexpr float kMinScale = 0.5f;  // device px per world unit: below it the recording is drawn shrunk
-  static constexpr float kMaxScale = 8.0f;  // above it, stretched
+  static constexpr float kMaxScale = 16.0f;  // above it, stretched (BR22.B: was 8; its glyphs there: ~2 atlas pages)
   static constexpr float kCorner = 4.0f;
 
   TreeFace(ViewContext& ctx, doc::TrackId track, bool open, ui::Vec2 size) : ctx_(ctx), track_(track), open_(open), size_(size) {}

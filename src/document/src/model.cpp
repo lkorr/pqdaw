@@ -315,6 +315,18 @@ bool isGroupMixBlock(const Device& d) noexcept {
   const DeviceValue* s = d.setting(kGroupMixSetting);
   return s != nullptr && s->value == 1.0;
 }
+DevicePtr makeGroupMixBlock(DeviceId id, DeviceId group, double position) {
+  auto d = std::make_shared<Device>(*makeDevice(id, std::string(kValueDevice), DeviceKind::AudioEffect));
+  d->name = "Mix";
+  d->group = group;
+  d->params = {DeviceValue{std::string(kValueParam), std::clamp(position, 0.0, 1.0)}};
+  d->defaultPosition = d->params.front().value;
+  dsp::Curve c = dsp::curvePreset(dsp::CurvePreset::Linear, 0.0, 1.0);
+  c.unit = dsp::CurveUnit::Percent;
+  d->curves = {ControlCurve{std::string(kValueParam), c}};
+  d->settings = {DeviceValue{std::string(kGroupMixSetting), 1.0}};
+  return d;
+}
 bool groupMixFull(const Device& d) noexcept {
   if (!isGroupMixBlock(d)) return false;
   const dsp::Curve* c = d.curve(kValueParam);

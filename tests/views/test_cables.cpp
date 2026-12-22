@@ -368,10 +368,12 @@ TEST_CASE("cables: every connection between blocks is a cable from port to port;
     const circuit::SceneWire& sw = sc.wires[w];
     CHECK(sw.cable == e.cable);
     // TX.cable-look: a wire between two blocks of one opened group is a cable too; only the bus structure is a trace.
-    CHECK(e.cable == isCable(e.kind, pp.nodes[e.from].kind));
+    // BR22.B: a lane's own signal up into its band's input jack (Edge::drawnTo) is a trace too, as an audio lane's was.
+    const bool intoJack = e.drawnTo != kNone && pp.nodes[e.drawnTo].kind == NodeKind::Input;
+    CHECK(e.cable == (isCable(e.kind, pp.nodes[e.from].kind) && !intoJack));
     if (!sw.cable) {
       ++traces;
-      CHECK((e.kind == EdgeKind::Route || e.kind == EdgeKind::Send || pp.nodes[e.from].kind == NodeKind::Mixer));
+      CHECK((intoJack || e.kind == EdgeKind::Route || e.kind == EdgeKind::Send || pp.nodes[e.from].kind == NodeKind::Mixer));
       continue;
     }
     ++cables;
@@ -978,6 +980,17 @@ TEST_CASE("cables (SW.P6): a glow poll damages a band along the lit cable, not i
   REQUIRE(u.d.enableGpu().ok());
   FixedMeterSource meters;
   u.view().setMeterSource(&meters);
+  {  // a long cable down across the band: a block of a path pulled away from the one before it (BR22.B: the long cable
+     // into the tuning block is no more; the ones left are short, between two live faces)
+    doc::DeviceId far;
+    for (const Edge& e : u.pp().edges)
+      if (e.kind == EdgeKind::Chain && e.cable && u.pp().nodes[e.from].kind == NodeKind::Device && u.pp().nodes[e.to].kind == NodeKind::Device &&
+          u.pp().nodes[e.from].capsule == kNone && u.pp().nodes[e.to].capsule == kNone)
+        far = u.pp().nodes[e.to].device;
+    REQUIRE(far.valid());
+    u.view().nudge(far.value, 200.0f, 200.0f);
+    u.settle();
+  }
   const ProjectPatch& pp = u.pp();
   const ProjectScene& ps = u.view().scene();
   const circuit::CircuitScene& sc = u.scene();

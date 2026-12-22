@@ -413,6 +413,7 @@ void ledWindow(ui::FacePainter& p, const ui::Theme& th, const Rect& r) {
 Rgba themeToken(const ui::Theme& th, std::string_view k, Rgba fallback) noexcept {
   const ui::Theme::Face& f = th.face;
   if (k == "value" || k == "accent") return f.value;
+  if (k == "on") return f.on;  // BR22.B
   if (k == "signal") return f.signal;
   if (k == "track") return f.track;
   if (k == "handle") return f.handle;
@@ -1568,7 +1569,7 @@ public:
     const bool on = pos(t) >= 0.5;
     if (!env.ghost) shownOn_ = on;
     const bool ok = editable(t);
-    const Rgba accent = ok ? colour(th, "colour", "value", th.face.value) : ui::lerp(th.face.track, th.face.value, 0.35f);
+    const Rgba accent = ok ? colour(th, "colour", "on", th.face.on) : ui::lerp(th.face.track, th.face.on, 0.35f);
     std::string label(txt("text", ""));
     if (label.empty()) label = labelText(t);
     const std::string_view icon = txt("icon", "none");
@@ -2188,7 +2189,7 @@ public:
     const std::vector<std::string> it = items();
     const size_t sel = static_cast<size_t>(selection(*env.target).value_or(0.0));
     if (!env.ghost) shownSel_ = selection(*env.target).value_or(0.0);
-    const Rgba accent = colour(th, "colour", "value", th.face.value);
+    const Rgba accent = colour(th, "colour", "on", th.face.on);
     for (size_t k = 0; k < it.size(); ++k) {
       const Rect c = cell(k, it.size());
       if (k == sel) p.roundedRect(c, 3.0f, accent);

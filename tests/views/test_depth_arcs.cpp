@@ -58,7 +58,9 @@ struct Rig {
   doc::WireId cable;
   Rig() {
     lfo = u.place(u.spot(0, 0), "lfo", "LFO");
-    sat = u.place(u.spot(1, 1), "saturator", "Saturator");
+    // (BR22.B: the LFO stops at the track's left edge, 104 units right of its old place: one column on for the Saturator,
+    // or the cable between the two is too short to click)
+    sat = u.place(u.spot(2, 1), "saturator", "Saturator");
     drive = test_blocks::member(*u.ctx.doc(), sat, "Drive");
     REQUIRE(drive.valid());
     doc::Wire w;

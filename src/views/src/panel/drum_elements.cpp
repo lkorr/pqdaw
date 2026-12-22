@@ -321,7 +321,7 @@ public:
     const Rect r = box();
     const float rad = (r.y1 - r.y0) * 0.5f;
     const bool on = this->on(*env.target);
-    if (on) p.roundedRect(r, rad, ui::mulAlpha(th.face.value, 0.8f));
+    if (on) p.roundedRect(r, rad, ui::mulAlpha(th.face.on, 0.8f));
     outlineRect(p, r, rad, env.hovered ? 1.25f : 1.0f, env.hovered ? th.face.hover : th.face.frame);
     if (env.ghost) return;
     p.text({(r.x0 + r.x1) * 0.5f, (r.y0 + r.y1) * 0.5f}, "Pitch from notes", 7.0f, on ? th.face.body : th.face.ink);

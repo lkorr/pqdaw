@@ -370,9 +370,9 @@ public:
       const Rect r = chipRect(i);
       const auto q = static_cast<size_t>(i);
       const bool on = curve_ == presets_[q], hot = hot_ == kPreset0 + i;
-      const Rgba ink = on ? th.face.value : ui::mulAlpha(th.face.handle, hot ? 0.95f : 0.6f);
+      const Rgba ink = on ? th.face.on : ui::mulAlpha(th.face.handle, hot ? 0.95f : 0.6f);
       p.roundedRect(r, 3.0f * s, ui::mulAlpha(th.face.track, 0.5f));
-      p.roundedRect(r, 3.0f * s, on ? ui::mulAlpha(th.face.value, 0.3f) : (hot ? th.face.hover : 0));
+      p.roundedRect(r, 3.0f * s, on ? ui::mulAlpha(th.face.on, 0.3f) : (hot ? th.face.hover : 0));
       p.line({r.x0 + 2.0f * s, glyphZero_[q]}, {r.x1 - 2.0f * s, glyphZero_[q]}, 0.5f * s,
              glyphZero_[q] > 0.0f ? ui::mulAlpha(th.face.handle, 0.35f) : 0);
       p.polyline(glyph_[q], 1.0f * s, ink);

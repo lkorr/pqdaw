@@ -761,8 +761,8 @@ private:
     p.polyline(pts, 1.25f, col);
   }
   void chip(ui::FacePainter& p, const Rect& r, const char* label, bool on, const ui::Theme& th) const {
-    p.roundedRect(r, 3.0f, on ? ui::mulAlpha(th.face.value, 0.3f) : ui::rgba(8, 8, 12, 160));
-    p.text({0.5f * (r.x0 + r.x1), 0.5f * (r.y0 + r.y1)}, label, 6.0f, on ? th.face.value : th.device.displayText);
+    p.roundedRect(r, 3.0f, on ? ui::mulAlpha(th.face.on, 0.3f) : ui::rgba(8, 8, 12, 160));
+    p.text({0.5f * (r.x0 + r.x1), 0.5f * (r.y0 + r.y1)}, label, 6.0f, on ? th.face.on : th.device.displayText);
   }
 
   mutable devices::SpectrumPlot plot_;

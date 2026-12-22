@@ -9,6 +9,7 @@
 #include <unordered_set>
 
 #include "pq/document/model.h"
+#include "pq/document/note_devices.h"
 
 namespace pq::doc {
 
@@ -212,7 +213,38 @@ bool roundFace(const Panel& p, const std::vector<DevicePtr>* list) noexcept {
   return shape == "circle" || shape == "ellipse";
 }
 
-Panel withStrip(const Panel& p, DeviceId group, DeviceId mixBlock) {
+bool offersGroupMix(const Project& p, const Track& t, const Device& g) {
+  if (!isGroupDevice(g) || !g.module.empty()) return false;
+  // Notes at a group's main input: from a MIDI track or a note device, or passed in by the group around it.
+  auto notesArrive = [&](DeviceId group) {
+    for (uint32_t depth = 0; group.valid() && depth <= kMaxGroupDepth; ++depth) {
+      DeviceId outer;
+      for (const Wire& w : wiresOf(p)) {
+        if (w.to != group || w.toMixer() || !(w.param.empty() || w.param == "x")) continue;
+        if (w.fromNoteSource()) {
+          const Track* s = w.port.empty() ? findTrackPtr(p, w.noteSource) : nullptr;
+          if (s != nullptr && s->kind == TrackKind::Midi) return true;
+          continue;
+        }
+        const int32_t from = t.deviceIndex(w.from);
+        if (from < 0) continue;
+        const Device& d = *t.devices[static_cast<size_t>(from)];
+        if (isNoteDevice(d)) return true;
+        if (w.port == kGroupInPort && isGroupDevice(d)) outer = d.id;
+      }
+      group = outer;
+    }
+    return false;
+  };
+  bool read = false, fed = false;
+  for (const Wire& w : wiresOf(p)) {
+    read = read || (!w.fromNoteSource() && w.from == g.id && w.port == kGroupInPort);
+    fed = fed || (!w.toMixer() && w.to == g.id && w.param == kGroupOutPort);
+  }
+  return read && fed && !notesArrive(g.id);
+}
+
+Panel withStrip(const Panel& p, DeviceId group, DeviceId mixBlock, bool offerMix) {
   if (roundFace(p, nullptr)) return p;
   Panel q = p;
   const float top = p.height, width = std::max(p.width, kStripOsW + 16.0f);
@@ -236,7 +268,7 @@ Panel withStrip(const Panel& p, DeviceId group, DeviceId mixBlock) {
   os.bindings.push_back(settingBinding(group, std::string(kGroupOversample)));
   os.setField(styleText("items", std::string(kStripOsItems)));
   os.setField(styleNumber(std::string(kStripField), 1.0));
-  if (mixBlock.valid()) {
+  if (mixBlock.valid() || offerMix) {
     PanelElement mix;
     mix.id = kStripMixId;
     mix.kind = "slider";
@@ -244,7 +276,8 @@ Panel withStrip(const Panel& p, DeviceId group, DeviceId mixBlock) {
     mix.y = top + kStripPad;
     mix.w = std::max(8.0f, osX - 6.0f - 8.0f);
     mix.h = kStripH - 2.0f * kStripPad;
-    mix.bindings.push_back(controlBinding(mixBlock, std::string(kValueParam)));
+    mix.bindings.push_back(mixBlock.valid() ? controlBinding(mixBlock, std::string(kValueParam))
+                                            : settingBinding(group, std::string(kGroupMixSetting)));
     mix.setField(styleText("orientation", "horizontal"));
     mix.setField(styleText("label", "Mix"));
     mix.setField(styleNumber(std::string(kStripField), 1.0));
@@ -266,10 +299,10 @@ Panel withoutStrip(const Panel& p) {
   return q;
 }
 
-Panel facePanel(const Track& t, const Device& g) {
+Panel facePanel(const Project& p, const Track& t, const Device& g) {
   if (g.panel && roundFace(*g.panel, &t.devices)) return *g.panel;
   const Device* mix = groupMixBlockOf(t, g.id);
-  return withStrip(g.panel ? *g.panel : Panel{}, g.id, mix != nullptr ? mix->id : DeviceId{});
+  return withStrip(g.panel ? *g.panel : Panel{}, g.id, mix != nullptr ? mix->id : DeviceId{}, mix == nullptr && offersGroupMix(p, t, g));
 }
 
 Status checkPanel(const Panel& p) {

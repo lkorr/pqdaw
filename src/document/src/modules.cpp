@@ -1078,8 +1078,8 @@ struct Kit {
   // once (its default; a source, an analyser, a lane utility does not: its strip shows OS alone).
   Sig mix(double value) {
     if (!mixBlock.valid()) {
-      mixBlock = b.value("Mix", withUnit(dsp::curvePreset(dsp::CurvePreset::Linear, 0.0, 1.0), dsp::CurveUnit::Percent), value);
-      setting(mixBlock, std::string(kGroupMixSetting), 1.0);
+      mixBlock = b.ids.device();
+      b.set.devices.push_back(makeGroupMixBlock(mixBlock, b.group, value));
     }
     return {mixBlock, std::string(kValueOutput)};
   }

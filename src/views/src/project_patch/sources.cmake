@@ -3,6 +3,7 @@ set(PQ_VIEWS_PROJECT_PATCH_SOURCES
   src/project_patch/model.cpp
   src/project_patch/scene.cpp
   src/project_patch/view.cpp
+  src/project_patch/group_pack.cpp  # BR22.B: Ctrl+G packs what it groups; its undo / redo of places
   src/project_patch/circuit_window.cpp  # CW.1: the floating circuit window (setting In place / Floating, shared selection, tether)
   src/project_patch/inline_circuit.cpp  # CI.1: the clicked device's circuit in its frame / under its track's row
   src/project_patch/canvas.cpp

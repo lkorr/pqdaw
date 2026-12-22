@@ -1800,7 +1800,7 @@ void SamplerFace::paintLens(ui::FacePainter& p, const ui::Theme& th) {
   for (int i = 0; i < 5; ++i) {  // the shape cells
     const Rect r = shapeCell(i);
     const bool on = i == shape, hot = hovered_ == kPShape0 + i;
-    p.roundedRect(r, 2.0f, on ? th.face.value : hot ? th.face.hover : ui::mulAlpha(th.face.track, 0.85f));
+    p.roundedRect(r, 2.0f, on ? th.face.on : hot ? th.face.hover : ui::mulAlpha(th.face.track, 0.85f));
     shapeGlyph(p, {r.x0 + 2.0f, r.y0 + 1.6f, r.x1 - 2.0f, r.y1 - 1.4f}, i, on ? 0.9f : 0.7f,
                on ? th.face.body : ui::mulAlpha(th.face.ink, hot ? 1.0f : 0.8f));
   }
@@ -2171,7 +2171,7 @@ void SamplerFace::paintSlicing(ui::FacePainter& p, const ui::Theme& th) {
   for (int k = 0; k < 4; ++k) {
     const Rect r = sliceCell(k);
     const bool on = kSliceCellOrder[k] == sl.by;
-    p.roundedRect(r, 3.0f, on ? th.face.value : hovered_ == kPSliceBy0 + k ? ui::lerp(cell, th.face.hover, 0.35f) : cell);
+    p.roundedRect(r, 3.0f, on ? th.face.on : hovered_ == kPSliceBy0 + k ? ui::lerp(cell, th.face.hover, 0.35f) : cell);
     p.text({(r.x0 + r.x1) * 0.5f, (r.y0 + r.y1) * 0.5f}, kSliceByNames[kSliceCellOrder[k]], 6.5f, on ? th.face.body : th.face.ink);
   }
   const bool hotAmount = hovered_ == kPSliceAmount || drag_ == kPSliceAmount;
@@ -2205,7 +2205,7 @@ void SamplerFace::paintRoot(ui::FacePainter& p, const ui::Theme& th) {
     int32_t part;
   };
   for (const Cell& k : {Cell{kRootHz, !id, "Hz", kPRootHz}, Cell{kRootId, id, "ID", kPRootId}}) {
-    p.roundedRect(k.r, 3.0f, k.on ? th.face.value : ui::lerp(th.face.body, th.face.track, hovered_ == k.part ? 0.9f : 0.6f));
+    p.roundedRect(k.r, 3.0f, k.on ? th.face.on : ui::lerp(th.face.body, th.face.track, hovered_ == k.part ? 0.9f : 0.6f));
     p.text({(k.r.x0 + k.r.x1) * 0.5f, (k.r.y0 + k.r.y1) * 0.5f}, k.label, 6.0f, k.on ? th.face.body : th.face.ink);
   }
 }

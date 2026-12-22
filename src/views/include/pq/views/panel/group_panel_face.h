@@ -381,7 +381,9 @@ doc::Panel valueKnobPanel(doc::DeviceId block, float w, float h);
 
 // The group's document panel: Device::panel of `group` in the current snapshot (null: none).
 // BR21.B: `strip` (every face but the panel editor's): the panel with the strip under it (doc::withStrip: Mix + OS).
-GroupPanelFace::Source docPanelSource(ViewContext& ctx, doc::DeviceId group, bool strip = true);
+// BR22.B: `bar` > 0: the strip ALONE, that wide — what a group without a panel shows on its closed face and an opened
+// group on its frame.
+GroupPanelFace::Source docPanelSource(ViewContext& ctx, doc::DeviceId group, bool strip = true, float bar = 0.0f);
 // A PanelTarget on the document, for the panel of group `group`: bindings resolved through the context's device library
 // (a control: its param's label and curve — the device's own or the declared one —; a setting: the group's polyphony
 // specs, a patch's `real const`, a meta module's setting), edits through doc::ops in store gestures. `menuHost`: the
@@ -389,9 +391,9 @@ GroupPanelFace::Source docPanelSource(ViewContext& ctx, doc::DeviceId group, boo
 std::unique_ptr<PanelTarget> makeDocPanelTarget(ViewContext& ctx, doc::DeviceId group, std::function<ui::Widget*()> menuHost);
 
 // The generated panel of a group's own settings (the GROUP INSPECTOR, GU.3: an instrument group's polyphony — voices,
-// mono, legato, glide, steal — when `polyphony`; TX.group-oversample: every group's Oversample menu, 1× … 8× with each
-// factor's latency) as number / toggle / menu elements bound to its settings, `width` wide.
-doc::Panel inspectorPanel(doc::DeviceId group, float width, bool polyphony);
+// mono, legato, glide, steal —, and its Oversample menu, 1× … 8× with each factor's latency; any other group's Oversample
+// is on its strip) as number / toggle / menu elements bound to its settings, `width` wide.
+doc::Panel inspectorPanel(doc::DeviceId group, float width);
 
 // A widget that hosts one Face fitted into its rect (aspect kept, centred, whole device px at its origin), routing pointer
 // events, keys and text to it as the canvas does, preparing it at its scale in onFrame (its tiles). A panel repaints when

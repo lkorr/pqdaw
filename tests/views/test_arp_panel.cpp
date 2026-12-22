@@ -1187,18 +1187,18 @@ TEST_CASE("arp panel (AP.9, project patch): the block is the type's panel; the b
   CHECK(u.face().elementCount() == p.elements.size());
   CHECK(n.w == doctest::Approx(std::ceil(p.width / 4.0f) * 4.0f));
   CHECK(n.h == doctest::Approx(std::ceil(u.face().worldSize().y / 4.0f) * 4.0f));
-  // The band's notes cable: from the tuning block into its main input, and from its output on to the instrument. Its main
+  // The band's notes cable: from the band's input jack into its main input, and from its output on to the instrument. Its main
   // ports orbit its outline toward those cables (TX.orbit-ports, as any closed block's): the input on its left edge, the
   // output on its right edge.
   const project_patch::ProjectPatch& pp = u.view().patch();
   const uint32_t b = pp.bandOf(u.pr.keys), me = pp.nodeOf(u.pr.arp);
   REQUIRE(b != project_patch::kNone);
-  REQUIRE(pp.bands[b].tuning != project_patch::kNone);
+  REQUIRE(pp.bands[b].input != project_patch::kNone);
   REQUIRE(n.mainIn >= 0);
   bool in = false, out = false;
   for (const project_patch::Edge& e : pp.edges) {
     if (e.kind != project_patch::EdgeKind::Notes) continue;
-    in = in || (e.to == me && e.toPort == static_cast<uint32_t>(n.mainIn) && e.from == pp.bands[b].tuning);
+    in = in || (e.to == me && e.toPort == static_cast<uint32_t>(n.mainIn) && e.from == pp.bands[b].input);
     out = out || (e.from == me && e.fromPort == 0 && e.to != project_patch::kNone && pp.nodes[e.to].instrument);
   }
   CHECK(in);

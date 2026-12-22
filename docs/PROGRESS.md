@@ -3439,3 +3439,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: check on 69cd7aae, default tier: pq_tests_views 1646/1646, _document, _library, _app, _ui, _media, _audio, _timeline, _math_corpus, _meta_math pass; pq_tests_playback in full before the last rebase, only its image and groove cases after it. 90 goldens re-recorded: 87 differ only by the removed chip / G tab, 3 groove scenes by eye. Slow tier not run. Used live with mouse and keyboard on a silent device.
 - Perf: marks cached per document snapshot; nothing new on the audio thread; idle check 0 frames.
 - Notes: Q?-GU2.1-a. Over-time values still change once per pattern repeat (GL.7). Failed only under load, passed re-run alone: pq_tests_document's 20 ms wavetable limit, pq_tests_library's indexer wakeups, the idle check.
+
+## 2026-12-22 · BR22.B · task/BR22.B-circuit-layout
+- Did: Mix + OS strip on every user group (instrument groups OS only); Ctrl+G packs (group_pack.cpp), one undo restores positions; one note jack at the track's left edge, tuning / groove without cables; 160 units kept free before the mixer; nothing crosses the left edge; cables from folded tracks drawn; `face.on` + `accent.automationMode` warm white in Ribbon & Silicon; panel sharpness limit 8 → 16 device px per unit (the blur itself: the frame lost at a re-parent, fixed in BR22.A).
+- Verified: check, default tier after the rebase onto c541c6e0: pq_tests_document, _app, _playback pass; _views passes after 109 goldens re-recorded. Slow tier not run (no DSP / JIT / engine change).
+- Perf: 64 tracks: full frame 0.5–0.65 ms, resize-drag step 3.4 ms, structural edit 25 ms (no before / after). Mix 100 % / 1×: the same atoms as before.
+- Notes: Q?-BR22.B-a. Not checked live.

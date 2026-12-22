@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <unordered_map>
 
@@ -54,6 +55,16 @@ std::unique_ptr<Face> ProjectPatchView::makePanel(const circuit::SceneFace& f) {
     auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx_, g),
                                                         panel::makeDocPanelTarget(ctx_, g, [c = canvas_]() -> ui::Widget* { return c; }));
     face->setOwner(g);  // GU.5: its elements answer for the controls inside the group ("<name>@<id>": wires end on them)
+    return face;
+  }
+  // BR22.B: a group's strip (Mix + OS) on its frame or its closed face: the shared strip panel alone.
+  if (std::string_view(f.path).starts_with(kStripFacePrefix)) {
+    const doc::DeviceId g{f.owner};
+    const float w = std::strtof(f.path.c_str() + kStripFacePrefix.size(), nullptr);
+    if (!(w > 0.0f)) return nullptr;
+    auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx_, g, true, w),
+                                                        panel::makeDocPanelTarget(ctx_, g, [c = canvas_]() -> ui::Widget* { return c; }));
+    face->setOwner(g);
     return face;
   }
   // AP.9: a device drawn as the panel its type supplies (the Arpeggiator's), bound to the device as the Device view's is.
@@ -111,7 +122,7 @@ std::optional<LayoutOptions::Anchor> ProjectPatchView::controlAnchorOf(const doc
   if (doc::isGroupDevice(d)) {
     if (!d.hasPanel()) return std::nullopt;
     const doc::DeviceLoc loc = doc::findDevice(*ctx_.doc(), d.id);  // BR21.B: the face's panel (with the strip)
-    const doc::PanelPtr p = loc.track != nullptr ? std::make_shared<const doc::Panel>(doc::facePanel(*loc.track, d)) : d.panel;
+    const doc::PanelPtr p = loc.track != nullptr ? std::make_shared<const doc::Panel>(doc::facePanel(*ctx_.doc(), *loc.track, d)) : d.panel;
     panel::GroupPanelFace f([p] { return p; }, panel::makeDocPanelTarget(ctx_, d.id, {}));
     f.setOwner(d.id);
     return point(f.controlHome(param));

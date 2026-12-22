@@ -1113,9 +1113,11 @@ bool offAtZeroNow(const Device& d) noexcept;
 // (0 … 100 %, linear; a knob like any other: automatable, learnable, modulatable). At 100 % and undriven it lowers to
 // nothing; anywhere else the group's output is In (delayed to the group's latency) + Mix · (Out − In). A change that
 // crosses 100 % recompiles (structural, like an off-at-zero block at 0); any other is a param write. A group without one
-// (a source: no audio In) has no Mix (its strip shows OS only). makeGroupMixBlock builds one (groupMixCurve).
+// (a source: no audio In) has no Mix (its strip shows OS only). makeGroupMixBlock builds one: a stock effect's builder,
+// or (BR22.B) the first drag of a user group's Mix bar (ops::setGroupMix; panel.h offersGroupMix).
 inline constexpr std::string_view kGroupMixSetting = "groupMix";
 bool isGroupMixBlock(const Device& d) noexcept;
+DevicePtr makeGroupMixBlock(DeviceId id, DeviceId group, double position);  // (its double-click default: `position`)
 bool groupMixFull(const Device& d) noexcept;  // a Mix block whose knob gives exactly 1 (100 %)
 std::string_view valuePatchText() noexcept;  // the patch every value block plays (devices.h valuePatch)
 

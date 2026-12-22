@@ -1,6 +1,6 @@
 // AP.2 (docs/plans/AP.md "Where it sits"; pq/document/note_devices.h): the Arpeggiator in the browser's Note Effects,
 // dragged by real window events (press on its row, move, release) onto a MIDI band's NOTES cable in the project patch:
-// inserted there — after the tuning block, before the instrument — in one undo step; the cable out of it is a notes
+// inserted there — after the input jack, before the instrument — in one undo step; the cable out of it is a notes
 // cable too, and the block plays (not veiled). Dropped on empty canvas it is refused.
 #include <doctest/doctest.h>
 
@@ -92,7 +92,7 @@ struct Fixture {
     const IRect r = b->rowRect(row);
     return {static_cast<float>(r.x + r.w / 3), static_cast<float>(r.y + r.h / 2)};
   }
-  // The notes cable into `to` (from the tuning block when the band has one), framed on the canvas, and a device point
+  // The notes cable into `to` (from the band's input jack when it has one), framed on the canvas, and a device point
   // the canvas's own hit test puts on it.
   Vec2 onNotesCableInto(doc::DeviceId to) {
     const ProjectPatch& pp = view().patch();
@@ -103,7 +103,7 @@ struct Fixture {
     for (uint32_t i = 0; i < pp.edges.size(); ++i) {
       const Edge& e = pp.edges[i];
       if (e.kind != EdgeKind::Notes || e.to != node || e.drawnTo != 0xFFFFFFFFu) continue;
-      if (edge == kNone || e.from == band.tuning) edge = i;
+      if (edge == kNone || e.from == band.input) edge = i;
     }
     REQUIRE(edge != kNone);
     const Edge& e = pp.edges[edge];

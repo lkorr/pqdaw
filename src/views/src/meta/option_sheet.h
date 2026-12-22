@@ -280,8 +280,8 @@ public:
     for (int t = 0; t < tabs; ++t) {
       const ui::Rect r = tabRect(t);
       const bool on = tab == t;
-      p.roundedRect(r, 2.5f, on ? ui::mulAlpha(th.face.value, 0.3f) : (hovered == tabPart(t) ? ui::rgba(40, 44, 52) : ui::rgba(22, 24, 30)));
-      p.text(centre(r), kTabNames[t], px_, on ? th.face.value : dim);
+      p.roundedRect(r, 2.5f, on ? ui::mulAlpha(th.face.on, 0.3f) : (hovered == tabPart(t) ? ui::rgba(40, 44, 52) : ui::rgba(22, 24, 30)));
+      p.text(centre(r), kTabNames[t], px_, on ? th.face.on : dim);
     }
     {
       const ui::Rect r = saveRect();

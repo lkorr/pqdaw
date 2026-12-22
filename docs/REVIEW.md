@@ -4729,3 +4729,16 @@ stripes), and the Display tab golden with the new rows. Not checked live.
   The old curves on the rows: View > Groove Curves on Tracks.
 - Check: how it sounds (tested on a silent device only), and whether a track added later should pick up a whole-song groove
   (it does not: Q?-GU2.1-a).
+
+## 2026-12-22 · BR22.B 👁 Circuit layout and drawing (tickets 2026-12-21_22-04-16, _22-26-09, _22-42-41, _22-57-31, _22-59-10, _23-26-11, _23-32-36)
+- Ctrl+G packs the modules: rows and left-to-right order kept, empty space closed; one undo puts every module back.
+- Every group you make has a Mix + OS strip: bottom of its open frame, bottom of its closed face. Instrument groups have
+  OS alone.
+- Notes come out of one jack on the track's left edge; drag as many cables from it as you like. Tuning and groove are
+  plain panels left of the track, without cables.
+- There is always room for a module between the last block and the mixer (160 units), also with a mixer you placed. No
+  group or module goes past the track's left edge; a group growing left pushes the rest right.
+- Cables from a folded track are drawn, from its row (the Envelope Follower's sidechain).
+- Ribbon & Silicon: switches inside module faces and the automation-mode button are warm white when on.
+- Check: the size and place of the strip on an open frame; the packing on your own patches; the text of an opened tuning
+  panel in the floating window while zooming. Not checked in the live app.

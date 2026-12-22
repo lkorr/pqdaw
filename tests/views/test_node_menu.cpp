@@ -180,7 +180,7 @@ struct Ui {
   // The drawn cable of document wire `w`, of any kind (a main link too).
   uint32_t cableOf(doc::WireId w) const {
     for (uint32_t i = 0; i < pp().edges.size(); ++i)
-      if (pp().edges[i].wire == w) return i;
+      if (pp().edges[i].wire == w && pp().edges[i].drawnTo == kNone) return i;  // (BR22.B: out of the jack, not the lane's lead into it)
     FAIL("no cable for the wire");
     return kNone;
   }
@@ -2164,7 +2164,7 @@ TEST_CASE("TL.7: an empty audio track is one long, nearly straight cable from it
     for (const Edge& f : q.edges)
       if (f.from == lb.source) {
         CHECK(f.to == u.node(list[0]));
-        CHECK(f.tapX == doctest::Approx(q.laneX0 + 12.0f));
+        CHECK(f.tapX == doctest::Approx(q.laneX0));
         found = true;
       }
     CHECK(found);
@@ -2172,23 +2172,22 @@ TEST_CASE("TL.7: an empty audio track is one long, nearly straight cable from it
   CHECK(checkAgainstGraph(u.pp(), *u.ctx.doc(), *u.view().lowered()) == "");
   REQUIRE(u.ctx.undo());
 
-  // A MIDI lane: BR.tuning-block — its notes cable goes out of the lane's left end into the band's tuning block
-  // (BR.tuning-outside: hitched outside the band; a press on a chip still starts a new cable), and a cable of the same
-  // wire on from the block.
+  // A MIDI lane: BR22.B — its notes go out of the lane's left end into the band's input jack, and a cable of the same
+  // wire on from the jack (a press on a chip still starts a new cable).
   {
     const ProjectPatch& q = u.pp();
     const Band& kb = q.bands[q.bandOf(u.keys)];
-    REQUIRE(kb.tuning != kNone);
+    REQUIRE(kb.input != kNone);
     const Node& lane = q.nodes[kb.source];
     bool found = false;
     for (const Edge& f : q.edges)
       if (f.from == kb.source && f.kind == EdgeKind::Notes) {
-        CHECK(f.drawnTo == kb.tuning);
-        REQUIRE(f.points.size() == 2);
+        CHECK(f.drawnTo == kb.input);
+        REQUIRE(f.points.size() >= 2);
         CHECK(f.points.front().x == doctest::Approx(lane.x));
-        CHECK(f.points.back().x < kb.x0);
+        CHECK(f.points.back().x == doctest::Approx(q.nodes[kb.input].x));
         bool on = false;
-        for (const Edge& g : q.edges) on = on || (g.from == kb.tuning && g.wire == f.wire && g.to == f.to);
+        for (const Edge& g : q.edges) on = on || (g.from == kb.input && g.wire == f.wire && g.to == f.to);
         CHECK(on);
         found = true;
       }
@@ -2913,7 +2912,10 @@ TEST_CASE("BR.H: blocks added to an opened instrument group and cables connected
     checkPlacesInFrame(u, before, std::string("added ") + key);
     {
       const Node& cap = u.pp().nodes[u.node(u.synth)];
-      CHECK(std::fabs(cap.frameX0 - slot0.x) < 8.0f);  // (the group itself pushed a little at most)
+      // (the group itself pushed a little at most; BR22.B: one grown to the left stops at the track's left edge, its
+      // blocks go right)
+      const float wall = bandWall(u.pp().bands[cap.band]);
+      CHECK((std::fabs(cap.frameX0 - slot0.x) < 8.0f || (cap.frameX0 > slot0.x && std::fabs(cap.x - wall) < 1.0f)));
       CHECK(std::fabs(cap.frameY0 - slot0.y) < 8.0f);
     }
     checkFrameFits(u, std::string("added ") + key);
@@ -2961,7 +2963,7 @@ TEST_CASE("BR.H: blocks added to an opened instrument group and cables connected
       checkPlacesInFrame(u, was, when);
       checkFrameFits(u, when);
       const Node& cap = u.pp().nodes[u.node(u.synth)];
-      CHECK(std::fabs(cap.frameX0 - slot1.x) < 8.0f);
+      CHECK((std::fabs(cap.frameX0 - slot1.x) < 8.0f || (cap.frameX0 > slot1.x && std::fabs(cap.x - bandWall(u.pp().bands[cap.band])) < 1.0f)));
       CHECK(std::fabs(cap.frameY0 - slot1.y) < 8.0f);
       CHECK(cap.w < 4000.0f);
       CHECK(cap.h < 4000.0f);

@@ -50,6 +50,11 @@ EditResult setDeviceParam(const Project& p, DeviceId device, std::string param, 
 // back down the one nearest the knob's current position; a value the curve never reaches snaps to the nearest it
 // does). A rack's params take the value itself. NotFound: no such device or param.
 EditResult setDeviceParamValue(const Project& p, const DeviceLibrary& lib, DeviceId device, std::string param, double value);
+// BR22.B: group `group`'s Mix (model.h kGroupMixSetting) at `position` (0 … 1): its Mix block's knob, the block made
+// first (default 100 %) when there is none — nothing at all for 100 %, which a group without one plays.
+// addGroupMix makes that block at `position` whatever it is (a cable or a MIDI map onto the bar needs one).
+EditResult addGroupMix(const Project& p, IdSource& ids, DeviceId group, double position);
+EditResult setGroupMix(const Project& p, IdSource& ids, DeviceId group, double position);
 // One structural setting (nullopt: the default).
 EditResult setDeviceSetting(const Project& p, DeviceId device, std::string setting, std::optional<double> value);
 // RD.1 (docs/plans/RD.md "RD.1"): RESET TO DEFAULT — module group `group` back to what a freshly placed module of its
