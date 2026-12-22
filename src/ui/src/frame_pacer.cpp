@@ -1,5 +1,7 @@
 #include "pq/ui/frame_pacer.h"
 
+#include "pq/core/thread_role.h"
+
 #include <windows.h>
 #include <dwmapi.h>
 
@@ -32,6 +34,7 @@ FramePacer::FramePacer() {
   if (!s->request || !s->done) return;
   try {
     std::thread([s] {
+      setThreadRole(ThreadRole::Display);  // (BR22.F: the UI thread waits for its wake)
       for (;;) {
         WaitForSingleObject(s->request, INFINITE);
         if (s->quit.load(std::memory_order_acquire)) return;

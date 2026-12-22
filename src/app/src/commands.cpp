@@ -1,5 +1,7 @@
 #include "pq/app/commands.h"
 
+#include "pq/core/thread_role.h"
+
 #include <SDL3/SDL.h>
 
 #ifdef _WIN32
@@ -792,6 +794,7 @@ bool paceBeforeFrame(WindowApp& app) {
 constexpr double kPreciseWait = 0.002;
 
 int interactive(WindowApp& app) {
+  setThreadRole(ThreadRole::Display);  // BR22.F: frames do not wait out other programs' and builds' time slices
   SDL_AddEventWatch(&WindowApp::liveResizeWatch, &app);
   // PX.0: GPU timestamps per frame only when asked (--idle-check, PQ_GPU_PROFILE=1): a few query commands per frame.
   if (app.shell && app.shell->wantsGpuProfile()) {

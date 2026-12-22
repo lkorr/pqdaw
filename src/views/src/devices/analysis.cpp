@@ -9,6 +9,7 @@
 #include <cmath>
 
 #include "pq/core/denormal_guard.h"
+#include "pq/core/thread_role.h"
 
 namespace pq::views::devices {
 
@@ -1291,6 +1292,7 @@ void SpectrumFeed::run() {
   // The stages' recursive state (biquads, ballistics, decays) runs into subnormals over played silence: flush them on
   // this thread as on the audio threads (CLAUDE.md rule 3).
   const pq::DenormalGuard denormals;
+  setThreadRole(ThreadRole::Display);
   std::unique_lock lock(mutex_);
   while (!quit_) {
     // Hidden, or nothing more to show: block (no periodic work at all). A watched feed keeps looking (slowly).

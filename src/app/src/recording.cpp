@@ -1,6 +1,8 @@
 // The recording service (T6.7): pq/app/recording.h describes it.
 #include "pq/app/recording.h"
 
+#include "pq/core/thread_role.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cctype>
@@ -276,7 +278,7 @@ void RecordingService::setWriterThread(bool on) {  // UI thread (tests)
 }
 
 void RecordingService::writerMain() {  // the writer thread
-  SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+  setThreadRole(ThreadRole::Stream);
   SetThreadDescription(GetCurrentThread(), L"pqdaw recording");
   // A 2 ms poll needs a high-resolution timer (a condition variable's timeout rounds up to the ~15.6 ms system tick).
   HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);

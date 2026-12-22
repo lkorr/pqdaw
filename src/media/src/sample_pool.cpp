@@ -7,6 +7,7 @@
 #include <system_error>
 
 #include "file_io.h"
+#include "pq/core/thread_role.h"
 #include "pq/media/decoder.h"
 #include "pq/media/hash.h"
 #include "pq/media/pcm.h"
@@ -779,7 +780,7 @@ SamplePool::Stats SamplePool::stats() const {
 }
 
 void SamplePool::diskMain() {
-  SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+  setThreadRole(ThreadRole::Stream);
   SetThreadDescription(GetCurrentThread(), L"pqdaw disk");
   bool busy = false;
   ULONGLONG fastUntil = 0;  // OP.4: GetTickCount64 until which an engaged thread polls at kFastPollMs (after a wake)

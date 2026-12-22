@@ -28,6 +28,7 @@ pq_add_test(pq_tests_core
     core/test_stable_id.cpp
     core/test_rt_log.cpp
     core/test_tap_ring.cpp
+    core/test_thread_role.cpp  # BR22.F: the display threads above the workers, below the streams and the audio
     core/test_voice_tap.cpp  # TMM.2: voice taps (records, stride sampling, lossy reads, the reader)
     core/test_clip_envelope.cpp  # SW.2: ClipEnvelopeRun against the exact clip envelope law
   DEPS pq_core)
