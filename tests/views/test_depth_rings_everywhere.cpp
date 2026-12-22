@@ -391,6 +391,26 @@ TEST_CASE("MD.4 rings (WT.6): the Wavetable's pd / drive / bias take a dropped L
   CHECK(p.covered == checked);
 }
 
+// BR22.G: the Stereo Imager's Scale lies on its left edge, right beside the LFO placed there. The pull out of the LFO's
+// output runs along the LFO's edge first (a port slide) and ends on Scale less than kPortLeavePx from that edge: it is a
+// cable onto Scale, not a slide of the LFO's port.
+TEST_CASE("MD.4 rings (BR22.G): a cable pulled along the LFO's edge onto the Stereo Imager's Scale beside it drives it — real dispatch") {
+  const doc::ModuleInfo* imager = nullptr;
+  for (const doc::ModuleInfo& m : doc::moduleInfos())
+    if (m.name == std::string_view("Stereo Imager")) imager = &m;
+  REQUIRE(imager != nullptr);
+  std::vector<std::string> failed;
+  Probe p(*imager, failed);
+  const auto cs = p.controls();
+  const auto c = std::find_if(cs.begin(), cs.end(), [&](const auto& k) { return p.label(k) == "Stereo Imager / Scale.value"; });
+  REQUIRE(c != cs.end());
+  p.check(*c);
+  std::ostringstream s;
+  for (const std::string& f : failed) s << "; " << f;
+  CHECK_MESSAGE(failed.empty(), s.str());
+  CHECK(p.covered == 1);
+}
+
 namespace {
 
 // Module `key`'s panel alone (2×), Depth cables from an LFO into the controls `wire` picks, nothing selected (MD.3: the

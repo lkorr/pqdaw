@@ -274,6 +274,13 @@ uint32_t ProjectCanvas::nodeAt(Vec2 d) const {
   return kNone;
 }
 
+bool ProjectCanvas::overOtherTarget(Vec2 d, uint32_t node) const {
+  if (const FaceParamHit fh = faceParamAt(d); !fh.param.empty() && fh.node < view_.scene().modelNode.size())
+    return view_.scene().modelNode[fh.node] != node;
+  const PinHit pin = pinAt(d);
+  return pin.valid() && pin.input && pin.node != node;
+}
+
 uint32_t ProjectCanvas::areaAt(graph::Point2 w, uint32_t skip) const {
   const ProjectPatch& pp = view_.patch();
   const double zoom = view().zoom;
@@ -2287,12 +2294,13 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
           drag_ = Drag::Port;
         }
       }
-      // A slide that began as an output's cable and is pulled well away from the edge: the cable after all (the port
-      // goes back to following its cables).
+      // A slide that began as an output's cable and is pulled well away from the edge, or (BR22.G) onto another block's
+      // control or input right beside it: the cable after all (the port goes back to following its cables).
       if (drag_ == Drag::Port && portWire_ && port_.node < pp.nodes.size()) {
         const Node& pn = pp.nodes[port_.node];
         const float off = (circuit::kOrbitPortR + circuit::kOrbitGap) * pn.scale;
-        if (std::fabs(circuit::outlineDistance(pn.outline, toWorld(e.pos)) - off) * deviceScale() > kPortLeavePx * us) {
+        if (std::fabs(circuit::outlineDistance(pn.outline, toWorld(e.pos)) - off) * deviceScale() > kPortLeavePx * us ||
+            overOtherTarget(e.pos, port_.node)) {
           if (portPin_ != kNone) releasePort(portPin_);
           portWire_ = portMoved_ = false;
           from_ = port_;

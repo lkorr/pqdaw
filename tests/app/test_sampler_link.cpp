@@ -11,10 +11,12 @@
 
 #include "pq/app/project_link.h"
 #include "pq/core/grain_tap.h"
+#include "pq/document/edit_devices.h"
 #include "pq/document/edit_meta.h"
 #include "pq/document/edit_tracks.h"
 #include "pq/document/store.h"
 #include "pq/dsp/sampler_stretch.h"
+#include "pq/engine/null_device.h"
 #include "pq/engine/wav_file.h"
 #include "pq/meta/sampler.h"
 
@@ -151,6 +153,49 @@ TEST_CASE("sampler link: a missing file plays silence (no load error loop)") {
   link->flush();
   REQUIRE(link->waitForSamples(30.0));
   CHECK(slot->generation() == 2);
+}
+
+// BR22.G (the engine fuzz's SIGSEGV in ConvEngine::process): a deleted instance's slot id goes to the next instance that
+// needs one, which drops the link's own reference to the old SampleSlot, while the unit's old image (not replaced before
+// the audio thread's next block, then crossfaded out) still reads it. The image must hold the slot, and let it go once
+// it is freed.
+TEST_CASE("sampler link: the image that plays a deleted sampler keeps its sample slot until it is freed") {
+  Song song("pq_sampler_link_lifetime");
+  const SampleId a = song.sample("a.wav", 24000, 2, 48000.0);
+  song.edit(nullptr, ops::setMetaData(*song.store.current(), song.sampler, "", "sampler", meta::samplerData(a.value)));
+  auto link = makeLink(song.store.current());
+  link->flush();
+  REQUIRE(link->waitForSamples(30.0));
+  engine::NullDevice dev;
+  engine::StreamConfig sc;
+  sc.sampleRate = 48000;
+  sc.bufferFrames = 256;
+  sc.outputChannels = 2;
+  REQUIRE(dev.open(sc, link->callback()).ok());
+  link->play(0);
+  for (int b = 0; b < 16; ++b) dev.processBlock();
+  const std::weak_ptr<dsp::SampleSlot> old = link->metaSampleSlot(song.sampler, "", 0);
+  REQUIRE_FALSE(old.expired());
+
+  // No block runs between these edits: the old image stays the one installed. Freed ids are reused first in, first out:
+  // three new samplers take every id the deleted one had.
+  const DeviceId gone[] = {song.sampler};
+  song.edit(link.get(), ops::deleteDevices(*song.store.current(), gone));
+  link->flush();
+  const uint32_t inUse = link->metaSlotsInUse();
+  for (int k = 0; k < 3; ++k) {
+    song.edit(link.get(), ops::addMetaDevice(*song.store.current(), song.store.ids(), song.track, "sampler"));
+    link->flush();
+  }
+  CHECK(link->metaSlotsInUse() > inUse);
+  REQUIRE_FALSE(old.expired());  // (without the image's hold: freed here, and the next block reads it)
+
+  for (int b = 0; b < 200; ++b) {  // the new images take over (a crossfade each)
+    dev.processBlock();
+    link->collect();
+  }
+  CHECK(old.expired());  // freed with the last image that read it: no leak
+  dev.close();
 }
 
 // SM.5: the stretchers follow the warp setting (Complex / Complex Pro only: a Classic project allocates none), a

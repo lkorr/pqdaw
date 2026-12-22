@@ -430,7 +430,8 @@ public:
   // A press-and-drag on an output port that moves along the block's edge — staying within kPortBandPx of the port's
   // orbit while it travels kPortSlidePx — slides the port; one that leaves the band first draws a cable as before. An
   // input port always slides.
-  // A slide that began so and is pulled kPortLeavePx away from the edge becomes that cable after all.
+  // A slide that began so and is pulled kPortLeavePx away from the edge, or onto a control or an input of another block
+  // (overOtherTarget: one placed closer than that), becomes that cable after all.
   static constexpr float kPortBandPx = 8.0f, kPortSlidePx = 20.0f, kPortLeavePx = 28.0f;
   // TX.node-menu: a cable is held on the pointer after a Ctrl-release (no button held; a click wires the next target).
   bool stickyWire() const noexcept { return sticky_; }
@@ -718,6 +719,7 @@ private:
   bool portMaybe_ = false, portMoved_ = false, portWire_ = false;
   float portAngle_ = 0.0f;
   bool portSlide(ui::Vec2 pos);  // the slide's step (true: it moved the port)
+  bool overOtherTarget(ui::Vec2 device, uint32_t node) const;  // a face control or an input pin of a block other than `node`
   NodeKey keepNode_, keepFrom_;
 
   doc::TrackId keepBand_;

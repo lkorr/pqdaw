@@ -5748,6 +5748,13 @@ Choice: (a) for now (most reversible; the total CPU is what the rule asks about 
 - `MD.4 rings everywhere` fails on the Stereo Imager's Scale: a cable dropped on it does not drive it. It fails every time,
   also without BR22.E.
 - Choice: left as they are; each needs a task of its own.
+- RESOLVED (BR22.G): (1) a use after free. `ProjectCompiler::bind` asked for the owners of a fixed list of resource kinds, and
+  `Resource::Sample` was never on it (since SM.2), so no image held the `dsp::SampleSlot` it reads. When a deleted instance's
+  slot id was given to a new one, the slot (a Stereo Imager's / Convolution Reverb's engine, a Sampler's sample) was freed
+  while the old image still played or faded out. Every kind is asked now; test: "sampler link: the image that plays a
+  deleted sampler keeps its sample slot until it is freed". (2) Neither the wire nor the lowering: the pull ran along the
+  LFO's edge, was taken as a slide of its port, and ended on Scale closer than the 28 px at which a slide turns into a cable.
+  Reaching another block's control or input now makes it the cable.
 
 ## Q?-BR22.A-a · Ribbon & Silicon: which switches turn warm white?
 - Context: ticket 2026-12-21_22-42-41 and the answer "on/off = warm white; red = record / arm, knobs, cables". Done for the

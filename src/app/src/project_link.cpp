@@ -720,6 +720,8 @@ ProjectLink::~ProjectLink() {
   if (convThread_.joinable()) convThread_.join();
   convJobs_.clear();
   convWaiting_.clear();
+  deferred_.clear();  // BR22.G: images never published hold their sample slots, whose entries pin the pool's samples
+  parked_.clear();
   engageDisk(false);
   recording_.reset();  // T6.7: a running session is committed; no disk-thread pump after this
   // The engine before the tuning tables: its images point into them, and its timeline clears the automation taps

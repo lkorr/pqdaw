@@ -561,16 +561,17 @@ Result<UnitImage> ProjectCompiler::bind(uint32_t u, std::unique_ptr<ProgramImage
       if (TapRing* t = res->signalTaps[op.resource];
           t != nullptr && std::find(ui.signalTaps.begin(), ui.signalTaps.end(), t) == ui.signalTaps.end())
         ui.signalTaps.push_back(t);
-  if (opt_.keepAlive) {  // T2.6-fix4: the owners of the tuning tables this unit's ops read; TMM.2: frame-table slots, taps
+  // T2.6-fix4: the owners of everything this unit's ops read or write outside the image. Every kind is asked (the owner
+  // answers null for what it does not own). BR22.G: a list of kinds here lacked Sample, so a deleted instance's sample
+  // slot (a Sampler's sample, a convolution engine) was freed under the image still playing it.
+  if (opt_.keepAlive) {
     std::vector<std::pair<dsp::Resource, uint32_t>> seen;
     for (const graph::Op& op : cu.schedule->ops) {
       if ((op.kind != graph::OpKind::Kernel && op.kind != graph::OpKind::Plugin) || op.resource == graph::kNone) continue;
       // SW.1 (review SW-B-01): a plugin op's slot lives while an image that calls it does.
       const dsp::Resource kind =
           op.kind == graph::OpKind::Plugin ? dsp::Resource::Plugin : dsp::kernelInfo(op.kernel).resource;
-      if (kind != dsp::Resource::Tuning && kind != dsp::Resource::FrameTable && kind != dsp::Resource::VoiceTap &&
-          kind != dsp::Resource::SignalTap && kind != dsp::Resource::Curve && kind != dsp::Resource::Plugin)
-        continue;
+      if (kind == dsp::Resource::None) continue;
       if (std::find(seen.begin(), seen.end(), std::pair(kind, op.resource)) != seen.end()) continue;
       seen.emplace_back(kind, op.resource);
       if (std::shared_ptr<const void> owner = opt_.keepAlive(kind, op.resource)) ui.keepAlive.push_back(std::move(owner));
