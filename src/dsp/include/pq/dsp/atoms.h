@@ -560,7 +560,10 @@ KernelFramePair findKernelFramePair(Atom a, uint32_t lanes, uint32_t splMask) no
 // two independent neighbours (the later one's x is not the earlier one's output: a stereo node's channels) as the two
 // lanes of one vector, the units skewed by a frame each so that their recursions overlap: the same arithmetic per
 // lane, so the same bits. The sinks then run on the block, which needs no later svf call to write what a sink reads.
-// Otherwise every call runs its kernel, in order. Generated code calls it for such runs (pq/jit codegen
+// Otherwise every call runs its kernel, in order.
+// AQ.5: or 8-lane calls of a voice slice (every svf call and tap 8 lanes). Two svf calls with nothing but taps between
+// them, the same modes, Q and gain and a moving cutoff that is the same for both (a stereo filter's channels) run as one:
+// a design per lane and frame instead of two, the same bits. Generated code calls it for such runs (pq/jit codegen
 // emitSvfChain). RT-safe.
 void svfChain(const KernelArgs* const* calls, uint32_t n, uint32_t sinks) noexcept;
 inline constexpr uint32_t kSvfChainMax = 32;  // calls per svfChain call (codegen splits longer runs)

@@ -389,11 +389,14 @@ struct alignas(32) SvfState {
   uint32_t precision[8]; // 1: the states are doubles
   uint32_t sections[8];  // replicated: the sections this block holds (initState)
   uint32_t lanes[8];     // replicated: 1 or 8, the section layout (initState)
+  float wPerHz[8];       // replicated: 2π / rate and 0.49 · rate, what a moving cutoff's design starts from (initState)
+  float maxHz[8];
+  uint32_t call[8];      // replicated: the per-frame pair's `prepare`: the key all lanes have | sections << 16 (0: none)
   float sec[kSvfStateSections * kSvfFields * 8];
 };
 // The header: what stateBytes() adds sections to (kernelInfo(svf).stateSize).
 inline constexpr uint32_t kSvfHeaderBytes = static_cast<uint32_t>(sizeof(SvfState) - sizeof(SvfState::sec));
-static_assert(kSvfHeaderBytes % 32 == 0 && kSvfHeaderBytes == 25 * 32);
+static_assert(kSvfHeaderBytes % 32 == 0 && kSvfHeaderBytes == 28 * 32);
 
 // follow (DY.1, kernels_dynamics.cpp): the envelope per lane (every word per lane); AU.dsp (RB-DY H4): y0 = y at the
 // start of the last call, what the sleep host checks a converged envelope by (dsp::convergeStateStill).

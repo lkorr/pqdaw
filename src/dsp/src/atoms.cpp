@@ -262,6 +262,7 @@ KernelFramePair findKernelFramePair(Atom a, uint32_t lanes, uint32_t splMask) no
   const uint32_t spec = splMask & kernelInfo(a).splSpecMask;
   using namespace detail;
   if (const KernelFramePair p = findWaveLiveFramePair(a, lanes); p.step != nullptr) return p;
+  if (const KernelFramePair p = findSvfFramePair(a, lanes, spec); p.step != nullptr) return p;
   return findCurveFramePair(a, lanes, spec);
 }
 
@@ -814,8 +815,12 @@ void initState(Atom a, void* state, const StateInit& init) noexcept {  // RT-saf
     case Atom::Svf: {  // key 0: designed on the first call
       auto& s = *static_cast<SvfState*>(state);
       const uint32_t n = init.svfSections < 1 ? 1u : init.svfSections > kSvfStateSections ? kSvfStateSections : init.svfSections;
+      const auto f = static_cast<float>(init.sampleRate);
+      const double sr = f > 0.0f && f < 1e12f ? f : 48000.0;  // (NaN: 48000)
       for (uint32_t l = 0; l < 8; ++l) {
-        s.sampleRate[l] = static_cast<float>(init.sampleRate);
+        s.sampleRate[l] = f;
+        s.wPerHz[l] = static_cast<float>(6.283185307179586 / sr);
+        s.maxHz[l] = static_cast<float>(0.49 * sr);
         s.sections[l] = n;
         s.lanes[l] = init.lanes == kGroupLanes ? 8u : 1u;
       }

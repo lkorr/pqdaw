@@ -1192,6 +1192,7 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
   st.chainedOps = gen->chainedOps;
   st.steadyLoops = gen->steadyLoops;
   st.framePairs = gen->framePairs;
+  st.svfChains = gen->svfChains;
   st.curvesInline = gen->curvesInline;
   st.wavetablesInline = gen->wavetablesInline;
   Key irHash;

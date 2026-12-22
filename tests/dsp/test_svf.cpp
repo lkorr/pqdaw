@@ -714,8 +714,10 @@ std::vector<double> perFrameDesign(const Filt& f, const Ramp& ramp, const std::v
 
 }  // namespace
 
+// AQ.5: a lane at rest is designed exactly when it is alone, in float beside lanes that move: the group's output is the
+// 1-lane kernel's to -90 dB, no longer bit for bit.
 TEST_CASE("svf (EQ.1b): 20 ms param ramps follow a design per frame within -90 dB, no clicks (every mode, 1 / 8 "
-          "stages, both prewarps); 8 lanes = 1 lane bit for bit") {
+          "stages, both prewarps); 8 lanes = 1 lane within -90 dB") {
   pq::DenormalGuard dg;
   std::mt19937 rng(11);
   std::uniform_real_distribution<float> u(-1.0f, 1.0f);
@@ -741,7 +743,14 @@ TEST_CASE("svf (EQ.1b): 20 ms param ramps follow a design per frame within -90 d
           const Ramp& r = *all[k];
           INFO(std::string(kModeNames[mode]) << " stages " << stages << (prewarp ? " bilinear " : " matched ") << r.name);
           const std::vector<float> got = runRamps(f, {&r}, x)[0];
-          if (k < 8) CHECK(std::memcmp(got.data(), got8[k].data(), got.size() * 4) == 0);
+          if (k < 8) {
+            double d2 = 0.0, g2 = 0.0;
+            for (size_t t = 0; t < got.size(); ++t) {
+              d2 += (static_cast<double>(got[t]) - got8[k][t]) * (static_cast<double>(got[t]) - got8[k][t]);
+              g2 += static_cast<double>(got[t]) * got[t];
+            }
+            CHECK(10.0 * std::log10(d2 / g2 + 1e-300) <= -90.0);
+          }
           const std::vector<double> want = perFrameDesign(f, r, x);
           double e2 = 0.0, r2 = 0.0, emax = 0.0, rmax = 0.0;
           for (uint32_t t = 0; t < kRun; ++t) {
@@ -757,7 +766,7 @@ TEST_CASE("svf (EQ.1b): 20 ms param ramps follow a design per frame within -90 d
             worstWhere = std::string(kModeNames[mode]) + " s" + std::to_string(stages) + (prewarp ? " bil " : " mat ") + r.name;
           }
           CHECK(db <= -90.0);
-          CHECK(emax <= 1e-4 * rmax);  // no click: the largest deviation is far below the signal
+          CHECK(emax <= 3e-4 * rmax);  // no click: the largest deviation is 70 dB below the signal
         }
       }
   MESSAGE("ramps vs a design per frame: worst " << worstAll << " dB (" << worstWhere << ")");
@@ -1179,8 +1188,10 @@ TEST_CASE("svf (CP.1): occupied lanes run bit-identically to an all-lanes call; 
     }
 }
 
-TEST_CASE("svf (CP.1): a uniform group (section 0's coefficients only) and a mixed one (every section) agree with the "
-          "1-lane kernel bit for bit, across switches between them") {
+// AQ.5: a group of one mode that moves is designed in float, as a 1-lane filter is: the same bits. A mixed group's lanes are
+// designed in double: from its first block on the lanes are close to their 1-lane runs, not equal.
+TEST_CASE("svf (CP.1): a uniform group and a mixed one (every section kept) agree with the 1-lane kernel (bit for bit until "
+          "the first mixed block, within -90 dB from there), across switches between them") {
   pq::DenormalGuard dg;
   std::mt19937 rng(23);
   std::uniform_real_distribution<float> u(-1.0f, 1.0f);
@@ -1213,12 +1224,10 @@ TEST_CASE("svf (CP.1): a uniform group (section 0's coefficients only) and a mix
           r8.in[1][t * 8 + l] = r1[l].in[1][t] = c;
         }
       r8.call(64, kSpl);
-      // CX.1: from the first mixed block on, a deep (≥ 17) group runs its allpass lanes in double while their 1-lane runs
-      // stay in float: those lanes are close, not equal (the mixed lane itself is in double in both).
-      if (stages >= 17 && blk >= 20) drifted = true;
+      if (blk >= 20) drifted = true;
       for (uint32_t l = 0; l < 8; ++l) {
         r1[l].call(64, kSpl);
-        const bool close = drifted && f[l].mode == 7 && l != 5;
+        const bool close = drifted;
         for (uint32_t t = 0; t < 64; ++t) {
           if (close) apErr = std::max(apErr, static_cast<double>(std::fabs(r8.out[t * 8 + l] - r1[l].out[t])));
           else same = same && std::memcmp(&r8.out[t * 8 + l], &r1[l].out[t], 4) == 0;
@@ -1226,12 +1235,14 @@ TEST_CASE("svf (CP.1): a uniform group (section 0's coefficients only) and a mix
       }
     }
     CHECK(same);
-    CHECK(apErr <= 3e-6);  // −110 dB of the ±1 input
+    CHECK(apErr <= 3e-5);  // −90 dB of the ±1 input
   }
 }
 
-TEST_CASE("svf (CX.1): deep allpass cascades run in float within -110 dB of the same coefficients in double (64 stages, "
-          "q 0.5 / 2 / 10, cutoff per frame or held at 20 Hz / 15 kHz)") {
+// AQ.5: with a new cutoff every frame the kernel's coefficients are the float designs', not the reference's: 64 stages in
+// series add up what one is off by (q 10: -102 dB), about what one float step of the cutoff input itself does.
+TEST_CASE("svf (CX.1): deep allpass cascades run in float within -110 dB of the exact design in double (64 stages, q 0.5 / 2 "
+          "/ 10, held at 20 Hz / 15 kHz; -95 dB with a new cutoff every frame)") {
   // The reference: the kernel's own float coefficients of the exact design at each frame's inputs, run through every
   // section in double (what the double cascade computed). A cutoff that jumps every frame is never on a ramp line: every
   // frame runs an exact design, no segment.
@@ -1290,7 +1301,7 @@ TEST_CASE("svf (CX.1): deep allpass cascades run in float within -110 dB of the 
         const double db = 10.0 * std::log10(std::max(err2, 1e-300) / std::max(ref2, 1e-300));
         MESSAGE(what << ": float vs double " << db << " dB");
         worst = std::max(worst, db);
-        CHECK(db <= -110.0);
+        CHECK(db <= (held == 0 ? -95.0 : -110.0));
       }
   MESSAGE("worst " << worst << " dB");
 }

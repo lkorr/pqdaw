@@ -2092,6 +2092,13 @@ private:
     Value* splV = c32(spl);
     if (ramped != 0) splV = B_.CreateSelect(opActive, c32(op.splMask & ~ramped), splV);
     B_.CreateStore(splV, B_.CreateStructGEP(kargsTy_, ka, 7));
+    if (op.kind == g::OpKind::Kernel && dsp::kernelInfo(op.kernel).readsLanes) {
+      // SM.14: the group's occupied lanes, from the host's run record (ImageHost::runCtx; 0xFF outside a voice).
+      Value* lanes = c32(0xFFu);
+      if (voice_ && op.lanes == 8)
+        lanes = B_.CreateAlignedLoad(i32_, tabSlot(h ? L_.runSlotB : L_.runSlot), llvm::Align(4));
+      B_.CreateStore(lanes, B_.CreateStructGEP(kargsTy_, ka, 8));
+    }
     if (at) return;
     if (age) {
       llvm::FunctionType* ty = llvm::FunctionType::get(i32_, {ptr_}, false);
@@ -2103,13 +2110,6 @@ private:
       const void* fnRamp = callWhich_ != 0 ? pairFn(op, op.splMask & ~ramped)
                                            : reinterpret_cast<const void*>(dsp::findKernel(op.kernel, op.lanes, op.splMask & ~ramped));
       fnV = B_.CreateSelect(opActive, tabLoad(fnRamp), fnV);
-    }
-    if (op.kind == g::OpKind::Kernel && dsp::kernelInfo(op.kernel).readsLanes) {
-      // SM.14: the group's occupied lanes, from the host's run record (ImageHost::runCtx; 0xFF outside a voice).
-      Value* lanes = c32(0xFFu);
-      if (voice_ && op.lanes == 8)
-        lanes = B_.CreateAlignedLoad(i32_, tabSlot(h ? L_.runSlotB : L_.runSlot), llvm::Align(4));
-      B_.CreateStore(lanes, B_.CreateStructGEP(kargsTy_, kargs_, 8));
     }
     llvm::FunctionType* ty = llvm::FunctionType::get(void_, {ptr_}, false);
     // CX.3: a pass op asks its predicate first; when the call would only copy, its outputs' slots take the inputs'
@@ -4438,12 +4438,15 @@ private:
 
   // SW.2 (SW-B-04): consecutive 1-lane svf calls of a global slice (an EQ's bands, both channels, with the signal taps
   // between them) as one dsp::svfChain call: each member's KernelArgs as its own call would get them (ramps included),
-  // in per-function arrays. 1: an svf member, 2: a signal_tap (a sink), 0: neither.
+  // in per-function arrays. AQ.5: the 8-lane ones of a voice slice too (a stereo filter's channels), one call per half.
+  // 1: an svf member (one that only a display needs is a call of its own: emitCall skips it), 2: a signal_tap (a sink,
+  // which asks for its readers itself), 0: neither.
   uint32_t chainMember(uint32_t i) const {
     const g::Op& op = s_.ops[i];
-    if (voice_ || inline_[i] || op.kind != g::OpKind::Kernel || op.lanes != 1 || op.numIn > kChainOperands) return 0;
+    if (inline_[i] || op.kind != g::OpKind::Kernel || op.lanes != (voice_ ? 8u : 1u) || op.numIn > kChainOperands) return 0;
     if (s_.regions[regionOf(i)].kind == g::RegionKind::Control) return 0;
-    if (op.kernel == Atom::Svf && op.state != g::kNone && op.numOut == 1) return 1;
+    const bool watched = !s_.watchOf.empty() && s_.watchOf[i] != 0;
+    if (op.kernel == Atom::Svf && op.state != g::kNone && op.numOut == 1 && !watched) return 1;
     if (op.kernel == Atom::SignalTap && op.numOut == 0) return 2;
     return 0;
   }
@@ -4470,17 +4473,20 @@ private:
         eb.CreateStore(eb.CreateConstInBoundsGEP2_64(chainArgs_->getAllocatedType(), chainArgs_, 0, k),
                        eb.CreateConstInBoundsGEP1_64(ptr_, chainList_, k));
     }
-    uint32_t sinks = 0;
-    for (uint32_t i = a; i < b; ++i) {
-      const uint32_t k = i - a;
-      if (chainMember(i) == 2) sinks |= 1u << k;
-      const ArgsAt at{B_.CreateConstInBoundsGEP2_64(chainArgs_->getAllocatedType(), chainArgs_, 0, k),
-                      B_.CreateConstInBoundsGEP1_64(ptr_, chainIn_, static_cast<uint64_t>(k) * kChainOperands),
-                      B_.CreateConstInBoundsGEP1_64(ptr_, chainOut_, k)};
-      emitCallHalfBody(i, t0, n32, 0, nullptr, &at);
+    ++res_.svfChains;
+    for (unsigned h = 0; h < (vw_ == 16 ? 2u : 1u); ++h) {
+      uint32_t sinks = 0;
+      for (uint32_t i = a; i < b; ++i) {
+        const uint32_t k = i - a;
+        if (chainMember(i) == 2) sinks |= 1u << k;
+        const ArgsAt at{B_.CreateConstInBoundsGEP2_64(chainArgs_->getAllocatedType(), chainArgs_, 0, k),
+                        B_.CreateConstInBoundsGEP1_64(ptr_, chainIn_, static_cast<uint64_t>(k) * kChainOperands),
+                        B_.CreateConstInBoundsGEP1_64(ptr_, chainOut_, k)};
+        emitCallHalfBody(i, t0, n32, h, nullptr, &at);
+      }
+      llvm::FunctionType* ty = llvm::FunctionType::get(void_, {ptr_, i32_, i32_}, false);
+      callPtr(ty, tabLoad(reinterpret_cast<const void*>(&dsp::svfChain)), {chainList_, c32(b - a), c32(sinks)});
     }
-    llvm::FunctionType* ty = llvm::FunctionType::get(void_, {ptr_, i32_, i32_}, false);
-    callPtr(ty, tabLoad(reinterpret_cast<const void*>(&dsp::svfChain)), {chainList_, c32(b - a), c32(sinks)});
   }
 
   void emitSliceOps(uint32_t a, uint32_t b, Value* t0, Value* n) {
