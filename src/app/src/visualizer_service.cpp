@@ -191,10 +191,11 @@ public:
         }
     });
   }
-  void compare(doc::Snapshot p, uint64_t serial) {
+  void compare(doc::Snapshot p, std::vector<doc::DeviceId> plugins, uint64_t serial) {
     {
       std::lock_guard lock(mutex_);
       compare_ = std::move(p);
+      comparePlugins_.insert(comparePlugins_.end(), plugins.begin(), plugins.end());
       compareSerial_ = serial;
     }
     cv_.notify_all();
@@ -375,7 +376,12 @@ private:
   // Nothing comes in any more: what is still in the windows is printed as if silence followed.
   void settle() {
     still_ = true;
-    for (Source& s : sources_) finish(s);
+    for (Source& s : sources_) {
+      finish(s);
+      // Asleep, every fade and glide has ended: a step planned for a moment later holds from the next frame on.
+      if (!playing_)
+        for (State& x : s.states) x.from = std::min(x.from, static_cast<double>(end_));
+    }
   }
   void finish(Source& s) {
     read(s, end_);
@@ -450,16 +456,18 @@ private:
 
   bool comparison() {
     doc::Snapshot p;
+    std::vector<doc::DeviceId> plugins;
     uint64_t serial = 0;
     {
       std::lock_guard lock(mutex_);
+      plugins = std::exchange(comparePlugins_, {});
       p = std::move(compare_);
       compare_ = nullptr;
       serial = compareSerial_;
     }
     if (p == nullptr) return false;
     const double t0 = seconds();
-    std::vector<uint32_t> tracks = revisions_.changed(p);
+    std::vector<uint32_t> tracks = revisions_.changed(p, plugins);
     compareMs_.store(std::max(compareMs_.load(std::memory_order_relaxed), (seconds() - t0) * 1e3), std::memory_order_relaxed);
     comparisons_.fetch_add(1, std::memory_order_relaxed);
     std::lock_guard lock(mutex_);
@@ -477,6 +485,7 @@ private:
   bool quit_ = false;
   std::vector<std::function<void()>> todo_;
   doc::Snapshot compare_;
+  std::vector<doc::DeviceId> comparePlugins_;
   uint64_t compareSerial_ = 0, compared_ = 0;
   std::vector<uint32_t> changedTracks_;
   double remindUntil_ = 0.0;
@@ -711,7 +720,16 @@ void VisualizerService::solo(uint64_t frame) {
   }
 }
 
-void VisualizerService::ask() { worker_->compare(doc_, ++asked_); }
+void VisualizerService::onPlugins(std::span<const doc::DeviceId> devices) {
+  for (const doc::DeviceId d : devices)
+    if (std::find(pluginsMoved_.begin(), pluginsMoved_.end(), d) == pluginsMoved_.end()) pluginsMoved_.push_back(d);
+  if (!looking_) return;
+  ask();
+  landing_ = true;
+  worker_->remind(true);
+}
+
+void VisualizerService::ask() { worker_->compare(doc_, std::exchange(pluginsMoved_, {}), ++asked_); }
 
 void VisualizerService::land() {
   if (!landing_ || answered_ != asked_ || !link_.editsLanded()) return;

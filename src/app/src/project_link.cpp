@@ -868,6 +868,7 @@ bool ProjectLink::pumpPlugins() {  // UI thread
     changed = true;
   }
   if (freeze_ && !r.stateMoved.empty()) freeze_->pluginsChanged(r.stateMoved);  // AF.0: their frozen tracks' keys
+  if (sourceWatch_ != nullptr && !r.stateMoved.empty()) sourceWatch_->onPlugins(r.stateMoved);  // VS.1
   if (r.stateDirty && ctx_ != nullptr) ctx_->pluginStateChanged();  // AU.2: a save / autosave has something to keep
   doc::DocumentStore* store = ctx_ != nullptr ? &ctx_->store() : recordStore_;
   if (store == nullptr) return changed;

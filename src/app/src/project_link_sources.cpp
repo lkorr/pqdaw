@@ -91,7 +91,7 @@ bool ProjectLink::editsLanded() {  // UI thread
     std::lock_guard lock(convMutex_);
     if (!convJobs_.empty() || convBusy_) return false;
   }
-  if (!waitForMetaTables(0.0)) return false;
+  if (tables_ != nullptr && !tables_->idle()) return false;  // (not waitIdle: it would end a drag's deferred build early)
   const engine::ProjectProgram* program = engine_ != nullptr ? engine_->program() : nullptr;
   if (program == nullptr || program->topologyPending()) return false;
   for (uint32_t u = 0; u < program->numUnits(); ++u)

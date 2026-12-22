@@ -2,6 +2,8 @@
 
 // VS.1: what the playback link tells the Visualizer's service (visualizer_service.h). UI thread, all of it.
 
+#include <span>
+
 #include "pq/document/store.h"
 
 namespace pq::app {
@@ -14,6 +16,8 @@ public:
   virtual void onEdit(const doc::StoreEvent& e) = 0;
   // Another engine plays (a new sample rate or block size): the old one's taps are gone.
   virtual void onEngine() = 0;
+  // Plugins' own states may have changed (a preset, a knob in an editor): not in the document. Each device once.
+  virtual void onPlugins(std::span<const doc::DeviceId> devices) = 0;
   // The playhead was read: about once per frame while anything plays.
   virtual void onTurn() = 0;
 };

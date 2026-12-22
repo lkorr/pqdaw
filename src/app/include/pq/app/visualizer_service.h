@@ -88,6 +88,7 @@ private:
   struct Row;
   void onEdit(const doc::StoreEvent& e) override;
   void onEngine() override;
+  void onPlugins(std::span<const doc::DeviceId> devices) override;
   void onTurn() override { pump(); }
   void open();
   void close();
@@ -95,7 +96,7 @@ private:
   void publishTaps();
   void addTap(Row& r);
   void solo(uint64_t frame);        // tracksChangedBySolo of doc_: what must not be printed from `frame` on
-  void ask();                       // the worker compares doc_ for revisions
+  void ask();                       // the worker compares doc_ (and pluginsMoved_) for revisions
   void land();                      // the rows' states, once every edit is known to play
   void schedule();                  // a pump() on the UI thread, one at a time
   uint64_t now() const noexcept;    // the tap frame
@@ -105,6 +106,7 @@ private:
   dsp::PrintStore store_;
   doc::Snapshot doc_;
   bool looking_ = false, stale_ = true, landing_ = false, dirty_ = false;
+  std::vector<doc::DeviceId> pluginsMoved_;  // their own state, while nobody looked: compared at the next open
   uint64_t asked_ = 0, answered_ = 0;  // documents given to the worker to compare, and back
   uint64_t latencySerial_ = 0;
   std::shared_ptr<engine::SourceClock> clock_;

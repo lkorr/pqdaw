@@ -12,6 +12,7 @@
 #include <bit>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <memory>
 #include <random>
@@ -3037,4 +3038,52 @@ TEST_CASE("VS.1: the source clock: one piece per block, split at a jump; a silen
   CHECK(r.of(9).tap->loud.load() == 0);  // no such track: silence, and the ring moves with the others
   CHECK(r.of(9).l.size() == 8 * kBlock);
   CHECK(r.res.violations == 0);
+}
+
+TEST_CASE("VS.1 perf: what the source taps of 16 stereo tracks cost the audio thread" * doctest::test_suite("perf")) {
+  ToneRig r;
+  std::vector<ToneRig::Node> nodes;
+  std::vector<uint32_t> ids;
+  for (uint32_t id = 1; id <= 16; ++id) {
+    nodes.push_back({id, id > 8});
+    ids.push_back(id);
+  }
+  r.start(nodes, nullptr);
+  std::vector<float> l(kBlock), rr(kBlock);
+  float* outs[2] = {l.data(), rr.data()};
+  auto blocks = [&](std::vector<double>& ns) {  // (the block alone: no reading, nothing kept)
+    for (int k = 0; k < 500; ++k) {
+      eng::AudioBlock ab;
+      ab.out = outs;
+      ab.numOut = 2;
+      ab.frames = kBlock;
+      ab.frameTime = r.time;
+      const auto t0 = std::chrono::steady_clock::now();
+      r.program->process(ab);
+      ns.push_back(std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count());
+      r.time += kBlock;
+      eng::SourceClock::Piece p;
+      while (r.clock != nullptr && r.clock->pieces.tryPop(p)) {
+      }
+    }
+    r.program->collect();
+  };
+  std::vector<double> closed, open, warm;
+  blocks(warm);
+  for (int k = 0; k < 20; ++k) {
+    r.close();
+    r.heard.clear();
+    blocks(closed);
+    r.look(ids);
+    blocks(warm);  // the new rings' pages are touched
+    r.look(ids);
+    blocks(open);
+  }
+  auto median = [](std::vector<double>& v) {
+    std::nth_element(v.begin(), v.begin() + static_cast<ptrdiff_t>(v.size() / 2), v.end());
+    return v[v.size() / 2];
+  };
+  const double a = median(closed), b = median(open), block = 1e9 * kBlock / kSr;
+  std::printf("source taps, 16 stereo tracks, %u frames: %.0f ns a block closed, %.0f open: %.3f %% of a core\n", kBlock, a, b, 100.0 * (b - a) / block);
+  CHECK(100.0 * (b - a) / block < 0.05);
 }

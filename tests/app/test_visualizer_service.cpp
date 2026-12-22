@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <functional>
 #include <memory>
 #include <string>
@@ -15,6 +16,7 @@
 
 #include "../../src/app/src/visualizer_revisions.h"
 #include "../support/blocks.h"
+#include "../ui/thread_cpu.h"
 #include "playback_fixture.h"
 #include "pq/app/project_link.h"
 #include "pq/app/visualizer_service.h"
@@ -590,9 +592,15 @@ TEST_CASE("VS.1 service: the worker's thread waits without a timeout while nothi
     }
   };
   auto still = [&] {
-    REQUIRE(until([&] { return x.svc->stats().parked; }));
+    for (int k = 0; k < 10; ++k) {  // (what the last edit or stop left to do)
+      REQUIRE(until([&] { return x.svc->stats().parked; }));
+      nap(10);
+    }
     const uint64_t w = x.svc->stats().wakeups;
-    nap(400);
+    for (int k = 0; k < 20; ++k) {
+      nap(20);
+      (void)x.link->playhead();
+    }
     CHECK(x.svc->stats().wakeups == w);
   };
   still();  // closed
@@ -695,6 +703,12 @@ TEST_CASE("VS.1 revisions: an edit outdates the tracks that sound different at t
   x.apply(ops::moveTracks(*x.store.current(), std::vector<TrackId>{b}, {}, {}));
   CHECK(outdated() == "g");
   CHECK(after(SetTrackVolume{b, 0.0f}) == "b ret");
+  // Grouping a track changes nothing it plays; what the group does, it does to the group.
+  const TrackId h = x.group({m});
+  CHECK(outdated() == "");
+  CHECK(after(SetTrackMute{h, true}) == "");
+  CHECK(after(SetTrackActive{h, false}) == "m");
+  CHECK(after(SetTrackActive{h, true}) == "m");
   // The steps of a drag that nobody compared: one change.
   for (int i = 0; i < 20; ++i) x.dispatch(SetTrackVolume{b, -0.1f * static_cast<float>(i + 1)});
   CHECK(outdated() == "b ret");
@@ -752,4 +766,36 @@ TEST_CASE("VS.1 service: a column carries the revision of what played, not of wh
   CHECK(x.printedAt(b, 7 * kPpq) == b1);
   // The device's edit was not one of A.
   CHECK(x.revision(a) == r1);
+}
+
+TEST_CASE("VS.1 perf: what the worker costs per source, playing, silent and closed" * doctest::test_suite("perf")) {
+  Rig x;
+  for (uint16_t k = 0; k < 16; ++k) (void)x.tone(k % kInputs, "T" + std::to_string(k));
+  bool on = true;
+  x.level = [&](uint32_t, int64_t) { return on ? 1.0 : 0.0; };
+  x.start();
+  x.svc->look(true);
+  x.beats(1.0);
+  auto cost = [&](const char* what) {
+    double us = 0.0;
+    constexpr uint32_t kTurns = 600;  // of 1/62.5 s
+    for (uint32_t k = 0; k < kTurns; ++k) {
+      for (int b = 0; b < 12; ++b) x.block();
+      const double t0 = test::threadCpuUs();
+      (void)x.svc->work();
+      us += test::threadCpuUs() - t0;
+    }
+    const double percent = us / (kTurns * 12.0 * kBlock / kSr * 1e6) * 100.0;
+    std::printf("visualizer worker, 16 sources, %s: %.2f %% of a core, %.3f %% a source\n", what, percent, percent / 16.0);
+    return percent / 16.0;
+  };
+  x.link->play(0);
+  CHECK(cost("printing") < 0.6);
+  x.link->stop();
+  (void)cost("stopped, sounding");
+  on = false;
+  x.beats(2.0);
+  CHECK(cost("silent") < 0.05);
+  std::printf("  revisions: %llu documents compared, the longest %.2f ms\n", static_cast<unsigned long long>(x.svc->stats().compared),
+              x.svc->stats().compareMs);
 }
