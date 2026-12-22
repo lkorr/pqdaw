@@ -460,6 +460,8 @@ public:
   // Tests (SW.1): the next compile fails after the plugin pool's sync, before lowering — as a real failure does,
   // nothing is published and the earlier compile's images keep running.
   void failNextCompile() noexcept { failNextCompile_.store(true, std::memory_order_relaxed); }
+  // Tests (BR22.M): the next publish is refused (the compiler has moved on, the program has not).
+  void failNextPublish() noexcept { failNextPublish_.store(true, std::memory_order_relaxed); }
   // Any thread but the audio thread: flush(), then waits until the background JIT has compiled (and published or
   // dropped) every image wanted so far; false on timeout. A JIT publish waits for room in the unit's queue, which an
   // audio thread (or the caller driving the engine) makes: with a stopped engine and a full queue it times out.
@@ -1375,7 +1377,6 @@ private:
   mutable std::mutex mutex_;
   std::unordered_map<std::string, uint32_t> paramSlots_;
   std::vector<uint32_t> freeParams_;
-  std::vector<uint32_t> releasedParams_;         // freed at the next compile
   std::unordered_map<uint32_t, uint32_t> trackSlots_;  // track id → event slot
   std::vector<uint32_t> freeSlots_;               // FIFO: the least recently freed first
   std::unordered_map<uint32_t, uint32_t> meterBus_;    // track id → bus index of its `out` in the published layout
@@ -1494,6 +1495,7 @@ private:
   std::array<const dsp::CurveSlot*, kCurveSlots> curveViews_{};
   uint32_t curveSlotFor(doc::DeviceId device, std::string_view param);           // compile path (allocates)
   void syncCurveSlots(const std::vector<doc::CurveSite>& sites);                 // compile path, after lower
+  void freeMetaSlots();  // BR22.M: compile path, after the publish: the meta and curve ids its lowering did not name
   void publishCurve(doc::DeviceId device, std::string_view param, const dsp::Curve& curve);  // UI thread
   // GU.1: the device params the last lowering drives ("dev<id>:<name>": their knob position goes to the "@pos" key).
   std::set<std::string, std::less<>> drivenKeys_;
@@ -1592,6 +1594,12 @@ private:
   mutable std::mutex errorMutex_;
   std::string lastError_;
   std::atomic<bool> failNextCompile_{false};  // SW.1 (tests)
+  std::atomic<bool> failNextPublish_{false};  // BR22.M (tests)
+
+  // BR22.M (compileMutex_): the next compile continues no unit (ProjectCompiler::rebuild): a publish was refused, so the
+  // program does not run what the compiler last built, or a Reset gave the resource slots new objects.
+  bool continueNone_ = false;
+  void freeDeadSlotsLocked(const doc::Project* compiled);
 
   // T6.2: the last plan handed to the program (compileMutex_), the automation shift per param slot (mutex_), and a
   // flag for the UI thread (takeLatencyShifts).

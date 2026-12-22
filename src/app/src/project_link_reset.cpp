@@ -198,7 +198,7 @@ bool ProjectLink::drainResets() {  // compileMutex_ held
   std::vector<ResetRequest> left;
   engine::ProjectProgram* program = engine_ ? engine_->program() : nullptr;
   for (ResetRequest& r : queue) {
-    if (program == nullptr) continue;  // nothing runs: nothing to reset
+    if (program == nullptr || continueNone_) continue;  // nothing runs, or (BR22.M) the next compile makes every unit new
     if (!deferred_.empty() || program->topologyPending()) {  // the compiler's units are not the program's yet
       left.push_back(std::move(r));
       continue;
