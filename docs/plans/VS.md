@@ -161,6 +161,9 @@ Source, READ ONLY: `C:\Users\Luke\Desktop\programming\pq meter` (uncommitted: `g
 VS.0 alone now. VS.1 once BR22.F's `tap_activity.h` is on main (both change the tap ring, `project_program`, `analysis`). Then VS.2 → VS.3 → VS.4 →
 VS.5 on one lane; VS.6 and VS.8 → VS.7 and VS.9 on the other, after VS.0. The first lane goes
 first whenever only one worker fits the machine; two at most.
+- Other sessions' branches first: VS.1's engine part on top of BR22.M (`project_link`, `project_compile`); VS.2 on top of AQ.6
+  (`stereo_faces`, dsp `stereo.h` / `.cpp`). AQ.3 (`turnWait`): a face that asks for a frame and draws nothing is served once
+  per refresh, so a scrolling display draws on every frame it asks for.
 
 ## Verification
 VS.0, VS.1, VS.6, VS.8: DSP / engine row (`-Affected -Slow`, ship bench once). VS.2 – VS.5, VS.7, VS.9: `pq_tests_views` / `pq_tests_document` for
