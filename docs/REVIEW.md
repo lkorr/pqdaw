@@ -4755,3 +4755,12 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - Inside a Math module, inputs keep the equation's letters; a result has a letter the equation does not use:
   `x * (b - 1)` holds `b - 1` and `x * a`.
 - Check: how strong the faint rings are on a busy panel; the notes cable to a second instrument runs behind the first.
+
+## 2026-12-22 · BR22.H 👁 A song made by hand in the app, and what got in the way
+- Tab, "drum machine": sequencer and kit arrive wired. Fold a section of a module: its jacks and cables move with it.
+- Draw Mode: a quick stroke leaves no gaps. Shift+click on a second clip selects the clips between too. Home / End / arrows
+  move the play start; the zoom keys (= / -) hold the time selection or the play start in place.
+- Automation menu (A, a track's parameter menu): one entry per module with its knobs by name ("Auto Filter: Frequency",
+  it was "Frequency: value"), without the constants of its circuit.
+- Two blocks close together: the cable goes straight across the gap instead of looping round them.
+- Check: menu labels are 5 px further right where a colour dot is shown (tuning menu); the step grid's drum names.

@@ -5811,3 +5811,13 @@ Choice: (a) for now (most reversible; the total CPU is what the rule asks about 
   outputs is not one: it runs once, not per note.
 - Options: (a) as is; (b) count those cables too; an effect whose filter follows the pitch would then become an instrument.
 - Choice: (a).
+
+## Q?-BR22.H-a · Shift+click on a clip
+- Context: the highlight ran over all clips from the first to the clicked one, but copy and delete took only the two.
+- Options: (a) the clips between are selected too, on the rows between; (b) only the two, and the highlight follows that.
+- Choice: (a), as in Live. Ctrl+click still adds one clip.
+
+## Q?-BR22.H-b · The zoom keys' fixed point
+- Context: = and - zoomed round the middle of the view; out and in again ended in empty bars far behind the song.
+- Options: (a) the time selection's middle, else the play start, while on screen, else the middle; (b) the pointer.
+- Choice: (a). Ctrl+wheel still zooms at the pointer.
