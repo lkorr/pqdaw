@@ -8,7 +8,8 @@
 //             deleting cache/ renders again
 //   key       what moves the key: tempo, tunings, a cable from another track into Lead's blocks (Q252: that track joins
 //             the render document); what does not: Lead's mixer, name, colour, another track, a cable into Lead's mixer
-//   AF.0      every project field is in the render document or known not to be heard
+//   AF.0      every project field is in the render document or known not to be heard; the key holds only what is heard
+//             (grooves and tunings the kept tracks resolve to; no names, colours, unplayed takes), both directions
 //   AU.app    H2 a rate change renders to its own path; H3 a cable from a group's sum keys on its contributors (an
 //             unrelated edit costs one compare, a feeder burst one plan off the UI thread); M6 Save As copies the
 //             playing render on the service thread; M5 the sweep; L7 the executable and the sample files in the key;
@@ -31,6 +32,7 @@
 #include "pq/media/probe.h"
 #include "pq/media/wav_file.h"
 #include "pq/document/edit_devices.h"
+#include "pq/document/groove.h"
 
 using namespace pq;
 using namespace pq::doc;
@@ -356,6 +358,240 @@ TEST_CASE("AF.0: every project field is either in the render document or known n
   });
   same("MTS-ESP source", [&](Project& p) { p.mtsEspSource = mtsEspSource == f.mos ? f.lead : f.mos; });
   same("lock envelopes", [&](Project& p) { p.lockEnvelopes = !lockEnvelopes; });
+}
+
+TEST_CASE("AF.0: the render key holds what a frozen track's own contribution is heard through, and nothing else") {
+  playback_fixture::Fixture f;
+  DocumentStore& st = f.store;
+  IdSource& ids = st.ids();
+  auto run = [&](DocumentStore& s, const Command& c) {
+    const Status r = s.dispatch(c);
+    REQUIRE_MESSAGE(r.ok(), (r.ok() ? std::string() : r.error().message));
+  };
+  // Lead under a group that carries a groove; a spare groove and a spare tuning; a clip of Lead's in 5L2s; a device lane.
+  const TrackId box = ids.track();
+  run(st, AddTrack{playback_fixture::track(box, TrackKind::Group, "Box"), {}, kAppend});
+  run(st, MoveTrack{f.lead, box, kAppend});
+  auto groove = [&](const char* name, double swing) {
+    GrooveSlot g;
+    g.id = ids.groove();
+    g.name = name;
+    g.sections = {GrooveSection{{0, 2 * kTicksPerWhole}, GrooveLayers{Groove{}, grooveSwing(grooveDivide(kPpq, 2), swing)}}};
+    return g;
+  };
+  const GrooveSlot played = groove("Played", 0.4), spare = groove("Spare", 0.2), parked = [&] {
+    GrooveSlot g = groove("Parked", 0.3);
+    g.enabled = false;
+    return g;
+  }();
+  for (const GrooveSlot& g : {played, spare, parked}) run(st, AddGroove{g});
+  run(st, SetTrackGroove{box, GrooveAssignment::mainGroove(played.id)});
+  const ClipId second = ids.clip();
+  {
+    NoteClip c;
+    c.id = second;
+    c.name = "Second";
+    c.start = 2 * kTicksPerWhole;
+    c.notes = std::move(NoteSeq::fromNotes({playback_fixture::note(ids, 0, kPpq, 2)})).value();
+    c.tuning = TuningAssignment::mainTuning(f.tMos);
+    run(st, AddClip{f.lead, std::make_shared<const NoteClip>(std::move(c))});
+  }
+  const Track& lead0 = *findTrackPtr(*f.snap(), f.lead);
+  auto take = [&](const char* name) {
+    TakeLane t;
+    t.id = ids.lane();
+    t.name = name;
+    ClipPtr c = playback_fixture::clip(ids, 0, kTicksPerWhole, {playback_fixture::note(ids, 0, kPpq, 5)}, "Take");
+    t.clips.push_back(ClipSlot{c->id, c, nullptr, {}});
+    return std::make_shared<const TakeLane>(std::move(t));
+  };
+  const TakeLanePtr takeA = take("A");
+  const DeviceId group = lead0.devices.front()->id;
+  const Snapshot base = f.snap();
+  auto keyOf = [&](const Project& p) {
+    auto r = app::planFreeze(p, f.lead, 48000.0);
+    REQUIRE_MESSAGE(r.ok(), (r.ok() ? std::string() : r.error().message));
+    return r->key;
+  };
+  // Both the key (on disk) and the compare that says "stale" while playing.
+  auto check = [&](const std::string& what, bool heard, const std::vector<Command>& change, const Snapshot& from) {
+    CAPTURE(what);
+    DocumentStore s(from);
+    for (const Command& c : change) run(s, c);
+    CHECK_FALSE(*s.current() == *from);
+    CHECK((keyOf(*s.current()) == keyOf(*from)) == !heard);
+    CHECK(app::sameRenderDocument(*app::freezeDocument(*from, f.lead), *app::freezeDocument(*s.current(), f.lead)) == !heard);
+  };
+  auto swung = [](GrooveSlot g, double s) {
+    g.sections.front().groove = GrooveLayers{Groove{}, grooveSwing(grooveDivide(kPpq, 2), s)};
+    return g;
+  };
+  auto named = [](GrooveSlot g) {
+    g.name = "Other";
+    g.colour = Colour{0x010203};
+    return g;
+  };
+  auto lane = [&](ParamRef r, float v) {
+    AutomationLane l;
+    l.id = ids.lane();
+    l.param = r;
+    l.points = {{0, v, 0.0f, ids.breakpoint()}, {kTicksPerWhole, v, 0.0f, ids.breakpoint()}};
+    return std::make_shared<const AutomationLane>(std::move(l));
+  };
+  const TuningId t12 = base->defaultTuning;
+  TuningSlot fresh{ids.tuning(), "19", Colour{}, {}};
+  fresh.def.system = tuning::Edo::make(19).value();
+
+  // ---- not heard ----
+  check("a groove no kept track uses", false, {SetGroove{swung(spare, 0.45)}}, base);
+  check("a groove that is off", false, {SetGroove{swung(parked, 0.45)}}, base);
+  check("the Master groove, overridden by the group's", false, {[&] {
+    GrooveSlot m = swung(played, 0.1);
+    m.id = base->masterGroove;
+    m.name = "Master";
+    return SetGroove{m};
+  }()}, base);
+  check("another groove", false, {AddGroove{[&] { GrooveSlot g = spare; g.id = ids.groove(); return g; }()}}, base);
+  check("the played groove's name and colour", false, {SetGroove{named(played)}}, base);
+  check("a lane of a groove no kept track uses", false,
+        {AddAutomationLane{f.mos, lane(ParamRef::groove(ParamKind::GrooveSwing, spare.id, GrooveLayer::Beat), 0.1f)}}, base);
+  check("a tuning no kept track uses", false, {SetTuningParam{t12, ParamKind::TuningReference, 300.0}}, base);
+  check("a lane of a tuning no kept track uses", false,
+        {AddAutomationLane{f.mos, lane(ParamRef::tuning(ParamKind::TuningReference, t12), 300.0f)}}, base);
+  check("another tuning", false, {AddTuning{fresh}}, base);
+  check("another default tuning", false, {SetDefaultTuning{f.t31}}, base);
+  check("the group's tuning, overridden by the track's", false, {SetTrackTuning{box, TuningAssignment::mainTuning(f.tMos)}}, base);
+  check("the played tuning's name", false, {RenameTuning{f.t31, "Thirty-one"}}, base);
+  check("the played tuning's colour", false, {SetTuningColour{f.t31, Colour{0x010203}}}, base);
+  check("a clip's name", false, {RenameClip{ClipRef{f.lead, f.leadClip}, "Other"}}, base);
+  check("a device's name", false, {RenameDevice{group, "Other"}}, base);
+  check("a take that does not play", false, {AddTakeLane{f.lead, takeA}}, base);
+  // ---- heard ----
+  check("the played groove", true, {SetGroove{swung(played, 0.45)}}, base);
+  check("the played groove off", true, {SetGroove{[&] { GrooveSlot g = played; g.enabled = false; return g; }()}}, base);
+  check("a lane of the played groove, on another track", true,
+        {AddAutomationLane{f.mos, lane(ParamRef::groove(ParamKind::GrooveSwing, played.id, GrooveLayer::Beat), 0.1f)}}, base);
+  check("the group's groove", true, {SetTrackGroove{box, GrooveAssignment::mainGroove(spare.id)}}, base);
+  check("no groove", true, {SetTrackGroove{f.lead, GrooveAssignment::off()}}, base);
+  check("the track's tuning", true, {SetTuningParam{f.t31, ParamKind::TuningReference, 300.0}}, base);
+  check("a clip's own tuning", true, {SetTuningParam{f.tMos, ParamKind::MosGenerator, 701.0}}, base);
+  check("a lane of the played tuning, on another track", true,
+        {AddAutomationLane{f.mos, lane(ParamRef::tuning(ParamKind::TuningReference, f.t31), 300.0f)}}, base);
+  check("the audition take", true, {AddTakeLane{f.lead, takeA}, SetAuditionTake{f.lead, takeA->id}}, base);
+  check("a clip deleted", true, {RemoveClip{ClipRef{f.lead, second}}}, base);
+  check("a device off", true, {SetDeviceActive{group, false}}, base);
+  // The same through inheritance: the group's tuning, the project's default, the Master groove.
+  {
+    DocumentStore s(base);
+    run(s, SetTrackTuning{f.lead, TuningAssignment::inherit()});
+    const Snapshot top = s.current();
+    check("the default tuning", true, {SetTuningParam{t12, ParamKind::TuningReference, 300.0}}, top);
+    check("another default tuning, inherited", true, {AddTuning{fresh}, SetDefaultTuning{fresh.id}}, top);
+    check("the group's tuning", true, {SetTrackTuning{box, TuningAssignment::mainTuning(f.tMos)}}, top);
+    check("the tuning no longer used", false, {SetTuningParam{f.t31, ParamKind::TuningReference, 300.0}}, top);
+    run(s, SetTrackGroove{box, GrooveAssignment::inherit()});
+    const Snapshot master = s.current();
+    GrooveSlot m = played;
+    m.id = base->masterGroove;
+    m.name = "Master";
+    check("the Master groove", true, {SetGroove{m}}, master);
+    check("the group's former groove", false, {SetGroove{swung(played, 0.45)}}, master);
+  }
+  // A feeder's groove and tuning count as the track's own do.
+  {
+    DocumentStore s(base);
+    Wire w;
+    w.id = ids.wire();
+    w.from = findTrackPtr(*base, f.mos)->devices.front()->id;
+    w.to = findTrackPtr(*base, f.lead)->devices.back()->id;
+    run(s, AddWire{w});
+    run(s, SetTrackTuning{f.mos, TuningAssignment::mainTuning(t12)});
+    run(s, SetTrackGroove{f.mos, GrooveAssignment::mainGroove(spare.id)});
+    const Snapshot fed = s.current();
+    check("a feeder's groove", true, {SetGroove{swung(spare, 0.45)}}, fed);
+    check("a feeder's tuning", true, {SetTuningParam{t12, ParamKind::TuningReference, 300.0}}, fed);
+  }
+}
+
+TEST_CASE("AF.0: clearing what cannot be heard changes no lowered patch (every stock module, takes, plugins aside)") {
+  playback_fixture::Fixture f;
+  f.store.setDeviceLibrary(&playback_fixture::unitsLibrary());
+  for (const ModuleInfo& m : moduleInfos()) {
+    const TrackId t = f.store.ids().track();
+    REQUIRE(f.store.dispatch(playback_fixture::midiWithInstrument(f.store.ids(), t, std::string(m.key))).ok());
+    playback_fixture::wireSeries(f.store);
+    if (m.instrument) playback_fixture::clearHead(f.store, t);
+    CAPTURE(std::string(m.key));
+    (void)test_blocks::addModule(f.store, t, m.key);
+  }
+  const auto plan = app::planDocument(f.snap(), 48000.0);
+  REQUIRE(plan.ok());
+  bool names = false;
+  forEachDevice(*plan->project, [&](const Device& d, const Track&) { names |= !d.name.empty() || d.hasPanel() || !d.module.empty(); });
+  CHECK_FALSE(names);
+  LowerOptions lo;
+  lo.devices = &playback_fixture::unitsLibrary();
+  lo.library = &lo.devices->library();
+  lo.slotOf = [](TrackId t) { return t.value % 64; };
+  lo.clipSlotOf = [](TrackId t) { return 64 + t.value % 64; };
+  const auto a = lower(*f.snap(), lo);
+  const auto b = lower(*plan->project, lo);
+  REQUIRE(a.ok());
+  REQUIRE(b.ok());
+  REQUIRE(a->patches.size() == b->patches.size());
+  for (size_t i = 0; i < a->patches.size(); ++i) {
+    CAPTURE(findTrackPtr(*f.snap(), a->trackIds[i])->name);
+    CHECK(a->patches[i]->hash == b->patches[i]->hash);
+    CHECK(a->patches[i]->patch == b->patches[i]->patch);
+  }
+}
+
+TEST_CASE("AF.0: the render document sounds as the project does: grooves and tunings through groups, clips and lanes") {
+  playback_fixture::Fixture f;
+  DocumentStore& st = f.store;
+  IdSource& ids = st.ids();
+  auto run = [&](const Command& c) {
+    const Status r = st.dispatch(c);
+    REQUIRE_MESSAGE(r.ok(), (r.ok() ? std::string() : r.error().message));
+  };
+  const TrackId box = ids.track();
+  run(AddTrack{playback_fixture::track(box, TrackKind::Group, "Box"), {}, kAppend});
+  run(MoveTrack{f.lead, box, kAppend});
+  run(SetTrackTuning{f.lead, TuningAssignment::inherit()});
+  run(SetTrackTuning{box, TuningAssignment::mainTuning(f.t31)});
+  GrooveSlot g;
+  g.id = ids.groove();
+  g.name = "Swing";
+  g.sections = {GrooveSection{{0, 2 * kTicksPerWhole}, GrooveLayers{Groove{}, grooveSwing(grooveDivide(2 * kPpq, 2), 0.5)}}};
+  run(AddGroove{g});
+  run(SetTrackGroove{box, GrooveAssignment::mainGroove(g.id)});
+  {  // a clip in 5L2s, whose reference another track's lane moves
+    NoteClip c;
+    c.id = ids.clip();
+    c.start = 2 * kTicksPerWhole;
+    c.notes = std::move(NoteSeq::fromNotes({playback_fixture::note(ids, 0, kPpq / 2, 2), playback_fixture::note(ids, kPpq, kPpq / 2, 4)})).value();
+    c.tuning = TuningAssignment::mainTuning(f.tMos);
+    run(AddClip{f.lead, std::make_shared<const NoteClip>(std::move(c))});
+    AutomationLane l;
+    l.id = ids.lane();
+    l.param = ParamRef::tuning(ParamKind::TuningReference, f.tMos);
+    l.points = {{2 * kTicksPerWhole, 250.0f, 0.0f, ids.breakpoint()}, {3 * kTicksPerWhole, 300.0f, 0.0f, ids.breakpoint()}};
+    run(AddAutomationLane{f.muted, std::make_shared<const AutomationLane>(std::move(l))});
+  }
+  const fs::path dir = freshDir("heard");
+  auto link = makeLink(f.snap(), dir);
+  [[maybe_unused]] const ListenerId sub = st.subscribe([&](const StoreEvent& e) { link->onDocumentChange(e); });
+  const Ticks to = 3 * kTicksPerWhole;
+  const Channels live = busOf(*link, *f.snap(), to, link->trackOutBus(f.lead));
+  run(SetTrackFrozen{f.lead, true});
+  link->flush();
+  REQUIRE(link->waitForFreeze());
+  REQUIRE_MESSAGE(link->frozenSlot(f.lead) != app::ProjectLink::kNoSlot, link->freezeStatus(f.lead).error);
+  const double db = nullDb(live, busOf(*link, *f.snap(), to, link->trackOutBus(f.lead)));
+  MESSAGE("frozen vs live: " << db << " dB");
+  CHECK(db <= -100.0);
+  link.reset();
+  fs::remove_all(dir);
 }
 
 // ---- AU.app (docs/reviews/RB-DY.md H2, H3, M2, M5, M6, L7) ----------------------------------------------------------

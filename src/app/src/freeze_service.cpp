@@ -65,8 +65,141 @@ bool frozenable(const doc::Track& t) noexcept {
 bool sumTrack(const doc::Track& t) noexcept {
   return t.kind == doc::TrackKind::Group || t.kind == doc::TrackKind::Return || t.kind == doc::TrackKind::Master;
 }
-bool tuningLane(const doc::LanePtr& l) noexcept {
+// A tuning's or a groove's lane: it drives that slot from whatever track it lives on.
+bool slotLane(const doc::LanePtr& l) noexcept {
   return !doc::isTrackParam(l->param.kind) && !doc::isDeviceParamKind(l->param.kind);
+}
+
+// ---- What cannot be heard (AF.0) ---- One place per type: the render document as it is hashed and rendered has these
+// cleared (heardDocument), and two render documents that differ in nothing else are the same render
+// (sameRenderDocument). Each returns `p` itself when there is nothing to clear. (What lowering reads must never be
+// cleared here: "AF.0: clearing what cannot be heard changes no lowered patch" in tests/app/test_freeze.cpp.)
+doc::ClipPtr heard(const doc::ClipPtr& p) {
+  const doc::Colour none{};
+  if (!p || (p->name.empty() && p->colour == none && p->signature == TimeSignature{})) return p;
+  auto n = std::make_shared<doc::NoteClip>(*p);
+  n->name.clear();
+  n->colour = none;
+  n->signature = TimeSignature{};  // display only
+  return n;
+}
+// Whether an audio clip reads a tuning (audio_clip.h audioPitchRatio).
+bool readsTuning(const doc::AudioClip& c) noexcept {
+  return c.transpose.unit == doc::TransposeUnit::Steps && c.transpose.steps != 0 && doc::warpTransposes(c.warp);
+}
+doc::AudioClipPtr heard(const doc::AudioClipPtr& p) {
+  const doc::Colour none{};
+  if (!p || (p->name.empty() && p->colour == none && (readsTuning(*p) || p->tuning == doc::TuningAssignment{}))) return p;
+  auto n = std::make_shared<doc::AudioClip>(*p);
+  n->name.clear();
+  n->colour = none;
+  if (!readsTuning(*n)) n->tuning = {};
+  return n;
+}
+doc::DevicePtr heard(const doc::DevicePtr& p) {
+  if (!p || (p->name.empty() && !p->panel && !p->defaultPosition && p->editorW == 0.0f && p->editorH == 0.0f &&
+             p->configured.empty() && p->module.empty()))
+    return p;
+  auto n = std::make_shared<doc::Device>(*p);
+  n->name.clear();
+  n->panel = nullptr;  // (its displays' taps only show)
+  n->defaultPosition.reset();
+  n->editorW = n->editorH = 0.0f;
+  n->configured.clear();
+  n->module.clear();
+  return n;
+}
+doc::TuningSlotPtr heard(const doc::TuningSlotPtr& p) {
+  if (!p || (p->name.empty() && p->colour == doc::Colour{})) return p;
+  return std::make_shared<const doc::TuningSlot>(doc::TuningSlot{p->id, {}, {}, p->def});
+}
+doc::GrooveSlotPtr heard(const doc::GrooveSlotPtr& p) {
+  if (!p || (p->name.empty() && p->colour == doc::Colour{})) return p;
+  auto n = std::make_shared<doc::GrooveSlot>(*p);
+  n->name.clear();
+  n->colour = doc::Colour{};
+  return n;
+}
+
+// The entries two lists do not share by address become their heard forms in both; every other comparison is left to the
+// types' own operator== (so a new field counts as heard until heard() clears it).
+template <class P>
+void meet(P& a, P& b) {
+  if (a == b) return;
+  a = heard(a);
+  b = heard(b);
+}
+template <class P>
+void meetLists(std::vector<P>& a, std::vector<P>& b) {
+  if (a.size() == b.size())  // (else they differ anyway)
+    for (size_t i = 0; i < a.size(); ++i) meet(a[i], b[i]);
+}
+void meetClips(std::vector<doc::ClipSlot>& a, std::vector<doc::ClipSlot>& b) {
+  if (a.size() != b.size()) return;
+  for (size_t i = 0; i < a.size(); ++i) {
+    meet(a[i].clip, b[i].clip);
+    meet(a[i].audio, b[i].audio);
+  }
+}
+bool sameTracks(const std::vector<doc::TrackPtr>& a, const std::vector<doc::TrackPtr>& b);
+bool sameTrack(const doc::TrackPtr& a, const doc::TrackPtr& b) {
+  if (a == b) return true;
+  if (!a || !b || !sameTracks(a->children, b->children) || a->takes.size() != b->takes.size()) return false;
+  doc::Track x = *a, y = *b;
+  y.children = x.children;  // (compared above)
+  meetLists(x.devices, y.devices);
+  meetClips(x.clips, y.clips);
+  for (size_t i = 0; i < x.takes.size(); ++i) {
+    if (x.takes[i] == y.takes[i]) continue;
+    doc::TakeLane l = *x.takes[i], m = *y.takes[i];
+    meetClips(l.clips, m.clips);
+    if (!(l == m)) return false;
+    y.takes[i] = x.takes[i];
+  }
+  return x == y;
+}
+bool sameTracks(const std::vector<doc::TrackPtr>& a, const std::vector<doc::TrackPtr>& b) {
+  if (a.size() != b.size()) return false;
+  for (size_t i = 0; i < a.size(); ++i)
+    if (!sameTrack(a[i], b[i])) return false;
+  return true;
+}
+
+doc::TrackPtr heardTrack(const doc::TrackPtr& p) {
+  if (!p) return p;
+  auto n = std::make_shared<doc::Track>(*p);
+  for (doc::TrackPtr& c : n->children) c = heardTrack(c);
+  for (doc::DevicePtr& d : n->devices) d = heard(d);
+  auto clips = [](std::vector<doc::ClipSlot>& v) {
+    for (doc::ClipSlot& c : v) {
+      c.clip = heard(c.clip);
+      c.audio = heard(c.audio);
+    }
+  };
+  clips(n->clips);
+  for (doc::TakeLanePtr& l : n->takes) {
+    auto m = std::make_shared<doc::TakeLane>(*l);
+    clips(m->clips);
+    l = std::move(m);
+  }
+  return n;
+}
+template <class P>
+std::shared_ptr<const std::vector<P>> heardList(const std::shared_ptr<const std::vector<P>>& l) {
+  if (!l) return l;
+  std::vector<P> v = *l;
+  for (P& x : v) x = heard(x);
+  return std::make_shared<const std::vector<P>>(std::move(v));
+}
+// A render document with everything that cannot be heard cleared: what is hashed and what is rendered.
+doc::Snapshot heardDocument(const doc::Project& p) {
+  auto q = std::make_shared<doc::Project>(p);
+  q->tunings = heardList(p.tunings);
+  q->grooves = heardList(p.grooves);
+  for (doc::TrackPtr& t : q->tracks) t = heardTrack(t);
+  for (doc::TrackPtr& t : q->returns) t = heardTrack(t);
+  q->master = heardTrack(p.master);
+  return q;
 }
 
 // What the own contribution cannot depend on, cleared (the mixer's live inputs stay: arm and monitor gate an audio
@@ -82,11 +215,16 @@ doc::Mixer normalMixer(const doc::Mixer& m) {
 
 // A track of the render document. `content`: it is kept (blocks, clips, device lanes); otherwise an empty container
 // (an ancestor of a kept track: its tuning assignment). `full` (H3: its output reaches a sum F hears): its mixer and
-// mixer lanes stay (solo cleared; sends and an output to tracks `kept` does not hold dropped). Tuning lanes go to
-// `tuningLanes` (they drive tunings wherever they live).
+// mixer lanes stay (solo cleared; sends and an output to tracks `kept` does not hold dropped). Of its take lanes only the
+// one that plays stays. Tuning and groove lanes are left to freezeDocument.
 template <class Kept>
-std::shared_ptr<doc::Track> normalTrack(const doc::Track& t, bool content, bool full, const Kept& kept,
-                                        std::vector<doc::LanePtr>& tuningLanes) {
+std::shared_ptr<doc::Track> normalTrack(const doc::Track& t, bool content, bool full, const Kept& kept) {
+  if (!content) {  // (AF.0: its tuning and groove are resolved on the kept tracks: freezeDocument)
+    auto c = std::make_shared<doc::Track>(doc::makeTrack(t.id, t.kind, {}));
+    c->colour = doc::Colour{};
+    c->active = t.active;
+    return c;
+  }
   auto n = std::make_shared<doc::Track>(t);
   n->name.clear();
   n->colour = doc::Colour{};
@@ -101,19 +239,22 @@ std::shared_ptr<doc::Track> normalTrack(const doc::Track& t, bool content, bool 
   }
   n->lanes.clear();
   for (const doc::LanePtr& l : t.lanes) {
-    if (tuningLane(l)) {
-      tuningLanes.push_back(l);
-    } else if (content && doc::isDeviceParamKind(l->param.kind)) {
+    if (doc::isDeviceParamKind(l->param.kind)) {
       n->lanes.push_back(l);
     } else if (full && doc::isTrackParam(l->param.kind) && l->param.kind != doc::ParamKind::TrackSolo &&
                (l->param.kind != doc::ParamKind::TrackSend || kept(doc::TrackId{l->param.target}))) {
       n->lanes.push_back(l);
     }
   }
-  if (!content) {
-    n->devices.clear();
-    n->clips.clear();
-    n->takes.clear();
+  for (doc::ClipSlot& c : n->clips) c.take = doc::LaneId{};  // display only
+  const doc::TakeLane* playing = t.takeLane(t.auditionTake);
+  n->takes.clear();
+  if (playing != nullptr) {
+    auto l = std::make_shared<doc::TakeLane>(*playing);
+    l->name.clear();
+    for (doc::ClipSlot& c : l->clips) c.take = doc::LaneId{};
+    n->takes.push_back(std::move(l));
+  } else {
     n->auditionTake = doc::LaneId{};
   }
   return n;
@@ -314,20 +455,47 @@ std::optional<doc::Project> freezeDocument(const doc::Project& p, doc::TrackId i
 
   doc::Project q;
   q.timeline = p.timeline;
-  q.tunings = p.tunings;
-  q.defaultTuning = p.defaultTuning;
-  q.grooves = p.grooves;  // GL.5: the kept tracks' grooves (their assignments resolve through the kept ancestors)
-  q.masterGroove = p.masterGroove;
   q.loopOversample = p.loopOversample;  // AF.0: what a feedback loop runs at (it was rendered at the default)
   q.locators = std::make_shared<const doc::LocatorList>();
-  std::vector<doc::LanePtr> tuningLanes;
+  // AF.0: only the tunings and the grooves that the kept tracks and their clips resolve to (Inherit: through the
+  // ancestors to the project's default tuning / the Master groove; a groove that is off counts as none). A kept track
+  // names the resolved one itself, so what it no longer reads (an ancestor's assignment, the project's default) is out.
+  std::set<uint32_t> tunings, grooves;
+  auto tuningOf = [&](const doc::Track& t) {
+    for (const doc::Track* x = &t; x != nullptr; x = parent.at(x->id.value))
+      if (x->tuning.mode == doc::TuningMode::Main) return x->tuning.main;
+    return p.defaultTuning;
+  };
+  auto assign = [&](doc::Track& n, const doc::Track& t) {
+    bool own = t.kind == doc::TrackKind::Midi;  // the track's tuning is read
+    auto clips = [&](const std::vector<doc::ClipSlot>& v) {
+      for (const doc::ClipSlot& c : v) {
+        if (c.audio && !readsTuning(*c.audio)) continue;
+        const doc::TuningAssignment& a = c.audio ? c.audio->tuning : c.clip->tuning;
+        if (a.mode == doc::TuningMode::Main) tunings.insert(a.main.value);
+        else own = true;
+      }
+    };
+    clips(n.clips);
+    for (const doc::TakeLanePtr& l : n.takes) clips(l->clips);
+    n.tuning = {};
+    if (own) {
+      n.tuning = doc::TuningAssignment::mainTuning(tuningOf(t));
+      tunings.insert(n.tuning.main.value);
+    }
+    const doc::GrooveSlot* g = doc::trackGroove(p, t.id);
+    const bool plays = g != nullptr && g->enabled && !g->sections.empty();
+    n.groove = plays ? doc::GrooveAssignment::mainGroove(g->id) : doc::GrooveAssignment::off();
+    if (plays) grooves.insert(g->id.value);
+  };
   // A kept track keeps its content; an ancestor of one is an empty container; everything else goes.
   std::function<bool(const doc::Track&)> anyKept = [&](const doc::Track& t) {
     if (kept(&t)) return true;
     return std::any_of(t.children.begin(), t.children.end(), [&](const doc::TrackPtr& c) { return anyKept(*c); });
   };
   std::function<doc::TrackPtr(const doc::Track&)> copy = [&](const doc::Track& t) -> doc::TrackPtr {
-    auto n = normalTrack(t, kept(&t), isFull(t), keptId, tuningLanes);
+    auto n = normalTrack(t, kept(&t), isFull(t), keptId);
+    if (kept(&t)) assign(*n, t);
     n->children.clear();
     for (const doc::TrackPtr& c : t.children)
       if (anyKept(*c)) n->children.push_back(copy(*c));
@@ -337,20 +505,35 @@ std::optional<doc::Project> freezeDocument(const doc::Project& p, doc::TrackId i
     if (anyKept(*t)) q.tracks.push_back(copy(*t));
   for (const doc::TrackPtr& t : p.returns)
     if (kept(t.get())) q.returns.push_back(copy(*t));
-  // Tuning lanes of the tracks left out (they drive their tunings from anywhere).
-  doc::forEachTrack(p, [&](const doc::Track& t, const doc::Track*) {
-    if (kept(&t) || t.kind == doc::TrackKind::Master) return;
-    bool ancestor = false;
-    for (const doc::TrackPtr& c : t.children) ancestor |= anyKept(*c);
-    if (ancestor) return;  // collected by copy()
-    for (const doc::LanePtr& l : t.lanes)
-      if (tuningLane(l)) tuningLanes.push_back(l);
-  });
   if (p.master) {
-    auto m = normalTrack(*p.master, kept(p.master.get()), false, keptId, tuningLanes);
-    m->lanes.insert(m->lanes.end(), tuningLanes.begin(), tuningLanes.end());
+    auto m = normalTrack(*p.master, kept(p.master.get()), false, keptId);
+    if (kept(p.master.get())) assign(*m, *p.master);
+    // The lanes of the kept tunings and grooves, wherever they live.
+    for (const doc::Track* t : all)
+      for (const doc::LanePtr& l : t->lanes)
+        if (slotLane(l) && (doc::isGrooveParamKind(l->param.kind) ? grooves : tunings).count(l->param.owner) != 0)
+          m->lanes.push_back(l);
     q.master = std::move(m);
   }
+  auto slots = [](const auto& list, const std::set<uint32_t>& used) {
+    auto v = std::make_shared<std::remove_const_t<typename std::decay_t<decltype(list)>::element_type>>();
+    if (list)
+      for (const auto& s : *list)
+        if (used.count(s->id.value) != 0) v->push_back(s);
+    return v;
+  };
+  auto tuningList = slots(p.tunings, tunings);
+  if (tuningList->empty()) tuningList->push_back(std::make_shared<const doc::TuningSlot>(doc::TuningSlot{doc::TuningId{1}, {}, {}, {}}));
+  q.defaultTuning = tuningList->front()->id;  // (a project has one; no kept track inherits it)
+  q.tunings = std::move(tuningList);
+  auto grooveList = slots(p.grooves, grooves);
+  if (grooves.count(doc::kMasterGrooveId.value) == 0) {  // (likewise; sorted by id: it is the largest)
+    doc::GrooveSlot none;
+    none.id = doc::kMasterGrooveId;
+    none.enabled = false;
+    grooveList->push_back(std::make_shared<const doc::GrooveSlot>(std::move(none)));
+  }
+  q.grooves = std::move(grooveList);
   // The samples the kept tracks' clips play.
   std::set<uint32_t> used;
   doc::forEachTrack(q, [&](const doc::Track& t, const doc::Track*) {
@@ -367,7 +550,10 @@ std::optional<doc::Project> freezeDocument(const doc::Project& p, doc::TrackId i
   if (!used.empty()) {
     auto s = std::make_shared<doc::SampleList>();
     for (const doc::SampleRef& r : doc::samplesOf(p))
-      if (used.count(r.id.value) != 0) s->push_back(r);
+      if (used.count(r.id.value) != 0) {
+        s->push_back(r);
+        s->back().displayName.clear();
+      }
     q.samples = std::move(s);
   }
   // The cables: into a kept track's blocks from a kept track, a kept track's own cables into its mixer, and (H3) the
@@ -379,15 +565,39 @@ std::optional<doc::Project> freezeDocument(const doc::Project& p, doc::TrackId i
       const doc::Track* s = sourceOf(w);
       const doc::Track* t = targetOf(w);
       if (s == nullptr || t == nullptr || !kept(s) || !kept(t)) continue;
-      if (!w.toMixer() || s == t || isFull(*t)) w2->push_back(w);
+      if (!w.toMixer() || s == t || isFull(*t)) {
+        w2->push_back(w);
+        w2->back().tap.reset();  // view only
+        w2->back().route.clear();
+      }
     }
     if (!w2->empty()) q.wires = std::move(w2);
   }
   return q;
 }
 
-Result<FreezePlan> planDocument(doc::Snapshot q, double rate, const std::string& projectDir) {
-  if (!q) return freezeError("no render document");
+bool sameRenderDocument(const doc::Project& a, const doc::Project& b) {
+  if (&a == &b) return true;
+  if (!sameTracks(a.tracks, b.tracks) || !sameTracks(a.returns, b.returns) || !sameTrack(a.master, b.master)) return false;
+  auto x = std::make_shared<doc::Project>(a), y = std::make_shared<doc::Project>(b);
+  y->tracks = x->tracks;  // (compared above)
+  y->returns = x->returns;
+  y->master = x->master;
+  auto lists = [](auto& l, auto& m) {
+    if (l == m || !l || !m) return;
+    auto v = *l, w = *m;
+    meetLists(v, w);
+    l = std::make_shared<const std::decay_t<decltype(v)>>(std::move(v));
+    m = std::make_shared<const std::decay_t<decltype(w)>>(std::move(w));
+  };
+  lists(x->tunings, y->tunings);
+  lists(x->grooves, y->grooves);
+  return *x == *y;
+}
+
+Result<FreezePlan> planDocument(doc::Snapshot given, double rate, const std::string& projectDir) {
+  if (!given) return freezeError("no render document");
+  doc::Snapshot q = heardDocument(*given);
   FreezePlan plan;
   // The range: 0 → the last clip a kept track plays (at least a beat).
   Ticks to = kPpq;
@@ -553,7 +763,7 @@ void FreezeService::plan(Entry& e, const doc::Project& p, const doc::Track& t, c
   std::optional<doc::Project> d = freezeDocument(p, t.id);
   if (!d) return;
   // The cheap compare (H3): the same render document (shared subtrees compare by address), rate and folder: nothing to do.
-  const bool sameDoc = !fresh && e.doc && e.rate == rate && *e.doc == *d;
+  const bool sameDoc = !fresh && e.doc && e.rate == rate && sameRenderDocument(*e.doc, *d);
   if (sameDoc && dir == e.dir) return;
   ++stats_.synced;
   if (!sameDoc) {
@@ -564,7 +774,7 @@ void FreezeService::plan(Entry& e, const doc::Project& p, const doc::Track& t, c
   e.error.clear();
   if (e.file) {
     // An undo back to what the render was made from plays it again; any other change makes it stale (live).
-    const bool rendered = e.fileDoc && e.fileKey.rate == rate && (e.fileDoc == e.doc || *e.fileDoc == *e.doc);
+    const bool rendered = e.fileDoc && e.fileKey.rate == rate && sameRenderDocument(*e.fileDoc, *e.doc);
     e.file->current = rendered;
     if (rendered && pathFromUtf8(e.file->path).parent_path() == dir) {
       dropJob(e);
@@ -648,7 +858,7 @@ bool FreezeService::takeResults() {
       r.current = true;
       e.file = std::move(r);
       e.fileKey = job->plan.key;
-      e.fileDoc = job->plan.project;
+      e.fileDoc = e.doc;  // (what the job was queued for: its subtrees are the document's own)
       e.error.clear();
       if (old && old->path != e.file->path) {
         superseded_.push_back(old->path);

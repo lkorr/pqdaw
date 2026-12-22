@@ -21,12 +21,16 @@
 //                   normalised: what F's own contribution cannot depend on is cleared (names, colours, mixers: volume,
 //                   pan, mute, solo, sends, output, Track Delay; arm, monitor and inputs stay; mixer lanes, frozen
 //                   flags, cables into a mixer from another track, the loop, locators, punch and record settings,
-//                   samples no kept clip plays), so editing those never re-renders. The KEY is (engine rate, the
+//                   samples no kept clip plays, AF.0: take lanes that do not play), so editing those never re-renders.
+//                   AF.0: of the project's tunings and grooves only those the kept tracks and their clips resolve to
+//                   (through groups, the default tuning, the Master groove; a groove that is off counts as none), with
+//                   their lanes from any track; each kept track names its own, its ancestors none. planDocument also
+//                   clears what cannot be heard inside the shared subtrees (names, colours, panels, editor sizes, a
+//                   clip's display signature: "What cannot be heard" in freeze_service.cpp). The KEY is (engine rate, the
 //                   executable's identity (jit::binaryHash, L7: a new build re-renders), a hash of the tempo map, of the
 //                   tunings, of the whole render document as saved (doc::serializeProject; FNV-1a 64)): a tempo or
 //                   tuning edit, or an edit of what feeds F (a cable from another track into F's blocks, an upstream
-//                   block's knob, a contributor's fader), makes it stale (QUESTIONS Q252). The whole tuning list is in
-//                   it: editing a tuning F does not play re-renders too (Q?-FZ.2-a). L7: the key also folds in each
+//                   block's knob, a contributor's fader), makes it stale (QUESTIONS Q252). L7: the key also folds in each
 //                   kept sample file's size and last write time (a stat per file, on the service thread), so a WAV
 //                   overwritten in place re-renders at the next sync. Range: song tick 0 to the last kept clip's end
 //                   (at least a beat), plus the tail.
@@ -103,6 +107,9 @@ struct FreezePlan {
 Result<FreezePlan> planFreeze(const doc::Project& p, doc::TrackId track, double rate);
 // The render document only (no key): what planFreeze renders and hashes. nullopt: no such frozen-able track.
 std::optional<doc::Project> freezeDocument(const doc::Project& p, doc::TrackId track);
+// Whether two render documents freezeDocument made (of any snapshots) are heard the same: equal but for what
+// planDocument clears. Subtrees shared by address are not looked into.
+bool sameRenderDocument(const doc::Project& a, const doc::Project& b);
 // The plan of a render document freezeDocument made (its range and key; `projectDir` resolves relative sample paths).
 Result<FreezePlan> planDocument(doc::Snapshot renderDocument, double rate, const std::string& projectDir = {});
 // A render's cache file name: "<track>-<rate>-<16 hex digits>.wav".
