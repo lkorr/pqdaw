@@ -3458,3 +3458,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Live: own process, no audio device; the final build got only the Ctrl+G, render and undo / redo pass, the rest builds shortly before it.
 - Perf: not measured; one extra latch per pitch cable onto a control outside the voices.
 - Notes: Q?-BR22.C-a … -d. Mono / unequal voice counts and closed groups not tried live.
+
+## 2026-12-22 · BR22.H · task/BR22.H-song
+- Did: a 2-minute song (31edo, 6 tracks, group, 2 returns, automation, groove, JI) made in the live app by mouse and keyboard only; about 20 bugs found on the way fixed: zoom keys keep the play start, Home / End / arrows move it, Shift+click takes the clips between, Draw Mode leaves no gaps, cables between close blocks, floating window grip, EDO field, jacks under folded sections, automation names and menu, whole numbers and the Drum Machine in Tab.
+- Verified: check -Affected default tier: 3552/3553, then 4 goldens re-recorded; after a fix found at the merge (the kit on a non-MIDI track was refused: MD.4 slow test) pq_tests_views default 1668/1668 + slow, pq_tests_document 585/585, pq_tests_ui 263/263 (before that fix). The new checks fail on the old source for 13 of the fixes; that run was ended early in pq_tests_views, so _document and _ui were not tried on it. 11 goldens re-recorded.
+- Perf: no optimisation. Song: main part 3.5 % (reopened) to 5.7 % (long session, another mix), idle 0.03 %, 480–850 MB.
+- Notes: Q?-BR22.H-a / -b; what is left: BR22.L. Export measured, not listened to.

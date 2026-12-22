@@ -378,8 +378,11 @@ doc::DeviceId ProjectPatchView::spawnNode(const NodeChoice& c, graph::Point2 at,
     composed.emplace(ctx_.doc(), ctx_.store().ids());
   } else {
     composed.emplace(start, ctx_.store().ids());
-    // (from a cable: the kit alone, wired by that cable below)
-    doc::ops::EditResult add = choiceIsWhole(c) && link.kind == SpawnLink::Kind::None
+    // (from a cable: the kit alone, wired by that cable below; on a track without notes of its own too: another
+    // track's notes reach it by a cable)
+    const doc::Track* home = doc::findTrackPtr(p, track);
+    const bool ownNotes = home != nullptr && home->kind == doc::TrackKind::Midi;
+    doc::ops::EditResult add = choiceIsWhole(c) && ownNotes && link.kind == SpawnLink::Kind::None
                                    ? doc::ops::addDevice(p, composed->ids(), track, std::string(doc::kModuleItemPrefix) + c.id,
                                                          doc::DeviceKind::Instrument, doc::kAppend)
                                    : addChoice(ctx_, p, composed->ids(), c, track, doc::ops::kOffPath, false);
