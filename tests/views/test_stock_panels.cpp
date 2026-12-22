@@ -282,7 +282,7 @@ struct ModuleRig {
 // Utility's (utilityBlocks).
 constexpr uint32_t kCompFold = 19, kCompOn = 21, kCompSource = 22, kCompGain = 23, kCompEq = 25, kCompEqFreq = 26, kCompListen = 27,
                    kCompThreshold = 5;
-constexpr uint32_t kUtMono = 6, kUtMidSide = 7, kUtWidth = 8, kUtMs = 9, kUtBalance = 10;
+constexpr uint32_t kUtMono = 6, kUtMidSide = 7, kUtWidth = 8, kUtMs = 9, kUtBalance = 10, kUtGain = 11;
 
 }  // namespace
 
@@ -316,8 +316,8 @@ TEST_CASE("PU.3 Compressor panel (real dispatch): the Sidechain section is folde
   CHECK(r.el(kCompFold).liveKey(r.face().target()) != unlit);
 }
 
-TEST_CASE("PU.3 Utility panel (real dispatch): Mono hides Width / Mid/Side and its switch; Mid/Side swaps Width for "
-          "Mid/Side in one slot") {
+TEST_CASE("BR21.E Utility panel (real dispatch): Mono greys Width / Mid/Side and its switch (shown, still live); "
+          "Mid/Side swaps Width for Mid/Side in one slot") {
   ModuleRig r(doc::ModuleKind::Utility);
   CHECK(r.shown(kUtWidth));
   CHECK_FALSE(r.shown(kUtMs));
@@ -326,12 +326,19 @@ TEST_CASE("PU.3 Utility panel (real dispatch): Mono hides Width / Mid/Side and i
   CHECK_FALSE(r.shown(kUtWidth));
   CHECK(r.shown(kUtMs));
   CHECK(r.el(kUtMs).rect().x0 == doctest::Approx(r.el(kUtWidth).rect().x0));
-  r.click(kUtMono, 0.5f, 0.5f);
-  for (const uint32_t id : {kUtWidth, kUtMs, kUtMidSide}) CHECK_FALSE(r.shown(id));
-  CHECK(r.shown(kUtBalance));
+  // Under the mono controls; Gain over Balance.
+  CHECK(r.el(kUtMs).rect().y0 > r.el(kUtMidSide).rect().y1);
+  CHECK(r.el(kUtBalance).rect().x0 == doctest::Approx(r.el(kUtGain).rect().x0));
+  CHECK(r.el(kUtBalance).rect().y0 > r.el(kUtGain).rect().y1);
+  std::vector<Rect> changed;
+  (void)r.face().changedRects(changed, false);  // (what is shown now)
   r.click(kUtMono, 0.5f, 0.5f);
   CHECK(r.shown(kUtMs));
   CHECK(r.shown(kUtMidSide));
+  CHECK(r.shown(kUtBalance));
+  // Still a control while greyed: the switch flips.
+  r.click(kUtMidSide, 0.5f, 0.5f);
+  CHECK(r.shown(kUtWidth));
 }
 
 // PU.3: the dynamics goldens through the rig (the shown size: fit), folded and the Compressor open.
@@ -419,7 +426,7 @@ public:
     ctx.dl.addRectFilled(r, rgba(22, 26, 30));
     FacePainter p(ctx.dl, {{r.x0, r.y0}, 1.0f});
     for (size_t i = 1; i < panel::kGlyphNames.size(); ++i) {
-      const float row = static_cast<float>((i - 1) % 17), col = static_cast<float>((i - 1) / 17);
+      const float row = static_cast<float>((i - 1) % 19), col = static_cast<float>((i - 1) / 19);
       for (int k = 0; k < 3; ++k) {
         const float x = 8.0f + col * 180.0f + static_cast<float>(k) * 56.0f, y = 6.0f + row * 26.0f;
         CHECK(panel::paintGlyph(p, panel::kGlyphNames[i], {x, y, x + 44.0f, y + 18.0f}, rgba(230, 232, 236), 0.5f * static_cast<float>(k), 1.3f));
@@ -432,7 +439,7 @@ public:
 }  // namespace
 
 TEST_CASE("render: panel-glyphs (PU.1: every live glyph at 0, 0.5, 1)") {
-  TestDriver d(364, 450, 1.0f);
+  TestDriver d(364, 502, 1.0f);
   d.setRoot<GlyphSheet>();
   d.tree().layoutNow();
   REQUIRE(d.enableGpu().ok());
@@ -526,6 +533,33 @@ TEST_CASE("PU.2 Auto Filter panel (real dispatch): the Envelope fold — folded 
   CHECK(r.el(fold).liveKey(r.face().target()) != unlit);
 }
 
+TEST_CASE("BR21.E Auto Filter panel (real dispatch): the type icons under the curve set the Type (Gain only for the types that "
+          "have one); one LFO depth knob; the LFO fold opens the rest of the LFO") {
+  ModuleRig r(doc::ModuleKind::AutoFilter);
+  const uint32_t types = idWhere(r, "tabs", "items", doc::kBandTypeItems);
+  const uint32_t fold = idWhere(r, "fold", "title", "LFO");
+  for (size_t i = 0; i < r.face().elementCount(); ++i) CHECK(r.face().element(i).desc().kind != doc::kEmbedKind);
+  CHECK(r.shown(knobNamed(r, "Q")));
+  CHECK(r.shown(knobNamed(r, "Frequency")));
+  CHECK(r.shown(knobNamed(r, "LFO Amount")));
+  CHECK(r.shown(knobNamed(r, "Rate")));
+  const uint32_t gain = knobNamed(r, "Gain"), jitter = knobNamed(r, "Jitter");
+  CHECK_FALSE(r.shown(gain));
+  r.click(types, 4.5f / 8.0f, 0.5f);  // Bell
+  CHECK(r.el(types).selection(r.face().target()).value_or(-1.0) == 4.0);
+  CHECK(r.shown(gain));
+  r.face().sync();
+  const Vec2 folded = r.face().worldSize();
+  CHECK(folded.x <= 240.0f);
+  CHECK(folded.y < 340.0f);
+  CHECK_FALSE(r.shown(jitter));
+  r.click(fold, 0.1f, 0.5f);
+  r.face().sync();
+  CHECK(r.shown(jitter));
+  CHECK(r.shown(knobNamed(r, "Spin")));
+  CHECK(r.face().worldSize().y > folded.y + 100.0f);
+}
+
 TEST_CASE("PU.2 Chorus-Ensemble panel (real dispatch): Vibrato keeps Feedback; no Dry/Wet knob (BR21.B: the strip's Mix)") {
   ModuleRig r(doc::ModuleKind::ChorusEnsemble);
   const uint32_t tabs = idWhere(r, "tabs", "items", "Classic|Ensemble|Vibrato");
@@ -534,6 +568,9 @@ TEST_CASE("PU.2 Chorus-Ensemble panel (real dispatch): Vibrato keeps Feedback; n
     const doc::Device* d = e.binding() != nullptr ? doc::findDevice(*r.ctx.doc(), e.binding()->device).device : nullptr;
     CHECK_FALSE((e.kind == "knob" && d != nullptr && (d->name == "Dry/Wet" || doc::isGroupMixBlock(*d))));
   }
+  r.face().sync();
+  CHECK(r.face().worldSize().x <= 240.0f);  // BR21.E: compact, the rest of the LFO folded
+  CHECK(r.face().worldSize().y < 270.0f);
   r.click(tabs, 2.5f / 3.0f, 0.5f);
   CHECK(r.el(tabs).selection(r.face().target()).value_or(-1.0) == 2.0);
   CHECK(r.shown(knobNamed(r, "Feedback")));
@@ -545,12 +582,18 @@ TEST_CASE("render: auto-filter-panel (PU.2: folded, open), chorus-panel-vibrato"
     ModuleRig r(doc::ModuleKind::AutoFilter);
     checkImage("auto-filter-panel", r.render());
     r.click(idWhere(r, "fold", "title", "Envelope"), 0.1f, 0.5f);
+    r.click(idWhere(r, "fold", "title", "LFO"), 0.1f, 0.5f);
     checkImage("auto-filter-panel-open", r.render());
   }
   {
     ModuleRig r(doc::ModuleKind::ChorusEnsemble);
     r.click(idWhere(r, "tabs", "items", "Classic|Ensemble|Vibrato"), 2.5f / 3.0f, 0.5f);
     checkImage("chorus-panel-vibrato", r.render());
+  }
+  {  // BR21.E: Mono greys Width and Mid/Side
+    ModuleRig r(doc::ModuleKind::Utility);
+    r.click(kUtMono, 0.5f, 0.5f);
+    checkImage("utility-panel-mono", r.render());
   }
 }
 

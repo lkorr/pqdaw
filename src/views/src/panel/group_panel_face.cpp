@@ -242,6 +242,7 @@ bool GroupPanelFace::changedRects(std::vector<Rect>& out, bool elsewhere) {
           key = (key * 0x9E3779B97F4A7C15ull) ^ a.wire.value ^ (static_cast<uint64_t>(std::bit_cast<uint32_t>(a.lo)) << 20) ^
                 (static_cast<uint64_t>(std::bit_cast<uint32_t>(a.hi)) << 40) ^ std::bit_cast<uint32_t>(a.end) ^ (a.focused ? 1u : 0u) ^
                 (a.bipolar ? 2u : 0u) ^ (g.b == ringHot_ ? 4u : 0u);
+      if (greyed(i)) key ^= 0xA5A5A5A5A5A5A5A4ull;  // BR21.E
       key |= 1u;
     }
     uint32_t own = 0;  // MD.4: the most depth rings one of its own controls draws
@@ -284,6 +285,7 @@ void GroupPanelFace::rebuild(const doc::PanelPtr& p) {
   elements_.clear();
   whenSource_.clear();
   whenFirst_.clear();
+  greySource_.clear();
   target_->bindingsChanged();
   if (!p) return;
   elements_.reserve(p->elements.size());
@@ -300,6 +302,10 @@ void GroupPanelFace::rebuild(const doc::PanelPtr& p) {
       for (size_t t = 0; t < d.when->terms(); ++t) whenSource_.push_back(indexOf(d.when->termElement(t)));
   }
   whenFirst_.push_back(static_cast<uint32_t>(whenSource_.size()));
+  for (const doc::PanelElement& d : p->elements) {  // BR21.E
+    const double by = d.number(doc::kGreyByField, 0.0);
+    greySource_.push_back(by >= 1.0 ? indexOf(static_cast<uint32_t>(by)) : -1);
+  }
   for (const std::unique_ptr<Element>& e : elements_) e->linkPeers(elements_);  // PU.1
   foldsLaid_ = false;
   foldOpen_.clear();
@@ -682,6 +688,11 @@ bool GroupPanelFace::shownNow(size_t i, std::vector<int8_t>& memo) const {
   return conditionHolds(i, memo);
 }
 
+bool GroupPanelFace::greyed(size_t i) const {
+  const int32_t s = i < greySource_.size() ? greySource_[i] : -1;
+  return s >= 0 && std::fabs(elements_[static_cast<size_t>(s)]->selection(*target_).value_or(0.0)) > 1e-6;
+}
+
 bool GroupPanelFace::conditionHolds(size_t i, std::vector<int8_t>& memo) const {
   if (memo[i] != 0) return memo[i] == 1;
   const std::optional<doc::Visibility>& when = elements_[i]->desc().when;
@@ -1057,6 +1068,7 @@ void GroupPanelFace::paintLive(ui::FacePainter& p, const FaceEnv& env) {
       }
       dl.appendRecorded(rec.vtx, rec.idx, rec.cmd);
       if (rec.glyphPages != 0 && glyphs != nullptr) glyphs->touchMask(rec.glyphPages);  // (resident while replayed)
+      if (greyed(i)) p.roundedRect(r, 2.0f, ui::mulAlpha(th.face.body, 0.62f));  // BR21.E: a veil of the plate over it
       displayGhost_ = displayGhost_ || rec.sawGhost;
       if (rec.ghost) ++stats_.ghosts;
     }

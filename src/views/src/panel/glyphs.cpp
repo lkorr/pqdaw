@@ -120,6 +120,16 @@ bool paintGlyph(ui::FacePainter& p, std::string_view name, const Rect& box, Rgba
   } else if (name == "notch") {
     const float uc = 0.1f + 0.8f * v;
     sampled(pts, f, 28, [&](float u) { return 0.6f - 1.6f * gauss(u - uc, 0.07f); });
+  } else if (name == "bell") {  // BR21.E: a boost over a flat line (the filter types with a gain, the all pass)
+    const float uc = 0.12f + 0.76f * v;
+    sampled(pts, f, 24, [&](float u) { return -0.45f + 1.35f * gauss(u - uc, 0.15f); });
+  } else if (name == "low shelf" || name == "high shelf") {
+    const float uc = 0.2f + 0.5f * v, dir = name == "low shelf" ? -1.0f : 1.0f;
+    sampled(pts, f, 20, [&](float u) { return 0.65f * std::tanh(dir * 7.0f * (u - uc)); });
+  } else if (name == "all pass") {  // a flat line and its phase turning over
+    const float uc = 0.12f + 0.76f * v;
+    p.line(f.at(0, 0), f.at(1, 0), thick * 0.8f, ui::mulAlpha(ink, 0.45f));
+    sampled(pts, f, 24, [&](float u) { return -0.9f * std::tanh(8.0f * (u - uc)); });
   } else if (name == "notches") {  // 1 … 6 dips, evenly spread (a phaser's notches)
     const float n = 1.0f + std::round(5.0f * v);
     sampled(pts, f, 48, [&](float u) {

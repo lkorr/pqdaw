@@ -226,6 +226,8 @@ private:
   std::vector<std::unique_ptr<Element>> elements_;
   std::vector<int32_t> whenSource_;  // AP.6: the source element index of every condition term (−1: not on the panel)
   std::vector<uint32_t> whenFirst_;  // per element (+ one past the last): its first term in whenSource_
+  std::vector<int32_t> greySource_;  // BR21.E: per element, the element that greys it (doc::kGreyByField; −1: none)
+  bool greyed(size_t i) const;
   FaceHost* host_ = nullptr;
   int32_t capture_ = -1, focus_ = -1;
   bool keyFocusShown_ = false, focusWrap_ = true;  // SW.U4

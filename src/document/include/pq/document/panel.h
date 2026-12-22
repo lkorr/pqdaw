@@ -178,6 +178,9 @@ inline constexpr std::string_view kFoldKind = "fold";
 inline constexpr std::string_view kFoldParentField = "parent";
 inline constexpr std::string_view kFoldSectionField = "section";
 bool foldOpenByDefault(const PanelElement& e) noexcept;
+// BR21.E: GREYED. An element's number field "greyBy" (an element id of the same panel): while that element's selection is
+// not 0 it is drawn greyed — it does nothing now (the Utility's Width while Mono is on) — but stays a live control.
+inline constexpr std::string_view kGreyByField = "greyBy";
 struct FoldLayout {
   bool folds = false;           // the panel has a fold element (else y / h / hidden are empty and height = p.height)
   float height = 0.0f;          // the shown height

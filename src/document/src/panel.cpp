@@ -407,6 +407,12 @@ std::vector<uint32_t> appendPanelElements(Panel& p, std::span<const PanelElement
           return 0u;
         }))
       c.when.reset();
+    if (c.field(kGreyByField) != nullptr) {  // BR21.E: to its copy (not copied: never greyed)
+      double by = 0.0;
+      for (const auto& [from, to] : ids)
+        if (static_cast<double>(from) == c.number(kGreyByField, 0.0)) by = to;
+      c.setField(styleNumber(std::string(kGreyByField), by));
+    }
     p.width = std::min(kMaxPanelSize, std::max(p.width, c.x + c.w + margin));
     p.height = std::min(kMaxPanelSize, std::max(p.height, c.y + c.h + margin));
     out.push_back(c.id);
