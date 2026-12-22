@@ -737,6 +737,22 @@ TEST_CASE("BR21.G sidechain (real dispatch): a cable dragged onto the Compressor
     const doc::ParamRef ref{doc::ParamKind::DeviceParam, threshold->id.value, doc::deviceParamHash(doc::kValueParam)};
     CHECK(paramShortName(*ctx.doc(), ref, &devLib()) == "Threshold");
     CHECK(paramName(*ctx.doc(), ref, &devLib()) == "Compressor: Threshold");
+    // The chooser: the module's knobs under the module, none of its circuit's constants, no "value".
+    int32_t found = 0;
+    for (const ParamChoice& c : paramChoices(*ctx.doc(), *doc::findTrackPtr(*ctx.doc(), t), &devLib())) {
+      if (c.param == ref) {
+        ++found;
+        CHECK(c.group == "Compressor");
+        CHECK(c.label == "Threshold");
+      }
+      if (c.param.kind != doc::ParamKind::DeviceParam) continue;
+      const doc::Device* x = doc::findDevice(*ctx.doc(), doc::DeviceId{c.param.owner}).device;
+      REQUIRE(x != nullptr);
+      const bool constant = doc::isValueDevice(*x) && x->name.empty();
+      if (c.head == comp) CHECK_FALSE(constant);
+      CHECK_MESSAGE(c.label != "value", c.group);
+    }
+    CHECK(found == 1);
   }
   TestDriver d{1600, 900};
   auto s = Shell::create(d.tree(), ctx);

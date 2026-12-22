@@ -142,10 +142,11 @@ doc::ParamRange editRange(const doc::Project& p, const doc::ParamRef& r, const d
 // One entry of a track's parameter chooser.
 struct ParamChoice {
   doc::ParamRef param;
-  std::string group;         // "Mixer", the tuning slot's name; T4.18: the device's, "<chain>" or "Modulation"
+  std::string group;         // "Mixer", the tuning slot's name; BR22.H: the module's (else the device's), "Modulation"
   std::string label;         // "Volume", "Generator", …
   bool automated = false;    // a lane exists (anywhere in the project)
   bool elsewhere = false;    // a tuning parameter automated on another track (shown and edited there)
+  doc::DeviceId head = {};   // BR22.H: the module (else the device) it belongs to: two of one name stay two groups
 };
 // Mixer parameters of `t` (volume, pan, activator unless the master, a send per return for tracks with sends),
 // then each main tuning's continuous parameters; T4.18: then each device of t's chain (racks included, in chain

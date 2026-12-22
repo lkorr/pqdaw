@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <unordered_map>
 
 #include "pq/views/arrangement/automation.h"
 #include "pq/document/devices.h"
@@ -452,8 +453,14 @@ std::vector<ParamChoice> paramChoices(const doc::Project& p, const doc::Track& t
       }
     }
   // T4.18: the track's devices.
-  auto addDevice = [&](const doc::Device& d, const std::string& name, const std::string& group, std::string label) {
-    add(doc::ParamRef::device(d.id, name), group, std::move(label));
+  // BR22.H: one group per module: its knobs are value blocks inside it, by their own names. An unnamed number inside a
+  // module (a constant of its circuit) is offered only once it has a lane.
+  std::unordered_map<uint32_t, const doc::Device*> byId;
+  if (lib != nullptr) doc::forEachDeviceIn(t.devices, [&](const doc::Device& d) { byId.emplace(d.id.value, &d); });
+  auto moduleAround = [&](const doc::Device& d) -> const doc::Device* {
+    for (auto it = byId.find(d.group.value); it != byId.end(); it = byId.find(it->second->group.value))
+      if (!it->second->module.empty()) return it->second;
+    return nullptr;
   };
   std::vector<doc::DeviceId> mine;
   doc::forEachDeviceIn(t.devices, [&](const doc::Device& d) {
@@ -462,8 +469,17 @@ std::vector<ParamChoice> paramChoices(const doc::Project& p, const doc::Track& t
     if (lib == nullptr) return;
     const graph::Patch* patch = lib->patchOf(d);
     if (patch == nullptr) return;
-    for (const devices::ParamInfo& pi : devices::signatureOf(*patch).params)
-      if (!pi.hidden) addDevice(d, pi.name, title, pi.label);
+    const doc::Device* mod = moduleAround(d);
+    const doc::Device& head = mod != nullptr ? *mod : d;
+    const std::string group = mod != nullptr ? deviceTitle(*mod, lib) : title;
+    const bool value = doc::isValueDevice(d);
+    for (const devices::ParamInfo& pi : devices::signatureOf(*patch).params) {
+      if (pi.hidden) continue;
+      const bool own = value && pi.name == doc::kValueParam;
+      add(doc::ParamRef::device(d.id, pi.name), group, own ? title : mod != nullptr ? title + ": " + pi.label : pi.label);
+      out.back().head = head.id;
+      if (own && mod != nullptr && d.name.empty() && !out.back().automated) out.pop_back();
+    }
   });
   std::sort(mine.begin(), mine.end());
   for (const doc::Wire& w : doc::wiresOf(p))

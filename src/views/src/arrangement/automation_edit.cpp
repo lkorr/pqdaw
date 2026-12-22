@@ -1280,13 +1280,19 @@ std::vector<MenuItem> chooserItems(const doc::Project& p, const doc::Track& t, c
                                    const doc::DeviceLibrary* lib, std::function<void(doc::ParamRef)> pick) {
   std::vector<MenuItem> items;
   std::vector<ParamChoice> choices = paramChoices(p, t, lib);
-  std::string group;
-  std::vector<MenuItem>* into = &items;
+  std::vector<std::pair<const ParamChoice*, size_t>> subs;  // the submenus so far: a choice of each, its item
   for (const ParamChoice& c : choices) {
-    if (c.group != "Mixer" && c.group != group) {
-      group = c.group;
-      items.push_back(MenuItem::sub(group, {}));
-      into = &items.back().submenu;
+    std::vector<MenuItem>* into = &items;
+    if (c.group != "Mixer") {
+      // From the back: a module's blocks are mostly neighbours.
+      const auto it = std::find_if(subs.rbegin(), subs.rend(),
+                                   [&](const auto& s) { return s.first->head == c.head && s.first->group == c.group; });
+      const size_t at = it != subs.rend() ? it->second : items.size();
+      if (it == subs.rend()) {
+        items.push_back(MenuItem::sub(c.group, {}));
+        subs.push_back({&c, at});
+      }
+      into = &items[at].submenu;
     }
     std::string label = c.label;
     if (c.automated) label += c.elsewhere ? " (automated on another track)" : " (automated)";
