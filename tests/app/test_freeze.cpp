@@ -594,6 +594,83 @@ TEST_CASE("AF.0: the render document sounds as the project does: grooves and tun
   fs::remove_all(dir);
 }
 
+// AF.0 (AF.md finding 5): what the freeze service costs the UI thread per edit in a project with many frozen tracks.
+TEST_CASE("AF.0: an edit that no frozen track hears compares no render document") {
+  playback_fixture::Fixture f;
+  f.store.setDeviceLibrary(&playback_fixture::unitsLibrary());
+  constexpr int kTracks = 40, kDevices = 8;
+  std::vector<TrackId> tracks;
+  std::vector<DeviceId> devices;
+  for (int i = 0; i < kTracks; ++i) {
+    const TrackId t = f.store.ids().track();
+    REQUIRE(f.store.dispatch(playback_fixture::midiWithInstrument(f.store.ids(), t, "T" + std::to_string(i))).ok());
+    for (int k = 0; k < kDevices; ++k) devices.push_back(test_blocks::addModule(f.store, t, "utility"));
+    playback_fixture::wireSeries(f.store);
+    std::vector<Note> notes;
+    for (int n = 0; n < 64; ++n) notes.push_back(playback_fixture::note(f.store.ids(), n * kPpq / 4, kPpq / 8, n % 12, 0, 100.0f));
+    REQUIRE(f.store.dispatch(AddClip{t, playback_fixture::clip(f.store.ids(), 0, 16 * kPpq, std::move(notes), "c")}).ok());
+    tracks.push_back(t);
+  }
+  const TrackId other = tracks.back();  // stays live
+  for (TrackId t : tracks)
+    if (t != other) REQUIRE(f.store.dispatch(SetTrackFrozen{t, true}).ok());
+  const fs::path dir = freshDir("percost");
+  { std::ofstream(dir / "file") << "x"; }
+  app::FreezeService svc(app::FreezeService::Options{});
+  const std::string cache = (dir / "file").string();  // (not a folder: every render fails at once, only the compare is left)
+  (void)svc.sync(f.snap(), cache, dir.string(), true);
+  REQUIRE(svc.waitIdle(60.0));
+  (void)svc.takeResults();
+  auto cost = [&](const char* what, auto edit) {
+    std::vector<double> us;
+    for (int i = 1; i <= 21; ++i) {
+      edit(i);
+      const auto a = std::chrono::steady_clock::now();
+      (void)svc.sync(f.snap(), cache, dir.string(), false);
+      us.push_back(std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - a).count());
+    }
+    std::sort(us.begin(), us.end());
+    MESSAGE("sync with " << kTracks - 1 << " frozen tracks, " << std::string(what) << ": " << us[10] << " us (median of 21)");
+  };
+  const uint64_t synced = svc.stats().synced, compared = svc.stats().compared;
+  const DeviceId knob = test_blocks::member(*f.snap(), devices.back(), "Gain");
+  REQUIRE(knob.valid());
+  cost("a knob of a live track", [&](int i) { REQUIRE(f.store.dispatch(SetDeviceParam{knob, std::string(kValueParam), 0.1 + 0.01 * i}).ok()); });
+  cost("a clip edit on a live track", [&](int i) { REQUIRE(f.store.dispatch(RenameTrack{other, "x" + std::to_string(i)}).ok()); });
+
+  WireId w{};
+  for (const Wire& x : wiresOf(*f.snap()))
+    if (x.from == knob) w = x.id;
+  REQUIRE(w.valid());
+  cost("a cable of a live track", [&](int i) { REQUIRE(f.store.dispatch(SetWireSignal{w, i % 2 == 0}).ok()); });
+  cost("a fader of a frozen track", [&](int i) { REQUIRE(f.store.dispatch(SetTrackVolume{tracks[0], -1.0f * i}).ok()); });
+  CHECK(svc.stats().compared == compared);  // (no render document was made for any of them)
+  CHECK(svc.stats().synced == synced);  // (nothing re-planned by any of them)
+  cost("the tempo: every render re-planned", [&](int i) { REQUIRE(f.store.dispatch(SetTempoMap{{TempoPoint{0, 100.0 + i}}}).ok()); });
+  CHECK(svc.stats().synced == synced + 21 * (kTracks - 1));
+  // What one frozen track hears re-plans that one: a cable into its blocks, then any knob of the track that feeds it.
+  const DeviceId own = test_blocks::member(*f.snap(), devices.front(), "Gain");
+  auto replans = [&](auto cmd) {
+    const uint64_t before = svc.stats().synced;
+    REQUIRE(f.store.dispatch(cmd).ok());
+    (void)svc.sync(f.snap(), cache, dir.string(), false);
+    return svc.stats().synced - before;
+  };
+  WireId mine{};
+  for (const Wire& x : wiresOf(*f.snap()))
+    if (x.from == own) mine = x.id;
+  REQUIRE(mine.valid());
+  Wire feed = *findWire(*f.snap(), mine);
+  feed.id = f.store.ids().wire();
+  feed.from = knob;
+  CHECK(replans(AddWire{feed}) == 1);
+  CHECK(replans(SetDeviceParam{knob, std::string(kValueParam), 0.66}) == 1);
+  CHECK(replans(SetDeviceParam{test_blocks::member(*f.snap(), devices[devices.size() - 2], "Gain"),
+                               std::string(kValueParam), 0.55}) == 1);  // (the live track is a feeder now, whole)
+  std::error_code ec;
+  fs::remove_all(dir, ec);
+}
+
 // ---- AU.app (docs/reviews/RB-DY.md H2, H3, M2, M5, M6, L7) ----------------------------------------------------------
 
 namespace {

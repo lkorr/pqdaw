@@ -376,28 +376,139 @@ std::string freezeFileName(doc::TrackId track, const FreezeKey& key) {
 
 // ---- The render document ----------------------------------------------------------------------------------------
 
-std::optional<doc::Project> freezeDocument(const doc::Project& p, doc::TrackId id) {
-  const doc::Track* f = doc::findTrackPtr(p, id);
-  if (f == nullptr || !frozenable(*f)) return std::nullopt;
-  std::unordered_map<uint32_t, const doc::Track*> owner;   // device id → its track
-  std::unordered_map<uint32_t, const doc::Track*> parent;  // track id → its parent (null: top level, a return, master)
-  std::vector<const doc::Track*> all;
+FreezeIndex::FreezeIndex(const doc::Project& p) : p_(p) {
   doc::forEachTrack(p, [&](const doc::Track& t, const doc::Track* up) {
-    for (const doc::DevicePtr& d : t.devices) owner.emplace(d->id.value, &t);
+    track.emplace(t.id.value, &t);
     parent.emplace(t.id.value, up);
     all.push_back(&t);
+    for (const doc::LanePtr& l : t.lanes)
+      if (slotLane(l)) slotLanes.push_back(&l);
   });
-  const doc::WireList& wires = doc::wiresOf(p);
-  auto sourceOf = [&](const doc::Wire& w) -> const doc::Track* {
-    if (w.fromNoteSource()) return doc::findTrackPtr(p, w.noteSource);
-    const auto it = owner.find(w.from.value);
-    return it != owner.end() ? it->second : nullptr;
+}
+
+const std::unordered_map<uint32_t, const doc::Track*>& FreezeIndex::owner() const {
+  if (owner_.empty())
+    for (const doc::Track* t : all)
+      for (const doc::DevicePtr& d : t->devices) owner_.emplace(d->id.value, t);
+  return owner_;
+}
+
+const doc::Track* FreezeIndex::sourceOf(const doc::Wire& w) const {
+  const auto& m = w.fromNoteSource() ? track : owner();
+  const auto it = m.find(w.fromNoteSource() ? w.noteSource.value : w.from.value);
+  return it != m.end() ? it->second : nullptr;
+}
+
+const doc::Track* FreezeIndex::targetOf(const doc::Wire& w) const {
+  const auto& m = w.toMixer() ? track : owner();
+  const auto it = m.find(w.toMixer() ? w.mixer.value : w.to.value);
+  return it != m.end() ? it->second : nullptr;
+}
+
+const std::vector<const doc::Wire*>& FreezeIndex::into(const doc::Track* t) const {
+  if (!wired_) {
+    wired_ = true;
+    for (const doc::Wire& w : doc::wiresOf(p_))
+      if (const doc::Track* to = targetOf(w)) into_[to].push_back(&w);
+  }
+  static const std::vector<const doc::Wire*> none;
+  const auto it = into_.find(t);
+  return it != into_.end() ? it->second : none;
+}
+
+const std::vector<uint32_t>* FreezeIndex::rewired(const doc::Project& q) const {
+  const doc::WireList& a = doc::wiresOf(q);
+  if (rewiredFrom_ != &a) {
+    rewiredFrom_ = &a;
+    rewired_.reset();
+    const doc::WireList& b = doc::wiresOf(p_);
+    size_t head = 0, tail = 0;  // what the two lists begin and end with alike
+    const size_t n = std::min(a.size(), b.size());
+    while (head < n && a[head] == b[head]) ++head;
+    while (tail < n - head && a[a.size() - 1 - tail] == b[b.size() - 1 - tail]) ++tail;
+    if (a.size() + b.size() - 2 * (head + tail) <= 16) {
+      std::vector<uint32_t> to;
+      auto add = [&](const doc::Project& p, const doc::WireList& l) {
+        for (size_t i = head; i < l.size() - tail; ++i) {
+          if (l[i].toMixer()) to.push_back(l[i].mixer.value);
+          else if (const doc::Track* t = doc::findDevice(p, l[i].to).track) to.push_back(t->id.value);
+        }
+      };
+      add(q, a);
+      add(p_, b);
+      std::sort(to.begin(), to.end());
+      rewired_ = std::move(to);
+    }
+  }
+  return rewired_ ? &*rewired_ : nullptr;
+}
+
+bool FreezeSource::unchangedIn(const doc::Snapshot& s, const FreezeIndex& ix) {
+  if (!from || sums) return false;
+  if (s == from) return true;
+  const doc::Project& p = *s;
+  const doc::Project& q = *from;
+  if (p.timeline != q.timeline || p.tunings != q.tunings || p.grooves != q.grooves || p.defaultTuning != q.defaultTuning ||
+      p.masterGroove != q.masterGroove || p.loopOversample != q.loopOversample || p.samples != q.samples)
+    return false;
+  auto now = [&](const doc::Track* t) {
+    const auto it = ix.track.find(t->id.value);
+    return it != ix.track.end() ? it->second : nullptr;
   };
-  auto targetOf = [&](const doc::Wire& w) -> const doc::Track* {
-    if (w.toMixer()) return doc::findTrackPtr(p, w.mixer);
-    const auto it = owner.find(w.to.value);
-    return it != owner.end() ? it->second : nullptr;
+  if (lanes.size() != ix.slotLanes.size()) return false;
+  for (size_t i = 0; i < lanes.size(); ++i)
+    if (lanes[i] != ix.slotLanes[i]->get()) return false;
+  if (p.wires != q.wires) {  // a cable matters where it ends (kept tracks are found from their targets back)
+    const std::vector<uint32_t>* to = ix.rewired(q);
+    if (to == nullptr) return false;
+    for (const doc::Track* t : kept)
+      if (std::binary_search(to->begin(), to->end(), t->id.value)) return false;
+  }
+  auto sameChildren = [](const doc::Track& a, const doc::Track& b) {
+    return std::equal(a.children.begin(), a.children.end(), b.children.begin(), b.children.end(),
+                      [](const doc::TrackPtr& x, const doc::TrackPtr& y) { return x->id == y->id; });
   };
+  auto keptId = [&](doc::TrackId id) {
+    return std::any_of(kept.begin(), kept.end(), [&](const doc::Track* t) { return t->id == id; });
+  };
+  for (const doc::Track* t : kept) {  // the same object, or one that differs in what is cleared (its fader, its name)
+    const doc::Track* n = now(t);
+    if (n == t) continue;
+    if (n == nullptr || !sameChildren(*n, *t)) return false;
+    const auto a = normalTrack(*t, true, false, keptId), b = normalTrack(*n, true, false, keptId);
+    a->children.clear();
+    b->children.clear();
+    if (!(*a == *b)) return false;
+  }
+  // An ancestor is another object after any edit below it: what the document takes from it (and its children's order).
+  for (const doc::Track* t : parents) {
+    const doc::Track* n = now(t);
+    if (n == t) continue;
+    if (n == nullptr || n->kind != t->kind || n->active != t->active || !(n->tuning == t->tuning) || !(n->groove == t->groove) ||
+        !sameChildren(*n, *t))
+      return false;
+  }
+  if (p.tracks != q.tracks) {  // (the same top-level tracks in the same order)
+    if (p.tracks.size() != q.tracks.size() || p.returns.size() != q.returns.size()) return false;
+    for (size_t i = 0; i < p.tracks.size(); ++i)
+      if (p.tracks[i]->id != q.tracks[i]->id) return false;
+  }
+  for (const doc::Track*& t : kept) t = now(t);
+  for (const doc::Track*& t : parents) t = now(t);
+  from = s;
+  return true;
+}
+
+std::optional<doc::Project> freezeDocument(const doc::Project& p, doc::TrackId id) {
+  return freezeDocument(p, id, FreezeIndex(p), nullptr);
+}
+
+std::optional<doc::Project> freezeDocument(const doc::Project& p, doc::TrackId id, const FreezeIndex& ix,
+                                           FreezeSource* source) {
+  const doc::Track* f = doc::findTrackPtr(p, id);
+  if (f == nullptr || !frozenable(*f)) return std::nullopt;
+  const std::unordered_map<uint32_t, const doc::Track*>& parent = ix.parent;
+  const std::vector<const doc::Track*>& all = ix.all;
   // Where a track's output goes (the master's: nowhere).
   auto outputOf = [&](const doc::Track& c) -> const doc::Track* {
     if (c.kind == doc::TrackKind::Master) return nullptr;
@@ -441,9 +552,10 @@ std::optional<doc::Project> freezeDocument(const doc::Project& p, doc::TrackId i
     const doc::Track* t = todo.back();
     todo.pop_back();
     const bool mixerCounts = full.count(t->id.value) != 0;  // a contributor's mixer input reaches F
-    for (const doc::Wire& w : wires) {
-      if (targetOf(w) != t || (w.toMixer() && !mixerCounts)) continue;
-      const doc::Track* s = sourceOf(w);
+    for (const doc::Wire* wp : ix.into(t)) {
+      const doc::Wire& w = *wp;
+      if (w.toMixer() && !mixerCounts) continue;
+      const doc::Track* s = ix.sourceOf(w);
       if (s == nullptr) continue;
       if (keep.insert(s->id.value).second) todo.push_back(s);
       if (w.fromNoteSource() && sumTrack(*s)) addSum(*s);
@@ -452,6 +564,20 @@ std::optional<doc::Project> freezeDocument(const doc::Project& p, doc::TrackId i
   auto kept = [&](const doc::Track* t) { return t != nullptr && keep.count(t->id.value) != 0; };
   auto keptId = [&](doc::TrackId t) { return keep.count(t.value) != 0; };
   auto isFull = [&](const doc::Track& t) { return full.count(t.id.value) != 0; };
+  if (source != nullptr) {
+    source->sums = !sums.empty();
+    source->kept.clear();
+    source->parents.clear();
+    source->lanes.clear();
+    for (const doc::LanePtr* l : ix.slotLanes) source->lanes.push_back(l->get());
+    std::set<const doc::Track*> up;
+    for (const doc::Track* t : all)
+      if (kept(t)) {
+        source->kept.push_back(t);
+        for (const doc::Track* x = parent.at(t->id.value); x != nullptr && !kept(x) && up.insert(x).second; x = parent.at(x->id.value))
+          source->parents.push_back(x);
+      }
+  }
 
   doc::Project q;
   q.timeline = p.timeline;
@@ -509,10 +635,8 @@ std::optional<doc::Project> freezeDocument(const doc::Project& p, doc::TrackId i
     auto m = normalTrack(*p.master, kept(p.master.get()), false, keptId);
     if (kept(p.master.get())) assign(*m, *p.master);
     // The lanes of the kept tunings and grooves, wherever they live.
-    for (const doc::Track* t : all)
-      for (const doc::LanePtr& l : t->lanes)
-        if (slotLane(l) && (doc::isGrooveParamKind(l->param.kind) ? grooves : tunings).count(l->param.owner) != 0)
-          m->lanes.push_back(l);
+    for (const doc::LanePtr* l : ix.slotLanes)
+      if ((doc::isGrooveParamKind((*l)->param.kind) ? grooves : tunings).count((*l)->param.owner) != 0) m->lanes.push_back(*l);
     q.master = std::move(m);
   }
   auto slots = [](const auto& list, const std::set<uint32_t>& used) {
@@ -559,12 +683,17 @@ std::optional<doc::Project> freezeDocument(const doc::Project& p, doc::TrackId i
   // The cables: into a kept track's blocks from a kept track, a kept track's own cables into its mixer, and (H3) the
   // cables into a contributor's mixer. A cable into F's mixer from another track is not F's own contribution (it stays
   // live in playback) unless F is a contributor.
-  if (!wires.empty()) {
+  std::vector<const doc::Wire*> in;
+  for (const doc::Track* t : all)
+    if (kept(t)) in.insert(in.end(), ix.into(t).begin(), ix.into(t).end());
+  std::sort(in.begin(), in.end(), std::less<>());  // document order (they lie in one list)
+  if (!in.empty()) {
     auto w2 = std::make_shared<doc::WireList>();
-    for (const doc::Wire& w : wires) {
-      const doc::Track* s = sourceOf(w);
-      const doc::Track* t = targetOf(w);
-      if (s == nullptr || t == nullptr || !kept(s) || !kept(t)) continue;
+    for (const doc::Wire* wp : in) {
+      const doc::Wire& w = *wp;
+      const doc::Track* s = ix.sourceOf(w);
+      const doc::Track* t = ix.targetOf(w);
+      if (!kept(s)) continue;
       if (!w.toMixer() || s == t || isFull(*t)) {
         w2->push_back(w);
         w2->back().tap.reset();  // view only
@@ -763,12 +892,17 @@ void FreezeService::queue(Entry& e, doc::TrackId id, const std::string& projectD
   cv_.notify_all();
 }
 
-void FreezeService::plan(Entry& e, const doc::Project& p, const doc::Track& t, const std::string& cacheDir,
+void FreezeService::plan(Entry& e, const doc::Snapshot& s, const FreezeIndex& ix, const doc::Track& t, const std::string& cacheDir,
                          const std::string& projectDir, bool fresh) {  // mutex_ held
   const fs::path dir = pathFromUtf8(cacheDir) / "cache" / "freeze";
   const uint32_t rate = static_cast<uint32_t>(std::lround(opt_.rate));
-  std::optional<doc::Project> d = freezeDocument(p, t.id);
+  if (!fresh && e.doc && e.rate == rate && dir == e.dir && e.source.unchangedIn(s, ix)) return;
+  FreezeSource source;
+  source.from = s;
+  std::optional<doc::Project> d = freezeDocument(*s, t.id, ix, &source);
   if (!d) return;
+  ++stats_.compared;
+  e.source = std::move(source);
   // The cheap compare (H3): the same render document (shared subtrees compare by address), rate and folder: nothing to do.
   const bool sameDoc = !fresh && e.doc && e.rate == rate && sameRenderDocument(*e.doc, *d);
   if (sameDoc && dir == e.dir) return;
@@ -812,13 +946,15 @@ bool FreezeService::sync(const doc::Snapshot& s, const std::string& cacheDir, co
     entries_.clear();
   }
   std::set<uint32_t> seen;
+  std::optional<FreezeIndex> index;
   doc::forEachTrack(*s, [&](const doc::Track& t, const doc::Track*) {
     if (!t.frozen || !frozenable(t)) return;
     seen.insert(t.id.value);
     auto it = entries_.find(t.id.value);
     const bool fresh = it == entries_.end();
     if (fresh) it = entries_.emplace(t.id.value, Entry{}).first;
-    plan(it->second, *s, t, cacheDir, projectDir, fresh);
+    if (!index) index.emplace(*s);
+    plan(it->second, s, *index, t, cacheDir, projectDir, fresh);
   });
   for (auto it = entries_.begin(); it != entries_.end();) {
     if (seen.count(it->first) != 0) {

@@ -73,6 +73,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include "pq/app/main_thread_calls.h"
@@ -107,6 +108,41 @@ struct FreezePlan {
 Result<FreezePlan> planFreeze(const doc::Project& p, doc::TrackId track, double rate);
 // The render document only (no key): what planFreeze renders and hashes. nullopt: no such frozen-able track.
 std::optional<doc::Project> freezeDocument(const doc::Project& p, doc::TrackId track);
+// AF.0: what a sync looks up in a project, built once for all its frozen tracks (null: freezeDocument makes its own).
+struct FreezeIndex {
+  explicit FreezeIndex(const doc::Project& p);
+  std::unordered_map<uint32_t, const doc::Track*> track, parent;  // by track id (parent null: top level, return, master)
+  std::vector<const doc::Track*> all;                             // tree order
+  std::vector<const doc::LanePtr*> slotLanes;                     // the tunings' and grooves' lanes, wherever they live
+  const std::unordered_map<uint32_t, const doc::Track*>& owner() const;  // device id → its track (made when asked)
+  // The cables with their target on a track (its blocks or its mixer), in document order (made when asked).
+  const std::vector<const doc::Wire*>& into(const doc::Track* t) const;
+  const doc::Track* sourceOf(const doc::Wire& w) const;  // null: none
+  const doc::Track* targetOf(const doc::Wire& w) const;
+  // The tracks the cables that differ from project `q`'s end on, in either project (found once per `q`'s cable list;
+  // sorted ids). Null: too many differ.
+  const std::vector<uint32_t>* rewired(const doc::Project& q) const;
+private:
+  mutable const doc::WireList* rewiredFrom_ = nullptr;
+  mutable std::optional<std::vector<uint32_t>> rewired_;
+  const doc::Project& p_;
+  mutable std::unordered_map<const doc::Track*, std::vector<const doc::Wire*>> into_;
+  mutable bool wired_ = false;
+  mutable std::unordered_map<uint32_t, const doc::Track*> owner_;
+};
+// AF.0: what a render document was made from. While these say the same in a newer snapshot, so does its render document,
+// and freezeDocument need not run: an edit anywhere else costs a frozen track a few pointer compares.
+struct FreezeSource {
+  doc::Snapshot from;                      // keeps every address below alive
+  std::vector<const doc::Track*> kept;     // F and what feeds it
+  std::vector<const doc::Track*> parents;  // ... their ancestors
+  std::vector<const doc::AutomationLane*> lanes;     // every tuning's and groove's lane of the project
+  bool sums = false;                       // it depends on every track's routing: always compared in full
+  // Whether that holds in `s` (then this is made to name `s`'s objects).
+  bool unchangedIn(const doc::Snapshot& s, const FreezeIndex& ix);
+};
+std::optional<doc::Project> freezeDocument(const doc::Project& p, doc::TrackId track, const FreezeIndex& ix,
+                                           FreezeSource* source);
 // Whether two render documents freezeDocument made (of any snapshots) are heard the same: equal but for what
 // planDocument clears. Subtrees shared by address are not looked into.
 bool sameRenderDocument(const doc::Project& a, const doc::Project& b);
@@ -209,6 +245,7 @@ public:
   bool waitIdle(double timeoutSeconds);
   struct Stats {
     uint64_t synced = 0;     // render documents that differed from the last (a job queued; UI thread)
+    uint64_t compared = 0;   // AF.0: render documents made and compared (the rest: FreezeSource::unchangedIn)
     uint64_t planned = 0;    // render documents serialised and hashed (the service thread)
     uint64_t cacheHits = 0;  // files found for a key without rendering (a `.json` hit, or a copy into a new folder)
     uint64_t swept = 0;      // stray files deleted from cache folders (M5)
@@ -238,6 +275,7 @@ private:
   };
   struct Entry {
     doc::Snapshot doc;              // the render document synced last (the cheap compare)
+    FreezeSource source;            // AF.0: what it was made from
     uint32_t rate = 0;              // ... at this rate
     std::filesystem::path dir;      // ... into this folder
     std::shared_ptr<Job> job;       // queued or running for `doc`
@@ -248,7 +286,7 @@ private:
     std::string projectDir;         // the last sync's
     bool pluginsMoved = false;      // AF.0: a plugin's state may differ from the one `file` was made with
   };
-  void plan(Entry& e, const doc::Project& p, const doc::Track& t, const std::string& cacheDir,
+  void plan(Entry& e, const doc::Snapshot& s, const FreezeIndex& ix, const doc::Track& t, const std::string& cacheDir,
             const std::string& projectDir, bool fresh);
   void queue(Entry& e, doc::TrackId id, const std::string& projectDir, double delay);
   void dropJob(Entry& e);
