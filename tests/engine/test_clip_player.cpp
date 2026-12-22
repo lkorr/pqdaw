@@ -660,6 +660,73 @@ void fillWait(void* user, pq::media::StreamId id, int64_t frames) {
 
 }  // namespace
 
+// AF.0 (AF.md finding 2): the loop's start was claimed at the wrap itself, by a voice that reads at once, while the disk
+// thread looks for claims every 50 ms: past the resident head, every lap began with silence. Paced in real time.
+TEST_CASE("AF.0 clip player: a streamed clip crosses the arrangement loop's wraps without a gap, as a resident one") {
+  auto fn = [](uint32_t c, int64_t i) { return static_cast<float>(0.5 * std::sin(0.031 * static_cast<double>(i) + c)); };
+  const fs::path wav = writeWav("streamed_loop.wav", 300000, 2, fn);
+  for (const bool reverse : {false, true}) {
+    CAPTURE(reverse);
+    auto play = [&](bool streamed) {
+      pq::media::PoolConfig pc;
+      pc.residentLimitBytes = streamed ? 0 : (1ull << 30);
+      pc.headFrames = 4000;
+      pc.streamSlots = 16;
+      pq::media::SamplePool pool(pc);
+      pool.startDiskThread();
+      auto s = pool.load(wav);
+      REQUIRE(s.ok());
+      REQUIRE((*s)->view().streamed() == streamed);
+      std::vector<float> out;
+      {
+        Rig rig(256, 0.002, &pool.streams());
+        rig.tempo({{0, 120.0, pq::TempoCurve::Step}});
+        e::ClipSample cs;
+        cs.pooled = *s;
+        e::AudioClipDesc c = offClip(1, 0, kPpq * 8, kSr, 0.0);
+        c.reverse = reverse;
+        auto img = rig.build({{1, {c}}}, {cs});
+        const Ticks from = 2 * kPpq, to = from + kPpq * 3 / 2;  // 1 s … 1.75 s: past the 4000-frame head
+        const auto st = e::ClipPlayer::streamStart(*img, img->clips(0)[0], rig.map.ticksToSamples(from, kSr), 256);
+        REQUIRE(st.has_value());
+        if (streamed) {
+          REQUIRE(pool.prefetch(**s, st->frame, st->dir));  // (as the link does at a locate: the first lap)
+          for (int i = 0; i < 500 && pool.stats().diskReads == 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+          std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        }
+        REQUIRE(rig.tl->publishAudio(std::move(img)).ok());
+        pool.engage();
+        e::TransportCommand loop;
+        loop.kind = e::TransportCommandKind::SetLoop;
+        loop.loopEnabled = true;
+        loop.loopStart = from;
+        loop.loopEnd = to;
+        rig.tl->apply(loop);
+        rig.command(e::TransportCommandKind::Play, from);
+        const auto t0 = std::chrono::steady_clock::now();
+        for (uint64_t done = 0; done < 36000 * 3 + 4800; done += 256) {
+          if (streamed) std::this_thread::sleep_until(t0 + std::chrono::microseconds(done * 1000000 / 48000));
+          const std::vector<float> b = rig.render(256);
+          out.insert(out.end(), b.begin(), b.end());
+        }
+        CHECK(rig.tl->clipPlayer().stats().missingFrames == 0);
+        pool.disengage();
+      }
+      CHECK(pool.stats().underruns == 0);
+      CHECK(pool.streams().freeSlots() == pool.streams().slotCount());
+      pool.stopDiskThread();
+      return out;
+    };
+    const std::vector<float> resident = play(false), streamed = play(true);
+    CHECK(streamed == resident);
+    for (size_t lap = 0; lap < 3; ++lap) {  // (the resident render sounds from the wrap on)
+      float peak = 0.0f;
+      for (size_t i = lap * 36000 + 200; i < lap * 36000 + 1200; ++i) peak = std::max(peak, std::abs(resident.at(i)));
+      CHECK(peak > 0.4f);
+    }
+  }
+}
+
 TEST_CASE("clip player: streamed samples — offline blocking fills equal a resident render; prefetch on locate") {
   auto fn = [](uint32_t c, int64_t i) {
     return static_cast<float>(0.5 * std::sin(0.0021 * static_cast<double>(i) + c) + 0.2 * std::sin(0.31 * static_cast<double>(i)));

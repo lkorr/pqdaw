@@ -493,7 +493,7 @@ Status ProjectLink::init(const doc::Snapshot& initial) {
     };
     if (plugins_) {  // VP.5 (Q332): a frozen track's plugins render from their live state, created on the main thread
       fo.pluginMainThread = &pluginMain_;
-      fo.capturePlugins = [this] { return capturePluginStates(); };
+      fo.capturePlugins = [this](const std::vector<doc::DeviceId>& d) { return plugins_->captureStates(&d); };
     }
     freeze_ = std::make_unique<FreezeService>(std::move(fo));
     (void)syncFreeze(true);
@@ -735,6 +735,7 @@ ProjectLink::~ProjectLink() {
   audioCache_.clear();
   loaded_.clear();
   frozenPub_.clear();  // FZ.2: their samples, before the pool
+  frozenQuiet_.clear();
   retiring_.clear();
   for (MetaSlot& m : metaSlots_) m.sample.reset();  // SM.2: their entries' pins, before the pool
   sampleReclaimer_.collect();
@@ -862,6 +863,7 @@ bool ProjectLink::pumpPlugins() {  // UI thread
     requestCompile();
     changed = true;
   }
+  if (freeze_ && !r.stateMoved.empty()) freeze_->pluginsChanged(r.stateMoved);  // AF.0: their frozen tracks' keys
   if (r.stateDirty && ctx_ != nullptr) ctx_->pluginStateChanged();  // AU.2: a save / autosave has something to keep
   doc::DocumentStore* store = ctx_ != nullptr ? &ctx_->store() : recordStore_;
   if (store == nullptr) return changed;
@@ -1630,6 +1632,7 @@ void ProjectLink::onDocumentChange(const doc::StoreEvent& e) {
     }
     if (reset) {
       frozenPub_.clear();
+      frozenQuiet_.clear();
       retiring_.clear();
     }
     frozenChanged = syncFreeze(reset) || reset;
@@ -2002,12 +2005,13 @@ void ProjectLink::collectIdle() {
   collect();
   takeLoadedSamples();  // T5.4: loads finished without a UI poster
   takeFreezeResults();  // FZ.2: likewise renders; and retiring renders whose compile has published
-  if (!retiring_.empty() && current_)
-    for (const FrozenPub& r : retiring_)
-      if (compiledFrom_.load(std::memory_order_acquire) > r.retireAfter) {
-        publishAudio(*current_);
-        break;
-      }
+  if (current_ && (!retiring_.empty() || !frozenQuiet_.empty())) {
+    const uint64_t published = compiledFrom_.load(std::memory_order_acquire);
+    if (std::any_of(retiring_.begin(), retiring_.end(), [&](const FrozenPub& r) { return published > r.retireAfter; }) ||
+        std::any_of(frozenQuiet_.begin(), frozenQuiet_.end(),
+                    [&](const auto& q) { return !q.second.quiet && published > q.second.after; }))  // AF.0
+      publishAudio(*current_);
+  }
   reportDisk();
   (void)reportNonFinite();  // SW.B4
 }
@@ -3433,10 +3437,15 @@ void ProjectLink::auditionHz(float hz, float velocity, float durationMs) {
     const doc::TrackId t = ctx_->detailClip().track;
     if (t.value != 0) slot = eventSlot(t);
   }
-  if (slot == kNone)  // no clip in focus: the first MIDI track
+  if (slot == kNone) {  // no clip in focus: the first MIDI track whose notes something plays (AF.0)
+    const std::shared_ptr<const doc::LoweredProject> lp = lastLowering();
     forEachMidi(*current_, [&](const doc::TrackPath&, const doc::Track& t) {
-      if (slot == kNone) slot = eventSlot(t.id);
+      if (slot != kNone || lp == nullptr) return;
+      const auto i = std::find(lp->trackIds.begin(), lp->trackIds.end(), t.id) - lp->trackIds.begin();
+      if (static_cast<size_t>(i) < lp->graph.tracks.size() && lp->graph.tracks[static_cast<size_t>(i)].eventSlot != graph::kNone)
+        slot = eventSlot(t.id);
     });
+  }
   if (slot == kNone) return;
   const auto frames = static_cast<uint32_t>(std::clamp(durationMs, 1.0f, 10000.0f) * 1e-3 * cfg_.sampleRate);
   engine_->audition(slot, hz, velocity, frames);

@@ -549,9 +549,15 @@ void Engine::processBlock(const AudioBlock& device) noexcept {  // RT-safe
     stagesBusy_ = false;  // AP.1: set by the slots' chains during the program
     program_->process(main);
     // MT.6: the auditions whose note-off went out this block (flagged by their slots' tasks), in order.
+    // AF.0: and those due that no unit asked for (a track that plays nothing: an asked slot has ended them above); one
+    // that had started and whose slot is not asked any more gets a second for its note-off (its unit may come back).
+    const int64_t end = block.frameTime + static_cast<int64_t>(block.frames);
+    const auto grace = static_cast<int64_t>(cfg_.sampleRate);
     uint32_t kept = 0;
-    for (uint32_t i = 0; i < numAuditions_; ++i)
-      if (!auditions_[i].ended) auditions_[kept++] = auditions_[i];
+    for (uint32_t i = 0; i < numAuditions_; ++i) {
+      const Audition& a = auditions_[i];
+      if (!a.ended && a.offTime + (a.started ? grace : 0) >= end) auditions_[kept++] = a;
+    }
     numAuditions_ = kept;
   }
   if (clickPair_ || metronome_->pending()) mixClicks(block);  // T6.6

@@ -1250,7 +1250,7 @@ own contribution cannot depend on cleared: names, colours, mixers, mixer lanes, 
 writes it, with the tempo map and tunings hashed apart for diagnosis; (c) the whole project.
 Choice: (b) — library-free, cheap (a document compare decides "unchanged"), and the render document is exactly what is
 rendered. A cable from a group's / return's / master's block or source (a sum of tracks, F's own output possibly in it)
-falls back to (c). Consequences: the whole tuning list is in the key (editing a tuning F does not play re-renders it);
+falls back to (c). Consequences: (AF.0: only the tunings and grooves F and its feeders resolve to are in the key);
 chance notes freeze one draw (the render link's seed); the WAV is content-named `<id>-<content key>.wav` (a re-render
 never overwrites a file the pool may stream; the superseded one is deleted when replaced, best effort) with `<id>.json`
 holding the key. Reversible: `freezeDocument` / `planFreeze` and the file names are one place each.
@@ -3740,6 +3740,10 @@ and played), nothing is invented, and (c) can be added as a per-port option if w
 - Choice: at the render's start, instances on the main thread (MainThreadCalls), Flatten copies the freeze render. The
   freeze key does not include plugin state: a plugin-only edit (an editor tweak with no document value) does not
   re-render a frozen track until something else makes it stale.
+- AF.0 (2026-12-22): the key now holds the live states' content names, taken when a job is planned and rendered from; a
+  plugin that reports a change is planned again. (It held the name the document was loaded with, which a save changes:
+  every frozen track with a plugin was rendered again at the next open.) A plugin whose saved state differs each time it
+  is asked re-renders at each plan.
 
 ## Q337 · 2026-11-29 · VP.6 · Editor mode and window place: view state, not a document command
 - Context: the task says "stored as device meta". Opening / closing an editor is not an edit of the sound.

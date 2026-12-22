@@ -1564,6 +1564,14 @@ private:
   };
   std::unordered_map<uint32_t, FrozenPub> frozenPub_;  // by track id
   std::vector<FrozenPub> retiring_;
+  // AF.0 (UI thread): the tracks of frozenReady_ → the compiles begun when they became ready: once a later one has
+  // published, no unit reads an audio track's own clips (unless its source feeds another track) and publishAudio leaves
+  // them out; they come back in the publish that takes the track out of frozenReady_, before its live compile.
+  struct FrozenQuiet {
+    uint64_t after = 0;
+    bool quiet = false;  // left out of the published image
+  };
+  std::unordered_map<uint32_t, FrozenQuiet> frozenQuiet_;
   std::vector<uint64_t> frozenKey_;  // (slot, clip, sample) of the published frozen clips
   std::atomic<uint64_t> compileStarts_{0}, compiledFrom_{0};  // compiles begun; the one whose publish ran last
   std::atomic<uint64_t> compilesPublished_{0};  // FD.8: compileNow calls that ended well (compilesPublished())

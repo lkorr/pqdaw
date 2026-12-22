@@ -176,6 +176,7 @@ public:
     bool wake = false;         // BR22.M: an editor is open or a plugin asked to be processed: the engine must not sleep
     std::vector<Edit> edits;   // editor edits in order (Begin … Value … End per gesture; Output values)
     std::vector<doc::DeviceId> paramsChanged;  // VP.13a (review M4): their values changed in the plugin
+    std::vector<doc::DeviceId> stateMoved;     // AF.0: their own state may have changed (each once): frozen renders re-plan
     bool stateDirty = false;  // AU.2: a plugin's own state changed (VST3 setDirty, CLAP mark_dirty): the project is dirty
   };
   // Main thread (the header comment). `current` (BR.S): the current document, for the pending devices' creation (null:
@@ -187,7 +188,8 @@ public:
 
   // Main thread (VP.4b): every live instance's state as it is now (autosave, an export's start); none for those that
   // save nothing. PB.8: a pending device's is the blob it will be created from (no load is forced).
-  PluginStates captureStates();
+  // `only` (AF.0): just these devices'.
+  PluginStates captureStates(const std::vector<doc::DeviceId>* only = nullptr);
 
   // Main thread (tests, the status line).
   plugins::HostedPlugin* find(doc::DeviceId d);
