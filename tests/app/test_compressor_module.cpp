@@ -275,7 +275,9 @@ TEST_CASE("BR21.G sidechain from earlier in the same chain: the Compressor ducks
     REQUIRE(store.dispatch(AddClip{lone, playback_fixture::clip(store.ids(), 0, 4 * kPpq, notes, "Lone")}).ok());
   }
   auto setUnits = [&](DeviceId group, std::string_view name, double value) {
-    const DeviceId v = test_blocks::member(*store.current(), group, name);
+    // (BR21.B: "Mix" is the strip's — the group's Mix block)
+    const Device* strip = name == "Mix" ? groupMixBlockOf(*findDevice(*store.current(), group).track, group) : nullptr;
+    const DeviceId v = strip != nullptr ? strip->id : test_blocks::member(*store.current(), group, name);
     REQUIRE(v.valid());
     const dsp::Curve& c = *findDevice(*store.current(), v).device->curve(kValueParam);
     REQUIRE(store.dispatch(SetDeviceParam{v, std::string(kValueParam), dsp::curvePosition(c, dsp::curveOutput(c, value), 0.0)}).ok());
@@ -300,9 +302,9 @@ TEST_CASE("BR21.G sidechain from earlier in the same chain: the Compressor ducks
   };
   // Without the sidechain: the quiet path is under the threshold — no reduction.
   const golden::Channels plain = render(store.current(), frames);
-  setUnits(comp, "Dry/Wet", 0.0);
+  setUnits(comp, "Mix", 0.0);
   const golden::Channels dry = render(store.current(), frames);
-  setUnits(comp, "Dry/Wet", 1.0);
+  setUnits(comp, "Mix", 1.0);
   // The pick: "This chain: Pre FX" (the instrument, before the Utility).
   std::optional<Wire> pre;
   for (const ops::CableSource& s : ops::cableSources(*store.current(), lone, scGroup))

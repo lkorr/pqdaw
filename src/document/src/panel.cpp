@@ -243,6 +243,18 @@ Panel withStrip(const Panel& p, DeviceId group, DeviceId mixBlock) {
   return q;
 }
 
+Panel withoutStrip(const Panel& p) {
+  Panel q = p;
+  const auto strip = [](const PanelElement& e) { return e.number(kStripField, 0.0) == 1.0; };
+  if (std::none_of(q.elements.begin(), q.elements.end(), strip)) return q;
+  std::erase_if(q.elements, strip);
+  const float h = std::max(1.0f, p.height - kStripH);
+  for (PanelElement& e : q.elements)
+    if (e.x <= 0.5f && e.y <= 0.5f && e.h >= p.height - 0.5f && e.kind == "shape") e.h = std::max(1.0f, e.h - kStripH);
+  q.height = h;
+  return q;
+}
+
 Panel facePanel(const Track& t, const Device& g) {
   const Device* mix = groupMixBlockOf(t, g.id);
   return withStrip(g.panel ? *g.panel : Panel{}, g.id, mix != nullptr ? mix->id : DeviceId{});
