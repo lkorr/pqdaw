@@ -21,6 +21,7 @@ struct MeterBallistics {
   static constexpr double kHoldSeconds = 1.5;
   static constexpr double kMaxStepSeconds = 1.0;    // a meter not read for longer falls as if for this long
   static constexpr float kSilenceDb = -200.0f;
+  static constexpr float kMaxDb = 24.0f;  // BR22.M: the bar never starts to fall from higher (+inf never fell)
 
   float peakDb[2] = {kSilenceDb, kSilenceDb};
   float holdDb[2] = {kSilenceDb, kSilenceDb};
@@ -37,6 +38,7 @@ struct MeterBallistics {
   // One channel's reading: `pkDb` is the peak since the previous read in dB (kSilenceDb: none), `clipped` whether it
   // reached full scale.
   void step(int c, float pkDb, bool clipped, double now, double dt) noexcept {
+    pkDb = std::min(pkDb, kMaxDb);
     peakDb[c] = std::max(pkDb, peakDb[c] - kFallDbPerSecond * static_cast<float>(dt));
     if (pkDb >= holdDb[c] || now >= holdUntil[c]) {
       holdDb[c] = pkDb;
