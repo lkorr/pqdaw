@@ -3427,3 +3427,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: check, default tier: pq_tests_views, _document pass; _ui, _app pass on the final code. 24 goldens re-recorded on purpose. Slow tier not run.
 - Perf: work per key press or layout, none per frame; no audio code.
 - Notes: Q?-BR22.A-a / -b. Module-face switches and the automation button still red → BR22.B. Not checked live.
+
+## 2026-12-22 · BR22.E · task/BR22.E-sound
+- Did: every note-on has its own reset voice (a repeat took over the ringing voice and lost its attack: onset peak 0.18, now 0.50 as alone); Wavetable drive centred on silence (rms .20 → .00002 at bias −1 before); random LFOs mono at Stereo Phase 0; Spread and lane modules take 1–16 (stereo 1–8), padded for SIMD; pitch arc zoom full / ±12 / ±1 st.
+- Verified: check -Affected -Slow 83/90, then the failed suites after fixes 8/9: pq_tests_views_slow still fails (Imager Scale, also without BR22.E → BR22.G). ship links pq_bench_dsp. After merging BR22.A: pq_tests_views, _document, _ui, _app default tier pass; 3 goldens both branches moved re-recorded. 79 goldens + 6 fixtures re-recorded in the branch.
+- Perf: no bench run. Repeated notes with long releases hold more voices, up to the limit.
+- Notes: Q?-BR22.E-a / -b / -c. Intermittent SIGSEGV in the engine fuzz found, older than this (BR22.G). Not checked live.
