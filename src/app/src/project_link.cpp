@@ -3394,10 +3394,15 @@ void ProjectLink::auditionHz(float hz, float velocity, float durationMs) {
     const doc::TrackId t = ctx_->detailClip().track;
     if (t.value != 0) slot = eventSlot(t);
   }
-  if (slot == kNone)  // no clip in focus: the first MIDI track
+  if (slot == kNone) {  // no clip in focus: the first MIDI track whose notes something plays (AF.0)
+    const std::shared_ptr<const doc::LoweredProject> lp = lastLowering();
     forEachMidi(*current_, [&](const doc::TrackPath&, const doc::Track& t) {
-      if (slot == kNone) slot = eventSlot(t.id);
+      if (slot != kNone || lp == nullptr) return;
+      const auto i = std::find(lp->trackIds.begin(), lp->trackIds.end(), t.id) - lp->trackIds.begin();
+      if (static_cast<size_t>(i) < lp->graph.tracks.size() && lp->graph.tracks[static_cast<size_t>(i)].eventSlot != graph::kNone)
+        slot = eventSlot(t.id);
     });
+  }
   if (slot == kNone) return;
   const auto frames = static_cast<uint32_t>(std::clamp(durationMs, 1.0f, 10000.0f) * 1e-3 * cfg_.sampleRate);
   engine_->audition(slot, hz, velocity, frames);
