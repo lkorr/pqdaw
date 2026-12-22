@@ -245,7 +245,14 @@ struct ModuleRig {
     d = std::make_unique<TestDriver>(static_cast<uint32_t>(gd->panel->width * 2.0f), static_cast<uint32_t>((gd->panel->height + (strip ? doc::kStripH : 0.0f)) * 2.0f), 2.0f);
     auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, g, strip),
                                                         panel::makeDocPanelTarget(ctx, g, [this]() -> Widget* { return host; }));
-    host = &d->setRoot<panel::PanelHost>("panel", std::move(face));
+    if (strip) {  // (a layer over it: the OS menu opens there)
+      auto& root = d->setRoot<Widget>("root");
+      host = &root.add<panel::PanelHost>("panel", std::move(face));
+      host->setSize(ui::Length::flex(1), ui::Length::flex(1));
+      root.add<ui::OverlayLayer>("overlay");
+    } else {
+      host = &d->setRoot<panel::PanelHost>("panel", std::move(face));
+    }
     d->tree().layoutNow();
     d->step();
   }
@@ -605,7 +612,8 @@ TEST_CASE("BR21.B strip (real dispatch): Mix drags (one undo step, the face's el
     REQUIRE(r.ctx.undo());
     CHECK(units() == doctest::Approx(at));
     r.click(doc::kStripOsId, 0.5f, 0.5f);
-    CHECK(r.d->press("Down") != KeyResult::Unhandled);
+    CHECK(r.d->press("Down") != KeyResult::Unhandled);  // 1×
+    CHECK(r.d->press("Down") != KeyResult::Unhandled);  // 2×
     CHECK(r.d->press("Enter") != KeyResult::Unhandled);
     r.d->step();
     CHECK(doc::groupOversampleFactor(*doc::findDevice(*r.ctx.doc(), r.g).device) == 2);

@@ -2450,7 +2450,9 @@ TEST_CASE("lanes (TL.1): a lane's bottom edge resizes it; the fold triangle coll
   for (const uint32_t n : kb.devices) {
     CHECK(v.patch().nodes[n].folded);
     CHECK(v.scene().scene->nodes[v.scene().sceneNode[n]].hidden);
-    CHECK(v.canvas().nodeAt(u.centre(n)) == kNone);
+    // (what is there now: nothing, or a block of a band that moved up over the place)
+    const uint32_t hit = v.canvas().nodeAt(u.centre(n));
+    CHECK((hit == kNone || (v.patch().nodes[hit].band != keys && !v.patch().nodes[hit].folded)));
   }
   CHECK(v.patch().nodes[kb.mixer].folded);
   CHECK_FALSE(v.laneClips(keys).empty());

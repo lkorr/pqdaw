@@ -197,12 +197,23 @@ FoldLayout foldLayout(const Panel& p, const std::function<bool(const PanelElemen
   return out;
 }
 
+bool roundFace(const Panel& p, const std::vector<DevicePtr>* list) noexcept {
+  if (p.elements.empty()) return false;
+  const PanelElement& e = p.elements.front();
+  if (const DeviceId child = embeddedGroup(e); child.valid()) {
+    if (list == nullptr) return false;
+    for (const DevicePtr& d : *list)
+      if (d->id == child) return d->hasPanel() && roundFace(*d->panel, list);  // (groups nest as a tree: this ends)
+    return false;
+  }
+  if (e.kind == "dial") return true;
+  if (e.kind != "shape") return false;
+  const std::string_view shape = e.text("shape", "");
+  return shape == "circle" || shape == "ellipse";
+}
+
 Panel withStrip(const Panel& p, DeviceId group, DeviceId mixBlock) {
-  // A ROUND face (its first element a circle or an ellipse: the Phase Accumulator, a Math op, the Sampler) keeps its shape: no strip (its
-  // group's Oversample stays in the group's context menu).
-  if (!p.elements.empty() && p.elements.front().kind == "shape" &&
-      (p.elements.front().text("shape", "") == "circle" || p.elements.front().text("shape", "") == "ellipse"))
-    return p;
+  if (roundFace(p, nullptr)) return p;
   Panel q = p;
   const float top = p.height, width = std::max(p.width, kStripOsW + 16.0f);
   q.width = width;
@@ -256,6 +267,7 @@ Panel withoutStrip(const Panel& p) {
 }
 
 Panel facePanel(const Track& t, const Device& g) {
+  if (g.panel && roundFace(*g.panel, &t.devices)) return *g.panel;
   const Device* mix = groupMixBlockOf(t, g.id);
   return withStrip(g.panel ? *g.panel : Panel{}, g.id, mix != nullptr ? mix->id : DeviceId{});
 }

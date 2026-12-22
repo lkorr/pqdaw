@@ -1398,7 +1398,11 @@ struct Builder {
         DocDerived::PanelGeo& geo = derived->panelGeo[g.id.value];
         const doc::Device* mix = doc::groupMixBlockOf(t, g.id);
         const doc::DeviceId mixId = mix != nullptr ? mix->id : doc::DeviceId{};
-        if (!geo.face || geo.faceOf != g.panel || geo.faceMix != mixId) {
+        const bool round = doc::roundFace(*g.panel, &t.devices);
+        if (round) {
+          geo.face = g.panel;  // (no strip)
+          geo.faceOf = nullptr;
+        } else if (!geo.face || geo.faceOf != g.panel || geo.faceMix != mixId) {
           geo.face = std::make_shared<const doc::Panel>(doc::withStrip(*g.panel, g.id, mixId));
           geo.faceOf = g.panel;
           geo.faceMix = mixId;

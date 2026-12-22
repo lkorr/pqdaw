@@ -200,15 +200,19 @@ FoldLayout foldLayout(const Panel& p, const std::function<bool(const PanelElemen
 // cable onto it) and an OS selector (a "menu" bound to the group's kGroupOversample setting: 1× / 2× / 4× / 8×). A group
 // without a Mix block (no audio In: a source, an LFO) shows OS alone. The elements carry kStripField (they sit under
 // every fold) and ids of their own (kStripMixId / kStripOsId: a panel may use ranges of ids for what it adds later, the
-// Math module's rows). withStrip is the one place it is made (the views' docPanelSource); a round face
-// (its first element a circle or ellipse shape: the Phase Accumulator, a Math op's round face, the Sampler's oval) has none.
-inline constexpr float kStripH = 22.0f;
+// Math module's rows). withStrip is the one place it is made (the views' docPanelSource); a ROUND
+// face (roundFace) has none: it keeps its outline, its group's Oversample stays in the group's context menu.
+inline constexpr float kStripH = 24.0f;  // (a multiple of 4: the project patch's blocks are)
 inline constexpr float kStripPad = 3.0f;  // the strip's elements: kStripPad under its top
 inline constexpr float kStripOsW = 44.0f;
 inline constexpr uint32_t kStripMixId = 0x7FFF0001u, kStripOsId = 0x7FFF0002u;
 inline constexpr std::string_view kStripOsItems = "1×|2×|4×|8×";
-Panel withStrip(const Panel& p, DeviceId group, DeviceId mixBlock);
 struct Track;
+// True when `p`'s first element gives it a round outline (the views' panel::panelShape): a circle or ellipse shape (the
+// Phase Accumulator, a Math op, the Sampler), a dial (the VCA), or an embedded group whose panel is round (looked up in
+// `list`, the track's devices; null: not looked up).
+bool roundFace(const Panel& p, const std::vector<DevicePtr>* list) noexcept;
+Panel withStrip(const Panel& p, DeviceId group, DeviceId mixBlock);  // (`p` itself when it is round; with an embedded child: the caller asks roundFace)
 // `p` without the strip withStrip added (what a face writes back to its group: a stretch).
 Panel withoutStrip(const Panel& p);
 // Group `g`'s (of track `t`; it has a panel) face panel: its panel with the strip (its Mix block found in `t`).

@@ -159,12 +159,16 @@ TEST_CASE("TD.1 module: Out is the Bang (a Bool); the Amount element and jack ca
   for (const Device* d : groupMembers(findTrackPtr(p, t)->devices, td))
     if (d->patch == std::string(kAtomDevicePrefix) + "transient") atom = d->id;
   REQUIRE(atom.valid());
-  int modsources = 0, jacks = 0;
+  int modsources = 0, jacks = 0, inputs = 0;
   for (const PanelElement& e : g.panel->elements) {
     if (e.kind == "modsource") {
       ++modsources;
       CHECK(e.binding(0)->device == atom);
       CHECK(e.binding(0)->name == "out");
+    }
+    if (e.kind == "jack" && e.binding(0)->kind == BindingKind::Input) {  // BR21.G: the sidechain's, on its fold header
+      ++inputs;
+      continue;
     }
     if (e.kind == "jack") {
       ++jacks;
@@ -173,6 +177,7 @@ TEST_CASE("TD.1 module: Out is the Bang (a Bool); the Amount element and jack ca
   }
   CHECK(modsources == 1);
   CHECK(jacks == 2);
+  CHECK(inputs == 1);
   // Out = the atom's bang.
   bool outIsBang = false;
   for (const Wire& w : wiresOf(p))

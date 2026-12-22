@@ -1818,7 +1818,7 @@ GroupPanelFace::Source docPanelSource(ViewContext& ctx, doc::DeviceId group, boo
       const doc::DeviceLoc loc = s ? doc::findDevice(*s, group) : doc::DeviceLoc{};
       const doc::Device* d = loc.device;
       const doc::PanelPtr own = d != nullptr && d->hasPanel() ? d->panel : nullptr;
-      if (own && strip && loc.track != nullptr) {  // BR21.B: the strip under every group's face
+      if (own && strip && loc.track != nullptr && !doc::roundFace(*own, &loc.track->devices)) {  // BR21.B: the strip under every group's face
         const doc::Device* m = doc::groupMixBlockOf(*loc.track, group);
         const doc::DeviceId mix = m != nullptr ? m->id : doc::DeviceId{};
         if (!memo->panel || memo->source != own || memo->mix != mix) {

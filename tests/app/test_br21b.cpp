@@ -157,6 +157,7 @@ TEST_CASE("BR21.B strip: every stock audio effect has a Mix block and no dry / w
   s.setDeviceLibrary(&playback_fixture::unitsLibrary());
   const TrackId t = run(s, ops::createTrack(*s.current(), s.ids(), TrackKind::Audio, {}, "A")).tracks.at(0);
   const std::map<std::string, double> defaults = {{"chorus", 0.5}, {"reverb", 0.3}, {"convolution", kConvDefaultMix}};
+  int round = 0;
   for (const ModuleInfo& m : moduleInfos()) {
     if (m.instrument) continue;
     CAPTURE(m.key);
@@ -175,8 +176,9 @@ TEST_CASE("BR21.B strip: every stock audio effect has a Mix block and no dry / w
     for (const Device* d : groupMembersDeep(tr.devices, g)) CHECK(d->name != "Dry/Wet");
     const Device& gd = *findDevice(*s.current(), g).device;
     if (!gd.hasPanel()) continue;
-    const Panel q = withStrip(*gd.panel, g, mix != nullptr ? mix->id : DeviceId{});
-    if (!gd.panel->elements.empty() && gd.panel->elements.front().text("shape", "") == "circle") {  // a round face: none
+    const Panel q = facePanel(tr, gd);
+    if (roundFace(*gd.panel, &tr.devices)) {  // a round face: none
+      ++round;
       CHECK(q == *gd.panel);
       continue;
     }
@@ -197,6 +199,7 @@ TEST_CASE("BR21.B strip: every stock audio effect has a Mix block and no dry / w
     CHECK(q.height == gd.panel->height + kStripH);
     CHECK(checkPanel(q).ok());
   }
+  CHECK(round >= 2);  // the Phase Accumulator, the VCA (its dial)
   CHECK(groupMixBlockOf(*findTrackPtr(*s.current(), t), test_blocks::addModule(s, t, "lfo")) == nullptr);
   // A Math module (it reads its In: A) has one too.
   CHECK(groupMixBlockOf(*findTrackPtr(*s.current(), t), test_blocks::addModule(s, t, "math")) != nullptr);
