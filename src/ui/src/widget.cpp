@@ -32,6 +32,14 @@ void Widget::attach(UiTree* tree) noexcept {
   tree_ = tree;
   flags_ |= kDescendantDirty;  // a (re)attached subtree is fully revisited by the next layout
   if (tree) tree->noteOverflow(overflow_);
+  if (tree && !parkedTimers_.empty()) {  // detachSubtree parked them: due as asked (a past due fires at the next update)
+    for (const auto& [due, id] : parkedTimers_) {
+      tree->timers_.push_back({due, this, id});
+      tree->nextTimerId_ = std::max(tree->nextTimerId_, id + 1);  // (from another tree: no id given out twice)
+    }
+    parkedTimers_.clear();
+    if (tree->host_) tree->host_->treeNeedsUpdate();
+  }
   for (auto& c : children_) c->attach(tree);
 }
 
@@ -231,6 +239,7 @@ uint32_t Widget::requestReadoutTimer() {  // OP.2
 }
 
 void Widget::cancelTimer(uint32_t id) noexcept {
+  std::erase_if(parkedTimers_, [&](const auto& t) { return t.second == id; });
   if (!tree_) return;
   auto& t = tree_->timers_;
   t.erase(std::remove_if(t.begin(), t.end(), [&](const UiTree::Timer& x) { return x.id == id && x.widget == this; }), t.end());

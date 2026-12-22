@@ -315,8 +315,8 @@ void UiTree::update(double now) {
       }
     }
     std::sort(timerWork_.begin(), timerWork_.end(), [](const Timer& a, const Timer& b) { return a.due < b.due || (a.due == b.due && a.id < b.id); });
-    for (size_t i = 0; i < timerWork_.size(); ++i)
-      if (Widget* w = timerWork_[i].widget) w->onTimer(timerWork_[i].id);  // removed widgets were nulled
+    for (timerCursor_ = 0; timerCursor_ < timerWork_.size(); ++timerCursor_)
+      if (Widget* w = timerWork_[timerCursor_].widget) w->onTimer(timerWork_[timerCursor_].id);  // removed: nulled
     timerWork_.clear();
   }
   if (!frameRequests_.empty()) {
@@ -491,9 +491,22 @@ void UiTree::detachSubtree(Widget& w) noexcept {
   frameRequests_.erase(std::remove_if(frameRequests_.begin(), frameRequests_.end(), inside), frameRequests_.end());
   for (Widget*& p : frameWork_)
     if (inside(p)) p = nullptr;
-  timers_.erase(std::remove_if(timers_.begin(), timers_.end(), [&](const Timer& t) { return inside(t.widget); }), timers_.end());
-  for (Timer& t : timerWork_)
-    if (inside(t.widget)) t.widget = nullptr;
+  // Its pending timers are parked on their widgets (Widget::attach queues them again): a widget moved to another parent
+  // keeps the ids it holds live; one that only re-arms when its id is 0 (a face's readout poll) would stop for good.
+  auto park = [](const Timer& t) { t.widget->parkedTimers_.emplace_back(t.due, t.id); };
+  timers_.erase(std::remove_if(timers_.begin(), timers_.end(),
+                               [&](const Timer& t) {
+                                 if (!inside(t.widget)) return false;
+                                 park(t);
+                                 return true;
+                               }),
+                timers_.end());
+  for (size_t i = 0; i < timerWork_.size(); ++i) {  // being dispatched: the ones not fired yet are parked too
+    Timer& t = timerWork_[i];
+    if (!inside(t.widget)) continue;
+    if (i > timerCursor_) park(t);
+    t.widget = nullptr;
+  }
 }
 
 // --- input ----------------------------------------------------------------------------------------------

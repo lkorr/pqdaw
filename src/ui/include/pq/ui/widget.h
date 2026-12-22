@@ -434,6 +434,9 @@ private:
   ScopeId keyScope_ = kNoScope;
   Cursor cursor_ = Cursor::Inherit;
   uint32_t indexInParent_ = 0;
+  // Timers pending when the widget left its tree (a removeChild that moves it, e.g. the circuit view between its home
+  // and its floating window): due time and id, queued again on its next attach, so an id the widget keeps stays live.
+  std::vector<std::pair<double, uint32_t>> parkedTimers_;
   uint32_t flags_ = kVisible | kEnabled | kHittable | kArrangeDirty;
   int32_t mainSize_ = 0;  // layout scratch
 };
@@ -799,6 +802,7 @@ private:
   };
   std::vector<Timer> timers_;
   std::vector<Timer> timerWork_;
+  size_t timerCursor_ = 0;  // the timerWork_ entry being dispatched (detachSubtree parks only the ones after it)
   uint32_t nextTimerId_ = 1;
   double now_ = 0;
   double readoutHz_ = kReadoutHzDefault;  // OP.2

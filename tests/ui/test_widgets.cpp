@@ -622,6 +622,40 @@ TEST_CASE("widgets: idle draws nothing; animation and timers draw only while act
   CHECK(p.timers == 1);
 }
 
+// Ticket 2026-12-20_21-32-26: closing the floating circuit window moves the circuit view home (removeChild / addChild);
+// its faces' readout poll re-arms only when its timer id is 0, so a timer the move dropped froze every visualiser.
+TEST_CASE("widgets: a widget moved to another parent keeps its pending timers (same id); one cancelled meanwhile stays off") {
+  struct Holder : Widget {
+    explicit Holder(std::string n) : Widget(std::move(n)) {}
+    std::vector<uint32_t> fired;
+    void onTimer(uint32_t id) override { fired.push_back(id); }
+  };
+  TestDriver d(320, 200);
+  Widget& root = d.setRoot<Widget>();
+  Widget& a = root.addChild(std::make_unique<Widget>("a"));
+  Widget& b = root.addChild(std::make_unique<Widget>("b"));
+  Holder& h = static_cast<Holder&>(a.addChild(std::make_unique<Holder>("h")));
+  d.step();
+  const uint32_t poll = h.requestReadoutTimer();
+  const uint32_t later = h.requestTimer(0.3);
+  const uint32_t dropped = h.requestTimer(0.2);
+  REQUIRE(poll != 0);
+  std::unique_ptr<Widget> moving = a.removeChild(h);
+  h.cancelTimer(dropped);  // while detached
+  Holder& back = static_cast<Holder&>(b.addChild(std::move(moving)));
+  CHECK(&back == &h);
+  d.advance(0.1);
+  CHECK(h.fired == std::vector<uint32_t>{poll});
+  d.advance(0.5);
+  CHECK(h.fired == std::vector<uint32_t>{poll, later});
+  CHECK(d.tree().nextWakeTime() == std::numeric_limits<double>::infinity());
+  // A new timer after the move gets an id of its own.
+  const uint32_t next = h.requestTimer(0.0);
+  CHECK(next != poll);
+  CHECK(next != later);
+  CHECK(next != dropped);
+}
+
 TEST_CASE("widgets: hit testing at UI scale 1.5 uses device pixels") {
   TestDriver d(450, 150, 1.5f);
   Widget& root = d.setRoot<Widget>();
