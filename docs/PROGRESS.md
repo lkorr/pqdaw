@@ -3380,3 +3380,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: pq_tests_views default tier 1661 cases, pq_tests_app default tier (check): all pass; 64-track, TX.resize and EQ.4 timing checks failed only while the parts ran in parallel, pass alone. New real-dispatch tests: tests/views/test_inline_circuit.cpp. Goldens: +circuit-in-device, +circuit-in-track; moved circuit-window(-ribbon-silicon), display-prefs, theme-cream-board-display-prefs.
 - Perf: nothing runs while no circuit is open; an open one is one embedded canvas like a mini circuit. Audio thread untouched.
 - Notes: not checked live. In track falls back to In device for returns / master (pinned rows).
+
+## 2026-12-21 · BS.2 + BS.3 · task/BS.3-fast-preset
+- Did: BS.2: edit_ops.h and the views include the new module_enums.h, not modules.h (a modules.h change recompiles ~261 files, was 572). BS.3: `fast` preset for the edit loop (cmake/PqFast.cmake: PCH, /Od /Ob1 for doc / views / app / their tests, audio code stays /O2, lld-link + thin libs, no post-link JIT AOT seed); vsenv.ps1 and NinjaDeps cached (~3 s per build, every preset). Unreachable tail of ProjectLink::laneRange removed (dead since GU.1).
+- Verified: check, on 84fdd785: every target builds and links; -Affected -Slow 97/102; both idle_shell checks missed under load (as a build without this change did) and pass alone; the other 3 fail on main too (Notes). fast: app, views, document, playback exes link; 131 views cases pass
+- Perf: one-file edit → pqdaw.exe 25.7 s (check) → 4.0–4.6 s (fast); test_node_menu.cpp → pq_tests_views 21.4 → 4.7–5.4 s (the check runs were on a busier machine). Tests run ~1.9× slower in fast. Audio thread untouched.
+- Notes: `fast` is never verification. Already failing on main, untouched here: math_corpus, meta_math (`pi`, BR21.C), playback_s3 TD.1 (3 jacks, 2 expected). The fast app was built, not clicked through.
