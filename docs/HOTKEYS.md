@@ -111,6 +111,8 @@ The "Live 12 manual section" column names the subsection of the Live Reference M
 | `pianoroll.shorten` | `Shift+Left` | pianoroll | MIDI Note Editor | implemented (T4.16b; the selected notes' ends one grid cell earlier, measured at the earliest note's end; the shortest keeps at least one cell; one undo step; bug-ji-input: repeats while held, as every arrow-key step does — Up / Down, Left / Right, Prev / Next; in macro mode the key is the next note's length) |
 | `pianoroll.lengthen` | `Shift+Right` | pianoroll | MIDI Note Editor | implemented (T4.16b; one grid cell longer) |
 | `pianoroll.deselect` | `Escape` | pianoroll | — (pqdaw; Live has no binding) | implemented (T4.16b; with nothing selected Esc falls through) |
+| `pianoroll.zoomIn` | `=` | pianoroll | Zooming, Display and Selection | implemented (BR22.L; holds the selected notes, else the play start) |
+| `pianoroll.zoomOut` | `-` | pianoroll | Zooming, Display and Selection | implemented (BR22.L) |
 | `pianoroll.stepDown` | `Down` | pianoroll | MIDI Note Editor (microtonal: SPEC §6.1) | implemented (T3.11) |
 | `pianoroll.equaveUp` | `Shift+Up` | pianoroll | MIDI Note Editor (octave → equave) | implemented (T3.11) |
 | `pianoroll.equaveDown` | `Shift+Down` | pianoroll | MIDI Note Editor (octave → equave) | implemented (T3.11) |
