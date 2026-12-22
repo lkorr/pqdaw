@@ -1953,6 +1953,8 @@ private:
 
 // ==== Decoder =====================================================================================================
 
+constexpr std::string_view kUnknownKey = "unknown key";  // (the repair below tells it by this)
+
 // Iterates the members of an object whose allowed keys are `names`: unknown and duplicate keys are errors.
 class Members {
 public:
@@ -1969,7 +1971,7 @@ public:
     for (size_t i = 0; i < names_.size(); ++i)
       if (names_[i] == k) return take(i);
     const std::string key(k);
-    r_.failHere(PathSeg(&at_, key), "unknown key", ErrorCode::InvalidArgument);
+    r_.failHere(PathSeg(&at_, key), std::string(kUnknownKey), ErrorCode::InvalidArgument);
   }
   bool has(int i) const noexcept { return (seen_ & (uint64_t{1} << i)) != 0; }
   int take(size_t i) {
@@ -4779,7 +4781,8 @@ int64_t readSchemaVersion(std::string_view text) {
 // The strict reader names the item it refuses. The repair takes the smallest piece around it out of the file's text and
 // reads the rest again, with the same strict reader, until the project loads: it knows no rule itself, and what it hands
 // back passes them all. Pieces, smallest first: the member the failure names; a member of the item it is in whose
-// absence clears it (a device's knob curves, a clip's fade); the item. Never a track, nor a whole list of items.
+// absence clears it (a device's knob curves, a clip's fade); the item. Never a track, nor a whole list of items this
+// build knows (one under a key it does not know holds nothing it could read: that goes).
 
 // How much text one repair may read again in all (a 1 MB project: about 1000 reads, some seconds).
 constexpr size_t kMaxRepairBytes = size_t{1} << 30;
@@ -4850,7 +4853,7 @@ std::optional<LoadedProject> readRepaired(std::string text, json::JsonFail f, st
     // `cut` goes when the rest is not refused for the same place any more.
     std::optional<json::JsonFail> next;
     const auto take = [&](const json::Path& cut, auto&& cleared) {
-      if (budget == 0 || isListOfItems(text, cut)) return false;
+      if (budget == 0 || (isListOfItems(text, cut) && !(f.message == kUnknownKey && cut == f.steps))) return false;
       std::string t = without(cut);
       if (t.empty()) return false;
       next = refusal(t);

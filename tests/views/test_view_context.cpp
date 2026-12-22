@@ -97,7 +97,7 @@ TEST_CASE("view context: a damaged project opens without the damaged item; the f
   FakeTransport port;
   ViewContext ctx(port);
   test::buildRichProject(ctx.store());
-  const std::string dir = test::tempDir("damaged_open");
+  const std::string dir = test::tempDir("one_bad_item");  // (the status names the folder)
   REQUIRE(ctx.saveProjectAs(dir).ok());
   CHECK(ctx.status().rfind("Saved ", 0) == 0);
   CHECK(ctx.status().find("left out") == std::string::npos);

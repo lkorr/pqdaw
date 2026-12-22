@@ -414,6 +414,12 @@ TEST_CASE("AQ.4: a repair leaves out the smallest thing that makes the project r
   }
   SUBCASE("a key this build does not know, a note out of range") {
     expectRepair([](json& d) { trackNamed(d, "midi")["sparkle"] = 3; }, same, {"\"sparkle\" was left out"});
+    // A list of items under such a key goes whole (the groove sections a file of 2026-12-13 has in its timeline; a list
+    // this build knows never does).
+    expectRepair([](json& d) { d["timeline"]["grooveRegions"] = json::array({{{"start", 0}, {"end", 960}, {"target", 4}}}); }, same,
+                 {"the project's \"grooveRegions\" was left out"});
+    expectRepair([](json& d) { trackNamed(d, "midi")["clips"][0]["sparks"] = json::array({{{"id", 1}}, {{"id", 2}}}); }, same,
+                 {"a clip's \"sparks\" was left out"});
     expectRepair([](json& d) { trackNamed(d, "midi")["clips"][0]["notes"][2]["velocity"] = 900; },
                  [](json& d) { trackNamed(d, "midi")["clips"][0]["notes"].erase(2); }, {"a note was left out"});
   }
