@@ -1018,6 +1018,9 @@ public:
 
   // --- layout state ---
   bool detailVisible() const noexcept { return detailVisible_; }
+  // FS.1: whether the window is full screen: the app reports what the window did; the View menu's check mark reads it.
+  bool fullscreen() const noexcept { return fullscreen_; }
+  void setFullscreen(bool on) noexcept { fullscreen_ = on; }
   void setDetailVisible(bool v);
   DetailMode detailMode() const noexcept { return detailMode_; }
   void setDetailMode(DetailMode m);
@@ -1151,6 +1154,8 @@ public:
   static constexpr std::string_view kPrefsActions[] = {"app.preferences"};
   // SW.U1: F10 opens the menu bar's File menu from the keyboard (the shell's MenuBar sets the handler).
   static constexpr std::string_view kMenuBarActions[] = {"view.menuBar"};
+  // FS.1: View > Full Screen (F11, as in Live): the app's window sets the handler (disabled without a window).
+  static constexpr std::string_view kWindowActions[] = {"view.toggleFullscreen"};
   // EX.2: File > Export Audio… (Ctrl+Shift+R, as in Live), forwarded the same way (installExportAudio sets the handler).
   static constexpr std::string_view kExportActions[] = {"file.exportAudio"};
   // T3.19: Create > New Main Tuning (installTuningsPanel sets the handler: it shows the panel with the new tuning).
@@ -1285,6 +1290,7 @@ private:
   std::vector<std::pair<uint32_t, doc::GrooveLayer>> grooveLayers_;  // GL.4: (groove id, layer), the grooves set
   doc::GrooveId grooveClipboard_;                                    // GL.5
   uint64_t grooveLayerSerial_ = 0;
+  bool fullscreen_ = false;  // FS.1
   bool detailVisible_ = false;  // T3.x-fix-look: collapsed until a clip is shown in it (Live)
   bool detailAuto_ = true;       // no explicit show / hide yet: the first detail clip opens the detail view
   doc::TrackId selectedTrack_{};

@@ -290,6 +290,8 @@ std::vector<MenuItem> MenuBar::items(int32_t i) const {
       v.push_back(act("New Main Tuning", "tuning.newMain"));
       break;
     case 3:  // View
+      v.push_back(check(act("Full Screen", "view.toggleFullscreen"), ctx_.fullscreen()));  // FS.1
+      v.push_back(MenuItem::sep());
       v.push_back(act("Arrangement / Mixer", "view.toggleMixer"));
       v.push_back(act("Circuit", "view.togglePatch"));  // T4.13
       {  // CI.1: where that shows it
