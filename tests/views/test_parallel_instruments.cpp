@@ -321,6 +321,10 @@ TEST_CASE("parallel instruments (BR22.C): the only instrument deleted, loose mod
   const doc::DeviceId g = u.groupOf(u.pa);
   REQUIRE_MESSAGE(g.valid(), u.ctx.status());
   CHECK(u.instrument(g));
+  // It has no `voices` setting: it plays the 16 its title says (it played the link's 24).
+  CHECK(doc::findDevice(*u.ctx.doc(), g).device->setting(doc::kGroupVoices) == nullptr);
+  for (size_t i = 0; i < u.view().lowered()->trackIds.size(); ++i)
+    if (u.view().lowered()->trackIds[i] == u.keys) CHECK(u.view().lowered()->graph.tracks[i].maxVoices == doc::kDefaultGroupVoices);
   u.press("Ctrl+Z");
   CHECK_FALSE(u.groupOf(u.pa).valid());
 }
