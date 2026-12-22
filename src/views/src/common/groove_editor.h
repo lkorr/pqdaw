@@ -138,6 +138,10 @@ public:
   // differs from the last one reported), end (returns the final proposal) or cancel.
   bool beginDrag(const ui::PointerEvent& e, const ui::IRect& rect);
   std::optional<doc::Groove> updateDrag(ui::Vec2 p, ui::Mods mods);
+  // The same drag for a view that shows the nodes elsewhere (BR22.L: the rhythm circle's markers): it finds the node and
+  // where the pointer is itself, as `at` ticks into the cycle on a scale of `pxPerTick` (the snap's reach).
+  bool beginDragAt(const ui::PointerEvent& e, Hit h, double at);
+  std::optional<doc::Groove> updateDragAt(ui::Vec2 p, double at, double pxPerTick, ui::Mods mods);
   doc::Groove endDrag();
   void cancelDrag() noexcept;
   bool dragging() const noexcept { return drag_; }
@@ -172,7 +176,7 @@ private:
   bool snapped_ = false;
   Hit grab_;
   Hit hover_;
-  double grabOffset_ = 0.0;  // ticks: the node's x minus the pointer's at the press
+  double grabOffset_ = 0.0;  // ticks: the node's dst minus the pointer's at the press
 };
 
 }  // namespace pq::views::groove

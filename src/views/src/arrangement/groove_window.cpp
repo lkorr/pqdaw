@@ -692,6 +692,35 @@ GrooveWindow::GrooveWindow(GrooveStrip& strip, std::shared_ptr<GrooveStrip*> own
   ViewContext& ctx = s_.viewContext();
   bindPlayhead(*circle_, ctx);
   circle_->onMode = [this](int32_t mode, groove::GrooveCircle::Gesture g) { onMode(mode, g); };
+  // BR22.L: a marker's drag is the curve's node drag (GrooveEditor: its snapping and limits), the circle saying where the
+  // pointer is in the cycle.
+  circle_->onMarker = [this, ed = std::make_shared<groove::GrooveEditor>()](groove::GrooveCircle::MarkerPhase phase, const groove::GrooveCircle::MarkerAt& at,
+                                                                             const PointerEvent& e) {
+    using P = groove::GrooveCircle::MarkerPhase;
+    if (phase == P::Begin) {
+      if (s_.region() == nullptr || s_.gestureOpen()) return false;
+      ed->setScale(tree() != nullptr ? tree()->scale() : 1.0f);
+      ed->setGroove(s_.shown());
+      if (!ed->beginDragAt(e, {at.node, s_.region()->range.start}, at.tick)) return false;
+      s_.beginGesture("Groove");
+      return true;
+    }
+    if (!ed->dragging()) return false;
+    if (phase == P::Move) {
+      const std::optional<doc::Groove> g = ed->updateDragAt(e.pos, at.tick, at.pxPerTick, e.mods);
+      if (!g) return true;
+      s_.preview(asSwing(*g));
+      curve_->requestFrame();  // (its frame flushes the preview)
+      char buf[96];
+      std::snprintf(buf, sizeof buf, "Groove point at %.3f of the pattern%s", ed->draggedFraction(), ed->draggedSnapped() ? " (snapped; Shift: free)" : "");
+      s_.status(buf);
+      return true;
+    }
+    if (phase == P::End) (void)ed->endDrag();
+    else ed->cancelDrag();
+    s_.endGesture(phase == P::End);
+    return true;
+  };
   controls_ = &add<groove::Controls>(*host_, groove::Controls::Style::Panel);
 
   envelope_ = &add<GrooveEnvelope>(s_);

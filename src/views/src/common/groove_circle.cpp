@@ -8,6 +8,7 @@
 #include <numbers>
 
 #include "../mos_wheel/circle_paint.h"
+#include "groove_editor.h"
 #include "pq/core/meter_grouping.h"
 #include "pq/core/time_warp.h"
 #include "../mos_wheel/mos_palette.h"
@@ -33,6 +34,8 @@ constexpr float kBottom = 12.0f;
 constexpr float kSide = 22.0f;
 constexpr float kInnerFrac = 0.56f;     // the beat ring's radius in the bar ring's
 constexpr float kRingHitPx = 12.0f;     // a press this close to the edited ring drags through the modes
+constexpr float kMarkerHitPx = 11.0f;   // a press this close to a marker takes it; on a crowded ring less, so that the
+constexpr float kMarkerHitMin = 6.0f;   // ring between two markers stays free for the mode drag
 // Glow: an onset lights when the hand reaches it and fades over this share of its step.
 constexpr double kGlowSteps = 0.9;
 constexpr size_t kMaxRingSteps = 256;   // GL.6: a nested beat ring with more steps than this is drawn as one beat
@@ -214,7 +217,7 @@ Vec2 GrooveCircle::centre() const {
 
 Vec2 GrooveCircle::ringPoint(doc::GrooveLayer l, double angle) const {
   layout();
-  const float rad = l == doc::GrooveLayer::Bar || !bar_.on ? geo_.outer : geo_.inner;
+  const float rad = ringRadius(l);
   const double a = angle - kPi / 2.0;
   return {geo_.centre.x + static_cast<float>(std::cos(a)) * rad, geo_.centre.y + static_cast<float>(std::sin(a)) * rad};
 }
@@ -323,8 +326,9 @@ void GrooveCircle::paint(PaintContext& ctx) {
         dotCol = cp::lerpHex(dotCol, gc, gl);
       }
       cp::spoke(dl, C, p, setAlpha(fade(k == 0 ? T.tonic : T.spoke), 0.53f), s);
-      const float dotR = compact_ ? 2.5f : both && r.layer == doc::GrooveLayer::Beat ? mcc::kDotR - 1.0f : mcc::kDotR;
-      cp::dot(dl, p, s.exact(dotR + (compact_ ? 1.0f : 3.0f) * gl), dotCol, T, s);
+      const float dotR = (compact_ ? 2.5f : both && r.layer == doc::GrooveLayer::Beat ? mcc::kDotR - 1.0f : mcc::kDotR) + (compact_ ? 1.0f : 3.0f) * gl;
+      cp::dot(dl, p, s.exact(dotR), dotCol, T, s);
+      if (active && static_cast<int>(k) == hoveredMarker()) dl.addCircleStroke(p, s.exact(dotR + 3.0f), thp->text.primary, s.exact(1.5f));
     }
   };
   if (bar_.on) drawRing(bar_, geo_.outer);
@@ -408,11 +412,85 @@ bool GrooveCircle::onRing(Vec2 p) const {
   layout();
   const Ring& r = editedRing();
   if (!present_ || !r.on) return false;
-  const float rad = edited_ == doc::GrooveLayer::Bar || !bar_.on ? geo_.outer : geo_.inner;
+  const float rad = ringRadius(edited_);
   const float dx = p.x - geo_.centre.x, dy = p.y - geo_.centre.y;
   const float d = std::sqrt(dx * dx + dy * dy);
   const float reach = UiScale(geoScale_ > 0.0f ? geoScale_ : 1.0f).exact(kRingHitPx);
   return std::fabs(d - rad) <= reach;
+}
+
+int GrooveCircle::nodeOf(size_t step) const {
+  if (!nested()) return static_cast<int>(step) - 1;
+  return static_cast<int>(step % static_cast<size_t>(std::max(doc::grooveMeter(layers_).sub, 1))) - 1;  // (every beat repeats the pattern)
+}
+
+int GrooveCircle::markerHit(Vec2 p) const {
+  layout();
+  const Ring& r = editedRing();
+  if (!onMarker || !present_ || !r.on || r.onset.size() < 2) return -1;
+  const UiScale s(geoScale_ > 0.0f ? geoScale_ : 1.0f);
+  const float spacing = static_cast<float>(kTwoPi) * ringRadius(edited_) / static_cast<float>(r.onset.size());
+  const float reach = std::clamp(0.35f * spacing, s.exact(kMarkerHitMin), s.exact(kMarkerHitPx));
+  float best = reach * reach;
+  int hit = -1;
+  for (size_t k = 1; k < r.onset.size(); ++k) {
+    if (nodeOf(k) < 0) continue;
+    const Vec2 m = ringPoint(edited_, r.onset[k] * kTwoPi);
+    const float dx = m.x - p.x, dy = m.y - p.y, d = dx * dx + dy * dy;
+    if (d <= best) {
+      best = d;
+      hit = static_cast<int>(k);
+    }
+  }
+  return hit;
+}
+
+// The inverse of rebuild / rebuildNested: where the edited layer's node must play for its marker to be drawn `turns`
+// round the ring (through the bar layer, the beat it is in, and the amount).
+GrooveCircle::MarkerAt GrooveCircle::markerAt(size_t step, double turns) const {
+  MarkerAt out;
+  const doc::Groove& g = edited();
+  const Ring& r = editedRing();
+  out.node = nodeOf(step);
+  const std::vector<doc::GrooveNode> nodes = doc::grooveNodes(g);
+  if (out.node < 0 || static_cast<size_t>(out.node) >= nodes.size()) return {};
+  const double src = static_cast<double>(nodes[static_cast<size_t>(out.node)].src);
+  const double amount = std::isnan(g.amount) || g.amount < 0.01f ? 1.0 : static_cast<double>(g.amount);
+  Ticks c0 = 0, len = g.period;
+  WarpPool pool;
+  TimeWarp bar{};
+  if (nested()) {
+    const doc::GrooveMeter m = doc::grooveMeter(layers_);
+    const auto beat = static_cast<int32_t>(step) / std::max(m.sub, 1);
+    c0 = tupletPosition(0, m.period, m.beats, beat);
+    len = tupletPosition(0, m.period, m.beats, beat + 1) - c0;
+    if (const WarpCycleId cyc = doc::addGrooveCycle(pool, layers_, doc::GrooveFollow::Bar); cyc != kIdentityCycle) {
+      const WarpPiece piece{cyc, 0, m.period, 0};
+      bar = pool.view(pool.addWarp(std::span(&piece, 1)));
+    }
+  }
+  WarpCursor cur;
+  auto dstOf = [&](double tn) {
+    const double played = warpInvReal(bar, tn * static_cast<double>(r.period), cur);
+    const double in = (played - static_cast<double>(c0)) * static_cast<double>(g.period) / static_cast<double>(std::max<Ticks>(len, 1));
+    return src + (in - src) / amount;
+  };
+  out.tick = dstOf(turns);
+  const double px = 1.0 / (kTwoPi * static_cast<double>(std::max(1.0f, ringRadius(edited_))));  // turns per device px
+  const double perPx = (dstOf(turns + px) - dstOf(turns - px)) / 2.0;
+  out.pxPerTick = perPx > 0.0 ? 1.0 / perPx : 0.0;
+  return out;
+}
+
+void GrooveCircle::setHover(int step) {
+  if (step == hover_) return;
+  hover_ = step;
+  markDirty();
+}
+
+void GrooveCircle::onHoverChanged(bool hovered) {
+  if (!hovered) setHover(-1);
+  Widget::onHoverChanged(hovered);
 }
 
 bool GrooveCircle::onPointer(const PointerEvent& e) {
@@ -421,6 +499,17 @@ bool GrooveCircle::onPointer(const PointerEvent& e) {
     case PointerType::Down: {
       if (e.button != PointerButton::Left) return false;
       layout();
+      if (const int k = markerHit(e.pos); k >= 0) {
+        const double at = editedRing().onset[static_cast<size_t>(k)];
+        if (onMarker(MarkerPhase::Begin, markerAt(static_cast<size_t>(k), at), e)) {
+          marker_ = k;
+          markerTurns_ = at;
+          dragAngle_ = 0.0;
+          lastAngle_ = angleAt(e.pos);
+          markDirty();
+        }
+        return true;
+      }
       if (modeCount() >= 2 && onRing(e.pos)) {
         dragging_ = true;
         dragAngle_ = 0.0;
@@ -431,13 +520,21 @@ bool GrooveCircle::onPointer(const PointerEvent& e) {
       return false;
     }
     case PointerType::Move: {
-      if (!dragging_ || !captured()) return false;
+      if ((!dragging_ && marker_ < 0) || !captured()) {
+        setHover(markerHit(e.pos));
+        return false;
+      }
       const double a = angleAt(e.pos);
       double d = a - lastAngle_;
       if (d > kPi) d -= kTwoPi;
       if (d < -kPi) d += kTwoPi;
       lastAngle_ = a;
       dragAngle_ += d;  // screen angles grow clockwise
+      if (marker_ >= 0) {  // (unwrapped: past 12 o'clock it stays at the end it reached)
+        if (static_cast<size_t>(marker_) < editedRing().onset.size())
+          (void)onMarker(MarkerPhase::Move, markerAt(static_cast<size_t>(marker_), markerTurns_ + dragAngle_ / kTwoPi), e);
+        return true;
+      }
       const int32_t n = modeCount();
       if (n < 2) return true;
       const auto steps = static_cast<int32_t>(std::lround(dragAngle_ / (kTwoPi / static_cast<double>(n))));
@@ -449,7 +546,15 @@ bool GrooveCircle::onPointer(const PointerEvent& e) {
       return true;
     }
     case PointerType::Up: {
-      if (e.button != PointerButton::Left || !dragging_) return false;
+      if (e.button != PointerButton::Left) return false;
+      if (marker_ >= 0) {
+        hover_ = marker_;
+        marker_ = -1;
+        (void)onMarker(MarkerPhase::End, {}, e);
+        markDirty();
+        return true;
+      }
+      if (!dragging_) return false;
       dragging_ = false;
       if (onMode && dragMode_ != dragBase_) onMode(dragMode_, Gesture::Commit);
       return true;
@@ -459,7 +564,7 @@ bool GrooveCircle::onPointer(const PointerEvent& e) {
 }
 
 bool GrooveCircle::onKey(const KeyEvent& e) {
-  if (e.down && e.key == key::kEscape && dragging_) {
+  if (e.down && e.key == key::kEscape && (dragging_ || marker_ >= 0)) {
     onInteractionCancelled();
     return true;
   }
@@ -467,6 +572,12 @@ bool GrooveCircle::onKey(const KeyEvent& e) {
 }
 
 void GrooveCircle::onInteractionCancelled() {
+  if (marker_ >= 0) {
+    marker_ = -1;
+    (void)onMarker(MarkerPhase::Cancel, {}, PointerEvent{});
+    markDirty();
+    return;
+  }
   if (!dragging_) return;
   dragging_ = false;
   if (onMode && dragMode_ != dragBase_) onMode(dragBase_, Gesture::Cancel);
@@ -479,11 +590,14 @@ InfoText GrooveCircle::info() const {
           "The track's groove as a rhythm circle: one turn is one cycle, the downbeat at 12 o'clock; each dot is where a step "
           "PLAYS (the faint ticks outside the rim: where it is written), the ring between them coloured long (L) or short (s). "
           "The bar layer is the outer ring, the beat layer the inner one. The hand sweeps clockwise as the song plays. "
-          "A drag round the ring steps through the MOS's modes, brightest to darkest (as the mode slider under it does)."};
+          "In the groove window, drag a dot round the circle to play that step earlier or later (Shift: no snapping). "
+          "A drag round the ring between the dots steps through the MOS's modes, brightest to darkest (as the mode slider under it does)."};
 }
 
 Cursor GrooveCircle::cursorAt(Vec2 pos) const {
+  if (marker_ >= 0) return Cursor::Pointer;
   if (dragging_) return Cursor::Move;
+  if (markerHit(pos) >= 0) return Cursor::Pointer;  // (the hand: the ring's own drag has the four arrows)
   layout();
   if (modeCount() >= 2 && onRing(pos)) return Cursor::Move;
   return Cursor::Arrow;

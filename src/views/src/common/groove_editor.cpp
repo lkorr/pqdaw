@@ -233,7 +233,11 @@ GrooveEditor::Hit GrooveEditor::hitTest(Vec2 p, const IRect& rect) const {
 
 bool GrooveEditor::beginDrag(const ui::PointerEvent& e, const IRect& rect) {
   const Hit h = hitTest(e.pos, rect);
-  if (!h.valid()) return false;
+  return h.valid() && beginDragAt(e, h, axis_.tickAt(e.pos.x) - static_cast<double>(h.cycleStart));
+}
+
+bool GrooveEditor::beginDragAt(const ui::PointerEvent& e, Hit h, double at) {
+  if (!h.valid() || static_cast<size_t>(h.node) >= nodes_.size()) return false;
   tracker_.begin(e);
   drag_ = true;
   snapped_ = false;
@@ -241,11 +245,15 @@ bool GrooveEditor::beginDrag(const ui::PointerEvent& e, const IRect& rect) {
   proposal_ = groove_;
   proposalNodes_ = nodes_;
   reported_ = groove_;
-  grabOffset_ = static_cast<double>(h.cycleStart + nodes_[static_cast<size_t>(h.node)].dst) - axis_.tickAt(e.pos.x);
+  grabOffset_ = static_cast<double>(nodes_[static_cast<size_t>(h.node)].dst) - at;
   return true;
 }
 
 std::optional<doc::Groove> GrooveEditor::updateDrag(Vec2 p, ui::Mods mods) {
+  return updateDragAt(p, axis_.tickAt(p.x) - static_cast<double>(grab_.cycleStart), axis_.pxPerTick, mods);
+}
+
+std::optional<doc::Groove> GrooveEditor::updateDragAt(Vec2 p, double at, double pxPerTick, ui::Mods mods) {
   if (!drag_) return std::nullopt;
   (void)tracker_.move(p, scale_);
   if (!tracker_.moved) return std::nullopt;
@@ -254,11 +262,11 @@ std::optional<doc::Groove> GrooveEditor::updateDrag(Vec2 p, ui::Mods mods) {
   const Ticks lo = (k == 0 ? 0 : nodes_[k - 1].dst) + 1;
   const Ticks hi = (k + 1 < nodes_.size() ? nodes_[k + 1].dst : P) - 1;
   if (lo > hi) return std::nullopt;
-  const double rel = axis_.tickAt(p.x) + grabOffset_ - static_cast<double>(grab_.cycleStart);
+  const double rel = at + grabOffset_;
   Ticks dst = static_cast<Ticks>(std::llround(rel));
   snapped_ = false;
-  if (!(mods & ui::mod::kShift) && axis_.pxPerTick > 0.0) {
-    const double reach = static_cast<double>(kSnapPx * scale_) / axis_.pxPerTick;  // ticks
+  if (!(mods & ui::mod::kShift) && pxPerTick > 0.0) {
+    const double reach = static_cast<double>(kSnapPx * scale_) / pxPerTick;  // ticks
     for (const double f : simpleFractions()) {  // the simplest within reach
       const double t = f * static_cast<double>(P);
       if (std::fabs(t - rel) <= reach) {

@@ -31,6 +31,10 @@
 // Live per step, Commit on release, Cancel on Esc / capture loss). (GC.1: the ◀ ▶ buttons went; the groove panel's
 // mode slider under the circle steps them: groove_controls.h ModeSlider.)
 //
+// Markers (BR22.L): with `onMarker` set (the groove window), a dot of the edited ring is dragged round the circle: it says
+// which node and where the pointer is in that layer's cycle; the owner edits (the window: its curve's node drag). The
+// downbeat stays at 12 o'clock and a drag past it goes no further. A press on the ring between the dots is the mode drag.
+//
 // Input: setGroove(layers, edited layer, section start, signature beat / bar ticks); no document dependency (the groove
 // block turns onMode into edits). UI thread only.
 
@@ -63,6 +67,18 @@ public:
   // A mode change (a ring drag: Live per step, then Commit or Cancel).
   std::function<void(int32_t mode, Gesture)> onMode;
 
+  enum class MarkerPhase : uint8_t { Begin, Move, End, Cancel };
+  struct MarkerAt {
+    int node = -1;           // index into doc::grooveNodes(edited layer)
+    double tick = 0.0;       // where the marker would sit for the pointer, as a node's dst (ticks into the layer's cycle)
+    double pxPerTick = 0.0;  // device px along the ring there
+  };
+  // A marker's drag; Begin returns whether one starts. Unset: the markers are not draggable.
+  std::function<bool(MarkerPhase, const MarkerAt&, const ui::PointerEvent&)> onMarker;
+  // The step whose marker is under `p` (on the edited ring, one that can move); -1: none.
+  int markerHit(ui::Vec2 p) const;
+  int hoveredMarker() const noexcept { return marker_ >= 0 ? marker_ : hover_; }
+
   // --- what is shown (tests) ---
   struct Ring {
     bool on = false;
@@ -93,6 +109,7 @@ public:
   bool onPointer(const ui::PointerEvent& e) override;
   bool onKey(const ui::KeyEvent& e) override;
   void onCaptureLost() override;
+  void onHoverChanged(bool hovered) override;
   void onInteractionCancelled() override;
   void onFrame(double now) override;
   ui::InfoText info() const override;
@@ -119,6 +136,11 @@ private:
   const doc::Groove& edited() const noexcept;
   const Ring& editedRing() const noexcept { return ring(edited_); }
   bool onRing(ui::Vec2 p) const;
+  float ringRadius(doc::GrooveLayer l) const noexcept { return l == doc::GrooveLayer::Bar || !bar_.on ? geo_.outer : geo_.inner; }
+  bool nested() const noexcept { return edited_ == doc::GrooveLayer::Beat && !beat_.mark.empty(); }
+  int nodeOf(size_t step) const;  // the edited layer's node a step of its ring is; -1: a pinned one
+  MarkerAt markerAt(size_t step, double turns) const;
+  void setHover(int step);
   void kick();
   void showStopped();
   void sample(double now);  // the playhead now: hand angles and glows
@@ -146,6 +168,10 @@ private:
   double dragAngle_ = 0.0;  // the pointer's unwrapped angle since the press (radians, clockwise positive)
   double lastAngle_ = 0.0;
   int32_t dragBase_ = 0, dragMode_ = 0;
+
+  // a marker drag (dragAngle_ / lastAngle_ too)
+  int marker_ = -1, hover_ = -1;  // steps of the edited ring
+  double markerTurns_ = 0.0;      // the marker's place at the press (0 … 1)
 };
 
 }  // namespace pq::views::groove
