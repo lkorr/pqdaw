@@ -646,6 +646,7 @@ PluginPool::PumpResult PluginPool::pump(const doc::Project* current) {
     r.relower = r.relower || e.plugin->latency() != before;
     // Review M4: a param list that changed is read again (CLAP rescan INFO); values that changed in the plugin (its own
     // preset browser, a state load) are re-read by the link into the document.
+    bool moved = (flags & (rq::kStateDirty | rq::kParamsChanged)) != 0;  // AF.0
     if ((flags & rq::kParamInfoChanged) != 0) e.plugin->rebuildParams();
     r.stateDirty = r.stateDirty || (flags & rq::kStateDirty) != 0;  // AU.2
     if ((flags & rq::kParamsChanged) != 0) {
@@ -654,7 +655,6 @@ PluginPool::PumpResult PluginPool::pump(const doc::Project* current) {
     }
     // Review M5: CLAP request_process / params.request_flush while active: the next block calls it even when idle.
     if ((flags & (rq::kProcess | rq::kParamFlush)) != 0) e.plugin->wake();
-    bool moved = (flags & (rq::kStateDirty | rq::kParamsChanged)) != 0;  // AF.0
     plugins::ParamEdit pe;
     while (inst->requests().popEdit(pe)) {
       // Review M3: what the processor reported, told to the VST3 edit controller (its editor shows it).
