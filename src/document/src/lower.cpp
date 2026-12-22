@@ -3216,12 +3216,23 @@ void mixDevice(Build& b, uint32_t k) {
   const LDev& d = b.td[k];
   if (d.callee == nullptr || d.remote || b.calls[k] == graph::kNone || !isGroupPatch(*d.callee) || d.callee == &groupNotesPatch())
     return;
-  // (SL.3: a lane copy of a replicated group reads the document group's Mix block: controls are not copied)
+  // SL.3 (lower.h "Replicated groups"): a replicated group G keeps its place and cables, its members move into one inner
+  // helper group per lane (instance 0 the document's, holding the Mix block; the Mix — a control — is not copied). The
+  // crossfade is G's, over all its lanes (In and Out are the whole lane cable); the inner instances have none.
   const LaneReplicas* reps = b.lib != nullptr && b.lib->cables != nullptr && b.lib->cables->replicas.any() ? &b.lib->cables->replicas : nullptr;
+  if (reps != nullptr && reps->helper(d.device->id.value)) return;  // an inner instance
+  // (a lane copy of a group nested in a replicated one reads the document group's Mix block: controls are not copied)
   const uint32_t gid = reps != nullptr ? reps->original(d.device->id.value) : d.device->id.value;
+  auto inG = [&](const Device& m) {
+    if (m.group.value == gid) return true;
+    if (reps == nullptr || !m.group.valid() || !reps->synthetic(m.group.value)) return false;
+    for (const LDev& x : b.td.devs)  // (inside an inner instance of G)
+      if (x.device->id == m.group) return x.device->group == d.device->id;
+    return false;
+  };
   uint32_t mix = graph::kNone;
   for (uint32_t i = 0; i < b.td.size(); ++i)
-    if (b.td[i].device->group.value == gid && b.td[i].device->active && isGroupMixBlock(*b.td[i].device) && b.td[i].callee != nullptr) {
+    if (inG(*b.td[i].device) && b.td[i].device->active && isGroupMixBlock(*b.td[i].device) && b.td[i].callee != nullptr) {
       mix = i;
       break;
     }

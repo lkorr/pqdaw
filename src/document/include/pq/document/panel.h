@@ -204,6 +204,8 @@ inline constexpr float kStripOsW = 44.0f;
 inline constexpr std::string_view kStripOsItems = "1×|2×|4×|8×";
 Panel withStrip(const Panel& p, DeviceId group, DeviceId mixBlock);
 struct Track;
+// `p` without the strip withStrip added (what a face writes back to its group: a stretch).
+Panel withoutStrip(const Panel& p);
 // Group `g`'s (of track `t`; it has a panel) face panel: its panel with the strip (its Mix block found in `t`).
 Panel facePanel(const Track& t, const Device& g);
 

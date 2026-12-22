@@ -1782,7 +1782,7 @@ bool GroupPanelFace::stretchTo(float width) {
   p->width = to;
   for (const doc::PanelElement& e : p->elements) p->width = std::max(p->width, e.x + e.w);
   const doc::DeviceId g = owner_;
-  doc::PanelPtr next = std::move(p);
+  doc::PanelPtr next = std::make_shared<const doc::Panel>(doc::withoutStrip(*p));  // BR21.B: the group's panel, not its face's
   return target_->run([g, next](const doc::Project& pr, doc::IdSource&) { return doc::ops::setGroupPanel(pr, g, next); });
 }
 
@@ -1793,6 +1793,8 @@ GroupPanelFace::Source docPanelSource(ViewContext& ctx, doc::DeviceId group, boo
   struct Memo {
     doc::Snapshot seen;
     doc::PanelPtr panel;
+    doc::PanelPtr source;  // BR21.B: the group's panel the strip panel was made from, and its Mix block: while both
+    doc::DeviceId mix;     // stay, the face keeps the same panel (its elements — a drag in progress — live on)
   };
   auto memo = std::make_shared<Memo>();
   return [&ctx, group, memo, strip]() -> doc::PanelPtr {
@@ -1801,9 +1803,18 @@ GroupPanelFace::Source docPanelSource(ViewContext& ctx, doc::DeviceId group, boo
       memo->seen = s;
       const doc::DeviceLoc loc = s ? doc::findDevice(*s, group) : doc::DeviceLoc{};
       const doc::Device* d = loc.device;
-      memo->panel = d != nullptr && d->hasPanel() ? d->panel : nullptr;
-      if (memo->panel && strip && loc.track != nullptr) {  // BR21.B: the strip under every group's face
-        memo->panel = std::make_shared<const doc::Panel>(doc::facePanel(*loc.track, *d));
+      const doc::PanelPtr own = d != nullptr && d->hasPanel() ? d->panel : nullptr;
+      if (own && strip && loc.track != nullptr) {  // BR21.B: the strip under every group's face
+        const doc::Device* m = doc::groupMixBlockOf(*loc.track, group);
+        const doc::DeviceId mix = m != nullptr ? m->id : doc::DeviceId{};
+        if (!memo->panel || memo->source != own || memo->mix != mix) {
+          memo->panel = std::make_shared<const doc::Panel>(doc::withStrip(*own, group, mix));
+          memo->source = own;
+          memo->mix = mix;
+        }
+      } else {
+        memo->panel = own;
+        memo->source = nullptr;
       }
     }
     return memo->panel;
