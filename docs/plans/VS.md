@@ -48,6 +48,15 @@ Source, READ ONLY: `C:\Users\Luke\Desktop\programming\pq meter` (uncommitted: `g
 - Taps are TapRings with BR22.F's `TapLook` / `TapActivity` (pq/core/tap_activity.h), no watcher list of our own. They sit on the
   bus, in the program, never in `UnitImage::signalTaps`: a tap on `out` does not count as reading the track's inside, so
   auto-flatten (AF.2) may keep a shown track asleep; its render writes the same bus with the same latency.
+- Which bus is which source: a new `ProjectLayout::busView` (one per bus: a SOURCE SLOT or none), made and carried like
+  `busRecord` (RT.2) and `busValue`: the slot is the publisher's, stable per track, and goes current with the topology. Never a
+  list of bus indices beside it: between a topology's publish and its going current an index names another track's bus, and
+  its sound would be printed in the wrong colour. The postamble writes the slots' TapRings (after `afterUnits`, beside
+  `CaptureTap`); nobody looking: one relaxed load for all of them. Test: add, delete and reorder tracks while playing, a
+  different tone on each; no slot ever carries another's tone.
+- Engine asleep (idle gate): no blocks, so neither the taps nor the clock move; the reader treats that as paused, not as a gap.
+- Order of work: `SourceAnalyzer` and `PrintStore` first (new files, own tests), then `busView` and the taps, then the link, on
+  top of BR22.M (it changes `project_link` and `project_compile`).
 - Clock: one ring of {stream frame, tick, ticks per frame, playing} per image block, split at loop wraps and jumps. A
   source's song time = stream frame − the bus's latency (`busLatency_`), so delayed tracks line up.
 - `dsp::SourceAnalyzer`: L + iR in one complex FFT; a long window for the lows; per cell level, pan (R − L)/(R + L), width.
