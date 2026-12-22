@@ -3368,3 +3368,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Did: apply.cpp finishSidechains: after any wire-touching command, a Source picker's Sidechain switch follows whether a cable reaches its input (drawn / picked / deleted / source deleted), same undo step; BR21.G's connect hook removed; a hand Off with the cable kept survives unrelated edits.
 - Verified: pq_tests_document 583/583; pq_tests_views test_stock_panels 15/15 (real-dispatch Source picker → "This chain: Utility").
 - Notes: switch kept as state (deriving it purely from the wire would add a default sidechain path to every dynamics module).
+
+## 2026-12-21 · BS.1 · task/BS.1-command-out-of-line
+- Did: `Command`'s special members + converting constructor out of line (src/document/src/commands.cpp); `PQ_DOC_COMMANDS` is the one list behind the variant and the instantiations. Left implicit, every file touching a Command generated all 115 alternatives' code.
+- Verified: -Affected -Slow, check: whole build links; 40/43 entries pass (app, library re-run alone; idle_shell run directly, level with a build without BS.1). The other 3 fail without BS.1's involvement: math_corpus + meta_math use `pi` (removed by BR21.C), playback_s3 TD.1 expects 2 jacks, finds 3 (same failure on acde3b8f).
+- Perf: build: objects 9.3 → 1.3 GB, 480 files' logged compile time 9064 → 4956 s (both on a loaded machine); sample_drop.cpp 124 → 9 CPU-s. Runtime: a Command copy / move is now a call, UI thread only; audio thread untouched.
+- Notes: next for build speed: split view_context.h / edit_ops.h / project_link.h. Merge causes one large rebuild per worktree.
