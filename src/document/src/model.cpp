@@ -1184,6 +1184,14 @@ const SampleRef* findSample(const Project& p, SampleId id) noexcept {
   return it != v.end() && it->id == id ? &*it : nullptr;
 }
 
+bool sameWireEnds(const WireList& a, const WireList& b) noexcept {
+  return &a == &b || std::equal(a.begin(), a.end(), b.begin(), b.end(), [](const Wire& x, const Wire& y) {
+           return x.id == y.id && x.from == y.from && x.to == y.to && x.law == y.law && x.normal == y.normal && x.chain == y.chain &&
+                  x.bus == y.bus && x.noteSource == y.noteSource && x.mixer == y.mixer && x.recordInput == y.recordInput &&
+                  x.mixerOut == y.mixerOut && x.single == y.single && x.param == y.param && x.port == y.port;
+         });
+}
+
 const WireList& wiresOf(const Project& p) noexcept {
   static const WireList kNone;
   return p.wires ? *p.wires : kNone;

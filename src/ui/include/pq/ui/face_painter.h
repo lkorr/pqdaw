@@ -80,6 +80,14 @@ public:
   void setImages(TexturePool* images) noexcept { images_ = images; }
   TexturePool* images() const noexcept { return images_; }
   TextSystem* text() const noexcept { return text_; }
+  // Whether world rect `r` meets the draw list's clip. A host paints a face under the clip of one section or of the
+  // damage: a face with costly parts asks per part and leaves out those that cannot show (AQ.6). `r` holds all the part
+  // draws, its strokes' antialiasing included.
+  bool meetsClip(const Rect& r) const noexcept {
+    const ClipRect k = dl_.clip();
+    return t_.origin.x + r.x1 * t_.scale > static_cast<float>(k.x0) && t_.origin.x + r.x0 * t_.scale < static_cast<float>(k.x1) &&
+           t_.origin.y + r.y1 * t_.scale > static_cast<float>(k.y0) && t_.origin.y + r.y0 * t_.scale < static_cast<float>(k.y1);
+  }
   // GU.3: a painter for a part of this face at its own transform (a panel's element), with the same text system,
   // images and tint.
   FacePainter at(FaceTransform t) const noexcept { return on(dl_, t); }

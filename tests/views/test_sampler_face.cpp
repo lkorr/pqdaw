@@ -1462,6 +1462,42 @@ TEST_CASE("sampler editor (SM.17, real dispatch): a press or drag on the wavefor
   CHECK(cursor() == Cursor::Arrow);
 }
 
+// AQ.6: the expanded editor's playheads (and grains, and "N live") moved only when something else repainted them: a voice
+// poll named the closed face's well alone. The closed face still names only that.
+TEST_CASE("sampler panel (AQ.6): a voice that moves repaints the well and the expanded editor's waveform, not the other sections") {
+  Expanded u;
+  auto rectsAfterVoice = [&] {
+    std::vector<Rect> rs;
+    u.tap->setLaneMask(0, 1u);
+    std::vector<float> phase(64 * 8, 0.3f);
+    (void)u.reader->serial();  // (resolves the tap, registers)
+    u.tap->write(0, 8, phase.data(), 8, 64, true, nullptr, nullptr);
+    (void)u.face().movedRects(rs);
+    rs.clear();
+    CHECK(u.face().pollVoices());
+    CHECK(u.face().movedRects(rs));
+    return rs;
+  };
+  auto rectOf = [&](std::string_view kind) {
+    const int32_t i = u.face().indexOf(u.idOf(kind));
+    REQUIRE(i >= 0);
+    return u.face().element(static_cast<size_t>(i)).rect();
+  };
+  auto meets = [](const std::vector<Rect>& rs, const Rect& r) {
+    return std::any_of(rs.begin(), rs.end(), [&](const Rect& d) {  // (by more than the antialiasing margin)
+      return std::min(d.x1, r.x1) - std::max(d.x0, r.x0) > 3.0f && std::min(d.y1, r.y1) - std::max(d.y0, r.y0) > 3.0f;
+    });
+  };
+  const std::vector<Rect> rs = rectsAfterVoice();
+  CHECK(meets(rs, rectOf("samplewave")));
+  CHECK(meets(rs, rectOf("sampleedit")));
+  CHECK_FALSE(meets(rs, rectOf("sampleroot")));
+  std::vector<Rect> bare;  // a host that shows the face itself: nothing outside its frame
+  u.face().target().engineFace(doc::dataBinding(u.ids.engine), "sampler", nullptr)->liveRects(bare);
+  REQUIRE_FALSE(bare.empty());
+  for (const Rect& r : bare) CHECK(r.y1 < 60.0f);
+}
+
 TEST_CASE("sampler panel (SM.17): no drop-down list is left — every choice is cells (2 – 3 values) or a radial menu; the "
           "closed face names its knobs") {
   Ui u;

@@ -345,7 +345,7 @@ TEST_CASE("BR21.E Utility panel (real dispatch): Mono greys Width / Mid/Side and
   CHECK(r.el(kUtBalance).rect().x0 == doctest::Approx(r.el(kUtGain).rect().x0));
   CHECK(r.el(kUtBalance).rect().y0 > r.el(kUtGain).rect().y1);
   std::vector<Rect> changed;
-  (void)r.face().changedRects(changed, false);  // (what is shown now)
+  (void)r.face().changedRects(changed);  // (what is shown now)
   r.click(kUtMono, 0.5f, 0.5f);
   CHECK(r.shown(kUtMs));
   CHECK(r.shown(kUtMidSide));

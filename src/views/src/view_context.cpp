@@ -17,10 +17,13 @@
 #include <ctime>
 #include <cwctype>
 #include <thread>
+#include <unordered_map>
 
 #include "pq/document/commands.h"
+#include "pq/document/instrument_groups.h"
 #include "pq/document/lanes.h"
 #include "pq/document/pitch_resolve.h"
+#include "pq/document/racks.h"
 #include "pq/graph/types.h"
 #include "pq/document/serialize.h"
 #include "pq/views/prefs/audio_prefs.h"
@@ -64,6 +67,70 @@ doc::DeviceLoc ViewContext::findDevice(doc::DeviceId id) const {
   const auto it = std::lower_bound(deviceIndex_.begin(), deviceIndex_.end(), id.value,
                                    [](const auto& e, uint32_t v) { return e.first < v; });
   return it != deviceIndex_.end() && it->first == id.value ? it->second : doc::DeviceLoc{};
+}
+
+uint64_t ViewContext::wireEnds() const {
+  const doc::Snapshot& s = doc();
+  if (wireEnds_ != 0 && s == wireEndsOf_) return wireEnds_;
+  static const doc::WireList kNone;
+  const doc::WireList& now = s ? doc::wiresOf(*s) : kNone;
+  if (wireEnds_ == 0 || !doc::sameWireEnds(wireEndsOf_ ? doc::wiresOf(*wireEndsOf_) : kNone, now)) ++wireEnds_;
+  wireEndsOf_ = s;
+  return wireEnds_;
+}
+
+struct ViewContext::Derived {
+  doc::Snapshot of;  // (held: what is below points into it)
+  std::optional<doc::VoiceContexts> contexts;
+  std::unordered_map<uint32_t, std::vector<doc::RackInfo>> racks;  // by track
+};
+
+ViewContext::Derived& ViewContext::derived() const {
+  if (!derived_) derived_ = std::make_unique<Derived>();
+  if (derived_->of != doc()) *derived_ = Derived{doc(), {}, {}};
+  return *derived_;
+}
+
+bool ViewContext::isInstrumentGroup(doc::DeviceId d) const {
+  if (!doc()) return false;
+  Derived& c = derived();
+  if (!c.contexts) c.contexts = doc::voiceContexts(*c.of);
+  return c.contexts->blockOf(d) != nullptr;
+}
+
+const std::vector<doc::RackInfo>& ViewContext::racks(doc::TrackId track) const {
+  static const std::vector<doc::RackInfo> kNone;
+  if (!doc()) return kNone;
+  Derived& c = derived();
+  const auto [it, made] = c.racks.try_emplace(track.value);
+  if (made)
+    if (const doc::Track* t = doc::findTrackPtr(*c.of, track)) it->second = doc::findRacks(*c.of, *t);
+  return it->second;
+}
+
+const doc::RackInfo* ViewContext::rackOfChain(doc::DeviceId d) const {
+  const doc::DeviceLoc l = findDevice(d);
+  if (l.track == nullptr) return nullptr;
+  for (const doc::RackInfo& r : racks(l.track->id))
+    if (r.findChain(d) != nullptr) return &r;
+  return nullptr;
+}
+
+bool ViewContext::wireInto(doc::DeviceId device, std::string_view param) const {
+  if (const uint64_t ends = wireEnds(); ends != wiresIntoOf_) {
+    wiresIntoOf_ = ends;
+    wiresInto_.clear();
+    if (const doc::Snapshot& s = doc())
+      for (const doc::Wire& w : doc::wiresOf(*s))
+        if (!w.param.empty()) wiresInto_.emplace_back(w.to.value, w.param);
+    std::sort(wiresInto_.begin(), wiresInto_.end());
+    wiresInto_.erase(std::unique(wiresInto_.begin(), wiresInto_.end()), wiresInto_.end());
+  }
+  const auto it = std::lower_bound(wiresInto_.begin(), wiresInto_.end(), device.value,
+                                   [&](const std::pair<uint32_t, std::string>& e, uint32_t d) {
+                                     return e.first != d ? e.first < d : std::string_view(e.second) < param;
+                                   });
+  return it != wiresInto_.end() && it->first == device.value && it->second == param;
 }
 
 namespace {
@@ -1776,7 +1843,7 @@ std::optional<Ticks> ViewContext::recordTick(const doc::Project& p) {
   return t;
 }
 
-double ViewContext::recordTolerance(const doc::Project& p, const doc::ParamRef& r, const doc::DeviceLibrary* lib) noexcept {
+double ViewContext::recordTolerance(const doc::Project& p, const doc::ParamRef& r) noexcept {
   switch (r.kind) {
     case doc::ParamKind::TrackVolume:
     case doc::ParamKind::TrackSend: return 0.1;
@@ -1790,7 +1857,7 @@ double ViewContext::recordTolerance(const doc::Project& p, const doc::ParamRef& 
     case doc::ParamKind::GrooveSwing: return 0.005;
     case doc::ParamKind::DeviceParam:
     case doc::ParamKind::WireAmount: {
-      const doc::ParamRange g = editRange(p, r, lib);
+      const doc::ParamRange g = editRange(p, r);
       return std::isfinite(g.max - g.min) ? 0.002 * (g.max - g.min) : 0.0;
     }
     default: return 0.0;
@@ -1808,7 +1875,7 @@ bool ViewContext::recordTouch(const doc::StoreEvent& e, const doc::ParamRef& r, 
     t.rec.param = r;
     t.rec.paramName = doc::deviceParamNameOf(*e.after, lib, r);
     t.rec.before = currentParamValue(*e.before, r, lib);
-    t.rec.tolerance = recordTolerance(*e.after, r, lib);
+    t.rec.tolerance = recordTolerance(*e.after, r);
     // A tuning parameter's new lane: on the selected track, else the master (any track may hold it).
     const doc::Track* home = selectedTrack_.valid() ? doc::findTrackPtr(*e.after, selectedTrack_) : nullptr;
     if (home == nullptr) home = e.after->master.get();

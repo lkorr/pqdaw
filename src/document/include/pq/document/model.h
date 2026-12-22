@@ -1356,6 +1356,10 @@ struct Wire {
   friend bool operator==(const Wire&, const Wire&) = default;
 };
 using WireList = std::vector<Wire>;  // sorted by id
+// AQ.6: whether two lists hold the same cables between the same ends (their law and kind too), whatever their depths,
+// polarity, reducers and routes: a depth drag makes a new list at every step, and what a view indexes by the ends (which
+// controls are driven, what replaces a normal) stays through it. O(wires) compares.
+bool sameWireEnds(const WireList& a, const WireList& b) noexcept;
 // MX.5: whether normal `w` (Wire::normal) is replaced: another cable reaches its input (`to`, `param`; a group's main
 // input "" or "x") that is not from the In terminal of an UNFED group (a free group with no cable into its main input,
 // or only such cables, at any depth). The lowering's rule (it also knows a group on the path or an instrument group is

@@ -61,7 +61,10 @@ constexpr uint32_t kMaxVoices = 16;  // BR21.D: voice traces drawn at most (the 
 
 class PlotDisplay final : public Element {
 public:
-  using Element::Element;
+  explicit PlotDisplay(const doc::PanelElement& d) : Element(d), x0_(num("xmin", 0.0)), x1_(num("xmax", 1.0)), y0_(num("ymin", -1.0)), y1_(num("ymax", 1.0)) {
+    if (!(x1_ > x0_)) x1_ = x0_ + 1.0;
+    if (!(y1_ > y0_)) y1_ = y0_ + 1.0;
+  }
   static constexpr StyleSpec kStyle[] = {
       {"xmin", StyleSpec::Type::Number, 0.0, {}, {}, -1.0e6, 1.0e6},
       {"xmax", StyleSpec::Type::Number, 1.0, {}, {}, -1.0e6, 1.0e6},
@@ -234,10 +237,12 @@ private:
     bool live() const noexcept override { return self != nullptr && self->animating(); }
   };
 
-  double xmin() const noexcept { return num("xmin", 0.0); }
-  double xmax() const noexcept { const double a = num("xmax", 1.0); return a > xmin() ? a : xmin() + 1.0; }
-  double ymin() const noexcept { return num("ymin", -1.0); }
-  double ymax() const noexcept { const double a = num("ymax", 1.0); return a > ymin() ? a : ymin() + 1.0; }
+  // The axes (AQ.6: read once, an element's style never changes: every sample of the output looked eight of them up by
+  // name, 0.6 % of a core per plot shown).
+  double xmin() const noexcept { return x0_; }
+  double xmax() const noexcept { return x1_; }
+  double ymin() const noexcept { return y0_; }
+  double ymax() const noexcept { return y1_; }
   bool dotOn() const noexcept { return num("dot", 1.0) >= 0.5; }
   Rect plot() const noexcept { return {kPad, kPad, desc_.w - kPad, desc_.h - kPad}; }
   float xOf(double x) const noexcept {
@@ -510,6 +515,7 @@ private:
     bins_[b] = y;
   }
 
+  double x0_, x1_, y0_, y1_;  // the axes' ends
   FaceHost* host_ = nullptr;
   devices::SpectrumFeed* feed_ = nullptr;
   VoiceTapReader* vx_ = nullptr;  // BR21.D: the per-voice taps of x and y (both or none)

@@ -178,6 +178,11 @@ struct DeviceChainView::Impl {
   std::unordered_map<uint32_t, std::vector<std::string>> mappedByDevice;
   uint32_t ringTimer = 0;
   bool ringsLit = false;
+  // AQ.6: rings and automated positions are set on the controls of panels that have a place on screen. A panel made by
+  // this sync has none yet, nor has one of a hidden view (another track selected with the engine asleep: no ring, and an
+  // automated knob at its own value, until the next edit). 1: some were left out, the next paint knows their places; 2: set
+  // them at the next frame.
+  uint8_t panelsLate = 0;
   // T4.18 / TL.6: the automated params of the shown track (pq/views/arrangement/automation_follow.h: shared with the
   // project patch view) and its 30 Hz poll that moves their knobs to the envelope at the playhead while the transport
   // plays; `autoShown`: the targets whose control a frame shows (indices into follow.targets()).
@@ -412,6 +417,9 @@ private:
   project_patch::ProjectPatchView* view_ = nullptr;
   FrozenVeil* veil_ = nullptr;  // FZ.3
   doc::TrackId track_;
+  mutable doc::Snapshot countOf_;  // (freeCount)
+  mutable doc::TrackId countTrack_;
+  mutable uint32_t count_ = 0;
   bool open_ = false;
   float height_ = 200.0f;
   bool resizing_ = false, highlight_ = false;

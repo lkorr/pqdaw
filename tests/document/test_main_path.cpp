@@ -7,7 +7,9 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <functional>
 #include <memory>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -472,4 +474,72 @@ TEST_CASE("BR.L a VCA ↔ Delay Tap loop dropped into the instrument together jo
     CHECK(d.path(d.keys) == std::vector<std::string>{"Basic Synth"});
     CHECK(d.complete(d.keys));
   }
+}
+
+// AQ.6: the walk indexes a track's groups once instead of searching the list per device and level (34 ms a call on a
+// saved project); this is the rule, said the slow way.
+TEST_CASE("instrument groups (AQ.6): of nested groups the outermost one fed notes is the instrument, what is in it at any depth runs in it") {
+  std::mt19937 rng(11);
+  const auto pick = [&](size_t n) { return static_cast<size_t>(rng() % n); };
+  uint32_t instruments = 0, members = 0, nested = 0;
+  for (int round = 0; round < 300; ++round) {
+    CAPTURE(round);
+    Project p;
+    uint32_t id = 1;
+    auto t = std::make_shared<Track>(makeTrack(TrackId{id++}, TrackKind::Midi, "Keys"));
+    auto wires = std::make_shared<WireList>();
+    std::vector<std::pair<uint32_t, uint32_t>> groups;  // id, depth
+    for (size_t i = 0, n = 2 + pick(24); i < n; ++i) {
+      Device d;
+      d.id = DeviceId{id++};
+      d.patch = pick(3) != 0 ? std::string(kGroupDevice) : "meta:wavetable";
+      d.active = pick(9) != 0;
+      uint32_t depth = 0;
+      if (!groups.empty() && pick(4) != 0) {
+        const auto [g, above] = groups[pick(groups.size())];
+        if (above + 1 < kMaxGroupDepth) d.group = DeviceId{g}, depth = above + 1;
+      }
+      if (isGroupDevice(d)) {
+        groups.emplace_back(d.id.value, depth);
+        if (pick(3) == 0) {
+          Wire w;
+          w.id = WireId{1000 + d.id.value};
+          w.noteSource = t->id;
+          w.to = d.id;
+          wires->push_back(w);
+        }
+      }
+      t->devices.push_back(std::make_shared<const Device>(std::move(d)));
+    }
+    std::shuffle(t->devices.begin(), t->devices.end(), rng);  // (a member may be listed before its group)
+    p.tracks = {t};
+    p.wires = wires;
+    const auto group = [&](const Device& d) -> const Device* {
+      const int32_t i = d.group.valid() ? t->deviceIndex(d.group) : -1;
+      return i >= 0 ? t->devices[static_cast<size_t>(i)].get() : nullptr;
+    };
+    const std::function<bool(const Device&)> instrument = [&](const Device& d) {
+      if (!isGroupDevice(d) || !d.active) return false;
+      if (std::none_of(wires->begin(), wires->end(), [&](const Wire& w) { return w.to == d.id; })) return false;
+      for (const Device* g = group(d); g != nullptr; g = group(*g))
+        if (!g->active || instrument(*g)) return false;
+      return true;
+    };
+    const VoiceContexts vc = voiceContexts(p);
+    for (const DevicePtr& d : t->devices) {
+      CAPTURE(d->id.value);
+      CHECK((vc.blockOf(d->id) != nullptr) == instrument(*d));
+      const Device* in = nullptr;
+      for (const Device* g = group(*d); g != nullptr; g = group(*g))
+        if (instrument(*g)) in = g;
+      const VoiceContext* m = vc.memberOf(d->id);
+      CHECK((m != nullptr ? m->block : nullptr) == in);
+      instruments += instrument(*d) ? 1 : 0;
+      nested += instrument(*d) && d->group.valid() ? 1 : 0;
+      members += in != nullptr ? 1 : 0;
+    }
+  }
+  CHECK(instruments > 300);
+  CHECK(nested > 50);
+  CHECK(members > 500);
 }

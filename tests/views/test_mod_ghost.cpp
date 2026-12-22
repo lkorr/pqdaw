@@ -498,6 +498,89 @@ TEST_CASE("BR.A: a driven band's curve follows the position its control SHOWS (a
   drv.tree().setRoot(std::make_unique<Widget>());
 }
 
+// AQ.6: a panel follows the modulation of its OWN controls. Each compared one serial of the whole song, so an LFO on any
+// track made every panel with a modulated control repaint, 60 times a second, all that cannot tell what it shows (engine
+// displays, traces, embedded panels).
+TEST_CASE("bug-mod-ghost (AQ.6): an LFO elsewhere in the song repaints nothing on a panel; its own does") {
+  Ghosts g;
+  doc::DocumentStore& st = g.ctx.store();
+  const doc::DeviceId util = test_blocks::addModule(st, g.ids.keys, "utility", doc::ops::kOffPath);
+  const doc::DeviceId width = test_blocks::member(*st.current(), util, "Width");
+  REQUIRE(width.valid());
+  run(st, doc::ops::connectWire(*st.current(), st.ids(), g.lfo, "y", width, g.vp));
+  g.modulate(0.1f);
+  auto elsewhere = [&](float at) { g.src.set(width, g.vp, ModSweep{true, at, 0.0f, at}); };
+  elsewhere(0.1f);
+  g.repaint();
+  for (int i = 0; i < 6; ++i) g.advance(0.05);  // the ghosts shown, the panel's live keys known
+  REQUIRE(g.face().stats().ghosts > 0);
+  panel::PanelTarget& t = g.face().target();
+  const uint64_t frames = g.d.framesDrawn(), reads = g.src.nowReads(), serial = t.modulationSerial(), song = g.ctx.liveModulation().serial();
+  for (int i = 1; i <= 10; ++i) {
+    elsewhere(0.1f + 0.02f * static_cast<float>(i));
+    g.advance(0.05);
+  }
+  CHECK(g.src.nowReads() > reads);  // (the panel does poll: its own controls are modulated too)
+  CHECK(g.ctx.liveModulation().serial() > song);
+  CHECK(t.modulationSerial() == serial);
+  CHECK(g.d.framesDrawn() == frames);
+  g.src.set(g.ids.level, g.vp, ModSweep{true, 0.3f, 0.0f, 0.3f});
+  g.advance(0.05);
+  CHECK(t.modulationSerial() > serial);
+  CHECK(g.d.framesDrawn() > frames);
+  // The source goes: every panel's ghosts do.
+  g.src.setLive(false);
+  const uint64_t f1 = g.d.framesDrawn();
+  g.read();
+  g.host->wakeVoices();
+  g.advance(0.1);
+  g.repaint();
+  CHECK(g.face().stats().ghosts == 0);
+  CHECK(g.d.framesDrawn() > f1);
+}
+
+// AQ.6: a depth drag makes a new wire list at every step; what the views know by the cables' ends (which controls are
+// driven, the modulation's targets) stays through it, and moves when a cable does. Only a control's cable is a target.
+TEST_CASE("live modulation (AQ.6): the cables' ends index — a depth keeps it, a cable made or removed moves it; inputs are no targets") {
+  FakeTransport port;
+  ViewContext ctx{port};
+  ctx.setDeviceLibrary(&devLib());
+  doc::DocumentStore& st = ctx.store();
+  const doc::TrackId keys = run(st, doc::ops::createTrack(*st.current(), st.ids(), doc::TrackKind::Midi, {}, "Keys")).tracks.at(0);
+  const doc::DeviceId lfo = test_blocks::addModule(st, keys, "lfo", doc::ops::kOffPath);
+  const doc::DeviceId reverb = test_blocks::addModule(st, keys, "reverb");
+  const std::string vp{doc::kValueParam};
+  const doc::DeviceId decay = test_blocks::member(*st.current(), reverb, "Decay");
+  REQUIRE(decay.valid());
+  size_t named = 0;
+  for (const doc::Wire& w : doc::wiresOf(*st.current())) named += w.param.empty() ? 0u : 1u;
+  const size_t before = ctx.liveModulation().targetCount();
+  CHECK_FALSE(ctx.wireInto(decay, vp));
+  run(st, doc::ops::connectDepthWire(*st.current(), st.ids(), lfo, "y", decay, vp, 0.25));
+  MESSAGE(named << " cables name an input or a control; " << before << " of the stock modules' drive a control");
+  CHECK(ctx.liveModulation().targetCount() == before + 1);
+  CHECK(before * 20 < named);
+  CHECK(ctx.wireInto(decay, vp));
+  CHECK_FALSE(ctx.wireInto(decay, "y"));
+  CHECK_FALSE(ctx.wireInto(lfo, vp));
+  const doc::WireId w = doc::wiresOf(*st.current()).back().id;
+  REQUIRE(doc::findWire(*st.current(), w)->to == decay);
+  const uint64_t ends = ctx.wireEnds();
+  const doc::Snapshot was = st.current();
+  run(st, doc::ops::setWireAmount(*st.current(), w, 0.5));
+  run(st, doc::ops::setWirePolarity(*st.current(), w, !doc::findWire(*st.current(), w)->bipolar));
+  CHECK(st.current()->wires != was->wires);
+  CHECK(doc::sameWireEnds(doc::wiresOf(*was), doc::wiresOf(*st.current())));
+  CHECK(ctx.wireEnds() == ends);
+  run(st, doc::ops::setWireLaw(*st.current(), w, doc::WireLaw::Raw));
+  CHECK(ctx.wireEnds() > ends);
+  const uint64_t law = ctx.wireEnds();
+  run(st, doc::ops::deleteWires(*st.current(), std::vector<doc::WireId>{w}));
+  CHECK(ctx.wireEnds() > law);
+  CHECK_FALSE(ctx.wireInto(decay, vp));
+  CHECK(ctx.liveModulation().targetCount() == before);
+}
+
 // SW.P2: on a closed group's panel in the circuit, a ghost that moves damages only the controls it moved (the panel's
 // live keys hold the ghost positions; it was every element's live rect), and that repaint paints only the elements its
 // damage reaches.

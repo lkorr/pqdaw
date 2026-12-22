@@ -67,6 +67,12 @@ struct ModSweep {
   float now = 0.0f;
 };
 
+// AQ.6: whether a cable into (device, param) drives a CONTROL — a real param of the device's patch — which is what has a
+// modulation tap (lower.h "Modulation wires"): the rings and the ghosts ask for these only. Most cables of a song end on
+// an input inside a module (an atom's pin): thousands, each looked up 60 times a second to find no tap. No library (a
+// test's context): true. A lookup in the device's patch.
+bool drivesControl(const doc::DeviceLibrary* lib, const doc::Device* device, std::string_view param);
+
 // Where the rings' levels come from (the app implements it over the engine's tap buses; plain data in and out).
 class ModulationSource {
 public:
@@ -90,6 +96,7 @@ public:
   void readModulationNow(std::span<const ModTarget> targets, std::span<ModSweep> out) noexcept override;
   uint64_t reads() const noexcept { return reads_; }
   uint64_t nowReads() const noexcept { return nowReads_; }
+  size_t asked() const noexcept { return asked_; }  // the targets of the last readModulation
 
 private:
   struct Entry {
@@ -100,6 +107,7 @@ private:
   std::vector<Entry> entries_;
   bool live_ = false;
   uint64_t reads_ = 0, nowReads_ = 0;
+  size_t asked_ = 0;
 };
 
 enum class CableMode : uint8_t { Show, Fade, Hide };

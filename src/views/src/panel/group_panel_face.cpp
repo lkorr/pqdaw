@@ -227,7 +227,7 @@ bool GroupPanelFace::syncFolds() {
   return !first;
 }
 
-bool GroupPanelFace::changedRects(std::vector<Rect>& out, bool elsewhere) {
+bool GroupPanelFace::changedRects(std::vector<Rect>& out, Change what) {
   std::vector<int8_t>& memo = freshMemo();
   const bool known = liveKeys_.size() == elements_.size();
   liveKeys_.resize(elements_.size(), 0);
@@ -250,7 +250,16 @@ bool GroupPanelFace::changedRects(std::vector<Rect>& out, bool elsewhere) {
     if (key != 0u)
       for (const doc::Binding& b : elements_[i]->desc().bindings)
         if (b.bound() && b.kind == doc::BindingKind::Control) own = std::max<uint32_t>(own, static_cast<uint32_t>(target_->depthArcs(b).size()));
-    if (known && (key == Element::kAnyChange ? !elsewhere || liveKeys_[i] != key : key != liveKeys_[i])) {
+    bool changed = known && key != liveKeys_[i];
+    if (known && !changed && key == Element::kAnyChange) {
+      changed = what == Change::Any;
+      if (what == Change::Live) {
+        movedScratch_.clear();
+        changed = !elements_[i]->modulatedRects(movedScratch_);
+        if (!changed) addLocal(i, out);
+      }
+    }
+    if (changed) {
       const Rect r = elements_[i]->rect();
       // A driven ring reaches a unit past a knob's rect; MD.4: its own depth rings (a knob's, a slider's) one step each
       // further, the outermost's handle past that — as many as it has now or had at the last damage.
@@ -265,12 +274,23 @@ bool GroupPanelFace::changedRects(std::vector<Rect>& out, bool elsewhere) {
     liveKeys_[i] = key;
     ringReach_[i] = static_cast<uint8_t>(std::min<uint32_t>(own, 255));
   }
+  // AQ.6: the live range on a ring the panel draws (over an element that may not have moved).
+  if (what == Change::Live)
+    for (const Ring& g : drawn_)
+      if (const DepthLive now = liveOf(g.b); now.lo != g.live.lo || now.hi != g.live.hi) out.push_back(g.track.bounds(g.arcs));
   return known;
+}
+
+DepthLive GroupPanelFace::liveOf(const doc::Binding& b) const {
+  const ui::ModulationRing* m = target_->modulation(b);
+  return m != nullptr && m->active ? DepthLive{m->liveLo, m->liveHi} : DepthLive{};
 }
 
 void GroupPanelFace::rebuild(const doc::PanelPtr& p) {
   liveKeys_.clear();
   recs_.clear();  // SW.P7 (and layoutGen_ moves below)
+  layerSeen_.clear();
+  untiled_.clear();
   dirty_.clear();
   ++layoutGen_;  // SW.P3
   // Unbound tabs keep their selection (by element id) across the rebuild.
@@ -612,7 +632,7 @@ bool GroupPanelFace::pollGhosts() {
 bool GroupPanelFace::ghostRects(std::vector<Rect>& out) {
   if (popupRect() || (source_ && source_() != panel_)) return false;
   const size_t first = out.size();
-  if (changedRects(out)) return true;
+  if (changedRects(out, Change::Live)) return true;
   out.resize(first);
   return false;
 }
@@ -646,20 +666,24 @@ bool GroupPanelFace::movedRects(std::vector<Rect>& out) {
         for (size_t j = 0; j < elements_.size(); ++j)
           if (moved_[j] == 0 && elements_[j]->liveSource() == src) moved_[j] = 2;
   std::vector<int8_t>& memo = freshMemo();
-  constexpr float kOut = 2.0f;  // anti-aliasing past the rect
   for (size_t i = 0; i < elements_.size(); ++i) {
     if (moved_[i] == 0 || !shownNow(i, memo)) continue;
-    const Rect r = elements_[i]->rect();
     movedScratch_.clear();
     elements_[i]->liveRects(movedScratch_);
-    for (const Rect& l : movedScratch_) {
-      const Rect d{std::max(r.x0 + l.x0, r.x0) - kOut, std::max(r.y0 + l.y0, r.y0) - kOut, std::min(r.x0 + l.x1, r.x1) + kOut,
-                   std::min(r.y0 + l.y1, r.y1) + kOut};
-      if (d.x1 > d.x0 && d.y1 > d.y0) out.push_back(d);
-    }
+    addLocal(i, out);
   }
   std::fill(moved_.begin(), moved_.end(), uint8_t{0});
   return true;
+}
+
+void GroupPanelFace::addLocal(size_t i, std::vector<Rect>& out) const {
+  constexpr float kOut = 2.0f;  // anti-aliasing past the rect
+  const Rect r = elements_[i]->rect();
+  for (const Rect& l : movedScratch_) {
+    const Rect d{std::max(r.x0 + l.x0, r.x0) - kOut, std::max(r.y0 + l.y0, r.y0) - kOut, std::min(r.x0 + l.x1, r.x1) + kOut,
+                 std::min(r.y0 + l.y1, r.y1) + kOut};
+    if (d.x1 > d.x0 && d.y1 > d.y0) out.push_back(d);
+  }
 }
 
 bool GroupPanelFace::animating() const noexcept {
@@ -766,7 +790,8 @@ ui::TileAtlas* GroupPanelFace::atlas() const noexcept {
 
 // SW.P3: element `e` as painted (its static layers in their colours, then its live layer) at one px per unit, averaged
 // over its rect: each triangle's area times its mean vertex colour, summed (coverage clamped to 1). Once per tile
-// layout, not per frame.
+// layout, not per frame. (Clips are not looked at: an engine section's face leaves out what its section does not show,
+// AQ.6; every section used to get the mean of the whole face.)
 ui::Rgba GroupPanelFace::meanColour(Element& e, const ElementEnv& env) {
   if (!markList_) markList_ = std::make_unique<ui::DrawList>();
   ui::DrawList& dl = *markList_;
@@ -962,6 +987,7 @@ void GroupPanelFace::paintLive(ui::FacePainter& p, const FaceEnv& env) {
   checkRecordings(th, env.uiScale, p);
   if (recs_.size() != elements_.size()) recs_.resize(elements_.size());
   if (dirty_.size() != elements_.size()) dirty_.assign(elements_.size(), 1);
+  if (untiled_.size() != elements_.size()) untiled_.assign(elements_.size(), 0);
   ui::DrawList& dl = p.drawList();
   ui::Atlas* glyphs = p.text() != nullptr ? p.text()->atlas().get() : nullptr;
   bool culled = false;
@@ -980,14 +1006,16 @@ void GroupPanelFace::paintLive(ui::FacePainter& p, const FaceEnv& env) {
       if (ui::alphaOf(col) == 0) continue;
       bool drawn = false;
       if (at != nullptr && !e.staticLayerVolatile(layer)) {
-        const auto it = cache.map.find(ElementTiles::key(e.staticLayerKey(layer), layer, sc, at));
+        const uint64_t key = e.staticLayerKey(layer);
+        const auto it = cache.map.find(ElementTiles::key(key, layer, sc, at));
         if (it != cache.map.end() && it->second.tile.scale == sc && ui::layerReady(*at, it->second.tile)) {
           ui::drawLayer(p.drawList(), *at, it->second.tile, o, sc, col);
           it->second.used = cache.epoch;
           drawn = true;
           ++stats_.fromTiles;
-        } else if (!(it != cache.map.end() && it->second.tile.failed)) {
+        } else if (!(it != cache.map.end() && it->second.tile.failed) && !layerMoves(i, layer, key, env.frame)) {
           tilesWanted_ = sc;
+          untiled_[i] = 1;
         }
       }
       if (!drawn) {
@@ -1077,16 +1105,15 @@ void GroupPanelFace::paintLive(ui::FacePainter& p, const FaceEnv& env) {
     const size_t first = drawn_.size();
     addRings(i, drawn_);
     for (size_t k = first; k < drawn_.size(); ++k) {
-      const Ring& g = drawn_[k];
+      Ring& g = drawn_[k];
       const std::span<const DepthArc> arcs = target_->depthArcs(g.b);
       ringArcs_.assign(arcs.begin(), arcs.end());
       snapDepthArcs(ringArcs_, target_->info(g.b).steps);  // a stepped control: the steps it switches over
       const bool hot = g.b == ringHot_ || (ringDrag_.active() && std::any_of(ringArcs_.begin(), ringArcs_.end(), [&](const DepthArc& a) {
                                              return a.wire == ringDrag_.wire();
                                            }));
-      DepthLive live;  // MD.5
-      if (const ui::ModulationRing* m = target_->modulation(g.b); m != nullptr && m->active) live = {m->liveLo, m->liveHi};
-      paintDepthArcs(p, g.track, ringArcs_, th.face.body, hot, live);
+      g.live = liveOf(g.b);  // MD.5
+      paintDepthArcs(p, g.track, ringArcs_, th.face.body, hot, g.live);
     }
   }
   if (culled) displayGhost_ = displayGhost_ || hadDisplayGhost;  // SW.P2: a display not painted keeps what it said
@@ -1296,6 +1323,26 @@ void GroupPanelFace::attach(FaceHost* host) {
   for (const std::unique_ptr<Element>& e : elements_) e->bind(*target_, host_);
 }
 
+GroupPanelFace::LayerSeen& GroupPanelFace::layerSeen(size_t i, uint32_t layer) {
+  if (layerSeen_.size() != elements_.size() * kSeenLayers) layerSeen_.assign(elements_.size() * kSeenLayers, {});
+  return layerSeen_[i * kSeenLayers + std::min(layer, kSeenLayers - 1)];
+}
+
+bool GroupPanelFace::layerMoves(size_t i, uint32_t layer, uint64_t key, uint64_t frame) {
+  LayerSeen& s = layerSeen(i, layer);
+  if (s.key == key) {
+    if (s.moving && !(frame != 0 && frame == s.frame)) s.moving = false;  // (another pass of the frame is no later sight)
+    return s.moving;
+  }
+  const bool first = s.key == 0;
+  s = {key, frame, !first && std::find(passed_.begin(), passed_.end(), key) == passed_.end()};
+  if (s.moving) passed_[passedAt_++ % passed_.size()] = key;
+  return s.moving;
+}
+
+// AQ.6: true: the elements drawn without a tile have one now (preparedRects: they, not the host's whole canvas, which each
+// table level a note crossed repainted: 9 – 15 % of a core under vibrato on a level's edge). Drawn once more because a
+// layer's shapes that overlap blend twice drawn directly, once in its tile.
 bool GroupPanelFace::prepare(float pxPerUnit) {
   if (tileAt(pxPerUnit)) return false;  // SW.P3
   ui::TileAtlas* at = atlas();
@@ -1303,27 +1350,37 @@ bool GroupPanelFace::prepare(float pxPerUnit) {
   tilesWanted_ = 0.0f;
   ElementTiles& cache = elementTiles();
   ++cache.epoch;
-  bool built = false;
+  prepared_.clear();
   std::vector<int8_t>& memo = freshMemo();
   for (size_t i = 0; i < elements_.size(); ++i) {
     if (!shownNow(i, memo)) continue;
     const Element& e = *elements_[i];
     for (uint32_t layer = 0; layer < e.staticLayerCount(); ++layer) {
-      if (e.staticLayerVolatile(layer)) continue;  // CP.1: drawn directly while it changes
+      if (e.staticLayerVolatile(layer) || layerSeen(i, layer).moving) continue;  // CP.1, AQ.6: drawn directly while it changes
       TileEntry& t = cache.map[ElementTiles::key(e.staticLayerKey(layer), layer, pxPerUnit, at)];
       t.used = cache.epoch;
       if (t.tile.scale == pxPerUnit && (ui::layerReady(*at, t.tile) || t.tile.failed)) continue;
       ui::LayerTile fresh;
       (void)ui::recordLayer(*at, cache.scratch, e.desc().w, e.desc().h, pxPerUnit, [&](ui::FacePainter& p) { e.paintStatic(p, layer); }, fresh);
       t.tile = fresh;
-      built = true;
       ++stats_.tilesBuilt;
     }
   }
-  for (size_t i = 0; i < elements_.size(); ++i)
-    if (shownNow(i, memo)) built = elements_[i]->prepare(pxPerUnit) || built;  // GU.6: an embedded panel's
+  for (size_t i = 0; i < elements_.size(); ++i) {
+    if (!shownNow(i, memo)) continue;
+    const bool again = i < untiled_.size() && std::exchange(untiled_[i], uint8_t{0}) != 0;
+    if (elements_[i]->prepare(pxPerUnit) || again) {  // (GU.6: or an embedded panel's own)
+      const Rect r = elements_[i]->rect();
+      prepared_.push_back({r.x0 - 2.0f, r.y0 - 2.0f, r.x1 + 2.0f, r.y1 + 2.0f});
+    }
+  }
   cache.prune();
-  return built;
+  return !prepared_.empty();
+}
+
+bool GroupPanelFace::preparedRects(std::vector<Rect>& out) const {
+  out.insert(out.end(), prepared_.begin(), prepared_.end());
+  return true;
 }
 
 int32_t GroupPanelFace::hitTest(Vec2 l, float pxPerUnit) const noexcept {
@@ -1955,7 +2012,7 @@ void PanelHost::transportChanged() {
 // keys hold the ghost positions); another face its whole rect.
 void PanelHost::ghostTick() {
   if (!face_->pollGhosts()) return;
-  if (panelFace() != nullptr) notifyChanged();
+  if (panelFace() != nullptr) notifyModulated();
   else markDirty();
 }
 
@@ -2038,11 +2095,17 @@ std::optional<Vec2> PanelHost::controlPoint(const doc::Binding& b) const {
 }
 
 void PanelHost::notifyChanged(bool elsewhere) {
+  damageChanged(elsewhere ? GroupPanelFace::Change::Elsewhere : GroupPanelFace::Change::Any);
+}
+
+void PanelHost::notifyModulated() { damageChanged(GroupPanelFace::Change::Live); }
+
+void PanelHost::damageChanged(GroupPanelFace::Change what) {
   if (auto* g = dynamic_cast<GroupPanelFace*>(face_.get()); g != nullptr && tree() != nullptr) {
     // GU.13: only the elements whose shown values changed are repainted (the rest of the panel is not damaged).
-    std::vector<Rect> rs;
-    if (!g->sync() && g->changedRects(rs, elsewhere) && !g->popupRect()) {
-      damageFaceRects(rs);
+    movedRects_.clear();
+    if (!g->sync() && g->changedRects(movedRects_, what) && !g->popupRect()) {
+      damageFaceRects(movedRects_);
       return;
     }
   }
@@ -2093,7 +2156,11 @@ void PanelHost::paint(ui::PaintContext& ctx) {
 
 void PanelHost::onFrame(double /*now*/) {
   const float s = transform().scale;
-  if (face_->needsPrepare(s) && face_->prepare(s)) markDirty();
+  if (face_->needsPrepare(s) && face_->prepare(s)) {
+    movedRects_.clear();
+    if (tree() != nullptr && face_->preparedRects(movedRects_)) damageFaceRects(movedRects_);  // AQ.6
+    else markDirty();
+  }
   pumpFace();
 }
 

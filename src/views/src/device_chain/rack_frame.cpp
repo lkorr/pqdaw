@@ -461,15 +461,12 @@ public:
   }
 
   // GU.9: what the frame shows is derived from the document (doc::RackInfo); the device given is its chain on the path.
-  bool keeps(const doc::Device& d) const override {
-    const doc::DeviceLoc l = doc::findDevice(impl_.doc(), d.id);
-    return l.track != nullptr && doc::rackOfChain(impl_.doc(), *l.track, d.id).has_value();
-  }
+  bool keeps(const doc::Device& d) const override { return ctx_.rackOfChain(d.id) != nullptr; }
   bool derived() const noexcept override { return true; }
   void update(const doc::Device& d) override {
-    const doc::DeviceLoc loc = doc::findDevice(impl_.doc(), d.id);
-    std::optional<doc::RackInfo> info = loc.track != nullptr ? doc::rackOfChain(impl_.doc(), *loc.track, d.id) : std::nullopt;
-    if (!info) return;  // (sync rebuilds the frame: keeps() is false now)
+    const doc::RackInfo* now = ctx_.rackOfChain(d.id);
+    if (now == nullptr) return;  // (sync rebuilds the frame: keeps() is false now)
+    std::optional<doc::RackInfo> info = *now;
     const bool first = !built_;
     built_ = true;
     std::array<std::string, doc::kMacroCount> names{};

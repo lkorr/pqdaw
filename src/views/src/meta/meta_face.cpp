@@ -239,7 +239,7 @@ void MetaFace::paintDepthArcs(ui::FacePainter& p, const FaceEnv& env) const {
     if (!t) continue;
     const std::span<const DepthArc> arcs = target_->depthArcs(i);
     const bool hot = static_cast<int32_t>(i) == depthHot_ && (hovered_ != kNone || depthDrag_.active());
-    if (!arcs.empty()) views::paintDepthArcs(p, *t, arcs, env.theme->face.body, hot);
+    if (!arcs.empty() && p.meetsClip(t->bounds(arcs.size()))) views::paintDepthArcs(p, *t, arcs, env.theme->face.body, hot);
   }
 }
 
@@ -321,6 +321,7 @@ bool MetaFace::pollGhosts() {
 
 void MetaFace::paintGhosts(ui::FacePainter& p, const FaceEnv& env) {
   if (ghost_ != nullptr || !hasGhost()) return;
+  ghostTrail_.paintedNow(*this);
   GhostMetaTarget g(*target_, *type_);
   ui::FacePainter q = p.at(p.transform());
   q.setGhost(kGhostOpacity);

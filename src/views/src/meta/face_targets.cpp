@@ -97,7 +97,9 @@ bool DocTarget::modulated(size_t param) const {
   return path_.empty() && param < type_.params.size() && ctx_.liveModulation().modulated(device_, type_.params[param].name);
 }
 
-uint64_t DocTarget::modulationSerial() { return ctx_.liveModulation().refresh(); }
+uint64_t DocTarget::modulationSerial() {  // AQ.6: this device's controls only
+  return ctx_.liveModulation().refresh(modScope_, 0, [&](doc::DeviceId id) { return id == device_; });
+}
 bool DocTarget::modulationLive() const { return ctx_.liveModulation().live(); }
 
 bool DocTarget::editable() const noexcept { return dev() != nullptr; }

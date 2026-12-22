@@ -69,6 +69,7 @@ TEST_CASE("stereo: L = −R loses everything summed to mono at every frequency; 
   c.window = SpecWindow::Hann;
   c.coherenceMs = c.attackMs = c.releaseMs = 500.0f;
   c.points = 512;
+  c.parts = kStereoMono;
   std::mt19937 a(5), b(6);
   std::normal_distribution<float> n(0.0f, 0.2f);
   {
@@ -78,7 +79,6 @@ TEST_CASE("stereo: L = −R loses everything summed to mono at every frequency; 
     for (const StereoPoint& p : s.points()) {
       CAPTURE(p.hz);
       CHECK(p.monoDb < -60.0f);
-      CHECK(std::fabs(std::fabs(p.phaseDeg) - 180.0f) < 1.0f);
       CHECK(p.coherence > 0.99f);
     }
   }
@@ -110,6 +110,47 @@ TEST_CASE("stereo: L = −R loses everything summed to mono at every frequency; 
     CHECK(mean < 0.12);
     CHECK(std::fabs(mono) < 0.5);  // uncorrelated: summing neither gains nor loses
   }
+}
+
+// AQ.6: the Stereo Image analyses every 512 samples (it was 256): what it shows of a sound that rests, moves and stops is the
+// same — a noise source that swings from side to side, its width damped by the speed it moves at, whatever the hop.
+TEST_CASE("stereo (AQ.6): half as many analyses show the same positions, widths and levels") {
+  pq::DenormalGuard dg;
+  CrossSpectrumConfig fine, coarse;
+  coarse.hop = 512;
+  CrossSpectrum f(fine), c(coarse);
+  std::mt19937 a(11), b(12);
+  std::normal_distribution<float> n(0.0f, 0.15f);
+  std::vector<float> l(512), r(512);
+  double worstPos = 0.0, worstWidth = 0.0, worstDb = 0.0;
+  for (int block = 0; block < 500; ++block) {  // 5.3 s: rests, swings at 0.7 Hz, rests, stops
+    const double t = block * 512.0 / kSr;
+    for (size_t i = 0; i < l.size(); ++i) {
+      const double x = t + static_cast<double>(i) / kSr;
+      const double pan = x > 1.0 && x < 3.5 ? 0.8 * std::sin(2.0 * kPi * 0.7 * (x - 1.0)) : 0.0;
+      const float mid = n(a), side = 0.4f * n(b), on = x < 4.6 ? 1.0f : 0.0f;
+      l[i] = on * static_cast<float>(std::sqrt(0.5 * (1.0 - pan))) * (mid + side);
+      r[i] = on * static_cast<float>(std::sqrt(0.5 * (1.0 + pan))) * (mid - side);
+    }
+    REQUIRE(f.push(l.data(), r.data(), 512) == 2);
+    REQUIRE(c.push(l.data(), r.data(), 512) == 1);
+    if (block < 40) continue;
+    double pos = 0.0, width = 0.0, db = 0.0;  // (over the points of three octaves: a point's own value is noise)
+    int k = 0;
+    for (size_t p = 0; p < f.points().size(); ++p) {
+      const StereoPoint &x = f.points()[p], &y = c.points()[p];
+      if (x.hz < 1000.0f || x.hz > 8000.0f) continue;
+      pos += y.pos - x.pos, width += y.width - x.width, db += y.db - x.db;
+      ++k;
+    }
+    worstPos = std::max(worstPos, std::fabs(pos / k));
+    worstWidth = std::max(worstWidth, std::fabs(width / k));
+    worstDb = std::max(worstDb, std::fabs(db / k));
+  }
+  MESSAGE("hop 512 against 256: position " << worstPos << ", width " << worstWidth << ", level " << worstDb << " dB");
+  CHECK(worstPos < 0.02);
+  CHECK(worstWidth < 0.02);
+  CHECK(worstDb < 1.0);
 }
 
 TEST_CASE("stereo: the heat-map tracker follows two tones panned apart; glow deposits at the position; afterglow fades") {
@@ -211,13 +252,16 @@ TEST_CASE("stereo: push is allocation-free (RtScope); the cost per face per seco
     CrossSpectrumConfig c;
   };
   CrossSpectrumConfig ribbon, heat, phase;
+  ribbon.hop = 512;
   heat.parts = kStereoParticles;
   CrossSpectrumConfig glow;
+  glow.hop = 512;
   glow.parts = kStereoGlow;
   phase.fftSize = 8192;
   phase.hop = 2048;
   phase.window = SpecWindow::Hann;
   phase.points = 512;
+  phase.parts = kStereoMono;
   const Face faces[] = {{"Stereo Image (ribbon)", ribbon}, {"Stereo Image (glow)", glow}, {"Stereo Image (heat map)", heat},
                         {"Phase Scope", phase}};
   for (const Face& f : faces) {

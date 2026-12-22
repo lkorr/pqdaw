@@ -1038,8 +1038,7 @@ std::vector<doc::DevicePtr> device_chain::pathDevices(const doc::Project& p, con
 std::unique_ptr<FrameBase> device_chain::makeFrame(DeviceChainView::Impl& impl, ViewContext& ctx, const doc::Device& d) {
   // GU.9: a chain of a rack (a set of parallel groups) stands for the rack: its frame.
   if (doc::isGroupDevice(d))
-    if (const doc::DeviceLoc l = doc::findDevice(impl.doc(), d.id); l.track != nullptr && doc::rackOfChain(impl.doc(), *l.track, d.id))
-      return makeRackFrame(impl, ctx, d);
+    if (ctx.rackOfChain(d.id) != nullptr) return makeRackFrame(impl, ctx, d);
   if (doc::isGroupDevice(d)) return makeGroupFrame(impl, ctx, d);  // TX.groups
   return std::make_unique<DeviceFrame>(impl, ctx, d, impl.templateFor(d),
                                        DeviceChainView::Impl::templateKey(ctx.deviceLibrary(), d));
@@ -1199,7 +1198,7 @@ void DeviceChainView::sync(bool force) {
   m.mainPath = std::move(path);
   m.rackHeld.clear();  // GU.9: the track-level racks' blocks (inFreeRack)
   if (t != nullptr)
-    for (const doc::RackInfo& r : doc::findRacks(*ctx_.doc(), *t)) {
+    for (const doc::RackInfo& r : ctx_.racks(t->id)) {
       if (r.parent.valid()) continue;
       for (const doc::RackChain& c : r.chains) m.rackHeld.insert(c.id.value);
       for (const doc::RackMacro& mc : r.macros)
@@ -1238,6 +1237,19 @@ void DeviceChainView::onStore(const doc::StoreEvent& e) {
   // shows one. It ran the whole sync — the content laid out again, the free rack and the scrollbars repainted.
   if (e.kind != doc::StoreEventKind::Reset && FrameBase::notInDevicePanels(c) && wantedTrack() == track_) return;
   if (m.midiOverlay != nullptr) m.midiOverlay->markDirty();  // VP.9: a mapping changed (its pill)
+  // AQ.6: cables' depths (a drag: 60 steps a second) or automation points alone: no block of the chain, no panel, port or
+  // free block is another; the rings follow the depths (a rack its macros' ranges), the marks the lanes. The panels
+  // compare their own controls (their frames listen themselves). It ran the whole sync.
+  const bool depthsOnly = c.flags == doc::kChangeParam && !c.params.empty() &&
+                          std::all_of(c.params.begin(), c.params.end(), [](const doc::ParamRef& r) { return r.kind == doc::ParamKind::WireAmount; });
+  if (e.kind != doc::StoreEventKind::Reset && (depthsOnly || c.flags == doc::kChangeAutomation) && wantedTrack() == track_) {
+    for (size_t i = 0; i < m.frames.size(); ++i)
+      if (m.frames[i]->derived()) m.frames[i]->update(*m.shown[i]);
+    m.shownFrom = e.after;  // (the same devices)
+    if (depthsOnly) refreshRings();
+    else refreshAutomation();
+    return;
+  }
   const bool deviceParamsOnly =
       e.kind != doc::StoreEventKind::Reset && c.paramOnly() && !c.params.empty() &&
       std::all_of(c.params.begin(), c.params.end(), [](const doc::ParamRef& r) { return r.kind == doc::ParamKind::DeviceParam; });
@@ -1767,6 +1779,12 @@ panel::PanelHost* DeviceChainView::controlHost(doc::DeviceId device, std::string
 }
 
 void DeviceChainView::paint(ui::PaintContext& ctx) {
+  // AQ.6: shown again, or panels laid out since (Impl::panelsLate).
+  if (impl_->ringTimer == 0 && ringsWanted()) impl_->ringTimer = requestReadoutTimer();
+  if (impl_->panelsLate == 1) {
+    impl_->panelsLate = 2;
+    requestFrame();
+  }
   const ui::Theme* t = ctx.res.theme;
   if (!t) return;
   paint::box(ctx.dl, rect(), 0.0f, t->surface.panel, 0);
@@ -2271,17 +2289,14 @@ void DeviceChainView::refreshRings() {
   m.ringUnits.clear();
   m.ringByDevice.clear();
   m.mappedByDevice.clear();
-  // SW.6 (SW-A-19): only a wire into one of the shown track's devices can reach a frame. One index of that track's
-  // devices (a group's members are in its list) replaces a project-wide findDevice per wire and per group level, and the
-  // other tracks' wires are skipped at a lookup each (was O(wires × devices) per sync, poll and knob-drag step).
-  std::unordered_map<uint32_t, const doc::Device*> local;
-  if (const doc::Track* t = m.track()) {
-    local.reserve(t->devices.size());
-    for (const doc::DevicePtr& d : t->devices) local.emplace(d->id.value, d.get());
-  }
+  // SW.6 (SW-A-19): only a wire into one of the shown track's devices can reach a frame. The index of that track's
+  // devices (Impl::devIx; a group's members are in its list) replaces a project-wide findDevice per wire and per group
+  // level, and the other tracks' wires are skipped at a lookup each (was O(wires × devices) per sync and drag step).
+  const bool shownTrack = m.track() != nullptr;
+  if (shownTrack) (void)m.devIx({});  // (made for this document)
   auto localDevice = [&](doc::DeviceId id) -> const doc::Device* {
-    const auto it = local.find(id.value);
-    return it != local.end() ? it->second : nullptr;
+    const auto it = m.ix.find(id.value);
+    return it != m.ix.end() ? it->second.device : nullptr;
   };
   auto frameFor = [&](doc::DeviceId id) -> device_chain::FrameBase* {  // Impl::frameFor over the index
     if (device_chain::FrameBase* f = m.frameOf(id)) return f;
@@ -2296,12 +2311,17 @@ void DeviceChainView::refreshRings() {
   auto fromMacro = [&](const doc::Wire& w) {
     if (!w.depth() || w.fromNoteSource()) return false;
     const doc::Device* src = localDevice(w.from);
-    if (src == nullptr) src = doc::findDevice(p, w.from).device;
+    if (src == nullptr) src = ctx_.findDevice(w.from).device;
     return src != nullptr && doc::isValueDevice(*src) && src->setting(doc::kMacroSetting) != nullptr;
   };
-  if (!local.empty())
+  const doc::DeviceLibrary* lib = ctx_.deviceLibrary();
+  if (shownTrack)
     for (const doc::Wire& w : doc::wiresOf(p)) {
-      if (!local.contains(w.to.value)) continue;  // another track's (or the mixer's)
+      const doc::Device* to = localDevice(w.to);
+      if (to == nullptr) continue;  // another track's (or the mixer's)
+      // AQ.6: a cable into a module's input drives no control: no ring, no tap. (A stock Reverb is 700 of them: the poll
+      // looked each up 60 times a second to find nothing.)
+      if (!drivesControl(lib, to, w.param)) continue;
       const bool macro = fromMacro(w);
       // T4.8: the controls a macro drives (resolved in applyRings).
       if (macro && !w.toMixer() && !w.param.empty()) m.mappedByDevice[w.to.value].push_back(w.param);
@@ -2327,6 +2347,11 @@ void DeviceChainView::refreshRings() {
     }
   m.ringSweeps.resize(m.ringTargets.size());
   applyRings();
+  if (!shownNow(*this)) m.panelsLate = 1;
+  std::vector<panel::PanelHost*> hs;
+  for (const auto& [id, f] : m.all) f->hosts(hs);
+  for (const panel::PanelHost* h : hs)
+    if (h->rect().empty()) m.panelsLate = 1;
 }
 
 void DeviceChainView::applyRings() {
@@ -2397,10 +2422,8 @@ void DeviceChainView::applyRings() {
       return false;
     });
   }
-  for (panel::PanelHost* h : moved) h->notifyChanged();
-  // Poll while a modulated knob is shown and the source runs (and once after it stops: the rings fall still).
-  ModulationSource* src = ctx_.modulationSource();
-  const bool want = src != nullptr && !m.ringTargets.empty() && (src->modulationLive() || m.ringsLit);
+  for (panel::PanelHost* h : moved) h->notifyModulated();
+  const bool want = ringsWanted();
   if (want && m.ringTimer == 0) m.ringTimer = requestReadoutTimer();
   if (!want && m.ringTimer != 0) {
     cancelTimer(m.ringTimer);
@@ -2408,7 +2431,20 @@ void DeviceChainView::applyRings() {
   }
 }
 
-void DeviceChainView::onFrame(double) { impl_->retiredFrames.clear(); }  // no handler of a retired frame runs now
+// Poll while a modulated knob is shown and the source runs (and once after it stops: the rings fall still). AQ.6: not
+// while the view is hidden (the clip view in its place, the detail pane closed): the next paint looks again.
+bool DeviceChainView::ringsWanted() const {
+  ModulationSource* src = ctx_.modulationSource();
+  return src != nullptr && !impl_->ringTargets.empty() && shownNow(*this) && (src->modulationLive() || impl_->ringsLit);
+}
+
+void DeviceChainView::onFrame(double) {
+  impl_->retiredFrames.clear();  // no handler of a retired frame runs now
+  if (impl_->panelsLate != 2) return;
+  impl_->panelsLate = 0;
+  applyRings();
+  applyAutomation();
+}
 
 // ---- BR.I: the Device view's height -----------------------------------------------------------------------------------
 
@@ -2541,7 +2577,7 @@ void DeviceChainView::applyAutomation() {
 void DeviceChainView::pollRings() {
   Impl& m = *impl_;
   ModulationSource* src = ctx_.modulationSource();
-  if (src == nullptr || m.ringTargets.empty()) return;
+  if (src == nullptr || m.ringTargets.empty() || !shownNow(*this)) return;
   src->readModulation(m.ringTargets, m.ringSweeps);
   m.ringsLit = false;
   for (const ModSweep& s : m.ringSweeps) m.ringsLit = m.ringsLit || s.up > 0.0f || s.down > 0.0f;

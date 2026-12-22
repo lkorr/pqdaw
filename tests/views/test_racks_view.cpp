@@ -577,3 +577,35 @@ TEST_CASE("render: audio-rack and instrument-rack match the golden images") {
     MESSAGE(scene << ": " << pq::ui::test::describe(d));
   }
 }
+
+// AQ.6: a depth step skips the Device view's sync; a rack's frame is derived from the cables' depths all the same (a
+// macro's mapping is one).
+TEST_CASE("rack view (AQ.6): a mapping's range changed by its cable's depth shows on the mapped knob at once") {
+  Ui u;
+  DeviceChainView& v = u.view();
+  const doc::DeviceId wt =
+      u.run(doc::ops::addToChain(*u.ctx.doc(), u.ctx.store().ids(), u.rackOf(u.rack).chains[0].id, "meta:wavetable", doc::DeviceKind::AudioEffect))
+          .devices.at(0);
+  u.run(doc::ops::mapMacro(*u.ctx.doc(), u.ctx.store().ids(), u.rack, 0, wt, "position", 0.0));
+  u.run(doc::ops::setMacroValue(*u.ctx.doc(), u.rack, 0, doc::kMacroMax));
+  u.d.advance(0.05);  // (the new panel, laid out by the first frame, takes its ring at the next)
+  panel::BlockFrame* panel = v.panelOf(wt);
+  REQUIRE(panel != nullptr);
+  const doc::Binding position = doc::controlBinding(wt, "position");
+  const auto check = [&] {
+    const doc::RackInfo r = u.rackOf(u.rack);
+    REQUIRE(r.mappings.size() == 1);
+    const ui::ModulationRing* ring = panel->target().modulation(position);
+    REQUIRE(ring != nullptr);
+    CHECK(ring->lo == doctest::Approx(std::min(r.mappings[0].min, r.mappings[0].max)).epsilon(1e-6));
+    CHECK(ring->hi == doctest::Approx(std::max(r.mappings[0].min, r.mappings[0].max)).epsilon(1e-6));
+    CHECK(panel->target().position(position) == doctest::Approx(r.mappings[0].max).epsilon(1e-6));  // (the macro at its top)
+    return r.mappings[0].max;
+  };
+  const double whole = check();
+  u.run(doc::ops::setWireAmount(*u.ctx.doc(), u.rackOf(u.rack).mappings[0].wire, 0.25));
+  const double less = check();
+  CHECK(std::fabs(less - whole) > 0.1);
+  REQUIRE(u.ctx.store().undo());
+  CHECK(check() == doctest::Approx(whole));
+}

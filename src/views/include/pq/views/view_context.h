@@ -90,6 +90,8 @@ class PatchPlayer;  // pq/views/circuit/patch_player.h
 namespace pq::doc {
 class DeviceLibrary;  // pq/document/devices.h
 struct LoweredProject;  // pq/document/lower.h
+struct RackInfo;        // pq/document/racks.h
+struct VoiceContexts;   // pq/document/instrument_groups.h
 }  // namespace pq::doc
 namespace pq::views {
 
@@ -329,6 +331,19 @@ public:
   // face, a cable end), each a walk of every device of the project: after a few lookups on one document the context
   // indexes it (one walk; kept until the document changes).
   doc::DeviceLoc findDevice(doc::DeviceId id) const;
+  // AQ.6: a serial that moves when the cables' ENDS do (doc::sameWireEnds: one made, removed, plugged elsewhere, its law
+  // switched), not at each step of a depth drag: what a view derives from the ends alone is redone only then. From 1.
+  uint64_t wireEnds() const;
+  // Whether a cable goes into (device, param) — a control or an input, a macro's mapping too (a mixer's or a main port's
+  // cable names none): one index per wireEnds() for every panel (each made its own: 5,000 names copied and sorted per
+  // panel at each step of a drag).
+  bool wireInto(doc::DeviceId device, std::string_view param) const;
+  // AQ.6: doc::isInstrumentGroup / doc::findRacks / doc::rackOfChain (null: `d` is no rack's chain) on the current document,
+  // worked out once for every view that asks: each answer walks the project, and the Device view asked per frame, sync
+  // and paint (16 – 30 ms a step of a depth drag on a track of 2,000 devices). Valid until the document changes.
+  bool isInstrumentGroup(doc::DeviceId d) const;
+  const std::vector<doc::RackInfo>& racks(doc::TrackId track) const;
+  const doc::RackInfo* rackOfChain(doc::DeviceId d) const;
 
   // Document change notifications (StoreEvent: Dispatch / Undo / Redo / Gesture* / Reset). The context's own
   // listener runs first, so dirty() and the transport loop are current when views are called.
@@ -997,7 +1012,7 @@ public:
   std::vector<doc::ops::RecordedAutomation> takeRecordedAutomation(std::optional<Ticks> end = std::nullopt);
   // The thinning tolerance of a recorded parameter (its unit): 0.1 dB, pan 0.005, cents 0.05, reference 0.01 Hz, a
   // device / wire param 0.2 % of its range, 0 for the activator (exact steps).
-  static double recordTolerance(const doc::Project& p, const doc::ParamRef& r, const doc::DeviceLibrary* lib) noexcept;
+  static double recordTolerance(const doc::Project& p, const doc::ParamRef& r) noexcept;
 
   // T4.18: "Show Automation" (a knob's context menu): asks the arrangement to show `p`'s lane under `track` (the
   // device's track). Notifies kShowAutomation; the arrangement takes the request (takeShowAutomation) and shows it.
@@ -1240,6 +1255,12 @@ private:
   mutable std::weak_ptr<const doc::Project> deviceIndexOf_;
   mutable uint32_t deviceLookups_ = 0;
   mutable std::vector<std::pair<uint32_t, doc::DeviceLoc>> deviceIndex_;  // sorted by id (the first of an id)
+  mutable doc::Snapshot wireEndsOf_;  // AQ.6 (wireEnds): the document compared last (held: the next is compared with it)
+  mutable uint64_t wireEnds_ = 0, wiresIntoOf_ = 0;
+  mutable std::vector<std::pair<uint32_t, std::string>> wiresInto_;  // (wireInto) sorted (device, param)
+  struct Derived;  // (isInstrumentGroup, racks)
+  Derived& derived() const;
+  mutable std::unique_ptr<Derived> derived_;
   doc::Snapshot saved_;  // the snapshot last saved or loaded (dirty() compares pointers)
   std::string projectDir_;
   std::vector<std::string> lastImportReport_;  // AL.1: the last Ableton import's report lines

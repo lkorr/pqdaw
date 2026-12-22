@@ -144,7 +144,11 @@ private:
 class Heard {
 public:
   // True when what is displayed changed. A null table clears it (the face falls back to its Model).
-  bool update(std::shared_ptr<const dsp::FrameTable> table, uint32_t level, const Bake& live);
+  // AQ.6: what was read at a level is kept while the table and the controls last, so a note that crosses a level (one
+  // every six semitones) or a pause (level 0) finds it again, under the key it had. `baked`: the table was built with a
+  // shape (fold, warp …), so each level is a rendering of its own. Without one, and with no live control, levels differ
+  // only in how many harmonics they keep, and all that keep the thumbnails' (kPoints / 2 − 1) share theirs.
+  bool update(std::shared_ptr<const dsp::FrameTable> table, uint32_t level, const Bake& live, bool baked = true);
   bool active() const noexcept { return table_ != nullptr; }
   const dsp::FrameTable* table() const noexcept { return table_.get(); }
   uint32_t level() const noexcept { return level_; }
@@ -154,9 +158,20 @@ public:
   void blended(float u, std::span<float> out) const;  // thumbnails blended as the reader blends frames
   void sounding(float u, std::span<float> out);              // kSoundPoints + 1 values
   float soundAt(float u, float phase);
-  uint64_t key() const noexcept { return key_; }
+  uint64_t key() const noexcept { return table_ ? at_[thumbLevel_].key : 0; }       // the thumbnails'
+  uint64_t soundKey() const noexcept { return table_ ? at_[level_].key : 0; }       // the sounding frame's
 
 private:
+  struct AtLevel {  // AQ.6: what was read at one level
+    uint64_t key = 0;                         // 0: nothing yet for this table and these controls
+    float gain = -1.0f;                       // < 0: not computed yet
+    std::vector<float> thumbs;                // frames × (kPoints + 1), each read when first asked for
+    std::vector<uint8_t> thumbDone;
+    std::vector<std::vector<float>> sharp;    // per frame, empty until asked for
+    float liveU = -1.0f;                      // live controls: the curve at one position (the controls act on the
+    std::vector<float> liveCurve;             // blended read)
+  };
+  void open(uint32_t level);
   double readAt(double u, double phase, uint32_t level) const noexcept;  // the read at u, live controls applied
   // BR.AM: a modulated control moves every frame, and each move reshaped every displayed frame (the stack's 64, the
   // sounding one) with the shared formulas per read — 2 exp / sin per point, the value stage's constants recomputed per
@@ -169,35 +184,26 @@ private:
     double mix = 0.0;
   };
   const TapGrid& tapGrid(uint32_t n) const;
-  void reads(double u, std::span<double> out) const;  // out.size() phases i / n of one cycle at u (readAt's values)
-  void curveAt(double u, std::span<float> out) const;  // the curve at u: 2048 reads at the level, smoothed
+  void reads(double u, uint32_t level, std::span<double> out) const;  // out.size() phases i / n of one cycle at u (readAt's values)
+  void curveAt(double u, std::span<float> out) const;  // the curve at u: 2048 reads at the heard level, smoothed
   bool liveActive() const noexcept {
     return live_.fold != 0.0f || live_.warp != 0.0f || live_.sync != 0.0f || live_.pd != 0.0f || live_.drive != 0.0f ||
            live_.bias != 0.0f;  // WT.6: the bias acts alone
   }
   std::span<const float> sharp(uint32_t frame);
   std::shared_ptr<const dsp::FrameTable> table_;
-  uint32_t level_ = 0;
+  uint32_t level_ = 0, thumbLevel_ = 0;  // the heard level; the one whose thumbnails are shown
   Bake live_{};
   dsp::Shaping liveShaping_{};    // BR.AM: live_'s controls and value stage, once per update (not per read)
   dsp::ValueShape liveValue_{};
   uint32_t frames_ = 1;
-  mutable std::vector<float> thumbs_;       // frames × (kPoints + 1), each read when first asked for
-  mutable std::vector<uint8_t> thumbDone_;
-  std::vector<std::vector<float>> sharp_;   // per frame, empty until asked for
-  mutable float gain_ = 1.0f;               // < 0: not computed yet
-  uint64_t key_ = 0;
-  mutable std::vector<double> buf_, re_, im_;  // scratch
-  mutable std::vector<float> raw_;          // BR.AM: frames × (rawN_ + 3) (one guard before, two after: the cubic)
-  mutable std::vector<uint8_t> rawDone_;
+  mutable std::vector<AtLevel> at_;         // by level
+  mutable std::vector<double> buf_, re_;    // scratch
   mutable TapGrid grids_[2];                // the thumbnails' reads, a full cycle's
   mutable std::unique_ptr<dsp::RealFft> fft_[2];  // their transforms (made when first needed)
   mutable std::unique_ptr<dsp::RealFft> inv_[2];  // SW.P4: the inverse transforms (thumbnail / full-frame points)
   mutable std::vector<float> xf_, fre_, fim_, sigma_[2];
-  void smooth(std::span<const double> x, std::span<float> out) const;
-  uint32_t rawN_ = 0;
-  float liveU_ = -1.0f;                     // live controls: the curve at one position (the controls act on the
-  std::vector<float> liveCurve_;            // blended read)
+  void smooth(std::span<const double> x, uint32_t level, std::span<float> out) const;
 };
 
 }  // namespace pq::views::wt

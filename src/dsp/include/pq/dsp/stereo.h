@@ -13,8 +13,7 @@
 //             single frame's ratio is ~1 whatever the input
 //   width     1 − coherence, eased on coherenceMs, damped while the position moves (PQ: moving content keeps its shape)
 //   monoDb    10 log10((avg|L|² + avg|R|² + 2 Re avg L·conj(R)) / (avg|L|² + avg|R|²)): what the band gains (+3 dB:
-//             identical channels) or loses (→ −∞: R = −L) summed to mono; not gated by coherence
-//   phaseDeg  the angle of the averaged cross-spectrum L·conj(R): φL − φR (positive: L leads)
+//             identical channels) or loses (→ −∞: R = −L) summed to mono; not gated by coherence (parts: kStereoMono)
 // and optionally (parts):
 //   Glow       a points × kHeatCols grid where the tracked position ± width deposits its level (heat attack / decay)
 //   Particles  PQ's heat-map tracker on its own SHORT window (`peakFft`): prominent spectral peaks (9 dB over their
@@ -40,7 +39,7 @@ namespace pq::dsp {
 class RealFft;
 
 enum class SpecWindow : uint8_t { Hann, Kaiser };
-inline constexpr uint32_t kStereoGlow = 1u, kStereoParticles = 2u, kStereoAfterglow = 4u;
+inline constexpr uint32_t kStereoGlow = 1u, kStereoParticles = 2u, kStereoAfterglow = 4u, kStereoMono = 8u;
 
 struct CrossSpectrumConfig {
   double sampleRate = 48000.0;
@@ -61,7 +60,8 @@ struct CrossSpectrumConfig {
 };
 
 struct StereoPoint {
-  float hz = 0.0f, db = -140.0f, pos = 0.0f, width = 0.0f, coherence = 0.0f, monoDb = 0.0f, phaseDeg = 0.0f;
+  float hz = 0.0f, db = -140.0f, pos = 0.0f, width = 0.0f, coherence = 0.0f;
+  float monoDb = 0.0f;                                       // kStereoMono
   float glowPos = 0.0f, glowWidth = 0.0f, glowLevel = 0.0f;  // Afterglow
 };
 
@@ -99,6 +99,7 @@ private:
   void frame() noexcept;
   void track(float hopSec) noexcept;
   void window(uint32_t n, std::vector<float>& w, float& sum, float& enbw) const;
+  void newest(int ch, uint32_t n, const float* w) noexcept;  // in_ = the channel's newest n samples · w
 
   CrossSpectrumConfig cfg_;
   FreqAxis axis_;

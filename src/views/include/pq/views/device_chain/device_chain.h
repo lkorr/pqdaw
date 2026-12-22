@@ -289,6 +289,7 @@ public:
   // SW.6: the rings from the targets refreshRings found (the sweeps, the knobs' positions): a poll, a param-only edit.
   void applyRings();
   bool ringsPolling() const noexcept;
+  bool ringsWanted() const;  // AQ.6: whether the poll should run now
   // Reads the sweeps once and updates the rings (the 30 Hz timer's work; tests and scenes call it directly).
   void pollRings();
   // T4.18: automated params (Live): their knobs show the envelope's value at the playhead (moving with it while the

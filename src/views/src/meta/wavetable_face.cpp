@@ -143,9 +143,17 @@ constexpr float kMarkTipX = 174.5f, kMarkBaseX = 168.5f, kMarkHalfH = 3.2f;
 constexpr float kGapX = 192.0f;
 // phase slider (below the display)
 constexpr float kPhaseY = 182.0f, kPhaseHalfH = 2.0f;
+// AQ.6: the live layer's parts, each with all it draws (paintLive leaves out those outside the clip). The display's own
+// ends where the harmonic rows' section begins; kDispLive is what a moving voice changes of it (its glow is clipped to it).
+constexpr Rect kHarmRows{kHarmX0 - 1.0f, kAmpY0 - 1.0f, kHarmX1 + 1.0f, kScrollY + kScrollHalfH + 1.0f};
+constexpr Rect kPosColumn{kMarkBaseX - 7.0f, kDisp.y0 - 6.0f, kGapX + 5.0f, kDisp.y1 + 6.0f};
+constexpr Rect kPhaseRow{kDisp.x0 - 4.0f, kPhaseY - 7.0f, kDisp.x1 + 4.0f, kPhaseY + 7.0f};
+constexpr Rect kDispPart{kDisp.x0 - 10.0f, kDisp.y0, kDisp.x1 + 10.0f, kDisp.y1 + 10.0f};
+constexpr Rect kDispLive{kDisp.x0 - 10.0f, kDisp.y0 - 2.0f, kDisp.x1 + 10.0f, kDisp.y1 + 10.0f};
 // knobs
 constexpr float kKnobY = 212.0f, kKnobR = 12.0f, kKnobTrackW = 3.5f;
 constexpr float kKnobX[3] = {38.0f, 89.0f, 140.0f};
+constexpr float kKnobReach = kKnobR + kKnobTrackW * 0.5f + 3.0f;  // all a knob draws (its pointer's end) is this near its centre
 constexpr float kKnobA0 = 135.0f, kKnobSweep = 270.0f;
 constexpr float kGlyphY = 233.0f;
 constexpr float kKnob2Y = 256.0f, kCaptionY = 276.5f;  // WT.6: the second knob row (pd / drive / bias), its captions
@@ -488,13 +496,21 @@ public:
     followHeard();  // TMM.16 (also on every voice poll: a new table wakes the face like a record)
     const ui::Theme& th = *env.theme;
     const double now = clockNow();
-    paintCells(p, th);
-    paintHarmonicLive(p, th);
-    paintSliders(p, env);
+    // AQ.6: only the parts that meet the clip (each rect holds all its part draws). A panel shows the face as five
+    // sections, each painting it under its own clip, and a sounding note damages the display alone: every section used to
+    // draw the whole face, four times a frame, ten times under modulation (the ghosts).
+    if (!env.ghost) {  // (nothing modulation moves: a ghost pass drew them twice)
+      paintCells(p, th);
+      if (p.meetsClip(kHarmRows)) paintHarmonicLive(p, th);
+    }
+    if (p.meetsClip(kPosColumn)) paintPosition(p, env);
+    if (p.meetsClip(kPhaseRow)) paintPhase(p, env);
     paintKnobs(p, env);
-    if (tool_ != wt::Tool::None) paintDrawMode(p, th);
-    else paintDisplay(p, env, now);
-    paintOutputLead(p, env);
+    if (p.meetsClip(kDispPart) || p.meetsClip(kPhaseRow)) {  // (the voices' ticks are on the phase row)
+      if (tool_ != wt::Tool::None) paintDrawMode(p, th);
+      else paintDisplay(p, env, now);
+    }
+    if (!env.ghost) paintOutputLead(p, env);
     // The selection / hover ring.
     const Rgba ring = env.selected ? th.circuit.selected : (env.hovered && hovered_ == kFrame ? th.circuit.hover : 0);
     outline(p, 0.75f, env.selected ? 1.75f : 1.25f, ring);
@@ -502,10 +518,32 @@ public:
     ghostPass_ = false;
   }
 
+  // What the voices move: the display (their glow is clipped to it) and their ticks on the phase row. (The cells, Print
+  // and the oversampling among them, change with the document or the pointer: the host repaints the face then.)
   void liveRects(std::vector<Rect>& out) const override {
-    out.push_back({kDisp.x0 - 10.0f, kDisp.y0 - 10.0f, kDisp.x1 + 10.0f, kDisp.y1 + 10.0f});
-    out.push_back({kDisp.x0 - 4.0f, kPhaseY - 7.0f, kDisp.x1 + 4.0f, kPhaseY + 7.0f});
-    out.push_back({kPrintCell.x0 - 1.0f, kPrintCell.y0 - 1.0f, kOsCell.x1 + 1.0f, kOsCell.y1 + 1.0f});  // WT.4: the stack (lit states)
+    out.push_back(kDispLive);
+    out.push_back(kPhaseRow);
+  }
+  void sectionLiveRects(std::vector<Rect>& out) const override {
+    liveRects(out);
+    if (typing_) out.push_back(kNameCell);  // WT.7: the name's caret
+  }
+
+  // AQ.6: a ghost is the display's (its curve follows every param) and the moved control's own.
+  void ghostParts(std::vector<Rect>& out) const override {
+    bool any = false;
+    for (size_t i = 0; i < type().params.size(); ++i) {
+      if (!target().ghostPosition(i)) continue;
+      any = true;
+      if (i >= static_cast<size_t>(kFoldPart) && i <= static_cast<size_t>(kBiasPart)) {
+        // (a knob's travel leaves the quarter under it free: the warp modes' cells there are another section's)
+        const Vec2 c = knobCentre(static_cast<int32_t>(i));
+        out.push_back({c.x - kKnobReach, c.y - kKnobReach, c.x + kKnobReach, c.y + kKnobReach * 0.75f});
+      } else if (const std::optional<Rect> r = paramRect(i)) {
+        out.push_back({r->x0 - 3.0f, r->y0 - 3.0f, r->x1 + 3.0f, r->y1 + 3.0f});
+      }
+    }
+    if (any) out.push_back(kDispPart);
   }
 
   bool animating() const noexcept override { return voiceCount_ > 0 || !shown_.empty(); }
@@ -866,20 +904,27 @@ private:
     if (liveBits & meta::kWtLiveDrive) live.drive = static_cast<float>(param(meta::kWtDrive));
     if (liveBits & meta::kWtLiveBias) live.bias = static_cast<float>(param(meta::kWtBias));
     live.warpMode = live.warp != 0.0f ? static_cast<uint32_t>(std::clamp(std::round(target().setting(meta::kWtWarpMode)), 0.0, 2.0)) : 0u;
-    (void)heard.update(std::move(h.table), level, live);
+    // AQ.6: whether a control is in the table itself (each of its levels then has its own shape).
+    static constexpr std::pair<uint8_t, uint32_t> kShapes[] = {{meta::kWtLiveFold, meta::kWtFold}, {meta::kWtLiveWarp, meta::kWtWarp},
+                                                             {meta::kWtLiveSync, meta::kWtSync}, {meta::kWtLivePd, meta::kWtPd},
+                                                             {meta::kWtLiveDrive, meta::kWtDrive}, {meta::kWtLiveBias, meta::kWtBias}};
+    const bool baked = std::any_of(std::begin(kShapes), std::end(kShapes),
+                                   [&](const auto& c) { return (liveBits & c.first) == 0 && param(c.second) != 0.0; });
+    (void)heard.update(std::move(h.table), level, live, baked);
   }
   uint32_t dispFrames() const noexcept { return hd().active() ? hd().frames() : model_.frames(); }
   std::span<const float> dispFrame(uint32_t d) const { return hd().active() ? hd().frame(d) : model_.frame(d); }
   float dispGain() const { return heard_.active() ? heard_.gain() : model_.gain(); }  // (the ghost too: the solid's)
-  uint64_t dispKey() const noexcept { return hd().active() ? hd().key() : model_.key(); }
+  uint64_t dispKey() const noexcept { return hd().active() ? hd().key() : model_.key(); }            // the stack's
+  uint64_t dispSoundKey() const noexcept { return hd().active() ? hd().soundKey() : model_.key(); }  // the sounding frame's
   void dispSounding(float u, std::span<float> out) const {
     if (hd().active()) hd().sounding(u, out);
     else model_.sounding(u, out);
   }
   // TMM.13-fix2 (MM review H5): sound_ = the sounding frame at u, recomputed only when u or what is displayed changed
-  // (dispKey): a repaint that only moves the face (a pan) no longer interpolates 1025 samples per face.
+  // (dispSoundKey): a repaint that only moves the face (a pan) no longer interpolates 1025 samples per face.
   void soundingAt(float u) {
-    const uint64_t key = dispKey();
+    const uint64_t key = dispSoundKey();
     if (soundValid_ && soundU_ == u && soundKey_ == key) return;
     dispSounding(u, sound_);
     soundValid_ = true;
@@ -1150,20 +1195,27 @@ private:
   }
 
   void paintCells(ui::FacePainter& p, const ui::Theme& th) {
+    // The top row (modes, tools, the table selector), the button stack, the warp modes.
+    const bool row = p.meetsClip({kModeX0 - 1.0f, kRowY0 - 1.0f, kSaveCell.x1 + 1.0f, kRowY1 + 1.0f});
+    const bool stack = p.meetsClip({kPrintCell.x0 - 1.0f, kPrintCell.y0 - 1.0f, kOsCell.x1 + 1.0f, kOsCell.y1 + 1.0f});
+    const bool warps = p.meetsClip({warpCell(0).x0 - 1.0f, kWarpCellY0 - 1.0f, warpCell(2).x1 + 1.0f, kWarpCellY1 + 1.0f});
+    if (!row && !stack && !warps) return;
     const Rgba lit = ui::mulAlpha(th.face.on, 0.22f);
     auto cell = [&](const Rect& r, bool on, int32_t part, Glyph g, float hw, float hh) {
       const bool hov = hovered_ == part;
       p.roundedRect(r, 3.0f, on ? lit : (hov ? th.face.hover : 0));
       glyphs_.draw(p, g, centreOf(r), hw, hh, 1.1f, on ? th.face.on : (hov ? th.face.handle : 0));
     };
-    const bool shape = target().setting(meta::kWtMode) >= 0.5;
-    cell(modeCell(0), !shape, kModePhase, Glyph::PhaseMode, 4.0f, 3.5f);
-    cell(modeCell(1), shape, kModeShape, Glyph::ShapeMode, 4.0f, 3.5f);
-    cell(kPrevCell, false, kPrevPart, Glyph::Prev, 2.4f, 3.2f);  // WT.7: the selector's arrows
-    cell(kNextCell, false, kNextPart, Glyph::Next, 2.4f, 3.2f);
-    static constexpr Glyph kTools[kToolCount] = {Glyph::Pencil, Glyph::Line, Glyph::Curve, Glyph::Nodes};
-    for (uint32_t i = 0; i < kToolCount; ++i)
-      cell(toolCell(i), static_cast<uint32_t>(tool_) == i + 1, kTool0 + static_cast<int32_t>(i), kTools[i], 3.6f, 3.6f);
+    if (row) {
+      const bool shape = target().setting(meta::kWtMode) >= 0.5;
+      cell(modeCell(0), !shape, kModePhase, Glyph::PhaseMode, 4.0f, 3.5f);
+      cell(modeCell(1), shape, kModeShape, Glyph::ShapeMode, 4.0f, 3.5f);
+      cell(kPrevCell, false, kPrevPart, Glyph::Prev, 2.4f, 3.2f);  // WT.7: the selector's arrows
+      cell(kNextCell, false, kNextPart, Glyph::Next, 2.4f, 3.2f);
+      static constexpr Glyph kTools[kToolCount] = {Glyph::Pencil, Glyph::Line, Glyph::Curve, Glyph::Nodes};
+      for (uint32_t i = 0; i < kToolCount; ++i)
+        cell(toolCell(i), static_cast<uint32_t>(tool_) == i + 1, kTool0 + static_cast<int32_t>(i), kTools[i], 3.6f, 3.6f);
+    }
     // WT.4: the button stack — an outline (brighter when hovered), the body inside, lit when on; the label's size
     // fitted to the button (never clipped), `extra` units beside it left for a glyph. Returns the label's right end.
     // The labels' widths are measured once per scale (a live layer: no text shaping per paint for them).
@@ -1187,13 +1239,17 @@ private:
       p.textAligned({x0, c.y}, kLabels[label], px, on ? th.face.on : th.face.handle, 0.0f);
       return Vec2{x0 + tw, c.y};
     };
-    (void)button(kPrintCell, kPrintPart, false, 0, 0.0f);
-    (void)button(kSaveCell, kSavePart, typing_, 6, 0.0f);  // WT.7: lit while its name is typed
-    paintName(p, th);
-    {  // TMM.8-fix: the oversampling setting ("os auto", else the factor)
+    if (row) {
+      (void)button(kSaveCell, kSavePart, typing_, 6, 0.0f);  // WT.7: lit while its name is typed
+      paintName(p, th);
+    }
+    if (stack) {
+      (void)button(kPrintCell, kPrintPart, false, 0, 0.0f);
+      // TMM.8-fix: the oversampling setting ("os auto", else the factor)
       const auto os = static_cast<int32_t>(std::round(target().setting(meta::kWtOversampling)));
       (void)button(kOsCell, kOsPart, os > 0, 1u + static_cast<uint32_t>(std::clamp(os, 0, 4)), 0.0f);
     }
+    if (!warps) return;
     static constexpr Glyph kWarps[3] = {Glyph::Bend, Glyph::Mirror, Glyph::PulseWidth};
     const auto wm = static_cast<int32_t>(std::round(target().setting(meta::kWtWarpMode)));
     for (uint32_t i = 0; i < 3; ++i)
@@ -1428,10 +1484,10 @@ private:
       p.ring(q, 3.8f, 0.8f, sel ? th.face.handle : 0);
     }
   }
-  void paintSliders(ui::FacePainter& p, const FaceEnv& env) {
+  // Position: hover, the value from the bottom, the handle; the keyframe markers; the gap glyphs.
+  void paintPosition(ui::FacePainter& p, const FaceEnv& env) {
     const ui::Theme& th = *env.theme;
     const meta::WavetableData& d = model_.data();
-    // Position: hover, the value from the bottom, the handle; the keyframe markers; the gap glyphs.
     const bool posDriven = driven(env, "position");
     const float pos = travel(kPositionPart);
     p.roundedRect({kPosX - kPosHalfW, kDisp.y0, kPosX + kPosHalfW, kDisp.y1}, kPosHalfW, hovered_ == kPositionPart ? th.face.hover : 0);
@@ -1439,6 +1495,7 @@ private:
                   posDriven ? th.face.valueDriven : th.face.value);
     p.line({kPosX - 5.0f, posY(pos)}, {kPosX + 5.0f, posY(pos)}, drag_ == kPositionPart ? 2.5f : 2.0f,
            posDriven ? th.face.valueDriven : th.face.handle);
+    if (env.ghost) return;
     // Between keyframes (the edited keyframe follows the position): a hollow marker where the first edit makes one.
     {
       const float y = posY(std::clamp(static_cast<float>(param(meta::kWtPosition)), 0.0f, 1.0f));
@@ -1479,7 +1536,11 @@ private:
         p.polyline(in, 0.9f, col);
       }
     }
-    // Phase: hover, the value from the left, the handle; per-voice ticks when the phase input is wired.
+  }
+
+  // Phase: hover, the value from the left, the handle (the per-voice ticks when the phase input is wired: paintVoices).
+  void paintPhase(ui::FacePainter& p, const FaceEnv& env) {
+    const ui::Theme& th = *env.theme;
     const bool phDriven = driven(env, "phase");
     const float ph = travel(kPhasePart);
     p.roundedRect({kDisp.x0, kPhaseY - kPhaseHalfH, kDisp.x1, kPhaseY + kPhaseHalfH}, kPhaseHalfH,
@@ -1516,6 +1577,7 @@ private:
     static constexpr std::string_view kNames[6] = {"fold", "warp", "sync", "pd", "drive", "bias"};
     for (int32_t part = kFoldPart; part <= kBiasPart; ++part) {
       const Vec2 c = knobCentre(part);
+      if (!p.meetsClip({c.x - kKnobReach, c.y - kKnobReach, c.x + kKnobReach, c.y + kKnobReach})) continue;
       const float t = travel(part);
       const bool drv = driven(env, kNames[part - kFoldPart]);
       const Rgba col = drv ? th.face.valueDriven : th.face.value;
@@ -1529,7 +1591,8 @@ private:
     }
     // WT.6: the second row's captions (the first row has its glyphs and the warp-mode switch)
     static constexpr std::string_view kCaptions[3] = {"pd", "drive", "bias"};
-    for (int32_t i = 0; i < 3; ++i) p.text({kKnobX[i], kCaptionY}, kCaptions[i], 7.0f, th.face.handle);
+    if (p.meetsClip({kKnobX[0] - 20.0f, kCaptionY - 5.0f, kKnobX[2] + 20.0f, kCaptionY + 5.0f}))
+      for (int32_t i = 0; i < 3; ++i) p.text({kKnobX[i], kCaptionY}, kCaptions[i], 7.0f, th.face.handle);
   }
 
   void paintOutputLead(ui::FacePainter& p, const FaceEnv& env) {
@@ -1602,6 +1665,10 @@ private:
       line.finish();
       p.polyline(faint_, 1.0f, ui::mulAlpha(th.face.signal, 0.28f * a));
     }
+    // AQ.6: the glow ends at the display's live rect (its top: the well's edge), so that is all a moving voice changes.
+    const ui::FaceTransform& tf = p.transform();
+    p.drawList().pushClip({tf.origin.x + kDispLive.x0 * tf.scale, tf.origin.y + kDispLive.y0 * tf.scale,
+                           tf.origin.x + kDispLive.x1 * tf.scale, tf.origin.y + kDispLive.y1 * tf.scale});
     p.beginGlow();
     // The glow density: every phase sampled during the last displayed frame, faint (where the reads landed). Each
     // sprite is fainter the more there are (∝ 1/n over all voices: n reads spread over a cycle overlap about n·7/150
@@ -1636,6 +1703,7 @@ private:
       p.glow(d, 9.0f, ui::withAlpha(th.face.glow, static_cast<uint32_t>(150.0f * a)));
     }
     p.endGlow();
+    p.drawList().popClip();
     for (const Shown& s : shown_) {
       const float a = alphaOf(s, now);
       const float vu = onCurve(s);
@@ -2163,9 +2231,9 @@ bool WavetableFace::voicesPolled(bool changed) {
   for (const Shown& s : shown_) fading = fading || s.dying || now - s.born < kFade;
   if (shown_.size() > 2 * kMaxVoices) shown_.erase(shown_.begin(), shown_.end() - 2 * kMaxVoices);
   // TMM.16: a new table published (a preview while a drag runs, the full table after), or another level heard.
-  const uint64_t heardBefore = heard_.key();
+  const uint64_t heardBefore = heard_.soundKey();
   followHeard();
-  return changed || fading || heard_.key() != heardBefore;
+  return changed || fading || heard_.soundKey() != heardBefore;
 }
 
 bool WavetableFace::down(const FacePointer& e) {
