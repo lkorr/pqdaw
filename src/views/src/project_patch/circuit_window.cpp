@@ -193,7 +193,7 @@ void CircuitWindows::selectionChanged() {
   if (!t.valid() || t == ctx_.selectedTrack()) return;
   syncing_ = true;
   if (ArrangementView* arr = arrangement()) {
-    arr->selectTrack(t);
+    arr->selectTrack(t, 0, false);  // BR22.C: the keys stay with the circuit (Ctrl+G, Delete act on its selection)
     if (const int32_t row = rowOf(*arr, t); row >= 0) arr->revealRow(row);
   } else {
     ctx_.setSelectedTrack(t);

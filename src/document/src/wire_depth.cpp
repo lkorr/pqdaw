@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "pq/document/instrument_groups.h"
+#include "pq/document/note_devices.h"
 #include "pq/meta/registry.h"
 #include "pq/meta/type.h"
 
@@ -24,19 +25,28 @@ struct Follow {
 
   std::optional<SourceRange> output(DeviceId id, std::string_view port, uint32_t depth);
 
-  // What input `name` of block `id` reads: the one cable into it, followed; none or several: unknown. `control`: whether
-  // that cable comes from a value block (a knob).
+  // What input `name` of block `id` reads: the one cable into it that delivers (BR22.C: not a normal another cable
+  // replaced), followed; none or several: unknown. `control`: whether that cable comes from a value block (a knob).
   std::optional<SourceRange> input(DeviceId id, std::string_view name, uint32_t depth, bool* control = nullptr) {
     const Wire* only = nullptr;
     for (const Wire& w : wiresOf(p)) {
-      if (w.toMixer() || w.toRecordInput() || w.to != id || w.param != name) continue;
+      if (w.toMixer() || w.toRecordInput() || w.to != id || w.param != name || normalOverridden(p, w)) continue;
       if (only != nullptr) return std::nullopt;
       only = &w;
     }
-    if (only == nullptr || only->fromNoteSource() || only->fromMixerOut() || !only->raw()) return std::nullopt;
+    if (only == nullptr || only->fromMixerOut() || !only->raw()) return std::nullopt;
+    if (only->fromNoteSource()) return note(*only);
     if (control != nullptr)
       if (const Device* s = findDevice(p, only->from).device) *control = isValueDevice(*s);
     return output(only->from, only->port, depth + 1);
+  }
+
+  // BR22.C: a note cable into a signal input: its output's range; the notes themselves are read there as their Hz.
+  static std::optional<SourceRange> note(const Wire& w) {
+    if (w.port.empty()) return pitchRange();
+    const NoteOutput* o = findNoteOutput(w.port);
+    if (o == nullptr) return std::nullopt;
+    return o->pitch ? pitchRange() : SourceRange{0.0, 1.0};
   }
 
   // What a BOUND input `name` of block `id` (a clip's lo / hi) can be: a value block's curve range as it is (a constant:
@@ -111,7 +121,20 @@ std::optional<SourceRange> Follow::output(DeviceId id, std::string_view port, ui
   }
   if (isGroupDevice(*d)) {
     // Its In terminal: whatever reaches the group — BR.AL: an instrument group's is the note (a knob reads its Hz).
-    if (port == kGroupInPort) return depth == 0 && isInstrumentGroup(p, id) ? std::optional(pitchRange()) : std::nullopt;
+    // BR22.C: any other group's (a VCA's): what its one main cable brings, so the note's Hz through it is still a pitch.
+    if (port == kGroupInPort) {
+      if (depth == 0 && isInstrumentGroup(p, id)) return pitchRange();
+      const Wire* only = nullptr;
+      for (const Wire& w : wiresOf(p)) {
+        if (w.toMixer() || w.toRecordInput() || w.to != id || !(w.param == kMainPort || w.param == "x") || normalOverridden(p, w)) continue;
+        if (only != nullptr) return std::nullopt;
+        only = &w;
+      }
+      if (only == nullptr || only->fromMixerOut() || !only->raw()) return std::nullopt;
+      if (only->fromNoteSource()) return note(*only);
+      if (const Device* s = findDevice(p, only->from).device; s != nullptr && isNoteDevice(*s)) return pitchRange();
+      return output(only->from, only->port, depth + 1);
+    }
     // Its main output is what reaches its Out terminal: followed when exactly one cable does.
     const Wire* only = nullptr;
     for (const Wire& w : wiresOf(p)) {

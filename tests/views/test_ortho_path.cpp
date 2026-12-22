@@ -145,12 +145,18 @@ TEST_CASE("ortho: a target behind is a 5-segment feedback path — out, down, ba
   CHECK(orthoPath(gap, {}).p[2].y == doctest::Approx(170.0f));
 }
 
-TEST_CASE("ortho: a Z turns into an S when the target comes too close behind — each keeps its own offset") {
+TEST_CASE("ortho: a Z turns into an S when the target is no longer ahead — each keeps its own offset") {
   const OrthoRoute r = route(12, 5, 9, -4);
   const OrthoPath z = orthoPath(ends({100, 0}, {100 + 2 * kOrthoMinStub, 60}), r);
   CHECK(z.shape == OrthoShape::Z);  // exactly two minimum stubs: the vertical has one place
   CHECK(z.p[1].x == doctest::Approx(100 + kOrthoMinStub));
-  const OrthoPath s = orthoPath(ends({100, 0}, {100 + 2 * kOrthoMinStub - 1, 60}), r);
+  // BR22.C: nearer than two stubs but ahead, a Z still, its stubs sharing the room (it was an S: blocks almost touching had
+  // the feedback path's loop round them); an S once there is no room for a jog at all.
+  const OrthoPath near = orthoPath(ends({100, 0}, {100 + 2 * kOrthoMinStub - 1, 60}), r);
+  CHECK(near.shape == OrthoShape::Z);
+  CHECK(near.p[1].x == doctest::Approx(100 + kOrthoMinStub - 0.5f));
+  CHECK(orthoPath(ends({100, 0}, {100 + 0.5f * kOrthoMinStub, 60}), r).shape == OrthoShape::Z);
+  const OrthoPath s = orthoPath(ends({100, 0}, {100 + 0.5f * kOrthoMinStub - 1, 60}), r);
   CHECK(s.shape == OrthoShape::S);
   CHECK(s.p[1].x == doctest::Approx(100 + kOrthoStub + 5));
 }

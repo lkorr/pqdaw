@@ -215,11 +215,13 @@ MathProgram mathExprCompile(const MathExpr& e);
 // An equation with more than one operation is a circuit of single-operation Math modules. mathExprModules splits the
 // AST: one module per operator / function call that reads a letter (or the Tolerance: == and !=), equal ones shared
 // (`(A + B) * (A + B)` is one `A + B` module feeding both inputs of an `A * A`). A module's own equation names its
-// operands A, B, C, D, F … (no E) in operand order — the same operand twice is one letter — with constant operands
-// kept as written (`1 - A`, `2 * pi * A`, `clip(A, -1, 1)`, `A ^ 2`): substituting the modules' equations into each
+// operands: BR22.C: an input of the equation by its own letter, as typed (x stays x), another module's result by the first
+// letter of a, b, c, d, f … the equation does not use (capitals in an equation typed in capitals) —
+// x * (b - 1) is `b - 1` and `x * a`, sin(2 * x) is `2 * x` and `sin(a)` —; the same operand twice is one letter; constant
+// operands are kept as written (`1 - A`, `2 * pi * A`, `clip(A, -1, 1)`, `A ^ 2`): substituting the modules' equations into each
 // other gives the equation back (mathExprText of it), which is how a circuit prints (modules.h mathCircuitEquation).
 // A min / max of more than 25 different operands is nested (min(min(25 of them), the rest)).
-// MX.15: a delay X[-n] is ONE DELAY MODULE, the one-operation equation `A[-n]` (a z1 atom for n = 1, else a `delay_whole`
+// MX.15: a delay X[-n] is ONE DELAY MODULE, the one-operation equation `X[-n]` (its operand's letter) (a z1 atom for n = 1, else a `delay_whole`
 // of n samples: modules.cpp mathLeafBlocks), shared like any module (A[-1] + A[-2] is two modules, both reading A — the
 // MX.10 chains of A[-1] modules are gone); y is an operand that reads the LAST module (the equation's result: `output`),
 // so A * B + y[-1] * (1 - B) has a delay module whose A reads the sum's module.
@@ -231,7 +233,8 @@ struct MathOperand {
 };
 struct MathModule {
   MathExpr equation;                // one operation
-  std::vector<MathOperand> inputs;  // what its letters read, in letter order (A, B, C, D, F …)
+  std::vector<MathOperand> inputs;  // what its letters read, in operand order
+  std::vector<uint32_t> letters;    // BR22.C: the letter of each (`inputs`' order)
 };
 struct MathModules {
   // Operands before their users; the last gives the equation's value. Empty: the equation is a constant or one letter.

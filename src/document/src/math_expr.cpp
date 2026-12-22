@@ -1345,6 +1345,7 @@ struct Splitter {
   const MathExpr& e;
   std::vector<char> constant;
   MathModules out;
+  uint32_t lower = 0;             // BR22.C: the letters `e` types lower case
   std::vector<std::string> keys;  // by module: its equation's text and what its letters read
 
   struct Ref {
@@ -1391,14 +1392,37 @@ struct Splitter {
     op.op = proto.op;
     op.fn = proto.fn;
     op.number = proto.number;  // (a Delay's samples)
+    // BR22.C: an input of the equation keeps its letter; another module's result takes the first one the
+    // equation does not use (a, b, c, d, f …), so that no inner letter names an input it is not.
+    for (const Ref& a : args)
+      if (a.input() && std::find(m.inputs.begin(), m.inputs.end(), a.operand()) == m.inputs.end()) m.inputs.push_back(a.operand());
+    uint32_t taken = 0;
+    for (const MathOperand& in : m.inputs)
+      if (!in.module && !in.output) taken |= 1u << in.index;
+    const auto first = [](uint32_t used) {
+      uint32_t k = 0;
+      while (k < kMathLetters - 1 && (used >> mathOperandLetter(k) & 1u) != 0) ++k;
+      return k;
+    };
+    for (const MathOperand& in : m.inputs) {
+      uint32_t letter = in.index;
+      if (in.module || in.output) {
+        uint32_t k = first(taken | e.variables);
+        if (k == kMathLetters - 1) k = first(taken);  // (every letter in use: one this module does not read)
+        letter = mathOperandLetter(k);
+        taken |= 1u << letter;
+      }
+      m.letters.push_back(letter);
+    }
     for (const Ref& a : args) {
       if (!a.input()) {
         op.args.push_back(copyTree(m.equation, e, a.at, nullptr));
         continue;
       }
       const size_t k = static_cast<size_t>(std::find(m.inputs.begin(), m.inputs.end(), a.operand()) - m.inputs.begin());
-      if (k == m.inputs.size()) m.inputs.push_back(a.operand());
-      op.args.push_back(mathExprAddVariable(m.equation, mathOperandLetter(static_cast<uint32_t>(k))));
+      const int32_t v = mathExprAddVariable(m.equation, m.letters[k]);
+      m.equation.nodes[static_cast<size_t>(v)].lower = m.inputs[k].module || m.inputs[k].output ? lower != 0 : (lower >> m.letters[k] & 1u) != 0;
+      op.args.push_back(v);
     }
     m.equation.nodes.push_back(std::move(op));
     mathExprSetRoot(m.equation, static_cast<int32_t>(m.equation.nodes.size() - 1));
@@ -1416,7 +1440,10 @@ struct Splitter {
 
 MathModules mathExprModules(const MathExpr& e) {
   if (e.root < 0) return {};
-  Splitter s{e, constantNodes(e, true), {}, {}};
+  uint32_t lower = 0;
+  for (const MathNode& n : e.nodes)
+    if (n.op == MathOp::Variable && n.lower) lower |= 1u << n.letter;
+  Splitter s{e, constantNodes(e, true), {}, lower, {}};
   (void)s.ref(e.root);  // (the root's module is made last: no tree is equal to one that holds it)
   return std::move(s.out);
 }

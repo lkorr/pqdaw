@@ -603,6 +603,7 @@ DevicePtr makeGroup(DeviceId id) { return makeDevice(id, std::string(kGroupDevic
 
 GroupPolyphony groupPolyphony(const Device& g) noexcept {
   GroupPolyphony p;
+  p.voices = kDefaultGroupVoices;  // BR22.C: absent, a new instrument group's (what its Voices control shows)
   auto val = [&](std::string_view n) -> const DeviceValue* { return g.setting(n); };
   if (const DeviceValue* v = val(kGroupVoices); v != nullptr && std::isfinite(v->value))
     p.voices = static_cast<uint32_t>(std::clamp(std::round(v->value), 1.0, 128.0));

@@ -303,9 +303,9 @@ bool ArrangementView::duplicateTime() { return editor_->duplicateTime(); }
 bool ArrangementView::deleteTime() { return editor_->deleteTime(); }
 bool ArrangementView::loopSelection() { return editor_->loopSelection(); }
 bool ArrangementView::toggleActive() { return editor_->toggleActive(); }
-void ArrangementView::selectTrack(doc::TrackId id, Mods mods) {
+void ArrangementView::selectTrack(doc::TrackId id, Mods mods, bool takeFocus) {
   comper_->clearSelection();  // T6.10: a header click ends comping (Up / Down step the tracks again)
-  editor_->selectTrack(id, mods);
+  editor_->selectTrack(id, mods, takeFocus);
 }
 bool ArrangementView::newTrack(doc::TrackKind kind) { return editor_->newTrack(kind); }
 bool ArrangementView::groupSelection() { return editor_->groupSelection(); }

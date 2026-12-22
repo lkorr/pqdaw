@@ -24,7 +24,10 @@ void DepthEditor::begin() {
 void DepthEditor::set(doc::WireId wire, double depth) {
   const doc::Snapshot& s = ctx_.doc();
   if (!s) return;
-  auto e = doc::ops::setWireAmount(*s, wire, depth);
+  if (const doc::Wire* w = doc::findWire(*s, wire); w != nullptr && w->raw()) {  // BR22.C: the drag makes it a Depth cable
+    if (auto law = doc::ops::setWireLaw(*s, wire, doc::WireLaw::Depth); law && !law->empty()) (void)ctx_.store().dispatch(law->command);
+  }
+  auto e = doc::ops::setWireAmount(*ctx_.doc(), wire, depth);
   if (!e) {
     ctx_.setStatus(e.error().message);
     return;
@@ -44,8 +47,8 @@ void DepthEditor::cancel() {
 void DepthEditor::togglePolarity(doc::WireId wire) {
   const doc::Snapshot& s = ctx_.doc();
   const doc::Wire* w = s ? doc::findWire(*s, wire) : nullptr;
-  if (w == nullptr || !w->depth()) return;
-  auto e = doc::ops::setWirePolarity(*s, wire, !w->bipolar);
+  if (w == nullptr) return;
+  auto e = w->raw() ? doc::ops::setWireLaw(*s, wire, doc::WireLaw::Depth) : doc::ops::setWirePolarity(*s, wire, !w->bipolar);
   if (!e) {
     ctx_.setStatus(e.error().message);
     return;
@@ -57,8 +60,8 @@ void DepthEditor::togglePolarity(doc::WireId wire) {
 void DepthEditor::reset(doc::WireId wire) {
   const doc::Snapshot& s = ctx_.doc();
   const doc::Wire* w = s ? doc::findWire(*s, wire) : nullptr;
-  if (w == nullptr || !w->depth()) return;
-  auto e = doc::ops::setWireAmount(*s, wire, doc::kDefaultWireAmount);
+  if (w == nullptr) return;
+  auto e = w->raw() ? doc::ops::setWireLaw(*s, wire, doc::WireLaw::Depth) : doc::ops::setWireAmount(*s, wire, doc::kDefaultWireAmount);
   if (!e) {
     ctx_.setStatus(e.error().message);
     return;
@@ -196,10 +199,12 @@ void paintDepthArcs(ui::FacePainter& p, const DepthTrack& t, std::span<const Dep
     }
     const bool lit = a.focused || hot;  // MD.3: idle rings thin and quiet; the focus or the pointer lights them
     const bool handle = a.focused || (hot && i + 1 == arcs.size());
-    const float w = (lit ? 2.4f : 1.25f) * s;  // MD.5: idle against lit told apart at a glance (they were 1.5 / 2.2)
-    const ui::Rgba col = ui::withAlpha(a.colour, lit ? 245 : 125);
+    const float w = (lit ? 2.4f : 1.4f) * s;  // MD.5: idle against lit told apart at a glance (they were 1.5 / 2.2)
+    // BR22.C: faint at rest, never gone — a depth of 0 or a Raw cable is only its track and handle.
+    const ui::Rgba col = ui::withAlpha(a.colour, lit ? 245 : 160);
+    const ui::Rgba travel = ui::withAlpha(a.colour, lit ? 110 : 80);
     // The depth handle at knob + depth; MD.5: a small one on every arc (what a press grabs), the big ringed one lit.
-    const float hr = handle ? w * 0.5f + 1.3f * s : w * 0.5f + 0.7f * s;
+    const float hr = handle ? w * 0.5f + 1.3f * s : w * 0.5f + 1.0f * s;
     const bool swept = i + 1 == arcs.size() && live.hi >= live.lo;  // MD.5: the live range, on the outermost arc
     const ui::Rgba bright = ui::lerp(ui::withAlpha(a.colour, 255), ui::rgba(255, 255, 255), 0.6f);
     const float tick = w * 0.5f + 1.6f * s;  // MD.5: half the length of an overflow tick across the arc
@@ -207,7 +212,7 @@ void paintDepthArcs(ui::FacePainter& p, const DepthTrack& t, std::span<const Dep
       auto ang = [&](float x) { return t.a0 + t.sweep * std::clamp(x, 0.0f, 1.0f); };
       const float r = t.r0 + t.step * static_cast<float>(i);
       // the arc's track: the whole travel, faint
-      p.arc(t.c, r, std::min(t.a0, t.a0 + t.sweep), std::max(t.a0, t.a0 + t.sweep), 0.75f * s, ui::withAlpha(a.colour, 40));
+      p.arc(t.c, r, std::min(t.a0, t.a0 + t.sweep), std::max(t.a0, t.a0 + t.sweep), 1.0f * s, travel);
       const float m0 = std::min(ang(a.lo), ang(a.hi)), m1 = std::max(ang(a.lo), ang(a.hi));
       if (m1 - m0 > 1e-4f) p.arc(t.c, r, m0, m1, w, col, ui::LineCap::Round);
       if (swept) {
@@ -221,11 +226,12 @@ void paintDepthArcs(ui::FacePainter& p, const DepthTrack& t, std::span<const Dep
           p.line(polarAt(t.c, r - tick, e), polarAt(t.c, r + tick, e), 1.0f * s, col);
         }
       p.disc(polarAt(t.c, r, ang(a.end)), hr, col);
+      if (a.raw) p.disc(polarAt(t.c, r, ang(a.end)), hr * 0.5f, body);  // (hollow)
       if (handle) p.ring(polarAt(t.c, r, ang(a.end)), hr, 0.75f * s, body);
       continue;
     }
     const float lo = std::clamp(a.lo, t.shownLo, t.shownHi), hi = std::clamp(a.hi, t.shownLo, t.shownHi);
-    p.line(t.at(t.shownLo, i), t.at(t.shownHi, i), 0.75f * s, ui::withAlpha(a.colour, 40));
+    p.line(t.at(t.shownLo, i), t.at(t.shownHi, i), 1.0f * s, travel);
     if (hi - lo > 1e-4f) {
       const ui::Vec2 pts[2] = {t.at(lo, i), t.at(hi, i)};
       p.line(pts[0], pts[1], w, col);
@@ -243,6 +249,7 @@ void paintDepthArcs(ui::FacePainter& p, const DepthTrack& t, std::span<const Dep
       }
     if (a.end >= t.shownLo && a.end <= t.shownHi) {
       p.disc(t.at(a.end, i), hr, col);
+      if (a.raw) p.disc(t.at(a.end, i), hr * 0.5f, body);
       if (handle) p.ring(t.at(a.end, i), hr, 0.75f * s, body);
     }
   }
@@ -403,8 +410,22 @@ std::span<const DepthWireIndex::Entry> DepthWireIndex::into(const doc::Project& 
       const doc::Device& d = *it->second;
       return d.group.valid() && (doc::isAtomDevice(d) || d.name.empty()) ? d.group.value : d.id.value;
     };
+    // BR22.C: a Raw cable into a knob (doc::knobTarget, by the map: a project has thousands of raw cables into inputs).
+    auto rawKnob = [&](const doc::Wire& w) {
+      if (!w.raw() || w.normal || w.chain || w.toRecordInput() || w.fromMixerOut() || w.param.empty()) return false;
+      if (devices.empty())
+        doc::forEachDevice(p, [&](const doc::Device& d, const doc::Track&) { devices.emplace(d.id.value, &d); });
+      const auto it = devices.find(w.to.value);
+      if (it == devices.end() || doc::isGroupDevice(*it->second) || doc::isAtomDevice(*it->second)) return false;
+      if (doc::isValueDevice(*it->second)) return w.param == doc::kValueParam;
+      if (doc::isMetaDevice(*it->second)) {
+        const meta::Type* t = meta::findType(doc::metaDeviceType(*it->second));
+        return t != nullptr && t->inputIndex(w.param) < 0;
+      }
+      return false;  // (a patch's param or input: not told apart here)
+    };
     for (uint32_t i = 0; i < ws.size(); ++i)
-      if (ws[i].depth() && !ws[i].toMixer()) byDevice_.push_back({ws[i].to.value, i, sourceOf(ws[i])});
+      if (!ws[i].toMixer() && (ws[i].depth() || rawKnob(ws[i]))) byDevice_.push_back({ws[i].to.value, i, sourceOf(ws[i])});
     std::sort(byDevice_.begin(), byDevice_.end(), [](const Entry& a, const Entry& b) {
       return a.device != b.device ? a.device < b.device : a.wire < b.wire;
     });
@@ -430,7 +451,8 @@ void depthArcs(const doc::Project& p, DepthWireIndex& index, std::span<const doc
     if (w.param != param) continue;
     DepthArc a;
     a.wire = w.id;
-    a.depth = w.amount;
+    a.raw = w.raw();
+    a.depth = a.raw ? 0.0 : w.amount;
     a.bipolar = w.bipolar;
     a.focused = std::binary_search(focus.begin(), focus.end(), w.id);
     size_t c = e.source % kDepthColours;
@@ -472,7 +494,7 @@ std::vector<doc::WireId> modulationFocusOf(const doc::Project& p, std::span<cons
                                            std::span<const doc::DeviceId> devices) {
   std::vector<doc::WireId> out;
   for (const doc::WireId id : wires)
-    if (const doc::Wire* w = doc::findWire(p, id); w != nullptr && w->depth()) out.push_back(id);
+    if (const doc::Wire* w = doc::findWire(p, id); w != nullptr && (w->depth() || doc::knobTarget(p, *w))) out.push_back(id);
   if (!devices.empty()) {
     // MD.5 (perf): one map of the devices and the selection sorted, then each Depth cable's source walked up through
     // its groups — it was a linear device search and a walk of the track per cable per selected device (select-all on
@@ -574,6 +596,7 @@ std::string depthSpanText(const doc::Project& p, const doc::Wire& w) {
 
 std::string depthText(const doc::Project& p, const doc::Wire& w) {
   char buf[64];
+  if (w.raw()) return depthSourceName(p, w) + " \u2192 " + depthTargetName(p, w) + ": raw, added in the knob's units (drag its ring for a depth)";
   if (doc::depthInUnits(p, w)) {  // MX.5: a number curve's depth is in its units (100 % = ±1)
     std::snprintf(buf, sizeof buf, ": depth %+.3g %s (units)", w.amount, w.bipolar ? "bipolar" : "unipolar");
     return depthSourceName(p, w) + " → " + depthTargetName(p, w) + buf;

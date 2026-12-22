@@ -292,7 +292,8 @@ struct Node {
   // from where a drag has them).
   float frameX0 = 0, frameY0 = 0, frameX1 = 0, frameY1 = 0;
   // BR.H: an opened capsule's frame fits its members (their rects, wherever their places put them) with these margins
-  // (world units: left, top, right, bottom; the room the layouter gives its terminals and title strip, at its scale);
+  // (world units: left, top, right, bottom; the room of its terminals, title strip and strip, at its scale; BR22.C: the
+  // same whatever is wired inside);
   // never the empty slot the layouter's rows took (that only places the capsule on its band).
   float fitL = 0, fitT = 0, fitR = 0, fitB = 0;
   // BR.H: how many world units one unit of this node's place (its PatchNudge dx / dy) is — the product of the scales of
@@ -541,6 +542,7 @@ inline constexpr float kExpandedPad = 16.0f;                // around an expande
 inline constexpr float kCapsuleTitle = 20.0f;               // TX.groups: an opened group's title strip
 inline constexpr float kCapsulePad = 12.0f;                 // around its contents
 inline constexpr float kStripMaxW = 240.0f, kStripOsOnlyW = 60.0f, kStripInset = 20.0f, kStripFoot = 6.0f;  // BR22.B: on an opened frame (its corners' curve)
+inline constexpr float kTerminalGap = 40.0f;  // BR22.C: an opened group's terminals to its members (its frame's side margins)
 inline constexpr float kTerminalW = 36.0f, kTerminalH = 32.0f;  // its In / Out terminals' room in its inner layout
 // BR.patch-io: frame sockets at least this far apart along the frame's edge; a band's input socket this far in from its
 // left edge (clear of its colour bar).

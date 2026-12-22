@@ -800,8 +800,8 @@ TEST_CASE("MX.16 constants: sr is the rate the module runs at and nyquist half o
   const MathModules m = mathExprModules(*parseMathExpr("sin(6.283185307179586 * A / sr)"));
   REQUIRE(m.nodes.size() == 3);
   CHECK(mathExprText(m.nodes[0].equation) == "6.283185307179586 * A");
-  CHECK(mathExprText(m.nodes[1].equation) == "A / sr");
-  CHECK(mathExprText(m.nodes[2].equation) == "sin(A)");
+  CHECK(mathExprText(m.nodes[1].equation) == "B / sr");
+  CHECK(mathExprText(m.nodes[2].equation) == "sin(B)");
   // The simulator follows its rate.
   MathExprSimulator sim(e);
   sim.setRate(44100.0);

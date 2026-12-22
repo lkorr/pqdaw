@@ -854,6 +854,7 @@ void ProjectPatchView::rebuild() {
     if (!kept) break;
   }
   if (!sameDoc && !patch_.rooted) noteSeenBlocks();  // BR.M
+  notePlaceSteps();  // BR22.C
   if (rootLost_) fitted_ = false;  // MX.18: the view was in a level that is gone: what is left, fitted
   if (ctx_.anyWireErrors())  // WI.2: the wires the playback link cut from its compile
     for (Edge& e : patch_.edges)
@@ -2451,8 +2452,65 @@ bool ProjectPatchView::ungroup(doc::DeviceId group) {
     ctx_.setStatus(e.error().message);
     return false;
   }
+  // BR22.C: its blocks stay where they are shown (they went to the layout's row under the others); undo and redo bring
+  // back the places too (PlaceStep, as Ctrl+G's).
+  sync();
+  commitPlaces();
+  struct Shown {
+    uint32_t device;
+    float x, y;  // from its band's corner
+  };
+  std::vector<Shown> shown;
+  const uint32_t gn = patch_.nodeOf(group);
+  const doc::DeviceId outer = ctx_.findDevice(group).device->group;
+  if (!outer.valid() && gn != kNone && patch_.nodes[gn].device == group && patch_.nodes[gn].groupOpen)
+    for (const Node& n : patch_.nodes)
+      if (n.kind == NodeKind::Device && n.capsule == gn && n.device.valid() && n.band < patch_.bands.size()) {
+        const bool open = n.group && n.groupOpen;
+        shown.push_back({n.device.value, (open ? n.frameX0 : n.x) - patch_.bands[n.band].x0, (open ? n.frameY0 : n.y) - patch_.bands[n.band].y});
+      }
+  auto& nudges = ctx_.store().view().patchNudges;
+  PlaceStep step;
+  step.before = ctx_.doc();
+  if (const doc::Track* t = ctx_.findDevice(group).track)
+    for (const doc::DevicePtr& d : t->devices) {
+      const auto it = nudges.find(d->id.value);
+      step.places.emplace_back(d->id.value, it != nudges.end() ? std::optional(it->second) : std::nullopt);
+    }
+  std::vector<Place> before = places();  // (its members' are in its frame: `shown` has where they are)
+  std::erase_if(before, [&](const Place& pl) { return std::any_of(shown.begin(), shown.end(), [&](const Shown& s) { return s.device == pl.device; }); });
+  settleHeld_ = true;
   if (selectedGroup_ == group) selectedGroup_ = {};
-  return apply(e, "Ungroup");
+  if (!apply(e, "Ungroup")) {
+    settleHeld_ = false;
+    return false;
+  }
+  step.after = ctx_.doc();
+  (void)keepPlaces(before);
+  bool moved = false;
+  for (const Shown& s : shown) {
+    const uint32_t n = patch_.nodeOf(doc::DeviceId{s.device});
+    if (n == kNone || patch_.nodes[n].device.value != s.device || patch_.nodes[n].band >= patch_.bands.size()) continue;
+    const Node& nd = patch_.nodes[n];
+    const bool open = nd.group && nd.groupOpen;
+    const float dx = s.x + patch_.bands[nd.band].x0 - (open ? nd.frameX0 : nd.x);
+    const float dy = s.y + patch_.bands[nd.band].y - (open ? nd.frameY0 : nd.y);
+    if (std::fabs(dx) < 0.5f && std::fabs(dy) < 0.5f) continue;
+    doc::PatchNudge& nu = nudges[s.device];
+    if (nu.placeIn != 0) nu.placeIn = 0, nu.dx = nu.dy = 0.0f;
+    addPlace(nu, dx, dy, 1.0f);
+    moved = true;
+  }
+  if (moved) {
+    ctx_.viewStateChanged();
+    relayout();
+  }
+  settleHeld_ = false;
+  (void)settleOverlaps();
+  std::erase_if(placeSteps_, [](const PlaceStep& s) { return s.before.expired() || s.after.expired(); });
+  placeSteps_.push_back(std::move(step));
+  notePlaceSteps();
+  return true;
 }
 
 bool ProjectPatchView::groupSelection() {

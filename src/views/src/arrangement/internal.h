@@ -681,7 +681,7 @@ public:
   // The user abandoned the drag (Esc, capture or window focus lost: T3.x-fix-edit, M3 review L19): as cancelDrag, and
   // a time-selection drag puts back the selection from before its press (not the partial band).
   void abortDrag();
-  void selectTrack(doc::TrackId id, ui::Mods mods);
+  void selectTrack(doc::TrackId id, ui::Mods mods, bool takeFocus = true);
   // Arrow keys (T3.x-fix-look): the insert marker one grid cell left / right (from the time selection's start, else
   // the start marker; the selected tracks stay), the track selection one row up / down.
   void nudgeMarker(int32_t cells);

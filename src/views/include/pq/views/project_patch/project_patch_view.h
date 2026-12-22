@@ -290,6 +290,9 @@ public:
   // BR.B: the block a cable dropped (or hovering) at a device point goes to: nodeAt, but an opened group's frame is the
   // space inside it, not a block (a drop there opens the node menu, as on the empty canvas; its sockets are pins).
   uint32_t wireDropAt(ui::Vec2 device) const;
+  // BR22.C: the mixer a cable released at `device` goes into: over its face or its input jack (which stands out of the
+  // face, where nodeAt finds nothing), or kNone.
+  uint32_t mixerAt(ui::Vec2 device) const;
   // MX.11: the innermost group whose circuit area holds world point `w` while its inside is editable (project_patch.h
   // Node "CIRCUIT AREAS"), never `skip` or one inside it; kNone: none.
   uint32_t areaAt(graph::Point2 w, uint32_t skip = 0xFFFFFFFFu) const;
@@ -1622,7 +1625,12 @@ private:
   struct PlaceStep {
     std::weak_ptr<const doc::Project> before, after;
     std::vector<std::pair<uint32_t, std::optional<doc::PatchNudge>>> places;
+    // BR22.C: the same blocks' places as last shown in snapshot `shownIn` (notePlaceSteps): another view of the circuit
+    // (the Device view's) may lay out the undone document first and drop the places the change made meaningless.
+    std::vector<std::pair<uint32_t, std::optional<doc::PatchNudge>>> shown;
+    std::weak_ptr<const doc::Project> shownIn;
   };
+  void notePlaceSteps();
   std::vector<PlaceStep> placeSteps_;
   std::vector<uint32_t> restored_;  // the blocks the next rebuild does not hold where they are shown (restorePlaces)
   void restorePlaces(const doc::StoreEvent& e);

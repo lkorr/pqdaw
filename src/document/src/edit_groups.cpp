@@ -177,13 +177,14 @@ EditResult groupInCircuit(const Snapshot& snap, IdSource& ids, const DeviceLibra
   // GU.2 (model.h "Groups"): groups nest. The new group goes where the selection is — every selected block must sit
   // in the same group (or in none): it becomes a member there (`parent`) and the selection its members, wires as they
   // are (they name devices, not containers: the sound cannot change). A selected group takes its contents with it. An
-  // instrument group is not nested into a new one: its In carries the notes by the meaning of the input it reaches,
-  // which a group around it would not pass on.
+  // instrument is not nested into a new group: what follows it would run per note instead of on the sum of its voices.
+  // BR22.C: a block that reads the notes' pitch only (a Phase Accumulator module: instrument_groups.h playsWholeNotes)
+  // is a part of an instrument, not one: grouped, the new group takes the notes and hands them on (below).
   const DeviceId parent = picked.front()->group;
   for (const Device* d : picked) {
     if (d->group != parent)
       return invalid("Group: the devices are in different groups; select blocks of one capsule (or of none)");
-    if (isGroupDevice(*d) && isInstrumentGroup(p, d->id))
+    if (isGroupDevice(*d) && isInstrumentGroup(p, d->id) && playsWholeNotes(track->devices, d->id))
       return invalid("Group: " + displayName(*d, lib) + " is an instrument group (fed notes); it stays outermost");
   }
   if (parent.valid()) {
@@ -285,6 +286,7 @@ EditResult groupInCircuit(const Snapshot& snap, IdSource& ids, const DeviceLibra
   const ChainSignal reaching =
       series.empty() ? ChainSignal::Audio : chainSignalAt(pathList, midi, static_cast<uint32_t>(seriesAt.front()));
   const bool voiced = reaching == ChainSignal::Notes || reaching == ChainSignal::Voices;
+  bool throughModules = false;  // BR22.C: a module (a group) in the run: per note inside the group, summed before it
   if (voiced) {
     const std::vector<ChainStage> stages = chainStages(pathList, midi);
     auto stageOf = [&](const Device* d) -> const ChainStage* {
@@ -301,6 +303,12 @@ EditResult groupInCircuit(const Snapshot& snap, IdSource& ids, const DeviceLibra
                          "read by what that one's input means; switch it on or leave it out");
         continue;
       }
+      // BR22.C: a module where the notes arrive, or after them: the group's In hands it the notes, its output passes per
+      // note (lower.h "Nested groups").
+      if (reaching == ChainSignal::Notes && isGroupDevice(*d)) {
+        seenActive = throughModules = true;
+        continue;
+      }
       const ChainStage* s = stageOf(d);
       const ChainSignal want = seenActive ? ChainSignal::Voices : reaching;
       // IG.1-2: a stock instrument (or Instrument Rack) where the notes arrive: the group becomes its instrument group.
@@ -313,7 +321,7 @@ EditResult groupInCircuit(const Snapshot& snap, IdSource& ids, const DeviceLibra
                        (reaching == ChainSignal::Notes && !seenActive ? " (the notes reach it, and it plays none)"
                                                                       : " (a stock device takes their sum)") +
                        ", which a group cannot do inside; group the meta modules before it, or the devices from it on");
-      if (s == nullptr || s->in != want)
+      if (s == nullptr || (throughModules ? s->input < 0 : s->in != want))
         return invalid("Group: " + displayName(*d, lib) + " is unplugged: " +
                        (seenActive ? "the voices end before it (the chain sums them there)"
                                    : "the notes reach nothing there (the track plays no voices)") +
@@ -383,6 +391,60 @@ EditResult groupInCircuit(const Snapshot& snap, IdSource& ids, const DeviceLibra
   }
   e.devices.push_back(gid);
   e.tracks.push_back(track->id);
+  // BR22.C: blocks off the path that read the notes: the group becomes an instrument as a series at the note source
+  // does. The notes cables into them become one into its main input and one from its In to each; their cables into
+  // the mixer or another block's main input run through its Out. Cables keep their ids (ungroupInCircuit joins them).
+  if (series.empty()) {
+    auto isPicked = [&](DeviceId id) {
+      return std::any_of(picked.begin(), picked.end(), [&](const Device* d) { return d->id == id; });
+    };
+    std::vector<const Wire*> in, out;
+    bool one = true, oneFrom = true, oneTo = true;
+    for (const Wire& w : wiresOf(p)) {
+      const bool to = !w.toMixer() && !w.toRecordInput() && isPicked(w.to);
+      const bool from = !w.fromNoteSource() && !w.fromMixerOut() && isPicked(w.from);
+      if (to && w.fromNoteSource() && w.port.empty()) {
+        const Device* d = *std::find_if(picked.begin(), picked.end(), [&](const Device* x) { return x->id == w.to; });
+        const Track* src = findTrackPtr(p, w.noteSource);
+        const bool reads = isGroupDevice(*d) ? w.param == kMainPort : noteReads(*d, w.param.empty() ? chainPortsOf(*d, lib).in : w.param) != meta::Reads::Signal;
+        if (src == nullptr || src->kind != TrackKind::Midi || !reads) continue;
+        one = one && (in.empty() || in.front()->noteSource == w.noteSource);
+        in.push_back(&w);
+      } else if (from && !to && w.mainLink() && !w.toRecordInput()) {
+        oneFrom = oneFrom && (out.empty() || out.front()->from == w.from);
+        oneTo = oneTo && (out.empty() || (out.front()->to == w.to && out.front()->mixer == w.mixer && out.front()->bus == w.bus));
+        out.push_back(&w);
+      }
+    }
+    if (!in.empty() && one) {
+      auto rewire = [&](const Wire& w, bool source, std::string_view port) {  // `w` with one end on the group
+        Wire x = w;
+        if (source) x.noteSource = {}, x.from = gid, x.port = std::string(port);
+        else x.mixer = {}, x.bus = false, x.to = gid, x.param = std::string(port);
+        b.commands.push_back(RemoveWire{w.id});
+        b.commands.push_back(AddWire{std::move(x)});
+      };
+      for (const Wire* w : in) rewire(*w, true, kGroupInPort);
+      b.commands.push_back(AddWire{mainLink(ids, endFrom(*in.front()), End{gid, {}})});
+      if (!out.empty() && oneFrom) {
+        Wire x = mainLink(ids, endFrom(*out.front()), End{gid, {}});
+        x.param = std::string(kGroupOutPort);
+        for (const Wire* w : out) rewire(*w, true, kMainPort);
+        b.commands.push_back(AddWire{std::move(x)});
+      } else if (!out.empty() && oneTo) {
+        Wire x = *out.front();
+        x.id = ids.wire();
+        x.from = gid;
+        for (const Wire* w : out) rewire(*w, false, kGroupOutPort);
+        b.commands.push_back(AddWire{std::move(x)});
+      }
+      throughModules = true;
+    }
+  }
+  if (throughModules) {  // its voices are its own now (that is what it is grouped for): it must apply, nothing more
+    if (Result<std::vector<WireState>> after = statesAfter(snap, e, lib); !after) return std::move(after).error();
+    return e;
+  }
   // The sound must not change: every wire that played before plays the same way after (a loop through the grouped
   // series keeps its 1-sample delay on the same wire: the chain links are planned first), and the series' new wires
   // carry no delay (an In link at the note source into an input that reads no note signal carries nothing, as the
@@ -492,6 +554,7 @@ EditResult ungroupInCircuit(const Snapshot& snap, IdSource& ids, const DeviceLib
   };
   const WireList& wires = wiresOf(p);
   std::vector<const Wire*> intoOut, fromIn, links;
+  std::vector<const Wire*> mainIn, mainOut;  // BR22.C: the cables at its own main ports, off the path
   // SW.B2: a nested group in its parent's series (groupInCircuit inside a capsule split the parent's chain links at its
   // edge): the parent's links into its main input and out of its main output join its In / Out links again.
   const bool nested = l.device->group.valid();
@@ -507,6 +570,8 @@ EditResult ungroupInCircuit(const Snapshot& snap, IdSource& ids, const DeviceLib
         continue;
       }
     }
+    if (!w.toMixer() && w.to == group && w.mainLink()) mainIn.push_back(&w);
+    if (!w.fromNoteSource() && w.from == group && w.mainLink()) mainOut.push_back(&w);
     if (w.to == group && w.param == kGroupOutPort) intoOut.push_back(&w);
     if (w.from == group && w.port == kGroupInPort && !w.fromNoteSource()) fromIn.push_back(&w);
     // (TX.all-free: the group's own main links — its place on the path — go back to the series below.)
@@ -529,12 +594,18 @@ EditResult ungroupInCircuit(const Snapshot& snap, IdSource& ids, const DeviceLib
   const MainPath path = mainPath(p, track);
   const int32_t gi = path.indexOf(group);
   const bool onPath = gi >= 0;
+  bool joinEnds = false;
   const bool inSeries = nested && !onPath && (!outerIn.empty() || !outerOut.empty());
   if (inSeries) {
     if (outerIn.size() > 1 || outerOut.size() > 1 || fromIn.size() > 1 || intoOut.size() > 1 ||
         std::any_of(fromIn.begin(), fromIn.end(), [](const Wire* w) { return !w->chain; }) ||
         std::any_of(intoOut.begin(), intoOut.end(), [](const Wire* w) { return !w->chain; }))
       return invalid("Ungroup: the group's In / Out carry more than its place in its group's series; delete those wires first");
+  } else if (!onPath && !nested && (fromIn.empty() || mainIn.size() == 1) &&
+             (intoOut.empty() || (!mainOut.empty() && (intoOut.size() == 1 || mainOut.size() == 1))) &&
+             std::none_of(fromIn.begin(), fromIn.end(), [&](const Wire* w) { return w->to == group; }) &&
+             std::none_of(intoOut.begin(), intoOut.end(), [&](const Wire* w) { return w->depth(); })) {
+    joinEnds = true;  // BR22.C: its In / Out cables are joined to the ones at its main ports (below)
   } else if (!onPath && (!intoOut.empty() || !fromIn.empty())) {
     return invalid("Ungroup: this group is off the main path: delete its In / Out wires first");
   }
@@ -614,6 +685,22 @@ EditResult ungroupInCircuit(const Snapshot& snap, IdSource& ids, const DeviceLib
     };
     if (outerIn.size() == 1 && fromIn.size() == 1) join(*outerIn.front(), *outerIn.front(), *fromIn.front());
     if (outerOut.size() == 1 && intoOut.size() == 1) join(*outerOut.front(), *intoOut.front(), *outerOut.front());
+  }
+  if (joinEnds) {  // (after RemoveDevice, which takes the group's own cables: the joined ones keep their ids)
+    for (const Wire* w : fromIn) {
+      Wire x = *w;
+      x.chain = false;
+      x.from = mainIn.front()->from, x.noteSource = mainIn.front()->noteSource, x.port = mainIn.front()->port, x.tap = mainIn.front()->tap;
+      if (!hasEnds(p, x)) b.commands.push_back(AddWire{std::move(x)});
+    }
+    const bool fan = intoOut.size() == 1;  // one block out to several, else several into one
+    for (const Wire* o : intoOut)
+      for (const Wire* m : mainOut) {
+        Wire x = *m;
+        x.id = fan ? m->id : o->id;
+        x.from = o->from, x.noteSource = o->noteSource, x.port = o->port;
+        if (!hasEnds(p, x)) b.commands.push_back(AddWire{std::move(x)});
+      }
   }
   for (const Device* m : members) e.devices.push_back(m->id);
   e.tracks.push_back(track.id);

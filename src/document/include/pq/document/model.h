@@ -1148,7 +1148,7 @@ std::string_view busPatchText(bool send) noexcept;
 // enters its main input) is an INSTRUMENT GROUP: everything inside runs per note (one copy per sounding voice of that
 // source), its Out sums the voices; outside it everything is single-signal. Its POLYPHONY is stored as settings of the
 // group device (Device::settings; SetDeviceSetting, undoable; absent = the default below):
-//   voices   the voice count (1 … kMaxPolyphony); absent: the link's default (a migrated group plays as its track did)
+//   voices   the voice count (1 … kMaxPolyphony); absent: kDefaultGroupVoices, as its Voices control shows
 //   mono     0 / 1: one voice (a new note takes the voice)
 //   legato   0 / 1 (with mono: a note that overlaps the held one does not retrigger) — stored; IG.4 plays it
 //   glide    seconds of portamento (0: none) — stored; IG.4 plays it
@@ -1161,7 +1161,7 @@ inline constexpr std::string_view kGroupSteal = "steal";
 inline constexpr uint32_t kDefaultGroupVoices = 16;  // a new instrument group's voice count (docs/plans/IG.md "Open")
 enum class GroupSteal : uint8_t { Oldest = 0, Quietest = 1, None = 2 };
 struct GroupPolyphony {
-  uint32_t voices = 0;  // 0: not set (the link's default)
+  uint32_t voices = 0;  // (groupPolyphony: ≥ 1)
   bool mono = false, legato = false;
   double glide = 0.0;
   GroupSteal steal = GroupSteal::Oldest;

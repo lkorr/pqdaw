@@ -90,7 +90,10 @@ OrthoPath orthoPath(const OrthoEnds& e, const OrthoRoute& offsets) noexcept {
     return x.pos;
   };
   if (db.x > 0.5f) {  // entered the way it left
-    if (b.x - a.x >= 2.0f * minStub) {
+    // BR22.C: a target ahead, however near, is a jog (its stubs then share what there is): two blocks almost touching had
+    // the feedback path looped round them for a few units of room.
+    if (const float ahead = b.x - a.x; ahead >= 0.5f * minStub) {
+      const float st = std::min(minStub, 0.5f * ahead);
       if (std::fabs(b.y - a.y) < 1e-3f) {
         out.shape = OrthoShape::Straight;
         c[0] = a, c[1] = b, n = 2;
@@ -98,7 +101,7 @@ OrthoPath orthoPath(const OrthoEnds& e, const OrthoRoute& offsets) noexcept {
         out.shape = OrthoShape::Z;
         // Bundles of Zs do not cross when, going down, the one from further down turns first (and mirrored going up).
         const float key = b.y > a.y ? -(a.y + b.y) : (a.y + b.y);
-        const float xm = setFree(kOrthoMid, 1, true, 0.5f * (a.x + b.x), a.x + minStub, b.x - minStub, key);
+        const float xm = setFree(kOrthoMid, 1, true, 0.5f * (a.x + b.x), a.x + st, b.x - st, key);
         c[0] = a, c[1] = {xm, a.y}, c[2] = {xm, b.y}, c[3] = b, n = 4;
       }
     } else {

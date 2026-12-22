@@ -3728,6 +3728,7 @@ BlockSet mathEquationBlocks(IdSource& ids, const MathExpr& e, const MathRoles& r
     o.inGroup = roles.group;
     o.values.clear();
     o.compact = true;
+    o.letters = m.letters;  // its jacks in operand order
     BlockSet set = mathBlocks(ids, o, m.equation, &childRoles[i]);
     child[i] = childRoles[i].group;
     for (DevicePtr& d : set.devices) k.b.set.devices.push_back(std::move(d));
@@ -3739,7 +3740,7 @@ BlockSet mathEquationBlocks(IdSource& ids, const MathExpr& e, const MathRoles& r
     const MathRoles& cr = childRoles[i];
     for (size_t n = 0; n < m.inputs.size(); ++n) {
       const MathOperand& in = m.inputs[n];
-      const uint32_t letter = mathOperandLetter(static_cast<uint32_t>(n));
+      const uint32_t letter = m.letters[n];
       const DeviceId from = in.output ? child.back() : in.module ? child[in.index] : roles.sides[in.index].in;
       // (The child's chain input: through its main input, as its face's jack for it is.)
       k.b.wire(from, kMainPort, mathChainLetter(cr) == letter ? cr.group : cr.sides[letter].in, kMainPort);
@@ -4056,7 +4057,10 @@ BlockSet mathBlocks(IdSource& ids, const MathOptions& o, const MathScript& e, Ma
     for (Wire& w : set.wires) k.b.set.wires.push_back(std::move(w));
   };
   double place = 0.0;  // (BR17.F: a fresh module's letters in letter order)
-  for (uint32_t l = 0; l < kMathLetters; ++l) {
+  std::vector<uint32_t> order = o.letters;
+  for (uint32_t l = 0; l < kMathLetters; ++l)
+    if (std::find(order.begin(), order.end(), l) == order.end()) order.push_back(l);
+  for (const uint32_t l : order) {
     if (!e.uses(l)) continue;
     double value = 0.0;
     for (const auto& [letter, v] : o.values)
@@ -4742,7 +4746,7 @@ struct MathCircuits::Impl {
         if (letter >= 0 && letter != static_cast<int32_t>(at->second)) one = false;
         letter = static_cast<int32_t>(at->second);
       }
-      if (one && letter >= 0) name[i] = usable(std::string(1, static_cast<char>('A' + letter)));
+      if (one && letter >= 0) name[i] = usable(std::string(1, static_cast<char>((w.lower != 0 ? 'a' : 'A') + letter)));
     }
     std::vector<char> madeUp(w.builders.size(), 0);
     auto number = [&](const std::vector<uint32_t>& order) {  // m<k>: the k-th line of `order`

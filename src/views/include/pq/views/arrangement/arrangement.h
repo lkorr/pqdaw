@@ -482,7 +482,8 @@ public:
   void selectAll();
   // ---- tracks (T3.10; each = one undo step, false when nothing happened, the reason in the status line) --------
   // Selects a track (a header click: Shift adds, Ctrl toggles).
-  void selectTrack(doc::TrackId id, ui::Mods mods = 0);
+  // BR22.C: `takeFocus` false: another view follows its own selection here and keeps the keyboard.
+  void selectTrack(doc::TrackId id, ui::Mods mods = 0, bool takeFocus = true);
   // Ctrl+Shift+T (Midi) / Ctrl+Alt+T (Return): after the last selected track (returns: after the last selected return),
   // else at the end; the new track is selected and gets the next palette colour.
   bool newTrack(doc::TrackKind kind);

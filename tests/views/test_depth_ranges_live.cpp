@@ -398,3 +398,46 @@ TEST_CASE("MD.5 ring gestures live: click / there-and-back = no step, Shift mid-
     u.d.advance(0.6);
   }
 }
+
+// BR22.C (ticket 2026-12-21_23-03-38 "the bipolar/unipolar depth slider thingie has dissapeared"): a Raw cable into a knob had
+// no ring at all, and nothing at the knob to give it a depth again.
+TEST_CASE("BR22.C: a Raw cable into a knob has its ring too — a drag gives it a depth, Alt+click too (one step each); the "
+          "knob's menu; the cable selected") {
+  Live r;
+  Ui& u = r.u;
+  auto e = doc::ops::setWireLaw(*u.ctx.doc(), r.cable, doc::WireLaw::Raw);
+  REQUIRE(e.ok());
+  REQUIRE(u.ctx.store().dispatch(e->command).ok());
+  settle(u);
+  r.clickEmpty();
+  const Vec2 ring = r.onRing();
+  REQUIRE(r.wire().raw());  // (the probe is undone)
+  CHECK_MESSAGE(r.status().find(": raw") != std::string::npos, r.status());
+  const double fold0 = r.fold();
+  size_t h0 = u.history();
+  u.d.drag(ring, {ring.x, ring.y - 30.0f}, 6);
+  settle(u);
+  CHECK(r.wire().depth());
+  CHECK(r.wire().amount > 0.05);
+  CHECK(r.wire().amount < 0.4);  // (from 0, not from the default depth)
+  CHECK(r.fold() == fold0);
+  CHECK(u.history() == h0 + 1);
+  REQUIRE(u.ctx.store().undo());
+  settle(u);
+  REQUIRE(r.wire().raw());
+  u.d.advance(0.6);
+  h0 = u.history();
+  u.d.click(r.onRing(), mod::kAlt);
+  settle(u);
+  CHECK(r.wire().depth());
+  CHECK(u.history() == h0 + 1);
+  REQUIRE(u.ctx.store().undo());
+  settle(u);
+  std::vector<MenuItem> items;
+  appendControlDepthItems(items, u.ctx, r.engine, "fold");
+  CHECK(items.size() == 2);  // the cable's submenu, a separator
+  u.d.advance(0.6);
+  u.d.click(r.onCable());
+  settle(u);
+  CHECK(r.focused());
+}

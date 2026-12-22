@@ -324,6 +324,14 @@ uint32_t ProjectCanvas::wireDropAt(Vec2 d) const {
   return nd.kind == NodeKind::Device && nd.group && nd.groupOpen ? kNone : n;  // (its contents are hit before it)
 }
 
+uint32_t ProjectCanvas::mixerAt(Vec2 d) const {
+  const std::vector<Node>& nodes = view_.patch().nodes;
+  auto mixer = [&](uint32_t n) { return n < nodes.size() && nodes[n].kind == NodeKind::Mixer; };
+  if (const PinHit pin = pinAt(d); pin.valid() && pin.input && mixer(pin.node)) return pin.node;
+  const uint32_t n = nodeAt(d);
+  return mixer(n) ? n : kNone;
+}
+
 uint32_t ProjectCanvas::audioInAt(Vec2 d) const {
   const ProjectPatch& pp = view_.patch();
   if (pp.scoped || view_.embedded()) return kNone;
@@ -2706,7 +2714,7 @@ doc::WireClash ProjectCanvas::typeClashAt(Vec2 pos) const {
     return doc::WireClash::None;
   }
   const PinHit pin = pinAt(pos);
-  if (const uint32_t to = nodeAt(pos); to != kNone && pp.nodes[to].kind == NodeKind::Mixer) {  // (finishWire's order)
+  if (const uint32_t to = mixerAt(pos); to != kNone) {  // (finishWire's order)
     w.mixer = pp.bands[pp.nodes[to].band].track;
   } else if (pin.valid() && pin.input && pin.node < pp.nodes.size() && pp.nodes[pin.node].kind == NodeKind::Device &&
              pp.nodes[pin.node].mainIn >= 0 && pin.port == static_cast<uint32_t>(pp.nodes[pin.node].mainIn) &&
@@ -2987,7 +2995,7 @@ void ProjectCanvas::finishWire(Vec2 pos) {
       (void)(notes.valid() ? v.connectNotes(notes, port, to, param) : v.connect(from, port, to, param));
     };
     // TX.all-free: onto the band's mixer: into its input (the track's signal at the end of its path).
-    if (const uint32_t to = nodeAt(pos); to != kNone && pp.nodes[to].kind == NodeKind::Mixer) {
+    if (const uint32_t to = mixerAt(pos); to != kNone) {
       doc::Wire w;
       w.from = from;
       w.noteSource = notes;
@@ -4563,7 +4571,7 @@ bool ProjectCanvas::cutConnectSource(Vec2 pos) {
     nw.noteSource = cutWire_.noteSource;
     nw.port = cutWire_.port;
     nw.tap = cutWire_.tap;
-    if (const uint32_t to = nodeAt(pos); to != kNone && pp.nodes[to].kind == NodeKind::Mixer) {
+    if (const uint32_t to = mixerAt(pos); to != kNone) {
       nw.mixer = pp.bands[pp.nodes[to].band].track;
     } else {
       const ProjectPatchView::WireTarget t = v.wireTargetAt(pos);
@@ -4623,7 +4631,7 @@ void ProjectCanvas::cutPress(Vec2 pos) {
   const uint32_t node = nodeAt(pos);
   const bool output = pin.valid() && !pin.input;
   const bool input = !output && ((pin.valid() && pin.input) || !faceParamAt(pos).param.empty() ||
-                                 (node != kNone && pp.nodes[node].kind == NodeKind::Mixer));
+                                 mixerAt(pos) != kNone);
   const bool body = node != kNone && !(pp.nodes[node].group && pp.nodes[node].groupOpen);  // (an opened capsule: space)
   if (!output && !input && !body) {  // empty canvas: what still hangs goes
     endCut(true);

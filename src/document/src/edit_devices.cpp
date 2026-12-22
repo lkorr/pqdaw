@@ -752,8 +752,10 @@ EditResult setWireLaw(const Project& p, WireId wire, WireLaw law, std::optional<
   if (law == WireLaw::Depth && !knobTarget(p, *w)) return invalid("only a cable into a knob has a depth");
   SetWireLaw c{wire, law, 1.0, false};
   if (law == WireLaw::Depth) {
-    c.amount = kDefaultWireAmount;
-    c.bipolar = bipolar ? *bipolar : declaredRange(p, *w).bipolar();
+    Wire natural = *w;
+    defaultLaw(p, natural);  // (a note's Hz not declared a pitch: depth 0)
+    c.amount = natural.amount;
+    c.bipolar = bipolar ? *bipolar : natural.bipolar;
   }
   batchOf(e).commands.push_back(c);
   return e;

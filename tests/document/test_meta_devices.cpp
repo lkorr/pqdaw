@@ -531,7 +531,11 @@ TEST_CASE("meta devices (fix2): the note source into a global device param goes 
   CHECK(text.find("voice_highest(voice.velocity") != std::string::npos);       // the wire's own reducer
   CHECK(text.find("voice_sum(gate_to_real(voice.gate") != std::string::npos);  // a gate reads 0 / 1, summed
   for (const char* pin : {"position", "fold", "warp"}) CHECK(pinType(*lp, c.track, fx, pin).poly == pq::graph::Poly::Global);
-  CHECK(text.find("voice_sum(voice.hz") != std::string::npos);  // no tuning node: voice.hz is what the devices hear
+  // No tuning node: voice.hz is what the devices hear. BR22.C: a pitch is the newest note's (it was the voices' sum: a
+  // chord's Hz added up is no pitch), held while no note plays.
+  CHECK(text.find("voice_last(voice.hz") != std::string::npos);
+  CHECK(text.find("voice_sum(voice.hz") == std::string::npos);
+  CHECK(text.find("latch(") != std::string::npos);
   // With tuning nodes (the app's lowering) "hz" is the last node's hz, as the devices hear it (tune_voices), not the
   // root's own voice.hz (the engine's).
   LowerOptions o;

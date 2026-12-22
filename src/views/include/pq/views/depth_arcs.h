@@ -43,6 +43,7 @@ struct DepthArc {
   float end = 0.0f;            // the depth handle: knob + depth (clamped)
   double depth = 0.0;
   bool bipolar = false;
+  bool raw = false;      // BR22.C: a Raw cable (no depth yet): its track and a hollow handle at the knob; a drag gives it one
   bool focused = false;  // in the focus: drawn bright, on top (outermost), with its handle
   bool overLo = false, overHi = false;  // MD.5: the range runs past that end of the travel (drawn: a tick across it)
   // BR.X: depth in units (MX.5): the knob travel one unit spans at the knob's value (the mean of both sides); 0: the
@@ -73,6 +74,7 @@ private:
   std::vector<Entry> byDevice_;  // sorted by (device, wire)
 };
 
+// BR22.C: a Raw cable into a knob is among them too (DepthArc::raw): every modulation cable has its control.
 // The arcs of control (`device`, `param`) whose knob sits at `pos`: every Depth cable into it (MD.3: whether or not
 // any is in `focus`, sorted), in wire id order, then `last` (the cable last touched), then the focused ones (outermost).
 // Cleared first. MD.4: through `index` (a few compares when the device has no Depth cable).

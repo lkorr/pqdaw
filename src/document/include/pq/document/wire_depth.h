@@ -5,7 +5,9 @@
 //   a meta module's output     meta::OutputSpec lo / hi (the Envelope 0 … 1, the Sampler's gate 0 … 1; waves and audio ±1)
 //   a note source's output     gate, velocity 0 … 1; Hz a PITCH (below)
 //   an instrument group's In   BR.AL: the note's Hz (lower.h "Modulation wires": into a knob it reads the note's Hz),
-//                              a PITCH. (A nested group's In that carries the Hz on is not followed: ±1.)
+//                              a PITCH.
+//   any other group's In       BR22.C: what its one main cable brings, followed (the Hz into a VCA is a PITCH out of it;
+//                              its gain moves the pitch: half the Hz is an octave down)
 //   a value block              its curve's range (a macro: 0 … 1)
 //   a group's main output / Out what reaches its Out terminal, when exactly one cable does (followed through nested groups)
 //   an atom block              MD.5: where the atom bounds its output — phasor, frac, gate_to_real, TD.1 transient
@@ -24,7 +26,8 @@
 // across kPitchOctaves below and above middle C (lo … hi in Hz: C−1 … C9 at 12-EDO's middle C = 261.6 Hz, outside
 // clamped by the knob's own clamp), naturally bipolar (middle C = the knob). The lowering takes the cents first
 // (hz_to_cents(max(hz, kPitchFloorHz), kPitchCentreHz): one op per sample where the source is per sample), then the
-// same muladd as any Depth cable: depth · (scale · cents + offset). So a bipolar depth d moves the knob d / 5 of its
+// same muladd as any Depth cable (BR22.C: a control outside the voices takes the newest note's pitch, holds it while no
+// note plays, and reads middle C before the first): depth · (scale · cents + offset). So a bipolar depth d moves the knob d / 5 of its
 // travel per octave — keytracking on any knob (a release, a cutoff on its log curve, a drive).
 
 #include <cstdint>

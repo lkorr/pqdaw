@@ -158,7 +158,7 @@ struct DocDerived {
   std::optional<std::unordered_map<uint32_t, float>> latencies;
   bool structureKept = false;  // SW-A-04 (carryDerived): only the pointer tables are made by prepare
   std::optional<doc::MainLinks> mainLinks;      // made once (one pass over the wires)
-  std::optional<doc::VoiceContexts> contexts;  // GU.2: made at the first nested group (is it an instrument group?)
+  std::optional<doc::VoiceContexts> contexts;  // GU.2: made at the first group off its track's path (an instrument group?)
 };
 
 struct Builder {
@@ -1257,12 +1257,12 @@ struct Builder {
                     std::any_of(g.panel->elements.begin(), g.panel->elements.end(), [](const doc::PanelElement& e) { return e.kind == "equation"; });
     c.group = true;
     c.groupOpen = inArea == 0 && !closedGroup(g.id);  // MX.11: in a circuit area every group is closed
-    // A top-level group: its stage says it (the notes reach its In: IG.1-2's rule, no extra pass); a nested one (rare)
-    // asks the voice contexts, made once per build at the first nested group.
-    if (!g.group.valid()) {
+    // Its stage says it for the head of the track's path (IG.1-2, no extra pass); any other group — off the path (BR22.C:
+    // a second instrument beside the first), nested — asks the voice contexts, made once per build at the first one.
+    if (!g.group.valid())
       for (const doc::ChainStage& s : *bandStages)
         if (s.device == &g) c.instrument = s.in == doc::ChainSignal::Notes;
-    } else {
+    if (!c.instrument) {
       if (!derived->contexts) derived->contexts.emplace(doc::voiceContexts(p));
       c.instrument = derived->contexts->blockOf(g.id) != nullptr;
     }
@@ -1501,20 +1501,22 @@ struct Builder {
       else if (i + 1 == kids.size()) cn.groupOut = kids[i];
       else cn.members.push_back(kids[i]);
     }
-    // BR.H (before the members' own scales: as the layouter saw them): the frame's margins round its members as the
-    // layouter left them (its terminals' room, the title strip, the pad); the frame fits the members wherever their
-    // places put them with these (layout()).
-    {
-      const float ox = m::kCapsulePad, oy = m::kCapsuleTitle + m::kCapsulePad;
-      float x0 = 1e30f, y0 = 1e30f, x1 = -1e30f, y1 = -1e30f;
+    // BR.H: the frame's margins round its members (the frame fits them wherever their places put them: layout()): the
+    // title strip and the pad, and at the sides its terminals' column. BR22.C: the same whatever is wired — they were
+    // read off the layouter's columns, which a cable inside changes, so drawing one widened the frame and pushed the
+    // members (and the neighbours) away from the pointer between two cables.
+    cn.fitL = cn.fitR = m::kCapsulePad + m::kTerminalW + m::kTerminalGap;
+    cn.fitT = m::kCapsuleTitle + m::kCapsulePad;
+    cn.fitB = m::kCapsulePad;
+    {  // (its members start at that margin, so the frame starts where its slot does)
+      float x0 = 1e30f, x1 = -1e30f;
       for (size_t i = 1; i + 1 < kids.size(); ++i) {
-        const graph::Point2 r = capsules[capIndex].rel[i].second;
-        const Node& k = out.nodes[kids[i]];
-        x0 = std::min(x0, r.x), y0 = std::min(y0, r.y), x1 = std::max(x1, r.x + k.w), y1 = std::max(y1, r.y + k.h);
+        const float x = capsules[capIndex].rel[i].second.x;
+        x0 = std::min(x0, x), x1 = std::max(x1, x + out.nodes[kids[i]].w);
       }
       if (x0 <= x1) {
-        cn.fitL = std::max(ox, x0), cn.fitT = std::max(oy, y0);
-        cn.fitR = std::max(m::kCapsulePad, cn.w - x1), cn.fitB = std::max(m::kCapsulePad, cn.h - y1);
+        for (size_t i = 1; i + 1 < kids.size(); ++i) capsules[capIndex].rel[i].second.x += cn.fitL - x0;
+        cn.w = roundUp4(cn.fitL + (x1 - x0) + cn.fitR);
       }
     }
     // BR22.B: room for the strip under the members.

@@ -550,8 +550,8 @@ bool Editor::clipDragHolds() const {
   return true;
 }
 
-void Editor::selectTrack(doc::TrackId id, Mods mods) {
-  if (UiTree* t = view_.tree()) t->setFocus(&view_);
+void Editor::selectTrack(doc::TrackId id, Mods mods, bool takeFocus) {
+  if (UiTree* t = view_.tree(); t != nullptr && takeFocus) t->setFocus(&view_);
   Selection s;
   if (mods & (mod::kShift | mod::kCtrl)) {
     s.tracks = sel_.tracks;

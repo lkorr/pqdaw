@@ -142,6 +142,9 @@ struct Cables {
   // FD.2 (pq/document/lanes.h; lower.h "Lane cables"): the wires estimated wider than stereo (by wire id; empty without
   // a pack block).
   LaneWidths lanes;
+  // BR22.C (wire_depth.h): the declared range of what each Depth cable carries, by wire id — of the project with its main
+  // paths (`base`), which says whether it is a pitch; one walk per source.
+  std::unordered_map<uint32_t, SourceRange> ranges;
   const Flow* flowOf(const Track& t) const noexcept {
     const auto it = flows.find(t.id.value);
     return it != flows.end() ? &it->second : nullptr;
@@ -327,6 +330,7 @@ std::shared_ptr<const Cables> cablesOf(const Project& p00, const graph::PatchLib
   const WireList& wires = wiresOf(b);
   if (wires.empty()) return c;
   c->lanes = estimated ? std::move(lanes0) : laneWidths(b, false);  // FD.2 (SL.3: of the instances, when there are any)
+  c->contexts = voiceContexts(b);  // (the original project: its main paths; contexts hold its devices, shared by q)
   WireList rest;
   rest.reserve(wires.size());
   // PF.6: every device by id once (findDevice per device walks the whole project).
@@ -350,10 +354,33 @@ std::shared_ptr<const Cables> cablesOf(const Project& p00, const graph::PatchLib
     Wire x = w;
     if (x.port.empty() && !x.fromNoteSource()) x.port = portsOf(x.from).out;
     if (x.param.empty() && !x.toMixer()) x.param = portsOf(x.to).in;
+    // BR22.C: a notes cable straight into a group inside an instrument group (across its edge: the track's jack into a
+    // Phase Accumulator module in it) is what the instrument's own In would give it: the note, by its input's meaning.
+    if (x.fromNoteSource() && x.port.empty() && !x.toMixer())
+      if (const VoiceContext* v = c->contexts.memberOf(x.to); v != nullptr && v->source == x.noteSource) {
+        const auto d = byId.find(x.to.value);
+        if (d != byId.end() && isGroupDevice(*d->second)) {
+          x.noteSource = {};
+          x.from = v->block->id;
+          x.port = std::string(kGroupInPort);
+        }
+      }
     rest.push_back(std::move(x));
   }
   c->q.wires = rest.empty() ? nullptr : std::make_shared<const WireList>(std::move(rest));
-  c->contexts = voiceContexts(b);  // (the original project: its main paths; contexts hold its devices, shared by q)
+  std::vector<const Wire*> walked;
+  for (const Wire& w : wires) {
+    if (!w.depth() || w.toMixer()) continue;
+    const auto same = std::find_if(walked.begin(), walked.end(), [&](const Wire* x) {
+      return x->from == w.from && x->noteSource == w.noteSource && x->mixerOut == w.mixerOut && x->port == w.port;
+    });
+    if (same != walked.end()) {
+      c->ranges.emplace(w.id.value, c->ranges.at((*same)->id.value));
+      continue;
+    }
+    c->ranges.emplace(w.id.value, declaredRange(b, w));
+    walked.push_back(&w);
+  }
   return c;
 }
 
@@ -2443,16 +2470,9 @@ WirePlan planWires(const Project& p, const Plan& pl, const std::vector<TrackDevs
     LWire lw;
     lw.wire = &w;
     lw.reducer = w.reducer;
-    // BR.AL: wire_depth.h's pitch sources — a note output declared a pitch, an instrument group's In. (By the lowering's
-    // own contexts: `p` may be the plan's copy without its main-path links, where no group is an instrument group.)
-    if (w.depth()) {
-      if (w.fromNoteSource()) {
-        const NoteOutput* o = w.port.empty() ? nullptr : findNoteOutput(w.port);
-        lw.pitch = o != nullptr && o->pitch;
-      } else {
-        lw.pitch = w.port == kGroupInPort && ctxs != nullptr && ctxs->blockOf(w.from) != nullptr;
-      }
-    }
+    // BR.AL: wire_depth.h's pitch sources (Cables::ranges: `p` may be the plan's copy without its main-path links).
+    if (w.depth() && lib != nullptr && lib->cables != nullptr)
+      if (const auto r = lib->cables->ranges.find(w.id.value); r != lib->cables->ranges.end()) lw.pitch = r->second.pitch;
     auto inactive = [&] {
       st.status = WireStatus::Inactive;
       wp.states.push_back(st);
@@ -3512,6 +3532,35 @@ std::vector<std::pair<uint32_t, uint16_t>> endersBehind(const Build& b, uint32_t
   std::vector<uint8_t> seen(b.td.size(), 0);
   std::vector<uint32_t> todo{k};
   const std::span<const uint32_t> into = b.wp->wiresInto(b.node);
+  // A block a per-note signal comes from: an ender (found), else one to follow back.
+  auto reached = [&](uint32_t from) {
+    const LDev& d = b.td[from];
+    if (seen[from] != 0 || d.callee == nullptr) return;
+    seen[from] = 1;
+    // SI.4: a member that runs once (the Stereo Imager's EQ: the voices summed into it) is followed through: an
+    // Envelope before it still shapes each note, so its release still decides when the voice ends.
+    const meta::Type* t = d.voice && isMetaDevice(*d.device) ? meta::findType(metaDeviceType(*d.device)) : nullptr;
+    const uint32_t o = t != nullptr && t->voiceEnd ? doneOutput(*d.callee) : graph::kNone;
+    if (o != graph::kNone) found.emplace_back(from, static_cast<uint16_t>(o));
+    else todo.push_back(from);
+  };
+  // BR22.C: a member's per-note signal that leaves the group past Out (its cable straight into the mixer or a block
+  // outside) sounds like Out's: its Envelope decides the release too.
+  std::unordered_map<uint32_t, uint32_t> groupOf;
+  for (const LDev& d : b.td.devs) groupOf.emplace(d.device->id.value, d.device->group.value);
+  auto inside = [&](uint32_t dev) {
+    uint32_t at = b.td[dev].device->group.value;
+    for (uint32_t guard = 0; at != 0 && guard < kMaxGroupDepth; ++guard) {
+      if (at == b.td[k].device->id.value) return true;
+      const auto it = groupOf.find(at);
+      at = it != groupOf.end() ? it->second : 0;
+    }
+    return false;
+  };
+  for (const LWire& w : b.wp->wires)
+    if (w.input && w.reduce && !w.fromTrack && w.notes == nullptr && w.fromNode == b.node && w.fromDev != k && w.fromDev < b.td.size() &&
+        inside(w.fromDev) && (w.toMixer || w.toNode != b.node || w.toDev >= b.td.size() || (w.toDev != k && !inside(w.toDev))))
+      reached(w.fromDev);
   while (!todo.empty()) {
     const uint32_t dev = todo.back();
     todo.pop_back();
@@ -3523,20 +3572,7 @@ std::vector<std::pair<uint32_t, uint16_t>> endersBehind(const Build& b, uint32_t
       if (w.toDev != dev || !w.input || (w.broadcast && !intoOut) || w.toMixer || w.fromTrack || w.notes != nullptr ||
           w.fromNode != b.node || w.fromDev == k || (dev == k && w.wire->param != kGroupOutPort))
         continue;
-      const uint32_t from = w.fromDev;
-      const LDev& d = b.td[from];
-      if (seen[from] != 0 || d.callee == nullptr) continue;
-      seen[from] = 1;
-      // SI.4: a member that runs once (the Stereo Imager's EQ: the voices summed into it) is followed through: an
-      // Envelope before it still shapes each note, so its release still decides when the voice ends.
-      if (!d.voice) {
-        todo.push_back(from);
-        continue;
-      }
-      const meta::Type* t = isMetaDevice(*d.device) ? meta::findType(metaDeviceType(*d.device)) : nullptr;
-      const uint32_t o = t != nullptr && t->voiceEnd ? doneOutput(*d.callee) : graph::kNone;
-      if (o != graph::kNone) found.emplace_back(from, static_cast<uint16_t>(o));
-      else todo.push_back(from);
+      reached(w.fromDev);
     }
   }
   return found;
@@ -3827,7 +3863,9 @@ void lowerSites(Build& b, uint32_t node, uint32_t track, const WirePlan& wp, std
           if (const DeviceId to = td[w.toDev].device->id; to == c->block->id || b.lib->memberContext(to) == c)
             if (const auto e = b.rampEnv.find(c->block->id.value); e != b.rampEnv.end())
               s = ir.atom("mul", {s, e->second}, ir.pooledId());  // (stateless: no state key; every wire slot is taken)
-      s = ir.atom(reducerAtom(w.reducer), {s}, wid(w, kWReduce));
+      // BR22.C: a pitch is the newest note's (the sum of a chord's Hz is no pitch).
+      const bool pitch = w.pitch || (w.notes != nullptr && w.notes->pitch);
+      s = ir.atom(reducerAtom(pitch && w.reducer == WireReducer::Sum ? WireReducer::Last : w.reducer), {s}, wid(w, kWReduce));
     } else if (w.broadcast) {  // IG.1-2: one value for every voice (−0 added: exact)
       s = ir.atom("add", {s, ir.konst(-0.0, kCFreeZero)}, wid(w, kWReduce));
       ir.patch().setShared(s.node, true);
@@ -4044,9 +4082,17 @@ void lowerSites(Build& b, uint32_t node, uint32_t track, const WirePlan& wp, std
       const PortRef bias = ir.atom("mul", {amt, c}, wid(w, kWDepthBias));
       PortRef src = arriving(w);
       static_assert(kPitchFloorHz == 1.0, "the floor is the constant 1 (c1)");
-      if (w.pitch)  // BR.AL: a pitch source in cents from middle C (wire_depth.h; stateless: pooled ids)
-        src = ir.atom("hz_to_cents", {ir.atom("max", {src, b.c1()}, ir.pooledId()), ir.konst(kPitchCentreHz, kCPitchCentre)},
-                      ir.pooledId());
+      if (w.pitch) {  // BR.AL: a pitch source in cents from middle C (wire_depth.h; stateless: pooled ids)
+        const PortRef centre = ir.konst(kPitchCentreHz, kCPitchCentre);
+        // BR22.C: a control outside the voices reads 0 Hz while no note plays: it holds the last pitch (a delay's time
+        // fell to 0 with the voice, and cut its echoes), middle C before the first one.
+        if (!d.voice) {
+          const PortRef zero = b.c0();
+          const PortRef held = ir.atom("latch", {src, ir.atom("gt", {src, zero}, ir.pooledId())}, wid(w, kWOwn14));
+          src = ir.atom("select", {ir.atom("gt", {held, zero}, ir.pooledId()), held, centre}, ir.pooledId());
+        }
+        src = ir.atom("hz_to_cents", {ir.atom("max", {src, b.c1()}, ir.pooledId()), centre}, ir.pooledId());
+      }
       return ir.atom("muladd", {gain, src, bias}, wid(w, kWTerm));
     };
     auto addStage = [&](const std::vector<const LWire*>& list, double lo, double hi, bool clamp, double step,
@@ -4732,19 +4778,15 @@ void addParams(const Project& doc, const Plan& pl, uint32_t index, const Audibil
   const std::string id = std::to_string(t.id.value);
   // T4.7: the depth of every Depth wire into this track (a param of the target's patch; MD.1: with its normalisation,
   // wire_depth.h — a polarity toggle rewrites the scale and offset, ProjectLink::applyDeviceParams).
-  // MD.5: a source's declared range once per source (one LFO into many knobs: it was a walk per cable).
-  std::vector<std::pair<const Wire*, SourceRange>> ranges;
   auto rangeOf = [&](const Wire& w) {
-    if (w.fromNoteSource() || w.fromMixerOut()) return declaredRange(doc, w);
-    for (const auto& [x, r] : ranges)
-      if (x->from == w.from && x->port == w.port) return r;
-    ranges.emplace_back(&w, declaredRange(doc, w));
-    return ranges.back().second;
+    if (lib != nullptr && lib->cables != nullptr)
+      if (const auto r = lib->cables->ranges.find(w.id.value); r != lib->cables->ranges.end()) return r->second;
+    return declaredRange(doc, w);
   };
   for (const uint32_t wi : wp.wiresInto(index))
     if (const LWire& w = wp.wires[wi]; w.wire->depth() && !w.input) {  // a Raw wire has no depth
       const std::string wid = std::to_string(w.wire->id.value);
-      const DepthMap m = depthMap(w.pitch ? pitchRange() : rangeOf(*w.wire), w.wire->bipolar);  // (BR.AL: planWires)
+      const DepthMap m = depthMap(rangeOf(*w.wire), w.wire->bipolar);
       out.push_back(LoweredParam{"wire" + wid + ":amount", index, "w" + wid, static_cast<float>(w.wire->amount),
                                  ParamRef::wireAmount(w.wire->id)});
       out.push_back(LoweredParam{"wire" + wid + ":scale", index, "wk" + wid, static_cast<float>(m.scale), std::nullopt});

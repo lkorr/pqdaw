@@ -164,6 +164,7 @@ struct MathOptions {
   DeviceId inGroup;  // the group it sits in, or none
   std::string name;  // "" = "Math"
   std::string_view equation = kMathDefaultEquation;  // (one that does not parse: the default)
+  std::vector<uint32_t> letters;  // BR22.C: the jacks' order (0 = A …), those not named after them by letter
   // Typed values by letter ('A' …), in units; others 0. (MX.24: the fresh module is `A`: none.)
   std::vector<std::pair<char, double>> values;
   double tolerance = kMathDefaultTolerance;

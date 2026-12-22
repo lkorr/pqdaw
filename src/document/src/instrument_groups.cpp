@@ -28,7 +28,27 @@ bool feedsNotes(const Project& p, const Wire& w, const Device& d) {
   return midiTrack(p, w.noteSource);
 }
 
+// A notes cable into an input of meta module `d` that reads the note (its Hz, phase or gate).
+bool readsNotes(const Project& p, const Wire& w, const Device& d) {
+  if (!w.fromNoteSource() || !w.port.empty() || w.toMixer() || w.to != d.id || !isMetaDevice(d) || !midiTrack(p, w.noteSource))
+    return false;
+  const meta::Type* t = meta::findType(metaDeviceType(d));
+  if (t == nullptr) return false;
+  const int32_t i = w.param.empty() ? metaChainInput(d, *t) : t->inputIndex(w.param);
+  return i >= 0 && t->inputs[static_cast<size_t>(i)].reads != meta::Reads::Signal;
+}
+
 }  // namespace
+
+bool playsWholeNotes(const std::vector<DevicePtr>& list, DeviceId g) {
+  for (const Device* m : groupMembersDeep(list, g)) {
+    if (m->kind == DeviceKind::Instrument) return true;
+    if (const meta::Type* t = isMetaDevice(*m) ? meta::findType(metaDeviceType(*m)) : nullptr)
+      for (const auto& in : t->inputs)
+        if (in.reads == meta::Reads::Gate) return true;
+  }
+  return false;
+}
 
 const VoiceContext* VoiceContexts::blockOf(DeviceId d) const noexcept {
   const auto it = byBlock.find(d.value);
@@ -58,6 +78,10 @@ VoiceContexts voiceContexts(const Project& p) {
   for (const Wire& w : cables)
     if (w.fromNoteSource() && w.port.empty() && !w.toMixer() && w.to.valid()) feeds[w.to.value].push_back(&w);
   const MainLinks links(p);
+  std::unordered_set<uint32_t> signalFed;  // blocks another block's cable reaches at their main input
+  if (!feeds.empty())
+    for (const Wire& w : cables)
+      if (!w.fromNoteSource() && w.to.valid() && !w.toMixer() && (w.param.empty() || w.param == "x")) signalFed.insert(w.to.value);
   // The context of block `d` on track `t` whose main path head is `head`, or false.
   auto contextFor = [&](const Track& t, const Device& d, const Device* head, bool onPath, VoiceContext& c) {
     const Wire* cross = nullptr;
@@ -88,7 +112,23 @@ VoiceContexts voiceContexts(const Project& p) {
       c.feed = own->id;
       return true;
     }
-    return false;
+    // BR22.C: its content reads the notes: a notes cable across its edge into a member (instrument_groups.h).
+    if (feeds.empty() || onPath || signalFed.count(d.id.value) != 0) return false;
+    for (const Device* m : groupMembersDeep(t.devices, d.id)) {
+      if (!m->active) continue;
+      const auto it = feeds.find(m->id.value);
+      if (it == feeds.end() || (isGroupDevice(*m) && playsWholeNotes(t.devices, m->id))) continue;
+      for (const Wire* w : it->second) {
+        if (isGroupDevice(*m) ? !feedsNotes(p, *w, *m) : !readsNotes(p, *w, *m)) continue;
+        const Wire*& slot = w->noteSource != t.id ? cross : own;
+        if (slot == nullptr || w->id < slot->id) slot = w;
+      }
+    }
+    const Wire* in = cross != nullptr ? cross : own;
+    if (in == nullptr) return false;
+    c.source = in->noteSource;
+    c.feed = in->id;
+    return true;
   };
   forEachTrack(p, [&](const Track& t, const Track*) {
     const MainPath path = mainPath(t, links);

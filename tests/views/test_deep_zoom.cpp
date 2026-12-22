@@ -54,7 +54,7 @@ namespace {
 // from sin into the product bends — a free segment at every depth — and each level's area is a third or less of the
 // one around it.)
 constexpr std::string_view kTop = "sin(2 * A) + B";
-constexpr std::string_view kLevel = "sin(2 * A) * A";
+// (each level: `sin(2 * A) * A` in the letter its module reads: BR22.C)
 constexpr size_t kDepth = 8;
 
 const doc::DeviceLibrary& devLib() {
@@ -115,14 +115,18 @@ struct DeepUi {
       (void)run(doc::ops::setMathEquation(*st.current(), st.ids(), more.back(), eq));
     }
     for (size_t i = 1; i <= depth; ++i) {
-      // The sin(A) module inside the level before: given two operations, it holds an area of its own.
+      // The sine module inside the level before: given two operations, it holds an area of its own.
       doc::DeviceId sine;
+      std::string letter;
       const doc::DeviceLoc at = doc::findDevice(*st.current(), level.back());
       REQUIRE(at.track != nullptr);
       for (const doc::DevicePtr& dv : at.track->devices)
-        if (dv->group == level.back() && equationOf(*st.current(), dv->id) == "sin(A)") sine = dv->id;
+        if (const std::string eq = dv->group == level.back() ? equationOf(*st.current(), dv->id) : std::string(); eq.starts_with("sin(")) {
+          sine = dv->id;
+          letter = eq.substr(4, 1);
+        }
       REQUIRE(sine.valid());
-      (void)run(doc::ops::setMathEquation(*st.current(), st.ids(), sine, kLevel));
+      (void)run(doc::ops::setMathEquation(*st.current(), st.ids(), sine, "sin(2 * " + letter + ") * " + letter));
       level.push_back(sine);
     }
     auto s = Shell::create(d.tree(), ctx);
@@ -591,7 +595,7 @@ TEST_CASE("MX.18 round face (real dispatch): inside a Math module's area a click
   }
   REQUIRE(u.view().enterInterior(u.level[0], false));
   u.settle();
-  const doc::DeviceId g = u.pp().nodes[u.kid(u.level[0], "A * B")].device;
+  const doc::DeviceId g = u.pp().nodes[u.kid(u.level[0], "A * C")].device;
   auto look = [&] {  // the module at 2 px a unit
     const Node& n = u.node(g);
     circuit::CircuitCanvas::View v;
@@ -616,27 +620,27 @@ TEST_CASE("MX.18 round face (real dispatch): inside a Math module's area a click
   u.settle();
   CHECK(u.view().selectedDevices() == std::vector<doc::DeviceId>{g});
   CHECK(panel::mathProgramEditorOf(u.canvas()) == nullptr);
-  // A double-click: the bubble on its text; " + C" typed at its end, Enter.
+  // A double-click: the bubble on its text; " + B" typed at its end, Enter.
   const size_t h0 = u.history();
   u.d.doubleClick(u.centre(u.node(g)));
   u.settle();
   panel::MathProgramEditor* ed = panel::mathProgramEditorOf(u.canvas());
   REQUIRE(ed != nullptr);
   CHECK(ed->oneLine());
-  CHECK(ed->text() == "A * B");
-  u.d.type(" + C");
+  CHECK(ed->text() == "A * C");
+  u.d.type(" + B");
   u.d.press("Enter");
   u.settle();
   CHECK(panel::mathProgramEditorOf(u.canvas()) == nullptr);
   CHECK(u.history() == h0 + 1);
-  CHECK(equationOf(*u.ctx.doc(), g) == "A * B + C");
+  CHECK(equationOf(*u.ctx.doc(), g) == "A * C + B");
   CHECK_FALSE(u.node(g).mathOp);
   CHECK(u.node(g).circuit);  // the compact face, its two operations in its area — each a round module
   for (const uint32_t k : u.node(g).areaKids) CHECK(u.pp().nodes[k].mathOp);
   REQUIRE(u.ctx.undo());
   u.settle();
   CHECK(u.node(g).mathOp);
-  CHECK(equationOf(*u.ctx.doc(), g) == "A * B");
+  CHECK(equationOf(*u.ctx.doc(), g) == "A * C");
   REQUIRE(u.ctx.redo());
   u.settle();
   REQUIRE_FALSE(u.node(g).mathOp);
@@ -682,13 +686,13 @@ TEST_CASE("render: math-op-sheet (MX.18: the round faces inside a Math module's 
     // and the rest idle.
     // (A switched-off module inside leaves the outer module with no equation — MX.10 —, so its face is laid out again:
     // its interior shown whole once more.)
-    REQUIRE(u.view().toggleDevicesActive(std::vector<doc::DeviceId>{kid("A - B")}));
+    REQUIRE(u.view().toggleDevicesActive(std::vector<doc::DeviceId>{kid("C - D")}));
     u.settle();
     REQUIRE(u.view().enterInterior(u.level[0], false));
     u.settle();
-    u.d.click(u.centre(u.node(kid("A + B"))));
+    u.d.click(u.centre(u.node(kid("I + J"))));
     u.settle();
-    u.d.move(u.centre(u.node(kid("1 - A"))));
+    u.d.move(u.centre(u.node(kid("1 - I"))));
     u.settle();
     REQUIRE(u.d.enableGpu().ok());
     u.d.advance(0.3);

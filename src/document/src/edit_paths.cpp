@@ -5,6 +5,8 @@
 
 #include "edit_common.h"
 #include "edit_paths.h"
+#include "pq/document/instrument_groups.h"
+#include "pq/document/meta.h"
 #include "pq/document/note_devices.h"
 #include "pq/document/racks.h"
 #include "pq/document/main_path.h"
@@ -80,6 +82,34 @@ bool hasEnds(const Project& p, const Wire& w) {
   return false;
 }
 
+namespace {
+// BR22.C: whether notes may reach device `d`'s main input: an instrument, a note device, or an engine (it reads the note's
+// frequency or phase, or nothing). Any other block (an effect) would take the note's Hz as its audio.
+bool takesNotes(const Track& t, const Device& d) {
+  if (isGroupDevice(d)) return playsWholeNotes(t.devices, d.id);
+  return d.kind == DeviceKind::Instrument || isNoteDevice(d) || isMetaDevice(d);
+}
+// The head of the series into track `t`'s mixer that nothing feeds (what a deleted instrument left: dissolveDevices), or
+// none. Followed back along main links, the oldest first.
+DeviceId unfedHead(const Project& p, const Track& t, DeviceId except) {
+  DeviceId at;
+  for (const Wire& w : wiresOf(p))
+    if (!at.valid() && w.toMixer() && w.mixer == t.id && w.mainLink() && w.from.valid() && w.from != except) at = w.from;
+  for (size_t n = 0; at.valid() && n <= t.devices.size(); ++n) {
+    const Wire* in = nullptr;
+    for (const Wire& w : wiresOf(p))
+      if (in == nullptr && !w.toMixer() && w.to == at && w.param.empty()) in = &w;
+    if (in == nullptr) {
+      const DeviceLoc l = findDevice(p, at);
+      return l.track == &t && l.device != nullptr && !takesNotes(t, *l.device) ? at : DeviceId{};
+    }
+    if (!in->from.valid() || !in->mainLink()) return {};
+    at = in->from;
+  }
+  return {};
+}
+}  // namespace
+
 Status splice(Steps& k, IdSource& ids, TrackId track, DeviceId device, uint32_t slot) {
   const Track* t = findTrackPtr(k.doc(), track);
   if (t == nullptr) return notFound("track not found");
@@ -93,8 +123,16 @@ Status splice(Steps& k, IdSource& ids, TrackId track, DeviceId device, uint32_t 
     slot = isNoteDevice(*dl.device) ? std::min(slot, run) : std::max(slot, run);
   }
   const End self{device, {}};
+  auto leftBy = [&]() -> DeviceId {
+    const Track* now = findTrackPtr(k.doc(), track);
+    const DeviceLoc dl = findDevice(k.doc(), device);
+    if (now->kind != TrackKind::Midi || dl.device == nullptr || isNoteDevice(*dl.device) || !takesNotes(*now, *dl.device)) return {};
+    return unfedHead(k.doc(), *now, device);
+  };
   if (path.links.empty()) {  // no path at all: the source → it → the mixer
     PQ_DOC_TRY(k.add(AddWire{mainLink(ids, End{{}, track}, self)}));
+    // BR22.C: an instrument goes before the effects a deleted one left on the way to the mixer.
+    if (const DeviceId head = leftBy(); head.valid()) return k.add(AddWire{mainLink(ids, self, End{head, {}})});
     return k.add(AddWire{mainLink(ids, self, End{{}, track})});
   }
   const size_t at = std::min<size_t>(slot, path.blocks.size());
@@ -130,6 +168,7 @@ Status splice(Steps& k, IdSource& ids, TrackId track, DeviceId device, uint32_t 
   }
   // At the end of a broken path: after its last block; on into the mixer when nothing reaches its main input yet.
   PQ_DOC_TRY(k.add(AddWire{mainLink(ids, End{path.blocks.back()->id, {}}, self)}));
+  if (const DeviceId head = leftBy(); head.valid()) return k.add(AddWire{mainLink(ids, self, End{head, {}})});
   for (const Wire& w : wiresOf(k.doc()))
     if (w.toMixer() && w.mixer == track && w.mainLink()) return ok();
   return k.add(AddWire{mainLink(ids, self, End{{}, track})});
@@ -156,6 +195,7 @@ Status detach(Steps& k, IdSource& ids, const DeviceLibrary* lib, DeviceId device
   const DeviceLoc loc = findDevice(k.doc(), device);
   if (loc.device == nullptr) return notFound("device not found");
   const MainPorts mp = mainPortsOf(*loc.device, lib);
+  const bool instrument = !isNoteDevice(*loc.device) && takesNotes(*loc.track, *loc.device);
   std::vector<Wire> sources, targets;
   for (const Wire& w : wiresOf(k.doc())) {
     const bool selfLoop = !w.fromNoteSource() && w.from == device && !w.toMixer() && w.to == device;
@@ -186,6 +226,19 @@ Status detach(Steps& k, IdSource& ids, const DeviceLibrary* lib, DeviceId device
       // gain g / (1 − g z⁻¹)) which nothing in the circuit had, and the report's patch ran away through it.
       if (!j.fromNoteSource() && !j.toMixer() && j.from == j.to) continue;
       if (hasEnds(k.doc(), j)) continue;
+      // BR22.C: the notes an instrument played are not joined to what took its sound (an effect: it would play the note's
+      // Hz as audio, a loud DC); another instrument or the mixer (silence) keeps the path. A new instrument goes before
+      // the effects left (splice).
+      // Nor to the mixer (silence: it only keeps an empty track's path) beside another chain that reaches it.
+      if (instrument && j.fromNoteSource() && j.mainLink() && j.toMixer())
+        if (const Track* home = findTrackPtr(k.doc(), j.mixer); home != nullptr && mainPath(k.doc(), *home).complete) continue;
+      if (instrument && j.mainLink() && !j.toMixer()) {
+        const DeviceLoc to = findDevice(k.doc(), j.to);
+        const Track* src = j.fromNoteSource() ? findTrackPtr(k.doc(), j.noteSource) : nullptr;
+        const Device* before = j.fromNoteSource() ? nullptr : findDevice(k.doc(), j.from).device;
+        const bool notes = (src != nullptr && src->kind == TrackKind::Midi) || (before != nullptr && isNoteDevice(*before));
+        if (notes && to.device != nullptr && !takesNotes(*to.track, *to.device)) continue;
+      }
       // GU.9 (racks.h): a parallel branch already joins the two ends (another group fed from the same point and summed
       // into the same one, a rack's other chain): no bypass beside it.
       if (parallelRemains(k.doc(), device, s, t)) continue;

@@ -11,7 +11,7 @@
 //             block's top / bottom edge or an orbiting port at another angle gives the other directions).
 //   shape     in the frame where it leaves to the right:
 //               Straight  both ends on one line, target ahead                          a — b
-//               Z         target ahead (≥ 2 stubs): H, V at the midpoint, H            1 free segment  (Mid)
+//               Z         target ahead (BR22.C: by any ≥ ½ a least stub): H, V at the midpoint, H   1 free segment  (Mid)
 //               S         target behind (a feedback cable): out, V, back along a RAIL  3 free segments (First, Rail, Last)
 //                         past the two blocks (below or above them, whichever is the shorter way round, or through
 //                         the gap between them when they leave one), V, in

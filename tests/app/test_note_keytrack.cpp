@@ -156,3 +156,73 @@ TEST_CASE("BR.AL keytracking: a note's Hz into the Envelope's Release inside the
     if (fromIn) CHECK(worstDiff(s.render(true), chord) < 1e-4);  // the JIT plays it as the interpreter
   }
 }
+
+// BR22.C (ticket 2026-12-21_23-03-38): the note's Hz through a VCA onto a Delay's Time, outside the instrument. The VCA's
+// output was no pitch (±1: the time stood at its 5 s end whatever was played) and, directly or through it, the pitch was 0 Hz
+// between the notes (the time fell to 0 with the voice: the echo was cut off). Heard here as when the echo comes.
+TEST_CASE("BR22.C: a note's Hz through a VCA onto a Delay's Time: the echo comes at the time the depth law says, per octave, "
+          "held after the note; a chord's is its newest note's") {
+  for (const bool vca : {true, false}) {
+    CAPTURE(vca);
+    Synth s;
+    auto add = [&](const char* id, uint32_t slot) {
+      auto e = slot == 0 ? ops::addDevice(*s.store.current(), s.store.ids(), s.track, id, DeviceKind::AudioEffect)
+                         : ops::addDevice(*s.store.current(), s.store.ids(), s.track, id, DeviceKind::AudioEffect, ops::kOffPath);
+      s.run(e);
+      return e->devices.at(0);
+    };
+    const DeviceId delay = add("module:delay_tap", 0), amp = add("module:vca", 1);
+    DeviceId time;
+    for (const DevicePtr& d : findTrackPtr(*s.store.current(), s.track)->devices)
+      if (d->group == delay && d->name == "Time") time = d->id;
+    REQUIRE(time.valid());
+    Wire hz;
+    hz.noteSource = s.track;
+    hz.port = "hz";
+    if (vca) {
+      hz.to = amp;
+      s.run(ops::connect(*s.store.current(), s.store.ids(), hz));
+      Wire on;
+      on.from = amp;
+      on.to = time;
+      on.param = std::string(kValueParam);
+      s.run(ops::connect(*s.store.current(), s.store.ids(), on));
+    } else {
+      hz.to = time;
+      hz.param = std::string(kValueParam);
+      s.run(ops::connect(*s.store.current(), s.store.ids(), hz));
+    }
+    const Wire* cable = nullptr;
+    for (const Wire& w : wiresOf(*s.store.current()))
+      if (w.to == time) cable = &w;
+    REQUIRE(cable != nullptr);
+    CHECK(cable->law == WireLaw::Depth);
+    CHECK(cable->bipolar);
+    CHECK(cable->amount == kDefaultWireAmount);
+    CHECK(declaredRange(*s.store.current(), *cable).pitch);
+    const Device& t = *findDevice(*s.store.current(), time).device;
+    const double knob = t.param(kValueParam) != nullptr ? t.param(kValueParam)->value : t.defaultPosition.value_or(0.0);
+    auto echo = [&](const std::vector<int32_t>& ds, bool jit) {  // seconds from the second note to its echo
+      const Track* tr = findTrackPtr(*s.store.current(), s.track);
+      if (!tr->clips.empty()) REQUIRE(s.store.dispatch(RemoveClip{ClipRef{s.track, tr->clips.front().id}}).ok());
+      std::vector<Note> n{playback_fixture::note(s.store.ids(), 0, kBeat / 2, ds.back())};
+      for (const int32_t d : ds) n.push_back(playback_fixture::note(s.store.ids(), 8 * kBeat, kBeat / 2, d));
+      REQUIRE(s.store.dispatch(AddClip{s.track, playback_fixture::clip(s.store.ids(), 0, 16 * kBeat, n, "Keys")}).ok());
+      const std::vector<float> x = s.render(jit);
+      const auto from = static_cast<size_t>(4.0 * kRate);
+      for (size_t i = from; i < x.size(); ++i)
+        if (std::fabs(x[i]) > 0.02f) return static_cast<double>(i - from) / kRate;
+      return -1.0;
+    };
+    auto expected = [&](int32_t degree) {
+      return dsp::evalCurveUnits(*t.curve(kValueParam), knob + kDefaultWireAmount * degree / (12.0 * kPitchOctaves));
+    };
+    for (const int32_t d : {-12, 0, 12}) {
+      CAPTURE(d);
+      const double at = echo({d}, vca && d == 12);
+      MESSAGE("degree " << d << ": echo after " << at << " s, the law says " << expected(d));
+      CHECK(at == doctest::Approx(expected(d)).epsilon(0.01));
+    }
+    CHECK(echo({0, 12}, false) == doctest::Approx(expected(12)).epsilon(0.01));
+  }
+}

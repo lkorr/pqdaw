@@ -14,6 +14,11 @@
 // GU.2 (groups nest): only the OUTERMOST group fed notes is an instrument group; every device inside it at any depth
 // is its member (byMember), a nested group included (it runs per note because its parent does and never voices again).
 // A group fed notes inside a plain group is an instrument group of its own.
+// BR22.C: a group whose CONTENT reads the notes is one too, however it was made: a notes cable drawn across its edge to a
+// member that reads notes (a Phase Accumulator inside it), when nothing else reaches its main input (no audio cable, not
+// on a path past its head). The inner block alone is not an instrument then — unless it plays whole notes itself
+// (playsWholeNotes: something in it follows the gate — an Envelope, a sampler, an instrument plugin): that is an
+// instrument inside a plain group, as above.
 // Its NOTES SOURCE: a notes cable from ANOTHER MIDI track (the lowest wire id) wins over the block's own track (its main
 // path's head, a notes cable from its own source) — an explicit cable is the user's choice; any other notes into it are
 // not played (one source per context: to layer, use another group). The context is lowered in its source's track patch
@@ -53,7 +58,11 @@ struct VoiceContexts {
 // lowering leaves its track out anyway). In track order (forEachTrack), each track's blocks in list order.
 VoiceContexts voiceContexts(const Project& p);
 
-// Whether device `d` is an instrument group (a group whose main input is fed notes).
+// Whether what group `g` (of the device list `list`) holds, at any depth, follows the notes' gate: it plays whole notes on
+// its own (an instrument), not only their pitch (an oscillator's phase: a part of one).
+bool playsWholeNotes(const std::vector<DevicePtr>& list, DeviceId g);
+
+// Whether device `d` is an instrument group (a group fed notes: THE RULE).
 bool isInstrumentGroup(const Project& p, DeviceId d);
 
 

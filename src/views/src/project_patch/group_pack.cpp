@@ -146,6 +146,7 @@ bool ProjectPatchView::groupDevices(std::span<const doc::DeviceId> devices) {
   (void)settleOverlaps();
   std::erase_if(placeSteps_, [](const PlaceStep& s) { return s.before.expired() || s.after.expired(); });
   placeSteps_.push_back(std::move(step));
+  notePlaceSteps();
   canvas_->clearSelection();
   selectGroup(g);
   ctx_.setStatus("Grouped: Ctrl+Shift+G ungroups");
@@ -158,9 +159,13 @@ void ProjectPatchView::restorePlaces(const doc::StoreEvent& e) {
   for (PlaceStep& s : placeSteps_) {
     if (s.before.lock() != (undo ? e.after : e.before) || s.after.lock() != (undo ? e.before : e.after)) continue;
     auto& nudges = ctx_.store().view().patchNudges;
+    const bool known = s.shownIn.lock() == e.before;
     for (auto& [id, place] : s.places) {  // swapped: the other direction finds the places there are now
       const auto it = nudges.find(id);
       std::optional<doc::PatchNudge> now = it != nudges.end() ? std::optional(it->second) : std::nullopt;
+      if (known)
+        if (const auto was = std::find_if(s.shown.begin(), s.shown.end(), [i = id](const auto& p) { return p.first == i; }); was != s.shown.end())
+          now = was->second;
       if (place) nudges[id] = *place;
       else nudges.erase(id);
       place = std::move(now);
@@ -169,6 +174,21 @@ void ProjectPatchView::restorePlaces(const doc::StoreEvent& e) {
     pendingPlaces_.clear();
     ctx_.viewStateChanged();
     return;
+  }
+}
+
+void ProjectPatchView::notePlaceSteps() {
+  if (placeSteps_.empty()) return;
+  const doc::Snapshot& now = ctx_.doc();
+  const auto& nudges = ctx_.store().view().patchNudges;
+  for (PlaceStep& s : placeSteps_) {
+    if (s.before.lock() != now && s.after.lock() != now) continue;
+    s.shown.clear();
+    for (const auto& [id, place] : s.places) {
+      const auto it = nudges.find(id);
+      s.shown.emplace_back(id, it != nudges.end() ? std::optional(it->second) : std::nullopt);
+    }
+    s.shownIn = now;
   }
 }
 

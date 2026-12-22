@@ -48,7 +48,7 @@ using namespace pq::views::project_patch;
 
 namespace {
 
-// A + B (1 - A), sin(A), A * B, A + B: four inner modules (math_expr.h mathExprModules).
+// 1 - B, A * D, sin(C), D + F: four inner modules (math_expr.h mathExprModules).
 constexpr std::string_view kEquation = "A * (1 - B) + sin(C)";
 
 const doc::DeviceLibrary& devLib() {
@@ -232,7 +232,7 @@ TEST_CASE("MX.11 circuit area at the face's normal size: a press on it is the fa
   REQUIRE(u.canvas().view().zoom * u.node().areaScale < metrics::kAreaEditZoom);
   const size_t h0 = u.history();
   const std::string eq0 = u.equation();
-  const uint32_t sine = u.kid("sin(A)");
+  const uint32_t sine = u.kid("sin(C)");
   // The inner module's face: the press is the outer module's (its node), and no bubble opens.
   const Vec2 box = u.mid(sine);
   CHECK(u.canvas().nodeAt(box) == u.owner());
@@ -243,11 +243,11 @@ TEST_CASE("MX.11 circuit area at the face's normal size: a press on it is the fa
   CHECK(u.history() == h0);
   CHECK(u.equation() == eq0);
   // An inner jack is no pin at this size.
-  const ProjectCanvas::PinHit hit = u.canvas().pinAt(u.inJack(u.kid("A + B")));
+  const ProjectCanvas::PinHit hit = u.canvas().pinAt(u.inJack(u.kid("D + F")));
   CHECK((!hit.valid() || u.pp().nodes[hit.node].capsule != u.owner()));
   // A drag from an inner Out jack moves the module (a nudge, view state), wires nothing.
   const Node before = u.node();
-  u.d.drag(u.outJack(u.kid("A * B")), u.outJack(u.kid("sin(A)")), 6);
+  u.d.drag(u.outJack(u.kid("A * D")), u.outJack(u.kid("sin(C)")), 6);
   u.d.step();
   CHECK(u.history() == h0);
   CHECK(u.equation() == eq0);
@@ -260,7 +260,7 @@ TEST_CASE("MX.11 circuit area zoomed in: a cable dragged between two inner modul
   u.zoomIn();
   const std::string eq0 = u.equation();
   const size_t h0 = u.history();
-  const uint32_t from = u.kid("sin(A)"), to = u.kid("1 - A");
+  const uint32_t from = u.kid("sin(C)"), to = u.kid("1 - B");
   // The jacks take the pointer now.
   const ProjectCanvas::PinHit src = u.canvas().pinAt(u.outJack(from));
   REQUIRE(src.valid());
@@ -284,7 +284,7 @@ TEST_CASE("MX.11 circuit area zoomed in: an inner module selected and deleted re
   u.zoomIn();
   const std::string eq0 = u.equation();
   const size_t h0 = u.history();
-  const uint32_t sine = u.kid("sin(A)");
+  const uint32_t sine = u.kid("sin(C)");
   const doc::DeviceId sd = u.pp().nodes[sine].device;
   // A press on its round face (MX.18: the press is the block's) selects it.
   const Vec2 frame = u.mid(sine);
@@ -312,15 +312,15 @@ TEST_CASE("MX.11 circuit area zoomed in: an inner module's equation typed in its
   u.zoomIn();
   const std::string eq0 = u.equation();
   const size_t h0 = u.history();
-  const uint32_t sine = u.kid("sin(A)");
-  u.retype(sine, "cos(A)");  // (MX.18: its round face's one-line bubble)
+  const uint32_t sine = u.kid("sin(C)");
+  u.retype(sine, "cos(C)");  // (MX.18: its round face's one-line bubble)
   CHECK(u.history() == h0 + 1);
   CHECK(u.equation() == "A * (1 - B) + cos(C)");
   // Two operations inside: that module holds its own area, its two modules in it.
-  u.retype(u.kid("cos(A)"), "cos(2 * A)");
+  u.retype(u.kid("cos(C)"), "cos(2 * C)");
   CHECK(u.history() == h0 + 2);
   CHECK(u.equation() == "A * (1 - B) + cos(2 * C)");
-  const uint32_t nested = u.kid("cos(2 * A)");
+  const uint32_t nested = u.kid("cos(2 * C)");
   CHECK(u.pp().nodes[nested].circuit);
   CHECK(u.pp().nodes[nested].areaKids.size() == 2);
   CHECK(u.pp().nodes[nested].areaScale < u.node().areaScale);
@@ -337,7 +337,7 @@ TEST_CASE("MX.15 / MX.18 circuit area zoomed in: a delay module is the round fac
   AreaUi u("A + 0.5 * y[-1000]");
   u.zoomIn();
   const size_t h0 = u.history();
-  const uint32_t delay = u.kid("A[-1000]");
+  const uint32_t delay = u.kid("B[-1000]");
   CHECK(u.pp().nodes[delay].mathOp);
   {
     const doc::Device& dv = *doc::findDevice(*u.ctx.doc(), u.pp().nodes[delay].device).device;
@@ -352,16 +352,16 @@ TEST_CASE("MX.15 / MX.18 circuit area zoomed in: a delay module is the round fac
   panel::MathProgramEditor* ed = panel::mathProgramEditorOf(u.canvas());
   REQUIRE(ed != nullptr);
   CHECK(ed->oneLine());
-  CHECK(ed->text() == "A[-1000]");
+  CHECK(ed->text() == "B[-1000]");
   for (size_t k = 0; k < 12; ++k) u.d.press("Backspace");
-  u.d.type("A[-70000]");  // (past the cap: refused, the bubble stays open)
+  u.d.type("B[-70000]");  // (past the cap: refused, the bubble stays open)
   u.d.press("Enter");
   u.d.step();
   CHECK(u.history() == h0);
   CHECK(u.equation() == "A + 0.5 * y[-1000]");
   REQUIRE(panel::mathProgramEditorOf(u.canvas()) != nullptr);
   for (size_t k = 0; k < 12; ++k) u.d.press("Backspace");
-  u.d.type("A[-250]");
+  u.d.type("B[-250]");
   u.d.press("Enter");
   u.d.step();
   CHECK(panel::mathProgramEditorOf(u.canvas()) == nullptr);
@@ -516,8 +516,8 @@ TEST_CASE("render: math-area-face / -zoomed / -nested (MX.11: the face at zoom 1
                                                  o.areaX + o.areaW + 8.0f * o.areaScale, o.areaY + o.areaH + 8.0f * o.areaScale));
     }
     // An inner module of two operations (typed through its box), the view on it.
-    u.retype(u.kid("sin(A)"), "sin(2 * A)");  // (MX.18: its round face's one-line bubble)
-    const uint32_t nested = u.kid("sin(2 * A)");
+    u.retype(u.kid("sin(C)"), "sin(2 * C)");  // (MX.18: its round face's one-line bubble)
+    const uint32_t nested = u.kid("sin(2 * C)");
     REQUIRE(u.pp().nodes[nested].circuit);
     {
       // The view centred on it, zoomed so its own area's inside is drawn in full.
@@ -530,7 +530,7 @@ TEST_CASE("render: math-area-face / -zoomed / -nested (MX.11: the face at zoom 1
       u.canvas().setView(v);
       u.d.tree().layoutNow();
       u.d.step();
-      const Node& m = u.pp().nodes[u.kid("sin(2 * A)")];
+      const Node& m = u.pp().nodes[u.kid("sin(2 * C)")];
       checkImage("math-area-nested" + sfx, shot(m.x - 8.0f * m.scale, m.y - 8.0f * m.scale, m.x + m.w + 8.0f * m.scale, m.y + m.h + 8.0f * m.scale));
     }
   }
@@ -541,7 +541,7 @@ TEST_CASE("BP.1 bypass button on an inner module (MX.18: its round face; real di
   AreaUi u(kEquation, 1200, 800, 1.0f);
   REQUIRE(u.d.enableGpu().ok());
   u.zoomIn(1.0);
-  const uint32_t k = u.kid("sin(A)");
+  const uint32_t k = u.kid("sin(C)");
   const Node n = u.pp().nodes[k];  // (a copy: the model is rebuilt by every edit)
   CHECK(n.bypassable);
   CHECK(n.bypassHover);  // a round face: no header, the button on hover
@@ -625,7 +625,7 @@ TEST_CASE("BR.Y circuit area: under its detail zoom an inner module is a SKETCH 
   REQUIRE(u.d.enableGpu().ok());
   {  // sin(A) given two operations: the compact face with its own circuit — not round, so a sketch under the detail zoom
     doc::DocumentStore& st = u.ctx.store();
-    const auto e = doc::ops::setMathEquation(*st.current(), st.ids(), u.pp().nodes[u.kid("sin(A)")].device, "sin(2 * A)");
+    const auto e = doc::ops::setMathEquation(*st.current(), st.ids(), u.pp().nodes[u.kid("sin(C)")].device, "sin(2 * C)");
     REQUIRE(e.ok());
     REQUIRE(st.dispatch(e->command).ok());
     u.look(1.0);
@@ -754,7 +754,7 @@ TEST_CASE("MX.17 circuit area (real dispatch): a plain press on an inner module'
           "the other way); released where pressed it was a click; each one undo step") {
   AreaUi u;  // A * (1 - B) + sin(C)
   u.zoomIn(1.0);
-  const uint32_t sine = u.kid("sin(A)");
+  const uint32_t sine = u.kid("sin(C)");
   REQUIRE(cablesIntoMain(u, sine) == 1);  // C
   // A click on the jack: no cable, nothing changes.
   const size_t h0 = u.history();
@@ -771,8 +771,8 @@ TEST_CASE("MX.17 circuit area (real dispatch): a plain press on an inner module'
   u.d.step();
   CHECK(u.equation() == "A * (1 - B) + sin(C)");
   // Out of the jack onto another inner module's output: that module feeds it.
-  const uint32_t one = u.kid("1 - A");
-  u.d.drag(u.inJack(u.kid("sin(A)")), u.outJack(one), 6);
+  const uint32_t one = u.kid("1 - B");
+  u.d.drag(u.inJack(u.kid("sin(C)")), u.outJack(one), 6);
   u.d.step();
   CHECK(u.equation() == "A * (1 - B) + sin(C + (1 - B))");
   CHECK(u.history() == h0 + 1);
@@ -798,7 +798,7 @@ TEST_CASE("MX.17 circuit area (real dispatch): a cable out of an inner input jac
   const size_t h0 = u.history();
   const float faceH = u.node().h;
   // Held over the edge: the ghost point and its letter.
-  const Vec2 from = u.inJack(u.kid("sin(A)")), edge = leftEdge(u, 0.9f);
+  const Vec2 from = u.inJack(u.kid("sin(C)")), edge = leftEdge(u, 0.9f);
   u.d.move(from);
   u.d.down(from);
   for (int i = 1; i <= 6; ++i) {
@@ -855,7 +855,7 @@ TEST_CASE("MX.17 circuit area (real dispatch): a cable out of an inner input jac
   u.d.step();
   // Again from another jack: D is taken, E is the constant — F.
   u.zoomIn(1.0);
-  const uint32_t prod = u.kid("A * B");
+  const uint32_t prod = u.kid("A * D");
   {
     const Vec2 a = u.inJack(prod), b = leftEdge(u, 0.7f);  // (between the points of C and D)
     REQUIRE(u.canvas().rect().contains(a));
@@ -881,7 +881,7 @@ TEST_CASE("MX.17 circuit area: the face re-laid out UNDER the held cable (the mo
           "the input (real dispatch)") {
   AreaUi u;
   u.zoomIn(1.0);
-  const uint32_t sine = u.kid("sin(A)");
+  const uint32_t sine = u.kid("sin(C)");
   const doc::DeviceId sineDev = u.pp().nodes[sine].device;
   const Vec2 from = u.inJack(sine);
   u.d.move(from);
@@ -890,7 +890,7 @@ TEST_CASE("MX.17 circuit area: the face re-laid out UNDER the held cable (the mo
   u.d.step();
   // Mid-drag: another input appears on the module (D), cabled into the `1 - A` module: the face grows a row, every
   // node index changes.
-  const uint32_t one = u.kid("1 - A");
+  const uint32_t one = u.kid("1 - B");
   const doc::ops::EditResult grow =
       doc::ops::addMathInput(*u.ctx.doc(), u.ctx.store().ids(), u.g, u.pp().nodes[one].device, std::string(doc::kMainPort));
   REQUIRE_MESSAGE(grow.ok(), (grow.ok() ? std::string() : grow.error().message));
