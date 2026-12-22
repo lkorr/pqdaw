@@ -669,6 +669,7 @@ bool ViewContext::recoverAutosave(const StaleRecordings& s) {
     }
   }
   afterLoad();
+  fitTimeWindow();
   saved_ = nullptr;  // D6: a recovered document is dirty (nothing on disk holds it)
   lastDirty_ = true;
   notify(view_change::kProject);
@@ -958,7 +959,10 @@ void ViewContext::guardUnsaved(std::function<void()> proceed) {
 }
 
 void ViewContext::requestNew() {
-  guardUnsaved([this] { newProject(); });
+  guardUnsaved([this] {
+    newProject();
+    fitTimeWindow();  // BR22.L: (the default zoom)
+  });
 }
 
 void ViewContext::requestOpen() {
@@ -970,10 +974,10 @@ void ViewContext::requestOpen() {
     dialogs_->chooseProjectToOpen([this](std::string picked) {
       if (picked.empty()) return;
       if (isAlsPath(picked)) {  // AL.1: a Live Set opens as a new project holding it
-        (void)importAbletonSetFile(picked, true);
+        if (importAbletonSetFile(picked, true)) fitTimeWindow();
         return;
       }
-      (void)openProject(projectDirFromPickedPath(picked));
+      if (openProject(projectDirFromPickedPath(picked)).ok()) fitTimeWindow();  // BR22.L
     });
   });
 }
@@ -985,7 +989,7 @@ void ViewContext::requestImportAls() {
   }
   guardUnsaved([this] {
     dialogs_->chooseAbletonSet([this](std::string picked) {
-      if (!picked.empty()) (void)importAbletonSetFile(picked, true);
+      if (!picked.empty() && importAbletonSetFile(picked, true)) fitTimeWindow();
     });
   });
 }
@@ -1136,6 +1140,29 @@ void ViewContext::setTimeWindow(double start, double span) {
   TimeWindow w{std::clamp(start, 0.0, static_cast<double>(doc::kMaxTicks / 2)), std::clamp(span, kMinTimeSpan, kMaxTimeSpan)};
   if (w == window_) return;
   window_ = w;
+  notify(view_change::kTimeWindow);
+}
+
+void ViewContext::fitTimeWindow() {
+  const doc::Project& p = *store_.current();
+  Ticks end = 0;
+  const auto reach = [&end](const std::vector<doc::ClipSlot>& clips) {
+    for (const doc::ClipSlot& c : clips) end = std::max(end, c.end());
+  };
+  doc::forEachTrack(p, [&](const doc::Track& t, const doc::Track*) {
+    reach(t.clips);
+    for (const doc::TakeLanePtr& l : t.takes) reach(l->clips);
+  });
+  if (p.locators && !p.locators->empty()) end = std::max(end, p.locators->back().tick);
+  const double span = static_cast<double>(end) * kFitMargin;
+  if (span > static_cast<double>(p.timeline->sigMap.barToTicks(kFitBars))) {
+    setTimeWindow(0.0, span);
+    fittedWindow_ = window_;
+    return;
+  }
+  fittedWindow_ = {};
+  if (window_ == TimeWindow{}) return;
+  window_ = {};
   notify(view_change::kTimeWindow);
 }
 

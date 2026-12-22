@@ -859,6 +859,13 @@ public:
   static constexpr double kMaxTimeSpan = static_cast<double>(kPpq) * 4.0 * 100000.0;  // 100 000 bars of 4/4
   const TimeWindow& timeWindow() const noexcept { return window_; }
   void setTimeWindow(double start, double span);
+  // BR22.L: the user opened a project (File > Open, the app's start, a recovery, File > New): the window holds its content (clips, takes, locators) with a small margin; one of up to
+  // kFitBars bars leaves the window not set (span 0): the arrangement's default zoom. While nobody moved the window
+  // since (timeWindowFitted) a view keeps the span when its width changes, not the zoom.
+  void fitTimeWindow();
+  bool timeWindowFitted() const noexcept { return fittedWindow_.span > 0.0 && window_ == fittedWindow_; }
+  static constexpr double kFitMargin = 1.04;
+  static constexpr int64_t kFitBars = 8;
 
   // --- grid (shared by the arrangement and the piano roll; Ctrl+1–5 and the grid menu edit it, T3.9/T3.11) ---
   const GridSpec& grid() const noexcept { return grid_; }
@@ -1108,13 +1115,6 @@ public:
   // --- status line ---
   // FZ.3: `action` (optional) is offered as a button next to the message until the next setStatus.
   void setStatus(std::string text);
-  void setStatus(std::string text, StatusAction action);
-  const std::string& status() const noexcept { return status_; }
-  const StatusAction& statusAction() const noexcept { return statusAction_; }
-  // SW.U4: an action by id as a status-line button (runs it through the registry when pressed; nothing when unknown).
-  StatusAction actionButton(std::string label, std::string_view actionId);
-  // Runs the offered action (the status line's button); the action is dropped first (it may set a new status).
-  void runStatusAction();
 
   // --- BR22.L: typed texts that do not parse yet, by device (this session's; not in the document) ---
   const TextDraft* textDraft(doc::DeviceId d) const {
@@ -1126,6 +1126,13 @@ public:
     if (t.text.empty()) textDrafts_.erase(d.value);
     else textDrafts_[d.value] = std::move(t);
   }
+  void setStatus(std::string text, StatusAction action);
+  const std::string& status() const noexcept { return status_; }
+  const StatusAction& statusAction() const noexcept { return statusAction_; }
+  // SW.U4: an action by id as a status-line button (runs it through the registry when pressed; nothing when unknown).
+  StatusAction actionButton(std::string label, std::string_view actionId);
+  // Runs the offered action (the status line's button); the action is dropped first (it may set a new status).
+  void runStatusAction();
 
   // --- actions and keymap ---
   ui::ActionRegistry& actions() noexcept { return actions_; }
@@ -1152,6 +1159,8 @@ public:
       // T4.16b
       "pianoroll.nudgeFineLeft", "pianoroll.nudgeFineRight", "pianoroll.shorten", "pianoroll.lengthen",
       "pianoroll.deselect",
+      // BR22.L: = / - as in the arrangement
+      "pianoroll.zoomIn", "pianoroll.zoomOut",
       // T7.6
       "pianoroll.glide",
       // T7.14: Tune to JI / back (Ctrl+Shift+J), walk the active JI group (Alt+Up / Alt+Down), the proportion tool (J)
@@ -1159,8 +1168,6 @@ public:
       // AP.7: Flatten to Clip (Ctrl+Alt+F)
       "pianoroll.flattenArp",
       // BR.AK: the clip box's Legato / ×2 / ÷2 / Arp buttons (no default keys)
-      // BR22.L: = / - as in the arrangement
-      "pianoroll.zoomIn", "pianoroll.zoomOut",
       "pianoroll.legato", "pianoroll.doubleTime", "pianoroll.halveTime", "pianoroll.arpeggiate",
       // TF.1: the transform menu (Ctrl+Q) and the last transform again (Ctrl+Shift+Q)
       "pianoroll.transform", "pianoroll.transformRepeat"};
@@ -1301,6 +1308,7 @@ private:
   Ticks startMarker_ = 0;
   bool follow_ = true;   // bug-roll-playhead (was the arrangement's)
   TimeWindow window_{};  // TL.1
+  TimeWindow fittedWindow_{};  // BR22.L
   GridSpec grid_{};
   std::optional<GridDivision> resolvedGrid_;
   std::string trackGrid_;  // GM.2
@@ -1346,6 +1354,7 @@ private:
   std::optional<TouchedParam> lastTouched_;   // PB.7
   std::vector<doc::DeviceId> configuring_;    // PB.7: devices with Configure on
   std::string status_;
+  std::unordered_map<uint32_t, TextDraft> textDrafts_;  // BR22.L
   std::string undoStatus_;  // BR22.H: undo() / redo()'s message, cleared by the next edit
   TransportLoop loopSent_{};
   bool loopSentValid_ = false;
@@ -1356,7 +1365,6 @@ private:
   std::vector<doc::SampleId> missing_;
   std::shared_ptr<const doc::SampleList> resolvedFor_;  // the table sampleRes_ describes
   std::string resolvedDir_;                              // and the project directory it was resolved in
-  std::unordered_map<uint32_t, TextDraft> textDrafts_;  // BR22.L
   UiPoster post_;
   std::unique_ptr<Waveforms> waveforms_;  // T5.5
   std::unique_ptr<SampleAnalysis> sampleAnalysis_;  // T6.8

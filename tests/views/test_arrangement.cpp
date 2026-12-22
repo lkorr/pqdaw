@@ -24,7 +24,9 @@
 #include "../ui/golden_check.h"
 #include "arrangement_fixture.h"
 #include "views_test_util.h"
+#include "pq/document/edit_clips.h"
 #include "pq/document/edit_notes.h"
+#include "pq/document/edit_tracks.h"
 
 using namespace pq;
 using namespace pq::ui;
@@ -567,6 +569,63 @@ TEST_CASE("BR22.H arrangement (real dispatch): the zoom keys hold the play start
   const double w = f.arr->lanesViewport().w;
   CHECK(x() >= 0.0);
   CHECK(x() <= w);  // the play start is still on screen (it was hundreds of bars to the left)
+}
+
+TEST_CASE("BR22.L arrangement: an opened project fills the width with its content; a short or empty one has the default zoom") {
+  const std::string dir = views::test::tempDir("fit_on_open"), small = views::test::tempDir("fit_on_open_short");
+  {
+    FakeTransport port;
+    ViewContext ctx{port};
+    doc::DocumentStore& st = ctx.store();
+    REQUIRE(ctx.saveProjectAs(small).ok());
+    const auto t = doc::ops::createTrack(*st.current(), st.ids(), doc::TrackKind::Midi, {}, "Song");
+    REQUIRE(t.ok());
+    REQUIRE(st.dispatch(t->command).ok());
+    for (const Ticks at : {Ticks{0}, 60 * kBar}) {
+      const auto c = doc::ops::insertEmptyClip(*st.current(), st.ids(), t->tracks.at(0), at, at + 4 * kBar, "Clip");
+      REQUIRE(c.ok());
+      REQUIRE(st.dispatch(c->command).ok());
+    }
+    REQUIRE(ctx.saveProjectAs(dir).ok());
+  }
+  const auto fits = [](const ArrangementView& a) {
+    const double end = (static_cast<double>(64 * kBar) - a.originTick()) * a.devicePxPerTick();
+    CHECK(a.originTick() == 0.0);
+    CHECK(end < static_cast<double>(a.lanesViewport().w));
+    CHECK(end > 0.9 * static_cast<double>(a.lanesViewport().w));
+  };
+  const double kDefault = 96.0 / static_cast<double>(kBar);
+  {  // Opened before the views are built (the app's start), and with the circuit opened first, the arrangement never shown.
+    FakeTransport port;
+    ViewContext ctx{port};
+    REQUIRE(ctx.openProject(dir).ok());
+    ctx.fitTimeWindow();  // (as ShellApp::create)
+    TestDriver d(1280, 800);
+    auto s = Shell::create(d.tree(), ctx);
+    REQUIRE(s.ok());
+    d.tree().layoutNow();
+    auto* arr = dynamic_cast<ArrangementView*>(d.find(kArr));
+    REQUIRE(arr != nullptr);
+    fits(*arr);
+    d.resize(1700, 800);  // the window maximised: still the whole song, not more bars
+    d.tree().layoutNow();
+    fits(*arr);
+    d.tree().setRoot(std::make_unique<Widget>());
+  }
+  Fixture f(false);
+  CHECK(f.arr->pxPerTick() == doctest::Approx(kDefault));
+  views::test::ScriptedDialogs dlg;
+  f.ctx.setFileDialogs(&dlg);
+  dlg.openPath = dir + "/project.pqd";
+  CHECK(f.d.press("Ctrl+O") == KeyResult::Action);
+  f.d.step();
+  fits(*f.arr);
+  dlg.openPath = small + "/project.pqd";
+  CHECK(f.d.press("Ctrl+O") == KeyResult::Action);
+  f.d.step();
+  CHECK(f.arr->pxPerTick() == doctest::Approx(kDefault));
+  CHECK(f.arr->originTick() == 0.0);
+  f.ctx.setFileDialogs(nullptr);
 }
 
 TEST_CASE("arrangement: rows only paint where the clip region is (partial redraw)") {

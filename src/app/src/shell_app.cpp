@@ -301,6 +301,7 @@ Result<std::unique_ptr<ShellApp>> ShellApp::create(ui::UiTree& tree, SDL_Window*
       if (o.mode != Mode::Window) return std::move(s).error();
       std::fprintf(stderr, "pqdaw: %s\n", app->ctx_->status().c_str());
     } else {
+      app->ctx_->fitTimeWindow();  // BR22.L: the song fills the arrangement's width
       markStartupPhase("project loaded");
     }
   }

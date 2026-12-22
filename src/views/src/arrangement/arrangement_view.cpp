@@ -1042,7 +1042,7 @@ void ArrangementView::arrange(LayoutPass& pass) {
   if (lanesW > 0 && (lanesW != axisW_ || pass.scale() != axisScale_)) {
     axisW_ = lanesW;
     axisScale_ = pass.scale();
-    if (visible() || !(ctx_.timeWindow().span > 0.0)) {
+    if (!ctx_.timeWindowFitted() && (visible() || !(ctx_.timeWindow().span > 0.0))) {  // (BR22.L: a fitted song stays fitted)
       pinnedPpt_ = pxPerTick_;
       ctx_.setTimeWindow(originTick(), axisLogicalWidth() / pxPerTick_);
       pinnedPpt_.reset();
@@ -1182,7 +1182,11 @@ void ArrangementView::setTimeView(double origin, double pxPerTick) {
 
 void ArrangementView::applyTimeWindow() {
   const ViewContext::TimeWindow& tw = ctx_.timeWindow();
-  if (!(tw.span > 0.0)) return;
+  if (!(tw.span > 0.0)) {  // BR22.L: a short or empty project was opened: the default zoom
+    pxPerTick_ = am::kDefaultPxPerTick;
+    if (axisW_ > 0) ctx_.setTimeWindow(0.0, axisLogicalWidth() / pxPerTick_);  // (applied by its own notification)
+    return;
+  }
   const double ppt = pinnedPpt_ ? *pinnedPpt_ : (axisW_ > 0 ? axisLogicalWidth() / tw.span : pxPerTick_);
   if (tw.start == appliedStart_ && ppt == pxPerTick_) return;
   const bool zoomChanged = ppt != pxPerTick_;
