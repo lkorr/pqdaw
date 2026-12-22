@@ -1392,7 +1392,7 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [x] **BR22.E Phasey voices, Wavetable drive, mono random LFOs, Spread 1–16, pitch zoom** (tickets 22-47-37, 22-49-09, 23-09-57, 23-13-22, 23-24-30)
 - [ ] **BR22.F 👁 Displays: EQ spectrum lag, z-plane at rest, Imager Mix, idle visuals, frame drops under load, plugin knob drags** (tickets 21-30-26, 21-33-32, 21-41-29, 22-19-18, 22-33-16, 22-52-29)
 - [ ] **BR22.D CPU: the ticket patches** (tickets 21-47-30, 22-52-29, 12-08_20-53-17, 12-16_16-37-20, 12-17_23-52-58)
-- [ ] **BR22.G Intermittent SIGSEGV in the SW.B3 engine fuzz (project 2026-12-21_08-08-20, ~1 in 100 runs, older than BR22); a cable dropped on the Stereo Imager's Scale does not drive it (MD.4 slow test)** (Q?-BR22.E-c)
+- [x] **BR22.G Intermittent SIGSEGV in the SW.B3 engine fuzz (project 2026-12-21_08-08-20, ~1 in 100 runs, older than BR22); a cable dropped on the Stereo Imager's Scale does not drive it (MD.4 slow test)** (Q?-BR22.E-c)
 - [ ] **BR22.H 👁 Make a song in the live app through the UI only; fix the visual bugs and friction found, measure CPU / memory at each step** (user, 2026-12-22)
 - [ ] **BR22.I Read the machine code of the JIT and the kernels in the main situations (voices, lanes, oversampling, feedback, modulation, silence) and remove wasted operations and memory; audible change none** (user, 2026-12-22)
 - [ ] **BR22.J Test time: duration per case, shard pq_tests_app, tag heavy cases slow; a list of proposed deletions for the user (delete none without a yes)** (user, 2026-12-22)
@@ -1400,3 +1400,4 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 ## GU2 · Groove window (plan docs/plans/GU2.md)
 - [x] **GU2.1 👁 Highlight a section, press Groove: a window with the curve, the circle, the controls and an over-time curve; per-track copies; coloured marks on the rows / ruler; the strip, the header chip and the Master switch go**
 - [x] **GU2.1 👁 Groove window (its own session; plan docs/plans/GU2.md)** *(merged c541c6e0)*
+- [ ] **BR22.K Crash of 2026-12-20 21:03 (dump pqdaw.exe.30748): an uncaught C++ exception on the main thread, RtMidi `midiInUnprepareHeader` on the stack: closing a MIDI input must not end the app**

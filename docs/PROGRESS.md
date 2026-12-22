@@ -3445,3 +3445,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: check, default tier after the rebase onto c541c6e0: pq_tests_document, _app, _playback pass; _views passes after 109 goldens re-recorded. Slow tier not run (no DSP / JIT / engine change).
 - Perf: 64 tracks: full frame 0.5–0.65 ms, resize-drag step 3.4 ms, structural edit 25 ms (no before / after). Mix 100 % / 1×: the same atoms as before.
 - Notes: Q?-BR22.B-a. Not checked live.
+
+## 2026-12-22 · BR22.G · task/BR22.G-crash
+- Did: the engine fuzz's SIGSEGV was a use after free: `ProjectCompiler::bind` never asked for the owners of `Resource::Sample` (since SM.2), so a deleted device's reused slot was freed while the old image played (Sampler, Convolution, Imager). Every kind is asked for now; `~ProjectLink` drops unpublished images before the sample pool. Cable drops: a pull that reaches another block's control is a cable, not a port slide (Imager Scale).
+- Verified: 7 crashes in 480 runs before, 0 in 640 after; new test `sampler link: … keeps its sample slot` fails without the fix. check -Affected -Slow 74/77 before the rebase (3 timing misses, pass alone); after it -Affected 45/45 and the slow cases SW.B3*, MD.4*. With BR22.B merged: pq_tests_views, _document, _app, _playback default tier pass.
+- Perf: a few more owner lookups in bind(), off the audio thread; none per block.
+- Notes: dump 30748 is another bug (BR22.K). Not checked live.
