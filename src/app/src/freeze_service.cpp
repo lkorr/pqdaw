@@ -318,6 +318,7 @@ std::optional<doc::Project> freezeDocument(const doc::Project& p, doc::TrackId i
   q.defaultTuning = p.defaultTuning;
   q.grooves = p.grooves;  // GL.5: the kept tracks' grooves (their assignments resolve through the kept ancestors)
   q.masterGroove = p.masterGroove;
+  q.loopOversample = p.loopOversample;  // AF.0: what a feedback loop runs at (it was rendered at the default)
   q.locators = std::make_shared<const doc::LocatorList>();
   std::vector<doc::LanePtr> tuningLanes;
   // A kept track keeps its content; an ancestor of one is an empty container; everything else goes.

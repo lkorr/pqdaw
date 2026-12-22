@@ -8,6 +8,7 @@
 //             deleting cache/ renders again
 //   key       what moves the key: tempo, tunings, a cable from another track into Lead's blocks (Q252: that track joins
 //             the render document); what does not: Lead's mixer, name, colour, another track, a cable into Lead's mixer
+//   AF.0      every project field is in the render document or known not to be heard
 //   AU.app    H2 a rate change renders to its own path; H3 a cable from a group's sum keys on its contributors (an
 //             unrelated edit costs one compare, a feeder burst one plan off the UI thread); M6 Save As copies the
 //             playing render on the service thread; M5 the sweep; L7 the executable and the sample files in the key;
@@ -306,6 +307,55 @@ TEST_CASE("FZ.2: the render key follows tempo, tunings and cables into the froze
   auto p96 = app::planFreeze(*f.snap(), f.lead, 96000.0);
   REQUIRE(p96.ok());
   CHECK_FALSE(p96->key == k3);
+}
+
+TEST_CASE("AF.0: every project field is either in the render document or known not to be heard") {
+  playback_fixture::Fixture f;
+  const Project base = *f.snap();
+  auto planOf = [&](const Project& p) {
+    auto r = app::planFreeze(p, f.lead, 48000.0);
+    REQUIRE_MESSAGE(r.ok(), (r.ok() ? std::string() : r.error().message));
+    return *r;
+  };
+  const app::FreezeKey k0 = planOf(base).key;
+  // A new field of doc::Project stops this binding from compiling. Decide then whether anything the lowering or the
+  // offline link reads depends on it: freezeDocument copies it (check below that it moves the key), or it is listed
+  // with the fields that move nothing.
+  const auto& [timeline, tunings, defaultTuning, grooves, masterGroove, locators, loop, tracks, returns, master, wires,
+               samples, punch, record, controlMappings, mtsEspSource, lockEnvelopes, loopOversample] = base;
+  (void)std::tie(timeline, tunings, defaultTuning, grooves, masterGroove, tracks, returns, master, wires, samples);  // the key's cases
+  // Heard: the most oversampling a feedback loop runs at.
+  {
+    Project p = base;
+    REQUIRE(loopOversample == kDefaultLoopOversample);
+    p.loopOversample = 16;
+    const app::FreezePlan plan = planOf(p);
+    CHECK(plan.project->loopOversample == 16);  // what renders
+    CHECK_FALSE(plan.key == k0);
+  }
+  // Not heard in a track's own contribution.
+  auto same = [&](const std::string& what, auto&& change) {
+    CAPTURE(what);
+    Project p = base;
+    change(p);
+    CHECK_FALSE(p == base);
+    CHECK(planOf(p).key == k0);
+  };
+  same("locators", [&](Project& p) {
+    LocatorList l = locators ? *locators : LocatorList{};
+    l.push_back(Locator{});
+    p.locators = std::make_shared<const LocatorList>(std::move(l));
+  });
+  same("loop", [&](Project& p) { p.loop.enabled = !loop.enabled; });
+  same("punch", [&](Project& p) { p.punch.in = !punch.in; });
+  same("record", [&](Project& p) { p.record.metronome = !record.metronome; });
+  same("control mappings", [&](Project& p) {
+    ControlMappingList l = controlMappings ? *controlMappings : ControlMappingList{};
+    l.push_back(ControlMapping{});
+    p.controlMappings = std::make_shared<const ControlMappingList>(std::move(l));
+  });
+  same("MTS-ESP source", [&](Project& p) { p.mtsEspSource = mtsEspSource == f.mos ? f.lead : f.mos; });
+  same("lock envelopes", [&](Project& p) { p.lockEnvelopes = !lockEnvelopes; });
 }
 
 // ---- AU.app (docs/reviews/RB-DY.md H2, H3, M2, M5, M6, L7) ----------------------------------------------------------
