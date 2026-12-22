@@ -62,6 +62,7 @@ constexpr Line kLines[] = {
     {"In device", "Only the selected device's circuit, inside its frame in the device view; several can be open"},
     {"In track", "Only the selected device's circuit, under its track's row in the arrangement; several can be open"},
     {"Track Circuit", "Opens the selected track's devices as one circuit"},
+    {"Full Screen", "Makes the window cover the whole display, without a title bar; again (F11) goes back to the window"},
     {"Detail View", "Shows or hides the clip / device view at the bottom"},
     {"Clip / Device View", "Switches the detail view between the clip and the track's devices"},
     {"Browser", "Shows or hides the browser on the left"},

@@ -570,6 +570,12 @@ Result<std::unique_ptr<ShellApp>> ShellApp::create(ui::UiTree& tree, SDL_Window*
     if (what & views::view_change::kProject) self->updateTitle();
   });
   app->updateTitle();
+  // FS.1: F11 / View > Full Screen: SDL's borderless desktop mode (no display mode change, so plugin editor windows
+  // still open above it and Alt+Tab is instant); leaving restores the size, position and maximised state.
+  app->ctx_->setViewAction("view.toggleFullscreen", [self] {
+    const bool on = (SDL_GetWindowFlags(self->window_) & SDL_WINDOW_FULLSCREEN) != 0;
+    if (!SDL_SetWindowFullscreen(self->window_, !on)) self->ctx_->setStatus(std::string("Full screen failed: ") + SDL_GetError());
+  });
   app->idleSeconds_ = o.idleCheckSeconds;
   return app;
 }
@@ -893,6 +899,10 @@ bool ShellApp::handleEvent(const SDL_Event& e, bool /*consumedByTree*/) {
       if (shell_ && !(editors_ && editors_->nodeHostActive())) shell_->cancelInteraction();
       if (ctx_) ctx_->computerKeyboard().releaseAll();  // T6.4: its key-ups go to another window now
       if (audio_) audio_->output().setForeground(false);  // AU.stream: the stream may suspend after a long background idle
+      return false;
+    case SDL_EVENT_WINDOW_ENTER_FULLSCREEN:  // FS.1
+    case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN:
+      ctx_->setFullscreen(e.type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN);
       return false;
     case SDL_EVENT_WINDOW_MINIMIZED:
       if (audio_) audio_->output().setForeground(false);

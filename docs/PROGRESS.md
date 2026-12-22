@@ -3404,3 +3404,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: check, default tier: pq_tests_document, _playback, _app pass; pq_tests_views 1627/1631, the 4 others = 5 goldens re-recorded on purpose (circuit-window ×2, reverb-face, phaser-panel flanger / doubler: 2.5 ms read "2 ms"), re-run pass; slow: reverb 60 s stability passes.
 - Perf: the Reverb's loop runs on run-time bounds (whole blocks at an ordinary Size). check, noisy machine, 2 rounds: Hall 8 lanes @256 65 / 61 → 69 / 69 ns/frame, @64 86 / 86 → 106 / 96; 16 lanes too noisy to call. Size near 0 not measured. A pan re-lays out nothing.
 - Notes: zoomed in so far that the column would cover > 60 % of the canvas it scrolls away. Not checked live.
+
+## 2026-12-21 · FS.1 · task/FS.1-fullscreen
+- Did: F11 / View > Full Screen (view.toggleFullscreen): SDL borderless desktop full screen; the check mark follows the window's own enter / leave events; help line, HOTKEYS.
+- Verified: check: pq_tests_ui default tier passes; pq_tests_views default tier 1631/1632, the 1 = the menu help audit (missing help line), added and re-run with the menu / keyboard cases 31/31; `pqdaw --window-selftest` passes with new full screen checks (covers the display, presents, size restored).
+- Perf: nothing runs outside the key press; no display mode change. Audio thread untouched.
+- Notes: full screen is not remembered across starts. Not tried by hand with plugin editor windows open.
