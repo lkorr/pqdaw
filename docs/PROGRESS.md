@@ -3398,3 +3398,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: with BR21.B (same runs); new Auto Filter / Utility panel tests, golden utility-panel-mono.
 - Perf: panels only; the audio graph is unchanged.
 - Notes: not checked live.
+
+## 2026-12-21 · CI.2 + RV.1 · task/CI.2-mixer-column
+- Did: CI.2 (ticket 20-23-15): floating circuit: one header column right of the lanes with the expanded tracks' mixers, held at the canvas's right edge (`ProjectCanvas::columnShift`, a shift layer); a header click folds / unfolds. RV.1 (ticket 20-31-44): Reverb Size / Mod / Predelay from 0 ms, Mod in ms (to 10), new Mod Rate, Mod Spread, Damp Freq, Low Cut, High Cut. Times below 10 ms show a decimal when they are not whole.
+- Verified: check, default tier: pq_tests_document, _playback, _app pass; pq_tests_views 1627/1631, the 4 others = 5 goldens re-recorded on purpose (circuit-window ×2, reverb-face, phaser-panel flanger / doubler: 2.5 ms read "2 ms"), re-run pass; slow: reverb 60 s stability passes.
+- Perf: the Reverb's loop runs on run-time bounds (whole blocks at an ordinary Size). check, noisy machine, 2 rounds: Hall 8 lanes @256 65 / 61 → 69 / 69 ns/frame, @64 86 / 86 → 106 / 96; 16 lanes too noisy to call. Size near 0 not measured. A pan re-lays out nothing.
+- Notes: zoomed in so far that the column would cover > 60 % of the canvas it scrolls away. Not checked live.

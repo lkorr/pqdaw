@@ -587,7 +587,12 @@ std::string formatCurveUnits(const dsp::Curve& c, double v) {
       return fmt(at(v, 100.0) ? "%.0f Hz" : "%.1f Hz", v);
     case dsp::CurveUnit::Db: return fmt("%.1f dB", v);
     case dsp::CurveUnit::Percent: return fmt("%.0f %%", v * 100.0);
-    case dsp::CurveUnit::Seconds: return at(v, 1.0) ? fmt("%.2f s", v) : fmt("%.0f ms", v * 1000.0);
+    case dsp::CurveUnit::Seconds: {
+      if (at(v, 1.0)) return fmt("%.2f s", v);
+      // A fraction below 10 ms shows a decimal (0.5 ms read "1 ms"); a whole number stays whole.
+      const double ms = v * 1000.0;
+      return fmt(ms < 9.95 && std::fabs(ms - std::round(ms)) >= 0.05 ? "%.1f ms" : "%.0f ms", ms);
+    }
     case dsp::CurveUnit::Cents: return fmt("%.0f c", v);
     case dsp::CurveUnit::None: break;
   }

@@ -2,8 +2,8 @@
 //   blocks     the Reverb of every preset and N: the catalogue entry, its modules (Lanes, Diffusion, Scatter, Phases, the
 //              Tank, the Damping shelf, the Mix Matrix, Merge), the six knobs with the preset's values, settings, face;
 //              pasted on a track it lowers with every cable live
-//   sub-block  the loop is cut at the Tank and runs in sub-blocks of the 8 ms floor (383 frames at 48 kHz), for every
-//              preset and N — also with a cable on Size and on Mod (no knob range to lean on)
+//   sub-block  the loop is cut at the Tank and runs on run-time bounds (graph/schedule.h: Size goes to 0, an ordinary Size
+//              still runs whole blocks), for every preset and N — also with a cable on Size and on Mod
 //   sleep      compiled, the loop's region and the input path sleep in silence; only the Mod LFO's own region runs on
 //   presets    setReverb: one undo step (save / load round trip), the six knobs keep their ids and cables, a preset
 //              change sets five of them and leaves Mix, an N change leaves them all; setLaneCount on a Reverb; refusals
@@ -42,6 +42,8 @@ const DeviceLibrary& library() {
   }();
   return *lib;
 }
+
+constexpr uint32_t kAsked = 1;  // Doc::loopsAsked
 
 struct Doc {
   DocumentStore store;
@@ -125,8 +127,8 @@ struct Doc {
     REQUIRE_MESSAGE(low.ok(), (low.ok() ? std::string() : low.error().message));
     return std::move(*low);
   }
-  // The loop sub-blocks of every unit of the project as compiled.
-  std::vector<uint32_t> loopSubs() const {
+  // Per Loop region of the project as compiled: whether its frames per iteration are asked at run time (its Tank's taps).
+  std::vector<uint32_t> loopsAsked() const {
     const LoweredProject low = lowered();
     pq::engine::ProjectCompileOptions co;
     co.sampleRate = 48000.0;
@@ -137,7 +139,7 @@ struct Doc {
     std::vector<uint32_t> subs;
     for (uint32_t u = 0; u < compiler.numUnits(); ++u)
       for (const pq::graph::Region& r : compiler.unit(u).schedule->regions)
-        if (r.kind == pq::graph::RegionKind::Loop) subs.push_back(r.subBlock);
+        if (r.kind == pq::graph::RegionKind::Loop) subs.push_back(r.numBounds > 0 ? kAsked : 0u);
     return subs;
   }
   void checkWiresLive() const {
@@ -149,9 +151,6 @@ struct Doc {
 };
 
 constexpr ReverbPreset kPresets[] = {ReverbPreset::Room, ReverbPreset::Hall, ReverbPreset::Plate};
-
-// The sub-block the 8 ms floor gives at 48 kHz: float(0.008) · 48000 = 384, a cubic read's newest tap ⌊d⌋ − 1.
-constexpr uint32_t kSub = 383;
 
 }  // namespace
 
@@ -191,6 +190,11 @@ TEST_CASE("FD.6 Reverb: the catalogue entry, the modules of every preset and N, 
       CHECK(d.units(r.mod) == doctest::Approx(pv.mod));
       CHECK(d.units(r.predelay) == doctest::Approx(pv.predelay).epsilon(1e-6));
       CHECK(d.units(r.mix) == doctest::Approx(pv.mix));
+      CHECK(d.units(r.modRate) == doctest::Approx(pv.modHz));
+      CHECK(d.units(r.modSpread) == doctest::Approx(1.0));
+      CHECK(d.units(r.dampFreq) == doctest::Approx(pv.dampHz));
+      // Every time starts at 0.
+      for (const ReverbRole role : {ReverbRole::Size, ReverbRole::Mod, ReverbRole::Predelay}) CHECK(pq::dsp::evalCurve(reverbCurve(role), 0.0) == 0.0);
       CHECK(d.dev(r.size).name == "Size");
       CHECK(d.dev(r.decay).name == "Decay");
       // The modules the opened group shows, each of this N.
@@ -230,7 +234,7 @@ TEST_CASE("FD.6 Reverb: the catalogue entry, the modules of every preset and N, 
       for (const Device* x : groupMembers(findDevice(d.doc(), g).track->devices, g))
         if (x->group == g && isAtomDevice(*x)) ++atoms[std::string(atomDeviceName(*x))];
       CHECK(atoms["delay_cubic"] == 1);
-      CHECK(atoms["svf"] == 1);
+      CHECK(atoms["svf"] == 3);  // the shelf, the input's Low Cut and High Cut
       CHECK(atoms["delay_fade"] == 1);
       CHECK(atoms["gain_add"] == 0);
       CHECK(atoms["phasor"] == 1);
@@ -254,7 +258,7 @@ TEST_CASE("FD.6 Reverb: the catalogue entry, the modules of every preset and N, 
         if (e.kind == "knob") ++knobs;
         if (e.kind == "reverbpreset" || e.kind == "lanecount") ++chips;
       }
-      CHECK(knobs == 5);  // (BR21.B: Mix is the strip's)
+      CHECK(knobs == 10);  // (BR21.B: Mix is the strip's)
       CHECK(chips == 2);
       // On the track's path every cable lowers, and no lane cable reaches the mixer.
       d.checkWiresLive();
@@ -262,27 +266,27 @@ TEST_CASE("FD.6 Reverb: the catalogue entry, the modules of every preset and N, 
     }
 }
 
-TEST_CASE("FD.6 Reverb: the loop runs in sub-blocks of the 8 ms floor, whatever drives Size and Mod") {
+TEST_CASE("FD.6 Reverb: the loop runs on run-time bounds, whatever drives Size and Mod") {
   for (const ReverbPreset preset : kPresets)
     for (const uint32_t lanes : {8u, 16u}) {
       CAPTURE(static_cast<int>(preset));
       CAPTURE(lanes);
       Doc d;
       (void)d.reverb(preset, lanes);
-      const std::vector<uint32_t> subs = d.loopSubs();
+      const std::vector<uint32_t> subs = d.loopsAsked();
       REQUIRE(subs.size() == 1);  // one loop: the stage delays, the shelf and the gains are fused inside it
-      CHECK(subs.front() == kSub);
+      CHECK(subs.front() == kAsked);
     }
-  // A cable on Size and one on Mod: the controls are driven (no compile-time range), the two max atoms still hold.
+  // A cable on Size and one on Mod: the controls are driven (no compile-time range), the taps are still asked.
   Doc d;
   const DeviceId g = d.reverb(ReverbPreset::Hall, 8);
   const ReverbRoles r = d.info(g).roles;
   const DeviceId lfo = d.atom("sine_hz");
   for (const DeviceId knob : {r.size, r.mod}) (void)d.wire(lfo, "out", knob, kValueParam);
   d.checkWiresLive();
-  const std::vector<uint32_t> subs = d.loopSubs();
+  const std::vector<uint32_t> subs = d.loopsAsked();
   REQUIRE(subs.size() == 1);
-  CHECK(subs.front() == kSub);
+  CHECK(subs.front() == kAsked);
 }
 
 TEST_CASE("FD.6 Reverb: in silence everything sleeps but the Mod LFO, which has a region of its own") {
@@ -324,7 +328,7 @@ TEST_CASE("FD.6 Reverb: in silence everything sleeps but the Mod LFO, which has 
           if (reg.kind == pq::graph::RegionKind::Loop && cubic == 8) {
             // The Reverb's loop (the Tank's eight split reads): asleep while the input is silent and its lines are empty.
             ++reverbLoops;
-            CHECK(reg.subBlock == kSub);
+            CHECK(reg.numBounds > 0);
             CHECK(sleeps);
           }
           if (reg.poly == pq::graph::Poly::Global && phasors > 0 && reg.kind == pq::graph::RegionKind::Block) {
@@ -381,7 +385,7 @@ TEST_CASE("FD.6 Reverb: setReverb — a preset or N is one undo step; the knobs 
     CHECK(d.units(diffusion->roles.smear) == doctest::Approx(reverbMatrixSmear(pv.diffusionSmear, info.lanes)));
     CHECK(bindingsProblem(findTrackPtr(d.doc(), d.track)->devices, g, *d.dev(g).panel) == "");
     d.checkWiresLive();
-    CHECK(d.loopSubs() == std::vector<uint32_t>{kSub});
+    CHECK(d.loopsAsked() == std::vector<uint32_t>{kAsked});
   }
   // 16 lanes (the op of the N chip): every knob stays where it is.
   REQUIRE(d.store.dispatch(SetDeviceParam{r0.size, std::string(kValueParam), 0.25}).ok());
@@ -399,7 +403,7 @@ TEST_CASE("FD.6 Reverb: setReverb — a preset or N is one undo step; the knobs 
       CHECK(d.named(g, name)[0]->setting(kLaneCountSetting)->value == 16.0);
     }
     d.checkWiresLive();
-    CHECK(d.loopSubs() == std::vector<uint32_t>{kSub});
+    CHECK(d.loopsAsked() == std::vector<uint32_t>{kAsked});
   }
   // The same preset again restores a hand-edited inside and moves no knob.
   const DeviceId tank = d.named(g, "Tank").at(0)->id;

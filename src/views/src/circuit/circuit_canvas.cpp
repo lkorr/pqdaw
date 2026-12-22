@@ -4548,7 +4548,7 @@ void CircuitCanvas::setNodeDrag(std::span<const uint32_t> nodes, graph::Point2 o
 void CircuitCanvas::setNodeShift(std::span<const uint32_t> nodes, std::span<const uint8_t> layers,
                                  std::span<const graph::Point2> offsets) {
   Impl& m = *impl_;
-  if (!m.scene || m.dragNodes.empty() || layers.size() != nodes.size()) return;
+  if (!m.scene || layers.size() != nodes.size()) return;
   // The same sets (each move of a drag): only the offsets — no allocation, no scan of the scene.
   const bool same = nodes.size() == m.shiftNodes.size() && offsets.size() == m.shiftOffsets.size() &&
                     std::equal(nodes.begin(), nodes.end(), m.shiftNodes.begin()) &&
@@ -4567,6 +4567,7 @@ void CircuitCanvas::setNodeShift(std::span<const uint32_t> nodes, std::span<cons
   } else {
     std::copy(offsets.begin(), offsets.end(), m.shiftOffsets.begin());
   }
+  if (!m.anyLift()) m.clearLift();
   m.retarget(m.orbitLive);
   m.refreshCableEnds(true);
   markDirty();

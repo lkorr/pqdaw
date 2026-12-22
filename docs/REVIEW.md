@@ -4687,3 +4687,10 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - Chorus-Ensemble: the same LFO section, two rows of knobs; 240 wide (was 604), a little taller than before.
 - Check: whether the LFO section should start folded, and the open Auto Filter in the Device view. Not checked
   in the live app.
+
+## 2026-12-21 · CI.2 / RV.1 👁 Mixer column in the floating circuit, Reverb controls (tickets 2026-12-21_20-23-15, _20-31-44)
+- Floating circuit: the mixer sits under its track's label in the right column and stays at the window's right edge while
+  you pan and zoom. Click a label to expand or fold the track. Only the floating window does this.
+- Reverb: Size, Mod and Predelay start at 0 ms; new Low Cut, High Cut, Damp Freq, Mod Rate, Mod Spread; Mod is in ms (to 10).
+- Check: zoomed in past the point where the column would cover 60 % of the window, it scrolls away; the sound of Size
+  near 0 and of deep Mod. Not checked in the live app.

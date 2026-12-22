@@ -156,7 +156,9 @@ Rect ProjectCanvas::deviceRect(float x, float y, float w, float h) const {
 
 ProjectCanvas::PinHit ProjectCanvas::pinAt(Vec2 d) const {
   const ProjectPatch& pp = view_.patch();
-  const graph::Point2 w = toWorld(d);
+  graph::Point2 w = toWorld(d);
+  const float wx = w.x;
+  const bool onColumn = columnBandAt(d) != kNone;  // CI.2: the column covers the blocks under it
   const float s = deviceScale();
   const float reach = 8.0f * (tree() ? tree()->scale() : 1.0f) / std::max(s, 1e-6f);
   PinHit best;
@@ -171,6 +173,8 @@ ProjectCanvas::PinHit ProjectCanvas::pinAt(Vec2 d) const {
   for (uint32_t i = 0; i < pp.nodes.size(); ++i) {
     const Node& n = pp.nodes[i];
     if (!shownNode(n) || n.kind == NodeKind::Input) continue;  // TL.1; BR.patch-io: a band's input socket is drawn only
+    if (onColumn && !columnNode(i)) continue;
+    w.x = columnNode(i) ? wx - columnDx_ : wx;
     if (view().zoom < n.minZoom) continue;  // MX.11: in a circuit area too small to edit (the press is its face's)
     // TX.orbit-ports: an orbiting port sits outside the block (a port's width at its scale).
     const float out = n.orbitIn.on || n.orbitOut.on ? 2.0f * (circuit::kOrbitPortR + circuit::kOrbitGap) * n.scale : 0.0f;
@@ -243,6 +247,15 @@ uint32_t ProjectCanvas::nodeAt(Vec2 d) const {
   const graph::Point2 w = toWorld(d);
   // TX.block-drag: a device block smaller than kMinHitPx across is hit as if it were that size (centred on it).
   const float minW = kMinHitPx * (tree() ? tree()->scale() : 1.0f) / std::max(deviceScale(), 1e-6f);
+  if (const uint32_t cb = columnBandAt(d); cb != kNone) {  // CI.2: the column covers what is under it
+    for (const uint32_t i : {pp.bands[cb].mixer, pp.bands[cb].output}) {
+      if (i == kNone || !shownNode(pp.nodes[i])) continue;
+      const Node& n = pp.nodes[i];
+      const float x = w.x - columnDx_;
+      if (x >= n.x && x <= n.x + n.w && w.y >= n.y && w.y <= n.y + n.h) return i;
+    }
+    return kNone;
+  }
   for (uint32_t i = static_cast<uint32_t>(pp.nodes.size()); i-- > 0;) {
     const Node& n = pp.nodes[i];
     if (!shownNode(n) || n.kind == NodeKind::Terminal || n.kind == NodeKind::Input || n.kind == NodeKind::AudioIn) continue;  // TL.1; BR.patch-io: sockets only (RT.3: audioInAt)
@@ -320,6 +333,22 @@ uint32_t ProjectCanvas::bandAt(Vec2 d) const {
   return kNone;
 }
 
+bool ProjectCanvas::columnNode(uint32_t node) const noexcept {
+  const ProjectPatch& pp = view_.patch();
+  return pp.mixerColumn && node < pp.nodes.size() && (pp.nodes[node].kind == NodeKind::Mixer || pp.nodes[node].kind == NodeKind::Output);
+}
+
+uint32_t ProjectCanvas::columnBandAt(Vec2 d) const {
+  const ProjectPatch& pp = view_.patch();
+  if (!pp.mixerColumn) return kNone;
+  const graph::Point2 w = toWorld(d);
+  for (uint32_t i = 0; i < pp.bands.size(); ++i) {
+    const Band& b = pp.bands[i];
+    if (w.x >= b.headX0 + columnDx_ && w.x <= b.headX1 + columnDx_ && w.y >= b.y && w.y <= b.y + b.h) return i;
+  }
+  return kNone;
+}
+
 uint32_t ProjectCanvas::scenePin(uint32_t node, uint32_t port, bool input) const noexcept {
   const ProjectPatch& pp = view_.patch();
   const ProjectScene& ps = view_.scene();
@@ -335,7 +364,9 @@ graph::Point2 ProjectCanvas::portWorld(uint32_t node, uint32_t port, bool input)
   const Node& n = pp.nodes[node];
   if (portOrbits(n, port, input))
     if (const uint32_t p = scenePin(node, port, input); p != kNone && pinOrbits(p)) return pinPoint(p);
-  return input ? inPortPoint(n, port) : outPortPoint(n, port);
+  graph::Point2 at = input ? inPortPoint(n, port) : outPortPoint(n, port);
+  if (columnNode(node)) at.x += columnDx_;  // CI.2
+  return at;
 }
 
 // TX.orbit-ports: a Port drag's step: the held port at the pointer's direction from its block's centre.
@@ -431,31 +462,34 @@ static void paintFrameOrnament(ui::DrawList& dl, const Rect& r, float rad, float
 
 // CI.1: a folded band as an arrangement track: a bare lane's row (its lane is paintLanes'), and right of it the header —
 // the track colour's title row (fold triangle, automation toggle, name) over the header's surface, as TrackHeader's.
-void ProjectCanvas::paintFoldedHeader(ui::PaintContext& ctx, uint32_t bi, bool dim) {
+void ProjectCanvas::paintFoldedHeader(ui::PaintContext& ctx, uint32_t bi, bool dim, float shift, bool placed) {
   const ui::Theme& th = *ctx.res.theme;
   const Band& b = view_.patch().bands[bi];
   ui::DrawList& dl = ctx.dl;
   const float s = deviceScale(), us = ctx.scale.factor;
-  const WorldRect br = bandNow(bi);
-  const float dx = br.x0 - b.x0, dy = br.y0 - b.y;
+  WorldRect br = bandNow(bi);
+  if (placed) br = {b.x0, b.y, b.x1, b.y + br.y1 - br.y0};
+  const float dx = br.x0 - b.x0 + shift, dy = br.y0 - b.y;
   const Rgba col = dim ? ui::lerp(th.surface.panel, ui::hex(b.colour), 0.35f) : ui::hex(b.colour);
   const Rgba ink = ui::rgba(18, 18, 18);
   if (!(b.laneH > 0.0f)) {  // a group's row: no lane, the arrangement's empty one
     const ProjectPatch& pp = view_.patch();
-    dl.addRectFilled(snapRect(deviceRect(pp.laneX0 + dx, br.y0, pp.laneX1 - pp.laneX0, b.h)), th.arrangement.lane);
+    if (b.folded) dl.addRectFilled(snapRect(deviceRect(pp.laneX0 + dx - shift, br.y0, pp.laneX1 - pp.laneX0, b.h)), th.arrangement.lane);
   }
-  const Rect h = snapRect(deviceRect(b.headX0 + dx, br.y0, b.headX1 - b.headX0, b.h));
+  const Rect h = snapRect(deviceRect(b.headX0 + dx, br.y0, b.headX1 - b.headX0, br.y1 - br.y0));
   dl.addRectFilled(h, th.surface.panel);
   const float titleH = std::min(h.y1 - h.y0, std::round(metrics::kTitle * s));
   dl.addRectFilled({h.x0, h.y0, h.x1, h.y0 + titleH}, col);
   dl.addRectStroke(h, th.arrangement.separator, std::max(1.0f, std::round(us)));
   const bool buttons = metrics::kTitle * s >= 8.0f;
-  const bool toggle = buttons && b.laneH > 0.0f && view_.laneSurface() != nullptr;
+  const bool toggle = buttons && b.folded && b.laneH > 0.0f && view_.laneSurface() != nullptr;  // (unfolded: in its title strip)
   if (buttons) {
-    const LaneRect fr = foldButtonRect(b);
+    LaneRect fr = foldButtonRect(b);
+    if (!b.folded) fr = {b.headX0 + 5.0f, b.y + 4.0f, b.headX0 + 17.0f, b.y + 16.0f};
     const Rect f = deviceRect(fr.x0 + dx, fr.y0 + dy, fr.x1 - fr.x0, fr.y1 - fr.y0);
     const float cx = (f.x0 + f.x1) * 0.5f, cy = (f.y0 + f.y1) * 0.5f, hr = (f.x1 - f.x0) * 0.3f;
-    dl.addTriangleFilled({cx - hr * 0.6f, cy - hr}, {cx + hr * 0.8f, cy}, {cx - hr * 0.6f, cy + hr}, ink);
+    if (b.folded) dl.addTriangleFilled({cx - hr * 0.6f, cy - hr}, {cx + hr * 0.8f, cy}, {cx - hr * 0.6f, cy + hr}, ink);
+    else dl.addTriangleFilled({cx - hr, cy - hr * 0.6f}, {cx + hr, cy - hr * 0.6f}, {cx, cy + hr * 0.8f}, ink);
   }
   if (toggle) {
     const LaneRect ar = subLaneButtonRect(b);
@@ -476,6 +510,25 @@ void ProjectCanvas::paintFoldedHeader(ui::PaintContext& ctx, uint32_t bi, bool d
   std::string label = b.name;
   if (!b.active) label += "  (deactivated)";
   paint::text(ctx, font, toIRect({x, h.y0, h.x1 - 3.0f * us, h.y0 + std::max(titleH, px + 2.0f)}), label, ink, ui::TextAlign::Left);
+}
+
+// CI.2: the header column, over the lanes and (at the canvas's right edge) over the blocks it covers: an unfolded band's
+// part in the pass of its mixer's layer, right under it; any other in its band's pass.
+void ProjectCanvas::paintMixerColumn(ui::PaintContext& ctx) {
+  const ProjectPatch& pp = view_.patch();
+  const uint8_t layer = paintLayer();
+  const float top = static_cast<float>(ctx.clip.y), bottom = static_cast<float>(ctx.clip.bottom());
+  for (uint32_t bi = 0; bi < pp.bands.size(); ++bi) {
+    const Band& b = pp.bands[bi];
+    const uint8_t mixer = !b.folded && b.mixer != kNone ? liftLayerOf(b.mixer) : uint8_t{0};
+    const bool placed = mixer >= kShiftLayer0;
+    if ((placed ? mixer : bandLifted(bi) ? uint8_t{1} : uint8_t{0}) != layer) continue;
+    const WorldRect br = bandNow(bi);
+    const Rect r = deviceRect(b.headX0, placed ? b.y : br.y0, b.headX1 - b.headX0, br.y1 - br.y0);
+    if (r.y1 < top || r.y0 > bottom) continue;
+    const doc::Track* t = view_.bandTrack(bi);
+    paintFoldedHeader(ctx, bi, !b.active || (t != nullptr && t->mixer.mute), placed ? 0.0f : columnDx_, placed);
+  }
 }
 
 void ProjectCanvas::paintUnderlay(ui::PaintContext& ctx) {
@@ -523,7 +576,7 @@ void ProjectCanvas::paintUnderlay(ui::PaintContext& ctx) {
     // alpha of it, the title strip a stronger one.
     const float stripH = metrics::kTitle * s;
     if (b.folded && b.headX1 > b.headX0) {
-      paintFoldedHeader(ctx, static_cast<uint32_t>(&b - pp.bands.data()), dim);
+      if (!pp.mixerColumn) paintFoldedHeader(ctx, static_cast<uint32_t>(&b - pp.bands.data()), dim);
       continue;
     }
     dl.addRectFilled(r, ui::lerp(th.circuit.background, col, dim ? 0.05f : 0.15f));
@@ -589,6 +642,7 @@ void ProjectCanvas::paintUnderlay(ui::PaintContext& ctx) {
   // TL.1: the bands' lanes (the track's timeline; under the blocks and the cables).
   paintLanes(ctx, *this, view_);
   if (!liftPass) paintLanePorts(ctx);
+  if (pp.mixerColumn) paintMixerColumn(ctx);  // CI.2
   // FD.11: the lane tabs' page stacks, under the blocks (and the cables) they belong to; FD.13: those in an opened
   // capsule after it (over its body), below.
   if (lod() != Lod::Far) paintLaneTabs(ctx, kNone);
@@ -1919,7 +1973,8 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
     return true;
   // TL.1: a face over a lane (a block, or its open popup reaching down over it) keeps the pointer.
   // FD.13: and so does a module's page stack (drawn over the lane: the module's plate).
-  const bool overFace = drag_ == Drag::None && e.type != ui::PointerType::Wheel && (faceTakes(e.pos) || lanePageAt(e.pos) != kNone);
+  const bool onHeader = columnBandAt(e.pos) != kNone && nodeAt(e.pos) == kNone;  // CI.2: it covers the blocks under it
+  const bool overFace = !onHeader && drag_ == Drag::None && e.type != ui::PointerType::Wheel && (faceTakes(e.pos) || lanePageAt(e.pos) != kNone);
   if (overFace && e.type == ui::PointerType::Down) laneFocus_ = false;  // a press elsewhere: the canvas's keys again
   // RT.3: a press on an Audio In terminal's chip opens its Audio From menu (a cable is drawn onto it from an output).
   if (!overFace && drag_ == Drag::None && e.type == ui::PointerType::Down &&
@@ -2159,6 +2214,7 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
           const graph::Point2 w = toWorld(e.pos);
           if (const LaneRect tr = bandTitleRect(pp.bands[b]); w.y <= tr.y1 && w.x >= tr.x0 && (!pp.bands[b].folded || w.x <= tr.x1)) {
             drag_ = Drag::Nudge;
+            headerClick_ = false;
             dragBand_ = b;
             dragNode_ = kNone;
             dragDevices_.clear();  // TX.block-drag: the band's nodes are lifted (buildLift)
@@ -2168,6 +2224,7 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
       }
       // TX.mixer-look: a mixer pressed outside its controls (its face took those): dragged, it is placed where it is
       // dropped (drawn at the pointer meanwhile, like a block).
+      if (node != kNone && pp.nodes[node].kind == NodeKind::Mixer && pp.mixerColumn) return true;  // CI.2: its place is the column
       if (node != kNone && pp.nodes[node].kind == NodeKind::Mixer && !v.freeRack()) {
         drag_ = Drag::MaybeMoveMixer;
         dragNode_ = node;
@@ -2479,6 +2536,8 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
             v.nudge(ids, dx, dy);
           } else if (moved && dragBand_ != kNone) {
             v.nudge(pp.bands[dragBand_].track.value, dx, dy);
+          } else if (dragNode_ == kNone && dragBand_ < pp.bands.size() && headerClick_) {  // CI.2: a click on its header
+            v.setBandFolded(pp.bands[dragBand_].track, !pp.bands[dragBand_].folded);
           } else if (dragNode_ != kNone) {  // Ctrl+click: toggle the block's selection
             const uint32_t sn = dragNode_ < v.scene().sceneNode.size() ? v.scene().sceneNode[dragNode_] : kNone;
             if (sn != kNone) {
@@ -2819,6 +2878,7 @@ ui::Cursor ProjectCanvas::pressCursor(Vec2 pos) const {
         return sgm.vertical ? ui::Cursor::ResizeEW : ui::Cursor::ResizeNS;
     }
   if (node == kNone) {
+    if (columnBandAt(pos) != kNone) return ui::Cursor::Arrow;  // CI.2: a click unfolds
     if (const uint32_t b = bandAt(pos); b != kNone) {
       const graph::Point2 w = toWorld(pos);
       const LaneRect tr = bandTitleRect(pp.bands[b]);
@@ -3404,6 +3464,9 @@ void ProjectCanvas::buildLift() {
       if (const uint32_t n = pp.nodeOf(d); n != kNone) liftModel_[n] = 1;
     if (dragDevices_.empty() && dragNode_ < pp.nodes.size()) liftModel_[dragNode_] = 1;
   }
+  if (columnDx_ != 0.0f && dragNode_ == kNone && dragBand_ < pp.bands.size())  // CI.2: its mixer stays in the column (updateGrow)
+    for (const uint32_t n : {pp.bands[dragBand_].mixer, pp.bands[dragBand_].output})
+      if (n != kNone) liftModel_[n] = 0;
   // An opened capsule's contents (its terminals, its members, their own capsules') with it.
   for (bool grew = true; grew;) {
     grew = false;
@@ -3433,6 +3496,7 @@ void ProjectCanvas::endLift() {
   dragDevices_.clear();
   clearGrow();
   clearNodeDrag();
+  updateColumn(true);  // CI.2
 }
 
 // ---- TX.drag-grow: the band and the capsules a drag is in grow live (project_patch_view.h "TX.drag-grow") -----------
@@ -3479,7 +3543,10 @@ void ProjectCanvas::updateGrow() {
   shiftScene_.clear();
   shiftLayers_.clear();
   shiftOffsets_.clear();
-  auto finish = [&] { setNodeShift(shiftScene_, shiftLayers_, shiftOffsets_); };
+  auto finish = [&] {
+    if (!growing_ && liftModel_.size() == nn) shiftColumnNodes();  // CI.2
+    setNodeShift(shiftScene_, shiftLayers_, shiftOffsets_);
+  };
   if (!liftBuilt_ || dragNode_ >= nn || liftModel_.size() != nn) return finish();
   // Where the drop will put the dragged blocks: finishDeviceMove's / finishMixerMove's / a nudge's rule, on the model as
   // laid out (so the growth never feeds back into it).
@@ -3672,7 +3739,7 @@ void ProjectCanvas::updateGrow() {
     if (liftModel_[k] == 1) continue;
     const Node& n = pp.nodes[k];
     graph::Point2 o{0.0f, n.band < nb ? growShift_[n.band] : 0.0f};
-    if (n.band < nb && (k == pp.bands[n.band].mixer || k == pp.bands[n.band].output)) o.x = growMixer_[n.band];
+    if (n.band < nb && (k == pp.bands[n.band].mixer || k == pp.bands[n.band].output)) o.x = growMixer_[n.band] + columnDx_;
     if (n.kind == NodeKind::Terminal && n.capsule < nn) {
       const Node& c = pp.nodes[n.capsule];
       if (k == c.groupIn) o.x = growFrame_[n.capsule].x0 - c.x;
@@ -3688,6 +3755,54 @@ void ProjectCanvas::updateGrow() {
     }
   }
   finish();
+}
+
+// ---- CI.2: the header column at the canvas's right edge (project_patch_view.h columnShift) ------------------------------
+
+void ProjectCanvas::shiftColumnNodes() {
+  const ProjectPatch& pp = view_.patch();
+  if (columnDx_ == 0.0f || !pp.mixerColumn) return;
+  const float s = std::max(deviceScale(), 1e-6f);
+  const ProjectScene& ps = view_.scene();
+  auto layerOf = [&](graph::Point2 o) {
+    size_t k = 0;
+    while (k < shiftOffsets_.size() && !(shiftOffsets_[k] == o)) ++k;
+    if (k == shiftOffsets_.size()) shiftOffsets_.push_back(o);
+    return static_cast<uint8_t>(k);
+  };
+  thread_local std::vector<std::pair<uint32_t, uint8_t>> found;  // (scene node, layer): the canvas wants them sorted
+  found.clear();
+  for (uint32_t bi = 0; bi < pp.bands.size(); ++bi)
+    for (const uint32_t n : {pp.bands[bi].mixer, pp.bands[bi].output}) {
+      if (n == kNone || pp.nodes[n].folded || n >= ps.sceneNode.size() || ps.sceneNode[n] == kNone || liftModel_[n] == 1) continue;
+      const uint8_t k = layerOf({columnDx_, bandLifted(bi) ? (last_.y - press_.y) / s : 0.0f});  // (a dragged band's: with it)
+      liftModel_[n] = static_cast<uint8_t>(kShiftLayer0 + k);
+      found.emplace_back(ps.sceneNode[n], k);
+    }
+  std::sort(found.begin(), found.end());
+  for (const auto& [n, k] : found) shiftScene_.push_back(n), shiftLayers_.push_back(k);
+}
+
+void ProjectCanvas::updateColumn(bool force) {
+  const ProjectPatch& pp = view_.patch();
+  float dx = 0.0f;
+  if (pp.mixerColumn && !pp.bands.empty() && scene()) {
+    const float s = deviceScale(), w = static_cast<float>(rect().w);
+    const Band& b = pp.bands.front();
+    if ((b.headX1 - b.headX0) * s <= kColumnMaxPart * w)
+      dx = std::min(0.0f, toWorld({static_cast<float>(rect().right()), 0.0f}).x - b.headX1);
+  }
+  if (dx == columnDx_ && !force) return;
+  const bool moved = dx != columnDx_ || dx != 0.0f;
+  columnDx_ = dx;
+  if (liftBuilt_ || !moved) return;  // a drag: its next move places them
+  shiftScene_.clear();
+  shiftLayers_.clear();
+  shiftOffsets_.clear();
+  liftModel_.assign(dx != 0.0f ? pp.nodes.size() : 0, 0);
+  shiftColumnNodes();
+  setNodeShift(shiftScene_, shiftLayers_, shiftOffsets_);
+  markDirty();
 }
 
 void ProjectCanvas::onCaptureLost() {
@@ -3856,6 +3971,7 @@ void ProjectCanvas::afterRebuild() {
   liftModel_.clear();
   liftScene_.clear();
   if (liftDragging()) liftDrag();
+  else updateColumn(true);  // CI.2
   // bug-wire-cut: the halves' ports found again (by the wire's ends); a cut whose gesture went (a reset) ends.
   if (drag_ == Drag::Cut) {
     if (!view_.context().store().inGesture()) {
@@ -5052,7 +5168,8 @@ bool ProjectCanvas::laneEdgePointer(const ui::PointerEvent& e) {
   // The fold triangle in a band's title strip; TL.2: the automation toggle after it.
   if (const uint32_t b = bandAt(e.pos); b != kNone && metrics::kTitle * deviceScale() >= 8.0f) {
     const LaneRect fr = ProjectCanvas::foldButtonRect(pp.bands[b]);
-    const graph::Point2 w = toWorld(e.pos);
+    graph::Point2 w = toWorld(e.pos);
+    if (pp.bands[b].folded) w.x -= columnDx_;  // CI.2: its header where it is drawn
     if (w.x >= fr.x0 && w.x <= fr.x1 && w.y >= fr.y0 && w.y <= fr.y1) {
       if (tree()) tree()->setFocus(this);
       v.setBandFolded(pp.bands[b].track, !pp.bands[b].folded);
@@ -5065,6 +5182,20 @@ bool ProjectCanvas::laneEdgePointer(const ui::PointerEvent& e) {
       v.showSubLanes(t, !v.subLanesShown(t));
       return true;
     }
+  }
+  // CI.2: a track's header in the column: a click folds / unfolds its band, a drag moves it (the second press of a double
+  // click only holds it: the first one's click has unfolded it).
+  if (const uint32_t cb = columnBandAt(e.pos); cb != kNone) {
+    if (nodeAt(e.pos) != kNone || pinAt(e.pos).valid()) return false;  // its mixer
+    if (tree()) tree()->setFocus(this);
+    laneFocus_ = false;
+    press_ = last_ = e.pos;
+    drag_ = Drag::Nudge;
+    dragBand_ = cb;
+    dragNode_ = kNone;
+    dragDevices_.clear();
+    headerClick_ = e.clickCount < 2;
+    return true;
   }
   // TL.5: an automation sub-lane's pin (pins / unpins its parameter).
   for (size_t i = 0; i < v.subLanes().size(); ++i)
@@ -5161,6 +5292,7 @@ bool ProjectCanvas::laneRulerPointer(const ui::PointerEvent& e) {
 
 void ProjectCanvas::arrange(ui::LayoutPass& pass) {
   CircuitCanvas::arrange(pass);
+  updateColumn();  // CI.2
   ui::Widget* ruler = view_.ruler();
   if (ruler == nullptr) return;
   // TL.1: the time ruler pinned along the canvas's top (it draws and takes presses only over the lanes' x range).

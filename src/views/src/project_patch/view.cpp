@@ -213,7 +213,7 @@ void ProjectPatchView::setShown(bool on, bool animate) {
     ensureTimeWindow();  // TL.1: the lanes show the arrangement's time window (set by it once it was laid out)
     if (arr != nullptr) leaveRoots();  // MX.18: shown beside the arrangement at its rows (viewForArrangement)
     (void)laneEditReady();  // TX.lane-edit: the windows get the arrangement's selection damage from now on
-    stale_ = stale_ || built_ != ctx_.doc();
+    stale_ = stale_ || built_ != ctx_.doc() || (!patch_.scoped && patch_.mixerColumn != floating());  // (CI.2)
     if (!stale_) {  // TL.2: lanes shown / hidden in the arrangement meanwhile
       std::vector<SubLaneSpec> now;
       collectSubLanes(now);
@@ -692,6 +692,7 @@ void ProjectPatchView::rebuild() {
   dropLostRoots(*snap);
   LayoutOptions opt;
   opt.root = root();
+  opt.mixerColumn = !embedded() && floating();  // CI.2
   opt.layoutCache = &layoutCache_;
   opt.snapshot = snap;
   opt.lowering = lowered_;

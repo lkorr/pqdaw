@@ -135,6 +135,68 @@ TEST_CASE("circuit window: In place (the default) shows the circuit over the tra
   CHECK(f.arr->visible());
 }
 
+// CI.2 (ticket 2026-12-21_20-23-15).
+TEST_CASE("circuit window: the mixer sits in the header column at the right edge, whatever the pan and zoom; a header click unfolds") {
+  Fx f;
+  f.setFloating(true);
+  const doc::TrackId first = f.arr->rows()[0].id;
+  f.ctx.setSelectedTrack(first);
+  CHECK(f.d.press("Ctrl+W") == KeyResult::Action);
+  f.d.step();
+  REQUIRE(f.window() != nullptr);
+  ProjectCanvas& c = f.view->canvas();
+  const float right = static_cast<float>(c.rect().right());
+  auto band = [&](doc::TrackId t) -> const Band& { return f.view->patch().bands[f.view->patch().bandOf(t)]; };
+  auto mixerAt = [&] {  // the middle of its header, where it is drawn
+    const Node& n = f.view->patch().nodes[band(first).mixer];
+    return c.toDevice({n.x + c.columnShift() + n.w * 0.5f, n.y + 6.0f});
+  };
+  REQUIRE(f.view->patch().mixerColumn);
+  CHECK_FALSE(band(first).folded);
+  // Its place: in the column, right of the lanes, the cable running into it.
+  const Node& mx = f.view->patch().nodes[band(first).mixer];
+  CHECK(mx.x >= band(first).headX0);
+  CHECK(mx.x + mx.w <= band(first).headX1);
+  CHECK(mx.x > f.view->patch().laneX1);
+  // Zoomed in on the band's start, panned: at the canvas's right edge, hit there.
+  for (const double k : {1.0, 1.3}) {
+    circuit::CircuitCanvas::View v = c.view();
+    v.zoom *= k;
+    v.x = band(first).x0 - 200.0f;
+    v.y = band(first).y - 60.0f;
+    c.setView(v);
+    f.d.step();
+    CAPTURE(k);
+    CHECK(c.columnShift() < 0.0f);
+    CHECK(c.toDevice({band(first).headX1 + c.columnShift(), 0.0f}).x == doctest::Approx(right).epsilon(0.01));
+    CHECK(c.nodeAt(mixerAt()) == band(first).mixer);
+    const uint32_t sn = f.view->scene().sceneNode[band(first).mixer];
+    CHECK(c.nodeOffset(sn).x == doctest::Approx(c.columnShift()));
+  }
+  // A folded track's header: a click unfolds it, a click on it again folds it; the first stays as it was.
+  const doc::TrackId second = f.arr->rows()[1].id;
+  REQUIRE(band(second).folded);
+  circuit::CircuitCanvas::View v = c.view();
+  v.y = band(second).y - 100.0f;
+  c.setView(v);
+  f.d.step();
+  auto header = [&] { return c.toDevice({band(second).headX0 + c.columnShift() + 60.0f, band(second).y + 9.0f}); };
+  f.d.click(header());
+  f.d.step();
+  CHECK_FALSE(band(second).folded);
+  CHECK_FALSE(band(first).folded);
+  f.d.advance(1.0);  // (no double click)
+  f.d.click(header());
+  f.d.step();
+  CHECK(band(second).folded);
+  // The other modes keep their own layout.
+  f.setFloating(false);
+  CHECK(f.d.press("Ctrl+W") == KeyResult::Action);
+  f.d.advance(1.0);
+  CHECK_FALSE(f.view->patch().mixerColumn);
+  CHECK(c.columnShift() == 0.0f);
+}
+
 TEST_CASE("circuit window: Floating opens the same view beside the arrangement; move, resize, shared selection, tether, close") {
   Fx f;
   f.setFloating(true);

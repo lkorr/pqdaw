@@ -606,24 +606,42 @@ EditResult setReverb(const Project& p, IdSource& ids, DeviceId reverb, const Rev
   const TrackId track = loc.track->id;
   Edit out = makeEdit(change.preset ? "Reverb Preset" : "Lane Count");
   Steps k(p);
-  const ReverbRoles& r = info->roles;
+  ReverbRoles r = info->roles;
   ReverbOptions o;
   o.id = reverb;
   o.preset = preset;
   o.lanes = lanes;
   ReverbRoles made;
   BlockSet set = reverbBlocks(ids, o, &made);
-  // The six knobs that are still there stay (their values, automation and cables); everything else inside is replaced.
+  // The knobs that are still there stay (their values, automation and cables); everything else inside is replaced.
   struct Knob {
-    ReverbRole role;
+    ReverbRole role = ReverbRole::None;
     DeviceId kept, fresh;
-    double value;
+    double value = 0.0;
   };
   const ReverbPresetValues& pv = reverbPreset(preset);
-  const Knob knobs[] = {{ReverbRole::Size, r.size, made.size, pv.size},       {ReverbRole::Decay, r.decay, made.decay, pv.decay},
-                        {ReverbRole::Damp, r.damp, made.damp, pv.damp},       {ReverbRole::Mod, r.mod, made.mod, pv.mod},
-                        {ReverbRole::Predelay, r.predelay, made.predelay, pv.predelay},
-                        {ReverbRole::Mix, r.mix, made.mix, pv.mix}};
+  auto valueOf = [&pv](ReverbRole role) {
+    switch (role) {
+      case ReverbRole::Size: return pv.size;
+      case ReverbRole::Decay: return pv.decay;
+      case ReverbRole::Damp: return pv.damp;
+      case ReverbRole::Mod: return pv.mod;
+      case ReverbRole::Predelay: return pv.predelay;
+      case ReverbRole::Mix: return pv.mix;
+      case ReverbRole::ModRate: return pv.modHz;
+      case ReverbRole::ModSpread: return 1.0;
+      case ReverbRole::DampFreq: return pv.dampHz;
+      case ReverbRole::LowCut: return kReverbLowCutMin;
+      case ReverbRole::HighCut: return kReverbHighCutMax;
+      case ReverbRole::None: break;
+    }
+    return 0.0;
+  };
+  Knob knobs[kReverbRoleCount];
+  for (uint32_t i = 0; i < kReverbRoleCount; ++i) {
+    const auto role = static_cast<ReverbRole>(i + 1);
+    knobs[i] = {role, r.knob(role), made.knob(role), valueOf(role)};
+  }
   auto keptOf = [&](DeviceId fresh) {
     for (const Knob& x : knobs)
       if (x.fresh == fresh && x.kept.valid()) return x.kept;
@@ -653,12 +671,8 @@ EditResult setReverb(const Project& p, IdSource& ids, DeviceId reverb, const Rev
       const dsp::Curve c = reverbCurve(x.role);
       PQ_DOC_TRY(k.add(SetDeviceParam{x.kept, std::string(kValueParam), std::clamp(dsp::curvePosition(c, dsp::curveOutput(c, x.value), 0.0), 0.0, 1.0)}));
     }
-  if (r.size.valid()) made.size = r.size;
-  if (r.decay.valid()) made.decay = r.decay;
-  if (r.damp.valid()) made.damp = r.damp;
-  if (r.mod.valid()) made.mod = r.mod;
-  if (r.predelay.valid()) made.predelay = r.predelay;
-  if (r.mix.valid()) made.mix = r.mix;
+  for (const Knob& x : knobs)
+    if (x.kept.valid()) made.knob(x.role) = x.kept;
   PQ_DOC_TRY(k.add(SetDeviceSetting{reverb, std::string(kLaneCountSetting), static_cast<double>(lanes)}));
   PQ_DOC_TRY(k.add(SetDeviceSetting{reverb, std::string(kReverbPresetSetting), static_cast<double>(preset)}));
   PQ_DOC_TRY(k.add(SetGroupPanel{reverb, std::make_shared<const Panel>(reverbPanel(made))}));
