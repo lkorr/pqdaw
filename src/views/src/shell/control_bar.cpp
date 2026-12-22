@@ -1,6 +1,8 @@
 // The shell's control bar (T3.7): tempo, time signature, position, transport, loop, grid display.
 
 #include <algorithm>
+#include <array>
+#include <cassert>
 #include <charconv>
 #include <chrono>
 #include <cmath>
@@ -415,7 +417,7 @@ void ControlBar::bindGesture(ValueControl& c, const char* label, MakeCommand mak
 }
 
 ControlBar::ControlBar(ViewContext& ctx) : Widget("control-bar"), ctx_(ctx) {
-  setLayout(LayoutKind::Row);
+  setLayout(LayoutKind::Custom);  // (a row: arrange)
   setHeight(Length::fixed(32));
   setPadding({8, 6, 8, 6});
   setGap(4);
@@ -611,7 +613,9 @@ ControlBar::ControlBar(ViewContext& ctx) : Widget("control-bar"), ctx_(ctx) {
     sp.setWidth(Length::flex(1, 136));  // MACRO + MIDI (MM.2: the chip, CPU, grid and readout gave up 36 px for it at 1280)
     sp.setHeight(Length::fixed(20));
     sp.setHittable(false);
+    lamps_ = &sp;
     macroLamp_ = &sized(sp.add<MacroLamp>(ctx_), 96, 17);
+    macroLamp_->setWidth(Length::flex(1, 0, 96));  // BR22.L: narrower in a narrow bar
     gap(sp, 4);
     // MM.2: MIDI Map mode's switch beside it (Live's "MIDI"; action mapping.toggleMidiMap, Ctrl+M), lit while on.
     midiMap_ = &sized(sp.add<Toggle>("midi-map", "MIDI", ToggleStyle::Accent, ctx_.midiMapMode()), 32, 17);
@@ -674,6 +678,9 @@ ControlBar::ControlBar(ViewContext& ctx) : Widget("control-bar"), ctx_(ctx) {
   keyboardMenu_->setInfo("Computer MIDI Keyboard Options", "The layout for tunings that are not 12 degrees per equave "
                                                            "(1Row or Continuous), the equave offset and the velocity.");
   keyboardMenu_->onPress = [this] { openKeyboardMenu(); };
+  minWidths_ = {{tempo_, 48.0f},     {position_, 62.0f},      {play_, 24.0f},  {stop_, 24.0f}, {record_, 24.0f},
+                {automationArm_, 24.0f}, {capture_, 24.0f},   {loop_, 24.0f},  {loopStart_, 52.0f}, {loopLength_, 52.0f},
+                {lamps_, 96.0f},     {&grooveButton, 46.0f},  {&chip, 60.0f},  {cpu_, 70.0f},  {grid_, 44.0f}};
   docSub_ = ctx_.subscribe([this](const doc::StoreEvent&) {
     refreshDocument();
     refreshKeyboard();  // KB.1: the keyboard track's tuning may have changed size
@@ -720,6 +727,7 @@ void ControlBar::refreshKeyboard() {
   std::string readout;
   if (k.active())
     readout = "E" + std::string(k.equave() > 0 ? "+" : "") + std::to_string(k.equave()) + " V" + std::to_string(k.velocity());
+  if (readout.empty() != keyboardReadout_->text().empty()) invalidateArrange();  // BR22.L: a narrow bar gives it no room while empty
   keyboardReadout_->setText(readout);
   const std::string name = ComputerKeyboard::layoutName(l, k.scaleMode());
   keyboard_->setTooltip("Computer MIDI Keyboard: " + name);
@@ -761,6 +769,82 @@ void ControlBar::openKeyboardMenu() {  // KB.1
 }
 
 ControlBar::~ControlBar() = default;
+
+void ControlBar::arrange(LayoutPass& pass) {
+  const IRect r = rect();
+  const int32_t left = r.x + pass.px(8), right = r.right() - pass.px(8), top = r.y + pass.px(6), h = r.h - pass.px(6) - pass.px(6);
+  const size_t n = childCount();
+  // Per child: its width, the narrowest one, whether it is there; the springs (Flex) have their least width.
+  struct Cell {
+    int32_t w = 0, least = 0;
+    bool spring = false, spacer = false, on = true;
+  };
+  std::array<Cell, 64> cells{};
+  assert(n <= cells.size());
+  for (size_t i = 0; i < n; ++i) {
+    const Widget& c = child(i);
+    const Length& l = c.width();
+    Cell& k = cells[i];
+    k.spring = l.kind == SizeKind::Flex;
+    k.w = k.least = pass.px(k.spring ? static_cast<float>(l.min) : l.value);
+    k.spacer = !k.spring && c.name().empty();
+    for (const auto& [w, least] : minWidths_)
+      if (w == &c) k.least = pass.px(least);
+  }
+  int32_t gap = pass.px(4);
+  const auto total = [&](bool least) {
+    int32_t sum = 0, shown = 0;
+    for (size_t i = 0; i < n; ++i)
+      if (cells[i].on) sum += least ? cells[i].least : cells[i].w, ++shown;
+    return sum + gap * std::max(shown - 1, 0);
+  };
+  const auto drop = [&](const Widget* w) {
+    for (size_t i = 0; i < n; ++i)
+      if (&child(i) == w) cells[i].on = false;
+  };
+  const int32_t room = right - left;
+  const int32_t tight = r.right() - pass.px(2) - left;  // (the padding at the right end gives way first)
+  if (total(false) > tight) {
+    for (size_t i = 0; i < n; ++i) cells[i].on = !cells[i].spacer;  // the groups' extra spacing
+    if (total(false) > tight) gap = pass.px(2);
+    if (total(false) > tight && keyboardReadout_->text().empty()) drop(keyboardReadout_);
+    if (total(true) > tight) drop(grid_);
+    if (total(true) > tight) drop(keyboardReadout_);
+    const int32_t wide = total(false), least = total(true);
+    if (wide > tight)  // every control the same part of the way to its least width
+      for (size_t i = 0; i < n; ++i)
+        cells[i].w = cells[i].least + (wide > least ? static_cast<int32_t>(static_cast<int64_t>(cells[i].w - cells[i].least) * std::max(tight - least, 0) / (wide - least)) : 0);
+  }
+  // The springs share what is left (as a Row shares it: by equal parts, none below its least width).
+  int32_t springs = 0;
+  for (size_t i = 0; i < n; ++i) springs += cells[i].spring && cells[i].on ? 1 : 0;
+  int32_t free = room - total(false);
+  for (size_t i = 0; i < n; ++i)
+    if (cells[i].spring) free += cells[i].w;
+  int32_t others = 0;  // the least widths of the springs still to come
+  for (size_t i = 0; i < n; ++i)
+    if (cells[i].spring) others += cells[i].w;
+  int32_t x = left;
+  for (size_t i = 0; i < n; ++i) {
+    Cell& k = cells[i];
+    Widget& c = child(i);
+    if (!k.on) {
+      pass.place(c, IRect{x, top, 0, 0});
+      continue;
+    }
+    if (k.spring) {
+      others -= k.w;
+      const int32_t share = static_cast<int32_t>(std::llround(static_cast<double>(free) / springs));
+      const int32_t w = std::max(k.w, std::min(share, free - others));
+      free -= w;
+      --springs;
+      k.w = w;
+    }
+    const int32_t ch = c.height().kind == SizeKind::Fixed ? pass.px(c.height().value) : h;
+    pass.place(c, IRect{x, top + (h - ch) / 2, k.w, ch});
+    x += k.w + gap;
+  }
+}
 
 void ControlBar::refreshDocument() {
   const doc::Project& p = *ctx_.doc();

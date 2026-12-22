@@ -46,6 +46,8 @@ namespace pq::views {
 
 // The default height of the area under the arrangement (info + detail view; the body splitter's lower pane), logical px.
 inline constexpr float kDetailHeight = 240.0f;
+// BR22.L: the smallest window (logical px): the control bar fits down to this width (ControlBar::arrange).
+inline constexpr uint32_t kMinShellWidth = 840, kMinShellHeight = 500;
 
 enum class ShellSlot : uint8_t { TrackArea, Mixer, ClipDetail, DeviceDetail, Browser, Tunings, Cables, Patch };
 

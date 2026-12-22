@@ -36,6 +36,7 @@
 #include "pq/ui/scenes.h"
 #include "pq/ui/widget.h"
 #include "pq/ui/window.h"
+#include "pq/views/shell/shell.h"
 #include "pq/views/view_scenes.h"
 #include "pq/app/clip_waves.h"
 #include "pq/app/bug_reporter.h"
@@ -586,6 +587,7 @@ struct WindowApp {
         refreshDisplayPeriod();
         [[fallthrough]];
       case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
+        window->applyMinimumSize();
         if (!refreshScale()) std::fprintf(stderr, "pqdaw: UI scale change failed: %s\n", error.c_str());
         damage.addAll();
         break;
@@ -628,6 +630,8 @@ Result<std::unique_ptr<WindowApp>> openWindowApp(const CliOptions& o, bool hidde
     wo.height = o.height;
   }
   wo.hidden = hidden;
+  wo.minWidth = views::kMinShellWidth;  // BR22.L: the control bar fits down to it
+  wo.minHeight = views::kMinShellHeight;
 
   // T0.7-fix6 / PX.2 (X5): startup in parallel. The Vulkan instance + device (loading the driver, ≈ 100 ms) are created
   // on a worker while this thread starts SDL video, creates the window, loads the fonts + theme (the display scale is

@@ -4,6 +4,7 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#include <cmath>
 #include <windows.h>
 // (after windows.h)
 #include "pq/ui/window.h"
@@ -36,6 +37,11 @@ Result<std::unique_ptr<Window>> Window::create(const WindowOptions& options) {
     std::string err = SDL_GetError();
     SDL_QuitSubSystem(SDL_INIT_VIDEO);
     return Error{ErrorCode::Unsupported, "no display: SDL_CreateWindow failed: " + err, {}};
+  }
+  if (options.width >= options.minWidth && options.height >= options.minHeight) {
+    w->minWidth_ = options.minWidth;
+    w->minHeight_ = options.minHeight;
+    w->applyMinimumSize();
   }
   return w;
 }
@@ -70,6 +76,13 @@ float Window::pixelDensity() const noexcept {
 float Window::displayScale() const noexcept {
   const float s = SDL_GetWindowDisplayScale(window_);
   return s > 0.0f ? s : 1.0f;
+}
+
+void Window::applyMinimumSize() noexcept {
+  if (minWidth_ == 0 || minHeight_ == 0) return;
+  const float k = displayScale() / pixelDensity();  // window coordinates per logical px
+  (void)SDL_SetWindowMinimumSize(window_, static_cast<int>(std::ceil(static_cast<float>(minWidth_) * k)),
+                                 static_cast<int>(std::ceil(static_cast<float>(minHeight_) * k)));
 }
 
 // --- SDL input adapter -----------------------------------------------------------------------------------

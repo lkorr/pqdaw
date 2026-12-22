@@ -340,6 +340,36 @@ TEST_CASE("shell: Ctrl+S then reopen (Ctrl+O) gives an identical document") {
   CHECK(f.ctx.projectName() == "Untitled");
 }
 
+TEST_CASE("BR22.L control bar: nothing is cut off or overlaps down to the smallest window, the keyboard's readout on or off") {
+  for (const float scale : {1.0f, 1.25f, 1.5f})
+    for (const bool keyboard : {false, true})
+      for (uint32_t w = kMinShellWidth; w <= 1400; w += w < 1270 ? 40 : 10) {
+        Fixture f(static_cast<uint32_t>(std::ceil(static_cast<float>(w) * scale)), static_cast<uint32_t>(800.0f * scale), scale);
+        f.ctx.computerKeyboard().setActive(keyboard);
+        f.d.tree().layoutNow();
+        CAPTURE(w);
+        CAPTURE(scale);
+        CAPTURE(keyboard);
+        const IRect bar = f.d.rect("main/control-bar");
+        int32_t x = bar.x;
+        for (const char* name : {"tempo", "sig-numerator", "sig-denominator", "metronome", "metronome-menu", "position", "play", "stop", "record",
+                                 "automation-arm", "capture-midi", "loop", "loop-start", "loop-length", "macro", "midi-map", "groove", "tuning",
+                                 "cpu", "grid", "keyboard-readout", "lock-envelopes", "computer-keyboard", "computer-keyboard-menu"}) {
+          CAPTURE(name);
+          const IRect r = f.d.rect(std::string("main/control-bar/") + name);
+          const bool label = std::string_view(name) == "grid" || std::string_view(name) == "keyboard-readout";
+          if (label && r.w == 0) {  // the labels that give way; not while there is room
+            CHECK(w < 1280);
+            continue;
+          }
+          CHECK(static_cast<float>(r.w) >= 12.0f * scale - 1.0f);
+          CHECK(r.x >= x);
+          CHECK(r.right() <= bar.right());
+          x = r.right();
+        }
+      }
+}
+
 TEST_CASE("shell: control bar edits the document, one undo step per gesture") {
   Fixture f;
   doc::DocumentStore& store = f.ctx.store();
@@ -593,6 +623,37 @@ TEST_CASE("render KB.1: the control bar's right end with the computer keyboard o
     auto ref = readPng(std::string(PQ_TEST_DATA_DIR) + "/views/golden/" + name + ".png");
     if (!ref) (void)writePng(name + ".actual.png", part);
     REQUIRE_MESSAGE(ref.ok(), (ref.ok() ? "" : ref.error().message));
+    ImageDiff d;
+    CHECK(pq::ui::test::matchesGolden(name, part, *ref, true, &d));
+    MESSAGE(name << ": " << pq::ui::test::describe(d));
+  }
+}
+
+TEST_CASE("render BR22.L: the control bar in a narrow window (960 px; the smallest, with the computer keyboard on) matches the goldens") {
+  for (const bool least : {false, true}) {
+    Fixture f(least ? kMinShellWidth : 960u, 600);
+    REQUIRE(f.d.enableGpu().ok());
+    f.ctx.computerKeyboard().setActive(least);
+    REQUIRE(f.ctx.store().dispatch(doc::SetLoop{{128 * kTicksPerWhole + 5 * kSixteenth, 256 * kTicksPerWhole, true}}).ok());
+    f.ctx.setStartMarker(128 * kTicksPerWhole + 7 * kSixteenth);
+    f.d.step();
+    auto img = f.d.render();
+    REQUIRE_MESSAGE(img.ok(), (img.ok() ? "" : img.error().message));
+    const IRect bar = f.get<Widget>("main/control-bar").rect();
+    Image part;
+    part.width = static_cast<uint32_t>(bar.w);
+    part.height = static_cast<uint32_t>(bar.h);
+    part.rgba.resize(size_t{part.width} * part.height * 4);
+    for (uint32_t y = 0; y < part.height; ++y)
+      for (uint32_t x = 0; x < part.width; ++x) {
+        const uint8_t* s = img->pixel(static_cast<uint32_t>(bar.x) + x, static_cast<uint32_t>(bar.y) + y);
+        std::copy(s, s + 4, part.pixel(x, y));
+      }
+    const std::string name = least ? "control-bar-smallest" : "control-bar-960";
+    auto ref = readPng(std::string(PQ_TEST_DATA_DIR) + "/views/golden/" + name + ".png");
+    if (!ref) (void)writePng(name + ".actual.png", part);
+    CHECK_MESSAGE(ref.ok(), (ref.ok() ? "" : ref.error().message));
+    if (!ref) continue;
     ImageDiff d;
     CHECK(pq::ui::test::matchesGolden(name, part, *ref, true, &d));
     MESSAGE(name << ": " << pq::ui::test::describe(d));

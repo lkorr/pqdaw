@@ -28,6 +28,8 @@ struct WindowOptions {
   uint32_t width = 1280;  // logical size
   uint32_t height = 800;
   bool hidden = false;
+  // BR22.L: the smallest size the user can make it (logical; 0: any). A window opened smaller than it keeps its own.
+  uint32_t minWidth = 0, minHeight = 0;
 };
 
 class Window {
@@ -53,9 +55,12 @@ public:
   // The UI scale of this window's display (Windows per-monitor DPI: 1.0 at 100 %, 1.5 at 150 %); the widget
   // tree's logical → device scale (UiTree::setViewport).
   float displayScale() const noexcept;
+  // WindowOptions::minWidth / minHeight at the display's scale (create does it; again when the scale changed).
+  void applyMinimumSize() noexcept;
 
 private:
   Window() = default;
+  uint32_t minWidth_ = 0, minHeight_ = 0;
   SDL_Window* window_ = nullptr;
 };
 

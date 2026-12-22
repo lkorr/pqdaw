@@ -109,6 +109,10 @@ public:
   ~ControlBar() override;
   void paint(ui::PaintContext& ctx) override;
   void onTimer(uint32_t id) override;
+  // BR22.L: one row, its spring between the left and the right group. Too narrow for that (below 1280 px): the gaps
+  // shrink, then the room of the keyboard's readout while it says nothing goes, then the controls shrink to the widths
+  // their texts need (kMin…), then the grid's label goes, then the readout. Everything else fits down to kMinShellWidth.
+  void arrange(ui::LayoutPass& pass) override;
 
   // Re-reads everything from the document and the transport (also called by the subscriptions).
   void refreshDocument();
@@ -131,6 +135,8 @@ private:
 
   ViewContext& ctx_;
   ViewContext::Subscription docSub_, viewSub_;
+  std::vector<std::pair<const ui::Widget*, float>> minWidths_;  // BR22.L: the controls that shrink, and to what (logical)
+  ui::Widget* lamps_ = nullptr;  // T8.1: the macro lamp and the MIDI switch, at the right end of their flexible room
   ui::DragBox* tempo_ = nullptr;
   ui::DragBox* sigNum_ = nullptr;
   ui::DragBox* sigDen_ = nullptr;
