@@ -475,17 +475,17 @@ TEST_CASE("MX.9 Math: a circuit edited by hand plays the equation it prints — 
   const DeviceId plain = d.math("A * (1 - B) + sin(C)");
   // 2: a child retyped, another retyped into a nest of its own.
   const DeviceId retyped = d.math("A * (1 - B) + sin(C)");
-  d.edit(ops::setMathEquation(d.doc(), ids, child(retyped, "sin(A)"), "tanh(2A)"));
-  d.edit(ops::setMathEquation(d.doc(), ids, child(retyped, "1 - A"), "1 - abs(A) * A"));
+  d.edit(ops::setMathEquation(d.doc(), ids, child(retyped, "sin(C)"), "tanh(2C)"));
+  d.edit(ops::setMathEquation(d.doc(), ids, child(retyped, "1 - B"), "1 - abs(B) * B"));
   CHECK(d.info(retyped).equation == "A * (1 - abs(B) * B) + tanh(2 * C)");
-  // 3: B's cable into `1 - A` taken away and its value typed; C cabled into the product's B beside what is there.
+  // 3: B's cable into `1 - B` taken away and its value typed; C cabled into the product's D beside what is there.
   const DeviceId rewired = d.math("A * (1 - B) + sin(C)");
   {
-    const DeviceId one = child(rewired, "1 - A"), prod = child(rewired, "A * B");
+    const DeviceId one = child(rewired, "1 - B"), prod = child(rewired, "A * D");
     const WireId gone[] = {cableInto(one)};
     d.edit(ops::deleteWires(d.doc(), gone));
-    d.type(d.info(one).roles.sides[0].value, 0.25);
-    d.wire(d.info(rewired).roles.sides[2].in, std::string(kMainPort), d.info(prod).roles.sides[1].in, std::string(kMainPort));
+    d.type(d.info(one).roles.sides[1].value, 0.25);
+    d.wire(d.info(rewired).roles.sides[2].in, std::string(kMainPort), d.info(prod).roles.sides[3].in, std::string(kMainPort));
     CHECK(d.info(rewired).equation == "A * (1 - 0.25 + C) + sin(C)");
   }
   // 4: a fresh module (MX.24: `A`; typed `A * B` here) added inside, fed A, summed into Out beside the result; its B typed.

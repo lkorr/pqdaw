@@ -1542,6 +1542,11 @@ struct Builder {
     } else if (opt.layoutCache != nullptr) {
       opt.layoutCache->placed.push_back({g.id.value, g.id.value, cn.pinTop, 0.0f, true, cn.w, cn.h});
     }
+    {  // BR22.C: members under the row of its chain pins: room for the cable along it (by the stored places, as the margins)
+      float top = 1e30f;
+      for (size_t i = 1; i + 1 < kids.size(); ++i) top = std::min(top, capsules[capIndex].rel[i].second.y);
+      if (top < 1e29f) cn.fitT += std::clamp(top - cn.pinTop, 0.0f, 2.0f * m::kPinPitch);
+    }
     // bug-spawn-resize: the members at their stored scales now, in place (the circuit was laid out at their own sizes).
     for (const uint32_t k : cn.members) applyScale(out.nodes[k]);
     if (const float k = storedScale(g.id); k != 1.0f) scaleCapsule(ci, k);  // TX.group-resize

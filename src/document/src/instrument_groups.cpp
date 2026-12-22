@@ -79,6 +79,10 @@ VoiceContexts voiceContexts(const Project& p) {
     if (w.fromNoteSource() && w.port.empty() && !w.toMixer() && w.to.valid()) feeds[w.to.value].push_back(&w);
   const MainLinks links(p);
   std::unordered_set<uint32_t> signalFed;  // blocks another block's cable reaches at their main input
+  std::unordered_set<uint32_t> inRead;     // groups whose In something inside reads
+  if (!feeds.empty())
+    for (const Wire& w : cables)
+      if (w.from.valid() && !w.fromNoteSource() && w.port == kGroupInPort) inRead.insert(w.from.value);
   if (!feeds.empty())
     for (const Wire& w : cables)
       if (!w.fromNoteSource() && w.to.valid() && !w.toMixer() && (w.param.empty() || w.param == "x")) signalFed.insert(w.to.value);
@@ -117,7 +121,7 @@ VoiceContexts voiceContexts(const Project& p) {
     for (const Device* m : groupMembersDeep(t.devices, d.id)) {
       if (!m->active) continue;
       const auto it = feeds.find(m->id.value);
-      if (it == feeds.end() || (isGroupDevice(*m) && playsWholeNotes(t.devices, m->id))) continue;
+      if (it == feeds.end() || (isGroupDevice(*m) && (inRead.count(m->id.value) == 0 || playsWholeNotes(t.devices, m->id)))) continue;
       for (const Wire* w : it->second) {
         if (isGroupDevice(*m) ? !feedsNotes(p, *w, *m) : !readsNotes(p, *w, *m)) continue;
         const Wire*& slot = w->noteSource != t.id ? cross : own;
