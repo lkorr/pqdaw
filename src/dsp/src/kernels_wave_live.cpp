@@ -295,6 +295,60 @@ __forceinline __m256 readPairT(const float* data, uint32_t limit, const Lv<S8>& 
   return S8::fma(lv.w, S8::sub(vr, v), v);
 }
 
+// AQ.1: the time-vectorised run at a held position (a param: one pick for the 8 frames; `off`, `step`, `w` its lane 0).
+// The rows of 8 consecutive frames span few floats, so row q is ONE unaligned load at q and the lanes one permute by d
+// (the same for the six rows); between two frames each row is blended as it is loaded. The same values as readAtT.
+struct Held {
+  __m256i off;
+  uint32_t step;  // to the next frame's row (0: on a frame)
+  __m256 w;
+};
+__forceinline __m256 readAtH(const float* data, uint32_t limit, __m256i info, __m256 phase, const Held& h) noexcept {
+  __m256i idx;
+  __m256 x;
+  detail::ft::splitPhase<S8>(info, phase, h.off, idx, x);
+  const uint32_t b = static_cast<uint32_t>(_mm256_cvtsi256_si32(idx));
+  const __m256i d = _mm256_sub_epi32(idx, _mm256_set1_epi32(static_cast<int32_t>(b)));
+  __m256 r[6];
+  const float *p = data + b, *p1 = p + h.step;
+  if (_mm256_testz_si256(d, _mm256_set1_epi32(~7)) != 0 && b + h.step + 13u <= limit) {
+    if (h.step == 0) {
+      for (uint32_t q = 0; q < 6; ++q) r[q] = _mm256_permutevar8x32_ps(_mm256_loadu_ps(p + q), d);
+    } else {
+      for (uint32_t q = 0; q < 6; ++q) {
+        const __m256 v = _mm256_loadu_ps(p + q);
+        r[q] = _mm256_permutevar8x32_ps(_mm256_fmadd_ps(h.w, _mm256_sub_ps(_mm256_loadu_ps(p1 + q), v), v), d);
+      }
+    }
+    return detail::ft::poly6(r, x);
+  }
+  if (_mm256_testz_si256(d, _mm256_set1_epi32(~15)) != 0 && b + h.step + 21u <= limit) {  // (d's bit 3: 8 floats on)
+    const __m256 hi = _mm256_castsi256_ps(_mm256_slli_epi32(d, 28));
+    for (uint32_t q = 0; q < 6; ++q) {
+      __m256 v = _mm256_loadu_ps(p + q), u = _mm256_loadu_ps(p + q + 8);
+      if (h.step != 0) {
+        v = _mm256_fmadd_ps(h.w, _mm256_sub_ps(_mm256_loadu_ps(p1 + q), v), v);
+        u = _mm256_fmadd_ps(h.w, _mm256_sub_ps(_mm256_loadu_ps(p1 + q + 8), u), u);
+      }
+      r[q] = _mm256_blendv_ps(_mm256_permutevar8x32_ps(v, d), _mm256_permutevar8x32_ps(u, d), hi);
+    }
+    return detail::ft::poly6(r, x);
+  }
+  detail::ft::rows6(data, idx, r);
+  if (h.step != 0) {
+    __m256 q[6];
+    detail::ft::rows6(data, _mm256_add_epi32(idx, _mm256_set1_epi32(static_cast<int32_t>(h.step))), q);
+    for (int i = 0; i < 6; ++i) r[i] = S8::fma(h.w, S8::sub(q[i], r[i]), r[i]);
+  }
+  return detail::ft::poly6(r, x);
+}
+__forceinline __m256 readPairH(const float* data, uint32_t limit, const Lv<S8>& lv, __m256 phase, const Held& h) noexcept {
+  const __m256 v = readAtH(data, limit, lv.info, phase, h);
+  if (!S8::any(S8::gt(lv.w, S8::zero()))) return v;
+  const __m256 vr = readAtH(data, limit, lv.rich, phase, h);
+  return S8::fma(lv.w, S8::sub(vr, v), v);
+}
+
 // A control's value at frame f: audio rate as it is; param rate ramped from the previous block's value (a fresh
 // lane: the value). Clamped to [lo, hi] (NaN → lo).
 template <class S>
@@ -575,9 +629,17 @@ __forceinline typename S::F valueStageS(typename S::F v, typename S::F theta, ty
   if (foldOn) {
     const F invPi = S::set(static_cast<float>(1.0 / std::numbers::pi));
     const F soft = S::lt(theta, S::set(static_cast<float>(0.5 * std::numbers::pi)));
-    const F off = S::eq(theta, S::zero());
-    const F norm = S::select(soft, S::div(one, S::fastSinPi(S::mul(theta, invPi))), one);
-    auto fold = [&](F u) { return S::select(off, u, S::mul(S::fastSinPi(S::mul(S::mul(theta, u), invPi)), norm)); };
+    // (AQ.1: its gain is a sine and a division: 1, and no lane unfolded, unless a lane's θ is below π/2)
+    const bool gained = S::any(soft);
+    F off = S::zero(), norm = one;
+    if (gained) {
+      off = S::eq(theta, S::zero());
+      norm = S::select(soft, S::div(one, S::fastSinPi(S::mul(theta, invPi))), one);
+    }
+    auto fold = [&](F u) {
+      const F y = S::fastSinPi(S::mul(S::mul(theta, u), invPi));
+      return gained ? S::select(off, u, S::mul(y, norm)) : y;
+    };
     if (biasOn) {
       p = S::add(p, bias);
       offset = fold(bias);
@@ -1028,33 +1090,52 @@ __forceinline float lastOf(__m256 v) noexcept {
 
 // liveRunT's control at frames f … f + 7 (SW.J3: a function forced inline — as a lambda MSVC's link-time inliner
 // left it a call once the run grew, and each call spilled the loop's live vectors).
-__forceinline __m256 controlT(const LiveArgs& a, const WavetableLiveState& st, uint32_t c, __m256 primed, uint32_t f,
+// `ramps`: a param-rate control differs from its value of the last block (AQ.1: at rest they are their values, and the
+// run needs no rampT; a lane without a previous sample has its first values as the previous ones: no ramp either).
+__forceinline __m256 controlT(const LiveArgs& a, const WavetableLiveState& st, uint32_t c, bool ramps, uint32_t f,
                               __m256 rampT, float lo, float hi) noexcept {
   const uint32_t i = kCtlIn[c];
   __m256 v;
   if (splBit(a.spl, i)) {
-    const __m256 tgt = S8::set(a.in[i][0]);
-    const __m256 pv = S8::set(st.prevCtl[c][0]);
-    v = S8::select(primed, S8::fma(S8::sub(tgt, pv), rampT, pv), tgt);
+    v = S8::set(a.in[i][0]);
+    if (ramps) {
+      const __m256 pv = S8::set(st.prevCtl[c][0]);
+      v = S8::fma(S8::sub(v, pv), rampT, pv);
+    }
   } else {
     v = _mm256_loadu_ps(a.in[i] + f);
   }
   return S8::min(S8::max(v, S8::set(lo)), S8::set(hi));
 }
 
-template <WarpMode M, bool kCorr>
+// AQ.1: a lane whose warp and sync are params that rest at 0 (now, over the last block and in its state): the warp map
+// and the sync are the identity (s = 1, ψ = φ − ⌊φ⌋, slope 1) and nothing of them moves. The usual live Wavetable: an
+// envelope on the fold or the phase distortion alone.
+bool restsT(const WavetableLiveState& st, const LiveArgs& a) noexcept {
+  if (!splBit(a.spl, 2) || !splBit(a.spl, 4) || a.in[2][0] != 0.0f || a.in[4][0] != 0.0f) return false;
+  if (std::bit_cast<uint32_t>(st.primed[0]) == 0) return true;
+  return st.prevCtl[kCtlWarp][0] == 0.0f && st.prevCtl[kCtlSync][0] == 0.0f && st.prevW[0] == 0.0f && st.prevS[0] == 1.0f;
+}
+
+// kRest (Bend only): restsT's lane, the same values with the identities left out. n ≤ kTimeChunk, a multiple of 8.
+template <WarpMode M, bool kCorr, bool kRest>
 void liveRunT(const FrameTableView& t, WavetableLiveState& st, const LiveArgs& a, uint32_t n, float* out) noexcept {
+  static_assert(!kRest || M == WarpMode::Bend);
   using S = S8;
   using F = S::F;
   const bool posSpl = splBit(a.spl, 1);
   const bool phSpl = splBit(a.spl, 0);
   const Pick<S> pkSpl = posSpl ? pickFrames<S>(t, S::set(a.in[1][0])) : Pick<S>{};
+  const Held held{pkSpl.off, posSpl ? static_cast<uint32_t>(_mm256_cvtsi256_si32(pkSpl.step)) : 0u, pkSpl.w};
   const F half = S::set(0.5f);
   const uint32_t limit = t.frames * t.frameStride + 8;  // SW.J3: the readable floats (frame_table.h)
   // A lane without a previous sample ramps from its first value (its previous-block values are not its own).
   if (std::bit_cast<uint32_t>(st.primed[0]) == 0)
     for (uint32_t c = 0; c < kCtlCount; ++c)
       if (splBit(a.spl, kCtlIn[c])) st.prevCtl[c][0] = a.in[kCtlIn[c]][0];
+  bool ramps = false;
+  for (uint32_t c = 0; c < kCtlCount; ++c)
+    ramps = ramps || (splBit(a.spl, kCtlIn[c]) && a.in[kCtlIn[c]][0] != st.prevCtl[c][0]);
   alignas(32) float lin[kTimeChunk + kRing];
   if constexpr (kCorr) {
     for (uint32_t j = 0; j < kRing; ++j) lin[j] = st.ring[(st.ringPos + kD + j) & (kRing - 1)][0];
@@ -1073,24 +1154,32 @@ void liveRunT(const FrameTableView& t, WavetableLiveState& st, const LiveArgs& a
     const F phi = phSpl ? S::set(a.in[0][0]) : _mm256_loadu_ps(a.in[0] + f);
     const F prevPhi = shiftIn(phi, cPhi);
     // (liveRun's float(f0 + f + 1) / float(total): the integers are exact in float)
-    const F rampT = S::div(S::add(S::set(static_cast<float>(a.f0 + f)), iota), totalF);
-    const F warp = controlT(a, st, kCtlWarp, primed, f, rampT, -1.0f, 1.0f);
-    const F sync = controlT(a, st, kCtlSync, primed, f, rampT, 0.0f, 1.0f);
+    F rampT = S::zero();
+    if (ramps) rampT = S::div(S::add(S::set(static_cast<float>(a.f0 + f)), iota), totalF);
+    const F warp = kRest ? S::zero() : controlT(a, st, kCtlWarp, ramps, f, rampT, -1.0f, 1.0f);
+    const F sync = kRest ? S::zero() : controlT(a, st, kCtlSync, ramps, f, rampT, 0.0f, 1.0f);
     const F dl = detail::ft::phaseDelta<S>(phi, prevPhi);
     const F inc = S::min(dl, shiftIn(dl, cDelta));
     const F d0 = S::sub(phi, prevPhi);
     const F dir = S::select(S::lt(S::sub(d0, S::round(d0)), S::zero()), S::set(-1.0f), S::set(1.0f));
     const F incDir = S::mul(inc, dir);
-    const F s = S::fma(sync, S::set(static_cast<float>(kSyncMaxRatio - 1.0)), S::set(1.0f));
-    const F prod = S::mul(phi, s);
-    const F err = S::fma(phi, s, S::neg(prod));
-    F sub = S::floor(prod);
-    F psi = S::add(S::sub(prod, sub), err);
+    F s = S::set(1.0f), sub, psi;
+    if constexpr (kRest) {
+      sub = S::floor(phi);
+      psi = S::sub(phi, sub);
+    } else {
+      s = S::fma(sync, S::set(static_cast<float>(kSyncMaxRatio - 1.0)), S::set(1.0f));
+      const F prod = S::mul(phi, s);
+      const F err = S::fma(phi, s, S::neg(prod));
+      sub = S::floor(prod);
+      psi = S::add(S::sub(prod, sub), err);
+    }
     const F fl = S::floor(psi);
     sub = S::add(sub, fl);
     psi = S::sub(psi, fl);
     F ta = psi, tb = psi, mix = S::zero(), slopeA = S::set(1.0f), dadw = S::zero();
-    if constexpr (M == WarpMode::Bend) {
+    if constexpr (kRest) {
+    } else if constexpr (M == WarpMode::Bend) {
       if (S::any(S::ne(warp, bendWarp))) {
         bendWarp = warp;
         bendC = S::exactExp(S::mul(warp, S::set(static_cast<float>(-2.0 * std::numbers::ln2))));
@@ -1117,43 +1206,51 @@ void liveRunT(const FrameTableView& t, WavetableLiveState& st, const LiveArgs& a
     }
     F pd = S::zero(), dadp = S::zero(), slopeB = S::set(1.0f), dP = S::zero();
     if (a.pdOn) {
-      pd = controlT(a, st, kCtlPd, primed, f, rampT, -1.0f, 1.0f);
+      pd = controlT(a, st, kCtlPd, ramps, f, rampT, -1.0f, 1.0f);
       F g = S::zero();
       ta = pdTapS<S>(ta, pd, &g, &dadp);
-      slopeA = S::mul(slopeA, g);
-      dadw = S::mul(dadw, g);
+      slopeA = kRest ? g : S::mul(slopeA, g);
+      if constexpr (!kRest) dadw = S::mul(dadw, g);
       if constexpr (M == WarpMode::Mirror) tb = pdTapS<S>(tb, pd, &slopeB, nullptr);
       dP = S::select(primed, S::sub(pd, shiftIn(pd, cP)), S::zero());
     }
-    const F dS = S::select(primed, S::sub(s, shiftIn(s, cS)), S::zero());
-    const F dW = S::select(primed, S::sub(warp, shiftIn(warp, cW)), S::zero());
-    const F rate = S::fma(phi, dS, S::mul(incDir, s));
+    F dS = S::zero(), dW = S::zero(), rate = incDir;
+    if constexpr (!kRest) {
+      dS = S::select(primed, S::sub(s, shiftIn(s, cS)), S::zero());
+      dW = S::select(primed, S::sub(warp, shiftIn(warp, cW)), S::zero());
+      rate = S::fma(phi, dS, S::mul(incDir, s));
+    }
     F fold = S::zero(), theta = S::zero(), drive = S::zero(), gain = S::zero(), bias = S::zero();
     F lvScale = S::set(static_cast<float>(kLiveBandScale));
     if (a.foldOn) {
-      fold = controlT(a, st, kCtlFold, primed, f, rampT, 0.0f, 1.0f);
+      fold = controlT(a, st, kCtlFold, ramps, f, rampT, 0.0f, 1.0f);
       theta = S::mul(fold, S::set(static_cast<float>(kFoldMaxTheta)));
     }
     if (a.driveOn) {
-      drive = controlT(a, st, kCtlDrive, primed, f, rampT, 0.0f, 1.0f);
+      drive = controlT(a, st, kCtlDrive, ramps, f, rampT, 0.0f, 1.0f);
       gain = S::mul(drive, S::set(static_cast<float>(kDriveMaxGain)));
     }
-    if (a.biasOn) bias = controlT(a, st, kCtlBias, primed, f, rampT, -1.0f, 1.0f);
+    if (a.biasOn) bias = controlT(a, st, kCtlBias, ramps, f, rampT, -1.0f, 1.0f);
     if (a.foldOn || a.driveOn || a.biasOn) lvScale = S::mul(lvScale, valueSpreadS<S>(theta, gain, bias));
     const F osF = S::set(a.os);
     const F incRep = bucketTopT(t, S::mul(inc, osF));
-    const F rateRep = S::fma(S::mul(phi, dS), osF, S::mul(S::mul(incRep, dir), s));
-    const F speedA =
-        S::mul(S::abs(S::fma(S::fma(dadw, dW, S::mul(dadp, dP)), osF, S::mul(rateRep, slopeA))), lvScale);
+    F rateRep = incRep, speedA;
+    if constexpr (kRest) {
+      speedA = a.pdOn ? S::mul(S::abs(S::fma(S::mul(dadp, dP), osF, S::mul(S::mul(incRep, dir), slopeA))), lvScale)
+                      : S::mul(incRep, lvScale);
+    } else {
+      rateRep = S::fma(S::mul(phi, dS), osF, S::mul(S::mul(incRep, dir), s));
+      speedA = S::mul(S::abs(S::fma(S::fma(dadw, dW, S::mul(dadp, dP)), osF, S::mul(rateRep, slopeA))), lvScale);
+    }
     const Lv<S> lvA = levelsForT(t, speedA);
     const F posV = posSpl ? S::set(a.in[1][0]) : _mm256_loadu_ps(a.in[1] + f);
-    const Pick<S> pk = posSpl ? pkSpl : pickFrames<S>(t, posV);
-    F v = readPairT(t.data, limit, lvA, ta, pk);
+    F v = posSpl ? readPairH(t.data, limit, lvA, ta, held) : readPairT(t.data, limit, lvA, ta, pickFrames<S>(t, posV));
     F speedB = S::zero();
     if constexpr (M == WarpMode::Mirror) {
       speedB = S::mul(S::abs(S::mul(rateRep, slopeB)), lvScale);
       if (S::any(S::ne(mix, S::zero()))) {
-        const F vb = readPairT(t.data, limit, levelsForT(t, speedB), tb, pk);
+        const Lv<S> lvB = levelsForT(t, speedB);
+        const F vb = posSpl ? readPairH(t.data, limit, lvB, tb, held) : readPairT(t.data, limit, lvB, tb, pickFrames<S>(t, posV));
         v = S::fma(mix, S::sub(vb, v), v);
       }
     }
@@ -1237,7 +1334,10 @@ void liveRunT(const FrameTableView& t, WavetableLiveState& st, const LiveArgs& a
   st.prevS[0] = cS;
   st.prevP[0] = cP;
   st.primed[0] = cPrimed;
-  if constexpr (M == WarpMode::Bend) {
+  if constexpr (kRest) {
+    st.bendW[0] = 0.0f;
+    st.bendC[0] = 1.0f;
+  } else if constexpr (M == WarpMode::Bend) {
     st.bendW[0] = lastOf(bendWarp);
     st.bendC[0] = lastOf(bendC);
   }
@@ -1253,7 +1353,12 @@ void liveRunLane(const FrameTableView& t, WavetableLiveState& st, const LiveArgs
   if (n8 > 0) {
     LiveArgs at = a;
     at.last = a.last && n8 == n;
-    liveRunT<M, kCorr>(t, st, at, n8, out);
+    if constexpr (M == WarpMode::Bend) {
+      if (restsT(st, a)) liveRunT<M, kCorr, true>(t, st, at, n8, out);
+      else liveRunT<M, kCorr, false>(t, st, at, n8, out);
+    } else {
+      liveRunT<M, kCorr, false>(t, st, at, n8, out);
+    }
   }
   if (n8 < n) {
     LiveArgs ar = a;
@@ -1315,18 +1420,62 @@ void liveDispatch(const FrameTableSlot::Entry& e, WavetableLiveState& s, const L
   }
 }
 
-// CP.2 (KernelInfo::readsLanes, kernel.h "Occupied lanes"): a voice group with at most kLiveSparseLanes voices runs
-// each occupied lane by itself, 8 frames a step (liveRunT; its inputs de-interleaved kSparseChunk frames at a time),
-// instead of the 8-lane form, whose cost is 8 lanes' at any occupancy. An occupied lane's output and state are what the
+// CP.2 / AQ.1 (KernelInfo::readsLanes, kernel.h "Occupied lanes"): a voice group's call of 8+ frames runs each occupied
+// lane by itself, 8 frames a step (liveRunT; its inputs de-interleaved kLaneChunk frames at a time), instead of the
+// 8-lane form, whose cost is 8 lanes' at any occupancy — and at 8 of 8 too: 8 frames of one voice read their rows from
+// one window of its table and share its levels, 8 voices never do. An occupied lane's output and state are what the
 // 8-lane call gives it, bit for bit. A free lane outputs 0 and its state returns to the initial one (zeros: no
 // previous sample, an empty correction ring), so the voice that next takes it starts as on a fresh state.
-constexpr uint32_t kLiveSparseLanes = kWaveLiveSparseLanes;  // (measured: 0.9 % of a core per lane vs 8.5 % for the 8-lane form)
-constexpr uint32_t kSparseChunk = kTimeChunk;  // frames per de-interleaved chunk (the region's n·block frames in pieces)
+constexpr uint32_t kLiveSparseLanes = kWaveLiveSparseLanes;  // calls of < 8 frames (the 8-lane form above it)
+constexpr uint32_t kLaneChunk = kTimeChunk;  // frames per de-interleaved chunk (the region's n·block frames in pieces)
+constexpr uint32_t kTransposeLanes = 3;      // from here on 8×8 transposes beat a gather per lane (and a store per value)
 constexpr uint32_t kLaneRows = static_cast<uint32_t>(offsetof(WavetableLiveState, generation) / (8 * sizeof(float)));
 static_assert(offsetof(WavetableLiveState, generation) == kLaneRows * 8 * sizeof(float), "the per-lane part is [8] rows");
 
-void liveSparse(const FrameTableSlot::Entry& e, WavetableLiveState& s, const LiveArgs& a0, uint32_t n, float* out,
-                uint32_t active, uint32_t variant) noexcept {  // RT-safe
+__forceinline void transpose8(__m256 (&r)[8]) noexcept {
+  const __m256 t0 = _mm256_unpacklo_ps(r[0], r[1]), t1 = _mm256_unpackhi_ps(r[0], r[1]);
+  const __m256 t2 = _mm256_unpacklo_ps(r[2], r[3]), t3 = _mm256_unpackhi_ps(r[2], r[3]);
+  const __m256 t4 = _mm256_unpacklo_ps(r[4], r[5]), t5 = _mm256_unpackhi_ps(r[4], r[5]);
+  const __m256 t6 = _mm256_unpacklo_ps(r[6], r[7]), t7 = _mm256_unpackhi_ps(r[6], r[7]);
+  const __m256 u0 = _mm256_shuffle_ps(t0, t2, _MM_SHUFFLE(1, 0, 1, 0)), u1 = _mm256_shuffle_ps(t0, t2, _MM_SHUFFLE(3, 2, 3, 2));
+  const __m256 u2 = _mm256_shuffle_ps(t1, t3, _MM_SHUFFLE(1, 0, 1, 0)), u3 = _mm256_shuffle_ps(t1, t3, _MM_SHUFFLE(3, 2, 3, 2));
+  const __m256 u4 = _mm256_shuffle_ps(t4, t6, _MM_SHUFFLE(1, 0, 1, 0)), u5 = _mm256_shuffle_ps(t4, t6, _MM_SHUFFLE(3, 2, 3, 2));
+  const __m256 u6 = _mm256_shuffle_ps(t5, t7, _MM_SHUFFLE(1, 0, 1, 0)), u7 = _mm256_shuffle_ps(t5, t7, _MM_SHUFFLE(3, 2, 3, 2));
+  r[0] = _mm256_permute2f128_ps(u0, u4, 0x20);
+  r[1] = _mm256_permute2f128_ps(u1, u5, 0x20);
+  r[2] = _mm256_permute2f128_ps(u2, u6, 0x20);
+  r[3] = _mm256_permute2f128_ps(u3, u7, 0x20);
+  r[4] = _mm256_permute2f128_ps(u0, u4, 0x31);
+  r[5] = _mm256_permute2f128_ps(u1, u5, 0x31);
+  r[6] = _mm256_permute2f128_ps(u2, u6, 0x31);
+  r[7] = _mm256_permute2f128_ps(u3, u7, 0x31);
+}
+// n frames of 8 interleaved lanes ↔ 8 runs of n frames.
+void splitLanes(const float* src, uint32_t n, float (*dst)[kLaneChunk]) noexcept {
+  uint32_t f = 0;
+  for (; f + 8 <= n; f += 8) {
+    __m256 r[8];
+    for (uint32_t j = 0; j < 8; ++j) r[j] = _mm256_loadu_ps(src + static_cast<size_t>(f + j) * 8);
+    transpose8(r);
+    for (uint32_t l = 0; l < 8; ++l) _mm256_storeu_ps(dst[l] + f, r[l]);
+  }
+  for (; f < n; ++f)
+    for (uint32_t l = 0; l < 8; ++l) dst[l][f] = src[static_cast<size_t>(f) * 8 + l];
+}
+void joinLanes(const float (*src)[kLaneChunk], uint32_t n, float* dst) noexcept {
+  uint32_t f = 0;
+  for (; f + 8 <= n; f += 8) {
+    __m256 r[8];
+    for (uint32_t l = 0; l < 8; ++l) r[l] = _mm256_loadu_ps(src[l] + f);
+    transpose8(r);
+    for (uint32_t j = 0; j < 8; ++j) _mm256_storeu_ps(dst + static_cast<size_t>(f + j) * 8, r[j]);
+  }
+  for (; f < n; ++f)
+    for (uint32_t l = 0; l < 8; ++l) dst[static_cast<size_t>(f) * 8 + l] = src[l][f];
+}
+
+void liveLanes(const FrameTableSlot::Entry& e, WavetableLiveState& s, const LiveArgs& a0, uint32_t n, float* out,
+               uint32_t active, uint32_t variant) noexcept {  // RT-safe
   auto rows = [](WavetableLiveState& st) { return reinterpret_cast<float(*)[8]>(&st); };
   float(*sr)[8] = rows(s);
   for (uint32_t l = 0; l < 8; ++l)
@@ -1334,28 +1483,63 @@ void liveSparse(const FrameTableSlot::Entry& e, WavetableLiveState& s, const Liv
       for (uint32_t r = 0; r < kLaneRows; ++r) sr[r][l] = 0.0f;
   // Each occupied lane on its own copy of the state (lane 0 = its lane; the group's words as the call starts), chunk
   // by chunk, so the chunk of the output the lanes write stays in L1 (free lanes: 0).
-  uint32_t lanes[kLiveSparseLanes];
-  WavetableLiveState ls[kLiveSparseLanes];
+  constexpr size_t kWords = offsetof(WavetableLiveState, generation);
+  uint32_t lanes[8];
+  WavetableLiveState ls[8];
   uint32_t count = 0;
-  for (uint32_t m = active; m != 0 && count < kLiveSparseLanes; m &= m - 1, ++count) {
+  for (uint32_t m = active & 0xFFu; m != 0; m &= m - 1, ++count) {
     const uint32_t l = static_cast<uint32_t>(std::countr_zero(m));
     lanes[count] = l;
-    ls[count] = s;
+    std::memcpy(reinterpret_cast<char*>(&ls[count]) + kWords, reinterpret_cast<const char*>(&s) + kWords, sizeof s - kWords);
     float(*lr)[8] = rows(ls[count]);
     for (uint32_t r = 0; r < kLaneRows; ++r) lr[r][0] = sr[r][l];
   }
-  alignas(32) float buf[kLiveInputs][kSparseChunk];
-  alignas(32) float o1[kSparseChunk];
+  if (count == 0) {
+    for (uint32_t f = 0; f < n; ++f) _mm256_storeu_ps(out + static_cast<size_t>(f) * 8, _mm256_setzero_ps());
+    return;
+  }
+  auto copyBack = [&] {
+    for (uint32_t k = 0; k < count; ++k) {
+      const float(*lr)[8] = rows(ls[k]);
+      for (uint32_t r = 0; r < kLaneRows; ++r) sr[r][lanes[k]] = lr[r][0];
+    }
+    // The group's words after the call: every lane's run steps them alike (the table's fade, the ring position).
+    std::memcpy(reinterpret_cast<char*>(&s) + kWords, reinterpret_cast<const char*>(&ls[0]) + kWords, sizeof s - kWords);
+  };
+  alignas(32) float buf[kLiveInputs][8][kLaneChunk];  // (touched: the per-sample inputs' rows only)
+  alignas(32) float y[8][kLaneChunk];
+  if (count >= kTransposeLanes) {
+    for (uint32_t l = 0; l < 8; ++l)
+      if (((active >> l) & 1u) == 0) std::memset(y[l], 0, sizeof y[l]);
+    for (uint32_t f0 = 0; f0 < n; f0 += kLaneChunk) {
+      const uint32_t c = n - f0 < kLaneChunk ? n - f0 : kLaneChunk;
+      for (uint32_t i = 0; i < kLiveInputs; ++i)
+        if (!isConstInput(i) && !splBit(a0.spl, i)) splitLanes(a0.in[i] + static_cast<size_t>(f0) * 8, c, buf[i]);
+      for (uint32_t k = 0; k < count; ++k) {
+        const uint32_t l = lanes[k];
+        LiveArgs a = a0;
+        a.f0 = f0;
+        a.last = a0.last && f0 + c == n;
+        for (uint32_t i = 0; i < kLiveInputs; ++i)
+          if (!isConstInput(i)) a.in[i] = splBit(a.spl, i) ? a0.in[i] + l : buf[i][l];
+        liveDispatch<S1, true>(e, ls[k], a, c, y[l], variant);
+      }
+      joinLanes(y, c, out + static_cast<size_t>(f0) * 8);
+    }
+    copyBack();
+    return;
+  }
   // SW.J1: a lone voice's frames are written as whole vectors (its value in its lane, 0 elsewhere: one store a frame,
-  // no zero fill to overwrite), its inputs read 8 frames a gather; 2+ voices: the zero fill and a store per lane.
+  // no zero fill to overwrite), its inputs read 8 frames a gather; 2 voices: the zero fill and a store per lane.
   const __m256i stride8 = _mm256_setr_epi32(0, 8, 16, 24, 32, 40, 48, 56);
-  for (uint32_t f0 = 0; f0 < n; f0 += kSparseChunk) {
-    const uint32_t c = n - f0 < kSparseChunk ? n - f0 : kSparseChunk;
+  for (uint32_t f0 = 0; f0 < n; f0 += kLaneChunk) {
+    const uint32_t c = n - f0 < kLaneChunk ? n - f0 : kLaneChunk;
     float* chunk = out + static_cast<size_t>(f0) * 8;
     if (count != 1)
       for (uint32_t f = 0; f < c; ++f) _mm256_storeu_ps(chunk + static_cast<size_t>(f) * 8, _mm256_setzero_ps());
     for (uint32_t k = 0; k < count; ++k) {
       const uint32_t l = lanes[k];
+      float* o1 = y[0];
       LiveArgs a = a0;
       a.f0 = f0;
       a.last = a0.last && f0 + c == n;
@@ -1366,10 +1550,11 @@ void liveSparse(const FrameTableSlot::Entry& e, WavetableLiveState& s, const Liv
           continue;
         }
         const float* src = a0.in[i] + static_cast<size_t>(f0) * 8 + l;
+        float* b = buf[i][0];
         uint32_t f = 0;
-        for (; f + 8 <= c; f += 8) _mm256_store_ps(buf[i] + f, _mm256_i32gather_ps(src + static_cast<size_t>(f) * 8, stride8, 4));
-        for (; f < c; ++f) buf[i][f] = src[static_cast<size_t>(f) * 8];
-        a.in[i] = buf[i];
+        for (; f + 8 <= c; f += 8) _mm256_store_ps(b + f, _mm256_i32gather_ps(src + static_cast<size_t>(f) * 8, stride8, 4));
+        for (; f < c; ++f) b[f] = src[static_cast<size_t>(f) * 8];
+        a.in[i] = b;
       }
       liveDispatch<S1, true>(e, ls[k], a, c, o1, variant);
       if (count == 1) {
@@ -1383,18 +1568,24 @@ void liveSparse(const FrameTableSlot::Entry& e, WavetableLiveState& s, const Liv
       }
     }
   }
-  if (count == 0) return;
-  for (uint32_t k = 0; k < count; ++k) {
-    float(*lr)[8] = rows(ls[k]);
-    for (uint32_t r = 0; r < kLaneRows; ++r) sr[r][lanes[k]] = lr[r][0];
-  }
-  // The group's words after the call: every lane's run steps them alike (the table's fade, the ring position).
-  std::memcpy(reinterpret_cast<char*>(&s) + offsetof(WavetableLiveState, generation),
-              reinterpret_cast<const char*>(&ls[0]) + offsetof(WavetableLiveState, generation),
-              sizeof(WavetableLiveState) - offsetof(WavetableLiveState, generation));
+  copyBack();
 }
 
-// CP.3: liveSparse for a call of n < 8 frames — what it gives, bit for bit (each occupied lane by the 1-lane run, S1:
+// AQ.1: a 1-lane op is one voice: 8 of its frames a step as well, kTimeChunk of them a run (liveRunT's buffer).
+void liveOne(const FrameTableSlot::Entry& e, WavetableLiveState& s, const LiveArgs& a0, uint32_t n, float* out,
+             uint32_t variant) noexcept {  // RT-safe
+  for (uint32_t f0 = 0; f0 < n; f0 += kTimeChunk) {
+    const uint32_t c = n - f0 < kTimeChunk ? n - f0 : kTimeChunk;
+    LiveArgs a = a0;
+    for (uint32_t i = 0; i < kLiveInputs; ++i)
+      if (!isConstInput(i) && !splBit(a.spl, i)) a.in[i] += f0;
+    a.f0 = f0;
+    a.last = a0.last && f0 + c == n;
+    liveDispatch<S1, true>(e, s, a, c, out + f0, variant);
+  }
+}
+
+// CP.3: liveLanes for a call of n < 8 frames — what it gives, bit for bit (each occupied lane by the 1-lane run, S1:
 // the same steps as the 8-lane form per lane; free lanes output 0 with their per-lane rows back to the initial zeros),
 // without its per-call copies: each lane's rows moved into lane 0 of ONE scratch state whose group words are the
 // state's (every lane's run steps them alike: the last lane's are kept), the inputs read in place a frame at a time.
@@ -1445,7 +1636,7 @@ void liveSmall(const FrameTableSlot::Entry& e, WavetableLiveState& s, const Live
   std::memcpy(reinterpret_cast<char*>(&s) + kWords, reinterpret_cast<const char*>(&ls) + kWords, sizeof(WavetableLiveState) - kWords);
 }
 
-// CP.3: after an 8-lane run of a sparse group (calls of < 8 frames, 2+ lanes): the free lanes as liveSparse leaves
+// CP.3: after an 8-lane run of a sparse group (calls of < 8 frames, 2+ lanes): the free lanes as liveLanes leaves
 // them — output 0, per-lane rows zeros (Bend's kept c aside: a cache, the same c whatever it holds). RT-safe.
 void clearFreeLanes(WavetableLiveState& s, float* out, uint32_t n, uint32_t active) noexcept {
   alignas(32) uint32_t keep[8];
@@ -1470,7 +1661,8 @@ bool allZero(const float* p, uint32_t n) noexcept {
 }
 
 
-template <uint32_t L>
+// kLanesForm: the form of calls of < 8 frames at any length (wavetableLiveLanesForm, the tests' reference).
+template <uint32_t L, bool kLanesForm = false>
 void wavetableLiveK(const KernelArgs& k) noexcept {  // RT-safe
   using S = std::conditional_t<L == 8, S8, S1>;
   if (k.frames == 0) return;
@@ -1499,18 +1691,22 @@ void wavetableLiveK(const KernelArgs& k) noexcept {  // RT-safe
   // a call) has no 8 frames to run a lane by: one occupied lane runs by the 1-lane form on a lane-sized copy
   // (liveSmall: the sparse form's per-call copies were most of such a call); two or more by the 8-lane form (a frame of
   // 8 lanes costs about one lane's), its free lanes then cleared as the sparse form leaves them.
-  bool sparse = false;
-  uint32_t occupied = 8;
-  if constexpr (L == 8) {
-    occupied = static_cast<uint32_t>(std::popcount(k.laneMask & 0xFFu));
-    sparse = occupied <= kLiveSparseLanes;
-  }
-  if (sparse && k.frames < 8 && occupied <= 1) liveSmall(e, s, a, k.frames, k.out[0], k.laneMask & 0xFFu, variant);
-  else if (sparse && k.frames >= 8) liveSparse(e, s, a, k.frames, k.out[0], k.laneMask & 0xFFu, variant);
-  else {
+  if constexpr (kLanesForm) {
     liveDispatch<S>(e, s, a, k.frames, k.out[0], variant);
-    if constexpr (L == 8)
-      if (sparse) clearFreeLanes(s, k.out[0], k.frames, k.laneMask & 0xFFu);
+    if constexpr (L == 8) clearFreeLanes(s, k.out[0], k.frames, k.laneMask & 0xFFu);
+  } else if constexpr (L == 8) {
+    const uint32_t active = k.laneMask & 0xFFu, occupied = static_cast<uint32_t>(std::popcount(active));
+    if (k.frames >= 8) {
+      liveLanes(e, s, a, k.frames, k.out[0], active, variant);
+    } else if (occupied <= 1) {
+      liveSmall(e, s, a, k.frames, k.out[0], active, variant);
+    } else {
+      liveDispatch<S>(e, s, a, k.frames, k.out[0], variant);
+      if (occupied <= kLiveSparseLanes) clearFreeLanes(s, k.out[0], k.frames, active);
+    }
+  } else {
+    if (k.frames >= 8) liveOne(e, s, a, k.frames, k.out[0], variant);
+    else liveDispatch<S>(e, s, a, k.frames, k.out[0], variant);
   }
   VoiceTap* tap = slot.tap();
   if (!tap->wanted()) return;
@@ -1977,6 +2173,11 @@ KernelFramePair findWaveLiveFramePair(Atom a, uint32_t lanes) noexcept {  // CP.
 }
 
 }  // namespace detail
+
+void wavetableLiveLanesForm(const KernelArgs& k, uint32_t lanes) noexcept {
+  if (lanes == 1) detail::wavetableLiveK<1, true>(k);
+  else detail::wavetableLiveK<8, true>(k);
+}
 
 void wavetableLiveIrEvents(WavetableLiveState& st, const float* rows, uint32_t lanes, uint32_t mode) noexcept {
   detail::liveIrEvents(st, rows, lanes, mode);
