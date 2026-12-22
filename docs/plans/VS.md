@@ -42,6 +42,9 @@ Source, READ ONLY: `C:\Users\Luke\Desktop\programming\pq meter` (uncommitted: `g
 - Engine: `ProjectProgram` copies chosen buses into `TapRing`s in the postamble while a reader wants them (the offline
   `CaptureTap` made live and lock-free). Source bus = the track's `out` export (after fader, pan, mute, solo: what is heard);
   the link has the map (`meterBus_`). No recompile to open the window. Silent buses write constant zeros.
+- Taps are TapRings with BR22.F's `TapLook` / `TapActivity` (pq/core/tap_activity.h), no watcher list of our own. They sit on the
+  bus, in the program, never in `UnitImage::signalTaps`: a tap on `out` does not count as reading the track's inside, so
+  auto-flatten (AF.2) may keep a shown track asleep; its render writes the same bus with the same latency.
 - Clock: one ring of {stream frame, tick, ticks per frame, playing} per image block, split at loop wraps and jumps. A
   source's song time = stream frame − the bus's latency (`busLatency_`), so delayed tracks line up.
 - `dsp::SourceAnalyzer`: L + iR in one complex FFT; a long window for the lows; per cell level, pan (R − L)/(R + L), width.
@@ -112,7 +115,7 @@ Source, READ ONLY: `C:\Users\Luke\Desktop\programming\pq meter` (uncommitted: `g
   waterfall replaces the stereo image pane while the tool is on.
 
 ## Order and lanes
-VS.0 alone now. VS.1 after BR22.F is on main (both change the tap ring, `project_program`, `analysis`). Then VS.2 → VS.3 → VS.4 →
+VS.0 alone now. VS.1 once BR22.F's `tap_activity.h` is on main (both change the tap ring, `project_program`, `analysis`). Then VS.2 → VS.3 → VS.4 →
 VS.5 on one lane; VS.6 → VS.7 on the other (VS.7 needs VS.0). At most two workers.
 
 ## Verification
