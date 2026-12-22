@@ -1606,6 +1606,7 @@ TEST_CASE("node menu (BR.AB / BR.AC): a cable dropped on a cable merges into it 
     dropOn(lfo2, "y", on, u.chainEdge(u.util, u.sat));
     REQUIRE(u.history() == h0 + 1);
     CHECK(u.view().canvas().mergeEdge() == kNone);
+    CHECK(u.ctx.status().find("Drop on the cable") == std::string::npos);  // BR22.H: the hint goes with the drag
     CHECK(doc::findWire(*u.ctx.doc(), chain) == nullptr);
     const std::vector<doc::DeviceId> list = u.path(u.keys);  // spliced into the main path (TX.all-free)
     REQUIRE(list.size() == 4);
@@ -1637,6 +1638,7 @@ TEST_CASE("node menu (BR.AB / BR.AC): a cable dropped on a cable merges into it 
     CHECK(u.view().canvas().mergeEdge() == u.wireEdge(u.lfoWire));
     const Vec2 empty = u.dev(u.emptyWorld());
     u.d.move(empty);
+    CHECK(u.ctx.status().find("Drop on the cable") == std::string::npos);  // BR22.H: the hint goes with the drag
     CHECK(u.view().canvas().mergeEdge() == kNone);
     CHECK(u.view().canvas().selection().wires.empty());
     u.d.up(empty);

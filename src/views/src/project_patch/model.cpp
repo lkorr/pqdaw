@@ -584,6 +584,13 @@ struct Builder {
       c.roundR = ps->radius;
       c.roundRY = ps->ry;
     }
+    // BR22.H: a jack (panelJacks) goes with its element: what is folded above it moved it up (a pin of the closed
+    // Auto Filter's Envelope section hung in the air under the panel).
+    if (folds.folds)
+      for (std::vector<Port>* ports : {&c.inputs, &c.outputs})
+        for (Port& q : *ports)
+          if (const int32_t e = q.jack ? pnl.indexOf(q.jackElement) : -1; e >= 0 && static_cast<size_t>(e) < folds.y.size())
+            q.jy = folds.y[static_cast<size_t>(e)] + folds.h[static_cast<size_t>(e)] * 0.5f;
     const size_t rows = pinRows(c);
     c.w = roundUp4(std::max(folds.folds ? folds.width : pnl.width, 24.0f));  // SM.11: a fit panel's shown width
     c.h = roundUp4(std::max(folds.height, m::kPinTop + m::kPinPitch * static_cast<float>(rows - 1) + 16.0f));
@@ -1032,6 +1039,7 @@ struct Builder {
       q.anchored = false;  // (a jack, not a control: its wire ends on the jack)
       q.anchorKey.clear();
       q.jack = true;
+      q.jackElement = e.id;
       q.jx = e.x + e.w * 0.5f;
       q.jy = e.y + e.h * 0.5f;
     }

@@ -4314,6 +4314,8 @@ uint32_t ProjectCanvas::mergeEdgeAt(Vec2 pos) const {
   return edge;
 }
 
+static constexpr std::string_view kMergeHint = "Drop on the cable: merge into it (a VCA there, both cables into its In: they sum)";
+
 void ProjectCanvas::updateMergeEdge(Vec2 pos) {
   const uint32_t edge = mergeEdgeAt(pos);
   if (edge == mergeEdge_) return;
@@ -4322,6 +4324,7 @@ void ProjectCanvas::updateMergeEdge(Vec2 pos) {
   if (edge == kNone) {
     select(mergeKeep_.nodes, mergeKeep_.wires);
     mergeKeep_ = {};
+    if (view_.context().status() == kMergeHint) view_.context().setStatus("");  // BR22.H: (it stayed for good)
   } else {
     // The cable the VCA would go into is shown selected (as a Shift-splice shows its cable); the status line says so.
     const ProjectScene& ps = view_.scene();
@@ -4331,7 +4334,7 @@ void ProjectCanvas::updateMergeEdge(Vec2 pos) {
         select({}, one);
         break;
       }
-    view_.context().setStatus("Drop on the cable: merge into it (a VCA there, both cables into its In: they sum)");
+    view_.context().setStatus(std::string(kMergeHint));
   }
   markDirty();
 }
@@ -4341,6 +4344,7 @@ void ProjectCanvas::endMergeEdge() {
   mergeEdge_ = kNone;
   select(mergeKeep_.nodes, mergeKeep_.wires);
   mergeKeep_ = {};
+  if (view_.context().status() == kMergeHint) view_.context().setStatus("");
   markDirty();
 }
 
@@ -4917,7 +4921,7 @@ ui::InfoText ProjectCanvas::info() const {
       std::string_view help;
       if (q.jack && g->hasPanel()) {
         for (const doc::PanelElement& e : g->panel->elements)
-          if (e.kind == "jack" && e.binding(0) != nullptr && std::fabs(e.x + e.w * 0.5f - q.jx) < 0.01f && std::fabs(e.y + e.h * 0.5f - q.jy) < 0.01f) {
+          if (e.kind == "jack" && e.binding(0) != nullptr && e.id == q.jackElement) {
             key = doc::jackKey(*view_.context().doc(), *g, *e.binding(0));
             help = doc::jackHelp(*view_.context().doc(), *g, *e.binding(0));
             break;

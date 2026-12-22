@@ -156,6 +156,7 @@ struct Port {
   // no orbit.
   bool jack = false;
   float jx = 0, jy = 0;
+  uint32_t jackElement = 0;  // BR22.H: its element in the panel (a folded section above it moves it: ProjectPatch settles jy)
   // BR.K (user 2026-11-28: "a tiny ! marker wherever audio doesn't output to anything"): a group's pass-through port
   // where audio stops — its In (the capsule's main input and its In terminal's port) while audio arrives at the group's
   // main input and no wire reads its In; its Out (the In terminal's twin and an opened capsule's main output) while

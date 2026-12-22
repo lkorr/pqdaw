@@ -657,6 +657,53 @@ TEST_CASE("render: auto-filter-panel (PU.2: folded, open), chorus-panel-vibrato"
   }
 }
 
+// BR22.H: the closed Auto Filter's Envelope section has a jack; with the LFO section above it folded the jack's pin hung
+// under the panel, away from its (moved up) header. Every module with a jack: its pin is on the element as shown.
+TEST_CASE("BR22.H jacks: under a folded section a jack's pin moves up with its element, for every stock module") {
+  uint32_t jacks = 0, moved = 0;
+  for (const doc::ModuleInfo& m : doc::moduleInfos()) {
+    FakeTransport port;
+    ViewContext ctx{port};
+    ctx.setDeviceLibrary(&devLib());
+    doc::DocumentStore& st = ctx.store();
+    const auto made = doc::ops::createTrack(*st.current(), st.ids(), doc::TrackKind::Midi, {}, "Lone");
+    REQUIRE(made.ok());
+    REQUIRE(st.dispatch(made->command).ok());
+    const doc::DeviceId id = test_blocks::addModule(st, made->tracks.at(0), m.key);
+    if (!id.valid()) continue;
+    TestDriver d{1600, 900};
+    auto s = Shell::create(d.tree(), ctx);
+    REQUIRE(s.ok());
+    d.tree().layoutNow();
+    project_patch::ProjectPatchView* v = findProjectPatch(**s);
+    REQUIRE(v != nullptr);
+    v->setPushAnimated(false);
+    v->setShown(true, false);
+    d.tree().layoutNow();
+    const auto& pp = v->patch();
+    const uint32_t k = pp.nodeOf(id);
+    const doc::Device* g = doc::findDevice(*ctx.doc(), id).device;
+    if (k >= pp.nodes.size() || g == nullptr || !g->hasPanel()) continue;
+    const project_patch::Node& n = pp.nodes[k];
+    const doc::FoldLayout f = doc::foldLayout(*g->panel, doc::foldOpenByDefault);
+    CAPTURE(std::string(m.key));
+    for (const auto* ports : {&n.inputs, &n.outputs})
+      for (const project_patch::Port& q : *ports) {
+        if (!q.jack) continue;
+        const int32_t e = g->panel->indexOf(q.jackElement);
+        REQUIRE(e >= 0);
+        const doc::PanelElement& el = g->panel->elements[static_cast<size_t>(e)];
+        const float y = f.folds ? f.y[static_cast<size_t>(e)] : el.y;
+        ++jacks;
+        if (y != el.y) ++moved;
+        CHECK(q.jy == doctest::Approx((y + el.h * 0.5f) * n.scale).epsilon(0.001));
+        CHECK(q.jy < n.h);
+      }
+  }
+  CHECK(jacks > 10);
+  CHECK(moved >= 1);
+}
+
 // BR21.G (ticket 2026-12-21_08-20-42): one track — instrument → Utility → Compressor. In the circuit, the Compressor's
 // sidechain input is a jack on its (folded) Sidechain header: a cable dragged from the Utility's output onto it is one
 // undo step, a forward wire of the track, and switches Sidechain On; the picker then names it ("This chain: Utility")

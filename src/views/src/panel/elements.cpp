@@ -395,8 +395,11 @@ void Element::describe(const PanelTarget& t, std::string& title, std::string& bo
   if (i.isSwitch && i.choices.empty() && txt("items", "").empty()) now = pos >= 0.5 ? "On" : "Off";
   body = now + (i.setting ? " (a setting: a change recompiles the group's track)." : ".");
   // SW.U2: a continuous control says its range in its units.
-  if (b->kind == doc::BindingKind::Control && i.steps < 2 && !i.isSwitch && i.choices.empty() && txt("items", "").empty())
-    body += " Range " + t.format(*b, 0.0) + " to " + t.format(*b, 1.0) + ".";
+  if (b->kind == doc::BindingKind::Control && i.steps < 2 && !i.isSwitch && i.choices.empty() && txt("items", "").empty()) {
+    const std::string lo = t.format(*b, 0.0), hi = t.format(*b, 1.0);
+    // BR22.H: a value that wraps (an oscillator's phase) reads the same at both ends ("Range 0.00 to 0.00").
+    body += lo == hi ? " Turns round: its two ends are the same." : " Range " + lo + " to " + hi + ".";
+  }
   // DR.4: the element's own help line (style field "help": what the control does, in plain words) comes first; else
   // (SW.U2) the module's (doc::controlHelp, BoundInfo::help).
   std::string_view help = txt("help", "");

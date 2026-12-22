@@ -227,7 +227,7 @@ public:
     // Rows, beats, steps.
     for (size_t i = 0; i < pat_.rows.size(); ++i) {
       const bool sel = pat_.rows[i].role == role, hov = static_cast<int32_t>(i) == hoverRow_;
-      p.textAligned({r.x0 - 5.0f, Y(i)}, pat_.rows[i].name, std::min(6.5f, rowH * 0.8f), sel ? accent : (hov ? th.face.hover : ink), 1.0f);
+      p.textAligned({r.x0 - 7.0f, Y(i)}, pat_.rows[i].name, std::min(6.5f, rowH * 0.8f), sel ? accent : (hov ? th.face.hover : ink), 1.0f);
       if (i > 0) p.line({r.x0, r.y0 + static_cast<float>(i) * rowH}, {r.x1, r.y0 + static_cast<float>(i) * rowH}, 0.5f, ui::mulAlpha(th.device.displayGrid, 0.5f));
     }
     // GL.6: the beats at their played places when the steps are the groove's beats × sub-beats; the beat groups'
