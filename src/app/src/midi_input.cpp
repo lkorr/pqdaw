@@ -4,6 +4,7 @@
 #include <RtMidi.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <exception>
 #include <utility>
 
@@ -30,18 +31,8 @@ class RtMidiPort final : public MidiInPort {
 public:
   RtMidiPort(std::unique_ptr<RtMidiIn> in, MidiCallback cb, void* user) : in_(std::move(in)), cb_(cb), user_(user) {}
   RtMidiIn& in() noexcept { return *in_; }
-  ~RtMidiPort() override {
-    try {
-      in_->cancelCallback();
-      in_->closePort();
-    } catch (...) {
-      // RtMidi 6.0.0's WinMM closePort on an unplugged device: midiInUnprepareHeader fails after it has closed the
-      // handle and freed the sysex buffers, then it throws with the port still marked connected. Its destructor would
-      // close again — a double free, and a throw out of a noexcept destructor (std::terminate: pqdaw aborted when a
-      // controller was unplugged). Leak the half-closed object instead: a few hundred bytes, nothing left open.
-      (void)in_.release();
-    }
-  }
+  ~RtMidiPort() override { (void)close(); }
+  Status close() noexcept override { return closeRtMidiIn(in_); }
   // RtMidi's callback (its WinMM thread): one complete message.
   static void onRt(double, std::vector<unsigned char>* msg, void* self) {
     auto& p = *static_cast<RtMidiPort*>(self);
@@ -57,15 +48,11 @@ private:
 class WinMmSource final : public MidiSource {
 public:
   std::vector<std::string> portNames() override {
-    try {
-      RtMidiIn probe(RtMidi::WINDOWS_MM);
-      std::vector<std::string> names;
-      const unsigned n = probe.getPortCount();
-      for (unsigned i = 0; i < n; ++i) names.push_back(probe.getPortName(i));
-      return uniqueNames(names);
-    } catch (const std::exception&) {
-      return {};
-    }
+    RtMidiIn probe(RtMidi::WINDOWS_MM);  // never opened: its destructor has nothing to close
+    std::vector<std::string> names;
+    const unsigned n = probe.getPortCount();
+    for (unsigned i = 0; i < n; ++i) names.push_back(probe.getPortName(i));
+    return uniqueNames(names);
   }
   Result<std::unique_ptr<MidiInPort>> open(const std::string& name, MidiCallback cb, void* user) override {
     try {
@@ -132,6 +119,9 @@ MidiPortSetting& MidiInputService::settingFor(const std::string& name) {
 }
 
 void MidiInputService::close(Open& o) {
+  if (o.port) {
+    if (const Status s = o.port->close(); !s.ok()) fail("MIDI port '" + o.name + "': " + s.error().message);
+  }
   o.port.reset();  // no callback runs after this: the ring has no other producer now
   if (!o.ctx) return;
   engine::RawMidi m;
@@ -148,8 +138,18 @@ void MidiInputService::close(Open& o) {
   }
 }
 
+void MidiInputService::fail(std::string message) {
+  std::fprintf(stderr, "pqdaw: %s\n", message.c_str());
+  lastError_ = std::move(message);
+}
+
 void MidiInputService::refresh() {
-  present_ = source_->portNames();
+  try {
+    present_ = source_->portNames();
+  } catch (const std::exception& e) {
+    fail(std::string("listing the MIDI ports: ") + e.what());
+    return;  // the open ports stay as they are; the next refresh lists again
+  }
   // Close what went away or was switched off.
   for (auto it = open_.begin(); it != open_.end();) {
     const bool present = std::find(present_.begin(), present_.end(), it->name) != present_.end();
@@ -169,16 +169,22 @@ void MidiInputService::refresh() {
            std::any_of(open_.begin(), open_.end(), [&](const Open& o) { return o.index == index; }))
       ++index;
     if (index == engine::kLivePorts) {
-      lastError_ = "MIDI: more than 16 input ports are on; '" + name + "' is not opened";
+      fail("MIDI: more than 16 input ports are on; '" + name + "' is not opened");
       continue;
     }
     Open o;
     o.name = name;
     o.index = index;
     o.ctx = std::make_unique<Open::Ctx>(Open::Ctx{link_.livePorts().get(), static_cast<uint8_t>(index), &link_});
-    auto port = source_->open(name, &MidiInputService::onMessage, o.ctx.get());
+    auto port = [&]() -> Result<std::unique_ptr<MidiInPort>> {
+      try {
+        return source_->open(name, &MidiInputService::onMessage, o.ctx.get());
+      } catch (const std::exception& e) {
+        return Error{ErrorCode::Device, "MIDI port '" + name + "': " + e.what(), {}};
+      }
+    }();
     if (!port.ok()) {
-      lastError_ = port.error().message;
+      fail(port.error().message);
       continue;
     }
     o.port = std::move(port.value());
