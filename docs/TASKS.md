@@ -1408,3 +1408,13 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [ ] **AF.2 Sleep / wake with a crossfade; muted tracks**
 - [ ] **AF.3 👁 Policy (track cost, project load, disk limit), Preferences, meter tooltip**
 - [ ] **AF.4 👁 Live check on the user's songs, CPU before / after; then on by default**
+
+## VS · Visualizer window: every track in one picture, EQ painting, multiband compression in 3D (user 2026-12-22; plan docs/plans/VS.md)
+- [ ] **VS.0 👁 PQ Meter's working tree: constant-speed scrolling, the waterfall on the GPU, slices by time, analysis step cap; frame times before / after**
+- [ ] **VS.1 Live taps per track, one analyser per source, the timeline print** (after BR22.F)
+- [ ] **VS.2 👁 The window: sources in their colours, stereo image over spectrogram, the source rule, stopped = the start marker's picture**
+- [ ] **VS.3 👁 Highlight a region: share per track; Print Song**
+- [ ] **VS.4 👁 EQ line mode: static bands on a spawned EQ, the picture follows at once**
+- [ ] **VS.5 👁 EQ brush mode: painted area → bells with frequency / gain / Q automation, strokes stay editable**
+- [ ] **VS.6 Multiband Compressor module**
+- [ ] **VS.7 👁 Threshold planes in the waterfall; compression bands on the spectrogram**

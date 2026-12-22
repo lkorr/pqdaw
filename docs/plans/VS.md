@@ -1,0 +1,121 @@
+# VS · Visualizer window: every track's sound in one picture, EQ painting, multiband compression in 3D (user, 2026-12-22)
+
+What the user asked for: a floating window like the groove window that shows every track / group separately in one stereo
+image and one spectrogram; highlight a region and read which tracks are in it; fix it right there: paint EQ on the
+spectrogram, set multiband compression on the waterfall. And PQ Meter's newest stutter / CPU / waterfall fixes ported.
+
+User decisions (2026-12-22):
+- Sources = the top-level groups and ungrouped tracks, one colour each; soloing a group shows its members instead.
+- A click or highlight on the spectrogram moves the START MARKER (as a click in an empty lane does: `ViewContext::placeStart`);
+  it never moves running playback. Space twice plays from there.
+- No "clashes" button.
+- EQ painting on the one source that is shown: line mode (a static band over the whole song) and brush mode (automation).
+  A large soft brush = ONE band whose gain follows a raised cosine, Q from the brush height.
+- Multiband compressor: thresholds are planes in the waterfall's 3D space, one per band, dragged up and down; its settings
+  above the plot. Also usable from the spectrogram, always over the whole song: no automation of the compressor here.
+  The look of the 3D view is ours to design.
+
+## Rules for every task
+- One analysis per source feeds both views (no second FFT for the second view). Window closed: zero cost (no tap reader).
+- Reuse: `FloatingWindow`, `FreqAxis`, `ui::colormap`, camera3d, the analyser option sheet, `module:eq` ops, the Compressor's
+  blocks, the `crossover` atom. A shared piece is moved to a header both use, never copied.
+- The group is the only container; the EQ and the compressor are ordinary modules in the track's chain, found by a role
+  setting, never by name.
+- Percentages are POWER shares, measured before the master's (or the soloed group's own) devices. Returns are sources too.
+
+## VS.0 Port PQ Meter's working tree (independent; first)
+Source, READ ONLY: `C:\Users\Luke\Desktop\programming\pq meter` (uncommitted: `git diff`, new files `src/dsp/scroll_servo.h`,
+`src/modules/waterfall_gl.{h,cpp}`, `tools/waterfall_probe.cpp`, `tools/dsp_bench.cpp`; last commits 1.0.19 – 1.0.21).
+- `dsp::ScrollServo` (constant scroll speed a margin behind the newest sample, controls the margin's minimum) for the
+  Spectrogram, the Waterfall and the Stereo Spectrogram, replacing today's servo / sub-slice phase. `FrameClock` only if our
+  frame pacer does not already hand out refresh-aligned times.
+- Waterfall slices placed by their stream position, never by index.
+- Waterfall on the GPU: the height field a texture (one row per slice, uploaded once), the mesh made in the vertex shader,
+  every slice drawn, colour and light per pixel, antialiased, painter's order from the axis depth. In our Vulkan renderer: an
+  offscreen multisampled target that comes back as a texture, WITH a depth buffer (VS.7 puts planes into it). Faces stay
+  usable on the canvas, in panels and in goldens (offscreen renderer).
+- The Spectrum's analysis step capped at ~240 a second. The 50 Hz "Log (soft lows)" axis is already here (BR.P).
+- Main-loop part: check whether our UI thread writes files or scans folders (autosave, library, presets); move what it does.
+- Measure before / after: UI-thread ms per frame, frame intervals p50 / p99 / late frames with 1 and 4 waterfalls, GPU ms.
+
+## VS.1 Sources: live taps, one analyser, the print
+- Engine: `ProjectProgram` copies chosen buses into `TapRing`s in the postamble while a reader wants them (the offline
+  `CaptureTap` made live and lock-free). Source bus = the track's `out` export (after fader, pan, mute, solo: what is heard);
+  the link has the map (`meterBus_`). No recompile to open the window. Silent buses write constant zeros.
+- Clock: one ring of {stream frame, tick, ticks per frame, playing} per image block, split at loop wraps and jumps. A
+  source's song time = stream frame − the bus's latency (`busLatency_`), so delayed tracks line up.
+- `dsp::SourceAnalyzer`: L + iR in one complex FFT; a long window for the lows; per cell level, pan (R − L)/(R + L), width.
+  One worker thread for all sources. Target: <= 1.5 % of a core per sounding source (two separate modules cost about 2.8 %,
+  VZ.5 / TX.spectrogram numbers), nothing for a silent one.
+- `PrintStore`: per source, columns on a grid of kPpq / 48 ticks (≈ 10 ms at 120 BPM; tempo edits keep it aligned) × 384 log
+  rows, 8-bit level + 8-bit pan, width at a quarter of the rows; chunks allocated only where there is sound; coarser levels
+  for zooming out; 256 MB limit, least recently seen first. Playing a part again overwrites it.
+- Each column knows the revision of its track: an edit marks older columns outdated (drawn dimmed), except VS.4's known EQ.
+
+## VS.2 👁 The window
+- View > Visualizer, a free key; remembered place, size, splitter; stereo image on top, spectrogram below, each can be hidden.
+- Source rule: nothing soloed → the master's children (+ returns that sound); exactly one group soloed → its members; else the
+  soloed tracks. Double-click a legend name: split that group without soloing; click: show only that source; Esc: back.
+- Colours: the track's hue, pushed apart (OKLCH, even lightness) when two are close; a slight hue / lightness ramp from low to
+  high. Hovering a legend name dims the others.
+- Stereo image: per source the ribbon (position ± width, opacity = level) and glow of the Stereo Image module.
+- Spectrogram: each texel takes the hue of its strongest source (weights = power share squared), brightness = total level.
+  Own zoom and scroll with the arrangement's gestures; ruler, playhead, start marker and loop brace shared; follows as it does.
+- Stopped: the stereo image shows the print at the start marker; with a highlight: the highlighted range.
+
+## VS.3 👁 Highlight, Print Song
+- Drag = freehand loop, Shift+drag = box, in either view. Readout at the region: Hz range, note names, per source its share in
+  % and its dB below the loudest; live while playing (stereo image: the last second). Hover a row: that source alone lit; click:
+  select the track and show only it. The start marker goes to the highlight's left edge.
+- Print Song: one offline pass with every source bus captured (EX.1 `BusCapture`), cancellable, below normal priority; prints
+  only what is missing or outdated. The painting tasks need it: you can only paint what you see.
+
+## VS.4 👁 EQ: line mode
+- Tools appear when exactly one source is shown (a group counts; the EQ goes on the group). First use adds `module:eq` at the
+  end of its chain with the setting `paintEq`; later strokes use that one. The user's own EQs are never touched.
+- Click = a bell at that frequency over the whole song, drawn as a horizontal band; drag moves it, wheel = width, the strength
+  slider = depth. Right click: remove. One undo step per gesture.
+- The picture follows at once: the print × the EQ's exact response (`svf_design`, lanes evaluated per column) relative to the
+  EQ each column was printed with. Exact because the EQ is the chain's last device and the fader after it is linear.
+
+## VS.5 👁 EQ: brush mode
+- Cut and Boost brushes: size, softness, strength (30 % = × 0.7 = −3.1 dB; full = the EQ's ±24 dB). Within a stroke, painting
+  over a place twice does not add up.
+- The painted AREA is what counts, not the pointer's path: stroke → mask of dB over time × frequency → per time slice the
+  lobes → tracks of (frequency, gain, Q) → bands. One dab of a soft brush: one band, frequency and Q constant, gain a raised
+  cosine (0 → −D → 0 dB); test this case exactly. Scrubbing to and fro over a build-up: still one band, no wobble.
+- Lanes: frequency, gain, Q of that band; points simplified to <= 0.25 dB / 1 % error, curved segments where they fit. Gain is 0
+  outside strokes, so strokes that do not overlap in time share a band (frequency and Q jump while the gain is 0). A 33rd
+  simultaneous lobe is refused with a message.
+- A stroke = the stretch of a band between two gain zeros, read back from the lanes (no second store): click selects, drag
+  moves, strength changes, Delete removes. Ordinary automation: it follows clips unless envelopes are locked.
+- Measure the CPU of a moving lane here (BR22.D: one moving lane makes every unit redo its parameters).
+
+## VS.6 Multiband Compressor module
+- `module:multiband_compressor`: `crossover` (2 … 5 bands; 1 = none) → per band the Compressor's detector, computer and gain
+  (reuse `compressorBlocks`' parts) → sum. Per band Threshold, Ratio, Attack, Release, Knee, Gain, On, Solo; crossovers;
+  Dry/Wet; Output. Per band taps: detector level and gain reduction for the display. Band add / remove ops like
+  `ops::setMultibandBands`. All bands at ratio 1 = the crossover's sum (all-pass), tested. Bench row in `ship`.
+
+## VS.7 👁 Compression in the waterfall and the spectrogram
+- The module's panel: settings of the selected band above, the waterfall below. Each band is a translucent plane over its
+  frequency range and the whole time depth, at the height of its threshold; walls between bands are the crossovers. Drag a
+  plane: threshold; a wall: crossover; wheel on a plane: ratio; click selects; double-click splits a band; right click removes.
+- What pokes through a plane is lit in the band's colour (per pixel, in the terrain's shader); under it the terrain is calm.
+  The plane's front edge shows the gain reduction now.
+- Honest heights: a detector hears the SUM of its band, which lies above every single peak of a noisy sound. So per slice each
+  band's terrain is shifted until its top equals the detector's level: the terrain touches the plane exactly when compression
+  starts. Slope off in this view. Try it on drums, pads, noise; if the shift looks wrong, draw the detector level as its own ridge.
+- Camera limited so the planes stay readable; a front view snap = the plain threshold / spectrum picture.
+- In the Visualizer: a Compress tool on the one shown source adds the module before the paint EQ. On the spectrogram: bands are
+  horizontal strips over the whole song, a highlight's Hz range becomes a band, what exceeds the threshold is lit. The
+  waterfall replaces the stereo image pane while the tool is on.
+
+## Order and lanes
+VS.0 alone now. VS.1 after BR22.F is on main (both change the tap ring, `project_program`, `analysis`). Then VS.2 → VS.3 → VS.4 →
+VS.5 on one lane; VS.6 → VS.7 on the other (VS.7 needs VS.0). At most two workers.
+
+## Verification
+VS.0, VS.1, VS.6: DSP / engine row (`-Affected -Slow`, ship bench once). VS.2 – VS.5, VS.7: `pq_tests_views` / `pq_tests_document` for
+their cases, gestures through real dispatch; one playback null test for VS.4 / VS.5 (printed prediction against the re-rendered
+sound within 0.5 dB). Live checks only on a process the worker started, no audio device.
