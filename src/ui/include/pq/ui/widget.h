@@ -126,11 +126,14 @@ struct PaintResources {
 };
 
 // Info-view text (SPEC §9: Live's help text for whatever is under the pointer). A widget provides it by
-// overriding Widget::info(); the views point into storage the widget owns and stay valid until the widget
-// changes or is destroyed. The info view itself (T3.7) shows infoFor(tree.hovered()).
+// overriding Widget::info(). It owns its strings (AQ.12: as views, six texts put together inside an info() pointed at
+// strings that were gone when the info view read them); it is asked for when what is under the pointer changes, not per
+// frame. The info view itself (T3.7) shows infoFor(tree.hovered()).
 struct InfoText {
-  std::string_view title;
-  std::string_view body;
+  std::string title;
+  std::string body;
+  InfoText() = default;
+  InfoText(std::string_view t, std::string_view b) : title(t), body(b) {}
   bool empty() const noexcept { return title.empty() && body.empty(); }
 };
 
