@@ -4764,3 +4764,13 @@ stripes), and the Display tab golden with the new rows. Not checked live.
   it was "Frequency: value"), without the constants of its circuit.
 - Two blocks close together: the cable goes straight across the gap instead of looping round them.
 - Check: menu labels are 5 px further right where a colour dot is shown (tuning menu); the step grid's drum names.
+
+## 2026-12-22 · GU3 👁 Groove mode (plan docs/plans/GU3.md)
+- **G** works like automation mode for grooves: every track shows its groove as a line, dotted and faint where it plays
+  straight. G again closes it. The same settings have the same colour on every track.
+- Highlight tracks with different grooves: the window lists each one with its tracks, bars, a small circle and a swing fader,
+  and each edits only its own tracks. Click one for the big circle and the other controls; click again to fold them.
+- **All grooves** moves every swing by the same amount; **Make All the Same** puts the picked groove everywhere.
+- Ctrl+C / Ctrl+V copy grooves while the window is open; Delete makes the highlighted bars straight.
+- Check: how it feels by hand (tested through the app's own input handling and screenshots, not with the real mouse), and the
+  colours over your own clip colours.

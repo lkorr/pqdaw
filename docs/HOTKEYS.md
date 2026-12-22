@@ -77,8 +77,8 @@ The "Live 12 manual section" column names the subsection of the Live Reference M
 | `arrangement.transform` | `Ctrl+Q` | arrangement | (pqdaw) | implemented (TF.1: with MIDI clips selected, the note transform menu over all their notes; see `pianoroll.transform`) |
 | `arrangement.transformRepeat` | `Ctrl+Shift+Q` | arrangement | (pqdaw) | implemented (TF.1: the last transform again on the selected MIDI clips, one undo step) |
 | `arrangement.toggleAutomationMode` | `A` | arrangement | Commands for Breakpoint Envelopes | implemented (T3.15; the chosen parameter's envelope over every track's clips, Live's Automation Mode) |
-| `arrangement.openGroove` | `G` | arrangement | (pqdaw) | implemented (GU2.1: the groove window on the selected tracks x time range; again: closes it) |
-| `arrangement.toggleGrooveMode` | — | arrangement | (pqdaw) | implemented (GR.14: View > Groove Curves on Tracks: every row shows its groove over its clips, nodes drag there) |
+| `arrangement.openGroove` | `G` | arrangement | (pqdaw) | implemented (GU3: groove mode: the lines on the rows and the window on the selected tracks x time range, nothing selected: the whole song; again: closes both. In the mode Ctrl+C / X / V and Delete work on grooves) |
+| `arrangement.toggleGrooveMode` | — | arrangement | (pqdaw) | implemented (GU3: View > Keep Groove Lines Visible: the lines stay on the rows with the window closed) |
 | `arrangement.selectAll` | `Ctrl+A` | arrangement | Editing | implemented (T3.9) |
 | `arrangement.copy` | `Ctrl+C` | arrangement | Editing | implemented (T3.9) |
 | `arrangement.cut` | `Ctrl+X` | arrangement | Editing | implemented (T3.9) |

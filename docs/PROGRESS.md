@@ -3464,3 +3464,10 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: check -Affected default tier: 3552/3553, then 4 goldens re-recorded; after a fix found at the merge (the kit on a non-MIDI track was refused: MD.4 slow test) pq_tests_views default 1668/1668 + slow, pq_tests_document 585/585, pq_tests_ui 263/263 (before that fix). The new checks fail on the old source for 13 of the fixes; that run was ended early in pq_tests_views, so _document and _ui were not tried on it. 11 goldens re-recorded.
 - Perf: no optimisation. Song: main part 3.5 % (reopened) to 5.7 % (long session, another mix), idle 0.03 %, 480–850 MB.
 - Notes: Q?-BR22.H-a / -b; what is left: BR22.L. Export measured, not listened to.
+
+## 2026-12-22 · GU3 · task/GU3-groove-mode
+- Did: groove mode (plan docs/plans/GU3.md): G shows every track's groove as a line (dotted where straight) and the window; each different groove of the selection has a row (tracks, bars, small circle, swing) and is edited alone; All grooves, Make All the Same; colour = settings; copy / cut / paste / delete of grooves. The dimming of other rows is gone.
+- Verified: check, default + slow tier: pq_tests_views 1682 cases, all but the 4 groove goldens (2 re-recorded, 2 new; then 4/4), _document, _ui, _app, _library, lint_statics pass. Adapted tests: 5 that asserted the dimming, "nothing selected" and lines independent of the window.
+- Not done: no live check with the mouse (the user was at the PC): the gestures ran through the test driver's real dispatch, the looks through rendered scenes.
+- Perf / CPU-efficiency check: UI only, nothing on the audio thread. Marks and colours are cached per document snapshot; groups are made again after an edit, not per frame. Not measured.
+- Notes: grooves given the same settings become one row. Q?-GU2.1-a is still open.

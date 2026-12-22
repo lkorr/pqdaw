@@ -1399,6 +1399,7 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 
 ## GU2 · Groove window (plan docs/plans/GU2.md)
 - [x] **GU2.1 👁 Highlight a section, press Groove: a window with the curve, the circle, the controls and an over-time curve; per-track copies; coloured marks on the rows / ruler; the strip, the header chip and the Master switch go**
+- [x] **GU3 👁 Groove mode (plan docs/plans/GU3.md): G shows lines on the rows and the window; every groove of the selection has its row; colour = settings; copy and paste of grooves**
 - [ ] **BR22.K Crash of 2026-12-20 21:03 (dump pqdaw.exe.30748): an uncaught C++ exception on the main thread, RtMidi `midiInUnprepareHeader` on the stack: closing a MIDI input must not end the app**
 - [ ] **BR22.L 👁 Groove circle: the note markers on the circle drag (ticket 2026-12-22_07-44-57). Left from the song: Tab "eq" / "delay" + Enter picks the module, not the atom; an invalid Math equation is kept when the field loses focus; the control bar fits at 960 px; opening the circuit does not mark the project modified; a project opens zoomed to its content; roll zoom keys and Shift+Up keep the notes in view; module inner parts out of the automation menu**
 
