@@ -1,0 +1,50 @@
+#pragma once
+
+// VS.2 (docs/plans/VS.md): what the Visualizer window needs from the app, as the views see it (like TonePort): the sources
+// there are, their prints and their newest sound. The app implements it over the engine's taps, one dsp::SourceAnalyzer per
+// source and the analysis worker; tests fill a PrintStore with test signals (tests/views/visualizer_fixture.h).
+//
+// UI thread only (the PrintStore is its own exception: the worker writes it, the UI reads it; pq/dsp/print_store.h).
+
+#include <cstdint>
+#include <functional>
+#include <span>
+#include <string>
+
+#include "pq/document/ids.h"
+#include "pq/dsp/print_store.h"
+#include "pq/dsp/source_analyzer.h"
+
+namespace pq::views {
+
+struct VisualizerSource {
+  uint32_t source = 0;      // its number in the PrintStore, the same as long as the track lives
+  doc::TrackId track;
+  doc::TrackId parent;      // the group it is in; invalid: top level
+  std::string name;
+  uint32_t rgb = 0;         // the track's colour, 0xRRGGBB
+  bool group = false;
+  bool isReturn = false;
+  bool sounds = true;       // it has been heard since it was last edited, or may be (a return without sends: false)
+  uint32_t revision = 1;    // its track's edits: what is printed now carries it, what carries less is outdated
+};
+
+class VisualizerPort {
+public:
+  virtual ~VisualizerPort() = default;
+  // Somebody looks, or nobody does: off, nothing is tapped or analysed. On while the window is open with a view on the
+  // screen, also while nothing plays and nothing moves (the taps must be there when Play starts); off when it closes, its
+  // views are hidden or it is not on the screen. Called when it changes only.
+  virtual void look(bool on) = 0;
+  // Every track but the master, in the project's order, groups before their members. Valid until the next `changed`.
+  virtual std::span<const VisualizerSource> sources() = 0;
+  virtual dsp::PrintStore& prints() = 0;
+  // The newest analysed column of a source, for the stereo image; null: it is silent or not analysed.
+  virtual const dsp::SourceColumn* newest(uint32_t source) = 0;
+  // Set by the window. The app calls it (UI thread, at most once per frame) when sources() changed, a revision included,
+  // and when something was printed while the transport stands still (the tail of what just stopped, Print Song): while it
+  // plays the window looks by itself.
+  std::function<void()> changed;
+};
+
+}  // namespace pq::views

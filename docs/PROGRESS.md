@@ -3495,3 +3495,15 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: check, pq_tests_dsp default + slow: 11/11; ship pq_bench_dsp links. Other test exes not built (nothing uses the new files yet). Picture of a test mix looked at before the merge.
 - Perf: analyse 20.1 us + store 1.2 us per column = 0.20 % of a core per sounding source (goal 0.4), silent 0.13 us; region query, 16 sources over 8 bars: 0.05 ms, 0.8 with a pan range. Measured on a busy machine.
 - Notes: no taps, link or window. newest() is 64 ms behind, final columns 129 ms; part B (taps on the out buses) after BR22.M.
+
+## 2026-12-22 · BR22.M · task/BR22.M-audit-sound-r2
+- Did: ten bugs of the audit: a unit that gains or loses voices is a new unit and slots are freed only at a publish (undo of a plugin instrument was silent for good); a failed compile is named in the status line; a take in an open gesture is kept; no second groove on flattened / bounced / recorded audio; plugins run until 10 s of silence, or their tail; meter clamp; UTF-8 media paths; one convolver run per block; sample-rate-bound atoms stay out of oversampled regions; Resampling is mixed in under Monitor In only, two such tracks are refused.
+- Verified on the merge with c9fa95556, check, default + slow, without the pqdaw_* window tests: 84/85; pq_tests_playback_s1 missed the JI lowering limit once (25.5 of 25 ms under load; alone 14-19 ms, as without this change). The new tests failed before the fixes, but for the recording part of the double groove.
+- Perf: one output copy per convolver block, plugins run up to 10 s longer after silence; not measured.
+- Notes: Q?-BR22.M-a (BR22.Q). Window tests not run (the user is at the PC). Not checked live.
+
+## 2026-12-22 14:28 · VS.2 part A · task/VS.2-window
+- Did: Visualizer window (legend, solo / split / one-alone rule, OKLCH colours with memory, splitter, saved place) and its spectrogram over VisualizerPort. One ring texture (a line per song column): no seams, zoom and scroll move one quad. SourceAnalyzer spreads wide low bins as tents (the kick's lows showed boxes; largest row step 13 % -> 1.8 %).
+- Verified (check, before the merge with BR22.M, which shares no code file): pq_tests_views default tier; "source analyser*,print *" 19/19; settings round trip; pqdaw links (not started). Pictures looked at before the merge.
+- Perf (release, offscreen 1440p, 16 sources, 30 s in view, machine 36-50 % loaded): playing p50 0.09-0.10 ms UI thread per frame, p95 0.26-0.30; open and stopped 0 frames; full recomposition 10-11 ms over 4 frames (goal 4 in all), worst frame 6.3.
+- Notes: no menu entry (nothing feeds it until VS.1 part B); the stereo image pane is empty and hidden. Open: a kick's lows look blocky when zoomed to one bar.

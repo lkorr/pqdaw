@@ -1,0 +1,135 @@
+#include "source_colours.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+
+namespace pq::views::visualizer {
+
+namespace {
+
+constexpr float kDeg = 3.14159265358979f / 180.0f;
+// The lightness and chroma a source has, then the two shades for when the hues run out.
+struct Shade {
+  float L, C;
+};
+constexpr std::array<Shade, 3> kShades{{{0.755f, 0.165f}, {0.85f, 0.09f}, {0.64f, 0.18f}}};
+constexpr float kShadeCost = 55.0f;  // another shade is as far from the track's colour as this many degrees of hue
+constexpr float kGrey = 0.03f;       // below this chroma a track's colour has no hue of its own
+constexpr int kHues = 72;
+
+float toLinear(float v) noexcept { return v <= 0.04045f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f); }
+float toGamma(float v) noexcept { return v <= 0.0031308f ? 12.92f * v : 1.055f * std::pow(v, 1.0f / 2.4f) - 0.055f; }
+
+struct Linear {
+  float r, g, b;
+};
+Linear linearOf(Oklch c) noexcept {
+  const float a = c.C * std::cos(c.h * kDeg), b = c.C * std::sin(c.h * kDeg);
+  const float l0 = c.L + 0.3963377774f * a + 0.2158037573f * b, m0 = c.L - 0.1055613458f * a - 0.0638541728f * b;
+  const float s0 = c.L - 0.0894841775f * a - 1.2914855480f * b;
+  const float l = l0 * l0 * l0, m = m0 * m0 * m0, s = s0 * s0 * s0;
+  return {4.0767416621f * l - 3.3077115913f * m + 0.2309699292f * s, -1.2684380046f * l + 2.6097574011f * m - 0.3413193965f * s,
+          -0.0041960863f * l - 0.7034186147f * m + 1.7076147010f * s};
+}
+bool fits(Linear c) noexcept {
+  constexpr float e = 1e-3f;
+  return c.r >= -e && c.g >= -e && c.b >= -e && c.r <= 1.0f + e && c.g <= 1.0f + e && c.b <= 1.0f + e;
+}
+float hueApart(float a, float b) noexcept {
+  const float d = std::fabs(std::remainder(a - b, 360.0f));
+  return d;
+}
+float wrap(float h) noexcept { return h - 360.0f * std::floor(h / 360.0f); }
+
+}  // namespace
+
+Oklch oklchOf(uint32_t rgb) noexcept {
+  const float r = toLinear(static_cast<float>((rgb >> 16) & 255u) / 255.0f), g = toLinear(static_cast<float>((rgb >> 8) & 255u) / 255.0f);
+  const float b = toLinear(static_cast<float>(rgb & 255u) / 255.0f);
+  const float l = std::cbrt(0.4122214708f * r + 0.5363325363f * g + 0.0514459929f * b);
+  const float m = std::cbrt(0.2119034982f * r + 0.6806995451f * g + 0.1073969566f * b);
+  const float s = std::cbrt(0.0883024619f * r + 0.2817188376f * g + 0.6299787005f * b);
+  const float A = 1.9779984951f * l - 2.4285922050f * m + 0.4505937099f * s, B = 0.0259040371f * l + 0.7827717662f * m - 0.8086757660f * s;
+  return {0.2104542553f * l + 0.7936177850f * m - 0.0040720468f * s, std::hypot(A, B), wrap(std::atan2(B, A) / kDeg)};
+}
+
+Rgbf rgbOf(Oklch c) noexcept {
+  Linear x = linearOf(c);
+  if (!fits(x)) {
+    float lo = 0.0f, hi = c.C;
+    for (int i = 0; i < 12; ++i) {
+      const float mid = 0.5f * (lo + hi);
+      (fits(linearOf({c.L, mid, c.h})) ? lo : hi) = mid;
+    }
+    x = linearOf({c.L, lo, c.h});
+  }
+  auto out = [](float v) { return toGamma(std::clamp(v, 0.0f, 1.0f)); };
+  return {out(x.r), out(x.g), out(x.b)};
+}
+
+ui::Rgba packed(Rgbf c) noexcept {
+  auto b = [](float v) { return static_cast<uint32_t>(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f)); };
+  return ui::rgba(b(c.r), b(c.g), b(c.b));
+}
+
+float distance(Oklch a, Oklch b) noexcept {
+  const float da = a.C * std::cos(a.h * kDeg) - b.C * std::cos(b.h * kDeg), db = a.C * std::sin(a.h * kDeg) - b.C * std::sin(b.h * kDeg);
+  return std::sqrt((a.L - b.L) * (a.L - b.L) + da * da + db * db);
+}
+
+Oklch rampAt(Oklch c, float u) noexcept {
+  const float x = 2.0f * std::clamp(u, 0.0f, 1.0f) - 1.0f;
+  return {c.L + 0.045f * x, c.C, wrap(c.h + 11.0f * x)};
+}
+
+std::vector<Oklch> SourceColours::assign(std::span<const Source> shown) {
+  std::vector<Oklch> out(shown.size());
+  std::vector<uint8_t> done(shown.size(), 0);
+  std::vector<Oklch> placed;
+  auto nearest = [&](Oklch c) {
+    float d = 1e9f;
+    for (const Oklch& p : placed) d = std::min(d, distance(p, c));
+    return d;
+  };
+  auto place = [&](size_t i, Oklch c) {
+    out[i] = c;
+    done[i] = 1;
+    placed.push_back(c);
+  };
+  // Who has a colour keeps it, the oldest first, unless its track was recoloured or an older one is too close to it now
+  // (two that were never shown together). A little closer than kApart is all right: a colour that stays is worth more.
+  std::vector<size_t> old;
+  for (size_t i = 0; i < shown.size(); ++i)
+    if (const auto it = given_.find(shown[i].track); it != given_.end() && it->second.rgb == shown[i].rgb) old.push_back(i);
+  std::sort(old.begin(), old.end(), [&](size_t a, size_t b) { return given_[shown[a].track].since < given_[shown[b].track].since; });
+  for (const size_t i : old)
+    if (const Oklch c = given_[shown[i].track].colour; nearest(c) >= 0.6f * kApart) place(i, c);
+
+  for (size_t i = 0; i < shown.size(); ++i) {
+    if (done[i] != 0) continue;
+    const Oklch own = oklchOf(shown[i].rgb);
+    const bool grey = own.C < kGrey;
+    Oklch best{kShades[0].L, kShades[0].C, own.h};
+    if (grey || nearest(best) < kApart) {
+      // The candidates are the hues around the track's own, then the other shades.
+      float bestCost = 1e9f, widest = -1.0f;
+      for (size_t s = 0; s < kShades.size(); ++s)
+        for (int k = 0; k < kHues; ++k) {
+          const float h = wrap(own.h + 360.0f / kHues * static_cast<float>(k));
+          const Oklch c{kShades[s].L, kShades[s].C, h};
+          // (Grey has no hue to stay near: it takes the one with the most room around it.)
+          const float room = placed.empty() ? kApart : grey && s == 0 ? nearest(c) : std::min(nearest(c), kApart);
+          const float cost = (grey ? 0.0f : hueApart(h, own.h)) + kShadeCost * static_cast<float>(s);
+          if (room > widest + 1e-4f || (room > widest - 1e-4f && cost < bestCost)) best = c, bestCost = cost, widest = std::max(widest, room);
+        }
+    }
+    place(i, best);
+    Given& g = given_[shown[i].track];
+    const bool had = g.since != 0;
+    g = {shown[i].rgb, best, had ? g.since : ++clock_};
+  }
+  return out;
+}
+
+}  // namespace pq::views::visualizer
