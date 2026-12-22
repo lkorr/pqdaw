@@ -1675,7 +1675,17 @@ private:
   std::vector<std::vector<engine::UnitInput>> unitInputs(const doc::LoweredProject& lp) const;  // compile path (compileMutex_)
   bool drainReports();     // UI thread: the engine's transport reports into report_ (true: a new one)
   void pollRecording();    // UI thread (playhead())
-  void finishRecording();  // UI thread: the session's commit
+  // BR22.M: a finished session on its way into the document (what its commit needs of the engine it was recorded with).
+  struct PendingTake {
+    RecordingResult result;
+    std::vector<doc::ops::RecordedAutomation> automation;
+    uint32_t pdc = 0;
+    int64_t noteBack = 0;
+  };
+  void finishRecording();  // UI thread: the session's end; its take is committed at once, or when an open gesture closes
+  void commitTakes();
+  void commitTake(doc::DocumentStore& store, const PendingTake& take);
+  std::vector<PendingTake> pendingTakes_;
   std::unique_ptr<RecordingService> recording_;
   doc::DocumentStore* recordStore_ = nullptr;
   uint64_t recordCommand_ = 0;        // commandsPosted_ once the session's Record was posted

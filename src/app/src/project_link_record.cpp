@@ -116,6 +116,7 @@ uint64_t ProjectLink::discardUnsavedRecordings(const std::string& dir) {  // UI 
     (void)dropped;
     if (inputUseFn_) inputUseFn_();
   }
+  if (dir == unsavedDir_) pendingTakes_.clear();
   std::string why;
   const uint64_t n = removeUnsavedFolder(pathFromUtf8(dir), pathFromUtf8(unsavedBase()), &why);
   if (!why.empty()) setError("unsaved recordings: " + why);
@@ -327,6 +328,7 @@ void ProjectLink::record(Ticks from) {  // UI thread
 }
 
 void ProjectLink::pollRecording() {  // UI thread
+  if (!pendingTakes_.empty()) commitTakes();
   if (!recording_ || !recording_->active()) return;
   recording_->pollNotes();
   for (const std::string& e : recording_->takeErrors()) {  // M6 review M8: a write error is shown while recording
@@ -356,7 +358,8 @@ void ProjectLink::finishRecording() {  // UI thread
   for (const std::string& e : r.errors) setError("recording: " + e);
   doc::DocumentStore* store = ctx_ != nullptr ? &ctx_->store() : recordStore_;
   // AR.1: the touches recorded meanwhile (always taken: a session that recorded nothing drops them).
-  std::vector<doc::ops::RecordedAutomation> automation;
+  PendingTake take;
+  std::vector<doc::ops::RecordedAutomation>& automation = take.automation;
   if (ctx_ != nullptr && store == &ctx_->store()) {
     std::optional<Ticks> end;
     if (!r.passes.empty() && store->current())
@@ -364,11 +367,31 @@ void ProjectLink::finishRecording() {  // UI thread
     automation = ctx_->takeRecordedAutomation(end);
   }
   if (store == nullptr || r.passes.empty()) return;  // nothing to commit to (the files stay on disk)
+  take.pdc = outputLatency();
+  take.noteBack = int64_t{engine_->liveInput().latency()} + engine_->recorder().outputLatency();
+  take.result = std::move(r);
+  pendingTakes_.push_back(std::move(take));
+  commitTakes();
+}
+
+// BR22.M: a take is its own undo step. While a gesture is open (a held knob, a Transform preview) a dispatch belongs to
+// the gesture, and cancelling that would take the recording with it: the takes wait, shown as recorded, until a poll
+// finds it closed.
+void ProjectLink::commitTakes() {  // UI thread
+  doc::DocumentStore* store = ctx_ != nullptr ? &ctx_->store() : recordStore_;
+  if (store == nullptr || store->inGesture()) return;
+  const std::vector<PendingTake> takes = std::exchange(pendingTakes_, {});
+  for (const PendingTake& t : takes) commitTake(*store, t);
+}
+
+void ProjectLink::commitTake(doc::DocumentStore& to, const PendingTake& take) {  // UI thread
+  doc::DocumentStore* store = &to;
+  const RecordingResult& r = take.result;
   const doc::Project& p = *store->current();
   const TempoMap& tm = p.timeline->tempoMap;
   const double sr = r.sampleRate;
-  const uint32_t pdc = outputLatency();
-  const int64_t noteBack = int64_t{engine_->liveInput().latency()} + engine_->recorder().outputLatency();
+  const uint32_t pdc = take.pdc;
+  const int64_t noteBack = take.noteBack;
   const std::string pdir = ctx_ != nullptr ? ctx_->projectDir() : cfg_.projectDir;
   const size_t np = r.passes.size();
   // The tick of song sample `s`: the nearest to its exact time, which plays on `s` itself whenever a tick does (ticks are
@@ -582,7 +605,7 @@ void ProjectLink::finishRecording() {  // UI thread
     }
     commit.tracks.push_back(std::move(out));
   }
-  commit.automation = std::move(automation);
+  commit.automation = take.automation;
   if (commit.tracks.empty() && commit.automation.empty()) return;
   doc::ops::EditResult e = doc::ops::commitRecording(p, store->ids(), commit);
   if (!e.ok()) {
@@ -606,7 +629,7 @@ bool ProjectLink::recordingOverlay(views::RecordingOverlay& out) {  // UI thread
   const int64_t frames = recLive_.fileFrames;
   const size_t notes = recLive_.notes.size();
   recording_->live(recLive_);
-  const bool active = recording_->active();
+  const bool active = recording_->active() || !pendingTakes_.empty();  // (BR22.M: until the take is in the document)
   if (recLive_.session == before && recLive_.passes.size() == passes && recLive_.fileFrames == frames &&
       recLive_.notes.size() == notes && out.active == active && out.revision == overlayRevision_ && out.session == recLive_.session &&
       (recLive_.passes.empty() || recLive_.passes.back().songEnd == overlaySongEnd_))
