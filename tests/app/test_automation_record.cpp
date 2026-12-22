@@ -285,3 +285,52 @@ TEST_CASE("BR.Z recording: Stop by Space — the session's commit and the end of
   a.d.advance(1.0);
   CHECK(a.d.framesDrawn() == frames);
 }
+
+// Audit views-timeline-4: a take committed while a gesture is open became part of the gesture (no history entry), and
+// Esc on the gesture took the recording out of the song for good.
+TEST_CASE("BR22.M recording: a take that ends inside an open gesture survives the gesture's cancel, as its own undo step") {
+  for (const bool cancel : {true, false}) {
+    CAPTURE(cancel);
+    App a;
+    DocumentStore& st = a.ctx->store();
+    engine::LivePorts& ports = *a.link->livePorts();
+    const uint64_t commits0 = a.link->recordCommits();
+    const double gen0 = a.gen();
+    a.ctx->record();
+    (void)a.run(0.1);
+    REQUIRE(ports.push(0, midi(0x90, 64, 100)));
+    (void)a.run(0.2);
+    REQUIRE(ports.push(0, midi(0x80, 64, 0)));
+    (void)a.run(0.05);
+    ui::DragBox& gen = a.generator();
+    const ui::Vec2 c = centre(gen.rect());
+    a.d.move(c);
+    a.d.down(c);
+    a.d.move({c.x, c.y - 12.0f});
+    (void)a.run(0.05);
+    REQUIRE(st.inGesture());
+    REQUIRE(a.gen() != gen0);
+    a.stop();
+    REQUIRE(st.inGesture());
+    views::RecordingOverlay o;
+    (void)a.link->recordingOverlay(o);
+    CHECK(o.active);  // still drawn as recorded: the views keep polling
+    // Record again meanwhile is a new recording, not the end of the one that waits.
+    a.ctx->record();
+    (void)a.run(0.1);
+    CHECK(a.link->playhead().recording);
+    a.stop();
+    if (cancel) REQUIRE(a.d.press("Escape") != ui::KeyResult::Unhandled);
+    else a.d.up({c.x, c.y - 12.0f});
+    REQUIRE_FALSE(st.inGesture());
+    (void)a.run(0.05);
+    CHECK(a.link->recordCommits() > commits0);
+    REQUIRE(a.theTrack().takes.size() >= 1);
+    if (cancel) CHECK(a.gen() == doctest::Approx(gen0));
+    (void)a.link->recordingOverlay(o);
+    CHECK_FALSE(o.active);
+    while (st.undo()) {
+    }
+    CHECK(a.theTrack().takes.empty());
+  }
+}

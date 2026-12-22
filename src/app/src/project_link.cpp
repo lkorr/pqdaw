@@ -1578,6 +1578,7 @@ void ProjectLink::onDocumentChange(const doc::StoreEvent& e) {
   const bool reset = e.kind == doc::StoreEventKind::Reset;
   const bool relocated = e.kind == doc::StoreEventKind::SamplesRelocated;  // T5.4: sample paths changed
   const bool structural = reset || c.structural();
+  if (reset) pendingTakes_.clear();  // BR22.M: the old document's (their files stay)
   current_ = next;
   const doc::Project& p = *current_;
   // SW-B-15: a Meta edit of a plugin device (its pitch out, apply.cpp SetDeviceSetting) syncs the pool too.
