@@ -435,7 +435,7 @@ TEST_CASE("node search (TM.1): atoms are search-only — none with an empty quer
     CHECK(&c->entries[recQ[0].entry] == tanh);
     clearRecentNodes();
     // The exact name first, whatever the case, ahead of the modules that match too.
-    for (const std::string_view q : {"tanh", "TANH", "noise", "abs"}) {
+    for (const std::string_view q : {"tanh", "TANH", "abs"}) {
       const auto hits = searchNodes(*c, q, NodeTab::All, NodeFilter::None);
       REQUIRE_FALSE(hits.empty());
       CHECK_MESSAGE(c->entries[hits.front().entry].category == NodeCategory::Atoms, q << ": " << c->entries[hits.front().entry].name);
@@ -443,12 +443,11 @@ TEST_CASE("node search (TM.1): atoms are search-only — none with an empty quer
       for (char& ch : folded) ch = static_cast<char>(ch >= 'A' && ch <= 'Z' ? ch + 32 : ch);
       CHECK(c->entries[hits.front().entry].foldedName == folded);
     }
-    {  // Two exact names (the Noise module, the noise atom): the case decides.
+    {  // Two exact names (the Noise module, the noise atom): the module, however it is typed (BR22.L: the case decided).
       const auto lower = searchNodes(*c, "noise", NodeTab::All, NodeFilter::None);
-      const auto upper = searchNodes(*c, "Noise", NodeTab::All, NodeFilter::None);
       REQUIRE(lower.size() >= 2);
-      CHECK(c->entries[lower.front().entry].name == "noise");
-      if (c->entries[lower[1].entry].name == "Noise") CHECK(c->entries[upper.front().entry].name == "Noise");
+      CHECK(c->entries[lower[0].entry].name == "Noise");
+      CHECK(c->entries[lower[1].entry].name == "noise");
     }
     // A query: atoms in All, after every matching module / instrument / effect (but an exact name, first); never in
     // another tab.
@@ -466,6 +465,54 @@ TEST_CASE("node search (TM.1): atoms are search-only — none with an empty quer
       for (const NodeTab t : {NodeTab::MetaModules, NodeTab::Instruments})
         for (const NodeHit& h : searchNodes(*c, q, t, NodeFilter::None)) CHECK(c->entries[h.entry].category != NodeCategory::Atoms);
     }
+  }
+}
+
+// BR22.L: "eq" + Enter placed the comparison atom.
+TEST_CASE("BR22.L node search: a module named by the query (all of its name, or its first words) comes before the atom of that name") {
+  const auto c = nodeCatalog(NodeCatalog::Scope::Project, &library());
+  auto first = [&](std::string_view q) -> const NodeEntry& {
+    const auto hits = searchNodes(*c, q, NodeTab::All, NodeFilter::None);
+    REQUIRE_FALSE(hits.empty());
+    return c->entries[hits.front().entry];
+  };
+  const std::pair<std::string_view, std::string_view> want[] = {
+      {"eq", "EQ"},           {"delay", "Delay Tap"},       {"noise", "Noise"},          // (the atoms eq, delay, noise before)
+      {"filter", "Auto Filter"}, {"reverb", "Reverb"},      {"chorus", "Chorus-Ensemble"}, {"compressor", "Compressor"},
+      {"lfo", "LFO"},         {"envelope", "Envelope"},     {"saturator", "Saturator"},  {"pan", "Auto Pan"},
+      {"gain", "gain"},       {"sin", "sin"},               {"tanh", "tanh"},            {"svf", "svf"},  // no module of that name
+  };
+  for (const auto& [q, name] : want) {
+    CHECK_MESSAGE(first(q).name == name, q << " gives " << first(q).name);
+    if (name != q) CHECK(first(q).category != NodeCategory::Atoms);
+  }
+  // The atom is still there, right after the modules it shares its name with.
+  const auto hits = searchNodes(*c, "eq", NodeTab::All, NodeFilter::None);
+  size_t k = 0;
+  while (k < hits.size() && c->entries[hits[k].entry].category != NodeCategory::Atoms) ++k;
+  REQUIRE(k < hits.size());
+  CHECK(k <= 4);
+  CHECK(c->entries[hits[k].entry].name == "eq");
+}
+
+TEST_CASE("BR22.L node menu (real dispatch): Tab, eq, Return places the EQ module; delay the Delay Tap") {
+  for (const auto& [typed, module] : {std::pair{"eq", "eq"}, std::pair{"delay", "delay_tap"}}) {
+    CAPTURE(typed);
+    Ui u;
+    const auto count = [&] {
+      int32_t n = 0;
+      doc::forEachTrack(*u.ctx.doc(), [&](const doc::Track& t, const doc::Track*) {
+        doc::forEachDeviceIn(t.devices, [&](const doc::Device& d) { n += d.module == module && !d.group.valid() ? 1 : 0; });
+      });
+      return n;
+    };
+    const int32_t n0 = count();
+    u.d.move(u.dev(u.emptyWorld()));
+    REQUIRE(u.d.press("Tab") == KeyResult::Widget);
+    u.d.type(typed);
+    u.d.press("Return");
+    u.d.step();
+    CHECK(count() == n0 + 1);
   }
 }
 
@@ -1940,10 +1987,13 @@ TEST_CASE("node menu: the circuit editor — Tab at the pointer, an atom, a meta
   CHECK(m->tab() == NodeTab::All);
   d.press("Backspace");
   CHECK(m->tab() == NodeTab::MetaModules);
-  // Typing an atom's name searches All (no tab picked yet); its exact name comes first, so Return places it.
+  // Typing an atom's name searches All (no tab picked yet); its exact name comes first — BR22.L: after the module of
+  // that name, Noise (noise was the first): Down and Return place the atom.
   d.type("noise");
   CHECK(m->tab() == NodeTab::All);
   REQUIRE(m->highlightedEntry() != nullptr);
+  CHECK(m->highlightedEntry()->name == "Noise");
+  d.press("Down");
   CHECK(m->highlightedEntry()->name == "noise");
   d.press("Return");
   d.step();

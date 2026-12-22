@@ -635,16 +635,25 @@ std::vector<NodeHit> searchNodes(const NodeCatalog& c, std::string_view query, N
     int32_t& b = best[h.compatible ? 1 : 0][static_cast<size_t>(c.entries[h.entry].category)];
     b = std::max(b, h.score);
   }
-  // TM.1: an entry whose name is the query exactly (folded, the terms joined by one space) comes first, atoms too; of
-  // two such (the Noise module, the noise atom) the one whose case matches too.
-  std::string whole, raw;
+  // TM.1: an entry whose name is the query exactly (folded, the terms joined by one space) comes first, atoms too.
+  // BR22.L: before an atom of that name, the modules it names: EQ before eq, Delay Tap before delay (its first word).
+  std::string whole;
   for (const std::string& t : terms) whole += (whole.empty() ? "" : " ") + t;
-  for (const char ch : query)
-    if (ch != ' ' || (!raw.empty() && raw.back() != ' ')) raw.push_back(ch);
-  while (!raw.empty() && raw.back() == ' ') raw.pop_back();
-  auto exact = [&](const NodeHit& h) -> int {
+  auto named = [&](const NodeHit& h) {
     const NodeEntry& e = c.entries[h.entry];
-    return whole.empty() || e.foldedName != whole ? 0 : e.name == raw ? 2 : 1;
+    return !whole.empty() && e.foldedName == whole;
+  };
+  auto module = [&](const NodeHit& h) {  // (the app's own: not a plugin, a preset or a sample)
+    const NodeCategory cat = c.entries[h.entry].category;
+    return cat == NodeCategory::MetaModules || cat == NodeCategory::Instruments || cat == NodeCategory::AudioEffects ||
+           cat == NodeCategory::MidiEffects || cat == NodeCategory::Visualisers;
+  };
+  const bool namedAtom = std::any_of(out.begin(), out.end(), [&](const NodeHit& h) {
+    return c.entries[h.entry].category == NodeCategory::Atoms && named(h);
+  });
+  auto exact = [&](const NodeHit& h) -> int {
+    if (named(h)) return module(h) ? 3 : 1;
+    return namedAtom && module(h) && c.entries[h.entry].foldedName.starts_with(whole + " ") ? 2 : 0;
   };
   std::stable_sort(out.begin(), out.end(), [&](const NodeHit& a, const NodeHit& b) {
     if (a.compatible != b.compatible) return a.compatible;

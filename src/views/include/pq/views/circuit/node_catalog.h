@@ -146,7 +146,8 @@ struct NodeHit {
 // (compatible first); Recent lists `recent` (keys, newest first) in that order. TM.1: atoms are search-only — absent
 // while the query is empty; a query finds them in All, after every other category (NodeMenu: a query on the tab the
 // menu opened on searches All). An entry whose name IS the query (folded) comes first (among the compatible), atoms
-// included: "tanh" + Enter places the tanh atom; of two (Noise, noise) the one whose case matches too.
+// included: "tanh" + Enter places the tanh atom. BR22.L: but a module of that name (EQ, eq), or whose first words it
+// is (Delay Tap, delay), comes before the atom.
 std::vector<NodeHit> searchNodes(const NodeCatalog& c, std::string_view query, NodeTab tab, NodeFilter filter,
                                  std::span<const std::string> recent = {});
 
