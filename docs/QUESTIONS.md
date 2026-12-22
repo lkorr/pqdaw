@@ -5741,3 +5741,10 @@ Choice: (a) for now (most reversible; the total CPU is what the rule asks about 
 - Options: (a) the middle lane is centred, the others alternate past it; (b) keep even / odd and accept the lopsided sum.
 - Choice: (a). Even counts are unchanged. 1 lane is the mono sum. A Matrix of a count that is no power of two uses the
   next smaller power's pattern plus extra rotations: still lossless, but not every lane mixes equally at Mix 1.
+
+## Q?-BR22.E-c · Two failures of the slow tier that are not from BR22.E
+- `SW.B3 engine fuzz: … the user's projects` crashed (SIGSEGV) in about 1 of 100 runs on project 2026-12-21_08-08-20, both on
+  a build without BR22.E (1 of 100) and with it (1 of 104 repeats, plus once in a full run). Not root-caused.
+- `MD.4 rings everywhere` fails on the Stereo Imager's Scale: a cable dropped on it does not drive it. It fails every time,
+  also without BR22.E.
+- Choice: left as they are; each needs a task of its own.

@@ -4,7 +4,7 @@
 //   - the Stereo | Mono cells of the Matrix, of Lanes and of Merge switch the whole lane cable (one undo step; N kept;
 //     16 mono lanes become 8 stereo lanes); the block menu's "Stereo Lanes" does the same on every lane module (a Pack:
 //     no room for the cells on its face)
-//   - the N chip of a stereo-lane cable offers 2 | 4 | 8: its 16 cell does nothing; its info says "… stereo"
+//   - the N chip of a stereo-lane cable ends at 8: + does nothing there; its info says "… stereo"
 //   - the tabs strip of a module on N stereo lanes has N tabs (no tab N), the cable's badge data says N stereo lanes
 //     (Edge / WireStyle::lanesStereo), the selected lane tab stays through the switch while its lane exists (it goes back
 //     to All when the cable narrows below it: SW-A-05)
@@ -102,20 +102,15 @@ Menu* blockMenu(Ui& u, doc::DeviceId g) {
   REQUIRE(m != nullptr);
   return m;
 }
-// The faces' cells (modules.cpp laneModulePanel, matrixPanel): a four-cell N chip at (x, y), `w` wide; the two kind
+// The faces' cells (modules.cpp laneModulePanel, matrixPanel): the N chip's parts (− 0, the count 1, + 2); the two kind
 // cells of a "lanestereo" at x, `w` wide.
-Vec2 chipCell(float x, float y, float w, uint32_t lanes) {
-  const float cell = (w - 6.0f) / 4.0f;
-  const uint32_t k = lanes == 2 ? 0u : lanes == 4 ? 1u : lanes == 8 ? 2u : 3u;
-  return {x + static_cast<float>(k) * (cell + 2.0f) + 0.5f * cell, y + 7.0f};
-}
 Vec2 kindCell(float x, float w, bool stereo) {
   const float cell = (w - 2.0f) / 2.0f;
   return {x + (stereo ? 0.5f * cell : cell + 2.0f + 0.5f * cell), 12.0f};
 }
-Vec2 smallChip(uint32_t lanes) { return chipCell(10.0f, 25.0f, 100.0f, lanes); }  // Lanes, Merge
+Vec2 smallChip(int part) { return pq::views::test::laneStepperPart(10.0f, 25.0f, 100.0f, part); }  // Lanes, Merge
 Vec2 smallKind(bool stereo) { return kindCell(52.0f, 58.0f, stereo); }
-Vec2 matrixChip(uint32_t lanes) { return chipCell(46.0f, 5.0f, 58.0f, lanes); }
+Vec2 matrixChip(int part) { return pq::views::test::laneStepperPart(46.0f, 5.0f, 58.0f, part); }
 Vec2 matrixKind(bool stereo) { return kindCell(108.0f, 60.0f, stereo); }
 Vec2 laneJack(uint32_t i) { return {8.0f + 17.0f * (static_cast<float>(i % 8) + 0.5f), 36.0f + 24.0f * static_cast<float>(i / 8)}; }
 
@@ -196,14 +191,22 @@ struct Rig {
 
 }  // namespace
 
+namespace {
+// BR22.E: the N chip's list (a click on its count) → `n` lanes.
+void pickLanes(Ui& u, doc::DeviceId g, Vec2 chip, uint32_t n) {
+  u.d.click(u.at(g, chip));
+  pq::views::test::clickMenuItem(u.d, u.shell->overlay(), std::to_string(n) + (n == 1 ? " lane" : " lanes"));
+  settle(u);
+}
+}  // namespace
+
 TEST_CASE("stereo lanes: the Stereo | Mono cells of the Matrix, Lanes and Merge switch the whole cable in one undo step; the N "
-          "chip offers 2 | 4 | 8; tabs, the cable and the selected tab count lanes — real dispatch") {
+          "chip ends at 8; tabs, the cable and the selected tab count lanes — real dispatch") {
   Rig r;
   Ui& u = r.u;
   REQUIRE(r.all(8, false));
   // 4 lanes (Lanes' chip), lane 4's page of the VCA.
-  u.d.click(u.at(r.fan, smallChip(4)));
-  settle(u);
+  pickLanes(u, r.fan, smallChip(1), 4);
   REQUIRE(r.all(4, false));
   REQUIRE(u.node(r.vca).maskLanes == 4);
   u.d.click(tabAt(u, r.vca, 3));
@@ -241,19 +244,27 @@ TEST_CASE("stereo lanes: the Stereo | Mono cells of the Matrix, Lanes and Merge 
   settle(u);
   CHECK(u.history() == h0 + 1);
 
-  // The N chip on stereo lanes: 16 is not offered (nothing happens, on any module); 8 is.
-  for (const doc::DeviceId g : {r.matrix, r.fan, r.merge}) {
-    u.d.click(u.at(g, g == r.matrix ? matrixChip(16) : smallChip(16)));
-    settle(u);
-    CHECK(r.all(4, true));
-    CHECK(u.history() == h0 + 1);
-  }
-  u.d.move(u.at(r.fan, smallChip(16)));
+  // The N chip on stereo lanes: 8 at most — the list ends there and + does nothing at 8, on any module.
+  u.d.move(u.at(r.fan, smallChip(1)));
   u.d.step();
   CHECK(std::string(u.view().canvas().info().title) == "Lanes: 4 stereo");
-  u.d.click(u.at(r.merge, smallChip(8)));
-  settle(u);
+  pickLanes(u, r.merge, smallChip(1), 8);
   CHECK(r.all(8, true));
+  for (const doc::DeviceId g : {r.matrix, r.fan, r.merge}) {
+    u.d.click(u.at(g, g == r.matrix ? matrixChip(2) : smallChip(2)));
+    settle(u);
+    CHECK(r.all(8, true));
+    CHECK(u.history() == h0 + 2);
+  }
+  u.d.click(u.at(r.fan, smallChip(1)));
+  u.d.step();
+  {
+    auto* m = dynamic_cast<Menu*>(u.shell->overlay().top());
+    REQUIRE(m != nullptr);
+    CHECK(m->items().size() == 8);
+    (void)u.d.press("Escape");
+    settle(u);
+  }
   CHECK(u.history() == h0 + 2);
   CHECK(u.node(r.vca).maskLanes == 8);
   CHECK(tabOf(u, r.vca) == 3u);
@@ -266,13 +277,12 @@ TEST_CASE("stereo lanes: the Stereo | Mono cells of the Matrix, Lanes and Merge 
   CHECK(u.history() == h0 + 3);
   CHECK(tabOf(u, r.vca) == 3u);
   CHECK_FALSE(edgeOf(u, r.toVca).lanesStereo);
-  u.d.move(u.at(r.fan, smallChip(16)));
+  u.d.move(u.at(r.fan, smallChip(1)));
   u.d.step();
   CHECK(std::string(u.view().canvas().info().title) == "Lanes: 8");
   // 16 mono lanes, lane 13's page; Merge's "Stereo": 8 stereo lanes (16 channels), the page of a lane that is gone back
   // to All; one step, and undo restores the 16 mono lanes.
-  u.d.click(u.at(r.fan, smallChip(16)));
-  settle(u);
+  pickLanes(u, r.fan, smallChip(1), 16);
   REQUIRE(r.all(16, false));
   u.d.click(tabAt(u, r.vca, 12));
   settle(u);
@@ -295,8 +305,7 @@ TEST_CASE("stereo lanes: tab k edits lane k — its offset, and both of its chan
           "switches the lane off; a spread ticks N lanes — real dispatch") {
   Rig r;
   Ui& u = r.u;
-  u.d.click(u.at(r.fan, smallChip(4)));
-  settle(u);
+  pickLanes(u, r.fan, smallChip(1), 4);
   u.d.click(u.at(r.matrix, matrixKind(true)));
   settle(u);
   REQUIRE(r.all(4, true));
@@ -524,7 +533,7 @@ Image faceOf(doc::LaneModule kind, uint32_t lanes, bool stereo) {
 }
 }  // namespace
 
-TEST_CASE("render: lanes-face-lanes-stereo — the Lanes face on 4 stereo lanes: Stereo lit beside the name, the N chip's 16 faint") {
+TEST_CASE("render: lanes-face-lanes-stereo — the Lanes face on 4 stereo lanes: Stereo lit beside the name, the N chip") {
   checkImage("lanes-face-lanes-stereo", faceOf(doc::LaneModule::Lanes, 4, true));
 }
 

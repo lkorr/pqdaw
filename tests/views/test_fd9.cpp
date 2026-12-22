@@ -67,13 +67,8 @@ void choose(Ui& u, Menu& m, std::string_view label) {
   FAIL("no menu item " << std::string(label));
 }
 // The N chips' cells (modules.cpp laneModulePanel, matrixPanel).
-Vec2 chipCell(float x, float y, float w, uint32_t lanes) {
-  const float cell = (w - 6.0f) / 4.0f;
-  const uint32_t k = lanes == 2 ? 0u : lanes == 4 ? 1u : lanes == 8 ? 2u : 3u;
-  return {x + static_cast<float>(k) * (cell + 2.0f) + 0.5f * cell, y + 7.0f};
-}
-Vec2 smallChip(uint32_t lanes) { return chipCell(10.0f, 25.0f, 100.0f, lanes); }   // Lanes, Merge
-Vec2 matrixChip(uint32_t lanes) { return chipCell(46.0f, 5.0f, 58.0f, lanes); }  // (SL.1: narrower, beside Stereo | Mono)
+Vec2 smallChip(int part) { return pq::views::test::laneStepperPart(10.0f, 25.0f, 100.0f, part); }   // Lanes, Merge
+Vec2 matrixChip(int part) { return pq::views::test::laneStepperPart(46.0f, 5.0f, 58.0f, part); }  // (SL.1: narrower, beside Stereo | Mono)
 
 }  // namespace
 
@@ -145,6 +140,15 @@ TEST_CASE("lane dots: scale with the module (FD.13) — the first, a middle and 
   CHECK(lastSide >= 60.0f);  // zoomed in it has grown with the module
 }
 
+namespace {
+// BR22.E: the N chip's list (a click on its count) → `n` lanes.
+void pickLanes(Ui& u, doc::DeviceId g, Vec2 chip, uint32_t n) {
+  u.d.click(u.at(g, chip));
+  pq::views::test::clickMenuItem(u.d, u.shell->overlay(), std::to_string(n) + (n == 1 ? " lane" : " lanes"));
+  settle(u);
+}
+}  // namespace
+
 TEST_CASE("lane count: a click on any N chip of a lane cable sets every module on it — Lanes, Matrix, Merge; one undo step; real dispatch") {
   Ui u;
   const doc::DeviceId fan = u.place(u.spot(0, 0), "lanes", "Lanes");
@@ -158,19 +162,18 @@ TEST_CASE("lane count: a click on any N chip of a lane cable sets every module o
   auto all = [&](uint32_t n) { return countOf(u, fan) == n && countOf(u, matrix) == n && countOf(u, merge) == n; };
   REQUIRE(all(8));
   size_t h0 = u.history();
-  u.d.click(u.at(fan, smallChip(4)));  // Lanes' chip
-  settle(u);
+  pickLanes(u, fan, smallChip(1), 4);  // Lanes' chip
   CHECK(all(4));
   CHECK(u.history() == h0 + 1);
   CHECK(u.node(tap).maskLanes == 4);  // the Tap between them runs 4 lanes: nothing is refused by a count
-  u.d.click(u.at(matrix, matrixChip(16)));  // the Matrix's chip
-  settle(u);
+  pickLanes(u, matrix, matrixChip(1), 16);  // the Matrix's chip
   CHECK(all(16));
   CHECK(u.history() == h0 + 2);
-  u.d.click(u.at(merge, smallChip(2)));  // Merge's chip
+  u.d.click(u.at(merge, smallChip(0)));  // Merge's chip: −
   settle(u);
-  CHECK(all(2));
+  CHECK(all(15));
   CHECK(u.history() == h0 + 3);
+  CHECK(u.node(tap).maskLanes == 15);
   REQUIRE(u.ctx.undo());
   settle(u);
   CHECK(all(16));

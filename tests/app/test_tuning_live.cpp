@@ -325,6 +325,7 @@ TEST_CASE("tuning live: the Steps box dragged 12 -> 15 swaps a table per whole s
   a.link->setLivePorts({"Port"}, {2.0f});
   const Track* t = findTrackPtr(*a.ctx->doc(), a.track);
   REQUIRE(a.ctx->store().dispatch(SetClipActive{ClipRef{a.track, t->clips.front().id}, false}).ok());
+  (void)a.run(2.0);  // BR22.E: the drawn note's release rings out (the key's note is a voice of its own, not that one retaken)
   constexpr uint8_t kKey = 64;
   engine::RawMidi on;
   on.port = 0;
