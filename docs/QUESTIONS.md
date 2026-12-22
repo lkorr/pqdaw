@@ -5764,3 +5764,8 @@ Choice: (a) for now (most reversible; the total CPU is what the rule asks about 
   is one free line for the parameter chooser and the sends.
 - Choice: the chooser takes it while automation mode is on (without it the mode cannot be used on that track); the sends
   are back when the mode is off or the row is taller. The default height has room for both.
+
+## Q?-GU2.1-a · Tracks added after a whole-song groove
+- Context: without a Master groove in the UI, a groove belongs to the tracks that were highlighted. A track added later plays straight; once it holds a clip its row says "Straight" where the ruler names a groove.
+- Options: (a) leave it straight; (b) a new track takes what the ruler shows.
+- Choice: (a), reversible: nothing is stored for (b).

@@ -4718,3 +4718,14 @@ stripes), and the Display tab golden with the new rows. Not checked live.
   left alone: Cream Board, Mandala Tiles, Night Etch.
 - MOS wheel: no Revert button ("reset intervals" is the one reset); a middle drag pans the chart.
 - Check: the taller default rows, and the warm white in the Device view. Not checked in the live app.
+
+## 2026-12-22 · GU2.1 👁 Groove window (plan docs/plans/GU2.md)
+- Highlight bars on any tracks (or click a clip), press **G** or **Groove** in the control bar. The window has the curve, the
+  circle and the controls; it follows the selection while open. Ctrl+A first grooves the whole song.
+- Only the highlighted tracks and bars change. A coloured line and label ("Swing 48%") mark where; click a label to reopen it.
+  What most tracks play is one line in the ruler; rows show only where they differ, "Straight" included.
+- **Vary Over Time** draws swing, hardness or mode across the bars. The swing fader then moves the whole curve.
+- Gone from the screen: the strip under the ruler, the Master groove switch, the header's groove chip, the roll's G lane tab.
+  The old curves on the rows: View > Groove Curves on Tracks.
+- Check: how it sounds (tested on a silent device only), and whether a track added later should pick up a whole-song groove
+  (it does not: Q?-GU2.1-a).

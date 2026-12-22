@@ -76,7 +76,8 @@ constexpr Line kLines[] = {
     {"Zoom Back", "Returns to the zoom before the last Zoom to Selection"},
     {"Follow", "Scrolls the view to keep the playhead in sight while playing"},
     {"Automation Mode", "Shows the automation lanes in place of the clips' contents"},
-    {"Groove Mode", "Shows and edits the tracks' groove lanes"},
+    {"Groove Window", "Shapes when the selection plays: swing or uneven patterns, on the highlighted tracks and bars only"},
+    {"Groove Curves on Tracks", "Draws each track's groove as a curve over its row, with points to drag"},
     // ---- Options ----
     {"Narrow Grid", "Halves the grid's step"},
     {"Widen Grid", "Doubles the grid's step"},
@@ -102,6 +103,7 @@ constexpr Line kLines[] = {
     {"Export MIDI", "Writes the selected note clips to a MIDI file: pick how the tuning is carried"},
     {"Flatten", "Replaces the frozen track's devices with the audio they made (keeps the sound, drops the devices)"},
     {"Freeze Track", "Renders the track to audio and plays that instead of its devices (saves CPU; editing is locked)"},
+    {"Groove\xE2\x80\xA6", "Shapes when the selection plays: swing or uneven patterns, on the highlighted tracks and bars only"},
     {"Loop Selection", "Sets the loop to the selected time"},
     {"Reverse", "Plays the selected audio backwards"},
     {"Colour\xE2\x80\xA6", "Picks the track's colour"},
