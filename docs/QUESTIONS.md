@@ -5824,3 +5824,16 @@ Choice: (a) for now (most reversible; the total CPU is what the rule asks about 
 - Context: = and - zoomed round the middle of the view; out and in again ended in empty bars far behind the song.
 - Options: (a) the time selection's middle, else the play start, while on screen, else the middle; (b) the pointer.
 - Choice: (a). Ctrl+wheel still zooms at the pointer.
+
+## Q?-BR22.M-a · A plugin on the master while a track records from Resampling
+- Context: Resampling records the master without the recording track, so the master (and that track's groups) runs twice:
+  once for the recording ("shadow"), once for the speakers. A plugin has one instance and can run once per block. Today the
+  shadow comes first and takes it, so what you hear and export skips the plugin while such a cable exists, armed or not. A
+  Convolution Reverb or an Imager curve there plays the shadow's sound in both (no longer garbage, but the recording
+  track's own part is missing in it). No saved project has a device on the master together with Resampling.
+- Options: (a) the speakers keep the plugin, the recording is made without it; (b) a second instance for the recording:
+  right in both, at twice the plugin's CPU and load time; (c) make the shadow only while the track is armed or monitors In,
+  so that playback and export are always right, then (a) or (b) for the time it is armed.
+- Recommendation: (c) with (b). It costs nothing until you arm, and the take is what you heard. Built-in devices get their
+  own state in the shadow the same way. Arming then rebuilds the graph (a 10 ms crossfade, as any edit).
+- Choice: none yet; nothing changed for this but the reverb / imager note above.

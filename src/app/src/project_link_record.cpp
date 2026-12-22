@@ -205,6 +205,10 @@ void ProjectLink::syncRecordInputs(const doc::Project& p, bool force) {  // UI t
     if (t.kind != doc::TrackKind::Audio) return;
     const bool cable = t.mixer.audioIn.none() && doc::audioInWireOf(p, t.id) != nullptr;
     if (t.mixer.audioIn.none() && !cable) return;
+    if (cable && t.mixer.monitor != doc::MonitorMode::In) {  // BR22.M: not heard: no gate in its patch, only the take
+      if (t.mixer.arm && t.active && slotForTrack(t.id) != kNoSlot) sources.push_back(slotForTrack(t.id));
+      return;
+    }
     if (cable) {
       const uint32_t param = paramSlot(std::to_string(t.id.value) + ":monitor");
       if (param == kNoSlot) return;
@@ -212,7 +216,7 @@ void ProjectLink::syncRecordInputs(const doc::Project& p, bool force) {  // UI t
       e.param = param;
       // BR.Q (lower.h monitorGate): an internal source is heard through this track under Monitor In only — its Auto
       // is the engine's Off (the take is captured before the gate either way).
-      e.mode = t.mixer.monitor == doc::MonitorMode::In ? engine::MonitorEntry::In : engine::MonitorEntry::Off;
+      e.mode = engine::MonitorEntry::In;
       e.armed = t.mixer.arm;
       e.clipSlot = slotForTrack(t.id);
       img->entries.push_back(e);

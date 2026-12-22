@@ -1764,3 +1764,24 @@ TEST_CASE("BR22.M plugins: request_process and an open editor keep a stopped eng
     CHECK(g.link->engine().asleep());
   }
 }
+
+// BR22.M (audit, two Resampling tracks): each one's shadow of the master reads the other track, so both of them heard
+// their cable: a loop, although nothing was monitored. With a plugin on the master nothing compiled any more.
+TEST_CASE("BR22.M Resampling: two tracks record the master, unmonitored, with a plugin on it: the song plays") {
+  Doc d;
+  (void)d.midi("Synth");
+  const TrackId master = d.store.current()->master->id;
+  (void)d.plugin(master, refOf(pqt::fxPath(PluginFormat::Vst3)));
+  const auto ref = render(d.store.current());
+  REQUIRE(peak(ref) > 0.01f);
+  for (const char* name : {"Take 1", "Take 2"}) {
+    auto e = ops::createTrack(*d.store.current(), d.store.ids(), TrackKind::Audio, {}, name);
+    test_blocks::dispatchEdit(d.store, e);
+    test_blocks::dispatchEdit(d.store, ops::setAudioFrom(*d.store.current(), d.store.ids(), e->tracks.at(0), AudioFrom::resampling()));
+  }
+  auto link = liveLink(d.store.current());
+  link->flush();
+  CHECK_MESSAGE(link->lastError().empty(), link->lastError());
+  CHECK(link->stats().compileErrors == 0);
+  CHECK(diff(render(d.store.current()), ref) < 1e-6f);  // (the plugin at unity: which copy it plays in is not heard)
+}

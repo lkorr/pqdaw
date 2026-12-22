@@ -97,9 +97,12 @@ struct Plan {
     const auto it = audioIn.find(t.id.value);
     return it != audioIn.end() ? it->second : nullptr;
   }
-  // RT.2: whether audio track `t` has an Audio In (Ext. In or a cable): its patch has the monitor gate.
-  bool hasAudioIn(const Track& t) const noexcept {
-    return t.kind == TrackKind::Audio && (!t.mixer.audioIn.none() || audioInOf(t) != nullptr);
+  // RT.2: whether audio track `t` plays its Audio In (Ext. In, or a cable under Monitor In): its patch has the monitor
+  // gate. BR22.M: a cable is heard under In only (monitorGate), so otherwise it is only exported as `rec`: no path from
+  // it to the track's output, so two tracks on Resampling close no loop.
+  bool hearsAudioIn(const Track& t) const noexcept {
+    return t.kind == TrackKind::Audio &&
+           (!t.mixer.audioIn.none() || (audioInOf(t) != nullptr && t.mixer.monitor == MonitorMode::In));
   }
 };
 
@@ -4739,11 +4742,11 @@ Result<graph::Patch> buildPatch(const Plan& pl, uint32_t index, const LowerOptio
     // clip slot: one per track, so the tracks of one unit each have their own); a cable: `in m<wire>`, the source's
     // export (a mixer out: its `post`; Resampling: the master without this track), also exported as `rec` (the
     // recorder's capture point: what the take records, before the gate).
-    if (pl.hasAudioIn(*n.track) && !mix.sourceOff) {
-      const PortRef mon = ir.param("monitor", 0.0, 0.0, 1.0, kMonitor);
-      const PortRef time = ir.konst(static_cast<double>(o.smoothingMs) * 1e-3, kCTime);
+    const Wire* cable = pl.audioInOf(*n.track);
+    const bool hears = pl.hearsAudioIn(*n.track);
+    if ((hears || cable != nullptr) && !mix.sourceOff) {
       PortRef in;
-      if (const Wire* cable = pl.audioInOf(*n.track)) {
+      if (cable != nullptr) {
         constexpr graph::PortType kRoute = graph::portType(graph::Kind::Infer, graph::Rate::Audio, graph::Poly::Global, graph::kWidthInfer);
         in = ir.input("m" + std::to_string(cable->id.value), ir.konst(0.0, kC0),
                       nodeIdFor(NodeRole::Wire, cable->id.value, kWIn), kRoute);
@@ -4752,7 +4755,11 @@ Result<graph::Patch> buildPatch(const Plan& pl, uint32_t index, const LowerOptio
         const double slot = clipSlot != graph::kNone ? static_cast<double>(clipSlot) : 0.0;
         in = ir.atom("trackInput", {ir.konst(slot, kTrackInSlot)}, kTrackIn);
       }
-      if (clipSlot != graph::kNone) {
+      const PortRef mon = hears ? ir.param("monitor", 0.0, 0.0, 1.0, kMonitor) : PortRef{};
+      const PortRef time = hears ? ir.konst(static_cast<double>(o.smoothingMs) * 1e-3, kCTime) : PortRef{};
+      if (!hears) {
+        // (the clips alone)
+      } else if (clipSlot != graph::kNone) {
         const PortRef clips = ir.atom("gain", {x, ir.atom("sub", {ir.konst(1.0, kC1), mon}, kMonNot), time}, kMonClips);
         x = ir.atom("gain_add", {clips, in, mon, time}, kMonSum);
       } else {
@@ -4979,7 +4986,7 @@ void addParams(const Project& doc, const Plan& pl, uint32_t index, const Audibil
     add("sendGate", a == nullptr || a->sends ? 1.0f : 0.0f, std::nullopt);
     add("mute", t.mixer.mute ? 1.0f : 0.0f, ParamRef::track(ParamKind::TrackMute, t.id));
   }
-  if (pl.hasAudioIn(t))  // T6.1 / RT.2: the monitor gate (its ref: the monitor switch)
+  if (pl.hearsAudioIn(t))  // T6.1 / RT.2: the monitor gate (its ref: the monitor switch)
     add("monitor", monitorGate(t.mixer, pl.audioInOf(t) != nullptr), ParamRef::track(ParamKind::TrackMonitor, t.id));
   if (n.kind == Kind::Return)
     for (const SendLink& l : pl.sends) {
@@ -6014,6 +6021,11 @@ std::vector<uint64_t> conditionalSendsKey(const Project& p) {
     if (l.conditional)
       key.push_back((static_cast<uint64_t>(pl.nodes[l.from].track->id.value) << 33) ^
                     (static_cast<uint64_t>(pl.nodes[l.to].track->id.value) << 1) ^ (l.delayed ? 1u : 0u));
+  for (const Wire& w : wiresOf(p)) {  // BR22.M: a cable into an Audio In that is heard (Plan::hearsAudioIn)
+    if (!w.toRecordInput()) continue;
+    const Track* t = findTrackPtr(p, w.recordInput);
+    if (t != nullptr && t->mixer.monitor == MonitorMode::In) key.push_back((uint64_t{1} << 63) | t->id.value);
+  }
   return key;
 }
 

@@ -3584,9 +3584,9 @@ Result<Snapshot> finishCommand(const Snapshot& s, Snapshot cur, ChangeSet& chang
   // RT.1 (audio_in.h "Loops"): no edit closes a loop through an Audio In — a reroute, a cable, a moved device, a send
   // (stored once turned up: a Param change). Free while the project has no Audio In cable.
   if (cur != s && (changes.structural() || std::any_of(changes.params.begin(), changes.params.end(), [](const ParamRef& r) {
-                     return r.kind == ParamKind::TrackSend;
+                     return r.kind == ParamKind::TrackSend || r.kind == ParamKind::TrackMonitor;  // BR22.M
                    })))
-    PQ_DOC_TRY(checkAudioIns(*cur));
+    PQ_DOC_TRY(checkAudioInEdit(*s, *cur));
   // VP.4b (plugin_devices.h kPluginPerVoiceRefusal): no edit puts a plugin inside an instrument group — an insert, a
   // move into a group, a notes cable that makes its group one. Free while the project has no plugin device.
   if (cur != s && changes.structural()) PQ_DOC_TRY(checkPluginsOutsideVoices(*cur));
