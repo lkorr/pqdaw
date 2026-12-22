@@ -312,9 +312,13 @@ TEST_CASE("BR22.M tempo and transients: a project folder named outside Windows-1
   r.contentHash = 0x5150ABCEull;
   r.frames = static_cast<int64_t>(l.ch[0].size());
   r.cacheDir = dir / "cache" / "analysis";
-  CHECK_NOTHROW(CHECK_FALSE(pq::media::loadTransients(pq::media::transientCacheFile(r.cacheDir, r.contentHash, r.frames)).ok()));
-  CHECK_NOTHROW(CHECK(pq::media::loadOrDetectTransients(r).ok()));
-  CHECK_NOTHROW(CHECK(pq::media::loadOrDetectTempo(r).ok()));
+  bool cached = true, transients = false, tempo = false;
+  CHECK_NOTHROW(cached = pq::media::loadTransients(pq::media::transientCacheFile(r.cacheDir, r.contentHash, r.frames)).ok());
+  CHECK_NOTHROW(transients = pq::media::loadOrDetectTransients(r).ok());
+  CHECK_NOTHROW(tempo = pq::media::loadOrDetectTempo(r).ok());
+  CHECK_FALSE(cached);
+  CHECK(transients);
+  CHECK(tempo);
   CHECK_NOTHROW((void)pq::media::loadOrBuildOverview(pq::media::OverviewRequest{.path = dir / "none.wav", .cacheDir = r.cacheDir}));
   pq::media::tempoCache().clear();
   pq::media::transientCache().clear();

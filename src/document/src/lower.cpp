@@ -4745,6 +4745,8 @@ Result<graph::Patch> buildPatch(const Plan& pl, uint32_t index, const LowerOptio
     const Wire* cable = pl.audioInOf(*n.track);
     const bool hears = pl.hearsAudioIn(*n.track);
     if ((hears || cable != nullptr) && !mix.sourceOff) {
+      const PortRef mon = hears ? ir.param("monitor", 0.0, 0.0, 1.0, kMonitor) : PortRef{};
+      const PortRef time = hears ? ir.konst(static_cast<double>(o.smoothingMs) * 1e-3, kCTime) : PortRef{};
       PortRef in;
       if (cable != nullptr) {
         constexpr graph::PortType kRoute = graph::portType(graph::Kind::Infer, graph::Rate::Audio, graph::Poly::Global, graph::kWidthInfer);
@@ -4755,8 +4757,6 @@ Result<graph::Patch> buildPatch(const Plan& pl, uint32_t index, const LowerOptio
         const double slot = clipSlot != graph::kNone ? static_cast<double>(clipSlot) : 0.0;
         in = ir.atom("trackInput", {ir.konst(slot, kTrackInSlot)}, kTrackIn);
       }
-      const PortRef mon = hears ? ir.param("monitor", 0.0, 0.0, 1.0, kMonitor) : PortRef{};
-      const PortRef time = hears ? ir.konst(static_cast<double>(o.smoothingMs) * 1e-3, kCTime) : PortRef{};
       if (!hears) {
         // (the clips alone)
       } else if (clipSlot != graph::kNone) {
