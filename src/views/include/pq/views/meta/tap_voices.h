@@ -12,6 +12,8 @@
 //             every block a voice of the instance runs, and once more when the voices shown have gone stale (no
 //             record for longer than the reader's staleness window), so the face reads them gone.
 //   live()    a voice was sounding at the last read, or records arrived since: the host keeps polling while true.
+//             BR22.F: serial() and live() are asked by the hosts of VISIBLE faces only (a paint, a poll): each is a look
+//             at the tap (pq/core/tap_activity.h), which keeps a moving signal running while nothing is heard.
 //   fresh()   records arrived since the last read (the host's cheap check whether to wake its faces).
 // TMM.16: with a table resolver (an instance that reads a frame table: the Wavetable), heardTable() is the table its
 // slot plays now, and a newly published table counts as news like a record: serial() changes, fresh() is true until
@@ -91,6 +93,7 @@ private:
   uint64_t written() const noexcept;  // records of the current tap (0 without one)
   // Re-resolves the tap (an instance compiled after the face was bound gets its tap; a recompile may give a new one);
   // a new tap gets a new reader. serial() and fresh() follow too, so a tap that appears later is seen.
+  void look() const noexcept;  // BR22.F: follow(), and the tap is looked at
   void follow() const noexcept;
   uint64_t tableGeneration() const noexcept;  // the slot's publishes (0 without one); notes when it changed
   Resolve resolve_;

@@ -209,6 +209,60 @@ double worstDiff(const Rendered& a, const Rendered& b, size_t from = 0, size_t t
 
 }  // namespace
 
+// BR22.F (ticket 2026-12-21_21-41-29): the displays' taps against what the module puts out.
+TEST_CASE("BR22.F stereo imager: its displays read the module's output, after Mix; at Mix 0 the dry signal") {
+  for (const dsp::ImagerMode mode : {dsp::ImagerMode::Minimum, dsp::ImagerMode::Linear})
+    for (const double mix : {1.0, 0.5, 0.0}) {
+      CAPTURE(mix);
+      CAPTURE(static_cast<int>(mode));
+      StereoImagerOptions o = mode == dsp::ImagerMode::Linear ? linear() : minimum();
+      o.pan = 1.0;  // wet: the left is silent
+      Song s(Source::Noise, o);
+      const Device* m = groupMixBlockOf(*findTrackPtr(*s.store.current(), s.track), s.imager);
+      REQUIRE(m != nullptr);
+      s.set(m->id, mix);
+      app::LinkConfig c;
+      c.compileThread = false;
+      c.sleepAfterMs = 0.0f;
+      c.jit = false;
+      c.sampleRate = kRate;
+      auto l = app::ProjectLink::create(c, s.store.current());
+      REQUIRE(l.ok());
+      app::ProjectLink& link = **l;
+      REQUIRE(link.waitForSamples(30.0));
+      link.flush();
+      link.play(0);
+      std::shared_ptr<TapRing> taps[2] = {link.deviceAnalysisTap(s.roles.image), link.deviceAnalysisTap(s.roles.scope)};
+      for (const auto& t : taps) {
+        REQUIRE(t != nullptr);
+        t->addReader();
+      }
+      std::vector<float> L, R;
+      float lb[64], rb[64];
+      for (int64_t t = 0; t < static_cast<int64_t>(kStart) + 9600; t += 64) {
+        float* ch[2] = {lb, rb};
+        link.engine().process(engine::AudioBlock{nullptr, 0, ch, 2, 64, t});
+        L.insert(L.end(), lb, lb + 64);
+        R.insert(R.end(), rb, rb + 64);
+      }
+      constexpr uint32_t n = 4096;
+      CHECK(peak(R, R.size() - n) > 0.05);
+      if (mix < 1.0) CHECK(peak(L, L.size() - n) > 0.02);
+      else CHECK(peak(L, L.size() - n) < 1e-6);
+      for (const auto& t : taps) {
+        std::vector<float> l0(n), r0(n);
+        REQUIRE(t->read(0, t->written() - n, n, l0.data()) == n);
+        REQUIRE(t->read(1, t->written() - n, n, r0.data()) == n);
+        double worst = 0.0;
+        for (uint32_t i = 0; i < n; ++i)
+          worst = std::max({worst, std::fabs(static_cast<double>(l0[i]) - L[L.size() - n + i]),
+                            std::fabs(static_cast<double>(r0[i]) - R[R.size() - n + i])});
+        CHECK(worst <= 1e-6);
+        t->removeReader();
+      }
+    }
+}
+
 TEST_CASE("SI.1 stereo imager: the module is in the catalogue; silence in, exactly silence out") {
   const ModuleInfo* m = findModule("stereo_imager");
   REQUIRE(m != nullptr);

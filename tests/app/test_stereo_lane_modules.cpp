@@ -449,6 +449,55 @@ TEST_CASE("SL.3 memory: a Convolution Reverb / a Stereo Imager on 8 stereo lanes
   }
 }
 
+// BR22.F: on stereo lanes the one display engine shows the sum of the lanes, after the Mix as on a plain cable.
+TEST_CASE("BR22.F lanes: a Stereo Imager's displays on 4 stereo lanes read the lanes' sum after Mix") {
+  for (const double mix : {1.0, 0.25}) {
+    CAPTURE(mix);
+    Song s;
+    IdSource ids;
+    Circuit c(ids);
+    const LaneModuleRoles p = lanes(c, LaneModule::Pack, 4, true);
+    for (uint32_t i = 0; i < 4; ++i) c.wire(source(c, i), "out", p.lane[i], kMainPort);
+    StereoImagerOptions o;
+    o.inGroup = c.group;
+    o.pan = 1.0;
+    StereoImagerRoles r;
+    c.take(stereoImagerBlocks(ids, o, &r));
+    c.wire(p.group, kMainPort, r.group, kMainPort);
+    c.out(lanes(c, LaneModule::Merge, 4, true, r.group, kMainPort).group, kMainPort);
+    s.place(c.set);
+    const DeviceId placed = pastedOf(s, c, r.group);
+    DeviceId knobId;
+    for (const TrackPtr& t : s.store.current()->tracks)
+      if (const Device* m = groupMixBlockOf(*t, placed)) knobId = m->id;
+    REQUIRE(knobId.valid());
+    run(s, ops::setDeviceParam(*s.store.current(), knobId, std::string(kValueParam), mix));
+    Player player(s.store.current());
+    const std::shared_ptr<TapRing> tap = player.link->deviceAnalysisTap(pastedOf(s, c, r.scope));
+    REQUIRE(tap != nullptr);
+    tap->addReader();
+    std::vector<float> L, R;
+    player.run(100, L, R);
+    CHECK(player.link->lastError().empty());
+    const uint32_t n = 2048;
+    std::vector<float> l(n), rr(n);
+    REQUIRE(tap->read(0, tap->written() - n, n, l.data()) == n);
+    REQUIRE(tap->read(1, tap->written() - n, n, rr.data()) == n);
+    // (the merge and the mixer have a gain of their own, the same for both channels: the shape is compared)
+    double num = 0.0, den = 0.0, worst = 0.0, top = 0.0;
+    for (uint32_t i = 0; i < n; ++i) num += static_cast<double>(rr[i]) * R[R.size() - n + i], den += static_cast<double>(rr[i]) * rr[i];
+    REQUIRE(den > 0.0);
+    const double g = num / den;
+    for (uint32_t i = 0; i < n; ++i) {
+      worst = std::max({worst, std::fabs(g * l[i] - L[L.size() - n + i]), std::fabs(g * rr[i] - R[R.size() - n + i])});
+      top = std::max(top, static_cast<double>(std::fabs(R[R.size() - n + i])));
+    }
+    MESSAGE("Mix " << mix << ": gain " << g << ", worst " << worst << " of " << top);
+    CHECK(worst <= 1e-4 * top);
+    tap->removeReader();
+  }
+}
+
 TEST_CASE("SL.3 refusal: mono lanes into a Stereo Imager, a Convolution Reverb, a Compressor still say what to do") {
   for (const int which : {0, 1, 2}) {
     CAPTURE(which);

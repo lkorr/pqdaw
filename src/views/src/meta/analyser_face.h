@@ -151,6 +151,7 @@ public:
     endStaleWheel();
     lastPaint_ = clockNow();
     probe_ = 0.0;
+    if (feed_ != nullptr) feed_->look();  // BR22.F: on screen
     if (feed_ != nullptr && !acquired_) {
       acquire();
       if (!frozen_) (void)read(lastPaint_);  // a display that just appeared draws what the feed has at once

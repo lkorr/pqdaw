@@ -3328,6 +3328,120 @@ void finishMixes(Build& b) {
   }
 }
 
+// BR22.F (lower.h "Group Mix"; ticket 2026-12-21_21-41-29): the ANALYSERS at a crossfaded group's end — a member that
+// passes its input on (meta::Type::analyser) and reads exactly what the group's Out receives, behind another such or
+// beside them — read the group's OUTPUT, after its Mix: they show what the module puts out (Mix 0 %: the dry signal).
+// What read one's output reads what drove it (the same signal), so nothing closes a loop. In a replicated group the
+// one analyser reads the sum of the lanes, here of the crossfade's pairs.
+void finishMixAnalysers(Build& b) {
+  if (b.mixPass.empty()) return;
+  graph::Patch& p = b.ir.patch();
+  const LaneReplicas* reps = b.lib != nullptr && b.lib->cables != nullptr && b.lib->cables->replicas.any() ? &b.lib->cables->replicas : nullptr;
+  std::vector<std::pair<uint32_t, uint16_t>> analysers;  // (lowered index, its chain input's pin)
+  for (uint32_t k = 0; k < b.td.size(); ++k) {
+    const LDev& d = b.td[k];
+    if (d.callee == nullptr || d.remote || b.calls[k] == graph::kNone || !isMetaDevice(*d.device)) continue;
+    const meta::Type* t = meta::findType(metaDeviceType(*d.device));
+    if (t == nullptr || !t->analyser) continue;
+    if (const uint32_t pin = audioInIndex(*d.callee); pin != graph::kNone) analysers.emplace_back(k, static_cast<uint16_t>(pin));
+  }
+  if (analysers.empty()) return;
+  auto wireInto = [&](PortRef to) {
+    for (graph::WireIndex x = 0; x < p.wireCount(); ++x)
+      if (p.wire(x).to == to) return x;
+    return graph::WireIndex{graph::kNone};
+  };
+  auto sourceOf = [&](PortRef to) {
+    const graph::WireIndex x = wireInto(to);
+    return x != graph::kNone ? p.wire(x).from : kPending;
+  };
+  // What drives `from`, behind the analysers it passed.
+  auto behind = [&](PortRef from) {
+    for (size_t hops = 0; hops <= analysers.size(); ++hops) {
+      const auto a = std::find_if(analysers.begin(), analysers.end(),
+                                  [&](const auto& e) { return b.calls[e.first] == from.node && from.port == 0; });
+      if (a == analysers.end()) return from;
+      const PortRef s = sourceOf(PortRef{from.node, a->second});
+      if (s.node == graph::kNone) return from;
+      from = s;
+    }
+    return from;
+  };
+  auto less = [](const PortRef& x, const PortRef& y) { return std::tie(x.node, x.port) < std::tie(y.node, y.port); };
+  for (const Build::MixPass& m : b.mixPass) {
+    uint32_t g = graph::kNone;
+    for (uint32_t k = 0; k < b.td.size(); ++k)
+      if (b.calls[k] == m.call) g = k;
+    if (g == graph::kNone) continue;
+    const DeviceId gid = b.td[g].device->id;
+    // What leaves the group: the signal at its Out; replicated: at each lane's inner group's.
+    std::vector<PortRef> ends;
+    auto addEnd = [&](uint32_t k) {
+      const uint32_t pin = signalInput(*b.td[k].callee, kGroupOutPort);
+      if (pin == graph::kNone) return;
+      if (const PortRef s = sourceOf(PortRef{b.calls[k], static_cast<uint16_t>(pin)}); s.node != graph::kNone) ends.push_back(behind(s));
+    };
+    std::vector<uint32_t> inner;
+    if (reps != nullptr)
+      for (uint32_t k = 0; k < b.td.size(); ++k)
+        if (b.td[k].device->group == gid && reps->helper(b.td[k].device->id.value) && b.td[k].callee != nullptr &&
+            b.calls[k] != graph::kNone && isGroupPatch(*b.td[k].callee))
+          inner.push_back(k);
+    if (inner.empty()) addEnd(g);
+    else for (const uint32_t k : inner) addEnd(k);
+    if (ends.empty() || (!inner.empty() && ends.size() != inner.size())) continue;
+    std::sort(ends.begin(), ends.end(), less);
+    std::vector<std::pair<uint32_t, uint16_t>> tail;
+    for (const auto& [k, pin] : analysers) {
+      const DeviceId in = b.td[k].device->group;
+      if (in != gid && std::none_of(inner.begin(), inner.end(), [&](uint32_t i) { return b.td[i].device->id == in; })) continue;
+      const PortRef s = sourceOf(PortRef{b.calls[k], pin});
+      if (s.node == graph::kNone) continue;
+      std::vector<PortRef> reads{behind(s)};
+      for (size_t i = 0; i < reads.size() && reads.size() < ends.size();) {  // (the lanes' cables into one input: adds)
+        const NodeIndex n = reads[i].node;
+        if (p.node(n).kind != graph::NodeKind::Atom || p.node(n).atom != graph::atomId("add")) {
+          ++i;
+          continue;
+        }
+        const PortRef x = sourceOf(PortRef{n, 0}), y = sourceOf(PortRef{n, 1});
+        if (x.node == graph::kNone || y.node == graph::kNone) break;
+        reads[i] = behind(x);
+        reads.push_back(behind(y));
+      }
+      std::sort(reads.begin(), reads.end(), less);
+      if (reads == ends) tail.emplace_back(k, pin);
+    }
+    if (tail.empty()) continue;
+    // Around them first (each still knows what drives it), then their inputs.
+    for (const auto& [k, pin] : tail) {
+      const PortRef src = sourceOf(PortRef{b.calls[k], pin});
+      std::vector<PortRef> readers;
+      for (const graph::Wire& w : p.wires())
+        if (w.from == PortRef{b.calls[k], 0}) readers.push_back(w.to);
+      for (const PortRef& to : readers) {
+        p.disconnect(wireInto(to));
+        p.connect(src, to);
+      }
+    }
+    PortRef shown{m.out, 0};
+    if (!inner.empty()) {
+      PortRef sum[2] = {kPending, kPending};
+      for (uint32_t c = 0; c < 2 * inner.size(); ++c) {
+        const PortRef x = b.ir.atom("channel", {PortRef{m.out, 0}, b.ir.konst(static_cast<double>(c), b.ir.pooledId())}, b.ir.pooledId());
+        PortRef& s = sum[c % 2];
+        s = s.node == graph::kNone ? x : b.ir.atom("add", {s, x}, b.ir.pooledId());
+      }
+      shown = b.ir.atom("pack", {sum[0], sum[1]}, b.ir.pooledId(), 2);
+    }
+    for (const auto& [k, pin] : tail) {
+      const PortRef in{b.calls[k], pin};
+      p.disconnect(wireInto(in));
+      p.connect(shown, in);
+    }
+  }
+}
+
 void finishMasks(Build& b) {
   if (b.maskPass.empty()) return;
   graph::Patch& p = b.ir.patch();
@@ -4764,6 +4878,7 @@ Result<graph::Patch> buildPatch(const Plan& pl, uint32_t index, const LowerOptio
   panelTapsOf(b);  // GU.7
   lowerSites(b, index, track, wp, taps, curves);  // T4.7; GU.1
   finishMixes(b);  // BR21.B: the group crossfades' dry (what reaches each group's input) and Mix
+  finishMixAnalysers(b);  // BR22.F: the analysers at a crossfaded group's end show its output
   finishMasks(b);  // FD.5: the masked modules' passing lanes
   if (ir.literalOverflow())
     return Error{ErrorCode::Overflow, "lower: track " + std::to_string(n.track->id.value) + ": more than " +

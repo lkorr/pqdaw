@@ -171,6 +171,9 @@ struct ProcessContext {
   // In: per global in slot (io().globalIn), 1 = the caller knows the slot's buffer is exactly ±0 over this block (a
   // silent bus), so the image need not look at it. Null: the image checks what it needs.
   const uint8_t* inSilent = nullptr;
+  // BR22.F: a display began to look at a tap since the last block: a sleep segment that writes one runs this block (its
+  // tap gets the values there are).
+  bool viewArrived = false;
   // Out: per global out slot (io().globalOut), set by process() to 1 when the slot's data of this block is exactly ±0.
   uint8_t* outSilent = nullptr;
   // Written by process() (false when it refused the block):

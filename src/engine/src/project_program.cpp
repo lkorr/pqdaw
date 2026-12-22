@@ -2013,7 +2013,8 @@ bool ProjectProgram::runUnit(Unit& U, const Slot& s, uint32_t frames, int64_t ti
     // Idle units (see the header): bit-exact skip of a unit that would change nothing — proven by the compiler
     // (idleAfterBlocks: settled gains only), or reported by its image after its last block (T1.x-silence: dormant,
     // every sleepable region asleep, nothing else keeping state, outputs silent).
-    bool quiet = old == nullptr && !liveInput && (!U.voices || (U.voices->liveVoices() == 0 && U.eventBuf.list().count == 0));
+    // (BR22.F: a display began to look: one block runs, so that its tap gets the values there are.)
+    bool quiet = old == nullptr && !liveInput && !viewArrived_ && (!U.voices || (U.voices->liveVoices() == 0 && U.eventBuf.list().count == 0));
     if (ce != nullptr) {
       for (size_t k = 0; k < p->inStores.size(); ++k) quiet = quiet && silentVia(p->inStores[k], p->storeLine[k]);
     } else {
@@ -2038,8 +2039,7 @@ bool ProjectProgram::runUnit(Unit& U, const Slot& s, uint32_t frames, int64_t ti
         U.idle = true;
       }
       if (U.voices) U.voices->advanceIdle(frames);
-      const float* zero = zeros_.data();
-      for (TapRing* t : p->signalTaps) t->write(&zero, 1, frames, 1u);  // BR.C: its silence (nothing when unwatched)
+      for (TapRing* t : p->signalTaps) t->hold(frames);  // BR.C, BR22.F: what stands there (nothing when unwatched)
       ++U.stats.idleBlocks;
       return false;
     }
@@ -2101,6 +2101,7 @@ bool ProjectProgram::runUnit(Unit& U, const Slot& s, uint32_t frames, int64_t ti
     ctx.numClipSlots = unitCtx_.numClipSlots;
     ctx.numTrackIn = unitCtx_.numTrackIn;
   }
+  ctx.viewArrived = viewArrived_;  // BR22.F
   ctx.inSilent = p->inSilent.data();
   ctx.outSilent = p->outSilent.data();
   ctx.in = ce != nullptr ? p->inLive.data() : p->inPtrs.data();
@@ -2420,6 +2421,11 @@ void ProjectProgram::process(const AudioBlock& block) noexcept {  // RT-safe
   const uint32_t numOut = std::min(cfg_.numOut, block.numOut);
   blockIn_ = block.numIn != 0 ? block.in : nullptr;  // T6.7: the tracks' inputs
   blockNumIn_ = blockIn_ != nullptr ? block.numIn : 0u;
+  if (cfg_.views != nullptr) {  // BR22.F
+    const uint32_t a = cfg_.views->arrivals();
+    viewArrived_ = a != seenArrivals_;
+    seenArrivals_ = a;
+  }
   for (uint32_t off = 0; off < block.frames; off += maxBlock) {
     const uint32_t n = std::min(maxBlock, block.frames - off);
     const int64_t time = block.frameTime + off;

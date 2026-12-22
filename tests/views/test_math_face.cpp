@@ -2473,6 +2473,49 @@ TEST_CASE("MX.16 math face: a cabled coefficient moves the z-plane at DISPLAY ra
   CHECK(plotOf(r).frameUpdates == stillTicks);
 }
 
+// BR22.F (ticket 2026-12-21_21-33-32: "all flat until I press play"): the stream ends when the engine sleeps, and its
+// feed went on with zeros: a cabled coefficient became 0 and its poles went.
+TEST_CASE("BR22.F math face: the z-plane keeps the function when the stream ends (the cabled coefficient holds its value) "
+          "and follows a knob turned while stopped") {
+  const char* text = "sin(tanh(X)) + y[-10] * B";
+  FaceRig r(text, 1.0f);
+  r.cabled = true;
+  double b = 0.67;
+  r.signal = [&](uint32_t l, double) { return l == 1 ? b : 0.0; };
+  (void)r.render();
+  auto settle = [&](double seconds) {  // nothing is written: the engine sleeps
+    for (double t = 0.0; t < seconds; t += 0.05) {
+      Clock::now() += 0.05;
+      (void)r.feed->step(r.clock += 0.05);
+      (void)r.face->pollVoices();
+      if (r.face->update(Clock::now())) (void)r.render();
+      (void)r.render();
+    }
+  };
+  r.stream(text, 0.3, 480);
+  (void)r.face->pollVoices();
+  (void)r.render();
+  const panel::test::MathPlotState playing = plotOf(r);
+  REQUIRE(playing.surface);
+  REQUIRE(playing.poles == 10);
+  settle(4.0);
+  CHECK(r.feed->settled());
+  CHECK(plotOf(r).surface);
+  CHECK(plotOf(r).poles == 10);
+  CHECK(plotOf(r).evaluations == playing.evaluations);  // the same function: not even computed again
+  // The knob on B while stopped: a few blocks of its new value, X and Out silent.
+  b = 0.3;
+  const uint64_t ev = plotOf(r).evaluations;
+  r.stream(text, 0.1, 480);
+  settle(0.3);
+  CHECK(plotOf(r).evaluations > ev);
+  CHECK(plotOf(r).poles == 10);
+  b = 0.0;  // (the check itself: without B there is no pole to see)
+  r.stream(text, 0.1, 480);
+  settle(4.0);
+  CHECK(plotOf(r).poles != 10);
+}
+
 // ---- MX.17: the plot of a program with a feedback line ---------------------------------------------------------------
 namespace {
 constexpr const char* kBandpassProgramText =

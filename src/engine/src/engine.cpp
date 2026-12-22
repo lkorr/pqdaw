@@ -107,6 +107,7 @@ ProjectConfig Engine::projectConfig() noexcept {
   pc.hook = {&Engine::onHook, this, &hookWrites_};  // T6.6: the timeline's hook + the metronome; T6.7: + the recorder
   pc.afterUnits = {&Engine::onAfterUnits, this};      // RT.2: the recorder's internal sources
   pc.numProjectParams = cfg_.numProjectParams;
+  pc.views = cfg_.views.get();  // BR22.F
   pc.idleUnits = cfg_.idleUnits;
   pc.clipIn = timeline_->clipPlayer().channels();  // T5.4
   pc.clipActive = timeline_->clipPlayer().active();
@@ -581,6 +582,22 @@ void Engine::processBlock(const AudioBlock& device) noexcept {  // RT-safe
           quiet = false;
           break;
         }
+  if (cfg_.views != nullptr) {  // BR22.F: a display on screen needs its signal
+    if (const uint32_t a = cfg_.views->arrivals(); a != seenViews_) {
+      seenViews_ = a;
+      quiet = false;
+    }
+    if (!quiet) {
+      viewStill_ = 0;
+    } else {
+      const TapActivity::Seen v = cfg_.views->take();
+      if (v.moved) viewStill_ = 0;
+      if (v.looked && static_cast<double>(viewStill_) < TapActivity::kHoldSeconds * cfg_.sampleRate) {
+        viewStill_ += block.frames;
+        quiet = false;
+      }
+    }
+  }
   quietFrames_ = quiet ? quietFrames_ + block.frames : 0;
   if (quietFrames_ >= sleepFrames_) {
     asleep_.store(true, std::memory_order_relaxed);

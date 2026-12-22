@@ -38,6 +38,9 @@
 //    delay or reverb tail is never frozen mid-way, M3 review M15a), output peak ≤ −120 dBFS — and wakes on any
 //    transport command, param write, audition or wake() (a publish). So a stopped project costs one check per device
 //    block (SPEC §7.7's per-region sleep is in every image, pq/engine/image_host.h; this is the whole-engine case).
+//    BR22.F: nor while a display ON SCREEN looks at a tap that moves (EngineConfig::views, pq/core/tap_activity.h), or
+//    moved within TapActivity::kHoldSeconds: an oscillator that reaches no output is still drawn. A display that begins
+//    to look wakes it. Asked only when everything above is quiet.
 //    Off with EngineConfig::sleepAfterMs = 0 (offline renders).
 // 3. ProjectProgram::process: per image block the hook (Timeline::process: transport, automation → project params,
 //    note events), then every unit; an instrument unit's events come from slotSource(k) = the timeline's track k
@@ -71,6 +74,7 @@
 #include "pq/core/mpsc_queue.h"
 #include "pq/core/result.h"
 #include "pq/core/spsc_ring.h"
+#include "pq/core/tap_activity.h"
 #include "pq/engine/audio_block.h"
 #include "pq/engine/audio_workers.h"
 #include "pq/engine/live_input.h"
@@ -101,6 +105,8 @@ struct EngineConfig {
   // its own); live.sampleRate / maxSlots are set from the fields above.
   std::shared_ptr<LivePorts> livePorts;
   LiveInputConfig live;
+  // BR22.F: what the taps this engine's images write share (the owner makes them with it). Null: none.
+  std::shared_ptr<TapActivity> views;
   // VP.11: the MTS-ESP output the engine's MtsTables write (pq/engine/mts_tables.h; shared with the app's master and
   // every engine its link makes). Null: none (offline renders).
   std::shared_ptr<MtsOutput> mts;
@@ -393,6 +399,8 @@ private:
   bool panicNow_ = false;              // this block sends AllNotesOff to every slot
   uint64_t quietFrames_ = 0;
   uint64_t sleepFrames_ = 0;
+  uint32_t seenViews_ = 0;       // BR22.F: arrivals seen
+  uint64_t viewStill_ = 0;       // frames since a looked-at tap moved, an arrival or the last block that was not quiet
   int64_t nextTime_ = 0;  // engine time of the next block (its own count of frames: monotonic)
   EngineStats stats_;
   std::atomic<uint64_t> nonFinitePub_{0};  // SW.B4: stats_.nonFiniteBlocks, published (audio thread writes)

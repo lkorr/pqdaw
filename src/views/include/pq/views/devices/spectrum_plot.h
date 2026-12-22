@@ -35,7 +35,9 @@
 //               occupancy test so they never overlap at any width; 0 / 10 keep their rules but no label
 //   hover       the pointer's frequency (Hz / kHz), its nearest note (C3 = 261.626 Hz naming) with cents, the level
 //               under it and, while shown, the measured response there; a faint vertical line
-//   ease        45 ms per displayed frame toward the analyser's snapshot (frame-rate independent; peaks rise at once)
+//   ease        45 ms per displayed frame toward the analyser's levels (frame-rate independent; peaks rise at once).
+//               BR22.F: the levels are the feed's hops played back on the display's clock (SpectrumFeed::play), so each
+//               frame shows its own moment; the playhead's distance behind the newest hop counts toward the 45 ms.
 //
 // The plot paints into a draw list at a device-px rect, so a panel (pq/ui widgets) and a vector face (a FacePainter's
 // list) draw the same picture. It holds its feed while shown (SpectrumFeed::acquire with what the style draws) and
@@ -185,6 +187,7 @@ private:
   uint32_t acquiredWants_ = 0;
   uint64_t seq_ = 0;
   double last_ = 0.0;
+  SpectrumPlayhead head_;  // BR22.F: the moment shown
   float dbPerPx_ = 0.0f;  // BR.U: the level range over the plot's device height at the last paint (0: not painted)
   SpectrumSnapshot target_, shown_;
   SpectrumSnapshot drawn_;  // BR.U: the levels at the last change frame() reported (its arrays only)

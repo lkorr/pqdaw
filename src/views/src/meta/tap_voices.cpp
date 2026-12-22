@@ -136,8 +136,16 @@ uint64_t TapVoices::tableGeneration() const noexcept {
   return g;
 }
 
-uint64_t TapVoices::serial() const noexcept {
+void TapVoices::look() const noexcept {
   follow();
+  try {
+    if (reader_) reader_->look(nowSeconds());
+  } catch (...) {  // (the wake hook could not lock: the next look tries again)
+  }
+}
+
+uint64_t TapVoices::serial() const noexcept {
+  look();
   const bool stale = active_ && nowSeconds() - lastRecord_ > kStaleSeconds;
   return (tapSerial_ << 48) ^ written() ^ (stale ? 1ull << 47 : 0ull) ^ (tableGeneration() * 0x9E3779B97F4A7C15ull);
 }
@@ -148,7 +156,7 @@ bool TapVoices::fresh() const noexcept {
 }
 
 bool TapVoices::live() const noexcept {
-  follow();
+  look();
   const uint64_t g = tableGeneration();
   return active_ || written() != readWritten_ || g != readGen_ || nowSeconds() - lastTableChange_ < kTableLinger;
 }

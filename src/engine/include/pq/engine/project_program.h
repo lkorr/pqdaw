@@ -66,8 +66,9 @@
 // or non-silent input runs it again at once. T5.4: a unit reading clip slots (clipPlayer atoms) is quiet only in blocks
 // where none of its slots has audio (ProjectConfig::clipActive), so an audio track sleeps while no clip is under the
 // playhead and wakes in the block its clip starts. BR.C: a skipped unit's watched analysis taps (UnitImage::signalTaps)
-// get a block of zeros per block (one relaxed load per tap unwatched), as a sleeping region's probe reads 0: what it
-// would have written, so a visualiser sees the silence at once instead of waiting out its no-data hold.
+// go on at their last values (TapRing::hold; one relaxed load per tap unwatched): what it would have written — silence as
+// 0, a knob's constant as that constant (BR22.F) — so a visualiser sees it at once instead of waiting out its no-data
+// hold. BR22.F: in the block after a display began to look at a tap (ProjectConfig::views) every unit runs.
 // T1.x-silence: a unit is skipped the same way while its image reported itself dormant after the last block it ran
 // (ProcessContext::dormant: every sleepable region asleep — its reverbs' and delays' tails done —, its outputs
 // silent, nothing else in it keeping state). Every run marks the buses the unit produces silent or not from its
@@ -176,6 +177,7 @@
 #include "pq/core/epoch_reclaimer.h"
 #include "pq/core/result.h"
 #include "pq/core/spsc_ring.h"
+#include "pq/core/tap_activity.h"
 #include "pq/engine/audio_block.h"
 #include "pq/engine/image_runner.h"
 #include "pq/engine/note_events.h"
@@ -275,6 +277,8 @@ struct ProjectConfig {
   uint32_t numOut = 2;             // device channels (≤ kMaxChannels)
   uint32_t maxPendingPerUnit = 4;  // packets published but not yet current, per unit (rounded up to a power of two)
   float silenceDb = -90.0f;        // SwapMode::Auto: unit outputs at or below this are silent
+  // BR22.F: the engine's tap activity (pq/core/tap_activity.h; outlives the program). Null: none.
+  const TapActivity* views = nullptr;
   BlockHook hook;                  // per image block, before any unit: transport + project params
   // RT.2: per image block, after every unit ran (the recorder's internal sources read the buses then). RT-safe.
   struct AfterUnits {
@@ -632,6 +636,8 @@ private:
   // T6.7: the device block's inputs (audio thread) and the offset of the current image block in it.
   const float* const* blockIn_ = nullptr;
   uint32_t blockNumIn_ = 0;
+  uint32_t seenArrivals_ = 0;  // BR22.F: ProjectConfig::views
+  bool viewArrived_ = false;   // a display began to look since the last block: every unit runs
   uint32_t blockInOff_ = 0;
   uint32_t fadeFrames10ms_ = 1;
   // Audio thread.

@@ -614,6 +614,7 @@ TEST_CASE("panel host: BR.U — a Spectrum in its module panel moves every displ
   auto tap = std::make_shared<TapRing>(4, 32768, 4096);
   auto feed = std::make_shared<SpectrumFeed>(*tap, AnalysisHub::config(kSr), SpectrumFeed::Manual{});
   const doc::DeviceId engine = roles.engine;
+  feed->setWatch(true);  // as every feed the hub makes (BR22.F: an unwatched one is let go and taken again at each settle)
   ctx.setAnalysisSource([engine, tap](doc::DeviceId d) -> std::shared_ptr<TapRing> { return d == engine ? tap : nullptr; }, kSr);
   REQUIRE(ctx.analysisHub() != nullptr);
   ctx.analysisHub()->adopt(engine, tap, feed);

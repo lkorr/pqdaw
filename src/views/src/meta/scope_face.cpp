@@ -274,6 +274,7 @@ public:
     syncOptions();
     lastPaint_ = clockNow();
     probe_ = 0.0;
+    if (feed_ != nullptr) feed_->look();  // BR22.F: on screen
     if (feed_ != nullptr && !acquired_) {
       acquire();
       if (!frozen_) analyse();  // a display that just appeared draws its first frame complete

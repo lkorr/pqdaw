@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "pq/core/alloc_trap.h"
+#include "pq/core/rt_scope.h"
 #include "pq/core/tap_ring.h"
 
 using pq::TapRing;
@@ -104,4 +105,58 @@ TEST_CASE("tap ring: a concurrent reader never accepts a torn frame") {
   writer.join();
   CHECK_FALSE(bad);
   CHECK(accepted > 0);
+}
+
+TEST_CASE("BR22.F tap activity: a looked-at tap reports movement, a slow ramp too; a constant or an unlooked tap does not; "
+          "hold goes on at the last value") {
+  using pq::TapActivity;
+  using pq::TapLook;
+  auto act = std::make_shared<TapActivity>();
+  uint32_t hooks = 0;
+  act->setHook([](void* n) { ++*static_cast<uint32_t*>(n); }, &hooks);
+  TapRing tap(2, 1024, 64, act);
+  std::vector<float> a(64, 0.0f), b(64, 0.5f);
+  const float* ch[2] = {a.data(), b.data()};
+  auto write = [&] {
+    pq::RtScope rt;
+    tap.write(ch, 2, 64);
+    return act->take();
+  };
+  CHECK_FALSE(write().looked);  // no reader
+  tap.addReader();
+  CHECK(hooks == 1);
+  CHECK(act->arrivals() == 1);
+  CHECK(write().moved);  // 0 -> 0.5
+  TapActivity::Seen s = write();
+  CHECK(s.looked);
+  CHECK_FALSE(s.moved);
+  bool ramp = false;  // 1e-6 a block: unseen in one, seen in twenty
+  for (int i = 0; i < 20; ++i) {
+    for (float& x : a) x += 1e-6f;
+    ramp = write().moved || ramp;
+  }
+  CHECK(ramp);
+  for (uint32_t f = 0; f < TapLook::kLookFrames; f += 64) (void)write();
+  a[3] = 1.0f;
+  s = write();  // moving, but nobody has looked for a second
+  CHECK_FALSE(s.looked);
+  CHECK_FALSE(s.moved);
+  tap.look();
+  CHECK(write().looked);
+  {
+    pq::RtScope rt;
+    tap.hold(100);
+  }
+  float x[2] = {};
+  REQUIRE(tap.read(1, tap.written() - 2, 2, x) == 2);
+  CHECK(x[1] == 0.5f);
+  for (uint32_t i = 0; i < 64; ++i) b[i] = 0.5f + 0.001f * static_cast<float>(i);  // cut off in motion: no value stands
+  (void)write();
+  tap.hold(64);
+  REQUIRE(tap.read(1, tap.written() - 64, 2, x) == 2);
+  CHECK(x[0] == 0.0f);
+  tap.removeReader();
+  const uint64_t w = tap.written();
+  tap.hold(64);
+  CHECK(tap.written() == w);
 }

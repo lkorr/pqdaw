@@ -21,10 +21,10 @@ inline float wrapUnit(float x) noexcept {  // RT-safe: frac(x) in [0, 1) (NaN st
 
 }  // namespace
 
-VoiceTap::VoiceTap(const VoiceTapConfig& c)
+VoiceTap::VoiceTap(const VoiceTapConfig& c, std::shared_ptr<TapActivity> activity)
     : groups_(std::max(c.groups, 1u)), depth_(std::bit_ceil(std::max(c.depth, 2u))), mask_(depth_ - 1),
       stride_(std::max(c.stride, 1u)), heads_(new GroupHead[groups_]),
-      ring_(static_cast<size_t>(groups_) * depth_) {
+      ring_(static_cast<size_t>(groups_) * depth_), look_(std::move(activity)) {
   w_.laneMask.reset(new std::atomic<uint32_t>[groups_]);
   w_.pending.reset(new Pending[groups_]);
   for (uint32_t g = 0; g < groups_; ++g) {
@@ -58,12 +58,18 @@ void VoiceTap::write(uint32_t group, uint32_t lanes, const float* x, uint32_t xS
   if (!wanted() || group >= groups_ || frames == 0) return;
   Pending& p = w_.pending[group];
   const uint32_t nl = lanes == 1 ? 1u : kVoiceTapLanes;
+  TapActivity* const seen = lanes == 1 && group == 0 ? look_.watched(frames) : nullptr;
+  bool moved = seen != nullptr && seen->moving();
   uint32_t f = p.cursor;
   while (f < frames) {
     const float* s = x + static_cast<size_t>(f) * xStride;
     float* d = p.sample[p.count];
     for (uint32_t l = 0; l < nl; ++l) d[l] = wrap ? wrapUnit(s[l]) : s[l];
     for (uint32_t l = nl; l < kVoiceTapLanes; ++l) d[l] = 0.0f;
+    if (seen != nullptr && !moved && std::fabs(d[0] - at_) > TapActivity::kMoved) {
+      moved = true;
+      at_ = d[0];
+    }
     if (++p.count == kVoiceTapSamples) {
       publish(group, nl, position, increment);
       p.count = 0;
@@ -71,6 +77,7 @@ void VoiceTap::write(uint32_t group, uint32_t lanes, const float* x, uint32_t xS
     f += stride_;
   }
   p.cursor = f - frames;
+  if (seen != nullptr) seen->note(moved);
 }
 
 bool VoiceTap::read(uint32_t group, uint64_t index, VoiceTapRecord& out) const noexcept {
@@ -103,6 +110,14 @@ VoiceTapReader::VoiceTapReader(std::shared_ptr<VoiceTap> tap, uint32_t history, 
 }
 
 VoiceTapReader::~VoiceTapReader() { tap_->removeReader(); }
+
+void VoiceTapReader::look(double now) {
+  constexpr double kAwaySeconds = 0.5;
+  const bool away = now - lookedAt_ > kAwaySeconds;
+  lookedAt_ = now;
+  if (away) tap_->arrived();
+  else tap_->look();
+}
 
 void VoiceTapReader::take(const VoiceTapRecord& r, double now) {
   const uint32_t g = r.group;

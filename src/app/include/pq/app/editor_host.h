@@ -77,8 +77,10 @@
 //            · LAST FRAME: an editor closed (Window <-> Node, Off and on) leaves its last picture; the node shows it
 //              (Picture::stale: dimmed) until the reopened editor's first frame.
 //            · RATE: frames reach the faces at most 30 times a second for an editor the pointer is not on (10 when its
-//              node is drawn under a quarter of its size); uncapped while it is used. Hover moves are sent once per
-//              pump (the latest), their target window found again only when the pointer leaves it.
+//              node is drawn under a quarter of its size); uncapped while it is used. Moves are sent once per pump
+//              (the latest), hovering and (BR22.F) dragging: a press, a release or the wheel sends the move before it
+//              first, so the editor sees the same path at the display's rate. A hover's target window is found again
+//              only when the pointer leaves it.
 //
 // Main thread only, except Config::wake (any thread).
 
@@ -220,6 +222,8 @@ public:
     uint64_t rescales = 0;        // editors asked for another scale after a zoom
     uint64_t hoverMoves = 0;      // hover moves asked for / sent to an editor (coalesced: one per pump)
     uint64_t hoverSent = 0;
+    uint64_t dragMoves = 0;       // BR22.F: the same for the moves of a drag
+    uint64_t dragSent = 0;
     uint64_t hitWalks = 0;        // ... of them, the ones that walked the window tree for their target
     uint64_t framesHeld = 0;      // frame arrivals held back by the rate cap
     double lastOpenMs = 0.0;      // the last open(): the UI thread's time in it
@@ -247,6 +251,8 @@ private:
   void applyZoom(uint32_t device, Entry& e);   // the editor asked for the scale of e.wantZoom
   float scaleFor(float pxPerUnit) const noexcept;
   void flushHover(Entry& e);           // the latest hover move, sent
+  void flushMove(Entry& e);            // BR22.F: the latest move, a hover's or a drag's
+  bool deliver(Entry& e, const Pointer& p);  // one event into the editor, now
   void* deepestOf(Entry& e, void* pointInOut);  // the deepest child at a client point (POINT*), its hit tests guarded
   void dropKept(uint32_t device);      // a closed editor's last frame, freed
   double frameInterval(const Entry& e, double now) const noexcept;

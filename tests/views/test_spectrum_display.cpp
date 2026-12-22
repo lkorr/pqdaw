@@ -204,6 +204,74 @@ TEST_CASE("analysis feed: unrelated input and output (a generator) show no respo
   feed.release(kWantResponse);
 }
 
+// BR22.F (ticket 21-30-26): audio arrives in 512-frame buffers, the worker looks every 1/60 s, the display draws at 60 Hz:
+// the newest hop repeats on a third of the frames and jumps two or three hops on others. What is drawn must move by the
+// same amount every frame (here: a tone whose level rises steadily, with no display smoothing to hide a step).
+TEST_CASE("spectrum plot (BR22.F): every display frame shows its own moment of the stream, whatever the buffers and the worker do") {
+  for (const uint32_t buffer : {256u, 512u, 1024u, 2048u}) {
+    CAPTURE(buffer);
+    TapRing tap(2, 32768, 1024);
+    dsp::SpectrumConfig sc;
+    sc.attackMs = sc.releaseMs = 1.0f;
+    SpectrumFeed feed(tap, sc, SpectrumFeed::Manual{});
+    SpectrumPlot plot;
+    SpectrumPlotStyle st;
+    st.easeSeconds = 0.0f;
+    plot.setStyle(st);
+    plot.setFeed(&feed, [] {});
+    uint64_t written = 0;
+    double nextStep = 100.003;
+    std::vector<float> x(buffer);
+    std::vector<double> moves;
+    float last = 0.0f;
+    for (int f = 0; f < 180; ++f) {
+      const double now = 100.0 + f / 60.0;
+      for (double t = now - 1.0 / 60.0; t < now; t += 0.0005) {  // the audio callbacks and the worker, in time order
+        while (static_cast<double>(written + buffer) / 48000.0 <= t - 99.9) {
+          for (uint32_t i = 0; i < buffer; ++i, ++written) {
+            const double s = static_cast<double>(written) / 48000.0;
+            x[i] = static_cast<float>(std::pow(10.0, (-60.0 + 12.0 * s) / 20.0) * std::sin(6.283185307179586 * 3000.0 * s));
+          }
+          const float* ch[2] = {x.data(), x.data()};
+          tap.write(ch, 2, buffer);
+        }
+        if (t >= nextStep) {
+          feed.step(t);
+          nextStep += 0.0173;
+        }
+      }
+      plot.frame(now, true);
+      const float at = plot.levelAt(3000.0f);
+      if (f > 90) moves.push_back(at - last);
+      last = at;
+    }
+    double mean = 0.0;
+    for (const double m : moves) mean += m / static_cast<double>(moves.size());
+    CHECK(mean == doctest::Approx(12.0 / 60.0).epsilon(0.05));  // the stream's own pace
+    const auto [lo, hi] = std::minmax_element(moves.begin(), moves.end());
+    CHECK(*lo > 0.6 * mean);
+    CHECK(*hi < 1.4 * mean);
+  }
+}
+
+TEST_CASE("spectrum playhead (BR22.F): stops on the newest hop, never goes back, catches up after a stall") {
+  SpectrumPlayhead h;
+  double t = h.advance(1.0, 5.0);
+  CHECK(t == 5.0);
+  double now = 1.0;
+  for (int i = 0; i < 30; ++i) CHECK(h.advance(now += 1.0 / 60.0, 5.0) == 5.0);
+  double before = 5.0;
+  for (int i = 0; i < 60; ++i) {
+    const double at = h.advance(now += 1.0 / 60.0, 5.0 + (i + 1) / 60.0);
+    CHECK(at >= before);
+    CHECK(at <= 5.0 + (i + 1) / 60.0);
+    before = at;
+  }
+  CHECK(h.advance(now += 1.0 / 60.0, 9.0) == doctest::Approx(9.0 - h.delay()));  // seconds behind: at once
+  for (int i = 0; i < 12; ++i) t = h.advance(now += 1.0 / 60.0, 9.0);
+  CHECK(t == 9.0);  // no more hops: the last one is reached
+}
+
 TEST_CASE("analysis hub: one watched feed per device tap; a new tap supersedes; no tap, no feed") {
   auto tapA = std::make_shared<TapRing>(4, 16384, 1024);
   std::shared_ptr<TapRing> current = tapA;
