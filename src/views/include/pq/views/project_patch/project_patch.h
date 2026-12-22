@@ -457,6 +457,10 @@ struct Band {
   // band (its circuit collapsed) keeps its title strip and its lane.
   float laneY = 0, laneH = 0;
   bool folded = false;
+  // CI.1 (ticket 2026-12-21_17-45-35): a folded band reads as an arrangement track: no title strip and no ruler of its own
+  // — its lane, and right of it, over its whole height, its HEADER in the track's colour (world x; 0, 0: not folded).
+  // Folded neighbours sit kFoldedGap apart.
+  float headX0 = 0, headX1 = 0;
   // TL.2: the automation sub-lanes shown under its lane (LayoutOptions::subLanes): their total height (world units), from
   // laneY + laneH down. A folded band keeps them.
   float subH = 0;
@@ -488,6 +492,9 @@ inline constexpr float kIndent = 24.0f;     // per group level
 inline constexpr float kTitle = 20.0f;      // band title strip (name), above the nodes
 inline constexpr float kBandPad = 12.0f;    // under the nodes
 inline constexpr float kBandGap = 12.0f;    // between bands
+// CI.1: a folded band's header right of its lane (the arrangement's track header), its gap from the lane, the gap between
+// two folded bands and the height of a folded band without a lane.
+inline constexpr float kFoldedHeadW = 300.0f, kFoldedHeadGap = 2.0f, kFoldedGap = 2.0f, kFoldedBare = 72.0f;
 inline constexpr float kNodeGap = 40.0f;    // between chain nodes
 inline constexpr float kFreeRowGap = 20.0f;  // TX.patching: between the chain and the free devices' row under it
 inline constexpr float kBusGap = 56.0f;     // before a summing node (room for its bus)
@@ -686,10 +693,10 @@ struct LaneRect {
 inline LaneRect laneStrip(const ProjectPatch& pp, const Band& b) noexcept { return {pp.laneX0, b.laneY, pp.laneX1, b.laneY + b.laneH}; }
 // TL.4: its compact scrub ruler along its top, and its body under it (the clip row: what the lane editor edits).
 inline LaneRect laneRuler(const ProjectPatch& pp, const Band& b) noexcept {
-  return {pp.laneX0, b.laneY, pp.laneX1, b.laneY + std::min(b.laneH, metrics::kLaneRulerH)};
+  return {pp.laneX0, b.laneY, pp.laneX1, b.laneY + (b.folded ? 0.0f : std::min(b.laneH, metrics::kLaneRulerH))};  // CI.1: folded: none
 }
 inline LaneRect laneBody(const ProjectPatch& pp, const Band& b) noexcept {
-  return {pp.laneX0, b.laneY + std::min(b.laneH, metrics::kLaneRulerH), pp.laneX1, b.laneY + b.laneH};
+  return {pp.laneX0, b.laneY + (b.folded ? 0.0f : std::min(b.laneH, metrics::kLaneRulerH)), pp.laneX1, b.laneY + b.laneH};
 }
 // Whether a band's lane has a clip row (a MIDI or an audio track; group / return / master lanes hold automation only).
 inline bool hasClipRow(const Band& b) noexcept { return b.kind == doc::TrackKind::Midi || b.kind == doc::TrackKind::Audio; }
@@ -699,7 +706,13 @@ inline LaneRect subLanesBody(const ProjectPatch& pp, const Band& b) noexcept {
 }
 // The space a band's lane takes at its bottom (with its gaps; TL.2: and its automation sub-lanes under it).
 inline float laneBlock(const Band& b) noexcept {
-  return b.laneH > 0.0f ? metrics::kLaneGapAbove + b.laneH + b.subH + metrics::kLaneGapBelow : 0.0f;
+  if (!(b.laneH > 0.0f)) return 0.0f;
+  return b.folded ? b.laneH + b.subH : metrics::kLaneGapAbove + b.laneH + b.subH + metrics::kLaneGapBelow;  // CI.1
+}
+// CI.1: where band `b`'s title is (its name, fold triangle, automation toggle; a drag there moves the band): the strip
+// along its top, or its header right of the lane when folded.
+inline LaneRect bandTitleRect(const Band& b) noexcept {
+  return b.folded && b.headX1 > b.headX0 ? LaneRect{b.headX0, b.y, b.headX1, b.y + b.h} : LaneRect{b.x0 - 8.0f, b.y, b.x1, b.y + metrics::kTitle};
 }
 // TL.1: a MIDI lane's PORT CHIPS over the left end of its top edge, one per output of its lane node in order (its notes,
 // then doc::kNoteOutputs: Hz, gate, velocity): a cable drawn up from one is of that output. World units.
@@ -708,7 +721,7 @@ inline constexpr float kLaneChipH = 12.0f, kLaneChipGap = 2.0f, kLaneChipLeft = 
 inline constexpr float lanePortChipW(size_t port) noexcept { return 7.0f * static_cast<float>(kLanePortLabels[port].size()) + 10.0f; }
 // Chip `port` of band `b`'s lane (empty: not a MIDI lane, no such output, the lane too narrow for it).
 inline LaneRect lanePortChip(const ProjectPatch& pp, const Band& b, size_t port) noexcept {
-  if (b.kind != doc::TrackKind::Midi || b.laneH <= 0.0f || port >= std::size(kLanePortLabels)) return {};
+  if (b.kind != doc::TrackKind::Midi || b.laneH <= 0.0f || b.folded || port >= std::size(kLanePortLabels)) return {};
   float x = pp.laneX0 + kLaneChipLeft;
   for (size_t i = 0; i < port; ++i) x += lanePortChipW(i) + kLaneChipGap;
   if (x + lanePortChipW(port) > pp.laneX1) return {};

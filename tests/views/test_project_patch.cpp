@@ -993,7 +993,7 @@ TEST_CASE("project patch (TX.pan-laws): the mixer face's pan law tag — a click
   CHECK(m->items()[0].label == "Pan Law");
 }
 
-TEST_CASE("project patch: Ctrl+Alt+P morphs from the arrangement (lanes keep their place) and back") {
+TEST_CASE("project patch: Ctrl+W morphs from the arrangement (lanes keep their place) and back") {
   Ui u;
   ArrangementView& arr = u.arrangement();
   u.d.step();
@@ -1003,7 +1003,7 @@ TEST_CASE("project patch: Ctrl+Alt+P morphs from the arrangement (lanes keep the
   std::vector<std::pair<doc::TrackId, IRect>> lanes;
   for (size_t i = 0; i < arr.rows().size(); ++i) lanes.emplace_back(arr.rows()[i].id, arr.rowLaneRect(static_cast<int32_t>(i)));
   REQUIRE(lanes.size() >= 3);
-  CHECK(u.d.press("Ctrl+Alt+P") == KeyResult::Action);
+  CHECK(u.d.press("Ctrl+W") == KeyResult::Action);
   ProjectPatchView& v = u.view();
   CHECK(v.shown());
   CHECK(v.morphing());
@@ -1045,7 +1045,7 @@ TEST_CASE("project patch: Ctrl+Alt+P morphs from the arrangement (lanes keep the
   u.d.advance(1.0);
   CHECK(u.d.framesDrawn() == f1);
   // And back.
-  CHECK(u.d.press("Ctrl+Alt+P") == KeyResult::Action);
+  CHECK(u.d.press("Ctrl+W") == KeyResult::Action);
   CHECK(v.morphing());
   u.d.advance(ProjectPatchView::kMorphSeconds * 2.0);
   CHECK_FALSE(v.morphing());
@@ -1068,7 +1068,7 @@ TEST_CASE("project patch: Ctrl+Alt+P morphs from the arrangement (lanes keep the
   for (size_t i = 0; i < arr.rows().size() && firstShown < 0; ++i)
     if (arr.rowLaneRect(static_cast<int32_t>(i)).bottom() > vp.y) firstShown = static_cast<int32_t>(i);
   REQUIRE(firstShown >= 1);
-  CHECK(u.d.press("Ctrl+Alt+P") == KeyResult::Action);
+  CHECK(u.d.press("Ctrl+W") == KeyResult::Action);
   u.d.advance(ProjectPatchView::kMorphSeconds * 2.0);
   REQUIRE(v.shown());
   {
@@ -1951,7 +1951,7 @@ TEST_CASE("project patch (SW-A-10): Ctrl+Z during the morph ends it; the new mod
   REQUIRE(e.ok());
   REQUIRE(u.ctx.store().dispatch(e->command).ok());
   u.d.step();
-  CHECK(u.d.press("Ctrl+Alt+P") == KeyResult::Action);
+  CHECK(u.d.press("Ctrl+W") == KeyResult::Action);
   ProjectPatchView& v = u.view();
   REQUIRE(v.morphing());
   u.d.advance(ProjectPatchView::kMorphSeconds * 0.3);
@@ -1968,7 +1968,7 @@ TEST_CASE("project patch (SW-A-10): Ctrl+Z during the morph ends it; the new mod
   // The way back: the same.
   REQUIRE(u.ctx.redo());
   u.d.step();
-  CHECK(u.d.press("Ctrl+Alt+P") == KeyResult::Action);
+  CHECK(u.d.press("Ctrl+W") == KeyResult::Action);
   REQUIRE(v.morphing());
   u.d.advance(ProjectPatchView::kMorphSeconds * 0.3);
   (void)u.d.press("Ctrl+Z");
@@ -2431,8 +2431,8 @@ TEST_CASE("lanes (TL.1): a lane's bottom edge resizes it; the fold triangle coll
     REQUIRE_MESSAGE(back.ok(), (back.ok() ? "" : back.error().message));
     CHECK(back->view.patchNudges.at(keysId.value).laneH == v.patch().bands[keys].laneH);
   }
-  // The fold triangle: Keys' blocks are hidden (not in the scene's drawn nodes, not hit), its band is its title strip and
-  // its lane; its lane still shows its clips; the bands under it move up.
+  // The fold triangle: Keys' blocks are hidden (not in the scene's drawn nodes, not hit), its band is its lane alone (CI.1:
+  // with its header right of it); its lane still shows its clips; the bands under it move up.
   const uint32_t pad = v.patch().bandOf(u.track("Pad").id);
   const float padY = v.patch().bands[pad].y;
   const LaneRect fr = ProjectCanvas::foldButtonRect(v.patch().bands[keys]);
@@ -2443,7 +2443,9 @@ TEST_CASE("lanes (TL.1): a lane's bottom edge resizes it; the fold triangle coll
   const Band& kb = v.patch().bands[keys];
   CHECK(kb.folded);
   CHECK(v.bandFolded(keysId));
-  CHECK(kb.h == doctest::Approx(metrics::kTitle + laneBlock(kb)));
+  CHECK(kb.h == doctest::Approx(laneBlock(kb)));
+  CHECK(laneBlock(kb) == doctest::Approx(kb.laneH + kb.subH));
+  CHECK(kb.headX0 >= v.patch().laneX1);
   CHECK(v.patch().bands[v.patch().bandOf(u.track("Pad").id)].y < padY);
   for (const uint32_t n : kb.devices) {
     CHECK(v.patch().nodes[n].folded);
@@ -2588,7 +2590,7 @@ TEST_CASE("project patch: 64 tracks — full-project paint < 2 ms from tiles, a 
   // The morph back and forth: every frame within a 144 Hz period.
   v.setShown(false, false);
   u.d.advance(0.1);
-  CHECK(u.d.press("Ctrl+Alt+P") == KeyResult::Action);
+  CHECK(u.d.press("Ctrl+W") == KeyResult::Action);
   std::vector<double> mf;
   while (v.morphing()) {
     const auto t0 = std::chrono::steady_clock::now();

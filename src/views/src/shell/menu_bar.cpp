@@ -291,7 +291,18 @@ std::vector<MenuItem> MenuBar::items(int32_t i) const {
       break;
     case 3:  // View
       v.push_back(act("Arrangement / Mixer", "view.toggleMixer"));
-      v.push_back(act("Arrangement / Project Patch", "view.togglePatch"));  // T4.13
+      v.push_back(act("Circuit", "view.togglePatch"));  // T4.13
+      {  // CI.1: where that shows it
+        std::vector<MenuItem> modes;
+        for (size_t m = 0; m < kCircuitModes; ++m)
+          modes.push_back(check(MenuItem::item(kCircuitModeNames[m], [c = &ctx_, m] {
+                                  ViewPrefs p = c->viewPrefs();
+                                  p.circuitMode = static_cast<CircuitMode>(m);
+                                  c->setViewPrefs(p);
+                                }),
+                                ctx_.viewPrefs().circuitMode == static_cast<CircuitMode>(m)));
+        v.push_back(MenuItem::sub("Circuit Opens", std::move(modes)));
+      }
       v.push_back(act("Track Circuit", "view.trackCircuit"));  // T5.x-circuit-chain
       v.push_back(check(act("Detail View", "view.toggleDetail"), ctx_.detailVisible()));
       v.push_back(act("Clip / Device View", "view.toggleClipDevice"));

@@ -90,7 +90,7 @@
 //   │         │   Circuit                   [In place][Floating]                 │
 //
 // PR.1: Windows → Clip Editor is ViewPrefs::floatingClipEditor (pq/views/piano_roll/clip_window.h); CW.1: Circuit is
-// ViewPrefs::floatingCircuit (pq/views/project_patch/circuit_window.h).
+// ViewPrefs::circuitMode (pq/views/project_patch/circuit_window.h).
 // TH.1: Look → Theme is ViewPrefs::theme (a pq/ui/theme.h preset id); the host applies it (ViewContext::setThemeApplier).
 // BR20.E: the rows under it choose the theme's parts on their own (ViewPrefs::themeParts, pq/ui/theme_parts.h): Palette
 // (the colours of a preset), Knobs, Cables, Group Frames, Background (TH.2 style flags) and Extras (TH.3: chip plates,
@@ -468,7 +468,7 @@ public:
   // PR.1: the Display tab's Clip Editor cells: 0 Docked, 1 Floating (null without a context).
   ui::Toggle* clipEditorCell(size_t i) const noexcept { return i < 2 ? clipEditor_[i] : nullptr; }
   // CW.1: the Circuit cells: 0 In place, 1 Floating (null without a context).
-  ui::Toggle* circuitCell(size_t i) const noexcept { return i < 2 ? circuit_[i] : nullptr; }
+  ui::Toggle* circuitCell(size_t i) const noexcept { return i < kCircuitModes ? circuit_[i] : nullptr; }
   // TH.1: the Display tab's Theme chooser (themePresets order; null without a context).
   ui::Dropdown* themeChooser() const noexcept { return theme_; }
   // BR20.E: the parts: Palette (themePresets order), a style part's chooser (Knob, Cable, Frame, Background: its values
@@ -565,7 +565,7 @@ private:
   ui::Widget* displayPage_ = nullptr;
   ui::Toggle* readoutRate_[2] = {nullptr, nullptr};
   ui::Toggle* clipEditor_[2] = {nullptr, nullptr};  // PR.1
-  ui::Toggle* circuit_[2] = {nullptr, nullptr};     // CW.1
+  ui::Toggle* circuit_[kCircuitModes] = {};         // CW.1, CI.1
   ui::Dropdown* theme_ = nullptr;  // TH.1
   ui::Dropdown* palette_ = nullptr;  // BR20.E
   std::array<ui::Dropdown*, ui::kThemeStyleParts> styleChooser_{};

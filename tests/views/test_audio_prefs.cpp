@@ -524,7 +524,7 @@ TEST_CASE("prefs (PR.1): the Display tab's Clip Editor cells switch Docked / Flo
   REQUIRE_FALSE(r.empty());
   p.d.click({static_cast<float>(r.x + r.w / 2), static_cast<float>(r.y + r.h / 2)});
   p.d.step();
-  CHECK(p.ctx.viewPrefs().floatingCircuit);
+  CHECK(p.ctx.viewPrefs().circuitMode == CircuitMode::Floating);
   CHECK(w.circuitCell(1)->on());
   CHECK_FALSE(w.circuitCell(0)->on());
 }

@@ -4,6 +4,7 @@ set(PQ_VIEWS_PROJECT_PATCH_SOURCES
   src/project_patch/scene.cpp
   src/project_patch/view.cpp
   src/project_patch/circuit_window.cpp  # CW.1: the floating circuit window (setting In place / Floating, shared selection, tether)
+  src/project_patch/inline_circuit.cpp  # CI.1: the clicked device's circuit in its frame / under its track's row
   src/project_patch/canvas.cpp
   src/project_patch/root.cpp  # MX.18: unbounded zoom into nested circuit areas (the view roots itself in the interior it is inside)
   src/project_patch/panels.cpp  # TX.panel-faces: closed stock devices as their Device-view panels

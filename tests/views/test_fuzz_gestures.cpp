@@ -65,7 +65,7 @@ constexpr const char* kKeys[] = {
     "Tab", "Shift+Tab", "Escape", "Escape", "Delete", "Backspace", "Ctrl+Z", "Ctrl+Z", "Ctrl+Shift+Z", "Ctrl+Y",
     "Ctrl+D", "Ctrl+G", "Ctrl+Shift+G", "Ctrl+A", "Ctrl+C", "Ctrl+X", "Ctrl+V", "Ctrl+E", "Ctrl+J", "Ctrl+L",
     "Ctrl+R", "Ctrl+I", "Ctrl+U", "Ctrl+Q", "Ctrl+Space", "Ctrl+Shift+M", "Ctrl+Shift+D", "Ctrl+Shift+Delete",
-    "Ctrl+Alt+M", "Ctrl+Alt+P", "Ctrl+Alt+P", "Ctrl+Alt+L", "Ctrl+Alt+C", "Ctrl+Alt+B", "Ctrl+Shift+T", "Ctrl+T",
+    "Ctrl+Alt+M", "Ctrl+W", "Ctrl+W", "Ctrl+Alt+L", "Ctrl+Alt+C", "Ctrl+Alt+B", "Ctrl+Shift+T", "Ctrl+T",
     "Ctrl+Alt+T", "Ctrl+1", "Ctrl+2", "Ctrl+3", "Ctrl+4", "B", "A", "G", "R", "J", "0", "Z", "X", "=", "-",
     "Up", "Down", "Left", "Right", "Shift+Up", "Shift+Down", "Shift+Left", "Shift+Right", "Alt+Up", "Alt+Left",
     "Home", "End", "Enter", "Space", "F2", "Ctrl+F", "Ctrl+Shift+W", "Ctrl+K"};
@@ -332,17 +332,17 @@ TEST_CASE("SW.B2: Escape closes a popover whose focus a view toggle took; the fl
   CHECK(ui.shell->overlay().openCount() == 0);
 }
 
-// SW.B2 (found by the fuzz, seed 1013): the project patch's morph (Ctrl+Alt+P) ending 0.36 s later put the focus on its
+// SW.B2 (found by the fuzz, seed 1013): the project patch's morph (Ctrl+W) ending 0.36 s later put the focus on its
 // canvas even when a menu had opened meanwhile — the canvas then took every Escape and the menu stayed open.
 TEST_CASE("SW.B2: a popup opened during the patch view's morph keeps the focus when the morph ends") {
   for (const bool in : {true, false}) {
     INFO((in ? "into the patch view" : "back to the arrangement"));
     Ui ui;
     if (!in) {
-      REQUIRE(ui.d.press("Ctrl+Alt+P") == KeyResult::Action);
+      REQUIRE(ui.d.press("Ctrl+W") == KeyResult::Action);
       ui.d.advance(1.0);
     }
-    REQUIRE(ui.d.press("Ctrl+Alt+P") == KeyResult::Action);  // the morph starts
+    REQUIRE(ui.d.press("Ctrl+W") == KeyResult::Action);  // the morph starts
     ui.d.advance(0.05);
     REQUIRE(ui.d.press("Ctrl+Shift+W") == KeyResult::Action);  // a popover that takes the focus, mid-morph
     ui.d.step();

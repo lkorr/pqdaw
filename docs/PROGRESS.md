@@ -3374,3 +3374,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: -Affected -Slow, check: whole build links; 40/43 entries pass (app, library re-run alone; idle_shell run directly, level with a build without BS.1). The other 3 fail without BS.1's involvement: math_corpus + meta_math use `pi` (removed by BR21.C), playback_s3 TD.1 expects 2 jacks, finds 3 (same failure on acde3b8f).
 - Perf: build: objects 9.3 → 1.3 GB, 480 files' logged compile time 9064 → 4956 s (both on a loaded machine); sample_drop.cpp 124 → 9 CPU-s. Runtime: a Command copy / move is now a call, UI thread only; audio thread untouched.
 - Notes: next for build speed: split view_context.h / edit_ops.h / project_link.h. Merge causes one large rebuild per worktree.
+
+## 2026-12-21 · CI.1 · task/CI-inline-circuit
+- Did: circuit key Ctrl+W; `ViewPrefs::circuitMode` In place / Floating / In device / In track (View > Circuit Opens, Preferences > Display); InlineCircuits (a scoped ProjectPatchView in the device's frame or under its track's row, several at once); the popup opens on the selected track with the others folded; folded bands = lane + header on the right.
+- Verified: pq_tests_views default tier 1661 cases, pq_tests_app default tier (check): all pass; 64-track, TX.resize and EQ.4 timing checks failed only while the parts ran in parallel, pass alone. New real-dispatch tests: tests/views/test_inline_circuit.cpp. Goldens: +circuit-in-device, +circuit-in-track; moved circuit-window(-ribbon-silicon), display-prefs, theme-cream-board-display-prefs.
+- Perf: nothing runs while no circuit is open; an open one is one embedded canvas like a mini circuit. Audio thread untouched.
+- Notes: not checked live. In track falls back to In device for returns / master (pinned rows).

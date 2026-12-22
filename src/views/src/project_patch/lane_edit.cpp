@@ -704,7 +704,7 @@ std::optional<ProjectPatchView::AutomationWire> ProjectPatchView::automationWire
   bool box = false;
   if (n.folded && n.band < patch_.bands.size()) {
     const ProjectCanvas::WorldRect bn = c.bandNow(n.band);
-    w.centre = c.toDevice({std::clamp(n.x + 0.5f * n.w, bn.x0, bn.x1), bn.y0 + metrics::kTitle});
+    w.centre = c.toDevice({patch_.bands[n.band].headX0 + (bn.x0 - patch_.bands[n.band].x0), bn.y0 + 0.5f * metrics::kTitle});  // CI.1: its header
   } else {
     std::optional<graph::Point2> at;
     float r = 0.0f;

@@ -825,7 +825,7 @@ TEST_CASE("lane edit (TL.2): a press on a band's control shows its sub-lane (mix
     const Band& kb = v.patch().bands[v.patch().bandOf(keys)];
     CHECK(kb.folded);
     CHECK(kb.subH > 0.0f);
-    CHECK(kb.h == doctest::Approx(metrics::kTitle + laneBlock(kb)));
+    CHECK(kb.h == doctest::Approx(laneBlock(kb)));  // CI.1: no title strip, its header is right of the lane
     bool any = false;
     for (const ProjectPatchView::SubLane& sl : v.subLanes()) any = any || sl.band == v.patch().bandOf(keys);
     CHECK(any);

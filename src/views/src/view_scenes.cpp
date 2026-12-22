@@ -56,6 +56,7 @@
 #include "pq/views/mos_wheel/mos_wheel.h"
 #include "pq/views/plugin_editors.h"
 #include "pq/views/prefs/audio_prefs.h"
+#include "pq/views/project_patch/inline_circuit.h"
 #include "pq/views/project_patch/project_patch_view.h"
 #include "common/groove_circle.h"
 #include "project_patch/internal.h"
@@ -573,7 +574,7 @@ Status setupCircuitWindow(Shell& shell) {
   if (ctx.deviceLibrary() == nullptr) return Error{ErrorCode::NotFound, "circuit-window: no device library", {}};
   if (Status s = project_patch::buildSketchProject(ctx.store()); !s) return s;
   ViewPrefs p = ctx.viewPrefs();
-  p.floatingCircuit = true;
+  p.circuitMode = CircuitMode::Floating;
   p.circuitWindowX = 470.0f, p.circuitWindowY = 150.0f, p.circuitWindowW = 780.0f, p.circuitWindowH = 520.0f;
   ctx.setViewPrefs(p);
   project_patch::ProjectPatchView* v = findProjectPatch(shell);
@@ -581,13 +582,36 @@ Status setupCircuitWindow(Shell& shell) {
   const doc::Track* keys = namedTrack(*ctx.doc(), "Keys");
   if (v == nullptr || a == nullptr || keys == nullptr) return Error{ErrorCode::NotFound, "circuit-window: no view / Keys", {}};
   shell.tree().layoutNow();
-  v->setShown(true, false);
-  closeModules(*v);
-  shell.tree().layoutNow();
   a->selectTrack(keys->id);
+  v->setShown(true, false);  // CI.1: it opens on Keys, the other tracks minimised
+  shell.tree().layoutNow();
+  closeModules(*v);
+  v->focusBand(keys->id, false);
   shell.tree().layoutNow();
   return Ok{};
 }
+
+// CI.1: the sketch project with the Keys instrument's circuit built into the normal views.
+Status setupInlineCircuit(Shell& shell, CircuitMode mode) {
+  ViewContext& ctx = shell.context();
+  if (ctx.deviceLibrary() == nullptr) return Error{ErrorCode::NotFound, "inline-circuit: no device library", {}};
+  if (Status s = project_patch::buildSketchProject(ctx.store()); !s) return s;
+  ViewPrefs p = ctx.viewPrefs();
+  p.circuitMode = mode;
+  ctx.setViewPrefs(p);
+  ArrangementView* a = arrangementOf(shell);
+  InlineCircuits* in = inlineCircuits(shell);
+  const doc::Track* keys = namedTrack(*ctx.doc(), "Keys");
+  if (a == nullptr || in == nullptr || keys == nullptr) return Error{ErrorCode::NotFound, "inline-circuit: no view / Keys", {}};
+  a->selectTrack(keys->id);
+  shell.tree().layoutNow();
+  in->toggle();
+  shell.tree().layoutNow();
+  if (!in->isOpen(in->target())) return Error{ErrorCode::Unknown, "inline-circuit: did not open", {}};
+  return Ok{};
+}
+Status setupCircuitInDevice(Shell& shell) { return setupInlineCircuit(shell, CircuitMode::DeviceStrip); }
+Status setupCircuitInTrack(Shell& shell) { return setupInlineCircuit(shell, CircuitMode::TrackRow); }
 
 Status setupClipWindowArrangement(Shell& shell) { return setupClipWindow(shell, false, false); }
 Status setupClipWindowOffscreen(Shell& shell) { return setupClipWindow(shell, false, true); }
@@ -5324,6 +5348,8 @@ constexpr SceneEntry kScenes[] = {
     {"pianoroll-hover", 1280, 800, setupPianoRollHover},      // T4.16b: --project tests/views/fixtures/pianoroll-12edo
     {"arrangement-audio", 1280, 800, setupArrangementAudio},  // T5.6: --project tests/views/fixtures/audio
     {"circuit-window", 1280, 800, setupCircuitWindow},                 // CW.1: the circuit floating beside the arrangement
+    {"circuit-in-device", 1600, 900, setupCircuitInDevice},            // CI.1: a device's circuit in its frame
+    {"circuit-in-track", 1600, 900, setupCircuitInTrack},              // CI.1: … under its track's row
     {"clip-window", 1280, 800, setupClipWindowArrangement},            // PR.1 / PR.2: the floating clip editor, tethered
     {"clip-window-offscreen", 1280, 800, setupClipWindowOffscreen},    // PR.2: the clip left of the lanes (an arrow)
     {"clip-window-patch", 1280, 800, setupClipWindowPatch},            // PR.2: tethered to the clip's project-patch lane

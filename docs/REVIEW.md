@@ -4655,3 +4655,14 @@ stripes), and the Display tab golden with the new rows. Not checked live.
   cable onto it from any earlier block's output; that also switches Sidechain On (one undo step).
 - Goldens moved for the jack only: compressor-panel(-open), envelope-follower-panel, phaser-panel(-flanger, -doubler,
   -open, -lit), auto-filter-panel(-open). Not checked in the live app.
+
+## 2026-12-21 · CI.1 👁 The circuit inside the normal views (experiment: four modes to compare)
+- **Ctrl+W** opens and closes the circuit (was Ctrl+Alt+P). View > Circuit Opens (or Preferences > Display > Windows >
+  Circuit) picks where: In place, Floating, **In device**, **In track**.
+- In device: the selected device's frame grows with its circuit (beside its panel; under it when the circuit is wide) and
+  the Device view gets taller; closing gives the old height back. In track: the circuit opens under the track's row;
+  drag its bottom edge for height, × closes. Both show only the selected device, and several can be open.
+- Floating opens on the selected track with every other track minimised.
+- Minimised tracks in the circuit view are now a lane with the coloured header on its right, no bars between lanes.
+- Goldens: new circuit-in-device, circuit-in-track; moved circuit-window(-ribbon-silicon), display-prefs,
+  theme-cream-board-display-prefs. Not checked in the live app.

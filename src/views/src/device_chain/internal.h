@@ -186,6 +186,14 @@ struct DeviceChainView::Impl {
   bool chainAuto = false;  // a rack chain's volume / pan lane on the shown track
   // TX.groups: a group panel's width (logical px) after its right edge was dragged, by group id (this session).
   std::map<uint32_t, float> groupWidths;
+  // CI.1: the groups whose circuit is open in their frame: its size (logical px, fixed when it opened so an edit in it
+  // does not resize the frame under the pointer; w follows a drag of the frame's right edge). 0: not measured yet.
+  struct OpenCircuit {
+    float w = 0.0f, h = 0.0f;  // of the circuit itself
+    bool under = false;        // under the panel instead of right of it
+  };
+  std::map<uint32_t, OpenCircuit> circuits;
+  bool heightRaised = false;  // the detail area stands taller than the user's height for an open circuit
   // TX.free-rack: the free-device rack over the chain (free_rack.cpp), and a block of it dragged over the chain (the
   // drop marker shows where it lands; `drop` holds it).
   device_chain::FreeRackPanel* freeRack = nullptr;
@@ -245,6 +253,9 @@ public:
   // frames inside a rack): their controls are the view's drop targets, LEDs, rings and map targets.
   virtual void hosts(std::vector<panel::PanelHost*>& out) const;
   virtual bool isRack() const noexcept { return false; }
+  // CI.1: shows / drops the circuit beside its panel (Impl::circuits holds which are open); false: it has none to show.
+  virtual bool showCircuit(bool /*on*/) { return false; }
+  virtual project_patch::ProjectPatchView* circuitView() const noexcept { return nullptr; }
   // Adds itself (and what it shows inside: a rack's frames) to `all`.
   virtual void collect(std::map<uint32_t, FrameBase*>& all) { all[id_.value] = this; }
   // T4.16c: itself, then (a rack) the frames of the chain it shows, in display order (left → right): the order Left /

@@ -25,7 +25,7 @@
 //   ShellSlot::Browser       main/body/top/browser              M5 (hidden: ViewContext::browserVisible)
 //   ShellSlot::Tunings       main/body/top/tunings              T3.19's Tunings panel (hidden: ViewContext::tuningsVisible)
 //   ShellSlot::Cables        cables (the root, over main)       T4.7's cable layer (not hittable: the pointer passes)
-//   ShellSlot::Patch         main/body/top/track-area/patch     T4.13's project patch view (hidden until Ctrl+Alt+P)
+//   ShellSlot::Patch         main/body/top/track-area/patch     T4.13's project patch view (hidden until Ctrl+W)
 // Views install themselves in installDefaultContent() (src/views/src/shell/default_content.cpp; one call per view)
 // so the shell itself does not change as views arrive.
 //

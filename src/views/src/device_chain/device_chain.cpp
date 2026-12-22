@@ -1627,6 +1627,39 @@ bool DeviceChainView::moveDevice(doc::DeviceId device, uint32_t index) {
   return impl_->run(doc::ops::moveOnPath(*ctx_.doc(), ctx_.store().ids(), ctx_.deviceLibrary(), device, track_, index));
 }
 
+// ---- CI.1: a device's circuit open in its frame -------------------------------------------------------------------------
+
+bool DeviceChainView::circuitOpen(doc::DeviceId device) const noexcept { return impl_->circuits.count(device.value) != 0; }
+
+bool DeviceChainView::circuitShown() const noexcept {
+  return std::any_of(impl_->circuits.begin(), impl_->circuits.end(), [&](const auto& c) { return impl_->all.count(c.first) != 0; });
+}
+
+project_patch::ProjectPatchView* DeviceChainView::circuitOf(doc::DeviceId device) const noexcept {
+  const FrameBase* f = impl_->frameOf(device);
+  return f != nullptr ? f->circuitView() : nullptr;
+}
+
+bool DeviceChainView::setCircuitOpen(doc::DeviceId device, bool open) {
+  if (circuitOpen(device) == open) return true;
+  FrameBase* f = impl_->frameOf(device);
+  if (open) {
+    if (f == nullptr || !f->showCircuit(true)) return false;
+  } else {
+    impl_->circuits.erase(device.value);
+    if (f != nullptr) (void)f->showCircuit(false);
+  }
+  impl_->content->invalidateLayout();
+  requestFit(true);
+  return true;
+}
+
+void DeviceChainView::closeCircuits() {
+  std::vector<uint32_t> ids;
+  for (const auto& [id, o] : impl_->circuits) ids.push_back(id);
+  for (const uint32_t id : ids) (void)setCircuitOpen(doc::DeviceId{id}, false);
+}
+
 bool DeviceChainView::openInCircuitView(doc::DeviceId device) {
   return ctx_.openProjectCircuit({}, device);  // T5.x-one-circuit: the project patch view, framed on it
 }
@@ -1816,17 +1849,28 @@ DeviceChainView& installDeviceChain(Shell& shell) {
       prefs.deviceViewHeight = body->position();
       ctx.setViewPrefs(prefs);
     };
-    p->onRackHeight = [&ctx, body, keepUser](float dy) {  // (TX.free-rack: the chain keeps its height)
+    p->onRackHeight = [&ctx, body, keepUser, p](float dy) {  // (TX.free-rack: the chain keeps its height)
       body->setPosition(body->position() + dy);
-      if (ctx.viewPrefs().deviceViewHeight > 0.0f) keepUser();
+      if (!(ctx.viewPrefs().deviceViewHeight > 0.0f)) return;
+      if (!p->circuitShown()) return keepUser();
+      ViewPrefs prefs = ctx.viewPrefs();  // CI.1: raised for a circuit: the user's own height moves by as much
+      prefs.deviceViewHeight = std::max(1.0f, prefs.deviceViewHeight + dy);
+      ctx.setViewPrefs(prefs);
     };
-    p->onFitHeight = [body, rackExtra](float dy) {
-      const float lo = kDetailHeight + rackExtra();
+    p->onRestoreHeight = [&ctx, body] {
+      if (const float user = ctx.viewPrefs().deviceViewHeight; user > 0.0f) body->setPosition(user);
+    };
+    p->onFitHeight = [&ctx, body, rackExtra, p](float dy) {
+      const float user = ctx.viewPrefs().deviceViewHeight;
+      const float lo = user > 0.0f ? user : kDetailHeight + rackExtra();
       const float s = body->tree() != nullptr ? body->tree()->scale() : 1.0f;
-      const float hi = std::max(lo, 0.5f * static_cast<float>(body->rect().h) / s + rackExtra());  // (the rack on top)
+      const float part = p->circuitShown() ? 0.7f : 0.5f;  // CI.1: more of the window while a circuit is open
+      const float hi = std::max(lo, part * static_cast<float>(body->rect().h) / s + rackExtra());  // (the rack on top)
       body->setPosition(std::clamp(body->position() + dy, lo, hi));
     };
-    body->onUserMoved = keepUser;
+    body->onUserMoved = [p, keepUser] {
+      if (!p->circuitShown()) keepUser();  // CI.1: a height dragged for an open circuit is not the usual one
+    };
     body->onDoubleClick = [&ctx, body, p, rackExtra] {
       ViewPrefs prefs = ctx.viewPrefs();
       prefs.deviceViewHeight = 0.0f;
@@ -2390,10 +2434,14 @@ void DeviceChainView::fitHeight() {
   m.fitPending = false;
   const bool forced = std::exchange(m.fitForced, false);
   const float need = neededChainHeight();
-  if (ctx_.viewPrefs().deviceViewHeight > 0.0f || (need == m.fitNeed && !forced)) {
+  const bool user = ctx_.viewPrefs().deviceViewHeight > 0.0f, circuit = circuitShown();
+  if (user && !circuit) {
     m.fitNeed = need;
+    if (std::exchange(m.heightRaised, false) && onRestoreHeight) onRestoreHeight();  // CI.1
     return;
   }
+  if (need == m.fitNeed && !forced) return;
+  m.heightRaised = user;
   m.fitNeed = need;
   const float have = static_cast<float>(chainViewport().h) / tree()->scale();
   if (std::abs(need - have) >= 0.5f) onFitHeight(need - have);

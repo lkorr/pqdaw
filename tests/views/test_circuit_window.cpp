@@ -1,9 +1,9 @@
 // CW.1: the floating circuit window (pq/views/project_patch/circuit_window.h), through the real pointer and key
 // dispatch over the sketch project:
-//   In place (the default): Ctrl+Alt+P shows the circuit over the track area, no window (unchanged).
-//   Floating: Ctrl+Alt+P opens the SAME ProjectPatchView in a window beside the arrangement (which stays shown); it moves
+//   In place (the default): Ctrl+W shows the circuit over the track area, no window (unchanged).
+//   Floating: Ctrl+W opens the SAME ProjectPatchView in a window beside the arrangement (which stays shown); it moves
 //   and resizes (its place is the setting); a track header clicked frames its band in the window, a block clicked in the
-//   window selects its track in the arrangement; the window is tethered to the selected track's lane; Ctrl+Alt+P again,
+//   window selects its track in the arrangement; the window is tethered to the selected track's lane; Ctrl+W again,
 //   × and Esc on its title close it (the view home again); switching the setting moves an open circuit across.
 
 #include <doctest/doctest.h>
@@ -70,7 +70,7 @@ struct Fx {
 
   void setFloating(bool on) {
     ViewPrefs p = ctx.viewPrefs();
-    p.floatingCircuit = on;
+    p.circuitMode = on ? CircuitMode::Floating : CircuitMode::InPlace;
     ctx.setViewPrefs(p);
     d.step();
   }
@@ -121,15 +121,15 @@ void checkGolden(const char* scene, SceneTheme theme = {}, const char* name = nu
 
 TEST_CASE("circuit window: In place (the default) shows the circuit over the track area, no window") {
   Fx f;
-  CHECK_FALSE(f.ctx.viewPrefs().floatingCircuit);
-  CHECK(f.d.press("Ctrl+Alt+P") == KeyResult::Action);
+  CHECK(f.ctx.viewPrefs().circuitMode == CircuitMode::InPlace);
+  CHECK(f.d.press("Ctrl+W") == KeyResult::Action);
   f.d.advance(1.0);  // the morph
   CHECK(f.window() == nullptr);
   CHECK(f.view->shown());
   CHECK_FALSE(f.view->floating());
   CHECK(f.view->parent() == &f.shell->slot(ShellSlot::Patch));
   CHECK_FALSE(f.arr->visible());
-  CHECK(f.d.press("Ctrl+Alt+P") == KeyResult::Action);
+  CHECK(f.d.press("Ctrl+W") == KeyResult::Action);
   f.d.advance(1.0);
   CHECK_FALSE(f.view->shown());
   CHECK(f.arr->visible());
@@ -138,7 +138,7 @@ TEST_CASE("circuit window: In place (the default) shows the circuit over the tra
 TEST_CASE("circuit window: Floating opens the same view beside the arrangement; move, resize, shared selection, tether, close") {
   Fx f;
   f.setFloating(true);
-  CHECK(f.d.press("Ctrl+Alt+P") == KeyResult::Action);
+  CHECK(f.d.press("Ctrl+W") == KeyResult::Action);
   f.d.step();
   CircuitWindow* w = f.window();
   REQUIRE(w != nullptr);
@@ -197,8 +197,8 @@ TEST_CASE("circuit window: Floating opens the same view beside the arrangement; 
   CHECK(f.ctx.selectedTrack() == other);
   CHECK(f.window() == w);
 
-  // Ctrl+Alt+P closes it: the view home, hidden; the arrangement as it was.
-  CHECK(f.d.press("Ctrl+Alt+P") == KeyResult::Action);
+  // Ctrl+W closes it: the view home, hidden; the arrangement as it was.
+  CHECK(f.d.press("Ctrl+W") == KeyResult::Action);
   f.d.step();
   CHECK(f.window() == nullptr);
   CHECK(f.view->parent() == &f.shell->slot(ShellSlot::Patch));
@@ -206,7 +206,7 @@ TEST_CASE("circuit window: Floating opens the same view beside the arrangement; 
   CHECK(f.arr->visible());
   CHECK(layer.paths().empty());
   // Again: where it was left.
-  CHECK(f.d.press("Ctrl+Alt+P") == KeyResult::Action);
+  CHECK(f.d.press("Ctrl+W") == KeyResult::Action);
   f.d.step();
   REQUIRE(f.window() != nullptr);
   CHECK(f.window()->rect().x == before.x - 100);
@@ -216,7 +216,7 @@ TEST_CASE("circuit window: Floating opens the same view beside the arrangement; 
   CHECK(f.window() == nullptr);
   CHECK_FALSE(f.view->shown());
   // Esc on its title closes it.
-  CHECK(f.d.press("Ctrl+Alt+P") == KeyResult::Action);
+  CHECK(f.d.press("Ctrl+W") == KeyResult::Action);
   f.d.step();
   REQUIRE(f.window() != nullptr);
   f.d.click(Fx::titlePoint(*f.window()));
@@ -250,7 +250,7 @@ TEST_CASE("circuit window: switching the setting moves an open circuit across; t
   CHECK(f.view->parent() == &f.shell->slot(ShellSlot::Patch));
   CHECK_FALSE(f.view->shown());
   CHECK(f.arr->visible());
-  CHECK(f.d.press("Ctrl+Alt+P") == KeyResult::Action);
+  CHECK(f.d.press("Ctrl+W") == KeyResult::Action);
   f.d.advance(1.0);
   CHECK(f.view->shown());
   CHECK(f.window() == nullptr);
@@ -270,7 +270,7 @@ TEST_CASE("BR20.C (bug 2026-12-20_13-20-41, real dispatch): one context menu at 
     CAPTURE(floating);
     Fx f;
     if (floating) f.setFloating(true);
-    CHECK(f.d.press("Ctrl+Alt+P") == KeyResult::Action);
+    CHECK(f.d.press("Ctrl+W") == KeyResult::Action);
     f.d.advance(1.0);
     CHECK((f.window() != nullptr) == floating);
     OverlayLayer* o = OverlayLayer::of(f.view->canvas());

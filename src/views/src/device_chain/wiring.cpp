@@ -82,10 +82,12 @@ ui::Rgba roleColour(const ui::Theme* th, uint8_t role) noexcept {
 // A cubic bezier that leaves the jack upwards and drops into the knob from above (a sagging patch cable). TX.free-rack:
 // an end on a socket leaves sideways instead (an output to the right, into an input from the left), so a chain link
 // between neighbouring frames is a short straight run along their bottom row.
-void cablePoints(ui::Vec2 a, uint8_t da, ui::Vec2 b, uint8_t db, float scale, ui::Vec2 (&pts)[kSamples]) {
+// CI.1: with a circuit open in the chain (a frame as wide as the view) a cable stays low over it (kOpenLift, logical px).
+constexpr float kFreeLift = 1.0e6f, kOpenLift = 70.0f;
+void cablePoints(ui::Vec2 a, uint8_t da, ui::Vec2 b, uint8_t db, float scale, ui::Vec2 (&pts)[kSamples], float maxLift = kFreeLift) {
   using Dir = DeviceChainView::EndDir;
   const float dx = b.x - a.x;
-  const float lift = (28.0f + 0.2f * std::fabs(dx)) * scale;
+  const float lift = std::min((28.0f + 0.2f * std::fabs(dx)), maxLift) * scale;
   const float side = dx > 0.0f ? std::clamp(0.45f * dx, 2.0f * scale, 90.0f * scale) : std::clamp(0.3f * -dx, 40.0f * scale, 120.0f * scale);
   // From the collapsed rack's tab the cable drops down onto the chain (not up into the arrangement).
   const float drop = std::max(20.0f * scale, 0.5f * std::fabs(b.y - a.y));
@@ -685,9 +687,10 @@ bool CableLayer::refresh() {
     return std::nullopt;
   };
   std::vector<Cable> next;
+  const float maxLift = chain != nullptr && chain->circuitShown() ? kOpenLift : kFreeLift;
   auto place = [&](Cable& c, float badge) {
     ui::Vec2 pts[kSamples];
-    cablePoints(c.a, c.da, c.b, c.db, s, pts);
+    cablePoints(c.a, c.da, c.b, c.db, s, pts, maxLift);
     c.bounds = boundsOf(pts, kSamples, 3.0f * s + 2.0f);
     const ui::Vec2 mid = pts[kSamples / 2];
     const int32_t bd = static_cast<int32_t>(std::lround(badge * s));
@@ -871,6 +874,8 @@ void CableLayer::paint(ui::PaintContext& ctx) {
   const float modeAlpha = mode_ == CableMode::Fade ? 0.35f : 1.0f;
   const float s = ctx.scale.factor;
   ui::Vec2 pts[kSamples];
+  const DeviceChainView* open = impl_->chain();
+  const float maxLift = open != nullptr && open->circuitShown() ? kOpenLift : kFreeLift;
   for (const Cable& c : cables_) {
     if (ui::intersect(c.bounds, ctx.clip).empty()) continue;
     // TMM.13-fix2 (MM review H6): only the chain's audio path is drawn in full; a wire's cable that is not hovered (its
@@ -878,7 +883,7 @@ void CableLayer::paint(ui::PaintContext& ctx) {
     const bool focusCable = c.key == hoverKey_ || (c.wire.valid() && c.wire == selected_);
     if (c.tucked && !focusCable) continue;
     const float alpha = c.kind == Kind::Chain || focusCable ? modeAlpha : 0.35f * modeAlpha;
-    cablePoints(c.a, c.da, c.b, c.db, s, pts);
+    cablePoints(c.a, c.da, c.b, c.db, s, pts, maxLift);
     const bool off = c.status == doc::WireStatus::Inactive || c.status == doc::WireStatus::Invalid ||
                      c.status == doc::WireStatus::Refused;
     ui::Rgba col = c.typeError ? th->code.error : off ? th->text.disabled : roleColour(th, c.role);  // WI.2: cut: red

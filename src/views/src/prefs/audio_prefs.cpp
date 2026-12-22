@@ -921,16 +921,19 @@ void PreferencesWindow::buildDisplayTab(Widget& body) {
   auto& cr = row(page, "circuit", "Circuit");
   cr.setGap(0);
   cr.child(0).setWidth(Length::fixed(form::kLabelWidth + 8.0f));
-  for (size_t i = 0; i < 2; ++i) {
-    circuit_[i] = &cr.add<Toggle>(i == 0 ? "in-place" : "floating", i == 0 ? "In place" : "Floating");
+  static constexpr const char* kCircuitCells[kCircuitModes] = {"in-place", "floating", "in-device", "in-track"};
+  for (size_t i = 0; i < kCircuitModes; ++i) {
+    circuit_[i] = &cr.add<Toggle>(kCircuitCells[i], kCircuitModeNames[i]);
     circuit_[i]->setWidth(Length::fixed(64));
     circuit_[i]->setInfo("Circuit",
                          "In place: the circuit view takes the track area (the arrangement morphs into it). Floating: it "
                          "opens in a window you can move and resize beside the arrangement, so the circuit and the "
-                         "tracks are visible at once; selecting a track or a block selects it in both.");
+                         "tracks are visible at once; selecting a track or a block selects it in both. In device: the circuit "
+                         "key widens the selected device in the Device view to show its own circuit. In track: it opens "
+                         "that circuit under the track's row in the arrangement. Several can be open at once.");
     circuit_[i]->onToggle = [this, i](bool) {
       ViewPrefs p = ctx_->viewPrefs();
-      p.floatingCircuit = i == 1;
+      p.circuitMode = static_cast<CircuitMode>(i);
       ctx_->setViewPrefs(p);
       updateDisplay();
     };
@@ -944,7 +947,7 @@ void PreferencesWindow::updateDisplay() {
   if (clipEditor_[0])
     for (size_t i = 0; i < 2; ++i) clipEditor_[i]->setOn(ctx_->viewPrefs().floatingClipEditor == (i == 1));
   if (circuit_[0])
-    for (size_t i = 0; i < 2; ++i) circuit_[i]->setOn(ctx_->viewPrefs().floatingCircuit == (i == 1));
+    for (size_t i = 0; i < kCircuitModes; ++i) circuit_[i]->setOn(ctx_->viewPrefs().circuitMode == static_cast<CircuitMode>(i));
   if (theme_) {
     const auto presets = ui::themePresets();
     const ViewPrefs& vp = ctx_->viewPrefs();

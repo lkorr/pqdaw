@@ -36,6 +36,7 @@
 #include "pq/views/panel/panel_window.h"
 #include "pq/views/project_patch/project_patch_view.h"
 #include "pq/views/project_patch/circuit_window.h"
+#include "pq/views/project_patch/inline_circuit.h"
 #include "pq/views/shell/shell.h"
 
 namespace pq::views::project_patch {
@@ -223,7 +224,10 @@ void ProjectPatchView::setShown(bool on, bool animate) {
     if (fl && tree() != nullptr) {
       // CW.1: in its window, the selected track's band framed (none: the whole project).
       tree()->layoutNow();
-      if (ctx_.selectedTrack().valid() && patch_.bandOf(ctx_.selectedTrack()) != kNone) focusBand(ctx_.selectedTrack(), false);
+      if (ctx_.selectedTrack().valid() && patch_.bandOf(ctx_.selectedTrack()) != kNone) {
+        foldAllBut(ctx_.selectedTrack());  // CI.1: the window opens on the selected track, every other one minimised
+        focusBand(ctx_.selectedTrack(), false);
+      }
       else fitAll(false);
       fitted_ = true;
     } else if (arr != nullptr && tree() != nullptr) {
@@ -1129,7 +1133,8 @@ void ProjectPatchView::focusBand(doc::TrackId track, bool animate) {
   if (b == kNone) return;
   const Band& band = patch_.bands[b];
   const float x0 = band.kind == doc::TrackKind::Group ? band.cx0 : band.x0;
-  const float x1 = band.kind == doc::TrackKind::Group ? band.cx1 : band.x1;
+  float x1 = band.kind == doc::TrackKind::Group ? band.cx1 : band.x1;
+  for (const Band& o : patch_.bands) x1 = std::max(x1, o.headX1);  // CI.1: the folded tracks' headers beside it stay in view
   const auto v = fitRect(canvas_->rect(), tree() ? tree()->scale() : 1.0f, x0, band.y, x1, band.y + band.h, 1.5, rulerInset());
   if (animate) animateViewTo(v);
   else canvas_->setView(v);
@@ -1227,6 +1232,7 @@ bool ProjectPatchView::openCircuit(doc::TrackId track, doc::DeviceId device, boo
   sync();
   viewAnim_.active = false;
   focus_ = device.valid() ? device : doc::DeviceId{};
+  if (bandFolded(track)) setBandFolded(track, false);  // CI.1: what is asked for is shown
   if (focus_.valid()) frameDevice(focus_, animate);
   else focusBand(track, animate);
   canvas_->markDirty();
@@ -1517,6 +1523,22 @@ void ProjectPatchView::setTuningWheel(doc::TrackId track, bool wheel) {
   n.tuningWheel = wheel;
   n.tuningOpen = n.tuningOpen || wheel;
   if (n.empty()) nudges.erase(track.value);
+  ctx_.viewStateChanged();
+  relayout();
+}
+
+void ProjectPatchView::foldAllBut(doc::TrackId track) {
+  auto& nudges = ctx_.store().view().patchNudges;
+  bool changed = false;
+  for (const Band& b : patch_.bands) {
+    const bool folded = b.track != track;
+    if (bandFolded(b.track) == folded) continue;
+    doc::PatchNudge& n = nudges[b.track.value];
+    n.folded = folded;
+    if (n.empty()) nudges.erase(b.track.value);
+    changed = true;
+  }
+  if (!changed) return;
   ctx_.viewStateChanged();
   relayout();
 }
@@ -3869,9 +3891,15 @@ project_patch::ProjectPatchView& installProjectPatch(Shell& shell) {
   view.hideOthers = [mixer] {
     if (mixer != nullptr && mixer->shown()) mixer->setShown(false);
   };
-  ctx.setViewAction("view.togglePatch", [&view] { view.toggle(); });
+  ctx.setViewAction("view.togglePatch", [&view, &shell] {
+    if (InlineCircuits* in = inlineCircuits(shell); in != nullptr && in->active()) in->toggle();  // CI.1
+    else view.toggle();
+  });
   // T5.x-one-circuit: every "Open in Circuit View" opens this view on the device's band; Ctrl+Alt+C on the selected track.
-  ctx.setCircuitOpener([&view](doc::TrackId track, doc::DeviceId device) { return view.openCircuit(track, device); });
+  ctx.setCircuitOpener([&view, &shell](doc::TrackId track, doc::DeviceId device) {
+    if (InlineCircuits* in = inlineCircuits(shell); in != nullptr && in->active()) return in->open(track, device);  // CI.1
+    return view.openCircuit(track, device);
+  });
   ctx.setViewAction("view.trackCircuit", [&ctx] { (void)ctx.openProjectCircuit(ctx.selectedTrack()); });
   // A clip opened from a band lane: its editor takes the keyboard (as a double-click in the arrangement does).
   view.onOpenClip = [&shell](const doc::ClipRef& ref) {
@@ -3890,6 +3918,7 @@ project_patch::ProjectPatchView& installProjectPatch(Shell& shell) {
       mixer->toggle();
     });
   installCircuitWindows(shell, view);  // CW.1
+  installInlineCircuits(shell, view);  // CI.1
   return view;
 }
 
