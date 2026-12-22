@@ -18,6 +18,7 @@
 
 #include "piano_roll_fix.h"
 #include "pq/tuning/mos.h"
+#include "pq/document/edit_notes.h"
 
 using namespace roll_fix;
 using pq::tuning::AnchorKind;

@@ -7,6 +7,7 @@
 
 #include "pq/document/note_devices.h"
 #include "pq/views/view_context.h"
+#include "pq/document/edit_core.h"
 
 namespace pq::views {
 

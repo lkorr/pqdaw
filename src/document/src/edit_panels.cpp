@@ -4,6 +4,7 @@
 #include <unordered_set>
 
 #include "edit_common.h"
+#include "pq/document/edit_panels.h"
 
 namespace pq::doc::ops {
 

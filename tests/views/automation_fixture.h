@@ -18,6 +18,8 @@
 #include <vector>
 
 #include "arrangement_fixture.h"
+#include "pq/document/edit_automation.h"
+#include "pq/document/edit_tracks.h"
 
 namespace pq::views::test {
 

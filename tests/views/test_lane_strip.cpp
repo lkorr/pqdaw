@@ -19,6 +19,8 @@
 #include "lanes_face_fixture.h"
 #include "pq/document/lanes.h"
 #include "pq/ui/controls.h"
+#include "pq/document/edit_lanes.h"
+#include "pq/document/modules.h"
 
 using namespace lanes_face_fixture;
 

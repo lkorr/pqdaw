@@ -12,6 +12,7 @@
 #include "pq/document/devices.h"
 #include "pq/document/model.h"
 #include "pq/document/modules.h"
+#include "pq/document/modules_imager.h"
 #include "pq/document/note_devices.h"
 #include "pq/graph/atoms.h"
 #include "pq/graph/edit.h"

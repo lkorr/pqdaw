@@ -14,7 +14,8 @@
 
 #include "../support/blocks.h"
 #include "all_free_helpers.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/document/instrument_groups.h"
 #include "pq/document/main_path.h"
 #include "pq/ui/gpu.h"

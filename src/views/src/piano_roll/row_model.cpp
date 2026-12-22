@@ -5,7 +5,7 @@
 #include <cstdio>
 #include <limits>
 
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_notes.h"
 #include "pq/tuning/edo.h"
 
 namespace pq::views::roll {

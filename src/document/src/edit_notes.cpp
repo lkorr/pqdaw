@@ -9,6 +9,7 @@
 #include "pq/document/clip_mode.h"
 #include "pq/document/pitch_resolve.h"
 #include "pq/tuning/ji.h"
+#include "pq/document/edit_notes.h"
 
 namespace pq::doc::ops {
 

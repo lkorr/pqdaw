@@ -19,6 +19,7 @@
 #include "pq/document/devices.h"
 #include "pq/document/meta.h"
 #include "pq/document/modules.h"
+#include "pq/document/modules_imager.h"
 #include "pq/meta/user_defaults.h"
 #include "pq/meta/spectrum.h"
 #include "pq/ui/colormap.h"

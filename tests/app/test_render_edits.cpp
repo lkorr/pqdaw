@@ -29,6 +29,10 @@
 #include "pq/media/wav_file.h"
 #include "pq/views/render_edit_port.h"
 #include "pq/views/view_context.h"
+#include "pq/document/edit_clips.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_panels.h"
+#include "pq/document/edit_tracks.h"
 
 using namespace pq;
 using namespace pq::doc;

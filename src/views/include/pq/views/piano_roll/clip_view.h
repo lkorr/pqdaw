@@ -29,7 +29,7 @@
 #include <vector>
 
 #include "pq/core/grid.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_notes.h"
 #include "pq/ui/controls.h"
 #include "pq/ui/widget.h"
 #include "pq/views/piano_roll/row_model.h"

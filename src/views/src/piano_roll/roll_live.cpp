@@ -23,6 +23,7 @@
 
 #include "pq/document/commands.h"
 #include "roll_widgets.h"
+#include "pq/document/edit_notes.h"
 
 namespace pq::views::roll {
 

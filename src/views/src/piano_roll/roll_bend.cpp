@@ -35,6 +35,7 @@
 #include "pq/document/note_bend.h"
 #include "pq/ui/theme.h"
 #include "roll_widgets.h"
+#include "pq/document/edit_notes.h"
 
 namespace pq::views::roll {
 

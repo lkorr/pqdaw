@@ -7,6 +7,7 @@
 #include "edit_common.h"
 #include "pq/document/note_bend.h"
 #include "pq/document/pitch_resolve.h"
+#include "pq/document/edit_notes.h"
 
 namespace pq::doc::ops {
 

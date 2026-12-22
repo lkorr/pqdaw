@@ -11,7 +11,8 @@
 #include <thread>
 #include <vector>
 
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_clips.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/document/samples.h"
 #include "pq/media/wav_file.h"
 #include "pq/views/fake_transport.h"

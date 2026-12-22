@@ -16,6 +16,7 @@
 #include "pq/core/grid.h"
 #include "pq/document/commands.h"
 #include "pq/ui/theme.h"
+#include "pq/document/edit_notes.h"
 
 namespace pq::views::arrangement {
 

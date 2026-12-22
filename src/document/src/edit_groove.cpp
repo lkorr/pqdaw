@@ -6,6 +6,7 @@
 
 #include "edit_common.h"
 #include "pq/document/groove.h"
+#include "pq/document/edit_notes.h"
 
 namespace pq::doc::ops {
 

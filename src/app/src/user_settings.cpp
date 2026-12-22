@@ -259,6 +259,7 @@ views::ViewPrefs loadViewPrefs(const std::string& path) {
     for (size_t i = 0; i < views::kCircuitModes; ++i)
       if (id == views::kCircuitModeIds[i]) prefs.circuitMode = static_cast<views::CircuitMode>(i);
   }
+  if (const auto f = it->find("circuitPinMixers"); f != it->end() && f->is_boolean()) prefs.circuitPinMixers = f->get<bool>();  // CI.3
   if (const auto f = it->find("circuitWindow"); f != it->end() && f->is_array() && f->size() == 4) {
     float g[4] = {};
     bool ok = true;
@@ -334,6 +335,7 @@ Status saveViewPrefs(const std::string& path, const views::ViewPrefs& prefs) {
   if (prefs.clipWindowW > 0.0f && prefs.clipWindowH > 0.0f)
     v["clipWindow"] = json::array({prefs.clipWindowX, prefs.clipWindowY, prefs.clipWindowW, prefs.clipWindowH});
   v["circuit"] = views::kCircuitModeIds[static_cast<size_t>(prefs.circuitMode)];  // CW.1, CI.1
+  v["circuitPinMixers"] = prefs.circuitPinMixers;  // CI.3
   if (prefs.circuitWindowW > 0.0f && prefs.circuitWindowH > 0.0f)
     v["circuitWindow"] = json::array({prefs.circuitWindowX, prefs.circuitWindowY, prefs.circuitWindowW, prefs.circuitWindowH});
   return saveSection(path, "views", std::move(v));

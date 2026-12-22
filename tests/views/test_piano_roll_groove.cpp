@@ -14,6 +14,9 @@
 #include "piano_roll_fix.h"
 #include "views_test_util.h"
 #include "../document/groove_util.h"
+#include "pq/document/edit_clips.h"
+#include "pq/document/edit_notes.h"
+#include "pq/document/edit_tracks.h"
 
 using namespace roll_fix;
 

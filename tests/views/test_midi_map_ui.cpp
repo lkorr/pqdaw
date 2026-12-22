@@ -12,7 +12,6 @@
 #include <memory>
 #include <string>
 
-#include "pq/document/edit_ops.h"
 #include "pq/ui/controls.h"
 #include "pq/ui/overlay.h"
 #include "pq/ui/test_driver.h"

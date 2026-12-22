@@ -17,7 +17,7 @@
 #include <vector>
 
 #include "../ui/golden_check.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/library/scan.h"
 #include "pq/library/usage.h"
 #include "pq/media/wav_file.h"

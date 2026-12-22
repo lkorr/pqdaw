@@ -25,8 +25,10 @@
 #include "pq/app/project_link.h"
 #include "pq/core/denormal_guard.h"
 #include "pq/core/rt_scope.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/document/modules.h"
+#include "pq/document/modules_effects.h"
 #include "pq/document/store.h"
 
 using namespace pq;

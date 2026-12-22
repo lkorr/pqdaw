@@ -10,6 +10,8 @@
 
 #include "edit_common.h"
 #include "pq/document/input_map.h"
+#include "pq/document/edit_clips.h"
+#include "pq/document/edit_tracks.h"
 
 namespace pq::doc::ops {
 

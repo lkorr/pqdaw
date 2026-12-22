@@ -18,7 +18,7 @@
 
 #include "pq/app/project_link.h"
 #include "pq/compile/compile.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/document/commands.h"
 #include "pq/document/devices.h"
 #include "pq/document/model.h"

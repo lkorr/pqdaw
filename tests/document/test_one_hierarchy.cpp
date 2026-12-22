@@ -16,6 +16,7 @@
 #include "pq/document/library_files.h"
 #include "pq/document/model.h"
 #include "pq/document/modules.h"
+#include "pq/document/modules_imager.h"
 #include "pq/document/serialize.h"
 #include "pq/meta/registry.h"
 

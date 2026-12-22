@@ -17,7 +17,7 @@
 #include "pq/core/denormal_guard.h"
 #include "pq/core/rt_scope.h"
 #include "pq/document/devices.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_meta.h"
 #include "pq/engine/project_program.h"
 #include "pq/views/devices/analysis.h"
 

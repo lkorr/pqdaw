@@ -21,8 +21,11 @@
 
 #include "../ui/golden_check.h"
 #include "pq/document/devices.h"
-#include "pq/document/edit_ops.h"
-#include "pq/document/modules.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_meta.h"
+#include "pq/document/edit_tracks.h"
+#include "pq/document/modules_eq.h"
+#include "pq/document/modules_reverb.h"
 #include "pq/dsp/conv_irs.h"
 #include "pq/library/scan.h"
 #include "pq/media/wav_file.h"

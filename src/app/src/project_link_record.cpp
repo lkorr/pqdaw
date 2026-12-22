@@ -19,7 +19,7 @@
 #include "pq/core/file_io.h"
 #include "pq/app/project_link.h"
 #include "pq/document/audio_in.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_clips.h"
 #include "pq/document/input_map.h"
 #include "pq/document/samples.h"
 #include "pq/media/probe.h"

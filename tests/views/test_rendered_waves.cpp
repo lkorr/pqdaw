@@ -18,7 +18,7 @@
 #include <vector>
 
 #include "../../src/views/src/arrangement/internal.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_clips.h"
 #include "pq/ui/draw_list.h"
 #include "pq/views/fake_transport.h"
 #include "pq/views/view_context.h"

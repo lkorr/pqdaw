@@ -1,0 +1,152 @@
+#pragma once
+
+// Built-in modules (BS.4: one part of them; what a module is, the catalogue: modules.h).
+
+#include <array>
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "pq/document/modules.h"
+#include "pq/dsp/curve.h"
+
+namespace pq::doc {
+
+// ---- EQ.3: the band and the EQ (docs/plans/EQ.md "Structure") ------------------------------------------------------
+// BAND (module:eq_band): a group In → svf atom → Out whose value blocks carry a `bandRole` setting (found by role, never
+// by name, as racks.h's rackRole):
+//   Frequency  0 … 20 kHz on one Exp segment of bend ln 2001: the knob travel t is the response display's axis
+//              x = log(1 + f / 10 Hz) / log(2001) exactly (f = 10 Hz · (2001^t − 1)) → the svf's cutoff
+//   Q          0.1 … 40, octave law → q
+//   Gain       ±24 dB (a dB curve with the DbToGain output: the block gives the linear gain the svf's `gain` takes)
+//   Stages     1 … 64, stepped → the svf's const input `stages` (a structural value: lower.h "Structural value blocks")
+//   Type       0 … 7, stepped, the svf modes in their order (kBandTypeItems) → the const input `mode`
+// Bell and Notch run one stage whatever Stages says (the atom's rule). Bypass = the band group switched off.
+// EQ (module:eq): value blocks Mode (Stereo | L/R | M/S, stepped: structural), Output (±24 dB) and Edit Chain (the strip's
+// A / B tabs; feeds nothing), each with an `eqRole`; two chain groups with a `bandChain` setting (1 = A, 2 = B) holding
+// bands in series (In → band → … → Out; an empty chain wires In to Out); the matrix as literal muxes on Mode:
+//   Stereo  In → A → Out (B and the matrix folded away: no op of theirs is scheduled)
+//   L/R     channel 0 → A, channel 1 → B, pack(A, B)
+//   M/S     M = (L + R)/2 → A, S = (L − R)/2 → B, pack(M + S, M − S)
+// then a smoothed gain by Output. Its panel: the `response` display (EQ.4; its analyser on the EQ's Out, its input dimmed)
+// with the `phase` strip under it, the Mode menu, the Output knob, the chain tabs (L|R or M|S, shown when Mode ≠ Stereo)
+// and the BAND STRIP: per band of each chain a column — a plate bound to the band (lit while it is selected on the
+// display), its Type as a `bandtype` glyph menu, Hz, Q, a gain slider for the gain types, Stages for the others —, chain
+// A's shown in Stereo or when the tabs pick A, chain B's when they pick B. The ops (edit_ops.h "EQ") lay the strip out
+// again.
+enum class BandRole : uint8_t { None = 0, Frequency, Q, Gain, Stages, Type };
+enum class EqRole : uint8_t { None = 0, Mode, Output, EditChain };
+inline constexpr std::string_view kBandRoleSetting = "bandRole", kEqRoleSetting = "eqRole";
+inline constexpr std::string_view kBandChainSetting = "bandChain";  // a chain group: 1 = A, 2 = B
+// Band solo (ops::setBandSolo): the soloed band carries kBandSoloSetting = 1, each other band of its chain the active
+// state it had (kSoloRestoreSetting 0 / 1) while it is held off.
+inline constexpr std::string_view kBandSoloSetting = "bandSolo", kSoloRestoreSetting = "soloRestore";
+inline constexpr const char* kBandTypeItems = "Low Pass|High Pass|Band Pass|Notch|Bell|Low Shelf|High Shelf|All Pass";
+inline constexpr const char* kEqModeItems = "Stereo|L/R|M/S";
+inline constexpr const char* kOversampleItems = "1×|2×|4×|8×";  // TX.group-oversample: a group's `oversample` (model.h)
+inline constexpr uint32_t kMaxBandsPerChain = 32;
+inline constexpr double kBandMaxHz = 20000.0, kBandAxisHz = 10.0;  // the Frequency curve: f = 10 · (2001^t − 1)
+// EqMode: module_enums.h.
+BandRole bandRole(const Device& d) noexcept;
+EqRole eqRole(const Device& d) noexcept;
+uint32_t bandChainOf(const Device& d) noexcept;  // 1 / 2, 0: not a chain group
+// Whether a svf mode has a gain (Bell, Low Shelf, High Shelf) / honours Stages (not Bell, Notch).
+bool bandTypeHasGain(uint32_t type) noexcept;
+bool bandTypeHasStages(uint32_t type) noexcept;
+dsp::Curve bandFrequencyCurve();
+
+struct BandInfo {
+  DeviceId group;
+  DeviceId frequency, q, gain, stages, type;  // the role blocks (invalid: missing)
+};
+struct EqInfo {
+  DeviceId group;
+  DeviceId mode, output, editChain;
+  DeviceId chain[2];               // A, B
+  std::vector<BandInfo> bands[2];  // per chain in series order (In → … → Out; bands off the series after them)
+};
+// The band group `band` (a group holding a Frequency role block), nullopt: not one.
+std::optional<BandInfo> bandInfo(const Project& p, DeviceId band);
+// The EQ group `eq` (a group holding chain groups A and B), nullopt: not one.
+std::optional<EqInfo> eqInfo(const Project& p, DeviceId eq);
+// The EQ (and chain index 0 / 1) a band sits in, nullopt: none.
+std::optional<std::pair<EqInfo, uint32_t>> eqOfBand(const Project& p, DeviceId band);
+// A value block's value in its curve's units (dB for a gain).
+double valueBlockUnits(const Device& valueBlock) noexcept;
+// BR17.G: the latency device `d` (a block, a module, any group) REPORTS, in seconds — the largest of its `latency` /
+// `lead` atoms (frames at 48 kHz + time: a cabled value block's units, else the atom's param) and its Imager EQ
+// engines in Linear mode (dsp::kImagerLatencySeconds), at any depth. The largest, not a sum: a module's lookaheads sit
+// on parallel paths (the Limiter's audio and detector). 0: none. What the circuit's cable tag shows (display only; the
+// compiler's graph::pathLatency is the truth for plugin-delay compensation).
+double reportedLatencySeconds(const Project& p, DeviceId d);
+
+struct EqBandOptions {
+  DeviceId id;       // the group's (invalid: a fresh one)
+  DeviceId inGroup;  // the chain group it sits in, or none
+  std::string name;  // "" = "Band"
+  uint32_t type = 4; // dsp::SvfMode (Bell)
+  double freqHz = 1000.0, q = 0.70710678118654752, gainDb = 0.0;
+  uint32_t stages = 1;
+  bool active = true;
+};
+BlockSet eqBandBlocks(IdSource& ids, const EqBandOptions& o = {});
+BlockSet eqBlocks(IdSource& ids, const StockModuleOptions& o = {});
+// `panel` with its band strip laid out again for `bands` (A, B): the elements tagged as strip columns replaced, the
+// panel's width (and its plate) following the longest chain. Element ids: fresh ones past the panel's.
+Panel layEqStrip(const Panel& panel, const std::vector<BandInfo> (&bands)[2]);
+
+// ---- MB.1: the Multiband Split (docs/plans/TD.md "MB.1"; pq/dsp/crossover.h) -----------------------------------------
+// module:multiband_split: a stereo input split into 2 … 5 bands (the group setting kMultibandBandsSetting; default 3),
+// each band an OUTPUT of its own — a pass-through child group whose main output is the band's jack on the panel and
+// whose members are the band's value blocks Gain (±24 dB), Mute and Solo (0 / 1 switches: params, automatable). A band
+// IS its child group (a stable id); its name is a label from its position for the count (2 bands: Low, High; 3: Low,
+// Mid, High; 4: Low, Low-Mid, High-Mid, High; 5: Low, Low-Mid, Mid, High-Mid, High), renamed when the count changes.
+// Inside, atom and value blocks only: channel L / R → the native `crossover` atom (pq/dsp/atoms.h "Stereo": the
+// phase-compensated LR tree, `bands` a const setting, `slope` the Slope value block (6 | 12 | 24 dB/oct, a structural
+// value: lower.h "Structural value blocks"), f1 … the Crossover value blocks (20 Hz … 20 kHz, octave law; the atom keeps
+// them ≥ 1/6 octave apart, clamped per sample) → per band pack(L, R) → `gain` (smoothed) by Gain · (1 − Mute) ·
+// (1 − any Solo · (1 − Solo)) → the band's child group. Every band's output also goes into Out (the group's main output
+// is their sum: the input through the crossovers' allpasses, shaped by the gains, mutes and solos). Stereo-bound
+// (stereoInput): on a cable of stereo lanes it runs once per lane (lane_replicate), every band jack carrying the lanes.
+// Roles (kMultibandRoleSetting, by POSITION; never by name): the Slope, the Crossover value blocks (Crossover + c, lowest
+// first), the band child groups (Band + b, lowest first) and their Gain / Mute / Solo.
+// ops::setMultibandBands changes the count without destroying work (one undo step; orchestrator, QUESTIONS Q?-MB.1-a):
+// ADDING a band splits the widest band (in octaves; the outer bands bounded at 20 Hz / 20 kHz) with a new crossover at
+// its log-centre — every band keeps its group (cables, Gain / Mute / Solo, automation) and every crossover its value;
+// the split band stays the lower half, the new band (a fresh group) is its upper half. REMOVING a band drops the TOP
+// band: its group with its cables and the highest crossover go, the band below extends to 20 kHz. The default
+// frequency tables (2: 500 Hz; 3: 200 / 2 kHz; 4: 125 / 450 / 3.5 kHz; 5: 100 / 400 / 1.5 k / 5 kHz) are a fresh
+// module's only.
+inline constexpr std::string_view kMultibandBandsSetting = "multibandBands";
+inline constexpr std::string_view kMultibandRoleSetting = "multibandRole";
+inline constexpr uint32_t kMultibandMaxBands = 5;
+enum class MultibandRole : uint8_t { None = 0, Slope = 1, Crossover = 10, Band = 20, Gain = 30, Mute = 31, Solo = 32 };
+// The name index (0 Low, 1 Low-Mid, 2 Mid, 3 High-Mid, 4 High) of band b (0 = lowest) of `bands`, and that name.
+uint32_t multibandNameIndex(uint32_t bands, uint32_t b) noexcept;
+std::string_view multibandName(uint32_t nameIndex) noexcept;
+std::string multibandCrossoverName(uint32_t c);  // "Crossover 1" …
+struct MultibandBand {
+  DeviceId group, gain, mute, solo;
+  bool valid() const noexcept { return group.valid(); }
+};
+struct MultibandInfo {
+  DeviceId group;
+  uint32_t bands = 3;
+  DeviceId slope;
+  std::array<DeviceId, kMultibandMaxBands - 1> crossover{};  // by position (lowest first)
+  std::array<MultibandBand, kMultibandMaxBands> band{};       // by position (lowest first)
+};
+std::optional<MultibandInfo> multibandInfo(const Project& p, DeviceId group);
+// The inside for `bands` (without the group device): `keep` (may be null) names the Slope, crossovers and band groups
+// that stay, by their NEW position (not rebuilt, only wired; their roles and names are the caller's to update); a
+// crossover position without one is made at `hz[c]` (empty: the count's default); `roles` gets every role of the result.
+BlockSet multibandInside(IdSource& ids, DeviceId group, uint32_t bands, const MultibandInfo* keep, MultibandInfo& roles,
+                         std::span<const double> hz = {});
+Panel multibandPanel(const MultibandInfo& roles);
+BlockSet multibandSplitBlocks(IdSource& ids, const StockModuleOptions& o = {});
+
+}  // namespace pq::doc

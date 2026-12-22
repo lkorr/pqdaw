@@ -31,6 +31,9 @@
 #include "pq/document/racks.h"
 #include "pq/media/wav_file.h"
 #include "../support/blocks.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_panels.h"
+#include "pq/document/edit_tracks.h"
 
 using namespace pq;
 using namespace pq::doc;

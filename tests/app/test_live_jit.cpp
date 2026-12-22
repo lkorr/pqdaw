@@ -22,7 +22,7 @@
 #include "playback_fixture.h"
 #include "pq/app/project_link.h"
 #include "pq/compile/compile.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_panels.h"
 #include "pq/document/lower.h"
 #include "pq/engine/null_device.h"
 

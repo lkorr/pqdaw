@@ -10,6 +10,7 @@
 
 #include "lanes_face_fixture.h"
 #include "pq/document/commands.h"
+#include "pq/document/edit_lanes.h"
 
 using namespace lanes_face_fixture;
 

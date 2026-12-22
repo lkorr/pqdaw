@@ -6,7 +6,7 @@
 #include <numbers>
 #include <unordered_map>
 
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_devices.h"
 #include "pq/document/lower.h"
 #include "pq/document/meta.h"
 #include "pq/document/wire_depth.h"

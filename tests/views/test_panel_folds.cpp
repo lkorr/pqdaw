@@ -18,7 +18,7 @@
 
 #include "../ui/golden_check.h"
 #include "pq/document/devices.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_panels.h"
 #include "pq/document/serialize.h"
 #include "pq/ui/image.h"
 #include "pq/ui/test_driver.h"

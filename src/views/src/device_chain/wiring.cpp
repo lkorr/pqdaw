@@ -10,7 +10,7 @@
 
 #include "../common/paint.h"
 #include "pq/document/main_path.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_devices.h"
 #include "pq/document/lower.h"
 #include "pq/ui/lines.h"
 #include "pq/ui/overlay.h"

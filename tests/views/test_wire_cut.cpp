@@ -14,9 +14,9 @@
 
 #include "../support/blocks.h"
 #include "all_free_helpers.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/document/main_path.h"
-#include "pq/document/modules.h"
 #include "pq/ui/test_driver.h"
 #include "pq/views/fake_transport.h"
 #include "pq/views/project_patch/project_patch_view.h"

@@ -22,10 +22,17 @@
 #include "pq/document/drum_kit.h"
 #include "pq/document/meta.h"
 #include "pq/document/modules.h"
+#include "pq/document/modules_effects.h"
+#include "pq/document/modules_imager.h"
 #include "pq/document/plugin_devices.h"
 #include "pq/document/racks.h"
 #include "pq/meta/registry.h"
 #include "pq/dsp/curve.h"
+#include "pq/document/edit_clips.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_meta.h"
+#include "pq/document/edit_modules.h"
+#include "pq/document/edit_tracks.h"
 
 namespace pq::doc {
 

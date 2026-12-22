@@ -13,6 +13,7 @@
 #include "pq/dsp/curve.h"
 #include "pq/engine/drum_seq.h"
 #include "pq/meta/sampler.h"
+#include "pq/document/edit_panels.h"
 
 namespace pq::doc {
 

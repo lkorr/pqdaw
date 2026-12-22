@@ -10,7 +10,6 @@
 #include <string_view>
 
 #include "pq/document/model.h"
-#include "pq/document/modules.h"
 #include "pq/document/store.h"
 #include "pq/dsp/curve.h"
 

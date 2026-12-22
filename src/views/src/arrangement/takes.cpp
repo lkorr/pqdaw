@@ -7,7 +7,7 @@
 
 #include "../common/paint.h"
 #include "lane_paint.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_clips.h"
 
 namespace pq::views {
 

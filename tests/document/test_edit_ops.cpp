@@ -10,6 +10,10 @@
 
 #include "edit_helpers.h"
 #include "pq/document/serialize.h"
+#include "pq/document/edit_automation.h"
+#include "pq/document/edit_clips.h"
+#include "pq/document/edit_notes.h"
+#include "pq/document/edit_tracks.h"
 
 using namespace pq::doc;
 using namespace edit_test;

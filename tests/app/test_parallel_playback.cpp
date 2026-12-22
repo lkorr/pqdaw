@@ -21,6 +21,8 @@
 #include "pq/core/parallel_test.h"
 #include "pq/document/serialize.h"
 #include "pq/engine/offline_render.h"
+#include "pq/document/edit_clips.h"
+#include "pq/document/edit_notes.h"
 
 using namespace pq;
 using pq::app::LinkConfig;

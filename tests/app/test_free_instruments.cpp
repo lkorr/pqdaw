@@ -25,7 +25,11 @@
 #include "pq/core/alloc_trap.h"
 #include "pq/core/denormal_guard.h"
 #include "pq/document/instrument_groups.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_panels.h"
+#include "pq/document/edit_tracks.h"
+#include "pq/document/modules.h"
+#include "pq/document/modules_effects.h"
 #include "pq/document/lower.h"
 #include "pq/document/main_path.h"
 #include "pq/document/meta.h"
@@ -34,7 +38,6 @@
 #include "pq/engine/project_program.h"
 #include "pq/meta/registry.h"
 #include "../support/blocks.h"
-#include "pq/document/modules.h"
 
 using namespace pq;
 using namespace pq::doc;

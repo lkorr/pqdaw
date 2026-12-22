@@ -12,7 +12,7 @@
 #include <vector>
 
 #include "dynamics_fixture.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_devices.h"
 #include "pq/dsp/fft.h"
 #include "pq/document/store.h"
 

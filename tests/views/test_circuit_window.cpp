@@ -136,7 +136,7 @@ TEST_CASE("circuit window: In place (the default) shows the circuit over the tra
 }
 
 // CI.2 (ticket 2026-12-21_20-23-15).
-TEST_CASE("circuit window: the mixer sits in the header column at the right edge, whatever the pan and zoom; a header click unfolds") {
+TEST_CASE("circuit window: the mixer sits in the header column, kept at the right edge only when asked; a header click unfolds") {
   Fx f;
   f.setFloating(true);
   const doc::TrackId first = f.arr->rows()[0].id;
@@ -158,7 +158,29 @@ TEST_CASE("circuit window: the mixer sits in the header column at the right edge
   CHECK(mx.x >= band(first).headX0);
   CHECK(mx.x + mx.w <= band(first).headX1);
   CHECK(mx.x > f.view->patch().laneX1);
-  // Zoomed in on the band's start, panned: at the canvas's right edge, hit there.
+  // CI.3: small, and it stays in its place however the view moves (nothing over the lanes zoomed in) ...
+  CHECK(mx.scale == project_patch::metrics::kColumnMixerScale);
+  CHECK(band(first).headX1 - band(first).headX0 == doctest::Approx(project_patch::metrics::kColumnHeadW));
+  auto pin = [&](bool on) {
+    ViewPrefs p = f.ctx.viewPrefs();
+    p.circuitPinMixers = on;
+    f.ctx.setViewPrefs(p);
+    f.d.step();
+  };
+  {
+    circuit::CircuitCanvas::View v = c.view();
+    v.x = band(first).x0 - 200.0f;
+    v.zoom *= 1.3;
+    c.setView(v);
+    f.d.step();
+    CHECK(c.columnShift() == 0.0f);
+    pin(true);
+    CHECK(c.columnShift() < 0.0f);  // (at once)
+    pin(false);
+    CHECK(c.columnShift() == 0.0f);
+    pin(true);
+  }
+  // ... unless View > Keep Circuit Mixers in View. Zoomed in on the band's start, panned: at the canvas's right edge, hit there.
   for (const double k : {1.0, 1.3}) {
     circuit::CircuitCanvas::View v = c.view();
     v.zoom *= k;

@@ -16,7 +16,9 @@
 
 #include "pq/document/commands.h"
 #include "pq/document/devices.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_meta.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/document/lower.h"
 #include "pq/document/main_path.h"
 #include "pq/document/meta.h"

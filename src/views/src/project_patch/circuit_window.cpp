@@ -172,6 +172,7 @@ void CircuitWindows::onView(uint32_t bits) {
         view_.setShown(true, false);
       }
     }
+    view_.canvas().updateColumn();  // CI.3: circuitPinMixers
   }
   // Shared selection: a track selected in the arrangement frames its band in the window.
   if ((bits & view_change::kSelection) && window_ != nullptr && !syncing_ && ctx_.selectedTrack().valid()) {

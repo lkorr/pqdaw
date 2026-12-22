@@ -21,6 +21,8 @@
 #include "pq/document/lower.h"
 #include "pq/document/pitch_resolve.h"
 #include "pq/document/serialize.h"
+#include "pq/document/edit_clips.h"
+#include "pq/document/edit_tracks.h"
 
 using namespace pq;
 using namespace pq::doc;

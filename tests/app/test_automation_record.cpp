@@ -20,6 +20,7 @@
 #include "pq/views/shell/shell.h"
 #include "pq/views/tunings/tunings_panel.h"
 #include "pq/views/view_context.h"
+#include "pq/document/edit_tracks.h"
 
 using namespace pq;
 using namespace pq::doc;

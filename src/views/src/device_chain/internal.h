@@ -21,7 +21,7 @@
 #include "../common/drag.h"
 #include "pq/document/main_path.h"
 #include "pq/document/meta.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_core.h"
 #include "pq/document/racks.h"
 #include "pq/views/arrangement/automation_follow.h"
 #include "pq/views/device_chain/device_chain.h"

@@ -10,7 +10,10 @@
 #include "edit_paths.h"
 #include "pq/document/instrument_groups.h"
 #include "pq/document/main_path.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_panels.h"
 #include "pq/document/modules.h"
+#include "pq/document/modules_imager.h"
 #include "pq/document/racks.h"
 #include "pq/dsp/curve.h"
 

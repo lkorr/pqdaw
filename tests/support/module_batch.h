@@ -14,9 +14,9 @@
 #include <utility>
 
 #include "pq/document/commands.h"
-#include "pq/document/edit_ops.h"
-#include "pq/document/model.h"
 #include "pq/document/modules.h"
+#include "pq/document/modules_effects.h"
+#include "pq/document/model.h"
 
 namespace module_batch {
 

@@ -13,7 +13,12 @@
 #include <utility>
 
 #include "pq/document/instrument_groups.h"
-#include "pq/document/modules.h"
+#include "pq/document/modules_effects.h"
+#include "pq/document/modules_eq.h"
+#include "pq/document/modules_imager.h"
+#include "pq/document/modules_lanes.h"
+#include "pq/document/modules_math.h"
+#include "pq/document/modules_reverb.h"
 #include "pq/dsp/curve.h"
 
 namespace pq::doc {

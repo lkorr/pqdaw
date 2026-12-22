@@ -15,7 +15,9 @@
 #include "edit_helpers.h"
 #include "pq/document/samples.h"
 #include "pq/document/serialize.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_clips.h"
+#include "pq/document/edit_meta.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/meta/sampler.h"
 
 using namespace pq;

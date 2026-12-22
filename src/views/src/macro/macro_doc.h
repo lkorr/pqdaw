@@ -12,7 +12,7 @@
 #include <cstdint>
 #include <optional>
 
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_core.h"
 #include "pq/document/model.h"
 #include "pq/tuning/rational.h"
 

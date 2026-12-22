@@ -44,7 +44,7 @@
 #include <vector>
 
 #include "elements_internal.h"
-#include "pq/document/modules.h"
+#include "pq/document/modules_eq.h"
 #include "pq/dsp/crossover.h"
 #include "pq/dsp/curve.h"
 #include "pq/ui/theme.h"

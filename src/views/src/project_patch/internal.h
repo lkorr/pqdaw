@@ -16,7 +16,7 @@
 #include "pq/core/time.h"
 #include "pq/document/change_set.h"
 #include "pq/document/commands.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_core.h"
 #include "pq/ui/widget.h"
 #include "pq/views/project_patch/project_patch_view.h"
 

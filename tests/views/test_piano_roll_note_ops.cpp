@@ -10,6 +10,7 @@
 #include "piano_roll_fix.h"
 
 #include "../../src/views/src/piano_roll/roll_state.h"
+#include "pq/document/edit_notes.h"
 
 using namespace roll_fix;
 

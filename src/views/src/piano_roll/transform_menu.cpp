@@ -1,6 +1,7 @@
 // TF.1: the note transform menu and popover — see pq/views/transform_menu.h.
 
 #include "pq/views/transform_menu.h"
+#include "pq/document/edit_devices.h"
 
 #include <algorithm>
 #include <cctype>

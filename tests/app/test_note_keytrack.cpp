@@ -18,8 +18,9 @@
 
 #include "playback_fixture.h"
 #include "pq/app/project_link.h"
-#include "pq/document/edit_ops.h"
-#include "pq/document/modules.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_tracks.h"
+#include "pq/document/modules_effects.h"
 #include "pq/document/store.h"
 #include "pq/document/wire_depth.h"
 

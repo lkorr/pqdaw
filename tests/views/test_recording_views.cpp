@@ -15,7 +15,7 @@
 #include <string>
 #include <vector>
 
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/document/samples.h"
 #include "pq/document/serialize.h"
 #include "pq/ui/controls.h"

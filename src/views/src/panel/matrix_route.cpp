@@ -13,7 +13,7 @@
 #include "elements_internal.h"
 #include "pq/document/lanes.h"
 #include "pq/document/model.h"
-#include "pq/document/modules.h"
+#include "pq/document/modules_lanes.h"
 
 namespace pq::views::panel {
 

@@ -13,7 +13,9 @@
 
 #include "../support/blocks.h"
 #include "pq/document/commands.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_clips.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/document/lower.h"
 #include "pq/document/main_path.h"
 #include "pq/document/serialize.h"

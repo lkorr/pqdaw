@@ -21,6 +21,7 @@
 #include "../common/groove_controls.h"
 #include "roll_playhead.h"
 #include "roll_widgets.h"
+#include "pq/document/edit_notes.h"
 
 namespace pq::views::roll {
 

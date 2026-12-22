@@ -6,7 +6,9 @@
 
 #include "edit_common.h"
 #include "edit_paths.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/document/modules.h"
+#include "pq/document/modules_effects.h"
 
 namespace pq::doc::ops {
 

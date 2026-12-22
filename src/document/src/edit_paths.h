@@ -8,7 +8,7 @@
 #include <vector>
 
 #include "pq/document/commands.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_core.h"
 
 namespace pq::doc::ops::detail {
 

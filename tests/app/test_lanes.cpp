@@ -19,6 +19,12 @@
 #include <doctest/doctest.h>
 
 #include "lanes_fixture.h"
+#include "pq/document/edit_tracks.h"
+#include "pq/document/modules.h"
+#include "pq/document/modules_effects.h"
+#include "pq/document/modules_eq.h"
+#include "pq/document/modules_lanes.h"
+#include "pq/document/modules_math.h"
 
 using namespace pq;
 using namespace pq::doc;

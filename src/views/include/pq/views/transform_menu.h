@@ -36,6 +36,7 @@
 #include "pq/document/edit_transform.h"
 #include "pq/ui/radial_menu.h"
 #include "pq/views/view_context.h"
+#include "pq/document/edit_core.h"
 
 namespace pq::views {
 

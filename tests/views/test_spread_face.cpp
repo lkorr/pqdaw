@@ -11,6 +11,8 @@
 #include <doctest/doctest.h>
 
 #include "lanes_face_fixture.h"
+#include "pq/document/edit_lanes.h"
+#include "pq/document/modules_lanes.h"
 
 using namespace pq;
 using namespace pq::ui;

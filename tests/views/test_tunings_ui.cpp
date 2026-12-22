@@ -21,7 +21,9 @@
 #include <string>
 #include <vector>
 
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_clips.h"
+#include "pq/document/edit_notes.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/tuning/scala.h"
 #include "pq/ui/gpu.h"
 #include "pq/ui/image.h"

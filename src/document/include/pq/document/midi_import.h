@@ -30,7 +30,7 @@
 #include <cstdint>
 #include <string>
 
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_core.h"
 #include "pq/document/midi_file.h"
 
 namespace pq::doc::ops {

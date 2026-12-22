@@ -12,7 +12,7 @@
 #include "../common/paint.h"
 #include "elements_internal.h"
 #include "pq/document/devices.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_panels.h"
 #include "pq/document/instrument_groups.h"
 #include "pq/graph/patch_file.h"
 #include "pq/ui/controls.h"

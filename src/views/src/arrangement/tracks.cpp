@@ -11,6 +11,7 @@
 #include "internal.h"
 #include "pq/views/render_edit_port.h"
 #include "pq/ui/theme.h"
+#include "pq/document/edit_tracks.h"
 
 namespace pq::views::arrangement {
 

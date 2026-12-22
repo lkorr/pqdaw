@@ -21,7 +21,6 @@
 
 #include "../../src/views/src/meta/wavetable_edit.h"
 #include "../ui/golden_check.h"
-#include "pq/document/edit_ops.h"
 #include "pq/document/meta.h"
 #include "pq/dsp/frame_table_build.h"
 #include "pq/meta/registry.h"

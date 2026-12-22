@@ -19,10 +19,19 @@
 #include <cstdio>
 #include <unordered_map>
 #include "pq/views/browser/library_load.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_lanes.h"
+#include "pq/document/edit_meta.h"
+#include "pq/document/edit_modules.h"
+#include "pq/document/edit_notes.h"
+#include "pq/document/edit_panels.h"
+#include "pq/document/edit_tracks.h"
+#include "pq/document/modules.h"
+#include "pq/document/modules_imager.h"
+#include "pq/document/modules_lanes.h"
+#include "pq/document/modules_math.h"
 #include "pq/document/lanes.h"
 #include "pq/document/wire_depth.h"
-#include "pq/document/modules.h"
 #include "pq/views/browser/library.h"
 #include "pq/ui/overlay.h"
 #include "pq/ui/theme.h"
@@ -3177,21 +3186,25 @@ bool ProjectPatchView::setBlockScale(doc::DeviceId device, float scale) {
   return true;
 }
 
+float ProjectPatchView::mixerBaseScale() const noexcept {
+  return patch_.mixerColumn ? metrics::kColumnMixerScale : metrics::kMixerScale;
+}
+
 float ProjectPatchView::mixerScale(doc::TrackId track) const noexcept {
   const auto& nudges = ctx_.store().view().patchNudges;
   const auto it = nudges.find(track.value);
   const float f = it == nudges.end() || !std::isfinite(it->second.scale) ? 1.0f : it->second.scale;
-  return std::clamp(metrics::kMixerScale * f, doc::kMinPatchScale, doc::kMaxPatchScale);
+  return std::clamp(mixerBaseScale() * f, doc::kMinPatchScale, doc::kMaxPatchScale);
 }
 
 bool ProjectPatchView::setMixerScale(doc::TrackId track, float scale) {
   // Clamped and detented as a block's (at the default size), stored as the factor on the default.
-  const float k = std::clamp(clampBlockScale(scale / metrics::kMixerScale, false) * metrics::kMixerScale, doc::kMinPatchScale,
-                             doc::kMaxPatchScale);
+  const float base = mixerBaseScale();
+  const float k = std::clamp(clampBlockScale(scale / base, false) * base, doc::kMinPatchScale, doc::kMaxPatchScale);
   if (k == mixerScale(track)) return false;
   auto& nudges = ctx_.store().view().patchNudges;
   doc::PatchNudge& n = nudges[track.value];
-  n.scale = k / metrics::kMixerScale;
+  n.scale = k / base;
   if (n.empty()) nudges.erase(track.value);
   ctx_.viewStateChanged();
   ++stats_.rescales;

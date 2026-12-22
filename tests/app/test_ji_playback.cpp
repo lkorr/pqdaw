@@ -35,6 +35,8 @@
 #include "pq/document/note_bend.h"
 #include "pq/document/pitch_resolve.h"
 #include "pq/tuning/mos_tuning.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_notes.h"
 
 using namespace pq;
 using namespace pq::doc;

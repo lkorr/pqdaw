@@ -10,7 +10,7 @@
 
 #include <doctest/doctest.h>
 
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_notes.h"
 #include "pq/document/store.h"
 
 namespace groove_test {

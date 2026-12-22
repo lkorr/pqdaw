@@ -56,9 +56,9 @@
 #include <vector>
 
 #include "elements_internal.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_modules.h"
+#include "pq/document/modules_eq.h"
 #include "pq/document/lanes.h"
-#include "pq/document/modules.h"
 #include "pq/ui/lines.h"
 #include "pq/ui/overlay.h"
 #include "pq/views/devices/spectrum_plot.h"

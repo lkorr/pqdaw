@@ -7,6 +7,7 @@
 #include <string>
 
 #include "pq/views/view_context.h"
+#include "pq/document/edit_core.h"
 
 namespace pq::views::groove {
 

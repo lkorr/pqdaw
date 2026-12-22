@@ -26,7 +26,7 @@
 #include "pq/compile/compile.h"
 #include "pq/core/alloc_trap.h"
 #include "pq/core/denormal_guard.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_devices.h"
 #include "pq/document/lower.h"
 #include "pq/document/serialize.h"
 #include "pq/engine/note_list.h"

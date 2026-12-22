@@ -17,9 +17,11 @@
 
 #include "../ui/golden_check.h"
 #include "pq/document/devices.h"
-#include "pq/document/edit_ops.h"
-#include "pq/document/instrument_groups.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_meta.h"
+#include "pq/document/edit_panels.h"
 #include "pq/document/modules.h"
+#include "pq/document/instrument_groups.h"
 #include "pq/ui/image.h"
 #include "pq/ui/overlay.h"
 #include "pq/ui/test_driver.h"

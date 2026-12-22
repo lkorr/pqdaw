@@ -14,7 +14,8 @@
 
 #include "../ui/golden_check.h"
 #include "pq/document/commands.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_clips.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/document/lower.h"
 #include "pq/graph/types.h"
 #include "pq/ui/gpu.h"

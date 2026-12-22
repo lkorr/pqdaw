@@ -11,7 +11,7 @@
 #include "../common/paint.h"
 #include "internal.h"
 #include "pq/document/devices.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_panels.h"
 #include "pq/graph/patch_file.h"
 #include "pq/ui/face_painter.h"
 #include "pq/views/devices/device_model.h"

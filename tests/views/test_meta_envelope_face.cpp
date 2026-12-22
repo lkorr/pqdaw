@@ -17,7 +17,6 @@
 
 #include "../ui/golden_check.h"
 #include "../support/blocks.h"
-#include "pq/document/edit_ops.h"
 #include "pq/document/meta.h"
 #include "pq/meta/envelope.h"
 #include "pq/meta/registry.h"

@@ -37,7 +37,7 @@
 #include <string_view>
 #include <vector>
 
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_core.h"
 #include "pq/document/panel.h"
 #include "pq/dsp/curve.h"
 #include "pq/ui/controls.h"

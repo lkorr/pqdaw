@@ -13,7 +13,7 @@
 #include <vector>
 
 #include "pq/document/commands.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/document/samples.h"
 #include "pq/media/wav_file.h"
 #include "pq/media/waveform.h"

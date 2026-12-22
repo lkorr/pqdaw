@@ -20,7 +20,7 @@
 
 #include "pq/core/grid.h"
 #include "pq/core/time.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_core.h"
 #include "pq/document/groove.h"
 
 namespace pq::views {

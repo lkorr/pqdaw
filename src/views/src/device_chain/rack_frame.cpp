@@ -17,6 +17,8 @@
 #include "internal.h"
 #include "pq/core/automation_curve.h"
 #include "pq/document/lower.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_panels.h"
 #include "pq/document/modules.h"
 #include "pq/document/racks.h"
 #include "pq/graph/parse.h"

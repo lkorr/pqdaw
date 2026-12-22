@@ -53,7 +53,8 @@
 
 #include "elements_internal.h"
 #include "pq/views/face_type_in.h"
-#include "pq/document/modules.h"
+#include "pq/document/edit_panels.h"
+#include "pq/document/modules_effects.h"
 #include "pq/views/panel/tempo_marks.h"
 
 namespace pq::views::panel {

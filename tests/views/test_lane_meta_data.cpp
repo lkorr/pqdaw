@@ -24,6 +24,9 @@
 #include "pq/meta/imager.h"
 #include "pq/ui/overlay.h"
 #include "pq/views/panel/pan_curve.h"
+#include "pq/document/edit_lanes.h"
+#include "pq/document/modules_imager.h"
+#include "pq/document/modules_reverb.h"
 
 using namespace lanes_face_fixture;
 

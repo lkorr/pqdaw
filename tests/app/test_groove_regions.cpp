@@ -14,7 +14,8 @@
 #include "../document/groove_util.h"
 #include "playback_fixture.h"
 #include "pq/app/project_link.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_notes.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/engine/automation.h"
 
 using namespace pq;

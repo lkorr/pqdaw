@@ -1,0 +1,86 @@
+#pragma once
+
+// Edit builders (BS.4: one part of the edit operations; what they are, their rules: edit_core.h).
+
+#include <span>
+#include <string>
+
+#include "pq/document/edit_core.h"
+
+namespace pq::doc::ops {
+
+// ---- Tracks ----------------------------------------------------------------------------------------------------
+
+// Ctrl+Shift+T (Midi) / Ctrl+T (Audio, T5.3) / Ctrl+Alt+G-style group / return. Inserted right after `after` among its
+// siblings (invalid `after`: at the end of the top level; Return tracks always go to the returns list, after `after` if
+// it is a return). An empty name gets Live-style defaults: "<n> MIDI", "<n> Audio", "<n> Group", "<letter> Return". A
+// MIDI track starts with the default instrument, an audio track with an empty chain (audio effects only).
+EditResult createTrack(const Project& p, IdSource& ids, TrackKind kind, TrackId after = {}, std::string name = {},
+                       Colour colour = {});
+// Deletes the tracks (a selected group takes its members with it). The master is refused.
+EditResult deleteTracks(const Project& p, std::span<const TrackId> tracks);
+EditResult renameTrack(const Project& p, TrackId track, std::string name);
+EditResult setTracksColour(const Project& p, std::span<const TrackId> tracks, Colour colour);
+// Moves the tracks (kept in their tree order) under `parent` (invalid: top level) right before sibling `before`
+// (invalid: at the end). Tracks inside other selected groups move with their group.
+EditResult moveTracks(const Project& p, std::span<const TrackId> tracks, TrackId parent, TrackId before = {});
+// Ctrl+G: wraps the selection (any parents, nesting allowed) in a new group placed where the first selected track
+// was. Tracks inside selected groups stay inside them.
+EditResult groupTracks(const Project& p, IdSource& ids, std::span<const TrackId> tracks, std::string name = {});
+// Replaces each selected group by its members.
+EditResult ungroupTracks(const Project& p, std::span<const TrackId> groups);
+EditResult setTracksActive(const Project& p, std::span<const TrackId> tracks, bool active);
+// `0`: deactivates the selection if any selected track is active, else activates it all.
+EditResult toggleTracksActive(const Project& p, std::span<const TrackId> tracks);
+
+// ---- Mixer (T3.10) -----------------------------------------------------------------------------------------------
+// Mute and solo are Param edits (Q15: the track activator is the mute, no recompile); T6.1: so is arm (the monitor gate).
+
+// The track activator (Live's numbered button) = mute. The master has none (refused).
+EditResult setTracksMute(const Project& p, std::span<const TrackId> tracks, bool mute);
+// `0` with tracks selected, or a click on an activator: if any of the tracks is on (not muted) all are muted, else
+// all are switched back on.
+EditResult toggleTracksMute(const Project& p, std::span<const TrackId> tracks);
+// A click on Solo (Live's Exclusive Solo, its default): on an unsoloed track it solos the track and unsolos every
+// other track (main tree and returns); on a soloed track it unsolos just that track. `additive` (Ctrl-click) toggles
+// only this track. The master is refused. What solo does to the sound is pq/document/audibility.h.
+EditResult soloTrack(const Project& p, TrackId track, bool additive);
+// The arm button, same exclusive / additive rule over the MIDI and audio tracks (Live's Exclusive Arm).
+EditResult armTrack(const Project& p, TrackId track, bool additive);
+// A return's Pre/Post switch (Live): every other track's send to `ret` taps before or after its fader (Structural:
+// the tap point moves). Tracks without a send (the master) are skipped.
+EditResult setReturnSendsPreFader(const Project& p, TrackId ret, bool preFader);
+// True when every track that can send to `ret` sends pre-fader (what the switch shows). False for no senders.
+bool returnSendsPreFader(const Project& p, TrackId ret) noexcept;
+
+// Fold is view state (Q15/Q26): not undoable, so it edits the store's ViewState directly and returns nothing.
+void setFolded(ViewState& view, TrackId track, bool folded);
+bool toggleFolded(ViewState& view, TrackId track);  // returns the new state
+
+// ---- Main tunings (T3.19, SPEC §3.2) ---------------------------------------------------------------------------
+
+// A new main tuning at the end of the list (one AddTuning; Structural: a new tuning signal). Edit::tunings = its id.
+EditResult addMainTuning(const Project& p, IdSource& ids, std::string name, TuningDef def, Colour colour);
+// Removes a main tuning in one step: every track and clip assigned to it (TuningMode::Main) is reassigned to
+// `replacement` (invalid: the first other main tuning) first, and so is the project default when it was this one
+// (SetDefaultTuning), then RemoveTuning (which drops its automation lanes).
+// Refused for the last main tuning. Edit::tunings = {replacement}, Edit::tracks = the reassigned tracks (and clips'
+// tracks).
+EditResult removeMainTuning(const Project& p, TuningId tuning, TuningId replacement = {});
+
+// ---- Time selection (all tracks) ------------------------------------------------------------------------------
+// T6.1: take lanes are edited exactly as their track's main lane (a changed lane is replaced whole in the same step),
+// and the punch region moves as the loop does.
+
+// Ctrl+I: inserts `length` ticks of silence at `at`. Clips across `at` are split; clips, automation (exactly: the
+// envelope holds its value through the gap), locators, the loop, tempo points and time-signature changes after `at`
+// move later by `length`.
+EditResult insertTime(const Project& p, IdSource& ids, Ticks at, Ticks length);
+// Deletes [start, end) and closes the gap: clips inside are removed, clips across the edges trimmed/split, later
+// material moves earlier; locators inside are removed; automation keeps its values on both sides (a jump at the
+// seam where they differ).
+EditResult deleteTime(const Project& p, IdSource& ids, Ticks start, Ticks end);
+// Ctrl+Shift+D: inserts a copy of [start, end) right after it (clips trimmed to the range, automation exact).
+EditResult duplicateTime(const Project& p, IdSource& ids, Ticks start, Ticks end);
+
+}  // namespace pq::doc::ops

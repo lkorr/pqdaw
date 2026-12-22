@@ -26,6 +26,9 @@
 #include "pq/ui/image.h"
 #include "pq/views/view_scenes.h"
 #include "../ui/golden_check.h"
+#include "pq/document/edit_clips.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_panels.h"
 
 using namespace pq;
 using namespace pq::doc;

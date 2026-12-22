@@ -15,7 +15,8 @@
 
 #include "pq/core/tap_ring.h"
 #include "pq/document/devices.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/document/panel.h"
 #include "pq/ui/test_driver.h"
 #include "pq/views/devices/analysis.h"

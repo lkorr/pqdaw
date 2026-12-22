@@ -8,6 +8,9 @@
 #include <vector>
 
 #include "note_fix.h"
+#include "pq/document/edit_clips.h"
+#include "pq/document/edit_notes.h"
+#include "pq/document/edit_tracks.h"
 
 using namespace edit_test;
 using note_fix::BendFix;

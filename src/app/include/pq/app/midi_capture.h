@@ -35,7 +35,7 @@
 #include <vector>
 
 #include "pq/core/time.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_clips.h"
 #include "pq/document/input_map.h"
 #include "pq/engine/live_input.h"
 

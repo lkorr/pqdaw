@@ -11,7 +11,8 @@
 
 #include "pq/app/project_link.h"
 #include "pq/core/grain_tap.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_meta.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/document/store.h"
 #include "pq/dsp/sampler_stretch.h"
 #include "pq/engine/wav_file.h"

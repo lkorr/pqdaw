@@ -497,7 +497,8 @@ inline constexpr float kBandGap = 12.0f;    // between bands
 // CI.1: a folded band's header right of its lane (the arrangement's track header), its gap from the lane, the gap between
 // two folded bands and the height of a folded band without a lane.
 inline constexpr float kFoldedHeadW = 300.0f, kFoldedHeadGap = 2.0f, kFoldedGap = 2.0f, kFoldedBare = 72.0f;
-inline constexpr float kColumnPad = 12.0f, kColumnTop = 20.0f, kColumnLaneW = 800.0f;  // CI.2: beside / above the column's mixers; the lanes' least width beside it
+inline constexpr float kColumnPad = 8.0f, kColumnTop = 20.0f, kColumnLaneW = 800.0f;  // CI.2: beside / above the column's mixers; the lanes' least width beside it
+inline constexpr float kColumnHeadW = 140.0f;  // CI.3: the column's least width
 inline constexpr float kNodeGap = 40.0f;    // between chain nodes
 inline constexpr float kFreeRowGap = 20.0f;  // TX.patching: between the chain and the free devices' row under it
 inline constexpr float kBusGap = 56.0f;     // before a summing node (room for its bus)
@@ -523,6 +524,7 @@ inline constexpr float kMixerW = 120.0f, kMixerWideW = 168.0f, kMixerH = 72.0f;
 // TL.4: a mixer face's default scale (the user: "2x larger by default"); S-drag resizes it as a block (its track's
 // doc::PatchNudge::scale is the factor on this default: 1 = 2×). Node::scale is the effective one.
 inline constexpr float kMixerScale = 2.0f;
+inline constexpr float kColumnMixerScale = 1.0f;  // CI.3: in the header column (LayoutOptions::mixerColumn)
 inline constexpr float kMixerSendTop = 82.0f;  // the first send row's centre (and its pin)
 inline constexpr float kExpandedPad = 16.0f;                // around an expanded device's atoms
 inline constexpr float kCapsuleTitle = 20.0f;               // TX.groups: an opened group's title strip

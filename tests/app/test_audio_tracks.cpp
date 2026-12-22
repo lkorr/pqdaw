@@ -16,7 +16,9 @@
 #include "pq/app/project_link.h"
 #include "pq/document/audio_sequence.h"
 #include "pq/document/devices.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_clips.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/document/lower.h"
 #include "pq/engine/offline_render.h"
 

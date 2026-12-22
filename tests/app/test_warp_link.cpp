@@ -16,7 +16,8 @@
 
 #include "pq/app/project_link.h"
 #include "pq/document/audio_sequence.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_clips.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/document/store.h"
 #include "pq/engine/offline_render.h"
 #include "pq/media/transients.h"

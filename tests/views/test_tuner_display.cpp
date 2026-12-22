@@ -17,7 +17,8 @@
 #include "../../src/views/src/meta/faces.h"  // FX.3: what the face shows (tests)
 #include "../ui/golden_check.h"
 #include "pq/document/devices.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/document/modules.h"
 #include "pq/meta/tuner.h"
 #include "pq/ui/draw_list.h"

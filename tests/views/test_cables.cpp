@@ -13,7 +13,8 @@
 #include <vector>
 
 #include "lone_instrument.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/document/modules.h"
 #include "pq/ui/gpu.h"
 #include "pq/ui/image.h"

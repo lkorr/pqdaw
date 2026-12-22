@@ -17,9 +17,13 @@
 #include <vector>
 
 #include "pq/document/devices.h"
-#include "pq/document/edit_ops.h"
-#include "pq/document/lower.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_meta.h"
+#include "pq/document/edit_panels.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/document/modules.h"
+#include "pq/document/modules_imager.h"
+#include "pq/document/lower.h"
 #include "pq/document/serialize.h"
 #include "pq/document/store.h"
 #include "pq/graph/parse.h"

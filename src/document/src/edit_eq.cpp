@@ -8,7 +8,9 @@
 #include "edit_common.h"
 #include "edit_paths.h"
 #include "pq/document/lanes.h"
-#include "pq/document/modules.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_modules.h"
+#include "pq/document/modules_eq.h"
 
 namespace pq::doc::ops {
 

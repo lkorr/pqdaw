@@ -63,7 +63,7 @@
 #include <string>
 #include <vector>
 
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_core.h"
 #include "pq/document/model.h"
 #include "pq/tuning/fewest_keypress.h"
 #include "pq/tuning/pitch_id.h"

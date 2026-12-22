@@ -13,10 +13,11 @@
 #include "../support/blocks.h"
 #include "pq/document/commands.h"
 #include "pq/document/devices.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_tracks.h"
+#include "pq/document/modules_eq.h"
 #include "pq/document/group_response.h"
 #include "pq/document/lower.h"
-#include "pq/document/modules.h"
 #include "pq/document/model.h"
 #include "pq/document/store.h"
 

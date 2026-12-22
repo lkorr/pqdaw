@@ -33,11 +33,16 @@
 #include <vector>
 
 #include "pq/document/devices.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_lanes.h"
+#include "pq/document/edit_meta.h"
+#include "pq/document/edit_modules.h"
+#include "pq/document/edit_panels.h"
+#include "pq/document/modules.h"
+#include "pq/document/modules_eq.h"
 #include "pq/document/lanes.h"
 #include "pq/document/main_path.h"
 #include "pq/document/meta.h"
-#include "pq/document/modules.h"
 #include "pq/document/note_devices.h"
 #include "pq/document/note_pattern.h"
 #include "pq/meta/registry.h"

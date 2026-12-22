@@ -14,10 +14,11 @@
 
 #include "../meta/faces.h"
 #include "elements_internal.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_lanes.h"
+#include "pq/document/edit_meta.h"
+#include "pq/document/modules_imager.h"
 #include "pq/document/lanes.h"
 #include "pq/document/model.h"
-#include "pq/document/modules.h"
 #include "pq/meta/imager.h"
 #include "pq/ui/overlay.h"
 

@@ -26,7 +26,7 @@
 #include <vector>
 
 #include "pq/app/project_link.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_core.h"
 #include "pq/document/store.h"
 
 namespace pq::jf {

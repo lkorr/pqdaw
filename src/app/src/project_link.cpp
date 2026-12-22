@@ -43,6 +43,7 @@
 #include "pq/tuning/tuning.h"
 #include "pq/ui/theme.h"
 #include "project_link_ji.h"
+#include "pq/document/racks.h"
 
 #ifdef PQ_SOURCE_DIR
 #define PQ_STDLIB_FALLBACK PQ_SOURCE_DIR

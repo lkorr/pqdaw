@@ -27,7 +27,7 @@
 #include "pq/document/instrument_groups.h"
 #include "pq/document/lanes.h"
 #include "pq/document/main_path.h"
-#include "pq/document/modules.h"
+#include "pq/document/modules_lanes.h"
 #include "pq/document/note_devices.h"
 #include "pq/document/plugin_devices.h"
 #include "pq/document/panel.h"

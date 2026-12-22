@@ -17,7 +17,9 @@
 #include <vector>
 
 #include "../document/groove_util.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_clips.h"
+#include "pq/document/edit_notes.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/ui/image.h"
 #include "pq/ui/offscreen.h"
 #include "pq/ui/renderer.h"

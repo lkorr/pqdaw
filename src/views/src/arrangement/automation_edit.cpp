@@ -15,6 +15,8 @@
 #include "pq/document/commands.h"
 #include "pq/document/devices.h"
 #include "pq/views/arrangement/automation.h"
+#include "pq/document/edit_automation.h"
+#include "pq/document/edit_clips.h"
 
 namespace pq::views {
 

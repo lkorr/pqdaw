@@ -47,7 +47,7 @@
 #include <vector>
 
 #include "pq/core/result.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_core.h"
 #include "pq/document/samples.h"
 
 namespace pq::doc {

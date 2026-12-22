@@ -13,7 +13,9 @@
 
 #include "playback_fixture.h"
 #include "pq/app/export_render.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_panels.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/document/main_path.h"
 #include "pq/engine/offline_render.h"
 #include "../support/blocks.h"

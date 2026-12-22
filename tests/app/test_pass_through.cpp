@@ -19,7 +19,7 @@
 #include "pq/core/alloc_trap.h"
 #include "pq/core/denormal_guard.h"
 #include "pq/document/instrument_groups.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_devices.h"
 #include "pq/document/modules.h"
 #include "pq/document/lower.h"
 #include "pq/document/meta.h"

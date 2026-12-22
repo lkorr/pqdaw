@@ -28,8 +28,9 @@
 #include "pq/app/commands.h"
 #include "pq/app/cli.h"
 #include "pq/app/export_render.h"
-#include "pq/document/edit_ops.h"
-#include "pq/document/modules.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_panels.h"
+#include "pq/document/modules_eq.h"
 #include "pq/document/serialize.h"
 #include "pq/media/wav_file.h"
 

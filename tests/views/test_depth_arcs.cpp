@@ -17,6 +17,8 @@
 #include "pq/document/commands.h"
 #include "pq/ui/overlay.h"
 #include "pq/views/depth_arcs.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_tracks.h"
 
 using namespace lanes_face_fixture;
 

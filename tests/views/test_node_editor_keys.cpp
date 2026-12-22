@@ -15,6 +15,7 @@
 #include "pq/views/browser/demo_index.h"
 #include "pq/views/computer_keyboard.h"
 #include "pq/views/plugin_editors.h"
+#include "pq/document/edit_devices.h"
 
 using namespace lanes_face_fixture;
 namespace m = pq::views::project_patch::metrics;

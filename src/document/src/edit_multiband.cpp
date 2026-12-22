@@ -7,7 +7,8 @@
 
 #include "edit_common.h"
 #include "edit_paths.h"
-#include "pq/document/modules.h"
+#include "pq/document/edit_modules.h"
+#include "pq/document/modules_eq.h"
 #include "pq/dsp/crossover.h"
 
 namespace pq::doc::ops {

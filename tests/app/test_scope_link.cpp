@@ -19,7 +19,8 @@
 #include "pq/core/rt_scope.h"
 #include "pq/document/instrument_groups.h"
 #include "pq/document/devices.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_meta.h"
 
 using namespace pq;
 using namespace pq::doc;

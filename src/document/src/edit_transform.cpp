@@ -18,6 +18,8 @@
 #include "edit_common.h"
 #include "pq/engine/arp.h"
 #include "pq/document/pitch_resolve.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_notes.h"
 
 namespace pq::doc::ops {
 

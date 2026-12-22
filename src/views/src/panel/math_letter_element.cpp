@@ -16,8 +16,8 @@
 #include <vector>
 
 #include "elements_internal.h"
-#include "pq/document/edit_ops.h"
-#include "pq/document/modules.h"
+#include "pq/document/edit_modules.h"
+#include "pq/document/modules_math.h"
 
 namespace pq::views::panel {
 

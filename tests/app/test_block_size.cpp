@@ -22,8 +22,9 @@
 #include "pq/core/alloc_trap.h"
 #include "pq/core/denormal_guard.h"
 #include "pq/core/rt_scope.h"
-#include "pq/document/edit_ops.h"
-#include "pq/document/modules.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_modules.h"
+#include "pq/document/modules_eq.h"
 #include "pq/dsp/svf_design.h"
 #include "pq/engine/block_adapter.h"
 

@@ -31,7 +31,7 @@
 #include "pq/meta/registry.h"
 #include "pq/meta/wavetable.h"
 #include "pq/document/plugin_devices.h"
-#include "pq/document/modules.h"
+#include "pq/document/modules_math.h"
 
 namespace pq::doc {
 

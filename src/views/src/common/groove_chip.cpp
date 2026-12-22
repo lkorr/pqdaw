@@ -5,7 +5,7 @@
 #include <algorithm>
 
 #include "paint.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_notes.h"
 #include "pq/ui/text.h"
 #include "pq/ui/theme.h"
 

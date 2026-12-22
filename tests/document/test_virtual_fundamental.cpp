@@ -12,6 +12,7 @@
 
 #include "edit_helpers.h"
 #include "pq/document/serialize.h"
+#include "pq/document/edit_notes.h"
 
 using namespace pq::doc;
 using namespace edit_test;

@@ -16,7 +16,9 @@
 #include <vector>
 
 #include "pq/document/commands.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_clips.h"
+#include "pq/document/edit_notes.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/document/store.h"
 
 namespace pq::views::test {

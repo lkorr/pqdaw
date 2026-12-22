@@ -16,7 +16,7 @@
 #include <utility>
 
 #include "elements_internal.h"
-#include "pq/document/modules.h"
+#include "pq/document/modules_instruments.h"
 #include "pq/views/panel/group_panel_face.h"
 
 namespace pq::views::panel {

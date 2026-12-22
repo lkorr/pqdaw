@@ -13,6 +13,10 @@
 #include <numbers>
 
 #include "lanes_fixture.h"
+#include "pq/document/edit_lanes.h"
+#include "pq/document/modules.h"
+#include "pq/document/modules_effects.h"
+#include "pq/document/modules_lanes.h"
 
 using namespace pq;
 using namespace pq::doc;

@@ -8,6 +8,7 @@
 #include "edit_paths.h"
 #include "pq/document/audio_clip.h"
 #include "pq/document/lower.h"
+#include "pq/document/edit_clips.h"
 
 namespace pq::doc::ops {
 

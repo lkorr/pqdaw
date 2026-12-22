@@ -25,6 +25,7 @@
 #include "pq/views/view_context.h"
 #include "pq_bench.h"
 #include "../../tests/views/arrangement_fixture.h"
+#include "pq/document/edit_tracks.h"
 
 using namespace pq;
 using namespace pq::ui;

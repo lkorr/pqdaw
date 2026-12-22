@@ -13,7 +13,7 @@
 
 #include "pq/app/midi_capture.h"
 #include "pq/app/project_link.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_clips.h"
 #include "pq/document/input_map.h"
 #include "pq/document/lower.h"
 #include "pq/document/midi_key.h"

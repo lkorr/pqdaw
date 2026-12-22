@@ -12,7 +12,7 @@
 #include "pq/document/devices.h"
 #include "pq/document/instrument_groups.h"
 #include "pq/document/lanes.h"
-#include "pq/document/modules.h"
+#include "pq/document/modules_lanes.h"
 #include "pq/document/meta.h"
 #include "pq/document/note_devices.h"
 #include "pq/document/racks.h"

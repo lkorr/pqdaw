@@ -9,7 +9,7 @@
 
 #include "../common/colour_grid.h"
 #include "../common/paint.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/ui/overlay.h"
 #include "pq/ui/theme.h"
 #include "pq/views/arrangement/arrangement.h"

@@ -19,9 +19,12 @@
 
 #include "pq/document/commands.h"
 #include "pq/document/devices.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_lanes.h"
+#include "pq/document/edit_tracks.h"
+#include "pq/document/modules_lanes.h"
+#include "pq/document/modules_reverb.h"
 #include "pq/document/model.h"
-#include "pq/document/modules.h"
 #include "pq/document/store.h"
 
 using namespace pq::doc;

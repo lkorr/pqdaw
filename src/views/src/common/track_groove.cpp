@@ -7,7 +7,7 @@
 
 #include "pq/core/grid.h"
 #include "pq/document/commands.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_notes.h"
 #include "pq/views/view_context.h"
 
 namespace pq::views::groove {

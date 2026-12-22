@@ -13,9 +13,9 @@
 #include <string_view>
 
 #include "elements_internal.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_meta.h"
+#include "pq/document/modules_reverb.h"
 #include "pq/document/model.h"
-#include "pq/document/modules.h"
 #include "pq/dsp/conv_irs.h"
 #include "pq/meta/convolver.h"
 

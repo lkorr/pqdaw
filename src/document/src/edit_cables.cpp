@@ -6,6 +6,8 @@
 #include "edit_common.h"
 #include "pq/document/main_path.h"
 #include "pq/document/wire_types.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_panels.h"
 
 namespace pq::doc::ops {
 

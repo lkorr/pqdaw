@@ -11,7 +11,7 @@
 
 #include "../meta/meta_test_type.h"
 #include "doc_fixture.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_devices.h"
 #include "pq/document/meta.h"
 #include "pq/document/plugin_devices.h"
 #include "pq/document/pitch_resolve.h"

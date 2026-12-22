@@ -6,6 +6,7 @@
 
 #include "edit_common.h"
 #include "pq/tuning/rational.h"
+#include "pq/document/edit_clips.h"
 
 namespace pq::doc::ops {
 

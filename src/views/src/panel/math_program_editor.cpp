@@ -10,7 +10,7 @@
 #include <string_view>
 #include <utility>
 
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_modules.h"
 #include "pq/document/math_expr.h"
 #include "pq/ui/input.h"
 #include "pq/ui/overlay.h"

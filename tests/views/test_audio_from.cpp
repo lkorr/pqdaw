@@ -11,7 +11,7 @@
 #include "../support/blocks.h"
 #include "../ui/golden_check.h"
 #include "pq/document/audio_in.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_devices.h"
 #include "pq/ui/gpu.h"
 #include "pq/ui/image.h"
 #include "pq/ui/offscreen.h"

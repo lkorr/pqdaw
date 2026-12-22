@@ -23,8 +23,9 @@
 #include "../../src/views/src/meta/option_sheet.h"  // SI.4: the settings sheet's parts
 #include "../ui/golden_check.h"
 #include "pq/document/devices.h"
-#include "pq/document/edit_ops.h"
-#include "pq/document/modules.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_tracks.h"
+#include "pq/document/modules_imager.h"
 #include "pq/dsp/imager.h"
 #include "pq/meta/imager.h"
 #include "pq/ui/image.h"

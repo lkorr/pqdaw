@@ -10,6 +10,8 @@
 #include "pq/views/browser/library.h"
 #include "pq/views/sample_analysis.h"
 #include "pq/views/view_context.h"
+#include "pq/document/edit_clips.h"
+#include "pq/document/edit_tracks.h"
 
 namespace pq::views {
 

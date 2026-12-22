@@ -27,6 +27,9 @@
 #include "pq/views/view_scenes.h"
 #include "../ui/golden_check.h"
 #include "views_test_util.h"
+#include "pq/document/edit_clips.h"
+#include "pq/document/edit_notes.h"
+#include "pq/document/edit_tracks.h"
 
 using namespace pq;
 using namespace pq::ui;

@@ -22,7 +22,7 @@
 #include <vector>
 
 #include "pq/document/commands.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_notes.h"
 #include "pq/document/region_groove.h"
 #include "pq/ui/controls.h"
 #include "pq/ui/image.h"

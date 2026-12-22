@@ -25,6 +25,7 @@
 #include "pq/views/audio_clip/clip_edits.h"
 #include "pq/views/sample_analysis.h"
 #include "pq/views/waveforms.h"
+#include "pq/document/edit_clips.h"
 
 namespace pq::views {
 

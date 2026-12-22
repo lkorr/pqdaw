@@ -3,6 +3,7 @@
 #include <algorithm>
 
 #include "edit_common.h"
+#include "pq/document/edit_tracks.h"
 
 namespace pq::doc::ops {
 

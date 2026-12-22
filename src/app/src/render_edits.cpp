@@ -28,6 +28,7 @@
 #include "pq/media/probe.h"
 #include "pq/media/wav_file.h"
 #include "pq/views/view_context.h"
+#include "pq/document/edit_clips.h"
 
 namespace pq::app {
 

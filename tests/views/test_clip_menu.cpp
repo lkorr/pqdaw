@@ -20,7 +20,7 @@
 #include <vector>
 
 #include "../ui/golden_check.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_clips.h"
 #include "pq/ui/image.h"
 #include "pq/ui/overlay.h"
 #include "pq/ui/radial_menu.h"

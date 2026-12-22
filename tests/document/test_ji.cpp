@@ -11,6 +11,8 @@
 
 #include "note_fix.h"
 #include "pq/tuning/edo.h"
+#include "pq/document/edit_clips.h"
+#include "pq/document/edit_notes.h"
 
 using namespace edit_test;
 using note_fix::BendFix;

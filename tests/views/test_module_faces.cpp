@@ -23,7 +23,8 @@
 
 #include "../ui/golden_check.h"
 #include "pq/document/devices.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/document/modules.h"
 #include "pq/ui/image.h"
 #include "pq/ui/overlay.h"

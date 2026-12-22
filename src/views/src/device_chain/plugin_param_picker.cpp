@@ -6,7 +6,7 @@
 #include <cmath>
 
 #include "../common/paint.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_panels.h"
 #include "pq/document/plugin_devices.h"
 #include "pq/library/index.h"
 #include "pq/library/search.h"

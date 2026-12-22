@@ -10,7 +10,8 @@
 #include <vector>
 
 #include "pq/document/devices.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/document/instrument_groups.h"
 #include "pq/document/library_files.h"
 #include "pq/document/lower.h"

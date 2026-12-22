@@ -10,7 +10,8 @@
 #include <string>
 #include <vector>
 
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_clips.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/document/midi_file.h"
 #include "pq/ui/overlay.h"
 #include "pq/ui/test_driver.h"

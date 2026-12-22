@@ -63,7 +63,7 @@
 #include "../common/groove_editor.h"
 #include "../common/groove_layer.h"
 #include "pq/core/time.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_core.h"
 #include "pq/document/groove.h"
 #include "pq/document/model.h"
 #include "pq/ui/controls.h"

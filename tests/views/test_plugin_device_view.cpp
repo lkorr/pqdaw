@@ -8,7 +8,8 @@
 #include <memory>
 #include <string>
 
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/document/main_path.h"
 #include "pq/document/plugin_devices.h"
 #include "pq/ui/test_driver.h"

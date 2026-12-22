@@ -8,6 +8,7 @@
 #include "edit_common.h"
 #include "pq/document/clip_mode.h"
 #include "pq/document/note_devices.h"
+#include "pq/document/edit_core.h"
 
 namespace pq::doc::ops {
 

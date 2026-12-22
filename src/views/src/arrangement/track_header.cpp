@@ -8,7 +8,7 @@
 
 #include "../common/paint.h"
 #include "internal.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_tracks.h"
 
 namespace pq::views {
 

@@ -35,10 +35,11 @@
 
 #include "pq/core/grid.h"
 #include "pq/core/result.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_core.h"
 #include "pq/document/lanes.h"
 #include "pq/document/midi_export.h"
 #include "pq/document/model.h"
+#include "pq/document/module_enums.h"
 #include "pq/document/pitch_resolve.h"
 #include "pq/document/samples.h"
 #include "pq/document/store.h"
@@ -280,6 +281,9 @@ struct ViewPrefs {
   // the arrangement (pq/views/project_patch/circuit_window.h), and that window's place; or only the clicked device's own
   // circuit, built into the normal views (pq/views/project_patch/inline_circuit.h).
   CircuitMode circuitMode = CircuitMode::InPlace;
+  // CI.3 (View > Keep Circuit Mixers in View): the floating circuit's column of track headers and mixers stays at the
+  // window's right edge whatever the pan and zoom. Off (the default): it is at the lanes' right end and scrolls with them.
+  bool circuitPinMixers = false;
   float circuitWindowX = 0.0f, circuitWindowY = 0.0f, circuitWindowW = 0.0f, circuitWindowH = 0.0f;
   // TH.1 (Preferences → Display → Look → Theme): the chrome theme's preset id (pq/ui/theme.h themePresets; "slate" is
   // the default file). A change reaches the host through ViewContext::setThemeApplier.

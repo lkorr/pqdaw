@@ -11,6 +11,7 @@
 #include "pq/document/pitch_resolve.h"
 #include "pq/views/audio_clip/audio_clip_view.h"
 #include "pq/views/sample_analysis.h"
+#include "pq/document/edit_clips.h"
 
 namespace pq::views::clip_edits {
 

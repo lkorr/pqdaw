@@ -8,7 +8,7 @@
 
 #include "../common/paint.h"
 #include "pq/document/commands.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_notes.h"
 #include "pq/views/mos_wheel/mos_wheel.h"
 #include "pq/views/prefs/audio_prefs.h"
 #include "shell_widgets.h"

@@ -34,6 +34,9 @@
 #include "../ui/golden_check.h"
 #include "views_test_util.h"
 #include "../../src/views/src/piano_roll/roll_state.h"
+#include "pq/document/edit_clips.h"
+#include "pq/document/edit_notes.h"
+#include "pq/document/edit_tracks.h"
 
 using namespace pq;
 using namespace pq::ui;

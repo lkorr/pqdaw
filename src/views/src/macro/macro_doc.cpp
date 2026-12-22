@@ -1,6 +1,7 @@
 // Macro mode's document access for just intonation (T8.1): see macro_doc.h.
 
 #include "macro_doc.h"
+#include "pq/document/edit_notes.h"
 
 #include <vector>
 

@@ -38,6 +38,7 @@
 #include "pq/ui/lines.h"
 #include "pq/ui/theme.h"
 #include "roll_widgets.h"
+#include "pq/document/edit_notes.h"
 
 namespace pq::views::roll {
 

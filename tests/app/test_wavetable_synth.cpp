@@ -17,9 +17,11 @@
 #include "pq/app/project_link.h"
 #include "pq/core/denormal_guard.h"
 #include "pq/core/rt_scope.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_panels.h"
+#include "pq/document/edit_tracks.h"
+#include "pq/document/modules_instruments.h"
 #include "pq/document/main_path.h"
-#include "pq/document/modules.h"
 
 using namespace pq;
 using namespace pq::doc;

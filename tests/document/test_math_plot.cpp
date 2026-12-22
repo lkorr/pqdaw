@@ -22,7 +22,7 @@
 
 #include "pq/document/math_expr.h"
 #include "pq/document/math_plot.h"
-#include "pq/document/modules.h"
+#include "pq/document/modules_math.h"
 #include "pq/document/serialize.h"
 
 using namespace pq;

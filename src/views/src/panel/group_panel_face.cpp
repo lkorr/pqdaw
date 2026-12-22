@@ -16,7 +16,7 @@
 #include <unordered_map>
 #include <utility>
 
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_panels.h"
 #include "pq/document/model.h"
 #include "pq/document/note_devices.h"
 #include "pq/meta/registry.h"

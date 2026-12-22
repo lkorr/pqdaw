@@ -36,7 +36,7 @@
 #include "../common/region_warp.h"
 #include "pq/core/grid.h"
 #include "pq/core/time_warp.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_notes.h"
 #include "pq/document/input_map.h"
 #include "pq/document/model.h"
 #include "pq/document/note_flatten.h"

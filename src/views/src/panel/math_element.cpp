@@ -52,10 +52,10 @@
 #include <vector>
 
 #include "elements_internal.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_modules.h"
+#include "pq/document/modules_math.h"
 #include "pq/document/math_expr.h"
 #include "pq/document/model.h"
-#include "pq/document/modules.h"
 #include "pq/ui/radial_menu.h"
 #include "pq/views/face_type_in.h"
 #include "pq/views/panel/math_equation.h"

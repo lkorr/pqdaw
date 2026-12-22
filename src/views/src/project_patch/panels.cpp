@@ -11,7 +11,6 @@
 
 #include "internal.h"
 #include "pq/core/automation_curve.h"
-#include "pq/document/edit_ops.h"
 #include "pq/views/browser/library.h"
 #include "pq/views/devices/analysis.h"
 #include "pq/views/meta/face_targets.h"

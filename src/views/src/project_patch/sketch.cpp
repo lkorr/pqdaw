@@ -9,9 +9,14 @@
 #include <string>
 #include <vector>
 
-#include "pq/document/edit_ops.h"
-#include "pq/document/main_path.h"
+#include "pq/document/edit_clips.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_meta.h"
+#include "pq/document/edit_notes.h"
+#include "pq/document/edit_panels.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/document/modules.h"
+#include "pq/document/main_path.h"
 #include "pq/dsp/frame_table_build.h"
 #include "pq/meta/wavetable.h"
 #include "pq/views/project_patch/project_patch_view.h"

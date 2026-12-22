@@ -30,6 +30,8 @@
 #include "../ui/golden_check.h"
 #include "pq/views/shell/shell.h"
 #include "views_test_util.h"
+#include "pq/document/edit_clips.h"
+#include "pq/document/edit_tracks.h"
 
 using namespace pq;
 using namespace pq::ui;

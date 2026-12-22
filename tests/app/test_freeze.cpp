@@ -29,6 +29,7 @@
 #include "pq/jit/compiler.h"
 #include "pq/media/probe.h"
 #include "pq/media/wav_file.h"
+#include "pq/document/edit_devices.h"
 
 using namespace pq;
 using namespace pq::doc;

@@ -7,6 +7,7 @@
 #include "checks.h"
 #include "edit_common.h"
 #include "pq/document/wire_types.h"
+#include "pq/document/edit_core.h"
 
 namespace pq::doc {
 

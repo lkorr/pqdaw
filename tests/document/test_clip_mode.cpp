@@ -15,6 +15,8 @@
 #include "pq/document/midi_file.h"
 #include "pq/document/midi_import.h"
 #include "pq/document/midi_key.h"
+#include "pq/document/edit_clips.h"
+#include "pq/document/edit_notes.h"
 
 using namespace note_fix;
 using pq::tuning::PitchKind;

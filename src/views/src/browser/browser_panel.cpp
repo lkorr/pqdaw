@@ -18,7 +18,6 @@
 #include "pq/document/modules.h"
 #include "pq/document/note_devices.h"
 #include "pq/document/plugin_devices.h"
-#include "pq/document/edit_ops.h"
 #include "pq/views/browser/library.h"
 #include "pq/views/browser/library_load.h"
 #include "pq/views/browser/preview_port.h"

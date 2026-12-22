@@ -30,10 +30,13 @@
 #include <string_view>
 
 #include "elements_internal.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_lanes.h"
+#include "pq/document/edit_modules.h"
+#include "pq/document/modules_eq.h"
+#include "pq/document/modules_lanes.h"
+#include "pq/document/modules_reverb.h"
 #include "pq/document/lanes.h"
 #include "pq/document/model.h"
-#include "pq/document/modules.h"
 
 namespace pq::views::panel {
 

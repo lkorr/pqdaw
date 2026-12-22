@@ -21,6 +21,8 @@
 #include "pq/ui/overlay.h"
 #include "pq/ui/theme.h"
 #include "roll_widgets.h"
+#include "pq/document/edit_clips.h"
+#include "pq/document/edit_notes.h"
 
 namespace pq::views::roll {
 

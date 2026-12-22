@@ -6,6 +6,7 @@
 #include "edit_common.h"
 #include "edit_paths.h"
 #include "pq/document/main_path.h"
+#include "pq/document/edit_devices.h"
 
 namespace pq::doc {
 

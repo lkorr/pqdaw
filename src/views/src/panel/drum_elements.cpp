@@ -27,7 +27,7 @@
 
 #include "elements_internal.h"
 #include "pq/document/drum_kit.h"
-#include "pq/document/modules.h"
+#include "pq/document/modules_instruments.h"
 #include "pq/ui/radial_menu.h"
 
 namespace pq::views::panel {

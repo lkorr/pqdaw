@@ -9,7 +9,8 @@
 #include <string>
 
 #include "pq/app/project_link.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_panels.h"
 #include "pq/views/fake_transport.h"
 #include "pq/views/panel/group_panel_face.h"
 #include "pq/views/project_patch/project_patch_view.h"

@@ -19,7 +19,8 @@
 #include "../../src/views/src/meta/faces.h"  // TX.spectrogram: the face's picture (tests)
 #include "../ui/golden_check.h"
 #include "pq/document/devices.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_meta.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/dsp/spectrogram.h"
 #include "pq/meta/spectrogram.h"
 #include "pq/ui/draw_list.h"

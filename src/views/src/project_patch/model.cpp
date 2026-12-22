@@ -15,7 +15,8 @@
 #include "pq/document/instrument_groups.h"
 #include "pq/document/main_path.h"
 #include "pq/document/meta.h"
-#include "pq/document/modules.h"
+#include "pq/document/modules_eq.h"
+#include "pq/document/modules_math.h"
 #include "pq/meta/imager.h"
 #include "pq/document/note_devices.h"
 #include "pq/document/plugin_devices.h"
@@ -1524,7 +1525,7 @@ struct Builder {
     n.expanded = expanded;
     // TL.4: its scale (the default 2×, times the track's stored factor), the whole face in proportion. bug-spawn-resize:
     // laid out at the default, the factor applied in place afterwards (Node::pendingScale), as for a block.
-    const float k0 = std::clamp(m::kMixerScale, doc::kMinPatchScale, doc::kMaxPatchScale);
+    const float k0 = std::clamp(column() ? m::kColumnMixerScale : m::kMixerScale, doc::kMinPatchScale, doc::kMaxPatchScale);
     float k = k0;
     if (opt.nudges != nullptr)
       if (const auto it = opt.nudges->find(t.id.value); it != opt.nudges->end() && std::isfinite(it->second.scale))
@@ -2535,7 +2536,7 @@ struct Builder {
     const float x0 = left + m::kLaneInset;
     const float x1 = std::max(right - m::kLaneInset, x0 + (column() ? m::kColumnLaneW : 160.0f));
     out.mixerColumn = column();
-    float headW = m::kFoldedHeadW;
+    float headW = column() ? m::kColumnHeadW : m::kFoldedHeadW;
     if (column())  // CI.2: as wide as the widest band's mixer (and Out)
       for (const Band& b : out.bands) {
         if (b.folded || b.mixer == kNone) continue;

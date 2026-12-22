@@ -46,7 +46,7 @@
 #include "pq/engine/asio_device.h"
 #include "pq/engine/null_device.h"
 #include "pq/engine/stream_trace.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/ui/controls.h"
 
 using namespace pq;
@@ -365,6 +365,7 @@ TEST_CASE("settings: the view prefs section (T4.15) round-trips next to the audi
   v.floatingClipEditor = true;  // PR.1: the clip editor Floating, and its window's place
   v.clipWindowX = 120.0f, v.clipWindowY = 300.0f, v.clipWindowW = 880.0f, v.clipWindowH = 410.0f;
   v.circuitMode = views::CircuitMode::TrackRow;  // CW.1, CI.1
+  v.circuitPinMixers = true;  // CI.3
   v.circuitWindowX = 400.0f, v.circuitWindowY = 90.0f, v.circuitWindowW = 760.0f, v.circuitWindowH = 520.0f;
   v.theme = "cream-board";  // TH.1: Preferences → Display → Theme
   v.themeParts.palette = "oxblood";  // BR20.E: parts chosen over the preset

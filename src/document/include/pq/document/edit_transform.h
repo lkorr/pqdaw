@@ -22,7 +22,7 @@
 #include <string_view>
 
 #include "pq/core/grid.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_devices.h"
 
 namespace pq::doc::ops {
 

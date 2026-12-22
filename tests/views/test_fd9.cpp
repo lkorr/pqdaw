@@ -15,6 +15,8 @@
 #include "lanes_face_fixture.h"
 #include "pq/document/commands.h"
 #include "pq/ui/overlay.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/modules_lanes.h"
 
 using namespace lanes_face_fixture;
 

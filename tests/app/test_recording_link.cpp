@@ -31,6 +31,7 @@
 #include "pq/app/recording.h"
 #include "pq/media/wav_file.h"
 #include "pq/views/view_context.h"
+#include "pq/document/edit_tracks.h"
 
 #include <windows.h>  // GetCurrentProcessId (L13)
 

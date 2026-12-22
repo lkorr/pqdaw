@@ -12,6 +12,7 @@
 #include "pq/views/devices/knob_curve_menu.h"
 #include "pq/views/mixer/audio_from.h"
 #include "pq/views/prefs/audio_prefs.h"
+#include "pq/document/edit_tracks.h"
 
 namespace pq::views {
 

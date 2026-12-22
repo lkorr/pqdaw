@@ -9,6 +9,7 @@
 #include <optional>
 
 #include "lanes_face_fixture.h"
+#include "pq/document/modules_effects.h"
 
 using namespace lanes_face_fixture;
 

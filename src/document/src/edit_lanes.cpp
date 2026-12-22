@@ -11,7 +11,9 @@
 #include "pq/document/lanes.h"
 #include "pq/document/lower.h"
 #include "pq/document/meta.h"
-#include "pq/document/modules.h"
+#include "pq/document/edit_lanes.h"
+#include "pq/document/modules_lanes.h"
+#include "pq/document/modules_reverb.h"
 #include "pq/meta/registry.h"
 
 namespace pq::doc::ops {

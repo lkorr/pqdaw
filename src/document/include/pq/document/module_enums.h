@@ -1,8 +1,7 @@
 #pragma once
 
-// The module enums that headers above modules.h name (edit_ops.h, the views). They are here so that those headers do not
-// include modules.h: it changes with every new module, and through edit_ops.h it recompiled ~570 files instead of ~260
-// (BS.2). A file that uses anything else of modules.h includes it itself.
+// The module enums that headers above the modules_*.h name (the edit_*.h, the views). They are here so that those headers
+// do not include the modules (BS.2, BS.4). A file that uses anything else of a module includes its header itself.
 
 #include <cstdint>
 

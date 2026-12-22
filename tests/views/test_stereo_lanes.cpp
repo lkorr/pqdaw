@@ -28,6 +28,11 @@
 #include "pq/graph/atoms.h"
 #include "pq/ui/overlay.h"
 #include "pq/views/panel/group_responses.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_lanes.h"
+#include "pq/document/edit_panels.h"
+#include "pq/document/modules.h"
+#include "pq/document/modules_lanes.h"
 
 using namespace lanes_face_fixture;
 

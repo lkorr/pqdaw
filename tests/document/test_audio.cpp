@@ -15,6 +15,9 @@
 #include "edit_helpers.h"
 #include "pq/document/audio_clip.h"
 #include "pq/document/audio_sequence.h"
+#include "pq/document/edit_clips.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/document/modules.h"
 #include "pq/document/serialize.h"
 

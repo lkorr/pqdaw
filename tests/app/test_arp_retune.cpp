@@ -26,6 +26,8 @@
 #include "pq/document/note_devices.h"
 #include "pq/document/pitch_resolve.h"
 #include "pq/engine/arp.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_panels.h"
 
 using namespace pq;
 using namespace pq::doc;

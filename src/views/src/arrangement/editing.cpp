@@ -27,6 +27,9 @@
 #include "pq/views/audio_clip/clip_menu.h"
 #include "pq/views/browser/library_load.h"
 #include "pq/views/midi_export.h"
+#include "pq/document/edit_clips.h"
+#include "pq/document/edit_notes.h"
+#include "pq/document/edit_tracks.h"
 
 namespace pq::views::arrangement {
 

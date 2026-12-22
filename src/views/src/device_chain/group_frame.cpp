@@ -19,7 +19,7 @@
 
 #include "../common/paint.h"
 #include "internal.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_panels.h"
 #include "pq/document/panel.h"
 #include "pq/document/racks.h"
 #include "pq/document/instrument_groups.h"

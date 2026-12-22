@@ -21,6 +21,9 @@
 #include "pq/document/meta.h"
 #include "pq/meta/registry.h"
 #include "pq/views/meta/face_targets.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_tracks.h"
+#include "pq/document/modules.h"
 
 using namespace lanes_face_fixture;
 

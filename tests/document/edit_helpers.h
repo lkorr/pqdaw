@@ -13,7 +13,7 @@
 #include "doc_fixture.h"
 #include "pq/document/automation_curve.h"
 #include "pq/document/clip_time.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_core.h"
 
 namespace edit_test {
 

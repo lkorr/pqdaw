@@ -65,7 +65,7 @@
 #include "pq/core/automation_curve.h"
 #include "pq/core/grid.h"
 #include "pq/core/time.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_automation.h"
 #include "pq/document/model.h"
 #include "pq/ui/controls.h"
 #include "pq/ui/overlay.h"

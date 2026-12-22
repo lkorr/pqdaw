@@ -34,6 +34,10 @@
 #include "pq/ui/overlay.h"
 #include "pq/views/device_chain/device_chain.h"
 #include "pq/views/panel/group_panel_face.h"
+#include "pq/document/edit_lanes.h"
+#include "pq/document/edit_panels.h"
+#include "pq/document/modules.h"
+#include "pq/document/modules_lanes.h"
 
 using namespace lanes_face_fixture;
 

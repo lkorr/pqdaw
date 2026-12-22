@@ -16,6 +16,9 @@
 #include "pq/document/midi_import.h"
 #include "pq/document/pitch_resolve.h"
 #include "pq/tuning/edo.h"
+#include "pq/document/edit_clips.h"
+#include "pq/document/edit_notes.h"
+#include "pq/document/edit_tracks.h"
 
 using namespace pq;
 using namespace pq::doc;

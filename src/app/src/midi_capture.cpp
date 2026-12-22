@@ -8,6 +8,7 @@
 #include "pq/app/recording.h"
 #include "pq/document/clip_time.h"
 #include "pq/media/tempo_detect.h"
+#include "pq/document/edit_clips.h"
 
 namespace pq::app {
 

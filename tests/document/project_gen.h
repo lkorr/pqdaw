@@ -15,7 +15,8 @@
 #include <random>
 
 #include "doc_fixture.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_tracks.h"
 #include "../support/blocks.h"
 
 namespace doctest_fixture {

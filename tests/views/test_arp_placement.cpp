@@ -18,7 +18,8 @@
 
 #include "../ui/golden_check.h"
 #include "all_free_helpers.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/document/lower.h"
 #include "pq/document/main_path.h"
 #include "pq/document/note_devices.h"

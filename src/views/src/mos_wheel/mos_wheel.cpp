@@ -21,7 +21,7 @@
 #include "pq/ui/theme.h"
 #include "pq/views/browser/library.h"
 #include "pq/views/browser/library_load.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/document/library_files.h"
 #include "pq/document/scala_export.h"
 #include "pq/document/pitch_resolve.h"

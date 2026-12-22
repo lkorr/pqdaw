@@ -17,8 +17,10 @@
 
 #include "../support/blocks.h"
 #include "dynamics_fixture.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/document/modules.h"
+#include "pq/document/modules_imager.h"
 #include "pq/dsp/curve.h"
 #include "pq/dsp/imager.h"
 #include "pq/document/commands.h"

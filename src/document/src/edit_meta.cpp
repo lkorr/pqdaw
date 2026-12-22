@@ -5,7 +5,11 @@
 #include "pq/meta/convolver.h"
 #include "pq/meta/imager.h"
 #include "pq/meta/sampler.h"
-#include "pq/document/modules.h"
+#include "pq/document/edit_clips.h"
+#include "pq/document/edit_lanes.h"
+#include "pq/document/edit_meta.h"
+#include "pq/document/modules_imager.h"
+#include "pq/document/modules_reverb.h"
 #include "pq/document/midi_key.h"
 #include "pq/dsp/warp_voice.h"
 

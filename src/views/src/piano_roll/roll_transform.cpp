@@ -9,6 +9,7 @@
 #include "pq/views/transform_menu.h"
 #include "roll_state.h"
 #include "roll_widgets.h"
+#include "pq/document/edit_core.h"
 
 namespace pq::views::roll {
 

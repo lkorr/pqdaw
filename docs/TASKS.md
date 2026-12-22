@@ -1380,3 +1380,6 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [x] **CI.1 👁 Circuit built into the normal views: Circuit Opens = In place / Floating / In device / In track; Ctrl+W; popup opens on the selected track; folded bands look like arrangement rows** (tickets 12-21_17-42-31, 17-45-35) *(experiment the user toggles; not checked live)*
 - [x] **CI.2 👁 Floating circuit: the mixers in a header column held at the right edge, a header click folds / unfolds** (ticket 12-21_20-23-15) *(not checked live)*
 - [x] **RV.1 👁 Reverb: times from 0 ms, Mod in ms, Mod Rate / Mod Spread / Damp Freq / Low Cut / High Cut** (ticket 12-21_20-31-44) *(not checked live)*
+- [x] **CI.3 👁 Floating circuit: smaller mixers, narrower column, following the view is an option (off)** *(goldens circuit-window ×2 to re-record; not checked live)*
+- [x] **BS.4 `edit_ops.h` / `modules.h` split per area** *(check default tier to run)*
+- [x] **BS.5 Dependencies on removed sibling worktrees repaired: a no-change build is a no-op again**

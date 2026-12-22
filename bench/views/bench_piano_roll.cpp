@@ -15,7 +15,9 @@
 #include <vector>
 
 #include "pq/document/commands.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_clips.h"
+#include "pq/document/edit_notes.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/tuning/mos_regions.h"
 #include "pq/ui/atlas.h"
 #include "pq/ui/draw_list.h"

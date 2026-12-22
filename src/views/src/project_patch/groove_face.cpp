@@ -35,6 +35,7 @@
 #include "pq/ui/theme.h"
 #include "pq/document/region_groove.h"
 #include "tree_face.h"
+#include "pq/document/edit_notes.h"
 
 namespace pq::views::project_patch {
 

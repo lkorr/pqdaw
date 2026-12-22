@@ -17,8 +17,8 @@
 
 #include "../support/blocks.h"
 #include "dynamics_fixture.h"
-#include "pq/document/edit_ops.h"
-#include "pq/document/modules.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_tracks.h"
 
 using namespace pq;
 using namespace pq::doc;

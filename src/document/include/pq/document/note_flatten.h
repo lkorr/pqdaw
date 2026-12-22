@@ -27,7 +27,7 @@
 #include <vector>
 
 #include "pq/core/time.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_core.h"
 #include "pq/document/model.h"
 
 namespace pq::doc {

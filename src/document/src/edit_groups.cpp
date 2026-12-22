@@ -11,6 +11,7 @@
 #include "pq/document/lower.h"
 #include "pq/document/meta.h"
 #include "pq/meta/registry.h"
+#include "pq/document/edit_devices.h"
 
 namespace pq::doc::ops {
 

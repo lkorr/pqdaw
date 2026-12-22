@@ -8,7 +8,7 @@
 #include "groove_strip.h"
 #include "internal.h"
 #include "lane_paint.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/views/browser/sample_picker.h"
 #include "pq/views/shell/shell.h"
 #include "pq/views/transform_menu.h"

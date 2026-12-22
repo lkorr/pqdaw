@@ -23,6 +23,8 @@
 #include "pq/views/arrangement/automation.h"
 #include "pq/views/plugin_editors.h"
 #include "pq/views/browser/demo_index.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_tracks.h"
 
 using namespace lanes_face_fixture;
 namespace m = pq::views::project_patch::metrics;

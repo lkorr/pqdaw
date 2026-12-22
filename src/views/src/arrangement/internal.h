@@ -18,7 +18,7 @@
 #include "pq/core/time_warp.h"
 #include "pq/document/audio_clip.h"
 #include "pq/document/clip_time.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_clips.h"
 #include "pq/document/model.h"
 #include "pq/document/note_bend.h"
 #include "pq/document/region_groove.h"

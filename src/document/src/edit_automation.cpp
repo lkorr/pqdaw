@@ -8,6 +8,8 @@
 #include "edit_common.h"
 #include "pq/core/automation_curve.h"
 #include "pq/document/groove.h"
+#include "pq/document/edit_automation.h"
+#include "pq/document/edit_clips.h"
 
 namespace pq::doc::ops {
 

@@ -303,6 +303,16 @@ std::vector<MenuItem> MenuBar::items(int32_t i) const {
                                 ctx_.viewPrefs().circuitMode == static_cast<CircuitMode>(m)));
         v.push_back(MenuItem::sub("Circuit Opens", std::move(modes)));
       }
+      {  // CI.3: the floating circuit's mixer column
+        MenuItem pin = check(MenuItem::item("Keep Circuit Mixers in View", [c = &ctx_] {
+                               ViewPrefs p = c->viewPrefs();
+                               p.circuitPinMixers = !p.circuitPinMixers;
+                               c->setViewPrefs(p);
+                             }),
+                             ctx_.viewPrefs().circuitPinMixers);
+        pin.enabled = ctx_.viewPrefs().circuitMode == CircuitMode::Floating;
+        v.push_back(std::move(pin));
+      }
       v.push_back(act("Track Circuit", "view.trackCircuit"));  // T5.x-circuit-chain
       v.push_back(check(act("Detail View", "view.toggleDetail"), ctx_.detailVisible()));
       v.push_back(act("Clip / Device View", "view.toggleClipDevice"));

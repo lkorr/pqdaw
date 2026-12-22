@@ -8,7 +8,7 @@
 
 #include "../common/paint.h"
 #include "pq/document/devices.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_meta.h"
 #include "pq/document/lower.h"
 #include "pq/graph/param_curve.h"
 #include "pq/meta/registry.h"

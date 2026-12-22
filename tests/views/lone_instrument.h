@@ -9,7 +9,7 @@
 #include <string>
 
 #include "pq/document/devices.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_devices.h"
 #include "pq/document/main_path.h"
 #include "pq/document/store.h"
 

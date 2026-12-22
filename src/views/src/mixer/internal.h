@@ -10,7 +10,7 @@
 #include <string_view>
 #include <vector>
 
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_core.h"
 #include "pq/ui/controls.h"
 #include "pq/ui/overlay.h"
 #include "pq/views/mixer/mixer.h"

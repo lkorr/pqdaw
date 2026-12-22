@@ -36,7 +36,9 @@
 #include <intrin.h>
 
 #include "pq/document/devices.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_panels.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/document/lower.h"
 #include "pq/ui/atlas.h"
 #include "pq/ui/draw_list.h"

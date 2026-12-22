@@ -37,6 +37,8 @@
 #include "pq/views/sample_analysis.h"
 #include "pq/views/sample_drop.h"
 #include "pq/views/waveforms.h"
+#include "pq/document/edit_clips.h"
+#include "pq/document/edit_tracks.h"
 
 namespace pq::views {
 

@@ -30,7 +30,9 @@
 #include <string>
 #include <vector>
 
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_clips.h"
+#include "pq/document/edit_notes.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/tuning/mos.h"
 #include "pq/tuning/mos_data.h"
 #include "pq/tuning/mos_regions.h"

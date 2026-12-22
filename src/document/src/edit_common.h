@@ -13,7 +13,7 @@
 #include "pq/document/audio_clip.h"
 #include "pq/document/automation_curve.h"
 #include "pq/document/clip_time.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_notes.h"
 #include "pq/document/note_bend.h"
 
 namespace pq::doc::ops::detail {

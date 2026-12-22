@@ -171,7 +171,7 @@
 #include "pq/core/time.h"
 #include "pq/document/wire_types.h"
 #include "pq/document/commands.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_core.h"
 #include "pq/ui/overlay.h"
 #include "pq/ui/widget.h"
 #include "pq/views/arrangement/automation_follow.h"
@@ -489,7 +489,8 @@ public:
   // The layer the canvas draws model node `node` in (CircuitCanvas::nodeLayer: 0 in place, 1 lifted, ≥ 2 shifted).
   uint8_t liftLayerOf(uint32_t node) const noexcept { return node < liftModel_.size() ? liftModel_[node] : 0; }
   // CI.2 (ProjectPatch::mixerColumn): how far left of its place the header column is drawn and hit now (world units, ≤ 0),
-  // so that it stays at the canvas's right edge when its own place is past it; 0 while it is in view, and zoomed in so
+  // so that it stays at the canvas's right edge when its own place is past it (CI.3: only with
+  // ViewPrefs::circuitPinMixers; else it is always in its place, 0); 0 while it is in view, and zoomed in so
   // far that it would cover more than kColumnMaxPart of the canvas. The mixers in it are a shift layer of the canvas.
   static constexpr float kColumnMaxPart = 0.6f;
   float columnShift() const noexcept { return columnDx_; }
@@ -1093,6 +1094,7 @@ public:
   // TL.4: a track's mixer face scale (effective: metrics::kMixerScale times the track's stored factor), resized the same
   // way (S-drag; saved with the project like a block's scale).
   float mixerScale(doc::TrackId track) const noexcept;
+  float mixerBaseScale() const noexcept;  // the default: metrics::kMixerScale, in the header column kColumnMixerScale (CI.3)
   bool setMixerScale(doc::TrackId track, float scale);
   // TX.orbit-ports (SPEC §15 2026-11-03): a block's main input / output pinned on its outline at `angle` (radians,
   // quantised to what a file keeps: doc::patchPinQuantise), or back to following its cables (unpinPort). View state like

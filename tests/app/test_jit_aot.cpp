@@ -20,6 +20,7 @@
 #include "pq/compile/compile.h"
 #include "pq/engine/null_device.h"
 #include "pq/jit/compiler.h"
+#include "pq/document/edit_tracks.h"
 
 using namespace pq;
 using namespace pq::doc;

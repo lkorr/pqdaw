@@ -14,6 +14,7 @@
 #include "pq/tuning/monzo.h"
 #include "pq/ui/overlay.h"
 #include "pq/views/view_context.h"
+#include "pq/document/edit_notes.h"
 
 namespace pq::views {
 

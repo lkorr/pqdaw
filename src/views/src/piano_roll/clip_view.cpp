@@ -11,6 +11,7 @@
 #include "pq/views/macro/macro_mode.h"
 #include "roll_help.h"
 #include "roll_widgets.h"
+#include "pq/document/edit_notes.h"
 
 namespace pq::views {
 

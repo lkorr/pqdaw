@@ -25,7 +25,7 @@
 #include "../ui/golden_check.h"
 #include "../ui/thread_cpu.h"
 #include "../support/blocks.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_meta.h"
 #include "pq/document/meta.h"
 #include "pq/dsp/frame_table_build.h"
 #include "pq/dsp/wave_live.h"

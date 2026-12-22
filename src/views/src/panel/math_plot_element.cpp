@@ -87,9 +87,9 @@
 #include <vector>
 
 #include "elements_internal.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_panels.h"
+#include "pq/document/modules_math.h"
 #include "pq/document/math_plot.h"
-#include "pq/document/modules.h"
 #include "pq/dsp/curve.h"
 #include "pq/media/waveform.h"
 #include "pq/views/meta/meta_face.h"

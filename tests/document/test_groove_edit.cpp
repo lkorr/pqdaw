@@ -12,7 +12,8 @@
 
 #include "doc_fixture.h"
 #include "edit_helpers.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_notes.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/document/serialize.h"
 
 using namespace pq;

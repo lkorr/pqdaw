@@ -5,6 +5,7 @@
 
 #include "edit_common.h"
 #include "pq/document/clip_mode.h"
+#include "pq/document/edit_clips.h"
 
 namespace pq::doc::ops {
 

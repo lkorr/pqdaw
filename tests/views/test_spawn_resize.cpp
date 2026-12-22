@@ -20,9 +20,11 @@
 #include <vector>
 
 #include "../support/blocks.h"
-#include "pq/document/edit_ops.h"
-#include "pq/document/main_path.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/document/modules.h"
+#include "pq/document/modules_effects.h"
+#include "pq/document/main_path.h"
 #include "pq/ui/test_driver.h"
 #include "pq/views/circuit/node_menu.h"
 #include "pq/views/fake_transport.h"

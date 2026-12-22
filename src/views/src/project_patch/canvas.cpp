@@ -9,9 +9,10 @@
 #include "../common/drag.h"
 #include "../common/paint.h"
 #include "pq/document/audio_in.h"
-#include "pq/document/edit_ops.h"
-#include "pq/document/lanes.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_modules.h"
 #include "pq/document/modules.h"
+#include "pq/document/lanes.h"
 #include "pq/document/plugin_devices.h"
 #include "pq/ui/theme.h"
 #include "internal.h"
@@ -1889,7 +1890,7 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
       const Node& n = pp.nodes[node];
       const bool mixer = n.kind == NodeKind::Mixer && n.band < pp.bands.size();  // TL.4
       if (e.clickCount >= 2) {
-        if (mixer) (void)v.setMixerScale(pp.bands[n.band].track, metrics::kMixerScale);
+        if (mixer) (void)v.setMixerScale(pp.bands[n.band].track, v.mixerBaseScale());
         else (void)v.setBlockScale(n.device, 1.0f);
         return true;
       }
@@ -3786,7 +3787,7 @@ void ProjectCanvas::shiftColumnNodes() {
 void ProjectCanvas::updateColumn(bool force) {
   const ProjectPatch& pp = view_.patch();
   float dx = 0.0f;
-  if (pp.mixerColumn && !pp.bands.empty() && scene()) {
+  if (pp.mixerColumn && !pp.bands.empty() && scene() && view_.context().viewPrefs().circuitPinMixers) {
     const float s = deviceScale(), w = static_cast<float>(rect().w);
     const Band& b = pp.bands.front();
     if ((b.headX1 - b.headX0) * s <= kColumnMaxPart * w)

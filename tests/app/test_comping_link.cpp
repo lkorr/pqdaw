@@ -17,6 +17,7 @@
 #include "pq/views/arrangement/arrangement.h"
 #include "pq/views/shell/shell.h"
 #include "pq/views/view_context.h"
+#include "pq/document/edit_clips.h"
 
 using namespace pq;
 using namespace pq::doc;

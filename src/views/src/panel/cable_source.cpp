@@ -25,7 +25,7 @@
 #include <vector>
 
 #include "elements_internal.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_devices.h"
 #include "pq/ui/overlay.h"
 
 namespace pq::views::panel {

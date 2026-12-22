@@ -18,7 +18,7 @@
 #include <string>
 #include <vector>
 
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_clips.h"
 #include "pq/document/main_path.h"
 #include "pq/document/serialize.h"
 #include "pq/ui/gpu.h"

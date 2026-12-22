@@ -10,6 +10,7 @@
 #include "pq/document/meta.h"
 #include "pq/document/note_devices.h"
 #include "pq/meta/registry.h"
+#include "pq/document/edit_core.h"
 
 namespace pq::doc {
 

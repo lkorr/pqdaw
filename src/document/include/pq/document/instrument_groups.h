@@ -75,7 +75,7 @@ bool migrateToInstrumentGroups(Project& p, IdSource* ids = nullptr);
 
 }  // namespace pq::doc
 
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_core.h"
 
 namespace pq::doc::ops {
 

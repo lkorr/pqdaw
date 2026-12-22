@@ -6,7 +6,8 @@
 
 #include "../support/blocks.h"
 #include "dynamics_fixture.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/dsp/atoms.h"
 
 using namespace pq;

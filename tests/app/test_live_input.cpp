@@ -22,6 +22,7 @@
 #include "pq/document/input_map.h"
 #include "pq/tuning/midi_key.h"
 #include "pq/tuning/scala.h"
+#include "pq/document/edit_tracks.h"
 
 using namespace pq;
 using namespace pq::doc;

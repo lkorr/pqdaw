@@ -14,9 +14,11 @@
 #include <string>
 #include <vector>
 
-#include "pq/document/edit_ops.h"
-#include "pq/document/model.h"
+#include "pq/document/edit_clips.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/document/modules.h"
+#include "pq/document/model.h"
 #include "pq/document/store.h"
 #include "pq/media/wav_file.h"
 

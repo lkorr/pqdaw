@@ -22,8 +22,11 @@
 #include "dynamics_fixture.h"
 #include "effect_fixture.h"
 #include "playback_fixture.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_panels.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/document/modules.h"
+#include "pq/document/modules_reverb.h"
 #include "pq/document/panel.h"
 
 using namespace pq;

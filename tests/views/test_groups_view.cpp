@@ -14,7 +14,7 @@
 
 #include "all_free_helpers.h"
 #include "pq/core/alloc_trap.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_devices.h"
 #include "pq/ui/gpu.h"
 #include "pq/ui/image.h"
 #include "pq/ui/test_driver.h"

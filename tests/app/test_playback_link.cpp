@@ -16,6 +16,7 @@
 #include "pq/core/rt_scope.h"
 #include "pq/ui/theme.h"
 #include "pq/views/mixer/mixer.h"
+#include "pq/document/edit_panels.h"
 
 using namespace pq;
 using namespace pq::doc;

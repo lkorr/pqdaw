@@ -38,7 +38,7 @@
 
 #include "pq/core/result.h"
 #include "pq/core/time.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_clips.h"
 #include "pq/views/render_edit_port.h"
 
 namespace pq::views {

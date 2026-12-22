@@ -76,6 +76,7 @@
 #include "pq/document/note_pattern.h"
 #include "pq/ui/overlay.h"
 #include "pq/views/panel/arp_elements.h"
+#include "pq/document/edit_core.h"
 
 namespace pq::views::panel {
 

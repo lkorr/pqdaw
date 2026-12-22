@@ -21,7 +21,7 @@
 
 #include "pq/core/result.h"
 #include "pq/core/time.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_core.h"
 #include "pq/document/model.h"
 #include "pq/document/samples.h"
 #include "pq/views/file_probes.h"

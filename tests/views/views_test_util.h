@@ -11,7 +11,9 @@
 #include <string_view>
 #include <vector>
 
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_clips.h"
+#include "pq/document/edit_notes.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/document/store.h"
 #include "pq/ui/damage.h"
 #include "pq/ui/draw_list.h"

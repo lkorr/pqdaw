@@ -17,7 +17,8 @@
 #include <optional>
 #include <string>
 
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_clips.h"
+#include "pq/document/edit_notes.h"
 #include "pq/document/region_groove.h"
 #include "pq/document/serialize.h"
 #include "pq/ui/controls.h"

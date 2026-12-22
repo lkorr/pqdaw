@@ -21,7 +21,7 @@
 #include "pq/core/clip_envelope.h"
 #include "pq/document/audio_clip.h"
 #include "pq/document/audio_sequence.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_clips.h"
 #include "pq/ui/image.h"
 #include "pq/ui/test_driver.h"
 #include "pq/ui/tile_atlas.h"

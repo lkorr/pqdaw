@@ -9,7 +9,7 @@
 #include <unordered_map>
 
 #include "pq/document/model.h"
-#include "pq/document/modules.h"
+#include "pq/document/modules_lanes.h"
 #include "pq/document/plugin_devices.h"
 #include "pq/graph/infer.h"
 #include "pq/meta/registry.h"

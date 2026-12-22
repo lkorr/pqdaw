@@ -10,7 +10,8 @@
 
 #include "pq/document/audio_in.h"
 #include "pq/document/devices.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/document/lower.h"
 #include "pq/document/racks.h"
 #include "pq/document/serialize.h"

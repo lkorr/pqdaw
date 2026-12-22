@@ -14,10 +14,10 @@
 #include "pq/app/project_link.h"
 #include "pq/core/denormal_guard.h"
 #include "pq/core/rt_scope.h"
-#include "pq/document/edit_ops.h"
+#include "pq/document/edit_meta.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/document/instrument_groups.h"
 #include "pq/document/meta.h"
-#include "pq/document/modules.h"
 #include "pq/dsp/fft.h"
 #include "pq/meta/wavetable.h"
 

@@ -11,6 +11,7 @@
 #include "pq/views/browser/library_load.h"
 #include "pq/views/transport_port.h"
 #include "pq/views/view_context.h"
+#include "pq/document/edit_core.h"
 
 namespace pq::views::audio_from {
 
