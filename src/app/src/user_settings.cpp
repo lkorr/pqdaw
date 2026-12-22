@@ -18,7 +18,9 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <mutex>
 #include <sstream>
+#include <utility>
 
 #include <nlohmann/json.hpp>
 
@@ -105,6 +107,8 @@ namespace {
 // Replaces one top-level section of the settings file (the others are kept), atomically. With `field`, replaces only
 // that field of the section (its other fields are kept).
 Status saveSection(const std::string& path, const char* key, json section, const char* field = nullptr) {
+  static std::mutex writing;  // VS.0: a read-modify-write of the whole file, from the UI thread and ViewPrefsSaver's
+  std::lock_guard lock(writing);
   const fs::path p = pathFromUtf8(path);
   json root = json::object();
   {
@@ -339,6 +343,46 @@ Status saveViewPrefs(const std::string& path, const views::ViewPrefs& prefs) {
   if (prefs.circuitWindowW > 0.0f && prefs.circuitWindowH > 0.0f)
     v["circuitWindow"] = json::array({prefs.circuitWindowX, prefs.circuitWindowY, prefs.circuitWindowW, prefs.circuitWindowH});
   return saveSection(path, "views", std::move(v));
+}
+
+ViewPrefsSaver::ViewPrefsSaver(std::string path, std::chrono::milliseconds rest) : path_(std::move(path)), rest_(rest) {}
+
+ViewPrefsSaver::~ViewPrefsSaver() {
+  {
+    std::lock_guard lock(mutex_);
+    stop_ = true;
+  }
+  wake_.notify_one();
+  if (thread_.joinable()) thread_.join();
+}
+
+void ViewPrefsSaver::post(const views::ViewPrefs& prefs) {
+  {
+    std::lock_guard lock(mutex_);
+    pending_ = prefs;
+    due_ = std::chrono::steady_clock::now() + rest_;
+    if (!thread_.joinable()) thread_ = std::thread([this] { run(); });
+  }
+  wake_.notify_one();
+}
+
+uint64_t ViewPrefsSaver::writes() const {
+  std::lock_guard lock(mutex_);
+  return writes_;
+}
+
+void ViewPrefsSaver::run() {
+  std::unique_lock lock(mutex_);
+  for (;;) {
+    wake_.wait(lock, [this] { return pending_ || stop_; });
+    if (!pending_) return;
+    while (!stop_ && std::chrono::steady_clock::now() < due_) wake_.wait_until(lock, due_);
+    const views::ViewPrefs prefs = *std::exchange(pending_, std::nullopt);
+    lock.unlock();
+    if (Status s = saveViewPrefs(path_, prefs); !s.ok()) std::fprintf(stderr, "pqdaw: %s\n", s.error().message.c_str());
+    lock.lock();
+    ++writes_;
+  }
 }
 
 namespace {

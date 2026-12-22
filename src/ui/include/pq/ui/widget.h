@@ -592,6 +592,8 @@ public:
   // refresh periods and its ticks follow the passes. Never called (tests): the grid runs free at 1 / rate.
   void setReadoutRefresh(double refreshPeriod, double pass) noexcept;
   const ReadoutGrid& readoutGrid() const noexcept { return readoutGrid_; }
+  // VS.0: the refresh period told (s; 0: unknown); a tree inside another's widget asks the outer one.
+  double refreshPeriod() const noexcept;
   // When a readout asking now is polled next. A tree drawn inside another's widget (TreeHost) uses the outer tree's
   // grid: one phase for everything in the window.
   double nextReadoutTick() const noexcept;

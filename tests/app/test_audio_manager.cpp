@@ -392,6 +392,32 @@ TEST_CASE("settings: the view prefs section (T4.15) round-trips next to the audi
   CHECK_FALSE(loadViewPrefs(path).circuitShowInactive);
 }
 
+// VS.0: a dragged splitter changes a view preference on every pointer move; the file is written once, off that thread, when
+// it rests, and what is pending at the end is written too. The other sections' own saves meanwhile lose nothing.
+TEST_CASE("settings: ViewPrefsSaver writes the newest preferences once they rest, and at the end") {
+  const fs::path dir = tempDir("viewprefs-saver");
+  const std::string path = (dir / "settings.json").string();
+  views::ViewPrefs v;
+  {
+    ViewPrefsSaver saver(path, std::chrono::milliseconds(50));
+    for (int i = 0; i < 200; ++i) {
+      v.browserWidth = 200.0f + static_cast<float>(i);
+      saver.post(v);
+    }
+    CHECK(saver.writes() <= 1);
+    AudioSettings s;
+    s.sampleRate = 96000;
+    REQUIRE(saveAudioSettings(path, s).ok());
+    for (int i = 0; i < 400 && saver.writes() == 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    CHECK(saver.writes() >= 1);
+    CHECK(loadViewPrefs(path) == v);
+    CHECK(loadAudioSettings(path)->settings.sampleRate == 96000);
+    v.browserWidth = 321.0f;
+    saver.post(v);
+  }  // (the end does not wait for the rest)
+  CHECK(loadViewPrefs(path) == v);
+}
+
 TEST_CASE("startup settings: the settings file, then this run's command-line device flags") {
   const fs::path dir = tempDir("startup");
   const std::string path = (dir / "settings.json").string();

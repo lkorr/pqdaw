@@ -474,15 +474,15 @@ struct WindowApp {
     return ok;
   }
 
-  // After the first frame (off the startup path): keep the driver's pipeline cache for the next start, unless it is
-  // what was loaded.
+  // After the first frame (off the startup path), and at the end (VS.0: the pipelines made since, a terrain's): keep the
+  // driver's pipeline cache for the next start, unless it is what was loaded or saved last.
   void savePipelineCacheIfChanged() {
     if (pipelineCacheFile.empty() || !renderer) return;
     const std::vector<uint8_t> now = renderer->pipelineCacheData();
     if (now.empty() || now == pipelineCacheAtStart) return;
     if (!savePipelineCache(pipelineCacheFile, now))
       std::fprintf(stderr, "pqdaw: could not save the pipeline cache to %s\n", pipelineCacheFile.c_str());
-    pipelineCacheAtStart.clear();
+    pipelineCacheAtStart = now;
   }
 
   // Dev theme hot reload: re-resolves the theme's fonts, relayouts and redraws when the file changed.
@@ -838,6 +838,7 @@ int interactive(WindowApp& app) {
     }
   }
   SDL_RemoveEventWatch(&WindowApp::liveResizeWatch, &app);
+  app.savePipelineCacheIfChanged();
   return app.shell ? app.shell->exitCode(0) : 0;
 }
 

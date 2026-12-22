@@ -30,6 +30,24 @@ void TexturePool::destroy(TextureId id) noexcept {
   if (renderer_ != nullptr) (void)renderer_->destroyTexture(id);
 }
 
+Result<TextureId> TexturePool::createLevels(uint32_t w, uint32_t h, float fill) {
+  if (renderer_ == nullptr) return Error{ErrorCode::Device, "TexturePool: no renderer", {}};
+  bytes_ += static_cast<uint64_t>(w) * h * 4;
+  ++creates_;
+  return renderer_->createLevels(w, h, fill);
+}
+
+Result<TextureId> TexturePool::createTarget(uint32_t w, uint32_t h) {
+  if (renderer_ == nullptr) return Error{ErrorCode::Device, "TexturePool: no renderer", {}};
+  ++creates_;
+  return renderer_->createTarget(w, h);
+}
+
+Status TexturePool::renderTerrain(const TerrainPass& pass) {
+  if (renderer_ == nullptr) return Error{ErrorCode::Device, "TexturePool: no renderer", {}};
+  return renderer_->queueTerrain(pass);
+}
+
 bool TexturePool::sharedSupported() const noexcept { return renderer_ != nullptr && renderer_->sharedTexturesSupported(); }
 
 bool TexturePool::adapterLuid(uint8_t out[8]) const noexcept {

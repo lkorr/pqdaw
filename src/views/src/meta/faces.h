@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "pq/dsp/freq_axis.h"
+#include "pq/ui/terrain.h"
 #include "pq/ui/waveform.h"
 #include "pq/views/devices/analysis.h"
 #include "pq/views/devices/spectrum_plot.h"
@@ -181,15 +182,14 @@ struct WaterfallShown {
   bool acquired = false, frozen = false;
   float yaw = 0, pitch = 0, roll = 0, zoom = 1;  // the camera drawn
   size_t slices = 0;                             // slices held
-  uint32_t vertices = 0;                         // mesh vertices the last paint emitted
-  uint64_t sliceBuilds = 0;                      // BR.U: slices whose heights or lit colours a paint computed (the rest: its cache)
-  uint64_t heightBuilds = 0;                     // ... of those, a committed slice's heights (from its data; not the live edge's)
-  uint64_t wireBuilds = 0;                       // BR.V: wireframe curves a paint thinned and mitred (the rest: its cache)
-  uint32_t wirePoints = 0, wireSourcePoints = 0; // BR.V: the last wireframe paint: points drawn, and the visible columns they stand for
+  size_t rows = 0;                               // VS.0: rows of the terrain the last paint asked for (the front edge, the slices)
+  uint64_t renders = 0, slicesUploaded = 0;      // terrain passes asked for; slices sent to the GPU (the front edge is one)
+  double position = 0.0;                         // the scroll (stream samples)
   float newestMaxDb = -140.0f;                   // the loudest point of the newest slice held
   dsp::WaterfallConfig config;                   // the analysis its options ask for
 };
 bool waterfallShown(const MetaFace& f, WaterfallShown& out);
+std::vector<ui::TerrainRow> waterfallRows(const MetaFace& f);  // VS.0: ... those rows, in the order drawn
 struct StereoSpectrogramShown {
   bool acquired = false, frozen = false;
   float yaw = 0, pitch = 0, roll = 0, zoom = 1;

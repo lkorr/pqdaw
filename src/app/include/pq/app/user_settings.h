@@ -31,8 +31,14 @@
 //
 // Not RT-safe (file I/O). Any thread, but the app calls it on the UI thread only.
 
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include "pq/app/midi_input.h"
@@ -62,6 +68,31 @@ std::string audioSettingsJson(const views::AudioSettings& s);
 // gives the defaults, a field of the wrong type keeps its default); saving keeps every other section.
 views::ViewPrefs loadViewPrefs(const std::string& path);
 Status saveViewPrefs(const std::string& path, const views::ViewPrefs& prefs);
+// VS.0: saveViewPrefs off the UI thread. A save reads, parses, rewrites and FLUSHES the file; the browser's width handle
+// and the detail splitter change a preference on every pointer move, and the UI thread waited for the disk each time. The
+// newest post is written once it has rested for `rest`, on the saver's own thread (made by the first post); the destructor
+// writes what is pending. One owner thread.
+class ViewPrefsSaver {
+public:
+  explicit ViewPrefsSaver(std::string path, std::chrono::milliseconds rest = std::chrono::milliseconds(300));
+  ~ViewPrefsSaver();
+  ViewPrefsSaver(const ViewPrefsSaver&) = delete;
+  ViewPrefsSaver& operator=(const ViewPrefsSaver&) = delete;
+  void post(const views::ViewPrefs& prefs);
+  uint64_t writes() const;  // so far (tests)
+
+private:
+  void run();
+  const std::string path_;
+  const std::chrono::milliseconds rest_;
+  mutable std::mutex mutex_;
+  std::condition_variable wake_;
+  std::optional<views::ViewPrefs> pending_;
+  std::chrono::steady_clock::time_point due_{};
+  uint64_t writes_ = 0;
+  bool stop_ = false;
+  std::thread thread_;
+};
 
 // T5.10: the "library" section: the folders the user added to the browser's Places ({"folders": ["C:\\…", …]}).
 // Lenient like the others (a missing file or section: none). Each save keeps the section's other fields.

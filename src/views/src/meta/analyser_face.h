@@ -117,6 +117,7 @@ public:
       }
       if (lastPaint_ < probe_ && now - probe_ > 0.05) {
         letGo();
+        hidden();
         frames_.live_ = false;
         probe_ = 0.0;
         return false;
@@ -400,6 +401,7 @@ protected:
   virtual void sendRequest(devices::SpectrumFeed& f) const = 0;     // its analysis options to the feed
   virtual bool readFeed(devices::SpectrumFeed& f, bool& settled) = 0;  // reads what is new; true: it changed
   virtual void feedChanged() {}                                     // another feed: drop what was read
+  virtual void hidden() {}                                          // no longer painted: give back what only painting needs
   virtual void clearMeasurement(devices::SpectrumFeed& /*f*/) {}    // CLEAR
   virtual const char* clearText() const { return "The measurement starts again."; }
   virtual void rows(int tab, std::vector<uint32_t>& out) const = 0;

@@ -2276,3 +2276,25 @@ oversampling (groups, Math, a Wavetable's chosen os) is never changed.
 |---|---|---|---|---|
 | 2026-12-20 | OS.1 | ticket 23-52-58, 8 keys: ×16 / ×8 / ×4 / ×2 / Off | 7.62 / 4.14 / 2.36 / 1.42 / 0.93 % (min of 7) | medians 7.94 / 4.26 / 2.45 / 1.46 / 0.95; default ×16 → ×8: −46 % |
 | 2026-12-20 | OS.1 | 16-37-20, 8 keys: ×16 … Off | 6.63 / 6.59 / 6.59 / 6.61 / 6.61 % | no loop through its Wavetable: unchanged (noise) |
+
+## VS.0: the Waterfall's terrain on the GPU (pq_tests_views --test-case="Waterfall: UI ms*", release)
+A UI tree with 1 or 4 playing Waterfalls, drawn offscreen and paced by the display (60 Hz), about 300 frames a row, RTX 3060 Ti.
+No app window: the numbers are the views' and the renderer's, not the whole app's. Before = c88973a40, after = VS.0 on
+210c88b06 (with BR22.F). Order: before, after, after, before; the shared machine was at 15 to 74 % CPU between the runs. Pairs are run 1 / run 2.
+
+| Date | Case | UI ms p50 | UI ms p99 | Interval ms p99 | Late frames | GPU ms p50 | Vertices from the CPU |
+|---|---|---|---|---|---|---|---|
+| 2026-12-22 | solid, 1: before | 0.77 / 0.71 | 1.53 / 1.33 | 17.6 / 17.5 | 0 / 0 | 0.14 / 0.15 | 53 000 |
+| 2026-12-22 | solid, 1: after | 0.19 / 0.19 | 0.35 / 0.38 | 17.2 / 17.2 | 0 / 0 | 3.30 (idle clocks) / 0.42 | 760 |
+| 2026-12-22 | solid, 4: before | 2.68 / 3.18 | 5.28 / 19.1 | 17.6 / 30.4 | 0 / 4 | 0.64 / 0.64 | 250 000 |
+| 2026-12-22 | solid, 4: after | 0.28 / 0.29 | 0.60 / 0.73 | 17.3 / 17.2 | 0 / 0 | 1.64 / 1.64 | 3 040 |
+| 2026-12-22 | wireframe, 1: before | 1.76 / 1.78 | 18.4 / 5.51 | 23.7 / 19.1 | 2 / 0 | 0.45 / 0.41 | 138 000 |
+| 2026-12-22 | wireframe, 1: after | 0.22 / 0.19 | 0.55 / 0.43 | 17.6 / 17.4 | 0 / 0 | 0.32 / 0.32 | 756 |
+| 2026-12-22 | wireframe, 4: before | 5.75 / 5.57 | 9.62 / 10.9 | 17.9 / 17.8 | 0 / 0 | 1.36 / 1.27 | 561 000 |
+| 2026-12-22 | wireframe, 4: after | 0.29 / 0.26 | 0.64 / 0.68 | 17.4 / 17.4 | 0 / 0 | 1.24 / 1.25 | 3 024 |
+
+The interval's p50 is 16.5 to 16.7 ms in every row. The solid terrain costs the GPU about 2.5 to 3 times as much as before (every
+slice, 8 samples, light per pixel). Drawn frame after frame, so at full clocks, "after" is 0.42 / 1.44 / 0.32 / 1.14 ms in the
+order of the cases above. Under heavier load (100 % CPU, an earlier build of the branch) "after" had 25, 28, 8 and 2 late
+frames of about 330; "before" was not measured at that load. Evenness of the scroll is a test, not a row: 799.75 to 800.07
+samples a frame (ideal 800; "Waterfall: a slice stands at its own time").

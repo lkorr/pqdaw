@@ -58,8 +58,9 @@ static_assert(offsetof(Vertex, pos) == 0 && offsetof(Vertex, uv) == 8 && offseto
 enum class BlendMode : uint8_t {
   Alpha,     // dst = src*srcA + dst*(1-srcA)
   Additive,  // dst = src*srcA + dst            (glow sprites, heat dots; PQ Meter face.cpp blendAdditive)
+  Premultiplied,  // dst = src + dst*(1-srcA)   (VS.0: a texture that was rendered to, e.g. a terrain)
 };
-inline constexpr uint32_t kBlendModeCount = 2;
+inline constexpr uint32_t kBlendModeCount = 3;
 
 // Ends of an open stroke (addArcStroke). Butt: square end exactly at the end angle (feathered 0.5 px each
 // way). Round: a half-disc of the stroke's half-width beyond the end.

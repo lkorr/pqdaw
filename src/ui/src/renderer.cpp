@@ -3,6 +3,7 @@
 #include <vk_mem_alloc.h>
 
 #include "renderer_shared.h"
+#include "renderer_terrain.h"
 
 #include <algorithm>
 #include <cstring>
@@ -214,7 +215,7 @@ Status Renderer::createPipelines() {
     // an opaque target stays opaque (PQ Meter face.cpp blendAdditive uses the same alpha factors).
     VkPipelineColorBlendAttachmentState att{};
     att.blendEnable = VK_TRUE;
-    att.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+    att.srcColorBlendFactor = static_cast<BlendMode>(mode) == BlendMode::Premultiplied ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_SRC_ALPHA;
     att.dstColorBlendFactor =
         static_cast<BlendMode>(mode) == BlendMode::Additive ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
     att.colorBlendOp = VK_BLEND_OP_ADD;
@@ -254,6 +255,7 @@ Renderer::~Renderer() {
   if (!gpu_) return;
   const VkDevice dev = gpu_->device();
   vkDeviceWaitIdle(dev);
+  terrain_.reset();
   for (uint32_t i = 1; i < kMaxTextures; ++i) destroyImage(textures_[i]);  // slot 0 aliases page 0's set
   for (Chunk& c : chunks_)
     if (c.buffer) vmaDestroyBuffer(gpu_->allocator(), c.buffer, c.alloc);
@@ -273,9 +275,10 @@ Renderer::~Renderer() {
   if (setLayout_) vkDestroyDescriptorSetLayout(dev, setLayout_, nullptr);
 }
 
-Status Renderer::createImage(Texture& t, uint32_t w, uint32_t h, bool coverage, TextureFilter filter) {
+Status Renderer::createImage(Texture& t, uint32_t w, uint32_t h, TexKind kind, TextureFilter filter) {
   const VkDevice dev = gpu_->device();
-  const VkFormat format = coverage ? VK_FORMAT_R8_UNORM : VK_FORMAT_R8G8B8A8_UNORM;
+  const bool coverage = kind == TexKind::Coverage;
+  const VkFormat format = coverage ? VK_FORMAT_R8_UNORM : kind == TexKind::Levels ? VK_FORMAT_R32_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM;
   VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
   ici.imageType = VK_IMAGE_TYPE_2D;
   ici.format = format;
@@ -284,7 +287,7 @@ Status Renderer::createImage(Texture& t, uint32_t w, uint32_t h, bool coverage, 
   ici.arrayLayers = 1;
   ici.samples = VK_SAMPLE_COUNT_1_BIT;
   ici.tiling = VK_IMAGE_TILING_OPTIMAL;
-  ici.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+  ici.usage = VK_IMAGE_USAGE_SAMPLED_BIT | static_cast<VkImageUsageFlags>(kind == TexKind::Target ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT : VK_IMAGE_USAGE_TRANSFER_DST_BIT);
   VmaAllocationCreateInfo aci{};
   aci.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
   if (VkResult e = vmaCreateImage(gpu_->allocator(), &ici, &aci, &t.image, &t.alloc, nullptr); e != VK_SUCCESS)
@@ -292,6 +295,8 @@ Status Renderer::createImage(Texture& t, uint32_t w, uint32_t h, bool coverage, 
   t.width = w;
   t.height = h;
   t.bytesPerTexel = coverage ? 1 : 4;
+  t.target = kind == TexKind::Target;
+  t.readers = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | (kind == TexKind::Levels ? VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT : VK_PIPELINE_STAGE_2_NONE);
   t.initialized = false;
 
   VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
@@ -424,19 +429,53 @@ void Renderer::queueCopy(const Copy& in) {
   queued_.push_back(c);
 }
 
+uint32_t Renderer::nextId() const noexcept {
+  if (!freeIds_.empty()) return freeIds_.back();
+  return nextTextureId_ < kFirstTileTexture ? nextTextureId_ : 0;
+}
+
+void Renderer::takeId(uint32_t id) noexcept {
+  if (!freeIds_.empty()) freeIds_.pop_back();
+  else ++nextTextureId_;
+  textures_[id].state = TexState::Live;
+  ++liveTextures_;
+}
+
+Result<TextureId> Renderer::createLevels(uint32_t w, uint32_t h, float fill) {
+  const uint32_t id = nextId();
+  if (id == 0 || w == 0 || h == 0) return Error{ErrorCode::Overflow, "createLevels: texture table full, or empty", {}};
+  Texture& t = textures_[id];
+  if (Status s = createImage(t, w, h, TexKind::Levels, TextureFilter::Nearest); !s) return std::move(s).error();
+  VkBuffer buffer = VK_NULL_HANDLE;
+  VkDeviceSize offset = 0;
+  const size_t n = static_cast<size_t>(w) * h;
+  uint8_t* dst = stage(n * sizeof(float), buffer, offset);
+  if (!dst) {
+    destroyImage(t);
+    return Error{ErrorCode::Device, "createLevels: staging allocation failed", {}};
+  }
+  std::fill_n(reinterpret_cast<float*>(dst), n, fill);
+  stats_.bytesStaged += n * sizeof(float);
+  takeId(id);
+  queueCopy({id, 0, buffer, offset, 0, 0, w, h});
+  return static_cast<TextureId>(id);
+}
+
+Result<TextureId> Renderer::createTarget(uint32_t w, uint32_t h) {
+  const uint32_t id = nextId();
+  if (id == 0 || w == 0 || h == 0) return Error{ErrorCode::Overflow, "createTarget: texture table full, or empty", {}};
+  if (Status s = createImage(textures_[id], w, h, TexKind::Target, TextureFilter::Linear); !s) return std::move(s).error();
+  takeId(id);
+  return static_cast<TextureId>(id);
+}
+
 Result<TextureId> Renderer::createTexture(const Image& img, TextureFilter filter) {
   if (img.width == 0 || img.height == 0 || img.rgba.size() != size_t(img.width) * img.height * 4)
     return Error{ErrorCode::InvalidArgument, "createTexture: empty or malformed image", {}};
-  uint32_t id = 0;
-  if (!freeIds_.empty()) {
-    id = freeIds_.back();
-  } else if (nextTextureId_ < kFirstTileTexture) {
-    id = nextTextureId_;
-  } else {
-    return Error{ErrorCode::Overflow, "createTexture: texture table full", {}};
-  }
+  const uint32_t id = nextId();
+  if (id == 0) return Error{ErrorCode::Overflow, "createTexture: texture table full", {}};
   Texture& t = textures_[id];
-  if (Status s = createImage(t, img.width, img.height, false, filter); !s) return std::move(s).error();
+  if (Status s = createImage(t, img.width, img.height, TexKind::Colour, filter); !s) return std::move(s).error();
   VkBuffer buffer = VK_NULL_HANDLE;
   VkDeviceSize offset = 0;
   uint8_t* dst = stage(img.rgba.size(), buffer, offset);
@@ -446,13 +485,7 @@ Result<TextureId> Renderer::createTexture(const Image& img, TextureFilter filter
   }
   std::memcpy(dst, img.rgba.data(), img.rgba.size());
   stats_.bytesStaged += img.rgba.size();
-  if (!freeIds_.empty()) {
-    freeIds_.pop_back();
-  } else {
-    ++nextTextureId_;
-  }
-  t.state = TexState::Live;
-  ++liveTextures_;
+  takeId(id);
   queueCopy({id, 0, buffer, offset, 0, 0, img.width, img.height});
   return static_cast<TextureId>(id);
 }
@@ -461,6 +494,7 @@ Status Renderer::updateTexture(TextureId id, const TextureRect& rect, std::span<
   if (id < kFirstUserTexture || id >= kMaxTextures || textures_[id].state != TexState::Live)
     return Error{ErrorCode::InvalidArgument, "updateTexture: not a live user texture", {}};
   const Texture& t = textures_[id];
+  if (t.target) return Error{ErrorCode::InvalidArgument, "updateTexture: a texture the renderer draws", {}};
   if (rect.w == 0 || rect.h == 0) return Ok{};
   if (rect.x > t.width || rect.w > t.width - rect.x || rect.y > t.height || rect.h > t.height - rect.y)
     return Error{ErrorCode::InvalidArgument, "updateTexture: rect outside the texture", {}};
@@ -489,6 +523,7 @@ Status Renderer::destroyTexture(TextureId id) {
   // Queued (not yet bound) uploads die with it; ones bound to a submitted frame complete before the image goes.
   std::erase_if(queued_, [id](const Copy& c) { return c.tex == id; });
   std::erase(sharedWritten_, id);  // VP.6: a write not yet bound to a frame dies with it
+  if (terrain_) terrain_->drop(id);
   t.state = TexState::Retiring;
   t.retireAfter = slotSerial_;
   --liveTextures_;
@@ -503,6 +538,7 @@ void Renderer::retireSlot(uint32_t slot) noexcept {
   slotCopies_[slot].clear();
   slotShared_[slot].clear();
   slotSerial_[slot] = ++serial_;
+  if (terrain_) terrain_->retire(slot);
   // A destroyed texture goes once every slot that had a frame in flight at destroy time has come round again.
   for (size_t i = 0; i < retiring_.size();) {
     Texture& t = textures_[retiring_[i]];
@@ -524,7 +560,7 @@ void Renderer::retireSlot(uint32_t slot) noexcept {
 Status Renderer::ensureAtlasPages() {
   while (atlasPagesCreated_ < atlas_->pageCount()) {
     Texture& t = textures_[atlasPageTexture(atlasPagesCreated_)];
-    if (Status s = createImage(t, kAtlasWidth, kAtlasHeight, true, TextureFilter::Linear); !s) return s;
+    if (Status s = createImage(t, kAtlasWidth, kAtlasHeight, TexKind::Coverage, TextureFilter::Linear); !s) return s;
     t.state = TexState::Live;
     if (atlasPagesCreated_ == 0) {
       textures_[kAtlasTexture].set = t.set;  // the shared sprites: any page will do, page 0 always exists
@@ -559,7 +595,7 @@ Status Renderer::stageTiles() {
   TileAtlas& tiles = *tiles_;
   while (tilePagesCreated_ < tiles.pageCount()) {
     Texture& t = textures_[tilePageTexture(tilePagesCreated_)];
-    if (Status s = createImage(t, tiles.pageSize(), tiles.pageSize(), true, TextureFilter::Linear); !s) return s;
+    if (Status s = createImage(t, tiles.pageSize(), tiles.pageSize(), TexKind::Coverage, TextureFilter::Linear); !s) return s;
     t.state = TexState::Live;
     ++tilePagesCreated_;
   }
@@ -628,6 +664,8 @@ Status Renderer::upload(uint32_t slot, std::span<const DrawLayer> layers) {
   if (Status s = stageAtlas(); !s) return s;
   if (Status s = stageTiles(); !s) return s;
   bindShared(slot);  // VP.6
+  if (terrain_)
+    if (Status s = terrain_->bind(slot); !s) return s;
   // Bind every queued upload (and the chunks holding its bytes) to this frame. Swaps keep the capacities.
   for (uint32_t c : openChunks_) vmaFlushAllocation(gpu_->allocator(), chunks_[c].alloc, 0, chunks_[c].used);
   slotChunks_[slot].swap(openChunks_);
@@ -721,21 +759,28 @@ Status Renderer::upload(uint32_t slot, std::span<const DrawLayer> layers) {
 void Renderer::recordTransfers(VkCommandBuffer cb, uint32_t slot) noexcept {
   if (slot >= framesInFlight_) return;
   recordShared(cb, slot);  // VP.6: shared textures written since the last frame (GPU copies, mip chains)
+  recordCopies(cb, slot);
+  if (terrain_) terrain_->record(cb, slot);  // VS.0: textures drawn from what was just copied
+}
+
+void Renderer::recordCopies(VkCommandBuffer cb, uint32_t slot) noexcept {
   const std::vector<Copy>& copies = slotCopies_[slot];
   if (copies.empty()) return;
 
   // Distinct textures (copies are sorted by batch, then texture): one layout transition each, both ways.
   barriers_.clear();
+  VkPipelineStageFlags2 readers = VK_PIPELINE_STAGE_2_NONE;
   for (const Copy& c : copies) {
     const Texture& t = textures_[c.tex];
     if (t.state == TexState::Free || !t.image) continue;
     bool seen = false;
     for (const VkImageMemoryBarrier2& b : barriers_) seen = seen || b.image == t.image;
     if (seen) continue;
+    readers |= t.readers;
     VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
-    // Earlier frames' fragment shaders may still be sampling the texels about to be replaced (write-after-read:
+    // Earlier frames' shaders may still be sampling the texels about to be replaced (write-after-read:
     // an execution dependency suffices); a first upload discards the undefined contents.
-    b.srcStageMask = t.initialized ? VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT : VK_PIPELINE_STAGE_2_NONE;
+    b.srcStageMask = t.initialized ? t.readers : VK_PIPELINE_STAGE_2_NONE;
     b.srcAccessMask = VK_ACCESS_2_NONE;
     b.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
     b.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
@@ -790,7 +835,7 @@ void Renderer::recordTransfers(VkCommandBuffer cb, uint32_t slot) noexcept {
   for (VkImageMemoryBarrier2& b : barriers_) {
     b.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
     b.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-    b.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+    b.dstStageMask = readers;
     b.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
     b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     b.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;

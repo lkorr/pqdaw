@@ -50,7 +50,7 @@
 //              when the display's window has been silent.
 //   Waterfall  VZ.7: dsp::WaterfallAnalyzer (VZ.2's spectrum analysis on the channel asked for, slices committed at the
 //              span's pitch) with the consumer's configuration (setWaterfall); the worker copies the new slices into a
-//              ring of WaterfallAnalyzer::kMaxSlices and publishes the live curve and the scroll phase (waterfallRead,
+//              ring of WaterfallAnalyzer::kHeldSlices and publishes the live curve and the stream position (waterfallRead,
 //              waterfallSlices). Settles when the curve rests at the floor and the history is silence.
 //   Cloud      VZ.7: dsp::StereoCloud (PQ's reassigned stereo STFT: points (time, Hz, pan, power), ≤ 64 a hop, and a ribbon
 //              slice a hop) with the consumer's configuration (setCloud); the worker appends the hop's points to a ring of
@@ -161,7 +161,7 @@ struct WaterfallState {
   uint64_t slices = 0;        // committed so far (free-running; waterfallSlices copies the held ones)
   uint32_t generation = 0;    // bumps at a restart (the slices before it are gone)
   uint32_t pitch = 1024;      // samples per slice
-  float phase = 0.0f;         // the sub-slice scroll, 0 … 1
+  double position = 0.0;      // VS.0: samples analysed (the slices' stamps are positions of this)
 };
 struct CloudState {
   dsp::StereoCloudConfig config;
@@ -335,7 +335,7 @@ public:
   // UI thread: the state and the live curve (WaterfallAnalyzer::kPoints) when newer than `seq`; returns its sequence.
   uint64_t waterfallRead(uint64_t seq, WaterfallState& st, std::vector<float>& live, bool& settled) const;
   // Slices [from, from + n) ∩ the held ones into out (kPoints each, from its start); returns the slices copied.
-  uint32_t waterfallSlices(uint64_t from, uint32_t n, float* out) const;
+  uint32_t waterfallSlices(uint64_t from, uint32_t n, float* out, double* at = nullptr) const;  // `at`: their stamps
   void setCloud(const dsp::StereoCloudConfig& c);
   uint64_t cloudRead(uint64_t seq, CloudState& st, bool& settled) const;
   uint32_t cloudPoints(uint64_t from, uint32_t n, dsp::CloudPoint* out) const;
@@ -481,7 +481,8 @@ private:
   bool wfDirty_ = false, clDirty_ = false;
   WaterfallState wfPub_;
   CloudState clPub_;
-  std::vector<float> wfRing_, wfLive_;  // kMaxSlices x kPoints; kPoints
+  std::vector<float> wfRing_, wfLive_;  // kHeldSlices x kPoints; kPoints
+  std::array<double, dsp::WaterfallAnalyzer::kHeldSlices> wfAt_{};
   std::vector<dsp::CloudPoint> clRing_;
   std::vector<dsp::StereoCloud::RibSlice> clSliceRing_;
   uint64_t wfSeq_ = 0, clSeq_ = 0;

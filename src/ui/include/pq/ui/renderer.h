@@ -1,6 +1,6 @@
 #pragma once
 
-// Draw-list renderer: two pipelines (alpha and additive blending) over one shader (vertex colour × texel),
+// Draw-list renderer: three pipelines (alpha, additive and premultiplied blending) over one shader (vertex colour × texel),
 // a texture table (kAtlasTexture + glyph atlas pages + user textures, see draw_list.h) and per-frame-slot
 // persistently mapped vertex/index buffers. "Textured drawing" is any command whose texture is not an atlas
 // page; it uses the same pipelines with a different descriptor set, so a frame's pipeline binds are bounded by
@@ -18,6 +18,11 @@
 //   wait slot fence → upload(slot, layers) → begin cb → recordTransfers(cb, slot) → begin rendering →
 //   record(cb, slot, frame) → end rendering → submit (signals the slot fence).
 // Slots must be used round-robin with the same framesInFlight for the renderer's lifetime.
+//
+// Textures the GPU draws (VS.0). queueTerrain asks for a height field to be drawn into a texture of the table (pq/ui/
+// terrain.h, renderer_terrain.cpp). The passes asked for since the last frame are bound by upload(slot) like any other
+// upload and recorded at the end of recordTransfers(cb, slot) (which is outside rendering, after the levels they read
+// have been copied), so the frame's draws sample them finished. None asked for: nothing recorded.
 //
 // The renderer does not own a render target: callers (OffscreenTarget, Swapchain) begin dynamic rendering
 // on an image of colorFormat() and call record().
@@ -53,6 +58,8 @@
 struct VmaAllocation_T;
 
 namespace pq::ui {
+
+struct TerrainPass;
 
 enum class TextureFilter : uint8_t { Linear, Nearest };
 
@@ -128,6 +135,14 @@ public:
   // TX.spectrogram: the pool widgets create, update and destroy their own textures through while painting
   // (pq/ui/texture_pool.h: the calls below, detached when the renderer goes).
   const std::shared_ptr<TexturePool>& images() const noexcept { return images_; }
+
+  // VS.0 (through the pool: TexturePool::createLevels, createTarget, renderTerrain). A w × h texture of 32-bit floats,
+  // filled with `fill`, written by updateTexture (4 bytes a texel), read by the terrain shaders; a w × h RGBA8 texture
+  // the renderer draws into (its contents are undefined, and must not be drawn from, before the first queueTerrain).
+  Result<TextureId> createLevels(uint32_t w, uint32_t h, float fill);
+  Result<TextureId> createTarget(uint32_t w, uint32_t h);
+  // Draws `pass` into its `out` ahead of the next frame's draws. The last request for a texture before a frame wins.
+  Status queueTerrain(const TerrainPass& pass);
 
   // Creates an RGBA8 texture and queues its pixels for the next frame (no GPU wait). The id can be drawn from
   // the next frame on. Ids of destroyed textures are reused.
@@ -217,6 +232,8 @@ private:
     uint32_t bytesPerTexel = 4;
     TexState state = TexState::Free;
     bool initialized = false;  // first upload recorded: the image is in SHADER_READ_ONLY_OPTIMAL
+    bool target = false;       // VS.0: drawn by the renderer (createTarget)
+    VkPipelineStageFlags2 readers = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;  // (levels: the vertex stage too)
     std::array<uint64_t, kMaxFramesInFlight> retireAfter{};  // per-slot frame serials at destroy time
     // VP.6: a shared texture — the imported D3D11 image (GENERAL, owned by the external queue between frames) and its
     // memory (the keyed mutex), copied into `image` (mips levels) by the frames that follow a write.
@@ -242,7 +259,10 @@ private:
 
   Status ensureBuffer(Buffer& b, VkDeviceSize need, VkBufferUsageFlags usage);
   void destroyBuffer(Buffer& b) noexcept;
-  Status createImage(Texture& t, uint32_t w, uint32_t h, bool coverage, TextureFilter filter);
+  enum class TexKind : uint8_t { Colour, Coverage, Levels, Target };
+  Status createImage(Texture& t, uint32_t w, uint32_t h, TexKind kind, TextureFilter filter);
+  uint32_t nextId() const noexcept;     // the user id the next texture gets (0: the table is full)
+  void takeId(uint32_t id) noexcept;    // ... which is live now
   void destroyImage(Texture& t) noexcept;
   // Reserves `bytes` in the open staging chunk (16-byte aligned). nullptr when a chunk cannot be allocated.
   uint8_t* stage(VkDeviceSize bytes, VkBuffer& buffer, VkDeviceSize& offset);
@@ -252,6 +272,7 @@ private:
   // VP.6 (renderer_shared.cpp): binds the shared textures written since the last frame to this one, records their copies.
   void bindShared(uint32_t slot);
   void recordShared(VkCommandBuffer cb, uint32_t slot) noexcept;
+  void recordCopies(VkCommandBuffer cb, uint32_t slot) noexcept;
   Status ensureAtlasPages();  // a GPU image per atlas page (kAtlasTexture shares page 0's descriptor set)
   Status stageAtlas();        // ensureAtlasPages + queue each page's dirty rect
   Status stageTiles();        // GPU images for opened tile pages + queue the tiles written this frame
@@ -292,6 +313,8 @@ private:
   std::array<std::vector<uint32_t>, kMaxFramesInFlight> slotShared_;
   struct SharedSync;
   std::unique_ptr<SharedSync> sharedSync_;
+  struct TerrainGpu;                     // VS.0 (renderer_terrain.h), made by the first terrain
+  std::unique_ptr<TerrainGpu> terrain_;
   uint64_t sharedCopies_ = 0;
   std::vector<VkImageMemoryBarrier2> barriers_;  // recordTransfers scratch
   std::vector<VkBufferImageCopy> regions_;

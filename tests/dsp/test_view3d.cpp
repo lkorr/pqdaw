@@ -56,10 +56,18 @@ TEST_CASE("waterfall: a tone reads its level at its frequency; slices at the spa
   REQUIRE(newest != nullptr);
   CHECK(std::fabs(newest[peak] + 12.0f) < 1.5f);
   CHECK(w.slice(0) != nullptr);
+  // VS.0: every slice carries where the stream stood when it was taken; a few more than the longest span are held.
+  CHECK(w.position() == static_cast<double>(t));
+  for (uint64_t s = 0; s < w.slices(); ++s) {  // (taken after the push that completed its pitch)
+    const double due = static_cast<double>((s + 1) * w.slicePitch());
+    CHECK(w.sliceAt(s) >= due);
+    CHECK(w.sliceAt(s) < due + 512.0);
+  }
   // The side of L = R is silence; the left channel alone reads the tone.
   c.channel = WaterfallChannel::Side;
   w.configure(c);
   CHECK(w.slices() == 0);  // a channel change restarts
+  CHECK(w.position() == 0.0);
   run([&](const float* l, const float* r, uint32_t n) { w.push(l, r, n); }, 1.0,
       [&](uint64_t i, float& l, float& r) { l = r = static_cast<float>(a * std::sin(2.0 * kPi * 1000.0 * static_cast<double>(i) / kSr)); }, t);
   float mx = -200.0f;

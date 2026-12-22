@@ -4798,3 +4798,15 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - Knobs of a plugin editor in the circuit: the editor gets one mouse move per frame, the latest.
 - Check: a filter sweep on the EQ; an ST4b knob dragged fast. None of it was
   checked by eye, and ST4b itself was not tried (test plugins only).
+
+## 2026-12-22 · VS.0 👁 The Waterfall on the GPU, and scrolling without stutter (PQ Meter's fixes)
+- The Waterfall draws every slice, smoothed, coloured and lit per pixel, solid and wireframe. A new slice no longer shifts
+  or rescales the others: each stands at its own time, and the box is always the whole Span, so history fills it from the
+  front (it used to stretch what there was over the box).
+- Crests have no dark ragged line any more (PQ Meter still has it: its light flips where the normal tips over).
+- The Spectrogram, the Waterfall and the Stereo Spectrogram move the same distance every frame whatever the audio buffer
+  size, about 30 to 50 ms behind the newest audio. After Stop the picture runs out to the last sample and stands still.
+- The Spectrogram has no blank sliver at its right edge.
+- Dragging the browser's edge or the detail splitter no longer waits for the disk on every move (the settings file).
+- Check: the Waterfall while playing, alone and with several open, also zoomed in on the canvas; a turned camera with
+  Perspective; whether the first second after Play looks right. Checked in offscreen pictures only, not in the live app.
