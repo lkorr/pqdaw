@@ -310,6 +310,23 @@ bool offAtZeroNow(const Device& d) noexcept {
   return dsp::evalCurve(*c, pos != nullptr ? pos->value : 0.0) == 0.0;
 }
 
+bool isGroupMixBlock(const Device& d) noexcept {
+  if (!isValueDevice(d) || !d.group.valid()) return false;
+  const DeviceValue* s = d.setting(kGroupMixSetting);
+  return s != nullptr && s->value == 1.0;
+}
+bool groupMixFull(const Device& d) noexcept {
+  if (!isGroupMixBlock(d)) return false;
+  const dsp::Curve* c = d.curve(kValueParam);
+  const DeviceValue* pos = d.param(kValueParam);
+  return c != nullptr && dsp::evalCurve(*c, pos != nullptr ? pos->value : 0.0) == 1.0;
+}
+const Device* groupMixBlockOf(const Track& t, DeviceId group) noexcept {
+  for (const DevicePtr& d : t.devices)
+    if (d->group == group && isGroupMixBlock(*d)) return d.get();
+  return nullptr;
+}
+
 bool rangedValueBlock(const Device& d) noexcept {
   if (!isValueDevice(d)) return false;
   const DeviceValue* r = d.setting(kValueRangedSetting);

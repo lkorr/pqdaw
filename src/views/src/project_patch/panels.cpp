@@ -111,7 +111,8 @@ std::optional<LayoutOptions::Anchor> ProjectPatchView::controlAnchorOf(const doc
   // Not shown yet: a prototype of its kind. GU.5: a closed group's panel — the element bound to the control inside it.
   if (doc::isGroupDevice(d)) {
     if (!d.hasPanel()) return std::nullopt;
-    const doc::PanelPtr p = d.panel;
+    const doc::DeviceLoc loc = doc::findDevice(*ctx_.doc(), d.id);  // BR21.B: the face's panel (with the strip)
+    const doc::PanelPtr p = loc.track != nullptr ? std::make_shared<const doc::Panel>(doc::facePanel(*loc.track, d)) : d.panel;
     panel::GroupPanelFace f([p] { return p; }, panel::makeDocPanelTarget(ctx_, d.id, {}));
     f.setOwner(d.id);
     return point(f.controlHome(param));

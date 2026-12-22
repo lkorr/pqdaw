@@ -153,7 +153,7 @@ struct Ghosts {
       run(st, doc::ops::setGroupPanel(*st.current(), ids.group, p));
     }
     ctx.setModulationSource(&src);
-    auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, ids.group),
+    auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, ids.group, false),
                                                         panel::makeDocPanelTarget(ctx, ids.group, [this]() -> Widget* { return host; }));
     host = &d.setRoot<panel::PanelHost>("panel", std::move(face));
     d.tree().layoutNow();
@@ -389,7 +389,7 @@ TEST_CASE("render: eq-mod-ghost (2x) — an EQ band's Frequency modulated: its n
   constexpr float kScale = 2.0f;
   TestDriver drv(static_cast<uint32_t>(p->width * kScale), static_cast<uint32_t>(p->height * kScale), kScale);
   panel::PanelHost* host = nullptr;
-  auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, eq),
+  auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, eq, false),
                                                       panel::makeDocPanelTarget(ctx, eq, [&]() -> Widget* { return host; }));
   host = &drv.setRoot<panel::PanelHost>("panel", std::move(face));
   drv.tree().layoutNow();
@@ -462,7 +462,7 @@ TEST_CASE("BR.A: a driven band's curve follows the position its control SHOWS (a
   REQUIRE(p != nullptr);
   TestDriver drv(static_cast<uint32_t>(p->width), static_cast<uint32_t>(p->height), 1.0f);
   panel::PanelHost* host = nullptr;
-  auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, eq),
+  auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, eq, false),
                                                       panel::makeDocPanelTarget(ctx, eq, [&]() -> Widget* { return host; }));
   host = &drv.setRoot<panel::PanelHost>("panel", std::move(face));
   drv.tree().layoutNow();

@@ -145,7 +145,7 @@ struct Standalone {
     REQUIRE(buildPanelProject(ctx.store(), &ids).ok());
     REQUIRE(setPanel(ctx.store(), ids.group, oval ? ovalPanel(ids) : foldPanel(ids)).ok());
     REQUIRE(ctx.store().history().cursor() > 0);
-    auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, ids.group),
+    auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, ids.group, false),
                                                         panel::makeDocPanelTarget(ctx, ids.group, [this]() -> Widget* { return host; }));
     host = &d.setRoot<panel::PanelHost>("panel", std::move(face));
     d.tree().layoutNow();
@@ -348,7 +348,7 @@ TEST_CASE("panel folds (project patch, real dispatch): a fold click unfolds / fo
           "they are shown; view state: saved, never an undo step") {
   Ui u(false);
   const Node n0 = u.node();
-  CHECK(n0.h == doctest::Approx(kFoldH - kBandB));
+  CHECK(n0.h == doctest::Approx(kFoldH - kBandB + doc::kStripH));  // (BR21.B: the strip)
   CHECK_FALSE(u.face().shown(static_cast<size_t>(u.face().indexOf(kSliderB))));
 
   // An edit first (one undo step): the Granular knob, below the folded band, dragged where it is shown.
@@ -368,7 +368,7 @@ TEST_CASE("panel folds (project patch, real dispatch): a fold click unfolds / fo
   u.d.step();
   CHECK(u.foldState(kFoldB) == std::optional<bool>(true));
   CHECK(u.history() == h0 + 1);
-  CHECK(u.node().h == doctest::Approx(kFoldH));
+  CHECK(u.node().h == doctest::Approx(kFoldH + doc::kStripH));
   CHECK(u.node().x == doctest::Approx(n0.x));
   CHECK(u.node().y == doctest::Approx(n0.y));
   u.checkStill(others0, kBandB);
@@ -386,7 +386,7 @@ TEST_CASE("panel folds (project patch, real dispatch): a fold click unfolds / fo
   u.d.step();
   CHECK(u.position(u.ids.drive) == doctest::Approx(d0));
   CHECK(u.foldState(kFoldB) == std::optional<bool>(true));
-  CHECK(u.node().h == doctest::Approx(kFoldH));
+  CHECK(u.node().h == doctest::Approx(kFoldH + doc::kStripH));
   REQUIRE(u.ctx.undo());
   u.d.step();
   CHECK(u.position(u.ids.mix) == doctest::Approx(m0));
@@ -413,7 +413,7 @@ TEST_CASE("panel folds (project patch, real dispatch): a fold click unfolds / fo
   CHECK(u.foldState(kFoldA) == std::optional<bool>(false));
   CHECK_FALSE(u.face().shown(static_cast<size_t>(u.face().indexOf(kKnobA1))));
   constexpr float kBandA = 104.0f - 36.0f;
-  CHECK(u.node().h == doctest::Approx(kFoldH - kBandA));
+  CHECK(u.node().h == doctest::Approx(kFoldH - kBandA + doc::kStripH));
   CHECK(u.face().element(static_cast<size_t>(u.face().indexOf(kFoldB))).rect().y0 == doctest::Approx(104.0f - kBandA));
   CHECK(u.node().x == doctest::Approx(n0.x));
   CHECK(u.node().y == doctest::Approx(n0.y));

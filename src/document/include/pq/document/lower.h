@@ -547,6 +547,14 @@ uint32_t nodeIdFor(NodeRole role, uint32_t entity, uint32_t k) noexcept;
 // must be entirely inside a region or outside it). Instrument groups: the region runs per voice (8 voice lanes per
 // converter). Latency: groupOversampleLatency, reported by the converters and compensated by the project's PDC (to the
 // nearest sample; pq/graph/latency.h, pq/engine/latency_plan.h).
+// GROUP MIX (BR21.B; model.h kGroupMixSetting; panel.h "The strip"): a group with a Mix block that is below 100 % or
+// driven (a cable or an automation lane on it) has its main output replaced by dry + Mix · (wet − dry): wet its output
+// (behind its lane mask), dry its In (the callee's `input`) through a `latency` whose frames the compiler sets to the wet's
+// arrival (a graph::AlignSet of the two: a lookahead, plugin latency or an oversample region's converters are matched to
+// the nearest sample). Three nodes, NodeRole::Device slots 10 … 12 of the group (in a nested group's oversample region
+// with it; the outermost oversampled group's at its edge, base rate). At 100 % undriven nothing is made: the Mix block is
+// an unread value block and the optimiser drops it — a module at the strip's defaults (Mix 100 %, OS 1×) costs what it
+// did without the strip. An instrument group (notes in) has none.
 enum class WireStatus : uint8_t { Lowered, Delayed, Inactive, Invalid, Refused };
 // (TX.all-free-fix1's Cycle — a cable into another track's mixer closing a cycle between tracks — is gone: TX.cross-track
 // lowers that loop with its z⁻¹.)

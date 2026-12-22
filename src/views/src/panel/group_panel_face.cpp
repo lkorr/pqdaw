@@ -242,6 +242,7 @@ bool GroupPanelFace::changedRects(std::vector<Rect>& out, bool elsewhere) {
           key = (key * 0x9E3779B97F4A7C15ull) ^ a.wire.value ^ (static_cast<uint64_t>(std::bit_cast<uint32_t>(a.lo)) << 20) ^
                 (static_cast<uint64_t>(std::bit_cast<uint32_t>(a.hi)) << 40) ^ std::bit_cast<uint32_t>(a.end) ^ (a.focused ? 1u : 0u) ^
                 (a.bipolar ? 2u : 0u) ^ (g.b == ringHot_ ? 4u : 0u);
+      if (greyed(i)) key ^= 0xA5A5A5A5A5A5A5A4ull;  // BR21.E
       key |= 1u;
     }
     uint32_t own = 0;  // MD.4: the most depth rings one of its own controls draws
@@ -284,6 +285,7 @@ void GroupPanelFace::rebuild(const doc::PanelPtr& p) {
   elements_.clear();
   whenSource_.clear();
   whenFirst_.clear();
+  greySource_.clear();
   target_->bindingsChanged();
   if (!p) return;
   elements_.reserve(p->elements.size());
@@ -300,6 +302,10 @@ void GroupPanelFace::rebuild(const doc::PanelPtr& p) {
       for (size_t t = 0; t < d.when->terms(); ++t) whenSource_.push_back(indexOf(d.when->termElement(t)));
   }
   whenFirst_.push_back(static_cast<uint32_t>(whenSource_.size()));
+  for (const doc::PanelElement& d : p->elements) {  // BR21.E
+    const double by = d.number(doc::kGreyByField, 0.0);
+    greySource_.push_back(by >= 1.0 ? indexOf(static_cast<uint32_t>(by)) : -1);
+  }
   for (const std::unique_ptr<Element>& e : elements_) e->linkPeers(elements_);  // PU.1
   foldsLaid_ = false;
   foldOpen_.clear();
@@ -682,6 +688,11 @@ bool GroupPanelFace::shownNow(size_t i, std::vector<int8_t>& memo) const {
   return conditionHolds(i, memo);
 }
 
+bool GroupPanelFace::greyed(size_t i) const {
+  const int32_t s = i < greySource_.size() ? greySource_[i] : -1;
+  return s >= 0 && std::fabs(elements_[static_cast<size_t>(s)]->selection(*target_).value_or(0.0)) > 1e-6;
+}
+
 bool GroupPanelFace::conditionHolds(size_t i, std::vector<int8_t>& memo) const {
   if (memo[i] != 0) return memo[i] == 1;
   const std::optional<doc::Visibility>& when = elements_[i]->desc().when;
@@ -1057,6 +1068,7 @@ void GroupPanelFace::paintLive(ui::FacePainter& p, const FaceEnv& env) {
       }
       dl.appendRecorded(rec.vtx, rec.idx, rec.cmd);
       if (rec.glyphPages != 0 && glyphs != nullptr) glyphs->touchMask(rec.glyphPages);  // (resident while replayed)
+      if (greyed(i)) p.roundedRect(r, 2.0f, ui::mulAlpha(th.face.body, 0.62f));  // BR21.E: a veil of the plate over it
       displayGhost_ = displayGhost_ || rec.sawGhost;
       if (rec.ghost) ++stats_.ghosts;
     }
@@ -1759,11 +1771,13 @@ bool GroupPanelFace::stretchTo(float width) {
   // The rule: every stretching element widens by the change, and so does one spanning the whole panel (a plate behind
   // the rest); an element whose left edge is at or right of a stretching element's right edge moves right by it (a
   // button row beside a slider keeps its place at the slider's end); the panel holds them all.
-  auto p = std::make_shared<doc::Panel>(*panel_);
+  // (BR21.B: of the group's own panel: the strip, last in the face's, is laid out again from the new width)
+  auto p = std::make_shared<doc::Panel>(doc::withoutStrip(*panel_));
+  const size_t n = std::min(p->elements.size(), elements_.size());
   std::vector<float> ends;
-  for (size_t i = 0; i < elements_.size(); ++i)
+  for (size_t i = 0; i < n; ++i)
     if (elements_[i]->stretchMinWidth() > 0.0f) ends.push_back(p->elements[i].x + p->elements[i].w);
-  for (size_t i = 0; i < elements_.size(); ++i) {
+  for (size_t i = 0; i < n; ++i) {
     doc::PanelElement& e = p->elements[i];
     if (elements_[i]->stretchMinWidth() > 0.0f) {
       e.w = std::max(elements_[i]->stretchMinWidth(), e.w + d);
@@ -1788,19 +1802,34 @@ bool GroupPanelFace::stretchTo(float width) {
 
 // ---- sources --------------------------------------------------------------------------------------------------------
 
-GroupPanelFace::Source docPanelSource(ViewContext& ctx, doc::DeviceId group) {
+GroupPanelFace::Source docPanelSource(ViewContext& ctx, doc::DeviceId group, bool strip) {
   // The group's device, found once per snapshot (a paint reads the source; findDevice walks the project).
   struct Memo {
     doc::Snapshot seen;
     doc::PanelPtr panel;
+    doc::PanelPtr source;  // BR21.B: the group's panel the strip panel was made from, and its Mix block: while both
+    doc::DeviceId mix;     // stay, the face keeps the same panel (its elements — a drag in progress — live on)
   };
   auto memo = std::make_shared<Memo>();
-  return [&ctx, group, memo]() -> doc::PanelPtr {
+  return [&ctx, group, memo, strip]() -> doc::PanelPtr {
     const doc::Snapshot& s = ctx.doc();
     if (s != memo->seen) {
       memo->seen = s;
-      const doc::Device* d = s ? doc::findDevice(*s, group).device : nullptr;
-      memo->panel = d != nullptr && d->hasPanel() ? d->panel : nullptr;
+      const doc::DeviceLoc loc = s ? doc::findDevice(*s, group) : doc::DeviceLoc{};
+      const doc::Device* d = loc.device;
+      const doc::PanelPtr own = d != nullptr && d->hasPanel() ? d->panel : nullptr;
+      if (own && strip && loc.track != nullptr && !doc::roundFace(*own, &loc.track->devices)) {  // BR21.B: the strip under every group's face
+        const doc::Device* m = doc::groupMixBlockOf(*loc.track, group);
+        const doc::DeviceId mix = m != nullptr ? m->id : doc::DeviceId{};
+        if (!memo->panel || memo->source != own || memo->mix != mix) {
+          memo->panel = std::make_shared<const doc::Panel>(doc::withStrip(*own, group, mix));
+          memo->source = own;
+          memo->mix = mix;
+        }
+      } else {
+        memo->panel = own;
+        memo->source = nullptr;
+      }
     }
     return memo->panel;
   };

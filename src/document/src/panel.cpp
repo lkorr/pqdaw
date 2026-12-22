@@ -112,8 +112,11 @@ FoldLayout foldLayout(const Panel& p, const std::function<bool(const PanelElemen
   out.height = p.height;
   out.width = p.width;
   std::vector<size_t> folds;
-  for (size_t i = 0; i < p.elements.size(); ++i)
+  float stripTop = p.height;  // BR21.B: the last section ends at the strip
+  for (size_t i = 0; i < p.elements.size(); ++i) {
     if (p.elements[i].kind == kFoldKind) folds.push_back(i);
+    if (p.elements[i].number(kStripField, 0.0) == 1.0) stripTop = std::min(stripTop, p.elements[i].y - kStripPad);
+  }
   if (folds.empty()) return out;
   out.folds = true;
   std::stable_sort(folds.begin(), folds.end(), [&](size_t a, size_t b) { return p.elements[a].y < p.elements[b].y; });
@@ -127,7 +130,7 @@ FoldLayout foldLayout(const Panel& p, const std::function<bool(const PanelElemen
   std::vector<Band> bands;
   for (size_t k = 0; k < folds.size(); ++k) {
     const PanelElement& f = p.elements[folds[k]];
-    const float end = k + 1 < folds.size() ? p.elements[folds[k + 1]].y : std::max(p.height, f.y + f.h);
+    const float end = k + 1 < folds.size() ? p.elements[folds[k + 1]].y : std::max(stripTop, f.y + f.h);
     bands.push_back({f.id, f.y, f.y + f.h, std::max(f.y + f.h, end), !open(f)});
   }
   const auto bandOf = [&](double id) -> int32_t {
@@ -171,6 +174,8 @@ FoldLayout foldLayout(const Panel& p, const std::function<bool(const PanelElemen
     const PanelElement& e = p.elements[i];
     if (e.kind == kFoldKind) {
       if (const int32_t k = bandOf(e.id); k >= 0) out.hidden[i] = bands[static_cast<size_t>(k)].gone ? 1 : 0;
+    } else if (e.number(kStripField, 0.0) == 1.0) {
+      // BR21.B: the strip is in no section (shown; moved up with the bottom)
     } else if (const int32_t own = bandOf(e.number(kFoldSectionField, 0.0)); own >= 0) {  // SM.11: owned by name
       const Band& b = bands[static_cast<size_t>(own)];
       out.hidden[i] = b.closed || b.gone ? 1 : 0;
@@ -190,6 +195,81 @@ FoldLayout foldLayout(const Panel& p, const std::function<bool(const PanelElemen
   // Fit: only what hidden elements alone reach is taken off the right (the panel's own margin kept).
   if (p.fit && right < all - 0.5f) out.width = std::clamp(p.width - (all - right), 1.0f, std::max(1.0f, p.width));
   return out;
+}
+
+bool roundFace(const Panel& p, const std::vector<DevicePtr>* list) noexcept {
+  if (p.elements.empty()) return false;
+  const PanelElement& e = p.elements.front();
+  if (const DeviceId child = embeddedGroup(e); child.valid()) {
+    if (list == nullptr) return false;
+    for (const DevicePtr& d : *list)
+      if (d->id == child) return d->hasPanel() && roundFace(*d->panel, list);  // (groups nest as a tree: this ends)
+    return false;
+  }
+  if (e.kind == "dial") return true;
+  if (e.kind != "shape") return false;
+  const std::string_view shape = e.text("shape", "");
+  return shape == "circle" || shape == "ellipse";
+}
+
+Panel withStrip(const Panel& p, DeviceId group, DeviceId mixBlock) {
+  if (roundFace(p, nullptr)) return p;
+  Panel q = p;
+  const float top = p.height, width = std::max(p.width, kStripOsW + 16.0f);
+  q.width = width;
+  q.height = p.height + kStripH;
+  for (PanelElement& e : q.elements) {
+    // A background covering the panel (its plate) covers the strip too.
+    if (e.x <= 0.5f && e.y <= 0.5f && e.w >= p.width - 0.5f && e.h >= p.height - 0.5f && e.kind == "shape") {
+      e.w = std::max(e.w, width);
+      e.h += kStripH;
+    }
+  }
+  const float osX = width - 8.0f - kStripOsW;
+  PanelElement os;
+  os.id = kStripOsId;
+  os.kind = "menu";
+  os.x = osX;
+  os.y = top + kStripPad;
+  os.w = kStripOsW;
+  os.h = kStripH - 2.0f * kStripPad;
+  os.bindings.push_back(settingBinding(group, std::string(kGroupOversample)));
+  os.setField(styleText("items", std::string(kStripOsItems)));
+  os.setField(styleNumber(std::string(kStripField), 1.0));
+  if (mixBlock.valid()) {
+    PanelElement mix;
+    mix.id = kStripMixId;
+    mix.kind = "slider";
+    mix.x = 8.0f;
+    mix.y = top + kStripPad;
+    mix.w = std::max(8.0f, osX - 6.0f - 8.0f);
+    mix.h = kStripH - 2.0f * kStripPad;
+    mix.bindings.push_back(controlBinding(mixBlock, std::string(kValueParam)));
+    mix.setField(styleText("orientation", "horizontal"));
+    mix.setField(styleText("label", "Mix"));
+    mix.setField(styleNumber(std::string(kStripField), 1.0));
+    q.elements.push_back(std::move(mix));
+  }
+  q.elements.push_back(std::move(os));
+  return q;
+}
+
+Panel withoutStrip(const Panel& p) {
+  Panel q = p;
+  const auto strip = [](const PanelElement& e) { return e.number(kStripField, 0.0) == 1.0; };
+  if (std::none_of(q.elements.begin(), q.elements.end(), strip)) return q;
+  std::erase_if(q.elements, strip);
+  const float h = std::max(1.0f, p.height - kStripH);
+  for (PanelElement& e : q.elements)
+    if (e.x <= 0.5f && e.y <= 0.5f && e.h >= p.height - 0.5f && e.kind == "shape") e.h = std::max(1.0f, e.h - kStripH);
+  q.height = h;
+  return q;
+}
+
+Panel facePanel(const Track& t, const Device& g) {
+  if (g.panel && roundFace(*g.panel, &t.devices)) return *g.panel;
+  const Device* mix = groupMixBlockOf(t, g.id);
+  return withStrip(g.panel ? *g.panel : Panel{}, g.id, mix != nullptr ? mix->id : DeviceId{});
 }
 
 Status checkPanel(const Panel& p) {
@@ -339,6 +419,12 @@ std::vector<uint32_t> appendPanelElements(Panel& p, std::span<const PanelElement
           return 0u;
         }))
       c.when.reset();
+    if (c.field(kGreyByField) != nullptr) {  // BR21.E: to its copy (not copied: never greyed)
+      double by = 0.0;
+      for (const auto& [from, to] : ids)
+        if (static_cast<double>(from) == c.number(kGreyByField, 0.0)) by = to;
+      c.setField(styleNumber(std::string(kGreyByField), by));
+    }
     p.width = std::min(kMaxPanelSize, std::max(p.width, c.x + c.w + margin));
     p.height = std::min(kMaxPanelSize, std::max(p.height, c.y + c.h + margin));
     out.push_back(c.id);

@@ -226,6 +226,8 @@ private:
   std::vector<std::unique_ptr<Element>> elements_;
   std::vector<int32_t> whenSource_;  // AP.6: the source element index of every condition term (−1: not on the panel)
   std::vector<uint32_t> whenFirst_;  // per element (+ one past the last): its first term in whenSource_
+  std::vector<int32_t> greySource_;  // BR21.E: per element, the element that greys it (doc::kGreyByField; −1: none)
+  bool greyed(size_t i) const;
   FaceHost* host_ = nullptr;
   int32_t capture_ = -1, focus_ = -1;
   bool keyFocusShown_ = false, focusWrap_ = true;  // SW.U4
@@ -378,7 +380,8 @@ bool growEmbeds(const doc::Panel& panel, doc::FoldLayout& f, const FoldState& fo
 doc::Panel valueKnobPanel(doc::DeviceId block, float w, float h);
 
 // The group's document panel: Device::panel of `group` in the current snapshot (null: none).
-GroupPanelFace::Source docPanelSource(ViewContext& ctx, doc::DeviceId group);
+// BR21.B: `strip` (every face but the panel editor's): the panel with the strip under it (doc::withStrip: Mix + OS).
+GroupPanelFace::Source docPanelSource(ViewContext& ctx, doc::DeviceId group, bool strip = true);
 // A PanelTarget on the document, for the panel of group `group`: bindings resolved through the context's device library
 // (a control: its param's label and curve — the device's own or the declared one —; a setting: the group's polyphony
 // specs, a patch's `real const`, a meta module's setting), edits through doc::ops in store gestures. `menuHost`: the

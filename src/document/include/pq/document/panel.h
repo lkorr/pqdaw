@@ -171,10 +171,16 @@ using PanelPtr = std::shared_ptr<const Panel>;
 //   - AR.4: a fold of look "band" draws nothing and takes no press: a layout band alone. With a condition, an element
 //     that SPANS its section shrinks by it while the condition fails (the arpeggiator's step lanes: a lane switched
 //     off is its name strip; the condition's source is the lane's own element, its selection the switch).
+// BR21.B: an element with the number field kStripField = 1 (the strip's, below) belongs to no section: it stays shown
+// at the bottom, under every fold (the last section ends at the strip's top).
+inline constexpr std::string_view kStripField = "strip";
 inline constexpr std::string_view kFoldKind = "fold";
 inline constexpr std::string_view kFoldParentField = "parent";
 inline constexpr std::string_view kFoldSectionField = "section";
 bool foldOpenByDefault(const PanelElement& e) noexcept;
+// BR21.E: GREYED. An element's number field "greyBy" (an element id of the same panel): while that element's selection is
+// not 0 it is drawn greyed — it does nothing now (the Utility's Width while Mono is on) — but stays a live control.
+inline constexpr std::string_view kGreyByField = "greyBy";
 struct FoldLayout {
   bool folds = false;           // the panel has a fold element (else y / h / hidden are empty and height = p.height)
   float height = 0.0f;          // the shown height
@@ -186,6 +192,31 @@ struct FoldLayout {
 // `shown(e)` (optional): whether fold element e's visibility condition holds now (SM.11; none: every fold shows).
 FoldLayout foldLayout(const Panel& p, const std::function<bool(const PanelElement&)>& open,
                       const std::function<bool(const PanelElement&)>& shown = {});
+
+// ---- The strip (BR21.B; docs/plans/BR21.md "BR21.B") ------------------------------------------------------------------
+// Every group face (a closed group in the project patch, a group frame in the device chain — not the panel editor, not an
+// embedded panel) shows its panel with a STRIP under it, the same for every group: a horizontal Mix bar (a "slider"
+// bound to the group's Mix block, model.h kGroupMixSetting: 0 … 100 %, a knob like any — automation, MIDI learn, a
+// cable onto it) and an OS selector (a "menu" bound to the group's kGroupOversample setting: 1× / 2× / 4× / 8×). A group
+// without a Mix block (no audio In: a source, an LFO) shows OS alone. The elements carry kStripField (they sit under
+// every fold) and ids of their own (kStripMixId / kStripOsId: a panel may use ranges of ids for what it adds later, the
+// Math module's rows). withStrip is the one place it is made (the views' docPanelSource); a ROUND
+// face (roundFace) has none: it keeps its outline, its group's Oversample stays in the group's context menu.
+inline constexpr float kStripH = 24.0f;  // (a multiple of 4: the project patch's blocks are)
+inline constexpr float kStripPad = 3.0f;  // the strip's elements: kStripPad under its top
+inline constexpr float kStripOsW = 44.0f;
+inline constexpr uint32_t kStripMixId = 0x7FFF0001u, kStripOsId = 0x7FFF0002u;
+inline constexpr std::string_view kStripOsItems = "1×|2×|4×|8×";
+struct Track;
+// True when `p`'s first element gives it a round outline (the views' panel::panelShape): a circle or ellipse shape (the
+// Phase Accumulator, a Math op, the Sampler), a dial (the VCA), or an embedded group whose panel is round (looked up in
+// `list`, the track's devices; null: not looked up).
+bool roundFace(const Panel& p, const std::vector<DevicePtr>* list) noexcept;
+Panel withStrip(const Panel& p, DeviceId group, DeviceId mixBlock);  // (`p` itself when it is round; with an embedded child: the caller asks roundFace)
+// `p` without the strip withStrip added (what a face writes back to its group: a stretch).
+Panel withoutStrip(const Panel& p);
+// Group `g`'s (of track `t`; it has a panel) face panel: its panel with the strip (its Mix block found in `t`).
+Panel facePanel(const Track& t, const Device& g);
 
 // The panel's own rules: size in (0, kMaxPanelSize] when it has elements, at most kMaxPanelElements, ids ≥ 1 and unique,
 // a kind for each, finite rects with w, h > 0, style fields sorted / unique / named / finite, bindings well formed (a

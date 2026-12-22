@@ -431,9 +431,10 @@ BlockSet lfoBlocks(IdSource& ids, const StockModuleOptions& o = {}, LfoRoles* ro
 //   second svf the right one, reading the band's Type, Stages, Q and Gain and its Frequency moved by R − L in the curve's
 //   terms ((f + 10) · 2001^(travel · (R − L)) − 10: where the knob would put it) — its own cost: one svf) and an
 //   Envelope Follower module on In (its Attack / Release, its sidechain picker); LFO Amount (0 … 100 %) and Env Amount
-//   (−100 … 100 %) are off at zero — at 0 their path is not compiled. Panel: the band's curve, type, frequency, Q and
-//   stages (copied from its panel), Drive, Dry/Wet, LFO Amount, Env Amount, the follower's Attack, Release and
-//   sidechain (copied), Stereo Phase, Spin, the LFO's panel embedded under them. No Morph type: the svf's mode is a
+//   (−100 … 100 %) are off at zero — at 0 their path is not compiled. Panel (BR21.E, 240 wide): the band's curve, its types
+//   as icons and stages, Frequency, Q, Drive (and Gain), the LFO as a compact section (its shapes, drawing, Rate and LFO
+//   Amount; the rest in an "LFO" fold; its own Depth only on its own panel), Env Amount, the follower's Attack, Release
+//   and sidechain in an "Envelope" fold. No Morph type: the svf's mode is a
 //   const (one mode per instance), so a morph is three bands crossfaded (3× the filter) — Q?-FX.1-a.
 inline constexpr double kAutoFilterModTravel = 0.36;
 struct AutoPanRoles {
@@ -454,7 +455,7 @@ BlockSet autoFilterBlocks(IdSource& ids, const StockModuleOptions& o = {}, AutoF
 //   three taps at m, −m and the other channel's m (three phases), Vibrato = the tap alone (Dry/Wet forced to 1);
 //   Feedback (off at zero: no loop compiled) feeds the first tap back into its line (Invert: its sign); Width scales the
 //   wet's side; a one-stage high pass and Warmth (off at zero: a soft clip and a low pass 20 → 2.5 kHz) on the wet;
-//   Dry/Wet a smoothed gain_add. Panel: the LFO's panel embedded, the controls beside it (as Auto Pan).
+//   Dry/Wet a smoothed gain_add. Panel: Chorus (BR21.E) as Auto Filter's, 240 wide; Phaser the LFO's embedded.
 // Phaser-Flanger: m = clip(LFO Amount · LFO + Env Amount · Env, −1, 1) per channel (the embedded stereo LFO, an
 //   Envelope Follower on the input with its sidechain section); Mode Phaser = (x + allpass chain) / 2, the chain one `svf`
 //   of Notches allpass sections (one notch each) at Center · 2^(2m), Q = Spread, Feedback (off at zero) round it through

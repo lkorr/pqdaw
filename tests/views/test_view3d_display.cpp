@@ -574,7 +574,7 @@ TEST_CASE("render: the Waterfall and the Stereo Spectrogram at each named view (
       REQUIRE(p != nullptr);
       TestDriver d(static_cast<uint32_t>(p->width * 2.0f), static_cast<uint32_t>(p->height * 2.0f), 2.0f);
       panel::PanelHost* host = nullptr;
-      auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, roles[i].group),
+      auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, roles[i].group, false),
                                                           panel::makeDocPanelTarget(ctx, roles[i].group, [&host]() -> Widget* { return host; }));
       host = &d.setRoot<panel::PanelHost>("panel", std::move(face));
       d.tree().layoutNow();
@@ -625,7 +625,7 @@ TEST_CASE("panel host: BR.U — a Spectrum in its module panel moves every displ
   gBase = 100.0, gDriver = &d;
   MetaFace::setClock(+[]() -> double { return gBase + gDriver->now(); });  // the faces' clock is the display's
   panel::PanelHost* host = nullptr;
-  auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, roles.group),
+  auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, roles.group, false),
                                                       panel::makeDocPanelTarget(ctx, roles.group, [&host]() -> Widget* { return host; }));
   host = &d.setRoot<panel::PanelHost>("panel", std::move(face));
   d.tree().layoutNow();
@@ -738,7 +738,7 @@ TEST_CASE("Stereo Spectrogram: the scrolled canvas, drawn, matches a full re-spl
   REQUIRE(p != nullptr);
   TestDriver d(static_cast<uint32_t>(p->width * 2.0f), static_cast<uint32_t>(p->height * 2.0f), 2.0f);
   panel::PanelHost* host = nullptr;
-  auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, roles.group),
+  auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, roles.group, false),
                                                       panel::makeDocPanelTarget(ctx, roles.group, [&host]() -> Widget* { return host; }));
   host = &d.setRoot<panel::PanelHost>("panel", std::move(face));
   d.tree().layoutNow();

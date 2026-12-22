@@ -2384,6 +2384,12 @@ Res apply_(const Snapshot& s, const SetDeviceParam& c, ChangeSet& cs) {
     after.params = params;
     toLiteral = lowersAsLiteral(*s, after);
   }
+  // BR21.B (model.h kGroupMixSetting): a group's Mix crossing 100 % adds or removes its crossfade.
+  if (isGroupMixBlock(*loc.device)) {
+    Device after = *loc.device;
+    after.params = params;
+    toLiteral = toLiteral || groupMixFull(after) != groupMixFull(*loc.device);
+  }
   const ChangeFlag cls =
       lowersAsLiteral(*s, *loc.device) || toLiteral || (lane && !fractions && had != c.value.has_value()) ||
               (plugin && had != c.value.has_value())  // VP.4: a plugin param exposed or no longer: its patch changes

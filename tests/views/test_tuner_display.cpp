@@ -262,7 +262,7 @@ TEST_CASE("FX.3 Tuner module: its panel is the face, the track's tuning names th
   const float scale = 2.0f;
   TestDriver d(static_cast<uint32_t>(panel->width * scale), static_cast<uint32_t>(panel->height * scale), scale);
   panel::PanelHost* host = nullptr;
-  auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, group),
+  auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, group, false),
                                                       panel::makeDocPanelTarget(ctx, group, [&host]() -> Widget* { return host; }));
   host = &d.setRoot<panel::PanelHost>("panel", std::move(face));
   d.tree().layoutNow();

@@ -7,18 +7,18 @@ patch Audio6 {
   out out : real audio global stereo
 
   d8 = Group(clipPlayer(3), d79)
-  d9 = Value(_n123)
-  d10 = Value(_n123)
-  d11 = Value(_n123)
+  d9 = Value(_n124)
+  d10 = Value(_n124)
+  d11 = Value(_n124)
   d12 = Value()
-  d13 = Value(_n123)
+  d13 = Value(_n124)
   d14 = Value()
-  d15 = Value(_n123)
+  d15 = Value(_n124)
   d16 = Value()
   d17 = Value()
-  d18 = Value(_n123)
+  d18 = Value(_n124)
   d19 = Value(1)
-  d20 = Value(_n123)
+  d20 = Value(_n124)
   d21 = Value(0.5)
   d22 = Atom_mul(d9, d21)
   _n17 = -0
@@ -79,21 +79,22 @@ patch Audio6 {
   d77 = Atom_gain(d65, d76, start: 1)
   d78 = Atom_gain_add(d77, d66, d74, start: 1)
   d79 = Atom_pack(d72, d78)
-  _n83 = 0
-  _n84 = 1
-  _n85 = 0.002
-  _n89 = volume <= -70 ? _n83 : db_to_gain(volume)
-  _n91 = min(_n84, _n84 - pan)
-  _n93 = min(_n84, _n84 + pan)
-  _n98 = mute < 0.5
-  _n100 = _n98 ? sendGate : _n83
-  _n101 = _n89 * (_n98 ? gate : _n83)
-  _n107 = _n89 * _n100
-  _n123 = 0
-  out = gain(d8, (_n91 * _n101, _n93 * _n101), _n85)
+  d80 = Value()
+  _n84 = 0
+  _n85 = 1
+  _n86 = 0.002
+  _n90 = volume <= -70 ? _n84 : db_to_gain(volume)
+  _n92 = min(_n85, _n85 - pan)
+  _n94 = min(_n85, _n85 + pan)
+  _n99 = mute < 0.5
+  _n101 = _n99 ? sendGate : _n84
+  _n102 = _n90 * (_n99 ? gate : _n84)
+  _n108 = _n90 * _n101
+  _n124 = 0
+  out = gain(d8, (_n92 * _n102, _n94 * _n102), _n86)
 
-  export post = gain(d8, (_n91 * _n107, _n93 * _n107), _n85)
-  export pre = gain(d8, (_n91 * _n100, _n93 * _n100), _n85)
-  export meter = gain(d8, (_n91 * _n89, _n93 * _n89), _n85)
+  export post = gain(d8, (_n92 * _n108, _n94 * _n108), _n86)
+  export pre = gain(d8, (_n92 * _n101, _n94 * _n101), _n86)
+  export meter = gain(d8, (_n92 * _n90, _n94 * _n90), _n86)
 
 }

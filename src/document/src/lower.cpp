@@ -3050,6 +3050,17 @@ struct Build {
   };
   std::vector<PortRef> maskOut;
   std::vector<MaskPass> maskPass;
+  // BR21.B (lower.h "Group Mix"): each group crossfade, its dry and Mix inputs connected once every device is called and
+  // every wire is in (finishMixes): the dry is what reaches the group's main input (so a replicated group's lanes, an
+  // off-path group's cables are the dry as they are its input).
+  struct MixPass {
+    NodeIndex call = graph::kNone;
+    uint16_t pin = 0;            // the group's main input
+    NodeIndex dry = graph::kNone, out = graph::kNone;  // the dry's `latency`, the muladd
+    PortRef frames, wet;
+    uint32_t mix = 0;            // the Mix block's lowered index
+  };
+  std::vector<MixPass> mixPass;
   void wireEnd(WireId w, PortRef from, NodeIndex to, uint32_t entity) {
     if (wireEnds != nullptr && w.valid() && from.node != graph::kNone && to != graph::kNone)
       wireEnds->push_back(WireEnd{w, graphTrack, ir.idOf(from.node).value, ir.idOf(to).value, entity});
@@ -3097,7 +3108,7 @@ void voiceDone(Build& b, PortRef done, uint32_t device) {
 }
 // Device node slots of a voice context's block (NodeRole::Device, k 6 / 7: free slots): its voices summed for a remote
 // placeholder, its `done` in the AND of the track's.
-enum DevK : uint32_t { kDVoiceSum = 6, kDDone = 7, kDRanged = 8, kDAlign = 9 };  // (MX.5 kDAlign: alignedChainInput)  // (kDRanged, FD.3: a ranged value block's root param)
+enum DevK : uint32_t { kDVoiceSum = 6, kDDone = 7, kDRanged = 8, kDAlign = 9, kDMixDry = 10, kDMixSub = 11, kDMixOut = 12 };  // (BR21.B kDMix*: mixDevice)  // (MX.5 kDAlign: alignedChainInput)  // (kDRanged, FD.3: a ranged value block's root param)
 void finishDones(Build& b) {
   if (!b.multi || !b.allDone || b.dones.empty()) return;
   PortRef d = b.dones.front().first;
@@ -3196,6 +3207,83 @@ PortRef laneOffsets(Build& b, PortRef all, const LaneTabs& t, DeviceId device) {
 }
 
 // Every wire is in: the lanes that pass read what drives each masked module's main input (nothing: silence).
+PortRef outOf(Build& b, uint32_t k, uint16_t port);
+// BR21.B (lower.h "Group Mix"; model.h kGroupMixSetting): group `k` (just called, behind its mask) with a Mix block that
+// is below 100 % or driven: its main output becomes dry + Mix · (wet − dry), wet its output, dry its In (the callee's
+// `input`) through a `latency` the compiler sets to the wet's arrival (an aligned set: graph::AlignSet), so a module with
+// latency (a lookahead, an oversampled region's converters) mixes in time. At 100 % undriven: nothing (no node).
+void mixDevice(Build& b, uint32_t k) {
+  const LDev& d = b.td[k];
+  if (d.callee == nullptr || d.remote || b.calls[k] == graph::kNone || !isGroupPatch(*d.callee) || d.callee == &groupNotesPatch())
+    return;
+  // SL.3 (lower.h "Replicated groups"): a replicated group G keeps its place and cables, its members move into one inner
+  // helper group per lane (instance 0 the document's, holding the Mix block; the Mix — a control — is not copied). The
+  // crossfade is G's, over all its lanes (In and Out are the whole lane cable); the inner instances have none.
+  const LaneReplicas* reps = b.lib != nullptr && b.lib->cables != nullptr && b.lib->cables->replicas.any() ? &b.lib->cables->replicas : nullptr;
+  if (reps != nullptr && reps->helper(d.device->id.value)) return;  // an inner instance
+  // (a lane copy of a group nested in a replicated one reads the document group's Mix block: controls are not copied)
+  const uint32_t gid = reps != nullptr ? reps->original(d.device->id.value) : d.device->id.value;
+  auto inG = [&](const Device& m) {
+    if (m.group.value == gid) return true;
+    if (reps == nullptr || !m.group.valid() || !reps->synthetic(m.group.value)) return false;
+    for (const LDev& x : b.td.devs)  // (inside an inner instance of G)
+      if (x.device->id == m.group) return x.device->group == d.device->id;
+    return false;
+  };
+  uint32_t mix = graph::kNone;
+  for (uint32_t i = 0; i < b.td.size(); ++i)
+    if (inG(*b.td[i].device) && b.td[i].device->active && isGroupMixBlock(*b.td[i].device) && b.td[i].callee != nullptr) {
+      mix = i;
+      break;
+    }
+  if (mix == graph::kNone) return;
+  const DeviceId mixId = b.td[mix].device->id;
+  bool driven = b.pl != nullptr && b.pl->laneOf(mixId, kValueParam) != 0;
+  if (!driven && b.wp != nullptr)
+    for (const LWire& w : b.wp->wires)
+      if (w.toDev == mix && !w.input && w.wire != nullptr && w.wire->to == mixId) driven = true;
+  if (!driven && groupMixFull(*b.td[mix].device)) return;
+  const uint32_t pin = audioInIndex(*d.callee);
+  if (pin == graph::kNone) return;
+  const uint32_t id = d.device->id.value;
+  Build::MixPass m;
+  m.call = b.calls[k];
+  m.pin = static_cast<uint16_t>(pin);
+  m.wet = outOf(b, k, 0);
+  m.frames = b.ir.konst(0.0, b.ir.pooledId());
+  m.mix = mix;
+  const PortRef dry = b.ir.atom("latency", {kPending, m.frames}, nodeIdFor(NodeRole::Device, id, kDMixDry));
+  const PortRef diff = b.ir.atom("sub", {m.wet, dry}, nodeIdFor(NodeRole::Device, id, kDMixSub));
+  const PortRef out = b.ir.atom("muladd", {diff, kPending, dry}, nodeIdFor(NodeRole::Device, id, kDMixOut));
+  m.dry = dry.node;
+  m.out = out.node;
+  if (b.maskOut.empty()) b.maskOut.assign(b.td.size(), kPending);
+  b.maskOut[k] = out;
+  b.mixPass.push_back(m);
+}
+// The crossfades' dry (what reaches the group's main input, else silence) and Mix, and the aligned set of each: the dry
+// delayed to the wet's arrival.
+void finishMixes(Build& b) {
+  if (b.mixPass.empty()) return;
+  graph::Patch& p = b.ir.patch();
+  std::vector<PortRef> src(b.mixPass.size(), kPending);
+  for (graph::WireIndex x = 0; x < p.wireCount(); ++x) {
+    const graph::Wire& w = p.wire(x);
+    for (size_t i = 0; i < b.mixPass.size(); ++i)
+      if (w.to.node == b.mixPass[i].call && w.to.port == b.mixPass[i].pin) src[i] = w.from;
+  }
+  for (size_t i = 0; i < b.mixPass.size(); ++i) {
+    const Build::MixPass& m = b.mixPass[i];
+    const PortRef in = src[i].node != graph::kNone ? src[i] : b.c0();
+    p.connect(in, PortRef{m.dry, 0});
+    p.connect(outOf(b, m.mix, 0), PortRef{m.out, 1});
+    graph::AlignSet set;
+    set.cables.push_back(graph::AlignCable{b.ir.idOf(in.node), in.port, b.ir.idOf(m.frames.node)});
+    set.cables.push_back(graph::AlignCable{b.ir.idOf(m.wet.node), m.wet.port, graph::NodeId{}});
+    b.align.push_back(std::move(set));
+  }
+}
+
 void finishMasks(Build& b) {
   if (b.maskPass.empty()) return;
   graph::Patch& p = b.ir.patch();
@@ -3295,6 +3383,7 @@ PortRef effectCall(Build& b, uint32_t k, PortRef x, uint16_t& width) {
         b.wireEnd(b.path->links[static_cast<size_t>(i)], x, c, b.path->links[static_cast<size_t>(i)].value);
   }
   maskDevice(b, k);  // FD.5
+  mixDevice(b, k);   // BR21.B
   x = outOf(b, k, 0);
   if (outW != graph::kWidthInfer) width = outW;
   else if (inWidth == graph::kWidthStereo) width = graph::kWidthStereo;
@@ -4355,7 +4444,8 @@ void assignOversampleRegions(graph::Patch& p, const TrackDevs& devs, const WireP
       const uint32_t slot = role * kEntityNodeSlots + k;  // NodeRole::Wire spans the three role spaces
       if (slot >= kEntityNodeSlots) g = it->second.second;                     // the modulated param's nodes
       else if (it->second.first == it->second.second) g = it->second.first;  // the wire's own nodes
-    } else if (role == static_cast<uint32_t>(NodeRole::Device) && k <= 5) {
+    } else if (role == static_cast<uint32_t>(NodeRole::Device) && (k <= 5 || (k >= kDMixDry && k <= kDMixOut))) {
+      // (BR21.B: a nested group's Mix crossfade runs with the group, inside; the outermost's is outside, at its edge)
       g = regionOf(DeviceId{entity});
     }
     if (g != 0) p.setNodeRegion(n, region(g));
@@ -4542,6 +4632,7 @@ Result<graph::Patch> buildPatch(const Plan& pl, uint32_t index, const LowerOptio
       ir.patch().connect(b.freeZero, PortRef{c, static_cast<uint16_t>(in)});
     }
     maskDevice(b, k);  // FD.5
+    mixDevice(b, k);   // BR21.B
   }
   finishGroups(b);  // IG.1-2: the instrument groups' ends, their members called
   // IG.1-2: the contexts lowered here for another track's path send it their output (`export v<device>`).
@@ -4601,6 +4692,7 @@ Result<graph::Patch> buildPatch(const Plan& pl, uint32_t index, const LowerOptio
   gainStages(ir, n.kind, n.track->mixer.panMode, x, o.smoothingMs);
   panelTapsOf(b);  // GU.7
   lowerSites(b, index, track, wp, taps, curves);  // T4.7; GU.1
+  finishMixes(b);  // BR21.B: the group crossfades' dry (what reaches each group's input) and Mix
   finishMasks(b);  // FD.5: the masked modules' passing lanes
   if (ir.literalOverflow())
     return Error{ErrorCode::Overflow, "lower: track " + std::to_string(n.track->id.value) + ": more than " +

@@ -105,7 +105,7 @@ Image panelImage(ViewContext& ctx, doc::DeviceId group, doc::PanelPtr fixed, flo
   REQUIRE(p != nullptr);
   TestDriver d(static_cast<uint32_t>(p->width * scale), static_cast<uint32_t>(p->height * scale), scale);
   panel::PanelHost* host = nullptr;
-  panel::GroupPanelFace::Source src = fixed ? panel::GroupPanelFace::Source([fixed] { return fixed; }) : panel::docPanelSource(ctx, group);
+  panel::GroupPanelFace::Source src = fixed ? panel::GroupPanelFace::Source([fixed] { return fixed; }) : panel::docPanelSource(ctx, group, false);
   auto face = std::make_unique<panel::GroupPanelFace>(std::move(src),
                                                       panel::makeDocPanelTarget(ctx, group, [&host]() -> Widget* { return host; }));
   host = &d.setRoot<panel::PanelHost>("panel", std::move(face));
@@ -390,7 +390,7 @@ TEST_CASE("render: module-noise-panel (2x) — the display, the chips, the knobs
   const doc::PanelPtr p = doc::findDevice(*ctx.doc(), r.group).device->panel;
   TestDriver d(static_cast<uint32_t>(p->width * 2.0f), static_cast<uint32_t>(p->height * 2.0f), 2.0f);
   panel::PanelHost* host = nullptr;
-  auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, r.group),
+  auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, r.group, false),
                                                       panel::makeDocPanelTarget(ctx, r.group, [&host]() -> Widget* { return host; }));
   host = &d.setRoot<panel::PanelHost>("panel", std::move(face));
   d.tree().layoutNow();
@@ -420,7 +420,7 @@ TEST_CASE("panel host (OP.2): a voice wake after every frame keeps a live panel 
   const doc::PanelPtr p = doc::findDevice(*ctx.doc(), r.group).device->panel;
   TestDriver d(static_cast<uint32_t>(p->width * 2.0f), static_cast<uint32_t>(p->height * 2.0f), 2.0f);
   panel::PanelHost* host = nullptr;
-  auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, r.group),
+  auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, r.group, false),
                                                       panel::makeDocPanelTarget(ctx, r.group, [&host]() -> Widget* { return host; }));
   host = &d.setRoot<panel::PanelHost>("panel", std::move(face));
   d.tree().layoutNow();
@@ -479,7 +479,7 @@ TEST_CASE("panel host (PX.4): a moving voice trace damages only its display's li
   const doc::PanelPtr p = doc::findDevice(*ctx.doc(), r.group).device->panel;
   TestDriver d(static_cast<uint32_t>(p->width * 2.0f), static_cast<uint32_t>(p->height * 2.0f), 2.0f);
   panel::PanelHost* host = nullptr;
-  auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, r.group),
+  auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, r.group, false),
                                                       panel::makeDocPanelTarget(ctx, r.group, [&host]() -> Widget* { return host; }));
   host = &d.setRoot<panel::PanelHost>("panel", std::move(face));
   d.tree().layoutNow();

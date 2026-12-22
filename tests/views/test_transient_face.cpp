@@ -114,7 +114,7 @@ struct Rig {
     d = std::make_unique<TestDriver>(static_cast<uint32_t>(panel->width * kScale), static_cast<uint32_t>(panel->height * kScale), kScale);
     panel::PanelHost* host = nullptr;
     auto f = std::make_unique<panel::GroupPanelFace>(
-        panel::docPanelSource(ctx, group),
+        panel::docPanelSource(ctx, group, false),
         std::make_unique<FeedTarget>(panel::makeDocPanelTarget(ctx, group, [&host]() -> Widget* { return host; }), feed));
     face = f.get();
     host = &d->setRoot<panel::PanelHost>("panel", std::move(f));

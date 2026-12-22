@@ -384,7 +384,7 @@ struct Passthrough {
 // ---- the programs (as a user types them) -------------------------------------------------------------------------------
 
 const char* const kRbjHead =
-    "w0 = 2pi * C / sr\n"
+    "w0 = 2 * 3.14159265358979323846 * C / sr\n"
     "cw = cos(w0)\n"
     "al = sin(w0) / (2 * Q)\n";
 
@@ -393,7 +393,7 @@ std::string biquadText(const char* coefs) {
 }
 
 std::string butter8Text() {
-  std::string t = "w0 = 2pi * C / sr\ncw = cos(w0)\nsw = sin(w0)\n";
+  std::string t = "w0 = 2 * 3.14159265358979323846 * C / sr\ncw = cos(w0)\nsw = sin(w0)\n";
   std::string in = "A";
   for (int i = 1; i <= 4; ++i) {
     const std::string I = std::to_string(i);
@@ -424,10 +424,10 @@ std::vector<Program> build() {
     v.push_back(std::move(p));
   };
   add("passthrough", "y = A\n", {C1k}, 'C', 0.5, make<Passthrough>);
-  add("onepole_lp", "gg = 1 - exp(-2pi * C / sr)\ny = y[-1] + gg * (A - y[-1])\n", {C1k}, 'C', 0.5, make<OnePoleLp>);
-  add("onepole_hp", "gg = 1 - exp(-2pi * C / sr)\nlp = lp[-1] + gg * (A - lp[-1])\ny = A - lp\n", {C1k}, 'C', 0.5,
+  add("onepole_lp", "gg = 1 - exp(-2 * 3.14159265358979323846 * C / sr)\ny = y[-1] + gg * (A - y[-1])\n", {C1k}, 'C', 0.5, make<OnePoleLp>);
+  add("onepole_hp", "gg = 1 - exp(-2 * 3.14159265358979323846 * C / sr)\nlp = lp[-1] + gg * (A - lp[-1])\ny = A - lp\n", {C1k}, 'C', 0.5,
       make<OnePoleHp>);
-  add("dc_blocker", "pole = 1 - 2pi * C / sr\ny = A - A[-1] + pole * y[-1]\n", {{'C', 20.0, 1.0, 200.0}}, 'C', 0.5, make<DcBlock>);
+  add("dc_blocker", "pole = 1 - 2 * 3.14159265358979323846 * C / sr\ny = A - A[-1] + pole * y[-1]\n", {{'C', 20.0, 1.0, 200.0}}, 'C', 0.5, make<DcBlock>);
   add("rbj_lp", biquadText("a0 = 1 + al\nb1 = (1 - cw) / a0\nb0 = b1 / 2\nb2 = b0\na1 = -2 * cw / a0\na2 = (1 - al) / a0\n"),
       {C1k, Q}, 'C', 0.5, make<Biquad<0>>);
   add("rbj_hp", biquadText("a0 = 1 + al\nb0 = (1 + cw) / 2 / a0\nb1 = -(1 + cw) / a0\nb2 = b0\na1 = -2 * cw / a0\na2 = (1 - al) / a0\n"),
@@ -451,25 +451,25 @@ std::vector<Program> build() {
                  "a1 = 2 * (am - ap * cw) / a0\na2 = (ap - am * cw - sq) / a0\n"),
       {C1k, Q, G}, 'C', 0.5, make<Biquad<6>>);
   add("svf_simper",
-      "gg = tan(pi * C / sr)\nkk = 1 / Q\nc1 = 1 / (1 + gg * (gg + kk))\nc2 = gg * c1\nc3 = gg * c2\n"
+      "gg = tan(3.14159265358979323846 * C / sr)\nkk = 1 / Q\nc1 = 1 / (1 + gg * (gg + kk))\nc2 = gg * c1\nc3 = gg * c2\n"
       "v3 = A - ic2[-1]\nv1 = c1 * ic1[-1] + c2 * v3\nv2 = ic2[-1] + c2 * ic1[-1] + c3 * v3\n"
       "ic1 = 2 * v1 - ic1[-1]\nic2 = 2 * v2 - ic2[-1]\ny = v2\n",
       {C1k, Q2}, 'C', 0.5, make<SvfSimper>);
   add("svf_chamberlin",
-      "ff = 2 * sin(pi * C / sr)\nqq = 1 / Q\nlp = lp[-1] + ff * bp[-1]\nhp = A - lp - qq * bp[-1]\nbp = ff * hp + bp[-1]\ny = lp\n",
+      "ff = 2 * sin(3.14159265358979323846 * C / sr)\nqq = 1 / Q\nlp = lp[-1] + ff * bp[-1]\nhp = A - lp - qq * bp[-1]\nbp = ff * hp + bp[-1]\ny = lp\n",
       {C1k, Q2}, 'C', 0.5, make<SvfChamberlin>);
   add("ladder_linear",
-      "gg = 1 - exp(-2pi * C / sr)\nu = A - 4 * R * s4[-1]\ns1 = s1[-1] + gg * (u - s1[-1])\ns2 = s2[-1] + gg * (s1 - s2[-1])\n"
+      "gg = 1 - exp(-2 * 3.14159265358979323846 * C / sr)\nu = A - 4 * R * s4[-1]\ns1 = s1[-1] + gg * (u - s1[-1])\ns2 = s2[-1] + gg * (s1 - s2[-1])\n"
       "s3 = s3[-1] + gg * (s2 - s3[-1])\ns4 = s4[-1] + gg * (s3 - s4[-1])\ny = s4\n",
       {C1k, {'R', 0.5, 0.0, 1.0}}, 'C', 0.5, make<LadderLinear>);
   add("ladder_tanh",
-      "gg = 1 - exp(-2pi * C / sr)\nu = tanh(A - 4 * R * s4[-1])\ns1 = s1[-1] + gg * (u - t1[-1])\nt1 = tanh(s1)\n"
+      "gg = 1 - exp(-2 * 3.14159265358979323846 * C / sr)\nu = tanh(A - 4 * R * s4[-1])\ns1 = s1[-1] + gg * (u - t1[-1])\nt1 = tanh(s1)\n"
       "s2 = s2[-1] + gg * (t1 - t2[-1])\nt2 = tanh(s2)\ns3 = s3[-1] + gg * (t2 - t3[-1])\nt3 = tanh(s3)\n"
       "s4 = s4[-1] + gg * (t3 - t4[-1])\nt4 = tanh(s4)\ny = s4\n",
       {C1k, {'R', 0.5, 0.0, 1.0}}, 'C', 0.5, make<LadderTanh>);
   add("butter8_lp", butter8Text(), {C1k}, 'C', 0.5, make<Butter8>, 1e-3);
   add("lr4_split",
-      "w0 = 2pi * C / sr\ncw = cos(w0)\nal = sin(w0) / (2 * 0.70710678)\na0 = 1 + al\na1 = -2 * cw / a0\na2 = (1 - al) / a0\n"
+      "w0 = 2 * 3.14159265358979323846 * C / sr\ncw = cos(w0)\nal = sin(w0) / (2 * 0.70710678)\na0 = 1 + al\na1 = -2 * cw / a0\na2 = (1 - al) / a0\n"
       "lb1 = (1 - cw) / a0\nlb0 = lb1 / 2\nhb0 = (1 + cw) / 2 / a0\nhb1 = -(1 + cw) / a0\n"
       "l1 = lb0 * A + lb1 * A[-1] + lb0 * A[-2] - a1 * l1[-1] - a2 * l1[-2]\n"
       "lo = lb0 * l1 + lb1 * l1[-1] + lb0 * l1[-2] - a1 * lo[-1] - a2 * lo[-2]\n"
@@ -478,7 +478,7 @@ std::vector<Program> build() {
       "y = lo + 0.5 * hi\n",
       {C1k}, 'C', 0.5, make<Lr4>);
   add("phaser6",
-      "tt = tan(pi * C / sr)\nca = (tt - 1) / (tt + 1)\nu = A + 0.5 * s6[-1]\ns1 = ca * u + u[-1] - ca * s1[-1]\n"
+      "tt = tan(3.14159265358979323846 * C / sr)\nca = (tt - 1) / (tt + 1)\nu = A + 0.5 * s6[-1]\ns1 = ca * u + u[-1] - ca * s1[-1]\n"
       "s2 = ca * s1 + s1[-1] - ca * s2[-1]\ns3 = ca * s2 + s2[-1] - ca * s3[-1]\ns4 = ca * s3 + s3[-1] - ca * s4[-1]\n"
       "s5 = ca * s4 + s4[-1] - ca * s5[-1]\ns6 = ca * s5 + s5[-1] - ca * s6[-1]\ny = A + s6\n",
       {{'C', 600.0, 20.0, 20000.0}}, 'C', 0.5, make<Phaser>);
@@ -493,18 +493,18 @@ std::vector<Program> build() {
   // MO.2 review rule (docs/plans/MO.md "No idiom matching"): the same filters renamed, their terms reordered and
   // re-associated by hand. Their speed must equal the originals' (no pass may depend on how a program is written).
   add("rbj_lp_v",
-      "omega = 2pi * C / sr\nalpha = sin(omega) / (Q * 2)\ncosw = cos(omega)\nnorm = 1 / (alpha + 1)\n"
+      "omega = 2 * 3.14159265358979323846 * C / sr\nalpha = sin(omega) / (Q * 2)\ncosw = cos(omega)\nnorm = 1 / (alpha + 1)\n"
       "fb2 = (1 - alpha) * norm\nfb1 = -2 * cosw * norm\nff1 = (1 - cosw) * norm\nff0 = ff1 * 0.5\n"
       "y = (ff0 * A[-2] + ff1 * A[-1] + ff0 * A) - (fb2 * y[-2] + fb1 * y[-1])\n",
       {C1k, Q}, 'C', 0.5, make<Biquad<0>>);
-  add("onepole_lp_v", "coef = 1 - exp(-2pi * C / sr)\ny = y[-1] - coef * (y[-1] - A)\n", {C1k}, 'C', 0.5, make<OnePoleLp>);
+  add("onepole_lp_v", "coef = 1 - exp(-2 * 3.14159265358979323846 * C / sr)\ny = y[-1] - coef * (y[-1] - A)\n", {C1k}, 'C', 0.5, make<OnePoleLp>);
   add("svf_simper_v",
-      "tg = tan(pi * C / sr)\nden = 1 / (1 + tg * (tg + 1 / Q))\n"
+      "tg = tan(3.14159265358979323846 * C / sr)\nden = 1 / (1 + tg * (tg + 1 / Q))\n"
       "st1 = 2 * (den * st1[-1] + tg * den * (A - st2[-1])) - st1[-1]\n"
       "out = st2[-1] + tg * den * st1[-1] + tg * tg * den * (A - st2[-1])\nst2 = 2 * out - st2[-1]\ny = out\n",
       {C1k, Q2}, 'C', 0.5, make<SvfSimper>);
   add("ladder_linear_v",
-      "g1 = 1 - exp(-2pi * C / sr)\nfb = R * 4 * sd[-1]\nsa = g1 * (A - fb) + sa[-1] - g1 * sa[-1]\n"
+      "g1 = 1 - exp(-2 * 3.14159265358979323846 * C / sr)\nfb = R * 4 * sd[-1]\nsa = g1 * (A - fb) + sa[-1] - g1 * sa[-1]\n"
       "sb = sb[-1] + (sa - sb[-1]) * g1\nsc = g1 * sb - g1 * sc[-1] + sc[-1]\nsd = sd[-1] * (1 - g1) + g1 * sc\ny = sd\n",
       {C1k, {'R', 0.5, 0.0, 1.0}}, 'C', 0.5, make<LadderLinear>);
   return v;

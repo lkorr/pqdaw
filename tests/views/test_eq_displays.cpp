@@ -159,7 +159,7 @@ struct Alone {
     REQUIRE(p != nullptr);
     CHECK(doc::bindingsProblem(doc::findTrackPtr(*ctx.doc(), track)->devices, group, *p) == "");
     d = std::make_unique<TestDriver>(static_cast<uint32_t>(p->width * scale), static_cast<uint32_t>(p->height * scale), scale);
-    auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, group),
+    auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, group, false),
                                                         panel::makeDocPanelTarget(ctx, group, [this]() -> Widget* { return host; }));
     host = &d->setRoot<panel::PanelHost>("panel", std::move(face));
     d->tree().layoutNow();

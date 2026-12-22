@@ -97,7 +97,7 @@ TEST_CASE("render: wavetable-synth — the Wavetable Synth's panel on each of it
   REQUIRE(p != nullptr);
   TestDriver d(static_cast<uint32_t>(p->width * kScale), static_cast<uint32_t>(p->height * kScale), kScale);
   panel::PanelHost* host = nullptr;
-  auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, synth),
+  auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, synth, false),
                                                       panel::makeDocPanelTarget(ctx, synth, [&host]() -> Widget* { return host; }));
   host = &d.setRoot<panel::PanelHost>("panel", std::move(face));
   d.tree().layoutNow();
@@ -264,7 +264,7 @@ TEST_CASE("render: wavetable-synth-osc-1x — the Osc tab at 1x: the Wavetable's
   REQUIRE(p != nullptr);
   TestDriver d(static_cast<uint32_t>(p->width), static_cast<uint32_t>(p->height), 1.0f);
   panel::PanelHost* host = nullptr;
-  auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, synth),
+  auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, synth, false),
                                                       panel::makeDocPanelTarget(ctx, synth, [&host]() -> Widget* { return host; }));
   host = &d.setRoot<panel::PanelHost>("panel", std::move(face));
   d.tree().layoutNow();

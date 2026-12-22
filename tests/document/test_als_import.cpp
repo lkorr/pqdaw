@@ -373,7 +373,7 @@ TEST_CASE("als: devices — Utility, Compressor (linear threshold → dB), Glue 
   CHECK(u(2, "Release") == doctest::Approx(0.4).epsilon(1e-3));
   CHECK(u(3, "Drive") == doctest::Approx(6.0).epsilon(1e-3));
   CHECK(u(3, "Output") == doctest::Approx(-3.0).epsilon(1e-3));
-  CHECK(u(3, "Dry/Wet") == doctest::Approx(0.8).epsilon(1e-3));
+  CHECK(u(3, "Mix") == doctest::Approx(0.8).epsilon(1e-3));
   CHECK(u(4, "Type") == doctest::Approx(1.0));
   CHECK(u(4, "Frequency") == doctest::Approx(440.0).epsilon(1e-3));
   CHECK(u(4, "LFO Amount") == doctest::Approx(0.5).epsilon(1e-3));
@@ -383,7 +383,7 @@ TEST_CASE("als: devices — Utility, Compressor (linear threshold → dB), Glue 
   CHECK(u(5, "Stereo Phase") == doctest::Approx(0.25).epsilon(1e-3));
   CHECK(u(6, "Mode") == doctest::Approx(1.0));
   CHECK(u(6, "Amount") == doctest::Approx(0.3).epsilon(1e-3));
-  CHECK(u(6, "Dry/Wet") == doctest::Approx(0.4).epsilon(1e-3));
+  CHECK(u(6, "Mix") == doctest::Approx(0.4).epsilon(1e-3));
   CHECK(u(7, "Mode") == doctest::Approx(1.0));
   CHECK(u(7, "Time") == doctest::Approx(0.004).epsilon(1e-3));
   CHECK(u(7, "Feedback") == doctest::Approx(0.5).epsilon(1e-3));
@@ -771,12 +771,12 @@ TEST_CASE("als: device-parameter automation → lanes on the mapped parameters, 
     CHECK(l->points[1].tick == 4 * kQ);
   }
   const Track& t = im.track("FX");
-  {  // Phaser-Flanger's Dry/Wet
+  {  // Phaser-Flanger's Dry/Wet (BR21.B: the strip's Mix block)
     const Device* ph = nullptr;
     for (const Device* d : Imported::tops(t))
       if (d->name == "Phaser-Flanger") ph = d;
     REQUIRE(ph != nullptr);
-    const Device* dw = im.find(t, ph->id, [](const Device& d) { return d.name == "Dry/Wet" && isValueDevice(d); });
+    const Device* dw = im.find(t, ph->id, [](const Device& d) { return d.name == "Mix" && isGroupMixBlock(d); });
     REQUIRE(dw != nullptr);
     const AutomationLane* l = im.lane(t, dw->id, kValueParam);
     REQUIRE(l != nullptr);

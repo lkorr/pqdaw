@@ -193,7 +193,7 @@ TEST_CASE("MX.7a trace scopes: 8 scopes bound to the same 8 signals, style slot 
     TestDriver d(static_cast<uint32_t>(panel.width), static_cast<uint32_t>(panel.height), 1.0f);
     panel::PanelHost* host = nullptr;
     auto f = std::make_unique<panel::GroupPanelFace>(
-        panel::docPanelSource(ctx, group),
+        panel::docPanelSource(ctx, group, false),
         std::make_unique<FeedTarget>(panel::makeDocPanelTarget(ctx, group, [&host]() -> Widget* { return host; }), &feed));
     panel::GroupPanelFace* face = f.get();
     host = &d.setRoot<panel::PanelHost>("panel", std::move(f));
@@ -285,7 +285,7 @@ TEST_CASE("SW.P8 trace scopes: no tracker frames while the traced signals hold a
   TestDriver d(160, 60, 1.0f);
   panel::PanelHost* host = nullptr;
   auto f = std::make_unique<panel::GroupPanelFace>(
-      panel::docPanelSource(ctx, group),
+      panel::docPanelSource(ctx, group, false),
       std::make_unique<FeedTarget>(panel::makeDocPanelTarget(ctx, group, [&host]() -> Widget* { return host; }), &feed));
   panel::GroupPanelFace* face = f.get();
   host = &d.setRoot<panel::PanelHost>("panel", std::move(f));

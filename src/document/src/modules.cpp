@@ -218,10 +218,10 @@ constexpr std::array<ModuleInfo, 50> kModules = {{
     // FX.2 (docs/plans/LX.md "FX.2"): Live's Chorus-Ensemble, Phaser-Flanger and EQ Three.
     {ModuleKind::ChorusEnsemble, "chorus", "Chorus-Ensemble",
      "Chorus (Classic), a three-voice Ensemble or Vibrato from modulated short delays, the LFO inside: Amount, Delay, "
-     "Feedback (and Invert), Width, a high pass and Warmth on the wet, Dry/Wet."},
+     "Feedback (and Invert), Width, a high pass and Warmth on the wet (dry / wet: the strip's Mix)."},
     {ModuleKind::PhaserFlanger, "phaser", "Phaser-Flanger",
      "A phaser (1 … 12 notches swept round Center), a flanger or a doubler (a swept short delay), moved by the LFO inside "
-     "and an envelope of the input: Spread, Time, Feedback (and Invert), Safe Bass, Warmth, Dry/Wet."},
+     "and an envelope of the input: Spread, Time, Feedback (and Invert), Safe Bass, Warmth."},
     {ModuleKind::EqThree, "eq_three", "EQ Three",
      "A DJ-style three-band EQ: Low, Mid and High from -70 to +6 dB, each with a kill switch, the two crossover "
      "frequencies and a 12 or 24 dB/oct slope. Flat at 0 dB."},
@@ -1064,6 +1064,17 @@ struct Kit {
     }
     return r;
   }
+  // BR21.B (model.h kGroupMixSetting): the module's Mix (the strip's dry / wet bar), default `value` (0 … 1): a value
+  // block of its own, read by the lowering (lower.h "Group Mix"), never wired here. Every audio effect module calls it
+  // once (its default; a source, an analyser, a lane utility does not: its strip shows OS alone).
+  Sig mix(double value) {
+    if (!mixBlock.valid()) {
+      mixBlock = b.value("Mix", withUnit(dsp::curvePreset(dsp::CurvePreset::Linear, 0.0, 1.0), dsp::CurveUnit::Percent), value);
+      setting(mixBlock, std::string(kGroupMixSetting), 1.0);
+    }
+    return {mixBlock, std::string(kValueOutput)};
+  }
+  DeviceId mixBlock;
   BlockSet finish(DevicePtr group) {
     BlockSet out;
     out.devices.push_back(std::move(group));
@@ -1194,27 +1205,26 @@ BlockSet utilityBlocks(IdSource& ids, const StockModuleOptions& o) {
   const Sig outL = smoothed(mul(oL, add(mL, sL, "mL + sL"), "aLL"), mul(oL, add(mR, sR, "mR + sR"), "aLR"), "out L =");
   const Sig outR = smoothed(mul(oR, sub(mL, sL, "mL - sL"), "aRL"), mul(oR, sub(mR, sR, "mR - sR"), "aRR"), "out R =");
   k.out(k.op("pack", "(L, R)", {{"in0", outL}, {"in1", outR}}));
-  // The panel: the old face (retired/stdlib/devices/utility.panel.json) at its places, 8 px in from the plate.
+  // The panel (BR21.E): the channel controls with Width under them, beside Gain over Balance over Mute.
   Panel p;
-  p.width = 196.0f;
-  p.height = 158.0f;
+  p.width = 136.0f;
+  p.height = 176.0f;
   p.elements.push_back(plate(p.width, p.height, 6.0));
-  p.elements.push_back(caption(2, 8, 8, 60, 14, "Channel"));
-  p.elements.push_back(menu(control(3, "menu", 8, 22, 60, 18, chan), "Stereo|Left|Right|Swap"));
-  p.elements.push_back(button(control(4, "toggle", 8, 48, 28, 18, invL), "\xC3\x98 L"));
-  p.elements.push_back(button(control(5, "toggle", 40, 48, 28, 18, invR), "\xC3\x98 R"));
-  p.elements.push_back(button(control(6, "toggle", 8, 74, 60, 18, mono), "Mono"));
-  // PU.3: Mono takes the mid alone (m 1, s 0), so Width, Mid/Side and its switch do nothing then: hidden.
-  p.elements.push_back(shownWhen(button(control(7, "toggle", 8, 96, 60, 18, msMode), "Mid/Side"), 6, {0.0}));
-  auto stereoOnly = [](PanelElement e, double msOn) {
-    e.when = Visibility{7, {msOn}, {VisibilityTerm{6, {0.0}}}, true};
-    return e;
-  };
-  p.elements.push_back(stereoOnly(styled(control(8, "knob", 72, 8, 56, 58, width), {styleText("icon", "width")}), 0.0));
-  p.elements.push_back(stereoOnly(control(9, "knob", 72, 8, 56, 58, ms), 1.0));
-  p.elements.push_back(styled(control(10, "knob", 72, 92, 56, 58, balance), {styleText("icon", "pan")}));
-  p.elements.push_back(control(11, "knob", 132, 8, 56, 58, gain));
-  p.elements.push_back(button(control(12, "toggle", 132, 92, 56, 18, mute), "Mute"));
+  p.elements.push_back(caption(2, 8, 8, 60, 12, "Channel"));
+  p.elements.push_back(menu(control(3, "menu", 8, 20, 56, 18, chan), "Stereo|Left|Right|Swap"));
+  p.elements.push_back(button(control(4, "toggle", 8, 44, 26, 18, invL), "\xC3\x98 L"));
+  p.elements.push_back(button(control(5, "toggle", 38, 44, 26, 18, invR), "\xC3\x98 R"));
+  p.elements.push_back(button(control(6, "toggle", 8, 66, 56, 18, mono), "Mono"));
+  // Mono takes the mid alone (m 1, s 0), so Width, Mid/Side and its switch do nothing then: greyed (BR21.E, the user:
+  // not hidden), still editable.
+  auto greyInMono = [](PanelElement e) { return styled(std::move(e), {styleNumber(std::string(kGreyByField), 6.0)}); };
+  p.elements.push_back(greyInMono(button(control(7, "toggle", 8, 88, 56, 18, msMode), "Mid/Side")));
+  p.elements.push_back(shownWhen(greyInMono(styled(control(8, "knob", 8, 110, 56, 58, width), {styleText("icon", "width")})), 7, {0.0}));
+  p.elements.push_back(shownWhen(greyInMono(control(9, "knob", 8, 110, 56, 58, ms)), 7, {1.0}));
+  p.elements.push_back(control(11, "knob", 72, 8, 56, 58, gain));
+  p.elements.push_back(styled(control(10, "knob", 72, 74, 56, 58, balance), {styleText("icon", "pan")}));
+  p.elements.push_back(button(control(12, "toggle", 72, 150, 56, 18, mute), "Mute"));
+  (void)k.mix(1.0);  // BR21.B: the strip's Mix
   return stamped(k.finish(groupDevice(group, o.inGroup, o.name.empty() ? std::string("Utility") : o.name, o.active, std::move(p))), ModuleKind::Utility);
 }
 
@@ -1225,7 +1235,7 @@ BlockSet saturatorBlocks(IdSource& ids, const StockModuleOptions& o) {
   const Sig type = k.val("Type", stepped(7), 0.0);
   const Sig output = k.val("Output", detent(gainDb(-36.0, 36.0), 0.0), 0.0);
   const Sig softClip = k.val("Soft Clip", stepped(2), 0.0);
-  const Sig dryWet = k.val("Dry/Wet", linear(0.0, 1.0, dsp::CurveUnit::Percent), 1.0);
+  const Sig dryWet = k.mix(1.0);  // BR21.B: the strip's Mix
   // u = drive · x (smoothed, from its first value)
   const DeviceId driven = k.block("gain", "x drive", {{"x", k.in()}, {"g", drive}});
   k.setting(driven, "start", 1.0);
@@ -1276,11 +1286,8 @@ BlockSet saturatorBlocks(IdSource& ids, const StockModuleOptions& o) {
   k.setting(outGain, "start", 1.0);
   const Sig gOut{outGain, "out"};
   const Sig wet = k.op("mux", "soft clip?", {{"index", softClip}, {"in0", gOut}, {"in1", k.op("fast_tanh", "tanh", {{"x", gOut}})}});
-  // out = x + dryWet·(wet − x), the dry / wet a smoothed gain_add
-  const DeviceId mix = k.block("gain_add", "dry/wet", {{"acc", k.in()}, {"x", k.op("sub", "wet - x", {{"a", wet}, {"b", k.in()}})}, {"g", dryWet}});
-  k.setting(mix, "start", 1.0);
-  k.out(Sig{mix, "out"});
-  // The panel: the old face's left half (Drive, Type, Soft Clip, Output, Dry/Wet), 8 px in from the plate.
+  k.out(wet);  // (BR21.B: the dry / wet is the strip's Mix)
+  // The panel: the old face's left half (Drive, Type, Soft Clip, Output), 8 px in from the plate.
   Panel p;
   p.width = 172.0f;
   p.height = 144.0f;
@@ -1292,7 +1299,7 @@ BlockSet saturatorBlocks(IdSource& ids, const StockModuleOptions& o) {
                             "Analog Clip|Soft Sine|Bass Shaper|Medium Curve|Hard Curve|Sinoid Fold|Digital Clip"));
   p.elements.push_back(styled(button(control(5, "toggle", 76, 48, 88, 18, softClip), "Soft Clip"), {styleText("icon", "clip")}));
   p.elements.push_back(control(6, "knob", 76, 76, 42, 60, output));
-  p.elements.push_back(styled(control(7, "knob", 122, 76, 42, 60, dryWet), {styleText("icon", "mix")}));
+  (void)dryWet;
   return stamped(k.finish(groupDevice(group, o.inGroup, o.name.empty() ? std::string("Saturator") : o.name, o.active, std::move(p))), ModuleKind::Saturator);
 }
 
@@ -1925,9 +1932,8 @@ BlockSet eqBandBlocks(IdSource& ids, const EqBandOptions& o) {
   p.elements.push_back(qBox(control(4, "number", 174, kRow, 58, 18, q)));
   p.elements.push_back(shownWhen(control(5, "knob", 8, kRow + 22, 58, 44, gain), 2, {4.0, 5.0, 6.0}));
   p.elements.push_back(shownWhen(stagesBox(control(6, "number", 110, kRow + 22, 60, 18, stages)), 2, {0.0, 1.0, 2.0, 5.0, 6.0, 7.0}));
-  // TX.group-oversample: a band placed alone oversamples itself (inside an EQ, the EQ's setting covers it).
-  p.elements.push_back(menu(element(8, "menu", 174, kRow + 22, 58, 18, settingBinding(group, std::string(kGroupOversample))), kOversampleItems));
-  p.elements.push_back(caption(9, 174, kRow + 42, 58, 12, "Oversample"));
+  // (BR21.B: its oversampling is the strip's OS, panel.h "The strip")
+  (void)k.mix(1.0);  // BR21.B: the strip's Mix
   return stamped(k.finish(groupDevice(group, o.inGroup, o.name.empty() ? std::string("Band") : o.name, o.active, std::move(p))), ModuleKind::EqBand);
 }
 
@@ -2098,11 +2104,9 @@ BlockSet eqBlocks(IdSource& ids, const StockModuleOptions& o) {
   msTabs.setField(styleText("items", "M|S"));
   p.elements.push_back(std::move(msTabs));
   p.elements.push_back(control(8, "knob", 8, kStripTop + 56, 72, 64, output));
-  // TX.group-oversample: the EQ's oversampling (its group's setting: every band shares one up / down conversion).
-  p.elements.push_back(caption(9, 8, kStripTop + 124, 72, 12, "Oversample"));
-  p.elements.push_back(menu(element(10, "menu", 8, kStripTop + 138, 72, 18, settingBinding(group, std::string(kGroupOversample))),
-                            kOversampleItems));
+  // (BR21.B: the EQ's oversampling — its group's setting, one up / down conversion for every band — is the strip's OS)
   p = layEqStrip(p, bands);
+  (void)k.mix(1.0);  // BR21.B: the strip's Mix
   return stamped(k.finish(groupDevice(group, o.inGroup, o.name.empty() ? std::string("EQ") : o.name, o.active, std::move(p))), ModuleKind::Eq);
 }
 
@@ -2217,6 +2221,7 @@ BlockSet delayTapBlocks(IdSource& ids, const DelayTapOptions& o, DelayTapRoles* 
   s.bindings.push_back(controlBinding(glide.dev, std::string(kValueParam)));
   p.elements.push_back(std::move(s));
   if (roles != nullptr) *roles = r;
+  (void)k.mix(1.0);  // BR21.B: the strip's Mix
   return stamped(k.finish(groupDevice(r.group, o.inGroup, o.name.empty() ? std::string("Delay Tap") : o.name, o.active, std::move(p))), ModuleKind::DelayTap);
 }
 
@@ -2412,7 +2417,7 @@ BlockSet compressorBlocks(IdSource& ids, const StockModuleOptions& o) {
   const Sig release = k.val("Release", octave(0.001, 3.0, dsp::CurveUnit::Seconds), 0.05);
   const Sig autoRelease = k.val("Auto", stepped(2), 0.0);
   const Sig makeup = k.val("Makeup", detent(linear(-24.0, 24.0, dsp::CurveUnit::Db), 0.0), 0.0);
-  const Sig dryWet = k.val("Dry/Wet", linear(0.0, 1.0, dsp::CurveUnit::Percent), 1.0);
+  const Sig dryWet = k.mix(1.0);  // BR21.B: the strip's Mix
   const Sig detector = k.val("Detector", stepped(2), 0.0);  // Peak | RMS (Q261: the detector and the law are two switches)
   const Sig law = k.val("Law", stepped(2), 0.0);            // Compress | Expand
   const Sig envelope = k.val("Envelope", stepped(2), 0.0);  // Log | Lin
@@ -2457,9 +2462,8 @@ BlockSet compressorBlocks(IdSource& ids, const StockModuleOptions& o) {
   const DeviceId lat = k.block("latency", "lookahead", {{"x", in}, {"time", lookahead}});
   k.setting(lat, "frames", 0.0);
   const Sig g = k.op("fast_db_to_gain", "gain", {{"db", sub(makeup, gr, "makeup - GR")}});
-  const DeviceId mix = k.block("gain_add", "dry/wet", {{"acc", k.k(1.0)}, {"x", sub(g, k.k(1.0), "g - 1")}, {"g", dryWet}});
-  k.setting(mix, "start", 1.0);
-  const Sig wet = mul(Sig{lat, "out"}, Sig{mix, "out"}, "x gain");
+  // (BR21.B: the dry / wet is the strip's Mix, its dry aligned to the lookahead by the lowering)
+  const Sig wet = mul(Sig{lat, "out"}, g, "x gain");
   const Sig out = mux(listen, wet, det, "listen?");
   k.out(out);
   // The panel: the curve, the GR and Out meters (labelled, dB scales: AU.dsp RB-DY L13) and the GR jack; the knobs
@@ -2493,7 +2497,7 @@ BlockSet compressorBlocks(IdSource& ids, const StockModuleOptions& o) {
   p.elements.push_back(styled(control(9, "knob", kX0, 68, 52, 58, attack), {styleText("icon", "attack")}));
   p.elements.push_back(styled(control(10, "knob", kX0 + kCol, 68, 52, 58, release), {styleText("icon", "release")}));
   p.elements.push_back(button(control(11, "toggle", kX0 + kCol + 4, 126, 44, 15, autoRelease), "Auto"));
-  p.elements.push_back(styled(control(12, "knob", kX0 + 3 * kCol, 68, 52, 58, dryWet), {styleText("icon", "mix")}));
+  (void)dryWet;
   auto chips = [&](uint32_t id, float x, float yy, float w, const Sig& v, const char* label, const char* items) {
     PanelElement c = caption(id, x, yy, w, 10, label);
     c.setField(styleNumber("size", 7.5));
@@ -2603,6 +2607,7 @@ BlockSet limiterBlocks(IdSource& ids, const StockModuleOptions& o) {
   chips(8, kX0, 90, 2 * kCol + 52, lookahead, "Lookahead", "1.5 ms|3 ms|6 ms");
   chips(10, kX0, 120, kCol + 52, link, "Link", "Stereo|L-R");
   chips(12, kX0 + 2 * kCol, 120, 52, truePeak, "True Peak", "Off|On");
+  (void)k.mix(1.0);  // BR21.B: the strip's Mix
   return stamped(k.finish(stereoInput(groupDevice(group, o.inGroup, o.name.empty() ? std::string("Limiter") : o.name, o.active, std::move(p)))), ModuleKind::Limiter);
 }
 
@@ -2710,6 +2715,65 @@ std::array<uint32_t, 4> efSidechainAt(Panel& p, const Panel& ef, float x, float 
 PanelElement embedAt(uint32_t id, float x, float y, DeviceId child, const Panel& childPanel) {
   return element(id, std::string(kEmbedKind).c_str(), x, y, childPanel.width, childPanel.height, panelBinding(child));
 }
+// An open band under the last section of a fit panel (its height so far), closing it: folded, the panel keeps its margin.
+void foldFoot(Panel& pn) {
+  PanelElement foot = element(pn.nextId(), std::string(kFoldKind).c_str(), 8, pn.height + 2.0f, 16, 1, {});
+  foot.bindings.clear();
+  foot.setField(styleText("look", "band"));
+  pn.elements.push_back(std::move(foot));
+  pn.height += 8.0f;
+  pn.fit = true;
+}
+// BR21.E: a stereo LFO module `r` as a compact section of its host's 240-wide panel, from `y`: its shape icons and Hz |
+// note, its drawing, Rate and `amount` (the host's own LFO amount: the LFO's Depth is left to its own panel, one depth
+// knob is enough), then its other controls in an "LFO" fold (folded by default, lit while one of them is off its rest):
+// Offset, Phase, Jitter, Smooth, Hold, Audio, Retrigger, the out handle, with `stereo` also Stereo Phase and Spin; the
+// Trig jack on the fold's header (always shown). Copies of `face`'s elements (lfoPanel's ids), so their conditions hold.
+// Returns the y under the section (where a next fold goes).
+float lfoSection(Panel& pn, const LfoRoles& r, const Panel& face, float y, DeviceId amount, bool stereo) {
+  struct At {
+    uint32_t id;
+    float x, y, w, h;
+  };
+  const float foldY = y + 82.0f, a = foldY + 18.0f, b = a + 62.0f;
+  const float bx = stereo ? 120.0f : 8.0f;  // the switches' left
+  const std::array<At, 16> at = {{{kLfoShapesId, 8, y, 168, 16}, {4, 180, y, 52, 16}, {kLfoPlotId, 8, y + 20, 108, 58},
+                                  {5, 120, y + 20, 52, 58}, {19, 120, y + 20, 52, 58}, {6, 120, y + 20, 52, 58},
+                                  {8, 8, a, 52, 58}, {9, 64, a, 52, 58}, {10, 120, a, 52, 58}, {11, 176, a, 52, 58},
+                                  {12, bx, b, 52, 16}, {18, bx, b + 20, 52, 16}, {13, bx + 56, b, 56, 12}, {14, bx + 56, b + 14, 56, 18},
+                                  {17, pn.width - 24.0f, foldY + 2, 10, 10}, {15, bx + 72, b + 34, 24, 24}}};
+  PanelElement fold = element(pn.nextId(), std::string(kFoldKind).c_str(), 8, foldY, pn.width - 16.0f, 14, {});
+  const uint32_t foldId = fold.id;
+  fold.bindings.clear();
+  fold.setField(styleText("title", "LFO"));
+  fold.setField(styleNumber("open", 0.0));
+  pn.elements.push_back(std::move(fold));
+  std::vector<PanelElement> els;
+  for (const At& p : at) {
+    const PanelElement* e = face.find(p.id);
+    assert(e != nullptr);
+    els.push_back(*e);
+    els.back().x = p.x, els.back().y = p.y, els.back().w = p.w, els.back().h = p.h;
+  }
+  pn.height = b + 58.0f;
+  const std::vector<uint32_t> ids = appendPanelElements(pn, els, 0.0f, 0.0f, 0.0f);
+  std::string lit;
+  for (const size_t i : {6, 7, 8, 9, 10, 13}) lit += (lit.empty() ? "" : "|") + std::to_string(ids[i]);
+  auto knob = [&](float x, float ky, DeviceId d, const char* icon) {
+    const uint32_t id = pn.nextId();
+    PanelElement e = element(id, "knob", x, ky, 52, 58, controlBinding(d, std::string(kValueParam)));
+    if (icon != nullptr) e.setField(styleText("icon", icon));
+    pn.elements.push_back(std::move(e));
+    return id;
+  };
+  (void)knob(176, y + 20, amount, "depth");
+  if (stereo) {
+    lit += "|" + std::to_string(knob(8, b, r.stereoPhase, "phase"));
+    lit += "|" + std::to_string(knob(64, b, r.spin, nullptr));
+  }
+  pn.elements[static_cast<size_t>(pn.indexOf(foldId))].setField(styleText("lit", std::move(lit)));
+  return pn.height + 4.0f;
+}
 // PU.1 / PU.2 (docs/plans/PU.md "Secondary routing is folded"): the "Envelope" fold (element `foldId`) across the panel at
 // `y`, folded by default: Env Amount (element `envId`), the Envelope Follower's Attack / Release and its sidechain caption /
 // On / Source beside them (Copy / Paste from `efFace`: EF ids 5, 6; efSidechainAt); its header lit while Env Amount ≠ 0 or
@@ -2729,19 +2793,16 @@ void envelopeFold(Panel& pn, uint32_t foldId, uint32_t envId, float y, const Sig
   for (size_t i = 0; i < ar.size(); ++i)
     pn.elements[static_cast<size_t>(pn.indexOf(ar[i]))].setField(styleText("icon", i == 0 ? "attack" : "release"));
   // "Sidechain", On, Source: beside the knobs (PU.3: the follower's own are in its folded Sidechain section).
-  const std::array<uint32_t, 4> sc = efSidechainAt(pn, efFace, 8.0f + 3 * kPitch + 8.0f, secY, 0.0f);
+  // BR21.E: under the knobs on a panel too narrow for them side by side.
+  const bool beside = pn.width >= 8.0f + 3 * kPitch + 8.0f + 116.0f + 8.0f;
+  const std::array<uint32_t, 4> sc = efSidechainAt(pn, efFace, beside ? 8.0f + 3 * kPitch + 8.0f : 8.0f, beside ? secY : secY + 62.0f, 0.0f);
   pn.elements[static_cast<size_t>(pn.indexOf(foldId))].setField(styleText("lit", std::to_string(envId) + "|" + std::to_string(sc.at(1))));
   {  // BR21.G: the sidechain input's jack on the Envelope fold's header (shown folded or not)
     PanelElement& jack = pn.elements[static_cast<size_t>(pn.indexOf(sc.at(3)))];
     jack.x = pn.width - 24.0f;
     jack.y = y + 2.0f;
   }
-  PanelElement foot = element(pn.nextId(), std::string(kFoldKind).c_str(), 8, pn.height + 2.0f, 16, 1, {});
-  foot.bindings.clear();
-  foot.setField(styleText("look", "band"));
-  pn.elements.push_back(std::move(foot));
-  pn.height += 8.0f;
-  pn.fit = true;
+  foldFoot(pn);
 }
 DeviceId memberNamed(const BlockSet& s, std::string_view name) {
   for (const DevicePtr& d : s.devices)
@@ -2808,6 +2869,7 @@ BlockSet autoPanBlocks(IdSource& ids, const StockModuleOptions& o, AutoPanRoles*
                                {styleText("icon", "phase")}));
   pn.elements.push_back(element(7, "knob", x + 56, 92, 52, 58, controlBinding(r.lfo.spin, std::string(kValueParam))));
   if (roles != nullptr) *roles = r;
+  (void)k.mix(1.0);  // BR21.B: the strip's Mix
   return stamped(k.finish(stereoInput(groupDevice(group, o.inGroup, o.name.empty() ? std::string("Auto Pan") : o.name, o.active, std::move(pn)))),
                  ModuleKind::AutoPan);
 }
@@ -2823,7 +2885,7 @@ BlockSet autoFilterBlocks(IdSource& ids, const StockModuleOptions& o, AutoFilter
   const Sig lfoAmount = offAtZero(k, "LFO Amount");
   const Sig envAmount = k.val("Env Amount", detent(linear(-1.0, 1.0, dsp::CurveUnit::Percent), 0.0), 0.0);
   k.setting(envAmount.dev, std::string(kValueOffAtZeroSetting), 1.0);
-  const Sig dryWet = k.val("Dry/Wet", linear(0.0, 1.0, dsp::CurveUnit::Percent), 1.0);
+  const Sig dryWet = k.mix(1.0);  // BR21.B: the strip's Mix
   r.drive = drive.dev, r.lfoAmount = lfoAmount.dev, r.envAmount = envAmount.dev, r.dryWet = dryWet.dev;
   // Drive (above 0 dB, off at zero): a soft clip of the input pushed by it.
   const Sig pushed = k.op("mul", "x drive", {{"a", k.in()}, {"b", k.op("db_to_gain", "drive gain", {{"db", drive}})}});
@@ -2895,36 +2957,38 @@ BlockSet autoFilterBlocks(IdSource& ids, const StockModuleOptions& o, AutoFilter
     w.bipolar = true;
     k.b.set.wires.push_back(std::move(w));
   }
-  // Dry / Wet: x + dryWet · (filtered − x), a smoothed gain_add.
-  const Sig filtered = k.op("pack", "filtered L, R", {{"in0", Sig{r.filter, std::string(kMainPort)}}, {"in1", Sig{svfR, "out"}}});
-  const DeviceId mix = k.block("gain_add", "dry/wet", {{"acc", k.in()}, {"x", k.op("sub", "wet - x", {{"a", filtered}, {"b", k.in()}})}, {"g", dryWet}});
-  k.setting(mix, "start", 1.0);
-  k.out(Sig{mix, "out"});
-  // The panel, as the panel editor composes it from the pieces' own panels: the Filter's curve, type, frequency, Q and
-  // stages (Copy / Paste from the EQ Band's panel), the module's knobs (Add) beside it, the LFO's whole panel (Embed
-  // Panel) under them, then (PU.2) the folded Envelope section: Env Amount, the Envelope Follower's Attack / Release and
-  // its sidechain picker (Copy / Paste), its header lit while it acts.
+  // (BR21.B: the dry / wet is the strip's Mix, r.dryWet)
+  k.out(k.op("pack", "filtered L, R", {{"in0", Sig{r.filter, std::string(kMainPort)}}, {"in1", Sig{svfR, "out"}}}));
+  // The panel (BR21.E: one 240-wide column): the Filter's curve; under it its types as icons (the EQ Band's Type) with
+  // the stages box; Frequency, Q, Drive and (the types that have one) Gain; the LFO section (lfoSection: LFO Amount is
+  // its depth) and the folded Envelope section.
   Panel pn;
+  pn.width = 240.0f;
   pn.elements.push_back(plate(1.0f, 1.0f, 6.0));
-  appendPanelElements(pn, pick(bandFace, {7, 2, 3, 4, 6}), 0.0f, 0.0f);  // (the stages box keeps its condition on Type)
-  constexpr float kX = 244.0f;
-  auto knobAt = [&](uint32_t id, float x, float y, Binding b, const char* icon) {
-    PanelElement e = element(id, "knob", x, y, 52, 58, std::move(b));
-    if (icon != nullptr) e.setField(styleText("icon", icon));
-    return e;
-  };
+  std::vector<PanelElement> bandEls = pick(bandFace, {7, 2, 5, 6});  // the curve, Type, Gain, Stages (their conditions on Type)
+  assert(bandEls.size() == 4);
+  auto place = [](PanelElement& e, float x, float y, float w, float h) { e.x = x, e.y = y, e.w = w, e.h = h; };
+  constexpr float kTypesY = 130.0f, kKnobsY = 150.0f;
+  place(bandEls[0], 8, 8, 224, 118);
+  bandEls[1].kind = "tabs";
+  bandEls[1].setField(styleText("look", "icons"));
+  bandEls[1].setField(styleText("icons", "lowpass|highpass|bandpass|notch|bell|low shelf|high shelf|all pass"));
+  place(bandEls[1], 8, kTypesY, 188, 16);
+  place(bandEls[2], 176, kKnobsY, 52, 58);
+  place(bandEls[3], 200, kTypesY, 32, 16);
+  appendPanelElements(pn, bandEls, 0.0f, 0.0f, 0.0f);
   const std::string v(kValueParam);
-  appendPanelElements(pn, std::vector<PanelElement>{knobAt(1, kX, 8, controlBinding(drive.dev, v), "saturate"),
-                                                    knobAt(2, kX + 56, 8, controlBinding(lfoAmount.dev, v), "depth"),
-                                                    knobAt(3, kX + 112, 8, controlBinding(dryWet.dev, v), "mix"),
-                                                    knobAt(4, kX, 76, controlBinding(r.lfo.stereoPhase, v), "phase"),  // FX.1b: the right channel
-                                                    knobAt(5, kX + 56, 76, controlBinding(r.lfo.spin, v), nullptr)},
-                      0.0f, 0.0f);
-  const float lfoY = pn.height - 2.0f;  // (under the filter's controls and the knobs: their bottom + 8, less 2)
-  appendPanelElements(pn, std::vector<PanelElement>{embedAt(1, 8, lfoY, r.lfo.group, lfoFace)}, 0.0f, 0.0f);
-  pn.width = std::max(pn.width, 8.0f + lfoFace.width + 8.0f);
+  auto knobAt = [&](int slot, DeviceId dev, const char* icon) {
+    PanelElement e = element(pn.nextId(), "knob", 8.0f + 56.0f * static_cast<float>(slot), kKnobsY, 52, 58, controlBinding(dev, v));
+    if (icon != nullptr) e.setField(styleText("icon", icon));
+    pn.elements.push_back(std::move(e));
+  };
+  knobAt(0, r.frequency, nullptr);
+  knobAt(1, bandQ, "q");
+  knobAt(2, drive.dev, "saturate");
+  const float envY = lfoSection(pn, r.lfo, lfoFace, kKnobsY + 62.0f, lfoAmount.dev, true);
   const uint32_t fold = pn.nextId();
-  envelopeFold(pn, fold, fold + 1, lfoY + lfoFace.height + 4.0f, envAmount, efFace);
+  envelopeFold(pn, fold, fold + 1, envY, envAmount, efFace);
   pn.elements.front().w = pn.width;
   pn.elements.front().h = pn.height;
   if (roles != nullptr) *roles = r;
@@ -2991,7 +3055,7 @@ BlockSet chorusEnsembleBlocks(IdSource& ids, const StockModuleOptions& o) {
   const Sig width = k.val("Width", linear(0.0, 1.0, dsp::CurveUnit::Percent), 1.0);
   const Sig hp = k.val("High-pass", octave(20.0, 2000.0, dsp::CurveUnit::Hz), 20.0);
   const Sig warm = offAtZero(k, "Warmth");
-  const Sig dryWet = k.val("Dry/Wet", linear(0.0, 1.0, dsp::CurveUnit::Percent), 0.5);
+  const Sig dryWet = k.mix(0.5);  // BR21.B: the strip's Mix
   StockModuleOptions lo;
   lo.inGroup = group;
   LfoRoles lfo;
@@ -3026,31 +3090,36 @@ BlockSet chorusEnsembleBlocks(IdSource& ids, const StockModuleOptions& o) {
   auto post = [&](const Sig& w, const std::string& n) { return warmth(k, warm, highPass(k, hp, w, n), n); };
   const Sig wet = k.op("pack", "wet L, R", {{"in0", post(k.op("add", "M + S", {{"a", mid}, {"b", side}}), "L")}, {"in1", post(k.op("sub", "M - S", {{"a", mid}, {"b", side}}), "R")}});
   // Dry / Wet (Vibrato: the wet alone, a pitch wobble).
-  const Sig mixAmount = byMode(k, mode, 2.0, k.k(1.0), dryWet, "dry/wet by mode");
-  const DeviceId mix = k.block("gain_add", "dry/wet", {{"acc", k.in()}, {"x", k.op("sub", "wet - x", {{"a", wet}, {"b", k.in()}})}, {"g", mixAmount}});
-  k.setting(mix, "start", 1.0);
-  k.out(Sig{mix, "out"});
-  // The panel: the LFO's whole panel embedded and the module's own controls beside it (as Auto Pan).
+  // (BR21.B: the dry / wet is the strip's Mix — Vibrato is a Mix of 100 %)
+  k.out(wet);
+  // The panel (BR21.E: one 240-wide column): the mode tabs, the module's knobs, the LFO section (lfoSection: Amount is its
+  // depth).
+  (void)dryWet;
   Panel pn;
-  const float x = 8.0f + lfoFace.width + 8.0f;
-  pn.width = x + 3 * 56.0f + 4.0f;
-  pn.height = std::max(8.0f + lfoFace.height + 8.0f, 30.0f + 3 * 62.0f + 8.0f);
-  pn.elements.push_back(plate(pn.width, pn.height, 6.0));
-  pn.elements.push_back(embedAt(2, 8, 8, lfo.group, lfoFace));
-  PanelElement modeTabs = control(3, "tabs", x, 8, 164, 16, mode);
+  pn.width = 240.0f;
+  pn.elements.push_back(plate(1.0f, 1.0f, 6.0));
+  constexpr float kRowA = 28.0f, kRowB = 90.0f;
+  PanelElement modeTabs = control(3, "tabs", 8, 8, 224, 16, mode);
   modeTabs.setField(styleText("items", "Classic|Ensemble|Vibrato"));
   pn.elements.push_back(std::move(modeTabs));
-  pn.elements.push_back(control(4, "knob", x, 30, 52, 58, amount));
-  pn.elements.push_back(control(5, "knob", x + 56, 30, 52, 58, delay));
-  // PU.2: Dry/Wet only where it mixes (Vibrato is the wet alone); icons where they say what a knob does.
-  pn.elements.push_back(shownWhen(control(6, "knob", x + 112, 30, 52, 58, dryWet), 3, {0.0, 1.0}));
-  pn.elements.push_back(styled(control(7, "knob", x, 92, 52, 58, feedback), {styleText("icon", "feedback")}));
-  pn.elements.push_back(styled(button(control(8, "toggle", x + 56 + 15, 112, 22, 18, invert), "-"), {styleText("icon", "invert")}));
-  pn.elements.push_back(styled(control(9, "knob", x + 112, 92, 52, 58, width), {styleText("icon", "width")}));
-  pn.elements.push_back(styled(control(10, "knob", x, 154, 52, 58, hp), {styleText("icon", "highpass")}));
-  pn.elements.push_back(styled(control(11, "knob", x + 56, 154, 52, 58, warm), {styleText("icon", "saturate")}));
-  pn.elements.push_back(styled(element(12, "knob", x + 112, 154, 52, 58, controlBinding(lfo.stereoPhase, std::string(kValueParam))),
-                               {styleText("icon", "phase")}));
+  auto knobAt = [&](uint32_t id, int slot, float y, Binding b, const char* icon) {
+    PanelElement e = element(id, "knob", 8.0f + 56.0f * static_cast<float>(slot), y, 52, 58, std::move(b));
+    if (icon != nullptr) e.setField(styleText("icon", icon));
+    pn.elements.push_back(std::move(e));
+  };
+  auto of = [](DeviceId d) { return controlBinding(d, std::string(kValueParam)); };
+  knobAt(5, 0, kRowA, of(delay.dev), "delay");
+  knobAt(7, 1, kRowA, of(feedback.dev), "feedback");
+  pn.elements.push_back(styled(button(control(8, "toggle", 120 + 15, kRowA + 20, 22, 18, invert), "-"), {styleText("icon", "invert")}));
+  knobAt(9, 3, kRowA, of(width.dev), "width");
+  knobAt(10, 0, kRowB, of(hp.dev), "highpass");
+  knobAt(11, 1, kRowB, of(warm.dev), "saturate");
+  knobAt(12, 2, kRowB, of(lfo.stereoPhase), "phase");
+  knobAt(13, 3, kRowB, of(lfo.spin), nullptr);
+  pn.height = lfoSection(pn, lfo, lfoFace, kRowB + 62.0f, amount.dev, false);
+  foldFoot(pn);
+  pn.elements.front().w = pn.width;
+  pn.elements.front().h = pn.height;
   return stamped(k.finish(stereoInput(groupDevice(group, o.inGroup, o.name.empty() ? std::string("Chorus-Ensemble") : o.name, o.active, std::move(pn)))),
                  ModuleKind::ChorusEnsemble);
 }
@@ -3072,7 +3141,7 @@ BlockSet phaserFlangerBlocks(IdSource& ids, const StockModuleOptions& o) {
   k.setting(envAmount.dev, std::string(kValueOffAtZeroSetting), 1.0);
   const Sig safeBass = k.val("Safe Bass", octave(5.0, 3000.0, dsp::CurveUnit::Hz), 5.0);
   const Sig warm = offAtZero(k, "Warmth");
-  const Sig dryWet = k.val("Dry/Wet", linear(0.0, 1.0, dsp::CurveUnit::Percent), 1.0);
+  const Sig dryWet = k.mix(1.0);  // BR21.B: the strip's Mix
   StockModuleOptions lo;
   lo.inGroup = group;
   LfoRoles lfo;
@@ -3130,9 +3199,7 @@ BlockSet phaserFlangerBlocks(IdSource& ids, const StockModuleOptions& o) {
   };
   const Sig xL = channelOf(k, 0.0, "L"), xR = channelOf(k, 1.0, "R");
   const Sig wet = k.op("pack", "wet L, R", {{"in0", channel(xL, modOf(Sig{lfo.out, lfo.outPort}, "L"), "L")}, {"in1", channel(xR, modOf(Sig{lfo.outR, lfo.outRPort}, "R"), "R")}});
-  const DeviceId mix = k.block("gain_add", "dry/wet", {{"acc", k.in()}, {"x", k.op("sub", "wet - x", {{"a", wet}, {"b", k.in()}})}, {"g", dryWet}});
-  k.setting(mix, "start", 1.0);
-  k.out(Sig{mix, "out"});
+  k.out(wet);  // (BR21.B: the dry / wet is the strip's Mix)
   // The panel (PU.1, docs/plans/PU.md): the mode tabs (glyph + name), the mode's knobs packed left (alternatives share a
   // slot: hidden by `when`), the common knobs, the LFO's whole panel, then the folded Envelope section (Env Amount, the
   // Envelope Follower's Attack / Release and sidechain picker, Copy / Paste from its panel) whose header lights while Env
@@ -3170,7 +3237,7 @@ BlockSet phaserFlangerBlocks(IdSource& ids, const StockModuleOptions& o) {
                                {styleText("icon", "phase")}));
   pn.elements.push_back(knob(13, 2, kRowC, safeBass, "highpass"));
   pn.elements.push_back(knob(14, 3, kRowC, warm, "saturate"));
-  pn.elements.push_back(knob(15, 4, kRowC, dryWet, "mix"));
+  (void)dryWet;
   const float lfoY = kRowC + 58.0f + 6.0f;
   pn.elements.push_back(embedAt(16, 8, lfoY, lfo.group, lfoFace));
   const float foldY = lfoY + lfoFace.height + 4.0f;
@@ -3221,6 +3288,7 @@ BlockSet eqThreeBlocks(IdSource& ids, const StockModuleOptions& o) {
   PanelElement slopeTabs = control(10, "tabs", 120, 112, 52, 16, slope);
   slopeTabs.setField(styleText("items", "12|24"));
   pn.elements.push_back(std::move(slopeTabs));
+  (void)k.mix(1.0);  // BR21.B: the strip's Mix
   return stamped(k.finish(stereoInput(groupDevice(group, o.inGroup, o.name.empty() ? std::string("EQ Three") : o.name, o.active, std::move(pn)))),
                  ModuleKind::EqThree);
 }
@@ -3899,8 +3967,7 @@ Panel mathPanelOf(const MathExpr& e, const MathRoles& r, bool compact, std::stri
   if (e.root >= 0 ? e.tolerance : r.toleranceIn.valid())  // (no equation: while the module has a Tolerance jack)
     p.elements.push_back(styled(control(5, "number", 88, foot, 72, 28, Sig{r.tolerance, std::string(kValueOutput)}),
                                 {styleText("label", "Tolerance"), styleNumber("decimals", 4)}));
-  p.elements.push_back(styled(menu(element(4, "menu", 8, foot, 72, 28, settingBinding(r.group, std::string(kGroupOversample))), "Off|2×|4×"),
-                              {styleText("label", "Oversample")}));
+  // (BR21.B: Oversample is the strip's OS, panel.h "The strip")
   // MX.19: Reset (the running state: a feedback loop that blew up plays again from rest; no undo step).
   p.elements.push_back(styled(element(kMathResetId, kResetKind.data(), 168, foot, 56, 28, dataBinding(r.group)), {styleText("label", "State")}));
   p.elements.push_back(styled(caption(6, 244, foot + 8, 32, 12, "Out"), {styleText("align", "right")}));
@@ -3981,6 +4048,7 @@ BlockSet mathBlocks(IdSource& ids, const MathOptions& o, const MathScript& e, Ma
     g = std::move(gd);
   }
   if (roles != nullptr) *roles = r;
+  (void)k.mix(1.0);  // BR21.B: the strip's Mix
   return stamped(k.finish(std::move(g)), ModuleKind::Math);
 }
 
@@ -6159,7 +6227,7 @@ Panel reverbPanel(const ReverbRoles& r) {
   p.elements.push_back(element(kReverbPresetElement, "reverbpreset", 70, 5, 138, 14, settingBinding(r.group, std::string(kReverbPresetSetting))));
   p.elements.push_back(element(kLaneChipElement, "lanecount", 224, 5, 98, 14, settingBinding(r.group, std::string(kLaneCountSetting))));
   const std::string y(kValueOutput);
-  const DeviceId knobs[] = {r.size, r.decay, r.damp, r.mod, r.predelay, r.mix};
+  const DeviceId knobs[] = {r.size, r.decay, r.damp, r.mod, r.predelay};  // (BR21.B: Mix is the strip's)
   for (uint32_t i = 0; i < std::size(knobs); ++i)
     p.elements.push_back(control(4 + i, "knob", 10.0f + 52.0f * static_cast<float>(i), 26, 52, 58, Sig{knobs[i], y}));
   return p;
@@ -6180,7 +6248,9 @@ BlockSet reverbBlocks(IdSource& ids, const ReverbOptions& o, ReverbRoles* roles)
   };
   const Sig size = knob("Size", ReverbRole::Size, pv.size), decay = knob("Decay", ReverbRole::Decay, pv.decay);
   const Sig damp = knob("Damp", ReverbRole::Damp, pv.damp), mod = knob("Mod", ReverbRole::Mod, pv.mod);
-  const Sig predelay = knob("Predelay", ReverbRole::Predelay, pv.predelay), mix = knob("Mix", ReverbRole::Mix, pv.mix);
+  const Sig predelay = knob("Predelay", ReverbRole::Predelay, pv.predelay);
+  const Sig mix = k.mix(pv.mix);  // BR21.B: the strip's Mix (its default the preset's), kept as the Mix role
+  addRole(k, mix, kReverbRoleSetting, static_cast<double>(ReverbRole::Mix));
   r.size = size.dev, r.decay = decay.dev, r.damp = damp.dev, r.mod = mod.dev, r.predelay = predelay.dev, r.mix = mix.dev;
   auto take = [&](BlockSet set) {
     for (DevicePtr& d : set.devices) k.b.set.devices.push_back(std::move(d));
@@ -6283,10 +6353,8 @@ BlockSet reverbBlocks(IdSource& ids, const ReverbOptions& o, ReverbRoles* roles)
   take(laneModuleBlocks(ids, LaneModule::Merge, lo, &merge));
   r.merge = merge.group;
   cable(Sig{sum, "out"}, r.merge, kMainPort);
-  const Sig wet = k.op("mul", "wet level", {{"a", Sig{r.merge, main}}, {"b", k.k(kReverbWetGain)}});
-  const DeviceId mixer = k.block("gain_add", "dry/wet", {{"acc", k.in()}, {"x", k.op("sub", "wet - in", {{"a", wet}, {"b", k.in()}})}, {"g", mix}});
-  k.setting(mixer, "start", 1.0);
-  k.out(Sig{mixer, "out"});
+  // (BR21.B: against the dry input by the strip's Mix: lower.h "Group Mix")
+  k.out(k.op("mul", "wet level", {{"a", Sig{r.merge, main}}, {"b", k.k(kReverbWetGain)}}));
 
   DevicePtr g = groupDevice(r.group, o.inGroup, o.name.empty() ? std::string("Reverb") : o.name, o.active, reverbPanel(r));
   auto gd = std::make_shared<Device>(*g);
@@ -6379,8 +6447,8 @@ Panel convolutionPanel(const ConvolutionRoles& r) {
   p.elements.push_back(button(element(9, "toggle", 228, 118, 84, 18, settingBinding(r.convolver, "reverse")), "Reverse"));
   // The live row.
   const std::string y(kValueOutput);
-  const DeviceId knobs[] = {r.mix, r.predelay, r.lowCut, r.highCut, r.width, r.gain};
-  const char* icons[] = {nullptr, nullptr, "highpass", "lowpass", "width", nullptr};  // PU.2: the filters and the width
+  const DeviceId knobs[] = {r.predelay, r.lowCut, r.highCut, r.width, r.gain};  // (BR21.B: Mix is the strip's)
+  const char* icons[] = {nullptr, "highpass", "lowpass", "width", nullptr};  // PU.2: the filters and the width
   for (uint32_t i = 0; i < std::size(knobs); ++i) {
     p.elements.push_back(control(10 + i, "knob", 10.0f + 52.0f * static_cast<float>(i), 158, 52, 58, Sig{knobs[i], y}));
     if (icons[i] != nullptr) p.elements.back().setField(styleText("icon", icons[i]));
@@ -6408,7 +6476,8 @@ BlockSet convolutionBlocks(IdSource& ids, const ConvolutionOptions& o, Convoluti
     return s;
   };
   const ConvPresetValues& pv = convPreset(o.preset);
-  const Sig mix = knob("Mix", ConvRole::Mix, kConvDefaultMix), predelay = knob("Predelay", ConvRole::Predelay, pv.predelay);
+  const Sig mix = k.mix(kConvDefaultMix), predelay = knob("Predelay", ConvRole::Predelay, pv.predelay);  // BR21.B: the strip's Mix
+  addRole(k, mix, kConvRoleSetting, static_cast<double>(ConvRole::Mix));
   const Sig lowCut = knob("Low Cut", ConvRole::LowCut, pv.lowCut);
   const Sig highCut = knob("High Cut", ConvRole::HighCut, pv.highCut);
   const Sig width = knob("Width", ConvRole::Width, pv.width), gain = knob("Gain", ConvRole::Gain, pv.gain);
@@ -6451,13 +6520,8 @@ BlockSet convolutionBlocks(IdSource& ids, const ConvolutionOptions& o, Convoluti
   const Sig wide = k.op("muladd", "width", {{"a", cut}, {"b", a}, {"c", k.op("mul", "swap · b", {{"a", swapped}, {"b", b}})}});
   const Sig level = k.op("mul", "gain", {{"a", wide}, {"b", gain}});
 
-  // Dry / wet, equal power: sin(Mix · π/2) on the wet, sin((Mix + 1) · π/2) = cos(Mix · π/2) on the dry.
-  const Sig phase = k.op("mul", "Mix / 4", {{"a", mix}, {"b", k.k(0.25)}});
-  const Sig gw = k.op("sine", "wet gain", {{"phase", phase}});
-  const Sig gd = k.op("sine", "dry gain", {{"phase", k.op("add", "+ 1/4", {{"a", phase}, {"b", k.k(0.25)}})}});
-  const Sig out =
-      k.op("muladd", "dry/wet", {{"a", k.in()}, {"b", gd}, {"c", k.op("mul", "wet level", {{"a", level}, {"b", gw}})}});
-  k.out(out);
+  // (BR21.B: the dry / wet is the strip's Mix, linear, its dry aligned by the lowering: lower.h "Group Mix")
+  k.out(level);
 
   // SL.3: a left / right effect (the Convolver's two channels, Width): on stereo lanes once per lane, mono lanes refused.
   DevicePtr g = stereoInput(groupDevice(r.group, o.inGroup, o.name.empty() ? std::string("Convolution Reverb") : o.name, o.active,
@@ -6669,6 +6733,7 @@ BlockSet stereoImagerBlocks(IdSource& ids, const StereoImagerOptions& o, StereoI
   DevicePtr g = stereoInput(groupDevice(r.group, o.inGroup, o.name.empty() ? std::string("Stereo Imager") : o.name, o.active,
                                         stereoImagerPanel(r)));
   if (roles != nullptr) *roles = r;
+  (void)k.mix(1.0);  // BR21.B: the strip's Mix
   return stamped(k.finish(std::move(g)), ModuleKind::StereoImager);
 }
 

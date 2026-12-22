@@ -213,7 +213,9 @@ TEST_CASE("DY.4 sidechain: a kick on another track ducks a pad through the cable
   REQUIRE(store.dispatch(SetDeviceParam{mute, std::string(kValueParam), 1.0}).ok());
   const DeviceId comp = test_blocks::addModule(store, pad, "compressor");
   auto set = [&](std::string_view name, double value) {
-    const DeviceId v = test_blocks::member(*store.current(), comp, name);
+    // (BR21.B: "Mix" is the strip's — the group's Mix block —, not the sidechain section's)
+    const Device* strip = name == "Mix" ? groupMixBlockOf(*findDevice(*store.current(), comp).track, comp) : nullptr;
+    const DeviceId v = strip != nullptr ? strip->id : test_blocks::member(*store.current(), comp, name);
     REQUIRE(v.valid());
     const dsp::Curve& c = *findDevice(*store.current(), v).device->curve(kValueParam);
     REQUIRE(store.dispatch(SetDeviceParam{v, std::string(kValueParam), dsp::curvePosition(c, dsp::curveOutput(c, value), 0.0)}).ok());
@@ -241,7 +243,7 @@ TEST_CASE("DY.4 sidechain: a kick on another track ducks a pad through the cable
   CHECK(valueBlockUnits(*findDevice(*store.current(), on).device) == 1.0);
   const uint32_t frames = static_cast<uint32_t>(3 * kBeat);
   const golden::Channels ducked = render(store.current(), frames);
-  set("Dry/Wet", 0.0);
+  set("Mix", 0.0);  // (BR21.B: the strip's Mix, its dry aligned to the lookahead)
   const golden::Channels dry = render(store.current(), frames);
   const auto window = [&](const golden::Channels& a, double b0, double b1) {
     return db(rmsOf(a[0], static_cast<size_t>(b0 * kBeat), static_cast<size_t>(b1 * kBeat)));
@@ -273,7 +275,9 @@ TEST_CASE("BR21.G sidechain from earlier in the same chain: the Compressor ducks
     REQUIRE(store.dispatch(AddClip{lone, playback_fixture::clip(store.ids(), 0, 4 * kPpq, notes, "Lone")}).ok());
   }
   auto setUnits = [&](DeviceId group, std::string_view name, double value) {
-    const DeviceId v = test_blocks::member(*store.current(), group, name);
+    // (BR21.B: "Mix" is the strip's — the group's Mix block)
+    const Device* strip = name == "Mix" ? groupMixBlockOf(*findDevice(*store.current(), group).track, group) : nullptr;
+    const DeviceId v = strip != nullptr ? strip->id : test_blocks::member(*store.current(), group, name);
     REQUIRE(v.valid());
     const dsp::Curve& c = *findDevice(*store.current(), v).device->curve(kValueParam);
     REQUIRE(store.dispatch(SetDeviceParam{v, std::string(kValueParam), dsp::curvePosition(c, dsp::curveOutput(c, value), 0.0)}).ok());
@@ -298,9 +302,9 @@ TEST_CASE("BR21.G sidechain from earlier in the same chain: the Compressor ducks
   };
   // Without the sidechain: the quiet path is under the threshold — no reduction.
   const golden::Channels plain = render(store.current(), frames);
-  setUnits(comp, "Dry/Wet", 0.0);
+  setUnits(comp, "Mix", 0.0);
   const golden::Channels dry = render(store.current(), frames);
-  setUnits(comp, "Dry/Wet", 1.0);
+  setUnits(comp, "Mix", 1.0);
   // The pick: "This chain: Pre FX" (the instrument, before the Utility).
   std::optional<Wire> pre;
   for (const ops::CableSource& s : ops::cableSources(*store.current(), lone, scGroup))

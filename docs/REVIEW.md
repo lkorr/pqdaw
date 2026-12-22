@@ -4666,3 +4666,24 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - Minimised tracks in the circuit view are now a lane with the coloured header on its right, no bars between lanes.
 - Goldens: new circuit-in-device, circuit-in-track; moved circuit-window(-ribbon-silicon), display-prefs,
   theme-cream-board-display-prefs. Not checked in the live app.
+
+## 2026-12-21 · BR21.B 👁 Mix + OS strip on every module (tickets 2026-12-21_07-58-27, _08-02-07)
+- Every module face has a strip along its bottom: a horizontal **Mix** bar (0–100 %; drag it, automate it, MIDI-learn it,
+  or cable into it like a knob) and an **OS** menu (1× / 2× / 4× / 8×, the group's oversampling). Sources, analysers
+  and lane utilities show OS only. Round faces (the Phase Accumulator, the VCA, the Sampler) show no strip.
+- The modules' own Dry/Wet / Mix knobs are gone: Saturator, Compressor, Auto Filter, Chorus, Phaser, Reverb and
+  Convolution. Their defaults moved to the strip (Chorus 50 %, Reverb the preset's, Convolution 35 %). The Oversample
+  menus on EQ, EQ Band and Math are gone too.
+- At Mix 100 % / OS 1× a module costs exactly what it did. Below 100 % the dry is time-aligned to the module's latency.
+- Check: the strip's look under a folded section (Phaser / Auto Filter Envelope folded); Chorus Vibrato now needs Mix
+  100 % for a pure vibrato. Not checked in the live app.
+
+## 2026-12-21 · BR21.E 👁 Utility, Auto Filter, Chorus-Ensemble compact (tickets 2026-12-21_08-04-22, _08-14-48, _08-23-42)
+- Utility: Width sits under the mono controls and greys out (with Mid/Side) in Mono instead of disappearing; Gain over
+  Balance over Mute on the right.
+- Auto Filter: the type is a row of icons (no dropdown) under the curve; Frequency, Q, Drive (Gain for the shelf / bell
+  types) are knobs. One LFO amount: the LFO's own Depth knob is gone from this panel. Rarely used LFO controls and the
+  Envelope are folded sections. Folded it is 240 x 328 (was 432 x 376); opening both sections makes it much taller.
+- Chorus-Ensemble: the same LFO section, two rows of knobs; 240 wide (was 604), a little taller than before.
+- Check: whether the LFO section should start folded, and the open Auto Filter in the Device view. Not checked
+  in the live app.

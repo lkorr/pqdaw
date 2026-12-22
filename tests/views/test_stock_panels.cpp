@@ -89,7 +89,7 @@ Image presetPanelImage(doc::ModuleKind k, bool onAudioPath = false) {
   const float scale = 2.0f;
   TestDriver d(static_cast<uint32_t>(p->width * scale), static_cast<uint32_t>(p->height * scale), scale);
   panel::PanelHost* host = nullptr;
-  auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, g),
+  auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, g, false),
                                                       panel::makeDocPanelTarget(ctx, g, [&host]() -> Widget* { return host; }));
   host = &d.setRoot<panel::PanelHost>("panel", std::move(face));
   d.tree().layoutNow();
@@ -135,7 +135,7 @@ TEST_CASE("EQ.3 doc target: run() dispatches an op as one undo step (a refusal i
   };
   const doc::TrackId t = run(doc::ops::createTrack(*st.current(), st.ids(), doc::TrackKind::Audio, {}, "A")).tracks.at(0);
   const doc::DeviceId eq = run(doc::ops::pasteBlocks(*st.current(), st.ids(), t, doc::moduleBlocks(doc::ModuleKind::Eq))).devices.at(0);
-  panel::GroupPanelFace face(panel::docPanelSource(ctx, eq), panel::makeDocPanelTarget(ctx, eq, []() -> Widget* { return nullptr; }));
+  panel::GroupPanelFace face(panel::docPanelSource(ctx, eq, false), panel::makeDocPanelTarget(ctx, eq, []() -> Widget* { return nullptr; }));
   face.sync();
   panel::PanelTarget& target = face.target();
   // The Type menus of chain c's bands (EQ.4: `bandtype` glyph menus): their elements' indices.
@@ -219,7 +219,8 @@ struct ModuleRig {
   std::unique_ptr<TestDriver> d;
   panel::PanelHost* host = nullptr;
   doc::DeviceId g;
-  explicit ModuleRig(doc::ModuleKind kind = doc::ModuleKind::PhaserFlanger) {
+  // `strip`: the module's whole face (BR21.B: Mix and OS under its panel); else the panel alone.
+  explicit ModuleRig(doc::ModuleKind kind = doc::ModuleKind::PhaserFlanger, bool strip = false) {
     ctx.setDeviceLibrary(&devLib());
     doc::DocumentStore& st = ctx.store();
     auto run = [&](const doc::ops::EditResult& e) {
@@ -241,10 +242,17 @@ struct ModuleRig {
         kind == doc::ModuleKind::EnvelopeFollower)
       CHECK(gd->panel->fit);  // (PU.1 / PU.2: an Envelope fold; PU.3: a Sidechain fold)
     CHECK(doc::bindingsProblem(doc::findTrackPtr(*ctx.doc(), t)->devices, g, *gd->panel) == "");
-    d = std::make_unique<TestDriver>(static_cast<uint32_t>(gd->panel->width * 2.0f), static_cast<uint32_t>(gd->panel->height * 2.0f), 2.0f);
-    auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, g),
+    d = std::make_unique<TestDriver>(static_cast<uint32_t>(gd->panel->width * 2.0f), static_cast<uint32_t>((gd->panel->height + (strip ? doc::kStripH : 0.0f)) * 2.0f), 2.0f);
+    auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, g, strip),
                                                         panel::makeDocPanelTarget(ctx, g, [this]() -> Widget* { return host; }));
-    host = &d->setRoot<panel::PanelHost>("panel", std::move(face));
+    if (strip) {  // (a layer over it: the OS menu opens there)
+      auto& root = d->setRoot<Widget>("root");
+      host = &root.add<panel::PanelHost>("panel", std::move(face));
+      host->setSize(ui::Length::flex(1), ui::Length::flex(1));
+      root.add<ui::OverlayLayer>("overlay");
+    } else {
+      host = &d->setRoot<panel::PanelHost>("panel", std::move(face));
+    }
     d->tree().layoutNow();
     d->step();
   }
@@ -282,7 +290,7 @@ struct ModuleRig {
 // Utility's (utilityBlocks).
 constexpr uint32_t kCompFold = 19, kCompOn = 21, kCompSource = 22, kCompGain = 23, kCompEq = 25, kCompEqFreq = 26, kCompListen = 27,
                    kCompThreshold = 5;
-constexpr uint32_t kUtMono = 6, kUtMidSide = 7, kUtWidth = 8, kUtMs = 9, kUtBalance = 10;
+constexpr uint32_t kUtMono = 6, kUtMidSide = 7, kUtWidth = 8, kUtMs = 9, kUtBalance = 10, kUtGain = 11;
 
 }  // namespace
 
@@ -316,8 +324,8 @@ TEST_CASE("PU.3 Compressor panel (real dispatch): the Sidechain section is folde
   CHECK(r.el(kCompFold).liveKey(r.face().target()) != unlit);
 }
 
-TEST_CASE("PU.3 Utility panel (real dispatch): Mono hides Width / Mid/Side and its switch; Mid/Side swaps Width for "
-          "Mid/Side in one slot") {
+TEST_CASE("BR21.E Utility panel (real dispatch): Mono greys Width / Mid/Side and its switch (shown, still live); "
+          "Mid/Side swaps Width for Mid/Side in one slot") {
   ModuleRig r(doc::ModuleKind::Utility);
   CHECK(r.shown(kUtWidth));
   CHECK_FALSE(r.shown(kUtMs));
@@ -326,12 +334,19 @@ TEST_CASE("PU.3 Utility panel (real dispatch): Mono hides Width / Mid/Side and i
   CHECK_FALSE(r.shown(kUtWidth));
   CHECK(r.shown(kUtMs));
   CHECK(r.el(kUtMs).rect().x0 == doctest::Approx(r.el(kUtWidth).rect().x0));
-  r.click(kUtMono, 0.5f, 0.5f);
-  for (const uint32_t id : {kUtWidth, kUtMs, kUtMidSide}) CHECK_FALSE(r.shown(id));
-  CHECK(r.shown(kUtBalance));
+  // Under the mono controls; Gain over Balance.
+  CHECK(r.el(kUtMs).rect().y0 > r.el(kUtMidSide).rect().y1);
+  CHECK(r.el(kUtBalance).rect().x0 == doctest::Approx(r.el(kUtGain).rect().x0));
+  CHECK(r.el(kUtBalance).rect().y0 > r.el(kUtGain).rect().y1);
+  std::vector<Rect> changed;
+  (void)r.face().changedRects(changed, false);  // (what is shown now)
   r.click(kUtMono, 0.5f, 0.5f);
   CHECK(r.shown(kUtMs));
   CHECK(r.shown(kUtMidSide));
+  CHECK(r.shown(kUtBalance));
+  // Still a control while greyed: the switch flips.
+  r.click(kUtMidSide, 0.5f, 0.5f);
+  CHECK(r.shown(kUtWidth));
 }
 
 // PU.3: the dynamics goldens through the rig (the shown size: fit), folded and the Compressor open.
@@ -419,7 +434,7 @@ public:
     ctx.dl.addRectFilled(r, rgba(22, 26, 30));
     FacePainter p(ctx.dl, {{r.x0, r.y0}, 1.0f});
     for (size_t i = 1; i < panel::kGlyphNames.size(); ++i) {
-      const float row = static_cast<float>((i - 1) % 17), col = static_cast<float>((i - 1) / 17);
+      const float row = static_cast<float>((i - 1) % 19), col = static_cast<float>((i - 1) / 19);
       for (int k = 0; k < 3; ++k) {
         const float x = 8.0f + col * 180.0f + static_cast<float>(k) * 56.0f, y = 6.0f + row * 26.0f;
         CHECK(panel::paintGlyph(p, panel::kGlyphNames[i], {x, y, x + 44.0f, y + 18.0f}, rgba(230, 232, 236), 0.5f * static_cast<float>(k), 1.3f));
@@ -432,7 +447,7 @@ public:
 }  // namespace
 
 TEST_CASE("render: panel-glyphs (PU.1: every live glyph at 0, 0.5, 1)") {
-  TestDriver d(364, 450, 1.0f);
+  TestDriver d(364, 502, 1.0f);
   d.setRoot<GlyphSheet>();
   d.tree().layoutNow();
   REQUIRE(d.enableGpu().ok());
@@ -526,17 +541,95 @@ TEST_CASE("PU.2 Auto Filter panel (real dispatch): the Envelope fold — folded 
   CHECK(r.el(fold).liveKey(r.face().target()) != unlit);
 }
 
-TEST_CASE("PU.2 Chorus-Ensemble panel (real dispatch): Vibrato (the wet alone) hides Dry/Wet; Classic shows it again") {
+TEST_CASE("BR21.E Auto Filter panel (real dispatch): the type icons under the curve set the Type (Gain only for the types that "
+          "have one); one LFO depth knob; the LFO fold opens the rest of the LFO") {
+  ModuleRig r(doc::ModuleKind::AutoFilter);
+  const uint32_t types = idWhere(r, "tabs", "items", doc::kBandTypeItems);
+  const uint32_t fold = idWhere(r, "fold", "title", "LFO");
+  for (size_t i = 0; i < r.face().elementCount(); ++i) CHECK(r.face().element(i).desc().kind != doc::kEmbedKind);
+  CHECK(r.shown(knobNamed(r, "Q")));
+  CHECK(r.shown(knobNamed(r, "Frequency")));
+  CHECK(r.shown(knobNamed(r, "LFO Amount")));
+  CHECK(r.shown(knobNamed(r, "Rate")));
+  const uint32_t gain = knobNamed(r, "Gain"), jitter = knobNamed(r, "Jitter");
+  CHECK_FALSE(r.shown(gain));
+  r.click(types, 4.5f / 8.0f, 0.5f);  // Bell
+  CHECK(r.el(types).selection(r.face().target()).value_or(-1.0) == 4.0);
+  CHECK(r.shown(gain));
+  r.face().sync();
+  const Vec2 folded = r.face().worldSize();
+  CHECK(folded.x <= 240.0f);
+  CHECK(folded.y < 340.0f);
+  CHECK_FALSE(r.shown(jitter));
+  r.click(fold, 0.1f, 0.5f);
+  r.face().sync();
+  CHECK(r.shown(jitter));
+  CHECK(r.shown(knobNamed(r, "Spin")));
+  CHECK(r.face().worldSize().y > folded.y + 100.0f);
+}
+
+TEST_CASE("PU.2 Chorus-Ensemble panel (real dispatch): Vibrato keeps Feedback; no Dry/Wet knob (BR21.B: the strip's Mix)") {
   ModuleRig r(doc::ModuleKind::ChorusEnsemble);
   const uint32_t tabs = idWhere(r, "tabs", "items", "Classic|Ensemble|Vibrato");
-  const uint32_t dryWet = knobNamed(r, "Dry/Wet");
-  CHECK(r.shown(dryWet));
+  for (size_t i = 0; i < r.face().elementCount(); ++i) {
+    const doc::PanelElement& e = r.face().element(i).desc();
+    const doc::Device* d = e.binding() != nullptr ? doc::findDevice(*r.ctx.doc(), e.binding()->device).device : nullptr;
+    CHECK_FALSE((e.kind == "knob" && d != nullptr && (d->name == "Dry/Wet" || doc::isGroupMixBlock(*d))));
+  }
+  r.face().sync();
+  CHECK(r.face().worldSize().x <= 240.0f);  // BR21.E: compact, the rest of the LFO folded
+  CHECK(r.face().worldSize().y < 270.0f);
   r.click(tabs, 2.5f / 3.0f, 0.5f);
   CHECK(r.el(tabs).selection(r.face().target()).value_or(-1.0) == 2.0);
-  CHECK_FALSE(r.shown(dryWet));
   CHECK(r.shown(knobNamed(r, "Feedback")));
-  r.click(tabs, 0.5f / 3.0f, 0.5f);
-  CHECK(r.shown(dryWet));
+}
+
+// BR21.B: the strip under every module's face, through the host.
+TEST_CASE("BR21.B strip (real dispatch): Mix drags (one undo step, the face's elements live through it), OS picks 2x; a source "
+          "has OS alone; a drag on the panel above crosses its edits") {
+  {
+    ModuleRig r(doc::ModuleKind::PhaserFlanger, true);
+    const doc::DocumentStore& st = r.ctx.store();
+    r.face().sync();
+    const doc::DeviceLoc loc = doc::findDevice(*r.ctx.doc(), r.g);
+    const doc::Device* m = doc::groupMixBlockOf(*loc.track, r.g);
+    REQUIRE(m != nullptr);
+    const doc::DeviceId mix = m->id;
+    const auto units = [&] { return doc::valueBlockUnits(*doc::findDevice(*r.ctx.doc(), mix).device); };
+    CHECK(r.shown(doc::kStripMixId));
+    CHECK(r.shown(doc::kStripOsId));
+    CHECK(r.el(doc::kStripMixId).rect().y0 > r.el(kPfFold).rect().y1);  // under the folded section
+    const panel::Element* before = &r.el(doc::kStripMixId);
+    const double at = units();
+    const size_t h0 = st.history().cursor();
+    const Rect s = r.el(doc::kStripMixId).rect();
+    const Vec2 from = r.host->transform().map({(s.x0 + s.x1) * 0.5f, (s.y0 + s.y1) * 0.5f});
+    r.d->drag(from, {from.x - 80.0f, from.y}, 8);
+    r.d->step();
+    CHECK(units() < at - 0.05);
+    CHECK(st.history().cursor() == h0 + 1);
+    CHECK(&r.el(doc::kStripMixId) == before);
+    REQUIRE(r.ctx.undo());
+    CHECK(units() == doctest::Approx(at));
+    r.click(doc::kStripOsId, 0.5f, 0.5f);
+    CHECK(r.d->press("Down") != KeyResult::Unhandled);  // 1×
+    CHECK(r.d->press("Down") != KeyResult::Unhandled);  // 2×
+    CHECK(r.d->press("Enter") != KeyResult::Unhandled);
+    r.d->step();
+    CHECK(doc::groupOversampleFactor(*doc::findDevice(*r.ctx.doc(), r.g).device) == 2);
+    // A knob above it, dragged while the module is oversampled: one step.
+    const size_t h1 = st.history().cursor();
+    const Rect k = r.el(kPfCenter).rect();
+    const Vec2 c = r.host->transform().map({(k.x0 + k.x1) * 0.5f, (k.y0 + k.y1) * 0.5f});
+    r.d->drag(c, {c.x, c.y - 40.0f}, 8);
+    r.d->step();
+    CHECK(st.history().cursor() == h1 + 1);
+  }
+  {
+    ModuleRig r(doc::ModuleKind::Lfo, true);
+    CHECK(r.face().indexOf(doc::kStripMixId) < 0);
+    CHECK(r.shown(doc::kStripOsId));
+  }
 }
 
 // PU.2: the Auto Filter folded and open, the Chorus in Vibrato (the driver at the shown size, 2x).
@@ -545,12 +638,18 @@ TEST_CASE("render: auto-filter-panel (PU.2: folded, open), chorus-panel-vibrato"
     ModuleRig r(doc::ModuleKind::AutoFilter);
     checkImage("auto-filter-panel", r.render());
     r.click(idWhere(r, "fold", "title", "Envelope"), 0.1f, 0.5f);
+    r.click(idWhere(r, "fold", "title", "LFO"), 0.1f, 0.5f);
     checkImage("auto-filter-panel-open", r.render());
   }
   {
     ModuleRig r(doc::ModuleKind::ChorusEnsemble);
     r.click(idWhere(r, "tabs", "items", "Classic|Ensemble|Vibrato"), 2.5f / 3.0f, 0.5f);
     checkImage("chorus-panel-vibrato", r.render());
+  }
+  {  // BR21.E: Mono greys Width and Mid/Side
+    ModuleRig r(doc::ModuleKind::Utility);
+    r.click(kUtMono, 0.5f, 0.5f);
+    checkImage("utility-panel-mono", r.render());
   }
 }
 
