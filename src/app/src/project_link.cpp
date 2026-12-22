@@ -2040,10 +2040,7 @@ Status ProjectLink::drainDeferred(bool& drained) {
     continueNone_ = true;  // BR22.M: the compiler has moved on, the program has not
     deferred_.clear();
     anyDeferred_.store(false, std::memory_order_release);
-    ++stats_.compileErrors;
-    setError(e.message);
-    std::fprintf(stderr, "pqdaw: %s\n", e.message.c_str());
-    return Status(e);
+    return compileFailed(e);
   };
   while (!deferred_.empty()) {
     Deferred& d = deferred_.front();
@@ -2659,8 +2656,12 @@ void ProjectLink::handWireErrors(const CutSet& cut, std::string status) {
     ctx_->setWireErrors(std::move(errors));
     if (!status.empty()) ctx_->setStatus(status);
   };
+  toUi(std::move(give));
+}
+
+void ProjectLink::toUi(std::function<void()> fn) {  // compile path
   if (!cfg_.compileThread) {  // compiled on the UI thread (flush, init, a rate change)
-    give();
+    fn();
     return;
   }
   std::function<void(std::function<void()>)> post;
@@ -2668,8 +2669,36 @@ void ProjectLink::handWireErrors(const CutSet& cut, std::string status) {
     std::lock_guard lock(loadMutex_);
     post = post_;
   }
-  if (post) post([alive = std::weak_ptr<int>(alive_), give = std::move(give)]() mutable {
-    if (alive.lock()) give();
+  if (post) post([alive = std::weak_ptr<int>(alive_), fn = std::move(fn)] {
+    if (alive.lock()) fn();
+  });
+}
+
+// BR22.M: a compile error or a refused publish: the last error (the F12 report) and the status line, which keeps it
+// until a compile publishes (compileWorked) or something else is said.
+Status ProjectLink::compileFailed(const Error& e) {  // compileMutex_ held
+  ++stats_.compileErrors;
+  setError(e.message);
+  compileError_ = e.message;
+  std::fprintf(stderr, "pqdaw: %s\n", e.message.c_str());
+  toUi([this, message = "The last change is not played: " + e.message + ". The song plays as it was before it"] {
+    if (ctx_ == nullptr) return;
+    compileStatus_ = message;
+    ctx_->setStatus(message);
+  });
+  return Status(e);
+}
+
+void ProjectLink::compileWorked() {  // compileMutex_ held
+  if (compileError_.empty()) return;
+  {
+    std::lock_guard lock(errorMutex_);
+    if (lastError_ == compileError_) lastError_.clear();
+  }
+  compileError_.clear();
+  toUi([this] {
+    if (ctx_ != nullptr && !compileStatus_.empty() && ctx_->status() == compileStatus_) ctx_->setStatus(std::string());
+    compileStatus_.clear();
   });
 }
 
@@ -2748,12 +2777,7 @@ Status ProjectLink::compileNow(const doc::Snapshot& s, uint64_t serial) {
     lo.captureOwn = [this](doc::TrackId t) {
       return std::find(cfg_.captureOwn.begin(), cfg_.captureOwn.end(), t) != cfg_.captureOwn.end();
     };
-  auto fail = [&](const Error& e) {
-    ++stats_.compileErrors;
-    setError(e.message);
-    std::fprintf(stderr, "pqdaw: %s\n", e.message.c_str());
-    return Status(e);
-  };
+  auto fail = [&](const Error& e) { return compileFailed(e); };
   if (failNextCompile_.exchange(false, std::memory_order_relaxed))  // SW.1 (tests)
     return fail(linkError(ErrorCode::Unknown, "failNextCompile (a test)"));
   // WI.2 (ARCHITECTURE "Cut wires"): the wires earlier compiles cut (their signal failed type inference) stay out; a
@@ -3016,6 +3040,7 @@ Status ProjectLink::compileNow(const doc::Snapshot& s, uint64_t serial) {
   lowered_ = shared;
   endJob.ok = true;
   continueNone_ = false;
+  compileWorked();
   freeMetaSlots();
   {
     std::lock_guard lock(mutex_);
@@ -3211,9 +3236,7 @@ void ProjectLink::deliverJit(void* self, const engine::BackgroundJob& job, Resul
     Result<engine::UnitImage> bound = interp.ok() ? link.compiler_->bind(u, std::move(interp.value()))
                                                   : Result<engine::UnitImage>(interp.error());
     if (!bound.ok()) {
-      ++link.stats_.compileErrors;
-      link.setError(bound.error().message);
-      std::fprintf(stderr, "pqdaw: %s\n", bound.error().message.c_str());
+      (void)link.compileFailed(bound.error());
       return;
     }
     Deferred d;

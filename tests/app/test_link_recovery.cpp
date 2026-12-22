@@ -4,6 +4,7 @@
 //   slots      event / param / meta slots are freed only when a compile that drops them has published
 //   reset      the compile after a Reset continues no unit (the same project opened again: new displays, new objects)
 //   refused    after a refused publish the next compile continues no unit, and the song follows the edits again
+//   shown      a failed compile and a refused publish are named in the status line until the next good publish
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -29,6 +30,7 @@
 #include "pq/document/plugin_devices.h"
 #include "pq/engine/offline_render.h"
 #include "pq/plugins/hosted_plugin.h"
+#include "pq/views/view_context.h"
 
 using namespace pq;
 using namespace pq::doc;
@@ -328,4 +330,45 @@ TEST_CASE("BR22.M link: after a refused publish the next edit is heard, with eve
   g.link->play(0);
   CHECK(top(g.run(40)) > 0.01f);
   CHECK(g.link->stats().compileErrors == 1);
+}
+
+// Audit "a failed compile or refused publish is never shown": it went to stderr and the F12 text only.
+TEST_CASE("BR22.M link: a change the engine cannot play is named in the status line until the next one that plays") {
+  Rig g;
+  (void)g.midi("Lead");
+  app::LinkConfig c;
+  c.compileThread = false;
+  c.sleepAfterMs = 0.0f;
+  c.jit = false;
+  auto made = app::ProjectLink::create(c, g.store.current());
+  REQUIRE(made.ok());
+  app::ProjectLink& link = **made;
+  views::ViewContext ctx(link);
+  ctx.store().reset(g.store.current());
+  link.attach(ctx);
+  link.flush();
+  DocumentStore& st = ctx.store();
+  auto addTrack = [&] {
+    test_blocks::dispatchEdit(st, ops::createTrack(*st.current(), st.ids(), TrackKind::Audio, {}, "A"));
+    link.flush();
+  };
+  for (const bool publish : {false, true}) {
+    CAPTURE(publish);
+    if (publish) link.failNextPublish();
+    else link.failNextCompile();
+    addTrack();
+    CHECK(ctx.status().find("not played") != std::string::npos);
+    CHECK(ctx.status().find(publish ? "failNextPublish" : "failNextCompile") != std::string::npos);
+    CHECK_FALSE(link.lastError().empty());
+    addTrack();  // plays: the message goes, and the F12 report does not carry an old error
+    CHECK(ctx.status().find("not played") == std::string::npos);
+    CHECK(link.lastError().empty());
+  }
+  // A message of its own that came after it stays.
+  link.failNextCompile();
+  addTrack();
+  ctx.setStatus("Something else");
+  addTrack();
+  CHECK(ctx.status() == "Something else");
+  link.detach();
 }

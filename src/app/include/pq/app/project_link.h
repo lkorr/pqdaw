@@ -1124,6 +1124,11 @@ private:
   std::vector<ResetKeys> resetKeysLocked(const ResetRequest& r) const;
   bool drainResets();  // compileMutex_ held: hands the queued requests over; true: none left waiting
   void setError(std::string message);
+  void toUi(std::function<void()> fn);      // BR22.M: compile path: runs fn on the UI thread (dropped with the link)
+  Status compileFailed(const Error& e);     // BR22.M: compile path: counts, keeps and shows the error
+  void compileWorked();                     // ... and takes it back once a compile has published
+  std::string compileError_;                // compileMutex_: the error compileFailed set last, "" once a compile worked
+  std::string compileStatus_;               // UI thread: what the status line was given for it
   void collectIdle();  // UI thread: collect() at most every 200 ms
   bool holdForJit(uint32_t unit, const std::shared_ptr<const graph::Schedule>& previous);  // compileMutex_ held
   void wantJit();  // compile path, compileMutex_ held: the schedules without a JIT image → the background compiler
