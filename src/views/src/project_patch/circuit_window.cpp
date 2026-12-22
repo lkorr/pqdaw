@@ -71,9 +71,9 @@ void CircuitWindow::arrangeBody(LayoutPass& pass, const IRect& body) {
 
 CircuitWindows::CircuitWindows(Shell& shell, ProjectPatchView& view)
     : tree_(shell.tree()), overlay_(shell.overlay()), ctx_(shell.context()), view_(view), trackArea_(shell.slot(ShellSlot::TrackArea)) {
-  floating_ = ctx_.viewPrefs().floatingCircuit;
+  floating_ = ctx_.viewPrefs().circuitMode == CircuitMode::Floating;
   view_.setHome(&shell.slot(ShellSlot::Patch));
-  view_.floats = [c = &ctx_] { return c->viewPrefs().floatingCircuit; };
+  view_.floats = [c = &ctx_] { return c->viewPrefs().circuitMode == CircuitMode::Floating; };
   view_.placeFloating = [this](bool on) { place(on); };
   // Shared selection: a block selected in the window selects its track in the arrangement (after what the view does).
   auto prev = std::move(view_.canvas().onSelectionChanged);
@@ -162,7 +162,7 @@ void CircuitWindows::onClosed() {
 
 void CircuitWindows::onView(uint32_t bits) {
   if (bits & view_change::kPrefs) {
-    const bool f = ctx_.viewPrefs().floatingCircuit;
+    const bool f = ctx_.viewPrefs().circuitMode == CircuitMode::Floating;
     if (f != floating_) {
       floating_ = f;
       if (!f && window_ != nullptr) {

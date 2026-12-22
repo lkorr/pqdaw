@@ -428,6 +428,55 @@ static void paintFrameOrnament(ui::DrawList& dl, const Rect& r, float rad, float
     dl.addRectFilled({c.x - stud, c.y - stud, c.x + stud, c.y + stud}, ink);
 }
 
+// CI.1: a folded band as an arrangement track: a bare lane's row (its lane is paintLanes'), and right of it the header —
+// the track colour's title row (fold triangle, automation toggle, name) over the header's surface, as TrackHeader's.
+void ProjectCanvas::paintFoldedHeader(ui::PaintContext& ctx, uint32_t bi, bool dim) {
+  const ui::Theme& th = *ctx.res.theme;
+  const Band& b = view_.patch().bands[bi];
+  ui::DrawList& dl = ctx.dl;
+  const float s = deviceScale(), us = ctx.scale.factor;
+  const WorldRect br = bandNow(bi);
+  const float dx = br.x0 - b.x0, dy = br.y0 - b.y;
+  const Rgba col = dim ? ui::lerp(th.surface.panel, ui::hex(b.colour), 0.35f) : ui::hex(b.colour);
+  const Rgba ink = ui::rgba(18, 18, 18);
+  if (!(b.laneH > 0.0f)) {  // a group's row: no lane, the arrangement's empty one
+    const ProjectPatch& pp = view_.patch();
+    dl.addRectFilled(snapRect(deviceRect(pp.laneX0 + dx, br.y0, pp.laneX1 - pp.laneX0, b.h)), th.arrangement.lane);
+  }
+  const Rect h = snapRect(deviceRect(b.headX0 + dx, br.y0, b.headX1 - b.headX0, b.h));
+  dl.addRectFilled(h, th.surface.panel);
+  const float titleH = std::min(h.y1 - h.y0, std::round(metrics::kTitle * s));
+  dl.addRectFilled({h.x0, h.y0, h.x1, h.y0 + titleH}, col);
+  dl.addRectStroke(h, th.arrangement.separator, std::max(1.0f, std::round(us)));
+  const bool buttons = metrics::kTitle * s >= 8.0f;
+  const bool toggle = buttons && b.laneH > 0.0f && view_.laneSurface() != nullptr;
+  if (buttons) {
+    const LaneRect fr = foldButtonRect(b);
+    const Rect f = deviceRect(fr.x0 + dx, fr.y0 + dy, fr.x1 - fr.x0, fr.y1 - fr.y0);
+    const float cx = (f.x0 + f.x1) * 0.5f, cy = (f.y0 + f.y1) * 0.5f, hr = (f.x1 - f.x0) * 0.3f;
+    dl.addTriangleFilled({cx - hr * 0.6f, cy - hr}, {cx + hr * 0.8f, cy}, {cx - hr * 0.6f, cy + hr}, ink);
+  }
+  if (toggle) {
+    const LaneRect ar = subLaneButtonRect(b);
+    const Rect a = snapRect(deviceRect(ar.x0 + dx, ar.y0 + dy, ar.x1 - ar.x0, ar.y1 - ar.y0));
+    const float lw = std::max(1.0f, std::round(1.25f * us)), w = a.x1 - a.x0, g = a.y1 - a.y0;
+    if (b.subH > 0.0f) dl.addRoundedRectFilled(a, 2.0f * us, ui::withAlpha(ink, 70));
+    dl.addRoundedRectStroke(a, 2.0f * us, ui::withAlpha(ink, 150), lw);
+    const ui::Vec2 pts[3] = {{a.x0 + w * 0.2f, a.y0 + g * 0.72f}, {a.x0 + w * 0.5f, a.y0 + g * 0.32f}, {a.x0 + w * 0.8f, a.y0 + g * 0.55f}};
+    ui::smoothPolyline(dl, pts, 3, ink, lw);
+  }
+  if (ctx.res.uiFonts == nullptr || ctx.res.text == nullptr) return;
+  // The name stays readable zoomed out: over the header's whole height once the title row is too thin for it.
+  const ui::FontId font = ctx.res.uiFonts->small;
+  const auto px = static_cast<float>(ctx.res.text->metrics(font).pixelSize);
+  const float x = h.x0 + std::round((toggle ? 36.0f : buttons ? 21.0f : 4.0f) * (buttons ? s : us));
+  if (h.y1 - h.y0 < px + 2.0f || h.x1 - x < 12.0f * us) return;
+  if (titleH < px + 2.0f) dl.addRectFilled({h.x0, h.y0, h.x1, h.y0 + px + 2.0f}, col);
+  std::string label = b.name;
+  if (!b.active) label += "  (deactivated)";
+  paint::text(ctx, font, toIRect({x, h.y0, h.x1 - 3.0f * us, h.y0 + std::max(titleH, px + 2.0f)}), label, ink, ui::TextAlign::Left);
+}
+
 void ProjectCanvas::paintUnderlay(ui::PaintContext& ctx) {
   // TH.1: the band strips and capsules sit on the theme's ground: their text takes the chrome text tokens.
   const ui::Theme& th = *ctx.res.theme;
@@ -472,6 +521,10 @@ void ProjectCanvas::paintUnderlay(ui::PaintContext& ctx) {
     // M4 review L13: the track's own colour, lighter (a grey blend of a dark colour read as mud): the body a light
     // alpha of it, the title strip a stronger one.
     const float stripH = metrics::kTitle * s;
+    if (b.folded && b.headX1 > b.headX0) {
+      paintFoldedHeader(ctx, static_cast<uint32_t>(&b - pp.bands.data()), dim);
+      continue;
+    }
     dl.addRectFilled(r, ui::lerp(th.circuit.background, col, dim ? 0.05f : 0.15f));
     if (!dim) dl.addRectFilled({r.x0, r.y0, r.x1, std::min(r.y1, std::round(r.y0 + stripH))}, ui::lerp(th.circuit.background, col, 0.30f));
     dl.addRectFilled({r.x0, r.y0, r.x0 + bar, r.y1}, dim ? ui::mulAlpha(col, 0.4f) : col);
@@ -815,6 +868,7 @@ void ProjectCanvas::paintNodeOverlay(ui::PaintContext& ctx) {
         const WorldRect bw = bandNow(static_cast<uint32_t>(&b - pp.bands.data()));
         const Rect br = snapRect(deviceRect(bw.x0, bw.y0, bw.x1 - bw.x0, bw.y1 - bw.y0));
         if (!overlaps(br, clip) || br.y1 - br.y0 < px + 2.0f) continue;
+        if (b.folded && b.headX1 > b.headX0) continue;  // CI.1: its header has the name
         const float bar = std::max(2.0f, std::round(3.0f * us));
         const ui::TextRun run = ts.shape(font, b.name);
         const float stripH = metrics::kTitle * deviceScale();
@@ -1860,7 +1914,7 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
       return true;
     }
   if (drag_ == Drag::None && e.type == ui::PointerType::Down && e.button == ui::PointerButton::Left && !(e.mods & ui::mod::kAlt) &&
-      backWireHeld() && pressBackWire(e))
+      !(e.mods & ui::mod::kCtrl) && backWireHeld() && pressBackWire(e))  // (Ctrl+W is the circuit key)
     return true;
   // TL.1: a face over a lane (a block, or its open popup reaching down over it) keeps the pointer.
   // FD.13: and so does a module's page stack (drawn over the lane: the module's plate).
@@ -2102,7 +2156,7 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
       if (node == kNone && !v.freeRack()) {
         if (const uint32_t b = bandAt(e.pos); b != kNone) {
           const graph::Point2 w = toWorld(e.pos);
-          if (w.y <= pp.bands[b].y + metrics::kTitle) {
+          if (const LaneRect tr = bandTitleRect(pp.bands[b]); w.y <= tr.y1 && w.x >= tr.x0 && (!pp.bands[b].folded || w.x <= tr.x1)) {
             drag_ = Drag::Nudge;
             dragBand_ = b;
             dragNode_ = kNone;
@@ -2764,7 +2818,11 @@ ui::Cursor ProjectCanvas::pressCursor(Vec2 pos) const {
         return sgm.vertical ? ui::Cursor::ResizeEW : ui::Cursor::ResizeNS;
     }
   if (node == kNone) {
-    if (const uint32_t b = bandAt(pos); b != kNone && toWorld(pos).y <= pp.bands[b].y + metrics::kTitle) return ui::Cursor::Move;
+    if (const uint32_t b = bandAt(pos); b != kNone) {
+      const graph::Point2 w = toWorld(pos);
+      const LaneRect tr = bandTitleRect(pp.bands[b]);
+      if (w.y <= tr.y1 && w.x >= tr.x0 && (!pp.bands[b].folded || w.x <= tr.x1)) return ui::Cursor::Move;
+    }
     return ui::Cursor::Arrow;
   }
   return pp.nodes[node].kind == NodeKind::Device || pp.nodes[node].kind == NodeKind::Mixer ? ui::Cursor::Move : ui::Cursor::Arrow;
@@ -4750,17 +4808,19 @@ ui::InfoText ProjectCanvas::info() const {
           "Ctrl+Shift+M: a MIDI clip there, a clip's title moves it, Alt copies, its edges trim; A: automation). "
           "Ctrl+G groups the selected blocks into a capsule (Ctrl+Shift+G ungroups; inside a capsule it nests). "
           "Ctrl+C copies the selected blocks, Ctrl+V pastes them at the pointer. "
-          "Ctrl+Alt+P returns to the arrangement."};
+          "Ctrl+W returns to the arrangement."};
 }
 
 
 // ---- TL.1: the lanes' edges, the fold triangle, the ruler -----------------------------------------------------------
 
 LaneRect ProjectCanvas::foldButtonRect(const Band& b) noexcept {
+  if (const LaneRect t = bandTitleRect(b); b.folded) return {t.x0 + 5.0f, t.y0 + 4.0f, t.x0 + 17.0f, t.y0 + 16.0f};  // CI.1
   return {b.x0 + 5.0f, b.y + 4.0f, b.x0 + 17.0f, b.y + 16.0f};
 }
 
 LaneRect ProjectCanvas::subLaneButtonRect(const Band& b) noexcept {
+  if (const LaneRect t = bandTitleRect(b); b.folded) return {t.x0 + 19.0f, t.y0 + 4.0f, t.x0 + 31.0f, t.y0 + 16.0f};  // CI.1
   return {b.x0 + 19.0f, b.y + 4.0f, b.x0 + 31.0f, b.y + 16.0f};
 }
 
@@ -4806,6 +4866,7 @@ ProjectCanvas::LaneEdgeHit ProjectCanvas::laneEdgeAt(Vec2 d) const {
       return h;
     }
     const uint32_t src = b.source;
+    if (b.folded) continue;  // CI.1: a track's lane, no circuit to cable into
     if (src == kNone || pp.nodes[src].kind != NodeKind::Lane) continue;  // a Σ's lane: its signal leaves the Σ
     // A cable's end first (its plug may sit on a chip), then the chips, then the rest of the top edge.
     const bool onTop = d.y >= r.y0 - tol && d.y <= r.y0 + 2.0f * us;

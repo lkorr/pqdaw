@@ -28,7 +28,7 @@ The "Live 12 manual section" column names the subsection of the Live Reference M
 | `view.toggleBrowser` | `Ctrl+Alt+B` | global | Showing and Hiding Views | implemented (T5.10; also View > Browser) |
 | `browser.search` | `Ctrl+F` | global | Browser | implemented (T5.10; shows the browser and puts the cursor in its search field) |
 | `view.toggleMixer` | `Ctrl+Alt+M` | global | Showing and Hiding Views | implemented (T3.10; the mixer view takes the track area while shown, Q89) |
-| `view.togglePatch` | `Ctrl+Alt+P` | global | — (pqdaw; SPEC §15 2026-10-24) | implemented (T4.13; the project patch view takes the track area while shown, morphing from the arrangement and back; View > Arrangement / Project Patch) |
+| `view.togglePatch` | `Ctrl+W` | global | — (pqdaw; SPEC §15 2026-10-24) | implemented (T4.13; the project patch view takes the track area while shown, morphing from the arrangement and back; View > Circuit; CI.1: where it shows is View > Circuit Opens: In place / Floating / In device / In track) |
 | `view.trackCircuit` | `Ctrl+Alt+C` | global | — (pqdaw) | implemented (T5.x-circuit-chain; T5.x-one-circuit: the project patch view with the selected track's band opened; View > Track Circuit, the track header's menu) |
 | `view.toggleFollow` | `Ctrl+Shift+F` | global | Arrangement View Commands | implemented (T3.8; bug-roll-playhead: the context's switch (`ViewContext::follow`, default on, View > Follow shows it checked): the arrangement, the project patch view's lanes and the piano roll page when the playhead leaves them — the roll not while a gesture runs or after you scrolled away from the playhead) |
 | `grid.narrow` | `Ctrl+1` | global | Arrangement View Commands; MIDI Note Editor | implemented (T3.11) |
@@ -253,7 +253,7 @@ T4.4-fix1 (SPEC §15 2026-10-26): the editor works on the project's devices — 
 
 ## Project patch view (T4.13, handled by its canvas, not the keymap)
 
-`Ctrl+Alt+P` (View > Arrangement / Project Patch) shows the whole project as one circuit in the track area. These keys and gestures work while its canvas has focus; navigation (wheel, `Ctrl`+wheel, middle / `Alt` drag, `=` / `-`) is the circuit canvas's.
+`Ctrl+W` (View > Circuit) shows the whole project as one circuit in the track area (or in its own window, or only the selected device's circuit inside its frame / under its track's row: View > Circuit Opens). These keys and gestures work while its canvas has focus; navigation (wheel, `Ctrl`+wheel, middle / `Alt` drag, `=` / `-`) is the circuit canvas's.
 
 | Keys / gesture | Where | Effect |
 |---|---|---|

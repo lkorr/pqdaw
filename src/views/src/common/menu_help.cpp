@@ -55,7 +55,12 @@ constexpr Line kLines[] = {
     {"New Main Tuning", "Adds a main tuning that tracks and clips can follow (each one an automatable signal)"},
     // ---- View ----
     {"Arrangement / Mixer", "Switches the main area between the arrangement and the mixer"},
-    {"Arrangement / Project Patch", "Switches the main area between the arrangement and the project patch"},
+    {"Circuit", "Opens or closes the circuit, where Circuit Opens says"},
+    {"Circuit Opens", "Where the circuit key shows the circuit"},
+    {"In place", "The whole project's circuit over the track area"},
+    {"Floating", "The whole project's circuit in its own window: opens on the selected track, the others minimised"},
+    {"In device", "Only the selected device's circuit, inside its frame in the device view; several can be open"},
+    {"In track", "Only the selected device's circuit, under its track's row in the arrangement; several can be open"},
     {"Track Circuit", "Opens the selected track's devices as one circuit"},
     {"Detail View", "Shows or hides the clip / device view at the bottom"},
     {"Clip / Device View", "Switches the detail view between the clip and the track's devices"},

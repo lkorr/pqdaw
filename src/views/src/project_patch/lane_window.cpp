@@ -394,9 +394,10 @@ void paintLanes(ui::PaintContext& ctx, const ProjectCanvas& canvas, ProjectPatch
     const Rect a = laneAreaDevice(canvas, pp, band, dy);
     if (!overlaps({a.x0 - 6.0f * us, a.y0 - 2.0f, a.x1 + 2.0f, a.y1 + 2.0f}, clip) || a.x1 - a.x0 < 2.0f) continue;
     const Rect rl = laneRulerDevice(canvas, pp, band, dy);
-    dl.addRectFilled({a.x0, rl.y1 - line, a.x1, rl.y1}, th.arrangement.separator);
+    if (!band.folded) dl.addRectFilled({a.x0, rl.y1 - line, a.x1, rl.y1}, th.arrangement.separator);
     dl.addRectStroke({a.x0 - line, a.y0 - line, a.x1 + line, a.y1 + line}, ui::rgba(0, 0, 0, 150), line);
     dl.addRectStroke(a, ui::withAlpha(th.arrangement.separator, 200), line);
+    if (band.folded) continue;  // CI.1: its header is in the track's colour
     const float bar = std::max(line, std::round(3.0f * us));
     dl.addRectFilled({a.x0 - line - bar, a.y0 - line, a.x0 - line, a.y1 + line}, ui::mulAlpha(ui::hex(band.colour), band.active ? 1.0f : 0.4f));
   }

@@ -1,7 +1,7 @@
 #pragma once
 
 // The project patch view (T4.13, SPEC §15 2026-10-24): a view mode of the arrangement (View > Arrangement / Project
-// Patch, Ctrl+Alt+P) that shows the whole project as one editable circuit — the model is pq/views/project_patch/
+// Patch, Ctrl+W) that shows the whole project as one editable circuit — the model is pq/views/project_patch/
 // project_patch.h (the lowered ProjectGraph read back onto the document), drawn on T4.2's CircuitCanvas (levels of
 // detail, symbol tiles, the cached far-level chunks), edited through the same document commands as the Ableton view.
 //
@@ -504,6 +504,7 @@ private:
   bool panLane_ = false;  // BR.AJ: the pan began over a lane (x moves the time window)
   friend class ProjectPatchView;
   ui::Cursor pressCursor(ui::Vec2 pos) const;  // T4.16c: the cursor for what a left press at `pos` would start
+  void paintFoldedHeader(ui::PaintContext& ctx, uint32_t band, bool dim);  // CI.1
   void finishWire(ui::Vec2 pos);
   void finishDeviceMove(ui::Vec2 pos);
   // TX.block-drag: the dragged blocks drawn at the pointer (the lift set built on the first move and after a rebuild);
@@ -863,6 +864,7 @@ public:
   bool copyGroove(doc::TrackId track);
   bool pasteGroove(doc::TrackId track, bool independent);
   void setAllFolded(bool folded);
+  void foldAllBut(doc::TrackId track);  // CI.1: every band folded but `track`'s, which is unfolded
   // A lane cable's tap: where it leaves its lane's top edge (world x; nullopt: back to the default, the lane's left end). One undo
   // step (doc::SetWireTap).
   bool setCableTap(doc::WireId wire, std::optional<float> worldX);

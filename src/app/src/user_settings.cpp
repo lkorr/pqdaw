@@ -254,7 +254,11 @@ views::ViewPrefs loadViewPrefs(const std::string& path) {
     if (ok) prefs.clipWindowX = g[0], prefs.clipWindowY = g[1], prefs.clipWindowW = g[2], prefs.clipWindowH = g[3];
   }
   // CW.1: Preferences → Display → Circuit, and the floating window's place.
-  if (const auto f = it->find("circuit"); f != it->end() && f->is_string()) prefs.floatingCircuit = f->get<std::string>() == "floating";
+  if (const auto f = it->find("circuit"); f != it->end() && f->is_string()) {  // CW.1, CI.1
+    const std::string id = f->get<std::string>();
+    for (size_t i = 0; i < views::kCircuitModes; ++i)
+      if (id == views::kCircuitModeIds[i]) prefs.circuitMode = static_cast<views::CircuitMode>(i);
+  }
   if (const auto f = it->find("circuitWindow"); f != it->end() && f->is_array() && f->size() == 4) {
     float g[4] = {};
     bool ok = true;
@@ -329,7 +333,7 @@ Status saveViewPrefs(const std::string& path, const views::ViewPrefs& prefs) {
   }
   if (prefs.clipWindowW > 0.0f && prefs.clipWindowH > 0.0f)
     v["clipWindow"] = json::array({prefs.clipWindowX, prefs.clipWindowY, prefs.clipWindowW, prefs.clipWindowH});
-  v["circuit"] = prefs.floatingCircuit ? "floating" : "inPlace";  // CW.1
+  v["circuit"] = views::kCircuitModeIds[static_cast<size_t>(prefs.circuitMode)];  // CW.1, CI.1
   if (prefs.circuitWindowW > 0.0f && prefs.circuitWindowH > 0.0f)
     v["circuitWindow"] = json::array({prefs.circuitWindowX, prefs.circuitWindowY, prefs.circuitWindowW, prefs.circuitWindowH});
   return saveSection(path, "views", std::move(v));

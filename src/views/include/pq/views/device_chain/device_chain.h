@@ -78,6 +78,18 @@ public:
   // T5.x-one-circuit: the device's context menu "Open in Circuit View": the project patch view with the device's band
   // opened, framed on the device (ViewContext::openProjectCircuit).
   bool openInCircuitView(doc::DeviceId device);
+  // CI.1 (CircuitMode::DeviceStrip, pq/views/project_patch/inline_circuit.h): group `device`'s frame shows the group's
+  // circuit (an embedded ProjectPatchView scoped to it) right of its panel, or under it across the Device view's width
+  // when a wide circuit reads larger there; as tall as the circuit asks up to kCircuitMaxH; the Device view grows for it (a height the user set comes back when the last one shown closes). Several
+  // can be open; an open one stays open while another track is shown (session state). False: no frame of a group (a rack's
+  // frame, a leaf) shows it.
+  static constexpr float kCircuitMinW = 360.0f, kCircuitMaxW = 1600.0f, kCircuitMinH = 260.0f, kCircuitMaxH = 460.0f;
+  static constexpr float kCircuitUnderMinH = 160.0f, kCircuitUnderMaxH = 300.0f;  // under the panel
+  bool setCircuitOpen(doc::DeviceId device, bool open);
+  bool circuitOpen(doc::DeviceId device) const noexcept;
+  void closeCircuits();
+  bool circuitShown() const noexcept;  // a frame shown now has its circuit open
+  project_patch::ProjectPatchView* circuitOf(doc::DeviceId device) const noexcept;  // null: not open or not shown
   // T4.8: Ctrl+G — the selected devices (of one list) into a new rack (pq/document/edit_ops.h groupDevices).
   bool groupSelected();
   // ---- T5.11: the user library (pq/views/browser/library_load.h) ---------------------------------------------------
@@ -269,6 +281,7 @@ public:
   float neededChainHeight() const;  // logical px (the padding included; 0: no frames)
   std::function<void(float logicalPx)> onFitHeight;
   void requestFit(bool force);
+  std::function<void()> onRestoreHeight;  // CI.1: the user's own height again (the last open circuit closed)
   void fitHeight();  // now (the frame after a request does it)
   // The knobs' modulation rings: static ranges from the document's wires, live sweeps from the context's
   // ModulationSource (polled at 30 Hz only while it is live and a modulated knob is shown).

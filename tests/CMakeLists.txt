@@ -308,6 +308,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_piano_roll_vibrato.cpp  # T7.14: vibrato by dragging (the ~ grip, the envelope's corners; real dispatch), the path cache, golden
     views/test_piano_roll_groove.cpp  # GR.7: the Groove lane (V / C / G selector, the track's section under the clip: draft, node drag, swing, Reset, note drag; real dispatch), golden
     views/test_piano_roll_playhead.cpp  # bug-roll-playhead: the transport's playhead in clip time, the ruler's scrub area, Follow (real dispatch), golden
+    views/test_inline_circuit.cpp  # CI.1: a device's circuit in its frame / under its track's row (real dispatch)
     views/test_circuit_window.cpp  # CW.1: the floating circuit window (real dispatch: open, move, resize, shared selection, close)
     views/test_clip_window.cpp  # PR.1: the floating clip editor (real dispatch: open, edit, move, resize, retarget, pin, close)
     views/test_themes.cpp  # TH.1: theme presets (a golden per preset, switch == built-in-theme, Preferences → Theme by real dispatch)
@@ -424,7 +425,7 @@ add_test(NAME pqdaw_idle_shell
 # T6.4: no MIDI ports either (PQ_NO_MIDI: the user's controller is not opened by a test).
 set_tests_properties(pqdaw_idle_shell PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120 FIXTURES_REQUIRED pqdaw_idle_audio
   ENVIRONMENT "PQ_SETTINGS_DIR=${CMAKE_CURRENT_BINARY_DIR}/settings_idle_shell;PQ_NO_MIDI=1")
-# SW.P5: the same idling with the project patch view shown (Ctrl+Alt+P through the real key path, PQ_BUGREPORT_SCRIPT):
+# SW.P5: the same idling with the project patch view shown (Ctrl+W through the real key path, PQ_BUGREPORT_SCRIPT):
 # its canvas, faces and cables keep no poll while nothing changes. Its own copy of the fixture (the waveform cache).
 add_test(NAME pqdaw_idle_shell_patch_fixture
   COMMAND ${CMAKE_COMMAND} -E copy_directory ${PQ_SOURCE_DIR}/tests/views/fixtures/audio ${CMAKE_CURRENT_BINARY_DIR}/idle_shell_patch_audio)

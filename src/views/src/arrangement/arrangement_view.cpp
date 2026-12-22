@@ -646,6 +646,7 @@ void ArrangementView::rebuildRows(bool lanesUnchanged) {
   std::sort(m.laneIndex.begin(), m.laneIndex.end(), [](const Model::LaneEntry& a, const Model::LaneEntry& b) { return a.param < b.param; });
   m.laneRows.clear();
   m.takeRows.clear();
+  for (RowPanel& rp : rowPanels_) rp.y = rp.h = 0;
   std::vector<doc::ParamRef> laneParams;
   double cum = 0.0;  // logical px
   size_t clipCount = 0;
@@ -712,6 +713,12 @@ void ArrangementView::rebuildRows(bool lanesUnchanged) {
           m.laneRows.push_back(lr);
         }
         r.laneCount = static_cast<uint32_t>(laneParams.size());
+        for (RowPanel& rp : v.rowPanels_)  // CI.1: the widget under the track, below its lanes
+          if (rp.track == t->id) {
+            rp.y = s.px(static_cast<float>(cum));
+            cum += static_cast<double>(rp.height);
+            rp.h = s.px(static_cast<float>(cum)) - rp.y;
+          }
         r.lanesH = s.px(static_cast<float>(cum)) - (r.y + r.h);
         rows.push_back(r);
         const auto index = static_cast<int32_t>(rows.size() - 1);
@@ -729,6 +736,7 @@ void ArrangementView::rebuildRows(bool lanesUnchanged) {
   } walk{*this, p, vs, s, m.rows, cum, clipCount, m, laneParams};
   walk(p.tracks, -1, 0, projectDef);
   m.contentHeight = s.px(static_cast<float>(cum));
+  for (RowPanel& rp : rowPanels_) rp.widget->setVisible(rp.h > 0);
 
   // T3.10: the returns and the master, pinned at the bottom (their own y origin).
   m.bottomRows.clear();
@@ -1233,6 +1241,42 @@ void ArrangementView::revealRow(int32_t row) {
   const int32_t viewH = scroll_->rect().h, y = scroll_->scrollY();
   if (r.y < y) scrollToY(r.y);
   else if (r.y + r.h > y + viewH) scrollToY(r.y + r.h - viewH);
+}
+
+// ---- CI.1: a widget under a track's row ------------------------------------------------------------------------------------
+
+const ArrangementView::RowPanel* ArrangementView::rowPanel(doc::TrackId track) const noexcept {
+  for (const RowPanel& rp : rowPanels_)
+    if (rp.track == track) return &rp;
+  return nullptr;
+}
+
+ui::Widget& ArrangementView::setRowPanel(doc::TrackId track, std::unique_ptr<ui::Widget> w, float height) {
+  (void)takeRowPanel(track);
+  ui::Widget& ref = stack_->addChild(std::move(w));
+  rowPanels_.push_back({track, height, &ref, 0, 0});
+  rebuildRows();
+  return ref;
+}
+
+std::unique_ptr<ui::Widget> ArrangementView::takeRowPanel(doc::TrackId track) {
+  for (size_t i = 0; i < rowPanels_.size(); ++i) {
+    if (rowPanels_[i].track != track) continue;
+    std::unique_ptr<ui::Widget> w = stack_->removeChild(*rowPanels_[i].widget);
+    rowPanels_.erase(rowPanels_.begin() + static_cast<ptrdiff_t>(i));
+    rebuildRows();
+    return w;
+  }
+  return nullptr;
+}
+
+void ArrangementView::setRowPanelHeight(doc::TrackId track, float height) {
+  for (RowPanel& rp : rowPanels_)
+    if (rp.track == track && rp.height != height) {
+      rp.height = height;
+      rebuildRows();
+      return;
+    }
 }
 
 int32_t ArrangementView::rowAt(float deviceY) const noexcept {

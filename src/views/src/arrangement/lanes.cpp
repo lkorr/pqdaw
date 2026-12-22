@@ -363,6 +363,8 @@ void TrackStack::arrange(LayoutPass& pass) {
   const auto& takeHeaders = view_.takeHeaderWidgets();
   for (size_t i = 0; i < takeHeaders.size() && i < takes.size(); ++i)
     pass.place(*takeHeaders[i], {hx, r.y + takes[i].y, hdr, takes[i].h});
+  for (const ArrangementView::RowPanel& rp : view_.rowPanels())  // CI.1
+    if (rp.h > 0) pass.place(*rp.widget, {r.x, r.y + rp.y, r.w, rp.h});
 }
 
 void TrackStack::paint(PaintContext& ctx) {

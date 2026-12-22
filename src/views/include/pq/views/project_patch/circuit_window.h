@@ -3,7 +3,7 @@
 // CW.1 (docs/plans/UX.md D1, D2, D4): the floating circuit window.
 //
 // Preferences → Display → Windows → Circuit: In place (the default: the project patch view takes the track area, the
-// arrangement morphing into it) or Floating (ViewPrefs::floatingCircuit). Floating, the circuit view's usual toggles
+// arrangement morphing into it) or Floating (ViewPrefs::circuitMode). Floating, the circuit view's usual toggles
 // (view.togglePatch, the control bar's button, "Open in Circuit View", Ctrl+Alt+C) open it in a CircuitWindow — a
 // ui::FloatingWindow beside the arrangement, which stays shown — holding the SAME ProjectPatchView (moved out of its slot
 // and back when the window closes), so everything in it works as in place. × or Esc (with the focus on the window

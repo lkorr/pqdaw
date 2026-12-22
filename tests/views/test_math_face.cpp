@@ -162,7 +162,7 @@ struct MathUi {
     ctx.setDeviceLibrary(&devLib());
     if (floating) {
       ViewPrefs p = ctx.viewPrefs();
-      p.floatingCircuit = true;
+      p.circuitMode = CircuitMode::Floating;
       ctx.setViewPrefs(p);
     }
     g = buildMath(ctx.store(), equation);

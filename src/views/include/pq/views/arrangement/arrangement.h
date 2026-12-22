@@ -683,6 +683,21 @@ public:
   void markAxisDirty();  // the horizontal axis changed: ruler, overview and lanes repaint
   void syncHeaderSelection();  // the selected tracks changed: their headers' tint
   const std::vector<TrackHeader*>& headerWidgets() const noexcept { return headers_; }
+
+  // CI.1: a widget under a track's row (below its take and automation lanes: ArrangementRow::lanesH holds it), across the
+  // lanes and the header column, `height` logical px tall; it scrolls with the rows. One per track; hidden while its
+  // track has no row (a folded group around it). setRowPanel replaces the track's; takeRowPanel removes it.
+  struct RowPanel {
+    doc::TrackId track;
+    float height = 0.0f;
+    ui::Widget* widget = nullptr;
+    int32_t y = 0, h = 0;  // device px, as ArrangementRow::y (rebuildRows)
+  };
+  ui::Widget& setRowPanel(doc::TrackId track, std::unique_ptr<ui::Widget> w, float height);
+  std::unique_ptr<ui::Widget> takeRowPanel(doc::TrackId track);
+  void setRowPanelHeight(doc::TrackId track, float height);
+  const RowPanel* rowPanel(doc::TrackId track) const noexcept;
+  const std::vector<RowPanel>& rowPanels() const noexcept { return rowPanels_; }
   const std::vector<arrangement::LaneHeader*>& laneHeaderWidgets() const noexcept { return laneHeaders_; }
   ui::Widget* reenableButton() const noexcept;
 
@@ -727,6 +742,7 @@ private:
   std::vector<TrackHeader*> bottomHeaders_;
   std::vector<arrangement::LaneHeader*> laneHeaders_;  // T3.15: one per laneRows() entry
   std::vector<arrangement::TakeHeader*> takeHeaders_;  // T6.10: one per takeRows() entry
+  std::vector<RowPanel> rowPanels_;                    // CI.1
   std::unique_ptr<arrangement::Comper> comper_;        // T6.10
   std::unique_ptr<arrangement::GrooveStrip> groove_;   // GR.8
   std::unique_ptr<arrangement::GrooveOverlay> grooveOverlay_;  // GR.14

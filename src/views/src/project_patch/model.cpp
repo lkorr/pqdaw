@@ -1548,7 +1548,7 @@ struct Builder {
       if (opt.nudges != nullptr)
         if (const auto it = opt.nudges->find(t.id.value); it != opt.nudges->end()) {
           if (it->second.laneH > 0.0f && band.laneH > 0.0f) band.laneH = roundUp4(std::clamp(it->second.laneH, std::max(doc::kMinPatchLaneH, m::kLaneMinH), doc::kMaxPatchLaneH));
-          band.folded = it->second.folded;
+          band.folded = lanes() && it->second.folded;  // (CI.1: a scoped view shows its group whatever the project view folds)
         }
       if (opt.subLanes != nullptr && band.laneH > 0.0f)  // TL.2: its automation sub-lanes under the lane
         if (const auto it = opt.subLanes->find(t.id.value); it != opt.subLanes->end()) band.subH = std::max(0.0f, it->second);
@@ -2241,7 +2241,8 @@ struct Builder {
           bottom = std::max(bottom, row + out.nodes[d].h);
         }
       // TL.1: the lane under the circuit (a folded band: its title strip and its lane only).
-      float circuitH = b.folded ? m::kTitle : roundUp4(bottom + m::kBandPad - y);
+      // CI.1: … folded: its lane alone (its header is right of it).
+      float circuitH = b.folded ? (b.laneH > 0.0f ? 0.0f : m::kFoldedBare) : roundUp4(bottom + m::kBandPad - y);
       if (!b.folded && opt.bandHeights != nullptr)  // BR.Z: held across a document change
         if (const auto it = opt.bandHeights->find(b.track.value); it != opt.bandHeights->end()) circuitH = it->second;
       b.h = circuitH + laneBlock(b);
@@ -2267,7 +2268,10 @@ struct Builder {
           o.y = mx.y + spineOf(mx) - spineOf(o);
         }
       }
-      y += b.h + m::kBandGap;
+      const size_t next = static_cast<size_t>(&b - out.bands.data()) + 1;
+      const bool tight = b.folded && next < out.bands.size() && out.bands[next].folded && out.bands[next].depth == b.depth &&
+                         b.kind != doc::TrackKind::Group && out.bands[next].kind != doc::TrackKind::Group;
+      y += b.h + (tight ? m::kFoldedGap : m::kBandGap);
     }
     for (Node& n : out.nodes) applyScale(n);  // (any other node noted: in place)
     // TX.groups: an opened group's contents where its capsule is.
@@ -2512,7 +2516,12 @@ struct Builder {
     for (Band& b : out.bands) {
       b.x1 = std::max(b.x1, x1 + m::kLaneInset);
       b.baseX1 = std::max(b.baseX1, x1 + m::kLaneInset);
-      b.laneY = b.y + b.h - m::kLaneGapBelow - b.subH - b.laneH;  // TL.2: its sub-lanes under it
+      b.laneY = b.y + b.h - (b.folded ? 0.0f : m::kLaneGapBelow) - b.subH - b.laneH;  // TL.2: its sub-lanes under it
+      if (b.folded) {  // CI.1
+        b.headX0 = x1 + m::kFoldedHeadGap;
+        b.headX1 = b.headX0 + m::kFoldedHeadW;
+        b.x1 = b.baseX1 = b.headX1;
+      }
       if (b.source != kNone && out.nodes[b.source].kind == NodeKind::Lane) {
         Node& n = out.nodes[b.source];
         n.x = x0, n.y = b.laneY, n.w = x1 - x0, n.h = b.laneH;

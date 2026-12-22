@@ -57,6 +57,7 @@ public:
       view_ = &add<project_patch::ProjectPatchView>(ctx, d.id);
       view_->faceVoices = impl.view.faceVoices;  // the same voice taps as the main circuit and the panels
     }
+    if (impl.circuits.count(d.id.value) != 0) (void)showCircuit(true);  // CI.1: still open (a rebuilt frame, the track shown again)
     active_ = d.active;
     members_ = countMembers();
     if (view_ != nullptr) view_->sync();  // TMM.13-fix2: its contents' extent sizes the panel (logicalWidth)
@@ -81,6 +82,8 @@ public:
   // zoom that fills the frame's height (at most 1). A width dragged this session wins.
   float logicalWidth() const override { return logicalWidthFor(0.0f); }
   float logicalWidthFor(float available) const override {
+    if (const DeviceChainView::Impl::OpenCircuit* o = openCircuit())  // CI.1: the frame as ever, and the circuit
+      return 2.0f + (o->under ? std::max(o->w, plainW()) : o->w + plainW());
     const auto it = impl_.groupWidths.find(id_.value);
     if (it != impl_.groupWidths.end()) return it->second;
     const float side = inspector_ != nullptr ? inspectorW() : 0.0f;
@@ -96,6 +99,7 @@ public:
   float naturalHeight() const override {
     float h = panel_ != nullptr ? panel_->face().worldSize().y : 0.0f;
     if (inspector_ != nullptr) h = std::max(h, inspector_->face().worldSize().y);
+    if (const DeviceChainView::Impl::OpenCircuit* o = openCircuit()) h = o->under ? std::ceil(h) + o->h : std::max(h, o->h);  // CI.1
     return h > 0.0f ? kTitleH + 1.0f + std::ceil(h) : 0.0f;
   }
   float logicalHeight(float available) const override { return available; }
@@ -120,6 +124,46 @@ public:
     if (panel_ != nullptr && panel_->visible()) out.push_back(panel_);
     if (inspector_ != nullptr && inspector_->visible()) out.push_back(inspector_);
   }
+  // CI.1: a panel group gets the circuit as a second canvas beside its panel; a group without one has it already (its
+  // mini circuit): that grows.
+  bool showCircuit(bool on) override {
+    if (on) {
+      if (panel_ != nullptr && circuit_ == nullptr) {
+        circuit_ = &add<project_patch::ProjectPatchView>(ctx_, id_);
+        circuit_->faceVoices = impl_.view.faceVoices;
+        circuit_->sync();
+      }
+      DeviceChainView::Impl::OpenCircuit& o = impl_.circuits[id_.value];
+      if (!(o.w > 0.0f)) {
+        const std::optional<ui::Rect> b = circuitBounds();
+        const float bw = b ? b->x1 - b->x0 : 0.0f, bh = std::max(1.0f, b ? b->y1 - b->y0 : 1.0f);
+        // All of it in view: in what the Device view's width leaves beside the panel, or under the panel across that
+        // width, whichever shows it larger.
+        using V = DeviceChainView;
+        const float us = impl_.view.tree() != nullptr ? impl_.view.tree()->uiScale().factor : 1.0f;
+        const float all = static_cast<float>(impl_.view.rect().w) / us - 24.0f;
+        const float besideW = std::clamp(all - plainW(), V::kCircuitMinW, V::kCircuitMaxW), underW = std::clamp(all, V::kCircuitMinW, V::kCircuitMaxW);
+        const float zBeside = std::min({1.0f, V::kCircuitMaxH / bh, besideW / std::max(1.0f, bw)});
+        const float zUnder = std::min({1.0f, V::kCircuitUnderMaxH / bh, underW / std::max(1.0f, bw)});
+        o.under = panel_ != nullptr && zUnder > 1.15f * zBeside;
+        const float z = o.under ? zUnder : zBeside;
+        // (the scoped view keeps a margin around the circuit)
+        o.w = std::clamp(std::ceil(bw * z) + 24.0f, V::kCircuitMinW, o.under ? underW : besideW);
+        o.h = o.under ? std::clamp(std::ceil(bh * z) + 24.0f, V::kCircuitUnderMinH, V::kCircuitUnderMaxH)
+                      : std::clamp(std::ceil(bh * z) + 24.0f, V::kCircuitMinH, V::kCircuitMaxH);
+      }
+    } else if (circuit_ != nullptr) {  // (its own key handler may be running: dropped at the next frame)
+      impl_.retiredFrames.push_back(removeChild(*circuit_));
+      circuit_ = nullptr;
+      impl_.view.requestFrame();
+    }
+    invalidateArrange();
+    markDirty();
+    return true;
+  }
+  project_patch::ProjectPatchView* circuitView() const noexcept override {
+    return openCircuit() == nullptr ? nullptr : circuit_ != nullptr ? circuit_ : view_;
+  }
   project_patch::ProjectPatchView* patchView() const noexcept { return view_; }  // null: the group shows its panel
   panel::PanelHost* panelHost() const noexcept { return panel_; }
   panel::PanelHost* inspectorHost() const noexcept { return inspector_; }
@@ -139,7 +183,21 @@ public:
     const ui::IRect body{r.x + 1, r.y + th, std::max(0, r.w - 2), std::max(0, r.h - th - 1)};
     if (inspector_ != nullptr) pass.place(*inspector_, {body.x, body.y, std::min(side, body.w), body.h});
     const ui::IRect rest{body.x + std::min(side, body.w), body.y, std::max(0, body.w - side), body.h};
-    if (panel_ != nullptr) pass.place(*panel_, rest);
+    if (const DeviceChainView::Impl::OpenCircuit* o = openCircuit(); o != nullptr && o->under && panel_ != nullptr && circuit_ != nullptr) {
+      // CI.1: the panels at 1:1, the circuit under them across the frame
+      float top = panel_->face().worldSize().y;
+      if (inspector_ != nullptr) top = std::max(top, inspector_->face().worldSize().y);
+      const int32_t ph = std::min(body.h, pass.px(std::ceil(top)));
+      if (inspector_ != nullptr) pass.place(*inspector_, {body.x, body.y, std::min(side, body.w), ph});
+      pass.place(*panel_, {rest.x, rest.y, std::min(rest.w, pass.px(std::ceil(panel_->face().worldSize().x))), ph});
+      pass.place(*circuit_, {body.x, body.y + ph, body.w, body.h - ph});
+    } else if (panel_ != nullptr && circuit_ != nullptr) {  // CI.1: the panel at 1:1, the circuit right of it
+      const int32_t pw = std::min(rest.w, tree() ? tree()->uiScale().px(std::ceil(panel_->face().worldSize().x)) : 0);
+      pass.place(*panel_, {rest.x, rest.y, pw, rest.h});
+      pass.place(*circuit_, {rest.x + pw, rest.y, rest.w - pw, rest.h});
+    } else if (panel_ != nullptr) {
+      pass.place(*panel_, rest);
+    }
     if (view_ != nullptr) pass.place(*view_, rest);
   }
 
@@ -192,7 +250,13 @@ public:
     }
     if (resizing_) {
       if (e.type == ui::PointerType::Move) {
-        impl_.groupWidths[id_.value] = std::clamp(w0_ + (e.pos.x - pressX_) / us, kMinW, kMaxW);
+        const float want = w0_ + (e.pos.x - pressX_) / us;
+        if (openCircuit() != nullptr) {  // CI.1: the circuit's part follows the edge
+          DeviceChainView::Impl::OpenCircuit& o = impl_.circuits[id_.value];
+          o.w = std::clamp(want - 2.0f - (o.under ? 0.0f : plainW()), 160.0f, kMaxW);
+        } else {
+          impl_.groupWidths[id_.value] = std::clamp(want, kMinW, kMaxW);
+        }
         impl_.content->invalidateLayout();
         markDirty();
         return true;
@@ -251,14 +315,23 @@ private:
     return n;
   }
 
+  float plainW() const {  // its panels' width without the circuit
+    return (inspector_ != nullptr ? inspectorW() : 0.0f) + (panel_ != nullptr ? std::ceil(panel_->face().worldSize().x) : 0.0f);
+  }
+  const DeviceChainView::Impl::OpenCircuit* openCircuit() const noexcept {
+    const auto it = impl_.circuits.find(id_.value);
+    return it != impl_.circuits.end() ? &it->second : nullptr;
+  }
   project_patch::ProjectPatchView* view_ = nullptr;
+  project_patch::ProjectPatchView* circuit_ = nullptr;  // CI.1: open beside the panel
   panel::PanelHost* panel_ = nullptr;      // GU.3: the group's panel (when it has elements)
   panel::PanelHost* inspector_ = nullptr;  // GU.3: the group's inspector (its polyphony when an instrument group, its oversampling)
   float inspectorW() const noexcept { return instrument_ ? kInspectorW : kPlainInspectorW; }
   // The mini circuit's contents at zoom 1 with CircuitCanvas's fit margin (world units); nullopt: empty.
   std::optional<ui::Rect> circuitBounds() const {
-    if (view_ == nullptr) return std::nullopt;
-    const project_patch::ProjectPatch& pp = view_->patch();
+    const project_patch::ProjectPatchView* v = circuit_ != nullptr ? circuit_ : view_;
+    if (v == nullptr) return std::nullopt;
+    const project_patch::ProjectPatch& pp = v->patch();
     if (pp.nodes.empty()) return std::nullopt;
     float x0 = pp.nodes[0].x, y0 = pp.nodes[0].y, x1 = x0 + pp.nodes[0].w, y1 = y0 + pp.nodes[0].h;
     for (const project_patch::Node& n : pp.nodes)

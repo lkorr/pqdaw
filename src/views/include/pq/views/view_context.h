@@ -175,6 +175,14 @@ struct TuningTarget {
 
 enum class DetailMode : uint8_t { Clip, Device };
 
+// CI.1: where the circuit key shows the circuit (ViewPrefs::circuitMode): the project patch view over the track area or in
+// a floating window; the clicked device's circuit inside its frame in the Device view, or under its track's row in the
+// arrangement.
+enum class CircuitMode : uint8_t { InPlace, Floating, DeviceStrip, TrackRow };
+inline constexpr size_t kCircuitModes = 4;
+inline constexpr const char* kCircuitModeIds[kCircuitModes] = {"inPlace", "floating", "deviceStrip", "trackRow"};  // the settings file
+inline constexpr const char* kCircuitModeNames[kCircuitModes] = {"In place", "Floating", "In device", "In track"};
+
 // Asked before discarding unsaved changes (new / open / quit).
 enum class SaveChoice : uint8_t { Save, Discard, Cancel };
 
@@ -267,9 +275,11 @@ struct ViewPrefs {
   // detail view shows the device chain. Its place and size (logical px from the window's top-left; w 0: not placed yet).
   bool floatingClipEditor = false;
   float clipWindowX = 0.0f, clipWindowY = 0.0f, clipWindowW = 0.0f, clipWindowH = 0.0f;
-  // CW.1 (Preferences → Display → Windows → Circuit): the project patch view In place (over the track area, the
-  // default) or Floating in a window beside the arrangement (pq/views/project_patch/circuit_window.h), and its place.
-  bool floatingCircuit = false;
+  // CW.1 / CI.1 (Preferences → Display → Windows → Circuit, View > Circuit View): where the circuit key (view.togglePatch)
+  // shows the circuit — the project patch view In place (over the track area, the default) or Floating in a window beside
+  // the arrangement (pq/views/project_patch/circuit_window.h), and that window's place; or only the clicked device's own
+  // circuit, built into the normal views (pq/views/project_patch/inline_circuit.h).
+  CircuitMode circuitMode = CircuitMode::InPlace;
   float circuitWindowX = 0.0f, circuitWindowY = 0.0f, circuitWindowW = 0.0f, circuitWindowH = 0.0f;
   // TH.1 (Preferences → Display → Look → Theme): the chrome theme's preset id (pq/ui/theme.h themePresets; "slate" is
   // the default file). A change reaches the host through ViewContext::setThemeApplier.
@@ -1153,7 +1163,7 @@ public:
       "device.addInstrumentRack", "device.addAudioEffectRack", "device.addArpeggiator"};
   // T4.7: View > Cables (Show / Fade / Hide) and deleting the selected wire (installWiring sets the handlers).
   static constexpr std::string_view kWiringActions[] = {"view.cycleCables", "wire.delete"};
-  // T4.13: View > Project Patch (Ctrl+Alt+P): the project patch view in the track area (installProjectPatch sets it).
+  // T4.13: View > Project Patch (Ctrl+W): the project patch view in the track area (installProjectPatch sets it).
   // T5.x-one-circuit: View > Track Circuit (Ctrl+Alt+C): the project patch view on the selected track's band, opened
   // (it was T5.x-circuit-chain's separate Track-level view).
   static constexpr std::string_view kPatchActions[] = {"view.togglePatch", "view.trackCircuit"};
