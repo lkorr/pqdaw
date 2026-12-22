@@ -159,6 +159,18 @@ TEST_CASE("ortho: a Z turns into an S when the target is no longer ahead — eac
   const OrthoPath s = orthoPath(ends({100, 0}, {100 + 0.5f * kOrthoMinStub - 1, 60}), r);
   CHECK(s.shape == OrthoShape::S);
   CHECK(s.p[1].x == doctest::Approx(100 + kOrthoStub + 5));
+  // BR22.H: the target's block is ahead (12 units apart, a push's gap) though the ports, 8 out of their blocks, pass each
+  // other: across in the gap (it was looped round the blocks); a block that is not ahead has the feedback path still.
+  OrthoEnds tight = ends({100, 0}, {96, 60});
+  tight.boxA = {0, -50, 92, 50};
+  tight.boxB = {104, 10, 200, 110};
+  const OrthoPath t = orthoPath(tight, {});
+  CHECK(t.shape == OrthoShape::Z);
+  CHECK(t.p[1].x == doctest::Approx(98));
+  tight.b.y = 0;
+  CHECK(orthoPath(tight, {}).shape == OrthoShape::Straight);
+  tight.boxB = {60, 60, 200, 110};
+  CHECK(orthoPath(tight, {}).shape == OrthoShape::S);
 }
 
 TEST_CASE("ortho: the other port directions are the same routine turned — a lane's tap going up, an input entered from below") {

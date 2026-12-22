@@ -320,6 +320,7 @@ std::optional<graph::Point2> ProjectPatchView::controlWorld(const doc::Binding& 
   if (!b.bound()) return std::nullopt;
   uint32_t mn = patch_.nodeOf(b.device);
   if (mn == kNone || mn >= patch_.nodes.size()) return std::nullopt;
+  if (patch_.nodes[mn].folded) return std::nullopt;  // BR22.H: not shown (its ring hung over another band's blocks)
   if (const uint32_t st = patch_.nodes[mn].strip;  // BR22.B: a closed group's Mix: on its strip
       st < patch_.nodes.size() && patch_.nodes[st].input(b.name + "@" + std::to_string(b.device.value)) >= 0)
     mn = st;

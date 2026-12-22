@@ -438,6 +438,15 @@ TEST_CASE("panel window: send to panel — P on a control selected in the circui
     u.d.click(knob);
     u.d.step();
     CHECK(u.view().selectedControl() == doc::controlBinding(u.ids.pa, param));
+    // BR22.H: its band folded, the control is not shown: no place for its ring (it hung over the next band's blocks).
+    CHECK(u.view().controlWorld(u.view().selectedControl()).has_value());
+    const doc::TrackId track = doc::findDevice(*u.ctx.doc(), u.ids.pa).track->id;
+    u.view().setBandFolded(track, true);
+    u.d.step();
+    CHECK_FALSE(u.view().controlWorld(u.view().selectedControl()).has_value());
+    u.view().setBandFolded(track, false);
+    u.d.step();
+    CHECK(u.view().selectedControl() == doc::controlBinding(u.ids.pa, param));
     CHECK(u.d.press("p") != KeyResult::Unhandled);
     u.d.step();
     CHECK(byBinding(u.panel(), doc::controlBinding(u.ids.pa, param)) != nullptr);
