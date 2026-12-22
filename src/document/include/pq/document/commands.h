@@ -359,34 +359,62 @@ struct Batch {
   std::vector<Command> commands;
 };
 
-using CommandVariant = std::variant<
-    AddTrack, RemoveTrack, MoveTrack, RenameTrack, SetTrackColour, SetTrackVolume, SetTrackPan, SetTrackPanMode,
-    SetTrackMute, SetTrackSolo, SetTrackArm, SetSendLevel, SetSendPreFader, SetTrackOutput, SetTrackActive, SetTrackTuning,
-    GroupTracks, UngroupTracks, SetTrackFrozen, SetTrackKind,
-    SetTrackMonitor, SetTrackAudioInput, SetTrackMidiInput, SetTrackDelay, SetNoteInput, SetPunch, SetRecordSettings,
-    SetControlMapping, RemoveControlMapping,
-    AddTakeLane, RemoveTakeLane, RenameTakeLane, SetAuditionTake, PromoteTake,
-    AddClip, RemoveClip, MoveClip, SetClipBounds, SetClipLoop, SetClipTuning, RenameClip, SetClipColour,
-    SetClipSignature, SetClipActive, SetClipFundamental, SetAudioClip, AddSample, RemoveSample, SetSample,
-    AddNotes, RemoveNotes, UpdateNotes, MoveNote, ResizeNote, SetNoteProperty,
-    SetJiGroups, SetNotesWritten, SetNoteCurve, SetNoteCurves, SetClipMode,
-    AddAutomationLane, RemoveAutomationLane, AddBreakpoints, RemoveBreakpoints, UpdateBreakpoints,
-    SetTempoMap, SetTimeSignatures, SetLoop, AddLocator, RemoveLocator, UpdateLocator, AddGroove, RemoveGroove, SetGroove, SetTrackGroove,
-    AddTuning, RemoveTuning, RenameTuning, SetTuningColour, SetTuningDef, SetTuningParam, SetDefaultTuning,
-    SetMtsEspSource, SetLockEnvelopes, SetLoopOversample,
-    AddDevice, RemoveDevice, MoveDevice, SetDeviceActive, SetDeviceParam, SetDeviceSetting, RenameDevice, SetEditorSize,
-    SetPluginParamConfigured,
-    SetDeviceGroup, SetParamCurve, SetGroupPanel, AddWire, RemoveWire, SetWireAmount, SetWirePolarity, SetWireLaw, SetWireReducer, SetWireSignal, SetWireTap, SetWireRoute,
-    AddMetaInstance, RemoveMetaInstance, RenameMetaInstance, SetMetaParam, SetMetaSetting, SetMetaData, SetMetaLanes,
-    Batch>;
+// Every command kind but Batch, in CommandVariant order (kLabels in apply.cpp follows it). The one list: the variant
+// here and the constructor instantiations in commands.cpp are both made from it, so a new command is added only here.
+#define PQ_DOC_COMMANDS(X) \
+    X(AddTrack) X(RemoveTrack) X(MoveTrack) X(RenameTrack) X(SetTrackColour) X(SetTrackVolume) X(SetTrackPan) \
+    X(SetTrackPanMode) \
+    X(SetTrackMute) X(SetTrackSolo) X(SetTrackArm) X(SetSendLevel) X(SetSendPreFader) X(SetTrackOutput) \
+    X(SetTrackActive) X(SetTrackTuning) \
+    X(GroupTracks) X(UngroupTracks) X(SetTrackFrozen) X(SetTrackKind) \
+    X(SetTrackMonitor) X(SetTrackAudioInput) X(SetTrackMidiInput) X(SetTrackDelay) X(SetNoteInput) X(SetPunch) \
+    X(SetRecordSettings) \
+    X(SetControlMapping) X(RemoveControlMapping) \
+    X(AddTakeLane) X(RemoveTakeLane) X(RenameTakeLane) X(SetAuditionTake) X(PromoteTake) \
+    X(AddClip) X(RemoveClip) X(MoveClip) X(SetClipBounds) X(SetClipLoop) X(SetClipTuning) X(RenameClip) \
+    X(SetClipColour) \
+    X(SetClipSignature) X(SetClipActive) X(SetClipFundamental) X(SetAudioClip) X(AddSample) X(RemoveSample) \
+    X(SetSample) \
+    X(AddNotes) X(RemoveNotes) X(UpdateNotes) X(MoveNote) X(ResizeNote) X(SetNoteProperty) \
+    X(SetJiGroups) X(SetNotesWritten) X(SetNoteCurve) X(SetNoteCurves) X(SetClipMode) \
+    X(AddAutomationLane) X(RemoveAutomationLane) X(AddBreakpoints) X(RemoveBreakpoints) X(UpdateBreakpoints) \
+    X(SetTempoMap) X(SetTimeSignatures) X(SetLoop) X(AddLocator) X(RemoveLocator) X(UpdateLocator) X(AddGroove) \
+    X(RemoveGroove) X(SetGroove) X(SetTrackGroove) \
+    X(AddTuning) X(RemoveTuning) X(RenameTuning) X(SetTuningColour) X(SetTuningDef) X(SetTuningParam) \
+    X(SetDefaultTuning) \
+    X(SetMtsEspSource) X(SetLockEnvelopes) X(SetLoopOversample) \
+    X(AddDevice) X(RemoveDevice) X(MoveDevice) X(SetDeviceActive) X(SetDeviceParam) X(SetDeviceSetting) \
+    X(RenameDevice) X(SetEditorSize) \
+    X(SetPluginParamConfigured) \
+    X(SetDeviceGroup) X(SetParamCurve) X(SetGroupPanel) X(AddWire) X(RemoveWire) X(SetWireAmount) X(SetWirePolarity) \
+    X(SetWireLaw) X(SetWireReducer) X(SetWireSignal) X(SetWireTap) X(SetWireRoute) \
+    X(AddMetaInstance) X(RemoveMetaInstance) X(RenameMetaInstance) X(SetMetaParam) X(SetMetaSetting) X(SetMetaData) \
+    X(SetMetaLanes)
 
+#define PQ_DOC_COMMAND_ALTERNATIVE(T) T,
+using CommandVariant = std::variant<PQ_DOC_COMMANDS(PQ_DOC_COMMAND_ALTERNATIVE) Batch>;
+#undef PQ_DOC_COMMAND_ALTERNATIVE
+
+template <class T, class V>
+inline constexpr bool kIsAlternative = false;
+template <class T, class... A>
+inline constexpr bool kIsAlternative<T, std::variant<A...>> = (std::is_same_v<T, A> || ...);
+
+// The special members and the converting constructor are defined in commands.cpp (BS.1). Keep them out of line: left
+// implicit, every file that touches a Command generated the copy / move / destroy code of all ~115 alternatives itself
+// (a 49 MB object and > 100 CPU-seconds for a 270-line file).
 struct Command {
   CommandVariant v;
 
-  Command() = default;
+  Command();
+  Command(const Command& o);
+  Command(Command&& o) noexcept;
+  Command& operator=(const Command& o);
+  Command& operator=(Command&& o) noexcept;
+  ~Command();
   template <class T>
-    requires std::is_constructible_v<CommandVariant, T&&> && (!std::is_same_v<std::remove_cvref_t<T>, Command>)
-  Command(T&& c) : v(std::forward<T>(c)) {}  // NOLINT: implicit by design (dispatch(MoveNote{…}))
+    requires kIsAlternative<T, CommandVariant>
+  Command(T c);  // NOLINT: implicit by design (dispatch(MoveNote{…}))
 };
 
 // Human-readable label for the undo panel ("Move Note", "Set Volume", a Batch's own label).
