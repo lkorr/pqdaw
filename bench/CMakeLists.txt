@@ -10,7 +10,9 @@ pq_target_defaults(pq_bench_support)
 # T1.11-fix1: the preset the benches were built with, from the compile flags (NDEBUG alone cannot tell ship from
 # release), for the CSV and tools/bench/append_results.py: ship = Release + /GL (LTCG), check = Release with
 # asserts (no /DNDEBUG), release = Release, dev = else.
-if(CMAKE_BUILD_TYPE STREQUAL "Release" AND CMAKE_CXX_FLAGS_RELEASE MATCHES "/GL")
+if(PQ_FAST)
+  set(PQ_BENCH_PRESET fast)
+elseif(CMAKE_BUILD_TYPE STREQUAL "Release" AND CMAKE_CXX_FLAGS_RELEASE MATCHES "/GL")
   set(PQ_BENCH_PRESET ship)
 elseif(CMAKE_BUILD_TYPE STREQUAL "Release" AND NOT CMAKE_CXX_FLAGS_RELEASE MATCHES "NDEBUG")
   set(PQ_BENCH_PRESET check)

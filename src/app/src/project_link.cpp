@@ -1279,10 +1279,6 @@ doc::ParamRange ProjectLink::laneRange(const doc::Project& p, const doc::Automat
   const doc::Device* d = doc::findDevice(p, doc::DeviceId{lane.param.owner}).device;
   if (d == nullptr) return doc::paramRange(lane.param);
   return {0.0, 1.0};  // GU.1: a device param's lane holds knob positions
-  if (const doc::DeviceInfo* info = devices_->infoOf(*d))
-    if (const doc::DeviceParamInfo* pi = info->param(lane.paramName); pi != nullptr && pi->hasRange)
-      return {std::min(pi->min, pi->max), std::max(pi->min, pi->max)};
-  return doc::paramRange(lane.param);
 }
 
 void ProjectLink::publishAutomation(const doc::Project& p) {
