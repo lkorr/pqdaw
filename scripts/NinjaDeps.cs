@@ -39,7 +39,9 @@ public static class NinjaDeps {
   static string Norm(string p) { return p.Replace('/', '\\').TrimEnd('\\'); }
 
   // checkoutRoots: every known pqdaw checkout (git worktree list), this one included. Worktrees that no longer
-  // exist are recognised by their <main>\.claude\worktrees\<name> shape.
+  // exist are recognised by their <main>\.claude\worktrees\<name> shape, or as a sibling <main>-<name> of the main
+  // checkout (BS.5: pqdaw-w1, pqdaw-bs …; once removed they leave the list, their cache entries stay: every hit then
+  // recorded headers that do not exist, and Ninja recompiled those objects in every build).
   public static NinjaDepsResult Fix(string buildDir, string myRoot, string[] checkoutRoots, bool write) {
     var r = new NinjaDepsResult();
     string logPath = Path.Combine(buildDir, ".ninja_deps");
@@ -80,6 +82,10 @@ public static class NinjaDeps {
     var roots = new List<string>();
     foreach (var c in checkoutRoots) if (!string.IsNullOrWhiteSpace(c)) roots.Add(Norm(Path.GetFullPath(c)));
     var removedWorktree = new Regex(@"^(.*\\\.claude\\worktrees\\[^\\]+)\\", RegexOptions.IgnoreCase);
+    string mainRoot = mine;  // the main checkout: the shortest root beside this one that the names extend
+    foreach (var root in roots)
+      if (root.Length < mainRoot.Length && mainRoot.StartsWith(root + "-", StringComparison.OrdinalIgnoreCase)) mainRoot = root;
+    var sibling = new Regex("^(" + Regex.Escape(mainRoot) + @"-[^\\]+)\\", RegexOptions.IgnoreCase);
     string bdir = Norm(Path.GetFullPath(buildDir));
 
     // Per path: its replacement (null: not foreign), or "" when it is foreign without a counterpart here.
@@ -92,8 +98,10 @@ public static class NinjaDeps {
       string best = null;
       foreach (var root in roots)
         if (abs.StartsWith(root + "\\", StringComparison.OrdinalIgnoreCase) && (best == null || root.Length > best.Length)) best = root;
-      Match m = removedWorktree.Match(abs);
-      if (m.Success && (best == null || m.Groups[1].Value.Length > best.Length)) best = m.Groups[1].Value;
+      foreach (var shape in new[] { sibling, removedWorktree }) {
+        Match m = shape.Match(abs);
+        if (m.Success && (best == null || m.Groups[1].Value.Length > best.Length)) best = m.Groups[1].Value;
+      }
       if (best == null || string.Equals(best, mine, StringComparison.OrdinalIgnoreCase)) continue;
       r.ForeignRoots.Add(best);
       string here = mine + abs.Substring(best.Length);
