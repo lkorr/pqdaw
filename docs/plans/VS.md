@@ -164,6 +164,9 @@ first whenever only one worker fits the machine; two at most.
 - Other sessions' branches first: VS.1's engine part on top of BR22.M (`project_link`, `project_compile`); VS.2 on top of AQ.6
   (`stereo_faces`, dsp `stereo.h` / `.cpp`). AQ.3 (`turnWait`): a face that asks for a frame and draws nothing is served once
   per refresh, so a scrolling display draws on every frame it asks for.
+- When the Visualizer listens: while its window is open and a view of it is ON SCREEN, moving or not (never "painted lately": a
+  stopped window is not painted, and Play would then begin with the taps unwatched and lose the first sound). One function decides;
+  once AQ.9 is on main it asks `UiTree::shownPart` (empty while hidden or the app is minimised, `setPresented(false)`).
 
 ## Verification
 VS.0, VS.1, VS.6, VS.8: DSP / engine row (`-Affected -Slow`, ship bench once). VS.2 – VS.5, VS.7, VS.9: `pq_tests_views` / `pq_tests_document` for
