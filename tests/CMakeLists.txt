@@ -731,6 +731,7 @@ pq_add_test(pq_tests_document PERF  # FD.8: a chip's op + dispatch at 16 lanes (
     document/test_serialize.cpp
     document/test_serialize_errors.cpp
     document/test_project_io.cpp
+    document/test_load_refusals.cpp  # AQ.4: a project that saves also loads; LoadOptions::repairs
     document/test_edit_ops.cpp
     document/test_edit_transform.cpp  # TF.1: the note transformations (each op, seeds, tuning steps, JI members)
     document/test_als_import.cpp  # AL.1: Ableton Live Sets (parse plain / gzip'd, import replacing / appended, the report); AL.3: Simpler / Sampler, Drum Rack, racks + macros, PhaserNew, Delay, VST3, device automation

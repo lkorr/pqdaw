@@ -14,6 +14,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -34,6 +36,14 @@ struct PathSeg {
   PathSeg(const PathSeg* p, size_t i) : parent(p), index(i), element(true) {}
 };
 std::string renderPath(const PathSeg& at);
+// A path that outlives the decoder's stack: from the root, one step per segment (AQ.4: what the repair cuts).
+struct PathStep {
+  std::string key;
+  size_t index = 0;
+  bool element = false;
+  friend bool operator==(const PathStep&, const PathStep&) = default;
+};
+using Path = std::vector<PathStep>;
 
 // What a decoder or encoder throws. pos = byte offset in the text (npos = unknown).
 struct JsonFail {
@@ -41,6 +51,7 @@ struct JsonFail {
   std::string path;
   std::string message;
   size_t pos = std::string_view::npos;
+  Path steps;  // `path` in steps (empty: about the whole file)
 };
 [[noreturn]] void fail(const PathSeg& at, std::string message, ErrorCode code = ErrorCode::InvalidArgument,
                        size_t pos = std::string_view::npos);
@@ -108,7 +119,8 @@ public:
   void key(std::string_view k);
 
   // Values (in an array they are separated automatically; in an object call key() first).
-  void string(const PathSeg& at, std::string_view v);  // throws for invalid UTF-8
+  // Never fails (AQ.4): a byte that is no UTF-8 is written as U+FFFD, so that a name cannot stop a save.
+  void string(const PathSeg& at, std::string_view v);
   void integer(int64_t v);
   void number(const PathSeg& at, double v);  // shortest round trip, always with '.' or exponent; throws if not finite
   void number(const PathSeg& at, float v);
@@ -130,5 +142,15 @@ private:
 };
 
 bool validUtf8(std::string_view s) noexcept;
+
+// AQ.4: where the member or array element `path` names stands in `text` (JSON that parses): with its key and one of the
+// commas beside it, so that the text without [begin, end) is JSON without it. nullopt: there is no such item.
+struct TextRange {
+  size_t begin = 0;
+  size_t end = 0;
+};
+std::optional<TextRange> itemRange(std::string_view text, std::span<const PathStep> path);
+// The keys of the object `path` names, in the file's order (empty: no such object).
+std::vector<std::string> memberKeys(std::string_view text, std::span<const PathStep> path);
 
 }  // namespace pq::doc::json

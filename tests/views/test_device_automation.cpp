@@ -354,6 +354,23 @@ TEST_CASE("knob curves (views): a knob's Knob Curve submenu switches its curve, 
                                 doc::ops::kOffPath))
           .devices[0];
   CHECK(knobCurveMenu(u.ctx, valueBlock, std::string(doc::kValueParam)).has_value());
+  // AQ.4: a plugin's knob and a note device's have none (the command refuses a curve there; the menu offered one, and the
+  // project it was saved in did not open again).
+  doc::PluginRef ref;
+  ref.format = "vst3";
+  ref.uid = "0123456789ABCDEF0123456789ABCDEF";
+  ref.name = "Gain";
+  ref.path = "C:/VST3/Gain.vst3";
+  ref.mainIn = ref.mainOut = 2;
+  doc::PluginParamRef gain;
+  gain.id = 1;
+  gain.name = "Gain";
+  ref.params.push_back(gain);
+  const doc::DeviceId plugin = u.run(doc::ops::addPluginDevice(*u.ctx.doc(), u.ctx.store().ids(), u.bass, ref, false)).devices.at(0);
+  CHECK_FALSE(knobCurveMenu(u.ctx, plugin, "p1").has_value());
+  const doc::DeviceId arp =
+      u.run(doc::ops::addDevice(*u.ctx.doc(), u.ctx.store().ids(), u.bass, "note:arpeggiator", doc::DeviceKind::AudioEffect)).devices.at(0);
+  CHECK_FALSE(knobCurveMenu(u.ctx, arp, "rate").has_value());
 }
 
 TEST_CASE("render: device-knob-curves matches the golden image") {

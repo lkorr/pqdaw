@@ -116,6 +116,11 @@ Status checkListDevice(ListKind kind, const Device& device, const DeviceIndex& i
 // TMM.13-fix1 L7: a chain link (Wire::chain, a grouped series' link) joins, on one track, a group's In terminal, its
 // members and its Out terminal, of one group that is in the series (not free). "" = fine (or not a chain link).
 std::string chainLinkProblem(const Project& p, const Wire& w);
+// The same with its ends already found (a missing one: device == nullptr), for callers that look at many links.
+std::string chainLinkProblem(const Wire& w, const DeviceLoc& from, const DeviceLoc& to);
+// AQ.4: `w` as an edit re-makes it with a new end or in another group: a chain link stays one only where it still joins
+// one group's terminals and members of `p`; elsewhere it is an ordinary cable.
+Wire asPlaced(const Project& p, Wire w);
 // A device param / setting name (non-empty) and value (finite, when set).
 Status checkDeviceValue(const std::string& name, const std::optional<double>& value);
 // TX.knob-curves: Device::curves sorted, unique, never Default.

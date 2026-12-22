@@ -20,6 +20,11 @@
 // innermost open container. Lists the model keeps sorted (clips, breakpoints, locators, sends) must be sorted in
 // the file; notes may be in any order.
 //
+// One bad item does not cost the user the project (AQ.4). The strict reader stays the only judge, and tests, tools and
+// library files use it as it is; the app opens with LoadOptions::repairs: what it refuses is left out, the smallest
+// piece that makes the rest read, each named for the user. What a save wrote is read back strictly at once
+// (checkSavedProject), so a rule the commands do not keep shows then, not when the project is opened again.
+//
 // Performance: the writer streams straight into one string and the reader is a specialised pull parser that
 // decodes into the model without an intermediate DOM: 100k notes save in ~42–50 ms and load in ~54–65 ms, where
 // nlohmann/json alone needs ~114 ms (SAX, no-op handler) or 239–373 ms (DOM) to parse the same 14 MB file
@@ -34,7 +39,7 @@
 #include <span>
 #include <string>
 #include <string_view>
-
+#include <vector>
 
 #include "pq/core/result.h"
 #include "pq/document/model.h"
@@ -121,6 +126,10 @@ inline constexpr std::string_view kProjectFileName = "project.pqd";
 
 struct LoadOptions {
   std::string_view fileName;  // labels errors (Error::location.file)
+  // AQ.4: not null: repair what the reader refuses, and say here what was left out, one line each (untouched when the
+  // file reads as it is). Refused as without it: a text that is no JSON, another schema, a fault no left-out piece
+  // cures (a track, a required list, a routing loop).
+  std::vector<std::string>* repairs = nullptr;
 };
 
 struct LoadedProject {
@@ -128,8 +137,9 @@ struct LoadedProject {
   ViewState view;
 };
 
-// Text level. serializeProject fails only for values JSON cannot hold (non-finite numbers, invalid UTF-8 in a
-// string), with the path of the value. parseProject validates everything the commands guarantee.
+// Text level. serializeProject fails only for values JSON cannot hold (non-finite numbers), with the path of the value;
+// a byte of a string that is no UTF-8 is written as U+FFFD (AQ.4: a name stops no save). parseProject validates
+// everything the commands guarantee.
 Result<std::string> serializeProject(const Project& p, const ViewState& view = {});
 Result<LoadedProject> parseProject(std::string_view text, const LoadOptions& options = {});
 
@@ -151,5 +161,13 @@ Result<LoadedProject> loadProject(std::string_view dirUtf8, const LoadOptions& o
 // cleared, ids continue after the loaded document's largest id) and install the view state.
 Status saveProject(std::string_view dirUtf8, const DocumentStore& store, const SaveOptions& options = {});
 Status openProject(std::string_view dirUtf8, DocumentStore& store, const LoadOptions& options = {});
+
+// AQ.4. Whether the project file in `dirUtf8` reads as it is (no repair): the error it is refused with, else Ok.
+Status checkSavedProject(std::string_view dirUtf8);
+// AQ.4. Keeps a copy of the project file beside it before a repaired project is saved over it:
+// "project.before-repair.pqd", else "-2", "-3" … (one that is the same already is taken). Returns its name.
+Result<std::string> keepUnrepaired(std::string_view dirUtf8);
+// The repairs in one line for the status bar: how many, and the first of them.
+std::string repairSummary(std::span<const std::string> repairs);
 
 }  // namespace pq::doc

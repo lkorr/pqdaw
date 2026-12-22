@@ -21,6 +21,7 @@
 #include "pq/document/main_path.h"
 #include "pq/document/lower.h"
 #include "pq/document/racks.h"
+#include "pq/document/serialize.h"
 #include "pq/views/project_patch/project_patch.h"
 #include "pq/views/project_patch/project_patch_view.h"
 #include "pq/ui/controls.h"
@@ -491,6 +492,13 @@ TEST_CASE("rack view: Ctrl+R renames a device in its title bar; Ctrl+Shift+G ung
   CHECK(u.path() == std::vector<doc::DeviceId>{u.inst, u.util, u.sat, leaf});
   REQUIRE(v.selection().size() == 2);
   CHECK(v.selection()[0] == u.sat);
+  {  // AQ.4: and the project loads again (the link between the two kept its chain flag: the loader refused the file)
+    auto text = doc::serializeProject(*u.ctx.doc(), u.ctx.store().view());
+    REQUIRE(text.ok());
+    auto back = doc::parseProject(*text);
+    REQUIRE_MESSAGE(back.ok(), (back.ok() ? std::string() : back.error().message));
+    CHECK(*back->project == *u.ctx.doc());
+  }
   REQUIRE(u.ctx.undo());
   CHECK(doc::findDevice(*u.ctx.doc(), u.rack).device);
 }

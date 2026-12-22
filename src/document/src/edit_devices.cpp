@@ -505,6 +505,7 @@ EditResult setParamCurve(const Project& p, const DeviceLibrary& lib, DeviceId de
   if (param.empty()) return invalid("no param");
   // AP.2 (QUESTIONS Q?-AP.2-b): a note device's stage reads its knobs on their declared line.
   if (isNoteDevice(*l.device) && curve) return invalid("a note device's knobs keep their declared curves");
+  if (isPluginDevice(*l.device) && curve) return invalid("a plugin's knobs have no curves of their own");  // AQ.4
   const graph::ParamDecl* decl = declOf(lib, *l.device, param);
   if (decl == nullptr) return notFound("the device has no param '" + param + "'");
   if (curve && !dsp::validCurve(*curve)) return invalid("not a valid curve");

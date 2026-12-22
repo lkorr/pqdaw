@@ -74,7 +74,15 @@ Result<BlockSet> copyBlocks(const Project& p, std::span<const DeviceId> devices)
     }
   for (const Wire& w : wiresOf(p)) {
     if (w.fromNoteSource() || w.toMixer()) continue;  // (a track's own ends: not part of a block set)
-    if (inside.count(w.from.value) != 0 && inside.count(w.to.value) != 0) out.wires.push_back(w);
+    if (inside.count(w.from.value) == 0 || inside.count(w.to.value) == 0) continue;
+    out.wires.push_back(w);
+    if (w.chain) {  // AQ.4: a link between two members of a group that is not in the set is an ordinary cable of the set
+      const auto terminal = [](const Device& d, std::string_view port, std::string_view own) { return isGroupDevice(d) && port == own; };
+      const Device& a = *track->devices[static_cast<size_t>(track->deviceIndex(w.from))];
+      const Device& b = *track->devices[static_cast<size_t>(track->deviceIndex(w.to))];
+      if (!terminal(a, w.port, kGroupInPort) && !terminal(b, w.param, kGroupOutPort) && picked.count(a.group.value) == 0)
+        out.wires.back().chain = false;
+    }
   }
   return out;
 }

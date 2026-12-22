@@ -116,6 +116,8 @@ public:
   const std::filesystem::path& dir() const noexcept { return dir_; }
   uint64_t writes() const;      // successful writes so far
   std::string lastError() const;  // the last failed job's message ("" when the last job succeeded)
+  // AQ.4: the last write is there but its file does not read as it is (doc::checkSavedProject): the reader's message.
+  std::string lastUnreadable() const;
 
 private:
   enum class JobKind : uint8_t { Write, Discard, Close };
@@ -147,6 +149,7 @@ private:
   double lastChange_ = 0;   // when the last tick saw `seen_` change
   double dirtySince_ = -1;  // when the document first differed from `written_` (< 0: it does not)
   uint64_t errorsShown_ = 0;
+  uint64_t unreadableShown_ = 0;
   bool inFlight_ = false;      // L1: write `submitted_` was submitted and its outcome not seen yet
   uint64_t submitted_ = 0;
   double retryAt_ = -1;        // L1: a failed write is retried at the earliest then
@@ -159,9 +162,11 @@ private:
   bool stop_ = false;
   uint64_t writes_ = 0;
   std::atomic<uint64_t> errors_{0};  // failed jobs (tick reads it without the lock)
+  std::atomic<uint64_t> unreadables_{0};  // AQ.4: how often lastUnreadable_ became another message
   std::atomic<uint64_t> outcome_{0};  // L1: the last write's seq << 1 | succeeded (tick reads it without the lock)
   std::atomic<uint64_t> recoveryWritten_{0};  // H1: the `recovery` of the last successful write
   std::string lastError_;
+  std::string lastUnreadable_;
   std::thread thread_;
 };
 

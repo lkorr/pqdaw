@@ -979,7 +979,7 @@ EditResult ungroupDevices(const Project& p, IdSource& ids, DeviceId rack) {
       j.port = std::string(kMainPort);
       PQ_DOC_TRY(join(j));
     }
-    // (the links between the devices stay as they were inside the chain)
+    // (the links between the devices stay; out of the group they are ordinary cables: apply.cpp finishChainLinks)
   }
   e.devices = devs;
   e.tracks.push_back(r->track->id);

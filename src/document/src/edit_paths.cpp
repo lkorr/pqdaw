@@ -422,7 +422,7 @@ Status applyRewire(Steps& k, const Rewire& r) {
   for (const WireId w : r.remove)
     if (findWire(k.doc(), w) != nullptr) PQ_DOC_TRY(k.add(RemoveWire{w}));
   for (const Wire& w : r.add)
-    if (!hasEnds(k.doc(), w)) PQ_DOC_TRY(k.add(AddWire{w}));
+    if (!hasEnds(k.doc(), w)) PQ_DOC_TRY(k.add(AddWire{detail::asPlaced(k.doc(), w)}));  // AQ.4: a link of the group it left is none here
   return ok();
 }
 
@@ -678,7 +678,7 @@ EditResult setDevicesGroup(const Project& p, IdSource& ids, const DeviceLibrary*
     for (const DeviceId d : e.devices) PQ_DOC_TRY(moveToGroup(k, ids, lib, d, group));
     for (const Wire& w : inner)
       if (findDevice(k.doc(), w.from).device != nullptr && findDevice(k.doc(), w.to).device != nullptr && !hasEnds(k.doc(), w))
-        PQ_DOC_TRY(k.add(AddWire{again(ids, w)}));
+        PQ_DOC_TRY(k.add(AddWire{detail::asPlaced(k.doc(), again(ids, w))}));
   }
   batchOf(e).commands = std::move(k.commands);
   return e;

@@ -1253,7 +1253,9 @@ DevicePtr makeGroup(DeviceId id);              // TX.groups: an empty group devi
 // links (lower.h "Modulation wires"): a feedback loop through a grouped series keeps its automatic 1-sample delay on the
 // wire that had it; into one input, chain links are summed first (as the path's signal is), then the other wires in id
 // order. Ctrl+Shift+G removes exactly the chain links of its group. Nothing else differs (the views draw them as any
-// wire; a wire the user draws is never one).
+// wire; a wire the user draws is never one). The project file holds a chain link only where it joins one group's In
+// terminal, members and Out terminal (chainLinkProblem); one whose end leaves the group in an edit is an ordinary cable
+// from then on (AQ.4: apply.cpp finishChainLinks, for every command alike).
 //
 // TX.all-free (SPEC §15 2026-11-03 "everything is free; the chain is just cables"; main_path.h): EVERY connection of a
 // track's circuit is a wire, the series included. Two more ends:
@@ -1585,8 +1587,9 @@ ControlMapping controlMappingFor(DeviceId device, std::string_view param, std::s
 // MM.1: any param's (`param`: a device param's name, else ignored).
 ControlMapping controlMappingFor(const ParamRef& target, std::string_view param, std::string port, uint8_t channel,
                                  ControlSourceKind source, uint8_t number);
-// MM.1: whether what `r` names exists in `p` (its device, track and send, wire, tuning of a kind the param applies
-// to, groove with a section); a mapping onto one that does not is refused, and leaves when it goes.
+// MM.1: whether what `r` names exists in `p` (its device, track, wire, tuning of a kind the param applies to, groove); a
+// mapping onto one that does not is refused, and leaves when it goes. AQ.4: a send exists from its track to every return
+// it can feed, also at -inf, where the document stores none; a groove's param exists with its groove, sections or not.
 bool paramTargetExists(const Project& p, const ParamRef& r) noexcept;
 // "CC 21", "Pitch Bend", "Pressure", "Note C3 (60)"; with the channel when one is set ("CC 21 · ch 2").
 std::string controlSourceLabel(const ControlMapping& m);
