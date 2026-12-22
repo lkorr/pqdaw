@@ -3477,3 +3477,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: check on the rebased branch (e898a03e3): pq_tests_views, _ui default + slow, _app default, _document slow pass; _document default 585/585 alone (its 20 ms limit missed under load). Each item's tests fail on the old code where it could be tried. 2 new goldens, none re-recorded.
 - Perf: nothing per frame or on the audio thread.
 - Notes: not checked live. pq_tests_audio, _playback not run (no sound code changed).
+
+## 2026-12-22 · BR22.K + BR22.F · task/BR22.F-displays, merged without its last commit (891f993f2, thread priorities)
+- Did: K: failures of MIDI ports are logged statuses, never exceptions. F: spectra interpolate between hops; cabled values hold while the engine sleeps; Mix is before the displays; a visible moving display keeps the engine awake (off screen: free; still picture: 10 s); one plugin editor mouse move per frame.
+- Verified on the merge with e67b76617, check: -Affected default tier: all but pqdaw_idle_shell_patch; slow tier of core, engine, app, views pass, playback_slow 27/28. Both failures also occur without this branch: the idle check's audio stream is 0.45-0.56 % (limit 0.5 %) in three builds, two of them without it, on a busy PC; the fuzz click fails in an older build too (1 of 6 runs, here 2 of 6): BR22.N.
+- Perf: EQ in the app: repeated frames 8-13 % -> 0 %. About one relaxed load per watched tap and block (not benchmarked).
+- Notes: not checked by eye; ST4b not tried; frame drops under load not solved (22-33-16, 22-52-29 stay open); 22-19-18 waits for AQ.3.

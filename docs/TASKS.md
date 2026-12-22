@@ -1390,7 +1390,7 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [x] **BR22.B 👁 Circuit layout: Mix strip on user groups, Ctrl+G packs, track input jack, sharp panels, room before the mixer, left bound, follower cable** (tickets 22-04-16, 22-26-09, 22-57-31, 22-59-10, 23-26-11, 23-32-36)
 - [x] **BR22.C Parallel instruments through the live GUI, note Hz onto Delay Time + depth control always visible, Math inner names** (tickets 22-14-19, 23-00-23, 23-03-38)
 - [x] **BR22.E Phasey voices, Wavetable drive, mono random LFOs, Spread 1–16, pitch zoom** (tickets 22-47-37, 22-49-09, 23-09-57, 23-13-22, 23-24-30)
-- [ ] **BR22.F 👁 Displays: EQ spectrum lag, z-plane at rest, Imager Mix, idle visuals, frame drops under load, plugin knob drags** (tickets 21-30-26, 21-33-32, 21-41-29, 22-19-18, 22-33-16, 22-52-29)
+- [x] **BR22.F 👁 Displays: EQ spectrum lag, z-plane at rest, Imager Mix, idle visuals, frame drops under load, plugin knob drags** (tickets 21-30-26, 21-33-32, 21-41-29, 22-19-18, 22-33-16, 22-52-29)
 - [ ] **BR22.D CPU: the ticket patches** (tickets 21-47-30, 22-52-29, 12-08_20-53-17, 12-16_16-37-20, 12-17_23-52-58)
 - [x] **BR22.G Intermittent SIGSEGV in the SW.B3 engine fuzz (project 2026-12-21_08-08-20, ~1 in 100 runs, older than BR22); a cable dropped on the Stereo Imager's Scale does not drive it (MD.4 slow test)** (Q?-BR22.E-c)
 - [x] **BR22.H 👁 Make a song in the live app through the UI only; fix the visual bugs and friction found, measure CPU / memory at each step** (user, 2026-12-22)
@@ -1400,9 +1400,11 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 ## GU2 · Groove window (plan docs/plans/GU2.md)
 - [x] **GU2.1 👁 Highlight a section, press Groove: a window with the curve, the circle, the controls and an over-time curve; per-track copies; coloured marks on the rows / ruler; the strip, the header chip and the Master switch go**
 - [x] **GU3 👁 Groove mode (plan docs/plans/GU3.md): G shows lines on the rows and the window; every groove of the selection has its row; colour = settings; copy and paste of grooves**
-- [ ] **BR22.K Crash of 2026-12-20 21:03 (dump pqdaw.exe.30748): an uncaught C++ exception on the main thread, RtMidi `midiInUnprepareHeader` on the stack: closing a MIDI input must not end the app**
+- [x] **BR22.K Crash of 2026-12-20 21:03 (dump pqdaw.exe.30748): an uncaught C++ exception on the main thread, RtMidi `midiInUnprepareHeader` on the stack: closing a MIDI input must not end the app**
 - [x] **BR22.L 👁 Groove circle: the note markers on the circle drag (ticket 2026-12-22_07-44-57). Left from the song: Tab "eq" / "delay" + Enter picks the module, not the atom; an invalid Math equation is kept when the field loses focus; the control bar fits at 960 px; opening the circuit does not mark the project modified; a project opens zoomed to its content; roll zoom keys and Shift+Up keep the notes in view; module inner parts out of the automation menu**
 - [ ] **BR22.M Audit findings, sound and data loss first: undo of an added plugin instrument, gaps on a re-route, a take lost to Esc, groove applied twice, plugin tails and editor clicks, Resampling with plugins, OS on sample devices** (audit list, docs/reviews/AQ.md)
+- [ ] **BR22.N A click when a JIT image replaces a quick-tier one** (SW.B3 fuzz, tiered, PQ_FUZZ_ONLY=2026-12-21_00-39-42: about 1 run in 4, step 0.047-0.056 around 0.003; older than BR22.F; first find out whether it is a note onset in the window or a real click)
+- [ ] **BR22.O Thread priorities of the UI, pacer and analysis threads** (891f993f2 on task/BR22.F-displays: merge only after AQ.3, and only if the frame drops of 12-21_22-52-29 remain)
 
 ## AF · Auto-flatten heavy tracks in the background (plan docs/plans/AF.md; user, 2026-12-22)
 - [ ] **AF.0 Freeze: feedback-loop oversampling in renders, no gap at loop wraps, no unread clip renders, costs per frame**
