@@ -10,15 +10,18 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <numbers>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "pq/media/decoder.h"
 #include "pq/media/tempo_detect.h"
+#include "pq/media/waveform.h"
 #include "pq/media/wav_file.h"
 
 namespace {
@@ -291,4 +294,39 @@ TEST_CASE("tempo: the decoder path equals the in-memory one; cached on disk (sec
   pq::media::tempoCache().clear();
   pq::media::transientCache().clear();
   fs::remove_all(dir, ec);
+}
+
+// BR22.M (audit app-io-4): a folder name outside the ANSI code page (path::string() throws there) ended the app.
+TEST_CASE("BR22.M tempo and transients: a project folder named outside Windows-1252, nothing cached yet") {
+  const Loop l = makeLoop(5, kLabels[5]);
+  const fs::path dir = fs::temp_directory_path() / fs::path(u8"pq_Ωμέγα_♯");
+  std::error_code ec;
+  fs::remove_all(dir, ec);
+  fs::create_directories(dir);
+  const fs::path wav = dir / "loop.wav";
+  REQUIRE(pq::media::writeWav(wav, l.ch, l.rate).ok());
+  pq::media::tempoCache().clear();
+  pq::media::transientCache().clear();
+  pq::media::TransientRequest r;
+  r.path = wav;
+  r.contentHash = 0x5150ABCEull;
+  r.frames = static_cast<int64_t>(l.ch[0].size());
+  r.cacheDir = dir / "cache" / "analysis";
+  CHECK_NOTHROW(CHECK_FALSE(pq::media::loadTransients(pq::media::transientCacheFile(r.cacheDir, r.contentHash, r.frames)).ok()));
+  CHECK_NOTHROW(CHECK(pq::media::loadOrDetectTransients(r).ok()));
+  CHECK_NOTHROW(CHECK(pq::media::loadOrDetectTempo(r).ok()));
+  CHECK_NOTHROW((void)pq::media::loadOrBuildOverview(pq::media::OverviewRequest{.path = dir / "none.wav", .cacheDir = r.cacheDir}));
+  pq::media::tempoCache().clear();
+  pq::media::transientCache().clear();
+  fs::remove_all(dir, ec);
+}
+
+// A job that throws ends itself, not the worker's thread (and with it the app).
+TEST_CASE("BR22.M analysis worker: a job that throws does not end the app") {
+  pq::media::AnalysisWorker w;
+  std::atomic<int> ran{0};
+  w.post([] { throw std::runtime_error("job"); });
+  w.post([&] { ++ran; });
+  w.waitIdle();
+  CHECK(ran == 1);
 }

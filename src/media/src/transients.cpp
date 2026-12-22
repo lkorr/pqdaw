@@ -11,6 +11,7 @@
 #include <numbers>
 #include <string>
 
+#include "file_io.h"
 #include "pq/media/decoder.h"
 
 namespace pq::media {
@@ -286,7 +287,7 @@ Status saveTransients(const Transients& t, const fs::path& file) {
   part += "." + std::to_string(GetCurrentProcessId()) + "." + std::to_string(GetCurrentThreadId()) + ".part";
   {
     std::ofstream o(part, std::ios::binary | std::ios::trunc);
-    if (!o) return Error{ErrorCode::Io, "transients: cannot write " + part.string(), {}};
+    if (!o) return Error{ErrorCode::Io, "transients: cannot write " + detail::pathUtf8(part), {}};
     const uint64_t count = t.onsets.size();
     o.write(reinterpret_cast<const char*>(&kMagic), 4);
     o.write(reinterpret_cast<const char*>(&kVersion), 4);
@@ -297,19 +298,19 @@ Status saveTransients(const Transients& t, const fs::path& file) {
     std::vector<float> st = t.strengths;
     st.resize(count, 0.0f);
     o.write(reinterpret_cast<const char*>(st.data()), static_cast<std::streamsize>(count * sizeof(float)));
-    if (!o) return Error{ErrorCode::Io, "transients: write failed " + part.string(), {}};
+    if (!o) return Error{ErrorCode::Io, "transients: write failed " + detail::pathUtf8(part), {}};
   }
   fs::rename(part, file, ec);
   if (ec) {
     fs::remove(part, ec);
-    return Error{ErrorCode::Io, "transients: cannot rename to " + file.string(), {}};
+    return Error{ErrorCode::Io, "transients: cannot rename to " + detail::pathUtf8(file), {}};
   }
   return Ok{};
 }
 
 Result<TransientsPtr> loadTransients(const fs::path& file) {
   std::ifstream in(file, std::ios::binary);
-  if (!in) return Error{ErrorCode::NotFound, "transients: no " + file.string(), {}};
+  if (!in) return Error{ErrorCode::NotFound, "transients: no " + detail::pathUtf8(file), {}};
   uint32_t magic = 0, version = 0;
   uint64_t count = 0;
   auto t = std::make_shared<Transients>();
@@ -319,14 +320,14 @@ Result<TransientsPtr> loadTransients(const fs::path& file) {
   in.read(reinterpret_cast<char*>(&t->frames), 8);
   in.read(reinterpret_cast<char*>(&count), 8);
   if (!in || magic != kMagic || version != kVersion || count > (uint64_t{1} << 28))
-    return Error{ErrorCode::InvalidArgument, "transients: bad file " + file.string(), {}};
+    return Error{ErrorCode::InvalidArgument, "transients: bad file " + detail::pathUtf8(file), {}};
   t->onsets.resize(static_cast<size_t>(count));
   in.read(reinterpret_cast<char*>(t->onsets.data()), static_cast<std::streamsize>(count * sizeof(double)));
   t->strengths.resize(static_cast<size_t>(count));
   in.read(reinterpret_cast<char*>(t->strengths.data()), static_cast<std::streamsize>(count * sizeof(float)));
-  if (!in) return Error{ErrorCode::InvalidArgument, "transients: truncated " + file.string(), {}};
+  if (!in) return Error{ErrorCode::InvalidArgument, "transients: truncated " + detail::pathUtf8(file), {}};
   for (size_t i = 1; i < t->onsets.size(); ++i)
-    if (!(t->onsets[i] > t->onsets[i - 1])) return Error{ErrorCode::InvalidArgument, "transients: unordered " + file.string(), {}};
+    if (!(t->onsets[i] > t->onsets[i - 1])) return Error{ErrorCode::InvalidArgument, "transients: unordered " + detail::pathUtf8(file), {}};
   return TransientsPtr(std::move(t));
 }
 

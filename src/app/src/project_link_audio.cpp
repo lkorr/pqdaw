@@ -210,6 +210,20 @@ void ProjectLink::requestMips(const media::SampleRef& s, uint32_t levels) {
   loadCv_.notify_all();
 }
 
+namespace {
+// BR22.M: what a load throws (a path no code page holds, no memory) is that file's error, not the end of the app.
+template <class F>
+auto loaderCall(F&& f) noexcept -> decltype(f()) {
+  try {
+    return f();
+  } catch (const std::exception& e) {
+    return Error{ErrorCode::Io, e.what(), {}};
+  } catch (...) {
+    return Error{ErrorCode::Io, "unknown error", {}};
+  }
+}
+}  // namespace
+
 void ProjectLink::loaderMain() {
   for (;;) {
     std::string path;
@@ -224,7 +238,7 @@ void ProjectLink::loaderMain() {
         media::SampleRef pinSample = std::move(pinQueue_.front().second);
         pinQueue_.pop_front();
         lock.unlock();
-        auto r = pool_->pin(pinSample);  // may decode the whole file (a streamed one) and builds the mips
+        auto r = loaderCall([&] { return pool_->pin(pinSample); });  // may decode the whole file (a streamed one) and builds the mips
         std::function<void(std::function<void()>)> post;
         {
           std::lock_guard l2(loadMutex_);
@@ -260,7 +274,7 @@ void ProjectLink::loaderMain() {
       const media::SampleView view = mipSample->view();
       if (!view.streamed()) tr.resident = &view;
       tr.cacheDir = takeAnalysisDir(tr.contentHash);
-      if (!media::loadOrDetectTransients(tr)) {  // a failure leaves the Beats clip on its 1/16 grid (not retried)
+      if (!loaderCall([&] { return media::loadOrDetectTransients(tr); })) {  // a failure leaves the Beats clip on its 1/16 grid (not retried)
         auto none = std::make_shared<media::Transients>();
         none->contentHash = tr.contentHash;
         none->frames = tr.frames;
@@ -281,7 +295,10 @@ void ProjectLink::loaderMain() {
       continue;
     }
     if (mipSample != nullptr) {  // no republish: the player reads PooledSample::mips() itself
-      (void)pool_->buildMips(*mipSample, mipLevels);
+      (void)loaderCall([&]() -> Status {
+        if (!pool_->buildMips(*mipSample, mipLevels)) return Error{ErrorCode::Io, "mips", {}};
+        return Ok{};
+      });
       mipSample.reset();
       {
         std::lock_guard lock(loadMutex_);
@@ -290,7 +307,7 @@ void ProjectLink::loaderMain() {
       loadCv_.notify_all();
       continue;
     }
-    auto r = pool_->load(pathFromUtf8(path));  // probe + decode (or head + stream source): may take a while
+    auto r = loaderCall([&] { return pool_->load(pathFromUtf8(path)); });  // probe + decode (or head + stream source): may take a while
     std::function<void(std::function<void()>)> post;
     {
       std::lock_guard lock(loadMutex_);
