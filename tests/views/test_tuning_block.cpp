@@ -694,6 +694,35 @@ TEST_CASE("tuning block: the track's own notes light its degrees, not another tr
   CHECK_FALSE(c->animating());
 }
 
+// AQ.3: an opened block follows the playhead for its circle. It asked for a frame in every frame, and nothing of it
+// changed in most, so the window's loop went round as fast as it could while the transport played.
+TEST_CASE("tuning block (AQ.3): playing with a block open, on screen or hidden, the window's loop goes round at the readout rate") {
+  Ui u;
+  u.ctx.play();
+  REQUIRE(u.ctx.playing());
+  u.frame("Keys");
+  (void)u.d.runLoop(0.5);
+  const TestDriver::Loop closed = u.d.runLoop(1.0);
+  u.view().setTuningOpen(u.track("Keys"), true);
+  u.frame("Keys");
+  u.d.step();
+  Face* f = u.tuningFace("Keys");
+  REQUIRE(f != nullptr);
+  REQUIRE(tuningFaceCircle(*f) != nullptr);
+  (void)u.d.runLoop(5.0);  // (opening the block moved its cables: they swing for a second or two)
+  const TestDriver::Loop open = u.d.runLoop(1.0);
+  u.view().setShown(false, false);
+  u.d.tree().layoutNow();
+  (void)u.d.runLoop(0.5);
+  const TestDriver::Loop hidden = u.d.runLoop(1.0);
+  MESSAGE("turns / frames per second: closed " << closed.turns << " / " << closed.frames << ", open " << open.turns << " / " << open.frames
+                                               << ", hidden " << hidden.turns << " / " << hidden.frames);
+  CHECK(open.turns <= closed.turns + 70);  // the readout grid: 60 Hz
+  CHECK(open.frames <= closed.frames + 2);
+  CHECK(hidden.turns <= closed.turns + 70);
+  CHECK(hidden.frames <= closed.frames + 2);
+}
+
 namespace {
 void golden(const char* name) {
   uint32_t w = 0, h = 0;
@@ -770,14 +799,12 @@ TEST_CASE("tuning block (BR.AO): right-click the hardness slider → Show Automa
                   doc::Breakpoint{4 * kTicksPerWhole, 640.0f, 0.0f, u.ctx.store().ids().breakpoint()}};
   REQUIRE(u.ctx.store().dispatch(doc::AddAutomationLane{keys, lane}).ok());
   u.ctx.play();  // (from the start marker, bar 1: the view hears the transport start)
-  u.d.step();
-  u.d.step();
+  u.d.advance(0.05);  // (the next readout tick, 60 Hz)
   REQUIRE(c->selection().has_value());
   CHECK(c->selection()->generatorCents == doctest::Approx(700.0).epsilon(1e-4));
   CHECK(c->selection()->perPeriodKey == tuning::MosKey{5, 2});
   u.port.setPlayheadTick(4 * kTicksPerWhole);
-  u.d.step();
-  u.d.step();
+  u.d.advance(0.05);
   REQUIRE(c->selection().has_value());
   CHECK(c->selection()->generatorCents == doctest::Approx(640.0).epsilon(1e-4));
   CHECK(c->selection()->perPeriodKey == tuning::MosKey{2, 5});  // through equalized: the sister

@@ -145,7 +145,7 @@ struct MidiNotes {
   std::vector<MidiNote> notes;  // by (tick, track, then file order)
   std::vector<MidiTempo> tempos;  // by tick; one per tick (the last in file order wins); empty: none in the file
   std::vector<MidiTimeSignature> signatures;  // as tempos
-  std::vector<std::string> trackNames;  // per track: its first Track Name meta ("" when none)
+  std::vector<std::string> trackNames;  // per track: its first Track Name meta ("" when none), as UTF-8 (AQ.4)
   std::vector<uint32_t> trackNotes;     // per track: its note count
   int64_t endTick = 0;                  // the longest track's end
   // What a note list cannot hold (MF.2's status line): control changes other than sustain / RPN / NRPN / data entry /

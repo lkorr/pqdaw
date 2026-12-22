@@ -10,7 +10,9 @@
 // direct scanout / an MPO plane), so it runs on a helper thread and wait() bounds it. Unlike PQ Meter's
 // free-running pump, the helper only flushes on request, so an idle UI (no frames) wakes no threads at all.
 
+#include <algorithm>
 #include <cstdint>
+#include <limits>
 #include <memory>
 
 namespace pq::ui {
@@ -72,6 +74,30 @@ constexpr double frameTime(FrameWait w, double lastFrame, double now, double dis
   if (w.kind != FrameWait::Kind::Sleep) return now;
   const double slot = lastFrame + displayPeriod;
   return now - slot > 0.5 * displayPeriod ? now : slot;
+}
+
+// AQ.3: how long the frame loop blocks before its next turn. A turn draws when something is damaged; else it only runs
+// what is due (widget timers, frame requests). A turn that drew has its pace: frameWait, and the pass waited for after
+// it. One that drew nothing had none, so a widget that asked for frame after frame although its picture stayed the same
+// (a poll by frame requests: an opened tuning block or the MOS wheel while the transport plays) sent the loop round as
+// fast as it could, up to a whole core. Hence: whatever asked for a frame is served one refresh period after a turn
+// that drew nothing. It is a bound on a wait for EVENTS, so input still starts a turn at once.
+struct TurnState {
+  bool drawDue = false;      // something is damaged
+  bool framesAsked = false;  // a widget wants the next frame (UiTree::needsFrame)
+  bool minimized = false;    // never draws: only an event or a timer starts a turn
+  double nextTimer = std::numeric_limits<double>::infinity();  // the earliest widget timer (UiTree::nextWakeTime)
+  double idleTurn = -1.0;    // when the last turn ran, if it drew nothing (negative: it drew)
+};
+// Seconds to wait for an event: 0 (the turn is due), or up to infinity (until one comes). `period`: the display's
+// refresh period (<= 0: unknown).
+constexpr double turnWait(double now, const TurnState& s, double period) noexcept {
+  double at = s.nextTimer;
+  if (!s.minimized) {
+    if (s.drawDue || (s.framesAsked && s.idleTurn < 0.0)) return 0.0;
+    if (s.framesAsked) at = std::min(at, s.idleTurn + (period > 0.0 ? period : 1.0 / 60.0));
+  }
+  return std::max(at - now, 0.0);
 }
 
 class FramePacer {

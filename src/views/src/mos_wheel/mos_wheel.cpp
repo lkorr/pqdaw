@@ -477,9 +477,12 @@ void MosWheelPopover::opened() {
   if (!notes_) notes_ = std::make_unique<CircleNotes>(ctx_, target_, *circle_, *this);
 }
 
-void MosWheelPopover::onFrame(double now) {
-  if (notes_) notes_->frame(now);
-  // BR21.F: an automated Generator moves the slider as it plays (frames run while the transport plays: CircleNotes).
+void MosWheelPopover::onTimer(uint32_t id) {
+  if (!notes_ || !notes_->onTimer(id, tree()->now())) {
+    FloatingWindow::onTimer(id);
+    return;
+  }
+  // BR21.F: an automated Generator moves the slider as it plays (polled while the transport plays: CircleNotes).
   if (!circle_->dragging() && !chart_->dragging() && automatedGenerator() != shownLaneGen_) showDraft();
 }
 

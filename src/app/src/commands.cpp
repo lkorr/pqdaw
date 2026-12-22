@@ -804,21 +804,28 @@ int interactive(WindowApp& app) {
     else
       std::fprintf(stderr, "pqdaw: GPU profiling unavailable: %s\n", s.error().message.c_str());
   }
+  double idleTurn = -1.0;  // AQ.3: when the last turn ran, if it drew nothing
   while (!app.quit) {
     // Idle = blocked in the OS wait: no frames, no timers, ≈0% CPU. A minimised window never draws, so
-    // pending damage or animation must not turn this into a spin either.
-    const bool uiBusy = app.ui && app.ui->needsFrame();  // widget animation frames pending
-    if ((!app.frameDue() && !uiBusy) || app.window->minimized()) {
+    // pending damage or animation must not turn this into a spin either; nor may a widget that asks for frames and
+    // draws nothing (AQ.3, turnWait).
+    TurnState turn;
+    turn.drawDue = app.frameDue();
+    turn.framesAsked = app.ui && app.ui->needsFrame();
+    turn.minimized = app.window->minimized();
+    if (app.ui) turn.nextTimer = app.ui->nextWakeTime();
+    turn.idleTurn = idleTurn;
+    const double period = app.displayPeriod > 0.0 ? app.displayPeriod : app.pacer.available() ? app.pacer.period() : 0.0;
+    if (const double left = turnWait(app.now(), turn, period); left > 0.0) {
       SDL_Event e;
-      // Sleep until the next event (theme-file changes arrive as one, dev) or the widget tree's next timer.
-      const double wake = app.ui ? app.ui->nextWakeTime() : std::numeric_limits<double>::infinity();
-      const double left = wake - app.now();
+      // Sleep until the next event (theme-file changes arrive as one, dev), the widget tree's next timer or the next
+      // frame it asked for.
       // PX.4: SDL's wait truncates what is left of its timeout to whole ms after its own pump, so a wait under ~1 ms
       // returns at once: the last millisecond before every timer (a readout tick, a face's clock) was ≈ 20 polls
       // (17 000 waits a second in a playing Device view). A timer due within kPreciseWait is slept for on the
       // pacer's high-resolution timer instead (events then wait for the pump below: at most that long).
       bool got = false;
-      if (!std::isfinite(wake)) got = SDL_WaitEvent(&e);
+      if (!std::isfinite(left)) got = SDL_WaitEvent(&e);
       else if (left < kPreciseWait) app.pacer.sleep(left);
       else got = SDL_WaitEventTimeout(&e, static_cast<Sint32>(std::min(std::ceil(left * 1000.0), 1e6)));
       if (got) app.handle(e);
@@ -826,8 +833,10 @@ int interactive(WindowApp& app) {
     pump(app);
     if (app.quit) break;
     app.pollTheme();
+    idleTurn = app.now();
     app.updateUi();
     if (app.frameDue() && !app.window->minimized()) {
+      idleTurn = -1.0;
       if (paceBeforeFrame(app) && app.quit) break;
       if (!app.drawFrame()) {
         std::fprintf(stderr, "pqdaw: frame failed: %s\n", app.error.c_str());

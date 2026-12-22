@@ -136,7 +136,7 @@
 // packet popped per unit — none while it fades —, a larger param block adopted when a popped image links past the
 // current one, the delay lines' history-copy shares), the GRAPH (serially in task order, or on the worker pool), a
 // serial POSTAMBLE (afterUnits, bus capture, bus values, the device output, stats). A slot's task also meters the
-// buses its unit produces. Tasks measure their cost every kMeasureEvery-th block (TSC, EWMA, written by the task into
+// buses its unit produces. Tasks measure their cost every kMeasureEvery-th block (TSC per frame, AF.0, EWMA, written by the task into
 // its owner: Unit::cost); every kRankEvery blocks the graph is ranked (critical path first), and a block runs on the
 // pool only while its measured work is at least ProjectConfig::parallelMinMicros and its critical path at most 60 % of
 // it (PX.3: on a device pool, also while its serial load nears the deadline: ProjectConfig::parallelLoadPercent), waking the threads it can use (total / critical path), and (MT.1b) while a trial on the pool measured the graph's
@@ -367,6 +367,9 @@ struct ProjectStats {
   uint64_t parallelLate = 0;
   uint64_t parallelBackoffs = 0;
   uint64_t parallelRetrials = 0;
+  // AF.0: the graph's measured task costs (its units, clips and events) per frame, whatever the blocks' lengths: TSC
+  // ticks, as of the last rank (0: none yet, or no pool to measure for).
+  double graphTicksPerFrame = 0.0;
 };
 
 inline constexpr uint32_t kNoUnit = 0xFFFFFFFFu;
@@ -584,9 +587,16 @@ private:
   void runTask(uint32_t task, uint32_t worker) noexcept;
   void gatherEvents() noexcept;                             // the events task
   void judgeTrial(uint64_t ticks, uint32_t frames) noexcept;  // MT.1b / MT.5: the graph's wall time of the block
-  // PX.3: `percent` of this block's real-time period in TSC ticks (0 off a deadline pool: no load condition). RT-safe.
-  uint64_t loadTicks(uint32_t percent) const noexcept {
-    return deadline_ ? static_cast<uint64_t>(ticksPerFrame_ * blockFrames_) * percent / 100 : 0u;
+  // AF.0: costs and wall times are TSC ticks per frame, in fixed point (1/256 tick): blocks of 64 and 256 frames and a
+  // device buffer's remainder are compared with each other.
+  static constexpr uint32_t kCostShift = 8;
+  // PX.3: `percent` of the real-time period as such a cost (0 off a deadline pool: no load condition). RT-safe.
+  uint64_t loadCost(uint32_t percent) const noexcept {
+    return deadline_ ? static_cast<uint64_t>(ticksPerFrame_ * (1u << kCostShift)) * percent / 100 : 0u;
+  }
+  // ProjectConfig::parallelMinMicros, a block's work, as such a cost at the usual block length. RT-safe.
+  uint64_t minCost() const noexcept {
+    return static_cast<uint64_t>(static_cast<double>(parallelMinTicks_) * (1u << kCostShift) / std::max(meanFrames_, 1.0f));
   }
   void meter(BusStore& b, uint32_t frames) noexcept;
   static void onTask(void* self, uint32_t task, uint32_t worker) noexcept {
@@ -680,6 +690,9 @@ private:
   bool gate_ = false;                               // the cost estimate's verdict (its hysteresis)
   bool deadline_ = false;                           // PX.3: the pool serves a device (the load condition applies)
   bool measureNow_ = false;                         // MT.5 (M5): a load jump: measure the next block's costs
+  bool measureDue_ = false;                         // AF.0: kMeasureEvery blocks since the last (or a short one since)
+  bool shortBlock_ = false;                         // AF.0: under half the usual length: neither measured nor judged
+  float meanFrames_ = 0.0f;                         // the usual block length (EWMA)
   bool measureFresh_ = false;                       // this block's measurement replaces the costs (no EWMA)
   ParallelGate trial_;                              // MT.1b / MT.5: the wall-time verdicts (pq/engine/parallel_gate.h)
   double ticksPerFrame_ = 0;                        // TSC ticks per frame at the sample rate (a block's budget)
@@ -689,7 +702,7 @@ private:
   uint64_t blockStamp_ = 0;                         // this block (a worker refreshes its context once per block)
   uint32_t blockFrames_ = 0;
   int64_t blockTime_ = 0;
-  uint64_t eventsCost_ = 0;                         // the events task's measured cost (TSC ticks, EWMA)
+  uint64_t eventsCost_ = 0;                         // the events task's measured cost (as Unit::cost)
   std::vector<uint64_t> clipCost_;                  // MT.6: per clip slot, its task's (numClipSlots)
   void gatherUnitEvents(Unit& U, const Slot& s) noexcept;  // MT.6 (slotEvents): one unit's, in its task
   uint64_t parallelMinTicks_ = 0;                   // ProjectConfig::parallelMinMicros in TSC ticks

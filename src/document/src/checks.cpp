@@ -886,9 +886,17 @@ Status checkWire(const Wire& w) {
 }
 
 std::string chainLinkProblem(const Project& p, const Wire& w) {
+  return w.chain ? chainLinkProblem(w, findDevice(p, w.from), findDevice(p, w.to)) : std::string();
+}
+
+Wire asPlaced(const Project& p, Wire w) {
+  if (w.chain && !chainLinkProblem(p, w).empty()) w.chain = false;
+  return w;
+}
+
+std::string chainLinkProblem(const Wire& w, const DeviceLoc& a, const DeviceLoc& b) {
   if (!w.chain) return {};
   if (w.fromNoteSource() || w.toMixer()) return "a chain link joins devices (a grouped series' link)";
-  const DeviceLoc a = findDevice(p, w.from), b = findDevice(p, w.to);
   if (a.device == nullptr || b.device == nullptr) return {};  // (a missing end is refused on its own)
   if (a.track != b.track) return "a chain link joins devices of one track (a grouped series)";
   // A group's end is one of its terminals (In: its output kGroupInPort; Out: its input kGroupOutPort), or — GU.2, a

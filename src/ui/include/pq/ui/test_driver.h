@@ -56,6 +56,13 @@ public:
   bool step();
   // Advances the clock by `seconds` in frame periods, calling step() at every tick.
   void advance(double seconds);
+  // AQ.3: the window's loop (src/app commands.cpp, interactive) for `seconds` without input, on a display of `period`:
+  // it blocks as pq/ui/frame_pacer.h turnWait says. What the tree makes the loop do by itself: how often it went round
+  // (a turn costs 20 us here, so one that never blocks counts 50 000 a second) and how often it drew.
+  struct Loop {
+    uint32_t turns = 0, frames = 0;
+  };
+  Loop runLoop(double seconds, double period = 1.0 / 60.0);
   uint64_t framesDrawn() const noexcept { return frames_; }
   const DrawList& drawList() const noexcept { return dl_; }
 

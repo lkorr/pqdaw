@@ -422,6 +422,59 @@ TEST_CASE("engine silence: the idle gate waits for every tail (M3 review M15a; T
   CHECK_FALSE(a2);
 }
 
+// AF.0 (engine-block-3): an audition on a slot no unit reads (a MIDI track that plays nothing) never ended: the engine
+// stayed awake for good, and once maxAuditions of them had piled up no clicked note sounded on any track.
+TEST_CASE("AF.0 engine: auditions on a slot nothing reads end, let the engine sleep and leave room for others") {
+  eng::EngineConfig ec;
+  ec.sampleRate = kSr;
+  ec.blockFrames = kBlock;
+  ec.numOut = 1;
+  ec.maxSlots = 4;
+  ec.sleepAfterMs = 100.0f;
+  auto engine = eng::Engine::create(ec);
+  REQUIRE(engine.ok());
+  eng::Engine& e = *engine.value();
+  auto proj = makeProject(1, false);
+  eng::ProjectCompiler compiler(compileOptions(true));
+  auto b = compiler.build(proj->graph);
+  REQUIRE(b.ok());
+  auto prog = eng::ProjectProgram::create(e.projectConfig(), b.value().layout);
+  REQUIRE(prog.ok());
+  for (uint32_t u = 0; u < b.value().images.size(); ++u) REQUIRE(prog.value()->publish(u, std::move(b.value().images[u])).ok());
+  e.setProgram(std::move(prog.value()));
+  uint64_t rt = 0;
+  auto run = [&](uint64_t frames) {
+    float peak = 0.0f;
+    std::vector<float> l(kBlock);
+    float* outs[1] = {l.data()};
+    for (uint64_t t = 0; t < frames; t += kBlock) {
+      eng::AudioBlock ab;
+      ab.out = outs;
+      ab.numOut = 1;
+      ab.frames = kBlock;
+      rt += pq::alloc_trap::countRtViolations([&] {
+        pq::DenormalGuard dg;
+        e.process(ab);
+      });
+      for (float x : l) peak = std::max(peak, std::fabs(x));
+    }
+    return peak;
+  };
+  (void)run(48000);
+  REQUIRE(e.asleep());
+  e.audition(2, 330.0f, 100.0f, 960);  // (slot 2: no track of the project)
+  CHECK(run(48000) == 0.0f);
+  CHECK(e.asleep());
+  for (int i = 0; i < 40; ++i) {
+    e.audition(2, 330.0f, 100.0f, 960);
+    (void)run(kBlock);
+  }
+  (void)run(4800);
+  e.audition(0, 330.0f, 100.0f, 960);
+  CHECK(run(9600) > 0.01f);
+  CHECK(rt == 0);
+}
+
 // M4 review M4: the project param block and the param ring grow while the engine runs (a project with more params
 // than the engine was made for plays every stored value), and the writes stay in order across a ring change. L1: an
 // idle unit no longer compares its linked params every block, so the generation it skips by must move with every

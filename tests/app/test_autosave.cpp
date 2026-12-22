@@ -106,6 +106,40 @@ TEST_CASE("AS.1: an edit is autosaved 10 s after the last change; the files roun
   CHECK(f.ctx.dirty());  // the autosave never makes the document clean
 }
 
+// AQ.4: a document its own file would not give back (a rule no command kept: none is known, so it is made by hand) is
+// autosaved all the same; the user hears of it once, while the project is still open.
+TEST_CASE("AQ.4: an autosave that does not read back is kept and reported once") {
+  Fixture f;
+  auto p = std::make_shared<doc::Project>(*f.ctx.doc());
+  doc::ControlMapping m = doc::controlMappingFor(doc::ParamRef::track(doc::ParamKind::TrackVolume, doc::TrackId{999999}), "", "", 0,
+                                                 doc::ControlSourceKind::Cc, 7);
+  p->controlMappings = std::make_shared<const doc::ControlMappingList>(doc::ControlMappingList{m});
+  f.ctx.store().reset(p);
+  (void)f.addSample("C:/samples/a.wav");
+  (void)f.saver.tick(f.ctx, 0.0);
+  (void)f.saver.tick(f.ctx, 10.0);
+  REQUIRE(f.saver.pump());
+  CHECK(f.saver.writes() == 1);
+  CHECK(f.saver.lastError().empty());
+  REQUIRE(f.written());
+  CHECK(f.saver.lastUnreadable().find("$.controlMappings[0]") != std::string::npos);
+  (void)f.saver.tick(f.ctx, 11.0);
+  CHECK(f.ctx.status().find("left out when it is opened again") != std::string::npos);
+  f.ctx.setStatus("something else");
+  (void)f.addSample("C:/samples/b.wav");  // still unreadable for the same reason: not said again
+  (void)f.saver.tick(f.ctx, 12.0);
+  (void)f.saver.tick(f.ctx, 30.0);
+  REQUIRE(f.saver.pump());
+  CHECK(f.saver.writes() == 2);
+  (void)f.saver.tick(f.ctx, 31.0);
+  CHECK(f.ctx.status() == "something else");
+  std::vector<std::string> repairs;
+  auto back = doc::loadProject(utf8(f.dir()), {.fileName = {}, .repairs = &repairs});
+  REQUIRE(back.ok());
+  CHECK(repairs.size() == 1);
+  CHECK(doc::samplesOf(*back->project).size() == 2);
+}
+
 TEST_CASE("AU.2: a plugin's own state change makes the project dirty and is autosaved; a save makes it clean") {
   Fixture f;
   const std::string song = utf8(f.projects / "Song");

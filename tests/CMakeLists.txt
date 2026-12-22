@@ -736,6 +736,7 @@ pq_add_test(pq_tests_document PERF  # FD.8: a chip's op + dispatch at 16 lanes (
     document/test_serialize.cpp
     document/test_serialize_errors.cpp
     document/test_project_io.cpp
+    document/test_load_refusals.cpp  # AQ.4: a project that saves also loads; LoadOptions::repairs
     document/test_edit_ops.cpp
     document/test_edit_transform.cpp  # TF.1: the note transformations (each op, seeds, tuning steps, JI members)
     document/test_als_import.cpp  # AL.1: Ableton Live Sets (parse plain / gzip'd, import replacing / appended, the report); AL.3: Simpler / Sampler, Drum Rack, racks + macros, PhaserNew, Delay, VST3, device automation
@@ -751,6 +752,7 @@ pq_add_test(pq_tests_document PERF  # FD.8: a chip's op + dispatch at 16 lanes (
     document/test_note_anchors.cpp  # T7.11a: note anchors through copies / deletions / splits (H2, H3), the anchor where the note starts (M5)
     document/test_note_vibrato.cpp  # T7.14: vibrato as a note property (V1-V3), Is Harmonic N on a member (reanchorJiGroup)
     document/test_devices.cpp  # T4.1: device chains (commands, builders, catalog, lowering)
+    document/test_device_sets.cpp  # AQ.7: whole modules and racks through copy, paste, duplicate, preset files, hot-swap
     document/test_audio.cpp    # T5.3: audio tracks + clips (commands, builders, warp laws, file)
     document/test_recording.cpp  # T6.1: recording model (inputs, monitor gate, input map, take lanes, comping, warp markers, file)
     document/test_samples.cpp  # T5.8: project samples (resolve, relink, collect all and save)

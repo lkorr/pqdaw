@@ -73,6 +73,8 @@
 // the playhead and, while looping, at the loop start for the last look-ahead before the wrap; cue voices claim a
 // stretcher and prime (at the same rate, per block) without sounding, and the seek() to the cue position (Play, the
 // wrap) adopts them, so Play / a wrap starts primed and on time.
+// AF.0: before a wrap (cue's `streams`) the loop start's streamed clips of every other warp are cued too: a voice that
+// holds its claimed stream, so the disk thread (it looks for claims every 50 ms) has filled it when the wrap reads it.
 //
 // ---- Sources ----------------------------------------------------------------------------------------------------------
 // A fully resident sample is read in place (its guard frames cover the filter's reach at the edges; reads further out
@@ -193,8 +195,9 @@ public:
   // T6.5b: prime the Complex / Complex Pro voices a playback from song sample `at` will need (clips under `at` or
   // starting within the look-ahead after it), without sounding: `frames` = this block's length (the priming budget).
   // Called every block while it applies (stopped: the playhead; looping: the loop start before a wrap); a new `at`
-  // drops the old cue. Costs one compare once the cue is primed.
-  void cue(SampleTime at, uint32_t frames) noexcept;
+  // drops the old cue. Costs one compare once the cue is primed. `streams` (AF.0, a loop's wrap): the streamed clips of
+  // the other warps too (a locate's streams are prefetched off the audio thread: SamplePool::prefetch).
+  void cue(SampleTime at, uint32_t frames, bool streams = false) noexcept;
   SampleTime cueLead() const noexcept { return lookahead_; }  // how long before a wrap the loop start is cued
   void endBlock() noexcept;
 
@@ -326,6 +329,7 @@ private:
   enum class OpKind : uint8_t { Begin, Image, Release, Seek, Play, Idle, Cue, End };
   struct Op {
     OpKind kind = OpKind::Begin;
+    bool streams = false;       // Cue: AF.0
     bool a = false, b = false;  // Seek: a cue was set / the seek is to it. Cue: a new position (drop the old cue) / scan
     uint32_t frame = 0, len = 0;
     SampleTime s = 0;

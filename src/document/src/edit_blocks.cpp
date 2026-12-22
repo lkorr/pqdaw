@@ -41,6 +41,17 @@ uint32_t depthIn(const DeviceIndex& index, const Device& d) {
 
 }  // namespace
 
+std::vector<size_t> detail::groupsFirst(const std::vector<DevicePtr>& devices, std::vector<uint32_t>* depthOut) {
+  std::vector<uint32_t> depth(devices.size());
+  const DeviceIndex index(devices);
+  for (size_t i = 0; i < devices.size(); ++i) depth[i] = depthIn(index, *devices[i]);
+  std::vector<size_t> order(devices.size());
+  for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+  std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return depth[a] < depth[b]; });
+  if (depthOut != nullptr) *depthOut = std::move(depth);
+  return order;
+}
+
 Result<BlockSet> copyBlocks(const Project& p, std::span<const DeviceId> devices) {
   BlockSet out;
   if (devices.empty()) return out;
@@ -74,7 +85,15 @@ Result<BlockSet> copyBlocks(const Project& p, std::span<const DeviceId> devices)
     }
   for (const Wire& w : wiresOf(p)) {
     if (w.fromNoteSource() || w.toMixer()) continue;  // (a track's own ends: not part of a block set)
-    if (inside.count(w.from.value) != 0 && inside.count(w.to.value) != 0) out.wires.push_back(w);
+    if (inside.count(w.from.value) == 0 || inside.count(w.to.value) == 0) continue;
+    out.wires.push_back(w);
+    if (w.chain) {  // AQ.4: a link between two members of a group that is not in the set is an ordinary cable of the set
+      const auto terminal = [](const Device& d, std::string_view port, std::string_view own) { return isGroupDevice(d) && port == own; };
+      const Device& a = *track->devices[static_cast<size_t>(track->deviceIndex(w.from))];
+      const Device& b = *track->devices[static_cast<size_t>(track->deviceIndex(w.to))];
+      if (!terminal(a, w.port, kGroupInPort) && !terminal(b, w.param, kGroupOutPort) && picked.count(a.group.value) == 0)
+        out.wires.back().chain = false;
+    }
   }
   return out;
 }
@@ -129,19 +148,16 @@ EditResult pasteBlocks(const Project& p, IdSource& ids, TrackId track, const Blo
       d = std::move(c);
     }
   }
-  // Groups before their members (each AddDevice is checked against the list so far): by depth inside the set.
-  std::vector<std::pair<uint32_t, size_t>> order;
-  const DeviceIndex index(fresh.devices);
-  for (size_t i = 0; i < fresh.devices.size(); ++i) order.emplace_back(depthIn(index, *fresh.devices[i]), i);
-  std::stable_sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+  std::vector<uint32_t> depth;
+  const std::vector<size_t> order = groupsFirst(fresh.devices, &depth);
   Edit e = makeEdit(fresh.devices.size() == 1 ? "Paste Block" : "Paste Blocks");
   Batch& b = batchOf(e);
-  for (const auto& [depth, i] : order) {
-    if (depth == 0) e.devices.push_back(fresh.devices[i]->id);
+  for (const size_t i : order) {
+    if (depth[i] == 0) e.devices.push_back(fresh.devices[i]->id);
     b.commands.push_back(AddDevice{track, fresh.devices[i], kAppend});
   }
-  for (const auto& [depth, i] : order)
-    if (depth != 0) e.devices.push_back(fresh.devices[i]->id);
+  for (const size_t i : order)
+    if (depth[i] != 0) e.devices.push_back(fresh.devices[i]->id);
   for (Wire& w : fresh.wires) {
     e.wires.push_back(w.id);
     b.commands.push_back(AddWire{std::move(w)});

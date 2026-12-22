@@ -14,11 +14,13 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "../support/blocks.h"
 #include "../ui/golden_check.h"
 #include "pq/document/devices.h"
 #include "pq/document/edit_devices.h"
@@ -27,13 +29,19 @@
 #include "pq/document/edit_tracks.h"
 #include "pq/document/modules.h"
 #include "pq/document/meta.h"
+#include "pq/dsp/frame_table_build.h"
 #include "pq/meta/envelope.h"
 #include "pq/meta/wavetable.h"
 #include "pq/meta/registry.h"
+#include "pq/ui/damage.h"
 #include "pq/ui/image.h"
 #include "pq/ui/test_driver.h"
+#include "pq/ui/theme.h"
+#include "pq/ui/tile_atlas.h"
+#include "pq/views/device_chain/wiring.h"
 #include "pq/views/devices/analysis.h"
 #include "pq/views/fake_transport.h"
+#include "pq/views/meta/face_targets.h"
 #include "pq/views/panel/element.h"
 #include "pq/views/panel/group_panel_face.h"
 #include "pq/views/project_patch/project_patch_view.h"
@@ -141,8 +149,9 @@ struct EngineUi {
   int structural = 0;
   ViewContext::Subscription sub;
 
-  explicit EngineUi(doc::ModuleKind on) {
+  explicit EngineUi(doc::ModuleKind on, ViewContext::FaceVoices voices = {}) {
     ctx.setDeviceLibrary(&devLib());
+    if (voices) ctx.setFaceVoices(std::move(voices));
     m = buildEngines(ctx.store());
     auto s = Shell::create(d.tree(), ctx);
     REQUIRE_MESSAGE(s.ok(), (s.ok() ? "" : s.error().message));
@@ -511,6 +520,236 @@ TEST_CASE("panel host (PX.4): a moving voice trace damages only its display's li
   }
   CHECK(polls >= 2);
   d.tree().setRoot(std::make_unique<Widget>());
+}
+
+// AQ.6: a Wavetable module shows its engine's face as five sections, each painting the face under its own clip. A frame in
+// which only the voices moved drew the whole face for four of them; it draws the display once.
+TEST_CASE("wavetable panel (AQ.6): a frame of moving voices damages the display's section only and draws the face once") {
+  auto theme = loadTheme(defaultThemePath());
+  REQUIRE(theme.ok());
+  FakeTransport port;
+  ViewContext ctx{port};
+  ctx.setDeviceLibrary(&devLib());
+  const EngineDoc m = buildEngines(ctx.store());
+  const doc::EngineRoles& w = m.of(doc::ModuleKind::Wavetable);
+  SyntheticVoices voices;
+  std::vector<SyntheticVoices::Voice> eight;
+  for (uint32_t k = 0; k < 8; ++k) eight.push_back({k, 3.0 + 1.3 * k, 0.06 + 0.117 * k, 0.08 + 0.12 * k});
+  voices.setVoices(eight);
+  ctx.setFaceVoices([&voices](doc::DeviceId, std::string_view) -> views::VoiceTapReader* { return &voices; });
+  auto panelFace = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, w.group, false),
+                                                           panel::makeDocPanelTarget(ctx, w.group, []() -> Widget* { return nullptr; }));
+  (void)panelFace->sync();
+  panelFace->attach(nullptr);
+  const doc::Binding data = doc::dataBinding(w.engine);
+  const std::shared_ptr<Face> bare = panelFace->target().engineFace(data, "wavetable", nullptr);  // (the face its sections share)
+  REQUIRE(bare != nullptr);
+  const FaceTransform t{{0.0f, 0.0f}, 1.5f};
+  FaceEnv env;
+  env.theme = &*theme;
+  env.uiScale = 1.5f;
+  DrawList dl;
+  auto paint = [&](Face& f, std::span<const Rect> clips) {  // as a frame does: a pass per damaged rect
+    ++env.frame;
+    size_t n = 0;
+    for (const Rect& r : clips) {
+      dl.reset(400, 500);
+      dl.pushClip({r.x0 * t.scale, r.y0 * t.scale, r.x1 * t.scale, r.y1 * t.scale});
+      ui::FacePainter p(dl, t);
+      f.paintLive(p, env);
+      dl.popClip();
+      n += dl.vertices().size();
+    }
+    return n;
+  };
+  const Rect all[] = {{0.0f, 0.0f, 204.0f, 286.0f}};
+  voices.setVoices({});
+  (void)paint(*panelFace, all);
+  // What each draws with nothing sounding (without a tile cache the static layers too, for every section it touches).
+  const Rect display[] = {{0.0f, 74.0f, 204.0f, 178.0f}};
+  const size_t panelStill = paint(*panelFace, display), faceStill = paint(*bare, all);
+  voices.setVoices(eight);
+  std::vector<Rect> moved;
+  size_t panelV = 0, faceV = 0;
+  for (int i = 0; i < 30; ++i) {
+    voices.advance(1.0 / 60.0);
+    REQUIRE(panelFace->pollVoices());
+    moved.clear();
+    REQUIRE(panelFace->movedRects(moved));
+    REQUIRE_FALSE(moved.empty());
+    Damage dmg;  // (merged as the tree does)
+    for (const Rect& r : moved) {
+      CHECK(r.y0 >= 73.9f);  // the harmonic rows above (their section ends at 76) and the buttons right of the knobs rest
+      CHECK(r.y1 <= 178.1f);
+      dmg.add({r.x0 * t.scale, r.y0 * t.scale, r.x1 * t.scale, r.y1 * t.scale});
+    }
+    REQUIRE(dmg.rects().size() == 1u);  // one paint pass
+    const ClipRect c = dmg.rects()[0];
+    const Rect one[] = {{static_cast<float>(c.x0) / t.scale, static_cast<float>(c.y0) / t.scale, static_cast<float>(c.x1) / t.scale,
+                         static_cast<float>(c.y1) / t.scale}};
+    panelV += paint(*panelFace, one);
+    faceV += paint(*bare, all);
+  }
+  MESSAGE("a voice frame: " << panelV / 30 << " vertices on the panel (" << panelStill << " still), the whole face once " << faceV / 30
+                             << " (" << faceStill << ")");
+  REQUIRE(panelV / 30 > panelStill);
+  REQUIRE(faceV / 30 > faceStill);
+  CHECK((panelV / 30 - panelStill) * 10 < (faceV / 30 - faceStill) * 12);  // the voices once, not once per section
+}
+
+// AQ.6: a note on another table level (one in six semitones, and every pause) gave the stack a new key: read again, a tile
+// built, and the whole circuit view repainted for the tile. So did every step of a baked knob's drag.
+TEST_CASE("wavetable panel on the canvas (AQ.6): notes on two table levels repaint the display alone and build no tile twice; "
+          "a table per frame builds none") {
+  struct HeardVoices final : views::VoiceTapReader {
+    SyntheticVoices v;
+    std::shared_ptr<const dsp::FrameTable> table;
+    uint32_t read(std::span<FaceVoice> out) override { return v.read(out); }
+    uint64_t serial() const noexcept override { return v.serial(); }
+    bool live() const noexcept override { return true; }
+    HeardTable heardTable() const override { return {table, 1, {}}; }
+  } heard;
+  const AlignedBuffer<float> saw = dsp::basicCycle(dsp::BasicCycle::Saw), sq = dsp::basicCycle(dsp::BasicCycle::Square);
+  dsp::FrameTableBuilder builder;
+  auto table = [&](float at) {
+    const dsp::Keyframe keys[] = {{0.0f, saw.span()}, {at, sq.span()}};
+    dsp::FrameTableSpec spec;
+    spec.keyframes = keys;
+    spec.denseFrames = 8;
+    auto t = builder.build(spec);
+    REQUIRE(t.ok());
+    return std::make_shared<const dsp::FrameTable>(std::move(t.value()));
+  };
+  heard.table = table(1.0f);
+  auto note = [&](double hz) { heard.v.setVoices({{0, hz, 0.1, 0.3, hz / 48000.0}}); };
+  note(60.0);
+  EngineUi u(doc::ModuleKind::Wavetable, [&heard](doc::DeviceId, std::string_view) -> views::VoiceTapReader* { return &heard; });
+  REQUIRE(u.d.enableGpu().ok());
+  u.d.setFrameRate(60.0);
+  int64_t widest = 0;
+  auto play = [&](int frames) {
+    for (int i = 0; i < frames; ++i) {
+      heard.v.advance(1.0 / 60.0);
+      u.d.tree().update(u.d.now() + 1.0 / 60.0);  // (what the frame is about to paint)
+      const doc::DeviceId g = u.m.of(doc::ModuleKind::Wavetable).group;  // (every module here hears these voices)
+      const Vec2 lo = u.at(g, {0.0f, 0.0f}), hi = u.at(g, {204.0f, 286.0f});
+      if (u.d.tree().damage().full()) widest = std::numeric_limits<int64_t>::max();
+      for (const ClipRect& r : u.d.tree().damage().rects())
+        if (static_cast<float>(r.x0) < hi.x && static_cast<float>(r.x1) > lo.x && static_cast<float>(r.y0) < hi.y && static_cast<float>(r.y1) > lo.y)
+          widest = std::max<int64_t>(widest, r.x1 - r.x0);
+      u.d.advance(1.0 / 60.0);
+    }
+  };
+  play(20);
+  REQUIRE(u.d.tree().resources() != nullptr);
+  const ui::TileAtlas& atlas = *u.d.tree().resources()->tiles;
+  const Node& n = u.node(u.m.of(doc::ModuleKind::Wavetable).group);
+  const auto face = static_cast<int64_t>(n.w * n.scale) + 8;
+  widest = 0;
+  const uint64_t t0 = atlas.stats().allocations;
+  note(3000.0);  // a level of few harmonics, first heard here: its tiles, and no more than the display repainted
+  play(6);
+  const uint64_t t1 = atlas.stats().allocations;
+  CHECK(t1 > t0);
+  CHECK(widest > 0);
+  CHECK(widest <= face);
+  for (int i = 0; i < 6; ++i) {
+    note(i % 2 == 0 ? 60.0 : 3000.0);
+    play(3);
+  }
+  CHECK(atlas.stats().allocations == t1);
+  CHECK(widest <= face);
+  std::vector<std::shared_ptr<const dsp::FrameTable>> steps;
+  for (int i = 0; i < 6; ++i) steps.push_back(table(0.9f - 0.05f * static_cast<float>(i)));
+  for (const auto& s : steps) {
+    heard.table = s;
+    play(1);
+  }
+  CHECK(atlas.stats().allocations == t1);
+  play(4);  // the last one stays
+  CHECK(atlas.stats().allocations > t1);
+  CHECK(widest <= face);
+}
+
+// AQ.6: under modulation all five sections were painted again at every poll, each drawing the face twice (its ghost under
+// it). A ghost is the moved control's and the table display's (its curve follows every knob): the others stay.
+TEST_CASE("wavetable panel (AQ.6): a ghost that moves repaints its knob and the table display, not the other sections; so does one that goes") {
+  static double now = 1000.0;
+  MetaFace::setClock([] { return now; });
+  auto theme = loadTheme(defaultThemePath());
+  REQUIRE(theme.ok());
+  FakeTransport port;
+  ViewContext ctx{port};
+  ctx.setDeviceLibrary(&devLib());
+  doc::DocumentStore& st = ctx.store();
+  const EngineDoc m = buildEngines(st);
+  const doc::EngineRoles& w = m.of(doc::ModuleKind::Wavetable);
+  const doc::DeviceId lfo = test_blocks::addModule(st, m.track, "lfo", doc::ops::kOffPath);
+  {
+    auto e = doc::ops::connectDepthWire(*st.current(), st.ids(), lfo, "y", w.engine, "fold", 0.25);
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+    REQUIRE(st.dispatch(e->command).ok());
+  }
+  FixedModulationSource src;
+  ctx.setModulationSource(&src);
+  {
+    panel::GroupPanelFace face(panel::docPanelSource(ctx, w.group, false),
+                               panel::makeDocPanelTarget(ctx, w.group, []() -> Widget* { return nullptr; }));
+    (void)face.sync();
+    face.attach(nullptr);
+    FaceEnv env;
+    env.theme = &*theme;
+    env.uiScale = 1.0f;
+    DrawList dl;
+    auto paint = [&] {
+      ++env.frame;
+      dl.reset(400, 500);
+      ui::FacePainter p(dl, {{0.0f, 0.0f}, 1.5f});
+      face.paintLive(p, env);
+    };
+    std::vector<Rect> rs;
+    paint();
+    (void)face.changedRects(rs);  // (the keys)
+    auto poll = [&](float fold, bool live) {
+      src.set(w.engine, "fold", ModSweep{true, std::max(fold, 0.0f), std::max(-fold, 0.0f), fold});
+      src.setLive(live);
+      now += 0.05;
+      REQUIRE(face.pollGhosts());
+      rs.clear();
+      REQUIRE(face.ghostRects(rs));
+    };
+    auto meets = [&](std::string_view kind) {  // (by more than the antialiasing margin)
+      bool any = false, found = false;
+      for (size_t i = 0; i < face.elementCount(); ++i) {
+        if (face.element(i).desc().kind != kind) continue;
+        found = true;
+        const Rect r = face.element(i).rect();
+        for (const Rect& d : rs)
+          any = any || (std::min(d.x1, r.x1) - std::max(d.x0, r.x0) > 3.0f && std::min(d.y1, r.y1) - std::max(d.y0, r.y0) > 3.0f);
+      }
+      REQUIRE_MESSAGE(found, std::string(kind));
+      return any;
+    };
+    auto displayOnly = [&] {
+      CHECK(meets("wavetable"));
+      // (the warp modes stand right under the knobs: the fold knob's range ring reaches them)
+      for (const std::string_view k : {"harmonics", "drawtools", "wtbuttons"}) CHECK_MESSAGE(!meets(k), std::string(k));
+    };
+    for (const float v : {0.1f, 0.2f, 0.05f}) {
+      poll(v, true);
+      displayOnly();
+      paint();
+      CHECK(face.stats().ghosts > 0);  // (the knob's)
+    }
+    poll(0.0f, false);  // the source sleeps: the ghosts go, and leave their places
+    displayOnly();
+    paint();
+    CHECK(face.stats().ghosts == 0);
+    now += 0.05;
+    CHECK_FALSE(face.pollGhosts());
+  }
+  ctx.setModulationSource(nullptr);
+  MetaFace::setClock(nullptr);
 }
 
 // BR.U: a panel's Meter repainted at every poll while its feed ran — 30 times a second through every silence and every

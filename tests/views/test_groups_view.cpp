@@ -207,8 +207,21 @@ TEST_CASE("groups view: wiring inside a capsule and across it, a block dragged o
     const Node& p2 = u.pp().nodes[u.node(u.ids.pa2)];
     const Vec2 from = u.dev(p2.x + 6.0f, p2.y + 6.0f);
     const Vec2 to = u.dev(p2.x + 6.0f, c.y + c.h + 40.0f);
-    u.d.drag(from, to, 8);
+    const float cx = p2.x + p2.w * 0.5f, cy = p2.y + p2.h * 0.5f + (c.y + c.h + 34.0f - p2.y);
+    {  // AQ.7: the drop rebuilds the patch: the place was given to an id read from the old one
+      alloc_trap::PoisonFrees poison;
+      u.d.drag(from, to, 8);
+    }
+    // … and it stays there: out of the group it first gets a slot under the path, where another block is: the push that
+    // parts the two started from that slot and took it back there.
     u.d.step();
+    u.view().landPush();
+    u.d.step();
+    {
+      const Node& n2 = u.pp().nodes[u.node(u.ids.pa2)];
+      CHECK(n2.x + n2.w * 0.5f == doctest::Approx(cx).epsilon(0.01));
+      CHECK(n2.y + n2.h * 0.5f == doctest::Approx(cy).epsilon(0.01));
+    }
     CHECK(u.history() == h0 + 3);
     CHECK_FALSE(u.groupOf(u.ids.pa2).valid());
     CHECK(all_free::offPath(*u.ctx.doc(), u.ids.pa2));
@@ -236,6 +249,47 @@ TEST_CASE("groups view: wiring inside a capsule and across it, a block dragged o
   CHECK(doc::findDevice(*u.ctx.doc(), g).device == nullptr);
   CHECK(doc::findDevice(*u.ctx.doc(), u.ids.wt).device == nullptr);
   CHECK(doc::findDevice(*u.ctx.doc(), u.ids.pa2).device != nullptr);  // it had left the group
+}
+
+TEST_CASE("AQ.7: a block moved to another track stays where it was dropped, also when the slot it gets there first is taken") {
+  Ui u;
+  u.show();
+  auto settle = [&] {  // (as a drag's start does: a push still gliding lands)
+    u.d.step();
+    u.view().landPush();
+    u.d.step();
+  };
+  auto place = [&](doc::DeviceId d) {
+    const Node& n = u.pp().nodes[u.node(d)];
+    return graph::Point2{n.x + n.w * 0.5f, n.y + n.h * 0.5f};
+  };
+  settle();
+  const Band& b = u.pp().bands[u.pp().bandOf(u.ids.bass)];
+  const graph::Point2 a{b.x0 + 1500.0f, b.y + 300.0f}, c{b.x0 + 900.0f, b.y + 300.0f};
+  // Which slot the second one gets: its place without its nudge.
+  REQUIRE(u.view().moveToTrack(u.ids.pa1, u.ids.bass, a));
+  settle();
+  REQUIRE(u.view().moveToTrack(u.ids.pa2, u.ids.bass, c));
+  settle();
+  graph::Point2 slot = place(u.ids.pa2);
+  const doc::PatchNudge nu = u.ctx.store().view().patchNudges.at(u.ids.pa2.value);
+  slot.x -= nu.dx, slot.y -= nu.dy;
+  REQUIRE(u.ctx.undo());
+  settle();
+  // The first one onto that slot, the second one moved again (without the nudge it still has from its first move: that is
+  // kept with the view, not undone).
+  u.ctx.store().view().patchNudges.erase(u.ids.pa2.value);
+  const graph::Point2 p1 = place(u.ids.pa1);
+  u.view().nudge(u.ids.pa1.value, slot.x - p1.x, slot.y - p1.y);
+  settle();
+  const float inBand = place(u.ids.pa1).y - u.pp().bands[u.pp().bandOf(u.ids.bass)].y;
+  REQUIRE(u.view().moveToTrack(u.ids.pa2, u.ids.bass, a));
+  settle();
+  CHECK(place(u.ids.pa2).x == doctest::Approx(a.x).epsilon(0.01));
+  CHECK(place(u.ids.pa2).y == doctest::Approx(a.y).epsilon(0.01));
+  // (the track above lost a block: this one's band may have moved, with all it holds)
+  CHECK(place(u.ids.pa1).x == doctest::Approx(slot.x).epsilon(0.01));
+  CHECK(place(u.ids.pa1).y - u.pp().bands[u.pp().bandOf(u.ids.bass)].y == doctest::Approx(inBand).epsilon(0.01));
 }
 
 // TX.group-resize: an opened group's factor is saved with the project (its nudge's "scale", as a block's) and laid out

@@ -182,14 +182,14 @@ public:
   ui::Button& collapseButton() const noexcept { return *collapse_; }
   // BR21.F: the hardness slider's param (the target tuning's Generator); nullopt: not a MOS tuning.
   std::optional<doc::ParamRef> generatorRef() const;
-  void onFrame(double now) override;  // TU.2: follows the playhead for the circle's lit notes while playing
+  void onTimer(uint32_t id) override;  // TU.2: follows the playhead for the circle's lit notes while playing
   // Where the next wheel opens (logical px from the window's top-left; none: centred / under its chip). Set when the
   // window is moved or resized.
   static std::optional<ui::Vec2> rememberedPosition() noexcept;
   static void forgetPosition() noexcept;
 
   // Called by openMosWheel once the popover is in the tree: starts what lights the circle (CircleNotes). Not in the
-  // constructor: a frame request before the popover is attached is dropped, so a wheel opened during playback (or
+  // constructor: a timer asked for before the popover is attached is dropped, so a wheel opened during playback (or
   // over held notes) never started following them.
   void opened();
   // Called by the overlay when the popover closes for any reason (openMosWheel wires it): ends an open drag.

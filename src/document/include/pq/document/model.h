@@ -1257,7 +1257,9 @@ DevicePtr makeGroup(DeviceId id);              // TX.groups: an empty group devi
 // links (lower.h "Modulation wires"): a feedback loop through a grouped series keeps its automatic 1-sample delay on the
 // wire that had it; into one input, chain links are summed first (as the path's signal is), then the other wires in id
 // order. Ctrl+Shift+G removes exactly the chain links of its group. Nothing else differs (the views draw them as any
-// wire; a wire the user draws is never one).
+// wire; a wire the user draws is never one). The project file holds a chain link only where it joins one group's In
+// terminal, members and Out terminal (chainLinkProblem); one whose end leaves the group in an edit is an ordinary cable
+// from then on (AQ.4: apply.cpp finishChainLinks, for every command alike).
 //
 // TX.all-free (SPEC §15 2026-11-03 "everything is free; the chain is just cables"; main_path.h): EVERY connection of a
 // track's circuit is a wire, the series included. Two more ends:
@@ -1358,6 +1360,10 @@ struct Wire {
   friend bool operator==(const Wire&, const Wire&) = default;
 };
 using WireList = std::vector<Wire>;  // sorted by id
+// AQ.6: whether two lists hold the same cables between the same ends (their law and kind too), whatever their depths,
+// polarity, reducers and routes: a depth drag makes a new list at every step, and what a view indexes by the ends (which
+// controls are driven, what replaces a normal) stays through it. O(wires) compares.
+bool sameWireEnds(const WireList& a, const WireList& b) noexcept;
 // MX.5: whether normal `w` (Wire::normal) is replaced: another cable reaches its input (`to`, `param`; a group's main
 // input "" or "x") that is not from the In terminal of an UNFED group (a free group with no cable into its main input,
 // or only such cables, at any depth). The lowering's rule (it also knows a group on the path or an instrument group is
@@ -1378,6 +1384,20 @@ struct BlockSet {
   bool empty() const noexcept { return devices.empty(); }
 };
 bool operator==(const BlockSet& a, const BlockSet& b) noexcept;
+// AQ.7: blocks as the Device view copies, saves and places them: a block set and its PLACES — what of it stands in series
+// (on a track's main path or in a rack chain), in signal order. A place is one top-level block of the set, or a rack's
+// parallel chains (fed from one point, summed into one). The top-level blocks with no place go beside the series with
+// their cables (modulation sources, a rack's macros and selector).
+struct DevicePlace {
+  std::vector<DeviceId> blocks;
+  bool instrument = false;  // it plays the track's notes: it takes the place of the instrument where it goes
+  friend bool operator==(const DevicePlace&, const DevicePlace&) noexcept = default;
+};
+struct DeviceSet {
+  BlockSet blocks;
+  std::vector<DevicePlace> places;
+  bool empty() const noexcept { return blocks.empty(); }
+};
 
 
 // TMM.10-fix2: the outputs of a track's note source (its Hz piano roll), in the order the views draw them: the
@@ -1589,8 +1609,9 @@ ControlMapping controlMappingFor(DeviceId device, std::string_view param, std::s
 // MM.1: any param's (`param`: a device param's name, else ignored).
 ControlMapping controlMappingFor(const ParamRef& target, std::string_view param, std::string port, uint8_t channel,
                                  ControlSourceKind source, uint8_t number);
-// MM.1: whether what `r` names exists in `p` (its device, track and send, wire, tuning of a kind the param applies
-// to, groove with a section); a mapping onto one that does not is refused, and leaves when it goes.
+// MM.1: whether what `r` names exists in `p` (its device, track, wire, tuning of a kind the param applies to, groove); a
+// mapping onto one that does not is refused, and leaves when it goes. AQ.4: a send exists from its track to every return
+// it can feed, also at -inf, where the document stores none; a groove's param exists with its groove, sections or not.
 bool paramTargetExists(const Project& p, const ParamRef& r) noexcept;
 // "CC 21", "Pitch Bend", "Pressure", "Note C3 (60)"; with the channel when one is set ("CC 21 · ch 2").
 std::string controlSourceLabel(const ControlMapping& m);
@@ -1734,6 +1755,14 @@ void forEachTrack(const Project& p, F&& f) {
   walk(p.tracks, nullptr);
   walk(p.returns, nullptr);
   if (p.master) f(*p.master, static_cast<const Track*>(nullptr));
+}
+
+// T6.1: every clip slot of a track: its main lane, then its take lanes.
+template <class F>
+void forEachClipSlot(const Track& t, F&& f) {
+  for (const ClipSlot& sl : t.clips) f(sl);
+  for (const TakeLanePtr& l : t.takes)
+    for (const ClipSlot& sl : l->clips) f(sl);
 }
 
 // Visits every device of the project: f(const Device&, const Track&).

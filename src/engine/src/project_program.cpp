@@ -210,7 +210,7 @@ struct ProjectProgram::Unit {  // (128-aligned: its ring)
   Packet* cur = nullptr;
   Packet* fadeFrom = nullptr;
   Packet* next = nullptr;    // MT.1: popped by the block's preamble, made current by the unit's task
-  uint64_t cost = 0;         // MT.1: its task's measured cost (TSC ticks, EWMA; written by the task)
+  uint64_t cost = 0;         // MT.1: its task's measured cost (TSC ticks per frame << kCostShift, EWMA; written by the task)
   std::unique_ptr<VoiceEngine> voices;
   // T6.2: its entry in the plan the audio thread runs (valid while compSeq is that plan's sequence).
   const Compensation::Entry* compEntry = nullptr;
@@ -2270,9 +2270,14 @@ void ProjectProgram::preamble(uint32_t n, int64_t time) noexcept {  // RT-safe
   // The schedule: on the pool only while the measured work outside the critical path pays for the dispatch.
   const uint32_t tasks = graph_->tasks.numTasks;
   const bool pool = workers_ != nullptr && workers_->threads() > 1 && tasks > 1 && tasks <= workers_->maxTasks();
-  measureFresh_ = pool && measureNow_;  // MT.5 (M5): a load jump's measurement replaces the costs
-  measure_ = pool && (stats_.blocks % kMeasureEvery == 0 || measureNow_);
-  measureNow_ = false;
+  // AF.0: every cost and wall time is per frame. A block under half the usual length (a device buffer's remainder) is
+  // mostly the graph's fixed work, so it measures nothing: the next one does.
+  meanFrames_ += (static_cast<float>(n) - meanFrames_) * (meanFrames_ == 0.0f ? 1.0f : 0.125f);
+  shortBlock_ = 2.0f * static_cast<float>(n) < meanFrames_;
+  measureDue_ = measureDue_ || stats_.blocks % kMeasureEvery == 0;
+  measureFresh_ = pool && measureNow_ && !shortBlock_;  // MT.5 (M5): a load jump's measurement replaces the costs
+  measure_ = pool && (measureDue_ || measureNow_) && !shortBlock_;
+  if (!shortBlock_) measureNow_ = measureDue_ = false;
   poolable_ = pool;
   if (!pool) {
     parallel_ = gate_ = false;
@@ -2286,6 +2291,7 @@ void ProjectProgram::preamble(uint32_t n, int64_t time) noexcept {  // RT-safe
       g.cost[g.unitBase + k] = t.alive[k].load(std::memory_order_relaxed) != 0 ? t.order[k].unit->cost : 0u;
     const auto [total, critical] = g.tasks.rank(g.cost);
     g.total = total;
+    stats_.graphTicksPerFrame = static_cast<double>(total) / static_cast<double>(1u << kCostShift);
     g.critical = critical;
     // The threads the block can use (MT.0 §5 asks for the P where the list-scheduled makespan stops improving by
     // 10 %; total / critical path is that bound for a graph of independent chains, and costs nothing to compute).
@@ -2302,9 +2308,12 @@ void ProjectProgram::preamble(uint32_t n, int64_t time) noexcept {  // RT-safe
     parallel_ = true;
     return;
   }
-  gate_ = g.total >= (gate_ ? parallelMinTicks_ / 2 : parallelMinTicks_) && g.critical * 10 <= g.total * 6 &&
-          trial_.loaded(g.total, loadTicks(cfg_.parallelLoadPercent),
-                        loadTicks(std::min(cfg_.parallelReleasePercent, cfg_.parallelLoadPercent)));
+  // The dispatch costs the same whatever a block's length: the threshold is a block's work, spread over the usual length
+  // (not this block's: a remainder would close the gate every time).
+  const uint64_t least = minCost();
+  gate_ = g.total >= (gate_ ? least / 2 : least) && g.critical * 10 <= g.total * 6 &&
+          trial_.loaded(g.total, loadCost(cfg_.parallelLoadPercent),
+                        loadCost(std::min(cfg_.parallelReleasePercent, cfg_.parallelLoadPercent)));
   // MT.1b: the estimate's costs come from whichever path measured them (cold on the pool), so it is only the gate: the
   // measured wall times decide (ParallelGate: trials, re-trials, the overrun guard).
   parallel_ = trial_.decide(stats_.blocks, gate_);
@@ -2313,9 +2322,10 @@ void ProjectProgram::preamble(uint32_t n, int64_t time) noexcept {  // RT-safe
 // MT.1b / MT.5: the graph's wall time of this block (`ticks`), on the pool or serial, to the gate (see
 // pq/engine/parallel_gate.h); a load jump re-measures the costs in the next block and ranks right after it.
 void ProjectProgram::judgeTrial(uint64_t ticks, uint32_t frames) noexcept {  // RT-safe
-  if (!poolable_ || parallelMinTicks_ == 0) return;
-  const auto budget = static_cast<uint64_t>(ticksPerFrame_ * frames);
-  if (trial_.judge(stats_.blocks, ticks, budget, gate_, std::max(parallelMinTicks_, loadTicks(cfg_.parallelLoadPercent)))) {
+  if (!poolable_ || parallelMinTicks_ == 0 || shortBlock_) return;
+  const auto budget = static_cast<uint64_t>(ticksPerFrame_ * (1u << kCostShift));
+  if (trial_.judge(stats_.blocks, (ticks << kCostShift) / frames, budget, gate_,
+                   std::max(minCost(), loadCost(cfg_.parallelLoadPercent)))) {
     measureNow_ = true;
     rankIn_ = 1;  // (the next block measures; the one after it ranks with those costs)
   }
@@ -2382,7 +2392,7 @@ void ProjectProgram::meter(BusStore& b, uint32_t n) noexcept {  // RT-safe
 void ProjectProgram::runTask(uint32_t task, uint32_t w) noexcept {  // RT-safe
   const uint64_t t0 = measure_ ? readTsc() : 0;
   auto ewma = [&](uint64_t& c) noexcept {
-    const uint64_t d = readTsc() - t0;
+    const uint64_t d = ((readTsc() - t0) << kCostShift) / blockFrames_;
     c = c == 0 || measureFresh_ ? d : c - c / 4 + d / 4;
   };
   const Graph& g = *graph_;

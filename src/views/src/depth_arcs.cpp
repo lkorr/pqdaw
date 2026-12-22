@@ -392,6 +392,7 @@ ui::Rgba depthPaletteColour(size_t index) noexcept {
 }
 
 std::span<const DepthWireIndex::Entry> DepthWireIndex::into(const doc::Project& p, doc::DeviceId device) {
+  if (built_ && of_ != p.wires && of_ && p.wires && doc::sameWireEnds(*of_, *p.wires)) of_ = p.wires;  // AQ.6: a depth moved
   if (!built_ || of_ != p.wires) {
     of_ = p.wires;
     built_ = true;

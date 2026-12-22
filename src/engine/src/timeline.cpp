@@ -1315,7 +1315,7 @@ void Timeline::playBlock(uint32_t from, uint32_t frames) noexcept {  // RT-safe
     }
     clips_->play(f, pos_, len);  // T5.4
     // T6.5b: the last look-ahead before a loop wrap primes the Complex voices the loop start needs (ClipPlayer::cue).
-    if (loopOn_ && pos_ < loopEndSample_ && loopEndSample_ - s1 <= clips_->cueLead()) clips_->cue(loopStartSample_, len);
+    if (loopOn_ && pos_ < loopEndSample_ && loopEndSample_ - s1 <= clips_->cueLead()) clips_->cue(loopStartSample_, len, true);
     renderAutomation(f, pos_, len, f == 0 && len == frames);
     pushRun(f, len, pos_, TransportRun::Song);  // T6.6: the metronome's beats
     f += len;

@@ -876,20 +876,21 @@ void ClipPlayer::endCues(uint32_t slot) noexcept {  // RT-safe
   }
 }
 
-void ClipPlayer::cue(SampleTime at, uint32_t frames) noexcept {  // RT-safe
-  if (stretch_ == nullptr || img_ == nullptr) return;
+void ClipPlayer::cue(SampleTime at, uint32_t frames, bool streams) noexcept {  // RT-safe
+  if (img_ == nullptr || (stretch_ == nullptr && !streams)) return;
   Op op;
   op.kind = OpKind::Cue;
   op.s = at;
   op.len = frames;
   op.img = img_;
+  op.streams = streams && cfg_.streams != nullptr;
   op.a = at != cueAt_;  // a new position: the old cue's voices end
   if (op.a) {
     cueAt_ = at;
     cueScanned_ = false;
     cueFrames_ = 0;
   }
-  op.b = !cueScanned_;  // once per position (and after a swap): the Complex clips a playback from `at` starts soon
+  op.b = !cueScanned_;  // once per position (and after a swap): the clips a playback from `at` starts soon
   cueScanned_ = true;
   op.cueFrames = cueFrames_;
   cueFrames_ += frames;
@@ -908,22 +909,25 @@ void ClipPlayer::slotCue(uint32_t slot, const Op& op) noexcept {  // RT-safe
     while (i > 0 && cl[i - 1].playEnd > at) --i;
     for (; i < cl.size() && cl[i].playStart < at + lookahead_; ++i) {
       const AudioSequenceImage::Clip& c = cl[i];
-      if (!dsp::warpComplex(c.warp) || c.sample == AudioSequenceImage::kNoSample || c.playEnd <= at) continue;
+      if (c.sample == AudioSequenceImage::kNoSample || c.playEnd <= at) continue;
+      const bool complex = dsp::warpComplex(c.warp) && stretch_ != nullptr;
+      const ClipSample& cs = ss.img->sample(c.sample);
+      if (!complex && !(op.streams && cs.pooled != nullptr && cs.view().streamed() && !freeBuffers_.empty())) continue;
       bool cued = false;
       for (uint32_t q = ss.head; q != kNone && !cued; q = voices_[q].nextLive) cued = voices_[q].cue && voices_[q].clip == &c;
       if (cued || freeVoices_.empty()) continue;
-      const bool mono = ss.img->sample(c.sample).view().channels == 1;
-      if (!stretch_->canClaim(mono ? 1u : 2u)) continue;
+      if (complex && !stretch_->canClaim(cs.view().channels == 1 ? 1u : 2u)) continue;
       const uint32_t idx = startVoice(slot, c, at);
       if (idx == kNone) continue;
       voices_[idx].cue = true;
+      voices_[idx].state = State::Pending;  // (until the seek: an image swap drops or keeps it as one that waits)
       ++ss.work->st.stretchCues;
     }
   }
   ss.cueFrames = op.cueFrames;
   for (uint32_t i = ss.head; i != kNone; i = voices_[i].nextLive) {
     Voice& v = voices_[i];
-    if (v.cue) advanceComplex(v, v.img->sample(v.clip->sample).view(), at, op.len);
+    if (v.cue && dsp::warpComplex(v.clip->warp) && stretch_ != nullptr) advanceComplex(v, v.img->sample(v.clip->sample).view(), at, op.len);
   }
 }
 

@@ -166,6 +166,14 @@ private:
   const PluginEntry* pluginEntry(const Device& d) const;
   mutable std::mutex pluginMu_;
   mutable std::map<std::string, std::unique_ptr<PluginEntry>> plugins_;
+  // AQ.6: the same by the description's identity (immutable, shared by the snapshots): the views ask for a plugin's patch
+  // several times a frame, and the key above is a text of its every param (a thousand of them: 0.4 ms a time).
+  struct PluginSeen {
+    std::weak_ptr<const PluginRef> ref;  // (compared by owner: exact, and a freed one's is never taken again)
+    DeviceKind kind;
+    const PluginEntry* entry;
+  };
+  mutable std::vector<PluginSeen> pluginSeen_;
   friend Result<std::unique_ptr<DeviceLibrary>> loadDeviceLibrary(std::string_view stdlibDirUtf8);
   std::shared_ptr<const meta::Prelude> prelude_;   // TMM.3
   std::vector<DeviceInfo> metaInfos_;              // TMM.3: per prelude entry: instrument, effect (kind order)

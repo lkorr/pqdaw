@@ -23,6 +23,7 @@
 #include "pq/document/modules_math.h"
 #include "pq/document/lanes.h"
 #include "pq/document/lower.h"
+#include "pq/document/note_devices.h"
 #include "pq/document/pitch_resolve.h"
 #include "pq/document/meta.h"
 #include "pq/meta/registry.h"
@@ -175,14 +176,6 @@ void cleanupAfterRemoval(Project& np, const std::vector<TrackId>& removed, Chang
     });
     return c;
   }, cs);
-}
-
-// T6.1: every clip slot of a track: its main lane, then its take lanes.
-template <class F>
-void forEachClipSlot(const Track& t, F&& f) {
-  for (const ClipSlot& sl : t.clips) f(sl);
-  for (const TakeLanePtr& l : t.takes)
-    for (const ClipSlot& sl : l->clips) f(sl);
 }
 
 bool clipLess(const ClipSlot& a, const ClipSlot& b) {
@@ -2362,6 +2355,10 @@ Res apply_(const Snapshot& s, const SetDeviceParam& c, ChangeSet& cs) {
   if (c.value && isValueDevice(*loc.device) && c.param != kValueParam && !(lane && laneParamBase(c.param) == kValueParam))
     return invalid("a value block's one control is 'value' (and its lanes' offsets and spread)");
   if (c.value && lane && !isValueDevice(*loc.device)) return invalid("only a value block's control has lane offsets or a spread");
+  // AP.2 (note_devices.h): a note device's params are the ones that move while it runs, the others its settings.
+  if (const NoteDeviceType* note = noteDeviceTypeOf(*loc.device); c.value && note != nullptr)
+    if (const NoteParamSpec* sp = note->param(c.param); sp == nullptr || !sp->runtime)
+      return invalid("'" + c.param + "' is not a param of " + note->name);
   // VP.4 (plugin_devices.h): a plugin's params are p<id> of its description.
   const bool plugin = isPluginDevice(*loc.device);
   if (c.value && plugin) {
@@ -2425,6 +2422,9 @@ Res apply_(const Snapshot& s, const SetDeviceSetting& c, ChangeSet& cs) {
     if (c.setting != kPluginPitchOutSetting) return invalid("a plugin device's one setting is its pitch out");
     PQ_DOC_TRY(checkPluginPitchOut(*loc.device, *c.value));
   }
+  if (const NoteDeviceType* note = noteDeviceTypeOf(*loc.device); c.value && note != nullptr)  // AP.2
+    if (const NoteParamSpec* sp = note->param(c.setting); sp == nullptr || sp->runtime)
+      return invalid("'" + c.setting + "' is not a setting of " + note->name);
   std::vector<DeviceValue> settings = loc.device->settings;
   if (!setValue(settings, c.setting, c.value)) return s;
   // SW-B-15: settings nothing compiles are Meta: a group's legato and glide (stored only, IG.4) and a plugin's pitch out
@@ -2482,6 +2482,9 @@ Res apply_(const Snapshot& s, const SetPluginParamConfigured& c, ChangeSet& cs) 
 Res apply_(const Snapshot& s, const SetParamCurve& c, ChangeSet& cs) {  // GU.1
   const DeviceLoc loc = findDevice(*s, c.device);
   if (!loc.track) return notFound("device not found");
+  // AQ.4: the loader's rule (checkListDevice), here too: a curve stored on one made a project that saved and did not load.
+  if (c.curve && isPluginDevice(*loc.device)) return invalid("a plugin's knobs have no curves of their own");
+  if (c.curve && isNoteDevice(*loc.device)) return invalid("a note device's knobs keep their declared curves");
   const dsp::Curve* now = loc.device->curve(c.param);
   if (now == nullptr ? !c.curve : (c.curve && *now == *c.curve)) return s;
   // GU.f4: a curve edit that makes or unmakes a literal value block (a step), or moves a literal's value, recompiles.
@@ -3211,8 +3214,39 @@ Snapshot finishDeviceLanes(const Snapshot& s, ChangeSet& cs) {
   return Snapshot(std::move(np));
 }
 
-// VP.9: after a structural command, a control mapping whose device (MM.1: track, send, wire, tuning, groove) is gone leaves with it (one undo step brings both
-// back). Free while the project has no mapping.
+// AQ.4: after a structural command, a chain link whose ends are no longer the terminals and members of one group (the
+// group dissolved in the Device view or off the path, a block taken out) is an ordinary cable from now on: the same
+// cable, planned in id order (model.h "Modulation wires"). Such a project used to save and then not load (the loader
+// checks chainLinkProblem). Free while the project has no chain link; else one pass over the blocks.
+Snapshot finishChainLinks(const Snapshot& s, ChangeSet& cs) {
+  const WireList& ws = wiresOf(*s);
+  if (std::none_of(ws.begin(), ws.end(), [](const Wire& w) { return w.chain; })) return s;
+  std::unordered_map<uint32_t, DeviceLoc> at;
+  forEachTrack(*s, [&](const Track& t, const Track*) {
+    for (uint32_t i = 0; i < t.devices.size(); ++i) at.emplace(t.devices[i]->id.value, DeviceLoc{&t, t.devices[i].get(), i});
+  });
+  const auto find = [&](DeviceId d) {
+    const auto it = at.find(d.value);
+    return it != at.end() ? it->second : DeviceLoc{};
+  };
+  std::vector<size_t> plain;
+  for (size_t i = 0; i < ws.size(); ++i)
+    if (ws[i].chain && !chainLinkProblem(ws[i], find(ws[i].from), find(ws[i].to)).empty()) plain.push_back(i);
+  if (plain.empty()) return s;
+  WireList list = ws;
+  for (const size_t i : plain) {
+    list[i].chain = false;
+    cs.wires.push_back(list[i].id);
+  }
+  auto np = copyOf(s);
+  np->wires = std::make_shared<const WireList>(std::move(list));
+  cs.mark(kChangeStructural);
+  return Snapshot(std::move(np));
+}
+
+// VP.9: after a structural command (AQ.4: or one that changed the grooves), a control mapping whose device (MM.1: track,
+// send, wire, tuning, groove) is gone leaves with it (one undo step brings both back). Free while the project has no
+// mapping.
 Snapshot finishControlMappings(const Snapshot& s, ChangeSet& cs) {
   const ControlMappingList& v = controlMappingsOf(*s);
   if (v.empty()) return s;
@@ -3564,10 +3598,14 @@ Result<Snapshot> finishCommand(const Snapshot& s, Snapshot cur, ChangeSet& chang
   if (cur != s && changes.structural()) {  // T4.18: device lanes follow their devices (after the whole command)
     cur = finishDeviceLanes(cur, changes);
     cur = finishPanels(cur, changes);  // GU.3
-    cur = finishControlMappings(cur, changes);  // VP.9
+    cur = finishChainLinks(cur, changes);  // AQ.4
     Res sc = finishSidechains(s, cur, changes);  // BR21.G2: a sidechain switch follows its cables
     if (!sc) return sc;
     cur = std::move(sc).value();
+    changes.normalize();
+  }
+  if (cur != s && (changes.structural() || cur->grooves != s->grooves)) {  // VP.9; AQ.4: a groove goes without a structural change
+    cur = finishControlMappings(cur, changes);
     changes.normalize();
   }
   if (cur != s && (changes.structural() || !changes.params.empty() || !changes.devices.empty())) {  // MX.9: a Math group's text follows its circuit

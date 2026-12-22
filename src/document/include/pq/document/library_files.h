@@ -11,6 +11,8 @@
 //               GU.2: a GROUP PRESET is the same file with "devices": [the group, everything inside it at any depth]
 //               and "wires": [the wires among them] (a block set, model.h BlockSet; spawning it = pasting it with fresh
 //               ids, ops::pasteBlocks). GU.3 adds the group's panel to its device object (no new key here).
+//               AQ.7: "item" (before the devices) names what a module's or a rack's preset is one of, as the catalog does
+//               ("module:compressor", a rack's patch); a rack's holds its chain groups and, beside them, its macros.
 //   .pqtuning   {"format": "pqtuning", "schemaVersion", "name", "colour", "def": {tuning definition}}: EDO, MOS and
 //               Scala tunings exactly as a project embeds a main tuning.
 //   .pqclip     {"format": "pqclip", "schemaVersion", "name", "clip": {a note or audio clip}, "samples"?: [one]}: a
@@ -44,6 +46,7 @@ inline constexpr std::string_view kWavetableExtension = ".pqwavetable";  // WT.7
 
 struct PresetFile {
   std::string name;
+  std::string item;  // AQ.7: the catalog item it is a preset of; "": its device's own patch (a user's group: none)
   DevicePtr device;  // the preset's device (a group preset: its group)
   BlockSet blocks;   // GU.2: every device of the file (the device first) and the wires among them
   // VP.7: a plugin device's preset: the instance's state blob as it was saved ("pluginState", base64; empty: none). The
@@ -53,7 +56,9 @@ struct PresetFile {
 };
 Result<std::string> serializePreset(const Device& device, std::string_view name, std::span<const uint8_t> pluginState = {});
 // GU.2: a GROUP PRESET (a block set whose first device is its one top-level block, a group: ops::copyBlocks of a group).
-Result<std::string> serializeGroupPreset(const BlockSet& blocks, std::string_view name);
+// AQ.7: `item` as PresetFile::item; a rack's (kAudioEffectRack, kInstrumentRack) holds several top-level blocks: groups
+// (its chains) and value blocks (its macros, its selector).
+Result<std::string> serializeGroupPreset(const BlockSet& blocks, std::string_view name, std::string_view item = {});
 Result<PresetFile> parsePreset(std::string_view text, std::string_view fileName = {});
 
 struct TuningFile {

@@ -237,7 +237,7 @@ doc::DeviceId InlineCircuits::target() const {
   for (const doc::DeviceId id : c->shownOrder()) {
     const doc::Device* d = ctx_.findDevice(id).device;
     if (d == nullptr || !doc::isGroupDevice(*d)) continue;
-    if (doc::isInstrumentGroup(*ctx_.doc(), id)) return id;
+    if (ctx_.isInstrumentGroup(id)) return id;
     if (!first.valid()) first = id;
   }
   return first;

@@ -34,7 +34,7 @@ EditResult insertOnPath(const Project& p, IdSource& ids, DeviceId device, uint32
 // The Device view's reorder (and drag to another track's list): the device leaves its path where it is (its main
 // sources joined to its main targets: "dissolved there", the path stays connected) and is spliced into `track`'s path
 // (invalid: its own) at `slot` (counted with it in its old place, as the list shows it). `lib` names the main ports of
-// wires drawn by name (null: kMainPort ends only).
+// wires drawn by name (null: kMainPort ends only). AQ.7: a rack's chain stands for the rack: it moves whole.
 EditResult moveOnPath(const Project& p, IdSource& ids, const DeviceLibrary* lib, DeviceId device, TrackId track, uint32_t slot);
 // Dissolve (the circuit's and the Device view's Delete: BR21.D): removes the devices, each first joining every wire into
 // its main input to every wire out of its main output (so a path through it stays connected; its other wires go with
@@ -93,12 +93,30 @@ EditResult moveDevice(const Project& p, DeviceId device, TrackId toTrack, uint32
 EditResult setDevicesActive(const Project& p, std::span<const DeviceId> devices, bool active);
 // Deactivates the devices if any is active, else activates them all (Live's device activator on a selection).
 EditResult toggleDevicesActive(const Project& p, std::span<const DeviceId> devices);
-// Pastes copies (fresh ids, the same values) of `devices` into `track` at `index` (kAppend: the end). An instrument
-// among them replaces the track's instrument (MIDI tracks only); the rest keep their order.
-EditResult pasteDevices(const Project& p, IdSource& ids, TrackId track, std::span<const DevicePtr> devices,
-                        uint32_t index = kAppend);
-// Ctrl+D: copies of the devices right after the last of them in its list (instruments are not duplicated). DU.1: for
-// both, Edit::devices is the copies of the given devices only (a copied group's members come along but are not listed).
+// AQ.7: THE DEVICE VIEW'S COPIES. A device is copied as what it is made of: a module (a group) with everything inside it,
+// its panel and its cables, a rack as all its chains with its macros and selector (rackBlocks) — never by the group's id
+// alone, which is an empty shell once the original is gone.
+// What Ctrl+C takes: the blocks `devices` of one track as a block set (copyBlocks) and their places: the ones on the
+// main path, those in a rack chain's series, and those off both whose output goes nowhere (parked: they pass a signal on
+// — a group whose In and Out are wired). A block off the series that feeds something (an LFO on a knob) has no place.
+Result<DeviceSet> copyDevices(const Project& p, std::span<const DeviceId> devices);
+// Every block of rack `r`: its chains, its macros, its selector.
+std::vector<DeviceId> rackBlocks(const RackInfo& r);
+// One device with nothing inside it (a native engine, a plugin, a value block) as a set with one place.
+DeviceSet singleDevice(DevicePtr d);
+// A set as ONE thing for a series (a preset): its top-level groups are its place (several: a rack's chains) when they are
+// a module's or a rack chain's or pass a signal on (as above); an instrument when it is one by its module, else when it
+// plays whole notes.
+DeviceSet deviceSetOf(BlockSet blocks);
+// Pastes a copy of `set` (fresh ids) into `track`: its places in series from slot `index` of the main path on (kAppend:
+// last; kOffPath: beside it), or from position `index` of rack chain `chain` on; the other blocks beside them; the cables
+// among them all. A place that is an instrument replaces the instrument there (a MIDI track's, an Instrument Rack
+// chain's; elsewhere it is refused). Edit::devices: the first block of each place, then the blocks with no place. One step.
+EditResult pasteDevices(const Project& p, IdSource& ids, TrackId track, const DeviceSet& set, uint32_t index = kAppend,
+                        DeviceId chain = {});
+// Ctrl+D: copies of the devices right after the last of them on their path or in their rack chain, a block off both beside
+// its original (in the same group), with the cables among them. An instrument is not duplicated (a track plays one; an
+// Instrument Rack layers several): refused when nothing else is given. Edit::devices as pasteDevices.
 EditResult duplicateDevices(const Project& p, IdSource& ids, std::span<const DeviceId> devices);
 // A copy of `d` with a fresh id. GU.2: `remap` (optional) gets the (old, new) device id.
 DevicePtr cloneDevice(const Device& d, IdSource& ids, std::vector<std::pair<DeviceId, DeviceId>>* remap = nullptr);
@@ -300,8 +318,9 @@ EditResult randomizeMacros(const Project& p, DeviceId rack, uint64_t seed);
 EditResult setMacroExcluded(const Project& p, DeviceId rack, uint32_t macro, bool excluded);
 // The Device view's Ctrl+G (Live): neighbouring devices of a track's main path into a new rack of one chain holding them
 // in their order, where they were (an instrument among them, heading the path: an Instrument Rack). They keep their ids
-// (state, wires, lanes). Ctrl+Shift+G, the inverse for a rack of one chain: its devices take its place (its mixer,
-// zones, macros and selector go).
+// (state, wires, lanes). Ctrl+Shift+G, the inverse for a rack of one chain: its devices take its place, with whatever
+// else is beside them in the chain (its mixer, zones, macros and selector go). AQ.7: a rack among the devices goes in,
+// and comes out, whole.
 EditResult groupDevices(const Project& p, IdSource& ids, std::span<const DeviceId> devices);
 EditResult ungroupDevices(const Project& p, IdSource& ids, DeviceId rack);
 

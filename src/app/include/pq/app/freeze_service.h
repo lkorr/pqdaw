@@ -21,12 +21,16 @@
 //                   normalised: what F's own contribution cannot depend on is cleared (names, colours, mixers: volume,
 //                   pan, mute, solo, sends, output, Track Delay; arm, monitor and inputs stay; mixer lanes, frozen
 //                   flags, cables into a mixer from another track, the loop, locators, punch and record settings,
-//                   samples no kept clip plays), so editing those never re-renders. The KEY is (engine rate, the
+//                   samples no kept clip plays, AF.0: take lanes that do not play), so editing those never re-renders.
+//                   AF.0: of the project's tunings and grooves only those the kept tracks and their clips resolve to
+//                   (through groups, the default tuning, the Master groove; a groove that is off counts as none), with
+//                   their lanes from any track; each kept track names its own, its ancestors none. planDocument also
+//                   clears what cannot be heard inside the shared subtrees (names, colours, panels, editor sizes, a
+//                   clip's display signature: "What cannot be heard" in freeze_service.cpp). The KEY is (engine rate, the
 //                   executable's identity (jit::binaryHash, L7: a new build re-renders), a hash of the tempo map, of the
 //                   tunings, of the whole render document as saved (doc::serializeProject; FNV-1a 64)): a tempo or
 //                   tuning edit, or an edit of what feeds F (a cable from another track into F's blocks, an upstream
-//                   block's knob, a contributor's fader), makes it stale (QUESTIONS Q252). The whole tuning list is in
-//                   it: editing a tuning F does not play re-renders too (Q?-FZ.2-a). L7: the key also folds in each
+//                   block's knob, a contributor's fader), makes it stale (QUESTIONS Q252). L7: the key also folds in each
 //                   kept sample file's size and last write time (a stat per file, on the service thread), so a WAV
 //                   overwritten in place re-renders at the next sync. Range: song tick 0 to the last kept clip's end
 //                   (at least a beat), plus the tail.
@@ -69,6 +73,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include "pq/app/main_thread_calls.h"
@@ -103,6 +108,44 @@ struct FreezePlan {
 Result<FreezePlan> planFreeze(const doc::Project& p, doc::TrackId track, double rate);
 // The render document only (no key): what planFreeze renders and hashes. nullopt: no such frozen-able track.
 std::optional<doc::Project> freezeDocument(const doc::Project& p, doc::TrackId track);
+// AF.0: what a sync looks up in a project, built once for all its frozen tracks (null: freezeDocument makes its own).
+struct FreezeIndex {
+  explicit FreezeIndex(const doc::Project& p);
+  std::unordered_map<uint32_t, const doc::Track*> track, parent;  // by track id (parent null: top level, return, master)
+  std::vector<const doc::Track*> all;                             // tree order
+  std::vector<const doc::LanePtr*> slotLanes;                     // the tunings' and grooves' lanes, wherever they live
+  const std::unordered_map<uint32_t, const doc::Track*>& owner() const;  // device id → its track (made when asked)
+  // The cables with their target on a track (its blocks or its mixer), in document order (made when asked).
+  const std::vector<const doc::Wire*>& into(const doc::Track* t) const;
+  const doc::Track* sourceOf(const doc::Wire& w) const;  // null: none
+  const doc::Track* targetOf(const doc::Wire& w) const;
+  // The tracks the cables that differ from project `q`'s end on, in either project (found once per `q`'s cable list;
+  // sorted ids). Null: too many differ.
+  const std::vector<uint32_t>* rewired(const doc::Project& q) const;
+private:
+  mutable const doc::WireList* rewiredFrom_ = nullptr;
+  mutable std::optional<std::vector<uint32_t>> rewired_;
+  const doc::Project& p_;
+  mutable std::unordered_map<const doc::Track*, std::vector<const doc::Wire*>> into_;
+  mutable bool wired_ = false;
+  mutable std::unordered_map<uint32_t, const doc::Track*> owner_;
+};
+// AF.0: what a render document was made from. While these say the same in a newer snapshot, so does its render document,
+// and freezeDocument need not run: an edit anywhere else costs a frozen track a few pointer compares.
+struct FreezeSource {
+  doc::Snapshot from;                      // keeps every address below alive
+  std::vector<const doc::Track*> kept;     // F and what feeds it
+  std::vector<const doc::Track*> parents;  // ... their ancestors
+  std::vector<const doc::AutomationLane*> lanes;     // every tuning's and groove's lane of the project
+  bool sums = false;                       // it depends on every track's routing: always compared in full
+  // Whether that holds in `s` (then this is made to name `s`'s objects).
+  bool unchangedIn(const doc::Snapshot& s, const FreezeIndex& ix);
+};
+std::optional<doc::Project> freezeDocument(const doc::Project& p, doc::TrackId track, const FreezeIndex& ix,
+                                           FreezeSource* source);
+// Whether two render documents freezeDocument made (of any snapshots) are heard the same: equal but for what
+// planDocument clears. Subtrees shared by address are not looked into.
+bool sameRenderDocument(const doc::Project& a, const doc::Project& b);
 // The plan of a render document freezeDocument made (its range and key; `projectDir` resolves relative sample paths).
 Result<FreezePlan> planDocument(doc::Snapshot renderDocument, double rate, const std::string& projectDir = {});
 // A render's cache file name: "<track>-<rate>-<16 hex digits>.wav".
@@ -155,12 +198,13 @@ public:
     uint64_t chanceSeed = 0;
     // Called on the render thread when a result waits for takeResults() (the link posts it to the UI thread). May be null.
     std::function<void()> notify;
-    // VP.5 (Q332): a render whose document has plugin devices takes the live plugin states (`capturePlugins`, run on
-    // the main thread through `pluginMainThread` when the render starts) and makes its instances there. Null: the
+    // VP.5 (Q332): a render whose document has plugin devices takes their live states (`capturePlugins`, run on the
+    // main thread through `pluginMainThread` when the job is planned: AF.0, their content names are in the key, so the
+    // states hashed are the states rendered) and makes its instances there. Null: the
     // saved states, instances on the service thread. With a queue, the main thread drains it while it waits for the
     // service (waitIdle, the destructor).
     MainThreadCalls* pluginMainThread = nullptr;
-    std::function<PluginStates()> capturePlugins;
+    std::function<PluginStates(const std::vector<doc::DeviceId>&)> capturePlugins;
   };
   // A render the link publishes: the file of the track's newest finished render (current or stale).
   struct Render {
@@ -185,6 +229,9 @@ public:
   bool sync(const doc::Snapshot& s, const std::string& cacheDir, const std::string& projectDir, bool reset);
   // UI thread: takes the jobs that ended (a render, a cache hit, a copy, a failure); true when a track's file changed.
   bool takeResults();
+  // UI thread (AF.0): these plugins' own state may have changed (an edit in the editor, a preset). The tracks whose
+  // render has them are planned again after the debounce; the render in place plays on until the key turns out different.
+  void pluginsChanged(const std::vector<doc::DeviceId>& devices);
   // UI thread: the sample rate changed (every render is stale; the next sync queues the jobs).
   void setRate(double rate);
 
@@ -198,6 +245,7 @@ public:
   bool waitIdle(double timeoutSeconds);
   struct Stats {
     uint64_t synced = 0;     // render documents that differed from the last (a job queued; UI thread)
+    uint64_t compared = 0;   // AF.0: render documents made and compared (the rest: FreezeSource::unchangedIn)
     uint64_t planned = 0;    // render documents serialised and hashed (the service thread)
     uint64_t cacheHits = 0;  // files found for a key without rendering (a `.json` hit, or a copy into a new folder)
     uint64_t swept = 0;      // stray files deleted from cache folders (M5)
@@ -213,6 +261,9 @@ private:
     std::filesystem::path dir;  // <cache>/freeze
     std::string projectDir;
     double due = 0.0;           // steady seconds: not before
+    std::shared_ptr<const PluginStates> states;  // AF.0: the plugins' live states the key names (null: the saved ones)
+    bool captured = false;      // ... taken, or being taken
+    bool again = false;         // a plugin's state changed since: plan again when this job has ended
     bool planned = false;       // planned, nothing to reuse: it renders next
     std::atomic<bool> cancel{false};
     std::atomic<float> progress{0.0f};
@@ -224,6 +275,7 @@ private:
   };
   struct Entry {
     doc::Snapshot doc;              // the render document synced last (the cheap compare)
+    FreezeSource source;            // AF.0: what it was made from
     uint32_t rate = 0;              // ... at this rate
     std::filesystem::path dir;      // ... into this folder
     std::shared_ptr<Job> job;       // queued or running for `doc`
@@ -231,8 +283,10 @@ private:
     doc::Snapshot fileDoc;          // the render document `file` was made from
     FreezeKey fileKey;
     std::string error;              // the last job's
+    std::string projectDir;         // the last sync's
+    bool pluginsMoved = false;      // AF.0: a plugin's state may differ from the one `file` was made with
   };
-  void plan(Entry& e, const doc::Project& p, const doc::Track& t, const std::string& cacheDir,
+  void plan(Entry& e, const doc::Snapshot& s, const FreezeIndex& ix, const doc::Track& t, const std::string& cacheDir,
             const std::string& projectDir, bool fresh);
   void queue(Entry& e, doc::TrackId id, const std::string& projectDir, double delay);
   void dropJob(Entry& e);

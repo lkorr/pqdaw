@@ -27,6 +27,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -159,21 +160,27 @@ public:
   std::string userPath(std::string_view sub) const;
   // A free file "<stem><ext>" in `dir` ("<stem> 2<ext>", … when taken; characters Windows refuses in names become '_').
   static std::string uniqueFile(std::string_view dir, std::string_view stem, std::string_view ext);
-  // Device presets ("Save Preset": Presets/<deviceName>/<name or deviceName>.pqpreset; a rack: Racks/…).
+  // Device presets ("Save Preset": Presets/<deviceName>/<name or deviceName>.pqpreset).
   // VP.7: `pluginState` — a plugin device's state blob (PresetFile::pluginState).
   Result<std::string> savePreset(const doc::Device& d, std::string_view deviceName, std::string_view name = {},
                                  std::span<const uint8_t> pluginState = {});
+  // AQ.7: a module's or a rack's: all its blocks, for the catalog item `item` (doc::PresetFile::item):
+  // Presets/<deviceName>/<deviceName>.pqpreset, a rack Racks/<deviceName>.pqpreset.
+  Result<std::string> savePreset(doc::BlockSet blocks, std::string_view item, std::string_view deviceName);
   // GU.2: "Save as Group Preset": Groups/<name>.pqpreset (a group preset: doc::serializeGroupPreset of the group's block
   // set; the node menu spawns it).
   Result<std::string> saveGroupPreset(const doc::BlockSet& blocks, std::string_view name);
   // "Save as Default Preset": Defaults/<deviceName>.pqpreset (replaced).
   Result<std::string> saveDefaultPreset(const doc::Device& d, std::string_view deviceName,
                                         std::span<const uint8_t> pluginState = {});
+  Result<std::string> saveDefaultPreset(const doc::BlockSet& blocks, std::string_view item, std::string_view deviceName);  // AQ.7
   // VP.7: where that default preset is ("" without a User Library).
   std::string defaultPresetPath(std::string_view deviceName) const;
   // The default preset of a device (by display name) when it exists and is for `patch`; null otherwise. Cached by the
   // file's write time, so a new device costs one stat when nothing changed.
   doc::DevicePtr defaultPreset(std::string_view deviceName, std::string_view patch);
+  // AQ.7: the blocks of a module's (`item` "module:<key>"), or null. Cached likewise.
+  std::shared_ptr<const doc::BlockSet> defaultBlocks(std::string_view deviceName, std::string_view item);
   // "Save to Library" (a tuning): Tunings/<name>.pqtuning.
   Result<std::string> saveTuning(const doc::TuningFile& f);
   // A clip as `dir`/<name>.pqclip; an audio clip's sample is copied into `dir`/Samples/ (unless it already lies below
@@ -197,7 +204,8 @@ public:
   Status deleteWavetable(std::string_view pathUtf8);
   // A library clip file read back: its clip, with the sample path resolved against the file's folder.
   Result<doc::ClipFile> readClip(std::string_view pathUtf8) const;
-  // The patch a preset file is for: its device's "patch" in the first 4 KiB ("" unreadable). Cached by path + write time.
+  // What a preset file is for: its "item" (AQ.7: a module's, a rack's), else its device's "patch", in the first 4 KiB ("":
+  // unreadable). Cached by path + write time.
   std::string presetPatch(std::string_view pathUtf8);
   // The browser renames this file inline as soon as the index shows it (a preset just saved; the panel clears it).
   std::string pendingRename;
@@ -222,10 +230,15 @@ private:
   void rebuildPlaces();
   struct CachedPreset {
     int64_t mtime = 0;
+    std::optional<std::string> patch;  // presetPatch (its head read)
+    bool read = false;                 // the whole file read (a default preset): the rest, null when it does not parse
     doc::DevicePtr device;
-    std::string patch;
+    std::shared_ptr<const doc::BlockSet> blocks;  // AQ.7: a preset of several blocks
+    std::string item;
   };
   std::map<std::string, CachedPreset, std::less<>> presetCache_;  // by folded path
+  CachedPreset* cachedPreset(const std::string& path);            // as the file is now (null: no file)
+  const CachedPreset* defaultPresetFile(std::string_view deviceName);
   ClipRenderer clipRenderer_;
   std::function<void(const HotSwapTarget&)> hotSwapHandler_;
   std::map<uint32_t, std::string> presetNames_;

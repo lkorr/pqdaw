@@ -4,6 +4,8 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <string>
+#include <vector>
 
 #include "pq/core/file_io.h"
 #include "pq/app/commands.h"
@@ -45,11 +47,13 @@ double defaultRenderSeconds(const doc::Project& p) {
 }  // namespace
 
 int runRender(const CliOptions& o) {
-  auto loaded = doc::loadProject(o.project);
+  std::vector<std::string> repairs;  // AQ.4: as the app opens it
+  auto loaded = doc::loadProject(o.project, {.fileName = {}, .repairs = &repairs});
   if (!loaded) {
     std::fprintf(stderr, "pqdaw: %s\n", loaded.error().message.c_str());
     return 1;
   }
+  for (const std::string& r : repairs) std::fprintf(stderr, "pqdaw: %s\n", r.c_str());
   const double seconds = o.secondsGiven ? o.seconds : defaultRenderSeconds(*loaded->project);
   if (!o.secondsGiven && !(seconds <= kMaxDefaultRenderSeconds)) {
     std::fprintf(stderr, "pqdaw: the project is %.0f s long (its last clip ends there): pass --seconds to render that much "

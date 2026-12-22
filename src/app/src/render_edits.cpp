@@ -483,9 +483,11 @@ bool RenderEditService::poll() {
         stale = !r || r->path != it.source;
         break;
       }
-      case RenderEditJob::Kind::Bounce:
-        stale = freezeDocument(*cur, it.track) != freezeDocument(*j->snap, it.track);
+      case RenderEditJob::Kind::Bounce: {
+        const std::optional<doc::Project> a = freezeDocument(*cur, it.track), b = freezeDocument(*j->snap, it.track);
+        stale = !a || !b || !sameRenderDocument(*a, *b);
         break;
+      }
       case RenderEditJob::Kind::Consolidate: {
         const doc::Track* was = doc::findTrackPtr(*j->snap, it.track);
         stale = was == nullptr || now->kind != doc::TrackKind::Audio || !sameClips(*was, *now) ||

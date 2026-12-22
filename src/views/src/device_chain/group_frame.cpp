@@ -41,7 +41,7 @@ public:
       : FrameBase("group[" + std::to_string(d.id.value) + "]", impl, ctx, d.id), name_(d.name) {
     setLayout(ui::LayoutKind::Custom);
     hasPanel_ = d.hasPanel();
-    instrument_ = doc::isInstrumentGroup(*ctx.doc(), d.id);
+    instrument_ = ctx.isInstrumentGroup(d.id);
     if (instrument_) {  // GU.3 (BR22.B: any other group's Oversample is on its strip): the inspector (a generated panel of the group's own settings)
       auto face = std::make_unique<panel::GroupPanelFace>(
           [p = std::make_shared<const doc::Panel>(panel::inspectorPanel(d.id, kInspectorW))]() -> doc::PanelPtr { return p; },
@@ -110,13 +110,10 @@ public:
   }
   // GU.3: a panel placed or emptied, or the group becoming or ceasing to be an instrument: a new frame.
   bool keeps(const doc::Device& d) const override {
-    return d.hasPanel() == hasPanel_ && doc::isInstrumentGroup(*ctx_.doc(), d.id) == instrument_ && !rackChain(d);  // GU.9: a group wired in parallel with others is a rack's chain
+    return d.hasPanel() == hasPanel_ && ctx_.isInstrumentGroup(d.id) == instrument_ && !rackChain(d);  // GU.9: a group wired in parallel with others is a rack's chain
   }
   void paramsChanged(const doc::Device&, std::span<const doc::ParamRef>) override {}  // the canvas follows the document
-  bool rackChain(const doc::Device& d) const {
-    const doc::DeviceLoc l = ctx_.findDevice(d.id);
-    return l.track != nullptr && doc::rackOfChain(*ctx_.doc(), *l.track, d.id).has_value();
-  }
+  bool rackChain(const doc::Device& d) const { return ctx_.rackOfChain(d.id) != nullptr; }
 
   // GU.13: its panel and its inspector are the frame's panel hosts (their controls: drop targets, LEDs, rings, map mode).
   void hosts(std::vector<panel::PanelHost*>& out) const override {

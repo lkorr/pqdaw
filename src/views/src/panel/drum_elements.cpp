@@ -118,6 +118,7 @@ public:
   // (The grid shows no modulated value.)
   bool ghosted(const PanelTarget& /*t*/) const override { return false; }
   void paintGhost(ui::FacePainter&, const ElementEnv&) override {}
+  bool modulatedRects(std::vector<Rect>& /*out*/) override { return true; }
   uint64_t liveKey(const PanelTarget& /*t*/) const override { return kAnyChange; }
 
   bool interactive() const noexcept override { return true; }
@@ -247,6 +248,7 @@ public:
   }
   bool ghosted(const PanelTarget& /*t*/) const override { return false; }
   void paintGhost(ui::FacePainter&, const ElementEnv&) override {}
+  bool modulatedRects(std::vector<Rect>& /*out*/) override { return true; }
   uint64_t liveKey(const PanelTarget& /*t*/) const override { return kAnyChange; }
   bool interactive() const noexcept override { return true; }
   ui::Cursor cursor() const noexcept override { return ui::Cursor::Pointer; }

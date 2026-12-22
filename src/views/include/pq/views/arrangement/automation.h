@@ -113,13 +113,13 @@ struct ParamDisplay {
   Scale scale = Scale::Linear;
   double lo = 0.0, hi = 1.0;
 };
-// T4.18: `lib` (the device library; null: none) gives a device param its patch's range, unit and label; the
-// functions below take it for the same reason. Without it a device param shows 0 … 1 linear and its name.
-ParamDisplay paramDisplay(const doc::Project& p, const doc::ParamRef& r, const doc::DeviceLibrary* lib = nullptr) noexcept;
+// (GU.1: a device param's lane holds knob positions, 0 … 1, whatever its unit.)
+ParamDisplay paramDisplay(const doc::Project& p, const doc::ParamRef& r) noexcept;
 // Display position of a value (clamped to [0, 1]) and back (to a value inside the parameter's range).
 double displayNorm(const ParamDisplay& d, double value) noexcept;
 double displayValue(const ParamDisplay& d, double norm) noexcept;
 
+// T4.18: `lib` (the device library; null: none) gives a device param its label, unit and curve: without it, its name.
 // "Volume", "Pan", "Track Activator", "Send A", "31-EDO: Equave", "5L 2s: Generator" (tuning slot name first).
 // T4.18: "Auto Filter: Frequency", "Audio Effect Rack: Macro 1", "Chain 1: Volume", "LFO > Frequency: Amount".
 std::string paramName(const doc::Project& p, const doc::ParamRef& r, const doc::DeviceLibrary* lib = nullptr);
@@ -137,7 +137,7 @@ double currentParamValue(const doc::Project& p, const doc::ParamRef& r, const do
 bool paramValid(const doc::Project& p, const doc::ParamRef& r) noexcept;
 // T4.18: the range a lane's values are clamped to while editing: the display range for device params (the document
 // leaves theirs open), else doc::paramRange.
-doc::ParamRange editRange(const doc::Project& p, const doc::ParamRef& r, const doc::DeviceLibrary* lib = nullptr) noexcept;
+doc::ParamRange editRange(const doc::Project& p, const doc::ParamRef& r) noexcept;
 
 // One entry of a track's parameter chooser.
 struct ParamChoice {
