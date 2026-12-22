@@ -1173,6 +1173,16 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   (fine columns nobody looks at go first); `PrintClock` maps stream frames to song ticks across loops, jumps and tempo.
   One writer, one reader, no locks: the reader's `View` is an `EpochReclaimer` reader, cells are plain bytes with a
   stamp stored after them. `View::energy` sums a region per source, mostly from the coarse levels.
+- **The Visualizer window (VS.2 part A: `pq/views/visualizer_port.h`, `src/views/src/visualizer/`)**: a `FloatingWindow`
+  over `VisualizerPort` (sources with stable numbers and revisions, the PrintStore, the newest column, `look`; the app
+  does not implement it yet, so no menu entry). `look(true)` holds while the window is open with a view on the screen,
+  playing or not (`on_screen.h`, the one place that decides). `source_set.h`: who is shown (solo state, a split group, one
+  alone); `source_colours.h`: the tracks' hues pushed apart in OKLCH, with memory. `PrintPicture`: the spectrogram as one
+  ring texture, a line per song column of the level in view and 384 rows across, so neighbours in the song are neighbours
+  in the texture (no tiles, no seams) and zoom / scroll move one quad. `print_compose.h` composes a column: hue by the
+  sources' power shares squared, brightness by the total, a gain per source and row (hover and outdated today, VS.4's EQ
+  response later). A column is composed when it comes into view or its stamp changed; a change of looks is spread over
+  frames. While playing it looks only at what the writer can have reached.
 - **Widget-owned textures (TX.spectrogram, `pq/ui/texture_pool.h`)**: `Renderer::images()` is a `TexturePool` (`SceneTextures::images`, `PaintResources::images`, `FacePainter::setImages` / `images()`; null without a GPU) through which a widget or face creates an RGBA8 texture, updates rects of it (`Renderer::updateTexture`: staged now, on the GPU before the next frame's draws; a one-texel-wide column is a rect of w = 1 with rowPitch 4) and destroys it, while painting. The renderer detaches the pool when it goes (calls become no-ops), so a face may outlive it (it holds the pool through `share()`). The canvas and the FaceDisplay pass it to the faces' painters.
 
 ### Analytic responses (EQ.2: `pq/graph/response_rule.h`, `pq/graph/response.h`, `pq/graph/control_eval.h`, `pq/document/group_response.h`; docs/plans/EQ.md "Analytic responses"; DY.3 static transfer)

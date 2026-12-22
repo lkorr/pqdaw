@@ -135,6 +135,27 @@ TEST_CASE("source analyser: noise sums to its power, in every band and across th
   CHECK(worst < 0.3);
 }
 
+TEST_CASE("source analyser: the lows of an attack have no steps where one bin ends and the next begins") {
+  // A click has power everywhere and no pitch: at 30 … 300 Hz every bin spreads over 3 … 14 rows.
+  SourceKernel k(48000.0);
+  Stereo x(48000);
+  x.l[20000] = x.r[20000] = 1.0f;
+  double steepest = 0.0;
+  int heard = 0;
+  for (const SourceColumn& c : columns(k, x)) {
+    if (c.silent) continue;
+    for (uint32_t r = 24; r + 9 < 150; ++r) {
+      const double most = *std::max_element(c.power.begin() + r - 8, c.power.begin() + r + 9);
+      if (most < 1e-9) continue;
+      ++heard;
+      steepest = std::max(steepest, std::fabs(static_cast<double>(c.power[r + 1]) - c.power[r]) / most);
+    }
+  }
+  MESSAGE("largest step between two rows: " << 100.0 * steepest << " % of the power around");
+  CHECK(heard > 100);
+  CHECK(steepest < 0.08);  // (flat over each bin's width it was 0.13: rectangles under every kick)
+}
+
 TEST_CASE("source analyser: width tells mono, unrelated and inverted channels apart; pan stays right") {
   pq::DenormalGuard dg;
   constexpr double kSr = 48000.0;

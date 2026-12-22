@@ -21,6 +21,7 @@
 #   include/pq/views/panel/        src/panel/         group panels: elements, the registry, the panel face (GU.3)
 #   include/pq/views/bug_report/   src/bug_report/    the F12 bug report: report.md, writer, recent input, panel (T5.x-bugreport)
 #   include/pq/views/export/       src/export/        the Export Audio window over ExportPort (EX.2)
+#   (visualizer.h, visualizer_port.h) src/visualizer/ the Visualizer window and its spectrogram (VS.2)
 #   src/common/                                       private drawing helpers shared by every view
 # A subtree lists its sources in its own src/<subtree>/sources.cmake as
 #   set(PQ_VIEWS_<SUBTREE>_SOURCES src/<subtree>/a.cpp ...)   # paths relative to this directory
@@ -60,7 +61,7 @@ set(PQ_VIEWS_SOURCES
   src/shell/default_content.cpp
   src/shell/recover_recordings.cpp
   src/shell/midi_map_list.cpp)
-foreach(sub arrangement audio_clip browser mixer piano_roll macro mos_wheel prefs tunings circuit devices device_chain project_patch bug_report meta panel export)
+foreach(sub arrangement audio_clip browser mixer piano_roll macro mos_wheel prefs tunings circuit devices device_chain project_patch bug_report meta panel export visualizer)
   include(${CMAKE_CURRENT_SOURCE_DIR}/src/${sub}/sources.cmake OPTIONAL)
   string(TOUPPER ${sub} _sub)
   list(APPEND PQ_VIEWS_SOURCES ${PQ_VIEWS_${_sub}_SOURCES})

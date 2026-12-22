@@ -4822,3 +4822,15 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - OS on a group with a Sampler, Convolution, Imager, Tuner or Noise no longer changes pitch, length or level.
 - Two tracks can record Resampling at once; both on Monitor In is refused as a loop.
 - Check: a plugin delay's tail after Stop; a flattened track under a groove. Not checked in the live app.
+
+
+## 2026-12-22 · VS.2 part A 👁 The Visualizer window: its spectrogram (no menu entry yet: nothing feeds it)
+- Every top-level group / track in its own colour over the song's time; the hue is whoever is loudest there, the
+  brightness the whole mix. Solo decides who is shown; click a name: only it, double-click (or its arrow): the group's
+  members, Esc: back; point at a name: the others dim.
+- Tracks of nearly one colour are pushed apart, and keep their colour when others come and go. Grey tracks get a hue.
+- Hatched: never played. Darker: printed before the track was last edited.
+- Time and frequency zoom and scroll as in the arrangement; a click places the start marker (the ruler still plays from
+  where you click, as everywhere).
+- Pictures from test signals: `build/check/tests/visualizer_*.png` (test case "visualizer pictures"). Check: whether the
+  colours are far enough apart, how dark quiet sound is, how strong "outdated" and the hover's dimming are.

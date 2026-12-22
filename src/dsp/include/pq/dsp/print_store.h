@@ -174,9 +174,10 @@ public:
     explicit View(PrintStore& s) noexcept : store_(&s) { s.gate_.goOnline(s.reader_); }
     PrintStore* store_;
   };
-  // Reader thread, one at a time.
-  View view() noexcept {
-    looks_.fetch_add(1, std::memory_order_relaxed);
+  // Reader thread, one at a time. `look`: false for a reader that only follows what is being printed between two looks at
+  // everything it shows (VS.2): what the last look showed still counts as on screen.
+  View view(bool look = true) noexcept {
+    if (look) looks_.fetch_add(1, std::memory_order_relaxed);
     return View(*this);
   }
 

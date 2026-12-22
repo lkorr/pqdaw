@@ -130,10 +130,24 @@ void SourceKernel::buildChain(Chain& c, uint32_t n, double rate, float hzLo, flo
   // |4 · Hann-windowed bin|² (the three-point sum below) → the bin's share of the mean square (Parseval over the
   // window's own power Σw² = 3n/8, one side counted twice): 16 / (3 n²) / 16.
   c.scale = static_cast<float>(1.0 / (3.0 * static_cast<double>(n) * n));
-  for (uint32_t k = 0; k <= kMaxBoxes; ++k)
-    c.edge[k] = sourceRowOf(static_cast<float>((std::max(1u, k) - 0.5) * binHz));
+  auto rowAt = [&](double bin) { return static_cast<double>(sourceRowOf(static_cast<float>(std::max(0.5, bin) * binHz))); };
   c.boxes = 1;
-  while (c.boxes < kMaxBoxes && c.edge[c.boxes + 1] - c.edge[c.boxes] >= 1.0f) ++c.boxes;
+  while (c.boxes < kMaxBoxes && rowAt(c.boxes + 0.5) - rowAt(c.boxes - 0.5) >= 1.0) ++c.boxes;
+  // A wide bin as a tent from the middle of the bin below to that of the bin above.
+  c.tents.clear();
+  for (uint32_t k = 0; k < c.boxes; ++k) {
+    const double lo = rowAt(k - 1.0), mid = rowAt(k), hi = rowAt(k + 1.0);
+    auto under = [&](double y) {  // its area below y
+      if (y <= lo) return 0.0;
+      if (y >= hi) return 1.0;
+      return y < mid ? (y - lo) * (y - lo) / ((mid - lo) * (hi - lo)) : 1.0 - (hi - y) * (hi - y) / ((hi - mid) * (hi - lo));
+    };
+    const auto r0 = static_cast<int32_t>(std::floor(std::max(lo, 0.0))), r1 = static_cast<int32_t>(std::ceil(std::min(hi, static_cast<double>(kRows))));
+    c.tentRow[k] = static_cast<uint16_t>(r0);
+    c.tentAt[k] = static_cast<uint16_t>(c.tents.size());
+    for (int32_t r = r0; r < r1; ++r) c.tents.push_back(static_cast<float>(under(r + 1.0) - under(r)));
+  }
+  c.tentAt[c.boxes] = static_cast<uint16_t>(c.tents.size());
   // The Hann window times the time from its centre in columns (× 4: the spectra it is compared with are, see run()) is
   // odd and smooth: its spectrum is imaginary and falls with the cube of the distance. Its first kTimeTerms lines are
   // the window to −50 dB.
@@ -315,12 +329,11 @@ void SourceKernel::run(Chain& c, const float* z, const float* weight, float* ope
     float* const early = column[col[k] + static_cast<int32_t>(kReachCols)];
     float* const after = column[col[k] + static_cast<int32_t>(kReachCols) + 1];
     if (k < static_cast<int32_t>(c.boxes) && tonal[k] == 0) {
-      // Its power evenly over the rows its width covers, each row's part weighted by that row.
-      const float e0 = c.edge[static_cast<size_t>(k)], e1 = c.edge[static_cast<size_t>(k) + 1], per = 1.0f / (e1 - e0);
-      const float a = std::max(e0, 0.0f), b = std::min(e1, static_cast<float>(kRows));
-      for (auto r = static_cast<int32_t>(a); static_cast<float>(r) < b; ++r) {
-        const float part = std::min(b, static_cast<float>(r + 1)) - std::max(a, static_cast<float>(r));
-        const __m128 w = _mm_set1_ps(part * per * weight[r]);
+      // Its power as a tent over the rows its width covers, each row's part weighted by that row.
+      const uint32_t t0 = c.tentAt[static_cast<size_t>(k)], t1 = c.tentAt[static_cast<size_t>(k) + 1];
+      uint32_t r = c.tentRow[static_cast<size_t>(k)];
+      for (uint32_t i = t0; i < t1; ++i, ++r) {
+        const __m128 w = _mm_set1_ps(c.tents[i] * weight[r]);
         add(early + 4 * r, _mm_mul_ps(ve, w));
         add(after + 4 * r, _mm_mul_ps(vl, w));
       }

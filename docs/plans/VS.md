@@ -65,6 +65,11 @@ Source, READ ONLY: `C:\Users\Luke\Desktop\programming\pq meter` (uncommitted: `g
 - `PrintStore`: per source, columns on a grid of kPpq / 48 ticks (≈ 10 ms at 120 BPM; tempo edits keep it aligned) × 384 log
   rows, 8-bit level + 8-bit pan, width at a quarter of the rows; chunks allocated only where there is sound; coarser levels
   for zooming out; 256 MB limit, least recently seen first. Playing a part again overwrites it.
+- Solo never erases a print: `out` is after solo, so while a solo is on only the soloed tracks / groups and what is inside them are
+  printed; silenced tracks, partly sounding groups and returns keep their print, not outdated. Mute is a mix decision: it prints
+  silence and outdates.
+- What outdates: AF.0's `FreezeSource::unchangedIn` / `sameRenderDocument` (freeze_service.h), plus the track's mixer (they are
+  before it, the tap is after it) and plugin state changes. A group is outdated with any of its members.
 - Each column knows the revision of its track: an edit marks older columns outdated (drawn dimmed), except VS.4's known EQ.
 
 ## VS.2 👁 The window
@@ -164,6 +169,9 @@ first whenever only one worker fits the machine; two at most.
 - Other sessions' branches first: VS.1's engine part on top of BR22.M (`project_link`, `project_compile`); VS.2 on top of AQ.6
   (`stereo_faces`, dsp `stereo.h` / `.cpp`). AQ.3 (`turnWait`): a face that asks for a frame and draws nothing is served once
   per refresh, so a scrolling display draws on every frame it asks for.
+- When the Visualizer listens: while its window is open and a view of it is ON SCREEN, moving or not (never "painted lately": a
+  stopped window is not painted, and Play would then begin with the taps unwatched and lose the first sound). One function decides;
+  once AQ.9 is on main it asks `UiTree::shownPart` (empty while hidden or the app is minimised, `setPresented(false)`).
 
 ## Verification
 VS.0, VS.1, VS.6, VS.8: DSP / engine row (`-Affected -Slow`, ship bench once). VS.2 – VS.5, VS.7, VS.9: `pq_tests_views` / `pq_tests_document` for
