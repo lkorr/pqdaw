@@ -1387,7 +1387,7 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 ## BR22 · Bug batch 2026-12-21 evening (plan docs/plans/BR22.md; lanes w1 0 → A → B → C, w2 E → F → D)
 - [x] **BR22.0 Base: BS.4 branch + FS.1 verified in `check` and merged**
 - [x] **BR22.A 👁 Windows, keys, small UI: Ctrl+D repeat, Tab picker by pointer, MMB pan in the MOS wheel, unique track names, S solo, Revert, window stacking, track click, on colour, sends visible, dropped cable** (tickets 21-23-01, 21-49-35, 21-54-58, 22-10-57, 22-12-25, 22-24-07, 22-27-41, 22-33-40, 22-35-10, 22-42-41, 22-43-37, 22-44-26)
-- [ ] **BR22.B 👁 Circuit layout: Mix strip on user groups, Ctrl+G packs, track input jack, sharp panels, room before the mixer, left bound, follower cable** (tickets 22-04-16, 22-26-09, 22-57-31, 22-59-10, 23-26-11, 23-32-36)
+- [x] **BR22.B 👁 Circuit layout: Mix strip on user groups, Ctrl+G packs, track input jack, sharp panels, room before the mixer, left bound, follower cable** (tickets 22-04-16, 22-26-09, 22-57-31, 22-59-10, 23-26-11, 23-32-36)
 - [ ] **BR22.C Parallel instruments through the live GUI, note Hz onto Delay Time + depth control always visible, Math inner names** (tickets 22-14-19, 23-00-23, 23-03-38)
 - [x] **BR22.E Phasey voices, Wavetable drive, mono random LFOs, Spread 1–16, pitch zoom** (tickets 22-47-37, 22-49-09, 23-09-57, 23-13-22, 23-24-30)
 - [ ] **BR22.F 👁 Displays: EQ spectrum lag, z-plane at rest, Imager Mix, idle visuals, frame drops under load, plugin knob drags** (tickets 21-30-26, 21-33-32, 21-41-29, 22-19-18, 22-33-16, 22-52-29)
@@ -1399,3 +1399,4 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 
 ## GU2 · Groove window (plan docs/plans/GU2.md)
 - [x] **GU2.1 👁 Highlight a section, press Groove: a window with the curve, the circle, the controls and an over-time curve; per-track copies; coloured marks on the rows / ruler; the strip, the header chip and the Master switch go**
+- [x] **GU2.1 👁 Groove window (its own session; plan docs/plans/GU2.md)** *(merged c541c6e0)*
