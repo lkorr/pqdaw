@@ -77,6 +77,7 @@ class VoiceTapReader;    // pq/views/meta/meta_face.h
 class GroupResponses;    // pq/views/panel/group_responses.h (EQ.4)
 class LiveModulation;    // pq/views/live_modulation.h (bug-mod-ghost)
 class TonePort;          // pq/views/tone_port.h (VZ.3)
+class VisualizerPort;    // pq/views/visualizer_port.h (VS.2)
 class ClipView;          // pq/views/piano_roll/clip_view.h (PR.1: the clip views the pianoroll actions act on)
 struct TransformMemory;  // pq/views/transform_menu.h (TF.1)
 namespace devices {
@@ -291,6 +292,10 @@ struct ViewPrefs {
   // window's right edge whatever the pan and zoom. Off (the default): it is at the lanes' right end and scrolls with them.
   bool circuitPinMixers = false;
   float circuitWindowX = 0.0f, circuitWindowY = 0.0f, circuitWindowW = 0.0f, circuitWindowH = 0.0f;
+  // VS.2: the Visualizer's place (as the circuit window's), the height of its upper view, and which of the two it shows.
+  float visualizerX = 0.0f, visualizerY = 0.0f, visualizerW = 0.0f, visualizerH = 0.0f;
+  float visualizerSplit = 220.0f;
+  bool visualizerStereo = true, visualizerSpectrogram = true;
   // TH.1 (Preferences → Display → Look → Theme): the chrome theme's preset id (pq/ui/theme.h themePresets; "slate" is
   // the default file). A change reaches the host through ViewContext::setThemeApplier.
   std::string theme = "slate";
@@ -1107,6 +1112,9 @@ public:
   // VZ.3: the displays' tone preview (the app: AudioOutput's monitor tone; null: none). Must outlive its use.
   void setTonePort(TonePort* p) noexcept { tone_ = p; }
   TonePort* tonePort() const noexcept { return tone_; }
+  // VS.2: what the Visualizer shows (null: there is no Visualizer). Set once, before the window is opened.
+  void setVisualizerPort(VisualizerPort* p) noexcept { visualizer_ = p; }
+  VisualizerPort* visualizerPort() const noexcept { return visualizer_; }
 
   // --- the browser's data (T5.10; pq/views/browser/library.h) ---
   Library& library() noexcept { return *library_; }
@@ -1380,6 +1388,7 @@ private:
   std::unique_ptr<Library> library_;      // T5.10
   SamplePreloader preload_;
   TonePort* tone_ = nullptr;
+  VisualizerPort* visualizer_ = nullptr;
   struct CollectJob;
   std::unique_ptr<CollectJob> collectWorker_;
   std::shared_ptr<char> life_ = std::make_shared<char>();  // posted work checks it (the context may be gone)

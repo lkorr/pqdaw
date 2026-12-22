@@ -13,8 +13,8 @@
 //   where the power goes   (reassignment, Auger–Flandrin; one position per bin for both channels)
 //                   frequency: a bin whose neighbour points at the same frequency (a partial, its sidelobes included) puts
 //                   its power there, a line one or two rows wide whatever the window's lobe; any other bin (noise,
-//                   transients) spreads it evenly over its own width, at the bottom several rows: rows share a bin, they
-//                   never repeat it. Time: a bin whose neighbour points at the same moment (an onset, a glide) puts its
+//                   transients) spreads it over its own width, at the bottom several rows, fading into its neighbours
+//                   (a tent up to their middles: no steps between bins): rows share a bin, they never repeat it. Time: a bin whose neighbour points at the same moment (an onset, a glide) puts its
 //                   power into that moment's column, so an attack is a column or two wide, not a window.
 //                   Every bin's power is counted exactly once, whatever is decided about its place.
 //
@@ -98,7 +98,8 @@ private:
     float reach = 1.0f;          // half its window, columns
     float rowBase = 0.0f;        // row coordinate of bin 1, minus ½
     float scale = 1.0f;          // |X|² → mean square
-    std::array<float, kMaxBoxes + 1> edge{};  // row coordinate of k − ½
+    std::array<uint16_t, kMaxBoxes + 1> tentRow{}, tentAt{};  // a wide bin's first row; where its shares start in `tents`
+    std::vector<float> tents;    // each wide bin's share per row, 1 in all (what lies outside the axis is not there)
   };
   void buildChain(Chain& c, uint32_t n, double rate, float hzLo, float hzHi);
   // Adds one window's bins (z: interleaved, 16-byte aligned) to the open columns around column `at` of the ring `open`;
