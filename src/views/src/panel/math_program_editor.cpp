@@ -15,6 +15,7 @@
 #include "pq/ui/input.h"
 #include "pq/ui/overlay.h"
 #include "pq/views/panel/element.h"
+#include "pq/views/view_context.h"
 
 namespace pq::views::panel {
 
@@ -179,7 +180,10 @@ void MathProgramEditor::close() {
   if (ui::OverlayLayer* layer = ui::OverlayLayer::of(*this)) layer->close(*this);
 }
 
-void MathProgramEditor::cancel() { close(); }
+void MathProgramEditor::cancel() {
+  target_->setTextDraft(group_, {});  // BR22.L: Esc is back to the last valid text
+  close();
+}
 
 bool MathProgramEditor::commit() {
   doc::MathExprError err;
@@ -201,6 +205,7 @@ bool MathProgramEditor::commit() {
   const doc::DeviceId group = group_;
   const bool same = doc::mathScriptText(*s) == stored_;
   std::string text = this->text();
+  target->setTextDraft(group, {});  // BR22.L
   close();  // (`this` is gone)
   if (!same)
     (void)target->run([group, text = std::move(text)](const doc::Project& p, doc::IdSource& ids) {

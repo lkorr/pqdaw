@@ -399,6 +399,7 @@ void ViewContext::afterLoad() {
   saved_ = store_.current();
   viewStateDirty_ = false;
   pluginStateDirty_ = false;
+  textDrafts_.clear();
   if (detailClip_.clip.valid() || detailClip_.track.valid()) {
     detailClip_ = {};
     notify(view_change::kDetailClip);

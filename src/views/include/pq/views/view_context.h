@@ -135,6 +135,11 @@ inline constexpr uint32_t kMidiMap = 1u << 30;       // VP.9: MIDI Map mode on /
 
 // FZ.3 (docs/plans/RB.md FZ.3): what the views show of a frozen track's render (the playback link's FreezeStatus,
 // pq/app/freeze_service.h, without the app types). None: not frozen, or no freeze source (tests, scenes).
+// BR22.L: a text typed into a field of a face that does not parse yet (a Math module's equation), kept while the focus is
+// elsewhere; `stored` is the document's text it was typed over (the document moved on: the draft is not shown).
+struct TextDraft {
+  std::string text, stored;
+};
 struct FreezeView {
   enum class State : uint8_t { None, Rendering, Ready, Failed };
   State state = State::None;
@@ -1111,6 +1116,17 @@ public:
   // Runs the offered action (the status line's button); the action is dropped first (it may set a new status).
   void runStatusAction();
 
+  // --- BR22.L: typed texts that do not parse yet, by device (this session's; not in the document) ---
+  const TextDraft* textDraft(doc::DeviceId d) const {
+    if (textDrafts_.empty()) return nullptr;
+    const auto it = textDrafts_.find(d.value);
+    return it != textDrafts_.end() ? &it->second : nullptr;
+  }
+  void setTextDraft(doc::DeviceId d, TextDraft t) {  // (an empty text: none)
+    if (t.text.empty()) textDrafts_.erase(d.value);
+    else textDrafts_[d.value] = std::move(t);
+  }
+
   // --- actions and keymap ---
   ui::ActionRegistry& actions() noexcept { return actions_; }
   const ui::ActionRegistry& actions() const noexcept { return actions_; }
@@ -1338,6 +1354,7 @@ private:
   std::vector<doc::SampleId> missing_;
   std::shared_ptr<const doc::SampleList> resolvedFor_;  // the table sampleRes_ describes
   std::string resolvedDir_;                              // and the project directory it was resolved in
+  std::unordered_map<uint32_t, TextDraft> textDrafts_;  // BR22.L
   UiPoster post_;
   std::unique_ptr<Waveforms> waveforms_;  // T5.5
   std::unique_ptr<SampleAnalysis> sampleAnalysis_;  // T6.8

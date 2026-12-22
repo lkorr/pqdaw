@@ -87,6 +87,7 @@ public:
   void setOnce(const doc::Binding&, double, const char*) override {}
   void reset(const doc::Binding&) override {}
   uint64_t revision() const override { return in_.revision(); }
+  const TextDraft* textDraft(doc::DeviceId device) const override { return in_.textDraft(device); }  // BR22.L
   ui::Widget* menuHost() const noexcept override { return nullptr; }
   VoiceTapReader* voices(const doc::Binding& b) override { return in_.voices(b); }
   doc::PanelPtr childPanel(const doc::Binding& b) const override { return in_.childPanel(b); }

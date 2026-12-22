@@ -56,6 +56,7 @@ struct ConvIrSummary;  // pq/dsp/conv_irs.h (CV.2)
 
 namespace pq::views {
 class GroupResponses;  // pq/views/panel/group_responses.h (EQ.4)
+struct TextDraft;      // pq/views/view_context.h (BR22.L)
 }
 
 namespace pq::views::panel {
@@ -109,6 +110,9 @@ public:
   // Changes whenever anything a binding resolves to may have (a new document): cached resolutions are redone.
   virtual uint64_t revision() const = 0;
   virtual void notice(std::string_view /*message*/) {}
+  // BR22.L: the text typed for `device` that does not parse yet (ViewContext::textDraft), kept while the focus is away.
+  virtual const TextDraft* textDraft(doc::DeviceId /*device*/) const { return nullptr; }
+  virtual void setTextDraft(doc::DeviceId /*device*/, TextDraft /*draft*/);
   // The elements were rebuilt (their bindings are new objects): what a target caches per binding goes.
   virtual void bindingsChanged() {}
   // The host widget (menus open from it) — null: no menus (tests without a tree).

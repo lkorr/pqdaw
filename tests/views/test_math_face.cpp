@@ -303,6 +303,8 @@ public:
   uint64_t revision() const override { return in_->revision(); }
   const doc::Project* project() const override { return in_->project(); }
   void notice(std::string_view m) override { in_->notice(m); }
+  const TextDraft* textDraft(doc::DeviceId d) const override { return in_->textDraft(d); }
+  void setTextDraft(doc::DeviceId d, TextDraft t) override { in_->setTextDraft(d, std::move(t)); }
   void bindingsChanged() override { in_->bindingsChanged(); }
   Widget* menuHost() const noexcept override { return in_->menuHost(); }
   bool replaced(const doc::Binding& b) const override { return (cabled_ != nullptr && *cabled_) || in_->replaced(b); }
@@ -3191,6 +3193,72 @@ TEST_CASE("MX.24 the canvas while an equation is being typed (real dispatch): Ct
   u.d.step();
   CHECK(panel::mathProgramEditorOf(u.view().canvas()) == nullptr);
   CHECK(u.equation() == "A * B + C + 1");
+}
+
+TEST_CASE("BR22.L equation box on the canvas (real dispatch): a text that does not parse stays, with its message, when the focus "
+          "goes elsewhere — the old equation plays on; a click goes on typing it; Esc returns to the last valid one") {
+  MathUi u(false, false, kTwoOps);
+  const size_t h0 = u.history();
+  auto box = [&] {
+    panel::GroupPanelFace* f = faceOn(u, u.g);
+    REQUIRE(f != nullptr);
+    return *panel::test::equationState(f->element(static_cast<size_t>(f->indexOf(2))));
+  };
+  REQUIRE(u.d.enableGpu().ok());
+  auto elsewhere = [&] {  // the click on empty canvas, and a frame
+    const ui::IRect c = u.view().canvas().rect();
+    u.d.click({static_cast<float>(c.right() - 30), static_cast<float>(c.bottom() - 30)});
+    u.d.step();
+    REQUIRE(u.d.render().ok());
+  };
+  u.d.click(u.at(kEquation));
+  u.d.press("End");
+  u.d.type(" + (C");
+  elsewhere();
+  CHECK_FALSE(box().typing);
+  CHECK(box().drawn == "A * B + 1 + (C");  // (it was dropped: "A * B + 1")
+  CHECK_FALSE(box().error.empty());
+  CHECK(u.equation() == kTwoOps);
+  CHECK(u.history() == h0);
+  CHECK(u.ctx.status().find("still plays") != std::string::npos);
+  // It outlives the face's elements: another edit rebuilds the scene.
+  REQUIRE(u.ctx.store().dispatch(doc::SetTempoMap{{{0, 90.0}}}).ok());
+  u.d.step();
+  REQUIRE(u.d.render().ok());
+  CHECK(box().drawn == "A * B + 1 + (C");
+  // Typed on: the bracket closed, it is set.
+  u.d.click(u.at(kEquation));
+  REQUIRE(box().typing);
+  CHECK(box().text == "A * B + 1 + (C");
+  u.d.press("End");
+  u.d.type(")");
+  elsewhere();
+  CHECK(u.equation() == "A * B + 1 + C");
+  CHECK(box().error.empty());
+  CHECK(box().drawn == "A * B + 1 + C");
+  CHECK(u.history() == h0 + 2);
+  // Esc: the last valid one.
+  u.d.click(u.at(kEquation));
+  u.d.press("End");
+  u.d.type(" *");
+  elsewhere();
+  CHECK(box().drawn == "A * B + 1 + C *");
+  u.d.click(u.at(kEquation));
+  u.d.press("Escape");
+  u.d.step();
+  REQUIRE(u.d.render().ok());
+  CHECK(box().drawn == "A * B + 1 + C");
+  CHECK(box().error.empty());
+  // Another equation set meanwhile (here an undo): the draft typed over the old one goes.
+  u.d.click(u.at(kEquation));
+  u.d.press("End");
+  u.d.type(" *");
+  elsewhere();
+  REQUIRE(u.ctx.undo());
+  u.d.step();
+  REQUIRE(u.d.render().ok());
+  CHECK(box().drawn == kTwoOps);
+  CHECK(u.history() == h0 + 1);
 }
 
 TEST_CASE("MX.24 the full face's box while typing (real dispatch): Ctrl+wheel and a middle-button drag move the view; "

@@ -514,6 +514,8 @@ public:
     return rev_;
   }
   void notice(std::string_view message) override { ctx_.setStatus(std::string(message)); }
+  const TextDraft* textDraft(doc::DeviceId device) const override { return ctx_.textDraft(device); }  // BR22.L
+  void setTextDraft(doc::DeviceId device, TextDraft draft) override { ctx_.setTextDraft(device, std::move(draft)); }
   bool resetState(const doc::Binding& b) override { return b.device.valid() && ctx_.transport().resetDeviceState(b.device.value); }  // MX.19
   bool auditionKey(doc::DeviceId device, int32_t key, float velocity, float durationMs) override {  // DR.1
     if (!device.valid()) return false;
@@ -1203,6 +1205,8 @@ private:
 };
 
 }  // namespace
+
+void PanelTarget::setTextDraft(doc::DeviceId, TextDraft) {}  // (here: element.h only declares TextDraft)
 
 std::unique_ptr<PanelTarget> makeDocPanelTarget(ViewContext& ctx, doc::DeviceId group, std::function<ui::Widget*()> menuHost) {
   return std::make_unique<DocPanelTarget>(ctx, group, std::move(menuHost));

@@ -18,6 +18,7 @@
 #include "elements_internal.h"
 #include "pq/document/modules_instruments.h"
 #include "pq/views/panel/group_panel_face.h"
+#include "pq/views/view_context.h"
 
 namespace pq::views::panel {
 
@@ -49,6 +50,8 @@ public:
   void reset(const doc::Binding& b) override { t_.reset(b); }
   uint64_t revision() const override { return t_.revision(); }
   void notice(std::string_view message) override { t_.notice(message); }
+  const TextDraft* textDraft(doc::DeviceId device) const override { return t_.textDraft(device); }  // BR22.L
+  void setTextDraft(doc::DeviceId device, TextDraft draft) override { t_.setTextDraft(device, std::move(draft)); }
   // (Not forwarded: the parent's per-binding cache also holds the parent's own elements; a child rebuild only adds
   // entries for its new bindings.)
   void bindingsChanged() override {}

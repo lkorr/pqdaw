@@ -16,9 +16,11 @@
 //            in view. A click that opens the box puts the caret where it lands when the box showed the stored text whole.
 //   click    left: type a new equation in the box (the stored text to start from). Enter commits — doc::ops::
 //            setMathEquation through PanelTarget::run, one undo step (the sides, the atoms and this panel rebuilt) —;
-//            Esc cancels; losing the focus commits a text that parses and drops one that does not. A text that does not
-//            parse changes nothing: the box stays open, the parser's message under it and the offending position
-//            underlined in the text (a stub past the end when that is where something is missing).
+//            Esc cancels; losing the focus commits a text that parses. A text that does not parse changes nothing: the box
+//            stays open, the parser's message under it and the offending position underlined in the text (a stub past the
+//            end when that is where something is missing). BR22.L: losing the focus then keeps it as a DRAFT
+//            (PanelTarget::textDraft: it outlives this element), shown with its message in place of the stored text, which
+//            goes on playing; a click goes on typing it, Esc (or any other edit of the equation) drops it.
 //            right: the radial menu (pq/ui/radial_menu.h) of doc::mathTemplates by category; a pick WRITES that
 //            equation (`fold(A, B)`), the same edit.
 //            The commit and the pick touch only the target and the group id after the edit (the scene rebuilds inside
@@ -60,6 +62,7 @@
 #include "pq/views/face_type_in.h"
 #include "pq/views/panel/math_equation.h"
 #include "pq/views/panel/math_program_editor.h"
+#include "pq/views/view_context.h"
 
 namespace pq::views::panel {
 
@@ -123,41 +126,21 @@ public:
       const Rgba c = prog ? th.face.value : ui::mulAlpha(th.face.ink, 0.7f);
       for (const float dy : {-3.0f, 0.0f, 3.0f}) p.line({m.x0 + 2.0f, cy + dy}, {m.x1 - 3.0f, cy + dy}, 1.0f, c);
     }
+    syncDraft(env.target);
     if (!typing_) {
       fit(p, room);
       p.text({(r.x0 + r.x1 - (prog ? kMarkW : 0.0f) + (coll ? kMarkW : 0.0f)) * 0.5f, cy}, fitted_, fittedPx_,
-             stored().empty() ? ui::mulAlpha(th.face.ink, 0.8f) : th.face.value);
+             shown().empty() ? ui::mulAlpha(th.face.ink, 0.8f) : th.face.value);
       // TI.1: the layout of what is shown, so a click that opens the box puts the caret where it lands (only when it is
       // the stored text, whole, at the size typing then keeps).
-      if (!cut_ && !stored().empty() && !prog) text_.layout(p, fitted_, r, look(th));
+      if ((!cut_ || draft_) && !shown().empty() && !prog) text_.layout(p, fitted_, r, look(th));
+      if (draft_) paintError(p, th, r, room, std::string_view(fitted_), fittedPx_);
       return;
     }
     // Typing (TI.1, FaceTypeIn): the text with its selection and blinking caret at one size, scrolled so the caret stays
     // in the box.
     text_.paint(p, th, r, look(th));
-    if (!error_.empty()) {
-      // The offending position underlined: the glyph at the error's offset, or a stub past the end when the text stops
-      // short.
-      const ui::FaceTransform& ft = p.transform();
-      ui::DrawList& dl = p.drawList();
-      const std::string_view sv(text_.text());
-      const size_t at = std::min(sv.size(), errorAt_);
-      size_t end = at;
-      if (end < sv.size()) {
-        ++end;
-        while (end < sv.size() && (static_cast<unsigned char>(sv[end]) & 0xC0u) == 0x80u) ++end;
-      }
-      dl.pushClip({ft.origin.x + (r.x0 + 3.0f) * ft.scale, ft.origin.y + r.y0 * ft.scale, ft.origin.x + (r.x1 - 3.0f) * ft.scale,
-                   ft.origin.y + r.y1 * ft.scale});
-      const float x0 = text_.xAt(static_cast<uint32_t>(at));
-      const float x1 = end > at ? text_.xAt(static_cast<uint32_t>(end)) : x0 + 5.0f;
-      const float y = cy + 0.62f * typePx_;
-      p.line({x0 - 0.5f, y}, {std::max(x1, x0 + 3.0f) + 0.5f, y}, 1.3f, th.code.errorText);
-      dl.popClip();
-      const float w = p.textWidth(error_, kErrorPx);
-      const float px = w > room ? std::max(5.0f, kErrorPx * room / w) : kErrorPx;
-      p.textAligned({r.x0 + kPad, (kBoxH + desc_.h) * 0.5f}, error_, px, th.code.errorText, 0.0f);
-    }
+    if (!error_.empty()) paintError(p, th, r, room, text_.text(), typePx_);
   }
   // TI.1: the caret's blink while typing (the host repaints this element only).
   bool update(double now) override { return text_.blink(now, typing_); }
@@ -196,7 +179,7 @@ public:
       // MX.24: a click on the label opens it too (over the label); Shift+click or the chevron opens the full face.
       if (op()) {
         if (onLabel(e.local)) {
-          openEditor(t, std::string(stored()), &e);
+          openEditor(t, std::string(shown()), &e);
           return true;
         }
         if ((e.mods & ui::mod::kChordMask) == ui::mod::kShift || onChevron(e.local)) {
@@ -213,10 +196,11 @@ public:
       }
       // MX.16: the expand mark, or a box that shows a program: the editor bubble with the whole text.
       if (program() || (e.local.x >= mark().x0 && !typing_)) {
-        openEditor(t, std::string(stored().empty() ? desc_.text(doc::kMathLastField, "") : stored()), &e);
+        syncDraft(&t);
+        openEditor(t, std::string(shown().empty() ? desc_.text(doc::kMathLastField, "") : shown()), &e);
         return true;
       }
-      if (!typing_) startTyping(std::string(stored()), &e);
+      if (!typing_) resumeTyping(t, &e);
       return true;
     }
     // MX.22b (Q?-MX.18b-a): the round face's right-click is the block's — its menu, with "Equations…" for this radial.
@@ -249,12 +233,13 @@ public:
     const bool ctrlEnter = e.down && !e.repeat && (e.mods & ui::mod::kChordMask) == ui::mod::kCtrl && e.key == ui::key::kReturn;
     if (!typing_) {
       if (ctrlEnter) {  // MX.16
-        openEditor(t, std::string(stored()));
+        syncDraft(&t);
+        openEditor(t, std::string(shown()));
         return true;
       }
       if (e.down && !e.repeat && (e.mods & ui::mod::kChordMask) == 0 && e.key == ui::key::kReturn) {
         if (program() || op()) openEditor(t, std::string(stored()));
-        else startTyping(std::string(stored()));
+        else resumeTyping(t);
         return true;
       }
       return false;
@@ -268,6 +253,8 @@ public:
     }
     if (e.key == ui::key::kEscape) {
       typing_ = false;
+      if (const doc::Binding* b = binding()) t.setTextDraft(b->device, {});  // BR22.L: back to the last valid equation
+      syncDraft(&t);
       return true;
     }
     if (e.key == ui::key::kReturn) {
@@ -307,6 +294,9 @@ public:
            "constants (pi = 3.14159265); sr and nyquist are the module's sample rate and half of it; == compares. Enter sets it, Esc cancels. Several lines (name = ..., y = ... the "
            "output, else the last line): the bars at the right or Ctrl+Enter open the editor. Right-click: ready-made equations.";
     if (!typing_ && cut_) body = std::string(stored()) + "\n" + body;
+    if (!typing_ && draft_)  // BR22.L
+      body = "Not a valid equation yet: " + error_ + ". " + (stored().empty() ? std::string("Nothing") : "\"" + std::string(stored()) + "\"") +
+             " still plays. Click to go on typing; Esc then returns to it.\n" + body;
     if (!typing_ && stored().empty()) {  // MX.10: why there is no equation now
       const std::string_view why = desc_.text(doc::kMathReasonField, "");
       if (!why.empty()) body = "No equation now: " + std::string(why) + ".\n" + body;
@@ -321,7 +311,7 @@ public:
   }
   test::EquationState state() const {
     const ui::TextBuffer& b = text_.buffer();
-    return {typing_, typing_ ? text_.text() : std::string(), typing_ ? error_ : std::string(), errorAt_, fitted_, fittedPx_,
+    return {typing_, typing_ ? text_.text() : std::string(), typing_ || draft_ ? error_ : std::string(), errorAt_, fitted_, fittedPx_,
             typing_ ? b.caret() : 0u, typing_ ? b.anchor() : 0u, typing_ && text_.caretShown(), stopsOf(),
             doc::mathScriptLineCount(stored()), mark()};
   }
@@ -560,6 +550,60 @@ private:
     ed->follow(*host, {static_cast<int32_t>(std::floor(r.x0)), static_cast<int32_t>(std::floor(r.y0)),
                        static_cast<int32_t>(std::ceil(r.x1 - r.x0)), static_cast<int32_t>(std::ceil(r.y1 - r.y0))});
   }
+  // ---- BR22.L: the draft ----
+  // What the box shows while not typing: the draft, else the stored text.
+  std::string_view shown() const noexcept { return draft_ ? std::string_view(draftText_) : stored(); }
+  // Takes the group's draft over (one typed over another equation than the stored one is out of date).
+  void syncDraft(const PanelTarget* t) {
+    if (t == nullptr) return;
+    const doc::Binding* b = binding();
+    const TextDraft* d = b != nullptr ? t->textDraft(b->device) : nullptr;
+    const bool on = d != nullptr && d->stored == stored();
+    if (on == draft_ && (!on || d->text == draftText_)) return;
+    draft_ = on;
+    draftText_ = on ? d->text : std::string();
+    if (typing_) return;  // (the typed text has its own message)
+    error_.clear();
+    if (on) (void)valid(draftText_);
+  }
+  // `text` parses (else its message and place).
+  std::optional<doc::MathScript> valid(std::string_view text) {
+    doc::MathExprError err;
+    std::optional<doc::MathScript> e = doc::parseMathScript(text, &err);  // (MX.16: one parser for one line or several)
+    if (e) return e;
+    error_ = err.message + " (at " + std::to_string(err.offset + 1) + ")";
+    errorAt_ = err.offset;
+    return e;
+  }
+  // Typing on: the draft with its message, else the stored text.
+  void resumeTyping(PanelTarget& t, const FacePointer* press = nullptr) {
+    syncDraft(&t);
+    std::string error = draft_ ? error_ : std::string();
+    startTyping(std::string(shown()), press);
+    error_ = std::move(error);
+  }
+  // The offending position underlined in the text as laid out: the glyph at the error's offset, or a stub past the end
+  // when the text stops short; the message under the box.
+  void paintError(ui::FacePainter& p, const ui::Theme& th, const Rect& r, float room, std::string_view sv, float textPx) const {
+    const ui::FaceTransform& ft = p.transform();
+    ui::DrawList& dl = p.drawList();
+    const size_t at = std::min(sv.size(), errorAt_);
+    size_t end = at;
+    if (end < sv.size()) {
+      ++end;
+      while (end < sv.size() && (static_cast<unsigned char>(sv[end]) & 0xC0u) == 0x80u) ++end;
+    }
+    dl.pushClip({ft.origin.x + (r.x0 + 3.0f) * ft.scale, ft.origin.y + r.y0 * ft.scale, ft.origin.x + (r.x1 - 3.0f) * ft.scale,
+                 ft.origin.y + r.y1 * ft.scale});
+    const float x0 = text_.xAt(static_cast<uint32_t>(at));
+    const float x1 = end > at ? text_.xAt(static_cast<uint32_t>(end)) : x0 + 5.0f;
+    const float y = (r.y0 + r.y1) * 0.5f + 0.62f * textPx;
+    p.line({x0 - 0.5f, y}, {std::max(x1, x0 + 3.0f) + 0.5f, y}, 1.3f, th.code.errorText);
+    dl.popClip();
+    const float w = p.textWidth(error_, kErrorPx);
+    const float px = w > room ? std::max(5.0f, kErrorPx * room / w) : kErrorPx;
+    p.textAligned({r.x0 + kPad, (kBoxH + desc_.h) * 0.5f}, error_, px, th.code.errorText, 0.0f);
+  }
   // MX.16: the stored text is a program (several lines).
   bool program() const noexcept { return stored().find('\n') != std::string_view::npos; }
   // The program editor under the box (as it was last painted), on `text`.
@@ -588,7 +632,7 @@ private:
   // MX.10's no-equation state: "?" and the reason (kMathReasonField) in small text, fitted as the error line is.
   void fit(const ui::FacePainter& p, float room) {
     const float scale = p.transform().scale;
-    const std::string_view all = stored();
+    const std::string_view all = shown();
     const std::string_view reason = all.empty() ? desc_.text(doc::kMathReasonField, "") : std::string_view();
     if (fittedAt_ == scale && fittedRoom_ == room && fittedText_ == all && fittedReason_ == reason) return;
     fittedAt_ = scale, fittedRoom_ = room;
@@ -638,7 +682,7 @@ private:
   // `press` (TI.1): the click that opened it — the caret where it landed when the box showed the stored text whole (at
   // the size typing then keeps, so nothing moves), else after the text.
   void startTyping(std::string text, const FacePointer* press = nullptr) {
-    const bool whole = !cut_ && !stored().empty() && fittedText_ == stored();
+    const bool whole = !cut_ && !text.empty() && fittedText_ == text;
     typing_ = true;
     error_.clear();
     typePx_ = whole ? fittedPx_ : kTypePx;
@@ -647,24 +691,31 @@ private:
   }
   // The edit (one undo step). The element is gone when it returns true (the panel was rebuilt).
   static bool write(PanelTarget& t, doc::DeviceId group, std::string text) {
+    t.setTextDraft(group, {});  // BR22.L
     return t.run([group, text = std::move(text)](const doc::Project& p, doc::IdSource& ids) {
       return doc::ops::setMathEquation(p, ids, group, text);
     });
   }
-  // Enter (`keepOpen`: a text that does not parse leaves the box open with the message) or focus loss.
+  // Enter (`keepOpen`: a text that does not parse leaves the box open with the message) or focus loss (it is kept as the
+  // draft; an emptied box is no text to keep).
   void commit(PanelTarget& t, bool keepOpen) {
     const doc::Binding* b = binding();
-    doc::MathExprError err;
     std::string text = text_.text();
-    const std::optional<doc::MathScript> e = doc::parseMathScript(text, &err);  // (MX.16: one parser for one line or several)
+    const std::optional<doc::MathScript> e = valid(text);
     if (!e) {
-      error_ = err.message + " (at " + std::to_string(err.offset + 1) + ")";
-      errorAt_ = err.offset;
-      t.notice("Equation: " + error_);
-      if (!keepOpen) typing_ = false;
+      if (keepOpen) {
+        t.notice("Equation: " + error_);
+        return;
+      }
+      typing_ = false;
+      if (b != nullptr) t.setTextDraft(b->device, {text.find_first_not_of(' ') == std::string::npos ? std::string() : text, std::string(stored())});
+      syncDraft(&t);
+      if (draft_) t.notice("Equation: " + error_ + "; " + (stored().empty() ? std::string("nothing") : "\"" + std::string(stored()) + "\"") + " still plays");
       return;
     }
     typing_ = false;
+    if (b != nullptr) t.setTextDraft(b->device, {});
+    syncDraft(&t);
     if (b == nullptr || doc::mathScriptText(*e) == stored()) return;  // nothing to change
     (void)write(t, b->device, std::move(text));  // (`this` may be gone now)
   }
@@ -672,7 +723,9 @@ private:
   bool typing_ = false;
   FaceTypeIn text_;
   std::string error_;
-  size_t errorAt_ = 0;       // the error's byte offset in the typed text
+  size_t errorAt_ = 0;       // the error's byte offset in the typed text (or the draft)
+  bool draft_ = false;       // BR22.L: a text that does not parse is kept (its message in error_ while not typing)
+  std::string draftText_;
   float typePx_ = kTypePx;   // typing: the text's size (the closed box's when it showed the text whole)
   std::string fitted_;       // not typing: the text drawn (fit)
   std::string fittedText_, fittedReason_;  // … for this stored text (and reason)
