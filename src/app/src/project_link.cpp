@@ -735,6 +735,7 @@ ProjectLink::~ProjectLink() {
   audioCache_.clear();
   loaded_.clear();
   frozenPub_.clear();  // FZ.2: their samples, before the pool
+  frozenQuiet_.clear();
   retiring_.clear();
   for (MetaSlot& m : metaSlots_) m.sample.reset();  // SM.2: their entries' pins, before the pool
   sampleReclaimer_.collect();
@@ -1630,6 +1631,7 @@ void ProjectLink::onDocumentChange(const doc::StoreEvent& e) {
     }
     if (reset) {
       frozenPub_.clear();
+      frozenQuiet_.clear();
       retiring_.clear();
     }
     frozenChanged = syncFreeze(reset) || reset;
@@ -2002,12 +2004,13 @@ void ProjectLink::collectIdle() {
   collect();
   takeLoadedSamples();  // T5.4: loads finished without a UI poster
   takeFreezeResults();  // FZ.2: likewise renders; and retiring renders whose compile has published
-  if (!retiring_.empty() && current_)
-    for (const FrozenPub& r : retiring_)
-      if (compiledFrom_.load(std::memory_order_acquire) > r.retireAfter) {
-        publishAudio(*current_);
-        break;
-      }
+  if (current_ && (!retiring_.empty() || !frozenQuiet_.empty())) {
+    const uint64_t published = compiledFrom_.load(std::memory_order_acquire);
+    if (std::any_of(retiring_.begin(), retiring_.end(), [&](const FrozenPub& r) { return published > r.retireAfter; }) ||
+        std::any_of(frozenQuiet_.begin(), frozenQuiet_.end(),
+                    [&](const auto& q) { return !q.second.quiet && published > q.second.after; }))  // AF.0
+      publishAudio(*current_);
+  }
   reportDisk();
   (void)reportNonFinite();  // SW.B4
 }

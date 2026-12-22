@@ -15,8 +15,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <chrono>
 #include <filesystem>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "playback_fixture.h"
@@ -380,6 +382,75 @@ TEST_CASE("FZ.4: Flatten a frozen audio track with a long silence: one clip per 
   const double db = nullDb(frozen, a.bus(0, to, a.link->trackOutBus(tone)));
   MESSAGE("flattened (2 regions) vs frozen: " << db << " dB");
   CHECK(db <= -100.0);
+}
+
+// AF.0: the clips of a frozen audio track were still streamed, resampled and stretched into a slot no unit read.
+TEST_CASE("AF.0: a frozen audio track's own clips are not rendered, unless another track still hears its source") {
+  App a("own_clips");
+  const fs::path src = a.dir / "samples" / "tone.wav";
+  fs::create_directories(src.parent_path());
+  {
+    Channels w(1, std::vector<float>(48000));
+    for (size_t i = 0; i < w[0].size(); ++i) w[0][i] = 0.4f * std::sin(2.0f * 3.14159265f * 440.0f * static_cast<float>(i) / 48000.0f);
+    REQUIRE(media::writeWav(src, w, 48000).ok());
+  }
+  IdSource& ids = a.ctx->store().ids();
+  const SampleProbeFn probe = [](std::string_view) -> Result<SampleProbe> { return SampleProbe{48000, 48000.0, 1}; };
+  auto ref = makeSampleRef(ids, utf8(src), utf8(a.dir), probe);
+  REQUIRE(ref.ok());
+  auto tr = ops::createTrack(a.doc(), ids, TrackKind::Audio, a.f.lead, "Tone");
+  REQUIRE(tr.ok());
+  a.dispatch(tr->command);
+  const TrackId tone = tr->tracks.at(0);
+  const ops::NewAudioClip ncs[] = {{tone, 0, ref->id, {}}, {tone, kBar, ref->id, {}}};
+  a.dispatch(must(ops::addAudioClips(a.doc(), ids, std::span<const SampleRef>(&*ref, 1), ncs)));
+  a.settle();
+  const Ticks to = 2 * kBar;
+  uint64_t voices = 0;  // clip voices the pass started
+  auto play = [&](uint32_t bus) {
+    const uint64_t before = a.link->engine().timeline().clipPlayer().stats().voicesStarted;
+    Channels c = a.bus(0, to, bus);
+    voices = a.link->engine().timeline().clipPlayer().stats().voicesStarted - before;
+    return c;
+  };
+  const Channels live = play(a.link->trackOutBus(tone));
+  CHECK(voices == 2);
+  auto freeze = [&](bool on) {
+    a.dispatch(SetTrackFrozen{tone, on});
+    REQUIRE(a.link->waitForFreeze());
+    (void)a.bus(0, kPpq);  // (the engine takes the compile's image; the link's idle turn follows it)
+    (void)a.link->playhead();
+    std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    (void)a.link->playhead();
+  };
+  freeze(true);
+  REQUIRE(a.link->freezeStatus(tone).state == app::FreezeState::Ready);
+  CHECK(nullDb(live, play(a.link->trackOutBus(tone))) <= -100.0);
+  CHECK(voices == 1);  // the render only
+
+  // An edit elsewhere republishes nothing of them; unfrozen, they are back at once.
+  a.dispatch(RenameTrack{a.f.lead, "Lead 2"});
+  a.dispatch(SetTempoMap{{TempoPoint{0, 90.0}}});  // stale: live again before any compile
+  CHECK(a.link->frozenSlot(tone) == app::ProjectLink::kNoSlot);
+  (void)play(a.link->trackOutBus(tone));
+  CHECK(voices >= 2);
+  a.dispatch(SetTempoMap{{TempoPoint{0, 120.0}}});
+  freeze(false);
+  CHECK(nullDb(live, play(a.link->trackOutBus(tone))) <= -100.0);
+  CHECK(voices == 2);
+
+  // Its source patched into Lead's mixer: that cable still carries the clips while the track is frozen.
+  Wire w;
+  w.noteSource = tone;
+  w.port = kMainPort;
+  w.mixer = a.f.lead;
+  a.dispatch(must(ops::connect(a.doc(), ids, w)));
+  const Channels both = play(a.link->trackOutBus(a.f.lead));
+  freeze(true);
+  REQUIRE(a.link->freezeStatus(tone).state == app::FreezeState::Ready);
+  REQUIRE(frozenKeep(a.doc(), a.track(tone)).source);
+  CHECK(nullDb(both, play(a.link->trackOutBus(a.f.lead))) <= -100.0);
+  CHECK(voices == 3);
 }
 
 TEST_CASE("FZ.x-fix: Flatten keeps Lead's LFO that modulates Mos: Mos sounds the same, the LFO and its cable stay") {
