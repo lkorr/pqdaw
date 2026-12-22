@@ -54,9 +54,10 @@ void WaterfallAnalyzer::configure(const WaterfallConfig& c) {
     an_->setLive(live);
   }
   if (restart) {
-    ring_.assign(static_cast<size_t>(kMaxSlices) * kPoints, -140.0f);
+    ring_.assign(static_cast<size_t>(kHeldSlices) * kPoints, -140.0f);
+    at_.assign(kHeldSlices, 0.0);
     mono_.resize(16384);
-    slices_ = 0;
+    slices_ = pos_ = 0;
     since_ = 0;
     ++gen_;
   }
@@ -81,19 +82,21 @@ void WaterfallAnalyzer::push(const float* l, const float* r, uint32_t n) noexcep
     }
     an_->push(mono_.data(), k);
     i += k;
+    pos_ += k;
     since_ += k;
     if (since_ >= pitch_) {
       since_ -= pitch_;  // the remainder carries: an exact long-term pitch
       const auto lv = an_->levelsDb();
-      std::memcpy(ring_.data() + static_cast<size_t>(slices_ % kMaxSlices) * kPoints, lv.data(), kPoints * sizeof(float));
+      std::memcpy(ring_.data() + static_cast<size_t>(slices_ % kHeldSlices) * kPoints, lv.data(), kPoints * sizeof(float));
+      at_[static_cast<size_t>(slices_ % kHeldSlices)] = static_cast<double>(pos_);
       ++slices_;
     }
   }
 }
 
 const float* WaterfallAnalyzer::slice(uint64_t s) const noexcept {
-  if (s >= slices_ || slices_ - s > kMaxSlices) return nullptr;
-  return ring_.data() + static_cast<size_t>(s % kMaxSlices) * kPoints;
+  if (s >= slices_ || slices_ - s > kHeldSlices) return nullptr;
+  return ring_.data() + static_cast<size_t>(s % kHeldSlices) * kPoints;
 }
 
 std::span<const float> WaterfallAnalyzer::live() const noexcept { return an_->levelsDb(); }

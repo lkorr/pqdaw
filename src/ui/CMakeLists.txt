@@ -1,5 +1,6 @@
 # --- shaders: GLSL → SPIR-V at build time, embedded as C initialiser lists (no runtime files) ---------
-set(PQ_UI_SHADERS ui.vert ui.frag)
+set(PQ_UI_SHADERS ui.vert ui.frag terrain.vert terrain.frag terrain_line.vert terrain_line.frag)
+set(_pq_ui_glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/terrain_common.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/terrain_vertex.glsl)  # (included)
 set(_pq_ui_gen ${CMAKE_CURRENT_BINARY_DIR}/generated)
 set(_pq_ui_spv)
 foreach(_s ${PQ_UI_SHADERS})
@@ -8,7 +9,7 @@ foreach(_s ${PQ_UI_SHADERS})
     OUTPUT ${_out}
     COMMAND ${CMAKE_COMMAND} -E make_directory ${_pq_ui_gen}
     COMMAND Vulkan::glslc --target-env=vulkan1.3 -O -Werror -mfmt=c -o ${_out} ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${_s}
-    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${_s}
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${_s} ${_pq_ui_glsl}
     COMMENT "glslc ${_s}"
     VERBATIM)
   list(APPEND _pq_ui_spv ${_out})
@@ -36,8 +37,10 @@ pq_add_module(pq_ui
     src/raster.cpp
     src/renderer.cpp
     src/renderer_shared.cpp  # VP.6: D3D11 textures shared by NT handle + keyed mutex (plugin editor capture)
+    src/renderer_terrain.cpp  # VS.0: height fields drawn into textures (the Waterfall)
     src/scene_textures.cpp
     src/test_driver.cpp
+    src/terrain.cpp
     src/text.cpp
     src/text_edit.cpp
     src/texture_pool.cpp

@@ -1,0 +1,107 @@
+// VS.0: the face's handle on a GPU terrain (pq/ui/terrain.h).
+
+#include "pq/ui/terrain.h"
+
+#include <algorithm>
+
+#include "pq/ui/renderer.h"
+#include "pq/ui/texture_pool.h"
+
+namespace pq::ui {
+
+namespace {
+// The texture for a picture of `need` px: a step up in size with room to grow (a zoom or a resize makes a new texture a
+// few times, not every frame), kept until it is more than twice too large.
+uint32_t sizeFor(uint32_t need, uint32_t have) noexcept {
+  if (need <= have && have <= 2 * need + 128) return have;
+  const uint32_t room = have == 0 ? need : need + need / 4;  // (the first one: as it is asked for)
+  return (room + 63) / 64 * 64;
+}
+}  // namespace
+
+Terrain::~Terrain() { release(); }
+
+bool Terrain::attached() const noexcept { return pool_ != nullptr && pool_->attached() && levels_ != 0; }
+
+void Terrain::release() {
+  if (pool_)
+    for (const TextureId id : {levels_, palette_, out_})
+      if (id != 0) pool_->destroy(id);
+  pool_.reset();
+  levels_ = palette_ = out_ = 0;
+  outW_ = outH_ = w_ = h_ = 0;
+  rows_.clear();
+  dirty_ = true;
+}
+
+bool Terrain::attach(TexturePool* pool) {
+  if (pool == pool_.get() && attached()) return false;
+  release();
+  if (pool == nullptr || !pool->attached()) return false;
+  pool_ = pool->share();
+  auto levels = pool_->createLevels(kTerrainCols, kTerrainSlots + 1, -200.0f);
+  if (levels) levels_ = *levels;
+  auto palette = pool_->create(kTerrainPalette, kTerrainPalette, TextureFilter::Linear);
+  if (palette) palette_ = *palette;
+  if (levels_ == 0 || palette_ == 0) {
+    release();
+    return false;
+  }
+  return true;
+}
+
+void Terrain::setLevels(uint32_t slot, std::span<const float> levels) {
+  const auto n = static_cast<uint32_t>(levels.size() / kTerrainCols);
+  if (!attached() || n == 0 || slot + n > kTerrainSlots + 1) return;
+  (void)pool_->update(levels_, {0, slot, kTerrainCols, n}, {reinterpret_cast<const uint8_t*>(levels.data()), levels.size_bytes()});
+  slices_ += n;
+  dirty_ = true;
+}
+
+void Terrain::setPalette(std::span<const Rgba> colours) {
+  if (!attached() || colours.size() != static_cast<size_t>(kTerrainPalette) * kTerrainPalette) return;
+  (void)pool_->update(palette_, {0, 0, kTerrainPalette, kTerrainPalette}, {reinterpret_cast<const uint8_t*>(colours.data()), colours.size_bytes()});
+  dirty_ = true;
+}
+
+bool Terrain::render(uint32_t w, uint32_t h, std::span<const TerrainRow> rows, const TerrainView& view, const TerrainLine& line) {
+  if (!attached() || w == 0 || h == 0 || rows.empty() || rows.size() > kTerrainMaxRows) return false;
+  const bool same = !dirty_ && out_ != 0 && w == w_ && h == h_ && view == view_ && line == line_ &&
+                    std::equal(rows.begin(), rows.end(), rows_.begin(), rows_.end());
+  if (same) return true;
+  const uint32_t tw = sizeFor(w, outW_), th = sizeFor(h, outH_);
+  if (out_ == 0 || tw != outW_ || th != outH_) {
+    if (out_ != 0) pool_->destroy(out_);
+    out_ = 0;
+    auto t = pool_->createTarget(tw, th);
+    if (!t) return false;
+    out_ = *t;
+    outW_ = tw;
+    outH_ = th;
+  }
+  if (!pool_->renderTerrain({out_, levels_, palette_, w, h, rows, view, line})) {
+    dirty_ = true;
+    w_ = h_ = 0;  // (nothing to draw)
+    return false;
+  }
+  w_ = w;
+  h_ = h;
+  rows_.assign(rows.begin(), rows.end());
+  view_ = view;
+  line_ = line;
+  dirty_ = false;
+  ++renders_;
+  return true;
+}
+
+void Terrain::draw(DrawList& dl, float x, float y, uint32_t alpha) const {
+  if (!attached() || out_ == 0 || w_ == 0 || alpha == 0) return;
+  const auto a = static_cast<uint8_t>(std::min(alpha, 255u));
+  const BlendMode was = dl.blend();
+  dl.setBlend(BlendMode::Premultiplied);
+  dl.addImage(out_, {x, y, x + static_cast<float>(w_), y + static_cast<float>(h_)}, {0.0f, 0.0f},
+              {static_cast<float>(w_) / static_cast<float>(outW_), static_cast<float>(h_) / static_cast<float>(outH_)}, rgba(a, a, a, a));
+  dl.setBlend(was);
+}
+
+}  // namespace pq::ui

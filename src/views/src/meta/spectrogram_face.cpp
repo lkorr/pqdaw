@@ -1,10 +1,10 @@
 // The Spectrogram face (TX.spectrogram; SPEC §15 2026-11-01 "analysis modules", spectrogram added by the user): the
 // module IS its picture. PQ Meter's spectrogram (pq meter/src/modules/spectrogram.cpp, read in full) is the reference for
 // what it does and how it looks: the analysis is pq/dsp/spectrogram.h on the feed's worker (kWantSpectrogram), this
-// file is PQ Meter's display side (uploadDirty, estimateNoise, applyGate, the smooth-scroll servo, the grid, the time
+// file is PQ Meter's display side (uploadDirty, estimateNoise, applyGate, the scroll (scroll.h), the grid, the time
 // ruler, the keyboard, the hover readout) in pqdaw's face idiom.
 //
-//   picture    a ring texture of (columns + 64) × rows RGBA texels. BR.P: its resolution is the DATA's, in steps — 256 /
+//   picture    a ring texture of (columns + 128) × rows RGBA texels. BR.P: its resolution is the DATA's, in steps — 256 /
 //              512 / 1024 columns (time buckets across the span) × 128 / 256 / 512 / 1024 rows, the smallest the plot's
 //              device size does not outgrow by 15 % — never the screen's: a canvas zoom changes it only across a step
 //              (after the size rests), and the whole span is kept (the feed's ring re-read, every column placed by its
@@ -52,6 +52,7 @@
 
 #include "faces.h"
 #include "option_sheet.h"
+#include "scroll.h"
 #include "tone_gesture.h"
 #include "pq/core/fast_math.h"
 #include "pq/dsp/spectrogram.h"
@@ -97,8 +98,7 @@ constexpr uint32_t kGateTexels = 65536;   // texels a paint may recolour for a f
 constexpr float kGateHold = 0.4f;         // dB the floor estimate may stand off its target (its own jitter) before it moves
 constexpr uint32_t kBand = 16;            // texel rows stored together (a cache line of levels a column); the recolour's unit
 static_assert(kRowSteps[0] % kBand == 0);
-constexpr uint32_t kSpare = 64;     // ring slots past the visible columns: the servo's lag and the blank next slot
-constexpr double kMaxLag = 48.0;    // columns the servo may trail the newest before it snaps (PQ Meter: 0.25 s)
+constexpr uint32_t kSpare = 128;    // ring slots past the visible columns: what the scroll runs behind, the blank next slot
 constexpr double kSmoothPxPerSecond = 60.0;  // a scroll faster than this (device px) steps at the display's rate
 constexpr int64_t kMaxFill = 8;     // buckets a coarser analysis hop may leave between two columns (filled with the newer)
 constexpr uint32_t kColMap = 2048;  // feed columns whose bucket is remembered (tests read texels by feed column)
@@ -955,7 +955,10 @@ public:
 
   // BR.P: the face's own clock (a host that runs one: the canvas) — while the picture scrolls fast on screen it moves
   // every displayed frame; the feed is still read, coloured and uploaded at the readout rate (pollVoices).
-  void attach(FaceHost* host) override { host_ = host; }
+  void attach(FaceHost* host) override {
+    host_ = host;
+    scroll_.attach(host);
+  }
   bool smoothNow() const noexcept { return smooth_ && !frozen_ && acquired_ && clockNow() - lastPaint_ < 0.25; }
   bool update(double hostNow) override {
     if (!smooth_) return false;
@@ -963,7 +966,7 @@ public:
       smooth_ = false;
       return false;
     }
-    const bool moved = servo(clockNow(), false);
+    const bool moved = scroll(clockNow(), false);
     // BR.U: the next step at the host's next frame while the picture moves (its damage paces the frames); a step that
     // moved nothing (the picture caught up with what is measured) waits 4 ms — a frame request without damage would
     // spin the app's loop until the next poll, and inside a panel these steps now really run (GroupPanelFace::update).
@@ -997,7 +1000,7 @@ public:
       return geomPending_;
     }
     bool changed = ingest();
-    changed = servo(now) || changed || geomPending_;
+    changed = scroll(now) || changed || geomPending_;
     frames_.live_ = !settled_ || moving_ || geomPending_;
     if (changed) ++frames_.serial_;
     return changed;
@@ -1117,7 +1120,6 @@ public:
         if (part == kFreezePart) {
           frozen_ = !frozen_;
           if (!frozen_) {
-            servoPrev_ = -1.0;  // re-lock instead of measuring the frozen span as one frame's motion
             (void)ingest();
             if (wakeHost_) wakeHost_();
           }
@@ -1305,7 +1307,7 @@ public:
     out.texRows = pic_.texRows();
     out.read = lastRead_;
     out.head = head_;
-    out.display = disp_;
+    out.display = shownTo();
     out.hop = state_.hop;
     out.mapping = state_.mapping;
     out.loop = opts_.loop();
@@ -1518,7 +1520,6 @@ private:
     lastRead_ = 0;
     head_ = -1;
     loopHead_ = -1;
-    disp_ = servoPrev_ = -1.0;
     std::fill(colBucket_.begin(), colBucket_.end(), int64_t{-1});
   }
   // VZ.1 (PQ Meter f3cacd6's rule: never a whole-picture repaint in one frame of a gesture): a new geometry rebuilds the
@@ -1655,7 +1656,6 @@ private:
     pic_.put(slot(b + 1), nullptr);  // the next slot shows nothing yet
     pic_.columnsAdded(head_ < 0 ? 1u : static_cast<uint32_t>(std::min<int64_t>(b - head_, pic_.cols())));
     head_ = b;
-    headCentre_ = ci.centre;
   }
   void trackBeat(const devices::GramColumn& ci) {
     // The tempo the columns show, in beats per analysis sample (from consecutive columns' tapped beats).
@@ -1687,61 +1687,34 @@ private:
     loopPhase_ = ph / spanBeats;
   }
 
-  // The smooth scroll (PQ Meter's servo): the drawn position advances at a smoothed estimate of the column rate, leans
-  // one column short of the measured position and never passes it. True: it moved.
-  // `measured`: the feed was just read (a poll): the column rate is measured against the last poll. Without it (BR.P:
-  // the display-rate steps between two polls, update()) the picture only coasts on at the smoothed rate.
-  bool servo(double now, bool measured = true) {
+  // The scroll (VS.0: scroll.h): the right edge plays up to the newest column's centre less the part of the next hop
+  // still to come — a position that moves on with the audio, everything left of it already in the picture. In samples: a
+  // zoom or another span moves nothing. True: it moved.
+  // `polled`: the feed was just read. Without it (BR.P: the display-rate steps between two polls, update()) the picture
+  // goes on toward the position of the last poll.
+  bool scroll(double now, bool polled = true) {
     if (opts_.loop() || !state_.running || head_ < 0) {
       moving_ = false;
       return false;
     }
-    // Where the picture's right edge is, in buckets: the newest bucket's end, and on by the time that has passed since
-    // that bucket began (the feed's fractional position past its newest column; at most the one blank bucket).
-    const double hop = std::max<double>(1.0, state_.hop);
-    const double since = (lastCentre_ - headCentre_ + std::clamp(state_.position - static_cast<double>(state_.end), 0.0, 1.0) * hop) / bucket_;
-    const double target = static_cast<double>(head_ + 1) + std::clamp(since, 0.0, 1.0);
-    const double dt = std::clamp(lastServo_ > 0.0 ? now - lastServo_ : 1.0 / 60.0, 1.0 / 1000.0, 0.1);
-    lastServo_ = now;
-    const double before = disp_;
-    const double sr = feed_ != nullptr ? feed_->config().sampleRate : 48000.0;
-    // PQ Meter eases across a jump of up to 0.25 s; here at most kMaxLag columns (the ring keeps kSpare spare slots).
-    const double snapAhead = std::min(kMaxLag, std::max(6.0, 0.25 * sr / bucket_));
-    if (disp_ < 0.0 || servoPrev_ < 0.0 || target < disp_ - 1.0 || target > disp_ + snapAhead) {
-      disp_ = target;
-      vel_ = 0.0;
-      pollGap_ = 0.0;
-    } else {
-      if (measured) {
-        const double gap = std::clamp(now - lastMeasure_, 1.0 / 1000.0, 0.1);
-        const double vMeas = std::max(0.0, (target - servoPrev_) / gap);
-        vel_ += (vMeas - vel_) * (1.0 - std::exp(-gap / 0.25));
-        pollGap_ += (gap - pollGap_) * 0.25;
-      }
-      // One column short of the measured position — and, while it steps at the display's rate, short by what arrives
-      // between two polls (the position is only known at a poll: the picture runs that far behind it, evenly, instead
-      // of running into it and waiting).
-      if (!measured) lastCoast_ = now;
-      const double lean = now - lastCoast_ < 0.1 ? std::clamp(vel_ * pollGap_ * 1.25, 1.0, 0.5 * kMaxLag) : 1.0;  // (only under a host that steps it)
-      double next = disp_ + vel_ * dt;
-      next += (target - lean - next) * (1.0 - std::exp(-dt / 0.12));
-      disp_ = std::clamp(next, disp_, target);
-    }
-    if (measured) {
-      servoPrev_ = target;
-      lastMeasure_ = now;
-      moving_ = disp_ != before && vel_ > 1e-3;
+    const double rate = feed_ != nullptr ? feed_->config().sampleRate : 48000.0;
+    const double newest = lastCentre_ + (std::clamp(state_.position - static_cast<double>(state_.end), 0.0, 1.0) - 1.0) * std::max<double>(1.0, state_.hop);
+    const bool moved = scroll_.step(now, newest, rate);
+    if (polled) {
+      moving_ = moved;
       // BR.P: a picture that scrolls more than kSmoothPxPerSecond device px a second steps at the display's rate
-      // between the polls (the readout grid is 30 Hz by default: zoomed in, a column is several px and the picture
-      // moved 6 – 13 px a step — "stuttery"); a slower one keeps the readout rate (a step is a px or two).
-      const double pxPerSecond = vel_ * static_cast<double>(lastW_) / static_cast<double>(std::max<uint32_t>(1, pic_.cols()));
+      // between the polls (at a readout rate of 30 Hz a column zoomed in is several px and the picture moved 6 – 13 px a
+      // step: "stuttery"); a slower one keeps the readout rate (a step is a px or two).
+      const double pxPerSecond = rate / bucket_ * static_cast<double>(lastW_) / static_cast<double>(std::max<uint32_t>(1, pic_.cols()));
       const bool smooth = moving_ && pxPerSecond > kSmoothPxPerSecond;
       if (smooth && !smooth_) nextStep_ = 0.0;
       if (smooth && !smooth_ && host_ != nullptr) host_->faceNeedsUpdate(*this);
       smooth_ = smooth;
     }
-    return disp_ != before;
+    return moved;
   }
+  // The right edge, in buckets.
+  double shownTo() const noexcept { return scroll_.valid() ? scroll_.pos() / bucket_ : static_cast<double>(head_ + 1); }
 
   // Colours what changed and uploads it (once per paint; the first paint after a new texture uploads everything).
   void flush() {
@@ -1800,9 +1773,10 @@ private:
     if (head_ < 0) return;
     const uint32_t cols = pic_.cols();
     const float w = r.x1 - r.x0, px = w / static_cast<float>(cols);
-    const double d = disp_ >= 0.0 ? disp_ : static_cast<double>(head_ + 1);
+    const double d = shownTo();
     const auto c1 = static_cast<int64_t>(std::min<double>(std::ceil(d) - 1.0, static_cast<double>(head_ + 1)));  // newest drawn
-    const int64_t c0 = std::max<int64_t>(0, static_cast<int64_t>(std::floor(d)) - static_cast<int64_t>(cols) - 1);
+    const int64_t c0 = std::max({int64_t{0}, static_cast<int64_t>(std::floor(d)) - static_cast<int64_t>(cols) - 1,
+                                 head_ + 2 - static_cast<int64_t>(texCols)});  // (the oldest the ring still holds)
     if (c1 < c0) return;
     auto bx = [&](double c) { return r.x1 - static_cast<float>((d - c) * px); };
     // Up to two runs (the ring wraps).
@@ -2100,9 +2074,9 @@ private:
   uint64_t requests_ = 0;
   Picture pic_;
   uint64_t lastRead_ = 0;
-  // Scroll: the bucket width in samples, the newest bucket written (−1: none), the centre of the first column in it,
-  // and the bucket of each recent feed column (tests).
-  double bucket_ = 1.0, headCentre_ = 0.0;
+  // Scroll: the bucket width in samples, the newest bucket written (−1: none), and the bucket of each recent feed column
+  // (tests).
+  double bucket_ = 1.0;
   int64_t head_ = -1;
   std::vector<int64_t> colBucket_ = std::vector<int64_t>(kColMap, int64_t{-1});
   std::vector<float> buf_;
@@ -2111,9 +2085,7 @@ private:
   // Loop.
   int64_t loopHead_ = -1;
   double loopPhase_ = 0.0, beatRate_ = 0.0, lastBeat_ = std::nan(""), lastCentre_ = -1.0;
-  // The servo.
-  double disp_ = -1.0, vel_ = 0.0, servoPrev_ = -1.0, lastServo_ = 0.0;
-  double lastMeasure_ = 0.0, pollGap_ = 0.0, lastCoast_ = -1.0;  // BR.P: the last poll's time, the smoothed time between polls
+  ScrollPosition scroll_;  // the picture's right edge (samples)
   bool smooth_ = false;                       // BR.P: stepping at the display's rate (update / nextWake)
   double nextStep_ = 0.0;                     // BR.U: its next step on the host's clock (0: the next frame)
   FaceHost* host_ = nullptr;

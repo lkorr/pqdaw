@@ -311,7 +311,7 @@ TEST_CASE("3D faces: held while painted; the request; the pose as data (one step
       REQUIRE(waterfallShown(*rig.face, s));
       CHECK(s.acquired);
       CHECK(s.slices > 50);
-      CHECK(s.vertices > 10000);  // the terrain's strips
+      CHECK(s.rows > 50);  // the terrain (VS.0: the GPU's; test_waterfall_gpu.cpp)
       CHECK(s.config.fftSize == 2048);
       REQUIRE(waterfallTestControl(*rig.face, "chan", 4.0));
       REQUIRE(waterfallShown(*rig.face, s));
@@ -675,6 +675,7 @@ TEST_CASE("panel host: BR.U — a Spectrum in its module panel moves every displ
   MetaFace::setClock(nullptr);
 }
 
+// (The rig has no texture pool: of the Waterfall this is the overlay and the rows; test_waterfall_gpu.cpp times all of it.)
 TEST_CASE("3D faces: the UI frame per face at 1440p (a face ~1000 x 600 device px; perf)" * doctest::test_suite("perf")) {
   for (const meta::Type* t : {&meta::waterfallType(), &meta::stereoSpectrogramType()}) {
     FaceRig rig(*t);
@@ -740,6 +741,9 @@ TEST_CASE("Stereo Spectrogram: the scrolled canvas, drawn, matches a full re-spl
   const doc::PanelPtr p = doc::findDevice(*ctx.doc(), roles.group).device->panel;
   REQUIRE(p != nullptr);
   TestDriver d(static_cast<uint32_t>(p->width * 2.0f), static_cast<uint32_t>(p->height * 2.0f), 2.0f);
+  static TestDriver* gDriver = nullptr;
+  gDriver = &d;
+  MetaFace::setClock(+[]() -> double { return 100.0 + gDriver->now(); });  // (the scroll goes by it: never the wall clock)
   panel::PanelHost* host = nullptr;
   auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, roles.group, false),
                                                       panel::makeDocPanelTarget(ctx, roles.group, [&host]() -> Widget* { return host; }));
@@ -762,7 +766,12 @@ TEST_CASE("Stereo Spectrogram: the scrolled canvas, drawn, matches a full re-spl
     (void)d.render();
   }
   feed->hold();
-  d.advance(0.1);
+  // VS.0: the picture runs on to the newest audio at the audio's own speed: compared at rest. (Painted all along: a face
+  // that is not painted for half a second lets its feed go.)
+  for (int k = 0; k < 40; ++k) {
+    d.advance(0.05);
+    (void)d.render();
+  }
   auto scrolled = d.render();
   REQUIRE(scrolled.ok());
   CHECK(compareImages(*first, *scrolled, 3).pixelsOverTolerance > 1000);  // (the picture moved: points arrived, scrolled)
@@ -817,4 +826,5 @@ TEST_CASE("Stereo Spectrogram: the scrolled canvas, drawn, matches a full re-spl
   CHECK(colMax <= 16 * H / 10);
   CHECK(rowMax <= 16 * W / 10);
   d.tree().setRoot(std::make_unique<Widget>());
+  MetaFace::setClock(nullptr);
 }

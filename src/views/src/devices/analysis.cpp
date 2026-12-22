@@ -117,7 +117,7 @@ void SpectrumFeed::acquire(uint32_t wants) {
   if (wants & (kWantWaterfall | kWantCloud)) {  // VZ.7: the published rings, allocated by the first consumer
     std::lock_guard lock(wfMutex_);
     if ((wants & kWantWaterfall) && wfRing_.empty()) {
-      wfRing_.assign(static_cast<size_t>(dsp::WaterfallAnalyzer::kMaxSlices) * dsp::WaterfallAnalyzer::kPoints, -140.0f);
+      wfRing_.assign(static_cast<size_t>(dsp::WaterfallAnalyzer::kHeldSlices) * dsp::WaterfallAnalyzer::kPoints, -140.0f);
       wfLive_.assign(dsp::WaterfallAnalyzer::kPoints, -140.0f);
     }
     if ((wants & kWantCloud) && clRing_.empty()) {
@@ -765,14 +765,16 @@ uint64_t SpectrumFeed::waterfallRead(uint64_t seq, WaterfallState& st, std::vect
   return wfSeq_;
 }
 
-uint32_t SpectrumFeed::waterfallSlices(uint64_t from, uint32_t n, float* out) const {
-  constexpr uint32_t P = dsp::WaterfallAnalyzer::kPoints, M = dsp::WaterfallAnalyzer::kMaxSlices;
+uint32_t SpectrumFeed::waterfallSlices(uint64_t from, uint32_t n, float* out, double* at) const {
+  constexpr uint32_t P = dsp::WaterfallAnalyzer::kPoints, M = dsp::WaterfallAnalyzer::kHeldSlices;
   std::lock_guard lock(wfMutex_);
   const uint64_t end = wfPub_.slices, oldest = end > M ? end - M : 0;
   if (wfRing_.empty() || from < oldest || from >= end) return 0;
   const auto k = static_cast<uint32_t>(std::min<uint64_t>(n, end - from));
   for (uint32_t i = 0; i < k; ++i)
     std::copy_n(wfRing_.begin() + static_cast<std::ptrdiff_t>(((from + i) % M) * P), P, out + static_cast<size_t>(i) * P);
+  if (at != nullptr)
+    for (uint32_t i = 0; i < k; ++i) at[i] = wfAt_[static_cast<size_t>((from + i) % M)];
   return k;
 }
 
@@ -806,12 +808,15 @@ uint32_t SpectrumFeed::cloudSlices(uint64_t from, uint32_t n, dsp::StereoCloud::
 }
 
 void SpectrumFeed::wfPublish() {
-  constexpr uint32_t P = dsp::WaterfallAnalyzer::kPoints, M = dsp::WaterfallAnalyzer::kMaxSlices;
+  constexpr uint32_t P = dsp::WaterfallAnalyzer::kPoints, M = dsp::WaterfallAnalyzer::kHeldSlices;
   std::lock_guard lock(wfMutex_);
   const uint64_t end = wf_->slices();
   if (wfPub_.generation != wf_->generation()) wfCopied_ = 0;
   for (uint64_t s = std::max(wfCopied_, end > M ? end - M : 0); s < end; ++s)
-    if (const float* src = wf_->slice(s)) std::copy_n(src, P, wfRing_.begin() + static_cast<std::ptrdiff_t>((s % M) * P));
+    if (const float* src = wf_->slice(s)) {
+      std::copy_n(src, P, wfRing_.begin() + static_cast<std::ptrdiff_t>((s % M) * P));
+      wfAt_[static_cast<size_t>(s % M)] = wf_->sliceAt(s);
+    }
   wfCopied_ = end;
   const auto live = wf_->live();
   std::copy(live.begin(), live.end(), wfLive_.begin());
@@ -819,7 +824,7 @@ void SpectrumFeed::wfPublish() {
   wfPub_.slices = end;
   wfPub_.generation = wf_->generation();
   wfPub_.pitch = wf_->slicePitch();
-  wfPub_.phase = wf_->phase();
+  wfPub_.position = wf_->position();
   ++wfSeq_;
 }
 
@@ -1369,6 +1374,9 @@ SpectrumFeed* AnalysisHub::feedOn(Entry* /*found*/, std::shared_ptr<TapRing> tap
 dsp::SpectrumConfig AnalysisHub::config(double sampleRate) {
   dsp::SpectrumConfig c;
   c.sampleRate = sampleRate > 0.0 ? sampleRate : 48000.0;
+  // VS.0 (PQ Meter): at most ~240 analyses a second. The default hop is 94 a second at 48 kHz but 375 at 192 kHz, more
+  // than a display shows. The ballistics are per second whatever the hop.
+  c.hop = std::max(c.hop, (static_cast<uint32_t>(c.sampleRate / 240.0) + 63) / 64 * 64);
   c.peakHold = true;  // the displays draw it when asked; computing it is a compare per point per hop
   return c;
 }

@@ -276,7 +276,7 @@ TEST_CASE("spectrogram face: held while painted, a sine on its texel rows, let g
   CHECK(s.acquired);
   CHECK(s.cols == 512);       // 284 world units at 2x: 568 px — the 512-column step (BR.P: 256 / 512 / 1024)
   CHECK(s.texRows == 512);    // 154 world units at 2x: 308 px — the 512-row step (128 / 256 / 512 / 1024)
-  CHECK(s.texCols == 512 + 64);
+  CHECK(s.texCols == 512 + 128);  // (VS.0: spare columns for what is analysed and not scrolled to yet)
   CHECK(s.request.columns == 512);
   CHECK(s.request.config.hop == 563);  // 6 s across 512 columns at 48 kHz
   CHECK_FALSE(s.texture);              // no GPU: the picture is coloured, not uploaded

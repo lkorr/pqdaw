@@ -37,6 +37,7 @@
 #include "pq/ui/texture_pool.h"
 #include "pq/ui/renderer.h"
 #include "pq/ui/theme.h"
+#include "scroll.h"
 
 namespace pq::views {
 
@@ -274,8 +275,10 @@ protected:
     ribbon_.clear();
     ribbonRaw_.clear();
     head_ = -1.0;
+    scroll_.reset();
     valid_ = false;
   }
+  void attach(FaceHost* host) override { scroll_.attach(host); }
 
   // ---- reading: the new points and slices ----
   bool readFeed(devices::SpectrumFeed& f, bool& settled) override {
@@ -291,6 +294,7 @@ protected:
       ribbonRaw_.clear();
       ribCounter_ = 0;
       head_ = -1.0;
+      scroll_.reset();
       readPts_ = readSlices_ = 0;
     }
     const dsp::FreqAxis axis(st_.config.scale, st_.config.fMin, st_.config.fMax);
@@ -302,11 +306,17 @@ protected:
       for (uint32_t i = 0; i < got; ++i) {
         const dsp::CloudPoint& q = scratch_[i];
         if (q.freqHz < st_.config.fMin || q.freqHz > st_.config.fMax) continue;
-        cloud_.push_back({q.tSamples, axis.unit(q.freqHz), std::clamp(q.pan, -1.0f, 1.0f), q.power});
+        // (VS.0: the few reassigned to after the newest frame's centre last: what is drawn stops at the first point the
+        // scroll has not reached)
+        const CloudPt pt{q.tSamples, axis.unit(q.freqHz), std::clamp(q.pan, -1.0f, 1.0f), q.power};
+        if (q.tSamples > st_.head) ahead_.push_back(pt);
+        else cloud_.push_back(pt);
         cloudMax_ = std::max(cloudMax_, q.power);
       }
       readPts_ += got;
     }
+    for (const CloudPt& pt : ahead_) cloud_.push_back(pt);
+    ahead_.clear();
     readSlices_ = std::max(readSlices_, st_.slices > devices::SpectrumFeed::kCloudSlices ? st_.slices - devices::SpectrumFeed::kCloudSlices : 0);
     const double span = opts_[sSpan];
     const uint32_t stride = std::max<uint32_t>(1, static_cast<uint32_t>(span * rate_ / std::max(1u, st_.hop) / kRibTargetSlices));
@@ -330,8 +340,7 @@ protected:
         smooth(ribbon_[i], rad);
       }
     }
-    if (st_.head > head_) head_ = st_.head;
-    // Prune to the span.
+    // Prune to the span (as drawn: the scroll moves on in animate()).
     const double oldest = head_ - span * rate_;
     const bool track = valid_ && scrolling_;
     while (!cloud_.empty() && (cloud_.front().tSamples < oldest || cloud_.size() > kMaxCloud)) {
@@ -346,11 +355,16 @@ protected:
     }
     while (!ribbon_.empty() && (ribbon_.front().tSamples < oldest || ribbon_.size() > kRibMaxSlices)) {
       ribbon_.pop_front();
+      ++ribFront_;
       if (!ribbonRaw_.empty()) ribbonRaw_.pop_front();
     }
     return true;
   }
-  bool animate(float dt, bool) override { return orbit_.tick(dt) || canvasStale_; }  // (a stale canvas: one more frame)
+  bool animate(float dt, bool) override {
+    const bool scrolled = st_.head >= 0.0 && scroll_.step(clockNow(), st_.head, rate_);
+    if (scrolled) head_ = std::max(0.0, scroll_.pos());
+    return orbit_.tick(dt) || scrolled || canvasStale_;  // (a stale canvas: one more frame)
+  }
 
   // ---- the camera (as the Waterfall's) ----
   Rect snapChip(int i) const noexcept {
@@ -525,6 +539,7 @@ private:
   void rebuild(const ui::ColorLut& lut, float timeDepth, bool allowScroll);
   void advance(const ui::ColorLut& lut);
   void renormalise();
+  uint64_t reached(uint64_t from) const noexcept;
   void uploadRect(int x0, int y0, int x1, int y1);
   void uploadDirty(const Shade& s);
   void clearCloud() {
@@ -544,7 +559,10 @@ private:
   uint64_t seq_ = 0, readPts_ = 0, readSlices_ = 0, ribCounter_ = 0;
   uint32_t gen_ = ~0u;
   int smoothed_ = 0;
-  double rate_ = 48000.0, head_ = -1.0;
+  double rate_ = 48000.0, head_ = -1.0;  // head_: the time drawn at the leading edge (scroll_'s position; −1: nothing yet)
+  ScrollPosition scroll_;
+  std::vector<CloudPt> ahead_;
+  uint64_t ribFront_ = 0;  // ribbon_.front()'s number
   Ring<CloudPt> cloud_;
   float cloudMax_ = 0.0f;
   Ring<dsp::StereoCloud::RibSlice> ribbon_, ribbonRaw_;
@@ -1009,14 +1027,12 @@ void StereoSpectrogramFace::rebuild(const ui::ColorLut& lut, float timeDepth, bo
   double deadT = head_ - spanS - 1.0;
   if (fadePerSample > 0.0 && cloudMax_ > 0.0f) deadT = std::max(deadT, head_ - (std::log(std::max(cloudMax_, 1e-14f)) + 34.54) / fadePerSample);
   const auto invSpan = static_cast<float>(1.0 / spanSec_);
-  uint64_t seq = frontSeq_;
-  for (CloudPt& pt : cloud_) {
-    const uint64_t me = seq++;
+  const uint64_t end = reached(frontSeq_);
+  for (uint64_t me = frontSeq_; me < end; ++me) {
+    CloudPt& pt = cloud_[static_cast<size_t>(me - frontSeq_)];
     pt.rx = -1.0f;
     if (pt.tSamples < deadT) continue;
-    const float age = static_cast<float>((head_ - pt.tSamples) / rate_);
-    if (age < 0.0f) continue;
-    const float u = age * invSpan;
+    const float u = static_cast<float>((head_ - pt.tSamples) / rate_) * invSpan;
     if (u > 1.0f) continue;
     float val, rcp, attr;
     pointValue(pt, val, rcp, attr);
@@ -1030,7 +1046,7 @@ void StereoSpectrogramFace::rebuild(const ui::ColorLut& lut, float timeDepth, bo
       splat<false>(q.x, q.y, val, rcp, attr, accum_.data(), cq, aq);
     }
   }
-  splatSeq_ = frontSeq_ + cloud_.size();
+  splatSeq_ = end;
   Shade s;
   shadeFor(lut, s);
   int lx0, lx1, ly0, ly1;
@@ -1045,6 +1061,13 @@ void StereoSpectrogramFace::rebuild(const ui::ColorLut& lut, float timeDepth, bo
   texY0_ = ly0, texY1_ = ly1;
   if (y1 >= y0) uploadRect(0, y0, perW_ - 1, y1);
   drawnHead_ = head_;
+}
+
+// VS.0: the first point from `from` on that the scroll has not reached: it and those after it wait.
+uint64_t StereoSpectrogramFace::reached(uint64_t from) const noexcept {
+  const uint64_t end = frontSeq_ + cloud_.size();
+  while (from < end && cloud_[static_cast<size_t>(from - frontSeq_)].tSamples <= head_) ++from;
+  return from;
 }
 
 void StereoSpectrogramFace::renormalise() {
@@ -1102,13 +1125,12 @@ void StereoSpectrogramFace::advance(const ui::ColorLut& lut) {
   }
   const double gainNow = fadeK_ > 0.0 ? std::exp(-fadeK_ * (head_ - tRef_)) : 1.0;
   const auto invSpan = static_cast<float>(1.0 / spanSec_);
-  const uint64_t end = frontSeq_ + cloud_.size();
+  const uint64_t end = reached(splatSeq_);
   for (uint64_t sq = splatSeq_; sq < end; ++sq) {
     CloudPt& pt = cloud_[static_cast<size_t>(sq - frontSeq_)];
     pt.rx = -1.0f;
-    const float age = static_cast<float>((head_ - pt.tSamples) / rate_);
-    const float u = age * invSpan;
-    if (age < 0.0f || u > 1.0f) continue;
+    const float u = static_cast<float>((head_ - pt.tSamples) / rate_) * invSpan;
+    if (u > 1.0f) continue;
     float val, rcp, attr;
     pointValue(pt, val, rcp, attr);
     if (val * gainNow <= 1e-14) continue;
@@ -1219,7 +1241,8 @@ size_t StereoSpectrogramFace::verifyCanvas() {
 
 // PQ drawRibbon: the band surface between slices, the width filled about the position, the newest position line.
 void StereoSpectrogramFace::paintRibbon(ui::FacePainter& p, const Rect& plot, const ui::ColorLut& lut) {
-  const size_t n = ribbon_.size();
+  size_t n = ribbon_.size();
+  while (n > 0 && ribbon_[n - 1].tSamples > head_) --n;  // (those the scroll has not reached)
   if (n < 1) return;
   const cam3d::Projector pr(orbit_.pose, opts_.on(sFree), static_cast<float>(opts_[sPersp]), plot);
   const float timeDepth = std::min(1.0f, std::fabs(pr.R[6]));
@@ -1250,7 +1273,10 @@ void StereoSpectrogramFace::paintRibbon(ui::FacePainter& p, const Rect& plot, co
   constexpr uint32_t B = dsp::StereoCloud::kRibBands;
   const float invB = 1.0f / (B - 1);
   constexpr size_t kMaxDrawn = 120;
-  const size_t step = (n + kMaxDrawn - 1) / kMaxDrawn;
+  // Every step-th slice BY ITS NUMBER: counted from the front, a slice leaving there changed which ones were drawn.
+  const uint32_t stride = std::max<uint32_t>(1, static_cast<uint32_t>(opts_[sSpan] * rate_ / std::max(1u, st_.hop) / kRibTargetSlices));
+  const auto full = static_cast<size_t>(std::ceil(opts_[sSpan] * rate_ / std::max(1u, st_.hop) / stride));
+  const size_t step = std::max<size_t>(1, (std::min<size_t>(full, kRibMaxSlices) + kMaxDrawn - 1) / kMaxDrawn);
   std::array<Vec2, B> curP{}, prevP{};
   std::array<float, B> curT{}, prevT{}, lineT{}, lineC{};
   std::array<Vec2, B> lineP{};
@@ -1260,8 +1286,8 @@ void StereoSpectrogramFace::paintRibbon(ui::FacePainter& p, const Rect& plot, co
     return source == kPan ? std::clamp(0.5f * (s.pos[b] + 1.0f), 0.0f, 1.0f) : source == kTime ? 1.0f - u : (static_cast<float>(b) + 0.5f) * invB;
   };
   idx_.clear();
-  for (size_t i = 0; i < n; i += step) idx_.push_back(i);
-  if (idx_.back() != n - 1) idx_.push_back(n - 1);
+  for (size_t i = (step - static_cast<size_t>(ribFront_ % step)) % step; i < n; i += step) idx_.push_back(i);
+  if (idx_.empty() || idx_.back() != n - 1) idx_.push_back(n - 1);
   for (const size_t si : idx_) {
     const auto& s = ribbon_[si];
     const float age = static_cast<float>((head_ - s.tSamples) / rate_);
@@ -1396,7 +1422,7 @@ void StereoSpectrogramFace::paintScene(ui::FacePainter& p, const ui::Theme& /*th
     std::vector<double>& key = keyNow_;  // (a member: no allocation per paint once warm; L11)
     key.assign({orbit_.pose.yaw, orbit_.pose.pitch, orbit_.pose.roll, orbit_.pose.zoom, orbit_.pose.panX, orbit_.pose.panY});
     for (uint32_t o = sSpan; o < sCount; ++o) key.push_back(opts_[o]);
-    const uint64_t end = frontSeq_ + cloud_.size();
+    const uint64_t end = reached(splatSeq_);
     // A moving camera rebuilds unscrolled (no tile lists to fill each frame); the first update after it stops scrolls.
     const bool moving = orbit_.dragging() || orbit_.snapping() ||
                         (drawnKey_.size() == key.size() && !std::equal(key.begin(), key.begin() + 6, drawnKey_.begin()));

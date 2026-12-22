@@ -295,6 +295,29 @@ TEST_CASE("analysis hub: one watched feed per device tap; a new tap supersedes; 
   CHECK(hub.feed(doc::DeviceId{7}) == g);
 }
 
+// VS.0: 192 kHz ran 375 analyses a second.
+TEST_CASE("analysis hub: at most 240 analyses a second at any rate; the fall after a tone takes the same time") {
+  for (const double sr : {44100.0, 48000.0, 96000.0}) CHECK(AnalysisHub::config(sr).hop == 512);
+  for (const double sr : {176400.0, 192000.0}) CHECK(sr / AnalysisHub::config(sr).hop <= 240.0);
+  constexpr double sr = 192000.0;
+  dsp::SpectrumConfig capped = AnalysisHub::config(sr), every = capped;
+  every.hop = 512;
+  dsp::SpectrumAnalyzer a(capped), b(every);
+  std::vector<float> x(static_cast<size_t>(sr / 2));
+  for (size_t i = 0; i < x.size(); ++i) x[i] = static_cast<float>(0.5 * std::sin(2.0 * kPi * 1000.0 * static_cast<double>(i) / sr));
+  (void)a.push(x.data(), static_cast<uint32_t>(x.size()));
+  (void)b.push(x.data(), static_cast<uint32_t>(x.size()));
+  auto top = [](const dsp::SpectrumAnalyzer& s) { return *std::max_element(s.levelsDb().begin(), s.levelsDb().end()); };
+  CHECK(std::fabs(top(a) + 6.02f) < 0.5f);
+  CHECK(std::fabs(top(a) - top(b)) < 0.1f);
+  std::fill(x.begin(), x.end(), 0.0f);
+  (void)a.push(x.data(), static_cast<uint32_t>(0.3 * sr));
+  (void)b.push(x.data(), static_cast<uint32_t>(0.3 * sr));
+  MESSAGE("0.3 s after the tone: " << top(a) << " dB, analysed every hop of 512: " << top(b));
+  CHECK(top(b) < -20.0f);
+  CHECK(std::fabs(top(a) - top(b)) < 1.5f);
+}
+
 TEST_CASE("spectrum plot: silence draws no curve; the measured response draws where it is confident") {
   auto theme = loadTheme(defaultThemePath());
   REQUIRE(theme.ok());

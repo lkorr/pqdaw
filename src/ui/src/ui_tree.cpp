@@ -353,6 +353,12 @@ void UiTree::setReadoutRefresh(double refreshPeriod, double pass) noexcept {
   readoutGrid_ = ui::readoutGrid(readoutGrid_, readoutHz_, readoutRefresh_, pass);
 }
 
+double UiTree::refreshPeriod() const noexcept {
+  if (host_ != nullptr)
+    if (const Widget* w = host_->hostWidget(); w != nullptr && w->tree() != nullptr && w->tree() != this) return w->tree()->refreshPeriod();
+  return readoutRefresh_;
+}
+
 double UiTree::nextReadoutTick() const noexcept {
   if (host_ != nullptr)
     if (const Widget* w = host_->hostWidget(); w != nullptr && w->tree() != nullptr && w->tree() != this)

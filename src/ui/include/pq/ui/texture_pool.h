@@ -24,6 +24,7 @@
 namespace pq::ui {
 
 class Renderer;
+struct TerrainPass;
 struct TextureRect;
 enum class TextureFilter : uint8_t;
 
@@ -39,6 +40,11 @@ public:
   Result<TextureId> create(uint32_t w, uint32_t h, TextureFilter filter);
   Status update(TextureId id, const TextureRect& rect, std::span<const uint8_t> rgba, uint32_t rowPitch = 0);
   void destroy(TextureId id) noexcept;
+  // VS.0: a texture of w × h floats, all `fill` (update: 4 bytes a texel), one the renderer draws into, and the drawing
+  // (pq/ui/terrain.h is what a face uses; Renderer::createLevels, createTarget, queueTerrain).
+  Result<TextureId> createLevels(uint32_t w, uint32_t h, float fill);
+  Result<TextureId> createTarget(uint32_t w, uint32_t h);
+  Status renderTerrain(const TerrainPass& pass);
   // VP.6: Renderer's shared textures (a D3D11 texture written on the GPU by another device; renderer.h "SHARED
   // TEXTURES"). `adapterLuid`: the renderer's adapter (8 bytes; false: unknown or no interop): the writer's D3D11
   // device must be on it.

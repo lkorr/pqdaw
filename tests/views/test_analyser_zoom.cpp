@@ -226,8 +226,9 @@ const Analyser kAnalysers[] = {
     {"Phase Scope", &meta::phaseScopeType, 1.2, 0.0},
     {"Band Levels", &meta::bandLevelsType, 2.0, 0.0},       // (was 11.7×: a spline chord per device px of every band's line)
     {"Waveform", &meta::waveformType, 3.0, 0.0},            // its 720 columns
-    // A slice's own 512 points (a point per 2 px up to them), the part in the window (BR.U: 3.5× of 37465 before).
-    {"Waterfall", &meta::waterfallType, 3.5, 0.0},
+    // VS.0: the terrain is the GPU's (it was 23k to 75k vertices here, and no upload): the cage, the grid and the labels
+    // are left, and the front edge and each new slice are uploaded, 512 levels each, the same at every zoom.
+    {"Waterfall", &meta::waterfallType, 2.0, 1.1},
     {"Stereo Spectrogram", &meta::stereoSpectrogramType, 2.0, 4.5},  // its canvas: the plot's px up to 768²
     {"Level Meter", &meta::levelMeterType, 2.0, 0.0},
     {"LUFS Meter", &meta::lufsMeterType, 2.5, 0.0},
@@ -261,96 +262,69 @@ TEST_CASE("analyser faces: BR.P — a frame's vertices, uploads and textures sta
   }
 }
 
-// BR.U: the Waterfall's frame. Its terrain was 140 strips of two rows each, every vertex projected, lit and copied
-// every frame: 37k vertices and 1.5 ms a paint at zoom 1, 123k and 4.7 ms at zoom 4.2 and 8. A slice's heights and lit
-// colours are now kept while the camera and the options stand (a frame computes the live edge and the slices beside
-// the ends), the rows' vertices are shared between strips, and nothing outside the clip is emitted. The picture is the same.
-TEST_CASE("analyser faces: BR.U — the Waterfall's frame: cached slices, shared rows, the visible part") {
-  struct At {
-    double vertices = 0.0, builds = 0.0, ms = 0.0;
-  };
-  auto run = [](float zoom, bool solid) {
-    ZoomRig rig(meta::waterfallType(), zoom);
-    if (!solid) REQUIRE(waterfallTestControl(*rig.face, "solid", 0.0));
-    const Cost c = rig.measure();
-    WaterfallShown s0, s1;
-    REQUIRE(waterfallShown(*rig.face, s0));
-    for (int i = 0; i < 120; ++i) rig.frame(60.0);
-    REQUIRE(waterfallShown(*rig.face, s1));
-    REQUIRE(s1.slices > 100);
-    return At{c.vertices, static_cast<double>(s1.sliceBuilds - s0.sliceBuilds) / 120.0, c.paintMs};
-  };
-  const At z1 = run(1.0f, true), z4 = run(4.2f, true), z8 = run(8.0f, true);
-  MESSAGE("Waterfall solid: zoom 1 " << z1.vertices << " vertices, " << z1.builds << " slice builds / frame, " << z1.ms << " ms; zoom 4.2 "
-                                     << z4.vertices << ", " << z4.builds << ", " << z4.ms << " ms; zoom 8 " << z8.vertices << ", " << z8.builds
-                                     << ", " << z8.ms << " ms");
-  // The cache: a frame builds the live edge (heights, colours), and per new slice the ends' neighbours — not the 140
-  // drawn (× 2: heights and colours).
-  for (const At& a : {z1, z4, z8}) CHECK(a.builds <= 12.0);
-  // Shared rows: at most a vertex per drawn point (140 slices × the columns ≤ 512, the walls, the ridge's four strokes).
-  CHECK(z1.vertices <= 24000.0);  // (it was 37465)
-  CHECK(z4.vertices <= 75000.0);  // (it was 122771)
-  CHECK(z8.vertices <= 62000.0);  // (it was 122883: the part of the plot past the window's edge is not emitted)
-  // Another analysis (an ANALYSIS option restarts it): its slices are numbered from 0 again — under the numbers of
-  // slices the cache holds. Every slice shown afterwards has its heights built from the new data.
-  {
-    ZoomRig rig(meta::waterfallType(), 1.0f);
-    (void)rig.measure(30);
-    WaterfallShown before, after;
-    REQUIRE(waterfallShown(*rig.face, before));
-    REQUIRE(before.slices > 100);
-    REQUIRE(waterfallTestControl(*rig.face, "fft", 12.0));
-    for (int i = 0; i < 30; ++i) rig.frame(60.0);  // half a second of the new analysis: slices 0 … n, cached
-    REQUIRE(waterfallShown(*rig.face, before));
-    REQUIRE(waterfallTestControl(*rig.face, "fft", 11.0));
-    for (int i = 0; i < 30; ++i) rig.frame(60.0);  // and of another: slices 0 … n again
-    REQUIRE(waterfallShown(*rig.face, after));
-    REQUIRE(after.slices >= 10);
-    REQUIRE(after.slices < 100);  // (it started again)
-    CHECK(after.heightBuilds - before.heightBuilds + 1 >= after.slices);  // (the newest is drawn as the live edge)
+// VS.0: the Waterfall's frame. BR.U and BR.V counted what its CPU mesh rebuilt a frame (cached heights, colours and
+// curves, 12k to 235k vertices); there is no mesh any more. What a frame costs the UI thread now: the overlay's
+// vertices, one terrain pass, and an upload of the front edge plus each slice ONCE, solid and wireframe alike, at every
+// zoom; a turned camera uploads nothing.
+TEST_CASE("analyser faces: VS.0 — the Waterfall's frame: the overlay's vertices, each slice uploaded once, one pass") {
+  for (const bool solid : {true, false})
+    for (const float zoom : {1.0f, 4.2f, 8.0f}) {
+      CAPTURE(solid);
+      CAPTURE(zoom);
+      ZoomRig rig(meta::waterfallType(), zoom);
+      if (!solid) REQUIRE(waterfallTestControl(*rig.face, "solid", 0.0));
+      const Cost c = rig.measure();
+      WaterfallShown s0, s1;
+      REQUIRE(waterfallShown(*rig.face, s0));
+      REQUIRE(s0.slices > 250);
+      CHECK(s0.rows >= (solid ? 240u : 60u));  // (every slice of the span; the wireframe's every 4th)
+      const uint64_t bytes = rig.pool->bytesUpdated();
+      for (int i = 0; i < 120; ++i) rig.frame(60.0);
+      REQUIRE(waterfallShown(*rig.face, s1));
+      const double renders = static_cast<double>(s1.renders - s0.renders) / 120.0, slices = static_cast<double>(s1.slicesUploaded - s0.slicesUploaded) - 120.0;
+      MESSAGE((solid ? "Waterfall solid" : "Waterfall wireframe") << " @ zoom " << zoom << ": " << c.vertices << " vertices, " << c.uploadBytes
+                                                                 << " B a frame, " << renders << " passes a frame, paint " << c.paintMs << " ms");
+      CHECK(c.vertices <= 6000.0);
+      CHECK(renders <= 1.0);
+      CHECK(slices <= 2.0 * 48000.0 / 1024.0 + 2.0);  // two seconds of slices, once each (a pitch is ≥ 1024 samples)
+      CHECK(rig.pool->bytesUpdated() - bytes <= (s1.slicesUploaded - s0.slicesUploaded) * 2048u);
+      // A turned camera draws again and uploads nothing.
+      REQUIRE(waterfallTestControl(*rig.face, "yaw", 90.0));
+      rig.paint();
+      WaterfallShown s2;
+      REQUIRE(waterfallShown(*rig.face, s2));
+      CHECK(s2.renders == s1.renders + 1);
+      CHECK(s2.slicesUploaded == s1.slicesUploaded);
+      // Nothing changed: nothing is drawn.
+      rig.paint();
+      REQUIRE(waterfallShown(*rig.face, s2));
+      CHECK(s2.renders == s1.renders + 1);
+    }
+  // Another analysis (an ANALYSIS option restarts it): its slices are numbered from 0 again, under the numbers of slices
+  // the texture holds. Every slice shown afterwards has been uploaded from the new data.
+  ZoomRig rig(meta::waterfallType(), 1.0f);
+  (void)rig.measure(30);
+  WaterfallShown before, after;
+  REQUIRE(waterfallTestControl(*rig.face, "fft", 12.0));
+  for (int i = 0; i < 30; ++i) rig.frame(60.0);  // half a second of the new analysis
+  REQUIRE(waterfallShown(*rig.face, before));
+  REQUIRE(waterfallTestControl(*rig.face, "fft", 11.0));
+  for (int i = 0; i < 30; ++i) rig.frame(60.0);  // and of another: slices 0 … n again
+  REQUIRE(waterfallShown(*rig.face, after));
+  REQUIRE(after.slices >= 10);
+  REQUIRE(after.slices < 100);  // (it started again)
+  CHECK(after.slicesUploaded - before.slicesUploaded >= after.slices);
+  // The renderer let go (the face was hidden): shown again, all it holds goes up once more.
+  REQUIRE(waterfallShown(*rig.face, before));
+  for (int i = 0; i < 90; ++i) {
+    Clock::now() += 1.0 / 60.0;
+    (void)rig.face->pollVoices();  // (polled, not painted)
   }
-  const At w1 = run(1.0f, false), w4 = run(4.2f, false), w8 = run(8.0f, false);
-  MESSAGE("Waterfall wireframe: zoom 1 " << w1.vertices << " vertices, " << w1.builds << " slice builds / frame, " << w1.ms << " ms; zoom 4.2 "
-                                         << w4.vertices << ", " << w4.builds << ", " << w4.ms << " ms; zoom 8 " << w8.vertices << ", " << w8.builds
-                                         << ", " << w8.ms << " ms");
-  // BR.V: the wireframe from its cache: a slice's curve is thinned and mitred when it is new or the camera, the size or
-  // an option moved, not every frame (a frame: the live edge, and the slice a new one brings in).
-  {
-    ZoomRig rig(meta::waterfallType(), 4.2f);
-    REQUIRE(waterfallTestControl(*rig.face, "solid", 0.0));
-    (void)rig.measure(30);
-    WaterfallShown s0, s1;
-    REQUIRE(waterfallShown(*rig.face, s0));
-    for (int i = 0; i < 120; ++i) rig.frame(60.0);
-    REQUIRE(waterfallShown(*rig.face, s1));
-    const double builds = static_cast<double>(s1.wireBuilds - s0.wireBuilds) / 120.0;
-    MESSAGE("Waterfall wireframe @ zoom 4.2: " << builds << " curves built a frame; " << s1.wirePoints << " points drawn for " << s1.wireSourcePoints
-                                              << " visible columns");
-    CHECK(builds <= 4.0);  // (80 are drawn)
-    // Thinned: the points a stroke needs, not every column (this signal: about half; a level that moves from column
-    // to column keeps its points — the stroke's colours are the level's).
-    CHECK(s1.wirePoints > 0);
-    CHECK(s1.wireSourcePoints > 10000);
-    CHECK(s1.wirePoints * 10 <= s1.wireSourcePoints * 7);
-    // A turned camera: every curve once (the thinning is the screen's), then the cache again.
-    REQUIRE(waterfallTestControl(*rig.face, "yaw", 90.0));
-    REQUIRE(waterfallTestControl(*rig.face, "pitch", 0.0));
-    rig.frame(60.0);
-    WaterfallShown turned, side;
-    REQUIRE(waterfallShown(*rig.face, turned));
-    CHECK(turned.wireBuilds - s1.wireBuilds >= 60);
-    for (int i = 0; i < 60; ++i) rig.frame(60.0);
-    REQUIRE(waterfallShown(*rig.face, side));
-    MESSAGE("... edge-on (yaw 90): " << side.wirePoints << " points for " << side.wireSourcePoints << " columns, " << side.vertices << " vertices");
-    CHECK(static_cast<double>(side.wireBuilds - turned.wireBuilds) / 60.0 <= 4.0);
-    CHECK(side.wirePoints * 10 <= side.wireSourcePoints * 7);
-  }
-  // Two strokes a slice (the line and its bright core; three more under the newest fifth: the glow), four vertices a
-  // point, the points a stroke needs within a quarter px (it was every column: 122436 vertices at zoom 1, 410860 at
-  // 4.2, 345284 at 8).
-  CHECK(w1.vertices <= 86000.0);
-  CHECK(w4.vertices <= 235000.0);
-  CHECK(w8.vertices <= 222000.0);
+  REQUIRE(waterfallShown(*rig.face, after));
+  REQUIRE_FALSE(after.acquired);
+  rig.frame(60.0);
+  REQUIRE(waterfallShown(*rig.face, after));
+  CHECK(after.slicesUploaded - before.slicesUploaded >= after.slices);
 }
 
 // BR.U: the Stereo Spectrogram's canvas. The scrolling canvas resolved and uploaded, per texel row, everything between

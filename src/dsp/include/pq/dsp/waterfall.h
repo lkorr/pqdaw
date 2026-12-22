@@ -5,8 +5,8 @@
 // shared frequency axis, the long window below 500 Hz, the tilt, attack / release) on the channel asked for (mono
 // (L + R) / 2, L, R, mid, side); every `analysisHop` (~90 Hz, the Spectrum's cadence) it advances, and every slice pitch
 // — derived from the span so the history holds about kTargetSlices slices (PQ: one Span control instead of two that
-// fought) — the curve is committed to a ring of kMaxSlices. Not for the audio thread (the analysis worker); push()
-// never allocates.
+// fought) — the curve is committed to a ring of kHeldSlices, stamped with where the stream stood (VS.0: a display places
+// it by that, never by its number). Not for the audio thread (the analysis worker); push() never allocates.
 
 #include <cstdint>
 #include <memory>
@@ -33,7 +33,9 @@ struct WaterfallConfig {
 
 class WaterfallAnalyzer {
 public:
-  static constexpr uint32_t kPoints = 512, kMaxSlices = 300, kTargetSlices = 260;
+  // A span is at most kMaxSlices pitches; a few more are held, so a display that draws a little behind the newest audio
+  // still has the slices just past its far end.
+  static constexpr uint32_t kPoints = 512, kMaxSlices = 300, kTargetSlices = 260, kHeldSlices = kMaxSlices + 8;
   static constexpr float kFMin = 20.0f, kFMax = 20000.0f;
   explicit WaterfallAnalyzer(const WaterfallConfig& c = {});
   ~WaterfallAnalyzer();
@@ -48,11 +50,11 @@ public:
 
   void push(const float* l, const float* r, uint32_t n) noexcept;  // RT-safe
   uint64_t slices() const noexcept { return slices_; }             // committed so far (free-running)
-  // Slice s (0 … slices − 1, the newest kMaxSlices held): kPoints dB, low frequency first; null when not held.
+  // Slice s (0 … slices − 1, the newest kHeldSlices held): kPoints dB, low frequency first; null when not held.
   const float* slice(uint64_t s) const noexcept;
+  double sliceAt(uint64_t s) const noexcept { return at_[static_cast<size_t>(s % kHeldSlices)]; }  // its stamp: position() then
   std::span<const float> live() const noexcept;  // the curve now (the leading edge)
-  // Samples analysed since the last commit / the pitch (the sub-slice scroll, 0 … 1).
-  float phase() const noexcept { return static_cast<float>(since_) / static_cast<float>(pitch_); }
+  double position() const noexcept { return static_cast<double>(pos_); }  // samples heard since the restart
   uint32_t generation() const noexcept { return gen_; }  // bumps at each restart
   bool atRest() const noexcept;                          // the curve under −139 dB and silent input
 
@@ -60,8 +62,9 @@ private:
   WaterfallConfig cfg_;
   std::unique_ptr<SpectrumAnalyzer> an_;
   std::vector<float> mono_, ring_;
+  std::vector<double> at_;
   uint32_t pitch_ = 1024, aHop_ = 512, since_ = 0, gen_ = 0;
-  uint64_t slices_ = 0, quiet_ = 0;
+  uint64_t slices_ = 0, quiet_ = 0, pos_ = 0;
 };
 
 }  // namespace pq::dsp
