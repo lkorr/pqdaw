@@ -524,8 +524,8 @@ protected:
   // A chip: an opaque backing (over a plot it reads as a control, not as part of the picture), lit when on.
   static void chipAt(ui::FacePainter& p, const Rect& r, const char* label, bool on, const ui::Theme& th) {
     p.roundedRect(r, 3.0f, ui::rgba(10, 12, 16, 255));
-    if (on) p.roundedRect(r, 3.0f, ui::mulAlpha(th.face.value, 0.3f));
-    p.text({0.5f * (r.x0 + r.x1), 0.5f * (r.y0 + r.y1)}, label, kChipText, on ? th.face.value : th.device.displayText);
+    if (on) p.roundedRect(r, 3.0f, ui::mulAlpha(th.face.on, 0.3f));
+    p.text({0.5f * (r.x0 + r.x1), 0.5f * (r.y0 + r.y1)}, label, kChipText, on ? th.face.on : th.device.displayText);
   }
 
 private:

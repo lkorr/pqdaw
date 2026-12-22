@@ -1150,11 +1150,11 @@ private:
   }
 
   void paintCells(ui::FacePainter& p, const ui::Theme& th) {
-    const Rgba lit = ui::mulAlpha(th.face.value, 0.22f);
+    const Rgba lit = ui::mulAlpha(th.face.on, 0.22f);
     auto cell = [&](const Rect& r, bool on, int32_t part, Glyph g, float hw, float hh) {
       const bool hov = hovered_ == part;
       p.roundedRect(r, 3.0f, on ? lit : (hov ? th.face.hover : 0));
-      glyphs_.draw(p, g, centreOf(r), hw, hh, 1.1f, on ? th.face.value : (hov ? th.face.handle : 0));
+      glyphs_.draw(p, g, centreOf(r), hw, hh, 1.1f, on ? th.face.on : (hov ? th.face.handle : 0));
     };
     const bool shape = target().setting(meta::kWtMode) >= 0.5;
     cell(modeCell(0), !shape, kModePhase, Glyph::PhaseMode, 4.0f, 3.5f);
@@ -1184,7 +1184,7 @@ private:
       const float tw = w * px / kButtonText;
       const Vec2 c = centreOf(r);
       const float x0 = c.x - 0.5f * (tw + extra);
-      p.textAligned({x0, c.y}, kLabels[label], px, on ? th.face.value : th.face.handle, 0.0f);
+      p.textAligned({x0, c.y}, kLabels[label], px, on ? th.face.on : th.face.handle, 0.0f);
       return Vec2{x0 + tw, c.y};
     };
     (void)button(kPrintCell, kPrintPart, false, 0, 0.0f);
@@ -1370,8 +1370,8 @@ private:
                                     : false;
       const bool hov = hovered_ == part;
       p.roundedRect({r.x0 - 0.5f, r.y0 - 0.5f, r.x1 + 0.5f, r.y1 + 0.5f}, 3.0f, th.face.body);
-      p.roundedRect(r, 2.5f, on ? ui::mulAlpha(th.face.value, 0.22f) : (hov ? th.face.hover : th.face.track));
-      const Rgba gc = on ? th.face.value : (hov ? th.face.handle : th.face.frame);
+      p.roundedRect(r, 2.5f, on ? ui::mulAlpha(th.face.on, 0.22f) : (hov ? th.face.hover : th.face.track));
+      const Rgba gc = on ? th.face.on : (hov ? th.face.handle : th.face.frame);
       const Vec2 c = centreOf(r);
       switch (i) {
         case kOptGrid: Glyphs::gridGlyph(p, c, 3.4f, 3.0f, 0.8f, grid_, gc); break;

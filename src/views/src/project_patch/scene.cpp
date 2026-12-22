@@ -69,8 +69,9 @@ SymbolSpec specOf(const Node& n) {
       s.symbol = Symbol::Input;
       inStub = outStub = 0.0f;
       break;
-    case NodeKind::Tuning:  // BR.tuning-block: drawn as its face (TuningFace), its sockets on its edges
+    case NodeKind::Tuning:  // BR.tuning-block: drawn as its face (TuningFace), no sockets (BR22.B)
     case NodeKind::Groove:  // GL.2: drawn as its face (GrooveFace), no sockets
+    case NodeKind::Strip:   // BR22.B: a group's Mix / OS strip, drawn as its face
       s.symbol = Symbol::Subcircuit;
       inStub = outStub = 0.0f;
       break;
@@ -152,6 +153,7 @@ uint64_t nodeIdentity(const ProjectPatch& pp, uint32_t i) noexcept {
     case NodeKind::Tuning: return (8ull << 60) | track;
     case NodeKind::AudioIn: return (9ull << 60) | track;  // RT.3
     case NodeKind::Groove: return (10ull << 60) | track;  // GL.2
+    case NodeKind::Strip: return (11ull << 60) | n.device.value;  // BR22.B
   }
   return 0;
 }
@@ -243,12 +245,6 @@ ProjectScene buildProjectScene(const ProjectPatch& pp, std::span<const InnerScen
         if (socket)
           pin.socket = n.kind == NodeKind::Input || n.kind == NodeKind::AudioIn || !n.outputs.empty() ? circuit::ScenePin::kSocketIn
                                                                                                       : circuit::ScenePin::kSocketOut;
-        // BR.tuning-block: a tuning block's notes come up into its bottom edge.
-        if (side == 0 && n.kind == NodeKind::Tuning) {
-          const Point2 at = inputEntry(n, k);
-          pin.x = at.x;
-          pin.y = at.y;
-        }
         // TX.mod-all: an anchored param has no pin (its wire ends on the control): an invisible one where the wire
         // meets the block, so the wire's end and the face's "driven" look (FaceJack::name) still find it.
         if (side == 0 && n.inputs[k].anchored) {
@@ -308,7 +304,7 @@ ProjectScene buildProjectScene(const ProjectPatch& pp, std::span<const InnerScen
       circuit::SceneFace f;
       f.node = v;
       f.owner = n.device.value;
-      const std::string_view prefix = n.valueKnob ? kValueKnobFacePrefix : n.typePanel ? kTypePanelFacePrefix : kGroupPanelFacePrefix;
+      const std::string_view prefix = n.kind == NodeKind::Strip ? kStripFacePrefix : n.valueKnob ? kValueKnobFacePrefix : n.typePanel ? kTypePanelFacePrefix : kGroupPanelFacePrefix;
       // SW.P3: its own size (unscaled): an S-drag step keeps the face (the canvas redraws it at the new scale) where a
       // scaled size made a new face, its elements built again, every step.
       const float k = n.scale > 0.0f ? n.scale : 1.0f;
@@ -402,6 +398,7 @@ ProjectScene buildProjectScene(const ProjectPatch& pp, std::span<const InnerScen
       case NodeKind::Input:
       case NodeKind::AudioIn:  // RT.3: the canvas draws its chip
       case NodeKind::Tuning:
+      case NodeKind::Strip:
       case NodeKind::Groove: title.node = UINT32_MAX; break;  // the symbol says it (an input socket: hidden; a tuning / groove block: its face)
     }
     if (title.node != UINT32_MAX) sc.labels.push_back(title);
@@ -516,7 +513,7 @@ ProjectScene buildProjectScene(const ProjectPatch& pp, std::span<const InnerScen
       sw.toPin = sc.nodes[t].firstPin;
     }
     // TX.mod-all: it goes on over the face to the control of its param (CircuitCanvas draws that part).
-    if (b != kNone && e.toPort < pp.nodes[e.to].inputs.size() && pp.nodes[e.to].inputs[e.toPort].anchored) {
+    if (b != kNone && !pp.nodes[e.to].folded && e.toPort < pp.nodes[e.to].inputs.size() && pp.nodes[e.to].inputs[e.toPort].anchored) {
       const Port& q = pp.nodes[e.to].inputs[e.toPort];
       sw.control = addString(q.anchorKey.empty() ? q.name : q.anchorKey);
     }
@@ -526,9 +523,6 @@ ProjectScene buildProjectScene(const ProjectPatch& pp, std::span<const InnerScen
     const uint32_t a = out.sceneNode[e.from], b = out.sceneNode[e.to];
     if (a != kNone) sc.pins[sc.nodes[a].firstPin + pp.nodes[e.from].inputs.size() + e.fromPort].connected = true;
     if (b != kNone) sc.pins[sc.nodes[b].firstPin + e.toPort].connected = true;
-    // BR.tuning-block: a lane's notes drawn into a tuning block plug into its input.
-    if (e.drawnTo != kNone && e.drawnTo < pp.nodes.size() && pp.nodes[e.drawnTo].kind == NodeKind::Tuning && !e.points.empty())
-      if (const uint32_t t = out.sceneNode[e.drawnTo]; t != kNone) sc.pins[sc.nodes[t].firstPin].connected = true;
   }
 
   // Expanded devices: the device patch's scene inside the block's frame, its terminals joined to the frame's pins.

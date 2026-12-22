@@ -699,13 +699,13 @@ TEST_CASE("project patch: nudges are view state — not undoable, saved with the
   {
     const Node& sn = u.pp().nodes[u.pp().nodeOf(pathAt(*u.ctx.doc(), keys, 1))];
     const float mx1 = u.pp().nodes[u.pp().bands[u.pp().bandOf(keys.id)].mixer].x;
-    CHECK(mx1 == doctest::Approx(std::max(mx, sn.x + sn.w + metrics::kNodeGap)));
+    CHECK(mx1 == doctest::Approx(std::max(mx, sn.x + sn.w + metrics::kMixerRoom)));
     CHECK(mx1 == doctest::Approx(mx));
     const float far = std::round(mx - sx);  // past the mixer's old x
     u.view().nudge(pathAt(*u.ctx.doc(), keys, 1).value, far, 0.0f);
     const Node& sn2 = u.pp().nodes[u.pp().nodeOf(pathAt(*u.ctx.doc(), keys, 1))];
     const Node& m2 = u.pp().nodes[u.pp().bands[u.pp().bandOf(keys.id)].mixer];
-    CHECK(m2.x == doctest::Approx(sn2.x + sn2.w + metrics::kNodeGap));
+    CHECK(m2.x == doctest::Approx(sn2.x + sn2.w + metrics::kMixerRoom));
     CHECK(m2.x + m2.w == doctest::Approx(u.pp().laneX1 + metrics::kLaneInset - 12.0f));
     u.view().nudge(pathAt(*u.ctx.doc(), keys, 1).value, -far, 0.0f);  // back to +48
   }
@@ -2477,15 +2477,15 @@ TEST_CASE("lanes (TL.1): cables leave the lane's top edge at their own spots —
   ProjectPatchView& v = u.view();
   const doc::TrackId keysId = u.track("Keys").id;
   const uint32_t keys = v.patch().bandOf(keysId);
-  // BR.tuning-block: the notes link into the instrument is drawn into the band's tuning block, a cable out of the lane's
-  // left end (BR.tuning-outside; not a tap on the lane's edge: it does not slide); the lane's other cables do.
+  // BR22.B: the notes link into the instrument is drawn into the band's input jack, out of the lane's left end (not a tap
+  // on the lane's edge: it does not slide); the lane's other cables do.
   const doc::DeviceId inst = u.onPath("Keys", 0);
   const uint32_t instNode = u.deviceNode(inst);
   uint32_t ek = kNone;
   for (uint32_t k = 0; k < v.patch().edges.size(); ++k)
     if (v.patch().edges[k].from == v.patch().bands[keys].source && v.patch().edges[k].to == instNode) ek = k;
   REQUIRE(ek != kNone);
-  CHECK(v.patch().edges[ek].drawnTo == v.patch().bands[keys].tuning);
+  CHECK(v.patch().edges[ek].drawnTo == v.patch().bands[keys].input);
   // A new cable drawn up from the lane's Hz chip onto the Saturator's drive pin... or its face: a note-output wire
   // leaving the lane at the chip.
   u.frameLane("Keys");  // from the lane's left end, its port chips readable
@@ -3960,7 +3960,8 @@ TEST_CASE("lanes (BR.AJ, real dispatch): a middle drag over a lane scrolls the t
   const circuit::CircuitCanvas::View view1 = v.canvas().view();
   const ViewContext::TimeWindow tw1 = u.ctx.timeWindow();
   const IRect cr = v.canvas().rect();
-  const Vec2 off{static_cast<float>(cr.x + 12), static_cast<float>(cr.bottom() - 12)};
+  Vec2 off{static_cast<float>(cr.x + 12), static_cast<float>(cr.bottom() - 12)};
+  while (v.laneAt(off) != kNone && off.y > static_cast<float>(cr.y + 12)) off.y -= 8.0f;
   REQUIRE(v.laneAt(off) == kNone);
   u.d.move(off);
   REQUIRE(u.d.down(off, PointerButton::Middle));

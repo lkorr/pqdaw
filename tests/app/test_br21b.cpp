@@ -179,7 +179,7 @@ TEST_CASE("BR21.B strip: every stock audio effect has a Mix block and no dry / w
     for (const Device* d : groupMembersDeep(tr.devices, g)) CHECK(d->name != "Dry/Wet");
     const Device& gd = *findDevice(*s.current(), g).device;
     if (!gd.hasPanel()) continue;
-    const Panel q = facePanel(tr, gd);
+    const Panel q = facePanel(*s.current(), tr, gd);
     if (roundFace(*gd.panel, &tr.devices)) {  // a round face: none
       ++round;
       CHECK(q == *gd.panel);
@@ -227,4 +227,53 @@ TEST_CASE("BR21.B strip: under every fold (a folded section above it never hides
       CHECK(l.y[i] == doctest::Approx(52.0f + 3.0f));  // right under the folded header
     }
   CHECK(l.height == doctest::Approx(52.0f + kStripH));
+}
+
+// BR22.B (ticket 2026-12-21_22-04-16): a user's own group is offered the Mix; the block is made only for a value below 100 %.
+TEST_CASE("BR22.B user group: offered a Mix, its block made off 100 % only; at 100 % it compiles what it did; the crossfade is the modules'") {
+  Rig r("saturator");
+  r.set("Drive", 18.0);
+  const DeviceId members[] = {r.mod};
+  const DeviceId g = run(r.store, ops::groupInCircuit(r.store.current(), r.store.ids(), playback_fixture::unitsLibrary(), members)).devices.at(0);
+  auto dev = [&](DeviceId d) -> const Device& { return *findDevice(*r.store.current(), d).device; };
+  REQUIRE(isGroupDevice(dev(g)));
+  REQUIRE(dev(g).module.empty());
+  CHECK(offersGroupMix(*r.store.current(), r.trackOf(), dev(g)));
+  CHECK_FALSE(offersGroupMix(*r.store.current(), r.trackOf(), dev(r.mod)));  // a module: its builder decides
+  const std::map<std::string, int> plain = r.atoms();
+  const golden::Channels wet = dynamics_fixture::render(r.store.current(), 9600, false);
+  // 100 %: nothing to do, no block.
+  const ops::EditResult none = ops::setGroupMix(*r.store.current(), r.store.ids(), g, 1.0);
+  REQUIRE(none.ok());
+  CHECK(none->empty());
+  // 0 %: the block, and the group's input comes out.
+  run(r.store, ops::setGroupMix(*r.store.current(), r.store.ids(), g, 0.0));
+  const Device* mix = groupMixBlockOf(r.trackOf(), g);
+  REQUIRE(mix != nullptr);
+  CHECK(mix->group == g);
+  CHECK(count(r.atoms(), "muladd") == count(plain, "muladd") + 1);
+  const golden::Channels dry = dynamics_fixture::render(r.store.current(), 9600, false);
+  Rig through("utility");
+  const golden::Channels in = dynamics_fixture::render(through.store.current(), 9600, false);
+  double eDry = 0.0, eWet = 0.0;
+  for (size_t i = effect_fixture::kStart; i < in[0].size(); ++i) eDry = std::max(eDry, static_cast<double>(std::fabs(dry[0][i] - in[0][i])));
+  CHECK(eDry <= 1e-6);
+  // Back to 100 %: the block stays (its knob), and compiles to nothing.
+  const DeviceId id = mix->id;
+  run(r.store, ops::setGroupMix(*r.store.current(), r.store.ids(), g, 1.0));
+  CHECK(groupMixBlockOf(r.trackOf(), g)->id == id);
+  CHECK(r.atoms() == plain);
+  const golden::Channels again = dynamics_fixture::render(r.store.current(), 9600, false);
+  for (size_t i = 0; i < wet[0].size(); ++i) eWet = std::max(eWet, static_cast<double>(std::fabs(again[0][i] - wet[0][i])));
+  CHECK(eWet == 0.0);
+  // An instrument group: OS alone.
+  const TrackId midi = run(r.store, ops::createTrack(*r.store.current(), r.store.ids(), TrackKind::Midi, {}, "M")).tracks.at(0);
+  const Track& mt = *findTrackPtr(*r.store.current(), midi);
+  int groups = 0;
+  for (const DevicePtr& d : mt.devices)
+    if (isGroupDevice(*d) && !d->group.valid()) {
+      ++groups;
+      CHECK_FALSE(offersGroupMix(*r.store.current(), mt, *d));
+    }
+  CHECK(groups >= 1);
 }

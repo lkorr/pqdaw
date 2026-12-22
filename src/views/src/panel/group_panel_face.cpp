@@ -1234,7 +1234,9 @@ std::string GroupPanelFace::paramAt(Vec2 local) const {
   if (i < 0) return {};
   const Element& el = *elements_[static_cast<size_t>(i)];
   const doc::Binding* b = el.controlAt({local.x - el.rect().x0, local.y - el.rect().y0});  // (GU.6: inside an embed)
-  if (b == nullptr || b->kind != doc::BindingKind::Control || !b->meta.empty()) return {};
+  if (b == nullptr || !b->meta.empty()) return {};
+  // BR22.B: a group's offered Mix bar (doc::offersGroupMix) takes a cable: the drop makes its block.
+  if (b->kind != doc::BindingKind::Control && !(b->kind == doc::BindingKind::Setting && b->name == doc::kGroupMixSetting)) return {};
   return portKey(owner_, *b);
 }
 
@@ -1802,29 +1804,44 @@ bool GroupPanelFace::stretchTo(float width) {
 
 // ---- sources --------------------------------------------------------------------------------------------------------
 
-GroupPanelFace::Source docPanelSource(ViewContext& ctx, doc::DeviceId group, bool strip) {
+GroupPanelFace::Source docPanelSource(ViewContext& ctx, doc::DeviceId group, bool strip, float bar) {
   // The group's device, found once per snapshot (a paint reads the source; findDevice walks the project).
   struct Memo {
     doc::Snapshot seen;
     doc::PanelPtr panel;
     doc::PanelPtr source;  // BR21.B: the group's panel the strip panel was made from, and its Mix block: while both
     doc::DeviceId mix;     // stay, the face keeps the same panel (its elements — a drag in progress — live on)
+    bool offer = false;    // BR22.B: the Mix bar without a Mix block (doc::offersGroupMix)
+    doc::PanelPtr bar;     // BR22.B: the empty panel the strip stands on alone
   };
   auto memo = std::make_shared<Memo>();
+  if (bar > 0.0f) {
+    auto p = std::make_shared<doc::Panel>();
+    p->width = bar;
+    p->height = 0.0f;
+    memo->bar = std::move(p);
+  }
   return [&ctx, group, memo, strip]() -> doc::PanelPtr {
     const doc::Snapshot& s = ctx.doc();
     if (s != memo->seen) {
       memo->seen = s;
       const doc::DeviceLoc loc = s ? doc::findDevice(*s, group) : doc::DeviceLoc{};
       const doc::Device* d = loc.device;
-      const doc::PanelPtr own = d != nullptr && d->hasPanel() ? d->panel : nullptr;
+      const doc::PanelPtr own = d == nullptr ? nullptr : memo->bar ? memo->bar : d->hasPanel() ? d->panel : nullptr;
       if (own && strip && loc.track != nullptr && !doc::roundFace(*own, &loc.track->devices)) {  // BR21.B: the strip under every group's face
         const doc::Device* m = doc::groupMixBlockOf(*loc.track, group);
         const doc::DeviceId mix = m != nullptr ? m->id : doc::DeviceId{};
-        if (!memo->panel || memo->source != own || memo->mix != mix) {
-          memo->panel = std::make_shared<const doc::Panel>(doc::withStrip(*own, group, mix));
+        const bool offer = m == nullptr && doc::offersGroupMix(*s, *loc.track, *d);
+        // BR22.B: the drag that makes the Mix block keeps its bar until it ends (the bar then binds the block).
+        if (memo->panel && memo->source == own && memo->offer && mix.valid() && ctx.store().inGesture()) {
+          memo->seen = nullptr;
+          return memo->panel;
+        }
+        if (!memo->panel || memo->source != own || memo->mix != mix || memo->offer != offer) {
+          memo->panel = std::make_shared<const doc::Panel>(doc::withStrip(*own, group, mix, offer));
           memo->source = own;
           memo->mix = mix;
+          memo->offer = offer;
         }
       } else {
         memo->panel = own;
@@ -1848,7 +1865,7 @@ doc::Panel valueKnobPanel(doc::DeviceId block, float w, float h) {
   return p;
 }
 
-doc::Panel inspectorPanel(doc::DeviceId group, float width, bool polyphony) {
+doc::Panel inspectorPanel(doc::DeviceId group, float width) {
   doc::Panel p;
   constexpr float kRow = 24.0f, kPad = 8.0f;
   const float w = std::max(80.0f, width);
@@ -1870,21 +1887,19 @@ doc::Panel inspectorPanel(doc::DeviceId group, float width, bool polyphony) {
     t.setField(doc::styleNumber("size", 7.5));
     y += 16.0f;
   };
-  if (polyphony) {
-    title("POLYPHONY");
-    for (const doc::SettingSpec& s : doc::groupSettings()) {
-      doc::PanelElement& l = add("label", kPad, w * 0.42f - kPad, 18.0f, {});
-      l.setField(doc::styleText("text", std::string(s.label)));
-      l.setField(doc::styleText("align", "left"));
-      l.setField(doc::styleNumber("size", 8.0));
-      const std::string kind = s.isSwitch() ? "toggle" : !s.choices.empty() ? "menu" : "number";
-      doc::PanelElement& c = add(kind, w * 0.42f, w * 0.58f - kPad, 18.0f, {doc::settingBinding(group, std::string(s.name))});
-      c.setField(doc::styleText("label", "-"));
-      y += kRow;
-    }
-    y += 4.0f;
+  title("POLYPHONY");
+  for (const doc::SettingSpec& s : doc::groupSettings()) {
+    doc::PanelElement& l = add("label", kPad, w * 0.42f - kPad, 18.0f, {});
+    l.setField(doc::styleText("text", std::string(s.label)));
+    l.setField(doc::styleText("align", "left"));
+    l.setField(doc::styleNumber("size", 8.0));
+    const std::string kind = s.isSwitch() ? "toggle" : !s.choices.empty() ? "menu" : "number";
+    doc::PanelElement& c = add(kind, w * 0.42f, w * 0.58f - kPad, 18.0f, {doc::settingBinding(group, std::string(s.name))});
+    c.setField(doc::styleText("label", "-"));
+    y += kRow;
   }
-  // TX.group-oversample: every group's oversampling, the menu's items with their latency (compensated by PDC).
+  y += 4.0f;
+  // TX.group-oversample: the group's oversampling, the menu's items with their latency (compensated by PDC).
   title("OVERSAMPLE");
   doc::PanelElement& os = add("menu", kPad, w - 2.0f * kPad, 18.0f,
                               {doc::settingBinding(group, std::string(doc::groupOversampleSetting().name))});

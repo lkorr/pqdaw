@@ -466,7 +466,7 @@ TEST_CASE("wire cut: Z over a mixer's input with three cables (the path's end am
   const Node& vn = u.pp().nodes[u.node(vca)];
   const Node& mn = u.pp().nodes[u.pp().bands[u.pp().bandOf(u.keys)].mixer];
   CHECK(vn.x + vn.w <= mn.x);
-  CHECK(mn.x - (vn.x + vn.w) < 120.0f);
+  CHECK(mn.x - (vn.x + vn.w) <= metrics::kMixerRoom + 1.0f);  // (BR22.B: the room for a module before the mixer)
   CHECK(u.overlapsNothing(vca));
   REQUIRE(u.ctx.undo());
   CHECK(u.ctx.doc() == start);

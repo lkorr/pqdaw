@@ -979,7 +979,7 @@ TEST_CASE("lane edit (TL.5): presses re-point the one follow lane; pin keeps a l
   auto menuOnA = [&](std::string_view label) {
     const Rect r = *v.subLaneRect(keys, a);
     const float x = std::max(r.x0, static_cast<float>(v.canvas().rect().x)) + 80.0f;
-    u.d.click({x, (r.y0 + r.y1) * 0.5f + 6.0f}, mod::kNone, PointerButton::Right);
+    u.d.click({x, (r.y0 + r.y1) * 0.5f + std::min(6.0f, (r.y1 - r.y0) * 0.25f)}, mod::kNone, PointerButton::Right);  // (inside it at any zoom)
     u.d.step();
     Menu* m = u.openMenu();
     REQUIRE(m != nullptr);

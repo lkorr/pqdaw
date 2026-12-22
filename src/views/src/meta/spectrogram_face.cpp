@@ -2073,7 +2073,7 @@ private:
     return {r.x0 + dx, r.y0, r.x1 + dx, r.y1};
   }
   void chip(ui::FacePainter& p, const Rect& r, const char* label, bool on, const ui::Theme& th, Rgba onCol = 0) const {
-    const Rgba c = onCol != 0 ? onCol : th.face.value;
+    const Rgba c = onCol != 0 ? onCol : th.face.on;
     p.roundedRect(r, 3.0f, ui::rgba(11, 17, 22));
     if (on) p.roundedRect(r, 3.0f, ui::mulAlpha(c, 0.3f));
     else p.roundedRect(r, 3.0f, 0);  // the same primitives either way

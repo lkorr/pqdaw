@@ -161,8 +161,9 @@ doc::Binding ProjectPatchView::controlAt(Vec2 pos) const {
   const circuit::CircuitCanvas::FaceParamHit fh = canvas_->faceParamAt(pos);
   if (!fh.param.empty() && fh.node < scene_.modelNode.size()) {
     const uint32_t mn = scene_.modelNode[fh.node];
-    if (mn < patch_.nodes.size() && patch_.nodes[mn].kind == NodeKind::Device) {
+    if (mn < patch_.nodes.size() && (patch_.nodes[mn].kind == NodeKind::Device || patch_.nodes[mn].kind == NodeKind::Strip)) {
       const Node& n = patch_.nodes[mn];
+      if (fh.param == doc::kGroupMixSetting) return {};  // BR22.B: offered, no control yet
       if (n.groupPanel) return panel::GroupPanelFace::controlOfKey(n.device, fh.param);
       return doc::controlBinding(n.device, fh.param);
     }
@@ -317,8 +318,11 @@ LaneRect ProjectPatchView::panelButtonRect(const Node& n) noexcept {
 std::optional<graph::Point2> ProjectPatchView::controlWorld(const doc::Binding& b, float* radius) const {
   if (radius != nullptr) *radius = 0.0f;
   if (!b.bound()) return std::nullopt;
-  const uint32_t mn = patch_.nodeOf(b.device);
+  uint32_t mn = patch_.nodeOf(b.device);
   if (mn == kNone || mn >= patch_.nodes.size()) return std::nullopt;
+  if (const uint32_t st = patch_.nodes[mn].strip;  // BR22.B: a closed group's Mix: on its strip
+      st < patch_.nodes.size() && patch_.nodes[st].input(b.name + "@" + std::to_string(b.device.value)) >= 0)
+    mn = st;
   const Node& n = patch_.nodes[mn];
   const uint32_t sn = mn < scene_.sceneNode.size() ? scene_.sceneNode[mn] : kNone;
   auto onFace = [&](const Face* f, std::string_view key) -> std::optional<graph::Point2> {
@@ -419,6 +423,8 @@ void ProjectPatchView::paintMidiMap(ui::PaintContext& ctx, ui::FacePainter& p) {
     const doc::Device* dev = doc::findDevice(*snap, n.device).device;
     if (dev == nullptr) continue;
     if (doc::isGroupDevice(*dev)) {
+      if (n.band < patch_.bands.size() && bandTrack(n.band) != nullptr)  // BR22.B: the strip's Mix
+        if (const doc::Device* mix = doc::groupMixBlockOf(*bandTrack(n.band), dev->id)) one(doc::controlBinding(mix->id, std::string(doc::kValueParam)));
       if (!dev->hasPanel()) continue;
       for (const doc::PanelElement& e : dev->panel->elements)
         for (const doc::Binding& b : e.bindings)

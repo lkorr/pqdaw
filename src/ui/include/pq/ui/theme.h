@@ -68,6 +68,7 @@ struct Theme {
   } text{};
   struct Accent {  // active states: activator (yellow), on/value (orange), solo (blue), arm (red), focus
     Rgba primary, activator, solo, arm, focus;
+    Rgba automationMode;  // BR22.B: the control bar's lit automation-mode button (the arm red, as Live's; warm white in Ribbon & Silicon)
     bool operator==(const Accent&) const = default;
   } accent{};
   struct Selection {  // highlighted menu rows, selected list items
@@ -168,7 +169,10 @@ struct Theme {
         ink,  // TMM.13-fix2 (MM review contrast table): unselected glyphs and marks (>= 3:1 on the body; frame was 2.57:1)
         // SW.U1: text drawn ON a face body (the Tab menus' dark panels: node menu, sample picker): names, descriptions,
         // unavailable rows. The chrome's text.* are for the chrome's surfaces, dark ink on a light theme.
-        text, textDim, textOff;
+        text, textDim, textOff,
+        // BR22.B (Q?-BR22.A-a): a lit switch or chosen chip in a face (Mono, Gate / Trigger, Peak / RMS): `value` in most
+        // themes, its own where the value colour is the record colour (Ribbon & Silicon: on = warm white).
+        on;
     bool operator==(const Face&) const = default;
   } face{};
 

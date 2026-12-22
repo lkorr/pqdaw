@@ -167,6 +167,11 @@ public:
         if (!r.metaPosValid) r.metaPos = doc::metaParamPosition(d, b.meta, *r.type, r.index), r.metaPosValid = true;
         return r.metaPos;
       case How::Active: return d.active ? 1.0 : 0.0;
+      case How::GroupMix: {  // BR22.B: 100 % without a Mix block
+        const doc::Device* mix = groupMix();
+        const doc::DeviceValue* v = mix != nullptr ? mix->param(doc::kValueParam) : nullptr;
+        return v != nullptr ? v->value : 1.0;
+      }
       case How::MetaData: {  // CV.2: a data knob: the record's field (absent: the field's default)
         // SL.5: on a lane's page the lane's own position (lanes.h "Lane data": All + its spread + its offset).
         if (const std::optional<LaneControl> lc = lane_ ? laneControl(b, r) : std::nullopt)
@@ -292,6 +297,7 @@ public:
       return;
     }
     dispatch(paramEdit(b, r, position));
+    if (r.how == How::GroupMix) mixDrag_ = true;
   }
 
   void setCurve(const doc::Binding& b, const dsp::Curve& c) override {
@@ -322,12 +328,16 @@ public:
     }
     if (storeGesture_) {
       storeGesture_ = false;
-      if (ctx_.store().inGesture()) (void)ctx_.store().commitGesture();
+      // BR22.B: a group's offered Mix dragged down and back to 100 %: no block is made.
+      const doc::Device* mix = mixDrag_ ? groupMix() : nullptr;
+      if (ctx_.store().inGesture()) (void)(mix != nullptr && doc::groupMixFull(*mix) ? ctx_.store().cancelGesture() : ctx_.store().commitGesture());
     }
+    mixDrag_ = false;
   }
 
   void cancel() override {
     inGesture_ = false;
+    mixDrag_ = false;
     pending_.clear();
     if (storeGesture_) {
       storeGesture_ = false;
@@ -378,6 +388,7 @@ public:
         dispatch(doc::ops::setDevicesActive(p, one, true));
         break;
       }
+      case How::GroupMix: dispatch(doc::ops::setGroupMix(p, ctx_.store().ids(), b.device, 1.0)); break;
       case How::None: break;
     }
   }
@@ -723,7 +734,8 @@ public:
   }
 
 private:
-  enum class How : uint8_t { None, Param, MetaParam, GroupSetting, Const, MetaSetting, Active, MetaData };  // CV.2: a data knob
+  enum class How : uint8_t { None, Param, MetaParam, GroupSetting, Const, MetaSetting, Active, MetaData,  // CV.2: a data knob
+                            GroupMix };  // BR22.B: a group's offered Mix (panel.h offersGroupMix)
   struct Resolved {
     doc::Binding b;
     uint64_t rev = 0;
@@ -920,7 +932,7 @@ private:
     const bool byBlock = (b.name == doc::kValueParam && doc::isValueDevice(d)) || b.name == doc::kActiveSetting;
     const std::string_view key = byBlock ? std::string_view(d.name) : std::string_view(b.name);
     if (key.empty()) return {};
-    if (byBlock && doc::isGroupMixBlock(d)) return doc::controlHelp("*", "strip mix");  // BR21.B: the strip's Mix
+    if ((byBlock && doc::isGroupMixBlock(d)) || (b.name == doc::kGroupMixSetting && doc::isGroupDevice(d))) return doc::controlHelp("*", "strip mix");  // BR21.B: the strip's Mix
     const doc::Device* parent = d.group.valid() ? device(d.group) : nullptr;
     const doc::Device* panel = device(group_);
     const std::string_view parentKey = parent == nullptr ? std::string_view{} : !parent->module.empty() ? std::string_view(parent->module)
@@ -978,6 +990,13 @@ private:
         i.choices = {"Off", "On"};
         i.isSwitch = true;
         i.steps = 2;
+      } else if (doc::isGroupDevice(*d) && b.meta.empty() && b.name == doc::kGroupMixSetting) {
+        // BR22.B: edited as a param (heard and drawn while dragged): the block it makes is one.
+        r.how = How::GroupMix;
+        i.setting = false;
+        i.label = "Mix";
+        i.curve = dsp::curvePreset(dsp::CurvePreset::Linear, 0.0, 1.0);
+        i.curve.unit = dsp::CurveUnit::Percent;
       } else if (doc::isGroupDevice(*d) && b.meta.empty()) {
         const doc::SettingSpec* s = doc::groupSetting(b.name);
         if (s == nullptr) return;
@@ -1068,6 +1087,7 @@ private:
   doc::ops::EditResult paramEdit(const doc::Binding& b, const Resolved& r, double position) const {
     const doc::Project& p = *ctx_.doc();
     if (r.how == How::MetaParam) return doc::ops::setMetaParam(p, b.device, b.meta, r.type->id, b.name, position);
+    if (r.how == How::GroupMix) return doc::ops::setGroupMix(p, ctx_.store().ids(), b.device, position);
     // FD.11: a lane page: the lane's offset from All (made by the first edit). A control that chooses what the module
     // does (a literal: one value for every lane) sets All, and says so.
     if (lane_ && r.device != nullptr && lanes(b, *r.device)) {
@@ -1089,6 +1109,11 @@ private:
     }
     return doc::ops::setDeviceParam(p, b.device, b.name, position);
   }
+  const doc::Device* groupMix() const {  // the group's Mix block now (never a cached one: a drag makes it)
+    const doc::DeviceLoc l = ctx_.doc() ? doc::findDevice(*ctx_.doc(), group_) : doc::DeviceLoc{};
+    return l.track != nullptr ? doc::groupMixBlockOf(*l.track, group_) : nullptr;
+  }
+
   doc::ops::EditResult settingEdit(const doc::Binding& b, const Resolved& r, double position) const {
     const doc::Project& p = *ctx_.doc();
     const double v = settingValue(r.info.curve, position);
@@ -1134,6 +1159,7 @@ private:
   ViewContext& ctx_;
   doc::DeviceId group_;
   std::function<ui::Widget*()> host_;
+  bool mixDrag_ = false;  // BR22.B: this gesture edits the offered Mix
   mutable doc::Snapshot seen_;
   mutable uint64_t rev_ = 0;
   mutable uint64_t laneSerial_ = ~uint64_t{0};  // FD.10: ViewContext::laneTabSerial at the last sync

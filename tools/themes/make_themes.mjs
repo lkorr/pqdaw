@@ -89,7 +89,7 @@ const GOLD = new Set(['#FFC658', '#F0B85A', '#FFC65833', '#FFC6581F', '#FFC65866
 const goldTokens = new Set([
   'field.borderFocus', 'accent.primary', 'accent.activator', 'accent.focus', 'mixer.activatorOn', 'mixer.postOn',
   'circuit.selected', 'circuit.rubberBand', 'circuit.rubberBandEdge', 'device.jackRingHover', 'device.activatorOn',
-  'device.knob', 'device.curve', 'device.curveFill', 'device.band', 'face.value', 'face.valueDriven', 'code.warning',
+  'device.knob', 'device.curve', 'device.curveFill', 'device.band', 'face.value', 'face.valueDriven', 'face.on', 'code.warning',
 ]);
 
 // Ink on data colours (clip names on the clip palette, key labels on the keys): never retinted.
@@ -122,7 +122,7 @@ const recipes = [
    style: {cable: 'bundle', frame: 'toothed', knob: 'arc', background: 'none'}},
   // TH.2: the mocks C and D.
   {id: 'ribbon-silicon', name: 'Ribbon & Silicon', hue: 30, chroma: 0.006, dark: 0.72, wireAudio: '#D8323A',
-   wireMod: '#EDE2CE', accent: '#E0353D', devices: true, gold: '#E8454B',
+   wireMod: '#EDE2CE', accent: '#E0353D', devices: true, gold: '#E8454B', on: '#FFF1CC',
    style: {cable: 'ribbon', frame: 'rounded', knob: 'led', background: 'none', device: 'chip', readout: 'led',
            trim: 'hazard'}},
   {id: 'mandala-tiles', name: 'Mandala Tiles', hue: 25, chroma: 0.11, dark: 0.92, wireAudio: '#F0E6D2',
@@ -186,6 +186,9 @@ function make(r) {
   colors['selection.fill'] = fmt(fromLch({L: r.light ? 0.55 : 0.45, C: acc.C * 0.6, h: acc.h}));
   colors['text.selection'] = fmt(fromLch({L: r.light ? 0.82 : 0.38, C: acc.C * 0.45, h: acc.h}));
   colors['code.selection'] = colors['text.selection'];
+  if (r.on)  // BR22: lit switches in their own colour (red is record / arm, knobs, cables)
+    for (const k of ['accent.activator', 'accent.automationMode', 'mixer.activatorOn', 'mixer.postOn', 'device.activatorOn', 'face.on'])
+      colors[k] = r.on;
   if (r.creamGroups) {  // Mandala Tiles: the group capsules are cream tiles on the red field
     colors['circuit.subcircuitFill'] = r.creamGroups;
     colors['circuit.subcircuitTitle'] = '#D8CBB2';
@@ -195,7 +198,7 @@ function make(r) {
     colors['text.onAccent'] = '#FFF8EC';
     // Solo / arm deep enough for the light text on them.
     colors['accent.solo'] = colors['mixer.soloOn'] = '#2C6BB0';
-    colors['accent.arm'] = colors['mixer.armOn'] = '#C42A2F';
+    colors['accent.arm'] = colors['accent.automationMode'] = colors['mixer.armOn'] = '#C42A2F';
     colors['selection.text'] = '#FFFFFF';
     colors['clip.selectedBorder'] = '#1C1414';
     colors['arrangement.playhead'] = '#1C1414';

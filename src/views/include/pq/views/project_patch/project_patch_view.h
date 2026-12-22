@@ -537,6 +537,7 @@ private:
   std::vector<WorldRect> growBand_, growCont_;  // per band (growing_)
   std::vector<WorldRect> growFrame_;            // per model node: an opened capsule's frame (growing_)
   std::vector<float> growShift_, growDelta_;    // per band: its shift down, its growth (growing_)
+  std::vector<float> growWall_;                 // BR22.B: per band: its blocks' shift right off its left edge (growing_)
   std::vector<float> growMixer_;                // per band: how far its mixer (and Out) follow its blocks right
   std::vector<uint8_t> growTop_;                // per model node: 1 a dragged block the drop places (scratch)
   std::vector<uint32_t> shiftScene_;
@@ -1047,7 +1048,11 @@ public:
   // TX.all-free: a cable with these ends (doc::ops::connect; doc::canonicalWire writes two main ports as kMainPort): a
   // device's port or a track's source → a device's param / input or a track's mixer. WI.3: refused (false, the status
   // line says why) when the ends' declared types clash (doc::declaredWireClash).
+  // BR22.B: an end onto a group's offered Mix bar (param doc::kGroupMixSetting) makes its Mix block first (one step).
   bool connectEnds(doc::Wire ends);
+  // BR22.B: the Mix block of user group `group`, which has none (its bar is offered: doc::offersGroupMix), at 100 %; its
+  // control's binding (unbound: refused).
+  doc::Binding makeOfferedMix(doc::DeviceId group);
   // A device into `track`'s main path at slot `index` (doc::ops::addDevice; kOffPath: unwired).
   bool addDevice(doc::TrackId track, const std::string& patch, uint32_t index = doc::kAppend);
   // TX.all-free: a block added to `track` unwired (placed under its path; it plays once a cable reaches it).
@@ -1081,6 +1086,8 @@ public:
   // Nudges (view state; saved, not undoable): world units added to a band (track id) or a block (device id).
   // TX.block-drag: several at once (one re-layout); moved blocks are the lighter ones when they push others apart.
   void nudge(uint32_t entity, float dx, float dy);
+  // BR22.B: a move by dx of top-level blocks stops at their bands' left edge (bandWall): the dx that is left of it.
+  float heldAtWall(std::span<const uint32_t> entities, float dx) const noexcept;
   void nudge(std::span<const uint32_t> entities, float dx, float dy);
   // Reset Layout: every nudge's position (TX.resize: blocks keep their sizes; TX.mixer-look: placed mixers go back).
   void resetLayout();
@@ -1301,6 +1308,7 @@ public:
 
   // ---- TX.groups (doc::ops::groupInCircuit / ungroupInCircuit; one undo step each; false + the reason in the status
   // line when refused) -----------------------------------------------------------------------------------------------
+  // BR22.B: the group's blocks are packed (packBlocks), its frame where they were; an undo puts them back.
   bool groupDevices(std::span<const doc::DeviceId> devices);
   bool ungroup(doc::DeviceId group);
   bool groupSelection();    // Ctrl+G: the selected devices
@@ -1606,6 +1614,17 @@ private:
   doc::Snapshot loweredFor_;
   ModelCache layoutCache_;  // PF.2
   std::vector<ModelCache::Placed> pendingPlaces_;  // BR.H: commitPlaces
+  // BR22.B: the places a document step moved blocks from (Ctrl+G packs what it groups), for the undo and redo of that
+  // step: the snapshots either side of it, each block's place on the other side (nullopt: none stored). A block the user
+  // moves afterwards drops out (its own place then stays: BR.M); a member goes back to where it was grouped from.
+  struct PlaceStep {
+    std::weak_ptr<const doc::Project> before, after;
+    std::vector<std::pair<uint32_t, std::optional<doc::PatchNudge>>> places;
+  };
+  std::vector<PlaceStep> placeSteps_;
+  std::vector<uint32_t> restored_;  // the blocks the next rebuild does not hold where they are shown (restorePlaces)
+  void restorePlaces(const doc::StoreEvent& e);
+  void movedByHand(uint32_t entity);
   bool rebuildDeferred_ = false;  // BR.B: a rebuild was asked for during the canvas's paint (onFrame does it)
   ProjectPatch patch_;
   ProjectScene scene_;

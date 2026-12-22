@@ -173,7 +173,16 @@ ProjectCanvas::PinHit ProjectCanvas::pinAt(Vec2 d) const {
   const bool wantInput = from_.valid() && !from_.input;
   for (uint32_t i = 0; i < pp.nodes.size(); ++i) {
     const Node& n = pp.nodes[i];
-    if (!shownNode(n) || n.kind == NodeKind::Input) continue;  // TL.1; BR.patch-io: a band's input socket is drawn only
+    if (!shownNode(n)) continue;  // TL.1
+    if (n.kind == NodeKind::Input) {
+      // BR22.B: a track's input jack is its lane's signal (its notes, its clips): a press there draws a cable of it, however
+      // many it has. A summing band's is drawn only (what reaches it is the Σ's).
+      const uint32_t src = n.band < pp.bands.size() ? pp.bands[n.band].source : kNone;
+      if (src == kNone || pp.nodes[src].kind != NodeKind::Lane || pp.nodes[src].outputs.empty() || wantInput || onColumn) continue;
+      const float dd = std::max(std::fabs(w.x - n.x), std::fabs(w.y - n.y));
+      if (dd <= bestD) bestD = dd, best = {src, 0, false};
+      continue;
+    }
     if (onColumn && !columnNode(i)) continue;
     w.x = columnNode(i) ? wx - columnDx_ : wx;
     if (view().zoom < n.minZoom) continue;  // MX.11: in a circuit area too small to edit (the press is its face's)
@@ -259,7 +268,8 @@ uint32_t ProjectCanvas::nodeAt(Vec2 d) const {
   }
   for (uint32_t i = static_cast<uint32_t>(pp.nodes.size()); i-- > 0;) {
     const Node& n = pp.nodes[i];
-    if (!shownNode(n) || n.kind == NodeKind::Terminal || n.kind == NodeKind::Input || n.kind == NodeKind::AudioIn) continue;  // TL.1; BR.patch-io: sockets only (RT.3: audioInAt)
+    if (!shownNode(n) || n.kind == NodeKind::Terminal || n.kind == NodeKind::Input || n.kind == NodeKind::AudioIn ||
+        n.kind == NodeKind::Strip) continue;  // TL.1; BR.patch-io: sockets only (RT.3: audioInAt); BR22.B: a strip's plate is its group
     if (view().zoom < n.minZoom) continue;  // MX.11: in a circuit area too small to edit
     float x0 = n.x, x1 = n.x + n.w, y0 = n.y, y1 = n.y + n.h;
     if (n.kind == NodeKind::Device) {
@@ -363,6 +373,8 @@ graph::Point2 ProjectCanvas::portWorld(uint32_t node, uint32_t port, bool input)
   const ProjectPatch& pp = view_.patch();
   if (node >= pp.nodes.size()) return {};
   const Node& n = pp.nodes[node];
+  if (n.kind == NodeKind::Lane && !input && port == 0 && n.band < pp.bands.size() && pp.bands[n.band].input != kNone)
+    return outPortPoint(pp.nodes[pp.bands[n.band].input], 0);  // BR22.B: its own signal leaves by the band's input jack
   if (portOrbits(n, port, input))
     if (const uint32_t p = scenePin(node, port, input); p != kNone && pinOrbits(p)) return pinPoint(p);
   graph::Point2 at = input ? inPortPoint(n, port) : outPortPoint(n, port);
@@ -801,7 +813,8 @@ void ProjectCanvas::paintNodeOverlay(ui::PaintContext& ctx) {
   const bool medallion = th.style.collapsed == ui::Theme::CollapsedStyle::Medallion;  // TH.3 (read once)
   for (const Node& n : pp.nodes) {
     if (!n.group || n.groupOpen || n.mini.empty() || !mine(n) || n.folded) continue;
-    const Rect r = deviceRect(n.x + 8.0f, n.y + 20.0f, n.w - 16.0f, n.h - 26.0f);
+    const float foot = n.strip != kNone ? doc::kStripH * n.scale : 0.0f;  // BR22.B
+    const Rect r = deviceRect(n.x + 8.0f, n.y + 20.0f, n.w - 16.0f, n.h - 26.0f - foot);
     if (!overlaps(r, clip) || r.x1 - r.x0 < 12.0f || r.y1 - r.y0 < 8.0f) continue;
     if (medallion) {  // TH.3: a medallion tile instead of the miniature
       paintMedallion(dl, r, s, th.circuit.subcircuitFill, th.circuit.symbolFill, th.face.value);
@@ -2000,7 +2013,9 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
   // controller (ViewContext::setMidiMapTarget) instead of moving it; a press elsewhere clears the pick.
   if (v.context().midiMapMode() && drag_ == Drag::None && e.type == ui::PointerType::Down &&
       e.button == ui::PointerButton::Left && !v.embedded()) {
-    const doc::Binding ctl = v.controlAt(e.pos);
+    doc::Binding ctl = v.controlAt(e.pos);
+    if (const FaceParamHit fh = faceParamAt(e.pos); fh.param == doc::kGroupMixSetting && fh.node < v.scene().modelNode.size())
+      ctl = v.makeOfferedMix(pp.nodes[v.scene().modelNode[fh.node]].device);  // BR22.B: the offered bar: its block first
     if (ctl.kind == doc::BindingKind::Control && ctl.meta.empty() && ctl.device.valid()) {
       v.context().setMidiMapTarget(ViewContext::MidiMapTarget::device(ctl.device, ctl.name));
       if (tree()) tree()->setFocus(this);
@@ -3618,13 +3633,22 @@ void ProjectCanvas::updateGrow() {
   // The blocks the drop places (the dragged selection's tops) and where each goes: its capsule (kNone: its band's level)
   // and its band. Their rects: where the drag has them, the offset rounded as the nudge rounds it.
   const float s = std::max(deviceScale(), 1e-6f);
-  const float dx = std::round((last_.x - press_.x) / s), dy = std::round((last_.y - press_.y) / s);
+  float dx = std::round((last_.x - press_.x) / s);
+  const float dy = std::round((last_.y - press_.y) / s);
   growTop_.assign(nn, 0);
   thread_local std::vector<uint32_t> tops;
   tops.clear();
   if (dragDevices_.empty()) growTop_[dragNode_] = 1, tops.push_back(dragNode_);
   for (const doc::DeviceId d : dragDevices_)
     if (const uint32_t n = pp.nodeOf(d); n != kNone && n < nn && growTop_[n] == 0) growTop_[n] = 1, tops.push_back(n);
+  // BR22.B: top-level blocks stop at the band's left edge (the nudge's rule).
+  float liftDx = (last_.x - press_.x) / s;
+  if (plan == Plan::InPlace) {
+    thread_local std::vector<uint32_t> ids;
+    ids.clear();
+    for (const uint32_t t : tops) ids.push_back(pp.nodes[t].device.value);
+    if (const float held = v.heldAtWall(ids, dx); held != dx) dx = liftDx = std::round(held);
+  }
   auto capsuleOf = [&](uint32_t t) { return plan == Plan::InPlace ? pp.nodes[t].capsule : plan == Plan::Into ? into : kNone; };
   auto bandOf = [&](uint32_t t) { return plan == Plan::InPlace ? pp.nodes[t].band : plan == Plan::Into ? pp.nodes[into].band : toBand; };
   thread_local std::vector<uint8_t> affected;
@@ -3660,6 +3684,24 @@ void ProjectCanvas::updateGrow() {
     growFrame_[i] = r;
   }
   // Bands: down to their blocks and right to them (the layout's rule), then the bands under one shift by its growth.
+  // BR22.B: what would grow past a band's left edge pushes the band's blocks right instead (the layout's holdWall): the
+  // ones not dragged shift, the dragged ones stay that much right of the pointer.
+  growWall_.assign(nb, 0.0f);
+  for (uint32_t bi = 0; bi < nb; ++bi) {
+    const Band& b = pp.bands[bi];
+    if (pp.scoped || affected[bi] == 0 || b.folded) continue;
+    float left = 1e30f;
+    for (const uint32_t d : b.devices)
+      if (d < nn && growTop_[d] == 0 && pp.nodes[d].capsule == kNone) left = std::min(left, rectOf(d).x0);
+    for (const uint32_t t : tops)
+      if (capsuleOf(t) == kNone && bandOf(t) == bi && pp.nodes[t].kind == NodeKind::Device) left = std::min(left, rectOf(t).x0);
+    if (left < 1e29f) growWall_[bi] = std::max(0.0f, std::ceil(bandWall(b) - left - 0.01f));
+    if (growWall_[bi] > 0.0f)
+      for (uint32_t i = 0; i < nn; ++i)
+        if (pp.nodes[i].band == bi && pp.nodes[i].group && pp.nodes[i].groupOpen) growFrame_[i].x0 += growWall_[bi], growFrame_[i].x1 += growWall_[bi];
+  }
+  const float wallNow = dragNode_ < nn && bandOf(dragNode_) < nb ? growWall_[bandOf(dragNode_)] : 0.0f;
+  setNodeDrag(liftScene_, {liftDx + wallNow, (last_.y - press_.y) / s});
   growBand_.resize(nb);
   growDelta_.assign(nb, 0.0f);
   growShift_.assign(nb, 0.0f);
@@ -3670,16 +3712,35 @@ void ProjectCanvas::updateGrow() {
     growBand_[bi] = {b.x0, b.y, b.x1, b.y + b.h};
     if (pp.scoped || affected[bi] == 0) continue;
     // A mixer the user has not placed sits right of the band's blocks (the layout's placeMixer): it follows them.
+    const float wall = growWall_[bi];
+    auto placed = [&](uint32_t k) {  // where block k is shown (an opened group's frame has the shift: growFrame_)
+      WorldRect q = rectOf(k);
+      if (liftModel_[k] == 1 || !(pp.nodes[k].group && pp.nodes[k].groupOpen)) q.x0 += wall, q.x1 += wall;
+      return q;
+    };
+    if (b.mixer < nn && !b.mixerFollows && !pp.mixerColumn && growTop_[b.mixer] == 0) {  // … one the user placed gives way
+      const Node& mx = pp.nodes[b.mixer];
+      float to = b.mixerPlacedX;
+      auto past = [&](uint32_t k) {
+        const WorldRect q = placed(k);
+        if (mixerGivesWay(to, mx.y, mx.h, q.x0, q.y0, q.y1 - q.y0)) to = std::max(to, q.x1 + metrics::kMixerRoom);
+      };
+      for (const uint32_t d : b.devices)
+        if (growTop_[d] == 0 && pp.nodes[d].capsule == kNone) past(d);
+      for (const uint32_t t : tops)
+        if (capsuleOf(t) == kNone && bandOf(t) == bi) past(t);
+      growMixer_[bi] = to - mx.x;
+    }
     if (b.mixer < nn && b.mixerFollows && growTop_[b.mixer] == 0) {
       float right = -1e30f;
       auto reach = [&](uint32_t k) {
-        if (k < nn && growTop_[k] == 0 && pp.nodes[k].capsule == kNone) right = std::max(right, rectOf(k).x1);
+        if (k < nn && growTop_[k] == 0 && pp.nodes[k].capsule == kNone) right = std::max(right, placed(k).x1);
       };
       if (b.source != kNone && pp.nodes[b.source].kind != NodeKind::Lane) reach(b.source);
       for (const uint32_t d : b.devices) reach(d);
       for (const uint32_t t : tops)
-        if (capsuleOf(t) == kNone && bandOf(t) == bi) right = std::max(right, rectOf(t).x1);
-      growMixer_[bi] = std::max(b.mixerX0, right + metrics::kNodeGap) - pp.nodes[b.mixer].x;
+        if (capsuleOf(t) == kNone && bandOf(t) == bi) right = std::max(right, placed(t).x1);
+      growMixer_[bi] = std::max(b.mixerX0, right + metrics::kMixerRoom) - pp.nodes[b.mixer].x;
     }
     const float base = b.y + b.baseH - laneBlock(b);  // TL.1: the circuit's bottom (the lane stays under it)
     float bottom = base - metrics::kBandPad, x1 = b.baseX1;
@@ -3695,11 +3756,11 @@ void ProjectCanvas::updateGrow() {
     };
     if (b.source != kNone && pp.nodes[b.source].kind != NodeKind::Lane) keep(b.source, false, 0.0f);
     keep(b.tuning, true, 0.0f);  // BR.tuning-block: an opened tuning block holds the band down too
-    for (const uint32_t d : b.devices) keep(d, true, 0.0f);
+    for (const uint32_t d : b.devices) keep(d, true, placed(d).x0 - rectOf(d).x0);
     keep(b.mixer, true, growMixer_[bi]);
     keep(b.output, true, growMixer_[bi]);
     for (const uint32_t t : tops)
-      if (capsuleOf(t) == kNone && bandOf(t) == bi) take(rectOf(t), true);
+      if (capsuleOf(t) == kNone && bandOf(t) == bi) take(placed(t), true);
     const float h = b.baseH + std::max(0.0f, roundUp4(bottom + metrics::kBandPad - base));
     growDelta_[bi] = h - b.h;
     growBand_[bi].y1 = b.y + h;
@@ -3748,10 +3809,16 @@ void ProjectCanvas::updateGrow() {
     const Node& n = pp.nodes[k];
     graph::Point2 o{0.0f, n.band < nb ? growShift_[n.band] : 0.0f};
     if (n.band < nb && (k == pp.bands[n.band].mixer || k == pp.bands[n.band].output)) o.x = growMixer_[n.band] + columnDx_;
+    if (n.band < nb && growWall_[n.band] > 0.0f && (n.kind == NodeKind::Device || n.kind == NodeKind::Terminal || n.kind == NodeKind::Strip)) o.x = growWall_[n.band];
     if (n.kind == NodeKind::Terminal && n.capsule < nn) {
       const Node& c = pp.nodes[n.capsule];
       if (k == c.groupIn) o.x = growFrame_[n.capsule].x0 - c.x;
       else if (k == c.groupOut) o.x = growFrame_[n.capsule].x1 - (c.x + c.w);
+    }
+    if (n.kind == NodeKind::Strip && n.capsule < nn && pp.nodes[n.capsule].groupOpen) {  // BR22.B: at its frame's bottom right
+      const Node& c = pp.nodes[n.capsule];
+      o.x = growFrame_[n.capsule].x1 - (c.x + c.w);
+      o.y += growFrame_[n.capsule].y1 - (c.y + c.h);
     }
     if (o.x != 0.0f || o.y != 0.0f) liftModel_[k] = layerOf(o);
   }
@@ -4057,7 +4124,8 @@ bool ProjectCanvas::pressBackWire(const ui::PointerEvent& e) {
   if (!backDevice_.valid())
     if (const FaceParamHit fh = faceParamAt(e.pos); !fh.param.empty() && fh.node < view_.scene().modelNode.size()) {
       const uint32_t mn = view_.scene().modelNode[fh.node];
-      if (mn < pp.nodes.size() && pp.nodes[mn].kind == NodeKind::Device) {
+      if (mn < pp.nodes.size() && (pp.nodes[mn].kind == NodeKind::Device || pp.nodes[mn].kind == NodeKind::Strip) &&
+          fh.param != doc::kGroupMixSetting) {
         backDevice_ = pp.nodes[mn].device;
         backParam_ = fh.param;
         backStart_ = e.pos;

@@ -5726,6 +5726,7 @@ Choice: (a) for now (most reversible; the total CPU is what the rule asks about 
 - Options: (a) as above; (b) a "make Mix" gesture on a panel-less user group's strip (it creates the block);
   (c) fold the Wavetable's os into the strip (needs region nesting).
 - Choice: (a) for now; (b) is the natural next step.
+- Resolved for (3) by BR22.B: every user group has the strip; its first Mix drag creates the block. The rest stands.
 
 ## Q?-BR22.E-a · A repeated note no longer takes over the voice that still rings at its pitch
 - Context: ticket 2026-12-21_23-24-30. A note played again while its release rang reused that voice and its running
@@ -5758,6 +5759,8 @@ Choice: (a) for now (most reversible; the total CPU is what the rule asks about 
 - Options: (a) as is; (b) a `face.on` token, warm white here and equal to `face.value` elsewhere; (c) also the automation
   button.
 - Choice: (a), nothing to undo. (b) is small if wanted.
+- Resolved (BR22.B): (b) and (c). `face.on` is warm white here and `face.value` in every other theme; the automation mode
+  button has its own token (`accent.automationMode`), warm white here and the arm colour elsewhere.
 
 ## Q?-BR22.A-b · Automation mode in a low row: the chooser or the sends?
 - Context: sends always show (ticket 2026-12-21_22-44-26). In a row of 60 to 79 logical px with automation mode on, there
@@ -5769,3 +5772,13 @@ Choice: (a) for now (most reversible; the total CPU is what the rule asks about 
 - Context: without a Master groove in the UI, a groove belongs to the tracks that were highlighted. A track added later plays straight; once it holds a clip its row says "Straight" where the ruler names a groove.
 - Options: (a) leave it straight; (b) a new track takes what the ruler shows.
 - Choice: (a), reversible: nothing is stored for (b).
+
+## Q?-BR22.B-a · Where a group shows no strip, and what an undo of Ctrl+G does to later moves
+- Context: every user group has the Mix + OS strip on its open frame and closed face. Not covered: (1) groups inside a
+  module's circuit area (the inside of a stock module drawn on its own face), where the area's fit leaves no room; their
+  OS stays in the context menu; (2) round faces, as before (Q?-BR21.B-a (2)).
+- Undo of Ctrl+G puts every grouped module back where it was before the grouping, also one moved inside the group since
+  (positions are view state, so those moves have no undo step of their own). Other modules of the track that were moved by
+  hand since keep their new place.
+- Options: (a) as above; (b) strips in circuit areas too, making those faces taller; (c) make positions undoable.
+- Choice: (a).

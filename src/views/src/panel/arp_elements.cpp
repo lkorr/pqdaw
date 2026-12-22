@@ -139,7 +139,7 @@ public:
     const ui::Theme& th = *env.theme;
     const std::vector<std::string> it = items();
     const int32_t lit = current(*env.target);
-    const Rgba accent = colour(th, "colour", "value", th.face.value);
+    const Rgba accent = colour(th, "colour", "on", th.face.on);
     for (size_t k = 0; k < it.size(); ++k) {
       const Rect c = cell(k, it.size());
       const bool on = static_cast<int32_t>(k) == lit;
@@ -262,7 +262,7 @@ public:
     if (env.hovered && !hoverChip_) outlineRect(p, r, 3.0f, 1.25f, th.face.hover);
     p.textAligned({r.x0 + 5.0f, (r.y0 + r.y1) * 0.5f}, text(rate(t)), 8.5f, accent, 0.0f);
     const bool on = custom(t);
-    if (on) p.roundedRect(c, 3.0f, accent);
+    if (on) p.roundedRect(c, 3.0f, editable(t) ? th.face.on : th.face.ink);
     else if (env.hovered && hoverChip_) outlineRect(p, c, 3.0f, 1.0f, th.face.hover);
     p.text({(c.x0 + c.x1) * 0.5f, (c.y0 + c.y1) * 0.5f}, "n:m", kLabelPx, on ? th.face.body : th.face.ink);
     const std::string& label = labelText(t);
@@ -406,7 +406,7 @@ public:
     {  // the name switch and the menu's dots
       const Rect s = pill();
       const float rr = (s.y1 - s.y0) * 0.5f;
-      p.roundedRect(s, rr, on ? accent : th.face.track);
+      p.roundedRect(s, rr, on ? th.face.on : th.face.track);
       if (hover == Part::Switch) outlineRect(p, s, rr, 1.0f, th.face.hover);
       p.disc({on ? s.x1 - rr : s.x0 + rr, (s.y0 + s.y1) * 0.5f}, rr - 1.5f, th.face.handle);
       p.textAligned({s.x1 + 4.0f, kStrip * 0.5f}, name(t), kLabelPx, ui::mulAlpha(th.face.ink, on ? 1.0f : 0.6f), 0.0f);
@@ -1279,8 +1279,7 @@ public:
     if (!on) return;
     const ui::Theme& th = *env.theme;
     const Rect c = rollChip();
-    const Rgba accent = colour(th, "colour", "value", th.face.value);
-    if (*on) p.roundedRect(c, 2.5f, accent);
+    if (*on) p.roundedRect(c, 2.5f, th.face.on);
     else outlineRect(p, c, 2.5f, 1.0f, hoverChip_ ? th.face.hover : th.device.displayText);
     p.text({(c.x0 + c.x1) * 0.5f, (c.y0 + c.y1) * 0.5f}, "ROLL", 6.0f, *on ? th.face.body : th.device.displayText);
   }

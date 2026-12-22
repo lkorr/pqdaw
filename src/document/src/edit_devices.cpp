@@ -449,6 +449,28 @@ EditResult setDeviceParam(const Project& p, DeviceId device, std::string param, 
   return e;
 }
 
+EditResult addGroupMix(const Project& p, IdSource& ids, DeviceId group, double position) {
+  const DeviceLoc l = findDevice(p, group);
+  if (l.device == nullptr) return notFound("Mix: group not found");
+  if (!isGroupDevice(*l.device)) return invalid("Mix: only a group has one");
+  if (groupMixBlockOf(*l.track, group) != nullptr) return invalid("Mix: the group has its Mix block already");
+  Edit e = makeEdit("Mix");
+  auto d = std::make_shared<Device>(*makeGroupMixBlock(ids.device(), group, 1.0));
+  d->params.front().value = std::clamp(position, 0.0, 1.0);
+  e.devices.push_back(d->id);
+  e.tracks.push_back(l.track->id);
+  batchOf(e).commands.push_back(AddDevice{l.track->id, std::move(d), kAppend});
+  return e;
+}
+
+EditResult setGroupMix(const Project& p, IdSource& ids, DeviceId group, double position) {
+  const DeviceLoc l = findDevice(p, group);
+  const Device* mix = l.track != nullptr ? groupMixBlockOf(*l.track, group) : nullptr;
+  if (mix != nullptr) return setDeviceParam(p, mix->id, std::string(kValueParam), std::clamp(position, 0.0, 1.0));
+  if (l.device != nullptr && isGroupDevice(*l.device) && position >= 1.0) return makeEdit("Mix");
+  return addGroupMix(p, ids, group, position);
+}
+
 EditResult setDeviceSetting(const Project& p, DeviceId device, std::string setting, std::optional<double> value) {
   if (!findDevice(p, device).track) return notFound("device not found");
   PQ_DOC_TRY(checkDeviceValue(setting, value));

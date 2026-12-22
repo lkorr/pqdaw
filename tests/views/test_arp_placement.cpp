@@ -203,10 +203,10 @@ struct Fx {
       if (w.from == from && w.noteSource == notes && w.to == to && w.port.empty() && w.param.empty()) return &w;
     return nullptr;
   }
-  // The drawn cable into `to` out of `from` (kNone: the band's tuning block, where a lane's notes cable goes on from).
+  // The drawn cable into `to` out of `from` (kNone: the band's input jack, where a lane's notes cable goes on from).
   uint32_t cable(doc::DeviceId from, doc::DeviceId to) const {
     const uint32_t tn = node(to);
-    const uint32_t fn = from.valid() ? node(from) : pp().bands[pp().nodes[tn].band].tuning;
+    const uint32_t fn = from.valid() ? node(from) : pp().bands[pp().nodes[tn].band].input;
     for (uint32_t i = 0; i < pp().edges.size(); ++i)
       if (pp().edges[i].from == fn && pp().edges[i].to == tn && pp().edges[i].drawnTo == kNone) return i;
     return kNone;

@@ -37,21 +37,22 @@
 //              lane's chain edges are drawn into it, round the band's left edge, with its recording input `track.in`),
 //              its cable going to where its clips' signal enters the chain (each chain edge from its lane's `out`: the
 //              first block, or the mixer); a summing band (group, return, master) fed by buses gets one, the buses
-//              ending there and a cable going on into its Σ.
+//              ending there and a cable going on into its Σ. BR22.B (user 2026-12-21: "input cables need to come from the
+//              leftmost part of the circuit track"): every MIDI track gets one too, the JACK of its notes: each link of
+//              its notes is drawn out of it, any number of them, and a press on it draws one more (as on an audio
+//              track's: ProjectCanvas::pinAt answers the lane's main output there).
 //   tuning     (BR.tuning-block, user 2026-11-13: "the tuning module to be a physical object paired with every midi channel")
 //              every MIDI band's TUNING BLOCK (lanes() mode only: not in a scoped model), HITCHED OUTSIDE its band
 //              (BR.tuning-outside, user 2026-11-13: "its supposed to sit right outside of the thing"): in the gutter left
-//              of the bands, its right edge kTuningGap left of kLeft (every depth: one column), its output on the band's
+//              of the bands, its right edge kTuningGap left of kLeft (every depth: one column), level with the band's
 //              spine; the band's chain starts at its left edge as without one. Not a device: a view of the track's
 //              tuning (doc::TuningAssignment, as the track resolves it), derived from the track like its mixer. Closed
 //              (the default), a narrow vertical panel labelled TUNING; opened (doc::PatchNudge::tuningOpen: a
 //              double-click, its menu) it grows LEFTWARD in place to the MOS circle, and its Wheel button
 //              (PatchNudge::tuningWheel) grows it further left to the full wheel, the region chart beside the circle —
 //              the right edge, and so the circle, stays where it was (tuning_face.cpp). The band grows to hold it.
-//              Input `notes` on its BOTTOM edge near its right end (inputEntry), output `notes` on its right edge at the
-//              spine. The lane's notes link is drawn into it (Edge::drawnTo: a cable out of the lane's left end) and a
-//              cable of the same wire goes on from its output across the band's edge to the instrument. It cannot be
-//              deleted or rewired.
+//              BR22.B: a plain panel with no sockets and no cables (the notes come out of the band's `input` jack). It
+//              cannot be deleted or rewired.
 //   groove     (GL.2) every MIDI and audio band's GROOVE BLOCK (lanes() mode only), hitched outside its band like the
 //              tuning block, in the same gutter LEFT of it (its right edge kGrooveGap left of the tuning block's left edge;
 //              without a tuning block, where the tuning block's right edge would be), level with it on the spine. A view
@@ -125,7 +126,7 @@ inline constexpr uint32_t kNone = 0xFFFFFFFFu;
 // BR.K: the hover text of a dead-end port (Port::deadEnd).
 inline constexpr std::string_view kDeadEndInputText = "Nothing reads this input \xE2\x80\x94 the audio stops here.";
 inline constexpr std::string_view kDeadEndOutputText = "Nothing reads this output \xE2\x80\x94 the audio stops here.";
-enum class NodeKind : uint8_t { Lane, Sum, Device, Mixer, Output, Terminal, Input, Tuning, AudioIn, Groove };
+enum class NodeKind : uint8_t { Lane, Sum, Device, Mixer, Output, Terminal, Input, Tuning, AudioIn, Groove, Strip };
 
 struct Port {
   std::string name;   // the graph port (`in`, `out`, an export, a param, `notes`, a note output, "s<id>" for a send)
@@ -279,6 +280,13 @@ struct Node {
   uint32_t capsule = kNone;
   std::vector<uint32_t> members;
   uint32_t groupIn = kNone, groupOut = kNone;
+  // BR22.B (doc/panel.h "The strip"): the group's STRIP node (NodeKind::Strip) — its Mix bar and OS selector, the one
+  // every group's panel has, for a group that shows no panel: at the bottom of an opened group's frame (the frame's
+  // margins include it, `fitB`), under a closed one's miniature. A scene node of its own (its face: the strip panel
+  // alone), `device` and `capsule` the group; placed with it at the end of the layout; `inner`: the group's Mix block of
+  // an opened group (not drawn among the members: the bar is its control, a cable into it ends there).
+  uint32_t strip = kNone;
+  bool mixBar = false;  // a strip: with the Mix bar (a Mix block, or offered: doc::offersGroupMix), else the OS selector alone
   float pinTop = 0.0f;  // Device: the main pin's offset from the top (0: metrics::kPinTop)
   // TX.drag-grow: an opened capsule's frame before it grew to hold its members (world; the canvas grows it again live
   // from where a drag has them).
@@ -419,9 +427,7 @@ struct Edge {
   // BR.patch-io: a bus (route / send) into a summing input is drawn to its band's input socket (this Input node; the
   // edge itself still ends on the Σ), and a cable goes on from there into the Σ. BR.input-port: so is an audio lane's
   // chain edge (a trace out of the lane's left end round the band's left edge; the cable on from the socket).
-  // BR.tuning-block: and a MIDI lane's notes link (hop 0) is drawn into its band's tuning block (NodeKind::Tuning: a
-  // cable out of the lane's left end into the block's bottom), and a cable of the same wire goes on from the block's
-  // output into the link's target.
+  // BR22.B: and a MIDI lane's notes link (hop 0).
   uint32_t drawnTo = 0xFFFFFFFFu;
 };
 
@@ -450,6 +456,7 @@ struct Band {
   float baseH = 0, baseX1 = 0;
   // TX.drag-grow: its mixer's x before it was placed right of the band's blocks (mixerFollows: not placed by the user).
   float mixerX0 = 0;
+  float mixerPlacedX = 0;  // BR22.B: where the user placed its mixer (mixerFollows false; it may stand further right: mixerGivesWay)
   bool mixerFollows = false;
   // Groups: the container around the group's band and its members' bands.
   float cx0 = 0, cy0 = 0, cx1 = 0, cy1 = 0;
@@ -500,6 +507,10 @@ inline constexpr float kFoldedHeadW = 300.0f, kFoldedHeadGap = 2.0f, kFoldedGap 
 inline constexpr float kColumnPad = 8.0f, kColumnTop = 20.0f, kColumnLaneW = 800.0f;  // CI.2: beside / above the column's mixers; the lanes' least width beside it
 inline constexpr float kColumnHeadW = 140.0f;  // CI.3: the column's least width
 inline constexpr float kNodeGap = 40.0f;    // between chain nodes
+// BR22.B (ticket 2026-12-21_23-26-11 "there must always be a little bit of space between the instrument group and the
+// mixer, we always need space to place new modules"): free lane between a band's last block and what ends the lane (its
+// mixer, the header column, the lanes' right end).
+inline constexpr float kMixerRoom = 160.0f;
 inline constexpr float kFreeRowGap = 20.0f;  // TX.patching: between the chain and the free devices' row under it
 inline constexpr float kBusGap = 56.0f;     // before a summing node (room for its bus)
 inline constexpr float kBusColumn = 8.0f;   // between two buses' columns where they detour right of the mixers
@@ -529,11 +540,12 @@ inline constexpr float kMixerSendTop = 82.0f;  // the first send row's centre (a
 inline constexpr float kExpandedPad = 16.0f;                // around an expanded device's atoms
 inline constexpr float kCapsuleTitle = 20.0f;               // TX.groups: an opened group's title strip
 inline constexpr float kCapsulePad = 12.0f;                 // around its contents
+inline constexpr float kStripMaxW = 240.0f, kStripOsOnlyW = 60.0f, kStripInset = 20.0f, kStripFoot = 6.0f;  // BR22.B: on an opened frame (its corners' curve)
 inline constexpr float kTerminalW = 36.0f, kTerminalH = 32.0f;  // its In / Out terminals' room in its inner layout
 // BR.patch-io: frame sockets at least this far apart along the frame's edge; a band's input socket this far in from its
 // left edge (clear of its colour bar).
 inline constexpr float kSocketPitch = 16.0f, kInputInset = 8.0f;
-inline constexpr float kInputRoom = 40.0f;  // … and an audio track with one starts its chain this much further right
+inline constexpr float kInputRoom = 40.0f;  // … and a track with one (audio; BR22.B: MIDI) starts its chain this much further right
 // BR.tuning-block: a MIDI band's tuning block — closed (a narrow vertical panel), opened (its MOS circle; the face's own
 // header strip on top), BR.tuning-outside: grown to the full wheel (the region chart, kTuningWheelW, left of the circle
 // column; as tall) — and the gutter between its right edge and the bands' left edge (kLeft).
@@ -618,6 +630,7 @@ struct ModelCache {
     float x = 0, y = 0;
     bool pin = false;
     float w = 0, h = 0;  // `pin`: its slot's size
+    bool wall = false;   // BR22.B: a top-level block of a band shifted right by x (Builder::holdWall): added to its nudge
   };
   std::vector<Placed> placed;
   uint64_t epoch = 0;
@@ -698,6 +711,11 @@ inline EntrySide entrySide(const Node& n, const Port& p) noexcept {
 struct LaneRect {
   float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
 };
+// BR22.B (Ctrl+G): blocks at `blocks` packed: their rough rows kept, stacked close; across, each as far left as its order
+// allows — right of one in its row, or of one a cable (`cables`: index pairs) reaches it from, with room for the cable.
+// No order reversed, none overlap; the gaps at `scale` (the blocks'). Their new top-left corners, from (0, 0).
+std::vector<graph::Point2> packBlocks(std::span<const LaneRect> blocks, std::span<const std::pair<uint32_t, uint32_t>> cables,
+                                      float scale = 1.0f);
 // TL.1: band `b`'s whole lane (world units): its top edge (the cable taps), its ruler, its clip row.
 inline LaneRect laneStrip(const ProjectPatch& pp, const Band& b) noexcept { return {pp.laneX0, b.laneY, pp.laneX1, b.laneY + b.laneH}; }
 // TL.4: its compact scrub ruler along its top, and its body under it (the clip row: what the lane editor edits).
@@ -717,6 +735,16 @@ inline LaneRect subLanesBody(const ProjectPatch& pp, const Band& b) noexcept {
 inline float laneBlock(const Band& b) noexcept {
   if (!(b.laneH > 0.0f)) return 0.0f;
   return b.folded ? b.laneH + b.subH : metrics::kLaneGapAbove + b.laneH + b.subH + metrics::kLaneGapBelow;  // CI.1
+}
+// BR22.B: the leftmost x a top-level block of band `b` may have (ticket 2026-12-21_23-32-36): right of the band's left edge
+// and of its input jack — where the layout starts its main path.
+inline float bandWall(const Band& b) noexcept {
+  return b.x0 + 8.0f + (b.input != kNone && b.kind != doc::TrackKind::Group ? metrics::kInputRoom : 0.0f);
+}
+// BR22.B: whether a mixer the user placed at (x, y, h) moves right of a block at (bx, by, bh): one that starts left of it at
+// its height (metrics::kMixerRoom between them).
+inline bool mixerGivesWay(float x, float y, float h, float bx, float by, float bh) noexcept {
+  return bx < x && by < y + h && by + bh > y;
 }
 // CI.1: where band `b`'s title is (its name, fold triangle, automation toggle; a drag there moves the band): the strip
 // along its top, or its header right of the lane when folded.
@@ -765,7 +793,8 @@ inline float pinOffset(const Node& n, size_t i) noexcept {
     case NodeKind::Device:  // TX.resize; TX.groups: an opened group's chain pins at its inner spine
       return ((n.pinTop > 0.0f ? n.pinTop : metrics::kPinTop) + metrics::kPinPitch * static_cast<float>(i)) * n.scale;
     case NodeKind::Terminal: return metrics::kTerminalH * 0.5f * n.scale;  // TX.group-resize: scaled with its group
-    case NodeKind::Tuning: return metrics::kPinTop;  // BR.tuning-block: its output on the spine (its input: inputEntry)
+    case NodeKind::Tuning: return metrics::kPinTop;  // BR.tuning-block: no pins (BR22.B); its top level with the band's spine
+    case NodeKind::Strip: return n.h * 0.5f;
     case NodeKind::Groove: return metrics::kPinTop;  // GL.2: no pins; its top level with the tuning block's
     case NodeKind::Mixer:  // TX.mixer-look: in / out under the header; a send's pin level with its row (TL.4: scaled)
       return (i == 0 ? metrics::kPinTop : metrics::kMixerSendTop + metrics::kPinPitch * static_cast<float>(i - 1)) * n.scale;
@@ -789,9 +818,6 @@ inline float pinOffset(const Node& n, size_t i, bool input) noexcept {
 // Where input `i`'s wires meet node `n` (world units): its pin on the left edge, or (TX.mod-all) for an anchored param
 // the point of the edge nearest its control, level with it (the canvas draws on from there to the control).
 inline graph::Point2 inputEntry(const Node& n, size_t i) noexcept {
-  // BR.tuning-block: a tuning block's notes come up from its lane below: its input on its bottom edge, near its right
-  // end (BR.tuning-outside: the side toward the lane).
-  if (n.kind == NodeKind::Tuning) return {n.x + n.w - std::min(n.w * 0.5f, 16.0f), n.y + n.h};
   if (i < n.inputs.size() && n.inputs[i].jack) return {n.x + n.inputs[i].jx, n.y + n.inputs[i].jy};  // MX.4: on its jack
   if (i < n.inputs.size() && n.inputs[i].anchored) {
     const Port& p = n.inputs[i];

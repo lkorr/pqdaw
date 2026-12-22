@@ -218,7 +218,7 @@ public:
     for (size_t k = 0; k < cells_; ++k) {
       const Rect c = cell(k);
       const bool on = count(k) == n;
-      if (on) p.roundedRect(c, 3.0f, th.face.value);
+      if (on) p.roundedRect(c, 3.0f, th.face.on);
       else if (env.hovered && static_cast<int32_t>(k) == hoverCell_) p.roundedRect(c, 3.0f, ui::mulAlpha(th.face.hover, 0.35f));
       p.text({(c.x0 + c.x1) * 0.5f, (c.y0 + c.y1) * 0.5f}, cellText(k), kChipPx,
              on ? th.face.body : th.face.ink);

@@ -39,7 +39,7 @@ const ColorToken kColors[] = {
     PQ_COLOR(field, fill), PQ_COLOR(field, fillHover), PQ_COLOR(field, border), PQ_COLOR(field, borderFocus),
     PQ_COLOR(text, primary), PQ_COLOR(text, secondary), PQ_COLOR(text, disabled), PQ_COLOR(text, onAccent),
     PQ_COLOR(text, selection), PQ_COLOR(text, caret),
-    PQ_COLOR(accent, primary), PQ_COLOR(accent, activator), PQ_COLOR(accent, solo), PQ_COLOR(accent, arm),
+    PQ_COLOR(accent, primary), PQ_COLOR(accent, activator), PQ_COLOR(accent, solo), PQ_COLOR(accent, arm), PQ_COLOR(accent, automationMode),
     PQ_COLOR(accent, focus),
     PQ_COLOR(selection, fill), PQ_COLOR(selection, text),
     PQ_COLOR(menu, fill), PQ_COLOR(menu, border), PQ_COLOR(menu, separator), PQ_COLOR(menu, shadow),
@@ -99,7 +99,7 @@ const ColorToken kColors[] = {
     PQ_COLOR(device, displayGrid), PQ_COLOR(device, displayGridMajor), PQ_COLOR(device, displayText), PQ_COLOR(device, curve), PQ_COLOR(device, curveFill),
     PQ_COLOR(device, band), PQ_COLOR(device, bandOff), PQ_COLOR(device, bandText), PQ_COLOR(device, bandSelected), PQ_COLOR(device, response), PQ_COLOR(device, responseGrid),
     PQ_COLOR(face, body), PQ_COLOR(face, frame), PQ_COLOR(face, track), PQ_COLOR(face, tick), PQ_COLOR(face, value),
-    PQ_COLOR(face, valueDriven), PQ_COLOR(face, handle), PQ_COLOR(face, hover), PQ_COLOR(face, hub), PQ_COLOR(face, signal),
+    PQ_COLOR(face, valueDriven), PQ_COLOR(face, on), PQ_COLOR(face, handle), PQ_COLOR(face, hover), PQ_COLOR(face, hub), PQ_COLOR(face, signal),
     PQ_COLOR(face, glow), PQ_COLOR(face, jack), PQ_COLOR(face, jackRing), PQ_COLOR(face, ink),
     PQ_COLOR(face, text), PQ_COLOR(face, textDim), PQ_COLOR(face, textOff),  // SW.U1
 };

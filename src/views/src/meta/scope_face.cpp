@@ -1294,7 +1294,7 @@ private:
     p.polyline(pts, 1.25f, col);
   }
   void chip(ui::FacePainter& p, const Rect& r, const char* label, bool on, const ui::Theme& th, Rgba onCol = 0) const {
-    const Rgba c = onCol != 0 ? onCol : th.face.value;
+    const Rgba c = onCol != 0 ? onCol : th.face.on;
     p.roundedRect(r, 3.0f, on ? ui::mulAlpha(c, 0.3f) : ui::rgba(8, 8, 12, 160));
     p.text({0.5f * (r.x0 + r.x1), 0.5f * (r.y0 + r.y1)}, label, 6.0f, on ? c : th.device.displayText);
   }

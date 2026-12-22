@@ -116,7 +116,7 @@ struct Ui {
     REQUIRE(sn != kNone);
     return view().canvas().panelOn(sn);
   }
-  // The edges of `name`'s notes link: the lane's (drawn into the tuning block) and the cable on from the block.
+  // The edges of `name`'s notes link: the lane's (BR22.B: drawn into the band's input jack) and the cable on from it.
   struct Link {
     uint32_t lane = kNone, out = kNone;
   };
@@ -127,7 +127,7 @@ struct Ui {
       const Edge& e = pp().edges[i];
       if (e.kind != EdgeKind::Notes) continue;
       if (e.from == b.source && e.fromPort == 0) l.lane = i;
-      if (e.from == b.tuning) l.out = i;
+      if (e.from == b.input) l.out = i;
     }
     return l;
   }
@@ -150,7 +150,7 @@ struct Ui {
 
 }  // namespace
 
-TEST_CASE("tuning block (BR.tuning-block): one per MIDI band in the full patch, the notes drawn through it, the graph matches") {
+TEST_CASE("tuning block (BR.tuning-block): one per MIDI band in the full patch, no sockets and no cables, the graph matches") {
   Ui u;
   const ProjectPatch& pp = u.pp();
   CHECK(checkAgainstGraph(pp, *u.ctx.doc(), *u.view().lowered()) == "");
@@ -168,7 +168,7 @@ TEST_CASE("tuning block (BR.tuning-block): one per MIDI band in the full patch, 
     CHECK(t.kind == NodeKind::Tuning);
     CHECK(t.band == static_cast<uint32_t>(&b - pp.bands.data()));
     // Closed by default: the narrow panel hitched OUTSIDE the band — its right edge kTuningGap left of the bands' left
-    // edge (every depth: one column), its output on the spine, above the band's lane.
+    // edge (every depth: one column), level with the spine, above the band's lane.
     CHECK_FALSE(t.expanded);
     CHECK(t.w == metrics::kTuningW);
     CHECK(t.h == metrics::kTuningH);
@@ -188,9 +188,8 @@ TEST_CASE("tuning block (BR.tuning-block): one per MIDI band in the full patch, 
   REQUIRE(def->edo() != nullptr);
   CHECK(def->edo()->n() == 12u);
 
-  // Keys: the lane's notes link drawn into the block (a cable out of the lane's left end, across the band's edge, up
-  // into its bottom) and one cable of the same wire on from its output, back across the edge, into where the link goes
-  // (the instrument's notes).
+  // Keys: BR22.B — the lane's notes link drawn into the band's input jack (out of the lane's left end) and one cable of the
+  // same wire on from it into where the link goes (the instrument's notes); the tuning block has no part in it.
   const Band& b = u.band("Keys");
   const Ui::Link l = u.notesLink("Keys");
   REQUIRE(l.lane != kNone);
@@ -198,16 +197,22 @@ TEST_CASE("tuning block (BR.tuning-block): one per MIDI band in the full patch, 
   const Edge& lane = pp.edges[l.lane];
   const Edge& out = pp.edges[l.out];
   const Node& t = pp.nodes[b.tuning];
-  CHECK(lane.drawnTo == b.tuning);
-  CHECK(lane.cable);
-  REQUIRE(lane.points.size() == 2);
+  CHECK(t.inputs.empty());
+  CHECK(t.outputs.empty());
+  for (const Edge& e : pp.edges) {
+    CHECK(e.from != b.tuning);
+    CHECK(e.to != b.tuning);
+    CHECK(e.drawnTo != b.tuning);
+  }
+  const Node& jack = pp.nodes[b.input];
+  CHECK(lane.drawnTo == b.input);
+  REQUIRE(lane.points.size() >= 2);
   const Node& ln = pp.nodes[b.source];
   CHECK(lane.points.front().x == doctest::Approx(ln.x));
   CHECK(lane.points.front().y > ln.y);
   CHECK(lane.points.front().y < ln.y + ln.h);
-  CHECK(lane.points.back().x == doctest::Approx(inputEntry(t, 0).x));
-  CHECK(lane.points.back().y == doctest::Approx(t.y + t.h));
-  CHECK(lane.points.back().x < b.x0);  // outside the band
+  CHECK(lane.points.back().x == doctest::Approx(outPortPoint(jack, 0).x));
+  CHECK(lane.points.back().y == doctest::Approx(outPortPoint(jack, 0).y));
   CHECK(out.kind == EdgeKind::Notes);
   CHECK(out.cable);
   CHECK(out.wire == lane.wire);
@@ -216,27 +221,21 @@ TEST_CASE("tuning block (BR.tuning-block): one per MIDI band in the full patch, 
   CHECK(out.to == lane.to);
   CHECK(out.toPort == lane.toPort);
   CHECK(out.drawnTo == kNone);
-  REQUIRE(out.points.size() == 2);
-  CHECK(out.points.front().x == doctest::Approx(t.x + t.w));
-  CHECK(out.points.front().y == doctest::Approx(t.y + metrics::kPinTop));
-  CHECK(out.points.back().x > b.x0);  // into the band
+  REQUIRE(out.points.size() >= 2);
+  CHECK(out.points.front().x == doctest::Approx(outPortPoint(jack, 0).x));
+  CHECK(out.points.back().x > out.points.front().x);  // into the band
   CHECK(pp.nodes[out.to].kind == NodeKind::Device);
   // The other lane outputs (Hz, gate, vel) are not drawn through it.
   for (const Edge& e : pp.edges)
     if (e.from == b.source && e.fromPort != 0) CHECK(e.drawnTo == kNone);
-  // The scene: the lane's cable plugs into the block's input socket, the block's output into the instrument.
+  // The scene: the jack's pin is connected, and the block has none.
   const circuit::CircuitScene& sc = *u.view().canvas().scene();
-  const uint32_t sn = u.view().scene().sceneNode[b.tuning];
+  const uint32_t sn = u.view().scene().sceneNode[b.tuning], jn = u.view().scene().sceneNode[b.input];
   REQUIRE(sn != kNone);
-  bool laneSeen = false;
-  for (uint32_t w = 0; w < sc.wires.size(); ++w)
-    if (w < u.view().scene().modelEdge.size() && u.view().scene().modelEdge[w] == l.lane) {
-      laneSeen = true;
-      CHECK(sc.wires[w].toNode == sn);
-      CHECK(sc.wires[w].toPin == sc.nodes[sn].firstPin);
-      CHECK(sc.pins[sc.nodes[sn].firstPin].connected);
-    }
-  CHECK(laneSeen);
+  REQUIRE(jn != kNone);
+  CHECK(sc.nodes[sn].pinCount == 0);
+  REQUIRE(sc.nodes[jn].pinCount >= 1);
+  CHECK(sc.pins[sc.nodes[jn].firstPin].connected);
   // It is drawn as its face (closed).
   Face* f = u.tuningFace("Keys");
   REQUIRE(f != nullptr);
@@ -436,7 +435,7 @@ TEST_CASE("tuning block: its Wheel button grows it leftward to the full wheel, t
   CHECK(u.ctx.store().view().patchNudges.count(keys.value) == 0);
 }
 
-TEST_CASE("tuning block: the circle's hardness drag edits the track's tuning live, one undo step; Z on its out cable inserts on the lane's link") {
+TEST_CASE("tuning block: the circle's hardness drag edits the track's tuning live, one undo step; Z on the notes' cable inserts on the lane's link") {
   Ui u;
   const doc::TrackId keys = u.track("Keys");
   u.view().setTuningOpen(keys, true);
@@ -476,7 +475,7 @@ TEST_CASE("tuning block: the circle's hardness drag edits the track's tuning liv
   CHECK(targetTuning(*u.ctx.doc(), TuningTarget::forTrack(keys))->edo() != nullptr);
   CHECK(c->hardness() == doctest::Approx(1.0));  // the undo shows at once
 
-  // Z over the cable out of the block: a VCA at the head of the track's path (what the notes reach first), one step —
+  // Z over the cable out of the jack: a VCA at the head of the track's path (what the notes reach first), one step —
   // the cable is the lane's link.
   const Ui::Link l = u.notesLink("Keys");
   REQUIRE(l.out != kNone);
@@ -493,7 +492,7 @@ TEST_CASE("tuning block: the circle's hardness drag edits the track's tuning liv
   CHECK(path.blocks[0]->name == "VCA");
   CHECK(path.blocks[1]->id == inst);
   CHECK(checkAgainstGraph(u.pp(), *u.ctx.doc(), *u.view().lowered()) == "");
-  // The notes still pass through the block, now into the VCA.
+  // The notes still leave the jack, now into the VCA.
   const Ui::Link l2 = u.notesLink("Keys");
   REQUIRE(l2.out != kNone);
   CHECK(u.pp().nodes[u.pp().edges[l2.out].to].device == path.blocks[0]->id);

@@ -134,6 +134,8 @@ inline constexpr std::string_view kMixerFacePrefix = "\x01mixer:";
 inline constexpr std::string_view kGroupPanelFacePrefix = "\x01group-panel:";
 // GU.5b: the SceneFace path of a value block drawn as its knob ("<prefix><w>x<h>"): a one-knob panel bound to it.
 inline constexpr std::string_view kValueKnobFacePrefix = "\x01value-knob:";
+// BR22.B: the SceneFace path of a group's strip node (NodeKind::Strip; "<prefix><w>", owner: the group).
+inline constexpr std::string_view kStripFacePrefix = "\x01strip:";
 // AP.9: the SceneFace path of a device drawn as the panel its type supplies ("<prefix><w>x<h>").
 inline constexpr std::string_view kTypePanelFacePrefix = "\x01type-panel:";
 // VP.6: the SceneFace path of a plugin device drawn as its node editor (BR.S: the prefix alone: one face per device,

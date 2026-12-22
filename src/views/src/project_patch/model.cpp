@@ -1203,6 +1203,47 @@ struct Builder {
     }
   }
 
+  // BR22.B: the strip of group `g` (node `host`: opened, or closed without a panel; Node::strip).
+  void addStrip(uint32_t host, const doc::Device& g, const doc::Track& t) {
+    if (inArea != 0) return;  // (a circuit area's blocks are placed and shown by its own scale)
+    const doc::Device* mix = doc::groupMixBlockOf(t, g.id);
+    Node s;
+    s.kind = NodeKind::Strip;
+    s.band = out.nodes[host].band;
+    s.device = g.id;
+    s.capsule = host;
+    s.groupPanel = true;
+    s.h = doc::kStripH;
+    s.w = 1.0f;  // (placeStrips)
+    s.mixBar = mix != nullptr || doc::offersGroupMix(p, t, g);
+    if (mix != nullptr) {
+      s.inputs.push_back({std::string(doc::kValueParam) + "@" + std::to_string(mix->id.value), "", true});
+      s.inputs.back().anchored = true;
+      if (out.nodes[host].groupOpen) s.inner.push_back(mix->id);
+    }
+    const uint32_t at = addNode(std::move(s));
+    out.nodes[host].strip = at;
+  }
+  // … at their groups' final rects and scales; a closed group's own port of the Mix lands on the bar.
+  void placeStrips() {
+    for (Node& s : out.nodes) {
+      if (s.kind != NodeKind::Strip) continue;
+      Node& g = out.nodes[s.capsule];
+      const float k = g.groupOpen ? (g.groupIn != kNone ? out.nodes[g.groupIn].scale : 1.0f) : g.scale;
+      const float w = g.groupOpen ? std::clamp(g.w / k - 2.0f * m::kStripInset, m::kStripOsOnlyW, s.mixBar ? m::kStripMaxW : m::kStripOsOnlyW) : g.w / k;
+      s.scale = k;
+      s.w = std::floor(w) * k, s.h = doc::kStripH * k;
+      s.x = g.groupOpen ? g.x + g.w - s.w - m::kStripInset * k : g.x;
+      s.y = g.y + g.h - s.h - (g.groupOpen ? m::kStripFoot : 0.0f);
+      if (s.inputs.empty()) continue;
+      const float ax = 0.5f * (8.0f * k + s.w - (8.0f + doc::kStripOsW + 6.0f) * k), ay = 0.5f * s.h;
+      s.inputs[0].ax = ax, s.inputs[0].ay = ay;
+      if (g.groupOpen) continue;
+      for (Port& q : g.inputs)
+        if (q.name == s.inputs[0].name) q.anchored = true, q.ax = s.x - g.x + ax, q.ay = s.y - g.y + ay;
+    }
+  }
+
   uint32_t groupNode(uint32_t band, const doc::Device& g, const doc::Track& t, const graph::Patch* tp) {
     Node c;
     c.kind = NodeKind::Device;
@@ -1237,7 +1278,10 @@ struct Builder {
     c.outputs.push_back({"y", ""});
     const std::vector<const doc::Device*>& members = [&]() -> const std::vector<const doc::Device*>& {
       const auto [it, made] = derived->members.try_emplace(g.id.value);
-      if (made) it->second = doc::groupMembers(t.devices, g.id);
+      if (made) {
+        it->second = doc::groupMembers(t.devices, g.id);
+        std::erase_if(it->second, [](const doc::Device* d) { return doc::isGroupMixBlock(*d); });  // BR22.B: the strip is it
+      }
       return it->second;
     }();
     auto terminal = [&](bool in) {
@@ -1392,6 +1436,7 @@ struct Builder {
       c.pinTop = 0.0f;
       sizeBlock(c, m::kClosedGroupW);
       c.h = roundUp4(std::max(c.h, m::kClosedGroupH));
+      if (!g.hasPanel() && inArea == 0) c.h += doc::kStripH;  // BR22.B
       if (g.hasPanel()) {  // GU.3: drawn as its panel (at the panel's size; its pins on the edges)
         c.mini.clear();
         c.miniWires.clear();
@@ -1404,7 +1449,7 @@ struct Builder {
           geo.face = g.panel;  // (no strip)
           geo.faceOf = nullptr;
         } else if (!geo.face || geo.faceOf != g.panel || geo.faceMix != mixId) {
-          geo.face = std::make_shared<const doc::Panel>(doc::withStrip(*g.panel, g.id, mixId));
+          geo.face = std::make_shared<const doc::Panel>(doc::withStrip(*g.panel, g.id, mixId));  // (an offered Mix bar moves nothing)
           geo.faceOf = g.panel;
           geo.faceMix = mixId;
         }
@@ -1413,6 +1458,7 @@ struct Builder {
       }
       c.circuit = area != nullptr;
       const uint32_t ci = addNode(scaled(std::move(c)));
+      if (!g.hasPanel()) addStrip(ci, g, t);
       if (area != nullptr) areaContents(ci, band, g, t, tp, *area, members, shown, left);
       return ci;
     }
@@ -1471,6 +1517,9 @@ struct Builder {
         cn.fitR = std::max(m::kCapsulePad, cn.w - x1), cn.fitB = std::max(m::kCapsulePad, cn.h - y1);
       }
     }
+    // BR22.B: room for the strip under the members.
+    cn.fitB += doc::kStripH;
+    cn.h += doc::kStripH;
     // BR.H: each member at its place in the group (kept whatever the layouter does now: wires, blocks added or removed,
     // sizes); one without a place there gets the layouter's, and the view stores it (ModelCache::placed).
     for (size_t i = 1; i + 1 < kids.size(); ++i) {
@@ -1494,6 +1543,7 @@ struct Builder {
     // bug-spawn-resize: the members at their stored scales now, in place (the circuit was laid out at their own sizes).
     for (const uint32_t k : cn.members) applyScale(out.nodes[k]);
     if (const float k = storedScale(g.id); k != 1.0f) scaleCapsule(ci, k);  // TX.group-resize
+    addStrip(ci, g, t);
     return ci;
   }
 
@@ -1601,10 +1651,10 @@ struct Builder {
       out.bands[bi].source = addNode(std::move(s));
     }
     // BR.patch-io: its input socket on its left edge — a summing band's bus input, an audio track's input (BR.input-port:
-    // every audio track's — its lane's clips and its recording input enter there). Not in a scoped model (no bands).
+    // every audio track's — its lane's clips and its recording input enter there), a MIDI track's notes (BR22.B: the jack
+    // its note cables come from). Not in a scoped model (no bands).
     if (lanes()) {
-      const bool summing = t.kind == doc::TrackKind::Group || t.kind == doc::TrackKind::Return || t.kind == doc::TrackKind::Master;
-      if (summing || t.kind == doc::TrackKind::Audio) {
+      {
         Node s;
         s.kind = NodeKind::Input;
         s.band = bi;
@@ -1628,7 +1678,8 @@ struct Builder {
         s.w = audioInChipW(s.inputs[0].label);
         out.bands[bi].audioIn = addNode(std::move(s));
       }
-      // BR.tuning-block: a MIDI track's tuning block (a view of its tuning: no device), closed or opened to its wheel.
+      // BR.tuning-block: a MIDI track's tuning block (a view of its tuning: no device, BR22.B: no sockets), closed or
+      // opened to its wheel.
       if (t.kind == doc::TrackKind::Midi) {
         bool open = false, wheel = false;
         if (opt.nudges != nullptr)
@@ -1640,8 +1691,6 @@ struct Builder {
         s.kind = NodeKind::Tuning;
         s.band = bi;
         s.title = "Tuning";
-        s.inputs.push_back({"notes", ""});
-        s.outputs.push_back({"notes", ""});
         s.expanded = open;
         s.w = open ? m::kTuningOpenW + (wheel ? m::kTuningWheelW : 0.0f) : m::kTuningW;
         s.h = open ? m::kTuningOpenH : m::kTuningH;
@@ -1919,7 +1968,7 @@ struct Builder {
       }
       e.voice = (w.fromNoteSource() && fromMidi) || out.nodes[a].instrument || out.nodes[a].notesOut;
       if (const auto it = modGraphWire.find(w.id.value); it != modGraphWire.end()) e.graphWire = it->second;
-      e.input = toPort >= 0 && (out.nodes[b].kind != NodeKind::Device || !out.nodes[b].inputs[static_cast<size_t>(toPort)].param);
+      e.input = toPort >= 0 && ((out.nodes[b].kind != NodeKind::Device && out.nodes[b].kind != NodeKind::Strip) || !out.nodes[b].inputs[static_cast<size_t>(toPort)].param);
       // Its kind (how it is drawn): notes into a main input, an audio path inside the band, or modulation.
       const bool sameBand = out.nodes[a].band == out.nodes[b].band;
       // IG.1-2: inside one opened instrument group its series — In, a member's main output (output 0), into a member's
@@ -1952,7 +2001,6 @@ struct Builder {
       crossingEdges(k, a, fromPort, b, toPort, w, std::move(e));
     }
     inputEdges();
-    tuningEdges();  // BR.tuning-block
   }
 
   // BR.patch-io: a wire from `a` to `b` as edges — one, or across opened groups' frames one per stretch between their
@@ -2019,50 +2067,30 @@ struct Builder {
   // signal is clips + input, lower.h "Signal flow": Audio); a summing band's into its Σ (the buses end on the socket:
   // route()). BR.input-port (user 2026-11-13: "a fancy cable connects from the audio track into an input port, and that
   // serves as a node that can travel to the mixer"): that lane edge is drawn into the socket (route(): out of the lane's
-  // left end, round the band's left edge), so the clips and the recording input share the one long cable.
+  // left end, round the band's left edge), so the clips and the recording input share the one long cable. BR22.B (ticket
+  // 2026-12-21_22-57-31: "input cables need to come from the leftmost part of the circuit track, NOT the mos circle"): a
+  // MIDI track's notes the same — every link of its notes is drawn out of this one jack, whatever number of them.
   void inputEdges() {
     const size_t n = out.edges.size();
     for (const Band& b : out.bands) {
       if (b.input == kNone || b.source == kNone) continue;
-      const Node& src = out.nodes[b.source];
-      if (src.kind == NodeKind::Sum) {
+      if (out.nodes[b.source].kind == NodeKind::Sum) {
         addEdge(EdgeKind::Chain, b.input, 0, b.source, 0);
         continue;
       }
       for (size_t i = 0; i < n; ++i) {
         Edge& e = out.edges[i];
-        if (e.from != b.source || e.fromPort != 0 || e.kind != EdgeKind::Chain || e.hop != 0) continue;
+        if (e.from != b.source || e.fromPort != 0 || (e.kind != EdgeKind::Chain && e.kind != EdgeKind::Notes) || e.hop != 0) continue;
         e.drawnTo = b.input;
         // The cable is that wire's too (a Z, an insert, a Delete or a drag on it acts on the lane's link).
         Edge x;
         x.wire = e.wire;
         x.status = e.status;
         x.typeError = e.typeError;
-        const uint32_t to = e.to, toPort = e.toPort;  // (into a group's frame: to its first stretch's socket)
-        addEdge(EdgeKind::Chain, b.input, 0, to, static_cast<int32_t>(toPort), std::move(x));
-      }
-    }
-  }
-
-  // BR.tuning-block (user 2026-11-13: "the output cable comes from that into the midi in"): a MIDI band's notes pass
-  // through its tuning block — each notes link out of its lane (its `notes` output, the link's first stretch) is drawn
-  // into the block (route(): a cable up from the lane's "notes" chip), and a cable of the SAME wire goes on from the
-  // block's output to where the link went (a Z, an insert, a Delete or a drag on it acts on the lane's link).
-  void tuningEdges() {
-    const size_t n = out.edges.size();
-    for (const Band& b : out.bands) {
-      if (b.tuning == kNone || b.source == kNone || out.nodes[b.source].kind != NodeKind::Lane) continue;
-      for (size_t i = 0; i < n; ++i) {
-        Edge& e = out.edges[i];
-        if (e.from != b.source || e.fromPort != 0 || e.kind != EdgeKind::Notes || e.hop != 0) continue;
-        e.drawnTo = b.tuning;
-        Edge x;
-        x.wire = e.wire;
-        x.status = e.status;
-        x.typeError = e.typeError;
         x.voice = e.voice;
-        const uint32_t to = e.to, toPort = e.toPort;
-        addEdge(EdgeKind::Notes, b.tuning, 0, to, static_cast<int32_t>(toPort), std::move(x));
+        const EdgeKind k = e.kind;
+        const uint32_t to = e.to, toPort = e.toPort;  // (into a group's frame: to its first stretch's socket)
+        addEdge(k, b.input, 0, to, static_cast<int32_t>(toPort), std::move(x));
       }
     }
   }
@@ -2111,13 +2139,14 @@ struct Builder {
     // row under it), at the top (layout(): y); the master's Out after it.
     x = std::max(x, fx);
     const float blocksEnd = std::max(x - m::kNodeGap, rowX);
+    x = blocksEnd + m::kMixerRoom;  // BR22.B
     out.nodes[b.mixer].x = x;
     x += out.nodes[b.mixer].w + m::kNodeGap;
     if (b.output != kNone) {
       out.nodes[b.output].x = x;
       x += out.nodes[b.output].w + m::kNodeGap;
     }
-    if (column()) return blocksEnd;  // CI.2: the mixer is in the column (alignMixers)
+    if (column()) return blocksEnd + m::kMixerRoom - 12.0f;  // CI.2: the mixer is in the column (alignMixers)
     return x - m::kNodeGap;
   }
 
@@ -2134,8 +2163,13 @@ struct Builder {
       if (const auto it = opt.nudges->find(b.track.value); it != opt.nudges->end() && it->second.mixerPlaced && !column()) placed = &it->second;
     b.mixerX0 = x0, b.mixerFollows = placed == nullptr;  // TX.drag-grow
     if (placed != nullptr) {
-      mx.x = b.x0 + placed->mixerX;
+      mx.x = b.mixerPlacedX = b.x0 + placed->mixerX;
       mx.y = b.y + std::max(m::kTitle, placed->mixerY);  // never over the band's title strip (a wall, as for blocks)
+      // BR22.B: … with the room for a module left of it: right of what has grown or been placed up to it at its height.
+      for (const uint32_t d : b.devices) {
+        const Node& n = out.nodes[d];
+        if (n.capsule == kNone && mixerGivesWay(mx.x, mx.y, mx.h, n.x, n.y, n.h)) mx.x = std::max(mx.x, n.x + n.w + m::kMixerRoom);
+      }
     } else {
       float right = -1e30f;
       auto reach = [&](uint32_t n) {
@@ -2143,7 +2177,7 @@ struct Builder {
       };
       if (b.source != kNone && out.nodes[b.source].kind != NodeKind::Lane) reach(b.source);
       for (const uint32_t d : b.devices) reach(d);
-      mx.x = std::max(mx.x, right + m::kNodeGap);
+      mx.x = std::max(mx.x, right + m::kMixerRoom);
     }
     if (column()) mx.y = std::max(mx.y, b.y + m::kTitle + m::kColumnTop);  // CI.2: under the header's name
     if (b.output != kNone) {
@@ -2153,12 +2187,41 @@ struct Builder {
     }
   }
 
+  // BR22.B (ticket 2026-12-21_23-32-36 "instrument group shouldnt be able to extend out of bounds to the left"): a band's
+  // left edge is a wall. Whatever puts a top-level block past it (an opened group grown to the left by a block inside it,
+  // a resize, a paste, a new group's frame), the band's blocks move right together by what is missing: their places to
+  // each other stay. The view stores the shift with the next move or document change (ModelCache::Placed::wall).
+  void holdWall() {
+    if (!lanes()) return;
+    std::vector<float> by;  // per band
+    for (uint32_t bi = 0; bi < out.bands.size(); ++bi) {
+      const Band& b = out.bands[bi];
+      if (b.folded) continue;
+      float left = 1e30f;
+      for (const uint32_t d : b.devices)
+        if (out.nodes[d].capsule == kNone) left = std::min(left, out.nodes[d].x);
+      const float off = std::ceil(bandWall(b) - left - 0.01f);
+      if (left > 1e29f || off <= 0.0f) continue;
+      by.resize(out.bands.size(), 0.0f);
+      by[bi] = off;
+      if (opt.layoutCache != nullptr)
+        for (const uint32_t d : b.devices)
+          if (out.nodes[d].capsule == kNone) opt.layoutCache->placed.push_back({out.nodes[d].device.value, 0, off, 0.0f, false, 0.0f, 0.0f, true});
+    }
+    if (by.empty()) return;
+    for (Node& n : out.nodes)
+      if (n.band < by.size() && by[n.band] > 0.0f && (n.kind == NodeKind::Device || n.kind == NodeKind::Terminal)) {
+        n.x += by[n.band];
+        n.frameX0 += by[n.band], n.frameX1 += by[n.band];
+      }
+  }
+
   // Places a main-tree track (and its members) from the left; returns the right end of its chain.
   float placeMain(uint32_t bi) {
     Band& b = out.bands[bi];
     b.x0 = m::kLeft + m::kIndent * static_cast<float>(b.depth);
     // BR.patch-io: a recording input's socket at the band's left edge, its cable into the first block: room for both.
-    float start = b.x0 + 8.0f + (b.input != kNone && b.kind == doc::TrackKind::Audio ? m::kInputRoom : 0.0f);
+    float start = bandWall(b);
     if (b.kind == doc::TrackKind::Group && b.lastMember != kNone) {
       float membersEnd = start;
       for (uint32_t c = bi + 1; c <= b.lastMember; ++c)
@@ -2192,7 +2255,7 @@ struct Builder {
     auto placeSumming = [&](uint32_t bi, float fed) {
       Band& b = out.bands[bi];
       b.x0 = m::kLeft;
-      const float start = lanes() && b.input != kNone ? std::min(fed, b.x0 + 8.0f + m::kInputRoom) : fed;
+      const float start = lanes() && b.input != kNone ? std::min(fed, bandWall(b)) : fed;
       const float end = placeChain(bi, start);
       b.x1 = end + (fed - start) + 12.0f;
       return end + (fed - start);
@@ -2223,7 +2286,7 @@ struct Builder {
         in.x = b.x0 + m::kInputInset;
         in.y = spine;
       }
-      // BR.tuning-block: its tuning block, its output on the spine; BR.tuning-outside: hitched outside the band, its right
+      // BR.tuning-block: its tuning block, level with the spine; BR.tuning-outside: hitched outside the band, its right
       // edge in the gutter left of the bands (opened, it grows leftward), the band growing down to hold it.
       if (b.tuning != kNone) {
         out.nodes[b.tuning].x = m::kLeft - m::kTuningGap - out.nodes[b.tuning].w;
@@ -2382,6 +2445,7 @@ struct Builder {
       cn.pinTop = std::clamp(cn.pinTop, m::kCapsuleTitle + 8.0f, std::max(m::kCapsuleTitle + 8.0f, cn.h - 8.0f));
       frameSockets(c.node);
     }
+    holdWall();
     // TX.node-menu (SPEC §15 2026-11-02: "the band grows to fit blocks placed at its edge"): a band grows down to hold
     // its blocks wherever their nudges put them (a block placed at or past its bottom edge, an opened capsule grown by
     // its members); the bands below it move down by as much, with their blocks.
@@ -2407,13 +2471,15 @@ struct Builder {
           n.frameY0 += grow, n.frameY1 += grow;  // (a capsule's frame before it grew: with it)
         }
     }
-    // Bands reach their nodes (a nudged block stays inside its band's strip horizontally).
+    // Bands reach their nodes (a nudged block stays inside its band's strip horizontally). BR22.B: where no mixer ends
+    // the lane (the header column), the room for a module is the lane's.
+    const float room = column() ? m::kMixerRoom : 12.0f;
     for (Band& b : out.bands) {
       b.baseX1 = b.x1;  // TX.drag-grow
       if (b.folded) continue;  // TL.1: its blocks are hidden
       auto reach = [&](uint32_t n) {
         if (n == kNone || out.nodes[n].kind == NodeKind::Lane) return;
-        b.x1 = std::max(b.x1, out.nodes[n].x + out.nodes[n].w + 12.0f);
+        b.x1 = std::max(b.x1, out.nodes[n].x + out.nodes[n].w + room);
       };
       reach(b.source);
       for (const uint32_t d : b.devices) reach(d);
@@ -2424,6 +2490,7 @@ struct Builder {
     placeLanes();
     alignMixers();  // TL.7
     placeAreas();   // MX.11: the circuit areas' insides where their groups are now
+    placeStrips();  // BR22.B: the groups' strips
     // Group containers: the group's band and its members' (inner groups first: they nest).
     for (uint32_t i = static_cast<uint32_t>(out.bands.size()); i-- > 0;) {
       Band& b = out.bands[i];
@@ -2604,8 +2671,8 @@ struct Builder {
       Edge& e = out.edges[i];
       const Node& a = out.nodes[e.from];
       if (a.kind != NodeKind::Lane || a.band >= out.bands.size()) continue;
-      // BR.tuning-block: a notes link drawn into the tuning block leaves from the lane's left end (route()).
-      if (e.drawnTo != kNone && out.nodes[e.drawnTo].kind == NodeKind::Tuning) {
+      // BR.input-port: a link drawn into the band's input socket leaves from the lane's left end (route()).
+      if (e.drawnTo != kNone) {
         e.tapX = a.x;
         continue;
       }
@@ -2621,7 +2688,7 @@ struct Builder {
       return ex.from != ey.from ? ex.from < ey.from : ex.fromPort < ey.fromPort;
     });
     uint32_t lane = kNone, k = 0;
-    float x0 = 0.0f, xIn = 0.0f;
+    float x0 = 0.0f;
     for (const uint32_t i : order) {
       Edge& e = out.edges[i];
       if (e.from != lane) {
@@ -2632,21 +2699,35 @@ struct Builder {
           if (const LaneRect c = lanePortChip(out, b, port); c.x1 > c.x0) x0 = std::max(x0, c.x1 + kTapLeft);
         // RT.3: a cable up from an audio lane's top edge starts right of its Audio In chip (one drawn into the band's
         // input socket leaves the lane's left end: route()).
-        xIn = x0;
-        if (b.audioIn != kNone) xIn = std::max(x0, out.nodes[b.audioIn].x + out.nodes[b.audioIn].w + kTapLeft);
+        if (b.audioIn != kNone) x0 = std::max(x0, out.nodes[b.audioIn].x + out.nodes[b.audioIn].w + kTapLeft);
       }
-      const float x = (e.drawnTo == kNone ? xIn : x0) + kTapSpread * static_cast<float>(k++);
+      const float x = x0 + kTapSpread * static_cast<float>(k++);
       e.tapX = std::clamp(x, out.laneX0 + 4.0f, std::max(out.laneX0 + 4.0f, out.laneX1 - 4.0f));
     }
   }
 
-  // TL.1: a folded band's blocks (and what is inside them) are hidden; so are the wires that touch one.
-  void fold() {
+  // TL.1: a folded band's blocks (and what is inside them) are hidden (before the ports settle: a hidden block's sit still).
+  void markFolded() {
     if (!lanes()) return;
     for (Node& n : out.nodes)
       if (n.kind != NodeKind::Lane && n.band < out.bands.size() && out.bands[n.band].folded) n.folded = true;
+  }
+  // BR22.B (ticket 2026-12-21_22-26-09: an Envelope Follower's sidechain from a folded kick track showed nothing): where a
+  // cable from or to a block hidden in a folded band meets that band — its left edge, at its middle.
+  graph::Point2 foldPoint(const Node& n) const {
+    const Band& b = out.bands[n.band];
+    return {b.x0, std::round(b.y + b.h * 0.5f)};
+  }
+  // … such a cable is drawn when its other end shows (a sidechain, notes or a modulation out of a folded track); the ones
+  // with both ends hidden, and the buses of a folded band, are not.
+  bool drawnFolded(const Edge& e) const {
+    const Node &a = out.nodes[e.from], &b = out.nodes[e.to];
+    return a.folded != b.folded && a.band != b.band && isCable(e.kind, a.kind) && e.drawnTo == kNone;
+  }
+  void fold() {
+    if (!lanes()) return;
     for (Edge& e : out.edges)
-      if (out.nodes[e.from].folded || out.nodes[e.to].folded) e.points.clear();
+      if ((out.nodes[e.from].folded || out.nodes[e.to].folded) && !drawnFolded(e)) e.points.clear();
   }
 
   // ---- routes ---------------------------------------------------------------------------------------------------
@@ -2709,7 +2790,7 @@ struct Builder {
       // TX.ports-always: every closed block, wherever it sits (top level or inside an opened group), a value block's knob
       // too — its face or panel draws no jacks, so the canvas draws its main ports. Only an atom block's circuit symbol
       // keeps its pins where the symbol's leads are (the canvas draws them as stubs: visible and hit there).
-      if (n.kind != NodeKind::Device || n.expanded || (n.group && n.groupOpen) || n.symbol) continue;
+      if (n.kind != NodeKind::Device || n.expanded || (n.group && n.groupOpen) || n.symbol || n.folded) continue;
       n.outline = outlineOf(n);
       if (!n.outline.valid()) continue;
       n.orbitIn.on = n.mainIn >= 0 && static_cast<size_t>(n.mainIn) < n.inputs.size() && !n.inputs[static_cast<size_t>(n.mainIn)].anchored &&
@@ -2727,6 +2808,7 @@ struct Builder {
     if (blocks.empty()) return;
     auto anchorOf = [&](uint32_t idx, uint32_t port, bool input, const Edge& e) -> graph::Point2 {
       const Node& m = out.nodes[idx];
+      if (m.folded) return foldPoint(m);
       if (m.kind == NodeKind::Lane) return {e.tapX, m.y};  // TL.1: the cable's tap on the lane's top edge
       if (portOrbits(m, port, input)) return m.outline.centre();
       if (input && port < m.inputs.size() && m.inputs[port].anchored) return {m.x + m.inputs[port].ax, m.y + m.inputs[port].ay};
@@ -2852,22 +2934,12 @@ struct Builder {
       Edge& e = out.edges[k];
       const Node& a = out.nodes[e.from];
       const Node& b = out.nodes[e.to];
-      const graph::Point2 s = a.kind == NodeKind::Lane ? graph::Point2{e.tapX, a.y} : outPin(a, e.fromPort), t = inPin(b, e.toPort);
+      const graph::Point2 s = a.kind == NodeKind::Lane ? graph::Point2{e.tapX, a.y} : a.folded ? foldPoint(a) : outPin(a, e.fromPort),
+                          t = b.folded ? foldPoint(b) : inPin(b, e.toPort);
       std::vector<graph::Point2>& pts = e.points;
       pts.clear();
       pts.reserve(8);  // SW.P3: one allocation (a bus's route is at most a handful of points)
-      // BR.tuning-block: a MIDI lane's notes into its band's tuning block — BR.tuning-outside: a cable out of the lane's
-      // left end at its clip row's middle, across the band's left edge, up into the block's bottom (outside the band).
-      if (a.kind == NodeKind::Lane && e.drawnTo != kNone && out.nodes[e.drawnTo].kind == NodeKind::Tuning) {
-        pts.push_back({a.x, std::round(a.y + m::kLaneRulerH + (a.h - m::kLaneRulerH) * 0.5f)});
-        pts.push_back(inPin(out.nodes[e.drawnTo], 0));
-        e.cable = true;
-        e.ortho = true;  // CB.1: notes: out of the lane's left end, up into the block's bottom
-        e.dirA = circuit::OrthoDir::Left, e.dirB = circuit::OrthoDir::Up;
-        e.net = 1u << 30 | static_cast<uint32_t>(k);
-        continue;
-      }
-      // BR.input-port: an audio lane's signal into its band's input socket — out of the lane's left end at its clip row's
+      // BR.input-port: a lane's signal (an audio track's clips, BR22.B: a MIDI track's notes) into its band's input socket — out of the lane's left end at its clip row's
       // middle, round the band's left edge (where the buses into a summing band run), up and in to the socket.
       if (a.kind == NodeKind::Lane && e.drawnTo != kNone) {
         const graph::Point2 d = outPin(out.nodes[e.drawnTo], 0);
@@ -2885,11 +2957,11 @@ struct Builder {
       e.cable = isCable(e.kind, a.kind);
       if (e.cable) {
         const Port* tp = e.toPort < b.inputs.size() ? &b.inputs[e.toPort] : nullptr;
-        pts.push_back(tp != nullptr && tp->anchored ? graph::Point2{b.x + tp->ax, b.y + tp->ay} : t);
+        pts.push_back(tp != nullptr && tp->anchored && !b.folded ? graph::Point2{b.x + tp->ax, b.y + tp->ay} : t);
         e.net = 1u << 30 | static_cast<uint32_t>(k);
         e.ortho = signalCable(e);  // CB.1
         if (e.ortho) {
-          e.dirA = a.kind == NodeKind::Lane ? circuit::OrthoDir::Up
+          e.dirA = a.folded ? circuit::OrthoDir::Left : a.kind == NodeKind::Lane ? circuit::OrthoDir::Up
                    : portOrbits(a, e.fromPort, false) ? circuit::orbitDir(a.outline, a.orbitOut.angle, false) : circuit::OrthoDir::Right;
           e.dirB = portOrbits(b, e.toPort, true) ? circuit::orbitDir(b.outline, b.orbitIn.angle, true) : circuit::OrthoDir::Right;
           if (e.wire.valid())
@@ -2955,6 +3027,7 @@ struct Builder {
     graphEdges();
     layout();
     taps();   // TL.1: where the lanes' cables leave them
+    markFolded();  // TL.1
     orbit();  // TX.orbit-ports: the main ports' places (the routes start there)
     route();
     fold();   // TL.1
@@ -2976,6 +3049,7 @@ struct Builder {
       if (c.areaOut != kNone) order.push_back(c.areaOut);
       return;
     }
+    if (c.strip != kNone) order.push_back(c.strip);
     if (!c.group || !c.groupOpen) return;
     if (c.groupIn != kNone) order.push_back(c.groupIn);
     for (const uint32_t k : c.members) {
@@ -3025,6 +3099,7 @@ struct Builder {
       if (n.capsule != kNone) n.capsule = map[n.capsule];
       if (n.groupIn != kNone) n.groupIn = map[n.groupIn];
       if (n.groupOut != kNone) n.groupOut = map[n.groupOut];
+      if (n.strip != kNone) n.strip = map[n.strip];
       for (uint32_t& k : n.members) k = map[k];
       if (n.areaIn != kNone) n.areaIn = map[n.areaIn];  // MX.11
       if (n.areaOut != kNone) n.areaOut = map[n.areaOut];
@@ -3078,7 +3153,7 @@ struct Builder {
     }
     for (Node& n : keep.nodes) {
       n.capsule = n.capsule != kNone ? map[n.capsule] : kNone;  // (the root's own: outside, none)
-      n.groupIn = n.groupOut = kNone;
+      n.groupIn = n.groupOut = n.strip = kNone;
       n.members.clear();
       if (n.areaIn != kNone) n.areaIn = map[n.areaIn];
       if (n.areaOut != kNone) n.areaOut = map[n.areaOut];
@@ -3134,6 +3209,7 @@ struct Builder {
       if (n.capsule != kNone) n.capsule = map[n.capsule];
       if (n.groupIn != kNone) n.groupIn = map[n.groupIn];
       if (n.groupOut != kNone) n.groupOut = map[n.groupOut];
+      if (n.strip != kNone) n.strip = map[n.strip];
       for (uint32_t& k : n.members) k = map[k];
       if (n.areaIn != kNone) n.areaIn = map[n.areaIn];  // MX.11
       if (n.areaOut != kNone) n.areaOut = map[n.areaOut];
@@ -3311,6 +3387,14 @@ std::string checkAgainstGraph(const ProjectPatch& pp, const doc::Project& projec
         if (!nd.lowered || nd.call != tp.node(n).id) return "device " + name + " of " + b.name + ": not drawn as its call";
         found = true;
       }
+      // BR22.B: an opened group's Mix block is its strip.
+      if (!found)
+        for (const Node& s : pp.nodes)
+          if (s.kind == NodeKind::Strip && std::find(s.inner.begin(), s.inner.end(), id) != s.inner.end()) {
+            --calls;
+            found = true;
+            break;
+          }
       if (!found) return "device call " + name + " of " + b.name + " has no block";
     }
     uint32_t lowered = 0;

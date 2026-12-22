@@ -449,7 +449,7 @@ TEST_CASE("groups view: the Device view shows the group as one device; its panel
   REQUIRE(pp.bands.size() == 1);
   REQUIRE_FALSE(pp.nodes.empty());
   CHECK(pp.nodes[0].group);
-  CHECK(pp.nodes.size() == 6);  // the capsule, In, three members, Out
+  CHECK(pp.nodes.size() == 7);  // the capsule, In, three members, Out, its strip (BR22.B)
   size_t wires = 0;
   for (const Edge& e : pp.edges) wires += e.kind != EdgeKind::Route && e.kind != EdgeKind::Send ? 1 : 0;
   // In → … → Out, its series (GU.11: the notes into it, chain edges), and (BR.patch-io) the LFO's wire from outside as

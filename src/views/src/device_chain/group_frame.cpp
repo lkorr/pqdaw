@@ -34,7 +34,6 @@ namespace {
 constexpr float kDefaultW = 420.0f, kMinW = 220.0f, kMaxW = 1600.0f;
 constexpr float kEdgeGrab = 5.0f;  // logical px at the right edge that resize the panel
 constexpr float kInspectorW = 150.0f;  // GU.3: an instrument group's inspector column
-constexpr float kPlainInspectorW = 96.0f;  // TX.group-oversample: any other group's (its Oversample menu)
 
 class GroupFrame final : public FrameBase {
 public:
@@ -43,9 +42,9 @@ public:
     setLayout(ui::LayoutKind::Custom);
     hasPanel_ = d.hasPanel();
     instrument_ = doc::isInstrumentGroup(*ctx.doc(), d.id);
-    if (instrument_ || !hasPanel_) {  // GU.3: the inspector (a generated panel of the group's own settings)
+    if (instrument_) {  // GU.3 (BR22.B: any other group's Oversample is on its strip): the inspector (a generated panel of the group's own settings)
       auto face = std::make_unique<panel::GroupPanelFace>(
-          [p = std::make_shared<const doc::Panel>(panel::inspectorPanel(d.id, inspectorW(), instrument_))]() -> doc::PanelPtr { return p; },
+          [p = std::make_shared<const doc::Panel>(panel::inspectorPanel(d.id, kInspectorW))]() -> doc::PanelPtr { return p; },
           panel::makeDocPanelTarget(ctx, d.id, [this]() -> ui::Widget* { return inspector_; }));
       inspector_ = &add<panel::PanelHost>("inspector[" + std::to_string(d.id.value) + "]", std::move(face));
     }
@@ -326,7 +325,7 @@ private:
   project_patch::ProjectPatchView* circuit_ = nullptr;  // CI.1: open beside the panel
   panel::PanelHost* panel_ = nullptr;      // GU.3: the group's panel (when it has elements)
   panel::PanelHost* inspector_ = nullptr;  // GU.3: the group's inspector (its polyphony when an instrument group, its oversampling)
-  float inspectorW() const noexcept { return instrument_ ? kInspectorW : kPlainInspectorW; }
+  float inspectorW() const noexcept { return kInspectorW; }
   // The mini circuit's contents at zoom 1 with CircuitCanvas's fit margin (world units); nullopt: empty.
   std::optional<ui::Rect> circuitBounds() const {
     const project_patch::ProjectPatchView* v = circuit_ != nullptr ? circuit_ : view_;

@@ -169,7 +169,8 @@ struct Fixture {
     const ProjectPatch& pp = view().patch();
     const Node& nd = pp.nodes[pp.nodeOf(device)];
     const graph::Point2 w = view().canvas().toWorld(at);
-    CHECK(std::fabs(nd.x + nd.w * 0.5f - w.x) < 2.0f);
+    // (BR22.B: nor left of its band's left edge)
+    CHECK((std::fabs(nd.x + nd.w * 0.5f - w.x) < 2.0f || (std::fabs(nd.x - bandWall(pp.bands[nd.band])) < 1.0f && nd.x + nd.w * 0.5f > w.x)));
     const float top = pp.bands[nd.band].y + metrics::kTitle;
     CHECK((std::fabs(nd.y + nd.h * 0.5f - w.y) < 2.0f || (std::fabs(nd.y - top) < 1.0f && nd.y + nd.h * 0.5f > w.y)));
   }

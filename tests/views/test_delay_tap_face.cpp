@@ -404,7 +404,7 @@ TEST_CASE("delay tap face: an edge drag stretches it (one undo step); at a wide 
   auto plate = [&] { return u.dev(u.r.group).panel->elements.at(0).w; };
   REQUIRE(width() == 168.0f);
   REQUIRE(slider() == 168.0f);
-  const float right0 = u.node(u.r.group).x + u.node(u.r.group).w;
+  float right0 = u.node(u.r.group).x + u.node(u.r.group).w;
   // At the default width a drag that ends on 1/7's place (2/7 s) is the pointer's: 1/7 is not shown.
   const double seventh = placeOf(2.0 / 7.0);
   u.dragTime(static_cast<float>((seventh - 0.5) * (kX1 - kX0)));
@@ -444,8 +444,11 @@ TEST_CASE("delay tap face: an edge drag stretches it (one undo step); at a wide 
   // The left edge: the face widens leftwards, its right edge stays; Esc mid-drag puts everything back. (The view moved
   // so the widened face stays on the canvas.)
   {
+    // (BR22.B: off the track's left edge, which nothing grows past)
+    u.view().nudge(u.r.group.value, 200.0f, 0.0f);
+    right0 = u.node(u.r.group).x + u.node(u.r.group).w;
     circuit::CircuitCanvas::View cv = u.view().canvas().view();
-    cv.x -= 300.0;
+    cv.x -= 100.0;
     u.view().canvas().setView(cv);
     u.d.tree().layoutNow();
     u.d.step();
