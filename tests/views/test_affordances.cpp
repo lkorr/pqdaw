@@ -764,8 +764,14 @@ TEST_CASE("T4.17: Up / Down move selected clips to the neighbouring track that t
   CHECK(f.d.press("End") == KeyResult::Action);
   REQUIRE(f.arr->selection().time.has_value());
   CHECK(*f.arr->selection().time == TickRange{last, last});
+  CHECK(f.ctx.startMarker() == last);  // BR22.H: Space plays from the marker the keys moved
   CHECK(f.d.press("Home") == KeyResult::Action);
   CHECK(*f.arr->selection().time == TickRange{0, 0});
+  CHECK(f.ctx.startMarker() == 0);
+  CHECK(f.d.press("Right") == KeyResult::Action);
+  CHECK(f.arr->selection().time->start > 0);
+  CHECK(f.ctx.startMarker() == f.arr->selection().time->start);
+  CHECK(f.d.press("Home") == KeyResult::Action);
   CHECK(f.history() == h + 2);
 }
 

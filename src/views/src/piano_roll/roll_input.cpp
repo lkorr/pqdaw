@@ -196,6 +196,7 @@ void NoteAreaWidget::dragTo(Vec2 p, Mods mods) {
   if (!d.moved && !moreThanSlop(p, d.press, scale)) return;
   if (!d.moved) s_.markNotesDirty();  // T7.14: the vibrato grips of the selected notes go while another gesture runs
   d.moved = true;
+  const Vec2 prev = d.last;
   d.last = p;
   d.travel = std::max(d.travel, std::max(std::fabs(p.x - d.press.x), std::fabs(p.y - d.press.y)));
   const Grid g = s_.grid();
@@ -285,12 +286,31 @@ void NoteAreaWidget::dragTo(Vec2 p, Mods mods) {
     }
     case DragKind::Draw: {
       if (s_.rows().empty()) break;
-      const TickRange c = drawCell(g, roundTicks(s_.tickAtX(p.x)));
-      const bool have = std::any_of(d.drawn.begin(), d.drawn.end(), [&](const DrawnNote& n) { return n.start == c.start; });
-      if (!have) {
-        // Each cell as its own press would (T7.16a: inside a group's span it joins it, outside it is on the rows).
-        d.drawn.push_back(cellNote(c, p, s_.drawPitchFor(d.pressMods, c.start, p.y), d.pressMods));
-        s_.audition(s_.drawnPitch(d.drawn.back()), 100.0f, d.drawn.back().start, c.end - c.start);
+      const bool cells = g.enabled();
+      const Ticks to = roundTicks(s_.tickAtX(p.x));
+      Ticks t = cells ? roundTicks(s_.tickAtX(prev.x)) : to;
+      const Ticks from = t;
+      const size_t before = d.drawn.size();
+      // BR22.H: every cell the pointer crossed since the last move, not only the one it is over (a quick stroke skips
+      // cells between two mouse moves). Without a grid: a note where none drawn here sounds yet.
+      for (int guard = 0; guard < 4096; ++guard) {
+        const TickRange c = drawCell(g, t);
+        const bool have = std::any_of(d.drawn.begin(), d.drawn.end(), [&](const DrawnNote& n) {
+          return cells ? n.start == c.start : std::abs(n.start - c.start) < c.end - c.start;
+        });
+        if (!have && c.start >= 0) {
+          const float u = to == from ? 1.0f : std::clamp(static_cast<float>(t - from) / static_cast<float>(to - from), 0.0f, 1.0f);
+          const Vec2 at{p.x, prev.y + (p.y - prev.y) * u};
+          // Each cell as its own press would (T7.16a: inside a group's span it joins it, outside it is on the rows).
+          d.drawn.push_back(cellNote(c, at, s_.drawPitchFor(d.pressMods, c.start, at.y), d.pressMods));
+        }
+        if (!cells || (to >= c.start && to < c.end) || (to < c.start && c.start <= 0)) break;
+        t = to >= c.end ? c.end : c.start - 1;
+      }
+      if (d.drawn.size() != before) {
+        const DrawnNote& n = d.drawn.back();
+        const TickRange c = drawCell(g, n.start);
+        s_.audition(s_.drawnPitch(n), 100.0f, n.start, c.end - c.start);
         s_.auditionHeld = true;  // AU.voices: released on pointer up
       }
       break;

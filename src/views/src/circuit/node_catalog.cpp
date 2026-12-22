@@ -40,7 +40,8 @@ std::string fold(std::string_view s) {
 
 std::string number(double v) {
   char buf[32];
-  std::snprintf(buf, sizeof buf, "%.4g", v);
+  if (v == std::floor(v) && std::fabs(v) < 1e9) std::snprintf(buf, sizeof buf, "%.0f", v);  // BR22.H: not 6.554e+04
+  else std::snprintf(buf, sizeof buf, "%.4g", v);
   return buf;
 }
 

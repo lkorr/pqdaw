@@ -578,6 +578,7 @@ void Editor::nudgeMarker(int32_t cells) {
   s.tracks = sel_.tracks;
   s.time = TickRange{t, t};
   setSelection(std::move(s), false);
+  placeStart(t);  // BR22.H: play starts there, as after a click on the lane
   geo().revealTick(t);
 }
 
@@ -669,6 +670,7 @@ void Editor::markerTo(bool end) {
   s.tracks = sel_.tracks;
   s.time = TickRange{t, t};
   setSelection(std::move(s), false);
+  placeStart(t);  // BR22.H
   geo().revealTick(t);
 }
 

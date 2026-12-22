@@ -127,6 +127,11 @@ TEST_CASE("view context: undo and redo go through the History") {
   REQUIRE(ctx.redo());
   REQUIRE(ctx.redo());
   CHECK(ctx.doc() == s2);
+  CHECK(ctx.status() == "Redo Tempo");
+  REQUIRE(ctx.undo());
+  CHECK(ctx.status() == "Undo Tempo");
+  REQUIRE(ctx.store().dispatch(doc::SetLoop{{0, 2 * kTicksPerWhole, true}}).ok());
+  CHECK(ctx.status().empty());  // BR22.H: a new edit: the message is not about what was just done
   CHECK_FALSE(ctx.redo());
   // During a gesture undo is refused (and the action is disabled, so its chord falls through).
   REQUIRE(ctx.store().beginGesture("drag").ok());

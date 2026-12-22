@@ -241,6 +241,15 @@ TEST_CASE("clip view: B-mode draw on a 5-tuplet grid lands on exact ticks; a dra
   CHECK(starts == std::vector<Ticks>{4 * kQ, 4 * kQ + kCell, 4 * kQ + 2 * kCell});
   REQUIRE(r.ctx.undo());
   CHECK(r.clip().notes.size() == n1);
+  // BR22.H: a quick stroke — one mouse move over the same cells — fills the cells between, in either direction.
+  for (const bool back : {false, true}) {
+    CAPTURE(back);
+    const Vec2 a = r.at(4 * kQ + 100.0, 3), b = r.at(4 * kQ + 4 * kCell + 100.0, 3);
+    r.d.drag(back ? b : a, back ? a : b, 1);
+    CHECK(r.clip().notes.size() == n1 + 5);
+    CHECK(r.history() == h1 + 1);
+    REQUIRE(r.ctx.undo());
+  }
 
   // Draw mode click on a note deletes it.
   const size_t n2 = r.clip().notes.size();

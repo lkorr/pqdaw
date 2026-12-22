@@ -2679,6 +2679,8 @@ TEST_CASE("node menu (TX.ports-always): every catalog entry placed unwired — t
       REQUIRE(u.ctx.doc() == before);
     }
   }
+  for (const NodeEntry& e : cat->entries)  // BR22.H: a bit mask of 65535 read "6.554e+04"
+    for (const auto& p : e.params) CHECK_MESSAGE(p.value.find("e+") == std::string::npos, e.name << " " << p.name << " " << p.value);
   MESSAGE(placed << " placed, " << refused << " refused, of " << cat->entries.size() << " entries");
   CHECK(placed + refused == 2 * cat->entries.size());  // (an instrument may be refused inside another instrument)
   CHECK(placed > refused);

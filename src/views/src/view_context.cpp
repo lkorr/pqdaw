@@ -289,6 +289,11 @@ std::shared_ptr<const doc::LoweredProject> ViewContext::currentLowering(doc::Sna
 }
 
 void ViewContext::onStoreEvent(const doc::StoreEvent& e) {
+  // BR22.H: "Undo Insert MIDI Clip" names the last step taken back: gone as soon as something new is done.
+  if (!undoStatus_.empty() && (e.kind == doc::StoreEventKind::Dispatch || e.kind == doc::StoreEventKind::Reset)) {
+    if (status_ == undoStatus_) setStatus(std::string());
+    undoStatus_.clear();
+  }
   if (e.before != e.after || e.kind == doc::StoreEventKind::Reset) ++docSerial_;  // EQ.4b
   if (e.kind == doc::StoreEventKind::Reset) configuring_.clear();  // BR.S (audit finding 17): device ids restart per project
   if (e.kind == doc::StoreEventKind::Reset || e.changes.structural()) {
@@ -1040,14 +1045,14 @@ bool ViewContext::confirmQuit(std::function<void()> quitAfterSave) {
 bool ViewContext::undo() {
   const std::string label(store_.history().undoLabel());
   if (!store_.undo()) return false;
-  setStatus("Undo " + label);
+  setStatus(undoStatus_ = "Undo " + label);
   return true;
 }
 
 bool ViewContext::redo() {
   const std::string label(store_.history().redoLabel());
   if (!store_.redo()) return false;
-  setStatus("Redo " + label);
+  setStatus(undoStatus_ = "Redo " + label);
   return true;
 }
 

@@ -1328,6 +1328,7 @@ private:
   std::optional<TouchedParam> lastTouched_;   // PB.7
   std::vector<doc::DeviceId> configuring_;    // PB.7: devices with Configure on
   std::string status_;
+  std::string undoStatus_;  // BR22.H: undo() / redo()'s message, cleared by the next edit
   TransportLoop loopSent_{};
   bool loopSentValid_ = false;
 
