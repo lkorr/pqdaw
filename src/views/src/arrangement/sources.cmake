@@ -9,7 +9,8 @@ set(PQ_VIEWS_ARRANGEMENT_SOURCES
   src/arrangement/automation_tiles.cpp
   src/arrangement/editing.cpp
   src/arrangement/file_drop.cpp
-  src/arrangement/groove_strip.cpp  # GR.8: the groove strip under the ruler
+  src/arrangement/groove_strip.cpp  # GU2.1: the groove editing state and the rows' marks
+  src/arrangement/groove_window.cpp  # GU2.1: the groove window
   src/arrangement/groove_overlay.cpp  # GR.14: groove mode, each row's groove over its clips
   src/arrangement/lanes.cpp
   src/arrangement/model.cpp

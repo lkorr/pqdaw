@@ -1387,7 +1387,7 @@ Menu* ArrangementAutomation::openMenu(Vec2 at, const AutomationBand& b) {
   mode.action = "arrangement.toggleAutomationMode";
   mode.checked = mode_;
   items.push_back(std::move(mode));
-  MenuItem gm = MenuItem::item("Groove Mode", {}, "G");  // GR.14
+  MenuItem gm = MenuItem::item("Groove Curves on Tracks", {}, "");  // GR.14
   gm.action = "arrangement.toggleGrooveMode";
   gm.checked = view_.grooveMode();
   items.push_back(std::move(gm));

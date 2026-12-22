@@ -112,13 +112,12 @@ Ruler::Hit Ruler::hitAt(Vec2 p) const {
   }
   // GR.8: off the locators, a region's bracket (the later one wins where two targets' brackets meet).
   if (p.y >= markY && h.grab == Grab::Zoom && view_)
-    for (const doc::GrooveSlotPtr& g : *pr.grooves)  // GL.5: the grooves' sections
-      for (const doc::GrooveSection& r : g->sections)
-        if (view_->grooveStrip().inRuler(g->id, r) && inside(grooveBracketRect(r), p)) {
-          h.grab = Grab::GrooveBracket;
-          h.grooveTarget = g->id;
-          h.grooveStart = r.range.start;
-        }
+    for (const GrooveStrip::Mark& m : view_->grooveStrip().rulerMarks())  // GU2.1: what every track plays alike
+      if (inside(grooveBracketRect(m.range), p)) {
+        h.grab = Grab::GrooveBracket;
+        h.grooveTarget = m.groove;
+        h.grooveStart = m.range.start;
+      }
   return h;
 }
 
@@ -153,35 +152,32 @@ ui::Rect Ruler::grooveChipRect() const {
   return {x0, markY, x1, bottom};
 }
 
-ui::Rect Ruler::grooveBracketRect(const doc::GrooveSection& g) const {
+ui::Rect Ruler::grooveBracketRect(TickRange range) const {
   if (!view_ || compact_ || !(ax_->devicePxPerTick() > 0.0)) return {};
   const UiScale s = tree() ? tree()->uiScale() : UiScale{};
   const IRect r = area();
   const IRect cols = columns(r);
   const float markY = static_cast<float>(r.y + s.px(am::kRulerNumberRow) + s.px(am::kRulerLoopRow));
-  const float x0 = std::max(static_cast<float>(cols.x), std::round(xOf(static_cast<double>(g.range.start))));
-  const float x1 = std::min(static_cast<float>(cols.right()), std::round(xOf(static_cast<double>(g.range.end))));
+  const float x0 = std::max(static_cast<float>(cols.x), std::round(xOf(static_cast<double>(range.start))));
+  const float x1 = std::min(static_cast<float>(cols.right()), std::round(xOf(static_cast<double>(range.end))));
   if (x1 <= x0) return {};
   return {x0, markY, x1, static_cast<float>(r.bottom() - 1)};
 }
 
-// GR.8: the regions the strip shows in the ruler, as brackets in the marker row (each in its
-// track's colour; the open one stronger), then the time selection's Groove chip over them.
+// GU2.1: the sections every track plays alike, as brackets with their name in the marker row (the others are lines on
+// their rows), then the time selection's Groove chip over them.
 void Ruler::paintGroove(PaintContext& ctx, float markY, float bottom, float rx0, float rx1) {
   if (!view_ || compact_) return;
   const Theme& th = *ctx.res.theme;
   DrawList& dl = ctx.dl;
-  const doc::Project& p = ax_->project();
   const GrooveStrip& gs = view_->grooveStrip();
   const float px = static_cast<float>(std::max(1, ctx.scale.px(1.0f)));
   const float h = bottom - markY;
-  for (const doc::GrooveSlotPtr& g : *p.grooves)
-  for (const doc::GrooveSection& r : g->sections) {  // GL.5: in its groove's colour
-    if (!gs.inRuler(g->id, r)) continue;
+  for (const GrooveStrip::Mark& r : gs.rulerMarks()) {
     const float x0 = std::round(xOf(static_cast<double>(r.range.start))), x1 = std::round(xOf(static_cast<double>(r.range.end)));
     if (x1 <= rx0 || x0 >= rx1) continue;
-    const Rgba col = hex(g->colour.rgb);
-    const bool open = gs.isOpen(g->id, r);
+    const Rgba col = r.colour;
+    const bool open = gs.open() && gs.start() == r.range.start;
     const float a = std::max(x0, rx0 - 2.0f), b = std::min(x1, rx1 + 2.0f);
     const float top = bottom - std::max(3.0f * px, std::round(h * 0.3f));  // low in the row: the marker labels stay legible
     dl.addRectFilled({a, top, b, bottom}, withAlpha(col, open ? 110 : 60));
@@ -189,6 +185,14 @@ void Ruler::paintGroove(PaintContext& ctx, float markY, float bottom, float rx0,
     // The ends: ticks up the marker row (a bracket).
     if (x0 >= rx0 - 1.0f) dl.addRectFilled({x0, markY + 1.0f, x0 + px, bottom}, col);
     if (x1 <= rx1 + 1.0f) dl.addRectFilled({x1 - px, markY + 1.0f, x1, bottom}, col);
+    if (TextSystem* ts = ctx.res.text; ts && ctx.res.uiFonts) {  // its name at its right end (locators are at the left)
+      const FontId font = ctx.res.uiFonts->small;
+      const float tw = static_cast<float>(ts->measure(font, r.label)), pad = 5.0f * px;
+      if (x1 - x0 > tw + 4.0f * pad) {
+        const float cap = std::round(0.727f * static_cast<float>(ts->metrics(font).pixelSize));
+        ts->draw(dl, font, {std::round(x1 - pad - tw), std::round(markY + 0.5f * (h + cap))}, r.label, col);
+      }
+    }
   }
   const Rect chip = grooveChipRect();
   if (!(chip.width() > 0.0f)) return;
@@ -507,12 +511,20 @@ bool Ruler::pointerImpl(const PointerEvent& e) {
   switch (e.type) {
     case PointerType::Down: {
       if (e.button != PointerButton::Left) return false;
-      // GR.8 / GR.14: the Groove chip opens the strip on the time selection (a draft; groove mode on); a bracket opens its region (the press acts; the
+      // GR.8 / GR.14: the Groove chip opens the groove window on the selection; a bracket on its section (the press acts; the
       // rest of its gesture does nothing).
       if (const Hit h = hitAt(e.pos); view_ && (h.grab == Grab::GrooveChip || h.grab == Grab::GrooveBracket)) {
         if (UiTree* t = tree()) t->setFocus(ax_->focusTarget());
         GrooveStrip& gs = view_->grooveStrip();
-        (void)(h.grab == Grab::GrooveChip ? gs.openFromSelection() : gs.openOn(h.grooveTarget, h.grooveStart));
+        if (h.grab == Grab::GrooveChip) {
+          (void)gs.openFromSelection();
+        } else {
+          for (const GrooveStrip::Mark& m : gs.rulerMarks())
+            if (m.groove == h.grooveTarget && m.range.start == h.grooveStart) {
+              (void)gs.openMark(m);
+              break;
+            }
+        }
         markDirty();
         return true;
       }

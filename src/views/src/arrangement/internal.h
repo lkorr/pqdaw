@@ -1129,7 +1129,7 @@ public:
   // GR.8: device rects of the Groove chip (empty: no non-empty time selection, or not the arrangement's ruler) and of a
   // region's bracket (its x span over the marker row, clipped to the ruler; empty when not drawn there).
   ui::Rect grooveChipRect() const;
-  ui::Rect grooveBracketRect(const doc::GrooveSection& r) const;
+  ui::Rect grooveBracketRect(TickRange range) const;
   Hit hitAt(ui::Vec2 p) const;
   // The loop and a locator's tick as drawn now (a drag's preview applied).
   doc::LoopRegion shownLoop() const noexcept;

@@ -96,15 +96,15 @@ TickRange TrackGroove::createRange() const {
 
 bool TrackGroove::create() {
   if (section() != nullptr) return false;
-  const doc::GrooveSlot* g = groove();
-  if (g == nullptr) {
-    ctx_.setStatus("Groove: this track's groove is Off (pick one with the groove chip)");
-    return false;
-  }
   doc::GrooveSection r;
   r.range = createRange();
   doc::grooveLayer(r.groove, layer()) = layerDefault(layer(), r.range.start);
-  if (!storeEdit(ctx_, doc::ops::addGrooveSection(*ctx_.doc(), g->id, r), "Groove")) return false;
+  // GU2.1: this track's own groove (one it shares with another track, the Master or Off: a new one in the same step).
+  const doc::TrackId self[1] = {track_};
+  Result<doc::ops::GrooveSplit> split = doc::ops::splitGrooves(*ctx_.doc(), ctx_.store().ids(), self);
+  if (!split || split->grooves.empty()) return false;
+  if (!storeEdit(ctx_, doc::ops::withGrooveSplit(ctx_.doc(), *split, [&](const doc::Project& p) { return doc::ops::addGrooveSection(p, split->grooves.front(), r); }), "Groove"))
+    return false;
   start_ = r.range.start;
   return true;
 }

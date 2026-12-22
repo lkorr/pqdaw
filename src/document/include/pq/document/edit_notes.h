@@ -3,6 +3,7 @@
 // Edit builders (BS.4: one part of the edit operations; what they are, their rules: edit_core.h).
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <span>
 #include <string>
@@ -348,5 +349,38 @@ std::string nextGrooveName(const Project& p);
 EditResult setGrooveEnabled(const Project& p, GrooveId g, bool on);
 // A groove deleted; the tracks assigned it inherit again (one step). Not the Master.
 EditResult removeGroove(const Project& p, GrooveId g);
+// GU2.1 (docs/plans/GU2.md): grooves edited BY SELECTION. An edit made on a selection of tracks must not move a track
+// outside it, so a selected track whose groove others play too gets one of its own first. GrooveSplit says how: `grooves`
+// are the grooves to edit for the selection (once each), `commands` what makes them (empty: every one is already played by
+// the selection alone). Per groove G the selection plays: the Master (always: tracks added later inherit it), one an
+// unselected track also plays, one that is switched off, and "Off" are replaced by a new groove assigned to the selected
+// tracks that played it. The new one starts as G was heard: G's sections and copies of its automation lanes when it is
+// enabled, else empty; everything that starts empty shares ONE new groove. A selected track inside a selected group that
+// inherits keeps inheriting (tracks added to the group follow). Draws ids, changes nothing itself.
+struct GrooveSplit {
+  std::vector<GrooveId> grooves;
+  std::vector<Command> commands;
+};
+Result<GrooveSplit> splitGrooves(const Project& p, IdSource& ids, std::span<const TrackId> tracks);
+// `split` and then what `edit` makes of the project with it done, in ONE step with `edit`'s label (an empty edit of
+// `edit`: empty as a whole). `edit` sees split.grooves in the project it is given.
+EditResult withGrooveSplit(const Snapshot& p, const GrooveSplit& split, const std::function<EditResult(const Project&)>& edit);
+// Straight time over `range` in every groove of `grooves`: sections there go, one partly inside keeps its whole cycles
+// outside it. One step.
+EditResult clearGrooveRange(const Project& p, std::span<const GrooveId> grooves, TickRange range, std::string label = "Remove Groove");
+// The static value of an automatable groove parameter (GrooveHardness / Swing / Mode) in `g`.
+double grooveParamValue(const Groove& g, ParamKind kind) noexcept;
+// The envelope of one groove parameter over `range` in every groove of `grooves`: its lane's points in [range.start,
+// range.end) become `points` (sorted by tick; ids ignored; clamped into the range and the parameter's). A lane that does not
+// exist is made (on the first track that plays the groove), and the groove's sections outside the range hold their own
+// value in it, so drawing here changes nothing there. `points` empty: the range plays its sections' value again; a lane
+// that then only repeats them is removed. One step.
+EditResult setGrooveAutomation(const Project& p, IdSource& ids, std::span<const GrooveId> grooves, ParamKind kind, GrooveLayer layer,
+                               TickRange range, std::span<const Breakpoint> points, std::string label = "Draw Groove Automation");
+// `e` (an edit that gives the sections in `range` the groove `g` in `layer`), with the lanes of `grooves` kept in step:
+// where a lane is flat over the range, it takes g's value there (a fader set in one place would otherwise be overridden by a
+// curve drawn in another). A curve drawn in the range stays.
+void holdGrooveAutomation(const Project& p, IdSource& ids, std::span<const GrooveId> grooves, GrooveLayer layer, TickRange range,
+                          const Groove& g, Edit& e);
 
 }  // namespace pq::doc::ops

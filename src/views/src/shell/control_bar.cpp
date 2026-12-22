@@ -621,17 +621,13 @@ ControlBar::ControlBar(ViewContext& ctx) : Widget("control-bar"), ctx_(ctx) {
     midiMap_->onToggle = [this](bool on) { ctx_.setMidiMapMode(on); };
     gap(sp, 4);
   }
-  // GL.5 (docs/plans/BR14.md D2): the Master groove's switch, beside the tuning chip. The Master starts off (straight);
-  // on, every track that inherits it plays its sections.
-  masterGroove_ = &sized(add<Toggle>("master-groove", "Groove", ToggleStyle::Accent, false), 52, 17);
-  masterGroove_->setFocusable(false);
-  masterGroove_->setInfo("Master Groove", "Switches the Master groove on or off. Every track plays the Master groove unless it "
-                                          "(or its group) picks another named groove or Off, on its groove chip. Off plays "
-                                          "straight and keeps the Master's sections and settings. One undo step.");
-  masterGroove_->onToggle = [this](bool on) {
-    const doc::ops::EditResult e = doc::ops::setGrooveEnabled(*ctx_.doc(), ctx_.doc()->masterGroove, on);
-    if (e && !e->empty()) (void)ctx_.store().dispatch(e->command);
-    refreshDocument();
+  // GU2.1: the groove window on the arrangement's selection.
+  auto& grooveButton = sized(add<Button>("groove", "Groove"), 52, 17);
+  grooveButton.setFocusable(false);
+  grooveButton.setInfo("Groove", "Shapes when the selection plays (swing, uneven patterns): highlight bars on one or more tracks, "
+                                 "or a clip, then press this or G. It affects only those tracks and bars.");
+  grooveButton.onClick = [this] {
+    if (const ActionIndex a = ctx_.actions().find("arrangement.openGroove"); a != kNoAction) (void)ctx_.actions().invoke(a);
   };
   gap(*this, 4);
   // Right: the selected track's tuning (tunings are first-class: a chip like the header's), the CPU meter and the grid.
@@ -768,8 +764,6 @@ ControlBar::~ControlBar() = default;
 void ControlBar::refreshDocument() {
   const doc::Project& p = *ctx_.doc();
   if (const doc::TrackId t = ctx_.selectedTrack(); t.valid() && !doc::findTrackPtr(p, t)) refreshTuningChip();  // deleted
-  if (const doc::GrooveSlot* m = doc::masterGrooveOf(p); m != nullptr && masterGroove_->on() != m->enabled)  // GL.5
-    masterGroove_->setOn(m->enabled);
   if (lockEnvelopes_->on() != p.lockEnvelopes) lockEnvelopes_->setOn(p.lockEnvelopes);  // LK.1 (undo, a load)
   const bool timelineChanged = p.timeline.get() != timeline_;
   if (timelineChanged) {

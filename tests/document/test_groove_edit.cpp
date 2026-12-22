@@ -14,6 +14,7 @@
 #include "edit_helpers.h"
 #include "pq/document/edit_notes.h"
 #include "pq/document/edit_tracks.h"
+#include "pq/document/region_groove.h"
 #include "pq/document/serialize.h"
 
 using namespace pq;
@@ -312,4 +313,115 @@ TEST_CASE("GR.2 / GL.5 files: grooves and assignments round-trip; bad ones are r
     CHECK(*ms == defaultMasterGroove());
     CHECK(*r->project == plain.doc());
   }
+}
+
+TEST_CASE("GU2.1 splitGrooves: a selection gets grooves no other track plays; what it edits never moves an unselected track") {
+  Fixture f;
+  GrooveSection sec;
+  sec.range = {0, 4 * P};
+  sec.groove = beatOf(swing8());
+  // Two tracks on the disabled Master: one new groove for both, the others stay.
+  const std::vector<TrackId> two{f.lead, f.bass};
+  auto s = ops::splitGrooves(f.doc(), f.store.ids(), two);
+  REQUIRE(s.ok());
+  REQUIRE(s->grooves.size() == 1);
+  CHECK_FALSE(s->commands.empty());
+  const size_t h0 = f.store.history().cursor();
+  must(f.store, ops::withGrooveSplit(f.store.current(), *s, [&](const Project& p) { return ops::addGrooveSection(p, s->grooves[0], sec); }));
+  CHECK(f.store.history().cursor() == h0 + 1);  // one undo step
+  CHECK(trackGroove(f.doc(), f.lead)->id == s->grooves[0]);
+  CHECK(trackGroove(f.doc(), f.bass)->id == s->grooves[0]);
+  CHECK(trackGroove(f.doc(), f.lead)->sections.size() == 1);
+  CHECK(trackGroove(f.doc(), f.drums)->id == f.doc().masterGroove);
+  CHECK(masterGrooveOf(f.doc())->sections.empty());
+  CHECK_FALSE(masterGrooveOf(f.doc())->enabled);
+  // Both selected again: the groove is theirs alone, nothing to split.
+  auto again = ops::splitGrooves(f.doc(), f.store.ids(), two);
+  REQUIRE(again.ok());
+  CHECK(again->commands.empty());
+  CHECK(again->grooves == s->grooves);
+  // One of them alone: its own copy, sections included; the other keeps what it plays.
+  auto one = ops::splitGrooves(f.doc(), f.store.ids(), std::vector<TrackId>{f.bass});
+  REQUIRE(one.ok());
+  REQUIRE(one->grooves.size() == 1);
+  CHECK(one->grooves[0] != s->grooves[0]);
+  must(f.store, ops::withGrooveSplit(f.store.current(), *one, [&](const Project& p) { return ops::clearGrooveRange(p, one->grooves, {0, 2 * P}); }));
+  CHECK(rangesOf(f.doc(), one->grooves[0]) == std::vector<TickRange>{{2 * P, 4 * P}});
+  CHECK(rangesOf(f.doc(), s->grooves[0]) == std::vector<TickRange>{{0, 4 * P}});
+  CHECK(trackGroove(f.doc(), f.bass)->id == one->grooves[0]);
+  // One undo takes the copy and the edit back.
+  REQUIRE(f.store.undo());
+  CHECK(trackGroove(f.doc(), f.bass)->id == s->grooves[0]);
+}
+
+TEST_CASE("GU2.1 splitGrooves: a track that is Off gets a groove; an enabled Master is copied, not edited") {
+  Fixture f;
+  must(f.store, ops::assignGroove(f.doc(), std::vector<TrackId>{f.lead}, GrooveAssignment::off()));
+  auto off = ops::splitGrooves(f.doc(), f.store.ids(), std::vector<TrackId>{f.lead});
+  REQUIRE(off.ok());
+  REQUIRE(off->grooves.size() == 1);
+  GrooveSection sec;
+  sec.range = {0, 4 * P};
+  sec.groove = beatOf(swing8());
+  must(f.store, ops::addGrooveSection(f.doc(), f.doc().masterGroove, sec));
+  must(f.store, ops::setGrooveEnabled(f.doc(), f.doc().masterGroove, true));
+  auto s = ops::splitGrooves(f.doc(), f.store.ids(), std::vector<TrackId>{f.bass});
+  REQUIRE(s.ok());
+  REQUIRE(s->grooves.size() == 1);
+  CHECK(s->grooves[0] != f.doc().masterGroove);
+  must(f.store, ops::withGrooveSplit(f.store.current(), *s, [&](const Project& p) { return ops::clearGrooveRange(p, s->grooves, {0, P}); }));
+  CHECK(rangesOf(f.doc(), s->grooves[0]) == std::vector<TickRange>{{P, 4 * P}});  // the copy had the Master's section
+  CHECK(rangesOf(f.doc(), f.doc().masterGroove) == std::vector<TickRange>{{0, 4 * P}});
+}
+
+TEST_CASE("GU2.1 clearGrooveRange: cuts the range out of every groove, keeps both sides; a straight range is no edit") {
+  Fixture f;
+  const GrooveId a = added(f);
+  GrooveSection sec;
+  sec.range = {0, 8 * P};
+  sec.groove = beatOf(swing8());
+  must(f.store, ops::addGrooveSection(f.doc(), a, sec));
+  const std::vector<GrooveId> self{a};
+  must(f.store, ops::clearGrooveRange(f.doc(), self, {2 * P, 4 * P}));
+  CHECK(rangesOf(f.doc(), a) == std::vector<TickRange>{{0, 2 * P}, {4 * P, 8 * P}});
+  auto none = ops::clearGrooveRange(f.doc(), self, {2 * P, 4 * P});
+  CHECK((!none.ok() || none->empty()));
+}
+
+TEST_CASE("GU2.1 setGrooveAutomation: draws over one range only; the groove's other sections hold their value; a fader there still works; emptied = gone") {
+  Fixture f;
+  const GrooveId a = added(f);
+  must(f.store, ops::assignGroove(f.doc(), std::vector<TrackId>{f.lead}, GrooveAssignment::mainGroove(a)));
+  GrooveSection one, two;
+  one.range = {0, 4 * P};
+  one.groove = beatOf(grooveSwing(grooveDivide(P, 2), 0.2));
+  two.range = {8 * P, 12 * P};
+  two.groove = beatOf(grooveSwing(grooveDivide(P, 2), 0.3));
+  must(f.store, ops::addGrooveSection(f.doc(), a, one));
+  must(f.store, ops::addGrooveSection(f.doc(), a, two));
+  const std::vector<GrooveId> self{a};
+  std::vector<Breakpoint> pts(2);
+  pts[0].tick = 0;
+  pts[0].value = 0.0f;
+  pts[1].tick = 3 * P;
+  pts[1].value = 0.3f;
+  must(f.store, ops::setGrooveAutomation(f.doc(), f.store.ids(), self, ParamKind::GrooveSwing, GrooveLayer::Beat, {0, 4 * P}, pts));
+  auto swingAt = [&](const GrooveSection& s, Ticks t) { return static_cast<double>(grooveLayersAt(s.groove, grooveLanes(f.doc(), a), t).beat.swing); };
+  auto sec = [&](size_t i) { return findGroove(f.doc(), a)->sections.at(i); };
+  REQUIRE(grooveLanes(f.doc(), a).size() == 1);
+  CHECK(swingAt(sec(0), 0) == doctest::Approx(0.0));
+  CHECK(swingAt(sec(0), 2 * P) == doctest::Approx(0.2));
+  for (Ticks t = 8 * P; t < 12 * P; t += P) CHECK(swingAt(sec(1), t) == doctest::Approx(0.3));
+  // Another value set on the second section: heard there (the lane is flat there), the drawn curve stays.
+  const Groove louder = grooveSwing(grooveDivide(P, 2), 0.45);
+  auto e = ops::setGrooveLayer(f.doc(), self, sec(1), GrooveLayer::Beat, louder, "Swing");
+  REQUIRE(e.ok());
+  ops::holdGrooveAutomation(f.doc(), f.store.ids(), self, GrooveLayer::Beat, {8 * P, 12 * P}, louder, *e);
+  must(f.store, e);
+  CHECK(swingAt(sec(1), 8 * P) == doctest::Approx(0.45));
+  CHECK(swingAt(sec(1), 11 * P) == doctest::Approx(0.45));
+  CHECK(swingAt(sec(0), 3 * P) == doctest::Approx(0.3));
+  // No points: the range plays its own value again and the lane goes.
+  must(f.store, ops::setGrooveAutomation(f.doc(), f.store.ids(), self, ParamKind::GrooveSwing, GrooveLayer::Beat, {0, 4 * P}, {}));
+  CHECK(grooveLanes(f.doc(), a).empty());
 }

@@ -560,8 +560,8 @@ TEST_CASE("GL.4: one edited layer per track: the strip's Bar | Beat switch switc
   u.d.tree().layoutNow();
   u.d.step();
   CHECK(gs.layer() == doc::GrooveLayer::Beat);
-  const std::string hdr = std::string(kArr) + "/groove-header/";
-  u.d.click(midOf(u.d.rect(hdr + "layer-bar")));  // the strip's switch (real dispatch)
+  const std::string win = "overlay/groove-window/spans/";
+  u.d.click(midOf(u.d.rect(win + "span-1")));  // the window's Bar (real dispatch)
   u.d.step();
   CHECK(gs.layer() == doc::GrooveLayer::Bar);
   CHECK(u.ctx.grooveLayer(u.grooveOf("Keys")) == doc::GrooveLayer::Bar);
@@ -584,7 +584,7 @@ TEST_CASE("GL.4: one edited layer per track: the strip's Bar | Beat switch switc
   CHECK(beat->on());
   CHECK(c.word() == "4 steps");
   CHECK(gs.layer() == doc::GrooveLayer::Beat);
-  auto* stripBeat = dynamic_cast<Toggle*>(u.d.find(hdr + "layer-beat"));
+  auto* stripBeat = dynamic_cast<Toggle*>(u.d.find(win + "span-0"));
   REQUIRE(stripBeat != nullptr);
   CHECK(stripBeat->on());
   CHECK(gs.spanLabel() == "8 \xC3\x97 4 over 1 bar");  // GL.6: the section's meter with the beat layer's default
@@ -820,14 +820,6 @@ TEST_CASE("GL.5 groove block: its chip row names the groove and its users; its O
   CHECK(u.history() == h0 + 1);
   CHECK(doc::masterGrooveOf(*u.ctx.doc())->enabled);
   CHECK(on->on());
-  // The control bar's Master switch follows (and switches it back).
-  auto* bar = dynamic_cast<Toggle*>(u.d.find("main/control-bar/master-groove"));
-  REQUIRE(bar != nullptr);
-  CHECK(bar->on());
-  u.d.click(midOf(bar->rect()));
-  u.d.step();
-  CHECK_FALSE(doc::masterGrooveOf(*u.ctx.doc())->enabled);
-  CHECK_FALSE(on->on());
 }
 
 TEST_CASE("groove automation (GL.7): right-click Hardness on the circle's controls → Show Automation; a click on the lane creates it") {

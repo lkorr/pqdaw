@@ -570,6 +570,9 @@ bool LaneCanvas::onPointer(const PointerEvent& e) {
     if (!handled && e.type == PointerType::Down) view_.comper().clearSelection();
     // GR.14: groove mode: the rows' bodies are the groove overlay's (nodes, sections, the range that opens the strip).
     if (!handled) handled = view_.grooveOverlay().pointer(e);
+    // GU2.1: a groove's label opens the groove window on it.
+    if (!handled && e.type == PointerType::Down && e.button == PointerButton::Left && (e.mods & mod::kChordMask) == mod::kNone)
+      if (const GrooveStrip::Mark* m = view_.grooveStrip().markAt(e.pos)) handled = view_.grooveStrip().openMark(GrooveStrip::Mark(*m));
     // T3.15: automation lanes and, in automation mode, the envelopes over the rows take their presses first.
     if (!handled) handled = view_.automation().pointer(e);
     if (!handled) {
@@ -611,6 +614,7 @@ void LaneCanvas::onHoverChanged(bool hovered) {
   view_.editor().clearHover();
   view_.automation().clearHover();
   view_.grooveOverlay().clearHover();
+  view_.grooveStrip().hoverMark(nullptr);
 }
 
 void LaneCanvas::updateHover() {
@@ -618,6 +622,14 @@ void LaneCanvas::updateHover() {
   Editor& ed = view_.editor();
   GrooveOverlay& go = view_.grooveOverlay();
   if (!pointer_ || au.dragging() || ed.dragging() || view_.comper().dragging() || go.dragging()) return;
+  // GU2.1: a groove's label.
+  const GrooveStrip::Mark* mark = view_.grooveStrip().markAt(*pointer_);
+  view_.grooveStrip().hoverMark(mark);
+  if (mark != nullptr) {
+    ed.clearHover();
+    au.clearHover();
+    return;
+  }
   // GR.14: groove mode: a row's body shows the node a press would grab, no clip part.
   if (view_.grooveMode() && go.hoverAt(*pointer_)) {
     ed.clearHover();
@@ -642,6 +654,7 @@ Cursor LaneCanvas::cursorAt(Vec2 p) const {
   const Editor& ed = view_.editor();
   if (const Cursor c = view_.comper().cursorAt(p); c != Cursor::Inherit && !ed.dragging() && !au.dragging()) return c;  // T6.10
   if (ed.dragging() && !au.dragging()) return ed.cursorAt(p);
+  if (view_.grooveStrip().markAt(p) != nullptr) return Cursor::Pointer;  // GU2.1
   if (view_.grooveMode())  // GR.14
     if (const std::optional<Cursor> c = view_.grooveOverlay().cursorAt(p)) return *c;
   if (const std::optional<Cursor> c = au.cursorAt(p, mods_)) return *c;
@@ -1331,22 +1344,8 @@ void LaneCanvas::paint(PaintContext& ctx) {
       if (!it->group)
         paintRecording(lp, *it, static_cast<float>(r.y + it->y) + 1.0f, static_cast<float>(r.y + it->y + it->h) - 2.0f);
 
-  // GR.8 / GL.5: a section of the groove a track plays (enabled) tints its row over the section's range: a faint wash
-  // and a thin line along the top in the accent colour (the track's own would vanish on its clips). Per visible row its
-  // groove (one lookup) and its sections (a handful).
-  for (auto it = first; it != last; ++it) {
-    const doc::GrooveSlot* g = doc::trackGroove(*view_.shown(), it->id);
-    if (g == nullptr || !g->enabled) continue;
-    for (const doc::GrooveSection& s : g->sections) {
-      const float x0 = std::max(cx0, std::floor(lp.X(static_cast<double>(s.range.start))));
-      const float x1 = std::min(cx1, std::floor(lp.X(static_cast<double>(s.range.end))));
-      if (x1 <= x0) continue;
-      const Rgba col = th.accent.primary;
-      const float y0 = static_cast<float>(r.y + it->y), y1 = static_cast<float>(r.y + it->y + it->h - 1);
-      dl.addRectFilled({x0, y0, x1, y1}, withAlpha(col, 22));
-      dl.addRectFilled({x0, y0, x1, y0 + static_cast<float>(std::max(1, ctx.scale.px(2.0f)))}, withAlpha(col, 200));
-    }
-  }
+  // GU2.1: where a row's track plays a groove: its line and label (one look into a list made per document snapshot).
+  view_.grooveStrip().paintMarks(ctx, r);
   // GR.14: groove mode: every row's groove over its clips (nothing but this branch while it is off).
   if (view_.grooveMode()) view_.grooveOverlay().paint(ctx, r);
   // 3b. Editing (T3.9): the time selection (lighter over the selected rows; the insert marker a line), then the

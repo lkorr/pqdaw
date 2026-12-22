@@ -66,7 +66,7 @@
     {"scope": "arrangement", "keys": "Ctrl+Q", "action": "arrangement.transform", "status": "implemented", "task": "TF.1"},
     {"scope": "arrangement", "keys": "Ctrl+Shift+Q", "action": "arrangement.transformRepeat", "status": "implemented", "task": "TF.1"},
     {"scope": "arrangement", "keys": "A", "action": "arrangement.toggleAutomationMode", "status": "implemented", "task": "T3.15"},
-    {"scope": "arrangement", "keys": "G", "action": "arrangement.toggleGrooveMode", "status": "implemented", "task": "GR.14"},
+    {"scope": "arrangement", "keys": "G", "action": "arrangement.openGroove", "status": "implemented", "task": "GU2.1"},
     {"scope": "arrangement", "keys": "Ctrl+A", "action": "arrangement.selectAll", "status": "implemented", "task": "T3.9"},
     {"scope": "arrangement", "keys": "Ctrl+C", "action": "arrangement.copy", "status": "implemented", "task": "T3.9"},
     {"scope": "arrangement", "keys": "Ctrl+X", "action": "arrangement.cut", "status": "implemented", "task": "T3.9"},

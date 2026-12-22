@@ -288,6 +288,7 @@ LaneHeaderWidget::LaneHeaderWidget(RollState& s) : Widget("lane-header"), s_(s) 
       s_.focusNotes();
     };
     modes_[i] = &t;
+    if (static_cast<LaneMode>(i) == LaneMode::Groove) t.setVisible(false);  // GU2.1: grooves are shaped in the groove window
   }
   // Groove mode: the groove's controls.
   grooveRows_ = &add<Widget>("groove");

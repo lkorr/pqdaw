@@ -1396,3 +1396,6 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [ ] **BR22.H 👁 Make a song in the live app through the UI only; fix the visual bugs and friction found, measure CPU / memory at each step** (user, 2026-12-22)
 - [ ] **BR22.I Read the machine code of the JIT and the kernels in the main situations (voices, lanes, oversampling, feedback, modulation, silence) and remove wasted operations and memory; audible change none** (user, 2026-12-22)
 - [ ] **BR22.J Test time: duration per case, shard pq_tests_app, tag heavy cases slow; a list of proposed deletions for the user (delete none without a yes)** (user, 2026-12-22)
+
+## GU2 · Groove window (plan docs/plans/GU2.md)
+- [x] **GU2.1 👁 Highlight a section, press Groove: a window with the curve, the circle, the controls and an over-time curve; per-track copies; coloured marks on the rows / ruler; the strip, the header chip and the Master switch go**

@@ -73,6 +73,7 @@
 #include "pq/document/racks.h"
 #include "pq/document/main_path.h"
 #include "shell/shell_widgets.h"
+#include "arrangement/groove_strip.h"
 
 namespace pq::views {
 
@@ -192,10 +193,8 @@ Status sceneTrackGroove(ViewContext& ctx, doc::TrackId track, doc::GrooveSection
 }
 
 // GR.14: grooves in the arrangement (the eighth grid; a section on Piano, bars 9-12, a bar-long groove).
-// `arrangement-groove`: the Master groove switched on (GL.5: Drums and Bass inherit it), a time selection (bars 2-5)
-// over Drums + Bass, its Groove chip clicked (the strip under the ruler on a draft of the Master, groove mode on), then
-// the first node dragged on Drums's ROW to the triplet (the first warp stores the section in the Master: every track
-// that inherits it): the strip, its target rows highlighted, the other rows dimmed, the rows' overlays.
+// `arrangement-groove`: the groove window on Drums + Bass, bars 2-5 (opened by the ruler's chip): their shared groove a
+// swung beat, its line and label on both rows, the other rows dimmed; Piano's own bar pattern further on.
 // `arrangement-groove-mode`: groove mode alone (G), the strip closed: sections on Drums (bars 2-5, a triplet swing),
 // Bass (bars 3-7, pushed 16ths under a 3L 5s bar layer: GL.4, its row draws the composed warp that plays, without the
 // edited layer's nodes) and Piano; every other row its flat straight line.
@@ -245,10 +244,6 @@ Status setupGrooveScene(Shell& shell, bool strip) {
     tree.layoutNow();
     return Ok{};
   }
-  {  // GL.5: the Master switched on (as the control bar's switch does)
-    auto e = doc::ops::setGrooveEnabled(*ctx.doc(), ctx.doc()->masterGroove, true);
-    if (!e || !ctx.store().dispatch(e->command)) return Error{ErrorCode::Unknown, "arrangement-groove: the Master on", {}};
-  }
   ArrangementView::Selection s;
   s.tracks = {drums, bass};
   s.time = TickRange{bar, 5 * bar};
@@ -259,20 +254,10 @@ Status setupGrooveScene(Shell& shell, bool strip) {
   if (!(chip.x1 > chip.x0)) return Error{ErrorCode::Unknown, "arrangement-groove: no Groove chip", {}};
   const ui::Vec2 at{0.5f * (chip.x0 + chip.x1), 0.5f * (chip.y0 + chip.y1)};
   for (const ui::PointerType t : {ui::PointerType::Move, ui::PointerType::Down, ui::PointerType::Up}) pointer(t, at);
-  if (!a->grooveStripOpen() || !a->grooveMode()) return Error{ErrorCode::Unknown, "arrangement-groove: the chip opened no strip", {}};
+  if (!a->grooveStripOpen()) return Error{ErrorCode::Unknown, "arrangement-groove: the chip opened no strip", {}};
   tree.layoutNow();
-  // The first warp, on Drums's row: the off-beat node of the cycle at bar 2 to 2/3 of the beat.
-  const ui::Vec2 n = a->grooveRowNodePos(drums, bar, 0);
-  if (n.x == 0.0f && n.y == 0.0f) return Error{ErrorCode::Unknown, "arrangement-groove: no node on the row", {}};
-  const ui::Vec2 to{a->xOfTick(static_cast<double>(bar) + 2.0 * static_cast<double>(kPpq) / 3.0) + 1.0f, n.y};
-  pointer(ui::PointerType::Move, n);
-  pointer(ui::PointerType::Down, n);
-  for (int i = 1; i <= 4; ++i) pointer(ui::PointerType::Move, {n.x + (to.x - n.x) * static_cast<float>(i) / 4.0f, n.y});
-  pointer(ui::PointerType::Up, to);
-  size_t stored = 0;
-  for (const doc::GrooveSection& r : doc::masterGrooveOf(*ctx.doc())->sections)
-    if (r.range.start == bar && r.groove.beat.divisions == 2 && !doc::grooveIsStraight(r.groove.beat)) ++stored;
-  if (stored != 1) return Error{ErrorCode::Unknown, "arrangement-groove: the row drag stored no section", {}};
+  if (!a->grooveStrip().setGroove(doc::grooveSwing(a->grooveStrip().shown(), 0.3), "Groove Swing"))
+    return Error{ErrorCode::Unknown, "arrangement-groove: the swing was not stored", {}};
   tree.layoutNow();
   return Ok{};
 }

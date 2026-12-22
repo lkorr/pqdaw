@@ -6,6 +6,7 @@
 
 #include "../common/drag.h"
 #include "groove_strip.h"
+#include "groove_window.h"
 #include "internal.h"
 #include "lane_paint.h"
 #include "pq/document/edit_tracks.h"
@@ -47,7 +48,7 @@ constexpr std::string_view kActionIds[] = {
     // T3.15
     "arrangement.toggleAutomationMode",
     // GR.14
-    "arrangement.toggleGrooveMode"};
+    "arrangement.toggleGrooveMode", "arrangement.openGroove"};
 
 // TF.1: the note clip a ref names (nullptr: none, or an audio clip).
 const doc::NoteClip* noteClipOf(const doc::Project& p, const doc::ClipRef& r) {
@@ -97,11 +98,8 @@ ArrangementView::ArrangementView(ViewContext& ctx)
   overviewCorner_ = &add<arrangement::Corner>();
   ruler_ = &add<arrangement::Ruler>(*this);
   rulerCorner_ = &add<arrangement::Corner>();
-  groove_ = std::make_unique<arrangement::GrooveStrip>(*this);  // GR.8 / GR.14: under the ruler
+  groove_ = std::make_unique<arrangement::GrooveStrip>(*this);  // GU2.1: grooves applied to the selection
   grooveOverlay_ = std::make_unique<arrangement::GrooveOverlay>(*this, *groove_);  // GR.14: groove mode on the rows
-  grooveLane_ = &add<arrangement::GrooveLane>(*this, *groove_);
-  grooveHeader_ = &add<arrangement::GrooveHeader>(*groove_);
-  groove_->attach(*grooveLane_, *grooveHeader_);
   scroll_ = &add<ScrollView>("tracks", false, true);
   stack_ = &scroll_->add<arrangement::TrackStack>(*this);
   lanes_ = &stack_->add<arrangement::LaneCanvas>(*this);
@@ -276,7 +274,9 @@ void ArrangementView::registerActions() {
   edit("arrangement.markerEnd", [ed] { ed->markerTo(true); }, {});
   // T3.15: A toggles automation mode (Live).
   edit("arrangement.toggleAutomationMode", [au] { au->setMode(!au->mode()); }, {});
-  // GR.14: G toggles groove mode (each row's groove over its clips; off closes the groove strip).
+  // GU2.1: G opens the groove window on the selection (again: closes it).
+  edit("arrangement.openGroove", [this] { groove_->toggle(); }, {});
+  // GR.14: the grooves' curves over the rows (View menu).
   edit("arrangement.toggleGrooveMode", [this] { setGrooveMode(!grooveMode()); }, {});
 }
 
@@ -426,28 +426,19 @@ bool ArrangementView::dismissClipPopup() { return editor_->dismissClipPopup(); }
 void ArrangementView::syncClipPopup() { editor_->syncClipPopup(); }
 // GR.8: the groove strip (src/arrangement/groove_strip.h).
 bool ArrangementView::grooveStripOpen() const noexcept { return groove_->open(); }
-Widget& ArrangementView::grooveLaneWidget() const noexcept { return *grooveLane_; }
-Widget& ArrangementView::grooveHeaderWidget() const noexcept { return *grooveHeader_; }
-
 bool ArrangementView::grooveMode() const noexcept { return groove_->mode(); }
 void ArrangementView::setGrooveMode(bool on) { groove_->setMode(on); }
 Vec2 ArrangementView::grooveRowNodePos(doc::TrackId track, Ticks cycleStart, int node) const {
   return grooveOverlay_->nodePos(track, cycleStart, node);
 }
 Rect ArrangementView::grooveChipRect() const { return ruler_->grooveChipRect(); }
-Rect ArrangementView::grooveBracketRect(doc::TrackId target, Ticks start) const {
-  const doc::GrooveSlot* g = doc::trackGroove(*shown(), target);  // GL.5: the groove the track uses
-  if (g == nullptr) return {};
-  for (const doc::GrooveSection& r : g->sections)
-    if (r.range.start == start) return groove_->inRuler(g->id, r) ? ruler_->grooveBracketRect(r) : Rect{};
+Rect ArrangementView::grooveBracketRect(Ticks start) const {
+  for (const arrangement::GrooveStrip::Mark& m : groove_->rulerMarks())
+    if (m.range.start == start) return ruler_->grooveBracketRect(m.range);
   return {};
 }
-Vec2 ArrangementView::grooveNodePos(Ticks cycleStart, int node) const {
-  if (!groove_->region()) return {};
-  groove_->syncEditor(tree() ? tree()->scale() : 1.0f);
-  const groove::GrooveEditor& ed = groove_->editor;
-  if (node < 0 || static_cast<size_t>(node) >= ed.nodes().size() || ed.groove().period <= 0) return {};
-  return {ed.nodeX(cycleStart, node), ed.phaseY(ed.nodePhase(node), grooveLane_->rect())};
+Vec2 ArrangementView::grooveNodePos(Ticks cycle, int node) const {
+  return groove_->window() != nullptr ? groove_->window()->curve().nodePos(cycle, node) : Vec2{};
 }
 
 bool ArrangementView::rulerEditing() const noexcept { return ruler_ != nullptr && ruler_->editing(); }
@@ -523,7 +514,7 @@ bool ArrangementView::onKey(const KeyEvent& e) {
     editor_->dragStateChanged();  // SX.6: the clip popup comes back
     return true;
   }
-  if (e.down && e.key == key::kEscape && groove_->escape()) return true;  // GR.8: no drag: the strip closes (then Esc deselects)
+  if (e.down && e.key == key::kEscape && groove_->escape()) return true;  // GU2.1: the groove window closes (then Esc deselects)
   return false;
 }
 
@@ -1059,14 +1050,7 @@ void ArrangementView::arrange(LayoutPass& pass) {
     pass.place(*reenable_, {r.x + lanesW + div + m, r.y + ovH + m, std::min(s.px(150.0f), std::max(0, r.w - lanesW - div - 2 * m)),
                             std::min(s.px(16.0f), std::max(0, ruH - 2 * m))});
   }
-  // GR.8 / GR.14: the groove strip under the ruler while open (its editor over the lanes' columns, its chips in the
-  // header column).
-  const int32_t grH = groove_->open() ? std::min(std::max(0, r.h - ovH - ruH), s.px(arrangement::kGrooveStripHeight)) : 0;
-  if (grH > 0) {
-    pass.place(*grooveLane_, {r.x, r.y + ovH + ruH, lanesW, grH});
-    pass.place(*grooveHeader_, {r.x + lanesW, r.y + ovH + ruH, r.w - lanesW, grH});
-  }
-  const int32_t topH = ruH + grH;
+  const int32_t topH = ruH;
   const int32_t bodyY = r.y + ovH + topH;
   const int32_t trH = std::min(std::max(0, r.h - ovH - topH), s.px(am::kTimeRulerHeight));
   const int32_t bodyH = std::max(0, r.h - ovH - topH - trH);
@@ -1214,9 +1198,6 @@ void ArrangementView::markAxisDirty() {
   ruler_->markDirty();
   timeRuler_->markDirty();
   lanes_->markDirty();
-  // BR.AD: the groove strip draws on the same axis (its editor re-reads it on paint); its header shows the section.
-  if (grooveLane_->visible()) grooveLane_->markDirty();
-  if (grooveHeader_->visible()) grooveHeader_->markDirty();
   if (bottom_->childCount()) bottom_->child(0).markDirty();
 }
 

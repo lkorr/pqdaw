@@ -174,7 +174,6 @@ public:
   // The mixer view's input / output / tuning rows this strip fills (M6 review L21: the rest stay empty).
   int32_t ioRowCount() const noexcept;
   ui::Control* tuningChip() const noexcept { return chip_; }
-  ui::Control* grooveChip() const noexcept { return groove_; }  // GL.5: the header's groove chip (null: a mixer strip)
   ui::Meter* meter() const noexcept { return meter_; }
   const std::string& title() const noexcept { return title_; }
   // RT.4 (header layout): hides the name column's input line (an audio track's Audio From and channel) while the
@@ -229,7 +228,6 @@ private:
   ui::Label* latency_ = nullptr;
   double latencyShown_ = -1.0;
   ui::Control* chip_ = nullptr;
-  ui::Control* groove_ = nullptr;  // GL.5: header layout only (common/groove_chip.h)
   ui::Meter* meter_ = nullptr;
   uint32_t automated_ = 0;   // T3.15
   uint32_t overridden_ = 0;

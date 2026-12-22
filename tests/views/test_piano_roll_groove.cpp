@@ -38,7 +38,7 @@ struct GrooveRoll : Roll {
   }
   doc::GrooveId grooveOf(doc::TrackId t) const { return doc::trackGroove(*ctx.doc(), t)->id; }
   void showGroove() {
-    d.click(mid(d.rect(path("lane-header/modes/mode-groove"))));
+    view->setLaneMode(roll::LaneMode::Groove);  // GU2.1: no button for it (grooves are shaped in the groove window)
     d.step();
     d.tree().layoutNow();
     REQUIRE(view->laneMode() == roll::LaneMode::Groove);

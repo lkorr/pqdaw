@@ -17,6 +17,7 @@
 
 #include "../common/drag.h"
 #include "../common/region_warp.h"
+#include "groove_strip.h"
 #include "internal.h"
 #include "pq/views/render_edit_port.h"
 #include "pq/document/audio_clip.h"
@@ -435,6 +436,7 @@ void Editor::setSelection(Selection s, bool showInClipView) {
                   [](const doc::ClipRef& a, const doc::ClipRef& b) { return a.clip == b.clip && a.track == b.track; }))
     popupDismissed_ = false;
   syncClipPopup();
+  view_.grooveStrip().selectionChanged();  // GU2.1: an open groove window follows
 }
 
 // [t0, t1] covering the time selection (or insert marker) and every selected clip. False when there is neither.
@@ -1949,6 +1951,7 @@ Menu* Editor::openContextMenu(Vec2 at) {
   items.push_back(action("Consolidate", "arrangement.consolidate", "Ctrl+J"));
   items.push_back(action("Insert MIDI Clip", "arrangement.insertMidiClip", "Ctrl+Shift+M"));
   items.push_back(action("Loop Selection", "arrangement.loopSelection", "Ctrl+L"));
+  items.push_back(action("Groove\xE2\x80\xA6", "arrangement.openGroove", "G"));  // GU2.1
   items.push_back(action("Deactivate / Activate", "arrangement.toggleActive", "0"));
   items.push_back(action("Reverse", "arrangement.reverse", "R"));
   items.push_back(exportMidiItem());  // MF.3

@@ -157,8 +157,6 @@ class ArrangementSurface;
 class Surfaces;
 class GrooveStrip;  // GR.8
 class GrooveOverlay;  // GR.14
-class GrooveLane;
-class GrooveHeader;
 }  // namespace arrangement
 
 // Layout metrics in logical px.
@@ -542,29 +540,23 @@ public:
   // Double-click on a clip: installArrangement sets this to show the detail view and focus the clip view.
   std::function<void()> onOpenClip;
 
-  // ---- grooves (GR.8 / GR.12 / GR.14, src/arrangement/groove_strip.h) ------------------------------------------
-  // Every track has one groove lane; a groove region is a section of one track's lane. GROOVE MODE (G) overlays each
-  // row's groove on its clips like an automation envelope (nodes drag there; a range drag opens the strip on the rows
-  // x range it covers with a draft, stored on the first warp; a click on a section opens the strip on it). The groove
-  // STRIP, the detailed editor, is always under the ruler; while it is open its target rows are highlighted and the
-  // others dimmed. Out of groove mode a time selection's "Groove" chip in the ruler does the range drag's job (and
-  // turns the mode on); no track selected: refused, the reason in the status line. Sections are also brackets in the
-  // ruler (the selected tracks'; a click opens one) and a tint on their track's row.
+  // ---- grooves (GU2.1, src/arrangement/groove_strip.h) --------------------------------------------------------
+  // A groove is applied to the selection (tracks x time range) in the GROOVE WINDOW: G, the control bar's Groove button or
+  // the ruler's chip open it. Where a groove plays, its rows carry a thin coloured line and a label (the ruler, when every
+  // track plays it alike); a click on one opens the window on it. View > Groove Curves on Tracks (GR.14's groove mode)
+  // overlays each row's groove with draggable nodes.
   arrangement::GrooveStrip& grooveStrip() const noexcept { return *groove_; }
   arrangement::GrooveOverlay& grooveOverlay() const noexcept { return *grooveOverlay_; }
-  bool grooveStripOpen() const noexcept;
-  bool grooveMode() const noexcept;
-  void setGrooveMode(bool on);  // off closes the strip; on turns automation mode off
-  // The strip's editor lane and its chips (children of this view, under the ruler).
-  ui::Widget& grooveLaneWidget() const noexcept;
-  ui::Widget& grooveHeaderWidget() const noexcept;
-  // Groove mode: device position of a node of `track`'s section on its ROW, in the cycle starting at cycleStart.
+  bool grooveStripOpen() const noexcept;  // the window is open
+  bool grooveMode() const noexcept;       // the curves on the rows
+  void setGrooveMode(bool on);            // on turns automation mode off
+  // The curves on the rows: device position of a node of `track`'s section, in the cycle starting at cycleStart.
   ui::Vec2 grooveRowNodePos(doc::TrackId track, Ticks cycleStart, int node) const;
-  // Device rects (empty: not shown): the chip, a section's bracket (by track and start).
+  // Device rects (empty: not shown): the ruler's chip, and the ruler's line of the section starting at `start`.
   ui::Rect grooveChipRect() const;
-  ui::Rect grooveBracketRect(doc::TrackId target, Ticks start) const;
-  // Device position of the open region's node (index into its groove's nodes) in the cycle starting at cycleStart.
-  ui::Vec2 grooveNodePos(Ticks cycleStart, int node) const;
+  ui::Rect grooveBracketRect(Ticks start) const;
+  // Device position of a node of the window's curve, in the cycle starting `cycle` ticks into the pattern.
+  ui::Vec2 grooveNodePos(Ticks cycle, int node) const;
 
   // ---- automation (T3.15, pq/views/arrangement/automation.h) ---------------------------------------------------
   ArrangementAutomation& automation() const noexcept { return *automation_; }
@@ -756,8 +748,6 @@ private:
   std::unique_ptr<arrangement::Comper> comper_;        // T6.10
   std::unique_ptr<arrangement::GrooveStrip> groove_;   // GR.8
   std::unique_ptr<arrangement::GrooveOverlay> grooveOverlay_;  // GR.14
-  arrangement::GrooveLane* grooveLane_ = nullptr;
-  arrangement::GrooveHeader* grooveHeader_ = nullptr;
   ui::Widget* vscroll_ = nullptr;
   arrangement::ReenableButton* reenable_ = nullptr;     // T3.15: above the headers, shown while automation is overridden
   arrangement::BottomTracks* bottom_ = nullptr;

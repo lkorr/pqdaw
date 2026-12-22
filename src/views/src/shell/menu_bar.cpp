@@ -321,6 +321,7 @@ std::vector<MenuItem> MenuBar::items(int32_t i) const {
       v.push_back(check(act("Browser", "view.toggleBrowser"), ctx_.browserVisible()));  // T5.10
       v.push_back(check(act("Tunings", "view.toggleTunings"), ctx_.tuningsVisible()));
       v.push_back(act("MOS Wheel", "tuning.openMosWheel"));
+      v.push_back(act("Groove Window", "arrangement.openGroove"));  // GU2.1
       v.push_back(act("Cables: Show / Fade / Hide", "view.cycleCables"));  // T4.7
       v.push_back(MenuItem::sep());
       v.push_back(act("Zoom In", "arrangement.zoomIn"));
@@ -330,7 +331,7 @@ std::vector<MenuItem> MenuBar::items(int32_t i) const {
       v.push_back(MenuItem::sep());
       v.push_back(check(act("Follow", "view.toggleFollow"), ctx_.follow()));
       v.push_back(act("Automation Mode", "arrangement.toggleAutomationMode"));
-      v.push_back(act("Groove Mode", "arrangement.toggleGrooveMode"));  // GR.14
+      v.push_back(act("Groove Curves on Tracks", "arrangement.toggleGrooveMode"));  // GR.14
       break;
     case 4:  // Options
       v.push_back(act("Narrow Grid", "grid.narrow"));
