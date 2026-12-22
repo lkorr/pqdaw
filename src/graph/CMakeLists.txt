@@ -31,5 +31,6 @@ pq_add_module(pq_graph
     src/response.cpp
     src/transfer.cpp
     src/latency.cpp
+    src/song_position.cpp  # AF.1
   DEPS pq_core pq_dsp
 )
