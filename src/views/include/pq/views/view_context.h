@@ -133,13 +133,14 @@ inline constexpr uint32_t kModFocus = 1u << 31;      // MD.1: the cables whose d
 inline constexpr uint32_t kMidiMap = 1u << 30;       // VP.9: MIDI Map mode on / off, its picked control, a learn
 }  // namespace view_change
 
-// FZ.3 (docs/plans/RB.md FZ.3): what the views show of a frozen track's render (the playback link's FreezeStatus,
-// pq/app/freeze_service.h, without the app types). None: not frozen, or no freeze source (tests, scenes).
 // BR22.L: a text typed into a field of a face that does not parse yet (a Math module's equation), kept while the focus is
 // elsewhere; `stored` is the document's text it was typed over (the document moved on: the draft is not shown).
 struct TextDraft {
   std::string text, stored;
 };
+
+// FZ.3 (docs/plans/RB.md FZ.3): what the views show of a frozen track's render (the playback link's FreezeStatus,
+// pq/app/freeze_service.h, without the app types). None: not frozen, or no freeze source (tests, scenes).
 struct FreezeView {
   enum class State : uint8_t { None, Rendering, Ready, Failed };
   State state = State::None;
