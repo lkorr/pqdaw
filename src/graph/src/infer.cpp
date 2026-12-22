@@ -1296,7 +1296,7 @@ private:
   // track / sidechain inputs, clip players, sends, voice reducers) always run at the base rate.
   uint16_t flatRegion(const FNode& fn) const {
     if (fn.region == 0) return 0;
-    if (fn.kind == FKind::Atom && kernelMapping(fn.atom).lowering == Lowering::Engine) return 0;
+    if (fn.kind == FKind::Atom && (kernelMapping(fn.atom).lowering == Lowering::Engine || baseRateNode(fn.atom))) return 0;
     if (fn.kind != FKind::Atom && fn.kind != FKind::Const && fn.kind != FKind::Unknown && fn.kind != FKind::Equation)
       return 0;
     return fn.region;
@@ -1311,6 +1311,8 @@ private:
   // a delay line) runs at the region's rate: one inner sample. A loop through a node that must stay at the base rate
   // (an engine node: a voice reducer, a send, a clip player; nothing else can close a loop) is left as it is — the
   // scheduler refuses it and the playback link cuts its closing wire ("Cut wires"). O(nodes + wires), once per infer.
+  // BR22.M: a loop through an atom whose data are made for the engine rate (kernel_map.h engineRateAtom: a sample, the
+  // convolver) runs whole at the base rate instead.
   // OS.1: first, every region with a loop factor (OversampleRegion::loop: a module's automatic factor) that a loop
   // runs through (a node of it in a component of 2+ nodes) runs at min(factor, loop) — the WHOLE region, so a module
   // runs at one rate —; a region capped to 1 is dissolved (its nodes run at the base rate; no converters). The join
@@ -1410,6 +1412,8 @@ private:
           target = r;
       }
       if (target == 0) continue;
+      for (const NodeIndex x : loop)
+        if (p.node(x).kind == NodeKind::Atom && engineRateAtom(p.node(x).atom)) target = 0;
       for (const NodeIndex x : loop) tp.origin[x].region = target;
     }
   }
