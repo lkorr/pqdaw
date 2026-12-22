@@ -65,15 +65,62 @@ struct GrooveMark {
 
 class GrooveWindow;
 
+// GU3: one of the DIFFERENT grooves the selection plays: every stretch of it with the same settings, on whatever tracks
+// and bars. The window shows a row per group; the FOCUSED one is what the curve, the circle and the controls edit.
+struct GrooveGroup {
+  struct Piece {
+    std::vector<doc::GrooveId> targets;  // the tracks' grooves that play it over `range`
+    TickRange range;
+    std::vector<doc::TrackId> tracks;  // the selected tracks that play them (their own groove may not be made yet)
+  };
+  doc::GrooveLayers layers;
+  bool warpsAutomation = true;
+  bool straight = false;  // nothing is applied there: the default pattern, stored by the first edit
+  bool varies = false;    // an over-time curve moves it
+  std::vector<Piece> pieces;  // by start; never empty
+  std::vector<doc::TrackId> tracks;
+  std::string label;  // "Swing 48%", "3L 5s", "Straight"
+  ui::Rgba colour;
+};
+
 class GrooveStrip {
 public:
   explicit GrooveStrip(ArrangementView& view);
   ~GrooveStrip();
 
-  // ---- groove mode (GR.14) ----
-  bool mode() const noexcept { return mode_; }
-  // On turns automation mode off. The status line says what the mode does.
-  void setMode(bool on);
+  // ---- groove mode (GR.14; GU3) ----
+  // The rows show their grooves as lines (GrooveOverlay): while the window is open, or always (View > Keep Groove Lines
+  // Visible). It and automation mode exclude each other; closing the window brings automation mode back if it was on.
+  bool mode() const noexcept { return kept_ || open(); }
+  bool kept() const noexcept { return kept_; }
+  void keep(bool on);
+  void leaveMode();  // automation mode takes the rows: the window closes, the lines go
+
+  // ---- the groups (GU3) ----
+  std::span<const GrooveGroup> groups() const noexcept { return groups_; }
+  size_t focused() const noexcept { return focus_; }
+  void focus(size_t group);
+  // The group playing at `tick` of `track` is focused (false: no group of the window's does).
+  bool focusAt(doc::TrackId track, Ticks tick);
+  // Group `i` as shown (a running gesture's proposal in it), and the layer its controls edit.
+  doc::GrooveLayers layersOf(size_t i) const;
+  doc::GrooveLayer groupLayer(size_t i) const;
+  std::string tracksOf(size_t i) const;  // "Drums, Bass"; past two their numbers: "1, 2, 5"
+  std::string barsOf(size_t i) const;    // "bars 1 – 4"; "bars 1 – 4, 9 – 12"
+  // Every group's swing moved by `percent` from where the gesture began (the straight stretches stay straight); between
+  // beginAllSwing and endGesture.
+  void beginAllSwing();
+  void previewAllSwing(double percent);
+  // The focused groove over the whole selection. One undo step.
+  bool makeSame();
+
+  // ---- copy and paste (GU3): the selection's grooves, a row per track, their over-time curves included ----
+  bool copy();
+  bool cut();
+  bool paste();  // at the selection's start: one copied row onto every selected track, several from the first one down
+  bool clearSelected();  // straight over the whole selection (Delete)
+  bool hasClipboard() const noexcept { return !clip_.rows.empty(); }
+  void dropClipboard() noexcept { clip_ = {}; }  // clips were copied since
 
   // ---- the regions edited ----
   // The window is open.
@@ -82,7 +129,7 @@ public:
   // The set's target GROOVES and their shared start; target() is the first (the set's template).
   std::span<const doc::GrooveId> targets() const noexcept { return targets_; }
   doc::GrooveId target() const noexcept { return targets_.empty() ? doc::GrooveId{} : targets_.front(); }
-  bool isTargetGroove(doc::GrooveId g) const noexcept;
+  bool isTargetGroove(doc::GrooveId g) const noexcept;  // of the focused group
   // GU2.1: the tracks edited, and the time range asked for (the section snaps it to whole periods).
   std::span<const doc::TrackId> tracks() const noexcept { return tracks_; }
   TickRange range() const noexcept { return want_; }
@@ -126,10 +173,6 @@ public:
   bool showAutomation(doc::ParamKind k);
   std::optional<doc::ParamRef> paramRef(doc::ParamKind k) const;  // MM.1: the edited layer's param `k` (MIDI mapping)
   ViewContext& viewContext() const noexcept;
-  // The rows are dimmed / highlighted (open), and whether row `i` of `rows` is not one of the targets.
-  bool dimming() const noexcept;
-  bool dimsRow(std::span<const ArrangementRow> rows, size_t i) const noexcept;
-  bool dimsTrack(doc::TrackId id) const noexcept;  // a bottom row (return / master): not a target
   using Period = groove::Period;
   // From the signature at `at` (the region's start).
   Ticks periodTicks(Period p, Ticks at) const noexcept;
@@ -203,6 +246,12 @@ public:
   // The ruler's marks: what more than half of the MIDI and audio tracks play alike. Track `t`'s row (sorted by start): only
   // where it differs from them, a "Straight" stretch included. Cached per document snapshot.
   std::span<const Mark> rowMarks(doc::TrackId t) const;
+  // What the row shows: rowMarks, or in groove mode every section.
+  std::span<const Mark> shownMarks(doc::TrackId t) const;
+  // GU3: the colour of a groove: the same settings the same colour, wherever they play; two different ones two colours
+  // (while the palette lasts).
+  ui::Rgba colourOf(const doc::GrooveLayers& l) const;
+  ui::Rgba straightColour() const;
   std::span<const Mark> rulerMarks() const;
   // Opens the window on a mark: its groove's tracks x its range become the selection.
   bool openMark(const Mark& m);
@@ -231,13 +280,40 @@ private:
   doc::ops::EditResult withSplit(const std::function<doc::ops::EditResult(const doc::Project&)>& edit) const;
   void openWindow();
   void syncMarks() const;
+  // GU3: groups_ := what `slots` play in [start_, end) of `p` (see GrooveGroup); the focus on the one holding `keep`.
+  void regroup(const doc::Project& p, std::span<const doc::GrooveId> slots, Ticks start, Ticks end, std::optional<std::pair<doc::GrooveId, Ticks>> keep, size_t fallback);
+  void setFocus(const doc::Project& p, size_t i);
+  void rebuild();  // after an edit: the groups again, the focus kept
+  std::vector<doc::GrooveId> allTargets() const;
+  doc::ops::EditResult allSwingEdit(double percent) const;
+  // `g` in layer `l` of every piece of group `i`.
+  doc::ops::EditResult groupEdit(const doc::Project& p, size_t i, doc::GrooveLayer l, const doc::Groove& g, const std::string& label) const;
+  struct Clipboard {
+    struct Curve {
+      doc::ParamKind kind;
+      doc::GrooveLayer layer;
+      std::vector<doc::Breakpoint> points;  // from the item's start
+    };
+    struct Item {
+      doc::GrooveSection section;  // from the copied range's start
+      std::vector<Curve> curves;
+    };
+    std::vector<std::vector<Item>> rows;
+    Ticks length = 0;
+  };
   // GL.4: the set's layer on opening: the first target follows its section (followGrooveLayer), the others take it.
   void adoptLayer();
 
   ArrangementView& view_;
   GrooveWindow* window_ = nullptr;
   std::shared_ptr<GrooveStrip*> self_;  // the window's way back (null once this is gone)
-  bool mode_ = false;
+  bool kept_ = false;
+  bool automationWas_ = false;  // automation mode was on when the window opened
+  std::vector<GrooveGroup> groups_;
+  size_t focus_ = 0;
+  TickRange span_{};  // the selection from its first beat
+  Clipboard clip_;
+  std::optional<TickRange> lastPaste_;
   mutable doc::Groove virtual_;                      // shown(): an off layer's default
   mutable doc::GrooveLayers layersScratch_;          // shownLayers() during a gesture
   mutable std::vector<Composed> composedCache_;
@@ -251,11 +327,15 @@ private:
   struct Gesture : groove::LayerGesture {
     doc::Snapshot base_doc;  // the document at its begin (the split is done on it at every step)
     std::optional<doc::GrooveSection> draft;  // the draft at its begin (a cancel puts it back)
+    bool all = false;     // GU3: every group's swing, by this much
+    double by = 0.0;
   };
   std::optional<Gesture> gesture_;
   struct Marks {
     doc::Snapshot doc;
     std::vector<std::pair<doc::TrackId, std::vector<Mark>>> rows;
+    std::vector<std::pair<doc::TrackId, std::vector<Mark>>> full;  // every section (groove mode)
+    std::vector<std::pair<uint64_t, ui::Rgba>> colours;            // by the layers' hash
     std::vector<Mark> ruler;
     std::vector<doc::GrooveSection> shared;  // the ruler marks' sections
   };
@@ -322,6 +402,8 @@ private:
     // curve), and on the strip's set while it is open or dragged.
     bool nodes = true;
     bool live = true;  // GL.5: the groove is enabled (a disabled one plays straight: drawn faint)
+    bool idle = false;  // GU3: the focused straight stretch: a dotted line, its points only under the pointer
+    ui::Rgba colour{};
   };
   // The edited layer of a section as drawn and dragged (the strip's shown groove for its set), in shown_.
   const doc::Groove& grooveOf(const Section& s) const;
@@ -355,9 +437,12 @@ private:
     Ticks tick = 0;
     std::vector<doc::TrackId> selected;  // selectionTargets() before it
     std::vector<doc::TrackId> tracks;    // Selection::tracks before it
+    std::optional<TickRange> time;       // Selection::time before it
+    bool range = false;
   };
   std::optional<Press> press_;
   Hover hover_;
+  int32_t hoverRow_ = -1;  // the row under the pointer
 };
 
 }  // namespace pq::views::arrangement

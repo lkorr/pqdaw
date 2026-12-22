@@ -550,8 +550,8 @@ public:
   arrangement::GrooveStrip& grooveStrip() const noexcept { return *groove_; }
   arrangement::GrooveOverlay& grooveOverlay() const noexcept { return *grooveOverlay_; }
   bool grooveStripOpen() const noexcept;  // the window is open
-  bool grooveMode() const noexcept;       // the curves on the rows
-  void setGrooveMode(bool on);            // on turns automation mode off
+  bool grooveMode() const noexcept;       // the groove lines on the rows: the window is open, or they are kept visible
+  void setGrooveMode(bool on);            // keeps them visible without the window; on turns automation mode off
   // The curves on the rows: device position of a node of `track`'s section, in the cycle starting at cycleStart.
   ui::Vec2 grooveRowNodePos(doc::TrackId track, Ticks cycleStart, int node) const;
   // Device rects (empty: not shown): the ruler's chip, and the ruler's line of the section starting at `start`.

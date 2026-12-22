@@ -175,16 +175,27 @@ void ArrangementView::registerActions() {
   auto hasClips = [ed] { return !ed->selection().clips.empty(); };
   auto clipsOrRange = [hasClips, hasRange] { return hasClips() || hasRange(); };
   edit("arrangement.selectAll", [ed] { ed->selectAll(); }, {});
-  edit("arrangement.copy", [ed] { (void)ed->copySelection(); }, clipsOrRange);
-  edit("arrangement.cut", [ed] { (void)ed->cutSelection(); }, clipsOrRange);
-  edit("arrangement.paste", [ed] { (void)ed->paste(); }, [ed] { return ed->hasClipboard(); });
+  // GU3: in groove mode the keys work on the grooves, as on the envelopes in automation mode: copy with the window open
+  // or a time range; cut and Delete with a time range (a clip picked by its title stays a clip); paste what was copied last.
+  auto grooves = [this, hasRange] { return groove_->mode() && hasRange(); };
+  edit("arrangement.copy", [this, ed, grooves] {
+    if (groove_->open() || grooves()) return (void)groove_->copy();
+    if (ed->copySelection()) groove_->dropClipboard();
+  }, [this, clipsOrRange] { return groove_->open() || clipsOrRange(); });
+  edit("arrangement.cut", [this, ed, grooves] {
+    if (grooves()) return (void)groove_->cut();
+    if (ed->cutSelection()) groove_->dropClipboard();
+  }, clipsOrRange);
+  edit("arrangement.paste", [this, ed] { (void)(groove_->hasClipboard() ? groove_->paste() : ed->paste()); },
+       [this, ed] { return groove_->hasClipboard() || ed->hasClipboard(); });
   edit("arrangement.duplicate", [ed] { (void)ed->duplicateSelection(); }, clipsOrRange, {.repeatable = true});  // BR22.A
   // Delete: clips or a range; with only tracks selected (a header click: no time selection) the tracks (T3.10);
   // selected breakpoints first (T3.15: one selection at a time).
   ArrangementAutomation* const au = automation_.get();
   edit("arrangement.delete",
-       [ed, au] {
-         if (!au->selectedPoints().empty()) (void)au->deleteSelected();
+       [this, ed, au, grooves] {
+         if (grooves()) (void)groove_->clearSelected();
+         else if (!au->selectedPoints().empty()) (void)au->deleteSelected();
          else (void)ed->deleteSelection();
        },
        [ed, au, clipsOrRange] {
@@ -276,8 +287,8 @@ void ArrangementView::registerActions() {
   edit("arrangement.toggleAutomationMode", [au] { au->setMode(!au->mode()); }, {});
   // GU2.1: G opens the groove window on the selection (again: closes it).
   edit("arrangement.openGroove", [this] { groove_->toggle(); }, {});
-  // GR.14: the grooves' curves over the rows (View menu).
-  edit("arrangement.toggleGrooveMode", [this] { setGrooveMode(!grooveMode()); }, {});
+  // GU3: the groove lines stay on the rows without the window (View menu).
+  edit("arrangement.toggleGrooveMode", [this] { setGrooveMode(!groove_->kept()); }, {});
 }
 
 // --- editing (T3.9: arrangement::Editor, editing.cpp) ----------------------------------------------------
@@ -427,7 +438,7 @@ void ArrangementView::syncClipPopup() { editor_->syncClipPopup(); }
 // GR.8: the groove strip (src/arrangement/groove_strip.h).
 bool ArrangementView::grooveStripOpen() const noexcept { return groove_->open(); }
 bool ArrangementView::grooveMode() const noexcept { return groove_->mode(); }
-void ArrangementView::setGrooveMode(bool on) { groove_->setMode(on); }
+void ArrangementView::setGrooveMode(bool on) { groove_->keep(on); }
 Vec2 ArrangementView::grooveRowNodePos(doc::TrackId track, Ticks cycleStart, int node) const {
   return grooveOverlay_->nodePos(track, cycleStart, node);
 }

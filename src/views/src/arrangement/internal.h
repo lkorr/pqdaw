@@ -929,7 +929,6 @@ public:
   explicit BottomTracks(ArrangementView& view);
   void arrange(ui::LayoutPass& pass) override;
   void paint(ui::PaintContext& ctx) override;
-  void paintOver(ui::PaintContext& ctx) override;  // GR.14: the open groove strip's targets highlighted, the rest dimmed
 
 private:
   ArrangementView& view_;
@@ -958,7 +957,6 @@ public:
   ui::ISize contentExtent(ui::ISize viewport) const override;
   void arrange(ui::LayoutPass& pass) override;
   void paint(ui::PaintContext& ctx) override;
-  void paintOver(ui::PaintContext& ctx) override;  // GR.14: the open groove strip's targets highlighted, the rest dimmed
 
 private:
   ArrangementView& view_;

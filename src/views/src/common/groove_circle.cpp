@@ -196,6 +196,12 @@ void GrooveCircle::layout() const {
   const float extra = std::max(0.0f, H - kCircleTop - kBottom - 2.0f * r);
   const float cx = W / 2.0f, cy = kCircleTop + r + extra / 2.0f;
   Geometry& g = geo_;
+  if (compact_) {
+    g.centre = {static_cast<float>(R.x) + 0.5f * static_cast<float>(R.w), static_cast<float>(R.y) + 0.5f * static_cast<float>(R.h)};
+    g.outer = std::max(1.0f, 0.5f * static_cast<float>(std::min(R.w, R.h)) - s.exact(5.0f));
+    g.inner = g.outer * kInnerFrac;
+    return;
+  }
   g.centre = {static_cast<float>(R.x) + s.exact(cx), static_cast<float>(R.y) + s.exact(cy)};
   g.outer = s.exact(r);
   g.inner = s.exact(r * kInnerFrac);
@@ -232,19 +238,20 @@ void GrooveCircle::paint(PaintContext& ctx) {
   auto Y = [&](float ly) { return static_cast<float>(R.y) + s.exact(ly); };
   const Vec2 C = geo_.centre;
   dl.pushClip(clip.toRect());
-  dl.addRectFilled(clip.toRect(), T.background);
+  if (!compact_) dl.addRectFilled(clip.toRect(), T.background);
 
   // --- title, word ---
   const doc::Groove& eg = edited();
   const bool mos = present_ && eg.mos.on();
-  tx.centredFit(fStrong, titleText(), C.x, Y(mcc::kTitleY), R.w - s.px(16.0f), T.info);
-  if (present_) {
+  if (!compact_) tx.centredFit(fStrong, titleText(), C.x, Y(mcc::kTitleY), R.w - s.px(16.0f), T.info);
+  if (present_ && !compact_) {
     const int32_t avail = R.w - s.px(24.0f);
     tx.centredFit(fSmall, word(), C.x, Y(mcc::kModeRowY), avail, mos ? T.degreeText : T.dimText);
   }
 
   // --- the rings ---
-  dl.addCircleStroke(C, geo_.outer, T.ring, s.exact(2.5f));
+  if (compact_) dl.addCircleFilled(C, geo_.outer, T.background);
+  dl.addCircleStroke(C, geo_.outer, T.ring, s.exact(compact_ ? 1.5f : 2.5f));
   if (!present_ || (!bar_.on && !beat_.on)) {
     tx.centred(fSmall, "No groove on this track", C.x, C.y - s.exact(8.0f), T.dimText);
     tx.centred(fSmall, "create one below", C.x, C.y + s.exact(10.0f), T.dimText);
@@ -281,7 +288,7 @@ void GrooveCircle::paint(PaintContext& ctx) {
       const Rgba col = fade(r.cls[k] == 0 ? Lc : sc);
       cp::stepSlice(dl, C, rad, a1, a2, col, s, scratch_);
       const double mid = (a1 + a2) / 2.0;
-      if ((a2 - a1) * rad > s.exact(14.0f) && fStrong != kNoFont) {
+      if (!compact_ && (a2 - a1) * rad > s.exact(14.0f) && fStrong != kNoFont) {
         const Vec2 lp = at(mid, rad * 0.72f);
         tx.centred(fStrong, r.cls[k] == 0 ? "L" : "s", lp.x, lp.y, col);
       }
@@ -289,7 +296,7 @@ void GrooveCircle::paint(PaintContext& ctx) {
     if (r.layer == doc::GrooveLayer::Beat && both) dl.addCircleStroke(C, rad, fade(T.ring), s.exact(1.5f));
     // straight divisions: faint ticks outside the rim (where the steps are written); GL.6: a group start (bar ring) or
     // a beat's first sub-beat (nested beat ring) a long, strong tick
-    for (size_t k = 0; k < r.written.size(); ++k) {
+    for (size_t k = 0; !compact_ && k < r.written.size(); ++k) {
       const double w = r.written[k];
       if (k < r.mark.size() && r.mark[k] != 0)
         cp::segment(dl, at(ang(w), rad + s.exact(3.0f)), at(ang(w), rad + s.exact(12.0f)), setAlpha(T.degreeText, 0.9f * dim), s.exact(2.0f));
@@ -316,12 +323,13 @@ void GrooveCircle::paint(PaintContext& ctx) {
         dotCol = cp::lerpHex(dotCol, gc, gl);
       }
       cp::spoke(dl, C, p, setAlpha(fade(k == 0 ? T.tonic : T.spoke), 0.53f), s);
-      cp::dot(dl, p, s.exact((both && r.layer == doc::GrooveLayer::Beat ? mcc::kDotR - 1.0f : mcc::kDotR) + 3.0f * gl), dotCol, T, s);
+      const float dotR = compact_ ? 2.5f : both && r.layer == doc::GrooveLayer::Beat ? mcc::kDotR - 1.0f : mcc::kDotR;
+      cp::dot(dl, p, s.exact(dotR + (compact_ ? 1.0f : 3.0f) * gl), dotCol, T, s);
     }
   };
   if (bar_.on) drawRing(bar_, geo_.outer);
   if (beat_.on) {
-    if (bar_.on) dl.addCircleFilled(C, geo_.inner + s.exact(5.0f), T.background);  // the beat ring on its own ground
+    if (bar_.on) dl.addCircleFilled(C, geo_.inner + s.exact(compact_ ? 2.0f : 5.0f), T.background);  // the beat ring on its own ground
     drawRing(beat_, bar_.on ? geo_.inner : geo_.outer);
   }
 
@@ -335,7 +343,7 @@ void GrooveCircle::paint(PaintContext& ctx) {
     cp::segment(dl, C, tip, setAlpha(T.guide, alpha), s.exact(r->layer == doc::GrooveLayer::Bar || !both ? 2.0f : 1.5f));
     dl.addCircleFilled(tip, s.exact(2.5f), setAlpha(T.guide, alpha));
   }
-  dl.addCircleFilled(C, s.exact(3.0f), T.ring);
+  dl.addCircleFilled(C, s.exact(compact_ ? 1.5f : 3.0f), T.ring);
   dl.popClip();
 }
 

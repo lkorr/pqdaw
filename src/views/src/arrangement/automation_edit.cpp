@@ -11,6 +11,7 @@
 #include <limits>
 
 #include "../common/drag.h"
+#include "groove_strip.h"
 #include "internal.h"
 #include "pq/document/commands.h"
 #include "pq/document/devices.h"
@@ -59,7 +60,7 @@ arrangement::EditSurface& ArrangementAutomation::geo() const noexcept {
 void ArrangementAutomation::setMode(bool on) {
   if (on == mode_) return;
   mode_ = on;
-  if (on) view_.setGrooveMode(false);  // GR.14: one overlay on the rows at a time
+  if (on) view_.grooveStrip().leaveMode();  // GR.14: one overlay on the rows at a time
   if (drag_.kind != DragKind::None && drag_.band.overClips) cancelDrag();
   if (!on && selOverClips_) clearSelection();
   ctx_.setStatus(on ? "Automation Mode on" : "Automation Mode off");
@@ -1395,7 +1396,7 @@ Menu* ArrangementAutomation::openMenu(Vec2 at, const AutomationBand& b) {
   items.push_back(std::move(mode));
   MenuItem gm = MenuItem::item("Groove Curves on Tracks", {}, "");  // GR.14
   gm.action = "arrangement.toggleGrooveMode";
-  gm.checked = view_.grooveMode();
+  gm.checked = view_.grooveStrip().kept();
   items.push_back(std::move(gm));
   return ui::openContextMenu(geo().widget(), at, std::move(items));
 }

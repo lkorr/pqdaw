@@ -365,6 +365,9 @@ Result<GrooveSplit> splitGrooves(const Project& p, IdSource& ids, std::span<cons
 // `split` and then what `edit` makes of the project with it done, in ONE step with `edit`'s label (an empty edit of
 // `edit`: empty as a whole). `edit` sees split.grooves in the project it is given.
 EditResult withGrooveSplit(const Snapshot& p, const GrooveSplit& split, const std::function<EditResult(const Project&)>& edit);
+// GU3: `step(0) … step(n - 1)`, each on the project the one before it left, as ONE edit (the first one's label). A step
+// that fails fails the whole; an empty one is skipped.
+EditResult chainEdits(const Project& p, size_t n, const std::function<EditResult(size_t, const Project&)>& step);
 // Straight time over `range` in every groove of `grooves`: sections there go, one partly inside keeps its whole cycles
 // outside it. One step.
 EditResult clearGrooveRange(const Project& p, std::span<const GrooveId> grooves, TickRange range, std::string label = "Remove Groove");

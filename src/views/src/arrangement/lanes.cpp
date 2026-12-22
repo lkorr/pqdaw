@@ -387,59 +387,6 @@ void TrackStack::paint(PaintContext& ctx) {
                          th->arrangement.background);
 }
 
-namespace {
-
-// GR.11: the wash over a row the open groove strip does not edit (the surface colour, translucent: greyed out).
-inline Rgba grooveDimWash(const Theme& th) noexcept { return withAlpha(th.surface.background, 120); }
-
-// GR.14: a row the open groove strip edits, lanes and header: a light accent wash and an accent bar along the left
-// edge of the lanes and of the header (solid: it reads on every track colour). [x0, x1) the row's full width, hx the
-// header column's left edge.
-void paintGrooveTarget(PaintContext& ctx, const Theme& th, const IRect& c, float x0, float x1, float hx, float y0, float y1) {
-  if (y1 <= y0) return;
-  const Rgba col = th.accent.primary;
-  const float bar = static_cast<float>(std::max(2, ctx.scale.px(3.0f)));
-  const float cx0 = static_cast<float>(c.x), cx1 = static_cast<float>(c.right());
-  const auto fill = [&](float a, float b, Rgba k) {  // (within the painted columns)
-    a = std::max(a, cx0);
-    b = std::min(b, cx1);
-    if (b > a) ctx.dl.addRectFilled({a, y0, b, y1}, k);
-  };
-  const float px = static_cast<float>(std::max(1, ctx.scale.px(1.0f)));
-  fill(x0, x1, withAlpha(col, 26));
-  for (const float bx : {x0, hx}) {  // (a dark line beside the bar: it reads on a track of the accent's own colour)
-    fill(bx, bx + bar, col);
-    fill(bx + bar, bx + bar + px, th.surface.background);
-  }
-}
-
-}  // namespace
-
-void TrackStack::paintOver(PaintContext& ctx) {
-  const GrooveStrip& gs = view_.grooveStrip();
-  if (!gs.dimming()) return;
-  const Theme* th = ctx.res.theme;
-  if (!th) return;
-  const IRect r = rect();
-  const IRect c = intersect(r, ctx.clip);
-  if (c.empty()) return;
-  const Rgba wash = grooveDimWash(*th);
-  const auto rows = view_.rows();
-  const int32_t localTop = c.y - r.y, localBottom = c.bottom() - r.y;
-  // Rows are sorted by y: from the first reaching the clip (its own lane and the lanes under it).
-  auto it = std::upper_bound(rows.begin(), rows.end(), localTop,
-                             [](int32_t y, const ArrangementRow& row) { return y < row.y + row.h + row.lanesH; });
-  for (; it != rows.end() && it->y < localBottom; ++it) {
-    const int32_t y0 = std::max(c.y, r.y + it->y), y1 = std::min(c.bottom(), r.y + it->y + it->h + it->lanesH);
-    if (!gs.dimsRow(rows, static_cast<size_t>(it - rows.begin()))) {  // GR.14: a target
-      paintGrooveTarget(ctx, *th, c, static_cast<float>(r.x), static_cast<float>(r.right()),
-                        static_cast<float>(r.right() - ctx.scale.px(view_.headerWidth())), static_cast<float>(y0), static_cast<float>(y1));
-      continue;
-    }
-    if (y1 > y0) ctx.dl.addRectFilled({static_cast<float>(c.x), static_cast<float>(y0), static_cast<float>(c.right()), static_cast<float>(y1)}, wash);
-  }
-}
-
 // --- LaneCanvas -----------------------------------------------------------------------------------------
 
 LaneCanvas::LaneCanvas(ArrangementView& view) : Widget("lanes"), view_(view) {}
@@ -1435,28 +1382,6 @@ void BottomTracks::arrange(LayoutPass& pass) {
     if (!c.visible() || i - 1 >= rows.size()) continue;
     const ArrangementRow& row = rows[i - 1];
     pass.place(c, {body.right() - hdr, body.y + row.y, hdr, row.h});
-  }
-}
-
-void BottomTracks::paintOver(PaintContext& ctx) {
-  const GrooveStrip& gs = view_.grooveStrip();
-  if (!gs.dimming()) return;
-  const Theme* th = ctx.res.theme;
-  if (!th) return;
-  const IRect r = rect();
-  const IRect c = intersect(r, ctx.clip);
-  if (c.empty()) return;
-  const int32_t body = r.y + std::min(r.h, ctx.scale.px(am::kBottomGap));  // as arrange()
-  const Rgba wash = grooveDimWash(*th);
-  for (const ArrangementRow& row : view_.bottomRows()) {
-    const int32_t y0 = std::max(c.y, body + row.y), y1 = std::min(c.bottom(), body + row.y + row.h);
-    if (!gs.dimsTrack(row.id)) {  // GR.14: a target
-      const int32_t right = r.right() - ctx.scale.px(th->size.scrollbar);  // as arrange(): the scroll view's columns
-      paintGrooveTarget(ctx, *th, c, static_cast<float>(r.x), static_cast<float>(right),
-                        static_cast<float>(right - ctx.scale.px(view_.headerWidth())), static_cast<float>(y0), static_cast<float>(y1));
-      continue;
-    }
-    if (y1 > y0) ctx.dl.addRectFilled({static_cast<float>(c.x), static_cast<float>(y0), static_cast<float>(c.right()), static_cast<float>(y1)}, wash);
   }
 }
 

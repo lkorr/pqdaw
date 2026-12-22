@@ -292,6 +292,7 @@ public:
   void setTitle(std::string t);
   float minWidth() const noexcept { return minW_; }
   float minHeight() const noexcept { return minH_; }
+  void setMinHeight(float h) noexcept { minH_ = h; }  // (a window whose content comes and goes; then setGeometry)
   // The place and size asked for (logical px; shown clamped to the layer). setGeometry re-places the window (no
   // onGeometry); at the end of a gesture the geometry is what is shown.
   const Geometry& geometry() const noexcept { return geo_; }

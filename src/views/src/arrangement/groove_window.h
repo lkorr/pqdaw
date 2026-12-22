@@ -15,6 +15,13 @@
 //   │ (Mode     ) └──────────────────────────────────────┘
 //   │  [Vary Over Time][Move Automation]  [Remove][Done]  │
 //   └─────────────────────────────────────────────────────┘
+// GU3 (docs/plans/GU3.md): a selection that plays several DIFFERENT grooves gets a row per groove at the top (GrooveRow),
+// then the "All" row; the rest edits the focused one:
+//   │ ▌Tracks 1, 2, 5    ◔  Swing 48%  ├────●──┤  48%  │   its fader and circle work in place; a click opens the rest of
+//   the window (the curve, the big circle, the controls) under the list, on that groove, another click closes it again:
+//   with several grooves the window opens as the list alone, so the tracks stay in view
+//   │ ▌Tracks 3, 4, 6    ◔  3L 5s      ├───●───┤   0%  │   up to kShownRows of them show, the rest scroll
+//   │  All  Swing ├───●───┤ +0   [Make All the Same]     │   every groove's swing by the same amount
 // The arrangement stays usable beside it, and the window follows its selection. UI thread only; frames only while the
 // transport plays (the circle's hand).
 
@@ -87,9 +94,34 @@ private:
   int drag_ = -1, hover_ = -1;
 };
 
+// One of the selection's grooves: where it plays, its circle, its name, its swing.
+class GrooveRow : public ui::Control {
+public:
+  GrooveRow(GrooveStrip& strip, size_t index);
+  void refresh(bool open);  // open: the window shows its controls
+  std::function<void(size_t)> onPick;
+  groove::GrooveCircle& circle() const noexcept { return *circle_; }
+  ui::Fader& swing() const noexcept { return *swing_; }
+  void paint(ui::PaintContext& ctx) override;
+  bool onPointer(const ui::PointerEvent& e) override;
+  void arrange(ui::LayoutPass& pass) override;
+  ui::Cursor cursorAt(ui::Vec2) const override { return ui::Cursor::Pointer; }
+
+private:
+  GrooveStrip& s_;
+  size_t i_;
+  groove::GrooveCircle* circle_ = nullptr;
+  ui::Fader* swing_ = nullptr;
+  std::string tracks_, bars_, name_, value_;
+  bool on_ = false, open_ = false;
+  ui::Rgba colour_{};
+};
+
 class GrooveWindow final : public ui::FloatingWindow {
 public:
   static constexpr float kW = 640.0f, kH = 474.0f, kMinW = 560.0f, kMinH = 440.0f, kEnvelopeH = 86.0f;
+  static constexpr size_t kShownRows = 4;       // more grooves scroll
+  static constexpr float kAllH = 24.0f, kRowGap = 2.0f;
 
   GrooveWindow(GrooveStrip& strip, std::shared_ptr<GrooveStrip*> owner);
   ~GrooveWindow() override;
@@ -98,6 +130,14 @@ public:
   groove::GrooveCircle& circle() const noexcept { return *circle_; }
   GrooveEnvelope& envelope() const noexcept { return *envelope_; }
   bool varying() const noexcept { return varying_; }
+  // The rows (GU3): none while the selection plays one groove.
+  size_t rowCount() const noexcept { return shownRows_; }
+  GrooveRow& row(size_t i) const noexcept { return *rows_[i]; }
+  // The focused groove's controls: always with one groove; with several, once a row was clicked.
+  bool detail() const noexcept { return shownRows_ == 0 || detail_; }
+  void setDetail(bool on);
+  void place();        // the size its content needs, at the place the user left it (else low over the lanes), on screen
+  void userPlaced();   // a drag or a resize ended
   void setVarying(bool on);  // the envelope's row (the window grows by it)
 
   bool onKey(const ui::KeyEvent& e) override;
@@ -108,9 +148,25 @@ protected:
 
 private:
   void onMode(int32_t mode, groove::GrooveCircle::Gesture g);
+  void refreshRows();
+  float listHeight() const noexcept;  // logical px of the rows and the All row (0: one groove)
+  float rowHeight() const noexcept;   // lower with more rows
+  size_t visibleRows() const noexcept;
   GrooveStrip& s_;
   std::shared_ptr<GrooveStrip*> owner_;
   std::unique_ptr<groove::ControlsHost> host_;
+  ui::ScrollView* scroll_ = nullptr;
+  ui::Scrollbar* bar_ = nullptr;
+  ui::Widget* list_ = nullptr;
+  std::vector<GrooveRow*> rows_;  // grown, never removed (one may be handling the press that regroups them)
+  size_t shownRows_ = 0;
+  bool detail_ = false;
+  size_t shownFocus_ = 0;  // the picked row last brought into view
+  float detailH_ = kH;  // its height without the rows and the envelope (a resize changes it)
+  ui::Label* hint_ = nullptr;
+  ui::Widget* all_ = nullptr;
+  ui::Fader* allSwing_ = nullptr;
+  ui::Label* allValue_ = nullptr;
   GrooveCurve* curve_ = nullptr;
   ui::Widget* spans_ = nullptr;
   ui::Toggle* span_[groove::kPeriodCount] = {};

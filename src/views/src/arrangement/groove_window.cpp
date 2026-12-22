@@ -473,11 +473,200 @@ void GrooveEnvelope::onHoverChanged(bool hovered) {
 
 Cursor GrooveEnvelope::cursorAt(Vec2 p) const { return drag_ >= 0 || hit(p) >= 0 ? Cursor::Move : Cursor::Crosshair; }
 
+// --- a row ----------------------------------------------------------------------------------------------------------
+
+namespace {
+
+ValueSpec swingSpec(double max) {
+  ValueSpec s;
+  s.min = -max;
+  s.max = max;
+  s.def = 0.0;
+  s.step = 1.0;
+  s.keyStep = 1.0;
+  s.dragPixels = 200.0;
+  s.decimals = 0;
+  s.unit = "%";
+  return s;
+}
+
+void runMode(GrooveStrip& s, int32_t mode, groove::GrooveCircle::Gesture g) {
+  using G = groove::GrooveCircle::Gesture;
+  if (!s.gestureOpen()) s.beginGesture("Groove Mode");
+  if (g == G::Cancel) {
+    s.endGesture(false);
+  } else {
+    s.preview(doc::grooveSetRotation(s.shown(), mode));
+    if (g == G::Commit) s.endGesture(true);
+  }
+}
+
+void bindPlayhead(groove::GrooveCircle& c, ViewContext& ctx) {
+  c.playhead = [&ctx]() -> std::optional<Ticks> {
+    const PlayheadSnapshot p = ctx.transport().playhead();
+    return p.playing ? std::optional<Ticks>(p.tick) : std::nullopt;
+  };
+  c.stoppedAt = [&ctx] { return ctx.transport().playhead().tick; };
+}
+
+constexpr float kRowTextW = 176.0f, kRowNameW = 124.0f, kRowValueW = 38.0f;  // logical px
+
+}  // namespace
+
+GrooveRow::GrooveRow(GrooveStrip& strip, size_t index) : Control("groove-row-" + std::to_string(index)), s_(strip), i_(index) {
+  setLayout(LayoutKind::Custom);
+  setInfo("Groove in the Selection", "One of the different grooves the highlighted bars play, and the tracks that play it. Its swing and its circle "
+                                     "work right here; click it for the rest of its controls. Only its own tracks and bars change.");
+  setFocusable(false);
+  circle_ = &add<groove::GrooveCircle>("circle");
+  circle_->setCompact(true);
+  bindPlayhead(*circle_, s_.viewContext());
+  circle_->onMode = [this](int32_t mode, groove::GrooveCircle::Gesture g) {
+    s_.focus(i_);
+    runMode(s_, mode, g);
+    s_.refresh();
+  };
+  swing_ = &add<Fader>("swing", swingSpec(groove::kSwingPercentMax), Fader::Orientation::Horizontal);
+  swing_->setInfo("Swing", "How late (or, to the left, early) every second step plays in this groove. Its other settings are below once the "
+                           "row is picked.");
+  swing_->setWheelAdjusts(false);  // the wheel scrolls the list
+  swing_->onGestureBegin = [this] {
+    s_.focus(i_);
+    s_.beginGesture("Groove Swing");
+  };
+  swing_->onChange = [this](double v) {
+    if (!s_.gestureOpen()) return;
+    s_.preview(groove::withSwingPercent(s_.gestureBase(), v));
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "Swing %+.0f %%", v);
+    s_.status(buf);
+  };
+  swing_->onGestureEnd = [this] { s_.endGesture(true); };
+  swing_->onGestureCancel = [this] { s_.endGesture(false); };
+}
+
+void GrooveRow::refresh(bool open) {
+  if (i_ >= s_.groups().size()) return;
+  const GrooveGroup& g = s_.groups()[i_];
+  const doc::GrooveLayers l = s_.layersOf(i_);
+  const doc::GrooveLayer which = s_.groupLayer(i_);
+  const Ticks start = g.pieces.front().range.start;
+  const doc::Snapshot& p = s_.viewContext().doc();
+  const TimeSignature sig = p ? p->timeline->sigMap.signatureAt(start) : TimeSignature{};
+  circle_->setGroove(l, which, start, ticksPerBeat(sig), ticksPerBar(sig), true);
+  const double v = std::round(groove::swingPercentOf(doc::grooveLayer(l, which)));
+  if (!swing_->inGesture()) swing_->setValue(v);
+  tracks_ = s_.tracksOf(i_);
+  bars_ = s_.barsOf(i_);
+  name_ = l == g.layers ? g.label : grooveMarkLabel(l) + (g.varies ? " \xC2\xB7 varies" : "");
+  value_ = std::to_string(std::lround(v)) + "%";
+  on_ = s_.focused() == i_;
+  open_ = on_ && open;
+  colour_ = g.colour;
+  markDirty();
+}
+
+void GrooveRow::arrange(LayoutPass& pass) {
+  const IRect r = rect();
+  const int32_t pad = pass.px(4.0f), x = r.x + pass.px(8.0f + kRowTextW), d = std::max(0, r.h - 2 * pad);
+  pass.place(*circle_, {x, r.y + pad, d, d});
+  const int32_t fx = x + d + pass.px(8.0f + kRowNameW), fh = pass.px(16.0f);
+  pass.place(*swing_, {fx, r.y + (r.h - fh) / 2, std::max(0, r.right() - pass.px(kRowValueW + 6.0f) - fx), fh});
+}
+
+void GrooveRow::paint(PaintContext& ctx) {
+  const Theme* th = ctx.res.theme;
+  if (!th) return;
+  const Rect r = rect().toRect();
+  const float s = ctx.scale.factor;
+  ctx.dl.addRectFilled(r, on_ ? withAlpha(colour_, 46) : withAlpha(th->text.primary, hovered() ? 20 : 9));
+  ctx.dl.addRectFilled({r.x0, r.y0, r.x0 + std::round(4.0f * s), r.y1}, colour_);
+  if (ctx.res.text == nullptr || ctx.res.uiFonts == nullptr) return;
+  TextSystem& ts = *ctx.res.text;
+  const FontId strong = ctx.res.uiFonts->bodyStrong, small = ctx.res.uiFonts->small;
+  auto cap = [&](FontId f) { return std::round(0.727f * static_cast<float>(ts.metrics(f).pixelSize)); };
+  auto line = [&](FontId f, const std::string& t, float x0, float x1, float mid, Rgba c) {
+    const Vec2 at{std::round(x0), std::round(mid + 0.5f * cap(f))};
+    const int32_t w = static_cast<int32_t>(x1 - x0);
+    if (ts.measure(f, t) <= w) {
+      ts.draw(ctx.dl, f, at, t, c);
+      return;
+    }
+    std::string cut = t;  // (rare: a long list of tracks)
+    while (!cut.empty() && ts.measure(f, cut + "\xE2\x80\xA6") > w) {
+      while (!cut.empty() && (static_cast<unsigned char>(cut.back()) & 0xC0) == 0x80) cut.pop_back();
+      if (!cut.empty()) cut.pop_back();
+    }
+    ts.draw(ctx.dl, f, at, cut + "\xE2\x80\xA6", c);
+  };
+  {  // the fold triangle: right (closed), down (its controls are open)
+    const float cx = r.x0 + std::round(13.0f * s), cy = 0.5f * (r.y0 + r.y1), h = 3.5f * s;
+    const Rgba c = on_ || hovered() ? th->text.primary : th->text.secondary;
+    if (open_) ctx.dl.addTriangleFilled({cx - h, cy - 0.6f * h}, {cx + h, cy - 0.6f * h}, {cx, cy + 0.8f * h}, c);
+    else ctx.dl.addTriangleFilled({cx - 0.6f * h, cy - h}, {cx + 0.8f * h, cy}, {cx - 0.6f * h, cy + h}, c);
+  }
+  const float x = r.x0 + std::round(22.0f * s), xe = r.x0 + std::round((kRowTextW + 4.0f) * s), mid = 0.5f * (r.y0 + r.y1), d = std::round(8.0f * s);
+  line(strong, tracks_, x, xe, mid - d, th->text.primary);
+  line(small, bars_, x, xe, mid + d, th->text.secondary);
+  const float nx = static_cast<float>(circle_->rect().right()) + std::round(10.0f * s);
+  line(small, name_, nx, static_cast<float>(swing_->rect().x) - std::round(6.0f * s), mid, on_ ? th->text.primary : th->text.secondary);
+  const float vw = static_cast<float>(ts.measure(small, value_));
+  line(small, value_, r.x1 - std::round(6.0f * s) - vw, r.x1, mid, th->text.primary);
+}
+
+bool GrooveRow::onPointer(const PointerEvent& e) {
+  if (e.type != PointerType::Down || e.button != PointerButton::Left) return false;
+  if (onPick) onPick(i_);
+  return true;
+}
+
 // --- the window ------------------------------------------------------------------------------------------------------
 
 GrooveWindow::GrooveWindow(GrooveStrip& strip, std::shared_ptr<GrooveStrip*> owner)
     : FloatingWindow("groove-window", "Groove", kMinW, kMinH), s_(strip), owner_(std::move(owner)), host_(std::make_unique<StripHost>(strip)) {
   closeButton().setTooltip("Close (G or Esc; the groove stays)");
+  scroll_ = &add<ScrollView>("grooves", false, true);
+  list_ = &scroll_->add<Widget>("list");
+  list_->setLayout(LayoutKind::Column);
+  list_->setGap(static_cast<int32_t>(kRowGap));
+  bar_ = &add<Scrollbar>("grooves-bar", *scroll_, Scrollbar::Axis::Vertical);
+  all_ = &add<Widget>("all");
+  all_->setLayout(LayoutKind::Row);
+  all_->setGap(6);
+  all_->setAlign(Align::Start, Align::Center);
+  all_->add<Label>("caption", "All grooves", FontRoleId::Small, TextTone::Secondary).setWidth(Length::fixed(66));
+  allSwing_ = &all_->add<Fader>("all-swing", swingSpec(groove::kSwingPercentMax), Fader::Orientation::Horizontal);
+  allSwing_->setSize(Length::flex(1), Length::fixed(16));
+  allSwing_->setInfo("Swing All", "Moves the swing of every groove in the list by the same amount, so each keeps its own shape. Straight "
+                                  "stretches stay straight. It returns to the middle when let go. One undo step.");
+  allValue_ = &all_->add<Label>("all-value", "+0", FontRoleId::Small, TextTone::Primary, TextAlign::Right);
+  allValue_->setWidth(Length::fixed(34));
+  auto showAll = [this](double v) {
+    char buf[16];
+    std::snprintf(buf, sizeof buf, "%+.0f", v);
+    allValue_->setText(buf);
+  };
+  allSwing_->onGestureBegin = [this] { s_.beginAllSwing(); };
+  allSwing_->onChange = [this, showAll](double v) {
+    s_.previewAllSwing(v);
+    showAll(v);
+    char buf[40];
+    std::snprintf(buf, sizeof buf, "Every groove's swing %+.0f %%", v);
+    s_.status(buf);
+  };
+  auto endAll = [this, showAll](bool keep) {
+    s_.endGesture(keep);
+    allSwing_->setValue(0.0);
+    showAll(0.0);
+  };
+  allSwing_->onGestureEnd = [endAll] { endAll(true); };
+  allSwing_->onGestureCancel = [endAll] { endAll(false); };
+  auto& same = all_->add<Button>("same", "Make All the Same");
+  same.setSize(Length::fixed(124), Length::fixed(20));
+  same.setFocusable(false);
+  same.setInfo("Make All the Same", "Plays the picked groove on every highlighted track and bar, in place of the others. One undo step.");
+  same.onClick = [this] { (void)s_.makeSame(); };
+
   curve_ = &add<GrooveCurve>(s_);
 
   spans_ = &add<Widget>("spans");
@@ -501,11 +690,7 @@ GrooveWindow::GrooveWindow(GrooveStrip& strip, std::shared_ptr<GrooveStrip*> own
 
   circle_ = &add<groove::GrooveCircle>("circle");
   ViewContext& ctx = s_.viewContext();
-  circle_->playhead = [&ctx]() -> std::optional<Ticks> {
-    const PlayheadSnapshot p = ctx.transport().playhead();
-    return p.playing ? std::optional<Ticks>(p.tick) : std::nullopt;
-  };
-  circle_->stoppedAt = [&ctx] { return ctx.transport().playhead().tick; };
+  bindPlayhead(*circle_, ctx);
   circle_->onMode = [this](int32_t mode, groove::GrooveCircle::Gesture g) { onMode(mode, g); };
   controls_ = &add<groove::Controls>(*host_, groove::Controls::Style::Panel);
 
@@ -545,6 +730,9 @@ GrooveWindow::GrooveWindow(GrooveStrip& strip, std::shared_ptr<GrooveStrip*> own
     (void)s_.setAutomation(on);
     refresh();
   };
+  hint_ = &footer_->add<Label>("hint", "Click a groove for its curve and all its controls", FontRoleId::Small, TextTone::Secondary);
+  hint_->setWidth(Length::flex(1));
+  hint_->setVisible(false);
   footer_->add<Widget>("space").setWidth(Length::flex(1));
   remove_ = &footer_->add<Button>("remove", "Remove Groove");
   remove_->setSize(Length::fixed(100), Length::fixed(20));
@@ -557,7 +745,9 @@ GrooveWindow::GrooveWindow(GrooveStrip& strip, std::shared_ptr<GrooveStrip*> own
   done.setInfo("Done", "Closes the window. Every change is already applied (Ctrl+Z undoes one at a time).");
   done.onClick = [this] { s_.close(); };
   viewSub_ = ctx.observe([this](uint32_t bits) {
-    if (bits & view_change::kTransport) circle_->transportChanged();
+    if (!(bits & view_change::kTransport)) return;
+    circle_->transportChanged();
+    for (size_t i = 0; i < shownRows_; ++i) rows_[i]->circle().transportChanged();
   });
 }
 
@@ -566,7 +756,8 @@ GrooveWindow::~GrooveWindow() = default;
 void GrooveWindow::refresh() {
   const doc::GrooveSection* r = s_.region();
   if (r == nullptr) return;
-  const std::string t = "Groove   " + s_.trackLabel() + " \xC2\xB7 " + s_.rangeLabel();
+  refreshRows();
+  const std::string t = "Groove   " + (shownRows_ != 0 ? std::to_string(shownRows_) + " in the selection" : s_.trackLabel() + " \xC2\xB7 " + s_.rangeLabel());
   if (t != title()) setTitle(t);
   const TimeSignature sig = signatureAt(s_);
   circle_->setGroove(s_.shownLayers(), s_.layer(), r->range.start, ticksPerBeat(sig), ticksPerBar(sig), true);
@@ -574,6 +765,7 @@ void GrooveWindow::refresh() {
   for (int32_t i = 0; i < groove::kPeriodCount; ++i) span_[i]->setOn(p && static_cast<int32_t>(*p) == i);
   automation_->setOn(r->warpsAutomation);
   controls_->refresh();
+  remove_->setEnabled(!s_.groups()[s_.focused()].straight);
   bool any = false;
   for (int i = 0; i < 3; ++i) {
     const bool moves = s_.automated(kKinds[i]);
@@ -586,36 +778,115 @@ void GrooveWindow::refresh() {
   curve_->markDirty();
 }
 
+size_t GrooveWindow::visibleRows() const noexcept {
+  // Four at most, and with the details open no more than leave the window on screen.
+  size_t n = std::min(shownRows_, kShownRows);
+  if (const OverlayLayer* l = OverlayLayer::of(*this); l != nullptr && detail()) {
+    const float room = static_cast<float>(l->rect().h) / (tree() ? tree()->scale() : 1.0f) - detailH_ - (varying_ ? kEnvelopeH : 0.0f) - kAllH - 16.0f;
+    while (n > 2 && static_cast<float>(n) * (rowHeight() + kRowGap) > room) --n;
+  }
+  return n;
+}
+
+float GrooveWindow::rowHeight() const noexcept { return shownRows_ <= 2 ? 60.0f : shownRows_ == 3 ? 50.0f : 42.0f; }
+
+float GrooveWindow::listHeight() const noexcept {
+  return shownRows_ == 0 ? 0.0f : static_cast<float>(visibleRows()) * (rowHeight() + kRowGap) - kRowGap + kAllH + 2.0f * 8.0f;
+}
+
+void GrooveWindow::refreshRows() {
+  const size_t n = s_.groups().size() > 1 ? s_.groups().size() : 0;
+  while (rows_.size() < n) {
+    rows_.push_back(&list_->add<GrooveRow>(s_, rows_.size()));
+    rows_.back()->onPick = [this](size_t i) {
+      const bool again = detail_ && s_.focused() == i;
+      s_.focus(i);
+      setDetail(!again);
+    };
+    if (tree() != nullptr) rows_.back()->circle().start();
+  }
+  if (n != shownRows_) {
+    if (shownRows_ == 0 || n == 0) detail_ = false;  // several: the list alone first
+    shownRows_ = n;
+    for (size_t i = 0; i < rows_.size(); ++i) {
+      rows_[i]->setVisible(i < n);
+      rows_[i]->setSize(Length::flex(1), Length::fixed(rowHeight()));
+    }
+    list_->setHeight(Length::fixed(std::max(0.0f, static_cast<float>(n) * (rowHeight() + kRowGap) - kRowGap)));
+    shownFocus_ = n;
+    place();
+  }
+  if (n != 0 && std::exchange(shownFocus_, s_.focused()) != s_.focused()) {  // the picked one in view
+    const float sc = tree() ? tree()->scale() : 1.0f, top = static_cast<float>(s_.focused()) * (rowHeight() + kRowGap);
+    const int32_t a = static_cast<int32_t>(std::floor(top * sc)), b = static_cast<int32_t>(std::ceil((top + rowHeight()) * sc));
+    const int32_t view = static_cast<int32_t>(std::lround((static_cast<float>(visibleRows()) * (rowHeight() + kRowGap) - kRowGap) * sc));
+    scroll_->scrollTo(0, std::clamp(scroll_->scrollY(), b - view, std::max(a, b - view)));
+  }
+  for (size_t i = 0; i < n; ++i) rows_[i]->refresh(detail());
+}
+
+void GrooveWindow::setDetail(bool on) {
+  if (detail_ == on) return;
+  detail_ = on;
+  place();
+  s_.refresh();
+}
+
 void GrooveWindow::setVarying(bool on) {
   if (on == varying_) return;
   varying_ = on;
   vary_->setOn(on);
-  envelope_->setVisible(on);
-  kinds_->setVisible(on);
+  place();
+}
+
+void GrooveWindow::place() {
+  const bool all = detail();
+  scroll_->setVisible(shownRows_ != 0);
+  bar_->setVisible(shownRows_ > visibleRows());
+  all_->setVisible(shownRows_ != 0);
+  for (Widget* w : std::initializer_list<Widget*>{curve_, spans_, circle_, controls_, vary_, automation_, remove_}) w->setVisible(all);
+  hint_->setVisible(!all);
+  envelope_->setVisible(all && varying_);
+  kinds_->setVisible(all && varying_);
+  const float extra = listHeight() + (all && varying_ ? kEnvelopeH : 0.0f), list = kTitleH + 4.0f + listHeight() + 20.0f + 10.0f;
   Geometry g = geometry();
-  g.h += on ? kEnvelopeH : -kEnvelopeH;
-  if (const OverlayLayer* l = OverlayLayer::of(*this); on && l != nullptr) {  // kept on screen
-    const float sc = tree() ? tree()->scale() : 1.0f;
-    g.y = std::max(0.0f, std::min(g.y, static_cast<float>(l->rect().h) / sc - g.h));
+  setMinHeight(all ? kMinH + extra : list);
+  g.h = all ? detailH_ + extra : list;
+  if (const OverlayLayer* l = OverlayLayer::of(*this); l != nullptr && l->rect().h > 0) {
+    const float h = static_cast<float>(l->rect().h) / (tree() ? tree()->scale() : 1.0f);
+    g.y = gGroovePos ? std::min(gGroovePos->y, h - g.h) : h - g.h - 30.0f;  // (above the status bar)
+    g.y = std::max(0.0f, g.y);
   }
   setGeometry(g);
   invalidateArrange();
 }
 
+void GrooveWindow::userPlaced() {
+  gGroovePos = Vec2{geometry().x, geometry().y};
+  if (detail()) detailH_ = std::max(kMinH, geometry().h - listHeight() - (varying_ ? kEnvelopeH : 0.0f));
+}
+
 void GrooveWindow::onMode(int32_t mode, groove::GrooveCircle::Gesture g) {
-  using G = groove::GrooveCircle::Gesture;
-  if (!s_.gestureOpen()) s_.beginGesture("Groove Mode");
-  if (g == G::Cancel) {
-    s_.endGesture(false);
-  } else {
-    s_.preview(doc::grooveSetRotation(s_.shown(), mode));
-    if (g == G::Commit) s_.endGesture(true);
-  }
+  runMode(s_, mode, g);
   refresh();
 }
 
 bool GrooveWindow::onKey(const KeyEvent& e) {
   if (e.down && e.key == key::kEscape && (curve_->cancelDrag() || envelope_->cancelDrag())) return true;
+  // The arrangement's groove keys, with the focus here (Ctrl+C, X, V; Delete).
+  if (e.down) {
+    const uint32_t chord = e.mods & mod::kChordMask;
+    const char* id = chord == mod::kCtrl && e.key == 'c'   ? "arrangement.copy"
+                     : chord == mod::kCtrl && e.key == 'x' ? "arrangement.cut"
+                     : chord == mod::kCtrl && e.key == 'v' ? "arrangement.paste"
+                     : chord == mod::kNone && e.key == key::kDelete ? "arrangement.delete"
+                                                                    : nullptr;
+    if (id != nullptr) {
+      const ActionRegistry& a = s_.viewContext().actions();
+      if (const ActionIndex i = a.find(id); i != kNoAction && a.enabled(i)) (void)a.invoke(i);
+      return true;
+    }
+  }
   if (e.down && e.key == 'g' && (e.mods & mod::kChordMask) == mod::kNone) {  // (the arrangement's G, with the focus here)
     s_.close();
     return true;
@@ -634,10 +905,23 @@ void GrooveWindow::arrangeBody(LayoutPass& pass, const IRect& b) {
   const IRect in{b.x + m, b.y + pass.px(4.0f), std::max(0, b.w - 2 * m), std::max(0, b.h - pass.px(4.0f) - pass.px(10.0f))};
   const int32_t controlsH = pass.px(groove::Controls::kPanelHeight);
   const int32_t envH = varying_ ? pass.px(kEnvelopeH) - gap : 0;
-  const int32_t rest = std::max(0, in.h - 2 * row - 3 * gap - (varying_ ? envH + gap : 0));
+  const int32_t rest = std::max(0, in.h - (shownRows_ != 0 ? pass.px(listHeight()) : 0) - 2 * row - 3 * gap - (varying_ ? envH + gap : 0));
   const int32_t lowH = std::max(controlsH, static_cast<int32_t>(std::lround(static_cast<double>(rest) * 0.68)));
   const int32_t curveH = std::max(0, rest - lowH);
   int32_t y = in.y;
+  if (shownRows_ != 0) {
+    const int32_t allH = pass.px(kAllH), listH = pass.px(listHeight()) - allH - 2 * gap;
+    const int32_t sb = shownRows_ > visibleRows() ? pass.px(10.0f) : 0;
+    pass.place(*scroll_, {in.x, y, in.w - sb, listH});
+    pass.place(*bar_, {in.right() - sb, y, sb, listH});
+    y += listH + gap;
+    pass.place(*all_, {in.x, y, in.w, allH});
+    y += allH + gap;
+  }
+  if (!detail()) {
+    pass.place(*footer_, {in.x, in.bottom() - row, in.w, row});
+    return;
+  }
   pass.place(*curve_, {in.x, y, in.w, curveH});
   y += curveH + gap;
   pass.place(*spans_, {in.x, y, in.w, row});
@@ -671,7 +955,7 @@ GrooveWindow* openGrooveWindow(ArrangementView& view, GrooveStrip& strip, const 
     g.y = std::max(0.0f, static_cast<float>(l.bottom()) / sc - g.h - 30.0f);
   }
   raw->setGeometry(g);
-  raw->onGeometry = [](FloatingWindow& f) { gGroovePos = Vec2{f.geometry().x, f.geometry().y}; };
+  raw->onGeometry = [raw](FloatingWindow&) { raw->userPlaced(); };
   OverlayOptions o = FloatingWindow::floatingOptions(g, sc);
   o.onClosed = [owner] {
     if (*owner != nullptr) (*owner)->windowClosed();

@@ -60,6 +60,15 @@ const doc::GrooveSection* GrooveStrip::region() const noexcept {
   return targets_.empty() ? nullptr : find(targets_.front(), start_);
 }
 
+std::vector<doc::GrooveId> GrooveStrip::allTargets() const {
+  std::vector<doc::GrooveId> out;
+  for (const GrooveGroup& x : groups_)
+    for (const GrooveGroup::Piece& q : x.pieces)
+      for (const doc::GrooveId g : q.targets)
+        if (std::find(out.begin(), out.end(), g) == out.end()) out.push_back(g);
+  return out;
+}
+
 bool GrooveStrip::isTargetGroove(doc::GrooveId g) const noexcept { return std::find(targets_.begin(), targets_.end(), g) != targets_.end(); }
 
 bool GrooveStrip::isTarget(doc::TrackId t) const noexcept {
@@ -71,7 +80,11 @@ bool GrooveStrip::isTarget(doc::TrackId t) const noexcept {
 }
 
 bool GrooveStrip::isOpen(doc::GrooveId g, const doc::GrooveSection& r) const noexcept {
-  return !draft_ && r.range.start == start_ && isTargetGroove(g);
+  if (draft_ || focus_ >= groups_.size()) return false;
+  const auto& ps = groups_[focus_].pieces;
+  return std::any_of(ps.begin(), ps.end(), [&](const GrooveGroup::Piece& q) {
+    return q.range == r.range && std::find(q.targets.begin(), q.targets.end(), g) != q.targets.end();
+  });
 }
 
 void GrooveStrip::adoptLayer() {
@@ -85,19 +98,32 @@ void GrooveStrip::adoptLayer() {
   for (const doc::GrooveId g : targets_) ctx.setGrooveLayer(g, l);
 }
 
-void GrooveStrip::setMode(bool on) {
-  if (mode_ == on) return;
-  mode_ = on;
+void GrooveStrip::keep(bool on) {
+  if (kept_ == on) return;
+  kept_ = on;
   if (on) view_.automation().setMode(false);  // one overlay on the rows at a time
-  view_.context().setStatus(on ? "Groove curves on tracks: drag a node to warp, click a section to open it (View menu: off)"
-                               : "Groove curves hidden");
+  view_.context().setStatus(on ? "Groove lines stay visible: drag a point to warp, click a section to open it (View menu: off)"
+                               : "Groove lines show while the groove window is open");
   view_.grooveOverlay().clearHover();
   view_.lanes().markDirty();
   view_.markAxisDirty();
 }
 
+void GrooveStrip::leaveMode() {
+  automationWas_ = false;
+  if (open()) close();
+  if (kept_) keep(false);
+}
+
 void GrooveStrip::openWindow() {
-  if (window_ == nullptr) window_ = openGrooveWindow(view_, *this, self_);
+  if (window_ == nullptr) {
+    automationWas_ = view_.automation().mode();
+    if (automationWas_) {
+      view_.automation().setMode(false);
+      automationWas_ = true;
+    }
+    window_ = openGrooveWindow(view_, *this, self_);
+  }
   refresh();
   view_.lanes().markDirty();
   view_.markAxisDirty();
@@ -129,9 +155,21 @@ bool GrooveStrip::adopt(std::vector<doc::GrooveId> targets, Ticks start) {
   targets_ = std::move(targets);
   start_ = start;
   want_ = find(targets_.front(), start)->range;
+  span_ = want_;
   tracks_.clear();  // every track that plays them
   for (const doc::GrooveId g : targets_)
     for (const doc::TrackId t : doc::grooveUsers(*view_.context().doc(), g)) tracks_.push_back(t);
+  const doc::GrooveSection& sec = *find(targets_.front(), start);
+  GrooveGroup g;
+  g.layers = sec.groove;
+  g.warpsAutomation = sec.warpsAutomation;
+  g.pieces.push_back({targets_, sec.range, tracks_});
+  g.tracks = tracks_;
+  g.label = grooveMarkLabel(sec.groove);
+  g.colour = colourOf(sec.groove);
+  groups_.clear();
+  groups_.push_back(std::move(g));
+  focus_ = 0;
   adoptLayer();
   if (open()) refresh();
   return true;
@@ -163,7 +201,11 @@ void GrooveStrip::close() {
   split_ = {};
   targets_.clear();
   tracks_.clear();
+  groups_.clear();
+  focus_ = 0;
   if (GrooveWindow* w = std::exchange(window_, nullptr)) closeGrooveWindow(*w);
+  if (std::exchange(automationWas_, false) && !kept_) view_.automation().setMode(true);
+  view_.grooveOverlay().clearHover();
   view_.lanes().markDirty();
   view_.markAxisDirty();
 }
@@ -211,8 +253,12 @@ bool GrooveStrip::openFromSelection() {
   const doc::Snapshot& p = ctx.doc();
   if (!p) return false;
   std::vector<doc::TrackId> tracks = selectionTargets();
+  if (tracks.empty())  // nothing selected: every track
+    doc::forEachTrack(*p, [&](const doc::Track& t, const doc::Track*) {
+      if (t.kind == doc::TrackKind::Midi || t.kind == doc::TrackKind::Audio) tracks.push_back(t.id);
+    });
   if (tracks.empty()) {
-    ctx.setStatus("Groove: select what to groove first (a clip, a time range over tracks, or a track)");
+    ctx.setStatus("Groove: add a track first");
     return false;
   }
   const auto& t = view_.selection().time;
@@ -268,64 +314,283 @@ bool GrooveStrip::edit(std::vector<doc::TrackId> tracks, TickRange range) {
   const Ticks from = std::max<Ticks>(0, range.start), bar0 = sigs.barToTicks(sigs.ticksToBarBeat(from).bar);
   const Ticks beat = std::max<Ticks>(1, ticksPerBeat(sigs.signatureAt(from)));
   const Ticks start = bar0 + (from - bar0) / beat * beat;
-  // The first section in the range (the earliest; ties: the first target's): its groove is what is shown.
-  const doc::GrooveSection* first = nullptr;
-  for (const doc::GrooveId g : targets)
-    for (const doc::GrooveSection& r : doc::findGroove(*p, g)->sections) {
-      if (r.range.end <= start || r.range.start >= range.end) continue;
-      if (!first || r.range.start < first->range.start) first = &r;
-    }
-  doc::GrooveSection d;
-  d.warpsAutomation = first ? first->warpsAutomation : true;
-  if (first) {
-    d.groove = first->groove;
-  } else {  // the beat layer comes on (straight, the grid's divisions); the bar layer stays off until edited
-    d.groove.beat = layerDefault(doc::GrooveLayer::Beat, start, &d.groove);
+  // The focus stays where it was while the same tracks and range are shown again (after an edit, an undo).
+  std::optional<std::pair<doc::GrooveId, Ticks>> keep;
+  size_t fallback = 0;
+  if (tracks == tracks_ && want_ == TickRange{from, range.end} && !targets_.empty()) {
+    keep = std::pair{targets_.front(), start_};
+    fallback = focus_;
   }
-  // Whole periods from the start (ops::addGrooveSection's snap: the end to the nearest, at least one).
-  const Ticks per = std::max<Ticks>(1, doc::grooveLayersPeriod(d.groove));
-  const Ticks cycles = std::max<Ticks>(1, static_cast<Ticks>(std::llround(static_cast<double>(range.end - start) / static_cast<double>(per))));
-  d.range = {start, start + cycles * per};
-  const bool stored = first != nullptr && split->commands.empty() && std::all_of(targets.begin(), targets.end(), [&](doc::GrooveId g) {
-    const doc::GrooveSection* r = find(g, start);
-    return r && r->range == d.range && r->groove == d.groove && r->warpsAutomation == d.warpsAutomation;
-  });
   if (editor.dragging()) editor.cancelDrag();
-  targets_ = std::move(targets);
   tracks_ = std::move(tracks);
   want_ = {from, range.end};
   split_ = std::move(*split);
   seen_ = cur->grooves;
-  start_ = start;
-  draft_.reset();
-  if (!stored) draft_ = std::move(d);
-  adoptLayer();
+  regroup(*p, targets, start, range.end, keep, fallback);
   openWindow();
   return true;
 }
 
-// --- what it shows -----------------------------------------------------------------------------------------------
+namespace {
 
-std::string GrooveStrip::trackLabel() const {
-  const doc::Snapshot& p = view_.context().doc();
-  if (!p) return {};
-  std::string names;
+constexpr doc::ParamKind kCurveKinds[] = {doc::ParamKind::GrooveSwing, doc::ParamKind::GrooveHardness, doc::ParamKind::GrooveMode};
+constexpr doc::GrooveLayer kCurveLayers[] = {doc::GrooveLayer::Beat, doc::GrooveLayer::Bar};
+
+// Two equal points are the hold that keeps a section at its own value; anything else in the range was drawn.
+bool variesIn(const doc::AutomationLane& l, TickRange r) {
+  const doc::Breakpoint* first = nullptr;
   size_t n = 0;
-  for (const doc::TrackId t : tracks_)
-    if (const doc::Track* x = doc::findTrackPtr(*p, t)) {
-      if (++n <= 3) names += (names.empty() ? "" : ", ") + x->name;
-    }
-  return n <= 3 ? names : std::to_string(n) + " tracks";
+  for (const doc::Breakpoint& b : l.points) {
+    if (b.tick < r.start || b.tick >= r.end) continue;
+    if (first == nullptr) first = &b;
+    if (++n > 2 || b.value != first->value) return true;
+  }
+  return false;
 }
 
-std::string GrooveStrip::rangeLabel() const {
+// The over-time curve of one parameter of `g` in `r`: (tick, value) pairs; empty when none is drawn there.
+std::vector<std::pair<Ticks, float>> curveIn(const doc::Project& p, doc::GrooveId g, doc::ParamKind k, doc::GrooveLayer layer, TickRange r) {
+  std::vector<std::pair<Ticks, float>> out;
+  for (const doc::AutomationLane* l : doc::grooveLanes(p, g))
+    if (l->param == doc::ParamRef::groove(k, g, layer) && variesIn(*l, r))
+      for (const doc::Breakpoint& b : l->points)
+        if (b.tick >= r.start && b.tick < r.end) out.emplace_back(b.tick, b.value);
+  return out;
+}
+
+bool sameCurves(const doc::Project& p, doc::GrooveId a, doc::GrooveId b, TickRange r) {
+  for (const doc::ParamKind k : kCurveKinds)
+    for (const doc::GrooveLayer l : kCurveLayers)
+      if (curveIn(p, a, k, l, r) != curveIn(p, b, k, l, r)) return false;
+  return true;
+}
+
+// What `sections` play in [start, end): whole periods each, a part of a section from where the range cuts it; `gap` gets
+// the straight stretches between them (one shorter than the pattern before it is that pattern's remainder: skipped).
+struct Part {
+  TickRange range;
+  const doc::GrooveSection* section = nullptr;  // null: straight
+};
+std::vector<Part> partsIn(const doc::GrooveSlot& g, Ticks start, Ticks end, Ticks beat) {
+  std::vector<Part> out;
+  Ticks at = start, before = beat;
+  auto gap = [&](Ticks to, bool last) {
+    const Ticks len = to - at;
+    if (len < before && at > start) return;
+    const Ticks beats = last ? std::max<Ticks>(1, (len + beat / 2) / beat) : len / beat;
+    if (len > 0 && beats > 0) out.push_back({{at, at + beats * beat}, nullptr});
+  };
+  for (const doc::GrooveSection& s : g.sections) {  // (sorted by start)
+    if (s.range.end <= start || s.range.start >= end) continue;
+    const Ticks per = std::max<Ticks>(1, doc::grooveLayersPeriod(s.groove));
+    gap(s.range.start, false);
+    Part x{s.range, &s};
+    if (s.range.start < start || s.range.end > end) {
+      x.range.start = std::max(s.range.start, start);
+      const Ticks to = std::min(s.range.end, end), len = to - x.range.start;
+      const Ticks cycles = s.range.end > end ? (len + per / 2) / per : len / per;
+      x.range.end = x.range.start + std::max<Ticks>(1, cycles) * per;
+    }
+    at = x.range.end;
+    before = per;
+    out.push_back(x);
+  }
+  gap(end, true);
+  return out;
+}
+
+}  // namespace
+
+void GrooveStrip::regroup(const doc::Project& p, std::span<const doc::GrooveId> slots, Ticks start, Ticks end,
+                          std::optional<std::pair<doc::GrooveId, Ticks>> keep, size_t fallback) {
+  groups_.clear();
+  span_ = {start, end};
+  const Ticks beat = std::max<Ticks>(1, ticksPerBeat(p.timeline->sigMap.signatureAt(start)));
+  doc::GrooveLayers plain;  // the beat layer comes on (straight, the grid's divisions); the bar layer stays off until edited
+  plain.beat = layerDefault(doc::GrooveLayer::Beat, start, &plain);
+  for (const doc::GrooveId id : slots) {
+    const doc::GrooveSlot& slot = *doc::findGroove(p, id);
+    std::vector<doc::TrackId> users;
+    for (const doc::TrackId t : tracks_)
+      if (const doc::GrooveSlot* g = doc::trackGroove(p, t); g != nullptr && g->id == id) users.push_back(t);
+    for (const Part& x : partsIn(slot, start, end, beat)) {
+      const doc::GrooveLayers& layers = x.section != nullptr ? x.section->groove : plain;
+      const bool warps = x.section == nullptr || x.section->warpsAutomation;
+      const std::vector<const doc::AutomationLane*> lanes = x.section != nullptr ? doc::grooveLanes(p, id) : std::vector<const doc::AutomationLane*>{};
+      const bool varies = std::any_of(lanes.begin(), lanes.end(), [&](const doc::AutomationLane* l) { return variesIn(*l, x.range); });
+      auto it = std::find_if(groups_.begin(), groups_.end(), [&](const GrooveGroup& g) {
+        if (!(g.layers == layers) || g.warpsAutomation != warps || g.varies != varies) return false;
+        // (two curves are the same groove only over the same bars)
+        return !varies || (g.pieces.front().range == x.range && sameCurves(p, g.pieces.front().targets.front(), id, x.range));
+      });
+      if (it == groups_.end()) {
+        GrooveGroup g;
+        g.layers = layers;
+        g.warpsAutomation = warps;
+        g.varies = varies;
+        g.straight = x.section == nullptr;
+        g.label = g.straight ? "Straight" : grooveMarkLabel(layers) + (varies ? " \xC2\xB7 varies" : "");
+        g.colour = g.straight ? straightColour() : colourOf(layers);
+        it = groups_.insert(groups_.end(), std::move(g));
+      } else if (x.section != nullptr && it->straight) {  // (a stored one like the default: it has a name)
+        it->straight = false;
+        it->label = grooveMarkLabel(layers);
+      }
+      const auto q = std::find_if(it->pieces.begin(), it->pieces.end(), [&](const GrooveGroup::Piece& y) { return y.range == x.range; });
+      GrooveGroup::Piece& at = q == it->pieces.end() ? it->pieces.emplace_back(GrooveGroup::Piece{{}, x.range, {}}) : *q;
+      at.targets.push_back(id);
+      at.tracks.insert(at.tracks.end(), users.begin(), users.end());
+      for (const doc::TrackId t : users)
+        if (std::find(it->tracks.begin(), it->tracks.end(), t) == it->tracks.end()) it->tracks.push_back(t);
+    }
+  }
+  std::stable_partition(groups_.begin(), groups_.end(), [](const GrooveGroup& g) { return !g.straight; });
+  for (GrooveGroup& g : groups_)
+    std::stable_sort(g.pieces.begin(), g.pieces.end(), [](const GrooveGroup::Piece& a, const GrooveGroup::Piece& b) { return a.range.start < b.range.start; });
+  size_t at = std::min(fallback, groups_.empty() ? 0 : groups_.size() - 1);
+  if (keep) {
+    auto holds = [&](const GrooveGroup& g) {
+      return std::any_of(g.pieces.begin(), g.pieces.end(), [&](const GrooveGroup::Piece& q) {
+        return keep->second >= q.range.start && keep->second < q.range.end && std::find(q.targets.begin(), q.targets.end(), keep->first) != q.targets.end();
+      });
+    };
+    if (const auto it = std::find_if(groups_.begin(), groups_.end(), holds); it != groups_.end()) at = static_cast<size_t>(it - groups_.begin());
+  }
+  setFocus(p, at);
+}
+
+void GrooveStrip::setFocus(const doc::Project& p, size_t i) {
+  if (i >= groups_.size()) return;
+  focus_ = i;
+  const GrooveGroup& g = groups_[i];
+  targets_.clear();
+  for (const GrooveGroup::Piece& q : g.pieces)
+    for (const doc::GrooveId t : q.targets)
+      if (std::find(targets_.begin(), targets_.end(), t) == targets_.end()) targets_.push_back(t);
+  start_ = g.pieces.front().range.start;
+  // Stored exactly as shown, or a draft (straight there, a part of a section, a split still to do).
+  const bool stored = split_.commands.empty() && std::all_of(g.pieces.begin(), g.pieces.end(), [&](const GrooveGroup::Piece& q) {
+    return std::all_of(q.targets.begin(), q.targets.end(), [&](doc::GrooveId id) {
+      const doc::GrooveSlot* slot = doc::findGroove(p, id);
+      return slot != nullptr && std::any_of(slot->sections.begin(), slot->sections.end(), [&](const doc::GrooveSection& r) { return r.range == q.range && r.groove == g.layers; });
+    });
+  });
+  draft_.reset();
+  if (!stored) {
+    doc::GrooveSection d;
+    d.range = g.pieces.front().range;
+    d.groove = g.layers;
+    d.warpsAutomation = g.warpsAutomation;
+    draft_ = std::move(d);
+  }
+  adoptLayer();
+}
+
+void GrooveStrip::focus(size_t group) {
+  if (group == focus_ || group >= groups_.size()) return;
+  if (editor.dragging()) editor.cancelDrag();
+  if (gesture_) {  // (stored: the groups are made again)
+    const std::pair<doc::GrooveId, Ticks> want{groups_[group].pieces.front().targets.front(), groups_[group].pieces.front().range.start};
+    endGesture(true);
+    for (size_t i = 0; i < groups_.size(); ++i)
+      for (const GrooveGroup::Piece& q : groups_[i].pieces)
+        if (q.range.start == want.second && std::find(q.targets.begin(), q.targets.end(), want.first) != q.targets.end()) group = i;
+  }
+  if (group >= groups_.size()) return;
+  setFocus(*view_.context().doc(), group);
+  refresh();
+  view_.lanes().markDirty();
+}
+
+bool GrooveStrip::focusAt(doc::TrackId track, Ticks tick) {
+  for (size_t i = 0; i < groups_.size(); ++i) {
+    for (const GrooveGroup::Piece& q : groups_[i].pieces)
+      if (tick >= q.range.start && tick < q.range.end && std::find(q.tracks.begin(), q.tracks.end(), track) != q.tracks.end()) {
+        focus(i);
+        return true;
+      }
+  }
+  return false;
+}
+
+void GrooveStrip::rebuild() {
+  if (!open() || tracks_.empty()) return;
+  (void)edit(std::vector<doc::TrackId>(tracks_), TickRange(want_));
+}
+
+// --- what it shows -----------------------------------------------------------------------------------------------
+
+std::string GrooveStrip::trackLabel() const { return groups_.empty() ? std::string{} : tracksOf(focus_); }
+
+std::string GrooveStrip::rangeLabel() const { return groups_.empty() ? std::string{} : barsOf(focus_); }
+
+std::string GrooveStrip::tracksOf(size_t i) const {
   const doc::Snapshot& p = view_.context().doc();
-  const doc::GrooveSection* r = region();
-  if (!p || !r) return {};
+  if (!p || i >= groups_.size()) return {};
+  std::vector<doc::TrackId> ts = groups_[i].tracks;
+  std::string out;
+  if (ts.size() <= 2) {
+    for (const doc::TrackId t : ts)
+      if (const doc::Track* x = doc::findTrackPtr(*p, t)) out += (out.empty() ? "" : ", ") + x->name;
+    return out;
+  }
+  // Their numbers, as the headers show them, in order.
+  std::vector<int> n;
+  int at = 0;
+  doc::forEachTrack(*p, [&](const doc::Track& t, const doc::Track*) {
+    if (t.kind == doc::TrackKind::Master || t.kind == doc::TrackKind::Return) return;
+    ++at;
+    if (std::find(ts.begin(), ts.end(), t.id) != ts.end()) n.push_back(at);
+  });
+  for (size_t k = 0; k < n.size(); ++k) {
+    size_t e = k;
+    while (e + 1 < n.size() && n[e + 1] == n[e] + 1) ++e;
+    out += (out.empty() ? "Tracks " : ", ") + std::to_string(n[k]);
+    if (e >= k + 2) {  // a run: "3 – 6"
+      out += " \xE2\x80\x93 " + std::to_string(n[e]);
+      k = e;
+    }
+  }
+  return out;
+}
+
+std::string GrooveStrip::barsOf(size_t i) const {
+  const doc::Snapshot& p = view_.context().doc();
+  if (!p || i >= groups_.size()) return {};
   const TimeSigMap& sigs = p->timeline->sigMap;
-  const auto a = sigs.ticksToBarBeat(r->range.start), b = sigs.ticksToBarBeat(std::max(r->range.start, r->range.end - 1));
-  if (a.bar == b.bar) return "bar " + std::to_string(a.bar + 1);
-  return "bars " + std::to_string(a.bar + 1) + " \xE2\x80\x93 " + std::to_string(b.bar + 1);
+  std::vector<std::pair<int64_t, int64_t>> bars;
+  for (const GrooveGroup::Piece& q : groups_[i].pieces) {
+    const int64_t a = sigs.ticksToBarBeat(q.range.start).bar + 1, b = sigs.ticksToBarBeat(std::max(q.range.start, q.range.end - 1)).bar + 1;
+    if (!bars.empty() && a <= bars.back().second + 1) bars.back().second = std::max(bars.back().second, b);
+    else bars.emplace_back(a, b);
+  }
+  std::string out = bars.size() == 1 && bars[0].first == bars[0].second ? "bar " : "bars ";
+  for (size_t k = 0; k < bars.size(); ++k) {
+    if (k == 3) return out + " \xE2\x80\xA6";
+    if (k != 0) out += ", ";
+    out += std::to_string(bars[k].first);
+    if (bars[k].second != bars[k].first) out += " \xE2\x80\x93 " + std::to_string(bars[k].second);
+  }
+  return out;
+}
+
+doc::GrooveLayer GrooveStrip::groupLayer(size_t i) const {
+  if (i == focus_) return layer();
+  const GrooveGroup& g = groups_[i];
+  const doc::GrooveLayer l = view_.context().grooveLayer(g.pieces.front().targets.front(), &g.layers);
+  if (doc::grooveLayer(g.layers, l).period >= 2) return l;
+  return l == doc::GrooveLayer::Bar ? doc::GrooveLayer::Beat : doc::GrooveLayer::Bar;  // (that one is off: the one that plays)
+}
+
+doc::GrooveLayers GrooveStrip::layersOf(size_t i) const {
+  if (i >= groups_.size()) return {};
+  if (i == focus_) return shownLayers();
+  doc::GrooveLayers l = groups_[i].layers;
+  if (gesture_ && gesture_->all && !groups_[i].straight) {
+    doc::Groove& g = doc::grooveLayer(l, groupLayer(i));
+    g = groove::withSwingPercent(g, groove::swingPercentOf(g) + gesture_->by);
+  }
+  return l;
 }
 
 ViewContext& GrooveStrip::viewContext() const noexcept { return view_.context(); }
@@ -344,14 +609,6 @@ bool GrooveStrip::showAutomation(doc::ParamKind k) {
 std::optional<doc::ParamRef> GrooveStrip::paramRef(doc::ParamKind k) const {  // MM.1
   if (targets_.empty() || !split_.commands.empty()) return std::nullopt;
   return doc::ParamRef::groove(k, targets_.front(), layer());
-}
-
-bool GrooveStrip::dimming() const noexcept { return open(); }
-
-bool GrooveStrip::dimsTrack(doc::TrackId id) const noexcept { return dimming() && !isTarget(id); }
-
-bool GrooveStrip::dimsRow(std::span<const ArrangementRow> rows, size_t i) const noexcept {
-  return dimming() && i < rows.size() && !isTarget(rows[i].id);
 }
 
 Ticks GrooveStrip::periodTicks(Period p, Ticks at) const noexcept {
@@ -468,12 +725,71 @@ doc::ops::EditResult GrooveStrip::withSplit(const std::function<doc::ops::EditRe
   return doc::ops::withGrooveSplit(base, split_, edit);
 }
 
-doc::ops::EditResult GrooveStrip::layerEdit(const doc::Groove& g, std::string label) const {
-  return withSplit([&](const doc::Project& p) {
-    doc::ops::EditResult e = doc::ops::setGrooveLayer(p, targets_, *region(), layer(), g, std::move(label));
-    if (e) doc::ops::holdGrooveAutomation(p, view_.context().store().ids(), targets_, layer(), region()->range, g, *e);
+doc::ops::EditResult GrooveStrip::groupEdit(const doc::Project& p, size_t i, doc::GrooveLayer l, const doc::Groove& g, const std::string& label) const {
+  const GrooveGroup& x = groups_[i];
+  return doc::ops::chainEdits(p, x.pieces.size(), [&](size_t k, const doc::Project& q) -> doc::ops::EditResult {
+    const GrooveGroup::Piece& piece = x.pieces[k];
+    doc::GrooveSection sec;
+    sec.range = piece.range;
+    sec.warpsAutomation = i == focus_ ? region()->warpsAutomation : x.warpsAutomation;
+    sec.groove = i == focus_ ? region()->groove : x.layers;
+    doc::ops::EditResult e = doc::ops::chainEdits(q, 2, [&](size_t step, const doc::Project& r) {
+      // A part from a section's start on: the rest of it stays.
+      const bool part = step == 0 && std::any_of(piece.targets.begin(), piece.targets.end(), [&](doc::GrooveId id) {
+        const auto& ss = doc::findGroove(r, id)->sections;
+        return std::any_of(ss.begin(), ss.end(), [&](const doc::GrooveSection& o) { return o.range.start == piece.range.start && o.range.end > piece.range.end; });
+      });
+      if (step == 0) return doc::ops::clearGrooveRange(r, part ? std::span<const doc::GrooveId>(piece.targets) : std::span<const doc::GrooveId>{}, piece.range, label);
+      return doc::ops::setGrooveLayer(r, piece.targets, sec, l, g, label);
+    });
+    if (e) doc::ops::holdGrooveAutomation(q, view_.context().store().ids(), piece.targets, l, piece.range, g, *e);
     return e;
   });
+}
+
+doc::ops::EditResult GrooveStrip::layerEdit(const doc::Groove& g, std::string label) const {
+  return withSplit([&](const doc::Project& p) { return groupEdit(p, focus_, layer(), g, label); });
+}
+
+doc::ops::EditResult GrooveStrip::allSwingEdit(double percent) const {
+  return withSplit([&](const doc::Project& p) {
+    return doc::ops::chainEdits(p, groups_.size(), [&](size_t i, const doc::Project& q) -> doc::ops::EditResult {
+      if (groups_[i].straight) return doc::ops::clearGrooveRange(q, {}, {0, 1}, "Swing All");  // (nothing)
+      const doc::GrooveLayer l = groupLayer(i);
+      const doc::Groove& g = doc::grooveLayer(groups_[i].layers, l);
+      return groupEdit(q, i, l, groove::withSwingPercent(g, groove::swingPercentOf(g) + percent), "Swing All");
+    });
+  });
+}
+
+void GrooveStrip::beginAllSwing() {
+  beginGesture("Swing All");
+  if (gesture_) gesture_->all = true;
+}
+
+void GrooveStrip::previewAllSwing(double percent) {
+  if (!gesture_ || !gesture_->all || gesture_->by == percent) return;
+  gesture_->by = percent;
+  if (!groups_[focus_].straight) gesture_->shown = doc::normalizeGroove(groove::withSwingPercent(gesture_->base, groove::swingPercentOf(gesture_->base) + percent));
+  gesture_->pending = gesture_->shown ? *gesture_->shown : gesture_->base;
+  if (view_.lanes().tree()) requestFlush();
+  else flush();
+  refresh();
+  view_.lanes().markDirty();
+}
+
+bool GrooveStrip::makeSame() {
+  const doc::GrooveSection* r = region();
+  if (r == nullptr || groups_.size() < 2) return false;
+  if (gesture_) endGesture(true);
+  const bool plain = groups_[focus_].straight;
+  doc::GrooveSection sec = *region();
+  sec.range = span_;
+  const std::vector<doc::GrooveId> all = allTargets();
+  const doc::ops::EditResult e = withSplit([&](const doc::Project& p) {
+    return plain ? doc::ops::clearGrooveRange(p, all, span_, "Make All the Same") : doc::ops::setGrooveSections(p, all, std::nullopt, sec, "Make All the Same");
+  });
+  return commit(e, "Make All the Same");
 }
 
 const doc::AutomationLane* GrooveStrip::automation(doc::ParamKind k) const {
@@ -484,20 +800,6 @@ const doc::AutomationLane* GrooveStrip::automation(doc::ParamKind k) const {
     if (l->param == doc::ParamRef::groove(k, targets_.front(), layer())) return l;
   return nullptr;
 }
-
-namespace {
-// Two equal points are the hold that keeps a section at its own value; anything else in the range was drawn.
-bool variesIn(const doc::AutomationLane& l, TickRange r) {
-  const doc::Breakpoint* first = nullptr;
-  size_t n = 0;
-  for (const doc::Breakpoint& b : l.points) {
-    if (b.tick < r.start || b.tick >= r.end) continue;
-    if (first == nullptr) first = &b;
-    if (++n > 2 || b.value != first->value) return true;
-  }
-  return false;
-}
-}  // namespace
 
 bool GrooveStrip::automated(doc::ParamKind k) const {
   const doc::AutomationLane* l = automation(k);
@@ -515,10 +817,20 @@ bool GrooveStrip::setAutomationCurve(doc::ParamKind k, std::span<const doc::Brea
   const bool stored = !draft_ || commitLayer(shown(), "Groove Automation", true);
   const doc::GrooveSection* r = region();
   const bool ok = stored && r != nullptr &&
-                  groove::storeEdit(view_.context(), doc::ops::setGrooveAutomation(*view_.context().doc(), st.ids(), targets_, k, layer(), r->range, points), "Groove Automation");
+                  groove::storeEdit(view_.context(), doc::ops::chainEdits(*view_.context().doc(), groups_[focus_].pieces.size(), [&](size_t i, const doc::Project& p) {
+                    // The same curve from each stretch's start.
+                    const GrooveGroup::Piece& q = groups_[focus_].pieces[i];
+                    const Ticks by = q.range.start - r->range.start;
+                    std::vector<doc::Breakpoint> pts;
+                    for (doc::Breakpoint b : points) {
+                      b.tick += by;
+                      if (b.tick < q.range.end) pts.push_back(b);
+                    }
+                    return doc::ops::setGrooveAutomation(p, st.ids(), q.targets, k, layer(), q.range, pts);
+                  }), "Groove Automation");
   if (ok) (void)st.commitGesture();
   else (void)st.cancelGesture();
-  refresh();
+  rebuild();
   return ok;
 }
 
@@ -535,7 +847,8 @@ bool GrooveStrip::commit(const doc::ops::EditResult& e, std::string_view what) {
   if (!groove::storeEdit(view_.context(), e, what)) return false;
   draft_.reset();  // stored
   split_.commands.clear();
-  refresh();
+  if (open()) rebuild();
+  else refresh();
   return true;
 }
 
@@ -570,7 +883,14 @@ bool GrooveStrip::setAutomation(bool on) {
     return true;
   }
   const char* what = on ? "Groove Warps Automation" : "Groove Leaves Automation";
-  return commit(withSplit([&](const doc::Project& p) { return doc::ops::setGrooveSections(p, targets_, start_, r, what); }), what);
+  return commit(withSplit([&](const doc::Project& p) {
+                  return doc::ops::chainEdits(p, groups_[focus_].pieces.size(), [&](size_t i, const doc::Project& q) {
+                    doc::GrooveSection x = r;
+                    x.range = groups_[focus_].pieces[i].range;
+                    return doc::ops::setGrooveSections(q, groups_[focus_].pieces[i].targets, std::nullopt, x, what);
+                  });
+                }),
+                what);
 }
 
 bool GrooveStrip::setPeriod(Period p) {
@@ -599,8 +919,11 @@ bool GrooveStrip::removeGroove() {
   const doc::GrooveSection* r = region();
   if (!r) return false;
   if (gesture_) endGesture(false);
-  const TickRange range = r->range;
-  const doc::ops::EditResult e = withSplit([&](const doc::Project& p) { return doc::ops::clearGrooveRange(p, targets_, range); });
+  const doc::ops::EditResult e = withSplit([&](const doc::Project& p) {
+    return doc::ops::chainEdits(p, groups_[focus_].pieces.size(), [&](size_t i, const doc::Project& q) {
+      return doc::ops::clearGrooveRange(q, groups_[focus_].pieces[i].targets, groups_[focus_].pieces[i].range);
+    });
+  });
   if (!e || e->empty()) {
     status("Groove: these tracks already play straight here");
     return false;
@@ -636,7 +959,7 @@ void GrooveStrip::preview(const doc::Groove& g) {
   if (view_.lanes().tree()) requestFlush();
   else flush();
   if (window_) window_->refresh();
-  if (mode_) view_.lanes().markDirty();  // the rows' overlays follow the proposal
+  if (mode()) view_.lanes().markDirty();  // the rows' overlays follow the proposal
 }
 
 void GrooveStrip::requestFlush() { view_.lanes().requestFrame(); }
@@ -646,6 +969,10 @@ void GrooveStrip::flush() {
   if (!region()) return;
   const doc::Groove pending = std::move(*gesture_->pending);
   gesture_->pending.reset();
+  if (gesture_->all) {  // GU3
+    (void)gesture_->dispatch(view_.context(), allSwingEdit(gesture_->by));
+    return;
+  }
   if (draft_ && !gesture_->open && pending == gesture_->base) return;  // GM.2: the draft, untouched: stays one
   // Every groove of the set in one step (GR.11).
   (void)gesture_->dispatch(view_.context(), layerEdit(pending, gesture_->label));
@@ -663,11 +990,14 @@ void GrooveStrip::endGesture(bool commitIt) {
       draft_.reset();
       split_.commands.clear();
     }
+  } else if (commitIt && g.all) {
+    if (g.by != 0.0) (void)commit(allSwingEdit(g.by), g.label);  // (as below)
   } else if (commitIt && g.shown) {
     if (const doc::GrooveSection* cur = region())  // the store was busy during the gesture: one plain step now
       if (!(doc::ops::grooveSectionWithLayer(*cur, layer(), *g.shown).groove == cur->groove)) (void)commit(layerEdit(*g.shown, g.label), g.label);
   }
-  refresh();
+  if (g.open && commitIt && open()) rebuild();
+  else refresh();
 }
 
 // --- sync --------------------------------------------------------------------------------------------------------
@@ -677,13 +1007,10 @@ void GrooveStrip::syncEditor(float uiScale) {
   if (!editor.dragging()) editor.setGroove(shown());
   const double t0 = view_.originTick();
   editor.setAxis({static_cast<double>(view_.xOfTick(t0)), t0, view_.devicePxPerTick()});
-  groove::CycleRange r{};
-  size_t n = 0;
-  if (const doc::GrooveSection* reg = region()) {
-    r = {reg->range.start, reg->range.end, reg->range.start};
-    n = 1;
-  }
-  editor.setRanges(std::span<const groove::CycleRange>(&r, n));
+  std::vector<groove::CycleRange> rs;
+  if (region() != nullptr && focus_ < groups_.size())
+    for (const GrooveGroup::Piece& q : groups_[focus_].pieces) rs.push_back({q.range.start, q.range.end, q.range.start});
+  editor.setRanges(rs);
 }
 
 void GrooveStrip::refresh() {
@@ -710,7 +1037,7 @@ void GrooveStrip::afterDocumentChange() {
     const doc::GrooveSlot* g = doc::trackGroove(*p, t);
     return g != nullptr && g->enabled && isTargetGroove(g->id);
   });
-  if (!ours || draft_ || !find(targets_.front(), start_)) {
+  if (!ours || draft_ || seen_ != p->grooves || !find(targets_.front(), start_)) {
     (void)edit(std::vector<doc::TrackId>(tracks_), TickRange(want_));
     return;
   }
@@ -740,6 +1067,8 @@ void GrooveStrip::syncMarks() const {
   marks_.rows.clear();
   marks_.ruler.clear();
   marks_.shared.clear();
+  marks_.full.clear();
+  marks_.colours.clear();
   if (!p) return;
   struct Row {
     doc::TrackId track;
@@ -756,8 +1085,25 @@ void GrooveStrip::syncMarks() const {
     all.push_back({t.id, g, !t.clips.empty()});
     if (t.kind == doc::TrackKind::Midi || t.kind == doc::TrackKind::Audio) play.push_back({t.id, g});
   });
+  // GU3: a colour per different groove: the one of the first track that plays it, unless another groove has it already.
+  static constexpr uint32_t kPalette[] = {0x7BC67E, 0xC67BB8, 0x5EC4D6, 0xD6705E, 0x9F8BE0, 0xD6C45E,
+                                          0xE38FB1, 0x5FB8A0, 0xC9A27A, 0x6F9BE8, 0xE0A04A, 0xA9C95A};  // lint-static-ok: constant table
+  for (const Row& x : all) {
+    if (x.groove == nullptr) continue;
+    for (const doc::GrooveSection& r : x.groove->sections) {
+      const uint64_t key = doc::grooveLayersHash(r.groove);
+      auto taken = [&](Rgba c) { return std::any_of(marks_.colours.begin(), marks_.colours.end(), [&](const auto& k) { return k.second == c; }); };
+      if (std::any_of(marks_.colours.begin(), marks_.colours.end(), [&](const auto& k) { return k.first == key; })) continue;
+      Rgba c = hex(x.groove->colour.rgb);
+      for (size_t i = 0; i < std::size(kPalette) && taken(c); ++i) c = hex(kPalette[i]);
+      if (taken(c)) c = hex(kPalette[marks_.colours.size() % std::size(kPalette)]);
+      marks_.colours.emplace_back(key, c);
+    }
+  }
   auto mark = [&](const doc::GrooveSlot& g, const doc::GrooveSection& r) {
-    Mark m{g.id, r.range, hex(g.colour.rgb), grooveMarkLabel(r.groove)};
+    const uint64_t key = doc::grooveLayersHash(r.groove);
+    Mark m{g.id, r.range, std::find_if(marks_.colours.begin(), marks_.colours.end(), [&](const auto& k) { return k.first == key; })->second,
+           grooveMarkLabel(r.groove)};
     for (const doc::AutomationLane* l : doc::grooveLanes(*p, g.id))
       if (variesIn(*l, r.range)) {
         m.label += " \xC2\xB7 varies";
@@ -765,6 +1111,12 @@ void GrooveStrip::syncMarks() const {
       }
     return m;
   };
+  for (const Row& x : all) {
+    if (x.groove == nullptr) continue;
+    std::vector<Mark> out;
+    for (const doc::GrooveSection& r : x.groove->sections) out.push_back(mark(*x.groove, r));
+    if (!out.empty()) marks_.full.emplace_back(x.track, std::move(out));
+  }
   // The ruler has what more than half of the tracks play alike; the rows then only show where one differs.
   for (const Row& x : play) {
     if (x.groove == nullptr) continue;
@@ -816,6 +1168,29 @@ std::span<const GrooveStrip::Mark> GrooveStrip::rowMarks(doc::TrackId t) const {
   for (const auto& [id, m] : marks_.rows)
     if (id == t) return m;
   return {};
+}
+
+std::span<const GrooveStrip::Mark> GrooveStrip::shownMarks(doc::TrackId t) const {
+  if (!mode()) return rowMarks(t);
+  syncMarks();
+  for (const auto& [id, m] : marks_.full)
+    if (id == t) return m;
+  return {};
+}
+
+Rgba GrooveStrip::straightColour() const {
+  const UiTree* t = view_.tree();
+  return t != nullptr && t->resources() != nullptr && t->resources()->theme != nullptr ? t->resources()->theme->text.secondary : hex(0xA9B4B0);
+}
+
+Rgba GrooveStrip::colourOf(const doc::GrooveLayers& l) const {
+  syncMarks();
+  const uint64_t key = doc::grooveLayersHash(l);
+  for (const auto& [k, c] : marks_.colours)
+    if (k == key) return c;
+  if (focus_ < groups_.size() && !groups_[focus_].straight) return groups_[focus_].colour;  // (a gesture's proposal)
+  const UiTree* t = view_.tree();
+  return t != nullptr && t->resources() != nullptr && t->resources()->theme != nullptr ? t->resources()->theme->accent.primary : hex(0xFFC858);
 }
 
 std::span<const GrooveStrip::Mark> GrooveStrip::rulerMarks() const {
@@ -882,13 +1257,14 @@ Rect GrooveStrip::markLabelRect(doc::TrackId t, const Mark& m) const {
 
 void GrooveStrip::paintMarks(PaintContext& ctx, const IRect& canvas) const {
   syncMarks();
-  if (marks_.rows.empty()) return;
+  const auto& rows = mode() ? marks_.full : marks_.rows;
+  if (rows.empty()) return;
   const Theme* th = ctx.res.theme;
   if (!th) return;
   const EditSurface& surf = view_.surfaces().own();
   const IRect c = intersect(canvas, ctx.clip);
   const float line = static_cast<float>(std::max(2, ctx.scale.px(kMarkLine)));
-  for (const auto& [track, marks] : marks_.rows) {
+  for (const auto& [track, marks] : rows) {
     const int32_t row = surf.rowOf(track);
     if (row < 0) continue;
     const IRect r = surf.rowLaneRect(row);
@@ -917,7 +1293,7 @@ const GrooveStrip::Mark* GrooveStrip::markAt(Vec2 p) const {
   const int32_t row = surf.rowAt(p.y);
   if (row < 0 || static_cast<size_t>(row) >= view_.rows().size()) return nullptr;
   const doc::TrackId t = view_.rows()[static_cast<size_t>(row)].id;
-  for (const Mark& m : rowMarks(t)) {
+  for (const Mark& m : shownMarks(t)) {
     const Rect l = markLabelRect(t, m);
     if (l.width() > 0.0f && p.x >= l.x0 && p.x < l.x1 && p.y >= l.y0 && p.y < l.y1) return &m;
   }
@@ -930,6 +1306,150 @@ void GrooveStrip::hoverMark(const Mark* m) {
   if (h == hoverMark_) return;
   hoverMark_ = h;
   view_.lanes().markDirty();
+}
+
+// --- copy and paste (GU3) -------------------------------------------------------------------------------------------
+
+namespace {
+std::string count(size_t n, const char* one) { return std::to_string(n) + " " + one + (n == 1 ? "" : "s"); }
+}  // namespace
+
+bool GrooveStrip::copy() {
+  const doc::Snapshot& p = view_.context().doc();
+  const auto& t = view_.selection().time;
+  const TickRange r = open() ? span_ : t ? *t : TickRange{};
+  if (!p || r.end <= r.start) return false;
+  if (gesture_) endGesture(true);
+  std::vector<doc::TrackId> want = open() ? tracks_ : selectionTargets();
+  const Ticks beat = std::max<Ticks>(1, ticksPerBeat(p->timeline->sigMap.signatureAt(r.start)));
+  Clipboard c;
+  c.length = r.end - r.start;
+  size_t n = 0;
+  doc::forEachTrack(*p, [&](const doc::Track& x, const doc::Track*) {
+    if (x.kind != doc::TrackKind::Midi && x.kind != doc::TrackKind::Audio) return;  // (a folder's groove is its tracks')
+    if (std::find(want.begin(), want.end(), x.id) == want.end()) return;
+    std::vector<Clipboard::Item>& row = c.rows.emplace_back();
+    const doc::GrooveSlot* g = doc::trackGroove(*p, x.id);
+    if (g == nullptr || !g->enabled) return;
+    for (const Part& q : partsIn(*g, r.start, r.end, beat)) {
+      if (q.section == nullptr) continue;
+      Clipboard::Item it;
+      it.section = *q.section;
+      it.section.range = {q.range.start - r.start, q.range.end - r.start};
+      for (const doc::ParamKind k : kCurveKinds)
+        for (const doc::GrooveLayer l : kCurveLayers) {
+          Clipboard::Curve cv{k, l, {}};
+          for (const auto& [tick, value] : curveIn(*p, g->id, k, l, q.range)) {
+            doc::Breakpoint b;
+            b.tick = tick - q.range.start;
+            b.value = value;
+            cv.points.push_back(b);
+          }
+          if (!cv.points.empty()) it.curves.push_back(std::move(cv));
+        }
+      row.push_back(std::move(it));
+      ++n;
+    }
+  });
+  if (n == 0) {
+    status("Copy Groove: these bars play straight");
+    return false;
+  }
+  clip_ = std::move(c);
+  lastPaste_.reset();
+  status("Copied " + count(n, "groove") + " from " + count(clip_.rows.size(), "track") + ": select where and press Ctrl+V");
+  return true;
+}
+
+bool GrooveStrip::clearSelected() {
+  if (gesture_) endGesture(true);
+  std::vector<doc::TrackId> tracks = open() ? tracks_ : selectionTargets();
+  const auto& t = view_.selection().time;
+  const TickRange r = open() ? span_ : t ? *t : TickRange{};
+  const doc::Snapshot& p = view_.context().doc();
+  if (!p || tracks.empty() || r.end <= r.start) return false;
+  const Result<doc::ops::GrooveSplit> split = doc::ops::splitGrooves(*p, view_.context().store().ids(), tracks);
+  if (!split) return false;
+  const doc::ops::EditResult e = doc::ops::withGrooveSplit(p, *split, [&](const doc::Project& q) { return doc::ops::clearGrooveRange(q, split->grooves, r); });
+  if (!e || e->empty()) {
+    status("Groove: these tracks already play straight here");
+    return false;
+  }
+  if (!groove::storeEdit(view_.context(), e, "Remove Groove")) return false;
+  rebuild();
+  return true;
+}
+
+bool GrooveStrip::cut() { return copy() && clearSelected(); }
+
+bool GrooveStrip::paste() {
+  const doc::Snapshot& p = view_.context().doc();
+  if (!p || clip_.rows.empty()) return false;
+  const ArrangementView::Selection& sel = view_.selection();
+  if (!sel.time || sel.tracks.empty()) {
+    status("Paste Groove: click a track to choose where");
+    return false;
+  }
+  if (gesture_) endGesture(true);
+  // Onto: a single copied row fills every selected track; several go from the first selected track down.
+  std::vector<doc::TrackId> all, onto;
+  doc::forEachTrack(*p, [&](const doc::Track& x, const doc::Track*) {
+    if (x.kind == doc::TrackKind::Midi || x.kind == doc::TrackKind::Audio) all.push_back(x.id);
+  });
+  const std::vector<doc::TrackId> want = selectionTargets();
+  for (size_t i = 0; i < all.size(); ++i) {
+    const bool in = std::find(want.begin(), want.end(), all[i]) != want.end();
+    if (clip_.rows.size() == 1 ? in : !onto.empty() ? onto.size() < clip_.rows.size() : in) onto.push_back(all[i]);
+  }
+  if (onto.empty()) {
+    status("Paste Groove: no track there");
+    return false;
+  }
+  // Again right after a paste: after it.
+  const Ticks at = std::max<Ticks>(0, lastPaste_ && sel.range && *sel.time == *lastPaste_ ? sel.time->end : sel.insert && !sel.range ? *sel.insert : sel.time->start);
+  const TickRange range{at, at + clip_.length};
+  doc::IdSource& ids = view_.context().store().ids();
+  const doc::ops::EditResult e = doc::ops::chainEdits(*p, onto.size(), [&](size_t i, const doc::Project& q) -> doc::ops::EditResult {
+    const doc::TrackId self[1] = {onto[i]};
+    const Result<doc::ops::GrooveSplit> split = doc::ops::splitGrooves(q, ids, self);
+    if (!split) return split.error();
+    const std::vector<Clipboard::Item>& row = clip_.rows[clip_.rows.size() == 1 ? 0 : i];
+    return doc::ops::withGrooveSplit(std::make_shared<const doc::Project>(q), *split, [&](const doc::Project& r) {
+      const std::vector<doc::GrooveId>& g = split->grooves;
+      return doc::ops::chainEdits(r, 2 + row.size(), [&](size_t k, const doc::Project& s) -> doc::ops::EditResult {
+        if (k == 0) return doc::ops::clearGrooveRange(s, g, range, "Paste Groove");
+        if (k == 1) return doc::ops::chainEdits(s, std::size(kCurveKinds) * 2, [&](size_t c, const doc::Project& u) {  // the curves that were there
+          const doc::ParamKind kind = kCurveKinds[c / 2];
+          const doc::GrooveLayer l = kCurveLayers[c % 2];
+          return curveIn(u, g.front(), kind, l, range).empty() ? doc::ops::clearGrooveRange(u, {}, range, "Paste Groove")
+                                                               : doc::ops::setGrooveAutomation(u, ids, g, kind, l, range, {});
+        });
+        const Clipboard::Item& it = row[k - 2];
+        doc::GrooveSection sec = it.section;
+        sec.range = {sec.range.start + at, sec.range.end + at};
+        return doc::ops::chainEdits(s, 1 + it.curves.size(), [&](size_t c, const doc::Project& u) -> doc::ops::EditResult {
+          if (c == 0) return doc::ops::setGrooveSections(u, g, std::nullopt, sec, "Paste Groove");
+          std::vector<doc::Breakpoint> pts = it.curves[c - 1].points;
+          for (doc::Breakpoint& b : pts) b.tick += sec.range.start;
+          return doc::ops::setGrooveAutomation(u, ids, g, it.curves[c - 1].kind, it.curves[c - 1].layer, sec.range, pts);
+        });
+      });
+    });
+  });
+  if (!e || e->empty()) {
+    status(e ? "Paste Groove: that groove already plays here" : "Paste Groove: " + e.error().message);
+    return false;
+  }
+  if (!groove::storeEdit(view_.context(), e, "Paste Groove")) return false;
+  ArrangementView::Selection next;
+  next.tracks = onto;
+  next.time = range;
+  next.range = true;
+  view_.setSelection(std::move(next), false);  // (an open window follows)
+  lastPaste_ = range;
+  rebuild();
+  status("Pasted onto " + count(onto.size(), "track"));
+  return true;
 }
 
 }  // namespace pq::views::arrangement

@@ -74,6 +74,7 @@
 #include "pq/document/main_path.h"
 #include "shell/shell_widgets.h"
 #include "arrangement/groove_strip.h"
+#include "arrangement/groove_window.h"
 
 namespace pq::views {
 
@@ -194,10 +195,13 @@ Status sceneTrackGroove(ViewContext& ctx, doc::TrackId track, doc::GrooveSection
 
 // GR.14: grooves in the arrangement (the eighth grid; a section on Piano, bars 9-12, a bar-long groove).
 // `arrangement-groove`: the groove window on Drums + Bass, bars 2-5 (opened by the ruler's chip): their shared groove a
-// swung beat, its line and label on both rows, the other rows dimmed; Piano's own bar pattern further on.
+// swung beat, its line and label on both rows, the other rows dotted; Piano's own bar pattern further on.
 // `arrangement-groove-mode`: groove mode alone (G), the strip closed: sections on Drums (bars 2-5, a triplet swing),
 // Bass (bars 3-7, pushed 16ths under a 3L 5s bar layer: GL.4, its row draws the composed warp that plays, without the
-// edited layer's nodes) and Piano; every other row its flat straight line.
+// edited layer's nodes) and Piano; every other row its dotted straight line.
+// `arrangement-groove-many` (GU3): the window on Drums, Bass and Piano, bars 2-9: Drums and Bass share a swing, Bass goes
+// on with a pushed one, Piano has a third: a row per groove, the straight stretches last.
+// `arrangement-groove-overflow` (GU3): ten grooves on Bass, one a bar: the list scrolls, the third one's controls open.
 Status setupGrooveScene(Shell& shell, bool strip) {
   ArrangementView* a = arrangementOf(shell);
   if (!a) return Error{ErrorCode::NotFound, "arrangement view not installed", {}};
@@ -259,6 +263,66 @@ Status setupGrooveScene(Shell& shell, bool strip) {
   if (!a->grooveStrip().setGroove(doc::grooveSwing(a->grooveStrip().shown(), 0.3), "Groove Swing"))
     return Error{ErrorCode::Unknown, "arrangement-groove: the swing was not stored", {}};
   tree.layoutNow();
+  return Ok{};
+}
+
+Status setupArrangementGrooveMany(Shell& shell) {
+  ArrangementView* a = arrangementOf(shell);
+  if (!a) return Error{ErrorCode::NotFound, "arrangement view not installed", {}};
+  ViewContext& ctx = shell.context();
+  const Ticks bar = kTicksPerWhole;
+  doc::TrackId ids[3];
+  const char* const names[3] = {"Drums", "Bass", "Piano"};
+  for (const ArrangementRow& r : a->rows())
+    for (size_t i = 0; i < 3; ++i)
+      if (r.track->name == names[i]) ids[i] = r.id;
+  auto add = [&](size_t i, Ticks from, Ticks to, double swing) -> Status {
+    doc::GrooveSection r;
+    r.range = {from, to};
+    r.groove.beat = doc::grooveSwing(doc::grooveDivide(kPpq, 2), swing);
+    return sceneTrackGroove(ctx, ids[i], std::move(r));
+  };
+  for (size_t i = 0; i < 2; ++i)
+    if (Status st = add(i, bar, 5 * bar, 0.3); !st) return st;
+  if (Status st = add(1, 5 * bar, 9 * bar, -0.2); !st) return st;
+  if (Status st = add(2, bar, 9 * bar, 0.45); !st) return st;
+  ArrangementView::Selection s;
+  s.tracks = {ids[0], ids[1], ids[2]};
+  s.time = TickRange{bar, 9 * bar};
+  s.range = true;
+  a->setSelection(s);
+  shell.tree().layoutNow();
+  if (!a->grooveStrip().openFromSelection()) return Error{ErrorCode::Unknown, "arrangement-groove-many: the window did not open", {}};
+  shell.tree().layoutNow();
+  return Ok{};
+}
+
+Status setupArrangementGrooveOverflow(Shell& shell) {
+  ArrangementView* a = arrangementOf(shell);
+  if (!a) return Error{ErrorCode::NotFound, "arrangement view not installed", {}};
+  doc::TrackId bass;
+  for (const ArrangementRow& r : a->rows())
+    if (r.track->name == "Bass") bass = r.id;
+  const Ticks bar = kTicksPerWhole;
+  for (int i = 0; i < 10; ++i) {
+    doc::GrooveSection r;
+    r.range = {i * bar, (i + 1) * bar};
+    r.groove.beat = i % 3 == 2 ? doc::grooveSetMos(doc::grooveDivide(kPpq, 5), 2, 3) : doc::grooveSwing(doc::grooveDivide(kPpq, 2), 0.045 * (i + 1));
+    if (i % 3 == 2) r.groove.beat = doc::grooveSwing(r.groove.beat, 0.03 * i);
+    if (Status st = sceneTrackGroove(shell.context(), bass, std::move(r)); !st) return st;
+  }
+  ArrangementView::Selection s;
+  s.tracks = {bass};
+  s.time = TickRange{0, 10 * bar};
+  s.range = true;
+  a->setSelection(s);
+  shell.tree().layoutNow();
+  if (!a->grooveStrip().openFromSelection()) return Error{ErrorCode::Unknown, "arrangement-groove-overflow: the window did not open", {}};
+  shell.tree().layoutNow();
+  auto* w = dynamic_cast<arrangement::GrooveWindow*>(shell.tree().find("overlay/groove-window"));
+  if (w == nullptr || w->rowCount() != 10) return Error{ErrorCode::Unknown, "arrangement-groove-overflow: no list of ten", {}};
+  w->row(2).onPick(2);
+  shell.tree().layoutNow();
   return Ok{};
 }
 
@@ -5193,6 +5257,8 @@ constexpr SceneEntry kScenes[] = {
     {"arrangement-zoomed-out", 1280, 800, setupArrangementZoomedOut},
     {"arrangement-selection", 1280, 800, setupArrangementSelection},
     {"arrangement-groove", 1280, 800, setupArrangementGroove},  // GR.14: the strip under the ruler, targets highlighted, groove mode
+    {"arrangement-groove-many", 1280, 800, setupArrangementGrooveMany},  // GU3: several grooves in the selection
+    {"arrangement-groove-overflow", 1280, 800, setupArrangementGrooveOverflow},  // GU3: more grooves than fit
     {"arrangement-groove-mode", 1280, 800, setupArrangementGrooveMode},  // GR.14: groove mode alone (the rows' overlays)
     {"pianoroll-12edo", 1280, 800, openFirstClip},
     {"pianoroll-31edo", 1280, 800, openFirstClip},

@@ -54,6 +54,8 @@ public:
   // What is shown: the section's layers, the edited one, where its cycles start (song ticks), the beat and bar of the
   // signature there (the title's span words). `present` false: no section (an empty ring and a hint).
   void setGroove(const doc::GrooveLayers& layers, doc::GrooveLayer edited, Ticks start, Ticks beat, Ticks bar, bool present = true);
+  // GU3: a small one (a row of the groove window): the rings and hands alone, filling the widget; no title or letters.
+  void setCompact(bool on) noexcept { compact_ = on; }
   // The song tick playing now (nullopt: stopped) — read each frame while playing; and the stopped position (the hand is
   // drawn there, dim, while stopped).
   std::function<std::optional<Ticks>()> playhead;
@@ -125,6 +127,7 @@ private:
   doc::GrooveLayer edited_ = doc::GrooveLayer::Beat;
   Ticks start_ = 0, beat_t_ = 0, bar_t_ = 0;
   bool present_ = false;
+  bool compact_ = false;
   Ring bar_, beat_;
   mutable Geometry geo_;
   mutable ui::IRect geoRect_{};

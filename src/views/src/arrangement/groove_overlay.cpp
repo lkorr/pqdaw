@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <utility>
 
 #include "groove_strip.h"
 #include "internal.h"
@@ -21,6 +22,16 @@ namespace {
 
 constexpr float kOverlayPad = 3.0f;  // logical px between the band's edges and phase 0 / 1
 constexpr float kStripPad = 6.0f;    // the strip lane's (GrooveEditor's default)
+
+// GU3: where nothing is applied: a faint dotted line (as an envelope nothing drives), its dots fixed to the screen so
+// partial repaints meet.
+void dotted(DrawList& dl, float x0, float x1, float y, float thin, float unit, Rgba c) {
+  const float step = 6.0f * unit, on = 3.0f * unit;
+  for (float x = std::floor(x0 / step) * step; x < x1; x += step) {
+    const float a = std::max(x, x0), b = std::min(x + on, x1);
+    if (b > a) dl.addRectFilled({a, y, b, y + thin}, c);
+  }
+}
 
 }  // namespace
 
@@ -49,19 +60,33 @@ void GrooveOverlay::collect(doc::TrackId track) const {
   // GL.5: the sections of the groove the track uses (none: Off); a disabled groove's are drawn faint (`live` false).
   const doc::GrooveSlot* g = doc::trackGroove(*p, track);
   if (g == nullptr) return;
-  const doc::GrooveSection* set = s_.isTargetGroove(g->id) ? s_.region() : nullptr;
-  const bool draft = s_.draft();
+  // The focused group's stretches on this track, as the window shows them (a draft, a running gesture's proposal).
+  const GrooveGroup* set = s_.region() != nullptr && s_.focused() < s_.groups().size() ? &s_.groups()[s_.focused()] : nullptr;
+  size_t own = 0;
   if (set) {
     const doc::GrooveLayer l = s_.layer();
     const doc::GrooveLayers& layers = s_.shownLayers();
-    // The open set's nodes always show (the strip edits them); a set a drag adopted shows them while it runs.
-    secs_.push_back({set->range.start, set->range.end, &layers, true, l, s_.open() || drag_ || !s_.otherLayerWarps(layers, l), g->enabled});
+    const bool idle = set->straight && s_.draft() && doc::grooveLayersIsStraight(layers);
+    for (const GrooveGroup::Piece& q : set->pieces) {
+      if (std::find(q.tracks.begin(), q.tracks.end(), track) == q.tracks.end()) continue;
+      // Its nodes always show (the window edits them); a set a drag adopted shows them while it runs.
+      secs_.push_back({q.range.start, q.range.end, &layers, true, l, s_.open() || drag_ || !s_.otherLayerWarps(layers, l), g->enabled, idle, set->straight ? s_.colourOf(layers) : set->colour});
+      ++own;
+    }
   }
   for (const doc::GrooveSection& r : g->sections) {
-    // What the set replaces is not drawn twice: its own stored section, or (a draft) whatever its range meets.
-    if (set && (draft ? (r.range.start < set->range.end && r.range.end > set->range.start) : r.range.start == set->range.start)) continue;
+    // What the set replaces is not drawn twice; a part of a section it took leaves the section's other parts.
     const doc::GrooveLayer l = s_.layerOf(g->id, r.groove);
-    secs_.push_back({r.range.start, r.range.end, &r.groove, false, l, !s_.otherLayerWarps(r.groove, l), g->enabled});
+    Ticks at = r.range.start;
+    auto part = [&](Ticks to) {
+      if (to > at) secs_.push_back({at, to, &r.groove, false, l, !s_.otherLayerWarps(r.groove, l), g->enabled, false, s_.colourOf(r.groove)});
+    };
+    for (size_t i = 0; i < own; ++i) {
+      if (secs_[i].end <= at || secs_[i].begin >= r.range.end) continue;
+      part(secs_[i].begin);
+      at = std::max(at, secs_[i].end);
+    }
+    part(r.range.end);
   }
   if (secs_.size() > 1) std::sort(secs_.begin(), secs_.end(), [](const Section& a, const Section& b) { return a.begin < b.begin; });
 }
@@ -91,8 +116,7 @@ void GrooveOverlay::paint(PaintContext& ctx, const IRect& canvas) {
   auto it = std::upper_bound(rows.begin(), rows.end(), localTop, [](int32_t y, const ArrangementRow& r) { return y < r.y + r.h; });
   const float scale = ctx.scale.factor;
   const float thin = std::max(1.0f, std::round(scale));
-  const Rgba accentLive = th->accent.primary;
-  const Rgba flat = withAlpha(accentLive, 130);
+  const Rgba flat = withAlpha(th->text.primary, 90);
   const double minCycle = static_cast<double>(kOverlayMinCyclePx * scale);
   for (; it != rows.end() && it->y < localBottom; ++it) {
     const int32_t row = static_cast<int32_t>(it - rows.begin());
@@ -111,12 +135,19 @@ void GrooveOverlay::paint(PaintContext& ctx, const IRect& canvas) {
       const float x1 = std::floor(view_.xOfTick(static_cast<double>(sec.end)));
       if (x1 <= vx0) continue;
       if (x0 >= vx1) break;
-      if (x0 > x) dl.addRectFilled({x, mid, x0, mid + thin}, flat);
+      if (x0 > x) dotted(dl, x, x0, mid, thin, scale, flat);
       x = std::max(x, x1);
       const float sx0 = std::max(x0, vx0), sx1 = std::min(x1, vx1);
       if (sx1 <= sx0) continue;
       // GL.4: the composed warp (what plays) is the main curve where the other layer warps too; else the edited layer
       // is what plays (drawn with its nodes).
+      if (sec.idle && hoverRow_ != row) {  // GU3: nothing applied yet; its points come up under the pointer
+        dotted(dl, sx0, sx1, mid, thin, scale, flat);
+        continue;
+      }
+      const Rgba accentLive = sec.idle ? withAlpha(th->text.primary, 110) : sec.colour;
+      if (sec.set && s_.open() && !sec.idle)  // the groove the window edits
+        dl.addRectFilled({sx0, static_cast<float>(vis.y), sx1, static_cast<float>(vis.bottom())}, withAlpha(accentLive, 34));
       const bool composed = s_.otherLayerWarps(*sec.layers, sec.layer);
       const GrooveStrip::Composed* cw = composed ? &s_.composed(*sec.layers) : nullptr;
       const Ticks cycle = composed ? (sec.nodes ? std::min(cw->period, grooveOf(sec).period) : cw->period) : grooveOf(sec).period;
@@ -143,7 +174,7 @@ void GrooveOverlay::paint(PaintContext& ctx, const IRect& canvas) {
       }
       dl.popClip();
     }
-    if (x < vx1) dl.addRectFilled({x, mid, vx1, mid + thin}, flat);
+    if (x < vx1) dotted(dl, x, vx1, mid, thin, scale, flat);
   }
 }
 
@@ -237,7 +268,9 @@ void GrooveOverlay::setHover(const Hover& h) {
 }
 
 void GrooveOverlay::clearHover() {
-  if (!drag_) setHover({});
+  if (drag_) return;
+  setHover({});
+  if (std::exchange(hoverRow_, -1) >= 0) damageRow(0);
 }
 
 bool GrooveOverlay::hoverAt(Vec2 p) {
@@ -247,6 +280,7 @@ bool GrooveOverlay::hoverAt(Vec2 p) {
     return false;
   }
   const int32_t row = view_.surfaces().own().rowAt(p.y);
+  if (std::exchange(hoverRow_, row) != row) damageRow(row);
   const NodeHit h = nodeAt(row, p);
   setHover(h.valid() ? Hover{view_.rows()[static_cast<size_t>(row)].id, h.sec.begin, h.hit, row} : Hover{});
   return true;
@@ -287,7 +321,8 @@ bool GrooveOverlay::pointer(const PointerEvent& e) {
         // The set the drag moves (groove_strip.h): the strip's when the section is in it, else the section with its
         // equals on the other selected tracks — taken by the strip, which is shown when the drag ends.
         const bool shown = s_.open();
-        if (!h.sec.set && !s_.adopt(s_.setFor(track, h.sec.begin, s_.selectionTargets()), h.sec.begin)) return true;
+        // (another groove of the open window: that one is edited; else the section, with its equals on the selected tracks)
+        if (!h.sec.set && !(shown && s_.focusAt(track, h.sec.begin)) && !s_.adopt(s_.setFor(track, h.sec.begin, s_.selectionTargets()), h.sec.begin)) return true;
         if (UiTree* t = view_.tree()) t->setFocus(&view_);  // the arrangement's keys (Esc)
         const float scale = view_.tree() ? view_.tree()->scale() : 1.0f;
         s_.syncEditor(scale);
@@ -313,6 +348,8 @@ bool GrooveOverlay::pointer(const PointerEvent& e) {
       p.tick = static_cast<Ticks>(std::floor(view_.tickAtX(e.pos.x)));
       p.selected = s_.selectionTargets();
       p.tracks = view_.selection().tracks;
+      p.time = view_.selection().time;
+      p.range = view_.selection().range;
       press_ = std::move(p);
       view_.editor().pressTime(e);
       return true;
@@ -351,19 +388,25 @@ bool GrooveOverlay::pointer(const PointerEvent& e) {
         (void)s_.openFromSelection();  // the rows x range the drag covered
         return true;
       }
-      // A click: the section there, with its equals on the tracks that were selected (which stay selected).
-      if (s_.draft() && s_.isTarget(p.track) && s_.region() && p.tick >= s_.region()->range.start && p.tick < s_.region()->range.end)
-        return true;  // the open draft itself
-      if (const doc::GrooveSection* r = sectionAt(p.track, p.tick)) {
-        const Ticks start = r->range.start;
-        const doc::GrooveSlot* g = doc::trackGroove(*view_.context().doc(), p.track);
-        if (g != nullptr && (!s_.isOpen(g->id, *r) || !s_.open())) (void)s_.openOnSet(s_.setFor(p.track, start, p.selected), start);
-        if (p.tracks.size() > 1 && std::find(p.tracks.begin(), p.tracks.end(), p.track) != p.tracks.end()) {
-          ArrangementView::Selection s2 = sel;
-          s2.tracks = p.tracks;
-          view_.setSelection(std::move(s2), false);
-        }
+      // A click on a groove: the window on it. One of the open window's grooves: that one, the selection as it was; else
+      // its bars, on the tracks that were selected with it.
+      const doc::GrooveSection* r = sectionAt(p.track, p.tick);
+      if (r == nullptr) return true;
+      const bool among = p.tracks.size() > 1 && std::find(p.tracks.begin(), p.tracks.end(), p.track) != p.tracks.end();
+      ArrangementView::Selection next;
+      if (s_.open() && s_.focusAt(p.track, p.tick)) {
+        next.tracks = p.tracks;
+        next.time = p.time;
+        next.range = p.range;
+        view_.setSelection(std::move(next), false);
+        return true;
       }
+      next.tracks = among ? p.tracks : std::vector<doc::TrackId>{p.track};
+      next.time = r->range;
+      next.range = true;
+      view_.setSelection(std::move(next), false);
+      if (!s_.openFromSelection()) return true;
+      (void)s_.focusAt(p.track, p.tick);
       return true;
     }
     default: return false;

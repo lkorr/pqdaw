@@ -331,7 +331,7 @@ std::vector<MenuItem> MenuBar::items(int32_t i) const {
       v.push_back(MenuItem::sep());
       v.push_back(check(act("Follow", "view.toggleFollow"), ctx_.follow()));
       v.push_back(act("Automation Mode", "arrangement.toggleAutomationMode"));
-      v.push_back(act("Groove Curves on Tracks", "arrangement.toggleGrooveMode"));  // GR.14
+      v.push_back(act("Keep Groove Lines Visible", "arrangement.toggleGrooveMode"));  // GR.14
       break;
     case 4:  // Options
       v.push_back(act("Narrow Grid", "grid.narrow"));

@@ -302,6 +302,30 @@ EditResult withGrooveSplit(const Snapshot& p, const GrooveSplit& split, const st
   return e;
 }
 
+EditResult chainEdits(const Project& p, size_t n, const std::function<EditResult(size_t, const Project&)>& step) {
+  if (n == 1) return step(0, p);
+  Snapshot cur = std::make_shared<const Project>(p);  // (its tracks and lists are shared, not copied)
+  Edit out = makeEdit("Groove");
+  for (size_t i = 0; i < n; ++i) {
+    EditResult e = step(i, *cur);
+    if (!e) return e;
+    if (e->empty()) continue;
+    if (i + 1 < n) {
+      ChangeSet changes;
+      Result<Snapshot> q = apply(cur, e->command, changes);
+      if (!q) return std::move(q).error();
+      cur = std::move(*q);
+    }
+    if (out.empty()) {
+      out = std::move(*e);
+      continue;
+    }
+    std::vector<Command>& to = batchOf(out).commands;
+    for (Command& c : batchOf(*e).commands) to.push_back(std::move(c));
+  }
+  return out;
+}
+
 EditResult clearGrooveRange(const Project& p, std::span<const GrooveId> grooves, TickRange range, std::string label) {
   Edit e = makeEdit(std::move(label));
   for (const GrooveId g : grooves) {
