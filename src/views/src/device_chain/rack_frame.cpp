@@ -1131,7 +1131,7 @@ void ZoneEditor::paint(ui::PaintContext& ctx) {
     for (uint32_t i = rack_.instrument() ? 0u : 2u; i < 3; ++i) {
       const ui::IRect t{x, r.y + ctx.scale.px(3.0f), w, tb - ctx.scale.px(6.0f)};
       const bool on = static_cast<uint32_t>(tab) == i;
-      paint::box(ctx.dl, t, ctx.scale.exact(2.0f), on ? th->accent.primary : th->control.track, 0);
+      paint::box(ctx.dl, t, ctx.scale.exact(2.0f), on ? th->accent.activator : th->control.track, 0);
       paint::text(ctx, ctx.res.uiFonts->small, t, names[i], on ? th->text.onAccent : th->text.secondary, ui::TextAlign::Center);
       x += w + ctx.scale.px(3.0f);
     }
@@ -1445,7 +1445,7 @@ void RackStrip::paint(ui::PaintContext& ctx) {
   const char* text[kButtons] = {"M", "C", "Z", "Map", "Rnd", "Var"};
   for (uint32_t b = 0; b < kButtons; ++b) {
     const ui::IRect br = buttonRect(b);
-    paint::box(ctx.dl, br, ctx.scale.exact(2.0f), on[b] ? (b == kMap ? th->circuit.wireBool : th->accent.primary) : th->control.track, 0);
+    paint::box(ctx.dl, br, ctx.scale.exact(2.0f), on[b] ? (b == kMap ? th->circuit.wireBool : th->accent.activator) : th->control.track, 0);
     paint::text(ctx, ctx.res.uiFonts->small, br, text[b], on[b] ? th->text.onAccent : th->text.secondary, ui::TextAlign::Center);
   }
 }

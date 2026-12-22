@@ -40,6 +40,7 @@ The "Live 12 manual section" column names the subsection of the Live Reference M
 | `track.newMidi` | `Ctrl+Shift+T` | global | Commands for Tracks | implemented (T3.10; after the last selected track; Live 12's chord since T3.x-fix-look, user confirmed 2026-10-24: was Ctrl+T) |
 | `track.newAudio` | `Ctrl+T` | global | Commands for Tracks | implemented (T5.3; after the last selected track, empty chain; also in the track context menu and Create menu) |
 | `track.newReturn` | `Ctrl+Alt+T` | global | Commands for Tracks | implemented (T3.10) |
+| `track.solo` | `S` | global | Commands for Tracks | implemented (BR22.A; tapped: solos the selected tracks, unsoloing the others; all of them soloed: unsolos them. From any view. It runs at the key's release, and not when S was held for a drag: `S` + drag resizes a block in the circuit. With the computer MIDI keyboard on, S plays its note) |
 | `tuning.openMosWheel` | `Ctrl+Shift+W` | global | — (pqdaw; Q15 provisional) | implemented (T3.14; the MOS wheel for the clip in the clip view, else the project's default tuning (TU.3: it edits the named tuning the clip resolves to); pressed again: closes it, keeping the change) |
 | `view.toggleFullscreen` | `F11` | global | Showing and Hiding Views | implemented (FS.1: the window covers its display without a border, View > Full Screen; again to leave) |
 | `view.menuBar` | `F10` | global | Accessing Menus | implemented (SW.U1: opens File with its first item highlighted; in a menu Left / Right open the neighbouring menu, wrapping; Up / Down / Enter / Esc as in any menu) |
@@ -81,7 +82,7 @@ The "Live 12 manual section" column names the subsection of the Live Reference M
 | `arrangement.copy` | `Ctrl+C` | arrangement | Editing | implemented (T3.9) |
 | `arrangement.cut` | `Ctrl+X` | arrangement | Editing | implemented (T3.9) |
 | `arrangement.paste` | `Ctrl+V` | arrangement | Editing | implemented (T3.9) |
-| `arrangement.duplicate` | `Ctrl+D` | arrangement | Editing | implemented (T3.9) |
+| `arrangement.duplicate` | `Ctrl+D` | arrangement | Editing | implemented (T3.9; BR22.A: held, it goes on duplicating, as in the note editor and the devices) |
 | `arrangement.delete` | `Delete` | arrangement | Editing | implemented (T3.9) |
 | `arrangement.split` | `Ctrl+E` | arrangement | Arrangement View Commands | implemented (T3.9) |
 | `arrangement.consolidate` | `Ctrl+J` | arrangement | Arrangement View Commands | implemented (T3.9) |

@@ -469,7 +469,7 @@ public:
     for (size_t i = 0; i < chips.size(); ++i) {
       const bool on = hasTag(panel_.draft_.tags, chips[i].tag);
       const float rad = static_cast<float>(chips[i].r.h) * 0.5f;
-      Rgba fill = on ? th->accent.primary : th->control.fill;
+      Rgba fill = on ? th->accent.activator : th->control.fill;
       if (static_cast<int>(i) == hovered) fill = paint::hoverOf(fill);
       paint::box(ctx.dl, chips[i].r, rad, fill, on ? 0 : th->control.border);
       paint::text(ctx, ctx.res.uiFonts->small, chips[i].r, chips[i].tag, on ? th->text.onAccent : th->text.primary, TextAlign::Center);

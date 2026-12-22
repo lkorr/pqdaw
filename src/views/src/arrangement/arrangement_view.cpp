@@ -10,6 +10,7 @@
 #include "lane_paint.h"
 #include "pq/document/edit_tracks.h"
 #include "pq/views/browser/sample_picker.h"
+#include "pq/views/mixer/mixer.h"
 #include "pq/views/shell/shell.h"
 #include "pq/views/transform_menu.h"
 
@@ -40,7 +41,7 @@ constexpr std::string_view kActionIds[] = {
     "arrangement.nudgeFineLeft", "arrangement.nudgeFineRight", "arrangement.extendLeft", "arrangement.extendRight",
     "arrangement.deselect",
     // T3.10
-    "track.newMidi", "track.newReturn", "track.group", "track.ungroup", "arrangement.rename",
+    "track.newMidi", "track.newReturn", "track.solo", "track.group", "track.ungroup", "arrangement.rename",
     // T5.3
     "track.newAudio",
     // T3.15
@@ -167,8 +168,8 @@ void ArrangementView::registerActions() {
   set(kActionIds[3], [this] { zoomOut(); });
   // T3.9 editing. A disabled action's chord falls through (Q27), e.g. Delete with nothing selected.
   arrangement::Editor* const ed = editor_.get();
-  auto edit = [&](std::string_view id, std::function<void()> h, std::function<bool()> en) {
-    [[maybe_unused]] auto r = a.set(std::string(id), std::move(h), std::move(en));
+  auto edit = [&](std::string_view id, std::function<void()> h, std::function<bool()> en, ActionOptions o = {}) {
+    [[maybe_unused]] auto r = a.set(std::string(id), std::move(h), std::move(en), o);
     assert(r.ok());
   };
   auto hasTime = [ed] { return ed->selection().time && ed->selection().time->end > ed->selection().time->start; };
@@ -179,7 +180,7 @@ void ArrangementView::registerActions() {
   edit("arrangement.copy", [ed] { (void)ed->copySelection(); }, clipsOrRange);
   edit("arrangement.cut", [ed] { (void)ed->cutSelection(); }, clipsOrRange);
   edit("arrangement.paste", [ed] { (void)ed->paste(); }, [ed] { return ed->hasClipboard(); });
-  edit("arrangement.duplicate", [ed] { (void)ed->duplicateSelection(); }, clipsOrRange);
+  edit("arrangement.duplicate", [ed] { (void)ed->duplicateSelection(); }, clipsOrRange, {.repeatable = true});  // BR22.A
   // Delete: clips or a range; with only tracks selected (a header click: no time selection) the tracks (T3.10);
   // selected breakpoints first (T3.15: one selection at a time).
   ArrangementAutomation* const au = automation_.get();
@@ -197,7 +198,7 @@ void ArrangementView::registerActions() {
   edit("arrangement.insertMidiClip", [ed] { (void)ed->insertMidiClip(); },
        [ed] { return ed->selection().time.has_value() && !ed->selection().tracks.empty(); });
   edit("arrangement.insertTime", [ed] { (void)ed->insertTime(); }, hasTime);
-  edit("arrangement.duplicateTime", [ed] { (void)ed->duplicateTime(); }, hasTime);
+  edit("arrangement.duplicateTime", [ed] { (void)ed->duplicateTime(); }, hasTime, {.repeatable = true});
   edit("arrangement.deleteTime", [ed] { (void)ed->deleteTime(); }, hasTime);
   edit("arrangement.toggleActive", [ed] { (void)ed->toggleActive(); },
        [ed] { return !ed->selection().clips.empty() || !ed->selection().tracks.empty(); });
@@ -217,6 +218,8 @@ void ArrangementView::registerActions() {
   edit("track.newMidi", [ed] { (void)ed->newTrack(doc::TrackKind::Midi); }, {});
   edit("track.newAudio", [ed] { (void)ed->newTrack(doc::TrackKind::Audio); }, {});  // T5.3: Ctrl+T
   edit("track.newReturn", [ed] { (void)ed->newTrack(doc::TrackKind::Return); }, {});
+  // BR22.A: S tapped solos the selected tracks from any view (held, it resizes blocks: ProjectPatchView::kResizeKey).
+  edit("track.solo", [ed] { (void)ed->soloSelection(); }, [ed] { return !ed->soloTargets().empty(); }, {.onTap = true});
   edit("track.group", [ed] { (void)ed->groupSelection(); }, hasTracks);
   edit("track.ungroup", [ed] { (void)ed->ungroupSelection(); }, [this, ed] {
     for (doc::TrackId id : ed->selection().tracks)
@@ -468,6 +471,12 @@ SamplePicker* ArrangementView::openSamplePicker(ui::Vec2 at, bool atPointer) {
   return views::openSamplePicker(*this, at, ctx_, std::move(o));
 }
 
+bool ArrangementView::onKeyAtPointer(const KeyEvent& e) {
+  if (e.key != key::kTab || (e.mods & mod::kChordMask) != mod::kNone) return false;
+  if (const Widget* f = tree()->focus(); f != this && (f == nullptr || !isAncestorOf(*f))) tree()->setFocus(this);
+  return onKey(e);
+}
+
 bool ArrangementView::onKey(const KeyEvent& e) {
   // T4.16b: a modifier pressed or released with the pointer still changes what a press would do (Alt over a segment
   // curves it): the lanes' hover and cursor follow. Not consumed (the keymap ignores lone modifiers anyway).
@@ -673,7 +682,8 @@ void ArrangementView::rebuildRows(bool lanesUnchanged) {
         r.depth = depth;
         r.group = t->kind == doc::TrackKind::Group;
         r.tuning = assignmentDef(p, t->tuning, inherited);
-        const double h = tv.height > 0 ? std::max<double>(tv.height, am::kMinTrackHeight) : am::kTrackHeight;
+        const RowHeights rh = v.rowHeights(p, *t);
+        const double h = tv.height > 0 ? std::max<double>(tv.height, rh.least) : rh.normal;
         r.y = s.px(static_cast<float>(cum));
         cum += h;
         r.h = s.px(static_cast<float>(cum)) - r.y;
@@ -741,10 +751,11 @@ void ArrangementView::rebuildRows(bool lanesUnchanged) {
   // T3.10: the returns and the master, pinned at the bottom (their own y origin).
   m.bottomRows.clear();
   double bcum = 0.0;
-  auto addBottom = [&](const doc::Track& t, float defaultH) {
+  auto addBottom = [&](const doc::Track& t) {
     const auto it = vs.tracks.find(t.id);
     const int32_t vh = it != vs.tracks.end() ? it->second.height : 0;
-    const double h = vh > 0 ? std::clamp<double>(vh, am::kMinTrackHeight, am::kMaxTrackHeight) : defaultH;
+    const RowHeights rh = rowHeights(p, t);
+    const double h = vh > 0 ? std::clamp<double>(vh, rh.least, std::max(rh.least, am::kMaxTrackHeight)) : rh.normal;
     ArrangementRow r;
     r.id = t.id;
     r.track = &t;
@@ -754,8 +765,8 @@ void ArrangementView::rebuildRows(bool lanesUnchanged) {
     r.h = s.px(static_cast<float>(bcum)) - r.y;
     m.bottomRows.push_back(r);
   };
-  for (const doc::TrackPtr& t : p.returns) addBottom(*t, am::kReturnTrackHeight);
-  if (p.master) addBottom(*p.master, am::kMasterTrackHeight);
+  for (const doc::TrackPtr& t : p.returns) addBottom(*t);
+  if (p.master) addBottom(*p.master);
   const int32_t bottomH = s.px(static_cast<float>(bcum));
   const bool bottomResized = bottomH != m.bottomHeight;
   m.bottomHeight = bottomH;
@@ -940,8 +951,30 @@ TrackHeader* ArrangementView::header(doc::TrackId id) const noexcept {
   return nullptr;
 }
 
+size_t ArrangementView::sendCount(doc::TrackId id) const noexcept {
+  const doc::Track* t = sideWidth_ > 0.0f ? doc::findTrackPtr(*ctx_.doc(), id) : nullptr;
+  if (t == nullptr || t->kind == doc::TrackKind::Master) return 0;
+  return ctx_.doc()->returns.size() - (t->kind == doc::TrackKind::Return ? 1 : 0);
+}
+
+bool ArrangementView::isReturn(doc::TrackId id) const noexcept {
+  const doc::Track* t = doc::findTrackPtr(*ctx_.doc(), id);
+  return t != nullptr && t->kind == doc::TrackKind::Return;
+}
+
+ArrangementView::RowHeights ArrangementView::rowHeights(const doc::Project& p, const doc::Track& t) const noexcept {
+  const bool ret = t.kind == doc::TrackKind::Return, master = t.kind == doc::TrackKind::Master;
+  const size_t sends = sideWidth_ > 0.0f && !master ? p.returns.size() - (ret ? 1 : 0) : 0;
+  const float lines = mixer_metrics::headerSendLines(sends) * am::kHeaderLine;
+  return {(master ? am::kMasterTrackHeight : ret ? am::kReturnTrackHeight : am::kTrackHeight) + lines,
+          sends > 0 ? 2.0f * am::kHeaderLine + lines : am::kMinTrackHeight};
+}
+
 void ArrangementView::setTrackHeight(doc::TrackId id, float logicalPx) {
-  const auto h = static_cast<int32_t>(std::lround(std::clamp(logicalPx, am::kMinTrackHeight, am::kMaxTrackHeight)));
+  const doc::Track* t = doc::findTrackPtr(*ctx_.doc(), id);
+  if (t == nullptr) return;
+  const float least = rowHeights(*ctx_.doc(), *t).least;
+  const auto h = static_cast<int32_t>(std::lround(std::clamp(logicalPx, least, std::max(least, am::kMaxTrackHeight))));
   doc::TrackView& v = ctx_.store().view().tracks[id];
   if (v.height == h) return;
   v.height = h;
@@ -979,6 +1012,7 @@ void ArrangementView::setHeaderSideWidth(float logicalPx) {
       h->invalidateArrange();
       h->markDirty();
     }
+  rebuildRows();  // BR22.A: the rows' heights count the sends
 }
 
 void ArrangementView::setHeaderDecorator(HeaderDecorator d) {

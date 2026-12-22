@@ -9,6 +9,7 @@
 #include "pq/document/audio_clip.h"
 #include "pq/document/lower.h"
 #include "pq/document/edit_clips.h"
+#include "pq/document/edit_tracks.h"
 
 namespace pq::doc::ops {
 
@@ -144,7 +145,7 @@ EditResult bounceToNewTrack(const Project& p, IdSource& ids, TrackId track, cons
   TrackId parent;
   if (const Track* par = parentOf(p, *path)) parent = par->id;
   const uint32_t index = path->index[path->depth - 1] + 1;
-  Track n = makeTrack(ids.track(), TrackKind::Audio, t.name + " Bounce");
+  Track n = makeTrack(ids.track(), TrackKind::Audio, freeTrackName(p, TrackKind::Audio, t.name + " Bounce"));
   n.colour = t.colour;
   n.mixer.volumeDb = t.mixer.volumeDb;
   n.mixer.pan = t.mixer.pan;

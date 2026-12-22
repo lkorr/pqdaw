@@ -9,13 +9,13 @@
 //   │ ┌ region chart ─────────────────────────────┐ ┌ circle ──────────────────┐ │
 //   │ │                                           │ │                          │ │
 //   │ └───────────────────────────────────────────┘ └──────────────────────────┘ │
-//   └ 5L 2s · 696.8¢ · Mode 4 (Ionian)                           [Revert] [Done] ┘
+//   └ 5L 2s · 696.8¢ · Mode 4 (Ionian)                                    [Done] ┘
 //
 // TU.1: every change is applied to the DOCUMENT as it happens (TuningEdit below), so notes that are sounding retune
 // during a drag, not when the popover closes: a chart or circle drag is one store gesture (one undo step per drag, Esc
-// during it restores where it started), a click, a typed EDO, a Scala file or a temperament one command. Revert puts
-// back the tuning the target had when the popover opened (one more undo step); Done, Enter, Esc or × close it and keep
-// what was set.
+// during it restores where it started), a click, a typed EDO, a Scala file or a temperament one command. BR22.A: the circle's "reset
+// intervals" takes back the altered intervals and nothing else (the one reset; Ctrl+Z for the rest); Done, Enter, Esc or ×
+// close it and keep what was set.
 //
 // BR21.F (ticket 2026-12-21_08-29-01): a FLOATING WINDOW (ui::FloatingWindow, as the Circuit and piano roll windows):
 // presses outside it reach the app under it and leave it open; its title bar moves it (the place is remembered for the
@@ -168,7 +168,6 @@ public:
   bool findTemperament(std::string_view text);
   // A MOS by its per-period key and generator (as a click in the chart, then the circle's mode and MODMOS).
   bool chooseMos(tuning::MosKey perPeriodKey, double generatorCents, int32_t modeRotation = 0, std::vector<double> modmos = {});
-  void revert();  // the tuning the target had when the wheel opened (one undo step; no-op when unchanged)
 
   // --- closing (what was set stays) ---
   void apply();   // closes (Done)
@@ -208,7 +207,7 @@ private:
   bool draftFromCircle(MosGesture g);
   void showDraft();  // chart / circle / fields from the draft (no document change)
   void focusChart();  // zooms the chart to the selected region (± 1.5 region widths)
-  void syncFooter();  // summary text, Revert enabled
+  void syncFooter();  // summary text
 
   ViewContext& ctx_;
   TuningTarget target_;
@@ -223,7 +222,6 @@ private:
   ui::Label* summary_ = nullptr;
   ui::TextEdit* edo_ = nullptr;
   ui::TextEdit* search_ = nullptr;   // the temperament search
-  ui::Button* revert_ = nullptr;
   std::unique_ptr<TuningEdit> edit_;
   std::unique_ptr<CircleNotes> notes_;  // TU.2
   ui::Button* collapse_ = nullptr;    // BR21.F: the title bar's fold button

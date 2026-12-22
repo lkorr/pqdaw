@@ -11,9 +11,14 @@ namespace pq::doc::ops {
 
 // ---- Tracks ----------------------------------------------------------------------------------------------------
 
+// BR22.A: a name for a new track that no track of the project has: `wanted` ("Kick", then "Kick 2", "Kick 3", …), or with
+// none the kind's next free numbered one ("<n> MIDI", "<n> Audio", "<n> Group", "<letter> Return"; n from the kind's track
+// count + 1 up). Every builder that adds a track names it through this (insert, group, import, a dropped sample, bounce).
+std::string freeTrackName(const Project& p, TrackKind kind, std::string wanted = {});
+
 // Ctrl+Shift+T (Midi) / Ctrl+T (Audio, T5.3) / Ctrl+Alt+G-style group / return. Inserted right after `after` among its
 // siblings (invalid `after`: at the end of the top level; Return tracks always go to the returns list, after `after` if
-// it is a return). An empty name gets Live-style defaults: "<n> MIDI", "<n> Audio", "<n> Group", "<letter> Return". A
+// it is a return). The name goes through freeTrackName. A
 // MIDI track starts with the default instrument, an audio track with an empty chain (audio effects only).
 EditResult createTrack(const Project& p, IdSource& ids, TrackKind kind, TrackId after = {}, std::string name = {},
                        Colour colour = {});
@@ -45,6 +50,9 @@ EditResult toggleTracksMute(const Project& p, std::span<const TrackId> tracks);
 // other track (main tree and returns); on a soloed track it unsolos just that track. `additive` (Ctrl-click) toggles
 // only this track. The master is refused. What solo does to the sound is pq/document/audibility.h.
 EditResult soloTrack(const Project& p, TrackId track, bool additive);
+// BR22.A: the S key: solos exactly `tracks` (every other track unsoloed, as a click), or, when all of them are soloed,
+// unsolos them. The master is skipped; refused when nothing else is selected.
+EditResult toggleTracksSolo(const Project& p, std::span<const TrackId> tracks);
 // The arm button, same exclusive / additive rule over the MIDI and audio tracks (Live's Exclusive Arm).
 EditResult armTrack(const Project& p, TrackId track, bool additive);
 // A return's Pre/Post switch (Live): every other track's send to `ret` taps before or after its fader (Structural:

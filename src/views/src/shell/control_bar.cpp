@@ -128,7 +128,7 @@ void TransportButton::paint(PaintContext& ctx) {
   if (!th) return;
   const VisualState v = visualState();
   const IRect r = rect();
-  Rgba onCol = th->accent.primary;
+  Rgba onCol = th->accent.activator;
   if (icon_ == Icon::Record || icon_ == Icon::Automation) onCol = th->accent.arm;  // AR.1: Live lights it red
   // On the window-coloured control bar the switches are panel-coloured (Live's transport; Q107.1 option B).
   Rgba fill = v.disabled ? th->surface.panel : on_ ? onCol : th->surface.panel;

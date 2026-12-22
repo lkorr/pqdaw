@@ -197,7 +197,7 @@ TEST_CASE("automation: the view's envelope evaluation equals evalAutomation with
 // TL.5 (Q239 option 1): under a track, its pinned lanes and one follow lane; Show Automation re-points the follow lane
 // (a pinned parameter: revealed); the lane header's pin pins / unpins (through the window).
 TEST_CASE("automation (TL.5): Show Automation re-points the follow lane; the lane header's pin pins and unpins") {
-  Fixture f;
+  Fixture f(1.0f, 1280, 960);  // BR22.A: the rows have a sends line: tall enough that the lanes under them are on screen
   ArrangementAutomation& au = f.au();
   const doc::Track& lead = f.track("Lead");
   const size_t h0 = f.history();
@@ -260,7 +260,7 @@ TEST_CASE("automation (TL.5): Show Automation re-points the follow lane; the lan
 }
 
 TEST_CASE("automation: lanes show and hide under a track; the chooser offers mixer and main-tuning parameters") {
-  Fixture f;
+  Fixture f(1.0f, 1280, 960);  // BR22.A: the rows have a sends line: tall enough that the lanes under them are on screen
   ArrangementAutomation& au = f.au();
   const doc::Track& lead = f.track("Lead");
   auto contentH = [&] {

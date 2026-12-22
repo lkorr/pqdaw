@@ -1916,7 +1916,8 @@ void ViewContext::declareViewActions(std::span<const std::string_view> ids) {
     // right, previous / next, and the note lengths (bug-ji-input: Shift+Left / Right held kept extending only once).
     ui::ActionOptions opt;
     opt.repeatable = id.ends_with("Up") || id.ends_with("Down") || id.ends_with("Left") || id.ends_with("Right") ||
-                     id.ends_with("Prev") || id.ends_with("Next") || id == "pianoroll.shorten" || id == "pianoroll.lengthen";
+                     id.ends_with("Prev") || id.ends_with("Next") || id == "pianoroll.shorten" || id == "pianoroll.lengthen" ||
+                     id.ends_with(".duplicate");  // BR22.A: held, Ctrl+D goes on duplicating
     [[maybe_unused]] auto r = actions_.add(
         std::string(id),
         [this, i] {

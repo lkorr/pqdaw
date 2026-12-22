@@ -5748,3 +5748,19 @@ Choice: (a) for now (most reversible; the total CPU is what the rule asks about 
 - `MD.4 rings everywhere` fails on the Stereo Imager's Scale: a cable dropped on it does not drive it. It fails every time,
   also without BR22.E.
 - Choice: left as they are; each needs a task of its own.
+
+## Q?-BR22.A-a · Ribbon & Silicon: which switches turn warm white?
+- Context: ticket 2026-12-21_22-42-41 and the answer "on/off = warm white; red = record / arm, knobs, cables". Done for the
+  chrome's switches: track and device activators, Post, toggles and lit cells in the panels, menus and Preferences.
+- Left red: (1) the switches drawn inside module faces (Mono, Gate / Trigger, Hz / note): they share the face's one value
+  colour with the knobs, so changing them needs a new theme token for "face switch on"; (2) the control bar's automation
+  mode button, which has the record colour in every theme, as the automation envelopes do.
+- Options: (a) as is; (b) a `face.on` token, warm white here and equal to `face.value` elsewhere; (c) also the automation
+  button.
+- Choice: (a), nothing to undo. (b) is small if wanted.
+
+## Q?-BR22.A-b · Automation mode in a low row: the chooser or the sends?
+- Context: sends always show (ticket 2026-12-21_22-44-26). In a row of 60 to 79 logical px with automation mode on, there
+  is one free line for the parameter chooser and the sends.
+- Choice: the chooser takes it while automation mode is on (without it the mode cannot be used on that track); the sends
+  are back when the mode is off or the row is taller. The default height has room for both.

@@ -4704,3 +4704,17 @@ stripes), and the Display tab golden with the new rows. Not checked live.
   arc's end and keeps its readout.
 - Check: the button's size and place at 100 % zoom; the sound of repeated notes with long releases (they now overlap
   instead of being taken over); Wavetable Drive with Bias away from the centre. Not checked in the live app.
+
+## 2026-12-22 · BR22.A 👁 Windows, keys, small UI (tickets 2026-12-21_21-23-01 to _22-44-26)
+- **S** tapped solos the selected tracks (all of them soloed: unsolos) from any view; holding S and dragging a block in
+  the circuit still resizes it. Ctrl+D held keeps duplicating. Tab opens the picker of the view under the pointer.
+- Clicking a floating window brings it to the front; a new one opens on top. Preferences is now such a window: drag its
+  title; a click outside no longer closes it (Esc, x or Ctrl+, do).
+- With the floating circuit open, clicking a track shows and expands it there; it folds again at the next click unless
+  you folded or unfolded it yourself.
+- Sends always show in the arrangement's headers: with return tracks every row is one line taller by default. In a very
+  low row they replace the tuning chip / audio input line (in automation mode the parameter chooser has that line first).
+- Ribbon & Silicon: switches that are on are a warm white (not yet those inside module faces: Q?-BR22.A-a). Three other themes have on = about the record red and were
+  left alone: Cream Board, Mandala Tiles, Night Etch.
+- MOS wheel: no Revert button ("reset intervals" is the one reset); a middle drag pans the chart.
+- Check: the taller default rows, and the warm white in the Device view. Not checked in the live app.

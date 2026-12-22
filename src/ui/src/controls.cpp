@@ -191,9 +191,9 @@ void Toggle::paint(PaintContext& ctx) {
   const Theme* th = ctx.res.theme;
   if (!th) return;
   const VisualState v = visualState();
-  Rgba onCol = th->accent.primary;
+  Rgba onCol = th->accent.activator;
   switch (style_) {
-    case ToggleStyle::Accent: onCol = th->accent.primary; break;
+    case ToggleStyle::Accent:
     case ToggleStyle::Activator: onCol = th->accent.activator; break;
     case ToggleStyle::Solo: onCol = th->accent.solo; break;
     case ToggleStyle::Arm: onCol = th->accent.arm; break;

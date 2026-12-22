@@ -6,7 +6,7 @@
 //   region holds the generator) and navigate there; the MODMOS dot drag snaps to whole chromas, Esc cancels.
 //   Popover (through the real shell; TU.1): the clip box's tuning chip opens it for the clip; every change is in the
 //   document at once (a chart drag step by step inside one store gesture: one undo step per drag, Esc restores where
-//   it started), changing only that clip; Revert; Esc / Enter / a press outside close; EDO entry, Scala file
+//   it started), changing only that clip; Esc / Enter / a press outside close; EDO entry, Scala file
 //   (scripted dialog), the temperament search; a main tuning's generator drag is Param-only SetTuningParam steps;
 //   track targets; Ctrl+Shift+W; the popover stays inside the panels (L17).
 //   TU.2: the explorer's step colours ease to a new generator's and the frames stop once settled; a note-on lights its
@@ -821,7 +821,7 @@ TEST_CASE("mos wheel (TU.3): a chip's menu picks a named tuning or a New Tuning;
   CHECK(w.tuningOf(w.a1)->edo()->n() == 19u);
 }
 
-TEST_CASE("mos wheel: Esc during a drag restores where it started; Revert; Esc, Enter and x close; a press outside "
+TEST_CASE("mos wheel: Esc during a drag restores where it started; no Revert; Esc, Enter and x close; a press outside "
           "leaves it open (BR21.F)") {
   Wheel w;
   const doc::Snapshot before = w.ctx.doc();
@@ -844,17 +844,22 @@ TEST_CASE("mos wheel: Esc during a drag restores where it started; Revert; Esc, 
     CHECK(w.ctx.doc() == chosen);
     CHECK(p.draft().mos()->generator == 696.0);
     CHECK(w.history() == h0 + 1);
-    // Revert: the tuning it had when the wheel opened, one more step.
-    CHECK(p.changed());
-    w.d.click(w.d.center("overlay/mos-wheel/footer/revert"));
+    // BR22.A: no Revert button; the circle's "reset intervals" takes back the altered intervals and nothing else.
+    CHECK(w.d.find("overlay/mos-wheel/footer/revert") == nullptr);
+    REQUIRE(p.chooseMos({5, 2}, 696.0, 4, {0, 0, 0, 0, 0, 0, 1}));
     w.d.step();
-    CHECK(w.tuningOf(w.a1)->edo() != nullptr);
-    CHECK_FALSE(p.changed());
     CHECK(w.history() == h0 + 2);
+    w.d.click(Circle::mid(p.circle().geometry().reset));
+    w.d.step();
+    CHECK(w.history() == h0 + 3);
+    REQUIRE(w.tuningOf(w.a1)->mos() != nullptr);
+    CHECK_FALSE(tu::hasModmos(w.tuningOf(w.a1)->mos()->modmos));
+    CHECK(w.tuningOf(w.a1)->mos()->generator == 696.0);
+    CHECK(p.circle().selection()->modeRotation == 4);
     w.d.press("Escape");  // Esc closes; nothing is discarded (there is no draft)
     w.d.step();
     CHECK(w.popover() == nullptr);
-    CHECK(w.history() == h0 + 2);
+    CHECK(w.history() == h0 + 3);
   }
   {
     MosWheelPopover& p = w.openFromChip();
@@ -862,7 +867,7 @@ TEST_CASE("mos wheel: Esc during a drag restores where it started; Revert; Esc, 
     w.d.press("Return");
     w.d.step();
     CHECK(w.popover() == nullptr);
-    CHECK(w.history() == h0 + 3);
+    CHECK(w.history() == h0 + 4);
     CHECK(w.tuningOf(w.a1)->edo()->n() == 31u);
     // Opening and closing without a change records nothing. BR21.F: a press outside leaves the floating window open
     // (it reaches what is under it); its x closes it.
@@ -873,7 +878,7 @@ TEST_CASE("mos wheel: Esc during a drag restores where it started; Revert; Esc, 
     w.d.click(w.d.center("overlay/mos-wheel/close"));
     w.d.step();
     CHECK(w.popover() == nullptr);
-    CHECK(w.history() == h0 + 3);
+    CHECK(w.history() == h0 + 4);
   }
   while (w.history() > h0) REQUIRE(w.ctx.undo());
   CHECK(w.ctx.doc() == before);
@@ -1336,4 +1341,22 @@ TEST_CASE("mos wheel (BR21.F): a floating window — outside presses keep it; fo
   REQUIRE(w.popover() == &p);  // still open
   p.cancel();
   w.d.step();
+}
+
+// Ticket 2026-12-21_21-54-58: a middle drag over the region chart pans it, as a left drag on its plot does.
+TEST_CASE("BR22.A (real dispatch): a middle drag pans the MOS wheel's chart; the document stays") {
+  Wheel w;
+  MosWheelPopover& p = w.openFromChip();
+  REQUIRE(p.chooseMos({5, 2}, 696.0));
+  w.d.step();
+  const size_t h = w.history();
+  const IRect r = p.chart().rect();
+  const Vec2 at{static_cast<float>(r.x) + 0.5f * static_cast<float>(r.w), static_cast<float>(r.y) + 0.5f * static_cast<float>(r.h)};
+  const double lo1 = p.chart().viewMin(), hi1 = p.chart().viewMax();  // (opened zoomed to the region: room to pan)
+  w.d.drag(at, {at.x - 60.0f, at.y}, 4, mod::kNone, PointerButton::Middle);
+  w.d.step();
+  CHECK(p.chart().viewMin() > lo1);
+  CHECK(p.chart().viewMax() - p.chart().viewMin() == doctest::Approx(hi1 - lo1));
+  CHECK(w.history() == h);
+  CHECK(w.d.tree().captured() == nullptr);
 }

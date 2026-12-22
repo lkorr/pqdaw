@@ -967,3 +967,64 @@ TEST_CASE("BR.AI fitAutomation: an exponential segment recovered; a half-sine in
     CHECK(it->curve == (&b == &stroke.back() ? 0.0f : b.curve));
   }
 }
+
+// BR22.A (ticket 2026-12-21_22-10-57): the name a track gets by itself is one no track has, whatever made or removed the
+// others; the same for a group's and for a name asked for that is taken.
+TEST_CASE("ops: automatic track names never repeat an existing one (insert, group, after a delete or an undo)") {
+  DocumentStore store;
+  const auto run = [&](const ops::EditResult& e) {
+    REQUIRE(e.ok());
+    REQUIRE(store.dispatch(e->command).ok());
+    return e->tracks.empty() ? TrackId{} : e->tracks.front();
+  };
+  const auto add = [&](TrackKind k, TrackId after = {}) { return run(ops::createTrack(*store.current(), store.ids(), k, after)); };
+  const auto unique = [&] {
+    std::vector<std::string> names;
+    forEachTrack(*store.current(), [&](const Track& t, const Track*) { names.push_back(t.name); });
+    std::sort(names.begin(), names.end());
+    CHECK(std::adjacent_find(names.begin(), names.end()) == names.end());
+  };
+  const TrackId a = add(TrackKind::Midi);
+  const TrackId b = add(TrackKind::Midi, a);
+  (void)add(TrackKind::Midi, b);
+  run(ops::deleteTracks(*store.current(), std::vector{a}));  // two tracks left: the count + 1 is taken
+  (void)add(TrackKind::Midi, b);
+  unique();
+  (void)add(TrackKind::Audio);
+  REQUIRE(store.undo());
+  (void)add(TrackKind::Audio);
+  (void)add(TrackKind::Return);
+  (void)add(TrackKind::Return);
+  unique();
+  const TrackId g = run(ops::groupTracks(*store.current(), store.ids(), std::vector{b}));
+  (void)run(ops::groupTracks(*store.current(), store.ids(), std::vector{g}));
+  unique();
+  CHECK(ops::freeTrackName(*store.current(), TrackKind::Midi, "Riff") == "Riff");
+  const std::string taken = findTrackPtr(*store.current(), b)->name;
+  CHECK(ops::freeTrackName(*store.current(), TrackKind::Midi, taken) == taken + " 2");
+}
+
+TEST_CASE("ops: toggleTracksSolo solos exactly those, one undo step; all of them soloed: off") {
+  DocumentStore store;
+  const auto add = [&](TrackKind k) {
+    const auto e = ops::createTrack(*store.current(), store.ids(), k);
+    REQUIRE(e.ok());
+    REQUIRE(store.dispatch(e->command).ok());
+    return e->tracks.front();
+  };
+  const TrackId a = add(TrackKind::Midi), b = add(TrackKind::Midi), c = add(TrackKind::Audio);
+  const auto solo = [&](TrackId t) { return findTrackPtr(*store.current(), t)->mixer.solo; };
+  const auto toggle = [&](std::vector<TrackId> ids) {
+    const auto e = ops::toggleTracksSolo(*store.current(), ids);
+    REQUIRE(e.ok());
+    REQUIRE(store.dispatch(e->command).ok());
+  };
+  toggle({a, b});
+  CHECK((solo(a) && solo(b) && !solo(c)));
+  toggle({b, c});
+  CHECK((!solo(a) && solo(b) && solo(c)));
+  toggle({b, c});
+  CHECK((!solo(a) && !solo(b) && !solo(c)));
+  REQUIRE(store.undo());
+  CHECK((solo(b) && solo(c)));
+}

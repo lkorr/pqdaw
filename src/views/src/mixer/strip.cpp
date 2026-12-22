@@ -701,9 +701,11 @@ void MixerStrip::arrangeHeader(LayoutPass& pass) {
   right(output_, 4, L + T, 88);
   // RT.3: an audio track's input section (Live's In/Out): Audio From and its channel on the name column's line 2,
   // Monitor beside them. RT.4: the automation-mode parameter chooser takes that name-column line (inputLineHidden_).
-  float sendLine = kind_ == doc::TrackKind::Return ? 2.0f : 3.0f;  // MIDI / group: the tuning chip's line first
+  // BR22.A: under the input line (MIDI / group: the tuning chip's), or on it in a low row (the row's height: r.h + 1).
+  const float sendLine = mm::headerSendLine(kind_ == doc::TrackKind::Return, sends_.size(), static_cast<float>(r.h + 1) / pass.scale(),
+                                           inputLineHidden_);
   if (audioIn_) {
-    if (inputLineHidden_) {
+    if (inputLineHidden_ || (!sends_.empty() && sendLine < 3.0f)) {
       audioIn_->setVisible(false);
       if (audioChannel_) audioChannel_->setVisible(false);
     } else {
@@ -718,8 +720,8 @@ void MixerStrip::arrangeHeader(LayoutPass& pass) {
   // GL.5: the groove chip in the side column, under the output (an audio track's Monitor first).
   right(groove_, 4, (audioIn_ ? 3 : 2) * L + T, 88);
   for (size_t i = 0; i < sends_.size(); ++i) {
-    const auto line = sendLine + static_cast<float>(i / 3);
-    name(sends_[i].box, 4 + 54.0f * static_cast<float>(i % 3), line * L + T, 50);
+    const auto line = sendLine + static_cast<float>(i / mm::kSendsPerLine);
+    name(sends_[i].box, 4 + 54.0f * static_cast<float>(i % mm::kSendsPerLine), line * L + T, 50);
   }
   if (meter_) {
     const int32_t top = s.px(T), h = std::max(s.px(B), r.h - 2 * top);
@@ -731,7 +733,7 @@ void MixerStrip::arrangeHeader(LayoutPass& pass) {
 void MixerStrip::setInputLineHidden(bool hidden) {
   if (hidden == inputLineHidden_) return;
   inputLineHidden_ = hidden;
-  if (layout_ == StripLayout::Header && audioIn_) invalidateArrange();
+  if (layout_ == StripLayout::Header) invalidateArrange();
 }
 
 // Vertical strip (logical px, width kStripWidth): title 0..20, output, tuning, sends, pan, volume, then fader + meter

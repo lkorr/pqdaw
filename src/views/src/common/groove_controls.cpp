@@ -319,7 +319,7 @@ void MosPicker::paint(PaintContext& ctx) {
     const IRect r = slotRect(i);
     const bool sel = static_cast<int32_t>(i) == selectedSlot();
     const bool hov = static_cast<int32_t>(i) == hover_, prs = static_cast<int32_t>(i) == press_;
-    const Rgba onCol = th->accent.primary;
+    const Rgba onCol = th->accent.activator;
     const Rgba fill = sel ? (prs ? paint::pressOf(onCol) : hov ? paint::hoverOf(onCol) : onCol)
                           : (prs ? th->control.fillPressed : hov ? th->control.fillHover : th->control.fill);
     const Rgba ink = sel ? th->text.onAccent : th->text.primary;

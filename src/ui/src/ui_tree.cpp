@@ -489,8 +489,13 @@ void UiTree::detachSubtree(Widget& w) noexcept {
   clearInteraction(w);
   auto inside = [&](const Widget* p) { return p && (p == &w || w.isAncestorOf(*p)); };
   frameRequests_.erase(std::remove_if(frameRequests_.begin(), frameRequests_.end(), inside), frameRequests_.end());
+  // A frame asked for and not run yet keeps its flag: Widget::attach asks again (BR22.A: a widget inside the one moved to
+  // another parent kept the flag and no request, so requestFrame did nothing on it from then on).
   for (Widget*& p : frameWork_)
-    if (inside(p)) p = nullptr;
+    if (inside(p)) {
+      p->flags_ |= Widget::kFrameRequested;
+      p = nullptr;
+    }
   // Its pending timers are parked on their widgets (Widget::attach queues them again): a widget moved to another parent
   // keeps the ids it holds live; one that only re-arms when its id is 0 (a face's readout poll) would stop for good.
   auto park = [](const Timer& t) { t.widget->parkedTimers_.emplace_back(t.due, t.id); };
@@ -599,6 +604,7 @@ bool UiTree::dispatchPointer(const PointerEvent& e) {
   pointerInside_ = true;
   if (e.type == PointerType::Down) {
     finishWheelRun();  // SW-A-03: a press starts a new gesture; the wheel's step is its own
+    tapKey_ = key::kUnknown;  // BR22.A: the held key is a hold (S + drag), no tap
     buttonsHeld_ |= buttonBit(e.button);
     for (TreeObserver* o : observers_) o->onPointerDown(e.pos);
   }
@@ -683,7 +689,7 @@ bool UiTree::dispatchText(const TextEvent& e) {
   return false;
 }
 
-bool UiTree::runBinding(ScopeId scope, const KeyEvent& e, KeyResult& result) const {
+bool UiTree::runBinding(ScopeId scope, const KeyEvent& e, KeyResult& result) {
   const ScopeRules rules = scope < scopeRules_.size() ? scopeRules_[scope] : ScopeRules{};
   if (e.mods & rules.passthroughMods) return false;
   const uint64_t k = bindingKey(scope, chordOf(e));
@@ -693,7 +699,13 @@ bool UiTree::runBinding(ScopeId scope, const KeyEvent& e, KeyResult& result) con
       result = KeyResult::Action;  // the chord belongs to this scope; a held toggle must not re-fire
       return true;
     }
-    if (actions_->invoke(it->action)) {
+    if (actions_->options(it->action).onTap) {
+      if (actions_->enabled(it->action)) {  // BR22.A: runs at the key's release (dispatchKey), unless a drag is on
+        if (!captured_) tapKey_ = e.key, tapAction_ = it->action;
+        result = KeyResult::Action;
+        return true;
+      }
+    } else if (actions_->invoke(it->action)) {
       result = KeyResult::Action;
       return true;
     }
@@ -715,6 +727,26 @@ void UiTree::finishWheelRun() {
   Widget* w = wheelRun_;
   wheelRun_ = nullptr;
   if (w) w->finishWheelRun();
+}
+
+bool UiTree::focusInForm() const noexcept {
+  if (!focus_) return false;
+  const OverlayLayer* layer = OverlayLayer::of(*focus_);
+  if (!layer) return false;
+  for (const Widget* w = focus_; w; w = w->parent_)
+    if (w->parent_ == layer) {
+      const OverlayOptions* o = layer->optionsOf(*w);
+      return o != nullptr && o->takeFocus;
+    }
+  return false;
+}
+
+bool UiTree::keyAtPointer(const KeyEvent& e) {
+  if (!pointerInside_ || captured_ || drag_ || focusVisible_ || focusInForm()) return false;
+  layoutNow();
+  for (Widget* w = hitTest(pointer_); w; w = w->parent_)
+    if (w->enabled() && w->onKeyAtPointer(e)) return true;
+  return false;
 }
 
 bool UiTree::focusInPopup() const noexcept {
@@ -745,6 +777,16 @@ KeyResult UiTree::dispatchKey(const KeyEvent& e) {
     if (e.down && i == heldCount_ && heldCount_ < kMaxHeldKeys) held_[heldCount_++] = e.key;
     else if (!e.down && i < heldCount_) held_[i] = held_[--heldCount_];
   }
+  // BR22.A: ActionOptions::onTap: another key makes the held one a hold; its own release runs the action.
+  if (tapKey_ != key::kUnknown && !isModifierKey(e.key)) {
+    if (e.key != tapKey_) {
+      tapKey_ = key::kUnknown;
+    } else if (!e.down) {
+      tapKey_ = key::kUnknown;
+      (void)actions_->invoke(tapAction_);
+      return KeyResult::Action;
+    }
+  }
   // T5.7: Esc cancels an internal drag; modifier changes retarget it (Ctrl changes what a drop does).
   if (drag_ && !drag_->payload.external) {
     if (e.down && e.key == key::kEscape) {
@@ -768,6 +810,8 @@ KeyResult UiTree::dispatchKey(const KeyEvent& e) {
   // cannot eat its notes (F fit, S, P…); a focused text-entry widget keeps every key (it is asked after it, below).
   const bool typing = f && f->enabled() && f->acceptsTextInput();
   if (keyListener_ && e.down && !typing && keyListener_->onTreeKey(e)) return KeyResult::Widget;
+  // BR22.A: a key that acts at the pointer (Tab: the pickers) goes to the view under it, wherever the focus is.
+  if (e.down && !typing && keyAtPointer(e)) return KeyResult::Widget;
   // 1. The focused widget, then its ancestors. A focused text field claims printable keys outright.
   if (f) {
     if (f->enabled() && f->onKey(e)) return KeyResult::Widget;
@@ -837,6 +881,7 @@ bool UiTree::openContextMenuByKey() {
 
 void UiTree::setKeymap(const ActionRegistry* actions, const Keymap* keymap) {
   actions_ = actions;
+  tapKey_ = key::kUnknown;
   bindings_.clear();
   scopeRules_.clear();
   if (!keymap) return;
@@ -893,6 +938,7 @@ bool UiTree::keyHeld(Key k) const noexcept {
 
 void UiTree::cancelInteraction() {
   heldCount_ = 0;  // TX.resize: the releases of held keys may never arrive
+  tapKey_ = key::kUnknown;
   if (drag_ && !drag_->payload.external) endDrag(false);
   if (!captured_) return;
   captured_->onInteractionCancelled();

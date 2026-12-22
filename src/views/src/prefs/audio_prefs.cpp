@@ -219,22 +219,13 @@ int32_t indexOf(const std::vector<uint32_t>& v, uint32_t x) {
 }  // namespace
 
 PreferencesWindow::PreferencesWindow(AudioPrefsPort& port, ViewContext* ctx)
-    : Popover("preferences"), port_(port), ctx_(ctx) {
-  setSize(Length::fixed(kWidth), Length::fixed(kHeight));
+    : FloatingWindow("preferences", "Preferences", kWidth, kHeight), port_(port), ctx_(ctx) {
   shown_ = port_.settings();
 
-  auto& header = add<Widget>("header");
-  header.setLayout(LayoutKind::Row);
-  header.setHeight(Length::fixed(22));
-  header.add<Label>("title", "Preferences", FontRoleId::Title, TextTone::Primary);
-  auto& close = header.add<Button>("close", "Close");
-  close.setWidth(Length::fixed(56));
-  close.setInfo("Close", "Closes the preferences (Esc). Settings apply as soon as they are chosen.");
-  close.onClick = [this] {
-    if (OverlayLayer* layer = OverlayLayer::of(*this)) layer->close(*this);
-  };
+  closeButton().setInfo("Close", "Closes the preferences (Esc). Settings apply as soon as they are chosen.");
 
   auto& body = add<Widget>("body");
+  body_ = &body;
   body.setLayout(LayoutKind::Row);
   body.setGap(12);
   auto& tabs = body.add<TabColumn>();
@@ -1413,7 +1404,10 @@ const std::string& PreferencesWindow::statusText() const { return statusLabel_->
 const std::string& PreferencesWindow::latencyText() const { return latency_->text(); }
 const std::string& PreferencesWindow::cpuText() const { return cpu_->text(); }
 
-bool PreferencesWindow::onKey(const KeyEvent& e) { return Popover::onKey(e); }
+void PreferencesWindow::arrangeBody(LayoutPass& pass, const IRect& r) {
+  const int32_t p = pass.px(8.0f);
+  pass.place(*body_, {r.x + p, r.y + p, std::max(0, r.w - 2 * p), std::max(0, r.h - 2 * p)});
+}
 
 InfoText PreferencesWindow::info() const {
   return {"Preferences", "Audio: device, sample rate, buffer size and latency. Library: the User Library's location "
@@ -1431,15 +1425,22 @@ PreferencesWindow* openPreferencesWindow(const Widget& w) {
 PreferencesWindow* openPreferences(Widget& from, AudioPrefsPort& port, ViewContext* ctx) {
   OverlayLayer* layer = OverlayLayer::of(from);
   if (!layer) return nullptr;
-  if (PreferencesWindow* open = openPreferencesWindow(from)) return open;
+  if (PreferencesWindow* open = openPreferencesWindow(from)) {
+    layer->raise(*open);
+    return open;
+  }
   auto win = std::make_unique<PreferencesWindow>(port, ctx);
   PreferencesWindow* raw = win.get();
   UiTree* tree = layer->tree();
-  const UiScale s(tree ? tree->scale() : 1.0f);
-  const int32_t W = tree ? static_cast<int32_t>(tree->width()) : 0, H = tree ? static_cast<int32_t>(tree->height()) : 0;
-  OverlayOptions o;
-  o.anchor = {std::max(0, (W - s.px(PreferencesWindow::kWidth)) / 2), std::max(0, (H - s.px(PreferencesWindow::kHeight)) / 2), 0, 0};
-  o.placement = Placement::AtPoint;
+  const float sc = tree ? tree->scale() : 1.0f;
+  const float W = tree ? static_cast<float>(tree->width()) / sc : 0.0f, H = tree ? static_cast<float>(tree->height()) / sc : 0.0f;
+  const FloatingWindow::Geometry g{std::max(0.0f, std::floor((W - PreferencesWindow::kWidth) * 0.5f)),
+                                   std::max(0.0f, std::floor((H - PreferencesWindow::kHeight) * 0.5f)), PreferencesWindow::kWidth,
+                                   PreferencesWindow::kHeight};
+  raw->setGeometry(g);
+  // BR22.A: a window among the others (moved by its title, raised by a press), and a form: it takes the focus.
+  OverlayOptions o = FloatingWindow::floatingOptions(g, sc);
+  o.takeFocus = true;
   layer->open(std::move(win), std::move(o));
   raw->startPolling();
   return raw;

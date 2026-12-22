@@ -99,6 +99,18 @@ inline constexpr float kLine = 20.0f;               // one header line
 inline constexpr float kBoxTop = 3.0f;              // box offset inside a line
 inline constexpr float kBox = 14.0f;                // box height
 inline constexpr float kStripWidth = 80.0f;         // a mixer-view strip
+// BR22.A: the header's send boxes, kSendsPerLine to a line of the name column, always show. A row tall enough has them
+// under the input line (tuning chip / Audio From, line 2; a return has none, so from line 2); a lower one has them ON
+// line 2, the input line's controls hidden. Automation mode's parameter chooser (`chooser`) keeps line 2 where a main
+// track's row has a line 2 at all; the send lines that then do not fit come back with the mode off or a taller row.
+// headerSendLine: the line they start on in a row `rowH` logical px high.
+inline constexpr size_t kSendsPerLine = 3;
+constexpr float headerSendLines(size_t sends) noexcept { return static_cast<float>((sends + kSendsPerLine - 1) / kSendsPerLine); }
+constexpr float headerSendLine(bool isReturn, size_t sends, float rowH, bool chooser) noexcept {
+  const bool both = rowH >= (3.0f + headerSendLines(sends)) * kLine;
+  if (isReturn) return chooser && both ? 3.0f : 2.0f;
+  return both || (chooser && rowH >= 3.0f * kLine) ? 3.0f : 2.0f;
+}
 }  // namespace mixer_metrics
 
 // ---- value mapping ---------------------------------------------------------------------------------------------------

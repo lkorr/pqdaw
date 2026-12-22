@@ -1480,6 +1480,7 @@ bool ProjectPatchView::bandFolded(doc::TrackId track) const noexcept {
 void ProjectPatchView::setBandFolded(doc::TrackId track, bool folded) {
   auto& nudges = ctx_.store().view().patchNudges;
   if (bandFolded(track) == folded) return;
+  if (track == shownBand_) shownBand_ = {};  // BR22.A: the user's now
   doc::PatchNudge& n = nudges[track.value];
   n.folded = folded;
   if (n.empty()) nudges.erase(track.value);
@@ -1537,7 +1538,29 @@ void ProjectPatchView::setTuningWheel(doc::TrackId track, bool wheel) {
   relayout();
 }
 
+void ProjectPatchView::showTrack(doc::TrackId track) {
+  if (doc::findTrackPtr(*ctx_.doc(), track) == nullptr) return;
+  auto& nudges = ctx_.store().view().patchNudges;
+  const auto fold = [&](doc::TrackId t, bool folded) {
+    doc::PatchNudge& n = nudges[t.value];
+    n.folded = folded;
+    if (n.empty()) nudges.erase(t.value);
+  };
+  const doc::TrackId before = shownBand_;
+  const bool close = before.valid() && before != track && !bandFolded(before) && doc::findTrackPtr(*ctx_.doc(), before) != nullptr;
+  const bool open = bandFolded(track);
+  if (close) fold(before, true);
+  if (open) fold(track, false);
+  if (open || before != track) shownBand_ = open ? track : doc::TrackId{};
+  if (close || open) {
+    ctx_.viewStateChanged();
+    relayout();
+  }
+  focusBand(track, false);
+}
+
 void ProjectPatchView::foldAllBut(doc::TrackId track) {
+  shownBand_ = track;
   auto& nudges = ctx_.store().view().patchNudges;
   bool changed = false;
   for (const Band& b : patch_.bands) {

@@ -401,9 +401,10 @@ public:
 };
 
 // The window (see the file comment). Owned by the overlay layer while open.
-class PreferencesWindow : public ui::Popover {
+// BR22.A: a floating window (ui::FloatingWindow): its title moves it, the app under it works, a press outside leaves it open.
+class PreferencesWindow : public ui::FloatingWindow {
 public:
-  static constexpr float kWidth = 640.0f, kHeight = 460.0f;  // logical px
+  static constexpr float kWidth = 640.0f, kHeight = 460.0f;  // logical px: as opened, and the least
   // `ctx` null: the Audio tab only (no Library tab).
   explicit PreferencesWindow(AudioPrefsPort& port, ViewContext* ctx = nullptr);
   ~PreferencesWindow() override;
@@ -419,7 +420,6 @@ public:
   const std::string& latencyText() const;
   const std::string& cpuText() const;
 
-  bool onKey(const ui::KeyEvent& e) override;
   void onTimer(uint32_t id) override;
   ui::InfoText info() const override;
 
@@ -593,6 +593,8 @@ private:
   ViewContext::Subscription librarySub_;
   uint32_t timer_ = 0;
   std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
+  ui::Widget* body_ = nullptr;  // everything under the title bar
+  void arrangeBody(ui::LayoutPass& pass, const ui::IRect& body) override;
 };
 
 // Opens the window centred in `from`'s overlay layer (one at a time: an open one is returned as it is). nullptr

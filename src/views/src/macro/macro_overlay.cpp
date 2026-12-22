@@ -250,7 +250,7 @@ void MacroLamp::paint(PaintContext& ctx) {
   const IRect r = rect();
   // On and taking keys: lit. On while the keys go elsewhere (review M11): an accent outline, unlit.
   const bool lit = on_ && !idle_;
-  Rgba fill = lit ? th->accent.primary : th->surface.panel;
+  Rgba fill = lit ? th->accent.activator : th->surface.panel;
   if (v.pressed) fill = lit ? paint::pressOf(fill) : th->control.fill;
   else if (v.hover) fill = lit ? paint::hoverOf(fill) : th->surface.raised;
   paint::box(ctx.dl, r, ctx.scale.exact(th->radius.control), fill, idle_ ? th->accent.primary : th->control.border);

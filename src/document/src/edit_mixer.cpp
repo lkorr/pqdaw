@@ -66,6 +66,27 @@ EditResult soloTrack(const Project& p, TrackId track, bool additive) {
   return e;
 }
 
+EditResult toggleTracksSolo(const Project& p, std::span<const TrackId> tracks) {
+  std::vector<TrackId> sel;
+  bool allOn = true;
+  for (TrackId id : tracks) {
+    const Track* t = findTrackPtr(p, id);
+    if (!t) return notFound("track not found");
+    if (t->kind == TrackKind::Master) continue;
+    sel.push_back(id);
+    allOn = allOn && t->mixer.solo;
+  }
+  if (sel.empty()) return invalid("the master track has no solo");
+  Edit e = makeEdit(allOn ? "Unsolo" : "Solo");
+  e.tracks = sel;
+  forEachTrack(p, [&](const Track& o, const Track*) {
+    const bool selected = std::find(sel.begin(), sel.end(), o.id) != sel.end();
+    const bool on = allOn ? o.mixer.solo && !selected : selected;
+    if (o.mixer.solo != on) batchOf(e).commands.push_back(SetTrackSolo{o.id, on});
+  });
+  return e;
+}
+
 EditResult armTrack(const Project& p, TrackId track, bool additive) {
   const Track* t = findTrackPtr(p, track);
   if (!t) return notFound("track not found");
