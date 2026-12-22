@@ -3471,3 +3471,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Not done: no live check with the mouse (the user was at the PC): the gestures ran through the test driver's real dispatch, the looks through rendered scenes.
 - Perf / CPU-efficiency check: UI only, nothing on the audio thread. Marks and colours are cached per document snapshot; groups are made again after an edit, not per frame. Not measured.
 - Notes: grooves given the same settings become one row. Q?-GU2.1-a is still open.
+
+## 2026-12-22 · BR22.L · task/BR22.L-followups
+- Did: the groove circle's markers drag like the curve's points (ticket 12-22_07-44-57); Tab puts a module before the atom of its name (eq, delay, noise); an invalid Math equation stays in its box; the control bar fits down to 840 px, the smallest window (840 x 500, new); opening the circuit is no change to save; an opened project fills the arrangement; roll zoom keys = / - and scrolling to moved notes; inner modules inside their module's automation entry.
+- Verified: check on the rebased branch (e898a03e3): pq_tests_views, _ui default + slow, _app default, _document slow pass; _document default 585/585 alone (its 20 ms limit missed under load). Each item's tests fail on the old code where it could be tried. 2 new goldens, none re-recorded.
+- Perf: nothing per frame or on the audio thread.
+- Notes: not checked live. pq_tests_audio, _playback not run (no sound code changed).
