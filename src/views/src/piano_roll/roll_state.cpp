@@ -1023,6 +1023,40 @@ void RollState::setZoom(double ppt, double anchorTick, float anchorX) {
   reportResolvedGrid();
 }
 
+void RollState::keyZoom(double factor) {
+  if (!clip_ || area().w <= 0) return;
+  const double left = scrollTick_, right = playedAtX(static_cast<float>(area().right()));
+  Ticks lo = INT64_MAX, hi = INT64_MIN;
+  for (const doc::Note& n : clip_->notes)
+    if (selected(n.id)) lo = std::min(lo, n.start), hi = std::max(hi, n.start + n.length);
+  double at = lo < hi ? 0.5 * (displayFwd(static_cast<double>(lo)) + displayFwd(static_cast<double>(hi)))
+                      : static_cast<double>(ctx.startMarker() - regionShift_);  // (song time: the played axis less the shift)
+  if (!(at >= left && at <= right)) {
+    const double a = std::max(left, displayFwd(static_cast<double>(regionStart())));
+    const double b = std::min(right, displayFwd(static_cast<double>(regionEnd())));
+    at = a < b ? 0.5 * (a + b) : 0.5 * (left + right);
+  }
+  setZoom(pxPerTick_ * factor, at, xOfPlayed(at));
+}
+
+void RollState::revealSelectedRows(bool up) {
+  const int32_t h = area().h;
+  if (!clip_ || h <= 0 || rows_.empty()) return;
+  double lo = std::numeric_limits<double>::infinity(), hi = -lo;
+  for (const doc::Note& n : clip_->notes)
+    if (selected(n.id))
+      if (const std::optional<double> c = centsOf(n.pitch)) lo = std::min(lo, *c), hi = std::max(hi, *c);
+  if (lo > hi) return;
+  // (A row and a half round the outer notes: they are not cut at the edge.)
+  const auto pad = static_cast<int32_t>(std::lround(1.5 * rows_.laneHeight()));
+  const int32_t top = static_cast<int32_t>(std::lround(rows_.yOfCents(hi))) - pad, bottom = static_cast<int32_t>(std::lround(rows_.yOfCents(lo))) + pad;
+  int32_t y = scrollY_;
+  if (bottom - top > h) y = up ? top : bottom - h;
+  else if (top < y) y = top;
+  else if (bottom > y + h) y = bottom - h;
+  if (y != scrollY_) scrollByPx(0.0f, static_cast<float>(y - scrollY_));
+}
+
 void RollState::scrollToTick(double t) {
   const double minTick = static_cast<double>(std::min<Ticks>(0, regionStart()) - kTicksPerWhole);
   scrollTick_ = std::max(t, minTick);
@@ -1915,7 +1949,7 @@ void RollState::stepSelection(int32_t steps, doc::ops::StepUnit unit) {
   if (keys.empty()) return;
   // Ratio notes step on the clip's virtual fundamental; the document remembers it with the step (T3.6-fix1).
   const doc::ops::EditResult e = doc::ops::transposeNotes(*ctx.doc(), ref_, keys, steps, unit, overlay());
-  (void)apply(e, unit == doc::ops::StepUnit::Grid ? "Transpose" : "Transpose by Equave");
+  if (apply(e, unit == doc::ops::StepUnit::Grid ? "Transpose" : "Transpose by Equave")) revealSelectedRows(steps > 0);  // BR22.L
 }
 
 void RollState::nudgeSelection(int32_t cells) {

@@ -83,6 +83,8 @@ ClipView::ClipView(ViewContext& ctx) : Widget("clip-view"), ctx_(ctx), state_(st
   bind("pianoroll.stepDown", [](ClipView& v) { v.stepSelection(-1, doc::ops::StepUnit::Grid); });
   bind("pianoroll.equaveUp", [](ClipView& v) { v.stepSelection(1, doc::ops::StepUnit::Equave); });
   bind("pianoroll.equaveDown", [](ClipView& v) { v.stepSelection(-1, doc::ops::StepUnit::Equave); });
+  bind("pianoroll.zoomIn", [](ClipView& v) { v.state_->keyZoom(2.0); });  // BR22.L
+  bind("pianoroll.zoomOut", [](ClipView& v) { v.state_->keyZoom(0.5); });
   bind("pianoroll.toggleActive", [](ClipView& v) { v.toggleSelectionActive(); });
   bind("pianoroll.fold", [](ClipView& v) { v.setFold(!v.fold()); });
   bind("pianoroll.toggleScale", [](ClipView& v) { v.setScaleHighlight(!v.scaleHighlight()); });

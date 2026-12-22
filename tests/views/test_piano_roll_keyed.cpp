@@ -34,6 +34,67 @@ void clickMode(Roll& r, const char* which) {
 
 }  // namespace
 
+TEST_CASE("BR22.L piano roll (real dispatch): = and - hold the selected notes in place, else the play start; never empty bars") {
+  Roll r;
+  const auto ids = r.chord({0, 4}, 2 * kQ, kQ);
+  r.focusNotes();
+  r.select(ids);
+  const IRect a = r.d.rect("main/body/bottom/detail/clip/clip-view/notes");
+  const double middle = 2.5 * static_cast<double>(kQ);
+  const float x0 = r.view->xOfTick(middle);
+  const float w0 = r.view->xOfTick(3.0 * static_cast<double>(kQ)) - r.view->xOfTick(2.0 * static_cast<double>(kQ));
+  for (int i = 0; i < 3; ++i) CHECK(r.d.press("=") == KeyResult::Action);
+  r.d.step();
+  CHECK(r.view->xOfTick(3.0 * static_cast<double>(kQ)) - r.view->xOfTick(2.0 * static_cast<double>(kQ)) == doctest::Approx(8.0f * w0).epsilon(0.01));
+  CHECK(r.view->xOfTick(middle) == doctest::Approx(x0).epsilon(0.01));
+  for (int i = 0; i < 6; ++i) r.d.press("-");
+  for (int i = 0; i < 6; ++i) r.d.press("=");
+  r.d.step();
+  CHECK(r.view->xOfTick(middle) >= static_cast<float>(a.x));
+  CHECK(r.view->xOfTick(middle) <= static_cast<float>(a.right()));
+  // Nothing selected: the play start.
+  r.view->setZoom(static_cast<double>(kBeat) / static_cast<double>(kQ), 0.0);
+  r.view->scrollToTick(-1.0 * static_cast<double>(kQ));
+  r.d.press("Escape");
+  r.focusNotes();
+  r.ctx.setStartMarker(3 * kQ);
+  r.d.step();
+  const float s0 = r.view->xOfTick(3.0 * static_cast<double>(kQ));
+  for (int i = 0; i < 3; ++i) r.d.press("=");
+  r.d.step();
+  CHECK(r.view->xOfTick(3.0 * static_cast<double>(kQ)) == doctest::Approx(s0).epsilon(0.01));
+}
+
+TEST_CASE("BR22.L piano roll (real dispatch): Shift+Up / Shift+Down and the step keys scroll the moved notes into view") {
+  Roll r;
+  const auto ids = r.chord({0, 4, 7}, 0, kQ);
+  r.focusNotes();
+  r.select(ids);
+  const IRect a = r.d.rect("main/body/bottom/detail/clip/clip-view/notes");
+  const auto shown = [&] {
+    for (const doc::NoteId id : ids) {
+      const int64_t deg = std::llround(r.cents(id, 0.0) / 100.0);
+      const float y = r.view->yOfDegree(deg);
+      CHECK_MESSAGE(y > static_cast<float>(a.y), deg);
+      CHECK_MESSAGE(y < static_cast<float>(a.bottom()), deg);
+    }
+  };
+  shown();
+  for (int i = 0; i < 3; ++i) {
+    r.d.press("Shift+Up");
+    r.d.step();
+    shown();
+  }
+  for (int i = 0; i < 6; ++i) {
+    r.d.press("Shift+Down");
+    r.d.step();
+    shown();
+  }
+  for (int i = 0; i < 40; ++i) r.d.press("Up");
+  r.d.step();
+  shown();
+}
+
 TEST_CASE("keyed roll: Hz -> MIDI shows 128 key rows (C3 = 60, white / black keys); draw on key 61, drag to 64, Hz and back, Ctrl+Z walks it back") {
   Roll r;
   REQUIRE(r.clip().mode == doc::NoteClipMode::Hz);

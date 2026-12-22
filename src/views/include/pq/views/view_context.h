@@ -1159,6 +1159,8 @@ public:
       // AP.7: Flatten to Clip (Ctrl+Alt+F)
       "pianoroll.flattenArp",
       // BR.AK: the clip box's Legato / ×2 / ÷2 / Arp buttons (no default keys)
+      // BR22.L: = / - as in the arrangement
+      "pianoroll.zoomIn", "pianoroll.zoomOut",
       "pianoroll.legato", "pianoroll.doubleTime", "pianoroll.halveTime", "pianoroll.arpeggiate",
       // TF.1: the transform menu (Ctrl+Q) and the last transform again (Ctrl+Shift+Q)
       "pianoroll.transform", "pianoroll.transformRepeat"};

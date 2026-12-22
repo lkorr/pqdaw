@@ -427,6 +427,12 @@ public:
   int32_t screenY(int32_t contentY) const noexcept;  // content → device y
   int32_t contentY(float screenY) const noexcept;
   void setZoom(double pxPerTick, double anchorTick, float anchorX);  // keeps anchorTick under anchorX
+  // BR22.L (= / -, as ArrangementView::keyZoomX): × `factor`, holding in place the middle of the selected notes, else the
+  // play start, while it is on screen; else the middle of the view (of the clip's part of it).
+  void keyZoom(double factor);
+  // Scrolls the rows so that the selected notes are in view (after they moved in pitch); taller than the view: the end
+  // they moved towards (`up`).
+  void revealSelectedRows(bool up);
   void scrollToTick(double t);
   void scrollByPx(float dx, float dy);
   void setRowHeight(int32_t logicalPx);   // rebuilds the rows, keeps the centre pitch

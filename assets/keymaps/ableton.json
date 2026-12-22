@@ -98,6 +98,8 @@
     {"scope": "pianoroll", "keys": "Shift+Left", "action": "pianoroll.shorten", "status": "implemented", "task": "T4.16b"},
     {"scope": "pianoroll", "keys": "Shift+Right", "action": "pianoroll.lengthen", "status": "implemented", "task": "T4.16b"},
     {"scope": "pianoroll", "keys": "Escape", "action": "pianoroll.deselect", "status": "implemented", "task": "T4.16b"},
+    {"scope": "pianoroll", "keys": "=", "action": "pianoroll.zoomIn", "status": "implemented", "task": "BR22.L"},
+    {"scope": "pianoroll", "keys": "-", "action": "pianoroll.zoomOut", "status": "implemented", "task": "BR22.L"},
     {"scope": "pianoroll", "keys": "Down", "action": "pianoroll.stepDown", "status": "implemented", "task": "T3.11"},
     {"scope": "pianoroll", "keys": "Shift+Up", "action": "pianoroll.equaveUp", "status": "implemented", "task": "T3.11"},
     {"scope": "pianoroll", "keys": "Shift+Down", "action": "pianoroll.equaveDown", "status": "implemented", "task": "T3.11"},
