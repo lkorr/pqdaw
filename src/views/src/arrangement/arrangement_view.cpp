@@ -434,7 +434,7 @@ Vec2 ArrangementView::grooveRowNodePos(doc::TrackId track, Ticks cycleStart, int
 Rect ArrangementView::grooveChipRect() const { return ruler_->grooveChipRect(); }
 Rect ArrangementView::grooveBracketRect(Ticks start) const {
   for (const arrangement::GrooveStrip::Mark& m : groove_->rulerMarks())
-    if (m.range.start == start) return ruler_->grooveBracketRect(m.range);
+    if (m.range.start == start) return ruler_->grooveBracketRect(m);
   return {};
 }
 Vec2 ArrangementView::grooveNodePos(Ticks cycle, int node) const {

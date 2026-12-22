@@ -379,7 +379,8 @@ EditResult setGrooveAutomation(const Project& p, IdSource& ids, std::span<const 
                                TickRange range, std::span<const Breakpoint> points, std::string label = "Draw Groove Automation");
 // `e` (an edit that gives the sections in `range` the groove `g` in `layer`), with the lanes of `grooves` kept in step:
 // where a lane is flat over the range, it takes g's value there (a fader set in one place would otherwise be overridden by a
-// curve drawn in another). A curve drawn in the range stays.
+// curve drawn in another); a curve drawn in the range moves as a whole by the value's change. `p`: the project `e` was
+// made from.
 void holdGrooveAutomation(const Project& p, IdSource& ids, std::span<const GrooveId> grooves, GrooveLayer layer, TickRange range,
                           const Groove& g, Edit& e);
 

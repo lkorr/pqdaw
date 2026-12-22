@@ -331,6 +331,14 @@ TEST_CASE("GU2.1 groove window: G opens it on the selection and closes it; the c
   f.d.click(mid(f.d.rect("main/control-bar/groove")));
   f.d.step();
   CHECK_FALSE(f.arr->grooveStripOpen());
+  // Opened from the button with the keyboard elsewhere (nothing focused): Esc still closes it.
+  f.d.tree().setFocus(nullptr);
+  f.d.click(mid(f.d.rect("main/control-bar/groove")));
+  f.d.step();
+  REQUIRE(f.arr->grooveStripOpen());
+  (void)f.d.press("Escape");
+  f.d.step();
+  CHECK_FALSE(f.arr->grooveStripOpen());
 }
 
 TEST_CASE("GU2.1 groove window: with nothing selected it says what to do; a track without a range means the whole song") {
@@ -417,6 +425,47 @@ TEST_CASE("GU2.1 groove window: the swing fader swings every section (one undo s
   }
   CHECK(f.arr->grooveStrip().rowMarks(f.trackId("Piano")).empty());
   CHECK(f.arr->grooveStrip().rulerMarks().empty());
+}
+
+TEST_CASE("GU2.1 groove window: a two-step pattern's point is its swing: dragging it moves the fader and the label") {
+  Fixture f;
+  f.createStored();  // the off-beat at 2/3 of the beat
+  const doc::Groove& g = f.regionOf(f.trackId("Bass")).groove.beat;
+  CHECK(g.offsets.empty());
+  CHECK(doc::grooveNodes(g)[0].dst == 2 * kQ / 3);
+  CHECK(f.get<Fader>("swing")->value() == doctest::Approx(200.0 / 3.0).epsilon(0.02));
+  CHECK(f.arr->grooveStrip().rowMarks(f.trackId("Bass"))[0].label == "Swing 67%");
+}
+
+TEST_CASE("GU2.1 groove window: a fader dragged over a section that a curve elsewhere holds flat follows at every frame") {
+  Fixture f;
+  f.createStored();
+  const doc::TrackId bass = f.trackId("Bass");
+  GrooveStrip& gs = f.arr->grooveStrip();
+  std::vector<doc::Breakpoint> pts(2);
+  pts[0].tick = kBar;
+  pts[0].value = 0.0f;
+  pts[1].tick = 3 * kBar;
+  pts[1].value = 0.4f;
+  REQUIRE(gs.setAutomationCurve(doc::ParamKind::GrooveSwing, pts));
+  REQUIRE(gs.edit({f.trackId("Drums"), bass}, {6 * kBar, 8 * kBar}));  // another section of the same grooves
+  f.d.step();
+  auto* swing = f.get<Fader>("swing");
+  const Vec2 t0 = mid(swing->thumbRect());
+  REQUIRE(f.d.down(t0));
+  for (int i = 1; i <= 5; ++i) {
+    REQUIRE(f.d.move({t0.x + 8.0f * static_cast<float>(i), t0.y}));
+    f.d.step();
+  }
+  (void)f.d.up({t0.x + 40.0f, t0.y});
+  f.d.step();
+  const doc::GrooveSlot* g = doc::findGroove(*f.ctx.doc(), f.grooveOf(bass));
+  REQUIRE(g->sections.size() == 2);
+  const doc::GrooveSection& s = g->sections[1];
+  CHECK(s.groove.beat.swing > 0.05f);
+  const auto lanes = doc::grooveLanes(*f.ctx.doc(), g->id);
+  for (Ticks t = s.range.start; t < s.range.end; t += kQ)
+    CHECK(static_cast<double>(doc::grooveLayersAt(s.groove, lanes, t).beat.swing) == doctest::Approx(static_cast<double>(s.groove.beat.swing)));
 }
 
 TEST_CASE("GU2.1 groove window: the pattern length picks the layer; the bar pattern keeps the beat's swing; Automation Too") {
@@ -531,7 +580,7 @@ TEST_CASE("GU2.1 marks: a row's label opens the window on every track of that gr
   CHECK(*f.arr->selection().time == TickRange{kBar, 5 * kBar});
 }
 
-TEST_CASE("GU2.1 marks: a groove every track plays alike is one line in the ruler, none on the rows; a click there opens it") {
+TEST_CASE("GU2.1 marks: a groove most tracks play alike is one line in the ruler, the rows show only the exceptions; a click opens it") {
   Fixture f;
   std::vector<doc::TrackId> all;
   doc::forEachTrack(*f.ctx.doc(), [&](const doc::Track& t, const doc::Track*) {
@@ -547,17 +596,50 @@ TEST_CASE("GU2.1 marks: a groove every track plays alike is one line in the rule
   gs.close();
   f.arr->setSelection({});
   f.d.step();
+  REQUIRE(f.d.enableGpu().ok());  // (the label's width is its text's)
+  f.d.step();
   const Rect b = f.arr->grooveBracketRect(kBar);
   REQUIRE(b.x1 > b.x0);
-  f.d.click({b.x0 + 12.0f, 0.5f * (b.y0 + b.y1)});
+  f.d.click(mid(b));
   f.d.step();
   REQUIRE(f.arr->grooveStripOpen());
   CHECK(gs.tracks().size() == all.size());
-  // One track changed: that one differs, so every row says its own again.
+  // One track changed: only its row says so; the ruler keeps what the others play.
   REQUIRE(gs.edit({f.trackId("Bass")}, {kBar, 5 * kBar}));
   REQUIRE(gs.setGroove(doc::grooveSwing(gs.shown(), 0.5), "Groove"));
-  CHECK(gs.rulerMarks().empty());
-  CHECK(gs.rowMarks(f.trackId("Drums")).size() == 1);
+  CHECK(gs.rulerMarks().size() == 1);
+  CHECK(gs.rowMarks(f.trackId("Drums")).empty());
+  REQUIRE(gs.rowMarks(f.trackId("Bass")).size() == 1);
+  CHECK(gs.rowMarks(f.trackId("Bass"))[0].label == "Swing 100%");
+  // A part of a track: that part only (the pieces beside it still play what the ruler says).
+  REQUIRE(gs.edit({f.trackId("Drums")}, {2 * kBar, 3 * kBar}));
+  REQUIRE(gs.setGroove(doc::grooveSwing(gs.shown(), 0.25), "Groove"));
+  REQUIRE(gs.rowMarks(f.trackId("Drums")).size() == 1);
+  CHECK(gs.rowMarks(f.trackId("Drums"))[0].range == TickRange{2 * kBar, 3 * kBar});
+  // Straightened: the row says Straight there; its label opens the window on that stretch.
+  REQUIRE(gs.removeGroove());
+  REQUIRE(gs.rowMarks(f.trackId("Drums")).size() == 1);
+  const GrooveStrip::Mark straight = gs.rowMarks(f.trackId("Drums"))[0];
+  CHECK(straight.label == "Straight");
+  CHECK(straight.range == TickRange{2 * kBar, 3 * kBar});
+  gs.close();
+  REQUIRE(gs.openMark(straight));
+  CHECK(vec(gs.tracks()) == std::vector<doc::TrackId>{f.trackId("Drums")});
+  CHECK(gs.draft());
+}
+
+TEST_CASE("GU2.1 groove window: a range that starts inside a beat takes the whole beat (no straight scraps in the groove around it)") {
+  Fixture f;
+  f.createStored();
+  const doc::TrackId bass = f.trackId("Bass");
+  GrooveStrip& gs = f.arr->grooveStrip();
+  REQUIRE(gs.edit({bass}, {2 * kBar + kQ / 2, 3 * kBar + kQ / 2}));
+  CHECK(gs.region()->range == TickRange{2 * kBar, 3 * kBar + kQ});
+  REQUIRE(gs.setGroove(doc::grooveSwing(gs.shown(), -0.3), "Groove"));
+  std::vector<TickRange> b;
+  for (const Fixture::Region& r : f.regions())
+    if (r.target == bass) b.push_back(r.range);
+  CHECK(b == std::vector<TickRange>{{kBar, 2 * kBar}, {2 * kBar, 3 * kBar + kQ}, {3 * kBar + kQ, 5 * kBar}});
 }
 
 TEST_CASE("GU2.1 groove window: a selected group stands for itself and every track inside it (one undo step)") {
@@ -619,6 +701,25 @@ TEST_CASE("GU2.1 groove window: Vary Over Time draws the swing across the range 
   CHECK(f.history() == h0 + 2);
   CHECK(f.arr->grooveStripOpen());
   CHECK(static_cast<double>(env->points()[1].value) == doctest::Approx(0.25).epsilon(0.02));
+  // The swing fader with a curve drawn moves the whole curve (several frames, one undo step).
+  auto* swing = f.get<Fader>("swing");
+  const double mid0 = static_cast<double>(env->points()[1].value), end0 = static_cast<double>(env->points()[0].value);
+  const Vec2 t0 = mid(swing->thumbRect());
+  REQUIRE(f.d.down(t0));
+  for (int i = 1; i <= 5; ++i) {
+    REQUIRE(f.d.move({t0.x - 6.0f * static_cast<float>(i), t0.y}));
+    f.d.step();
+  }
+  (void)f.d.up({t0.x - 30.0f, t0.y});
+  f.d.step();
+  CHECK(f.history() == h0 + 3);
+  REQUIRE(env->points().size() == 3);
+  const double by = static_cast<double>(env->points()[1].value) - mid0;
+  CHECK(by < -0.02);
+  CHECK(static_cast<double>(env->points()[0].value) - end0 == doctest::Approx(by).epsilon(0.01));
+  CHECK(f.arr->grooveStrip().rowMarks(bass)[0].label.find("varies") != std::string::npos);
+  REQUIRE(f.ctx.store().undo());
+  f.d.step();
   // A right click removes it.
   f.d.click(to, mod::kNone, PointerButton::Right);
   f.d.step();

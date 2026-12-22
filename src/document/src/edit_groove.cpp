@@ -424,6 +424,7 @@ void holdGrooveAutomation(const Project& p, IdSource& ids, std::span<const Groov
       if (at.lane == nullptr) continue;
       const double v = grooveParamValue(g, kind);
       std::vector<BreakpointId> gone;
+      std::vector<Breakpoint> curve;
       const Breakpoint* first = nullptr;
       bool flat = true;
       for (const Breakpoint& x : at.lane->points) {
@@ -431,8 +432,21 @@ void holdGrooveAutomation(const Project& p, IdSource& ids, std::span<const Groov
         if (first == nullptr) first = &x;
         flat = flat && x.value == first->value;
         gone.push_back(x.id);
+        curve.push_back(x);
       }
-      if (!flat || (first != nullptr && static_cast<double>(first->value) == v)) continue;
+      if (!flat) {
+        const GrooveSlot* slot = findGroove(p, id);
+        const auto s = std::find_if(slot->sections.begin(), slot->sections.end(),
+                                    [&](const GrooveSection& q) { return q.range.start <= range.start && q.range.end > range.start; });
+        if (s == slot->sections.end()) continue;
+        const double by = v - grooveParamValue(grooveLayer(s->groove, layer), kind);
+        if (by == 0.0) continue;
+        const ParamRange lim = paramRange(at.lane->param);
+        for (Breakpoint& x : curve) x.value = static_cast<float>(std::clamp(static_cast<double>(x.value) + by, lim.min, lim.max));
+        b.commands.push_back(UpdateBreakpoints{at.track, at.lane->id, std::move(curve)});
+        continue;
+      }
+      if ((first != nullptr && static_cast<double>(first->value) == v)) continue;
       if (!gone.empty()) b.commands.push_back(RemoveBreakpoints{at.track, at.lane->id, std::move(gone)});
       std::vector<Breakpoint> pts;
       hold(ids, pts, range, v);

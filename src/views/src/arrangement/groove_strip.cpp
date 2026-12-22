@@ -263,7 +263,11 @@ bool GrooveStrip::edit(std::vector<doc::TrackId> tracks, TickRange range) {
     p = std::move(*q);
   }
   std::vector<doc::GrooveId> targets = split->grooves;
-  const Ticks start = std::max<Ticks>(0, range.start);
+  // From the beat the range starts in: a pattern that began inside a beat would leave straight scraps beside itself.
+  const TimeSigMap& sigs = p->timeline->sigMap;
+  const Ticks from = std::max<Ticks>(0, range.start), bar0 = sigs.barToTicks(sigs.ticksToBarBeat(from).bar);
+  const Ticks beat = std::max<Ticks>(1, ticksPerBeat(sigs.signatureAt(from)));
+  const Ticks start = bar0 + (from - bar0) / beat * beat;
   // The first section in the range (the earliest; ties: the first target's): its groove is what is shown.
   const doc::GrooveSection* first = nullptr;
   for (const doc::GrooveId g : targets)
@@ -289,7 +293,7 @@ bool GrooveStrip::edit(std::vector<doc::TrackId> tracks, TickRange range) {
   if (editor.dragging()) editor.cancelDrag();
   targets_ = std::move(targets);
   tracks_ = std::move(tracks);
-  want_ = {start, range.end};
+  want_ = {from, range.end};
   split_ = std::move(*split);
   seen_ = cur->grooves;
   start_ = start;
@@ -459,7 +463,8 @@ int64_t GrooveStrip::divisions() const {
 // --- edits -------------------------------------------------------------------------------------------------------
 
 doc::ops::EditResult GrooveStrip::withSplit(const std::function<doc::ops::EditResult(const doc::Project&)>& edit) const {
-  const doc::Snapshot& base = gesture_ && gesture_->base_doc && !split_.commands.empty() ? gesture_->base_doc : view_.context().doc();
+  // In a gesture each step replaces the one before it, so it is made from the document the gesture began on.
+  const doc::Snapshot& base = gesture_ && gesture_->base_doc ? gesture_->base_doc : view_.context().doc();
   return doc::ops::withGrooveSplit(base, split_, edit);
 }
 
@@ -480,19 +485,25 @@ const doc::AutomationLane* GrooveStrip::automation(doc::ParamKind k) const {
   return nullptr;
 }
 
-bool GrooveStrip::automated(doc::ParamKind k) const {
-  const doc::AutomationLane* l = automation(k);
-  const doc::GrooveSection* r = region();
-  if (l == nullptr || r == nullptr) return false;
-  // Two equal points are the hold that keeps a section at its own value; anything else was drawn.
+namespace {
+// Two equal points are the hold that keeps a section at its own value; anything else in the range was drawn.
+bool variesIn(const doc::AutomationLane& l, TickRange r) {
   const doc::Breakpoint* first = nullptr;
   size_t n = 0;
-  for (const doc::Breakpoint& b : l->points) {
-    if (b.tick < r->range.start || b.tick >= r->range.end) continue;
+  for (const doc::Breakpoint& b : l.points) {
+    if (b.tick < r.start || b.tick >= r.end) continue;
     if (first == nullptr) first = &b;
     if (++n > 2 || b.value != first->value) return true;
   }
   return false;
+}
+}  // namespace
+
+bool GrooveStrip::automated(doc::ParamKind k) const {
+  const doc::AutomationLane* l = automation(k);
+  const doc::GrooveSection* r = region();
+  if (l == nullptr || r == nullptr) return false;
+  return variesIn(*l, r->range);
 }
 
 bool GrooveStrip::setAutomationCurve(doc::ParamKind k, std::span<const doc::Breakpoint> points) {
@@ -588,7 +599,7 @@ bool GrooveStrip::removeGroove() {
   const doc::GrooveSection* r = region();
   if (!r) return false;
   if (gesture_) endGesture(false);
-  const TickRange range{r->range.start, std::max(r->range.end, want_.end)};
+  const TickRange range = r->range;
   const doc::ops::EditResult e = withSplit([&](const doc::Project& p) { return doc::ops::clearGrooveRange(p, targets_, range); });
   if (!e || e->empty()) {
     status("Groove: these tracks already play straight here");
@@ -728,34 +739,74 @@ void GrooveStrip::syncMarks() const {
   marks_.doc = p;
   marks_.rows.clear();
   marks_.ruler.clear();
+  marks_.shared.clear();
   if (!p) return;
   struct Row {
     doc::TrackId track;
     const doc::GrooveSlot* groove;
+    bool clips = false;
   };
+  const UiTree* tr = view_.tree();
+  const Rgba straightColour = tr != nullptr && tr->resources() != nullptr && tr->resources()->theme != nullptr ? tr->resources()->theme->text.secondary : hex(0x9AA5A8);
   std::vector<Row> play;  // the tracks that hold clips: what "every track" means
   std::vector<Row> all;
   doc::forEachTrack(*p, [&](const doc::Track& t, const doc::Track*) {
     const doc::GrooveSlot* g = doc::trackGroove(*p, t.id);
     if (g != nullptr && !g->enabled) g = nullptr;
-    all.push_back({t.id, g});
+    all.push_back({t.id, g, !t.clips.empty()});
     if (t.kind == doc::TrackKind::Midi || t.kind == doc::TrackKind::Audio) play.push_back({t.id, g});
   });
-  auto mark = [](const doc::GrooveSlot& g, const doc::GrooveSection& r) { return Mark{g.id, r.range, hex(g.colour.rgb), grooveMarkLabel(r.groove)}; };
-  auto everywhere = [&](const doc::GrooveSection& r) {
-    return play.size() > 1 && std::all_of(play.begin(), play.end(), [&](const Row& x) {
-      return x.groove != nullptr && std::any_of(x.groove->sections.begin(), x.groove->sections.end(),
-                                                [&](const doc::GrooveSection& o) { return o.range == r.range && o.groove == r.groove; });
+  auto mark = [&](const doc::GrooveSlot& g, const doc::GrooveSection& r) {
+    Mark m{g.id, r.range, hex(g.colour.rgb), grooveMarkLabel(r.groove)};
+    for (const doc::AutomationLane* l : doc::grooveLanes(*p, g.id))
+      if (variesIn(*l, r.range)) {
+        m.label += " \xC2\xB7 varies";
+        break;
+      }
+    return m;
+  };
+  // The ruler has what more than half of the tracks play alike; the rows then only show where one differs.
+  for (const Row& x : play) {
+    if (x.groove == nullptr) continue;
+    for (const doc::GrooveSection& r : x.groove->sections) {
+      if (std::any_of(marks_.ruler.begin(), marks_.ruler.end(), [&](const Mark& m) { return m.range == r.range; })) continue;
+      const auto n = std::count_if(play.begin(), play.end(), [&](const Row& y) {
+        return y.groove != nullptr && std::any_of(y.groove->sections.begin(), y.groove->sections.end(),
+                                                  [&](const doc::GrooveSection& o) { return o.range == r.range && o.groove == r.groove; });
+      });
+      if (n > 1 && 2 * static_cast<size_t>(n) > play.size()) {
+        marks_.ruler.push_back(mark(*x.groove, r));
+        marks_.shared.push_back(r);
+      }
+    }
+  }
+  // A section (or a piece of one) that plays what the ruler says there.
+  auto shared = [&](const doc::GrooveSection& r) {
+    return std::any_of(marks_.shared.begin(), marks_.shared.end(), [&](const doc::GrooveSection& s) {
+      return r.groove == s.groove && r.range.start >= s.range.start && r.range.end <= s.range.end &&
+             (r.range.start - s.range.start) % std::max<Ticks>(1, doc::grooveLayersPeriod(s.groove)) == 0;
     });
   };
-  if (!play.empty() && play.front().groove != nullptr)
-    for (const doc::GrooveSection& r : play.front().groove->sections)
-      if (everywhere(r)) marks_.ruler.push_back(mark(*play.front().groove, r));
   for (const Row& x : all) {
-    if (x.groove == nullptr || x.groove->sections.empty()) continue;
     std::vector<Mark> out;
-    for (const doc::GrooveSection& r : x.groove->sections)
-      if (!everywhere(r)) out.push_back(mark(*x.groove, r));
+    if (x.groove != nullptr)
+      for (const doc::GrooveSection& r : x.groove->sections)
+        if (!shared(r)) out.push_back(mark(*x.groove, r));
+    if (x.clips)  // straight where the ruler names a groove: said too
+      for (const doc::GrooveSection& s : marks_.shared) {
+        Ticks at = s.range.start;
+        auto gap = [&](Ticks to) {
+          if (to > at) out.push_back(Mark{{}, {at, to}, straightColour, "Straight", x.track});
+        };
+        if (x.groove != nullptr)
+          for (const doc::GrooveSection& r : x.groove->sections) {
+            if (r.range.end <= at || r.range.start >= s.range.end) continue;
+            gap(r.range.start);
+            at = std::max(at, r.range.end);
+          }
+        gap(s.range.end);
+      }
+    std::sort(out.begin(), out.end(), [](const Mark& a, const Mark& b) { return a.range.start < b.range.start; });
     if (!out.empty()) marks_.rows.emplace_back(x.track, std::move(out));
   }
 }
@@ -774,6 +825,16 @@ std::span<const GrooveStrip::Mark> GrooveStrip::rulerMarks() const {
 
 bool GrooveStrip::openMark(const Mark& m) {
   const doc::Snapshot& p = view_.context().doc();
+  if (!m.groove.valid() && m.track.valid()) {  // a straight stretch
+    const TickRange r = m.range;
+    ArrangementView::Selection s;
+    s.tracks = {m.track};
+    s.time = r;
+    s.range = true;
+    std::vector<doc::TrackId> self = s.tracks;
+    view_.setSelection(std::move(s), false);
+    return edit(std::move(self), r);
+  }
   const doc::GrooveSlot* g = p ? doc::findGroove(*p, m.groove) : nullptr;
   if (g == nullptr) return false;
   const auto at = std::find_if(g->sections.begin(), g->sections.end(), [&](const doc::GrooveSection& r) { return r.range == m.range; });
@@ -799,7 +860,7 @@ bool GrooveStrip::openMark(const Mark& m) {
 }
 
 namespace {
-constexpr float kMarkLine = 3.0f, kMarkLabelH = 13.0f, kMarkPad = 5.0f;  // logical px
+constexpr float kMarkLine = 4.0f, kMarkLabelH = 13.0f, kMarkPad = 5.0f;  // logical px
 }
 
 Rect GrooveStrip::markLabelRect(doc::TrackId t, const Mark& m) const {

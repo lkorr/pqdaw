@@ -113,7 +113,7 @@ Ruler::Hit Ruler::hitAt(Vec2 p) const {
   // GR.8: off the locators, a region's bracket (the later one wins where two targets' brackets meet).
   if (p.y >= markY && h.grab == Grab::Zoom && view_)
     for (const GrooveStrip::Mark& m : view_->grooveStrip().rulerMarks())  // GU2.1: what every track plays alike
-      if (inside(grooveBracketRect(m.range), p)) {
+      if (inside(grooveBracketRect(m), p)) {
         h.grab = Grab::GrooveBracket;
         h.grooveTarget = m.groove;
         h.grooveStart = m.range.start;
@@ -152,7 +152,9 @@ ui::Rect Ruler::grooveChipRect() const {
   return {x0, markY, x1, bottom};
 }
 
-ui::Rect Ruler::grooveBracketRect(TickRange range) const {
+// The label of a mark: at the right end of what is visible of its range (left of the Groove chip), the marker row's height.
+ui::Rect Ruler::grooveBracketRect(const GrooveStrip::Mark& m) const {
+  const TickRange range = m.range;
   if (!view_ || compact_ || !(ax_->devicePxPerTick() > 0.0)) return {};
   const UiScale s = tree() ? tree()->uiScale() : UiScale{};
   const IRect r = area();
@@ -160,39 +162,30 @@ ui::Rect Ruler::grooveBracketRect(TickRange range) const {
   const float markY = static_cast<float>(r.y + s.px(am::kRulerNumberRow) + s.px(am::kRulerLoopRow));
   const float x0 = std::max(static_cast<float>(cols.x), std::round(xOf(static_cast<double>(range.start))));
   const float x1 = std::min(static_cast<float>(cols.right()), std::round(xOf(static_cast<double>(range.end))));
-  if (x1 <= x0) return {};
-  return {x0, markY, x1, static_cast<float>(r.bottom() - 1)};
+  const UiTree* t = tree();
+  if (x1 <= x0 || t == nullptr || t->resources() == nullptr || t->resources()->text == nullptr || t->resources()->uiFonts == nullptr) return {};
+  const float w = static_cast<float>(t->resources()->text->measure(t->resources()->uiFonts->small, m.label)) + 10.0f * static_cast<float>(std::max(1, s.px(1.0f)));
+  float end = x1;
+  if (const Rect chip = grooveChipRect(); chip.width() > 0.0f && chip.x1 > end - w && chip.x0 < end) end = chip.x0 - static_cast<float>(s.px(3.0f));
+  if (end - x0 < w) return {};
+  return {std::round(end - w), markY, std::round(end), static_cast<float>(r.bottom() - 1)};
 }
 
-// GU2.1: the sections every track plays alike, as brackets with their name in the marker row (the others are lines on
-// their rows), then the time selection's Groove chip over them.
-void Ruler::paintGroove(PaintContext& ctx, float markY, float bottom, float rx0, float rx1) {
+// GU2.1: the labels of the sections most tracks play alike (paint() draws their lines, under the marker labels), then the
+// time selection's Groove chip.
+void Ruler::paintGroove(PaintContext& ctx) {
   if (!view_ || compact_) return;
   const Theme& th = *ctx.res.theme;
   DrawList& dl = ctx.dl;
   const GrooveStrip& gs = view_->grooveStrip();
   const float px = static_cast<float>(std::max(1, ctx.scale.px(1.0f)));
-  const float h = bottom - markY;
   for (const GrooveStrip::Mark& r : gs.rulerMarks()) {
-    const float x0 = std::round(xOf(static_cast<double>(r.range.start))), x1 = std::round(xOf(static_cast<double>(r.range.end)));
-    if (x1 <= rx0 || x0 >= rx1) continue;
-    const Rgba col = r.colour;
-    const bool open = gs.open() && gs.start() == r.range.start;
-    const float a = std::max(x0, rx0 - 2.0f), b = std::min(x1, rx1 + 2.0f);
-    const float top = bottom - std::max(3.0f * px, std::round(h * 0.3f));  // low in the row: the marker labels stay legible
-    dl.addRectFilled({a, top, b, bottom}, withAlpha(col, open ? 110 : 60));
-    dl.addRectFilled({a, top, b, top + (open ? 2.0f * px : px)}, col);
-    // The ends: ticks up the marker row (a bracket).
-    if (x0 >= rx0 - 1.0f) dl.addRectFilled({x0, markY + 1.0f, x0 + px, bottom}, col);
-    if (x1 <= rx1 + 1.0f) dl.addRectFilled({x1 - px, markY + 1.0f, x1, bottom}, col);
-    if (TextSystem* ts = ctx.res.text; ts && ctx.res.uiFonts) {  // its name at its right end (locators are at the left)
-      const FontId font = ctx.res.uiFonts->small;
-      const float tw = static_cast<float>(ts->measure(font, r.label)), pad = 5.0f * px;
-      if (x1 - x0 > tw + 4.0f * pad) {
-        const float cap = std::round(0.727f * static_cast<float>(ts->metrics(font).pixelSize));
-        ts->draw(dl, font, {std::round(x1 - pad - tw), std::round(markY + 0.5f * (h + cap))}, r.label, col);
-      }
-    }
+    const Rect l = grooveBracketRect(r);
+    if (!(l.width() > 0.0f) || !ctx.res.text || !ctx.res.uiFonts) continue;
+    dl.addRectFilled(l, r.colour);
+    const FontId font = ctx.res.uiFonts->small;
+    const float cap = std::round(0.727f * static_cast<float>(ctx.res.text->metrics(font).pixelSize));
+    ctx.res.text->draw(dl, font, {std::round(l.x0 + 5.0f * px), std::round(l.y0 + 0.5f * (l.height() + cap))}, r.label, th.surface.background);
   }
   const Rect chip = grooveChipRect();
   if (!(chip.width() > 0.0f)) return;
@@ -439,6 +432,11 @@ void Ruler::paint(PaintContext& ctx) {
     for (size_t i = 0; i < tempo.size(); ++i) mk.push_back({tempo[i].tick, 2, static_cast<uint32_t>(i)});
   std::sort(mk.begin(), mk.end(), [](const Marker& x, const Marker& y) { return x.tick != y.tick ? x.tick < y.tick : x.kind < y.kind; });
   const Rgba dim = withAlpha(at.rulerText, 190);
+  if (view_ && !compact_)  // GU2.1: the shared grooves' lines, under the marker labels (their own labels: paintGroove)
+    for (const GrooveStrip::Mark& g : view_->grooveStrip().rulerMarks()) {
+      const float x0 = std::max(rx0, std::round(X(static_cast<double>(g.range.start)))), x1 = std::min(rx1, std::round(X(static_cast<double>(g.range.end))));
+      if (x1 > x0) dl.addRectFilled({x0, bottom - static_cast<float>(std::max(1, s.px(1.0f))), x1, bottom}, g.colour);
+    }
   for (size_t i = 0; i < mk.size();) {
     size_t j = i;
     while (j < mk.size() && mk[j].tick == mk[i].tick) ++j;
@@ -476,7 +474,7 @@ void Ruler::paint(PaintContext& ctx) {
     }
     i = j;
   }
-  paintGroove(ctx, markY, bottom, rx0, rx1);  // GR.8
+  paintGroove(ctx);  // GR.8
   {
     // Start marker: a small downward triangle at the top of the marker row (where Space plays from).
     // TL.4: compact: at the strip's bottom edge, pointing down into the lane.

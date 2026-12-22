@@ -54,6 +54,20 @@ Ticks curveSpan(const GrooveStrip& s) {
   return std::max(cycle, std::min(bar, r->range.end - r->range.start) / cycle * cycle);
 }
 
+// A plain two-step pattern's one node IS its swing: moved by hand it moves the swing fader (and the label says so) rather
+// than hiding behind one. Past the fader's range, or off by a rounding, it stays a hand-moved node.
+doc::Groove asSwing(const doc::Groove& g) {
+  if (g.divisions != 2 || g.mos.on() || g.period < 4) return g;
+  const std::vector<doc::GrooveNode> nodes = doc::grooveNodes(g);
+  if (nodes.size() != 1) return g;
+  const double half = 0.5 * static_cast<double>(g.period);
+  const double percent = 200.0 * (static_cast<double>(nodes[0].dst) - half) / half;
+  if (std::abs(percent) > groove::kSwingPercentMax) return g;
+  doc::Groove out = doc::grooveSwing(doc::grooveReset(g), doc::grooveSwingOfPercent(percent));
+  const std::vector<doc::GrooveNode> got = doc::grooveNodes(out);
+  return got.size() == 1 && std::abs(got[0].dst - nodes[0].dst) <= 1 ? out : g;
+}
+
 }  // namespace
 
 // --- the curve -------------------------------------------------------------------------------------------------------
@@ -142,7 +156,7 @@ bool GrooveCurve::onPointer(const PointerEvent& e) {
         return false;
       }
       if (const std::optional<doc::Groove> g = ed_.updateDrag(e.pos, e.mods)) {
-        s_.preview(*g);
+        s_.preview(asSwing(*g));
         requestFrame();
         char buf[96];
         std::snprintf(buf, sizeof buf, "Groove point at %.3f of the pattern%s", ed_.draggedFraction(), ed_.draggedSnapped() ? " (snapped; Shift: free)" : "");
@@ -664,6 +678,7 @@ GrooveWindow* openGrooveWindow(ArrangementView& view, GrooveStrip& strip, const 
   };
   layer->open(std::move(w), std::move(o));
   raw->circle().start();
+  tree->setFocus(raw);  // Esc and G close it wherever the focus was (a press on the rows takes the focus back)
   return raw;
 }
 

@@ -37,6 +37,8 @@
 
 namespace pq::views::arrangement {
 
+struct GrooveMark;  // groove_strip.h
+
 // TX.lane-edit: the arrangement's own lanes as an EditSurface (ArrangementView owns it).
 class ArrangementSurface final : public EditSurface {
 public:
@@ -1129,7 +1131,7 @@ public:
   // GR.8: device rects of the Groove chip (empty: no non-empty time selection, or not the arrangement's ruler) and of a
   // region's bracket (its x span over the marker row, clipped to the ruler; empty when not drawn there).
   ui::Rect grooveChipRect() const;
-  ui::Rect grooveBracketRect(TickRange range) const;
+  ui::Rect grooveBracketRect(const GrooveMark& m) const;
   Hit hitAt(ui::Vec2 p) const;
   // The loop and a locator's tick as drawn now (a drag's preview applied).
   doc::LoopRegion shownLoop() const noexcept;
@@ -1186,7 +1188,7 @@ private:
   Ticks scrubTick_ = -1;
   ui::Mods pressMods_ = 0;
   void scrubAt(double tick, ui::Mods mods);
-  void paintGroove(ui::PaintContext& ctx, float markY, float bottom, float rx0, float rx1);  // GR.8: brackets, chip
+  void paintGroove(ui::PaintContext& ctx);  // GU2.1: the shared grooves' labels, the chip
 };
 
 // Minutes:seconds under the tracks (Live's time ruler), from the tempo map.

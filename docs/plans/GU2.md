@@ -14,8 +14,8 @@ needed (select the whole song instead); swing, hardness and mode stay automatabl
   Master, or Off) gets its own copy in the same undo step as the first edit (`withGrooveSplit`).
 - **Nothing stacks.** Applying over part of a groove replaces that part; Remove Groove straightens the range (`clearGrooveRange`).
 - **Marks, not curves.** A 3 px line in the groove's colour along the top of the row, with a label at its right end
-  ("Swing 30%", "3L 5s"). Same groove = same colour. What every MIDI and audio track plays alike is one line in the ruler
-  instead. A click on a label or the ruler's line selects its tracks and range and opens the window.
+  ("Swing 30%", "3L 5s"). Same groove = same colour. What more than half of the MIDI and audio tracks play alike is
+  one line in the ruler instead; rows then show only where they differ ("Straight" where one has no groove there). A click on a label or the ruler's line selects its tracks and range and opens the window.
 - **Vary Over Time.** The window's own envelope for swing / hardness / mode over the range (GL.7's lanes, in every target
   groove: `setGrooveAutomation`). Drawing over one section leaves the groove's others at their value (hold points), and a
   fader set where the lane is flat moves the flat part (`holdGrooveAutomation`). The lanes show on tracks only through Show

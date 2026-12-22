@@ -54,6 +54,15 @@ namespace pq::views::arrangement {
 
 inline constexpr float kGrooveChipWidth = 46.0f;     // the ruler's "Groove" chip (logical px)
 
+// Where a groove plays (GU2.1): a line on a row's top edge, or in the ruler, with its label.
+struct GrooveMark {
+  doc::GrooveId groove;
+  TickRange range;
+  ui::Rgba colour;
+  std::string label;  // grooveMarkLabel
+  doc::TrackId track{};  // only of a "Straight" mark (no groove): its row
+};
+
 class GrooveWindow;
 
 class GrooveStrip {
@@ -190,14 +199,9 @@ public:
   void syncEditor(float uiScale);
 
   // ---- marks (GU2.1) ----
-  struct Mark {
-    doc::GrooveId groove;
-    TickRange range;
-    ui::Rgba colour;
-    std::string label;  // grooveMarkLabel
-  };
-  // The marks of track `t`'s row (sorted by start; the ones the ruler shows for every track are not in it), and the
-  // ruler's. Cached per document snapshot.
+  using Mark = GrooveMark;
+  // The ruler's marks: what more than half of the MIDI and audio tracks play alike. Track `t`'s row (sorted by start): only
+  // where it differs from them, a "Straight" stretch included. Cached per document snapshot.
   std::span<const Mark> rowMarks(doc::TrackId t) const;
   std::span<const Mark> rulerMarks() const;
   // Opens the window on a mark: its groove's tracks x its range become the selection.
@@ -253,6 +257,7 @@ private:
     doc::Snapshot doc;
     std::vector<std::pair<doc::TrackId, std::vector<Mark>>> rows;
     std::vector<Mark> ruler;
+    std::vector<doc::GrooveSection> shared;  // the ruler marks' sections
   };
   mutable Marks marks_;
   std::optional<std::pair<doc::GrooveId, Ticks>> hoverMark_;
