@@ -3433,3 +3433,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: check -Affected -Slow 83/90, then the failed suites after fixes 8/9: pq_tests_views_slow still fails (Imager Scale, also without BR22.E → BR22.G). ship links pq_bench_dsp. After merging BR22.A: pq_tests_views, _document, _ui, _app default tier pass; 3 goldens both branches moved re-recorded. 79 goldens + 6 fixtures re-recorded in the branch.
 - Perf: no bench run. Repeated notes with long releases hold more voices, up to the limit.
 - Notes: Q?-BR22.E-a / -b / -c. Intermittent SIGSEGV in the engine fuzz found, older than this (BR22.G). Not checked live.
+
+## 2026-12-22 · GU2.1 · task/GU2.1-groove-popup
+- Did: Groove / G opens a window on the selection (curve, circle, controls, Vary Over Time); only the selected tracks and bars change (`splitGrooves`); coloured labels on rows and ruler replace the strip, the header chip, the Master switch and the roll's G tab. Engine and model unchanged.
+- Verified: check on 69cd7aae, default tier: pq_tests_views 1646/1646, _document, _library, _app, _ui, _media, _audio, _timeline, _math_corpus, _meta_math pass; pq_tests_playback in full before the last rebase, only its image and groove cases after it. 90 goldens re-recorded: 87 differ only by the removed chip / G tab, 3 groove scenes by eye. Slow tier not run. Used live with mouse and keyboard on a silent device.
+- Perf: marks cached per document snapshot; nothing new on the audio thread; idle check 0 frames.
+- Notes: Q?-GU2.1-a. Over-time values still change once per pattern repeat (GL.7). Failed only under load, passed re-run alone: pq_tests_document's 20 ms wavetable limit, pq_tests_library's indexer wakeups, the idle check.
