@@ -644,6 +644,13 @@ Result<FreezePlan> planFreeze(const doc::Project& p, doc::TrackId track, double 
 // ---- The render core ----------------------------------------------------------------------------------------------
 
 namespace {
+std::vector<doc::DeviceId> pluginsOf(const doc::Project& p) {
+  std::vector<doc::DeviceId> ids;
+  doc::forEachDevice(p, [&](const doc::Device& d, const doc::Track&) {
+    if (d.plugin) ids.push_back(d.id);
+  });
+  return ids;
+}
 bool hasPlugins(const doc::Project& p) {  // VP.5: a render document with plugin devices (their states matter)
   bool any = false;
   doc::forEachDevice(p, [&](const doc::Device& d, const doc::Track&) { any = any || doc::isPluginDevice(d); });
@@ -771,10 +778,11 @@ void FreezeService::plan(Entry& e, const doc::Project& p, const doc::Track& t, c
     e.rate = rate;
   }
   e.dir = dir;
+  e.projectDir = projectDir;
   e.error.clear();
   if (e.file) {
     // An undo back to what the render was made from plays it again; any other change makes it stale (live).
-    const bool rendered = e.fileDoc && e.fileKey.rate == rate && sameRenderDocument(*e.fileDoc, *e.doc);
+    const bool rendered = !e.pluginsMoved && e.fileDoc && e.fileKey.rate == rate && sameRenderDocument(*e.fileDoc, *e.doc);
     e.file->current = rendered;
     if (rendered && pathFromUtf8(e.file->path).parent_path() == dir) {
       dropJob(e);
@@ -840,7 +848,14 @@ bool FreezeService::takeResults() {
         continue;
       }
       Entry& e = it->second;
+      if (!job->done) {  // AF.0: planned with another key (a plugin's state) than the render that plays: live until it ends
+        changed |= e.file && e.file->current;
+        if (e.file) e.file->current = false;
+        continue;
+      }
       e.job.reset();
+      e.pluginsMoved = job->again;
+      if (job->again) queue(e, job->track, e.projectDir, kFreezeDebounceSeconds);
       if (!job->ok) {
         e.error = job->error;
         if (e.file) e.file->current = false;
@@ -871,6 +886,21 @@ bool FreezeService::takeResults() {
   }
   if (!done.empty()) bump();
   return changed;
+}
+
+void FreezeService::pluginsChanged(const std::vector<doc::DeviceId>& devices) {
+  std::lock_guard lock(mutex_);
+  for (auto& [id, e] : entries_) {
+    if (!e.doc) continue;
+    const std::vector<doc::DeviceId> own = pluginsOf(*e.doc);
+    if (std::none_of(own.begin(), own.end(), [&](doc::DeviceId d) {
+          return std::find(devices.begin(), devices.end(), d) != devices.end();
+        }))
+      continue;
+    e.pluginsMoved = true;
+    if (!e.job) queue(e, doc::TrackId{id}, e.projectDir, kFreezeDebounceSeconds);
+    else if (e.job->captured) e.job->again = true;  // (a render is not cut short: a plugin that reports often would never get one)
+  }
 }
 
 void FreezeService::setRate(double rate) {
@@ -980,7 +1010,24 @@ void FreezeService::sweep(const fs::path& dir) {
 }
 
 void FreezeService::planJob(const std::shared_ptr<Job>& job) {
-  Result<FreezePlan> planned = planDocument(job->plan.project, static_cast<double>(job->rate), job->projectDir);
+  // AF.0: the plugins' states as they are now, named by content as a save names them (so a save and a reopening find the
+  // same key): hashed here, rendered by renderJob.
+  doc::Snapshot project = job->plan.project;
+  if (opt_.pluginMainThread != nullptr && opt_.capturePlugins && project && hasPlugins(*project)) {
+    {
+      std::lock_guard lock(mutex_);
+      job->captured = true;
+    }
+    PluginStates states;
+    const std::vector<doc::DeviceId> ids = pluginsOf(*project);
+    opt_.pluginMainThread->call([&] { states = opt_.capturePlugins(ids); });
+    std::vector<std::pair<doc::DeviceId, std::string>> names;
+    for (const auto& [id, blob] : states)
+      if (!blob.empty()) names.emplace_back(id, stateKey(blob));
+    project = std::make_shared<const doc::Project>(doc::withPluginStates(*project, names));
+    job->states = std::make_shared<const PluginStates>(std::move(states));
+  }
+  Result<FreezePlan> planned = planDocument(std::move(project), static_cast<double>(job->rate), job->projectDir);
   sweep(job->dir);
   std::optional<Render> have;  // the track's file now, and the key it was made for
   FreezeKey haveKey;
@@ -1034,6 +1081,7 @@ void FreezeService::planJob(const std::shared_ptr<Job>& job) {
     }
   }
   if (!found) found = lookupCache(job->dir, job->track, job->plan.key);
+  bool stale = false;
   {
     std::lock_guard lock(mutex_);
     if (job->cancel.load(std::memory_order_relaxed)) {
@@ -1042,6 +1090,19 @@ void FreezeService::planJob(const std::shared_ptr<Job>& job) {
     }
     if (!found) {
       job->planned = true;  // renders next
+      const auto it = entries_.find(job->track.value);
+      stale = it != entries_.end() && it->second.job == job && it->second.file && it->second.file->current;
+      if (stale) results_.push_back(job);  // (not done: takeResults stops the old render)
+      cv_.notify_all();
+    }
+  }
+  if (!found) {
+    if (stale && opt_.notify) opt_.notify();
+    return;
+  }
+  {
+    std::lock_guard lock(mutex_);
+    if (job->cancel.load(std::memory_order_relaxed)) {
       cv_.notify_all();
       return;
     }
@@ -1073,11 +1134,9 @@ void FreezeService::renderJob(const std::shared_ptr<Job>& job) {
   rq.jit = opt_.jit;
   rq.cancel = &job->cancel;
   rq.progress = &job->progress;
-  // VP.5 (Q332): the live plugin states, taken on the main thread now; the render's instances live there too.
-  if (opt_.pluginMainThread != nullptr && opt_.capturePlugins && hasPlugins(*rq.project)) {
-    PluginStates states;
-    opt_.pluginMainThread->call([&] { states = opt_.capturePlugins(); });
-    rq.pluginStates = std::make_shared<const PluginStates>(std::move(states));
+  // VP.5 (Q332): the live plugin states planJob took and hashed; the render's instances live on the main thread too.
+  if (job->states) {
+    rq.pluginStates = job->states;
     rq.pluginMainThread = opt_.pluginMainThread;
   }
   Result<OwnRender> r = ec ? Result<OwnRender>(freezeError("cannot create " + utf8Of(job->dir) + ": " + ec.message()))

@@ -654,12 +654,15 @@ PluginPool::PumpResult PluginPool::pump(const doc::Project* current) {
     }
     // Review M5: CLAP request_process / params.request_flush while active: the next block calls it even when idle.
     if ((flags & (rq::kProcess | rq::kParamFlush)) != 0) e.plugin->wake();
+    bool moved = (flags & (rq::kStateDirty | rq::kParamsChanged)) != 0;  // AF.0
     plugins::ParamEdit pe;
     while (inst->requests().popEdit(pe)) {
       // Review M3: what the processor reported, told to the VST3 edit controller (its editor shows it).
       if (pe.kind == plugins::ParamEdit::Kind::Output) inst->setControllerParam(pe.paramId, pe.value);
+      moved = moved || pe.kind == plugins::ParamEdit::Kind::Value;
       r.edits.push_back(Edit{doc::DeviceId{id}, pe.paramId, pe.value, pe.kind});
     }
+    if (moved) r.stateMoved.push_back(doc::DeviceId{id});
     (void)e.plugin->syncController();  // review M3: the host's values the processor was given
   }
   buryOld();
@@ -674,9 +677,10 @@ void PluginPool::pumpOffline() {  // VP.13a (review M13)
   onMain([this] { (void)pump(); });
 }
 
-PluginStates PluginPool::captureStates() {
+PluginStates PluginPool::captureStates(const std::vector<doc::DeviceId>* only) {
   PluginStates out;
   for (auto& [id, e] : live_) {
+    if (only != nullptr && std::find(only->begin(), only->end(), doc::DeviceId{id}) == only->end()) continue;
     if (e.pending) {  // PB.8: what it will be created from (no load is forced)
       if (auto blob = stateFor(id, e.key, e.state, false, {}); !blob.empty()) out.emplace_back(doc::DeviceId{id}, std::move(blob));
       continue;

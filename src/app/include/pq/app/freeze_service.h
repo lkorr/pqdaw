@@ -162,12 +162,13 @@ public:
     uint64_t chanceSeed = 0;
     // Called on the render thread when a result waits for takeResults() (the link posts it to the UI thread). May be null.
     std::function<void()> notify;
-    // VP.5 (Q332): a render whose document has plugin devices takes the live plugin states (`capturePlugins`, run on
-    // the main thread through `pluginMainThread` when the render starts) and makes its instances there. Null: the
+    // VP.5 (Q332): a render whose document has plugin devices takes their live states (`capturePlugins`, run on the
+    // main thread through `pluginMainThread` when the job is planned: AF.0, their content names are in the key, so the
+    // states hashed are the states rendered) and makes its instances there. Null: the
     // saved states, instances on the service thread. With a queue, the main thread drains it while it waits for the
     // service (waitIdle, the destructor).
     MainThreadCalls* pluginMainThread = nullptr;
-    std::function<PluginStates()> capturePlugins;
+    std::function<PluginStates(const std::vector<doc::DeviceId>&)> capturePlugins;
   };
   // A render the link publishes: the file of the track's newest finished render (current or stale).
   struct Render {
@@ -192,6 +193,9 @@ public:
   bool sync(const doc::Snapshot& s, const std::string& cacheDir, const std::string& projectDir, bool reset);
   // UI thread: takes the jobs that ended (a render, a cache hit, a copy, a failure); true when a track's file changed.
   bool takeResults();
+  // UI thread (AF.0): these plugins' own state may have changed (an edit in the editor, a preset). The tracks whose
+  // render has them are planned again after the debounce; the render in place plays on until the key turns out different.
+  void pluginsChanged(const std::vector<doc::DeviceId>& devices);
   // UI thread: the sample rate changed (every render is stale; the next sync queues the jobs).
   void setRate(double rate);
 
@@ -220,6 +224,9 @@ private:
     std::filesystem::path dir;  // <cache>/freeze
     std::string projectDir;
     double due = 0.0;           // steady seconds: not before
+    std::shared_ptr<const PluginStates> states;  // AF.0: the plugins' live states the key names (null: the saved ones)
+    bool captured = false;      // ... taken, or being taken
+    bool again = false;         // a plugin's state changed since: plan again when this job has ended
     bool planned = false;       // planned, nothing to reuse: it renders next
     std::atomic<bool> cancel{false};
     std::atomic<float> progress{0.0f};
@@ -238,6 +245,8 @@ private:
     doc::Snapshot fileDoc;          // the render document `file` was made from
     FreezeKey fileKey;
     std::string error;              // the last job's
+    std::string projectDir;         // the last sync's
+    bool pluginsMoved = false;      // AF.0: a plugin's state may differ from the one `file` was made with
   };
   void plan(Entry& e, const doc::Project& p, const doc::Track& t, const std::string& cacheDir,
             const std::string& projectDir, bool fresh);

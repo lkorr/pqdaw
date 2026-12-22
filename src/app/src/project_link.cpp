@@ -493,7 +493,7 @@ Status ProjectLink::init(const doc::Snapshot& initial) {
     };
     if (plugins_) {  // VP.5 (Q332): a frozen track's plugins render from their live state, created on the main thread
       fo.pluginMainThread = &pluginMain_;
-      fo.capturePlugins = [this] { return capturePluginStates(); };
+      fo.capturePlugins = [this](const std::vector<doc::DeviceId>& d) { return plugins_->captureStates(&d); };
     }
     freeze_ = std::make_unique<FreezeService>(std::move(fo));
     (void)syncFreeze(true);
@@ -861,6 +861,7 @@ bool ProjectLink::pumpPlugins() {  // UI thread
     requestCompile();
     changed = true;
   }
+  if (freeze_ && !r.stateMoved.empty()) freeze_->pluginsChanged(r.stateMoved);  // AF.0: their frozen tracks' keys
   if (r.stateDirty && ctx_ != nullptr) ctx_->pluginStateChanged();  // AU.2: a save / autosave has something to keep
   doc::DocumentStore* store = ctx_ != nullptr ? &ctx_->store() : recordStore_;
   if (store == nullptr) return changed;

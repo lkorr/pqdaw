@@ -999,6 +999,86 @@ TEST_CASE("AU.2 plugins: a plugin's state-dirty request is reported by the pump"
   CHECK_FALSE(live.link->pluginPool()->pump().stateDirty);  // taken
 }
 
+// AF.0: the freeze key names the state a plugin is rendered with. Before, it named the document's (the last load's), so
+// the first open after a save rendered every frozen track with a plugin again, and a preset loaded into a frozen plugin
+// was never heard.
+TEST_CASE("AF.0 plugins: a frozen track's render is keyed by the plugin's live state: found after a save and a reopening") {
+  for (PluginFormat f : {PluginFormat::Vst3, PluginFormat::Clap}) {
+    CAPTURE(fmt(f));
+    pqt::TempDir dir(f == PluginFormat::Vst3 ? "af0_vst3" : "af0_clap");
+    Doc dry;
+    (void)dry.midi("Synth");
+    const auto ref = render(dry.store.current());
+    auto open = [&](const Snapshot& s) {
+      app::LinkConfig c;
+      c.compileThread = false;
+      c.sleepAfterMs = 0.0f;
+      c.jit = false;
+      c.freeze = true;
+      c.projectDir = dir.str();
+      auto made = app::ProjectLink::create(c, s);
+      REQUIRE(made.ok());
+      return std::move(*made);
+    };
+    auto sound = [&](app::ProjectLink& link) {  // the second pass (the first takes the swap's fade)
+      engine::BufferSink first, sink;
+      REQUIRE(link.renderOffline(0, kFrames, first).ok());
+      REQUIRE(link.renderOffline(0, kFrames, sink).ok());
+      return std::move(sink.channels);
+    };
+    Doc d;
+    const TrackId t = d.midi("Synth");
+    const DeviceId fx = d.plugin(t, refOf(pqt::fxPath(f)));
+    std::vector<uint8_t> unity;
+    {
+      auto link = open(d.store.current());
+      link->setRecordStore(&d.store);
+      const ListenerId sub = d.store.subscribe([&](const StoreEvent& e) { link->onDocumentChange(e); });
+      unity = link->capturePluginStates().at(0).second;
+      tweak(*link, fx, 1, 0.25);  // x0.5 in the instance; the document does not know
+      REQUIRE(d.store.dispatch(SetTrackFrozen{t, true}).ok());
+      REQUIRE(link->waitForFreeze());
+      REQUIRE_MESSAGE(link->freezeStatus(t).state == app::FreezeState::Ready, link->freezeStatus(t).error);
+      CHECK(link->freezeService()->stats().started == 1);
+      auto states = link->savePluginStates(dir.str());
+      REQUIRE(states.ok());
+      REQUIRE(saveProject(dir.str(), withPluginStates(*d.store.current(), *states)).ok());
+      d.store.unsubscribe(sub);
+    }
+    auto loaded = loadProject(dir.str());
+    REQUIRE(loaded.ok());
+    auto link = open(loaded->project);
+    REQUIRE(link->waitForFreeze());
+    REQUIRE(link->frozenSlot(t) != app::ProjectLink::kNoSlot);
+    CHECK(link->freezeService()->stats().cacheHits == 1);
+    CHECK(link->freezeService()->stats().started == 0);
+    // (Levels: a render starts on the beat, renderOffline's reference has the latency still in it. The nulls: FZ.2.)
+    REQUIRE(peak(ref) > 0.01f);
+    CHECK(peak(sound(*link)) == doctest::Approx(0.5f * peak(ref)).epsilon(1e-3));
+
+    // A dirty notice without a change: planned again, the same render, never live meanwhile.
+    plugins::HostedPlugin* h = link->pluginPool()->find(fx);
+    REQUIRE(h != nullptr);
+    REQUIRE(h->instance() != nullptr);
+    const uint64_t started = link->freezeService()->stats().started, planned = link->freezeService()->stats().planned;
+    h->instance()->requests().raise(plugins::request::kStateDirty);
+    (void)link->pumpPlugins();
+    CHECK(link->freezeStatus(t).state == app::FreezeState::Ready);
+    REQUIRE(link->waitForFreeze());
+    CHECK(link->freezeService()->stats().planned == planned + 1);
+    CHECK(link->freezeService()->stats().started == started);
+
+    // Another preset (its state loaded inside the plugin): rendered again.
+    REQUIRE(h->loadState(unity).ok());
+    h->instance()->requests().raise(plugins::request::kStateDirty);
+    (void)link->pumpPlugins();
+    REQUIRE(link->waitForFreeze());
+    REQUIRE(link->frozenSlot(t) != app::ProjectLink::kNoSlot);
+    CHECK(link->freezeService()->stats().started == started + 1);
+    CHECK(peak(sound(*link)) == doctest::Approx(peak(ref)).epsilon(1e-3));
+  }
+}
+
 // AU.2: Save As takes a missing plugin's state along (the blob it was loaded with), so reopening the new folder where the
 // plugin is installed restores it; before, captureStates skipped it and the new folder had no .bin.
 TEST_CASE("AU.2 plugins: a missing plugin's saved state is captured for Save As") {
