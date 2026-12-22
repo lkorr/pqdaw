@@ -136,6 +136,8 @@ protected:
   // LV.1: where a slot's knob position shows on the kind's travel (the tempo slider's sync: the note value's place on
   // the time scale); the position itself by default.
   virtual double lanePlace(const PanelTarget& /*t*/, size_t /*slot*/, double position) const { return position; }
+  // BR22.E: the part of the travel the control shows (a zoomed arc: below 1): a step of the wheel is that much finer.
+  virtual double viewWidth() const noexcept { return 1.0; }
   // LV.1: the hover info's spread line ("Spread 120 Hz … 480 Hz on 8 lanes."), empty without a spread.
   std::string spreadText(const PanelTarget& t, size_t slot = 0) const;
   // ---- MD.2: DEPTH ARCS on every value control (pq/views/depth_arcs.h: one drawer, one gesture) ----

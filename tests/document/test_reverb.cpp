@@ -432,7 +432,7 @@ TEST_CASE("FD.6 Reverb: setReverb — a preset or N is one undo step; the knobs 
   }
   // Refusals.
   ops::ReverbChange bad;
-  bad.lanes = 3;
+  bad.lanes = 17;
   CHECK_FALSE(ops::setReverb(d.doc(), d.store.ids(), g, bad).ok());
   bad.lanes.reset();
   bad.preset = static_cast<ReverbPreset>(4);

@@ -57,7 +57,8 @@ static_assert(laneChannels(kStereo4, 3) == LaneChannels{6, 2});
 static_assert(kStereo4.laneOf(6) == 3 && kStereo4.laneOf(7) == 3 && kMono8.laneOf(7) == 7);
 static_assert(LaneShape::ofWidth(16, true) == LaneShape{8, true} && LaneShape::ofWidth(16, false) == LaneShape{16, false});
 static_assert(LaneShape::ofWidth(5, true) == LaneShape{5, false});  // (an odd width cannot be stereo lanes)
-static_assert(laneShapeValid(8, true) && !laneShapeValid(16, true) && laneShapeValid(16, false) && !laneShapeValid(3, false));
+static_assert(laneShapeValid(8, true) && !laneShapeValid(16, true) && laneShapeValid(16, false));
+static_assert(laneShapeValid(1, false) && laneShapeValid(3, false) && laneShapeValid(7, true) && !laneShapeValid(0, false) && !laneShapeValid(9, true));  // BR22.E: any N
 
 const DeviceLibrary& library() {
   static std::unique_ptr<DeviceLibrary> lib = [] {
@@ -441,7 +442,7 @@ TEST_CASE("SL.1 setLaneStereo: one undo step for the whole cable, N kept, jack c
   CHECK(jackWires() == std::pair<uint32_t, uint32_t>{1, 0});  // (Unpack's lane 5 is gone, Pack's lane 3 stays)
   const auto refused = ops::setLaneCount(d.doc(), d.store.ids(), mix, 16);
   REQUIRE(!refused.ok());
-  CHECK(refused.error().message.find("2, 4 or 8") != std::string::npos);
+  CHECK(refused.error().message.find("1 to 8") != std::string::npos);
   // Back to mono lanes: the whole cable again, N kept.
   d.step(ops::setLaneStereo(d.doc(), d.store.ids(), pack, false));
   for (const DeviceId g : {pack, mix, unpack, sp}) {

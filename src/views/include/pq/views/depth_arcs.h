@@ -133,6 +133,10 @@ struct DepthTrack {
   float step = 2.75f;   // between stacked arcs
   float scale = 1.0f;   // stroke widths and hit margins × this (a control drawn scaled: the VCA's dial)
   float shownLo = 0.0f, shownHi = 1.0f;  // linear: the part of the travel drawn (a band kept inside a face's well)
+  // BR22.E: the part of the control's travel the track shows (a zoomed arc): knob positions viewLo … viewHi over the whole
+  // track; what lies outside sits at its end (an overflow tick across it). The depth drag slows down with it, so the
+  // handle keeps following the pointer, and its steps get finer.
+  float viewLo = 0.0f, viewHi = 1.0f;
   // The depth drag: the whole travel (depth 1) is max(dragUnits · pxPerUnit, dragPx · uiScale) device px along
   // dragDir (a unit vector in local axes; up for a rotary control) — the control's own drag law.
   ui::Vec2 dragDir{0.0f, -1.0f};
@@ -212,6 +216,7 @@ private:
   double origin_ = 0.0, start_ = 0.0, last_ = 0.0;  // the depth at the press, at the drag's anchor, as last set
   ui::Vec2 startDev_{0.0f, 0.0f}, pressDev_{0.0f, 0.0f}, dir_{0.0f, -1.0f};
   float px_ = 200.0f, slop_ = 3.0f;
+  double steps_ = 1000.0;  // the depth's steps per 1 (finer on a zoomed track)
 };
 
 // One arc's ends for a knob at `pos` (unipolar: pos … pos + depth; bipolar: pos ± |depth|; clamped to [0, 1]).

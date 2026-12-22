@@ -40,7 +40,7 @@ namespace pq::doc {
 // The other values are inside (open the group): the Scatter's Max (the ratio of the longest lane to the shortest), the Diffusion's and the loop Matrix's Smear and Stages.
 // PRESETS (group setting kReverbPresetSetting 1 … 3 = Room, Hall, Plate; the face's chip) are different insides behind
 // the same panel: ops::setReverb (edit_ops.h "FD.6") rebuilds the inside from reverbPreset() and keeps the knobs.
-// N (kLaneCountSetting; the face's N chip, ops::setLaneCount) is 2, 4, 8 (default) or 16.
+// N (kLaneCountSetting; the face's N chip, ops::setLaneCount) is 1 … 16 (default 8).
 // ReverbPreset: module_enums.h.
 enum class ReverbRole : uint8_t { None = 0, Size, Decay, Damp, Mod, Predelay, Mix, ModRate, ModSpread, DampFreq, LowCut, HighCut };
 inline constexpr uint32_t kReverbRoleCount = 11;  // (None aside)
@@ -80,7 +80,7 @@ struct ReverbOptions {
   DeviceId inGroup;  // the group it sits in, or none
   std::string name;  // "" = "Reverb"
   ReverbPreset preset = ReverbPreset::Hall;
-  uint32_t lanes = kDefaultLaneCount;  // 2, 4, 8 or 16 (anything else: 8)
+  uint32_t lanes = kDefaultLaneCount;  // 1 … 16 (anything else: 8)
   bool active = true;
 };
 BlockSet reverbBlocks(IdSource& ids, const ReverbOptions& o = {}, ReverbRoles* roles = nullptr);

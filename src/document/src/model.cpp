@@ -397,7 +397,7 @@ std::string groupInWidthPatchText(uint16_t width, bool voice) {
   // FD.2: Group (GroupVoice) whose main input is BOUND to `width` channels: a cable of another width into it (but mono,
   // which broadcasts) is a width error of the compiler, blamed on that cable.
   const std::string poly = voice ? "" : " global";
-  const std::string w = width == 2 ? std::string("stereo") : "ch(" + std::to_string(width) + ")";
+  const std::string w = width == 1 ? std::string("mono") : width == 2 ? std::string("stereo") : "ch(" + std::to_string(width) + ")";
   return "patch " + groupInWidthPatchName(width, voice) + " {\n"
          "  in    x      : audio" + poly + " " + w + "\n"
          "  in    output : audio" + poly + "\n"

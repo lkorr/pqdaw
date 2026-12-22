@@ -99,9 +99,17 @@ struct LaneShape {
 };
 // THE lane → channels helper (shape.of(lane)).
 constexpr LaneChannels laneChannels(const LaneShape& shape, uint32_t lane) noexcept { return shape.of(lane); }
-// Whether (N, kind) is a lane cable the lane modules make: mono 2, 4, 8, 16 lanes; stereo 2, 4, 8 (16 channels at most).
-constexpr bool laneShapeValid(uint32_t lanes, bool stereo) noexcept {
-  return lanes == 2 || lanes == 4 || lanes == 8 || (lanes == 16 && !stereo);
+// Whether (N, kind) is a lane cable the lane modules make: any N of 1 … 16 mono or 1 … 8 stereo lanes (BR22.E; 16
+// channels at most).
+constexpr bool laneShapeValid(uint32_t lanes, bool stereo) noexcept { return lanes >= 1 && lanes <= (stereo ? 8u : 16u); }
+// BR22.E: which ear a MONO lane belongs to where stereo is fanned out to lanes and lanes are merged to stereo: the lanes
+// alternate left, right, left … (an even N: the even lanes left, the odd ones right); an odd N has a MIDDLE lane, which
+// is both ears' (from stereo it gets (L + R) / 2, into stereo it goes to both × 1 / √2), and the others alternate past it:
+// 3: L M R; 5: L R M L R; 7: L R L M R L R; 1: M.
+enum class LaneEar : uint8_t { Left = 0, Right, Both };
+constexpr LaneEar laneEar(uint32_t lanes, uint32_t lane) noexcept {
+  const uint32_t mid = lanes % 2 != 0 ? lanes / 2 : lanes;
+  return lane == mid ? LaneEar::Both : static_cast<LaneEar>((lane < mid ? lane : lane - 1) & 1u);
 }
 inline constexpr uint32_t kMaxStereoLaneCount = 8;
 // Whether device `d` (a lane module's group) carries the stereo-lanes setting.
@@ -136,7 +144,7 @@ struct LaneWidths {
   //   - (FD.4) on the main input of an active group inside it that has an input width by this rule (the Matrix: its In
   //     feeds its first Mix stage, a group whose In feeds N `channel` blocks),
   // and that N is ≥ 2; it is bound when what reaches its main input is wider than mono and not N wide — BR.Z2: nor a
-  // stereo signal into N > 2 (even): that is fanned out (`fanned` below). (A group that
+  // stereo signal into N > 2: that is fanned out (`fanned` below). (A group that
   // also passes In on, or whose engine runs per channel — the Wavetable's and the Envelope's modules —, has none: lanes
   // pass.) FD.5: a group that DECLARES its input a stereo pair (the group setting kStereoInputSetting: the Compressor
   // and the Limiter, whose detector links left and right, and an EQ while its mode is L/R or M/S — ops::setEqMode keeps
@@ -150,14 +158,14 @@ struct LaneWidths {
   uint16_t boundOf(DeviceId group) const noexcept;  // N, or 0: not bound
   // BR.Z2 (user 2026-12-07 "it should just auto convert … depending on the topology"; reverses FD.9's refusal): FANNED
   // cables (sorted by wire id) with the width W in channels they are fanned out to — a STEREO cable (estimated 2
-  // channels; from its own track or another) into a signal input where W > 2 channels are expected, W even:
+  // channels; from its own track or another) into a signal input where W > 2 channels are expected (BR22.E: any W, and a lane module of 1 lane):
   //   - the main input of a group that reads its In at W channels (the rule of `bound`: a Matrix, a Merge, an Unpack of
   //     N lanes) while nothing wider than stereo reaches it — such a group is then NOT bound, and its In terminal
   //     carries W;
   //   - any input of a block or group side that carries a lane cable of W channels (a stereo cable joining a lane cable
   //     at an atom block, at a Delay Tap on the lanes, at a module that runs per stereo lane, a loop's feedback sum).
   // The lowering gives every lane pair the cable's (left, right) — pack(L, R, L, R, …), exactly what the Lanes module
-  // makes of a stereo signal (mono lanes: L on the even lanes, R on the odd; stereo lanes: the pair on every lane); a
+  // makes of a stereo signal (mono lanes: by laneEar; stereo lanes: the pair on every lane); a
   // MONO cable needs nothing (the compiler broadcasts it). No op is scheduled for it (`pack` / `channel` are aliases).
   // The cable itself stays a plain one (not in `wide`). Not fanned: a cable into a control (its first channel, as
   // before), into a `pack` input or a fixed-width engine. Two lane cables of different widths meeting are refused as

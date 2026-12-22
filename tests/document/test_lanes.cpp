@@ -12,6 +12,7 @@
 //               the mixer goes through StereoOnly; a bound group plays its input-bound variant; a project without lane
 //               cables has neither
 //   reasons     laneRefusal's words for the compiler's width errors
+#include <bit>
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -193,7 +194,7 @@ TEST_CASE("FD.2 lane modules: catalogue keys, the blocks of every N, settings, f
       for (const WireState& s : wireStates(d.doc(), library())) CHECK(s.status == WireStatus::Lowered);
       (void)d.lowered();
     }
-    for (const uint32_t n : kLaneCounts) {
+    for (uint32_t n = 1; n <= kMaxLaneCount; ++n) {  // BR22.E: every N
       CAPTURE(n);
       IdSource ids;
       LaneModuleOptions o;
@@ -213,13 +214,16 @@ TEST_CASE("FD.2 lane modules: catalogue keys, the blocks of every N, settings, f
       for (const DevicePtr& x : set.devices) values += isValueDevice(*x) ? 1u : 0u;
       switch (kind) {
         case LaneModule::Lanes:
-          CHECK(atomsOf(set) == many({{"channel", 2}, {"pack", log2of(n)}}));
-          CHECK(values == 0);
+          // (An odd N: its middle lane's lerp and the ½ it reads.)
+          CHECK(atomsOf(set) == many({{"channel", 2}, {"pack", std::has_single_bit(n) && n > 1 ? log2of(n) : n - 1}, {"lerp", n % 2}}));
+          CHECK(values == n % 2);
           CHECK(r.lane.empty());
           break;
         case LaneModule::Merge:
-          CHECK(atomsOf(set) == many({{"channel", n}, {"add", n - 2}, {"mul", n > 2 ? 2u : 0u}, {"pack", 1}}));
-          CHECK(values == (n > 2 ? 1u : 0u));  // the gain 1 / sqrt(N / 2)
+          // The gain 1 / sqrt(N / 2); an odd N's middle lane × 1 / √2 to both ears.
+          CHECK(atomsOf(set) == many({{"channel", n}, {"add", n < 3 ? 0u : n % 2 != 0 ? n - 1 : n - 2},
+                                      {"mul", n < 3 ? 0u : 2u + n % 2}, {"pack", 1}}));
+          CHECK(values == (n < 3 ? 0u : 1u + n % 2));
           break;
         case LaneModule::Unpack:
           CHECK(atomsOf(set) == many({{"channel", n}}));
@@ -269,6 +273,34 @@ TEST_CASE("FD.2 lane modules: catalogue keys, the blocks of every N, settings, f
   // Not a lane module: any other group.
   Doc d;
   CHECK_FALSE(laneModuleInfo(d.doc(), d.module("vca")).has_value());
+}
+
+// BR22.E (bug report 2026-12-21 23-09-57): the ears of every N — alternating, an odd N's middle lane both.
+static_assert(laneEar(1, 0) == LaneEar::Both);
+static_assert(laneEar(3, 0) == LaneEar::Left && laneEar(3, 1) == LaneEar::Both && laneEar(3, 2) == LaneEar::Right);
+static_assert(laneEar(5, 1) == LaneEar::Right && laneEar(5, 2) == LaneEar::Both && laneEar(5, 3) == LaneEar::Left);
+static_assert(laneEar(6, 2) == LaneEar::Left && laneEar(6, 5) == LaneEar::Right);
+
+TEST_CASE("FD.2 laneWidths (BR22.E): a cable of any N from Lanes through a VCA into a Merge of that N; a stereo cable into it is fanned out") {
+  for (uint32_t n = 1; n <= kMaxLaneCount; ++n) {
+    CAPTURE(n);
+    Doc d;
+    const DeviceId fan = d.lanes(LaneModule::Lanes, n), vca = d.module("vca"), merge = d.lanes(LaneModule::Merge, n);
+    d.wire(fan, kMainPort, vca, kMainPort);
+    const WireId b = d.wire(vca, kMainPort, merge, kMainPort);
+    if (n > 2) CHECK(laneWidths(d.doc()).of(b) == n);
+    CHECK(laneWidths(d.doc()).bound.empty());
+    (void)d.lowered();
+
+    const DeviceId src = d.module("utility"), alone = d.lanes(LaneModule::Merge, n);
+    const WireId w = d.wire(src, kMainPort, alone, kMainPort);
+    const LaneWidths lw = laneWidths(d.doc());
+    CHECK(lw.bound.empty());
+    uint16_t fanned = 0;
+    for (const auto& [id, width] : lw.fanned) fanned = id == w ? width : fanned;
+    CHECK(fanned == (n == 2 ? 0u : n));
+    (void)d.lowered();
+  }
 }
 
 TEST_CASE("FD.2 laneWidths: nothing without a pack block; lanes pass atoms, groups and controls; reducers and engines end them") {
@@ -545,7 +577,8 @@ TEST_CASE("FD.2 setLaneCount: one undo step, save / load; the lanes that stay ke
   for (const WireState& s : wireStates(d.doc(), library())) CHECK((s.status == WireStatus::Lowered || vcaDcOff(d.doc(), s)));
   (void)d.lowered();
   // Refusals.
-  CHECK_FALSE(ops::setLaneCount(d.doc(), d.store.ids(), fan, 3).ok());
+  CHECK_FALSE(ops::setLaneCount(d.doc(), d.store.ids(), fan, 0).ok());
+  CHECK_FALSE(ops::setLaneCount(d.doc(), d.store.ids(), fan, 17).ok());
   CHECK_FALSE(ops::setLaneCount(d.doc(), d.store.ids(), fan, 32).ok());
   CHECK_FALSE(ops::setLaneCount(d.doc(), d.store.ids(), vca, 8).ok());
 }

@@ -490,13 +490,11 @@ Status VoiceEngine::prepareLanes(const ImageInterface& io, const VoiceConfig& co
   groupCount_.assign(groups_, 0);
   laneMask_.assign(groups_, 0);
   startMask_.assign(groups_, 0);
-  retrigRampFrames_.assign(groups_, 0);
-  retrigRampLanes_.assign(groups_, 0);
   activeList_.assign(groups_, 0);
   mixOut_.assign(groups_, nullptr);
   mixGain_.assign(groups_, nullptr);
-  // Ops per block: ≤ 4 per lane besides Pitch (Release, Retrigger, Release, Fade for a lane held at the block start;
-  // Start, Release, Fade for a free or pending one) plus ≤ 3 carried from the last block (Retrigger, Release, Fade),
+  // Ops per block: ≤ 4 per lane besides Pitch (Release, Fade for a lane held at the block start; Start, Release,
+  // Fade for a free or pending one) plus ≤ 3 carried from the last block (Start, Release, Fade),
   // plus one per Pitch / Gain event (≤ maxEventsPerBlock this block and as many carried).
   const size_t opCap = 2 * static_cast<size_t>(cfg_.maxEventsPerBlock) + 8 * static_cast<size_t>(lanes_);
   ops_.assign(opCap, LaneOp{});
@@ -591,8 +589,8 @@ void VoiceEngine::setStatus(uint32_t lane, LaneStatus s) noexcept {  // RT-safe
   }
 }
 
-// A lane's ops stay in time order: an op never lands before the lane's floor (an abutting retrigger moved to the
-// frame after its note-off). Ops at or past the block end are carried to frame 0 of the next block.
+// A lane's ops stay in time order: an op never lands before the lane's floor (a conditional Gain waiting for the block's
+// end). Ops at or past the block end are carried to frame 0 of the next block.
 void VoiceEngine::addOp(uint32_t frame, uint32_t lane, OpKind kind, const NoteEvent& e) noexcept {  // RT-safe
   frame = std::max(frame, floor_[lane]);
   const bool carry = frame >= curFrames_;
@@ -663,7 +661,7 @@ void VoiceEngine::onNoteOn(const NoteEvent& e, uint32_t frame) noexcept {  // RT
     return;
   }
   const int64_t t = clock_ + frame;
-  // DR.1: the note's choke group cuts what sounds of it (before the same-note retrigger: a faded lane is not retaken).
+  // DR.1: the note's choke group cuts what sounds of it.
   const uint8_t choke = anyChoke_ && e.key >= 0 && e.key < 128 ? cfg_.choke[static_cast<size_t>(e.key)] : uint8_t{0};
   if (choke != 0) {
     for (uint32_t l = 0; l < lanes_; ++l) {
@@ -681,38 +679,6 @@ void VoiceEngine::onNoteOn(const NoteEvent& e, uint32_t frame) noexcept {  // RT
       ++stats_.chokes;
     }
     if (lastLane_ != kNoSlot && status_[lastLane_] == LaneStatus::Fading) lastLane_ = newestLive();
-  }
-  if (cfg_.retriggerSameNote) {
-    // Only a released voice that started before this block, never a held one (unison notes are separate voices,
-    // H5). The gate must be low for ≥ 1 frame so that the retrigger is a visible low → high edge (H4): a voice
-    // released at this very frame (abutting notes) re-attacks one frame later (carried into the next block when
-    // this is the block's last frame, so the result does not depend on block boundaries).
-    const uint32_t bits = std::bit_cast<uint32_t>(e.hz);
-    uint32_t match = kNoSlot;
-    for (uint32_t l = 0; l < lanes_; ++l) {
-      if (status_[l] != LaneStatus::Released || std::bit_cast<uint32_t>(noteHz_[l]) != bits || startTime_[l] >= clock_ ||
-          releaseTime_[l] > t)
-        continue;
-      if (match == kNoSlot || startTime_[l] > startTime_[match]) match = l;
-    }
-    if (match != kNoSlot) {
-      const uint32_t l = match;
-      if (releaseTime_[l] == t) floor_[l] = frame + 1;  // gate low at `frame`, rise at frame + 1
-      addOp(frame, l, OpKind::Retrigger, e);
-      // BR17.I: the group runs its ramps from this block for a ramp's length (the lane's values move while it sounds).
-      retrigRampFrames_[l >> 3] = static_cast<uint32_t>(std::ceil(dsp::kParamRampSeconds * sampleRate_)) + 1u;
-      retrigRampLanes_[l >> 3] |= 1u << (l & 7u);
-      resetExpr(l);  // VP.10b: a new note
-      setStatus(l, LaneStatus::Held);
-      noteId_[l] = e.noteId;
-      choke_[l] = choke;
-      startTime_[l] = t;
-      silentFrames_[l] = 0;
-      doneTail_[l] = 0;
-      lastLane_ = l;
-      ++stats_.retriggers;
-      return;
-    }
   }
   uint32_t victim = kNoSlot;
   if (live_ >= cfg_.maxVoices) {
@@ -780,7 +746,7 @@ void VoiceEngine::onNoteOn(const NoteEvent& e, uint32_t frame) noexcept {  // RT
 void VoiceEngine::allocate(const EventList* events, uint32_t frames) noexcept {  // RT-safe
   curFrames_ = frames;
   std::fill(floor_.begin(), floor_.end(), 0u);
-  // Ops carried from the last block (an abutting retrigger at its last frame, and the lane's later ops): frame 0.
+  // Ops carried from the last block (a conditional Gain, and the lane's later ops): frame 0.
   const uint32_t carried = numCarry_;
   numCarry_ = 0;
   for (uint32_t i = 0; i < carried; ++i) {
@@ -1231,8 +1197,7 @@ void VoiceEngine::applyOp(const LaneOp& op, bool writeTrigger) noexcept {  // RT
   const uint32_t lane = op.lane;
   const NoteEvent& e = op.ev;
   switch (op.kind) {
-    case OpKind::Start:
-    case OpKind::Retrigger: {
+    case OpKind::Start: {
       hz_[lane] = e.hz;
       cents_[lane] = 1200.0 * std::log2(static_cast<double>(e.hz) / cfg_.referenceHz);
       rampLeft_[lane] = 0;
@@ -1864,8 +1829,7 @@ void VoiceEngine::process(ProcessContext& ctx, ProcessContext* fadeCtx) noexcept
     } else if (groupDirty_[g] || validFrames_[g] < frames) {
       renderGroup(g, frames);
     }
-    // (BR17.I: a group still gliding after a retrigger runs its ramps as a group that started a note does.)
-    const uint32_t ramps = startMask_[g] | (retrigRampFrames_[g] != 0 ? retrigRampLanes_[g] : 0u);
+    const uint32_t ramps = startMask_[g];
     b_->gio[g].laneMask = laneMask_[g];
     b_->gio[g].startMask = ramps;
     if (fade != nullptr) {
@@ -1909,11 +1873,6 @@ void VoiceEngine::process(ProcessContext& ctx, ProcessContext* fadeCtx) noexcept
     mixOutputs(*fade, frames);
   }
   std::fill(startMask_.begin(), startMask_.end(), 0u);  // TX.smooth-fix1: the images ran their ramps for them
-  for (uint32_t g = 0; g < groups_; ++g)  // BR17.I
-    if (retrigRampFrames_[g] != 0) {
-      retrigRampFrames_[g] = retrigRampFrames_[g] > frames ? retrigRampFrames_[g] - frames : 0u;
-      if (retrigRampFrames_[g] == 0) retrigRampLanes_[g] = 0;
-    }
   measure(frames);
   endVoices(frames);
   moveUsed_ = 0;

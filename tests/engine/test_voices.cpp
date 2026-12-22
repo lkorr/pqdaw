@@ -546,25 +546,32 @@ TEST_CASE("voices (DR.1): choke groups — a note-on fades its key's group at it
   CHECK(r.rtViolations == 0);
 }
 
-TEST_CASE("voices: same-note retrigger keeps the voice and its state; otherwise a fresh lane restarts") {
-  for (bool retrigger : {true, false}) {
-    INFO("retrigger " << retrigger);
-    VoiceConfig cfg;
-    cfg.retriggerSameNote = retrigger;
-    Rig r(kSine, cfg, 2, 64);
-    r.run(64, 64, {on(0, 1, 220.0f)});
-    const uint32_t lane1 = r.ve.laneOf(1);
-    r.run(64, 64, {off(64, 1), on(100, 2, 220.0f, 0.4f)});
-    if (retrigger) {
-      CHECK(r.ve.laneOf(2) == lane1);
-      CHECK(r.ve.stats().retriggers == 1);
-      CHECK(r.ve.laneStatus(lane1) == eng::LaneStatus::Held);
-      CHECK(r.ve.liveVoices() == 1);
-    } else {
-      CHECK(r.ve.laneOf(2) != lane1);
-      CHECK(r.ve.liveVoices() == 2);
-    }
+// BR22.E (ticket 2026-12-21_23-24-30): the voice engine retook a released voice of the same pitch with its state.
+TEST_CASE("voices: a note at the pitch of a voice that still rings is a voice of its own, bit for bit the note played alone") {
+  // Two detuned oscillators per voice: started together they add up at the onset; retaken they were wherever they had
+  // drifted to.
+  const char* patch = R"(
+patch Detuned {
+  out y : audio voice
+  out ph : audio voice
+  y = (sine(phasor(voice.hz)) + sine(phasor(voice.hz * 1.01))) * gate_to_real(voice.gate) * 0.25
+  ph = phasor(voice.hz * 1.01)
+}
+)";
+  VoiceConfig cfg;
+  cfg.silenceMs = 1000.0f;  // the released voice stays (silent here, so that the second note is all that is heard)
+  Rig one(patch, cfg, 2, 64, false), many(patch, cfg, 2, 64, false);
+  const auto a = one.run(4096, 64, {on(2005, 2, 220.0f, 0.4f)});
+  const auto b = many.run(4096, 64, {on(0, 1, 220.0f), off(1500, 1), on(2005, 2, 220.0f, 0.4f)});
+  CHECK(many.ve.laneOf(1) != many.ve.laneOf(2));
+  CHECK(many.ve.liveVoices() == 2);
+  const size_t y = one.mixIndex("y");
+  float peak = 0.0f;
+  for (size_t t = 2005; t < a[y].size(); ++t) {
+    peak = std::max(peak, std::fabs(a[y][t]));
+    REQUIRE(b[y][t] == a[y][t]);
   }
+  CHECK(peak > 0.1f);
 }
 
 TEST_CASE("voices: lane state is reset to StateInit at note-on (Q29), unless disabled") {
@@ -823,7 +830,7 @@ TEST_CASE("voices: 64 voices under heavy note traffic — no allocation, consist
   CHECK(s.voicesEnded > 0);
   CHECK(s.droppedEvents == 0);
   MESSAGE("noteOns " << s.noteOns << " steals " << s.steals << " deferred " << s.deferredStarts << " ended "
-                     << s.voicesEnded << " retriggers " << s.retriggers << " unmatched " << s.unmatchedEvents);
+                     << s.voicesEnded << " unmatched " << s.unmatchedEvents);
 }
 
 // A short linear attack/release envelope over two detuned oscillators (z1 loop, phasors, sines).
@@ -994,10 +1001,9 @@ patch Edges {
 }
 )";
 
-TEST_CASE("voices: abutting same-pitch notes re-attack; a retrigger is a visible gate edge (H4)") {
-  SUBCASE("note-on at the same frame as the note-off: the gate is low there and rises one frame later") {
-    // Off and on at 100, and at 191 = the last frame of a 64-block (carried to the next block's frame 0): the same
-    // edges for every block size.
+TEST_CASE("voices: abutting same-pitch notes re-attack: a gate edge at each note-on (H4)") {
+  SUBCASE("note-on at the same frame as the note-off: a voice of its own, its edge at that frame") {
+    // Off and on at 100, and at 191 = the last frame of a 64-block: the same edges for every block size.
     const std::vector<Ev> evs = {on(0, 1, 220.0f), off(100, 1), on(100, 2, 220.0f), off(191, 2), on(191, 3, 220.0f)};
     std::vector<float> refE, refY;
     for (uint32_t block : {1u, 7u, 64u}) {
@@ -1011,10 +1017,8 @@ TEST_CASE("voices: abutting same-pitch notes re-attack; a retrigger is a visible
       for (float v : e) edges += v;
       CHECK(edges == 3.0f);
       CHECK(e[0] == 1.0f);
-      CHECK(e[101] == 1.0f);
-      CHECK(e[192] == 1.0f);
-      CHECK(r.ve.stats().retriggers == 2);
-      CHECK(r.ve.liveVoices() == 1);
+      CHECK(e[100] == 1.0f);
+      CHECK(e[191] == 1.0f);
       CHECK(r.ve.laneStatus(r.ve.laneOf(3)) == eng::LaneStatus::Held);
       CHECK(r.rtViolations == 0);
       if (refE.empty()) {
@@ -1025,7 +1029,7 @@ TEST_CASE("voices: abutting same-pitch notes re-attack; a retrigger is a visible
       CHECK(y == refY);
     }
   }
-  SUBCASE("a note-off at the same frame as the retriggering note-on: a zero-length note, no stuck gate") {
+  SUBCASE("a note-off at the same frame as the note-on: a zero-length note, no stuck gate") {
     VoiceConfig cfg;
     cfg.silenceMs = 1.0f;
     Rig r(kEdges, cfg, 1, 64, false);
@@ -1034,25 +1038,6 @@ TEST_CASE("voices: abutting same-pitch notes re-attack; a retrigger is a visible
     r.run(64 * 4, 64);
     CHECK(r.ve.laneOf(2) == eng::kNoSlot);
     CHECK(r.ve.liveVoices() == 0);
-  }
-  SUBCASE("released one frame earlier, started in an earlier block: retrigger with a rising edge at k") {
-    VoiceConfig cfg;
-    Rig r(kEdges, cfg, 1, 64, false);
-    const auto out = r.run(256, 64, {on(0, 1, 220.0f), off(100, 1), on(101, 2, 220.0f)});
-    const auto& e = out[r.mixIndex("e")];
-    CHECK(r.ve.stats().retriggers == 1);
-    CHECK(e[101] == 1.0f);
-    float edges = 0.0f;
-    for (float v : e) edges += v;
-    CHECK(edges == 2.0f);
-    CHECK(r.ve.liveVoices() == 1);
-  }
-  SUBCASE("a voice started in this block is not taken over") {
-    VoiceConfig cfg;
-    Rig r(kEdges, cfg, 1, 64, false);
-    r.run(64, 64, {on(10, 1, 220.0f), off(20, 1), on(30, 2, 220.0f)});
-    CHECK(r.ve.stats().retriggers == 0);
-    CHECK(r.ve.liveVoices() == 2);
   }
 }
 
@@ -1071,7 +1056,6 @@ TEST_CASE("voices: simultaneous notes at one pitch are separate voices (unison, 
   CHECK(two.ve.stats().unmatchedEvents == 0);
   // Reused ids (MIDI-style): a pitch event goes to the newest held voice, not to a releasing tail of the same id.
   VoiceConfig c2;
-  c2.retriggerSameNote = false;
   Rig r(kProbe, c2, 1, 64);
   r.run(64, 64, {on(0, 7, 220.0f)});
   r.run(64, 64, {off(70, 7), on(80, 7, 330.0f), pitch(100, 7, 440.0f)});
@@ -1339,12 +1323,21 @@ TEST_CASE("voices: the M1 review's H4/H5 renders with the golden FmVoice (accept
     for (size_t t = from; t < to && t < v.size(); ++t) m = std::max(m, std::fabs(v[t]));
     return m;
   };
-  {  // "60@0:0.5 60@0.5:0.5": the second note re-attacks (peak ≥ 0.69 after 0.5 s; the decaying envelope ≈ 0.56 before)
+  {  // "60@0:0.5 60@0.5:0.5": the second note re-attacks (the decaying envelope ≈ 0.56 before)
     Rig r(files[0], VoiceConfig{}, 2, 128);
     const auto out = r.run(48000, 128, {on(0, 1, c4, 0.75f), off(24000, 1), on(24000, 2, c4, 0.75f), off(47999, 2)});
     CHECK(peak(out[0], 19200, 24000) < 0.6f);
-    CHECK(peak(out[0], 24000, 48000) >= 0.69f);
-    CHECK(r.ve.stats().retriggers == 1);
+    // BR22.E: a full attack of its own over the first note's tail, sample for sample (before, it took over the ringing
+    // voice and its running phases: a peak of 0.69 was all that could be asked).
+    Rig first(compileFile(fs::path(PQ_TEST_DATA_DIR) / "golden" / "patches" / "fm_voice.pqp", kSr, skipped)[0], VoiceConfig{}, 2, 128);
+    Rig second(compileFile(fs::path(PQ_TEST_DATA_DIR) / "golden" / "patches" / "fm_voice.pqp", kSr, skipped)[0], VoiceConfig{}, 2, 128);
+    const auto tail = first.run(48000, 128, {on(0, 1, c4, 0.75f), off(24000, 1)});
+    const auto alone = second.run(48000, 128, {on(24000, 2, c4, 0.75f), off(47999, 2)});
+    float worst = 0.0f;
+    for (size_t t = 0; t < 48000; ++t) worst = std::max(worst, std::fabs(out[0][t] - (tail[0][t] + alone[0][t])));
+    CHECK(worst < 1e-6f);
+    CHECK(peak(alone[0], 24000, 48000) >= 0.69f);
+    CHECK(r.ve.laneOf(1) != r.ve.laneOf(2));  // BR22.E: a voice of its own
   }
   {  // "60@0:1 60@0:1": two lanes, exactly twice the single note
     Rig one(compileFile(fs::path(PQ_TEST_DATA_DIR) / "golden" / "patches" / "fm_voice.pqp", kSr, skipped)[0],

@@ -235,7 +235,7 @@ TEST_CASE("FD.3 Spread: the catalogue entry, the blocks of every N and shape, se
     CHECK_FALSE(spreadInfo(d.doc(), d.lanes(LaneModule::Lanes, 8)).has_value());
   }
   for (const SpreadShape shape : {SpreadShape::Even, SpreadShape::Random, SpreadShape::Scatter})
-    for (const uint32_t n : kLaneCounts) {
+    for (uint32_t n = 1; n <= kMaxLaneCount; ++n) {
       CAPTURE(spreadShapeName(shape));
       CAPTURE(n);
       IdSource ids;
@@ -297,15 +297,15 @@ TEST_CASE("FD.3 Spread: the catalogue entry, the blocks of every N and shape, se
 }
 
 TEST_CASE("FD.3 Spread shapes: Even, Random by its seed, Scatter's strata and its ratio rule") {
-  CHECK(spreadFractions(SpreadShape::Even, 3, 0).empty());  // not a lane count
-  for (const uint32_t n : kLaneCounts) {
+  CHECK(spreadFractions(SpreadShape::Even, 17, 0).empty());  // not a lane count
+  for (uint32_t n = 1; n <= kMaxLaneCount; ++n) {
     CAPTURE(n);
-    // Even: i / (N − 1), lane 0 on Min, the last on Max.
+    // Even: i / (N − 1), lane 0 on Min, the last on Max; one lane alone in the middle.
     const std::vector<float> even = spreadFractions(SpreadShape::Even, n, 0);
     REQUIRE(even.size() == n);
-    for (uint32_t i = 0; i < n; ++i) CHECK(even[i] == static_cast<float>(static_cast<double>(i) / (n - 1)));
-    CHECK(even.front() == 0.0f);
-    CHECK(even.back() == 1.0f);
+    for (uint32_t i = 0; i < n; ++i) CHECK(even[i] == (n == 1 ? 0.5f : static_cast<float>(static_cast<double>(i) / (n - 1))));
+    CHECK(even.front() == (n == 1 ? 0.5f : 0.0f));
+    CHECK(even.back() == (n == 1 ? 0.5f : 1.0f));
     CHECK(spreadFractions(SpreadShape::Even, n, 99) == even);  // the seed is Random's alone
 
     // Random: in [0, 1), the same for the same seed, another set for another seed; a lane keeps its value when N grows.
@@ -412,7 +412,7 @@ TEST_CASE("FD.3 setSpread: shape, seed and N are one undo step each; Min, Max an
   CHECK(lanesOf(d.doc(), sp) == spreadFractions(SpreadShape::Random, 4, 42));
   // Refusals.
   c = {};
-  c.lanes = 3;
+  c.lanes = 17;
   CHECK_FALSE(ops::setSpread(d.doc(), d.store.ids(), sp, c).ok());
   c = {};
   c.seed = kSpreadMaxSeed + 1;

@@ -119,9 +119,10 @@ TEST_CASE("play: a voice patch plays an arpeggio through the VoiceEngine at <= -
   CHECK(peak <= level);
   CHECK(voices.stats().noteOns == 24);
   // FmVoice's exponential release (τ = 300 ms) takes ≈ 3 s to reach −90 dB, so each pitch is still sounding when
-  // it comes round again (every 1 s): the same-note retrigger takes over its voice. Four voices, never more.
-  CHECK(voices.stats().retriggers == 20);
-  CHECK(voices.liveVoices() == 4);
+  // it comes round again (every 1 s): each note is a voice of its own (BR22.E), up to the last 3 s of notes ringing.
+  CHECK(voices.liveVoices() > 4);
+  CHECK(voices.liveVoices() <= 14);
+  CHECK(voices.stats().voicesEnded > 0);
   MESSAGE("arpeggio peak " << 20.0 * std::log10(peak) << " dBFS");
 }
 

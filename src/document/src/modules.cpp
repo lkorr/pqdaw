@@ -153,7 +153,7 @@ constexpr std::array<ModuleInfo, 50> kModules = {{
      true},
     // FD.2: lane cables (docs/plans/FD.md).
     {ModuleKind::Lanes, "lanes", "Lanes",
-     "Fans a stereo signal out to a lane cable of N lanes (2, 4, 8 or 16): left to the even lanes, right to the odd "
+     "Fans a stereo signal out to a lane cable of N lanes (1 to 16): left to the even lanes, right to the odd "
      "ones, a mono signal to all. Every module on a lane cable runs once per lane (one Delay Tap is N delay lines)."},
     {ModuleKind::Merge, "merge", "Merge",
      "Sums a lane cable back to stereo: the even lanes to the left, the odd ones to the right, scaled so N lanes keep "
@@ -449,6 +449,7 @@ BlockSet phaseAccumulatorBlocks(IdSource& ids, const PhaseAccumulatorOptions& o,
     p.setField(styleText("minor", minor));
   }
   p.setField(styleNumber("dragPx", 300.0));
+  p.setField(styleText("zoom", "1200|100"));  // BR22.E: ±12 and ±1 semitones, by the button at its lower end
   p.setField(styleText("readout", "corner"));
   PanelElement ph = arc(5, r.phase, 130.0, -80.0, 43.0, 140.0, "horizontal");
   ph.setField(styleText("ticks", "0.25|0.5|0.75"));
@@ -1409,7 +1410,23 @@ BlockSet lfoBlocks(IdSource& ids, const StockModuleOptions& o, LfoRoles* roles, 
   // One channel's wave from a phase: the Wave group (In = the phase, Out = Offset + Depth · shape(phase + Phase)), Random
   // / Wander after it, then Jitter and Smooth. FX.1: a stereo LFO runs it twice (the right channel's phase offset).
   const Sig sr = k.op("sr", "sr", {});  // (LF.3: the band-limiting's phase step)
-  auto channel = [&](const Sig& chPh, const Sig& chHz, const std::string& suffix, DeviceId& waveOutGroup) -> Sig {
+  // BR22.E (ticket 2026-12-21_22-49-09): what is random — Random / Wander's draws, Jitter's noise — is the SAME in both
+  // channels at Stereo Phase 0 without Spin, and each channel's own from half a cycle on (where the periodic shapes are
+  // opposed) or with Spin: the right one is left + apart · (its own − left), its own drawn at `drawPh`'s wraps (the right
+  // phase before Stereo Phase: both step together).
+  struct Draws {
+    Sig drawn, noise;  // Random or Wander; the jitter's noise
+  };
+  struct Apart {
+    const Draws* left;
+    Sig amount;  // 0 … 1
+    Sig drawPh;
+  };
+  auto channel = [&](const Sig& chPh, const Sig& chHz, const std::string& suffix, DeviceId& waveOutGroup, Draws& draws,
+                     const Apart* apart) -> Sig {
+    auto decorrelated = [&](const Sig& own, const Sig& left, const std::string& n) {
+      return k.op("muladd", n + " L ... R", {{"a", apart->amount}, {"b", k.op("sub", n + " R - L", {{"a", own}, {"b", left}})}, {"c", left}});
+    };
     const DeviceId wave = ids.device();
     {
       auto g = std::make_shared<Device>(*makeGroup(wave));
@@ -1447,11 +1464,12 @@ BlockSet lfoBlocks(IdSource& ids, const StockModuleOptions& o, LfoRoles* roles, 
     k.b.wire(shaped.dev, shaped.port, wave, kGroupOutPort);
     k.b.group = group;
     // Random / Wander: a value drawn at each wrap of the phase (+ Phase), held or gliding over the cycle.
-    const Sig wrapped = k.op("lt", "wrapped" + suffix, {{"a", k.op("frac", "frac", {{"x", k.op("add", "+ phase", {{"a", chPh}, {"b", phase}})}})}, {"b", k.k(0.5)}});
+    const Sig wrapped = k.op("lt", "wrapped" + suffix, {{"a", k.op("frac", "frac", {{"x", k.op("add", "+ phase", {{"a", apart != nullptr ? apart->drawPh : chPh}, {"b", phase}})}})}, {"b", k.k(0.5)}});
     const Sig random = k.op("noise_step", "Random" + suffix, {{"rate", k.k(0.0)}, {"trig", wrapped}});
     const Sig wander = k.op("noise_step", "Wander" + suffix, {{"rate", k.k(0.0)}, {"trig", wrapped}, {"smooth", k.k(1.0)}});
-    const Sig drawn = k.op("select", "random?", {{"cond", k.op("lt", "shape < 6", {{"a", shape}, {"b", k.k(5.5)}})}, {"a", random}, {"b", wander}});
-    const Sig randomOut = k.op("muladd", "offset + depth x random", {{"a", depth}, {"b", drawn}, {"c", offset}});
+    draws.drawn = k.op("select", "random?", {{"cond", k.op("lt", "shape < 6", {{"a", shape}, {"b", k.k(5.5)}})}, {"a", random}, {"b", wander}});
+    if (apart != nullptr) draws.drawn = decorrelated(draws.drawn, apart->left->drawn, "drawn");
+    const Sig randomOut = k.op("muladd", "offset + depth x random", {{"a", depth}, {"b", draws.drawn}, {"c", offset}});
     const Sig naive = k.op("select", "periodic?", {{"cond", k.op("lt", "shape < 5", {{"a", shape}, {"b", k.k(4.5)}})}, {"a", Sig{wave, std::string(kMainPort)}}, {"b", randomOut}});
     // LF.3: at the Audio range the Saw and Square jumps are band-limited by a polyBLEP (the two-sample polynomial residual
     // of a band-limited step) at each jump of the naive wave: with x the signed distance to the jump in phase steps
@@ -1483,15 +1501,17 @@ BlockSet lfoBlocks(IdSource& ids, const StockModuleOptions& o, LfoRoles* roles, 
     const Sig limited = k.op("muladd", "band-limited" + suffix, {{"a", depth}, {"b", fix}, {"c", naive}});
     const Sig waveOut = k.choose(range, std::array<Sig, 2>{naive, limited}, "audio?" + suffix);
     // Jitter and Smooth, each switched in by its control above 0 (a structural choice).
-    const Sig noise = k.op("noise_step", "jitter noise" + suffix, {{"rate", k.op("mul", "16 per cycle", {{"a", cycleHz}, {"b", k.k(16.0)}})}, {"smooth", k.k(1.0)}});
-    const Sig jittered = k.op("muladd", "+ jitter", {{"a", k.op("mul", "jitter x depth", {{"a", jitter}, {"b", depth}})}, {"b", noise}, {"c", waveOut}});
+    draws.noise = k.op("noise_step", "jitter noise" + suffix, {{"rate", k.op("mul", "16 per cycle", {{"a", cycleHz}, {"b", k.k(16.0)}})}, {"smooth", k.k(1.0)}});
+    if (apart != nullptr) draws.noise = decorrelated(draws.noise, apart->left->noise, "jitter");
+    const Sig jittered = k.op("muladd", "+ jitter", {{"a", k.op("mul", "jitter x depth", {{"a", jitter}, {"b", depth}})}, {"b", draws.noise}, {"c", waveOut}});
     const Sig j = k.op("select", "jitter?", {{"cond", k.op("gt", "jitter > 0", {{"a", jitter}, {"b", k.k(0.0)}})}, {"a", jittered}, {"b", waveOut}});
     const Sig cycleS = k.op("div", "1 / cycle Hz", {{"a", k.k(1.0)}, {"b", k.op("max", "> 0", {{"a", cycleHz}, {"b", k.k(1e-3)}})}});
     const Sig time = k.op("mul", "smooth time", {{"a", k.op("mul", "smooth / 5", {{"a", smooth}, {"b", k.k(0.2)}})}, {"b", cycleS}});
     const Sig smoothed = k.op("follow", "smoothed" + suffix, {{"x", j}, {"attack", time}, {"release", time}});
     return k.op("select", "smooth?", {{"cond", k.op("gt", "smooth > 0", {{"a", smooth}, {"b", k.k(0.0)}})}, {"a", smoothed}, {"b", j}});
   };
-  const Sig lfo = channel(ph, cycleHz, "", r.wave);
+  Draws left, own;
+  const Sig lfo = channel(ph, cycleHz, "", r.wave, left, nullptr);
   k.out(lfo);
   if (stereo) {
     // FX.1: the right channel's phase: the left's, or (Spin above 0: off at zero) its own at the rate · (1 + Spin),
@@ -1508,7 +1528,10 @@ BlockSet lfoBlocks(IdSource& ids, const StockModuleOptions& o, LfoRoles* roles, 
     const Sig spun = k.choose(sync, std::array<Sig, 2>{freeR, heldR}, "sync R?");
     const Sig base = k.op("select", "spin?", {{"cond", k.op("gt", "spin > 0", {{"a", spin}, {"b", k.k(0.0)}})}, {"a", spun}, {"b", ph}});
     const Sig phR = k.op("frac", "right phase", {{"x", k.op("add", "+ stereo phase", {{"a", base}, {"b", stereoPhase}})}});
-    const Sig right = channel(phR, k.op("mul", "cycle Hz R", {{"a", cycleHz}, {"b", faster}}), " R", r.waveR);
+    const Sig half = k.op("min", "2 x stereo phase, <= 1", {{"a", k.op("mul", "2 x stereo phase", {{"a", stereoPhase}, {"b", k.k(2.0)}})}, {"b", k.k(1.0)}});
+    const Sig amount = k.op("select", "apart", {{"cond", k.op("gt", "spin > 0 (apart)", {{"a", spin}, {"b", k.k(0.0)}})}, {"a", k.k(1.0)}, {"b", half}});
+    const Apart apart{&left, amount, base};
+    const Sig right = channel(phR, k.op("mul", "cycle Hz R", {{"a", cycleHz}, {"b", faster}}), " R", r.waveR, own, &apart);
     r.outR = right.dev;
     r.outRPort = right.port;
   }
@@ -5452,6 +5475,23 @@ LaneShape builtShape(uint32_t lanes, bool stereo) noexcept {
   return {static_cast<uint16_t>(lanes), stereo};
 }
 
+// `level` packed pairwise into one cable, in order (any number of them: an odd one out joins the next round).
+Sig packed(Kit& k, std::vector<Sig> level) {
+  std::vector<uint32_t> width(level.size(), 1);
+  while (level.size() > 1) {
+    std::vector<Sig> next;
+    std::vector<uint32_t> wide;
+    for (size_t i = 0; i < level.size(); i += 2) {
+      const bool pair = i + 1 < level.size();
+      wide.push_back(width[i] + (pair ? width[i + 1] : 0u));
+      next.push_back(pair ? k.op("pack", std::to_string(wide.back()) + " lanes", {{"in0", level[i]}, {"in1", level[i + 1]}}) : level[i]);
+    }
+    level = std::move(next);
+    width = std::move(wide);
+  }
+  return level.front();
+}
+
 // SL.1: a stereo Pack's lane block: the child group `id` of `module` named `name` — In's two channels packed (a mono
 // input: both; a stereo one: its pair), so its output is exactly a stereo lane. Its face: a name plate.
 void laneJackGroup(IdSource& ids, BlockSet& into, DeviceId id, DeviceId module, const std::string& name) {
@@ -5494,7 +5534,17 @@ BlockSet laneModuleInside(IdSource& ids, LaneModule kind, DeviceId group, uint32
     case LaneModule::Lanes: {
       // L and R (a mono input: both), side by side, then doubled: L R L R … — L on the even lanes, R on the odd ones.
       // (SL.1: stereo lanes: the same layout — every lane is the pair.)
-      Sig s = k.op("pack", stereo ? "1 lane" : "2 lanes", {{"in0", out(channel("L", k.in(), 0))}, {"in1", out(channel("R", k.in(), 1))}});
+      const Sig l = out(channel("L", k.in(), 0)), rt = out(channel("R", k.in(), 1));
+      if (!std::has_single_bit(width) || width < 2) {  // BR22.E: any N, lane by lane (lanes.h laneEar: an odd N has a middle lane)
+        std::vector<Sig> lane;
+        for (uint32_t i = 0; i < width; ++i) {
+          const LaneEar ear = stereo ? static_cast<LaneEar>(i & 1u) : laneEar(lanes, i);
+          lane.push_back(ear == LaneEar::Left ? l : ear == LaneEar::Right ? rt : k.op("lerp", "middle", {{"a", l}, {"b", rt}, {"t", k.k(0.5)}}));
+        }
+        k.out(packed(k, std::move(lane)));
+        break;
+      }
+      Sig s = k.op("pack", stereo ? "1 lane" : "2 lanes", {{"in0", l}, {"in1", rt}});
       for (uint32_t n = 4; n <= width; n *= 2)
         s = k.op("pack", std::to_string(stereo ? n / 2 : n) + " lanes", {{"in0", s}, {"in1", s}});
       k.out(s);
@@ -5503,11 +5553,23 @@ BlockSet laneModuleInside(IdSource& ids, LaneModule kind, DeviceId group, uint32
     case LaneModule::Merge: {
       // The even channels to L, the odd ones to R (mono lanes: the even and the odd lanes; SL.1 stereo lanes: every
       // lane's left and right).
+      // BR22.E: the middle lane of an odd N goes to both, × 1 / √2 (its power as any other lane's); one lane alone × 1.
       Sig ear[2];
+      bool any[2] = {false, false};
+      auto sum = [&](uint32_t e, const Sig& c) {
+        ear[e] = any[e] ? k.op("add", e != 0 ? "R +" : "L +", {{"a", ear[e]}, {"b", c}}) : c;
+        any[e] = true;
+      };
       for (uint32_t i = 0; i < width; ++i) {
         const Sig c = out(channel(stereo ? "lane " + std::to_string(i / 2 + 1) + (i & 1u ? " R" : " L") : "lane " + std::to_string(i + 1), k.in(), i));
-        Sig& e = ear[i & 1u];
-        e = i < 2 ? c : k.op("add", i & 1u ? "R +" : "L +", {{"a", e}, {"b", c}});
+        const LaneEar to = stereo ? static_cast<LaneEar>(i & 1u) : laneEar(lanes, i);
+        if (to != LaneEar::Both) {
+          sum(static_cast<uint32_t>(to), c);
+          continue;
+        }
+        const Sig half = width > 1 ? k.op("mul", "middle", {{"a", c}, {"b", k.k(std::numbers::sqrt2 / 2.0)}}) : c;
+        sum(0, half);
+        sum(1, half);
       }
       if (width > 2) {  // (2 channels: × 1)
         const Sig g = k.k(laneMergeGain(lanes, stereo));
@@ -5549,13 +5611,7 @@ BlockSet laneModuleInside(IdSource& ids, LaneModule kind, DeviceId group, uint32
         r.lane.push_back(i < keep.size() ? keep[i] : k.b.atom("channel", std::to_string(i + 1)));
         level.push_back(out(r.lane.back()));
       }
-      for (uint32_t n = 2; level.size() > 1; n *= 2) {
-        std::vector<Sig> next;
-        for (size_t i = 0; i + 1 < level.size(); i += 2)
-          next.push_back(k.op("pack", std::to_string(n) + " lanes", {{"in0", level[i]}, {"in1", level[i + 1]}}));
-        level = std::move(next);
-      }
-      k.out(level.front());
+      k.out(packed(k, std::move(level)));
       break;
     }
     case LaneModule::None: break;
@@ -5672,13 +5728,41 @@ std::optional<LaneModuleInfo> laneModuleInfo(const Project& p, DeviceId group) {
 namespace {
 
 // tools/fixtures/spread_scatter.mjs (the rule: modules.h "Scatter"; tests/document/test_spread.cpp checks it).
-constexpr std::array<float, 2> kScatter2 = {{0.250000000f, 0.597213566f}};
-constexpr std::array<float, 4> kScatter4 = {{0.125000000f, 0.298606783f, 0.548606813f, 0.922213614f}};
-constexpr std::array<float, 8> kScatter8 = {{0.0625000000f, 0.211106792f, 0.274303406f, 0.399303406f, 0.586106777f, 0.649303377f,
-                                             0.774303377f, 0.899303377f}};
-constexpr std::array<float, 16> kScatter16 = {{0.0312500000f, 0.0746516958f, 0.137151703f, 0.199651703f, 0.281250000f, 0.324651688f,
-                                               0.410758495f, 0.449651688f, 0.512151718f, 0.574651718f, 0.641660213f, 0.699651718f,
-                                               0.797561884f, 0.860061884f, 0.887151718f, 0.973258495f}};
+// The counts N = 1 … 16 one after another: N's lanes start at N (N − 1) / 2.
+constexpr float kScatter[] = {
+    // 1
+    0.500000000f,
+    // 2
+    0.250000000f, 0.597213566f,
+    // 3
+    0.166666672f, 0.398142397f, 0.731475711f,
+    // 4
+    0.125000000f, 0.298606783f, 0.548606813f, 0.922213614f,
+    // 5
+    0.100000001f, 0.238885432f, 0.438885450f, 0.638885438f, 0.838885427f,
+    // 6
+    0.0833333358f, 0.199071199f, 0.365737855f, 0.532404542f, 0.699071169f, 0.865737855f,
+    // 7
+    0.0714285746f, 0.170632452f, 0.313489586f, 0.456346750f, 0.599203885f, 0.742061019f, 0.884918153f,
+    // 8
+    0.0625000000f, 0.211106792f, 0.274303406f, 0.399303406f, 0.586106777f, 0.649303377f, 0.774303377f, 0.899303377f,
+    // 9
+    0.0555555560f, 0.132714137f, 0.298761606f, 0.354936361f, 0.541967630f, 0.653078735f, 0.743206024f, 0.854317129f, 0.973443389f,
+    // 10
+    0.0500000007f, 0.119442716f, 0.219442725f, 0.319442719f, 0.419442713f, 0.519442737f, 0.619442701f, 0.719442725f, 0.819442689f, 0.919442713f,
+    // 11
+    0.0454545468f, 0.153532222f, 0.199493378f, 0.290402472f, 0.381311566f, 0.472220659f, 0.563129723f, 0.654038846f, 0.744947910f, 0.835857034f, 0.926766098f,
+    // 12
+    0.0416666679f, 0.0995355994f, 0.182868928f, 0.307404518f, 0.349535584f, 0.474071205f, 0.522213578f, 0.640737891f, 0.682868958f, 0.772213578f, 0.849535584f, 0.989809036f,
+    // 13
+    0.0384615399f, 0.0918790177f, 0.168802097f, 0.283758044f, 0.322648257f, 0.399571329f, 0.500000000f, 0.553417504f, 0.630340576f, 0.707263649f, 0.807692289f, 0.861109793f, 0.961538434f,
+    // 14
+    0.0357142873f, 0.0853162259f, 0.192061022f, 0.263489604f, 0.299601942f, 0.406346738f, 0.477775306f, 0.513887644f, 0.585316241f, 0.661897361f, 0.728173375f, 0.821428597f, 0.898009717f, 0.944427192f,
+    // 15
+    0.0333333351f, 0.0796284825f, 0.146295145f, 0.258513927f, 0.279628485f, 0.346295148f, 0.417770863f, 0.479628474f, 0.546295166f, 0.650732696f, 0.679628491f, 0.768503547f, 0.825552106f, 0.879628479f, 0.991847277f,
+    // 16
+    0.0312500000f, 0.0746516958f, 0.137151703f, 0.199651703f, 0.281250000f, 0.324651688f, 0.410758495f, 0.449651688f, 0.512151718f, 0.574651718f, 0.641660213f, 0.699651718f, 0.797561884f, 0.860061884f, 0.887151718f, 0.973258495f};
+static_assert(std::size(kScatter) == kMaxLaneCount * (kMaxLaneCount + 1) / 2);
 
 // splitmix64's finaliser: a well-mixed 64-bit hash of x.
 constexpr uint64_t mix64(uint64_t x) noexcept {
@@ -5707,15 +5791,12 @@ std::string_view spreadShapeName(SpreadShape s) noexcept {
 float spreadFraction(SpreadShape shape, uint32_t lanes, uint32_t seed, uint32_t i) noexcept {
   if (!laneCountValid(lanes) || i >= lanes) return 0.0f;
   switch (shape) {
-    case SpreadShape::Even: return static_cast<float>(static_cast<double>(i) / static_cast<double>(lanes - 1));
+    case SpreadShape::Even: return lanes == 1 ? 0.5f : static_cast<float>(static_cast<double>(i) / static_cast<double>(lanes - 1));
     case SpreadShape::Random:
       // 24 bits of a hash of (seed, lane): k / 2^24, exact in a float, in [0, 1).
       return static_cast<float>(mix64((static_cast<uint64_t>(seed) << 32) | i) >> 40) * (1.0f / 16777216.0f);
     case SpreadShape::Scatter:
-      return lanes == 2   ? kScatter2[i]
-             : lanes == 4 ? kScatter4[i]
-             : lanes == 8 ? kScatter8[i]
-                          : kScatter16[i];
+      return kScatter[lanes * (lanes - 1) / 2 + i];
   }
   return 0.0f;
 }
@@ -5743,15 +5824,9 @@ BlockSet spreadInside(IdSource& ids, DeviceId group, DeviceId min, DeviceId max,
   std::vector<Sig> level;
   for (const float t : spreadFractions(shape, lanes, seed))
     for (uint32_t c = 0; c < built.perLane(); ++c) level.push_back(k.k(static_cast<double>(t)));
-  for (uint32_t width = 2; level.size() > 1; width *= 2) {
-    std::vector<Sig> next;
-    for (size_t i = 0; i + 1 < level.size(); i += 2)
-      next.push_back(k.op("pack", std::to_string(width) + " lanes", {{"in0", level[i]}, {"in1", level[i + 1]}}));
-    level = std::move(next);
-  }
   // value_i = Min + (Max − Min) · t_i: one lerp (graph/value_range.h: over a constant t in [0, 1] the hull of its ends).
   const std::string y(kValueOutput);
-  const Sig out = k.op("lerp", "min .. max", {{"a", Sig{min, y}}, {"b", Sig{max, y}}, {"t", level.front()}});
+  const Sig out = k.op("lerp", "min .. max", {{"a", Sig{min, y}}, {"b", Sig{max, y}}, {"t", packed(k, std::move(level))}});
   k.out(out);
   SpreadRoles r;
   r.group = group, r.min = min, r.max = max, r.lerp = out.dev;
@@ -5864,17 +5939,6 @@ BlockSet insideOf(Kit& k) {
   return set;
 }
 
-// `level` packed pairwise into one cable (a power of two of them).
-Sig packed(Kit& k, std::vector<Sig> level) {
-  for (uint32_t width = 2; level.size() > 1; width *= 2) {
-    std::vector<Sig> next;
-    for (size_t i = 0; i + 1 < level.size(); i += 2)
-      next.push_back(k.op("pack", std::to_string(width) + " lanes", {{"in0", level[i]}, {"in1", level[i + 1]}}));
-    level = std::move(next);
-  }
-  return level.front();
-}
-
 const char* matrixStageName(MatrixRole role) noexcept {
   return role == MatrixRole::MixStage ? "Mix" : role == MatrixRole::DelayStage ? "Delays" : "Guard";
 }
@@ -5907,18 +5971,35 @@ uint32_t matrixStageCell(uint32_t lanes, uint32_t stage, uint32_t lane) noexcept
   return cell[lane];
 }
 
-bool matrixButterflyTurnsBack(uint32_t lanes, uint32_t span, uint32_t i) noexcept {
-  if (!laneCountValid(lanes) || lanes < 4 || span == 0 || span >= lanes) return false;
-  if (lanes == 4) return span == 2 && (i & 1u) == 0;  // (its last level pairs (0, 3) and (1, 2): matrixButterflyPartner)
+namespace {
+// The turns and partners of a power of two of lanes (modules_lanes.h matrixButterflies says what they give).
+bool coreTurnsBack(uint32_t lanes, uint32_t span, uint32_t i) noexcept {
+  if (lanes < 4) return false;
+  if (lanes == 4) return span == 2 && (i & 1u) == 0;  // (its last level pairs (0, 3) and (1, 2): corePartner)
   // 8 and 16 lanes: the first level turns back where bit 1 of the lane is set, the middle ones where its top bit
   // (N / 2) is set, the last one (span N / 2) where bit 1 is clear.
   if (span == 1) return (i & 2u) != 0;
   if (span * 2 < lanes) return (i & (lanes >> 1)) != 0;
   return (i & 2u) == 0;
 }
-
-uint32_t matrixButterflyPartner(uint32_t lanes, uint32_t span, uint32_t i) noexcept {
+uint32_t corePartner(uint32_t lanes, uint32_t span, uint32_t i) noexcept {
   return lanes == 4 && span == 2 ? 3 - i : i + span;  // 4 lanes, the last level: (0, 3) and (1, 2)
+}
+}  // namespace
+
+MatrixButterflies matrixButterflies(uint32_t lanes) noexcept {
+  MatrixButterflies out;
+  if (!laneCountValid(lanes)) return out;
+  // The lanes in the order the pattern counts them: an odd N's middle lane last, so the others alternate L R L R.
+  const uint32_t core = std::bit_floor(lanes), extra = lanes - core, mid = lanes % 2 != 0 ? lanes / 2 : lanes;
+  auto lane = [&](uint32_t k) { return static_cast<uint8_t>(k == lanes - 1 && mid < lanes ? mid : k < mid ? k : k + 1); };
+  auto turn = [&](uint32_t a, uint32_t b, bool back) { out.list[out.count++] = {lane(a), lane(b), back}; };
+  for (uint32_t i = 0; i < extra; ++i) turn(i, core + i, false);
+  for (uint32_t span = 1; span < core; span *= 2)
+    for (uint32_t i = 0; i < core; ++i)
+      if ((i & span) == 0) turn(i, corePartner(core, span, i), coreTurnsBack(core, span, i));
+  for (uint32_t i = 0; i < extra; ++i) turn(i, core + i, true);
+  return out;
 }
 
 std::vector<double> matrixMixReference(uint32_t lanes, double mix) {
@@ -5934,18 +6015,16 @@ void matrixMixWeights(uint32_t lanes, double mix, std::span<double> out) noexcep
   double* m = out.data();
   std::fill(m, m + static_cast<size_t>(lanes) * lanes, 0.0);
   for (uint32_t i = 0; i < lanes; ++i) m[static_cast<size_t>(i) * lanes + i] = 1.0;
-  for (uint32_t span = 1; span < lanes; span *= 2)
-    for (uint32_t i = 0; i < lanes; ++i) {
-      if ((i & span) != 0) continue;
-      const double t = matrixButterflyTurnsBack(lanes, span, i) ? -s : s;
-      double* a = &m[static_cast<size_t>(i) * lanes];
-      double* b = &m[static_cast<size_t>(matrixButterflyPartner(lanes, span, i)) * lanes];
-      for (uint32_t j = 0; j < lanes; ++j) {
-        const double x = a[j], y = b[j];
-        a[j] = c * x - t * y;
-        b[j] = t * x + c * y;
-      }
+  for (const MatrixButterfly& f : matrixButterflies(lanes)) {
+    const double t = f.back ? -s : s;
+    double* a = &m[static_cast<size_t>(f.a) * lanes];
+    double* b = &m[static_cast<size_t>(f.b) * lanes];
+    for (uint32_t j = 0; j < lanes; ++j) {
+      const double x = a[j], y = b[j];
+      a[j] = c * x - t * y;
+      b[j] = t * x + c * y;
     }
+  }
 }
 
 DevicePtr matrixStageGroup(DeviceId id, DeviceId matrix, MatrixRole role, uint32_t stage) {
@@ -5985,23 +6064,18 @@ BlockSet matrixMixInside(IdSource& ids, DeviceId stageGroup, uint32_t lanes, Dev
     if (i != 0) k.setting(ch, "index", static_cast<double>(i));
     x.push_back(Sig{ch, "out"});
   }
-  // log2 N stages of butterflies on the pairs (i, matrixButterflyPartner: i + span): a' = c·a − s·b, b' = s·a + c·b — or turned back (BR.N /
-  // BR.T: matrixButterflyTurnsBack, so that equal lanes are not gathered into one and a stereo pair stays the right way
-  // round), a' = c·a + s·b, b' = c·b − s·a.
-  for (uint32_t span = 1; span < lanes; span *= 2)
-    for (uint32_t i = 0; i < lanes; ++i) {
-      if ((i & span) != 0) continue;
-      const uint32_t j = matrixButterflyPartner(lanes, span, i);
-      const bool back = matrixButterflyTurnsBack(lanes, span, i);
-      // SL.1: the lanes' butterfly on each of their channels (mono lanes: the one; stereo: L with L, R with R).
-      for (uint32_t ch = 0; ch < shape.perLane(); ++ch) {
-        const uint32_t ia = shape.of(i).first + ch, ib = shape.of(j).first + ch;
-        const Sig a = x[ia], b = x[ib];
-        const std::string pair = std::to_string(i + 1) + "·" + std::to_string(j + 1) + (stereo ? (ch == 0 ? " L" : " R") : "");
-        x[ia] = k.op("muladd", pair + " a", {{"a", back ? s : ns}, {"b", b}, {"c", k.op("mul", "c·a", {{"a", c}, {"b", a}})}});
-        x[ib] = k.op("muladd", pair + " b", {{"a", back ? ns : s}, {"b", a}, {"c", k.op("mul", "c·b", {{"a", c}, {"b", b}})}});
-      }
+  // The butterflies (matrixButterflies): a' = c·a − s·b, b' = s·a + c·b — or turned back (BR.N / BR.T: so that equal
+  // lanes are not gathered into one and a stereo pair stays the right way round), a' = c·a + s·b, b' = c·b − s·a.
+  for (const MatrixButterfly& f : matrixButterflies(lanes)) {
+    // SL.1: the lanes' butterfly on each of their channels (mono lanes: the one; stereo: L with L, R with R).
+    for (uint32_t ch = 0; ch < shape.perLane(); ++ch) {
+      const uint32_t ia = shape.of(f.a).first + ch, ib = shape.of(f.b).first + ch;
+      const Sig a = x[ia], b = x[ib];
+      const std::string pair = std::to_string(f.a + 1) + "·" + std::to_string(f.b + 1) + (stereo ? (ch == 0 ? " L" : " R") : "");
+      x[ia] = k.op("muladd", pair + " a", {{"a", f.back ? s : ns}, {"b", b}, {"c", k.op("mul", "c·a", {{"a", c}, {"b", a}})}});
+      x[ib] = k.op("muladd", pair + " b", {{"a", f.back ? ns : s}, {"b", a}, {"c", k.op("mul", "c·b", {{"a", c}, {"b", b}})}});
     }
+  }
   k.out(packed(k, std::move(x)));
   return insideOf(k);
 }

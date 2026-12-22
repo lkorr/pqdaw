@@ -544,7 +544,7 @@ TEST_CASE("FD.12 spread: the lanes' fractions are the Spread module's (one funct
       for (uint32_t i = 0; i < n; ++i) CHECK(spreadFraction(shape, n, 7, i) == t[i]);
       CHECK(spreadFraction(shape, n, 7, n) == 0.0f);  // past the last lane
     }
-  CHECK(spreadFraction(SpreadShape::Even, 3, 1, 1) == 0.0f);  // no fractions for an N the Spread has none for
+  CHECK(spreadFraction(SpreadShape::Even, 17, 1, 1) == 0.0f);  // no fractions for an N the Spread has none for
   LaneSpread s;
   s.on = true;
   s.lo = -0.2;

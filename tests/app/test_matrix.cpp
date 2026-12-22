@@ -15,6 +15,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <memory>
 #include <string>
@@ -380,7 +381,8 @@ std::vector<double> measureMatrix(uint32_t n, double mix) {
   for (uint32_t i = 0; i < n; ++i)
     for (uint32_t j = 0; j < n; ++j) {
       const size_t at = base().index + static_cast<size_t>(slot * (j + 1) + kSub * (i + 1));
-      m[static_cast<size_t>(i) * n + j] = static_cast<double>((i % 2 == 0 ? r.L : r.R)[at]) / g;
+      const LaneEar ear = laneEar(n, i);  // (BR22.E: an odd N's middle lane: on both ears × 1 / √2)
+      m[static_cast<size_t>(i) * n + j] = static_cast<double>((ear == LaneEar::Right ? r.R : r.L)[at]) / (ear == LaneEar::Both ? g * std::sqrt(0.5) : g);
     }
   return m;
 }
@@ -440,8 +442,11 @@ constexpr size_t kSecond = 48000;
 
 }  // namespace
 
+// BR22.E: the powers of two and, between them, odd and even counts that are none.
+constexpr uint32_t kCounts[] = {2, 3, 4, 5, 6, 8, 11, 16};
+
 TEST_CASE("matrix: measured entry by entry — the identity at Mix 0, Hadamard at Mix 1, the butterflies' reference at 0.3") {
-  for (const uint32_t n : kLaneCounts) {
+  for (const uint32_t n : kCounts) {
     CAPTURE(n);
     for (const double mix : {0.0, 0.3, 1.0}) {
       CAPTURE(mix);
@@ -451,7 +456,8 @@ TEST_CASE("matrix: measured entry by entry — the identity at Mix 0, Hadamard a
       CHECK(worst < 2e-3);  // (the taps' cubic read at a time a hair off a whole sample)
       if (mix == 1.0) {
         // Hadamard up to signs: every entry ± 1 / √N, the rows orthogonal.
-        for (const double v : m) CHECK(std::fabs(v) == doctest::Approx(1.0 / std::sqrt(static_cast<double>(n))).epsilon(5e-3));
+        if (std::has_single_bit(n))
+          for (const double v : m) CHECK(std::fabs(v) == doctest::Approx(1.0 / std::sqrt(static_cast<double>(n))).epsilon(5e-3));
         for (uint32_t i = 0; i < n; ++i)
           for (uint32_t j = 0; j < n; ++j) {
             double dot = 0.0;
@@ -699,10 +705,10 @@ Ears monoThroughMatrix(uint32_t n, uint32_t stages, double mix) {
 // BR.N (bug report 2026-12-05 19-17-19: "when the number is set to anything other than 2 for matrix and merge, stages 1
 // and 2 do absolutely nothing"): every butterfly turned the same way gathered equal lanes into the last one at Mix 1, so
 // Stages 1 → Merge was hard right, and Stages 2 delayed that one lane only and Mix 2 → Merge cancelled it exactly (silent;
-// at Mix 0.55 nearly so). Now (matrixButterflyTurnsBack) both ears sound at every N, Mix and stage count, and a second
+// at Mix 0.55 nearly so). Now (matrixButterflies) both ears sound at every N, Mix and stage count, and a second
 // stage audibly smears what the first passes.
 TEST_CASE("matrix: a mono signal through 2 … 16 lanes and Merge sounds on both ears at Stages 1 and 2, and Stages 2 smears it") {
-  for (const uint32_t n : kLaneCounts) {
+  for (const uint32_t n : {2u, 4u, 8u, 16u}) {
     CAPTURE(n);
     const Ears dry = monoThroughMatrix(n, 1, 0.0);  // Mix 0: the identity
     REQUIRE(dry.l > 1.0);
@@ -817,5 +823,5 @@ TEST_CASE("matrix: a stereo pair through 2 … 16 lanes at Mix 1 and 0.55 — L 
           doctest::test_suite("slow")) {
   checkStereo(2, 1.0);
   checkStereo(8, 1.0);
-  for (const uint32_t n : kLaneCounts) checkStereo(n, 0.55);
+  for (const uint32_t n : {2u, 4u, 8u, 16u}) checkStereo(n, 0.55);
 }

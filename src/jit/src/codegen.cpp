@@ -3439,19 +3439,43 @@ private:
     };
     // ---- kernels_wave_live.cpp ----
     const float invPi = static_cast<float>(1.0 / std::numbers::pi);
-    auto valueCore = [&](Value* u, Value* theta, Value* g) {
-      u = when(foldOn, [&] {
+    // The value stage (valueStageS with the flags).
+    auto valueStage = [&](Value* val, Value* theta, Value* g, Value* bias) {
+      std::vector<Value*> bent = when(biasOn, [&] {
+        Value* norm = v.div(v.cf(1.0f), v.fma(v.abs(bias), v.cf(0.5f), v.cf(1.0f)));
+        return std::vector<Value*>{v.mul(v.fma(bias, v.fma(val, val, v.cf(-0.5f)), val), norm),
+                                   v.mul(v.mul(bias, v.cf(-0.5f)), norm)};
+      }, [&] { return std::vector<Value*>{val, v.zero()}; });
+      // the wave (folded), the fold's value at the bias alone, the drive's centre
+      std::vector<Value*> f = when(foldOn, [&] {
         Value* soft = v.lt(theta, v.cf(static_cast<float>(0.5 * std::numbers::pi)));
         Value* norm = v.select(soft, v.div(v.cf(1.0f), fm::sinPi<IrS>(v.mul(theta, v.cf(invPi)))), v.cf(1.0f));
-        return std::vector<Value*>{v.select(v.eq(theta, v.zero()), u, v.mul(fm::sinPi<IrS>(v.mul(v.mul(theta, u), v.cf(invPi))), norm))};
-      }, [&] { return std::vector<Value*>{u}; })[0];
-      u = when(driveOn, [&] {
+        Value* off = v.eq(theta, v.zero());
+        auto fold = [&](Value* u) {
+          return v.select(off, u, v.mul(fm::sinPi<IrS>(v.mul(v.mul(theta, u), v.cf(invPi))), norm));
+        };
+        return when(biasOn, [&] {
+          Value* p = fold(v.add(bent[0], bias));
+          Value* offset = fold(bias);
+          Value* centre = when(driveOn, [&] { return std::vector<Value*>{fold(v.add(bent[1], bias))}; },
+                               [&] { return std::vector<Value*>{bent[1]}; })[0];
+          return std::vector<Value*>{p, offset, centre, v.sub(p, offset)};
+        }, [&] {
+          Value* p = fold(bent[0]);
+          return std::vector<Value*>{p, v.zero(), bent[1], p};
+        });
+      }, [&] { return std::vector<Value*>{bent[0], v.zero(), bent[1], bent[0]}; });
+      return when(driveOn, [&] {
         Value* off = v.eq(g, v.zero());
         Value* gs = v.select(off, v.cf(1.0f), g);
-        Value* gn = v.div(v.sqrt(v.fma(v.mul(gs, gs), v.cf(0.5f), v.cf(1.0f))), gs);
-        return std::vector<Value*>{v.select(off, u, v.mul(exact8(rt::Exact::Tanh, v.mul(g, u)), gn))};
-      }, [&] { return std::vector<Value*>{u}; })[0];
-      return u;
+        Value* g2 = v.mul(gs, gs);
+        Value* k = v.div(v.sqrt(v.fma(g2, v.cf(0.5f), v.cf(1.0f))), gs);
+        Value* y = when(biasOn, [&] {
+          Value* rest = v.div(v.sub(f[2], f[1]), v.sqrt(v.add(g2, v.cf(1.0f))));
+          return std::vector<Value*>{v.fma(exact8(rt::Exact::Tanh, v.mul(g, v.sub(f[0], f[2]))), k, rest)};
+        }, [&] { return std::vector<Value*>{v.mul(exact8(rt::Exact::Tanh, v.mul(g, f[0])), k)}; })[0];
+        return std::vector<Value*>{v.select(off, f[3], y)};
+      }, [&] { return std::vector<Value*>{f[3]}; })[0];
     };
     auto pdTap = [&](Value* a, Value* pd, Value** slope, Value** dadp) {
       constexpr float k2Pi = static_cast<float>(2.0 * std::numbers::pi);
@@ -3603,14 +3627,7 @@ private:
         return std::vector<Value*>{v.fma(mix, v.sub(vb, val), val)};
       }, [&] { return std::vector<Value*>{val}; })[0];
     }
-    // The value stage (valueStageS with the flags).
-    Value* y = when(biasOn, [&] {
-      Value* norm = v.div(v.cf(1.0f), v.fma(v.abs(bias), v.cf(0.5f), v.cf(1.0f)));
-      Value* w = v.mul(v.fma(bias, v.fma(val, val, v.cf(-0.5f)), val), norm);
-      return when(B_.CreateOr(foldOn, driveOn), [&] {
-        return std::vector<Value*>{v.sub(valueCore(v.add(w, bias), theta, gain), valueCore(bias, theta, gain))};
-      }, [&] { return std::vector<Value*>{w}; });
-    }, [&] { return std::vector<Value*>{valueCore(val, theta, gain)}; })[0];
+    Value* y = valueStage(val, theta, gain, bias);
     Value* out = y;
     if (corr) {
       // (a pair: each group's ring position, rows and events)

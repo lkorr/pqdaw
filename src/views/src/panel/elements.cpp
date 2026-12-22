@@ -638,7 +638,7 @@ bool ValueElement::depthCovers(Vec2 l) const {
 double ValueElement::stepOf(const PanelTarget& t, bool fine) const {
   const BoundInfo& i = bound(t);
   const double step = i.steps >= 2 ? 1.0 / static_cast<double>(i.steps - 1) : 0.0;
-  const double d = 0.01 * (fine ? 0.1 : 1.0);  // ui::ValueControl's key step (1 % of the travel; Shift: a tenth)
+  const double d = 0.01 * viewWidth() * (fine ? 0.1 : 1.0);  // ui::ValueControl's key step (1 % of the travel; Shift: a tenth)
   return step > 0.0 ? std::max(d, step) : d;
 }
 

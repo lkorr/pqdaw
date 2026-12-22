@@ -17,12 +17,13 @@
 namespace pq::doc {
 
 // ---- FD.2: lane cables — Lanes, Merge, Unpack, Pack (docs/plans/FD.md "Design", "FD.2"; lanes.h; lower.h "Lane cables") --
-// A LANE CABLE is a cable N channels wide (N = 2, 4, 8, 16 in total, not per ear): every block on it runs once per lane
+// A LANE CABLE is a cable N channels wide (N = 1 … 16 in total, not per ear; BR22.E: any N): every block on it runs once per lane
 // (one Delay Tap = N delay lines, one EQ Band = N filters; the compiler schedules one op per channel, state per
 // channel), and a lane cable into a control makes that control per lane. Four groups of `pack` / `channel` atom blocks
 // (aliases: no op of their own is scheduled) make and end one:
 //   Lanes    stereo → N lanes: L to the even lanes, R to the odd ones (a mono input to all): channel(In, 0),
-//            channel(In, 1) packed, then doubled (pack(s, s)) up to N. Costs nothing.
+//            channel(In, 1) packed, then doubled (pack(s, s)) up to N. Costs nothing. BR22.E: an odd N has a middle
+//            lane that is both ears' (lanes.h laneEar): (L + R) / 2 here, to both × 1 / √2 in Merge.
 //   Merge    N lanes → stereo: the even lanes summed to L, the odd ones to R, each × 1 / √(N / 2) (N incoherent lanes
 //            keep their power; Lanes → Merge is × √(N / 2), N = 2: the identity). N − 2 adds and 2 multiplies a sample.
 //   Unpack   a lane cable → N mono outputs (channel(In, i)): N output jacks on its face. Costs nothing.
@@ -38,7 +39,7 @@ namespace pq::doc {
 // kLaneJackBase + i, bound to lane i's block: ops::setLaneCount keeps the blocks (and so the cables) of the lanes that
 // stay.
 // SL.1 (docs/plans/SL.md; lanes.h "STEREO LANES"): with the group setting kLaneStereoSetting the module's lanes are
-// STEREO — lane k is the channel pair (2k, 2k + 1), N = 2, 4, 8 lanes on 2N channels (ops::setLaneStereo sets it for
+// STEREO — lane k is the channel pair (2k, 2k + 1), N = 1 … 8 lanes on 2N channels (ops::setLaneStereo sets it for
 // the whole cable):
 //   Lanes    stereo → N stereo lanes: every lane is the input pair (the same L R L R … layout, 2N channels wide).
 //   Merge    N stereo lanes → stereo: the lanes' lefts summed to L, their rights to R, each × 1 / √N (laneMergeGain:
@@ -49,11 +50,10 @@ namespace pq::doc {
 //            (lanes.h LaneWidths::bound).
 enum class LaneModule : uint8_t { None = 0, Lanes, Merge, Unpack, Pack };
 inline constexpr std::string_view kLaneModuleSetting = "laneModule", kLaneCountSetting = "lanes";
-inline constexpr uint32_t kLaneCounts[] = {2, 4, 8, 16};
 inline constexpr uint32_t kDefaultLaneCount = 8, kMaxLaneCount = 16;
 inline constexpr uint32_t kLaneJackBase = 100;  // the panel element id of lane 0's jack (Unpack, Pack)
 inline constexpr uint32_t kLaneChipElement = 3; // … of the N chip
-constexpr bool laneCountValid(uint32_t n) noexcept { return n == 2 || n == 4 || n == 8 || n == 16; }
+constexpr bool laneCountValid(uint32_t n) noexcept { return n >= 1 && n <= kMaxLaneCount; }
 std::string_view laneModuleName(LaneModule m) noexcept;  // "Lanes", "Merge", "Unpack", "Pack"
 // Merge's gain on each ear: 1 / √(channels per ear) — mono lanes 1 / √(N / 2), stereo lanes (SL.1) 1 / √N.
 double laneMergeGain(uint32_t lanes, bool stereo = false) noexcept;
@@ -67,8 +67,8 @@ struct LaneModuleOptions {
   DeviceId id;       // the group's (invalid: a fresh one)
   DeviceId inGroup;  // the group it sits in, or none
   std::string name;  // "" = the module's name
-  uint32_t lanes = kDefaultLaneCount;  // 2, 4, 8 or 16 (anything else: 8)
-  bool stereo = false;                 // SL.1: stereo lanes (N = 2, 4, 8; 16: 8)
+  uint32_t lanes = kDefaultLaneCount;  // 1 … 16 (anything else: 8)
+  bool stereo = false;                 // SL.1: stereo lanes (N = 1 … 8; more: 8)
   bool active = true;
 };
 BlockSet laneModuleBlocks(IdSource& ids, LaneModule kind, const LaneModuleOptions& o = {}, LaneModuleRoles* roles = nullptr);
@@ -93,7 +93,7 @@ struct LaneModuleInfo {
 std::optional<LaneModuleInfo> laneModuleInfo(const Project& p, DeviceId group);
 
 // ---- FD.3: Spread — a source with a different value per lane (docs/plans/FD.md "Design", "FD.3") ------------------------
-// A group with ONE output, a lane cable of N lanes (2, 4, 8, 16; its setting kLaneCountSetting, the same N chip as the
+// A group with ONE output, a lane cable of N lanes (1 … 16; its setting kLaneCountSetting, the same N chip as the
 // lane modules: ops::setLaneCount):
 //     value_i = Min + (Max − Min) · t_i        one `lerp(Min, Max, t)` atom, t = the N constants t_i packed
 //   Min, Max   value blocks (role kSpreadRoleSetting; automatable, wire targets like any control). Their curve is
@@ -103,7 +103,7 @@ std::optional<LaneModuleInfo> laneModuleInfo(const Project& p, DeviceId group);
 //              and a delay loop whose times are a Spread with both floors above 0 runs in sub-blocks (graph/
 //              value_range.h; `lerp` over a constant t in [0, 1] is the hull of its ends).
 //   t_i        constants per SHAPE (the setting kSpreadShapeSetting; spreadFractions), all in [0, 1]:
-//     Even     t_i = i / (N − 1): lane 0 is Min, the last lane Max.
+//     Even     t_i = i / (N − 1): lane 0 is Min, the last lane Max (one lane: ½, the middle).
 //     Random   t_i uniform in [0, 1) from the SEED (kSpreadSeedSetting, 0 … kSpreadMaxSeed) and i alone (a hash:
 //              the same seed gives the same values in every project, and a lane keeps its value when N changes).
 //              Reshuffle is the next seed (spreadNextSeed).
@@ -137,7 +137,7 @@ inline constexpr double kScatterRatios[] = {1.5, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 1
 inline constexpr uint32_t kScatterMaxInt = 8;
 inline constexpr double kScatterTolerance = 5e-4;
 std::string_view spreadShapeName(SpreadShape s) noexcept;  // "Even" …
-// The t_i of `shape` for `lanes` lanes (2, 4, 8, 16; anything else: empty) and `seed` (Random only), as the float32
+// The t_i of `shape` for `lanes` lanes (1 … 16; anything else: empty) and `seed` (Random only), as the float32
 // constants the module holds.
 std::vector<float> spreadFractions(SpreadShape shape, uint32_t lanes, uint32_t seed);
 // Its lane `i` alone (0 for an invalid N or lane): what spreadFractions packs, and what a control's live spread (FD.12,
@@ -154,8 +154,8 @@ struct SpreadOptions {
   DeviceId id;       // the group's (invalid: a fresh one)
   DeviceId inGroup;  // the group it sits in, or none
   std::string name;  // "" = "Spread"
-  uint32_t lanes = kDefaultLaneCount;  // 2, 4, 8 or 16 (anything else: 8)
-  bool stereo = false;                 // SL.1: stereo lanes (N = 2, 4, 8; 16: 8)
+  uint32_t lanes = kDefaultLaneCount;  // 1 … 16 (anything else: 8)
+  bool stereo = false;                 // SL.1: stereo lanes (N = 1 … 8; more: 8)
   SpreadShape shape = SpreadShape::Even;
   uint32_t seed = 1;
   double min = 0.0, max = 1.0;                   // in the curves' units
@@ -186,16 +186,16 @@ std::optional<SpreadInfo> spreadInfo(const Project& p, DeviceId group);
 // them. The controls are value blocks of the Matrix group (kMatrixRoleSetting), wired into the stage groups:
 //   Mix     0 … 1 (default 1). A "Mix k" group: θ = Mix · 45°, s = sin θ, c = √(max(1 − s², 0)) — c² + s² = 1 by
 //           construction, whatever the sine kernel's last bits — then log2 N stages of butterflies on `channel` pairs
-//           (i, i + span), span = 1, 2, … N / 2 (matrixButterflyPartner: at 4 lanes the last level pairs (1, 4) and
+//           (i, i + span), span = 1, 2, … N / 2 (matrixButterflies, also for other N: at 4 lanes the last level pairs (1, 4) and
 //           (2, 3)):  a' = c·a − s·b,  b' = s·a + c·b  (a rotation: two `mul`, two `muladd`), or the other way round
-//           (a' = c·a + s·b, b' = c·b − s·a) where matrixButterflyTurnsBack says (BR.N, BR.T), repacked.
+//           (a' = c·a + s·b, b' = c·b − s·a) where matrixButterflies says (BR.N, BR.T), repacked.
 //           Mix 0 is the identity bit for bit (c = 1, s = 0), Mix 1 the Hadamard matrix of order N up to the signs (every
 //           entry ±1 / √N). BR.N: the turns are chosen so that EQUAL lanes (a mono signal broadcast, or what Lanes makes of
 //           one) are not gathered into one lane — with every butterfly turned the same way, Mix 1 put all of them on the
 //           last lane, the Delays after it delayed that one lane only, and Mix 2 → Merge cancelled it exactly (Stages 2
 //           silent, Stages 1 hard right, at 4 … 16 lanes). BR.T: and so that a STEREO pair spread by Lanes (L on the even
 //           lanes, R on the odd ones) comes back the right way round from a Merge at every stage count, mid and side
-//           alike (matrixButterflyTurnsBack: the numbers and the
+//           alike (matrixButterflies: the numbers and the
 //           trade-off). Same atoms, same cost. 2·N·log2 N element-wise atoms a sample, fused inline (no kernel call); c and s
 //           cost one evaluation per block in which Mix moves (a Control region), or per sample when a cable drives Mix
 //           at audio rate — then the matrix is orthogonal sample by sample. While the KNOB moves, the engine ramps c and
@@ -228,7 +228,7 @@ std::optional<SpreadInfo> spreadInfo(const Project& p, DeviceId group);
 // them and keep the stage groups, so cables and modules between the stages stay.
 // A cable that is not N lanes wide (a mono signal broadcasts) is refused at the Matrix's input (lanes.h bound).
 // SL.1 (docs/plans/SL.md "Matrix in stereo mode"; lanes.h "STEREO LANES"): with kLaneStereoSetting the Matrix runs N
-// STEREO lanes (N = 2, 4, 8 on 2N channels): the SAME N × N Mix — matrixMixWeights(N, mix), the butterflies, partners
+// STEREO lanes (N = 1 … 8 on 2N channels): the SAME N × N Mix — matrixMixWeights(N, mix), the butterflies, partners
 // and turns of N mono lanes — once on the lanes' left channels and once on their right ones (the butterfly of lanes
 // (i, j) is on channels (2i, 2j) and on (2i + 1, 2j + 1)), so left never mixes into right and each ear's matrix is
 // orthogonal: what leaves an ear has the energy of what entered it. Delays: lane i's time on both of its channels (the
@@ -282,8 +282,8 @@ struct MatrixOptions {
   DeviceId id;       // the group's (invalid: a fresh one)
   DeviceId inGroup;  // the group it sits in, or none
   std::string name;  // "" = "Matrix"
-  uint32_t lanes = kDefaultLaneCount;  // 2, 4, 8 or 16 (anything else: 8)
-  bool stereo = false;                 // SL.1: stereo lanes (N = 2, 4, 8; 16: 8)
+  uint32_t lanes = kDefaultLaneCount;  // 1 … 16 (anything else: 8)
+  bool stereo = false;                 // SL.1: stereo lanes (N = 1 … 8; more: 8)
   uint32_t stages = 1;                 // 1 … kMaxMatrixStages
   double mix = 1.0;                    // 0 … 1
   double smearSeconds = kMatrixDefaultSmearSeconds;
@@ -291,12 +291,29 @@ struct MatrixOptions {
   bool active = true;
 };
 BlockSet matrixBlocks(IdSource& ids, const MatrixOptions& o = {}, MatrixRoles* roles = nullptr);
-// BR.N / BR.T: whether the butterfly of lane i (bit `span` of i clear) at level `span` of an N-lane Mix turns the other
-// way (a' = c·a + s·b, b' = c·b − s·a). 8 and 16 lanes: the first level (span 1) where bit 1 of i is set, the middle
-// levels where its top bit (N / 2) is set, the last one (span N / 2) where bit 1 is clear. 4 lanes: only the last
-// level, where bit 0 is clear. Never at 2 lanes (one plain rotation: Mix 1 turns a mono pair to one side, as ever).
-// And matrixButterflyPartner: the lane it is paired with — i + span, but at 4 lanes the last level pairs (0, 3) and
-// (1, 2).
+// The BUTTERFLIES of an N-lane Mix, in order: a rotation of lanes (a, b) by θ, a' = c·a − s·b, b' = s·a + c·b, or
+// turned `back` (BR.N / BR.T: a' = c·a + s·b, b' = c·b − s·a). What matrixMixWeights and matrixMixInside both run.
+// N a power of two: log2 N levels on the pairs (i, i + span), span = 1, 2 … N / 2 (at 4 lanes the last level pairs
+// (0, 3) and (1, 2)). 8 and 16 lanes: the first level turns back where bit 1 of i is set, the middle levels where its
+// top bit (N / 2) is set, the last one (span N / 2) where bit 1 is clear. 4 lanes: only the last level, where bit 0 is
+// clear. Never at 2 lanes (one plain rotation: Mix 1 turns a mono pair to one side, as ever).
+// BR22.E, any other N: H the largest power of two below it, E = N − H lanes over: the E lanes over each turned with a
+// lane of the first H, the H lanes' own pattern above, then the same E pairs turned again, back — a product of rotations
+// like the rest (orthogonal; the identity at Mix 0), in which every lane reaches every other one. An odd N counts its middle
+// lane (lanes.h laneEar) last, so the others alternate left and right as the pattern expects. The signs of the two outer
+// turns (plain, then back) are the pair that keeps a stereo pair spread by Lanes the right way round at every N, with
+// both ears sounding for a mid and a side signal after one and after two Mix stages (tests/document/test_matrix.cpp).
+struct MatrixButterfly {
+  uint8_t a = 0, b = 0;  // the lanes
+  bool back = false;
+};
+struct MatrixButterflies {
+  MatrixButterfly list[32];  // (16 lanes: 4 levels of 8; 15: 7 + 12 + 7)
+  uint32_t count = 0;
+  const MatrixButterfly* begin() const noexcept { return list; }
+  const MatrixButterfly* end() const noexcept { return list + count; }
+};
+MatrixButterflies matrixButterflies(uint32_t lanes) noexcept;  // (empty for an invalid N and for 1)
 // What that gives, for a stereo pair through Lanes → Mix → Merge against Lanes → Merge (tests/document/test_matrix.cpp
 // "a stereo pair"; from an exhaustive search over the sign patterns at 4 lanes — every pairing of the lanes per level —
 // and at 8 lanes — 4096 — and over the per-level index-parity patterns at 16 — 65536):
@@ -324,8 +341,6 @@ BlockSet matrixBlocks(IdSource& ids, const MatrixOptions& o = {}, MatrixRoles* r
 // ran from 4.2 to 6.7 dB at their worst preset, the bound is 6, BR.N's had 4.1; BR.AA's prime delays: 4.8 / 5.6 / 2.9 dB at 16
 // lanes, 4.6 / 5.3 / 3.6 at 8, with the Room's loop Smear 3 → 2.5 ms — at 3 ms its 16 lanes rang 6.9 dB; BR.AC's prime
 // divisions, same presets: 3.9 / 5.4 / 3.5 dB at 16 lanes, 4.9 / 5.1 / 3.2 at 8).
-bool matrixButterflyTurnsBack(uint32_t lanes, uint32_t span, uint32_t i) noexcept;
-uint32_t matrixButterflyPartner(uint32_t lanes, uint32_t span, uint32_t i) noexcept;
 // The pieces matrixBlocks and the ops place. A stage group's device (in `matrix`, its role and number set) …
 DevicePtr matrixStageGroup(DeviceId id, DeviceId matrix, MatrixRole role, uint32_t stage);
 // … and what is inside it (no group device): "Mix k" reading the Matrix's Mix block `mix`, "Delays `stage`" reading

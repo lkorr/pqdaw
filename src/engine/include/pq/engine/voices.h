@@ -23,7 +23,7 @@
 //   voice.hz, voice.cents     audio rate, per lane and sample: the note's Hz from k; Pitch events step or glide
 //                             (a glide's shape: NoteEvent::rampShape, note_events.h; AP.3)
 //   voice.gate                lane mask: true from the note-on frame, false from the note-off frame
-//   voice.trigger             lane mask: true at the note-on frame only (also on a same-note retrigger)
+//   voice.trigger             lane mask: true at the note-on frame only
 //   voice.velocity, .release, .ratio, .harmonic, .unisonCount, .index, .noteHz (T4.17: the note-on's Hz), .noteDegree, .key (SM.1)
 //                             param rate (8-float pattern, read at frame 0): the values of the lane's latest
 //                             note-on / note-off in this block hold for the whole block
@@ -72,13 +72,11 @@
 // block; ties → oldest). The victim fades in its lane; the new note starts in a free lane at its frame. Without a
 // free lane (headroom exhausted) the new note waits for the victim's fade and starts at the first block after it
 // (VoiceStats::deferredStarts). StealPolicy::None drops notes beyond maxVoices.
-// Same-note retrigger (retriggerSameNote): a note-on whose Hz equals (bit for bit) a RELEASED voice's Hz takes over
-// that voice when the voice started before this block: no state reset, trigger pulse and gate rise at k (a visible
-// edge for rise(voice.gate)), new velocity. BR17.I: the voice still sounds, so its group runs its param ramps for
-// kParamRampSeconds from that block (VoiceGroupIO::startMask): what the new velocity (and the other param-rate
-// voice values) moves glides there instead of stepping at the block's frame 0 (a click). The gate is low for ≥ 1 frame first: a note-on at the frame of the
-// same pitch's note-off (abutting notes) re-attacks at k + 1 (the next block's frame 0 when k is the last frame).
-// A held voice is never taken over: two simultaneous notes at one pitch (unison, SPEC §5) are two voices.
+// Repeated notes (BR22.E): every note-on is a voice of its own, started from a reset lane, whatever still sounds — also at
+// the pitch of a voice that rings out its release, which keeps ringing beside it. (Such a voice used to be retaken with
+// its state: the new note began at whatever phases its oscillators had drifted to, so it sounded phasey and had lost
+// its attack, unlike the same note played alone.) Released voices are the first to be stolen, so the repeats of a
+// long release cost at most maxVoices.
 // Note lookup: NoteOff takes the newest held voice with the note id; Pitch the newest held one, else the newest
 // released one. voice_last is the newest started voice; when its lane frees or is stolen it moves to the newest
 // held or released voice.
@@ -133,7 +131,6 @@ inline constexpr uint32_t kNoSlot = 0xFFFFFFFFu;
 struct VoiceConfig {
   uint32_t maxVoices = 64;          // polyphony: live (held + released) voices before stealing; ≤ lanes
   StealPolicy steal = StealPolicy::Oldest;
-  bool retriggerSameNote = true;
   bool resetOnNoteOn = true;        // lane state ← StateInit at note-on (Q29: per-voice oscillators restart)
   bool compact = true;              // move voices out of the least occupied group when a group can be freed
   float stealFadeMs = 3.0f;         // raised-cosine fade of a stolen voice
@@ -204,7 +201,6 @@ struct VoiceStats {
   uint64_t noteOns = 0, noteOffs = 0, pitchEvents = 0;
   uint64_t gainEvents = 0;      // T7.1: Gain events
   uint64_t expressionEvents = 0; // VP.10b: Pressure / Timbre events
-  uint64_t retriggers = 0;      // same-note retriggers
   uint64_t steals = 0;          // voices faded out to make room
   uint64_t chokes = 0;          // DR.1: voices faded out by a note-on of their choke group
   uint64_t deferredStarts = 0;  // notes that waited for a fade (no free lane)
@@ -290,13 +286,13 @@ public:
   const VoiceConfig& config() const noexcept { return cfg_; }
 
 private:
-  enum class OpKind : uint8_t { Start, Retrigger, Release, Pitch, Gain, Fade, Nop };
+  enum class OpKind : uint8_t { Start, Release, Pitch, Gain, Fade, Nop };
   struct LaneOp {
     uint32_t frame;
     uint16_t lane;
     OpKind kind;
     uint8_t pad_;
-    NoteEvent ev;  // the note-on (Start/Retrigger), note-off (Release), pitch or gain event
+    NoteEvent ev;  // the note-on (Start), note-off (Release), pitch or gain event
   };
 
   // Allocation (logical state, time order).
@@ -371,10 +367,6 @@ private:
   std::vector<uint16_t> groupCount_;  // per group: non-free lanes
   std::vector<uint32_t> laneMask_;    // per group: bit l = lane l is not free
   std::vector<uint32_t> startMask_;   // TX.smooth-fix1: per group, lanes reset for the next image run (startMask)
-  // BR17.I: per group, the frames its ramps still run after a same-note retrigger (the retaken lane's param-rate
-  // values — velocity, release, note Hz … — change while it sounds: its ramps glide them, kParamRampSeconds), and the
-  // lanes that asked.
-  std::vector<uint32_t> retrigRampFrames_, retrigRampLanes_;
   std::vector<uint32_t> activeList_;  // scratch: occupied groups of the block
   std::vector<const float*> mixOut_, mixGain_;  // scratch: per occupied group, the mixed slot and its gain
 

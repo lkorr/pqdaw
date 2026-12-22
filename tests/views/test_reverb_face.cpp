@@ -70,7 +70,7 @@ Vec2 chipCell(float x, float y, float w, uint32_t n, uint32_t k) {
   return {x + static_cast<float>(k) * (cell + 2.0f) + 0.5f * cell, y + 7.0f};
 }
 Vec2 presetCell(doc::ReverbPreset p) { return chipCell(70.0f, 5.0f, 138.0f, 3, static_cast<uint32_t>(p) - 1u); }
-Vec2 lanesCell(uint32_t lanes) { return chipCell(224.0f, 5.0f, 98.0f, 4, lanes == 2 ? 0u : lanes == 4 ? 1u : lanes == 8 ? 2u : 3u); }
+Vec2 lanesChip(int part) { return pq::views::test::laneStepperPart(224.0f, 5.0f, 98.0f, part); }
 // Knob `i` (Size, Decay, Damp, Mod, Predelay, Mix).
 Vec2 knob(uint32_t i) { return {36.0f + 52.0f * static_cast<float>(i), 50.0f}; }
 
@@ -288,7 +288,8 @@ TEST_CASE("reverb: Tab, the name, Enter places it; the preset chip, the N chip a
   // The N chip: "16" — one undo step, every module inside at 16 lanes, no knob moved. A knob still turns afterwards.
   h0 = u.history();
   const double decay = u.units(r.decay);
-  u.d.click(u.at(g, lanesCell(16)));
+  u.d.click(u.at(g, lanesChip(1)));
+  pq::views::test::clickMenuItem(u.d, u.shell->overlay(), "16 lanes");
   u.settle();
   CHECK(u.info(g).lanes == 16);
   CHECK(u.info(g).preset == doc::ReverbPreset::Room);
@@ -325,22 +326,23 @@ TEST_CASE("reverb: a click on the preset chip or the N chip at 16 lanes returns 
           doctest::test_suite("perf")) {
   Ui u;
   const doc::DeviceId g = u.place(u.spot(0, 0), "reverb", "Reverb");
-  auto click = [&](Vec2 cell) {
+  auto click = [&](Vec2 cell, const char* item = nullptr) {
     const size_t h0 = u.history();
     const auto t0 = std::chrono::steady_clock::now();
     u.d.click(u.at(g, cell));
+    if (item != nullptr) pq::views::test::clickMenuItem(u.d, u.shell->overlay(), item);
     u.settle();
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     CHECK(u.history() == h0 + 1);
     CHECK(u.info(g).complete);
     return ms;
   };
-  const double to16 = click(lanesCell(16));
+  const double to16 = click(lanesChip(1), "16 lanes");
   CHECK(u.info(g).lanes == 16);
   const double plate = click(presetCell(doc::ReverbPreset::Plate));
   CHECK(u.info(g).preset == doc::ReverbPreset::Plate);
   const double room = click(presetCell(doc::ReverbPreset::Room));
-  const double to8 = click(lanesCell(8));
+  const double to8 = click(lanesChip(1), "8 lanes");
   MESSAGE("click to settled view: N 8 -> 16 " << to16 << " ms, Hall -> Plate at 16 " << plate << " ms, Plate -> Room " << room
                                              << " ms, N 16 -> 8 " << to8 << " ms");
   for (const double ms : {to16, plate, room, to8}) CHECK(ms < 250.0);

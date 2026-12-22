@@ -189,6 +189,67 @@ TEST_CASE("FX.1b Auto Filter: the LFO's stereo channels move L and R cutoffs apa
   CHECK(std::fabs(l0 - r0) < 0.01);
 }
 
+// Ticket 2026-12-21_22-49-09: the random shapes (and the Jitter) drew each channel's own values whatever Stereo Phase said.
+TEST_CASE("FX.1 (BR22.E) a stereo LFO's random is mono at Stereo Phase 0 and comes apart as it rises") {
+  auto correlation = [](const golden::Channels& o) {
+    const size_t n = o[0].size();
+    double ml = 0.0, mr = 0.0, ll = 0.0, rr = 0.0, lr = 0.0;
+    for (size_t i = kSettle; i < n; ++i) ml += o[0][i], mr += o[1][i];
+    ml /= static_cast<double>(n - kSettle), mr /= static_cast<double>(n - kSettle);
+    for (size_t i = kSettle; i < n; ++i) {
+      const double l = o[0][i] - ml, r = o[1][i] - mr;
+      ll += l * l, rr += r * r, lr += l * r;
+    }
+    REQUIRE(ll > 0.0);
+    REQUIRE(rr > 0.0);
+    return lr / std::sqrt(ll * rr);
+  };
+  for (const double shape : {5.0, 6.0, 0.0}) {  // Random, Wander, and Sine with the Jitter alone (Depth's sine held)
+    CAPTURE(shape);
+    FxRig r("auto_pan", 0.0, 0.5);
+    const DeviceId lfo = r.sub("LFO");
+    r.set("Mode", 1.0);  // Tremolo: each channel is 0.5 x (1 - Amount (1 + m) / 2)
+    r.set("Amount", 1.0);
+    r.set("Shape", shape, lfo);
+    r.set("Rate", 40.0, lfo);
+    if (shape == 0.0) r.set("Jitter", 1.0, lfo);
+    std::vector<double> c;
+    for (const double stereo : {0.0, 0.15, 0.3, 0.5}) {
+      r.set("Stereo Phase", stereo, lfo);
+      const golden::Channels o = r.out(static_cast<uint32_t>(kSettle + 5 * 48000));
+      c.push_back(correlation(o));
+      if (stereo == 0.0) CHECK(o[0] == o[1]);
+    }
+    MESSAGE("shape " << shape << ": L/R correlation at Stereo Phase 0 / 0.15 / 0.3 / 0.5: " << c[0] << " " << c[1] << " " << c[2] << " " << c[3]);
+    CHECK(c[1] < c[0] - 0.02);
+    CHECK(c[2] < c[1] - 0.1);
+    CHECK(c[3] < c[2] - 0.1);
+    if (shape != 0.0) CHECK(std::fabs(c[3]) < 0.25);  // each channel's own draws
+    r.set("Stereo Phase", 0.0, lfo);
+    r.set("Spin", 0.5, lfo);  // its own rate: its own draws
+    CHECK(correlation(r.out(static_cast<uint32_t>(kSettle + 5 * 48000))) < 0.5);
+  }
+  for (const char* key : {"auto_filter", "chorus", "phaser"}) {  // every module that embeds the LFO
+    CAPTURE(key);
+    FxRig r(key, 1000.0, 0.5);
+    const DeviceId lfo = r.sub("LFO");
+    r.set("Rate", 20.0, lfo);
+    auto apart = [&](double shape, double stereo) {
+      r.set("Shape", shape, lfo);
+      r.set("Stereo Phase", stereo, lfo);
+      if (std::string(key) == "auto_filter") r.set("LFO Amount", 1.0);
+      const golden::Channels o = r.out(static_cast<uint32_t>(kSettle + 24000));
+      double d = 0.0;
+      for (size_t i = kSettle; i < o[0].size(); ++i) d = std::max(d, std::fabs(static_cast<double>(o[0][i]) - o[1][i]));
+      return d;
+    };
+    const double sine = apart(0.0, 0.0);  // what the module itself keeps apart
+    MESSAGE(key << ": |L - R| at Stereo Phase 0, Sine " << sine << ", Random " << apart(5.0, 0.0) << ", at 1/2 " << apart(5.0, 0.5));
+    if (sine < 1e-6) CHECK(apart(5.0, 0.0) < 1e-6);
+    CHECK(apart(5.0, 0.5) > 1e-2);
+  }
+}
+
 TEST_CASE("FX.1 Auto Filter: Env Amount -100 % closes the filter on a loud tone (the Envelope Follower inside)") {
   auto level = [](double env) {
     FxRig r("auto_filter", 500.0, 0.9);

@@ -11,6 +11,7 @@
 //               broken chain or the same shape again rebuilds the whole inside; refusals
 //   width       a cable that is not N lanes wide is bound at the Matrix's own input (laneWidths)
 //   soft clip   the Math op's reference: the identity inside ±1 exactly, C1 at ±1, below 2 everywhere
+#include <bit>
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -175,7 +176,11 @@ TEST_CASE("matrix: the catalogue entry; the chain, the atoms, the settings and t
   CHECK(m->kind == ModuleKind::Matrix);
   CHECK(m->name == "Matrix");
   CHECK_FALSE(m->instrument);
-  for (const uint32_t n : kLaneCounts)
+  auto counts = [](Counts c) {  // (an N of 1 has no pack)
+    std::erase_if(c, [](const auto& x) { return x.second == 0; });
+    return c;
+  };
+  for (uint32_t n = 1; n <= kMaxLaneCount; ++n)  // BR22.E: every N
     for (uint32_t stages = 1; stages <= kMaxMatrixStages; ++stages) {
       CAPTURE(n);
       CAPTURE(stages);
@@ -189,20 +194,21 @@ TEST_CASE("matrix: the catalogue entry; the chain, the atoms, the settings and t
       CHECK(valueBlockUnits(d.dev(mi.roles.mix)) == doctest::Approx(1.0));
       CHECK(valueBlockUnits(d.dev(mi.roles.smear)) == doctest::Approx(kMatrixDefaultSmearSeconds).epsilon(1e-6));
       CHECK(valueBlockUnits(d.dev(mi.roles.guard)) == 1.0);  // on
-      // A Mix stage: N channels, the butterflies (two mul and two muladd per pair, N / 2 · log2 N pairs), the rotation
+      // A Mix stage: N channels, the butterflies (two mul and two muladd per pair; a power of two: N / 2 · log2 N pairs), the rotation
       // (mul, sin, neg, muladd, max, sqrt), N − 1 packs.
-      const uint32_t fly = n * log2of(n);
+      const uint32_t fly = 2 * matrixButterflies(n).count;
+      if (std::has_single_bit(n)) CHECK(fly == n * log2of(n));
       for (uint32_t s = 0; s < stages; ++s) {
         CHECK(d.dev(mi.roles.mixStage[s]).name == "Mix " + std::to_string(s + 1));
         CHECK(d.atomsIn(mi.roles.mixStage[s]) ==
-              Counts{{"channel", n}, {"mul", fly + 1}, {"muladd", fly + 1}, {"sin", 1}, {"neg", 1}, {"max", 1}, {"sqrt", 1}, {"pack", n - 1}});
+              counts({{"channel", n}, {"mul", fly + 1}, {"muladd", fly + 1}, {"sin", 1}, {"neg", 1}, {"max", 1}, {"sqrt", 1}, {"pack", n - 1}}));
       }
       // A Delays stage: one whole-sample delay line on the lane cable, its time the N constants × the span.
       for (uint32_t s = 0; s + 1 < stages; ++s) {
         CAPTURE(s);
         CHECK(d.dev(mi.roles.delayStage[s]).name == "Delays " + std::to_string(s + 1));
-        CHECK(d.atomsIn(mi.roles.delayStage[s]) == (s == 0 ? Counts{{"delay_whole", 1}, {"muladd", 1}, {"div", 1}, {"sr", 1}, {"pack", 2 * (n - 1)}}
-                                                           : Counts{{"delay_whole", 1}, {"muladd", 1}, {"mul", 1}, {"div", 1}, {"sr", 1}, {"pack", 2 * (n - 1)}}));
+        CHECK(d.atomsIn(mi.roles.delayStage[s]) == (s == 0 ? counts({{"delay_whole", 1}, {"muladd", 1}, {"div", 1}, {"sr", 1}, {"pack", 2 * (n - 1)}})
+                                                           : counts({{"delay_whole", 1}, {"muladd", 1}, {"mul", 1}, {"div", 1}, {"sr", 1}, {"pack", 2 * (n - 1)}})));
         std::set<double> times;
         const Device* line = nullptr;
         for (const Device* x : groupMembers(findDevice(d.doc(), g).track->devices, mi.roles.delayStage[s])) {
@@ -266,7 +272,7 @@ TEST_CASE("matrix: the catalogue entry; the chain, the atoms, the settings and t
 
 TEST_CASE("matrix: the stage times (BR.AC) — prime divisions of Smear: each lane Smear / one of the first N of 1, 2, 3, "
           "5 …, a different permutation per stage, rising with the cell; at every N the longest is Smear") {
-  for (const uint32_t n : kLaneCounts) {
+  for (uint32_t n = 1; n <= kMaxLaneCount; ++n) {
     std::vector<std::vector<uint32_t>> perms;
     for (uint32_t stage = 1; stage < kMaxMatrixStages; ++stage) {
       CAPTURE(n);
@@ -297,7 +303,7 @@ TEST_CASE("matrix: the stage times (BR.AC) — prime divisions of Smear: each la
     }
   }
   // Smear 50 ms: the delays are 50, 25, 16.67, 10, 7.14 … ms — the first N of them for N lanes, the longest 50 ms.
-  for (const uint32_t n : kLaneCounts) {
+  for (uint32_t n = 1; n <= kMaxLaneCount; ++n) {
     CAPTURE(n);
     std::set<double> ms;
     for (uint32_t i = 0; i < n; ++i) ms.insert(50.0 * matrixStageTime(n, 1, i));
@@ -312,18 +318,19 @@ TEST_CASE("matrix: the stage times (BR.AC) — prime divisions of Smear: each la
       for (uint32_t j = 0; j < n; ++j)
         if (matrixStageCell(n, 1, i) < matrixStageCell(n, 1, j)) CHECK(matrixStageTime(n, 1, i) < matrixStageTime(n, 1, j));
   }
-  CHECK(matrixStageTime(3, 1, 0) == 1.0);   // not a lane count
+  CHECK(matrixStageTime(17, 1, 0) == 1.0);   // not a lane count
   CHECK(matrixStageTime(8, 1, 8) == 1.0);   // not a lane
 }
 
-TEST_CASE("matrix: the Mix reference is the identity at 0, a Hadamard matrix at 1, orthogonal in between") {
-  for (const uint32_t n : kLaneCounts) {
+TEST_CASE("matrix: the Mix reference is the identity at 0, at 1 a Hadamard matrix (N a power of two), orthogonal in between") {
+  for (uint32_t n = 1; n <= kMaxLaneCount; ++n) {
     CAPTURE(n);
     const std::vector<double> id = matrixMixReference(n, 0.0);
     for (uint32_t i = 0; i < n; ++i)
       for (uint32_t j = 0; j < n; ++j) CHECK(id[i * n + j] == (i == j ? 1.0 : 0.0));
     const std::vector<double> h = matrixMixReference(n, 1.0);
-    for (const double v : h) CHECK(std::fabs(v) == doctest::Approx(1.0 / std::sqrt(static_cast<double>(n))).epsilon(1e-12));
+    if (std::has_single_bit(n))
+      for (const double v : h) CHECK(std::fabs(v) == doctest::Approx(1.0 / std::sqrt(static_cast<double>(n))).epsilon(1e-12));
     for (const double mix : {0.1, 0.3, 0.5, 0.77, 1.0, 1.6, -0.4}) {
       CAPTURE(mix);
       const std::vector<double> m = matrixMixReference(n, mix);
@@ -412,6 +419,53 @@ TEST_CASE("matrix: a stereo pair through the Mix stays the right way round, mid 
       } else if (mix < 1.0) {
         CHECK(t.emptyL + t.emptyR + t.emptyMid + t.emptySide == 0);
         CHECK(t.bothEars == n);
+      }
+    }
+  }
+}
+
+// BR22.E: the same for every other N, its middle lane (lanes.h laneEar) from and to both ears. Measured on the
+// reference; a mid and a side signal must sound on both ears after one Mix and after Mix → Delays → Mix, and a signal
+// on one side must come out of one Mix louder on that side, but for 3 lanes (one rotation of L and R between two
+// quarter turns: a side signal is quiet on one ear there, never silent).
+TEST_CASE("matrix (BR22.E): at every N that is no power of two both ears sound for mid and side, and L stays left") {
+  for (uint32_t n = 3; n <= kMaxLaneCount; ++n) {
+    if (std::has_single_bit(n)) continue;
+    CAPTURE(n);
+    const MatrixButterflies f = matrixButterflies(n);
+    CHECK(f.count == 2 * (n - std::bit_floor(n)) + matrixButterflies(std::bit_floor(n)).count);
+    for (const double mix : {0.3, 0.55, 0.8, 1.0}) {
+      CAPTURE(mix);
+      const std::vector<double> m = matrixMixReference(n, mix);
+      const double gain = laneMergeGain(n), half = std::sqrt(0.5);
+      auto fan = [&](uint32_t lane, double l, double r) {
+        const LaneEar e = laneEar(n, lane);
+        return e == LaneEar::Left ? l : e == LaneEar::Right ? r : 0.5 * (l + r);
+      };
+      auto to = [&](uint32_t lane, uint32_t ear) {
+        const LaneEar e = laneEar(n, lane);
+        return e == LaneEar::Both ? gain * half : static_cast<uint32_t>(e) == ear ? gain : 0.0;
+      };
+      auto energy = [&](double l, double r, uint32_t stages, uint32_t ear) {
+        std::vector<double> x(n, 0.0), back(n, 0.0);
+        double sum = 0.0;
+        for (uint32_t i = 0; i < n; ++i)
+          for (uint32_t j = 0; j < n; ++j) x[i] += m[i * n + j] * fan(j, l, r), back[j] += to(i, ear) * m[i * n + j];
+        for (uint32_t i = 0; i < n; ++i) sum += stages == 1 ? to(i, ear) * x[i] : 0.0;
+        if (stages == 1) return sum * sum;
+        for (uint32_t i = 0; i < n; ++i) sum += back[i] * back[i] * x[i] * x[i];
+        return sum;
+      };
+      for (const uint32_t stages : {1u, 2u})
+        for (const uint32_t ear : {0u, 1u}) {
+          CAPTURE(stages);
+          CAPTURE(ear);
+          CHECK(energy(half, half, stages, ear) > (stages == 1 ? 0.05 : 0.1));
+          CHECK(energy(half, -half, stages, ear) > (stages == 1 ? 0.05 : 0.1));
+        }
+      if (n > 3) {
+        CHECK(energy(1.0, 0.0, 1, 0) > 2.0 * energy(1.0, 0.0, 1, 1));
+        CHECK(energy(0.0, 1.0, 1, 1) > 2.0 * energy(0.0, 1.0, 1, 0));
       }
     }
   }
@@ -548,7 +602,8 @@ TEST_CASE("matrix: setLaneCount and setMatrixStages keep the stage groups, the c
   // Refusals.
   CHECK_FALSE(ops::setMatrixStages(d.doc(), d.store.ids(), g, 0).ok());
   CHECK_FALSE(ops::setMatrixStages(d.doc(), d.store.ids(), g, 5).ok());
-  CHECK_FALSE(ops::setLaneCount(d.doc(), d.store.ids(), g, 3).ok());
+  CHECK_FALSE(ops::setLaneCount(d.doc(), d.store.ids(), g, 0).ok());
+  CHECK_FALSE(ops::setLaneCount(d.doc(), d.store.ids(), g, 17).ok());
   CHECK_FALSE(ops::setMatrixStages(d.doc(), d.store.ids(), src, 2).ok());  // a VCA
 }
 

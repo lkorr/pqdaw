@@ -4694,3 +4694,13 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - Reverb: Size, Mod and Predelay start at 0 ms; new Low Cut, High Cut, Damp Freq, Mod Rate, Mod Spread; Mod is in ms (to 10).
 - Check: zoomed in past the point where the column would cover 60 % of the window, it scrolls away; the sound of Size
   near 0 and of deep Mod. Not checked in the live app.
+
+## 2026-12-22 · BR22.E 👁 Lane count stepper, pitch zoom (tickets 2026-12-21_23-09-57, _23-13-22)
+- Every N chip (Lanes, Merge, Unpack, Pack, Matrix, Spread, Reverb) is a stepper: minus, the count, plus. 1 to 16 lanes
+  (1 to 8 stereo). A click on the count lists them all; Up / Down step it.
+- An odd count has a middle lane that goes to both ears; the others alternate left and right.
+- Phase Accumulator: a small button by the lower end of the Pitch arc steps it through ±96, ±12 and ±1
+  semitones. Value, spread and modulation depth drags all get finer with it. A value outside the range shows an arrow at the
+  arc's end and keeps its readout.
+- Check: the button's size and place at 100 % zoom; the sound of repeated notes with long releases (they now overlap
+  instead of being taken over); Wavetable Drive with Bias away from the centre. Not checked in the live app.

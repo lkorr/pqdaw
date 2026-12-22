@@ -249,7 +249,7 @@ TEST_CASE("AU.voices transport: restart while playing, stop + play while releasi
   const double chord = 4e-3;  // the 4-note chord (degree 11 = 494 Hz) adds its own 4th difference
   o.actions = {{Action::Play, 200, 0}};
   checkSmooth(render(s.store.current(), o).y, chord);
-  o.actions = {{Action::Stop, 200}, {Action::Play, 260, 0}};  // 80 ms into the release: the same pitch retriggers
+  o.actions = {{Action::Stop, 200}, {Action::Play, 260, 0}};  // 80 ms into the release: the same pitch again
   checkSmooth(render(s.store.current(), o).y, chord);
   o.actions = {{Action::Loop, 0, 0, 2 * kPpq}};
   checkSmooth(render(s.store.current(), o).y, kOneVoice);

@@ -184,8 +184,16 @@ void snapDepthArcs(std::span<DepthArc> arcs, int32_t steps) noexcept {
 
 void paintDepthArcs(ui::FacePainter& p, const DepthTrack& t, std::span<const DepthArc> arcs, ui::Rgba body, bool hot, DepthLive live) {
   const float s = t.scale;
+  const bool zoomed = t.viewLo > 0.0f || t.viewHi < 1.0f;  // BR22.E: knob positions → places on the shown part
+  auto place = [&](float x) { return std::clamp((x - t.viewLo) / std::max(t.viewHi - t.viewLo, 1e-6f), 0.0f, 1.0f); };
+  if (zoomed && live.hi >= live.lo) live = {place(live.lo), place(live.hi)};
   for (size_t i = 0; i < arcs.size(); ++i) {
-    const DepthArc& a = arcs[i];
+    DepthArc a = arcs[i];
+    if (zoomed) {
+      a.overLo = a.overLo || std::min(a.lo, a.hi) < t.viewLo;
+      a.overHi = a.overHi || std::max(a.lo, a.hi) > t.viewHi;
+      a.lo = place(a.lo), a.hi = place(a.hi), a.end = place(a.end);
+    }
     const bool lit = a.focused || hot;  // MD.3: idle rings thin and quiet; the focus or the pointer lights them
     const bool handle = a.focused || (hot && i + 1 == arcs.size());
     const float w = (lit ? 2.4f : 1.25f) * s;  // MD.5: idle against lit told apart at a glance (they were 1.5 / 2.2)
@@ -300,6 +308,9 @@ void DepthArcDrag::press(const FacePointer& e, const DepthTrack& t, const DepthA
   dir_ = l > 0.0f ? ui::Vec2{t.dragDir.x / l, t.dragDir.y / l} : ui::Vec2{0.0f, -1.0f};
   px_ = std::max({t.dragUnits * e.pxPerUnit, t.dragPx * e.uiScale, 1e-3f});
   if (a.unitTravel > 0.0f) px_ *= std::clamp(a.unitTravel, kDepthMinUnitTravel, 1.0f);  // BR.X: depth in units
+  const double view = std::clamp(static_cast<double>(t.viewHi) - t.viewLo, 1e-5, 1.0);  // BR22.E: a zoomed track
+  px_ = static_cast<float>(px_ / view);
+  steps_ = 1000.0 * std::pow(10.0, std::ceil(-std::log10(view) - 1e-6));
   g.beginDepth(a.wire);
 }
 
@@ -325,7 +336,7 @@ bool DepthArcDrag::pointer(const FacePointer& e, DepthGestures& g) {
     }
     const double px = dot({e.device.x - startDev_.x, e.device.y - startDev_.y}, dir_);
     const double d = std::clamp(start_ + (fine_ ? 0.1 : 1.0) * px / static_cast<double>(px_), -1.0, 1.0);
-    last_ = std::round(d * 1000.0) / 1000.0;
+    last_ = std::round(d * steps_) / steps_;
     g.setDepth(wire_, last_);
     return true;
   }
@@ -569,7 +580,10 @@ std::string depthText(const doc::Project& p, const doc::Wire& w) {
   }
   const double pct = w.amount * 100.0;
   // MD.5: one decimal below 10 % (a Shift-fine step is 0.1 %; "+0 %" said nothing).
-  std::snprintf(buf, sizeof buf, std::fabs(pct) < 9.95 ? ": depth %+.1f %% %s" : ": depth %+.0f %% %s", pct, w.bipolar ? "bipolar" : "unipolar");
+  // BR22.E: and as many more as a depth set on a zoomed control has.
+  if (std::fabs(pct) < 9.95 && std::fabs(pct * 10.0 - std::round(pct * 10.0)) > 1e-6)
+    std::snprintf(buf, sizeof buf, ": depth %+.3f %% %s", pct, w.bipolar ? "bipolar" : "unipolar");
+  else std::snprintf(buf, sizeof buf, std::fabs(pct) < 9.95 ? ": depth %+.1f %% %s" : ": depth %+.0f %% %s", pct, w.bipolar ? "bipolar" : "unipolar");
   return depthSourceName(p, w) + " \u2192 " + depthTargetName(p, w) + buf + depthSpanText(p, w);
 }
 
@@ -593,7 +607,7 @@ std::string formatCurveUnits(const dsp::Curve& c, double v) {
       const double ms = v * 1000.0;
       return fmt(ms < 9.95 && std::fabs(ms - std::round(ms)) >= 0.05 ? "%.1f ms" : "%.0f ms", ms);
     }
-    case dsp::CurveUnit::Cents: return fmt("%.0f c", v);
+    case dsp::CurveUnit::Cents: return fmt(std::fabs(v) < 100.0 && std::fabs(v - std::round(v)) >= 0.05 ? "%.1f c" : "%.0f c", v);
     case dsp::CurveUnit::None: break;
   }
   if (c.step >= 1.0) return fmt("%.0f", v);

@@ -98,14 +98,14 @@ EditResult clearMetaFieldSpread(const Project& p, DeviceId engine, const std::st
 // data and spread; a smaller N drops the lanes that are gone.
 
 // ---- FD.3: Spread (pq/document/modules.h "Spread") -------------------------------------------------------------------
-// What of Spread group `module` (spreadInfo) changes: its lane count (2, 4, 8, 16), its shape, its seed (0 …
+// What of Spread group `module` (spreadInfo) changes: its lane count (1 … 16), its shape, its seed (0 …
 // kSpreadMaxSeed); nullopt: as it is. One undo step, a structural change (one recompile): the constants, the packs and
 // the lerp rebuilt (spreadInside) for the new values, the settings set. Min and Max, the cables into them and every
 // cable from the module's output stay; its panel is unchanged. With nothing to change it rebuilds the inside as it is
 // (a hand-edited inside restored). Edit::devices: the new blocks.
 // ops::addWire (connect, connectWire): a cable from a Spread's output into a target whose signal meets a lane cable of
 // N lanes (lanes.h laneWidthAhead) also sets the Spread to N, in the same step.
-// SL.1: `stereo`: its lanes' kind (N stereo lanes: each value on a lane's two channels; N = 2, 4, 8); N on connect
+// SL.1: `stereo`: its lanes' kind (N stereo lanes: each value on a lane's two channels; N = 1 … 8); N on connect
 // takes the kind of the cable met too (lanes.h laneShapeAhead).
 struct SpreadChange {
   std::optional<uint32_t> lanes;

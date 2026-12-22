@@ -35,11 +35,16 @@
 //               middle, pd < 0 the reverse.
 //   shapeValue  WT.3 / WT.6, the value stage: w = (v + bias·(v² − ½)) / (1 + |bias|/2) (WT.6: the bias's own
 //               asymmetry on the wave — a quadratic bend: on a full-scale sine exactly a DC-free 2nd harmonic, −6 dB
-//               at |bias| = 1, peaks kept within ±1; it doubles the band at most); then, with fold or drive on,
-//               u = w + bias (the offset into them: their symmetry), u = fold(u) (below), u = k(g)·tanh(g·u)
-//               (WT.6: the drive, g = 10·drive, k(g) = √(1 + g²/2)/g keeps a full-scale sine's RMS within 0.3 dB of
-//               the dry one — the knob changes the colour, not the level; the identity as g → 0), and
-//               out = u − (the same of `bias` alone), so the offset never adds DC at silence. Smooth: no breakpoint.
+//               at |bias| = 1, peaks kept within ±1; it doubles the band at most); then the fold (below) of the wave
+//               offset by the bias (its symmetry), p = fold(w + bias), or p = w without a fold; without drive
+//               out = p − fold(bias) (w without a fold). With drive (g = 10·drive),
+//                 out = k(g)·tanh(g·(p − c)) + r,   c = p at v = 0 (silence),  r = (c − fold(bias))/√(1 + g²),
+//               k(g) = √(1 + g²/2)/g keeping a full-scale sine's RMS within 0.3 dB of the dry one: the knob changes the
+//               colour, not the level (WT.6). BR22.E: the drive is centred on SILENCE, so the wave crosses its
+//               threshold wherever v changes sign, at any level, bias and fold; WT.6 drove w + bias, and at bias −1
+//               that is ≤ −½ for the whole wave: tanh sat at −1 throughout and the output fell to 0 (ticket
+//               2026-12-21_22-47-37: −55 dB at drive 0.6, −80 dB at 1). r is the DC the wave has at silence without
+//               drive, fading as g grows, so that out → p − fold(bias) as g → 0. Smooth: no breakpoint.
 //   foldValue   fold ∈ [0, 1], θ = 12π·fold: v → sin(θ·v)/sin(θ) while θ < π/2 (a soft saturation that keeps ±1 at
 //               ±1 and tends to v as θ → 0), sin(θ·v) above (folding: up to 24 folds of a full-scale input at fold = 1;
 //               bug-wavetable: 3× TMM.1's 4π — the param's knob curve puts the old range in the lower half,
@@ -134,6 +139,8 @@ inline T pdPhase(T a, A pd) noexcept {
 // WT.6: the drive's level compensation k(g) = √(1 + g²/2)/g (a full-scale sine's RMS through k·tanh(g·v) stays
 // within 0.3 dB of the sine's; → 1/g as g → 0). One sqrt and one divide: cheap enough per sample on the live path.
 inline double driveNorm(double g) noexcept { return std::sqrt(1.0 + 0.5 * g * g) / g; }
+// BR22.E: how much of the wave's DC at silence the drive keeps (1 as g → 0).
+inline double driveRest(double g) noexcept { return 1.0 / std::sqrt(1.0 + g * g); }
 // WT.6: the bias's own asymmetry's normalisation 1/(1 + |bias|/2) (the bent wave's peaks within ±1).
 inline double biasNorm(double bias) noexcept { return 1.0 / (1.0 + 0.5 * std::fabs(bias)); }
 
@@ -144,18 +151,12 @@ struct ValueShape {
   double gainNorm = 1;   // k(g) (WT.6: driveNorm)
   double bias = 0;
   double biasNorm = 1;   // WT.6: 1/(1 + |bias|/2)
-  double offset = 0;     // the core's value at the bias alone (subtracted)
+  double offset = 0;     // fold(bias): subtracted without drive
+  double centre = 0;     // BR22.E: the drive's input at silence, and what it adds after the tanh (the top)
+  double rest = 0;
   bool core() const noexcept { return fold.theta != 0.0 || gain != 0.0; }  // fold or drive on
   bool identity() const noexcept { return !core() && bias == 0.0; }
 };
-template <class T>
-inline T shapeValueCore(T u, const ValueShape& s) noexcept {
-  using std::sin;
-  using std::tanh;
-  if (s.fold.theta != 0.0) u = sin(u * T(s.fold.theta)) * T(s.fold.norm);
-  if (s.gain != 0.0) u = tanh(u * T(s.gain)) * T(s.gainNorm);
-  return u;
-}
 inline ValueShape valueShape(double fold, double drive, double bias) noexcept {
   ValueShape s;
   s.fold = fold != 0.0 ? foldShape(fold) : FoldShape{};
@@ -163,16 +164,24 @@ inline ValueShape valueShape(double fold, double drive, double bias) noexcept {
   s.gainNorm = s.gain != 0.0 ? driveNorm(s.gain) : 1.0;
   s.bias = bias;
   s.biasNorm = biasNorm(bias);
-  s.offset = bias != 0.0 && s.core() ? shapeValueCore(bias, s) : 0.0;
+  if (bias != 0.0 && s.core()) {
+    const double silent = -0.5 * bias * s.biasNorm;  // w at v = 0
+    const bool folds = s.fold.theta != 0.0;
+    if (folds) s.offset = std::sin(bias * s.fold.theta) * s.fold.norm;
+    s.centre = folds ? std::sin((silent + bias) * s.fold.theta) * s.fold.norm : silent;
+    s.rest = (s.centre - s.offset) * driveRest(s.gain);
+  }
   return s;
 }
 template <class T>
 inline T shapeValue(T v, const ValueShape& s) noexcept {
-  if (s.identity()) return v;
-  T w = v;
-  if (s.bias != 0.0) w = (v + T(s.bias) * (v * v - T(0.5))) * T(s.biasNorm);
-  if (!s.core()) return w;
-  return shapeValueCore(w + T(s.bias), s) - T(s.offset);
+  using std::sin;
+  using std::tanh;
+  T p = v;
+  if (s.bias != 0.0) p = (v + T(s.bias) * (v * v - T(0.5))) * T(s.biasNorm);
+  if (s.fold.theta != 0.0) p = sin((p + T(s.bias)) * T(s.fold.theta)) * T(s.fold.norm);
+  if (s.gain != 0.0) return tanh((p - T(s.centre)) * T(s.gain)) * T(s.gainNorm) + T(s.rest);
+  return s.offset != 0.0 ? p - T(s.offset) : p;
 }
 
 // WT.3: every control in one place, and the composed read's taps / value stage (the order at the top).

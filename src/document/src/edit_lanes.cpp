@@ -21,7 +21,7 @@ namespace pq::doc::ops {
 using namespace detail;
 
 namespace {
-constexpr std::string_view kStereoLaneCountText = "a cable of stereo lanes has 2, 4 or 8 lanes (16 channels)";
+constexpr std::string_view kStereoLaneCountText = "a cable of stereo lanes has 1 to 8 lanes (16 channels)";
 // SL.1: kLaneStereoSetting of `module` set (1) or removed (mono lanes: no setting).
 SetDeviceSetting stereoSetting(DeviceId module, bool stereo) {
   return SetDeviceSetting{module, std::string(kLaneStereoSetting), stereo ? std::optional<double>(1.0) : std::nullopt};
@@ -34,7 +34,7 @@ EditResult setSpread(const Project& p, IdSource& ids, DeviceId module, const Spr
   const uint32_t lanes = change.lanes.value_or(info->lanes), seed = change.seed.value_or(info->seed);
   const SpreadShape shape = change.shape.value_or(info->shape);
   const bool stereo = change.stereo.value_or(info->stereo);  // SL.1
-  if (!laneCountValid(lanes)) return invalid("a lane cable has 2, 4, 8 or 16 lanes");
+  if (!laneCountValid(lanes)) return invalid("a lane cable has 1 to 16 lanes");
   if (!laneShapeValid(lanes, stereo)) return invalid(std::string(kStereoLaneCountText));
   if (seed > kSpreadMaxSeed) return invalid("a Spread's seed is 0 … " + std::to_string(kSpreadMaxSeed));
   if (static_cast<uint8_t>(shape) > static_cast<uint8_t>(SpreadShape::Scatter)) return invalid("no such Spread shape");
@@ -602,7 +602,7 @@ EditResult setReverb(const Project& p, IdSource& ids, DeviceId reverb, const Rev
   if (!info) return invalid("not a Reverb");
   const uint32_t lanes = change.lanes.value_or(laneCountValid(info->lanes) ? info->lanes : kDefaultLaneCount);
   const ReverbPreset preset = change.preset.value_or(info->preset);
-  if (!laneCountValid(lanes)) return invalid("a lane cable has 2, 4, 8 or 16 lanes");
+  if (!laneCountValid(lanes)) return invalid("a lane cable has 1 to 16 lanes");
   if (static_cast<uint8_t>(preset) < 1 || static_cast<uint8_t>(preset) > 3) return invalid("no such Reverb preset");
   const DeviceLoc loc = findDevice(p, reverb);
   const TrackId track = loc.track->id;
@@ -687,7 +687,7 @@ namespace {
 // One module's N and kind (edit_ops.h "FD.2", "SL.1"): what setLaneCount / setLaneStereo do to each module of the cable.
 EditResult setOneLaneShape(const Project& p, IdSource& ids, DeviceId module, uint32_t lanes, bool stereo, const char* label) {
   if (const std::optional<MatrixInfo> matrix = matrixInfo(p, module)) {  // FD.4
-    if (!laneCountValid(lanes)) return invalid("a lane cable has 2, 4, 8 or 16 lanes");
+    if (!laneCountValid(lanes)) return invalid("a lane cable has 1 to 16 lanes");
     if (!laneShapeValid(lanes, stereo)) return invalid(std::string(kStereoLaneCountText));
     return setMatrixShape(p, ids, *matrix, lanes, matrix->stages, label, stereo);
   }
@@ -699,7 +699,7 @@ EditResult setOneLaneShape(const Project& p, IdSource& ids, DeviceId module, uin
   }
   const std::optional<LaneModuleInfo> info = laneModuleInfo(p, module);
   if (!info) return invalid("not a lane module (Lanes, Merge, Unpack, Pack, Matrix)");
-  if (!laneCountValid(lanes)) return invalid("a lane cable has 2, 4, 8 or 16 lanes");
+  if (!laneCountValid(lanes)) return invalid("a lane cable has 1 to 16 lanes");
   if (!laneShapeValid(lanes, stereo)) return invalid(std::string(kStereoLaneCountText));
   const Track* track = findDevice(p, module).track;
   Edit out = makeEdit(label);

@@ -32,6 +32,10 @@ inline doc::TuningId addTuning(doc::DocumentStore& store, doc::TuningDef def, st
 }
 
 // TU.3: a real left click on the item of the menu on top of `layer` whose label starts with `label` (REQUIREs both).
+// BR22.E: the centre of − (0), the count (1) or + (2) of the lane stepper at (x, y), `w` wide, 14 high (lane_element.cpp).
+inline ui::Vec2 laneStepperPart(float x, float y, float w, int part) {
+  return {part == 0 ? x + 9.0f : part == 1 ? x + 0.5f * w : x + w - 9.0f, y + 7.0f};
+}
 inline void clickMenuItem(ui::TestDriver& d, ui::OverlayLayer& layer, std::string_view label) {
   INFO("menu item " << label);
   d.tree().layoutNow();

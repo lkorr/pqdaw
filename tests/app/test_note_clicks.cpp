@@ -1,8 +1,8 @@
 // BR17.I (ticket 2026-12-17_22-06-36): the ticket's patch — a Basic Synth whose Envelope Amount takes the note's
 // velocity by a Depth cable, its notes repeating pitches inside the release — played offline; its output has no
-// clicks. The cause was the same-note retrigger (voices.h): the released voice is retaken, its velocity is a
-// param-rate value read from the block's frame 0, and the group ran its ramp-free code, so the Amount stepped while
-// the voice sounded. Now its ramps run for a ramp's length after a retrigger.
+// clicks. The cause was the same-note retake (a released voice was taken over by the next note of its pitch): its velocity
+// is a param-rate value read from the block's frame 0, so the Amount stepped while the voice sounded. BR22.E removed
+// the retake: every note is a voice of its own (voices.h "Repeated notes").
 #include <doctest/doctest.h>
 
 #include <algorithm>

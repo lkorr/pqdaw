@@ -25,7 +25,7 @@ class MatrixRouteWeights {
 public:
   static constexpr uint32_t kMaxLanes = 16;
   static constexpr double kShownBelow = 1e-3;  // a weight this small draws no cable
-  // The weights at `lanes` (2, 4, 8, 16; else none) and `mix` (clamped to 0 … 1); recomputed only when either changed.
+  // The weights at `lanes` (1 … 16; else none) and `mix` (clamped to 0 … 1); recomputed only when either changed.
   // Returns whether it recomputed.
   bool update(uint32_t lanes, double mix) noexcept;
   uint32_t lanes() const noexcept { return lanes_; }

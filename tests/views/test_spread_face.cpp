@@ -29,11 +29,7 @@ Vec2 shapeCell(uint32_t k) {  // 0 … 2 the shapes, 3 the seed
   const float w = (152.0f - 6.0f) / 4.0f;
   return {8.0f + static_cast<float>(k) * (w + 2.0f) + 0.5f * w, 48.0f + 6.5f};
 }
-Vec2 chip(uint32_t lanes) {  // the N chip at (84, 5), 76 wide
-  const float cell = (76.0f - 6.0f) / 4.0f;
-  const uint32_t k = lanes == 2 ? 0u : lanes == 4 ? 1u : lanes == 8 ? 2u : 3u;
-  return {84.0f + static_cast<float>(k) * (cell + 2.0f) + 0.5f * cell, 5.0f + 7.0f};
-}
+Vec2 chip(int part) { return pq::views::test::laneStepperPart(84.0f, 5.0f, 76.0f, part); }  // the N chip at (84, 5), 76 wide
 
 doc::SpreadInfo info(const Ui& u, doc::DeviceId g) {
   const std::optional<doc::SpreadInfo> m = doc::spreadInfo(*u.ctx.doc(), g);
@@ -137,9 +133,15 @@ TEST_CASE("spread: Tab, the name, Enter places it; the Min / Max handles, the sh
   CHECK(info(u, sp).roles.max == s0.roles.max);
   CHECK(knob(u, s0.roles.max) == maxNow);
 
-  // The N chip: 16.
+  // The N chip: + — 9 lanes; then 16 from its list.
   h0 = u.history();
-  u.d.click(u.at(sp, chip(16)));
+  u.d.click(u.at(sp, chip(2)));
+  u.d.step();
+  CHECK(info(u, sp).lanes == 9);
+  CHECK(u.history() == h0 + 1);
+  h0 = u.history();
+  u.d.click(u.at(sp, chip(1)));
+  pq::views::test::clickMenuItem(u.d, u.shell->overlay(), "16 lanes");
   u.d.step();
   CHECK(info(u, sp).lanes == 16);
   CHECK(u.history() == h0 + 1);

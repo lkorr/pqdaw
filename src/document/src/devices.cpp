@@ -290,7 +290,7 @@ InWidthPatches& inWidthPatches() {
 }  // namespace
 
 const graph::Patch& groupInWidthPatch(uint16_t width, bool voice) {
-  width = std::clamp<uint16_t>(width, 2, graph::kMaxWidth);
+  width = std::clamp<uint16_t>(width, 1, graph::kMaxWidth);
   InWidthPatches& x = inWidthPatches();
   std::lock_guard lock(x.m);
   auto it = x.made.find((static_cast<uint32_t>(width) << 1) | (voice ? 1u : 0u));

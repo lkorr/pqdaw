@@ -1251,3 +1251,36 @@ TEST_CASE("BR20.B (ticket 2026-12-20_13-16-44): a lane cable onto a Phase Accumu
   settle(u);
   CHECK(tabOf(u, pa) == 3u);
 }
+
+// BR22.E (bug report 2026-12-21 23-13-22: "trying to apply spread for unison … difficult to apply a subtle amount").
+TEST_CASE("arc zoom (BR22.E): a spread on the Phase Accumulator's Pitch at ±1 semitone: 30 px of drag are 20 cents each way — real dispatch") {
+  Ui u;
+  const doc::DeviceId sp = u.place(u.spot(0, 0), "spread", "Spread");
+  const doc::DeviceId pa = u.place(u.spot(1, 0), "phase accumulator", "Phase Accumulator");
+  const doc::DeviceId freq = test_blocks::member(*u.ctx.doc(), pa, "Frequency"), pitch = test_blocks::member(*u.ctx.doc(), pa, doc::kPaPitch);
+  REQUIRE(pitch.valid());
+  {
+    doc::Wire w;
+    w.id = u.ctx.store().ids().wire();
+    w.from = sp;
+    w.to = freq;
+    w.param = std::string(doc::kValueParam);
+    REQUIRE(u.ctx.store().dispatch(doc::AddWire{w}).ok());
+  }
+  settle(u);
+  u.ctx.setLaneSpreadTool(ViewContext::LaneSpreadTool{pa, true, {}, doc::SpreadShape::Even, 1});
+  for (int k = 0; k < 2; ++k) {  // ±96 → ±12 → ±1
+    u.d.click(u.at(pa, {108.0f, 103.0f}));
+    settle(u);
+    u.d.advance(0.6);
+  }
+  const size_t h0 = u.history();
+  const Vec2 p = u.at(pa, {60.0f + 39.0f * std::cos(0.45f), 64.0f + 39.0f * std::sin(0.45f)});
+  u.d.drag(p, {p.x, p.y - 30.0f}, 6);
+  settle(u);
+  CHECK(u.history() == h0 + 1);
+  const doc::LaneSpread s = spreadOf(u, pitch);
+  REQUIRE(s.on);
+  CHECK(s.hi * 4800.0 == doctest::Approx(20.0).epsilon(1e-3));  // (the curve's middle: 4800 cents per whole travel)
+  CHECK(s.lo * 4800.0 == doctest::Approx(-20.0).epsilon(1e-3));
+}

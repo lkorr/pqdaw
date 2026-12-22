@@ -435,19 +435,15 @@ double valueStageD(const ValueShape& vs, double v, double* dydv) noexcept {
     d = (1.0 + 2.0 * vs.bias * v) * vs.biasNorm;
     u = (v + vs.bias * (v * v - 0.5)) * vs.biasNorm;
   }
-  if (!vs.core()) {
-    if (dydv) *dydv = d;
-    return u;
-  }
-  u += vs.bias;
   if (vs.fold.theta != 0.0) {
-    d *= vs.fold.theta * std::cos(vs.fold.theta * u) * vs.fold.norm;
-    u = std::sin(vs.fold.theta * u) * vs.fold.norm;
+    const double x = vs.fold.theta * (u + vs.bias);
+    d *= vs.fold.theta * std::cos(x) * vs.fold.norm;
+    u = std::sin(x) * vs.fold.norm;
   }
   if (vs.gain != 0.0) {
-    const double t = std::tanh(vs.gain * u);
-    d *= vs.gain * (1.0 - t * t) * vs.gainNorm;
-    u = t * vs.gainNorm;
+    const double t = std::tanh(vs.gain * (u - vs.centre));
+    if (dydv) *dydv = d * vs.gain * (1.0 - t * t) * vs.gainNorm;
+    return t * vs.gainNorm + vs.rest;
   }
   if (dydv) *dydv = d;
   return u - vs.offset;
@@ -559,56 +555,43 @@ double shapeCurve(const FrameTableView& t, float position, const LiveLevels& lv,
 
 namespace {
 
-// WT.3 (wave_warp.h): the value stage's core per lane — the fold (θ = 0: off) then the drive (g = 0: off). The norms:
-// 1/sin θ below θ = π/2 (the soft fold), 1/tanh g.
-// SW.J3: the norms depend on θ and g only: computed once per frame and shared by both core calls of a biased stage
-// (two half-turn sines, a division, a square root less per frame; the same values).
-template <class S>
-struct CoreNorms {
-  typename S::F fold, drive;
-};
-template <class S>
-__forceinline CoreNorms<S> coreNormsS(typename S::F theta, typename S::F g, bool foldOn, bool driveOn) noexcept {
-  using F = typename S::F;
-  CoreNorms<S> n{S::zero(), S::zero()};
-  if (foldOn) {
-    const F invPi = S::set(static_cast<float>(1.0 / std::numbers::pi));
-    const F soft = S::lt(theta, S::set(static_cast<float>(0.5 * std::numbers::pi)));
-    n.fold = S::select(soft, S::div(S::set(1.0f), S::fastSinPi(S::mul(theta, invPi))), S::set(1.0f));
-  }
-  if (driveOn) {
-    const F gs = S::select(S::eq(g, S::zero()), S::set(1.0f), g);
-    n.drive = S::div(S::sqrt(S::fma(S::mul(gs, gs), S::set(0.5f), S::set(1.0f))), gs);
-  }
-  return n;
-}
-template <class S>
-__forceinline typename S::F valueCoreS(typename S::F u, typename S::F theta, typename S::F g, const CoreNorms<S>& nm,
-                                       bool foldOn, bool driveOn) noexcept {
-  using F = typename S::F;
-  if (foldOn) {
-    // CP.2: the half-turn polynomial (fastSinPi of x/π: relative error ~1e-7 near 0, so sin(θu)/sin θ keeps its
-    // precision at a small θ; 1.44e-7 absolute at most) instead of two SVML sines per sample.
-    const F invPi = S::set(static_cast<float>(1.0 / std::numbers::pi));
-    u = S::select(S::eq(theta, S::zero()), u, S::mul(S::fastSinPi(S::mul(S::mul(theta, u), invPi)), nm.fold));
-  }
-  if (driveOn) {  // WT.6: k(g)·tanh(g·u), k(g) = √(1 + g²/2)/g (wave_warp.h driveNorm)
-    const F off = S::eq(g, S::zero());
-    u = S::select(off, u, S::mul(S::exactTanh(S::mul(g, u)), nm.drive));
-  }
-  return u;
-}
-// The whole value stage (wave_warp.h shapeValue): WT.6 the bias's asymmetry w = (v + b·(v² − ½))/(1 + |b|/2) (with
-// biasOn), then with fold or drive core(w + b) − core(b).
+// WT.3 (wave_warp.h shapeValue): the value stage per lane — WT.6 the bias's asymmetry w = (v + b·(v² − ½))/(1 + |b|/2)
+// (with biasOn), p = fold(w + b) (θ = 0: w + b, the same less its offset b), then without drive (g = 0) p − fold(b),
+// with it k(g)·tanh(g·(p − c)) + (c − fold(b))/√(1 + g²), c = p at v = 0 (BR22.E). One tanh and at most three half-turn
+// sines a frame (CP.2: fastSinPi of x/π: relative error ~1e-7 near 0, so sin(θu)/sin θ keeps its precision at a small
+// θ; 1.44e-7 absolute at most).
 template <class S>
 __forceinline typename S::F valueStageS(typename S::F v, typename S::F theta, typename S::F g, typename S::F bias,
                                         bool foldOn, bool driveOn, bool biasOn) noexcept {
-  const CoreNorms<S> nm = coreNormsS<S>(theta, g, foldOn, driveOn);
-  if (!biasOn) return valueCoreS<S>(v, theta, g, nm, foldOn, driveOn);
-  const auto norm = S::div(S::set(1.0f), S::fma(S::abs(bias), S::set(0.5f), S::set(1.0f)));
-  const auto w = S::mul(S::fma(bias, S::fma(v, v, S::set(-0.5f)), v), norm);
-  if (!foldOn && !driveOn) return w;
-  return S::sub(valueCoreS<S>(S::add(w, bias), theta, g, nm, foldOn, driveOn), valueCoreS<S>(bias, theta, g, nm, foldOn, driveOn));
+  using F = typename S::F;
+  const F one = S::set(1.0f), half = S::set(0.5f);
+  F p = v, silent = S::zero();
+  if (biasOn) {
+    const F norm = S::div(one, S::fma(S::abs(bias), half, one));
+    p = S::mul(S::fma(bias, S::fma(v, v, S::set(-0.5f)), v), norm);
+    silent = S::mul(S::mul(bias, S::set(-0.5f)), norm);
+  }
+  F offset = S::zero(), centre = silent;
+  if (foldOn) {
+    const F invPi = S::set(static_cast<float>(1.0 / std::numbers::pi));
+    const F soft = S::lt(theta, S::set(static_cast<float>(0.5 * std::numbers::pi)));
+    const F off = S::eq(theta, S::zero());
+    const F norm = S::select(soft, S::div(one, S::fastSinPi(S::mul(theta, invPi))), one);
+    auto fold = [&](F u) { return S::select(off, u, S::mul(S::fastSinPi(S::mul(S::mul(theta, u), invPi)), norm)); };
+    if (biasOn) {
+      p = S::add(p, bias);
+      offset = fold(bias);
+      if (driveOn) centre = fold(S::add(silent, bias));
+    }
+    p = fold(p);
+  }
+  const F plain = foldOn && biasOn ? S::sub(p, offset) : p;
+  if (!driveOn) return plain;
+  const F off = S::eq(g, S::zero()), gs = S::select(off, one, g), g2 = S::mul(gs, gs);
+  const F k = S::div(S::sqrt(S::fma(g2, half, one)), gs);  // driveNorm
+  if (!biasOn) return S::select(off, p, S::mul(S::exactTanh(S::mul(g, p)), k));
+  const F rest = S::div(S::sub(centre, offset), S::sqrt(S::add(g2, one)));  // driveRest
+  return S::select(off, plain, S::fma(S::exactTanh(S::mul(g, S::sub(p, centre))), k, rest));
 }
 // The value stage's band spread (wave_live.h liveSpeedScale without kLiveBandScale):
 // (1 + θ·(1 + |bias|))·(1 + g)·(1 + |bias|) (WT.6: the bias's quadratic).

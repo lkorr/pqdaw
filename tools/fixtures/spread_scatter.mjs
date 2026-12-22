@@ -1,5 +1,5 @@
 // FD.3 (docs/plans/FD.md "FD.3"; pq/document/modules.h "Spread"): generates the SCATTER tables of the Spread module —
-// per lane count N (2, 4, 8, 16) the constants t_i in (0, 1) of value_i = min + (max − min) · t_i.
+// per lane count N (1 … 16) the constants t_i in (0, 1) of value_i = min + (max − min) · t_i.
 //
 // The rule (what tests/document/test_spread.cpp checks of the tables, independently of this script):
 //   - stratified: lane i's t lies in the middle 80 % of the i-th of N equal parts of [0, 1] (ascending, never closer
@@ -10,7 +10,7 @@
 // Greedy: lane 0 first; each lane takes the first candidate of its stratum, in the order (i + 0.1 + 0.8 · frac(0.5 +
 // k / φ)) / N for k = 0, 1, …, that holds the rule against the lanes before it. Deterministic.
 //
-//   node tools/fixtures/spread_scatter.mjs        prints the C++ tables (src/document/src/modules.cpp kScatter*)
+//   node tools/fixtures/spread_scatter.mjs        prints the C++ table (src/document/src/modules.cpp kScatter: the counts one after another)
 const kRatios = [1.5, 2, 3, 4, 5, 6, 8, 10, 12, 16, 20, Infinity];
 const kMaxInt = 8;
 const kTolerance = 5e-4;
@@ -53,7 +53,9 @@ function scatter(n) {
   return t;
 }
 
-for (const n of [2, 4, 8, 16]) {
+const all = [];
+for (let n = 1; n <= 16; ++n) {
   const t = scatter(n);
-  console.log(`constexpr std::array<float, ${n}> kScatter${n} = {{${t.map((x) => x.toPrecision(9) + "f").join(", ")}}};`);
+  all.push(`    // ${n}\n    ${t.map((x) => x.toPrecision(9) + "f").join(", ")}`);
 }
+console.log(`constexpr float kScatter[] = {\n${all.join(",\n")}};`);

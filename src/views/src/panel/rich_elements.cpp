@@ -1031,29 +1031,46 @@ public:
       {"readoutX", StyleSpec::Type::Number, 95.0},
       {"readoutY", StyleSpec::Type::Number, 115.5},
       {"readoutWhen", StyleSpec::Type::Choice, 0, "moved", kReadoutWhen},
+      {"zoom", StyleSpec::Type::Text, 0, ""},
+      {"zoomX", StyleSpec::Type::Number, 108.0},
+      {"zoomY", StyleSpec::Type::Number, 103.0},
   };
+  // BR22.E (bug report 2026-12-21 23-13-22): the ZOOM — `zoom` lists half ranges in the curve's units ("1200|100": ±12
+  // and ±1 semitones); a small button at (zoomX, zoomY) says the range shown and steps to the next (the whole travel,
+  // then each, then the whole again). The range is a WINDOW of knob positions around 0 over the whole arc: the ticks,
+  // the value, the lanes, the depth arcs and every drag (value, spread, depth) go by it, so the pointer is as many times
+  // finer. View state (PanelTarget::viewValue), never the value's range: one outside the window sits at the arc's end with
+  // an arrow, its readout true, and a drag moves it from where it is, across the window's ends too.
 
   bool interactive() const noexcept override { return true; }
   uint32_t staticLayerCount() const noexcept override { return 1; }
   Rgba staticLayerColour(const ui::Theme& th, uint32_t) const noexcept override { return th.face.track; }
+  bool pastPlate() const noexcept override { return !txt("zoom", "").empty(); }  // (its button is outside the round plate)
+  uint64_t liveKey(const PanelTarget& t) const override {
+    const uint64_t k = ValueElement::liveKey(t);
+    const uint64_t z = zooms().empty() ? 0u : (static_cast<uint64_t>(level(t)) << 1 | (zoomHot_ ? 1u : 0u));
+    return z == 0 ? k : (k ^ z) * 0x100000001B3ull;
+  }
   void paintStatic(ui::FacePainter& p, uint32_t) const override {
     const G g = geom();
+    if (!zooms().empty()) p.roundedRect(zoomRect(), 3.0f, ui::rgba(255, 255, 255));
     p.arc(g.c, g.r, angle(0.0f), angle(1.0f), g.track, ui::rgba(255, 255, 255));
   }
   void paintLive(ui::FacePainter& p, const ElementEnv& env) override {
     const ui::Theme& th = *env.theme;
     PanelTarget& t = *env.target;
     const G g = geom();
-    const bool hot = env.hovered || drag_;
+    window(t);
+    const bool hot = (env.hovered && !zoomHot_) || drag_;
     p.arc(g.c, g.r, angle(0.0f), angle(1.0f), g.track, hot ? th.face.hover : 0);
     // Ticks (through the bound curve: where those values are on the travel), outside the track in the frame colour.
     const doc::Binding* b = binding();
     const BoundInfo* info = b != nullptr ? &t.info(*b) : nullptr;
     if (info != nullptr && info->valid) {
-      if (info->generation != tickGen_ || ticks_.empty()) buildTicks(*info);
+      if (info->generation != tickGen_ || level_ != tickLevel_ || ticks_.empty()) buildTicks(*info);
       const float r0 = g.r + g.track * 0.5f + 1.25f;
       for (const Tick& k : ticks_) {
-        const float a = angle(static_cast<float>(k.t));
+        const float a = angle(place(k.t));
         p.line(polar(g, r0, a), polar(g, r0 + k.len, a), k.width, th.face.frame);
       }
     }
@@ -1061,10 +1078,20 @@ public:
     const bool driven = b != nullptr && t.driven(*b);
     const Rgba col = driven ? th.face.valueDriven : colour(th, "colour", "value", th.face.value);
     const float o = static_cast<float>(std::clamp(num("origin", 0.0), 0.0, 1.0));
-    const float a0 = angle(o), a1 = angle(static_cast<float>(v));
+    const float a0 = angle(place(o)), a1 = angle(place(v));
     p.arc(g.c, g.r, std::min(a0, a1), std::max(a0, a1), std::max(0.5f, g.track - 2.0f), col);
     const float hr0 = g.r - g.track * 0.5f - 1.0f, hr1 = g.r + g.track * 0.5f + 1.0f;
     p.line(polar(g, hr0, a1), polar(g, hr1, a1), drag_ ? 2.5f : 2.0f, driven ? th.face.valueDriven : th.face.handle);
+    if (v < lo_ || v > hi_) {  // BR22.E: outside the window: an arrow past the end it lies beyond
+      const float tip = a1 + (v > hi_ ? 1.0f : -1.0f) * (num("sweep", 90.0) < 0.0 ? -1.0f : 1.0f) * 3.5f / g.r;
+      p.line(polar(g, hr0 + 1.5f, a1), polar(g, g.r, tip), 1.25f, col);
+      p.line(polar(g, hr1 - 1.5f, a1), polar(g, g.r, tip), 1.25f, col);
+    }
+    if (!zooms().empty() && !env.ghost && info != nullptr) {
+      const Rect z = zoomRect();
+      if (level_ != 0) outlineRect(p, z, 3.0f, 0.75f, ui::mulAlpha(th.face.value, 0.8f));
+      p.text({(z.x0 + z.x1) * 0.5f, (z.y0 + z.y1) * 0.5f}, zoomText(*info), 6.0f, zoomHot_ && env.hovered ? th.face.handle : level_ != 0 ? th.face.value : th.face.ink);
+    }
     // LV.1: the lanes as ticks across the track, a spread's range as a band outside it (ValueElement::paintLanes).
     if (!env.ghost) paintLanes(p, t, lanesArc(), col, th.face.handle, 1.0f);
     paintDepth(p, env);  // MD.2: the focused cables' depth arcs outside the track, over its ticks
@@ -1076,7 +1103,7 @@ public:
     }
   }
   bool hit(Vec2 l) const noexcept override {
-    if (depthCovers(l)) return true;  // MD.2: its depth arcs
+    if (depthCovers(l) || onZoom(l)) return true;  // MD.2: its depth arcs; BR22.E: the zoom button
     const G g = geom();
     const float dx = l.x - g.c.x, dy = l.y - g.c.y, r = std::sqrt(dx * dx + dy * dy);
     if (r < static_cast<float>(num("hitR0", 29.0)) || r > static_cast<float>(num("hitR1", 50.0))) return false;
@@ -1098,6 +1125,17 @@ public:
     using K = FacePointer::Kind;
     const doc::Binding* b = binding();
     noteGestures(e, t);  // GU.13
+    window(t);
+    if (e.kind == K::Move && !drag_ && !depth_.active()) {
+      const bool z = onZoom(e.local), changed = z != zoomHot_;
+      zoomHot_ = z;
+      return changed;
+    }
+    if (e.kind == K::Down && e.button == ui::PointerButton::Left && (e.mods & ui::mod::kAlt) == 0 && onZoom(e.local)) {
+      t.setViewValue(id(), "zoom", static_cast<double>((level_ + 1) % (zooms().size() + 1)));
+      window(t);
+      return true;
+    }
     if (wheelStep(e, t)) return true;
     if (e.kind == K::Down) {
       if (e.button != ui::PointerButton::Left || !editable(t)) return false;
@@ -1115,7 +1153,7 @@ public:
     if (e.kind == K::Move && drag_) {
       const std::string_view ax = txt("drag", "vertical");
       const float dx = ax == "vertical" ? 0.0f : 1.0f, dy = ax == "horizontal" ? 0.0f : 1.0f;
-      const float px = static_cast<float>(num("dragPx", 150.0)) * e.uiScale;
+      const float px = static_cast<float>(num("dragPx", 150.0) / (hi_ - lo_)) * e.uiScale;  // BR22.E: dragPx for what is shown
       if (spreadMove(e, t, px, {dx, -dy})) return true;  // LV.1: the range, not the value (the arc's own axis and law)
       const double d = (static_cast<double>(e.device.x) - startDev_.x) * dx - (static_cast<double>(e.device.y) - startDev_.y) * dy;
       double p = travelled(t, e, 0, d, px);  // (Shift: fine; TX.detent: held at the curve's detents)
@@ -1130,19 +1168,67 @@ public:
     return false;
   }
   ui::Cursor cursor() const noexcept override {
+    if (zoomHot_) return ui::Cursor::Pointer;
     const std::string_view ax = txt("drag", "vertical");
     return ax == "horizontal" ? ui::Cursor::ResizeEW : ui::Cursor::ResizeNS;
   }
   std::optional<ControlAnchor> anchor() const override {
     const G g = geom();
-    return ControlAnchor{polar(g, g.r, angle(static_cast<float>(lastPos_))), g.track * 0.5f, 0.0f};
+    return ControlAnchor{polar(g, g.r, angle(place(lastPos_))), g.track * 0.5f, 0.0f};
   }
   void describe(const PanelTarget& t, std::string& title, std::string& body) const override {
     lastPos_ = binding() != nullptr ? std::clamp(t.position(*binding()), 0.0, 1.0) : 0.0;
+    window(t);
+    if (zoomHot_ && binding() != nullptr) {
+      title = "Zoom: " + zoomText(t.info(*binding()));
+      body = "The range the arc shows. Click for the next one: the value, its spread and its modulation depths are then set as many "
+             "times finer; a value outside the range stays as it is.";
+      return;
+    }
     ValueElement::describe(t, title, body);
   }
 
+protected:
+  double lanePlace(const PanelTarget& /*t*/, size_t /*slot*/, double position) const override { return place(position); }
+  double viewWidth() const noexcept override { return hi_ - lo_; }
+
 private:
+  // ---- BR22.E: the zoom ----
+  const std::vector<double>& zooms() const {
+    if (!zoomsRead_) zooms_ = valuesOf(txt("zoom", "")), zoomsRead_ = true;
+    return zooms_;
+  }
+  size_t level(const PanelTarget& t) const {
+    return zooms().empty() ? 0 : static_cast<size_t>(std::clamp(t.viewValue(id(), "zoom", 0.0), 0.0, static_cast<double>(zooms().size())));
+  }
+  // What the arc shows now, from the view state and the bound curve.
+  void window(const PanelTarget& t) const {
+    level_ = level(t);
+    lo_ = 0.0, hi_ = 1.0;
+    const doc::Binding* b = binding();
+    if (level_ == 0 || b == nullptr) return;
+    const BoundInfo& i = t.info(*b);
+    if (!i.valid) return;
+    const double z = std::abs(zooms()[level_ - 1]), x = dsp::curvePosition(i.curve, -z, 0.0), y = dsp::curvePosition(i.curve, z, 1.0);
+    if (std::abs(y - x) > 1e-6) lo_ = std::clamp(std::min(x, y), 0.0, 1.0), hi_ = std::clamp(std::max(x, y), 0.0, 1.0);
+    if (hi_ - lo_ <= 1e-6) lo_ = 0.0, hi_ = 1.0;
+  }
+  float place(double position) const noexcept { return static_cast<float>(std::clamp((position - lo_) / (hi_ - lo_), 0.0, 1.0)); }
+  std::string zoomText(const BoundInfo& info) const {
+    const double half = level_ != 0 ? std::abs(zooms()[level_ - 1]) : std::max(std::abs(info.curve.min), std::abs(info.curve.max));
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "\xC2\xB1%.4g", info.curve.unit == dsp::CurveUnit::Cents ? half / 100.0 : half);
+    return buf;
+  }
+  Rect zoomRect() const noexcept {
+    const float x = static_cast<float>(num("zoomX", 108.0)), y = static_cast<float>(num("zoomY", 103.0));
+    return {x - 7.5f, y - 4.0f, x + 7.5f, y + 4.0f};
+  }
+  bool onZoom(Vec2 l) const noexcept {
+    if (txt("zoom", "").empty()) return false;
+    const Rect z = zoomRect();
+    return l.x >= z.x0 - 1.0f && l.x <= z.x1 + 1.0f && l.y >= z.y0 - 1.0f && l.y <= z.y1 + 1.0f;
+  }
   struct G {
     Vec2 c;
     float r, track;
@@ -1170,13 +1256,24 @@ private:
     DepthTrack t = DepthTrack::rotary(g.c, g.r + g.track * 0.5f + 4.5f, angle(0.0f), angle(1.0f) - angle(0.0f), px);
     if (ax == "horizontal") t.dragDir = {1.0f, 0.0f};
     else if (ax != "vertical") t.dragDir = {1.0f, -1.0f}, t.dragPx = px * std::numbers::sqrt2_v<float> * 0.5f;  // (dx − dy)
+    t.viewLo = static_cast<float>(lo_), t.viewHi = static_cast<float>(hi_);  // BR22.E
     return t;
   }
   static Vec2 polar(const G& g, float r, float a) noexcept { return {g.c.x + r * std::cos(a), g.c.y + r * std::sin(a)}; }
   void buildTicks(const BoundInfo& info) const {
     ticks_.clear();
     tickGen_ = info.generation;
+    tickLevel_ = level_;
     const float len = 2.5f;
+    if (level_ != 0) {  // BR22.E: a zoomed arc's own scale: its ends, halves and 0, and twelfths (whole octaves) or tenths
+      const double z = std::abs(zooms()[level_ - 1]);
+      const int parts = info.curve.unit == dsp::CurveUnit::Cents && std::fmod(z, 1200.0) == 0.0 ? 12 : 10;
+      for (int k = -parts; k <= parts; ++k) {
+        const bool major = 2 * k % parts == 0;
+        ticks_.push_back({dsp::curvePosition(info.curve, z * k / parts, 0.5), k == 0 ? len * 1.4f : major ? len : len * 0.45f, major ? 1.0f : 0.6f});
+      }
+      return;
+    }
     for (const double v : valuesOf(txt("ticks", "")))
       ticks_.push_back({dsp::curvePosition(info.curve, v, 0.5), v == 0.0 && num("origin", 0.0) > 0.0 ? len * 1.4f : len, 1.0f});
     for (const double v : valuesOf(txt("minor", ""))) ticks_.push_back({dsp::curvePosition(info.curve, v, 0.5), len * 0.45f, 0.6f});
@@ -1189,7 +1286,13 @@ private:
   std::string hint() const override { return " Drag (Shift: fine), double-click: default."; }
   mutable std::vector<Tick> ticks_;
   mutable uint64_t tickGen_ = ~0ull;
+  mutable size_t tickLevel_ = 0;
   mutable double lastPos_ = 0.0;
+  mutable std::vector<double> zooms_;
+  mutable bool zoomsRead_ = false;
+  mutable size_t level_ = 0;             // 0: the whole travel, k: zooms_[k − 1]
+  mutable double lo_ = 0.0, hi_ = 1.0;   // the knob positions at the arc's ends
+  bool zoomHot_ = false;
 };
 
 // ==== orbit ==========================================================================================================

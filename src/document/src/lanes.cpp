@@ -487,6 +487,7 @@ struct Dev {
   // kStereoLanes. `module`: a group with an N (kLaneCountSetting) and its own kind (`moduleStereo`); `laneIn`: its main
   // input takes its lanes (Merge, Unpack, Matrix). `parent`: the group holding it (devs index).
   bool module = false, moduleStereo = false, laneIn = false;
+  bool oneLane = false;  // BR22.E: `laneIn` with one mono lane: its main input takes 1 channel
   uint32_t parent = graph::kNone;
   uint8_t kindIn = 0, kindOut = 0;
   // SL.3 (lanes.h "REPLICATED GROUPS"): `pair` — a `channel` block reads its In terminal directly; `fixed` — it cannot be
@@ -545,6 +546,7 @@ LaneWidths solve(const Project& p, DeviceId aheadTo, std::string_view aheadParam
           const LaneModule kind = lm != nullptr && lm->value >= 1.0 && lm->value <= 4.0 ? static_cast<LaneModule>(static_cast<uint8_t>(lm->value))
                                                                                          : LaneModule::None;
           x.laneIn = kind == LaneModule::Merge || kind == LaneModule::Unpack || d.setting(kMatrixStagesSetting) != nullptr;
+          x.oneLane = x.laneIn && !x.moduleStereo && d.setting(kLaneCountSetting)->value == 1.0;
         }
       } else if (isAtomDevice(d)) {
         const std::string_view atom = atomDeviceName(d);
@@ -624,6 +626,7 @@ LaneWidths solve(const Project& p, DeviceId aheadTo, std::string_view aheadParam
   std::vector<uint16_t> takesIn(devs.size(), uint16_t{0xFFFE});  // 0xFFFE: not computed yet
   auto groupTakes = [&](auto&& self, uint32_t k, uint32_t depth) -> uint16_t {
     if (takesIn[k] != 0xFFFE) return takesIn[k];
+    if (devs[k].oneLane) return takesIn[k] = 1;
     takesIn[k] = 0;  // (a cycle of groups feeding each other's main input from their In: any width)
     uint16_t n = 0;
     bool all = true, anyOut = false;
@@ -681,10 +684,10 @@ LaneWidths solve(const Project& p, DeviceId aheadTo, std::string_view aheadParam
         }
         d.inRaw = raw;
         in = raw;
-        // BR.Z2 (lanes.h LaneWidths::fanned): nothing wider than stereo reaches a group that reads its In at N > 2
-        // channels: the stereo signal is fanned out to them, and its In terminal carries N.
+        // BR.Z2 (lanes.h LaneWidths::fanned): nothing wider than stereo reaches a group that reads its In at N
+        // channels (more than 2, or a lane module's one): the stereo signal is fanned out to them, and its In terminal carries N.
         if (raw == graph::kWidthStereo && d.active && !d.rep && !d.replica)
-          if (const uint16_t n = groupTakes(groupTakes, static_cast<uint32_t>(&d - devs.data()), 0); n > graph::kWidthStereo && n % 2 == 0) in = n;
+          if (const uint16_t n = groupTakes(groupTakes, static_cast<uint32_t>(&d - devs.data()), 0); n != 0) in = n;
         if (in != d.in) grewIn = true;
         if (!d.active || d.rep) out = std::max(out, in);  // switched off: what reaches it passes on
         break;
@@ -879,7 +882,7 @@ LaneWidths solve(const Project& p, DeviceId aheadTo, std::string_view aheadParam
     const Dev& d = devs[to[i]];
     if (d.control || !d.active || (d.rule != Rule::Group && d.rule != Rule::Join)) continue;
     const uint16_t want = d.rule == Rule::Group && wires[i].param != kGroupOutPort ? d.in : d.out;
-    if (want <= graph::kWidthStereo || want % 2 != 0) continue;
+    if (want == graph::kWidthStereo || (want == graph::kWidthMono && !d.oneLane)) continue;
     if (d.rule == Rule::Group && result.boundOf(d.id) != 0) continue;  // (refused as a whole)
     result.fanned.emplace_back(wires[i].id, want);
   }

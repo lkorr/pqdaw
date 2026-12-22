@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <numbers>
 #include <string>
 #include <tuple>
 
@@ -506,6 +507,41 @@ TEST_CASE("wavetable (WT.6): pd, drive and bias each change a plain sine alone; 
   }
   CHECK(lastH7 > -20.0);
   CHECK(lastH7 < -17.0);  // rich, not a square (a square's 7th: −16.9 dB)
+}
+
+// Ticket 2026-12-21_22-47-37: bias -1 with drive 0.6 played at -55 dB, drive 1 at -80 dB (the drive saturated the whole wave).
+TEST_CASE("wavetable (BR22.E): the drive keeps the wave's level at every bias and fold, and starts at the undriven wave") {
+  constexpr uint32_t N = 8192;
+  auto stage = [&](double amp, double fold, double drive, double bias) {
+    const ValueShape s = valueShape(fold, drive, bias);
+    std::vector<double> y(N);
+    for (uint32_t i = 0; i < N; ++i) y[i] = shapeValue(amp * std::sin(2.0 * std::numbers::pi * (i + 0.5) / N), s);
+    return y;
+  };
+  auto ac = [&](const std::vector<double>& y) {
+    double m = 0.0, e = 0.0;
+    for (const double v : y) m += v / N;
+    for (const double v : y) e += (v - m) * (v - m) / N;
+    return std::sqrt(e);
+  };
+  for (const double amp : {1.0, 0.3})
+    for (const double fold : {0.0, 0.01, 0.1, 0.5})
+      for (const double bias : {-1.0, -0.5, 0.0, 0.5, 1.0}) {
+        CAPTURE(amp);
+        CAPTURE(fold);
+        CAPTURE(bias);
+        const std::vector<double> dry = stage(amp, fold, 0.0, bias);
+        for (const double drive : {0.1, 0.3, 0.6, 1.0}) {
+          CAPTURE(drive);
+          const double r = ac(stage(amp, fold, drive, bias)) / ac(dry);
+          CHECK(r > 0.45);  // (WT.6: 0.00003 at bias -1, drive 1)
+          CHECK(r < 4.5);   // (a quiet wave driven hard comes up to full scale, as without a bias)
+        }
+        const std::vector<double> barely = stage(amp, fold, 1e-5, bias);  // no step where the knob leaves 0
+        double step = 0.0;
+        for (uint32_t i = 0; i < N; ++i) step = std::max(step, std::fabs(barely[i] - dry[i]));
+        CHECK(step < 1e-6);
+      }
 }
 
 TEST_CASE("wavetable_live: the bake stays alias-free (bin-exact reads, ≤ −100 dBFS below 20 kHz)") {

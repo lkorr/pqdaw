@@ -78,7 +78,7 @@ Vec2 chipCell(float x, float y, float w, uint32_t k) {
   return {x + static_cast<float>(k) * (cell + 2.0f) + 0.5f * cell, y + 7.0f};
 }
 // (SL.1: the N chip is 58 wide from x = 46, the Stereo | Mono cells 60 wide from x = 108.)
-Vec2 lanesCell(uint32_t lanes) { return chipCell(46.0f, 5.0f, 58.0f, lanes == 2 ? 0u : lanes == 4 ? 1u : lanes == 8 ? 2u : 3u); }
+Vec2 lanesChip(int part) { return pq::views::test::laneStepperPart(46.0f, 5.0f, 58.0f, part); }
 Vec2 kindCell(bool stereo) { return {108.0f + (stereo ? 14.5f : 45.5f), 12.0f}; }
 Vec2 stagesCell(uint32_t stages) { return chipCell(120.0f, 38.0f, 48.0f, stages - 1); }
 constexpr Vec2 kMixKnob{34.0f, 50.0f}, kSmearKnob{88.0f, 50.0f}, kGuard{144.0f, 70.0f};
@@ -258,14 +258,12 @@ TEST_CASE("matrix: Tab, the name, Enter places it; the N chip, the Stages chip, 
     CHECK(u.units(m.roles.guard) == 1.0);
   }
 
-  // The N chip: "4" — one undo step, the Mix stage rebuilt for 4 lanes; the lit cell does nothing; undo restores 8.
+  // The N chip: − — one undo step, the Mix stage rebuilt for 7 lanes; undo restores 8.
   size_t h0 = u.history();
-  u.d.click(u.at(g, lanesCell(4)));
+  u.d.click(u.at(g, lanesChip(0)));
   u.settle();
-  CHECK(u.info(g).lanes == 4);
-  CHECK(u.history() == h0 + 1);
-  u.d.click(u.at(g, lanesCell(4)));
-  u.settle();
+  CHECK(u.info(g).lanes == 7);
+  CHECK(u.info(g).complete);
   CHECK(u.history() == h0 + 1);
   REQUIRE(u.ctx.undo());
   u.settle();

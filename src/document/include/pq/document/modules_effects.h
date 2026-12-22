@@ -63,8 +63,9 @@ struct LfoRoles {
   std::string phasePort, outPort;
   // FX.1: a STEREO LFO (lfoBlocks' `stereo`) also has a right channel: its phase the left's + Stereo Phase (0 … 1, default
   // 1/2), or with Spin above 0 (off at zero: model.h kValueOffAtZeroSetting) its own phasor at Rate · (1 + Spin); the
-  // same shape, Depth, Offset, Jitter and Smooth (its own random draws) in a second group "Wave R". Out stays the left
-  // channel; outR is read by the module that embeds it (Auto Pan, Auto Filter).
+  // same shape, Depth, Offset, Jitter and Smooth in a second group "Wave R". BR22.E: Random, Wander and the Jitter are one
+  // draw for both channels at Stereo Phase 0, the right one's moving toward its own as it rises (independent from 1/2 on,
+  // and with Spin). Out stays the left channel; outR is read by the module that embeds it (Auto Pan, Auto Filter).
   DeviceId stereoPhase, spin, waveR, outR;
   std::string outRPort;
 };

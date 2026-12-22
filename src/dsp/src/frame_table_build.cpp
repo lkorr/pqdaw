@@ -595,6 +595,7 @@ void FrameTableBuilder::Impl::bakeGroup(const FrameBake& b, Cd* const* fr) {
   // bakeY[b·2048 + a].
   const bool identity = vs.identity();
   const __m256d bias = _mm256_set1_pd(vs.bias), offset = _mm256_set1_pd(vs.offset);
+  const __m256d centre = _mm256_set1_pd(vs.centre), rest = _mm256_set1_pd(vs.rest);
   const __m256d biasNorm = _mm256_set1_pd(vs.biasNorm), half = _mm256_set1_pd(0.5);
   const __m256d theta = _mm256_set1_pd(vs.fold.theta), norm = _mm256_set1_pd(vs.fold.norm);
   const __m256d gain = _mm256_set1_pd(vs.gain), gainNorm = _mm256_set1_pd(vs.gainNorm);
@@ -603,10 +604,8 @@ void FrameTableBuilder::Impl::bakeGroup(const FrameBake& b, Cd* const* fr) {
     if (identity) return v;
     __m256d u = v;
     if (biasOn) u = _mm256_mul_pd(_mm256_fmadd_pd(bias, _mm256_fmsub_pd(v, v, half), v), biasNorm);  // WT.6
-    if (!foldOn && !driveOn) return u;
-    u = _mm256_add_pd(u, bias);
-    if (foldOn) u = _mm256_mul_pd(_mm256_sin_pd(_mm256_mul_pd(u, theta)), norm);
-    if (driveOn) u = _mm256_mul_pd(_mm256_tanh_pd(_mm256_mul_pd(u, gain)), gainNorm);
+    if (foldOn) u = _mm256_mul_pd(_mm256_sin_pd(_mm256_mul_pd(_mm256_add_pd(u, bias), theta)), norm);
+    if (driveOn) return _mm256_fmadd_pd(_mm256_tanh_pd(_mm256_mul_pd(_mm256_sub_pd(u, centre), gain)), gainNorm, rest);
     return _mm256_sub_pd(u, offset);
   };
   Cd4* x = bake4X.data();  // (empty on the direct path)

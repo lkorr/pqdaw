@@ -258,11 +258,78 @@ TEST_CASE("MD.2 depth arcs: an arc control (the Phase Accumulator's Pitch) — s
             0.0f, 300.0f});
 }
 
+// BR22.E (bug report 2026-12-21 23-13-22): the Pitch arc's ZOOM. Its button (108, 103) steps ±96, ±12, ±1 semitones; 300 px
+// of drag cover what is shown, for the value, its spread and its depth alike; no undo step is made by zooming, and a value
+// outside the range shown is kept and dragged from where it is.
+TEST_CASE("arc zoom (BR22.E): the Phase Accumulator's Pitch at ±12 and ±1 semitones — value, readout, depth and spread drags, a value outside the range; real dispatch") {
+  auto pitch = [](const doc::Project& p, doc::DeviceId g) { return test_blocks::member(p, g, doc::kPaPitch); };
+  Rig r({"phase accumulator", "Phase Accumulator", pitch, std::string(doc::kValueParam), {60.0f + 47.0f, 64.0f}, {0.0f, 3.0f}, {0.0f, -1.0f}, 0.0f, 0.0f, 300.0f});
+  Ui& u = r.u;
+  r.zoom(2.0);
+  const doc::Binding b = doc::controlBinding(r.block, std::string(doc::kValueParam));
+  const dsp::Curve curve = doc::phaseAccumulatorCurve(doc::kPaPitch);
+  auto cents = [&] { return dsp::evalCurve(curve, doc::findDevice(*u.ctx.doc(), r.block).device->param(doc::kValueParam)->value); };
+  auto set = [&](double c) {
+    REQUIRE(u.ctx.store().dispatch(doc::SetDeviceParam{r.block, std::string(doc::kValueParam), dsp::curvePosition(curve, c, 0.5)}).ok());
+    settle(u);
+  };
+  const Vec2 button{108.0f, 103.0f}, track{60.0f + 39.0f * std::cos(0.45f), 64.0f + 39.0f * std::sin(0.45f)};
+  auto click = [&] {
+    u.d.advance(0.6);
+    u.d.click(u.at(r.mod, button));
+    settle(u);
+    u.d.advance(0.6);
+  };
+  auto drag = [&](Vec2 from, float px) {
+    const size_t h0 = u.history();
+    u.d.drag(from, {from.x, from.y - px}, 6);
+    settle(u);
+    CHECK(u.history() == h0 + 1);
+    u.d.advance(0.6);
+  };
+  // 30 px up from +3 st: a tenth of what is shown (the curve is straight between ±12 st).
+  struct Level {
+    double width, step;  // of the travel; cents per 30 px
+  };
+  const double one = 200.0 / 4800.0;
+  for (const Level& l : {Level{1.0, 480.0}, Level{0.5, 240.0}, Level{one, 20.0}}) {
+    CAPTURE(l.width);
+    set(300.0);
+    drag(u.at(r.mod, track), 30.0f);
+    CHECK(cents() == doctest::Approx(300.0 + l.step).epsilon(1e-6));  // (at ±1 semitone: outside the range, kept, moved)
+    const double depth0 = r.wire().amount;
+    drag(r.onArc(), 30.0f);
+    CHECK(r.wire().amount == doctest::Approx(depth0 + 0.1 * l.width).epsilon(l.width < 0.1 ? 1e-4 : 2e-3));
+    REQUIRE(u.ctx.store().undo());
+    settle(u);
+    const size_t h0 = u.history();
+    const double before = cents();
+    click();
+    CHECK(u.history() == h0);
+    CHECK(cents() == before);
+  }
+  // Round again: the whole travel. The hover help names the range.
+  set(0.0);
+  for (const char* name : {"\xC2\xB1" "96", "\xC2\xB1" "12", "\xC2\xB1" "1"}) {
+    CAPTURE(name);
+    u.d.move(u.at(r.mod, {60.0f, 64.0f}));
+    u.d.step();
+    u.d.move(u.at(r.mod, button));
+    u.d.step();
+    const std::unique_ptr<panel::PanelTarget> t = panel::makeDocPanelTarget(u.ctx, r.mod, {});
+    CHECK(t->position(b) == doctest::Approx(0.5));
+    if (auto* l = dynamic_cast<Label*>(u.d.find("main/status-bar/message")); l != nullptr && !u.ctx.detailVisible())
+      CHECK_MESSAGE(l->text().find(std::string("Zoom: ") + name) != std::string::npos, l->text());
+    click();
+  }
+}
+
 namespace {
 // A module's panel alone (2×) with one LFO cable (depth, bipolar) into `param` of the block `block` finds, focused
 // (MD.3: or not: its idle ring).
 Image panelImage(const char* key, const std::function<doc::DeviceId(const doc::Project&, doc::DeviceId)>& block,
-                 const std::string& param, double knob, double depth, bool bipolar, bool focus = true) {
+                 const std::string& param, double knob, double depth, bool bipolar, bool focus = true,
+                 std::pair<uint32_t, double> zoom = {0, 0.0}) {
   FakeTransport port;
   ViewContext ctx{port};
   ctx.setDeviceLibrary(&devLib());
@@ -293,6 +360,7 @@ Image panelImage(const char* key, const std::function<doc::DeviceId(const doc::P
   panel::PanelHost* host = nullptr;
   auto f = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, g, false),
                                                    panel::makeDocPanelTarget(ctx, g, [&host]() -> Widget* { return host; }));
+  if (zoom.first != 0) f->target().setViewValue(zoom.first, "zoom", zoom.second);  // BR22.E
   host = &d.setRoot<panel::PanelHost>("panel", std::move(f));
   d.tree().layoutNow();
   REQUIRE(d.enableGpu().ok());
@@ -304,6 +372,13 @@ Image panelImage(const char* key, const std::function<doc::DeviceId(const doc::P
   return out;
 }
 }  // namespace
+
+TEST_CASE("render: arc-zoom — the Phase Accumulator's Pitch at ±12 st with a +7 st depth on +2 st, and at ±1 st with the value beyond it") {
+  auto pitch = [](const doc::Project& p, doc::DeviceId g) { return test_blocks::member(p, g, doc::kPaPitch); };
+  const std::string v(doc::kValueParam);
+  checkImage("arc-zoom-12", panelImage("module:phase_acc", pitch, v, 0.5 + 200.0 / 4800.0, 700.0 / 4800.0, false, true, {4, 1.0}));
+  checkImage("arc-zoom-1-beyond", panelImage("module:phase_acc", pitch, v, 0.5 + 200.0 / 4800.0, -0.03, false, true, {4, 2.0}));
+}
 
 TEST_CASE("MD.2 depth arcs: goldens — a slider's band, the VCA's dial, an Envelope face control's band") {
   auto value = [](const doc::Project& p, doc::DeviceId g) { return test_blocks::member(p, g, doc::kVcaValueName); };

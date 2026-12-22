@@ -24,14 +24,8 @@ namespace {
 // The faces' geometry (modules.cpp laneModulePanel).
 constexpr float kPitch = 17.0f, kRow = 24.0f;
 Vec2 laneJack(uint32_t i) { return {8.0f + kPitch * (static_cast<float>(i % 8) + 0.5f), 36.0f + kRow * static_cast<float>(i / 8)}; }
-// The centre of the N chip's cell for `lanes` on a chip at (x, y), `w` wide, 14 high.
-Vec2 chipCell(float x, float y, float w, uint32_t lanes) {
-  const float cell = (w - 6.0f) / 4.0f;
-  const uint32_t k = lanes == 2 ? 0u : lanes == 4 ? 1u : lanes == 8 ? 2u : 3u;
-  return {x + static_cast<float>(k) * (cell + 2.0f) + 0.5f * cell, y + 7.0f};
-}
-Vec2 smallChip(uint32_t lanes) { return chipCell(10.0f, 25.0f, 100.0f, lanes); }   // Lanes, Merge
-Vec2 unpackChip(uint32_t lanes) { return chipCell(152.0f - 8.0f - 76.0f, 5.0f, 76.0f, lanes); }
+Vec2 smallChip(int part) { return pq::views::test::laneStepperPart(10.0f, 25.0f, 100.0f, part); }  // Lanes, Merge: − 0, the count 1, + 2
+Vec2 unpackChip(int part) { return pq::views::test::laneStepperPart(152.0f - 8.0f - 76.0f, 5.0f, 76.0f, part); }
 
 // One lane module's face alone.
 Image faceImage(doc::LaneModule kind, uint32_t lanes) {
@@ -68,23 +62,48 @@ TEST_CASE("lanes: Tab, the name, Enter places Lanes / Merge / Unpack / Pack; the
   }
   CHECK(circuit::recentNodes().front() == "module:lane_pack");
 
-  // The N chip: a click on "4" of Lanes — one undo step, the inside rebuilt; undo restores 8.
+  // The N chip: − — one undo step, 7 lanes, the inside rebuilt; undo restores 8. The count lists every N; the N it has
+  // does nothing.
   size_t h0 = u.history();
-  u.d.click(u.at(fan, smallChip(4)));
+  u.d.click(u.at(fan, smallChip(0)));
+  u.d.step();
+  CHECK(info(u, fan).lanes == 7);
+  CHECK(u.history() == h0 + 1);
+  REQUIRE(u.ctx.undo());
+  u.d.step();
+  CHECK(info(u, fan).lanes == 8);
+  u.d.click(u.at(fan, smallChip(1)));
+  pq::views::test::clickMenuItem(u.d, u.shell->overlay(), "4 lanes");
   u.d.step();
   CHECK(info(u, fan).lanes == 4);
   CHECK(u.history() == h0 + 1);
   CHECK(info(u, fan).roles.inner.size() == 2 + 2);  // L, R and two packs
-  u.d.click(u.at(fan, smallChip(4)));  // the lit cell: nothing
+  u.d.click(u.at(fan, smallChip(1)));
+  pq::views::test::clickMenuItem(u.d, u.shell->overlay(), "4 lanes");
   u.d.step();
   CHECK(u.history() == h0 + 1);
   REQUIRE(u.ctx.undo());
   u.d.step();
   CHECK(info(u, fan).lanes == 8);
+  // Both ends: 1 lane, where − does nothing, and 16, where + does nothing.
+  for (const uint32_t end : {1u, 16u}) {
+    CAPTURE(end);
+    u.d.click(u.at(fan, smallChip(1)));
+    pq::views::test::clickMenuItem(u.d, u.shell->overlay(), end == 1 ? "1 lane" : "16 lanes");
+    u.d.step();
+    CHECK(info(u, fan).lanes == end);
+    u.d.click(u.at(fan, smallChip(end == 1 ? 0 : 2)));
+    u.d.step();
+    CHECK(info(u, fan).lanes == end);
+    CHECK(u.history() == h0 + 1);
+    REQUIRE(u.ctx.undo());
+    u.d.step();
+  }
   // Unpack to 16: a second row of jacks, the face a row taller.
   const float tall = u.node(unpack).h;
   h0 = u.history();
-  u.d.click(u.at(unpack, unpackChip(16)));
+  u.d.click(u.at(unpack, unpackChip(1)));
+  pq::views::test::clickMenuItem(u.d, u.shell->overlay(), "16 lanes");
   u.d.step();
   u.view().sync();
   u.d.step();
@@ -134,13 +153,13 @@ TEST_CASE("lanes: Tab, the name, Enter places Lanes / Merge / Unpack / Pack; the
   CHECK(u.sceneLanes(cable->id) == 8);
   CHECK(u.edgeLanes(laneWire) == 0);  // one lane: an ordinary cable
   CHECK(u.sceneLanes(laneWire) == 0);
-  // Lanes set to 16: the cable follows.
-  u.d.click(u.at(fan, smallChip(16)));
+  // Lanes stepped to 9: the cable follows.
+  u.d.click(u.at(fan, smallChip(2)));
   u.d.step();
   u.view().sync();
   u.d.step();
-  CHECK(u.edgeLanes(cable->id) == 16);
-  CHECK(u.sceneLanes(cable->id) == 16);
+  CHECK(u.edgeLanes(cable->id) == 9);
+  CHECK(u.sceneLanes(cable->id) == 9);
 }
 
 TEST_CASE("render: the lane modules' faces match their goldens") {

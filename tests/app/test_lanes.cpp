@@ -508,3 +508,77 @@ TEST_CASE("lanes: a lane cable into another track's mixer is cut there; both tra
   CHECK(r.cut[0] == "8 lanes into a stereo input: merge the lanes first (a Merge module)");
   CHECK(r.L[b0.index] == doctest::Approx(4.0 * laneMergeGain(8) * b0.gain).epsilon(1e-5));  // the first track's own path
 }
+
+// BR22.E (bug report 2026-12-21 23-09-57): any lane count. A stereo impulse (left 1, right ½) → Lanes N → a Delay Tap
+// timed per lane by a Pack of N → Merge N: every lane's impulse lands at its own sample on its ear(s) (lanes.h laneEar),
+// the middle lane of an odd N — (L + R) / 2 — on both × 1 / √2; the JIT renders it as the interpreter does.
+TEST_CASE("lanes (BR22.E): 1, 3, 5, 6 and 13 lanes — Lanes, a module per lane, a per-lane control and Merge") {
+  const Base b0 = base();
+  for (const uint32_t n : {1u, 3u, 5u, 6u, 13u}) {
+    CAPTURE(n);
+    std::vector<double> samples, seconds;
+    for (uint32_t i = 0; i < n; ++i) samples.push_back(100.0 + 70.0 * i), seconds.push_back(samples.back() / kRate);
+    Song s;
+    IdSource ids;
+    Circuit c(ids);
+    const LaneModuleRoles lanes = c.lanes(LaneModule::Lanes, n, c.stereo(c.impulse(), 0.5));
+    DelayTapRoles tap = c.delayTap(lanes.group, kMainPort, 0.0);
+    c.addAfter(c.laneValues(seconds), kMainPort, tap.time);
+    c.out(c.lanes(LaneModule::Merge, n, tap.group, kMainPort).group, kMainPort);
+    s.place(c.set);
+    const Rendered r = render(s, 90, {s.mixerLink()});
+    CAPTURE(r.error);
+    CAPTURE(r.cut[0]);
+    CHECK(r.error.empty());
+    CHECK(r.cut[0].empty());
+    const double g = laneMergeGain(n) * b0.gain, half = n == 1 ? 1.0 : std::sqrt(0.5);
+    std::vector<uint8_t> near(r.L.size(), 0);
+    for (uint32_t i = 0; i < n; ++i) {
+      CAPTURE(i);
+      const LaneEar ear = laneEar(n, i);
+      const size_t at = b0.index + static_cast<size_t>(samples[i]);
+      REQUIRE(at + 3 < r.L.size());
+      double l = 0.0, rt = 0.0;  // (summed: the read interpolates around a time that is not exactly a whole sample)
+      for (size_t k = at - 3; k <= at + 3; ++k) l += r.L[k], rt += r.R[k], near[k] = 1;
+      CHECK(l == doctest::Approx(ear == LaneEar::Left ? g : ear == LaneEar::Both ? 0.75 * half * g : 0.0).epsilon(5e-3).scale(1.0));
+      CHECK(rt == doctest::Approx(ear == LaneEar::Right ? 0.5 * g : ear == LaneEar::Both ? 0.75 * half * g : 0.0).epsilon(5e-3).scale(1.0));
+    }
+    double rest = 0.0;
+    for (size_t k = 0; k < r.L.size(); ++k)
+      if (near[k] == 0) rest = std::max({rest, static_cast<double>(std::fabs(r.L[k])), static_cast<double>(std::fabs(r.R[k]))});
+    CHECK(rest < 2e-3);
+    const Rendered j = render(s, 90, {}, true);
+    CHECK(j.error.empty());
+    double diff = 0.0;
+    for (size_t k = 0; k < r.L.size(); ++k)
+      diff = std::max({diff, std::fabs(static_cast<double>(j.L[k]) - r.L[k]), std::fabs(static_cast<double>(j.R[k]) - r.R[k])});
+    CHECK(diff < 1e-6);
+  }
+}
+
+// BR22.E: a stereo cable straight into a Matrix of N lanes is fanned out as Lanes does it.
+TEST_CASE("lanes (BR22.E): a stereo cable into a Merge of 1, 3 and 6 lanes gives what Lanes of that N before it gives") {
+  for (const uint32_t n : {1u, 3u, 6u}) {
+    CAPTURE(n);
+    Rendered out[2];
+    for (const bool through : {false, true}) {
+      Song s;
+      IdSource ids;
+      Circuit c(ids);
+      const DeviceId in = c.stereo(c.impulse(), 0.5);
+      const LaneModuleRoles m = through ? c.lanes(LaneModule::Merge, n, c.lanes(LaneModule::Lanes, n, in).group, kMainPort) : c.lanes(LaneModule::Merge, n, in);
+      c.out(m.group, kMainPort);
+      s.place(c.set);
+      out[through] = render(s, 80, {s.mixerLink()});
+      REQUIRE_MESSAGE(out[through].error.empty(), out[through].error);
+      CHECK_MESSAGE(out[through].cut[0].empty(), out[through].cut[0]);
+    }
+    double diff = 0.0, top = 0.0;
+    for (size_t k = 0; k < out[0].L.size(); ++k) {
+      diff = std::max({diff, std::fabs(static_cast<double>(out[0].L[k]) - out[1].L[k]), std::fabs(static_cast<double>(out[0].R[k]) - out[1].R[k])});
+      top = std::max(top, static_cast<double>(std::fabs(out[1].L[k])));
+    }
+    CHECK(top > 0.5);
+    CHECK(diff == 0.0);
+  }
+}

@@ -5726,3 +5726,18 @@ Choice: (a) for now (most reversible; the total CPU is what the rule asks about 
 - Options: (a) as above; (b) a "make Mix" gesture on a panel-less user group's strip (it creates the block);
   (c) fold the Wavetable's os into the strip (needs region nesting).
 - Choice: (a) for now; (b) is the natural next step.
+
+## Q?-BR22.E-a · A repeated note no longer takes over the voice that still rings at its pitch
+- Context: ticket 2026-12-21_23-24-30. A note played again while its release rang reused that voice and its running
+  oscillators. In the ticket's project that cost the attack: onset peak 0.18 against 0.50 for the note alone, 0.10 after three
+  repeats.
+- Options: (a) every note gets a voice of its own, reset; more voices are held while long releases ring; (b) reuse the voice
+  but reset it, which cuts the old tail; (c) a per-instrument switch.
+- Choice: (a). Repeated notes now sound exactly like the first one; the voice limit still bounds the cost.
+
+## Q?-BR22.E-b · What an odd lane count does with stereo
+- Context: ticket 2026-12-21_23-09-57 allows any count. Lanes put left on the even lanes and right on the odd ones, which
+  for an odd count would make one side louder.
+- Options: (a) the middle lane is centred, the others alternate past it; (b) keep even / odd and accept the lopsided sum.
+- Choice: (a). Even counts are unchanged. 1 lane is the mono sum. A Matrix of a count that is no power of two uses the
+  next smaller power's pattern plus extra rotations: still lossless, but not every lane mixes equally at Mix 1.

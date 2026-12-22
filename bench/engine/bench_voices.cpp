@@ -139,7 +139,7 @@ struct Driver {
   }
 };
 
-// Bounded, mostly distinct pitches (no same-note retriggers by accident).
+// Bounded, mostly distinct pitches.
 float pitch(uint32_t i) { return 110.0f * std::exp2(static_cast<float>(i % 48) / 12.0f + 0.0001f * static_cast<float>(i % 997)); }
 
 void overhead(const char* name, uint32_t voices, uint32_t groups) {
@@ -180,7 +180,6 @@ void eventCost(const char* name, e::ProgramImage* img, uint32_t perBlock, bool w
   e::VoiceConfig cfg;
   cfg.maxVoices = 64;
   cfg.silenceMs = 0.01f;
-  cfg.retriggerSameNote = false;
   Driver d(img, cfg);
   uint32_t next = 1, rng = 7;
   auto rnd = [&] {
@@ -280,7 +279,6 @@ void packing(const char* name, e::ProgramImage* img, double burstsPerSecond, boo
   e::VoiceConfig cfg;
   cfg.maxVoices = 64;
   cfg.silenceMs = 1.0f;
-  cfg.retriggerSameNote = false;
   cfg.compact = compact;
   Driver d(img, cfg);
   DenormalGuard dg;
@@ -352,7 +350,6 @@ void ringTraffic(double burstsPerSecond, int blocks) {
   e::VoiceConfig cfg;
   cfg.maxVoices = 64;
   cfg.silenceDb = -60.0f;
-  cfg.retriggerSameNote = false;
   Driver d(img.get(), cfg);
   DenormalGuard dg;
   uint32_t rng = 4242;

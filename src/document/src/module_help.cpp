@@ -35,7 +35,7 @@ constexpr Help kHelp[] = {
     {"wavetable", "sync", "Hard-sync: replays the start of the wave faster within each cycle, for the classic swept-sync sound"},
     {"wavetable", "pd", "Phase distortion: speeds up one half of the cycle and slows the other, Casio-CZ style"},
     {"wavetable", "drive", "Saturates the wave (a level-compensated tanh): rounder and denser at the top"},
-    {"wavetable", "bias", "Bends the wave asymmetrically (even harmonics) and offsets the fold and the drive"},
+    {"wavetable", "bias", "Bends the wave asymmetrically (even harmonics; into the drive too) and offsets the fold"},
     // ---- Envelope (engine) ----
     {"envelope", "attack", "Time to rise from 0 to the peak when the gate opens"},
     {"envelope", "decay", "Time to fall from the peak to the sustain level"},
@@ -119,7 +119,7 @@ constexpr Help kHelp[] = {
     {"lfo", "Smooth", "Smooths the output's corners and jumps (a lag over part of a cycle)"},
     {"lfo", "Hold", "Freezes the LFO where it is"},
     {"lfo", "Retrigger", "Restarts the cycle: Off, on each Note (or a gate cabled into Trig) or each Bar"},
-    {"lfo", "Stereo Phase", "The right channel's phase offset from the left's (0.5: opposite)"},
+    {"lfo", "Stereo Phase", "The right channel's phase offset from the left's (0.5: opposite); random shapes: 0 the same in both, from 0.5 on each its own"},
     {"lfo", "Spin", "Runs the right channel at a faster rate than the left (by this share); 0: off, Stereo Phase applies"},
     // ---- Auto Pan / Auto Filter / Chorus / Phaser / EQ Three ----
     {"auto_pan", "Mode", "Panning: the LFO moves the sound between left and right; Tremolo: it moves the volume of both"},
