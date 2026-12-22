@@ -16,6 +16,9 @@ a state of the playback link, NOT of the document: no undo step, no refusal of e
   sleep while MUTED (only its meters come from the render); unmuted it goes live.
 - It keeps running live while something reads its inside: a cable, sidechain or tap to another track, an open scope or
   display, its device chain or circuit open. (Groups, returns, master: always live; later task if worth it.)
+- "Reads its inside" means taps inside a unit (UnitImage::signalTaps), scopes, cables, sidechains. A tap on the track's `out`
+  BUS (after fader, mute, solo: meters, the visualizer window VS.1) does NOT keep it awake: the render goes in before the
+  mixer and fills the same bus. AF.2 guarantees: same `out` bus, same latency (busLatency_), also during the change-over.
 - When (defaults; 1 core = 100 %, the unit the CPU meter uses must be checked first and the same one used):
   muted: 20 s, cost >= 0.5 %. Any track: 2 min untouched, cost >= 2 %. Project over 40 %: dearest first, 15 s untouched, until
   under 30 % (hysteresis: no flapping). Cost = the track's own measured cost while live, smoothed.
