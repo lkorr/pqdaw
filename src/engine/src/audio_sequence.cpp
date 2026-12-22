@@ -181,6 +181,7 @@ Result<std::unique_ptr<AudioSequenceImage>> AudioSequenceImage::build(std::span<
   for (const AudioTrackDesc& tr : slots) {
     img->slotFirst_.push_back(static_cast<uint32_t>(img->clips_.size()));
     const size_t first = img->clips_.size();
+    bool anyMoved = false;  // BR22.M: a clip so far has a warp
     for (size_t i = 0; i < tr.clips.size(); ++i) {
       const AudioClipDesc& d = tr.clips[i];
       const SampleTime D = d.declick ? declick : 0;  // FZ.2: a clip without edge declicks
@@ -258,6 +259,32 @@ Result<std::unique_ptr<AudioSequenceImage>> AudioSequenceImage::build(std::span<
         prev.playEnd = std::max(prev.playEnd, c.xinEnd);
         prev.outStart = prev.bodyEnd;  // the crossfade replaces its fade-out and declick
         prev.outCurve = 0.0f;
+      }
+      // BR22.M: a clip the groove moves beside one it does not (a take, a render: doc::AudioClip::playedTime): the player
+      // expects clips in order, sounding together only in a crossfade. The later one wins, as in the document.
+      anyMoved = anyMoved || !rc.identity();
+      if (anyMoved && img->clips_.size() > first) {
+        if (xin) {
+          Clip& prev = img->clips_.back();
+          prev.bodyEnd = prev.outStart = std::min(prev.bodyEnd, c.xinEnd);
+          prev.playEnd = c.xinEnd;
+        }
+        for (size_t k = img->clips_.size() - (xin ? 1 : 0); k > first; --k) {
+          Clip& q = img->clips_[k - 1];
+          if (q.playEnd <= c.playStart) break;
+          if (q.playStart >= c.playStart) {  // covered from its start
+            q.sample = kNoSample;
+            q.playStart = q.playEnd = q.bodyStart = q.bodyEnd = q.inEnd = q.outStart = c.playStart;
+            q.xinStart = q.xinEnd = q.xoutStart = q.xoutEnd = 0;
+            continue;
+          }
+          q.bodyEnd = q.playEnd = c.playStart;
+          q.xoutStart = q.xoutEnd = 0;
+          q.outCurve = 0.0f;
+          q.inEnd = std::min(q.inEnd, q.bodyEnd);
+          q.outStart = q.bodyEnd - std::clamp<SampleTime>(tr.clips[k - 1 - first].declick ? declick : 0, 0, q.bodyEnd - q.bodyStart);
+          break;
+        }
       }
       const SampleTime body = c.bodyEnd - c.bodyStart;
       if (xin) {

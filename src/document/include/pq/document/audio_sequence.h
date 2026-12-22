@@ -43,6 +43,7 @@ struct AudioClipDesc {
   bool reverse = false;
   bool playable = true;  // active, and its sample available (AudioLowerOptions::available); else silent
   bool declick = true;   // FZ.x-fix: false for a clip with AudioClip::noEdgeFade (engine AudioClipDesc::declick)
+  bool playedTime = false;  // BR22.M: AudioClip::playedTime: no groove moves it (audioClipWarps: an empty range)
   // Off.
   double startSeconds = 0.0;       // tau(start)
   double seconds = 0.0;            // the clip's duration

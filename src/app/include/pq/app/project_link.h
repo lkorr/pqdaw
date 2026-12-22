@@ -549,7 +549,8 @@ public:
   // lane or audition take) with gains, fades, crossfades, warp and the edge declicks; no devices, no mixer — through a
   // private clip player (the engine's code, offline, its samples loaded into the pool and streamed reads waited for),
   // into `sink`: begin(2 channels when a clip in the range plays a stereo sample, else 1; the engine rate; frames) →
-  // write per engine block → end. Frame k = song sample samples(from) + k. The player starts at the earliest play start
+  // write per engine block → end. Frame k = song sample samples(from) + k (BR22.M: under the track's groove R, which
+  // moves the clips here as in playback: samples(R(from)) + k). The player starts at the earliest play start
   // (minus the look-ahead) of the clips sounding in the range, so a clip that began before `from` plays exactly as it
   // does in a render of the project from its start (a stretch voice's grid is fixed by its start). `paths`: the samples'
   // absolute paths (samplePaths(), resolved on the UI thread; a missing one plays silence, as in playback). Any thread

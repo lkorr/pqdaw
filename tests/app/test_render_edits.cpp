@@ -33,6 +33,8 @@
 #include "pq/document/edit_devices.h"
 #include "pq/document/edit_panels.h"
 #include "pq/document/edit_tracks.h"
+#include "pq/document/edit_notes.h"
+#include "../document/groove_util.h"
 
 using namespace pq;
 using namespace pq::doc;
@@ -488,4 +490,148 @@ TEST_CASE("AU.app L6: a Bounce whose project is saved elsewhere while it renders
   a.ctx->store().reset(a.f.snap());
   std::error_code ec;
   fs::remove_all(moved, ec);
+}
+
+// ---- BR22.M (audit document-8): a render holds the groove already ----------------------------------------------------
+
+namespace {
+
+GrooveLayers swing67() {  // the off-beat 8ths play a third of an 8th late; the beats do not move
+  GrooveLayers l;
+  l.beat = grooveSwing(grooveDivide(kPpq, 2), 1.0 / 3.0);
+  return l;
+}
+
+// Every clip of `t` moved by `by` (starts off the points a groove leaves alone).
+void shiftClips(App& a, TrackId t, Ticks by) {
+  Batch b{"shift", {}};
+  const std::vector<ClipSlot> clips = a.track(t).clips;
+  for (const ClipSlot& c : clips) b.commands.push_back(RemoveClip{{t, c.id}});
+  for (const ClipSlot& c : clips) {
+    NoteClip n = *c.clip;
+    n.start += by;
+    b.commands.push_back(AddClip{t, std::make_shared<const NoteClip>(std::move(n))});
+  }
+  a.dispatch(b);
+}
+
+void masterGroove(App& a, std::vector<GrooveSection> sections) {
+  const GrooveSlot* m = findGroove(a.doc(), a.doc().masterGroove);
+  REQUIRE(m != nullptr);
+  GrooveSlot g = *m;
+  g.enabled = true;
+  g.sections = std::move(sections);
+  a.dispatch(SetGroove{std::move(g)});
+}
+
+}  // namespace
+
+TEST_CASE("BR22.M groove: Flatten plays a grooved track as before; a cut of its clips stays where it is") {
+  double straight = 0.0;  // what a split leaves without a groove
+  for (const bool grooved : {false, true}) {
+  CAPTURE(grooved);
+  App a(grooved ? "groove_flatten" : "straight_flatten");
+  const Ticks to = 3 * kBar;
+  shiftClips(a, a.f.lead, kPpq / 2);
+  if (grooved) groove_test::trackGroove(a.ctx->store(), a.f.lead, {groove_test::section({0, 8 * kBar}, swing67())});
+  a.dispatch(SetTrackFrozen{a.f.lead, true});
+  REQUIRE(a.link->waitForFreeze());
+  REQUIRE(a.link->freezeStatus(a.f.lead).state == app::FreezeState::Ready);
+  const Channels lead = a.bus(0, to, a.link->trackOutBus(a.f.lead));
+  views::RenderEditJob job;
+  job.kind = views::RenderEditJob::Kind::Flatten;
+  job.tracks = {a.f.lead};
+  a.run(job);
+  INFO(a.ctx->status());
+  REQUIRE_FALSE(a.track(a.f.lead).clips.empty());
+  const double db = nullDb(lead, a.bus(0, to, a.link->trackOutBus(a.f.lead)));
+  MESSAGE("flattened under a groove vs frozen: " << db << " dB");
+  CHECK(db <= -100.0);
+  // Split on an off-beat: nothing moves.
+  const ClipRef c{a.f.lead, a.track(a.f.lead).clips[0].id};
+  const Ticks at = kPpq + kPpq / 2;
+  REQUIRE(a.track(a.f.lead).clips[0].end() > at);
+  REQUIRE(a.track(a.f.lead).clips[0].start() < at);
+  a.dispatch(must(ops::splitClips(a.doc(), a.ctx->store().ids(), std::span<const ClipRef>(&c, 1), std::span<const Ticks>(&at, 1))));
+  a.settle();
+  const double cut = nullDb(lead, a.bus(0, to, a.link->trackOutBus(a.f.lead)));
+  MESSAGE("split: " << cut << " dB");
+  if (!grooved) straight = cut;
+  CHECK(cut <= straight + 0.5);
+  CHECK(cut <= -30.0);
+  // Saved and opened again it plays the same.
+  REQUIRE(a.ctx->saveProject().ok());
+  REQUIRE(a.ctx->openProject(utf8(a.dir)).ok());
+  a.settle();
+  CHECK(nullDb(lead, a.bus(0, to, a.link->trackOutBus(a.f.lead))) <= cut + 0.5);
+  }
+}
+
+TEST_CASE("BR22.M groove: Bounce under the Master's groove plays as the track did (whole, and from an off-beat)") {
+  App a("groove_bounce");
+  const Ticks to = 3 * kBar;
+  shiftClips(a, a.f.lead, kPpq / 2);
+  masterGroove(a, {groove_test::section({0, 8 * kBar}, swing67())});
+  for (const bool range : {false, true}) {
+    CAPTURE(range);
+    a.settle();
+    const Ticks s = range ? kPpq + kPpq / 2 : 0;
+    const Channels lead = a.bus(s, to, a.link->trackOutBus(a.f.lead));
+    size_t at = 0;
+    while (a.doc().tracks[at]->id != a.f.lead) ++at;
+    views::RenderEditJob job;
+    job.kind = views::RenderEditJob::Kind::Bounce;
+    job.tracks = {a.f.lead};
+    job.range = range;
+    job.from = s;
+    job.to = to;
+    a.run(job);
+    INFO(a.ctx->status());
+    const TrackId n = a.doc().tracks[at + 1]->id;
+    REQUIRE_FALSE(a.track(n).clips.empty());
+    const double db = nullDb(lead, a.bus(s, to, a.link->trackOutBus(n)));
+    MESSAGE("bounced under a groove: " << db << " dB");
+    CHECK(db <= -100.0);
+    REQUIRE(a.ctx->store().undo());
+  }
+}
+
+TEST_CASE("BR22.M groove: Consolidate keeps the swing of the slices it renders; a neighbour that moves into a render is cut") {
+  App a("groove_consolidate");
+  const fs::path src = a.dir / "samples" / "hit.wav";
+  fs::create_directories(src.parent_path());
+  {
+    Channels w(1, std::vector<float>(9000));  // shorter than an 8th
+    for (size_t i = 0; i < w[0].size(); ++i)
+      w[0][i] = 0.6f * static_cast<float>(std::exp(-static_cast<double>(i) / 1500.0) *
+                                          std::sin(2.0 * 3.141592653589793 * 440.0 * static_cast<double>(i) / 48000.0));
+    REQUIRE(media::writeWav(src, w, 48000).ok());
+  }
+  IdSource& ids = a.ctx->store().ids();
+  const SampleProbeFn probe = [](std::string_view) -> Result<SampleProbe> { return SampleProbe{9000, 48000.0, 1}; };
+  auto ref = makeSampleRef(ids, utf8(src), utf8(a.dir), probe);
+  REQUIRE(ref.ok());
+  auto tr = ops::createTrack(a.doc(), ids, TrackKind::Audio, a.f.lead, "Slices");
+  REQUIRE(tr.ok());
+  a.dispatch(tr->command);
+  const TrackId t = tr->tracks.at(0);
+  std::vector<ops::NewAudioClip> ncs;
+  for (Ticks k = 0; k < 16; ++k) ncs.push_back({t, k * kPpq / 2, ref->id, {}});
+  a.dispatch(must(ops::addAudioClips(a.doc(), ids, std::span<const SampleRef>(&*ref, 1), ncs)));
+  groove_test::trackGroove(a.ctx->store(), t, {groove_test::section({0, 8 * kBar}, swing67())});
+  a.settle();
+  const Ticks to = 3 * kBar;
+  const Channels before = a.bus(0, to, a.link->trackOutBus(t));
+  views::RenderEditJob job;
+  job.kind = views::RenderEditJob::Kind::Consolidate;
+  job.tracks = {t};
+  job.range = true;
+  job.from = 0;
+  job.to = kBar;
+  a.run(job);
+  INFO(a.ctx->status());
+  REQUIRE(a.track(t).clips.size() == 9);
+  const double db = nullDb(before, a.bus(0, to, a.link->trackOutBus(t)));
+  MESSAGE("consolidated slices under a groove: " << db << " dB");
+  CHECK(db <= -100.0);
 }
