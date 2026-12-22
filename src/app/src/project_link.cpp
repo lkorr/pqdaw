@@ -960,6 +960,44 @@ uint32_t ProjectLink::slotForParam(const std::string& key) {
   return s;
 }
 
+// BR22.M: the event and param slots nothing uses any more: those of tracks, tunings, devices and wires that are neither
+// in `compiled` (the project a compile has just published) nor in the newest document. Only then: an undo that comes
+// before the deletion's compile finds its slots, and a unit that still runs never shares one with a new track.
+void ProjectLink::freeDeadSlotsLocked(const doc::Project* compiled) {  // mutex_ held
+  if (!metaDoc_) return;
+  std::vector<uint32_t> tracks, tunings, devices, wires;
+  auto add = [&](const doc::Project& p) {
+    doc::forEachTrack(p, [&](const doc::Track& t, const doc::Track*) { tracks.push_back(t.id.value); });
+    for (const doc::TuningSlotPtr& t : *p.tunings) tunings.push_back(t->id.value);  // "tuning:<id>:<name>"
+    doc::forEachDevice(p, [&](const doc::Device& d, const doc::Track&) { devices.push_back(d.id.value); });  // T4.1: "dev<id>:<name>"
+    for (const doc::Wire& w : doc::wiresOf(p)) wires.push_back(w.id.value);  // T4.7: "wire<id>:amount"
+  };
+  add(*metaDoc_);
+  if (compiled != nullptr && compiled != metaDoc_.get()) add(*compiled);
+  for (std::vector<uint32_t>* v : {&tracks, &tunings, &devices, &wires}) std::sort(v->begin(), v->end());
+  auto in = [](const std::vector<uint32_t>& v, uint32_t id) { return std::binary_search(v.begin(), v.end(), id); };
+  for (auto it = trackSlots_.begin(); it != trackSlots_.end();)
+    if ((it->first & kFrozenSlotKey) == 0 && !in(tracks, it->first)) {  // FZ.2: render slots are freed by their own path
+      freeSlots_.push_back(it->second);
+      it = trackSlots_.erase(it);
+    } else {
+      ++it;
+    }
+  for (auto it = paramSlots_.begin(); it != paramSlots_.end();) {
+    const bool tuningKey = it->first.starts_with("tuning:");
+    const bool deviceKey = it->first.starts_with("dev");
+    const bool wireKey = it->first.starts_with("wire");
+    const uint32_t id =
+        static_cast<uint32_t>(std::strtoul(it->first.c_str() + (tuningKey ? 7 : deviceKey ? 3 : wireKey ? 4 : 0), nullptr, 10));
+    if (in(tuningKey ? tunings : deviceKey ? devices : wireKey ? wires : tracks, id)) {
+      ++it;
+      continue;
+    }
+    freeParams_.push_back(it->second);  // (written_ keeps the value: it is what the engine's param holds)
+    it = paramSlots_.erase(it);
+  }
+}
+
 std::optional<uint32_t> ProjectLink::eventSlotOf(doc::TrackId id) const {  // AP.7
   std::lock_guard lock(mutex_);
   if (auto it = trackSlots_.find(id.value); it != trackSlots_.end()) return it->second;
@@ -970,6 +1008,7 @@ uint32_t ProjectLink::slotForTrack(doc::TrackId id) {
   std::lock_guard lock(mutex_);
   if (auto it = trackSlots_.find(id.value); it != trackSlots_.end()) return it->second;
   uint32_t s = kNone;
+  if (nextSlot_ >= kEventSlots && freeSlots_.empty()) freeDeadSlotsLocked(nullptr);  // (before a compile lets them go)
   if (nextSlot_ < kEventSlots) {
     s = nextSlot_++;
   } else if (!freeSlots_.empty()) {
@@ -1572,46 +1611,6 @@ void ProjectLink::onDocumentChange(const doc::StoreEvent& e) {
   // SM.2: a Sampler's data edit (a new sample, its slices) or a relink publishes into its slot, no compile (a new
   // instance's slot is made by its compile, which schedules the refresh itself).
   if (!structural) refreshMetaSamples();
-  if (structural) {  // free the slots of tracks that are gone (FIFO reuse: much later)
-    std::vector<uint32_t> alive;
-    doc::forEachTrack(p, [&](const doc::Track& t, const doc::Track*) { alive.push_back(t.id.value); });
-    std::sort(alive.begin(), alive.end());
-    auto live = [&](uint32_t id) { return std::binary_search(alive.begin(), alive.end(), id); };
-    std::lock_guard lock(mutex_);
-    for (auto it = trackSlots_.begin(); it != trackSlots_.end();)
-      if ((it->first & kFrozenSlotKey) == 0 && !live(it->first)) {  // FZ.2: render slots are freed by their own path
-        freeSlots_.push_back(it->second);
-        it = trackSlots_.erase(it);
-      } else {
-        ++it;
-      }
-    std::vector<uint32_t> tunings;  // tuning node params ("tuning:<id>:<name>") live while their tuning does
-    for (const doc::TuningSlotPtr& t : *p.tunings) tunings.push_back(t->id.value);
-    std::sort(tunings.begin(), tunings.end());
-    std::vector<uint32_t> devices;  // T4.1: device params ("dev<id>:<name>") live while their device does
-    doc::forEachDevice(p, [&](const doc::Device& d, const doc::Track&) { devices.push_back(d.id.value); });
-    std::sort(devices.begin(), devices.end());
-    std::vector<uint32_t> wires;  // T4.7: wire amounts ("wire<id>:amount") live while their wire does
-    for (const doc::Wire& w : doc::wiresOf(p)) wires.push_back(w.id.value);
-    for (auto it = paramSlots_.begin(); it != paramSlots_.end();) {
-      const bool tuningKey = it->first.starts_with("tuning:");
-      const bool deviceKey = it->first.starts_with("dev");
-      const bool wireKey = it->first.starts_with("wire");
-      const uint32_t id = static_cast<uint32_t>(std::strtoul(
-          it->first.c_str() + (tuningKey ? 7 : deviceKey ? 3 : wireKey ? 4 : 0), nullptr, 10));
-      const bool keep = tuningKey   ? std::binary_search(tunings.begin(), tunings.end(), id)
-                         : deviceKey ? std::binary_search(devices.begin(), devices.end(), id)
-                         : wireKey   ? std::binary_search(wires.begin(), wires.end(), id)
-                                     : live(id);
-      if (!keep) {
-        freeParams_.push_back(it->second);
-        written_[it->second] = std::numeric_limits<float>::quiet_NaN();
-        it = paramSlots_.erase(it);
-      } else {
-        ++it;
-      }
-    }
-  }
   // FZ.2: the frozen tracks' render keys (a frozen track appears only through a structural change; while one is frozen
   // any change may move its key: tempo, tunings, what feeds it). A Reset drops every render slot at once.
   bool frozenChanged = false;
@@ -2038,6 +2037,7 @@ Status ProjectLink::drainDeferred(bool& drained) {
     return false;
   };
   auto fail = [&](const Error& e) {
+    continueNone_ = true;  // BR22.M: the compiler has moved on, the program has not
     deferred_.clear();
     anyDeferred_.store(false, std::memory_order_release);
     ++stats_.compileErrors;
@@ -2047,6 +2047,8 @@ Status ProjectLink::drainDeferred(bool& drained) {
   };
   while (!deferred_.empty()) {
     Deferred& d = deferred_.front();
+    if (failNextPublish_.exchange(false, std::memory_order_relaxed))  // BR22.M (tests)
+      return fail(linkError(ErrorCode::Unknown, "failNextPublish (a test)"));
     if (d.topology) {
       if (!d.waiting.empty()) {  // M4 review M3: a continued heavy unit's JIT image is on its way (deliverJit)
         anyDeferred_.store(true, std::memory_order_release);
@@ -2259,9 +2261,14 @@ void ProjectLink::syncMetaSlots(const std::vector<doc::LoweredProject::MetaResou
     sampleViews_[r.slot] = m.kind == meta::ResourceKind::Sample ? m.sample.get() : nullptr;
     if (m.kind == meta::ResourceKind::Sample) sampleRefreshDue_.store(true, std::memory_order_release);
   }
-  // Ids this lowering did not name are free again. Their objects (and view entries) stay until the id is given out
-  // again: an image built later from an older schedule (a background JIT compile) may still name the id, and it holds
-  // what it reads through keepAlive.
+  // Ids this lowering did not name are free again once it is published (freeMetaSlots; BR22.M: a compile that fails
+  // frees none, so an undo finds the numbers its running images read). Their objects (and view entries) stay until the
+  // id is given out again.
+  metaGen_.fetch_add(1, std::memory_order_release);  // TMM.13-fix1 M12: after every change above
+}
+
+void ProjectLink::freeMetaSlots() {  // compile path, once the lowering that names them is published
+  std::lock_guard lock(mutex_);
   std::sort(metaTouched_.begin(), metaTouched_.end());
   for (auto it = metaIds_.begin(); it != metaIds_.end();) {
     if (std::binary_search(metaTouched_.begin(), metaTouched_.end(), it->second) ||
@@ -2279,6 +2286,17 @@ void ProjectLink::syncMetaSlots(const std::vector<doc::LoweredProject::MetaResou
     metaFree_.push_back(it->second);
     if (tables_) tables_->forget(it->second);  // TMM.16: a later instance on this id never previews over its table
     it = metaIds_.erase(it);
+  }
+  std::sort(curveTouched_.begin(), curveTouched_.end());
+  for (auto it = curveIds_.begin(); it != curveIds_.end();) {
+    if (std::binary_search(curveTouched_.begin(), curveTouched_.end(), it->second) ||
+        std::binary_search(frozenDevices_.begin(), frozenDevices_.end(), it->first.first)) {  // FZ.2: kept while frozen
+      ++it;
+      continue;
+    }
+    curveSlots_[it->second].live = false;
+    curveFree_.push_back(it->second);
+    it = curveIds_.erase(it);
   }
   metaGen_.fetch_add(1, std::memory_order_release);  // TMM.13-fix1 M12: after every change above
 }
@@ -2327,17 +2345,6 @@ void ProjectLink::syncCurveSlots(const std::vector<doc::CurveSite>& sites) {  //
       e.slot->publish(data, sampleReclaimer_);
     }
     curveViews_[c.slot] = e.slot.get();
-  }
-  std::sort(curveTouched_.begin(), curveTouched_.end());
-  for (auto it = curveIds_.begin(); it != curveIds_.end();) {
-    if (std::binary_search(curveTouched_.begin(), curveTouched_.end(), it->second) ||
-        std::binary_search(frozenDevices_.begin(), frozenDevices_.end(), it->first.first)) {  // FZ.2: kept while frozen
-      ++it;
-      continue;
-    }
-    curveSlots_[it->second].live = false;
-    curveFree_.push_back(it->second);
-    it = curveIds_.erase(it);
   }
 }
 
@@ -2696,7 +2703,10 @@ Status ProjectLink::compileNow(const doc::Snapshot& s, uint64_t serial) {
   // TMM.2: the meta-module resource slots (created / kept / released by syncMetaSlots below).
   {
     std::lock_guard lock(mutex_);
-    if (std::exchange(metaReset_, false)) resetMetaSlotsLocked();  // TMM.13-fix1 H2: a new document
+    if (std::exchange(metaReset_, false)) {  // TMM.13-fix1 H2: a new document
+      resetMetaSlotsLocked();
+      continueNone_ = true;  // BR22.M: its slots are new objects, also where a unit's text is the old document's
+    }
   }
   lo.metaSlotOf = [this](doc::DeviceId d, std::string_view path, uint32_t index) { return metaSlotFor(d, path, index); };
   lo.curveSlotOf = [this](doc::DeviceId d, std::string_view param) { return curveSlotFor(d, param); };
@@ -2944,9 +2954,10 @@ Status ProjectLink::compileNow(const doc::Snapshot& s, uint64_t serial) {
       before.push_back(compiler_->unit(u).schedule);
       beforeMembers.push_back(compiler_->unit(u).memberIds);
     }
-    auto upd = compiler_->update(lp.graph, dirty);
+    auto upd = continueNone_ ? Result<std::vector<engine::UnitUpdate>>(linkError(ErrorCode::Unsupported, "no unit continues"))
+                             : compiler_->update(lp.graph, dirty);
     if (!upd.ok() && upd.error().code == ErrorCode::Unsupported) {  // a topology change
-      auto tb = compiler_->rebuild(lp.graph, dirty);
+      auto tb = compiler_->rebuild(lp.graph, dirty, nullptr, !continueNone_);
       if (!tb.ok()) {
         if (retry(round, lp)) continue;
         return fail(tb.error());
@@ -3004,6 +3015,12 @@ Status ProjectLink::compileNow(const doc::Snapshot& s, uint64_t serial) {
   stats_.unitCompiles += compiledUnits;
   lowered_ = shared;
   endJob.ok = true;
+  continueNone_ = false;
+  freeMetaSlots();
+  {
+    std::lock_guard lock(mutex_);
+    freeDeadSlotsLocked(s.get());
+  }
   compiledFrom_.store(compileStart, std::memory_order_release);  // FZ.2: retiring renders may go
   compilesPublished_.fetch_add(1, std::memory_order_acq_rel);
   {  // WI.2: keep this compile's cuts unless an edit since it began touched their tracks (that edit's compile re-tries)
@@ -3112,6 +3129,7 @@ ProjectLink::JitPublish ProjectLink::publishJit(const std::shared_ptr<const grap
   engine::ProjectProgram* program = engine_->program();
   const uint32_t u = program != nullptr ? compiler_->unitOf(sc.get()) : engine::kNoUnit;
   if (u == engine::kNoUnit) return JitPublish::Stale;  // the unit was recompiled or removed meanwhile
+  if (continueNone_) return JitPublish::Stale;  // BR22.M: the program's units are not the compiler's until the next compile
   if (!deferred_.empty() || !program->canPublish(u) || program->queued(u) > 1) return JitPublish::NoRoom;
   auto bound = compiler_->bind(u, std::move(image));
   // Bit-identical to the interpreted image (no contraction, T1b.1-fix1), and a first JIT image to its final one
@@ -3184,7 +3202,7 @@ void ProjectLink::deliverJit(void* self, const engine::BackgroundJob& job, Resul
     // result checked there: a refused publish is a compile error), never dropped.
     std::erase(link.jitHeld_, job.schedule);
     const uint32_t u = link.engine_->program() != nullptr ? link.compiler_->unitOf(job.schedule.get()) : engine::kNoUnit;
-    if (u == engine::kNoUnit) return;  // recompiled meanwhile: the newer image is on its way
+    if (u == engine::kNoUnit || link.continueNone_) return;  // recompiled meanwhile: the newer image is on its way
     engine::InterpretOptions io;
     io.maxBlockFrames = job.maxBlockFrames;
     io.maxVoiceGroups = job.maxVoiceGroups;

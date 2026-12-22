@@ -241,6 +241,7 @@ pq_add_test(pq_tests_playback PERF SHARDS 4  # T5.12: the 60-s clip render (perf
     app/test_drum_seq_playback.cpp  # DR.3: Drum Sequencer → Drum Sampler (lowering, played steps under a 3L 5s section, engine == offline, edits reach the running stage, Flatten)
     app/test_arp_retune.cpp  # AP.8a: the arp plays on through every tuning change (drag, definition, clip / track switch), structural edits, tempo, reset
     app/test_plugin_link.cpp  # VP.4: plugin devices through the link (chain, rack, PDC, automation, fade / topology, state, CC, missing)
+    app/test_link_recovery.cpp  # BR22.M: a unit that gains / loses its voices, slots freed at the publish, Reset and refused publishes continue no unit
     golden/golden_audio.cpp
   DEPS pq_app)
 # VP.4: the test plugins (tests/plugins/test_plugins) for test_plugin_link.cpp.

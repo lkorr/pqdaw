@@ -30,6 +30,8 @@
 //                         with a new member set (a new track, a merge or a split) starts as a new unit (fresh state).
 //                         T4.12-fix1: so does an instrument unit whose polyphony changed (a running unit's VoiceEngine
 //                         keeps the lanes it was prepared with: the new one gets its own; its voices and state restart).
+//                         BR22.M: and a unit that gains or loses its voices (an instrument plugin added or undone:
+//                         update() asks for a rebuild); an instrument plugin's unit, which has none, continues.
 //                         On error the compiler keeps its previous project.
 // Every layout this driver makes carries ProjectLayout::busKey.
 // T6.2 (PDC): each compiled unit records the latency it reports per bus it writes (graph::pathLatency) and which
@@ -217,8 +219,10 @@ public:
                                          const UnitBackend* backend = nullptr);
   Result<UnitImage> bind(uint32_t unit, std::unique_ptr<ProgramImage> image) const;
   // See the file comment. `dirtyTracks`: indices into graph.tracks whose patch changed.
+  // `continueUnits` false (BR22.M): no unit continues an earlier one, every image is new: after a refused publish (the
+  // program does not run what this compiler last built) or a new document (its resource slots are other objects).
   Result<TopologyBuild> rebuild(const graph::ProjectGraph& graph, std::span<const uint32_t> dirtyTracks,
-                                const UnitBackend* backend = nullptr);
+                                const UnitBackend* backend = nullptr, bool continueUnits = true);
   // T6.2: per unit of the current partition (layout order), what engine::planCompensation needs: the latency of each
   // bus it writes and the buses it reads through audio wires (current bus indices). O(units · buses).
   std::vector<UnitLatency> latencies() const;
