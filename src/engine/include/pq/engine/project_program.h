@@ -368,7 +368,7 @@ struct ProjectStats {
   uint64_t parallelBackoffs = 0;
   uint64_t parallelRetrials = 0;
   // AF.0: the graph's measured task costs (its units, clips and events) per frame, whatever the blocks' lengths: TSC
-  // ticks, as of the last rank (0: none yet, or no pool to measure for).
+  // ticks, as of the last sum (every kRankEvery blocks; AF.1: with and without a pool; 0: none yet).
   double graphTicksPerFrame = 0.0;
 };
 
@@ -449,6 +449,17 @@ public:
   // Non-RT (one reader thread): the levels of buses of the last published layout since the previous call, then a reset
   // request (the audio thread restarts the accumulation at its next block).
   void readMeters(std::span<const uint32_t> buses, std::span<BusLevel> out);
+  // AF.1, non-RT (any number of readers): what each unit of the last published layout costs — its task and the clip
+  // slots rendered for it (a frozen track's render, streamed or resident) — in % of the real-time period, i.e. of one
+  // core: the unit of the CPU meter (audio callback time / wall time), but summed over the threads. EWMA over about 16
+  // blocks, published every kRankEvery blocks; the last values while the audio thread does not run. `events`: the events
+  // task (0 with slotEvents, where each unit's own holds it). The sum of all is ProjectStats::graphTicksPerFrame.
+  struct Costs {
+    std::vector<float> units;
+    float events = 0.0f;
+    uint64_t blocks = 0;  // image blocks run so far: unchanged since the last read = nothing was measured since
+  };
+  void readCosts(Costs& out) const;
   // Non-RT (bug-mod-ghost): only `channels`, `last` and `nonFinite` (SW.B4) of the same buses, read without the reset request (any number of
   // readers: it changes no accumulation). The rest of each BusLevel stays zero.
   void readLatest(std::span<const uint32_t> buses, std::span<BusLevel> out) const;
@@ -659,7 +670,8 @@ private:
   // M6 review M2: the history copies of grown delay lines share this budget per image block (MT.1: divided among the
   // lines in the preamble, in plan order, so a line's share does not depend on which thread runs first).
   static constexpr uint64_t kCopyFloatsPerFrame = 1024;
-  // MT.1: tasks measure their cost in one block of kMeasureEvery; the graph is ranked every kRankEvery blocks.
+  // MT.1: tasks measure their cost in one block of kMeasureEvery; the graph is ranked every kRankEvery blocks. AF.1: also
+  // without a pool (summed and published instead of ranked): two TSC reads per task in a quarter of the blocks.
   static constexpr uint32_t kMeasureEvery = 4;
   static constexpr uint32_t kRankEvery = 16;
   bool quiet_ = false;                              // computeQuiet() at the end of the last process()
@@ -703,6 +715,8 @@ private:
   uint32_t blockFrames_ = 0;
   int64_t blockTime_ = 0;
   uint64_t eventsCost_ = 0;                         // the events task's measured cost (as Unit::cost)
+  std::atomic<uint64_t> pubEvents_{0}, pubBlocks_{0};  // AF.1: readCosts
+  void sumCosts() noexcept;                         // AF.1: gathers the graph's costs and publishes them
   std::vector<uint64_t> clipCost_;                  // MT.6: per clip slot, its task's (numClipSlots)
   void gatherUnitEvents(Unit& U, const Slot& s) noexcept;  // MT.6 (slotEvents): one unit's, in its task
   uint64_t parallelMinTicks_ = 0;                   // ProjectConfig::parallelMinMicros in TSC ticks

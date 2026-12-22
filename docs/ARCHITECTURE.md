@@ -135,6 +135,10 @@ Arrows point at dependencies. A module may only include headers from modules bel
   EWMA while the cost gate is closed re-measures the task costs in the next block (replacing the EWMA) and ranks right
   after, instead of up to 4 + 16 blocks later. Costs: TSC per task every 4th block (EWMA, written by the task into its owner, `Unit::cost`), per FRAME (AF.0, like the gate's wall times and levels: blocks have 64 or 256 frames; the threshold is spread over the usual length; a block under half of it, a device buffer's remainder, is neither measured nor judged; `ProjectStats::graphTicksPerFrame` is the sum);
   rank (critical path first) every 16 blocks.
+  AF.1: the costs are measured with one thread and with threading off too. Every 16 blocks they are summed for the UI
+  thread (`ProjectProgram::readCosts`: per unit, its clip slots' tasks included, relaxed atomics) and into
+  `ProjectStats::graphTicksPerFrame` — the same sum. `ProjectLink::readTrackCosts` tells them per track, in % of one core
+  (the CPU meter's unit; the meter divides wall time, so on the pool the tracks' sum may exceed it), smoothed over 2 s.
 - **The scheduler** (`AudioWorkers::run`): reset the counters, publish the roots as tagged ready words (32 bits + the
   block's tag, so a late worker can never take a task of the next block), any thread takes the best-ranked ready task
   (exact critical-path-first, not MT.0's Vyukov queue in bottom-level order: same O(1) per pop at ≤ ~100 tasks, see

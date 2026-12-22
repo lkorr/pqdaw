@@ -827,6 +827,18 @@ public:
   void setCostMetering(bool on) override;
   bool costLive() const noexcept override;
   void readDeviceCosts(std::span<const doc::DeviceId> devices, std::span<float> nsPerFrame) override;
+  // AF.1: what every track costs while it runs, in % of one core (engine::ProjectProgram::readCosts: the CPU meter's
+  // unit, summed over the threads), smoothed over kTrackCostSeconds of running engine; always measured. A unit of
+  // several tracks (a sidechain, a cable, a loop between them) is told in equal parts, `members` of them. A frozen
+  // track's is its render's playback. UI thread; the last values while a compile holds the compile path, a topology
+  // waits for the audio thread or the engine sleeps. Shadow tracks (RT.2) count for the track they repeat.
+  struct TrackCost {
+    doc::TrackId track;
+    float percent = 0.0f;
+    uint32_t members = 1;
+  };
+  static constexpr double kTrackCostSeconds = 2.0;
+  std::span<const TrackCost> readTrackCosts();
   // The wires as the last lowering placed them (doc::wireStates; UI thread, after a structural change).
   std::span<const doc::WireState> wireStates() const noexcept { return wireStates_; }
   // WI.2 (docs/plans/RB.md D1, ARCHITECTURE "Cut wires"): why wire `w` is cut from the compile — the type error the
