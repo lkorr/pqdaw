@@ -7,6 +7,7 @@ pq_add_module(pq_doc
     src/audio_sequence.cpp
     src/change_set.cpp
     src/checks.cpp
+    src/commands.cpp  # BS.1: Command's members, out of line (compile time)
     src/apply.cpp
     src/store.cpp
     src/json_io.cpp
