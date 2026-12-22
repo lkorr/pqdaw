@@ -30,6 +30,7 @@
 #include "pq/ui/test_driver.h"
 #include "pq/ui/theme.h"
 #include "pq/views/fake_transport.h"
+#include "pq/views/shell/shell.h"
 #include "pq/views/visualizer.h"
 #include "views_test_util.h"
 #include "visualizer_fixture.h"
@@ -896,6 +897,56 @@ TEST_CASE("visualizer window: two views share it by a splitter, one of them can 
 
 // ---- pictures and costs ----------------------------------------------------------------------------------------------------------
 
+TEST_CASE("visualizer goldens") {
+  auto check = [](const std::string& name, const Image& img) {
+    auto ref = readPng(std::string(PQ_TEST_DATA_DIR) + "/views/golden/" + name + ".png");
+    if (!ref.ok()) {
+      REQUIRE(writePng(name + ".actual.png", img).ok());
+      FAIL_CHECK("no golden " << name << ": wrote " << name << ".actual.png");
+      return;
+    }
+    CHECK(ui::test::matchesGolden(name, img, *ref));
+  };
+  {  // The whole song: sources over each other, the Lead's older half faded, the end never printed; loop, marker, playhead.
+    Stage s(860, 340);
+    REQUIRE(s.d.enableGpu().ok());
+    s.song();
+    VisualizerWindow& w = s.open({0, 0, 860, 340});
+    s.bars(w, 0, 24);
+    s.ctx.play();
+    s.transport.setPlayheadTick(17 * kBar + kBar / 2);
+    s.d.advance(0.3);
+    check("visualizer-song", s.picture());
+    s.ctx.togglePlay();
+    // Close, part of the frequencies, the Vocals pointed at.
+    s.bars(w, 13.0, 14.0);
+    w.print().setRows(120, 330);
+    s.d.move(centre(w.legend().itemRect(5)));
+    check("visualizer-close-hover", s.picture());
+  }
+  {  // Narrow, a group split, at 150 %.
+    Stage s(690, 480, 1.5f);
+    REQUIRE(s.d.enableGpu().ok());
+    s.song();
+    VisualizerWindow& w = s.open({0, 0, 460, 320});
+    s.bars(w, 8, 12);
+    s.d.doubleClick(centre(w.legend().itemRect(0)));
+    s.d.leave();
+    check("visualizer-split-narrow", s.picture());
+  }
+  {  // Nothing printed yet.
+    Stage s(520, 260);
+    REQUIRE(s.d.enableGpu().ok());
+    s.song();
+    TestVisualizerPort empty;
+    empty.list = s.port.list;
+    s.ctx.setVisualizerPort(&empty);
+    (void)s.open({0, 0, 520, 260});
+    check("visualizer-empty", s.picture());
+    s.d.tree().setRoot(std::make_unique<Widget>());  // (before its port goes)
+  }
+}
+
 TEST_CASE("visualizer pictures" * doctest::test_suite("slow")) {
   {
     Stage s(1600, 620);
@@ -957,6 +1008,37 @@ TEST_CASE("visualizer pictures" * doctest::test_suite("slow")) {
     s.transport.setPlayheadTick(17 * kBar + kBar / 3);
     s.d.advance(0.3);
     s.save("wide_cream");
+  }
+  {  // Over the app, where it opens the first time.
+    FakeTransport transport;
+    ViewContext ctx{transport};
+    TestDriver d{1600, 1000};
+    REQUIRE(d.enableGpu().ok());
+    REQUIRE(ctx.openProject(views::test::fixtureDir("arrangement")).ok());
+    auto shell = Shell::create(d.tree(), ctx);
+    REQUIRE(shell.ok());
+    TestVisualizerPort port;
+    static constexpr const char* kSounds[8] = {"Drums", "Bass", "Pad", "Keys", "Lead", "Vocals", "Texture", "Reverb"};
+    doc::forEachTrack(*ctx.doc(), [&](const doc::Track& t, const doc::Track* parent) {
+      if (t.kind == doc::TrackKind::Master) return;
+      VisualizerSource v;
+      v.source = static_cast<uint32_t>(port.list.size());
+      v.track = t.id;
+      if (parent != nullptr) v.parent = parent->id;
+      v.name = t.name;
+      v.rgb = t.colour.rgb;
+      v.group = t.kind == doc::TrackKind::Group;
+      v.isReturn = t.kind == doc::TrackKind::Return;
+      vtest::print(port.store, v.source, 1, kSounds[v.source % 8], 0.0, 40.0);
+      port.list.push_back(v);
+    });
+    ctx.setVisualizerPort(&port);
+    toggleVisualizer(*d.root(), ctx);
+    for (int i = 0; i < 3; ++i) REQUIRE(d.render().ok());
+    auto img = d.render();
+    REQUIRE(img.ok());
+    REQUIRE(writePng("visualizer_over_app.png", *img).ok());
+    d.tree().setRoot(std::make_unique<Widget>());
   }
 }
 

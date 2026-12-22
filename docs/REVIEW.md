@@ -4810,3 +4810,14 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - Dragging the browser's edge or the detail splitter no longer waits for the disk on every move (the settings file).
 - Check: the Waterfall while playing, alone and with several open, also zoomed in on the canvas; a turned camera with
   Perspective; whether the first second after Play looks right. Checked in offscreen pictures only, not in the live app.
+
+## 2026-12-22 · VS.2 part A 👁 The Visualizer window: its spectrogram (no menu entry yet: nothing feeds it)
+- Every top-level group / track in its own colour over the song's time; the hue is whoever is loudest there, the
+  brightness the whole mix. Solo decides who is shown; click a name: only it, double-click (or its arrow): the group's
+  members, Esc: back; point at a name: the others dim.
+- Tracks of nearly one colour are pushed apart, and keep their colour when others come and go. Grey tracks get a hue.
+- Hatched: never played. Darker: printed before the track was last edited.
+- Time and frequency zoom and scroll as in the arrangement; a click places the start marker (the ruler still plays from
+  where you click, as everywhere).
+- Pictures from test signals: `build/check/tests/visualizer_*.png` (test case "visualizer pictures"). Check: whether the
+  colours are far enough apart, how dark quiet sound is, how strong "outdated" and the hover's dimming are.

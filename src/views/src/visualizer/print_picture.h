@@ -92,7 +92,7 @@ public:
   const Stats& stats() const noexcept { return stats_; }
   bool hasTexture() const noexcept { return texture_ != 0; }
 
-  static constexpr uint32_t kFrameCells = 360u << 10;  // cells a look recolours at most (about 3 ms)
+  static constexpr uint32_t kFrameCells = 240u << 10;  // cells a look recolours at most (about 3 ms)
 
 private:
   static constexpr uint32_t kTile = 64;         // columns composed together

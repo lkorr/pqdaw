@@ -8,8 +8,8 @@
 //   │ ├ splitter ───────────────────────────────────────────┤ │
 //   │ │ PrintPane: the spectrogram on the song's time        │ │   either view can be hidden, not both
 //   └─────────────────────────────────────────────────────────┘
-// Which sources: source_set.h; their colours: source_colours.h. It looks at the
-// sources (VisualizerPort::look) while one of its views is on the screen (on_screen.h).
+// Which sources: source_set.h; their colours: source_colours.h. It looks at the sources (VisualizerPort::look) while one
+// of its views is on the screen (on_screen.h).
 // UI thread.
 
 #include <functional>
