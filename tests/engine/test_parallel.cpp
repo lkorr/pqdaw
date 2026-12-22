@@ -37,6 +37,7 @@
 #include "pq/engine/project_compile.h"
 #include "pq/engine/project_program.h"
 #include "pq/engine/sequence.h"
+#include "pq/engine/source_taps.h"
 #include "pq/engine/timeline.h"
 #include "pq/graph/project.h"
 #include "pq/graph/parse.h"
@@ -2754,4 +2755,286 @@ TEST_CASE("MT.1b threshold: a graph that is slower on the pool goes back to the 
   CHECK(st.parallelLosses == 2);         // after the first trial, and again after the first 1024-block serial stretch
   CHECK(st.parallelBlocks == 2 * kTrial);  // only the two trials ran on the pool
   CHECK(r->res.parallelBlocks == 2 * kTrial);
+}
+
+// VS.1: the source taps (pq/engine/source_taps.h) while tracks are added, deleted, reordered and regrouped. Every track
+// plays its own frequency with its own right / left ratio, so every single frame of a ring says whose sound it is: a
+// slot's frames are its own track's (or silence before the track is in, after it is gone), never another's. The rings and
+// the clock are part of the oracle: the same bits at every thread count, every block under RtScope.
+namespace {
+
+constexpr uint32_t kToneGroup = 100, kToneMaster = 200;
+double toneL(uint32_t id) { return 0.02 + 0.01 * id; }
+double toneRatio(uint32_t id) { return id % 2 == 0 ? 0.25 + 0.125 * id : -(0.3 + 0.11 * id); }  // distinct per track
+
+struct ToneRig {
+  struct Node {
+    uint32_t id;
+    bool inGroup;
+  };
+  std::vector<std::unique_ptr<graph::PatchFile>> files;
+  std::vector<std::pair<uint32_t, const graph::Patch*>> patchOf;
+  graph::PatchLibrary lib;
+  std::unique_ptr<eng::ProjectCompiler> compiler;
+  std::unique_ptr<eng::ProjectProgram> program;
+  std::shared_ptr<eng::SourceClock> clock;
+  struct Heard {
+    uint32_t id;
+    std::shared_ptr<eng::SourceTap> tap;
+    uint64_t read = 0;
+    std::vector<float> l, r;
+  };
+  std::vector<Heard> heard;
+  std::vector<eng::SourceClock::Piece> pieces;
+  int64_t time = 0;
+  Result res;
+
+  const graph::Patch* patch(uint32_t id) {
+    for (const auto& [i, p] : patchOf)
+      if (i == id) return p;
+    std::string text;
+    if (id >= kToneGroup) {
+      text = "patch B {\n  in in : audio global stereo\n  out out : audio global stereo\n  out = in\n}\n";
+    } else {
+      text = "patch T {\n  out out : audio global stereo\n  s = sine(phasor(" + std::to_string(150 + 97 * id) + "Hz))\n  out = pack(s * " +
+             std::to_string(toneL(id)) + ", s * (" + std::to_string(toneL(id) * toneRatio(id)) + "))\n}\n";
+    }
+    auto pr = graph::parseDetailed(text, "tone.pqp");
+    REQUIRE_MESSAGE(pr.ok(), text);
+    files.push_back(std::make_unique<graph::PatchFile>(std::move(pr.file)));
+    patchOf.emplace_back(id, &files.back()->patches[0]);
+    return patchOf.back().second;
+  }
+  graph::ProjectGraph graphOf(const std::vector<Node>& nodes) {
+    graph::ProjectGraph g;
+    g.library = &lib;
+    for (const Node& n : nodes) g.tracks.push_back({n.id, "T" + std::to_string(n.id), patch(n.id), graph::TrackRole::Audio, graph::kNone});
+    const auto group = static_cast<uint32_t>(g.tracks.size());
+    g.tracks.push_back({kToneGroup, "G", patch(kToneGroup), graph::TrackRole::Group, graph::kNone});
+    g.tracks.push_back({kToneMaster, "M", patch(kToneMaster), graph::TrackRole::Master, graph::kNone});
+    for (uint32_t k = 0; k < nodes.size(); ++k)
+      g.wires.push_back({{k, "out"}, {nodes[k].inGroup ? group : group + 1, "in"}, graph::WireKind::Audio});
+    g.wires.push_back({{group, "out"}, {group + 1, "in"}, graph::WireKind::Audio});
+    g.output = {group + 1, "out"};
+    return g;
+  }
+  // The publisher's numbers: not the ids, not the order, the same for a track in every layout.
+  static uint32_t slotOf(uint32_t id) { return (id * 37u + 5u) % 251u; }
+  static void views(eng::ProjectLayout& l) {
+    l.busView.assign(l.busKey.size(), eng::kNoSourceSlot);
+    for (size_t b = 0; b < l.busKey.size(); ++b)
+      if (l.busKey[b].ends_with(":out")) l.busView[b] = slotOf(static_cast<uint32_t>(std::stoul(l.busKey[b])));
+  }
+  void start(const std::vector<Node>& nodes, eng::AudioWorkers* w) {
+    compiler = std::make_unique<eng::ProjectCompiler>(compileOptions());
+    auto b = compiler->build(graphOf(nodes));
+    REQUIRE_MESSAGE(b.ok(), (b.ok() ? "" : b.error().message));
+    views(b.value().layout);
+    eng::ProjectConfig pc;
+    pc.sampleRate = kSr;
+    pc.maxBlockFrames = kBlock;
+    pc.numOut = 2;
+    pc.parallelMinMicros = 0;
+    auto prog = eng::ProjectProgram::create(pc, b.value().layout);
+    REQUIRE(prog.ok());
+    program = std::move(prog.value());
+    program->setWorkers(w);
+    for (uint32_t u = 0; u < b.value().images.size(); ++u) {
+      const auto st = program->publish(u, std::move(b.value().images[u]));
+      REQUIRE_MESSAGE(st.ok(), (st.ok() ? "" : st.error().message));
+    }
+  }
+  void change(const std::vector<Node>& nodes) {
+    auto tb = compiler->rebuild(graphOf(nodes), {});
+    REQUIRE_MESSAGE(tb.ok(), (tb.ok() ? "" : tb.error().message));
+    views(tb.value().layout);
+    auto st = program->publishTopology(tb.value().layout, std::move(tb.value().units));
+    REQUIRE_MESSAGE(st.ok(), (st.ok() ? "" : st.error().message));
+  }
+  // Looks at these tracks: the ones it looked at already keep their rings.
+  void look(const std::vector<uint32_t>& ids) {
+    if (clock == nullptr) clock = std::make_shared<eng::SourceClock>();
+    auto set = std::make_shared<eng::SourceTaps>();
+    set->clock = clock;
+    for (const uint32_t id : ids) {
+      auto it = std::find_if(heard.begin(), heard.end(), [&](const Heard& h) { return h.id == id && h.tap != nullptr; });
+      if (it == heard.end()) it = heard.insert(heard.end(), {id, std::make_shared<eng::SourceTap>(8192u, kBlock), 0, {}, {}});
+      set->taps.push_back({slotOf(id), it->tap});
+    }
+    for (Heard& h : heard)
+      if (std::find(ids.begin(), ids.end(), h.id) == ids.end()) h.tap = nullptr;  // its ring stands still from here on
+    program->setSourceTaps(std::move(set));
+  }
+  void close() {
+    program->setSourceTaps(nullptr);
+    clock = nullptr;
+  }
+  void block() {
+    std::vector<float> l(kBlock), r(kBlock);
+    float* outs[2] = {l.data(), r.data()};
+    eng::AudioBlock ab;
+    ab.out = outs;
+    ab.numOut = 2;
+    ab.frames = kBlock;
+    ab.frameTime = time;
+    const uint64_t before = pq::alloc_trap::violationCount();
+    {
+      pq::RtScope rt;
+      pq::DenormalGuard dg;
+      program->process(ab);
+    }
+    res.violations += pq::alloc_trap::violationCount() - before;
+    res.parallelBlocks += program->ranParallel() ? 1 : 0;
+    res.out.insert(res.out.end(), l.begin(), l.end());
+    res.out.insert(res.out.end(), r.begin(), r.end());
+    time += kBlock;
+  }
+  void run(uint32_t blocks) {
+    for (uint32_t k = 0; k < blocks; ++k) {
+      block();
+      if (clock == nullptr) continue;
+      const uint64_t end = clock->frame.load();
+      eng::SourceClock::Piece p;
+      while (clock->pieces.tryPop(p)) pieces.push_back(p);
+      for (Heard& h : heard) {
+        if (h.tap == nullptr || h.tap->origin.load() == eng::SourceTap::kNever) continue;
+        const uint64_t to = end - h.tap->origin.load();
+        const auto n = static_cast<uint32_t>(to - h.read);
+        const size_t at = h.l.size();
+        h.l.resize(at + n);
+        h.r.resize(at + n);
+        if (n == 0) continue;
+        REQUIRE(h.tap->ring.read(0, h.read, n, h.l.data() + at) == n);
+        REQUIRE(h.tap->ring.read(1, h.read, n, h.r.data() + at) == n);
+        h.read = to;
+      }
+    }
+    program->collect();
+  }
+  Heard& of(uint32_t id) {
+    const auto it = std::find_if(heard.begin(), heard.end(), [&](const Heard& h) { return h.id == id; });
+    REQUIRE(it != heard.end());
+    return *it;
+  }
+  // The last `frames` frames of track `id`: its own tone at its own level (or silence).
+  void check(uint32_t id, bool sounds, uint32_t frames = 640) {
+    CAPTURE(id);
+    const Heard& h = of(id);
+    REQUIRE(h.l.size() >= frames);
+    double sum = 0.0, tone = 0.0, quad = 0.0;
+    const double w = 6.283185307179586 * (150 + 97 * id) / kSr;
+    for (size_t i = h.l.size() - frames; i < h.l.size(); ++i) {
+      sum += static_cast<double>(h.l[i]) * h.l[i];
+      tone += h.l[i] * std::sin(w * static_cast<double>(i));
+      quad += h.l[i] * std::cos(w * static_cast<double>(i));
+    }
+    if (!sounds) {
+      CHECK(sum == 0.0);
+      return;
+    }
+    const double power = sum / frames, level = toneL(id) * toneL(id) / 2.0;
+    CHECK(power == doctest::Approx(level).epsilon(0.12));  // (not whole periods)
+    CHECK(2.0 * (tone * tone + quad * quad) / (static_cast<double>(frames) * frames) == doctest::Approx(power).epsilon(0.12));
+  }
+  // Every frame it ever got is its own track's.
+  void allItsOwn() {
+    for (const Heard& h : heard) {
+      if (h.id >= kToneGroup) continue;
+      CAPTURE(h.id);
+      size_t wrong = 0;
+      for (size_t i = 0; i < h.l.size(); ++i) wrong += std::fabs(h.r[i] - toneRatio(h.id) * h.l[i]) > 2e-6 ? 1 : 0;
+      CHECK(wrong == 0);
+      res.buses.insert(res.buses.end(), h.l.begin(), h.l.end());
+      res.buses.insert(res.buses.end(), h.r.begin(), h.r.end());
+    }
+  }
+};
+
+}  // namespace
+
+TEST_CASE("VS.1 oracle: source taps never carry another track's sound while tracks come, go, move and are grouped") {
+  oracle([](eng::AudioWorkers* w) {
+    ToneRig r;
+    r.start({{1, false}, {2, false}, {3, false}, {4, false}, {5, true}, {6, true}}, w);
+    r.run(30);  // nobody looks
+    r.look({1, 2, 3, 4, 5, 6, 7, kToneGroup});
+    r.run(40);
+    for (const uint32_t id : {1u, 2u, 3u, 4u, 5u, 6u}) r.check(id, true);
+    r.check(7, false);  // not there yet
+    // In front of the others (every bus index moves), one gone, one into the group, the order turned round.
+    const std::vector<std::vector<ToneRig::Node>> edits = {
+        {{7, false}, {1, false}, {2, false}, {3, false}, {4, false}, {5, true}, {6, true}},
+        {{7, false}, {1, false}, {3, false}, {4, false}, {5, true}, {6, true}},
+        {{7, false}, {1, false}, {3, true}, {4, false}, {5, true}, {6, true}},
+        {{6, true}, {5, true}, {4, false}, {3, true}, {1, false}, {7, false}},
+        {{6, false}, {4, true}, {3, true}, {2, false}, {1, false}, {7, false}},
+    };
+    for (const auto& nodes : edits) {
+      r.change(nodes);
+      r.run(40);
+      for (uint32_t id = 1; id <= 7; ++id)
+        r.check(id, std::any_of(nodes.begin(), nodes.end(), [&](const ToneRig::Node& n) { return n.id == id; }));
+    }
+    // One source less to look at: the others' rings go on.
+    r.look({2, 3, 4});
+    r.run(30);
+    r.check(3, true);
+    // Closed and opened again while it runs: new rings, a new clock.
+    r.allItsOwn();
+    r.close();
+    r.run(20);
+    r.heard.clear();
+    r.look({1, 4, 6, kToneGroup});
+    r.run(40);
+    r.check(1, true);
+    r.check(4, true);
+    r.allItsOwn();
+    CHECK(r.program->stats().topologySwitches == edits.size());
+    r.res.zombieRuns = r.program->stats().zombieRuns;
+    CHECK(r.res.zombieRuns > 0);
+    return r.res;
+  });
+}
+
+TEST_CASE("VS.1: the source clock: one piece per block, split at a jump; a silent source is known without reading it") {
+  ToneRig r;
+  r.start({{1, false}, {2, true}}, nullptr);
+  r.look({1, 9});
+  r.run(4);  // stopped
+  REQUIRE(r.pieces.size() == 4);
+  for (size_t i = 0; i < 4; ++i) {
+    CHECK(r.pieces[i].frame == i * kBlock);
+    CHECK(r.pieces[i].frames == kBlock);
+    CHECK_FALSE(r.pieces[i].playing);
+    CHECK(r.pieces[i].ticksPerFrame == 0.0);
+  }
+  r.pieces.clear();
+  eng::TransportSnapshot& t = r.program->transport();
+  t.playing = true;
+  t.beat = 8.0;
+  t.beatsPerFrame = 1.0 / 24000.0;
+  r.run(2);
+  t.jumpFrame = 20;  // a loop wrap inside the block
+  t.jumpBeat = 4.0;
+  t.jumpBeatsPerFrame = 1.0 / 24000.0;
+  r.run(1);
+  t.jumpFrame = eng::TransportSnapshot::kNoJump;
+  t.beat = 4.0 + 44.0 / 24000.0;
+  r.run(1);
+  REQUIRE(r.pieces.size() == 5);
+  constexpr auto kTicks = static_cast<double>(pq::kPpq);
+  CHECK(r.pieces[0].tick == doctest::Approx(8.0 * kTicks));
+  CHECK(r.pieces[0].ticksPerFrame == doctest::Approx(kTicks / 24000.0));
+  CHECK(r.pieces[1].tick == doctest::Approx((8.0 + kBlock / 24000.0) * kTicks));
+  CHECK(r.pieces[2].frames == 20);
+  CHECK(r.pieces[3].frame == r.pieces[2].frame + 20);
+  CHECK(r.pieces[3].frames == kBlock - 20);
+  CHECK(r.pieces[3].tick == doctest::Approx(4.0 * kTicks));
+  CHECK(r.pieces[3].playing);
+  CHECK(r.pieces[4].tick == doctest::Approx(r.pieces[3].tick + 44.0 * kTicks / 24000.0));
+  CHECK(r.clock->frame.load() == 8 * kBlock);
+  CHECK(r.of(1).tap->loud.load() == 8 * kBlock);
+  CHECK(r.of(9).tap->loud.load() == 0);  // no such track: silence, and the ring moves with the others
+  CHECK(r.of(9).l.size() == 8 * kBlock);
+  CHECK(r.res.violations == 0);
 }

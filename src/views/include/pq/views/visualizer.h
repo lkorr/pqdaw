@@ -11,5 +11,8 @@ namespace pq::views {
 // Opens it over `from`'s tree, at the place it was last (ViewPrefs); open already: closes it. Nothing without a port.
 void toggleVisualizer(ui::Widget& from, ViewContext& ctx);
 bool visualizerOpen(const ui::Widget& from) noexcept;
+class Shell;
+// VS.1: the view.toggleVisualizer action (Ctrl+Alt+V, View > Visualizer), over the shell.
+void installVisualizer(Shell& shell);
 
 }  // namespace pq::views

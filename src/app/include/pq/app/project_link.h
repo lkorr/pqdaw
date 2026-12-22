@@ -247,6 +247,7 @@ class ConvKernel;  // pq/dsp/convolve.h (SL.3: a prepared IR, shared by the engi
 namespace pq::app {
 
 class MtsEspMaster;
+class SourceWatch;  // pq/app/source_watch.h (VS.1)
 
 // The stdlib directory: $PQ_STDLIB_DIR, else <exe dir>/stdlib, else the source tree's stdlib/.
 std::string stdlibDir();
@@ -529,6 +530,19 @@ public:
   // every bus: never beside a MeterSource reader (a window). Any thread but the audio thread.
   engine::BusLevel readTrackLevel(doc::TrackId id);
   double busLatency(uint32_t bus) const;
+  // ---- VS.1: the Visualizer's sources (project_link_sources.cpp; pq/engine/source_taps.h) ----
+  // The track's source slot: its number in every layout's busView, the same from the edit that adds it to the one that
+  // deletes it (engine::kNoSourceSlot: the master, no such track). Any thread.
+  uint32_t sourceSlot(doc::TrackId id) const;
+  // How late the slot's bus is against the song, frames (the plan of the last published layout; a Track Delay counts: a
+  // track played later than written is printed where it is heard). Any thread. The serial rises when one changes.
+  double sourceLatency(uint32_t slot) const;
+  uint64_t sourceLatencySerial() const noexcept { return sourceLatencySerial_.load(std::memory_order_acquire); }
+  // UI thread: everything edited so far is what the audio thread plays, crossfades and smoothers aside (about 20 ms): no
+  // compile or sample load is on its way, no image or topology waits. False too while the last compile failed (the song
+  // plays as it was) and while no audio runs that could take what waits.
+  bool editsLanded();
+  void setSourceWatch(SourceWatch* watch);  // UI thread; null: none. Not owned
 
   // T5.12: one audio clip rendered as it plays alone — gain, fades, transpose, reverse, warp, the edge declicks; no
   // crossfade with a neighbour, no track devices, no mixer — through its own clip player (the engine's code, offline:
@@ -1627,6 +1641,18 @@ private:
   std::unordered_map<uint32_t, float> trackDelayMs_;
   bool latencyReplan_ = false;
   std::vector<double> busLatency_;
+  // VS.1 (project_link_sources.cpp). mutex_: the tracks' source slots, those of deleted tracks that may still sound, the
+  // free ones (sorted, the lowest last), the slots' latencies (0: not listed).
+  std::unordered_map<uint32_t, uint32_t> sourceSlots_;
+  std::vector<uint32_t> sourceRetired_, sourceFree_;
+  uint32_t sourceNext_ = 0;
+  std::unordered_map<uint32_t, double> sourceLatency_;
+  std::atomic<uint64_t> sourceLatencySerial_{0};
+  std::atomic<bool> compileBroken_{false};  // compileFailed … compileWorked
+  SourceWatch* sourceWatch_ = nullptr;      // UI thread
+  void syncSourceSlots(const doc::Project& p, bool reset);
+  void viewBuses(engine::ProjectLayout& layout) const;
+  void sourceLatenciesLocked(const engine::ProjectLayout& layout, const std::vector<double>& busLatency);
   // T1b.5. compileMutex_ serialises the compile path's use of compiler_ / program publishes with JIT deliveries.
   std::mutex compileMutex_;
   std::deque<Deferred> deferred_;                 // compileMutex_; see drainDeferred

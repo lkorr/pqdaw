@@ -1208,6 +1208,9 @@ public:
   static constexpr std::string_view kMenuBarActions[] = {"view.menuBar"};
   // FS.1: View > Full Screen (F11, as in Live): the app's window sets the handler (disabled without a window).
   static constexpr std::string_view kWindowActions[] = {"view.toggleFullscreen"};
+  // VS.1: View > Visualizer (Ctrl+Alt+V), forwarded the same way (installVisualizer sets the handler; disabled without
+  // a VisualizerPort).
+  static constexpr std::string_view kVisualizerActions[] = {"view.toggleVisualizer"};
   // EX.2: File > Export Audio… (Ctrl+Shift+R, as in Live), forwarded the same way (installExportAudio sets the handler).
   static constexpr std::string_view kExportActions[] = {"file.exportAudio"};
   // T3.19: Create > New Main Tuning (installTuningsPanel sets the handler: it shows the panel with the new tuning).

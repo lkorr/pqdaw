@@ -16,9 +16,11 @@
 #include "crossfade.h"
 #include "pq/core/tap_ring.h"
 #include "pq/core/rt_heap.h"
+#include "pq/core/time.h"
 #include "pq/engine/audio_workers.h"
 #include "pq/engine/callback_stats.h"
 #include "pq/engine/latency_plan.h"
+#include "pq/engine/source_taps.h"
 
 namespace pq::engine {
 
@@ -308,6 +310,7 @@ struct ProjectProgram::Topology {
   Graph* graph = nullptr;  // MT.1: its first task graph (owned by graphInflight_), current from the switch
   std::vector<std::pair<BusStore*, uint32_t>> values;  // AP.2b: (bus, bus value index), ProjectLayout::busValue
   std::vector<BusStore*> records;                      // RT.2: per record source, its bus (ProjectLayout::busRecord)
+  std::vector<BusStore*> views;                        // VS.1: per source slot, its bus (ProjectLayout::busView)
   // MT.5 (review L6): every store of `stores` and `extra` by the start of its data, sorted (storeIndexOf): a channel's
   // store is a binary search, not a scan of every bus per channel. (start, store, an `extra` store)
   std::vector<std::tuple<const float*, BusStore*, bool>> index;
@@ -494,6 +497,7 @@ ProjectProgram::ProjectProgram(const ProjectConfig& config, ProjectLayout layout
   for (size_t b = 0; b < layout_.busValue.size() && b < t->stores.size(); ++b)  // AP.2b
     if (layout_.busValue[b] < kMaxBusValues) t->values.emplace_back(t->stores[b].get(), layout_.busValue[b]);
   recordsOf(*t, layout_);  // RT.2
+  viewsOf(*t, layout_);    // VS.1
   ownStoresOf(*t);
   t->output = layout_.outputBus != kNoBus ? stores_[layout_.outputBus].get() : nullptr;
   topoInflight_.push_back(t);
@@ -508,6 +512,7 @@ ProjectProgram::ProjectProgram(const ProjectConfig& config, ProjectLayout layout
 }
 
 ProjectProgram::~ProjectProgram() {
+  delete sourceTaps_.load(std::memory_order_relaxed);
   for (Topology* t : topoInflight_) delete t;
   topoInflight_.clear();
   for (Graph* g : graphInflight_) delete g;
@@ -889,6 +894,7 @@ Result<TopologyInfo> ProjectProgram::publishTopology(ProjectLayout layout, std::
               if (x.get() == s) t->extra.push_back(x);
         }
   recordsOf(*t, layout);  // RT.2
+  viewsOf(*t, layout);    // VS.1
   ownStoresOf(*t);
   t->output = layout.outputBus != kNoBus ? stores[layout.outputBus].get() : nullptr;
   t->seq = nextTopoSeq_;
@@ -1614,6 +1620,54 @@ void ProjectProgram::recordsOf(Topology& t, const ProjectLayout& layout) const {
   t.records.assign(std::max(cfg_.numClipSlots, 1u), nullptr);
   for (size_t b = 0; b < layout.busRecord.size() && b < t.stores.size(); ++b)
     if (layout.busRecord[b] < t.records.size()) t.records[layout.busRecord[b]] = t.stores[b].get();
+}
+
+void ProjectProgram::viewsOf(Topology& t, const ProjectLayout& layout) {  // non-RT (VS.1)
+  for (size_t b = 0; b < layout.busView.size() && b < t.stores.size(); ++b) {
+    const uint32_t slot = layout.busView[b];
+    if (slot >= kMaxSourceSlots) continue;
+    if (t.views.size() <= slot) t.views.resize(slot + 1, nullptr);
+    t.views[slot] = t.stores[b].get();
+  }
+}
+
+void ProjectProgram::setSourceTaps(std::shared_ptr<const SourceTaps> taps) {  // non-RT (VS.1)
+  using Held = std::shared_ptr<const SourceTaps>;
+  auto next = taps != nullptr && taps->clock != nullptr ? std::make_unique<Held>(std::move(taps)) : nullptr;
+  // Published and retired under one lock: two callers retire in the order they published.
+  std::lock_guard lock(mutex_);
+  if (const Held* old = sourceTaps_.exchange(next.release(), std::memory_order_acq_rel)) reclaimer_.retire(const_cast<Held*>(old));
+}
+
+// VS.1: the looked-at sources' buses into their rings, and where in the song the block was. The one call is in process(),
+// right after afterUnits (transport_ still describes this block).
+void ProjectProgram::writeSourceTaps(uint32_t n) noexcept {  // RT-safe
+  const std::shared_ptr<const SourceTaps>* held = sourceTaps_.load(std::memory_order_acquire);  // (x86: a plain load)
+  if (held == nullptr || n == 0) return;
+  const SourceTaps& s = **held;
+  SourceClock& clock = *s.clock;
+  const uint64_t frame = clock.frame.load(std::memory_order_relaxed);
+  const std::vector<BusStore*>& views = topo_->views;
+  for (const SourceTaps::Entry& e : s.taps) {
+    SourceTap& tap = *e.tap;
+    const uint64_t written = tap.ring.written();
+    if (tap.origin.load(std::memory_order_relaxed) == SourceTap::kNever) tap.origin.store(frame - written, std::memory_order_release);
+    BusStore* b = e.slot < views.size() ? views[e.slot] : nullptr;
+    if (b == nullptr || b->silent) {
+      const float* zeros[1] = {zeros_.data()};
+      tap.ring.write(zeros, 1, n, 1u);
+      continue;
+    }
+    const float* ch[2] = {b->channel(0), b->channel(b->width > 1 ? 1 : 0)};
+    tap.loud.store(written + n, std::memory_order_release);  // before the frames: a reader that sees them sees this
+    tap.ring.write(ch, 2, n);
+  }
+  constexpr auto kTicks = static_cast<double>(kPpq);
+  const TransportSnapshot& t = transport_;
+  const uint32_t jump = std::min(t.jumpFrame, n);
+  if (jump > 0) (void)clock.pieces.tryPush({frame, jump, t.playing, t.beat * kTicks, t.playing ? t.beatsPerFrame * kTicks : 0.0});
+  if (jump < n) (void)clock.pieces.tryPush({frame + jump, n - jump, true, t.jumpBeat * kTicks, t.jumpBeatsPerFrame * kTicks});
+  clock.frame.store(frame + n, std::memory_order_release);
 }
 
 const float* ProjectProgram::recordSource(uint32_t source, uint16_t channel) const noexcept {  // RT-safe
@@ -2457,6 +2511,7 @@ void ProjectProgram::process(const AudioBlock& block) noexcept {  // RT-safe
     if (cfg_.clipTasks.finish != nullptr) cfg_.clipTasks.finish(cfg_.clipTasks.user);  // MT.6
     Topology& t = *topo_;
     if (cfg_.afterUnits.fn != nullptr) cfg_.afterUnits.fn(cfg_.afterUnits.user, time, n);  // RT.2: the recorder
+    writeSourceTaps(n);  // VS.1
     for (const CaptureTap& tap : capture_) {  // EX.1: offline bus capture
       BusStore* b = tap.bus < t.stores.size() ? t.stores[tap.bus].get() : nullptr;
       for (uint16_t c = 0; c < tap.width; ++c) {

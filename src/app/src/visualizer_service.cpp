@@ -1,0 +1,771 @@
+// VS.1: pq/app/visualizer_service.h describes it.
+#include "pq/app/visualizer_service.h"
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <bit>
+#include <chrono>
+#include <cmath>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+#include <unordered_map>
+#include <utility>
+
+#include "pq/app/project_link.h"
+#include "pq/core/denormal_guard.h"
+#include "pq/document/audibility.h"
+#include "pq/dsp/source_analyzer.h"
+#include "pq/engine/source_taps.h"
+#include "visualizer_revisions.h"
+
+namespace pq::app {
+
+namespace {
+
+constexpr double kTurnSeconds = 1.0 / 60.0;
+constexpr double kStillSeconds = 0.06;     // stopped, and no audio for this long: the engine sleeps
+constexpr double kStalledSeconds = 0.5;    // playing, and no audio for this long: the device is gone
+constexpr double kRingSeconds = 0.6;       // what a ring holds at least
+constexpr double kLandSeconds = 3.0;       // how long the worker keeps asking whether an edit has landed
+constexpr uint32_t kRead = 1024;
+
+double seconds() noexcept {
+  return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+}  // namespace
+
+// ---- Solo ------------------------------------------------------------------------------------------------------------------
+
+std::vector<uint32_t> tracksChangedBySolo(const doc::Project& p) {
+  const doc::AudibilityMap heard = doc::computeAudibility(p, {.ignoreMute = true});
+  std::vector<uint32_t> out;
+  if (!heard.anySolo()) return out;
+  // Every track: whether the solo leaves its own gate as it was (`open`), and whether what reaches its mixer is whole.
+  struct Node {
+    const doc::Track* track;
+    uint32_t parent;
+    bool open, whole;
+  };
+  std::vector<Node> nodes;
+  std::unordered_map<uint32_t, uint32_t> at, device;  // track id, device id → node
+  doc::forEachTrack(p, [&](const doc::Track& t, const doc::Track* parent) {
+    const auto i = static_cast<uint32_t>(nodes.size());
+    const uint32_t up = parent != nullptr ? at.at(parent->id.value) : engine::kNoSourceSlot;
+    bool open = true, whole = true;
+    if (t.kind == doc::TrackKind::Master) {
+      whole = false;
+    } else if (t.kind == doc::TrackKind::Return) {
+      open = !heard.anyReturnSolo() || t.mixer.solo;
+      whole = !heard.anyMainSolo();  // the silenced tracks' sends are closed
+    } else {
+      open = heard.anyMainSolo() && ((t.mixer.solo && t.active) || (up != engine::kNoSourceSlot && nodes[up].open));
+    }
+    nodes.push_back({&t, up, open, whole});
+    at.emplace(t.id.value, i);
+    for (const doc::DevicePtr& d : t.devices) device.emplace(d->id.value, i);
+  });
+  // What each track hears of others: a sum hears their `out` (gate and all), a cable what is before their mixer.
+  struct Edge {
+    uint32_t from, to;
+    bool sum;
+  };
+  std::vector<Edge> edges;
+  auto node = [&](const auto& map, uint32_t id) {
+    const auto it = map.find(id);
+    return it != map.end() ? it->second : engine::kNoSourceSlot;
+  };
+  for (uint32_t i = 0; i < nodes.size(); ++i) {
+    const doc::Track& t = *nodes[i].track;
+    if (!t.active || t.kind == doc::TrackKind::Master) continue;
+    const doc::Output& o = t.mixer.output;
+    const uint32_t to = o.kind == doc::OutputKind::Default ? nodes[i].parent
+                        : o.kind == doc::OutputKind::Track ? node(at, o.track.value) : engine::kNoSourceSlot;
+    if (to != engine::kNoSourceSlot) edges.push_back({i, to, true});
+    for (const doc::DevicePtr& d : t.devices)
+      if (doc::isBusReturnDevice(*d))
+        if (const uint32_t r = node(at, doc::busOf(*d).value); r != engine::kNoSourceSlot && r != i) edges.push_back({r, i, false});
+  }
+  for (const doc::Wire& w : doc::wiresOf(p)) {
+    const uint32_t from = w.fromNoteSource() ? node(at, w.noteSource.value) : w.fromMixerOut() ? node(at, w.mixerOut.value) : node(device, w.from.value);
+    const uint32_t to = w.toMixer() ? node(at, w.mixer.value) : w.toRecordInput() ? node(at, w.recordInput.value) : node(device, w.to.value);
+    if (from != engine::kNoSourceSlot && to != engine::kNoSourceSlot && from != to) edges.push_back({from, to, false});
+  }
+  for (bool moved = true; moved;) {
+    moved = false;
+    for (const Edge& e : edges) {
+      const Node& f = nodes[e.from];
+      if (!nodes[e.to].whole || (f.whole && (f.open || !e.sum))) continue;
+      nodes[e.to].whole = false;
+      moved = true;
+    }
+  }
+  for (const Node& n : nodes)
+    if (n.track->kind != doc::TrackKind::Master && !(n.open && n.whole)) out.push_back(n.track->id.value);
+  std::sort(out.begin(), out.end());
+  return out;
+}
+
+// ---- The worker ------------------------------------------------------------------------------------------------------------------
+
+// The newest column of a source, for the UI.
+struct VisualizerService::Fresh {
+  std::atomic<double> asked{-1e9};  // when the UI last looked at it
+  std::mutex mutex;
+  dsp::SourceColumn column;  // mutex; silent: none
+  uint64_t serial = 0;       // mutex
+};
+
+class VisualizerService::Worker {
+public:
+  // From tap frame `from` on: printed at `revision`, or not at all, `latency` frames late.
+  struct State {
+    double from = 0.0;
+    uint32_t revision = 1;
+    bool print = false;
+    double latency = 0.0;
+    bool sameAs(const State& o) const noexcept { return revision == o.revision && print == o.print && latency == o.latency; }
+  };
+  struct Add {
+    uint32_t slot = 0;
+    std::shared_ptr<engine::SourceTap> tap;
+    std::shared_ptr<Fresh> fresh;
+    State state;
+  };
+
+  Worker(dsp::PrintStore& store, bool thread, std::function<void()> notify) : store_(store), notify_(std::move(notify)), threaded_(thread) {
+    if (thread) thread_ = std::thread([this] { run(); });
+  }
+  ~Worker() {
+    {
+      std::lock_guard lock(mutex_);
+      quit_ = true;
+    }
+    cv_.notify_all();
+    if (thread_.joinable()) thread_.join();
+  }
+
+  // ---- UI thread: done by the worker at its next turn, in this order ----
+  void open(std::shared_ptr<engine::SourceClock> clock, double rate) {
+    post([this, clock = std::move(clock), rate] {
+      drop();
+      clock_ = clock;
+      kernel_ = std::make_unique<dsp::SourceKernel>(rate);
+      print_ = std::make_unique<dsp::PrintClock>();
+      end_ = 0;
+      still_ = true;
+      playing_ = false;
+      frame_.store(0, std::memory_order_relaxed);
+    });
+  }
+  void close() {
+    post([this] { drop(); });
+  }
+  void add(Add a) {
+    post([this, a = std::move(a)] {
+      remove(a.slot);
+      Source s;
+      s.slot = a.slot;
+      s.tap = a.tap;
+      s.fresh = a.fresh;
+      s.states = {a.state};
+      s.states[0].from = -1e18;
+      sources_.push_back(std::move(s));
+    });
+  }
+  // Its track is gone: so is its print.
+  void clear(uint32_t slot) {
+    post([this, slot] {
+      remove(slot);
+      store_.clear(slot);
+    });
+  }
+  void state(uint32_t slot, const State& next) {
+    post([this, slot, next] {
+      for (Source& s : sources_)
+        if (s.slot == slot) {
+          s.states.push_back(next);
+          s.states.back().from = std::max(next.from, s.states[s.states.size() - 2].from);
+        }
+    });
+  }
+  void compare(doc::Snapshot p, uint64_t serial) {
+    {
+      std::lock_guard lock(mutex_);
+      compare_ = std::move(p);
+      compareSerial_ = serial;
+    }
+    cv_.notify_all();
+  }
+  // The tracks the documents compared so far changed; the newest of them. False: nothing new.
+  bool compared(uint64_t& serial, std::vector<uint32_t>& tracks) {
+    std::lock_guard lock(mutex_);
+    if (compared_ == serial) return false;
+    serial = compared_;
+    tracks = std::exchange(changedTracks_, {});
+    return true;
+  }
+  // Until off, or for kLandSeconds: the UI is notified at every turn (it waits for an edit to land).
+  void remind(bool on) {
+    if (!on && !remind_.load(std::memory_order_relaxed)) return;
+    {
+      std::lock_guard lock(mutex_);
+      remindUntil_ = seconds() + kLandSeconds;
+      remind_.store(on, std::memory_order_relaxed);
+    }
+    cv_.notify_all();
+  }
+  // Audio came in while the worker waited without a timeout.
+  void poke(const engine::SourceClock& clock) {
+    if (!parked_.load(std::memory_order_relaxed) || clock.frame.load(std::memory_order_acquire) == frame_.load(std::memory_order_relaxed)) return;
+    { std::lock_guard lock(mutex_); }
+    cv_.notify_all();
+  }
+  bool takePrintedStill() noexcept { return printedStill_.exchange(false, std::memory_order_relaxed); }
+  Stats stats() const {
+    Stats s;
+    s.wakeups = wakeups_.load(std::memory_order_relaxed);
+    s.columns = columns_.load(std::memory_order_relaxed);
+    s.transforms = transforms_.load(std::memory_order_relaxed);
+    s.lost = lost_.load(std::memory_order_relaxed);
+    s.compared = comparisons_.load(std::memory_order_relaxed);
+    s.compareMs = compareMs_.load(std::memory_order_relaxed);
+    s.parked = parked_.load(std::memory_order_relaxed);
+    return s;
+  }
+
+  // ---- The worker's thread (or the caller's, without one) ----
+  bool turn() {
+    wakeups_.fetch_add(1, std::memory_order_relaxed);
+    {
+      std::lock_guard lock(mutex_);
+      doing_.swap(todo_);
+    }
+    const bool had = !doing_.empty();
+    for (const auto& f : doing_) f();
+    doing_.clear();
+    const bool moved = clock_ != nullptr && advance();
+    const bool found = comparison();
+    if (found || (printedStill_.load(std::memory_order_relaxed) && !told_)) {
+      told_ = !found;
+      if (notify_) notify_();
+    }
+    if (!printedStill_.load(std::memory_order_relaxed)) told_ = false;
+    return had || moved || found;
+  }
+
+private:
+  struct Source {
+    uint32_t slot = 0;
+    std::shared_ptr<engine::SourceTap> tap;
+    std::shared_ptr<Fresh> fresh;
+    std::vector<State> states;  // by `from`; the first holds from the beginning
+    std::unique_ptr<dsp::SourceAnalyzer> analyzer;
+    uint64_t read = 0;      // ring frames
+    uint64_t shown = 0;     // analyzer->computed() of `fresh`
+    bool restart = true;    // the analyser begins anew at the next frame that is read
+    bool open = false;      // printed since the last flush
+  };
+
+  void post(std::function<void()> f) {
+    {
+      std::lock_guard lock(mutex_);
+      todo_.push_back(std::move(f));
+    }
+    cv_.notify_all();
+  }
+
+  void run() {
+    const DenormalGuard denormals;
+    std::unique_lock lock(mutex_);
+    auto due = [&] { return quit_ || !todo_.empty() || compare_ != nullptr; };
+    while (!quit_) {
+      const bool reminding = remind_.load(std::memory_order_relaxed) && seconds() < remindUntil_;
+      // Nothing comes in, nothing to do: no timeout. (The clock is this thread's: set and dropped in turn().)
+      if (!reminding && (clock_ == nullptr || still_)) {
+        parked_.store(true, std::memory_order_relaxed);
+        cv_.wait(lock, [&] {
+          return due() || (remind_.load(std::memory_order_relaxed) && seconds() < remindUntil_) ||
+                 (clock_ != nullptr && clock_->frame.load(std::memory_order_acquire) != end_);
+        });
+        parked_.store(false, std::memory_order_relaxed);
+        if (quit_) break;
+      }
+      lock.unlock();
+      (void)turn();
+      if (reminding && notify_) notify_();
+      lock.lock();
+      if (!quit_) cv_.wait_for(lock, std::chrono::duration<double>(kTurnSeconds), [&] { return quit_; });
+    }
+  }
+
+  // What came in since the last turn. False: nothing did.
+  bool advance() {
+    // The frame count first: the pieces and the rings are ahead of it.
+    const uint64_t end = clock_->frame.load(std::memory_order_acquire);
+    engine::SourceClock::Piece piece;
+    while (clock_->pieces.tryPop(piece)) {
+      print_->push(static_cast<double>(piece.frame), piece.frames, piece.tick, piece.ticksPerFrame, piece.playing);
+      playing_ = piece.playing;
+    }
+    const double now = seconds();
+    if (end == end_) {
+      if (still_ || (threaded_ && now - movedAt_ < (playing_ ? kStalledSeconds : kStillSeconds))) return false;
+      settle();
+      return false;
+    }
+    end_ = end;
+    frame_.store(end, std::memory_order_relaxed);
+    movedAt_ = now;
+    still_ = false;
+    uint64_t ffts = 0;
+    for (Source& s : sources_) {
+      // A bus ahead of the song (a Track Delay) is read that much later: the clock must know where its frames belong.
+      const double ahead = std::max(0.0, -s.states.back().latency);
+      const auto wait = static_cast<uint64_t>(std::ceil(ahead));
+      read(s, end > wait ? end - wait : 0);
+      show(s, now);
+      if (s.analyzer != nullptr) ffts += s.analyzer->transforms();
+    }
+    transforms_.store(ffts, std::memory_order_relaxed);
+    return true;
+  }
+
+  // Analyses source `s` up to tap frame `end`.
+  void read(Source& s, uint64_t end) {
+    const uint64_t origin = s.tap->origin.load(std::memory_order_acquire);
+    if (origin == engine::SourceTap::kNever || end <= origin + s.read) return;
+    const uint64_t to = end - origin;
+    if (s.restart) {
+      const auto at = static_cast<double>(origin + s.read);
+      if (s.analyzer == nullptr) s.analyzer = std::make_unique<dsp::SourceAnalyzer>(*kernel_, at);
+      else s.analyzer->restart(at);
+      s.restart = false;
+      s.shown = 0;
+      // Before it, nothing sounded: only the state it begins with counts.
+      size_t k = s.states.size() - 1;
+      while (k > 0 && s.states[k].from > at) --k;
+      s.states.erase(s.states.begin(), s.states.begin() + static_cast<ptrdiff_t>(k));
+      s.states[0].from = -1e18;
+    }
+    auto sink = [&](const dsp::SourceColumn& c) { column(s, c); };
+    const uint64_t loud = s.tap->loud.load(std::memory_order_acquire);
+    while (s.read < to) {
+      if (s.read >= loud) {  // silence from here on: known without looking
+        s.analyzer->pushSilence(to - s.read, sink);
+        s.read = to;
+        break;
+      }
+      const auto n = static_cast<uint32_t>(std::min<uint64_t>(to - s.read, kRead));
+      if (s.tap->ring.read(0, s.read, n, left_.data()) == n && s.tap->ring.read(1, s.read, n, right_.data()) == n) {
+        s.analyzer->push(left_.data(), right_.data(), n, sink);
+        s.read += n;
+        continue;
+      }
+      // Overwritten before it was read: a gap.
+      const uint64_t skip = std::clamp<uint64_t>(s.tap->ring.oldestReadable() + kRead, s.read + n, to) - s.read;
+      s.analyzer->pushSilence(skip, sink);
+      s.read += skip;
+      lost_.fetch_add(skip, std::memory_order_relaxed);
+    }
+  }
+
+  // Nothing comes in any more: what is still in the windows is printed as if silence followed.
+  void settle() {
+    still_ = true;
+    for (Source& s : sources_) finish(s);
+  }
+  void finish(Source& s) {
+    read(s, end_);
+    if (s.analyzer != nullptr && !s.restart) {
+      auto sink = [&](const dsp::SourceColumn& c) { column(s, c); };
+      s.analyzer->pushSilence(kernel_->delayFrames(), sink);
+      s.restart = true;
+      const std::lock_guard lock(s.fresh->mutex);
+      s.fresh->column.silent = true;
+      ++s.fresh->serial;
+    }
+    flush(s);
+  }
+  void flush(Source& s) {
+    if (!std::exchange(s.open, false)) return;
+    store_.flush(s.slot);
+    printedStill_.store(true, std::memory_order_relaxed);  // (while it plays the window looks by itself; once more is cheap)
+  }
+
+  void column(Source& s, const dsp::SourceColumn& c) {
+    // The state it was played in. Its cells are the sound at its middle, but the windows reach further: next to a change
+    // of what is heard (a solo) or of where it belongs, nothing is printed.
+    const double from = c.centre - 0.5 * c.frames, reach = kernel_->newestDelayFrames();
+    size_t k = s.states.size() - 1;
+    while (k > 0 && s.states[k].from > from) --k;
+    const State now = s.states[k];
+    bool print = now.print;
+    for (size_t i = 0; i < s.states.size() && print; ++i) {
+      const bool ended = i + 1 < s.states.size() && s.states[i + 1].from <= c.centre - reach;
+      if (ended || s.states[i].from >= c.centre + reach) continue;
+      print = s.states[i].print && s.states[i].latency == now.latency;
+    }
+    while (s.states.size() > 1 && s.states[1].from <= c.centre - reach) s.states.erase(s.states.begin());
+    bool any = false;
+    if (print)
+      print_->spans(from - now.latency, from + c.frames - now.latency, [&](double a, double b) {
+        store_.write(s.slot, a, b, now.revision, c);
+        any = true;
+      });
+    if (!any) {
+      flush(s);
+      return;
+    }
+    s.open = true;
+    columns_.fetch_add(1, std::memory_order_relaxed);
+    if (!playing_) printedStill_.store(true, std::memory_order_relaxed);
+  }
+  // The newest column, while the UI looks at it.
+  void show(Source& s, double now) {
+    if (s.analyzer == nullptr || now - s.fresh->asked.load(std::memory_order_relaxed) > 1.0) return;
+    const uint64_t n = s.analyzer->computed();
+    if (n == s.shown) return;
+    s.shown = n;
+    const std::lock_guard lock(s.fresh->mutex);
+    if (s.analyzer->silent()) s.fresh->column.silent = true;
+    else s.analyzer->newest(s.fresh->column);
+    ++s.fresh->serial;
+  }
+
+  void remove(uint32_t slot) {
+    for (Source& s : sources_)
+      if (s.slot == slot) finish(s);
+    std::erase_if(sources_, [&](const Source& s) { return s.slot == slot; });
+  }
+  void drop() {
+    if (clock_ != nullptr) (void)advance();
+    for (Source& s : sources_) finish(s);
+    sources_.clear();
+    clock_ = nullptr;
+    still_ = true;
+  }
+
+  bool comparison() {
+    doc::Snapshot p;
+    uint64_t serial = 0;
+    {
+      std::lock_guard lock(mutex_);
+      p = std::move(compare_);
+      compare_ = nullptr;
+      serial = compareSerial_;
+    }
+    if (p == nullptr) return false;
+    const double t0 = seconds();
+    std::vector<uint32_t> tracks = revisions_.changed(p);
+    compareMs_.store(std::max(compareMs_.load(std::memory_order_relaxed), (seconds() - t0) * 1e3), std::memory_order_relaxed);
+    comparisons_.fetch_add(1, std::memory_order_relaxed);
+    std::lock_guard lock(mutex_);
+    compared_ = serial;
+    changedTracks_.insert(changedTracks_.end(), tracks.begin(), tracks.end());
+    return true;
+  }
+
+  dsp::PrintStore& store_;
+  const std::function<void()> notify_;
+  const bool threaded_;
+  // Shared (mutex_).
+  std::mutex mutex_;
+  std::condition_variable cv_;
+  bool quit_ = false;
+  std::vector<std::function<void()>> todo_;
+  doc::Snapshot compare_;
+  uint64_t compareSerial_ = 0, compared_ = 0;
+  std::vector<uint32_t> changedTracks_;
+  double remindUntil_ = 0.0;
+  std::atomic<bool> remind_{false}, parked_{false}, printedStill_{false};
+  std::atomic<uint64_t> frame_{0};  // end_, for poke()
+  std::atomic<uint64_t> wakeups_{0}, columns_{0}, transforms_{0}, lost_{0}, comparisons_{0};
+  std::atomic<double> compareMs_{0.0};
+  // The worker's.
+  std::vector<std::function<void()>> doing_;
+  std::shared_ptr<engine::SourceClock> clock_;
+  std::unique_ptr<dsp::SourceKernel> kernel_;
+  std::unique_ptr<dsp::PrintClock> print_;
+  std::vector<Source> sources_;
+  RevisionTracker revisions_;
+  uint64_t end_ = 0;      // the tap frame everything was read up to
+  double movedAt_ = 0.0;
+  bool still_ = true;     // nothing comes in, and what came is printed
+  bool playing_ = false;  // the newest piece
+  bool told_ = false;
+  std::array<float, kRead> left_{}, right_{};
+  std::thread thread_;
+};
+
+// ---- The UI thread's side ------------------------------------------------------------------------------------------------------
+
+struct VisualizerService::Row {
+  doc::TrackId track;
+  uint32_t slot = engine::kNoSourceSlot;
+  uint32_t revision = 1;     // what its print must carry to be up to date
+  bool print = true;         // no solo changes what is heard of it
+  double delayMs = 0.0;      // its Track Delay
+  Worker::State posted;      // what the worker was last told
+  std::shared_ptr<engine::SourceTap> tap;  // while somebody looks
+  std::shared_ptr<Fresh> fresh = std::make_shared<Fresh>();
+  std::unique_ptr<dsp::SourceColumn> column;  // newest(): the UI's copy
+  uint64_t serial = 0;
+};
+
+VisualizerService::VisualizerService(ProjectLink& link, doc::Snapshot p, Options options)
+    : link_(link), opt_(std::move(options)), store_(opt_.store), doc_(std::move(p)) {
+  worker_ = std::make_unique<Worker>(store_, opt_.thread, [this] { schedule(); });
+  link_.setSourceWatch(this);
+  sync(false);
+}
+
+VisualizerService::~VisualizerService() {
+  link_.setSourceWatch(nullptr);
+  if (looking_) close();
+  worker_.reset();
+}
+
+uint64_t VisualizerService::now() const noexcept { return clock_ != nullptr ? clock_->frame.load(std::memory_order_acquire) : 0; }
+
+void VisualizerService::schedule() {  // any thread
+  if (!opt_.post || posted_->exchange(true, std::memory_order_acq_rel)) return;
+  opt_.post([this, posted = std::weak_ptr<std::atomic<bool>>(posted_)] {
+    if (const auto p = posted.lock()) {  // (the service still lives: both on the UI thread)
+      p->store(false, std::memory_order_release);
+      pump();
+    }
+  });
+}
+
+void VisualizerService::sync(bool reset) {
+  stale_ = false;
+  std::vector<Row> next;
+  std::vector<views::VisualizerSource> list;
+  std::vector<uint32_t> added;
+  // The returns something is sent to: by a mixer (a level, or a lane on one), a Send block, a cable.
+  std::vector<uint32_t> fed;
+  doc::forEachTrack(*doc_, [&](const doc::Track& t, const doc::Track*) {
+    for (const doc::Send& s : t.mixer.sends)
+      if (s.levelDb > doc::kMinVolumeDb) fed.push_back(s.target.value);
+    for (const doc::LanePtr& l : t.lanes)
+      if (l->param.kind == doc::ParamKind::TrackSend) fed.push_back(l->param.target);
+    for (const doc::DevicePtr& d : t.devices)
+      if (doc::isBusSendDevice(*d)) fed.push_back(doc::busOf(*d).value);
+  });
+  for (const doc::Wire& w : doc::wiresOf(*doc_))
+    if (w.toMixer()) fed.push_back(w.mixer.value);
+  doc::forEachTrack(*doc_, [&](const doc::Track& t, const doc::Track* parent) {
+    if (t.kind == doc::TrackKind::Master) return;
+    const uint32_t slot = link_.sourceSlot(t.id);
+    if (slot >= opt_.store.maxSources) return;
+    Row row;
+    const auto it = reset ? rows_.end() : std::find_if(rows_.begin(), rows_.end(), [&](const Row& r) { return r.track == t.id && r.slot == slot; });
+    if (it != rows_.end()) {
+      row = std::move(*it);
+      it->slot = engine::kNoSourceSlot;
+    } else {
+      row.track = t.id;
+      row.slot = slot;
+      added.push_back(static_cast<uint32_t>(next.size()));
+    }
+    row.delayMs = t.mixer.trackDelayMs;
+    views::VisualizerSource s;
+    s.source = slot;
+    s.track = t.id;
+    if (parent != nullptr) s.parent = parent->id;
+    s.name = t.name;
+    s.rgb = t.colour.rgb;
+    s.group = t.kind == doc::TrackKind::Group;
+    s.isReturn = t.kind == doc::TrackKind::Return;
+    s.sounds = !s.isReturn || std::find(fed.begin(), fed.end(), t.id.value) != fed.end();
+    s.revision = row.revision;
+    next.push_back(std::move(row));
+    list.push_back(std::move(s));
+  });
+  bool taps = false;
+  for (const Row& r : rows_)  // the tracks that are gone, before a new one gets the slot
+    if (r.slot != engine::kNoSourceSlot) {
+      worker_->clear(r.slot);
+      taps = true;
+    }
+  rows_ = std::move(next);
+  list_ = std::move(list);
+  dirty_ = true;
+  if (!looking_) return;
+  for (const uint32_t i : added) addTap(rows_[i]);
+  if (taps || !added.empty()) publishTaps();
+}
+
+void VisualizerService::addTap(Row& r) {
+  const double rate = link_.engine().config().sampleRate;
+  const uint32_t block = link_.config().blockFrames;
+  // Room for the UI thread to be late, and for a track that is read later (Worker::advance).
+  const double hold = kRingSeconds * rate + std::max(0.0, r.delayMs) * 1e-3 * rate;
+  const uint32_t capacity = std::bit_ceil(std::max(static_cast<uint32_t>(hold), 4 * std::max(block, kRead)));
+  r.tap = std::make_shared<engine::SourceTap>(capacity, std::max(block, 1u));
+  r.posted = {0.0, r.revision, false, link_.sourceLatency(r.slot)};  // nothing is printed until land() says what plays
+  worker_->add({r.slot, r.tap, r.fresh, r.posted});
+  landing_ = true;
+}
+
+void VisualizerService::publishTaps() {
+  engine::ProjectProgram* program = link_.engine().program();
+  if (program == nullptr) return;
+  if (!looking_) {
+    program->setSourceTaps(nullptr);
+    return;
+  }
+  auto set = std::make_shared<engine::SourceTaps>();
+  set->clock = clock_;
+  set->taps.reserve(rows_.size());
+  for (const Row& r : rows_) set->taps.push_back({r.slot, r.tap});
+  program->setSourceTaps(std::move(set));
+}
+
+void VisualizerService::open() {
+  clock_ = std::make_shared<engine::SourceClock>();
+  worker_->open(clock_, link_.engine().config().sampleRate);
+  for (Row& r : rows_) addTap(r);
+  solo(0);
+  publishTaps();
+  ask();
+  landing_ = true;
+  worker_->remind(true);
+}
+
+void VisualizerService::close() {
+  looking_ = false;
+  publishTaps();
+  worker_->remind(false);
+  worker_->close();
+  for (Row& r : rows_) r.tap = nullptr;
+  clock_ = nullptr;
+  landing_ = false;
+}
+
+void VisualizerService::look(bool on) {
+  if (on == looking_) return;
+  if (!on) {
+    close();
+    return;
+  }
+  if (stale_) sync(false);
+  looking_ = true;
+  open();
+  pump();
+}
+
+std::span<const views::VisualizerSource> VisualizerService::sources() {
+  if (stale_) sync(false);
+  return list_;
+}
+
+const dsp::SourceColumn* VisualizerService::newest(uint32_t source) {
+  const auto it = std::find_if(rows_.begin(), rows_.end(), [&](const Row& r) { return r.slot == source; });
+  if (it == rows_.end() || !looking_) return nullptr;
+  Row& r = *it;
+  r.fresh->asked.store(seconds(), std::memory_order_relaxed);
+  worker_->poke(*clock_);
+  if (r.column == nullptr) r.column = std::make_unique<dsp::SourceColumn>();
+  const std::lock_guard lock(r.fresh->mutex);
+  if (r.fresh->serial != r.serial) {
+    r.serial = r.fresh->serial;
+    *r.column = r.fresh->column;
+  }
+  return r.column->silent ? nullptr : r.column.get();
+}
+
+void VisualizerService::onEdit(const doc::StoreEvent& e) {
+  const uint64_t frame = now();  // nothing of the edit is heard before it
+  doc_ = e.after;
+  const bool reset = e.kind == doc::StoreEventKind::Reset;
+  if (reset || e.changes.structural()) sync(reset);
+  else if (e.changes.has(doc::kChangeMeta) || e.changes.has(doc::kChangeParam) || e.changes.has(doc::kChangeAutomation))
+    stale_ = dirty_ = true;  // a name, a colour, a Track Delay, a send (does a return sound?): sync() when somebody asks
+  if (!looking_) return;
+  solo(frame);
+  ask();
+  landing_ = true;
+  editedAt_ = seconds();
+  worker_->remind(true);
+  schedule();
+}
+
+void VisualizerService::onEngine() {
+  if (!looking_) return;
+  open();
+  pump();
+}
+
+void VisualizerService::solo(uint64_t frame) {
+  const std::vector<uint32_t> altered = tracksChangedBySolo(*doc_);
+  for (Row& r : rows_) {
+    r.print = !std::binary_search(altered.begin(), altered.end(), r.track.value);
+    if (r.print || !r.posted.print) continue;
+    r.posted.from = static_cast<double>(frame);
+    r.posted.print = false;
+    worker_->state(r.slot, r.posted);
+  }
+}
+
+void VisualizerService::ask() { worker_->compare(doc_, ++asked_); }
+
+void VisualizerService::land() {
+  if (!landing_ || answered_ != asked_ || !link_.editsLanded()) return;
+  // Asleep, the engine has taken everything and every glide has ended, once the edit's own wake is over; the next block
+  // is the first one of what is heard next.
+  const bool asleep = link_.engine().asleep();
+  if (asleep && seconds() - editedAt_ < 0.1) return;
+  if (stale_) sync(false);
+  const double rate = link_.engine().config().sampleRate;
+  bool taps = false;
+  for (Row& r : rows_)
+    if (kRingSeconds * rate + std::max(0.0, r.delayMs) * 1e-3 * rate > r.tap->ring.capacity()) {
+      addTap(r);
+      taps = true;
+    }
+  if (taps) publishTaps();
+  const double from = static_cast<double>(now()) + (asleep ? 0.0 : kSettleSeconds * rate);
+  for (Row& r : rows_) {
+    const Worker::State next{from, r.revision, r.print, link_.sourceLatency(r.slot)};
+    if (next.sameAs(r.posted)) continue;
+    r.posted = next;
+    worker_->state(r.slot, next);
+  }
+  landing_ = false;
+  worker_->remind(false);
+}
+
+void VisualizerService::pump() {
+  if (looking_) {
+    if (const uint64_t l = link_.sourceLatencySerial(); l != latencySerial_) {
+      latencySerial_ = l;
+      landing_ = true;
+      worker_->remind(true);
+    }
+    std::vector<uint32_t> tracks;
+    if (worker_->compared(answered_, tracks))
+      for (size_t i = 0; i < rows_.size(); ++i)
+        if (std::find(tracks.begin(), tracks.end(), rows_[i].track.value) != tracks.end()) {
+          list_[i].revision = ++rows_[i].revision;
+          dirty_ = true;
+        }
+    land();
+    worker_->poke(*clock_);
+  }
+  if (worker_->takePrintedStill()) dirty_ = true;
+  if (std::exchange(dirty_, false) && changed) changed();
+}
+
+bool VisualizerService::work() {
+  const bool moved = worker_->turn();
+  pump();
+  return moved;
+}
+
+VisualizerService::Stats VisualizerService::stats() const { return worker_->stats(); }
+
+}  // namespace pq::app

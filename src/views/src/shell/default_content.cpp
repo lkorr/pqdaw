@@ -13,6 +13,7 @@
 //   T4.7  installWiring(shell);        → ShellSlot::Cables (the cables over the UI), view.cycleCables, wire.delete
 //   T4.13 installProjectPatch(shell);  → ShellSlot::Patch (the project patch view), view.togglePatch
 //   T5.10 installBrowser(shell);       → ShellSlot::Browser (the browser panel), browser.search
+//   VS.1  installVisualizer(shell);    → shell.overlay() (the Visualizer window), view.toggleVisualizer
 // Until a view is installed its slot shows a placeholder: a background and, for the detail view, an empty-state line.
 
 #include "pq/views/arrangement/arrangement.h"
@@ -29,6 +30,7 @@
 #include "pq/views/project_patch/project_patch_view.h"
 #include "pq/views/shell/shell.h"
 #include "pq/views/tunings/tunings_panel.h"
+#include "pq/views/visualizer.h"
 #include "shell_widgets.h"
 
 namespace pq::views {
@@ -49,6 +51,7 @@ void installDefaultContent(Shell& shell) {
   installProjectPatch(shell);         // after the mixer: each one's toggle hides the other
   installBrowser(shell);
   installMidiMapList(shell);  // MM.1
+  installVisualizer(shell);   // VS.1
 }
 
 }  // namespace pq::views

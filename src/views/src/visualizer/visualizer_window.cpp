@@ -5,6 +5,7 @@
 #include <utility>
 
 #include "../common/paint.h"
+#include "pq/views/shell/shell.h"
 #include "pq/views/visualizer.h"
 
 namespace pq::views {
@@ -395,6 +396,12 @@ void toggleVisualizer(Widget& from, ViewContext& ctx) {
   o.onClosed = [raw] { raw->closed(); };  // (the layer keeps it until the next frame)
   layer->open(std::move(w), std::move(o));
   raw->refresh();
+}
+
+void installVisualizer(Shell& shell) {
+  ViewContext& ctx = shell.context();
+  ctx.setViewAction("view.toggleVisualizer", [&shell, &ctx] { toggleVisualizer(shell.overlay(), ctx); },
+                    [&ctx] { return ctx.visualizerPort() != nullptr; });
 }
 
 }  // namespace pq::views
