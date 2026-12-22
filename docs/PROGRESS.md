@@ -3489,3 +3489,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: check, -Affected -Slow on e67b76617: 99/102; rebased over BR22.F, slow tier of views, dsp, playback, core, ui, audio, library: 28/29; ship pq_bench_dsp links. Failed: both idle_shell checks (0 frames drawn, CPU just over the limit; BR22.F logged the same stream overrun), library (passes in the second run), engine fuzz seed 359 (a click at a JIT swap, see BR22.N) and 393 (JIT not settled in 180 s); both seeds pass twice alone. Goldens looked at before the merge.
 - Perf: UI ms p50 with 1 / 4 Waterfalls: solid 0.74 -> 0.19 / 2.9 -> 0.28, wireframe 1.77 -> 0.20 / 5.7 -> 0.28; late frames 0-4 -> 0 of ~300. GPU ms, solid: 0.15 -> 0.42 / 0.64 -> 1.64 (dearer). Offscreen, under 15-74 % load.
 - Notes: not seen in the live app or with real audio. PQ Meter's vertical-blank pacing is not ported (DwmFlush stays). -Affected -Slow starts the real app (idle checks, quick starts, window self-tests).
+
+## 2026-12-22 13:07 · VS.1 part A · task/VS.1-sources
+- Did: dsp::SourceAnalyzer (384 log rows; one complex FFT per window, 2048 plus 768 on the signal / 8 for the lows; bins reassigned in frequency and time, each counted once), dsp::PrintStore (kPpq/48 grid, power means, 3 coarser levels, revisions, 256 MB, lock-free reader, region energy), PrintClock (stream -> song ticks over loops, jumps, tempo), ComplexFft.
+- Verified: check, pq_tests_dsp default + slow: 11/11; ship pq_bench_dsp links. Other test exes not built (nothing uses the new files yet). Picture of a test mix looked at before the merge.
+- Perf: analyse 20.1 us + store 1.2 us per column = 0.20 % of a core per sounding source (goal 0.4), silent 0.13 us; region query, 16 sources over 8 bars: 0.05 ms, 0.8 with a pan range. Measured on a busy machine.
+- Notes: no taps, link or window. newest() is 64 ms behind, final columns 129 ms; part B (taps on the out buses) after BR22.M.
