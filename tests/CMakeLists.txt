@@ -678,6 +678,8 @@ pq_add_test(pq_tests_dsp SLOW_SHARDS 10  # TMM.8: the live path's slow alias pro
     dsp/test_transfer.cpp  # TX.spectrum: the transfer-function estimate
     dsp/test_scope.cpp  # TX.scope: the oscilloscope's trigger, pitch lock and beat slots
     dsp/test_spectrogram.cpp  # TX.spectrogram: the reassigned spectrogram's columns (sine, sweep, chord, sub, impulse, sequence)
+    dsp/test_source_analyzer.cpp  # VS.1: a source of the Visualizer: true power, pan, width per cell, silence for nothing, RtScope
+    dsp/test_print_store.cpp  # VS.1: the print: energy at any tempo, loops, revisions, coarse levels, the memory limit, a reader beside the writer; writes print_picture.png
     dsp/test_scroll_servo.cpp  # VS.0: the scrolling displays' motion (even speed for lumpy audio, stops, seeks, resumes)
     dsp/test_view3d.cpp  # VZ.7: the waterfall and stereo cloud analyses (tone level / frequency / pan, pitch, caps, rest, cost)
     dsp/test_stereo.cpp  # VZ.5: the cross-spectrum (pan, width, mono loss, coherence, tracker, rest) and the goniometer state
@@ -700,6 +702,7 @@ pq_add_test(pq_tests_dsp SLOW_SHARDS 10  # TMM.8: the live path's slow alias pro
     dsp/test_convolve.cpp  # CV.1: the convolution engine and atom (impulse → IR, direct reference, zero latency, swap fade, silence, prep, RtScope)
     dsp/test_imager.cpp  # SI.1: the Stereo Imager design (pan curve → L / R FIR pair, both modes), the warm-up / linear swap, the widen atom
     support/alias_meter.h  # TMM.1: the reusable alias meter (listed so tests/support maps to its users)
+    support/test_png.h  # VS.1: pictures for a person to look at
   DEPS pq_dsp)
 
 # meta (TMM.3): the meta-module framework (registry, expansion, prelude, data) and the Phase accumulator through pqc

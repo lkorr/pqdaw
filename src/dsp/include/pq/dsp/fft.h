@@ -61,4 +61,31 @@ private:
   std::vector<float> cos_, sin_;                       // n < 32: e^(−2πij/n), j < n
 };
 
+// VS.1: PFFFT's complex transform (interleaved re, im; ordered output). Two real signals packed as L + iR cost one of
+// these instead of two real transforms and the interleaving / splitting around them (pq/dsp/source_analyzer.h).
+class ComplexFft {
+public:
+  // n: a multiple of 16 of the form 2^a 3^b 5^c, ≤ 65536. Allocates the plan and scratch.
+  explicit ComplexFft(uint32_t n);
+  static bool validSize(uint32_t n) noexcept;
+  ~ComplexFft();
+  ComplexFft(const ComplexFft&) = delete;
+  ComplexFft& operator=(const ComplexFft&) = delete;
+  uint32_t size() const noexcept { return n_; }
+  // X[k] = Σ z[i] e^(−2πiki/n), k = 0 … n − 1, unnormalised. z and out: 2n floats, 16-byte aligned, not overlapping.
+  // Allocates nothing.
+  void forward(const float* z, float* out) noexcept;
+
+private:
+  struct AlignedFree {
+    void operator()(float* p) const noexcept;
+  };
+  struct SetupFree {
+    void operator()(PFFFT_Setup* s) const noexcept;
+  };
+  uint32_t n_ = 0;
+  std::unique_ptr<PFFFT_Setup, SetupFree> setup_;
+  std::unique_ptr<float[], AlignedFree> work_;  // 2n floats
+};
+
 }  // namespace pq::dsp

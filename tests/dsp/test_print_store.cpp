@@ -1,0 +1,564 @@
+// VS.1: the print (pq/dsp/print_store.h): analysed columns on the song's grid keep their energy at any tempo, through
+// loops and jumps; levels, revisions, silence, the memory limit, shares of a region against the truth, a reader beside the
+// writer. "print store: a picture" leaves print_picture.png (the print beside the Spectrogram module's picture).
+
+#include <doctest/doctest.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstring>
+#include <filesystem>
+#include <random>
+#include <thread>
+#include <vector>
+
+#include "../support/test_png.h"
+#include "pq/core/denormal_guard.h"
+#include "pq/dsp/print_store.h"
+#include "pq/dsp/source_analyzer.h"
+#include "pq/dsp/spectrogram.h"
+
+using namespace pq::dsp;
+using pq::kPpq;
+
+namespace {
+
+constexpr double kPi = 3.14159265358979323846;
+constexpr double kSr = 48000.0;
+constexpr auto kCol = static_cast<double>(PrintStore::kColumnTicks);
+
+struct Stereo {
+  std::vector<float> l, r;
+  explicit Stereo(size_t n) : l(n), r(n) {}
+};
+
+double db(double p) { return 10.0 * std::log10(std::max(p, 1e-30)); }
+
+// A flat column: `power` in every row of [r0, r1), all at `pan`.
+SourceColumn flat(float power, float pan, uint32_t r0 = 0, uint32_t r1 = PrintStore::kRows, float width = 0.5f) {
+  SourceColumn c;
+  for (uint32_t r = r0; r < r1; ++r) c.power[r] = power, c.side[r] = power * pan;
+  c.width.fill(width);
+  c.silent = false;
+  return c;
+}
+const SourceColumn kSilent{};
+
+// Analyses x while the song plays as `clock` says, printing into `source`.
+struct Printer {
+  SourceAnalyzer a;
+  Printer(SourceKernel& k) : a(k) {}
+  void push(PrintStore& s, const PrintClock& clock, uint32_t source, uint32_t revision, const float* l, const float* r, uint32_t n) {
+    a.push(l, r, n, [&](const SourceColumn& c) {
+      clock.spans(c.centre - 0.5 * c.frames, c.centre + 0.5 * c.frames,
+                  [&](double t0, double t1) { s.write(source, t0, t1, revision, c); });
+    });
+  }
+};
+
+double ticksPerFrame(double bpm) { return bpm / 60.0 * static_cast<double>(kPpq) / kSr; }
+
+// Mean power of a source over grid columns [c0, c1).
+double mean(PrintStore& s, uint32_t source, int64_t c0, int64_t c1, float f0 = 20.0f, float f1 = 20000.0f, float p0 = -1.0f, float p1 = 1.0f) {
+  const PrintStore::Region g{c0 * PrintStore::kColumnTicks, c1 * PrintStore::kColumnTicks, f0, f1, p0, p1};
+  return s.view().energy(source, {&g, 1}) / (static_cast<double>(c1 - c0) * kCol);
+}
+
+// 8 s: a chord pad (saws) on the left, a melody (triangles) on the right, a kick in the middle, a sweep.
+Stereo testSong() {
+  Stereo x(static_cast<size_t>(8 * kSr));
+  auto add = [&](size_t i, double v, double pan) {
+    x.l[i] += static_cast<float>(v * std::cos((pan + 1.0) * kPi / 4.0));
+    x.r[i] += static_cast<float>(v * std::sin((pan + 1.0) * kPi / 4.0));
+  };
+  const double chords[4][4] = {{130.81, 164.81, 196.0, 246.94}, {110.0, 130.81, 164.81, 196.0}, {87.31, 130.81, 174.61, 220.0}, {98.0, 123.47, 146.83, 196.0}};
+  for (int c = 0; c < 4; ++c)
+    for (const double f : chords[c])
+      for (int h = 1; h * f < 9000.0; ++h)
+        for (size_t i = 0; i < static_cast<size_t>(2 * kSr); ++i) {
+          const double t = static_cast<double>(i) / kSr;
+          const double env = std::min({1.0, t / 0.08, (2.0 - t) / 0.1});
+          add(static_cast<size_t>(c * 2 * kSr) + i, 0.05 * env / h * std::exp(-f * h / 3500.0) * std::sin(2 * kPi * f * h * t), -0.8);
+        }
+  const double mel[16] = {659.3, 784, 880, 784, 659.3, 587.3, 523.3, 587.3, 659.3, 880, 1046.5, 987.8, 880, 784, 659.3, 587.3};
+  for (int n = 0; n < 16; ++n)
+    for (int h = 1; h < 12; h += 2)
+      for (size_t i = 0; i < static_cast<size_t>(0.45 * kSr); ++i) {
+        const double t = static_cast<double>(i) / kSr;
+        const double env = std::min(1.0, t / 0.003) * std::exp(-t * 5.0) * std::min(1.0, (0.45 - t) / 0.01);
+        const double vib = 0.6 * std::sin(2 * kPi * 5.5 * t);
+        add(static_cast<size_t>(n * 0.5 * kSr) + i, 0.2 * env / (h * h) * std::sin(2 * kPi * mel[n] * h * t + h * vib), 0.7);
+      }
+  std::mt19937 rng(1);
+  std::uniform_real_distribution<double> u(-1.0, 1.0);
+  for (int n = 0; n < 16; ++n) {
+    double ph = 0.0;
+    for (size_t i = 0; i < static_cast<size_t>(0.35 * kSr); ++i) {
+      const double t = static_cast<double>(i) / kSr;
+      ph += 2 * kPi * (48.0 + 180.0 * std::exp(-t * 35.0)) / kSr;
+      add(static_cast<size_t>(n * 0.5 * kSr) + i, 0.7 * std::exp(-t * 9.0) * std::sin(ph) + 0.15 * std::exp(-t * 400.0) * u(rng), 0.0);
+    }
+    if (n % 2 == 1)
+      for (size_t i = 0; i < static_cast<size_t>(0.2 * kSr); ++i)
+        add(static_cast<size_t>(n * 0.5 * kSr) + i, 0.12 * std::exp(-static_cast<double>(i) / kSr * 22.0) * u(rng), 0.0);
+  }
+  double ph = 0.0;
+  for (size_t i = 0; i < x.l.size(); ++i) {
+    const double t = static_cast<double>(i) / static_cast<double>(x.l.size());
+    ph += 2 * kPi * 200.0 * std::pow(80.0, t) / kSr;
+    add(i, 0.03 * std::sin(ph), 0.0);
+  }
+  return x;
+}
+
+struct Rgb {
+  double r, g, b;
+};
+Rgb heat(double db) {  // −84 … 0 dB
+  const double u = std::clamp((db + 84.0) / 84.0, 0.0, 1.0);
+  static constexpr double k[6][3] = {{0, 0, 6}, {50, 12, 94}, {130, 37, 105}, {213, 72, 65}, {249, 157, 28}, {252, 255, 190}};
+  const double x = u * 5.0;
+  const int i = std::min(4, static_cast<int>(x));
+  const double f = x - i;
+  return {k[i][0] + f * (k[i + 1][0] - k[i][0]), k[i][1] + f * (k[i + 1][1] - k[i][1]), k[i][2] + f * (k[i + 1][2] - k[i][2])};
+}
+}  // namespace
+
+TEST_CASE("print clock: spans over loops, stops, tempo changes; what is forgotten is left out") {
+  PrintClock c;
+  std::vector<std::pair<double, double>> got;
+  auto spans = [&](double a, double b) {
+    got.clear();
+    c.spans(a, b, [&](double x, double y) { got.emplace_back(x, y); });
+  };
+  for (int i = 0; i < 10; ++i) c.push(i * 100, 100, 1000 + i * 200, 2.0, true);  // runs on: one piece
+  spans(150, 350);
+  REQUIRE(got.size() == 1);
+  CHECK(got[0] == std::pair{1300.0, 1700.0});
+  c.push(1000, 40, 3000, 2.0, true);
+  c.push(1040, 60, 1000, 2.0, true);  // the loop wraps
+  c.push(1100, 100, 1120, 4.0, true);  // twice the tempo
+  c.push(1200, 100, 1520, 4.0, false);  // stopped
+  c.push(1300, 100, 9000, 4.0, true);
+  spans(950, 1350);
+  REQUIRE(got.size() == 4);
+  CHECK(got[0] == std::pair{2900.0, 3080.0});
+  CHECK(got[1] == std::pair{1000.0, 1120.0});
+  CHECK(got[2] == std::pair{1120.0, 1520.0});
+  CHECK(got[3] == std::pair{9000.0, 9200.0});
+  CHECK(c.end() == 1400.0);
+  spans(1210, 1290);
+  CHECK(got.empty());
+  for (int i = 0; i < 2000; ++i) c.push(1400 + i * 10, 10, (i % 2) * 5000, 1.0, true);
+  spans(1300, 1500);
+  CHECK(got.empty());
+  spans(21390, 21400);
+  REQUIRE(got.size() == 1);
+  CHECK(got[0] == std::pair{5000.0, 5010.0});
+}
+
+TEST_CASE("print store: energy survives the way from samples to cells at any tempo") {
+  pq::DenormalGuard dg;
+  SourceKernel k(kSr);
+  std::mt19937 rng(9);
+  std::normal_distribution<float> g(0.0f, 0.05f);
+  Stereo x(static_cast<size_t>(6 * kSr));
+  for (size_t i = 0; i < x.l.size(); ++i) {
+    const double t = static_cast<double>(i) / kSr;
+    const float s = static_cast<float>(0.3 * std::sin(2 * kPi * 523.25 * t) + 0.2 * std::sin(2 * kPi * 65.4 * t));
+    x.l[i] = 0.3f * s + g(rng);
+    x.r[i] = 0.9f * s + 0.2f * g(rng);
+  }
+  for (const double bpm : {50.0, 120.0, 173.0, 400.0}) {
+    PrintStore s;
+    PrintClock clock;
+    Printer p(k);
+    double tick = 0.0, truth = 0.0, ticks = 0.0, low = 0.0;
+    for (size_t i = 0; i + 256 <= x.l.size(); i += 256) {
+      // The tempo wanders by a quarter up and down over the song.
+      const double rate = ticksPerFrame(bpm) * (1.0 + 0.25 * std::sin(static_cast<double>(i) / 40000.0));
+      clock.push(static_cast<double>(i), 256, tick, rate, true);
+      p.push(s, clock, 3, 1, &x.l[i], &x.r[i], 256);
+      if (i >= 48000 && i < 240000) {
+        for (size_t j = i; j < i + 256; ++j) truth += rate * (static_cast<double>(x.l[j]) * x.l[j] + static_cast<double>(x.r[j]) * x.r[j]);
+        ticks += rate * 256;
+      }
+      if (i < 48000) low += rate * 256;
+      tick += rate * 256;
+    }
+    const PrintStore::Region all{static_cast<pq::Ticks>(low), static_cast<pq::Ticks>(low + ticks)};
+    const PrintStore::Region tone{all.from, all.to, 500.0f, 550.0f};
+    const double e = s.view().energy(3, {&all, 1}), t = s.view().energy(3, {&tone, 1});
+    CAPTURE(bpm);
+    CHECK(std::fabs(db(e) - db(truth)) < 0.15);  // (noise above 20 kHz: −0.1 dB of a tenth of it)
+    CHECK(std::fabs(db(t / ticks) - db(0.9 * 0.09 / 2.0)) < 0.15);
+  }
+}
+
+TEST_CASE("print store: a click's energy lands in its column") {
+  pq::DenormalGuard dg;
+  SourceKernel k(kSr);
+  PrintStore s;
+  PrintClock clock;
+  Printer p(k);
+  const double rate = ticksPerFrame(120.0);
+  Stereo x(48000);
+  const size_t at = 24100;  // grid column 48.2
+  x.l[at] = x.r[at] = 1.0f;
+  clock.push(0, 48000, 0, rate, true);
+  p.push(s, clock, 0, 1, x.l.data(), x.r.data(), 48000);
+  // Its spectrum is flat: 19980 / 24000 of 2.0 lies in the rows, over the click's one frame.
+  const double want = 2.0 * 19980.0 / 24000.0 * rate;
+  const PrintStore::Region all{0, 48 * 2 * PrintStore::kColumnTicks}, near{47 * PrintStore::kColumnTicks, 50 * PrintStore::kColumnTicks};
+  const double e = s.view().energy(0, {&all, 1}), n = s.view().energy(0, {&near, 1});
+  MESSAGE("click: " << db(e / want) << " dB in all, " << 100.0 * n / e << " % within a column of it");
+  CHECK(std::fabs(db(e / want)) < 0.5);
+  CHECK(n > 0.9 * e);
+}
+
+TEST_CASE("print store: loops and jumps print each place with its own sound") {
+  pq::DenormalGuard dg;
+  SourceKernel k(kSr);
+  PrintStore s;
+  PrintClock clock;
+  Printer p(k);
+  const double rate = ticksPerFrame(120.0);
+  // One bar of the song, looped: 440 Hz in its first half, 2 kHz in its second. Then a jump to bar 9.
+  const double bar = 4.0 * static_cast<double>(kPpq);
+  double tick = 0.0, ph = 0.0;
+  std::vector<float> l(128), r(128);
+  for (int b = 0; b < 3 * 96000 / 128; ++b) {
+    if (b == 2 * 96000 / 128) tick = 8 * bar + 1000.0;
+    clock.push(b * 128, 128, tick, rate, true);
+    for (int i = 0; i < 128; ++i) {
+      const double hz = std::fmod(tick + i * rate, bar) < 0.5 * bar ? 440.0 : 2000.0;
+      ph += 2 * kPi * hz / kSr;
+      l[i] = r[i] = static_cast<float>(0.5 * std::sin(ph));
+    }
+    p.push(s, clock, 0, 1, l.data(), r.data(), 128);
+    tick += 128 * rate;
+    if (b < 2 * 96000 / 128 && tick >= bar - 1e-3) tick -= bar;
+  }
+  s.flush(0);
+  // Away from the changes by the long window's half (64 ms, 7 columns) there is the one tone alone.
+  for (const int64_t at : {int64_t{0}, int64_t{8 * 192}}) {
+    CAPTURE(at);
+    CHECK(std::fabs(db(mean(s, 0, at + 8, at + 88, 400, 480)) - db(0.25)) < 0.3);
+    CHECK(mean(s, 0, at + 8, at + 88, 1000, 20000) < 1e-5);
+    CHECK(mean(s, 0, at + 104, at + 160, 300, 700) < 1e-5);
+    CHECK(std::fabs(db(mean(s, 0, at + 104, at + 160, 1900, 2100)) - db(0.25)) < 0.3);
+  }
+  const auto v = s.view();
+  CHECK(v.printed(0, 0, static_cast<pq::Ticks>(bar), 1));
+  CHECK_FALSE(v.printed(0, 0, static_cast<pq::Ticks>(bar), 2));
+  CHECK(v.revision(0, 192) == 0);
+  CHECK(v.revision(0, 8 * 192 - 1) == 0);
+  CHECK(v.revision(0, 8 * 192) == 1);
+}
+
+TEST_CASE("print store: columns denser and sparser than the grid are averaged by power over time") {
+  PrintStore s;
+  // Four to a column, one of them loud: a quarter of its power. Then one over three columns: the same in each.
+  for (int i = 0; i < 4; ++i) s.write(0, i * kCol / 4, (i + 1) * kCol / 4, 1, flat(i == 2 ? 0.4f : 0.0004f, i == 2 ? 0.5f : -1.0f));
+  s.write(0, kCol, 4 * kCol, 1, flat(0.01f, 0.0f));
+  // A column and a half at 0.02, then half a one at 0.06.
+  s.write(0, 4 * kCol, 5.5 * kCol, 1, flat(0.02f, 0.0f));
+  s.write(0, 5.5 * kCol, 6 * kCol, 1, flat(0.06f, 0.0f));
+  s.flush(0);
+  auto row = [&](int64_t c) { return mean(s, 0, c, c + 1) / 384.0; };
+  CHECK(std::fabs(db(row(0)) - db(0.1003)) < 0.3);
+  CHECK(std::fabs(db(row(1)) - db(0.01)) < 0.3);
+  CHECK(row(2) == row(1));
+  CHECK(row(3) == row(1));
+  CHECK(std::fabs(db(row(4)) - db(0.02)) < 0.3);
+  CHECK(std::fabs(db(row(5)) - db(0.04)) < 0.3);
+  const auto v = s.view();
+  v.blocks(0, 0, 1, 0, [&](const PrintStore::Block& b) { CHECK(PrintStore::panOf(b.pans[100]) == doctest::Approx(0.4955).epsilon(0.02)); });
+}
+
+TEST_CASE("print store: revisions, silence, partial columns") {
+  PrintStore s;
+  s.write(5, 0, 100 * kCol, 3, flat(0.1f, 0.0f));
+  s.flush(5);
+  const size_t full = s.bytes();
+  {
+    const auto v = s.view();
+    CHECK(v.printed(5, 0, 100 * PrintStore::kColumnTicks, 3));
+    CHECK(v.revision(5, 100) == 0);
+    CHECK(v.revision(4, 0) == 0);
+  }
+  // Heard for a fifth of the column only: does not replace a print of the same revision, does an outdated one.
+  s.write(5, 10.8 * kCol, 11 * kCol, 3, flat(0.001f, 0.0f));
+  s.flush(5);
+  CHECK(std::fabs(db(mean(s, 5, 10, 11) / 384) - db(0.1)) < 0.3);
+  s.write(5, 10.8 * kCol, 11 * kCol, 4, flat(0.001f, 0.0f));
+  s.flush(5);
+  CHECK(std::fabs(db(mean(s, 5, 10, 11) / 384) - db(0.001)) < 0.3);
+  CHECK(s.view().revision(5, 10) == 4);
+  s.view().blocks(5, 0, 64, 1, [&](const PrintStore::Block& b) {
+    CHECK(b.level == 1);
+    CHECK(b.columns == 16);
+    CHECK(b.revisions[2].load() == 3);  // the oldest of columns 8 … 11
+  });
+  // The part is silent now: printed, without cells, and the memory is back.
+  s.write(5, 0, 100 * kCol, 5, kSilent);
+  s.flush(5);
+  CHECK(mean(s, 5, 0, 100) == 0.0);
+  CHECK(s.view().printed(5, 0, 100 * PrintStore::kColumnTicks, 5));
+  CHECK(s.bytes() < full - 140000);
+  int blocks = 0;
+  s.view().blocks(5, 0, 192, 0, [&](const PrintStore::Block& b) {
+    CHECK_FALSE(b.cells);
+    CHECK(b.stamp > 0);
+    ++blocks;
+  });
+  CHECK(blocks == 2);
+  // A mixed column is as old as its oldest part.
+  s.write(5, 0, 0.5 * kCol, 5, flat(0.1f, 0.0f));
+  s.write(5, 0.5 * kCol, kCol, 6, flat(0.1f, 0.0f));
+  CHECK(s.view().revision(5, 0) == 5);
+  s.clear(5);
+  CHECK(s.view().revision(5, 0) == 0);
+  CHECK(s.bytes() == 0);
+}
+
+TEST_CASE("print store: coarse levels and queries agree with the cells; behind levels are not used") {
+  std::mt19937 rng(2);
+  std::uniform_real_distribution<float> u(0.0f, 1.0f);
+  PrintStore s;
+  std::vector<SourceColumn> truth;
+  for (int c = 0; c < 300; ++c) {
+    SourceColumn x = kSilent;
+    if (c % 7 != 0 && (c < 128 || c > 200)) {
+      x.silent = false;
+      for (uint32_t r = 0; r < PrintStore::kRows; ++r) {
+        x.power[r] = std::pow(10.0f, -8.0f * u(rng));
+        x.side[r] = x.power[r] * (r % 3 == 0 ? -0.75f : 0.25f);
+      }
+      x.width.fill(1.0f);
+    }
+    truth.push_back(x);
+    s.write(0, c * kCol, (c + 1) * kCol, 1, x);
+  }
+  // No flush: columns 296 … 299 complete their group, 256 … 299's larger ones are behind.
+  const auto v = s.view();
+  for (int i = 0; i < 400; ++i) {
+    const double a = 300.0 * u(rng), b = std::min(300.0, a + 200.0 * u(rng) * u(rng) + 0.1);
+    const float r0 = 380.0f * u(rng), r1 = std::min(384.0f, r0 + 0.2f + 200.0f * u(rng));
+    const bool panned = i % 2 == 1;
+    PrintStore::Region g{static_cast<pq::Ticks>(a * kCol), static_cast<pq::Ticks>(b * kCol), sourceRowHz(r0), sourceRowHz(r1)};
+    if (panned) g.panLo = 0.0f, g.panHi = 0.5f;
+    double want = 0.0;
+    const double ta = static_cast<double>(g.from) / kCol, tb = static_cast<double>(g.to) / kCol;
+    for (int c = static_cast<int>(ta); c < tb && c < 300; ++c) {
+      const double w = std::min(tb, c + 1.0) - std::max(ta, static_cast<double>(c));
+      for (auto r = static_cast<uint32_t>(r0); static_cast<float>(r) < r1; ++r) {
+        if (panned && r % 3 == 0) continue;
+        const float h = std::min(r1, static_cast<float>(r + 1)) - std::max(r0, static_cast<float>(r));
+        want += w * static_cast<double>(h) * truth[static_cast<size_t>(c)].power[r];
+      }
+    }
+    const double got = v.energy(0, {&g, 1}) / kCol;
+    CAPTURE(a);
+    CAPTURE(b);
+    CAPTURE(r0);
+    CAPTURE(r1);
+    if (want > 1e-6) CHECK(std::fabs(db(got) - db(want)) < 0.5);
+  }
+  for (uint32_t level = 1; level < 4; ++level)
+    v.blocks(0, 0, 192, level, [&](const PrintStore::Block& b) {
+      REQUIRE(b.level == level);
+      if (!b.cells) return;
+      for (uint32_t i = 0; i < b.columns; ++i)
+        for (uint32_t r = 0; r < PrintStore::kRows; r += 37) {
+          double p = 0.0, side = 0.0;
+          const auto n = static_cast<int64_t>(PrintStore::span(level));
+          for (int64_t c = b.column + i * n; c < b.column + (i + 1) * n; ++c)
+            p += truth[static_cast<size_t>(c)].power[r], side += truth[static_cast<size_t>(c)].side[r];
+          const uint8_t got = b.levels[i * PrintStore::kRows + r];
+          if (p > 0.0) {
+            CHECK(std::fabs(static_cast<double>(PrintStore::levelDb(got)) - db(p / static_cast<double>(n))) < 0.8);
+            CHECK(std::fabs(static_cast<double>(PrintStore::panOf(b.pans[i * PrintStore::kRows + r])) - side / p) < 0.05);
+          } else {
+            CHECK(got == 0);
+          }
+        }
+    });
+}
+
+TEST_CASE("print store: the memory limit drops fine columns nobody looks at first, and what is left still sums") {
+  PrintStore::Config cfg;
+  cfg.maxBytes = 3000000;  // about 40 chunks in full
+  PrintStore s(cfg);
+  auto look = [&](int64_t a, int64_t b) {
+    std::vector<uint32_t> levels;
+    s.view().blocks(1, a, b, 0, [&](const PrintStore::Block& x) { levels.push_back(x.cells ? x.level : 9); });
+    return levels;
+  };
+  s.write(1, 0, 640 * kCol, 1, flat(0.01f, 0.3f));  // 10 chunks, looked at all the time
+  for (int c = 10; c < 100; ++c) {
+    s.write(1, c * 64 * kCol, (c + 1) * 64 * kCol, 1, flat(0.01f, 0.3f));
+    const auto seen = look(0, 640);
+    CHECK(std::count(seen.begin(), seen.end(), 0u) == 10);
+    CHECK(s.bytes() <= cfg.maxBytes);
+  }
+  // The oldest unseen ones have lost their fine columns, not their sound.
+  auto levels = look(640, 6400);
+  REQUIRE(levels.size() == 90);
+  CHECK(levels.front() == 1);
+  CHECK(levels.back() == 0);
+  CHECK(std::is_sorted(levels.rbegin(), levels.rend()));
+  CHECK(std::fabs(db(mean(s, 1, 645, 900) / 384.0) - db(0.01)) < 0.5);
+  CHECK(std::fabs(db(mean(s, 1, 0, 6400) / 384.0) - db(0.01)) < 0.5);
+  // Playing into one brings them back, the rest of it as fine as it is known.
+  s.write(1, 650 * kCol, 652 * kCol, 1, flat(0.1f, 0.0f));
+  s.flush(1);
+  CHECK(look(640, 641).front() == 0);
+  CHECK(std::fabs(db(mean(s, 1, 650, 652) / 384.0) - db(0.1)) < 0.5);
+  CHECK(std::fabs(db(mean(s, 1, 653, 700) / 384.0) - db(0.01)) < 0.8);
+  // Far more than fits even coarsely: the longest unseen are forgotten, and say so.
+  for (int c = 100; c < 400; ++c) s.write(1, c * 64 * kCol, (c + 1) * 64 * kCol, 1, flat(0.01f, 0.3f));
+  CHECK(s.bytes() <= cfg.maxBytes);
+  const auto v = s.view();
+  CHECK(v.revision(1, 700) == 0);
+  CHECK(v.revision(1, 399 * 64) == 1);
+}
+
+TEST_CASE("print store: a reader beside the writer sees only valid cells, and what is dropped stays readable") {
+  // Once with room for everything (then a fine cell is exactly one of the levels written), once with a limit of about 20
+  // chunks (fine columns come and go; a cell may be the mean of some, never more than the loudest).
+  for (const bool tight : {false, true}) {
+    CAPTURE(tight);
+    PrintStore::Config cfg;
+    if (tight) cfg.maxBytes = 1500000;
+    PrintStore s(cfg);
+    std::atomic<bool> stop{false};
+    std::thread writer([&] {
+      pq::DenormalGuard dg;
+      std::mt19937 rng(1);
+      const SourceColumn loud = flat(0.1f, 1.0f), soft = flat(0.001f, -1.0f);
+      for (int i = 0; i < 40000; ++i) {
+        const auto c = static_cast<double>(rng() % 4000);
+        const uint32_t source = rng() % 3;
+        s.write(source, c * kCol, (c + 1 + rng() % 5) * kCol, 1 + rng() % 9, i % 11 == 0 ? kSilent : i % 2 == 0 ? loud : soft);
+        if (i % 5000 == 4999) s.clear(rng() % 3);
+      }
+      stop.store(true);
+    });
+    uint64_t cells = 0, bad = 0, looks = 0;
+    std::mt19937 rng(77);
+    while (!stop.load()) {
+      const auto v = s.view();
+      const uint32_t source = rng() % 3, level = rng() % 4;
+      const int64_t a = rng() % 4000;
+      v.blocks(source, a, a + 200, level, [&](const PrintStore::Block& b) {
+        if (!b.cells) return;
+        for (size_t i = 0; i < size_t{b.columns} * PrintStore::kRows; i += 61, ++cells) {
+          if (b.levels[i] == 0) continue;
+          const float p = PrintStore::levelDb(b.levels[i]);
+          if (p > -9.0f) ++bad;
+          if (!tight && b.level == 0 && std::fabs(p + 10.0f) > 0.6f && std::fabs(p + 30.0f) > 0.6f) ++bad;
+        }
+      });
+      const PrintStore::Region g{a * PrintStore::kColumnTicks, (a + 300) * PrintStore::kColumnTicks, 20, 20000, -0.5f, 1.0f};
+      const double e = v.energy(source, {&g, 1});
+      if (!(e >= 0.0 && e <= 300.0 * kCol * 384.0 * 0.12)) ++bad;
+      ++looks;
+    }
+    writer.join();
+    MESSAGE(looks << " looks, " << cells << " cells, " << s.bytes() / 1000 << " kB");
+    CHECK(bad == 0);
+    CHECK(cells > 0);
+    if (tight) CHECK(s.bytes() < cfg.maxBytes + 100000);
+  }
+}
+
+TEST_CASE("print store: shares of a region are the sources' true power shares") {
+  pq::DenormalGuard dg;
+  SourceKernel k(kSr);
+  PrintStore s;
+  PrintClock clock;
+  clock.push(0, 4 * kSr, 0, ticksPerFrame(120.0), true);
+  // Pads: three notes, 60 % of the power between 200 and 700 Hz; melody: one note there (40 %) and one above.
+  Stereo pad(static_cast<size_t>(4 * kSr)), mel(pad.l.size());
+  for (size_t i = 0; i < pad.l.size(); ++i) {
+    const double t = static_cast<double>(i) / kSr;
+    const double a = std::sqrt(0.6 / 3.0);
+    pad.l[i] = static_cast<float>(0.1 * a * (std::sin(2 * kPi * 261.6 * t) + std::sin(2 * kPi * 329.6 * t) + std::sin(2 * kPi * 392.0 * t)));
+    mel.r[i] = static_cast<float>(0.1 * (std::sqrt(0.4) * std::sin(2 * kPi * 415.3 * t) + std::sin(2 * kPi * 880.0 * t)));
+  }
+  Printer a(k), b(k);
+  a.push(s, clock, 0, 1, pad.l.data(), pad.r.data(), static_cast<uint32_t>(pad.l.size()));
+  b.push(s, clock, 1, 1, mel.l.data(), mel.r.data(), static_cast<uint32_t>(mel.l.size()));
+  const double p = mean(s, 0, 20, 300, 200, 700), m = mean(s, 1, 20, 300, 200, 700);
+  MESSAGE("pads " << 100.0 * p / (p + m) << " %");
+  CHECK(p / (p + m) == doctest::Approx(0.6).epsilon(0.01));
+  CHECK(mean(s, 1, 20, 300, 200, 700, -1.0f, 0.0f) == 0.0);  // it is on the right
+}
+
+TEST_CASE("print store: a picture") {
+  pq::DenormalGuard dg;
+  const Stereo x = testSong();
+  SourceKernel k(kSr);
+  PrintStore s;
+  PrintClock clock;
+  Printer p(k);
+  const double rate = ticksPerFrame(120.0);
+  for (size_t i = 0; i < x.l.size(); i += 128) {
+    clock.push(static_cast<double>(i), 128, static_cast<double>(i) * rate, rate, true);
+    p.push(s, clock, 0, 1, &x.l[i], &x.r[i], 128);
+  }
+  s.flush(0);
+  struct Keep final : Spectrogram::Sink {
+    std::vector<std::vector<float>> c;
+    std::vector<double> at;
+    void column(const float* rows, uint64_t, double centre) override {
+      c.emplace_back(rows, rows + Spectrogram::kRows);
+      at.push_back(centre);
+    }
+  } keep;
+  SpectrogramConfig sc;
+  sc.hop = 512;
+  sc.fMin = 20.0f, sc.fMax = 20000.0f;
+  Spectrogram g(sc);
+  std::vector<float> mid(x.l.size());
+  for (size_t i = 0; i < mid.size(); ++i) mid[i] = 0.5f * (x.l[i] + x.r[i]);
+  g.push(mid.data(), static_cast<uint32_t>(mid.size()), keep);
+  // Top: the print, level as brightness, pan as hue (left blue, middle white, right orange). Middle: the print's level.
+  // Bottom: the Spectrogram module's analysis (mid) of the same sound. 750 columns × 2, 384 rows × 2.
+  const uint32_t W = 740, H = 768, zoom = 2, gap = 8;
+  std::vector<uint8_t> img(static_cast<size_t>(W * zoom) * (3 * H + 2 * gap) * 3, 90);
+  auto put = [&](uint32_t px, uint32_t py, Rgb c) {
+    for (uint32_t z = 0; z < zoom; ++z) {
+      uint8_t* q = img.data() + (static_cast<size_t>(py) * W * zoom + px * zoom + z) * 3;
+      q[0] = static_cast<uint8_t>(c.r), q[1] = static_cast<uint8_t>(c.g), q[2] = static_cast<uint8_t>(c.b);
+    }
+  };
+  uint32_t printed = 0;
+  s.view().blocks(0, 0, W, 0, [&](const PrintStore::Block& b) {
+    REQUIRE(b.cells);
+    for (uint32_t i = 0; i < b.columns && b.column + i < W; ++i, ++printed)
+      for (uint32_t y = 0; y < H; ++y) {
+        const size_t at = size_t{i} * PrintStore::kRows + (PrintStore::kRows - 1 - y / 2);
+        const double level = b.levels[at] == 0 ? -200.0 : static_cast<double>(PrintStore::levelDb(b.levels[at]));
+        const double v = std::clamp((level + 84.0) / 84.0, 0.0, 1.0) * 255.0, pan = static_cast<double>(PrintStore::panOf(b.pans[at]));
+        const auto c = static_cast<uint32_t>(b.column + i);
+        put(c, y, {v * std::min(1.0, 1.0 + pan), v * (1.0 - 0.45 * std::fabs(pan)), v * std::min(1.0, 1.0 - pan)});
+        put(c, y + H + gap, heat(level));
+      }
+  });
+  CHECK(printed == W);
+  size_t j = 0;
+  for (uint32_t c = 0; c < W; ++c) {
+    while (j + 1 < keep.at.size() && keep.at[j] < (c + 0.5) * 500.0) ++j;
+    for (uint32_t y = 0; y < H; ++y) {
+      float m = 0.0f;  // the loudest of the rows under this pixel
+      for (uint32_t q = y * 1024 / H; q < std::max(y * 1024 / H + 1, (y + 1) * 1024 / H); ++q) m = std::max(m, keep.c[j][q]);
+      put(c, y + 2 * (H + gap), heat(db(static_cast<double>(m))));
+    }
+  }
+  const std::string path = (std::filesystem::current_path() / "print_picture.png").string();
+  CHECK(pq::test::writeTestPng(path, W * zoom, 3 * H + 2 * gap, img));
+  MESSAGE(path);
+}
