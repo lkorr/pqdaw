@@ -384,8 +384,8 @@ void ProjectLink::commitTakes() {  // UI thread
   for (const PendingTake& t : takes) commitTake(*store, t);
 }
 
-void ProjectLink::commitTake(doc::DocumentStore& to, const PendingTake& take) {  // UI thread
-  doc::DocumentStore* store = &to;
+void ProjectLink::commitTake(doc::DocumentStore& target, const PendingTake& take) {  // UI thread
+  doc::DocumentStore* store = &target;
   const RecordingResult& r = take.result;
   const doc::Project& p = *store->current();
   const TempoMap& tm = p.timeline->tempoMap;
