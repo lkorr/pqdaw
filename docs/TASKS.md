@@ -1403,6 +1403,7 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [ ] **BR22.L 👁 Groove circle: the note markers on the circle drag (ticket 2026-12-22_07-44-57). Left from the song: Tab "eq" / "delay" + Enter picks the module, not the atom; an invalid Math equation is kept when the field loses focus; the control bar fits at 960 px; opening the circuit does not mark the project modified; a project opens zoomed to its content; roll zoom keys and Shift+Up keep the notes in view; module inner parts out of the automation menu**
 
 ## AF · Auto-flatten heavy tracks in the background (plan docs/plans/AF.md; user, 2026-12-22)
+- [ ] **AF.0 Freeze: feedback-loop oversampling in renders, no gap at loop wraps, no unread clip renders, costs per frame**
 - [ ] **AF.1 Cost per track; analyses: output depends on the song position only, who reads the track**
 - [ ] **AF.2 Sleep / wake with a crossfade; muted tracks**
 - [ ] **AF.3 👁 Policy (track cost, project load, disk limit), Preferences, meter tooltip**

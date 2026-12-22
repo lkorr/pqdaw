@@ -29,8 +29,24 @@ a state of the playback link, NOT of the document: no undo step, no refusal of e
 - Preferences > Audio: "Flatten heavy tracks in the background" on / off, the two thresholds, the disk limit, space used, Clear.
   Off until AF.4 has passed its live check, then on by default.
 
+## Findings to fix first (audit session, 2026-12-22, lines at f140e1e57; 1, 3, 4 confirmed in the code, 2 in part)
+1. freeze_service.cpp ~315: the render document drops `Project::loopOversample` (renders at the default). Copy it; a test
+   that every project field the lowering reads is copied.
+2. Streamed files (> 32 MiB decoded, 87 s stereo): nothing reads ahead at a loop wrap (`ClipPlayer::cue` prepares Complex
+   clips only; the disk thread polls every 50 ms when quiet): up to ~50 ms of silence per lap (computed, not heard).
+3. A frozen AUDIO track's own clips are still rendered into a slot nobody reads (project_link_audio.cpp `forEachAudio`).
+4. Unit costs exist (`U.cost`, ewma in project_program.cpp ~2380) but are ticks per BLOCK, blocks being 64 or 256 frames:
+   store per frame. The parallel gate compares them with limits of another block length (parallel_gate.h).
+5. (not cross-checked) Every document change compares every frozen track's render document on the UI thread, 0.4-0.9 ms each.
+6. (not cross-checked) The key holds the plugin state file's name, which saving changes: rendered again at the next open.
+Others, not cross-checked, for BR22.D: one moving lane makes every unit redo its parameters (project_program.cpp 2024-2057,
+2223); an inf at a track's output pins its meter (369); modulation ring taps run unseen (lower.cpp 4117, 4176); rings poll
+~1,250 cables at 60 Hz (project_link.cpp 3504, est. 0.6 %); tempo published before clips (project_link.cpp 1707); Capture
+MIDI keeps the groove, so it is applied twice (project_link_input.cpp 592-657).
+
 ## Tasks
-- AF.1 Per-track cost measurement; the "depends on the song position only" and "who reads it" analyses, with tests per case.
+- AF.0 Findings 1-6 (they also hit the manual Freeze), each with a test.
+- AF.1 Cost per track from the unit costs; the "depends on the song position only" and "who reads it" analyses, with tests per case.
 - AF.2 Link state + sleep / wake with crossfade; muted tracks. Null tests: asleep vs live, wake mid-note, mid-tail, at the loop
   seam, after locate, tempo change; RtScope; chaos pool.
 - AF.3 The policy (thresholds, project load, hysteresis, disk limit), Preferences, meter tooltip.
