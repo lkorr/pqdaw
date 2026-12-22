@@ -202,6 +202,7 @@ void SpectrumFeed::runWakers() {
 }
 
 uint64_t SpectrumFeed::snapshot(uint64_t seq, std::vector<float>& levels, bool& settled) const {
+  look();
   std::lock_guard lock(mutex_);
   settled = settled_;
   if (seq != seq_) levels.assign(snap_.out.begin(), snap_.out.end());
@@ -209,6 +210,7 @@ uint64_t SpectrumFeed::snapshot(uint64_t seq, std::vector<float>& levels, bool& 
 }
 
 uint64_t SpectrumFeed::snapshot(uint64_t seq, SpectrumSnapshot& out, bool& settled) const {
+  look();
   std::lock_guard lock(mutex_);
   settled = settled_;
   if (seq != seq_) {
@@ -223,7 +225,118 @@ uint64_t SpectrumFeed::snapshot(uint64_t seq, SpectrumSnapshot& out, bool& settl
   return seq_;
 }
 
+// ---- BR22.F: playing the hops back ---------------------------------------------------------------------------------------
+
+double SpectrumPlayhead::delay() const noexcept { return 0.5 * burst_ + kMargin; }
+
+double SpectrumPlayhead::advance(double now, double newest) noexcept {
+  if (!started_ || newest < newest_) {  // the first call, or the stream began again
+    *this = {};
+    started_ = true;
+    pos_ = newest_ = newest;
+    now_ = moved_ = now;
+    return pos_;
+  }
+  const double dt = std::clamp(now - now_, 0.0, kSnap);
+  now_ = now;
+  if (newest > newest_) {
+    // Played out and starved for a while (a pause): let the distance build before moving again.
+    if (pos_ >= newest_ && now - moved_ > 2.0 * kMaxBurst) {
+      holding_ = true;
+      heldAt_ = now;
+    }
+    burst_ = std::max(burst_ * 0.98, std::min(newest - newest_, kMaxBurst));
+    newest_ = newest;
+    moved_ = now;
+  }
+  if (holding_ && newest_ - pos_ < delay() && now - heldAt_ < kMaxBurst) return pos_;
+  holding_ = false;
+  const double before = pos_, aim = newest_ - delay();
+  pos_ += dt;
+  if (aim - pos_ > kSnap) pos_ = aim;  // far behind (a stall): go on from where it should be
+  else pos_ += (aim - pos_) * (1.0 - std::exp(-dt / 0.25));
+  pos_ = std::clamp(pos_, before, newest_);
+  return pos_;
+}
+
+void SpectrumFeed::keepHop(uint32_t want) {
+  std::lock_guard lock(mutex_);
+  Hop& h = ring_[(hopFirst_ + hopCount_) % kHops];
+  if (hopCount_ < kHops) ++hopCount_;
+  else hopFirst_ = (hopFirst_ + 1) % kHops;
+  h.at = static_cast<double>(streamed_) / cfg_.sampleRate;
+  const auto keep = [](std::vector<float>& to, std::span<const float> from) { to.assign(from.begin(), from.end()); };
+  keep(h.out, out_->levelsDb());
+  keep(h.peaks, out_->peaksDb());
+  if (out_->config().average) {
+    h.average.resize(cfg_.points);
+    out_->averageDb(h.average.data());
+  } else {
+    h.average.clear();
+  }
+  if (want & kWantInput) keep(h.in, in_->levelsDb());
+  else h.in.clear();
+  if ((want & kWantResponse) && transfer_) {
+    keep(h.response, transfer_->magnitudeDb());
+    keep(h.confidence, transfer_->confidence());
+  } else {
+    h.response.clear();
+    h.confidence.clear();
+  }
+}
+
+uint64_t SpectrumFeed::play(SpectrumPlayhead& head, double now, uint64_t seq, SpectrumSnapshot& out, bool& settled) const {
+  look();
+  std::lock_guard lock(mutex_);
+  if (hopCount_ == 0) {  // nothing analysed since the axis was set: the resting levels
+    head.reset();
+    settled = settled_;
+    if (seq != seq_) out = snap_;
+    return seq_;
+  }
+  const auto hop = [&](uint32_t i) -> const Hop& { return ring_[(hopFirst_ + i) % kHops]; };
+  const double newest = hop(hopCount_ - 1).at;
+  const double t = head.advance(now, newest);
+  settled = settled_ && t >= newest;
+  if (seq == seq_ && t >= newest && out.playedTo == newest) return seq_;  // rests on the newest hop, already copied
+  uint32_t b = 0;
+  while (b + 1 < hopCount_ && hop(b).at < t) ++b;
+  const Hop& hi = hop(b);
+  const Hop& lo = b > 0 ? hop(b - 1) : hi;
+  const float f = hi.at > lo.at ? static_cast<float>(std::clamp((t - lo.at) / (hi.at - lo.at), 0.0, 1.0)) : 1.0f;
+  const auto mix = [f](std::vector<float>& to, const std::vector<float>& a, const std::vector<float>& c) {
+    if (a.size() != c.size()) {  // (an analysis that began or ended between the two)
+      to = c;
+      return;
+    }
+    to.resize(c.size());
+    for (size_t i = 0; i < c.size(); ++i) to[i] = a[i] + (c[i] - a[i]) * f;
+  };
+  out.axis = snap_.axis;
+  mix(out.out, lo.out, hi.out);
+  mix(out.peaks, lo.peaks, hi.peaks);
+  mix(out.average, lo.average, hi.average);
+  mix(out.in, lo.in, hi.in);
+  mix(out.response, lo.response, hi.response);
+  mix(out.confidence, lo.confidence, hi.confidence);
+  out.playedTo = t;
+  return seq_;
+}
+
+// BR22.F (pq/core/tap_activity.h): the first look after a while away wakes the engine; the worker passes the others on.
+void SpectrumFeed::look() const noexcept {
+  constexpr double kAwaySeconds = 0.5;
+  if (consumers_.load(std::memory_order_relaxed) == 0) return;  // (the first consumer is an arrival by itself)
+  const double now = clockNow();
+  if (now - lookedAt_.exchange(now, std::memory_order_relaxed) <= kAwaySeconds) return;
+  try {
+    tap_.arrived();
+  } catch (...) {  // (the wake hook could not lock: the next look after a pause tries again)
+  }
+}
+
 uint64_t SpectrumFeed::scopeEnd(bool& settled) const {
+  look();
   {
     std::lock_guard lock(mutex_);
     settled = settled_;
@@ -256,6 +369,29 @@ uint32_t SpectrumFeed::scopeRead(uint64_t from, uint32_t n, float* const* out) c
     std::fill(out[c] + lead + held, out[c] + n, none);
   }
   return held;
+}
+
+// BR22.F (ticket 2026-12-21_21-33-32): a scope's channels are values too — a knob's constant, a control — not only sound.
+bool SpectrumFeed::scopeMoved(const float* const* ch, uint32_t n) const noexcept {
+  if (n == 0) return false;
+  for (uint32_t c = 1; c < scopeChannels(); ++c) {  // (channel 0: the clock)
+    if (ch[c] == nullptr) continue;
+    const float x = ch[c][n - 1];
+    if (std::fabs((std::isfinite(x) ? x : 0.0f) - stand_[c].value) > TapActivity::kMoved) return true;
+  }
+  return false;
+}
+
+void SpectrumFeed::scopeStand(const float* const* ch, uint32_t n) noexcept {
+  for (uint32_t c = 0; c < scopeChannels() && n > 0; ++c) {
+    if (ch[c] == nullptr) continue;
+    Stand& s = stand_[c];
+    const float last = std::isfinite(ch[c][n - 1]) ? ch[c][n - 1] : 0.0f;
+    uint32_t run = 0;  // the newest frames at `last`
+    while (run < n && std::fabs(ch[c][n - 1 - run] - last) <= TapActivity::kMoved) ++run;
+    const bool on = run == n && std::fabs(s.value - last) <= TapActivity::kMoved;
+    s = {last, on ? std::min(s.frames, 1u << 20) + n : run};
+  }
 }
 
 void SpectrumFeed::scopeAppend(const float* const* ch, uint32_t n, bool quiet) {
@@ -450,6 +586,7 @@ void SpectrumFeed::resetClips() {
 
 uint64_t SpectrumFeed::loudnessRead(dsp::LoudnessReadings& r, bool& settled, uint64_t from, uint32_t n, dsp::LoudnessPoint* out,
                                     uint32_t* copied) const {
+  look();
   {
     std::lock_guard lock(mutex_);
     settled = settled_;
@@ -507,6 +644,7 @@ void SpectrumFeed::setWave(const dsp::WaveConfig& c, float restSeconds) {
 }
 
 bool SpectrumFeed::settled() const {
+  look();
   std::lock_guard lock(mutex_);
   return settled_;
 }
@@ -553,6 +691,7 @@ void SpectrumFeed::setStereo(const dsp::CrossSpectrumConfig& c) {
 }
 
 uint64_t SpectrumFeed::stereoRead(uint64_t seq, StereoSnapshot& out, bool& settled) const {
+  look();
   {
     std::lock_guard lock(mutex_);
     settled = settled_;
@@ -613,6 +752,7 @@ void SpectrumFeed::setCloud(const dsp::StereoCloudConfig& c) {
 }
 
 uint64_t SpectrumFeed::waterfallRead(uint64_t seq, WaterfallState& st, std::vector<float>& live, bool& settled) const {
+  look();
   {
     std::lock_guard lock(mutex_);
     settled = settled_;
@@ -637,6 +777,7 @@ uint32_t SpectrumFeed::waterfallSlices(uint64_t from, uint32_t n, float* out) co
 }
 
 uint64_t SpectrumFeed::cloudRead(uint64_t seq, CloudState& st, bool& settled) const {
+  look();
   {
     std::lock_guard lock(mutex_);
     settled = settled_;
@@ -757,6 +898,7 @@ uint32_t SpectrumFeed::work(double now) {
       // The displays see the new axis at once (from silence), not the old picture until the next hop.
       std::lock_guard lock(mutex_);
       snap_.axis = out_->axis();
+      hopFirst_ = hopCount_ = 0;  // (BR22.F: the hops before are another analysis')
       if (carried) {
         snap_.out.assign(out_->levelsDb().begin(), out_->levelsDb().end());
         snap_.peaks.assign(out_->peaksDb().begin(), out_->peaksDb().end());
@@ -936,6 +1078,23 @@ uint32_t SpectrumFeed::work(double now) {
     wasSettled = settled_;
   }
   uint32_t ran = 0;
+  // BR22.F: k samples to the spectra, hop by hop: every hop is kept with its place in the stream (play).
+  auto spectra = [&](const float* spec, const float* in, const float* mono, uint32_t k) {
+    while (k > 0) {
+      const uint32_t n = (want & kWantOutput) ? std::min(k, out_->untilHop()) : k;
+      if (want & kWantInput) in_->push(in, n);
+      if ((want & kWantResponse) && transfer_) transfer_->push(in, mono, n);
+      if (want & kWantOutput) {
+        streamed_ += n;
+        if (const uint32_t hops = out_->push(spec, n); hops > 0) {
+          ran += hops;
+          keepHop(want);
+        }
+      }
+      spec += n, in += n, mono += n, k -= n;
+    }
+  };
+  if (clockNow() - lookedAt_.load(std::memory_order_relaxed) < 1.0) tap_.look();  // BR22.F: a display of it is on screen
   bool data = false, sound = false;
   for (int guard = 0; guard < 64; ++guard) {
     const uint64_t w = tap_.written();
@@ -974,16 +1133,21 @@ uint32_t SpectrumFeed::work(double now) {
       quiet = true;
       for (uint32_t c = 1; c < scopeChannels() && quiet; ++c) quiet = silent(ch_[c].data(), k);
     }
+    const float* sc[kMaxScopeChannels] = {ch_[oL].data(), ch_[oR].data()};
+    if (scope) {
+      if (four)
+        for (uint32_t c = 0; c < scopeChannels(); ++c) sc[c] = ch_[c].data();  // (a wide tap: all of them)
+      // BR22.F: a value that moved while nothing sounds (a knob turned while stopped) is news as sound is.
+      if (quiet && scopeMoved(sc, k)) quiet = false;
+    }
     pos_ += k;
     data = true;
     sound = sound || !quiet;
     // Settled and silent: nothing to show, nothing to compute (the analysers already rest at the floor).
     if (quiet && wasSettled && !sound) continue;
     if (scope) {
-      const float* sc[kMaxScopeChannels] = {ch_[oL].data(), ch_[oR].data()};
-      if (four)
-        for (uint32_t c = 0; c < scopeChannels(); ++c) sc[c] = ch_[c].data();  // (a wide tap: all of them)
       scopeAppend(sc, k, quiet);
+      scopeStand(sc, k);
     }
     if (gram) {
       const float* src = mono_.data();  // mid
@@ -1007,9 +1171,7 @@ uint32_t SpectrumFeed::work(double now) {
       wfPublishNow = true;
     }
     if (clOn) cloudPush(ch_[oL].data(), ch_[oR].data(), k);
-    if (want & kWantOutput) ran += out_->push(spec, k);
-    if (want & kWantInput) in_->push(monoIn_.data(), k);
-    if ((want & kWantResponse) && transfer_) transfer_->push(monoIn_.data(), mono_.data(), k);
+    if (want & (kWantOutput | kWantInput | kWantResponse)) spectra(spec, readMonoIn ? monoIn_.data() : mono_.data(), mono_.data(), k);
   }
   if (data) {
     lastData_ = now;
@@ -1031,10 +1193,26 @@ uint32_t SpectrumFeed::work(double now) {
     const uint32_t frames = static_cast<uint32_t>(std::min<double>(due, static_cast<double>(mono_.size())));
     if (frames >= cfg_.hop) {
       std::fill(mono_.begin(), mono_.begin() + frames, 0.0f);
-      if (scope) {  // the trace flattens (no clock, no note: nothing played)
+      if (scope) {
+        // The trace flattens (no clock). BR22.F: a channel that STOOD at a value when the stream ended (the engine sleeps
+        // only on signals that stand still) goes on at it — a cabled letter's 0.67 stays 0.67, it does not become 0 —;
+        // one cut off in motion (the device gone) goes to 0.
         const float* sc[kMaxScopeChannels];
-        for (const float*& s : sc) s = mono_.data();
-        if (four) sc[0] = sc[1] = nullptr;  // (a wide tap's channel 1 is a signal: its "none" is 0, the same)
+        bool held = false;
+        for (uint32_t c = 0; c < scopeChannels(); ++c) held = held || stands(c);
+        if (held && still_.size() < static_cast<size_t>(frames) * scopeChannels())
+          still_.resize(mono_.size() * scopeChannels());
+        for (uint32_t c = 0; c < kMaxScopeChannels; ++c) {
+          sc[c] = mono_.data();
+          if (c >= scopeChannels() || !stands(c)) continue;
+          float* x = still_.data() + static_cast<size_t>(c) * frames;
+          std::fill_n(x, frames, stand_[c].value);
+          sc[c] = x;
+        }
+        if (four) {
+          sc[0] = nullptr;
+          if (!wide() && !stands(1)) sc[1] = nullptr;  // (an Oscilloscope's note: none)
+        }
         scopeAppend(sc, frames, true);
       }
       if (gram) gramPush(mono_.data(), nullptr, frames);  // the picture scrolls on in time (no clock: no beat)
@@ -1050,12 +1228,7 @@ uint32_t SpectrumFeed::work(double now) {
         wfPublishNow = true;
       }
       if (clOn) cloudPush(mono_.data(), mono_.data(), frames);
-      if (want & kWantOutput) ran += out_->push(mono_.data(), frames);
-      if (want & kWantInput) in_->push(mono_.data(), frames);
-      if ((want & kWantResponse) && transfer_) {
-        if (monoIn_.size() >= frames) std::fill(monoIn_.begin(), monoIn_.begin() + frames, 0.0f);
-        transfer_->push(mono_.data(), mono_.data(), frames);
-      }
+      if (want & (kWantOutput | kWantInput | kWantResponse)) spectra(mono_.data(), mono_.data(), mono_.data(), frames);
       lastSilence_ += static_cast<double>(frames) / cfg_.sampleRate;
     }
   }

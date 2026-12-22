@@ -70,7 +70,8 @@ public:
   };
 
   // Allocates. `initial` must not be null.
-  FrameTableSlot(std::shared_ptr<const FrameTable> initial, const VoiceTapConfig& tap = {});
+  FrameTableSlot(std::shared_ptr<const FrameTable> initial, const VoiceTapConfig& tap = {},
+                 std::shared_ptr<TapActivity> activity = nullptr);  // BR22.F: its tap's (pq/core/tap_activity.h)
   ~FrameTableSlot();
   FrameTableSlot(const FrameTableSlot&) = delete;
   FrameTableSlot& operator=(const FrameTableSlot&) = delete;

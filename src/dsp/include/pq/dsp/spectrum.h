@@ -86,6 +86,12 @@ public:
 
   // Feeds n mono samples; runs one analysis per completed hop. Returns the hops analysed. Allocation-free.
   uint32_t push(const float* x, uint32_t n) noexcept;
+  // The samples until the next analysis (≥ 1): pushing exactly that many runs one hop (a caller that keeps every hop).
+  uint32_t untilHop() const noexcept {
+    const uint32_t hop = sinceHop_ < cfg_.hop ? cfg_.hop - sinceHop_ : 1u;
+    const uint32_t fill = total_ < cfg_.fftSize ? static_cast<uint32_t>(cfg_.fftSize - total_) : 1u;
+    return hop > fill ? hop : fill;
+  }
 
   // Per point, after tilt and ballistics (dB). Valid until the next push().
   std::span<const float> levelsDb() const noexcept { return levels_; }

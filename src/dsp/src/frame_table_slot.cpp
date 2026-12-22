@@ -10,8 +10,9 @@ std::size_t FrameTableSlot::entryOffset() noexcept {
   return offsetof(FrameTableSlot, entry_);
 }
 
-FrameTableSlot::FrameTableSlot(std::shared_ptr<const FrameTable> initial, const VoiceTapConfig& tap)
-    : tap_(std::make_shared<VoiceTap>(tap)) {
+FrameTableSlot::FrameTableSlot(std::shared_ptr<const FrameTable> initial, const VoiceTapConfig& tap,
+                               std::shared_ptr<TapActivity> activity)
+    : tap_(std::make_shared<VoiceTap>(tap, std::move(activity))) {
   assert(initial != nullptr);
   auto* e = new Entry;
   e->view = initial->view();

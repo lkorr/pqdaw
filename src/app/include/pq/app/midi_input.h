@@ -24,6 +24,7 @@
 // played into a backgrounded pqdaw must sound, and waking a suspended stream from the MIDI thread would need a lock.
 
 #include <cstdint>
+#include <exception>
 #include <functional>
 #include <memory>
 #include <string>
@@ -42,13 +43,41 @@ using MidiCallback = void (*)(void* user, const uint8_t* bytes, size_t size) noe
 
 class MidiInPort {
 public:
-  virtual ~MidiInPort() = default;  // closes the port: no callback runs after it returns
+  virtual ~MidiInPort() = default;  // closes the port if close() was not called
+  // Closes the port: no callback runs after it returns. A failure (an unplugged device) is a message, never a throw.
+  virtual Status close() noexcept { return Ok{}; }
 };
+
+// Closes an RtMidiIn (`In`: a fake in the tests) and destroys it. RtMidi 6.0.0's WinMM closePort on an unplugged device
+// throws after it has closed the handle and freed the sysex buffers, with the port still marked connected: its
+// destructor would close again, a double free and a throw out of a noexcept destructor (std::terminate: the crash of
+// 2026-12-20). The half-closed object is leaked instead: a few hundred bytes, nothing left open.
+template <class In>
+Status closeRtMidiIn(std::unique_ptr<In>& in) noexcept {
+  if (!in) return Ok{};
+  const char* what = "unknown error";
+  try {
+    try {
+      in->cancelCallback();
+      in->closePort();
+      in.reset();
+      return Ok{};
+    } catch (const std::exception& e) {
+      what = e.what();
+      (void)in.release();
+      return Error{ErrorCode::Device, std::string("closing the MIDI port: ") + what, {}};
+    }
+  } catch (...) {  // not a std::exception, or no memory for the message
+    (void)in.release();
+    return Error{ErrorCode::Device, {}, {}};
+  }
+}
 
 class MidiSource {
 public:
   virtual ~MidiSource() = default;
-  // The input ports now (names as the system shows them; duplicates get " 2", " 3" appended by the source).
+  // The input ports now (names as the system shows them; duplicates get " 2", " 3" appended by the source). May throw,
+  // as open() may: the service keeps the ports it has and logs the failure (lastError()).
   virtual std::vector<std::string> portNames() = 0;
   virtual Result<std::unique_ptr<MidiInPort>> open(const std::string& name, MidiCallback cb, void* user) = 0;
 };
@@ -101,6 +130,7 @@ private:
   MidiPortSetting& settingFor(const std::string& name);
   void close(Open& o);
   void publish();
+  void fail(std::string message);  // lastError_ + the log
 
   ProjectLink& link_;
   std::unique_ptr<MidiSource> source_;

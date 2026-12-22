@@ -3,6 +3,7 @@
 // 12-EDO, 31-EDO, a MOS whose generator is automated while the note is held, and a Scala scale with its .kbm; routes
 // (exclusive / additive arm, monitor, MIDI From port and channel) are rebuilt from the document without a compile; the
 // computer keyboard's degrees; the MIDI service over a fake source (open / close / All Notes Off / settings).
+#include <stdexcept>
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -605,6 +606,72 @@ TEST_CASE("live input: the MIDI service opens enabled ports, stamps and pushes, 
     CHECK(saved[0] == app::MidiPortSetting{"Pads", true, 12.0f});
   }
   CHECK(opened == 0);
+}
+
+// BR22.K: what RtMidi's WinMM input does when its device is gone: closePort throws and leaves the port "connected", so a
+// destructor that runs afterwards closes again and throws out of a noexcept function (the crash of 2026-12-20). The fake
+// throws only while its device is `gone`, as RtMidi's does.
+struct ThrowingRtMidiIn {
+  int* closes;
+  const bool* gone;
+  void cancelCallback() {}
+  void closePort() {
+    ++*closes;
+    if (*gone) throw std::runtime_error("midiInUnprepareHeader");
+  }
+  ~ThrowingRtMidiIn() { closePort(); }
+};
+
+TEST_CASE("live input (BR22.K): closing an unplugged RtMidi port is a status, not the end of the app") {
+  int closes = 0;
+  bool gone = false;
+  std::unique_ptr<ThrowingRtMidiIn> in(new ThrowingRtMidiIn{&closes, &gone});
+  CHECK(app::closeRtMidiIn(in).ok());  // a port that is there: closed, then destroyed
+  CHECK(closes == 2);
+  closes = 0;
+  gone = true;
+  in.reset(new ThrowingRtMidiIn{&closes, &gone});
+  const Status s = app::closeRtMidiIn(in);
+  REQUIRE_FALSE(s.ok());
+  CHECK(s.error().message.find("midiInUnprepareHeader") != std::string::npos);
+  CHECK(closes == 1);  // the destructor did not run
+  CHECK(in == nullptr);
+  CHECK(app::closeRtMidiIn(in).ok());
+}
+
+TEST_CASE("live input (BR22.K): a MIDI source that throws or fails to close is logged; the service goes on") {
+  struct Bad final : app::MidiSource {
+    struct Port final : app::MidiInPort {
+      Status close() noexcept override { return Error{ErrorCode::Device, "gone", {}}; }
+    };
+    std::vector<std::string> names{"Keys", "Broken"};
+    bool throwNames = false;
+    std::vector<std::string> portNames() override {
+      if (throwNames) throw std::runtime_error("no list");
+      return names;
+    }
+    Result<std::unique_ptr<app::MidiInPort>> open(const std::string& n, app::MidiCallback, void*) override {
+      if (n == "Broken") throw std::runtime_error("no open");
+      return std::unique_ptr<app::MidiInPort>(std::make_unique<Port>());
+    }
+  };
+  LiveFixture f(Case::Edo12, NoteInputMode::Keys);
+  auto link = makeLink(f.store.current());
+  auto src = std::make_unique<Bad>();
+  Bad* bad = src.get();
+  app::MidiInputService svc(*link, std::move(src), {});
+  svc.refresh();
+  CHECK(svc.openPorts()[0] == "Keys");
+  CHECK(svc.lastError().find("no open") != std::string::npos);
+  bad->throwNames = true;
+  svc.refresh();
+  CHECK(svc.openPorts()[0] == "Keys");  // kept
+  CHECK(svc.lastError().find("no list") != std::string::npos);
+  bad->throwNames = false;
+  bad->names.clear();
+  svc.refresh();
+  CHECK(svc.openPorts()[0].empty());
+  CHECK(svc.lastError().find("gone") != std::string::npos);
 }
 
 // KB.3: a MIDI-in note while the engine sleeps (the views' meter polls stopped) notifies the views once, from the MIDI

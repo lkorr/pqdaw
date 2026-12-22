@@ -1697,7 +1697,7 @@ void ImageHost::decideSleep(uint32_t stage, const ProcessContext& ctx, uint32_t 
     if (paramsChanged_)  // PX.3 (X8): else every paramChanged_ is 0 (begin())
       for (uint32_t k = g.firstParam; k < g.firstParam + g.numParams && !changed; ++k) changed = paramChanged_[segParams_[k]] != 0;
     if (changed && anyRamps_ && rampStage_[stage]) g.rampLeft = rampFrames_[stage];
-    changed = changed || g.rampLeft != 0;
+    changed = changed || g.rampLeft != 0 || (ctx.viewArrived && g.numTaps != 0);  // (BR22.F)
     if (!silentIn || changed) {
       if (g.asleep) ++sleepStats_.wakes, --asleepSegs_;
       g.asleep = false;
@@ -1729,10 +1729,8 @@ void ImageHost::decideSleep(uint32_t stage, const ProcessContext& ctx, uint32_t 
     if (g.asleep) ++sleepStats_.asleepBlocks;
     g.skip = g.asleep && sleepMode_ == SleepMode::On;
     *g.flag = g.skip ? 0xFFFFFFFFu : 0u;
-    if (g.skip) {  // BR.C: its taps get its silence (a skipped signal_tap writes nothing)
-      const float* zero = zeros_;
-      for (uint32_t k = g.firstTap; k < g.firstTap + g.numTaps; ++k) segTaps_[k]->write(&zero, 1, frames, 1u);
-    }
+    if (g.skip)  // BR.C: a skipped signal_tap writes nothing: its taps go on at what stands there (BR22.F; silence: 0)
+      for (uint32_t k = g.firstTap; k < g.firstTap + g.numTaps; ++k) segTaps_[k]->hold(frames);
   }
 }
 

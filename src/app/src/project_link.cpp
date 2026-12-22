@@ -541,11 +541,14 @@ Status ProjectLink::makeEngine() {
   ec.timeline.streams = pool_ != nullptr ? &pool_->streams() : nullptr;
   ec.timeline.sampleReclaimer = &sampleReclaimer_;
   ec.timeline.clipLookaheadSeconds = cfg_.clipLookaheadSeconds;
+  ec.views = tapActivity_;    // BR22.F
   ec.livePorts = livePorts_;  // T6.4: the MIDI service's rings outlive engines (a rate change makes a new one)
   ec.mts = mtsOut_;           // VP.11: so does the MTS-ESP output the master pushes
   auto eng = engine::Engine::create(ec);
   if (!eng.ok()) return eng.error();
+  tapActivity_->setHook(nullptr, nullptr);  // BR22.F: not into the engine that goes
   engine_ = std::move(eng.value());
+  tapActivity_->setHook([](void* e) { static_cast<engine::Engine*>(e)->wake(); }, engine_.get());
   engine_->setWakeListener(&ProjectLink::onEngineWake, this);  // KB.3: the signal displays re-arm on any activity
   engine::ProjectCompileOptions co;
   co.sampleRate = cfg_.sampleRate;
@@ -696,6 +699,7 @@ Status ProjectLink::setEngine(double rate, uint32_t blockFrames) {
 }
 
 ProjectLink::~ProjectLink() {
+  tapActivity_->setHook(nullptr, nullptr);  // BR22.F (a display may hold a tap past the link)
   detach();
   freeze_.reset();  // FZ.2: renders cancelled, its thread joined (it posts to the UI thread only)
   {
@@ -2224,7 +2228,7 @@ void ProjectLink::syncMetaSlots(const std::vector<doc::LoweredProject::MetaResou
       m.kind = r.request.kind;
       if (m.kind == meta::ResourceKind::FrameTable) {
         metaFresh_.push_back(r.slot);  // TMM.8-fix: its table is built before the image that reads it is published
-        m.table = std::make_shared<dsp::FrameTableSlot>(metaDefaultTable(), metaTapConfig());
+        m.table = std::make_shared<dsp::FrameTableSlot>(metaDefaultTable(), metaTapConfig(), tapActivity_);
         m.tap = m.table->sharedTap();
       } else if (m.kind == meta::ResourceKind::Sample) {  // SM.2: silent until refreshMetaSamples publishes
         m.sample = std::make_shared<dsp::SampleSlot>();
@@ -2233,10 +2237,10 @@ void ProjectLink::syncMetaSlots(const std::vector<doc::LoweredProject::MetaResou
       } else if (m.kind == meta::ResourceKind::SignalTap) {  // TX.spectrum: written per engine block
         m.ring = std::make_shared<TapRing>(tapChannels, kAnalysisTapFrames,
                                            // PX.8: the largest engine block (setBlockFrames keeps the slots)
-                                           std::max<uint32_t>(cfg_.blockFrames, engine::kEngineMaxBlockFrames));
+                                           std::max<uint32_t>(cfg_.blockFrames, engine::kEngineMaxBlockFrames), tapActivity_);
         tapsFresh_ = true;
       } else {
-        m.tap = std::make_shared<VoiceTap>(metaTapConfig());
+        m.tap = std::make_shared<VoiceTap>(metaTapConfig(), tapActivity_);
       }
       m.live = true;
     }

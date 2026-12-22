@@ -4787,3 +4787,14 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - Automation menu: a module's inner modules are in its own entry ("Basic Synth", then "Phase Accumulator: Frequency").
 - Check: the hand and the ring round a dot under the pointer; the control bar at your usual width; the length of a synth's
   automation submenu. Not checked in the live app.
+
+## 2026-12-22 · BR22.F 👁 Displays that keep moving (tickets 2026-12-21_21-30-26, _21-33-32, _21-41-29, _22-33-16, _22-19-18)
+- Spectrum (EQ, Auto Filter, Spectrum panel): a new picture every display frame, also while a filter sweeps.
+- Math z-plane: cabled coefficients keep their value while stopped, before the first play and after loading; turn a knob
+  while stopped and the poles move.
+- Stereo Imager: its displays show the sound after Mix; at Mix 0 % the dry signal.
+- A Phase Accumulator cabled to nothing audible turns while you can see it, also stopped. Off screen it costs nothing; on
+  screen a moving display keeps the engine running while stopped. A still picture lets it sleep after 10 s.
+- Knobs of a plugin editor in the circuit: the editor gets one mouse move per frame, the latest.
+- Check: a filter sweep on the EQ; an ST4b knob dragged fast. None of it was
+  checked by eye, and ST4b itself was not tried (test plugins only).

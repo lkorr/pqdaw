@@ -112,6 +112,7 @@ void SpectrumPlot::setFeed(SpectrumFeed* f, std::function<void()> requestFrame) 
   seq_ = 0;
   target_ = {};
   shown_ = {};
+  head_.reset();
 }
 
 uint32_t SpectrumPlot::wants() const noexcept {
@@ -143,6 +144,7 @@ void SpectrumPlot::acquire() {
   if (requestFrame_) feed_->addWaker(this, requestFrame_);
   acquired_ = true;
   last_ = 0.0;
+  head_.reset();
 }
 
 void SpectrumPlot::release() {
@@ -179,12 +181,14 @@ bool SpectrumPlot::frame(double now, bool shown) {
   }
   if (!acquired_) acquire();
   bool settled = false;
-  const uint64_t s = feed_->snapshot(seq_, target_, settled);
+  const uint64_t s = feed_->play(head_, now, seq_, target_, settled);  // BR22.F: between the hops, on this clock
   const bool fresh = s != seq_;
   seq_ = s;
   const double dt = std::clamp(last_ > 0.0 ? now - last_ : 0.0, 0.0, 0.1);
   last_ = now;
-  const float a = style_.easeSeconds > 1e-4f ? static_cast<float>(1.0 - std::exp(-dt / static_cast<double>(style_.easeSeconds))) : 1.0f;
+  // BR22.F: the playhead's distance is part of the smoothing asked for: the display is no later than it was without it.
+  const double tau = std::max(0.0, static_cast<double>(style_.easeSeconds) - head_.delay());
+  const float a = tau > 1e-4 ? static_cast<float>(1.0 - std::exp(-dt / tau)) : 1.0f;
   // BR.U: `moved` — how far what is DRAWN is from what was drawn at the last change reported; `step` — how far this
   // call moved it. A level is drawn between the plot's floor and ceiling only (under the floor a steady tone's skirts
   // and a silence's fall go on moving by dBs, unseen).

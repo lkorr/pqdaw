@@ -1205,6 +1205,8 @@ private:
   std::unique_ptr<doc::DeviceLibrary> devices_;
   std::vector<doc::DeviceId> missingReported_;   // UI thread: devices the status line named as missing
   // T6.4: live input (declared before engine_: every engine the link makes consumes these rings).
+  // BR22.F (pq/core/tap_activity.h): shared by every tap made here and the engine: a display on screen keeps its signal.
+  std::shared_ptr<TapActivity> tapActivity_ = std::make_shared<TapActivity>();
   std::shared_ptr<engine::LivePorts> livePorts_ = std::make_shared<engine::LivePorts>();
   // VP.11: MTS-ESP (declared before engine_: every engine writes the output).
   std::shared_ptr<engine::MtsOutput> mtsOut_ = std::make_shared<engine::MtsOutput>();

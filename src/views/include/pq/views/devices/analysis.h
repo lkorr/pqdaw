@@ -186,6 +186,26 @@ struct SpectrumSnapshot {
   std::vector<float> average;          // the output's long-term average (dB; empty: not computed)
   std::vector<float> in;               // the input's (empty: not computed)
   std::vector<float> response, confidence;  // |H| dB and 0 … 1 (empty: not computed)
+  double playedTo = -1.0;              // BR22.F: the stream time (s) play() filled it for
+};
+
+// BR22.F: the moment of the analysed stream a display shows. Spectra arrive in bursts (a hop is 10.7 ms, an audio
+// buffer brings none, one or several, the worker looks every 1/60 s), so "the newest one" repeats on some frames and
+// jumps two or three hops on others. The playhead runs on the display's own clock instead, a little behind the newest
+// hop (half the burst seen lately + kMargin: enough that the next hop is there when it is needed), pulled gently toward
+// that distance; SpectrumFeed::play interpolates between the two hops around it.
+class SpectrumPlayhead {
+public:
+  // `now` s; `newest`: the stream time (s) of the newest hop. Returns the stream time to show (≤ newest, never back).
+  double advance(double now, double newest) noexcept;
+  double delay() const noexcept;                 // s behind the newest hop it aims at
+  void reset() noexcept { *this = {}; }
+  static constexpr double kMargin = 0.008, kMaxBurst = 0.060, kSnap = 0.100;
+
+private:
+  bool started_ = false, holding_ = false;
+  double pos_ = 0.0, newest_ = 0.0, burst_ = 0.0;
+  double now_ = 0.0, moved_ = 0.0, heldAt_ = 0.0;  // the last call, the last call that saw a new hop, when a hold began
 };
 
 class SpectrumFeed {
@@ -218,7 +238,13 @@ public:
   uint32_t consumers() const noexcept { return consumers_.load(std::memory_order_relaxed); }
   // The source plays (true) or has stopped (false: decay to the floor, then block). Any thread.
   void setSourceLive(bool live);
-  bool live() const noexcept { return live_.load(std::memory_order_relaxed); }
+  bool live() const noexcept {
+    look();
+    return live_.load(std::memory_order_relaxed);
+  }
+  // BR22.F: a display of this feed is on screen (pq/core/tap_activity.h). Every read below says so, and live(): hosts poll
+  // and paint visible faces only. A face whose consumer outlives its place on screen says nothing: the engine may sleep.
+  void look() const noexcept;
   // A watched feed keeps its reader while settled and wakes its displays when sound arrives (see the file comment).
   void setWatch(bool watch) noexcept { watch_.store(watch, std::memory_order_relaxed); }
   bool watching() const noexcept { return watch_.load(std::memory_order_relaxed); }
@@ -235,6 +261,11 @@ public:
   // levels are at the floor and nothing new arrives).
   uint64_t snapshot(uint64_t seq, std::vector<float>& levels, bool& settled) const;
   uint64_t snapshot(uint64_t seq, SpectrumSnapshot& out, bool& settled) const;
+  // BR22.F: the levels at the playhead's moment (advanced to `now`), interpolated between the two hops around it: what
+  // a display draws each frame. `out` is left alone when neither the hops nor the moment moved. Returns the sequence as
+  // snapshot does. The last kHops hops are kept (170 ms at 48 kHz).
+  static constexpr uint32_t kHops = 16;
+  uint64_t play(SpectrumPlayhead& head, double now, uint64_t seq, SpectrumSnapshot& out, bool& settled) const;
 
   // ---- TX.scope: the history (kWantScope) ----
   // MX.7a: a WIDE tap (more than 4 channels: a trace_tap's ring — the beat, then one signal per channel; pq/document/
@@ -361,6 +392,16 @@ private:
   std::condition_variable cv_;
   SpectrumSnapshot snap_;
   uint64_t seq_ = 0;
+  // BR22.F: the newest hops (mutex_; the arrays keep their storage), oldest first from hopFirst_; streamed_: samples
+  // the output analyser was given (worker), the hops' clock. Cleared when the axis or the analysis starts again.
+  struct Hop {
+    double at = 0.0;  // s of the stream
+    std::vector<float> out, peaks, average, in, response, confidence;
+  };
+  std::array<Hop, kHops> ring_;
+  uint32_t hopFirst_ = 0, hopCount_ = 0;
+  uint64_t streamed_ = 0;
+  void keepHop(uint32_t want);  // the worker, after an analysis (takes mutex_)
   bool settled_ = true;
   // TX.scope: the history (scopeMutex_; allocated by the first scope consumer).
   mutable std::mutex scopeMutex_;
@@ -371,7 +412,19 @@ private:
     return (wide() ? c == 0 : c < 2 && tap_.channels() >= 4) ? std::numeric_limits<float>::quiet_NaN() : 0.0f;
   }
   uint64_t scopeEnd_ = 0;
+  mutable std::atomic<double> lookedAt_{-1e300};  // BR22.F: look()
   uint64_t scopeQuiet_ = 0;  // frames appended since the last non-silent one (worker)
+  // BR22.F: what each channel stands at (the worker's): its newest value, and for how many frames it has held it.
+  struct Stand {
+    float value = 0.0f;
+    uint32_t frames = 0;
+  };
+  std::array<Stand, kMaxScopeChannels> stand_{};
+  bool scopeMoved(const float* const* ch, uint32_t n) const noexcept;  // a channel after the clock left its value
+  void scopeStand(const float* const* ch, uint32_t n) noexcept;
+  static constexpr uint32_t kStandFrames = 1024;  // (≈ 20 ms at one value)
+  bool stands(uint32_t c) const noexcept { return c > 0 && stand_[c].frames >= kStandFrames && stand_[c].value != 0.0f; }
+  std::vector<float> still_;  // the worker's
   // TX.spectrogram: requests (UI, under gramMutex_), the analyser (the worker's alone) and the ring (worker writes,
   // UI reads, gramMutex_). TMM.13-fix1 M4: the worker analyses WITHOUT the lock (a 4096-frame push is 13 – 15 ms, and
   // the UI takes the lock every frame): its columns go to a worker-private stage, and the lock is held only to copy

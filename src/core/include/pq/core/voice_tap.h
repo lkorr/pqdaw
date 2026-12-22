@@ -37,6 +37,7 @@
 
 #include "pq/core/aligned_buffer.h"
 #include "pq/core/cache_line.h"
+#include "pq/core/tap_activity.h"
 
 namespace pq {
 
@@ -62,8 +63,8 @@ struct VoiceTapConfig {
 
 class VoiceTap {
 public:
-  // Allocates: construct off the audio thread.
-  explicit VoiceTap(const VoiceTapConfig& config);
+  // Allocates: construct off the audio thread. BR22.F `activity`: the engine's (tap_activity.h); null: none.
+  explicit VoiceTap(const VoiceTapConfig& config, std::shared_ptr<TapActivity> activity = nullptr);
   VoiceTap(const VoiceTap&) = delete;
   VoiceTap& operator=(const VoiceTap&) = delete;
 
@@ -80,6 +81,10 @@ public:
     static_assert(sizeof(std::atomic<int32_t>) == sizeof(int32_t) && std::atomic<int32_t>::is_always_lock_free);
     return reinterpret_cast<const int32_t*>(&readers_);
   }
+
+  // BR22.F: a display of it is drawn (look), or begins to be (arrived).
+  void look() noexcept { look_.look(); }
+  void arrived() { look_.arrived(); }
 
   // ---- writer (audio thread) ----
   // The occupied lanes of voice group `group` for the coming block (the image host, before its stages). RT-safe.
@@ -120,6 +125,10 @@ private:
     std::unique_ptr<std::atomic<uint32_t>[]> laneMask;
     std::unique_ptr<Pending[]> pending;
   } w_;
+  // BR22.F: a GLOBAL signal's movement (group 0, one lane; per-voice signals move while their voices sound, which keeps
+  // the engine running by itself): the writer's.
+  TapLook look_;
+  float at_ = 0.0f;
   alignas(kHotLineSeparation) std::atomic<int32_t> readers_{0};
 };
 
@@ -140,6 +149,9 @@ public:
   VoiceTapReader(const VoiceTapReader&) = delete;
   VoiceTapReader& operator=(const VoiceTapReader&) = delete;
 
+  // BR22.F: the display this reader serves is on screen now (asked by its host at every poll and paint). The first look
+  // after a while away is an arrival: the engine runs again and the tap gets what there is now.
+  void look(double now);
   // Reads every record written since the last poll (now: a monotonic time in seconds). Returns the records read.
   uint32_t poll(double now);
 
@@ -165,6 +177,7 @@ private:
   std::vector<double> seen_;        // per group: time of the newest record (or −inf)
   std::vector<uint32_t> mask_;      // per group: the newest record's lane mask
   uint64_t received_ = 0, lost_ = 0;
+  double lookedAt_ = -1e300;
 };
 
 }  // namespace pq

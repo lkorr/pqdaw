@@ -2171,6 +2171,44 @@ TEST_CASE("BR.S editors: a slow editor call the user waits for is a success: not
 // Audit findings 10 and 13: hover moves reach the editor once per pump (the latest one; a 1000 Hz mouse sent four
 // synchronous messages into the plugin per event), in order before a press; a grip step held back by the ask rate
 // answers with the size the editor has, not the size wanted.
+// BR22.F (ticket 22-19-18): a knob dragged with a fast mouse. Every move of a drag was a synchronous call into the plugin.
+TEST_CASE("BR22.F editors: a drag's moves are sent once per pump, the latest; the release comes after the last of them") {
+  EditorApp a(PluginFormat::Clap);
+  a.host->setMode(a.dev, doc::PluginEditorMode::Node);
+  a.frames(2);
+  a.zoomTo(1.0);
+  REQUIRE(a.waitPicture(0));
+  a.d.down(a.at(50.0f, 60.0f));
+  a.frames(1);
+  pqt::drainLog(a.path);
+  const app::EditorHost::Stats s0 = a.host->stats();
+  auto mouse = [&] {
+    std::vector<PqTestLogEntry> out;
+    for (const auto& e : pqt::drainLog(a.path))
+      if (e.kind == kPqLogMouse && (e.msg == WM_MOUSEMOVE || e.msg == WM_LBUTTONUP)) out.push_back(e);
+    return out;
+  };
+  for (int frame = 0; frame < 3; ++frame) {  // 1000 Hz: 16 moves between two frames
+    for (int i = 1; i <= 16; ++i) a.d.move(a.at(50.0f, 60.0f + static_cast<float>(16 * frame + i)));
+    CHECK(mouse().empty());
+    a.host->pump();
+    const auto log = mouse();
+    REQUIRE(log.size() == 1);
+    CHECK(std::abs(log[0].y - (60 + 16 * (frame + 1))) <= 1);  // the newest place
+    CHECK((log[0].wparam & MK_LBUTTON) != 0);
+  }
+  CHECK(a.host->stats().dragMoves == s0.dragMoves + 48);
+  CHECK(a.host->stats().dragSent == s0.dragSent + 3);
+  // Released before the pump: the last move first, at its own place, then the release.
+  a.d.move(a.at(50.0f, 120.0f));
+  a.d.up(a.at(50.0f, 120.0f));
+  const auto log = mouse();
+  REQUIRE(log.size() == 2);
+  CHECK(log[0].msg == WM_MOUSEMOVE);
+  CHECK(std::abs(log[0].y - 120) <= 1);
+  CHECK(log[1].msg == WM_LBUTTONUP);
+}
+
 TEST_CASE("BR.S editors: hover moves are sent once per pump, the latest; an ask held back answers with the editor's size") {
   EditorApp a(PluginFormat::Clap);
   a.host->setMode(a.dev, doc::PluginEditorMode::Node);

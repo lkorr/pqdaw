@@ -1028,6 +1028,7 @@ public:
     // The geometry this paint needs: columns ≈ the plot's device px width (quantised, with hysteresis), texel rows ≥
     // its height (rounded up to 64; shrunk only when 128 rows too many).
     sizeFor(r.x1 - r.x0, r.y1 - r.y0);
+    if (feed_ != nullptr) feed_->look();  // BR22.F: on screen
     if (feed_ != nullptr && !acquired_) {
       acquire();
       if (!frozen_) (void)ingest();  // a display that just appeared shows what the feed holds at once

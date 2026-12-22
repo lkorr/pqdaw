@@ -1114,7 +1114,7 @@ void EditorHost::pump() {
       if (e.hwnd == nullptr) continue;
     }
     if (e.hoverDue) {
-      flushHover(e);
+      flushMove(e);
       if (e.hwnd == nullptr) continue;
     }
     // The editor's resize requests (VST3 resizeView, CLAP request_resize): its window and node follow.
@@ -1583,8 +1583,12 @@ bool EditorHost::pointer(doc::DeviceId d, const Pointer& p) {
   e.activeAt = nowSeconds();
   // BR.S (audit finding 10): a hover move (no button held) is not sent now: the latest one is sent once per pump
   // (a 1000 Hz mouse sent four synchronous messages into the plugin per event, each a window-tree walk).
-  if (p.kind == K::Move && e.dragTarget == nullptr && e.buttons == 0) {
-    ++stats_.hoverMoves;
+  // BR22.F (ticket 22-19-18): a drag's moves wait for the pump too. Each was a synchronous round trip into the plugin
+  // (the knob's own redraw included), as many per displayed frame as the mouse reports, on the UI thread; only the
+  // latest of them can be seen.
+  if (p.kind == K::Move) {
+    if (e.dragTarget == nullptr && e.buttons == 0) ++stats_.hoverMoves;
+    else ++stats_.dragMoves;
     e.hover = p;
     if (!e.hoverDue) {
       e.hoverDue = true;
@@ -1592,12 +1596,35 @@ bool EditorHost::pointer(doc::DeviceId d, const Pointer& p) {
     }
     return true;
   }
-  if (e.hoverDue) {  // (in order: the editor sees the pointer arrive before a press or the wheel there)
-    if (p.kind == K::Leave) e.hoverDue = false;
-    else flushHover(e);
+  if (e.hoverDue) {  // (in order: the editor sees the pointer arrive before a press, a release or the wheel there)
+    if (p.kind == K::Leave && e.dragTarget == nullptr && e.buttons == 0) e.hoverDue = false;
+    else flushMove(e);
     if (e.hwnd == nullptr) return true;
   }
   e.hoverRectAt = 0.0;  // (a press, the wheel, a leave: the hover target is found again)
+  if (p.kind == K::Down) {
+    lastPressed_ = d.value;
+    lastPressAt_ = nowSeconds();
+  }
+  return deliver(e, p);
+}
+
+// BR22.F: the latest move, sent: a hover's (flushHover) or, with a button held, the drag's.
+void EditorHost::flushMove(Entry& e) {
+  if (e.dragTarget == nullptr && e.buttons == 0) {
+    flushHover(e);
+    return;
+  }
+  e.hoverDue = false;
+  if (e.hwnd == nullptr || e.inst == nullptr) return;
+  ++stats_.dragSent;
+  const Pointer p = e.hover;  // (a copy: the editor may run a message loop of its own in the call)
+  (void)deliver(e, p);
+}
+
+// One pointer event into the editor's window, now (never a hover move: flushHover).
+bool EditorHost::deliver(Entry& e, const Pointer& p) {
+  using K = Pointer::Kind;
   // (the editor's world units -> its client px as it is now: its size may not be world x scale, PB.5)
   const float kx = e.world.x > 0.0f ? static_cast<float>(e.pw) / e.world.x : e.scale;
   const float ky = e.world.y > 0.0f ? static_cast<float>(e.ph) / e.world.y : e.scale;
@@ -1623,8 +1650,6 @@ bool EditorHost::pointer(doc::DeviceId d, const Pointer& p) {
       if (e.hwnd == nullptr || target == nullptr) return true;  // (it faulted in the hit test)
       e.dragTarget = target;
       e.buttons |= mkOf(p.button);
-      lastPressed_ = d.value;
-      lastPressAt_ = nowSeconds();
       if (cfg_.pressFollow) placeHost(e, true);  // the pressed point under the physical cursor (still invisible)
       UINT msg = 0;
       const bool dbl = p.clicks >= 2 && (GetClassLongPtrW(target, GCL_STYLE) & CS_DBLCLKS) != 0;
@@ -1645,7 +1670,7 @@ bool EditorHost::pointer(doc::DeviceId d, const Pointer& p) {
       if (IsWindow(target)) setCursor(target);
       return true;
     }
-    case K::Move: {  // (a drag's move, or one with a button held: hover moves went to flushHover)
+    case K::Move: {  // (a drag's move, or one with a button held, from flushMove)
       POINT q = c;
       HWND target = e.dragTarget;
       if (target == nullptr) {
