@@ -23,6 +23,7 @@
 #include "pq/ui/test_driver.h"
 #include "pq/views/fake_transport.h"
 #include "pq/views/panel/group_panel_face.h"
+#include "pq/views/arrangement/automation.h"
 #include "pq/views/view_context.h"
 #include "pq/views/project_patch/project_patch_view.h"
 #include "pq/views/shell/shell.h"
@@ -728,6 +729,15 @@ TEST_CASE("BR21.G sidechain (real dispatch): a cable dragged onto the Compressor
     if (x->name == "Sidechain" && doc::isValueDevice(*x)) on = x->id;
   }
   REQUIRE(scGroup.valid());
+  {  // BR22.H: a module's knob is named by itself and its module in the automation menus (it was "value").
+    const doc::Device* threshold = nullptr;
+    for (const doc::Device* x : doc::groupMembersDeep(doc::findTrackPtr(*ctx.doc(), t)->devices, comp))
+      if (x->name == "Threshold" && doc::isValueDevice(*x)) threshold = x;
+    REQUIRE(threshold != nullptr);
+    const doc::ParamRef ref{doc::ParamKind::DeviceParam, threshold->id.value, doc::deviceParamHash(doc::kValueParam)};
+    CHECK(paramShortName(*ctx.doc(), ref, &devLib()) == "Threshold");
+    CHECK(paramName(*ctx.doc(), ref, &devLib()) == "Compressor: Threshold");
+  }
   TestDriver d{1600, 900};
   auto s = Shell::create(d.tree(), ctx);
   REQUIRE_MESSAGE(s.ok(), (s.ok() ? "" : s.error().message));

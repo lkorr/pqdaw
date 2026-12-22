@@ -865,8 +865,24 @@ void Editor::press(const PointerEvent& e) {
       if (was) return;  // toggled off: no drag
     } else if (add) {
       if (!was) {
+        // BR22.H: Shift EXTENDS the selection to the clip (Live; as on empty lane space): the clips between, on the rows
+        // between, with it. The highlight spanned them all while only the two clicked were copied, moved or deleted.
         std::vector<doc::ClipRef> clips = sel_.clips;
         clips.insert(clips.begin(), h.ref);
+        const Selection ends = selectionOfClips(clips);
+        if (!sel_.clips.empty() && ends.time) {
+          int32_t r0 = h.row, r1 = h.row;
+          for (const doc::TrackId t : ends.tracks)
+            if (const int32_t r = rowOf(t); r >= 0) r0 = std::min(r0, r), r1 = std::max(r1, r);
+          const auto rows = geo().rows();
+          for (int32_t r = r0; r <= r1 && r < static_cast<int32_t>(rows.size()); ++r) {
+            const doc::TrackId id = rows[static_cast<size_t>(r)].id;
+            const doc::Track* t = doc::findTrackPtr(*ctx_.doc(), id);
+            if (t == nullptr) continue;
+            for (const doc::ClipSlot& c : t->clips)
+              if (c.start() >= ends.time->start && c.end() <= ends.time->end) clips.push_back({id, c.id});
+          }
+        }
         setSelection(selectionOfClips(std::move(clips)), true);
       }
     } else if (h.zone == 2) {

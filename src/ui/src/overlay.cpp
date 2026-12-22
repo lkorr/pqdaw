@@ -414,9 +414,11 @@ namespace {
 struct MenuMetrics {
   int32_t pad, item, sep, gutter, gap, right, arrow;
 };
-MenuMetrics menuMetrics(const UiScale& s, const Theme* th) {
+MenuMetrics menuMetrics(const UiScale& s, const Theme* th, const std::vector<MenuItem>& items) {
   const float item = th ? th->size.menuItem : 20.0f;
-  return {s.px(4), s.px(item), s.px(9), s.px(24), s.px(28), s.px(12), s.px(14)};
+  // BR22.H: with colour dots the gutter holds the tick and the dot, and room before the labels (they touched the dots).
+  const bool dots = std::any_of(items.begin(), items.end(), [](const MenuItem& i) { return (i.swatch >> 24) != 0; });
+  return {s.px(4), s.px(item), s.px(9), s.px(dots ? 29.0f : 24.0f), s.px(28), s.px(12), s.px(14)};
 }
 }  // namespace
 
@@ -433,14 +435,14 @@ void Menu::setMinWidthPx(int32_t w) {
 int32_t Menu::itemHeight(int32_t i) const noexcept {
   const UiScale s = tree() ? tree()->uiScale() : UiScale{};
   const PaintResources* res = tree() ? tree()->resources() : nullptr;
-  const MenuMetrics m = menuMetrics(s, res ? res->theme : nullptr);
+  const MenuMetrics m = menuMetrics(s, res ? res->theme : nullptr, items_);
   return items_[static_cast<size_t>(i)].separator ? m.sep : m.item;
 }
 
 ISize Menu::contentExtent(ISize) const {
   const UiScale s = tree() ? tree()->uiScale() : UiScale{};
   const PaintResources* res = tree() ? tree()->resources() : nullptr;
-  const MenuMetrics m = menuMetrics(s, res ? res->theme : nullptr);
+  const MenuMetrics m = menuMetrics(s, res ? res->theme : nullptr, items_);
   const bool measure = res && res->text && res->uiFonts;
   int32_t label = 0, shortcut = 0, h = 2 * m.pad;
   bool arrows = false;
@@ -461,7 +463,7 @@ ISize Menu::contentExtent(ISize) const {
 const std::vector<int32_t>& Menu::offsets() const noexcept {
   const UiScale s = tree() ? tree()->uiScale() : UiScale{};
   const PaintResources* res = tree() ? tree()->resources() : nullptr;
-  const MenuMetrics m = menuMetrics(s, res ? res->theme : nullptr);
+  const MenuMetrics m = menuMetrics(s, res ? res->theme : nullptr, items_);
   if (offsetsScale_ != s.factor || offsetsItem_ != m.item || offsets_.size() != items_.size() + 1) {
     offsetsItem_ = m.item;
     offsets_.resize(items_.size() + 1);
@@ -480,7 +482,7 @@ IRect Menu::itemRect(int32_t i) const noexcept {
   if (i < 0 || i >= static_cast<int32_t>(items_.size())) return {};
   const UiScale s = tree() ? tree()->uiScale() : UiScale{};
   const PaintResources* res = tree() ? tree()->resources() : nullptr;
-  const MenuMetrics m = menuMetrics(s, res ? res->theme : nullptr);
+  const MenuMetrics m = menuMetrics(s, res ? res->theme : nullptr, items_);
   const IRect r = rect();
   const std::vector<int32_t>& off = offsets();
   const auto k = static_cast<size_t>(i);
@@ -492,7 +494,7 @@ int32_t Menu::itemAt(Vec2 p) const noexcept {
   if (items_.empty() || !r.contains(p)) return -1;  // (scrolled-away items are outside the menu)
   const UiScale s = tree() ? tree()->uiScale() : UiScale{};
   const PaintResources* res = tree() ? tree()->resources() : nullptr;
-  const MenuMetrics m = menuMetrics(s, res ? res->theme : nullptr);
+  const MenuMetrics m = menuMetrics(s, res ? res->theme : nullptr, items_);
   const std::vector<int32_t>& off = offsets();
   const auto y = static_cast<int32_t>(std::floor(p.y)) - r.y - m.pad + scroll_;
   if (y < 0 || y >= off.back()) return -1;
@@ -504,7 +506,7 @@ int32_t Menu::itemAt(Vec2 p) const noexcept {
 int32_t Menu::maxScroll() const noexcept {
   const UiScale s = tree() ? tree()->uiScale() : UiScale{};
   const PaintResources* res = tree() ? tree()->resources() : nullptr;
-  const MenuMetrics m = menuMetrics(s, res ? res->theme : nullptr);
+  const MenuMetrics m = menuMetrics(s, res ? res->theme : nullptr, items_);
   if (rect().h <= 0) return 0;  // not placed yet (arrange reveals the highlight once it is)
   return std::max(0, offsets().back() + 2 * m.pad - rect().h);
 }
@@ -526,7 +528,7 @@ void Menu::reveal(int32_t i) {
   if (i < 0 || i >= static_cast<int32_t>(items_.size()) || maxScroll() == 0) return;
   const UiScale s = tree() ? tree()->uiScale() : UiScale{};
   const PaintResources* res = tree() ? tree()->resources() : nullptr;
-  const MenuMetrics m = menuMetrics(s, res ? res->theme : nullptr);
+  const MenuMetrics m = menuMetrics(s, res ? res->theme : nullptr, items_);
   const std::vector<int32_t>& off = offsets();
   const auto k = static_cast<size_t>(i);
   const int32_t view = rect().h - 2 * m.pad;
@@ -657,7 +659,7 @@ Menu* Menu::openSubmenu() {
   OverlayLayer* layer = OverlayLayer::of(*this);
   if (!layer) return nullptr;
   const UiScale s = tree() ? tree()->uiScale() : UiScale{};
-  const MenuMetrics m = menuMetrics(s, tree() && tree()->resources() ? tree()->resources()->theme : nullptr);
+  const MenuMetrics m = menuMetrics(s, tree() && tree()->resources() ? tree()->resources()->theme : nullptr, items_);
   auto sub = std::make_unique<Menu>(items_[static_cast<size_t>(hi_)].submenu, layer->uniqueName("submenu"));
   sub->parent_ = this;
   OverlayOptions o;
@@ -742,7 +744,7 @@ bool Menu::onPointer(const PointerEvent& e) {
     case PointerType::Wheel: {  // SW.6: a menu taller than the window scrolls (three items a notch)
       if (maxScroll() == 0) return true;
       const UiScale s = tree() ? tree()->uiScale() : UiScale{};
-      const MenuMetrics m = menuMetrics(s, tree() && tree()->resources() ? tree()->resources()->theme : nullptr);
+      const MenuMetrics m = menuMetrics(s, tree() && tree()->resources() ? tree()->resources()->theme : nullptr, items_);
       setScroll(scroll_ - static_cast<int32_t>(std::lround(e.wheel.y * 3.0f * static_cast<float>(m.item))));
       return true;
     }
@@ -817,7 +819,7 @@ void Menu::paint(PaintContext& ctx) {
   if (!th) return;
   const IRect r = rect();
   popupFrame(ctx, r, *th, th->menu.fill, th->menu.border);
-  const MenuMetrics m = menuMetrics(ctx.scale, th);
+  const MenuMetrics m = menuMetrics(ctx.scale, th, items_);
   const ThemeFonts* f = ctx.res.uiFonts;
   const bool scrolls = maxScroll() > 0;
   const IRect inner{r.x, r.y + m.pad, r.w, std::max(0, r.h - 2 * m.pad)};
@@ -850,7 +852,7 @@ void Menu::paint(PaintContext& ctx) {
     }
     if ((it.swatch >> 24) != 0) {  // right of the tick, inside the gutter
       const float dot = ctx.scale.exact(3.5f);
-      ctx.dl.addCircleFilled({static_cast<float>(ir.x + m.gutter) - ctx.scale.exact(4.5f), static_cast<float>(ir.y) + 0.5f * static_cast<float>(ir.h)},
+      ctx.dl.addCircleFilled({static_cast<float>(ir.x + m.gutter) - ctx.scale.exact(8.5f), static_cast<float>(ir.y) + 0.5f * static_cast<float>(ir.h)},
                              dot, ok ? it.swatch : th->text.disabled);
     }
     if (f) {

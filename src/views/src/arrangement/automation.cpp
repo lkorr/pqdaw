@@ -145,6 +145,21 @@ std::string deviceKindName(const doc::Project& p, const doc::ParamRef& r, const 
     case doc::ParamKind::DeviceParam: {
       DevParam d;
       const bool known = deviceParam(p, r, lib, d);
+      // BR22.H: a module's knob is a value block of its group: its own name and its module's ("Auto Filter: Frequency"),
+      // not the block's one param ("value", "Frequency: value").
+      if (known && doc::isValueDevice(*d.device) && d.info.name == doc::kValueParam) {
+        const std::string title = deviceTitle(*d.device, lib);
+        if (!full) return title;
+        const doc::Device* up = nullptr;  // the nearest module it is in, else the nearest group
+        for (const doc::Device* g = doc::findDevice(p, d.device->group).device; g != nullptr; g = doc::findDevice(p, g->group).device) {
+          if (up == nullptr) up = g;
+          if (!g->module.empty()) {
+            up = g;
+            break;
+          }
+        }
+        return up != nullptr ? deviceTitle(*up, lib) + ": " + title : title;
+      }
       const std::string label = known ? d.info.label : std::string("Parameter");
       return full && d.device != nullptr ? deviceTitle(*d.device, lib) + ": " + label : label;
     }

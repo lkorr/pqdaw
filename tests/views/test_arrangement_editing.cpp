@@ -153,6 +153,18 @@ TEST_CASE("arrangement editing: click selects and shows the clip; Shift adds, Ct
   f.d.click(f.title(bassB, kBar / 2));
   CHECK(f.arr->selection().clips.size() == 1);
   CHECK(f.selected(bassB));
+  // BR22.H: Shift extends over the clips between (the highlight did, while a copy took only the two clicked).
+  CHECK(f.d.press("ctrl+d") != KeyResult::Unhandled);
+  f.d.step();
+  const doc::ClipRef bassC = f.clip("Bass", 2);
+  f.d.click(f.title(bassA, kBar));
+  f.d.click(f.title(bassC, kBar), mod::kShift);
+  CHECK(f.selected(bassA));
+  CHECK(f.selected(bassB));
+  CHECK(f.selected(bassC));
+  CHECK(*f.arr->timeSelection() == TickRange{0, 12 * kBar});
+  REQUIRE(f.ctx.undo());
+  f.d.step();
 
   // Empty lane space: the insert marker (snapped: the adaptive 1/4 grid at the default zoom) on that track.
   f.d.click(f.lane("Strings", kBar + 300));
