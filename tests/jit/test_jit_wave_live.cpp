@@ -181,7 +181,7 @@ TEST_CASE("wavetable_live / wavetable_shape in oversample regions: interpreter =
 // the interpreter calls the kernel: bit-identical, Mirror with corrections and Bend without, through a table swap and
 // its crossfade (the step's fallback to the kernel), at odd block sizes; nothing allocates.
 TEST_CASE("wavetable_live in a per-sample feedback loop: the JIT's per-frame pair == the interpreter's kernel (CP.4)") {
-  for (const char* modes : {"1, 1", "0, 0", "2, 1", "0, 1"}) {
+  for (const char* modes : {"1, 1", "0, 0", "2, 1", "0, 1"}) {  // the warp mode, the corrections (after the table)
     CAPTURE(std::string(modes));
     const std::string text = std::string(R"(
 patch L {
@@ -189,7 +189,7 @@ patch L {
   param pos = 0.3 [0..1]
   out y : audio
   oversample(4, phase: ph) {
-    w = wavetable_live(ph, pos, 0.25, 0, 0, z1(w) * 0.6, 0, 0, )") + modes + R"(, 1)
+    w = wavetable_live(ph, pos, 0.25, 0, 0, z1(w) * 0.6, 0, 0, 1, )") + modes + R"()
     y = w
   }
 }
@@ -272,7 +272,7 @@ patch VL {
   out y : audio voice
   ph = phasor(voice.hz)
   oversample(4, phase: ph) {
-    w = wavetable_live(ph, pos, 0.2 + z1(w) * 0.3, z1(w) * 0.2 + 0.2, 0.1, z1(w) * 0.6, dr, bi, )" + modes + R"()
+    w = wavetable_live(ph, pos, 0.2 + z1(w) * 0.3, z1(w) * 0.2 + 0.2, 0.1, z1(w) * 0.6, dr, bi, 1, )" + modes + R"()
     y = w * gate_to_real(voice.gate)
   }
 }
@@ -363,7 +363,7 @@ patch VP {
   out y : audio voice
   ph = phasor(voice.hz)
   oversample(4, phase: ph) {
-    w = wavetable_live(ph, pos, 0.2 + z1(w) * 0.3, z1(w) * 0.2 + 0.2, 0.1, z1(w) * 0.6, max(voice.velocity - 0.6, 0) * 2, bi, )") + modes + R"()
+    w = wavetable_live(ph, pos, 0.2 + z1(w) * 0.3, z1(w) * 0.2 + 0.2, 0.1, z1(w) * 0.6, max(voice.velocity - 0.6, 0) * 2, bi, 1, )") + modes + R"()
     y = w * gate_to_real(voice.gate)
   }
 }
