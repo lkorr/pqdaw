@@ -454,13 +454,22 @@ std::vector<ParamChoice> paramChoices(const doc::Project& p, const doc::Track& t
     }
   // T4.18: the track's devices.
   // BR22.H: one group per module: its knobs are value blocks inside it, by their own names. An unnamed number inside a
-  // module (a constant of its circuit) is offered only once it has a lane.
+  // module (a constant of its circuit) is offered only once it has a lane. BR22.L: a module inside a module (a synth's
+  // filter, its envelopes) is part of the outer one's circuit: its knobs are in that one's entry, named after it.
   std::unordered_map<uint32_t, const doc::Device*> byId;
   if (lib != nullptr) doc::forEachDeviceIn(t.devices, [&](const doc::Device& d) { byId.emplace(d.id.value, &d); });
-  auto moduleAround = [&](const doc::Device& d) -> const doc::Device* {
+  struct Around {
+    const doc::Device *outer = nullptr, *inner = nullptr;  // the modules round a block: the outermost, the nearest
+  };
+  auto modulesAround = [&](const doc::Device& d) {
+    Around a;
+    if (!d.module.empty()) a.inner = a.outer = &d;
     for (auto it = byId.find(d.group.value); it != byId.end(); it = byId.find(it->second->group.value))
-      if (!it->second->module.empty()) return it->second;
-    return nullptr;
+      if (!it->second->module.empty()) {
+        if (a.inner == nullptr) a.inner = it->second;
+        a.outer = it->second;
+      }
+    return a;
   };
   std::vector<doc::DeviceId> mine;
   doc::forEachDeviceIn(t.devices, [&](const doc::Device& d) {
@@ -469,14 +478,15 @@ std::vector<ParamChoice> paramChoices(const doc::Project& p, const doc::Track& t
     if (lib == nullptr) return;
     const graph::Patch* patch = lib->patchOf(d);
     if (patch == nullptr) return;
-    const doc::Device* mod = moduleAround(d);
+    const auto [mod, inner] = modulesAround(d);
+    const std::string in = inner != mod && inner != nullptr ? deviceTitle(*inner, lib) + ": " : std::string();
     const doc::Device& head = mod != nullptr ? *mod : d;
     const std::string group = mod != nullptr ? deviceTitle(*mod, lib) : title;
     const bool value = doc::isValueDevice(d);
     for (const devices::ParamInfo& pi : devices::signatureOf(*patch).params) {
       if (pi.hidden) continue;
       const bool own = value && pi.name == doc::kValueParam;
-      add(doc::ParamRef::device(d.id, pi.name), group, own ? title : mod != nullptr ? title + ": " + pi.label : pi.label);
+      add(doc::ParamRef::device(d.id, pi.name), group, own ? in + title : mod == nullptr || inner == &d ? in + pi.label : in + title + ": " + pi.label);
       out.back().head = head.id;
       if (own && mod != nullptr && d.name.empty() && !out.back().automated) out.pop_back();
     }

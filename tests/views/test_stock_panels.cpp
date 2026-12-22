@@ -7,6 +7,7 @@
 #include <cmath>
 #include <memory>
 #include <string>
+#include <unordered_map>
 
 #include "../ui/golden_check.h"
 #include "pq/document/devices.h"
@@ -703,6 +704,44 @@ TEST_CASE("BR22.H jacks: under a folded section a jack's pin moves up with its e
   }
   CHECK(jacks > 10);
   CHECK(moved >= 1);
+}
+
+TEST_CASE("BR22.L automation menu: the knobs of a module inside a module are in the outer one's entry, named after the inner one") {
+  int32_t nested = 0;
+  for (const doc::ModuleInfo& m : doc::moduleInfos()) {
+    CAPTURE(m.key);
+    if (m.key.find("drum") != std::string_view::npos) continue;
+    FakeTransport port;
+    ViewContext ctx{port};
+    ctx.setDeviceLibrary(&devLib());
+    doc::DocumentStore& st = ctx.store();
+    const auto t = doc::ops::createTrack(*st.current(), st.ids(), doc::TrackKind::Midi, {}, "T");
+    REQUIRE(t.ok());
+    REQUIRE(st.dispatch(t->command).ok());
+    const auto added = doc::ops::addDevice(*st.current(), st.ids(), t->tracks.at(0), std::string(doc::kModuleItemPrefix) + std::string(m.key),
+                                           m.instrument ? doc::DeviceKind::Instrument : doc::DeviceKind::AudioEffect, doc::kAppend);
+    if (!added.ok()) continue;
+    REQUIRE(st.dispatch(added->command).ok());
+    const doc::Track& track = *doc::findTrackPtr(*ctx.doc(), t->tracks.at(0));
+    std::unordered_map<uint32_t, const doc::Device*> byId;
+    doc::forEachDeviceIn(track.devices, [&](const doc::Device& d) { byId.emplace(d.id.value, &d); });
+    const auto up = [&](const doc::Device& d) -> const doc::Device* {
+      const auto it = byId.find(d.group.value);
+      return it != byId.end() ? it->second : nullptr;
+    };
+    for (const ParamChoice& c : paramChoices(*ctx.doc(), track, &devLib())) {
+      if (c.param.kind != doc::ParamKind::DeviceParam) continue;
+      const doc::Device* head = byId.at(c.head.value);
+      for (const doc::Device* g = up(*head); g != nullptr; g = up(*g)) CHECK_MESSAGE(g->module.empty(), m.key << ": " << c.group << " / " << c.label);
+      const doc::Device* inner = byId.at(c.param.owner);
+      while (inner != nullptr && inner->module.empty()) inner = up(*inner);
+      if (inner == nullptr || inner == head) continue;
+      ++nested;
+      CHECK_MESSAGE(c.label.find(": ") != std::string::npos, m.key << ": " << c.group << " / " << c.label);
+      if (nested <= 12) MESSAGE(c.group << " / " << c.label);
+    }
+  }
+  CHECK(nested > 0);
 }
 
 // BR21.G (ticket 2026-12-21_08-20-42): one track — instrument → Utility → Compressor. In the circuit, the Compressor's
