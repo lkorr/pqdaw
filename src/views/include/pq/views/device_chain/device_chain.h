@@ -322,7 +322,8 @@ private:
   ViewContext::Subscription sub_, observer_;
   doc::TrackId track_;
   std::vector<doc::DeviceId> selection_;
-  std::vector<doc::DevicePtr> clipboard_;
+  // AQ.7: the blocks the selected frames stand for (a rack's frame: its chains, macros and selector), in display order.
+  std::vector<doc::DeviceId> selectedBlocks() const;
   ui::Widget* addSlot_ = nullptr;
 };
 

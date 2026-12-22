@@ -555,8 +555,11 @@ public:
   const doc::DeviceLibrary* deviceLibrary() const noexcept { return devices_; }
   // GU.2: the blocks Ctrl+C copied in a circuit (doc::BlockSet: blocks with the wires among them, the ids they had;
   // Ctrl+V pastes a fresh copy). One per session, shared by every project patch view (the main one, group panels).
-  void setBlockClipboard(doc::BlockSet blocks) { blockClipboard_ = std::move(blocks); }
-  const doc::BlockSet& blockClipboard() const noexcept { return blockClipboard_; }
+  // AQ.7: one clipboard for the circuit and the Device view: the blocks, and which of them stand in series
+  // (deviceClipboard: what the Device view pastes on a path).
+  void setBlockClipboard(doc::DeviceSet blocks) { blockClipboard_ = std::move(blocks); }
+  const doc::BlockSet& blockClipboard() const noexcept { return blockClipboard_.blocks; }
+  const doc::DeviceSet& deviceClipboard() const noexcept { return blockClipboard_; }
   // KB.help2: the piano roll's help window, per session (RollHelpView).
   RollHelpView& rollHelpView() noexcept { return rollHelp_; }
   const RollHelpView& rollHelpView() const noexcept { return rollHelp_; }
@@ -1292,7 +1295,7 @@ private:
   ExportPort* exportPort_ = nullptr;  // EX.2
   RenderEditPort* renderEdits_ = nullptr;  // FZ.4
   const doc::DeviceLibrary* devices_ = nullptr;
-  doc::BlockSet blockClipboard_;  // GU.2
+  doc::DeviceSet blockClipboard_;  // GU.2, AQ.7
   RollHelpView rollHelp_;         // KB.help2
   ClipEditorOpener clipEditorOpener_;    // PR.1
   doc::ClipRef floatingClip_{};          // PR.1

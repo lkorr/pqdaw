@@ -52,7 +52,13 @@ bool DeviceChainView::Impl::run(const doc::ops::EditResult& e, bool selectResult
     view.ctx_.setStatus(s.error().message);
     return false;
   }
-  if (selectResult && !e->devices.empty()) view.select(e->devices);
+  if (selectResult && !e->devices.empty()) {
+    // (AQ.7: what has a frame — not the macros of a pasted rack.)
+    std::vector<doc::DeviceId> shownOnes;
+    for (const doc::DeviceId d : e->devices)
+      if (frameOf(d) != nullptr) shownOnes.push_back(d);
+    view.select(shownOnes.empty() ? e->devices : shownOnes);
+  }
   return true;
 }
 
@@ -928,10 +934,10 @@ bool FrameBase::onPointer(const ui::PointerEvent& e) {
       // T5.11: the user library.
       items.push_back(ui::MenuItem::sep());
       items.push_back(ui::MenuItem::item("Save Preset", [v, id] { v->savePreset(id, false); }));
-      if (loc.device != nullptr && !isRack()) {
+      if (hasDefaultPreset(ctx_, id))
         items.push_back(ui::MenuItem::item("Save as Default Preset", [v, id] { v->savePreset(id, true); }));
-      }
-      items.push_back(ui::MenuItem::item("Hot-Swap Presets\xE2\x80\xA6", [v, id] { v->hotSwap(id); }));
+      if (!isRack() && !presetItemOf(ctx_, id).empty())  // (AQ.7: a rack or a user's own group has none to swap in)
+        items.push_back(ui::MenuItem::item("Hot-Swap Presets\xE2\x80\xA6", [v, id] { v->hotSwap(id); }));
       items.push_back(ui::MenuItem::sep());
       // AP.7: a note device (the Arpeggiator): its notes into the track's clips, the device off (one undo step).
       if (loc.device != nullptr && loc.track != nullptr && doc::isNoteDevice(*loc.device) && loc.device->active) {
@@ -1496,8 +1502,12 @@ bool DeviceChainView::hotSwap(doc::DeviceId device) {
   HotSwapTarget t;
   t.kind = HotSwapTarget::Kind::Device;
   t.device = device;
-  t.patch = d->patch;
-  t.label = deviceDisplayName(ctx_, *d);
+  t.patch = presetItemOf(ctx_, device);
+  if (t.patch.empty() || t.patch == doc::kAudioEffectRack || t.patch == doc::kInstrumentRack) {
+    ctx_.setStatus("Hot-Swap: a group of your own and a rack have no presets to swap in place");
+    return false;
+  }
+  t.label = doc::isGroupDevice(*d) ? deviceDisplayName(ctx_, t.patch) : deviceDisplayName(ctx_, *d);
   if (!ctx_.library().requestHotSwap(t)) {
     ctx_.setStatus("Hot-Swap needs the browser");
     return false;
@@ -1573,10 +1583,18 @@ bool DeviceChainView::deleteSelected() {
     else
       plain.push_back(id);
   }
-  if (!chains.empty() && plain.empty()) {
-    if (!impl_->run(doc::ops::deleteChains(*ctx_.doc(), ctx_.store().ids(), chains))) return false;
-  } else if (!impl_->run(doc::ops::dissolveDevices(*ctx_.doc(), ctx_.store().ids(), ctx_.deviceLibrary(), plain))) {
-    return false;
+  {
+    // (AQ.7: a rack and a device together are one step too; only the device went.)
+    doc::DocumentStore& store = ctx_.store();
+    const bool own = !chains.empty() && !plain.empty() && !store.inGesture() && store.beginGesture("Delete Devices").ok();
+    bool gone = chains.empty() || impl_->run(doc::ops::deleteChains(*ctx_.doc(), store.ids(), chains));
+    if (gone && !plain.empty())
+      gone = impl_->run(doc::ops::dissolveDevices(*ctx_.doc(), store.ids(), ctx_.deviceLibrary(), plain));
+    if (own) {
+      if (gone) (void)store.commitGesture();
+      else (void)store.cancelGesture();
+    }
+    if (!gone) return false;
   }
   selection_.clear();
   if (const doc::DeviceId keep = next.valid() ? next : prev; keep.valid() && impl_->frameOf(keep) != nullptr) {
@@ -1586,46 +1604,53 @@ bool DeviceChainView::deleteSelected() {
   return true;
 }
 
-bool DeviceChainView::copySelected() {
-  if (selection_.empty()) return false;
-  clipboard_.clear();
-  // In display order (whatever order they were selected in).
+std::vector<doc::DeviceId> DeviceChainView::selectedBlocks() const {
+  std::vector<doc::DeviceId> out;
   for (const doc::DeviceId id : shownOrder()) {
     if (std::find(selection_.begin(), selection_.end(), id) == selection_.end()) continue;
-    const doc::DeviceLoc loc = ctx_.findDevice(id);
-    if (loc.device != nullptr) clipboard_.push_back(loc.list()[loc.index]);
+    const FrameBase* f = impl_->frameOf(id);
+    if (const std::optional<doc::RackInfo> rk = f != nullptr && f->isRack() ? doc::rackOf(*ctx_.doc(), id) : std::nullopt) {
+      const std::vector<doc::DeviceId> all = doc::ops::rackBlocks(*rk);
+      out.insert(out.end(), all.begin(), all.end());
+    } else {
+      out.push_back(id);
+    }
   }
-  return !clipboard_.empty();
+  return out;
+}
+
+bool DeviceChainView::copySelected() {
+  const std::vector<doc::DeviceId> blocks = selectedBlocks();
+  if (blocks.empty()) return false;
+  Result<doc::DeviceSet> set = doc::ops::copyDevices(*ctx_.doc(), blocks);
+  if (!set) {
+    ctx_.setStatus(set.error().message);
+    return false;
+  }
+  ctx_.setBlockClipboard(std::move(*set));
+  return true;
 }
 
 bool DeviceChainView::cutSelected() { return copySelected() && deleteSelected(); }
 
 bool DeviceChainView::paste() {
   const doc::Track* t = impl_->track();
-  if (t == nullptr || clipboard_.empty()) return false;
-  // Into the list of the last selected device (a rack chain or the track's), right after it; else at the track's end.
-  if (!selection_.empty()) {
+  if (t == nullptr || ctx_.deviceClipboard().empty()) return false;
+  // Into the series of the last selected device (its rack chain, else the main path), right after it; else at the path's end.
+  uint32_t index = slotAfterSelection(doc::kAppend);
+  doc::DeviceId chain;
+  if (!selection_.empty())
     if (const ChainPlace at = chainPlaceOf(*ctx_.doc(), selection_.back()); at.inChain()) {
-      // GU.9: pasted onto the track off the path, then each into the chain after the selection (one step each).
-      bool any = false;
-      uint32_t index = static_cast<uint32_t>(at.index + 1);
-      for (const doc::DevicePtr& d : clipboard_) {
-        const doc::ops::EditResult pasted = doc::ops::pasteDevices(*ctx_.doc(), ctx_.store().ids(), track_,
-                                                                   std::span<const doc::DevicePtr>(&d, 1), doc::ops::kOffPath);
-        if (!pasted || pasted->devices.empty() || !impl_->run(pasted)) continue;
-        any = impl_->run(doc::ops::moveIntoChain(*ctx_.doc(), ctx_.store().ids(), pasted->devices.front(), index++, at.chain)) || any;
-      }
-      return any;
+      chain = at.chain;
+      index = static_cast<uint32_t>(at.index + 1);
     }
-  }
-  uint32_t index = doc::kAppend;
-  index = slotAfterSelection(index);  // TX.all-free: on the main path
-  return impl_->run(doc::ops::pasteDevices(*ctx_.doc(), ctx_.store().ids(), track_, clipboard_, index));
+  return impl_->run(doc::ops::pasteDevices(*ctx_.doc(), ctx_.store().ids(), track_, ctx_.deviceClipboard(), index, chain));
 }
 
 bool DeviceChainView::duplicateSelected() {
-  if (selection_.empty()) return false;
-  return impl_->run(doc::ops::duplicateDevices(*ctx_.doc(), ctx_.store().ids(), selection_));
+  const std::vector<doc::DeviceId> blocks = selectedBlocks();
+  if (blocks.empty()) return false;
+  return impl_->run(doc::ops::duplicateDevices(*ctx_.doc(), ctx_.store().ids(), blocks));
 }
 
 bool DeviceChainView::toggleSelectedActive() {
@@ -1801,7 +1826,7 @@ bool DeviceChainView::onPointer(const ui::PointerEvent& e) {
     std::vector<ui::MenuItem> items = deviceMenu();
     items.push_back(ui::MenuItem::sep());
     ui::MenuItem p = ui::MenuItem::item("Paste", [this] { paste(); }, "Ctrl+V");
-    p.enabled = !clipboard_.empty();
+    p.enabled = !ctx_.deviceClipboard().empty();
     items.push_back(std::move(p));
     ui::openContextMenu(*this, e.pos, std::move(items));
   }

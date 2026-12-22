@@ -2050,8 +2050,8 @@ bool ProjectPatchView::addFreeDevice(doc::TrackId track, const std::string& patc
     if (m->instrument && !m->noteDevice.empty())  // DR.4: a preset with a note device goes on the path whole
       return addDevice(track, patch, doc::kAppend);
     if (m->instrument)  // GU.8: an instrument module takes the notes of a MIDI track with an empty path
-      return apply(doc::ops::pasteBlocksAtNotes(p, ctx_.store().ids(), track, doc::moduleBlocks(m->kind)), "Add Module");
-    return apply(doc::ops::pasteBlocks(p, ctx_.store().ids(), track, doc::moduleBlocks(m->kind)), "Add Module");
+      return apply(doc::ops::pasteBlocksAtNotes(p, ctx_.store().ids(), track, newModuleBlocks(ctx_, *m)), "Add Module");
+    return apply(doc::ops::pasteBlocks(p, ctx_.store().ids(), track, newModuleBlocks(ctx_, *m)), "Add Module");
   }
   const doc::DeviceKind kind = patch == doc::kInstrumentRack ? doc::DeviceKind::Instrument : doc::DeviceKind::AudioEffect;
   return apply(doc::ops::addDevice(p, ctx_.store().ids(), track, patch, kind, doc::ops::kOffPath), "Add Device");
@@ -2254,9 +2254,17 @@ bool ProjectPatchView::moveToTrack(doc::DeviceId device, doc::TrackId toTrack, g
   }
   doc::ops::EditResult move = doc::ops::moveDevice(**mid, device, toTrack, doc::kAppend);
   if (!move) return apply(move, "Move Device");
-  if (!dispatch(doc::Batch{"Move Device", {off->command, move->command}}, "Move Device")) return false;
-  placeAt(device, at);
-  return true;
+  sync();
+  const std::vector<Place> before = places();
+  settleHeld_ = true;  // (AQ.7: placed, then the overlap rule: regroupAt)
+  const bool moved = dispatch(doc::Batch{"Move Device", {off->command, move->command}}, "Move Device");
+  if (moved) {
+    (void)keepPlaces(before);  // the blocks that were there stay where they are (as beside a spawned one)
+    placeAt(device, at);
+  }
+  settleHeld_ = false;
+  if (moved) (void)settleOverlaps();
+  return moved;
 }
 
 bool ProjectPatchView::moveToTrack(std::span<const doc::DeviceId> devices, doc::TrackId toTrack, std::span<const graph::Point2> at) {
@@ -2294,13 +2302,16 @@ bool ProjectPatchView::moveToTrack(std::span<const doc::DeviceId> devices, doc::
     snap = *next;
     steps.push_back(move->command);
   }
-  if (!dispatch(doc::Batch{"Move Devices", std::move(steps)}, "Move Devices")) return false;
-  settleHeld_ = true;  // all placed, then the overlap rule once
-  for (size_t i = 0; i < devices.size() && i < at.size(); ++i)
+  sync();
+  const std::vector<Place> before = places();
+  settleHeld_ = true;  // all placed, then the overlap rule once (AQ.7: the edit's own re-layout held too)
+  const bool moved = dispatch(doc::Batch{"Move Devices", std::move(steps)}, "Move Devices");
+  if (moved) (void)keepPlaces(before);
+  for (size_t i = 0; moved && i < devices.size() && i < at.size(); ++i)
     if (std::find(moving.begin(), moving.end(), devices[i]) != moving.end()) placeAt(devices[i], at[i]);
   settleHeld_ = false;
-  (void)settleOverlaps();
-  return true;
+  if (moved) (void)settleOverlaps();
+  return moved;
 }
 
 bool ProjectPatchView::toggleDevicesActive(std::span<const doc::DeviceId> devices) {
@@ -2542,6 +2553,15 @@ bool ProjectPatchView::setDeviceGroup(doc::DeviceId device, doc::DeviceId group)
                group.valid() ? "Into Group" : "Out of Group");
 }
 
+bool ProjectPatchView::regroupAt(doc::DeviceId device, doc::DeviceId group, graph::Point2 at) {
+  settleHeld_ = true;
+  const bool done = setDeviceGroup(device, group);
+  if (done) placeAt(device, at);
+  settleHeld_ = false;
+  if (done) (void)settleOverlaps();
+  return done;
+}
+
 bool ProjectPatchView::moveIntoGroup(std::span<const doc::DeviceId> devices, doc::DeviceId group, float dx, float dy) {
   sync();
   const uint32_t gi = patch_.nodeOf(group);
@@ -2628,12 +2648,12 @@ bool ProjectPatchView::copyBlocks(std::span<const doc::DeviceId> devices) {
     ctx_.setStatus("Copy: select blocks first");
     return false;
   }
-  Result<doc::BlockSet> set = doc::ops::copyBlocks(*ctx_.doc(), devices);
+  Result<doc::DeviceSet> set = doc::ops::copyDevices(*ctx_.doc(), devices);
   if (!set) {
     ctx_.setStatus(set.error().message);
     return false;
   }
-  const size_t n = set->devices.size();
+  const size_t n = set->blocks.devices.size();
   ctx_.setBlockClipboard(std::move(*set));
   ctx_.setStatus("Copied " + std::to_string(n) + (n == 1 ? " block" : " blocks") + " (Ctrl+V pastes at the pointer)");
   return true;

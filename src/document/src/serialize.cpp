@@ -44,6 +44,16 @@ using json::PathSeg;
 using json::Reader;
 using json::Writer;
 
+// Whether `list` is one thing, as a group preset holds it: a group (first) that is its one top-level block, or (AQ.7) a
+// rack's (`item`) chain groups with, beside them, only value blocks (its macros, its selector).
+bool oneThing(const std::vector<DevicePtr>& list, std::string_view item) {
+  if (list.empty() || !isGroupDevice(*list.front()) || list.front()->group.valid()) return false;
+  const bool rack = item == kAudioEffectRack || item == kInstrumentRack;
+  for (size_t i = 1; i < list.size(); ++i)
+    if (!list[i]->group.valid() && !(rack && (isGroupDevice(*list[i]) || isValueDevice(*list[i])))) return false;
+  return true;
+}
+
 // ---- Names -------------------------------------------------------------------------------------------------------
 
 constexpr std::array<std::string_view, 5> kTrackKindNames = {"midi", "group", "return", "master", "audio"};
@@ -343,9 +353,13 @@ public:
   }
   // GU.2: a group preset holds the group, everything inside it and the wires among them (a block set).
   void presetFile(const std::vector<DevicePtr>& devices, const WireList& list, std::string_view name,
-                  std::span<const uint8_t> pluginState = {}) {
+                  std::span<const uint8_t> pluginState = {}, std::string_view item = {}) {
     const PathSeg root;
     libraryHead(root, "pqpreset", name);
+    if (!item.empty()) {  // AQ.7: (in the head: the browser reads what the preset is for from the file's first bytes)
+      w_.key("item");
+      w_.string(PathSeg(&root, "item"), item);
+    }
     const PathSeg devs(&root, "devices");
     w_.key("devices");
     w_.beginArray(true);
@@ -2105,7 +2119,7 @@ public:
   }
   PresetFile presetFile() {
     const PathSeg root;
-    static constexpr std::string_view K[] = {"format", "schemaVersion", "name", "devices", "wires", "pluginState"};
+    static constexpr std::string_view K[] = {"format", "schemaVersion", "name", "devices", "wires", "pluginState", "item"};
     PresetFile out;
     Members m(r_, root, K);
     size_t devicesPos = 0;
@@ -2123,6 +2137,10 @@ public:
         if (!meta::decodeBase64(str(f), out.pluginState)) r_.failValue(f, "not base64");
         continue;
       }
+      if (k == 6) {  // AQ.7: what it is a preset of
+        out.item = str(f);
+        continue;
+      }
       devicesPos = r_.valueStart();
       out.blocks.devices = devices(f);
     }
@@ -2133,9 +2151,7 @@ public:
       std::vector<DevicePtr>& list = out.blocks.devices;
       // One device, or (GU.2) a GROUP PRESET: one top-level group (first) with everything inside it, and their wires.
       const bool group = list.size() > 1 || !out.blocks.wires.empty();
-      size_t top = 0;
-      for (const DevicePtr& d : list) top += d->group.valid() ? 0 : 1;
-      if (list.empty() || (group && (top != 1 || !isGroupDevice(*list.front()) || list.front()->group.valid())))
+      if (list.empty() || (group && !oneThing(list, out.item)))
         json::fail(devs, "a preset holds one device, or a group (first) with what is inside it", ErrorCode::InvalidArgument,
                    devicesPos);
       if (group) {
@@ -4990,10 +5006,10 @@ Result<std::string> serializePreset(const Device& device, std::string_view name,
     return Error{ErrorCode::InvalidArgument, "$.pluginState: only a plugin device's preset holds a plugin state", {}};
   return encodeLibrary([&](Encoder& e) { e.presetFile(device, name, pluginState); });
 }
-Result<std::string> serializeGroupPreset(const BlockSet& blocks, std::string_view name) {
-  if (blocks.devices.empty() || !isGroupDevice(*blocks.devices.front()) || blocks.devices.front()->group.valid())
+Result<std::string> serializeGroupPreset(const BlockSet& blocks, std::string_view name, std::string_view item) {
+  if (!oneThing(blocks.devices, item))
     return Error{ErrorCode::InvalidArgument, "$.devices: a group preset starts with its group", {}};
-  return encodeLibrary([&](Encoder& e) { e.presetFile(blocks.devices, blocks.wires, name); });
+  return encodeLibrary([&](Encoder& e) { e.presetFile(blocks.devices, blocks.wires, name, {}, item); });
 }
 Result<PresetFile> parsePreset(std::string_view text, std::string_view fileName) {
   return decodeLibrary<PresetFile>(text, fileName, [](Decoder& d) { return d.presetFile(); });

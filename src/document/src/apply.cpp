@@ -178,14 +178,6 @@ void cleanupAfterRemoval(Project& np, const std::vector<TrackId>& removed, Chang
   }, cs);
 }
 
-// T6.1: every clip slot of a track: its main lane, then its take lanes.
-template <class F>
-void forEachClipSlot(const Track& t, F&& f) {
-  for (const ClipSlot& sl : t.clips) f(sl);
-  for (const TakeLanePtr& l : t.takes)
-    for (const ClipSlot& sl : l->clips) f(sl);
-}
-
 bool clipLess(const ClipSlot& a, const ClipSlot& b) {
   return a.start() != b.start() ? a.start() < b.start() : a.id < b.id;
 }

@@ -10,6 +10,10 @@
 #include "pq/document/commands.h"
 #include "pq/document/edit_core.h"
 
+namespace pq::doc {
+struct RackInfo;  // pq/document/racks.h
+}
+
 namespace pq::doc::ops::detail {
 
 // Builders applied in turn to a scratch snapshot (each reads what the previous made): the steps of one Batch.
@@ -47,5 +51,19 @@ Status splice(Steps& k, IdSource& ids, TrackId track, DeviceId device, uint32_t 
 // Takes `device`'s main-port wires away, joining every wire into its main input to every wire out of its main output
 // (a path through it stays connected); the device and its other wires stay.
 Status detach(Steps& k, IdSource& ids, const DeviceLibrary* lib, DeviceId device);
+// AQ.7: the order that lists every group of `devices` before what is inside it (AddDevice is checked against the list so
+// far), stable: indices into `devices`; `depth` (optional) gets each index's depth inside the set.
+std::vector<size_t> groupsFirst(const std::vector<DevicePtr>& devices, std::vector<uint32_t>* depth = nullptr);
+// AQ.7 (edit_racks.cpp): whether `d` (of `t`) is an instrument where it is: a device of that kind, a group fed the notes
+// (instrument_groups.h), or the block an Instrument Rack's chain feeds them to.
+bool playsTheNotes(const Project& p, const Track& t, const Device& d);
+// What belongs to a rack besides its chains: its macros and its selector.
+std::vector<DeviceId> rackControls(const RackInfo& r);
+// Wires `chain` in parallel with `like` (the same feeds and sums): two chains of one rack.
+Status parallel(Steps& k, IdSource& ids, DeviceId like, DeviceId chain);
+// `stage` — one block, or a rack's chains —, members of rack chain `chain` in no series yet, into the chain's series at
+// `index` (counted on its devices; kAppend: last). `instrument`: it takes the chain's notes, in place of the instrument
+// there (refused in an Audio Effect Rack).
+Status intoChain(Steps& k, IdSource& ids, DeviceId chain, const std::vector<DeviceId>& stage, uint32_t index, bool instrument);
 
 }  // namespace pq::doc::ops::detail

@@ -1380,6 +1380,20 @@ struct BlockSet {
   bool empty() const noexcept { return devices.empty(); }
 };
 bool operator==(const BlockSet& a, const BlockSet& b) noexcept;
+// AQ.7: blocks as the Device view copies, saves and places them: a block set and its PLACES — what of it stands in series
+// (on a track's main path or in a rack chain), in signal order. A place is one top-level block of the set, or a rack's
+// parallel chains (fed from one point, summed into one). The top-level blocks with no place go beside the series with
+// their cables (modulation sources, a rack's macros and selector).
+struct DevicePlace {
+  std::vector<DeviceId> blocks;
+  bool instrument = false;  // it plays the track's notes: it takes the place of the instrument where it goes
+  friend bool operator==(const DevicePlace&, const DevicePlace&) noexcept = default;
+};
+struct DeviceSet {
+  BlockSet blocks;
+  std::vector<DevicePlace> places;
+  bool empty() const noexcept { return blocks.empty(); }
+};
 
 
 // TMM.10-fix2: the outputs of a track's note source (its Hz piano roll), in the order the views draw them: the
@@ -1737,6 +1751,14 @@ void forEachTrack(const Project& p, F&& f) {
   walk(p.tracks, nullptr);
   walk(p.returns, nullptr);
   if (p.master) f(*p.master, static_cast<const Track*>(nullptr));
+}
+
+// T6.1: every clip slot of a track: its main lane, then its take lanes.
+template <class F>
+void forEachClipSlot(const Track& t, F&& f) {
+  for (const ClipSlot& sl : t.clips) f(sl);
+  for (const TakeLanePtr& l : t.takes)
+    for (const ClipSlot& sl : l->clips) f(sl);
 }
 
 // Visits every device of the project: f(const Device&, const Track&).

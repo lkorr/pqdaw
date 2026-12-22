@@ -1474,9 +1474,12 @@ bool GroupPanelFace::pointerImpl(const FacePointer& e) {
         (void)setRingHot(k);
         return true;  // (a ring's press is never the control under it)
       }
-      const int32_t i = elementAt(e.local);
+      int32_t i = elementAt(e.local);
       endWheel();  // GU.13: a press ends a wheel run (its undo step) before anything else
-      if (focus_ >= 0 && focus_ != i && static_cast<size_t>(focus_) < elements_.size()) elements_[static_cast<size_t>(focus_)]->focusLost(*target_);
+      if (focus_ >= 0 && focus_ != i && static_cast<size_t>(focus_) < elements_.size()) {
+        elements_[static_cast<size_t>(focus_)]->focusLost(*target_);
+        i = elementAt(e.local);  // AQ.7: the text it committed (a Math equation) may have given the panel other elements
+      }
       focus_ = i;
       keyFocusShown_ = false;  // SW.U4: a pointer press: no ring (pressFocused puts it back)
       int32_t trigger = -1;

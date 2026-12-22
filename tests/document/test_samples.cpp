@@ -276,6 +276,31 @@ TEST_CASE("samples: Collect All and Save — copies used files, collision rules,
   CHECK(plan->bytes == fs::file_size(e1));
 }
 
+TEST_CASE("samples (AQ.7): a sample that only a take plays is used: reported missing, collected") {
+  TempTree t;
+  const fs::path a = t.root / "rec" / "take 1.wav";
+  writeWav(a, 2400, 1, 48000, 6);
+  Proj p({a}, u8(t.root / "Song"));
+  // The clip goes from the main lane to a take lane.
+  const Track& track = *findTrackPtr(p.doc(), p.track);
+  REQUIRE(track.clips.size() == 1);
+  auto clip = std::make_shared<AudioClip>(*track.clips[0].audio);
+  clip->id = p.store.ids().clip();
+  ClipSlot slot = track.clips[0];
+  slot.id = clip->id;
+  slot.audio = clip;
+  TakeLane lane{p.store.ids().lane(), "Take 1", {slot}};
+  REQUIRE(p.store.dispatch(Command{AddTakeLane{p.track, std::make_shared<const TakeLane>(std::move(lane))}}).ok());
+  edit_test::commit(p.store, ops::deleteClips(p.doc(), std::span<const ClipRef>(&p.firstClip, 1)));
+  REQUIRE(findTrackPtr(p.doc(), p.track)->clips.empty());
+  const auto resolved = [&] { return resolveSamples(p.doc(), SampleSearch{u8(t.root / "Song"), {}}); };
+  const Result<CollectPlan> plan = planCollect(p.doc(), u8(t.root / "Song"), resolved());
+  REQUIRE(plan.ok());
+  CHECK(plan->items.size() == 1);
+  fs::remove(a);
+  CHECK(missingSamples(p.doc(), resolved()) == p.samples);
+}
+
 TEST_CASE("samples: content hash = size + three 64 KiB windows") {
   TempTree t;
   const fs::path big = t.root / "big.wav";

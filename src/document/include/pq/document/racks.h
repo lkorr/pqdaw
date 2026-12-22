@@ -7,10 +7,12 @@
 //
 // ---- What a rack is ------------------------------------------------------------------------------------------------
 //   chains     SIBLING GROUPS (the same Device::group: a track's own blocks, or the members of one group) that are FED
-//              FROM ONE POINT and SUM INTO ONE POINT: each has exactly one wire into its main input and one main wire out
-//              of its main output (into a main input, a group's Out terminal or a mixer), and those ends are the same for
-//              all of them. Two or more such groups are a rack; ONE is a rack when it holds a chain mixer (below: what
-//              Add Rack / Add Chain make), else it is a plain group. Wiring two groups in parallel by hand makes a rack.
+//              FROM THE SAME PLACES and SUM INTO THE SAME PLACES: the wires into their main inputs start at the same ends,
+//              and those out of their main outputs (into a main input, a group's Out terminal or a mixer) go to the same
+//              ends. Usually one of each; beside another rack (AQ.7: racks in a row) one per chain of it — every chain of
+//              the one feeds every chain of the next, the sum of the first at each input of the second. Two or more such
+//              groups are a rack; ONE is a rack when it holds a chain mixer (below: what Add Rack / Add Chain make), else
+//              it is a plain group. Wiring two groups in parallel by hand makes a rack.
 //              Chains are ordered by the track's list (Track::devices: the set's order; Move Chain reorders it). The
 //              rack's id is its lowest chain id (a view key, never stored).
 //   instrument an INSTRUMENT RACK's chains are fed notes (their feed is the note source, or a group's In terminal that

@@ -487,7 +487,7 @@ public:
       bool folded = false;
       if (panel_ != nullptr) {
         folded = panel_->folded();
-        (void)removeChild(*panel_);
+        retire(*this, *panel_);
         panel_ = nullptr;
       }
       auto mp = std::make_shared<const doc::Panel>(macroPanel(rack_, id_, showMacros(), visibleMacros()));
@@ -521,7 +521,7 @@ public:
     bool sameRows = list_->rows.size() == rack_.chains.size();
     for (size_t i = 0; sameRows && i < rack_.chains.size(); ++i) sameRows = list_->rows[i]->chain() == rack_.chains[i].id;
     if (!sameRows) {
-      for (ChainRow* r : list_->rows) (void)list_->removeChild(*r);
+      for (ChainRow* r : list_->rows) retire(*list_, *r);
       list_->rows.clear();
       for (const doc::RackChain& c : rack_.chains) list_->rows.push_back(&list_->add<ChainRow>(*this, impl_, c));
       list_->invalidateLayout();
@@ -750,6 +750,13 @@ public:
   }
 
 private:
+  // AQ.7: `child` goes at the next frame: this runs inside a store callback, maybe under one of its own handlers (Delete
+  // in an inner device's circuit) or a press on its way to it.
+  void retire(ui::Widget& from, ui::Widget& child) {
+    impl_.retiredFrames.push_back(from.removeChild(child));
+    impl_.view.requestFrame();
+  }
+
   void endMacroRename(bool commit) {
     if (macroRename_ == nullptr || macroRenameDone_) return;
     macroRenameDone_ = true;
@@ -780,7 +787,7 @@ private:
       for (size_t i = 0; i < devs.size(); ++i)
         if (devs[i] != innerShown_[i] || inner_[i]->derived()) inner_[i]->update(*devs[i]);
     } else {
-      for (FrameBase* f : inner_) (void)removeChild(*f);
+      for (FrameBase* f : inner_) retire(*this, *f);
       inner_.clear();
       const uint32_t outer = impl_.nestingBuilt;
       impl_.nestingBuilt = nesting_ + 1;  // the racks framed here are one level deeper
@@ -1749,8 +1756,9 @@ void DeviceChainView::Impl::setMapMode(doc::DeviceId rack) {
   mapMacro = -1;
   if (rack.valid() && mapOverlay == nullptr) mapOverlay = &content->addChild(makeMapOverlay(*this));
   if (!rack.valid() && mapOverlay != nullptr) {
-    (void)content->removeChild(*mapOverlay);
+    retiredFrames.push_back(content->removeChild(*mapOverlay));  // (a click on it may be dispatching)
     mapOverlay = nullptr;
+    view.requestFrame();
   }
   for (auto& [id, f] : all)
     if (f->isRack()) f->markDirty();

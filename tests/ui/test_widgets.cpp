@@ -4,7 +4,9 @@
 
 #include <doctest/doctest.h>
 
+#include <functional>
 #include <limits>
+#include <memory>
 #include <ostream>  // doctest prints std::string_view through operator<<
 #include <string>
 #include <vector>
@@ -181,6 +183,49 @@ TEST_CASE("widgets: removing a captured, hovered, focused widget clears the tree
   d.move({30, 30});
   d.up({30, 30});
   CHECK(d.tree().hovered() == &root);
+}
+
+TEST_CASE("widgets (AQ.7): a press that makes the focused widget replace what is under it goes to what is there now") {
+  struct Field : Widget {
+    Field() : Widget("field") {}
+    std::function<void()> commit;
+    void onFocusChanged(bool f) override {
+      if (!f && commit) commit();
+    }
+  };
+  TestDriver d(300, 100);
+  Widget& root = d.setRoot<Widget>();
+  root.setLayout(LayoutKind::Row);
+  Field& field = root.add<Field>();
+  field.setSize(Length::fixed(100), Length::flex());
+  field.setFocusable(true);
+  Probe& old = probe(root, "old", Length::fixed(100));
+  old.setFocusable(true);
+  std::unique_ptr<Widget> gone;
+  Probe* fresh = nullptr;
+  field.commit = [&] {
+    gone = root.removeChild(old);
+    fresh = &probe(root, "fresh", Length::fixed(100));
+    fresh->setFocusable(true);
+  };
+  d.tree().setFocus(&field);
+  d.click({150, 50});
+  REQUIRE(fresh != nullptr);
+  CHECK(fresh->downs == 1);
+  CHECK(fresh->ups == 1);
+  CHECK(d.tree().focus() == fresh);
+  CHECK(static_cast<Probe&>(*gone).downs == 0);
+  CHECK(static_cast<Probe&>(*gone).focusIn == 0);  // (it was never told it has the focus: it has no tree)
+  // One that moves the focus on itself: the pressed widget does not get it as well.
+  Probe& other = probe(root, "other", Length::fixed(50));
+  other.setFocusable(true);
+  field.commit = [&] { d.tree().setFocus(&other); };
+  d.tree().setFocus(&field);
+  const int in = fresh->focusIn;
+  d.click({150, 50});
+  CHECK(d.tree().focus() == &other);
+  CHECK(fresh->focusIn == in);
+  CHECK(fresh->downs == 2);
 }
 
 TEST_CASE("widgets: wheel scrolls a scroll view, clamped, Shift for horizontal") {

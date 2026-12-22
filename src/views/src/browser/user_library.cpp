@@ -54,11 +54,13 @@ int64_t writeTime(std::string_view path) {
 
 Error noLibrary() { return Error{ErrorCode::NotFound, "no User Library folder", {}}; }
 
-// The device's "patch" value in a preset's first bytes ("" when not found).
+// What a preset is for, from the file's first bytes: its "item" (AQ.7: before the devices), else its device's "patch"
+// ("" when not found).
 std::string sniffPatch(std::string_view head) {
-  const size_t k = head.find("\"patch\"");
+  size_t k = head.find("\"item\"");
+  if (k == std::string_view::npos || k > head.find("\"devices\"")) k = head.find("\"patch\"");
   if (k == std::string_view::npos) return {};
-  size_t q = head.find(':', k + 7);
+  size_t q = head.find(':', k + 6);
   if (q == std::string_view::npos) return {};
   q = head.find('"', q + 1);
   if (q == std::string_view::npos) return {};
@@ -138,6 +140,20 @@ Result<std::string> Library::savePreset(const doc::Device& d, std::string_view d
   return path;
 }
 
+Result<std::string> Library::savePreset(doc::BlockSet blocks, std::string_view item, std::string_view deviceName) {
+  if (userLibrary_.empty()) return noLibrary();
+  const bool rack = item == doc::kAudioEffectRack || item == doc::kInstrumentRack;
+  const std::string path = uniqueFile(rack ? userPath("Racks") : userPath("Presets\\" + safeStem(deviceName)), deviceName,
+                                      doc::kPresetExtension);
+  // (A rack's macros may stand before its chains in the track's list: the file starts with a chain.)
+  std::stable_partition(blocks.devices.begin(), blocks.devices.end(),
+                        [](const doc::DevicePtr& d) { return !d->group.valid() && doc::isGroupDevice(*d); });
+  auto text = doc::serializeGroupPreset(blocks, utf8Of(pathFromUtf8(path).stem()), item);
+  if (!text) return std::move(text).error();
+  if (Status s = doc::writeTextFileAtomic(path, *text); !s) return std::move(s).error();
+  return path;
+}
+
 Result<std::string> Library::saveGroupPreset(const doc::BlockSet& blocks, std::string_view name) {
   if (userLibrary_.empty()) return noLibrary();
   const std::string path = uniqueFile(userPath("Groups"), name.empty() ? std::string_view("Group") : name, doc::kPresetExtension);
@@ -163,26 +179,53 @@ Result<std::string> Library::saveDefaultPreset(const doc::Device& d, std::string
   return path;
 }
 
-doc::DevicePtr Library::defaultPreset(std::string_view deviceName, std::string_view patch) {
-  if (userLibrary_.empty()) return nullptr;
-  const std::string path = userPath("Defaults\\" + safeStem(deviceName) + std::string(doc::kPresetExtension));
-  const int64_t t = writeTime(path);
+Result<std::string> Library::saveDefaultPreset(const doc::BlockSet& blocks, std::string_view item, std::string_view deviceName) {
+  if (userLibrary_.empty()) return noLibrary();
+  const std::string path = defaultPresetPath(deviceName);
+  auto text = doc::serializeGroupPreset(blocks, deviceName, item);
+  if (!text) return std::move(text).error();
+  if (Status s = doc::writeTextFileAtomic(path, *text); !s) return std::move(s).error();
+  presetCache_.erase(library::foldedPathKey(path));
+  return path;
+}
+
+Library::CachedPreset* Library::cachedPreset(const std::string& path) {
   const std::string key = library::foldedPathKey(path);
+  const int64_t t = writeTime(path);
   if (t < 0) {
     presetCache_.erase(key);
     return nullptr;
   }
   CachedPreset& c = presetCache_[key];
-  if (c.mtime != t || (!c.device && c.patch.empty())) {
-    c = CachedPreset{t, nullptr, {}};
-    if (auto text = doc::readTextFile(path))
-      if (auto f = doc::parsePreset(*text, path)) {
-        c.device = std::move(f->device);
-        c.patch = c.device->patch;
-      }
-    if (!c.device) c.patch = "?";  // unreadable: not retried until the file changes
+  if (c.mtime != t) {
+    c = CachedPreset{};
+    c.mtime = t;
   }
-  return c.device && c.device->patch == patch ? c.device : nullptr;
+  return &c;
+}
+
+const Library::CachedPreset* Library::defaultPresetFile(std::string_view deviceName) {
+  const std::string path = defaultPresetPath(deviceName);
+  CachedPreset* c = path.empty() ? nullptr : cachedPreset(path);
+  if (c == nullptr || c->read) return c;
+  c->read = true;  // (one that does not parse is not tried again until the file changes)
+  if (auto text = doc::readTextFile(path))
+    if (auto f = doc::parsePreset(*text, path)) {
+      c->item = std::move(f->item);
+      c->device = f->device;
+      if (f->groupPreset()) c->blocks = std::make_shared<const doc::BlockSet>(std::move(f->blocks));
+    }
+  return c;
+}
+
+doc::DevicePtr Library::defaultPreset(std::string_view deviceName, std::string_view patch) {
+  const CachedPreset* c = defaultPresetFile(deviceName);
+  return c != nullptr && c->device && c->device->patch == patch ? c->device : nullptr;
+}
+
+std::shared_ptr<const doc::BlockSet> Library::defaultBlocks(std::string_view deviceName, std::string_view item) {
+  const CachedPreset* c = defaultPresetFile(deviceName);
+  return c != nullptr && c->item == item ? c->blocks : nullptr;
 }
 
 Result<std::string> Library::saveTuning(const doc::TuningFile& f) {
@@ -306,18 +349,16 @@ Result<doc::ClipFile> Library::readClip(std::string_view path) const {
 }
 
 std::string Library::presetPatch(std::string_view path) {
-  // The file's own "patch" (GU.11: no stock device names a Presets / Defaults folder any more).
-  const int64_t t = writeTime(path);
-  if (t < 0) return {};
-  CachedPreset& c = presetCache_[library::foldedPathKey(path)];
-  if (c.mtime == t && !c.patch.empty()) return c.patch == "?" ? std::string() : c.patch;
-  c = CachedPreset{t, nullptr, {}};
-  std::ifstream in(pathFromUtf8(path), std::ios::binary);
-  char head[4096];
-  in.read(head, sizeof head);
-  c.patch = sniffPatch(std::string_view(head, static_cast<size_t>(in.gcount())));
-  if (c.patch.empty()) c.patch = "?";
-  return c.patch == "?" ? std::string() : c.patch;
+  // The file's own (GU.11: no stock device names a Presets / Defaults folder any more).
+  CachedPreset* c = cachedPreset(std::string(path));
+  if (c == nullptr) return {};
+  if (!c->patch) {
+    std::ifstream in(pathFromUtf8(path), std::ios::binary);
+    char head[4096];
+    in.read(head, sizeof head);
+    c->patch = sniffPatch(std::string_view(head, static_cast<size_t>(in.gcount())));
+  }
+  return *c->patch;
 }
 
 }  // namespace pq::views

@@ -16,15 +16,19 @@
 #include <thread>
 
 #include "../../src/views/src/browser/browser_parts.h"  // the panel parts (private to views)
+#include "../support/blocks.h"
 #include "../ui/golden_check.h"
 #include "pq/document/devices.h"
 #include "pq/document/edit_clips.h"
 #include "pq/document/edit_devices.h"
 #include "pq/document/edit_meta.h"
+#include "pq/document/edit_panels.h"
 #include "pq/document/edit_tracks.h"
 #include "pq/document/library_files.h"
 #include "pq/document/main_path.h"
 #include "pq/document/midi_file.h"
+#include "pq/document/modules.h"
+#include "pq/document/racks.h"
 #include "pq/document/meta.h"
 #include "pq/meta/registry.h"
 #include "pq/meta/wavetable.h"
@@ -192,6 +196,8 @@ TEST_CASE("user library: a new device starts from its default preset") {
   l.setPosition(l.sat, 0.25);
   REQUIRE(l.chain().savePreset(l.sat, true));
   REQUIRE(l.exists("Defaults\\Wavetable.pqpreset"));
+  // (AQ.7: also once the browser has looked at what the file is for: they share one cache)
+  CHECK(l.ctx.library().presetPatch(l.path("Defaults\\Wavetable.pqpreset")) == "meta:wavetable");
   doc::DeviceInfo info;
   info.patch = "meta:wavetable";
   info.name = "Wavetable";
@@ -213,6 +219,111 @@ TEST_CASE("user library: a new device starts from its default preset") {
   REQUIRE(u != nullptr);
   CHECK(u->name == "Utility");
   CHECK(u->params.empty());
+}
+
+TEST_CASE("user library (AQ.7): a module's preset is the whole module: loaded on the path, swapped in place, a new one's "
+          "default") {
+  Lib l("module");
+  const std::string kv(doc::kValueParam);
+  const doc::DeviceId sat = test_blocks::addModule(l.ctx.store(), l.keys, "saturator");
+  const auto drive = [&](doc::DeviceId g) { return test_blocks::member(*l.ctx.doc(), g, "Drive"); };
+  const auto driveOf = [&](doc::DeviceId g) {
+    const doc::Device* d = l.device(drive(g));
+    REQUIRE(d != nullptr);
+    const doc::DeviceValue* v = d->param(kv);
+    return v != nullptr ? v->value : -1.0;
+  };
+  const auto size = [&](doc::DeviceId g) { return doc::groupMembersDeep(l.track(l.keys).devices, g).size(); };
+  l.run(doc::ops::setDeviceParam(*l.ctx.doc(), drive(sat), kv, 0.9));
+  const size_t blocks = size(sat);
+  REQUIRE(l.device(sat)->panel);
+  const size_t face = l.device(sat)->panel->elements.size();
+  l.d.tree().layoutNow();
+  REQUIRE(l.chain().savePreset(sat, false));
+  REQUIRE(l.exists("Presets\\Saturator\\Saturator.pqpreset"));
+  const std::string file = l.path("Presets\\Saturator\\Saturator.pqpreset");
+  CHECK(l.ctx.library().presetPatch(file) == "module:saturator");  // (it folds under the Saturator's row)
+  l.reindex();
+  if (l.browser().list().renaming()) l.browser().list().renameField()->onCancel();
+  l.run(doc::ops::setDeviceParam(*l.ctx.doc(), drive(sat), kv, 0.2));
+  // Loaded: another whole Saturator at the end of the path, one step.
+  size_t h = l.history();
+  auto id = loadDeviceItem(l.ctx, file, DeviceSlot{l.keys, doc::kAppend});
+  REQUIRE_MESSAGE(id.ok(), (id.ok() ? std::string() : id.error().message));
+  CHECK(l.history() == h + 1);
+  CHECK(l.lastOnPath(l.keys) == *id);
+  CHECK(*id != sat);
+  CHECK(size(*id) == blocks);
+  REQUIRE(l.device(*id)->panel);
+  CHECK(l.device(*id)->panel->elements.size() == face);
+  CHECK(driveOf(*id) == 0.9);
+  CHECK(l.ctx.library().presetName(*id) == "Saturator");
+  // Hot-swap from the title bar's menu: the browser lists it, selecting it swaps the first one in place.
+  l.d.tree().layoutNow();
+  REQUIRE(l.chain().hotSwap(sat));
+  BrowserPanel& b = l.browser();
+  REQUIRE(b.hotSwap().kind == HotSwapTarget::Kind::Device);
+  CHECK(b.hotSwap().label == "Saturator");
+  REQUIRE(l.names() == std::vector<std::string>{"Saturator.pqpreset"});
+  const doc::DeviceId knob = drive(sat);
+  h = l.history();
+  b.select(0);
+  CHECK(l.history() == h + 1);
+  CHECK(drive(sat) == knob);
+  CHECK(driveOf(sat) == 0.9);
+  b.setHotSwap({});
+  // The default of a new one, from the Device view's menu and in the circuit.
+  l.run(doc::ops::setDeviceParam(*l.ctx.doc(), drive(sat), kv, 0.4));
+  REQUIRE(hasDefaultPreset(l.ctx, sat));
+  REQUIRE(l.chain().savePreset(sat, true));
+  REQUIRE(l.exists("Defaults\\Saturator.pqpreset"));
+  CHECK(l.ctx.library().presetPatch(l.path("Defaults\\Saturator.pqpreset")) == "module:saturator");
+  doc::DeviceInfo info;
+  info.patch = "module:saturator";
+  info.name = "Saturator";
+  info.kind = doc::DeviceKind::AudioEffect;
+  REQUIRE(l.chain().addDevice(info));
+  CHECK(driveOf(l.lastOnPath(l.keys)) == 0.4);
+  CHECK(size(l.lastOnPath(l.keys)) == blocks);
+  const doc::BlockSet fresh = newModuleBlocks(l.ctx, *doc::findModule("saturator"));
+  CHECK(fresh.devices.size() == blocks + 1);
+  const auto it = std::find_if(fresh.devices.begin(), fresh.devices.end(), [](const doc::DevicePtr& d) { return d->name == "Drive"; });
+  REQUIRE(it != fresh.devices.end());
+  CHECK((*it)->param(kv)->value == 0.4);
+}
+
+TEST_CASE("user library (AQ.7): a rack and a group of your own save whole; neither is swapped in place") {
+  Lib l("rackpreset");
+  const doc::DeviceId rack = l.run(doc::ops::addRack(*l.ctx.doc(), l.ctx.store().ids(), l.keys, false)).devices.at(0);
+  l.run(doc::ops::addChain(*l.ctx.doc(), l.ctx.store().ids(), rack));
+  const doc::DeviceId util = l.run(doc::ops::addToChain(*l.ctx.doc(), l.ctx.store().ids(), rack, "module:utility",
+                                                        doc::DeviceKind::AudioEffect)).devices.at(0);
+  l.run(doc::ops::mapMacro(*l.ctx.doc(), l.ctx.store().ids(), rack, 0, test_blocks::member(*l.ctx.doc(), util, "Gain"),
+                           std::string(doc::kValueParam)));
+  l.d.tree().layoutNow();
+  REQUIRE(l.chain().savePreset(rack, false));
+  REQUIRE(l.exists("Racks\\Audio Effect Rack.pqpreset"));
+  CHECK_FALSE(l.chain().savePreset(rack, true));
+  CHECK_FALSE(hasDefaultPreset(l.ctx, rack));
+  CHECK_FALSE(l.chain().hotSwap(rack));
+  auto id = loadDeviceItem(l.ctx, l.path("Racks\\Audio Effect Rack.pqpreset"), DeviceSlot{l.keys, doc::kAppend});
+  REQUIRE_MESSAGE(id.ok(), (id.ok() ? std::string() : id.error().message));
+  const std::vector<doc::RackInfo> racks = doc::findRacks(*l.ctx.doc(), l.track(l.keys));
+  REQUIRE(racks.size() == 2);
+  for (const doc::RackInfo& r : racks) {
+    CHECK(r.chains.size() == 2);
+    CHECK(r.mappings.size() == 1);
+  }
+  // A group of your own (the circuit's Ctrl+G) is a group preset.
+  const doc::DeviceId sat = test_blocks::addModule(l.ctx.store(), l.keys, "saturator");
+  l.run(doc::ops::groupInCircuit(l.ctx.doc(), l.ctx.store().ids(), devLib(), std::vector<doc::DeviceId>{sat}));
+  const doc::DeviceId own = l.device(sat)->group;
+  REQUIRE(own.valid());
+  CHECK(presetItemOf(l.ctx, own).empty());
+  l.d.tree().layoutNow();
+  REQUIRE(l.chain().savePreset(own, false));
+  CHECK(l.exists("Groups\\" + safeStem(l.device(own)->name.empty() ? std::string("Group") : l.device(own)->name) + ".pqpreset"));
+  CHECK_FALSE(l.chain().hotSwap(own));
 }
 
 TEST_CASE("user library: Instruments / Audio Effects list the modules and the rack; a row adds its module") {

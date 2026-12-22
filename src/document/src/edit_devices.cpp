@@ -4,6 +4,7 @@
 #include <optional>
 #include <tuple>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "edit_common.h"
 #include "edit_paths.h"
@@ -11,6 +12,7 @@
 #include "pq/document/plugin_devices.h"
 #include "pq/document/audio_in.h"
 #include "pq/document/devices.h"
+#include "pq/document/instrument_groups.h"
 #include "pq/document/lanes.h"
 #include "pq/document/lower.h"
 #include "pq/document/main_path.h"
@@ -20,9 +22,11 @@
 #include "pq/document/edit_meta.h"
 #include "pq/document/edit_panels.h"
 #include "pq/document/modules.h"
+#include "pq/document/modules_effects.h"
 #include "pq/document/modules_imager.h"
 #include "pq/document/modules_lanes.h"
 #include "pq/document/note_devices.h"
+#include "pq/document/racks.h"
 #include "pq/document/wire_types.h"
 #include "pq/meta/registry.h"
 
@@ -102,6 +106,25 @@ Status placeOnPath(Steps& k, IdSource& ids, TrackId track, DeviceId dev, bool me
   return ok();
 }
 
+// The instrument heading `track`'s path — the first block after its note devices: an instrument, a group, or a rack with
+// all its chains and macros — goes: `keep` takes its place (Live: a new instrument replaces the old one).
+Status removeHeadInstrument(Steps& k, IdSource& ids, TrackId track, DeviceId keep) {
+  const Track& t = *findTrackPtr(k.doc(), track);
+  const MainPath path = mainPath(k.doc(), t);
+  const uint32_t run = noteRun(path);
+  if (path.blocks.size() <= run) return ok();
+  const Device& head = *path.blocks[run];
+  if (head.id == keep || !(isGroupDevice(head) || head.kind == DeviceKind::Instrument)) return ok();
+  const DeviceId gone = head.id;
+  if (const std::optional<RackInfo> r = rackOfChain(k.doc(), t, gone)) {
+    std::vector<DeviceId> chains;
+    for (const RackChain& c : r->chains) chains.push_back(c.id);
+    return k.add(deleteChains(k.doc(), ids, chains));
+  }
+  PQ_DOC_TRY(detach(k, ids, nullptr, gone));
+  return k.add(RemoveDevice{gone});
+}
+
 }  // namespace
 
 DevicePtr cloneDevice(const Device& d, IdSource& ids, std::vector<std::pair<DeviceId, DeviceId>>* remapOut) {
@@ -129,13 +152,7 @@ EditResult addDevice(const Project& p, IdSource& ids, TrackId track, std::string
       // An instrument takes the notes: it replaces the instrument group heading the path (Live: a new instrument
       // replaces the old one; its blocks go with it).
       // AP.2: the instrument group heading the path after its note devices (they stay: they feed the new one).
-      const MainPath path = mainPath(k.doc(), *findTrackPtr(k.doc(), track));
-      const uint32_t run = noteRun(path);
-      if (path.blocks.size() > run && isGroupDevice(*path.blocks[run]) && path.blocks[run]->id != g) {
-        const DeviceId gone = path.blocks[run]->id;
-        PQ_DOC_TRY(detach(k, ids, nullptr, gone));
-        PQ_DOC_TRY(k.add(RemoveDevice{gone}));
-      }
+      PQ_DOC_TRY(removeHeadInstrument(k, ids, track, g));
       PQ_DOC_TRY(splice(k, ids, track, g, 0));
       // DR.4 (ModuleInfo::noteDevice): the preset's note device before it, unless the notes link has one of the type.
       if (!m->noteDevice.empty()) {
@@ -192,14 +209,7 @@ EditResult addPluginDevice(const Project& p, IdSource& ids, TrackId track, Plugi
   Steps k(p);
   PQ_DOC_TRY(k.add(AddDevice{l->track, std::make_shared<const Device>(std::move(dev)), kAppend}));
   if (instrument) {
-    const MainPath path = mainPath(k.doc(), *findTrackPtr(k.doc(), l->track));
-    const uint32_t run = noteRun(path);
-    if (path.blocks.size() > run && path.blocks[run]->id != id &&
-        (isGroupDevice(*path.blocks[run]) || path.blocks[run]->kind == DeviceKind::Instrument)) {
-      const DeviceId gone = path.blocks[run]->id;
-      PQ_DOC_TRY(detach(k, ids, nullptr, gone));
-      PQ_DOC_TRY(k.add(RemoveDevice{gone}));
-    }
+    PQ_DOC_TRY(removeHeadInstrument(k, ids, l->track, id));
     PQ_DOC_TRY(splice(k, ids, l->track, id, 0));
   } else if (index != kOffPath) {
     PQ_DOC_TRY(placeOnPath(k, ids, l->track, id, false, index));
@@ -307,131 +317,263 @@ EditResult toggleDevicesActive(const Project& p, std::span<const DeviceId> devic
   return setDevicesActive(p, devices, !anyActive);
 }
 
+// ---- AQ.7: the Device view's copies (edit_devices.h) ---------------------------------------------------------------------
+
 namespace {
-// TX.groups (model.h "Groups"): a copy of device `src` for a paste or a duplicate. A copied member is no member (its
-// group is not copied with it): a free device. A copied group brings copies of its members (from `p`, appended to the
-// destination list after it) and of the wires among them and its terminals — the group as it is, one step.
-DevicePtr copyForPaste(const Project& p, IdSource& ids, const Device& src, TrackId track,
-                       std::vector<Command>& after) {
-  DevicePtr d = cloneDevice(src, ids);
+
+// Whether top-level block `d` of a block set passes a signal on, so it can stand in a series: a group whose In is read and
+// whose Out is fed (a modulation source's In is not), any other block but a value (it has no input).
+bool passesSignal(const BlockSet& set, const Device& d) {
+  if (!isGroupDevice(d)) return !isValueDevice(d);
+  bool in = false, out = false;
+  for (const Wire& w : set.wires) {
+    in = in || (w.from == d.id && w.port == kGroupInPort);
+    out = out || (w.to == d.id && w.param == kGroupOutPort);
+  }
+  return in && out;
+}
+
+// Whether `d` of `list` is an instrument wherever the notes reach it: a device of that kind, a group by its module, a
+// user's own group when it plays whole notes (the Envelope module follows the gate too, but it is no instrument).
+bool instrumentByContent(const std::vector<DevicePtr>& list, const Device& d) {
+  if (d.kind == DeviceKind::Instrument) return true;
+  if (!isGroupDevice(d)) return false;
+  if (d.module == kDefaultInstrumentKey) return true;
+  if (const ModuleInfo* m = d.module.empty() ? nullptr : findModule(d.module)) return m->instrument;
+  return playsWholeNotes(list, d.id);
+}
+
+// Where a top-level block of a set goes: `group` it sits in (a rack chain: its place is in that chain's series), its
+// position (a slot of the main path / of the chain; kOffPath: in no series). Places that share a series follow each other
+// from the first one's position.
+struct Spot {
+  DeviceId group;
+  uint32_t index = kOffPath;
+};
+
+// Adds a copy of `set` to `track`: its blocks, each place in the series `spotOf` names for its first block, then the
+// cables among them. `e` gets the first block of each place, then the blocks with no place.
+template <class SpotOf>
+Status placeSet(Steps& k, IdSource& ids, TrackId track, const DeviceSet& set, const SpotOf& spotOf, Edit& e) {
+  const bool notes = findTrackPtr(k.doc(), track)->kind == TrackKind::Midi;
+  for (const DevicePtr& d : set.blocks.devices)
+    if (!d->group.valid() && isNoteDevice(*d) && !notes)
+      return invalid("a note device goes on a MIDI track (no notes reach it elsewhere)");
+  std::vector<std::pair<DeviceId, DeviceId>> remap;
+  BlockSet fresh = remapBlocks(set.blocks, ids, &remap);
+  std::unordered_map<uint32_t, DeviceId> to;
+  for (const auto& [a, b] : remap) to.emplace(a.value, b);
+  std::vector<Command> steps;
+  steps.reserve(fresh.devices.size());
+  for (const size_t i : groupsFirst(fresh.devices)) {
+    DevicePtr d = fresh.devices[i];
+    if (!d->group.valid())
+      if (const DeviceId g = spotOf(set.blocks.devices[i]->id).group; g.valid()) {
+        auto x = std::make_shared<Device>(*d);
+        x->group = g;
+        d = std::move(x);
+      }
+    steps.push_back(AddDevice{track, std::move(d), kAppend});
+  }
+  PQ_DOC_TRY(k.addAll(steps));  // (FD.8: in one pass)
+  // The places.
+  struct Placed {
+    size_t place;
+    DeviceId series;
+  };
+  std::unordered_map<uint32_t, Placed> placed;   // by fresh block
+  std::unordered_map<uint32_t, uint32_t> after;  // by series (its chain's id; 0: the path): where its next place goes
+  std::unordered_set<uint32_t> hasPlace;
+  for (size_t n = 0; n < set.places.size(); ++n) {
+    const DevicePlace& pl = set.places[n];
+    std::vector<DeviceId> stage;
+    for (const DeviceId b : pl.blocks) {
+      stage.push_back(to.at(b.value));
+      hasPlace.insert(stage.back().value);
+    }
+    e.devices.push_back(stage.front());
+    const Spot at = spotOf(pl.blocks.front());
+    if (at.index == kOffPath) continue;
+    uint32_t& next = after.try_emplace(at.group.value, at.index).first->second;
+    if (at.group.valid()) {
+      PQ_DOC_TRY(intoChain(k, ids, at.group, stage, next, pl.instrument));
+      const std::optional<RackInfo> r = rackOfChain(k.doc(), *findTrackPtr(k.doc(), track), at.group);
+      const std::vector<const Device*>& in = r->findChain(at.group)->devices;
+      for (size_t i = 0; i < in.size(); ++i)
+        if (in[i]->id == stage.front()) next = static_cast<uint32_t>(i + 1);
+    } else {
+      if (pl.instrument) {
+        if (!notes) return invalid("instruments go on MIDI tracks");
+        PQ_DOC_TRY(removeHeadInstrument(k, ids, track, stage.front()));
+        PQ_DOC_TRY(splice(k, ids, track, stage.front(), 0));
+      } else {
+        PQ_DOC_TRY(placeOnPath(k, ids, track, stage.front(), isMetaDevice(*findDevice(k.doc(), stage.front()).device), next));
+      }
+      for (size_t i = 1; i < stage.size(); ++i) PQ_DOC_TRY(parallel(k, ids, stage.front(), stage[i]));
+      const MainPath path = mainPath(k.doc(), *findTrackPtr(k.doc(), track));
+      if (const int32_t i = path.indexOf(stage.front()); i >= 0) next = static_cast<uint32_t>(i) + 1;
+    }
+    for (const DeviceId d : stage) placed.emplace(d.value, Placed{n, at.group});
+  }
+  // The cables: all but the links the series now makes (from a place to the next one of its series, or one it made anyway).
+  steps.clear();
+  for (Wire& w : fresh.wires) {
+    if (w.mainLink()) {
+      const auto a = placed.find(w.from.value), b = placed.find(w.to.value);
+      if (a != placed.end() && b != placed.end() &&
+          ((b->second.place == a->second.place + 1 && a->second.series == b->second.series) || hasEnds(k.doc(), w)))
+        continue;
+    }
+    steps.push_back(AddWire{std::move(w)});
+  }
+  PQ_DOC_TRY(k.addAll(steps));
+  for (const DevicePtr& d : fresh.devices)
+    if (!d->group.valid() && hasPlace.count(d->id.value) == 0) e.devices.push_back(d->id);
+  return ok();
+}
+
+}  // namespace
+
+std::vector<DeviceId> rackBlocks(const RackInfo& r) {
+  std::vector<DeviceId> out;
+  for (const RackChain& c : r.chains) out.push_back(c.id);
+  for (const RackMacro& m : r.macros)
+    if (m.block.valid()) out.push_back(m.block);
+  if (r.selector.valid()) out.push_back(r.selector);
+  return out;
+}
+
+DeviceSet singleDevice(DevicePtr d) {
+  DeviceSet out;
+  if (!d) return out;
   if (d->group.valid()) {
     auto x = std::make_shared<Device>(*d);
     x->group = {};
     d = std::move(x);
   }
-  if (!isGroupDevice(src)) return d;
-  const DeviceLoc g = findDevice(p, src.id);
-  if (g.track == nullptr) return d;  // the group is gone: an empty one
-  // GU.2: its contents at any depth and the wires among them (and its terminals) — the group's block set, the copy's
-  // own group `d` standing for the source group.
-  const DeviceId one[1] = {src.id};
-  Result<BlockSet> set = copyBlocks(p, one);
-  if (!set) return d;
-  std::vector<std::pair<DeviceId, DeviceId>> remap;
-  BlockSet fresh = remapBlocks(*set, ids, &remap);
-  // remapBlocks gave the group a copy of its own: `d` (the copy the caller places) stands for it instead.
-  DeviceId tmp;
-  for (const auto& [from, to] : remap)
-    if (from == src.id) tmp = to;
-  std::erase_if(fresh.devices, [&](const DevicePtr& m) { return m->id == tmp; });
-  for (DevicePtr& m : fresh.devices)
-    if (m->group == tmp) {
-      auto c = std::make_shared<Device>(*m);
-      c->group = d->id;
-      m = std::move(c);
-    }
-  for (Wire& w : fresh.wires) {
-    if (!w.fromNoteSource() && w.from == tmp) w.from = d->id;
-    if (!w.toMixer() && w.to == tmp) w.to = d->id;
-  }
-  // DU.1: Edit::devices holds the copies the caller places (the view selects them), not the members inside them:
-  // a selection of a group's hidden members made the next Ctrl+D copy them out of their groups.
-  for (DevicePtr& m : fresh.devices) after.push_back(AddDevice{track, std::move(m), kAppend});
-  for (Wire& w : fresh.wires) after.push_back(AddWire{std::move(w)});
-  return d;
+  out.places.push_back(DevicePlace{{d->id}, d->kind == DeviceKind::Instrument});
+  out.blocks.devices.push_back(std::move(d));
+  return out;
 }
-}  // namespace
 
-EditResult pasteDevices(const Project& p, IdSource& ids, TrackId track, std::span<const DevicePtr> devices,
-                        uint32_t index) {
-  Result<ListView> l = listOf(p, track);
-  if (!l) return std::move(l).error();
-  Edit e = makeEdit(devices.size() == 1 ? "Paste Device" : "Paste Devices");
-  e.tracks.push_back(l->track);
-  std::vector<Command> after;  // TX.groups: a pasted group's members and wires, after the devices
-  // TX.all-free: a track's blocks, spliced into its main path from slot `index` on, in order (kOffPath: unwired).
-  Steps k(p);
-  uint32_t slot = index;
-  for (const DevicePtr& src : devices) {
-    if (!src) continue;
-    DevicePtr d = copyForPaste(p, ids, *src, l->track, after);
-    const DeviceId id = d->id;
-    const bool meta = isMetaDevice(*d);
-    e.devices.push_back(id);
-    if (d->kind == DeviceKind::Instrument && !l->instrumentAllowed) return invalid("instruments go on MIDI tracks");
-    PQ_DOC_TRY(k.add(AddDevice{l->track, std::move(d), kAppend}));
-    if (index == kOffPath) continue;
-    PQ_DOC_TRY(placeOnPath(k, ids, l->track, id, meta, slot));
-    // The next one goes after it.
-    const MainPath path = mainPath(k.doc(), *findTrackPtr(k.doc(), l->track));
-    if (const int32_t i = path.indexOf(id); i >= 0) slot = static_cast<uint32_t>(i) + 1;
+DeviceSet deviceSetOf(BlockSet blocks) {
+  DeviceSet out;
+  DevicePlace one;
+  // (A rack's chain without an instrument reads no In, a module goes where a new one of it goes: on the path.)
+  const auto chain = [&](const Device& d) {
+    return std::any_of(blocks.devices.begin(), blocks.devices.end(),
+                       [&](const DevicePtr& x) { return x->group == d.id && rackRole(*x) == RackRole::Mixer; });
+  };
+  for (const DevicePtr& d : blocks.devices)
+    if (!d->group.valid() && (!d->module.empty() || passesSignal(blocks, *d) || chain(*d))) {
+      one.blocks.push_back(d->id);
+      one.instrument = one.instrument || instrumentByContent(blocks.devices, *d);
+    }
+  if (!one.blocks.empty()) out.places.push_back(std::move(one));
+  out.blocks = std::move(blocks);
+  return out;
+}
+
+Result<DeviceSet> copyDevices(const Project& p, std::span<const DeviceId> devices) {
+  Result<BlockSet> blocks = copyBlocks(p, devices);
+  if (!blocks) return std::move(blocks).error();
+  DeviceSet out;
+  out.blocks = std::move(*blocks);
+  if (out.empty()) return out;
+  const Track& t = *findDevice(p, devices.front()).track;
+  std::unordered_set<uint32_t> left;  // the set's top-level blocks not placed yet
+  for (const DevicePtr& d : out.blocks.devices)
+    if (!d->group.valid()) left.insert(d->id.value);
+  const std::vector<RackInfo> racks = findRacks(p, t);
+  auto place = [&](const Device& d, bool instrument) {
+    DevicePlace pl;
+    pl.instrument = instrument;
+    for (const RackInfo& r : racks)
+      if (r.findChain(d.id) != nullptr)
+        for (const RackChain& c : r.chains)
+          if (left.erase(c.id.value) != 0) pl.blocks.push_back(c.id);
+    if (left.erase(d.id.value) != 0) pl.blocks.push_back(d.id);
+    if (!pl.blocks.empty()) out.places.push_back(std::move(pl));
+  };
+  for (const Device* b : mainPath(p, t).blocks) place(*b, playsTheNotes(p, t, *b));
+  for (const RackInfo& r : racks)
+    for (const RackChain& c : r.chains)
+      for (const Device* d : c.devices)
+        if (!left.empty()) place(*d, playsTheNotes(p, t, *d));
+  // Parked blocks: off every series, their output taken by nothing.
+  for (const DevicePtr& d : out.blocks.devices) {
+    if (d->group.valid() || left.count(d->id.value) == 0 || !passesSignal(out.blocks, *d)) continue;
+    const bool taken = std::any_of(wiresOf(p).begin(), wiresOf(p).end(), [&](const Wire& w) {
+      return !w.fromNoteSource() && w.from == d->id && w.port != kGroupInPort;
+    });
+    if (!taken) place(*d, instrumentByContent(out.blocks.devices, *d));
   }
-  PQ_DOC_TRY(k.addAll(after));  // (FD.8: a pasted group's inside in one pass)
+  return out;
+}
+
+EditResult pasteDevices(const Project& p, IdSource& ids, TrackId track, const DeviceSet& set, uint32_t index, DeviceId chain) {
+  if (findTrackPtr(p, track) == nullptr) return notFound("track not found");
+  if (set.empty()) return invalid("Paste: nothing to paste");
+  if (chain.valid()) {
+    const DeviceLoc c = findDevice(p, chain);
+    if (c.track == nullptr || c.track->id != track || !rackOfChain(p, *c.track, chain)) return invalid("not a rack chain");
+  }
+  Edit e = makeEdit("Paste Devices");
+  e.tracks.push_back(track);
+  Steps k(p);
+  PQ_DOC_TRY(placeSet(k, ids, track, set, [&](DeviceId) { return Spot{chain, index}; }, e));
+  if (e.devices.size() == 1) batchOf(e).label = "Paste Device";
   batchOf(e).commands = std::move(k.commands);
   return e;
 }
 
 EditResult duplicateDevices(const Project& p, IdSource& ids, std::span<const DeviceId> devices) {
-  Edit e = makeEdit(devices.size() == 1 ? "Duplicate Device" : "Duplicate Devices");
-  // Per list, in its order: the copies go right after the last selected device of that list (TX.all-free: on a track,
-  // right after the last selected block on its main path; blocks off the path are copied off it).
-  struct Pick {
-    const std::vector<DevicePtr>* list;
-    TrackId track;
-    uint32_t index;  // in the list (a track: its place on the main path, kOffPath off it)
-    const Device* device;
-  };
-  std::vector<Pick> picks;
+  // What is copied, per track (an instrument is not, nor a block of an Instrument Rack itself).
+  std::vector<std::pair<const Track*, std::vector<DeviceId>>> picks;
+  bool instrument = false;
   for (const DeviceId id : devices) {
     const DeviceLoc d = findDevice(p, id);
     if (!d.track) return notFound("device not found");
-    if (d.device->kind == DeviceKind::Instrument) continue;  // one instrument per list
-    const std::vector<DevicePtr>* list = &d.list();
-    const int32_t i = mainPath(p, *d.track).indexOf(id);
-    const uint32_t index = i >= 0 ? static_cast<uint32_t>(i) : kOffPath;
-    if (std::none_of(picks.begin(), picks.end(), [&](const Pick& k) { return k.device == d.device; }))
-      picks.push_back(Pick{list, d.track->id, index, d.device});
-  }
-  std::stable_sort(picks.begin(), picks.end(), [](const Pick& a, const Pick& b) {
-    if (a.track != b.track) return a.track < b.track;
-    return a.list != b.list ? std::less<>()(a.list, b.list) : a.index < b.index;
-  });
-  Steps k(p);
-  for (size_t i = 0; i < picks.size();) {
-    size_t j = i;
-    while (j < picks.size() && picks[j].list == picks[i].list) ++j;
-    std::vector<Command> after;  // TX.groups: a duplicated group's members and wires
-    {
-      // The path's copies after the last selected block on it, in path order; the others off the path.
-      uint32_t last = 0;
-      bool any = false;
-      for (size_t q = i; q < j; ++q)
-        if (picks[q].index != kOffPath) {
-          last = std::max(last, picks[q].index);
-          any = true;
-        }
-      uint32_t slot = last + 1;
-      for (size_t q = i; q < j; ++q) {
-        DevicePtr d = copyForPaste(p, ids, *picks[q].device, picks[i].track, after);
-        const DeviceId id = d->id;
-        e.devices.push_back(id);
-        PQ_DOC_TRY(k.add(AddDevice{picks[i].track, std::move(d), kAppend}));
-        if (!any || picks[q].index == kOffPath) continue;
-        PQ_DOC_TRY(splice(k, ids, picks[i].track, id, slot++));
-      }
+    const std::optional<RackInfo> rack = rackOf(p, id);
+    if ((rack && rack->instrument) || playsTheNotes(p, *d.track, *d.device)) {
+      instrument = true;
+      continue;
     }
-    PQ_DOC_TRY(k.addAll(after));
-    i = j;
+    auto it = std::find_if(picks.begin(), picks.end(), [&](const auto& x) { return x.first == d.track; });
+    if (it == picks.end()) it = picks.insert(it, {d.track, {}});
+    it->second.push_back(id);
+  }
+  if (picks.empty() && instrument)
+    return invalid("Duplicate: a track plays one instrument (an Instrument Rack layers several)");
+  Edit e = makeEdit(devices.size() == 1 ? "Duplicate Device" : "Duplicate Devices");
+  Steps k(p);
+  for (const auto& [track, picked] : picks) {
+    Result<DeviceSet> set = copyDevices(p, picked);
+    if (!set) return std::move(set).error();
+    // Each series' copies go after the last original on it; a block on none stays beside its original.
+    const MainPath path = mainPath(p, *track);
+    const std::vector<RackInfo> racks = findRacks(p, *track);
+    std::unordered_map<uint32_t, Spot> spots;
+    std::unordered_map<uint32_t, uint32_t> last;  // by series (0: the path)
+    for (const DevicePtr& d : set->blocks.devices) {
+      if (d->group.valid()) continue;
+      const DeviceId group = findDevice(p, d->id).device->group;
+      Spot at{group, kOffPath};
+      int32_t i = group.valid() ? -1 : path.indexOf(d->id);
+      for (const RackInfo& r : racks)
+        if (const RackChain* c = group.valid() ? r.findChain(group) : nullptr)
+          for (size_t n = 0; n < c->devices.size(); ++n)
+            if (c->devices[n]->id == d->id) i = static_cast<int32_t>(n);
+      if (i >= 0) {
+        at.index = 0;  // (set below)
+        uint32_t& l = last[group.value];
+        l = std::max(l, static_cast<uint32_t>(i) + 1);
+      }
+      spots.emplace(d->id.value, at);
+    }
+    for (auto& [id, at] : spots)
+      if (at.index != kOffPath) at.index = last.at(at.group.value);
+    PQ_DOC_TRY(placeSet(k, ids, track->id, *set, [&](DeviceId d) { return spots.at(d.value); }, e));
   }
   batchOf(e).commands = std::move(k.commands);
   return e;

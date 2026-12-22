@@ -41,6 +41,17 @@ uint32_t depthIn(const DeviceIndex& index, const Device& d) {
 
 }  // namespace
 
+std::vector<size_t> detail::groupsFirst(const std::vector<DevicePtr>& devices, std::vector<uint32_t>* depthOut) {
+  std::vector<uint32_t> depth(devices.size());
+  const DeviceIndex index(devices);
+  for (size_t i = 0; i < devices.size(); ++i) depth[i] = depthIn(index, *devices[i]);
+  std::vector<size_t> order(devices.size());
+  for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+  std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return depth[a] < depth[b]; });
+  if (depthOut != nullptr) *depthOut = std::move(depth);
+  return order;
+}
+
 Result<BlockSet> copyBlocks(const Project& p, std::span<const DeviceId> devices) {
   BlockSet out;
   if (devices.empty()) return out;
@@ -137,19 +148,16 @@ EditResult pasteBlocks(const Project& p, IdSource& ids, TrackId track, const Blo
       d = std::move(c);
     }
   }
-  // Groups before their members (each AddDevice is checked against the list so far): by depth inside the set.
-  std::vector<std::pair<uint32_t, size_t>> order;
-  const DeviceIndex index(fresh.devices);
-  for (size_t i = 0; i < fresh.devices.size(); ++i) order.emplace_back(depthIn(index, *fresh.devices[i]), i);
-  std::stable_sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+  std::vector<uint32_t> depth;
+  const std::vector<size_t> order = groupsFirst(fresh.devices, &depth);
   Edit e = makeEdit(fresh.devices.size() == 1 ? "Paste Block" : "Paste Blocks");
   Batch& b = batchOf(e);
-  for (const auto& [depth, i] : order) {
-    if (depth == 0) e.devices.push_back(fresh.devices[i]->id);
+  for (const size_t i : order) {
+    if (depth[i] == 0) e.devices.push_back(fresh.devices[i]->id);
     b.commands.push_back(AddDevice{track, fresh.devices[i], kAppend});
   }
-  for (const auto& [depth, i] : order)
-    if (depth != 0) e.devices.push_back(fresh.devices[i]->id);
+  for (const size_t i : order)
+    if (depth[i] != 0) e.devices.push_back(fresh.devices[i]->id);
   for (Wire& w : fresh.wires) {
     e.wires.push_back(w.id);
     b.commands.push_back(AddWire{std::move(w)});

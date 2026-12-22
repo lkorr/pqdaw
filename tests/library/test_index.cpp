@@ -128,6 +128,16 @@ TEST_CASE("library: kinds, categories, folding") {
   CHECK(sniffDeviceCategory(R"({"patch":"eq","kind":"audioEffect"})") == Category::AudioEffects);
   CHECK(sniffDeviceCategory(R"({"patch":"rack","kind":"audioEffect","rack": {"chains": []}})") == Category::Racks);
   CHECK(sniffDeviceCategory("not json") == Category::None);
+  // AQ.7: a module's or a rack's preset is a set of blocks that says what it is one of, before them.
+  CHECK(sniffDeviceCategory(R"({"name": "a", "item": "module:envelope", "devices": [{"patch": "Group", "kind": "audioEffect"}]})") ==
+        Category::MetaModules);
+  CHECK(sniffDeviceCategory(R"({"item":"module:utility","devices":[]})") == Category::AudioEffects);
+  CHECK(sniffDeviceCategory(R"({"item" : "module:operator", "devices": [{"patch": "Group", "kind": "audioEffect"}]})") ==
+        Category::Instruments);
+  CHECK(sniffDeviceCategory(R"({"item": "InstrumentRack", "devices": []})") == Category::Racks);
+  CHECK(sniffDeviceCategory(R"({"item": "AudioEffectRack", "devices": []})") == Category::Racks);
+  CHECK(sniffDeviceCategory(R"({"item": "module:no_such_module", "devices": []})") == Category::None);
+  CHECK(sniffDeviceCategory(R"({"item": 3, "patch": "eq", "kind": "audioEffect"})") == Category::AudioEffects);  // (not a name: as before)
   // TMM.10: a chain meta device's preset (whatever its kind: it follows its slot) and the layout by its type's name.
   CHECK(sniffDeviceCategory(R"({"id": 4, "patch": "meta:wavetable", "kind": "audioEffect"})") == Category::MetaModules);
   CHECK(categorize(ItemKind::Preset, PlaceKind::UserLibrary, "Presets\\Wavetable", "a.pqpreset", Category::None) ==
